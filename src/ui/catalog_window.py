@@ -59,7 +59,7 @@ from core.publish_log import PublishAction, PublishLogEntry, publish_entries
 from core.catalog_sync import Decision, SyncField, SyncItem, SyncOutcome
 from core.voice_suggestions import VoiceCandidates
 from services.activity_log import ActivityLog
-from services.catalog_service import CatalogService, PendingEdition, PendingPlace, PendingRows
+from services.catalog_service import CatalogService, PendingEdition, PendingEditionFolder, PendingPlace, PendingRows
 from services.club_settings_service import ClubSettingsService
 from services.deposit_revert_service import RevertOutcome
 from services.download_service import DownloadOutcome, DownloadService
@@ -980,6 +980,10 @@ class CatalogWindow(QMainWindow):
                 self._save_edition(e, detail.editions, pw, lw, cw, yw, nw, sw),
             )
             ed_btn_row.addWidget(save_btn)
+            if not edition.drive_folder_id:
+                folder_btn = QPushButton(t("catalog.edition.create_folder"))
+                folder_btn.clicked.connect(lambda checked=False, e=edition: self._create_edition_folder(e))
+                ed_btn_row.addWidget(folder_btn)
             if not is_active and len(detail.editions) > 1:
                 active_btn = QPushButton(t("catalog.edition.set_active"))
                 active_btn.clicked.connect(
@@ -1007,6 +1011,16 @@ class CatalogWindow(QMainWindow):
         self._write(
             t("catalog.edition.add"), lambda catalog: catalog.create_edition(pending),
             lambda _edition_id: self._show_piece_detail(piece_id), piece_title=self._piece_title(piece_id),
+        )
+
+    def _create_edition_folder(self, edition: Edition):
+        """建立資料夾：替沒有 Drive 資料夾的版本補建，跟新增版本同一套規則放在正確的位置"""
+        # 重試時以同一個 pending 重送，不多出資料夾
+        pending = PendingEditionFolder(edition.id, self._prefs.get(CATALOG_ROOT_FOLDER_ID_KEY) or "")
+        self._write(
+            t("catalog.edition.create_folder"), lambda catalog: catalog.create_edition_folder(pending),
+            lambda _folder_id: self._show_piece_detail(edition.piece_id),
+            piece_title=self._piece_title(edition.piece_id),
         )
 
     def _save_edition(

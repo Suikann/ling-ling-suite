@@ -23,7 +23,7 @@ from core.deposit import DepositAction, DepositBlock
 from core.models import FileInfo, LinkChoice, Project, UndoMapping
 from core.catalog_models import EditionFields
 from fake_google_catalog import ROOT, FakeGoogle
-from services.catalog_service import CatalogService, PendingEdition
+from services.catalog_service import CatalogService, PendingEdition, PendingEditionFolder
 from services.deposit_service import DepositService
 from services.file_service import FileService
 from test_catalog_link import records
@@ -639,6 +639,35 @@ class TestNotDeposited(DepositTestCase):
         movement = self.google.drive.children(folder)[0]
         self.assertEqual(movement.name, "1 江樓鐘鼓")
         self.assertIn("總譜.pdf", [f.name for f in self.google.drive.children(movement.id)])
+
+    def test_an_edition_without_a_folder_is_deposited_once_its_folder_is_created(self):
+        self.google.sheets.set_cell(SHEET_EDITIONS, "G2", "")
+        self.catalog.create_edition_folder(PendingEditionFolder("e1", ROOT))
+        self.project.link_group(
+            self.group, self.catalog.read_place("e1", "m1", self.project.orchestra_type), LinkChoice.CATALOG,
+        )
+        self.project.mark_saved()
+        plan, outcome = self.deposit()
+        self.assertIsNone(plan.groups[0].block)
+        self.assertIsNone(outcome.error)
+        self.assertEqual(outcome.completed, 3)
+
+    def test_after_a_second_edition_the_first_one_keeps_its_files_and_registrations(self):
+        self.project.record_deposit(self.deposit()[1].records)
+        registered = {r["id"]: r["drive_file_id"] for r in records(self.google, SHEET_PARTS)}
+        self.catalog.create_edition(PendingEdition(
+            "p1", EditionFields("香港版"), named={"e1": EditionFields("人民音樂版")}, root_folder_id=ROOT,
+        ))
+        self.assertEqual(self.google.drive.file(self.folder).name, "人民音樂版")
+        self.assertEqual(self.registered(), {
+            "總譜": ("1 江樓鐘鼓/總譜.pdf", "總譜.pdf"),
+            "二胡 I": ("1 江樓鐘鼓/分譜/二胡 I.pdf", "二胡 I.pdf"),
+            "琵琶": ("1 江樓鐘鼓/分譜/琵琶.pdf", "琵琶.pdf"),
+        })
+        plan, outcome = self.deposit()
+        self.assertEqual({item.action for item in plan.groups[0].items}, {DepositAction.SKIP})
+        self.assertIsNone(outcome.error)
+        self.assertEqual({r["id"]: r["drive_file_id"] for r in records(self.google, SHEET_PARTS)}, registered)
 
     def test_a_voice_not_yet_in_the_catalog_is_left_out(self):
         self.project.add_instrument(self.group, "大阮")

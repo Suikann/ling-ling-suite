@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-曲目、版本與樂章的顯示文字，曲目資料夾的名稱，以及同一首曲目分不分得出來、版本名稱的檢查
+曲目、版本與樂章的顯示文字，曲目資料夾與版本子資料夾的名稱，以及同一首曲目分不分得出來、版本名稱的檢查
 
 每個畫面顯示曲目時都經 piece_text，不自己組：只有一首叫這個名稱時寫曲名；同名時在括號裡加上編曲者
 （「花好月圓（彭修文 編曲）」），沒有編曲者加作曲家（簡稱優先），再沒有就只寫區別；有區別時接在後面
@@ -84,6 +84,19 @@ def piece_folder_name(piece: Piece, composers: Sequence[Composer], locale: str) 
         資料夾名稱
     """
     return _with_details(piece, composers, locale)
+
+
+def edition_folder_name(edition: Edition, locale: str) -> str:
+    """曲目有兩個以上版本時，曲目資料夾裡各版本的子資料夾名稱：版本名稱，沒有就出版社，都沒有時「未命名版本」
+
+    Args:
+        edition: 版本
+        locale: 譜庫目錄的語言（標題列的語言），不是介面語言
+
+    Returns:
+        資料夾名稱
+    """
+    return edition.edition_label.strip() or edition.publisher.strip() or t_in(locale, "catalog.edition.unnamed")
 
 
 def _with_details(piece: Piece, composers: Sequence[Composer], locale: str) -> str:

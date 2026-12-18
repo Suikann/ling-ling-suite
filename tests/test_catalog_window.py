@@ -466,10 +466,26 @@ class TestWrites(WritesTestCase):
         added = next(e for e in self.wait_for_rows(SHEET_EDITIONS, 2) if e["id"] != "e1")
         self.assertEqual((added["piece_id"], added["edition_label"]), ("p1", "人民音樂版"))
         self.assertEqual(next(e for e in self.rows(SHEET_EDITIONS) if e["id"] == "e1")["edition_label"], "香港版")
-        scores = self.google.drive.file(added["drive_folder_id"]).parents[0]
-        self.assertEqual(self.google.drive.file(scores).parents, (self.root,))
+        piece = self.google.drive.file(self.google.drive.file(added["drive_folder_id"]).parents[0])
+        self.assertEqual(self.google.drive.file(piece.parents[0]).parents, (self.root,))
+        self.assertEqual(self.google.drive.file(self.piece_folder).parents, (piece.id,))
         self.button(self.tab(window, 4, t("catalog.edition.set_active")), t("catalog.edition.set_active")).click()
         wait_until(lambda: self.rows(SHEET_PIECES)[0]["active_edition_id"] == added["id"])
+
+    def test_an_edition_without_a_folder_gets_one_from_its_button(self):
+        self.google.sheets.set_cell(SHEET_EDITIONS, "G2", "")
+        add_row(self.google, SHEET_EDITIONS, id="e2", piece_id="p1", drive_folder_id=self.piece_folder)
+        window = self.open_settled()
+        editions = self.open_piece(window).widget(4)
+        buttons = [b for b in editions.findChildren(QPushButton) if b.text() == t("catalog.edition.create_folder")]
+        self.assertEqual(len(buttons), 1)
+        buttons[0].click()
+        wait_until(lambda: self.rows(SHEET_EDITIONS)[0]["drive_folder_id"] != "")
+        folder = self.google.drive.file(self.rows(SHEET_EDITIONS)[0]["drive_folder_id"])
+        self.assertEqual(folder.parents, self.google.drive.file(self.piece_folder).parents)
+        wait_until(lambda: not any(
+            b.text() == t("catalog.edition.create_folder") for b in window.findChild(QTabWidget).findChildren(QPushButton)
+        ))
 
     def test_the_name_of_one_of_two_editions_cannot_be_cleared(self):
         self.google.sheets.set_cell(SHEET_EDITIONS, "D2", "香港版")
