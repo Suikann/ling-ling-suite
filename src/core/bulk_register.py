@@ -7,22 +7,29 @@
 第一份是總譜，其餘以 extract_instruments_from_filenames 取出聲部名稱），聲部名稱看得出是樂器（聲部組的關鍵字認得、或譜庫
 用過這個樂器）才算認出，同一聲部第二份以後與認不出的列出來、照樣複製但不登記。人數不從檔名猜。不是 PDF 的檔只列出、不複製。
 
-計畫是純資料：畫面只顯示、勾選與改曲名、作曲家、編曲者、區別；照計畫複製與登記在譜庫服務的 bulk_register。
+計畫是純資料：畫面只顯示、勾選與改曲名、作曲家、編曲者、區別、「有弓法」；照計畫複製與登記在譜庫服務的 bulk_register。
 從這個公演資料夾登記過的曲目（版本記著複製來源資料夾）在計畫裡帶著那個版本：全部複製好的標成做完，
 還沒做完的接著補（中途斷線或取消後再按一次）。
 
+同一份譜在譜庫裡只有一個位置：內容（MD5）跟譜庫裡的檔（BulkFile.in_catalog）或這次前面勾選的曲目裡要收的檔相同的
+跳過，不複製、不登記（mark_twins 依目前的勾選算出 BulkFile.twin）；每份都相同的曲目整首跳過（BulkSong.identical）。
+看起來跟譜庫裡的同一首而內容不同的（BulkSong.alike）由譜務挑：不勾（留譜庫裡那份），或收成新的曲目，或收成那首的
+另一個版本（BulkSong.edition_of；名稱規則同新建版本，song_edition_names）。泠靈不判斷哪份有弓法。
+
 使用範例：
-    from core.bulk_register import BulkPlan, song_title, recognize_files, song_clash, song_key
+    from core.bulk_register import BulkPlan, mark_twins, recognize_files, song_clash, song_edition_names, song_title
     song_title("《花好月圓》")                                  # 花好月圓
     recognize_files(["花好月圓 總譜.pdf", "花好月圓 梆笛.pdf"], [])  # [(SCORE, ""), (VOICE, "梆笛")]
     clash = song_clash(plan, song)                              # 跟譜庫或計畫裡另一首分不出來時為 True
+    mark_twins(plan)                                            # 勾選改了：重算要跳過的檔
+    song_edition_names(plan, song).ok                           # 收成另一個版本時名稱合不合
 """
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, Iterable, List, Sequence, Tuple
 
-from core.catalog_display import indistinct_piece
-from core.catalog_models import Composer, DriveFile, Piece
+from core.catalog_display import NEW_EDITION, EditionNames, edition_names, indistinct_piece
+from core.catalog_models import Composer, DriveFile, Edition, EditionFields, Piece
 from core.constants import OTHER_SECTION, OrchestraType
 from core.sections import detect_section
 from core.template_engine import detect_score_index, extract_instruments_from_filenames
@@ -50,6 +57,8 @@ class BulkFile:
         voice: 認出的聲部名稱（總譜與認不出時為空字串）
         target_id: 複本要用的 Drive ID；上一次已登記時是登記的那個，否則執行時預先要
         done: 複本已經在譜庫裡（上一次已複製）
+        in_catalog: 譜庫裡內容（MD5）相同的檔的 ID（計畫讀出時填，不含這首自己上一次的複本）；沒有時為空字串
+        twin: 內容相同、所以跳過時，相同的那份的 ID（譜庫裡的，或這次前面要收的原檔）；要收時為空字串（mark_twins 算）
     """
     file: DriveFile
     path: Tuple[str, ...]
@@ -57,6 +66,8 @@ class BulkFile:
     voice: str = ""
     target_id: str = ""
     done: bool = False
+    in_catalog: str = ""
+    twin: str = ""
 
 
 @dataclass
@@ -75,6 +86,11 @@ class BulkSong:
         edition_id: 上一次已從這個資料夾登記的版本；還沒登記時為空字串
         target_folder_id: 上一次登記的曲目資料夾（版本記的資料夾）；還沒登記時為空字串
         target_folders: 曲目資料夾裡已有的子資料夾：路徑 → ID
+        alike: 看起來是同一首的譜庫曲目 ID（曲名相同，或有內容相同的檔），依曲目工作表的順序；計畫讀出時填
+        edition_of: 登記成這首譜庫曲目的另一個版本（曲目 ID）；空字串時登記成新的曲目
+        edition: 登記成另一個版本時新版本的名稱、出版社、年份（名稱必填）
+        named: 登記成另一個版本時，那首曲目原本沒有名稱的版本要補上的：版本 ID → 欄位
+        bowings: 備註「有弓法」（寫進新版本的備註欄）
     """
     folder: DriveFile
     title: str
@@ -87,6 +103,11 @@ class BulkSong:
     edition_id: str = ""
     target_folder_id: str = ""
     target_folders: Dict[Tuple[str, ...], str] = field(default_factory=dict)
+    alike: List[str] = field(default_factory=list)
+    edition_of: str = ""
+    edition: EditionFields = field(default_factory=EditionFields)
+    named: Dict[str, EditionFields] = field(default_factory=dict)
+    bowings: bool = False
 
     @property
     def registered(self) -> bool:
@@ -95,37 +116,48 @@ class BulkSong:
 
     @property
     def done(self) -> bool:
-        """上一次已經登記，複本也都在譜庫裡"""
-        return self.registered and all(f.done for f in self.files)
+        """上一次已經登記，複本也都在譜庫裡（內容相同而跳過的不算）"""
+        return self.registered and all(f.done or f.twin for f in self.files)
 
     @property
     def remaining(self) -> List[BulkFile]:
-        """還要複製的檔"""
-        return [f for f in self.files if not f.done]
+        """還要複製的檔（內容相同而跳過的不算）"""
+        return [f for f in self.files if not f.done and not f.twin]
 
     @property
     def recognised(self) -> List[BulkFile]:
-        """認出的總譜與聲部，依檔案順序"""
-        return [f for f in self.files if f.role is not FileRole.UNRECOGNISED]
+        """要登記的總譜與聲部，依檔案順序（內容相同而跳過的不算）"""
+        return [f for f in self.files if f.role is not FileRole.UNRECOGNISED and not f.twin]
 
     @property
     def unrecognised(self) -> List[BulkFile]:
-        """認不出的 PDF（照樣複製，不登記）"""
-        return [f for f in self.files if f.role is FileRole.UNRECOGNISED]
+        """認不出的 PDF（照樣複製，不登記；內容相同而跳過的不算）"""
+        return [f for f in self.files if f.role is FileRole.UNRECOGNISED and not f.twin]
+
+    @property
+    def identical(self) -> bool:
+        """還沒登記，每份 PDF 都跟譜庫裡或這次前面要收的相同：整首跳過，不登記"""
+        return not self.registered and bool(self.files) and all(f.twin for f in self.files)
+
+    @property
+    def twins(self) -> List[BulkFile]:
+        """內容跟譜庫裡或這次前面要收的相同，跳過（不複製、不登記）的檔"""
+        return [f for f in self.files if f.twin]
 
 
 @dataclass
 class BulkPlan:
-    """舊譜批次登記的計畫：公演資料夾、每首曲目，與畫面檢查分不分得出來要的曲目與作曲家"""
+    """舊譜批次登記的計畫：公演資料夾、每首曲目，與畫面檢查分不分得出來、版本名稱要的曲目、作曲家與版本"""
     folder: DriveFile
     songs: List[BulkSong] = field(default_factory=list)
     pieces: List[Piece] = field(default_factory=list)
     composers: List[Composer] = field(default_factory=list)
+    editions: List[Edition] = field(default_factory=list)
 
     @property
     def chosen(self) -> List[BulkSong]:
-        """勾選、而且還沒做完的曲目"""
-        return [song for song in self.songs if song.selected and not song.done]
+        """勾選、還沒做完，而且不是整首都跟譜庫裡相同的曲目（先以 mark_twins 標出相同的檔）"""
+        return [song for song in self.songs if song.selected and not song.done and not song.identical]
 
 
 @dataclass(frozen=True)
@@ -181,6 +213,24 @@ def _looks_like_voice(voice: str, known: Iterable[str]) -> bool:
     return any(detect_section(voice, orchestra) != OTHER_SECTION for orchestra in OrchestraType)
 
 
+def mark_twins(plan: BulkPlan) -> None:
+    """依目前的勾選標出每份檔要不要跳過（BulkFile.twin）：同一份譜在譜庫裡只有一個位置
+
+    依計畫的順序，內容跟譜庫裡的檔相同（in_catalog）、或跟前面勾選（或上一次已登記）的曲目裡要收的檔相同的跳過。
+    已經複製好的檔、上一次已登記成分譜的檔（登記指向它的複本）不跳過。勾選或欄位改了之後再算一次。
+    """
+    kept: Dict[str, str] = {}
+    for song in plan.songs:
+        counted = song.selected or song.registered
+        for file in song.files:
+            if file.done or (song.registered and file.target_id):
+                file.twin = ""
+            else:
+                file.twin = file.in_catalog or (kept.get(file.file.md5, "") if file.file.md5 else "")
+            if counted and not file.twin and file.file.md5:
+                kept.setdefault(file.file.md5, file.file.id)
+
+
 def _key(text: str) -> str:
     """比對用的寫法：去掉前後空白、不分大小寫"""
     return text.strip().casefold()
@@ -189,9 +239,9 @@ def _key(text: str) -> str:
 def song_clash(plan: BulkPlan, song: BulkSong) -> bool:
     """要登記的曲目跟譜庫裡已有的、或計畫裡前面另一首要登記的分不出來（曲名、作曲家、編曲者與區別都相同）
 
-    上一次已經登記的曲目（只補複製）不算。
+    上一次已經登記的曲目（只補複製）與登記成譜庫曲目另一個版本的不算。
     """
-    if song.registered:
+    if song.registered or song.edition_of:
         return False
     if indistinct_piece(song.title, song.composer, song.arranger, song.distinction, plan.pieces, plan.composers):
         return True
@@ -199,9 +249,26 @@ def song_clash(plan: BulkPlan, song: BulkSong) -> bool:
     for other in plan.chosen:
         if other is song:
             return False
-        if not other.registered and song_key(other) == wanted:
+        if not other.registered and not other.edition_of and song_key(other) == wanted:
             return True
     return False
+
+
+def song_edition_names(plan: BulkPlan, song: BulkSong) -> EditionNames:
+    """登記成譜庫曲目另一個版本時檢查名稱（core/catalog_display.py 的 edition_names，同新建版本）
+
+    那首曲目原本的版本（song.named 補上的名稱優先）、計畫裡前後也登記成它的版本的其他曲目，與這個新版本
+    都要有名稱、彼此不能同名；只看這首的新版本與它要補名稱的原本的版本有沒有缺。不是登記成另一個版本時都合格。
+    """
+    if not song.edition_of:
+        return EditionNames()
+    existing = [e for e in plan.editions if e.piece_id == song.edition_of]
+    names = {e.id: (song.named[e.id].name if e.id in song.named else e.edition_label) for e in existing}
+    for other in plan.chosen:
+        if other is not song and other.edition_of == song.edition_of:
+            names[f"batch:{other.folder.id}"] = other.edition.name
+    names[NEW_EDITION] = song.edition.name
+    return edition_names(names, {NEW_EDITION, *(e.id for e in existing)})
 
 
 def song_key(song: BulkSong) -> Tuple[str, str, str, str]:

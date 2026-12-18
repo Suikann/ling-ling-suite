@@ -7,28 +7,34 @@
 （bulk_register，可以取消），寫出結果。讀不到或寫不進去時譜庫視窗頂端顯示提示列，按「重試」以同一批接著做。
 
 對照表照整理譜庫原型 C 的卡片：每首曲目一張，勾選框是公演裡的資料夾名稱，可以改曲名（必填）、作曲家、編曲者、區別，
-列出認出的聲部、認不出的檔（照樣複製、不登記）與不是 PDF 的檔（不複製）。上次登記到一半的寫出還要補幾份、欄位不能改；
-做完的灰掉、不能勾。規則都在 core/bulk_register.py，這裡只把欄位寫回計畫、標出沒填與分不出來。
+勾「有弓法」，列出認出的聲部、認不出的檔（照樣複製、不登記）、內容相同而跳過的檔與不是 PDF 的檔（不複製）。
+看起來跟譜庫裡的同一首（曲名相同或有相同的檔）時預設不勾，多一個「收成」選單：新的曲目，或那首的另一個版本
+（展開新建版本同一組欄位，名稱必填）。上次登記到一半的寫出還要補幾份、欄位不能改；做完的灰掉、不能勾。
+規則都在 core/bulk_register.py，這裡只把欄位寫回計畫，勾選改了就重算要跳過的檔，標出沒填、分不出來與版本名稱不合。
 
 使用範例：
     from ui.bulk_register_dialog import register_old_scores
     register_old_scores(window, error_bar, connect, root_folder_id, done=window.refresh)
 """
 import threading
-from typing import Callable, List
+from typing import Callable, List, Optional
 
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton,
-    QScrollArea, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QInputDialog, QLabel, QLineEdit,
+    QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
-from core.bulk_register import BulkPlan, BulkResult, BulkSong, FileRole, song_clash
+from core.bulk_register import (
+    BulkPlan, BulkResult, BulkSong, FileRole, mark_twins, song_clash, song_edition_names,
+)
+from core.catalog_display import piece_text
 from core.constants import INVALID_FIELD_STYLE
 from core.locale import t
 from services.catalog_service import CatalogService, PendingBulkRegister
 from ui.catalog_error_bar import CatalogErrorBar
 from ui.catalog_settings_dialog import extract_folder_id
 from ui.catalog_tasks import wait_for_catalog
+from ui.edition_fields import EditionFieldsWidget
 
 
 def register_old_scores(
@@ -115,7 +121,7 @@ class BulkRegisterDialog(QDialog):
         content = QWidget()
         cards = QVBoxLayout(content)
         for song in plan.songs:
-            card = _SongCard(song, self._update)
+            card = _SongCard(song, plan, self._update)
             self._cards.append(card)
             cards.addWidget(card)
         cards.addStretch(1)
@@ -138,7 +144,8 @@ class BulkRegisterDialog(QDialog):
         return list(self._cards)
 
     def _update(self) -> None:
-        """標出沒填曲名與分不出來的卡片，更新合計；有勾選的卡片不合時「登記」不能按"""
+        """依勾選重算要跳過的檔，標出沒填曲名、分不出來與版本名稱不合的卡片，更新合計；有勾選的卡片不合時「登記」不能按"""
+        mark_twins(self._plan)
         problems = False
         for card in self._cards:
             problems |= card.mark(self._plan)
@@ -150,22 +157,30 @@ class BulkRegisterDialog(QDialog):
 
 
 class _SongCard(QGroupBox):
-    """一首曲目的卡片：勾選框（資料夾名稱）、曲名、作曲家、編曲者、區別，與認出的聲部、認不出的檔"""
+    """一首曲目的卡片：勾選框（資料夾名稱）、曲名、作曲家、編曲者、區別、「有弓法」，與認出的聲部、認不出與跳過的檔；
+    看起來跟譜庫裡的同一首時多一個「收成」選單，選另一個版本時展開版本欄位"""
 
-    def __init__(self, song: BulkSong, changed: Callable[[], None]):
+    def __init__(self, song: BulkSong, plan: BulkPlan, changed: Callable[[], None]):
         """
         Args:
             song: 計畫裡的一首（勾選與欄位改在它上面）
+            plan: 整份計畫（「收成」選單的曲目顯示文字與版本）
             changed: 勾選或欄位改了之後呼叫
         """
         super().__init__(song.folder.name)
         self._song = song
+        self._plan = plan
         self._changed = changed
         self.setCheckable(True)
         self.setChecked(song.selected and not song.done)
         self.setEnabled(not song.done)
         self.toggled.connect(self._toggle)
         layout = QVBoxLayout(self)
+        self.keep_as = QComboBox()
+        self.edition_fields: Optional[EditionFieldsWidget] = None
+        self._edition_slot = QVBoxLayout()
+        if song.alike:
+            self._add_keep_as(layout)
         form = QFormLayout()
         self.title_edit = self._field(form, "catalog.piece.name", song.title, "title")
         self.composer_edit = self._field(form, "catalog.piece.composer", song.composer, "composer")
@@ -173,10 +188,53 @@ class _SongCard(QGroupBox):
         self.distinction_edit = self._field(form, "catalog.piece.distinction", song.distinction, "distinction")
         self.distinction_edit.setPlaceholderText(t("catalog.piece.distinction_hint"))
         layout.addLayout(form)
-        for line in self._lines(song):
-            label = QLabel(line)
-            label.setWordWrap(True)
-            layout.addWidget(label)
+        layout.addLayout(self._edition_slot)
+        self.bowings_box = QCheckBox(t("bulk.bowings"))
+        self.bowings_box.setChecked(song.bowings)
+        self.bowings_box.setEnabled(not song.registered)
+        self.bowings_box.toggled.connect(self._set_bowings)
+        layout.addWidget(self.bowings_box)
+        self._details = QLabel()
+        self._details.setWordWrap(True)
+        layout.addWidget(self._details)
+
+    def _add_keep_as(self, layout: QVBoxLayout) -> None:
+        """看起來跟譜庫裡的同一首：說明與「收成」選單（新的曲目，或其中一首的另一個版本）"""
+        pieces = {piece.id: piece for piece in self._plan.pieces}
+        texts = [piece_text(pieces[i], self._plan.pieces, self._plan.composers) for i in self._song.alike]
+        alike = QLabel(t("bulk.alike", pieces=t("bulk.list_separator").join(texts)))
+        alike.setWordWrap(True)
+        layout.addWidget(alike)
+        self.keep_as.addItem(t("bulk.as_new_piece"), "")
+        for piece_id, text in zip(self._song.alike, texts):
+            self.keep_as.addItem(t("bulk.as_edition", piece=text), piece_id)
+        self.keep_as.setCurrentIndex(max(self.keep_as.findData(self._song.edition_of), 0))
+        self.keep_as.currentIndexChanged.connect(self._choose_target)
+        row = QFormLayout()
+        row.addRow(t("bulk.keep_as"), self.keep_as)
+        layout.addLayout(row)
+
+    def _choose_target(self, _index: int) -> None:
+        """「收成」改了：寫回曲目，另一個版本時換上那首曲目的版本欄位、曲目的欄位不能改"""
+        self._song.edition_of = self.keep_as.currentData() or ""
+        if self.edition_fields is not None:
+            self.edition_fields.deleteLater()
+            self.edition_fields = None
+        if self._song.edition_of:
+            editions = [e for e in self._plan.editions if e.piece_id == self._song.edition_of]
+            self.edition_fields = EditionFieldsWidget(editions)
+            self.edition_fields.changed.connect(self._set_edition)
+            self._edition_slot.addWidget(self.edition_fields)
+        for edit in (self.title_edit, self.composer_edit, self.arranger_edit, self.distinction_edit):
+            edit.setEnabled(not self._song.edition_of)
+        self._set_edition()
+
+    def _set_edition(self) -> None:
+        """版本欄位改了：寫回曲目"""
+        if self.edition_fields is not None:
+            self._song.edition = self.edition_fields.fields()
+            self._song.named = self.edition_fields.named()
+        self._changed()
 
     def _field(self, form: QFormLayout, label_key: str, value: str, attribute: str) -> QLineEdit:
         """表單的一欄：改了就寫回曲目的 attribute；上一次已登記的曲目不能改"""
@@ -191,6 +249,11 @@ class _SongCard(QGroupBox):
         setattr(self._song, attribute, text)
         self._changed()
 
+    def _set_bowings(self, checked: bool) -> None:
+        """「有弓法」改了：寫回曲目"""
+        self._song.bowings = checked
+        self._changed()
+
     def _toggle(self, checked: bool) -> None:
         """勾選改了：寫回曲目"""
         self._song.selected = checked
@@ -198,31 +261,39 @@ class _SongCard(QGroupBox):
 
     @staticmethod
     def _lines(song: BulkSong) -> List[str]:
-        """卡片下方的說明：做完或還要補幾份、認出的聲部、認不出的檔、不是 PDF 的檔"""
+        """卡片下方的說明：做完、還要補幾份或整首跳過，認出的聲部、認不出的檔、跳過的檔、不是 PDF 的檔"""
         separator = t("bulk.list_separator")
         lines = []
         if song.done:
             lines.append(t("bulk.done"))
         elif song.registered:
             lines.append(t("bulk.resume", files=len(song.remaining)))
+        elif song.identical:
+            lines.append(t("bulk.identical"))
         parts = [t("bulk.score")] if any(f.role is FileRole.SCORE for f in song.recognised) else []
         parts += [f.voice for f in song.recognised if f.role is FileRole.VOICE]
         lines.append(t("bulk.parts", parts=separator.join(parts) or t("bulk.none")))
         if song.unrecognised:
             lines.append(t("bulk.unrecognised", files=separator.join(f.file.name for f in song.unrecognised)))
+        if song.twins:
+            lines.append(t("bulk.twins", files=separator.join(f.file.name for f in song.twins)))
         if song.others:
             lines.append(t("bulk.others", files=separator.join(song.others)))
         return lines
 
     def mark(self, plan: BulkPlan) -> bool:
-        """勾選著時，曲名沒填就曲名欄紅框，分不出來就區別欄紅框
+        """更新說明（跳過哪些檔隨勾選而變）；勾選著時，曲名沒填就曲名欄紅框，分不出來就區別欄紅框，
+        登記成另一個版本時名稱不合也擋下（紅框在版本欄位裡）
 
         Returns:
             這張卡片是否擋下登記
         """
-        active = self.isChecked() and not self._song.done
-        missing = active and not self._song.title.strip()
+        self._details.setText("\n".join(self._lines(self._song)))
+        active = self.isChecked() and not self._song.done and not self._song.identical
+        as_edition = bool(self._song.edition_of)
+        missing = active and not as_edition and not self._song.title.strip()
         clash = active and not missing and song_clash(plan, self._song)
+        unnamed = active and as_edition and not song_edition_names(plan, self._song).ok
         self.title_edit.setStyleSheet(INVALID_FIELD_STYLE if missing else "")
         self.distinction_edit.setStyleSheet(INVALID_FIELD_STYLE if clash else "")
-        return missing or clash
+        return missing or clash or unnamed

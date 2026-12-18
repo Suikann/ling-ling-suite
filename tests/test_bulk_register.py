@@ -10,11 +10,12 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core.bulk_register import FileRole
+from core.bulk_register import FileRole, song_clash, song_edition_names
 from core.catalog_constants import (
     SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_PARTS, SHEET_PIECES,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
+from core.catalog_models import EditionFields
 from core.constants import LOCALE_ZH_TW
 from fake_google_catalog import FakeGoogle
 from services.catalog_service import CatalogService, PendingBulkRegister
@@ -185,8 +186,10 @@ class TestRegister(BulkTestCase):
 
     def test_a_song_indistinct_from_one_in_the_catalog_writes_nothing(self):
         add_row(self.google, SHEET_PIECES, id="p1", title="將軍令")
+        plan = self.plan()
+        self.song(plan, "將軍令").selected = True
         with self.assertRaises(CatalogError) as caught:
-            self.register(self.plan())
+            self.register(plan)
         self.assertIs(caught.exception.kind, CatalogErrorKind.INDISTINCT)
         self.assertEqual(len(records(self.google, SHEET_PIECES)), 1)
         self.assertEqual(self.google.drive.files_named("將軍令-琵琶.pdf")[0].parents, (self.general,))
@@ -195,6 +198,228 @@ class TestRegister(BulkTestCase):
         self.google.sheets.create_tab(SHEET_EDITIONS, [self.google.sheets.rows(SHEET_EDITIONS)[0][:8]])
         self.register(self.plan())
         self.assertEqual(self.google.sheets.rows(SHEET_EDITIONS)[0][-1], "複製來源資料夾 ID")
+
+
+class TestDuplicates(BulkTestCase):
+    """同一份譜在譜庫裡只有一個位置：內容（MD5）跟譜庫裡或這次前面的相同的檔跳過"""
+
+    def test_a_file_identical_to_one_in_the_scores_folder_is_skipped_and_marked_in_the_plan(self):
+        old = self.google.drive.add_folder("花好月圓（舊）", self.catalog.scores_folder(self.root))
+        self.google.drive.add_file("總譜.pdf", old, content="花好月圓 總譜.pdf".encode())
+        plan = self.plan()
+        song = self.song(plan, "花好月圓")
+        self.assertEqual([f.file.name for f in song.twins], ["花好月圓 總譜.pdf"])
+        self.assertTrue(song.selected)
+        self.register(plan)
+        self.assertEqual(len(self.google.drive.files_named("花好月圓 總譜.pdf")), 1)
+        self.assertNotIn("花好月圓 總譜.pdf", self.names_in(self.piece_folder("花好月圓")))
+        parts = records(self.google, SHEET_PARTS)
+        self.assertNotIn("花好月圓 總譜.pdf", [p["file_name"] for p in parts])
+        self.assertEqual(len(parts), 4)
+
+
+    def test_a_file_identical_to_an_earlier_one_in_the_same_batch_is_copied_once(self):
+        self.google.drive.add_file("將軍令-梆笛.pdf", self.general, content="花好月圓 梆笛.pdf".encode())
+        plan = self.plan()
+        self.assertEqual([f.file.name for f in self.song(plan, "將軍令").twins], ["將軍令-梆笛.pdf"])
+        self.register(plan)
+        self.assertEqual(self.google.drive.files_named("將軍令-梆笛.pdf")[0].parents, (self.general,))
+        self.assertNotIn("將軍令-梆笛.pdf", self.names_in(self.piece_folder("將軍令")))
+        self.assertIn("花好月圓 梆笛.pdf", self.names_in(self.piece_folder("花好月圓")))
+
+    def test_an_unchecked_song_does_not_make_a_later_identical_file_skip(self):
+        self.google.drive.add_file("將軍令-梆笛.pdf", self.general, content="花好月圓 梆笛.pdf".encode())
+        plan = self.plan()
+        self.song(plan, "花好月圓").selected = False
+        self.register(plan)
+        self.assertIn("將軍令-梆笛.pdf", self.names_in(self.piece_folder("將軍令")))
+
+    def test_a_file_registered_in_an_edition_folder_outside_the_scores_folder_counts(self):
+        add_row(self.google, SHEET_PIECES, id="p1", title="春江花月夜", active_edition_id="e1")
+        old = self.google.drive.add_folder("春江花月夜", self.root)
+        add_row(self.google, SHEET_EDITIONS, id="e1", piece_id="p1", drive_folder_id=old)
+        self.google.drive.add_file("琵琶.pdf", old, content="將軍令-琵琶.pdf".encode())
+        plan = self.plan()
+        self.assertEqual([f.file.name for f in self.song(plan, "將軍令").twins], ["將軍令-琵琶.pdf"])
+
+    def test_files_in_the_misc_folder_do_not_count(self):
+        misc = self.catalog.misc_folder(self.root)
+        self.catalog.scores_folder(self.root)
+        self.google.drive.add_file("總譜.pdf", misc, content="花好月圓 總譜.pdf".encode())
+        self.assertEqual(self.song(self.plan(), "花好月圓").twins, [])
+
+    def test_the_catalog_is_listed_in_a_fixed_number_of_requests(self):
+        scores = self.catalog.scores_folder(self.root)
+        for i in range(5):
+            inner = self.google.drive.add_folder("分譜", self.google.drive.add_folder(f"曲目{i}", scores))
+            self.google.drive.add_file(f"{i}.pdf", inner, content=str(i).encode())
+        before = self.google.requests
+        self.plan()
+        few = self.google.requests - before
+        for i in range(5, 15):
+            self.google.drive.add_file(f"{i}.pdf", self.google.drive.add_folder(f"曲目{i}", scores), content=str(i).encode())
+        before = self.google.requests
+        self.plan()
+        self.assertEqual(self.google.requests - before, few)
+
+    def test_a_song_whose_every_file_is_already_in_the_catalog_is_not_checked(self):
+        old = self.google.drive.add_folder("將軍令", self.catalog.scores_folder(self.root))
+        for name in ("將軍令-琵琶.pdf", "將軍令-大鼓.pdf"):
+            self.google.drive.add_file(name, old, content=name.encode())
+        plan = self.plan()
+        song = self.song(plan, "將軍令")
+        self.assertFalse(song.selected)
+        self.assertTrue(song.identical)
+        song.selected = True
+        self.assertNotIn(song, plan.chosen)
+
+    def test_after_an_interruption_a_copied_file_is_not_taken_for_a_duplicate(self):
+        self.google.drive.fail_copy(3, CatalogErrorKind.OFFLINE)
+        with self.assertRaises(CatalogError):
+            self.register(self.plan())
+        plan = self.plan(self.another_computer())
+        self.assertEqual([song.twins for song in plan.songs], [[], []])
+        self.register(plan, self.another_computer())
+        self.assertEqual(len(self.google.drive.files_named("花好月圓 總譜.pdf")), 2)
+        self.assertTrue(all(song.done for song in self.plan(self.another_computer()).songs))
+
+
+class TestLookalikes(BulkTestCase):
+    """曲目看起來跟譜庫裡的相同、內容不同（例如標了弓法與乾淨的兩份）：列出來由譜務挑一份，或登記成不同版本"""
+
+    def setUp(self):
+        super().setUp()
+        add_row(self.google, SHEET_PIECES, id="p1", title="花好月圓", arranger="彭修文", active_edition_id="e1")
+        self.original = self.google.drive.add_folder("花好月圓（彭修文 編曲）", self.catalog.scores_folder(self.root))
+        add_row(self.google, SHEET_EDITIONS, id="e1", piece_id="p1", drive_folder_id=self.original)
+        self.clean = self.google.drive.add_file("花好月圓 總譜.pdf", self.original, content=b"clean score")
+
+    def as_edition(self, plan, name: str = "有弓法", original: str = "乾淨"):
+        """把「花好月圓」勾選、登記成 p1 的另一個版本，名稱 name；原本沒有名稱的 e1 補上 original"""
+        song = self.song(plan, "花好月圓")
+        song.selected = True
+        song.edition_of = "p1"
+        song.edition = EditionFields(name)
+        song.named = {"e1": EditionFields(original)} if original else {}
+        return song
+
+    def new_edition(self) -> dict:
+        """p1 另外那個版本的列"""
+        return next(row for row in records(self.google, SHEET_EDITIONS) if row["piece_id"] == "p1" and row["id"] != "e1")
+
+    def test_a_song_titled_like_a_catalog_piece_is_listed_and_not_checked(self):
+        song = self.song(self.plan(), "花好月圓")
+        self.assertEqual(song.alike, ["p1"])
+        self.assertFalse(song.selected)
+        self.assertTrue(self.song(self.plan(), "將軍令").selected)
+
+    def test_a_song_sharing_a_file_with_a_catalog_piece_is_listed_whatever_its_title(self):
+        self.google.drive.add_file("琵琶.pdf", self.original, content="將軍令-琵琶.pdf".encode())
+        song = self.song(self.plan(), "將軍令")
+        self.assertEqual(song.alike, ["p1"])
+        self.assertFalse(song.selected)
+
+    def test_picking_the_catalog_copy_leaves_the_catalog_as_it_was(self):
+        self.register(self.plan())
+        self.assertEqual([row["title"] for row in records(self.google, SHEET_PIECES)], ["花好月圓", "將軍令"])
+        self.assertEqual(len(records(self.google, SHEET_EDITIONS)), 2)
+        self.assertEqual(self.google.drive.files_named("花好月圓 梆笛.pdf")[0].parents, (self.moon,))
+
+    def test_registered_as_another_edition_it_joins_the_piece_folder_beside_the_original(self):
+        plan = self.plan()
+        self.as_edition(plan)
+        self.register(plan)
+        self.assertEqual([row["title"] for row in records(self.google, SHEET_PIECES)], ["花好月圓", "將軍令"])
+        edition = self.new_edition()
+        self.assertEqual((edition["edition_label"], edition["source_folder_id"]), ("有弓法", self.moon))
+        first = next(row for row in records(self.google, SHEET_EDITIONS) if row["id"] == "e1")
+        self.assertEqual((first["edition_label"], first["drive_folder_id"]), ("乾淨", self.original))
+        piece_folder = self.google.drive.file(self.original).parents[0]
+        self.assertEqual(self.google.drive.file(piece_folder).parents, (self.scores(),))
+        self.assertEqual(self.names_in(piece_folder), ["乾淨", "有弓法"])
+        self.assertEqual(self.google.drive.file(edition["drive_folder_id"]).parents, (piece_folder,))
+        self.assertEqual(self.names_in(self.original), ["花好月圓 總譜.pdf"])
+        self.assertEqual(self.names_in(edition["drive_folder_id"]), [
+            "花好月圓 二胡I.pdf", "花好月圓 梆笛.pdf", "花好月圓 練習.pdf", "花好月圓 總譜.pdf",
+        ])
+        parts = [row for row in records(self.google, SHEET_PARTS) if row["edition_id"] == edition["id"]]
+        self.assertEqual(len(parts), 3)
+        piece = next(row for row in records(self.google, SHEET_PIECES) if row["id"] == "p1")
+        self.assertEqual(piece["active_edition_id"], "e1")
+
+    def test_another_edition_needs_a_name(self):
+        plan = self.plan()
+        song = self.as_edition(plan, name="")
+        self.assertFalse(song_edition_names(plan, song).ok)
+        before = self.google.sheets.rows(SHEET_EDITIONS)
+        with self.assertRaises(CatalogError) as caught:
+            self.register(plan)
+        self.assertIs(caught.exception.kind, CatalogErrorKind.EDITION_NAME)
+        self.assertEqual(self.google.sheets.rows(SHEET_EDITIONS), before)
+        self.assertEqual(records(self.google, SHEET_PIECES)[1:], [])
+
+    def test_the_original_edition_without_a_name_needs_one_too(self):
+        plan = self.plan()
+        song = self.as_edition(plan, original="")
+        self.assertFalse(song_edition_names(plan, song).ok)
+        with self.assertRaises(CatalogError) as caught:
+            self.register(plan)
+        self.assertIs(caught.exception.kind, CatalogErrorKind.EDITION_NAME)
+
+    def test_two_editions_cannot_share_a_name(self):
+        plan = self.plan()
+        song = self.as_edition(plan, name="乾淨", original="乾淨")
+        self.assertTrue(song_edition_names(plan, song).same)
+        with self.assertRaises(CatalogError):
+            self.register(plan)
+
+    def test_registered_as_another_edition_it_is_not_a_clash(self):
+        plan = self.plan()
+        song = self.as_edition(plan)
+        song.title = ""
+        self.assertFalse(song_clash(plan, song))
+
+    def test_after_an_interruption_the_second_edition_still_lands_in_the_piece_folder(self):
+        plan = self.plan()
+        self.as_edition(plan)
+        # 第 1 次建資料夾是 setUp 的「樂譜」，第 2 次是曲目資料夾，第 3 次是新版本的資料夾
+        self.google.drive.fail_create_folder(3, CatalogErrorKind.OFFLINE)
+        with self.assertRaises(CatalogError):
+            self.register(plan)
+        catalog = self.another_computer()
+        replanned = self.plan(catalog)
+        self.assertTrue(self.song(replanned, "花好月圓").registered)
+        self.register(replanned, catalog)
+        edition = self.new_edition()
+        piece_folder = self.google.drive.file(self.original).parents[0]
+        self.assertEqual(self.names_in(piece_folder), ["乾淨", "有弓法"])
+        self.assertEqual(len(self.names_in(edition["drive_folder_id"])), 4)
+        self.assertEqual(self.names_in(self.scores()), ["將軍令", "花好月圓（彭修文 編曲）"])
+
+    def test_retrying_after_a_lost_piece_folder_response_makes_no_second_piece_folder(self):
+        plan = self.plan()
+        self.as_edition(plan)
+        pending = PendingBulkRegister(plan, self.root)
+        self.google.drive.fail_create_folder(2, CatalogErrorKind.OFFLINE, applied=True)
+        with self.assertRaises(CatalogError):
+            self.catalog.bulk_register(pending)
+        self.catalog.bulk_register(pending)
+        self.assertEqual(self.names_in(self.scores()), ["將軍令", "花好月圓（彭修文 編曲）"])
+        piece_folder = self.google.drive.file(self.original).parents[0]
+        self.assertEqual(self.names_in(piece_folder), ["乾淨", "有弓法"])
+        self.assertEqual(len(records(self.google, SHEET_EDITIONS)), 3)
+
+    def test_a_kept_copy_can_be_remarked_as_having_bowings(self):
+        plan = self.plan()
+        self.song(plan, "將軍令").bowings = True
+        self.as_edition(plan).bowings = True
+        self.register(plan)
+        notes = {row["piece_id"]: row["notes"] for row in records(self.google, SHEET_EDITIONS) if row["id"] != "e1"}
+        self.assertEqual(sorted(notes.values()), ["有弓法", "有弓法"])
+
+    def test_without_the_remark_the_notes_stay_empty(self):
+        self.register(self.plan())
+        self.assertEqual({row["notes"] for row in records(self.google, SHEET_EDITIONS)}, {""})
 
 
 class TestResend(BulkTestCase):

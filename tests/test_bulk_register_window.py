@@ -14,9 +14,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QLineEdit, QMessageBox, QPushButton
 
-from core.catalog_constants import SHEET_PIECES
+from core.catalog_constants import SHEET_EDITIONS, SHEET_PIECES
 from core.locale import t
 from services.catalog_service import CatalogService
 from tests.test_catalog_window import WritesTestCase
@@ -31,10 +31,10 @@ class BulkWindowTestCase(WritesTestCase):
         super().setUp()
         self.concert = self.google.drive.add_folder("113-1公演樂譜")
         moon = self.google.drive.add_folder("《花好月圓》", self.concert)
-        self.google.drive.add_file("花好月圓 總譜.pdf", moon)
-        self.google.drive.add_file("花好月圓 梆笛.pdf", moon)
+        self.google.drive.add_file("花好月圓 總譜.pdf", moon, content="花好月圓 總譜.pdf".encode())
+        self.google.drive.add_file("花好月圓 梆笛.pdf", moon, content="花好月圓 梆笛.pdf".encode())
         general = self.google.drive.add_folder("將軍令", self.concert)
-        self.google.drive.add_file("將軍令-琵琶.pdf", general)
+        self.google.drive.add_file("將軍令-琵琶.pdf", general, content="將軍令-琵琶.pdf".encode())
 
     def press_register_old_scores(self, window, folder_text: str, review=None):
         """按工具列的「舊譜批次登記…」，填 folder_text；對照表開著時以 review(dialog) 操作後按「登記」"""
@@ -95,6 +95,44 @@ class TestReviewDialog(unittest.TestCase):
         self.assertFalse(button.isEnabled())
         dialog.cards()[0].setChecked(False)
         self.assertFalse(button.isEnabled())
+
+
+class TestLookalikeCard(unittest.TestCase):
+    """看起來跟譜庫裡的同一首的卡片：登記成另一個版本時名稱沒填不能登記；「有弓法」寫回計畫"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        from fake_google_catalog import FakeGoogle
+        from test_catalog_service import add_row, empty_catalog
+        google = FakeGoogle()
+        empty_catalog(google)
+        add_row(google, SHEET_PIECES, id="p1", title="將軍令", active_edition_id="e1")
+        add_row(google, SHEET_EDITIONS, id="e1", piece_id="p1", edition_label="乾淨")
+        concert = google.drive.add_folder("113-1公演樂譜")
+        google.drive.add_file("琵琶.pdf", google.drive.add_folder("將軍令", concert))
+        self.plan = CatalogService(google.sheets, google.drive).bulk_register_plan(concert)
+        self.dialog = BulkRegisterDialog(self.plan)
+        self.addCleanup(self.dialog.deleteLater)
+        self.card = self.dialog.cards()[0]
+        self.button = next(b for b in self.dialog.findChildren(QPushButton) if b.text() == t("bulk.confirm"))
+
+    def test_another_edition_needs_a_name_before_registering(self):
+        self.assertFalse(self.card.isChecked())
+        self.card.setChecked(True)
+        self.card.keep_as.setCurrentIndex(self.card.keep_as.findData("p1"))
+        self.assertEqual(self.plan.songs[0].edition_of, "p1")
+        self.assertFalse(self.button.isEnabled())
+        name = self.card.edition_fields.findChildren(QLineEdit)[0]
+        name.setText("有弓法")
+        self.assertEqual(self.plan.songs[0].edition.name, "有弓法")
+        self.assertTrue(self.button.isEnabled())
+
+    def test_the_bowings_box_marks_the_song(self):
+        self.card.bowings_box.setChecked(True)
+        self.assertTrue(self.plan.songs[0].bowings)
 
 
 if __name__ == "__main__":
