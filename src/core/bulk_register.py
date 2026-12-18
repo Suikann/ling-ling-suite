@@ -14,7 +14,8 @@
 同一份譜在譜庫裡只有一個位置：內容（MD5）跟譜庫裡的檔（BulkFile.in_catalog）或這次前面勾選的曲目裡要收的檔相同的
 跳過，不複製、不登記（mark_twins 依目前的勾選算出 BulkFile.twin）；每份都相同的曲目整首跳過（BulkSong.identical）。
 看起來跟譜庫裡的同一首而內容不同的（BulkSong.alike）由譜務挑：不勾（留譜庫裡那份），或收成新的曲目，或收成那首的
-另一個版本（BulkSong.edition_of；名稱規則同新建版本，song_edition_names）。泠靈不判斷哪份有弓法。
+另一個版本（BulkSong.edition_of；名稱規則同新建版本，song_edition_names），或取代那首某個版本的譜（BulkSong.replaces：
+同聲部的換成新收的複本、版本沒有的聲部新增、其餘不動，replacement 列出哪些換掉、新增、不動）。泠靈不判斷哪份有弓法。
 
 使用範例：
     from core.bulk_register import BulkPlan, mark_twins, recognize_files, song_clash, song_edition_names, song_title
@@ -23,6 +24,7 @@
     clash = song_clash(plan, song)                              # 跟譜庫或計畫裡另一首分不出來時為 True
     mark_twins(plan)                                            # 勾選改了：重算要跳過的檔
     song_edition_names(plan, song).ok                           # 收成另一個版本時名稱合不合
+    replacement(plan, song).swapped                             # 取代版本的譜時換掉哪些登記
 
 譜庫服務讀計畫與寫入時用的純計算也在這裡：看起來同一首的譜庫曲目（alike_pieces）、資料夾的各層上層（folders_above）、
 寫入前一刻檢查收成另一個版本的名稱（bulk_named_editions）。
@@ -36,8 +38,11 @@ from core.catalog_display import (
     NEW_EDITION, EditionNames, current_edition_names, edition_names, indistinct_piece, text_key,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
-from core.catalog_models import Composer, DriveFile, Edition, EditionFields, Part, Piece
+from core.catalog_models import (
+    Composer, DriveFile, Edition, EditionFields, Movement, Part, Piece, is_true, sort_order_key,
+)
 from core.constants import OTHER_SECTION, OrchestraType
+from core.locale import get_available_locales, t_in
 from core.sections import detect_section
 from core.template_engine import detect_score_index, extract_instruments_from_filenames
 from core.voice_names import instrument_key, voice_key
@@ -66,6 +71,8 @@ class BulkFile:
         done: 複本已經在譜庫裡（上一次已複製）
         in_catalog: 譜庫裡內容（MD5）相同的檔的 ID（計畫讀出時填，不含這首自己上一次的複本）；沒有時為空字串
         twin: 內容相同、所以跳過時，相同的那份的 ID（譜庫裡的，或這次前面要收的原檔）；要收時為空字串（mark_twins 算）
+        copied: 版本 ID → 那個版本資料夾裡檔名與內容都相同、沒登記的檔（上一次取代那個版本的譜、複製了還沒登記）；
+            取代那個版本時當成已複製，登記它，不再複製
     """
     file: DriveFile
     path: Tuple[str, ...]
@@ -75,6 +82,7 @@ class BulkFile:
     done: bool = False
     in_catalog: str = ""
     twin: str = ""
+    copied: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -97,7 +105,8 @@ class BulkSong:
         edition_of: 登記成這首譜庫曲目的另一個版本（曲目 ID）；空字串時登記成新的曲目
         edition: 登記成另一個版本時新版本的名稱、出版社、年份（名稱必填）
         named: 登記成另一個版本時，那首曲目原本沒有名稱的版本要補上的：版本 ID → 欄位
-        bowings: 備註「有弓法」（寫進新版本的備註欄）
+        bowings: 備註「有弓法」（寫進新版本的備註欄；取代版本的譜時加進或拿掉那個版本備註欄的「有弓法」）
+        replaces: 取代這個譜庫版本（整首）登記的譜（版本 ID）；空字串時不取代
     """
     folder: DriveFile
     title: str
@@ -115,6 +124,7 @@ class BulkSong:
     edition: EditionFields = field(default_factory=EditionFields)
     named: Dict[str, EditionFields] = field(default_factory=dict)
     bowings: bool = False
+    replaces: str = ""
 
     @property
     def registered(self) -> bool:
@@ -128,8 +138,8 @@ class BulkSong:
 
     @property
     def remaining(self) -> List[BulkFile]:
-        """還要複製的檔（內容相同而跳過的不算）"""
-        return [f for f in self.files if not f.done and not f.twin]
+        """還要複製的檔（內容相同而跳過的、取代版本的譜時上一次已複製的不算）"""
+        return [f for f in self.files if not f.done and not f.twin and not (self.replaces and self.replaces in f.copied)]
 
     @property
     def recognised(self) -> List[BulkFile]:
@@ -154,12 +164,15 @@ class BulkSong:
 
 @dataclass
 class BulkPlan:
-    """舊譜批次登記的計畫：公演資料夾、每首曲目，與畫面檢查分不分得出來、版本名稱要的曲目、作曲家與版本"""
+    """舊譜批次登記的計畫：公演資料夾、每首曲目，與畫面檢查分不分得出來、版本名稱、取代版本的譜要的曲目、作曲家、
+    版本、分譜與樂章"""
     folder: DriveFile
     songs: List[BulkSong] = field(default_factory=list)
     pieces: List[Piece] = field(default_factory=list)
     composers: List[Composer] = field(default_factory=list)
     editions: List[Edition] = field(default_factory=list)
+    parts: List[Part] = field(default_factory=list)
+    movements: List[Movement] = field(default_factory=list)
 
     @property
     def chosen(self) -> List[BulkSong]:
@@ -224,13 +237,14 @@ def mark_twins(plan: BulkPlan) -> None:
     """依目前的勾選標出每份檔要不要跳過（BulkFile.twin）：同一份譜在譜庫裡只有一個位置
 
     依計畫的順序，內容跟譜庫裡的檔相同（in_catalog）、或跟前面勾選（或上一次已登記）的曲目裡要收的檔相同的跳過。
-    已經複製好的檔、上一次已登記成分譜的檔（登記指向它的複本）不跳過。勾選或欄位改了之後再算一次。
+    已經複製好的檔、上一次已登記成分譜的檔（登記指向它的複本）、取代版本的譜時上一次已複製到那個版本資料夾的檔不跳過。
+    勾選或欄位改了之後再算一次。
     """
     kept: Dict[str, str] = {}
     for song in plan.songs:
         counted = song.selected or song.registered
         for file in song.files:
-            if file.done or (song.registered and file.target_id):
+            if file.done or (song.registered and file.target_id) or (song.replaces and song.replaces in file.copied):
                 file.twin = ""
             else:
                 file.twin = file.in_catalog or (kept.get(file.file.md5, "") if file.file.md5 else "")
@@ -239,10 +253,15 @@ def mark_twins(plan: BulkPlan) -> None:
 
 
 def song_clash(plan: BulkPlan, song: BulkSong) -> bool:
-    """要登記的曲目跟譜庫裡已有的、或計畫裡前面另一首要登記的分不出來（曲名、作曲家、編曲者與區別都相同）
+    """要登記的曲目跟譜庫裡已有的、或計畫裡前面另一首要登記的分不出來（曲名、作曲家、編曲者與區別都相同）；
+    取代版本的譜時，計畫裡前面另一首要取代同一個版本
 
     上一次已經登記的曲目（只補複製）與登記成譜庫曲目另一個版本的不算。
     """
+    if song.replaces:
+        return any(
+            other.replaces == song.replaces for other in plan.chosen[:_index(plan.chosen, song)] if other is not song
+        )
     if song.registered or song.edition_of:
         return False
     if indistinct_piece(song.title, song.composer, song.arranger, song.distinction, plan.pieces, plan.composers):
@@ -251,7 +270,7 @@ def song_clash(plan: BulkPlan, song: BulkSong) -> bool:
     for other in plan.chosen:
         if other is song:
             return False
-        if not other.registered and not other.edition_of and song_key(other) == wanted:
+        if not other.registered and not other.edition_of and not other.replaces and song_key(other) == wanted:
             return True
     return False
 
@@ -271,6 +290,77 @@ def song_edition_names(plan: BulkPlan, song: BulkSong) -> EditionNames:
     ))
     names[NEW_EDITION] = song.edition.name
     return edition_names(names, {NEW_EDITION, *(e.id for e in existing)})
+
+
+def _index(songs: Sequence[BulkSong], song: BulkSong) -> int:
+    """song 在 songs 裡的位置（以物件認）；不在裡面時為 songs 的長度"""
+    return next((i for i, other in enumerate(songs) if other is song), len(songs))
+
+
+@dataclass(frozen=True)
+class Replacement:
+    """取代一個版本（整首）的譜時登記怎麼變
+
+    Attributes:
+        swapped: 換掉：新收的檔與它要換掉登記的分譜列（那列原本登記了檔，舊檔丟進 Drive 垃圾桶）
+        added: 新增：新收的檔，版本整首沒有這個聲部（或總譜列）時新增一列，有列而沒登記檔時登記上去
+        kept: 不動：版本整首沒對到新收的檔的列，與各樂章的列（樂章的列一律不換），依整首在前、排序欄的順序
+    """
+    swapped: List[Tuple[BulkFile, Part]] = field(default_factory=list)
+    added: List[BulkFile] = field(default_factory=list)
+    kept: List[Part] = field(default_factory=list)
+
+
+def replacement(plan: BulkPlan, song: BulkSong) -> Replacement:
+    """取代 song.replaces 那個版本的譜時，每份要登記的檔（song.recognised）對到版本整首的哪一列
+
+    總譜對總譜列，聲部以同一聲部的規則（core/voice_names.py）對分譜列（同一聲部有幾列時認排在前面那一列）。
+    內容相同而跳過的檔不登記，它的聲部那列不動。換掉與新增都是總譜在前、其餘依檔案順序。不是取代時為空的。
+    """
+    if not song.replaces:
+        return Replacement()
+    rows = sorted(
+        (p for p in plan.parts if p.edition_id == song.replaces),
+        key=lambda p: (bool(p.movement_id), sort_order_key(p.sort_order)),
+    )
+    whole = [p for p in rows if not p.movement_id]
+    score = next((p for p in whole if is_true(p.is_score)), None)
+    voices: Dict[str, Part] = {}
+    for part in whole:
+        if not is_true(part.is_score) and part.instrument_name.strip():
+            voices.setdefault(voice_key(part.instrument_name), part)
+    result = Replacement()
+    matched: Set[int] = set()
+    for file in sorted(song.recognised, key=lambda f: f.role is not FileRole.SCORE):
+        part = score if file.role is FileRole.SCORE else voices.get(voice_key(file.voice))
+        if part is not None:
+            matched.add(id(part))
+        if part is not None and part.drive_file_id.strip():
+            result.swapped.append((file, part))
+        else:
+            result.added.append(file)
+    result.kept.extend(p for p in rows if id(p) not in matched)
+    return result
+
+
+def bowings_marked(notes: str) -> bool:
+    """版本的備註欄有沒有「有弓法」（任一種介面語言的寫法，以頓號或逗號隔開的一項）"""
+    remarks = {t_in(locale, "bulk.bowings") for locale in get_available_locales()}
+    return any(item in remarks for item in _note_items(notes))
+
+
+def with_bowings(notes: str, locale: str, marked: bool) -> str:
+    """備註欄加上或拿掉「有弓法」（照譜庫目錄的語言 locale 寫；拿掉時各語言的寫法都拿掉），其餘的備註照舊"""
+    remarks = {t_in(code, "bulk.bowings") for code in get_available_locales()}
+    items = [item for item in _note_items(notes) if item not in remarks]
+    if marked:
+        items.append(t_in(locale, "bulk.bowings"))
+    return t_in(locale, "bulk.list_separator").join(items)
+
+
+def _note_items(notes: str) -> List[str]:
+    """備註欄以頓號或逗號隔開的各項（去掉前後空白與空的）"""
+    return [item.strip() for item in notes.replace("、", ",").split(",") if item.strip()]
 
 
 def _batch_names(songs: Iterable[BulkSong]) -> Dict[str, str]:

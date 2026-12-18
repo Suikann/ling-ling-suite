@@ -7,7 +7,7 @@
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from core.catalog_constants import DEPOSIT_PENDING
+from core.catalog_constants import CATALOG_TRUE_VALUES, DEPOSIT_PENDING
 from core.models import Headcount
 from core.voice_names import voice_key
 
@@ -15,6 +15,11 @@ from core.voice_names import voice_key
 def _same_group(row_group_id: str, row_group: str, group_id: str, group_name: str) -> bool:
     """紀錄的一列是不是這個群組的：列有群組 ID 時比 ID（同名的群組分得開、改名後也認得），沒有時（舊的列）比群組名稱"""
     return row_group_id == group_id if row_group_id else row_group == group_name
+
+
+def is_true(value: str) -> bool:
+    """試算表是非欄的值是否為「是」（寫法見 CATALOG_TRUE_VALUES）"""
+    return value.strip().upper() in CATALOG_TRUE_VALUES
 
 
 def sort_order_key(value: str) -> Tuple[int, int]:

@@ -61,7 +61,7 @@ from dataclasses import fields, replace
 from typing import Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Type, TypeVar
 
 from core.catalog_constants import (
-    CATALOG_TRUE, CATALOG_TRUE_VALUES, CLUB_SETTING_MISC_FOLDER, CLUB_SETTING_PUBLISHING_PLATFORM,
+    CATALOG_TRUE, CLUB_SETTING_MISC_FOLDER, CLUB_SETTING_PUBLISHING_PLATFORM,
     CLUB_SETTING_SCORES_FOLDER, DEPOSIT_PENDING, DRIVE_FOLDER_MIME,
     DRIVE_PDF_MIME, DRIVE_ROOT_ALIAS,
     DRIVE_SPREADSHEET_MIME, PUBLISHING_PLATFORM_NAMES, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_DURATIONS,
@@ -70,7 +70,7 @@ from core.catalog_constants import (
 )
 from core.bulk_register import (
     BulkFile, BulkPlan, BulkResult, BulkSong, FileRole, alike_pieces, bulk_named_editions, folders_above, mark_twins,
-    recognize_files, song_key, song_title,
+    recognize_files, song_key, song_title, with_bowings,
 )
 from core.catalog_display import (
     NEW_EDITION, composer_name, current_edition_names, edition_folder_name, edition_names, indistinct_piece,
@@ -89,7 +89,7 @@ from core.catalog_models import (
     CatalogOverview, CatalogPlace, Composer, DepositLogEntry, DriveFile, DriveRevision, Edition, EditionFields,
     EditionFiles,
     EditionPage, FolderContents, FolderPdf, InstrumentationLogEntry, LinkTargets, ListedVoice, Movement, Part,
-    Performance, Piece, PieceDetail, PieceListing, Registration, SectionMapEntry, sort_order_key,
+    Performance, Piece, PieceDetail, PieceListing, Registration, SectionMapEntry, is_true, sort_order_key,
 )
 from core.catalog_revert import RevertRow, revert_rows
 from core.catalog_sync import (
@@ -191,11 +191,6 @@ def _records(rows: List[List[str]], sheet: str) -> List[Dict[str, str]]:
     return [record for _, record in _numbered_records(rows, sheet)]
 
 
-def _is_true(value: str) -> bool:
-    """是非欄的值是否為「是」（寫法見 CATALOG_TRUE_VALUES）"""
-    return value.strip().upper() in CATALOG_TRUE_VALUES
-
-
 def _count(value: str, allow_zero: bool = False) -> Optional[int]:
     """人數或秒數欄的值；空白或不是正整數時為 None
 
@@ -216,7 +211,7 @@ def _voice_parts(parts: List[Tuple[int, Part]]) -> List[Tuple[int, Part]]:
     voices = []
     for row, part in sorted(parts, key=lambda pair: sort_order_key(pair[1].sort_order)):
         key = voice_key(part.instrument_name)
-        if _is_true(part.is_score) or not part.instrument_name.strip() or key in seen:
+        if is_true(part.is_score) or not part.instrument_name.strip() or key in seen:
             continue
         seen.add(key)
         voices.append((row, part))
@@ -225,7 +220,7 @@ def _voice_parts(parts: List[Tuple[int, Part]]) -> List[Tuple[int, Part]]:
 
 def _score_part(parts: List[Tuple[int, Part]]) -> Optional[Tuple[int, Part]]:
     """一處的總譜列與列號：有幾列時只認排在前面那一列；沒有時為 None"""
-    return next(((row, part) for row, part in parts if _is_true(part.is_score)), None)
+    return next(((row, part) for row, part in parts if is_true(part.is_score)), None)
 
 
 def _register_row(batch: "_Batch", target: Tuple[int, Part], file: DriveFile) -> str:
@@ -244,7 +239,7 @@ def _registered_by(part: Part, entry: DepositLogEntry) -> bool:
     return (
         (part.edition_id, part.movement_id) == (entry.edition_id, entry.movement_id)
         and part.drive_file_id.strip() == entry.drive_file_id
-        and (_is_true(part.is_score) or voice_key(part.instrument_name) == voice_key(entry.voice))
+        and (is_true(part.is_score) or voice_key(part.instrument_name) == voice_key(entry.voice))
     )
 
 
@@ -283,7 +278,7 @@ def _relocation(file: DriveFile, folder_id: str) -> Tuple[str, List[str]]:
 def _headcount(part: Part) -> Headcount:
     """分譜列記的人數（整理過）；最少欄的「0」是 0，空白是留空"""
     return Headcount(
-        _count(part.headcount_min, allow_zero=True), _count(part.headcount_max), _is_true(part.headcount_open_ended),
+        _count(part.headcount_min, allow_zero=True), _count(part.headcount_max), is_true(part.headcount_open_ended),
     ).normalized()
 
 
@@ -589,7 +584,7 @@ class _PlaceTables:
         names: Dict[str, str] = {}
         for _, part in self._parts:
             edition = self.editions.get(part.edition_id)
-            if edition is None or _is_true(part.is_score) or not part.instrument_name.strip():
+            if edition is None or is_true(part.is_score) or not part.instrument_name.strip():
                 continue
             key = instrument_key(part.instrument_name)
             names.setdefault(key, instrument_name(part.instrument_name))
@@ -944,6 +939,7 @@ class PendingRegistration:
 
     def __init__(
         self, edition_id: str, movement_id: str, voices: Mapping[str, DriveFile], score: Optional[DriveFile] = None,
+        add_voices: bool = False,
     ):
         """
         Args:
@@ -951,11 +947,13 @@ class PendingRegistration:
             movement_id: 樂章 ID；整首為空字串
             voices: 聲部（譜庫的寫法）與要登記給它的檔
             score: 要登記給總譜列的檔；不登記時為 None
+            add_voices: 那處沒有的聲部新增一列登記（舊譜批次登記取代版本的譜）；False 時丟出已經不在譜庫
         """
         self.edition_id = edition_id
         self.movement_id = movement_id
         self.voices: Dict[str, DriveFile] = dict(voices)
         self.score = score
+        self.add_voices = add_voices
         # 被換掉、還沒丟進垃圾桶的舊檔
         self.replaced: List[str] = []
 
@@ -963,6 +961,20 @@ class PendingRegistration:
 def _row_of(numbered: Sequence[Tuple[int, Piece]], piece_id: str) -> int:
     """曲目 piece_id 的列號"""
     return next(row for row, piece in numbered if piece.id == piece_id)
+
+
+def _mark_copied(
+    song: BulkSong, editions: Sequence[Edition], stored: Mapping[str, Sequence[Tuple[DriveFile, Set[str]]]],
+    registered: Set[str],
+) -> None:
+    """記下每份檔在哪些版本資料夾（含子資料夾）裡有檔名與內容都相同、沒登記的檔（BulkFile.copied）"""
+    folders = {e.drive_folder_id: e.id for e in editions if e.drive_folder_id}
+    for file in song.files:
+        for copy, above in stored.get(file.file.md5, ()) if file.file.md5 else ():
+            if copy.id in registered or copy.name != file.file.name:
+                continue
+            for folder_id in sorted(above & folders.keys()):
+                file.copied.setdefault(folders[folder_id], copy.id)
 
 
 class PendingBulkRegister:
@@ -988,6 +1000,8 @@ class PendingBulkRegister:
         self._folder_ids: Dict[Tuple[str, Tuple[str, ...]], str] = {}
         # 登記成另一個版本的曲目建版本資料夾（與還沒有的曲目資料夾）用的 ID：來源資料夾 ID → ID
         self._edition_folders: Dict[str, _EditionFolderIds] = {}
+        # 取代版本的譜的曲目複製好之後的登記（記著換掉、還沒丟進垃圾桶的舊檔）：來源資料夾 ID → 登記
+        self._registrations: Dict[str, PendingRegistration] = {}
 
 
 class PendingReorganize:
@@ -2012,7 +2026,8 @@ class CatalogService:
     def register_files(self, pending: PendingRegistration) -> None:
         """把檔登記到一處的聲部與總譜列，換掉的舊檔丟進 Drive 垃圾桶
 
-        寫入前一刻讀分譜工作表找列號，所有登記以一個請求寫入（已經登記同一份的不再寫）；這處還沒有總譜列時新增一列。
+        寫入前一刻讀分譜工作表找列號，所有登記以一個請求寫入（已經登記同一份的不再寫）；這處還沒有總譜列時新增一列，
+        add_voices 時沒有的聲部也新增一列（排在最後；重送時列已經在了就登記到那列，不新增第二列）。
         登記寫好之後才丟舊檔，所以中途失敗時舊檔還在：登記還沒改，或登記已改、舊檔還沒丟，以同一個 pending 重送即補齊
         （回應沒收到而其實已寫入時，重送不再寫，照樣丟掉記下的舊檔）。
 
@@ -2031,10 +2046,18 @@ class CatalogService:
             score = _score_part(here)
             batch = _Batch({SHEET_PARTS: rows}, self._draw_ids)
             targets = []
+            order = max((int(part.sort_order) for _, part in here if part.sort_order.strip().isdigit()), default=0)
             for voice, file in pending.voices.items():
-                if voice_key(voice) not in voices:
+                if voice_key(voice) in voices:
+                    targets.append((voices[voice_key(voice)], file))
+                elif pending.add_voices:
+                    order += 1
+                    batch.add(SHEET_PARTS, {
+                        "edition_id": pending.edition_id, "movement_id": pending.movement_id, "instrument_name": voice,
+                        "sort_order": str(order), "drive_file_id": file.id, "file_name": file.name,
+                    })
+                else:
                     raise CatalogError(CatalogErrorKind.GONE, f"voice {voice} is no longer in the catalog")
-                targets.append((voices[voice_key(voice)], file))
             if pending.score is not None and score is None:
                 _add_score_row(batch, pending.edition_id, pending.movement_id, pending.score)
             elif pending.score is not None:
@@ -2809,7 +2832,8 @@ class CatalogService:
         已經從某個子資料夾登記過的（版本的複製來源資料夾是它）帶著那個版本與曲目，譜庫裡已有的複本標成做完。
         每份 PDF 跟譜庫裡的檔（在「樂譜」或版本資料夾底下、或登記成分譜的；不含「雜項」與這首自己上一次的複本）比對 MD5，
         相同的記在 in_catalog，再以 mark_twins 標出要跳過的；每份都相同的曲目不勾。還沒登記的曲目跟譜庫裡的曲目曲名相同、
-        或有相同的檔時記在 alike、不勾，由譜務挑。
+        或有相同的檔時記在 alike、不勾，由譜務挑；譜庫版本資料夾裡檔名與內容都相同、沒登記的檔記在 copied
+        （上一次取代那個版本的譜、複製了還沒登記的：再取代一次時登記它，不再複製）。
         列出工作表名稱與讀試算表各一次；Drive 取公演資料夾一次，每個資料夾列出一次，登記過的曲目另外取曲目資料夾一次，
         譜庫裡的檔以列出全部資料夾與全部 PDF 兩次查詢取得（逐頁），不隨曲目數增加。
 
@@ -2823,13 +2847,14 @@ class CatalogService:
             CatalogError: 公演資料夾譜庫帳號看不到（沒分享、網址填錯或不是資料夾）時為沒分享給譜庫帳號；其他讀不到
         """
         folder = self._shared_folder(folder_id)
-        settings, (piece_rows, composer_rows, edition_rows, part_rows), _ = self._club_settings_with(
-            SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS,
+        settings, (piece_rows, composer_rows, edition_rows, part_rows, movement_rows), _ = self._club_settings_with(
+            SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS, optional=(SHEET_MOVEMENTS,),
         )
         pieces = _models(piece_rows, SHEET_PIECES, Piece)
         composers = _models(composer_rows, SHEET_COMPOSERS, Composer)
         editions = _models(edition_rows, SHEET_EDITIONS, Edition)
         parts = _models(part_rows, SHEET_PARTS, Part)
+        movements = _models(movement_rows, SHEET_MOVEMENTS, Movement)
         known = _used_voice_names(part_rows)
         sources = {e.source_folder_id: e for e in editions if e.source_folder_id}
         songs = []
@@ -2856,14 +2881,20 @@ class CatalogService:
                     copy.id for copy, above in stored.get(file.file.md5, ())
                     if not (song.target_folder_id and song.target_folder_id in above)
                 ), "") if file.file.md5 else ""
-        plan = BulkPlan(folder, songs, pieces, composers, editions)
+        plan = BulkPlan(folder, songs, pieces, composers, editions, parts, movements)
         mark_twins(plan)
+        registered = {p.drive_file_id for p in parts if p.drive_file_id}
         for song in songs:
-            if song.identical:
+            if song.registered:
+                continue
+            _mark_copied(song, editions, stored, registered)
+            # 每份都相同、但有總譜或聲部的複本還沒登記：上一次取代版本的譜做到一半，照樣列出看起來相同的曲目
+            halfway = any(f.copied for f in song.files if f.role is not FileRole.UNRECOGNISED)
+            if song.identical and not halfway:
                 song.selected = False
-            elif not song.registered:
+            else:
                 song.alike = alike_pieces(song, pieces, editions, parts, stored)
-                song.selected = song.selected and not song.alike
+                song.selected = song.selected and not song.alike and not song.identical
         mark_twins(plan)
         return plan
 
@@ -2880,6 +2911,10 @@ class CatalogService:
         照原本的子資料夾一份一份複製。認不出的 PDF 照樣複製、不登記，之後在版本頁登記。內容相同而跳過的檔不複製、不登記。
         收成譜庫曲目另一個版本的（song.edition_of）不新增曲目：同一次寫入新增版本列（名稱、出版社、年份）並補上原本的
         版本的名稱（名稱規則同新建版本），版本資料夾是曲目資料夾裡以版本名稱命名的子資料夾（原本的資料夾改名收進去）。勾了「有弓法」的，新版本的備註欄寫「有弓法」。
+        取代譜庫某個版本的譜的（song.replaces）不新增曲目與版本：複本照原本的子資料夾放進那個版本的資料夾，複製好之後
+        照「有弓法」加上或拿掉那個版本備註欄的「有弓法」，再以 register_files 登記到版本整首（總譜對總譜列、聲部對同一聲部，
+        沒有的聲部新增一列；樂章的列不動），換掉的舊檔丟進 Drive 垃圾桶。先複製再登記，所以中途停下時登記還沒改：
+        重新算計畫時，版本資料夾裡檔名與內容相同、沒登記的檔就是上一次的複本（BulkFile.copied），登記它、不再複製。
 
         Args:
             pending: 要做的；上一次失敗或取消時傳入同一個
@@ -2891,15 +2926,23 @@ class CatalogService:
 
         Raises:
             CatalogError: 寫不進去或複製失敗，以同一個 pending 再呼叫一次即可補齊；要登記的曲目跟譜庫裡已有的、
-                或彼此分不出來時為分不出來，收成另一個版本的名稱不合時為版本要有不同的名稱，那首曲目已不在譜庫時為
-                已經不在譜庫，三者都什麼都沒寫；沒設定根資料夾時為找不到
+                或彼此分不出來時為分不出來（兩首要取代同一個版本的譜也是），收成另一個版本的名稱不合時為版本要有不同的
+                名稱，那首曲目或要取代的版本已不在譜庫時為已經不在譜庫，都什麼都沒寫；沒設定根資料夾、要取代的版本沒有
+                Drive 資料夾時為找不到
         """
         if not pending.root_folder_id:
             raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
-        self._reserve_bulk_ids(pending)
+        replaced = [song.replaces for song in pending.songs if song.replaces]
+        if len(set(replaced)) < len(replaced):
+            raise CatalogError(CatalogErrorKind.INDISTINCT, "two songs replace the same edition")
         settings, tables, locale = self._club_settings_with(SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS)
         named = dict(zip((SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS), tables))
-        if any(not song.registered for song in pending.songs):
+        editions = {e.id: e for e in _models(named[SHEET_EDITIONS], SHEET_EDITIONS, Edition)}
+        for song in pending.songs:
+            if song.replaces:
+                self._replacement_folders(song, editions)
+        self._reserve_bulk_ids(pending)
+        if any(not song.registered and not song.replaces for song in pending.songs):
             named = self._write_bulk_rows(pending, named, locale)
         pieces = {p.id: p for p in _models(named[SHEET_PIECES], SHEET_PIECES, Piece)}
         editions = {e.id: e for e in _models(named[SHEET_EDITIONS], SHEET_EDITIONS, Edition)}
@@ -2928,7 +2971,51 @@ class CatalogService:
                 file.done = True
                 copied += 1
                 report(copied, total)
+            if song.replaces:
+                self._register_replacement(pending, song, editions.get(song.replaces), locale)
         return BulkResult(len(pending.songs), copied)
+
+    def _replacement_folders(self, song: BulkSong, editions: Mapping[str, Edition]) -> None:
+        """取代版本的譜的曲目：複本放進那個版本的資料夾，照原本的子資料夾（已有同名的就用它）；上一次已複製的檔
+        （copied）以它為複本。重送時已經做過，不送請求
+
+        Raises:
+            CatalogError: 那個版本已不在譜庫時為已經不在譜庫；版本沒有 Drive 資料夾或資料夾已不在時為找不到
+        """
+        if () in song.target_folders:
+            return
+        edition = editions.get(song.replaces)
+        if edition is None:
+            raise CatalogError(CatalogErrorKind.GONE, f"{song.replaces} is no longer in sheet {SHEET_EDITIONS}")
+        if not edition.drive_folder_id or self._live_file(edition.drive_folder_id) is None:
+            raise CatalogError(CatalogErrorKind.NOT_FOUND, f"edition {edition.id} has no folder")
+        folders, _ = self._drive_tree(edition.drive_folder_id)
+        for file in song.files:
+            if song.replaces in file.copied:
+                file.target_id = file.copied[song.replaces]
+        song.target_folder_id = edition.drive_folder_id
+        song.target_folders = {(): edition.drive_folder_id, **folders}
+
+    def _register_replacement(
+        self, pending: PendingBulkRegister, song: BulkSong, edition: Optional[Edition], locale: str,
+    ) -> None:
+        """取代版本的譜的曲目複製好之後：照「有弓法」改版本的備註，再把複本登記到版本整首的聲部與總譜列
+        （register_files：沒有的聲部新增一列，換掉的舊檔丟進 Drive 垃圾桶）；中途失敗時以同一個 pending 重送即補齊"""
+        if edition is not None:
+            notes = with_bowings(edition.notes, locale, song.bowings)
+            if notes != edition.notes.strip():
+                self.update_record(SHEET_EDITIONS, edition.id, {"notes": notes})
+        registration = pending._registrations.get(song.folder.id)
+        if registration is None:
+            score = next((f for f in song.recognised if f.role is FileRole.SCORE), None)
+            registration = PendingRegistration(
+                song.replaces, "",
+                {f.voice: DriveFile(f.target_id, f.file.name) for f in song.recognised if f.role is FileRole.VOICE},
+                DriveFile(score.target_id, score.file.name) if score is not None else None,
+                add_voices=True,
+            )
+            pending._registrations[song.folder.id] = registration
+        self.register_files(registration)
 
     def _shared_folder(self, folder_id: str) -> DriveFile:
         """公演資料夾；譜庫帳號看不到（找不到、在垃圾桶裡或不是資料夾）時丟出沒分享給譜庫帳號"""
@@ -2994,8 +3081,8 @@ class CatalogService:
             song.title, song.arranger, song.distinction = piece.title, piece.arranger, piece.distinction
             song.composer = composer_name(piece, composers)
         here = [p for p in parts if p.edition_id == edition.id and not p.movement_id]
-        score = next((p.drive_file_id for p in here if _is_true(p.is_score)), "")
-        voices = {voice_key(p.instrument_name): p.drive_file_id for p in here if not _is_true(p.is_score)}
+        score = next((p.drive_file_id for p in here if is_true(p.is_score)), "")
+        voices = {voice_key(p.instrument_name): p.drive_file_id for p in here if not is_true(p.is_score)}
         for file in song.files:
             if file.role is FileRole.SCORE:
                 file.target_id = score
@@ -3031,7 +3118,8 @@ class CatalogService:
     def _write_bulk_rows(
         self, pending: PendingBulkRegister, tables: Dict[str, List[List[str]]], locale: str,
     ) -> Dict[str, List[List[str]]]:
-        """以一次寫入新增還沒登記的曲目的作曲家、曲目、版本與分譜列，回傳寫入後的各工作表（給曲目資料夾取名）
+        """以一次寫入新增還沒登記的曲目的作曲家、曲目、版本與分譜列，回傳寫入後的各工作表（給曲目資料夾取名）；
+        取代版本的譜的曲目不在這裡寫（複製好之後才登記，_register_replacement）
 
         先以複製來源資料夾認出上一次其實已寫進去的（回應沒收到），那幾首不再寫。新的曲目跟譜庫裡已有的或彼此分不出來、
         登記成另一個版本的名稱不合（bulk_named_editions）時什麼都不寫。內容相同而跳過的檔不登記。
@@ -3041,7 +3129,7 @@ class CatalogService:
         }
         new = []
         for song in pending.songs:
-            if song.registered:
+            if song.registered or song.replaces:
                 continue
             if song.folder.id in written:
                 song.edition_id = written[song.folder.id].id

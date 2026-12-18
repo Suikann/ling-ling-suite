@@ -3,6 +3,7 @@
 舊譜批次登記的測試：對假 Google 驗證公演資料夾列成的計畫（曲名、認出的聲部、認不出的檔）、照計畫複製進「樂譜」並登記，
 原檔不動、取消勾選的不動、沒分享時說明，以及回應沒收到、中途失敗或取消後再按一次只補缺的
 """
+import hashlib
 import os
 import sys
 import unittest
@@ -10,13 +11,14 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core.bulk_register import FileRole, song_clash, song_edition_names
+from core.bulk_register import FileRole, mark_twins, replacement, song_clash, song_edition_names
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_PARTS, SHEET_PIECES,
+    SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import EditionFields
-from core.constants import LOCALE_ZH_TW
+from core.constants import LOCALE_ZH_TW, OrchestraType
+from core.deposit import DepositAction, DepositSource, GroupSources, plan_group
 from fake_google_catalog import FakeGoogle
 from services.catalog_service import CatalogService, PendingBulkRegister
 from test_catalog_folders import SCORES_KEY, catalog_in
@@ -420,6 +422,259 @@ class TestLookalikes(BulkTestCase):
     def test_without_the_remark_the_notes_stay_empty(self):
         self.register(self.plan())
         self.assertEqual({row["notes"] for row in records(self.google, SHEET_EDITIONS)}, {""})
+
+
+class TestReplace(BulkTestCase):
+    """收成「取代」譜庫裡一個版本的譜：同聲部的換成新收的複本（舊檔丟進垃圾桶），版本沒有的聲部新增，其餘不動"""
+
+    def setUp(self):
+        super().setUp()
+        add_row(self.google, SHEET_PIECES, id="p1", title="花好月圓", arranger="彭修文", active_edition_id="e1")
+        self.folder = self.google.drive.add_folder("花好月圓（彭修文 編曲）", self.catalog.scores_folder(self.root))
+        add_row(self.google, SHEET_EDITIONS, id="e1", piece_id="p1", drive_folder_id=self.folder)
+        add_row(self.google, SHEET_MOVEMENTS, id="m1", piece_id="p1", movement_number="1", name="春")
+        self.old = {
+            voice: self.google.drive.add_file(f"舊 {voice}.pdf", self.folder, content=f"old {voice}".encode())
+            for voice in ("總譜", "梆笛", "琵琶", "二胡I")
+        }
+        add_row(self.google, SHEET_PARTS, id="r1", edition_id="e1", is_score="TRUE",
+                drive_file_id=self.old["總譜"], file_name="舊 總譜.pdf")
+        add_row(self.google, SHEET_PARTS, id="r2", edition_id="e1", instrument_name="梆笛", sort_order="1",
+                drive_file_id=self.old["梆笛"], file_name="舊 梆笛.pdf")
+        add_row(self.google, SHEET_PARTS, id="r3", edition_id="e1", instrument_name="琵琶", sort_order="2",
+                drive_file_id=self.old["琵琶"], file_name="舊 琵琶.pdf")
+        add_row(self.google, SHEET_PARTS, id="r4", edition_id="e1", movement_id="m1", instrument_name="二胡I",
+                sort_order="1", drive_file_id=self.old["二胡I"], file_name="舊 二胡I.pdf")
+
+    def replacing(self, plan, edition_id: str = "e1"):
+        """把「花好月圓」勾選、收成取代 edition_id 的譜，「將軍令」不勾"""
+        self.song(plan, "將軍令").selected = False
+        song = self.song(plan, "花好月圓")
+        song.selected = True
+        song.replaces = edition_id
+        mark_twins(plan)
+        return song
+
+    def part(self, row_id: str) -> dict:
+        """分譜工作表 row_id 那一列"""
+        return next(row for row in records(self.google, SHEET_PARTS) if row["id"] == row_id)
+
+    def copy_in_folder(self, name: str) -> str:
+        """版本資料夾裡名稱是 name 的檔的 ID"""
+        return next(f.id for f in self.google.drive.children(self.folder) if f.name == name)
+
+    def assert_replaced_once(self):
+        """取代做完一次：總譜與梆笛換成複本、舊檔進垃圾桶，二胡I 整首新增一列，琵琶與樂章的列不動，每份只有一份複本"""
+        for name in ("花好月圓 總譜.pdf", "花好月圓 梆笛.pdf", "花好月圓 二胡I.pdf", "花好月圓 練習.pdf"):
+            self.assertEqual(len(self.google.drive.files_named(name)), 2, name)
+        self.assertEqual(self.part("r1")["drive_file_id"], self.copy_in_folder("花好月圓 總譜.pdf"))
+        self.assertEqual(self.part("r2")["drive_file_id"], self.copy_in_folder("花好月圓 梆笛.pdf"))
+        self.assertEqual(self.part("r3")["drive_file_id"], self.old["琵琶"])
+        self.assertEqual(self.part("r4")["drive_file_id"], self.old["二胡I"])
+        added = [row for row in records(self.google, SHEET_PARTS) if row["id"] not in ("r1", "r2", "r3", "r4")]
+        self.assertEqual(
+            [(row["edition_id"], row["movement_id"], row["instrument_name"], row["drive_file_id"]) for row in added],
+            [("e1", "", "二胡I", self.copy_in_folder("花好月圓 二胡I.pdf"))],
+        )
+        self.assertTrue(self.google.drive.is_trashed(self.old["總譜"]))
+        self.assertTrue(self.google.drive.is_trashed(self.old["梆笛"]))
+        self.assertFalse(self.google.drive.is_trashed(self.old["琵琶"]))
+        self.assertFalse(self.google.drive.is_trashed(self.old["二胡I"]))
+        copies = [f for f in self.google.drive.children(self.folder) if f.name.startswith("花好月圓")]
+        self.assertFalse(any(self.google.drive.is_trashed(f.id) for f in copies))
+        self.assertEqual(len(records(self.google, SHEET_PIECES)), 1)
+        self.assertEqual(len(records(self.google, SHEET_EDITIONS)), 1)
+
+    def assert_replaced_once_with_others(self):
+        """這一批還登記了別的曲目時，取代的那首照樣只換 e1 的總譜與梆笛、新增二胡I"""
+        self.assertTrue(self.google.drive.is_trashed(self.old["總譜"]))
+        self.assertEqual(self.part("r1")["drive_file_id"], self.copy_in_folder("花好月圓 總譜.pdf"))
+        self.assertEqual(self.part("r2")["drive_file_id"], self.copy_in_folder("花好月圓 梆笛.pdf"))
+        added = [
+            row for row in records(self.google, SHEET_PARTS)
+            if row["edition_id"] == "e1" and row["id"] not in ("r1", "r2", "r3", "r4")
+        ]
+        self.assertEqual([row["instrument_name"] for row in added], ["二胡I"])
+
+    def test_each_edition_of_the_lookalike_piece_can_be_replaced_and_the_plan_lists_what_changes(self):
+        plan = self.plan()
+        song = self.replacing(plan)
+        change = replacement(plan, song)
+        self.assertEqual(
+            [(f.file.name, part.id) for f, part in change.swapped],
+            [("花好月圓 總譜.pdf", "r1"), ("花好月圓 梆笛.pdf", "r2")],
+        )
+        self.assertEqual([f.file.name for f in change.added], ["花好月圓 二胡I.pdf"])
+        self.assertEqual([part.id for part in change.kept], ["r3", "r4"])
+        self.assertFalse(song_clash(plan, song))
+        self.assertEqual([f.file.name for f in song.unrecognised], ["花好月圓 練習.pdf"])
+
+    def test_matched_parts_point_to_fresh_copies_and_the_old_files_go_to_the_trash(self):
+        before = {f.id: (f.name, f.parents, f.md5) for f in self.google.drive.children(self.moon)}
+        plan = self.plan()
+        self.replacing(plan)
+        self.register(plan)
+        self.assert_replaced_once()
+        self.assertIn("花好月圓 練習.pdf", self.names_in(self.folder))
+        self.assertNotIn("花好月圓 練習.pdf", [row["file_name"] for row in records(self.google, SHEET_PARTS)])
+        after = {f.id: (f.name, f.parents, f.md5) for f in self.google.drive.children(self.moon)}
+        self.assertEqual(after, before)
+
+    def test_other_songs_in_the_same_batch_are_registered_as_usual(self):
+        plan = self.plan()
+        self.replacing(plan)
+        self.song(plan, "將軍令").selected = True
+        self.register(plan)
+        self.assertEqual([row["title"] for row in records(self.google, SHEET_PIECES)], ["花好月圓", "將軍令"])
+        self.assertEqual(len(records(self.google, SHEET_EDITIONS)), 2)
+        self.assertEqual(self.names_in(self.piece_folder("將軍令")), ["將軍令-大鼓.pdf", "將軍令-琵琶.pdf"])
+        self.assert_replaced_once_with_others()
+
+    def test_files_in_batch_subfolders_keep_their_subfolders_in_the_edition_folder(self):
+        inner = self.google.drive.add_folder("分譜", self.moon)
+        self.google.drive.add_file("花好月圓 揚琴.pdf", inner, content=b"yangqin")
+        plan = self.plan()
+        self.replacing(plan)
+        self.register(plan)
+        folder = next(f.id for f in self.google.drive.children(self.folder) if f.name == "分譜")
+        self.assertEqual(self.names_in(folder), ["花好月圓 揚琴.pdf"])
+        row = next(row for row in records(self.google, SHEET_PARTS) if row["instrument_name"] == "揚琴")
+        self.assertEqual(self.google.drive.file(row["drive_file_id"]).parents, (folder,))
+
+    def test_a_batch_file_identical_to_the_registered_one_leaves_that_part_alone(self):
+        self.google.drive.set_content(self.old["梆笛"], "花好月圓 梆笛.pdf".encode())
+        plan = self.plan()
+        self.replacing(plan)
+        self.register(plan)
+        self.assertEqual(self.part("r2")["drive_file_id"], self.old["梆笛"])
+        self.assertFalse(self.google.drive.is_trashed(self.old["梆笛"]))
+        self.assertEqual(len(self.google.drive.files_named("花好月圓 梆笛.pdf")), 1)
+
+    def test_two_songs_cannot_replace_the_same_edition(self):
+        other = self.google.drive.add_folder("花好月圓（另一份）", self.concert)
+        self.google.drive.add_file("花好月圓 總譜.pdf", other, content=b"another score")
+        plan = self.plan()
+        self.replacing(plan)
+        second = next(song for song in plan.songs if song.folder.id == other)
+        second.selected, second.replaces = True, "e1"
+        self.assertTrue(song_clash(plan, second))
+        with self.assertRaises(CatalogError) as caught:
+            self.register(plan)
+        self.assertIs(caught.exception.kind, CatalogErrorKind.INDISTINCT)
+        self.assertEqual(self.part("r1")["drive_file_id"], self.old["總譜"])
+
+    def test_the_bowings_remark_goes_on_the_replaced_edition(self):
+        plan = self.plan()
+        self.replacing(plan).bowings = True
+        self.register(plan)
+        self.assertEqual(records(self.google, SHEET_EDITIONS)[0]["notes"], "有弓法")
+
+    def test_a_clean_copy_replacing_a_marked_one_takes_the_remark_away(self):
+        notes = chr(ord("A") + SHEET_HEADERS[SHEET_EDITIONS].index("notes"))
+        self.google.sheets.set_cell(SHEET_EDITIONS, f"{notes}2", "有弓法")
+        plan = self.plan()
+        song = self.replacing(plan)
+        song.bowings = False
+        self.register(plan)
+        self.assertEqual(records(self.google, SHEET_EDITIONS)[0]["notes"], "")
+
+    def test_afterwards_the_edition_page_shows_the_copies_and_depositing_the_new_content_skips(self):
+        plan = self.plan()
+        self.replacing(plan)
+        self.register(plan)
+        page = self.catalog.edition_page("e1", "", OrchestraType.CHINESE)
+        self.assertEqual(page.score.file_id, self.copy_in_folder("花好月圓 總譜.pdf"))
+        self.assertEqual(page.registration("梆笛").file_id, self.copy_in_folder("花好月圓 梆笛.pdf"))
+        self.assertEqual([pdf.file.name for pdf in page.unregistered], ["花好月圓 練習.pdf"])
+        place = self.catalog.place_files([("e1", "")])[("e1", "")]
+
+        def action(content: bytes):
+            """本機的梆笛內容是 content 時，存入這份的動作"""
+            source = DepositSource("梆笛", "/local/花好月圓 梆笛.pdf", (), "花好月圓 梆笛.pdf")
+            local = {source.local_path: (hashlib.md5(content).hexdigest(), len(content))}
+            return plan_group(GroupSources("g1", "花好月圓", "總譜", None, sources=[source]), local, place).items[0].action
+        self.assertIs(action("花好月圓 梆笛.pdf".encode()), DepositAction.SKIP)
+        self.assertIs(action("old 梆笛".encode()), DepositAction.UPDATE)
+
+    def test_retrying_after_a_failed_copy_completes_once(self):
+        for applied in (False, True):
+            with self.subTest(applied=applied):
+                self.setUp()
+                plan = self.plan()
+                self.replacing(plan)
+                pending = PendingBulkRegister(plan, self.root)
+                self.google.drive.fail_copy(2, CatalogErrorKind.OFFLINE, applied=applied)
+                with self.assertRaises(CatalogError):
+                    self.catalog.bulk_register(pending)
+                self.assertEqual(self.part("r1")["drive_file_id"], self.old["總譜"])
+                self.catalog.bulk_register(pending)
+                self.assert_replaced_once()
+
+    def test_retrying_after_a_failed_registration_write_completes_once(self):
+        for applied in (False, True):
+            with self.subTest(applied=applied):
+                self.setUp()
+                plan = self.plan()
+                self.replacing(plan)
+                pending = PendingBulkRegister(plan, self.root)
+                self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE, applied=applied)
+                with self.assertRaises(CatalogError):
+                    self.catalog.bulk_register(pending)
+                self.assertFalse(self.google.drive.is_trashed(self.old["總譜"]))
+                self.catalog.bulk_register(pending)
+                self.assert_replaced_once()
+
+    def test_retrying_after_a_failed_trash_completes_once(self):
+        for applied in (False, True):
+            with self.subTest(applied=applied):
+                self.setUp()
+                plan = self.plan()
+                self.replacing(plan)
+                pending = PendingBulkRegister(plan, self.root)
+                self.google.drive.fail_trash(2, CatalogErrorKind.OFFLINE, applied=applied)
+                with self.assertRaises(CatalogError):
+                    self.catalog.bulk_register(pending)
+                self.catalog.bulk_register(pending)
+                self.assert_replaced_once()
+
+    def test_after_stopping_planning_again_and_replacing_again_completes_once(self):
+        plan = self.plan()
+        self.replacing(plan)
+        asked = []
+        result = self.catalog.bulk_register(
+            PendingBulkRegister(plan, self.root), should_stop=lambda: asked.append(1) or len(asked) > 2,
+        )
+        self.assertTrue(result.stopped)
+        self.assertEqual(self.part("r1")["drive_file_id"], self.old["總譜"])
+        catalog = self.another_computer()
+        replanned = self.plan(catalog)
+        song = self.replacing(replanned)
+        self.assertEqual(len(song.remaining), 2)
+        self.register(replanned, catalog)
+        self.assert_replaced_once()
+
+    def test_after_a_failed_registration_and_a_restart_replacing_again_completes_once(self):
+        plan = self.plan()
+        self.replacing(plan)
+        self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE)
+        with self.assertRaises(CatalogError):
+            self.register(plan)
+        catalog = self.another_computer()
+        replanned = self.plan(catalog)
+        self.assertEqual(self.song(replanned, "花好月圓").alike, ["p1"])
+        song = self.replacing(replanned)
+        self.assertIn(song, replanned.chosen)
+        self.assertEqual(song.remaining, [])
+        self.register(replanned, catalog)
+        self.assert_replaced_once()
+
+    def test_a_finished_replacement_plans_nothing_more(self):
+        plan = self.plan()
+        self.replacing(plan)
+        self.register(plan)
+        song = self.song(self.plan(self.another_computer()), "花好月圓")
+        self.assertTrue(song.identical)
+        self.assertFalse(song.selected)
 
 
 class TestResend(BulkTestCase):

@@ -14,9 +14,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QLineEdit, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_PIECES
+from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
 from core.locale import t
 from services.catalog_service import CatalogService
 from tests.test_catalog_window import WritesTestCase
@@ -133,6 +133,55 @@ class TestLookalikeCard(unittest.TestCase):
     def test_the_bowings_box_marks_the_song(self):
         self.card.bowings_box.setChecked(True)
         self.assertTrue(self.plan.songs[0].bowings)
+
+
+
+class TestReplaceCard(unittest.TestCase):
+    """「收成」選取代某個版本的譜：寫回計畫、列出換掉的聲部，按「登記」先確認換掉的舊檔與本機專案的事"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        from fake_google_catalog import FakeGoogle
+        from test_catalog_service import add_row, empty_catalog
+        google = FakeGoogle()
+        empty_catalog(google)
+        folder = google.drive.add_folder("將軍令")
+        old = google.drive.add_file("舊琵琶.pdf", folder, content=b"old")
+        add_row(google, SHEET_PIECES, id="p1", title="將軍令", active_edition_id="e1")
+        add_row(google, SHEET_EDITIONS, id="e1", piece_id="p1", edition_label="乾淨", drive_folder_id=folder)
+        add_row(google, SHEET_PARTS, id="r1", edition_id="e1", instrument_name="琵琶", drive_file_id=old)
+        concert = google.drive.add_folder("113-1公演樂譜")
+        song = google.drive.add_folder("將軍令", concert)
+        google.drive.add_file("將軍令-琵琶.pdf", song, content=b"new")
+        google.drive.add_file("將軍令-大鼓.pdf", song, content=b"drum")
+        self.plan = CatalogService(google.sheets, google.drive).bulk_register_plan(concert)
+        self.dialog = BulkRegisterDialog(self.plan)
+        self.addCleanup(self.dialog.deleteLater)
+        self.card = self.dialog.cards()[0]
+        self.card.setChecked(True)
+        texts = [self.card.keep_as.itemText(i) for i in range(self.card.keep_as.count())]
+        self.card.keep_as.setCurrentIndex(texts.index(t("bulk.as_replace", piece="將軍令", edition="乾淨")))
+
+    def test_choosing_to_replace_an_edition_marks_the_song_and_lists_the_swapped_parts(self):
+        song = self.plan.songs[0]
+        self.assertEqual((song.replaces, song.edition_of), ("e1", ""))
+        self.assertFalse(self.card.title_edit.isEnabled())
+        details = "\n".join(label.text() for label in self.card.findChildren(QLabel))
+        self.assertIn(t("bulk.swapped", parts="琵琶"), details)
+        self.assertIn(t("bulk.added", parts="大鼓"), details)
+
+    def test_registering_asks_first_and_stays_open_when_declined(self):
+        button = next(b for b in self.dialog.findChildren(QPushButton) if b.text() == t("bulk.confirm"))
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as asked:
+            button.click()
+        self.assertIn(t("bulk.replace_confirm"), asked.call_args[0])
+        self.assertNotEqual(self.dialog.result(), QDialog.Accepted)
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            button.click()
+        self.assertEqual(self.dialog.result(), QDialog.Accepted)
 
 
 if __name__ == "__main__":

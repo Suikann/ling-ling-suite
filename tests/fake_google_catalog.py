@@ -10,7 +10,7 @@
 試算表照 Google 的行為：讀取時每列結尾的空格與結尾的空列不回傳；batchUpdate 全成或全不成；
 範圍的工作表不存在時整個請求失敗。Drive 解析查詢字串裡的字串值（反斜線跳脫），沒跳脫好的查詢會失敗，條件以 and 連接、括號裡可以 or；根資料夾照 Drive 有別名 root，
 請求裡的 root 都當成根資料夾，回應的 parents 與取根資料夾得到的是它真正的 ID（ROOT）；檔案的每次內容是一個版本，
-以預先要到的 ID 建檔或複製重送時回 409（已經存在），複製時可以排定第 N 次失敗（fail_copy）；可以讓某個檔下載時內容壞掉（corrupt_downloads）；
+以預先要到的 ID 建檔或複製重送時回 409（已經存在），複製、丟進垃圾桶與試算表寫入可以排定第 N 次失敗（fail_copy、fail_trash、fail_write）；可以讓某個檔下載時內容壞掉（corrupt_downloads）；
 舊版本可以設成永久保留（keepForever），也可以扮演 Drive 清掉了某個舊版本（purge_revision）。
 
 使用範例：
@@ -180,6 +180,9 @@ class FakeSheets:
         self.writes: List[List[Tuple[str, List[List[str]]]]] = []
         # 每次寫入（write_cells、append_rows）生效之前，另一台電腦先做的改動
         self._before_writes: List[Callable[[], None]] = []
+        # 第幾次 write_cells 要丟出的錯誤（fail_write）與已經送了幾次
+        self._write_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
+        self._writes_sent = 0
 
     # --- 測試直接操作（不算請求）---
 
@@ -207,6 +210,10 @@ class FakeSheets:
         tab = self._tabs[title]
         tab[:] = _trimmed(tab) + [[str(value) for value in row]]
 
+    def fail_write(self, number: int, kind: CatalogErrorKind, applied: bool = False) -> None:
+        """從現在起第 number 次 write_cells（從 1 起算）丟出 kind 類的錯誤；applied 時照常寫入之後才丟出（回應沒收到）"""
+        self._write_failures[self._writes_sent + number] = (kind, applied)
+
     def before_each_write(self, change: Callable[[], None]) -> None:
         """之後每次寫入生效之前，另一台電腦先做 change（例如在同一張紀錄表新增一列；不算這邊的請求）"""
         self._before_writes.append(change)
@@ -229,6 +236,11 @@ class FakeSheets:
         self, data: Sequence[Tuple[str, List[List[str]]]], appends: Sequence[Tuple[str, List[List[str]]]] = (),
     ) -> None:
         """一次寫入多個範圍，再把新列接在各工作表最後一列有內容的列之後，全成或全不成"""
+        self._writes_sent += 1
+        if self._writes_sent in self._write_failures:
+            kind, applied = self._write_failures.pop(self._writes_sent)
+            self._google.fail_at(self._google.requests + 1, kind, applied=applied)
+
         def handle():
             """寫入：先確認每張工作表都在，才逐格寫、接上新列"""
             self._another_computer_writes()
@@ -386,6 +398,9 @@ class FakeDrive:
         # 第幾次複製要丟出的錯誤（fail_copy）與已經複製了幾次
         self._copy_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
         self._copies = 0
+        # 第幾次丟進垃圾桶要丟出的錯誤（fail_trash）與已經丟了幾次
+        self._trash_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
+        self._trashings = 0
         # 下載時內容壞掉的檔（corrupt_downloads）
         self._corrupt: set = set()
         self.page_size = 100
@@ -454,6 +469,10 @@ class FakeDrive:
     def fail_copy(self, number: int, kind: CatalogErrorKind, applied: bool = False) -> None:
         """第 number 次複製（copy，從 1 起算）丟出 kind 類的錯誤；applied 時照常複製之後才丟出（回應沒收到）"""
         self._copy_failures[number] = (kind, applied)
+
+    def fail_trash(self, number: int, kind: CatalogErrorKind, applied: bool = False) -> None:
+        """第 number 次丟進垃圾桶（move_to_trash，從 1 起算）丟出 kind 類的錯誤；applied 時照常丟之後才丟出（回應沒收到）"""
+        self._trash_failures[number] = (kind, applied)
 
     def corrupt_downloads(self, file_id: str) -> None:
         """之後下載這個檔收到的內容跟它的 md5Checksum 不符（扮演傳輸途中壞掉）"""
@@ -569,6 +588,11 @@ class FakeDrive:
 
     def move_to_trash(self, file_id: str) -> None:
         """把檔案丟進垃圾桶；沒有這個檔時找不到"""
+        self._trashings += 1
+        if self._trashings in self._trash_failures:
+            kind, applied = self._trash_failures.pop(self._trashings)
+            self._google.fail_at(self._google.requests + 1, kind, applied=applied)
+
         def handle():
             """標成在垃圾桶裡"""
             self._item(file_id).trashed = True
