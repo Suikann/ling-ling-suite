@@ -5,7 +5,6 @@
 import os
 import sys
 import unittest
-from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -16,6 +15,7 @@ from core.catalog_constants import (
     SHEET_SECTIONS,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
+from core.catalog_models import EditionFields
 from core.constants import OrchestraType
 from core.models import (
     CatalogChange, CatalogChangeKind, DuplicateVoicesError, FileInfo, Headcount, LinkChoice, MergeDifference,
@@ -35,7 +35,7 @@ class LinkTestCase(unittest.TestCase):
         self.root = self.google.drive.add_folder("譜庫")
         self.catalog = CatalogService(self.google.sheets, self.google.drive, sleep=lambda seconds: None)
         add_row(self.google, SHEET_PIECES, id="p1", title="春江花月夜", active_edition_id="e1")
-        add_row(self.google, SHEET_EDITIONS, id="e1", piece_id="p1", edition_label="彭修文編")
+        add_row(self.google, SHEET_EDITIONS, id="e1", piece_id="p1", edition_label="人民音樂版")
         add_row(self.google, SHEET_MOVEMENTS, id="m1", piece_id="p1", movement_number="1", name="江樓鐘鼓")
 
     def part(self, voice: str, order: str, movement: str = "m1", **values: str) -> None:
@@ -77,7 +77,7 @@ class TestReadPlace(LinkTestCase):
         self.assertEqual(place.voices, [("二胡 I", Headcount(6, None, True)), ("二胡 II", Headcount(4, 6))])
         self.assertEqual(place.duration_seconds, 425)
         self.assertEqual(place.sections, {"二胡": "拉弦"})
-        self.assertEqual((place.piece_title, place.edition_label, place.movement_name), ("春江花月夜", "彭修文編", "江樓鐘鼓"))
+        self.assertEqual((place.piece_title, place.edition_label, place.movement_name), ("春江花月夜", "", "江樓鐘鼓"))
 
     def test_a_minimum_of_zero_is_read_apart_from_a_blank_one(self):
         self.part("二胡 I", "1", headcount_min="0", headcount_max="1")
@@ -125,7 +125,7 @@ def records(google: FakeGoogle, sheet: str) -> list:
 
 
 class TestCreatePlace(LinkTestCase):
-    """譜庫裡找不到時，用群組的曲名、作曲家、樂章編號與名稱新建；版本連同 Drive 資料夾"""
+    """譜庫裡找不到時，用群組的曲名、作曲家、樂章編號與名稱新建；版本連同「樂譜」裡的 Drive 資料夾"""
 
     def test_creates_piece_composer_edition_with_folder_and_movement(self):
         pending = PendingPlace(
@@ -139,7 +139,10 @@ class TestCreatePlace(LinkTestCase):
         edition = next(r for r in records(self.google, SHEET_EDITIONS) if r["piece_id"] == piece["id"])
         self.assertEqual(piece["active_edition_id"], edition["id"])
         folder = self.google.drive.file(edition["drive_folder_id"])
-        self.assertEqual((folder.name, folder.mime_type, folder.parents), ("將軍令", DRIVE_FOLDER_MIME, (self.root,)))
+        scores = self.google.drive.file(folder.parents[0])
+        # 夾具的譜庫目錄是英文標題列，資料夾名稱照譜庫目錄的語言
+        self.assertEqual((folder.name, folder.mime_type), ("將軍令 (彭修文)", DRIVE_FOLDER_MIME))
+        self.assertEqual((scores.name, scores.parents), ("Scores", (self.root,)))
         movement = next(r for r in records(self.google, SHEET_MOVEMENTS) if r["piece_id"] == piece["id"])
         self.assertEqual((movement["movement_number"], movement["name"]), ("2", "點將"))
         self.assertEqual((place.edition_id, place.movement_id), (edition["id"], movement["id"]))
@@ -158,13 +161,26 @@ class TestCreatePlace(LinkTestCase):
 
     def test_new_edition_of_an_existing_piece_keeps_its_active_edition(self):
         place = self.catalog.create_place(
-            PendingPlace(title="春江花月夜", piece_id="p1", root_folder_id=self.root, movement_id="m1"),
+            PendingPlace(
+                title="春江花月夜", piece_id="p1", root_folder_id=self.root, movement_id="m1",
+                edition=EditionFields("香港版", "香港中樂團"),
+            ),
             OrchestraType.CHINESE,
         )
         self.assertNotEqual(place.edition_id, "e1")
         self.assertEqual(place.movement_id, "m1")
         self.assertEqual(len(records(self.google, SHEET_PIECES)), 1)
         self.assertEqual(records(self.google, SHEET_PIECES)[0]["active_edition_id"], "e1")
+        self.assertEqual(place.edition_label, "香港版")
+
+    def test_new_edition_without_a_name_creates_nothing(self):
+        with self.assertRaises(CatalogError) as caught:
+            self.catalog.create_place(
+                PendingPlace(title="春江花月夜", piece_id="p1", root_folder_id=self.root), OrchestraType.CHINESE,
+            )
+        self.assertEqual(caught.exception.kind, CatalogErrorKind.EDITION_NAME)
+        self.assertEqual(len(records(self.google, SHEET_EDITIONS)), 1)
+        self.assertEqual(self.google.drive.children(self.root), [])
 
     def test_new_movement_of_an_existing_edition_creates_only_the_movement(self):
         place = self.catalog.create_place(
@@ -191,27 +207,24 @@ class TestCreatePlace(LinkTestCase):
         self.assertEqual(len(records(self.google, SHEET_COMPOSERS)), 1)
         self.assertEqual(len(records(self.google, SHEET_EDITIONS)), 2)
         self.assertEqual(len(records(self.google, SHEET_MOVEMENTS)), 2)
-        self.assertEqual(len(self.google.drive.children(self.root)), 1)
+        self.assertEqual([f.name for f in self.google.drive.children(self.root)], ["Scores"])
+        scores = self.google.drive.children(self.root)[0].id
+        self.assertEqual(len(self.google.drive.children(scores)), 1)
 
     def test_a_lost_response_when_creating_the_folder_does_not_create_a_second_one(self):
-        create = self.google.drive.create_folder
-        lost = []
-
-        def create_but_lose_the_response(name, parent, file_id=""):
-            """建好資料夾，第一次卻扮演回應沒收到"""
-            folder = create(name, parent, file_id)
-            if not lost:
-                lost.append(folder.id)
-                raise CatalogError(CatalogErrorKind.OFFLINE, "response lost")
-            return folder
+        # 第 1 次建「樂譜」、重送時第 2 次取回它；第 3 次建曲目資料夾、重送時第 4 次取回它
+        self.google.drive.fail_create_folder(1, CatalogErrorKind.OFFLINE, applied=True)
+        self.google.drive.fail_create_folder(3, CatalogErrorKind.OFFLINE, applied=True)
         pending = PendingPlace(title="將軍令", root_folder_id=self.root)
-        with mock.patch.object(self.google.drive, "create_folder", create_but_lose_the_response):
+        for _ in range(2):
             with self.assertRaises(CatalogError):
                 self.catalog.create_place(pending, OrchestraType.CHINESE)
-            place = self.catalog.create_place(pending, OrchestraType.CHINESE)
-        self.assertEqual([f.name for f in self.google.drive.children(self.root)], ["將軍令"])
+        place = self.catalog.create_place(pending, OrchestraType.CHINESE)
+        self.assertEqual([f.name for f in self.google.drive.children(self.root)], ["Scores"])
+        scores = self.google.drive.children(self.root)[0].id
+        self.assertEqual([f.name for f in self.google.drive.children(scores)], ["將軍令"])
         edition = next(r for r in records(self.google, SHEET_EDITIONS) if r["id"] == place.edition_id)
-        self.assertEqual(edition["drive_folder_id"], lost[0])
+        self.assertEqual(edition["drive_folder_id"], self.google.drive.children(scores)[0].id)
 
     def test_without_a_root_folder_nothing_is_created(self):
         with self.assertRaises(CatalogError) as caught:
@@ -268,7 +281,7 @@ class TestLinkToFilledPlace(ProjectLinkTestCase):
         self.assertEqual(self.group.duration_seconds, 425)
         link = self.group.catalog_link
         self.assertEqual((link.edition_id, link.movement_id), ("e1", "m1"))
-        self.assertEqual((link.piece_title, link.edition_label, link.movement_name), ("春江花月夜", "彭修文編", "江樓鐘鼓"))
+        self.assertEqual((link.piece_title, link.edition_label, link.movement_name), ("春江花月夜", "", "江樓鐘鼓"))
         self.assertEqual(self.project.catalog_changes(self.group), [])
 
     def test_files_go_to_the_voices_named_in_their_file_names_and_the_rest_are_guessed_by_position(self):

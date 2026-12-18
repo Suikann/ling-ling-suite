@@ -39,7 +39,7 @@ def sheet_range(sheet: str, cells: str) -> str:
 
 
 class SheetsPort(Protocol):
-    """試算表關口：一份譜庫總表的讀寫，一次呼叫一次請求"""
+    """試算表關口：一份譜庫目錄的讀寫，一次呼叫一次請求"""
 
     def read_ranges(self, ranges: Sequence[str]) -> List[List[List[str]]]:
         """讀多個範圍（values.batchGet）
@@ -112,12 +112,12 @@ class SheetsPort(Protocol):
             CatalogError: 刪除失敗，沒有任何一列被刪掉
         """
 
-    def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[str]]) -> str:
+    def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[Sequence[str]]]) -> str:
         """建立一份新的試算表（spreadsheets.create，放在 Drive 的根資料夾），跟這個關口連著的那份無關
 
         Args:
             title: 試算表名稱
-            sheets: 工作表名稱與標題列；每張的標題列都凍結
+            sheets: 工作表名稱與一開始的列（第一列是標題列）；每張的標題列都凍結
 
         Returns:
             新試算表的 ID（也是它在 Drive 上的檔案 ID）
@@ -178,6 +178,22 @@ class DrivePort(Protocol):
 
         Raises:
             CatalogError: 上傳失敗；file_id 已經有檔案時（重送）為已經存在
+        """
+
+    def copy(self, source_id: str, file_id: str, name: str, parent: str) -> DriveFile:
+        """以預先要到的 ID 把一個檔複製到 parent 裡（files.copy）；複本歸譜庫帳號所有，原檔不動
+
+        Args:
+            source_id: 要複製的檔（譜庫帳號看得到的，例如分享給它的別人的檔）
+            file_id: 複本的 ID，預先以 generate_ids 要到
+            name: 複本的名稱
+            parent: 複本所在的資料夾
+
+        Returns:
+            複本（含 md5Checksum 與 headRevisionId）
+
+        Raises:
+            CatalogError: 複製失敗；file_id 已經有檔案時（重送）為已經存在，看不到原檔時為找不到
         """
 
     def update_content(

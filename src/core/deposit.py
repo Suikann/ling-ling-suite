@@ -7,8 +7,11 @@
 譜庫那處現在的登記與 Drive 上的檔決定每份檔的動作（plan_group）。讀檔、算 MD5 與碰 Google 在
 services/deposit_service.py 與譜庫服務。
 
-放在 Drive 的哪裡：版本資料夾就是群組的資料夾，底下的子資料夾與本機相同。本機的檔在輸出位置下依命名格式放
-（core/naming.py），開啟子資料夾輸出時，群組的子資料夾那一層不帶到 Drive，分譜資料夾、聲部組資料夾照帶。
+放在 Drive 的哪裡：連到整首的群組放在版本資料夾，連到樂章的放在版本資料夾下的樂章資料夾（movement_folder_name、
+placed_folders），
+底下的子資料夾與本機相同。本機的檔在輸出位置下依命名格式放（core/naming.py），開啟子資料夾輸出時，
+群組的子資料夾那一層不帶到 Drive，分譜資料夾、聲部組資料夾照帶。之前存入時直接放在版本資料夾的樂章檔，
+重新存入時照下面的規則搬進樂章資料夾。
 
 每份檔的動作（DepositAction）：
 - 聲部已登記了 Drive 上還在的檔：MD5 相同、檔名與資料夾也相同就跳過；MD5 相同但檔名或資料夾不同就搬移；
@@ -27,7 +30,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
-from core.catalog_models import DriveFile
+from core.catalog_models import DriveFile, Movement
 from core.models import CatalogLink, Group, Project
 from core.naming import UnsafeFolderNameError, is_named_at, name_group, settings_for
 from core.paths import name_key
@@ -64,9 +67,59 @@ class DepositBlock(Enum):
     PLACE_GONE = "place_gone"        # 連到的那處（版本或樂章）已不在譜庫
 
 
+def movement_folder_name(movement: Movement) -> str:
+    """樂章在版本資料夾下的資料夾名稱：編號加名稱（例如「1 江樓鐘鼓」），沒有名稱時只有編號；兩者都沒有時用樂章 ID"""
+    return " ".join(part for part in (movement.movement_number.strip(), movement.name.strip()) if part) or movement.id
+
+
 def folder_key(folders: Sequence[str]) -> Tuple[str, ...]:
     """版本資料夾下一條子資料夾路徑的比對鍵（名稱不分大小寫，同 core.paths.name_key）；版本資料夾本身是空的"""
     return tuple(name_key(name) for name in folders)
+
+
+def placed_folders(movement_folder: str, folders: Sequence[str]) -> Tuple[str, ...]:
+    """一份檔在版本資料夾下的子資料夾：連到樂章時樂章資料夾在最前面，接著分譜、聲部組等子資料夾
+
+    存入（plan_group）與整理譜庫分開混在一起的樂章共用，所以整理後的檔就在存入會放的位置，重新存入時跳過。
+
+    Args:
+        movement_folder: 樂章資料夾名稱（movement_folder_name）；整首為空字串
+        folders: 樂章資料夾以下的子資料夾（由外而內）
+    """
+    return (movement_folder, *folders) if movement_folder else tuple(folders)
+
+
+# 版本資料夾下一個子資料夾的位置：（版本資料夾的 Drive ID，子資料夾路徑的比對鍵）
+FolderSpot = Tuple[str, Tuple[str, ...]]
+
+
+def missing_folders(
+    folder_id: str, existing: Mapping[Tuple[str, ...], str], folders: Sequence[str],
+) -> List[FolderSpot]:
+    """版本資料夾 folder_id 下這條子資料夾路徑還沒有的各層（由外而內，每一層一個），existing 是已有的（tree_by_key）"""
+    return [
+        (folder_id, folder_key(folders[:depth])) for depth in range(1, len(folders) + 1)
+        if folder_key(folders[:depth]) not in existing
+    ]
+
+
+def tree_by_key(
+    tree: Sequence[Tuple[Tuple[str, ...], str, Sequence[DriveFile]]],
+) -> Tuple[Dict[Tuple[str, ...], str], Dict[Tuple[str, ...], List[DriveFile]]]:
+    """版本資料夾的樹（CatalogService 由外而內逐層列出的（路徑，資料夾 ID，PDF））依比對鍵（folder_key）整理
+
+    同名（不分大小寫）的子資料夾只認先列到的那個。存入與整理譜庫共用，兩邊認的是同一個資料夾。
+
+    Returns:
+        （比對鍵 → 資料夾 ID，比對鍵 → 裡面的 PDF）；版本資料夾本身的鍵是空的
+    """
+    folders: Dict[Tuple[str, ...], str] = {}
+    files: Dict[Tuple[str, ...], List[DriveFile]] = {}
+    for path, folder_id, pdfs in tree:
+        if folder_key(path) not in folders:
+            folders[folder_key(path)] = folder_id
+            files[folder_key(path)] = list(pdfs)
+    return folders, files
 
 
 @dataclass(frozen=True)
@@ -133,6 +186,7 @@ class PlaceFiles:
         folders: 版本資料夾與底下的子資料夾：比對鍵（folder_key）→ 資料夾 ID；版本資料夾本身的鍵是空的
         files: 各資料夾裡的 PDF：比對鍵 → 檔
         claimed: 分譜工作表任何一列（不限這處）登記了的 Drive 檔案 ID
+        movement_folder: 這處的檔放在版本資料夾下的哪個樂章資料夾（movement_folder_name）；整首為空字串
     """
     edition_id: str
     movement_id: str
@@ -142,6 +196,7 @@ class PlaceFiles:
     folders: Dict[Tuple[str, ...], str] = field(default_factory=dict)
     files: Dict[Tuple[str, ...], List[DriveFile]] = field(default_factory=dict)
     claimed: FrozenSet[str] = frozenset()
+    movement_folder: str = ""
 
     def registered_file(self, voice: str) -> Optional[DriveFile]:
         """聲部（總譜為 SCORE_VOICE）已登記、Drive 上還在的檔；以同一聲部的規則比對"""
@@ -293,7 +348,7 @@ def plan_group(
         place: 群組連到的那處現在的樣子；群組不存入時可以是 None
 
     Returns:
-        群組的計畫；整個群組不存入時沒有動作（版本沒有 Drive 資料夾時原因改為 NO_FOLDER）
+        群組的計畫，連到樂章時每份檔的子資料夾前面多一層樂章資料夾；整個群組不存入時沒有動作（版本沒有 Drive 資料夾時原因改為 NO_FOLDER）
     """
     if sources.block is not None or place is None:
         return GroupDeposit(sources, [], place)
@@ -302,6 +357,7 @@ def plan_group(
     items = []
     for source in sources.sources:
         md5, size = local[source.local_path]
+        source = replace(source, folders=placed_folders(place.movement_folder, source.folders))
         items.append(DepositItem(source, md5, size, *_action(source, md5, place)))
     return GroupDeposit(sources, items, place)
 

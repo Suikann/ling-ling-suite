@@ -18,11 +18,12 @@ from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_headers import header_row, localized_sheets
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from fake_google_catalog import ROOT, FakeGoogle
-from services.catalog_service import CatalogService, PendingCatalog
+from core.catalog_models import EditionFields
+from services.catalog_service import CatalogService, PendingCatalog, PendingPlace
 
 
 def empty_catalog(google: FakeGoogle) -> None:
-    """在假 Google 建出只有標題列的譜庫總表"""
+    """在假 Google 建出只有標題列的譜庫目錄"""
     for title, headers in SHEET_HEADERS.items():
         google.sheets.create_tab(title, [headers])
 
@@ -44,26 +45,21 @@ class CatalogTestCase(unittest.TestCase):
 
 
 class TestOverview(CatalogTestCase):
-    """譜庫視窗開啟時的總覽：曲目、作曲家、資料夾屬於哪首曲目、根資料夾內容"""
+    """譜庫視窗開啟時的總覽：曲目、作曲家、曲目清單與用過的聲部名稱（清單的規則見 tests/test_catalog_piece_list.py）"""
 
     def setUp(self):
         super().setUp()
         self.root = self.google.drive.add_folder("譜庫")
         self.folder = self.google.drive.add_folder("春江花月夜", self.root)
-        self.google.drive.add_folder("未標記", self.root)
-        self.google.drive.add_file("說明.pdf", self.root)
-        self.google.drive.add_file("清單.xlsx", self.root, mime_type="application/vnd.ms-excel")
         add_row(self.google, SHEET_COMPOSERS, id="c1", name="彭修文")
         add_row(self.google, SHEET_PIECES, id="p1", composer_id="c1", title="春江花月夜")
         add_row(self.google, SHEET_EDITIONS, id="e1", piece_id="p1", drive_folder_id=self.folder)
 
-    def test_reads_pieces_composers_and_which_folder_is_which_piece(self):
+    def test_reads_pieces_composers_and_the_piece_list(self):
         overview = self.catalog.overview(self.root)
         self.assertEqual([p.title for p in overview.pieces], ["春江花月夜"])
         self.assertEqual([c.name for c in overview.composers], ["彭修文"])
-        self.assertEqual(overview.folder_pieces[self.folder].id, "p1")
-        self.assertEqual([f.name for f in overview.root.folders], ["春江花月夜", "未標記"])
-        self.assertEqual([f.name for f in overview.root.pdfs], ["說明.pdf"])
+        self.assertEqual([(l.piece.id, l.composer) for l in overview.listings], [("p1", "彭修文")])
 
     def test_request_count_does_not_grow_with_the_number_of_pieces(self):
         self.catalog.overview(self.root)
@@ -86,14 +82,15 @@ class TestOverview(CatalogTestCase):
             add_row(self.google, SHEET_PARTS, id=f"t{n}", edition_id="e1", instrument_name=f"聲部{n}")
         overview = self.catalog.overview(self.root)
         self.assertEqual(len(overview.voice_names), 30)
-        # 試算表一次、根資料夾一次，跟沒有聲部名稱時一樣
+        # 列出工作表名稱一次、讀試算表一次（還沒有「樂譜」，不列 Drive），跟沒有聲部名稱時一樣
         self.assertEqual(self.google.requests, 2)
 
-    def test_lists_every_page_of_a_large_folder(self):
+    def test_lists_every_page_of_a_large_scores_folder(self):
+        scores = self.catalog.scores_folder(self.root)
+        for name in ("甲", "乙", "丙"):
+            self.google.drive.add_folder(name, scores)
         self.google.drive.page_size = 2
-        overview = self.catalog.overview(self.root)
-        self.assertEqual(len(overview.root.folders), 2)
-        self.assertEqual(len(overview.root.pdfs), 1)
+        self.assertEqual(len(self.catalog.overview(self.root).unregistered), 3)
 
     def test_a_missing_root_folder_setting_is_not_found(self):
         with self.assertRaises(CatalogError) as raised:
@@ -388,33 +385,61 @@ class TestDelete(CatalogTestCase):
 
 
 class TestTagFolderAsPiece(CatalogTestCase):
-    """把 Drive 資料夾標記成一首曲目：一個版本指向資料夾，曲目以它為使用中版本"""
+    """把 Drive 資料夾標記成一首曲目：沿用資料夾當它唯一的版本，曲目以它為使用中版本，可以填作曲家與編曲者"""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = self.google.drive.add_folder("展覽會之畫")
+
+    def pending(self) -> PendingPlace:
+        """標記「展覽會之畫」資料夾：作曲家穆索斯基、拉威爾編曲，版本填出版社"""
+        return PendingPlace(
+            title="展覽會之畫", composer="穆索斯基", arranger="拉威爾", folder_id=self.folder,
+            edition=EditionFields(publisher="甲出版社"),
+        )
 
     def rows(self, sheet: str) -> list:
         """工作表的資料列"""
         return self.google.sheets.rows(sheet)[1:]
 
     def assert_tagged(self, piece_id: str) -> None:
-        """只有一首曲目與一個版本，彼此指向對方，版本指向資料夾"""
+        """只有一首曲目與一個版本，曲目以版本為使用中，版本指向原本的資料夾；沒有另外建資料夾"""
         detail = self.catalog.piece_detail(piece_id)
-        self.assertEqual(detail.piece.title, "春江花月夜")
-        self.assertEqual([(e.id, e.drive_folder_id) for e in detail.editions],
-                         [(detail.piece.active_edition_id, "folder-1")])
+        self.assertEqual((detail.piece.title, detail.piece.arranger, detail.composer.name),
+                         ("展覽會之畫", "拉威爾", "穆索斯基"))
+        self.assertEqual([(e.id, e.drive_folder_id, e.publisher) for e in detail.editions],
+                         [(detail.piece.active_edition_id, self.folder, "甲出版社")])
         self.assertEqual((len(self.rows(SHEET_PIECES)), len(self.rows(SHEET_EDITIONS))), (1, 1))
+        self.assertEqual(len(self.google.drive.children(ROOT)), 1)
 
     def test_adds_a_piece_whose_active_edition_is_the_folder(self):
-        self.assert_tagged(self.catalog.tag_folder_as_piece("folder-1", "春江花月夜"))
+        self.assert_tagged(self.catalog.tag_folder_as_piece(self.pending()))
 
     def test_tagging_again_after_any_failed_request_finishes_without_duplicates(self):
-        for number in range(1, 8):
+        for number in range(1, 11):
             with self.subTest(failed_request=number):
                 self.setUp()
+                pending = self.pending()
                 self.google.fail_at(number, CatalogErrorKind.OFFLINE, applied=True)
                 try:
-                    self.catalog.tag_folder_as_piece("folder-1", "春江花月夜")
+                    piece_id = self.catalog.tag_folder_as_piece(pending)
                 except CatalogError:
-                    pass
-                self.assert_tagged(self.catalog.tag_folder_as_piece("folder-1", "春江花月夜"))
+                    piece_id = self.catalog.tag_folder_as_piece(pending)
+                self.assert_tagged(piece_id)
+
+    def test_a_composer_picked_by_short_name_is_the_existing_one(self):
+        add_row(self.google, SHEET_COMPOSERS, id="c1", name="莫德斯特·穆索斯基", name_short="穆索斯基")
+        piece_id = self.catalog.tag_folder_as_piece(self.pending())
+        self.assertEqual(self.catalog.piece_detail(piece_id).piece.composer_id, "c1")
+        self.assertEqual(len(self.rows(SHEET_COMPOSERS)), 1)
+
+    def test_a_piece_like_one_already_in_the_catalog_is_not_tagged(self):
+        add_row(self.google, SHEET_COMPOSERS, id="c1", name="穆索斯基")
+        add_row(self.google, SHEET_PIECES, id="p1", composer_id="c1", title="展覽會之畫", arranger="拉威爾")
+        with self.assertRaises(CatalogError) as caught:
+            self.catalog.tag_folder_as_piece(self.pending())
+        self.assertEqual(caught.exception.kind, CatalogErrorKind.INDISTINCT)
+        self.assertEqual((len(self.rows(SHEET_PIECES)), len(self.rows(SHEET_EDITIONS))), (1, 0))
 
 
 class TestDriveWrites(CatalogTestCase):
@@ -469,9 +494,22 @@ class TestDriveWrites(CatalogTestCase):
         self.assertEqual([f.name for f in self.catalog.subfolders(parent)], ["乙", "甲"])
         self.assertTrue(all(f.mime_type == DRIVE_FOLDER_MIME for f in self.catalog.subfolders(parent)))
 
+    def test_shared_folders_lists_only_folders_shared_with_the_catalog_account(self):
+        others = "someone-elses-folder"
+        concert = self.google.drive.add_folder("113-1公演樂譜", others, shared=True)
+        self.google.drive.add_folder("112-2公演樂譜", others, shared=True)
+        self.google.drive.add_file("說明.pdf", others, shared=True)
+        gone = self.google.drive.add_folder("舊公演", others, shared=True)
+        self.google.drive.trash(gone)
+        self.google.drive.add_folder("自己的資料夾")
+        shared = self.catalog.shared_folders()
+        self.assertEqual([f.name for f in shared], ["112-2公演樂譜", "113-1公演樂譜"])
+        self.assertIn(concert, [f.id for f in shared])
+        self.assertEqual([f.name for f in self.catalog.subfolders(concert)], [])
+
 
 class TestCreateCatalog(unittest.TestCase):
-    """譜庫設定：找資料夾裡的試算表、在資料夾裡建立新的譜庫總表"""
+    """譜庫設定：找資料夾裡的試算表、在資料夾裡建立新的譜庫目錄"""
 
     def setUp(self):
         self.google = FakeGoogle()
@@ -479,27 +517,27 @@ class TestCreateCatalog(unittest.TestCase):
         self.folder = self.google.drive.add_folder("譜庫")
 
     def test_lists_spreadsheets_in_the_folder(self):
-        sheet = self.google.drive.add_file("譜庫總表", self.folder, mime_type=DRIVE_SPREADSHEET_MIME)
+        sheet = self.google.drive.add_file("譜庫目錄", self.folder, mime_type=DRIVE_SPREADSHEET_MIME)
         self.google.drive.add_file("說明.pdf", self.folder)
         self.google.drive.add_file("別的", mime_type=DRIVE_SPREADSHEET_MIME)
         self.assertEqual([f.id for f in self.catalog.spreadsheets_in(self.folder)], [sheet])
 
     def test_creates_a_spreadsheet_with_every_sheet_and_a_frozen_header_row_in_the_folder(self):
-        spreadsheet_id = self.catalog.create_catalog(PendingCatalog("譜庫總表", self.folder, LOCALE_EN))
+        spreadsheet_id = self.catalog.create_catalog(PendingCatalog("譜庫目錄", self.folder, LOCALE_EN))
         self.assertEqual([f.id for f in self.catalog.spreadsheets_in(self.folder)], [spreadsheet_id])
         self.assertEqual(self.google.drive.file(spreadsheet_id).parents, (self.folder,))
-        self.assertEqual(self.google.drive.file(spreadsheet_id).name, "譜庫總表")
+        self.assertEqual(self.google.drive.file(spreadsheet_id).name, "譜庫目錄")
         self.assertEqual(self.google.sheets.tabs(), list(SHEET_HEADERS))
         for title, headers in SHEET_HEADERS.items():
-            self.assertEqual(self.google.sheets.rows(title), [headers])
+            self.assertEqual(self.google.sheets.rows(title)[:1], [headers])
             self.assertEqual(self.google.sheets.frozen_rows(title), 1)
         self.assertNotIn(ROOT, self.google.drive.file(spreadsheet_id).parents)
 
     def test_header_rows_are_written_in_the_language_given(self):
-        self.catalog.create_catalog(PendingCatalog("譜庫總表", self.folder, LOCALE_ZH_TW))
+        self.catalog.create_catalog(PendingCatalog("譜庫目錄", self.folder, LOCALE_ZH_TW))
         self.assertEqual(self.google.sheets.rows(SHEET_PIECES)[0][:3], ["編號", "作曲家編號", "曲名"])
         for title in SHEET_HEADERS:
-            self.assertEqual(self.google.sheets.rows(title), [header_row(title, LOCALE_ZH_TW)])
+            self.assertEqual(self.google.sheets.rows(title)[:1], [header_row(title, LOCALE_ZH_TW)])
         self.assertEqual(self.catalog.header_locale(), LOCALE_ZH_TW)
 
     def test_my_drive_is_the_root_folder_under_its_real_id(self):
@@ -508,9 +546,9 @@ class TestCreateCatalog(unittest.TestCase):
         self.assertEqual(root.mime_type, DRIVE_FOLDER_MIME)
 
     def test_creating_again_after_a_failed_move_reuses_the_created_spreadsheet(self):
-        pending = PendingCatalog("譜庫總表", self.folder, LOCALE_ZH_TW)
-        # 第 1 次請求建試算表、第 2 次取它的中繼資料、第 3 次搬進資料夾
-        self.google.fail_at(3, CatalogErrorKind.OFFLINE)
+        pending = PendingCatalog("譜庫目錄", self.folder, LOCALE_ZH_TW)
+        # 第 1 次請求要資料夾的 ID、第 2、3 次建「樂譜」「雜項」、第 4 次建試算表、第 5 次取它的中繼資料、第 6 次搬進資料夾
+        self.google.fail_at(6, CatalogErrorKind.OFFLINE)
         with self.assertRaises(CatalogError):
             self.catalog.create_catalog(pending)
         spreadsheet_id = self.catalog.create_catalog(pending)

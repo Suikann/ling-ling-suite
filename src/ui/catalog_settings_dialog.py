@@ -2,29 +2,29 @@
 """
 譜庫設定對話框
 
-引導使用者完成：登入 Google → 選擇譜庫資料夾 → 自動偵測或建立譜庫總表。
-新建的譜庫總表標題列用當下的介面語言；選資料夾的步驟下方的「欄位語言」選單寫出連到的譜庫總表現在的標題語言
+引導使用者完成：登入 Google → 選擇譜庫資料夾 → 自動偵測或建立譜庫目錄（試算表，預設檔名「譜庫目錄」）。
+建立時根目錄的「樂譜」「雜項」兩個資料夾一起建好（CatalogService.create_catalog）。
+記下的是試算表的 ID，不看檔名：舊版建立、檔名是舊稱的譜庫目錄照常使用。
+新建的譜庫目錄標題列用當下的介面語言；選資料夾的步驟下方的「欄位語言」選單寫出連到的譜庫目錄現在的標題語言
 （各工作表不一致時不選），換語言時在背景把各工作表的標題列整列改寫（core/catalog_headers.py）。
 登入區顯示登入的帳號 email 與帳號提醒；登入時在背景等瀏覽器回來，期間顯示可取消的等待視窗。
-選資料夾的步驟下方寫出這台電腦記住的發譜平台（照社團設定裡的寫法，沒有時寫未設定）與到譜庫總表的社團設定工作表設定；
+選資料夾的步驟下方寫出這台電腦記住的發譜平台（照社團設定裡的寫法，沒有時寫未設定）與到譜庫目錄的社團設定工作表設定；
 開著的時候重讀社團設定完成（例如譜庫視窗連上譜庫），經 Qt 訊號回到主執行緒改寫這一行，HuaXia 登入區跟著出現或藏起。
-瀏覽 Drive 資料夾（最上層是我的雲端硬碟，它本身也能選）、找資料夾裡的試算表與建立譜庫總表都經譜庫服務
+瀏覽 Drive 資料夾（ui/drive_folder_browser.py，最上層是我的雲端硬碟，它本身也能選）、找資料夾裡的試算表與建立譜庫目錄都經譜庫服務
 （services/catalog_service.py）在背景執行；根資料夾一律存成它真正的 ID，不存別名 root。
-失敗時在失敗的那個視窗頂端顯示錯誤提示列（ui/catalog_error_bar.py）。找到或建好的譜庫總表先記在對話框裡，
+失敗時在失敗的那個視窗頂端顯示錯誤提示列（ui/catalog_error_bar.py）。找到或建好的譜庫目錄先記在對話框裡，
 按「儲存設定」才寫進偏好設定，取消時偏好設定不變；存了就在背景重讀社團設定（services/club_settings_service.py），
-存的是另一份譜庫總表時先忘掉記住的發譜平台。重讀完成時由社團設定服務通知主視窗，不經這個（可能已關閉的）對話框。
+存的是另一份譜庫目錄時先忘掉記住的發譜平台。重讀完成時由社團設定服務通知主視窗，不經這個（可能已關閉的）對話框。
 這台電腦記住的社團設定啟用 HuaXia 發譜時，另有 HuaXia 登入區（services/huaxia_auth_service.py）：
 登入前寫出連結 Discord 的提醒，以 Discord 登入時顯示可取消的等待視窗，不是幹部時說明原因；登出在背景進行。
 """
-import re
 from typing import Callable, List, Optional, Tuple
 
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QMessageBox, QGroupBox, QComboBox,
-    QTreeWidget, QTreeWidgetItem, QDialogButtonBox, QWidget,
+    QPushButton, QMessageBox, QGroupBox, QComboBox, QWidget,
 )
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Signal
 from core.catalog_constants import (
     DRIVE_ROOT_ALIAS, PUBLISHING_PLATFORM_NAMES, SHEET_CLUB_SETTINGS, PublishingPlatform,
 )
@@ -42,6 +42,7 @@ from services.preferences_service import PreferencesService
 from ui.catalog_error_bar import CatalogErrorBar
 from ui.background_task import BackgroundTask
 from ui.catalog_tasks import CatalogTasks
+from ui.drive_folder_browser import DriveFolderBrowser, extract_folder_id
 from ui.huaxia_prompts import sign_in_huaxia
 from ui.waiting_dialog import run_while_waiting
 
@@ -69,17 +70,6 @@ _HUAXIA_REASON_KEYS = {
     HuaXiaReason.SESSION_GONE: "huaxia.auth.session_gone",
 }
 
-
-
-def _extract_folder_id(text: str) -> str:
-    """從網址或純 ID 中擷取資料夾 ID；我的雲端硬碟的網址為根資料夾的別名"""
-    text = text.strip()
-    match = re.search(r'/folders/([a-zA-Z0-9_-]+)', text)
-    if match:
-        return match.group(1)
-    if re.search(r'/drive/(u/\d+/)?my-drive\b', text):
-        return DRIVE_ROOT_ALIAS
-    return text
 
 
 def sign_in_google(parent: QWidget, auth: GoogleAuthService) -> bool:
@@ -124,7 +114,7 @@ class CatalogSettingsDialog(QDialog):
         """
         Args:
             auth_service: Google 登入服務
-            preferences: 偏好設定（譜庫總表 ID、根資料夾 ID、記住的發譜平台）
+            preferences: 偏好設定（譜庫目錄 ID、根資料夾 ID、記住的發譜平台）
             parent: 父元件
             catalog_factory: 在背景執行緒以試算表 ID（還沒有時為空字串）建立譜庫服務的函式，拿不到時丟出 CatalogError；
                 省略時以登入服務的憑證接 Google（測試傳入接假 Google 的）
@@ -142,9 +132,9 @@ class CatalogSettingsDialog(QDialog):
         self._club_settings = club_settings or ClubSettingsService(preferences, self._log)
         self._huaxia_area: Optional[QGroupBox] = None
         self._tasks = CatalogTasks(self)
-        # 找到或建好的譜庫總表；按「儲存設定」才寫進偏好設定
+        # 找到或建好的譜庫目錄；按「儲存設定」才寫進偏好設定
         self._spreadsheet_id = self._prefs.get(CATALOG_SPREADSHEET_ID_KEY) or ""
-        # 連到的譜庫總表現在的標題語言；還沒讀到或各工作表不一致時為 None
+        # 連到的譜庫目錄現在的標題語言；還沒讀到或各工作表不一致時為 None
         self._header_locale: Optional[str] = None
         self.setWindowTitle(t("catalog.settings.title"))
         self.setMinimumWidth(560)
@@ -238,7 +228,7 @@ class CatalogSettingsDialog(QDialog):
         btn_row.addWidget(cancel_btn)
         layout.addLayout(btn_row)
         self._update_auth_display()
-        # 開啟時只在已登入時自動找譜庫總表：安全儲存沒解鎖時不為此再跳一次解鎖視窗
+        # 開啟時只在已登入時自動找譜庫目錄：安全儲存沒解鎖時不為此再跳一次解鎖視窗
         if self._folder_entry.text().strip() and self._auth.status().signed_in:
             self._check_catalog_in_folder()
 
@@ -380,8 +370,8 @@ class CatalogSettingsDialog(QDialog):
         return False
 
     def _browse_folder(self):
-        """以階層式樹狀結構瀏覽 Drive 資料夾，選了就找裡面的譜庫總表"""
-        dialog = _DriveFolderBrowser(lambda: self._catalog_factory(""), self._sign_in_again, self._log, self)
+        """以階層式樹狀結構瀏覽 Drive 資料夾，選了就找裡面的譜庫目錄"""
+        dialog = DriveFolderBrowser(lambda: self._catalog_factory(""), self._sign_in_again, self._log, self)
         if dialog.exec() == QDialog.Accepted and dialog.selected_id:
             self._folder_entry.setText(dialog.selected_id)
             self._check_catalog_in_folder()
@@ -391,7 +381,7 @@ class CatalogSettingsDialog(QDialog):
 
         資料夾寫的是根資料夾的別名時先換成真正的 ID 填回欄位，存起來的才比對得到檔案的 parents。
         """
-        folder_id = _extract_folder_id(self._folder_entry.text())
+        folder_id = extract_folder_id(self._folder_entry.text())
         if not folder_id:
             return
         self._show_folder_status(t("catalog.loading"), "gray")
@@ -424,13 +414,13 @@ class CatalogSettingsDialog(QDialog):
         self._folder_status.setStyleSheet(f"color: {color};")
 
     def _use_catalog(self, sheet: DriveFile):
-        """使用找到的試算表作為譜庫總表（按「儲存設定」才寫進偏好設定），在背景讀它的標題語言"""
+        """使用找到的試算表作為譜庫目錄（按「儲存設定」才寫進偏好設定），在背景讀它的標題語言"""
         self._spreadsheet_id = sheet.id
         self._show_folder_status(t("catalog.settings.catalog_found", name=sheet.name), "#2ecc71")
         self._read_header_language()
 
     def _read_header_language(self):
-        """在背景讀連到的譜庫總表的標題語言，寫進欄位語言選單"""
+        """在背景讀連到的譜庫目錄的標題語言，寫進欄位語言選單"""
         spreadsheet_id = self._spreadsheet_id
         self._show_header_language(None, enabled=False)
         self._run(
@@ -440,7 +430,7 @@ class CatalogSettingsDialog(QDialog):
         )
 
     def _rewrite_headers(self, locale: str):
-        """在背景把連到的譜庫總表各工作表的標題列改寫成 locale 的語言；寫不進去時選單改回原本的語言"""
+        """在背景把連到的譜庫目錄各工作表的標題列改寫成 locale 的語言；寫不進去時選單改回原本的語言"""
         if locale == self._header_locale:
             return
         spreadsheet_id = self._spreadsheet_id
@@ -454,7 +444,7 @@ class CatalogSettingsDialog(QDialog):
         )
 
     def _show_header_language(self, locale: Optional[str], enabled: bool = True):
-        """欄位語言選單選到 locale（None 時不選），記為譜庫總表現在的標題語言"""
+        """欄位語言選單選到 locale（None 時不選），記為譜庫目錄現在的標題語言"""
         self._header_locale = locale
         self._header_language.setCurrentIndex(self._header_language.findData(locale) if locale else -1)
         self._header_language.setEnabled(enabled)
@@ -495,7 +485,7 @@ class CatalogSettingsDialog(QDialog):
             self._show_header_language(pending.locale)
 
         def create():
-            """建立譜庫總表（重試時再呼叫一次）"""
+            """建立譜庫目錄（重試時再呼叫一次）"""
             self._show_folder_status(t("catalog.loading"), "gray")
             self._run(
                 lambda: self._catalog_factory("").create_catalog(pending), created,
@@ -504,13 +494,13 @@ class CatalogSettingsDialog(QDialog):
         create()
 
     def _save_settings(self):
-        """儲存設定，在背景重讀譜庫的社團設定；換了譜庫總表時先忘掉記住的發譜平台
+        """儲存設定，在背景重讀譜庫的社團設定；換了譜庫目錄時先忘掉記住的發譜平台
 
         讀不到時記住的不變（換了試算表時就是沒有），寫進紀錄檔；讀完由社團設定服務通知主視窗。
         """
         spreadsheet_id = self._spreadsheet_id
         changed = spreadsheet_id != (self._prefs.get(CATALOG_SPREADSHEET_ID_KEY) or "")
-        self._prefs.set(CATALOG_ROOT_FOLDER_ID_KEY, _extract_folder_id(self._folder_entry.text()))
+        self._prefs.set(CATALOG_ROOT_FOLDER_ID_KEY, extract_folder_id(self._folder_entry.text()))
         self._prefs.set(CATALOG_SPREADSHEET_ID_KEY, spreadsheet_id)
         if changed:
             self._club_settings.forget()
@@ -520,125 +510,3 @@ class CatalogSettingsDialog(QDialog):
             club, connect = self._club_settings, self._catalog_factory
             self._tasks.run(lambda: club.refresh(lambda: connect(spreadsheet_id)), lambda _: None, lambda _: None)
         self.accept()
-
-
-class _DriveFolderBrowser(QDialog):
-    """階層式 Google Drive 資料夾瀏覽器：子資料夾經譜庫服務在背景列出，讀不到時頂端顯示提示列"""
-
-    def __init__(
-        self, connect: Callable[[], CatalogService], sign_in: Callable[[], bool], log: ActivityLog, parent=None,
-    ):
-        """
-        Args:
-            connect: 在背景執行緒建立譜庫服務的函式
-            sign_in: 提示列「重新登入 Google」時呼叫，回傳是否登入成功
-            log: 紀錄檔，讀不到時寫進去
-            parent: 父元件
-        """
-        super().__init__(parent)
-        self.setWindowTitle(t("catalog.settings.pick_folder"))
-        self.setMinimumSize(500, 450)
-        self.selected_id = ""
-        self._connect = connect
-        self._tasks = CatalogTasks(self)
-        layout = QVBoxLayout(self)
-        self._error_bar = CatalogErrorBar(log=log)
-        self._error_bar.connect_remedies(sign_in)
-        layout.addWidget(self._error_bar)
-        self._tree = QTreeWidget()
-        self._tree.setHeaderHidden(True)
-        self._tree.itemExpanded.connect(self._on_expand)
-        self._tree.itemDoubleClicked.connect(self._on_double_click)
-        self._tree.currentItemChanged.connect(self._on_select)
-        layout.addWidget(self._tree)
-        self._selected_label = QLabel("")
-        self._selected_label.setStyleSheet("color: #7c6ddf; padding: 4px;")
-        layout.addWidget(self._selected_label)
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.Ok | QDialogButtonBox.Cancel,
-        )
-        buttons.accepted.connect(self._on_accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-        self._load_my_drive()
-
-    def done(self, result: int):
-        """關閉瀏覽器：放棄還在跑的背景讀取"""
-        self._tasks.abandon_all()
-        super().done(result)
-
-    def _load_my_drive(self):
-        """在背景取我的雲端硬碟（根資料夾真正的 ID），放在最上層並展開，它本身也能選；讀不到時顯示提示列"""
-        def found(root: DriveFile):
-            """讀到了：展開時列出子資料夾"""
-            node = _folder_node(t("catalog.settings.my_drive"), root.id)
-            self._tree.addTopLevelItem(node)
-            node.setExpanded(True)
-
-        def failed(error: CatalogError):
-            """讀不到"""
-            self._error_bar.show_failure(
-                t("catalog.error.cannot_read"), CatalogFailure.from_error(error, t("catalog.action.read")),
-                self._load_my_drive,
-            )
-        self._error_bar.clear()
-        self._tasks.run(lambda: self._connect().my_drive(), found, failed)
-
-    def _load_children(self, parent_node: QTreeWidgetItem, folder_id: str):
-        """在背景列出子資料夾並加入樹狀結構；讀不到時顯示提示列，下次展開時再讀"""
-        def listed(folders: List[DriveFile]):
-            """讀到了"""
-            parent_node.takeChildren()
-            for folder in folders:
-                parent_node.addChild(_folder_node(folder.name, folder.id))
-            if not folders:
-                empty = QTreeWidgetItem([t("catalog.settings.no_folders")])
-                empty.setFlags(Qt.NoItemFlags)
-                parent_node.addChild(empty)
-
-        def failed(error: CatalogError):
-            """讀不到"""
-            parent_node.setData(0, Qt.UserRole + 1, False)
-            self._error_bar.show_failure(
-                t("catalog.error.cannot_read"), CatalogFailure.from_error(error, t("catalog.action.read")),
-                lambda: self._load_children(parent_node, folder_id),
-            )
-        self._error_bar.clear()
-        self._tasks.run(lambda: self._connect().subfolders(folder_id), listed, failed)
-
-    def _on_expand(self, item):
-        """展開資料夾時在背景載入子資料夾"""
-        if item.data(0, Qt.UserRole + 1):
-            return
-        item.setData(0, Qt.UserRole + 1, True)
-        folder_id = item.data(0, Qt.UserRole) or ""
-        if folder_id:
-            self._load_children(item, folder_id)
-
-    def _on_select(self, current, previous):
-        """選取變更時更新顯示"""
-        if current and current.data(0, Qt.UserRole):
-            self._selected_label.setText(current.text(0))
-
-    def _on_double_click(self, item, column):
-        """雙擊選取資料夾"""
-        folder_id = item.data(0, Qt.UserRole) or ""
-        if folder_id:
-            self.selected_id = folder_id
-            self.accept()
-
-    def _on_accept(self):
-        """確認選取"""
-        current = self._tree.currentItem()
-        if current:
-            self.selected_id = current.data(0, Qt.UserRole) or ""
-        self.accept()
-
-
-def _folder_node(name: str, folder_id: str) -> QTreeWidgetItem:
-    """資料夾瀏覽器裡一個還沒展開過的資料夾：底下先放「載入中」，展開時才列出子資料夾"""
-    node = QTreeWidgetItem([name])
-    node.setData(0, Qt.UserRole, folder_id)
-    node.setData(0, Qt.UserRole + 1, False)
-    node.addChild(QTreeWidgetItem([t("catalog.loading")]))
-    return node

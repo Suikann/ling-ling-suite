@@ -122,6 +122,17 @@ class TestRegister(RegisterTestCase):
         self.assertTrue(self.google.drive.is_trashed(self.old))
         self.assertFalse(self.google.drive.is_trashed(self.new))
 
+    def test_an_old_file_still_registered_on_another_row_is_not_trashed(self):
+        add_row(
+            self.google, SHEET_PARTS, id="pt-other", edition_id="e9", movement_id="", instrument_name="二胡 I",
+            drive_file_id=self.old, file_name="二胡 I 舊.pdf",
+        )
+        self.catalog.register_files(PendingRegistration("e1", "m1", {"二胡 I": self.file(self.new)}))
+        self.assertEqual(self.row("二胡 I")["drive_file_id"], self.new)
+        self.assertFalse(self.google.drive.is_trashed(self.old))
+        other = next(r for r in records(self.google, SHEET_PARTS) if r["id"] == "pt-other")
+        self.assertEqual(other["drive_file_id"], self.old)
+
     def test_the_score_row_is_added_when_the_place_has_none(self):
         score = self.google.drive.add_file("總譜.pdf", self.folder)
         self.catalog.register_files(PendingRegistration("e1", "m1", {}, score=self.file(score)))

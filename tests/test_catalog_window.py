@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QDialogButtonBox, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox,
+    QApplication, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox,
     QPushButton, QTableWidget, QTabWidget, QTextEdit, QTreeWidget, QWidget,
 )
 
@@ -63,7 +63,8 @@ REMEDY_BUTTONS = {"重試", "重新登入 Google", "開啟譜庫設定", "重新
 
 
 class CatalogWindowTestCase(unittest.TestCase):
-    """譜庫視窗測試的共用骨架：假 Google 裡有一個譜庫根資料夾、一首標記過的曲目與一個沒標記的資料夾"""
+    """譜庫視窗測試的共用骨架：假 Google 裡有一個譜庫根資料夾與記在社團設定的「樂譜」，裡面有一首曲目的資料夾
+    與一個還沒登記的資料夾"""
 
     @classmethod
     def setUpClass(cls):
@@ -75,8 +76,10 @@ class CatalogWindowTestCase(unittest.TestCase):
         self.google = FakeGoogle()
         empty_catalog(self.google)
         self.root = self.google.drive.add_folder("譜庫")
-        self.piece_folder = self.google.drive.add_folder("春江花月夜", self.root)
-        self.google.drive.add_folder("未標記", self.root)
+        self.scores = self.google.drive.add_folder("樂譜", self.root)
+        self.google.sheets.create_tab("社團設定", [["鍵", "值"], ["樂譜資料夾", self.scores]])
+        self.piece_folder = self.google.drive.add_folder("春江花月夜", self.scores)
+        self.google.drive.add_folder("未標記", self.scores)
         self.google.drive.add_file("總譜.pdf", self.piece_folder)
         add_row(self.google, SHEET_PIECES, id="p1", title="春江花月夜", active_edition_id="e1")
         add_row(self.google, SHEET_EDITIONS, id="e1", piece_id="p1", drive_folder_id=self.piece_folder)
@@ -104,12 +107,27 @@ class CatalogWindowTestCase(unittest.TestCase):
         )
         self.addCleanup(window.deleteLater)
         self.addCleanup(window.close)
-        wait_until(lambda: self.tree(window).topLevelItemCount() > 0 or not self.bar(window).isHidden())
+        wait_until(lambda: self.list_names(window) or not self.bar(window).isHidden())
         return window
 
-    def tree(self, window: CatalogWindow) -> QTreeWidget:
-        """左邊的樹狀清單"""
-        return window.findChild(QTreeWidget)
+    def piece_list(self, window: CatalogWindow) -> QTableWidget:
+        """上方的曲目清單"""
+        return window.findChild(QTableWidget, "pieceList")
+
+    def list_names(self, window: CatalogWindow) -> list:
+        """曲目清單每一列的第一欄（曲目的顯示文字或還沒登記的資料夾名稱）"""
+        table = self.piece_list(window)
+        return [table.item(row, 0).text() for row in range(table.rowCount())]
+
+    def list_row(self, window: CatalogWindow, name: str) -> list:
+        """曲目清單裡第一欄是 name 的那一列每一格的文字"""
+        table = self.piece_list(window)
+        row = self.list_names(window).index(name)
+        return [table.item(row, column).text() if table.item(row, column) else "" for column in range(table.columnCount())]
+
+    def pick_row(self, window: CatalogWindow, name: str) -> None:
+        """在曲目清單選第一欄是 name 的那一列"""
+        self.piece_list(window).setCurrentCell(self.list_names(window).index(name), 0)
 
     def bar(self, window: CatalogWindow) -> CatalogErrorBar:
         """頂端的錯誤提示列"""
@@ -148,23 +166,56 @@ class CatalogWindowTestCase(unittest.TestCase):
         """提示列「詳細資料」的內容"""
         return self.bar(window).findChild(QTextEdit).toPlainText()
 
-    def tree_names(self, window: CatalogWindow) -> list:
-        """樹狀清單最上層的名稱"""
-        tree = self.tree(window)
-        return [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())]
+    def show_unregistered(self, window: CatalogWindow) -> None:
+        """按提示列的「列出」，把還沒登記的資料夾展開在曲目清單頂端"""
+        self.button(window, t("catalog.list.show_unregistered")).click()
+
+    @staticmethod
+    def button(parent: QWidget, text: str) -> QPushButton:
+        """parent 裡文字為 text 的第一顆按鈕"""
+        return next(b for b in parent.findChildren(QPushButton) if b.text() == text)
 
 
 class TestReadsThroughCatalogService(CatalogWindowTestCase):
     """讀得到時，樹狀清單與詳細面板顯示譜庫服務讀到的內容"""
 
-    def test_tree_lists_the_root_folder_and_marks_folders_with_a_piece(self):
+    def test_the_list_shows_the_pieces_and_counts_the_unregistered_folders(self):
         window = self.open_window()
-        self.assertEqual(self.tree_names(window), ["春江花月夜  *", "未標記"])
+        self.assertEqual(self.list_names(window), ["春江花月夜"])
         self.assertTrue(self.bar(window).isHidden())
+        self.assertIn(t("catalog.list.unregistered", count=1), [label.text() for label in window.findChildren(QLabel)])
+        self.assertIn(
+            t("catalog.list.stats", shown=1, total=1, folders=1), [label.text() for label in window.findChildren(QLabel)],
+        )
 
-    def test_selecting_a_piece_folder_shows_its_detail_and_edition_files(self):
+    def test_blank_cells_say_what_is_missing(self):
+        add_row(self.google, SHEET_PIECES, id="p2", title="花好月圓", arranger="彭修文", duration_minutes="5",
+                difficulty_level="中")
         window = self.open_window()
-        self.tree(window).setCurrentItem(self.tree(window).topLevelItem(0))
+        self.assertEqual(self.list_row(window, "春江花月夜")[1:], ["", "—", "", "（空白）", "（空白）", "—"])
+        self.assertEqual(self.list_row(window, "花好月圓")[2:6], ["彭修文", "", "5 分", "中"])
+
+    def test_searching_keeps_the_matching_pieces(self):
+        add_row(self.google, SHEET_COMPOSERS, id="c1", name="穆索斯基")
+        add_row(self.google, SHEET_PIECES, id="p2", title="展覽會之畫", composer_id="c1", arranger="拉威爾")
+        window = self.open_window()
+        search = next(e for e in window.findChildren(QLineEdit) if e.placeholderText() == t("catalog.toolbar.search"))
+        search.setText("穆索斯基")
+        self.assertEqual(self.list_names(window), ["展覽會之畫"])
+        search.setText("")
+        self.assertEqual(self.list_names(window), ["春江花月夜", "展覽會之畫"])
+
+    def test_listing_puts_the_unregistered_folders_on_top_and_hiding_takes_them_away(self):
+        window = self.open_window()
+        self.show_unregistered(window)
+        self.assertEqual(self.list_names(window), ["未標記", "春江花月夜"])
+        self.assertEqual(self.list_row(window, "未標記")[1], t("catalog.list.not_registered"))
+        self.button(window, t("catalog.list.hide_unregistered")).click()
+        self.assertEqual(self.list_names(window), ["春江花月夜"])
+
+    def test_selecting_a_piece_shows_its_detail_and_edition_files(self):
+        window = self.open_window()
+        self.pick_row(window, "春江花月夜")
         wait_until(lambda: window.findChild(QTabWidget) is not None)
         tabs = window.findChild(QTabWidget)
         self.assertEqual(tabs.tabText(0), t("catalog.piece.title"))
@@ -201,7 +252,7 @@ class TestErrorBar(CatalogWindowTestCase):
         self.google.fail_at(1, CatalogErrorKind.OFFLINE)
         window = self.open_window()
         next(b for b in self.bar(window).findChildren(QPushButton) if b.text() == "重試").click()
-        wait_until(lambda: self.tree(window).topLevelItemCount() > 0)
+        wait_until(lambda: self.list_names(window))
         self.assertTrue(self.bar(window).isHidden())
         self.assertFalse(self.shows_unreadable(window))
 
@@ -213,7 +264,7 @@ class TestErrorBar(CatalogWindowTestCase):
     def test_a_failed_piece_detail_says_unreadable(self):
         window = self.open_window()
         self.google.fail_next(CatalogErrorKind.OFFLINE)
-        self.tree(window).setCurrentItem(self.tree(window).topLevelItem(0))
+        self.pick_row(window, "春江花月夜")
         wait_until(lambda: not self.bar(window).isHidden())
         self.assertTrue(self.bar_text(window).startswith("讀不到譜庫｜連不上網路："))
         self.assertTrue(self.shows_unreadable(window))
@@ -228,7 +279,7 @@ class TestRemembersClubSettings(CatalogWindowTestCase):
         return ClubSettingsService(self.preferences).remembered()
 
     def test_opening_the_window_remembers_the_publishing_platform(self):
-        self.google.sheets.create_tab("社團設定", [["鍵", "值"], ["發譜平台", "華夏國樂社"]])
+        self.google.sheets.create_tab("社團設定", [["鍵", "值"], ["樂譜資料夾", self.scores], ["發譜平台", "華夏國樂社"]])
         self.open_window()
         wait_until(lambda: self.remembered() is PublishingPlatform.HUAXIA)
         reloaded = PreferencesService(self.preferences.path)
@@ -242,20 +293,19 @@ class TestRemembersClubSettings(CatalogWindowTestCase):
 
     def test_unreadable_club_settings_keep_the_remembered_result_without_a_bar(self):
         self.preferences.set(CLUB_PUBLISHING_PLATFORM_KEY, PublishingPlatform.HUAXIA.value)
-        self.google.sheets.create_tab("社團設定", [["鍵", "值"]])
-        self.google.fail_at(3, CatalogErrorKind.OFFLINE)
+        # 總覽三次請求（列出工作表名稱、讀試算表、列「樂譜」），第 4 次是讀社團設定
+        self.google.fail_at(4, CatalogErrorKind.OFFLINE)
         window = self.open_window()
-        wait_until(lambda: self.google.requests >= 3)
+        wait_until(lambda: self.google.requests >= 4)
         deadline = time.monotonic() + 0.2
         while time.monotonic() < deadline:
             QApplication.processEvents()
-        self.assertEqual(self.google.requests, 3)
+        self.assertEqual(self.google.requests, 4)
         self.assertTrue(self.bar(window).isHidden())
         self.assertIs(self.remembered(), PublishingPlatform.HUAXIA)
 
     def test_unreadable_club_settings_are_written_to_the_log(self):
-        self.google.sheets.create_tab("社團設定", [["鍵", "值"]])
-        self.google.fail_at(3, CatalogErrorKind.OFFLINE, "club settings unreachable")
+        self.google.fail_at(4, CatalogErrorKind.OFFLINE, "club settings unreachable")
         self.open_window()
         wait_until(lambda: "club settings unreachable" in self.log_text())
         self.assertIn("讀取社團設定", self.log_text())
@@ -282,7 +332,7 @@ class TestFailuresAreLogged(CatalogWindowTestCase):
     def test_a_failed_piece_detail_logs_the_piece_title(self):
         window = self.open_window()
         self.google.fail_next(CatalogErrorKind.OFFLINE)
-        self.tree(window).setCurrentItem(self.tree(window).topLevelItem(0))
+        self.pick_row(window, "春江花月夜")
         wait_until(lambda: not self.bar(window).isHidden())
         self.assertIn("春江花月夜", self.log_text())
         self.assertIn("連不上網路", self.log_text())
@@ -312,16 +362,15 @@ class WritesTestCase(CatalogWindowTestCase):
         return window
 
     def select(self, window: CatalogWindow, name: str) -> None:
-        """在樹狀清單選取最上層名稱為 name 的項目，等讀取交回"""
-        tree = self.tree(window)
-        tree.setCurrentItem(next(
-            tree.topLevelItem(i) for i in range(tree.topLevelItemCount()) if tree.topLevelItem(i).text(0) == name
-        ))
+        """在曲目清單選第一欄是 name 的那一列（還沒登記的資料夾先按「列出」），等讀取交回"""
+        if name not in self.list_names(window):
+            self.show_unregistered(window)
+        self.pick_row(window, name)
         self.idle()
 
     def open_piece(self, window: CatalogWindow) -> QTabWidget:
-        """選取標記過的曲目資料夾，等曲目的頁籤出現"""
-        self.select(window, "春江花月夜  *")
+        """選取曲目春江花月夜，等曲目的頁籤出現"""
+        self.select(window, "春江花月夜")
         wait_until(lambda: window.findChild(QTabWidget) is not None)
         self.idle()
         return window.findChild(QTabWidget)
@@ -335,11 +384,6 @@ class WritesTestCase(CatalogWindowTestCase):
         wait_until(lambda: page() is not None and any(b.text() == button_text for b in page().findChildren(QPushButton)))
         self.idle()
         return page()
-
-    @staticmethod
-    def button(parent: QWidget, text: str) -> QPushButton:
-        """parent 裡文字為 text 的第一顆按鈕"""
-        return next(b for b in parent.findChildren(QPushButton) if b.text() == text)
 
     def rows(self, sheet: str) -> list:
         """工作表的資料列（依欄位名稱）"""
@@ -376,18 +420,62 @@ class WritesTestCase(CatalogWindowTestCase):
         return mock.patch.object(QDialog, "exec", pick)
 
 
+def labelled_fields(parent: QWidget) -> dict:
+    """parent 裡表單各列的欄位，依標籤文字"""
+    fields = {}
+    for form in parent.findChildren(QFormLayout):
+        for row in range(form.rowCount()):
+            label, field = form.itemAt(row, QFormLayout.LabelRole), form.itemAt(row, QFormLayout.FieldRole)
+            if label is not None and field is not None and label.widget() is not None:
+                fields.setdefault(label.widget().text(), field.widget())
+    return fields
+
+
 class TestWrites(WritesTestCase):
     """譜庫視窗的增刪改經譜庫服務寫進假 Google"""
 
-    def test_tagging_a_folder_adds_a_piece_and_marks_the_folder(self):
+    @staticmethod
+    def tag_form(window: CatalogWindow) -> QGroupBox:
+        """下方面板裡「標記為曲目」的欄位"""
+        return window.findChild(QGroupBox, "tagFolderForm")
+
+    def test_tagging_a_folder_in_the_lower_panel_asks_composer_and_arranger_and_keeps_the_folder(self):
         window = self.open_settled()
         self.select(window, "未標記")
-        self.button(window, t("catalog.drive.tag_as_piece")).click()
-        wait_until(lambda: "未標記  *" in self.tree_names(window))
+        form = self.tag_form(window)
+        edits = labelled_fields(form)
+        self.assertEqual(edits[t("catalog.piece.name")].text(), "未標記")
+        edits[t("catalog.piece.composer")].setEditText("穆索斯基")
+        edits[t("catalog.piece.arranger")].setText("拉威爾")
+        with mock.patch.object(QDialog, "exec", side_effect=AssertionError("不開對話框")):
+            self.button(form, t("catalog.drive.tag_as_piece")).click()
+        wait_until(lambda: "未標記" in self.list_names(window) and window.findChild(QTabWidget) is not None)
+        self.assertEqual(self.list_names(window), ["春江花月夜", "未標記"])
         piece = next(p for p in self.rows(SHEET_PIECES) if p["title"] == "未標記")
+        self.assertEqual(piece["arranger"], "拉威爾")
+        self.assertEqual(self.rows(SHEET_COMPOSERS)[0]["name"], "穆索斯基")
         edition = next(e for e in self.rows(SHEET_EDITIONS) if e["id"] == piece["active_edition_id"])
         self.assertEqual(edition["piece_id"], piece["id"])
-        self.assertEqual(edition["drive_folder_id"], self.subfolder(self.root, "未標記").id)
+        self.assertEqual(edition["drive_folder_id"], self.subfolder(self.scores, "未標記").id)
+
+    def test_the_tag_button_needs_a_title(self):
+        window = self.open_settled()
+        self.select(window, "未標記")
+        form = self.tag_form(window)
+        labelled_fields(form)[t("catalog.piece.name")].setText(" ")
+        self.assertFalse(self.button(form, t("catalog.drive.tag_as_piece")).isEnabled())
+
+    def test_the_tag_button_on_an_unregistered_row_selects_it_and_focuses_the_title(self):
+        window = self.open_settled()
+        window.activateWindow()
+        self.show_unregistered(window)
+        with mock.patch.object(QDialog, "exec", side_effect=AssertionError("不開對話框")):
+            self.piece_list(window).cellWidget(0, 2).click()
+        self.idle()
+        self.assertEqual(self.piece_list(window).currentRow(), 0)
+        title = labelled_fields(self.tag_form(window))[t("catalog.piece.name")]
+        self.assertEqual(title.text(), "未標記")
+        self.assertIs(window.focusWidget(), title)
 
     def test_saving_a_piece_writes_its_fields_and_adds_a_new_composer(self):
         window = self.open_settled()
@@ -401,6 +489,20 @@ class TestWrites(WritesTestCase):
         self.assertEqual(self.rows(SHEET_PIECES)[0]["composer_id"], composers[0]["id"])
         self.assertEqual(self.rows(SHEET_PIECES)[0]["active_edition_id"], "e1")
 
+    def test_saving_a_piece_writes_its_arranger_and_distinction(self):
+        window = self.open_settled()
+        info = self.open_piece(window).widget(0)
+        form = info.findChild(QFormLayout)
+        fields = {
+            form.itemAt(row, QFormLayout.LabelRole).widget().text(): form.itemAt(row, QFormLayout.FieldRole).widget()
+            for row in range(form.rowCount()) if form.itemAt(row, QFormLayout.LabelRole) is not None
+        }
+        fields[t("catalog.piece.arranger")].setText("彭修文")
+        fields[t("catalog.piece.distinction")].setText("簡易版")
+        self.button(info, t("catalog.save")).click()
+        wait_until(lambda: self.rows(SHEET_PIECES)[0]["arranger"] == "彭修文")
+        self.assertEqual(self.rows(SHEET_PIECES)[0]["distinction"], "簡易版")
+
     def test_deleting_a_piece_removes_it_with_its_editions_and_performances(self):
         add_row(self.google, SHEET_PERFORMANCES, id="r1", piece_id="p1")
         window = self.open_settled()
@@ -410,15 +512,68 @@ class TestWrites(WritesTestCase):
             self.wait_for_rows(SHEET_PIECES, 0)
         self.assertEqual((self.rows(SHEET_EDITIONS), self.rows(SHEET_PERFORMANCES)), ([], []))
 
-    def test_adding_an_edition_and_setting_it_active(self):
+    def test_adding_an_edition_names_both_and_gives_it_a_folder_then_setting_it_active(self):
         window = self.open_settled()
         editions = self.open_piece(window).widget(4)
-        with mock.patch.object(QInputDialog, "getText", return_value=("人民音樂", True)):
+
+        def fill(dialog):
+            """「建立」要等兩個名稱都填了才能按；填好後按下"""
+            create = self.button(dialog, t("catalog.edition.create"))
+            new, original = [e for e in dialog.findChildren(QLineEdit) if e.placeholderText() in (
+                t("catalog.edition.new_example"), t("catalog.edition.original_example"))]
+            new.setText("人民音樂版")
+            self.assertFalse(create.isEnabled())
+            original.setText("香港版")
+            create.click()
+            return dialog.result()
+        with mock.patch.object(QDialog, "exec", fill):
             self.button(editions, t("catalog.edition.add")).click()
         added = next(e for e in self.wait_for_rows(SHEET_EDITIONS, 2) if e["id"] != "e1")
-        self.assertEqual((added["piece_id"], added["publisher"]), ("p1", "人民音樂"))
+        self.assertEqual((added["piece_id"], added["edition_label"]), ("p1", "人民音樂版"))
+        self.assertEqual(next(e for e in self.rows(SHEET_EDITIONS) if e["id"] == "e1")["edition_label"], "香港版")
+        piece = self.google.drive.file(self.google.drive.file(added["drive_folder_id"]).parents[0])
+        self.assertEqual(self.google.drive.file(piece.parents[0]).parents, (self.root,))
+        self.assertEqual(self.google.drive.file(self.piece_folder).parents, (piece.id,))
         self.button(self.tab(window, 4, t("catalog.edition.set_active")), t("catalog.edition.set_active")).click()
         wait_until(lambda: self.rows(SHEET_PIECES)[0]["active_edition_id"] == added["id"])
+
+    def test_an_edition_without_a_folder_gets_one_from_its_button(self):
+        self.google.sheets.set_cell(SHEET_EDITIONS, "G2", "")
+        add_row(self.google, SHEET_EDITIONS, id="e2", piece_id="p1", drive_folder_id=self.piece_folder)
+        window = self.open_settled()
+        editions = self.open_piece(window).widget(4)
+        buttons = [b for b in editions.findChildren(QPushButton) if b.text() == t("catalog.edition.create_folder")]
+        self.assertEqual(len(buttons), 1)
+        buttons[0].click()
+        wait_until(lambda: self.rows(SHEET_EDITIONS)[0]["drive_folder_id"] != "")
+        folder = self.google.drive.file(self.rows(SHEET_EDITIONS)[0]["drive_folder_id"])
+        self.assertEqual(folder.parents, self.google.drive.file(self.piece_folder).parents)
+        wait_until(lambda: not any(
+            b.text() == t("catalog.edition.create_folder") for b in window.findChild(QTabWidget).findChildren(QPushButton)
+        ))
+
+    def test_the_name_of_one_of_two_editions_cannot_be_cleared(self):
+        self.google.sheets.set_cell(SHEET_EDITIONS, "D2", "香港版")
+        add_row(self.google, SHEET_EDITIONS, id="e2", piece_id="p1", edition_label="人民音樂版")
+        window = self.open_settled()
+        editions = self.open_piece(window).widget(4)
+        name = next(e for e in editions.findChildren(QLineEdit) if e.text() == "香港版")
+        name.setText("")
+        requests = self.google.requests
+        self.button(name.parentWidget(), t("catalog.save")).click()
+        self.idle()
+        self.assertEqual(self.google.requests, requests)
+        self.assertIn("border", name.styleSheet())
+
+    def test_an_edition_is_written_the_same_on_the_edition_page_and_in_edition_management(self):
+        add_row(self.google, SHEET_EDITIONS, id="e2", piece_id="p1", publisher="人民音樂")
+        window = self.open_settled()
+        tabs = self.open_piece(window)
+        page_combo = tabs.widget(1).findChildren(QComboBox)[0]
+        on_page = [page_combo.itemText(i) for i in range(page_combo.count())]
+        titles = [box.title() for box in tabs.widget(4).findChildren(QGroupBox)]
+        self.assertEqual(on_page, [t("catalog.edition.unnamed"), "人民音樂"])
+        self.assertEqual(titles, [t("catalog.edition.unnamed") + t("catalog.edition.active"), "人民音樂"])
 
     def test_adding_and_deleting_a_movement_with_its_parts(self):
         window = self.open_settled()
@@ -457,13 +612,13 @@ class TestWrites(WritesTestCase):
             self.button(page, t("catalog.performance.delete")).click()
             self.wait_for_rows(SHEET_PERFORMANCES, 0)
 
-    def test_creating_a_subfolder_in_the_selected_folder(self):
+    def test_a_new_folder_is_created_in_the_scores_folder_and_listed_as_unregistered(self):
         window = self.open_settled()
-        self.select(window, "未標記")
         with mock.patch.object(QInputDialog, "getText", return_value=("新資料夾", True)):
             self.button(window, t("catalog.toolbar.new_folder")).click()
-        unmarked = self.subfolder(self.root, "未標記")
-        wait_until(lambda: self.subfolder(unmarked.id, "新資料夾") is not None)
+        wait_until(lambda: "新資料夾" in self.list_names(window))
+        self.assertIsNotNone(self.subfolder(self.scores, "新資料夾"))
+        self.assertEqual(self.list_names(window), ["新資料夾", "未標記", "春江花月夜"])
 
     def test_collecting_files_moves_the_picked_ones_into_the_folder(self):
         stray = self.google.drive.add_file("散落.pdf", self.root)
@@ -472,7 +627,7 @@ class TestWrites(WritesTestCase):
         with self.pick_files("散落.pdf"), answering_prompts() as shown:
             self.button(window, t("catalog.drive.collect_files")).click()
             wait_until(lambda: shown)
-        self.assertEqual(self.google.drive.file(stray).parents, (self.subfolder(self.root, "未標記").id,))
+        self.assertEqual(self.google.drive.file(stray).parents, (self.subfolder(self.scores, "未標記").id,))
         self.assertEqual(shown, [(t("catalog.drive.collect_files"), t("catalog.drive.collect_result", moved=1, total=1))])
 
     def test_applying_a_template_opens_the_drive_rename_with_the_edition_files(self):
@@ -507,6 +662,23 @@ class TestWriteFailures(WritesTestCase):
         self.assertEqual(self.rows(SHEET_PIECES)[0]["title"], "春江花月夜")
         self.button(self.bar(window), "重試").click()
         wait_until(lambda: self.rows(SHEET_PIECES)[0]["title"] == "春江")
+        self.assertTrue(self.bar(window).isHidden())
+
+    def test_a_folder_not_renamed_after_saving_says_so_and_retry_renames_it(self):
+        window = self.open_settled()
+        info = self.open_piece(window).widget(0)
+        next(e for e in info.findChildren(QLineEdit) if e.text() == "春江花月夜").setText("春江")
+        # 第 1、2 次請求讀寫曲目，第 3 次讀曲目資料夾
+        self.google.fail_at(self.google.requests + 3, CatalogErrorKind.OFFLINE)
+        self.button(info, t("catalog.save")).click()
+        wait_until(lambda: not self.bar(window).isHidden())
+        self.idle()
+        self.assertTrue(self.bar_text(window).startswith(t("catalog.error.folder_not_renamed") + "｜連不上網路："))
+        self.assertEqual(self.rows(SHEET_PIECES)[0]["title"], "春江")
+        self.assertEqual(self.google.drive.file(self.piece_folder).name, "春江花月夜")
+        self.button(self.bar(window), "重試").click()
+        wait_until(lambda: self.google.drive.file(self.piece_folder).name == "春江")
+        self.idle()
         self.assertTrue(self.bar(window).isHidden())
 
     def test_retrying_an_add_whose_response_was_lost_adds_one_row(self):
@@ -547,7 +719,7 @@ class TestWriteFailures(WritesTestCase):
         second = self.google.drive.add_file("甲.pdf", self.root)
         window = self.open_settled()
         self.select(window, "未標記")
-        target = self.subfolder(self.root, "未標記").id
+        target = self.subfolder(self.scores, "未標記").id
         # 依名稱排序先搬乙、再搬甲：搬甲時連不上
         fail_second = lambda: self.google.fail_at(self.google.requests + 2, CatalogErrorKind.OFFLINE)
         with self.pick_files("乙.pdf", "甲.pdf", before_ok=fail_second):
@@ -747,7 +919,7 @@ class TestEditionPage(WritesTestCase):
         )
         self.addCleanup(window.deleteLater)
         self.addCleanup(window.close)
-        wait_until(lambda: self.tree(window).topLevelItemCount() > 0)
+        wait_until(lambda: self.list_names(window))
         self.idle()
         page = self.open_piece(window).widget(1)
         editor = page.findChild(InstrumentationTable)

@@ -11,7 +11,7 @@
 使用範例：
     from services.google_catalog import open_google_catalog, catalog_error_from
     catalog = open_google_catalog(auth, spreadsheet_id)   # 拿不到憑證時丟出 CatalogError（要在背景執行緒呼叫）
-    setup = open_google_drive(auth)                       # 還沒有譜庫總表時（譜庫設定）
+    setup = open_google_drive(auth)                       # 還沒有譜庫目錄時（譜庫設定）
     error = catalog_error_from(exception)                 # CatalogError，kind 為六種類別之一
 """
 import io
@@ -59,7 +59,7 @@ def open_google_catalog(auth: GoogleAuthService, spreadsheet_id: str) -> Catalog
 
     Args:
         auth: Google 登入服務
-        spreadsheet_id: 譜庫總表的 ID
+        spreadsheet_id: 譜庫目錄的 ID
 
     Returns:
         接上 Google 試算表與 Drive 的譜庫服務
@@ -75,15 +75,15 @@ def open_google_catalog(auth: GoogleAuthService, spreadsheet_id: str) -> Catalog
 
 
 def open_google_drive(auth: GoogleAuthService) -> CatalogService:
-    """還沒有譜庫總表時，以登入服務的憑證建立接 Google 的譜庫服務（要在背景執行緒呼叫）
+    """還沒有譜庫目錄時，以登入服務的憑證建立接 Google 的譜庫服務（要在背景執行緒呼叫）
 
-    譜庫設定以它瀏覽 Drive 資料夾、找資料夾裡的試算表、建立新的譜庫總表；讀寫譜庫總表的方法都丟出找不到。
+    譜庫設定以它瀏覽 Drive 資料夾、找資料夾裡的試算表、建立新的譜庫目錄；讀寫譜庫目錄的方法都丟出找不到。
 
     Args:
         auth: Google 登入服務
 
     Returns:
-        接上 Google Drive、還沒有連著譜庫總表的譜庫服務
+        接上 Google Drive、還沒有連著譜庫目錄的譜庫服務
 
     Raises:
         CatalogError: 拿不到憑證時，連不上 Google 為斷網，其餘為要重新登入
@@ -137,7 +137,7 @@ class GoogleSheets(_Gateway):
     def __init__(self, spreadsheet_id: str, credentials: Optional["Credentials"] = None, http: Any = None):
         """
         Args:
-            spreadsheet_id: 譜庫總表的 ID；還沒有譜庫總表時為空字串，只能建立新的試算表
+            spreadsheet_id: 譜庫目錄的 ID；還沒有譜庫目錄時為空字串，只能建立新的試算表
             credentials: Google 憑證
             http: 代替網路的 httplib2.Http（測試用）
         """
@@ -242,18 +242,19 @@ class GoogleSheets(_Gateway):
         ))
 
 
-    def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[str]]) -> str:
-        """建立一份新的試算表（spreadsheets.create）：每張工作表寫好標題列並凍結"""
+    def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[Sequence[str]]]) -> str:
+        """建立一份新的試算表（spreadsheets.create）：每張工作表寫好一開始的列並凍結標題列"""
         response = self._execute(self._api.spreadsheets().create(fields="spreadsheetId", body={
             "properties": {"title": title},
             "sheets": [
                 {
                     "properties": {"title": name, "gridProperties": {"frozenRowCount": 1}},
                     "data": [{"startRow": 0, "startColumn": 0, "rowData": [
-                        {"values": [{"userEnteredValue": {"stringValue": str(h)}} for h in headers]},
+                        {"values": [{"userEnteredValue": {"stringValue": str(value)}} for value in row]}
+                        for row in rows
                     ]}],
                 }
-                for name, headers in sheets.items()
+                for name, rows in sheets.items()
             ],
         }))
         return response["spreadsheetId"]
@@ -300,6 +301,12 @@ class GoogleDrive(_Gateway):
         return _drive_file(self._execute(self._api.files().create(
             body={"id": file_id, "name": name, "parents": [parent]}, media_body=_media(content),
             fields=_DRIVE_ONE_FILE_FIELDS,
+        )))
+
+    def copy(self, source_id: str, file_id: str, name: str, parent: str) -> DriveFile:
+        """以指定 ID 把檔複製到 parent 裡（files.copy）"""
+        return _drive_file(self._execute(self._api.files().copy(
+            fileId=source_id, body={"id": file_id, "name": name, "parents": [parent]}, fields=_DRIVE_ONE_FILE_FIELDS,
         )))
 
     def update_content(

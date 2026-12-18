@@ -204,19 +204,23 @@ class TestSheetsRequests(unittest.TestCase):
         self.assertEqual(starts, [(0, 5, 6), (0, 2, 3), (7, 1, 2)])
         self.assertEqual(len(http.request_sequence), 1)
 
-    def test_creates_a_spreadsheet_with_header_rows_frozen_in_one_request(self):
+    def test_creates_a_spreadsheet_with_its_first_rows_and_header_rows_frozen_in_one_request(self):
         http = HttpMockSequence([ok({"spreadsheetId": "new-1"})])
-        new_id = GoogleSheets("", http=http).create_spreadsheet("譜庫總表", {"曲目": ["id", "title"], "版本": ["id"]})
+        new_id = GoogleSheets("", http=http).create_spreadsheet(
+            "譜庫目錄", {"曲目": [["id", "title"]], "社團設定": [["鍵", "值"], ["樂譜資料夾", "f1"]]},
+        )
         self.assertEqual(new_id, "new-1")
         self.assertEqual(len(http.request_sequence), 1)
         body = sent_body(http, 0)
-        self.assertEqual(body["properties"]["title"], "譜庫總表")
+        self.assertEqual(body["properties"]["title"], "譜庫目錄")
         sheets = [
             (s["properties"]["title"], s["properties"]["gridProperties"]["frozenRowCount"],
-             [v["userEnteredValue"]["stringValue"] for v in s["data"][0]["rowData"][0]["values"]])
+             [[v["userEnteredValue"]["stringValue"] for v in row["values"]] for row in s["data"][0]["rowData"]])
             for s in body["sheets"]
         ]
-        self.assertEqual(sheets, [("曲目", 1, ["id", "title"]), ("版本", 1, ["id"])])
+        self.assertEqual(sheets, [
+            ("曲目", 1, [["id", "title"]]), ("社團設定", 1, [["鍵", "值"], ["樂譜資料夾", "f1"]]),
+        ])
 
     def test_without_a_spreadsheet_id_reading_is_not_found_without_a_request(self):
         http = HttpMockSequence([])
@@ -307,6 +311,15 @@ class TestDriveUploads(unittest.TestCase):
         self.assertEqual(GoogleDrive(http=http).generate_ids(2), ["gen-1", "gen-2"])
         self.assertIn("/files/generateIds", http.request_sequence[0][0])
         self.assertEqual(sent_query(http, 0)["count"], ["2"])
+
+    def test_copies_a_file_with_the_given_id_into_the_folder_in_one_request(self):
+        http = HttpMockSequence([ok(self.FILE)])
+        file = GoogleDrive(http=http).copy("src-1", "gen-1", "琵琶.pdf", "d1")
+        self.assertEqual((file.id, file.parents, file.md5), ("gen-1", ("d1",), "abc"))
+        self.assertIn("/files/src-1/copy", http.request_sequence[0][0])
+        self.assertEqual(http.request_sequence[0][1], "POST")
+        self.assertEqual(sent_body(http, 0), {"id": "gen-1", "name": "琵琶.pdf", "parents": ["d1"]})
+        self.assertEqual(len(http.request_sequence), 1)
 
     def test_uploads_with_the_given_id_in_one_multipart_request(self):
         http = HttpMockSequence([ok(self.FILE)])

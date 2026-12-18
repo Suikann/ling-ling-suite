@@ -28,7 +28,7 @@ SHEET_EDITIONS = "版本"
 SHEET_MOVEMENTS = "樂章"
 SHEET_PARTS = "分譜"
 SHEET_PERFORMANCES = "演出紀錄"
-# 社團設定：「鍵、值」兩欄，由譜務在試算表上手動填寫
+# 社團設定：「鍵、值」兩欄，由譜務在試算表上手動填寫；「樂譜」「雜項」資料夾的 ID 由泠靈建立資料夾時寫入
 SHEET_CLUB_SETTINGS = "社團設定"
 # 時長：每個（版本、樂章或整首）一列，記秒數；樂章欄空白就是整首
 SHEET_DURATIONS = "時長"
@@ -54,10 +54,14 @@ SHEET_HEADERS = {
         "catalog_number", "genre", "instrumentation",
         "duration_minutes", "difficulty_level", "notes",
         "active_edition_id",
+        # 新增的欄只加在後面：編曲者（原創作品空白，可以寫「不詳」）、區別（同名、作曲家與編曲者都相同時的說明）
+        "arranger", "distinction",
     ],
     SHEET_EDITIONS: [
         "id", "piece_id", "publisher", "edition_label",
         "catalog_number", "year", "drive_folder_id", "notes",
+        # 新增的欄只加在後面：舊譜批次登記時複製來源的公演子資料夾（再登記同一個資料夾時接著補，不重複登記）
+        "source_folder_id",
     ],
     SHEET_MOVEMENTS: [
         "id", "piece_id", "movement_number", "name",
@@ -111,11 +115,12 @@ SHEET_HEADER_NAMES_ZH = {
         "id": "編號", "composer_id": "作曲家編號", "title": "曲名", "title_short": "簡稱", "opus": "作品號",
         "catalog_number": "目錄號", "genre": "曲種", "instrumentation": "編制",
         "duration_minutes": "時長（分鐘）", "difficulty_level": "難度", "notes": "備註",
-        "active_edition_id": "使用中的版本編號",
+        "active_edition_id": "使用中的版本編號", "arranger": "編曲者", "distinction": "區別",
     },
     SHEET_EDITIONS: {
         "id": "編號", "piece_id": "曲目編號", "publisher": "出版社", "edition_label": "版本標籤",
         "catalog_number": "出版目錄號", "year": "年份", "drive_folder_id": "Drive 資料夾 ID", "notes": "備註",
+        "source_folder_id": "複製來源資料夾 ID",
     },
     SHEET_MOVEMENTS: {
         "id": "編號", "piece_id": "曲目編號", "movement_number": "樂章序號", "name": "樂章名稱",
@@ -174,6 +179,11 @@ CLUB_SETTING_PUBLISHING_PLATFORM = "發譜平台"
 PUBLISHING_PLATFORM_NAMES = {
     "華夏國樂社": PublishingPlatform.HUAXIA,
 }
+
+# 社團設定裡記譜庫根目錄「樂譜」「雜項」兩個資料夾 Drive ID 的鍵：泠靈建立資料夾時寫入，
+# 之後換電腦或換人都以這個 ID 認，資料夾被改名或搬移也一樣，不靠名稱
+CLUB_SETTING_SCORES_FOLDER = "樂譜資料夾"
+CLUB_SETTING_MISC_FOLDER = "雜項資料夾"
 
 # Drive 的資料夾與 PDF 的 mimeType
 DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"

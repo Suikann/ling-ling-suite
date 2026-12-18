@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw
 
 SIDE_INCHES = 2
 POINTS_PER_INCH = 72
+ORPHAN_BYTES = 4096
 
 
 def _score_image(dpi: int, grain: bool) -> Image.Image:
@@ -82,6 +83,10 @@ def encrypted_pdf(path: str, dpi: int) -> str:
 def mislabeled_jpeg_pdf(path: str, correct_path: str = "") -> str:
     """三通道的 JPEG 卻宣告為灰階（PyMuPDF #5164 產出的那種壞檔）
 
+    檔裡另放一段沒人參照、不壓縮的 ORPHAN_BYTES 位元組串流，存檔時不做 garbage，
+    「無損」一級清掉孤兒物件後一定比原檔小，壓縮流程才會停在第一級、在那裡檢查出通道數不符。
+    不能靠 PyMuPDF 自己留下的孤兒：1.28 插入 JPEG 時附的 ICC profile 改成灰階後沒人參照，2.3 起不再附。
+
     Args:
         path: 輸出路徑
         correct_path: 不是空字串時，另存一份宣告正確的同一個檔到這裡
@@ -95,6 +100,9 @@ def mislabeled_jpeg_pdf(path: str, correct_path: str = "") -> str:
     with pymupdf.open() as doc:
         page = doc.new_page(width=side, height=side)
         page.insert_image(page.rect, stream=data)
+        orphan = doc.get_new_xref()
+        doc.update_object(orphan, "<<>>")
+        doc.update_stream(orphan, bytes(ORPHAN_BYTES), compress=False)
         if correct_path:
             doc.save(correct_path)
         doc.xref_set_key(page.get_images(full=True)[0][0], "ColorSpace", "/DeviceGray")

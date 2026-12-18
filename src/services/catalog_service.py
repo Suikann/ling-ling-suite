@@ -7,16 +7,30 @@
 
 所有讀寫共用的規則都在這裡：遇到 429（達到用量上限）以指數退避自動重試；以名稱搜尋 Drive 時先跳脫反斜線、
 再跳脫單引號（drive_literal）；新增列時抽的 8 碼 ID 跟同一張工作表既有的撞號就重抽，同一批列重送前先以它們的 ID
-檢查哪些已經寫進去，不產生重複列（new_rows、add_rows）；建譜庫總表時建好就記下 ID，搬進資料夾失敗後重送不建第二份（PendingCatalog）。試算表的值一律以 RAW 寫入由通事負責。
+檢查哪些已經寫進去，不產生重複列（new_rows、add_rows）；新建版本只有一個操作（create_edition），連線對話框、
+譜庫視窗的新增版本與標記為曲目都經它，名稱檢查與建資料夾都在這裡；寫到缺後來加的欄的舊工作表時一起補上標題；建譜庫目錄時建好就記下 ID，搬進資料夾失敗後重送不建第二份（PendingCatalog）。舊譜批次登記以複製（DrivePort.copy）把別人分享給譜庫帳號的公演資料夾收進譜庫，原檔不動；先寫登記再動 Drive，複本以預先要到的 ID 建立，版本記下複製來源資料夾，中斷後重算計畫接著補（PendingBulkRegister）。試算表的值一律以 RAW 寫入由通事負責。
+
+譜庫根目錄固定三樣：譜庫目錄、「樂譜」（曲目資料夾平放在這裡，名稱照 core/catalog_display.py 的 piece_folder_name）
+與「雜項」（泠靈不讀、不寫、不登記，列出資料夾時略過）。曲目只有一個版本時版本資料夾就是曲目資料夾；有第二個版本時
+各版本是曲目資料夾裡以版本名稱命名的子資料夾，原本的資料夾改名搬進去、ID 不變（create_edition 與補建資料夾的
+create_edition_folder、舊譜批次登記共用同一套規則 _place_edition_folder）。改了曲目或版本的資料而資料夾名稱因此改變時，名稱還是泠靈照改之前的資料取的資料夾跟著改名（update_piece、update_edition 存好後經 rename_folders），人取的名稱不動。兩個資料夾以社團設定記的 Drive ID 認，不靠名稱；
+還沒有時在第一次需要時建立並記進社團設定（scores_folder、misc_folder），新建譜庫目錄時三樣一起建。
+資料夾名稱照譜庫目錄標題列的語言取，不看介面語言，每台電腦取的名稱都一樣。
+整理譜庫（reorganize_plan、reorganize）把舊資料夾整理成這個樣子：先只讀算出計畫（規則在 core/catalog_reorganize.py），
+確認後才搬移、改名、把混在一起的樂章分進樂章資料夾（位置與建子資料夾跟存入共用）、登記或移到「雜項」，
+檔案與資料夾的 ID 不變。
 
 網路請求會卡住呼叫的執行緒，UI 要在背景執行緒呼叫。
 
 使用範例：
     from services.catalog_service import CatalogService
     catalog = CatalogService(sheets, drive)          # 兩個關口；真的 Google 見 services/google_catalog.py
-    overview = catalog.overview(root_folder_id)      # 曲目、作曲家、根資料夾內容、用過的聲部名稱
+    overview = catalog.overview(root_folder_id, OrchestraType.CHINESE)  # 曲目清單、作曲家、還沒登記的資料夾、聲部名稱
     detail = catalog.piece_detail(piece_id)
     platform = catalog.publishing_platform()         # 社團設定啟用的發譜平台，沒有時為 None
+    shared = catalog.shared_folders()                # 別人分享給譜庫帳號的資料夾（「與我共用」）
+    scores = catalog.scores_folder(root_folder_id)   # 「樂譜」的 Drive ID；還沒有時建立並記進社團設定
+    misc = catalog.misc_folder(root_folder_id, pending)  # 「雜項」；失敗時以同一個 PendingRootFolder 重送
     place = catalog.read_place(edition_id, movement_id, OrchestraType.CHINESE)  # 群組要連的一處
     outcome = catalog.sync_instrumentation(place_writes(project), project.orchestra_type, email, WriteSource.SAVE, {})
     rows = catalog.revert_rows(edition_id, movement_id, group.id, group.name, OrchestraType.CHINESE)  # 改連時撤得掉的編制
@@ -31,41 +45,67 @@
     catalog.record_revert(deposit_id, done, email)   # 撤銷存入後：移除登記並寫存入紀錄（一次寫入）
     rows = catalog.new_rows(SHEET_PIECES, [{"title": "春江花月夜"}])
     ids = catalog.add_rows(rows)                     # 失敗時以同一個 rows 重送，不會重複新增
+    renames = catalog.update_piece(piece_id, {"arranger": "彭修文"})  # 改曲目；跟另一首分不出來時丟出分不出來
+    plan = catalog.bulk_register_plan(concert_folder_id)  # 舊譜批次登記：公演資料夾每個子資料夾一首曲目（只讀）
+    result = catalog.bulk_register(PendingBulkRegister(plan, root_folder_id))  # 複製進「樂譜」並登記；失敗時以同一個重送
+    edition_id = catalog.create_edition(PendingEdition(piece_id, EditionFields("乙出版社版"), named, root_id))
+    renames = catalog.update_edition(edition_id, {"edition_label": "乙版"})  # 多版本曲目的名稱不能清空、不能同名
+    if renames.error is not None:                   # 存好了，泠靈取名的資料夾沒跟著改名
+        catalog.rename_folders(renames)             # 以同一個物件再改一次
+    plan = catalog.reorganize_plan(root_folder_id)    # 整理譜庫的計畫（只讀）
+    catalog.reorganize(PendingReorganize(plan, plan.default_choices()))  # 照選擇整理；失敗時以同一個物件重送
 """
 import hashlib
 import time
 import uuid
 from dataclasses import fields, replace
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Type, TypeVar
+from typing import Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Type, TypeVar
 
 from core.catalog_constants import (
-    CATALOG_TRUE, CATALOG_TRUE_VALUES, CLUB_SETTING_PUBLISHING_PLATFORM, DEPOSIT_PENDING, DRIVE_FOLDER_MIME,
+    CATALOG_TRUE, CLUB_SETTING_MISC_FOLDER, CLUB_SETTING_PUBLISHING_PLATFORM,
+    CLUB_SETTING_SCORES_FOLDER, DEPOSIT_PENDING, DRIVE_FOLDER_MIME,
     DRIVE_PDF_MIME, DRIVE_ROOT_ALIAS,
     DRIVE_SPREADSHEET_MIME, PUBLISHING_PLATFORM_NAMES, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_DURATIONS,
     SHEET_DEPOSIT_LOG, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES,
-    SHEET_PIECES, SHEET_PUBLISH_LOG, SHEET_SECTIONS, PublishingPlatform,
+    SHEET_PIECES, SHEET_PUBLISH_LOG, SHEET_SECTIONS, PerformanceStatus, PublishingPlatform,
+)
+from core.bulk_register import (
+    BulkFile, BulkPlan, BulkResult, BulkSong, FileRole, alike_pieces, bulk_named_editions, folders_above, mark_twins,
+    recognize_files, song_key, song_title, with_bowings,
+)
+from core.catalog_display import (
+    NEW_EDITION, composer_name, current_edition_names, edition_folder_name, edition_names, indistinct_piece,
+    link_edition_text, piece_folder_name, piece_text,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
+from core.catalog_reorganize import (
+    MAX_PATH_DEPTH, DriveState, FolderTarget, ReorganizeChoices, ReorganizePlan, piece_folder_of, reorganize_plan,
+    same_named_folders, with_file_counts,
+)
 from core.catalog_headers import catalog_header_locale, header_locale, header_row, localized_sheets
-from core.constants import CATALOG_ROOT_FOLDER_ID_KEY, LOCALE_EN, OrchestraType
+from core.constants import CATALOG_ROOT_FOLDER_ID_KEY, DEFAULT_ORCHESTRA_TYPE, LOCALE_EN, OrchestraType
+from core.locale import t_in
 from core.voice_suggestions import ranked_by_usage
 from core.catalog_models import (
-    CatalogOverview, CatalogPlace, Composer, DepositLogEntry, DriveFile, DriveRevision, Edition, EditionFiles,
-    EditionPage, FolderContents, FolderPdf, InstrumentationLogEntry, LinkTargets, Movement, Part, Performance, Piece,
-    PieceDetail, Registration, SectionMapEntry, sort_order_key,
+    CatalogOverview, CatalogPlace, Composer, DepositLogEntry, DriveFile, DriveRevision, Edition, EditionFields,
+    EditionFiles,
+    EditionPage, FolderContents, FolderPdf, InstrumentationLogEntry, LinkTargets, ListedVoice, Movement, Part,
+    Performance, Piece, PieceDetail, PieceListing, Registration, SectionMapEntry, is_true, sort_order_key,
 )
 from core.catalog_revert import RevertRow, revert_rows
 from core.catalog_sync import (
     CurrentPlace, Decision, ItemReview, PlaceReview, PlaceWrite, SyncField, SyncItem, SyncOutcome, Verdict, WriteSource,
     final_voices, review_items, value_text,
 )
-from core.deposit import SCORE_VOICE, DepositRecord, PlaceFiles, folder_key
+from core.deposit import (
+    SCORE_VOICE, DepositRecord, FolderSpot, PlaceFiles, folder_key, missing_folders, movement_folder_name, tree_by_key,
+)
 from core.deposit_revert import UNREGISTERING, RevertFile, RevertPlace, RevertReading, needs_revisions
 from core.log_entry import now_text
 from core.models import Headcount
 from core.publish_log import PublishRecord
-from core.sections import stored_section
-from core.voice_names import instrument_key, instrument_name, voice_key
+from core.sections import section_for, stored_section
+from core.voice_names import VoiceKey, instrument_key, instrument_name, voice_key
 from services.catalog_ports import CellWrite, DrivePort, SheetsPort, sheet_range
 
 T = TypeVar("T")
@@ -75,6 +115,8 @@ DRIVE_IDS_PER_REQUEST = 1000
 # 遇到 429 時最多自動重試幾次，以及第一次等幾秒（之後每次加倍）
 DEFAULT_RATE_LIMIT_RETRIES = 5
 DEFAULT_FIRST_WAIT_SECONDS = 1.0
+# 找還沒登記的資料夾裡有沒有版本資料夾時，一次查詢最多列幾個資料夾的內容（查詢字串不要太長）
+_PARENTS_PER_QUERY = 40
 
 
 def drive_literal(value: str) -> str:
@@ -88,6 +130,15 @@ def drive_literal(value: str) -> str:
     """
     escaped = value.replace("\\", "\\\\").replace("'", "\\'")
     return f"'{escaped}'"
+
+
+# 社團設定工作表的兩欄（SHEET_HEADERS 的欄位鍵）
+_CLUB_KEY, _CLUB_VALUE = SHEET_HEADERS[SHEET_CLUB_SETTINGS]
+# 根目錄的「樂譜」「雜項」：社團設定的鍵對資料夾名稱的字串鍵（名稱照譜庫目錄的語言取），依建立的順序
+_ROOT_FOLDER_NAMES = {
+    CLUB_SETTING_SCORES_FOLDER: "catalog.folder.scores",
+    CLUB_SETTING_MISC_FOLDER: "catalog.folder.misc",
+}
 
 
 def _random_id() -> str:
@@ -141,11 +192,6 @@ def _records(rows: List[List[str]], sheet: str) -> List[Dict[str, str]]:
     return [record for _, record in _numbered_records(rows, sheet)]
 
 
-def _is_true(value: str) -> bool:
-    """是非欄的值是否為「是」（寫法見 CATALOG_TRUE_VALUES）"""
-    return value.strip().upper() in CATALOG_TRUE_VALUES
-
-
 def _count(value: str, allow_zero: bool = False) -> Optional[int]:
     """人數或秒數欄的值；空白或不是正整數時為 None
 
@@ -166,7 +212,7 @@ def _voice_parts(parts: List[Tuple[int, Part]]) -> List[Tuple[int, Part]]:
     voices = []
     for row, part in sorted(parts, key=lambda pair: sort_order_key(pair[1].sort_order)):
         key = voice_key(part.instrument_name)
-        if _is_true(part.is_score) or not part.instrument_name.strip() or key in seen:
+        if is_true(part.is_score) or not part.instrument_name.strip() or key in seen:
             continue
         seen.add(key)
         voices.append((row, part))
@@ -175,7 +221,7 @@ def _voice_parts(parts: List[Tuple[int, Part]]) -> List[Tuple[int, Part]]:
 
 def _score_part(parts: List[Tuple[int, Part]]) -> Optional[Tuple[int, Part]]:
     """一處的總譜列與列號：有幾列時只認排在前面那一列；沒有時為 None"""
-    return next(((row, part) for row, part in parts if _is_true(part.is_score)), None)
+    return next(((row, part) for row, part in parts if is_true(part.is_score)), None)
 
 
 def _register_row(batch: "_Batch", target: Tuple[int, Part], file: DriveFile) -> str:
@@ -194,7 +240,7 @@ def _registered_by(part: Part, entry: DepositLogEntry) -> bool:
     return (
         (part.edition_id, part.movement_id) == (entry.edition_id, entry.movement_id)
         and part.drive_file_id.strip() == entry.drive_file_id
-        and (_is_true(part.is_score) or voice_key(part.instrument_name) == voice_key(entry.voice))
+        and (is_true(part.is_score) or voice_key(part.instrument_name) == voice_key(entry.voice))
     )
 
 
@@ -233,7 +279,7 @@ def _relocation(file: DriveFile, folder_id: str) -> Tuple[str, List[str]]:
 def _headcount(part: Part) -> Headcount:
     """分譜列記的人數（整理過）；最少欄的「0」是 0，空白是留空"""
     return Headcount(
-        _count(part.headcount_min, allow_zero=True), _count(part.headcount_max), _is_true(part.headcount_open_ended),
+        _count(part.headcount_min, allow_zero=True), _count(part.headcount_max), is_true(part.headcount_open_ended),
     ).normalized()
 
 
@@ -251,6 +297,77 @@ def _used_voice_names(part_rows: List[List[str]]) -> List[str]:
     return ranked_by_usage(part.instrument_name for part in _models(part_rows, SHEET_PARTS, Part))
 
 
+def _piece_listings(
+    pieces: List[Piece], composers: List[Composer], editions: List[Edition], movements: List[Movement],
+    parts: List[Tuple[int, Part]], performances: List[Performance], sections: Mapping[str, str],
+    orchestra_type: OrchestraType,
+) -> List[PieceListing]:
+    """譜庫視窗曲目清單的每一列，依曲目工作表的順序
+
+    編制取自使用中的版本（沒設定或已不在時取曲目的第一個版本）：整首有樂器表就用它，否則依樂章的排序把各樂章的
+    聲部合在一起（同一聲部只列一次，人數取各樂章最多的）；聲部組照社團對照，沒有存值的依樂團類型偵測。
+    上次演出是狀態為已演出、有日期的演出紀錄裡最晚的日期。
+    """
+    editions_of: Dict[str, List[Edition]] = {}
+    for edition in editions:
+        editions_of.setdefault(edition.piece_id, []).append(edition)
+    movement_order = {
+        movement.id: position for position, movement in
+        enumerate(sorted(movements, key=lambda m: sort_order_key(m.sort_order)))
+    }
+    parts_at: Dict[Tuple[str, str], List[Tuple[int, Part]]] = {}
+    for row, part in parts:
+        parts_at.setdefault((part.edition_id, part.movement_id), []).append((row, part))
+    performed: Dict[str, str] = {}
+    for performance in performances:
+        date = performance.performance_date.strip()
+        if performance.status.strip() == PerformanceStatus.PERFORMED.value and date:
+            performed[performance.piece_id] = max(performed.get(performance.piece_id, ""), date)
+    listings = []
+    for piece in pieces:
+        own = editions_of.get(piece.id, [])
+        edition = next((e for e in own if e.id == piece.active_edition_id), own[0] if own else None)
+        voices = _listed_voices(edition.id, parts_at, movement_order) if edition else []
+        composer = next((c for c in composers if c.id and c.id == piece.composer_id), None)
+        listings.append(PieceListing(
+            piece=piece,
+            text=piece_text(piece, pieces, composers),
+            composer=composer_name(piece, composers),
+            composer_full=composer.name.strip() if composer else "",
+            voices=tuple(ListedVoice(name, count, section_for(name, sections, orchestra_type)) for name, count in voices),
+            last_performed=performed.get(piece.id, ""),
+        ))
+    return listings
+
+
+def _listed_voices(
+    edition_id: str, parts_at: Mapping[Tuple[str, str], List[Tuple[int, Part]]], movement_order: Mapping[str, int],
+) -> List[Tuple[str, Headcount]]:
+    """一個版本的編制（聲部與人數）：整首有樂器表就用它，否則依樂章的排序合併各樂章的（同一聲部只列一次，人數取最多的）"""
+    whole = _voice_parts(parts_at.get((edition_id, ""), []))
+    if whole:
+        return [(part.instrument_name, _headcount(part)) for _, part in whole]
+    places = sorted(
+        (movement_id for place_edition, movement_id in parts_at if place_edition == edition_id and movement_id),
+        key=lambda movement_id: movement_order.get(movement_id, len(movement_order)),
+    )
+    merged: Dict[VoiceKey, Tuple[str, Headcount]] = {}
+    for movement_id in places:
+        for _, part in _voice_parts(parts_at[(edition_id, movement_id)]):
+            key = voice_key(part.instrument_name)
+            name, count = merged.get(key, (part.instrument_name, Headcount()))
+            merged[key] = (name, _larger(count, _headcount(part)))
+    return list(merged.values())
+
+
+def _larger(a: Headcount, b: Headcount) -> Headcount:
+    """兩個樂章同一聲部的人數合在一起：最少、最多各取大的，其中一個是「以上」就是「以上」"""
+    def most(x: Optional[int], y: Optional[int]) -> Optional[int]:
+        """兩個可能留空的數取大的（都留空時留空）"""
+        return max(v for v in (x, y) if v is not None) if x is not None or y is not None else None
+    return Headcount(most(a.minimum, b.minimum), most(a.maximum, b.maximum), a.open_ended or b.open_ended).normalized()
+
+
 def _club_sections(records: List[Dict[str, str]], orchestra_type: OrchestraType) -> Dict[str, str]:
     """社團聲部組對照裡這個樂團類型的部分：樂器 → 聲部組；同一樂器有幾列時只認排在前面那一列"""
     sections: Dict[str, str] = {}
@@ -266,10 +383,31 @@ def _club_sections(records: List[Dict[str, str]], orchestra_type: OrchestraType)
 
 
 def _place_sheets(titles: Sequence[str]) -> List[str]:
-    """讀一處或聲部組對照要讀的工作表：曲目、版本、樂章、分譜，以及已經建立的時長與聲部組對照"""
+    """讀一處或聲部組對照要讀的工作表：曲目、版本、樂章、分譜，以及已經建立的時長、聲部組對照與作曲家
+    （作曲家給同名曲目的顯示文字）"""
     return [SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS] + [
-        sheet for sheet in (SHEET_DURATIONS, SHEET_SECTIONS) if sheet in titles
+        sheet for sheet in (SHEET_DURATIONS, SHEET_SECTIONS, SHEET_COMPOSERS) if sheet in titles
     ]
+
+
+def _missing_headers(sheet: str, present: Sequence[str], locale: str) -> List[CellWrite]:
+    """把工作表標題列缺的欄補在尾端的格子（舊的譜庫目錄還沒有後來加的欄）；標題列已齊全時為空清單
+
+    Args:
+        sheet: 工作表名稱
+        present: 工作表現在的標題列（還沒有標題列時為空）
+        locale: 認不出 present 的語言時用的語言（缺的欄沿用那張工作表已有標題的語言，不混用）
+    """
+    headers = header_row(sheet, header_locale(sheet, present) or locale)
+    if len(present) >= len(headers):
+        return []
+    start = len(present)
+    return [(sheet_range(sheet, f"{_column_letter(start)}1"), [headers[start:]])]
+
+
+def _indistinct(clash: Piece) -> CatalogError:
+    """要新建或改成的曲目跟 clash 分不出來時丟出的錯誤"""
+    return CatalogError(CatalogErrorKind.INDISTINCT, f"piece {clash.id} has the same title, composer and arranger")
 
 
 def _tables_locale(tables: Mapping[str, List[List[str]]]) -> Optional[str]:
@@ -331,9 +469,9 @@ class _Batch:
         self.appends.setdefault(sheet, []).append(self._values(sheet, record))
 
     def _values(self, sheet: str, record: Mapping[str, str]) -> List[str]:
-        """新的一列依 SHEET_HEADERS 排好的值，id 欄是新抽、不撞號的 ID"""
+        """新的一列依 SHEET_HEADERS 排好的值，id 欄是 record 給的（同一批裡互相參照的列先抽好），沒給時新抽、不撞號的 ID"""
         taken = self._taken.setdefault(sheet, set())
-        record_id = self._draw(taken, 1)[0]
+        record_id = record.get("id") or self._draw(taken, 1)[0]
         taken.add(record_id)
         return [record_id if header == "id" else str(record.get(header, "")) for header in SHEET_HEADERS[sheet]]
 
@@ -343,11 +481,7 @@ class _Batch:
             return
         self.touched.add(sheet)
         existing = self._tables.get(sheet, [])
-        present = existing[0] if existing else []
-        headers = header_row(sheet, header_locale(sheet, present) or self._locale)
-        if len(present) < len(headers):
-            start = len(present)
-            self.cells.append((sheet_range(sheet, f"{_column_letter(start)}1"), [headers[start:]]))
+        self.cells += _missing_headers(sheet, existing[0] if existing else [], self._locale)
 
 
 class _PlaceTables:
@@ -361,6 +495,7 @@ class _PlaceTables:
         """
         self._orchestra_type = orchestra_type
         self.pieces = {p.id: p for p in _models(tables[SHEET_PIECES], SHEET_PIECES, Piece)}
+        self.composers = _models(tables.get(SHEET_COMPOSERS, []), SHEET_COMPOSERS, Composer)
         self.editions = {e.id: e for e in _models(tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)}
         self.movements = {m.id: m for m in _models(tables[SHEET_MOVEMENTS], SHEET_MOVEMENTS, Movement)}
         self._parts = _numbered(tables[SHEET_PARTS], SHEET_PARTS, Part)
@@ -450,7 +585,7 @@ class _PlaceTables:
         names: Dict[str, str] = {}
         for _, part in self._parts:
             edition = self.editions.get(part.edition_id)
-            if edition is None or _is_true(part.is_score) or not part.instrument_name.strip():
+            if edition is None or is_true(part.is_score) or not part.instrument_name.strip():
                 continue
             key = instrument_key(part.instrument_name)
             names.setdefault(key, instrument_name(part.instrument_name))
@@ -611,7 +746,10 @@ class PendingRows:
 
 
 class PendingCatalog:
-    """要建立的譜庫總表：建好後記下 ID，CatalogService.create_catalog 重送時沿用，不建第二份"""
+    """要建立的譜庫目錄連同「樂譜」「雜項」：建好一樣就記下，CatalogService.create_catalog 重送時沿用，不建第二份
+
+    兩個資料夾以預先要到的 ID 建立，回應沒收到而重送時取已建好的那個。
+    """
 
     def __init__(self, name: str, folder_id: str, locale: str):
         """
@@ -624,34 +762,158 @@ class PendingCatalog:
         self.folder_id = folder_id
         self.locale = locale
         self.spreadsheet_id = ""
+        # 「樂譜」「雜項」預先要到的 ID，與已經建好的
+        self._folder_ids: List[str] = []
+        self._made: Set[str] = set()
+
+
+class PendingRootFolder:
+    """要在譜庫根目錄建立的「樂譜」或「雜項」：預先要到的 ID 記下來，重送時沿用
+
+    建資料夾的回應沒收到、或建好了卻沒寫進社團設定時，以同一個物件再呼叫一次，Drive 回已經存在而取那一個，不建第二個。
+    """
+
+    def __init__(self):
+        self.file_id = ""
+
+
+class PendingEdition:
+    """要新建的一個版本（連同 Drive 資料夾），以及要一併補上名稱的原本的版本
+
+    三個入口（連線對話框的新建版本、譜庫視窗的新增版本、標記為曲目）都經 CatalogService.create_edition。
+    它第一次送出前檢查名稱，之後建好一步就記下來：中途失敗時以同一個物件重送，只補上缺的，不產生重複的列與資料夾
+    （資料夾以預先要到的 ID 建立，回應沒收到而其實已建好時重送取那一個）。
+    """
+
+    def __init__(
+        self, piece_id: str, fields: EditionFields, named: Optional[Mapping[str, EditionFields]] = None,
+        root_folder_id: str = "", folder_id: str = "",
+    ):
+        """
+        Args:
+            piece_id: 曲目 ID
+            fields: 新版本的名稱、出版社、年份；曲目已有版本時名稱必填
+            named: 原本沒有名稱的版本（ID → 名稱、出版社、年份），曲目已有版本時要一併補上
+            root_folder_id: 譜庫根資料夾的 Drive ID（新版本的資料夾建在它的「樂譜」裡）
+            folder_id: 沿用的 Drive 資料夾（標記為曲目）；空字串時新建
+        """
+        self.piece_id = piece_id
+        self.fields = fields
+        self.named: Dict[str, EditionFields] = dict(named or {})
+        self.root_folder_id = root_folder_id
+        self.folder_id = folder_id
+        self.edition_id = ""
+        self._checked = False
+        # 檢查時讀到的曲名：建資料夾前譜庫裡已經沒有這首曲目時用它取名
+        self._title = ""
+        self._activate = False
+        self._folder_ids = _EditionFolderIds()
+        self._rows: Optional[PendingRows] = None
+
+
+class PendingEditionFolder:
+    """沒有 Drive 資料夾的版本要補建的資料夾（「版本管理」頁籤的「建立資料夾」）
+
+    CatalogService.create_edition_folder 照新建版本同一套規則決定資料夾建在哪裡；中途失敗時以同一個物件重送，
+    只補上缺的，不多出資料夾。
+    """
+
+    def __init__(self, edition_id: str, root_folder_id: str):
+        """
+        Args:
+            edition_id: 版本 ID
+            root_folder_id: 譜庫根資料夾的 Drive ID
+        """
+        self.edition_id = edition_id
+        self.root_folder_id = root_folder_id
+        self.folder_id = ""
+        self._folder_ids = _EditionFolderIds()
+
+
+class _EditionFolderIds:
+    """建版本資料夾時預先要到的 Drive ID：回應沒收到而重送時 Drive 回已經存在，取那一個，不建第二個"""
+
+    def __init__(self):
+        # 還沒有「樂譜」時建它用的
+        self.scores = PendingRootFolder()
+        # 曲目有第二個版本、還沒有曲目資料夾時建它用的
+        self.piece = ""
+        # 版本資料夾本身
+        self.edition = ""
+
+
+class _FolderFollow:
+    """一個要跟著改名的資料夾：名稱是 old（照改之前的資料取的）時改成 new
+
+    Attributes:
+        folder_ids: 版本資料夾的 Drive ID
+        old: 照改之前的資料取的名稱
+        new: 照改之後的資料取的名稱
+        piece: True 時改的是曲目資料夾（版本資料夾在曲目資料夾裡時改它的上層，否則版本資料夾本身就是曲目資料夾）；
+            False 時改版本資料夾本身
+        taken: 譜庫裡各版本記的資料夾 ID（認曲目資料夾時排除，同 piece_folder_of）
+    """
+
+    def __init__(
+        self, folder_ids: Sequence[str], old: str, new: str, piece: bool, taken: Collection[str] = (),
+    ):
+        self.folder_ids = tuple(folder_ids)
+        self.old = old
+        self.new = new
+        self.piece = piece
+        self.taken = frozenset(taken)
+
+
+class FolderRenames:
+    """改了曲目或版本的資料之後，泠靈取名的資料夾跟著改名的結果（CatalogService.update_piece、update_edition 回傳）
+
+    譜庫目錄先存好才改名；改名失敗時譜庫目錄照樣存好了，error 記著錯誤，以同一個物件呼叫
+    CatalogService.rename_folders 再改一次（已經改好的資料夾名稱已不是改之前的，不會再改）。
+
+    Attributes:
+        error: 改名失敗的錯誤；都改好（或沒有要改的）時為 None
+    """
+
+    def __init__(self, follows: Sequence[_FolderFollow] = ()):
+        self.error: Optional[CatalogError] = None
+        self._follows = [follow for follow in follows if follow.folder_ids and follow.old != follow.new]
 
 
 class PendingPlace:
     """要在譜庫新建的一處：還沒有的曲目（連同作曲家）、版本（連同 Drive 資料夾）與樂章
 
-    已有的部分給 ID，其餘依曲名、作曲家、樂章編號與名稱新建。CatalogService.create_place 建好一部分就記下來：
-    之後中途失敗時以同一個物件重送，只補上缺的，不產生重複的列與資料夾（版本資料夾以預先要到的 ID 建立，
-    回應沒收到而其實已建好時重送取那一個）。
+    已有的部分給 ID，其餘依曲名、作曲家、編曲者、區別、新版本的欄位、樂章編號與名稱新建。CatalogService.create_place
+    建好一部分就記下來：之後中途失敗時以同一個物件重送，只補上缺的，不產生重複的列與資料夾。
+    標記為曲目（CatalogService.tag_folder_as_piece）也用它：新建曲目，版本沿用 folder_id 那個資料夾。
     """
 
     def __init__(
         self, title: str, composer: str = "", root_folder_id: str = "", piece_id: str = "", edition_id: str = "",
         movement_id: str = "", new_movement: bool = False, movement_number: str = "", movement_name: str = "",
+        arranger: str = "", distinction: str = "", edition: EditionFields = EditionFields(),
+        named: Optional[Mapping[str, EditionFields]] = None, folder_id: str = "",
     ):
         """
         Args:
-            title: 曲名（新建曲目的曲名，也是新版本資料夾的名稱）
+            title: 新建曲目的曲名
             composer: 作曲家（新建曲目時以名稱找已有的作曲家，沒有就新增）；空字串表示不填
-            root_folder_id: 譜庫根資料夾的 Drive ID（新版本的資料夾建在這裡）
+            root_folder_id: 譜庫根資料夾的 Drive ID（新版本的資料夾建在它的「樂譜」裡）
             piece_id: 已有的曲目 ID；空字串表示新建
             edition_id: 已有的版本 ID；空字串表示新建
             movement_id: 已有的樂章 ID；空字串表示整首或新建（見 new_movement）
             new_movement: 是否新建樂章（否則 movement_id 空白就是整首）
             movement_number: 新樂章的編號；空字串時接在已有的樂章之後
             movement_name: 新樂章的名稱
+            arranger: 新曲目的編曲者（可以是「不詳」）；原創作品為空字串
+            distinction: 新曲目的區別：同名、作曲家與編曲者都跟已有的一首相同時必填
+            edition: 新版本的名稱、出版社、年份（見 PendingEdition）
+            named: 要一併補上名稱的原本的版本（見 PendingEdition）
+            folder_id: 新版本沿用的 Drive 資料夾（標記為曲目）；空字串時新建
         """
         self.title = title
         self.composer = composer
+        self.arranger = arranger.strip()
+        self.distinction = distinction.strip()
         self.root_folder_id = root_folder_id
         self.piece_id = piece_id
         self.edition_id = edition_id
@@ -659,15 +921,14 @@ class PendingPlace:
         self.new_movement = new_movement and not movement_id
         self.movement_number = movement_number
         self.movement_name = movement_name
-        self.folder_id = ""
-        # 新版本資料夾預先要到的 ID：回應沒收到而重送時 Drive 回已經存在，取那一個，不建第二個
-        self._folder_file_id = ""
+        self.edition = edition
+        self.named: Dict[str, EditionFields] = dict(named or {})
+        self.folder_id = folder_id
         self.composer_id = ""
         self._composer_rows: Optional[PendingRows] = None
         self._piece_rows: Optional[PendingRows] = None
-        self._edition_rows: Optional[PendingRows] = None
+        self._edition: Optional[PendingEdition] = None
         self._movement_rows: Optional[PendingRows] = None
-        self._activate_edition = False
 
 
 class PendingRegistration:
@@ -679,6 +940,7 @@ class PendingRegistration:
 
     def __init__(
         self, edition_id: str, movement_id: str, voices: Mapping[str, DriveFile], score: Optional[DriveFile] = None,
+        add_voices: bool = False,
     ):
         """
         Args:
@@ -686,13 +948,92 @@ class PendingRegistration:
             movement_id: 樂章 ID；整首為空字串
             voices: 聲部（譜庫的寫法）與要登記給它的檔
             score: 要登記給總譜列的檔；不登記時為 None
+            add_voices: 那處沒有的聲部新增一列登記（舊譜批次登記取代版本的譜）；False 時丟出已經不在譜庫
         """
         self.edition_id = edition_id
         self.movement_id = movement_id
         self.voices: Dict[str, DriveFile] = dict(voices)
         self.score = score
+        self.add_voices = add_voices
         # 被換掉、還沒丟進垃圾桶的舊檔
         self.replaced: List[str] = []
+
+
+def _row_of(numbered: Sequence[Tuple[int, Piece]], piece_id: str) -> int:
+    """曲目 piece_id 的列號"""
+    return next(row for row, piece in numbered if piece.id == piece_id)
+
+
+def _mark_copied(
+    song: BulkSong, editions: Sequence[Edition], stored: Mapping[str, Sequence[Tuple[DriveFile, Set[str]]]],
+    registered: Set[str],
+) -> None:
+    """記下每份檔在哪些版本資料夾（含子資料夾）裡有檔名與內容都相同、沒登記的檔（BulkFile.copied）"""
+    folders = {e.drive_folder_id: e.id for e in editions if e.drive_folder_id}
+    for file in song.files:
+        for copy, above in stored.get(file.file.md5, ()) if file.file.md5 else ():
+            if copy.id in registered or copy.name != file.file.name:
+                continue
+            for folder_id in sorted(above & folders.keys()):
+                file.copied.setdefault(folders[folder_id], copy.id)
+
+
+class PendingBulkRegister:
+    """舊譜批次登記要做的：計畫裡勾選、還沒做完的曲目；CatalogService.bulk_register 做好一部分就記下來
+
+    複本、曲目資料夾與子資料夾的 ID 第一次送出前一次要齊，記在計畫的檔與這裡：之後中途失敗或取消時以同一個物件
+    再呼叫一次，已寫的登記不再寫、已複製的不再複製，回應沒收到而其實已建好的取那一份，不產生第二份。
+    建立時依計畫目前的勾選重算一次要跳過的檔（mark_twins）。
+    """
+
+    def __init__(self, plan: BulkPlan, root_folder_id: str):
+        """
+        Args:
+            plan: 譜務確認過的計畫（bulk_register_plan 讀出、畫面改過勾選與欄位）
+            root_folder_id: 譜庫根資料夾的 Drive ID（曲目資料夾建在它的「樂譜」裡）
+        """
+        mark_twins(plan)
+        self.songs: List[BulkSong] = plan.chosen
+        self.root_folder_id = root_folder_id
+        # 還沒有「樂譜」時建它用的 ID
+        self._scores = PendingRootFolder()
+        # 曲目資料夾裡還沒有的子資料夾預先要到的 ID：（來源資料夾 ID，路徑）→ ID
+        self._folder_ids: Dict[Tuple[str, Tuple[str, ...]], str] = {}
+        # 登記成另一個版本的曲目建版本資料夾（與還沒有的曲目資料夾）用的 ID：來源資料夾 ID → ID
+        self._edition_folders: Dict[str, _EditionFolderIds] = {}
+        # 取代版本的譜的曲目複製好之後的登記（記著換掉、還沒丟進垃圾桶的舊檔）：來源資料夾 ID → 登記
+        self._registrations: Dict[str, PendingRegistration] = {}
+
+
+class PendingReorganize:
+    """照整理譜庫的計畫與對照表上的選擇要做的搬移、改名、分開混在一起的樂章、登記與移到「雜項」
+
+    CatalogService.reorganize 做好一個資料夾或一份檔就記下來：中途失敗時以同一個物件重送，只接著做還沒做的
+    （新建的「樂譜」、「雜項」、曲目資料夾與樂章資料夾以預先要到的 ID 建立，回應沒收到而重送時取已建好的那個）。
+    """
+
+    def __init__(self, plan: ReorganizePlan, choices: ReorganizeChoices):
+        """
+        Args:
+            plan: 整理的計畫（CatalogService.reorganize_plan）
+            choices: 對照表上勾選與填寫的結果
+        """
+        self.plan = plan
+        self.choices = choices
+        # 做好的資料夾與搬好的檔（Drive ID）
+        self._done: Set[str] = set()
+        self._scores = PendingRootFolder()
+        self._scores_id = plan.scores_folder_id
+        self._misc = PendingRootFolder()
+        self._misc_id = ""
+        # 曲目 ID → 新建曲目資料夾預先要到的 ID
+        self._piece_folder_ids: Dict[str, _EditionFolderIds] = {}
+        # 還沒登記的資料夾（Drive ID）→ 登記用的新建一處，與登記好之後照規則取的名稱
+        self._places: Dict[str, PendingPlace] = {}
+        self._names: Dict[str, str] = {}
+        # 混在一起的樂章：版本資料夾下還沒有的子資料夾（樂章資料夾與它底下的）預先要到的 ID，與這次建好的
+        self._subfolder_ids: Optional[Dict[FolderSpot, str]] = None
+        self._made: Dict[FolderSpot, str] = {}
 
 
 class CatalogService:
@@ -722,16 +1063,24 @@ class CatalogService:
         self._rate_limit_retries = rate_limit_retries
         self._first_wait = first_wait
         self._new_id = new_id
+        # 讀到的社團設定記的「雜項」：列出資料夾時略過它（還沒讀過或還沒有時為空字串）
+        self._misc_folder_id = ""
 
     # --- 讀取 ---
 
-    def overview(self, root_folder_id: str) -> CatalogOverview:
-        """讀譜庫視窗開啟時要的全部：曲目、作曲家、哪個資料夾屬於哪首曲目、根資料夾的內容，與用過的聲部名稱
+    def overview(
+        self, root_folder_id: str, orchestra_type: OrchestraType = DEFAULT_ORCHESTRA_TYPE,
+    ) -> CatalogOverview:
+        """讀譜庫視窗開啟時要的全部：曲目清單的每一列、作曲家、「樂譜」裡還沒登記的資料夾，與用過的聲部名稱
 
-        試算表只讀一次（分譜工作表一起讀，聲部名稱不另外發請求），請求數不隨曲目數增加。
+        試算表列出工作表名稱一次、讀一次（版本、樂章、分譜、演出紀錄、聲部組對照與社團設定一起讀），
+        Drive 列出「樂譜」一次；「樂譜」裡沒有版本指向的資料夾另以一次請求確認裡面沒有已登記的版本資料夾
+        （有第二個版本的曲目資料夾），請求數不隨曲目數增加。還沒有「樂譜」時沒有還沒登記的資料夾。
+        記下社團設定的「雜項」：還沒登記的資料夾與之後 folder_contents 列出的都不含它。
 
         Args:
             root_folder_id: 譜庫根資料夾的 Drive ID
+            orchestra_type: 編制依哪個樂團類型歸聲部組（開著的專案的）
 
         Returns:
             譜庫總覽
@@ -741,31 +1090,67 @@ class CatalogService:
         """
         if not root_folder_id:
             raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
-        pieces_rows, composer_rows, edition_rows, part_rows = self._read_sheets(
-            SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS,
+        settings, tables, _ = self._club_settings_with(
+            SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS,
+            optional=(SHEET_PERFORMANCES, SHEET_SECTIONS),
         )
-        pieces = _models(pieces_rows, SHEET_PIECES, Piece)
-        pieces_by_id = {piece.id: piece for piece in pieces}
-        folder_pieces = {
-            edition.drive_folder_id: pieces_by_id[edition.piece_id]
-            for edition in _models(edition_rows, SHEET_EDITIONS, Edition)
-            if edition.drive_folder_id and edition.piece_id in pieces_by_id
-        }
+        piece_rows, composer_rows, edition_rows, movement_rows, part_rows, performance_rows, section_rows = tables
+        self._misc_folder_id = settings.get(CLUB_SETTING_MISC_FOLDER, "")
+        pieces = _models(piece_rows, SHEET_PIECES, Piece)
+        composers = _models(composer_rows, SHEET_COMPOSERS, Composer)
+        editions = _models(edition_rows, SHEET_EDITIONS, Edition)
+        scores_folder_id = settings.get(CLUB_SETTING_SCORES_FOLDER, "")
+        listings = _piece_listings(
+            pieces, composers, editions, _models(movement_rows, SHEET_MOVEMENTS, Movement),
+            _numbered(part_rows, SHEET_PARTS, Part), _models(performance_rows, SHEET_PERFORMANCES, Performance),
+            _club_sections(_records(section_rows, SHEET_SECTIONS), orchestra_type), orchestra_type,
+        )
         return CatalogOverview(
             pieces=pieces,
-            composers=_models(composer_rows, SHEET_COMPOSERS, Composer),
-            folder_pieces=folder_pieces,
-            root=self.folder_contents(root_folder_id),
+            composers=composers,
+            listings=listings,
+            unregistered=self._unregistered_folders(
+                scores_folder_id, {edition.drive_folder_id for edition in editions if edition.drive_folder_id},
+            ),
             voice_names=_used_voice_names(part_rows),
+            scores_folder_id=scores_folder_id,
+            misc_folder_id=self._misc_folder_id,
         )
 
+    def _unregistered_folders(self, scores_folder_id: str, edition_folders: Set[str]) -> List[DriveFile]:
+        """「樂譜」裡還沒登記的資料夾：不是版本資料夾，裡面也沒有版本資料夾（有第二個版本的曲目資料夾）
+
+        列出「樂譜」一次；有不是版本資料夾的、而且有版本資料夾不直接在「樂譜」裡時，再以一次請求
+        （每 _PARENTS_PER_QUERY 個資料夾一次）列出它們裡面的資料夾。
+
+        Args:
+            scores_folder_id: 「樂譜」的 Drive ID；還沒有時為空字串
+            edition_folders: 譜庫裡全部版本資料夾的 Drive ID
+        """
+        if not scores_folder_id:
+            return []
+        folders = self.folder_contents(scores_folder_id).folders
+        candidates = [folder for folder in folders if folder.id not in edition_folders]
+        if not candidates or edition_folders <= {folder.id for folder in folders}:
+            return candidates
+        holding: Set[str] = set()
+        for start in range(0, len(candidates), _PARENTS_PER_QUERY):
+            parents = " or ".join(
+                f"{drive_literal(folder.id)} in parents" for folder in candidates[start:start + _PARENTS_PER_QUERY]
+            )
+            query = f"({parents}) and mimeType = {drive_literal(DRIVE_FOLDER_MIME)} and trashed = false"
+            for inner in self._list_files(query):
+                if inner.id in edition_folders:
+                    holding.update(inner.parents)
+        return [folder for folder in candidates if folder.id not in holding]
+
     def folder_contents(self, folder_id: str) -> FolderContents:
-        """列出 Drive 資料夾裡的子資料夾與 PDF（各依名稱排序，不含垃圾桶裡的）
+        """列出 Drive 資料夾裡的子資料夾與 PDF（各依名稱排序，不含垃圾桶裡的，也不含讀到過的「雜項」）
 
         Raises:
             CatalogError: 讀不到
         """
-        children = self._children(folder_id)
+        children = [f for f in self._children(folder_id) if f.id != self._misc_folder_id]
         return FolderContents(
             folders=[f for f in children if f.mime_type == DRIVE_FOLDER_MIME],
             pdfs=[f for f in children if f.mime_type == DRIVE_PDF_MIME],
@@ -850,29 +1235,57 @@ class CatalogService:
         Raises:
             CatalogError: 讀不到
         """
-        if SHEET_CLUB_SETTINGS not in self._call(self._sheets.sheet_titles):
+        settings = self._club_settings_with()[0]
+        if CLUB_SETTING_PUBLISHING_PLATFORM not in settings:
             return None
-        rows = self._call(lambda: self._sheets.read_ranges([sheet_range(SHEET_CLUB_SETTINGS, "A:B")]))[0]
-        for row in rows:
-            if row and row[0].strip() == CLUB_SETTING_PUBLISHING_PLATFORM:
-                value = row[1].strip() if len(row) > 1 else ""
-                return PUBLISHING_PLATFORM_NAMES.get(value)
-        return None
+        return PUBLISHING_PLATFORM_NAMES.get(settings[CLUB_SETTING_PUBLISHING_PLATFORM])
+
+    def _club_settings_with(
+        self, *sheets: str, optional: Sequence[str] = (),
+    ) -> Tuple[Dict[str, str], List[List[List[str]]], str]:
+        """讀社團設定的鍵與值，連同 sheets 這幾張工作表的全部列與譜庫目錄的語言（列出工作表名稱一次、讀一次，共兩次請求）
+
+        sheets 沒有曲目工作表時，同一個請求多讀它的標題列認語言。
+
+        Args:
+            sheets: 要讀全部列的工作表（不存在時讀取失敗）
+            optional: 也要讀、但舊的譜庫目錄可能還沒有的工作表；不存在時讀成沒有列
+
+        Returns:
+            （社團設定的鍵對值，鍵與值都去掉前後空白，同一個鍵寫了幾列時取第一列；沒有這張工作表時為空。
+            sheets 接著 optional 各工作表的全部列，依傳入的順序。
+            譜庫目錄標題列的語言，認不出時同 _Batch 寫標題時的英文）
+        """
+        titles = set(self._call(self._sheets.sheet_titles))
+        wanted = list(sheets) + [sheet for sheet in optional if sheet in titles]
+        extra = [sheet for sheet in (SHEET_CLUB_SETTINGS, SHEET_PIECES) if sheet in titles and sheet not in wanted]
+        ranges = [_whole_sheet(sheet) for sheet in wanted] + [
+            sheet_range(sheet, "A:B" if sheet == SHEET_CLUB_SETTINGS else "1:1") for sheet in extra
+        ]
+        values = self._call(lambda: self._sheets.read_ranges(ranges))
+        read = dict(zip(wanted + extra, values))
+        settings: Dict[str, str] = {}
+        for row in read.get(SHEET_CLUB_SETTINGS, []):
+            if row and row[0].strip():
+                settings.setdefault(row[0].strip(), row[1].strip() if len(row) > 1 else "")
+        tables = [read[sheet] for sheet in sheets] + [read.get(sheet, []) for sheet in optional]
+        return settings, tables, _tables_locale(read) or LOCALE_EN
 
     def link_targets(self) -> LinkTargets:
-        """讀群組連線時可以挑的曲目、版本與樂章，連同用過的聲部名稱（一次請求）
+        """讀群組連線時可以挑的曲目、版本與樂章，連同用過的聲部名稱與作曲家（一次請求）
 
         Raises:
             CatalogError: 讀不到
         """
-        piece_rows, edition_rows, movement_rows, part_rows = self._read_sheets(
-            SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS,
+        piece_rows, edition_rows, movement_rows, part_rows, composer_rows = self._read_sheets(
+            SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_COMPOSERS,
         )
         return LinkTargets(
             pieces=_models(piece_rows, SHEET_PIECES, Piece),
             editions=_models(edition_rows, SHEET_EDITIONS, Edition),
             movements=_models(movement_rows, SHEET_MOVEMENTS, Movement),
             voice_names=_used_voice_names(part_rows),
+            composers=_models(composer_rows, SHEET_COMPOSERS, Composer),
         )
 
     def read_place(self, edition_id: str, movement_id: str, orchestra_type: OrchestraType) -> CatalogPlace:
@@ -963,8 +1376,8 @@ class CatalogService:
         return CatalogPlace(
             edition_id=edition_id,
             movement_id=movement_id,
-            piece_title=piece.title,
-            edition_label=edition.edition_label or edition.publisher,
+            piece_title=piece_text(piece, list(catalog.pieces.values()), catalog.composers),
+            edition_label=link_edition_text(edition, list(catalog.editions.values())),
             movement_name=(movement.name or movement.movement_number) if movement else "",
             voices=current.voices,
             duration_seconds=current.duration_seconds,
@@ -1130,7 +1543,7 @@ class CatalogService:
         return outcome
 
     def place_files(self, places: Sequence[Tuple[str, str]]) -> Dict[Tuple[str, str], PlaceFiles]:
-        """讀各處（版本、樂章）的聲部與已登記的檔，以及版本資料夾裡的子資料夾與 PDF（存入、清除本機檔案、下載回原位共用）
+        """讀各處（版本、樂章）的聲部與已登記的檔、樂章資料夾的名稱，以及版本資料夾裡的子資料夾與 PDF（存入、清除本機檔案、下載回原位共用）
 
         試算表只讀一次，請求數不隨聲部數增加；Drive 每個版本資料夾與底下的每個子資料夾各列一次，
         登記的檔不在版本資料夾裡時另取一次中繼資料。登記的檔已不在 Drive 或在垃圾桶裡時當成沒登記。
@@ -1146,24 +1559,18 @@ class CatalogService:
         """
         edition_rows, movement_rows, part_rows = self._read_sheets(SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS)
         editions = {edition.id: edition for edition in _models(edition_rows, SHEET_EDITIONS, Edition)}
-        movements = {movement.id for movement in _models(movement_rows, SHEET_MOVEMENTS, Movement)}
+        movements = {movement.id: movement for movement in _models(movement_rows, SHEET_MOVEMENTS, Movement)}
         parts = _numbered(part_rows, SHEET_PARTS, Part)
         claimed = frozenset(part.drive_file_id.strip() for _, part in parts if part.drive_file_id.strip())
+        # 版本資料夾的樹：子資料夾以比對鍵認，同名（不分大小寫）的只認先列到的那個（tree_by_key）
         trees: Dict[str, Tuple[Dict[Tuple[str, ...], str], Dict[Tuple[str, ...], List[DriveFile]]]] = {}
-        # 版本資料夾的樹：子資料夾以比對鍵（folder_key）認，同名（不分大小寫）的只認先列到的那個
         result = {}
         for edition_id, movement_id in places:
             if edition_id not in editions or (movement_id and movement_id not in movements):
                 continue
             folder_id = editions[edition_id].drive_folder_id.strip()
             if folder_id and folder_id not in trees:
-                folders_by_key: Dict[Tuple[str, ...], str] = {}
-                pdfs_by_key: Dict[Tuple[str, ...], List[DriveFile]] = {}
-                for path, current, pdfs in self._folder_tree(folder_id):
-                    if folder_key(path) not in folders_by_key:
-                        folders_by_key[folder_key(path)] = current
-                        pdfs_by_key[folder_key(path)] = pdfs
-                trees[folder_id] = (folders_by_key, pdfs_by_key)
+                trees[folder_id] = tree_by_key(self._folder_tree(folder_id))
             folders, files = trees.get(folder_id, ({}, {}))
             here = _at(parts, edition_id, movement_id)
             voices = _voice_parts(here)
@@ -1178,7 +1585,7 @@ class CatalogService:
                     registered.append((voice, file))
             result[(edition_id, movement_id)] = PlaceFiles(
                 edition_id, movement_id, folder_id, [part.instrument_name for _, part in voices], registered,
-                folders, files, claimed,
+                folders, files, claimed, movement_folder_name(movements[movement_id]) if movement_id else "",
             )
         return result
 
@@ -1543,8 +1950,18 @@ class CatalogService:
         """
         return self._children(folder_id, f"mimeType = {drive_literal(DRIVE_FOLDER_MIME)}")
 
+    def shared_folders(self) -> List[DriveFile]:
+        """列出別人分享給譜庫帳號的資料夾（Drive 的「與我共用」，依名稱排序，不含垃圾桶裡的；共用雲端硬碟不算）
+
+        Raises:
+            CatalogError: 讀不到
+        """
+        return self._list_files(
+            f"sharedWithMe = true and mimeType = {drive_literal(DRIVE_FOLDER_MIME)} and trashed = false",
+        )
+
     def spreadsheets_in(self, folder_id: str) -> List[DriveFile]:
-        """列出 Drive 資料夾裡的 Google 試算表（依名稱排序，不含垃圾桶裡的），譜庫設定以此找譜庫總表
+        """列出 Drive 資料夾裡的 Google 試算表（依名稱排序，不含垃圾桶裡的），譜庫設定以此找譜庫目錄
 
         Raises:
             CatalogError: 讀不到
@@ -1590,7 +2007,8 @@ class CatalogService:
         """新增一批列：先讀這張工作表的 ID 欄，再以一次請求新增
 
         第一次送出前抽 ID，跟既有的或同一批的撞號就重抽；重送時（上一次送出失敗）略過 ID 已經在工作表裡的列。
-        遇到 429 時整個步驟（讀 ID、新增）照退避重來，所以也不會重複。
+        遇到 429 時整個步驟（讀 ID、新增）照退避重來，所以也不會重複。標題列缺後來加的欄時（舊的譜庫目錄），
+        同一個請求一起補上。
 
         Args:
             rows: new_rows 準備的列
@@ -1603,9 +2021,15 @@ class CatalogService:
         """
         def send() -> None:
             """讀 ID 欄，送出還不在工作表裡的列"""
-            values = rows.to_send(set(self._ids_by_row(rows.sheet)[1:]) - {""}, self._draw_ids)
-            if values:
-                rows.mark_sent()
+            ids, header = self._ids_and_header(rows.sheet)
+            values = rows.to_send(set(ids[1:]) - {""}, self._draw_ids)
+            if not values:
+                return
+            rows.mark_sent()
+            headers = _missing_headers(rows.sheet, header, LOCALE_EN) if header else []
+            if headers:
+                self._sheets.write_cells(headers, [(rows.sheet, values)])
+            else:
                 self._sheets.append_rows(rows.sheet, values)
         self._call(send)
         return rows.ids
@@ -1613,7 +2037,9 @@ class CatalogService:
     def register_files(self, pending: PendingRegistration) -> None:
         """把檔登記到一處的聲部與總譜列，換掉的舊檔丟進 Drive 垃圾桶
 
-        寫入前一刻讀分譜工作表找列號，所有登記以一個請求寫入（已經登記同一份的不再寫）；這處還沒有總譜列時新增一列。
+        寫入前一刻讀分譜工作表找列號，所有登記以一個請求寫入（已經登記同一份的不再寫）；這處還沒有總譜列時新增一列，
+        add_voices 時沒有的聲部也新增一列（排在最後；重送時列已經在了就登記到那列，不新增第二列）。
+        換掉的舊檔還登記在分譜工作表別的列（不分版本與樂章）時不丟，留在原處。
         登記寫好之後才丟舊檔，所以中途失敗時舊檔還在：登記還沒改，或登記已改、舊檔還沒丟，以同一個 pending 重送即補齊
         （回應沒收到而其實已寫入時，重送不再寫，照樣丟掉記下的舊檔）。
 
@@ -1632,15 +2058,27 @@ class CatalogService:
             score = _score_part(here)
             batch = _Batch({SHEET_PARTS: rows}, self._draw_ids)
             targets = []
+            order = max((int(part.sort_order) for _, part in here if part.sort_order.strip().isdigit()), default=0)
             for voice, file in pending.voices.items():
-                if voice_key(voice) not in voices:
+                if voice_key(voice) in voices:
+                    targets.append((voices[voice_key(voice)], file))
+                elif pending.add_voices:
+                    order += 1
+                    batch.add(SHEET_PARTS, {
+                        "edition_id": pending.edition_id, "movement_id": pending.movement_id, "instrument_name": voice,
+                        "sort_order": str(order), "drive_file_id": file.id, "file_name": file.name,
+                    })
+                else:
                     raise CatalogError(CatalogErrorKind.GONE, f"voice {voice} is no longer in the catalog")
-                targets.append((voices[voice_key(voice)], file))
             if pending.score is not None and score is None:
                 _add_score_row(batch, pending.edition_id, pending.movement_id, pending.score)
             elif pending.score is not None:
                 targets.append((score, pending.score))
             replaced = [old for old in (_register_row(batch, target, file) for target, file in targets) if old]
+            # 舊檔還登記在別的列（不分版本與樂章）就不丟，那列的登記才不會指向垃圾桶裡的檔
+            moved = {row for (row, _), _ in targets}
+            still = {part.drive_file_id.strip() for row, part in parts if row not in moved}
+            replaced = [old for old in replaced if old not in still]
             # 寫入前就記下：回應沒收到而其實已寫入時，重送讀到的已是新登記，舊檔只能從這裡知道
             pending.replaced += [file_id for file_id in replaced if file_id not in pending.replaced]
             if batch.cells:
@@ -1664,6 +2102,8 @@ class CatalogService:
     def update_record(self, sheet: str, record_id: str, values: Mapping[str, str]) -> None:
         """改一筆紀錄的幾個欄位：寫入前一刻才讀 ID 欄找列號，只寫給的欄位（一次寫入）
 
+        標題列缺後來加的欄時（舊的譜庫目錄），同一次寫入一起補上。
+
         Args:
             sheet: 工作表名稱
             record_id: 紀錄的 ID
@@ -1676,23 +2116,169 @@ class CatalogService:
 
         def send() -> None:
             """找列號後寫入"""
-            ids = self._ids_by_row(sheet)
+            ids, header = self._ids_and_header(sheet)
             row = next((i + 1 for i, line_id in enumerate(ids) if i > 0 and line_id == record_id), None)
             if row is None:
                 raise CatalogError(CatalogErrorKind.GONE, f"{record_id} is no longer in sheet {sheet}")
-            self._sheets.write_cells([
+            self._sheets.write_cells((_missing_headers(sheet, header, LOCALE_EN) if header else []) + [
                 (sheet_range(sheet, f"{_column_letter(headers.index(name))}{row}"), [[str(value)]])
                 for name, value in values.items()
             ])
         self._call(send)
 
-    def create_catalog(self, pending: PendingCatalog) -> str:
-        """建立新的譜庫總表（每張工作表有 pending.locale 語言的標題列並凍結）並搬進譜庫資料夾
+    def update_piece(self, piece_id: str, values: Mapping[str, str]) -> FolderRenames:
+        """改一首曲目的幾個欄位（譜庫視窗的曲目資訊）；改完會跟另一首分不出來時不寫
 
-        試算表建好就記在 pending：之後搬不進資料夾時，以同一個 pending 再呼叫一次只補搬，不再建第二份。
+        寫入前一刻讀曲目、作曲家與版本（一次請求）找列號並檢查，再以一次寫入改給的欄位（標題列缺的欄一起補上）。
+        存好之後，曲目資料夾的名稱（core/catalog_display.py 的 piece_folder_name，照譜庫目錄的語言）因此改變時，
+        名稱還是照改之前的資料取的曲目資料夾跟著改名（rename_folders），人取的名稱不動。
 
         Args:
-            pending: 要建立的譜庫總表；上一次失敗時傳入同一個
+            piece_id: 曲目 ID
+            values: 要改的欄位與新值（欄位名稱見 SHEET_HEADERS 的曲目；作曲家寫 composer_id）
+
+        Returns:
+            資料夾跟著改名的結果；改名失敗時譜庫目錄照樣存好了，error 記著錯誤
+
+        Raises:
+            CatalogError: 寫不進去；曲目已經不在譜庫時為已經不在譜庫；改完跟另一首曲目的曲名、作曲家、編曲者與區別
+                都相同時為分不出來（core/catalog_display.py 的 indistinct_piece）
+        """
+        headers = SHEET_HEADERS[SHEET_PIECES]
+
+        def send() -> _FolderFollow:
+            """讀曲目、作曲家與版本，檢查分得出來後寫入；回傳曲目資料夾要怎麼跟著改名"""
+            piece_rows, composer_rows, edition_rows = self._sheets.read_ranges(
+                [_whole_sheet(SHEET_PIECES), _whole_sheet(SHEET_COMPOSERS), _whole_sheet(SHEET_EDITIONS)],
+            )
+            numbered = _numbered(piece_rows, SHEET_PIECES, Piece)
+            row, piece = next(((row, p) for row, p in numbered if p.id == piece_id), (None, None))
+            if piece is None:
+                raise CatalogError(CatalogErrorKind.GONE, f"{piece_id} is no longer in sheet {SHEET_PIECES}")
+            edited = replace(piece, **{name: str(value) for name, value in values.items()})
+            composers = _models(composer_rows, SHEET_COMPOSERS, Composer)
+            clash = indistinct_piece(
+                edited.title, composer_name(edited, composers), edited.arranger, edited.distinction,
+                [p for _, p in numbered], composers, exclude_id=piece_id,
+            )
+            if clash is not None:
+                raise _indistinct(clash)
+            self._sheets.write_cells(_missing_headers(SHEET_PIECES, piece_rows[0] if piece_rows else [], LOCALE_EN) + [
+                (sheet_range(SHEET_PIECES, f"{_column_letter(headers.index(name))}{row}"), [[str(value)]])
+                for name, value in values.items()
+            ])
+            locale = _tables_locale(
+                {SHEET_PIECES: piece_rows, SHEET_COMPOSERS: composer_rows, SHEET_EDITIONS: edition_rows},
+            ) or LOCALE_EN
+            editions = _models(edition_rows, SHEET_EDITIONS, Edition)
+            folder_ids = [e.drive_folder_id for e in editions if e.piece_id == piece_id and e.drive_folder_id]
+            return _FolderFollow(
+                list(dict.fromkeys(folder_ids)), piece_folder_name(piece, composers, locale),
+                piece_folder_name(edited, composers, locale), piece=True,
+                taken={e.drive_folder_id for e in editions if e.drive_folder_id},
+            )
+        return self.rename_folders(FolderRenames([self._call(send)]))
+
+    def update_edition(self, edition_id: str, values: Mapping[str, str]) -> FolderRenames:
+        """改一個版本的幾個欄位（「版本管理」頁籤）；曲目有兩個以上版本時，改完沒有名稱或跟另一個同名就不寫
+
+        寫入前一刻讀版本工作表（一次請求，同時讀曲目的標題列認譜庫目錄的語言）找列號並檢查名稱
+        （core/catalog_display.py 的 edition_names，只看這個版本：其他還沒有名稱的版本之後再補），
+        再以一次寫入改給的欄位（標題列缺的欄一起補上）。存好之後，版本子資料夾的名稱（edition_folder_name）
+        因此改變時，名稱還是照改之前的資料取的版本資料夾跟著改名（rename_folders）；曲目只有一個版本、
+        版本資料夾就是曲目資料夾時，名稱照曲目取，不跟著版本名稱改。
+
+        Args:
+            edition_id: 版本 ID
+            values: 要改的欄位與新值（欄位名稱見 SHEET_HEADERS 的版本；名稱是 edition_label）
+
+        Returns:
+            資料夾跟著改名的結果；改名失敗時譜庫目錄照樣存好了，error 記著錯誤
+
+        Raises:
+            CatalogError: 寫不進去；版本已經不在譜庫時為已經不在譜庫；名稱不合時為版本要有不同的名稱
+        """
+        headers = SHEET_HEADERS[SHEET_EDITIONS]
+
+        def send() -> _FolderFollow:
+            """讀版本，檢查名稱後寫入；回傳版本資料夾要怎麼跟著改名"""
+            rows, piece_header = self._sheets.read_ranges(
+                [_whole_sheet(SHEET_EDITIONS), sheet_range(SHEET_PIECES, "1:1")],
+            )
+            numbered = _numbered(rows, SHEET_EDITIONS, Edition)
+            row, edition = next(((row, e) for row, e in numbered if e.id == edition_id), (None, None))
+            if edition is None:
+                raise CatalogError(CatalogErrorKind.GONE, f"{edition_id} is no longer in sheet {SHEET_EDITIONS}")
+            edited = replace(edition, **{name: str(value) for name, value in values.items()})
+            names = {e.id: e.edition_label for _, e in numbered if e.piece_id == edition.piece_id}
+            names[edition_id] = edited.edition_label
+            if not edition_names(names, [edition_id]).ok:
+                raise CatalogError(CatalogErrorKind.EDITION_NAME, f"editions of {edition.piece_id} need distinct names")
+            self._sheets.write_cells(_missing_headers(SHEET_EDITIONS, rows[0] if rows else [], LOCALE_EN) + [
+                (sheet_range(SHEET_EDITIONS, f"{_column_letter(headers.index(name))}{row}"), [[str(value)]])
+                for name, value in values.items()
+            ])
+            locale = _tables_locale({SHEET_PIECES: piece_header, SHEET_EDITIONS: rows}) or LOCALE_EN
+            return _FolderFollow(
+                [edition.drive_folder_id] if edition.drive_folder_id else [],
+                edition_folder_name(edition, locale), edition_folder_name(edited, locale), piece=False,
+            )
+        return self.rename_folders(FolderRenames([self._call(send)]))
+
+    def rename_folders(self, renames: FolderRenames) -> FolderRenames:
+        """把 renames 還沒改的資料夾改名：名稱還是照改之前的資料取的才改，人取的名稱（在 Drive 上改過的、
+        原本就有的舊資料夾）不動；只改名不搬移，資料夾 ID 不變，連線與登記不斷
+
+        曲目資料夾：版本資料夾所在的資料夾就在「樂譜」裡、又不是某個版本的資料夾時，它是曲目資料夾
+        （core/catalog_reorganize.py 的 piece_folder_of，同 create_edition 與整理譜庫的認法），
+        否則版本資料夾本身就是曲目資料夾（曲目只有一個版本）。
+
+        Args:
+            renames: update_piece、update_edition 回傳的結果；改名失敗後以同一個物件再呼叫只補剩下的
+
+        Returns:
+            同一個物件：都改好時 error 為 None，否則記著這次的錯誤
+        """
+        try:
+            while renames._follows:
+                self._follow(renames._follows[0])
+                renames._follows.pop(0)
+            renames.error = None
+        except CatalogError as error:
+            renames.error = error
+        return renames
+
+    def _follow(self, follow: _FolderFollow) -> None:
+        """改一組資料夾的名稱：Drive 上名稱是 follow.old 的改成 follow.new
+
+        改曲目資料夾時，以 piece_folder_of 認版本資料夾所在的曲目資料夾，有就只改它；沒有時改版本資料夾本身。
+        """
+        folders = [f for f in (self._live_file(folder_id) for folder_id in follow.folder_ids) if f is not None]
+        if follow.piece and folders:
+            scores = self._club_settings_with()[0].get(CLUB_SETTING_SCORES_FOLDER, "")
+            parents: Dict[str, DriveFile] = {}
+            for folder in folders:
+                for parent in folder.parents:
+                    if scores and parent != scores and parent not in parents:
+                        found = self._live_file(parent)
+                        if found is not None:
+                            parents[parent] = found
+            piece_folder = piece_folder_of(folders, scores, parents, follow.taken) if scores else ""
+            if piece_folder:
+                folders = [parents[piece_folder]]
+        for folder in folders:
+            if folder.name == follow.old:
+                self.rename_file(folder.id, follow.new)
+
+    def create_catalog(self, pending: PendingCatalog) -> str:
+        """在譜庫資料夾建出根目錄的三樣：「樂譜」「雜項」兩個資料夾，與新的譜庫目錄（每張工作表有 pending.locale 語言的
+        標題列並凍結，社團設定記著兩個資料夾的 ID）
+
+        先建資料夾再建試算表，試算表建好後搬進譜庫資料夾。每樣建好就記在 pending：中途失敗時以同一個 pending
+        再呼叫一次只補缺的，不再建第二份。
+
+        Args:
+            pending: 要建立的譜庫目錄；上一次失敗時傳入同一個
 
         Returns:
             新試算表的 ID
@@ -1701,13 +2287,21 @@ class CatalogService:
             CatalogError: 建不起來或搬不進資料夾；以同一個 pending 再呼叫一次即可補齊
         """
         if not pending.spreadsheet_id:
-            sheets = {sheet: header_row(sheet, pending.locale) for sheet in SHEET_HEADERS}
+            if not pending._folder_ids:
+                pending._folder_ids = self.drive_ids(2)
+            folders = list(zip(_ROOT_FOLDER_NAMES, pending._folder_ids))
+            for key, file_id in folders:
+                if file_id not in pending._made:
+                    self.create_folder(t_in(pending.locale, _ROOT_FOLDER_NAMES[key]), pending.folder_id, file_id)
+                    pending._made.add(file_id)
+            sheets = {sheet: [header_row(sheet, pending.locale)] for sheet in SHEET_HEADERS}
+            sheets[SHEET_CLUB_SETTINGS] += [[key, file_id] for key, file_id in folders]
             pending.spreadsheet_id = self._call(lambda: self._sheets.create_spreadsheet(pending.name, sheets))
         self.move_file(self._call(lambda: self._drive.get_file(pending.spreadsheet_id)), pending.folder_id)
         return pending.spreadsheet_id
 
     def header_locale(self) -> Optional[str]:
-        """譜庫總表標題列的語言（列出工作表名稱、讀各表第一列各一次請求）
+        """譜庫目錄標題列的語言（列出工作表名稱、讀各表第一列各一次請求）
 
         Returns:
             語言代碼；各工作表不一致或都認不出時為 None（見 core/catalog_headers.py）
@@ -1740,10 +2334,9 @@ class CatalogService:
         return [sheet for sheet in localized_sheets() if sheet in titles]
 
     def create_place(self, pending: PendingPlace, orchestra_type: OrchestraType) -> CatalogPlace:
-        """在譜庫新建群組要連的一處：建出還沒有的曲目、版本（連同根資料夾下的 Drive 資料夾）與樂章，再讀出那處
+        """在譜庫新建群組要連的一處：建出還沒有的曲目、版本（create_edition，連同「樂譜」裡的 Drive 資料夾）與樂章，再讀出那處
 
-        新建的曲目以新版本為使用中的版本。建好一部分就記在 pending：中途失敗時以同一個 pending 再呼叫一次，
-        只補上缺的。
+        建好一部分就記在 pending：中途失敗時以同一個 pending 再呼叫一次，只補上缺的。
 
         Args:
             pending: 要新建的一處；上一次失敗時傳入同一個
@@ -1753,42 +2346,127 @@ class CatalogService:
             新建好的那一處（read_place 讀到的）
 
         Raises:
-            CatalogError: 寫不進去；以同一個 pending 再呼叫一次即可補齊。要新建版本卻沒設定根資料夾時為找不到
+            CatalogError: 寫不進去；以同一個 pending 再呼叫一次即可補齊。要新建版本卻沒設定根資料夾時為找不到；
+                要新建的曲目跟已有的一首分不出來（core/catalog_display.py 的 indistinct_piece）時為分不出來，
+                新版本的名稱不合（create_edition）時為版本要有不同的名稱，兩者都在寫入任何東西之前
         """
-        if not pending.edition_id and not pending.root_folder_id:
+        self._create_entries(pending)
+        return self.read_place(pending.edition_id, pending.movement_id, orchestra_type)
+
+    def tag_folder_as_piece(self, pending: PendingPlace) -> str:
+        """把 Drive 資料夾標記成一首曲目：新建曲目（連同作曲家），版本沿用 pending.folder_id 那個資料夾，不另外建
+
+        跟 create_place 走同一個新建操作：分不出來的曲目建不出來，中途失敗時以同一個 pending 再呼叫一次只補上缺的。
+
+        Args:
+            pending: 曲名、作曲家、編曲者、區別、版本的欄位與資料夾；上一次失敗時傳入同一個
+
+        Returns:
+            曲目 ID
+
+        Raises:
+            CatalogError: 同 create_place
+        """
+        self._create_entries(pending)
+        return pending.piece_id
+
+    def _create_entries(self, pending: PendingPlace) -> None:
+        """建出 pending 還沒有的曲目、版本與樂章，ID 記回 pending"""
+        if not pending.edition_id and not pending.root_folder_id and not pending.folder_id:
             raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
         if not pending.piece_id:
             pending.piece_id = self._create_piece(pending)
         if not pending.edition_id:
-            if not pending.folder_id:
-                if not pending._folder_file_id:
-                    pending._folder_file_id = self.drive_ids(1)[0]
-                folder = self.create_folder(pending.title, pending.root_folder_id, pending._folder_file_id)
-                pending.folder_id = folder.id
-            if pending._edition_rows is None:
-                pending._edition_rows = self.new_rows(
-                    SHEET_EDITIONS, [{"piece_id": pending.piece_id, "drive_folder_id": pending.folder_id}],
+            if pending._edition is None:
+                pending._edition = PendingEdition(
+                    pending.piece_id, pending.edition, pending.named, pending.root_folder_id, pending.folder_id,
                 )
-            pending.edition_id = self.add_rows(pending._edition_rows)[0]
-        if pending._activate_edition:
-            self.update_record(SHEET_PIECES, pending.piece_id, {"active_edition_id": pending.edition_id})
-            pending._activate_edition = False
+            pending.edition_id = self.create_edition(pending._edition)
         if pending.new_movement and not pending.movement_id:
             if pending._movement_rows is None:
                 pending._movement_rows = self.new_movement(
                     pending.piece_id, pending.movement_number, pending.movement_name,
                 )
             pending.movement_id = self.add_rows(pending._movement_rows)[0]
-        return self.read_place(pending.edition_id, pending.movement_id, orchestra_type)
+
+    def create_edition(self, pending: PendingEdition) -> str:
+        """替曲目新建一個版本：三個入口（連線對話框、譜庫視窗的新增版本、標記為曲目）共用的新建操作
+
+        第一次送出前讀曲目與版本（一次請求）檢查名稱：曲目已有版本時，新版本要有名稱，原本沒有名稱的要在
+        pending.named 一併補上，彼此不能同名（core/catalog_display.py 的 edition_names）；不合時什麼都不寫。
+        接著依序補上原本的版本的名稱、建版本資料夾（沿用 pending.folder_id 時不建；建在哪裡見 _edition_folder：
+        曲目沒有別的版本時是「樂譜」裡的曲目資料夾，有時是曲目資料夾裡以版本名稱命名的子資料夾，原本的資料夾收進去）、
+        新增版本列；曲目還沒有使用中的版本時，新版本設為使用中。
+
+        Args:
+            pending: 要新建的版本；上一次失敗時傳入同一個
+
+        Returns:
+            版本 ID
+
+        Raises:
+            CatalogError: 寫不進去，以同一個 pending 再呼叫一次即可補齊；名稱不合時為版本要有不同的名稱；
+                曲目已不在譜庫時為已經不在譜庫；要建資料夾卻沒設定根資料夾時為找不到
+        """
+        if not pending.folder_id and not pending.root_folder_id:
+            raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
+        if not pending._checked:
+            self._check_new_edition(pending)
+        for edition_id in list(pending.named):
+            self.update_record(SHEET_EDITIONS, edition_id, pending.named[edition_id].values())
+            del pending.named[edition_id]
+        if not pending.folder_id:
+            pending.folder_id = self._edition_folder(
+                pending.root_folder_id, pending.piece_id, pending._title,
+                Edition(edition_label=pending.fields.name, publisher=pending.fields.publisher), pending._folder_ids,
+            )
+        if pending._rows is None:
+            pending._rows = self.new_rows(SHEET_EDITIONS, [{
+                **pending.fields.values(), "piece_id": pending.piece_id, "drive_folder_id": pending.folder_id,
+            }])
+        pending.edition_id = self.add_rows(pending._rows)[0]
+        if pending._activate:
+            self.update_record(SHEET_PIECES, pending.piece_id, {"active_edition_id": pending.edition_id})
+            pending._activate = False
+        return pending.edition_id
+
+    def _check_new_edition(self, pending: PendingEdition) -> None:
+        """讀曲目與版本，檢查新版本與要補的名稱；記下曲名、要不要設為使用中，與真的要補名稱的原本的版本"""
+        piece_rows, edition_rows = self._read_sheets(SHEET_PIECES, SHEET_EDITIONS)
+        piece = next((p for p in _models(piece_rows, SHEET_PIECES, Piece) if p.id == pending.piece_id), None)
+        if piece is None:
+            raise CatalogError(CatalogErrorKind.GONE, f"{pending.piece_id} is no longer in sheet {SHEET_PIECES}")
+        existing = [e for e in _models(edition_rows, SHEET_EDITIONS, Edition) if e.piece_id == pending.piece_id]
+        pending.named = {e.id: pending.named[e.id] for e in existing if e.id in pending.named}
+        names = current_edition_names(existing, pending.named)
+        names[NEW_EDITION] = pending.fields.name
+        if not edition_names(names).ok:
+            raise CatalogError(CatalogErrorKind.EDITION_NAME, f"editions of {pending.piece_id} need distinct names")
+        pending._title = piece.title.strip()
+        pending._activate = piece.active_edition_id not in {e.id for e in existing}
+        pending._checked = True
 
     def _create_piece(self, pending: PendingPlace) -> str:
-        """新增 pending 的曲目（作曲家以名稱找已有的，沒有就新增），回傳曲目 ID；之後要把新版本設為使用中"""
+        """新增 pending 的曲目（作曲家以全名或簡稱找已有的，沒有就新增），回傳曲目 ID；新版本由 create_edition 設為使用中
+
+        第一次送出前先讀曲目與作曲家，跟已有的一首分不出來時丟出分不出來，什麼都不寫。
+        """
         composer = pending.composer.strip()
+        composers: List[Composer] = []
+        if pending._piece_rows is None:
+            piece_rows, composer_rows = self._read_sheets(SHEET_PIECES, SHEET_COMPOSERS)
+            composers = _models(composer_rows, SHEET_COMPOSERS, Composer)
+            clash = indistinct_piece(
+                pending.title, composer, pending.arranger, pending.distinction,
+                _models(piece_rows, SHEET_PIECES, Piece), composers,
+            )
+            if clash is not None:
+                raise _indistinct(clash)
         if composer and not pending.composer_id:
             if pending._composer_rows is None:
                 existing = next((
-                    c for c in _models(self._read_sheets(SHEET_COMPOSERS)[0], SHEET_COMPOSERS, Composer)
-                    if c.name.strip() == composer
+                    c for c in composers or _models(self._read_sheets(SHEET_COMPOSERS)[0], SHEET_COMPOSERS, Composer)
+                    if composer in (c.name.strip(), c.name_short.strip())
                 ), None)
                 if existing is not None:
                     pending.composer_id = existing.id
@@ -1797,12 +2475,220 @@ class CatalogService:
             if pending._composer_rows is not None:
                 pending.composer_id = self.add_rows(pending._composer_rows)[0]
         if pending._piece_rows is None:
-            pending._piece_rows = self.new_rows(
-                SHEET_PIECES, [{"title": pending.title, "composer_id": pending.composer_id}],
+            pending._piece_rows = self.new_rows(SHEET_PIECES, [{
+                "title": pending.title, "composer_id": pending.composer_id, "arranger": pending.arranger,
+                "distinction": pending.distinction,
+            }])
+        return self.add_rows(pending._piece_rows)[0]
+
+    def create_edition_folder(self, pending: PendingEditionFolder) -> str:
+        """替沒有 Drive 資料夾的版本補建資料夾（「版本管理」頁籤的「建立資料夾」），記進版本列
+
+        資料夾建在哪裡、叫什麼跟新建版本（create_edition）同一套規則：曲目只有這個版本時是「樂譜」裡的曲目資料夾，
+        否則是曲目資料夾裡以版本名稱命名的子資料夾（原本直接放在「樂譜」裡的版本資料夾一併收進去）。
+        版本已經有資料夾（另一台電腦補建了）時沿用它，不再建。
+
+        Args:
+            pending: 要補建的版本；上一次失敗時傳入同一個
+
+        Returns:
+            版本資料夾的 Drive ID
+
+        Raises:
+            CatalogError: 讀不到或寫不進去，以同一個 pending 再呼叫一次即可補齊；版本或曲目已不在譜庫時為已經不在譜庫；
+                沒設定根資料夾時為找不到
+        """
+        if not pending.root_folder_id:
+            raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
+        if not pending.folder_id:
+            piece_rows, edition_rows = self._read_sheets(SHEET_PIECES, SHEET_EDITIONS)
+            edition = next(
+                (e for e in _models(edition_rows, SHEET_EDITIONS, Edition) if e.id == pending.edition_id), None,
             )
-        piece_id = self.add_rows(pending._piece_rows)[0]
-        pending._activate_edition = True
-        return piece_id
+            if edition is None:
+                raise CatalogError(CatalogErrorKind.GONE, f"{pending.edition_id} is no longer in sheet {SHEET_EDITIONS}")
+            if edition.drive_folder_id:
+                pending.folder_id = edition.drive_folder_id
+                return pending.folder_id
+            piece = next((p for p in _models(piece_rows, SHEET_PIECES, Piece) if p.id == edition.piece_id), None)
+            if piece is None:
+                raise CatalogError(CatalogErrorKind.GONE, f"{edition.piece_id} is no longer in sheet {SHEET_PIECES}")
+            pending.folder_id = self._edition_folder(
+                pending.root_folder_id, piece.id, piece.title.strip(), edition, pending._folder_ids,
+            )
+        self.update_record(SHEET_EDITIONS, pending.edition_id, {"drive_folder_id": pending.folder_id})
+        return pending.folder_id
+
+    def _edition_folder(
+        self, root_folder_id: str, piece_id: str, title: str, edition: Edition, ids: _EditionFolderIds,
+    ) -> str:
+        """讀好譜庫目錄後建版本 edition 的 Drive 資料夾，回傳它的 ID（新建版本與補建資料夾用）
+
+        讀曲目、作曲家、版本與社團設定一次請求（先列出工作表名稱），還沒有「樂譜」時建立並記進社團設定，
+        再照 _place_edition_folder 的規則建。中途失敗時以同一個 ids 再呼叫只補缺的。
+
+        Args:
+            root_folder_id: 譜庫根資料夾的 Drive ID
+            piece_id: 版本所屬的曲目 ID
+            title: 譜庫裡已經沒有這首曲目時用的名稱
+            edition: 要建資料夾的版本（新建時還沒有 ID，只看名稱與出版社）
+            ids: 預先要到的 ID；上一次失敗時傳入同一個
+        """
+        settings, (piece_rows, composer_rows, edition_rows), locale = self._club_settings_with(
+            SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS,
+        )
+        piece = next(
+            (p for p in _models(piece_rows, SHEET_PIECES, Piece) if p.id == piece_id), Piece(id=piece_id, title=title),
+        )
+        scores = self._root_folder(CLUB_SETTING_SCORES_FOLDER, root_folder_id, ids.scores, settings, locale)
+        return self._place_edition_folder(
+            scores, root_folder_id, piece, edition, _models(edition_rows, SHEET_EDITIONS, Edition),
+            _models(composer_rows, SHEET_COMPOSERS, Composer), locale, ids,
+        )
+
+    def _place_edition_folder(
+        self, scores: str, root_folder_id: str, piece: Piece, edition: Edition, editions: Sequence[Edition],
+        composers: Sequence[Composer], locale: str, ids: _EditionFolderIds,
+    ) -> str:
+        """照讀好的譜庫目錄建版本 edition 的資料夾，回傳它的 ID：版本資料夾放哪裡、叫什麼的唯一規則
+
+        _edition_folder（新建版本、補建資料夾）讀好後呼叫它；舊譜批次登記先寫好登記、以寫入後讀到的譜庫目錄呼叫它。
+        曲目沒有別的版本時，版本資料夾就是曲目資料夾：建在「樂譜」裡，以 piece_folder_name 命名。
+        有別的版本時，版本資料夾是曲目資料夾裡以版本名稱命名的子資料夾（edition_folder_name）；曲目資料夾還沒有時
+        在「樂譜」裡建立，別的版本現有的資料夾（原本就是曲目資料夾的那一個）改名成它的版本名稱、搬進去，裡面的檔不動，
+        資料夾 ID 不變（_piece_folder）。資料夾以 ids.edition（沒有時先要一個）建立；每一步都以預先要到的 ID 或
+        Drive 現況判斷做過沒有，重送不建第二個。
+
+        Args:
+            scores: 「樂譜」的 Drive ID
+            root_folder_id: 譜庫根資料夾的 Drive ID
+            piece: 版本所屬的曲目（譜庫裡已經沒有時只有 ID 與曲名）
+            edition: 要建資料夾的版本（新建時還沒有 ID，只看名稱與出版社）
+            editions: 版本工作表的全部版本
+            composers: 作曲家工作表的全部作曲家
+            locale: 譜庫目錄的語言（資料夾名稱照它取）
+            ids: 預先要到的 ID；上一次失敗時傳入同一個
+        """
+        piece_name = piece_folder_name(piece, composers, locale)
+        others = [e for e in editions if e.piece_id == piece.id and (not edition.id or e.id != edition.id)]
+        if not others:
+            parent_id, name = scores, piece_name
+        else:
+            taken = {e.drive_folder_id for e in editions if e.drive_folder_id}
+            parent_id = self._piece_folder(others, scores, root_folder_id, piece_name, ids, locale, taken)
+            name = edition_folder_name(edition, locale)
+        if not ids.edition:
+            ids.edition = self.drive_ids(1)[0]
+        return self.create_folder(name, parent_id, ids.edition).id
+
+    def _piece_folder(
+        self, others: Sequence[Edition], scores: str, root_folder_id: str, piece_name: str,
+        ids: _EditionFolderIds, locale: str, taken: Set[str],
+    ) -> str:
+        """有兩個以上版本的曲目的曲目資料夾，回傳 ID
+
+        別的版本的資料夾所在的資料夾就在「樂譜」裡（而且不是某個版本的資料夾）時，它就是曲目資料夾
+        （core/catalog_reorganize.py 的 piece_folder_of，整理譜庫同一個認法）；都不是時在「樂譜」裡以預先要到的 ID 建立。
+        別的版本還不在曲目資料夾裡的資料夾（只有一個版本時的曲目資料夾，或舊版放在根資料夾的）改名成它的版本名稱、
+        搬進曲目資料夾（一個請求）；已經在裡面的不動，名稱也不改。
+        """
+        folders: Dict[str, Tuple[DriveFile, Edition]] = {}
+        for other in others:
+            if other.drive_folder_id and other.drive_folder_id not in folders:
+                folder = self._live_file(other.drive_folder_id)
+                if folder is not None and folder.id not in (scores, root_folder_id):
+                    folders[folder.id] = (folder, other)
+        parents: Dict[str, DriveFile] = {}
+        for folder, _ in folders.values():
+            for parent in folder.parents:
+                if parent not in parents and parent not in (scores, root_folder_id):
+                    found = self._live_file(parent)
+                    if found is not None:
+                        parents[parent] = found
+        piece_folder = piece_folder_of([folder for folder, _ in folders.values()], scores, parents, taken)
+        if not piece_folder:
+            piece_folder = self._create_piece_folder(piece_name, scores, ids)
+        for folder, other in folders.values():
+            if folder.id != piece_folder and folder.parents != (piece_folder,):
+                self._call(lambda: self._drive.rename_or_move(
+                    folder.id, name=edition_folder_name(other, locale), add_parent=piece_folder,
+                    remove_parents=[p for p in folder.parents if p != piece_folder],
+                ))
+        return piece_folder
+
+    def _create_piece_folder(self, name: str, scores: str, ids: _EditionFolderIds) -> str:
+        """在「樂譜」裡以預先要到的 ID（ids.piece，沒有時先要一個）建曲目資料夾，回傳 ID；重送時取已建好的那個
+
+        新建版本收進曲目資料夾（_piece_folder）與整理譜庫（_reorganize_piece_folder）共用。
+        """
+        if not ids.piece:
+            ids.piece = self.drive_ids(1)[0]
+        return self.create_folder(name, scores, ids.piece).id
+
+    def scores_folder(self, root_folder_id: str, pending: Optional[PendingRootFolder] = None) -> str:
+        """譜庫根目錄的「樂譜」（曲目資料夾都平放在這裡）的 Drive ID；還沒有時在根資料夾建立並記進社團設定
+
+        以社團設定記的 ID 認，被改名或搬移也一樣；記的資料夾已經不在（刪掉或在垃圾桶裡）時重建並改記新的。
+
+        Args:
+            root_folder_id: 譜庫根資料夾的 Drive ID
+            pending: 建立用的 ID；上一次失敗時傳入同一個，不建第二個
+
+        Raises:
+            CatalogError: 讀不到或建不起來；以同一個 pending 再呼叫一次即可補齊
+        """
+        settings, _, locale = self._club_settings_with()
+        return self._root_folder(
+            CLUB_SETTING_SCORES_FOLDER, root_folder_id, pending or PendingRootFolder(), settings, locale,
+        )
+
+    def misc_folder(self, root_folder_id: str, pending: Optional[PendingRootFolder] = None) -> str:
+        """譜庫根目錄的「雜項」（泠靈不讀、不寫、不登記）的 Drive ID；還沒有時在根資料夾建立並記進社團設定
+
+        認法與重建同 scores_folder。
+
+        Args:
+            root_folder_id: 譜庫根資料夾的 Drive ID
+            pending: 建立用的 ID；上一次失敗時傳入同一個，不建第二個
+
+        Raises:
+            CatalogError: 讀不到或建不起來；以同一個 pending 再呼叫一次即可補齊
+        """
+        settings, _, locale = self._club_settings_with()
+        self._misc_folder_id = self._root_folder(
+            CLUB_SETTING_MISC_FOLDER, root_folder_id, pending or PendingRootFolder(), settings, locale,
+        )
+        return self._misc_folder_id
+
+    def _root_folder(
+        self, key: str, root_folder_id: str, pending: PendingRootFolder, settings: Mapping[str, str], locale: str,
+    ) -> str:
+        """社團設定 key 記的資料夾還在就用它；沒有記或已經不在時在根資料夾以預先要到的 ID 建立（名稱照譜庫目錄的
+        語言 locale），再記進社團設定"""
+        recorded = settings.get(key, "")
+        if recorded and self._live_file(recorded) is not None:
+            return recorded
+        if not root_folder_id:
+            raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
+        if not pending.file_id:
+            pending.file_id = self.drive_ids(1)[0]
+        folder = self.create_folder(t_in(locale, _ROOT_FOLDER_NAMES[key]), root_folder_id, pending.file_id)
+        self._record_club_setting(key, folder.id)
+        return folder.id
+
+    def _record_club_setting(self, key: str, value: str) -> None:
+        """把社團設定 key 那一列的值改成 value，沒有那一列時接在最後；沒有社團設定工作表時先建立（寫入前一刻才讀）"""
+        titles = set(self._call(self._sheets.sheet_titles))
+        rows: List[List[str]] = []
+        if SHEET_CLUB_SETTINGS in titles:
+            rows = self._call(lambda: self._sheets.read_ranges([sheet_range(SHEET_CLUB_SETTINGS, "A:B")]))[0]
+        batch = _Batch({SHEET_CLUB_SETTINGS: rows} if rows else {}, self._draw_ids)
+        row = next((i + 1 for i, line in enumerate(rows) if i and line and line[0].strip() == key), None)
+        if row is None:
+            batch.add(SHEET_CLUB_SETTINGS, {_CLUB_KEY: key, _CLUB_VALUE: value})
+        else:
+            batch.set(SHEET_CLUB_SETTINGS, row, _CLUB_VALUE, value)
+        self._send(batch, titles)
 
     def create_folder(self, name: str, parent_id: str, file_id: str = "") -> DriveFile:
         """在 Drive 資料夾裡建立子資料夾
@@ -1821,6 +2707,34 @@ class CatalogService:
             if error.kind is not CatalogErrorKind.EXISTS or not file_id:
                 raise
             return self._call(lambda: self._drive.get_file(file_id))
+
+    def make_subfolders(
+        self, folder_id: str, folders: Sequence[str], existing: Mapping[Tuple[str, ...], str],
+        ids: Mapping[FolderSpot, str], made: Dict[FolderSpot, str],
+    ) -> str:
+        """版本資料夾下這條子資料夾路徑的 ID，還沒有的那幾層以預先要到的 ID 建立（存入與整理譜庫共用）
+
+        Args:
+            folder_id: 版本資料夾的 Drive ID
+            folders: 子資料夾路徑（由外而內）；空的時是版本資料夾本身
+            existing: 版本資料夾下已有的子資料夾（core/deposit.py 的 tree_by_key）
+            ids: 還沒有的各層預先要到的 ID（missing_folders 列出的每一層都要有）
+            made: 這次建好的；建好一層就記進去，同一層不再建。回應沒收到而重送時 Drive 回已經存在，取已建好的那個
+
+        Returns:
+            最裡層子資料夾的 Drive ID
+
+        Raises:
+            CatalogError: 建不起來；以同一個 made 再呼叫一次即補齊
+        """
+        parent = folder_id
+        for depth in range(1, len(folders) + 1):
+            spot = (folder_id, folder_key(folders[:depth]))
+            current = existing.get(spot[1]) or made.get(spot)
+            if current is None:
+                current = made[spot] = self.create_folder(folders[depth - 1], parent, ids[spot]).id
+            parent = current
+        return parent
 
     def move_file(self, file: DriveFile, folder_id: str) -> None:
         """把 Drive 上的檔案或資料夾搬進 folder_id，離開原本所在的資料夾；已經在裡面時不送請求
@@ -1859,39 +2773,6 @@ class CatalogService:
             CatalogError: 改不了
         """
         self._call(lambda: self._drive.rename_or_move(file_id, name=name))
-
-    def tag_folder_as_piece(self, folder_id: str, title: str) -> str:
-        """把 Drive 資料夾標記成一首曲目：新增指向資料夾的版本，與以它為使用中版本的曲目
-
-        先讀譜庫，已經有的就沿用：上一次中途失敗時以同樣的參數再呼叫一次，只補上缺的，不產生重複列。
-
-        Args:
-            folder_id: 資料夾的 Drive ID
-            title: 曲名
-
-        Returns:
-            曲目 ID
-
-        Raises:
-            CatalogError: 寫不進去；以同樣的參數再呼叫一次即可補齊
-        """
-        piece_rows, edition_rows = self._read_sheets(SHEET_PIECES, SHEET_EDITIONS)
-        edition = next(
-            (e for e in _models(edition_rows, SHEET_EDITIONS, Edition) if e.drive_folder_id == folder_id), None,
-        )
-        if edition is None:
-            edition_id = self.add_rows(self.new_rows(SHEET_EDITIONS, [{"drive_folder_id": folder_id}]))[0]
-            edition = Edition(id=edition_id, drive_folder_id=folder_id)
-        pieces = _models(piece_rows, SHEET_PIECES, Piece)
-        piece = next((p for p in pieces if edition.piece_id and p.id == edition.piece_id), None) or next(
-            (p for p in pieces if p.active_edition_id == edition.id), None,
-        )
-        piece_id = piece.id if piece else self.add_rows(
-            self.new_rows(SHEET_PIECES, [{"title": title, "active_edition_id": edition.id}]),
-        )[0]
-        if edition.piece_id != piece_id:
-            self.update_record(SHEET_EDITIONS, edition.id, {"piece_id": piece_id})
-        return piece_id
 
     def delete_record(self, sheet: str, record_id: str) -> None:
         """刪掉一筆紀錄（同一個 ID 有幾列就刪幾列）；請求數固定
@@ -1958,6 +2839,409 @@ class CatalogService:
             self._sheets.delete_rows([(sheet_ids[sheet], index) for sheet, index in targets])
         self._call(send)
 
+    # --- 舊譜批次登記 ---
+
+    def bulk_register_plan(self, folder_id: str) -> BulkPlan:
+        """讀公演資料夾，算出舊譜批次登記的計畫（只讀，不動試算表與 Drive）
+
+        底下每個子資料夾一首曲目（core/bulk_register.py：曲名去掉書名號，PDF 以擷取規則認出總譜與聲部，譜庫用過的聲部也認得）。
+        已經從某個子資料夾登記過的（版本的複製來源資料夾是它）帶著那個版本與曲目，譜庫裡已有的複本標成做完。
+        每份 PDF 跟譜庫裡的檔（在「樂譜」或版本資料夾底下、或登記成分譜的；不含「雜項」與這首自己上一次的複本）比對 MD5，
+        相同的記在 in_catalog，再以 mark_twins 標出要跳過的；每份都相同的曲目不勾。還沒登記的曲目跟譜庫裡的曲目曲名相同、
+        或有相同的檔時記在 alike、不勾，由譜務挑；譜庫版本資料夾裡檔名與內容都相同、沒登記的檔記在 copied
+        （上一次取代那個版本的譜、複製了還沒登記的：再取代一次時登記它，不再複製）。
+        列出工作表名稱與讀試算表各一次；Drive 取公演資料夾一次，每個資料夾列出一次，登記過的曲目另外取曲目資料夾一次，
+        譜庫裡的檔以列出全部資料夾與全部 PDF 兩次查詢取得（逐頁），不隨曲目數增加。
+
+        Args:
+            folder_id: 公演資料夾的 Drive ID（別人分享給譜庫帳號的）
+
+        Returns:
+            計畫：每首曲目（依資料夾名稱排序）連同譜庫裡的曲目與作曲家（畫面檢查分不分得出來）
+
+        Raises:
+            CatalogError: 公演資料夾譜庫帳號看不到（沒分享、網址填錯或不是資料夾）時為沒分享給譜庫帳號；其他讀不到
+        """
+        folder = self._shared_folder(folder_id)
+        settings, (piece_rows, composer_rows, edition_rows, part_rows, movement_rows), _ = self._club_settings_with(
+            SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS, optional=(SHEET_MOVEMENTS,),
+        )
+        pieces = _models(piece_rows, SHEET_PIECES, Piece)
+        composers = _models(composer_rows, SHEET_COMPOSERS, Composer)
+        editions = _models(edition_rows, SHEET_EDITIONS, Edition)
+        parts = _models(part_rows, SHEET_PARTS, Part)
+        movements = _models(movement_rows, SHEET_MOVEMENTS, Movement)
+        known = _used_voice_names(part_rows)
+        sources = {e.source_folder_id: e for e in editions if e.source_folder_id}
+        songs = []
+        for subfolder in self._children(folder.id, f"mimeType = {drive_literal(DRIVE_FOLDER_MIME)}"):
+            folders, files = self._drive_tree(subfolder.id)
+            pdfs = sorted(
+                ((path, file) for path, file in files if file.mime_type == DRIVE_PDF_MIME),
+                key=lambda pair: (pair[0], pair[1].name),
+            )
+            roles = recognize_files([file.name for _, file in pdfs], known)
+            song = BulkSong(
+                subfolder, song_title(subfolder.name),
+                [BulkFile(file, path, role, voice) for (path, file), (role, voice) in zip(pdfs, roles)],
+                [file.name for _, file in files if file.mime_type != DRIVE_PDF_MIME],
+            )
+            song.selected = bool(song.files)
+            if subfolder.id in sources:
+                self._resume_song(song, sources[subfolder.id], pieces, composers, parts)
+            songs.append(song)
+        stored = self._stored_pdfs(settings, editions, parts, folder.id)
+        for song in songs:
+            for file in song.files:
+                file.in_catalog = next((
+                    copy.id for copy, above in stored.get(file.file.md5, ())
+                    if not (song.target_folder_id and song.target_folder_id in above)
+                ), "") if file.file.md5 else ""
+        plan = BulkPlan(folder, songs, pieces, composers, editions, parts, movements)
+        mark_twins(plan)
+        registered = {p.drive_file_id for p in parts if p.drive_file_id}
+        for song in songs:
+            if song.registered:
+                continue
+            _mark_copied(song, editions, stored, registered)
+            # 每份都相同、但有總譜或聲部的複本還沒登記：上一次取代版本的譜做到一半，照樣列出看起來相同的曲目
+            halfway = any(f.copied for f in song.files if f.role is not FileRole.UNRECOGNISED)
+            if song.identical and not halfway:
+                song.selected = False
+            else:
+                song.alike = alike_pieces(song, pieces, editions, parts, stored)
+                song.selected = song.selected and not song.alike and not song.identical
+        mark_twins(plan)
+        return plan
+
+    def bulk_register(
+        self, pending: PendingBulkRegister, should_stop: Callable[[], bool] = lambda: False,
+        report: Callable[[int, int], None] = lambda done, total: None,
+    ) -> BulkResult:
+        """照計畫把勾選的曲目複製進「樂譜」並登記；原檔與公演資料夾不動
+
+        做法同存入譜庫，先寫登記再動 Drive：複本、曲目資料夾與子資料夾的 ID 先一次要齊，以一次試算表寫入新增每首的曲目
+        （作曲家以全名或簡稱找已有的，沒有就新增）、版本（資料夾是預先要到的 ID，記下複製來源資料夾）與分譜列（認出的聲部
+        與總譜，登記預先要到的複本 ID 與檔名，不填人數），再以寫入後讀到的譜庫目錄照新建版本同一套規則
+        （_place_edition_folder）建版本資料夾：新的曲目在「樂譜」裡以曲目資料夾的名稱（piece_folder_name）建，
+        照原本的子資料夾一份一份複製。認不出的 PDF 照樣複製、不登記，之後在版本頁登記。內容相同而跳過的檔不複製、不登記。
+        收成譜庫曲目另一個版本的（song.edition_of）不新增曲目：同一次寫入新增版本列（名稱、出版社、年份）並補上原本的
+        版本的名稱（名稱規則同新建版本），版本資料夾是曲目資料夾裡以版本名稱命名的子資料夾（原本的資料夾改名收進去）。勾了「有弓法」的，新版本的備註欄寫「有弓法」。
+        取代譜庫某個版本的譜的（song.replaces）不新增曲目與版本：複本照原本的子資料夾放進那個版本的資料夾，複製好之後
+        照「有弓法」加上或拿掉那個版本備註欄的「有弓法」，再以 register_files 登記到版本整首（總譜對總譜列、聲部對同一聲部，
+        沒有的聲部新增一列；樂章的列不動），換掉的舊檔丟進 Drive 垃圾桶。先複製再登記，所以中途停下時登記還沒改：
+        重新算計畫時，版本資料夾裡檔名與內容相同、沒登記的檔就是上一次的複本（BulkFile.copied），登記它、不再複製。
+
+        Args:
+            pending: 要做的；上一次失敗或取消時傳入同一個
+            should_stop: 每複製一份之前問一次，為 True 時停下（已做的保留）
+            report: 每複製好一份回報（這次已複製幾份，這次要複製幾份）
+
+        Returns:
+            做完的曲目數、這次複製的份數與是否停在中途
+
+        Raises:
+            CatalogError: 寫不進去或複製失敗，以同一個 pending 再呼叫一次即可補齊；要登記的曲目跟譜庫裡已有的、
+                或彼此分不出來時為分不出來（兩首要取代同一個版本的譜也是），收成另一個版本的名稱不合時為版本要有不同的
+                名稱，那首曲目或要取代的版本已不在譜庫時為已經不在譜庫，都什麼都沒寫；沒設定根資料夾、要取代的版本沒有
+                Drive 資料夾時為找不到
+        """
+        if not pending.root_folder_id:
+            raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
+        replaced = [song.replaces for song in pending.songs if song.replaces]
+        if len(set(replaced)) < len(replaced):
+            raise CatalogError(CatalogErrorKind.INDISTINCT, "two songs replace the same edition")
+        settings, tables, locale = self._club_settings_with(SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS)
+        named = dict(zip((SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS), tables))
+        editions = {e.id: e for e in _models(named[SHEET_EDITIONS], SHEET_EDITIONS, Edition)}
+        for song in pending.songs:
+            if song.replaces:
+                self._replacement_folders(song, editions)
+        self._reserve_bulk_ids(pending)
+        if any(not song.registered and not song.replaces for song in pending.songs):
+            named = self._write_bulk_rows(pending, named, locale)
+        pieces = {p.id: p for p in _models(named[SHEET_PIECES], SHEET_PIECES, Piece)}
+        editions = {e.id: e for e in _models(named[SHEET_EDITIONS], SHEET_EDITIONS, Edition)}
+        composers = _models(named[SHEET_COMPOSERS], SHEET_COMPOSERS, Composer)
+        total = sum(len(song.remaining) for song in pending.songs)
+        copied = 0
+        scores = ""
+        for song in pending.songs:
+            if () not in song.target_folders:
+                if not scores:
+                    scores = self._root_folder(
+                        CLUB_SETTING_SCORES_FOLDER, pending.root_folder_id, pending._scores, settings, locale,
+                    )
+                edition = editions[song.edition_id]
+                ids = pending._edition_folders.setdefault(song.folder.id, _EditionFolderIds())
+                ids.scores, ids.edition = pending._scores, song.target_folder_id
+                piece = pieces.get(edition.piece_id, Piece(id=edition.piece_id, title=song.title))
+                song.target_folders[()] = self._place_edition_folder(
+                    scores, pending.root_folder_id, piece, edition, list(editions.values()), composers, locale, ids,
+                )
+            for file in song.remaining:
+                if should_stop():
+                    return BulkResult(sum(song.done for song in pending.songs), copied, stopped=True)
+                parent = self._bulk_subfolder(pending, song, file.path)
+                self._copy_file(file.file.id, file.target_id, file.file.name, parent)
+                file.done = True
+                copied += 1
+                report(copied, total)
+            if song.replaces:
+                self._register_replacement(pending, song, editions.get(song.replaces), locale)
+        return BulkResult(len(pending.songs), copied)
+
+    def _replacement_folders(self, song: BulkSong, editions: Mapping[str, Edition]) -> None:
+        """取代版本的譜的曲目：複本放進那個版本的資料夾，照原本的子資料夾（已有同名的就用它）；上一次已複製的檔
+        （copied）以它為複本。重送時已經做過，不送請求
+
+        Raises:
+            CatalogError: 那個版本已不在譜庫時為已經不在譜庫；版本沒有 Drive 資料夾或資料夾已不在時為找不到
+        """
+        if () in song.target_folders:
+            return
+        edition = editions.get(song.replaces)
+        if edition is None:
+            raise CatalogError(CatalogErrorKind.GONE, f"{song.replaces} is no longer in sheet {SHEET_EDITIONS}")
+        if not edition.drive_folder_id or self._live_file(edition.drive_folder_id) is None:
+            raise CatalogError(CatalogErrorKind.NOT_FOUND, f"edition {edition.id} has no folder")
+        folders, _ = self._drive_tree(edition.drive_folder_id)
+        for file in song.files:
+            if song.replaces in file.copied:
+                file.target_id = file.copied[song.replaces]
+        song.target_folder_id = edition.drive_folder_id
+        song.target_folders = {(): edition.drive_folder_id, **folders}
+
+    def _register_replacement(
+        self, pending: PendingBulkRegister, song: BulkSong, edition: Optional[Edition], locale: str,
+    ) -> None:
+        """取代版本的譜的曲目複製好之後：照「有弓法」改版本的備註，再把複本登記到版本整首的聲部與總譜列
+        （register_files：沒有的聲部新增一列，換掉的舊檔丟進 Drive 垃圾桶）；中途失敗時以同一個 pending 重送即補齊"""
+        if edition is not None:
+            notes = with_bowings(edition.notes, locale, song.bowings)
+            if notes != edition.notes.strip():
+                self.update_record(SHEET_EDITIONS, edition.id, {"notes": notes})
+        registration = pending._registrations.get(song.folder.id)
+        if registration is None:
+            score = next((f for f in song.recognised if f.role is FileRole.SCORE), None)
+            registration = PendingRegistration(
+                song.replaces, "",
+                {f.voice: DriveFile(f.target_id, f.file.name) for f in song.recognised if f.role is FileRole.VOICE},
+                DriveFile(score.target_id, score.file.name) if score is not None else None,
+                add_voices=True,
+            )
+            pending._registrations[song.folder.id] = registration
+        self.register_files(registration)
+
+    def _shared_folder(self, folder_id: str) -> DriveFile:
+        """公演資料夾；譜庫帳號看不到（找不到、在垃圾桶裡或不是資料夾）時丟出沒分享給譜庫帳號"""
+        file = self.drive_file(folder_id) if folder_id.strip() else None
+        if file is None or file.trashed or file.mime_type != DRIVE_FOLDER_MIME:
+            raise CatalogError(CatalogErrorKind.NOT_SHARED, f"cannot see folder {folder_id!r}")
+        return file
+
+    def _stored_pdfs(
+        self, settings: Mapping[str, str], editions: Sequence[Edition], parts: Sequence[Part], concert_id: str,
+    ) -> Dict[str, List[Tuple[DriveFile, Set[str]]]]:
+        """譜庫裡的 PDF 依 MD5 分組，各帶它上面各層資料夾的 ID：在「樂譜」或某個版本資料夾底下的，與登記成分譜的；
+        「雜項」與公演資料夾底下的不算
+
+        Drive 整個列兩次（全部的資料夾、全部的 PDF，逐頁），不隨曲目數與資料夾層數增加請求；
+        譜庫還沒有「樂譜」、版本資料夾與登記時不列。
+        """
+        homes = {e.drive_folder_id for e in editions if e.drive_folder_id}
+        homes.add(settings.get(CLUB_SETTING_SCORES_FOLDER, ""))
+        homes.discard("")
+        registered = {p.drive_file_id for p in parts if p.drive_file_id}
+        if not homes and not registered:
+            return {}
+        outside = {concert_id, settings.get(CLUB_SETTING_MISC_FOLDER, "")} - {""}
+        parents = {
+            f.id: f.parents
+            for f in self._list_files(f"mimeType = {drive_literal(DRIVE_FOLDER_MIME)} and trashed = false")
+        }
+        stored: Dict[str, List[Tuple[DriveFile, Set[str]]]] = {}
+        for pdf in self._list_files(f"mimeType = {drive_literal(DRIVE_PDF_MIME)} and trashed = false"):
+            above = folders_above(pdf.parents, parents)
+            if pdf.md5 and not above & outside and (pdf.id in registered or above & homes):
+                stored.setdefault(pdf.md5, []).append((pdf, above))
+        return stored
+
+    def _drive_tree(self, folder_id: str) -> Tuple[Dict[Tuple[str, ...], str], List[Tuple[Tuple[str, ...], DriveFile]]]:
+        """Drive 資料夾底下各層的子資料夾（路徑 → ID）與所有不是資料夾的檔（路徑，檔）；由外而內，每個資料夾一次請求"""
+        folders: Dict[Tuple[str, ...], str] = {}
+        files: List[Tuple[Tuple[str, ...], DriveFile]] = []
+        waiting: List[Tuple[Tuple[str, ...], str]] = [((), folder_id)]
+        while waiting:
+            path, current = waiting.pop(0)
+            for child in self._children(current):
+                if child.mime_type == DRIVE_FOLDER_MIME:
+                    folders.setdefault(path + (child.name,), child.id)
+                    waiting.append((path + (child.name,), child.id))
+                else:
+                    files.append((path, child))
+        return folders, files
+
+    def _resume_song(
+        self, song: BulkSong, edition: Edition, pieces: Sequence[Piece], composers: Sequence[Composer],
+        parts: Sequence[Part],
+    ) -> None:
+        """上一次已從這個子資料夾登記的曲目：帶入它的曲目與版本，登記的聲部沿用登記的複本 ID，譜庫裡已有的複本標成做完
+
+        登記的複本以 ID 認；沒登記的（認不出的）以曲目資料夾裡同一路徑的同名檔認。
+        """
+        song.edition_id = edition.id
+        song.target_folder_id = edition.drive_folder_id
+        piece = next((p for p in pieces if p.id == edition.piece_id), None)
+        if piece is not None:
+            song.title, song.arranger, song.distinction = piece.title, piece.arranger, piece.distinction
+            song.composer = composer_name(piece, composers)
+        here = [p for p in parts if p.edition_id == edition.id and not p.movement_id]
+        score = next((p.drive_file_id for p in here if is_true(p.is_score)), "")
+        voices = {voice_key(p.instrument_name): p.drive_file_id for p in here if not is_true(p.is_score)}
+        for file in song.files:
+            if file.role is FileRole.SCORE:
+                file.target_id = score
+            elif file.role is FileRole.VOICE:
+                file.target_id = voices.get(voice_key(file.voice), "")
+        if self._live_file(edition.drive_folder_id) is None:
+            return
+        folders, copies = self._drive_tree(edition.drive_folder_id)
+        song.target_folders = {(): edition.drive_folder_id, **folders}
+        ids = {copy.id for _, copy in copies}
+        names = {(path, copy.name) for path, copy in copies}
+        for file in song.files:
+            file.done = file.target_id in ids if file.target_id else (file.path, file.file.name) in names
+
+    def _reserve_bulk_ids(self, pending: PendingBulkRegister) -> None:
+        """一次要齊還沒有 ID 的複本、曲目資料夾與子資料夾的 ID（重送時都已經有了，不送請求）"""
+        wanted: List[Callable[[str], None]] = []
+        for song in pending.songs:
+            if not song.target_folder_id:
+                wanted.append(lambda drive_id, song=song: setattr(song, "target_folder_id", drive_id))
+            for file in song.remaining:
+                if not file.target_id:
+                    wanted.append(lambda drive_id, file=file: setattr(file, "target_id", drive_id))
+                for depth in range(1, len(file.path) + 1):
+                    key = (song.folder.id, file.path[:depth])
+                    if file.path[:depth] not in song.target_folders and key not in pending._folder_ids:
+                        pending._folder_ids[key] = ""
+                        wanted.append(lambda drive_id, key=key: pending._folder_ids.__setitem__(key, drive_id))
+        if wanted:
+            for assign, drive_id in zip(wanted, self.drive_ids(len(wanted))):
+                assign(drive_id)
+
+    def _write_bulk_rows(
+        self, pending: PendingBulkRegister, tables: Dict[str, List[List[str]]], locale: str,
+    ) -> Dict[str, List[List[str]]]:
+        """以一次寫入新增還沒登記的曲目的作曲家、曲目、版本與分譜列，回傳寫入後的各工作表（給曲目資料夾取名）；
+        取代版本的譜的曲目不在這裡寫（複製好之後才登記，_register_replacement）
+
+        先以複製來源資料夾認出上一次其實已寫進去的（回應沒收到），那幾首不再寫。新的曲目跟譜庫裡已有的或彼此分不出來、
+        登記成另一個版本的名稱不合（bulk_named_editions）時什麼都不寫。內容相同而跳過的檔不登記。
+        """
+        written = {
+            e.source_folder_id: e for e in _models(tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition) if e.source_folder_id
+        }
+        new = []
+        for song in pending.songs:
+            if song.registered or song.replaces:
+                continue
+            if song.folder.id in written:
+                song.edition_id = written[song.folder.id].id
+            else:
+                new.append(song)
+        if not new:
+            return tables
+        piece_rows = _numbered(tables[SHEET_PIECES], SHEET_PIECES, Piece)
+        pieces = [piece for _, piece in piece_rows]
+        composers = _models(tables[SHEET_COMPOSERS], SHEET_COMPOSERS, Composer)
+        edition_rows = _numbered(tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)
+        new_pieces = [song for song in new if not song.edition_of]
+        for i, song in enumerate(new_pieces):
+            clash = indistinct_piece(song.title, song.composer, song.arranger, song.distinction, pieces, composers)
+            twin = next((other for other in new_pieces[:i] if song_key(other) == song_key(song)), None)
+            if clash is not None:
+                raise _indistinct(clash)
+            if twin is not None:
+                raise CatalogError(CatalogErrorKind.INDISTINCT, f"{song.title!r} twice in the same concert folder")
+        named = bulk_named_editions(new, pieces, [edition for _, edition in edition_rows])
+        batch = _Batch(tables, self._draw_ids, locale)
+        taken = {sheet: {row[0] for row in rows[1:] if row} for sheet, rows in tables.items()}
+        composer_ids: Dict[str, str] = {}
+        for song in new_pieces:
+            name = song.composer.strip()
+            if not name or name in composer_ids:
+                continue
+            found = next((c for c in composers if name in (c.name.strip(), c.name_short.strip())), None)
+            if found is not None:
+                composer_ids[name] = found.id
+            else:
+                composer_ids[name] = self._draw_ids(taken[SHEET_COMPOSERS], 1)[0]
+                taken[SHEET_COMPOSERS].add(composer_ids[name])
+                batch.add(SHEET_COMPOSERS, {"id": composer_ids[name], "name": name})
+        for row, edition in edition_rows:
+            if edition.id in named:
+                for column, value in named[edition.id].values().items():
+                    batch.set(SHEET_EDITIONS, row, column, value)
+        active = {piece.id: piece.active_edition_id for piece in pieces}
+        has_editions = {piece_id: {e.id for _, e in edition_rows if e.piece_id == piece_id} for piece_id in active}
+        edition_ids: List[str] = []
+        for song in new:
+            edition_id = self._draw_ids(taken[SHEET_EDITIONS], 1)[0]
+            edition_ids.append(edition_id)
+            taken[SHEET_EDITIONS].add(edition_id)
+            if song.edition_of:
+                piece_id = song.edition_of
+                if active[piece_id] not in has_editions[piece_id]:
+                    batch.set(SHEET_PIECES, _row_of(piece_rows, piece_id), "active_edition_id", edition_id)
+                    active[piece_id] = edition_id
+                has_editions[piece_id].add(edition_id)
+                fields_values = song.edition.values()
+            else:
+                piece_id = self._draw_ids(taken[SHEET_PIECES], 1)[0]
+                taken[SHEET_PIECES].add(piece_id)
+                batch.add(SHEET_PIECES, {
+                    "id": piece_id, "title": song.title.strip(),
+                    "composer_id": composer_ids.get(song.composer.strip(), ""),
+                    "arranger": song.arranger.strip(), "distinction": song.distinction.strip(),
+                    "active_edition_id": edition_id,
+                })
+                fields_values = {}
+            batch.add(SHEET_EDITIONS, {
+                **fields_values, "id": edition_id, "piece_id": piece_id, "drive_folder_id": song.target_folder_id,
+                "source_folder_id": song.folder.id, "notes": t_in(locale, "bulk.bowings") if song.bowings else "",
+            })
+            for order, file in enumerate(song.recognised, start=1):
+                row = {"edition_id": edition_id, "drive_file_id": file.target_id, "file_name": file.file.name}
+                if file.role is FileRole.SCORE:
+                    row["is_score"] = CATALOG_TRUE
+                else:
+                    row.update(instrument_name=file.voice, sort_order=str(order))
+                batch.add(SHEET_PARTS, row)
+        self._send(batch, set(tables))
+        for song, edition_id in zip(new, edition_ids):
+            song.edition_id = edition_id
+        return self._read_named([SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS])
+
+    def _bulk_subfolder(self, pending: PendingBulkRegister, song: BulkSong, path: Tuple[str, ...]) -> str:
+        """曲目資料夾裡 path 那層子資料夾的 ID；還沒有的各層以預先要到的 ID 建立"""
+        for depth in range(1, len(path) + 1):
+            here = path[:depth]
+            if here not in song.target_folders:
+                folder = self.create_folder(here[-1], song.target_folders[here[:-1]], pending._folder_ids[(song.folder.id, here)])
+                song.target_folders[here] = folder.id
+        return song.target_folders[path]
+
+    def _copy_file(self, source_id: str, file_id: str, name: str, folder_id: str) -> DriveFile:
+        """以預先要到的 ID 把檔複製進 folder_id；上一次其實已經複製了（Drive 回已經存在）時取那一份"""
+        try:
+            return self._call(lambda: self._drive.copy(source_id, file_id, name, folder_id))
+        except CatalogError as error:
+            if error.kind is not CatalogErrorKind.EXISTS:
+                raise
+            return self._call(lambda: self._drive.get_file(file_id))
+
     def _draw_ids(self, taken: Set[str], count: int) -> List[str]:
         """抽 count 個不在 taken 裡、彼此也不重複的 ID"""
         drawn: List[str] = []
@@ -1966,6 +3250,181 @@ class CatalogService:
             if candidate not in taken and candidate not in drawn:
                 drawn.append(candidate)
         return drawn
+
+    # --- 整理譜庫 ---
+
+    def reorganize_plan(self, root_folder_id: str) -> ReorganizePlan:
+        """讀譜庫目錄與 Drive，算出整理譜庫的計畫（core/catalog_reorganize.py 的規則）；只讀，不動 Drive 與試算表
+
+        試算表列出工作表名稱一次、讀一次；Drive 列出根資料夾與「樂譜」的資料夾各一次，不在這兩處的版本資料夾與它們的
+        各層上層各讀一次（讀過的不再讀），有檔登記到樂章的版本資料夾與列出的資料夾各逐層列出一次
+        （每層子資料夾一次請求，同一個資料夾只列一次）；「樂譜」裡跟多版本曲目的曲目資料夾同名、沒登記的資料夾
+        各列出一次，看是不是空的（same_named_folders）。還沒有「樂譜」時不建立，整理時才建。
+
+        Args:
+            root_folder_id: 譜庫根資料夾的 Drive ID
+
+        Returns:
+            整理的計畫
+
+        Raises:
+            CatalogError: 讀不到；沒設定根資料夾時為找不到
+        """
+        if not root_folder_id:
+            raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
+        settings, (piece_rows, composer_rows, edition_rows, movement_rows, part_rows), locale = self._club_settings_with(
+            SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, optional=(SHEET_MOVEMENTS, SHEET_PARTS),
+        )
+        self._misc_folder_id = settings.get(CLUB_SETTING_MISC_FOLDER, "")
+        editions = _models(edition_rows, SHEET_EDITIONS, Edition)
+        parts = _models(part_rows, SHEET_PARTS, Part)
+        folders: Dict[str, DriveFile] = {}
+        missing: Set[str] = set()
+        scores = self._live_file(settings[CLUB_SETTING_SCORES_FOLDER]) if settings.get(CLUB_SETTING_SCORES_FOLDER) else None
+        folder_query = f"mimeType = {drive_literal(DRIVE_FOLDER_MIME)}"
+        root_folders = self._children(root_folder_id, folder_query)
+        scores_folders = self._children(scores.id, folder_query) if scores is not None else []
+        for folder in root_folders + scores_folders + ([scores] if scores is not None else []):
+            folders[folder.id] = folder
+        for edition in editions:
+            current = edition.drive_folder_id
+            for _ in range(MAX_PATH_DEPTH):
+                if not current or current == root_folder_id or current in missing:
+                    break
+                if current not in folders:
+                    found = self._live_file(current)
+                    if found is None:
+                        missing.add(current)
+                        break
+                    folders[current] = found
+                current = folders[current].parents[0] if folders[current].parents else ""
+        trees: Dict[str, List[Tuple[Tuple[str, ...], str, List[DriveFile]]]] = {}
+
+        def tree(folder_id: str) -> List[Tuple[Tuple[str, ...], str, List[DriveFile]]]:
+            """資料夾逐層列出的樣子（同一個資料夾只列一次）"""
+            if folder_id not in trees:
+                trees[folder_id] = self._folder_tree(folder_id)
+            return trees[folder_id]
+        split = {part.edition_id for part in parts if part.movement_id.strip() and part.drive_file_id.strip()}
+        for edition in editions:
+            if edition.id in split and edition.drive_folder_id in folders:
+                tree(edition.drive_folder_id)
+        pieces = _models(piece_rows, SHEET_PIECES, Piece)
+        composers = _models(composer_rows, SHEET_COMPOSERS, Composer)
+        drive = DriveState(
+            root_folder_id, scores.id if scores is not None else "",
+            scores.name if scores is not None else t_in(locale, _ROOT_FOLDER_NAMES[CLUB_SETTING_SCORES_FOLDER]),
+            self._misc_folder_id, tuple(f for f in root_folders if f.id != self._misc_folder_id),
+            tuple(scores_folders), folders, dict(trees),
+        )
+        drive = replace(drive, empty_folders=frozenset(
+            folder_id for folder_id in same_named_folders(drive, locale, pieces, composers, editions)
+            if not self._children(folder_id)
+        ))
+        plan = reorganize_plan(
+            drive, locale, pieces, composers, editions, _models(movement_rows, SHEET_MOVEMENTS, Movement), parts,
+        )
+        listed = [step.folder_id for card in plan.cards for step in card.folders]
+        listed += [folder.folder_id for folder in plan.loose]
+        return with_file_counts(plan, {
+            folder_id: sum(len(pdfs) for _, _, pdfs in tree(folder_id)) for folder_id in listed
+        })
+
+    def reorganize(self, pending: PendingReorganize) -> None:
+        """照整理譜庫的計畫與選擇搬移、改名、分開混在一起的樂章、登記與移到「雜項」；檔案與資料夾的 ID 不變
+
+        依序做：每首曲目勾了的資料夾（要收進還沒有的曲目資料夾時先在「樂譜」裡建立，還沒有「樂譜」時先建立並記進社團設定），
+        再把勾了的樂章的檔一份一份搬進樂章資料夾（還沒有的子資料夾先一次要齊 ID，以 make_subfolders 建立，同存入），
+        再做還沒登記的資料夾：登記為曲目的經 tag_folder_as_piece 新建曲目（沿用這個資料夾），再搬進「樂譜」、
+        改成照規則的名稱；移到「雜項」的搬進「雜項」（還沒有時建立並記進社團設定），名稱不改。
+        每個資料夾一個 Drive 請求同時改名與搬移；做好一個就記在 pending。
+
+        Args:
+            pending: 要做的；上一次失敗時傳入同一個
+
+        Raises:
+            CatalogError: 寫不進去，以同一個 pending 再呼叫一次即可補齊；登記的曲目跟已有的一首分不出來時為分不出來
+        """
+        plan, choices = pending.plan, pending.choices
+        for card in plan.cards:
+            for step in card.folders:
+                if step.folder_id not in choices.names or step.folder_id in pending._done:
+                    continue
+                if step.target is FolderTarget.SCORES:
+                    parent = self._reorganize_scores(pending)
+                else:
+                    parent = self._reorganize_piece_folder(pending, card.piece_id, card.piece_folder_id,
+                                                           card.piece_folder_name)
+                self._relocate(step.folder_id, step.parents, parent, choices.names[step.folder_id].strip() or step.name)
+                pending._done.add(step.folder_id)
+        self._split_movements(pending)
+        for folder in plan.loose:
+            if folder.folder_id in pending._done:
+                continue
+            if folder.folder_id in choices.register:
+                self._register_loose_folder(pending, folder.folder_id, folder.parents)
+            elif folder.folder_id in choices.misc:
+                if not pending._misc_id:
+                    pending._misc_id = self.misc_folder(plan.root_folder_id, pending._misc)
+                self._relocate(folder.folder_id, folder.parents, pending._misc_id)
+            pending._done.add(folder.folder_id)
+
+    def _split_movements(self, pending: PendingReorganize) -> None:
+        """把勾了的混在一起的樂章的檔搬進樂章資料夾（檔名不改），搬好一份記一份"""
+        chosen = set(pending.choices.movements)
+        splits = [split for card in pending.plan.cards for split in card.movements if split.key in chosen]
+        if pending._subfolder_ids is None:
+            missing = sorted({
+                spot for split in splits for file in split.files
+                for spot in missing_folders(split.edition_folder_id, split.subfolders, file.folders)
+            })
+            pending._subfolder_ids = dict(zip(missing, self.drive_ids(len(missing)))) if missing else {}
+        for split in splits:
+            for file in split.files:
+                if file.file_id in pending._done:
+                    continue
+                folder = self.make_subfolders(
+                    split.edition_folder_id, file.folders, split.subfolders, pending._subfolder_ids, pending._made,
+                )
+                self._relocate(file.file_id, file.parents, folder)
+                pending._done.add(file.file_id)
+
+    def _reorganize_scores(self, pending: PendingReorganize) -> str:
+        """整理時的「樂譜」：計畫裡有就用它，沒有時建立並記進社團設定（只建一次）"""
+        if not pending._scores_id:
+            pending._scores_id = self.scores_folder(pending.plan.root_folder_id, pending._scores)
+        return pending._scores_id
+
+    def _reorganize_piece_folder(self, pending: PendingReorganize, piece_id: str, folder_id: str, name: str) -> str:
+        """整理時版本要收進的曲目資料夾：已有就用它，沒有時在「樂譜」裡以預先要到的 ID 建立（重送時取已建好的那個）"""
+        if folder_id:
+            return folder_id
+        scores = self._reorganize_scores(pending)
+        ids = pending._piece_folder_ids.setdefault(piece_id, _EditionFolderIds())
+        return self._create_piece_folder(name, scores, ids)
+
+    def _register_loose_folder(self, pending: PendingReorganize, folder_id: str, parents: Sequence[str]) -> None:
+        """把還沒登記的資料夾登記為曲目（沿用這個資料夾），再搬進「樂譜」、改成照譜庫裡的曲目列取的名稱"""
+        if folder_id not in pending._places:
+            piece = pending.choices.register[folder_id]
+            pending._places[folder_id] = PendingPlace(
+                title=piece.title.strip(), composer=piece.composer, arranger=piece.arranger,
+                distinction=piece.distinction, folder_id=folder_id,
+            )
+        piece_id = self.tag_folder_as_piece(pending._places[folder_id])
+        if folder_id not in pending._names:
+            piece_rows, composer_rows = self._read_sheets(SHEET_PIECES, SHEET_COMPOSERS)
+            piece = next(p for p in _models(piece_rows, SHEET_PIECES, Piece) if p.id == piece_id)
+            pending._names[folder_id] = piece_folder_name(
+                piece, _models(composer_rows, SHEET_COMPOSERS, Composer), pending.plan.locale,
+            )
+        self._relocate(folder_id, parents, self._reorganize_scores(pending), pending._names[folder_id])
+
+    def _relocate(self, folder_id: str, parents: Sequence[str], parent: str, name: str = "") -> None:
+        """把資料夾搬進 parent、離開原本所在的 parents，name 不是空字串時一併改名（一個請求，重送也一樣）"""
+        self._call(lambda: self._drive.rename_or_move(
+            folder_id, name=name, add_parent=parent, remove_parents=[p for p in parents if p != parent],
+        ))
 
     # --- 關口的呼叫 ---
 
@@ -2020,13 +3479,16 @@ class CatalogService:
         """以一次請求讀多張工作表的全部列（含標題列）"""
         return self._call(lambda: self._sheets.read_ranges([_whole_sheet(sheet) for sheet in sheets]))
 
-    def _ids_by_row(self, sheet: str) -> List[str]:
-        """讀工作表的 ID 欄（一次請求）：第 i 個是第 i + 1 列的 ID，空列為空字串，第 0 個是標題
+    def _ids_and_header(self, sheet: str) -> Tuple[List[str], List[str]]:
+        """讀工作表的 ID 欄與標題列（一次請求）
 
         不經 _call：呼叫端把讀 ID 與接著的寫入當成一個步驟，整個交給 _call 重試。
+
+        Returns:
+            （ID 欄：第 i 個是第 i + 1 列的 ID，空列為空字串，第 0 個是標題；標題列，沒有時為空清單）
         """
-        column = self._sheets.read_ranges([sheet_range(sheet, "A:A")])[0]
-        return [line[0] if line else "" for line in column]
+        column, header = self._sheets.read_ranges([sheet_range(sheet, "A:A"), sheet_range(sheet, "1:1")])
+        return [line[0] if line else "" for line in column], (header[0] if header else [])
 
     def _children(self, folder_id: str, *conditions: str) -> List[DriveFile]:
         """列出 Drive 資料夾裡符合 conditions（Drive 查詢條件，以 and 連接）的全部檔案，不含垃圾桶裡的"""

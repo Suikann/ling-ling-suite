@@ -20,9 +20,10 @@ from core.catalog_constants import (
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.constants import PROJECT_FILE_VERSION, PartsOutputMode
 from core.deposit import DepositAction, DepositBlock
-from core.models import FileInfo, Project, UndoMapping
-from fake_google_catalog import FakeGoogle
-from services.catalog_service import CatalogService
+from core.models import FileInfo, LinkChoice, Project, UndoMapping
+from core.catalog_models import EditionFields
+from fake_google_catalog import ROOT, FakeGoogle
+from services.catalog_service import CatalogService, PendingEdition, PendingEditionFolder, PendingReorganize
 from services.deposit_service import DepositService
 from services.file_service import FileService
 from test_catalog_link import records
@@ -71,6 +72,11 @@ class DepositFixture:
         self.project.add_files([self.score] + self.parts, self.group)
         self.project.set_score(self.group, self.score)
         self.project.mark_saved()
+
+    def movement_folder(self) -> str:
+        """第一樂章在版本資料夾下的樂章資料夾「1 江樓鐘鼓」（還沒有就建），回傳 ID"""
+        existing = next((f.id for f in self.google.drive.children(self.folder) if f.name == "1 江樓鐘鼓"), None)
+        return existing or self.google.drive.add_folder("1 江樓鐘鼓", self.folder)
 
     def put(self, relative: str, content: bytes) -> FileInfo:
         """在輸出位置下寫一個檔，回傳它的檔案資訊"""
@@ -129,7 +135,7 @@ class DepositTestCase(DepositFixture, unittest.TestCase):
 
 
 class TestNewUpload(DepositTestCase):
-    """Drive 上還沒有的檔：上傳到版本資料夾，子資料夾跟本機的輸出位置相同，並登記到聲部"""
+    """Drive 上還沒有的檔：上傳到版本資料夾下的樂章資料夾，再往下的子資料夾跟本機的輸出位置相同，並登記到聲部"""
 
     def test_uploads_score_and_parts_under_the_same_subfolders_and_registers_them(self):
         plan, outcome = self.deposit()
@@ -139,9 +145,9 @@ class TestNewUpload(DepositTestCase):
         )
         self.assertIsNone(outcome.error)
         self.assertEqual(self.registered(), {
-            "總譜": ("總譜.pdf", "總譜.pdf"),
-            "二胡 I": ("分譜/二胡 I.pdf", "二胡 I.pdf"),
-            "琵琶": ("分譜/琵琶.pdf", "琵琶.pdf"),
+            "總譜": ("1 江樓鐘鼓/總譜.pdf", "總譜.pdf"),
+            "二胡 I": ("1 江樓鐘鼓/分譜/二胡 I.pdf", "二胡 I.pdf"),
+            "琵琶": ("1 江樓鐘鼓/分譜/琵琶.pdf", "琵琶.pdf"),
         })
         score_rows = [r for r in records(self.google, SHEET_PARTS) if r["is_score"]]
         self.assertEqual([(r["edition_id"], r["movement_id"], r["instrument_name"]) for r in score_rows], [("e1", "m1", "")])
@@ -157,7 +163,145 @@ class TestNewUpload(DepositTestCase):
         self.deposit()
         score_rows = [r for r in records(self.google, SHEET_PARTS) if r["is_score"]]
         self.assertEqual([r["id"] for r in score_rows], ["sc"])
-        self.assertEqual(self.registered()["總譜"], ("總譜.pdf", "總譜.pdf"))
+        self.assertEqual(self.registered()["總譜"], ("1 江樓鐘鼓/總譜.pdf", "總譜.pdf"))
+
+
+class TestMovementFolders(DepositTestCase):
+    """連到樂章的群組放進版本資料夾下的樂章資料夾（編號加名稱）；連到整首的照舊直接放在版本資料夾"""
+
+    def add_movement_group(self, movement_id: str, number: str, name: str):
+        """同一版本再加一個樂章與連到它的群組（聲部與檔名同第一樂章，本機放在另一個子資料夾），回傳群組"""
+        add_row(self.google, SHEET_MOVEMENTS, id=movement_id, piece_id="p1", movement_number=number, name=name)
+        for order, voice in enumerate(self.VOICES, start=1):
+            add_row(
+                self.google, SHEET_PARTS, id=f"{movement_id}-pt{order}", edition_id="e1", movement_id=movement_id,
+                instrument_name=voice, sort_order=str(order),
+            )
+        group = self.project.add_group(name or number, "總譜")
+        self.project.update_group(group, piece_name=f"春江花月夜{number}")
+        self.project.link_group(group, self.catalog.read_place("e1", movement_id, self.project.orchestra_type))
+        score = self.put(f"春江花月夜{number}/總譜.pdf", f"score {number}".encode())
+        parts = [self.put(f"春江花月夜{number}/分譜/{voice}.pdf", f"{voice} {number}".encode()) for voice in self.VOICES]
+        self.project.add_files([score] + parts, group)
+        self.project.set_score(group, score)
+        self.project.mark_saved()
+        return group
+
+    def placed(self, movement_id: str) -> dict:
+        """分譜工作表裡這個樂章各列登記的檔在版本資料夾下的路徑；總譜列以「總譜」為鍵"""
+        return {
+            ("總譜" if r["is_score"] else r["instrument_name"]): self.drive_path(r["drive_file_id"])
+            for r in records(self.google, SHEET_PARTS) if r["movement_id"] == movement_id and r["drive_file_id"]
+        }
+
+    def test_two_movements_of_one_edition_each_go_into_their_own_movement_folder(self):
+        self.add_movement_group("m2", "2", "花影層疊")
+        _, outcome = self.deposit()
+        self.assertIsNone(outcome.error)
+        self.assertEqual(self.placed("m1"), {
+            "總譜": "1 江樓鐘鼓/總譜.pdf", "二胡 I": "1 江樓鐘鼓/分譜/二胡 I.pdf", "琵琶": "1 江樓鐘鼓/分譜/琵琶.pdf",
+        })
+        self.assertEqual(self.placed("m2"), {
+            "總譜": "2 花影層疊/總譜.pdf", "二胡 I": "2 花影層疊/分譜/二胡 I.pdf", "琵琶": "2 花影層疊/分譜/琵琶.pdf",
+        })
+        self.assertEqual(sorted(f.name for f in self.google.drive.children(self.folder)), ["1 江樓鐘鼓", "2 花影層疊"])
+    def test_a_movement_without_a_name_gets_a_folder_named_by_its_number(self):
+        self.add_movement_group("m2", "2", "")
+        self.deposit()
+        self.assertEqual(self.placed("m2")["總譜"], "2/總譜.pdf")
+
+    def test_a_group_linked_to_the_whole_piece_stays_directly_in_the_edition_folder(self):
+        for order, voice in enumerate(self.VOICES, start=1):
+            add_row(self.google, SHEET_PARTS, id=f"whole-pt{order}", edition_id="e1", instrument_name=voice,
+                    sort_order=str(order))
+        self.project.link_group(
+            self.group, self.catalog.read_place("e1", "", self.project.orchestra_type), LinkChoice.CATALOG,
+        )
+        self.project.mark_saved()
+        _, outcome = self.deposit()
+        self.assertIsNone(outcome.error)
+        self.assertEqual(self.placed(""), {"總譜": "總譜.pdf", "二胡 I": "分譜/二胡 I.pdf", "琵琶": "分譜/琵琶.pdf"})
+
+    def mix_deposited_files(self) -> dict:
+        """扮演樂章分資料夾之前的存入：每個群組的檔都放在版本資料夾（分譜在「分譜」裡）並登記好；
+        回傳（樂章 ID，聲部；總譜為「總譜」）→ Drive 檔案 ID"""
+        mixed = {}
+        for group in self.project.groups:
+            movement_id = group.catalog_link.movement_id
+            parts_folder = next(
+                (f.id for f in self.google.drive.children(self.folder) if f.name == "分譜"), None,
+            ) or self.google.drive.add_folder("分譜", self.folder)
+            for file in [group.score_file] + group.files:
+                name = os.path.basename(file.original_path)
+                voice = "總譜" if file is group.score_file else name[:-len(".pdf")]
+                with open(file.original_path, "rb") as f:
+                    content = f.read()
+                parent = self.folder if voice == "總譜" else parts_folder
+                mixed[(movement_id, voice)] = self.google.drive.add_file(name, parent, content)
+            add_row(self.google, SHEET_PARTS, id=f"{movement_id}-sc", edition_id="e1", movement_id=movement_id,
+                    is_score="TRUE", drive_file_id=mixed[(movement_id, "總譜")], file_name="總譜.pdf")
+        for record in records(self.google, SHEET_PARTS):
+            key = (record["movement_id"], record["instrument_name"])
+            if key in mixed:
+                row = next(i + 1 for i, r in enumerate(self.google.sheets.rows(SHEET_PARTS)) if r[:1] == [record["id"]])
+                column = chr(ord("A") + SHEET_HEADERS[SHEET_PARTS].index("drive_file_id"))
+                self.google.sheets.set_cell(SHEET_PARTS, f"{column}{row}", mixed[key])
+        return mixed
+
+    def test_mixed_files_deposited_before_move_into_the_movement_folder_keeping_ids_and_registration(self):
+        self.add_movement_group("m2", "2", "花影層疊")
+        mixed = self.mix_deposited_files()
+        plan, outcome = self.deposit()
+        self.assertEqual({item.action for group in plan.groups for item in group.items}, {DepositAction.MOVE})
+        self.assertIsNone(outcome.error)
+        self.assertEqual(self.placed("m1"), {
+            "總譜": "1 江樓鐘鼓/總譜.pdf", "二胡 I": "1 江樓鐘鼓/分譜/二胡 I.pdf", "琵琶": "1 江樓鐘鼓/分譜/琵琶.pdf",
+        })
+        self.assertEqual(self.placed("m2"), {
+            "總譜": "2 花影層疊/總譜.pdf", "二胡 I": "2 花影層疊/分譜/二胡 I.pdf", "琵琶": "2 花影層疊/分譜/琵琶.pdf",
+        })
+        registered = {
+            ((r["movement_id"], "總譜" if r["is_score"] else r["instrument_name"])): r["drive_file_id"]
+            for r in records(self.google, SHEET_PARTS) if r["drive_file_id"]
+        }
+        self.assertEqual(registered, mixed)
+
+    def test_depositing_again_after_reorganizing_splits_the_mixed_files_skips_them_without_touching_drive(self):
+        self.add_movement_group("m2", "2", "花影層疊")
+        mixed = self.mix_deposited_files()
+        reorganize = self.catalog.reorganize_plan(ROOT)
+        self.assertEqual(len(reorganize.cards[0].movements), 2)
+        self.catalog.reorganize(PendingReorganize(reorganize, reorganize.default_choices()))
+        self.assertEqual(self.placed("m2")["琵琶"], "2 花影層疊/分譜/琵琶.pdf")
+        drive = {f.id: (f.name, f.parents, f.md5) for f in self.google.drive.everything()}
+        plan, outcome = self.deposit()
+        self.assertIsNone(outcome.error)
+        self.assertEqual({item.action for group in plan.groups for item in group.items}, {DepositAction.SKIP})
+        self.assertEqual({f.id: (f.name, f.parents, f.md5) for f in self.google.drive.everything()}, drive)
+        registered = {
+            ((r["movement_id"], "總譜" if r["is_score"] else r["instrument_name"])): r["drive_file_id"]
+            for r in records(self.google, SHEET_PARTS) if r["drive_file_id"]
+        }
+        self.assertEqual(registered, mixed)
+
+    def test_a_movement_folder_whose_creation_failed_is_not_made_twice_on_the_next_press(self):
+        for applied in (False, True):
+            with self.subTest(applied=applied):
+                self.build(self.VOICES)
+                self.google.drive.fail_create_folder(1, CatalogErrorKind.OFFLINE, applied=applied)
+                _, first = self.deposit()
+                self.assertEqual(first.error.kind, CatalogErrorKind.OFFLINE)
+                _, second = self.deposit()
+                self.assertIsNone(second.error)
+                self.assertEqual([f.name for f in self.google.drive.children(self.folder)], ["1 江樓鐘鼓"])
+                self.assertEqual(self.registered()["總譜"], ("1 江樓鐘鼓/總譜.pdf", "總譜.pdf"))
+
+    def test_a_movement_folder_request_resent_after_a_lost_response_keeps_one_folder(self):
+        self.google.drive.fail_create_folder(1, CatalogErrorKind.RATE_LIMITED, applied=True)
+        _, outcome = self.deposit()
+        self.assertIsNone(outcome.error)
+        self.assertEqual([f.name for f in self.google.drive.children(self.folder)], ["1 江樓鐘鼓"])
+
 
 
 class TestRedeposit(DepositTestCase):
@@ -186,7 +330,7 @@ class TestRedeposit(DepositTestCase):
         self.assertEqual({item.action for item in plan.groups[0].items}, {DepositAction.SKIP})
         self.assertEqual(outcome.completed, 3)
         self.assertEqual(len(self.google.drive.revisions(self.ids["琵琶"])), 1)
-        self.assertEqual(self.google.drive_requests - writes, 2)  # 只有預覽時列出版本資料夾與「分譜」資料夾
+        self.assertEqual(self.google.drive_requests - writes, 3)  # 只有預覽時列出版本、樂章與「分譜」資料夾
 
     def test_changed_content_updates_the_same_file_and_keeps_the_old_version(self):
         with open(self.parts[1].original_path, "wb") as f:
@@ -216,9 +360,9 @@ class TestRedeposit(DepositTestCase):
         )
         self.assertIsNone(outcome.error)
         self.assertEqual(self.registered(), {
-            "總譜": ("00_總譜.pdf", "00_總譜.pdf"),
-            "二胡 I": ("01_二胡 I.pdf", "01_二胡 I.pdf"),
-            "琵琶": ("02_琵琶.pdf", "02_琵琶.pdf"),
+            "總譜": ("1 江樓鐘鼓/00_總譜.pdf", "00_總譜.pdf"),
+            "二胡 I": ("1 江樓鐘鼓/01_二胡 I.pdf", "01_二胡 I.pdf"),
+            "琵琶": ("1 江樓鐘鼓/02_琵琶.pdf", "02_琵琶.pdf"),
         })
         self.assertEqual({voice: self.registered_id(voice) for voice in self.VOICES}, self.ids)
         self.assertEqual(len(self.google.drive.revisions(self.ids["二胡 I"])), 1)
@@ -230,13 +374,13 @@ class TestSameNameUnregistered(DepositTestCase):
 
     def setUp(self):
         super().setUp()
-        self.parts_folder = self.google.drive.add_folder("分譜", self.folder)
+        self.parts_folder = self.google.drive.add_folder("分譜", self.movement_folder())
 
     def test_same_content_is_registered_without_uploading(self):
         existing = self.google.drive.add_file("琵琶.pdf", self.parts_folder, "琵琶".encode())
         plan, outcome = self.deposit()
         self.assertEqual(plan.groups[0].items[2].action, DepositAction.REGISTER)
-        self.assertEqual(self.registered()["琵琶"], ("分譜/琵琶.pdf", "琵琶.pdf"))
+        self.assertEqual(self.registered()["琵琶"], ("1 江樓鐘鼓/分譜/琵琶.pdf", "琵琶.pdf"))
         self.assertEqual(len(self.google.drive.files_named("琵琶.pdf")), 1)
         self.assertEqual(len(self.google.drive.revisions(existing)), 1)
 
@@ -244,7 +388,7 @@ class TestSameNameUnregistered(DepositTestCase):
         existing = self.google.drive.add_file("琵琶.pdf", self.parts_folder, b"old scan")
         plan, outcome = self.deposit()
         self.assertEqual(plan.groups[0].items[2].action, DepositAction.UPDATE)
-        self.assertEqual(self.registered()["琵琶"], ("分譜/琵琶.pdf", "琵琶.pdf"))
+        self.assertEqual(self.registered()["琵琶"], ("1 江樓鐘鼓/分譜/琵琶.pdf", "琵琶.pdf"))
         self.assertEqual(self.google.drive.content(existing), "琵琶".encode())
         self.assertEqual(len(self.google.drive.files_named("琵琶.pdf")), 1)
 
@@ -500,6 +644,54 @@ class TestNotDeposited(DepositTestCase):
         self.google.sheets.set_cell(SHEET_EDITIONS, "G2", "")
         plan, _ = self.deposit()
         self.assertEqual(plan.groups[0].block, DepositBlock.NO_FOLDER)
+
+    def test_an_edition_added_in_the_catalog_window_gets_a_folder_and_is_deposited(self):
+        edition_id = self.catalog.create_edition(PendingEdition(
+            "p1", EditionFields("香港版"), named={"e1": EditionFields("人民音樂版")}, root_folder_id=ROOT,
+        ))
+        for order, voice in enumerate(self.VOICES, start=1):
+            add_row(self.google, SHEET_PARTS, id=f"new{order}", edition_id=edition_id, movement_id="m1",
+                    instrument_name=voice, sort_order=str(order))
+        self.project.link_group(
+            self.group, self.catalog.read_place(edition_id, "m1", self.project.orchestra_type), LinkChoice.CATALOG,
+        )
+        self.project.mark_saved()
+        plan, outcome = self.deposit()
+        self.assertIsNone(plan.groups[0].block)
+        self.assertIsNone(outcome.error)
+        folder = next(r for r in records(self.google, SHEET_EDITIONS) if r["id"] == edition_id)["drive_folder_id"]
+        movement = self.google.drive.children(folder)[0]
+        self.assertEqual(movement.name, "1 江樓鐘鼓")
+        self.assertIn("總譜.pdf", [f.name for f in self.google.drive.children(movement.id)])
+
+    def test_an_edition_without_a_folder_is_deposited_once_its_folder_is_created(self):
+        self.google.sheets.set_cell(SHEET_EDITIONS, "G2", "")
+        self.catalog.create_edition_folder(PendingEditionFolder("e1", ROOT))
+        self.project.link_group(
+            self.group, self.catalog.read_place("e1", "m1", self.project.orchestra_type), LinkChoice.CATALOG,
+        )
+        self.project.mark_saved()
+        plan, outcome = self.deposit()
+        self.assertIsNone(plan.groups[0].block)
+        self.assertIsNone(outcome.error)
+        self.assertEqual(outcome.completed, 3)
+
+    def test_after_a_second_edition_the_first_one_keeps_its_files_and_registrations(self):
+        self.project.record_deposit(self.deposit()[1].records)
+        registered = {r["id"]: r["drive_file_id"] for r in records(self.google, SHEET_PARTS)}
+        self.catalog.create_edition(PendingEdition(
+            "p1", EditionFields("香港版"), named={"e1": EditionFields("人民音樂版")}, root_folder_id=ROOT,
+        ))
+        self.assertEqual(self.google.drive.file(self.folder).name, "人民音樂版")
+        self.assertEqual(self.registered(), {
+            "總譜": ("1 江樓鐘鼓/總譜.pdf", "總譜.pdf"),
+            "二胡 I": ("1 江樓鐘鼓/分譜/二胡 I.pdf", "二胡 I.pdf"),
+            "琵琶": ("1 江樓鐘鼓/分譜/琵琶.pdf", "琵琶.pdf"),
+        })
+        plan, outcome = self.deposit()
+        self.assertEqual({item.action for item in plan.groups[0].items}, {DepositAction.SKIP})
+        self.assertIsNone(outcome.error)
+        self.assertEqual({r["id"]: r["drive_file_id"] for r in records(self.google, SHEET_PARTS)}, registered)
 
     def test_a_voice_not_yet_in_the_catalog_is_left_out(self):
         self.project.add_instrument(self.group, "大阮")

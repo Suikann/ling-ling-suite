@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QDialog, QPushButton, QTabWidget, QTreeWidget
+from PySide6.QtWidgets import QApplication, QDialog, QPushButton, QTableWidget, QTabWidget
 
 from core.constants import CATALOG_ROOT_FOLDER_ID_KEY
 from core.deposit_revert import KeptBecause, LocalProject, RevertAction, RevertBlock, RevertChoice, deposits
@@ -182,12 +182,11 @@ class TestRevertFromCatalogWindow(RevertWindowTestCase):
         )
         self.addCleanup(window.deleteLater)
         self.addCleanup(window.close)
-        tree = window.findChild(QTreeWidget)
-        wait_until(lambda: tree.topLevelItemCount() > 0)
-        tree.setCurrentItem(next(
-            tree.topLevelItem(i) for i in range(tree.topLevelItemCount())
-            if tree.topLevelItem(i).text(0).startswith("春江花月夜")
-        ))
+        pieces = window.findChild(QTableWidget, "pieceList")
+        wait_until(lambda: pieces.rowCount() > 0)
+        pieces.setCurrentCell(next(
+            row for row in range(pieces.rowCount()) if pieces.item(row, 0).text().startswith("春江花月夜")
+        ), 0)
         wait_until(lambda: window.findChild(QTabWidget) is not None)
         tabs = window.findChild(QTabWidget)
         tabs.setCurrentIndex(1)

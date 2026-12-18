@@ -7,7 +7,7 @@
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from core.catalog_constants import DEPOSIT_PENDING
+from core.catalog_constants import CATALOG_TRUE_VALUES, DEPOSIT_PENDING
 from core.models import Headcount
 from core.voice_names import voice_key
 
@@ -15,6 +15,11 @@ from core.voice_names import voice_key
 def _same_group(row_group_id: str, row_group: str, group_id: str, group_name: str) -> bool:
     """紀錄的一列是不是這個群組的：列有群組 ID 時比 ID（同名的群組分得開、改名後也認得），沒有時（舊的列）比群組名稱"""
     return row_group_id == group_id if row_group_id else row_group == group_name
+
+
+def is_true(value: str) -> bool:
+    """試算表是非欄的值是否為「是」（寫法見 CATALOG_TRUE_VALUES）"""
+    return value.strip().upper() in CATALOG_TRUE_VALUES
 
 
 def sort_order_key(value: str) -> Tuple[int, int]:
@@ -49,6 +54,9 @@ class Piece:
     difficulty_level: str = ""
     notes: str = ""
     active_edition_id: str = ""
+    # 編曲者（原創作品空白）與區別（同名、作曲家與編曲者都相同時的說明）；舊的譜庫目錄沒有這兩欄時空白
+    arranger: str = ""
+    distinction: str = ""
 
 
 @dataclass(frozen=True)
@@ -62,6 +70,20 @@ class Edition:
     year: str = ""
     drive_folder_id: str = ""
     notes: str = ""
+    # 舊譜批次登記時複製來源的公演子資料夾（不是批次登記的、舊的譜庫目錄沒有這欄時空白）
+    source_folder_id: str = ""
+
+
+@dataclass(frozen=True)
+class EditionFields:
+    """新建版本時填的欄位，也是替原本沒有名稱的版本補上的：版本名稱（寫進版本標籤欄）、出版社、年份"""
+    name: str = ""
+    publisher: str = ""
+    year: str = ""
+
+    def values(self) -> Dict[str, str]:
+        """寫進版本工作表的欄位與值（去掉前後空白）"""
+        return {"edition_label": self.name.strip(), "publisher": self.publisher.strip(), "year": self.year.strip()}
 
 
 @dataclass(frozen=True)
@@ -240,24 +262,55 @@ class EditionFiles:
 
 
 @dataclass(frozen=True)
+class ListedVoice:
+    """曲目清單一列的編制裡的一個聲部：名稱、人數與所屬的聲部組（社團對照有存值就用存的，否則依樂團類型偵測）"""
+    name: str
+    headcount: Headcount = Headcount()
+    section: str = ""
+
+
+@dataclass(frozen=True)
+class PieceListing:
+    """譜庫視窗曲目清單的一列（顯示與搜尋見 core/catalog_list.py）
+
+    Attributes:
+        piece: 曲目（曲名、編曲者、區別、時長、難度照工作表的值，空白就是還沒填）
+        text: 曲目的顯示文字（core/catalog_display.py 的 piece_text）
+        composer: 作曲家顯示的名稱（簡稱優先）；沒有作曲家時為空字串
+        composer_full: 作曲家的全名（搜尋也比對它）；沒有作曲家時為空字串
+        voices: 使用中的版本的編制，依樂器表的順序；沒有樂器表時為空
+        last_performed: 上次演出的日期（狀態為已演出的最晚一筆）；沒有時為空字串
+    """
+    piece: Piece
+    text: str = ""
+    composer: str = ""
+    composer_full: str = ""
+    voices: Tuple[ListedVoice, ...] = ()
+    last_performed: str = ""
+
+
+@dataclass(frozen=True)
 class CatalogOverview:
-    """譜庫視窗開啟時要的全部：曲目、作曲家、哪個資料夾屬於哪首曲目、譜庫根資料夾的內容，
-    以及各樂器表用過的聲部名稱（依使用次數排序，給自動完成）"""
+    """譜庫視窗開啟時要的全部：曲目、作曲家、曲目清單的每一列、「樂譜」裡還沒登記的資料夾（依名稱排序，不含「雜項」），
+    各樂器表用過的聲部名稱（依使用次數排序，給自動完成），以及社團設定記的「樂譜」「雜項」的 Drive ID（還沒有時為空字串）"""
     pieces: List[Piece] = field(default_factory=list)
     composers: List[Composer] = field(default_factory=list)
-    folder_pieces: Dict[str, Piece] = field(default_factory=dict)
-    root: FolderContents = field(default_factory=FolderContents)
+    listings: List[PieceListing] = field(default_factory=list)
+    unregistered: List[DriveFile] = field(default_factory=list)
     voice_names: List[str] = field(default_factory=list)
+    scores_folder_id: str = ""
+    misc_folder_id: str = ""
 
 
 @dataclass(frozen=True)
 class LinkTargets:
     """群組連線時可以挑的曲目、版本與樂章（連線對話框依序挑曲目 → 版本 → 樂章或整首），
-    以及各樂器表用過的聲部名稱（依使用次數排序，給自動完成）"""
+    以及各樂器表用過的聲部名稱（依使用次數排序，給自動完成）與作曲家（曲目的顯示文字、分不分得出來用）"""
     pieces: List[Piece] = field(default_factory=list)
     editions: List[Edition] = field(default_factory=list)
     movements: List[Movement] = field(default_factory=list)
     voice_names: List[str] = field(default_factory=list)
+    composers: List[Composer] = field(default_factory=list)
 
     def editions_of(self, piece_id: str) -> List[Edition]:
         """曲目的版本，依工作表的順序"""
@@ -277,8 +330,8 @@ class CatalogPlace:
     Attributes:
         edition_id: 版本 ID
         movement_id: 樂章 ID；整首為空字串
-        piece_title: 曲名
-        edition_label: 版本的標示（沒有時為出版者，都沒有時為空字串）
+        piece_title: 曲目的顯示文字（core/catalog_display.py 的 piece_text：同名時加上區別）
+        edition_label: 連線顯示的版本（core/catalog_display.py 的 link_edition_text）；曲目只有一個版本時為空字串
         movement_name: 樂章名稱（沒有名稱時為樂章編號）；整首為空字串
         voices: 聲部名稱與人數，依分譜工作表的順序；不含總譜列
         duration_seconds: 時長（秒）；未填為 None

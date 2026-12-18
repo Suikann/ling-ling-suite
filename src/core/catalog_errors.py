@@ -4,7 +4,10 @@
 
 譜庫讀寫失敗時，Google 回的失敗分成六類（斷網、要重新登入 Google、沒有權限、找不到、達到用量上限、其他），
 另有一類「已經不在譜庫」：要改的紀錄在寫入前一刻已被另一台電腦刪掉，重送不會成功，處理按鈕是重新讀取；
-以及「已經存在」：以預先向 Drive 要的檔案 ID 建檔，重送時 Drive 回 409，譜庫服務認得它是上一次建好的那份，不會到畫面上。
+以及「已經存在」：以預先向 Drive 要的檔案 ID 建檔，重送時 Drive 回 409，譜庫服務認得它是上一次建好的那份，不會到畫面上；
+與「分不出來」：要新建或改成的曲目跟譜庫裡已有的一首同名，作曲家、編曲者與區別也都相同，重送不會成功；
+以及「版本要有不同的名稱」：曲目有兩個以上版本時，要新建或改的版本沒有名稱或跟另一個同名，重送也不會成功；
+與「沒分享給譜庫帳號」：舊譜批次登記選的公演資料夾譜庫帳號看不到（Drive 回找不到），分享之後再試一次。
 每類有自己的標題、怎麼辦與處理按鈕（CATALOG_ERROR_RULES）。Google 的例外由通事（services/google_catalog.py）
 轉成 CatalogError；畫面上的提示列與紀錄檔都以 CatalogFailure 記下的同一份內容呈現（log_entry() 是紀錄檔的一筆，
 detail_text() 是它的內容）。
@@ -36,6 +39,9 @@ class CatalogErrorKind(Enum):
     OTHER = "other"                  # 其他
     GONE = "gone"                    # 已經不在譜庫：要改的紀錄被另一台電腦刪了
     EXISTS = "exists"                # 已經存在（409）：以預先要的 ID 建檔重送時，那個 ID 已經有檔
+    INDISTINCT = "indistinct"        # 分不出來：要新建或改成的曲目跟譜庫裡已有的同名，作曲家、編曲者與區別也都相同
+    EDITION_NAME = "edition_name"    # 版本要有不同的名稱：曲目有兩個以上版本，新建或改的版本沒有名稱或同名
+    NOT_SHARED = "not_shared"        # 沒分享給譜庫帳號：舊譜批次登記選的公演資料夾，譜庫帳號看不到
 
 
 class CatalogRemedy(Enum):
@@ -75,6 +81,15 @@ CATALOG_ERROR_RULES = {
     # 譜庫服務自己處理（重送時那個 ID 的檔就是上一次建好的），照理不會到畫面上；到了就當成其他
     CatalogErrorKind.EXISTS: CatalogErrorRule(
         "catalog.error.other.title", "catalog.error.other.advice", CatalogRemedy.RETRY),
+    # 畫面送出前已先擋下；到了這裡是讀與寫之間別台電腦建了同一首，重送也一樣，所以重新讀取
+    CatalogErrorKind.INDISTINCT: CatalogErrorRule(
+        "catalog.error.indistinct.title", "catalog.error.indistinct.advice", CatalogRemedy.RELOAD),
+    # 畫面送出前已先擋下；到了這裡是讀與寫之間別台電腦替同一首曲目建了版本或改了名稱，所以重新讀取
+    CatalogErrorKind.EDITION_NAME: CatalogErrorRule(
+        "catalog.error.edition_name.title", "catalog.error.edition_name.advice", CatalogRemedy.RELOAD),
+    # 舊譜批次登記選的公演資料夾看不到（沒分享給譜庫帳號，或網址填錯）：分享之後再試一次
+    CatalogErrorKind.NOT_SHARED: CatalogErrorRule(
+        "catalog.error.not_shared.title", "catalog.error.not_shared.advice", CatalogRemedy.RETRY),
 }
 
 # 處理按鈕的介面字串

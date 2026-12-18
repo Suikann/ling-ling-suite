@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-假 Google：記憶體裡的譜庫總表加 Drive
+假 Google：記憶體裡的譜庫目錄加 Drive
 
 實作試算表關口與 Drive 關口（services/catalog_ports.py），注入給譜庫服務。每次呼叫計為一次請求（requests），
 可以設定在第 N 次請求時丟出某類錯誤（fail_at，可選擇在請求已經生效之後才丟出，扮演回應沒收到），
@@ -8,9 +8,9 @@
 試算表與 Drive 的請求另外分開計數（sheets_requests、drive_requests）。
 
 試算表照 Google 的行為：讀取時每列結尾的空格與結尾的空列不回傳；batchUpdate 全成或全不成；
-範圍的工作表不存在時整個請求失敗。Drive 解析查詢字串裡的字串值（反斜線跳脫），沒跳脫好的查詢會失敗；根資料夾照 Drive 有別名 root，
+範圍的工作表不存在時整個請求失敗。Drive 解析查詢字串裡的字串值（反斜線跳脫），沒跳脫好的查詢會失敗，條件以 and 連接、括號裡可以 or，別人分享的（add_folder／add_file 的 shared）以 sharedWithMe 查得到；根資料夾照 Drive 有別名 root，
 請求裡的 root 都當成根資料夾，回應的 parents 與取根資料夾得到的是它真正的 ID（ROOT）；檔案的每次內容是一個版本，
-以預先要到的 ID 建檔重送時回 409（已經存在）；可以讓某個檔下載時內容壞掉（corrupt_downloads）；
+以預先要到的 ID 建檔或複製重送時回 409（已經存在），複製、丟進垃圾桶與試算表寫入可以排定第 N 次失敗（fail_copy、fail_trash、fail_write）；可以讓某個檔下載時內容壞掉（corrupt_downloads）；
 舊版本可以設成永久保留（keepForever），也可以扮演 Drive 清掉了某個舊版本（purge_revision）。
 
 使用範例：
@@ -180,6 +180,9 @@ class FakeSheets:
         self.writes: List[List[Tuple[str, List[List[str]]]]] = []
         # 每次寫入（write_cells、append_rows）生效之前，另一台電腦先做的改動
         self._before_writes: List[Callable[[], None]] = []
+        # 第幾次 write_cells 要丟出的錯誤（fail_write）與已經送了幾次
+        self._write_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
+        self._writes_sent = 0
 
     # --- 測試直接操作（不算請求）---
 
@@ -207,6 +210,10 @@ class FakeSheets:
         tab = self._tabs[title]
         tab[:] = _trimmed(tab) + [[str(value) for value in row]]
 
+    def fail_write(self, number: int, kind: CatalogErrorKind, applied: bool = False) -> None:
+        """從現在起第 number 次 write_cells（從 1 起算）丟出 kind 類的錯誤；applied 時照常寫入之後才丟出（回應沒收到）"""
+        self._write_failures[self._writes_sent + number] = (kind, applied)
+
     def before_each_write(self, change: Callable[[], None]) -> None:
         """之後每次寫入生效之前，另一台電腦先做 change（例如在同一張紀錄表新增一列；不算這邊的請求）"""
         self._before_writes.append(change)
@@ -229,6 +236,11 @@ class FakeSheets:
         self, data: Sequence[Tuple[str, List[List[str]]]], appends: Sequence[Tuple[str, List[List[str]]]] = (),
     ) -> None:
         """一次寫入多個範圍，再把新列接在各工作表最後一列有內容的列之後，全成或全不成"""
+        self._writes_sent += 1
+        if self._writes_sent in self._write_failures:
+            kind, applied = self._write_failures.pop(self._writes_sent)
+            self._google.fail_at(self._google.requests + 1, kind, applied=applied)
+
         def handle():
             """寫入：先確認每張工作表都在，才逐格寫、接上新列"""
             self._another_computer_writes()
@@ -291,11 +303,11 @@ class FakeSheets:
         """列出所有工作表的名稱"""
         return self._google.request(lambda: list(self._tabs), "sheets")
 
-    def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[str]]) -> str:
-        """建立新的試算表（放在 Drive 的根資料夾）：每張工作表有標題列並凍結；假 Google 只有一份試算表，以它為這份"""
+    def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[Sequence[str]]]) -> str:
+        """建立新的試算表（放在 Drive 的根資料夾）：每張工作表有一開始的列並凍結標題列；假 Google 只有一份試算表，以它為這份"""
         def handle():
             """換成新試算表的工作表，並在 Drive 根資料夾放一個試算表檔"""
-            self._tabs = {name: [[str(h) for h in headers]] for name, headers in sheets.items()}
+            self._tabs = {name: [[str(value) for value in row] for row in rows] for name, rows in sheets.items()}
             self._sheet_ids = {name: next(self._next_sheet_id) for name in sheets}
             self._frozen = {name: 1 for name in sheets}
             return self._google.drive.add_file(title, ROOT, b"", DRIVE_SPREADSHEET_MIME)
@@ -345,6 +357,8 @@ class _DriveItem:
     revisions: List[Tuple[str, bytes]] = field(default_factory=list)
     trashed: bool = False
     kept: set = field(default_factory=set)
+    # 別人分享給這個帳號的（在「與我共用」裡）
+    shared: bool = False
 
     @property
     def content(self) -> bytes:
@@ -380,19 +394,35 @@ class FakeDrive:
         # 第幾次上傳要丟出的錯誤（fail_upload）與已經上傳了幾次
         self._upload_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
         self._uploads = 0
+        # 第幾次建資料夾要丟出的錯誤（fail_create_folder）與已經建了幾次
+        self._folder_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
+        self._folders_created = 0
+        # 第幾次複製要丟出的錯誤（fail_copy）與已經複製了幾次
+        self._copy_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
+        self._copies = 0
+        # 第幾次丟進垃圾桶要丟出的錯誤（fail_trash）與已經丟了幾次
+        self._trash_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
+        self._trashings = 0
         # 下載時內容壞掉的檔（corrupt_downloads）
         self._corrupt: set = set()
         self.page_size = 100
 
     # --- 測試直接操作（不算請求）---
 
-    def add_folder(self, name: str, parent: str = ROOT) -> str:
-        """建立資料夾，回傳 ID"""
-        return self._add(name, DRIVE_FOLDER_MIME, parent, b"")
+    def add_folder(self, name: str, parent: str = ROOT, shared: bool = False) -> str:
+        """建立資料夾，回傳 ID；shared 時是別人分享給這個帳號的（在「與我共用」裡）"""
+        item_id = self._add(name, DRIVE_FOLDER_MIME, parent, b"")
+        self._items[item_id].shared = shared
+        return item_id
 
-    def add_file(self, name: str, parent: str = ROOT, content: bytes = b"%PDF", mime_type: str = DRIVE_PDF_MIME) -> str:
-        """建立檔案（預設是 PDF），回傳 ID"""
-        return self._add(name, mime_type, parent, content)
+    def add_file(
+        self, name: str, parent: str = ROOT, content: bytes = b"%PDF", mime_type: str = DRIVE_PDF_MIME,
+        shared: bool = False,
+    ) -> str:
+        """建立檔案（預設是 PDF），回傳 ID；shared 時是別人分享給這個帳號的（在「與我共用」裡）"""
+        item_id = self._add(name, mime_type, parent, content)
+        self._items[item_id].shared = shared
+        return item_id
 
     def trash(self, file_id: str) -> None:
         """把檔案丟進垃圾桶"""
@@ -410,6 +440,10 @@ class FakeDrive:
         """資料夾裡不在垃圾桶的檔案與資料夾"""
         folder_id = _real_id(folder_id)
         return [item.as_file() for item in self._items.values() if folder_id in item.parents and not item.trashed]
+
+    def everything(self) -> List[DriveFile]:
+        """Drive 上全部的檔案與資料夾，含垃圾桶裡的（比對前後有沒有改動用）"""
+        return [item.as_file() for item in self._items.values()]
 
     def content(self, file_id: str) -> bytes:
         """檔案目前的內容"""
@@ -436,6 +470,18 @@ class FakeDrive:
     def fail_upload(self, number: int, kind: CatalogErrorKind, applied: bool = False) -> None:
         """第 number 次上傳（upload，從 1 起算）丟出 kind 類的錯誤；applied 時照常上傳之後才丟出（回應沒收到）"""
         self._upload_failures[number] = (kind, applied)
+
+    def fail_create_folder(self, number: int, kind: CatalogErrorKind, applied: bool = False) -> None:
+        """第 number 次建資料夾（create_folder，從 1 起算）丟出 kind 類的錯誤；applied 時照常建好之後才丟出（回應沒收到）"""
+        self._folder_failures[number] = (kind, applied)
+
+    def fail_copy(self, number: int, kind: CatalogErrorKind, applied: bool = False) -> None:
+        """第 number 次複製（copy，從 1 起算）丟出 kind 類的錯誤；applied 時照常複製之後才丟出（回應沒收到）"""
+        self._copy_failures[number] = (kind, applied)
+
+    def fail_trash(self, number: int, kind: CatalogErrorKind, applied: bool = False) -> None:
+        """第 number 次丟進垃圾桶（move_to_trash，從 1 起算）丟出 kind 類的錯誤；applied 時照常丟之後才丟出（回應沒收到）"""
+        self._trash_failures[number] = (kind, applied)
 
     def corrupt_downloads(self, file_id: str) -> None:
         """之後下載這個檔收到的內容跟它的 md5Checksum 不符（扮演傳輸途中壞掉）"""
@@ -473,6 +519,11 @@ class FakeDrive:
 
     def create_folder(self, name: str, parent: str, file_id: str = "") -> DriveFile:
         """在 parent 裡建立資料夾；給了 file_id 時以它為 ID（那個 ID 已有檔案時回 409）"""
+        self._folders_created += 1
+        if self._folders_created in self._folder_failures:
+            kind, applied = self._folder_failures.pop(self._folders_created)
+            self._google.fail_at(self._google.requests + 1, kind, applied=applied)
+
         def handle():
             """確認上層資料夾存在後建立"""
             if _real_id(parent) != ROOT:
@@ -505,6 +556,21 @@ class FakeDrive:
             return self._items[self._add(name, DRIVE_PDF_MIME, parent, content, self._claim(file_id))].as_file()
         return self._google.request(handle)
 
+    def copy(self, source_id: str, file_id: str, name: str, parent: str) -> DriveFile:
+        """以預先要到的 ID 把檔複製到 parent 裡（內容是原檔目前的內容，原檔不動）；那個 ID 已有檔案時回 409"""
+        self._copies += 1
+        if self._copies in self._copy_failures:
+            kind, applied = self._copy_failures.pop(self._copies)
+            self._google.fail_at(self._google.requests + 1, kind, applied=applied)
+
+        def handle():
+            """確認原檔與上層資料夾存在後建立複本"""
+            source = self._item(source_id)
+            if _real_id(parent) != ROOT:
+                self._item(parent)
+            return self._items[self._add(name, source.mime_type, parent, source.content, self._claim(file_id))].as_file()
+        return self._google.request(handle)
+
     def update_content(
         self, file_id: str, content: bytes, name: str = "", add_parent: str = "", remove_parents: Sequence[str] = (),
     ) -> DriveFile:
@@ -531,6 +597,11 @@ class FakeDrive:
 
     def move_to_trash(self, file_id: str) -> None:
         """把檔案丟進垃圾桶；沒有這個檔時找不到"""
+        self._trashings += 1
+        if self._trashings in self._trash_failures:
+            kind, applied = self._trash_failures.pop(self._trashings)
+            self._google.fail_at(self._google.requests + 1, kind, applied=applied)
+
         def handle():
             """標成在垃圾桶裡"""
             self._item(file_id).trashed = True
@@ -625,6 +696,9 @@ def _tokens(query: str) -> List[Tuple[str, str]]:
         char = query[i]
         if char == " ":
             i += 1
+        elif char in "()":
+            tokens.append(("word", char))
+            i += 1
         elif char == "'":
             value = []
             i += 1
@@ -645,7 +719,7 @@ def _tokens(query: str) -> List[Tuple[str, str]]:
             tokens.append(("str", "".join(value)))
         else:
             end = i
-            while end < len(query) and query[end] not in " '":
+            while end < len(query) and query[end] not in " '()":
                 end += 1
             tokens.append(("word", query[i:end]))
             i = end
@@ -653,33 +727,52 @@ def _tokens(query: str) -> List[Tuple[str, str]]:
 
 
 def _parse_query(query: str) -> Callable[[_DriveItem], bool]:
-    """解析以 and 連接的條件：'<id>' in parents、name = '…'、mimeType = / != '…'、trashed = true / false"""
+    """解析以 and 連接的條件：'<id>' in parents、name = '…'、mimeType = / != '…'、trashed = true / false、
+    sharedWithMe = true / false，
+    以及括號裡以 or 連接的這些條件（例如「('a' in parents or 'b' in parents) and trashed = false」）"""
     tokens = _tokens(query)
+    matches, end = _parse_joined(tokens, 0, "and", query)
+    if end != len(tokens):
+        raise _invalid_query(query)
+    return matches
+
+
+def _parse_joined(
+    tokens: List[Tuple[str, str]], i: int, joiner: str, query: str,
+) -> Tuple[Callable[[_DriveItem], bool], int]:
+    """從第 i 個字詞起解析以 joiner（and 或 or）連接的條件，回傳（比對函式，解析到的下一個位置）"""
     conditions = []
-    i = 0
-    while i < len(tokens):
-        clause = tokens[i:i + 3]
-        kinds = [kind for kind, _ in clause]
-        values = [value for _, value in clause]
-        if kinds == ["str", "word", "word"] and values[1:] == ["in", "parents"]:
-            parent = _real_id(values[0])
-            conditions.append(lambda item, parent=parent: parent in item.parents)
-        elif kinds == ["word", "word", "str"] and values[0] in ("name", "mimeType") and values[1] in ("=", "!="):
-            attribute = "name" if values[0] == "name" else "mime_type"
-            expected, equal = values[2], values[1] == "="
-            conditions.append(
-                lambda item, a=attribute, e=expected, eq=equal: (getattr(item, a) == e) == eq,
-            )
-        elif kinds == ["word", "word", "word"] and values[:2] == ["trashed", "="] and values[2] in ("true", "false"):
-            wanted = values[2] == "true"
-            conditions.append(lambda item, wanted=wanted: item.trashed == wanted)
-        else:
-            raise _invalid_query(query)
-        i += 3
-        if i < len(tokens):
-            if tokens[i] != ("word", "and"):
-                raise _invalid_query(query)
+    while True:
+        condition, i = _parse_condition(tokens, i, query)
+        conditions.append(condition)
+        if i < len(tokens) and tokens[i] == ("word", joiner):
             i += 1
-            if i >= len(tokens):
-                raise _invalid_query(query)
-    return lambda item: all(condition(item) for condition in conditions)
+            continue
+        combine = all if joiner == "and" else any
+        return (lambda item: combine(c(item) for c in conditions)), i
+
+
+def _parse_condition(tokens: List[Tuple[str, str]], i: int, query: str) -> Tuple[Callable[[_DriveItem], bool], int]:
+    """從第 i 個字詞起解析一個條件（或括號裡以 or 連接的條件），回傳（比對函式，下一個位置）"""
+    if i < len(tokens) and tokens[i] == ("word", "("):
+        group, i = _parse_joined(tokens, i + 1, "or", query)
+        if i >= len(tokens) or tokens[i] != ("word", ")"):
+            raise _invalid_query(query)
+        return group, i + 1
+    clause = tokens[i:i + 3]
+    kinds = [kind for kind, _ in clause]
+    values = [value for _, value in clause]
+    if kinds == ["str", "word", "word"] and values[1:] == ["in", "parents"]:
+        parent = _real_id(values[0])
+        return (lambda item: parent in item.parents), i + 3
+    if kinds == ["word", "word", "str"] and values[0] in ("name", "mimeType") and values[1] in ("=", "!="):
+        attribute = "name" if values[0] == "name" else "mime_type"
+        expected, equal = values[2], values[1] == "="
+        return (lambda item: (getattr(item, attribute) == expected) == equal), i + 3
+    if kinds == ["word", "word", "word"] and values[:2] == ["trashed", "="] and values[2] in ("true", "false"):
+        wanted = values[2] == "true"
+        return (lambda item: item.trashed == wanted), i + 3
+    if kinds == ["word", "word", "word"] and values[:2] == ["sharedWithMe", "="] and values[2] in ("true", "false"):
+        wanted = values[2] == "true"
+        return (lambda item: item.shared == wanted), i + 3
+    raise _invalid_query(query)
