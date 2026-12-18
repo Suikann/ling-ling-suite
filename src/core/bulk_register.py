@@ -32,7 +32,7 @@ from enum import Enum
 from typing import Dict, Iterable, List, Mapping, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_PIECES
-from core.catalog_display import NEW_EDITION, EditionNames, edition_names, indistinct_piece
+from core.catalog_display import NEW_EDITION, EditionNames, edition_names, indistinct_piece, text_key
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import Composer, DriveFile, Edition, EditionFields, Part, Piece
 from core.constants import OTHER_SECTION, OrchestraType
@@ -236,11 +236,6 @@ def mark_twins(plan: BulkPlan) -> None:
                 kept.setdefault(file.file.md5, file.file.id)
 
 
-def _key(text: str) -> str:
-    """比對用的寫法：去掉前後空白、不分大小寫"""
-    return text.strip().casefold()
-
-
 def song_clash(plan: BulkPlan, song: BulkSong) -> bool:
     """要登記的曲目跟譜庫裡已有的、或計畫裡前面另一首要登記的分不出來（曲名、作曲家、編曲者與區別都相同）
 
@@ -278,7 +273,7 @@ def song_edition_names(plan: BulkPlan, song: BulkSong) -> EditionNames:
 
 def song_key(song: BulkSong) -> Tuple[str, str, str, str]:
     """兩首要登記的曲目分不分得出來的比對鍵：曲名、作曲家、編曲者與區別（不看前後空白與大小寫）"""
-    return _key(song.title), _key(song.composer), _key(song.arranger), _key(song.distinction)
+    return text_key(song.title), text_key(song.composer), text_key(song.arranger), text_key(song.distinction)
 
 
 def bulk_named_editions(
@@ -321,8 +316,8 @@ def alike_pieces(
         if file.in_catalog:
             owners.add(file_piece.get(file.in_catalog, ""))
             owners |= {folder_piece[f] for f in above.get(file.in_catalog, ()) if f in folder_piece}
-    title = song.title.strip().casefold()
-    return [p.id for p in pieces if p.id in owners or (title and p.title.strip().casefold() == title)]
+    title = text_key(song.title)
+    return [p.id for p in pieces if p.id in owners or (title and text_key(p.title) == title)]
 
 
 def folders_above(parents: Sequence[str], folders: Mapping[str, Sequence[str]]) -> Set[str]:
