@@ -69,7 +69,8 @@ from core.catalog_constants import (
     SHEET_PIECES, SHEET_PUBLISH_LOG, SHEET_SECTIONS, PerformanceStatus, PublishingPlatform,
 )
 from core.bulk_register import (
-    BulkFile, BulkPlan, BulkResult, BulkSong, FileRole, mark_twins, recognize_files, song_key, song_title,
+    BulkFile, BulkPlan, BulkResult, BulkSong, FileRole, alike_pieces, bulk_named_editions, folders_above, mark_twins,
+    recognize_files, song_key, song_title,
 )
 from core.catalog_display import (
     NEW_EDITION, composer_name, edition_folder_name, edition_names, indistinct_piece, link_edition_text,
@@ -959,65 +960,9 @@ class PendingRegistration:
         self.replaced: List[str] = []
 
 
-def _bulk_edition_names(
-    songs: Sequence[BulkSong], pieces: Sequence[Piece], editions: Sequence[Edition],
-) -> Dict[str, EditionFields]:
-    """檢查登記成譜庫曲目另一個版本的名稱（同新建版本，core/catalog_display.py 的 edition_names），回傳原本沒有名稱的
-    版本要補上的欄位（版本 ID → 欄位；幾首都補同一個時取後面的）
-
-    Raises:
-        CatalogError: 那首曲目已不在譜庫時為已經不在譜庫；名稱不合時為版本要有不同的名稱
-    """
-    named: Dict[str, EditionFields] = {}
-    ids = {piece.id for piece in pieces}
-    for piece_id in dict.fromkeys(song.edition_of for song in songs if song.edition_of):
-        if piece_id not in ids:
-            raise CatalogError(CatalogErrorKind.GONE, f"{piece_id} is no longer in sheet {SHEET_PIECES}")
-        existing = [e for e in editions if e.piece_id == piece_id]
-        targeting = [song for song in songs if song.edition_of == piece_id]
-        for song in targeting:
-            named.update({e.id: song.named[e.id] for e in existing if e.id in song.named})
-        names = {e.id: (named[e.id].name if e.id in named else e.edition_label) for e in existing}
-        names.update({f"batch:{song.folder.id}": song.edition.name for song in targeting})
-        if not edition_names(names).ok:
-            raise CatalogError(CatalogErrorKind.EDITION_NAME, f"editions of {piece_id} need distinct names")
-    return named
-
-
 def _row_of(numbered: Sequence[Tuple[int, Piece]], piece_id: str) -> int:
     """曲目 piece_id 的列號"""
     return next(row for row, piece in numbered if piece.id == piece_id)
-
-
-def _alike_pieces(
-    song: BulkSong, pieces: Sequence[Piece], editions: Sequence[Edition], parts: Sequence[Part],
-    stored: Mapping[str, Sequence[Tuple[DriveFile, Set[str]]]],
-) -> List[str]:
-    """看起來跟 song 是同一首的譜庫曲目 ID：曲名相同（不看前後空白與大小寫），或有一份檔跟它內容相同
-    （那份檔登記在這首曲目的版本、或放在它的版本資料夾底下）"""
-    piece_of = {e.id: e.piece_id for e in editions}
-    folder_piece = {e.drive_folder_id: e.piece_id for e in editions if e.drive_folder_id}
-    file_piece = {p.drive_file_id: piece_of.get(p.edition_id, "") for p in parts if p.drive_file_id}
-    above = {copy.id: folders for group in stored.values() for copy, folders in group}
-    owners: Set[str] = set()
-    for file in song.files:
-        if file.in_catalog:
-            owners.add(file_piece.get(file.in_catalog, ""))
-            owners |= {folder_piece[f] for f in above.get(file.in_catalog, ()) if f in folder_piece}
-    title = song.title.strip().casefold()
-    return [p.id for p in pieces if p.id in owners or (title and p.title.strip().casefold() == title)]
-
-
-def _ancestors(parents: Sequence[str], folders: Mapping[str, Sequence[str]]) -> Set[str]:
-    """parents 與它們上面各層資料夾的 ID（folders：列得到的資料夾 → 它的上層）"""
-    found: Set[str] = set()
-    waiting = list(parents)
-    while waiting:
-        current = waiting.pop()
-        if current not in found:
-            found.add(current)
-            waiting += folders.get(current, ())
-    return found
 
 
 class PendingBulkRegister:
@@ -2917,7 +2862,7 @@ class CatalogService:
             if song.identical:
                 song.selected = False
             elif not song.registered:
-                song.alike = _alike_pieces(song, pieces, editions, parts, stored)
+                song.alike = alike_pieces(song, pieces, editions, parts, stored)
                 song.selected = song.selected and not song.alike
         mark_twins(plan)
         return plan
@@ -3014,7 +2959,7 @@ class CatalogService:
         }
         stored: Dict[str, List[Tuple[DriveFile, Set[str]]]] = {}
         for pdf in self._list_files(f"mimeType = {drive_literal(DRIVE_PDF_MIME)} and trashed = false"):
-            above = _ancestors(pdf.parents, parents)
+            above = folders_above(pdf.parents, parents)
             if pdf.md5 and not above & outside and (pdf.id in registered or above & homes):
                 stored.setdefault(pdf.md5, []).append((pdf, above))
         return stored
@@ -3089,7 +3034,7 @@ class CatalogService:
         """以一次寫入新增還沒登記的曲目的作曲家、曲目、版本與分譜列，回傳寫入後的各工作表（給曲目資料夾取名）
 
         先以複製來源資料夾認出上一次其實已寫進去的（回應沒收到），那幾首不再寫。新的曲目跟譜庫裡已有的或彼此分不出來、
-        登記成另一個版本的名稱不合（_bulk_edition_names）時什麼都不寫。內容相同而跳過的檔不登記。
+        登記成另一個版本的名稱不合（bulk_named_editions）時什麼都不寫。內容相同而跳過的檔不登記。
         """
         written = {
             e.source_folder_id: e for e in _models(tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition) if e.source_folder_id
@@ -3116,7 +3061,7 @@ class CatalogService:
                 raise _indistinct(clash)
             if twin is not None:
                 raise CatalogError(CatalogErrorKind.INDISTINCT, f"{song.title!r} twice in the same concert folder")
-        named = _bulk_edition_names(new, pieces, [edition for _, edition in edition_rows])
+        named = bulk_named_editions(new, pieces, [edition for _, edition in edition_rows])
         batch = _Batch(tables, self._draw_ids, locale)
         taken = {sheet: {row[0] for row in rows[1:] if row} for sheet, rows in tables.items()}
         composer_ids: Dict[str, str] = {}

@@ -23,13 +23,18 @@
     clash = song_clash(plan, song)                              # 跟譜庫或計畫裡另一首分不出來時為 True
     mark_twins(plan)                                            # 勾選改了：重算要跳過的檔
     song_edition_names(plan, song).ok                           # 收成另一個版本時名稱合不合
+
+譜庫服務讀計畫與寫入時用的純計算也在這裡：看起來同一首的譜庫曲目（alike_pieces）、資料夾的各層上層（folders_above）、
+寫入前一刻檢查收成另一個版本的名稱（bulk_named_editions）。
 """
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Dict, Iterable, List, Sequence, Tuple
+from typing import Dict, Iterable, List, Mapping, Sequence, Set, Tuple
 
+from core.catalog_constants import SHEET_PIECES
 from core.catalog_display import NEW_EDITION, EditionNames, edition_names, indistinct_piece
-from core.catalog_models import Composer, DriveFile, Edition, EditionFields, Piece
+from core.catalog_errors import CatalogError, CatalogErrorKind
+from core.catalog_models import Composer, DriveFile, Edition, EditionFields, Part, Piece
 from core.constants import OTHER_SECTION, OrchestraType
 from core.sections import detect_section
 from core.template_engine import detect_score_index, extract_instruments_from_filenames
@@ -274,3 +279,59 @@ def song_edition_names(plan: BulkPlan, song: BulkSong) -> EditionNames:
 def song_key(song: BulkSong) -> Tuple[str, str, str, str]:
     """兩首要登記的曲目分不分得出來的比對鍵：曲名、作曲家、編曲者與區別（不看前後空白與大小寫）"""
     return _key(song.title), _key(song.composer), _key(song.arranger), _key(song.distinction)
+
+
+def bulk_named_editions(
+    songs: Sequence[BulkSong], pieces: Sequence[Piece], editions: Sequence[Edition],
+) -> Dict[str, EditionFields]:
+    """檢查登記成譜庫曲目另一個版本的名稱（同新建版本，core/catalog_display.py 的 edition_names），回傳原本沒有名稱的
+    版本要補上的欄位（版本 ID → 欄位；幾首都補同一個時取後面的）
+
+    Raises:
+        CatalogError: 那首曲目已不在譜庫時為已經不在譜庫；名稱不合時為版本要有不同的名稱
+    """
+    named: Dict[str, EditionFields] = {}
+    ids = {piece.id for piece in pieces}
+    for piece_id in dict.fromkeys(song.edition_of for song in songs if song.edition_of):
+        if piece_id not in ids:
+            raise CatalogError(CatalogErrorKind.GONE, f"{piece_id} is no longer in sheet {SHEET_PIECES}")
+        existing = [e for e in editions if e.piece_id == piece_id]
+        targeting = [song for song in songs if song.edition_of == piece_id]
+        for song in targeting:
+            named.update({e.id: song.named[e.id] for e in existing if e.id in song.named})
+        names = {e.id: (named[e.id].name if e.id in named else e.edition_label) for e in existing}
+        names.update({f"batch:{song.folder.id}": song.edition.name for song in targeting})
+        if not edition_names(names).ok:
+            raise CatalogError(CatalogErrorKind.EDITION_NAME, f"editions of {piece_id} need distinct names")
+    return named
+
+
+def alike_pieces(
+    song: BulkSong, pieces: Sequence[Piece], editions: Sequence[Edition], parts: Sequence[Part],
+    stored: Mapping[str, Sequence[Tuple[DriveFile, Set[str]]]],
+) -> List[str]:
+    """看起來跟 song 是同一首的譜庫曲目 ID：曲名相同（不看前後空白與大小寫），或有一份檔跟它內容相同
+    （那份檔登記在這首曲目的版本、或放在它的版本資料夾底下）"""
+    piece_of = {e.id: e.piece_id for e in editions}
+    folder_piece = {e.drive_folder_id: e.piece_id for e in editions if e.drive_folder_id}
+    file_piece = {p.drive_file_id: piece_of.get(p.edition_id, "") for p in parts if p.drive_file_id}
+    above = {copy.id: folders for group in stored.values() for copy, folders in group}
+    owners: Set[str] = set()
+    for file in song.files:
+        if file.in_catalog:
+            owners.add(file_piece.get(file.in_catalog, ""))
+            owners |= {folder_piece[f] for f in above.get(file.in_catalog, ()) if f in folder_piece}
+    title = song.title.strip().casefold()
+    return [p.id for p in pieces if p.id in owners or (title and p.title.strip().casefold() == title)]
+
+
+def folders_above(parents: Sequence[str], folders: Mapping[str, Sequence[str]]) -> Set[str]:
+    """parents 與它們上面各層資料夾的 ID（folders：列得到的資料夾 → 它的上層）"""
+    found: Set[str] = set()
+    waiting = list(parents)
+    while waiting:
+        current = waiting.pop()
+        if current not in found:
+            found.add(current)
+            waiting += folders.get(current, ())
+    return found
