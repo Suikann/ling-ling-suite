@@ -7,7 +7,8 @@
 譜庫那處現在的登記與 Drive 上的檔決定每份檔的動作（plan_group）。讀檔、算 MD5 與碰 Google 在
 services/deposit_service.py 與譜庫服務。
 
-放在 Drive 的哪裡：連到整首的群組放在版本資料夾，連到樂章的放在版本資料夾下的樂章資料夾（movement_folder_name），
+放在 Drive 的哪裡：連到整首的群組放在版本資料夾，連到樂章的放在版本資料夾下的樂章資料夾（movement_folder_name、
+placed_folders），
 底下的子資料夾與本機相同。本機的檔在輸出位置下依命名格式放（core/naming.py），開啟子資料夾輸出時，
 群組的子資料夾那一層不帶到 Drive，分譜資料夾、聲部組資料夾照帶。之前存入時直接放在版本資料夾的樂章檔，
 重新存入時照下面的規則搬進樂章資料夾。
@@ -74,6 +75,51 @@ def movement_folder_name(movement: Movement) -> str:
 def folder_key(folders: Sequence[str]) -> Tuple[str, ...]:
     """版本資料夾下一條子資料夾路徑的比對鍵（名稱不分大小寫，同 core.paths.name_key）；版本資料夾本身是空的"""
     return tuple(name_key(name) for name in folders)
+
+
+def placed_folders(movement_folder: str, folders: Sequence[str]) -> Tuple[str, ...]:
+    """一份檔在版本資料夾下的子資料夾：連到樂章時樂章資料夾在最前面，接著分譜、聲部組等子資料夾
+
+    存入（plan_group）與整理譜庫分開混在一起的樂章共用，所以整理後的檔就在存入會放的位置，重新存入時跳過。
+
+    Args:
+        movement_folder: 樂章資料夾名稱（movement_folder_name）；整首為空字串
+        folders: 樂章資料夾以下的子資料夾（由外而內）
+    """
+    return (movement_folder, *folders) if movement_folder else tuple(folders)
+
+
+# 版本資料夾下一個子資料夾的位置：（版本資料夾的 Drive ID，子資料夾路徑的比對鍵）
+FolderSpot = Tuple[str, Tuple[str, ...]]
+
+
+def missing_folders(
+    folder_id: str, existing: Mapping[Tuple[str, ...], str], folders: Sequence[str],
+) -> List[FolderSpot]:
+    """版本資料夾 folder_id 下這條子資料夾路徑還沒有的各層（由外而內，每一層一個），existing 是已有的（tree_by_key）"""
+    return [
+        (folder_id, folder_key(folders[:depth])) for depth in range(1, len(folders) + 1)
+        if folder_key(folders[:depth]) not in existing
+    ]
+
+
+def tree_by_key(
+    tree: Sequence[Tuple[Tuple[str, ...], str, Sequence[DriveFile]]],
+) -> Tuple[Dict[Tuple[str, ...], str], Dict[Tuple[str, ...], List[DriveFile]]]:
+    """版本資料夾的樹（CatalogService 由外而內逐層列出的（路徑，資料夾 ID，PDF））依比對鍵（folder_key）整理
+
+    同名（不分大小寫）的子資料夾只認先列到的那個。存入與整理譜庫共用，兩邊認的是同一個資料夾。
+
+    Returns:
+        （比對鍵 → 資料夾 ID，比對鍵 → 裡面的 PDF）；版本資料夾本身的鍵是空的
+    """
+    folders: Dict[Tuple[str, ...], str] = {}
+    files: Dict[Tuple[str, ...], List[DriveFile]] = {}
+    for path, folder_id, pdfs in tree:
+        if folder_key(path) not in folders:
+            folders[folder_key(path)] = folder_id
+            files[folder_key(path)] = list(pdfs)
+    return folders, files
 
 
 @dataclass(frozen=True)
@@ -311,8 +357,7 @@ def plan_group(
     items = []
     for source in sources.sources:
         md5, size = local[source.local_path]
-        if place.movement_folder:
-            source = replace(source, folders=(place.movement_folder, *source.folders))
+        source = replace(source, folders=placed_folders(place.movement_folder, source.folders))
         items.append(DepositItem(source, md5, size, *_action(source, md5, place)))
     return GroupDeposit(sources, items, place)
 

@@ -31,7 +31,7 @@ from core.catalog_errors import CatalogError, CatalogErrorKind, exception_messag
 from core.catalog_models import DriveFile
 from core.deposit import (
     DepositAction, DepositBlock, DepositItem, DepositPlan, DepositRecord, GroupDeposit, GroupSources, PlaceFiles,
-    deposit_sources, folder_key, plan_group,
+    FolderSpot, deposit_sources, missing_folders, plan_group,
 )
 from core.deposit_revert import interrupted
 from core.locale import t
@@ -72,8 +72,6 @@ class DepositOutcome:
         return len(self.records)
 
 
-# 一份檔的去處：（版本資料夾的 ID，子資料夾的比對鍵）
-_FolderSpot = Tuple[str, Tuple[str, ...]]
 
 
 class DepositService:
@@ -221,7 +219,7 @@ class DepositService:
             file_ids, folder_ids = self._reserve_ids(catalog, work)
             planned = [_planned(group, item, file_ids.get(index, "")) for index, (group, item) in enumerate(work)]
             deposit_id = catalog.begin_deposit(planned, operator)
-            made: Dict[_FolderSpot, str] = {}
+            made: Dict[FolderSpot, str] = {}
             for index, (group, item) in enumerate(work):
                 if should_cancel():
                     cancelled = True
@@ -249,7 +247,7 @@ class DepositService:
     @staticmethod
     def _reserve_ids(
         catalog: CatalogService, work: List[Tuple[GroupDeposit, DepositItem]],
-    ) -> Tuple[Dict[int, str], Dict[_FolderSpot, str]]:
+    ) -> Tuple[Dict[int, str], Dict[FolderSpot, str]]:
         """預先向 Drive 要新上傳的檔與還沒有的子資料夾的 ID（存入紀錄的「要做」列記得到新上傳的檔）
 
         Returns:
@@ -262,7 +260,7 @@ class DepositService:
 
     def _put(
         self, catalog: CatalogService, planned: DepositRecord, item: DepositItem, place: PlaceFiles,
-        folder_ids: Dict[_FolderSpot, str], made: Dict[_FolderSpot, str],
+        folder_ids: Dict[FolderSpot, str], made: Dict[FolderSpot, str],
     ) -> DepositRecord:
         """存入一份檔：放好它的子資料夾，再依動作上傳、更新、搬移或只是登記，交回做了的那一列"""
         source = item.source
@@ -280,19 +278,11 @@ class DepositService:
 
     @staticmethod
     def _folder(
-        catalog: CatalogService, place: PlaceFiles, folders: Tuple[str, ...], folder_ids: Dict[_FolderSpot, str],
-        made: Dict[_FolderSpot, str],
+        catalog: CatalogService, place: PlaceFiles, folders: Tuple[str, ...], folder_ids: Dict[FolderSpot, str],
+        made: Dict[FolderSpot, str],
     ) -> str:
         """版本資料夾下這條子資料夾路徑的 ID，還沒有的那幾層以預先要到的 ID 建立（建好就不再建；重送時取已建好的）"""
-        parent = place.folder_id
-        for depth in range(1, len(folders) + 1):
-            key = folder_key(folders[:depth])
-            spot = (place.folder_id, key)
-            existing = place.folders.get(key) or made.get(spot)
-            if existing is None:
-                existing = made[spot] = catalog.create_folder(folders[depth - 1], parent, folder_ids[spot]).id
-            parent = existing
-        return parent
+        return catalog.make_subfolders(place.folder_id, folders, place.folders, folder_ids, made)
 
     def _record_in_log(self, group: GroupDeposit, record: DepositRecord) -> None:
         """存入的一份檔寫一筆紀錄檔"""
@@ -315,13 +305,9 @@ def _planned(group: GroupDeposit, item: DepositItem, new_id: str) -> DepositReco
     )
 
 
-def _missing_folders(work: List[Tuple[GroupDeposit, DepositItem]]) -> Set[_FolderSpot]:
+def _missing_folders(work: List[Tuple[GroupDeposit, DepositItem]]) -> Set[FolderSpot]:
     """要存入的檔用到、版本資料夾裡還沒有的子資料夾（每一層各算一個）"""
-    missing = set()
-    for group, item in work:
-        place = group.place
-        for depth in range(1, len(item.source.folders) + 1):
-            key = folder_key(item.source.folders[:depth])
-            if key not in place.folders:
-                missing.add((place.folder_id, key))
-    return missing
+    return {
+        spot for group, item in work
+        for spot in missing_folders(group.place.folder_id, group.place.folders, item.source.folders)
+    }

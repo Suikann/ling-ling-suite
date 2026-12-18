@@ -23,7 +23,7 @@ from core.deposit import DepositAction, DepositBlock
 from core.models import FileInfo, LinkChoice, Project, UndoMapping
 from core.catalog_models import EditionFields
 from fake_google_catalog import ROOT, FakeGoogle
-from services.catalog_service import CatalogService, PendingEdition, PendingEditionFolder
+from services.catalog_service import CatalogService, PendingEdition, PendingEditionFolder, PendingReorganize
 from services.deposit_service import DepositService
 from services.file_service import FileService
 from test_catalog_link import records
@@ -222,8 +222,9 @@ class TestMovementFolders(DepositTestCase):
         self.assertIsNone(outcome.error)
         self.assertEqual(self.placed(""), {"總譜": "總譜.pdf", "二胡 I": "分譜/二胡 I.pdf", "琵琶": "分譜/琵琶.pdf"})
 
-    def test_mixed_files_deposited_before_move_into_the_movement_folder_keeping_ids_and_registration(self):
-        self.add_movement_group("m2", "2", "花影層疊")
+    def mix_deposited_files(self) -> dict:
+        """扮演樂章分資料夾之前的存入：每個群組的檔都放在版本資料夾（分譜在「分譜」裡）並登記好；
+        回傳（樂章 ID，聲部；總譜為「總譜」）→ Drive 檔案 ID"""
         mixed = {}
         for group in self.project.groups:
             movement_id = group.catalog_link.movement_id
@@ -245,6 +246,11 @@ class TestMovementFolders(DepositTestCase):
                 row = next(i + 1 for i, r in enumerate(self.google.sheets.rows(SHEET_PARTS)) if r[:1] == [record["id"]])
                 column = chr(ord("A") + SHEET_HEADERS[SHEET_PARTS].index("drive_file_id"))
                 self.google.sheets.set_cell(SHEET_PARTS, f"{column}{row}", mixed[key])
+        return mixed
+
+    def test_mixed_files_deposited_before_move_into_the_movement_folder_keeping_ids_and_registration(self):
+        self.add_movement_group("m2", "2", "花影層疊")
+        mixed = self.mix_deposited_files()
         plan, outcome = self.deposit()
         self.assertEqual({item.action for group in plan.groups for item in group.items}, {DepositAction.MOVE})
         self.assertIsNone(outcome.error)
@@ -254,6 +260,24 @@ class TestMovementFolders(DepositTestCase):
         self.assertEqual(self.placed("m2"), {
             "總譜": "2 花影層疊/總譜.pdf", "二胡 I": "2 花影層疊/分譜/二胡 I.pdf", "琵琶": "2 花影層疊/分譜/琵琶.pdf",
         })
+        registered = {
+            ((r["movement_id"], "總譜" if r["is_score"] else r["instrument_name"])): r["drive_file_id"]
+            for r in records(self.google, SHEET_PARTS) if r["drive_file_id"]
+        }
+        self.assertEqual(registered, mixed)
+
+    def test_depositing_again_after_reorganizing_splits_the_mixed_files_skips_them_without_touching_drive(self):
+        self.add_movement_group("m2", "2", "花影層疊")
+        mixed = self.mix_deposited_files()
+        reorganize = self.catalog.reorganize_plan(ROOT)
+        self.assertEqual(len(reorganize.cards[0].movements), 2)
+        self.catalog.reorganize(PendingReorganize(reorganize, reorganize.default_choices()))
+        self.assertEqual(self.placed("m2")["琵琶"], "2 花影層疊/分譜/琵琶.pdf")
+        drive = {f.id: (f.name, f.parents, f.md5) for f in self.google.drive.everything()}
+        plan, outcome = self.deposit()
+        self.assertIsNone(outcome.error)
+        self.assertEqual({item.action for group in plan.groups for item in group.items}, {DepositAction.SKIP})
+        self.assertEqual({f.id: (f.name, f.parents, f.md5) for f in self.google.drive.everything()}, drive)
         registered = {
             ((r["movement_id"], "總譜" if r["is_score"] else r["instrument_name"])): r["drive_file_id"]
             for r in records(self.google, SHEET_PARTS) if r["drive_file_id"]

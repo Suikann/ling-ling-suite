@@ -2,7 +2,7 @@
 """
 整理譜庫的測試：對假 Google 驗證整理的計畫只讀不寫，已登記的曲目資料夾搬進「樂譜」並照規則改名
 （多版本的收進同一個曲目資料夾），人取的名稱預設不改，還沒登記的資料夾可以登記、移到「雜項」或不動，
-中途失敗後再按一次補齊，整理完再跑一次沒有預設勾選的項目
+混在一起的樂章依分譜登記分進樂章資料夾，中途失敗後再按一次補齊，整理完再跑一次沒有預設勾選的項目
 """
 import os
 import sys
@@ -11,7 +11,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PIECES
+from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_reorganize import (
     FolderNote, FolderTarget, NewPiece, ReorganizeChoices, ReorganizePlan, reorganize_summary,
@@ -277,6 +277,183 @@ class TestLooseFolders(ReorganizeTestCase):
         self.catalog.misc_folder(self.root)
         plan = self.another_computer().reorganize_plan(self.root)
         self.assertNotIn("雜項", self.loose(plan))
+
+
+class MixedMovementsTestCase(ReorganizeTestCase):
+    """「春江花月夜（黃貽鈞）」唯一的版本，資料夾已在「樂譜」、名稱照規則；兩個樂章存入時混在一起：
+    版本資料夾裡兩份「總譜.pdf」、「分譜」裡兩份「二胡 I.pdf」，各登記到自己的樂章，另有一份沒登記的「指揮筆記.pdf」"""
+
+    def setUp(self):
+        super().setUp()
+        self.piece_id = self.piece("春江花月夜", folders=[("春江花月夜（黃貽鈞）", self.scores, "")])
+        self.edition = f"{self.piece_id}-e1"
+        self.folder = self.folder_of(self.edition).id
+        for item in self.google.drive.children(self.folder):
+            self.google.drive.trash(item.id)
+        add_row(self.google, SHEET_MOVEMENTS, id="m1", piece_id=self.piece_id, movement_number="1", name="江樓鐘鼓",
+                sort_order="1")
+        add_row(self.google, SHEET_MOVEMENTS, id="m2", piece_id=self.piece_id, movement_number="2", name="花影層疊",
+                sort_order="2")
+        self.parts_folder = self.google.drive.add_folder("分譜", self.folder)
+        self.files = {}
+        for movement in ("m1", "m2"):
+            self.files[(movement, "總譜")] = self.register(movement, "總譜.pdf", self.folder, is_score="TRUE")
+            self.files[(movement, "二胡 I")] = self.register(movement, "二胡 I.pdf", self.parts_folder,
+                                                             instrument_name="二胡 I")
+        self.notes = self.google.drive.add_file("指揮筆記.pdf", self.folder)
+
+    def register(self, movement_id: str, name: str, parent: str, **values: str) -> str:
+        """在 parent 放一份檔並登記到這個版本的 movement_id（整首為空字串），回傳檔案 ID"""
+        file_id = self.google.drive.add_file(name, parent, f"{movement_id} {name}".encode())
+        add_row(self.google, SHEET_PARTS, id=f"{movement_id or 'whole'}-{name}", edition_id=self.edition,
+                movement_id=movement_id, drive_file_id=file_id, file_name=name, **values)
+        return file_id
+
+    def path_of(self, file_id: str) -> str:
+        """Drive 上的檔在版本資料夾下的路徑（以 / 分隔）"""
+        names = []
+        item = self.google.drive.file(file_id)
+        while item.id != self.folder:
+            names.insert(0, item.name)
+            item = self.google.drive.file(item.parents[0])
+        return "/".join(names)
+
+    def paths(self) -> dict:
+        """各登記的檔與沒登記的檔現在在版本資料夾下的路徑"""
+        return {**{key: self.path_of(file_id) for key, file_id in self.files.items()}, "notes": self.path_of(self.notes)}
+
+    def split(self, plan: ReorganizePlan) -> dict:
+        """計畫裡這首曲目各樂章要搬的：樂章資料夾名稱 → （勾不勾，各檔的檔名與整理後的子資料夾）"""
+        (card,) = plan.cards
+        return {s.name: (s.checked, sorted((f.name, f.folders) for f in s.files)) for s in card.movements}
+
+
+class TestMixedMovements(MixedMovementsTestCase):
+    """混在一起的樂章依分譜登記的樂章分進樂章資料夾，保留分譜、聲部組子資料夾；沒登記的檔不猜樂章"""
+
+    def test_each_mixed_movement_is_listed_checked_and_unregistered_files_are_listed_as_staying(self):
+        drive = self.drive_state()
+        plan = self.plan()
+        self.assertEqual(self.drive_state(), drive)
+        (card,) = plan.cards
+        self.assertEqual(card.folders, ())
+        self.assertEqual(self.split(plan), {
+            "1 江樓鐘鼓": (True, [("二胡 I.pdf", ("1 江樓鐘鼓", "分譜")), ("總譜.pdf", ("1 江樓鐘鼓",))]),
+            "2 花影層疊": (True, [("二胡 I.pdf", ("2 花影層疊", "分譜")), ("總譜.pdf", ("2 花影層疊",))]),
+        })
+        self.assertEqual([u.names for u in card.unsorted], [("指揮筆記.pdf",)])
+        self.assertEqual(sorted(plan.default_choices().movements), [(self.edition, "m1"), (self.edition, "m2")])
+
+
+    def test_splitting_moves_each_file_into_its_movement_folder_keeping_parts_folders_ids_and_registration(self):
+        parts = records(self.google, SHEET_PARTS)
+        self.run_plan(self.plan())
+        self.assertEqual(self.paths(), {
+            ("m1", "總譜"): "1 江樓鐘鼓/總譜.pdf", ("m1", "二胡 I"): "1 江樓鐘鼓/分譜/二胡 I.pdf",
+            ("m2", "總譜"): "2 花影層疊/總譜.pdf", ("m2", "二胡 I"): "2 花影層疊/分譜/二胡 I.pdf",
+            "notes": "指揮筆記.pdf",
+        })
+        self.assertEqual(records(self.google, SHEET_PARTS), parts)
+        again = self.plan()
+        self.assertEqual(again.cards, ())
+        self.assertEqual(again.default_choices(), ReorganizeChoices())
+
+    def test_an_unchecked_movement_stays_and_is_listed_again(self):
+        plan = self.plan()
+        self.run_plan(plan, ReorganizeChoices(movements=((self.edition, "m1"),)))
+        paths = self.paths()
+        self.assertEqual((paths[("m1", "總譜")], paths[("m2", "總譜")]), ("1 江樓鐘鼓/總譜.pdf", "總譜.pdf"))
+        self.assertEqual(paths[("m2", "二胡 I")], "分譜/二胡 I.pdf")
+        self.assertEqual(list(self.split(self.plan())), ["2 花影層疊"])
+
+    def test_an_existing_movement_folder_is_used_and_files_already_inside_are_not_listed(self):
+        movement = self.google.drive.add_folder("1 江樓鐘鼓", self.folder)
+        deposited = self.register("m1", "琵琶.pdf", movement, instrument_name="琵琶")
+        self.run_plan(self.plan())
+        self.assertEqual(self.names_in(self.folder), ["1 江樓鐘鼓", "2 花影層疊", "分譜", "指揮筆記.pdf"])
+        self.assertEqual(self.names_in(movement), ["分譜", "琵琶.pdf", "總譜.pdf"])
+        self.assertEqual(self.path_of(deposited), "1 江樓鐘鼓/琵琶.pdf")
+
+    def test_files_registered_to_the_whole_piece_stay_in_the_edition_folder_and_are_not_listed(self):
+        whole = self.register("", "樂隊總譜.pdf", self.folder, is_score="TRUE")
+        plan = self.plan()
+        (card,) = plan.cards
+        self.assertEqual([u.names for u in card.unsorted], [("指揮筆記.pdf",)])
+        self.assertNotIn(whole, [f.file_id for s in card.movements for f in s.files])
+        self.run_plan(plan)
+        self.assertEqual(self.path_of(whole), "樂隊總譜.pdf")
+
+    def test_an_edition_folder_moving_into_scores_is_split_as_well(self):
+        self.google.drive.rename_or_move(self.folder, name="春江花月夜", add_parent=self.root,
+                                         remove_parents=[self.scores])
+        plan = self.plan()
+        (card,) = plan.cards
+        self.assertEqual([step.current_name for step in card.folders], ["春江花月夜"])
+        self.assertEqual(len(card.movements), 2)
+        self.run_plan(plan)
+        folder = self.google.drive.file(self.folder)
+        self.assertEqual((folder.name, folder.parents), ("春江花月夜（黃貽鈞）", (self.scores,)))
+        self.assertEqual(self.paths()[("m2", "二胡 I")], "2 花影層疊/分譜/二胡 I.pdf")
+
+    def test_nothing_is_listed_when_no_registered_file_is_mixed(self):
+        whole_piece = self.piece("喜洋洋", folders=[("喜洋洋（黃貽鈞）", self.scores, "")])
+        add_row(self.google, SHEET_MOVEMENTS, id="j1", piece_id=whole_piece, movement_number="1", name="一")
+        self.assertEqual([card.piece_id for card in self.plan().cards], [self.piece_id])
+
+
+    def test_the_summary_counts_movement_folders_and_their_files(self):
+        plan = self.plan()
+        summary = reorganize_summary(plan, plan.default_choices())
+        self.assertEqual(
+            (summary.moves, summary.renames, summary.movement_folders, summary.movement_files), (0, 0, 2, 4),
+        )
+        one = reorganize_summary(plan, ReorganizeChoices(movements=((self.edition, "m2"),)))
+        self.assertEqual((one.movement_folders, one.movement_files), (1, 2))
+
+
+class TestMixedMovementsAgain(MixedMovementsTestCase):
+    """分樂章中途失敗後，以同一批重送或重新算計畫再整理都補齊，不多出資料夾"""
+
+    TIDY = {
+        ("m1", "總譜"): "1 江樓鐘鼓/總譜.pdf", ("m1", "二胡 I"): "1 江樓鐘鼓/分譜/二胡 I.pdf",
+        ("m2", "總譜"): "2 花影層疊/總譜.pdf", ("m2", "二胡 I"): "2 花影層疊/分譜/二胡 I.pdf",
+        "notes": "指揮筆記.pdf",
+    }
+
+    def assert_tidy(self) -> None:
+        """每份檔都在該在的地方，每個樂章資料夾只有一個"""
+        self.assertEqual(self.paths(), self.TIDY)
+        self.assertEqual(self.names_in(self.folder), ["1 江樓鐘鼓", "2 花影層疊", "分譜", "指揮筆記.pdf"])
+        for movement in self.google.drive.children(self.folder):
+            if movement.name[0].isdigit():
+                self.assertEqual(self.names_in(movement.id), ["分譜", "總譜.pdf"])
+
+    def test_sending_the_same_pending_again_after_any_failed_request_finishes_the_rest(self):
+        for applied in (False, True):
+            for number in range(1, 10):
+                with self.subTest(applied=applied, number=number):
+                    self.setUp()
+                    pending = PendingReorganize(self.plan(), self.plan().default_choices())
+                    self.google.fail_at(self.google.requests + number, CatalogErrorKind.OFFLINE, applied=applied)
+                    try:
+                        self.catalog.reorganize(pending)
+                    except CatalogError:
+                        self.catalog.reorganize(pending)
+                    self.assert_tidy()
+
+    def test_planning_again_after_a_failure_finishes_the_rest_and_then_lists_nothing(self):
+        for applied in (False, True):
+            for number in range(1, 17):
+                with self.subTest(applied=applied, number=number):
+                    self.setUp()
+                    self.google.fail_at(self.google.requests + number, CatalogErrorKind.OFFLINE, applied=applied)
+                    try:
+                        self.run_plan(self.plan())
+                    except CatalogError:
+                        self.run_plan(self.plan())
+                    self.assert_tidy()
+                    again = self.plan()
+                    self.assertEqual((again.cards, again.default_choices()), ((), ReorganizeChoices()))
 
 
 class TestRunAgain(ReorganizeTestCase):

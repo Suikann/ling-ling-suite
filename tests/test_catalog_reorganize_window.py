@@ -3,7 +3,8 @@
 整理譜庫畫面的接線測試
 
 譜庫視窗工具列的「整理譜庫…」經譜庫服務對假 Google：取消勾選的資料夾不送出、改過的名稱照改過的送出、
-還沒登記的資料夾選了移到「雜項」就送出、登記時曲名沒填不能整理。規則在 tests/test_catalog_reorganize.py 測，
+還沒登記的資料夾選了移到「雜項」就送出、登記時曲名沒填不能整理、取消勾選的樂章不搬，
+篩選「混在一起的樂章」只留有樂章要分的卡片。規則在 tests/test_catalog_reorganize.py 測，
 這裡不重測。不測畫面。
 """
 import os
@@ -14,14 +15,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtWidgets import QDialog, QMessageBox, QPushButton
+from PySide6.QtWidgets import QDialog, QLabel, QListWidget, QMessageBox, QPushButton
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_PIECES
+from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.locale import t
 from tests.test_catalog_service import add_row
 from tests.test_catalog_window import WritesTestCase
 from tests.test_main_window import wait_until
-from ui.catalog_reorganize_dialog import MISC, REGISTER, ReorganizeDialog
+from ui.catalog_reorganize_dialog import FILTER_MOVEMENTS, MISC, REGISTER, ReorganizeDialog
 
 
 class ReorganizeWindowTestCase(WritesTestCase):
@@ -90,3 +91,49 @@ class TestReviewDialog(ReorganizeWindowTestCase):
         dialog.register_fields[self.unmarked][0].setText("")
         self.assertFalse(button.isEnabled())
         self.assertNotIn(self.unmarked, dialog.choices().misc)
+
+
+class TestMixedMovements(ReorganizeWindowTestCase):
+    """「花好月圓」兩個樂章的總譜混在版本資料夾裡：取消勾選的樂章不搬，摘要算出分出幾個樂章資料夾"""
+
+    def setUp(self):
+        super().setUp()
+        self.scores_of = {}
+        for number, name in (("1", "引子"), ("2", "主題")):
+            add_row(self.google, SHEET_MOVEMENTS, id=f"m{number}", piece_id="p2", movement_number=number, name=name,
+                    sort_order=number)
+            file_id = self.google.drive.add_file("總譜.pdf", self.moon, f"score {number}".encode())
+            add_row(self.google, SHEET_PARTS, id=f"pt{number}", edition_id="e2", movement_id=f"m{number}",
+                    is_score="TRUE", drive_file_id=file_id, file_name="總譜.pdf")
+            self.scores_of[number] = file_id
+
+    def dialog(self) -> ReorganizeDialog:
+        """照目前的假 Google 開出對照表"""
+        from services.catalog_service import CatalogService
+        plan = CatalogService(self.google.sheets, self.google.drive, sleep=lambda s: None).reorganize_plan(self.root)
+        dialog = ReorganizeDialog(plan)
+        self.addCleanup(dialog.deleteLater)
+        return dialog
+
+    def test_an_unchecked_movement_is_not_moved(self):
+        window = self.open_settled()
+
+        def review(dialog: ReorganizeDialog):
+            """不分第二樂章"""
+            dialog.movement_checks[("e2", "m2")].setChecked(False)
+        self.press_reorganize(window, review)
+        first = self.google.drive.file(self.google.drive.file(self.scores_of["1"]).parents[0])
+        self.assertEqual((first.name, first.parents), ("1 引子", (self.moon,)))
+        self.assertEqual(self.google.drive.file(self.scores_of["2"]).parents, (self.moon,))
+
+    def test_the_summary_and_the_mixed_movements_filter(self):
+        dialog = self.dialog()
+
+        def says(text: str) -> bool:
+            """對照表上有一行字寫著 text"""
+            return any(text in label.text() for label in dialog.findChildren(QLabel))
+        self.assertTrue(says(t("reorganize.summary.movements", count=2, files=2)))
+        dialog.movement_checks[("e2", "m1")].setChecked(False)
+        self.assertTrue(says(t("reorganize.summary.movements", count=1, files=1)))
+        dialog.findChild(QListWidget).setCurrentRow(FILTER_MOVEMENTS)
+        self.assertEqual(len(dialog.visible_cards()), 1)

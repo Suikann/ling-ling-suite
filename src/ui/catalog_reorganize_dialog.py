@@ -8,25 +8,28 @@
 
 對照表照原型選定的變體 C：左邊篩選，右邊一首曲目一張卡片（左邊色條：藍色會動、灰色有預設不動的、琥珀色還沒登記），
 底部一句摘要加「取消」「整理」。每個資料夾一段：勾選框、「現在：」完整路徑、「整理後：」上層路徑加可改的名稱欄與份數、
-一行說明。還沒登記的資料夾各一張卡片：不動、登記為曲目（展開曲名、作曲家、編曲者、區別）、移到「雜項」，預設不動，
+一行說明。混在一起的樂章放在該曲目的卡片裡：小表格逐樂章一列（可勾的樂章、份數、整理後的路徑，跟著版本資料夾
+勾不勾、改的名稱變），沒登記樂章的檔每個版本資料夾一列，寫明留在原處。還沒登記的資料夾各一張卡片：不動、登記為曲目（展開曲名、作曲家、編曲者、區別）、移到「雜項」，預設不動，
 選後兩者時顯示整理後的位置。規則都在 core/catalog_reorganize.py，這裡只收集勾選與填寫（ReorganizeChoices）。
 
 使用範例：
     from ui.catalog_reorganize_dialog import reorganize_catalog
     reorganize_catalog(window, error_bar, connect, root_folder_id, done=window.refresh)
 """
-from typing import Callable, Dict, List, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSplitter, QVBoxLayout, QWidget,
+    QAbstractItemView, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSplitter,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from core.catalog_display import indistinct_piece
 from core.catalog_reorganize import (
-    ROOT_MARK, FolderNote, FolderStep, FolderTarget, LooseFolder, NewPiece, PieceCard, ReorganizeChoices,
-    ReorganizePlan, reorganize_summary,
+    ROOT_MARK, FolderNote, FolderStep, FolderTarget, LooseFolder, MovementSplit, NewPiece, PieceCard,
+    ReorganizeChoices, ReorganizePlan, reorganize_summary,
 )
 from core.constants import INFO_COLORS, INVALID_FIELD_STYLE, MUTED_COLORS, POSITIVE_TEXT_COLOR, WARNING_COLORS
 from core.locale import t, t_in
@@ -34,11 +37,15 @@ from services.catalog_service import CatalogService, PendingReorganize
 from ui.catalog_error_bar import CatalogErrorBar
 from ui.catalog_tasks import wait_for_catalog
 
-# 左邊的篩選，依順序（混在一起的樂章之後加在「要搬移或改名」之後）
-FILTER_ALL, FILTER_CHANGES, FILTER_LOOSE, FILTER_DEFAULT_OFF = range(4)
+# 左邊的篩選，依順序
+FILTER_ALL, FILTER_CHANGES, FILTER_MOVEMENTS, FILTER_LOOSE, FILTER_DEFAULT_OFF = range(5)
 _FILTER_KEYS = (
-    "reorganize.filter.all", "reorganize.filter.changes", "reorganize.filter.loose", "reorganize.filter.default_off",
+    "reorganize.filter.all", "reorganize.filter.changes", "reorganize.filter.movements", "reorganize.filter.loose",
+    "reorganize.filter.default_off",
 )
+# 混在一起的樂章的小表格：樂章、檔案、整理後
+_MOVEMENT_COLUMNS = ("reorganize.movements.movement", "reorganize.movements.files", "reorganize.movements.after")
+_ROW_HEIGHT = 30
 # 還沒登記的資料夾的三個選擇（單選鈕的 ID）
 KEEP, REGISTER, MISC = range(3)
 _LOOSE_CHOICE_KEYS = ("reorganize.keep", "reorganize.register", "reorganize.misc")
@@ -117,7 +124,11 @@ class ReorganizeDialog(QDialog):
         self.names: Dict[str, QLineEdit] = {}
         self.loose_choices: Dict[str, QButtonGroup] = {}
         self.register_fields: Dict[str, Tuple[QLineEdit, QLineEdit, QLineEdit, QLineEdit]] = {}
+        # 混在一起的樂章的勾選框（MovementSplit.key → 元件）
+        self.movement_checks: Dict[Tuple[str, str], QCheckBox] = {}
         self._targets: Dict[str, QLabel] = {}
+        # 樂章表格裡整理後的路徑：（儲存格，卡片，樂章）
+        self._movement_targets: List[Tuple[QTableWidgetItem, PieceCard, MovementSplit]] = []
         self._piece_cards: List[Tuple[QFrame, PieceCard]] = []
         self._loose_cards: List[Tuple[QFrame, LooseFolder]] = []
         layout = QVBoxLayout(self)
@@ -157,7 +168,7 @@ class ReorganizeDialog(QDialog):
         self._update()
 
     def choices(self) -> ReorganizeChoices:
-        """對照表上勾選與填寫的結果：勾了的資料夾與它的名稱（清空時照規則的名稱），要登記與移到「雜項」的資料夾"""
+        """對照表上勾選與填寫的結果：勾了的資料夾與它的名稱（清空時照規則的名稱）、勾了的樂章，要登記與移到「雜項」的資料夾"""
         steps = {step.folder_id: step for card in self._plan.cards for step in card.folders}
         names = {
             folder_id: self.names[folder_id].text().strip() or steps[folder_id].name
@@ -170,7 +181,8 @@ class ReorganizeDialog(QDialog):
                 register[folder_id] = self._new_piece(folder_id)
             elif group.checkedId() == MISC:
                 misc.append(folder_id)
-        return ReorganizeChoices(names, register, tuple(misc))
+        movements = tuple(key for key, check in self.movement_checks.items() if check.isChecked())
+        return ReorganizeChoices(names, register, tuple(misc), movements)
 
     def visible_cards(self) -> List[QFrame]:
         """目前篩選下顯示的卡片，依順序"""
@@ -186,8 +198,8 @@ class ReorganizeDialog(QDialog):
         return frame, layout
 
     def _piece_card(self, card: PieceCard) -> QFrame:
-        """一首曲目的卡片：標題是曲目的顯示文字，每個要動的資料夾一段"""
-        default_off = any(not step.checked for step in card.folders)
+        """一首曲目的卡片：標題是曲目的顯示文字，每個要動的資料夾一段，混在一起的樂章一個小表格"""
+        default_off = any(not step.checked for step in card.folders) or any(not s.checked for s in card.movements)
         frame, layout = self._frame(_GRAY if default_off else INFO_COLORS[0])
         title = QLabel(card.title)
         title.setStyleSheet("font-weight: bold;")
@@ -216,7 +228,53 @@ class ReorganizeDialog(QDialog):
             note = self._gray(t(_NOTE_KEYS[step.note]))
             note.setWordWrap(True)
             layout.addWidget(note)
+        if card.movements or card.unsorted:
+            layout.addWidget(self._movement_table(card))
         return frame
+
+    def _movement_table(self, card: PieceCard) -> QWidget:
+        """混在一起的樂章：標題一行，小表格逐樂章一列（可勾），沒登記樂章的檔每個版本資料夾一列"""
+        box = QWidget()
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(0, 4, 0, 0)
+        title = QLabel(t("reorganize.movements.title"))
+        title.setStyleSheet(f"font-weight: bold; color: {WARNING_COLORS[0]};")
+        layout.addWidget(title)
+        rows = len(card.movements) + len(card.unsorted)
+        table = QTableWidget(rows, len(_MOVEMENT_COLUMNS))
+        table.setObjectName("reorganizeMovements")
+        table.setHorizontalHeaderLabels([t(key) for key in _MOVEMENT_COLUMNS])
+        table.verticalHeader().setVisible(False)
+        table.verticalHeader().setDefaultSectionSize(_ROW_HEIGHT)
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.setSelectionMode(QAbstractItemView.NoSelection)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.Stretch)
+        for row, split in enumerate(card.movements):
+            check = QCheckBox(split.name)
+            check.setChecked(split.checked)
+            check.toggled.connect(self._update)
+            self.movement_checks[split.key] = check
+            table.setCellWidget(row, 0, check)
+            table.setItem(row, 1, QTableWidgetItem(t("reorganize.files", count=len(split.files))))
+            target = QTableWidgetItem()
+            target.setForeground(QColor(POSITIVE_TEXT_COLOR))
+            table.setItem(row, 2, target)
+            self._movement_targets.append((target, card, split))
+        for row, unsorted in enumerate(card.unsorted, len(card.movements)):
+            stay = t("reorganize.movements.stay", names=t("reorganize.separator").join(unsorted.names))
+            for column, text in enumerate((t("reorganize.movements.unsorted"),
+                                           t("reorganize.files", count=len(unsorted.names)), stay)):
+                item = QTableWidgetItem(text)
+                item.setForeground(QColor(WARNING_COLORS[0]))
+                if column == 2:
+                    item.setToolTip(path_text(unsorted.edition_path) + "/")
+                table.setItem(row, column, item)
+        table.setFixedHeight(header.sizeHint().height() + _ROW_HEIGHT * rows + 2 * table.frameWidth())
+        layout.addWidget(table)
+        return box
 
     def _loose_card(self, folder: LooseFolder) -> QFrame:
         """還沒登記的資料夾的卡片：不動、登記為曲目、移到「雜項」三選一，選登記時展開曲目欄位"""
@@ -282,6 +340,13 @@ class ReorganizeDialog(QDialog):
             return self._scores_path()
         return card.piece_folder_path or self._scores_path() + (card.piece_folder_name,)
 
+    def _edition_path_after(self, card: PieceCard, split: MovementSplit) -> Tuple[str, ...]:
+        """版本資料夾整理後的路徑：勾了時是整理後的上層加上（改過的）名稱，沒勾或不用動時是現在的路徑"""
+        step: Optional[FolderStep] = next((s for s in card.folders if s.folder_id == split.edition_folder_id), None)
+        if step is None or not self.checks[step.folder_id].isChecked():
+            return split.edition_path
+        return self._parent_path(card, step) + (self.names[step.folder_id].text().strip() or step.name,)
+
     def _new_piece(self, folder_id: str) -> NewPiece:
         """登記為曲目的欄位"""
         title, composer, arranger, distinction = (edit.text() for edit in self.register_fields[folder_id])
@@ -290,16 +355,22 @@ class ReorganizeDialog(QDialog):
     def _apply_filter(self, row: int) -> None:
         """依左邊的篩選顯示卡片"""
         for frame, card in self._piece_cards:
-            checked = [step.checked for step in card.folders]
+            checked = [step.checked for step in card.folders] + [split.checked for split in card.movements]
             frame.setVisible(
-                row == FILTER_ALL or (row == FILTER_CHANGES and any(checked))
+                row == FILTER_ALL or (row == FILTER_CHANGES and any(step.checked for step in card.folders))
+                or (row == FILTER_MOVEMENTS and bool(card.movements or card.unsorted))
                 or (row == FILTER_DEFAULT_OFF and not all(checked))
             )
         for frame, _ in self._loose_cards:
             frame.setVisible(row in (FILTER_ALL, FILTER_LOOSE, FILTER_DEFAULT_OFF))
 
     def _update(self, *_args) -> None:
-        """更新還沒登記的資料夾整理後的位置與欄位紅框、底部的摘要；登記的欄位不合或沒有要做的事時「整理」不能按"""
+        """更新還沒登記的資料夾與樂章整理後的位置、欄位紅框、底部的摘要；登記的欄位不合或沒有要做的事時「整理」不能按"""
+        for target, card, split in self._movement_targets:
+            after = self._edition_path_after(card, split)
+            if self.movement_checks[split.key].isChecked():
+                after += (split.name,)
+            target.setText(path_text(after) + "/")
         problems = False
         for folder_id, group in self.loose_choices.items():
             choice = group.checkedId()
@@ -321,13 +392,16 @@ class ReorganizeDialog(QDialog):
         choices = self.choices()
         summary = reorganize_summary(self._plan, choices)
         separator = t("reorganize.separator")
-        parts = [t("reorganize.summary.moves", count=summary.moves), t("reorganize.summary.renames", count=summary.renames)]
+        parts = [
+            t("reorganize.summary.moves", count=summary.moves), t("reorganize.summary.renames", count=summary.renames),
+            t("reorganize.summary.movements", count=summary.movement_folders, files=summary.movement_files),
+        ]
         if summary.registers:
             parts.append(t("reorganize.summary.registers", count=summary.registers))
         if summary.misc:
             parts.append(t("reorganize.summary.misc", count=summary.misc))
         self._summary.setText(t("reorganize.summary", parts=separator.join(parts)))
-        nothing = not choices.names and not choices.register and not choices.misc
+        nothing = not choices.names and not choices.register and not choices.misc and not choices.movements
         self._confirm.setEnabled(not problems and not nothing)
 
     def _loose_name(self, folder_id: str) -> str:
