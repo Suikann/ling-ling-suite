@@ -395,6 +395,7 @@ class TestFindCatalog(CatalogFolderTestCase):
         self.assertEqual(self.google.drive.file(sheet).name, "社團譜庫")
         self.assertEqual(self.google.sheets.tabs(), list(SHEET_HEADERS))
         self.assertTrue(self.shows(dialog, t("catalog.settings.catalog_created")))
+        self.assertEqual(sorted(f.name for f in self.google.drive.children(self.folder)), ["樂譜", "社團譜庫", "雜項"])
 
     def test_a_new_catalog_is_named_catalog_directory_by_default(self):
         self.addCleanup(set_locale, get_locale())

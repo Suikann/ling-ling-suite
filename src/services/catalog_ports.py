@@ -112,12 +112,12 @@ class SheetsPort(Protocol):
             CatalogError: 刪除失敗，沒有任何一列被刪掉
         """
 
-    def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[str]]) -> str:
+    def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[Sequence[str]]]) -> str:
         """建立一份新的試算表（spreadsheets.create，放在 Drive 的根資料夾），跟這個關口連著的那份無關
 
         Args:
             title: 試算表名稱
-            sheets: 工作表名稱與標題列；每張的標題列都凍結
+            sheets: 工作表名稱與一開始的列（第一列是標題列）；每張的標題列都凍結
 
         Returns:
             新試算表的 ID（也是它在 Drive 上的檔案 ID）

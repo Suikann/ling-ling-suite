@@ -86,8 +86,8 @@ class TestOverview(CatalogTestCase):
             add_row(self.google, SHEET_PARTS, id=f"t{n}", edition_id="e1", instrument_name=f"聲部{n}")
         overview = self.catalog.overview(self.root)
         self.assertEqual(len(overview.voice_names), 30)
-        # 試算表一次、根資料夾一次，跟沒有聲部名稱時一樣
-        self.assertEqual(self.google.requests, 2)
+        # 列出工作表名稱一次、讀試算表一次、根資料夾一次，跟沒有聲部名稱時一樣
+        self.assertEqual(self.google.requests, 3)
 
     def test_lists_every_page_of_a_large_folder(self):
         self.google.drive.page_size = 2
@@ -491,7 +491,7 @@ class TestCreateCatalog(unittest.TestCase):
         self.assertEqual(self.google.drive.file(spreadsheet_id).name, "譜庫目錄")
         self.assertEqual(self.google.sheets.tabs(), list(SHEET_HEADERS))
         for title, headers in SHEET_HEADERS.items():
-            self.assertEqual(self.google.sheets.rows(title), [headers])
+            self.assertEqual(self.google.sheets.rows(title)[:1], [headers])
             self.assertEqual(self.google.sheets.frozen_rows(title), 1)
         self.assertNotIn(ROOT, self.google.drive.file(spreadsheet_id).parents)
 
@@ -499,7 +499,7 @@ class TestCreateCatalog(unittest.TestCase):
         self.catalog.create_catalog(PendingCatalog("譜庫目錄", self.folder, LOCALE_ZH_TW))
         self.assertEqual(self.google.sheets.rows(SHEET_PIECES)[0][:3], ["編號", "作曲家編號", "曲名"])
         for title in SHEET_HEADERS:
-            self.assertEqual(self.google.sheets.rows(title), [header_row(title, LOCALE_ZH_TW)])
+            self.assertEqual(self.google.sheets.rows(title)[:1], [header_row(title, LOCALE_ZH_TW)])
         self.assertEqual(self.catalog.header_locale(), LOCALE_ZH_TW)
 
     def test_my_drive_is_the_root_folder_under_its_real_id(self):
@@ -509,8 +509,8 @@ class TestCreateCatalog(unittest.TestCase):
 
     def test_creating_again_after_a_failed_move_reuses_the_created_spreadsheet(self):
         pending = PendingCatalog("譜庫目錄", self.folder, LOCALE_ZH_TW)
-        # 第 1 次請求建試算表、第 2 次取它的中繼資料、第 3 次搬進資料夾
-        self.google.fail_at(3, CatalogErrorKind.OFFLINE)
+        # 第 1 次請求要資料夾的 ID、第 2、3 次建「樂譜」「雜項」、第 4 次建試算表、第 5 次取它的中繼資料、第 6 次搬進資料夾
+        self.google.fail_at(6, CatalogErrorKind.OFFLINE)
         with self.assertRaises(CatalogError):
             self.catalog.create_catalog(pending)
         spreadsheet_id = self.catalog.create_catalog(pending)

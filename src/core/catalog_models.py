@@ -244,13 +244,15 @@ class EditionFiles:
 
 @dataclass(frozen=True)
 class CatalogOverview:
-    """譜庫視窗開啟時要的全部：曲目、作曲家、哪個資料夾屬於哪首曲目、譜庫根資料夾的內容，
-    以及各樂器表用過的聲部名稱（依使用次數排序，給自動完成）"""
+    """譜庫視窗開啟時要的全部：曲目、作曲家、哪個資料夾屬於哪首曲目、譜庫根資料夾的內容（不含「雜項」），
+    各樂器表用過的聲部名稱（依使用次數排序，給自動完成），以及社團設定記的「樂譜」「雜項」的 Drive ID（還沒有時為空字串）"""
     pieces: List[Piece] = field(default_factory=list)
     composers: List[Composer] = field(default_factory=list)
     folder_pieces: Dict[str, Piece] = field(default_factory=dict)
     root: FolderContents = field(default_factory=FolderContents)
     voice_names: List[str] = field(default_factory=list)
+    scores_folder_id: str = ""
+    misc_folder_id: str = ""
 
 
 @dataclass(frozen=True)

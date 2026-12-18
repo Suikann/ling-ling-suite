@@ -243,19 +243,20 @@ class TestRemembersClubSettings(CatalogWindowTestCase):
     def test_unreadable_club_settings_keep_the_remembered_result_without_a_bar(self):
         self.preferences.set(CLUB_PUBLISHING_PLATFORM_KEY, PublishingPlatform.HUAXIA.value)
         self.google.sheets.create_tab("社團設定", [["鍵", "值"]])
-        self.google.fail_at(3, CatalogErrorKind.OFFLINE)
+        # 總覽三次請求（列出工作表名稱、讀試算表、列根資料夾），第 4 次是讀社團設定
+        self.google.fail_at(4, CatalogErrorKind.OFFLINE)
         window = self.open_window()
-        wait_until(lambda: self.google.requests >= 3)
+        wait_until(lambda: self.google.requests >= 4)
         deadline = time.monotonic() + 0.2
         while time.monotonic() < deadline:
             QApplication.processEvents()
-        self.assertEqual(self.google.requests, 3)
+        self.assertEqual(self.google.requests, 4)
         self.assertTrue(self.bar(window).isHidden())
         self.assertIs(self.remembered(), PublishingPlatform.HUAXIA)
 
     def test_unreadable_club_settings_are_written_to_the_log(self):
         self.google.sheets.create_tab("社團設定", [["鍵", "值"]])
-        self.google.fail_at(3, CatalogErrorKind.OFFLINE, "club settings unreachable")
+        self.google.fail_at(4, CatalogErrorKind.OFFLINE, "club settings unreachable")
         self.open_window()
         wait_until(lambda: "club settings unreachable" in self.log_text())
         self.assertIn("讀取社團設定", self.log_text())

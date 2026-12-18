@@ -242,18 +242,19 @@ class GoogleSheets(_Gateway):
         ))
 
 
-    def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[str]]) -> str:
-        """建立一份新的試算表（spreadsheets.create）：每張工作表寫好標題列並凍結"""
+    def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[Sequence[str]]]) -> str:
+        """建立一份新的試算表（spreadsheets.create）：每張工作表寫好一開始的列並凍結標題列"""
         response = self._execute(self._api.spreadsheets().create(fields="spreadsheetId", body={
             "properties": {"title": title},
             "sheets": [
                 {
                     "properties": {"title": name, "gridProperties": {"frozenRowCount": 1}},
                     "data": [{"startRow": 0, "startColumn": 0, "rowData": [
-                        {"values": [{"userEnteredValue": {"stringValue": str(h)}} for h in headers]},
+                        {"values": [{"userEnteredValue": {"stringValue": str(value)}} for value in row]}
+                        for row in rows
                     ]}],
                 }
-                for name, headers in sheets.items()
+                for name, rows in sheets.items()
             ],
         }))
         return response["spreadsheetId"]

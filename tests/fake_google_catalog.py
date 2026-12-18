@@ -291,11 +291,11 @@ class FakeSheets:
         """列出所有工作表的名稱"""
         return self._google.request(lambda: list(self._tabs), "sheets")
 
-    def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[str]]) -> str:
-        """建立新的試算表（放在 Drive 的根資料夾）：每張工作表有標題列並凍結；假 Google 只有一份試算表，以它為這份"""
+    def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[Sequence[str]]]) -> str:
+        """建立新的試算表（放在 Drive 的根資料夾）：每張工作表有一開始的列並凍結標題列；假 Google 只有一份試算表，以它為這份"""
         def handle():
             """換成新試算表的工作表，並在 Drive 根資料夾放一個試算表檔"""
-            self._tabs = {name: [[str(h) for h in headers]] for name, headers in sheets.items()}
+            self._tabs = {name: [[str(value) for value in row] for row in rows] for name, rows in sheets.items()}
             self._sheet_ids = {name: next(self._next_sheet_id) for name in sheets}
             self._frozen = {name: 1 for name in sheets}
             return self._google.drive.add_file(title, ROOT, b"", DRIVE_SPREADSHEET_MIME)

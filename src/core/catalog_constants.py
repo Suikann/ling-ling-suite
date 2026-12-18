@@ -28,7 +28,7 @@ SHEET_EDITIONS = "版本"
 SHEET_MOVEMENTS = "樂章"
 SHEET_PARTS = "分譜"
 SHEET_PERFORMANCES = "演出紀錄"
-# 社團設定：「鍵、值」兩欄，由譜務在試算表上手動填寫
+# 社團設定：「鍵、值」兩欄，由譜務在試算表上手動填寫；「樂譜」「雜項」資料夾的 ID 由泠靈建立資料夾時寫入
 SHEET_CLUB_SETTINGS = "社團設定"
 # 時長：每個（版本、樂章或整首）一列，記秒數；樂章欄空白就是整首
 SHEET_DURATIONS = "時長"
@@ -176,6 +176,11 @@ CLUB_SETTING_PUBLISHING_PLATFORM = "發譜平台"
 PUBLISHING_PLATFORM_NAMES = {
     "華夏國樂社": PublishingPlatform.HUAXIA,
 }
+
+# 社團設定裡記譜庫根目錄「樂譜」「雜項」兩個資料夾 Drive ID 的鍵：泠靈建立資料夾時寫入，
+# 之後換電腦或換人都以這個 ID 認，資料夾被改名或搬移也一樣，不靠名稱
+CLUB_SETTING_SCORES_FOLDER = "樂譜資料夾"
+CLUB_SETTING_MISC_FOLDER = "雜項資料夾"
 
 # Drive 的資料夾與 PDF 的 mimeType
 DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
