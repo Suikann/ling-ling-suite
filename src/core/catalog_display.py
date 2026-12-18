@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-曲目與版本的顯示文字，以及曲目資料夾的名稱
+曲目、版本與樂章的顯示文字，曲目資料夾的名稱，以及同一首曲目分不分得出來、版本名稱的檢查
 
 每個畫面顯示曲目時都經 piece_text，不自己組：只有一首叫這個名稱時寫曲名；同名時在括號裡加上編曲者
 （「花好月圓（彭修文 編曲）」），沒有編曲者加作曲家（簡稱優先），再沒有就只寫區別；有區別時接在後面
@@ -14,16 +14,28 @@ indistinct_piece 找出跟要新建或改成的曲目分不出來的那首（新
 「花好月圓（彭修文 編曲）」、原創作品「展覽會之畫（穆索斯基）」，都沒有時只有曲名。泠靈建、改名或整理曲目資料夾都經它。
 資料夾名稱照譜庫目錄的語言（標題列的語言）取，不看介面語言，每台電腦、每個人取的名稱都一樣，比對「是不是泠靈取的名稱」才準。
 
+每個畫面顯示版本時都經 edition_text：版本名稱（版本標籤欄），沒有就出版社，再沒有才是「未命名版本」
+（曲目只有這一個版本時寫「唯一的版本」，畫面上不出現未命名版本）。
+曲目只有一個版本時，連線的顯示（曲目 › 版本 › 樂章，place_text）略過版本：link_edition_text 是空字串。
+同一首曲目有兩個以上版本時，每個都要有名稱、彼此不能同名（不看前後空白與大小寫）；edition_names 檢查，
+新建版本與「版本管理」頁籤儲存時擋下，畫面送出前也以它判斷。樂章寫成「編號 名稱」（movement_text）。
+
 使用範例：
-    from core.catalog_display import indistinct_piece, piece_folder_name, piece_text
+    from core.catalog_display import edition_names, edition_text, indistinct_piece, piece_folder_name, piece_text
     label = piece_text(piece, targets.pieces, targets.composers)   # 「展覽會之畫（拉威爾 編曲）」
     clash = indistinct_piece("展覽會之畫", "穆索斯基", "拉威爾", "", pieces, composers)  # 分不出來的那首或 None
     name = piece_folder_name(piece, composers, LOCALE_ZH_TW)       # 「展覽會之畫（穆索斯基）」
+    text = edition_text(edition, targets.editions)                  # 「甲出版社版」
+    check = edition_names({"e1": "甲出版社版", NEW_EDITION: ""})   # check.missing == (NEW_EDITION,)
 """
-from typing import Optional, Sequence
+from dataclasses import dataclass
+from typing import Collection, Mapping, Optional, Sequence, Tuple
 
-from core.catalog_models import Composer, Piece
-from core.locale import get_locale, t_in
+from core.catalog_models import Composer, Edition, Movement, Piece
+from core.locale import get_locale, t, t_in
+
+# edition_names 裡要新建、還沒有 ID 的那個版本
+NEW_EDITION = ""
 
 
 def _key(text: str) -> str:
@@ -113,3 +125,89 @@ def indistinct_piece(
         if (_key(composer) in names) if names else not _key(composer):
             return piece
     return None
+
+
+def _sole(edition: Edition, editions: Sequence[Edition]) -> bool:
+    """版本是不是它的曲目唯一的版本"""
+    return not any(other.id != edition.id and other.piece_id == edition.piece_id for other in editions)
+
+
+def edition_text(edition: Edition, editions: Sequence[Edition]) -> str:
+    """版本的顯示文字：版本名稱，沒有就出版社；都沒有時，曲目唯一的版本是「唯一的版本」，否則「未命名版本」
+
+    Args:
+        edition: 要顯示的版本
+        editions: 譜庫裡全部的版本，或至少這首曲目的全部版本（數這首曲目有幾個）
+    """
+    named = edition.edition_label.strip() or edition.publisher.strip()
+    if named:
+        return named
+    return t("catalog.edition.sole") if _sole(edition, editions) else t("catalog.edition.unnamed")
+
+
+def link_edition_text(edition: Edition, editions: Sequence[Edition]) -> str:
+    """連線的顯示（曲目 › 版本 › 樂章）裡的版本：曲目只有一個版本時是空字串（略過版本），否則同 edition_text
+
+    Args:
+        edition: 連到的版本
+        editions: 譜庫裡全部的版本，或至少這首曲目的全部版本
+    """
+    return "" if _sole(edition, editions) else edition_text(edition, editions)
+
+
+def place_text(piece_title: str, edition_label: str, movement_id: str, movement_name: str) -> str:
+    """譜庫裡一處（連線）的顯示：曲目 › 版本 › 樂章；整首時寫整首，版本是空字串（曲目只有一個版本）時略過
+
+    Args:
+        piece_title: 曲目的顯示文字
+        edition_label: 版本（link_edition_text）
+        movement_id: 樂章 ID；整首為空字串
+        movement_name: 樂章名稱
+    """
+    movement = movement_name if movement_id else t("catalog.link.whole")
+    if not edition_label:
+        return t("catalog.link.path_sole_edition", piece=piece_title, movement=movement)
+    return t("catalog.link.path", piece=piece_title, edition=edition_label, movement=movement)
+
+
+def movement_text(movement: Movement) -> str:
+    """樂章的顯示文字：編號與名稱，都沒有時是樂章 ID"""
+    return " ".join(part for part in (movement.movement_number.strip(), movement.name.strip()) if part) or movement.id
+
+
+@dataclass(frozen=True)
+class EditionNames:
+    """一首曲目各版本名稱的檢查結果
+
+    Attributes:
+        missing: 沒有名稱、要補上的版本（新建的那個是 NEW_EDITION）
+        same: 有沒有兩個版本同名
+    """
+    missing: Tuple[str, ...] = ()
+    same: bool = False
+
+    @property
+    def ok(self) -> bool:
+        """每個要有名稱的都有，也沒有同名"""
+        return not self.missing and not self.same
+
+
+def edition_names(names: Mapping[str, str], checked: Optional[Collection[str]] = None) -> EditionNames:
+    """檢查一首曲目各版本的名稱：只有一個版本時不必有名稱；兩個以上時每個都要有，而且不能同名
+
+    Args:
+        names: 曲目的每個版本（ID；要新建的是 NEW_EDITION）→ 名稱，含沒改的
+        checked: 只檢查這些版本（「版本管理」頁籤改一個版本時只看它，其他既有的未命名版本之後再補）；省略時全部
+
+    Returns:
+        檢查結果
+    """
+    if len(names) < 2:
+        return EditionNames()
+    checked = list(names) if checked is None else [key for key in names if key in checked]
+    missing = tuple(key for key in checked if not names[key].strip())
+    same = any(
+        _key(names[key]) and any(other != key and _key(name) == _key(names[key]) for other, name in names.items())
+        for key in checked
+    )
+    return EditionNames(missing, same)

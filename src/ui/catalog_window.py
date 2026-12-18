@@ -4,7 +4,11 @@
 
 以 Drive 資料夾內容為主體，使用者可為資料夾加上元資料（曲目資訊、演出紀錄等）。
 曲目資訊可以改編曲者與區別；改到跟另一首曲目分不出來（同名、作曲家與編曲者都相同）時區別欄標紅框、不送出。
-曲目寫成曲目的顯示文字（core/catalog_display.py 的 piece_text，同名時加上區別）。
+曲目寫成曲目的顯示文字（core/catalog_display.py 的 piece_text，同名時加上區別），版本寫成版本的顯示文字（edition_text）。
+「標記為曲目」先開小對話框填曲名、作曲家、編曲者（分不出來時要填區別）與版本的出版社、年份，沿用原本的資料夾。
+「版本管理」頁籤的「新增版本」開小對話框（ui/edition_fields.py 的 NewEditionDialog，跟連線對話框的新建版本是同一組欄位），
+經譜庫服務的同一個新建操作建出版本與它的 Drive 資料夾；曲目有兩個以上版本時，儲存不能把版本名稱清空或改成同名，
+名稱欄標紅框、不送出。
 讀寫（曲目清單、作曲家、版本、資料夾與版本資料夾的檔，以及曲目、作曲家、版本、樂章、演出紀錄的增刪改、
 建資料夾、搬檔與 Drive 重新命名，以及全社團聲部組對照的編輯）都經譜庫服務（services/catalog_service.py）在背景執行；
 讀不到時頂端顯示錯誤提示列（ui/catalog_error_bar.py）並寫進紀錄檔，內容區寫「讀不到」，不顯示成空清單；
@@ -38,12 +42,15 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QCursor
-from core.constants import CATALOG_ROOT_FOLDER_ID_KEY, CATALOG_SPREADSHEET_ID_KEY, DEFAULT_ORCHESTRA_TYPE, OrchestraType
+from core.constants import (
+    CATALOG_ROOT_FOLDER_ID_KEY, CATALOG_SPREADSHEET_ID_KEY, DEFAULT_ORCHESTRA_TYPE, INVALID_FIELD_STYLE,
+    INVALID_TEXT_STYLE, OrchestraType,
+)
 from core.locale import t
 from core.catalog_constants import (
-    PerformanceStatus, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES,
+    PerformanceStatus, SHEET_COMPOSERS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
-from core.catalog_display import indistinct_piece, piece_text
+from core.catalog_display import edition_names, edition_text, indistinct_piece, piece_text
 from core.catalog_download import DownloadItem, folder_items
 from core.catalog_errors import CatalogError, CatalogFailure
 from core.catalog_models import Composer, DepositLogEntry, DriveFile, FolderPdf, Piece, Edition, PieceDetail
@@ -52,7 +59,7 @@ from core.publish_log import PublishAction, PublishLogEntry, publish_entries
 from core.catalog_sync import Decision, SyncField, SyncItem, SyncOutcome
 from core.voice_suggestions import VoiceCandidates
 from services.activity_log import ActivityLog
-from services.catalog_service import CatalogService, PendingRows
+from services.catalog_service import CatalogService, PendingEdition, PendingPlace, PendingRows
 from services.club_settings_service import ClubSettingsService
 from services.deposit_revert_service import RevertOutcome
 from services.download_service import DownloadOutcome, DownloadService
@@ -66,6 +73,7 @@ from services.preferences_service import PreferencesService
 from ui.catalog_error_bar import CatalogErrorBar
 from ui.background_task import BackgroundTask, TaskSlot, TaskTexts
 from ui.catalog_tasks import CatalogTasks, catalog_work, wait_for_catalog
+from ui.edition_fields import EditionFieldsWidget, NewEditionDialog
 from ui.huaxia_prompts import ensure_signed_in, not_officer_text
 from ui.section_map_editor import SectionMapEditor
 from ui.widgets import not_downloaded_text
@@ -701,14 +709,20 @@ class CatalogWindow(QMainWindow):
         self._detail_layout.addStretch()
 
     def _tag_folder_as_piece(self, folder_id: str, folder_name: str):
-        """將資料夾標記為一首曲目，寫好後顯示它"""
+        """先問曲名、作曲家、編曲者與版本的欄位，再把資料夾標記為一首曲目（沿用這個資料夾），寫好後顯示它"""
+        dialog = _TagFolderDialog(folder_name, self._pieces, self._composers, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        # 重試時以同一個 pending 重送，不重複新增
+        pending = dialog.pending(folder_id)
+
         def tagged(piece_id: str):
             """標記好了"""
             self._refresh_all()
             self._show_piece_detail(piece_id)
         self._write(
-            t("catalog.drive.tag_as_piece"), lambda catalog: catalog.tag_folder_as_piece(folder_id, folder_name),
-            tagged, piece_title=folder_name,
+            t("catalog.drive.tag_as_piece"), lambda catalog: catalog.tag_folder_as_piece(pending),
+            tagged, piece_title=pending.title,
         )
 
     def _collect_files_to_folder(self, target_folder_id: str, folder_name: str):
@@ -829,7 +843,7 @@ class CatalogWindow(QMainWindow):
         form.addRow(t("catalog.piece.distinction"), self._piece_distinction_edit)
         self._piece_distinction_needed = QLabel(t("catalog.piece.distinction_needed"))
         self._piece_distinction_needed.setWordWrap(True)
-        self._piece_distinction_needed.setStyleSheet("color: #c0392b;")
+        self._piece_distinction_needed.setStyleSheet(INVALID_TEXT_STYLE)
         self._piece_distinction_needed.hide()
         form.addRow("", self._piece_distinction_needed)
         self._piece_opus_edit = QLineEdit(piece.opus)
@@ -871,7 +885,7 @@ class CatalogWindow(QMainWindow):
             self._piece_distinction_edit.text(), self._pieces, self._composers, exclude_id=piece.id,
         )
         self._piece_distinction_needed.setVisible(clash is not None)
-        self._piece_distinction_edit.setStyleSheet("border: 1px solid #c0392b;" if clash else "")
+        self._piece_distinction_edit.setStyleSheet(INVALID_FIELD_STYLE if clash else "")
         if clash is not None:
             self._piece_distinction_edit.setFocus()
             return
@@ -930,21 +944,24 @@ class CatalogWindow(QMainWindow):
         layout = QVBoxLayout(widget)
         btn_row = QHBoxLayout()
         add_btn = QPushButton(t("catalog.edition.add"))
-        add_btn.clicked.connect(lambda: self._add_edition(detail.piece.id))
+        add_btn.clicked.connect(lambda: self._add_edition(detail))
         btn_row.addWidget(add_btn)
         btn_row.addStretch()
         layout.addLayout(btn_row)
         for edition in detail.editions:
             is_active = edition.id == detail.piece.active_edition_id
             group = QGroupBox(
-                f"{edition.publisher or t('catalog.edition.title')}"
-                f"{' ' + t('catalog.edition.active') if is_active else ''}",
+                f"{edition_text(edition, detail.editions)}{t('catalog.edition.active') if is_active else ''}",
             )
             form = QFormLayout(group)
-            pub_edit = QLineEdit(edition.publisher)
-            form.addRow(t("catalog.edition.publisher"), pub_edit)
             label_edit = QLineEdit(edition.edition_label)
             form.addRow(t("catalog.edition.label"), label_edit)
+            same_name = QLabel(t("catalog.edition.same_name"))
+            same_name.setStyleSheet(INVALID_TEXT_STYLE)
+            same_name.hide()
+            form.addRow("", same_name)
+            pub_edit = QLineEdit(edition.publisher)
+            form.addRow(t("catalog.edition.publisher"), pub_edit)
             cat_edit = QLineEdit(edition.catalog_number)
             form.addRow(t("catalog.edition.catalog_number"), cat_edit)
             year_edit = QLineEdit(edition.year)
@@ -959,8 +976,8 @@ class CatalogWindow(QMainWindow):
             save_btn = QPushButton(t("catalog.save"))
             save_btn.clicked.connect(
                 lambda checked=False, e=edition, pw=pub_edit, lw=label_edit,
-                cw=cat_edit, yw=year_edit, nw=notes_edit:
-                self._save_edition(e, pw, lw, cw, yw, nw),
+                cw=cat_edit, yw=year_edit, nw=notes_edit, sw=same_name:
+                self._save_edition(e, detail.editions, pw, lw, cw, yw, nw, sw),
             )
             ed_btn_row.addWidget(save_btn)
             if not is_active and len(detail.editions) > 1:
@@ -976,21 +993,34 @@ class CatalogWindow(QMainWindow):
         layout.addStretch()
         return widget
 
-    def _add_edition(self, piece_id: str):
-        """新增版本"""
-        publisher, ok = QInputDialog.getText(
-            self, t("catalog.edition.add"), t("catalog.edition.publisher"),
-        )
-        if not ok or not publisher.strip():
+    def _add_edition(self, detail: PieceDetail):
+        """新增版本：開小對話框填版本的欄位，經譜庫服務的新建操作建出版本與它的 Drive 資料夾"""
+        piece_id = detail.piece.id
+        dialog = NewEditionDialog(self._piece_title(piece_id), detail.editions, self)
+        if dialog.exec() != QDialog.Accepted:
             return
+        # 重試時以同一個 pending 重送，不重複建資料夾與列
+        pending = PendingEdition(
+            piece_id, dialog.edition_fields.fields(), dialog.edition_fields.named(),
+            root_folder_id=self._prefs.get(CATALOG_ROOT_FOLDER_ID_KEY) or "",
+        )
         self._write(
-            t("catalog.edition.add"),
-            self._adding(SHEET_EDITIONS, [{"piece_id": piece_id, "publisher": publisher.strip()}]),
-            lambda ids: self._show_piece_detail(piece_id), piece_title=self._piece_title(piece_id),
+            t("catalog.edition.add"), lambda catalog: catalog.create_edition(pending),
+            lambda _edition_id: self._show_piece_detail(piece_id), piece_title=self._piece_title(piece_id),
         )
 
-    def _save_edition(self, original: Edition, pub_w, label_w, cat_w, year_w, notes_w):
-        """儲存版本變更"""
+    def _save_edition(
+        self, original: Edition, editions: List[Edition], pub_w, label_w, cat_w, year_w, notes_w, same_w,
+    ):
+        """儲存版本變更；曲目有兩個以上版本時，名稱清空或跟另一個同名就標出名稱欄、不送出"""
+        names = {e.id: e.edition_label for e in editions}
+        names[original.id] = label_w.text()
+        check = edition_names(names, [original.id])
+        label_w.setStyleSheet("" if check.ok else INVALID_FIELD_STYLE)
+        same_w.setVisible(check.same)
+        if not check.ok:
+            label_w.setFocus()
+            return
         values = {
             "publisher": pub_w.text().strip(),
             "edition_label": label_w.text().strip(),
@@ -999,7 +1029,7 @@ class CatalogWindow(QMainWindow):
             "notes": notes_w.text().strip(),
         }
         self._write(
-            t("catalog.save"), lambda catalog: catalog.update_record(SHEET_EDITIONS, original.id, values),
+            t("catalog.save"), lambda catalog: catalog.update_edition(original.id, values),
             lambda _result: self._show_piece_detail(original.piece_id),
             piece_title=self._piece_title(original.piece_id),
         )
@@ -1554,6 +1584,76 @@ class CatalogWindow(QMainWindow):
             lambda catalog: catalog.delete_record(SHEET_PERFORMANCES, performance_id),
             lambda _result: self._show_piece_detail(piece_id), piece_title=self._piece_title(piece_id),
         )
+
+
+class _TagFolderDialog(QDialog):
+    """「標記為曲目」的小對話框：曲名（預設是資料夾名稱）、作曲家、編曲者、區別，加上唯一的版本的出版社與年份
+
+    跟譜庫裡已有的一首分不出來時區別欄標紅框並說明，不能標記；曲名沒填也不能。
+    """
+
+    def __init__(self, folder_name: str, pieces: Sequence[Piece], composers: Sequence[Composer], parent=None):
+        """
+        Args:
+            folder_name: 資料夾名稱（曲名的預設值）
+            pieces: 譜庫裡全部的曲目（判斷分不分得出來）
+            composers: 作曲家工作表的全部作曲家（作曲家選單的選項）
+            parent: 父元件
+        """
+        super().__init__(parent)
+        self.setWindowTitle(t("catalog.drive.tag_as_piece"))
+        self._pieces = list(pieces)
+        self._composers = list(composers)
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self._title = QLineEdit(folder_name)
+        form.addRow(t("catalog.piece.name"), self._title)
+        self._composer = QComboBox()
+        self._composer.setEditable(True)
+        self._composer.addItem("")
+        for composer in self._composers:
+            self._composer.addItem(composer.name_short or composer.name)
+        form.addRow(t("catalog.piece.composer"), self._composer)
+        self._arranger = QLineEdit()
+        form.addRow(t("catalog.piece.arranger"), self._arranger)
+        self._distinction = QLineEdit()
+        self._distinction.setPlaceholderText(t("catalog.piece.distinction_hint"))
+        form.addRow(t("catalog.piece.distinction"), self._distinction)
+        self._distinction_needed = QLabel(t("catalog.piece.distinction_needed"))
+        self._distinction_needed.setWordWrap(True)
+        self._distinction_needed.setStyleSheet(INVALID_TEXT_STYLE)
+        form.addRow("", self._distinction_needed)
+        layout.addLayout(form)
+        self._edition_fields = EditionFieldsWidget([])
+        layout.addWidget(self._edition_fields)
+        buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+        self._tag_button = QPushButton(t("catalog.drive.tag_as_piece"))
+        buttons.addButton(self._tag_button, QDialogButtonBox.AcceptRole)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        for edit in (self._title, self._arranger, self._distinction):
+            edit.textChanged.connect(self._update)
+        self._composer.editTextChanged.connect(self._update)
+        self._update()
+
+    def pending(self, folder_id: str) -> PendingPlace:
+        """要送出的標記：新建曲目，版本沿用 folder_id 那個資料夾"""
+        return PendingPlace(
+            title=self._title.text().strip(), composer=self._composer.currentText().strip(),
+            arranger=self._arranger.text(), distinction=self._distinction.text(),
+            edition=self._edition_fields.fields(), folder_id=folder_id,
+        )
+
+    def _update(self, _text: str = ""):
+        """曲名沒填或跟已有的一首分不出來時不能標記；分不出來時區別欄標紅框並說明"""
+        clash = indistinct_piece(
+            self._title.text(), self._composer.currentText(), self._arranger.text(), self._distinction.text(),
+            self._pieces, self._composers,
+        ) is not None
+        self._distinction_needed.setVisible(clash)
+        self._distinction.setStyleSheet(INVALID_FIELD_STYLE if clash else "")
+        self._tag_button.setEnabled(bool(self._title.text().strip()) and not clash)
 
 
 class _DriveFilePicker(QDialog):

@@ -11,6 +11,7 @@
 （core/catalog_sync.py，編制寫入紀錄的來源記譜庫視窗，衝突時開衝突畫面選邊，按鈕是「寫入」），寫完再登記指定的檔
 （CatalogService.register_files）。按「放棄改動」或換版本、樂章、樂團類型時重新讀取；有沒儲存的改動時先問，
 選不放棄就留在原處。樂團類型（聲部組對照取哪一套）預設是開著的專案的，可以切換。
+版本與樂章選單寫各自的顯示文字（core/catalog_display.py 的 edition_text、movement_text）。
 
 編制表以一個只在這一頁的專案顯示：一個連到這一處的群組，快照就是讀到的那處，所以編制表的改動就是待寫入的改動。
 讀寫都經譜庫視窗在背景執行（讀不到、寫不進去時視窗頂端顯示提示列）。
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
     QSplitter, QVBoxLayout, QWidget,
 )
 
+from core.catalog_display import edition_text, movement_text
 from core.catalog_models import Edition, EditionPage, FolderPdf, PieceDetail
 from core.catalog_sync import WriteSource, place_writes
 from core.constants import DEFAULT_ORCHESTRA_TYPE, OrchestraType
@@ -85,7 +87,7 @@ class EditionPagePanel(QWidget):
         selector.addWidget(QLabel(t("catalog.page.edition")))
         self._edition_combo = QComboBox()
         for edition in self._detail.editions:
-            self._edition_combo.addItem(edition.edition_label or edition.publisher or edition.id, edition.id)
+            self._edition_combo.addItem(edition_text(edition, self._detail.editions), edition.id)
         active = self._edition_combo.findData(self._detail.piece.active_edition_id)
         self._edition_combo.setCurrentIndex(max(active, 0))
         self._edition_combo.currentIndexChanged.connect(lambda _index: self._switch())
@@ -94,9 +96,7 @@ class EditionPagePanel(QWidget):
         self._movement_combo = QComboBox()
         self._movement_combo.addItem(t("catalog.link.whole"), _WHOLE)
         for movement in self._detail.movements:
-            self._movement_combo.addItem(
-                " ".join(part for part in (movement.movement_number, movement.name) if part), movement.id,
-            )
+            self._movement_combo.addItem(movement_text(movement), movement.id)
         self._movement_combo.currentIndexChanged.connect(lambda _index: self._switch())
         selector.addWidget(self._movement_combo)
         selector.addWidget(QLabel(t("catalog.page.orchestra")))

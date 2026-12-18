@@ -123,6 +123,10 @@ ALERT_COLORS = ("#ff8a8a", "#5a2129")
 WARNING_COLORS = ("#f2c14e", "#5b4613")
 INFO_COLORS = ("#8fb8ff", "#253c63")
 MUTED_COLORS = ("#7a7f93", "#24262f")
+# 填錯或必填沒填的輸入欄（紅框）與只講同名、分不出來的紅字；連線對話框、譜庫視窗與版本欄位共用
+INVALID_COLOR = "#c0392b"
+INVALID_FIELD_STYLE = f"border: 1px solid {INVALID_COLOR};"
+INVALID_TEXT_STYLE = f"color: {INVALID_COLOR};"
 # 會做成的事的綠色字（存入的新上傳、可以清除的檔）
 POSITIVE_TEXT_COLOR = "#7ddc9a"
 # 擋下動作的紅色提示列（例如未存檔時不能存入、清除，撤銷會毀掉唯一一份的群組）；存入、清除、撤銷存入與撤回的預覽共用

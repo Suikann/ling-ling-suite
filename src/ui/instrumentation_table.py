@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Signal, Qt
 from PySide6.QtGui import QBrush, QColor, QKeySequence, QPalette, QShortcut, QValidator
+from core.catalog_display import place_text
 from core.constants import INSTRUMENT_PRESETS, MAX_DURATION_MINUTES, TEXT_EXTENSION, UNSYNCED_COLOR
 from core.instrument_list import instrument_list_text
 from core.locale import localized, t
@@ -881,16 +882,8 @@ def _read_only_item(text: str) -> QTableWidgetItem:
 
 
 def link_text(link: CatalogLink) -> str:
-    """連線的顯示：曲目 › 版本 › 樂章（整首時寫整首；版本沒有標示時寫未命名版本）"""
+    """連線的顯示：曲目 › 版本 › 樂章（core/catalog_display.py 的 place_text）"""
     return place_text(link.piece_title, link.edition_label, link.movement_id, link.movement_name)
-
-
-def place_text(piece_title: str, edition_label: str, movement_id: str, movement_name: str) -> str:
-    """譜庫裡一處的顯示：曲目 › 版本 › 樂章（整首時寫整首；版本沒有標示時寫未命名版本）"""
-    return t(
-        "catalog.link.path", piece=piece_title, edition=edition_label or t("catalog.link.unnamed_edition"),
-        movement=movement_name if movement_id else t("catalog.link.whole"),
-    )
 
 
 def _huaxia_text(link: HuaXiaLink) -> str:

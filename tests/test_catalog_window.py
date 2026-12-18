@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox,
+    QApplication, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox,
     QPushButton, QTableWidget, QTabWidget, QTextEdit, QTreeWidget, QWidget,
 )
 
@@ -377,15 +377,37 @@ class WritesTestCase(CatalogWindowTestCase):
         return mock.patch.object(QDialog, "exec", pick)
 
 
+def labelled_fields(parent: QWidget) -> dict:
+    """parent 裡表單各列的欄位，依標籤文字"""
+    fields = {}
+    for form in parent.findChildren(QFormLayout):
+        for row in range(form.rowCount()):
+            label, field = form.itemAt(row, QFormLayout.LabelRole), form.itemAt(row, QFormLayout.FieldRole)
+            if label is not None and field is not None and label.widget() is not None:
+                fields.setdefault(label.widget().text(), field.widget())
+    return fields
+
+
 class TestWrites(WritesTestCase):
     """譜庫視窗的增刪改經譜庫服務寫進假 Google"""
 
-    def test_tagging_a_folder_adds_a_piece_and_marks_the_folder(self):
+    def test_tagging_a_folder_asks_composer_and_arranger_and_keeps_the_folder(self):
         window = self.open_settled()
         self.select(window, "未標記")
-        self.button(window, t("catalog.drive.tag_as_piece")).click()
+
+        def fill(dialog):
+            """填作曲家與編曲者後按「標記為曲目」"""
+            edits = labelled_fields(dialog)
+            edits[t("catalog.piece.composer")].setEditText("穆索斯基")
+            edits[t("catalog.piece.arranger")].setText("拉威爾")
+            self.button(dialog, t("catalog.drive.tag_as_piece")).click()
+            return dialog.result()
+        with mock.patch.object(QDialog, "exec", fill):
+            self.button(window, t("catalog.drive.tag_as_piece")).click()
         wait_until(lambda: "未標記  *" in self.tree_names(window))
         piece = next(p for p in self.rows(SHEET_PIECES) if p["title"] == "未標記")
+        self.assertEqual(piece["arranger"], "拉威爾")
+        self.assertEqual(self.rows(SHEET_COMPOSERS)[0]["name"], "穆索斯基")
         edition = next(e for e in self.rows(SHEET_EDITIONS) if e["id"] == piece["active_edition_id"])
         self.assertEqual(edition["piece_id"], piece["id"])
         self.assertEqual(edition["drive_folder_id"], self.subfolder(self.root, "未標記").id)
@@ -425,15 +447,52 @@ class TestWrites(WritesTestCase):
             self.wait_for_rows(SHEET_PIECES, 0)
         self.assertEqual((self.rows(SHEET_EDITIONS), self.rows(SHEET_PERFORMANCES)), ([], []))
 
-    def test_adding_an_edition_and_setting_it_active(self):
+    def test_adding_an_edition_names_both_and_gives_it_a_folder_then_setting_it_active(self):
         window = self.open_settled()
         editions = self.open_piece(window).widget(4)
-        with mock.patch.object(QInputDialog, "getText", return_value=("人民音樂", True)):
+
+        def fill(dialog):
+            """「建立」要等兩個名稱都填了才能按；填好後按下"""
+            create = self.button(dialog, t("catalog.edition.create"))
+            new, original = [e for e in dialog.findChildren(QLineEdit) if e.placeholderText() in (
+                t("catalog.edition.new_example"), t("catalog.edition.original_example"))]
+            new.setText("人民音樂版")
+            self.assertFalse(create.isEnabled())
+            original.setText("香港版")
+            create.click()
+            return dialog.result()
+        with mock.patch.object(QDialog, "exec", fill):
             self.button(editions, t("catalog.edition.add")).click()
         added = next(e for e in self.wait_for_rows(SHEET_EDITIONS, 2) if e["id"] != "e1")
-        self.assertEqual((added["piece_id"], added["publisher"]), ("p1", "人民音樂"))
+        self.assertEqual((added["piece_id"], added["edition_label"]), ("p1", "人民音樂版"))
+        self.assertEqual(next(e for e in self.rows(SHEET_EDITIONS) if e["id"] == "e1")["edition_label"], "香港版")
+        scores = self.google.drive.file(added["drive_folder_id"]).parents[0]
+        self.assertEqual(self.google.drive.file(scores).parents, (self.root,))
         self.button(self.tab(window, 4, t("catalog.edition.set_active")), t("catalog.edition.set_active")).click()
         wait_until(lambda: self.rows(SHEET_PIECES)[0]["active_edition_id"] == added["id"])
+
+    def test_the_name_of_one_of_two_editions_cannot_be_cleared(self):
+        self.google.sheets.set_cell(SHEET_EDITIONS, "D2", "香港版")
+        add_row(self.google, SHEET_EDITIONS, id="e2", piece_id="p1", edition_label="人民音樂版")
+        window = self.open_settled()
+        editions = self.open_piece(window).widget(4)
+        name = next(e for e in editions.findChildren(QLineEdit) if e.text() == "香港版")
+        name.setText("")
+        requests = self.google.requests
+        self.button(name.parentWidget(), t("catalog.save")).click()
+        self.idle()
+        self.assertEqual(self.google.requests, requests)
+        self.assertIn("border", name.styleSheet())
+
+    def test_an_edition_is_written_the_same_on_the_edition_page_and_in_edition_management(self):
+        add_row(self.google, SHEET_EDITIONS, id="e2", piece_id="p1", publisher="人民音樂")
+        window = self.open_settled()
+        tabs = self.open_piece(window)
+        page_combo = tabs.widget(1).findChildren(QComboBox)[0]
+        on_page = [page_combo.itemText(i) for i in range(page_combo.count())]
+        titles = [box.title() for box in tabs.widget(4).findChildren(QGroupBox)]
+        self.assertEqual(on_page, [t("catalog.edition.unnamed"), "人民音樂"])
+        self.assertEqual(titles, [t("catalog.edition.unnamed") + t("catalog.edition.active"), "人民音樂"])
 
     def test_adding_and_deleting_a_movement_with_its_parts(self):
         window = self.open_settled()

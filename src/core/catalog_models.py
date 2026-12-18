@@ -68,6 +68,18 @@ class Edition:
 
 
 @dataclass(frozen=True)
+class EditionFields:
+    """新建版本時填的欄位，也是替原本沒有名稱的版本補上的：版本名稱（寫進版本標籤欄）、出版社、年份"""
+    name: str = ""
+    publisher: str = ""
+    year: str = ""
+
+    def values(self) -> Dict[str, str]:
+        """寫進版本工作表的欄位與值（去掉前後空白）"""
+        return {"edition_label": self.name.strip(), "publisher": self.publisher.strip(), "year": self.year.strip()}
+
+
+@dataclass(frozen=True)
 class Movement:
     """樂章"""
     id: str = ""
@@ -284,7 +296,7 @@ class CatalogPlace:
         edition_id: 版本 ID
         movement_id: 樂章 ID；整首為空字串
         piece_title: 曲目的顯示文字（core/catalog_display.py 的 piece_text：同名時加上區別）
-        edition_label: 版本的標示（沒有時為出版者，都沒有時為空字串）
+        edition_label: 連線顯示的版本（core/catalog_display.py 的 link_edition_text）；曲目只有一個版本時為空字串
         movement_name: 樂章名稱（沒有名稱時為樂章編號）；整首為空字串
         voices: 聲部名稱與人數，依分譜工作表的順序；不含總譜列
         duration_seconds: 時長（秒）；未填為 None

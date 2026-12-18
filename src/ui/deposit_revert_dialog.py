@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from core.catalog_display import place_text
 from core.catalog_errors import CATALOG_ERROR_RULES
 from core.catalog_revert import revert_count
 from core.constants import (
@@ -40,7 +41,6 @@ from core.deposit_revert import (
 from core.locale import t
 from ui.catalog_revert_dialog import revert_table
 from services.deposit_revert_service import RevertOutcome
-from ui.instrumentation_table import place_text
 from ui.widgets import not_downloaded_text
 
 # 各下場的（字色，底色），同原型：丟進垃圾桶紅、還原與移除登記藍、無法還原黃、不動灰

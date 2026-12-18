@@ -321,7 +321,7 @@ class CatalogLink:
         edition_id: 版本 ID
         movement_id: 樂章 ID；整首為空字串
         piece_title: 曲名
-        edition_label: 版本的標示
+        edition_label: 連線顯示的版本（core/catalog_display.py 的 link_edition_text）；曲目只有一個版本時為空字串
         movement_name: 樂章名稱；整首為空字串
         snapshot: 那處的快照，待寫入的改動相對於它計算（Project.catalog_changes）
         other_pieces: 群組各樂器在譜庫裡被其他曲目用到幾首（樂器的一個聲部寫法 → 曲目數），聲部組旁寫影響範圍用；

@@ -31,6 +31,7 @@ from tests.test_main_window import MainWindowTestCase, answering_prompts, button
 from ui.catalog_error_bar import CatalogErrorBar
 from ui.catalog_link_dialog import CatalogLinkDialog
 from ui.catalog_merge_dialog import CatalogMergeDialog
+from ui.edition_fields import EditionFieldsWidget
 from ui.instrumentation_table import InstrumentationTable
 
 
@@ -40,7 +41,7 @@ def fake_catalog() -> FakeGoogle:
     empty_catalog(google)
     google.root = google.drive.add_folder("譜庫")
     add_row(google, SHEET_PIECES, id="p1", title="春江花月夜", active_edition_id="e1")
-    add_row(google, SHEET_EDITIONS, id="e1", piece_id="p1", edition_label="彭修文編")
+    add_row(google, SHEET_EDITIONS, id="e1", piece_id="p1", edition_label="人民音樂版")
     add_row(google, SHEET_MOVEMENTS, id="m1", piece_id="p1", movement_number="1", name="江樓鐘鼓", sort_order="1")
     add_row(google, SHEET_PARTS, id="pt1", edition_id="e1", movement_id="m1", instrument_name="二胡 I", sort_order="1")
     add_row(google, SHEET_PARTS, id="pt2", edition_id="e1", movement_id="m1", instrument_name="琵琶", sort_order="2")
@@ -91,7 +92,7 @@ class TestPickingAPlace(LinkDialogTestCase):
     def test_preselects_the_piece_and_movement_of_the_group_and_links_it(self):
         dialog = self.open_dialog()
         self.assertEqual(self.combo(dialog, 0).currentText(), "春江花月夜")
-        self.assertEqual(self.combo(dialog, 1).currentText(), "彭修文編")
+        self.assertEqual(self.combo(dialog, 1).currentText(), "人民音樂版")
         self.assertIn("江樓鐘鼓", self.combo(dialog, 2).currentText())
         self.confirm(dialog)
         self.assertEqual((self.group.catalog_link.edition_id, self.group.catalog_link.movement_id), ("e1", "m1"))
@@ -147,8 +148,74 @@ class TestNamesakes(LinkDialogTestCase):
         self.assertIn(["將軍令", "不詳"], [[row[2], row[12]] for row in rows])
 
 
+class TestNewEdition(LinkDialogTestCase):
+    """版本選單最後一項「新建版本…」：選了才在下方展開欄位；曲目已有版本時名稱必填，原本沒有名稱的一併補上"""
+
+    def setUp(self):
+        super().setUp()
+        self.google.sheets.set_cell(SHEET_EDITIONS, "D2", "")
+
+    @staticmethod
+    def fields(dialog: CatalogLinkDialog) -> EditionFieldsWidget:
+        """新建版本的欄位"""
+        return dialog.findChild(EditionFieldsWidget)
+
+    @staticmethod
+    def name_edits(dialog: CatalogLinkDialog) -> list:
+        """看得到的名稱欄：新版本的，再來是原本的版本的"""
+        examples = (t("catalog.edition.new_example"), t("catalog.edition.original_example"))
+        return [edit for edit in dialog.findChildren(QLineEdit) if edit.isVisible() and edit.placeholderText() in examples]
+
+    def connect_enabled(self, dialog: CatalogLinkDialog) -> bool:
+        """「連線」能不能按"""
+        return button_in(dialog, QPushButton, t("catalog.link.confirm")).isEnabled()
+
+    def test_the_only_unnamed_edition_is_not_called_unnamed(self):
+        dialog = self.open_dialog()
+        items = [self.combo(dialog, 1).itemText(i) for i in range(self.combo(dialog, 1).count())]
+        self.assertEqual(items, [t("catalog.edition.sole"), t("catalog.link.new_edition")])
+        self.assertFalse(self.fields(dialog).isVisible())
+
+    def test_a_new_piece_asks_no_edition_name(self):
+        self.project.update_group(self.group, piece_name="將軍令")
+        dialog = self.open_dialog()
+        self.assertTrue(self.fields(dialog).isVisible())
+        self.assertEqual(self.name_edits(dialog), [])
+        self.assertTrue(self.connect_enabled(dialog))
+
+    def test_picking_a_new_edition_shows_the_fields_and_picking_back_hides_them(self):
+        dialog = self.open_dialog()
+        editions = self.combo(dialog, 1)
+        editions.setCurrentIndex(editions.count() - 1)
+        self.assertTrue(self.fields(dialog).isVisible())
+        editions.setCurrentIndex(0)
+        self.assertFalse(self.fields(dialog).isVisible())
+        self.assertTrue(self.connect_enabled(dialog))
+
+    def test_linking_waits_for_both_names_and_refuses_the_same_one(self):
+        dialog = self.open_dialog()
+        editions = self.combo(dialog, 1)
+        editions.setCurrentIndex(editions.count() - 1)
+        new, original = self.name_edits(dialog)
+        self.assertFalse(self.connect_enabled(dialog))
+        new.setText("香港版")
+        self.assertFalse(self.connect_enabled(dialog))
+        original.setText("香港版")
+        self.assertFalse(self.connect_enabled(dialog))
+        same = next(label for label in dialog.findChildren(QLabel) if label.text() == t("catalog.edition.same_name"))
+        self.assertTrue(same.isVisible())
+        original.setText("人民音樂版")
+        self.assertFalse(same.isVisible())
+        self.assertTrue(self.connect_enabled(dialog))
+        self.confirm(dialog)
+        labels = {row[0]: row[3] for row in self.google.sheets.rows(SHEET_EDITIONS)[1:]}
+        self.assertEqual(labels["e1"], "人民音樂版")
+        self.assertEqual(labels[self.group.catalog_link.edition_id], "香港版")
+        self.assertEqual(self.group.catalog_link.edition_label, "香港版")
+
+
 class TestNewHint(LinkDialogTestCase):
-    """選到任一「新建」項時，選單下方說明新建的資料取自群組資訊"""
+    """選到新建曲目或新建樂章時，選單下方說明新建的資料取自群組資訊（新建版本的欄位在對話框裡填）"""
 
     @staticmethod
     def hint(dialog: CatalogLinkDialog) -> QLabel:
@@ -164,15 +231,15 @@ class TestNewHint(LinkDialogTestCase):
         dialog = self.open_dialog()
         self.assertFalse(self.hint(dialog).isHidden())
 
-    def test_follows_picking_a_new_edition_or_movement_and_back(self):
+    def test_follows_picking_a_new_movement_and_back_but_not_a_new_edition(self):
         dialog = self.open_dialog()
         editions, movements = self.combo(dialog, 1), self.combo(dialog, 2)
         editions.setCurrentIndex(editions.count() - 1)
-        self.assertFalse(self.hint(dialog).isHidden())
-        editions.setCurrentIndex(0)
         self.assertTrue(self.hint(dialog).isHidden())
         movements.setCurrentIndex(movements.count() - 1)
         self.assertFalse(self.hint(dialog).isHidden())
+        movements.setCurrentIndex(0)
+        self.assertTrue(self.hint(dialog).isHidden())
 
     def test_wraps_instead_of_widening_the_dialog(self):
         dialog = self.open_dialog()
@@ -274,7 +341,7 @@ class TestMainWindowLinksAGroup(MainWindowTestCase):
         button_in(dialog, QPushButton, t("catalog.link.confirm")).click()
         wait_until(lambda: self.window.project.groups[0].catalog_link is not None)
         texts = [label.text() for label in self.table().findChildren(QLabel) if label.isVisibleTo(self.table())]
-        self.assertIn("春江花月夜 › 彭修文編 › 江樓鐘鼓", texts)
+        self.assertIn("春江花月夜 › 江樓鐘鼓", texts)
         self.assertEqual(self.window.project.groups[0].instruments, ["二胡 I", "琵琶"])
         self.assertTrue(self.is_marked_unsaved())
 

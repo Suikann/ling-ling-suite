@@ -15,6 +15,7 @@ from core.catalog_constants import (
     SHEET_SECTIONS,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
+from core.catalog_models import EditionFields
 from core.constants import OrchestraType
 from core.models import (
     CatalogChange, CatalogChangeKind, DuplicateVoicesError, FileInfo, Headcount, LinkChoice, MergeDifference,
@@ -34,7 +35,7 @@ class LinkTestCase(unittest.TestCase):
         self.root = self.google.drive.add_folder("譜庫")
         self.catalog = CatalogService(self.google.sheets, self.google.drive, sleep=lambda seconds: None)
         add_row(self.google, SHEET_PIECES, id="p1", title="春江花月夜", active_edition_id="e1")
-        add_row(self.google, SHEET_EDITIONS, id="e1", piece_id="p1", edition_label="彭修文編")
+        add_row(self.google, SHEET_EDITIONS, id="e1", piece_id="p1", edition_label="人民音樂版")
         add_row(self.google, SHEET_MOVEMENTS, id="m1", piece_id="p1", movement_number="1", name="江樓鐘鼓")
 
     def part(self, voice: str, order: str, movement: str = "m1", **values: str) -> None:
@@ -76,7 +77,7 @@ class TestReadPlace(LinkTestCase):
         self.assertEqual(place.voices, [("二胡 I", Headcount(6, None, True)), ("二胡 II", Headcount(4, 6))])
         self.assertEqual(place.duration_seconds, 425)
         self.assertEqual(place.sections, {"二胡": "拉弦"})
-        self.assertEqual((place.piece_title, place.edition_label, place.movement_name), ("春江花月夜", "彭修文編", "江樓鐘鼓"))
+        self.assertEqual((place.piece_title, place.edition_label, place.movement_name), ("春江花月夜", "", "江樓鐘鼓"))
 
     def test_a_minimum_of_zero_is_read_apart_from_a_blank_one(self):
         self.part("二胡 I", "1", headcount_min="0", headcount_max="1")
@@ -160,13 +161,26 @@ class TestCreatePlace(LinkTestCase):
 
     def test_new_edition_of_an_existing_piece_keeps_its_active_edition(self):
         place = self.catalog.create_place(
-            PendingPlace(title="春江花月夜", piece_id="p1", root_folder_id=self.root, movement_id="m1"),
+            PendingPlace(
+                title="春江花月夜", piece_id="p1", root_folder_id=self.root, movement_id="m1",
+                edition=EditionFields("香港版", "香港中樂團"),
+            ),
             OrchestraType.CHINESE,
         )
         self.assertNotEqual(place.edition_id, "e1")
         self.assertEqual(place.movement_id, "m1")
         self.assertEqual(len(records(self.google, SHEET_PIECES)), 1)
         self.assertEqual(records(self.google, SHEET_PIECES)[0]["active_edition_id"], "e1")
+        self.assertEqual(place.edition_label, "香港版")
+
+    def test_new_edition_without_a_name_creates_nothing(self):
+        with self.assertRaises(CatalogError) as caught:
+            self.catalog.create_place(
+                PendingPlace(title="春江花月夜", piece_id="p1", root_folder_id=self.root), OrchestraType.CHINESE,
+            )
+        self.assertEqual(caught.exception.kind, CatalogErrorKind.EDITION_NAME)
+        self.assertEqual(len(records(self.google, SHEET_EDITIONS)), 1)
+        self.assertEqual(self.google.drive.children(self.root), [])
 
     def test_new_movement_of_an_existing_edition_creates_only_the_movement(self):
         place = self.catalog.create_place(
@@ -267,7 +281,7 @@ class TestLinkToFilledPlace(ProjectLinkTestCase):
         self.assertEqual(self.group.duration_seconds, 425)
         link = self.group.catalog_link
         self.assertEqual((link.edition_id, link.movement_id), ("e1", "m1"))
-        self.assertEqual((link.piece_title, link.edition_label, link.movement_name), ("春江花月夜", "彭修文編", "江樓鐘鼓"))
+        self.assertEqual((link.piece_title, link.edition_label, link.movement_name), ("春江花月夜", "", "江樓鐘鼓"))
         self.assertEqual(self.project.catalog_changes(self.group), [])
 
     def test_files_go_to_the_voices_named_in_their_file_names_and_the_rest_are_guessed_by_position(self):

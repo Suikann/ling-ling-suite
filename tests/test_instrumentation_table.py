@@ -330,10 +330,10 @@ if __name__ == "__main__":
 class TestCatalogLinkAboveTheTable(InstrumentationTableTestCase):
     """編制表上方顯示群組連到譜庫的哪裡；沒連線時是「連到譜庫…」按鈕"""
 
-    def link(self, movement_name: str = "江樓鐘鼓"):
+    def link(self, movement_name: str = "江樓鐘鼓", edition_label: str = "人民音樂版"):
         place = CatalogPlace(
             edition_id="e1", movement_id="m1" if movement_name else "", piece_title="春江花月夜",
-            edition_label="彭修文編", movement_name=movement_name,
+            edition_label=edition_label, movement_name=movement_name,
         )
         group = Group(name="h")
         self.project.groups.append(group)
@@ -351,12 +351,16 @@ class TestCatalogLinkAboveTheTable(InstrumentationTableTestCase):
 
     def test_linked_group_shows_piece_edition_and_movement(self):
         self.link()
-        self.assertIn("春江花月夜 › 彭修文編 › 江樓鐘鼓", self.shown_texts())
+        self.assertIn("春江花月夜 › 人民音樂版 › 江樓鐘鼓", self.shown_texts())
         self.assertFalse(button_in(self.editor, QPushButton, t("catalog.link.button")).isVisibleTo(self.editor))
+
+    def test_the_only_edition_of_a_piece_is_left_out(self):
+        self.link(edition_label="")
+        self.assertIn("春江花月夜 › 江樓鐘鼓", self.shown_texts())
 
     def test_whole_piece_link_says_whole(self):
         self.link(movement_name="")
-        self.assertIn(f"春江花月夜 › 彭修文編 › {t('catalog.link.whole')}", self.shown_texts())
+        self.assertIn(f"春江花月夜 › 人民音樂版 › {t('catalog.link.whole')}", self.shown_texts())
 
     def test_guessed_voices_are_marked_until_another_group_is_shown(self):
         self.editor.show_linked(LinkResult(guessed=["Oboe"]))

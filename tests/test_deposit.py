@@ -21,8 +21,9 @@ from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.constants import PROJECT_FILE_VERSION, PartsOutputMode
 from core.deposit import DepositAction, DepositBlock
 from core.models import FileInfo, LinkChoice, Project, UndoMapping
-from fake_google_catalog import FakeGoogle
-from services.catalog_service import CatalogService
+from core.catalog_models import EditionFields
+from fake_google_catalog import ROOT, FakeGoogle
+from services.catalog_service import CatalogService, PendingEdition
 from services.deposit_service import DepositService
 from services.file_service import FileService
 from test_catalog_link import records
@@ -619,6 +620,25 @@ class TestNotDeposited(DepositTestCase):
         self.google.sheets.set_cell(SHEET_EDITIONS, "G2", "")
         plan, _ = self.deposit()
         self.assertEqual(plan.groups[0].block, DepositBlock.NO_FOLDER)
+
+    def test_an_edition_added_in_the_catalog_window_gets_a_folder_and_is_deposited(self):
+        edition_id = self.catalog.create_edition(PendingEdition(
+            "p1", EditionFields("香港版"), named={"e1": EditionFields("人民音樂版")}, root_folder_id=ROOT,
+        ))
+        for order, voice in enumerate(self.VOICES, start=1):
+            add_row(self.google, SHEET_PARTS, id=f"new{order}", edition_id=edition_id, movement_id="m1",
+                    instrument_name=voice, sort_order=str(order))
+        self.project.link_group(
+            self.group, self.catalog.read_place(edition_id, "m1", self.project.orchestra_type), LinkChoice.CATALOG,
+        )
+        self.project.mark_saved()
+        plan, outcome = self.deposit()
+        self.assertIsNone(plan.groups[0].block)
+        self.assertIsNone(outcome.error)
+        folder = next(r for r in records(self.google, SHEET_EDITIONS) if r["id"] == edition_id)["drive_folder_id"]
+        movement = self.google.drive.children(folder)[0]
+        self.assertEqual(movement.name, "1 江樓鐘鼓")
+        self.assertIn("總譜.pdf", [f.name for f in self.google.drive.children(movement.id)])
 
     def test_a_voice_not_yet_in_the_catalog_is_left_out(self):
         self.project.add_instrument(self.group, "大阮")

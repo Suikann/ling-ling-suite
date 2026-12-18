@@ -18,7 +18,8 @@ from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_headers import header_row, localized_sheets
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from fake_google_catalog import ROOT, FakeGoogle
-from services.catalog_service import CatalogService, PendingCatalog
+from core.catalog_models import EditionFields
+from services.catalog_service import CatalogService, PendingCatalog, PendingPlace
 
 
 def empty_catalog(google: FakeGoogle) -> None:
@@ -388,33 +389,61 @@ class TestDelete(CatalogTestCase):
 
 
 class TestTagFolderAsPiece(CatalogTestCase):
-    """把 Drive 資料夾標記成一首曲目：一個版本指向資料夾，曲目以它為使用中版本"""
+    """把 Drive 資料夾標記成一首曲目：沿用資料夾當它唯一的版本，曲目以它為使用中版本，可以填作曲家與編曲者"""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = self.google.drive.add_folder("展覽會之畫")
+
+    def pending(self) -> PendingPlace:
+        """標記「展覽會之畫」資料夾：作曲家穆索斯基、拉威爾編曲，版本填出版社"""
+        return PendingPlace(
+            title="展覽會之畫", composer="穆索斯基", arranger="拉威爾", folder_id=self.folder,
+            edition=EditionFields(publisher="甲出版社"),
+        )
 
     def rows(self, sheet: str) -> list:
         """工作表的資料列"""
         return self.google.sheets.rows(sheet)[1:]
 
     def assert_tagged(self, piece_id: str) -> None:
-        """只有一首曲目與一個版本，彼此指向對方，版本指向資料夾"""
+        """只有一首曲目與一個版本，曲目以版本為使用中，版本指向原本的資料夾；沒有另外建資料夾"""
         detail = self.catalog.piece_detail(piece_id)
-        self.assertEqual(detail.piece.title, "春江花月夜")
-        self.assertEqual([(e.id, e.drive_folder_id) for e in detail.editions],
-                         [(detail.piece.active_edition_id, "folder-1")])
+        self.assertEqual((detail.piece.title, detail.piece.arranger, detail.composer.name),
+                         ("展覽會之畫", "拉威爾", "穆索斯基"))
+        self.assertEqual([(e.id, e.drive_folder_id, e.publisher) for e in detail.editions],
+                         [(detail.piece.active_edition_id, self.folder, "甲出版社")])
         self.assertEqual((len(self.rows(SHEET_PIECES)), len(self.rows(SHEET_EDITIONS))), (1, 1))
+        self.assertEqual(len(self.google.drive.children(ROOT)), 1)
 
     def test_adds_a_piece_whose_active_edition_is_the_folder(self):
-        self.assert_tagged(self.catalog.tag_folder_as_piece("folder-1", "春江花月夜"))
+        self.assert_tagged(self.catalog.tag_folder_as_piece(self.pending()))
 
     def test_tagging_again_after_any_failed_request_finishes_without_duplicates(self):
-        for number in range(1, 8):
+        for number in range(1, 11):
             with self.subTest(failed_request=number):
                 self.setUp()
+                pending = self.pending()
                 self.google.fail_at(number, CatalogErrorKind.OFFLINE, applied=True)
                 try:
-                    self.catalog.tag_folder_as_piece("folder-1", "春江花月夜")
+                    piece_id = self.catalog.tag_folder_as_piece(pending)
                 except CatalogError:
-                    pass
-                self.assert_tagged(self.catalog.tag_folder_as_piece("folder-1", "春江花月夜"))
+                    piece_id = self.catalog.tag_folder_as_piece(pending)
+                self.assert_tagged(piece_id)
+
+    def test_a_composer_picked_by_short_name_is_the_existing_one(self):
+        add_row(self.google, SHEET_COMPOSERS, id="c1", name="莫德斯特·穆索斯基", name_short="穆索斯基")
+        piece_id = self.catalog.tag_folder_as_piece(self.pending())
+        self.assertEqual(self.catalog.piece_detail(piece_id).piece.composer_id, "c1")
+        self.assertEqual(len(self.rows(SHEET_COMPOSERS)), 1)
+
+    def test_a_piece_like_one_already_in_the_catalog_is_not_tagged(self):
+        add_row(self.google, SHEET_COMPOSERS, id="c1", name="穆索斯基")
+        add_row(self.google, SHEET_PIECES, id="p1", composer_id="c1", title="展覽會之畫", arranger="拉威爾")
+        with self.assertRaises(CatalogError) as caught:
+            self.catalog.tag_folder_as_piece(self.pending())
+        self.assertEqual(caught.exception.kind, CatalogErrorKind.INDISTINCT)
+        self.assertEqual((len(self.rows(SHEET_PIECES)), len(self.rows(SHEET_EDITIONS))), (1, 0))
 
 
 class TestDriveWrites(CatalogTestCase):

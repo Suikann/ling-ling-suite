@@ -7,7 +7,8 @@
 
 所有讀寫共用的規則都在這裡：遇到 429（達到用量上限）以指數退避自動重試；以名稱搜尋 Drive 時先跳脫反斜線、
 再跳脫單引號（drive_literal）；新增列時抽的 8 碼 ID 跟同一張工作表既有的撞號就重抽，同一批列重送前先以它們的 ID
-檢查哪些已經寫進去，不產生重複列（new_rows、add_rows）；寫到缺後來加的欄的舊工作表時一起補上標題；建譜庫目錄時建好就記下 ID，搬進資料夾失敗後重送不建第二份（PendingCatalog）。試算表的值一律以 RAW 寫入由通事負責。
+檢查哪些已經寫進去，不產生重複列（new_rows、add_rows）；新建版本只有一個操作（create_edition），連線對話框、
+譜庫視窗的新增版本與標記為曲目都經它，名稱檢查與建資料夾都在這裡；寫到缺後來加的欄的舊工作表時一起補上標題；建譜庫目錄時建好就記下 ID，搬進資料夾失敗後重送不建第二份（PendingCatalog）。試算表的值一律以 RAW 寫入由通事負責。
 
 譜庫根目錄固定三樣：譜庫目錄、「樂譜」（曲目資料夾平放在這裡，名稱照 core/catalog_display.py 的 piece_folder_name）
 與「雜項」（泠靈不讀、不寫、不登記，列出資料夾時略過）。兩個資料夾以社團設定記的 Drive ID 認，不靠名稱；
@@ -39,6 +40,8 @@
     rows = catalog.new_rows(SHEET_PIECES, [{"title": "春江花月夜"}])
     ids = catalog.add_rows(rows)                     # 失敗時以同一個 rows 重送，不會重複新增
     catalog.update_piece(piece_id, {"arranger": "彭修文"})  # 改曲目；跟另一首分不出來時丟出分不出來
+    edition_id = catalog.create_edition(PendingEdition(piece_id, EditionFields("乙出版社版"), named, root_id))
+    catalog.update_edition(edition_id, {"edition_label": "乙版"})  # 多版本曲目的名稱不能清空、不能同名
 """
 import hashlib
 import time
@@ -54,14 +57,17 @@ from core.catalog_constants import (
     SHEET_DEPOSIT_LOG, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES,
     SHEET_PIECES, SHEET_PUBLISH_LOG, SHEET_SECTIONS, PublishingPlatform,
 )
-from core.catalog_display import composer_name, indistinct_piece, piece_folder_name, piece_text
+from core.catalog_display import (
+    NEW_EDITION, composer_name, edition_names, indistinct_piece, link_edition_text, piece_folder_name, piece_text,
+)
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_headers import catalog_header_locale, header_locale, header_row, localized_sheets
 from core.constants import CATALOG_ROOT_FOLDER_ID_KEY, LOCALE_EN, OrchestraType
 from core.locale import t_in
 from core.voice_suggestions import ranked_by_usage
 from core.catalog_models import (
-    CatalogOverview, CatalogPlace, Composer, DepositLogEntry, DriveFile, DriveRevision, Edition, EditionFiles,
+    CatalogOverview, CatalogPlace, Composer, DepositLogEntry, DriveFile, DriveRevision, Edition, EditionFields,
+    EditionFiles,
     EditionPage, FolderContents, FolderPdf, InstrumentationLogEntry, LinkTargets, Movement, Part, Performance, Piece,
     PieceDetail, Registration, SectionMapEntry, sort_order_key,
 )
@@ -680,18 +686,56 @@ class PendingRootFolder:
         self.file_id = ""
 
 
+class PendingEdition:
+    """要新建的一個版本（連同 Drive 資料夾），以及要一併補上名稱的原本的版本
+
+    三個入口（連線對話框的新建版本、譜庫視窗的新增版本、標記為曲目）都經 CatalogService.create_edition。
+    它第一次送出前檢查名稱，之後建好一步就記下來：中途失敗時以同一個物件重送，只補上缺的，不產生重複的列與資料夾
+    （資料夾以預先要到的 ID 建立，回應沒收到而其實已建好時重送取那一個）。
+    """
+
+    def __init__(
+        self, piece_id: str, fields: EditionFields, named: Optional[Mapping[str, EditionFields]] = None,
+        root_folder_id: str = "", folder_id: str = "",
+    ):
+        """
+        Args:
+            piece_id: 曲目 ID
+            fields: 新版本的名稱、出版社、年份；曲目已有版本時名稱必填
+            named: 原本沒有名稱的版本（ID → 名稱、出版社、年份），曲目已有版本時要一併補上
+            root_folder_id: 譜庫根資料夾的 Drive ID（新版本的資料夾建在它的「樂譜」裡）
+            folder_id: 沿用的 Drive 資料夾（標記為曲目）；空字串時新建
+        """
+        self.piece_id = piece_id
+        self.fields = fields
+        self.named: Dict[str, EditionFields] = dict(named or {})
+        self.root_folder_id = root_folder_id
+        self.folder_id = folder_id
+        self.edition_id = ""
+        self._checked = False
+        # 檢查時讀到的曲名：建資料夾前譜庫裡已經沒有這首曲目時用它取名
+        self._title = ""
+        self._activate = False
+        # 新版本資料夾預先要到的 ID：回應沒收到而重送時 Drive 回已經存在，取那一個，不建第二個
+        self._folder_file_id = ""
+        # 還沒有「樂譜」時建它用的 ID
+        self._scores_folder = PendingRootFolder()
+        self._rows: Optional[PendingRows] = None
+
+
 class PendingPlace:
     """要在譜庫新建的一處：還沒有的曲目（連同作曲家）、版本（連同 Drive 資料夾）與樂章
 
-    已有的部分給 ID，其餘依曲名、作曲家、編曲者、區別、樂章編號與名稱新建。CatalogService.create_place 建好一部分就記下來：
-    之後中途失敗時以同一個物件重送，只補上缺的，不產生重複的列與資料夾（版本資料夾以預先要到的 ID 建立，
-    回應沒收到而其實已建好時重送取那一個）。
+    已有的部分給 ID，其餘依曲名、作曲家、編曲者、區別、新版本的欄位、樂章編號與名稱新建。CatalogService.create_place
+    建好一部分就記下來：之後中途失敗時以同一個物件重送，只補上缺的，不產生重複的列與資料夾。
+    標記為曲目（CatalogService.tag_folder_as_piece）也用它：新建曲目，版本沿用 folder_id 那個資料夾。
     """
 
     def __init__(
         self, title: str, composer: str = "", root_folder_id: str = "", piece_id: str = "", edition_id: str = "",
         movement_id: str = "", new_movement: bool = False, movement_number: str = "", movement_name: str = "",
-        arranger: str = "", distinction: str = "",
+        arranger: str = "", distinction: str = "", edition: EditionFields = EditionFields(),
+        named: Optional[Mapping[str, EditionFields]] = None, folder_id: str = "",
     ):
         """
         Args:
@@ -706,6 +750,9 @@ class PendingPlace:
             movement_name: 新樂章的名稱
             arranger: 新曲目的編曲者（可以是「不詳」）；原創作品為空字串
             distinction: 新曲目的區別：同名、作曲家與編曲者都跟已有的一首相同時必填
+            edition: 新版本的名稱、出版社、年份（見 PendingEdition）
+            named: 要一併補上名稱的原本的版本（見 PendingEdition）
+            folder_id: 新版本沿用的 Drive 資料夾（標記為曲目）；空字串時新建
         """
         self.title = title
         self.composer = composer
@@ -718,17 +765,14 @@ class PendingPlace:
         self.new_movement = new_movement and not movement_id
         self.movement_number = movement_number
         self.movement_name = movement_name
-        self.folder_id = ""
-        # 新版本資料夾預先要到的 ID：回應沒收到而重送時 Drive 回已經存在，取那一個，不建第二個
-        self._folder_file_id = ""
-        # 還沒有「樂譜」時建它用的 ID
-        self._scores_folder = PendingRootFolder()
+        self.edition = edition
+        self.named: Dict[str, EditionFields] = dict(named or {})
+        self.folder_id = folder_id
         self.composer_id = ""
         self._composer_rows: Optional[PendingRows] = None
         self._piece_rows: Optional[PendingRows] = None
-        self._edition_rows: Optional[PendingRows] = None
+        self._edition: Optional[PendingEdition] = None
         self._movement_rows: Optional[PendingRows] = None
-        self._activate_edition = False
 
 
 class PendingRegistration:
@@ -1051,7 +1095,7 @@ class CatalogService:
             edition_id=edition_id,
             movement_id=movement_id,
             piece_title=piece_text(piece, list(catalog.pieces.values()), catalog.composers),
-            edition_label=edition.edition_label or edition.publisher,
+            edition_label=link_edition_text(edition, list(catalog.editions.values())),
             movement_name=(movement.name or movement.movement_number) if movement else "",
             voices=current.voices,
             duration_seconds=current.duration_seconds,
@@ -1820,6 +1864,39 @@ class CatalogService:
             ])
         self._call(send)
 
+    def update_edition(self, edition_id: str, values: Mapping[str, str]) -> None:
+        """改一個版本的幾個欄位（「版本管理」頁籤）；曲目有兩個以上版本時，改完沒有名稱或跟另一個同名就不寫
+
+        寫入前一刻讀版本工作表（一次請求）找列號並檢查名稱（core/catalog_display.py 的 edition_names，只看這個版本：
+        其他還沒有名稱的版本之後再補），再以一次寫入改給的欄位（標題列缺的欄一起補上）。
+
+        Args:
+            edition_id: 版本 ID
+            values: 要改的欄位與新值（欄位名稱見 SHEET_HEADERS 的版本；名稱是 edition_label）
+
+        Raises:
+            CatalogError: 寫不進去；版本已經不在譜庫時為已經不在譜庫；名稱不合時為版本要有不同的名稱
+        """
+        headers = SHEET_HEADERS[SHEET_EDITIONS]
+
+        def send() -> None:
+            """讀版本，檢查名稱後寫入"""
+            rows = self._sheets.read_ranges([_whole_sheet(SHEET_EDITIONS)])[0]
+            numbered = _numbered(rows, SHEET_EDITIONS, Edition)
+            row, edition = next(((row, e) for row, e in numbered if e.id == edition_id), (None, None))
+            if edition is None:
+                raise CatalogError(CatalogErrorKind.GONE, f"{edition_id} is no longer in sheet {SHEET_EDITIONS}")
+            edited = replace(edition, **{name: str(value) for name, value in values.items()})
+            names = {e.id: e.edition_label for _, e in numbered if e.piece_id == edition.piece_id}
+            names[edition_id] = edited.edition_label
+            if not edition_names(names, [edition_id]).ok:
+                raise CatalogError(CatalogErrorKind.EDITION_NAME, f"editions of {edition.piece_id} need distinct names")
+            self._sheets.write_cells(_missing_headers(SHEET_EDITIONS, rows[0] if rows else [], LOCALE_EN) + [
+                (sheet_range(SHEET_EDITIONS, f"{_column_letter(headers.index(name))}{row}"), [[str(value)]])
+                for name, value in values.items()
+            ])
+        self._call(send)
+
     def create_catalog(self, pending: PendingCatalog) -> str:
         """在譜庫資料夾建出根目錄的三樣：「樂譜」「雜項」兩個資料夾，與新的譜庫目錄（每張工作表有 pending.locale 語言的
         標題列並凍結，社團設定記著兩個資料夾的 ID）
@@ -1884,10 +1961,9 @@ class CatalogService:
         return [sheet for sheet in localized_sheets() if sheet in titles]
 
     def create_place(self, pending: PendingPlace, orchestra_type: OrchestraType) -> CatalogPlace:
-        """在譜庫新建群組要連的一處：建出還沒有的曲目、版本（連同「樂譜」裡的 Drive 資料夾）與樂章，再讀出那處
+        """在譜庫新建群組要連的一處：建出還沒有的曲目、版本（create_edition，連同「樂譜」裡的 Drive 資料夾）與樂章，再讀出那處
 
-        新建的曲目以新版本為使用中的版本。建好一部分就記在 pending：中途失敗時以同一個 pending 再呼叫一次，
-        只補上缺的。
+        建好一部分就記在 pending：中途失敗時以同一個 pending 再呼叫一次，只補上缺的。
 
         Args:
             pending: 要新建的一處；上一次失敗時傳入同一個
@@ -1898,39 +1974,109 @@ class CatalogService:
 
         Raises:
             CatalogError: 寫不進去；以同一個 pending 再呼叫一次即可補齊。要新建版本卻沒設定根資料夾時為找不到；
-                要新建的曲目跟已有的一首分不出來（core/catalog_display.py 的 indistinct_piece）時為分不出來，什麼都沒建
+                要新建的曲目跟已有的一首分不出來（core/catalog_display.py 的 indistinct_piece）時為分不出來，
+                新版本的名稱不合（create_edition）時為版本要有不同的名稱，兩者都在寫入任何東西之前
         """
-        if not pending.edition_id and not pending.root_folder_id:
+        self._create_entries(pending)
+        return self.read_place(pending.edition_id, pending.movement_id, orchestra_type)
+
+    def tag_folder_as_piece(self, pending: PendingPlace) -> str:
+        """把 Drive 資料夾標記成一首曲目：新建曲目（連同作曲家），版本沿用 pending.folder_id 那個資料夾，不另外建
+
+        跟 create_place 走同一個新建操作：分不出來的曲目建不出來，中途失敗時以同一個 pending 再呼叫一次只補上缺的。
+
+        Args:
+            pending: 曲名、作曲家、編曲者、區別、版本的欄位與資料夾；上一次失敗時傳入同一個
+
+        Returns:
+            曲目 ID
+
+        Raises:
+            CatalogError: 同 create_place
+        """
+        self._create_entries(pending)
+        return pending.piece_id
+
+    def _create_entries(self, pending: PendingPlace) -> None:
+        """建出 pending 還沒有的曲目、版本與樂章，ID 記回 pending"""
+        if not pending.edition_id and not pending.root_folder_id and not pending.folder_id:
             raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
         if not pending.piece_id:
             pending.piece_id = self._create_piece(pending)
         if not pending.edition_id:
-            if not pending.folder_id:
-                parent_id, name = self._piece_folder_spot(
-                    pending.root_folder_id, pending.piece_id, pending.title, pending._scores_folder,
+            if pending._edition is None:
+                pending._edition = PendingEdition(
+                    pending.piece_id, pending.edition, pending.named, pending.root_folder_id, pending.folder_id,
                 )
-                if not pending._folder_file_id:
-                    pending._folder_file_id = self.drive_ids(1)[0]
-                folder = self.create_folder(name, parent_id, pending._folder_file_id)
-                pending.folder_id = folder.id
-            if pending._edition_rows is None:
-                pending._edition_rows = self.new_rows(
-                    SHEET_EDITIONS, [{"piece_id": pending.piece_id, "drive_folder_id": pending.folder_id}],
-                )
-            pending.edition_id = self.add_rows(pending._edition_rows)[0]
-        if pending._activate_edition:
-            self.update_record(SHEET_PIECES, pending.piece_id, {"active_edition_id": pending.edition_id})
-            pending._activate_edition = False
+            pending.edition_id = self.create_edition(pending._edition)
         if pending.new_movement and not pending.movement_id:
             if pending._movement_rows is None:
                 pending._movement_rows = self.new_movement(
                     pending.piece_id, pending.movement_number, pending.movement_name,
                 )
             pending.movement_id = self.add_rows(pending._movement_rows)[0]
-        return self.read_place(pending.edition_id, pending.movement_id, orchestra_type)
+
+    def create_edition(self, pending: PendingEdition) -> str:
+        """替曲目新建一個版本：三個入口（連線對話框、譜庫視窗的新增版本、標記為曲目）共用的新建操作
+
+        第一次送出前讀曲目與版本（一次請求）檢查名稱：曲目已有版本時，新版本要有名稱，原本沒有名稱的要在
+        pending.named 一併補上，彼此不能同名（core/catalog_display.py 的 edition_names）；不合時什麼都不寫。
+        接著依序補上原本的版本的名稱、建版本資料夾（沿用 pending.folder_id 時不建；新建的在「樂譜」裡，以曲目資料夾的
+        名稱 piece_folder_name 命名，還沒有「樂譜」時先建）、
+        新增版本列；曲目還沒有使用中的版本時，新版本設為使用中。
+
+        Args:
+            pending: 要新建的版本；上一次失敗時傳入同一個
+
+        Returns:
+            版本 ID
+
+        Raises:
+            CatalogError: 寫不進去，以同一個 pending 再呼叫一次即可補齊；名稱不合時為版本要有不同的名稱；
+                曲目已不在譜庫時為已經不在譜庫；要建資料夾卻沒設定根資料夾時為找不到
+        """
+        if not pending.folder_id and not pending.root_folder_id:
+            raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
+        if not pending._checked:
+            self._check_new_edition(pending)
+        for edition_id in list(pending.named):
+            self.update_record(SHEET_EDITIONS, edition_id, pending.named[edition_id].values())
+            del pending.named[edition_id]
+        if not pending.folder_id:
+            parent_id, name = self._piece_folder_spot(
+                pending.root_folder_id, pending.piece_id, pending._title, pending._scores_folder,
+            )
+            if not pending._folder_file_id:
+                pending._folder_file_id = self.drive_ids(1)[0]
+            pending.folder_id = self.create_folder(name, parent_id, pending._folder_file_id).id
+        if pending._rows is None:
+            pending._rows = self.new_rows(SHEET_EDITIONS, [{
+                **pending.fields.values(), "piece_id": pending.piece_id, "drive_folder_id": pending.folder_id,
+            }])
+        pending.edition_id = self.add_rows(pending._rows)[0]
+        if pending._activate:
+            self.update_record(SHEET_PIECES, pending.piece_id, {"active_edition_id": pending.edition_id})
+            pending._activate = False
+        return pending.edition_id
+
+    def _check_new_edition(self, pending: PendingEdition) -> None:
+        """讀曲目與版本，檢查新版本與要補的名稱；記下曲名、要不要設為使用中，與真的要補名稱的原本的版本"""
+        piece_rows, edition_rows = self._read_sheets(SHEET_PIECES, SHEET_EDITIONS)
+        piece = next((p for p in _models(piece_rows, SHEET_PIECES, Piece) if p.id == pending.piece_id), None)
+        if piece is None:
+            raise CatalogError(CatalogErrorKind.GONE, f"{pending.piece_id} is no longer in sheet {SHEET_PIECES}")
+        existing = [e for e in _models(edition_rows, SHEET_EDITIONS, Edition) if e.piece_id == pending.piece_id]
+        pending.named = {e.id: pending.named[e.id] for e in existing if e.id in pending.named}
+        names = {e.id: (pending.named[e.id].name if e.id in pending.named else e.edition_label) for e in existing}
+        names[NEW_EDITION] = pending.fields.name
+        if not edition_names(names).ok:
+            raise CatalogError(CatalogErrorKind.EDITION_NAME, f"editions of {pending.piece_id} need distinct names")
+        pending._title = piece.title.strip()
+        pending._activate = piece.active_edition_id not in {e.id for e in existing}
+        pending._checked = True
 
     def _create_piece(self, pending: PendingPlace) -> str:
-        """新增 pending 的曲目（作曲家以名稱找已有的，沒有就新增），回傳曲目 ID；之後要把新版本設為使用中
+        """新增 pending 的曲目（作曲家以全名或簡稱找已有的，沒有就新增），回傳曲目 ID；新版本由 create_edition 設為使用中
 
         第一次送出前先讀曲目與作曲家，跟已有的一首分不出來時丟出分不出來，什麼都不寫。
         """
@@ -1949,7 +2095,7 @@ class CatalogService:
             if pending._composer_rows is None:
                 existing = next((
                     c for c in composers or _models(self._read_sheets(SHEET_COMPOSERS)[0], SHEET_COMPOSERS, Composer)
-                    if c.name.strip() == composer
+                    if composer in (c.name.strip(), c.name_short.strip())
                 ), None)
                 if existing is not None:
                     pending.composer_id = existing.id
@@ -1962,9 +2108,7 @@ class CatalogService:
                 "title": pending.title, "composer_id": pending.composer_id, "arranger": pending.arranger,
                 "distinction": pending.distinction,
             }])
-        piece_id = self.add_rows(pending._piece_rows)[0]
-        pending._activate_edition = True
-        return piece_id
+        return self.add_rows(pending._piece_rows)[0]
 
     def _piece_folder_spot(
         self, root_folder_id: str, piece_id: str, title: str, scores: PendingRootFolder,
@@ -2104,39 +2248,6 @@ class CatalogService:
             CatalogError: 改不了
         """
         self._call(lambda: self._drive.rename_or_move(file_id, name=name))
-
-    def tag_folder_as_piece(self, folder_id: str, title: str) -> str:
-        """把 Drive 資料夾標記成一首曲目：新增指向資料夾的版本，與以它為使用中版本的曲目
-
-        先讀譜庫，已經有的就沿用：上一次中途失敗時以同樣的參數再呼叫一次，只補上缺的，不產生重複列。
-
-        Args:
-            folder_id: 資料夾的 Drive ID
-            title: 曲名
-
-        Returns:
-            曲目 ID
-
-        Raises:
-            CatalogError: 寫不進去；以同樣的參數再呼叫一次即可補齊
-        """
-        piece_rows, edition_rows = self._read_sheets(SHEET_PIECES, SHEET_EDITIONS)
-        edition = next(
-            (e for e in _models(edition_rows, SHEET_EDITIONS, Edition) if e.drive_folder_id == folder_id), None,
-        )
-        if edition is None:
-            edition_id = self.add_rows(self.new_rows(SHEET_EDITIONS, [{"drive_folder_id": folder_id}]))[0]
-            edition = Edition(id=edition_id, drive_folder_id=folder_id)
-        pieces = _models(piece_rows, SHEET_PIECES, Piece)
-        piece = next((p for p in pieces if edition.piece_id and p.id == edition.piece_id), None) or next(
-            (p for p in pieces if p.active_edition_id == edition.id), None,
-        )
-        piece_id = piece.id if piece else self.add_rows(
-            self.new_rows(SHEET_PIECES, [{"title": title, "active_edition_id": edition.id}]),
-        )[0]
-        if edition.piece_id != piece_id:
-            self.update_record(SHEET_EDITIONS, edition.id, {"piece_id": piece_id})
-        return piece_id
 
     def delete_record(self, sheet: str, record_id: str) -> None:
         """刪掉一筆紀錄（同一個 ID 有幾列就刪幾列）；請求數固定
