@@ -1067,7 +1067,7 @@ class PendingReorganize:
         self._misc = PendingRootFolder()
         self._misc_id = ""
         # 曲目 ID → 新建曲目資料夾預先要到的 ID
-        self._piece_folder_ids: Dict[str, str] = {}
+        self._piece_folder_ids: Dict[str, _EditionFolderIds] = {}
         # 還沒登記的資料夾（Drive ID）→ 登記用的新建一處，與登記好之後照規則取的名稱
         self._places: Dict[str, PendingPlace] = {}
         self._names: Dict[str, str] = {}
@@ -2623,9 +2623,7 @@ class CatalogService:
                         parents[parent] = found
         piece_folder = piece_folder_of([folder for folder, _ in folders.values()], scores, parents, taken)
         if not piece_folder:
-            if not ids.piece:
-                ids.piece = self.drive_ids(1)[0]
-            piece_folder = self.create_folder(piece_name, scores, ids.piece).id
+            piece_folder = self._create_piece_folder(piece_name, scores, ids)
         for folder, other in folders.values():
             if folder.id != piece_folder and folder.parents != (piece_folder,):
                 self._call(lambda: self._drive.rename_or_move(
@@ -2633,6 +2631,15 @@ class CatalogService:
                     remove_parents=[p for p in folder.parents if p != piece_folder],
                 ))
         return piece_folder
+
+    def _create_piece_folder(self, name: str, scores: str, ids: _EditionFolderIds) -> str:
+        """在「樂譜」裡以預先要到的 ID（ids.piece，沒有時先要一個）建曲目資料夾，回傳 ID；重送時取已建好的那個
+
+        新建版本收進曲目資料夾（_piece_folder）與整理譜庫（_reorganize_piece_folder）共用。
+        """
+        if not ids.piece:
+            ids.piece = self.drive_ids(1)[0]
+        return self.create_folder(name, scores, ids.piece).id
 
     def scores_folder(self, root_folder_id: str, pending: Optional[PendingRootFolder] = None) -> str:
         """譜庫根目錄的「樂譜」（曲目資料夾都平放在這裡）的 Drive ID；還沒有時在根資料夾建立並記進社團設定
@@ -3344,9 +3351,8 @@ class CatalogService:
         if folder_id:
             return folder_id
         scores = self._reorganize_scores(pending)
-        if piece_id not in pending._piece_folder_ids:
-            pending._piece_folder_ids[piece_id] = self.drive_ids(1)[0]
-        return self.create_folder(name, scores, pending._piece_folder_ids[piece_id]).id
+        ids = pending._piece_folder_ids.setdefault(piece_id, _EditionFolderIds())
+        return self._create_piece_folder(name, scores, ids)
 
     def _register_loose_folder(self, pending: PendingReorganize, folder_id: str, parents: Sequence[str]) -> None:
         """把還沒登記的資料夾登記為曲目（沿用這個資料夾），再搬進「樂譜」、改成照譜庫裡的曲目列取的名稱"""
