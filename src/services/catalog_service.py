@@ -13,7 +13,7 @@
 譜庫根目錄固定三樣：譜庫目錄、「樂譜」（曲目資料夾平放在這裡，名稱照 core/catalog_display.py 的 piece_folder_name）
 與「雜項」（泠靈不讀、不寫、不登記，列出資料夾時略過）。曲目只有一個版本時版本資料夾就是曲目資料夾；有第二個版本時
 各版本是曲目資料夾裡以版本名稱命名的子資料夾，原本的資料夾改名搬進去、ID 不變（create_edition 與補建資料夾的
-create_edition_folder 共用同一套規則）。兩個資料夾以社團設定記的 Drive ID 認，不靠名稱；
+create_edition_folder 共用同一套規則）。改了曲目或版本的資料而資料夾名稱因此改變時，名稱還是泠靈照改之前的資料取的資料夾跟著改名（update_piece、update_edition 存好後經 rename_folders），人取的名稱不動。兩個資料夾以社團設定記的 Drive ID 認，不靠名稱；
 還沒有時在第一次需要時建立並記進社團設定（scores_folder、misc_folder），新建譜庫目錄時三樣一起建。
 資料夾名稱照譜庫目錄標題列的語言取，不看介面語言，每台電腦取的名稱都一樣。
 
@@ -41,11 +41,13 @@ create_edition_folder 共用同一套規則）。兩個資料夾以社團設定�
     catalog.record_revert(deposit_id, done, email)   # 撤銷存入後：移除登記並寫存入紀錄（一次寫入）
     rows = catalog.new_rows(SHEET_PIECES, [{"title": "春江花月夜"}])
     ids = catalog.add_rows(rows)                     # 失敗時以同一個 rows 重送，不會重複新增
-    catalog.update_piece(piece_id, {"arranger": "彭修文"})  # 改曲目；跟另一首分不出來時丟出分不出來
+    renames = catalog.update_piece(piece_id, {"arranger": "彭修文"})  # 改曲目；跟另一首分不出來時丟出分不出來
     plan = catalog.bulk_register_plan(concert_folder_id)  # 舊譜批次登記：公演資料夾每個子資料夾一首曲目（只讀）
     result = catalog.bulk_register(PendingBulkRegister(plan, root_folder_id))  # 複製進「樂譜」並登記；失敗時以同一個重送
     edition_id = catalog.create_edition(PendingEdition(piece_id, EditionFields("乙出版社版"), named, root_id))
-    catalog.update_edition(edition_id, {"edition_label": "乙版"})  # 多版本曲目的名稱不能清空、不能同名
+    renames = catalog.update_edition(edition_id, {"edition_label": "乙版"})  # 多版本曲目的名稱不能清空、不能同名
+    if renames.error is not None:                   # 存好了，泠靈取名的資料夾沒跟著改名
+        catalog.rename_folders(renames)             # 以同一個物件再改一次
 """
 import hashlib
 import time
@@ -828,6 +830,39 @@ class _EditionFolderIds:
         self.piece = ""
         # 版本資料夾本身
         self.edition = ""
+
+
+class _FolderFollow:
+    """一個要跟著改名的資料夾：名稱是 old（照改之前的資料取的）時改成 new
+
+    Attributes:
+        folder_ids: 版本資料夾的 Drive ID
+        old: 照改之前的資料取的名稱
+        new: 照改之後的資料取的名稱
+        piece: True 時改的是曲目資料夾（版本資料夾在曲目資料夾裡時改它的上層，否則版本資料夾本身就是曲目資料夾）；
+            False 時改版本資料夾本身
+    """
+
+    def __init__(self, folder_ids: Sequence[str], old: str, new: str, piece: bool):
+        self.folder_ids = tuple(folder_ids)
+        self.old = old
+        self.new = new
+        self.piece = piece
+
+
+class FolderRenames:
+    """改了曲目或版本的資料之後，泠靈取名的資料夾跟著改名的結果（CatalogService.update_piece、update_edition 回傳）
+
+    譜庫目錄先存好才改名；改名失敗時譜庫目錄照樣存好了，error 記著錯誤，以同一個物件呼叫
+    CatalogService.rename_folders 再改一次（已經改好的資料夾名稱已不是改之前的，不會再改）。
+
+    Attributes:
+        error: 改名失敗的錯誤；都改好（或沒有要改的）時為 None
+    """
+
+    def __init__(self, follows: Sequence[_FolderFollow] = ()):
+        self.error: Optional[CatalogError] = None
+        self._follows = [follow for follow in follows if follow.folder_ids and follow.old != follow.new]
 
 
 class PendingPlace:
@@ -2000,14 +2035,19 @@ class CatalogService:
             ])
         self._call(send)
 
-    def update_piece(self, piece_id: str, values: Mapping[str, str]) -> None:
+    def update_piece(self, piece_id: str, values: Mapping[str, str]) -> FolderRenames:
         """改一首曲目的幾個欄位（譜庫視窗的曲目資訊）；改完會跟另一首分不出來時不寫
 
-        寫入前一刻讀曲目與作曲家（一次請求）找列號並檢查，再以一次寫入改給的欄位（標題列缺的欄一起補上）。
+        寫入前一刻讀曲目、作曲家與版本（一次請求）找列號並檢查，再以一次寫入改給的欄位（標題列缺的欄一起補上）。
+        存好之後，曲目資料夾的名稱（core/catalog_display.py 的 piece_folder_name，照譜庫目錄的語言）因此改變時，
+        名稱還是照改之前的資料取的曲目資料夾跟著改名（rename_folders），人取的名稱不動。
 
         Args:
             piece_id: 曲目 ID
             values: 要改的欄位與新值（欄位名稱見 SHEET_HEADERS 的曲目；作曲家寫 composer_id）
+
+        Returns:
+            資料夾跟著改名的結果；改名失敗時譜庫目錄照樣存好了，error 記著錯誤
 
         Raises:
             CatalogError: 寫不進去；曲目已經不在譜庫時為已經不在譜庫；改完跟另一首曲目的曲名、作曲家、編曲者與區別
@@ -2015,10 +2055,10 @@ class CatalogService:
         """
         headers = SHEET_HEADERS[SHEET_PIECES]
 
-        def send() -> None:
-            """讀曲目與作曲家，檢查分得出來後寫入"""
-            piece_rows, composer_rows = self._sheets.read_ranges(
-                [_whole_sheet(SHEET_PIECES), _whole_sheet(SHEET_COMPOSERS)],
+        def send() -> _FolderFollow:
+            """讀曲目、作曲家與版本，檢查分得出來後寫入；回傳曲目資料夾要怎麼跟著改名"""
+            piece_rows, composer_rows, edition_rows = self._sheets.read_ranges(
+                [_whole_sheet(SHEET_PIECES), _whole_sheet(SHEET_COMPOSERS), _whole_sheet(SHEET_EDITIONS)],
             )
             numbered = _numbered(piece_rows, SHEET_PIECES, Piece)
             row, piece = next(((row, p) for row, p in numbered if p.id == piece_id), (None, None))
@@ -2036,26 +2076,45 @@ class CatalogService:
                 (sheet_range(SHEET_PIECES, f"{_column_letter(headers.index(name))}{row}"), [[str(value)]])
                 for name, value in values.items()
             ])
-        self._call(send)
+            locale = _tables_locale(
+                {SHEET_PIECES: piece_rows, SHEET_COMPOSERS: composer_rows, SHEET_EDITIONS: edition_rows},
+            ) or LOCALE_EN
+            folder_ids = [
+                e.drive_folder_id for e in _models(edition_rows, SHEET_EDITIONS, Edition)
+                if e.piece_id == piece_id and e.drive_folder_id
+            ]
+            return _FolderFollow(
+                list(dict.fromkeys(folder_ids)), piece_folder_name(piece, composers, locale),
+                piece_folder_name(edited, composers, locale), piece=True,
+            )
+        return self.rename_folders(FolderRenames([self._call(send)]))
 
-    def update_edition(self, edition_id: str, values: Mapping[str, str]) -> None:
+    def update_edition(self, edition_id: str, values: Mapping[str, str]) -> FolderRenames:
         """改一個版本的幾個欄位（「版本管理」頁籤）；曲目有兩個以上版本時，改完沒有名稱或跟另一個同名就不寫
 
-        寫入前一刻讀版本工作表（一次請求）找列號並檢查名稱（core/catalog_display.py 的 edition_names，只看這個版本：
-        其他還沒有名稱的版本之後再補），再以一次寫入改給的欄位（標題列缺的欄一起補上）。
+        寫入前一刻讀版本工作表（一次請求，同時讀曲目的標題列認譜庫目錄的語言）找列號並檢查名稱
+        （core/catalog_display.py 的 edition_names，只看這個版本：其他還沒有名稱的版本之後再補），
+        再以一次寫入改給的欄位（標題列缺的欄一起補上）。存好之後，版本子資料夾的名稱（edition_folder_name）
+        因此改變時，名稱還是照改之前的資料取的版本資料夾跟著改名（rename_folders）；曲目只有一個版本、
+        版本資料夾就是曲目資料夾時，名稱照曲目取，不跟著版本名稱改。
 
         Args:
             edition_id: 版本 ID
             values: 要改的欄位與新值（欄位名稱見 SHEET_HEADERS 的版本；名稱是 edition_label）
+
+        Returns:
+            資料夾跟著改名的結果；改名失敗時譜庫目錄照樣存好了，error 記著錯誤
 
         Raises:
             CatalogError: 寫不進去；版本已經不在譜庫時為已經不在譜庫；名稱不合時為版本要有不同的名稱
         """
         headers = SHEET_HEADERS[SHEET_EDITIONS]
 
-        def send() -> None:
-            """讀版本，檢查名稱後寫入"""
-            rows = self._sheets.read_ranges([_whole_sheet(SHEET_EDITIONS)])[0]
+        def send() -> _FolderFollow:
+            """讀版本，檢查名稱後寫入；回傳版本資料夾要怎麼跟著改名"""
+            rows, piece_header = self._sheets.read_ranges(
+                [_whole_sheet(SHEET_EDITIONS), sheet_range(SHEET_PIECES, "1:1")],
+            )
             numbered = _numbered(rows, SHEET_EDITIONS, Edition)
             row, edition = next(((row, e) for row, e in numbered if e.id == edition_id), (None, None))
             if edition is None:
@@ -2069,7 +2128,59 @@ class CatalogService:
                 (sheet_range(SHEET_EDITIONS, f"{_column_letter(headers.index(name))}{row}"), [[str(value)]])
                 for name, value in values.items()
             ])
-        self._call(send)
+            locale = _tables_locale({SHEET_PIECES: piece_header, SHEET_EDITIONS: rows}) or LOCALE_EN
+            return _FolderFollow(
+                [edition.drive_folder_id] if edition.drive_folder_id else [],
+                edition_folder_name(edition, locale), edition_folder_name(edited, locale), piece=False,
+            )
+        return self.rename_folders(FolderRenames([self._call(send)]))
+
+    def rename_folders(self, renames: FolderRenames) -> FolderRenames:
+        """把 renames 還沒改的資料夾改名：名稱還是照改之前的資料取的才改，人取的名稱（在 Drive 上改過的、
+        原本就有的舊資料夾）不動；只改名不搬移，資料夾 ID 不變，連線與登記不斷
+
+        曲目資料夾：版本資料夾所在的資料夾就在「樂譜」裡時，它是曲目資料夾（同 create_edition 的認法），
+        否則版本資料夾本身就是曲目資料夾（曲目只有一個版本）。
+
+        Args:
+            renames: update_piece、update_edition 回傳的結果；改名失敗後以同一個物件再呼叫只補剩下的
+
+        Returns:
+            同一個物件：都改好時 error 為 None，否則記著這次的錯誤
+        """
+        try:
+            while renames._follows:
+                self._follow(renames._follows[0])
+                renames._follows.pop(0)
+            renames.error = None
+        except CatalogError as error:
+            renames.error = error
+        return renames
+
+    def _follow(self, follow: _FolderFollow) -> None:
+        """改一組資料夾的名稱：Drive 上名稱是 follow.old 的改成 follow.new"""
+        folders = [f for f in (self._live_file(folder_id) for folder_id in follow.folder_ids) if f is not None]
+        if follow.piece and folders:
+            scores = self._club_settings_with()[0].get(CLUB_SETTING_SCORES_FOLDER, "")
+            parents: Dict[str, Optional[DriveFile]] = {}
+            targets: Dict[str, DriveFile] = {}
+            for folder in folders:
+                piece_folder = None
+                for parent in folder.parents:
+                    if not scores or parent == scores:
+                        continue
+                    if parent not in parents:
+                        parents[parent] = self._live_file(parent)
+                    found = parents[parent]
+                    if found is not None and scores in found.parents:
+                        piece_folder = found
+                        break
+                target = piece_folder or folder
+                targets.setdefault(target.id, target)
+            folders = list(targets.values())
+        for folder in folders:
+            if folder.name == follow.old:
+                self.rename_file(folder.id, follow.new)
 
     def create_catalog(self, pending: PendingCatalog) -> str:
         """在譜庫資料夾建出根目錄的三樣：「樂譜」「雜項」兩個資料夾，與新的譜庫目錄（每張工作表有 pending.locale 語言的

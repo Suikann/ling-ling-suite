@@ -656,6 +656,23 @@ class TestWriteFailures(WritesTestCase):
         wait_until(lambda: self.rows(SHEET_PIECES)[0]["title"] == "春江")
         self.assertTrue(self.bar(window).isHidden())
 
+    def test_a_folder_not_renamed_after_saving_says_so_and_retry_renames_it(self):
+        window = self.open_settled()
+        info = self.open_piece(window).widget(0)
+        next(e for e in info.findChildren(QLineEdit) if e.text() == "春江花月夜").setText("春江")
+        # 第 1、2 次請求讀寫曲目，第 3 次讀曲目資料夾
+        self.google.fail_at(self.google.requests + 3, CatalogErrorKind.OFFLINE)
+        self.button(info, t("catalog.save")).click()
+        wait_until(lambda: not self.bar(window).isHidden())
+        self.idle()
+        self.assertTrue(self.bar_text(window).startswith(t("catalog.error.folder_not_renamed") + "｜連不上網路："))
+        self.assertEqual(self.rows(SHEET_PIECES)[0]["title"], "春江")
+        self.assertEqual(self.google.drive.file(self.piece_folder).name, "春江花月夜")
+        self.button(self.bar(window), "重試").click()
+        wait_until(lambda: self.google.drive.file(self.piece_folder).name == "春江")
+        self.idle()
+        self.assertTrue(self.bar(window).isHidden())
+
     def test_retrying_an_add_whose_response_was_lost_adds_one_row(self):
         window = self.open_settled()
         performances = self.open_piece(window).widget(2)

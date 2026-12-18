@@ -68,7 +68,7 @@ from core.catalog_sync import Decision, SyncField, SyncItem, SyncOutcome
 from core.voice_suggestions import VoiceCandidates
 from services.activity_log import ActivityLog
 from services.catalog_service import (
-    CatalogService, PendingEdition, PendingEditionFolder, PendingPlace, PendingRootFolder, PendingRows,
+    CatalogService, FolderRenames, PendingEdition, PendingEditionFolder, PendingPlace, PendingRootFolder, PendingRows,
 )
 from services.club_settings_service import ClubSettingsService
 from services.deposit_revert_service import RevertOutcome
@@ -383,7 +383,7 @@ class CatalogWindow(QMainWindow):
         self._toolbar.addWidget(new_folder_btn)
         self._toolbar.addSeparator()
         refresh_btn = QPushButton(t("catalog.toolbar.refresh"))
-        refresh_btn.clicked.connect(self._refresh_all)
+        refresh_btn.clicked.connect(lambda: self._refresh_all())
         self._toolbar.addWidget(refresh_btn)
         section_map_btn = QPushButton(t("catalog.sections.title"))
         section_map_btn.clicked.connect(lambda: self._show_section_map(self._orchestra_type))
@@ -490,8 +490,12 @@ class CatalogWindow(QMainWindow):
         label.setStyleSheet("color: gray; font-size: 14px;")
         return label
 
-    def _refresh_all(self):
-        """經譜庫服務重新讀取曲目清單、作曲家與「樂譜」裡還沒登記的資料夾；用過的聲部名稱記進自動完成的候選來源"""
+    def _refresh_all(self, then: Callable[[], None] = lambda: None):
+        """經譜庫服務重新讀取曲目清單、作曲家與「樂譜」裡還沒登記的資料夾；用過的聲部名稱記進自動完成的候選來源
+
+        Args:
+            then: 讀到、填好之後呼叫（例如再顯示收起的提示列）
+        """
         root_id = self._prefs.get(CATALOG_ROOT_FOLDER_ID_KEY) or ""
 
         def on_done(overview: CatalogOverview):
@@ -508,6 +512,7 @@ class CatalogWindow(QMainWindow):
             self._unregistered_bar.setVisible(bool(self._unregistered))
             self._fill_list()
             self._remember_club_settings()
+            then()
 
         def unreadable():
             """讀不到：曲目清單換成「讀不到」"""
@@ -517,7 +522,7 @@ class CatalogWindow(QMainWindow):
             self._list_pane.setCurrentIndex(1)
 
         self._read(
-            lambda catalog: catalog.overview(root_id, self._orchestra_type), on_done, unreadable, self._refresh_all,
+            lambda catalog: catalog.overview(root_id, self._orchestra_type), on_done, unreadable, lambda: self._refresh_all(),
         )
 
     def _remember_club_settings(self):
@@ -997,9 +1002,31 @@ class CatalogWindow(QMainWindow):
         def save(catalog: CatalogService):
             """新的作曲家先新增，再寫曲目的欄位（分不出來時譜庫服務不寫）"""
             new_composer = add_composer(catalog)[0] if not composer_id and composer_text else composer_id
-            catalog.update_piece(piece.id, {**values, "composer_id": new_composer})
+            return catalog.update_piece(piece.id, {**values, "composer_id": new_composer})
+        title = self._piece_text(piece)
         self._write(
-            t("catalog.save"), save, lambda _result: self._refresh_all(), piece_title=self._piece_text(piece),
+            t("catalog.save"), save,
+            lambda renames: self._refresh_all(lambda: self._report_renames(renames, title)), piece_title=title,
+        )
+
+    def _report_renames(self, renames: FolderRenames, piece_title: str):
+        """存好之後資料夾沒跟著改名時，頂端提示列告訴譜務；按「重試」只再改名，改好後重新讀取
+
+        Args:
+            renames: 譜庫服務存好時回傳的改名結果
+            piece_title: 存的是哪首曲目，記進詳細資料與紀錄檔
+        """
+        if renames.error is None:
+            return
+        action = t("catalog.action.rename_folder")
+        self._error_bar.show_failure(
+            t("catalog.error.folder_not_renamed"),
+            CatalogFailure.from_error(renames.error, action, piece_title=piece_title),
+            lambda: self._write(
+                action, lambda catalog: catalog.rename_folders(renames),
+                lambda again: self._refresh_all(lambda: self._report_renames(again, piece_title)),
+                piece_title=piece_title,
+            ),
         )
 
     def _delete_piece(self, piece: Piece):
@@ -1126,10 +1153,14 @@ class CatalogWindow(QMainWindow):
             "year": year_w.text().strip(),
             "notes": notes_w.text().strip(),
         }
+        title = self._piece_title(original.piece_id)
+
+        def saved(renames: FolderRenames):
+            """存好了：重新顯示曲目；資料夾沒跟著改名時說明"""
+            self._show_piece_detail(original.piece_id)
+            self._report_renames(renames, title)
         self._write(
-            t("catalog.save"), lambda catalog: catalog.update_edition(original.id, values),
-            lambda _result: self._show_piece_detail(original.piece_id),
-            piece_title=self._piece_title(original.piece_id),
+            t("catalog.save"), lambda catalog: catalog.update_edition(original.id, values), saved, piece_title=title,
         )
 
     def _set_active_edition(self, piece: Piece, edition_id: str):
