@@ -139,8 +139,9 @@ class TestCreatePlace(LinkTestCase):
         self.assertEqual(piece["active_edition_id"], edition["id"])
         folder = self.google.drive.file(edition["drive_folder_id"])
         scores = self.google.drive.file(folder.parents[0])
-        self.assertEqual((folder.name, folder.mime_type), ("將軍令（彭修文）", DRIVE_FOLDER_MIME))
-        self.assertEqual((scores.name, scores.parents), ("樂譜", (self.root,)))
+        # 夾具的譜庫目錄是英文標題列，資料夾名稱照譜庫目錄的語言
+        self.assertEqual((folder.name, folder.mime_type), ("將軍令 (彭修文)", DRIVE_FOLDER_MIME))
+        self.assertEqual((scores.name, scores.parents), ("Scores", (self.root,)))
         movement = next(r for r in records(self.google, SHEET_MOVEMENTS) if r["piece_id"] == piece["id"])
         self.assertEqual((movement["movement_number"], movement["name"]), ("2", "點將"))
         self.assertEqual((place.edition_id, place.movement_id), (edition["id"], movement["id"]))
@@ -192,7 +193,7 @@ class TestCreatePlace(LinkTestCase):
         self.assertEqual(len(records(self.google, SHEET_COMPOSERS)), 1)
         self.assertEqual(len(records(self.google, SHEET_EDITIONS)), 2)
         self.assertEqual(len(records(self.google, SHEET_MOVEMENTS)), 2)
-        self.assertEqual([f.name for f in self.google.drive.children(self.root)], ["樂譜"])
+        self.assertEqual([f.name for f in self.google.drive.children(self.root)], ["Scores"])
         scores = self.google.drive.children(self.root)[0].id
         self.assertEqual(len(self.google.drive.children(scores)), 1)
 
@@ -205,7 +206,7 @@ class TestCreatePlace(LinkTestCase):
             with self.assertRaises(CatalogError):
                 self.catalog.create_place(pending, OrchestraType.CHINESE)
         place = self.catalog.create_place(pending, OrchestraType.CHINESE)
-        self.assertEqual([f.name for f in self.google.drive.children(self.root)], ["樂譜"])
+        self.assertEqual([f.name for f in self.google.drive.children(self.root)], ["Scores"])
         scores = self.google.drive.children(self.root)[0].id
         self.assertEqual([f.name for f in self.google.drive.children(scores)], ["將軍令"])
         edition = next(r for r in records(self.google, SHEET_EDITIONS) if r["id"] == place.edition_id)

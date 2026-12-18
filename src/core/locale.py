@@ -13,6 +13,7 @@
     label_text = t("menu.file")
     status = t("status.imported_files", count=5)
     template = localized(DEFAULT_MASTER_TEMPLATE, DEFAULT_MASTER_TEMPLATE_EN)
+    folder = t_in("zh_TW", "catalog.folder.scores")   # 不看介面語言，照指定的語言
 """
 import os
 from typing import Dict, FrozenSet, List, Optional, Tuple, TypeVar
@@ -2599,7 +2600,7 @@ def get_keys(locale_code: str) -> FrozenSet[str]:
 
 
 def t(key: str, **kwargs) -> str:
-    """取得翻譯字串
+    """取得目前介面語言的翻譯字串
 
     字串裡的 {trash}、{Trash} 換成這個平台的系統回收處稱呼（後者首字母大寫），不必由呼叫端傳入。
 
@@ -2610,7 +2611,21 @@ def t(key: str, **kwargs) -> str:
     Returns:
         翻譯後的字串，找不到時回傳鍵名本身
     """
-    strings = _STRINGS.get(_current_locale, _STRINGS[LOCALE_ZH_TW])
+    return t_in(_current_locale, key, **kwargs)
+
+
+def t_in(locale_code: str, key: str, **kwargs) -> str:
+    """取得指定語言的翻譯字串，不看目前的介面語言（例如譜庫資料夾的名稱照譜庫目錄的語言取）
+
+    Args:
+        locale_code: 語言代碼；沒有這個語言時用繁體中文
+        key: 點分階層鍵名
+        **kwargs: 用於 str.format_map() 的參數
+
+    Returns:
+        翻譯後的字串，找不到時回傳鍵名本身（{trash} 的替換同 t）
+    """
+    strings = _STRINGS.get(locale_code, _STRINGS[LOCALE_ZH_TW])
     text = strings.get(key)
     if text is None:
         fallback = _STRINGS[LOCALE_ZH_TW]

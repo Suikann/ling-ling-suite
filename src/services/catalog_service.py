@@ -12,6 +12,7 @@
 譜庫根目錄固定三樣：譜庫目錄、「樂譜」（曲目資料夾平放在這裡，名稱照 core/catalog_display.py 的 piece_folder_name）
 與「雜項」（泠靈不讀、不寫、不登記，列出資料夾時略過）。兩個資料夾以社團設定記的 Drive ID 認，不靠名稱；
 還沒有時在第一次需要時建立並記進社團設定（scores_folder、misc_folder），新建譜庫目錄時三樣一起建。
+資料夾名稱照譜庫目錄標題列的語言取，不看介面語言，每台電腦取的名稱都一樣。
 
 網路請求會卡住呼叫的執行緒，UI 要在背景執行緒呼叫。
 
@@ -57,7 +58,7 @@ from core.catalog_display import composer_name, indistinct_piece, piece_folder_n
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_headers import catalog_header_locale, header_locale, header_row, localized_sheets
 from core.constants import CATALOG_ROOT_FOLDER_ID_KEY, LOCALE_EN, OrchestraType
-from core.locale import t
+from core.locale import t_in
 from core.voice_suggestions import ranked_by_usage
 from core.catalog_models import (
     CatalogOverview, CatalogPlace, Composer, DepositLogEntry, DriveFile, DriveRevision, Edition, EditionFiles,
@@ -102,6 +103,11 @@ def drive_literal(value: str) -> str:
 
 # 社團設定工作表的兩欄（SHEET_HEADERS 的欄位鍵）
 _CLUB_KEY, _CLUB_VALUE = SHEET_HEADERS[SHEET_CLUB_SETTINGS]
+# 根目錄的「樂譜」「雜項」：社團設定的鍵對資料夾名稱的字串鍵（名稱照譜庫目錄的語言取），依建立的順序
+_ROOT_FOLDER_NAMES = {
+    CLUB_SETTING_SCORES_FOLDER: "catalog.folder.scores",
+    CLUB_SETTING_MISC_FOLDER: "catalog.folder.misc",
+}
 
 
 def _random_id() -> str:
@@ -799,7 +805,7 @@ class CatalogService:
         """
         if not root_folder_id:
             raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
-        settings, (pieces_rows, composer_rows, edition_rows, part_rows) = self._club_settings_with(
+        settings, (pieces_rows, composer_rows, edition_rows, part_rows), _ = self._club_settings_with(
             SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS,
         )
         self._misc_folder_id = settings.get(CLUB_SETTING_MISC_FOLDER, "")
@@ -916,23 +922,28 @@ class CatalogService:
             return None
         return PUBLISHING_PLATFORM_NAMES.get(settings[CLUB_SETTING_PUBLISHING_PLATFORM])
 
-    def _club_settings_with(self, *sheets: str) -> Tuple[Dict[str, str], List[List[List[str]]]]:
-        """讀社團設定的鍵與值，連同 sheets 這幾張工作表的全部列（列出工作表名稱一次、讀一次，共兩次請求）
+    def _club_settings_with(self, *sheets: str) -> Tuple[Dict[str, str], List[List[List[str]]], str]:
+        """讀社團設定的鍵與值，連同 sheets 這幾張工作表的全部列與譜庫目錄的語言（列出工作表名稱一次、讀一次，共兩次請求）
+
+        sheets 沒有曲目工作表時，同一個請求多讀它的標題列認語言。
 
         Returns:
             （社團設定的鍵對值，鍵與值都去掉前後空白，同一個鍵寫了幾列時取第一列；沒有這張工作表時為空。
-            sheets 各工作表的全部列，依 sheets 的順序）
+            sheets 各工作表的全部列，依 sheets 的順序。
+            譜庫目錄標題列的語言，認不出時同 _Batch 寫標題時的英文）
         """
-        present = SHEET_CLUB_SETTINGS in self._call(self._sheets.sheet_titles)
-        ranges = [_whole_sheet(sheet) for sheet in sheets]
-        if present:
-            ranges.append(sheet_range(SHEET_CLUB_SETTINGS, "A:B"))
-        values = self._call(lambda: self._sheets.read_ranges(ranges)) if ranges else []
+        titles = set(self._call(self._sheets.sheet_titles))
+        extra = [sheet for sheet in (SHEET_CLUB_SETTINGS, SHEET_PIECES) if sheet in titles and sheet not in sheets]
+        ranges = [_whole_sheet(sheet) for sheet in sheets] + [
+            sheet_range(sheet, "A:B" if sheet == SHEET_CLUB_SETTINGS else "1:1") for sheet in extra
+        ]
+        values = self._call(lambda: self._sheets.read_ranges(ranges))
+        read = dict(zip(list(sheets) + extra, values))
         settings: Dict[str, str] = {}
-        for row in values[len(sheets):][0] if present else []:
+        for row in read.get(SHEET_CLUB_SETTINGS, []):
             if row and row[0].strip():
                 settings.setdefault(row[0].strip(), row[1].strip() if len(row) > 1 else "")
-        return settings, values[:len(sheets)]
+        return settings, values[:len(sheets)], _tables_locale(read) or LOCALE_EN
 
     def link_targets(self) -> LinkTargets:
         """讀群組連線時可以挑的曲目、版本與樂章，連同用過的聲部名稱與作曲家（一次請求）
@@ -1828,16 +1839,13 @@ class CatalogService:
         if not pending.spreadsheet_id:
             if not pending._folder_ids:
                 pending._folder_ids = self.drive_ids(2)
-            folders = [
-                (CLUB_SETTING_SCORES_FOLDER, t("catalog.folder.scores")),
-                (CLUB_SETTING_MISC_FOLDER, t("catalog.folder.misc")),
-            ]
-            for file_id, (_, name) in zip(pending._folder_ids, folders):
+            folders = list(zip(_ROOT_FOLDER_NAMES, pending._folder_ids))
+            for key, file_id in folders:
                 if file_id not in pending._made:
-                    self.create_folder(name, pending.folder_id, file_id)
+                    self.create_folder(t_in(pending.locale, _ROOT_FOLDER_NAMES[key]), pending.folder_id, file_id)
                     pending._made.add(file_id)
             sheets = {sheet: [header_row(sheet, pending.locale)] for sheet in SHEET_HEADERS}
-            sheets[SHEET_CLUB_SETTINGS] += [[key, file_id] for file_id, (key, _) in zip(pending._folder_ids, folders)]
+            sheets[SHEET_CLUB_SETTINGS] += [[key, file_id] for key, file_id in folders]
             pending.spreadsheet_id = self._call(lambda: self._sheets.create_spreadsheet(pending.name, sheets))
         self.move_file(self._call(lambda: self._drive.get_file(pending.spreadsheet_id)), pending.folder_id)
         return pending.spreadsheet_id
@@ -1971,13 +1979,10 @@ class CatalogService:
             title: 譜庫裡已經沒有這首曲目時用的名稱
             scores: 建「樂譜」用的 ID；上一次失敗時傳入同一個
         """
-        settings, (piece_rows, composer_rows) = self._club_settings_with(SHEET_PIECES, SHEET_COMPOSERS)
+        settings, (piece_rows, composer_rows), locale = self._club_settings_with(SHEET_PIECES, SHEET_COMPOSERS)
         piece = next((p for p in _models(piece_rows, SHEET_PIECES, Piece) if p.id == piece_id), Piece(title=title))
-        name = piece_folder_name(piece, _models(composer_rows, SHEET_COMPOSERS, Composer))
-        parent_id = self._root_folder(
-            CLUB_SETTING_SCORES_FOLDER, t("catalog.folder.scores"), root_folder_id, scores, settings,
-        )
-        return parent_id, name
+        name = piece_folder_name(piece, _models(composer_rows, SHEET_COMPOSERS, Composer), locale)
+        return self._root_folder(CLUB_SETTING_SCORES_FOLDER, root_folder_id, scores, settings, locale), name
 
     def scores_folder(self, root_folder_id: str, pending: Optional[PendingRootFolder] = None) -> str:
         """譜庫根目錄的「樂譜」（曲目資料夾都平放在這裡）的 Drive ID；還沒有時在根資料夾建立並記進社團設定
@@ -1991,10 +1996,9 @@ class CatalogService:
         Raises:
             CatalogError: 讀不到或建不起來；以同一個 pending 再呼叫一次即可補齊
         """
-        settings = self._club_settings_with()[0]
+        settings, _, locale = self._club_settings_with()
         return self._root_folder(
-            CLUB_SETTING_SCORES_FOLDER, t("catalog.folder.scores"), root_folder_id, pending or PendingRootFolder(),
-            settings,
+            CLUB_SETTING_SCORES_FOLDER, root_folder_id, pending or PendingRootFolder(), settings, locale,
         )
 
     def misc_folder(self, root_folder_id: str, pending: Optional[PendingRootFolder] = None) -> str:
@@ -2009,17 +2013,17 @@ class CatalogService:
         Raises:
             CatalogError: 讀不到或建不起來；以同一個 pending 再呼叫一次即可補齊
         """
-        settings = self._club_settings_with()[0]
+        settings, _, locale = self._club_settings_with()
         self._misc_folder_id = self._root_folder(
-            CLUB_SETTING_MISC_FOLDER, t("catalog.folder.misc"), root_folder_id, pending or PendingRootFolder(),
-            settings,
+            CLUB_SETTING_MISC_FOLDER, root_folder_id, pending or PendingRootFolder(), settings, locale,
         )
         return self._misc_folder_id
 
     def _root_folder(
-        self, key: str, name: str, root_folder_id: str, pending: PendingRootFolder, settings: Mapping[str, str],
+        self, key: str, root_folder_id: str, pending: PendingRootFolder, settings: Mapping[str, str], locale: str,
     ) -> str:
-        """社團設定 key 記的資料夾還在就用它；沒有記或已經不在時在根資料夾以預先要到的 ID 建立，再記進社團設定"""
+        """社團設定 key 記的資料夾還在就用它；沒有記或已經不在時在根資料夾以預先要到的 ID 建立（名稱照譜庫目錄的
+        語言 locale），再記進社團設定"""
         recorded = settings.get(key, "")
         if recorded and self._live_file(recorded) is not None:
             return recorded
@@ -2027,7 +2031,7 @@ class CatalogService:
             raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
         if not pending.file_id:
             pending.file_id = self.drive_ids(1)[0]
-        folder = self.create_folder(name, root_folder_id, pending.file_id)
+        folder = self.create_folder(t_in(locale, _ROOT_FOLDER_NAMES[key]), root_folder_id, pending.file_id)
         self._record_club_setting(key, folder.id)
         return folder.id
 

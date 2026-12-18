@@ -10,26 +10,34 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core.catalog_constants import SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PIECES
+from core.catalog_constants import SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_PIECES
+from core.catalog_headers import header_row
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
-from core.constants import LOCALE_ZH_TW, OrchestraType
+from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
+from core.locale import get_locale, set_locale
 from fake_google_catalog import ROOT, FakeGoogle
 from services.catalog_service import CatalogService, PendingCatalog, PendingPlace, PendingRootFolder
 from test_catalog_link import records
-from test_catalog_service import add_row, empty_catalog
+from test_catalog_service import add_row
 
 # 社團設定裡記「樂譜」與「雜項」資料夾 ID 的鍵
 SCORES_KEY = "樂譜資料夾"
 MISC_KEY = "雜項資料夾"
 
 
+def catalog_in(google: FakeGoogle, locale: str) -> None:
+    """在假 Google 建出只有標題列的譜庫目錄，標題列是 locale 的語言"""
+    for sheet in SHEET_HEADERS:
+        google.sheets.create_tab(sheet, [header_row(sheet, locale)])
+
+
 class FoldersTestCase(unittest.TestCase):
-    """假 Google 裡有譜庫根資料夾與只有標題列的譜庫目錄"""
+    """假 Google 裡有譜庫根資料夾與只有中文標題列的譜庫目錄"""
 
     def setUp(self):
         self.google = FakeGoogle()
-        empty_catalog(self.google)
+        catalog_in(self.google, LOCALE_ZH_TW)
         self.root = self.google.drive.add_folder("譜庫")
         self.catalog = self.another_computer()
 
@@ -147,6 +155,34 @@ class TestPieceFolderName(FoldersTestCase):
         add_row(self.google, SHEET_PIECES, id="p1", title="春江花月夜", arranger="秦鵬章")
         folder = self.new_piece(title="春江花月夜", piece_id="p1")
         self.assertEqual((folder.name, folder.parents), ("春江花月夜（秦鵬章 編曲）", (self.settings()[SCORES_KEY],)))
+
+
+class TestCatalogLanguage(FoldersTestCase):
+    """資料夾名稱照譜庫目錄的標題語言取，不看這台電腦的介面語言：每台電腦、每個人取的名稱都一樣"""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(set_locale, get_locale())
+
+    def test_an_english_interface_names_folders_of_a_chinese_catalog_in_chinese(self):
+        set_locale(LOCALE_EN)
+        folder = self.new_piece(title="花好月圓", arranger="彭修文")
+        self.assertEqual(folder.name, "花好月圓（彭修文 編曲）")
+        self.assertEqual(self.google.drive.file(folder.parents[0]).name, "樂譜")
+        self.assertEqual(self.google.drive.file(self.catalog.misc_folder(self.root)).name, "雜項")
+
+    def test_a_chinese_interface_names_folders_of_an_english_catalog_in_english(self):
+        set_locale(LOCALE_ZH_TW)
+        catalog_in(self.google, LOCALE_EN)
+        folder = self.new_piece(title="花好月圓", arranger="彭修文")
+        self.assertEqual(folder.name, "花好月圓 (arr. 彭修文)")
+        self.assertEqual(self.google.drive.file(folder.parents[0]).name, "Scores")
+        self.assertEqual(self.google.drive.file(self.catalog.misc_folder(self.root)).name, "Misc")
+
+    def test_a_new_catalog_names_its_folders_in_the_language_of_its_headers(self):
+        set_locale(LOCALE_ZH_TW)
+        self.catalog.create_catalog(PendingCatalog("Catalog", self.root, LOCALE_EN))
+        self.assertEqual(self.names_in(self.root), ["Catalog", "Misc", "Scores"])
 
 
 class TestMiscFolder(FoldersTestCase):

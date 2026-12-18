@@ -12,17 +12,18 @@ indistinct_piece 找出跟要新建或改成的曲目分不出來的那首（新
 
 曲目資料夾的名稱也在這裡（piece_folder_name），括號裡的寫法跟顯示文字相同，只是不論有沒有同名一律加上：
 「花好月圓（彭修文 編曲）」、原創作品「展覽會之畫（穆索斯基）」，都沒有時只有曲名。泠靈建、改名或整理曲目資料夾都經它。
+資料夾名稱照譜庫目錄的語言（標題列的語言）取，不看介面語言，每台電腦、每個人取的名稱都一樣，比對「是不是泠靈取的名稱」才準。
 
 使用範例：
     from core.catalog_display import indistinct_piece, piece_folder_name, piece_text
     label = piece_text(piece, targets.pieces, targets.composers)   # 「展覽會之畫（拉威爾 編曲）」
     clash = indistinct_piece("展覽會之畫", "穆索斯基", "拉威爾", "", pieces, composers)  # 分不出來的那首或 None
-    name = piece_folder_name(piece, composers)                     # 「展覽會之畫（穆索斯基）」
+    name = piece_folder_name(piece, composers, LOCALE_ZH_TW)       # 「展覽會之畫（穆索斯基）」
 """
 from typing import Optional, Sequence
 
 from core.catalog_models import Composer, Piece
-from core.locale import t
+from core.locale import get_locale, t_in
 
 
 def _key(text: str) -> str:
@@ -56,31 +57,33 @@ def piece_text(piece: Piece, pieces: Sequence[Piece], composers: Sequence[Compos
     """
     title = piece.title.strip()
     namesake = any(other.id != piece.id and _key(other.title) == _key(title) for other in pieces)
-    return _with_details(piece, composers) if namesake else title
+    return _with_details(piece, composers, get_locale()) if namesake else title
 
 
-def piece_folder_name(piece: Piece, composers: Sequence[Composer]) -> str:
+def piece_folder_name(piece: Piece, composers: Sequence[Composer], locale: str) -> str:
     """曲目資料夾的名稱：「曲名（編曲者 編曲）」，沒有編曲者時「曲名（作曲家）」，都沒有時只有曲名；有區別時加在括號裡
 
     Args:
         piece: 曲目
         composers: 作曲家工作表的全部作曲家（作曲家寫簡稱，沒有簡稱時全名）
+        locale: 譜庫目錄的語言（標題列的語言），不是介面語言
 
     Returns:
         資料夾名稱
     """
-    return _with_details(piece, composers)
+    return _with_details(piece, composers, locale)
 
 
-def _with_details(piece: Piece, composers: Sequence[Composer]) -> str:
-    """曲名加上括號裡的編曲者（沒有時作曲家）與區別；兩者都沒有時只有曲名"""
+def _with_details(piece: Piece, composers: Sequence[Composer], locale: str) -> str:
+    """曲名加上括號裡的編曲者（沒有時作曲家）與區別，括號與連接詞照 locale 的語言；兩者都沒有時只有曲名"""
     title = piece.title.strip()
     arranger = piece.arranger.strip()
-    origin = t("catalog.piece.arranged_by", name=arranger) if arranger else composer_name(piece, composers)
+    origin = t_in(locale, "catalog.piece.arranged_by", name=arranger) if arranger else composer_name(piece, composers)
     details = [text for text in (origin, piece.distinction.strip()) if text]
     if not details:
         return title
-    return t("catalog.piece.display", title=title, detail=t("catalog.piece.detail_separator").join(details))
+    separator = t_in(locale, "catalog.piece.detail_separator")
+    return t_in(locale, "catalog.piece.display", title=title, detail=separator.join(details))
 
 
 def indistinct_piece(
