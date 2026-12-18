@@ -312,6 +312,15 @@ class TestDriveUploads(unittest.TestCase):
         self.assertIn("/files/generateIds", http.request_sequence[0][0])
         self.assertEqual(sent_query(http, 0)["count"], ["2"])
 
+    def test_copies_a_file_with_the_given_id_into_the_folder_in_one_request(self):
+        http = HttpMockSequence([ok(self.FILE)])
+        file = GoogleDrive(http=http).copy("src-1", "gen-1", "琵琶.pdf", "d1")
+        self.assertEqual((file.id, file.parents, file.md5), ("gen-1", ("d1",), "abc"))
+        self.assertIn("/files/src-1/copy", http.request_sequence[0][0])
+        self.assertEqual(http.request_sequence[0][1], "POST")
+        self.assertEqual(sent_body(http, 0), {"id": "gen-1", "name": "琵琶.pdf", "parents": ["d1"]})
+        self.assertEqual(len(http.request_sequence), 1)
+
     def test_uploads_with_the_given_id_in_one_multipart_request(self):
         http = HttpMockSequence([ok(self.FILE)])
         file = GoogleDrive(http=http).upload("gen-1", "琵琶.pdf", "d1", b"%PDF small")

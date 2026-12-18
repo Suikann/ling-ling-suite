@@ -60,6 +60,8 @@ SHEET_HEADERS = {
     SHEET_EDITIONS: [
         "id", "piece_id", "publisher", "edition_label",
         "catalog_number", "year", "drive_folder_id", "notes",
+        # 新增的欄只加在後面：舊譜批次登記時複製來源的公演子資料夾（再登記同一個資料夾時接著補，不重複登記）
+        "source_folder_id",
     ],
     SHEET_MOVEMENTS: [
         "id", "piece_id", "movement_number", "name",
@@ -118,6 +120,7 @@ SHEET_HEADER_NAMES_ZH = {
     SHEET_EDITIONS: {
         "id": "編號", "piece_id": "曲目編號", "publisher": "出版社", "edition_label": "版本標籤",
         "catalog_number": "出版目錄號", "year": "年份", "drive_folder_id": "Drive 資料夾 ID", "notes": "備註",
+        "source_folder_id": "複製來源資料夾 ID",
     },
     SHEET_MOVEMENTS: {
         "id": "編號", "piece_id": "曲目編號", "movement_number": "樂章序號", "name": "樂章名稱",

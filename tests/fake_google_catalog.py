@@ -10,7 +10,7 @@
 試算表照 Google 的行為：讀取時每列結尾的空格與結尾的空列不回傳；batchUpdate 全成或全不成；
 範圍的工作表不存在時整個請求失敗。Drive 解析查詢字串裡的字串值（反斜線跳脫），沒跳脫好的查詢會失敗；根資料夾照 Drive 有別名 root，
 請求裡的 root 都當成根資料夾，回應的 parents 與取根資料夾得到的是它真正的 ID（ROOT）；檔案的每次內容是一個版本，
-以預先要到的 ID 建檔重送時回 409（已經存在）；可以讓某個檔下載時內容壞掉（corrupt_downloads）；
+以預先要到的 ID 建檔或複製重送時回 409（已經存在），複製時可以排定第 N 次失敗（fail_copy）；可以讓某個檔下載時內容壞掉（corrupt_downloads）；
 舊版本可以設成永久保留（keepForever），也可以扮演 Drive 清掉了某個舊版本（purge_revision）。
 
 使用範例：
@@ -383,6 +383,9 @@ class FakeDrive:
         # 第幾次建資料夾要丟出的錯誤（fail_create_folder）與已經建了幾次
         self._folder_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
         self._folders_created = 0
+        # 第幾次複製要丟出的錯誤（fail_copy）與已經複製了幾次
+        self._copy_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
+        self._copies = 0
         # 下載時內容壞掉的檔（corrupt_downloads）
         self._corrupt: set = set()
         self.page_size = 100
@@ -443,6 +446,10 @@ class FakeDrive:
     def fail_create_folder(self, number: int, kind: CatalogErrorKind, applied: bool = False) -> None:
         """第 number 次建資料夾（create_folder，從 1 起算）丟出 kind 類的錯誤；applied 時照常建好之後才丟出（回應沒收到）"""
         self._folder_failures[number] = (kind, applied)
+
+    def fail_copy(self, number: int, kind: CatalogErrorKind, applied: bool = False) -> None:
+        """第 number 次複製（copy，從 1 起算）丟出 kind 類的錯誤；applied 時照常複製之後才丟出（回應沒收到）"""
+        self._copy_failures[number] = (kind, applied)
 
     def corrupt_downloads(self, file_id: str) -> None:
         """之後下載這個檔收到的內容跟它的 md5Checksum 不符（扮演傳輸途中壞掉）"""
@@ -515,6 +522,21 @@ class FakeDrive:
             if _real_id(parent) != ROOT:
                 self._item(parent)
             return self._items[self._add(name, DRIVE_PDF_MIME, parent, content, self._claim(file_id))].as_file()
+        return self._google.request(handle)
+
+    def copy(self, source_id: str, file_id: str, name: str, parent: str) -> DriveFile:
+        """以預先要到的 ID 把檔複製到 parent 裡（內容是原檔目前的內容，原檔不動）；那個 ID 已有檔案時回 409"""
+        self._copies += 1
+        if self._copies in self._copy_failures:
+            kind, applied = self._copy_failures.pop(self._copies)
+            self._google.fail_at(self._google.requests + 1, kind, applied=applied)
+
+        def handle():
+            """確認原檔與上層資料夾存在後建立複本"""
+            source = self._item(source_id)
+            if _real_id(parent) != ROOT:
+                self._item(parent)
+            return self._items[self._add(name, source.mime_type, parent, source.content, self._claim(file_id))].as_file()
         return self._google.request(handle)
 
     def update_content(

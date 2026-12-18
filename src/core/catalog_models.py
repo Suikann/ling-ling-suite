@@ -65,6 +65,8 @@ class Edition:
     year: str = ""
     drive_folder_id: str = ""
     notes: str = ""
+    # 舊譜批次登記時複製來源的公演子資料夾（不是批次登記的、舊的譜庫目錄沒有這欄時空白）
+    source_folder_id: str = ""
 
 
 @dataclass(frozen=True)

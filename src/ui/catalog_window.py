@@ -24,6 +24,7 @@ services/download_service.py 下載並核對 MD5）：在背景執行，狀態�
 按「撤回」後在等待中撤回、寫一列「撤回」，寫出結果並重新讀取列表。按「收回…」同樣先登入，在等待中讀出收回的預覽
 （services/recall_service.py）、開收回對話框（ui/publish_recall_dialog.py），按「收回」或「勾選的不收回」後在等待中
 收回或寫「不收回」，寫出結果並重新讀取列表。
+工具列的「舊譜批次登記…」選一個公演資料夾，確認對照表後複製進譜庫並登記（ui/bulk_register_dialog.py）。
 工具列的「聲部組對照」在右側面板開聲部組對照的編輯器（ui/section_map_editor.py），按儲存才寫入，
 寫入走存檔寫回的同一套比對，被別人改過時開衝突畫面（ui/catalog_conflict_dialog.py）選邊。
 讀到總覽（連上譜庫）後另在背景讀社團設定，把啟用的發譜平台記在偏好設定（services/club_settings_service.py），
@@ -326,7 +327,7 @@ class CatalogWindow(QMainWindow):
             self._catalog = None
 
     def _build_ui(self):
-        """排出工具列（新增資料夾、重新整理、聲部組對照、發譜紀錄、搜尋）、錯誤提示列、左邊的樹狀清單與右邊的詳細面板、狀態列"""
+        """排出工具列（新增資料夾、重新整理、聲部組對照、舊譜批次登記、發譜紀錄、搜尋）、錯誤提示列、左邊的樹狀清單與右邊的詳細面板、狀態列"""
         self._toolbar = QToolBar()
         self._toolbar.setMovable(False)
         self.addToolBar(self._toolbar)
@@ -340,6 +341,9 @@ class CatalogWindow(QMainWindow):
         section_map_btn = QPushButton(t("catalog.sections.title"))
         section_map_btn.clicked.connect(lambda: self._show_section_map(self._orchestra_type))
         self._toolbar.addWidget(section_map_btn)
+        bulk_register_btn = QPushButton(t("bulk.button"))
+        bulk_register_btn.clicked.connect(self._register_old_scores)
+        self._toolbar.addWidget(bulk_register_btn)
         if self._retracter is not None:
             publish_log_btn = QPushButton(t("publish_log.button"))
             publish_log_btn.clicked.connect(self._show_publish_log)
@@ -384,6 +388,13 @@ class CatalogWindow(QMainWindow):
         self._download_cancel_btn.clicked.connect(lambda: self._downloading.cancel())
         self._download_cancel_btn.setVisible(False)
         self._status_bar.addPermanentWidget(self._download_cancel_btn)
+
+    def _register_old_scores(self):
+        """工具列的「舊譜批次登記…」：選公演資料夾、確認對照表後複製進譜庫並登記（ui/bulk_register_dialog.py），做完重新讀取"""
+        from ui.bulk_register_dialog import register_old_scores
+        register_old_scores(
+            self, self._error_bar, self._connected, self._prefs.get(CATALOG_ROOT_FOLDER_ID_KEY) or "", self._refresh_all,
+        )
 
     @staticmethod
     def _unreadable_label() -> QLabel:

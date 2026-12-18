@@ -180,6 +180,22 @@ class DrivePort(Protocol):
             CatalogError: 上傳失敗；file_id 已經有檔案時（重送）為已經存在
         """
 
+    def copy(self, source_id: str, file_id: str, name: str, parent: str) -> DriveFile:
+        """以預先要到的 ID 把一個檔複製到 parent 裡（files.copy）；複本歸譜庫帳號所有，原檔不動
+
+        Args:
+            source_id: 要複製的檔（譜庫帳號看得到的，例如分享給它的別人的檔）
+            file_id: 複本的 ID，預先以 generate_ids 要到
+            name: 複本的名稱
+            parent: 複本所在的資料夾
+
+        Returns:
+            複本（含 md5Checksum 與 headRevisionId）
+
+        Raises:
+            CatalogError: 複製失敗；file_id 已經有檔案時（重送）為已經存在，看不到原檔時為找不到
+        """
+
     def update_content(
         self, file_id: str, content: bytes, name: str = "", add_parent: str = "", remove_parents: Sequence[str] = (),
     ) -> DriveFile:

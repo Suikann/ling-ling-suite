@@ -73,7 +73,7 @@ _HUAXIA_REASON_KEYS = {
 
 
 
-def _extract_folder_id(text: str) -> str:
+def extract_folder_id(text: str) -> str:
     """從網址或純 ID 中擷取資料夾 ID；我的雲端硬碟的網址為根資料夾的別名"""
     text = text.strip()
     match = re.search(r'/folders/([a-zA-Z0-9_-]+)', text)
@@ -393,7 +393,7 @@ class CatalogSettingsDialog(QDialog):
 
         資料夾寫的是根資料夾的別名時先換成真正的 ID 填回欄位，存起來的才比對得到檔案的 parents。
         """
-        folder_id = _extract_folder_id(self._folder_entry.text())
+        folder_id = extract_folder_id(self._folder_entry.text())
         if not folder_id:
             return
         self._show_folder_status(t("catalog.loading"), "gray")
@@ -512,7 +512,7 @@ class CatalogSettingsDialog(QDialog):
         """
         spreadsheet_id = self._spreadsheet_id
         changed = spreadsheet_id != (self._prefs.get(CATALOG_SPREADSHEET_ID_KEY) or "")
-        self._prefs.set(CATALOG_ROOT_FOLDER_ID_KEY, _extract_folder_id(self._folder_entry.text()))
+        self._prefs.set(CATALOG_ROOT_FOLDER_ID_KEY, extract_folder_id(self._folder_entry.text()))
         self._prefs.set(CATALOG_SPREADSHEET_ID_KEY, spreadsheet_id)
         if changed:
             self._club_settings.forget()

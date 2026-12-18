@@ -303,6 +303,12 @@ class GoogleDrive(_Gateway):
             fields=_DRIVE_ONE_FILE_FIELDS,
         )))
 
+    def copy(self, source_id: str, file_id: str, name: str, parent: str) -> DriveFile:
+        """以指定 ID 把檔複製到 parent 裡（files.copy）"""
+        return _drive_file(self._execute(self._api.files().copy(
+            fileId=source_id, body={"id": file_id, "name": name, "parents": [parent]}, fields=_DRIVE_ONE_FILE_FIELDS,
+        )))
+
     def update_content(
         self, file_id: str, content: bytes, name: str = "", add_parent: str = "", remove_parents: Sequence[str] = (),
     ) -> DriveFile:
