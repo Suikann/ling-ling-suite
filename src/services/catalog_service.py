@@ -13,7 +13,7 @@
 譜庫根目錄固定三樣：譜庫目錄、「樂譜」（曲目資料夾平放在這裡，名稱照 core/catalog_display.py 的 piece_folder_name）
 與「雜項」（泠靈不讀、不寫、不登記，列出資料夾時略過）。曲目只有一個版本時版本資料夾就是曲目資料夾；有第二個版本時
 各版本是曲目資料夾裡以版本名稱命名的子資料夾，原本的資料夾改名搬進去、ID 不變（create_edition 與補建資料夾的
-create_edition_folder 共用同一套規則）。改了曲目或版本的資料而資料夾名稱因此改變時，名稱還是泠靈照改之前的資料取的資料夾跟著改名（update_piece、update_edition 存好後經 rename_folders），人取的名稱不動。兩個資料夾以社團設定記的 Drive ID 認，不靠名稱；
+create_edition_folder、舊譜批次登記共用同一套規則 _place_edition_folder）。改了曲目或版本的資料而資料夾名稱因此改變時，名稱還是泠靈照改之前的資料取的資料夾跟著改名（update_piece、update_edition 存好後經 rename_folders），人取的名稱不動。兩個資料夾以社團設定記的 Drive ID 認，不靠名稱；
 還沒有時在第一次需要時建立並記進社團設定（scores_folder、misc_folder），新建譜庫目錄時三樣一起建。
 資料夾名稱照譜庫目錄標題列的語言取，不看介面語言，每台電腦取的名稱都一樣。
 整理譜庫（reorganize_plan、reorganize）把舊資料夾整理成這個樣子：先只讀算出計畫（規則在 core/catalog_reorganize.py），
@@ -2538,13 +2538,10 @@ class CatalogService:
     def _edition_folder(
         self, root_folder_id: str, piece_id: str, title: str, edition: Edition, ids: _EditionFolderIds,
     ) -> str:
-        """建版本 edition 的 Drive 資料夾，回傳它的 ID：新建版本與補建資料夾共用的唯一規則
+        """讀好譜庫目錄後建版本 edition 的 Drive 資料夾，回傳它的 ID（新建版本與補建資料夾用）
 
-        讀曲目、作曲家、版本與社團設定一次請求（先列出工作表名稱），還沒有「樂譜」時建立並記進社團設定。
-        曲目沒有別的版本時，版本資料夾就是曲目資料夾：建在「樂譜」裡，以 piece_folder_name 命名。
-        有別的版本時，版本資料夾是曲目資料夾裡以版本名稱命名的子資料夾（edition_folder_name）；曲目資料夾還沒有時
-        在「樂譜」裡建立，別的版本現有的資料夾（原本就是曲目資料夾的那一個）改名成它的版本名稱、搬進去，裡面的檔不動，
-        資料夾 ID 不變。每一步都以預先要到的 ID 或 Drive 現況判斷做過沒有，中途失敗時以同一個 ids 再呼叫只補缺的。
+        讀曲目、作曲家、版本與社團設定一次請求（先列出工作表名稱），還沒有「樂譜」時建立並記進社團設定，
+        再照 _place_edition_folder 的規則建。中途失敗時以同一個 ids 再呼叫只補缺的。
 
         Args:
             root_folder_id: 譜庫根資料夾的 Drive ID
@@ -2556,11 +2553,40 @@ class CatalogService:
         settings, (piece_rows, composer_rows, edition_rows), locale = self._club_settings_with(
             SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS,
         )
-        piece = next((p for p in _models(piece_rows, SHEET_PIECES, Piece) if p.id == piece_id), Piece(title=title))
-        piece_name = piece_folder_name(piece, _models(composer_rows, SHEET_COMPOSERS, Composer), locale)
+        piece = next(
+            (p for p in _models(piece_rows, SHEET_PIECES, Piece) if p.id == piece_id), Piece(id=piece_id, title=title),
+        )
         scores = self._root_folder(CLUB_SETTING_SCORES_FOLDER, root_folder_id, ids.scores, settings, locale)
-        editions = _models(edition_rows, SHEET_EDITIONS, Edition)
-        others = [e for e in editions if e.piece_id == piece_id and (not edition.id or e.id != edition.id)]
+        return self._place_edition_folder(
+            scores, root_folder_id, piece, edition, _models(edition_rows, SHEET_EDITIONS, Edition),
+            _models(composer_rows, SHEET_COMPOSERS, Composer), locale, ids,
+        )
+
+    def _place_edition_folder(
+        self, scores: str, root_folder_id: str, piece: Piece, edition: Edition, editions: Sequence[Edition],
+        composers: Sequence[Composer], locale: str, ids: _EditionFolderIds,
+    ) -> str:
+        """照讀好的譜庫目錄建版本 edition 的資料夾，回傳它的 ID：版本資料夾放哪裡、叫什麼的唯一規則
+
+        _edition_folder（新建版本、補建資料夾）讀好後呼叫它；舊譜批次登記先寫好登記、以寫入後讀到的譜庫目錄呼叫它。
+        曲目沒有別的版本時，版本資料夾就是曲目資料夾：建在「樂譜」裡，以 piece_folder_name 命名。
+        有別的版本時，版本資料夾是曲目資料夾裡以版本名稱命名的子資料夾（edition_folder_name）；曲目資料夾還沒有時
+        在「樂譜」裡建立，別的版本現有的資料夾（原本就是曲目資料夾的那一個）改名成它的版本名稱、搬進去，裡面的檔不動，
+        資料夾 ID 不變（_piece_folder）。資料夾以 ids.edition（沒有時先要一個）建立；每一步都以預先要到的 ID 或
+        Drive 現況判斷做過沒有，重送不建第二個。
+
+        Args:
+            scores: 「樂譜」的 Drive ID
+            root_folder_id: 譜庫根資料夾的 Drive ID
+            piece: 版本所屬的曲目（譜庫裡已經沒有時只有 ID 與曲名）
+            edition: 要建資料夾的版本（新建時還沒有 ID，只看名稱與出版社）
+            editions: 版本工作表的全部版本
+            composers: 作曲家工作表的全部作曲家
+            locale: 譜庫目錄的語言（資料夾名稱照它取）
+            ids: 預先要到的 ID；上一次失敗時傳入同一個
+        """
+        piece_name = piece_folder_name(piece, composers, locale)
+        others = [e for e in editions if e.piece_id == piece.id and (not edition.id or e.id != edition.id)]
         if not others:
             parent_id, name = scores, piece_name
         else:
@@ -2897,11 +2923,11 @@ class CatalogService:
 
         做法同存入譜庫，先寫登記再動 Drive：複本、曲目資料夾與子資料夾的 ID 先一次要齊，以一次試算表寫入新增每首的曲目
         （作曲家以全名或簡稱找已有的，沒有就新增）、版本（資料夾是預先要到的 ID，記下複製來源資料夾）與分譜列（認出的聲部
-        與總譜，登記預先要到的複本 ID 與檔名，不填人數），再在「樂譜」裡以曲目資料夾的名稱（piece_folder_name）建資料夾、
+        與總譜，登記預先要到的複本 ID 與檔名，不填人數），再以寫入後讀到的譜庫目錄照新建版本同一套規則
+        （_place_edition_folder）建版本資料夾：新的曲目在「樂譜」裡以曲目資料夾的名稱（piece_folder_name）建，
         照原本的子資料夾一份一份複製。認不出的 PDF 照樣複製、不登記，之後在版本頁登記。內容相同而跳過的檔不複製、不登記。
         收成譜庫曲目另一個版本的（song.edition_of）不新增曲目：同一次寫入新增版本列（名稱、出版社、年份）並補上原本的
-        版本的名稱（名稱規則同新建版本），版本資料夾照新建版本同一套規則（_edition_folder：曲目資料夾裡以版本名稱命名的
-        子資料夾，原本的資料夾改名收進去）。勾了「有弓法」的，新版本的備註欄寫「有弓法」。
+        版本的名稱（名稱規則同新建版本），版本資料夾是曲目資料夾裡以版本名稱命名的子資料夾（原本的資料夾改名收進去）。勾了「有弓法」的，新版本的備註欄寫「有弓法」。
 
         Args:
             pending: 要做的；上一次失敗或取消時傳入同一個
@@ -2930,23 +2956,18 @@ class CatalogService:
         copied = 0
         scores = ""
         for song in pending.songs:
-            edition = editions[song.edition_id]
-            if () not in song.target_folders and any(
-                e.piece_id == edition.piece_id and e.id != edition.id for e in editions.values()
-            ):
-                ids = pending._edition_folders.setdefault(song.folder.id, _EditionFolderIds())
-                ids.scores, ids.edition = pending._scores, song.target_folder_id
-                song.target_folders[()] = self._edition_folder(
-                    pending.root_folder_id, edition.piece_id, song.title, edition, ids,
-                )
-            elif () not in song.target_folders:
+            if () not in song.target_folders:
                 if not scores:
                     scores = self._root_folder(
                         CLUB_SETTING_SCORES_FOLDER, pending.root_folder_id, pending._scores, settings, locale,
                     )
-                piece = pieces.get(edition.piece_id, Piece(title=song.title))
-                name = piece_folder_name(piece, composers, locale)
-                song.target_folders[()] = self.create_folder(name, scores, song.target_folder_id).id
+                edition = editions[song.edition_id]
+                ids = pending._edition_folders.setdefault(song.folder.id, _EditionFolderIds())
+                ids.scores, ids.edition = pending._scores, song.target_folder_id
+                piece = pieces.get(edition.piece_id, Piece(id=edition.piece_id, title=song.title))
+                song.target_folders[()] = self._place_edition_folder(
+                    scores, pending.root_folder_id, piece, edition, list(editions.values()), composers, locale, ids,
+                )
             for file in song.remaining:
                 if should_stop():
                     return BulkResult(sum(song.done for song in pending.songs), copied, stopped=True)
