@@ -7,8 +7,10 @@
 譜庫那處現在的登記與 Drive 上的檔決定每份檔的動作（plan_group）。讀檔、算 MD5 與碰 Google 在
 services/deposit_service.py 與譜庫服務。
 
-放在 Drive 的哪裡：版本資料夾就是群組的資料夾，底下的子資料夾與本機相同。本機的檔在輸出位置下依命名格式放
-（core/naming.py），開啟子資料夾輸出時，群組的子資料夾那一層不帶到 Drive，分譜資料夾、聲部組資料夾照帶。
+放在 Drive 的哪裡：連到整首的群組放在版本資料夾，連到樂章的放在版本資料夾下的樂章資料夾（movement_folder_name），
+底下的子資料夾與本機相同。本機的檔在輸出位置下依命名格式放（core/naming.py），開啟子資料夾輸出時，
+群組的子資料夾那一層不帶到 Drive，分譜資料夾、聲部組資料夾照帶。之前存入時直接放在版本資料夾的樂章檔，
+重新存入時照下面的規則搬進樂章資料夾。
 
 每份檔的動作（DepositAction）：
 - 聲部已登記了 Drive 上還在的檔：MD5 相同、檔名與資料夾也相同就跳過；MD5 相同但檔名或資料夾不同就搬移；
@@ -27,7 +29,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
-from core.catalog_models import DriveFile
+from core.catalog_models import DriveFile, Movement
 from core.models import CatalogLink, Group, Project
 from core.naming import UnsafeFolderNameError, is_named_at, name_group, settings_for
 from core.paths import name_key
@@ -62,6 +64,11 @@ class DepositBlock(Enum):
     CATALOG_ONLY = "catalog_only"    # 檔都只在譜庫，本機沒有
     NO_FOLDER = "no_folder"          # 版本沒有 Drive 資料夾
     PLACE_GONE = "place_gone"        # 連到的那處（版本或樂章）已不在譜庫
+
+
+def movement_folder_name(movement: Movement) -> str:
+    """樂章在版本資料夾下的資料夾名稱：編號加名稱（例如「1 江樓鐘鼓」），沒有名稱時只有編號；兩者都沒有時用樂章 ID"""
+    return " ".join(part for part in (movement.movement_number.strip(), movement.name.strip()) if part) or movement.id
 
 
 def folder_key(folders: Sequence[str]) -> Tuple[str, ...]:
@@ -133,6 +140,7 @@ class PlaceFiles:
         folders: 版本資料夾與底下的子資料夾：比對鍵（folder_key）→ 資料夾 ID；版本資料夾本身的鍵是空的
         files: 各資料夾裡的 PDF：比對鍵 → 檔
         claimed: 分譜工作表任何一列（不限這處）登記了的 Drive 檔案 ID
+        movement_folder: 這處的檔放在版本資料夾下的哪個樂章資料夾（movement_folder_name）；整首為空字串
     """
     edition_id: str
     movement_id: str
@@ -142,6 +150,7 @@ class PlaceFiles:
     folders: Dict[Tuple[str, ...], str] = field(default_factory=dict)
     files: Dict[Tuple[str, ...], List[DriveFile]] = field(default_factory=dict)
     claimed: FrozenSet[str] = frozenset()
+    movement_folder: str = ""
 
     def registered_file(self, voice: str) -> Optional[DriveFile]:
         """聲部（總譜為 SCORE_VOICE）已登記、Drive 上還在的檔；以同一聲部的規則比對"""
@@ -293,7 +302,7 @@ def plan_group(
         place: 群組連到的那處現在的樣子；群組不存入時可以是 None
 
     Returns:
-        群組的計畫；整個群組不存入時沒有動作（版本沒有 Drive 資料夾時原因改為 NO_FOLDER）
+        群組的計畫，連到樂章時每份檔的子資料夾前面多一層樂章資料夾；整個群組不存入時沒有動作（版本沒有 Drive 資料夾時原因改為 NO_FOLDER）
     """
     if sources.block is not None or place is None:
         return GroupDeposit(sources, [], place)
@@ -302,6 +311,8 @@ def plan_group(
     items = []
     for source in sources.sources:
         md5, size = local[source.local_path]
+        if place.movement_folder:
+            source = replace(source, folders=(place.movement_folder, *source.folders))
         items.append(DepositItem(source, md5, size, *_action(source, md5, place)))
     return GroupDeposit(sources, items, place)
 

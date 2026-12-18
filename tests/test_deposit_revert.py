@@ -165,7 +165,7 @@ class TestRegisteredExisting(RevertTestCase):
     """那次登記的是 Drive 上原有、內容相同的同名檔：只移除登記，檔留在 Drive 上"""
 
     def test_only_the_registration_is_removed(self):
-        parts_folder = self.google.drive.add_folder("分譜", self.folder)
+        parts_folder = self.google.drive.add_folder("分譜", self.movement_folder())
         existing = self.google.drive.add_file("琵琶.pdf", parts_folder, "琵琶".encode())
         deposit_id = self.archive()
         self.assertEqual(self.registered_ids()["琵琶"], existing)
@@ -339,10 +339,10 @@ class TestOnlyCopy(RevertTestCase):
         self.assertEqual(outcome.completed, 3)
 
     def test_removing_only_registrations_needs_no_local_copy(self):
-        parts_folder = self.google.drive.add_folder("分譜", self.folder)
+        parts_folder = self.google.drive.add_folder("分譜", self.movement_folder())
         self.google.drive.add_file("琵琶.pdf", parts_folder, "琵琶".encode())
         self.google.drive.add_file("二胡 I.pdf", parts_folder, "二胡 I".encode())
-        self.google.drive.add_file("總譜.pdf", self.folder, b"score")
+        self.google.drive.add_file("總譜.pdf", self.movement_folder(), b"score")
         deposit_id = self.archive()
         preview, outcome = self.revert(deposit_id, local=LocalProject.of(Project(), ()))
         self.assertIsNone(preview.groups[0].block)

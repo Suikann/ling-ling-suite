@@ -59,7 +59,7 @@ from core.catalog_sync import (
     CurrentPlace, Decision, ItemReview, PlaceReview, PlaceWrite, SyncField, SyncItem, SyncOutcome, Verdict, WriteSource,
     final_voices, review_items, value_text,
 )
-from core.deposit import SCORE_VOICE, DepositRecord, PlaceFiles, folder_key
+from core.deposit import SCORE_VOICE, DepositRecord, PlaceFiles, folder_key, movement_folder_name
 from core.deposit_revert import UNREGISTERING, RevertFile, RevertPlace, RevertReading, needs_revisions
 from core.log_entry import now_text
 from core.models import Headcount
@@ -1130,7 +1130,7 @@ class CatalogService:
         return outcome
 
     def place_files(self, places: Sequence[Tuple[str, str]]) -> Dict[Tuple[str, str], PlaceFiles]:
-        """讀各處（版本、樂章）的聲部與已登記的檔，以及版本資料夾裡的子資料夾與 PDF（存入、清除本機檔案、下載回原位共用）
+        """讀各處（版本、樂章）的聲部與已登記的檔、樂章資料夾的名稱，以及版本資料夾裡的子資料夾與 PDF（存入、清除本機檔案、下載回原位共用）
 
         試算表只讀一次，請求數不隨聲部數增加；Drive 每個版本資料夾與底下的每個子資料夾各列一次，
         登記的檔不在版本資料夾裡時另取一次中繼資料。登記的檔已不在 Drive 或在垃圾桶裡時當成沒登記。
@@ -1146,7 +1146,7 @@ class CatalogService:
         """
         edition_rows, movement_rows, part_rows = self._read_sheets(SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS)
         editions = {edition.id: edition for edition in _models(edition_rows, SHEET_EDITIONS, Edition)}
-        movements = {movement.id for movement in _models(movement_rows, SHEET_MOVEMENTS, Movement)}
+        movements = {movement.id: movement for movement in _models(movement_rows, SHEET_MOVEMENTS, Movement)}
         parts = _numbered(part_rows, SHEET_PARTS, Part)
         claimed = frozenset(part.drive_file_id.strip() for _, part in parts if part.drive_file_id.strip())
         trees: Dict[str, Tuple[Dict[Tuple[str, ...], str], Dict[Tuple[str, ...], List[DriveFile]]]] = {}
@@ -1178,7 +1178,7 @@ class CatalogService:
                     registered.append((voice, file))
             result[(edition_id, movement_id)] = PlaceFiles(
                 edition_id, movement_id, folder_id, [part.instrument_name for _, part in voices], registered,
-                folders, files, claimed,
+                folders, files, claimed, movement_folder_name(movements[movement_id]) if movement_id else "",
             )
         return result
 

@@ -212,33 +212,35 @@ class TestDownloadToFolder(DownloadTestCase):
         outcome = self.download(keep_folders=True)
         self.assertIsNone(outcome.error)
         self.assertEqual(self.downloaded(), {
-            "總譜.pdf": b"score", "分譜/二胡 I.pdf": "二胡 I".encode(), "分譜/琵琶.pdf": "琵琶".encode(),
+            "1 江樓鐘鼓/總譜.pdf": b"score",
+            "1 江樓鐘鼓/分譜/二胡 I.pdf": "二胡 I".encode(),
+            "1 江樓鐘鼓/分譜/琵琶.pdf": "琵琶".encode(),
         })
 
     def test_chosen_files_go_straight_into_the_folder(self):
-        chosen = [pdf for pdf in self.pdfs() if pdf.path.startswith("分譜/")]
+        chosen = [pdf for pdf in self.pdfs() if pdf.path.startswith("1 江樓鐘鼓/分譜/")]
         self.download(keep_folders=False, pdfs=chosen)
         self.assertEqual(self.downloaded(), {"二胡 I.pdf": "二胡 I".encode(), "琵琶.pdf": "琵琶".encode()})
 
     def test_a_same_named_file_with_the_same_content_is_skipped(self):
-        os.makedirs(self.destination)
-        with open(os.path.join(self.destination, "總譜.pdf"), "wb") as f:
+        os.makedirs(os.path.join(self.destination, "1 江樓鐘鼓"))
+        with open(os.path.join(self.destination, "1 江樓鐘鼓", "總譜.pdf"), "wb") as f:
             f.write(b"score")
         outcome = self.download(keep_folders=True)
         self.assertEqual([os.path.basename(item.target) for item in outcome.skipped], ["總譜.pdf"])
         self.assertEqual(len(outcome.saved), 2)
-        self.assertNotIn("總譜 (1).pdf", self.downloaded())
+        self.assertNotIn("1 江樓鐘鼓/總譜 (1).pdf", self.downloaded())
 
     def test_a_same_named_file_with_different_content_gets_a_suffix_and_downloading_again_adds_nothing(self):
-        os.makedirs(self.destination)
-        with open(os.path.join(self.destination, "總譜.pdf"), "wb") as f:
+        os.makedirs(os.path.join(self.destination, "1 江樓鐘鼓"))
+        with open(os.path.join(self.destination, "1 江樓鐘鼓", "總譜.pdf"), "wb") as f:
             f.write(b"my own score")
         self.download(keep_folders=True)
         again = self.download(keep_folders=True)
         found = self.downloaded()
-        self.assertEqual(found["總譜.pdf"], b"my own score")
-        self.assertEqual(found["總譜 (1).pdf"], b"score")
-        self.assertNotIn("總譜 (2).pdf", found)
+        self.assertEqual(found["1 江樓鐘鼓/總譜.pdf"], b"my own score")
+        self.assertEqual(found["1 江樓鐘鼓/總譜 (1).pdf"], b"score")
+        self.assertNotIn("1 江樓鐘鼓/總譜 (2).pdf", found)
         self.assertEqual((len(again.saved), len(again.skipped)), (0, 3))
 
     def test_drive_folder_names_cannot_lead_outside_the_chosen_folder(self):

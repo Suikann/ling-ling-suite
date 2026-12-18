@@ -380,6 +380,9 @@ class FakeDrive:
         # 第幾次上傳要丟出的錯誤（fail_upload）與已經上傳了幾次
         self._upload_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
         self._uploads = 0
+        # 第幾次建資料夾要丟出的錯誤（fail_create_folder）與已經建了幾次
+        self._folder_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
+        self._folders_created = 0
         # 下載時內容壞掉的檔（corrupt_downloads）
         self._corrupt: set = set()
         self.page_size = 100
@@ -437,6 +440,10 @@ class FakeDrive:
         """第 number 次上傳（upload，從 1 起算）丟出 kind 類的錯誤；applied 時照常上傳之後才丟出（回應沒收到）"""
         self._upload_failures[number] = (kind, applied)
 
+    def fail_create_folder(self, number: int, kind: CatalogErrorKind, applied: bool = False) -> None:
+        """第 number 次建資料夾（create_folder，從 1 起算）丟出 kind 類的錯誤；applied 時照常建好之後才丟出（回應沒收到）"""
+        self._folder_failures[number] = (kind, applied)
+
     def corrupt_downloads(self, file_id: str) -> None:
         """之後下載這個檔收到的內容跟它的 md5Checksum 不符（扮演傳輸途中壞掉）"""
         self._corrupt.add(file_id)
@@ -473,6 +480,11 @@ class FakeDrive:
 
     def create_folder(self, name: str, parent: str, file_id: str = "") -> DriveFile:
         """在 parent 裡建立資料夾；給了 file_id 時以它為 ID（那個 ID 已有檔案時回 409）"""
+        self._folders_created += 1
+        if self._folders_created in self._folder_failures:
+            kind, applied = self._folder_failures.pop(self._folders_created)
+            self._google.fail_at(self._google.requests + 1, kind, applied=applied)
+
         def handle():
             """確認上層資料夾存在後建立"""
             if _real_id(parent) != ROOT:
