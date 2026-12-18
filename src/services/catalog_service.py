@@ -73,8 +73,8 @@ from core.bulk_register import (
     recognize_files, song_key, song_title,
 )
 from core.catalog_display import (
-    NEW_EDITION, composer_name, edition_folder_name, edition_names, indistinct_piece, link_edition_text,
-    piece_folder_name, piece_text,
+    NEW_EDITION, composer_name, current_edition_names, edition_folder_name, edition_names, indistinct_piece,
+    link_edition_text, piece_folder_name, piece_text,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_reorganize import (
@@ -2399,7 +2399,7 @@ class CatalogService:
             raise CatalogError(CatalogErrorKind.GONE, f"{pending.piece_id} is no longer in sheet {SHEET_PIECES}")
         existing = [e for e in _models(edition_rows, SHEET_EDITIONS, Edition) if e.piece_id == pending.piece_id]
         pending.named = {e.id: pending.named[e.id] for e in existing if e.id in pending.named}
-        names = {e.id: (pending.named[e.id].name if e.id in pending.named else e.edition_label) for e in existing}
+        names = current_edition_names(existing, pending.named)
         names[NEW_EDITION] = pending.fields.name
         if not edition_names(names).ok:
             raise CatalogError(CatalogErrorKind.EDITION_NAME, f"editions of {pending.piece_id} need distinct names")

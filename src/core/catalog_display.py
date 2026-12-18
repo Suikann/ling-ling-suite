@@ -29,9 +29,9 @@ indistinct_piece 找出跟要新建或改成的曲目分不出來的那首（新
     check = edition_names({"e1": "甲出版社版", NEW_EDITION: ""})   # check.missing == (NEW_EDITION,)
 """
 from dataclasses import dataclass
-from typing import Collection, Mapping, Optional, Sequence, Tuple
+from typing import Collection, Dict, Mapping, Optional, Sequence, Tuple
 
-from core.catalog_models import Composer, Edition, Movement, Piece
+from core.catalog_models import Composer, Edition, EditionFields, Movement, Piece
 from core.locale import get_locale, t, t_in
 
 # edition_names 裡要新建、還沒有 ID 的那個版本
@@ -205,6 +205,14 @@ class EditionNames:
     def ok(self) -> bool:
         """每個要有名稱的都有，也沒有同名"""
         return not self.missing and not self.same
+
+
+def current_edition_names(editions: Sequence[Edition], named: Mapping[str, EditionFields]) -> Dict[str, str]:
+    """各版本要拿去檢查的名稱（版本 ID → 名稱）：named 裡這次要補上的名稱優先，否則版本工作表的名稱
+
+    新建版本、批次登記收成另一個版本與版本欄位的畫面都以它組出 edition_names 的 names，再加上新版本的名稱。
+    """
+    return {e.id: (named[e.id].name if e.id in named else e.edition_label) for e in editions}
 
 
 def edition_names(names: Mapping[str, str], checked: Optional[Collection[str]] = None) -> EditionNames:

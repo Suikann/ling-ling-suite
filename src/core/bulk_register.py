@@ -32,7 +32,9 @@ from enum import Enum
 from typing import Dict, Iterable, List, Mapping, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_PIECES
-from core.catalog_display import NEW_EDITION, EditionNames, edition_names, indistinct_piece, text_key
+from core.catalog_display import (
+    NEW_EDITION, EditionNames, current_edition_names, edition_names, indistinct_piece, text_key,
+)
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import Composer, DriveFile, Edition, EditionFields, Part, Piece
 from core.constants import OTHER_SECTION, OrchestraType
@@ -263,12 +265,17 @@ def song_edition_names(plan: BulkPlan, song: BulkSong) -> EditionNames:
     if not song.edition_of:
         return EditionNames()
     existing = [e for e in plan.editions if e.piece_id == song.edition_of]
-    names = {e.id: (song.named[e.id].name if e.id in song.named else e.edition_label) for e in existing}
-    for other in plan.chosen:
-        if other is not song and other.edition_of == song.edition_of:
-            names[f"batch:{other.folder.id}"] = other.edition.name
+    names = current_edition_names(existing, song.named)
+    names.update(_batch_names(
+        other for other in plan.chosen if other is not song and other.edition_of == song.edition_of
+    ))
     names[NEW_EDITION] = song.edition.name
     return edition_names(names, {NEW_EDITION, *(e.id for e in existing)})
+
+
+def _batch_names(songs: Iterable[BulkSong]) -> Dict[str, str]:
+    """同一次收成同一首另一個版本的曲目，各自新版本的名稱（鍵是「batch:」加公演裡的子資料夾 ID，不跟版本 ID 撞）"""
+    return {f"batch:{song.folder.id}": song.edition.name for song in songs}
 
 
 def song_key(song: BulkSong) -> Tuple[str, str, str, str]:
@@ -294,8 +301,8 @@ def bulk_named_editions(
         targeting = [song for song in songs if song.edition_of == piece_id]
         for song in targeting:
             named.update({e.id: song.named[e.id] for e in existing if e.id in song.named})
-        names = {e.id: (named[e.id].name if e.id in named else e.edition_label) for e in existing}
-        names.update({f"batch:{song.folder.id}": song.edition.name for song in targeting})
+        names = current_edition_names(existing, named)
+        names.update(_batch_names(targeting))
         if not edition_names(names).ok:
             raise CatalogError(CatalogErrorKind.EDITION_NAME, f"editions of {piece_id} need distinct names")
     return named

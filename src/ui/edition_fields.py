@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
-from core.catalog_display import NEW_EDITION, EditionNames, edition_names
+from core.catalog_display import NEW_EDITION, EditionNames, current_edition_names, edition_names
 from core.catalog_models import Edition, EditionFields
 from core.constants import INVALID_FIELD_STYLE, INVALID_TEXT_STYLE
 from core.locale import t
@@ -127,8 +127,7 @@ class EditionFieldsWidget(QWidget):
 
     def _check(self) -> EditionNames:
         """以各版本的名稱檢查（core/catalog_display.py 的 edition_names）"""
-        named = self.named()
-        names = {e.id: (named[e.id].name if e.id in named else e.edition_label) for e in self._editions}
+        names = current_edition_names(self._editions, self.named())
         names[NEW_EDITION] = self._new.name.text()
         return edition_names(names)
 
