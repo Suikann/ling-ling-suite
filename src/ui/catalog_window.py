@@ -9,7 +9,8 @@
 編制的寫法與搜尋的比對在 core/catalog_list.py。
 曲目資訊可以改編曲者與區別；改到跟另一首曲目分不出來（同名、作曲家與編曲者都相同）時區別欄標紅框、不送出。
 曲目寫成曲目的顯示文字（core/catalog_display.py 的 piece_text，同名時加上區別），版本寫成版本的顯示文字（edition_text）。
-「標記為曲目」先開小對話框填曲名、作曲家、編曲者（分不出來時要填區別）與版本的出版社、年份，沿用原本的資料夾。
+選到還沒登記的資料夾時，下方面板填曲名、作曲家、編曲者（分不出來時要填區別）與版本的出版社、年份後按「標記為曲目」，
+沿用原本的資料夾；琥珀色列上的「標記為曲目」選到那個資料夾、游標移到曲名欄。
 「版本管理」頁籤的「新增版本」開小對話框（ui/edition_fields.py 的 NewEditionDialog，跟連線對話框的新建版本是同一組欄位），
 經譜庫服務的同一個新建操作建出版本與它的 Drive 資料夾；曲目有兩個以上版本時，儲存不能把版本名稱清空或改成同名，
 名稱欄標紅框、不送出。
@@ -46,7 +47,7 @@ from PySide6.QtWidgets import (
     QTextEdit, QDialog, QDialogButtonBox, QFileDialog, QInputDialog,
     QListWidget, QAbstractItemView, QHeaderView, QFrame, QScrollArea,
 )
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor
 from core.constants import (
     CATALOG_ROOT_FOLDER_ID_KEY, CATALOG_SPREADSHEET_ID_KEY, DEFAULT_ORCHESTRA_TYPE, INVALID_FIELD_STYLE,
@@ -197,6 +198,8 @@ class CatalogWindow(QMainWindow):
         self._selected_key: Optional[Tuple[str, str]] = None
         self._show_unregistered = False
         self._current_detail: Optional[PieceDetail] = None
+        # 選到還沒登記的資料夾時，下方面板裡標記為曲目的欄位
+        self._tag_form: Optional[_TagFolderForm] = None
         self._composers: List[Composer] = []
         self._tasks = CatalogTasks(self)
         # 讀社團設定另用一組：它不顯示載入中，也不讓其他讀取以為還有東西在跑
@@ -591,7 +594,7 @@ class CatalogWindow(QMainWindow):
         self._list.setItem(row, 0, _cell(folder.name, color=_UNREGISTERED_FG, bold=True))
         self._list.setItem(row, 1, _cell(t("catalog.list.not_registered"), color=_UNREGISTERED_FG))
         tag_btn = QPushButton(t("catalog.drive.tag_as_piece"))
-        tag_btn.clicked.connect(lambda _=False, f=folder: self._tag_folder_as_piece(f.id, f.name))
+        tag_btn.clicked.connect(lambda _=False, f=folder: self._start_tagging(f.id))
         self._list.setCellWidget(row, 2, tag_btn)
 
     def _fill_piece_row(self, row: int, listing: PieceListing):
@@ -613,6 +616,14 @@ class CatalogWindow(QMainWindow):
         for column, item in enumerate(cells):
             self._list.setItem(row, column, item)
 
+    def _start_tagging(self, folder_id: str):
+        """琥珀色列上的「標記為曲目」：選到那個資料夾（下方面板顯示標記的欄位），游標移到曲名欄"""
+        row = self._row_keys().index(("folder", folder_id))
+        if self._list.currentRow() != row:
+            self._list.setCurrentCell(row, 0)
+        if self._tag_form is not None:
+            self._tag_form.focus_title()
+
     def _on_list_select(self, row: int):
         """選到清單的一列：曲目顯示它的頁籤，還沒登記的資料夾顯示標記與移入檔案的操作"""
         if not 0 <= row < len(self._rows):
@@ -629,6 +640,7 @@ class CatalogWindow(QMainWindow):
     def _clear_detail(self):
         """清除下方面板內容；還在讀的詳細資料不再填回"""
         self._detail_version += 1
+        self._tag_form = None
         while self._detail_layout.count():
             child = self._detail_layout.takeAt(0)
             if child.widget():
@@ -739,24 +751,14 @@ class CatalogWindow(QMainWindow):
     # --- 資料夾詳細 ---
 
     def _show_folder_detail(self, folder_id: str, folder_name: str):
-        """顯示還沒登記的資料夾的操作（標記為曲目、從其他位置移入檔案），並經譜庫服務在背景列出資料夾裡的 PDF"""
+        """顯示還沒登記的資料夾：標記為曲目的欄位、從其他位置移入檔案，並經譜庫服務在背景列出資料夾裡的 PDF"""
         self._clear_detail()
         title = QLabel(folder_name)
         title.setStyleSheet("font-size: 16px; font-weight: bold; padding: 4px;")
         self._detail_layout.addWidget(title)
-        actions_group = QGroupBox(t("catalog.drive.actions"))
-        actions_layout = QVBoxLayout(actions_group)
-        tag_row = QHBoxLayout()
-        tag_btn = QPushButton(t("catalog.drive.tag_as_piece"))
-        tag_btn.clicked.connect(
-            lambda: self._tag_folder_as_piece(folder_id, folder_name),
-        )
-        tag_row.addWidget(tag_btn)
-        tag_desc = QLabel(t("catalog.list.tag_hint"))
-        tag_desc.setStyleSheet("color: gray; font-size: 12px;")
-        tag_desc.setWordWrap(True)
-        tag_row.addWidget(tag_desc, stretch=1)
-        actions_layout.addLayout(tag_row)
+        self._tag_form = _TagFolderForm(folder_name, self._pieces, self._composers)
+        self._tag_form.tag_requested.connect(lambda form=self._tag_form: self._tag_folder_as_piece(folder_id, form))
+        self._detail_layout.addWidget(self._tag_form)
         collect_row = QHBoxLayout()
         collect_btn = QPushButton(t("catalog.drive.collect_files"))
         collect_btn.clicked.connect(
@@ -767,8 +769,7 @@ class CatalogWindow(QMainWindow):
         collect_desc.setStyleSheet("color: gray; font-size: 12px;")
         collect_desc.setWordWrap(True)
         collect_row.addWidget(collect_desc, stretch=1)
-        actions_layout.addLayout(collect_row)
-        self._detail_layout.addWidget(actions_group)
+        self._detail_layout.addLayout(collect_row)
         files_area = QWidget()
         files_layout = QVBoxLayout(files_area)
         files_layout.setContentsMargins(0, 0, 0, 0)
@@ -807,13 +808,10 @@ class CatalogWindow(QMainWindow):
             lambda: self._show_folder_detail(folder_id, folder_name),
         )
 
-    def _tag_folder_as_piece(self, folder_id: str, folder_name: str):
-        """先問曲名、作曲家、編曲者與版本的欄位，再把資料夾標記為一首曲目（沿用這個資料夾），寫好後顯示它"""
-        dialog = _TagFolderDialog(folder_name, self._pieces, self._composers, self)
-        if dialog.exec() != QDialog.Accepted:
-            return
+    def _tag_folder_as_piece(self, folder_id: str, form: "_TagFolderForm"):
+        """照下方面板填的曲名、作曲家、編曲者與版本的欄位，把資料夾標記為一首曲目（沿用這個資料夾），寫好後顯示它"""
         # 重試時以同一個 pending 重送，不重複新增
-        pending = dialog.pending(folder_id)
+        pending = form.pending(folder_id)
 
         def tagged(piece_id: str):
             """標記好了：清單選到這首，下方顯示它"""
@@ -1726,11 +1724,13 @@ class CatalogWindow(QMainWindow):
         )
 
 
-class _TagFolderDialog(QDialog):
-    """「標記為曲目」的小對話框：曲名（預設是資料夾名稱）、作曲家、編曲者、區別，加上唯一的版本的出版社與年份
+class _TagFolderForm(QGroupBox):
+    """下方面板裡「標記為曲目」的欄位：曲名（預設是資料夾名稱）、作曲家、編曲者、區別，加上唯一的版本的出版社與年份
 
-    跟譜庫裡已有的一首分不出來時區別欄標紅框並說明，不能標記；曲名沒填也不能。
+    跟譜庫裡已有的一首分不出來時區別欄標紅框並說明，不能標記；曲名沒填也不能。按「標記為曲目」時發出 tag_requested。
     """
+
+    tag_requested = Signal()
 
     def __init__(self, folder_name: str, pieces: Sequence[Piece], composers: Sequence[Composer], parent=None):
         """
@@ -1740,8 +1740,8 @@ class _TagFolderDialog(QDialog):
             composers: 作曲家工作表的全部作曲家（作曲家選單的選項）
             parent: 父元件
         """
-        super().__init__(parent)
-        self.setWindowTitle(t("catalog.drive.tag_as_piece"))
+        super().__init__(t("catalog.drive.tag_as_piece"), parent)
+        self.setObjectName("tagFolderForm")
         self._pieces = list(pieces)
         self._composers = list(composers)
         layout = QVBoxLayout(self)
@@ -1766,16 +1766,25 @@ class _TagFolderDialog(QDialog):
         layout.addLayout(form)
         self._edition_fields = EditionFieldsWidget([])
         layout.addWidget(self._edition_fields)
-        buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+        hint = QLabel(t("catalog.list.tag_hint"))
+        hint.setStyleSheet("color: gray; font-size: 12px;")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        buttons = QHBoxLayout()
         self._tag_button = QPushButton(t("catalog.drive.tag_as_piece"))
-        buttons.addButton(self._tag_button, QDialogButtonBox.AcceptRole)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        self._tag_button.clicked.connect(lambda: self.tag_requested.emit())
+        buttons.addWidget(self._tag_button)
+        buttons.addStretch()
+        layout.addLayout(buttons)
         for edit in (self._title, self._arranger, self._distinction):
             edit.textChanged.connect(self._update)
         self._composer.editTextChanged.connect(self._update)
         self._update()
+
+    def focus_title(self):
+        """游標移到曲名欄，全選預設的資料夾名稱"""
+        self._title.setFocus()
+        self._title.selectAll()
 
     def pending(self, folder_id: str) -> PendingPlace:
         """要送出的標記：新建曲目，版本沿用 folder_id 那個資料夾"""

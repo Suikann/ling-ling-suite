@@ -434,19 +434,21 @@ def labelled_fields(parent: QWidget) -> dict:
 class TestWrites(WritesTestCase):
     """譜庫視窗的增刪改經譜庫服務寫進假 Google"""
 
-    def test_tagging_a_folder_asks_composer_and_arranger_and_keeps_the_folder(self):
+    @staticmethod
+    def tag_form(window: CatalogWindow) -> QGroupBox:
+        """下方面板裡「標記為曲目」的欄位"""
+        return window.findChild(QGroupBox, "tagFolderForm")
+
+    def test_tagging_a_folder_in_the_lower_panel_asks_composer_and_arranger_and_keeps_the_folder(self):
         window = self.open_settled()
         self.select(window, "未標記")
-
-        def fill(dialog):
-            """填作曲家與編曲者後按「標記為曲目」"""
-            edits = labelled_fields(dialog)
-            edits[t("catalog.piece.composer")].setEditText("穆索斯基")
-            edits[t("catalog.piece.arranger")].setText("拉威爾")
-            self.button(dialog, t("catalog.drive.tag_as_piece")).click()
-            return dialog.result()
-        with mock.patch.object(QDialog, "exec", fill):
-            self.button(window, t("catalog.drive.tag_as_piece")).click()
+        form = self.tag_form(window)
+        edits = labelled_fields(form)
+        self.assertEqual(edits[t("catalog.piece.name")].text(), "未標記")
+        edits[t("catalog.piece.composer")].setEditText("穆索斯基")
+        edits[t("catalog.piece.arranger")].setText("拉威爾")
+        with mock.patch.object(QDialog, "exec", side_effect=AssertionError("不開對話框")):
+            self.button(form, t("catalog.drive.tag_as_piece")).click()
         wait_until(lambda: "未標記" in self.list_names(window) and window.findChild(QTabWidget) is not None)
         self.assertEqual(self.list_names(window), ["春江花月夜", "未標記"])
         piece = next(p for p in self.rows(SHEET_PIECES) if p["title"] == "未標記")
@@ -456,18 +458,24 @@ class TestWrites(WritesTestCase):
         self.assertEqual(edition["piece_id"], piece["id"])
         self.assertEqual(edition["drive_folder_id"], self.subfolder(self.scores, "未標記").id)
 
-    def test_the_tag_button_on_an_unregistered_row_opens_the_tag_dialog_for_that_folder(self):
+    def test_the_tag_button_needs_a_title(self):
         window = self.open_settled()
-        self.show_unregistered(window)
-        opened = []
+        self.select(window, "未標記")
+        form = self.tag_form(window)
+        labelled_fields(form)[t("catalog.piece.name")].setText(" ")
+        self.assertFalse(self.button(form, t("catalog.drive.tag_as_piece")).isEnabled())
 
-        def look(dialog):
-            """記下對話框的標題與曲名欄後取消"""
-            opened.append((dialog.windowTitle(), labelled_fields(dialog)[t("catalog.piece.name")].text()))
-            return QDialog.Rejected
-        with mock.patch.object(QDialog, "exec", look):
+    def test_the_tag_button_on_an_unregistered_row_selects_it_and_focuses_the_title(self):
+        window = self.open_settled()
+        window.activateWindow()
+        self.show_unregistered(window)
+        with mock.patch.object(QDialog, "exec", side_effect=AssertionError("不開對話框")):
             self.piece_list(window).cellWidget(0, 2).click()
-        self.assertEqual(opened, [(t("catalog.drive.tag_as_piece"), "未標記")])
+        self.idle()
+        self.assertEqual(self.piece_list(window).currentRow(), 0)
+        title = labelled_fields(self.tag_form(window))[t("catalog.piece.name")]
+        self.assertEqual(title.text(), "未標記")
+        self.assertIs(window.focusWidget(), title)
 
     def test_saving_a_piece_writes_its_fields_and_adds_a_new_composer(self):
         window = self.open_settled()
