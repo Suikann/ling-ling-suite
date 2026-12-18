@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.catalog_display import edition_text, indistinct_piece, movement_text, piece_text
+from core.catalog_display import edition_text, indistinct_piece, movement_text, piece_text, text_key
 from core.catalog_errors import CatalogError, CatalogFailure
 from core.constants import INVALID_FIELD_STYLE
 from core.catalog_models import CatalogPlace, Edition, LinkTargets, Movement, Piece
@@ -163,7 +163,8 @@ class CatalogLinkDialog(QDialog):
     def _show_targets(self, targets: LinkTargets):
         """列出曲目（最後一項是新建），預選曲名與群組相同的那首；記下譜庫用過的聲部名稱給自動完成
 
-        同名的有兩首以上時不預選，由使用者挑；沒有同名的時預選新建。
+        曲名比對不看前後空白與大小寫（text_key，同 piece_text 認同名的寫法）。同名的有兩首以上時不預選，
+        由使用者挑；沒有同名的時預選新建。
         """
         self._targets = targets
         if self._voice_candidates is not None:
@@ -173,8 +174,8 @@ class CatalogLinkDialog(QDialog):
         for piece in targets.pieces:
             self._piece_combo.addItem(piece_text(piece, targets.pieces, targets.composers), piece)
         self._piece_combo.addItem(t("catalog.link.new_piece", title=self._new_title()), None)
-        title = self._group.piece_name.strip()
-        matches = [i for i, piece in enumerate(targets.pieces) if title and piece.title.strip() == title]
+        title = text_key(self._group.piece_name)
+        matches = [i for i, piece in enumerate(targets.pieces) if title and text_key(piece.title) == title]
         if not matches:
             self._piece_combo.setCurrentIndex(len(targets.pieces))
         else:

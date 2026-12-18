@@ -4,7 +4,7 @@
 
 每個畫面顯示曲目時都經 piece_text，不自己組：只有一首叫這個名稱時寫曲名；同名時在括號裡加上編曲者
 （「花好月圓（彭修文 編曲）」），沒有編曲者加作曲家（簡稱優先），再沒有就只寫區別；有區別時接在後面
-（「花好月圓（彭修文 編曲，簡易版）」）。曲名比對時不看前後空白與大小寫。
+（「花好月圓（彭修文 編曲，簡易版）」）。曲名比對時不看前後空白與大小寫（text_key，譜庫的名稱比對都經它）。
 
 同一首曲目是曲名、作曲家與編曲者都相同（GLOSSARY.md 的「曲目」）；都相同的兩首要靠區別分開，
 indistinct_piece 找出跟要新建或改成的曲目分不出來的那首（新建與編輯時擋下，畫面送出前也以它判斷要不要填區別）。
@@ -38,8 +38,8 @@ from core.locale import get_locale, t, t_in
 NEW_EDITION = ""
 
 
-def _key(text: str) -> str:
-    """比對用的寫法：去掉前後空白、不分大小寫"""
+def text_key(text: str) -> str:
+    """比對曲名、作曲家、編曲者、區別與版本名稱的寫法：去掉前後空白、不分大小寫（譜庫的名稱比對都經它）"""
     return text.strip().casefold()
 
 
@@ -68,7 +68,7 @@ def piece_text(piece: Piece, pieces: Sequence[Piece], composers: Sequence[Compos
         顯示文字
     """
     title = piece.title.strip()
-    namesake = any(other.id != piece.id and _key(other.title) == _key(title) for other in pieces)
+    namesake = any(other.id != piece.id and text_key(other.title) == text_key(title) for other in pieces)
     return _with_details(piece, composers, get_locale()) if namesake else title
 
 
@@ -129,13 +129,15 @@ def indistinct_piece(
     Returns:
         第一首分不出來的曲目；都分得出來時為 None
     """
-    wanted = (_key(title), _key(arranger), _key(distinction))
+    wanted = (text_key(title), text_key(arranger), text_key(distinction))
     for piece in pieces:
-        if piece.id == exclude_id or (_key(piece.title), _key(piece.arranger), _key(piece.distinction)) != wanted:
+        if piece.id == exclude_id or wanted != (
+            text_key(piece.title), text_key(piece.arranger), text_key(piece.distinction)
+        ):
             continue
         found = _composer(piece, composers)
-        names = {_key(found.name), _key(found.name_short)} - {""} if found else set()
-        if (_key(composer) in names) if names else not _key(composer):
+        names = {text_key(found.name), text_key(found.name_short)} - {""} if found else set()
+        if (text_key(composer) in names) if names else not text_key(composer):
             return piece
     return None
 
@@ -220,7 +222,8 @@ def edition_names(names: Mapping[str, str], checked: Optional[Collection[str]] =
     checked = list(names) if checked is None else [key for key in names if key in checked]
     missing = tuple(key for key in checked if not names[key].strip())
     same = any(
-        _key(names[key]) and any(other != key and _key(name) == _key(names[key]) for other, name in names.items())
+        text_key(names[key])
+        and any(other != key and text_key(name) == text_key(names[key]) for other, name in names.items())
         for key in checked
     )
     return EditionNames(missing, same)

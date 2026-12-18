@@ -138,6 +138,19 @@ class TestNamesakes(LinkDialogTestCase):
         self.combo(dialog, 0).setCurrentIndex(0)
         self.assertTrue(button_in(dialog, QPushButton, t("catalog.link.confirm")).isEnabled())
 
+    def test_titles_differing_only_in_case_and_spaces_are_namesakes(self):
+        add_row(self.google, SHEET_PIECES, id="p3", title="Carmen", arranger="甲")
+        add_row(self.google, SHEET_PIECES, id="p4", title=" carmen", arranger="乙")
+        self.project.update_group(self.group, piece_name="Carmen")
+        dialog = self.open_dialog()
+        self.assertEqual(self.combo(dialog, 0).currentIndex(), -1)
+
+    def test_the_one_piece_whose_title_differs_only_in_case_is_preselected(self):
+        add_row(self.google, SHEET_PIECES, id="p3", title="Carmen", arranger="甲")
+        self.project.update_group(self.group, piece_name="CARMEN ")
+        dialog = self.open_dialog()
+        self.assertEqual(self.combo(dialog, 0).currentData().id, "p3")
+
     def test_a_new_piece_carries_the_arranger_typed_in(self):
         self.project.update_group(self.group, piece_name="將軍令")
         dialog = self.open_dialog()
