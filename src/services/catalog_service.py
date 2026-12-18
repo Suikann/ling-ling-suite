@@ -22,7 +22,7 @@ create_edition_folder 共用同一套規則）。兩個資料夾以社團設定�
 使用範例：
     from services.catalog_service import CatalogService
     catalog = CatalogService(sheets, drive)          # 兩個關口；真的 Google 見 services/google_catalog.py
-    overview = catalog.overview(root_folder_id)      # 曲目、作曲家、根資料夾內容、用過的聲部名稱
+    overview = catalog.overview(root_folder_id, OrchestraType.CHINESE)  # 曲目清單、作曲家、還沒登記的資料夾、聲部名稱
     detail = catalog.piece_detail(piece_id)
     platform = catalog.publishing_platform()         # 社團設定啟用的發譜平台，沒有時為 None
     scores = catalog.scores_folder(root_folder_id)   # 「樂譜」的 Drive ID；還沒有時建立並記進社團設定
@@ -59,7 +59,7 @@ from core.catalog_constants import (
     DRIVE_PDF_MIME, DRIVE_ROOT_ALIAS,
     DRIVE_SPREADSHEET_MIME, PUBLISHING_PLATFORM_NAMES, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_DURATIONS,
     SHEET_DEPOSIT_LOG, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES,
-    SHEET_PIECES, SHEET_PUBLISH_LOG, SHEET_SECTIONS, PublishingPlatform,
+    SHEET_PIECES, SHEET_PUBLISH_LOG, SHEET_SECTIONS, PerformanceStatus, PublishingPlatform,
 )
 from core.bulk_register import BulkFile, BulkPlan, BulkResult, BulkSong, FileRole, recognize_files, song_key, song_title
 from core.catalog_display import (
@@ -68,14 +68,14 @@ from core.catalog_display import (
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_headers import catalog_header_locale, header_locale, header_row, localized_sheets
-from core.constants import CATALOG_ROOT_FOLDER_ID_KEY, LOCALE_EN, OrchestraType
+from core.constants import CATALOG_ROOT_FOLDER_ID_KEY, DEFAULT_ORCHESTRA_TYPE, LOCALE_EN, OrchestraType
 from core.locale import t_in
 from core.voice_suggestions import ranked_by_usage
 from core.catalog_models import (
     CatalogOverview, CatalogPlace, Composer, DepositLogEntry, DriveFile, DriveRevision, Edition, EditionFields,
     EditionFiles,
-    EditionPage, FolderContents, FolderPdf, InstrumentationLogEntry, LinkTargets, Movement, Part, Performance, Piece,
-    PieceDetail, Registration, SectionMapEntry, sort_order_key,
+    EditionPage, FolderContents, FolderPdf, InstrumentationLogEntry, LinkTargets, ListedVoice, Movement, Part,
+    Performance, Piece, PieceDetail, PieceListing, Registration, SectionMapEntry, sort_order_key,
 )
 from core.catalog_revert import RevertRow, revert_rows
 from core.catalog_sync import (
@@ -87,8 +87,8 @@ from core.deposit_revert import UNREGISTERING, RevertFile, RevertPlace, RevertRe
 from core.log_entry import now_text
 from core.models import Headcount
 from core.publish_log import PublishRecord
-from core.sections import stored_section
-from core.voice_names import instrument_key, instrument_name, voice_key
+from core.sections import section_for, stored_section
+from core.voice_names import VoiceKey, instrument_key, instrument_name, voice_key
 from services.catalog_ports import CellWrite, DrivePort, SheetsPort, sheet_range
 
 T = TypeVar("T")
@@ -98,6 +98,8 @@ DRIVE_IDS_PER_REQUEST = 1000
 # 遇到 429 時最多自動重試幾次，以及第一次等幾秒（之後每次加倍）
 DEFAULT_RATE_LIMIT_RETRIES = 5
 DEFAULT_FIRST_WAIT_SECONDS = 1.0
+# 找還沒登記的資料夾裡有沒有版本資料夾時，一次查詢最多列幾個資料夾的內容（查詢字串不要太長）
+_PARENTS_PER_QUERY = 40
 
 
 def drive_literal(value: str) -> str:
@@ -281,6 +283,77 @@ def _headcount_cells(headcount: Headcount) -> Dict[str, str]:
 def _used_voice_names(part_rows: List[List[str]]) -> List[str]:
     """分譜工作表用過的聲部名稱，依使用次數排序（給自動完成）"""
     return ranked_by_usage(part.instrument_name for part in _models(part_rows, SHEET_PARTS, Part))
+
+
+def _piece_listings(
+    pieces: List[Piece], composers: List[Composer], editions: List[Edition], movements: List[Movement],
+    parts: List[Tuple[int, Part]], performances: List[Performance], sections: Mapping[str, str],
+    orchestra_type: OrchestraType,
+) -> List[PieceListing]:
+    """譜庫視窗曲目清單的每一列，依曲目工作表的順序
+
+    編制取自使用中的版本（沒設定或已不在時取曲目的第一個版本）：整首有樂器表就用它，否則依樂章的排序把各樂章的
+    聲部合在一起（同一聲部只列一次，人數取各樂章最多的）；聲部組照社團對照，沒有存值的依樂團類型偵測。
+    上次演出是狀態為已演出、有日期的演出紀錄裡最晚的日期。
+    """
+    editions_of: Dict[str, List[Edition]] = {}
+    for edition in editions:
+        editions_of.setdefault(edition.piece_id, []).append(edition)
+    movement_order = {
+        movement.id: position for position, movement in
+        enumerate(sorted(movements, key=lambda m: sort_order_key(m.sort_order)))
+    }
+    parts_at: Dict[Tuple[str, str], List[Tuple[int, Part]]] = {}
+    for row, part in parts:
+        parts_at.setdefault((part.edition_id, part.movement_id), []).append((row, part))
+    performed: Dict[str, str] = {}
+    for performance in performances:
+        date = performance.performance_date.strip()
+        if performance.status.strip() == PerformanceStatus.PERFORMED.value and date:
+            performed[performance.piece_id] = max(performed.get(performance.piece_id, ""), date)
+    listings = []
+    for piece in pieces:
+        own = editions_of.get(piece.id, [])
+        edition = next((e for e in own if e.id == piece.active_edition_id), own[0] if own else None)
+        voices = _listed_voices(edition.id, parts_at, movement_order) if edition else []
+        composer = next((c for c in composers if c.id and c.id == piece.composer_id), None)
+        listings.append(PieceListing(
+            piece=piece,
+            text=piece_text(piece, pieces, composers),
+            composer=composer_name(piece, composers),
+            composer_full=composer.name.strip() if composer else "",
+            voices=tuple(ListedVoice(name, count, section_for(name, sections, orchestra_type)) for name, count in voices),
+            last_performed=performed.get(piece.id, ""),
+        ))
+    return listings
+
+
+def _listed_voices(
+    edition_id: str, parts_at: Mapping[Tuple[str, str], List[Tuple[int, Part]]], movement_order: Mapping[str, int],
+) -> List[Tuple[str, Headcount]]:
+    """一個版本的編制（聲部與人數）：整首有樂器表就用它，否則依樂章的排序合併各樂章的（同一聲部只列一次，人數取最多的）"""
+    whole = _voice_parts(parts_at.get((edition_id, ""), []))
+    if whole:
+        return [(part.instrument_name, _headcount(part)) for _, part in whole]
+    places = sorted(
+        (movement_id for place_edition, movement_id in parts_at if place_edition == edition_id and movement_id),
+        key=lambda movement_id: movement_order.get(movement_id, len(movement_order)),
+    )
+    merged: Dict[VoiceKey, Tuple[str, Headcount]] = {}
+    for movement_id in places:
+        for _, part in _voice_parts(parts_at[(edition_id, movement_id)]):
+            key = voice_key(part.instrument_name)
+            name, count = merged.get(key, (part.instrument_name, Headcount()))
+            merged[key] = (name, _larger(count, _headcount(part)))
+    return list(merged.values())
+
+
+def _larger(a: Headcount, b: Headcount) -> Headcount:
+    """兩個樂章同一聲部的人數合在一起：最少、最多各取大的，其中一個是「以上」就是「以上」"""
+    def most(x: Optional[int], y: Optional[int]) -> Optional[int]:
+        """兩個可能留空的數取大的（都留空時留空）"""
+        return max(v for v in (x, y) if v is not None) if x is not None or y is not None else None
+    return Headcount(most(a.minimum, b.minimum), most(a.maximum, b.maximum), a.open_ended or b.open_ended).normalized()
 
 
 def _club_sections(records: List[Dict[str, str]], orchestra_type: OrchestraType) -> Dict[str, str]:
@@ -887,14 +960,19 @@ class CatalogService:
 
     # --- 讀取 ---
 
-    def overview(self, root_folder_id: str) -> CatalogOverview:
-        """讀譜庫視窗開啟時要的全部：曲目、作曲家、哪個資料夾屬於哪首曲目、根資料夾的內容，與用過的聲部名稱
+    def overview(
+        self, root_folder_id: str, orchestra_type: OrchestraType = DEFAULT_ORCHESTRA_TYPE,
+    ) -> CatalogOverview:
+        """讀譜庫視窗開啟時要的全部：曲目清單的每一列、作曲家、「樂譜」裡還沒登記的資料夾，與用過的聲部名稱
 
-        試算表列出工作表名稱一次、讀一次（分譜與社團設定一起讀，聲部名稱不另外發請求），請求數不隨曲目數增加。
-        記下社團設定的「雜項」：根資料夾的內容與之後 folder_contents 列出的都不含它。
+        試算表列出工作表名稱一次、讀一次（版本、樂章、分譜、演出紀錄、聲部組對照與社團設定一起讀），
+        Drive 列出「樂譜」一次；「樂譜」裡沒有版本指向的資料夾另以一次請求確認裡面沒有已登記的版本資料夾
+        （有第二個版本的曲目資料夾），請求數不隨曲目數增加。還沒有「樂譜」時沒有還沒登記的資料夾。
+        記下社團設定的「雜項」：還沒登記的資料夾與之後 folder_contents 列出的都不含它。
 
         Args:
             root_folder_id: 譜庫根資料夾的 Drive ID
+            orchestra_type: 編制依哪個樂團類型歸聲部組（開著的專案的）
 
         Returns:
             譜庫總覽
@@ -904,26 +982,59 @@ class CatalogService:
         """
         if not root_folder_id:
             raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
-        settings, (pieces_rows, composer_rows, edition_rows, part_rows), _ = self._club_settings_with(
-            SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS,
+        settings, tables, _ = self._club_settings_with(
+            SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS,
+            optional=(SHEET_PERFORMANCES, SHEET_SECTIONS),
         )
+        piece_rows, composer_rows, edition_rows, movement_rows, part_rows, performance_rows, section_rows = tables
         self._misc_folder_id = settings.get(CLUB_SETTING_MISC_FOLDER, "")
-        pieces = _models(pieces_rows, SHEET_PIECES, Piece)
-        pieces_by_id = {piece.id: piece for piece in pieces}
-        folder_pieces = {
-            edition.drive_folder_id: pieces_by_id[edition.piece_id]
-            for edition in _models(edition_rows, SHEET_EDITIONS, Edition)
-            if edition.drive_folder_id and edition.piece_id in pieces_by_id
-        }
+        pieces = _models(piece_rows, SHEET_PIECES, Piece)
+        composers = _models(composer_rows, SHEET_COMPOSERS, Composer)
+        editions = _models(edition_rows, SHEET_EDITIONS, Edition)
+        scores_folder_id = settings.get(CLUB_SETTING_SCORES_FOLDER, "")
+        listings = _piece_listings(
+            pieces, composers, editions, _models(movement_rows, SHEET_MOVEMENTS, Movement),
+            _numbered(part_rows, SHEET_PARTS, Part), _models(performance_rows, SHEET_PERFORMANCES, Performance),
+            _club_sections(_records(section_rows, SHEET_SECTIONS), orchestra_type), orchestra_type,
+        )
         return CatalogOverview(
             pieces=pieces,
-            composers=_models(composer_rows, SHEET_COMPOSERS, Composer),
-            folder_pieces=folder_pieces,
-            root=self.folder_contents(root_folder_id),
+            composers=composers,
+            listings=listings,
+            unregistered=self._unregistered_folders(
+                scores_folder_id, {edition.drive_folder_id for edition in editions if edition.drive_folder_id},
+            ),
             voice_names=_used_voice_names(part_rows),
-            scores_folder_id=settings.get(CLUB_SETTING_SCORES_FOLDER, ""),
+            scores_folder_id=scores_folder_id,
             misc_folder_id=self._misc_folder_id,
         )
+
+    def _unregistered_folders(self, scores_folder_id: str, edition_folders: Set[str]) -> List[DriveFile]:
+        """「樂譜」裡還沒登記的資料夾：不是版本資料夾，裡面也沒有版本資料夾（有第二個版本的曲目資料夾）
+
+        列出「樂譜」一次；有不是版本資料夾的、而且有版本資料夾不直接在「樂譜」裡時，再以一次請求
+        （每 _PARENTS_PER_QUERY 個資料夾一次）列出它們裡面的資料夾。
+
+        Args:
+            scores_folder_id: 「樂譜」的 Drive ID；還沒有時為空字串
+            edition_folders: 譜庫裡全部版本資料夾的 Drive ID
+        """
+        if not scores_folder_id:
+            return []
+        folders = self.folder_contents(scores_folder_id).folders
+        candidates = [folder for folder in folders if folder.id not in edition_folders]
+        if not candidates or edition_folders <= {folder.id for folder in folders}:
+            return candidates
+        holding: Set[str] = set()
+        for start in range(0, len(candidates), _PARENTS_PER_QUERY):
+            parents = " or ".join(
+                f"{drive_literal(folder.id)} in parents" for folder in candidates[start:start + _PARENTS_PER_QUERY]
+            )
+            query = f"({parents}) and mimeType = {drive_literal(DRIVE_FOLDER_MIME)} and trashed = false"
+            for inner in self._list_files(query):
+                if inner.id in edition_folders:
+                    holding.update(inner.parents)
+        return [folder for folder in candidates if folder.id not in holding]
 
     def folder_contents(self, folder_id: str) -> FolderContents:
         """列出 Drive 資料夾裡的子資料夾與 PDF（各依名稱排序，不含垃圾桶裡的，也不含讀到過的「雜項」）
@@ -1021,28 +1132,36 @@ class CatalogService:
             return None
         return PUBLISHING_PLATFORM_NAMES.get(settings[CLUB_SETTING_PUBLISHING_PLATFORM])
 
-    def _club_settings_with(self, *sheets: str) -> Tuple[Dict[str, str], List[List[List[str]]], str]:
+    def _club_settings_with(
+        self, *sheets: str, optional: Sequence[str] = (),
+    ) -> Tuple[Dict[str, str], List[List[List[str]]], str]:
         """讀社團設定的鍵與值，連同 sheets 這幾張工作表的全部列與譜庫目錄的語言（列出工作表名稱一次、讀一次，共兩次請求）
 
         sheets 沒有曲目工作表時，同一個請求多讀它的標題列認語言。
 
+        Args:
+            sheets: 要讀全部列的工作表（不存在時讀取失敗）
+            optional: 也要讀、但舊的譜庫目錄可能還沒有的工作表；不存在時讀成沒有列
+
         Returns:
             （社團設定的鍵對值，鍵與值都去掉前後空白，同一個鍵寫了幾列時取第一列；沒有這張工作表時為空。
-            sheets 各工作表的全部列，依 sheets 的順序。
+            sheets 接著 optional 各工作表的全部列，依傳入的順序。
             譜庫目錄標題列的語言，認不出時同 _Batch 寫標題時的英文）
         """
         titles = set(self._call(self._sheets.sheet_titles))
-        extra = [sheet for sheet in (SHEET_CLUB_SETTINGS, SHEET_PIECES) if sheet in titles and sheet not in sheets]
-        ranges = [_whole_sheet(sheet) for sheet in sheets] + [
+        wanted = list(sheets) + [sheet for sheet in optional if sheet in titles]
+        extra = [sheet for sheet in (SHEET_CLUB_SETTINGS, SHEET_PIECES) if sheet in titles and sheet not in wanted]
+        ranges = [_whole_sheet(sheet) for sheet in wanted] + [
             sheet_range(sheet, "A:B" if sheet == SHEET_CLUB_SETTINGS else "1:1") for sheet in extra
         ]
         values = self._call(lambda: self._sheets.read_ranges(ranges))
-        read = dict(zip(list(sheets) + extra, values))
+        read = dict(zip(wanted + extra, values))
         settings: Dict[str, str] = {}
         for row in read.get(SHEET_CLUB_SETTINGS, []):
             if row and row[0].strip():
                 settings.setdefault(row[0].strip(), row[1].strip() if len(row) > 1 else "")
-        return settings, values[:len(sheets)], _tables_locale(read) or LOCALE_EN
+        tables = [read[sheet] for sheet in sheets] + [read.get(sheet, []) for sheet in optional]
+        return settings, tables, _tables_locale(read) or LOCALE_EN
 
     def link_targets(self) -> LinkTargets:
         """讀群組連線時可以挑的曲目、版本與樂章，連同用過的聲部名稱與作曲家（一次請求）

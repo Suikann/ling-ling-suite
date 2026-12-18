@@ -45,26 +45,21 @@ class CatalogTestCase(unittest.TestCase):
 
 
 class TestOverview(CatalogTestCase):
-    """譜庫視窗開啟時的總覽：曲目、作曲家、資料夾屬於哪首曲目、根資料夾內容"""
+    """譜庫視窗開啟時的總覽：曲目、作曲家、曲目清單與用過的聲部名稱（清單的規則見 tests/test_catalog_piece_list.py）"""
 
     def setUp(self):
         super().setUp()
         self.root = self.google.drive.add_folder("譜庫")
         self.folder = self.google.drive.add_folder("春江花月夜", self.root)
-        self.google.drive.add_folder("未標記", self.root)
-        self.google.drive.add_file("說明.pdf", self.root)
-        self.google.drive.add_file("清單.xlsx", self.root, mime_type="application/vnd.ms-excel")
         add_row(self.google, SHEET_COMPOSERS, id="c1", name="彭修文")
         add_row(self.google, SHEET_PIECES, id="p1", composer_id="c1", title="春江花月夜")
         add_row(self.google, SHEET_EDITIONS, id="e1", piece_id="p1", drive_folder_id=self.folder)
 
-    def test_reads_pieces_composers_and_which_folder_is_which_piece(self):
+    def test_reads_pieces_composers_and_the_piece_list(self):
         overview = self.catalog.overview(self.root)
         self.assertEqual([p.title for p in overview.pieces], ["春江花月夜"])
         self.assertEqual([c.name for c in overview.composers], ["彭修文"])
-        self.assertEqual(overview.folder_pieces[self.folder].id, "p1")
-        self.assertEqual([f.name for f in overview.root.folders], ["春江花月夜", "未標記"])
-        self.assertEqual([f.name for f in overview.root.pdfs], ["說明.pdf"])
+        self.assertEqual([(l.piece.id, l.composer) for l in overview.listings], [("p1", "彭修文")])
 
     def test_request_count_does_not_grow_with_the_number_of_pieces(self):
         self.catalog.overview(self.root)
@@ -87,14 +82,15 @@ class TestOverview(CatalogTestCase):
             add_row(self.google, SHEET_PARTS, id=f"t{n}", edition_id="e1", instrument_name=f"聲部{n}")
         overview = self.catalog.overview(self.root)
         self.assertEqual(len(overview.voice_names), 30)
-        # 列出工作表名稱一次、讀試算表一次、根資料夾一次，跟沒有聲部名稱時一樣
-        self.assertEqual(self.google.requests, 3)
+        # 列出工作表名稱一次、讀試算表一次（還沒有「樂譜」，不列 Drive），跟沒有聲部名稱時一樣
+        self.assertEqual(self.google.requests, 2)
 
-    def test_lists_every_page_of_a_large_folder(self):
+    def test_lists_every_page_of_a_large_scores_folder(self):
+        scores = self.catalog.scores_folder(self.root)
+        for name in ("甲", "乙", "丙"):
+            self.google.drive.add_folder(name, scores)
         self.google.drive.page_size = 2
-        overview = self.catalog.overview(self.root)
-        self.assertEqual(len(overview.root.folders), 2)
-        self.assertEqual(len(overview.root.pdfs), 1)
+        self.assertEqual(len(self.catalog.overview(self.root).unregistered), 3)
 
     def test_a_missing_root_folder_setting_is_not_found(self):
         with self.assertRaises(CatalogError) as raised:

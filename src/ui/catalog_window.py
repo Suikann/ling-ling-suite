@@ -2,7 +2,11 @@
 """
 譜庫瀏覽器視窗
 
-以 Drive 資料夾內容為主體，使用者可為資料夾加上元資料（曲目資訊、演出紀錄等）。
+上半部是譜庫目錄的曲目清單（每首一列：顯示文字、作曲、編曲、編制、時長、難度、上次演出，空白的格子看得出空白），
+工具列的搜尋框以曲名、作曲家、編曲者篩選；選到的曲目在下半部顯示頁籤（曲目資訊、編制與分譜、演出紀錄、樂章、版本管理）。
+「樂譜」裡還沒登記的資料夾寫在清單上方的提示列，按「列出」展開成清單頂端的琥珀色列，可以標記為曲目、移入檔案；
+工具列的「新增資料夾」在「樂譜」裡建資料夾。清單與還沒登記的資料夾由譜庫服務的總覽一次讀出（overview），
+編制的寫法與搜尋的比對在 core/catalog_list.py。
 曲目資訊可以改編曲者與區別；改到跟另一首曲目分不出來（同名、作曲家與編曲者都相同）時區別欄標紅框、不送出。
 曲目寫成曲目的顯示文字（core/catalog_display.py 的 piece_text，同名時加上區別），版本寫成版本的顯示文字（edition_text）。
 「標記為曲目」先開小對話框填曲名、作曲家、編曲者（分不出來時要填區別）與版本的出版社、年份，沿用原本的資料夾。
@@ -19,13 +23,13 @@ services/download_service.py 下載並核對 MD5）：在背景執行，狀態�
 版本頁的「存入紀錄…」列出動到這個版本的每次存入與撤銷存入（ui/deposit_revert_dialog.py），選一次存入按「撤銷存入…」，
 在等待中讀出撤銷的預覽、開預覽對話框；按「撤銷存入」後交給主視窗（DepositReverter）在背景撤銷、鎖住專案，
 結束時中途失敗的在這個視窗頂端的提示列寫出已撤掉幾份、按「重試」再開一次預覽，沒撤銷的群組列出原因，版本頁重新讀取。
-工具列的「發譜紀錄」（有 HuaXia 登入服務時）在右側面板列出每次發譜、撤回、收回與不收回（ui/publish_retract_dialog.py），
+工具列的「發譜紀錄」（有 HuaXia 登入服務時）在下方面板列出每次發譜、撤回、收回與不收回（ui/publish_retract_dialog.py），
 選一次發譜按「撤回…」：沒登入 HuaXia 時先登入，在等待中讀出撤回的預覽（services/retract_service.py）、開預覽對話框，
 按「撤回」後在等待中撤回、寫一列「撤回」，寫出結果並重新讀取列表。按「收回…」同樣先登入，在等待中讀出收回的預覽
 （services/recall_service.py）、開收回對話框（ui/publish_recall_dialog.py），按「收回」或「勾選的不收回」後在等待中
 收回或寫「不收回」，寫出結果並重新讀取列表。
 工具列的「舊譜批次登記…」選一個公演資料夾，確認對照表後複製進譜庫並登記（ui/bulk_register_dialog.py）。
-工具列的「聲部組對照」在右側面板開聲部組對照的編輯器（ui/section_map_editor.py），按儲存才寫入，
+工具列的「聲部組對照」在下方面板開聲部組對照的編輯器（ui/section_map_editor.py），按儲存才寫入，
 寫入走存檔寫回的同一套比對，被別人改過時開衝突畫面（ui/catalog_conflict_dialog.py）選邊。
 讀到總覽（連上譜庫）後另在背景讀社團設定，把啟用的發譜平台記在偏好設定（services/club_settings_service.py），
 讀完由社團設定服務通知主視窗；這一項讀不到時沿用記住的結果，不顯示提示列。
@@ -39,10 +43,10 @@ from PySide6.QtWidgets import (
     QToolBar, QStatusBar, QMessageBox, QComboBox, QFormLayout,
     QGroupBox, QTabWidget, QTableWidget, QTableWidgetItem,
     QTextEdit, QDialog, QDialogButtonBox, QFileDialog, QInputDialog,
-    QListWidget,
+    QListWidget, QAbstractItemView, QHeaderView, QFrame, QScrollArea,
 )
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QCursor
+from PySide6.QtGui import QColor, QCursor
 from core.constants import (
     CATALOG_ROOT_FOLDER_ID_KEY, CATALOG_SPREADSHEET_ID_KEY, DEFAULT_ORCHESTRA_TYPE, INVALID_FIELD_STYLE,
     INVALID_TEXT_STYLE, OrchestraType,
@@ -54,13 +58,18 @@ from core.catalog_constants import (
 from core.catalog_display import edition_names, edition_text, indistinct_piece, piece_text
 from core.catalog_download import DownloadItem, folder_items
 from core.catalog_errors import CatalogError, CatalogFailure
-from core.catalog_models import Composer, DepositLogEntry, DriveFile, FolderPdf, Piece, Edition, PieceDetail
+from core.catalog_list import instrumentation_by_section, instrumentation_text, listing_matches
+from core.catalog_models import (
+    CatalogOverview, Composer, DepositLogEntry, DriveFile, FolderPdf, Piece, Edition, PieceDetail, PieceListing,
+)
 from core.deposit_revert import Deposit, RevertChoice, RevertPreview, deposits
 from core.publish_log import PublishAction, PublishLogEntry, publish_entries
 from core.catalog_sync import Decision, SyncField, SyncItem, SyncOutcome
 from core.voice_suggestions import VoiceCandidates
 from services.activity_log import ActivityLog
-from services.catalog_service import CatalogService, PendingEdition, PendingEditionFolder, PendingPlace, PendingRows
+from services.catalog_service import (
+    CatalogService, PendingEdition, PendingEditionFolder, PendingPlace, PendingRootFolder, PendingRows,
+)
 from services.club_settings_service import ClubSettingsService
 from services.deposit_revert_service import RevertOutcome
 from services.download_service import DownloadOutcome, DownloadService
@@ -80,8 +89,41 @@ from ui.section_map_editor import SectionMapEditor
 from ui.widgets import not_downloaded_text
 
 
-_FOLDER_ICON = "\U0001f4c1 "
-_PDF_ICON = "\U0001f4c4 "
+# 曲目清單的欄（字串鍵），依顯示的順序
+_LIST_COLUMNS = (
+    "catalog.list.title", "catalog.list.composer", "catalog.list.arranger", "catalog.list.instrumentation",
+    "catalog.list.duration", "catalog.list.difficulty", "catalog.list.last_performed",
+)
+# 還沒登記的資料夾：提示列的底色與文字（琥珀色）
+_UNREGISTERED_BG, _UNREGISTERED_FG = "#5b4613", "#f2c14e"
+# 清單裡沒有值的格子（「—」「（空白）」）的灰字
+_DIM_COLOR = "#7a7f93"
+# 上方清單與下方面板一開始的高度比例是 3：2，一份的像素
+_SPLIT_UNIT = 120
+
+
+def _cell(text: str, color: str = "", bold: bool = False, dim: bool = False, tip: str = "") -> QTableWidgetItem:
+    """曲目清單的一格（不能編輯）：color 是文字顏色，dim 為沒有值的灰字，tip 是滑鼠停留時的說明"""
+    item = QTableWidgetItem(text)
+    item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+    if dim or color:
+        item.setForeground(QColor(color or _DIM_COLOR))
+    if bold:
+        font = item.font()
+        font.setBold(True)
+        item.setFont(font)
+    if tip:
+        item.setToolTip(tip)
+    return item
+
+
+def _is_number(text: str) -> bool:
+    """時長欄寫的是不是一個數（是的話加上單位「分」）"""
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True
 
 
 class DepositReverter(Protocol):
@@ -147,14 +189,18 @@ class CatalogWindow(QMainWindow):
         self._reverter = reverter
         self._orchestra_type = orchestra_type
         self._pieces: List[Piece] = []
-        self._piece_by_folder: Dict[str, Piece] = {}
+        # 曲目清單：每首曲目一列、「樂譜」裡還沒登記的資料夾、清單現在的列，與選著的那列的鍵（重新填清單時維持選著）
+        self._listings: List[PieceListing] = []
+        self._unregistered: List[DriveFile] = []
+        self._rows: List[Tuple[str, Any]] = []
+        self._selected_key: Optional[Tuple[str, str]] = None
+        self._show_unregistered = False
         self._current_detail: Optional[PieceDetail] = None
         self._composers: List[Composer] = []
         self._tasks = CatalogTasks(self)
         # 讀社團設定另用一組：它不顯示載入中，也不讓其他讀取以為還有東西在跑
         self._club_tasks = CatalogTasks(self)
-        # 樹狀清單與詳細面板每換一次內容就加一：背景讀取交回時內容已經換掉的，就不再填回
-        self._tree_version = 0
+        # 詳細面板每換一次內容就加一：背景讀取交回時內容已經換掉的，就不再填回
         self._detail_version = 0
         self.setWindowTitle(t("catalog.title"))
         self.resize(1200, 750)
@@ -316,7 +362,7 @@ class CatalogWindow(QMainWindow):
         return True
 
     def _reload(self):
-        """提示列的「重新讀取」：重新讀取樹狀清單與正在顯示的曲目（要改的紀錄已經不在譜庫時）"""
+        """提示列的「重新讀取」：重新讀取曲目清單與正在顯示的曲目（要改的紀錄已經不在譜庫時）"""
         self._refresh_all()
         if self._current_detail is not None:
             self._show_piece_detail(self._current_detail.piece.id)
@@ -327,7 +373,8 @@ class CatalogWindow(QMainWindow):
             self._catalog = None
 
     def _build_ui(self):
-        """排出工具列（新增資料夾、重新整理、聲部組對照、舊譜批次登記、發譜紀錄、搜尋）、錯誤提示列、左邊的樹狀清單與右邊的詳細面板、狀態列"""
+        """排出工具列（新增資料夾、重新整理、聲部組對照、舊譜批次登記、發譜紀錄、搜尋）、錯誤提示列、還沒登記的資料夾的提示列、
+        上方的曲目清單與下方的詳細面板、狀態列"""
         self._toolbar = QToolBar()
         self._toolbar.setMovable(False)
         self.addToolBar(self._toolbar)
@@ -351,8 +398,9 @@ class CatalogWindow(QMainWindow):
         self._toolbar.addSeparator()
         self._search_entry = QLineEdit()
         self._search_entry.setPlaceholderText(t("catalog.toolbar.search"))
-        self._search_entry.setFixedWidth(200)
-        self._search_entry.textChanged.connect(self._on_search)
+        self._search_entry.setFixedWidth(320)
+        self._search_entry.setClearButtonEnabled(True)
+        self._search_entry.textChanged.connect(self._fill_list)
         self._toolbar.addWidget(self._search_entry)
         central = QWidget()
         self.setCentralWidget(central)
@@ -361,16 +409,26 @@ class CatalogWindow(QMainWindow):
         self._error_bar = CatalogErrorBar(log=self._log)
         self._error_bar.connect_remedies(self._sign_in_again, self._open_settings, self._reload)
         layout.addWidget(self._error_bar)
-        splitter = QSplitter(Qt.Horizontal)
-        self._tree = QTreeWidget()
-        self._tree.setHeaderHidden(True)
-        self._tree.setMinimumWidth(280)
-        self._tree.itemExpanded.connect(self._on_expand)
-        self._tree.currentItemChanged.connect(self._on_tree_select)
-        self._tree_pane = QStackedWidget()
-        self._tree_pane.addWidget(self._tree)
-        self._tree_pane.addWidget(self._unreadable_label())
-        splitter.addWidget(self._tree_pane)
+        layout.addWidget(self._build_unregistered_bar())
+        splitter = QSplitter(Qt.Vertical)
+        self._list = QTableWidget(0, len(_LIST_COLUMNS))
+        self._list.setObjectName("pieceList")
+        self._list.setHorizontalHeaderLabels([t(key) for key in _LIST_COLUMNS])
+        self._list.verticalHeader().setVisible(False)
+        self._list.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self._list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self._list.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self._list.setWordWrap(False)
+        self._list.setTextElideMode(Qt.ElideRight)
+        header = self._list.horizontalHeader()
+        for column in range(len(_LIST_COLUMNS)):
+            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(_LIST_COLUMNS.index("catalog.list.instrumentation"), QHeaderView.Stretch)
+        self._list.currentCellChanged.connect(lambda row, *_: self._on_list_select(row))
+        self._list_pane = QStackedWidget()
+        self._list_pane.addWidget(self._list)
+        self._list_pane.addWidget(self._unreadable_label())
+        splitter.addWidget(self._list_pane)
         self._detail_area = QWidget()
         self._detail_layout = QVBoxLayout(self._detail_area)
         self._detail_layout.setContentsMargins(4, 4, 4, 4)
@@ -378,12 +436,21 @@ class CatalogWindow(QMainWindow):
         self._detail_placeholder.setAlignment(Qt.AlignCenter)
         self._detail_placeholder.setStyleSheet("color: gray; font-size: 14px;")
         self._detail_layout.addWidget(self._detail_placeholder)
-        splitter.addWidget(self._detail_area)
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 3)
+        # 下方面板放在捲動區裡：曲目的頁籤比面板高時捲動，不把上方的清單擠小
+        detail_scroll = QScrollArea()
+        detail_scroll.setWidgetResizable(True)
+        detail_scroll.setFrameShape(QFrame.NoFrame)
+        detail_scroll.setWidget(self._detail_area)
+        splitter.addWidget(detail_scroll)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([3 * _SPLIT_UNIT, 2 * _SPLIT_UNIT])
         layout.addWidget(splitter, stretch=1)
         self._status_bar = QStatusBar()
         self.setStatusBar(self._status_bar)
+        # 曲目數與還沒登記的資料夾數：一般的狀態列元件，載入中等暫時的訊息蓋過它，訊息清掉後又出現
+        self._stats_label = QLabel()
+        self._status_bar.addWidget(self._stats_label)
         self._download_cancel_btn = QPushButton(t("download.cancel"))
         self._download_cancel_btn.clicked.connect(lambda: self._downloading.cancel())
         self._download_cancel_btn.setVisible(False)
@@ -396,6 +463,25 @@ class CatalogWindow(QMainWindow):
             self, self._error_bar, self._connected, self._prefs.get(CATALOG_ROOT_FOLDER_ID_KEY) or "", self._refresh_all,
         )
 
+    def _build_unregistered_bar(self) -> QFrame:
+        """曲目清單上方的提示列：「樂譜」裡有幾個資料夾還沒登記，按「列出」展開成清單頂端的琥珀色列（沒有時藏起）"""
+        self._unregistered_bar = QFrame()
+        self._unregistered_bar.setObjectName("unregisteredBar")
+        self._unregistered_bar.setStyleSheet(
+            f"QFrame#unregisteredBar {{ background: {_UNREGISTERED_BG}; border-radius: 5px; }}",
+        )
+        bar_layout = QHBoxLayout(self._unregistered_bar)
+        bar_layout.setContentsMargins(10, 6, 10, 6)
+        self._unregistered_text = QLabel()
+        self._unregistered_text.setWordWrap(True)
+        self._unregistered_text.setStyleSheet(f"color: {_UNREGISTERED_FG};")
+        bar_layout.addWidget(self._unregistered_text, stretch=1)
+        self._unregistered_toggle = QPushButton(t("catalog.list.show_unregistered"))
+        self._unregistered_toggle.clicked.connect(self._toggle_unregistered)
+        bar_layout.addWidget(self._unregistered_toggle)
+        self._unregistered_bar.hide()
+        return self._unregistered_bar
+
     @staticmethod
     def _unreadable_label() -> QLabel:
         """內容區的「讀不到」（灰字置中）"""
@@ -405,33 +491,34 @@ class CatalogWindow(QMainWindow):
         return label
 
     def _refresh_all(self):
-        """經譜庫服務重新讀取曲目、作曲家與譜庫根資料夾的內容；用過的聲部名稱記進自動完成的候選來源"""
+        """經譜庫服務重新讀取曲目清單、作曲家與「樂譜」裡還沒登記的資料夾；用過的聲部名稱記進自動完成的候選來源"""
         root_id = self._prefs.get(CATALOG_ROOT_FOLDER_ID_KEY) or ""
 
-        def on_done(overview):
-            """讀到了：填進樹狀清單，收起提示列"""
+        def on_done(overview: CatalogOverview):
+            """讀到了：填進曲目清單，收起提示列"""
             self._error_bar.clear()
-            self._tree_pane.setCurrentIndex(0)
+            self._list_pane.setCurrentIndex(0)
             self._pieces = overview.pieces
             self._composers = overview.composers
-            self._piece_by_folder = overview.folder_pieces
+            self._listings = overview.listings
+            self._unregistered = overview.unregistered
             if self._voice_candidates is not None:
                 self._voice_candidates.remember_catalog(overview.voice_names)
-            self._clear_tree()
-            self._populate_tree(None, overview.root.folders, overview.root.pdfs)
-            self._status_bar.showMessage(
-                t("catalog.status.stats",
-                  composers=len(self._composers),
-                  pieces=len(self._pieces)),
-            )
+            self._unregistered_text.setText(t("catalog.list.unregistered", count=len(self._unregistered)))
+            self._unregistered_bar.setVisible(bool(self._unregistered))
+            self._fill_list()
             self._remember_club_settings()
 
         def unreadable():
-            """讀不到：樹狀清單換成「讀不到」"""
-            self._clear_tree()
-            self._tree_pane.setCurrentIndex(1)
+            """讀不到：曲目清單換成「讀不到」"""
+            self._listings, self._unregistered = [], []
+            self._fill_list()
+            self._unregistered_bar.hide()
+            self._list_pane.setCurrentIndex(1)
 
-        self._read(lambda catalog: catalog.overview(root_id), on_done, unreadable, self._refresh_all)
+        self._read(
+            lambda catalog: catalog.overview(root_id, self._orchestra_type), on_done, unreadable, self._refresh_all,
+        )
 
     def _remember_club_settings(self):
         """連上譜庫後在背景讀社團設定並記住；讀不到時沿用記住的結果、寫進紀錄檔，不另外顯示提示列（按下發譜時才說明原因）"""
@@ -440,101 +527,91 @@ class CatalogWindow(QMainWindow):
         # refresh 不丟出例外：讀不到時自己寫進紀錄檔，交回時沒有要顯示的
         self._club_tasks.run(lambda: self._club_settings.refresh(self._connected), lambda _: None, lambda _: None)
 
-    # --- Drive 樹狀結構 ---
+    # --- 曲目清單 ---
 
-    def _clear_tree(self):
-        """清空樹狀清單；還在讀的展開結果不再填回"""
-        self._tree_version += 1
-        self._tree.clear()
+    def _toggle_unregistered(self):
+        """提示列的「列出」「收起」：還沒登記的資料夾展開成清單頂端的列，或收起"""
+        self._show_unregistered = not self._show_unregistered
+        self._unregistered_toggle.setText(
+            t("catalog.list.hide_unregistered" if self._show_unregistered else "catalog.list.show_unregistered"),
+        )
+        self._fill_list()
 
-    def _populate_tree(self, parent_node, folders: List[DriveFile], pdfs: List[DriveFile]):
-        """將資料夾與 PDF 清單填入樹狀結構（在主執行緒呼叫）"""
-        for folder in folders:
-            has_meta = folder.id in self._piece_by_folder
-            label = folder.name
-            if has_meta:
-                label += "  *"
-            node = QTreeWidgetItem([label])
-            node.setData(0, Qt.UserRole, ("folder", folder.id, folder.name))
-            node.setData(0, Qt.UserRole + 1, False)
-            placeholder = QTreeWidgetItem([t("catalog.loading")])
-            node.addChild(placeholder)
-            if parent_node is None:
-                self._tree.addTopLevelItem(node)
+    def _fill_list(self, _text: str = ""):
+        """依搜尋框重新填曲目清單：展開時還沒登記的資料夾排在頂端，接著符合搜尋的曲目；選著的那列還在就維持選著"""
+        query = self._search_entry.text()
+        folders = [
+            folder for folder in self._unregistered
+            if self._show_unregistered and query.strip().casefold() in folder.name.casefold()
+        ]
+        listings = [listing for listing in self._listings if listing_matches(listing, query)]
+        self._rows = [("folder", folder) for folder in folders] + [("piece", listing) for listing in listings]
+        self._list.blockSignals(True)
+        self._list.clearContents()
+        self._list.setRowCount(len(self._rows))
+        for row, (kind, entry) in enumerate(self._rows):
+            if kind == "folder":
+                self._fill_folder_row(row, entry)
             else:
-                parent_node.addChild(node)
-        for pdf in pdfs:
-            node = QTreeWidgetItem([pdf.name])
-            node.setData(0, Qt.UserRole, ("file", pdf.id, pdf.name))
-            if parent_node is None:
-                self._tree.addTopLevelItem(node)
-            else:
-                parent_node.addChild(node)
+                self._fill_piece_row(row, entry)
+        selected = next((row for row, key in enumerate(self._row_keys()) if key == self._selected_key), -1)
+        if selected >= 0:
+            self._list.setCurrentCell(selected, 0)
+        else:
+            self._list.setCurrentCell(-1, -1)
+        self._list.blockSignals(False)
+        self._stats_label.setText(t(
+            "catalog.list.stats", shown=len(listings), total=len(self._listings), folders=len(self._unregistered),
+        ))
 
-    def _on_expand(self, item):
-        """展開資料夾時在背景載入子項目"""
-        already_loaded = item.data(0, Qt.UserRole + 1)
-        if already_loaded:
+    def _row_keys(self) -> List[Tuple[str, str]]:
+        """清單每一列認得出的鍵：（"piece", 曲目 ID）或（"folder", 資料夾 ID）"""
+        return [
+            (kind, entry.id if kind == "folder" else entry.piece.id) for kind, entry in self._rows
+        ]
+
+    def _fill_folder_row(self, row: int, folder: DriveFile):
+        """清單頂端還沒登記的資料夾那一列：琥珀色的名稱、「還沒登記」與「標記為曲目」按鈕"""
+        self._list.setItem(row, 0, _cell(folder.name, color=_UNREGISTERED_FG, bold=True))
+        self._list.setItem(row, 1, _cell(t("catalog.list.not_registered"), color=_UNREGISTERED_FG))
+        tag_btn = QPushButton(t("catalog.drive.tag_as_piece"))
+        tag_btn.clicked.connect(lambda _=False, f=folder: self._tag_folder_as_piece(f.id, f.name))
+        self._list.setCellWidget(row, 2, tag_btn)
+
+    def _fill_piece_row(self, row: int, listing: PieceListing):
+        """清單裡一首曲目的一列：顯示文字、作曲、編曲（沒有時「—」）、編制（滑鼠停留時依聲部組分行）、時長與難度
+        （沒填時「（空白）」）、上次演出（沒有時「—」）"""
+        piece = listing.piece
+        duration = piece.duration_minutes.strip()
+        if _is_number(duration):
+            duration = t("catalog.list.minutes", minutes=duration)
+        cells = [
+            _cell(listing.text, bold=True),
+            _cell(listing.composer),
+            _cell(piece.arranger.strip() or t("catalog.list.none"), dim=not piece.arranger.strip()),
+            _cell(instrumentation_text(listing), tip=instrumentation_by_section(listing)),
+            _cell(duration or t("catalog.list.blank"), dim=not duration),
+            _cell(piece.difficulty_level.strip() or t("catalog.list.blank"), dim=not piece.difficulty_level.strip()),
+            _cell(listing.last_performed or t("catalog.list.none"), dim=not listing.last_performed),
+        ]
+        for column, item in enumerate(cells):
+            self._list.setItem(row, column, item)
+
+    def _on_list_select(self, row: int):
+        """選到清單的一列：曲目顯示它的頁籤，還沒登記的資料夾顯示標記與移入檔案的操作"""
+        if not 0 <= row < len(self._rows):
             return
-        item.setData(0, Qt.UserRole + 1, True)
-        data = item.data(0, Qt.UserRole)
-        if not data or data[0] != "folder":
-            return
-        folder_id = data[1]
-        version = self._tree_version
+        kind, entry = self._rows[row]
+        self._selected_key = self._row_keys()[row]
+        if kind == "folder":
+            self._show_folder_detail(entry.id, entry.name)
+        else:
+            self._show_piece_detail(entry.piece.id)
 
-        def on_done(contents):
-            """讀到了：換掉「載入中」"""
-            if version == self._tree_version:
-                item.takeChildren()
-                self._populate_tree(item, contents.folders, contents.pdfs)
-
-        def unreadable():
-            """讀不到：子項目寫「讀不到」，下次展開時再讀"""
-            if version == self._tree_version:
-                item.takeChildren()
-                item.addChild(QTreeWidgetItem([t("catalog.error.unreadable")]))
-                item.setData(0, Qt.UserRole + 1, False)
-
-        self._read(lambda catalog: catalog.folder_contents(folder_id), on_done, unreadable, self._refresh_all)
-
-    def _on_search(self, text: str):
-        """搜尋時篩選樹狀結構"""
-        q = text.lower()
-        for i in range(self._tree.topLevelItemCount()):
-            item = self._tree.topLevelItem(i)
-            self._filter_tree_item(item, q)
-
-    def _filter_tree_item(self, item, q: str) -> bool:
-        """遞迴篩選樹狀結構項目"""
-        data = item.data(0, Qt.UserRole)
-        name = data[2].lower() if data else ""
-        match = not q or q in name
-        child_match = False
-        for i in range(item.childCount()):
-            if self._filter_tree_item(item.child(i), q):
-                child_match = True
-        visible = match or child_match
-        item.setHidden(not visible)
-        return visible
-
-    def _on_tree_select(self, current: QTreeWidgetItem, previous):
-        """選取項目時更新右側面板"""
-        if not current:
-            return
-        data = current.data(0, Qt.UserRole)
-        if not data:
-            return
-        item_type, item_id, item_name = data
-        if item_type == "folder":
-            self._show_folder_detail(item_id, item_name)
-        elif item_type == "file":
-            self._show_file_detail(item_id, item_name)
-
-    # --- 清除右側面板 ---
+    # --- 清除下方面板 ---
 
     def _clear_detail(self):
-        """清除右側面板內容；還在讀的詳細資料不再填回"""
+        """清除下方面板內容；還在讀的詳細資料不再填回"""
         self._detail_version += 1
         while self._detail_layout.count():
             child = self._detail_layout.takeAt(0)
@@ -542,14 +619,9 @@ class CatalogWindow(QMainWindow):
                 child.widget().deleteLater()
 
     def _create_subfolder(self):
-        """在目前選取的資料夾中建立子資料夾"""
-        current = self._tree.currentItem()
-        parent_id = self._prefs.get(CATALOG_ROOT_FOLDER_ID_KEY) or ""
-        if current:
-            data = current.data(0, Qt.UserRole)
-            if data and data[0] == "folder":
-                parent_id = data[1]
-        if not parent_id:
+        """在「樂譜」裡建立資料夾（還沒有「樂譜」時先建），建好後列在還沒登記的資料夾裡，可以移入檔案、標記為曲目"""
+        root_id = self._prefs.get(CATALOG_ROOT_FOLDER_ID_KEY) or ""
+        if not root_id:
             return
         name, ok = QInputDialog.getText(
             self, t("catalog.toolbar.new_folder"),
@@ -558,15 +630,30 @@ class CatalogWindow(QMainWindow):
         if not ok or not name.strip():
             return
         name = name.strip()
-        self._write(
-            t("catalog.toolbar.new_folder"), lambda catalog: catalog.create_folder(name, parent_id),
-            lambda folder: self._refresh_all(), file_name=lambda: name,
-        )
+        # 重試時沿用同一組預先要到的 ID，回應沒收到而其實已建好時不建第二個
+        scores = PendingRootFolder()
+        folder_ids: List[str] = []
+
+        def create(catalog: CatalogService) -> DriveFile:
+            """取得「樂譜」，以預先要到的 ID 在裡面建資料夾"""
+            parent_id = catalog.scores_folder(root_id, scores)
+            if not folder_ids:
+                folder_ids.append(catalog.drive_ids(1)[0])
+            return catalog.create_folder(name, parent_id, folder_ids[0])
+
+        def created(folder: DriveFile):
+            """建好了：展開還沒登記的資料夾並選到它"""
+            self._selected_key = ("folder", folder.id)
+            if not self._show_unregistered:
+                self._toggle_unregistered()
+            self._refresh_all()
+            self._show_folder_detail(folder.id, folder.name)
+        self._write(t("catalog.toolbar.new_folder"), create, created, file_name=lambda: name)
 
     # --- 聲部組對照 ---
 
     def _show_section_map(self, orchestra_type: OrchestraType):
-        """經譜庫服務讀全社團的聲部組對照，讀到後在右側面板顯示編輯器
+        """經譜庫服務讀全社團的聲部組對照，讀到後在下方面板顯示編輯器
 
         Args:
             orchestra_type: 一開始顯示哪一套（寫入後重新讀取時維持原本顯示的那套）
@@ -636,12 +723,8 @@ class CatalogWindow(QMainWindow):
     # --- 資料夾詳細 ---
 
     def _show_folder_detail(self, folder_id: str, folder_name: str):
-        """顯示資料夾的操作，並經譜庫服務在背景列出資料夾裡的 PDF；標記過的資料夾改顯示曲目"""
+        """顯示還沒登記的資料夾的操作（標記為曲目、從其他位置移入檔案），並經譜庫服務在背景列出資料夾裡的 PDF"""
         self._clear_detail()
-        piece = self._piece_by_folder.get(folder_id)
-        if piece:
-            self._show_piece_detail(piece.id)
-            return
         title = QLabel(folder_name)
         title.setStyleSheet("font-size: 16px; font-weight: bold; padding: 4px;")
         self._detail_layout.addWidget(title)
@@ -653,7 +736,7 @@ class CatalogWindow(QMainWindow):
             lambda: self._tag_folder_as_piece(folder_id, folder_name),
         )
         tag_row.addWidget(tag_btn)
-        tag_desc = QLabel(t("catalog.drive.tag_desc"))
+        tag_desc = QLabel(t("catalog.list.tag_hint"))
         tag_desc.setStyleSheet("color: gray; font-size: 12px;")
         tag_desc.setWordWrap(True)
         tag_row.addWidget(tag_desc, stretch=1)
@@ -690,6 +773,7 @@ class CatalogWindow(QMainWindow):
                 file_list = QListWidget()
                 for pdf in pdfs:
                     file_list.addItem(pdf.name)
+                    file_list.item(file_list.count() - 1).setToolTip(f"Drive ID: {pdf.id}")
                 files_layout.addWidget(file_list, stretch=1)
             else:
                 empty = QLabel(t("catalog.drive.folder_empty"))
@@ -707,18 +791,6 @@ class CatalogWindow(QMainWindow):
             lambda: self._show_folder_detail(folder_id, folder_name),
         )
 
-    def _show_file_detail(self, file_id: str, file_name: str):
-        """顯示檔案資訊"""
-        self._clear_detail()
-        title = QLabel(file_name)
-        title.setStyleSheet("font-size: 16px; font-weight: bold; padding: 4px;")
-        self._detail_layout.addWidget(title)
-        info = QLabel(f"Drive ID: {file_id}")
-        info.setStyleSheet("color: gray;")
-        info.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self._detail_layout.addWidget(info)
-        self._detail_layout.addStretch()
-
     def _tag_folder_as_piece(self, folder_id: str, folder_name: str):
         """先問曲名、作曲家、編曲者與版本的欄位，再把資料夾標記為一首曲目（沿用這個資料夾），寫好後顯示它"""
         dialog = _TagFolderDialog(folder_name, self._pieces, self._composers, self)
@@ -728,7 +800,8 @@ class CatalogWindow(QMainWindow):
         pending = dialog.pending(folder_id)
 
         def tagged(piece_id: str):
-            """標記好了"""
+            """標記好了：清單選到這首，下方顯示它"""
+            self._selected_key = ("piece", piece_id)
             self._refresh_all()
             self._show_piece_detail(piece_id)
         self._write(
@@ -1270,7 +1343,7 @@ class CatalogWindow(QMainWindow):
     # --- 發譜紀錄、撤回與收回 ---
 
     def _show_publish_log(self):
-        """經譜庫服務讀發譜紀錄（一併更新收回提醒的摘要），讀到後在右側面板列出每次發譜、撤回、收回與不收回；
+        """經譜庫服務讀發譜紀錄（一併更新收回提醒的摘要），讀到後在下方面板列出每次發譜、撤回、收回與不收回；
         選一次發譜按「撤回…」就開撤回的預覽，按「收回…」就開收回的預覽"""
         from ui.publish_retract_dialog import PublishLogPanel
         self._clear_detail()

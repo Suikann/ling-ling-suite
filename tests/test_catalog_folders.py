@@ -208,9 +208,9 @@ class TestMiscFolder(FoldersTestCase):
         misc = self.catalog.misc_folder(self.root)
         self.google.drive.add_file("交接.pdf", misc)
         self.google.drive.add_folder("整理到一半", misc)
-        self.google.drive.add_folder("未標記", self.root)
+        self.google.drive.add_folder("未標記", self.catalog.scores_folder(self.root))
         overview = self.another_computer().overview(self.root)
-        self.assertEqual([f.name for f in overview.root.folders], ["未標記"])
+        self.assertEqual([f.name for f in overview.unregistered], ["未標記"])
         self.assertEqual(overview.misc_folder_id, misc)
 
     def test_listing_a_folder_leaves_it_out_wherever_it_was_moved(self):
@@ -224,9 +224,9 @@ class TestMiscFolder(FoldersTestCase):
         self.assertEqual([f.name for f in catalog.folder_contents(scores).folders], ["花好月圓"])
 
     def test_a_named_misc_folder_that_was_never_recorded_is_listed(self):
-        self.google.drive.add_folder("雜項", self.root)
+        self.google.drive.add_folder("雜項", self.catalog.scores_folder(self.root))
         overview = self.catalog.overview(self.root)
-        self.assertEqual([f.name for f in overview.root.folders], ["雜項"])
+        self.assertEqual([f.name for f in overview.unregistered], ["雜項"])
 
 
 class TestNewCatalog(unittest.TestCase):

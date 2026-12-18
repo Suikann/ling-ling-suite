@@ -8,7 +8,7 @@
 試算表與 Drive 的請求另外分開計數（sheets_requests、drive_requests）。
 
 試算表照 Google 的行為：讀取時每列結尾的空格與結尾的空列不回傳；batchUpdate 全成或全不成；
-範圍的工作表不存在時整個請求失敗。Drive 解析查詢字串裡的字串值（反斜線跳脫），沒跳脫好的查詢會失敗；根資料夾照 Drive 有別名 root，
+範圍的工作表不存在時整個請求失敗。Drive 解析查詢字串裡的字串值（反斜線跳脫），沒跳脫好的查詢會失敗，條件以 and 連接、括號裡可以 or；根資料夾照 Drive 有別名 root，
 請求裡的 root 都當成根資料夾，回應的 parents 與取根資料夾得到的是它真正的 ID（ROOT）；檔案的每次內容是一個版本，
 以預先要到的 ID 建檔或複製重送時回 409（已經存在），複製時可以排定第 N 次失敗（fail_copy）；可以讓某個檔下載時內容壞掉（corrupt_downloads）；
 舊版本可以設成永久保留（keepForever），也可以扮演 Drive 清掉了某個舊版本（purge_revision）。
@@ -659,6 +659,9 @@ def _tokens(query: str) -> List[Tuple[str, str]]:
         char = query[i]
         if char == " ":
             i += 1
+        elif char in "()":
+            tokens.append(("word", char))
+            i += 1
         elif char == "'":
             value = []
             i += 1
@@ -679,7 +682,7 @@ def _tokens(query: str) -> List[Tuple[str, str]]:
             tokens.append(("str", "".join(value)))
         else:
             end = i
-            while end < len(query) and query[end] not in " '":
+            while end < len(query) and query[end] not in " '()":
                 end += 1
             tokens.append(("word", query[i:end]))
             i = end
@@ -687,33 +690,48 @@ def _tokens(query: str) -> List[Tuple[str, str]]:
 
 
 def _parse_query(query: str) -> Callable[[_DriveItem], bool]:
-    """解析以 and 連接的條件：'<id>' in parents、name = '…'、mimeType = / != '…'、trashed = true / false"""
+    """解析以 and 連接的條件：'<id>' in parents、name = '…'、mimeType = / != '…'、trashed = true / false，
+    以及括號裡以 or 連接的這些條件（例如「('a' in parents or 'b' in parents) and trashed = false」）"""
     tokens = _tokens(query)
+    matches, end = _parse_joined(tokens, 0, "and", query)
+    if end != len(tokens):
+        raise _invalid_query(query)
+    return matches
+
+
+def _parse_joined(
+    tokens: List[Tuple[str, str]], i: int, joiner: str, query: str,
+) -> Tuple[Callable[[_DriveItem], bool], int]:
+    """從第 i 個字詞起解析以 joiner（and 或 or）連接的條件，回傳（比對函式，解析到的下一個位置）"""
     conditions = []
-    i = 0
-    while i < len(tokens):
-        clause = tokens[i:i + 3]
-        kinds = [kind for kind, _ in clause]
-        values = [value for _, value in clause]
-        if kinds == ["str", "word", "word"] and values[1:] == ["in", "parents"]:
-            parent = _real_id(values[0])
-            conditions.append(lambda item, parent=parent: parent in item.parents)
-        elif kinds == ["word", "word", "str"] and values[0] in ("name", "mimeType") and values[1] in ("=", "!="):
-            attribute = "name" if values[0] == "name" else "mime_type"
-            expected, equal = values[2], values[1] == "="
-            conditions.append(
-                lambda item, a=attribute, e=expected, eq=equal: (getattr(item, a) == e) == eq,
-            )
-        elif kinds == ["word", "word", "word"] and values[:2] == ["trashed", "="] and values[2] in ("true", "false"):
-            wanted = values[2] == "true"
-            conditions.append(lambda item, wanted=wanted: item.trashed == wanted)
-        else:
-            raise _invalid_query(query)
-        i += 3
-        if i < len(tokens):
-            if tokens[i] != ("word", "and"):
-                raise _invalid_query(query)
+    while True:
+        condition, i = _parse_condition(tokens, i, query)
+        conditions.append(condition)
+        if i < len(tokens) and tokens[i] == ("word", joiner):
             i += 1
-            if i >= len(tokens):
-                raise _invalid_query(query)
-    return lambda item: all(condition(item) for condition in conditions)
+            continue
+        combine = all if joiner == "and" else any
+        return (lambda item: combine(c(item) for c in conditions)), i
+
+
+def _parse_condition(tokens: List[Tuple[str, str]], i: int, query: str) -> Tuple[Callable[[_DriveItem], bool], int]:
+    """從第 i 個字詞起解析一個條件（或括號裡以 or 連接的條件），回傳（比對函式，下一個位置）"""
+    if i < len(tokens) and tokens[i] == ("word", "("):
+        group, i = _parse_joined(tokens, i + 1, "or", query)
+        if i >= len(tokens) or tokens[i] != ("word", ")"):
+            raise _invalid_query(query)
+        return group, i + 1
+    clause = tokens[i:i + 3]
+    kinds = [kind for kind, _ in clause]
+    values = [value for _, value in clause]
+    if kinds == ["str", "word", "word"] and values[1:] == ["in", "parents"]:
+        parent = _real_id(values[0])
+        return (lambda item: parent in item.parents), i + 3
+    if kinds == ["word", "word", "str"] and values[0] in ("name", "mimeType") and values[1] in ("=", "!="):
+        attribute = "name" if values[0] == "name" else "mime_type"
+        expected, equal = values[2], values[1] == "="
+        return (lambda item: (getattr(item, attribute) == expected) == equal), i + 3
+    if kinds == ["word", "word", "word"] and values[:2] == ["trashed", "="] and values[2] in ("true", "false"):
+        wanted = values[2] == "true"
+        return (lambda item: item.trashed == wanted), i + 3
+    raise _invalid_query(query)

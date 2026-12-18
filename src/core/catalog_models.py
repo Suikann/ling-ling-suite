@@ -257,13 +257,41 @@ class EditionFiles:
 
 
 @dataclass(frozen=True)
+class ListedVoice:
+    """曲目清單一列的編制裡的一個聲部：名稱、人數與所屬的聲部組（社團對照有存值就用存的，否則依樂團類型偵測）"""
+    name: str
+    headcount: Headcount = Headcount()
+    section: str = ""
+
+
+@dataclass(frozen=True)
+class PieceListing:
+    """譜庫視窗曲目清單的一列（顯示與搜尋見 core/catalog_list.py）
+
+    Attributes:
+        piece: 曲目（曲名、編曲者、區別、時長、難度照工作表的值，空白就是還沒填）
+        text: 曲目的顯示文字（core/catalog_display.py 的 piece_text）
+        composer: 作曲家顯示的名稱（簡稱優先）；沒有作曲家時為空字串
+        composer_full: 作曲家的全名（搜尋也比對它）；沒有作曲家時為空字串
+        voices: 使用中的版本的編制，依樂器表的順序；沒有樂器表時為空
+        last_performed: 上次演出的日期（狀態為已演出的最晚一筆）；沒有時為空字串
+    """
+    piece: Piece
+    text: str = ""
+    composer: str = ""
+    composer_full: str = ""
+    voices: Tuple[ListedVoice, ...] = ()
+    last_performed: str = ""
+
+
+@dataclass(frozen=True)
 class CatalogOverview:
-    """譜庫視窗開啟時要的全部：曲目、作曲家、哪個資料夾屬於哪首曲目、譜庫根資料夾的內容（不含「雜項」），
+    """譜庫視窗開啟時要的全部：曲目、作曲家、曲目清單的每一列、「樂譜」裡還沒登記的資料夾（依名稱排序，不含「雜項」），
     各樂器表用過的聲部名稱（依使用次數排序，給自動完成），以及社團設定記的「樂譜」「雜項」的 Drive ID（還沒有時為空字串）"""
     pieces: List[Piece] = field(default_factory=list)
     composers: List[Composer] = field(default_factory=list)
-    folder_pieces: Dict[str, Piece] = field(default_factory=dict)
-    root: FolderContents = field(default_factory=FolderContents)
+    listings: List[PieceListing] = field(default_factory=list)
+    unregistered: List[DriveFile] = field(default_factory=list)
     voice_names: List[str] = field(default_factory=list)
     scores_folder_id: str = ""
     misc_folder_id: str = ""

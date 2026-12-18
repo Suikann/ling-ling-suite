@@ -187,7 +187,7 @@ class TestCatalogWindowFeedsCandidates(CatalogWindowTestCase):
         )
         self.addCleanup(window.deleteLater)
         self.addCleanup(window.close)
-        wait_until(lambda: self.tree(window).topLevelItemCount() > 0)
+        wait_until(lambda: self.list_names(window))
         self.assertEqual(candidates.for_group(None, None), ["二胡 I", "琵琶"])
 
 

@@ -59,6 +59,10 @@ class EditionFoldersTestCase(FoldersTestCase):
 class TestSecondEdition(EditionFoldersTestCase):
     """新建第二個版本：「樂譜」裡建一個新的曲目資料夾，原本的資料夾改名成版本名稱搬進去，新版本的資料夾也建在裡面"""
 
+    def test_the_piece_folder_holding_both_editions_is_not_listed_as_unregistered(self):
+        self.catalog.create_edition(self.pending_second())
+        self.assertEqual(self.another_computer().overview(self.root).unregistered, [])
+
     def test_the_piece_folder_holds_both_editions_named_after_them(self):
         second = self.catalog.create_edition(self.pending_second())
         piece = self.piece_folder()
