@@ -2,7 +2,8 @@
 """
 舊譜批次登記的畫面
 
-譜庫視窗工具列的「舊譜批次登記…」經 register_old_scores：問公演資料夾的網址或 ID，在等待視窗裡讀出計畫
+譜庫視窗工具列的「舊譜批次登記…」經 register_old_scores：在 Drive 資料夾瀏覽器（ui/drive_folder_browser.py，多列
+「與我共用」，也可以貼上網址或 ID）選公演資料夾，在等待視窗裡讀出計畫
 （譜庫服務的 bulk_register_plan），開對照表 BulkRegisterDialog，按「登記」後在等待視窗裡照計畫複製並登記
 （bulk_register，可以取消），寫出結果。讀不到或寫不進去時譜庫視窗頂端顯示提示列，按「重試」以同一批接著做。
 
@@ -16,14 +17,14 @@
 
 使用範例：
     from ui.bulk_register_dialog import register_old_scores
-    register_old_scores(window, error_bar, connect, root_folder_id, done=window.refresh)
+    register_old_scores(window, error_bar, connect, root_folder_id, window.refresh, sign_in, log)
 """
 import threading
 from typing import Callable, List, Mapping, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QInputDialog, QLabel, QLineEdit,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QLabel, QLineEdit,
     QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
@@ -35,18 +36,19 @@ from core.catalog_display import edition_text, movement_text, piece_text
 from core.catalog_models import Movement, Part, is_true
 from core.constants import INVALID_FIELD_STYLE
 from core.locale import t
+from services.activity_log import ActivityLog
 from services.catalog_service import CatalogService, PendingBulkRegister
 from ui.catalog_error_bar import CatalogErrorBar
-from ui.catalog_settings_dialog import extract_folder_id
 from ui.catalog_tasks import wait_for_catalog
+from ui.drive_folder_browser import DriveFolderBrowser
 from ui.edition_fields import EditionFieldsWidget
 
 
 def register_old_scores(
     parent: QWidget, error_bar: CatalogErrorBar, connect: Callable[[], CatalogService], root_folder_id: str,
-    done: Callable[[], None],
+    done: Callable[[], None], sign_in: Callable[[], bool], log: ActivityLog,
 ) -> None:
-    """舊譜批次登記的整個流程：問公演資料夾、讀計畫、開對照表、照計畫登記並寫出結果
+    """舊譜批次登記的整個流程：選公演資料夾、讀計畫、開對照表、照計畫登記並寫出結果
 
     Args:
         parent: 對話框的父元件（譜庫視窗）
@@ -54,11 +56,13 @@ def register_old_scores(
         connect: 在背景執行緒取得譜庫服務的函式
         root_folder_id: 譜庫根資料夾的 Drive ID
         done: 登記了（含取消而停在中途）之後呼叫，例如重新讀取譜庫視窗
+        sign_in: 資料夾瀏覽器的提示列「重新登入 Google」時呼叫，回傳是否登入成功
+        log: 紀錄檔，資料夾瀏覽器讀不到時寫進去
     """
-    text, ok = QInputDialog.getText(parent, t("bulk.title"), t("bulk.folder_prompt"))
-    if not ok or not text.strip():
+    browser = DriveFolderBrowser(connect, sign_in, log, parent, shared_with_me=True, hint=t("bulk.folder_prompt"))
+    if browser.exec() != QDialog.Accepted or not browser.selected_id:
         return
-    _plan_and_register(parent, error_bar, connect, root_folder_id, extract_folder_id(text), done)
+    _plan_and_register(parent, error_bar, connect, root_folder_id, browser.selected_id, done)
 
 
 def _plan_and_register(

@@ -8,7 +8,7 @@
 試算表與 Drive 的請求另外分開計數（sheets_requests、drive_requests）。
 
 試算表照 Google 的行為：讀取時每列結尾的空格與結尾的空列不回傳；batchUpdate 全成或全不成；
-範圍的工作表不存在時整個請求失敗。Drive 解析查詢字串裡的字串值（反斜線跳脫），沒跳脫好的查詢會失敗，條件以 and 連接、括號裡可以 or；根資料夾照 Drive 有別名 root，
+範圍的工作表不存在時整個請求失敗。Drive 解析查詢字串裡的字串值（反斜線跳脫），沒跳脫好的查詢會失敗，條件以 and 連接、括號裡可以 or，別人分享的（add_folder／add_file 的 shared）以 sharedWithMe 查得到；根資料夾照 Drive 有別名 root，
 請求裡的 root 都當成根資料夾，回應的 parents 與取根資料夾得到的是它真正的 ID（ROOT）；檔案的每次內容是一個版本，
 以預先要到的 ID 建檔或複製重送時回 409（已經存在），複製、丟進垃圾桶與試算表寫入可以排定第 N 次失敗（fail_copy、fail_trash、fail_write）；可以讓某個檔下載時內容壞掉（corrupt_downloads）；
 舊版本可以設成永久保留（keepForever），也可以扮演 Drive 清掉了某個舊版本（purge_revision）。
@@ -357,6 +357,8 @@ class _DriveItem:
     revisions: List[Tuple[str, bytes]] = field(default_factory=list)
     trashed: bool = False
     kept: set = field(default_factory=set)
+    # 別人分享給這個帳號的（在「與我共用」裡）
+    shared: bool = False
 
     @property
     def content(self) -> bytes:
@@ -407,13 +409,20 @@ class FakeDrive:
 
     # --- 測試直接操作（不算請求）---
 
-    def add_folder(self, name: str, parent: str = ROOT) -> str:
-        """建立資料夾，回傳 ID"""
-        return self._add(name, DRIVE_FOLDER_MIME, parent, b"")
+    def add_folder(self, name: str, parent: str = ROOT, shared: bool = False) -> str:
+        """建立資料夾，回傳 ID；shared 時是別人分享給這個帳號的（在「與我共用」裡）"""
+        item_id = self._add(name, DRIVE_FOLDER_MIME, parent, b"")
+        self._items[item_id].shared = shared
+        return item_id
 
-    def add_file(self, name: str, parent: str = ROOT, content: bytes = b"%PDF", mime_type: str = DRIVE_PDF_MIME) -> str:
-        """建立檔案（預設是 PDF），回傳 ID"""
-        return self._add(name, mime_type, parent, content)
+    def add_file(
+        self, name: str, parent: str = ROOT, content: bytes = b"%PDF", mime_type: str = DRIVE_PDF_MIME,
+        shared: bool = False,
+    ) -> str:
+        """建立檔案（預設是 PDF），回傳 ID；shared 時是別人分享給這個帳號的（在「與我共用」裡）"""
+        item_id = self._add(name, mime_type, parent, content)
+        self._items[item_id].shared = shared
+        return item_id
 
     def trash(self, file_id: str) -> None:
         """把檔案丟進垃圾桶"""
@@ -718,7 +727,8 @@ def _tokens(query: str) -> List[Tuple[str, str]]:
 
 
 def _parse_query(query: str) -> Callable[[_DriveItem], bool]:
-    """解析以 and 連接的條件：'<id>' in parents、name = '…'、mimeType = / != '…'、trashed = true / false，
+    """解析以 and 連接的條件：'<id>' in parents、name = '…'、mimeType = / != '…'、trashed = true / false、
+    sharedWithMe = true / false，
     以及括號裡以 or 連接的這些條件（例如「('a' in parents or 'b' in parents) and trashed = false」）"""
     tokens = _tokens(query)
     matches, end = _parse_joined(tokens, 0, "and", query)
@@ -762,4 +772,7 @@ def _parse_condition(tokens: List[Tuple[str, str]], i: int, query: str) -> Tuple
     if kinds == ["word", "word", "word"] and values[:2] == ["trashed", "="] and values[2] in ("true", "false"):
         wanted = values[2] == "true"
         return (lambda item: item.trashed == wanted), i + 3
+    if kinds == ["word", "word", "word"] and values[:2] == ["sharedWithMe", "="] and values[2] in ("true", "false"):
+        wanted = values[2] == "true"
+        return (lambda item: item.shared == wanted), i + 3
     raise _invalid_query(query)

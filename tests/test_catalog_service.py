@@ -494,6 +494,19 @@ class TestDriveWrites(CatalogTestCase):
         self.assertEqual([f.name for f in self.catalog.subfolders(parent)], ["乙", "甲"])
         self.assertTrue(all(f.mime_type == DRIVE_FOLDER_MIME for f in self.catalog.subfolders(parent)))
 
+    def test_shared_folders_lists_only_folders_shared_with_the_catalog_account(self):
+        others = "someone-elses-folder"
+        concert = self.google.drive.add_folder("113-1公演樂譜", others, shared=True)
+        self.google.drive.add_folder("112-2公演樂譜", others, shared=True)
+        self.google.drive.add_file("說明.pdf", others, shared=True)
+        gone = self.google.drive.add_folder("舊公演", others, shared=True)
+        self.google.drive.trash(gone)
+        self.google.drive.add_folder("自己的資料夾")
+        shared = self.catalog.shared_folders()
+        self.assertEqual([f.name for f in shared], ["112-2公演樂譜", "113-1公演樂譜"])
+        self.assertIn(concert, [f.id for f in shared])
+        self.assertEqual([f.name for f in self.catalog.subfolders(concert)], [])
+
 
 class TestCreateCatalog(unittest.TestCase):
     """譜庫設定：找資料夾裡的試算表、在資料夾裡建立新的譜庫目錄"""

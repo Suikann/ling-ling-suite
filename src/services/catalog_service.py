@@ -28,6 +28,7 @@ create_edition_folder、舊譜批次登記共用同一套規則 _place_edition_f
     overview = catalog.overview(root_folder_id, OrchestraType.CHINESE)  # 曲目清單、作曲家、還沒登記的資料夾、聲部名稱
     detail = catalog.piece_detail(piece_id)
     platform = catalog.publishing_platform()         # 社團設定啟用的發譜平台，沒有時為 None
+    shared = catalog.shared_folders()                # 別人分享給譜庫帳號的資料夾（「與我共用」）
     scores = catalog.scores_folder(root_folder_id)   # 「樂譜」的 Drive ID；還沒有時建立並記進社團設定
     misc = catalog.misc_folder(root_folder_id, pending)  # 「雜項」；失敗時以同一個 PendingRootFolder 重送
     place = catalog.read_place(edition_id, movement_id, OrchestraType.CHINESE)  # 群組要連的一處
@@ -1948,6 +1949,16 @@ class CatalogService:
             CatalogError: 讀不到
         """
         return self._children(folder_id, f"mimeType = {drive_literal(DRIVE_FOLDER_MIME)}")
+
+    def shared_folders(self) -> List[DriveFile]:
+        """列出別人分享給譜庫帳號的資料夾（Drive 的「與我共用」，依名稱排序，不含垃圾桶裡的；共用雲端硬碟不算）
+
+        Raises:
+            CatalogError: 讀不到
+        """
+        return self._list_files(
+            f"sharedWithMe = true and mimeType = {drive_literal(DRIVE_FOLDER_MIME)} and trashed = false",
+        )
 
     def spreadsheets_in(self, folder_id: str) -> List[DriveFile]:
         """列出 Drive 資料夾裡的 Google 試算表（依名稱排序，不含垃圾桶裡的），譜庫設定以此找譜庫目錄

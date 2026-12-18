@@ -466,6 +466,7 @@ class CatalogWindow(QMainWindow):
         from ui.bulk_register_dialog import register_old_scores
         register_old_scores(
             self, self._error_bar, self._connected, self._prefs.get(CATALOG_ROOT_FOLDER_ID_KEY) or "", self._refresh_all,
+            self._sign_in_again, self._log,
         )
 
     def _reorganize(self):
