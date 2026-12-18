@@ -9,7 +9,8 @@
 - 已登記的曲目資料夾（版本記的 Drive 資料夾）：曲目只有一個版本時搬進「樂譜」、改成 piece_folder_name；
   有兩個以上版本時收進「樂譜」裡同一個曲目資料夾，各改成 edition_folder_name（曲目資料夾怎麼認與新建版本的
   CatalogService._edition_folder 共用 piece_folder_of）。還沒有曲目資料夾時在「樂譜」裡新建（名稱同 piece_folder_name）；
-  「樂譜」裡已有同名、沒登記的資料夾時沿用它（上次建好曲目資料夾、還沒搬進任何版本就中斷了）。
+  「樂譜」裡已有同名、沒登記、裡面什麼都沒有的資料夾時沿用它（上次建好曲目資料夾、還沒搬進任何版本就中斷了）；
+  裡面有東西的同名資料夾是人建的，不沿用，照樣列為還沒登記的資料夾。
 - 已經在該在的資料夾裡、名稱也照規則的不列。已經在該在的資料夾裡、名稱是人取的照樣列出，預設不勾：
   不勾就不改，下次整理一樣列出、一樣不勾，所以自訂的名稱不會被改回來，不必另外記。
 - 還沒登記的資料夾：根目錄與「樂譜」裡，不是任何版本的資料夾、也不在任何版本資料夾上層的資料夾，
@@ -286,6 +287,7 @@ class DriveState:
         folders: 讀到的資料夾（ID → 現在的樣子）：根資料夾與「樂譜」裡的、「樂譜」本身、各版本資料夾與它們的各層上層；
             已經不在或在垃圾桶裡的不在裡面
         edition_trees: 有檔登記到樂章的版本資料夾（Drive ID）→ 由外而內逐層列出的（在版本資料夾裡的路徑，資料夾 ID，PDF）
+        empty_folders: same_named_folders 列出的資料夾裡，裡面什麼都沒有的（Drive ID）
     """
     root_folder_id: str
     scores_folder_id: str
@@ -297,6 +299,7 @@ class DriveState:
     edition_trees: Mapping[str, Sequence[Tuple[Tuple[str, ...], str, Sequence[DriveFile]]]] = field(
         default_factory=dict,
     )
+    empty_folders: Collection[str] = frozenset()
 
 
 def piece_folder_of(
@@ -323,6 +326,23 @@ def piece_folder_of(
             if found is not None and parent not in taken and scores_folder_id in found.parents:
                 return parent
     return ""
+
+
+def same_named_folders(
+    drive: DriveState, locale: str, pieces: Sequence[Piece], composers: Sequence[Composer],
+    editions: Sequence[Edition],
+) -> List[str]:
+    """「樂譜」裡沒登記、名稱與某首兩個以上版本的曲目的曲目資料夾名稱相同的資料夾
+
+    可能是上次整理建好曲目資料夾、還沒搬進任何版本就中斷了留下的；譜庫服務查它們裡面有沒有東西，
+    空的記進 DriveState.empty_folders，計畫才沿用（有東西的是人建的，不沿用）。
+    """
+    taken = {e.drive_folder_id for e in editions if e.drive_folder_id}
+    counts: Dict[str, int] = {}
+    for edition in editions:
+        counts[edition.piece_id] = counts.get(edition.piece_id, 0) + 1
+    names = {piece_folder_name(p, composers, locale) for p in pieces if counts.get(p.id, 0) >= 2}
+    return [f.id for f in drive.scores_folders if f.name in names and f.id not in taken]
 
 
 def folder_path(folder_id: str, root_folder_id: str, folders: Mapping[str, DriveFile]) -> Tuple[str, ...]:
@@ -453,7 +473,9 @@ def _piece_card(
                          unsorted=tuple(unsorted))
     piece_folder = piece_folder_of([f for _, f in live.values()], scores, drive.folders, taken)
     if not piece_folder and scores:
-        piece_folder = next((f.id for f in drive.scores_folders if f.name == rule and f.id not in taken), "")
+        piece_folder = next((
+            f.id for f in drive.scores_folders if f.name == rule and f.id not in taken and f.id in drive.empty_folders
+        ), "")
     folder_steps: List[FolderStep] = []
     if piece_folder and drive.folders[piece_folder].name != rule:
         found = drive.folders[piece_folder]

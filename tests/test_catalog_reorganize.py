@@ -205,6 +205,36 @@ class TestSeveralEditions(ReorganizeTestCase):
         self.assertEqual(self.names_in(moon_folder), ["總譜.pdf"])
         self.assertEqual(self.names_in(self.scores), ["展覽會之畫（拉威爾 編曲）", "花好月圓（彭修文 編曲）"])
 
+    def test_an_empty_folder_named_like_the_piece_folder_is_used_as_it(self):
+        left = self.google.drive.add_folder("展覽會之畫（拉威爾 編曲）", self.scores)
+        piece_id = self.piece("展覽會之畫", composer_id="c2", arranger="拉威爾", folders=[
+            ("甲版", self.root, "甲出版社版"), ("乙版", self.root, "乙出版社版"),
+        ])
+        plan = self.plan()
+        (card,) = plan.cards
+        self.assertEqual(card.piece_folder_id, left)
+        self.assertEqual(plan.loose, ())
+        self.run_plan(plan)
+        self.assertEqual(self.names_in(self.scores), ["展覽會之畫（拉威爾 編曲）"])
+        self.assertEqual(self.folder_of(f"{piece_id}-e1").parents, (left,))
+
+    def test_a_folder_with_contents_named_like_the_piece_folder_is_not_used_and_stays_unregistered(self):
+        own = self.google.drive.add_folder("展覽會之畫（拉威爾 編曲）", self.scores)
+        self.google.drive.add_file("排練筆記.docx", own)
+        piece_id = self.piece("展覽會之畫", composer_id="c2", arranger="拉威爾", folders=[
+            ("甲版", self.root, "甲出版社版"), ("乙版", self.root, "乙出版社版"),
+        ])
+        plan = self.plan()
+        (card,) = plan.cards
+        self.assertEqual(card.piece_folder_id, "")
+        self.assertEqual([folder.folder_id for folder in plan.loose], [own])
+        self.run_plan(plan)
+        self.assertEqual(self.names_in(own), ["排練筆記.docx"])
+        piece_folder = self.folder_of(f"{piece_id}-e1").parents[0]
+        self.assertNotEqual(piece_folder, own)
+        self.assertEqual(self.google.drive.file(piece_folder).parents, (self.scores,))
+        self.assertIn(own, [folder.folder_id for folder in self.plan().loose])
+
     def test_hand_named_piece_and_edition_folders_are_listed_but_not_checked(self):
         piece_folder = self.google.drive.add_folder("展覽會之畫 拉威爾", self.scores)
         self.piece("展覽會之畫", composer_id="c2", arranger="拉威爾", folders=[

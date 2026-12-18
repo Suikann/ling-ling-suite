@@ -78,7 +78,7 @@ from core.catalog_display import (
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_reorganize import (
     MAX_PATH_DEPTH, DriveState, FolderTarget, ReorganizeChoices, ReorganizePlan, piece_folder_of, reorganize_plan,
-    with_file_counts,
+    same_named_folders, with_file_counts,
 )
 from core.catalog_headers import catalog_header_locale, header_locale, header_row, localized_sheets
 from core.constants import CATALOG_ROOT_FOLDER_ID_KEY, DEFAULT_ORCHESTRA_TYPE, LOCALE_EN, OrchestraType
@@ -3180,7 +3180,8 @@ class CatalogService:
 
         試算表列出工作表名稱一次、讀一次；Drive 列出根資料夾與「樂譜」的資料夾各一次，不在這兩處的版本資料夾與它們的
         各層上層各讀一次（讀過的不再讀），有檔登記到樂章的版本資料夾與列出的資料夾各逐層列出一次
-        （每層子資料夾一次請求，同一個資料夾只列一次）。還沒有「樂譜」時不建立，整理時才建。
+        （每層子資料夾一次請求，同一個資料夾只列一次）；「樂譜」裡跟多版本曲目的曲目資料夾同名、沒登記的資料夾
+        各列出一次，看是不是空的（same_named_folders）。還沒有「樂譜」時不建立，整理時才建。
 
         Args:
             root_folder_id: 譜庫根資料夾的 Drive ID
@@ -3230,15 +3231,20 @@ class CatalogService:
         for edition in editions:
             if edition.id in split and edition.drive_folder_id in folders:
                 tree(edition.drive_folder_id)
+        pieces = _models(piece_rows, SHEET_PIECES, Piece)
+        composers = _models(composer_rows, SHEET_COMPOSERS, Composer)
         drive = DriveState(
             root_folder_id, scores.id if scores is not None else "",
             scores.name if scores is not None else t_in(locale, _ROOT_FOLDER_NAMES[CLUB_SETTING_SCORES_FOLDER]),
             self._misc_folder_id, tuple(f for f in root_folders if f.id != self._misc_folder_id),
             tuple(scores_folders), folders, dict(trees),
         )
+        drive = replace(drive, empty_folders=frozenset(
+            folder_id for folder_id in same_named_folders(drive, locale, pieces, composers, editions)
+            if not self._children(folder_id)
+        ))
         plan = reorganize_plan(
-            drive, locale, _models(piece_rows, SHEET_PIECES, Piece), _models(composer_rows, SHEET_COMPOSERS, Composer),
-            editions, _models(movement_rows, SHEET_MOVEMENTS, Movement), parts,
+            drive, locale, pieces, composers, editions, _models(movement_rows, SHEET_MOVEMENTS, Movement), parts,
         )
         listed = [step.folder_id for card in plan.cards for step in card.folders]
         listed += [folder.folder_id for folder in plan.loose]
