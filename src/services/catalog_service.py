@@ -58,7 +58,7 @@ import hashlib
 import time
 import uuid
 from dataclasses import fields, replace
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Type, TypeVar
+from typing import Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Type, TypeVar
 
 from core.catalog_constants import (
     CATALOG_TRUE, CATALOG_TRUE_VALUES, CLUB_SETTING_MISC_FOLDER, CLUB_SETTING_PUBLISHING_PLATFORM,
@@ -854,13 +854,17 @@ class _FolderFollow:
         new: 照改之後的資料取的名稱
         piece: True 時改的是曲目資料夾（版本資料夾在曲目資料夾裡時改它的上層，否則版本資料夾本身就是曲目資料夾）；
             False 時改版本資料夾本身
+        taken: 譜庫裡各版本記的資料夾 ID（認曲目資料夾時排除，同 piece_folder_of）
     """
 
-    def __init__(self, folder_ids: Sequence[str], old: str, new: str, piece: bool):
+    def __init__(
+        self, folder_ids: Sequence[str], old: str, new: str, piece: bool, taken: Collection[str] = (),
+    ):
         self.folder_ids = tuple(folder_ids)
         self.old = old
         self.new = new
         self.piece = piece
+        self.taken = frozenset(taken)
 
 
 class FolderRenames:
@@ -2182,13 +2186,12 @@ class CatalogService:
             locale = _tables_locale(
                 {SHEET_PIECES: piece_rows, SHEET_COMPOSERS: composer_rows, SHEET_EDITIONS: edition_rows},
             ) or LOCALE_EN
-            folder_ids = [
-                e.drive_folder_id for e in _models(edition_rows, SHEET_EDITIONS, Edition)
-                if e.piece_id == piece_id and e.drive_folder_id
-            ]
+            editions = _models(edition_rows, SHEET_EDITIONS, Edition)
+            folder_ids = [e.drive_folder_id for e in editions if e.piece_id == piece_id and e.drive_folder_id]
             return _FolderFollow(
                 list(dict.fromkeys(folder_ids)), piece_folder_name(piece, composers, locale),
                 piece_folder_name(edited, composers, locale), piece=True,
+                taken={e.drive_folder_id for e in editions if e.drive_folder_id},
             )
         return self.rename_folders(FolderRenames([self._call(send)]))
 
@@ -2242,7 +2245,8 @@ class CatalogService:
         """把 renames 還沒改的資料夾改名：名稱還是照改之前的資料取的才改，人取的名稱（在 Drive 上改過的、
         原本就有的舊資料夾）不動；只改名不搬移，資料夾 ID 不變，連線與登記不斷
 
-        曲目資料夾：版本資料夾所在的資料夾就在「樂譜」裡時，它是曲目資料夾（同 create_edition 的認法），
+        曲目資料夾：版本資料夾所在的資料夾就在「樂譜」裡、又不是某個版本的資料夾時，它是曲目資料夾
+        （core/catalog_reorganize.py 的 piece_folder_of，同 create_edition 與整理譜庫的認法），
         否則版本資料夾本身就是曲目資料夾（曲目只有一個版本）。
 
         Args:
@@ -2261,26 +2265,23 @@ class CatalogService:
         return renames
 
     def _follow(self, follow: _FolderFollow) -> None:
-        """改一組資料夾的名稱：Drive 上名稱是 follow.old 的改成 follow.new"""
+        """改一組資料夾的名稱：Drive 上名稱是 follow.old 的改成 follow.new
+
+        改曲目資料夾時，以 piece_folder_of 認版本資料夾所在的曲目資料夾，有就只改它；沒有時改版本資料夾本身。
+        """
         folders = [f for f in (self._live_file(folder_id) for folder_id in follow.folder_ids) if f is not None]
         if follow.piece and folders:
             scores = self._club_settings_with()[0].get(CLUB_SETTING_SCORES_FOLDER, "")
-            parents: Dict[str, Optional[DriveFile]] = {}
-            targets: Dict[str, DriveFile] = {}
+            parents: Dict[str, DriveFile] = {}
             for folder in folders:
-                piece_folder = None
                 for parent in folder.parents:
-                    if not scores or parent == scores:
-                        continue
-                    if parent not in parents:
-                        parents[parent] = self._live_file(parent)
-                    found = parents[parent]
-                    if found is not None and scores in found.parents:
-                        piece_folder = found
-                        break
-                target = piece_folder or folder
-                targets.setdefault(target.id, target)
-            folders = list(targets.values())
+                    if scores and parent != scores and parent not in parents:
+                        found = self._live_file(parent)
+                        if found is not None:
+                            parents[parent] = found
+            piece_folder = piece_folder_of(folders, scores, parents, follow.taken) if scores else ""
+            if piece_folder:
+                folders = [parents[piece_folder]]
         for folder in folders:
             if folder.name == follow.old:
                 self.rename_file(folder.id, follow.new)
