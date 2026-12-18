@@ -49,6 +49,9 @@ class Piece:
     difficulty_level: str = ""
     notes: str = ""
     active_edition_id: str = ""
+    # 編曲者（原創作品空白）與區別（同名、作曲家與編曲者都相同時的說明）；舊的譜庫目錄沒有這兩欄時空白
+    arranger: str = ""
+    distinction: str = ""
 
 
 @dataclass(frozen=True)
@@ -253,11 +256,12 @@ class CatalogOverview:
 @dataclass(frozen=True)
 class LinkTargets:
     """群組連線時可以挑的曲目、版本與樂章（連線對話框依序挑曲目 → 版本 → 樂章或整首），
-    以及各樂器表用過的聲部名稱（依使用次數排序，給自動完成）"""
+    以及各樂器表用過的聲部名稱（依使用次數排序，給自動完成）與作曲家（曲目的顯示文字、分不分得出來用）"""
     pieces: List[Piece] = field(default_factory=list)
     editions: List[Edition] = field(default_factory=list)
     movements: List[Movement] = field(default_factory=list)
     voice_names: List[str] = field(default_factory=list)
+    composers: List[Composer] = field(default_factory=list)
 
     def editions_of(self, piece_id: str) -> List[Edition]:
         """曲目的版本，依工作表的順序"""
@@ -277,7 +281,7 @@ class CatalogPlace:
     Attributes:
         edition_id: 版本 ID
         movement_id: 樂章 ID；整首為空字串
-        piece_title: 曲名
+        piece_title: 曲目的顯示文字（core/catalog_display.py 的 piece_text：同名時加上區別）
         edition_label: 版本的標示（沒有時為出版者，都沒有時為空字串）
         movement_name: 樂章名稱（沒有名稱時為樂章編號）；整首為空字串
         voices: 聲部名稱與人數，依分譜工作表的順序；不含總譜列

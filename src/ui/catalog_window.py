@@ -3,6 +3,8 @@
 譜庫瀏覽器視窗
 
 以 Drive 資料夾內容為主體，使用者可為資料夾加上元資料（曲目資訊、演出紀錄等）。
+曲目資訊可以改編曲者與區別；改到跟另一首曲目分不出來（同名、作曲家與編曲者都相同）時區別欄標紅框、不送出。
+曲目寫成曲目的顯示文字（core/catalog_display.py 的 piece_text，同名時加上區別）。
 讀寫（曲目清單、作曲家、版本、資料夾與版本資料夾的檔，以及曲目、作曲家、版本、樂章、演出紀錄的增刪改、
 建資料夾、搬檔與 Drive 重新命名，以及全社團聲部組對照的編輯）都經譜庫服務（services/catalog_service.py）在背景執行；
 讀不到時頂端顯示錯誤提示列（ui/catalog_error_bar.py）並寫進紀錄檔，內容區寫「讀不到」，不顯示成空清單；
@@ -41,6 +43,7 @@ from core.locale import t
 from core.catalog_constants import (
     PerformanceStatus, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
+from core.catalog_display import indistinct_piece, piece_text
 from core.catalog_download import DownloadItem, folder_items
 from core.catalog_errors import CatalogError, CatalogFailure
 from core.catalog_models import Composer, DepositLogEntry, DriveFile, FolderPdf, Piece, Edition, PieceDetail
@@ -754,7 +757,7 @@ class CatalogWindow(QMainWindow):
                 self._clear_detail()
                 self._detail_layout.addWidget(self._unreadable_label())
 
-        title = next((piece.title for piece in self._pieces if piece.id == piece_id), "")
+        title = next((self._piece_text(piece) for piece in self._pieces if piece.id == piece_id), "")
         self._read(
             lambda catalog: catalog.piece_detail(piece_id), on_done, unreadable,
             lambda: self._show_piece_detail(piece_id), piece_title=title,
@@ -819,6 +822,16 @@ class CatalogWindow(QMainWindow):
         )
         self._piece_composer_combo.setCurrentIndex(idx)
         form.addRow(t("catalog.piece.composer"), self._piece_composer_combo)
+        self._piece_arranger_edit = QLineEdit(piece.arranger)
+        form.addRow(t("catalog.piece.arranger"), self._piece_arranger_edit)
+        self._piece_distinction_edit = QLineEdit(piece.distinction)
+        self._piece_distinction_edit.setPlaceholderText(t("catalog.piece.distinction_hint"))
+        form.addRow(t("catalog.piece.distinction"), self._piece_distinction_edit)
+        self._piece_distinction_needed = QLabel(t("catalog.piece.distinction_needed"))
+        self._piece_distinction_needed.setWordWrap(True)
+        self._piece_distinction_needed.setStyleSheet("color: #c0392b;")
+        self._piece_distinction_needed.hide()
+        form.addRow("", self._piece_distinction_needed)
         self._piece_opus_edit = QLineEdit(piece.opus)
         form.addRow(t("catalog.piece.opus"), self._piece_opus_edit)
         self._piece_catalog_edit = QLineEdit(piece.catalog_number)
@@ -850,9 +863,18 @@ class CatalogWindow(QMainWindow):
         return widget
 
     def _save_piece(self, detail: PieceDetail):
-        """儲存曲目變更（作曲家不存在時自動建立）"""
+        """儲存曲目變更（作曲家不存在時自動建立）；跟另一首分不出來時標出區別欄，不送出"""
         piece = detail.piece
         composer_text = self._piece_composer_combo.currentText().strip()
+        clash = indistinct_piece(
+            self._piece_title_edit.text(), composer_text, self._piece_arranger_edit.text(),
+            self._piece_distinction_edit.text(), self._pieces, self._composers, exclude_id=piece.id,
+        )
+        self._piece_distinction_needed.setVisible(clash is not None)
+        self._piece_distinction_edit.setStyleSheet("border: 1px solid #c0392b;" if clash else "")
+        if clash is not None:
+            self._piece_distinction_edit.setFocus()
+            return
         composer_id = self._piece_composer_combo.currentData() or ""
         if not composer_id and composer_text:
             for c in self._composers:
@@ -870,19 +892,23 @@ class CatalogWindow(QMainWindow):
             "duration_minutes": self._piece_duration_edit.text().strip(),
             "difficulty_level": self._piece_difficulty_edit.text().strip(),
             "notes": self._piece_notes_edit.toPlainText().strip(),
+            "arranger": self._piece_arranger_edit.text().strip(),
+            "distinction": self._piece_distinction_edit.text().strip(),
         }
 
         def save(catalog: CatalogService):
-            """新的作曲家先新增，再寫曲目的欄位"""
+            """新的作曲家先新增，再寫曲目的欄位（分不出來時譜庫服務不寫）"""
             new_composer = add_composer(catalog)[0] if not composer_id and composer_text else composer_id
-            catalog.update_record(SHEET_PIECES, piece.id, {**values, "composer_id": new_composer})
-        self._write(t("catalog.save"), save, lambda _result: self._refresh_all(), piece_title=piece.title)
+            catalog.update_piece(piece.id, {**values, "composer_id": new_composer})
+        self._write(
+            t("catalog.save"), save, lambda _result: self._refresh_all(), piece_title=self._piece_text(piece),
+        )
 
     def _delete_piece(self, piece: Piece):
         """刪除曲目的元資料（不刪除 Drive 上的檔案）"""
         result = QMessageBox.question(
             self, t("catalog.piece.delete"),
-            t("catalog.piece.confirm_delete", name=piece.title),
+            t("catalog.piece.confirm_delete", name=self._piece_text(piece)),
         )
         if result != QMessageBox.Yes:
             return
@@ -892,7 +918,8 @@ class CatalogWindow(QMainWindow):
             self._refresh_all()
             self._clear_detail()
         self._write(
-            t("catalog.piece.delete"), lambda catalog: catalog.delete_piece(piece.id), deleted, piece_title=piece.title,
+            t("catalog.piece.delete"), lambda catalog: catalog.delete_piece(piece.id), deleted,
+            piece_title=self._piece_text(piece),
         )
 
     # --- 版本頁籤 ---
@@ -986,14 +1013,18 @@ class CatalogWindow(QMainWindow):
         self._write(
             t("catalog.edition.set_active"),
             lambda catalog: catalog.update_record(SHEET_PIECES, piece.id, {"active_edition_id": edition_id}),
-            done, piece_title=piece.title,
+            done, piece_title=self._piece_text(piece),
         )
 
     def _piece_title(self, piece_id: str) -> str:
-        """曲目的曲名（記進詳細資料與紀錄檔）；不知道時為空字串"""
+        """曲目的顯示文字（記進詳細資料與紀錄檔）；不知道時為空字串"""
         if self._current_detail is not None and self._current_detail.piece.id == piece_id:
-            return self._current_detail.piece.title
-        return next((piece.title for piece in self._pieces if piece.id == piece_id), "")
+            return self._piece_text(self._current_detail.piece)
+        return next((self._piece_text(piece) for piece in self._pieces if piece.id == piece_id), "")
+
+    def _piece_text(self, piece: Piece) -> str:
+        """曲目的顯示文字：同名時加上區別（照讀到總覽時的曲目與作曲家）"""
+        return piece_text(piece, self._pieces, self._composers)
 
     # --- 樂章頁籤 ---
 
@@ -1095,11 +1126,11 @@ class CatalogWindow(QMainWindow):
         page.actions.addWidget(rename_btn)
         if self._downloads is not None:
             download_btn = QPushButton(t("catalog.download.button"))
-            download_btn.clicked.connect(lambda: self._download_files(page.folder_pdfs(), detail.piece.title))
+            download_btn.clicked.connect(lambda: self._download_files(page.folder_pdfs(), self._piece_text(detail.piece)))
             page.actions.addWidget(download_btn)
         if self._reverter is not None:
             log_btn = QPushButton(t("deposit_log.button"))
-            log_btn.clicked.connect(lambda: self._show_deposit_log(page, detail.piece.title, version))
+            log_btn.clicked.connect(lambda: self._show_deposit_log(page, self._piece_text(detail.piece), version))
             page.actions.addWidget(log_btn)
         page.actions.addStretch()
         return page
@@ -1416,7 +1447,7 @@ class CatalogWindow(QMainWindow):
                 self._show_piece_detail(detail.piece.id)
         self._read(
             lambda catalog: build_groups_from_drive(catalog, edition.drive_folder_id, detail, detail.composer),
-            opened, lambda: None, lambda: self._open_drive_rename(edition, detail), piece_title=detail.piece.title,
+            opened, lambda: None, lambda: self._open_drive_rename(edition, detail), piece_title=self._piece_text(detail.piece),
         )
 
     # --- 演出紀錄頁籤 ---

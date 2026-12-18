@@ -7,7 +7,7 @@
 
 所有讀寫共用的規則都在這裡：遇到 429（達到用量上限）以指數退避自動重試；以名稱搜尋 Drive 時先跳脫反斜線、
 再跳脫單引號（drive_literal）；新增列時抽的 8 碼 ID 跟同一張工作表既有的撞號就重抽，同一批列重送前先以它們的 ID
-檢查哪些已經寫進去，不產生重複列（new_rows、add_rows）；建譜庫目錄時建好就記下 ID，搬進資料夾失敗後重送不建第二份（PendingCatalog）。試算表的值一律以 RAW 寫入由通事負責。
+檢查哪些已經寫進去，不產生重複列（new_rows、add_rows）；寫到缺後來加的欄的舊工作表時一起補上標題；建譜庫目錄時建好就記下 ID，搬進資料夾失敗後重送不建第二份（PendingCatalog）。試算表的值一律以 RAW 寫入由通事負責。
 
 網路請求會卡住呼叫的執行緒，UI 要在背景執行緒呼叫。
 
@@ -31,6 +31,7 @@
     catalog.record_revert(deposit_id, done, email)   # 撤銷存入後：移除登記並寫存入紀錄（一次寫入）
     rows = catalog.new_rows(SHEET_PIECES, [{"title": "春江花月夜"}])
     ids = catalog.add_rows(rows)                     # 失敗時以同一個 rows 重送，不會重複新增
+    catalog.update_piece(piece_id, {"arranger": "彭修文"})  # 改曲目；跟另一首分不出來時丟出分不出來
 """
 import hashlib
 import time
@@ -45,6 +46,7 @@ from core.catalog_constants import (
     SHEET_DEPOSIT_LOG, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES,
     SHEET_PIECES, SHEET_PUBLISH_LOG, SHEET_SECTIONS, PublishingPlatform,
 )
+from core.catalog_display import composer_name, indistinct_piece, piece_text
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_headers import catalog_header_locale, header_locale, header_row, localized_sheets
 from core.constants import CATALOG_ROOT_FOLDER_ID_KEY, LOCALE_EN, OrchestraType
@@ -266,10 +268,31 @@ def _club_sections(records: List[Dict[str, str]], orchestra_type: OrchestraType)
 
 
 def _place_sheets(titles: Sequence[str]) -> List[str]:
-    """讀一處或聲部組對照要讀的工作表：曲目、版本、樂章、分譜，以及已經建立的時長與聲部組對照"""
+    """讀一處或聲部組對照要讀的工作表：曲目、版本、樂章、分譜，以及已經建立的時長、聲部組對照與作曲家
+    （作曲家給同名曲目的顯示文字）"""
     return [SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS] + [
-        sheet for sheet in (SHEET_DURATIONS, SHEET_SECTIONS) if sheet in titles
+        sheet for sheet in (SHEET_DURATIONS, SHEET_SECTIONS, SHEET_COMPOSERS) if sheet in titles
     ]
+
+
+def _missing_headers(sheet: str, present: Sequence[str], locale: str) -> List[CellWrite]:
+    """把工作表標題列缺的欄補在尾端的格子（舊的譜庫目錄還沒有後來加的欄）；標題列已齊全時為空清單
+
+    Args:
+        sheet: 工作表名稱
+        present: 工作表現在的標題列（還沒有標題列時為空）
+        locale: 認不出 present 的語言時用的語言（缺的欄沿用那張工作表已有標題的語言，不混用）
+    """
+    headers = header_row(sheet, header_locale(sheet, present) or locale)
+    if len(present) >= len(headers):
+        return []
+    start = len(present)
+    return [(sheet_range(sheet, f"{_column_letter(start)}1"), [headers[start:]])]
+
+
+def _indistinct(clash: Piece) -> CatalogError:
+    """要新建或改成的曲目跟 clash 分不出來時丟出的錯誤"""
+    return CatalogError(CatalogErrorKind.INDISTINCT, f"piece {clash.id} has the same title, composer and arranger")
 
 
 def _tables_locale(tables: Mapping[str, List[List[str]]]) -> Optional[str]:
@@ -343,11 +366,7 @@ class _Batch:
             return
         self.touched.add(sheet)
         existing = self._tables.get(sheet, [])
-        present = existing[0] if existing else []
-        headers = header_row(sheet, header_locale(sheet, present) or self._locale)
-        if len(present) < len(headers):
-            start = len(present)
-            self.cells.append((sheet_range(sheet, f"{_column_letter(start)}1"), [headers[start:]]))
+        self.cells += _missing_headers(sheet, existing[0] if existing else [], self._locale)
 
 
 class _PlaceTables:
@@ -361,6 +380,7 @@ class _PlaceTables:
         """
         self._orchestra_type = orchestra_type
         self.pieces = {p.id: p for p in _models(tables[SHEET_PIECES], SHEET_PIECES, Piece)}
+        self.composers = _models(tables.get(SHEET_COMPOSERS, []), SHEET_COMPOSERS, Composer)
         self.editions = {e.id: e for e in _models(tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)}
         self.movements = {m.id: m for m in _models(tables[SHEET_MOVEMENTS], SHEET_MOVEMENTS, Movement)}
         self._parts = _numbered(tables[SHEET_PARTS], SHEET_PARTS, Part)
@@ -629,7 +649,7 @@ class PendingCatalog:
 class PendingPlace:
     """要在譜庫新建的一處：還沒有的曲目（連同作曲家）、版本（連同 Drive 資料夾）與樂章
 
-    已有的部分給 ID，其餘依曲名、作曲家、樂章編號與名稱新建。CatalogService.create_place 建好一部分就記下來：
+    已有的部分給 ID，其餘依曲名、作曲家、編曲者、區別、樂章編號與名稱新建。CatalogService.create_place 建好一部分就記下來：
     之後中途失敗時以同一個物件重送，只補上缺的，不產生重複的列與資料夾（版本資料夾以預先要到的 ID 建立，
     回應沒收到而其實已建好時重送取那一個）。
     """
@@ -637,6 +657,7 @@ class PendingPlace:
     def __init__(
         self, title: str, composer: str = "", root_folder_id: str = "", piece_id: str = "", edition_id: str = "",
         movement_id: str = "", new_movement: bool = False, movement_number: str = "", movement_name: str = "",
+        arranger: str = "", distinction: str = "",
     ):
         """
         Args:
@@ -649,9 +670,13 @@ class PendingPlace:
             new_movement: 是否新建樂章（否則 movement_id 空白就是整首）
             movement_number: 新樂章的編號；空字串時接在已有的樂章之後
             movement_name: 新樂章的名稱
+            arranger: 新曲目的編曲者（可以是「不詳」）；原創作品為空字串
+            distinction: 新曲目的區別：同名、作曲家與編曲者都跟已有的一首相同時必填
         """
         self.title = title
         self.composer = composer
+        self.arranger = arranger.strip()
+        self.distinction = distinction.strip()
         self.root_folder_id = root_folder_id
         self.piece_id = piece_id
         self.edition_id = edition_id
@@ -860,19 +885,20 @@ class CatalogService:
         return None
 
     def link_targets(self) -> LinkTargets:
-        """讀群組連線時可以挑的曲目、版本與樂章，連同用過的聲部名稱（一次請求）
+        """讀群組連線時可以挑的曲目、版本與樂章，連同用過的聲部名稱與作曲家（一次請求）
 
         Raises:
             CatalogError: 讀不到
         """
-        piece_rows, edition_rows, movement_rows, part_rows = self._read_sheets(
-            SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS,
+        piece_rows, edition_rows, movement_rows, part_rows, composer_rows = self._read_sheets(
+            SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_COMPOSERS,
         )
         return LinkTargets(
             pieces=_models(piece_rows, SHEET_PIECES, Piece),
             editions=_models(edition_rows, SHEET_EDITIONS, Edition),
             movements=_models(movement_rows, SHEET_MOVEMENTS, Movement),
             voice_names=_used_voice_names(part_rows),
+            composers=_models(composer_rows, SHEET_COMPOSERS, Composer),
         )
 
     def read_place(self, edition_id: str, movement_id: str, orchestra_type: OrchestraType) -> CatalogPlace:
@@ -963,7 +989,7 @@ class CatalogService:
         return CatalogPlace(
             edition_id=edition_id,
             movement_id=movement_id,
-            piece_title=piece.title,
+            piece_title=piece_text(piece, list(catalog.pieces.values()), catalog.composers),
             edition_label=edition.edition_label or edition.publisher,
             movement_name=(movement.name or movement.movement_number) if movement else "",
             voices=current.voices,
@@ -1590,7 +1616,8 @@ class CatalogService:
         """新增一批列：先讀這張工作表的 ID 欄，再以一次請求新增
 
         第一次送出前抽 ID，跟既有的或同一批的撞號就重抽；重送時（上一次送出失敗）略過 ID 已經在工作表裡的列。
-        遇到 429 時整個步驟（讀 ID、新增）照退避重來，所以也不會重複。
+        遇到 429 時整個步驟（讀 ID、新增）照退避重來，所以也不會重複。標題列缺後來加的欄時（舊的譜庫目錄），
+        同一個請求一起補上。
 
         Args:
             rows: new_rows 準備的列
@@ -1603,9 +1630,15 @@ class CatalogService:
         """
         def send() -> None:
             """讀 ID 欄，送出還不在工作表裡的列"""
-            values = rows.to_send(set(self._ids_by_row(rows.sheet)[1:]) - {""}, self._draw_ids)
-            if values:
-                rows.mark_sent()
+            ids, header = self._ids_and_header(rows.sheet)
+            values = rows.to_send(set(ids[1:]) - {""}, self._draw_ids)
+            if not values:
+                return
+            rows.mark_sent()
+            headers = _missing_headers(rows.sheet, header, LOCALE_EN) if header else []
+            if headers:
+                self._sheets.write_cells(headers, [(rows.sheet, values)])
+            else:
                 self._sheets.append_rows(rows.sheet, values)
         self._call(send)
         return rows.ids
@@ -1664,6 +1697,8 @@ class CatalogService:
     def update_record(self, sheet: str, record_id: str, values: Mapping[str, str]) -> None:
         """改一筆紀錄的幾個欄位：寫入前一刻才讀 ID 欄找列號，只寫給的欄位（一次寫入）
 
+        標題列缺後來加的欄時（舊的譜庫目錄），同一次寫入一起補上。
+
         Args:
             sheet: 工作表名稱
             record_id: 紀錄的 ID
@@ -1676,12 +1711,50 @@ class CatalogService:
 
         def send() -> None:
             """找列號後寫入"""
-            ids = self._ids_by_row(sheet)
+            ids, header = self._ids_and_header(sheet)
             row = next((i + 1 for i, line_id in enumerate(ids) if i > 0 and line_id == record_id), None)
             if row is None:
                 raise CatalogError(CatalogErrorKind.GONE, f"{record_id} is no longer in sheet {sheet}")
-            self._sheets.write_cells([
+            self._sheets.write_cells((_missing_headers(sheet, header, LOCALE_EN) if header else []) + [
                 (sheet_range(sheet, f"{_column_letter(headers.index(name))}{row}"), [[str(value)]])
+                for name, value in values.items()
+            ])
+        self._call(send)
+
+    def update_piece(self, piece_id: str, values: Mapping[str, str]) -> None:
+        """改一首曲目的幾個欄位（譜庫視窗的曲目資訊）；改完會跟另一首分不出來時不寫
+
+        寫入前一刻讀曲目與作曲家（一次請求）找列號並檢查，再以一次寫入改給的欄位（標題列缺的欄一起補上）。
+
+        Args:
+            piece_id: 曲目 ID
+            values: 要改的欄位與新值（欄位名稱見 SHEET_HEADERS 的曲目；作曲家寫 composer_id）
+
+        Raises:
+            CatalogError: 寫不進去；曲目已經不在譜庫時為已經不在譜庫；改完跟另一首曲目的曲名、作曲家、編曲者與區別
+                都相同時為分不出來（core/catalog_display.py 的 indistinct_piece）
+        """
+        headers = SHEET_HEADERS[SHEET_PIECES]
+
+        def send() -> None:
+            """讀曲目與作曲家，檢查分得出來後寫入"""
+            piece_rows, composer_rows = self._sheets.read_ranges(
+                [_whole_sheet(SHEET_PIECES), _whole_sheet(SHEET_COMPOSERS)],
+            )
+            numbered = _numbered(piece_rows, SHEET_PIECES, Piece)
+            row, piece = next(((row, p) for row, p in numbered if p.id == piece_id), (None, None))
+            if piece is None:
+                raise CatalogError(CatalogErrorKind.GONE, f"{piece_id} is no longer in sheet {SHEET_PIECES}")
+            edited = replace(piece, **{name: str(value) for name, value in values.items()})
+            composers = _models(composer_rows, SHEET_COMPOSERS, Composer)
+            clash = indistinct_piece(
+                edited.title, composer_name(edited, composers), edited.arranger, edited.distinction,
+                [p for _, p in numbered], composers, exclude_id=piece_id,
+            )
+            if clash is not None:
+                raise _indistinct(clash)
+            self._sheets.write_cells(_missing_headers(SHEET_PIECES, piece_rows[0] if piece_rows else [], LOCALE_EN) + [
+                (sheet_range(SHEET_PIECES, f"{_column_letter(headers.index(name))}{row}"), [[str(value)]])
                 for name, value in values.items()
             ])
         self._call(send)
@@ -1753,7 +1826,8 @@ class CatalogService:
             新建好的那一處（read_place 讀到的）
 
         Raises:
-            CatalogError: 寫不進去；以同一個 pending 再呼叫一次即可補齊。要新建版本卻沒設定根資料夾時為找不到
+            CatalogError: 寫不進去；以同一個 pending 再呼叫一次即可補齊。要新建版本卻沒設定根資料夾時為找不到；
+                要新建的曲目跟已有的一首分不出來（core/catalog_display.py 的 indistinct_piece）時為分不出來，什麼都沒建
         """
         if not pending.edition_id and not pending.root_folder_id:
             raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
@@ -1782,12 +1856,25 @@ class CatalogService:
         return self.read_place(pending.edition_id, pending.movement_id, orchestra_type)
 
     def _create_piece(self, pending: PendingPlace) -> str:
-        """新增 pending 的曲目（作曲家以名稱找已有的，沒有就新增），回傳曲目 ID；之後要把新版本設為使用中"""
+        """新增 pending 的曲目（作曲家以名稱找已有的，沒有就新增），回傳曲目 ID；之後要把新版本設為使用中
+
+        第一次送出前先讀曲目與作曲家，跟已有的一首分不出來時丟出分不出來，什麼都不寫。
+        """
         composer = pending.composer.strip()
+        composers: List[Composer] = []
+        if pending._piece_rows is None:
+            piece_rows, composer_rows = self._read_sheets(SHEET_PIECES, SHEET_COMPOSERS)
+            composers = _models(composer_rows, SHEET_COMPOSERS, Composer)
+            clash = indistinct_piece(
+                pending.title, composer, pending.arranger, pending.distinction,
+                _models(piece_rows, SHEET_PIECES, Piece), composers,
+            )
+            if clash is not None:
+                raise _indistinct(clash)
         if composer and not pending.composer_id:
             if pending._composer_rows is None:
                 existing = next((
-                    c for c in _models(self._read_sheets(SHEET_COMPOSERS)[0], SHEET_COMPOSERS, Composer)
+                    c for c in composers or _models(self._read_sheets(SHEET_COMPOSERS)[0], SHEET_COMPOSERS, Composer)
                     if c.name.strip() == composer
                 ), None)
                 if existing is not None:
@@ -1797,9 +1884,10 @@ class CatalogService:
             if pending._composer_rows is not None:
                 pending.composer_id = self.add_rows(pending._composer_rows)[0]
         if pending._piece_rows is None:
-            pending._piece_rows = self.new_rows(
-                SHEET_PIECES, [{"title": pending.title, "composer_id": pending.composer_id}],
-            )
+            pending._piece_rows = self.new_rows(SHEET_PIECES, [{
+                "title": pending.title, "composer_id": pending.composer_id, "arranger": pending.arranger,
+                "distinction": pending.distinction,
+            }])
         piece_id = self.add_rows(pending._piece_rows)[0]
         pending._activate_edition = True
         return piece_id
@@ -2020,13 +2108,16 @@ class CatalogService:
         """以一次請求讀多張工作表的全部列（含標題列）"""
         return self._call(lambda: self._sheets.read_ranges([_whole_sheet(sheet) for sheet in sheets]))
 
-    def _ids_by_row(self, sheet: str) -> List[str]:
-        """讀工作表的 ID 欄（一次請求）：第 i 個是第 i + 1 列的 ID，空列為空字串，第 0 個是標題
+    def _ids_and_header(self, sheet: str) -> Tuple[List[str], List[str]]:
+        """讀工作表的 ID 欄與標題列（一次請求）
 
         不經 _call：呼叫端把讀 ID 與接著的寫入當成一個步驟，整個交給 _call 重試。
+
+        Returns:
+            （ID 欄：第 i 個是第 i + 1 列的 ID，空列為空字串，第 0 個是標題；標題列，沒有時為空清單）
         """
-        column = self._sheets.read_ranges([sheet_range(sheet, "A:A")])[0]
-        return [line[0] if line else "" for line in column]
+        column, header = self._sheets.read_ranges([sheet_range(sheet, "A:A"), sheet_range(sheet, "1:1")])
+        return [line[0] if line else "" for line in column], (header[0] if header else [])
 
     def _children(self, folder_id: str, *conditions: str) -> List[DriveFile]:
         """列出 Drive 資料夾裡符合 conditions（Drive 查詢條件，以 and 連接）的全部檔案，不含垃圾桶裡的"""

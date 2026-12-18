@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QDialogButtonBox, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox,
+    QApplication, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox,
     QPushButton, QTableWidget, QTabWidget, QTextEdit, QTreeWidget, QWidget,
 )
 
@@ -400,6 +400,20 @@ class TestWrites(WritesTestCase):
         self.assertEqual(composers[0]["name"], "彭修文")
         self.assertEqual(self.rows(SHEET_PIECES)[0]["composer_id"], composers[0]["id"])
         self.assertEqual(self.rows(SHEET_PIECES)[0]["active_edition_id"], "e1")
+
+    def test_saving_a_piece_writes_its_arranger_and_distinction(self):
+        window = self.open_settled()
+        info = self.open_piece(window).widget(0)
+        form = info.findChild(QFormLayout)
+        fields = {
+            form.itemAt(row, QFormLayout.LabelRole).widget().text(): form.itemAt(row, QFormLayout.FieldRole).widget()
+            for row in range(form.rowCount()) if form.itemAt(row, QFormLayout.LabelRole) is not None
+        }
+        fields[t("catalog.piece.arranger")].setText("彭修文")
+        fields[t("catalog.piece.distinction")].setText("簡易版")
+        self.button(info, t("catalog.save")).click()
+        wait_until(lambda: self.rows(SHEET_PIECES)[0]["arranger"] == "彭修文")
+        self.assertEqual(self.rows(SHEET_PIECES)[0]["distinction"], "簡易版")
 
     def test_deleting_a_piece_removes_it_with_its_editions_and_performances(self):
         add_row(self.google, SHEET_PERFORMANCES, id="r1", piece_id="p1")

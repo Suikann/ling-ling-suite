@@ -3,10 +3,12 @@
 群組連到譜庫的對話框
 
 依序挑曲目 → 版本 → 樂章或整首；各層找不到時可選「新建」，以群組的曲名、作曲家、樂章編號與名稱建立。
-選到任一「新建」項時，選單下方說明新建的資料取自群組資訊、要到群組分頁更改。
-開啟時依群組的曲名與樂章編號預選。按「連線」後在背景讀那一處（或新建後再讀），回到主執行緒交給專案的
-連線操作（Project.link_group），連上就發出 linked 並關閉；兩邊都有編制時先開合併差異表（CatalogMergeDialog），
-照選的那一邊連線，取消就留在這裡重新挑。讀寫譜庫都經譜庫服務在背景執行，失敗時頂端顯示
+選到任一「新建」項時，選單下方說明新建的資料取自群組資訊、要到群組分頁更改。新建曲目時另外填編曲者；
+跟譜庫裡已有的一首分不出來（同名、作曲家與編曲者都相同）時要填區別，沒填不能連線。
+曲目選單寫曲目的顯示文字（core/catalog_display.py 的 piece_text，同名時加上區別）。
+開啟時依群組的曲名與樂章編號預選；群組的曲名在譜庫裡有兩首以上同名時不預選曲目，由使用者挑，挑之前不能連線。
+按「連線」後在背景讀那一處（或新建後再讀），回到主執行緒交給專案的連線操作（Project.link_group），
+連上就發出 linked 並關閉；兩邊都有編制時先開合併差異表（CatalogMergeDialog），照選的那一邊連線，取消就留在這裡重新挑。讀寫譜庫都經譜庫服務在背景執行，失敗時頂端顯示
 提示列並寫進紀錄檔，按處理按鈕重做（新建時以同一個 PendingPlace 重送，不重複建立）。
 
 群組已連線時就是改連：讀那處時一併讀這個群組在原處寫過的編制（CatalogService.revert_rows），連上後有撤得掉的
@@ -22,9 +24,11 @@ from typing import Callable, List, Optional, Tuple
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout,
+    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout,
+    QWidget,
 )
 
+from core.catalog_display import indistinct_piece, piece_text
 from core.catalog_errors import CatalogError, CatalogFailure
 from core.catalog_models import CatalogPlace, Edition, LinkTargets, Movement, Piece
 from core.catalog_revert import RevertRow, pending_revert, revert_count
@@ -91,7 +95,8 @@ class CatalogLinkDialog(QDialog):
         """排出提示列、曲目、版本、樂章三個選單、新建說明與按鈕"""
         layout = QVBoxLayout(self)
         self._error_bar = CatalogErrorBar(log=log)
-        self._error_bar.connect_remedies(sign_in, open_settings)
+        # 「重新讀取」（新建的曲目跟別台電腦剛建的分不出來、要連的已不在譜庫）重讀可以挑的曲目
+        self._error_bar.connect_remedies(sign_in, open_settings, reload=self._load)
         layout.addWidget(self._error_bar)
         form = QFormLayout()
         self._piece_combo = QComboBox()
@@ -101,13 +106,29 @@ class CatalogLinkDialog(QDialog):
         form.addRow(t("catalog.link.edition"), self._edition_combo)
         form.addRow(t("catalog.link.movement"), self._movement_combo)
         layout.addLayout(form)
+        self._new_piece_fields = QWidget()
+        new_piece_form = QFormLayout(self._new_piece_fields)
+        new_piece_form.setContentsMargins(0, 0, 0, 0)
+        self._arranger_edit = QLineEdit()
+        new_piece_form.addRow(t("catalog.piece.arranger"), self._arranger_edit)
+        self._distinction_edit = QLineEdit()
+        self._distinction_edit.setPlaceholderText(t("catalog.piece.distinction_hint"))
+        new_piece_form.addRow(t("catalog.piece.distinction"), self._distinction_edit)
+        self._distinction_needed = QLabel(t("catalog.piece.distinction_needed"))
+        self._distinction_needed.setWordWrap(True)
+        new_piece_form.addRow(self._distinction_needed)
+        self._new_piece_fields.hide()
+        layout.addWidget(self._new_piece_fields)
         self._new_hint = QLabel(t("catalog.link.new_hint"))
         self._new_hint.setWordWrap(True)
         self._new_hint.hide()
         layout.addWidget(self._new_hint)
+        self._piece_combo.setPlaceholderText(t("catalog.link.choose_piece"))
         self._piece_combo.currentIndexChanged.connect(self._on_piece_chosen)
         self._edition_combo.currentIndexChanged.connect(self._forget_pending)
         self._movement_combo.currentIndexChanged.connect(self._forget_pending)
+        self._arranger_edit.textChanged.connect(self._forget_pending)
+        self._distinction_edit.textChanged.connect(self._forget_pending)
         buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
         self._confirm_button = QPushButton(t("catalog.link.confirm"))
         self._confirm_button.setEnabled(False)
@@ -129,25 +150,49 @@ class CatalogLinkDialog(QDialog):
         self._tasks.run(lambda: self._connect().link_targets(), self._show_targets, failed)
 
     def _show_targets(self, targets: LinkTargets):
-        """列出曲目（最後一項是新建），預選曲名與群組相同的那首；記下譜庫用過的聲部名稱給自動完成"""
+        """列出曲目（最後一項是新建），預選曲名與群組相同的那首；記下譜庫用過的聲部名稱給自動完成
+
+        同名的有兩首以上時不預選，由使用者挑；沒有同名的時預選新建。
+        """
         self._targets = targets
         if self._voice_candidates is not None:
             self._voice_candidates.remember_catalog(targets.voice_names)
         self._piece_combo.blockSignals(True)
         self._piece_combo.clear()
         for piece in targets.pieces:
-            self._piece_combo.addItem(piece.title, piece)
+            self._piece_combo.addItem(piece_text(piece, targets.pieces, targets.composers), piece)
         self._piece_combo.addItem(t("catalog.link.new_piece", title=self._new_title()), None)
         title = self._group.piece_name.strip()
-        match = next((i for i, piece in enumerate(targets.pieces) if title and piece.title.strip() == title), None)
-        self._piece_combo.setCurrentIndex(len(targets.pieces) if match is None else match)
+        matches = [i for i, piece in enumerate(targets.pieces) if title and piece.title.strip() == title]
+        if not matches:
+            self._piece_combo.setCurrentIndex(len(targets.pieces))
+        else:
+            self._piece_combo.setCurrentIndex(matches[0] if len(matches) == 1 else -1)
         self._piece_combo.blockSignals(False)
         self._on_piece_chosen()
-        self._confirm_button.setEnabled(True)
+
+    def _piece_picked(self) -> bool:
+        """曲目選單選了一項（一首曲目或新建）"""
+        return self._piece_combo.currentIndex() >= 0
+
+    def _creating_piece(self) -> bool:
+        """曲目選單選的是新建"""
+        return self._piece_picked() and self._piece_combo.currentData() is None
+
+    def _clashing(self) -> bool:
+        """要新建的曲目跟譜庫裡已有的一首分不出來（同名、作曲家、編曲者與區別都相同）"""
+        return self._creating_piece() and indistinct_piece(
+            self._new_title(), self._group.composer, self._arranger_edit.text(), self._distinction_edit.text(),
+            self._targets.pieces, self._targets.composers,
+        ) is not None
 
     def _on_piece_chosen(self, _index: int = 0):
-        """選了曲目：列出它的版本（預選使用中的）與樂章（預選編號與群組相同的；群組沒有樂章時預選整首）"""
+        """選了曲目：列出它的版本（預選使用中的）與樂章（預選編號與群組相同的；群組沒有樂章時預選整首）
+
+        還沒選曲目時版本與樂章選單是空的。
+        """
         piece: Optional[Piece] = self._piece_combo.currentData()
+        picked = self._piece_picked()
         editions = self._targets.editions_of(piece.id) if piece else []
         movements = self._targets.movements_of(piece.id) if piece else []
         self._edition_combo.blockSignals(True)
@@ -155,18 +200,21 @@ class CatalogLinkDialog(QDialog):
         for edition in editions:
             label = edition.edition_label or edition.publisher or t("catalog.link.unnamed_edition")
             self._edition_combo.addItem(label, edition)
-        self._edition_combo.addItem(t("catalog.link.new_edition"), None)
-        active = next((i for i, e in enumerate(editions) if piece and e.id == piece.active_edition_id), 0)
-        self._edition_combo.setCurrentIndex(active if editions else 0)
+        if picked:
+            self._edition_combo.addItem(t("catalog.link.new_edition"), None)
+            active = next((i for i, e in enumerate(editions) if piece and e.id == piece.active_edition_id), 0)
+            self._edition_combo.setCurrentIndex(active if editions else 0)
         self._edition_combo.blockSignals(False)
         self._movement_combo.blockSignals(True)
         self._movement_combo.clear()
-        self._movement_combo.addItem(t("catalog.link.whole"), "")
-        for movement in movements:
-            self._movement_combo.addItem(_movement_text(movement), movement)
-        self._movement_combo.addItem(t("catalog.link.new_movement", name=self._new_movement_text()), None)
-        self._movement_combo.setCurrentIndex(self._preselected_movement(movements))
+        if picked:
+            self._movement_combo.addItem(t("catalog.link.whole"), "")
+            for movement in movements:
+                self._movement_combo.addItem(_movement_text(movement), movement)
+            self._movement_combo.addItem(t("catalog.link.new_movement", name=self._new_movement_text()), None)
+            self._movement_combo.setCurrentIndex(self._preselected_movement(movements))
         self._movement_combo.blockSignals(False)
+        self._new_piece_fields.setVisible(self._creating_piece())
         self._forget_pending()
 
     def _preselected_movement(self, movements: List[Movement]) -> int:
@@ -187,11 +235,19 @@ class CatalogLinkDialog(QDialog):
         parts = (self._group.movement_number.strip(), self._group.movement_name.strip())
         return " ".join(part for part in parts if part)
 
-    def _forget_pending(self, _index: int = 0):
-        """選擇改了：之前準備的新建不再沿用；有選到「新建」項時顯示新建說明"""
+    def _forget_pending(self, _value=None):
+        """選擇或新曲目的欄位改了：之前準備的新建不再沿用；有選到「新建」項時顯示新建說明，再更新能不能連線"""
         self._pending = None
         combos = (self._piece_combo, self._edition_combo, self._movement_combo)
-        self._new_hint.setVisible(any(combo.count() and combo.currentData() is None for combo in combos))
+        self._new_hint.setVisible(any(combo.currentIndex() >= 0 and combo.currentData() is None for combo in combos))
+        self._update_confirm()
+
+    def _update_confirm(self):
+        """「連線」能不能按：讀到曲目、選了曲目，而且要新建的曲目分得出來；分不出來時區別欄標紅框並說明"""
+        clashing = self._clashing()
+        self._distinction_needed.setVisible(clashing)
+        self._distinction_edit.setStyleSheet("border: 1px solid #c0392b;" if clashing else "")
+        self._confirm_button.setEnabled(self._piece_picked() and not clashing)
 
     # --- 連線 ---
 
@@ -209,6 +265,8 @@ class CatalogLinkDialog(QDialog):
             self._pending = PendingPlace(
                 title=piece.title if piece else self._new_title(),
                 composer=self._group.composer,
+                arranger=self._arranger_edit.text() if piece is None else "",
+                distinction=self._distinction_edit.text() if piece is None else "",
                 root_folder_id=self._root_folder_id,
                 piece_id=piece.id if piece else "",
                 edition_id=edition.id if edition else "",

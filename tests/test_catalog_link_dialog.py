@@ -14,9 +14,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton, QTableWidget, QTabWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QPushButton, QTableWidget, QTabWidget
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_errors import CatalogErrorKind
 from core.constants import CATALOG_ROOT_FOLDER_ID_KEY, CATALOG_SPREADSHEET_ID_KEY
 from core.locale import t
@@ -119,6 +119,32 @@ class TestPickingAPlace(LinkDialogTestCase):
         self.assertIn("將軍令", titles)
         self.assertEqual(self.group.catalog_link.piece_title, "將軍令")
         self.assertEqual(self.group.catalog_link.movement_name, "江樓鐘鼓")
+
+
+class TestNamesakes(LinkDialogTestCase):
+    """群組的曲名在譜庫裡有兩首以上同名時不預選，選單以曲目的顯示文字分開它們"""
+
+    def setUp(self):
+        super().setUp()
+        add_row(self.google, SHEET_PIECES, id="p2", title="春江花月夜", arranger="秦鵬章")
+
+    def test_two_namesakes_are_not_preselected_and_linking_waits_for_a_pick(self):
+        dialog = self.open_dialog()
+        self.assertEqual(self.combo(dialog, 0).currentIndex(), -1)
+        self.assertFalse(button_in(dialog, QPushButton, t("catalog.link.confirm")).isEnabled())
+        items = [self.combo(dialog, 0).itemText(i) for i in range(2)]
+        self.assertEqual(items, ["春江花月夜", "春江花月夜（秦鵬章 編曲）"])
+        self.combo(dialog, 0).setCurrentIndex(0)
+        self.assertTrue(button_in(dialog, QPushButton, t("catalog.link.confirm")).isEnabled())
+
+    def test_a_new_piece_carries_the_arranger_typed_in(self):
+        self.project.update_group(self.group, piece_name="將軍令")
+        dialog = self.open_dialog()
+        arranger = next(edit for edit in dialog.findChildren(QLineEdit) if edit.isVisible())
+        arranger.setText("不詳")
+        self.confirm(dialog)
+        rows = [row + [""] * len(SHEET_HEADERS[SHEET_PIECES]) for row in self.google.sheets.rows(SHEET_PIECES)[1:]]
+        self.assertIn(["將軍令", "不詳"], [[row[2], row[12]] for row in rows])
 
 
 class TestNewHint(LinkDialogTestCase):

@@ -54,6 +54,8 @@ SHEET_HEADERS = {
         "catalog_number", "genre", "instrumentation",
         "duration_minutes", "difficulty_level", "notes",
         "active_edition_id",
+        # 新增的欄只加在後面：編曲者（原創作品空白，可以寫「不詳」）、區別（同名、作曲家與編曲者都相同時的說明）
+        "arranger", "distinction",
     ],
     SHEET_EDITIONS: [
         "id", "piece_id", "publisher", "edition_label",
@@ -111,7 +113,7 @@ SHEET_HEADER_NAMES_ZH = {
         "id": "編號", "composer_id": "作曲家編號", "title": "曲名", "title_short": "簡稱", "opus": "作品號",
         "catalog_number": "目錄號", "genre": "曲種", "instrumentation": "編制",
         "duration_minutes": "時長（分鐘）", "difficulty_level": "難度", "notes": "備註",
-        "active_edition_id": "使用中的版本編號",
+        "active_edition_id": "使用中的版本編號", "arranger": "編曲者", "distinction": "區別",
     },
     SHEET_EDITIONS: {
         "id": "編號", "piece_id": "曲目編號", "publisher": "出版社", "edition_label": "版本標籤",
