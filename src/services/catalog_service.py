@@ -2039,6 +2039,7 @@ class CatalogService:
 
         寫入前一刻讀分譜工作表找列號，所有登記以一個請求寫入（已經登記同一份的不再寫）；這處還沒有總譜列時新增一列，
         add_voices 時沒有的聲部也新增一列（排在最後；重送時列已經在了就登記到那列，不新增第二列）。
+        換掉的舊檔還登記在分譜工作表別的列（不分版本與樂章）時不丟，留在原處。
         登記寫好之後才丟舊檔，所以中途失敗時舊檔還在：登記還沒改，或登記已改、舊檔還沒丟，以同一個 pending 重送即補齊
         （回應沒收到而其實已寫入時，重送不再寫，照樣丟掉記下的舊檔）。
 
@@ -2074,6 +2075,10 @@ class CatalogService:
             elif pending.score is not None:
                 targets.append((score, pending.score))
             replaced = [old for old in (_register_row(batch, target, file) for target, file in targets) if old]
+            # 舊檔還登記在別的列（不分版本與樂章）就不丟，那列的登記才不會指向垃圾桶裡的檔
+            moved = {row for (row, _), _ in targets}
+            still = {part.drive_file_id.strip() for row, part in parts if row not in moved}
+            replaced = [old for old in replaced if old not in still]
             # 寫入前就記下：回應沒收到而其實已寫入時，重送讀到的已是新登記，舊檔只能從這裡知道
             pending.replaced += [file_id for file_id in replaced if file_id not in pending.replaced]
             if batch.cells:

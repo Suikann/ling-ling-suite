@@ -530,6 +530,17 @@ class TestReplace(BulkTestCase):
         self.assertEqual(self.names_in(self.piece_folder("將軍令")), ["將軍令-大鼓.pdf", "將軍令-琵琶.pdf"])
         self.assert_replaced_once_with_others()
 
+    def test_an_old_file_still_registered_on_a_movement_row_is_not_trashed(self):
+        add_row(self.google, SHEET_PARTS, id="r5", edition_id="e1", movement_id="m1", instrument_name="梆笛",
+                sort_order="2", drive_file_id=self.old["梆笛"], file_name="舊 梆笛.pdf")
+        plan = self.plan()
+        self.replacing(plan)
+        self.register(plan)
+        self.assertEqual(self.part("r2")["drive_file_id"], self.copy_in_folder("花好月圓 梆笛.pdf"))
+        self.assertEqual(self.part("r5")["drive_file_id"], self.old["梆笛"])
+        self.assertFalse(self.google.drive.is_trashed(self.old["梆笛"]))
+        self.assertTrue(self.google.drive.is_trashed(self.old["總譜"]))
+
     def test_files_in_batch_subfolders_keep_their_subfolders_in_the_edition_folder(self):
         inner = self.google.drive.add_folder("分譜", self.moon)
         self.google.drive.add_file("花好月圓 揚琴.pdf", inner, content=b"yangqin")
