@@ -18,6 +18,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import List, Optional, Sequence
 from core.models import DriveRenameEntry, FileInfo, Group
+from core.catalog_display import composer_label
 from core.catalog_models import Composer, DriveFile, PieceDetail
 from core.naming import NamingSettings, name_group
 from core.paths import name_key
@@ -60,7 +61,7 @@ def build_groups_from_drive(
         CatalogError: 讀不到
     """
     piece = detail.piece
-    composer_name = (composer.name_short or composer.name) if composer else ""
+    composer_name = composer_label(composer)
     files = catalog.edition_files(folder_id)
 
     def group(name: str, pdfs: List[DriveFile], movement_number: str = "", movement_name: str = "") -> Group:

@@ -50,10 +50,14 @@ def _composer(piece: Piece, composers: Sequence[Composer]) -> Optional[Composer]
     return next((composer for composer in composers if composer.id == piece.composer_id), None)
 
 
-def composer_name(piece: Piece, composers: Sequence[Composer]) -> str:
-    """曲目的作曲家顯示的名稱：簡稱，沒有簡稱時全名；沒有作曲家時為空字串"""
-    composer = _composer(piece, composers)
+def composer_label(composer: Optional[Composer]) -> str:
+    """作曲家顯示的名稱：簡稱，沒有簡稱時全名；None 時為空字串"""
     return (composer.name_short.strip() or composer.name.strip()) if composer else ""
+
+
+def composer_name(piece: Piece, composers: Sequence[Composer]) -> str:
+    """曲目的作曲家顯示的名稱（composer_label）；沒有作曲家時為空字串"""
+    return composer_label(_composer(piece, composers))
 
 
 def piece_text(piece: Piece, pieces: Sequence[Piece], composers: Sequence[Composer]) -> str:

@@ -57,7 +57,7 @@ from core.locale import t
 from core.catalog_constants import (
     PerformanceStatus, SHEET_COMPOSERS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
-from core.catalog_display import edition_names, edition_text, indistinct_piece, piece_text
+from core.catalog_display import composer_label, edition_names, edition_text, indistinct_piece, piece_text
 from core.catalog_download import DownloadItem, folder_items
 from core.catalog_errors import CatalogError, CatalogFailure
 from core.catalog_list import instrumentation_by_section, instrumentation_text, listing_matches
@@ -927,7 +927,7 @@ class CatalogWindow(QMainWindow):
         self._piece_composer_combo.setEditable(True)
         self._piece_composer_combo.addItem("")
         for c in self._composers:
-            self._piece_composer_combo.addItem(c.name_short or c.name, c.id)
+            self._piece_composer_combo.addItem(composer_label(c), c.id)
         idx = next(
             (i + 1 for i, c in enumerate(self._composers)
              if c.id == piece.composer_id), 0,
@@ -990,7 +990,7 @@ class CatalogWindow(QMainWindow):
         composer_id = self._piece_composer_combo.currentData() or ""
         if not composer_id and composer_text:
             for c in self._composers:
-                if (c.name_short or c.name) == composer_text or c.name == composer_text:
+                if composer_text in (composer_label(c), c.name):
                     composer_id = c.id
                     break
         add_composer = self._adding(SHEET_COMPOSERS, [{"name": composer_text}])
@@ -1752,7 +1752,7 @@ class _TagFolderForm(QGroupBox):
         self._composer.setEditable(True)
         self._composer.addItem("")
         for composer in self._composers:
-            self._composer.addItem(composer.name_short or composer.name)
+            self._composer.addItem(composer_label(composer))
         form.addRow(t("catalog.piece.composer"), self._composer)
         self._arranger = QLineEdit()
         form.addRow(t("catalog.piece.arranger"), self._arranger)
