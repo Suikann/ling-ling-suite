@@ -51,7 +51,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor
 from core.constants import (
     CATALOG_ROOT_FOLDER_ID_KEY, CATALOG_SPREADSHEET_ID_KEY, DEFAULT_ORCHESTRA_TYPE, INVALID_FIELD_STYLE,
-    INVALID_TEXT_STYLE, OrchestraType,
+    INVALID_TEXT_STYLE, MUTED_TEXT_COLOR, WARNING_COLORS, OrchestraType,
 )
 from core.locale import t
 from core.catalog_constants import (
@@ -97,9 +97,7 @@ _LIST_COLUMNS = (
     "catalog.list.duration", "catalog.list.difficulty", "catalog.list.last_performed",
 )
 # 還沒登記的資料夾：提示列的底色與文字（琥珀色）
-_UNREGISTERED_BG, _UNREGISTERED_FG = "#5b4613", "#f2c14e"
-# 清單裡沒有值的格子（「—」「（空白）」）的灰字
-_DIM_COLOR = "#7a7f93"
+_UNREGISTERED_FG, _UNREGISTERED_BG = WARNING_COLORS
 # 上方清單與下方面板一開始的高度比例是 3：2，一份的像素
 _SPLIT_UNIT = 120
 
@@ -109,7 +107,7 @@ def _cell(text: str, color: str = "", bold: bool = False, dim: bool = False, tip
     item = QTableWidgetItem(text)
     item.setFlags(item.flags() & ~Qt.ItemIsEditable)
     if dim or color:
-        item.setForeground(QColor(color or _DIM_COLOR))
+        item.setForeground(QColor(color or MUTED_TEXT_COLOR))
     if bold:
         font = item.font()
         font.setBold(True)

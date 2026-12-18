@@ -123,6 +123,8 @@ ALERT_COLORS = ("#ff8a8a", "#5a2129")
 WARNING_COLORS = ("#f2c14e", "#5b4613")
 INFO_COLORS = ("#8fb8ff", "#253c63")
 MUTED_COLORS = ("#7a7f93", "#24262f")
+# 灰的字色：說明文字、不動的項目與清單裡沒有值的格子（「—」「（空白）」）
+MUTED_TEXT_COLOR = MUTED_COLORS[0]
 # 填錯或必填沒填的輸入欄（紅框）與只講同名、分不出來的紅字；連線對話框、譜庫視窗與版本欄位共用
 INVALID_COLOR = "#c0392b"
 INVALID_FIELD_STYLE = f"border: 1px solid {INVALID_COLOR};"

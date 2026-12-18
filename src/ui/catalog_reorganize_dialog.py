@@ -31,7 +31,7 @@ from core.catalog_reorganize import (
     ROOT_MARK, FolderNote, FolderStep, FolderTarget, LooseFolder, MovementSplit, NewPiece, PieceCard,
     ReorganizeChoices, ReorganizePlan, reorganize_summary,
 )
-from core.constants import INFO_COLORS, INVALID_FIELD_STYLE, MUTED_COLORS, POSITIVE_TEXT_COLOR, WARNING_COLORS
+from core.constants import INFO_COLORS, INVALID_FIELD_STYLE, MUTED_TEXT_COLOR, POSITIVE_TEXT_COLOR, WARNING_COLORS
 from core.locale import t, t_in
 from services.catalog_service import CatalogService, PendingReorganize
 from ui.catalog_error_bar import CatalogErrorBar
@@ -55,7 +55,6 @@ _NOTE_KEYS = {
     FolderNote.NAMED_BY_HAND: "reorganize.note.named_by_hand",
     FolderNote.NAMED_BY_HAND_IN_PIECE_FOLDER: "reorganize.note.named_by_hand_in_piece_folder",
 }
-_GRAY = MUTED_COLORS[0]
 
 
 def reorganize_catalog(
@@ -200,7 +199,7 @@ class ReorganizeDialog(QDialog):
     def _piece_card(self, card: PieceCard) -> QFrame:
         """一首曲目的卡片：標題是曲目的顯示文字，每個要動的資料夾一段，混在一起的樂章一個小表格"""
         default_off = any(not step.checked for step in card.folders) or any(not s.checked for s in card.movements)
-        frame, layout = self._frame(_GRAY if default_off else INFO_COLORS[0])
+        frame, layout = self._frame(MUTED_TEXT_COLOR if default_off else INFO_COLORS[0])
         title = QLabel(card.title)
         title.setStyleSheet("font-weight: bold;")
         layout.addWidget(title)
@@ -327,7 +326,7 @@ class ReorganizeDialog(QDialog):
     def _gray(text: str) -> QLabel:
         """灰字"""
         label = QLabel(text)
-        label.setStyleSheet(f"color: {_GRAY};")
+        label.setStyleSheet(f"color: {MUTED_TEXT_COLOR};")
         return label
 
     def _scores_path(self) -> Tuple[str, ...]:

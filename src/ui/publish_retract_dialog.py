@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.constants import (
-    ALERT_BANNER_STYLE, ALERT_COLORS, INFO_BANNER_STYLE, INFO_COLORS, MUTED_COLORS, WARNING_COLORS,
+    ALERT_BANNER_STYLE, ALERT_COLORS, INFO_BANNER_STYLE, INFO_COLORS, MUTED_COLORS, MUTED_TEXT_COLOR, WARNING_COLORS,
 )
 from core.locale import t
 from core.publish_log import PublishAction, PublishLogEntry
@@ -47,7 +47,6 @@ _EFFECT_COLORS = {
     RetractEffect.PARTIAL: INFO_COLORS,
     RetractEffect.UNTOUCHED: MUTED_COLORS,
 }
-_GRAY = MUTED_COLORS[0]
 # 發譜紀錄列表的欄位（介面字串鍵的結尾）
 _LOG_COLUMNS = ("time", "operator", "action", "groups", "note")
 # 撤回預覽對照表的欄位（介面字串鍵的結尾）
@@ -119,7 +118,7 @@ class PublishLogPanel(QWidget):
             for column, text in enumerate(entry_cells(entry, times)):
                 item = QTableWidgetItem(text)
                 if entry.action is not PublishAction.START:
-                    item.setForeground(QColor(_GRAY))
+                    item.setForeground(QColor(MUTED_TEXT_COLOR))
                 self.table.setItem(row, column, item)
         self.table.resizeColumnsToContents()
         layout.addWidget(self.table, stretch=1)
@@ -259,7 +258,7 @@ class RetractGroupPage(QWidget):
                     item.setForeground(QColor(fg))
                     item.setBackground(QColor(bg))
                 elif column == 3:
-                    item.setForeground(QColor(_GRAY))
+                    item.setForeground(QColor(MUTED_TEXT_COLOR))
                 table.setItem(index, column, item)
         table.resizeColumnsToContents()
         return table
@@ -282,7 +281,7 @@ class RetractDialog(QDialog):
         layout = QVBoxLayout(self)
         intro = QLabel(t("retract.intro"))
         intro.setWordWrap(True)
-        intro.setStyleSheet(f"color: {_GRAY};")
+        intro.setStyleSheet(f"color: {MUTED_TEXT_COLOR};")
         layout.addWidget(intro)
         splitter = QSplitter(Qt.Horizontal)
         left = QWidget()
@@ -293,7 +292,7 @@ class RetractDialog(QDialog):
         left_layout.addWidget(self.groups)
         pick = QLabel(t("retract.pick"))
         pick.setWordWrap(True)
-        pick.setStyleSheet(f"color: {_GRAY};")
+        pick.setStyleSheet(f"color: {MUTED_TEXT_COLOR};")
         left_layout.addWidget(pick)
         left.setMaximumWidth(320)
         self._pages = QStackedWidget()
@@ -303,7 +302,7 @@ class RetractDialog(QDialog):
             item = QListWidgetItem(f"{group.name}\n→ {group.piece_title}", self.groups)
             if block_text(group):
                 item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
-                item.setForeground(QColor(_GRAY))
+                item.setForeground(QColor(MUTED_TEXT_COLOR))
             else:
                 item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
                 item.setCheckState(Qt.Checked if len(open_groups) == 1 else Qt.Unchecked)

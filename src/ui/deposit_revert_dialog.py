@@ -33,7 +33,7 @@ from core.catalog_display import place_text
 from core.catalog_errors import CATALOG_ERROR_RULES
 from core.catalog_revert import revert_count
 from core.constants import (
-    ALERT_BANNER_STYLE, ALERT_COLORS, INFO_BANNER_STYLE, INFO_COLORS, MUTED_COLORS, WARNING_COLORS,
+    ALERT_BANNER_STYLE, ALERT_COLORS, INFO_BANNER_STYLE, INFO_COLORS, MUTED_COLORS, MUTED_TEXT_COLOR, WARNING_COLORS,
 )
 from core.deposit_revert import (
     Deposit, RevertAction, RevertBlock, RevertChoice, RevertFile, RevertGroup, RevertPreview,
@@ -51,7 +51,6 @@ _ACTION_COLORS = {
     RevertAction.LOST: WARNING_COLORS,
     RevertAction.KEEP: MUTED_COLORS,
 }
-_GRAY = MUTED_COLORS[0]
 # 存入紀錄表的欄位（介面字串鍵的結尾）
 _LOG_COLUMNS = ("time", "operator", "kind", "groups", "count")
 # 撤銷預覽對照表的欄位（介面字串鍵的結尾）
@@ -141,7 +140,7 @@ class DepositLogDialog(QDialog):
             for column, text in enumerate(cells):
                 item = QTableWidgetItem(text)
                 if deposit.reverts:
-                    item.setForeground(QColor(_GRAY))
+                    item.setForeground(QColor(MUTED_TEXT_COLOR))
                 self.table.setItem(row, column, item)
         self.table.resizeColumnsToContents()
         layout.addWidget(self.table, stretch=1)
@@ -261,7 +260,7 @@ class DepositRevertDialog(QDialog):
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
         pick = QLabel(t("revert.pick"))
-        pick.setStyleSheet(f"color: {_GRAY};")
+        pick.setStyleSheet(f"color: {MUTED_TEXT_COLOR};")
         left_layout.addWidget(pick)
         self.groups = QListWidget()
         left_layout.addWidget(self.groups)
@@ -276,7 +275,7 @@ class DepositRevertDialog(QDialog):
                 item.setCheckState(Qt.Checked if only else Qt.Unchecked)
             else:
                 item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
-                item.setForeground(QColor(_GRAY))
+                item.setForeground(QColor(MUTED_TEXT_COLOR))
             page = RevertGroupPage(group)
             self.pages.append(page)
             self._pages.addWidget(page)
@@ -288,7 +287,7 @@ class DepositRevertDialog(QDialog):
         layout.addWidget(splitter, stretch=1)
         bottom = QHBoxLayout()
         note = QLabel(t("revert.trash_note"))
-        note.setStyleSheet(f"color: {_GRAY};")
+        note.setStyleSheet(f"color: {MUTED_TEXT_COLOR};")
         bottom.addWidget(note)
         bottom.addStretch()
         cancel = QPushButton(t("dialog.cancel_btn"))
