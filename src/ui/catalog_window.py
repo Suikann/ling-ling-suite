@@ -29,6 +29,7 @@ services/download_service.py 下載並核對 MD5）：在背景執行，狀態�
 （services/recall_service.py）、開收回對話框（ui/publish_recall_dialog.py），按「收回」或「勾選的不收回」後在等待中
 收回或寫「不收回」，寫出結果並重新讀取列表。
 工具列的「舊譜批次登記…」選一個公演資料夾，確認對照表後複製進譜庫並登記（ui/bulk_register_dialog.py）。
+工具列的「整理譜庫…」列出舊資料夾整理前後的對照，確認後才搬移、改名、登記或移到「雜項」（ui/catalog_reorganize_dialog.py）。
 工具列的「聲部組對照」在下方面板開聲部組對照的編輯器（ui/section_map_editor.py），按儲存才寫入，
 寫入走存檔寫回的同一套比對，被別人改過時開衝突畫面（ui/catalog_conflict_dialog.py）選邊。
 讀到總覽（連上譜庫）後另在背景讀社團設定，把啟用的發譜平台記在偏好設定（services/club_settings_service.py），
@@ -391,6 +392,9 @@ class CatalogWindow(QMainWindow):
         bulk_register_btn = QPushButton(t("bulk.button"))
         bulk_register_btn.clicked.connect(self._register_old_scores)
         self._toolbar.addWidget(bulk_register_btn)
+        reorganize_btn = QPushButton(t("reorganize.button"))
+        reorganize_btn.clicked.connect(self._reorganize)
+        self._toolbar.addWidget(reorganize_btn)
         if self._retracter is not None:
             publish_log_btn = QPushButton(t("publish_log.button"))
             publish_log_btn.clicked.connect(self._show_publish_log)
@@ -460,6 +464,13 @@ class CatalogWindow(QMainWindow):
         """工具列的「舊譜批次登記…」：選公演資料夾、確認對照表後複製進譜庫並登記（ui/bulk_register_dialog.py），做完重新讀取"""
         from ui.bulk_register_dialog import register_old_scores
         register_old_scores(
+            self, self._error_bar, self._connected, self._prefs.get(CATALOG_ROOT_FOLDER_ID_KEY) or "", self._refresh_all,
+        )
+
+    def _reorganize(self):
+        """工具列的「整理譜庫…」：讀計畫、確認對照表後搬移與改名（ui/catalog_reorganize_dialog.py），做完重新讀取"""
+        from ui.catalog_reorganize_dialog import reorganize_catalog
+        reorganize_catalog(
             self, self._error_bar, self._connected, self._prefs.get(CATALOG_ROOT_FOLDER_ID_KEY) or "", self._refresh_all,
         )
 

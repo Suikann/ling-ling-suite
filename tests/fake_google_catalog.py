@@ -417,6 +417,10 @@ class FakeDrive:
         folder_id = _real_id(folder_id)
         return [item.as_file() for item in self._items.values() if folder_id in item.parents and not item.trashed]
 
+    def everything(self) -> List[DriveFile]:
+        """Drive 上全部的檔案與資料夾，含垃圾桶裡的（比對前後有沒有改動用）"""
+        return [item.as_file() for item in self._items.values()]
+
     def content(self, file_id: str) -> bytes:
         """檔案目前的內容"""
         return self._items[file_id].content

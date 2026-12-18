@@ -16,6 +16,8 @@
 create_edition_folder 共用同一套規則）。改了曲目或版本的資料而資料夾名稱因此改變時，名稱還是泠靈照改之前的資料取的資料夾跟著改名（update_piece、update_edition 存好後經 rename_folders），人取的名稱不動。兩個資料夾以社團設定記的 Drive ID 認，不靠名稱；
 還沒有時在第一次需要時建立並記進社團設定（scores_folder、misc_folder），新建譜庫目錄時三樣一起建。
 資料夾名稱照譜庫目錄標題列的語言取，不看介面語言，每台電腦取的名稱都一樣。
+整理譜庫（reorganize_plan、reorganize）把舊資料夾整理成這個樣子：先只讀算出計畫（規則在 core/catalog_reorganize.py），
+確認後才搬移、改名、登記或移到「雜項」，資料夾 ID 不變。
 
 網路請求會卡住呼叫的執行緒，UI 要在背景執行緒呼叫。
 
@@ -48,6 +50,8 @@ create_edition_folder 共用同一套規則）。改了曲目或版本的資料�
     renames = catalog.update_edition(edition_id, {"edition_label": "乙版"})  # 多版本曲目的名稱不能清空、不能同名
     if renames.error is not None:                   # 存好了，泠靈取名的資料夾沒跟著改名
         catalog.rename_folders(renames)             # 以同一個物件再改一次
+    plan = catalog.reorganize_plan(root_folder_id)    # 整理譜庫的計畫（只讀）
+    catalog.reorganize(PendingReorganize(plan, plan.default_choices()))  # 照選擇整理；失敗時以同一個物件重送
 """
 import hashlib
 import time
@@ -69,6 +73,10 @@ from core.catalog_display import (
     piece_folder_name, piece_text,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
+from core.catalog_reorganize import (
+    MAX_PATH_DEPTH, DriveState, FolderTarget, ReorganizeChoices, ReorganizePlan, piece_folder_of, reorganize_plan,
+    with_file_counts,
+)
 from core.catalog_headers import catalog_header_locale, header_locale, header_row, localized_sheets
 from core.constants import CATALOG_ROOT_FOLDER_ID_KEY, DEFAULT_ORCHESTRA_TYPE, LOCALE_EN, OrchestraType
 from core.locale import t_in
@@ -961,6 +969,34 @@ class PendingBulkRegister:
         self._scores = PendingRootFolder()
         # 曲目資料夾裡還沒有的子資料夾預先要到的 ID：（來源資料夾 ID，路徑）→ ID
         self._folder_ids: Dict[Tuple[str, Tuple[str, ...]], str] = {}
+
+
+class PendingReorganize:
+    """照整理譜庫的計畫與對照表上的選擇要做的搬移、改名、登記與移到「雜項」
+
+    CatalogService.reorganize 做好一個資料夾就記下來：中途失敗時以同一個物件重送，只接著做還沒做的
+    （新建的「樂譜」、「雜項」與曲目資料夾以預先要到的 ID 建立，回應沒收到而重送時取已建好的那個）。
+    """
+
+    def __init__(self, plan: ReorganizePlan, choices: ReorganizeChoices):
+        """
+        Args:
+            plan: 整理的計畫（CatalogService.reorganize_plan）
+            choices: 對照表上勾選與填寫的結果
+        """
+        self.plan = plan
+        self.choices = choices
+        # 做好的資料夾（Drive ID）
+        self._done: Set[str] = set()
+        self._scores = PendingRootFolder()
+        self._scores_id = plan.scores_folder_id
+        self._misc = PendingRootFolder()
+        self._misc_id = ""
+        # 曲目 ID → 新建曲目資料夾預先要到的 ID
+        self._piece_folder_ids: Dict[str, str] = {}
+        # 還沒登記的資料夾（Drive ID）→ 登記用的新建一處，與登記好之後照規則取的名稱
+        self._places: Dict[str, PendingPlace] = {}
+        self._names: Dict[str, str] = {}
 
 
 class CatalogService:
@@ -2455,14 +2491,13 @@ class CatalogService:
         piece = next((p for p in _models(piece_rows, SHEET_PIECES, Piece) if p.id == piece_id), Piece(title=title))
         piece_name = piece_folder_name(piece, _models(composer_rows, SHEET_COMPOSERS, Composer), locale)
         scores = self._root_folder(CLUB_SETTING_SCORES_FOLDER, root_folder_id, ids.scores, settings, locale)
-        others = [
-            e for e in _models(edition_rows, SHEET_EDITIONS, Edition)
-            if e.piece_id == piece_id and (not edition.id or e.id != edition.id)
-        ]
+        editions = _models(edition_rows, SHEET_EDITIONS, Edition)
+        others = [e for e in editions if e.piece_id == piece_id and (not edition.id or e.id != edition.id)]
         if not others:
             parent_id, name = scores, piece_name
         else:
-            parent_id = self._piece_folder(others, scores, root_folder_id, piece_name, ids, locale)
+            taken = {e.drive_folder_id for e in editions if e.drive_folder_id}
+            parent_id = self._piece_folder(others, scores, root_folder_id, piece_name, ids, locale, taken)
             name = edition_folder_name(edition, locale)
         if not ids.edition:
             ids.edition = self.drive_ids(1)[0]
@@ -2470,11 +2505,12 @@ class CatalogService:
 
     def _piece_folder(
         self, others: Sequence[Edition], scores: str, root_folder_id: str, piece_name: str,
-        ids: _EditionFolderIds, locale: str,
+        ids: _EditionFolderIds, locale: str, taken: Set[str],
     ) -> str:
         """有兩個以上版本的曲目的曲目資料夾，回傳 ID
 
-        別的版本的資料夾所在的資料夾就在「樂譜」裡時，它就是曲目資料夾；都不是時在「樂譜」裡以預先要到的 ID 建立。
+        別的版本的資料夾所在的資料夾就在「樂譜」裡（而且不是某個版本的資料夾）時，它就是曲目資料夾
+        （core/catalog_reorganize.py 的 piece_folder_of，整理譜庫同一個認法）；都不是時在「樂譜」裡以預先要到的 ID 建立。
         別的版本還不在曲目資料夾裡的資料夾（只有一個版本時的曲目資料夾，或舊版放在根資料夾的）改名成它的版本名稱、
         搬進曲目資料夾（一個請求）；已經在裡面的不動，名稱也不改。
         """
@@ -2484,19 +2520,14 @@ class CatalogService:
                 folder = self._live_file(other.drive_folder_id)
                 if folder is not None and folder.id not in (scores, root_folder_id):
                     folders[folder.id] = (folder, other)
-        piece_folder = ""
-        checked: Set[str] = {scores, root_folder_id}
+        parents: Dict[str, DriveFile] = {}
         for folder, _ in folders.values():
             for parent in folder.parents:
-                if parent in checked:
-                    continue
-                checked.add(parent)
-                found = self._live_file(parent)
-                if found is not None and scores in found.parents:
-                    piece_folder = parent
-                    break
-            if piece_folder:
-                break
+                if parent not in parents and parent not in (scores, root_folder_id):
+                    found = self._live_file(parent)
+                    if found is not None:
+                        parents[parent] = found
+        piece_folder = piece_folder_of([folder for folder, _ in folders.values()], scores, parents, taken)
         if not piece_folder:
             if not ids.piece:
                 ids.piece = self.drive_ids(1)[0]
@@ -2963,6 +2994,142 @@ class CatalogService:
             if candidate not in taken and candidate not in drawn:
                 drawn.append(candidate)
         return drawn
+
+    # --- 整理譜庫 ---
+
+    def reorganize_plan(self, root_folder_id: str) -> ReorganizePlan:
+        """讀譜庫目錄與 Drive，算出整理譜庫的計畫（core/catalog_reorganize.py 的規則）；只讀，不動 Drive 與試算表
+
+        試算表列出工作表名稱一次、讀一次；Drive 列出根資料夾與「樂譜」的資料夾各一次，不在這兩處的版本資料夾與它們的
+        各層上層各讀一次（讀過的不再讀），列出的資料夾各數一次份數（每層子資料夾一次請求）。
+        還沒有「樂譜」時不建立，整理時才建。
+
+        Args:
+            root_folder_id: 譜庫根資料夾的 Drive ID
+
+        Returns:
+            整理的計畫
+
+        Raises:
+            CatalogError: 讀不到；沒設定根資料夾時為找不到
+        """
+        if not root_folder_id:
+            raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
+        settings, (piece_rows, composer_rows, edition_rows), locale = self._club_settings_with(
+            SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS,
+        )
+        self._misc_folder_id = settings.get(CLUB_SETTING_MISC_FOLDER, "")
+        editions = _models(edition_rows, SHEET_EDITIONS, Edition)
+        folders: Dict[str, DriveFile] = {}
+        missing: Set[str] = set()
+        scores = self._live_file(settings[CLUB_SETTING_SCORES_FOLDER]) if settings.get(CLUB_SETTING_SCORES_FOLDER) else None
+        folder_query = f"mimeType = {drive_literal(DRIVE_FOLDER_MIME)}"
+        root_folders = self._children(root_folder_id, folder_query)
+        scores_folders = self._children(scores.id, folder_query) if scores is not None else []
+        for folder in root_folders + scores_folders + ([scores] if scores is not None else []):
+            folders[folder.id] = folder
+        for edition in editions:
+            current = edition.drive_folder_id
+            for _ in range(MAX_PATH_DEPTH):
+                if not current or current == root_folder_id or current in missing:
+                    break
+                if current not in folders:
+                    found = self._live_file(current)
+                    if found is None:
+                        missing.add(current)
+                        break
+                    folders[current] = found
+                current = folders[current].parents[0] if folders[current].parents else ""
+        drive = DriveState(
+            root_folder_id, scores.id if scores is not None else "",
+            scores.name if scores is not None else t_in(locale, _ROOT_FOLDER_NAMES[CLUB_SETTING_SCORES_FOLDER]),
+            self._misc_folder_id, tuple(f for f in root_folders if f.id != self._misc_folder_id),
+            tuple(scores_folders), folders,
+        )
+        plan = reorganize_plan(
+            drive, locale, _models(piece_rows, SHEET_PIECES, Piece), _models(composer_rows, SHEET_COMPOSERS, Composer),
+            editions,
+        )
+        listed = [step.folder_id for card in plan.cards for step in card.folders]
+        listed += [folder.folder_id for folder in plan.loose]
+        return with_file_counts(plan, {
+            folder_id: sum(len(pdfs) for _, _, pdfs in self._folder_tree(folder_id)) for folder_id in listed
+        })
+
+    def reorganize(self, pending: PendingReorganize) -> None:
+        """照整理譜庫的計畫與選擇搬移、改名、登記與移到「雜項」；檔案與資料夾的 ID 不變
+
+        依序做：每首曲目勾了的資料夾（要收進還沒有的曲目資料夾時先在「樂譜」裡建立，還沒有「樂譜」時先建立並記進社團設定），
+        再做還沒登記的資料夾：登記為曲目的經 tag_folder_as_piece 新建曲目（沿用這個資料夾），再搬進「樂譜」、
+        改成照規則的名稱；移到「雜項」的搬進「雜項」（還沒有時建立並記進社團設定），名稱不改。
+        每個資料夾一個 Drive 請求同時改名與搬移；做好一個就記在 pending。
+
+        Args:
+            pending: 要做的；上一次失敗時傳入同一個
+
+        Raises:
+            CatalogError: 寫不進去，以同一個 pending 再呼叫一次即可補齊；登記的曲目跟已有的一首分不出來時為分不出來
+        """
+        plan, choices = pending.plan, pending.choices
+        for card in plan.cards:
+            for step in card.folders:
+                if step.folder_id not in choices.names or step.folder_id in pending._done:
+                    continue
+                if step.target is FolderTarget.SCORES:
+                    parent = self._reorganize_scores(pending)
+                else:
+                    parent = self._reorganize_piece_folder(pending, card.piece_id, card.piece_folder_id,
+                                                           card.piece_folder_name)
+                self._relocate(step.folder_id, step.parents, parent, choices.names[step.folder_id].strip() or step.name)
+                pending._done.add(step.folder_id)
+        for folder in plan.loose:
+            if folder.folder_id in pending._done:
+                continue
+            if folder.folder_id in choices.register:
+                self._register_loose_folder(pending, folder.folder_id, folder.parents)
+            elif folder.folder_id in choices.misc:
+                if not pending._misc_id:
+                    pending._misc_id = self.misc_folder(plan.root_folder_id, pending._misc)
+                self._relocate(folder.folder_id, folder.parents, pending._misc_id)
+            pending._done.add(folder.folder_id)
+
+    def _reorganize_scores(self, pending: PendingReorganize) -> str:
+        """整理時的「樂譜」：計畫裡有就用它，沒有時建立並記進社團設定（只建一次）"""
+        if not pending._scores_id:
+            pending._scores_id = self.scores_folder(pending.plan.root_folder_id, pending._scores)
+        return pending._scores_id
+
+    def _reorganize_piece_folder(self, pending: PendingReorganize, piece_id: str, folder_id: str, name: str) -> str:
+        """整理時版本要收進的曲目資料夾：已有就用它，沒有時在「樂譜」裡以預先要到的 ID 建立（重送時取已建好的那個）"""
+        if folder_id:
+            return folder_id
+        scores = self._reorganize_scores(pending)
+        if piece_id not in pending._piece_folder_ids:
+            pending._piece_folder_ids[piece_id] = self.drive_ids(1)[0]
+        return self.create_folder(name, scores, pending._piece_folder_ids[piece_id]).id
+
+    def _register_loose_folder(self, pending: PendingReorganize, folder_id: str, parents: Sequence[str]) -> None:
+        """把還沒登記的資料夾登記為曲目（沿用這個資料夾），再搬進「樂譜」、改成照譜庫裡的曲目列取的名稱"""
+        if folder_id not in pending._places:
+            piece = pending.choices.register[folder_id]
+            pending._places[folder_id] = PendingPlace(
+                title=piece.title.strip(), composer=piece.composer, arranger=piece.arranger,
+                distinction=piece.distinction, folder_id=folder_id,
+            )
+        piece_id = self.tag_folder_as_piece(pending._places[folder_id])
+        if folder_id not in pending._names:
+            piece_rows, composer_rows = self._read_sheets(SHEET_PIECES, SHEET_COMPOSERS)
+            piece = next(p for p in _models(piece_rows, SHEET_PIECES, Piece) if p.id == piece_id)
+            pending._names[folder_id] = piece_folder_name(
+                piece, _models(composer_rows, SHEET_COMPOSERS, Composer), pending.plan.locale,
+            )
+        self._relocate(folder_id, parents, self._reorganize_scores(pending), pending._names[folder_id])
+
+    def _relocate(self, folder_id: str, parents: Sequence[str], parent: str, name: str = "") -> None:
+        """把資料夾搬進 parent、離開原本所在的 parents，name 不是空字串時一併改名（一個請求，重送也一樣）"""
+        self._call(lambda: self._drive.rename_or_move(
+            folder_id, name=name, add_parent=parent, remove_parents=[p for p in parents if p != parent],
+        ))
 
     # --- 關口的呼叫 ---
 
