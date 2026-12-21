@@ -607,6 +607,16 @@ class TestBeforeEveryWrite(TakeInTestCase):
             self.catalog.create_place(PendingPlace("將軍令", root_folder_id=self.root), OrchestraType.CHINESE)
         self.assertIs(raised.exception.kind, CatalogErrorKind.INDISTINCT)
 
+    def test_a_new_composer_typed_on_the_page_and_in_the_window_is_added_once(self):
+        self.type("e1", "作曲家", "任光")
+        rows = self.catalog.new_rows(SHEET_COMPOSERS, [{"name": " 任光"}])
+        self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE, applied=True)
+        with self.assertRaises(CatalogError):
+            self.catalog.add_rows(rows)
+        ids = self.catalog.add_rows(rows)
+        self.assertEqual([r["id"] for r in records(self.google, SHEET_COMPOSERS) if r["name"] == "任光"], ids)
+        self.assertEqual(self.record(SHEET_PIECES, "p1")["composer_id"], ids[0])
+
     def test_a_new_edition_is_compared_with_the_names_typed_on_the_page(self):
         self.type("e3", "版本", "丙版")
         with self.assertRaises(CatalogError) as raised:

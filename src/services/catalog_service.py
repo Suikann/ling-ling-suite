@@ -103,7 +103,7 @@ from core.catalog_headers import catalog_header_locale, header_row, localized_sh
 from core.constants import CATALOG_ROOT_FOLDER_ID_KEY, DEFAULT_ORCHESTRA_TYPE, LOCALE_EN, OrchestraType
 from core.locale import t_in
 from core.voice_suggestions import ranked_by_usage
-from core.catalog_numbering import require_numbered
+from core.catalog_numbering import is_numbered, require_numbered
 from core.catalog_models import (
     CatalogOverview, CatalogPlace, Composer, DepositLogEntry, DriveFile, DriveRevision, Duration, Edition, EditionFields,
     EditionFiles,
@@ -509,13 +509,23 @@ class PendingRows:
         return list(self._ids)
 
     def add_to(self, batch: CatalogBatch) -> None:
-        """把還不在工作表裡的列加進這次寫入；第一次先抽好 ID，之後以 ID 認出已經寫進去的列"""
+        """把還不在工作表裡的列加進這次寫入；第一次先抽好 ID，之後以 ID 認出已經寫進去的列
+
+        已經有同名的作曲家時沿用那一位，不加第二位：畫面讀取之後，別人或這次收進也可能新增了同一位。
+        """
         if not self._ids:
             self._ids = [batch.new_id(self.sheet) for _ in self._records]
-        existing = {row[0] for row in batch.tables[self.sheet][1:] if row}
-        for record_id, record in zip(self._ids, self._records):
-            if record_id not in existing:
-                batch.add(self.sheet, {**record, "id": record_id})
+        rows = batch.tables[self.sheet]
+        existing = {row[0] for row in rows[1:] if row}
+        composers = read_models(rows, SHEET_COMPOSERS, Composer) if self.sheet == SHEET_COMPOSERS else []
+        for index, record in enumerate(self._records):
+            if self._ids[index] in existing:
+                continue
+            known = composer_named(record.get("name", ""), composers)
+            if known is not None and is_numbered(known.id):
+                self._ids[index] = known.id
+            else:
+                batch.add(self.sheet, {**record, "id": self._ids[index]})
 
 
 class PendingCatalog:
@@ -2078,7 +2088,7 @@ class CatalogService:
     def add_rows(self, rows: PendingRows) -> List[str]:
         """新增一批列：先讀這張工作表的 ID 欄，再以一次請求新增
 
-        第一次送出前抽 ID，跟既有的或同一批的撞號就重抽；重送時（上一次送出失敗）略過 ID 已經在工作表裡的列。
+        已經有同名的作曲家時沿用那一位（PendingRows.add_to）。第一次送出前抽 ID，跟既有的或同一批的撞號就重抽；重送時（上一次送出失敗）略過 ID 已經在工作表裡的列。
         遇到 429 時整個步驟（讀 ID、新增）照退避重來，所以也不會重複。標題列缺後來加的欄時（舊的譜庫目錄），
         同一個請求一起補上。
 
@@ -2091,7 +2101,7 @@ class CatalogService:
         Raises:
             CatalogError: 寫不進去；以同一個 rows 再呼叫一次即可補齊
         """
-        self._write(rows.add_to, {rows.sheet: IDS})
+        self._write(rows.add_to, {rows.sheet: WHOLE if rows.sheet == SHEET_COMPOSERS else IDS})
         return rows.ids
 
     def register_files(self, pending: PendingRegistration) -> None:
