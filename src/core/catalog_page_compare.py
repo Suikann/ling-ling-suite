@@ -385,10 +385,21 @@ class PageReading:
             *(row.number for row_id, row in self.rows.items() if row.number not in kept and row_id in self._records),
             *(row.shown.number for row in registered.values() if row.shown.number not in kept), *self._dropped,
         ])
+        self._settle_replaced(changes, wanted, taken or {})
         self._write_typed(changes)
         self._place_new_rows(changes, wanted, shown_for, fresh)
         self._keep_one_row(changes)
         return changes
+
+    def _settle_replaced(self, changes: PageChanges, wanted: Sequence[PageRow], taken: Mapping[CellKey, LinkedText]) -> None:
+        """還沒有版本的曲目的那一列，在人另外加的一列登記成第一個版本之後刪掉：它收進了的格子看那首曲目現在的列"""
+        heirs = {row.piece_id: row for row in reversed(wanted)}
+        columns = {column.key: column for column in self._page.columns}
+        gone = {row_id for row_id, row in self.rows.items() if row.number in changes.deletes}
+        changes.settled |= {
+            (row_id, key) for (row_id, key), cell in taken.items() if row_id in gone and row_id in heirs
+            and cell_identity(columns[key], heirs[row_id].cells[key]) == cell_identity(columns[key], cell)
+        }
 
     def _write_typed(self, changes: PageChanges) -> None:
         """替人打的字寫回頁上；之後又改成譜庫的寫法的，與要刪掉的列不寫"""

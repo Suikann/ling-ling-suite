@@ -102,7 +102,7 @@ from ui.edition_page import EditionPagePanel
 from ui.form_fields import Focus, FormFields
 from ui.huaxia_prompts import ensure_signed_in, not_officer_text
 from ui.section_map_editor import SectionMapEditor
-from ui.take_in_bar import TakeInBar
+from ui.take_in_bar import TakeInBar, log_failures
 from ui.widgets import not_downloaded_text, open_spreadsheet
 
 
@@ -512,6 +512,7 @@ class CatalogWindow(QMainWindow):
     def _show_taken_in(self, report: TakeInReport):
         """收進了人在譜庫目錄上改的：頂端提示列寫出來；下方顯示的曲目改了或多了版本時重新讀取，欄位裡才不是舊的值；
         曲目清單在這次寫入做完之後才重新讀取（_catch_up）"""
+        log_failures(report, self._log)
         self._take_in_bar.show_report(report)
         changed = {item.spot.piece_id for item in (*report.taken, *report.added)} | {cell.moved_to for cell in report.taken} - {""}
         self._list_behind = self._list_behind or bool(changed)

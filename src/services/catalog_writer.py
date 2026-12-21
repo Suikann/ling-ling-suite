@@ -42,6 +42,7 @@ from core.catalog_constants import (
     SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
 )
 from core.catalog_decisions import Picked
+from core.catalog_errors import CatalogError
 from core.catalog_headers import header_locale, header_row, tables_locale
 from core.catalog_layout import LayoutChange, SheetState, is_internal, layout_change
 from core.catalog_models import DriveFile
@@ -49,7 +50,7 @@ from core.catalog_numbering import require_numbered
 from core.catalog_page_compare import PageChanges, PageReading, PageRecord
 from core.catalog_pages import CORE_SOURCES, PAGE_SOURCES, PAGES, CatalogContent, LinkedText, Page
 from core.catalog_take_in import (
-    BlockedPage, FolderRename, NewFolder, TakeIn, TakeInReport, column_letter, misplaced_column, pending_folders,
+    BlockedPage, FailedPage, FolderRename, NewFolder, TakeIn, TakeInReport, column_letter, misplaced_column, pending_folders,
     pending_renames, record_folders, record_renames, settle_decisions, take_in_page,
 )
 from core.constants import LOCALE_EN
@@ -229,6 +230,16 @@ class CatalogBatch:
             self._new_id,
         )
 
+    def checkpoint(self) -> Callable[[], None]:
+        """記下現在放進了哪些改動，交回退回到這裡的函式：之後放進來的全部不算"""
+        tables, cells, deletes, touched = self.tables, list(self._cells), list(self._deletes), set(self._touched)
+        adds = {sheet: [row if row is None else list(row) for row in rows] for sheet, rows in self._adds.items()}
+
+        def roll_back() -> None:
+            """換回記下的"""
+            self.tables, self._cells, self._deletes, self._touched, self._adds = tables, cells, deletes, touched, adds
+        return roll_back
+
     def result(self, sheet: str) -> List[List[str]]:
         """這張工作表套用 batch 的改動之後的列（含標題列）；還沒建立、也沒寫到的為空，要讀到全部的欄才完整"""
         deleted = {number for target, number in self._deletes if target == sheet}
@@ -303,6 +314,8 @@ class _PageUpdates:
         }
         self._blocked: List[BlockedPage] = [block for block in blocked.values() if block is not None]
         self._took_in = False
+        # 收進時程式出錯而退回的頁：這次不寫
+        self._skipped: Set[str] = set()
         # 收進的結果；沒有收進時是空的
         self.found = TakeIn()
         # 人選了、寫入前又變了而沒有照做的
@@ -339,12 +352,26 @@ class _PageUpdates:
         record_folders(batch, self.found.folders, drive_ids)
 
     def _take_pages(self, batch: CatalogBatch, look_up: Callable[[str], Optional[DriveFile]]) -> TakeIn:
-        """把每一頁收進 batch；打開譜庫時連同判斷不了的寫出來，其他寫入不問人，也不必寫"""
+        """把每一頁收進 batch；打開譜庫時連同判斷不了的寫出來，其他寫入不問人，也不必寫
+
+        收一頁時程式出錯（不是讀寫失敗）的，退回到收這一頁之前，記下是哪一頁：一格有問題，整個譜庫不會跟著打不開。
+        """
         found = TakeIn(blocked=self._blocked)
+        self._skipped = set()
         for page in PAGES:
-            if page.title in self._readings:
+            if page.title not in self._readings:
+                continue
+            before, roll_back = found.copy(), batch.checkpoint()
+            try:
                 take_in_page(page, self._readings[page.title], batch, look_up, found)
                 batch.show_changes()
+            except CatalogError:
+                raise
+            except Exception as error:
+                roll_back()
+                found = before
+                self._skipped.add(page.title)
+                found.failed.append(FailedPage.of(page.title, error))
         if found.waiting and self._sheets is not None:
             found.list_undecided(CatalogContent(batch.tables, batch.locale))
         return found
@@ -364,7 +391,7 @@ class _PageUpdates:
                 batch._touch(SHEET_PAGE_RECORD)
                 changes = PageReading(page, [], []).changes(wanted)
                 self.new_pages.append(NewPage(page, index, header, changes.appends))
-            elif page.title in self._readings:
+            elif page.title in self._readings and page.title not in self._skipped:
                 grid = self._grids[page.title]
                 changes = self._readings[page.title].changes(
                     wanted, self.found.accepted_on(page), self.found.unread_on(page) if self._took_in else None,

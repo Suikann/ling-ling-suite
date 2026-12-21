@@ -6,6 +6,7 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -836,6 +837,43 @@ class TestVoiceFailures(NewVoicesTestCase):
                     self.assertEqual(self.lineup("e1"), [("曲笛", "2"), ("二胡 I", "6"), ("中阮", "")])
                     self.assertEqual([row[3:] for row in self.log()], [("琵琶", "voice", "琵琶", ""), ("中阮", "voice", "", "中阮")])
         self.assertGreater(reached, 4)
+
+
+class TestUnexpectedError(VoicesTestCase):
+    """收一頁時程式出錯：那一頁這次不收也不寫，說明是哪一頁；譜庫照樣用得了，其他頁照收"""
+
+    def setUp(self):
+        super().setUp()
+        self.type("e1", "難度", "5")
+        self.paste_folder("e3", self.google.drive.add_folder("新的"))
+        self.type_voice("t3", "人數", "8")
+        self.add(曲名="步步高")
+        broken = mock.patch.object(self.google.drive, "get_file", side_effect=KeyError("parents"))
+        broken.start()
+        self.repair = broken.stop
+        self.addCleanup(mock.patch.stopall)
+
+    def test_only_that_page_waits_and_it_is_said_every_time_it_is_opened(self):
+        rows = self.page()
+        for _ in range(2):
+            self.reports.clear()
+            self.open()
+            failed = self.reports[-1].failed
+            self.assertEqual([page.page for page in failed], ["曲目總覽"])
+            self.assertIn("KeyError: 'parents'", failed[0].message)
+            self.assertEqual(self.page(), rows)
+        self.assertEqual(self.record(SHEET_PIECES, "p1")["difficulty_level"], "3")
+        self.assertEqual(self.lineup("e1")[-1], ("二胡 I", "8"))
+        self.assertEqual(len(records(self.google, SHEET_PIECES)), 2)
+
+    def test_other_writes_work_and_nothing_typed_is_lost(self):
+        self.catalog.update_piece("p2", {"notes": "適合迎新"})
+        self.assertEqual(self.record(SHEET_PIECES, "p2")["notes"], "適合迎新")
+        self.repair()
+        self.open()
+        self.assertEqual(self.reports[-1].failed, ())
+        self.assertEqual((self.shown("e1")["難度"], self.shown("e2")["備註"]), ("5", "適合迎新"))
+        self.assertEqual((self.record(SHEET_PIECES, "p1")["difficulty_level"], len(self.editions("步步高"))), ("5", 1))
 
 
 if __name__ == "__main__":

@@ -67,7 +67,7 @@ from ui.instrumentation_table import InstrumentationTable
 from ui.huaxia_prompts import ensure_signed_in, huaxia_error_text, not_officer_text
 from ui.waiting_dialog import run_while_waiting
 from ui.decide_bar import DecideBar
-from ui.take_in_bar import TakeInBar
+from ui.take_in_bar import TakeInBar, log_failures
 from ui.widgets import ask_save_path, not_downloaded_text, open_spreadsheet
 
 if TYPE_CHECKING:
@@ -1367,6 +1367,7 @@ class MainWindow(QMainWindow):
 
     def _show_taken_in(self, report: TakeInReport):
         """收進了人在譜庫目錄上改的：頂端提示列寫出來"""
+        log_failures(report, self._log)
         self._take_in_bar.show_report(report)
 
     def _list_undecided(self, changes: Sequence[UndecidedChange]):

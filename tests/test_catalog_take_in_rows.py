@@ -268,6 +268,21 @@ class TestNewEdition(NewRowsTestCase):
         self.assertEqual(self.piece("將軍令")["active_edition_id"], edition["id"])
         self.assertEqual([(row["編號"], row["曲種"]) for row in self.rows_of("將軍令")], [(edition["id"], "合奏")])
 
+    def test_the_row_of_a_piece_without_editions_is_taken_in_together_with_its_first_edition(self):
+        add_row(self.google, SHEET_PIECES, id="p3", title="將軍令")
+        self.open()
+        self.reports.clear()
+        self.type("p3", "難度", "4")
+        self.add(曲名="將軍令", 版本="甲版")
+        self.open()
+        edition = self.editions("將軍令")[0]
+        self.assertEqual(self.piece("將軍令")["difficulty_level"], "4")
+        self.assertEqual([(row["編號"], row["版本"], row["難度"]) for row in self.rows_of("將軍令")], [(edition["id"], "甲版", "4")])
+        self.assertEqual(self.taken(), [("將軍令", "難度", "", "4")])
+        writes = len(self.google.sheets.writes)
+        self.open()
+        self.assertEqual(len(self.google.sheets.writes), writes)
+
     def test_a_field_of_the_piece_fills_a_blank_but_does_not_replace_a_value(self):
         self.add(曲名="山村組曲", 版本="丙版", 難度="5", 備註="迎新")
         self.type("e2", "備註", "速度偏快")

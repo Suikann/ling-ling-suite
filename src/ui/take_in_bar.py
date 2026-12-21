@@ -3,7 +3,7 @@
 收進的提示列與「查看」
 
 泠靈把人在譜庫目錄上改的收進譜庫之後（core/catalog_take_in.py 的 TakeInReport），譜庫視窗與主視窗頂端一條藍色提示列
-寫出收進幾首新曲目、幾個新版本、幾個新聲部、幾處修改，幾格看不懂、幾列不能刪而放回了、哪一頁的欄位被移動過；沒有的不寫，都沒有時隱藏。
+寫出收進幾首新曲目、幾個新版本、幾個新聲部、幾處修改，幾格看不懂、幾列不能刪而放回了、哪一頁的欄位被移動過或收進時出錯；沒有的不寫，都沒有時隱藏。
 關掉之前又收進的接在一起。按「查看」開對照表，一處一列，分成沒有收的頁、看不懂、放回、新增、修改幾段；按「關閉」就沒有了，不另外留紀錄。
 判斷不了的改動不在這裡，另有一條提示列（ui/decide_bar.py）。
 
@@ -26,6 +26,8 @@ from core.catalog_decisions import PageSpot
 from core.catalog_take_in import AddedKind, AddedRow, BlockedPage, TakeInReport, TakenNote
 from core.constants import ALERT_COLORS, INFO_BANNER_STYLE, INFO_COLORS, MUTED_TEXT_COLOR, SUCCESS_COLORS
 from core.locale import t
+from core.log_entry import LogEntry
+from services.activity_log import ActivityLog
 
 # 「查看」的欄（字串鍵）
 _COLUMNS = ("take_in.column.page", "take_in.column.record", "take_in.column.field", "take_in.column.old", "take_in.column.new")
@@ -57,7 +59,14 @@ def notice_text(report: TakeInReport) -> str:
     if report.restored:
         sentences.append(t("take_in.restored", count=len(report.restored)))
     sentences += [t("take_in.blocked", page=blocked.page, reason=_blocked_reason(blocked)) for blocked in report.blocked]
+    sentences += [t("take_in.failed", page=failed.page) for failed in report.failed]
     return t("take_in.sentence_separator").join(sentences)
+
+
+def log_failures(report: TakeInReport, log: ActivityLog) -> None:
+    """收進時出錯的每一頁在紀錄檔寫一筆，內容跟「查看」寫的相同"""
+    for failed in report.failed:
+        log.record(LogEntry(t("take_in.action", page=failed.page), message=failed.message))
 
 
 def _blocked_reason(blocked: BlockedPage) -> str:
@@ -118,7 +127,7 @@ class TakeInBar(QFrame):
 
 
 class TakeInDialog(QDialog):
-    """「查看」：收進的對照表，一處一列；沒有收的（欄位被移動過的頁、看不懂的值、不能刪的列）排在前面"""
+    """「查看」：收進的對照表，一處一列；沒有收的（欄位被移動過或出錯的頁、看不懂的值、不能刪的列）排在前面"""
 
     def __init__(self, report: TakeInReport, open_spreadsheet: Callable[[], None], parent: Optional[QWidget] = None):
         """
@@ -162,6 +171,9 @@ class TakeInDialog(QDialog):
         self._band("take_in.band.blocked", len(report.blocked), ALERT_COLORS)
         for blocked in report.blocked:
             self._add([blocked.page, "", blocked.column, "", _blocked_reason(blocked)], new_color=red)
+        self._band("take_in.band.failed", len(report.failed), ALERT_COLORS)
+        for failed in report.failed:
+            self._add([failed.page, "", "", "", failed.message], new_color=red)
         self._band("take_in.band.unread", len(report.unread), ALERT_COLORS)
         for cell in report.unread:
             hint = t("take_in.formula") if cell.formula else cell.hint

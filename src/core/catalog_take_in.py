@@ -31,7 +31,10 @@
     changes = reading.changes(OVERVIEW.rows(content), found.accepted_on(OVERVIEW), found.unread_on(OVERVIEW))
 """
 import json
-from dataclasses import dataclass, field, replace
+import os
+import traceback
+from copy import copy
+from dataclasses import dataclass, field, fields, replace
 from enum import Enum
 from typing import Callable, Collection, Dict, Hashable, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -50,6 +53,7 @@ from core.catalog_display import (
 )
 from core.catalog_durations import PieceDurations, write_duration
 from core.catalog_edits import SheetEdits
+from core.catalog_errors import exception_message
 from core.catalog_models import Composer, DriveFile, Edition, Part, Performance, Piece, active_edition, sort_order_key
 from core.catalog_numbering import is_numbered
 from core.catalog_page_compare import (
@@ -187,6 +191,24 @@ class BlockedPage:
 
 
 @dataclass(frozen=True)
+class FailedPage:
+    """收進時程式出錯的一頁：這次不收也不寫，其他頁與譜庫照常，下次再試
+
+    Attributes:
+        page: 頁的名稱
+        message: 出了什麼錯、在程式的哪裡，寫進「查看」與紀錄檔
+    """
+    page: str
+    message: str
+
+    @classmethod
+    def of(cls, page: str, error: Exception) -> "FailedPage":
+        """以收這一頁時丟出的例外建立"""
+        place = traceback.extract_tb(error.__traceback__)[-1]
+        return cls(page, f"{exception_message(error)} ({os.path.basename(place.filename)}:{place.lineno})")
+
+
+@dataclass(frozen=True)
 class TakeInReport:
     """一次收進要讓人看到的，不分是哪一頁
 
@@ -197,6 +219,7 @@ class TakeInReport:
         undecided: 判斷不了、等人選的
         blocked: 整頁不收的頁
         restored: 不能刪、直接放回的列
+        failed: 收進時程式出錯、這次不收的頁
         relisted: undecided 裡有幾處是人選好了、寫入前卻又變了，沒有照做的
     """
     taken: Tuple[TakenCell, ...] = ()
@@ -205,11 +228,14 @@ class TakeInReport:
     undecided: Tuple[UndecidedChange, ...] = ()
     blocked: Tuple[BlockedPage, ...] = ()
     restored: Tuple[RestoredRow, ...] = ()
+    failed: Tuple[FailedPage, ...] = ()
     relisted: int = 0
 
     def __bool__(self) -> bool:
         """有沒有要讓人看到的"""
-        return bool(self.taken or self.added or self.unread or self.undecided or self.blocked or self.restored)
+        return bool(
+            self.taken or self.added or self.unread or self.undecided or self.blocked or self.restored or self.failed
+        )
 
     def only_new(self) -> "TakeInReport":
         """拿掉之前就看過的：已經標過紅底的看不懂的值，與還沒決定的改動（打開譜庫時才再列出）"""
@@ -225,7 +251,7 @@ class TakeInReport:
         )
         return TakeInReport(
             self.taken + later.taken, self.added + later.added, unread + later.unread, later.undecided, later.blocked,
-            self.restored + later.restored,
+            self.restored + later.restored, later.failed,
         )
 
 
@@ -281,13 +307,18 @@ class TakeIn:
     undecided: List[UndecidedChange] = field(default_factory=list)
     blocked: List[BlockedPage] = field(default_factory=list)
     restored: List[RestoredRow] = field(default_factory=list)
+    failed: List[FailedPage] = field(default_factory=list)
     accepted: Dict[str, Dict[CellKey, LinkedText]] = field(default_factory=dict)
     registered: Dict[str, Dict[str, RegisteredRow]] = field(default_factory=dict)
     renames: List[FolderRename] = field(default_factory=list)
     folders: List[NewFolder] = field(default_factory=list)
-    # 判斷不了的，等全部的頁都收完才寫（照收進之後的譜庫內容）：下次比對時內容沒變，寫出來的才相同。
+    # 判斷不了的（哪一頁，怎麼寫），等全部的頁都收完才寫（照收進之後的譜庫內容）：下次比對時內容沒變，寫出來的才相同。
     # 只有打開譜庫時才寫，那時每一筆都有編號了
-    waiting: List[Callable[[CatalogContent], UndecidedChange]] = field(default_factory=list)
+    waiting: List[Tuple[str, Callable[[CatalogContent], UndecidedChange]]] = field(default_factory=list)
+
+    def copy(self) -> "TakeIn":
+        """現在收進的這些的另一份：之後加進來的不影響它"""
+        return replace(self, **{each.name: copy(getattr(self, each.name)) for each in fields(self)})
 
     @property
     def changes_page(self) -> bool:
@@ -321,14 +352,19 @@ class TakeIn:
 
     def list_undecided(self, after: CatalogContent) -> None:
         """全部的頁都收完了：寫出判斷不了的每一處；after 是收進之後的譜庫內容"""
-        self.undecided = [describe(after) for describe in self.waiting]
+        for page, describe in self.waiting:
+            try:
+                self.undecided.append(describe(after))
+            except Exception as error:
+                self.failed.append(FailedPage.of(page, error))
 
     def report(self, stale: Sequence[Picked] = ()) -> TakeInReport:
         """要讓人看到的；stale 是人選了、沒有照做的"""
         places = {change.place for change in self.undecided}
         return TakeInReport(
             tuple(self.taken), tuple(self.added), tuple(self.unread), tuple(self.undecided), tuple(self.blocked),
-            tuple(self.restored), sum(decision.change.place in places for decision in stale),
+            tuple(self.restored), tuple({page.page: page for page in self.failed}.values()),
+            sum(decision.change.place in places for decision in stale),
         )
 
 
@@ -788,7 +824,7 @@ class _Turn:
 
     def undecide(self, describe: Callable[[CatalogContent], UndecidedChange]) -> None:
         """判斷不了的一處，頁上原樣留著；describe 等全部的頁都收完，以收進之後的譜庫內容寫出怎麼了、有哪些選擇"""
-        self.found.waiting.append(describe)
+        self.found.waiting.append((self.page.title, describe))
 
     def now(self, content: CatalogContent, row: PageRow) -> PageRow:
         """一列在 content 裡的樣子；還沒有版本的曲目有了第一個版本時是那個版本的列"""
@@ -1015,6 +1051,10 @@ def _take_overview(turn: _Turn) -> None:
     turn.found.renames += renames
     renamed = {rename.target_id for rename in renames}
     registered = _register_rows(turn, turn.added(readers, _DECIDING, "title"), composers)
+    # 還沒有版本的曲目自己的那一列，換成第一個版本的
+    for new in registered:
+        if not turn.content.editions_of.get(new.piece_id):
+            first_editions.setdefault(new.piece_id, new.edition_id)
     turn.ask_about_missing()
     _ask_about_left(turn, registered)
     after = CatalogContent(turn.edits.tables, turn.edits.locale)

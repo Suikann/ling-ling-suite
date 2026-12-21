@@ -257,6 +257,20 @@ class TestCatalogWindow(WritesTestCase):
         self.bar_shown.close_button.click()
         self.assertTrue(self.bar_shown.isHidden())
 
+    def test_a_page_that_went_wrong_is_told_and_logged_and_the_window_still_works(self):
+        url = "https://drive.google.com/drive/folders/elsewhere"
+        self.google.sheets.type_link(SHEET_OVERVIEW, f"{chr(ord('A') + COLUMNS.index('樂譜'))}2", url, url)
+        with mock.patch.object(self.google.drive, "get_file", side_effect=KeyError("parents")):
+            self.refresh()
+        self.assertEqual(self.list_names(self.window), ["春江花月夜"])
+        self.assertEqual(self.bar_shown.message.text(), "「曲目總覽」收進時出錯，有改動沒有收，下次再試。")
+        heading, row = viewed(self.bar_shown)
+        self.assertEqual((heading[0], row[0]), ("收進時出錯（1）", "曲目總覽"))
+        self.assertIn("KeyError: 'parents'", row[4])
+        logs = [os.path.join(self.log_dir, name) for name in os.listdir(self.log_dir)]
+        with open(logs[0], encoding="utf-8") as log:
+            self.assertIn(row[4], log.read())
+
     def test_the_folder_that_was_not_renamed_is_told_and_retry_renames_it(self):
         type_on_page(self.google, "曲名", "春江")
         # 列出工作表、讀取、寫入之後改名
