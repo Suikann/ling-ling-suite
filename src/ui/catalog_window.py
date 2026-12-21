@@ -8,6 +8,7 @@
 工具列的「新增資料夾」在「樂譜」裡建資料夾。清單與還沒登記的資料夾由譜庫服務的總覽一次讀出（overview），
 編制的寫法與搜尋的比對在 core/catalog_list.py。
 曲目資訊可以改編曲者與區別；改到跟另一首曲目分不出來（同名、作曲家與編曲者都相同）時區別欄標紅框、不送出。
+曲目資訊的時長是整首的（各版本共用），寫成「分:秒」，看不懂時標紅框、不送出；有改才寫。
 曲目寫成曲目的顯示文字（core/catalog_display.py 的 piece_text，同名時加上區別），版本寫成版本的顯示文字（edition_text）。
 選到還沒登記的資料夾時，下方面板填曲名、作曲家、編曲者（分不出來時要填區別）與版本的出版社、年份後按「標記為曲目」，
 沿用原本的資料夾；琥珀色列上的「標記為曲目」選到那個資料夾、游標移到曲名欄。
@@ -65,6 +66,7 @@ from core.catalog_models import (
     CatalogOverview, Composer, DepositLogEntry, DriveFile, FolderPdf, Piece, Edition, PieceDetail, PieceListing,
 )
 from core.deposit_revert import Deposit, RevertChoice, RevertPreview, deposits
+from core.models import format_duration, parse_duration
 from core.publish_log import PublishAction, PublishLogEntry, publish_entries
 from core.catalog_sync import Decision, SyncField, SyncItem, SyncOutcome
 from core.voice_suggestions import VoiceCandidates
@@ -115,15 +117,6 @@ def _cell(text: str, color: str = "", bold: bool = False, dim: bool = False, tip
     if tip:
         item.setToolTip(tip)
     return item
-
-
-def _is_number(text: str) -> bool:
-    """時長欄寫的是不是一個數（是的話加上單位「分」）"""
-    try:
-        float(text)
-    except ValueError:
-        return False
-    return True
 
 
 class DepositReverter(Protocol):
@@ -600,9 +593,7 @@ class CatalogWindow(QMainWindow):
         """清單裡一首曲目的一列：顯示文字、作曲、編曲（沒有時「—」）、編制（滑鼠停留時依聲部組分行）、時長與難度
         （沒填時「（空白）」）、上次演出（沒有時「—」）"""
         piece = listing.piece
-        duration = piece.duration_minutes.strip()
-        if _is_number(duration):
-            duration = t("catalog.list.minutes", minutes=duration)
+        duration = format_duration(listing.duration_seconds)
         cells = [
             _cell(listing.text, bold=True),
             _cell(listing.composer),
@@ -874,14 +865,6 @@ class CatalogWindow(QMainWindow):
             lambda: self._show_piece_detail(piece_id), piece_title=title,
         )
 
-    @staticmethod
-    def _active_edition(detail: PieceDetail) -> Optional[Edition]:
-        """曲目使用中的版本；沒設定時為第一個版本，沒有版本時為 None"""
-        for edition in detail.editions:
-            if edition.id == detail.piece.active_edition_id:
-                return edition
-        return detail.editions[0] if detail.editions else None
-
     def _show_piece_tabs(self, detail: Optional[PieceDetail]):
         """顯示曲目的各頁籤；譜庫裡已經沒有這首曲目時回到選取提示"""
         self._clear_detail()
@@ -951,9 +934,13 @@ class CatalogWindow(QMainWindow):
         form.addRow(t("catalog.piece.genre"), self._piece_genre_edit)
         self._piece_instrumentation_edit = QLineEdit(piece.instrumentation)
         form.addRow(t("catalog.piece.instrumentation"), self._piece_instrumentation_edit)
-        self._piece_duration_edit = QLineEdit(piece.duration_minutes)
+        self._piece_duration_edit = QLineEdit(format_duration(detail.duration_seconds))
         self._piece_duration_edit.setFixedWidth(80)
         form.addRow(t("catalog.piece.duration"), self._piece_duration_edit)
+        self._piece_duration_unreadable = QLabel(t("catalog.piece.duration_format"))
+        self._piece_duration_unreadable.setStyleSheet(INVALID_TEXT_STYLE)
+        self._piece_duration_unreadable.hide()
+        form.addRow("", self._piece_duration_unreadable)
         self._piece_difficulty_edit = QLineEdit(piece.difficulty_level)
         form.addRow(t("catalog.piece.difficulty"), self._piece_difficulty_edit)
         self._piece_notes_edit = QTextEdit(piece.notes)
@@ -974,7 +961,10 @@ class CatalogWindow(QMainWindow):
         return widget
 
     def _save_piece(self, detail: PieceDetail):
-        """儲存曲目變更（作曲家不存在時自動建立）；跟另一首分不出來時標出區別欄，不送出"""
+        """儲存曲目變更（作曲家不存在時自動建立）；跟另一首分不出來時標出區別欄、時長看不懂時標出時長欄，不送出
+
+        時長有改才寫：顯示的可能是各樂章的加總，也可能已被另一台電腦改過。
+        """
         piece = detail.piece
         composer_text = self._piece_composer_combo.currentText().strip()
         clash = indistinct_piece(
@@ -983,9 +973,18 @@ class CatalogWindow(QMainWindow):
         )
         self._piece_distinction_needed.setVisible(clash is not None)
         self._piece_distinction_edit.setStyleSheet(INVALID_FIELD_STYLE if clash else "")
-        if clash is not None:
-            self._piece_distinction_edit.setFocus()
+        try:
+            duration, readable = parse_duration(self._piece_duration_edit.text()), True
+        except ValueError:
+            duration, readable = None, False
+        self._piece_duration_unreadable.setVisible(not readable)
+        self._piece_duration_edit.setStyleSheet("" if readable else INVALID_FIELD_STYLE)
+        if clash is not None or not readable:
+            (self._piece_distinction_edit if clash is not None else self._piece_duration_edit).setFocus()
             return
+        duration_edited = duration != detail.duration_seconds
+        operator = self._auth.account_email or ""
+        version = self._detail_version
         composer_id = self._piece_composer_combo.currentData() or ""
         if not composer_id and composer_text:
             for c in self._composers:
@@ -1000,7 +999,6 @@ class CatalogWindow(QMainWindow):
             "catalog_number": self._piece_catalog_edit.text().strip(),
             "genre": self._piece_genre_edit.text().strip(),
             "instrumentation": self._piece_instrumentation_edit.text().strip(),
-            "duration_minutes": self._piece_duration_edit.text().strip(),
             "difficulty_level": self._piece_difficulty_edit.text().strip(),
             "notes": self._piece_notes_edit.toPlainText().strip(),
             "arranger": self._piece_arranger_edit.text().strip(),
@@ -1008,14 +1006,19 @@ class CatalogWindow(QMainWindow):
         }
 
         def save(catalog: CatalogService):
-            """新的作曲家先新增，再寫曲目的欄位（分不出來時譜庫服務不寫）"""
+            """新的作曲家先新增、改過的時長先寫，再寫曲目的欄位（分不出來時譜庫服務不寫）"""
+            if duration_edited:
+                catalog.set_piece_duration(piece.id, duration, operator)
             new_composer = add_composer(catalog)[0] if not composer_id and composer_text else composer_id
             return catalog.update_piece(piece.id, {**values, "composer_id": new_composer})
         title = self._piece_text(piece)
-        self._write(
-            t("catalog.save"), save,
-            lambda renames: self._refresh_all(lambda: self._report_renames(renames, title)), piece_title=title,
-        )
+
+        def saved(renames: FolderRenames):
+            """存好了：重新讀取清單；改過時長時也重新讀取還顯示著的曲目（清空後可能變成各樂章的加總）"""
+            self._refresh_all(lambda: self._report_renames(renames, title))
+            if duration_edited and version == self._detail_version:
+                self._show_piece_detail(piece.id)
+        self._write(t("catalog.save"), save, saved, piece_title=title)
 
     def _report_renames(self, renames: FolderRenames, piece_title: str):
         """存好之後資料夾沒跟著改名時，頂端提示列告訴譜務；按「重試」只再改名，改好後重新讀取

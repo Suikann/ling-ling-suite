@@ -100,7 +100,7 @@ The AppImage supports x86_64 only and needs glibc 2.39 or later (Ubuntu 24.04 an
 
 ## Catalog
 
-A group can be linked to a piece, edition and movement in the catalog (the club's Google spreadsheet plus Drive). Once linked, the catalog holds the instrumentation and duration:
+A group can be linked to a piece, edition and movement in the catalog (the club's Google spreadsheet plus Drive). Once linked, the catalog holds the instrumentation and duration (the duration belongs to the piece and is shared by its editions):
 
 - Pressing **Save** on the project also writes the group's changed voices, order, headcounts, duration and sections to the catalog; nothing is written until you save. Only changed cells are written. If someone else changed the same cell in the catalog, every change of this save is listed first, with the conflicts in red for you to choose a side
 - If a group was linked to the wrong place, click "Relink…" next to the link above the instrumentation table to link it elsewhere (there is no plain unlink). If the previous place still has instrumentation this group wrote and nobody changed since, you are asked whether to revert it: choose "Revert" and the next save removes the voices it added and puts headcounts back; anything changed by someone else since is left alone, and the table shows who changed it and when

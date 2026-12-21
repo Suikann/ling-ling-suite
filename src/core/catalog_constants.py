@@ -30,7 +30,8 @@ SHEET_PARTS = "分譜"
 SHEET_PERFORMANCES = "演出紀錄"
 # 社團設定：「鍵、值」兩欄，由譜務在試算表上手動填寫；「樂譜」「雜項」資料夾的 ID 由泠靈建立資料夾時寫入
 SHEET_CLUB_SETTINGS = "社團設定"
-# 時長：每個（版本、樂章或整首）一列，記秒數；樂章欄空白就是整首
+# 時長：每首曲目的整首與每個樂章各一列，記秒數，各版本共用（core/catalog_durations.py）；樂章欄空白就是整首。
+# 版本編號是從哪個版本寫的，給舊版泠靈讀
 SHEET_DURATIONS = "時長"
 # 聲部組對照：（樂團類型、樂器）→ 聲部組，全社團共用；樂團類型寫 OrchestraType 的值
 SHEET_SECTIONS = "聲部組對照"
@@ -79,7 +80,11 @@ SHEET_HEADERS = {
         "program_order", "notes",
     ],
     SHEET_CLUB_SETTINGS: ["鍵", "值"],
-    SHEET_DURATIONS: ["id", "edition_id", "movement_id", "seconds"],
+    SHEET_DURATIONS: [
+        "id", "edition_id", "movement_id", "seconds",
+        # 新增的欄只加在後面：曲目（舊的列空白，以版本找到曲目）
+        "piece_id",
+    ],
     SHEET_SECTIONS: ["id", "orchestra_type", "instrument", "section"],
     SHEET_INSTRUMENTATION_LOG: [
         "id", "time", "operator", "source", "edition_id", "movement_id", "voice", "field", "old_value", "new_value",
@@ -137,7 +142,9 @@ SHEET_HEADER_NAMES_ZH = {
         "venue": "場地", "conductor": "指揮", "ensemble": "演出團體", "status": "狀態",
         "program_order": "節目序", "notes": "備註",
     },
-    SHEET_DURATIONS: {"id": "編號", "edition_id": "版本編號", "movement_id": "樂章編號", "seconds": "秒數"},
+    SHEET_DURATIONS: {
+        "id": "編號", "edition_id": "版本編號", "movement_id": "樂章編號", "seconds": "秒數", "piece_id": "曲目編號",
+    },
     SHEET_SECTIONS: {"id": "編號", "orchestra_type": "樂團類型", "instrument": "樂器", "section": "聲部組"},
     SHEET_INSTRUMENTATION_LOG: {
         "id": "編號", "time": "時間", "operator": "操作者", "source": "來源", "edition_id": "版本編號",

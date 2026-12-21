@@ -119,7 +119,7 @@ class TestPieceDetail(CatalogTestCase):
         add_row(self.google, SHEET_PARTS, id="t2", edition_id="e2", instrument_name="琵琶")
         add_row(self.google, SHEET_PERFORMANCES, id="r1", piece_id="p1", venue="中山堂")
 
-    def test_reads_everything_about_the_piece_in_one_request(self):
+    def test_reads_everything_about_the_piece_in_two_requests(self):
         detail = self.catalog.piece_detail("p1")
         self.assertEqual(detail.piece.title, "春江花月夜")
         self.assertEqual(detail.composer.name, "彭修文")
@@ -127,14 +127,14 @@ class TestPieceDetail(CatalogTestCase):
         self.assertEqual([m.id for m in detail.movements], ["m1"])
         self.assertEqual([p.instrument_name for p in detail.parts], ["二胡 I"])
         self.assertEqual([p.venue for p in detail.performances], ["中山堂"])
-        self.assertEqual(self.google.requests, 1)
+        self.assertEqual(self.google.requests, 2)
 
     def test_an_unknown_piece_is_none(self):
         self.assertIsNone(self.catalog.piece_detail("nope"))
 
     def test_reads_what_another_computer_just_changed(self):
         self.catalog.piece_detail("p1")
-        self.google.before_request(2, lambda: self.google.sheets.set_cell(SHEET_PIECES, "C2", "春江花月夜（新）"))
+        self.google.before_request(self.google.requests + 2, lambda: self.google.sheets.set_cell(SHEET_PIECES, "C2", "春江花月夜（新）"))
         self.assertEqual(self.catalog.piece_detail("p1").piece.title, "春江花月夜（新）")
 
 

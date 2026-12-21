@@ -153,9 +153,12 @@ class SyncOutcome:
     Attributes:
         places: 每一處的比對結果
         written: 是否已寫入；還有沒選邊的衝突時為 False，譜庫沒有任何變動
+        durations: 寫入後譜庫每一處的時長：（版本，樂章；整首為空字串）→ 秒，沒填為 None。時長各版本共用、
+            整首可能是樂章的加總，寫一處會動到連到別處的群組；沒寫入時為空
     """
     places: List[PlaceReview]
     written: bool
+    durations: Dict[Tuple[str, str], Optional[int]] = field(default_factory=dict)
 
     @property
     def conflicts(self) -> List[Tuple[PlaceReview, ItemReview]]:

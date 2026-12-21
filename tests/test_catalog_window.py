@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_INSTRUMENTATION_LOG, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, PublishingPlatform,
+    SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_INSTRUMENTATION_LOG, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, PublishingPlatform,
 )
 from core.catalog_errors import CatalogErrorKind
 from core.constants import (
@@ -193,7 +193,7 @@ class TestReadsThroughCatalogService(CatalogWindowTestCase):
                 difficulty_level="中")
         window = self.open_window()
         self.assertEqual(self.list_row(window, "春江花月夜")[1:], ["", "—", "", "（空白）", "（空白）", "—"])
-        self.assertEqual(self.list_row(window, "花好月圓")[2:6], ["彭修文", "", "5 分", "中"])
+        self.assertEqual(self.list_row(window, "花好月圓")[2:6], ["彭修文", "", "5:00", "中"])
 
     def test_searching_keeps_the_matching_pieces(self):
         add_row(self.google, SHEET_COMPOSERS, id="c1", name="穆索斯基")
@@ -644,6 +644,60 @@ class TestWrites(WritesTestCase):
             self.button(parts, t("catalog.drive.apply_template")).click()
             wait_until(lambda: opened)
         self.assertEqual(opened, [["春江花月夜  (1)"]])
+
+
+class TestPieceDuration(WritesTestCase):
+    """曲目資訊的時長寫成「分:秒」，存進時長工作表；清單顯示同一個值"""
+
+    def setUp(self):
+        super().setUp()
+        add_row(self.google, SHEET_DURATIONS, id="d1", edition_id="e1", seconds="270")
+        self.window = self.open_settled()
+        self.open_piece(self.window)
+
+    def field(self) -> QLineEdit:
+        """曲目資訊頁籤的時長欄"""
+        return labelled_fields(self.window.findChild(QTabWidget).widget(0))[t("catalog.piece.duration")]
+
+    def save(self, duration: str) -> None:
+        """時長填 duration 後按儲存，等寫入與重新讀取都交回"""
+        self.field().setText(duration)
+        self.button(self.window.findChild(QTabWidget).widget(0), t("catalog.save")).click()
+        self.idle()
+
+    def test_a_new_duration_is_saved_and_shown_in_the_list_and_the_old_minutes_stay(self):
+        self.assertEqual((self.field().text(), self.list_row(self.window, "春江花月夜")[4]), ("4:30", "4:30"))
+        self.save("5:05")
+        self.assertEqual(self.rows(SHEET_DURATIONS)[0]["seconds"], "305")
+        self.assertEqual((self.field().text(), self.list_row(self.window, "春江花月夜")[4]), ("5:05", "5:05"))
+        self.assertEqual(self.rows(SHEET_PIECES)[0]["duration_minutes"], "")
+        self.save("4:30")
+        self.assertEqual(self.rows(SHEET_DURATIONS)[0]["seconds"], "270")
+
+    def test_a_duration_left_alone_is_not_written_over_another_computers(self):
+        self.google.sheets.set_cell(SHEET_DURATIONS, "D2", "400")
+        labelled_fields(self.window.findChild(QTabWidget).widget(0))[t("catalog.piece.opus")].setText("作品 1")
+        self.save("4:30")
+        self.assertEqual(self.rows(SHEET_PIECES)[0]["opus"], "作品 1")
+        self.assertEqual(self.rows(SHEET_DURATIONS)[0]["seconds"], "400")
+
+    def test_a_duration_it_cannot_read_is_marked_and_nothing_is_sent(self):
+        for text in ("四分半", "4:75", "4:5", "-3"):
+            with self.subTest(text=text):
+                requests = self.google.requests
+                self.save(text)
+                self.assertEqual(self.google.requests, requests)
+                self.assertIn("border", self.field().styleSheet())
+                self.assertTrue(any(
+                    label.text() == t("catalog.piece.duration_format") and label.isVisibleTo(self.window)
+                    for label in self.window.findChildren(QLabel)
+                ))
+
+    def test_a_number_alone_is_minutes_and_full_width_is_read(self):
+        for text, seconds in (("12", "720"), ("４：３５", "275"), ("", "")):
+            with self.subTest(text=text):
+                self.save(text)
+                self.assertEqual(self.rows(SHEET_DURATIONS)[0]["seconds"], seconds)
 
 
 class TestWriteFailures(WritesTestCase):

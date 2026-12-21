@@ -5,7 +5,7 @@
 定義譜庫系統的核心資料結構：試算表各工作表的一列、Drive 上的檔案與資料夾內容，以及群組連線時讀到的一處編制。
 """
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from core.catalog_constants import CATALOG_TRUE_VALUES, DEPOSIT_PENDING
 from core.models import Headcount
@@ -74,6 +74,16 @@ class Edition:
     source_folder_id: str = ""
 
 
+def active_edition(piece: Piece, editions: Sequence[Edition]) -> Optional[Edition]:
+    """曲目使用中的版本：沒設定或已不在時是第一個版本；沒有版本時為 None
+
+    Args:
+        piece: 曲目
+        editions: 這首曲目的版本，依工作表的順序
+    """
+    return next((e for e in editions if e.id == piece.active_edition_id), editions[0] if editions else None)
+
+
 @dataclass(frozen=True)
 class EditionFields:
     """新建版本時填的欄位，也是替原本沒有名稱的版本補上的：版本名稱（寫進版本標籤欄）、出版社、年份"""
@@ -97,6 +107,16 @@ class Movement:
     key_signature: str = ""
     sort_order: str = ""
     notes: str = ""
+
+
+@dataclass(frozen=True)
+class Duration:
+    """時長工作表的一列：一首曲目的整首或一個樂章（樂章欄空白就是整首）的秒數；舊的列沒有曲目編號，只有版本"""
+    id: str = ""
+    edition_id: str = ""
+    movement_id: str = ""
+    seconds: str = ""
+    piece_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -202,6 +222,8 @@ class PieceDetail:
     movements: List[Movement] = field(default_factory=list)
     parts: List[Part] = field(default_factory=list)
     performances: List[Performance] = field(default_factory=list)
+    # 整首的時長（秒；core/catalog_durations.py）；沒填為 None
+    duration_seconds: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -274,12 +296,13 @@ class PieceListing:
     """譜庫視窗曲目清單的一列（顯示與搜尋見 core/catalog_list.py）
 
     Attributes:
-        piece: 曲目（曲名、編曲者、區別、時長、難度照工作表的值，空白就是還沒填）
+        piece: 曲目（曲名、編曲者、區別、難度照工作表的值，空白就是還沒填）
         text: 曲目的顯示文字（core/catalog_display.py 的 piece_text）
         composer: 作曲家顯示的名稱（簡稱優先）；沒有作曲家時為空字串
         composer_full: 作曲家的全名（搜尋也比對它）；沒有作曲家時為空字串
         voices: 使用中的版本的編制，依樂器表的順序；沒有樂器表時為空
         last_performed: 上次演出的日期（狀態為已演出的最晚一筆）；沒有時為空字串
+        duration_seconds: 整首的時長（秒；core/catalog_durations.py）；沒填為 None
     """
     piece: Piece
     text: str = ""
@@ -287,6 +310,7 @@ class PieceListing:
     composer_full: str = ""
     voices: Tuple[ListedVoice, ...] = ()
     last_performed: str = ""
+    duration_seconds: Optional[int] = None
 
 
 @dataclass(frozen=True)

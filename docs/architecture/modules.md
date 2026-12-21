@@ -14,7 +14,8 @@
 | 聲部清單換成譜庫的時，分譜依聲部名稱帶著走（依名稱配對）與套用前的預覽 | `Project.apply_catalog_voices`；預覽每個聲部配到的分譜是 `Project.merge_rows`，兩者同一套規則（見 [project.md](project.md) 的連到譜庫）。連線選用譜庫的經它，開啟專案時套用譜庫的新清單也沿用，不另寫一份配對 |
 | 聲部的聲部組（以樂器為鍵的對照，沒存的依樂團類型偵測） | `core/sections.py` 的 `section_for`（專案裡經 `Project.section_of`）；寫入經 `Project.set_section`、`update_sections`（見 [project.md](project.md)） |
 | 編輯一個群組的編制（聲部、本專案有、人數、聲部組、時長；拖動時分譜跟著走） | `ui/instrumentation_table.py` 的 `InstrumentationTable`：主視窗左欄用它，其他視窗要顯示編制（例如譜庫視窗的版本頁）時沿用、不另做一份；帶入專案後以 `show_group` 顯示群組，修改經 `Project` 的編輯操作（見 [project.md](project.md) 的編制表） |
-| 人數範圍的整理與 HuaXia 記法（`6`、`6-8`、`2↑`） | `core/models.py` 的 `Headcount`（`normalized`、`text`、`filled`）；合計用 `sum_headcounts`，時長的「分:秒」用 `format_duration` |
+| 人數範圍的整理與 HuaXia 記法（`6`、`6-8`、`2↑`） | `core/models.py` 的 `Headcount`（`normalized`、`text`、`filled`）；合計用 `sum_headcounts`，時長的「分:秒」用 `format_duration`，人打的時長換成秒用 `parse_duration` |
+| 譜庫裡一首曲目（整首或一個樂章）的時長是多少，記在時長工作表的哪幾列 | `core/catalog_durations.py` 的 `PieceDurations`：讀的順序（整首的值、各樂章的加總、曲目工作表原本的分鐘數）、各版本共用、舊的列怎麼認都在這裡（見 [project.md](project.md) 的連到譜庫）；寫入只有譜庫服務的 `_write_duration`，寫回編制與曲目資訊的 `set_piece_duration` 共用。曲目使用中的版本是 `core/catalog_models.py` 的 `active_edition` |
 | 依介面語言挑選中英文版本 | `core/locale.py` 的 `is_english`、`localized` |
 | 可選的介面語言與它們的名稱 | `core/locale.py` 的 `language_names`：檢視選單的語言與譜庫設定的欄位語言選單共用 |
 | 檔名清理（非法字元換底線、空名回退）與同名後綴（「 (1)」） | `core/filename.py`：清理由重新命名與分割共用，同名後綴 `numbered` 由重新命名的重複目標與從譜庫下載的同名檔共用 |
