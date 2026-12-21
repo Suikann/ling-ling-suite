@@ -53,23 +53,33 @@ class CellChange(Enum):
     BOTH = "both"          # 兩邊改成不同的值，或不知道上次寫的是什麼
 
 
-def compare_cell(column: PageColumn, page: LinkedText, last: Optional[LinkedText], catalog: LinkedText) -> CellChange:
+def compare_cell(column: PageColumn, page: LinkedText, last: Optional[LinkedText], row: PageRow) -> CellChange:
     """比對一格
 
-    連結欄指到同一個 Drive 檔案或資料夾就算相同：人貼上同一個網址，或換成智慧型方塊，都不是改動。
+    連結欄指到同一個 Drive 檔案或資料夾就算相同：人貼上同一個網址，或換成智慧型方塊，都不是改動。另一種欄位語言的寫法
+    （PageRow.translated）也算相同：人改了、還沒收進時換了欄位語言，不是兩邊都改。
 
     Args:
         column: 哪一欄
         page: 頁上的內容
         last: 上次寫進頁的內容；不知道時為 None
-        catalog: 譜庫現在的內容
+        row: 譜庫現在的那一列
     """
-    shown, written, wanted = (cell_identity(column, cell) if cell is not None else None for cell in (page, last, catalog))
+    wanted = cell_identity(column, row.cells[column.key])
+    shown, written = (None if cell is None else wanted if _means_row(column, cell, row) else cell_identity(column, cell)
+                      for cell in (page, last))
     if shown == wanted:
         return CellChange.NONE
     if shown == written:
         return CellChange.CATALOG
     return CellChange.PAGE if written == wanted else CellChange.BOTH
+
+
+def _means_row(column: PageColumn, cell: LinkedText, row: PageRow) -> bool:
+    """一格的內容是不是譜庫那一列的，兩種欄位語言的寫法都算"""
+    return cell_identity(column, cell) in {
+        cell_identity(column, text) for text in (row.cells[column.key], row.translated.get(column.key)) if text is not None
+    }
 
 
 def cell_identity(column: PageColumn, cell: LinkedText) -> str:
@@ -376,9 +386,12 @@ class PageReading:
             shown = shown_for[row.id]
             if shown is None and (row.id in self.contested or row.id in self._records and row.id not in restored):
                 changes.records.append(self._records[row.id])
+                typed = {
+                    column: (taken or {}).get((row.id, column.key)) for column in self._page.columns
+                    if (row.id, column.key) in self._typed_missing
+                }
                 changes.settled |= {
-                    (row.id, column.key) for column in self._page.columns if (row.id, column.key) in self._typed_missing
-                    and (taken or {}).get((row.id, column.key)) == row.cells[column.key]
+                    (row.id, column.key) for column, cell in typed.items() if cell is not None and _means_row(column, cell, row)
                 }
                 continue
             if shown is None:
@@ -409,7 +422,7 @@ class PageReading:
         gone = {row_id for row_id, row in self.rows.items() if row.number in changes.deletes}
         changes.settled |= {
             (row_id, key) for (row_id, key), cell in taken.items() if row_id in gone and row_id in heirs
-            and cell_identity(columns[key], heirs[row_id].cells[key]) == cell_identity(columns[key], cell)
+            and _means_row(columns[key], cell, heirs[row_id])
         }
 
     def _list_discarded(self, changes: PageChanges, took_in: bool) -> None:
@@ -500,15 +513,16 @@ class PageReading:
             else:
                 known = last.get(column.key)
                 accepted = taken.get((shown.id, column.key))
-                if accepted is not None and cell_identity(column, accepted) == cell_identity(column, catalog_cell):
+                if accepted is not None and _means_row(column, accepted, row):
                     known = page_cell
                     changes.settled.add((shown.id, column.key))
                 elif accepted is not None and registered is not None:
                     known = last[column.key] = None
-                change = compare_cell(column, page_cell, known, catalog_cell)
-                # 相同時只在譜庫那邊的寫法變了才改（例如欄位語言改了，連結的文字跟著改），人換成的智慧型方塊不動
-                write = change is CellChange.CATALOG or (
-                    change is CellChange.NONE and page_cell != catalog_cell and known != catalog_cell
+                change = compare_cell(column, page_cell, known, row)
+                # 相同時只在寫法不同（例如欄位語言改了）或譜庫那邊的連結文字變了才改，人換成的智慧型方塊不動
+                write = change is CellChange.CATALOG or change is CellChange.NONE and (
+                    cell_identity(column, page_cell) != cell_identity(column, catalog_cell)
+                    or page_cell != catalog_cell and known != catalog_cell
                 )
                 if write or change is CellChange.NONE:
                     last[column.key] = catalog_cell

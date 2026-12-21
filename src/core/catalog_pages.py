@@ -35,7 +35,7 @@ from core.catalog_models import Composer, Duration, Edition, Movement, Part, Per
 from core.catalog_numbering import is_numbered
 from core.catalog_rows import numbered_models, read_models
 from core.catalog_voices import EditionVoices, PlaceParts, part_headcount
-from core.constants import LOCALE_EN
+from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.locale import t_in
 from core.models import format_duration
 
@@ -114,10 +114,13 @@ class PageRow:
         id: 這一列的編號（寫在編號欄）
         piece_id: 這一列屬於哪首曲目
         cells: 欄的鍵 → 內容；編號欄以外每一欄都有
+        translated: 欄的鍵 → 同一個內容在另一種欄位語言的寫法；只列寫法跟著語言變、人改得了的欄。頁上或上次寫的是它時不算
+            不同：改了欄位語言，不等於改了內容
     """
     id: str
     piece_id: str
     cells: Dict[str, LinkedText] = field(default_factory=dict)
+    translated: Dict[str, LinkedText] = field(default_factory=dict)
 
 
 class CatalogContent:
@@ -137,6 +140,9 @@ class CatalogContent:
         self.composers: Dict[str, Composer] = {composer.id: composer for composer in models(SHEET_COMPOSERS, Composer)}
         # 曲目編號 → 顯示文字：曲名選單的內容，其他頁的曲名也照它寫，同名的才分得出來
         self.piece_texts = piece_texts(self.pieces, list(self.composers.values()), locale)
+        # 同上，另一種欄位語言的寫法
+        self.other_locale = LOCALE_ZH_TW if locale == LOCALE_EN else LOCALE_EN
+        self.translated_texts = piece_texts(self.pieces, list(self.composers.values()), self.other_locale)
         editions = models(SHEET_EDITIONS, Edition)
         self.movements: List[Movement] = models(SHEET_MOVEMENTS, Movement)
         # 還沒有編號的列先不列：打開譜庫時補上編號之後才有
@@ -261,18 +267,19 @@ def _parts_rows(content: CatalogContent) -> List[PageRow]:
                     "piece": LinkedText(content.piece_texts[piece.id]), "label": LinkedText(edition.edition_label.strip()),
                     "movement": LinkedText(movement_text(place.movement) if place.movement else ""),
                 }
+                title = {"piece": LinkedText(content.translated_texts[piece.id])}
                 rows.append(PageRow(score_row_id(edition.id, place.movement_id), piece.id, {
                     **where, "voice": LinkedText(t_in(content.locale, "catalog_page.missing.score")), "headcount": LinkedText(),
                     "file": _file_link(place.score, t_in(content.locale, "catalog_page.open_score")),
                     "notes": LinkedText(place.score.notes.strip() if place.score else ""),
-                }))
+                }, {**title, "voice": LinkedText(t_in(content.other_locale, "catalog_page.missing.score"))}))
                 rows += [
                     PageRow(part.id, piece.id, {
                         **where, "voice": LinkedText(part.instrument_name.strip()),
                         "headcount": LinkedText(part_headcount(part).stored_text()),
                         "file": _file_link(part, t_in(content.locale, "catalog_page.open_part")),
                         "notes": LinkedText(part.notes.strip()),
-                    })
+                    }, title)
                     for part in place.voices if is_numbered(part.id)
                 ]
     return rows
@@ -298,6 +305,7 @@ def _performances_rows(content: CatalogContent) -> List[PageRow]:
     """演出的每一列：依日期與節目序，沒有日期的在最後；曲目已經不在曲目工作表的，曲名空白"""
     language = 1 if content.locale == LOCALE_EN else 0
     statuses = {status.value: names[language] for status, names in PERFORMANCE_STATUS_LABELS.items()}
+    translated = {status.value: names[1 - language] for status, names in PERFORMANCE_STATUS_LABELS.items()}
     ordered = sorted(content.performances, key=lambda performance: (
         not performance.performance_date.strip(), performance.performance_date.strip(),
         sort_order_key(performance.program_order),
@@ -310,7 +318,10 @@ def _performances_rows(content: CatalogContent) -> List[PageRow]:
             # 不認得的狀態照原樣
             "status": statuses.get(performance.status.strip(), performance.status),
             "order": performance.program_order, "notes": performance.notes,
-        }.items()})
+        }.items()}, {
+            "piece": LinkedText(content.translated_texts.get(performance.piece_id, "")),
+            "status": LinkedText(translated.get(performance.status.strip(), performance.status.strip())),
+        })
         for performance in ordered
     ]
 

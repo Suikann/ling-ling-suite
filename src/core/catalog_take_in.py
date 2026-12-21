@@ -658,7 +658,7 @@ class _Turn:
             for column in columns:
                 cell = shown.cells[column.key]
                 last = record.cells.get(column.key) if record else None
-                change = compare_cell(column, cell, last, row.cells[column.key])
+                change = compare_cell(column, cell, last, row)
                 if change in (CellChange.NONE, CellChange.CATALOG):
                     continue
                 reason = locked(row, column)
@@ -1726,7 +1726,7 @@ class _Titles:
         """
         content = turn.content
         self._editions_of = content.editions_of
-        # 選單寫著的（上次寫的，人挑的時候看到的）、曲名、現在的顯示文字，依先後看
+        # 選單寫著的（上次寫的，人挑的時候看到的）、曲名、現在的顯示文字（兩種欄位語言的寫法都認），依先後看
         self._names: Tuple[Dict[str, List[str]], ...] = ({}, {}, {})
         seen, titles, texts = self._names
         pieces = {piece.id for piece in content.pieces}
@@ -1735,7 +1735,8 @@ class _Titles:
                 seen.setdefault(text_key(row[1]), []).append(row[0])
         for piece in content.pieces:
             titles.setdefault(text_key(piece.title), []).append(piece.id)
-            texts.setdefault(text_key(content.piece_texts[piece.id]), []).append(piece.id)
+            for text in {text_key(names[piece.id]) for names in (content.piece_texts, content.translated_texts)}:
+                texts.setdefault(text, []).append(piece.id)
         # 同一次在曲目總覽改了名稱的版本，改之前的名稱
         self._former_labels = {
             cell.spot.row_id: cell.old for cell in turn.found.taken if cell.spot.page == SHEET_OVERVIEW and cell.spot.key == "label"

@@ -10,7 +10,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES
+from core.catalog_constants import SHEET_EDITIONS, SHEET_HEADERS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES
 from core.catalog_decisions import UndecidedKind
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_take_in import AddedKind
@@ -582,6 +582,52 @@ class TestFailures(PerformancesTestCase):
             self.assertEqual([(record["piece_id"], record["performance_date"]) for record in self.stored()],
                              [("p1", "2026-05-20"), ("p1", "2026-12-24")])
         self.assertGreater(self.fail_every_step(prepare, lambda: self.catalog.settle(self.picked), check), 5)
+
+
+class TestLanguageChangedBeforeTakingIn(PerformancesTestCase):
+    """人改了、還沒收進時換了欄位語言：狀態、曲名與總譜的寫法跟著語言變，不算泠靈也改過"""
+
+    def setUp(self):
+        super().setUp()
+        add_row(self.google, SHEET_PIECES, id="p3", title="花好月圓", arranger="彭修文")
+        add_row(self.google, SHEET_EDITIONS, id="e9", piece_id="p3")
+        add_row(self.google, SHEET_PERFORMANCES, id="s3", piece_id="p3", performance_date="2026-07-01", status="planned")
+        self.open()
+
+    def test_a_status_and_a_title_are_taken_in(self):
+        self.write("s1", 狀態="已取消")
+        self.write("s2", 曲名="花好月圓（彭修文 編曲）", 版本="")
+        self.write("s3", 曲名="山村組曲")
+        self.catalog.set_header_locale("en")
+        self.assertEqual(self.listed(), [])
+        self.assertEqual(self.record(SHEET_PERFORMANCES, "s1")["status"], "cancelled")
+        self.assertEqual([self.record(SHEET_PERFORMANCES, row)["piece_id"] for row in ("s2", "s3")], ["p3", "p2"])
+        rows = {row[1]: row for row in self.google.sheets.rows(SHEET_PERFORMANCES_PAGE)[1:]}
+        self.assertEqual((rows["s1"][7], rows["s2"][2]), ("Cancelled", "花好月圓 (arr. 彭修文)"))
+        writes = len(self.google.sheets.writes)
+        self.open()
+        self.assertEqual(len(self.google.sheets.writes), writes)
+
+    def test_a_value_corrected_after_the_change_is_taken_in(self):
+        self.write("s1", 狀態="改期")
+        self.catalog.set_header_locale("en")
+        self.assertEqual(self.listed(), [])
+        self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, "H2", "Cancelled")
+        self.assertEqual(self.google.sheets.rows(SHEET_PERFORMANCES_PAGE)[1][1], "s1")
+        self.assertEqual(self.listed(), [])
+        self.assertEqual(self.record(SHEET_PERFORMANCES, "s1")["status"], "cancelled")
+
+    def test_an_older_version_changing_the_language_is_no_edit_either(self):
+        self.write("s1", 狀態="已取消")
+        for column, header in enumerate(SHEET_HEADERS[SHEET_PIECES]):
+            self.google.sheets.set_cell(SHEET_PIECES, f"{chr(ord('A') + column)}1", header)
+        self.assertEqual(self.listed(), [])
+        self.assertEqual(self.record(SHEET_PERFORMANCES, "s1")["status"], "cancelled")
+
+    def test_a_status_written_in_the_other_language_is_the_same_status(self):
+        self.write("s1", 狀態="Performed")
+        self.assertEqual((self.listed(), self.taken()), ([], []))
+        self.assertEqual(self.performance("s1")["狀態"], "已演出")
 
 
 if __name__ == "__main__":
