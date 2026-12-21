@@ -14,6 +14,7 @@ from core.catalog_constants import SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, 
 from core.catalog_decisions import UndecidedKind
 from test_catalog_decisions import pick
 from test_catalog_link import records
+from test_catalog_service import add_row
 from test_catalog_overview_page import COLUMNS
 from test_catalog_take_in_voices import VoicesTestCase
 
@@ -135,6 +136,19 @@ class TestAskingWhichRowIsTheOriginal(CopiedRowsTestCase):
         writes = len(self.google.sheets.writes)
         self.assertEqual(self.listed(), [])
         self.assertEqual(len(self.google.sheets.writes), writes)
+
+    def test_nothing_is_lost_when_another_new_row_takes_the_place_of_both(self):
+        # 還沒有版本的曲目：兩列還分不出哪一列是原本的，另外加的一列登記成第一個版本
+        add_row(self.google, SHEET_PIECES, id="p9", title="將軍令")
+        self.settle(pick(self.only(), "第 2 列是原本的"))
+        self.copy("p9", 時長="12")
+        self.type("p9", "難度", "5")
+        self.add(曲名="將軍令", 版本="甲版")
+        self.reports.clear()
+        self.listed()
+        self.assertEqual([change.kind for change in self.listed()], [UndecidedKind.INDISTINCT] * 2)
+        self.assertEqual([cell for report in self.reports for cell in report.discarded], [])
+        self.assertEqual(sorted((row["難度"], row["時長"]) for row in self.rows_of("將軍令")), [("", ""), ("", "12"), ("5", "")])
 
     def test_the_question_stays_when_the_piece_gets_or_loses_its_edition_meanwhile(self):
         # 還沒有版本的曲目以曲目的編號占一列：編號換了，問的仍是同一件事

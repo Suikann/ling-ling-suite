@@ -304,12 +304,14 @@ class PageReading:
         }
 
     def drop_contested(self, wanted: Sequence[PageRow]) -> None:
-        """分不出來、那一筆卻已經不在譜庫的沒有什麼好分：取最前面的那列當原本的"""
-        for row_id in set(self.contested) - set(self.contested_for(wanted).values()):
-            self.choose_original(row_id, self.contested[row_id][0].number)
+        """分不出來、頁上卻不該再有那一列的沒有什麼好分：那一筆已經不在譜庫的取最前面的當原本的，跟著刪掉；還沒有版本的曲目
+        由另外加的一列登記成第一個版本的，這幾列都是人新增的"""
+        pieces = {row.piece_id for row in wanted}
+        for row_id in sorted(set(self.contested) - set(self.contested_for(wanted).values())):
+            self.choose_original(row_id, None if row_id in pieces else self.contested[row_id][0].number)
 
-    def choose_original(self, row_id: str, number: int) -> None:
-        """編號重複、分不出來的幾列裡，第 number 列是原本的，其餘是人新增的；其餘的編號欄記下是複製的，下次不必再問"""
+    def choose_original(self, row_id: str, number: Optional[int]) -> None:
+        """編號重複、分不出來的幾列裡，第 number 列是原本的（None 時都不是），其餘是人新增的；其餘的編號欄記下是複製的，下次不必再問"""
         rows = self.contested.pop(row_id)
         for row in rows:
             if row.number == number:
