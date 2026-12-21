@@ -100,13 +100,17 @@ class TestStartAndResult(PublishLogTestCase):
         self.assertEqual(self.google.sheets.rows(SHEET_PUBLISH_LOG)[0], header_row(SHEET_PUBLISH_LOG, LOCALE_ZH_TW))
         self.assertEqual(len(self.rows()), 1)
 
-    def test_a_write_that_fails_after_the_sheet_was_created_still_gets_the_header_language_when_sent_again(self):
-        self.google.sheets.delete_tab(SHEET_PUBLISH_LOG)
+    def test_a_missing_sheet_is_created_in_the_same_request_as_its_rows(self):
         self.catalog.set_header_locale(LOCALE_ZH_TW)
+        self.google.sheets.delete_tab(SHEET_PUBLISH_LOG)
         self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE)
         with self.assertRaises(CatalogError):
             self.catalog.begin_publish([start("烽火操")], "officer_amy")
+        self.assertNotIn(SHEET_PUBLISH_LOG, self.google.sheets.tabs())
+        before = self.google.requests
         self.catalog.begin_publish([start("烽火操")], "officer_amy")
+        # 列出工作表名稱、讀取、寫入各一次；工作表不另外建
+        self.assertEqual(self.google.requests - before, 3)
         self.assertEqual(self.google.sheets.rows(SHEET_PUBLISH_LOG)[0], header_row(SHEET_PUBLISH_LOG, LOCALE_ZH_TW))
         self.assertEqual(len(self.rows()), 1)
 

@@ -10,7 +10,7 @@ plan 可以在好幾張工作表改格子、清空列、刪列與新增列，缺
 
 不經這裡的只有兩種寫入：建立新的譜庫目錄，與整列改寫標題的語言（理由見 docs/architecture/modules.md）。
 
-請求數固定，不隨列數增加：讀一次、寫一次；有 optional 的工作表時先列出工作表名稱一次，還沒建立而要寫的各建一次。
+請求數固定，不隨列數增加：讀一次、寫一次；有 optional 的工作表時先列出工作表名稱一次，還沒建立而要寫的在寫入的同一個請求裡建立。
 達到用量上限時從讀取整個重來，等待期間別人改過也會照新的內容寫，所以 plan 可能執行好幾次。
 
 使用範例：
@@ -30,7 +30,7 @@ from core.catalog_constants import SHEET_HEADERS, SHEET_PIECES
 from core.catalog_headers import header_locale, header_row, tables_locale
 from core.catalog_numbering import require_numbered
 from core.constants import LOCALE_EN
-from services.catalog_ports import CellWrite, RowDelete, SheetsPort, sheet_range
+from services.catalog_ports import CellWrite, NewSheet, RowDelete, SheetsPort, sheet_range
 
 T = TypeVar("T")
 
@@ -184,7 +184,7 @@ class CatalogWriter:
             plan 的回傳值
 
         Raises:
-            CatalogError: 讀不到或寫不進去，什麼都沒改（還沒有的工作表可能已建好、是空的）
+            CatalogError: 讀不到或寫不進去，什麼都沒改
         """
         def attempt() -> T:
             """讀、規劃、送出各一次"""
@@ -228,9 +228,10 @@ class CatalogWriter:
         return tables
 
     def _send(self, batch: CatalogBatch) -> None:
-        """送出 batch 的全部改動（一個請求）；寫到還沒建立的工作表時先各建一次"""
+        """送出 batch 的全部改動（一個請求），連同建立寫到而還沒有的工作表"""
         if not batch._cells and not batch._adds and not batch._deletes:
             return
-        for sheet in sorted(batch._touched & batch._absent, key=list(SHEET_HEADERS).index):
-            self._sheets.add_sheet(sheet)
-        self._sheets.write_cells(batch._cells, list(batch._adds.items()), batch._deletes)
+        missing = sorted(batch._touched & batch._absent, key=list(SHEET_HEADERS).index)
+        self._sheets.write_cells(
+            batch._cells, list(batch._adds.items()), batch._deletes, [NewSheet(sheet) for sheet in missing],
+        )

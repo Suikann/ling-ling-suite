@@ -429,7 +429,8 @@ class TestFirstWrite(SyncTestCase):
     def test_sending_again_after_a_failed_write_finishes_without_duplicates(self):
         self.link()
         self.project.set_duration(self.group, 300)
-        self.google.fail_at(self.google.requests + 6, CatalogErrorKind.OFFLINE)
+        # 第 3 個請求是寫入（之前是列出工作表名稱與讀取），還沒有的工作表也在這個請求裡建立
+        self.google.fail_at(self.google.requests + 3, CatalogErrorKind.OFFLINE)
         with self.assertRaises(CatalogError):
             self.sync()
         self.sync()

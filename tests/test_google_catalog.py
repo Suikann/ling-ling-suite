@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from core.catalog_constants import DRIVE_FOLDER_MIME
 from core.catalog_errors import CatalogError, CatalogErrorKind
+from services.catalog_ports import NewSheet
 from services.catalog_service import CatalogService
 from services.google_auth_service import GoogleAuthService
 from services.google_catalog import (
@@ -157,20 +158,20 @@ class TestSheetsRequests(unittest.TestCase):
 
     def test_cells_and_rows_appended_after_the_last_row_go_in_one_batch_update(self):
         http = HttpMockSequence([
-            ok({"sheets": [{"properties": {"sheetId": 3, "title": "分譜"}}]}),
-            ok({"replies": [{"addSheet": {"properties": {"sheetId": 9, "title": "發譜紀錄"}}}]}),
+            ok({"sheets": [
+                {"properties": {"sheetId": 3, "title": "分譜"}}, {"properties": {"sheetId": 9, "title": "發譜紀錄"}},
+            ]}),
             ok({}),
         ])
         sheets = GoogleSheets("sheet-1", http=http)
         sheets.sheet_titles()
-        sheets.add_sheet("發譜紀錄")
         sheets.write_cells(
             [("'分譜'!B5", [["=1+1", ""]]), ("'發譜紀錄'!A1", [["id", "publish_id"]])],
             [("發譜紀錄", [["r1", "p1"]])],
         )
-        self.assertEqual(len(http.request_sequence), 3)
-        self.assertIn(":batchUpdate", http.request_sequence[2][0])
-        self.assertEqual(sent_body(http, 2)["requests"], [
+        self.assertEqual(len(http.request_sequence), 2)
+        self.assertIn(":batchUpdate", http.request_sequence[1][0])
+        self.assertEqual(sent_body(http, 1)["requests"], [
             {"updateCells": {
                 "start": {"sheetId": 3, "rowIndex": 4, "columnIndex": 1},
                 "rows": [{"values": [{"userEnteredValue": {"stringValue": "=1+1"}}, {}]}],
@@ -219,10 +220,30 @@ class TestSheetsRequests(unittest.TestCase):
         sheets.write_cells([], deletes=[("曲目", 2)])
         self.assertEqual(sent_body(http, 3)["requests"][0]["deleteDimension"]["range"]["sheetId"], 5)
 
-    def test_adds_a_sheet(self):
-        http = HttpMockSequence([ok({})])
-        GoogleSheets("sheet-1", http=http).add_sheet("社團設定")
-        self.assertEqual(sent_body(http, 0)["requests"], [{"addSheet": {"properties": {"title": "社團設定"}}}])
+    def test_a_new_sheet_and_its_first_rows_go_in_one_batch_update(self):
+        # sheetId 自己挑一個還沒用過的，同一個請求裡才指得到剛建的工作表
+        http = HttpMockSequence([
+            ok({"sheets": [
+                {"properties": {"sheetId": 0, "title": "曲目"}}, {"properties": {"sheetId": 1, "title": "版本"}},
+            ]}),
+            ok({}), ok({}),
+        ])
+        sheets = GoogleSheets("sheet-1", http=http)
+        sheets.write_cells(
+            [("'社團設定'!A1", [["鍵", "值"]])], [("社團設定", [["發譜平台", "華夏國樂社"]])],
+            new_sheets=[NewSheet("社團設定"), NewSheet("頁面紀錄", hidden=True)],
+        )
+        requests = sent_body(http, 1)["requests"]
+        self.assertEqual(requests[:2], [
+            {"addSheet": {"properties": {"sheetId": 2, "title": "社團設定"}}},
+            {"addSheet": {"properties": {"sheetId": 3, "title": "頁面紀錄", "hidden": True}}},
+        ])
+        self.assertEqual([list(request)[0] for request in requests[2:]], ["updateCells", "appendCells"])
+        self.assertEqual(requests[2]["updateCells"]["start"]["sheetId"], 2)
+        self.assertEqual(requests[3]["appendCells"]["sheetId"], 2)
+        # 建好之後記得它們的 sheetId，不必再問
+        sheets.write_cells([], [("頁面紀錄", [["r1"]])])
+        self.assertEqual(sent_body(http, 2)["requests"][0]["appendCells"]["sheetId"], 3)
 
     def test_lists_sheet_titles_with_one_spreadsheets_get(self):
         http = HttpMockSequence([ok({"sheets": [{"properties": {"title": "曲目"}}, {"properties": {"title": "社團設定"}}]})])

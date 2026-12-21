@@ -15,6 +15,7 @@
     error = catalog_error_from(exception)                 # CatalogError，kind 為六種類別之一
 """
 import io
+import itertools
 import json
 import re
 import threading
@@ -24,7 +25,7 @@ from core.catalog_constants import DRIVE_FOLDER_MIME, DRIVE_PDF_MIME
 from core.catalog_errors import CatalogError, CatalogErrorKind, exception_message
 from core.constants import CATALOG_SPREADSHEET_ID_KEY
 from core.catalog_models import DriveFile, DriveListing, DriveRevision
-from services.catalog_ports import CellWrite, RowAppend, RowDelete
+from services.catalog_ports import CellWrite, NewSheet, RowAppend, RowDelete
 from services.catalog_service import CatalogService
 from services.google_auth_service import GoogleAuthService, LoginReason
 
@@ -164,25 +165,34 @@ class GoogleSheets(_Gateway):
 
     def write_cells(
         self, data: Sequence[CellWrite], appends: Sequence[RowAppend] = (), deletes: Sequence[RowDelete] = (),
+        new_sheets: Sequence[NewSheet] = (),
     ) -> None:
-        """一次改多個範圍、刪列並新增列：只改格子時是 values.batchUpdate（RAW）；有新增或刪除時是一個
-        spreadsheets.batchUpdate，依序是 updateCells、deleteDimension（由下往上，列號才都以送出前的為準）與
+        """一次建立工作表、改多個範圍、刪列並新增列：只改格子時是 values.batchUpdate（RAW）；其餘是一個
+        spreadsheets.batchUpdate，依序是 addSheet（sheetId 自己挑還沒用過的，後面的改動才指得到）、updateCells、deleteDimension（由下往上，列號才都以送出前的為準）與
         appendCells（接在最後一列有內容的列之後），值都是 stringValue（不解讀成公式或數字）
 
         sheetId 取自之前讀到或建立的工作表；有沒見過的工作表時先讀一次。寫入失敗時忘掉記下的 sheetId，
         工作表被人刪掉重建過時，重送就會讀到新的。
         """
-        if not appends and not deletes:
+        if not appends and not deletes and not new_sheets:
             self._execute(self._api.spreadsheets().values().batchUpdate(
                 spreadsheetId=self._bound_id(),
                 body={"valueInputOption": "RAW", "data": [{"range": r, "values": v} for r, v in data]},
             ))
             return
         cells = [(_CELL_RANGE.fullmatch(text), values) for text, values in data]
-        ids = self._ids_of(
-            {_sheet_name(match) for match, _ in cells} | {sheet for sheet, _ in appends} | {sheet for sheet, _ in deletes},
-        )
-        requests = [
+        created = [sheet.title for sheet in new_sheets]
+        touched = {_sheet_name(match) for match, _ in cells} | {sheet for sheet, _ in (*appends, *deletes)}
+        ids = self._ids_of(touched - set(created))
+        unused = (number for number in itertools.count() if number not in self._sheet_ids.values())
+        new_ids = dict(zip(created, unused))
+        ids.update(new_ids)
+        requests: List[dict] = [
+            {"addSheet": {"properties": {
+                "sheetId": ids[sheet.title], "title": sheet.title, **({"hidden": True} if sheet.hidden else {}),
+            }}}
+            for sheet in new_sheets
+        ] + [
             {"updateCells": {
                 "start": {
                     "sheetId": ids[_sheet_name(match)],
@@ -207,26 +217,16 @@ class GoogleSheets(_Gateway):
         except CatalogError:
             self._sheet_ids = {}
             raise
+        self._sheet_ids.update(new_ids)
 
     def _ids_of(self, sheets: Collection[str]) -> Dict[str, int]:
-        """這幾張工作表的 sheetId；有沒記下的時先讀一次，試算表裡沒有的丟出 CatalogError"""
-        if not set(sheets) <= set(self._sheet_ids):
+        """這幾張工作表的 sheetId；有沒記下的（或一張都還沒記下）時先讀一次，試算表裡沒有的丟出 CatalogError"""
+        if not self._sheet_ids or not set(sheets) <= set(self._sheet_ids):
             self.sheet_titles()
         missing = set(sheets) - set(self._sheet_ids)
         if missing:
             raise CatalogError(CatalogErrorKind.OTHER, f"no sheet named {sorted(missing)}")
         return {sheet: self._sheet_ids[sheet] for sheet in sheets}
-
-    def add_sheet(self, title: str) -> None:
-        """建立一張空的工作表，記下它的 sheetId"""
-        response = self._execute(self._api.spreadsheets().batchUpdate(
-            spreadsheetId=self._bound_id(),
-            body={"requests": [{"addSheet": {"properties": {"title": title}}}]},
-        ))
-        for reply in response.get("replies", []):
-            properties = reply.get("addSheet", {}).get("properties", {})
-            if "sheetId" in properties:
-                self._sheet_ids[properties.get("title", title)] = properties["sheetId"]
 
     def sheet_titles(self) -> List[str]:
         """列出所有工作表的名稱（spreadsheets.get，取名稱與 sheetId，記下 sheetId）"""

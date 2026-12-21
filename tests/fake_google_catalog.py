@@ -27,13 +27,14 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import DRIVE_FOLDER_MIME, DRIVE_PDF_MIME, DRIVE_SPREADSHEET_MIME
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile, DriveListing, DriveRevision
+from services.catalog_ports import NewSheet
 
 # 假 Drive 的根資料夾（我的雲端硬碟）真正的 ID；照 Drive，請求裡也能寫成別名 ROOT_ALIAS，回應裡一律是真正的 ID
 ROOT = "my-drive-root"
@@ -174,6 +175,7 @@ class FakeSheets:
         self._google = google
         self._tabs: Dict[str, List[List[str]]] = {}
         self._frozen: Dict[str, int] = {}
+        self._hidden: Set[str] = set()
         # 每次 write_cells 送出的（範圍，值），依送出順序；接在最後的新列記成（工作表的 A:A，那幾列）；
         # 刪掉的列記成（工作表的那一列，沒有值）；失敗的請求不記
         self.writes: List[List[Tuple[str, List[List[str]]]]] = []
@@ -223,6 +225,10 @@ class FakeSheets:
         """工作表凍結了幾列"""
         return self._frozen.get(title, 0)
 
+    def is_hidden(self, title: str) -> bool:
+        """工作表是不是隱藏的"""
+        return title in self._hidden
+
     # --- 試算表關口 ---
 
     def read_ranges(self, ranges: Sequence[str]) -> List[List[List[str]]]:
@@ -231,9 +237,9 @@ class FakeSheets:
 
     def write_cells(
         self, data: Sequence[Tuple[str, List[List[str]]]], appends: Sequence[Tuple[str, List[List[str]]]] = (),
-        deletes: Sequence[Tuple[str, int]] = (),
+        deletes: Sequence[Tuple[str, int]] = (), new_sheets: Sequence[NewSheet] = (),
     ) -> None:
-        """一次改多個範圍、刪掉多列（列號都以送出前的為準），再把新列接在各工作表最後一列有內容的列之後，全成或全不成"""
+        """一次建立工作表（已有同名的時失敗）、改多個範圍、刪掉多列（列號都以送出前的為準），再把新列接在各工作表最後一列有內容的列之後，全成或全不成"""
         self._writes_sent += 1
         if self._writes_sent in self._write_failures:
             kind, applied = self._write_failures.pop(self._writes_sent)
@@ -243,8 +249,15 @@ class FakeSheets:
             """寫入：先確認每張工作表都在，才逐格寫、由下往上刪列、接上新列"""
             self._another_computer_writes()
             targets = [(_parse_range(text), values) for text, values in data]
+            created = [sheet.title for sheet in new_sheets]
+            for title in created:
+                if title in self._tabs:
+                    raise CatalogError(CatalogErrorKind.OTHER, f"A sheet with the name \"{title}\" already exists.")
             for sheet in [target[0] for target, _values in targets] + [sheet for sheet, _ in (*appends, *deletes)]:
-                self._tab(sheet)
+                if sheet not in created:
+                    self._tab(sheet)
+            self._tabs.update({title: [] for title in created})
+            self._hidden.update(sheet.title for sheet in new_sheets if sheet.hidden)
             for (sheet, row, col, _, _), values in targets:
                 for i, line in enumerate(values):
                     for j, value in enumerate(line):
@@ -261,15 +274,6 @@ class FakeSheets:
             )
         self._google.request(handle, "sheets")
 
-    def add_sheet(self, title: str) -> None:
-        """建立一張空的工作表；已有同名的時失敗"""
-        def handle():
-            """建立工作表"""
-            if title in self._tabs:
-                raise CatalogError(CatalogErrorKind.OTHER, f"A sheet with the name \"{title}\" already exists.")
-            self._tabs[title] = []
-        self._google.request(handle, "sheets")
-
     def sheet_titles(self) -> List[str]:
         """列出所有工作表的名稱"""
         return self._google.request(lambda: list(self._tabs), "sheets")
@@ -280,6 +284,7 @@ class FakeSheets:
             """換成新試算表的工作表，並在 Drive 根資料夾放一個試算表檔"""
             self._tabs = {name: [[str(value) for value in row] for row in rows] for name, rows in sheets.items()}
             self._frozen = {name: 1 for name in sheets}
+            self._hidden = set()
             return self._google.drive.add_file(title, ROOT, b"", DRIVE_SPREADSHEET_MIME)
         return self._google.request(handle, "sheets")
 
