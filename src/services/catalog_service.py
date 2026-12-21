@@ -121,12 +121,12 @@ from core.catalog_sync import (
     duration_log_record, final_voices, log_record, review_items,
 )
 from core.catalog_voices import (
-    EditionVoices, headcount_cells, next_sort_order, part_headcount, parts_at, score_part, voice_parts,
+    EditionVoices, headcount_cells, next_sort_order, part_headcount, parts_at, score_part, voice_parts, voice_row,
 )
 from core.deposit import (
     SCORE_VOICE, DepositRecord, FolderSpot, PlaceFiles, folder_key, missing_folders, movement_folder_name, tree_by_key,
 )
-from core.deposit_revert import UNREGISTERING, RevertFile, RevertPlace, RevertReading, needs_revisions
+from core.deposit_revert import UNREGISTERING, RevertAction, RevertFile, RevertPlace, RevertReading, needs_revisions
 from core.log_entry import now_text
 from core.models import Headcount
 from core.publish_log import PublishRecord
@@ -174,13 +174,21 @@ def _random_id() -> str:
     return uuid.uuid4().hex[:8]
 
 
-def _registered_by(part: Part, entry: DepositLogEntry) -> bool:
-    """分譜列是不是存入紀錄這一列登記的：同一處、登記同一個 Drive 檔，而且是同一聲部（總譜列對總譜）"""
-    return (
-        (part.edition_id, part.movement_id) == (entry.edition_id, entry.movement_id)
-        and part.drive_file_id.strip() == entry.drive_file_id
-        and (is_true(part.is_score) or voice_key(part.instrument_name) == voice_key(entry.voice))
-    )
+def _registered_rows(parts: Sequence[Tuple[int, Part]], reverted: RevertFile) -> List[int]:
+    """存入紀錄這一列登記的分譜列（列號）：登記著同一個 Drive 檔，而且分譜編號相同
+
+    還沒記分譜編號的舊紀錄，以同一處的同一聲部（總譜列對總譜）認；存入之後改了名稱而對不到時，那一處只有一列登記著
+    這個檔、檔也要丟進垃圾桶的就是它。
+    """
+    entry = reverted.entry
+    rows = [(row, part) for row, part in parts if part.drive_file_id.strip() == entry.drive_file_id]
+    if entry.part_id:
+        return [row for row, part in rows if part.id == entry.part_id]
+    here = parts_at(rows, entry.edition_id, entry.movement_id)
+    named = [
+        row for row, part in here if is_true(part.is_score) or voice_key(part.instrument_name) == voice_key(entry.voice)
+    ]
+    return named or ([here[0][0]] if len(here) == 1 and reverted.action is RevertAction.TRASH else [])
 
 
 def _deposit_row(
@@ -192,7 +200,7 @@ def _deposit_row(
         "movement_id": record.movement_id, "group": record.group_name, "voice": record.voice or record.score_label,
         "local_path": record.local_path, "drive_file_id": record.drive_file.id, "action": record.action.value,
         "revision_after": revision_after, "revision_before": record.revision_before, "group_id": record.group_id,
-        "state": state,
+        "state": state, "part_id": record.part_id,
     }
 
 
@@ -344,6 +352,10 @@ class _PlaceTables:
             voices=[], duration_seconds=None,
             sections=_club_sections([record for _, record in self._sections], self._orchestra_type), filed=[],
         )
+
+    def part_ids(self, edition_id: str, movement_id: str) -> Dict[str, str]:
+        """一處的聲部 → 分譜編號"""
+        return {part.instrument_name: part.id for _, part in self._voice_rows(edition_id, movement_id)}
 
     def registrations(self, edition_id: str, movement_id: str) -> Dict[str, Registration]:
         """一處登記了 Drive 檔案的聲部與登記的檔"""
@@ -776,7 +788,7 @@ class PendingRegistration:
 
     def __init__(
         self, edition_id: str, movement_id: str, voices: Mapping[str, DriveFile], score: Optional[DriveFile] = None,
-        add_voices: bool = False,
+        add_voices: bool = False, part_ids: Optional[Mapping[str, str]] = None,
     ):
         """
         Args:
@@ -785,12 +797,14 @@ class PendingRegistration:
             voices: 聲部（譜庫的寫法）與要登記給它的檔
             score: 要登記給總譜列的檔；不登記時為 None
             add_voices: 那處沒有的聲部新增一列登記（舊譜批次登記取代版本的譜）；False 時丟出已經不在譜庫
+            part_ids: 聲部 → 讀到它時的分譜編號（EditionPage.part_ids）：這段期間改了名稱也登記得到；省略時以名稱認
         """
         self.edition_id = edition_id
         self.movement_id = movement_id
         self.voices: Dict[str, DriveFile] = dict(voices)
         self.score = score
         self.add_voices = add_voices
+        self.part_ids: Dict[str, str] = dict(part_ids or {})
         # 被換掉、還沒丟進垃圾桶的舊檔
         self.replaced: List[str] = []
 
@@ -1407,6 +1421,7 @@ class CatalogService:
             score=catalog.score(edition_id, movement_id),
             unregistered=[pdf for pdf in pdfs if pdf.file.id not in registered],
             pdfs=pdfs,
+            part_ids=catalog.part_ids(edition_id, movement_id),
         )
 
     def _place_tables(self, orchestra_type: OrchestraType) -> "_PlaceTables":
@@ -1651,6 +1666,7 @@ class CatalogService:
             result[(edition_id, movement_id)] = PlaceFiles(
                 edition_id, movement_id, folder_id, [part.instrument_name for _, part in voices], registered,
                 folders, files, claimed, movement_folder_name(movements[movement_id]) if movement_id else "",
+                {part.instrument_name: part.id for _, part in voices},
             )
         return result
 
@@ -1684,7 +1700,7 @@ class CatalogService:
 
         每份檔的分譜列（總譜為那處的總譜列，還沒有就新增一列，與 register_files 相同）改登記成存入後的 Drive 檔案與檔名，
         只送值變了的格子，被換掉的舊檔不動（新上傳只在原本登記的檔已不在 Drive 或在垃圾桶裡時發生）；
-        聲部的列已被刪掉時不登記。每份檔一列做了的存入紀錄，存入編號是 begin_deposit 抽的。請求數固定：
+        聲部以預覽時的分譜編號認（voice_row），這段期間在譜庫目錄上改了名稱也登記得到；聲部的列已被刪掉時不登記。每份檔一列做了的存入紀錄，存入編號是 begin_deposit 抽的。請求數固定：
         列出工作表名稱、讀取、寫入各一次。
 
         Args:
@@ -1706,16 +1722,18 @@ class CatalogService:
                 if record.voice == SCORE_VOICE:
                     target = score_part(here)
                 else:
-                    key = voice_key(record.voice)
-                    target = next((pair for pair in voice_parts(here) if voice_key(pair[1].instrument_name) == key), None)
+                    target = voice_row(here, record.voice, record.part_id)
+                part_id = target[1].id if target is not None else record.part_id
                 if target is not None:
                     register_file(batch, target, file.id, file.name)
                 elif record.voice == SCORE_VOICE and (record.edition_id, record.movement_id) not in added_scores:
                     added_scores.add((record.edition_id, record.movement_id))
-                    add_score(
+                    part_id = add_score(
                         batch, record.edition_id, record.movement_id, drive_file_id=file.id, file_name=file.name,
                     )
-                batch.add(SHEET_DEPOSIT_LOG, _deposit_row(deposit_id, stamp, operator, record, file.head_revision, ""))
+                batch.add(SHEET_DEPOSIT_LOG, _deposit_row(
+                    deposit_id, stamp, operator, replace(record, part_id=part_id), file.head_revision, "",
+                ))
         self._write(plan, {SHEET_PARTS: WHOLE}, {SHEET_DEPOSIT_LOG: IDS})
 
     def drive_ids(self, count: int) -> List[str]:
@@ -1954,7 +1972,7 @@ class CatalogService:
     def record_revert(self, deposit_id: str, done: Sequence[Tuple[RevertFile, str]], operator: str) -> None:
         """撤銷存入後移除登記並寫存入紀錄：寫入前一刻才讀分譜工作表找列號，全部以一個請求寫入
 
-        丟進垃圾桶與只移除登記的檔，那次存入的那處、那個聲部（總譜為總譜列）登記它的分譜列清空 drive_file_id、file_name，
+        丟進垃圾桶與只移除登記的檔，那次存入登記的分譜列（以存入紀錄的分譜編號認，見 _registered_rows）清空 drive_file_id、file_name，
         同一個檔另外登記在別處的列不動；每份撤掉的檔一列存入紀錄，這一批共用一個新抽的存入編號，reverts 記被撤銷的
         存入編號，local_path 記本機那份現在的位置（RevertFile.local_path，存入之後重新命名過的是新的路徑）。
         只新增、不修改存入紀錄。請求數固定：列出工作表名稱、讀取、寫入各一次。
@@ -1975,17 +1993,16 @@ class CatalogService:
             for reverted, head in done:
                 entry = reverted.entry
                 if reverted.action in UNREGISTERING:
-                    for row, part in parts:
-                        if _registered_by(part, entry):
-                            batch.set(SHEET_PARTS, row, "drive_file_id", "")
-                            batch.set(SHEET_PARTS, row, "file_name", "")
+                    for row in _registered_rows(parts, reverted):
+                        batch.set(SHEET_PARTS, row, "drive_file_id", "")
+                        batch.set(SHEET_PARTS, row, "file_name", "")
                 batch.add(SHEET_DEPOSIT_LOG, {
                     "deposit_id": revert_id, "time": stamp, "operator": operator, "edition_id": entry.edition_id,
                     "movement_id": entry.movement_id, "group": entry.group, "voice": entry.voice,
                     "local_path": reverted.local_path or entry.local_path, "drive_file_id": entry.drive_file_id,
                     "action": reverted.action.value,
                     "revision_after": head, "revision_before": reverted.file.head_revision if reverted.file else "",
-                    "reverts": deposit_id, "group_id": entry.group_id,
+                    "reverts": deposit_id, "group_id": entry.group_id, "part_id": entry.part_id,
                 })
         self._write(plan, {SHEET_PARTS: WHOLE}, {SHEET_DEPOSIT_LOG: "A:B"})
 
@@ -2098,12 +2115,12 @@ class CatalogService:
             """找列號，放進登記"""
             parts = numbered_models(batch.tables[SHEET_PARTS], SHEET_PARTS, Part)
             here = parts_at(parts, pending.edition_id, pending.movement_id)
-            voices = {voice_key(part.instrument_name): (row, part) for row, part in voice_parts(here)}
             score = score_part(here)
             targets = []
             for voice, file in pending.voices.items():
-                if voice_key(voice) in voices:
-                    targets.append((voices[voice_key(voice)], file))
+                target = voice_row(here, voice, pending.part_ids.get(voice, ""))
+                if target is not None:
+                    targets.append((target, file))
                 elif pending.add_voices:
                     order = next_sort_order(here)
                     here.append((0, Part(sort_order=order)))

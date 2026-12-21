@@ -111,6 +111,8 @@ SHEET_HEADERS = {
         "group_id",
         # 存入前先寫的「要做」列是 DEPOSIT_PENDING；做完寫的列（與舊的列）空白
         "state",
+        # 登記的分譜列（聲部之後改了名稱也認得出；舊的列空白，以處與聲部名稱認）
+        "part_id",
     ],
     # 新增的欄只加在後面
     SHEET_PUBLISH_LOG: [
@@ -175,7 +177,7 @@ SHEET_HEADER_NAMES_ZH = {
         "movement_id": "樂章編號", "group": "群組", "voice": "聲部", "local_path": "本機路徑",
         "drive_file_id": "Drive 檔案 ID", "action": "動作", "revision_after": "寫入後的 Drive 版本 ID",
         "revision_before": "寫入前的 Drive 版本 ID", "reverts": "撤銷的存入編號", "group_id": "群組編號",
-        "state": "狀態",
+        "state": "狀態", "part_id": "分譜編號",
     },
     SHEET_PUBLISH_LOG: {
         "id": "編號", "publish_id": "發譜編號", "time": "時間", "operator": "操作者", "action": "動作",

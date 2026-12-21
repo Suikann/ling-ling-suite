@@ -839,6 +839,20 @@ class TestVoiceFailures(NewVoicesTestCase):
         self.assertGreater(reached, 4)
 
 
+class TestPlannedBeforeRenaming(VoicesTestCase):
+    """讀出來、規劃好之後，人在頁上改了聲部名稱"""
+
+    def test_a_file_assigned_on_the_edition_page_goes_to_the_voice_that_was_shown(self):
+        file = self.google.drive.file(self.google.drive.add_file("琵琶.pdf", self.moon_folder))
+        page = self.catalog.edition_page("e1", "", OrchestraType.CHINESE)
+        self.type_voice("t2", "聲部", "柳琴")
+        self.type_voice("t3", "聲部", "琵琶")
+        self.catalog.register_files(PendingRegistration("e1", "", {"琵琶": file}, part_ids=page.part_ids))
+        self.assertEqual((self.record(SHEET_PARTS, "t2")["instrument_name"], self.record(SHEET_PARTS, "t2")["drive_file_id"]),
+                         ("柳琴", file.id))
+        self.assertEqual(self.record(SHEET_PARTS, "t3")["drive_file_id"], "")
+
+
 class TestUnexpectedError(VoicesTestCase):
     """收一頁時程式出錯：那一頁這次不收也不寫，說明是哪一頁；譜庫照樣用得了，其他頁照收"""
 

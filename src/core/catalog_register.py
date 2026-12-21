@@ -66,6 +66,6 @@ def register_file(edits: SheetEdits, target: Tuple[int, Part], file_id: str, fil
     return old if old != file_id else ""
 
 
-def add_score(edits: SheetEdits, edition_id: str, movement_id: str, **values: str) -> None:
-    """一處還沒有總譜列時新增一列：只以 is_score 標記，聲部名稱留空；values 是其他要填的欄（登記的檔、備註）"""
-    edits.add(SHEET_PARTS, {"edition_id": edition_id, "movement_id": movement_id, "is_score": CATALOG_TRUE, **values})
+def add_score(edits: SheetEdits, edition_id: str, movement_id: str, **values: str) -> str:
+    """一處還沒有總譜列時新增一列，回傳它的編號：只以 is_score 標記，聲部名稱留空；values 是其他要填的欄（登記的檔、備註）"""
+    return edits.add(SHEET_PARTS, {"edition_id": edition_id, "movement_id": movement_id, "is_score": CATALOG_TRUE, **values})

@@ -188,6 +188,7 @@ class DepositLogEntry:
     reverts: str = ""
     group_id: str = ""
     state: str = ""
+    part_id: str = ""
 
     @property
     def pending(self) -> bool:
@@ -435,12 +436,14 @@ class EditionPage:
         score: 總譜列登記的檔；沒有總譜列或沒登記時為 None
         unregistered: 版本資料夾（含子資料夾）裡沒被任何分譜列登記的 PDF，依路徑排序
         pdfs: 版本資料夾（含子資料夾）裡全部的 PDF，不分登記與否，依路徑排序（一般下載從這裡挑）
+        part_ids: 聲部（譜庫的寫法）→ 分譜工作表的編號：之後登記時以它認，名稱可能改了
     """
     place: CatalogPlace
     registrations: Dict[str, Registration] = field(default_factory=dict)
     score: Optional[Registration] = None
     unregistered: List[FolderPdf] = field(default_factory=list)
     pdfs: List[FolderPdf] = field(default_factory=list)
+    part_ids: Dict[str, str] = field(default_factory=dict)
 
     def registration(self, voice: str) -> Optional[Registration]:
         """聲部登記的檔（同一聲部的規則比對寫法）；沒登記時為 None，狀態就是缺"""

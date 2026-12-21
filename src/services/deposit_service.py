@@ -301,7 +301,7 @@ def _planned(group: GroupDeposit, item: DepositItem, new_id: str) -> DepositReco
     return DepositRecord(
         source.link.edition_id, source.link.movement_id, source.group_id, source.group_name, item.source.voice,
         source.score_label, item.source.local_path, target, item.action,
-        item.target.head_revision if item.target is not None else "",
+        item.target.head_revision if item.target is not None else "", group.place.part_id(item.source.voice),
     )
 
 

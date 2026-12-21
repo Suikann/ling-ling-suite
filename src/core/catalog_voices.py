@@ -8,10 +8,11 @@
 譜庫目錄的曲目總覽都從這裡取，寫法一致。
 
 使用範例：
-    from core.catalog_voices import EditionVoices, parts_at, voice_parts
+    from core.catalog_voices import EditionVoices, parts_at, voice_parts, voice_row
     voices = EditionVoices(numbered_models(rows, SHEET_PARTS, Part), movements)
     voices.listed("e1")                              # [("曲笛", Headcount(2)), ...]
     for place in voices.places("e1"): ...            # 整首與各樂章的聲部列、總譜列
+    voice_row(parts_at(parts, "e1", ""), "琵琶", "t2")    # 讀到時編號是 t2 的琵琶現在的列，改了名稱也找得到
 """
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -43,6 +44,23 @@ def score_part(parts: Sequence[Tuple[int, Part]]) -> Optional[Tuple[int, Part]]:
 def parts_at(parts: Sequence[Tuple[int, Part]], edition_id: str, movement_id: str) -> List[Tuple[int, Part]]:
     """一處（版本、樂章）的分譜列連同列號"""
     return [(row, part) for row, part in parts if (part.edition_id, part.movement_id) == (edition_id, movement_id)]
+
+
+def voice_row(parts: Sequence[Tuple[int, Part]], name: str, part_id: str = "") -> Optional[Tuple[int, Part]]:
+    """一處的一個聲部現在的列與列號；已經沒有時為 None
+
+    先以分譜編號認，再以名稱（同一聲部）認：讀出來到寫進去之間，人在譜庫目錄上改了名稱的仍是同一個聲部，別的聲部也可能
+    改成了原本那個名稱。在寫入出口外先讀、規劃好才寫的，都帶著讀到時的編號。
+
+    Args:
+        parts: 那處的分譜列連同列號（parts_at）
+        name: 規劃時看到的名稱
+        part_id: 規劃時看到的分譜編號；不知道時為空字串
+    """
+    voices = voice_parts(parts)
+    return next(((row, part) for row, part in voices if part_id and part.id == part_id), None) or next(
+        ((row, part) for row, part in voices if voice_key(part.instrument_name) == voice_key(name)), None,
+    )
 
 
 def next_sort_order(parts: Sequence[Tuple[int, Part]]) -> str:

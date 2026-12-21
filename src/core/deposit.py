@@ -187,6 +187,7 @@ class PlaceFiles:
         files: 各資料夾裡的 PDF：比對鍵 → 檔
         claimed: 分譜工作表任何一列（不限這處）登記了的 Drive 檔案 ID
         movement_folder: 這處的檔放在版本資料夾下的哪個樂章資料夾（movement_folder_name）；整首為空字串
+        part_ids: voices 的每個聲部 → 分譜工作表的編號
     """
     edition_id: str
     movement_id: str
@@ -197,6 +198,13 @@ class PlaceFiles:
     files: Dict[Tuple[str, ...], List[DriveFile]] = field(default_factory=dict)
     claimed: FrozenSet[str] = frozenset()
     movement_folder: str = ""
+    part_ids: Dict[str, str] = field(default_factory=dict)
+
+    def part_id(self, voice: str) -> str:
+        """聲部的分譜編號，以同一聲部的規則比對；總譜與這處沒有的聲部為空字串"""
+        if voice == SCORE_VOICE:
+            return ""
+        return next((part_id for name, part_id in self.part_ids.items() if voice_key(name) == voice_key(voice)), "")
 
     def registered_file(self, voice: str) -> Optional[DriveFile]:
         """聲部（總譜為 SCORE_VOICE）已登記、Drive 上還在的檔；以同一聲部的規則比對"""
@@ -309,6 +317,7 @@ class DepositRecord:
         drive_file: 存入後 Drive 上的那份
         action: 做了的事
         revision_before: 被蓋掉的 Drive 版本 ID；沒有蓋掉內容時與存入後的相同，新上傳為空字串
+        part_id: 預覽時那個聲部的分譜編號（登記時以它認，名稱可能改了）；總譜為空字串
     """
     edition_id: str
     movement_id: str
@@ -320,6 +329,7 @@ class DepositRecord:
     drive_file: DriveFile
     action: DepositAction
     revision_before: str = ""
+    part_id: str = ""
 
 
 def deposit_sources(project: Project) -> List[GroupSources]:

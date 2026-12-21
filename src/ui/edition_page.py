@@ -321,7 +321,7 @@ class EditionPagePanel(QWidget):
         writes = place_writes(self._project)
         pending = PendingRegistration(
             edition_id, movement_id, {voice: pdf.file for voice, pdf in self._assigned.items()},
-            score=self._score_assigned.file if self._score_assigned else None,
+            score=self._score_assigned.file if self._score_assigned else None, part_ids=self._page.part_ids,
         ) if self._pending_files() else None
         operator = self._operator()
 
