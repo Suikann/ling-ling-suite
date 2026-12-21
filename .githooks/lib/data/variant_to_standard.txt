@@ -1,4 +1,4 @@
-# variant_to_standard.txt — 由 generate_charsets.py 從 OpenCC TWVariants 生成（ADR-0010）。
+# variant_to_standard.txt — 由 generate_charsets.py 從 OpenCC TWVariants 生成（依據 ADR-0039 第 2 點；生成腳本不在本 repo）。
 # 每行「variant<TAB>standard」（老式異體 → 台灣標準）。請勿手改。
 僞	偽
 啓	啟
