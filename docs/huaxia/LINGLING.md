@@ -1,4 +1,4 @@
-> 複本。正本是 HuaXia 的 `docs/LINGLING.md`，取自 [Suikann/HuaXia 分支 huaxia-part-sort 的 91c9a74](https://github.com/Suikann/HuaXia/blob/91c9a74127b3679b430267b6147923bed0cd4a22/docs/LINGLING.md)（發譜函式介面版本 3：現有聲部可以改 `sort`，泠靈 #148；合併後以 HuaXia `main` 為準）。泠靈的 `services/huaxia_client.py` 頂端的常數與 `tests/fake_huaxia.py` 的發譜函式照這份實作，正本改了就同步這份、假 HuaXia 與 `tests/test_huaxia_publish.py`。
+> 複本。正本是 HuaXia 的 `docs/LINGLING.md`，取自 [Suikann/HuaXia 分支 recall-reminder 的 d4a0603](https://github.com/Suikann/HuaXia/blob/d4a06037337259d6eca3fe352d88a5d4d6d9dc64/docs/LINGLING.md)（發譜函式介面版本 3；每日提醒在公演結束後提醒收回，泠靈 #153；合併後以 HuaXia `main` 為準）。泠靈的 `services/huaxia_client.py` 頂端的常數與 `tests/fake_huaxia.py` 的發譜函式照這份實作，正本改了就同步這份、假 HuaXia 與 `tests/test_huaxia_publish.py`。
 
 # 泠靈依賴說明
 
@@ -139,13 +139,17 @@
 - **收回**公演結束後的曲目：刪掉曲目的所有樂譜登記與檔案，包括網頁上傳的。聲部、曲目、場次與排人都留著，因為出席率由場次掛的曲目加排人算出。
 - 用到的權限是現有的 `score_write`、`part_write`（幹部）與 Storage 的 `scores_delete`。
 
+## 每日提醒：公演結束後提醒收回
+
+HuaXia 的每日提醒（`supabase/functions/daily-reminder`）在曲目的最後一場公演結束後第 7、14、21 天（台北日期），到 Discord 幹部頻道列出還沒收回的曲目。它不經過泠靈，**依 `scores.file_path` 是不是以 `lingling/` 開頭判斷是不是泠靈發的譜**：至少有一筆的曲目才列，份數則連網頁上傳的一起算，因為收回會一起刪。收回後登記已經刪掉，自然不再列出。泠靈標的「不收回」只記在泠靈那邊，HuaXia 不知道，所以決定不收回的曲目最多會被提醒三次。
+
 ## 改了會影響泠靈的事
 
 - 上面表格裡的資料表或欄位改名、刪除、改型別或改意義（例如 `needed` 的記法、`section` 的五組、`ensemble` 的值）。
 - `piece_parts.sort` 的意義（網頁依它由小到大排聲部；分部收在所屬聲部底下，不看 `sort`）。
 - 分部的規則：層數、`parent_id` 的意義、分部能不能有樂譜、有分部的聲部能不能排人、刪聲部連分部一起刪，以及違反時的錯誤代碼 `23514`。
 - `is_officer()` 的名稱或意義；RLS 讓幹部不能寫上面這些表。
-- Storage bucket 名稱、`scores_*` 的權限，或網頁上傳改用 `lingling/` 開頭的路徑。
+- Storage bucket 名稱、`scores_*` 的權限，或網頁上傳改用 `lingling/` 開頭的路徑（每日提醒也依這個開頭判斷）。
 - 發譜函式的輸入或輸出：改了就把 `lingling_publish_version()` 的回傳值加一，舊版泠靈會因此停用發譜而不是寫錯資料。回傳型別要改時先 `drop function` 再建立（`create or replace` 不能改回傳型別）。
 
 要改時到泠靈的 repo 開 issue（<https://github.com/Suikann/ling-ling-suite/issues>），寫明改了什麼、從哪一版起。
