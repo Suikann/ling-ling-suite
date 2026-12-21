@@ -24,7 +24,7 @@ from core.catalog_decisions import Picked, UndecidedChange
 from core.catalog_errors import CatalogError, CatalogErrorKind, CatalogFailure
 from core.catalog_models import OpenedCatalog
 from core.catalog_sync import PlaceWrite, SyncOutcome, WriteSource, place_writes
-from core.catalog_take_in import TakeInReport
+from core.catalog_take_in_report import TakeInReport
 from core.clear_local import ClearPlan
 from core.deposit_revert import LocalProject, RevertChoice, RevertPreview
 from core.launch_env import app_version, current_build

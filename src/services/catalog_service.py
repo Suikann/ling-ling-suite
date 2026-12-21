@@ -113,7 +113,8 @@ from core.catalog_models import (
 from core.catalog_revert import RevertRow, revert_rows
 from core.catalog_pages import CORE_SOURCES
 from core.catalog_register import add_editions, add_score, register_file
-from core.catalog_take_in import FolderRename, NewFolder, TakeInReport, TakenNote, pending_folders, pending_renames
+from core.catalog_folder_todo import FolderRename, NewFolder, pending_folders, pending_renames
+from core.catalog_take_in_report import TakeInReport, TakenNote
 from core.catalog_rows import numbered_models, numbered_records, read_models, read_records
 from core.catalog_sync import (
     CurrentPlace, Decision, ItemReview, PlaceReview, PlaceWrite, SyncField, SyncItem, SyncOutcome, Verdict, WriteSource,

@@ -18,7 +18,7 @@ from core.catalog_decisions import UndecidedChange, UndecidedKind
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_revert import KeepReason, RevertOutcome
 from core.catalog_sync import WriteSource, place_writes
-from core.catalog_take_in import AddedKind
+from core.catalog_take_in_report import AddedKind
 from core.constants import OrchestraType
 from core.models import Headcount, Project
 from services.catalog_service import CatalogService, PendingRegistration

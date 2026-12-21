@@ -18,7 +18,8 @@ from core.catalog_decisions import UndecidedKind
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import EditionFields
 from core.catalog_sync import WriteSource, place_writes
-from core.catalog_take_in import FOLDERS_PAGE, AddedKind, TakenNote
+from core.catalog_folder_todo import FOLDERS_PAGE
+from core.catalog_take_in_report import AddedKind, TakenNote
 from core.constants import OrchestraType
 from core.models import Project
 from services.catalog_service import (

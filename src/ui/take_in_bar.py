@@ -2,7 +2,7 @@
 """
 收進的提示列與「查看」
 
-泠靈把人在譜庫目錄上改的收進譜庫之後（core/catalog_take_in.py 的 TakeInReport），譜庫視窗與主視窗頂端一條藍色提示列
+泠靈把人在譜庫目錄上改的收進譜庫之後（core/catalog_take_in_report.py 的 TakeInReport），譜庫視窗與主視窗頂端一條藍色提示列
 寫出收進幾首新曲目、幾個新版本、幾個新聲部、幾處修改，幾格看不懂、幾列不能刪而放回了、幾處沒有地方收、哪一頁的欄位被移動過或收進時出錯；沒有的不寫，都沒有時隱藏。
 關掉之前又收進的接在一起。按「查看」開對照表，一處一列，分成沒有收的頁、看不懂、沒有地方收、放回、新增、修改幾段；按「關閉」就沒有了，不另外留紀錄。
 判斷不了的改動不在這裡，另有一條提示列（ui/decide_bar.py）。
@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.catalog_decisions import PageSpot
-from core.catalog_take_in import AddedKind, AddedRow, BlockedPage, TakeInReport, TakenNote
+from core.catalog_take_in_report import AddedKind, AddedRow, BlockedPage, TakeInReport, TakenNote
 from core.constants import ALERT_COLORS, INFO_BANNER_STYLE, INFO_COLORS, MUTED_TEXT_COLOR, SUCCESS_COLORS
 from core.locale import t
 from core.log_entry import LogEntry

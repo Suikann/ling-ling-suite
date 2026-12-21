@@ -28,7 +28,7 @@ from core.catalog_errors import CatalogErrorKind
 from core.catalog_decisions import (
     Choice, ChoiceField, Dropped, PageSpot, Picked, PutBack, Removed, Typed, UndecidedChange, UndecidedKind, phrase,
 )
-from core.catalog_take_in import AddedKind, AddedRow, BlockedPage, DiscardedCell, TakeInReport, TakenCell, UnreadCell
+from core.catalog_take_in_report import AddedKind, AddedRow, BlockedPage, DiscardedCell, TakeInReport, TakenCell, UnreadCell
 from core.locale import get_locale, set_locale, t
 from core.models import Headcount
 from services.catalog_service import CatalogService

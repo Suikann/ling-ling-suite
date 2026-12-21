@@ -5,7 +5,8 @@
 PAGES 是全部的頁，依在試算表最前面的順序；曲目總覽、編制與分譜、演出（GLOSSARY.md、ADR 0007）。每一頁是一個 Page：
 欄的定義（PageColumn：欄名、寬度、怎麼呈現）與從程式用的工作表算出每一列的函式。這裡只吃資料、回傳資料：
 頁上的列跟上次寫的差在哪裡、要改哪幾格在 core/catalog_page_compare.py，寫進試算表在 services/catalog_writer.py，
-格式變成 Google 的請求在 services/sheet_requests.py，三處都照 PAGES 做，加一頁只要在這裡加一個 Page。
+格式變成 Google 的請求在 services/sheet_requests.py，三處都照 PAGES 做，不認得個別的頁。加一頁時在三個地方各加一項：
+這裡的 Page、收進怎麼做（core/catalog_take_in.py 的 _TAKERS）與從譜庫移除一列怎麼做（core/catalog_removal.py 的 REMOVALS）。
 曲名的選單取自隱藏的工作表「選單」（SHEET_MENU，曲目編號與顯示文字 CatalogContent.piece_texts），曲目總覽以外的頁曲名也照它寫，
 同名的曲目才分得出來。
 
@@ -60,6 +61,11 @@ class LinkedText:
     text: str = ""
     url: str = ""
     formula: bool = False
+
+    @property
+    def displayed(self) -> str:
+        """告訴人這一格寫什麼時的寫法：連結寫網址（泠靈寫的文字每一格都一樣，看不出差別），其餘是文字"""
+        return self.url or self.text.strip()
 
 
 @dataclass(frozen=True)
@@ -168,12 +174,16 @@ class Page:
         columns: 各欄，依看到的順序；第一欄是主要的那一欄（有內容才算一列資料），第二欄是編號
         rows: 從譜庫內容算出應該有的每一列，依第一次寫入時的順序
         identity: 認得出是哪一筆的欄（鍵）：複製一列來改、編號重複時，先看它們沒改的是原本那筆
+        title_key: 曲名在哪一欄（鍵）
+        record: （一列的格子）→ 告訴人時怎麼寫它是曲目裡的哪一筆；一列是一個版本的（曲目總覽）為 None
         by_piece: 之後新的一列排在同一首曲目的列旁邊；不是時一律接在最後
     """
     title: str
     columns: Tuple[PageColumn, ...]
     rows: Callable[[CatalogContent], List[PageRow]]
     identity: Tuple[str, ...]
+    title_key: str
+    record: Optional[Callable[[Mapping[str, LinkedText]], str]] = None
     by_piece: bool = True
 
     def column(self, key: str) -> PageColumn:
@@ -330,6 +340,16 @@ def _performances_rows(content: CatalogContent) -> List[PageRow]:
     ]
 
 
+def _voice_record(cells: Mapping[str, LinkedText]) -> str:
+    """一首曲目的哪一個聲部：前面寫出頁上寫的版本與樂章"""
+    return " › ".join(text for text in (cells[key].text.strip() for key in ("label", "movement", "voice")) if text)
+
+
+def _performance_record(cells: Mapping[str, LinkedText]) -> str:
+    """一首曲目的哪一場演出：日期，沒有日期時寫場地"""
+    return cells["date"].displayed or cells["venue"].displayed
+
+
 # 算出來的欄，欄名的說明
 _COMPUTED_NOTE = ("泠靈算好的，不在這裡改", "Worked out by Ling Ling Suite; not edited here")
 _SOLE_EDITION_NOTE = ("只有一個版本時留空", "Leave blank when there is only one")
@@ -361,7 +381,7 @@ OVERVIEW = Page(SHEET_OVERVIEW, (
     PageColumn("last_performed", ("上次演出", "Last Performed"), 90, computed=True, centered=True),
     PageColumn("notes", ("備註", "Notes"), 150),
     PageColumn("edition_notes", ("版本備註", "Edition Notes"), 150),
-), _overview_rows, ("title", "composer", "arranger", "distinction", "label"))
+), _overview_rows, ("title", "composer", "arranger", "distinction", "label"), "title")
 
 PARTS_PAGE = Page(SHEET_PARTS_PAGE, (
     PageColumn("piece", ("曲名", "Title"), 190, menu=_PIECE_MENU),
@@ -374,7 +394,7 @@ PARTS_PAGE = Page(SHEET_PARTS_PAGE, (
     ),
     PageColumn("file", ("分譜", "Part"), 100, ("貼上 Drive 檔案的連結", "Paste the link of a Drive file"), linked=True),
     PageColumn("notes", ("備註", "Notes"), 200),
-), _parts_rows, ("piece", "label", "movement", "voice"))
+), _parts_rows, ("piece", "label", "movement", "voice"), "piece", _voice_record)
 
 PERFORMANCES_PAGE = Page(SHEET_PERFORMANCES_PAGE, (
     PageColumn(
@@ -389,7 +409,7 @@ PERFORMANCES_PAGE = Page(SHEET_PERFORMANCES_PAGE, (
     PageColumn("status", ("狀態", "Status"), 80, centered=True, choices=tuple(PERFORMANCE_STATUS_LABELS.values())),
     PageColumn("order", ("節目序", "Program Order"), 70, centered=True),
     PageColumn("notes", ("備註", "Notes"), 200),
-), _performances_rows, ("date", "piece", "label"), by_piece=False)
+), _performances_rows, ("date", "piece", "label"), "piece", _performance_record, by_piece=False)
 
 # 全部的頁，依在試算表最前面的順序
 PAGES: Tuple[Page, ...] = (OVERVIEW, PARTS_PAGE, PERFORMANCES_PAGE)

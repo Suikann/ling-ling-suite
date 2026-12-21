@@ -445,5 +445,6 @@ def _change_record(
 ) -> Dict[str, str]:
     """編制寫入紀錄的一列：不經群組改了一處的一格"""
     return log_record(
-        stamp, operator, source, PlaceWrite("", "", edition_id, movement_id, [], [item]), ItemReview(item, item.old, Verdict.WRITE),
+        stamp, operator, source, PlaceWrite("", "", edition_id, movement_id, [], [item]),
+        ItemReview(item, item.old, Verdict.WRITE),
     )

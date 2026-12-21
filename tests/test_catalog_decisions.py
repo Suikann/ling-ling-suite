@@ -16,7 +16,7 @@ from core.catalog_constants import (
 )
 from core.catalog_decisions import Picked, UndecidedChange, UndecidedKind
 from core.catalog_errors import CatalogError, CatalogErrorKind
-from core.catalog_take_in import AddedKind
+from core.catalog_take_in_report import AddedKind
 from core.constants import OrchestraType
 from core.locale import get_locale, set_locale
 from services.catalog_service import CatalogService
@@ -562,6 +562,18 @@ class TestApplying(DecisionTestCase):
         set_locale("en")
         self.assertEqual(change.choices[0].text.text, "Put it back")
         self.assertEqual(self.settle(Picked(change, 0)), [])
+
+    def test_rows_without_a_name_are_still_the_same_ones_in_another_language(self):
+        for row in ("3", "4"):
+            self.google.sheets.set_cell(SHEET_EDITIONS, f"D{row}", "")
+        self.open()
+        self.type("e2", "難度", "4")
+        self.type("e3", "難度", "5")
+        change = self.only()
+        self.assertEqual(change.choices[1].text.text, "用「未命名版本」那一列的")
+        set_locale("en")
+        self.assertEqual(self.settle(Picked(change, 1)), [])
+        self.assertEqual(self.record(SHEET_PIECES, "p2")["difficulty_level"], "5")
 
     def test_a_failure_or_a_lost_response_at_any_step_ends_the_same_when_sent_again(self):
         reached = 0

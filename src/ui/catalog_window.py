@@ -76,7 +76,7 @@ from core.publish_log import PublishAction, PublishLogEntry, publish_entries
 from core.catalog_numbering import require_numbered
 from core.catalog_performances import stored_performance_date
 from core.catalog_sync import Decision, SyncField, SyncItem, SyncOutcome
-from core.catalog_take_in import TakeInReport
+from core.catalog_take_in_report import TakeInReport
 from core.voice_suggestions import VoiceCandidates
 from services.activity_log import ActivityLog
 from services.catalog_service import (

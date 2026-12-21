@@ -7,7 +7,7 @@
 放回（PutBack）、從譜庫移除（Removed）、編號重複的列裡哪一列是原本的（Original）。照做之後再走一次平常的收進，所以選完之後的檢查、資料夾與紀錄都跟人直接在
 頁上改好一樣，仍不合的照樣再列出。
 
-加一種：在 UndecidedKind 與 KIND_TITLES 各加一項，收那一頁時（core/catalog_take_in.py）以 undecide 交出 UndecidedChange，
+加一種：在 UndecidedKind 與 KIND_TITLES 各加一項，收那一頁時以 Turn.undecide（core/catalog_take_in_turn.py）交出 UndecidedChange，
 選擇由上面的步驟組成。「從譜庫移除」每一頁移除的東西不同，在 core/catalog_removal.py 各有一個做法。
 
 從列出到選好之間頁或譜庫可能又變了：寫入前重新比對，人看到的（situation）完全相同時才照做，不同的重新列出。

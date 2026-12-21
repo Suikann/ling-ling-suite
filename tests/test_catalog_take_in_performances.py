@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core.catalog_constants import SHEET_EDITIONS, SHEET_HEADERS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES
 from core.catalog_decisions import UndecidedKind
 from core.catalog_errors import CatalogError, CatalogErrorKind
-from core.catalog_take_in import AddedKind
+from core.catalog_take_in_report import AddedKind
 from test_catalog_decisions import DecisionTestCase, pick
 from test_catalog_link import records
 from test_catalog_other_pages import PERFORMANCES_COLUMNS
