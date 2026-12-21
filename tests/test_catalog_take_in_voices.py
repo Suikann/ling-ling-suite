@@ -839,6 +839,53 @@ class TestVoiceFailures(NewVoicesTestCase):
         self.assertGreater(reached, 4)
 
 
+class TestDeletedByAnOlderVersion(VoicesTestCase):
+    """人在頁上打了字，舊版泠靈把那一筆從譜庫刪掉：那一列拿掉，打的字列在「查看」，不會悄悄不見"""
+
+    def discarded(self) -> list:
+        """通知過的、沒地方收的：（曲目，哪一筆，欄，原本，打的字）"""
+        return [
+            (cell.spot.title, cell.spot.record, cell.spot.column, cell.old, cell.typed)
+            for report in self.reports for cell in report.discarded
+        ]
+
+    def delete(self, sheet: str, record_id: str) -> None:
+        """舊版泠靈刪掉程式用的工作表的一列"""
+        rows = self.google.sheets.rows(sheet)
+        self.google.sheets.remove_row(sheet, next(n for n, row in enumerate(rows, start=1) if row[0] == record_id))
+
+    def test_what_was_typed_on_a_replaced_voice_is_listed(self):
+        self.type_voice("t2", "人數", "6-8")
+        self.type_voice("t2", "備註", "請借二胡弓")
+        self.type_voice("t2", "分譜", "")
+        self.delete(SHEET_PARTS, "t2")
+        add_row(self.google, SHEET_PARTS, id="t9", edition_id="e1", instrument_name="柳琴", sort_order="2", headcount_min="1")
+        self.open()
+        self.assertEqual(self.discarded(), [
+            ("花好月圓", "琵琶", "人數", "1", "6-8"), ("花好月圓", "琵琶", "備註", "", "請借二胡弓"),
+        ])
+        self.assertNotIn("t2", [row["編號"] for row in self.voices_page()])
+        writes = len(self.google.sheets.writes)
+        self.open()
+        self.assertEqual((len(self.google.sheets.writes), len(self.discarded())), (writes, 2))
+
+    def test_what_was_typed_on_a_deleted_piece_is_listed_even_when_the_language_is_changed_first(self):
+        self.type("e1", "備註", "重要：下學期要演")
+        self.delete(SHEET_PIECES, "p1")
+        self.delete(SHEET_EDITIONS, "e1")
+        self.catalog.set_header_locale("en")
+        self.catalog.set_header_locale("zh_TW")
+        self.assertEqual(self.discarded(), [])
+        self.catalog.update_piece("p2", {"notes": "適合迎新"})
+        self.assertEqual(self.discarded(), [("花好月圓", "", "備註", "", "重要：下學期要演")])
+        self.assertEqual({row["曲名"] for row in self.page()}, {"山村組曲"})
+
+    def test_a_piece_deleted_in_ling_ling_is_not_a_loss(self):
+        self.type("e1", "備註", "重要")
+        self.catalog.delete_piece("p1")
+        self.assertEqual(self.discarded(), [])
+
+
 class TestPlannedBeforeRenaming(VoicesTestCase):
     """讀出來、規劃好之後，人在頁上改了聲部名稱"""
 

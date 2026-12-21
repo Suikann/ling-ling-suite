@@ -398,6 +398,7 @@ class _PageUpdates:
                     self.found.registered_on(page), self.found.restored_on(page),
                 )
                 self.found.settle(page, changes.settled, {row.id for row in wanted})
+                self.found.discard(page, changes.discarded, wanted, locale)
                 self._add(page, changes)
                 shown = [cell.text for cell in grid[0]] if grid else []
                 if shown[:len(header)] != [name.text for name in header]:

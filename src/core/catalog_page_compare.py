@@ -177,6 +177,14 @@ def as_added(row: ShownRow) -> ShownRow:
     return replace(row, id=added_row_id(row.number), copied=row.id)
 
 
+@dataclass(frozen=True)
+class LostCell:
+    """人改過、那一列卻要刪掉的一格：那一列的頁面紀錄（上次寫的內容）、哪一欄與人打的內容"""
+    record: PageRecord
+    column: PageColumn
+    typed: LinkedText
+
+
 @dataclass
 class PageChanges:
     """讓頁跟譜庫一致要做的改動，列號都以讀到的為準
@@ -188,6 +196,7 @@ class PageChanges:
         deletes: 要刪掉的列號（那筆已經不在譜庫）
         records: 改完之後這一頁的全部頁面紀錄
         marks: 要標紅底或恢復底色的格子：（列號，從 0 起算的欄號，要不要標）
+        discarded: 要刪掉的列裡，人改過、沒有地方收的格子（那筆被舊版泠靈從譜庫刪掉了）
         settled: 收進之後譜庫還是那個值的格子；不在裡面的在同一次寫入裡又被改成別的值，人改的原樣留在頁上
     """
     cells: List[Tuple[int, int, PageCell]] = field(default_factory=list)
@@ -196,6 +205,7 @@ class PageChanges:
     deletes: List[int] = field(default_factory=list)
     records: List[PageRecord] = field(default_factory=list)
     marks: List[Tuple[int, int, bool]] = field(default_factory=list)
+    discarded: List["LostCell"] = field(default_factory=list)
     settled: Set[CellKey] = field(default_factory=set)
 
 
@@ -386,6 +396,7 @@ class PageReading:
             *(row.shown.number for row in registered.values() if row.shown.number not in kept), *self._dropped,
         ])
         self._settle_replaced(changes, wanted, taken or {})
+        self._list_discarded(changes, took_in=unreadable is not None)
         self._write_typed(changes)
         self._place_new_rows(changes, wanted, shown_for, fresh)
         self._keep_one_row(changes)
@@ -400,6 +411,24 @@ class PageReading:
             (row_id, key) for (row_id, key), cell in taken.items() if row_id in gone and row_id in heirs
             and cell_identity(columns[key], heirs[row_id].cells[key]) == cell_identity(columns[key], cell)
         }
+
+    def _list_discarded(self, changes: PageChanges, took_in: bool) -> None:
+        """要刪掉的列裡人改過、沒有收進的格子；這次沒有收進時沒有人會看到，那一列連同頁面紀錄先留著，下次收進時再刪"""
+        for row in list(self.rows.values()):
+            record = self._records.get(row.id)
+            if record is None or row.number not in changes.deletes:
+                continue
+            lost = [
+                LostCell(record, column, row.cells[column.key]) for column in editable_columns(self._page)
+                if row.cells[column.key] != LinkedText() and (row.id, column.key) not in changes.settled
+                and record.cells.get(column.key) is not None
+                and cell_identity(column, row.cells[column.key]) != cell_identity(column, record.cells[column.key])
+            ]
+            if lost and not took_in:
+                changes.deletes.remove(row.number)
+                changes.records.append(record)
+            elif lost:
+                changes.discarded += lost
 
     def _write_typed(self, changes: PageChanges) -> None:
         """替人打的字寫回頁上；之後又改成譜庫的寫法的，與要刪掉的列不寫"""

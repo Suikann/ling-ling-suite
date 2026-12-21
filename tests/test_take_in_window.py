@@ -28,7 +28,7 @@ from core.catalog_errors import CatalogErrorKind
 from core.catalog_decisions import (
     Choice, ChoiceField, Dropped, PageSpot, Picked, PutBack, Removed, Typed, UndecidedChange, UndecidedKind, phrase,
 )
-from core.catalog_take_in import AddedKind, AddedRow, BlockedPage, TakeInReport, TakenCell, UnreadCell
+from core.catalog_take_in import AddedKind, AddedRow, BlockedPage, DiscardedCell, TakeInReport, TakenCell, UnreadCell
 from core.locale import get_locale, set_locale, t
 from core.models import Headcount
 from services.catalog_service import CatalogService
@@ -214,6 +214,14 @@ class TestNotice(unittest.TestCase):
     def test_a_page_with_moved_columns_says_which_and_why(self):
         report = TakeInReport(blocked=(BlockedPage(SHEET_OVERVIEW, "作曲家", "D", "C"),))
         self.assertEqual(notice_text(report), "「曲目總覽」沒有收也沒有更新：「作曲家」在 D 欄，請移回 C 欄。")
+
+    def test_edits_of_something_that_is_gone_are_told_and_listed(self):
+        bar = TakeInBar(lambda: None)
+        bar.show_report(TakeInReport(discarded=(DiscardedCell(self.SPOT, "4", "3"),)))
+        self.assertEqual(bar.message.text(), "1 處改動沒有收：那一筆已經不在譜庫。")
+        self.assertEqual(viewed(bar), [
+            ["那一筆已經不在譜庫，沒有收（1）", "", "", "", ""], ["曲目總覽", "花好月圓", "難度", "3", "4"],
+        ])
 
     def test_what_is_taken_in_before_closing_adds_up_and_closing_starts_over(self):
         bar = TakeInBar(lambda: None)

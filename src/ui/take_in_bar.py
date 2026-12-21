@@ -3,8 +3,8 @@
 收進的提示列與「查看」
 
 泠靈把人在譜庫目錄上改的收進譜庫之後（core/catalog_take_in.py 的 TakeInReport），譜庫視窗與主視窗頂端一條藍色提示列
-寫出收進幾首新曲目、幾個新版本、幾個新聲部、幾處修改，幾格看不懂、幾列不能刪而放回了、哪一頁的欄位被移動過或收進時出錯；沒有的不寫，都沒有時隱藏。
-關掉之前又收進的接在一起。按「查看」開對照表，一處一列，分成沒有收的頁、看不懂、放回、新增、修改幾段；按「關閉」就沒有了，不另外留紀錄。
+寫出收進幾首新曲目、幾個新版本、幾個新聲部、幾處修改，幾格看不懂、幾列不能刪而放回了、幾處沒有地方收、哪一頁的欄位被移動過或收進時出錯；沒有的不寫，都沒有時隱藏。
+關掉之前又收進的接在一起。按「查看」開對照表，一處一列，分成沒有收的頁、看不懂、沒有地方收、放回、新增、修改幾段；按「關閉」就沒有了，不另外留紀錄。
 判斷不了的改動不在這裡，另有一條提示列（ui/decide_bar.py）。
 
 使用範例：
@@ -56,6 +56,8 @@ def notice_text(report: TakeInReport) -> str:
     sentences = [t("take_in.taken", items=t("take_in.separator").join(taken))] if taken else []
     if report.unread:
         sentences.append(t("take_in.unread", count=len(report.unread)))
+    if report.discarded:
+        sentences.append(t("take_in.discarded", count=len(report.discarded)))
     if report.restored:
         sentences.append(t("take_in.restored", count=len(report.restored)))
     sentences += [t("take_in.blocked", page=blocked.page, reason=_blocked_reason(blocked)) for blocked in report.blocked]
@@ -127,7 +129,7 @@ class TakeInBar(QFrame):
 
 
 class TakeInDialog(QDialog):
-    """「查看」：收進的對照表，一處一列；沒有收的（欄位被移動過或出錯的頁、看不懂的值、不能刪的列）排在前面"""
+    """「查看」：收進的對照表，一處一列；沒有收的（欄位被移動過或出錯的頁、看不懂的值、那一筆已經不在譜庫的、不能刪的列）排在前面"""
 
     def __init__(self, report: TakeInReport, open_spreadsheet: Callable[[], None], parent: Optional[QWidget] = None):
         """
@@ -182,6 +184,9 @@ class TakeInDialog(QDialog):
                 *_place(cell.spot), t("take_in.kept", value=cell.kept) if cell.kept else t("catalog.list.blank"),
                 t("take_in.typed", value=typed, hint=hint) if hint else typed,
             ], new_color=red)
+        self._band("take_in.band.discarded", len(report.discarded), ALERT_COLORS)
+        for lost in report.discarded:
+            self._add([*_place(lost.spot), lost.old or t("catalog.list.blank"), lost.typed], new_color=red)
         self._band("take_in.band.restored", len(report.restored), ALERT_COLORS)
         for restored in report.restored:
             self._add([*_place(restored.spot), "", restored.reason.text], new_color=red)

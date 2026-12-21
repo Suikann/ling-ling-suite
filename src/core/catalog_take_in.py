@@ -57,7 +57,7 @@ from core.catalog_errors import exception_message
 from core.catalog_models import Composer, DriveFile, Edition, Part, Performance, Piece, active_edition, sort_order_key
 from core.catalog_numbering import is_numbered
 from core.catalog_page_compare import (
-    CellChange, CellKey, PageReading, PageRecord, RegisteredRow, ShownRow, as_added, cell_identity, compare_cell,
+    CellChange, CellKey, LostCell, PageReading, PageRecord, RegisteredRow, ShownRow, as_added, cell_identity, compare_cell,
     editable_columns,
 )
 from core.catalog_pages import (
@@ -175,6 +175,20 @@ class RestoredRow:
 
 
 @dataclass(frozen=True)
+class DiscardedCell:
+    """人改過、沒有地方收的一格：那一筆已經不在譜庫（舊版泠靈刪掉了），頁上那一列也跟著刪掉
+
+    Attributes:
+        spot: 哪一處，照上次寫進頁的內容
+        typed: 人打的字
+        old: 上次寫的
+    """
+    spot: PageSpot
+    typed: str
+    old: str
+
+
+@dataclass(frozen=True)
 class BlockedPage:
     """欄位被移動過的一頁：不收也不寫
 
@@ -220,6 +234,7 @@ class TakeInReport:
         blocked: 整頁不收的頁
         restored: 不能刪、直接放回的列
         failed: 收進時程式出錯、這次不收的頁
+        discarded: 那一筆已經不在譜庫、沒有地方收的
         relisted: undecided 裡有幾處是人選好了、寫入前卻又變了，沒有照做的
     """
     taken: Tuple[TakenCell, ...] = ()
@@ -229,12 +244,14 @@ class TakeInReport:
     blocked: Tuple[BlockedPage, ...] = ()
     restored: Tuple[RestoredRow, ...] = ()
     failed: Tuple[FailedPage, ...] = ()
+    discarded: Tuple[DiscardedCell, ...] = ()
     relisted: int = 0
 
     def __bool__(self) -> bool:
         """有沒有要讓人看到的"""
         return bool(
             self.taken or self.added or self.unread or self.undecided or self.blocked or self.restored or self.failed
+            or self.discarded
         )
 
     def only_new(self) -> "TakeInReport":
@@ -251,7 +268,7 @@ class TakeInReport:
         )
         return TakeInReport(
             self.taken + later.taken, self.added + later.added, unread + later.unread, later.undecided, later.blocked,
-            self.restored + later.restored, later.failed,
+            self.restored + later.restored, later.failed, self.discarded + later.discarded,
         )
 
 
@@ -308,6 +325,9 @@ class TakeIn:
     blocked: List[BlockedPage] = field(default_factory=list)
     restored: List[RestoredRow] = field(default_factory=list)
     failed: List[FailedPage] = field(default_factory=list)
+    discarded: List[DiscardedCell] = field(default_factory=list)
+    # 頁的名稱 → 收進時在譜庫裡的每一列（編號）
+    known: Dict[str, Set[str]] = field(default_factory=dict)
     accepted: Dict[str, Dict[CellKey, LinkedText]] = field(default_factory=dict)
     registered: Dict[str, Dict[str, RegisteredRow]] = field(default_factory=dict)
     renames: List[FolderRename] = field(default_factory=list)
@@ -350,6 +370,35 @@ class TakeIn:
             if cell.spot.page != page.title or (cell.spot.row_id, cell.spot.key) in settled
         ]
 
+    def discard(self, page: Page, lost: Sequence[LostCell], wanted: Sequence[PageRow], locale: str) -> None:
+        """記下一頁裡沒有地方收的格子；那一筆已經不在譜庫，所以照上次寫進頁的內容寫是哪一筆
+
+        收進時還在、在同一次寫入裡被泠靈刪掉的不算：人自己刪的。還沒有版本的曲目那一列換成第一個版本的那一列時，
+        曲目還在，沒收進的照樣列。
+
+        Args:
+            page: 哪一頁
+            lost: 要刪掉的列裡沒收進的格子
+            wanted: 這次寫入之後頁上應該有的每一列
+            locale: 譜庫目錄的欄位語言
+        """
+        pieces = {row.piece_id for row in wanted}
+        lost = [
+            cell for cell in lost
+            if cell.record.id not in self.known.get(page.title, ()) or cell.record.id == cell.record.piece_id in pieces
+        ]
+        record_text = _RECORDS.get(page.title, lambda cells: _displayed(cells["label"]))
+        for cell in lost:
+            last = {column.key: cell.record.cells.get(column.key) or LinkedText() for column in page.columns}
+            self.discarded.append(DiscardedCell(
+                PageSpot(
+                    page.title, cell.record.id, cell.column.key, cell.record.piece_id,
+                    _displayed(last["title"] if "title" in last else last["piece"]), record_text(last),
+                    cell.column.names[_language(locale)],
+                ),
+                _displayed(cell.typed), _displayed(last[cell.column.key]),
+            ))
+
     def list_undecided(self, after: CatalogContent) -> None:
         """全部的頁都收完了：寫出判斷不了的每一處；after 是收進之後的譜庫內容"""
         for page, describe in self.waiting:
@@ -364,6 +413,7 @@ class TakeIn:
         return TakeInReport(
             tuple(self.taken), tuple(self.added), tuple(self.unread), tuple(self.undecided), tuple(self.blocked),
             tuple(self.restored), tuple({page.page: page for page in self.failed}.values()),
+            tuple(self.discarded),
             sum(decision.change.place in places for decision in stale),
         )
 
@@ -486,6 +536,7 @@ def take_in_page(
     taker = _TAKERS.get(page.title)
     if taker is not None:
         turn = _Turn(page, reading, edits, look_up, found)
+        found.known[page.title] = {row.id for row in turn.before}
         turn.ask_about_originals()
         taker(turn)
 
