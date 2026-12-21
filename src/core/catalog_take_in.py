@@ -1,0 +1,719 @@
+# -*- coding: utf-8 -*-
+"""
+收進：把人直接在給人看的頁上改的格子讀進譜庫（GLOSSARY.md 的「收進」、ADR 0007）
+
+寫入出口（services/catalog_writer.py）每次寫入前對每一頁呼叫 take_in_page：以三方比對（core/catalog_page_compare.py）
+找出人改過的格子，走跟泠靈裡編輯相同的規則，把改動放進同一次寫入（SheetEdits），所以收進與頁的更新全成或全不成。
+這裡只吃資料、回傳資料；貼上的連結是不是讀得到的資料夾由呼叫端查（is_folder）。
+
+一次收進的結果是 TakeIn：
+
+- report：要讓人看到的（TakeInReport）。收進的修改、新增的列、看不懂的值、判斷不了的改動、欄位被移動過而整頁不收的頁。
+  每一種都只寫頁、哪一筆與欄，不管是哪一頁
+- accepted：收進了的格子與收進之後譜庫的內容，交給 PageReading.changes 更新頁與頁面紀錄
+- renames：名稱要跟著改的資料夾；Drive 不在試算表的請求裡，先跟著收進一起記在頁面紀錄工作表（RENAMES_PAGE），
+  改好才刪掉那筆，回應沒收到或中途斷線時下次接著改
+
+每一頁怎麼收在 _TAKERS：頁的名稱 → 收這一頁的函式；沒有的頁照樣比對、更新，人改的原樣留在頁上。
+收不收得進看的是全部的改動放在一起之後的樣子，依譜庫的順序，不看列在頁上的順序，排序過的頁結果相同。
+
+使用範例：
+    from core.catalog_take_in import TakeIn, misplaced_column, take_in_page
+    found = TakeIn()
+    blocked = misplaced_column(OVERVIEW, grid, records, locale)   # 欄位被移動過時不收也不寫這一頁
+    take_in_page(OVERVIEW, reading, batch, is_folder, found)
+    changes = reading.changes(OVERVIEW.rows(content), found.accepted_on(OVERVIEW), found.unread_on(OVERVIEW))
+"""
+import json
+from dataclasses import dataclass, field, replace
+from enum import Enum
+from typing import Callable, Dict, Hashable, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+
+from core.catalog_constants import (
+    SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_INSTRUMENTATION_LOG, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PIECES,
+)
+from core.catalog_display import (
+    composer_name, composer_named, edition_folder_name, edition_names, indistinct_piece, link_edition_text,
+    piece_folder_name, text_key,
+)
+from core.catalog_durations import write_duration
+from core.catalog_edits import SheetEdits
+from core.catalog_models import Composer, Edition, Piece, active_edition
+from core.catalog_numbering import is_numbered
+from core.catalog_page_compare import (
+    CellChange, CellKey, PageReading, PageRecord, ShownRow, cell_identity, compare_cell, editable_columns,
+)
+from core.catalog_pages import CatalogContent, LinkedText, Page, PageColumn, PageRow, drive_id_of
+from core.catalog_rows import numbered_models, read_models
+from core.catalog_sync import WriteSource, duration_log_record
+from core.constants import LOCALE_EN
+from core.log_entry import now_text
+from core.models import parse_duration
+
+# 頁面紀錄工作表的「頁」欄裡，記著還沒跟著改名的資料夾的列（不是頁的名稱）
+RENAMES_PAGE = "資料夾改名"
+
+
+# --- 要讓人看到的 ---
+
+
+@dataclass(frozen=True)
+class PageSpot:
+    """頁上的一處：「查看」的頁、哪一筆與欄
+
+    Attributes:
+        page: 頁的名稱
+        row_id: 頁上那一列的編號
+        key: 欄的鍵；整列時為空字串
+        piece_id: 屬於哪首曲目
+        title: 曲目的顯示文字
+        record: 曲目裡的哪一筆（例如版本）；不必分時為空字串
+        column: 欄名，照譜庫目錄的欄位語言（跟試算表上看到的一樣）；整列時為空字串
+    """
+    page: str
+    row_id: str
+    key: str
+    piece_id: str
+    title: str
+    record: str = ""
+    column: str = ""
+
+    @property
+    def cell(self) -> Tuple[str, str, str]:
+        """哪一頁的哪一格（曲目改了名稱也認得）"""
+        return self.page, self.row_id, self.key
+
+
+class TakenNote(Enum):
+    """收進一處修改時連帶做的事"""
+    FOLDER_RENAMED = "folder_renamed"    # Drive 資料夾一起改名
+    COMPOSER_ADDED = "composer_added"    # 新增作曲家
+
+
+@dataclass(frozen=True)
+class TakenCell:
+    """收進的一處修改
+
+    Attributes:
+        spot: 哪一處
+        old: 原值
+        new: 新值（譜庫的寫法）
+        notes: 連帶做的事
+        folder_of: 資料夾名稱可能因此改變的曲目或版本的編號；不會時為空字串
+    """
+    spot: PageSpot
+    old: str
+    new: str
+    notes: Tuple[TakenNote, ...] = ()
+    folder_of: str = ""
+
+
+class AddedKind(Enum):
+    """收進的一列是什麼"""
+    PIECE = "piece"        # 新曲目
+    EDITION = "edition"    # 既有曲目的新版本
+
+
+@dataclass(frozen=True)
+class AddedRow:
+    """收進的一列：spot 是哪一列，text 是填了哪些欄、資料夾怎麼來的"""
+    spot: PageSpot
+    kind: AddedKind
+    text: str = ""
+
+
+@dataclass(frozen=True)
+class UnreadCell:
+    """看不懂、沒有收的一格
+
+    Attributes:
+        spot: 哪一處
+        typed: 人打的字
+        kept: 譜庫沿用的值
+        hint: 該怎麼寫（欄名的說明，照譜庫目錄的欄位語言）；沒有說明時為空字串
+        formula: 這一格是公式
+        new: 這次才看到（還沒標過紅底）
+    """
+    spot: PageSpot
+    typed: str
+    kept: str
+    hint: str = ""
+    formula: bool = False
+    new: bool = True
+
+
+class UndecidedKind(Enum):
+    """判斷不了的種類"""
+    INDISTINCT = "indistinct"        # 改完跟另一首曲目分不出來
+    EDITION_NAME = "edition_name"    # 曲目有兩個以上版本，改完沒有名稱或同名
+    FOLDER = "folder"                # 資料夾連結讀不到，或已經是別的版本的資料夾
+    BOTH_CHANGED = "both_changed"    # 同一格在頁上與譜庫改成不同的值（或不知道上次寫的是什麼）
+    ROWS_DIFFER = "rows_differ"      # 同一首曲目的幾列改成不同的值
+    EMPTIED = "emptied"              # 整列的內容都清掉了
+
+
+@dataclass(frozen=True)
+class UndecidedChange:
+    """判斷不了的一處改動：不收，原樣留在頁上，下次再列出"""
+    spot: PageSpot
+    kind: UndecidedKind
+
+
+@dataclass(frozen=True)
+class BlockedPage:
+    """欄位被移動過的一頁：不收也不寫
+
+    Attributes:
+        page: 頁的名稱
+        column: 不在自己位置上的欄名（試算表上看到的）
+        found: 它現在在哪一欄（欄位字母）；整欄不見時為空字串
+        expected: 它應該在哪一欄
+    """
+    page: str
+    column: str
+    found: str
+    expected: str
+
+
+@dataclass(frozen=True)
+class TakeInReport:
+    """一次收進要讓人看到的，不分是哪一頁"""
+    taken: Tuple[TakenCell, ...] = ()
+    added: Tuple[AddedRow, ...] = ()
+    unread: Tuple[UnreadCell, ...] = ()
+    undecided: Tuple[UndecidedChange, ...] = ()
+    blocked: Tuple[BlockedPage, ...] = ()
+
+    def __bool__(self) -> bool:
+        """有沒有要讓人看到的"""
+        return bool(self.taken or self.added or self.unread or self.undecided or self.blocked)
+
+    def only_new(self) -> "TakeInReport":
+        """拿掉之前就看過的：已經標過紅底的看不懂的值，與還沒決定的改動（打開譜庫時才再列出）"""
+        return replace(self, unread=tuple(cell for cell in self.unread if cell.new), undecided=())
+
+    def followed_by(self, later: "TakeInReport") -> "TakeInReport":
+        """接著又收進了 later：收進的接在後面，其餘以 later 看到的為準（同一處不列兩次）"""
+        seen = {cell.spot.cell for cell in later.unread} | {cell.spot.cell for cell in later.taken}
+        return TakeInReport(
+            self.taken + later.taken, self.added + later.added,
+            tuple(cell for cell in self.unread if cell.spot.cell not in seen) + later.unread, later.undecided, later.blocked,
+        )
+
+
+# --- 一次收進 ---
+
+
+@dataclass(frozen=True)
+class FolderRename:
+    """名稱要跟著改的資料夾：改名前先記下，改好才刪掉
+
+    Attributes:
+        target_id: 曲目或版本的編號
+        piece_id: 屬於哪首曲目；跟 target_id 相同時改的是曲目資料夾，否則是版本資料夾
+        names: 照收進之前的資料取的名稱；資料夾還叫其中一個時才改成現在的資料取的名稱（人取的名稱不動）
+    """
+    target_id: str
+    piece_id: str
+    names: Tuple[str, ...]
+
+    def content(self) -> str:
+        """寫進頁面紀錄內容欄的 JSON"""
+        return json.dumps(list(self.names), ensure_ascii=False, separators=(",", ":"))
+
+
+@dataclass
+class TakeIn:
+    """一次寫入裡收進的全部，各頁依序加進來（見模組說明）"""
+    taken: List[TakenCell] = field(default_factory=list)
+    added: List[AddedRow] = field(default_factory=list)
+    unread: List[UnreadCell] = field(default_factory=list)
+    undecided: List[UndecidedChange] = field(default_factory=list)
+    blocked: List[BlockedPage] = field(default_factory=list)
+    accepted: Dict[str, Dict[CellKey, LinkedText]] = field(default_factory=dict)
+    renames: List[FolderRename] = field(default_factory=list)
+
+    @property
+    def changes_page(self) -> bool:
+        """頁要不要跟著改：有收進的，或有還沒標紅底的看不懂的值"""
+        return any(self.accepted.values()) or any(cell.new for cell in self.unread)
+
+    def accepted_on(self, page: Page) -> Dict[CellKey, LinkedText]:
+        """一頁裡收進的格子（編號是頁上讀到的）與收進之後譜庫的內容"""
+        return self.accepted.setdefault(page.title, {})
+
+    def unread_on(self, page: Page) -> Set[CellKey]:
+        """一頁裡看不懂的格子"""
+        return {(cell.spot.row_id, cell.spot.key) for cell in self.unread if cell.spot.page == page.title}
+
+    def settle(self, page: Page, settled: Set[CellKey]) -> None:
+        """只留下真的收進了的：同一次寫入裡又被泠靈改成別的值的（不在 settled 裡），不說收進了"""
+        self.taken = [
+            cell for cell in self.taken
+            if cell.spot.page != page.title or (cell.spot.row_id, cell.spot.key) in settled
+        ]
+
+    def report(self) -> TakeInReport:
+        """要讓人看到的"""
+        return TakeInReport(
+            tuple(self.taken), tuple(self.added), tuple(self.unread), tuple(self.undecided), tuple(self.blocked),
+        )
+
+
+def pending_renames(rows: Iterable[Sequence[str]]) -> List[FolderRename]:
+    """頁面紀錄工作表的列（編號、頁、曲目編號、內容）裡，還沒跟著改名的資料夾；內容看不懂的不要"""
+    found = []
+    for row in rows:
+        if len(row) < 4 or row[1] != RENAMES_PAGE:
+            continue
+        try:
+            names = tuple(str(name) for name in json.loads(row[3]))
+        except (ValueError, TypeError):
+            names = ()
+        found.append(FolderRename(row[0], row[2], names))
+    return found
+
+
+def record_renames(edits: SheetEdits, renames: Sequence[FolderRename]) -> None:
+    """把要跟著改名的資料夾記進頁面紀錄工作表；上次還沒改好的同一個資料夾，兩次的舊名稱都留著"""
+    rows = edits.tables.get(SHEET_PAGE_RECORD, [])
+    numbers = {row[0]: number for number, row in enumerate(rows, start=1) if len(row) > 1 and row[1] == RENAMES_PAGE}
+    earlier = {rename.target_id: rename.names for rename in pending_renames(rows)}
+    for rename in renames:
+        merged = replace(rename, names=tuple(dict.fromkeys(earlier.get(rename.target_id, ()) + rename.names)))
+        if rename.target_id in numbers:
+            edits.set(SHEET_PAGE_RECORD, numbers[rename.target_id], "content", merged.content())
+        else:
+            edits.add(SHEET_PAGE_RECORD, {
+                "id": rename.target_id, "page": RENAMES_PAGE, "piece_id": rename.piece_id, "content": merged.content(),
+            })
+
+
+def misplaced_column(
+    page: Page, grid: Sequence[Sequence[LinkedText]], records: Sequence[PageRecord], locale: str,
+) -> Optional[BlockedPage]:
+    """頁上的欄被移動、插入或刪掉了沒有：照位置讀會讀成別的欄，整頁不收也不寫
+
+    認得的欄名（中文或英文）出現在別的欄的位置就是移動過；改成不認得的字照舊依位置讀寫。一欄的欄名與內容都空了、
+    上次卻寫過內容，是那一欄（通常是最後一欄）被刪掉，照空白收進會把那一欄全部清掉。
+
+    Args:
+        page: 哪一頁
+        grid: 頁上讀到的列（含欄名列）
+        records: 這一頁的頁面紀錄
+        locale: 譜庫目錄的欄位語言
+
+    Returns:
+        哪一欄不在自己的位置；都在時為 None
+    """
+    places = {name: index for index, column in enumerate(page.columns) for name in column.names}
+    header = [cell.text.strip() for cell in grid[0]] if grid else []
+    for index, name in enumerate(header):
+        if places.get(name, index) != index:
+            return BlockedPage(page.title, name, column_letter(index), column_letter(places[name]))
+    if not any(header):
+        return None
+    for index, column in enumerate(page.columns):
+        if any(index < len(row) and row[index] != LinkedText() for row in grid):
+            continue
+        if any(record.cells.get(column.key) not in (None, LinkedText()) for record in records):
+            return BlockedPage(page.title, column.names[_language(locale)], "", column_letter(index))
+    return None
+
+
+def column_letter(index: int) -> str:
+    """從 0 起算的欄號轉成欄位字母（0 → A、26 → AA）"""
+    letters = ""
+    index += 1
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        letters = chr(ord("A") + remainder) + letters
+    return letters
+
+
+def take_in_page(
+    page: Page, reading: PageReading, edits: SheetEdits, is_folder: Callable[[str], bool], found: TakeIn,
+) -> None:
+    """收進一頁上人改過的格子：改動放進 edits（之後 edits.tables 就是收進之後的內容），結果加進 found
+
+    Args:
+        page: 哪一頁
+        reading: 讀到的這一頁
+        edits: 這次寫入；頁的內容要的工作表都讀了全部的欄
+        is_folder: 一個 Drive ID 是不是譜庫帳號讀得到、不在垃圾桶裡的資料夾
+        found: 結果
+    """
+    taker = _TAKERS.get(page.title)
+    if taker is not None:
+        taker(_Turn(page, reading, edits, is_folder, found))
+
+
+@dataclass(frozen=True)
+class _Edit:
+    """人改過、看得懂的一格：頁上應該有的那一列、頁上讀到的那一列、哪一欄、讀出的值，與譜庫是不是也改過"""
+    row: PageRow
+    shown: ShownRow
+    column: PageColumn
+    value: object
+    clash: bool
+
+
+class _Turn:
+    """收進一頁時共用的部分：讀出人改過的格子、同一筆在幾列的改動合成一個，與記下結果"""
+
+    def __init__(
+        self, page: Page, reading: PageReading, edits: SheetEdits, is_folder: Callable[[str], bool], found: TakeIn,
+    ):
+        self.page = page
+        self.edits = edits
+        self.is_folder = is_folder
+        self.found = found
+        self.content = CatalogContent(edits.tables, edits.locale)
+        # 收進之前頁上應該有的每一列，依譜庫的順序
+        self.before: List[PageRow] = page.rows(self.content)
+        self._reading = reading
+        self._shown = reading.shown_for(self.before)
+        # 收進之後的內容與它的每一列（accept 用；每一處修改都是同一份內容，只算一次）
+        self._after: Optional[Tuple[CatalogContent, Dict[str, PageRow]]] = None
+
+    def edited(self, readers: Mapping[str, Callable[[LinkedText], object]]) -> List[_Edit]:
+        """人改過、看得懂的格子，依譜庫的順序；看不懂的記進結果，整列的內容都清掉的那一列不收
+
+        Args:
+            readers: 欄的鍵 → 把一格讀成值的函式，看不懂時丟出 ValueError；沒給的欄是去掉前後空白的文字
+        """
+        found: List[_Edit] = []
+        columns = editable_columns(self.page)
+        for row in self.before:
+            shown = self._shown[row.id]
+            if shown is None:
+                continue
+            if all(shown.cells[column.key] == LinkedText() for column in columns):
+                self.undecided(UndecidedKind.EMPTIED, row, shown)
+                continue
+            record = self._reading.record_of(shown.id)
+            for column in columns:
+                cell = shown.cells[column.key]
+                last = record.cells.get(column.key) if record else None
+                change = compare_cell(column, cell, last, row.cells[column.key])
+                if change in (CellChange.NONE, CellChange.CATALOG):
+                    continue
+                try:
+                    if cell.formula:
+                        raise ValueError(f"a formula: {cell.text}")
+                    value = readers.get(column.key, _text)(cell)
+                except ValueError:
+                    self.found.unread.append(UnreadCell(
+                        self.spot(row, shown, column), _displayed(cell), _displayed(row.cells[column.key]),
+                        column.notes[_language(self.content.locale)] if column.notes else "", cell.formula,
+                        record is None or column.key not in record.marked,
+                    ))
+                    continue
+                found.append(_Edit(row, shown, column, value, change is CellChange.BOTH))
+        return found
+
+    def agreed(self, edits: Iterable[_Edit], owner_of: Callable[[_Edit], str]) -> Dict[Tuple[str, str], List[_Edit]]:
+        """同一筆的同一欄（在幾列都有）合成一個改動：（哪一筆，欄的鍵）→ 改了它的每一格，值都相同；
+        譜庫也改過，或幾列改成不同的值時判斷不了"""
+        groups: Dict[Tuple[str, str], List[_Edit]] = {}
+        for edit in edits:
+            groups.setdefault((owner_of(edit), edit.column.key), []).append(edit)
+        agreed = {}
+        for key, group in groups.items():
+            if any(edit.clash for edit in group):
+                self.undecide(UndecidedKind.BOTH_CHANGED, group)
+            elif any(edit.value != group[0].value for edit in group):
+                self.undecide(UndecidedKind.ROWS_DIFFER, group)
+            else:
+                agreed[key] = group
+        return agreed
+
+    def undecide(self, kind: UndecidedKind, group: Sequence[_Edit]) -> None:
+        """這一個改動判斷不了：記進結果，頁上原樣留著"""
+        self.undecided(kind, group[0].row, group[0].shown, group[0].column)
+
+    def undecided(self, kind: UndecidedKind, row: PageRow, shown: ShownRow, column: Optional[PageColumn] = None) -> None:
+        """記下判斷不了的一處；沒有給欄時是整列"""
+        self.found.undecided.append(UndecidedChange(self.spot(row, shown, column), kind))
+
+    def accept(
+        self, group: Sequence[_Edit], after: CatalogContent, now_ids: Mapping[str, str],
+        notes: Tuple[TakenNote, ...] = (), folder_of: str = "",
+    ) -> None:
+        """這一個改動收進了：記下每一格收進之後的內容；譜庫的值真的變了才算一處修改（例如「4.5」寫成「4:30」不算）
+
+        Args:
+            group: 改了它的每一格
+            after: 收進之後的譜庫內容
+            now_ids: 收進之後編號換了的列（還沒有版本的曲目收進第一個版本時）：原本的編號 → 現在的
+            notes: 連帶做的事
+            folder_of: 見 TakenCell
+        """
+        if self._after is None or self._after[0] is not after:
+            self._after = (after, {row.id: row for row in self.page.rows(after)})
+        rows = self._after[1]
+        accepted = self.found.accepted_on(self.page)
+        for edit in group:
+            accepted[(edit.shown.id, edit.column.key)] = rows[now_ids.get(edit.row.id, edit.row.id)].cells[edit.column.key]
+        first = group[0]
+        old, new = first.row.cells[first.column.key], accepted[(first.shown.id, first.column.key)]
+        if cell_identity(first.column, old) != cell_identity(first.column, new):
+            spot = self.spot(first.row, first.shown, first.column, after)
+            self.found.taken.append(TakenCell(spot, _displayed(old), _displayed(new), notes, folder_of))
+
+    def spot(
+        self, row: PageRow, shown: ShownRow, column: Optional[PageColumn] = None, content: Optional[CatalogContent] = None,
+    ) -> PageSpot:
+        """頁上的一處；曲目有兩個以上版本時寫出是哪個版本。content 是照哪一份譜庫內容寫，省略時是收進之前的"""
+        content = content or self.content
+        editions = content.editions_of.get(row.piece_id, [])
+        edition = next((edition for edition in editions if edition.id == row.id), None)
+        return PageSpot(
+            self.page.title, shown.id, column.key if column else "", row.piece_id,
+            content.piece_texts.get(row.piece_id, ""),
+            link_edition_text(edition, editions) if edition else "", column.names[_language(content.locale)] if column else "",
+        )
+
+
+def _language(locale: str) -> int:
+    """欄名與說明用哪一種語言寫的那一個"""
+    return 1 if locale == LOCALE_EN else 0
+
+
+def _text(cell: LinkedText) -> str:
+    """一般的欄：去掉前後空白的文字"""
+    return cell.text.strip()
+
+
+def _required(cell: LinkedText) -> str:
+    """必填的欄：空白時看不懂"""
+    if not cell.text.strip():
+        raise ValueError("a required cell is blank")
+    return cell.text.strip()
+
+
+def _folder(cell: LinkedText) -> str:
+    """連結欄：指到的 Drive ID，清空時為空字串；有字卻不是 Drive 的連結時看不懂"""
+    folder_id = drive_id_of(cell)
+    if not folder_id and (cell.text.strip() or cell.url):
+        raise ValueError(f"not a Drive link: {cell.text}")
+    return folder_id
+
+
+def _displayed(cell: LinkedText) -> str:
+    """「查看」裡一格的寫法：連結寫網址（泠靈寫的文字每一格都一樣，看不出差別），其餘是文字"""
+    return cell.url or cell.text.strip()
+
+
+# --- 曲目總覽 ---
+
+# 欄的鍵 → 曲目工作表的欄；作曲家與時長不在曲目工作表裡，另外處理
+_PIECE_FIELDS = {
+    "title": "title", "composer": "composer_id", "arranger": "arranger", "distinction": "distinction", "genre": "genre",
+    "level": "difficulty_level", "notes": "notes",
+}
+# 分不分得出來看的欄，改了曲目資料夾的名稱也跟著變
+_IDENTITY = ("title", "composer", "arranger", "distinction")
+# 欄的鍵 → 版本工作表的欄
+_EDITION_FIELDS = {"label": "edition_label", "folder": "drive_folder_id", "edition_notes": "notes"}
+
+# 合成一個之後的改動：（曲目或版本的編號，欄的鍵）→ 改了它的每一格
+_Groups = Dict[Tuple[str, str], List[_Edit]]
+
+
+class _Composers:
+    """收進時的作曲家：人填的名稱對到既有的，沒有的先抽好編號，曲目真的收進了才新增"""
+
+    def __init__(self, edits: SheetEdits):
+        self._edits = edits
+        self.known = read_models(edits.tables.get(SHEET_COMPOSERS, []), SHEET_COMPOSERS, Composer)
+        self._new: Dict[str, Composer] = {}
+
+    def read(self, cell: LinkedText) -> str:
+        """人填的名稱是哪一位（編號）；空白時為空字串"""
+        name = cell.text.strip()
+        if not name:
+            return ""
+        composer = composer_named(name, self.everyone)
+        if composer is None:
+            composer = Composer(id=self._edits.new_id(SHEET_COMPOSERS), name=name)
+            self._new[composer.id] = composer
+        return composer.id
+
+    @property
+    def everyone(self) -> List[Composer]:
+        """既有的與這次新填的"""
+        return [*self.known, *self._new.values()]
+
+    def is_new(self, composer_id: str) -> bool:
+        """是不是這次新填的"""
+        return composer_id in self._new
+
+    def add(self, composer_ids: Iterable[str]) -> None:
+        """新增這幾位裡這次新填的，各一列"""
+        for composer_id in dict.fromkeys(composer_ids):
+            if composer_id in self._new:
+                self._edits.add(SHEET_COMPOSERS, {"id": composer_id, "name": self._new[composer_id].name})
+
+
+def _take_overview(turn: _Turn) -> None:
+    """收進曲目總覽：曲目的欄改了其中一列就整首都改，版本的欄只改那個版本"""
+    composers = _Composers(turn.edits)
+    cells = turn.edited({
+        "title": _required, "composer": composers.read, "duration": lambda cell: parse_duration(cell.text), "folder": _folder,
+    })
+    # 填的是手動加、還沒有編號的作曲家：打開譜庫時補好編號才收
+    cells = [edit for edit in cells if edit.column.key != "composer" or is_numbered(str(edit.value))]
+    groups = turn.agreed(cells, lambda edit: edit.row.id if edit.column.key in _EDITION_FIELDS else edit.row.piece_id)
+    pieces = _changed_pieces(turn, groups, composers)
+    _check_edition_names(turn, groups)
+    _check_folders(turn, groups)
+    composers.add(piece.composer_id for piece in pieces.values())
+    _write_pieces(turn, groups)
+    first_editions = _write_editions(turn, groups)
+    _write_durations(turn, groups)
+    turn.edits.show_changes()
+    renames = _folder_renames(turn, pieces, composers, groups)
+    turn.found.renames += renames
+    renamed = {rename.target_id for rename in renames}
+    after = CatalogContent(turn.edits.tables, turn.edits.locale)
+    for (owner, key), group in groups.items():
+        notes = (TakenNote.COMPOSER_ADDED,) if key == "composer" and composers.is_new(str(group[0].value)) else ()
+        follows = owner if owner in renamed and key in (*_IDENTITY, "label") else ""
+        turn.accept(group, after, first_editions, notes, follows)
+
+
+def _changed_pieces(turn: _Turn, groups: _Groups, composers: _Composers) -> Dict[str, Piece]:
+    """收進之後的曲目（編號 → 曲目，只有分得出來的欄改了的）；跟另一首分不出來的從 groups 拿掉
+
+    全部改好之後才比，兩首互換名稱也收得進；拿掉一首之後別首可能又分不出來，所以比到都分得出來為止。
+    """
+    everyone = read_models(turn.edits.tables[SHEET_PIECES], SHEET_PIECES, Piece)
+    drafts: Dict[str, Piece] = {}
+    for piece in everyone:
+        changes = {_PIECE_FIELDS[key]: str(groups[(piece.id, key)][0].value) for key in _IDENTITY if (piece.id, key) in groups}
+        if changes:
+            drafts[piece.id] = replace(piece, **changes)
+
+    def identity(piece: Piece) -> Tuple[Hashable, ...]:
+        """分不分得出來看的值"""
+        return text_key(piece.title), piece.composer_id, text_key(piece.arranger), text_key(piece.distinction)
+    unchanged = {piece.id for piece in everyone if piece.id in drafts and identity(drafts[piece.id]) == identity(piece)}
+    while True:
+        after = [drafts.get(piece.id, piece) for piece in everyone]
+        clashing = [
+            piece_id for piece_id, piece in drafts.items() if piece_id not in unchanged and indistinct_piece(
+                piece.title, composer_name(piece, composers.everyone), piece.arranger, piece.distinction, after,
+                composers.everyone, exclude_id=piece_id,
+            )
+        ]
+        if not clashing:
+            return drafts
+        for piece_id in clashing:
+            del drafts[piece_id]
+            removed = [groups.pop((piece_id, key)) for key in _IDENTITY if (piece_id, key) in groups]
+            turn.undecide(UndecidedKind.INDISTINCT, removed[0])
+
+
+def _check_edition_names(turn: _Turn, groups: _Groups) -> None:
+    """版本的名稱改完之後，曲目有兩個以上版本時要有名稱、不同名（edition_names）；不合的從 groups 拿掉"""
+    for editions in turn.content.editions_of.values():
+        names = {edition.id: edition.edition_label for edition in editions}
+        changed = {
+            edition_id: str(groups[(edition_id, "label")][0].value) for edition_id in names if (edition_id, "label") in groups
+        }
+        while True:
+            wrong = [edition_id for edition_id in changed if not edition_names({**names, **changed}, [edition_id]).ok]
+            if not wrong:
+                break
+            for edition_id in wrong:
+                del changed[edition_id]
+                turn.undecide(UndecidedKind.EDITION_NAME, groups.pop((edition_id, "label")))
+
+
+def _check_folders(turn: _Turn, groups: _Groups) -> None:
+    """貼上的連結要是讀得到的資料夾，而且不是別的版本的；不合的從 groups 拿掉"""
+    owners = {
+        edition.drive_folder_id.strip(): edition.id for editions in turn.content.editions_of.values() for edition in editions
+        if edition.drive_folder_id.strip()
+    }
+    for (owner, key), group in list(groups.items()):
+        folder_id = str(group[0].value)
+        if key != "folder" or not folder_id:
+            continue
+        if owners.get(folder_id, owner) != owner or not turn.is_folder(folder_id):
+            turn.undecide(UndecidedKind.FOLDER, groups.pop((owner, key)))
+        else:
+            owners[folder_id] = owner
+
+
+def _write_pieces(turn: _Turn, groups: _Groups) -> None:
+    """曲目工作表：改過的欄"""
+    for row, piece in numbered_models(turn.edits.tables[SHEET_PIECES], SHEET_PIECES, Piece):
+        for key, column in _PIECE_FIELDS.items():
+            if (piece.id, key) in groups and groups[(piece.id, key)][0].value != getattr(piece, column):
+                turn.edits.set(SHEET_PIECES, row, column, str(groups[(piece.id, key)][0].value))
+
+
+def _write_editions(turn: _Turn, groups: _Groups) -> Dict[str, str]:
+    """版本工作表：改過的欄；還沒有版本的曲目填了版本的欄時，新增它的第一個版本並設成使用中
+
+    Returns:
+        新增的第一個版本：曲目編號 → 版本編號
+    """
+    for row, edition in numbered_models(turn.edits.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition):
+        for key, column in _EDITION_FIELDS.items():
+            if (edition.id, key) in groups and groups[(edition.id, key)][0].value != getattr(edition, column):
+                turn.edits.set(SHEET_EDITIONS, row, column, str(groups[(edition.id, key)][0].value))
+    added = {}
+    for row, piece in numbered_models(turn.edits.tables[SHEET_PIECES], SHEET_PIECES, Piece):
+        values = {
+            column: str(groups[(piece.id, key)][0].value) for key, column in _EDITION_FIELDS.items() if (piece.id, key) in groups
+        }
+        if any(values.values()):
+            added[piece.id] = turn.edits.add(SHEET_EDITIONS, {**values, "piece_id": piece.id})
+            turn.edits.set(SHEET_PIECES, row, "active_edition_id", added[piece.id])
+    return added
+
+
+def _write_durations(turn: _Turn, groups: _Groups) -> None:
+    """時長工作表與編制寫入紀錄：整首的時長；清空的是各樂章的加總時沒有值可清，不寫"""
+    durations = turn.content.durations
+    for piece in turn.content.pieces:
+        if (piece.id, "duration") not in groups:
+            continue
+        old, new = durations.whole(piece.id), groups[(piece.id, "duration")][0].value
+        if old == new or (new is None and old == durations.summed(piece.id)):
+            continue
+        edition = active_edition(piece, turn.content.editions_of.get(piece.id, []))
+        edition_id = edition.id if edition else ""
+        write_duration(turn.edits, durations, durations.key(piece.id), piece.id, edition_id, new)
+        # 不知道是誰在試算表上改的，操作者留空
+        turn.edits.add(SHEET_INSTRUMENTATION_LOG, duration_log_record(
+            now_text(), "", WriteSource.SPREADSHEET, edition_id, old, new,
+        ))
+
+
+def _folder_renames(
+    turn: _Turn, pieces: Mapping[str, Piece], composers: _Composers, groups: _Groups,
+) -> List[FolderRename]:
+    """名稱因為收進而改變的資料夾：曲目資料夾（曲名、作曲家、編曲、區別）與版本資料夾（版本名稱）"""
+    locale = turn.edits.locale
+    renames = []
+    for piece in turn.content.pieces:
+        editions = turn.content.editions_of.get(piece.id, [])
+        if piece.id in pieces and any(edition.drive_folder_id.strip() for edition in editions):
+            old = piece_folder_name(piece, composers.known, locale)
+            if old != piece_folder_name(pieces[piece.id], composers.everyone, locale):
+                renames.append(FolderRename(piece.id, piece.id, (old,)))
+        for edition in editions:
+            if (edition.id, "label") in groups and edition.drive_folder_id.strip():
+                old = edition_folder_name(edition, locale)
+                renamed = replace(edition, edition_label=str(groups[(edition.id, "label")][0].value))
+                if old != edition_folder_name(renamed, locale):
+                    renames.append(FolderRename(edition.id, piece.id, (old,)))
+    return renames
+
+
+# 頁的名稱 → 收這一頁的函式；沒有的頁還收不進，人改的原樣留著
+_TAKERS: Dict[str, Callable[[_Turn], None]] = {SHEET_OVERVIEW: _take_overview}

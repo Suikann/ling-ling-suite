@@ -23,8 +23,10 @@ Google 的規矩（#175 在真的試算表上試出來的）：
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_layout import LayoutChange
-from core.catalog_pages import LinkedText, NotedText, PageColumn
-from services.catalog_ports import NewPage, NewSheet, PageMenus, RowAppend, RowDelete, RowInsert, SheetCell, sheet_range
+from core.catalog_pages import PAGES, LinkedText, NotedText, PageColumn
+from services.catalog_ports import (
+    CellMark, NewPage, NewSheet, PageMenus, RowAppend, RowDelete, RowInsert, SheetCell, sheet_range,
+)
 
 # 一格的位置：（工作表名稱，從 0 起算的列，從 0 起算的欄）與由它往右下填的內容
 PlacedCells = Tuple[str, int, int, Sequence[Sequence[SheetCell]]]
@@ -42,6 +44,8 @@ _HEADER_BACKGROUND, _HEADER_TEXT = _rgb("#33415c"), _rgb("#ffffff")
 _NEEDED_BACKGROUND = _rgb("#fff4c2")
 _COMPUTED_BACKGROUND, _COMPUTED_TEXT = _rgb("#f1f3f4"), _rgb("#5f6368")
 _ALERT_TEXT = _rgb("#b45309")
+# 看不懂的值：固定的格子底色，不用條件格式（格式說不出看不看得懂）
+_UNREADABLE_BACKGROUND = _rgb("#f4c7c3")
 _FIRST_BAND, _SECOND_BAND = _rgb("#ffffff"), _rgb("#f3f6fa")
 # 欄名列的編輯警告（Google 在有人改它時跳出，不擋死）
 _HEADER_WARNING = "欄名"
@@ -56,9 +60,9 @@ def is_plain(rows: Sequence[Sequence[SheetCell]]) -> bool:
 
 def write_requests(
     cells: Sequence[PlacedCells], inserts: Sequence[RowInsert], deletes: Sequence[RowDelete], appends: Sequence[RowAppend],
-    sheet_ids: Mapping[str, int], table_ids: Mapping[str, str],
+    sheet_ids: Mapping[str, int], table_ids: Mapping[str, str], marks: Sequence[CellMark] = (),
 ) -> List[dict]:
-    """改格子、插入與刪掉列、接上新列，列號都以送出前的為準：先改格子，再由下往上插入與刪除，最後才接新列
+    """改格子與底色、插入與刪掉列、接上新列，列號都以送出前的為準：先改格子，再由下往上插入與刪除，最後才接新列
 
     Args:
         cells: 要改的格子
@@ -67,8 +71,13 @@ def write_requests(
         appends: 接在最後一列有內容的列之後的新列
         sheet_ids: 工作表名稱 → sheetId
         table_ids: 有表格的工作表名稱 → 表格的 ID
+        marks: 要標紅底或恢復底色的格子
     """
     requests = [_put(sheet_ids[sheet], row, column, rows) for sheet, row, column, rows in cells]
+    requests += [
+        _background(_grid(sheet_ids[sheet], row - 1, row, column, column + 1), _UNREADABLE_BACKGROUND if wrong else None)
+        for sheet, row, column, wrong in marks
+    ]
     # 同一個位置先刪再插入，插進去的列才不會被刪掉
     moves = [((sheet_ids[sheet], 1 - row, 0), [_dimension("deleteDimension", sheet_ids[sheet], row - 1, 1)])
              for sheet, row in set(deletes)]
@@ -76,7 +85,10 @@ def write_requests(
         insert = _dimension("insertDimension", sheet_ids[sheet], after, len(rows))
         # 承上一列的格式；第一列資料的上面是欄名列，改承下一列的
         insert["insertDimension"]["inheritFromBefore"] = after > 1
-        moves.append(((sheet_ids[sheet], -after, 1), [insert, _put(sheet_ids[sheet], after, 0, rows)]))
+        plain = [
+            _background(_grid(sheet_ids[sheet], after, after + len(rows), start, end), None) for start, end in _typed_columns(sheet)
+        ]
+        moves.append(((sheet_ids[sheet], -after, 1), [insert, *plain, _put(sheet_ids[sheet], after, 0, rows)]))
     for _, move in sorted(moves, key=lambda pair: pair[0]):
         requests += move
     for sheet, rows in appends:
@@ -85,6 +97,28 @@ def write_requests(
             "sheetId": sheet_ids[sheet], **table, "rows": _row_data(rows), "fields": _fields(rows),
         }})
     return requests
+
+
+def _typed_columns(sheet: str) -> List[Tuple[int, int]]:
+    """一頁裡沒有固定底色的欄（算出來的欄是灰底），相連的合成一段（從 0 起算，不含結束）；不是給人看的頁時為空
+
+    插入的列承襲旁邊那列的格式，那一列標了紅底時，這幾欄要恢復。
+    """
+    columns = next((page.columns for page in PAGES if page.title == sheet), ())
+    spans: List[Tuple[int, int]] = []
+    for index, column in enumerate(columns):
+        if column.computed:
+            continue
+        if spans and spans[-1][1] == index:
+            spans[-1] = (spans[-1][0], index + 1)
+        else:
+            spans.append((index, index + 1))
+    return spans
+
+
+def _background(grid: dict, color: Optional[dict]) -> dict:
+    """把一個範圍的底色改成 color；None 是清掉固定的底色，隔行換色與條件格式又看得到"""
+    return _style(grid, {"backgroundColor": color} if color else {}, "backgroundColor")
 
 
 def add_sheet_requests(sheet_id: int, new_sheet: NewSheet) -> List[dict]:

@@ -54,9 +54,10 @@ _DRIVE_ID = re.compile(r"https?://(?:drive|docs)\.google\.com/\S*?(?:/folders/|/
 
 @dataclass(frozen=True)
 class LinkedText:
-    """一格的文字與它的連結；沒有連結時 url 為空字串"""
+    """一格的文字與它的連結；沒有連結時 url 為空字串，formula 是讀到的這格是不是公式（文字是算出來的結果）"""
     text: str = ""
     url: str = ""
+    formula: bool = False
 
 
 @dataclass(frozen=True)

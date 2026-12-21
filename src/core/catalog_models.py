@@ -318,10 +318,16 @@ class PieceListing:
 
 @dataclass(frozen=True)
 class OpenedCatalog(Generic[T]):
-    """打開譜庫的結果：讀到的內容，與讀取之前的整理（CatalogService.tidy_on_open）
-    寫不進去的錯誤（沒有失敗時為 None）"""
+    """打開譜庫的結果
+
+    Attributes:
+        value: 讀到的內容
+        error: 讀取之前的整理與收進寫不進去的錯誤；沒有失敗時為 None
+        rename_error: 收進了、資料夾沒跟著改名的錯誤（下次打開或寫入時再改）；沒有失敗時為 None
+    """
     value: T
     error: Optional[CatalogError] = None
+    rename_error: Optional[CatalogError] = None
 
 
 @dataclass(frozen=True)

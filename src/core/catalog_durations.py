@@ -17,10 +17,12 @@
     durations = PieceDurations(numbered_rows, pieces, editions, movements)
     durations.whole("p1")                       # 整首（曲目清單、曲目資訊）
     durations.at("e1", "m1")                    # 群組連到的一處
-    for row, line in durations.rows(durations.key("p1")): ...   # 要改的列
+    write_duration(batch, durations, durations.key("p1"), "p1", "e1", 270)   # 寫進時長工作表
 """
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+from core.catalog_constants import SHEET_DURATIONS
+from core.catalog_edits import SheetEdits
 from core.catalog_models import Duration, Edition, Movement, Piece, active_edition
 from core.models import parse_duration
 
@@ -101,6 +103,11 @@ class PieceDurations:
         """整首的時長（秒），依模組說明的順序；沒有時為 None"""
         return self._whole((piece_id, ""))
 
+    def summed(self, piece_id: str) -> Optional[int]:
+        """每個樂章都填了時的加總（秒）；還有樂章沒填，或沒有樂章時為 None"""
+        movements = [self._stored.get(("", movement_id)) for movement_id in self._movements.get(piece_id, [])]
+        return sum(movements) if movements and all(movements) else None
+
     def at(self, edition_id: str, movement_id: str) -> Optional[int]:
         """群組連到的一處（版本的整首或一個樂章）的時長（秒）；沒有時為 None"""
         return self._value(self.key_at(edition_id, movement_id))
@@ -129,8 +136,36 @@ class PieceDurations:
         """整首：自己的值，其次每個樂章都填了的加總，再其次曲目工作表的分鐘數"""
         if self._stored.get(key):
             return self._stored[key]
-        movements = [self._stored.get(("", movement_id)) for movement_id in self._movements.get(key[0], [])]
-        if movements and all(movements):
-            return sum(movements)
+        summed = self.summed(key[0])
+        if summed:
+            return summed
         piece = self._pieces.get(key[0])
         return _legacy_seconds(piece.duration_minutes) if piece and key not in self._cleared else None
+
+
+def write_duration(
+    edits: SheetEdits, durations: PieceDurations, key: DurationKey, piece_id: str, edition_id: str, seconds: Optional[int],
+) -> None:
+    """時長：這首（或這個樂章）已有的列都改成 seconds、補上曲目編號，沒有就新增一列
+
+    舊版泠靈寫的列每個版本各一列，全部改成一樣，換了使用中的版本或用舊版泠靈打開時才不會又看到舊的值。
+
+    Args:
+        edits: 要送出的改動
+        durations: 寫入前一刻讀到的時長
+        key: 哪一個時長（PieceDurations.key）
+        piece_id: 曲目 ID；版本找不到曲目時為空字串
+        edition_id: 新增的列記的版本（給舊版泠靈讀）；曲目沒有版本時為空字串
+        seconds: 秒數；0 或 None 為清空
+    """
+    value = str(seconds) if seconds else ""
+    rows = durations.rows(key)
+    for row, line in rows:
+        if line.seconds.strip() != value:
+            edits.set(SHEET_DURATIONS, row, "seconds", value)
+        if piece_id and not line.piece_id.strip():
+            edits.set(SHEET_DURATIONS, row, "piece_id", piece_id)
+    if not rows:
+        edits.add(SHEET_DURATIONS, {
+            "piece_id": piece_id, "edition_id": edition_id, "movement_id": key[1], "seconds": value,
+        })

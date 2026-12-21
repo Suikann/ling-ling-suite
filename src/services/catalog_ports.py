@@ -32,6 +32,8 @@ RowAppend = Tuple[str, Sequence[Sequence[SheetCell]]]
 RowInsert = Tuple[str, int, Sequence[Sequence[SheetCell]]]
 # 一張工作表的名稱與要刪掉的列（從 1 起算，跟 A1 的列號相同）
 RowDelete = Tuple[str, int]
+# 一格的紅底（人填的值看不懂）：（工作表名稱，從 1 起算的列，從 0 起算的欄號，True 是標上、False 是恢復原本的底色）
+CellMark = Tuple[str, int, int, bool]
 
 
 @dataclass(frozen=True)
@@ -105,7 +107,7 @@ class SheetsPort(Protocol):
     def read_linked(self, ranges: Sequence[str]) -> List[List[List[LinkedText]]]:
         """同 read_ranges，連同每一格的連結（spreadsheets.get）：values.batchGet 只拿得到顯示的文字
 
-        連結是智慧型方塊指到的網址，其次是整格的連結，再其次是文字上的連結；都沒有時為空字串。
+        連結是智慧型方塊指到的網址，其次是整格的連結，再其次是文字上的連結；都沒有時為空字串。另外記著這一格是不是公式。
 
         Args:
             ranges: A1 範圍，或整張工作表（sheet_range 不給範圍）
@@ -117,12 +119,13 @@ class SheetsPort(Protocol):
     def write_cells(
         self, data: Sequence[CellWrite], appends: Sequence[RowAppend] = (), deletes: Sequence[RowDelete] = (),
         new_sheets: Sequence[NewSheet] = (), inserts: Sequence[RowInsert] = (), new_pages: Sequence[NewPage] = (),
-        menus: Sequence[PageMenus] = (), layout: LayoutChange = LayoutChange(),
+        menus: Sequence[PageMenus] = (), layout: LayoutChange = LayoutChange(), marks: Sequence[CellMark] = (),
     ) -> None:
-        """一次建立工作表、改多個範圍、插入與刪掉列，在幾張工作表最後一列有內容的列之後新增列，並隱藏與排列工作表
+        """一次建立工作表、改多個範圍與底色、插入與刪掉列，在幾張工作表最後一列有內容的列之後新增列，並隱藏與排列工作表
         （一個請求，全成或全不成），值一律當成純文字
 
-        先建 new_sheets，之後的改動就能寫進它們。列號都以送出前的為準：先寫 data，再做 inserts 與 deletes，
+        先建 new_sheets，之後的改動就能寫進它們。列號都以送出前的為準：先寫 data 與 marks，再做 inserts 與 deletes
+        （插入的列不承襲旁邊那列的紅底），
         然後接 appends（所以新工作表的標題列在新列之前），最後是 new_pages 的內容、menus 與 layout。新列由 Google
         接在寫入那一刻的最後一列之後，讀與寫之間別人新增的列不會被蓋掉，工作表的列數不夠時也會跟著變長。
         data 只有純文字、沒有別的改動時是一個 values.batchUpdate（RAW）；其餘是一個
@@ -137,6 +140,7 @@ class SheetsPort(Protocol):
             new_pages: 要建立的給人看的頁
             menus: 要重設選單的頁；表格被人拿掉的頁不設固定的選項
             layout: 要隱藏、設編輯警告與重排的工作表
+            marks: 要標紅底或恢復底色的格子
 
         Raises:
             CatalogError: 寫入失敗，什麼都沒改；要建立的工作表已有同名的也是

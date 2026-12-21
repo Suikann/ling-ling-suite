@@ -130,7 +130,8 @@ INVALID_COLOR = "#c0392b"
 INVALID_FIELD_STYLE = f"border: 1px solid {INVALID_COLOR};"
 INVALID_TEXT_STYLE = f"color: {INVALID_COLOR};"
 # 會做成的事的綠色字（存入的新上傳、可以清除的檔）
-POSITIVE_TEXT_COLOR = "#7ddc9a"
+SUCCESS_COLORS = ("#7ddc9a", "#1d4a2f")
+POSITIVE_TEXT_COLOR = SUCCESS_COLORS[0]
 # 擋下動作的紅色提示列（例如未存檔時不能存入、清除，撤銷會毀掉唯一一份的群組）；存入、清除、撤銷存入與撤回的預覽共用
 ALERT_BANNER_STYLE = (
     f"background-color: {ALERT_COLORS[1]}; color: {ALERT_COLORS[0]}; border-radius: 5px; padding: 6px 10px;"

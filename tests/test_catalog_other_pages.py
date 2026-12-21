@@ -392,6 +392,8 @@ class TestLayout(OtherPagesTestCase):
         writes = len(self.google.sheets.writes)
         self.assertIsNone(self.catalog.tidy_on_open())
         self.assert_laid_out()
+        # 人在曲目總覽上改的難度收進曲目工作表，其餘不變
+        before[SHEET_PIECES][1][9] = "五"
         self.assertEqual({title: self.google.sheets.rows(title) for title in before}, before)
         self.assertEqual(len(self.parts("聲部")), 5)
         self.assertEqual(len(self.google.sheets.writes), writes + 1)

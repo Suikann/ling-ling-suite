@@ -435,6 +435,41 @@ class TestSheetsRequests(unittest.TestCase):
         self.assertEqual(sent_query(http, 0)["ranges"], ["'時長'!1:1", "'時長'!A:A", "'曲目總覽'"])
         self.assertEqual(sent_query(http, 0)["includeGridData"], ["true"])
 
+    def test_reads_whether_a_cell_is_a_formula(self):
+        http = HttpMockSequence([ok({"sheets": [{"properties": {"title": "曲目總覽"}, "data": [{"rowData": [{"values": [
+            {"formattedValue": "4", "userEnteredValue": {"formulaValue": "=2+2"}}, {"formattedValue": "4"},
+        ]}]}]}]})])
+        self.assertEqual(GoogleSheets("sheet-1", http=http).read_linked(["'曲目總覽'"]),
+                         [[[LinkedText("4", formula=True), LinkedText("4")]]])
+        self.assertIn("userEnteredValue.formulaValue", sent_query(http, 0)["fields"][0])
+
+    def test_a_cell_is_marked_red_or_put_back_before_rows_move(self):
+        http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 5, "title": "曲目總覽"}}]}), ok({})])
+        GoogleSheets("sheet-1", http=http).write_cells(
+            [], deletes=[("曲目總覽", 2)], marks=[("曲目總覽", 3, 8, True), ("曲目總覽", 4, 7, False)],
+        )
+        red, plain, moved = sent_body(http, 1)["requests"]
+        cell = lambda row, column: {
+            "sheetId": 5, "startRowIndex": row, "endRowIndex": row + 1, "startColumnIndex": column, "endColumnIndex": column + 1,
+        }
+        self.assertEqual((red["repeatCell"]["range"], plain["repeatCell"]["range"]), (cell(2, 8), cell(3, 7)))
+        self.assertGreater(red["repeatCell"]["cell"]["userEnteredFormat"]["backgroundColor"]["red"], 0.9)
+        # 沒有值的格式欄位是清掉，隔行換色與淡黃底又看得到
+        self.assertEqual(plain["repeatCell"]["cell"], {"userEnteredFormat": {}})
+        self.assertEqual([request["repeatCell"]["fields"] for request in (red, plain)], ["userEnteredFormat.backgroundColor"] * 2)
+        self.assertIn("deleteDimension", moved)
+
+    def test_inserted_rows_do_not_take_over_a_red_background_but_keep_the_grey_of_computed_columns(self):
+        http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 5, "title": "曲目總覽"}}]}), ok({})])
+        GoogleSheets("sheet-1", http=http).write_cells([], inserts=[("曲目總覽", 3, [["甲"], ["乙"]])])
+        insert, *resets, _ = sent_body(http, 1)["requests"]
+        self.assertIn("insertDimension", insert)
+        ranges = [reset["repeatCell"]["range"] for reset in resets]
+        self.assertEqual({(r["startRowIndex"], r["endRowIndex"]) for r in ranges}, {(3, 5)})
+        # 編制、缺譜（J、K）與上次演出（M）是算出來的，灰底留著
+        self.assertEqual([(r["startColumnIndex"], r["endColumnIndex"]) for r in ranges], [(0, 9), (11, 12), (13, 15)])
+        self.assertTrue(all(reset["repeatCell"]["cell"] == {"userEnteredFormat": {}} for reset in resets))
+
     def test_page_rows_are_inserted_deleted_and_added_to_the_table_with_their_links(self):
         http = HttpMockSequence([
             ok({"sheets": [{
@@ -457,7 +492,9 @@ class TestSheetsRequests(unittest.TestCase):
             "start": {"sheetId": 5, "rowIndex": row, "columnIndex": column}, "rows": [{"values": c} for c in cells], "fields": fields,
         }}
         text = lambda value: {"userEnteredValue": {"stringValue": value}}
-        self.assertEqual(sent_body(http, 1)["requests"], [
+        # 插入的列另外恢復底色，見 test_inserted_rows_do_not_take_over_a_red_background…
+        requests = [request for request in sent_body(http, 1)["requests"] if "repeatCell" not in request]
+        self.assertEqual(requests, [
             put(2, 11, [[linked]], both), put(3, 11, [[{}]], both), put(4, 0, [[text("=1+1")]], "userEnteredValue"),
             # 由下往上，列號才都以送出前的為準；同一個位置先刪再插入
             {"deleteDimension": {"range": rows(6, 7)}},

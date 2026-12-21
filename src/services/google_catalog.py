@@ -29,7 +29,7 @@ from core.catalog_layout import LayoutChange, SheetState
 from core.catalog_models import DriveFile, DriveListing, DriveRevision
 from core.catalog_pages import LinkedText
 from services.catalog_ports import (
-    CellWrite, NewPage, NewSheet, PageMenus, RowAppend, RowDelete, RowInsert, SheetCell, SheetsPort,
+    CellMark, CellWrite, NewPage, NewSheet, PageMenus, RowAppend, RowDelete, RowInsert, SheetCell, SheetsPort,
 )
 from services.catalog_service import CatalogService
 from services.google_auth_service import GoogleAuthService, LoginReason
@@ -66,8 +66,8 @@ _CELL_RANGE = re.compile(r"'((?:[^']|'')*)'!([A-Z]+)([0-9]+)")
 _RANGE_SHEET = re.compile(r"'((?:[^']|'')*)'")
 # 讀連同連結的內容時要的欄位（_cell_link）
 _LINKED_FIELDS = (
-    "sheets(properties.title,data.rowData.values(formattedValue,hyperlink,textFormatRuns.format.link.uri,"
-    "chipRuns.chip.richLinkProperties.uri))"
+    "sheets(properties.title,data.rowData.values(formattedValue,userEnteredValue.formulaValue,hyperlink,"
+    "textFormatRuns.format.link.uri,chipRuns.chip.richLinkProperties.uri))"
 )
 # 列出工作表時要的欄位
 _SHEET_FIELDS = (
@@ -207,7 +207,7 @@ class GoogleSheets(_Gateway):
     def write_cells(
         self, data: Sequence[CellWrite], appends: Sequence[RowAppend] = (), deletes: Sequence[RowDelete] = (),
         new_sheets: Sequence[NewSheet] = (), inserts: Sequence[RowInsert] = (), new_pages: Sequence[NewPage] = (),
-        menus: Sequence[PageMenus] = (), layout: LayoutChange = LayoutChange(),
+        menus: Sequence[PageMenus] = (), layout: LayoutChange = LayoutChange(), marks: Sequence[CellMark] = (),
     ) -> None:
         """一次建立工作表、改多個範圍、插入與刪除列、新增列、隱藏與排列工作表：只改純文字的格子時是 values.batchUpdate（RAW）；其餘是一個
         spreadsheets.batchUpdate（services/sheet_requests.py），新工作表的 sheetId 自己挑還沒用過的，後面的改動才指得到
@@ -215,7 +215,7 @@ class GoogleSheets(_Gateway):
         sheetId 與表格的 ID 取自之前讀到或建立的工作表；有沒見過的工作表時先讀一次。寫入失敗時忘掉記下的，
         工作表被人刪掉重建過時，重送就會讀到新的。
         """
-        others = appends or deletes or new_sheets or inserts or new_pages or menus or layout.changed
+        others = appends or deletes or new_sheets or inserts or new_pages or menus or marks or layout.changed
         if not others and all(is_plain(rows) for _, rows in data):
             self._execute(self._api.spreadsheets().values().batchUpdate(
                 spreadsheetId=self._bound_id(),
@@ -224,7 +224,7 @@ class GoogleSheets(_Gateway):
             return
         cells = [_placed_cells(text, rows) for text, rows in data]
         created = [sheet.title for sheet in new_sheets] + [new_page.page.title for new_page in new_pages]
-        touched = {sheet for sheet, *_ in (*cells, *appends, *deletes, *inserts)}
+        touched = {sheet for sheet, *_ in (*cells, *appends, *deletes, *inserts, *marks)}
         touched |= {*layout.hide, *layout.warn, *layout.order, *(changed.page.title for changed in menus)}
         ids = self._ids_of(touched - set(created))
         unused = (number for number in itertools.count() if number not in self._sheet_ids.values())
@@ -234,7 +234,7 @@ class GoogleSheets(_Gateway):
         for sheet in new_sheets:
             requests += add_sheet_requests(ids[sheet.title], sheet)
         requests += [add_page_request(ids[new_page.page.title], new_page) for new_page in new_pages]
-        requests += write_requests(cells, inserts, deletes, appends, ids, self._table_ids)
+        requests += write_requests(cells, inserts, deletes, appends, ids, self._table_ids, marks)
         for new_page in new_pages:
             requests += page_requests(ids[new_page.page.title], new_page)
         for changed in menus:
@@ -420,7 +420,10 @@ def _linked_rows(grid: dict) -> List[List[LinkedText]]:
     """spreadsheets.get 的一個範圍寫成每列的文字與連結；每列結尾的空格與結尾的空列去掉，跟 values.batchGet 一樣"""
     rows: List[List[LinkedText]] = []
     for row in grid.get("rowData", []):
-        cells = [LinkedText(cell.get("formattedValue", ""), _cell_link(cell)) for cell in row.get("values", [])]
+        cells = [
+            LinkedText(cell.get("formattedValue", ""), _cell_link(cell), "formulaValue" in cell.get("userEnteredValue", {}))
+            for cell in row.get("values", [])
+        ]
         while cells and cells[-1] == LinkedText():
             cells.pop()
         rows.append(cells)

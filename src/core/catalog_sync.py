@@ -34,6 +34,7 @@ class WriteSource(str, Enum):
     SAVE = "save"                      # 專案存檔
     CATALOG_WINDOW = "catalog_window"  # 譜庫視窗按編制表的儲存
     UNDO = "undo"                      # 撤銷存入、改連時撤掉編制
+    SPREADSHEET = "spreadsheet"        # 人直接在譜庫目錄給人看的頁上改、由泠靈收進的
 
 
 class SyncField(str, Enum):
@@ -382,3 +383,34 @@ def reorder_like(names: Sequence[str], reference: Sequence[str]) -> List[str]:
     for slot, name in zip(slots, ordered):
         result[slot] = name
     return result
+
+
+def log_record(stamp: str, operator: str, source: WriteSource, write: PlaceWrite, review: ItemReview) -> Dict[str, str]:
+    """編制寫入紀錄的一列：一格改動的原值（寫入前譜庫的值）與新值"""
+    item = review.item
+    if item.field is SyncField.VOICE:
+        old, new = (item.voice if review.theirs else ""), (item.voice if item.new else "")
+    else:
+        old, new = value_text(item.field, review.theirs), value_text(item.field, item.new)
+    return {
+        "time": stamp, "operator": operator, "source": source.value, "edition_id": write.edition_id,
+        "movement_id": write.movement_id, "voice": item.voice, "field": item.field.value, "old_value": old,
+        "new_value": new, "group": write.group_name, "group_id": write.group_id if write.edition_id else "",
+    }
+
+
+def duration_log_record(
+    stamp: str, operator: str, source: WriteSource, edition_id: str, old: Optional[int], new: Optional[int],
+) -> Dict[str, str]:
+    """編制寫入紀錄的一列：不經群組改了一首曲目整首的時長（譜庫視窗的曲目資訊、收進）
+
+    Args:
+        stamp: 時間
+        operator: 操作者；不知道是誰改的時為空字串
+        source: 來源
+        edition_id: 使用中的版本；曲目沒有版本時為空字串
+        old: 原本的秒數
+        new: 新的秒數；None 為清空
+    """
+    item = SyncItem(SyncField.DURATION, "", old, new)
+    return log_record(stamp, operator, source, PlaceWrite("", "", edition_id, "", [], [item]), ItemReview(item, old, Verdict.WRITE))

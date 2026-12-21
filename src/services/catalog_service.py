@@ -26,14 +26,16 @@ create_edition_folder、舊譜批次登記共用同一套規則 _place_edition_f
 人直接在工作表上加的列在打開譜庫時補上編號（open_with、tidy_on_open，規則在 services/catalog_opening.py）；
 還沒補上的列讀得到、不能編輯（core/catalog_numbering.py）。給人看的頁（曲目總覽、編制與分譜、演出，
 core/catalog_pages.py）在打開時的同一個請求裡補上，程式用的工作表也在那時隱藏（core/catalog_layout.py）；之後每次寫入
-由寫入出口一起更新，這裡的各個操作不必知道。
+由寫入出口一起更新，這裡的各個操作不必知道。人在曲目總覽上改的在打開時與每次寫入之前收進（core/catalog_take_in.py），
+收進了什麼通知 watch_take_in 的一方。
 
 網路請求會卡住呼叫的執行緒，UI 要在背景執行緒呼叫。
 
 使用範例：
     from services.catalog_service import CatalogService
     catalog = CatalogService(sheets, drive)          # 兩個關口；真的 Google 見 services/google_catalog.py
-    opened = catalog.open_with(lambda: catalog.overview(root_folder_id))  # 先補編號與給人看的頁再讀；補不進去時 opened.error 有值
+    opened = catalog.open_with(lambda: catalog.overview(root_folder_id))  # 先補編號與給人看的頁、收進再讀；寫不進去時 opened.error 有值
+    catalog.watch_take_in(show_taken)                # 每次收進人在曲目總覽上改的就以 TakeInReport 通知
     overview = catalog.overview(root_folder_id, OrchestraType.CHINESE)  # 曲目清單、作曲家、還沒登記的資料夾、聲部名稱
     detail = catalog.piece_detail(piece_id)
     platform = catalog.publishing_platform()         # 社團設定啟用的發譜平台，沒有時為 None
@@ -87,7 +89,7 @@ from core.catalog_display import (
     NEW_EDITION, composer_name, composer_named, current_edition_names, edition_folder_name, edition_names, indistinct_piece,
     link_edition_text, piece_folder_name, piece_text,
 )
-from core.catalog_durations import DurationKey, PieceDurations
+from core.catalog_durations import DurationKey, PieceDurations, write_duration
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_reorganize import (
     MAX_PATH_DEPTH, DriveState, FolderTarget, ReorganizeChoices, ReorganizePlan, piece_folder_of, reorganize_plan,
@@ -108,10 +110,11 @@ from core.catalog_models import (
 )
 from core.catalog_revert import RevertRow, revert_rows
 from core.catalog_pages import CORE_SOURCES
+from core.catalog_take_in import FolderRename, TakeInReport, TakenNote, pending_renames
 from core.catalog_rows import numbered_models, numbered_records, read_models, read_records
 from core.catalog_sync import (
     CurrentPlace, Decision, ItemReview, PlaceReview, PlaceWrite, SyncField, SyncItem, SyncOutcome, Verdict, WriteSource,
-    final_voices, review_items, value_text,
+    duration_log_record, final_voices, log_record, review_items,
 )
 from core.catalog_voices import EditionVoices, part_headcount, parts_at, score_part, voice_parts
 from core.deposit import (
@@ -125,7 +128,7 @@ from core.sections import section_for, stored_section
 from core.voice_names import instrument_key, instrument_name, voice_key
 from services.catalog_ports import DrivePort, SheetsPort, sheet_range
 from services.catalog_opening import number_rows, tidy
-from services.catalog_writer import HEADER, IDS, WHOLE, CatalogBatch, CatalogWriter
+from services.catalog_writer import HEADER, IDS, WHOLE, CatalogBatch, CatalogWriter, Written
 
 T = TypeVar("T")
 
@@ -204,34 +207,6 @@ def _add_publish_rows(batch: CatalogBatch, publish_id: str, records: Sequence[Pu
     for record in records:
         batch.add(SHEET_PUBLISH_LOG, {
             **record.cells(), "publish_id": publish_id, "time": stamp, "operator": operator,
-        })
-
-
-def _write_duration(
-    batch: CatalogBatch, durations: PieceDurations, key: DurationKey, piece_id: str, edition_id: str, seconds: Optional[int],
-) -> None:
-    """時長：這首（或這個樂章）已有的列都改成 seconds、補上曲目編號，沒有就新增一列
-
-    舊版泠靈寫的列每個版本各一列，全部改成一樣，換了使用中的版本或用舊版泠靈打開時才不會又看到舊的值。
-
-    Args:
-        batch: 要送出的格子
-        durations: 寫入前一刻讀到的時長
-        key: 哪一個時長（PieceDurations.key）
-        piece_id: 曲目 ID；版本找不到曲目時為空字串
-        edition_id: 新增的列記的版本（給舊版泠靈讀）；曲目沒有版本時為空字串
-        seconds: 秒數；0 或 None 為清空
-    """
-    value = str(seconds) if seconds else ""
-    rows = durations.rows(key)
-    for row, line in rows:
-        if line.seconds.strip() != value:
-            batch.set(SHEET_DURATIONS, row, "seconds", value)
-        if piece_id and not line.piece_id.strip():
-            batch.set(SHEET_DURATIONS, row, "piece_id", piece_id)
-    if not rows:
-        batch.add(SHEET_DURATIONS, {
-            "piece_id": piece_id, "edition_id": edition_id, "movement_id": key[1], "seconds": value,
         })
 
 
@@ -382,7 +357,7 @@ class _PlaceTables:
     def write_durations(self, batch: CatalogBatch) -> None:
         """把 plan_duration 記下的時長放進 batch，每首曲目（或樂章）一次，之後 durations 照新的值回答"""
         for key, (write, seconds) in self._new_durations.items():
-            _write_duration(batch, self.durations, key, self.durations.piece_id(write.edition_id), write.edition_id, seconds)
+            write_duration(batch, self.durations, key, self.durations.piece_id(write.edition_id), write.edition_id, seconds)
             self.durations.record(key, seconds)
 
     def club(self) -> CurrentPlace:
@@ -521,22 +496,6 @@ class _PlaceTables:
         return score_part(parts_at(self._parts, edition_id, movement_id))
 
 
-def _log_record(
-    stamp: str, operator: str, source: WriteSource, write: PlaceWrite, review: ItemReview,
-) -> Dict[str, str]:
-    """編制寫入紀錄的一列：一格改動的原值（寫入前譜庫的值）與新值"""
-    item = review.item
-    if item.field is SyncField.VOICE:
-        old, new = (item.voice if review.theirs else ""), (item.voice if item.new else "")
-    else:
-        old, new = value_text(item.field, review.theirs), value_text(item.field, item.new)
-    return {
-        "time": stamp, "operator": operator, "source": source.value, "edition_id": write.edition_id,
-        "movement_id": write.movement_id, "voice": item.voice, "field": item.field.value, "old_value": old,
-        "new_value": new, "group": write.group_name, "group_id": write.group_id if write.edition_id else "",
-    }
-
-
 class PendingRows:
     """要新增到一張工作表的一批列
 
@@ -667,11 +626,11 @@ class _EditionFolderIds:
 
 
 class _FolderFollow:
-    """一個要跟著改名的資料夾：名稱是 old（照改之前的資料取的）時改成 new
+    """一個要跟著改名的資料夾：名稱是 old 其中一個（照改之前的資料取的）時改成 new
 
     Attributes:
         folder_ids: 版本資料夾的 Drive ID
-        old: 照改之前的資料取的名稱
+        old: 照改之前的資料取的名稱；收進時上次還沒改好的也在裡面
         new: 照改之後的資料取的名稱
         piece: True 時改的是曲目資料夾（版本資料夾在曲目資料夾裡時改它的上層，否則版本資料夾本身就是曲目資料夾）；
             False 時改版本資料夾本身
@@ -679,13 +638,40 @@ class _FolderFollow:
     """
 
     def __init__(
-        self, folder_ids: Sequence[str], old: str, new: str, piece: bool, taken: Collection[str] = (),
+        self, folder_ids: Sequence[str], old: Collection[str], new: str, piece: bool, taken: Collection[str] = (),
     ):
         self.folder_ids = tuple(folder_ids)
-        self.old = old
+        self.old = frozenset(old)
         self.new = new
         self.piece = piece
         self.taken = frozenset(taken)
+
+    @property
+    def needed(self) -> bool:
+        """有沒有可能要改：有資料夾，而且改之後的名稱不同"""
+        return bool(self.folder_ids) and bool(self.old - {self.new})
+
+    @classmethod
+    def of_piece(
+        cls, piece_id: str, old: Collection[str], new: str, editions: Sequence[Edition],
+    ) -> "_FolderFollow":
+        """一首曲目的曲目資料夾
+
+        Args:
+            piece_id: 曲目 ID
+            old: 照改之前的資料取的名稱
+            new: 照改之後的資料取的名稱
+            editions: 譜庫裡全部的版本
+        """
+        folders = [e.drive_folder_id for e in editions if e.piece_id == piece_id and e.drive_folder_id]
+        return cls(
+            list(dict.fromkeys(folders)), old, new, piece=True, taken={e.drive_folder_id for e in editions if e.drive_folder_id},
+        )
+
+    @classmethod
+    def of_edition(cls, edition: Edition, old: Collection[str], new: str) -> "_FolderFollow":
+        """一個版本的版本資料夾"""
+        return cls([edition.drive_folder_id] if edition.drive_folder_id else [], old, new, piece=False)
 
 
 class FolderRenames:
@@ -700,7 +686,34 @@ class FolderRenames:
 
     def __init__(self, follows: Sequence[_FolderFollow] = ()):
         self.error: Optional[CatalogError] = None
-        self._follows = [follow for follow in follows if follow.folder_ids and follow.old != follow.new]
+        self._follows = [follow for follow in follows if follow.needed]
+
+
+def _rename_follow(rename: FolderRename, written: Written) -> Optional[_FolderFollow]:
+    """收進時記下的資料夾照寫入之後的譜庫要怎麼改名；曲目或版本已不在、或名稱不必改時為 None"""
+    editions = read_models(written.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)
+    if rename.target_id == rename.piece_id:
+        pieces = read_models(written.tables[SHEET_PIECES], SHEET_PIECES, Piece)
+        piece = next((p for p in pieces if p.id == rename.target_id), None)
+        if piece is None:
+            return None
+        composers = read_models(written.tables[SHEET_COMPOSERS], SHEET_COMPOSERS, Composer)
+        name = piece_folder_name(piece, composers, written.locale)
+        follow = _FolderFollow.of_piece(piece.id, rename.names, name, editions)
+    else:
+        edition = next((e for e in editions if e.id == rename.target_id), None)
+        if edition is None:
+            return None
+        follow = _FolderFollow.of_edition(edition, rename.names, edition_folder_name(edition, written.locale))
+    return follow if follow.needed else None
+
+
+def _forget_renames(batch: CatalogBatch, done: Sequence[FolderRename]) -> None:
+    """改好名的資料夾從頁面紀錄工作表刪掉；這段期間又收進、名稱記得更多的留著"""
+    rows = batch.tables.get(SHEET_PAGE_RECORD, [])
+    for number, row in enumerate(rows, start=1):
+        if any(rename in done for rename in pending_renames([row])):
+            batch.delete(SHEET_PAGE_RECORD, number)
 
 
 class PendingPlace:
@@ -887,21 +900,96 @@ class CatalogService:
         self._rate_limit_retries = rate_limit_retries
         self._first_wait = first_wait
         self._new_id = new_id
-        self._writer = CatalogWriter(sheets, self._call, new_id)
+        self._writer = CatalogWriter(sheets, self._call, new_id, self._is_folder)
+        self._on_take_in: Callable[[TakeInReport], None] = lambda report: None
         # 讀到的社團設定記的「雜項」：列出資料夾時略過它（還沒讀過或還沒有時為空字串）
         self._misc_folder_id = ""
+
+    # --- 收進 ---
+
+    def watch_take_in(self, listener: Callable[[TakeInReport], None]) -> None:
+        """之後每次把人在給人看的頁上改的收進譜庫（core/catalog_take_in.py）就通知 listener，在寫入的那個執行緒呼叫
+
+        打開譜庫時列出全部（連同之前就看過、還看不懂的值）；其他寫入之前順便收進的，只通知這次新看到的。
+
+        Args:
+            listener: 以收進的結果呼叫；換掉上一個
+        """
+        self._on_take_in = listener
+
+    def _write(
+        self, plan: Callable[[CatalogBatch], T], reads: Mapping[str, str], optional: Optional[Mapping[str, str]] = None,
+    ) -> T:
+        """寫進試算表（CatalogWriter.write）：寫入前收進人在頁上改的，寫好後改資料夾的名稱並通知；譜庫服務的寫入都經它
+
+        資料夾改名失敗時不影響這次寫入：頁面紀錄工作表記著，下次寫入或打開譜庫時再改，打開時才說明。
+        """
+        written = self._writer.write(plan, reads, optional)
+        self._follow_take_in(written, written.report.only_new())
+        return written.value
+
+    def _follow_take_in(self, written: Written, report: TakeInReport) -> Optional[CatalogError]:
+        """寫好之後：把收進時記下的資料夾跟著改名，並通知收進了什麼
+
+        名稱取自現在的曲目與版本：資料夾還叫記下的其中一個名稱時才改。改好（或不必改）的從頁面紀錄工作表刪掉；
+        刪不掉時下次再看一次，名稱已經不是舊的，不會再改。
+
+        Returns:
+            資料夾改名的錯誤；都改好時為 None
+        """
+        renamed: Set[str] = set()
+        done: List[FolderRename] = []
+        error = None
+        for rename in written.renames:
+            follow = _rename_follow(rename, written)
+            try:
+                if follow is not None and self._follow(follow):
+                    renamed.add(rename.target_id)
+                done.append(rename)
+            except CatalogError as failure:
+                error = failure
+                # 連不上時其他的也改不了；只是這個資料夾改不了時，其他的照樣改
+                if failure.kind in (CatalogErrorKind.OFFLINE, CatalogErrorKind.SIGN_IN):
+                    break
+        if done:
+            try:
+                self._writer.write(lambda batch: _forget_renames(batch, done), {}, {SHEET_PAGE_RECORD: WHOLE})
+            except CatalogError:
+                pass
+        report = replace(report, taken=tuple(
+            replace(cell, notes=(*cell.notes, TakenNote.FOLDER_RENAMED)) if cell.folder_of in renamed else cell
+            for cell in report.taken
+        ))
+        if report:
+            self._on_take_in(report)
+        return error
+
+    def _is_folder(self, file_id: str) -> bool:
+        """人貼上的連結是不是譜庫帳號讀得到、不在垃圾桶裡的資料夾"""
+        try:
+            file = self._drive.get_file(file_id)
+        except CatalogError as error:
+            if error.kind in (CatalogErrorKind.NOT_FOUND, CatalogErrorKind.NO_PERMISSION):
+                return False
+            raise
+        return file.mime_type == DRIVE_FOLDER_MIME and not file.trashed
 
     # --- 打開時的整理 ---
 
     def tidy_on_open(self) -> Optional[CatalogError]:
+        """打開譜庫時、讀取之前先整理與收進：只交回寫不進去的錯誤，見 _open"""
+        return self._open()[0]
+
+    def _open(self) -> Tuple[Optional[CatalogError], Optional[CatalogError]]:
         """打開譜庫時、讀取之前先整理（services/catalog_opening.py 的 tidy）：補上留空與重複的編號，作曲家的名稱換成編號，
-        並在同一個請求裡補上還沒有的給人看的頁與社團設定、聲部組對照，已經有的頁照譜庫現在的內容更新，程式用的工作表隱藏起來
+        接著收進人在給人看的頁上改的，並在同一個請求裡補上還沒有的頁與社團設定、聲部組對照，已經有的頁照譜庫現在的內容更新，
+        程式用的工作表隱藏起來
 
         列出工作表名稱與讀取各一次請求，有要整理的才以一個請求寫入（全成或全不成），請求數不隨列數增加。
         每次都照寫入前一刻讀到的決定，所以失敗或回應沒收到時再呼叫一次即可，已補好的不會再補。
 
         Returns:
-            讀得到、寫不進去時的錯誤（什麼都沒改）；整理好了或沒有要整理的為 None
+            （讀得到、寫不進去時的錯誤，什麼都沒改；寫好了、資料夾沒跟著改名時的錯誤，下次再改），沒有失敗的為 None
 
         Raises:
             CatalogError: 讀不到
@@ -914,15 +1002,15 @@ class CatalogService:
             planned = True
             tidy(batch)
         try:
-            self._writer.write(plan, {}, dict.fromkeys(NUMBERED_SHEETS, WHOLE), open_pages=True)
+            written = self._writer.write(plan, {}, dict.fromkeys(NUMBERED_SHEETS, WHOLE), open_pages=True)
         except CatalogError as error:
             if not planned:
                 raise
-            return error
-        return None
+            return error, None
+        return None, self._follow_take_in(written, written.report)
 
     def open_with(self, read: Callable[[], T]) -> OpenedCatalog[T]:
-        """打開譜庫：先整理（tidy_on_open）再讀取；整理寫不進去時照樣讀取，錯誤記在結果裡
+        """打開譜庫：先整理、收進人在給人看的頁上改的，再讀取；寫不進去時照樣讀取，錯誤記在結果裡
 
         譜庫視窗讀曲目清單、連線對話框讀可以挑的曲目、開啟連著譜庫的專案時都經它。
 
@@ -930,13 +1018,13 @@ class CatalogService:
             read: 讀取的函式（例如 overview、read_places）
 
         Returns:
-            讀到的內容與整理的錯誤
+            讀到的內容，整理與收進寫不進去的錯誤，與資料夾沒跟著改名的錯誤
 
         Raises:
             CatalogError: 讀不到
         """
-        error = self.tidy_on_open()
-        return OpenedCatalog(read(), error)
+        error, rename_error = self._open()
+        return OpenedCatalog(read(), error, rename_error)
 
     # --- 讀取 ---
 
@@ -1422,7 +1510,7 @@ class CatalogService:
             for place, (_, orchestra) in zip(places, writes):
                 logged = WriteSource.UNDO if place.write.revert else source
                 for review in catalogs[orchestra].write_place(batch, place, written_sections[orchestra]):
-                    batch.add(SHEET_INSTRUMENTATION_LOG, _log_record(stamp, operator, logged, place.write, review))
+                    batch.add(SHEET_INSTRUMENTATION_LOG, log_record(stamp, operator, logged, place.write, review))
             for catalog in catalogs.values():
                 catalog.write_durations(batch)
                 outcome.durations.update(catalog.durations.places())
@@ -1433,7 +1521,7 @@ class CatalogService:
 
     def _write_place(self, plan: Callable[[CatalogBatch], T]) -> T:
         """讀一處要的各工作表與編制寫入紀錄後執行 plan 並送出（寫回編制與曲目資訊的時長共用）"""
-        return self._writer.write(
+        return self._write(
             plan, dict.fromkeys(_PLACE_SHEETS, WHOLE),
             {**dict.fromkeys(_PLACE_OPTIONAL_SHEETS, WHOLE), SHEET_INSTRUMENTATION_LOG: IDS},
         )
@@ -1508,7 +1596,7 @@ class CatalogService:
             for record in planned:
                 batch.add(SHEET_DEPOSIT_LOG, _deposit_row(deposit_id, stamp, operator, record, "", DEPOSIT_PENDING))
             return deposit_id
-        return self._writer.write(plan, {}, {SHEET_DEPOSIT_LOG: "A:B"})
+        return self._write(plan, {}, {SHEET_DEPOSIT_LOG: "A:B"})
 
     def record_deposits(self, deposit_id: str, records: Sequence[DepositRecord], operator: str) -> None:
         """存入後登記分譜列並寫存入紀錄：寫入前一刻才讀分譜工作表找列號，全部以一個請求寫入
@@ -1545,7 +1633,7 @@ class CatalogService:
                     added_scores.add((record.edition_id, record.movement_id))
                     _add_score_row(batch, record.edition_id, record.movement_id, file)
                 batch.add(SHEET_DEPOSIT_LOG, _deposit_row(deposit_id, stamp, operator, record, file.head_revision, ""))
-        self._writer.write(plan, {SHEET_PARTS: WHOLE}, {SHEET_DEPOSIT_LOG: IDS})
+        self._write(plan, {SHEET_PARTS: WHOLE}, {SHEET_DEPOSIT_LOG: IDS})
 
     def drive_ids(self, count: int) -> List[str]:
         """預先向 Drive 要 count 個檔案 ID；以它們建檔，重送時不會建出第二份
@@ -1671,7 +1759,7 @@ class CatalogService:
             publish_id = batch.new_id(SHEET_PUBLISH_LOG, "publish_id")
             _add_publish_rows(batch, publish_id, records, operator)
             return publish_id
-        return self._writer.write(plan, {}, {SHEET_PUBLISH_LOG: "A:B"})
+        return self._write(plan, {}, {SHEET_PUBLISH_LOG: "A:B"})
 
     def record_publish(self, publish_id: str, records: Sequence[PublishRecord], operator: str) -> None:
         """發譜結束後補上結果：每個群組一列「發譜結果」（連同開始前清孤兒檔的列），發譜編號是 begin_publish 抽的；
@@ -1680,7 +1768,7 @@ class CatalogService:
         Raises:
             CatalogError: 讀不到或寫不進去（沒有任何一列被寫入）
         """
-        self._writer.write(
+        self._write(
             lambda batch: _add_publish_rows(batch, publish_id, records, operator), {}, {SHEET_PUBLISH_LOG: IDS},
         )
 
@@ -1816,7 +1904,7 @@ class CatalogService:
                     "revision_after": head, "revision_before": reverted.file.head_revision if reverted.file else "",
                     "reverts": deposit_id, "group_id": entry.group_id,
                 })
-        self._writer.write(plan, {SHEET_PARTS: WHOLE}, {SHEET_DEPOSIT_LOG: "A:B"})
+        self._write(plan, {SHEET_PARTS: WHOLE}, {SHEET_DEPOSIT_LOG: "A:B"})
 
     def my_drive(self) -> DriveFile:
         """我的雲端硬碟的根資料夾，帶它真正的 ID（存成譜庫根資料夾時用這個 ID，才比對得到檔案的 parents）
@@ -1903,7 +1991,7 @@ class CatalogService:
         Raises:
             CatalogError: 寫不進去；以同一個 rows 再呼叫一次即可補齊
         """
-        self._writer.write(rows.add_to, {rows.sheet: IDS})
+        self._write(rows.add_to, {rows.sheet: IDS})
         return rows.ids
 
     def register_files(self, pending: PendingRegistration) -> None:
@@ -1953,7 +2041,7 @@ class CatalogService:
             replaced = [old for old in replaced if old not in still]
             # 寫入前就記下：回應沒收到而其實已寫入時，重送讀到的已是新登記，舊檔只能從這裡知道
             pending.replaced += [file_id for file_id in replaced if file_id not in pending.replaced]
-        self._writer.write(plan, {SHEET_PARTS: WHOLE})
+        self._write(plan, {SHEET_PARTS: WHOLE})
         while pending.replaced:
             self._call(lambda: self._drive.move_to_trash(pending.replaced[0]))
             pending.replaced.pop(0)
@@ -1981,7 +2069,7 @@ class CatalogService:
                 raise CatalogError(CatalogErrorKind.GONE, f"{record_id} is no longer in sheet {sheet}")
             for name, value in values.items():
                 batch.set(sheet, row, name, value)
-        self._writer.write(plan, {sheet: IDS})
+        self._write(plan, {sheet: IDS})
 
     def update_piece(self, piece_id: str, values: Mapping[str, str]) -> FolderRenames:
         """改一首曲目的幾個欄位（譜庫視窗的曲目資訊）；改完會跟另一首分不出來時不寫
@@ -2020,14 +2108,12 @@ class CatalogService:
             for name, value in values.items():
                 batch.set(SHEET_PIECES, row, name, value)
             editions = read_models(batch.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)
-            folder_ids = [e.drive_folder_id for e in editions if e.piece_id == piece_id and e.drive_folder_id]
-            return _FolderFollow(
-                list(dict.fromkeys(folder_ids)), piece_folder_name(piece, composers, batch.locale),
-                piece_folder_name(edited, composers, batch.locale), piece=True,
-                taken={e.drive_folder_id for e in editions if e.drive_folder_id},
+            return _FolderFollow.of_piece(
+                piece_id, [piece_folder_name(piece, composers, batch.locale)],
+                piece_folder_name(edited, composers, batch.locale), editions,
             )
         reads = dict.fromkeys((SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS), WHOLE)
-        return self.rename_folders(FolderRenames([self._writer.write(plan, reads)]))
+        return self.rename_folders(FolderRenames([self._write(plan, reads)]))
 
     def set_piece_duration(self, piece_id: str, seconds: Optional[int], operator: str) -> None:
         """改一首曲目整首的時長（譜庫視窗的曲目資訊），各版本共用；已經是這個值時不寫
@@ -2056,11 +2142,9 @@ class CatalogService:
                 return
             edition = active_edition(piece, [e for e in catalog.editions.values() if e.piece_id == piece_id])
             edition_id = edition.id if edition else ""
-            _write_duration(batch, catalog.durations, catalog.durations.key(piece_id), piece_id, edition_id, new)
-            item = SyncItem(SyncField.DURATION, "", old, new)
-            batch.add(SHEET_INSTRUMENTATION_LOG, _log_record(
-                now_text(), operator, WriteSource.CATALOG_WINDOW, PlaceWrite("", "", edition_id, "", [], [item]),
-                ItemReview(item, old, Verdict.WRITE),
+            write_duration(batch, catalog.durations, catalog.durations.key(piece_id), piece_id, edition_id, new)
+            batch.add(SHEET_INSTRUMENTATION_LOG, duration_log_record(
+                now_text(), operator, WriteSource.CATALOG_WINDOW, edition_id, old, new,
             ))
         self._write_place(plan)
 
@@ -2098,13 +2182,12 @@ class CatalogService:
                 raise CatalogError(CatalogErrorKind.EDITION_NAME, f"editions of {edition.piece_id} need distinct names")
             for name, value in values.items():
                 batch.set(SHEET_EDITIONS, row, name, value)
-            return _FolderFollow(
-                [edition.drive_folder_id] if edition.drive_folder_id else [],
-                edition_folder_name(edition, batch.locale), edition_folder_name(edited, batch.locale), piece=False,
+            return _FolderFollow.of_edition(
+                edition, [edition_folder_name(edition, batch.locale)], edition_folder_name(edited, batch.locale),
             )
         # 曲目的標題列在前面：譜庫目錄的語言先看它
         reads = {SHEET_PIECES: HEADER, SHEET_EDITIONS: WHOLE}
-        return self.rename_folders(FolderRenames([self._writer.write(plan, reads)]))
+        return self.rename_folders(FolderRenames([self._write(plan, reads)]))
 
     def rename_folders(self, renames: FolderRenames) -> FolderRenames:
         """把 renames 還沒改的資料夾改名：名稱還是照改之前的資料取的才改，人取的名稱（在 Drive 上改過的、
@@ -2129,11 +2212,12 @@ class CatalogService:
             renames.error = error
         return renames
 
-    def _follow(self, follow: _FolderFollow) -> None:
-        """改一組資料夾的名稱：Drive 上名稱是 follow.old 的改成 follow.new
+    def _follow(self, follow: _FolderFollow) -> bool:
+        """改一組資料夾的名稱：Drive 上名稱是 follow.old 其中一個的改成 follow.new；回傳有沒有改到
 
         改曲目資料夾時，以 piece_folder_of 認版本資料夾所在的曲目資料夾，有就只改它；沒有時改版本資料夾本身。
         """
+        renamed = False
         folders = [f for f in (self._live_file(folder_id) for folder_id in follow.folder_ids) if f is not None]
         if follow.piece and folders:
             scores = self._club_settings_with()[0].get(CLUB_SETTING_SCORES_FOLDER, "")
@@ -2148,8 +2232,10 @@ class CatalogService:
             if piece_folder:
                 folders = [parents[piece_folder]]
         for folder in folders:
-            if folder.name == follow.old:
+            if folder.name in follow.old and folder.name != follow.new:
                 self.rename_file(folder.id, follow.new)
+                renamed = True
+        return renamed
 
     def create_catalog(self, pending: PendingCatalog) -> str:
         """在譜庫資料夾建出根目錄的三樣：「樂譜」「雜項」兩個資料夾，與新的譜庫目錄（每張工作表有 pending.locale 語言的
@@ -2183,7 +2269,7 @@ class CatalogService:
             sheets[SHEET_CLUB_SETTINGS] += [[key, file_id] for key, file_id in folders]
             pending.spreadsheet_id = self._call(lambda: self._sheets.create_spreadsheet(pending.name, sheets))
         # 給人看的頁跟既有的譜庫走同一個補上的步驟：已經補好的不再補，重送不會有第二頁
-        writer = CatalogWriter(self._sheets.opened(pending.spreadsheet_id), self._call, self._new_id)
+        writer = CatalogWriter(self._sheets.opened(pending.spreadsheet_id), self._call, self._new_id, self._is_folder)
         writer.write(lambda batch: None, dict.fromkeys(CORE_SOURCES, WHOLE), open_pages=True)
         self.move_file(self._call(lambda: self._drive.get_file(pending.spreadsheet_id)), pending.folder_id)
         return pending.spreadsheet_id
@@ -2208,13 +2294,14 @@ class CatalogService:
         讀取、寫入各一次請求）
 
         標題列較短的舊工作表一併補上缺的欄；還沒建立的工作表不建，之後建立時沿用譜庫已有的語言。
+        人在頁上改的這時不收、原樣留著：譜庫設定沒有地方說收進了什麼，下次打開譜庫或寫入時再收。
 
         Raises:
             CatalogError: 讀不到或寫不進去（寫入全成或全不成）
         """
         self._writer.write(
             lambda batch: batch.rewrite_headers([sheet for sheet in localized_sheets() if sheet in batch.tables], locale),
-            {}, dict.fromkeys(localized_sheets(), HEADER),
+            {}, dict.fromkeys(localized_sheets(), HEADER), take_in=False,
         )
 
     def _present_localized_sheets(self) -> List[str]:
@@ -2322,7 +2409,7 @@ class CatalogService:
 
     def _check_new_edition(self, pending: PendingEdition) -> None:
         """讀曲目與版本，檢查新版本與要補的名稱；記下曲名、要不要設為使用中，與真的要補名稱的原本的版本"""
-        piece_rows, edition_rows = self._read_sheets(SHEET_PIECES, SHEET_EDITIONS)
+        piece_rows, edition_rows = self._read_taken_in(SHEET_PIECES, SHEET_EDITIONS)
         piece = next((p for p in read_models(piece_rows, SHEET_PIECES, Piece) if p.id == pending.piece_id), None)
         if piece is None:
             raise CatalogError(CatalogErrorKind.GONE, f"{pending.piece_id} is no longer in sheet {SHEET_PIECES}")
@@ -2344,7 +2431,7 @@ class CatalogService:
         composer = pending.composer.strip()
         composers: List[Composer] = []
         if pending._piece_rows is None:
-            piece_rows, composer_rows = self._read_sheets(SHEET_PIECES, SHEET_COMPOSERS)
+            piece_rows, composer_rows = self._read_taken_in(SHEET_PIECES, SHEET_COMPOSERS)
             composers = read_models(composer_rows, SHEET_COMPOSERS, Composer)
             clash = indistinct_piece(
                 pending.title, composer, pending.arranger, pending.distinction,
@@ -2576,7 +2663,7 @@ class CatalogService:
                 batch.add(SHEET_CLUB_SETTINGS, {_CLUB_KEY: key, _CLUB_VALUE: value})
             else:
                 batch.set(SHEET_CLUB_SETTINGS, row, _CLUB_VALUE, value)
-        self._writer.write(plan, {}, {SHEET_CLUB_SETTINGS: WHOLE})
+        self._write(plan, {}, {SHEET_CLUB_SETTINGS: WHOLE})
 
     def create_folder(self, name: str, parent_id: str, file_id: str = "") -> DriveFile:
         """在 Drive 資料夾裡建立子資料夾
@@ -2725,7 +2812,7 @@ class CatalogService:
                 for index, line in enumerate(tables[sheet]):
                     if index > 0 and line and line[0] in ids.get(sheet, set()):
                         batch.delete(sheet, index + 1)
-        self._writer.write(plan, dict.fromkeys(sheets, WHOLE))
+        self._write(plan, dict.fromkeys(sheets, WHOLE))
 
     # --- 舊譜批次登記 ---
 
@@ -3023,7 +3110,7 @@ class CatalogService:
         """以一次寫入新增還沒登記的曲目的作曲家、曲目、版本與分譜列，回傳寫入後的各工作表（給曲目資料夾取名）；
         取代版本的譜的曲目不在這裡寫（複製好之後才登記，_register_replacement）"""
         sheets = [SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS]
-        registered = self._writer.write(
+        registered = self._write(
             lambda batch: self._plan_bulk_rows(batch, pending), {**dict.fromkeys(sheets, WHOLE), SHEET_PARTS: IDS},
         )
         for song, edition_id in registered:
@@ -3311,6 +3398,10 @@ class CatalogService:
     def _read_sheets(self, *sheets: str) -> List[List[List[str]]]:
         """以一次請求讀多張工作表的全部列（含標題列）"""
         return self._call(lambda: self._sheets.read_ranges([sheet_range(sheet, WHOLE) for sheet in sheets]))
+
+    def _read_taken_in(self, *sheets: str) -> List[List[List[str]]]:
+        """先收進人在頁上改的，再交出多張工作表的全部列（含標題列）：新建之前的檢查要看得到人在頁上改過的名稱"""
+        return self._write(lambda batch: [batch.tables[sheet] for sheet in sheets], dict.fromkeys(sheets, WHOLE))
 
     def _children(self, folder_id: str, *conditions: str) -> List[DriveFile]:
         """列出 Drive 資料夾裡符合 conditions（Drive 查詢條件，以 and 連接）的全部檔案，不含垃圾桶裡的"""

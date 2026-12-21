@@ -133,9 +133,18 @@ _CELL = re.compile(r"^([A-Z]*)(\d*)$")
 
 
 class _Linked(str):
-    """假試算表裡帶連結的一格：看起來是文字，另外記著網址；列移動時連結跟著走"""
+    """假試算表裡帶連結、公式或紅底的一格：看起來是文字，另外記著網址、是不是公式與底色；列移動時跟著走"""
 
     url = ""
+    formula = False
+    marked = False
+
+
+def _styled(text: str, source: object, marked: bool) -> str:
+    """跟 source 有同樣連結與公式、底色是 marked 的一格"""
+    cell = _Linked(text)
+    cell.url, cell.formula, cell.marked = getattr(source, "url", ""), getattr(source, "formula", False), marked
+    return cell
 
 
 def _stored(cell: object) -> str:
@@ -252,6 +261,30 @@ class FakeSheets:
         _, row, col, _, _ = _parse_range(f"'{title}'!{cell}")
         self._put(self._tabs[title], row, col, _stored(LinkedText(text, url)))
 
+    def type_formula(self, title: str, cell: str, shown: str) -> None:
+        """人在一格打了公式，算出來顯示 shown"""
+        _, row, col, _, _ = _parse_range(f"'{title}'!{cell}")
+        formula = _Linked(shown)
+        formula.formula = True
+        self._put(self._tabs[title], row, col, formula)
+
+    def is_marked(self, title: str, cell: str) -> bool:
+        """一格標了紅底沒有"""
+        _, row, col, _, _ = _parse_range(f"'{title}'!{cell}")
+        rows = self._tabs[title]
+        return row < len(rows) and col < len(rows[row]) and getattr(rows[row][col], "marked", False)
+
+    def insert_column(self, title: str, column: int, name: str = "") -> None:
+        """人在第 column 欄（從 0 起算）前面插入一欄，欄名是 name"""
+        for index, row in enumerate(self._tabs[title]):
+            row += [""] * (column - len(row))
+            row.insert(column, name if index == 0 else "")
+
+    def remove_column(self, title: str, column: int) -> None:
+        """人刪掉第 column 欄（從 0 起算）"""
+        for row in self._tabs[title]:
+            del row[column:column + 1]
+
     def type_row(self, title: str, row: Sequence[str]) -> None:
         """人在表格下面第一個空白列打一列，表格自動納入它"""
         tab = self._tabs[title]
@@ -339,7 +372,8 @@ class FakeSheets:
     def read_linked(self, ranges: Sequence[str]) -> List[List[List[LinkedText]]]:
         """讀多個範圍連同每一格的連結；任一工作表不存在時整個請求失敗"""
         return self._google.request(lambda: [
-            [[LinkedText(str(cell), getattr(cell, "url", "")) for cell in row] for row in self._read(text)] for text in ranges
+            [[LinkedText(str(cell), getattr(cell, "url", ""), getattr(cell, "formula", False)) for cell in row]
+             for row in self._read(text)] for text in ranges
         ], "sheets")
 
     def opened(self, spreadsheet_id: str) -> "FakeSheets":
@@ -350,6 +384,7 @@ class FakeSheets:
         self, data: Sequence[tuple], appends: Sequence[tuple] = (), deletes: Sequence[Tuple[str, int]] = (),
         new_sheets: Sequence[NewSheet] = (), inserts: Sequence[tuple] = (), new_pages: Sequence[NewPage] = (),
         menus: Sequence[PageMenus] = (), layout: LayoutChange = LayoutChange(),
+        marks: Sequence[Tuple[str, int, int, bool]] = (),
     ) -> None:
         """一次建立工作表（已有同名的時失敗）、改多個範圍、插入與刪掉列（列號都以送出前的為準），再把新列接在各工作表
         最後一列有內容的列之後（有表格的填進表格的第一個空白列，沒有空白列時表格變長），並重設選單、隱藏與排列工作表，
@@ -369,7 +404,7 @@ class FakeSheets:
                     raise CatalogError(CatalogErrorKind.OTHER, f"A sheet with the name \"{title}\" already exists.")
             arranged = [*layout.hide, *layout.warn, *layout.order, *(changed.page.title for changed in menus)]
             for sheet in [target[0] for target, _values in targets] + [
-                change[0] for change in (*appends, *deletes, *inserts)
+                change[0] for change in (*appends, *deletes, *inserts, *marks)
             ] + arranged:
                 if sheet not in created:
                     self._tab(sheet)
@@ -382,6 +417,10 @@ class FakeSheets:
                 for i, line in enumerate(values):
                     for j, value in enumerate(line):
                         self._put(self._tabs[sheet], row + i, col + j, _stored(value))
+            for sheet, row, col, marked in marks:
+                tab = self._tabs[sheet]
+                self._put(tab, row - 1, col, tab[row - 1][col] if row <= len(tab) and col < len(tab[row - 1]) else "")
+                tab[row - 1][col] = _styled(str(tab[row - 1][col]), tab[row - 1][col], marked)
             self._move_rows(deletes, inserts)
             for sheet, rows in appends:
                 self._append(sheet, [[_stored(value) for value in row] for row in rows])
@@ -494,13 +533,13 @@ class FakeSheets:
 
     @staticmethod
     def _put(tab: List[List[str]], row: int, col: int, value: str) -> None:
-        """寫一格，不足的列與欄補空字串"""
+        """寫一格，不足的列與欄補空字串；底色照舊（同 Google：打字與寫入值不改格式）"""
         while len(tab) <= row:
             tab.append([])
         line = tab[row]
         while len(line) <= col:
             line.append("")
-        line[col] = value
+        line[col] = _styled(value, value, True) if getattr(line[col], "marked", False) else value
 
 
 @dataclass

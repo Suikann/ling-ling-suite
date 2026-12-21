@@ -56,7 +56,7 @@ from core.constants import (
 )
 from core.locale import t
 from core.catalog_constants import (
-    PerformanceStatus, SHEET_COMPOSERS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES, SPREADSHEET_URL,
+    PerformanceStatus, SHEET_COMPOSERS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
 from core.catalog_display import (
     composer_label, composer_named, edition_names, edition_text, indistinct_piece, piece_text,
@@ -73,6 +73,7 @@ from core.models import format_duration, parse_duration
 from core.publish_log import PublishAction, PublishLogEntry, publish_entries
 from core.catalog_numbering import require_numbered
 from core.catalog_sync import Decision, SyncField, SyncItem, SyncOutcome
+from core.catalog_take_in import TakeInReport
 from core.voice_suggestions import VoiceCandidates
 from services.activity_log import ActivityLog
 from services.catalog_service import (
@@ -95,7 +96,8 @@ from ui.catalog_tasks import CatalogTasks, catalog_work, wait_for_catalog
 from ui.edition_fields import EditionFieldsWidget, NewEditionDialog
 from ui.huaxia_prompts import ensure_signed_in, not_officer_text
 from ui.section_map_editor import SectionMapEditor
-from ui.widgets import not_downloaded_text
+from ui.take_in_bar import TakeInBar
+from ui.widgets import not_downloaded_text, open_spreadsheet
 
 
 # 曲目清單的欄（字串鍵），依顯示的順序
@@ -124,6 +126,16 @@ def _cell(text: str, color: str = "", bold: bool = False, dim: bool = False, tip
     return item
 
 
+def _edited(original: object, values: Mapping[str, str]) -> Dict[str, str]:
+    """跟讀到的不同的欄位：沒改的不送，讀取之後別人改過、或剛從譜庫目錄收進的值才不會被舊的值蓋掉
+
+    Args:
+        original: 讀到的曲目或版本
+        values: 畫面上的每個欄位（去掉前後空白）
+    """
+    return {name: value for name, value in values.items() if value != getattr(original, name).strip()}
+
+
 class DepositReverter(Protocol):
     """撤銷存入的一方（主視窗）：以開著的專案讀預覽，鎖住專案在背景執行撤銷，結束時把指紋交回專案"""
 
@@ -138,6 +150,9 @@ class DepositReverter(Protocol):
 
 class CatalogWindow(QMainWindow):
     """譜庫管理主視窗"""
+
+    # 譜庫服務在背景執行緒通知收進了什麼（TakeInReport）：經這個訊號轉回主執行緒才顯示
+    _taken_in = Signal(object)
 
     def __init__(
         self, auth_service: GoogleAuthService,
@@ -231,6 +246,7 @@ class CatalogWindow(QMainWindow):
         with self._catalog_lock:
             if self._catalog is None:
                 self._catalog = self._catalog_factory()
+                self._catalog.watch_take_in(self._taken_in.emit)
             return self._catalog
 
     def _read(
@@ -421,6 +437,9 @@ class CatalogWindow(QMainWindow):
         self._error_bar = CatalogErrorBar(log=self._log)
         self._error_bar.connect_remedies(self._sign_in_again, self._open_settings, self._reload)
         layout.addWidget(self._error_bar)
+        self._take_in_bar = TakeInBar(self._open_spreadsheet)
+        self._taken_in.connect(self._show_taken_in)
+        layout.addWidget(self._take_in_bar)
         layout.addWidget(self._build_unregistered_bar())
         splitter = QSplitter(Qt.Vertical)
         self._list = QTableWidget(0, len(_LIST_COLUMNS))
@@ -470,9 +489,14 @@ class CatalogWindow(QMainWindow):
 
     def _open_spreadsheet(self):
         """工具列的「開啟譜庫目錄」：以瀏覽器開啟現在設定的那份試算表，第一頁是曲目總覽；開不了時提示"""
-        url = SPREADSHEET_URL.format(self._prefs.get(CATALOG_SPREADSHEET_ID_KEY) or "")
-        if not self._opener.open(url):
-            QMessageBox.warning(self, t("dialog.error"), t("dialog.error.external_open_failed", target=url))
+        open_spreadsheet(self, self._opener, self._prefs.get(CATALOG_SPREADSHEET_ID_KEY) or "")
+
+    def _show_taken_in(self, report: TakeInReport):
+        """收進了人在譜庫目錄上改的：頂端提示列寫出來；下方顯示的曲目也改了時重新讀取，欄位裡才不是舊的值"""
+        self._take_in_bar.show_report(report)
+        detail = self._current_detail
+        if detail is not None and any(cell.spot.piece_id == detail.piece.id for cell in report.taken):
+            self._show_piece_detail(detail.piece.id)
 
     def _register_old_scores(self):
         """工具列的「舊譜批次登記…」：選公演資料夾、確認對照表後複製進譜庫並登記（ui/bulk_register_dialog.py），做完重新讀取"""
@@ -519,7 +543,8 @@ class CatalogWindow(QMainWindow):
     def _refresh_all(self, then: Callable[[], None] = lambda: None):
         """經譜庫服務重新讀取曲目清單、作曲家與「樂譜」裡還沒登記的資料夾；用過的聲部名稱記進自動完成的候選來源
 
-        讀取之前先補上手動加的列的編號與還沒有的、給人看的頁（CatalogService.open_with）；補不進去時清單照樣顯示，頂端提示列說明。
+        讀取之前先補上手動加的列的編號與還沒有的、給人看的頁，並收進人在曲目總覽上改的（CatalogService.open_with）；
+        寫不進去時清單照樣顯示，頂端提示列說明。
 
         Args:
             then: 讀到、填好之後呼叫（例如再顯示收起的提示列）
@@ -530,7 +555,7 @@ class CatalogWindow(QMainWindow):
             """讀到了：填進曲目清單，收起提示列（編號補不進去時說明）"""
             overview = opened.value
             self._error_bar.clear()
-            self._error_bar.show_unfilled(opened.error, self._refresh_all)
+            self._error_bar.show_unfilled(opened, self._refresh_all)
             self._list_pane.setCurrentIndex(0)
             self._pieces = overview.pieces
             self._composers = overview.composers
@@ -1039,7 +1064,7 @@ class CatalogWindow(QMainWindow):
                 catalog.set_piece_duration(piece.id, duration, operator)
             new_composer = add_composer(catalog)[0] if not composer_id and composer_text else composer_id
             composer = {} if untouched else {"composer_id": new_composer}
-            return catalog.update_piece(piece.id, {**values, **composer})
+            return catalog.update_piece(piece.id, _edited(piece, {**values, **composer}))
         title = self._piece_text(piece)
 
         def saved(renames: FolderRenames):
@@ -1193,6 +1218,7 @@ class CatalogWindow(QMainWindow):
             "year": year_w.text().strip(),
             "notes": notes_w.text().strip(),
         }
+        values = _edited(original, values)
         title = self._piece_title(original.piece_id)
 
         def saved(renames: FolderRenames):

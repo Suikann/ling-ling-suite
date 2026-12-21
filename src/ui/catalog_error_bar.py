@@ -24,8 +24,9 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QTextEdit, QVBoxLayout, QWidget
 
 from core.catalog_errors import (
-    CATALOG_ERROR_RULES, CATALOG_REMEDY_KEYS, CatalogError, CatalogFailure, CatalogRemedy,
+    CATALOG_ERROR_RULES, CATALOG_REMEDY_KEYS, CatalogFailure, CatalogRemedy,
 )
+from core.catalog_models import OpenedCatalog
 from core.constants import ALERT_COLORS
 from core.locale import t
 from services.activity_log import ActivityLog
@@ -112,16 +113,20 @@ class CatalogErrorBar(QFrame):
         if self._log is not None:
             self._log.record(failure.log_entry())
 
-    def show_unfilled(self, error: Optional[CatalogError], retry: Callable[[], None]) -> None:
-        """打開譜庫時補編號與給人看的頁寫不進去（CatalogService.open_with 的 error）：內容照樣讀到了，提示列說明原因；沒有錯誤時不動
+    def show_unfilled(self, opened: OpenedCatalog, retry: Callable[[], None]) -> None:
+        """打開譜庫時整理與收進寫不進去，或收進了、資料夾沒跟著改名（CatalogService.open_with）：內容照樣讀到了，提示列說明
+        原因；都沒有失敗時不動
 
         Args:
-            error: 整理失敗的錯誤；None 為沒有失敗
+            opened: 打開的結果
             retry: 再打開一次，處理按鈕做完時呼叫
         """
-        if error is not None:
-            failure = CatalogFailure.from_error(error, t("catalog.action.fill_ids"))
+        if opened.error is not None:
+            failure = CatalogFailure.from_error(opened.error, t("catalog.action.fill_ids"))
             self.show_failure(t("catalog.error.cannot_write"), failure, retry)
+        elif opened.rename_error is not None:
+            failure = CatalogFailure.from_error(opened.rename_error, t("catalog.action.rename_folder"))
+            self.show_failure(t("take_in.folder_not_renamed"), failure, retry)
 
     def clear(self) -> None:
         """收起提示列"""

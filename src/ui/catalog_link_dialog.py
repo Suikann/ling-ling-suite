@@ -160,7 +160,7 @@ class CatalogLinkDialog(QDialog):
         def loaded(opened: OpenedCatalog[LinkTargets]):
             """讀到了：列出可以挑的"""
             self._show_targets(opened.value)
-            self._error_bar.show_unfilled(opened.error, self._load)
+            self._error_bar.show_unfilled(opened, self._load)
 
         def failed(error: CatalogError):
             """讀不到：顯示提示列，重試時再讀一次"""
