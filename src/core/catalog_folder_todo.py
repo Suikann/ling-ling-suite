@@ -4,7 +4,7 @@
 
 Drive 不在試算表的請求裡，所以收進時在同一個請求把它們記在頁面紀錄工作表（「頁」欄是 RENAMES_PAGE、FOLDERS_PAGE），
 做好才刪掉那筆：回應沒收到、失敗或泠靈中途關掉時，下次接著做。要建立的連同預先要到的 Drive ID 一起記，重做時建不出第二個。
-照著做的是譜庫服務。
+照著做的是 services/catalog_folder_service.py。
 
 使用範例：
     from core.catalog_folder_todo import pending_folders, pending_renames, record_renames
