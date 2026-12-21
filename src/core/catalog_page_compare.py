@@ -303,6 +303,11 @@ class PageReading:
             and cell_identity(column, row.cells[column.key]) == cell_identity(column, record.cells[column.key])
         }
 
+    def drop_contested(self, wanted: Sequence[PageRow]) -> None:
+        """分不出來、那一筆卻已經不在譜庫的沒有什麼好分：取最前面的那列當原本的"""
+        for row_id in set(self.contested) - set(self.contested_for(wanted).values()):
+            self.choose_original(row_id, self.contested[row_id][0].number)
+
     def choose_original(self, row_id: str, number: int) -> None:
         """編號重複、分不出來的幾列裡，第 number 列是原本的，其餘是人新增的；其餘的編號欄記下是複製的，下次不必再問"""
         rows = self.contested.pop(row_id)
@@ -353,7 +358,8 @@ class PageReading:
         """應該有的列裡，寫過、頁上卻沒有的：人刪掉的"""
         shown = self.shown_for(wanted)
         return [
-            row for row in wanted if shown[row.id] is None and row.id in self._records and row.id not in self.contested
+            row for row in wanted
+            if shown[row.id] is None and row.id in self._records and row.id not in self.contested_for(wanted)
         ]
 
     def typed_missing(self, row: PageRow) -> Optional[ShownRow]:
@@ -381,10 +387,17 @@ class PageReading:
         registered = registered or {}
         shown_for = {**self.shown_for(wanted), **{row.id: registered[row.id].shown for row in wanted if row.id in registered}}
         kept = {shown.number for shown in shown_for.values() if shown is not None}
+        contested = {row_id: old_id for row_id, old_id in self.contested_for(wanted).items() if row_id not in registered}
         fresh: Set[str] = set()
         for row in wanted:
             shown = shown_for[row.id]
-            if shown is None and (row.id in self.contested or row.id in self._records and row.id not in restored):
+            if shown is None and row.id in contested:
+                old_id = contested[row.id]
+                changes.records.append(replace(self._records[old_id], id=row.id))
+                if old_id != row.id:
+                    changes.cells += [(each.number, self._column(ID_COLUMN), row.id) for each in self.contested[old_id]]
+                continue
+            if shown is None and row.id in self._records and row.id not in restored:
                 changes.records.append(self._records[row.id])
                 typed = {
                     column: (taken or {}).get((row.id, column.key)) for column in self._page.columns
@@ -402,8 +415,7 @@ class PageReading:
             else:
                 self._update(changes, shown, row, taken or {}, unreadable, registered.get(row.id))
         # 那一筆在這次寫入裡刪掉了，還分不出哪一列是它的：紀錄留著，下次收進時再處理
-        ids = {row.id for row in wanted}
-        changes.records += [self._records[row_id] for row_id in self.contested if row_id not in ids and row_id in self._records]
+        changes.records += [self._records[row_id] for row_id in self.contested if row_id not in contested.values()]
         changes.deletes = sorted([
             *(row.number for row_id, row in self.rows.items() if row.number not in kept and row_id in self._records),
             *(row.shown.number for row in registered.values() if row.shown.number not in kept), *self._dropped,
@@ -463,19 +475,26 @@ class PageReading:
 
         還沒有版本的曲目以曲目編號占一列：有了第一個版本，或刪掉最後一個版本時，同一列換成另一個編號，人改過的格子才不會不見。
         """
+        ids = self._ids_for(wanted, self.rows)
+        return {row.id: self.rows.get(ids.get(row.id, row.id)) for row in wanted}
+
+    def contested_for(self, wanted: Sequence[PageRow]) -> Dict[str, str]:
+        """應該有的列裡，頁上分不出哪一列是它的（contested）：那一列的編號 → 頁上現在寫的編號，換編號的規則同 shown_for"""
+        return self._ids_for(wanted, self.contested)
+
+    def _ids_for(self, wanted: Sequence[PageRow], shown: Collection[str]) -> Dict[str, str]:
+        """應該有的每一列（編號）→ 它在頁上的編號，只列在 shown 裡的"""
         ids = {row.id for row in wanted}
-        former: Dict[str, ShownRow] = {}
+        former: Dict[str, str] = {}
         for record in self._records.values():
-            if record.id not in ids and record.id in self.rows:
-                former.setdefault(record.piece_id, self.rows[record.id])
-        found: Dict[str, Optional[ShownRow]] = {}
+            if record.id not in ids and record.id in shown:
+                former.setdefault(record.piece_id, record.id)
+        found: Dict[str, str] = {}
         for row in wanted:
-            found[row.id] = self.rows.get(row.id)
-            old = former.get(row.piece_id)
-            if (
-                found[row.id] is None and row.id not in self._records and old is not None
-                and row.piece_id in (row.id, old.id)
-            ):
+            old_id = former.get(row.piece_id)
+            if row.id in shown:
+                found[row.id] = row.id
+            elif row.id not in self._records and old_id is not None and row.piece_id in (row.id, old_id):
                 found[row.id] = former.pop(row.piece_id)
         return found
 

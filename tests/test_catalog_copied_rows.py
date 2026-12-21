@@ -136,6 +136,18 @@ class TestAskingWhichRowIsTheOriginal(CopiedRowsTestCase):
         self.assertEqual(self.listed(), [])
         self.assertEqual(len(self.google.sheets.writes), writes)
 
+    def test_the_question_stays_when_the_piece_gets_or_loses_its_edition_meanwhile(self):
+        # 還沒有版本的曲目以曲目的編號占一列：編號換了，問的仍是同一件事
+        rows = self.google.sheets.rows(SHEET_EDITIONS)
+        self.google.sheets.remove_row(SHEET_EDITIONS, next(n for n, row in enumerate(rows, start=1) if row[0] == "e1"))
+        self.assertEqual(self.only().kind, UndecidedKind.ORIGINAL)
+        self.google.sheets.append_by_another_computer(SHEET_EDITIONS, ["e8", "p1"])
+        change = self.only()
+        self.assertEqual((change.kind, change.spot.title), (UndecidedKind.ORIGINAL, "花好月圓"))
+        self.assertEqual([row["曲名"] for row in self.page()], ["花好月圓", "山村組曲", "山村組曲", "步步高"])
+        self.assertEqual(self.settle(pick(change, "第 2 列是原本的")), [])
+        self.assertEqual((self.shown("e8")["作曲家"], len(self.editions("步步高"))), ("任光", 1))
+
 
 if __name__ == "__main__":
     unittest.main()

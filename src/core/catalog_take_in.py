@@ -620,6 +620,7 @@ class _Turn:
         # 收進之前頁上應該有的每一列，依譜庫的順序
         self.before: List[PageRow] = page.rows(self.content)
         self._reading = reading
+        reading.drop_contested(self.before)
         shown = reading.shown_for(self.before)
         self._shown = {row.id: shown[row.id] or reading.typed_missing(row) for row in self.before}
         # 頁上少了的與整列清空的，列的編號
@@ -679,18 +680,15 @@ class _Turn:
         return found
 
     def ask_about_originals(self) -> None:
-        """編號重複、分不出哪一列是原本的（PageReading.contested）等人選，那幾列都不收；那一筆已經不在譜庫時沒有什麼好分的，
-        取最前面的"""
-        rows = {row.id: row for row in self.before}
-        for row_id, contested in list(self._reading.contested.items()):
-            if row_id in rows:
-                self._ask_about_original(rows[row_id], contested)
-            else:
-                self._reading.choose_original(row_id, contested[0].number)
+        """編號重複、分不出哪一列是原本的（PageReading.contested）等人選，那幾列都不收"""
+        contested = self._reading.contested_for(self.before)
+        for row in self.before:
+            if row.id in contested:
+                self._ask_about_original(row, contested[row.id])
 
-    def _ask_about_original(self, row: PageRow, contested: Sequence[ShownRow]) -> None:
-        """編號重複的幾列等人選哪一列是原本的，並排寫出跟上次寫的不同的欄"""
-        record = self.record_of(row.id)
+    def _ask_about_original(self, row: PageRow, row_id: str) -> None:
+        """編號重複的幾列等人選哪一列是原本的，並排寫出跟上次寫的不同的欄；row_id 是頁上寫的編號"""
+        record, contested = self.record_of(row_id), self._reading.contested[row_id]
         columns = [
             column for column in editable_columns(self.page)
             if len({cell_identity(column, shown.cells[column.key]) for shown in contested}) > 1
@@ -702,9 +700,9 @@ class _Turn:
             """每一列一個選擇"""
             now = self.now(content, row)
             return UndecidedChange(
-                self.spot(now, row.id, content=content), UndecidedKind.ORIGINAL, phrase("decide.why.original"),
+                self.spot(now, now.id, content=content), UndecidedKind.ORIGINAL, phrase("decide.why.original"),
                 tuple(
-                    Choice(phrase("decide.is_original", row=name), (Original(row.id, shown.number),))
+                    Choice(phrase("decide.is_original", row=name), (Original(row_id, shown.number),))
                     for name, shown in zip(names, contested)
                 ),
                 Comparison((phrase("decide.side.original"), *names), tuple(
