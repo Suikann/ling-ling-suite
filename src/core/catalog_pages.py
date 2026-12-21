@@ -48,6 +48,8 @@ PAGE_SOURCES = CORE_SOURCES + (SHEET_PERFORMANCES, SHEET_DURATIONS)
 
 _FOLDER_URL = "https://drive.google.com/drive/folders/{}"
 _FILE_URL = "https://drive.google.com/file/d/{}/view"
+# 編制與分譜裡總譜那一列的編號的開頭
+_SCORE_ROW = "score:"
 # Google 雲端硬碟的網址裡的檔案或資料夾 ID；網址列複製的帶 /u/4/ 一類的帳號序號
 _DRIVE_ID = re.compile(r"https?://(?:drive|docs)\.google\.com/\S*?(?:/folders/|/d/|[?&]id=)([\w-]+)")
 
@@ -276,7 +278,12 @@ def _parts_rows(content: CatalogContent) -> List[PageRow]:
 
 def score_row_id(edition_id: str, movement_id: str) -> str:
     """編制與分譜裡一處的總譜那一列的編號：還沒登記總譜時分譜工作表沒有這一列，所以以版本與樂章認，登記前後都一樣"""
-    return f"score:{edition_id}:{movement_id}"
+    return f"{_SCORE_ROW}{edition_id}:{movement_id}"
+
+
+def is_score_row(row_id: str) -> bool:
+    """編制與分譜裡的一列是不是總譜那一列"""
+    return row_id.startswith(_SCORE_ROW)
 
 
 def _file_link(part: Optional[Part], text: str) -> LinkedText:
@@ -344,7 +351,7 @@ PARTS_PAGE = Page(SHEET_PARTS_PAGE, (
     _ID,
     PageColumn("label", ("版本", "Edition"), 100, _SOLE_EDITION_NOTE),
     PageColumn("movement", ("樂章", "Movement"), 90, ("整首的留空", "Leave blank for the whole piece")),
-    PageColumn("voice", ("聲部", "Voice"), 110),
+    PageColumn("voice", ("聲部", "Voice"), 110, ("必填", "Required")),
     PageColumn(
         "headcount", ("人數", "Players"), 70, ("6、6-8、2↑，可有可無寫 0-1", "6, 6-8 or 2↑; 0-1 if optional"), centered=True,
     ),

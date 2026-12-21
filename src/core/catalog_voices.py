@@ -3,6 +3,7 @@
 從分譜工作表的列認出一處的聲部、總譜列與人數，以及一個版本的編制
 
 同一聲部（core/voice_names.py）有兩列時只認排在前面那一列；總譜列另外認，不算聲部。
+新的聲部接在樂器表最後時，排序欄寫什麼也在這裡（next_sort_order）。
 一個版本的編制：整首有樂器表就用它，否則依樂章的排序把各樂章的聲部合在一起。譜庫視窗的曲目清單、版本頁與
 譜庫目錄的曲目總覽都從這裡取，寫法一致。
 
@@ -15,6 +16,7 @@
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from core.catalog_constants import CATALOG_TRUE
 from core.catalog_models import Movement, Part, is_true, sort_order_key
 from core.models import Headcount
 from core.voice_names import VoiceKey, voice_key
@@ -41,6 +43,28 @@ def score_part(parts: Sequence[Tuple[int, Part]]) -> Optional[Tuple[int, Part]]:
 def parts_at(parts: Sequence[Tuple[int, Part]], edition_id: str, movement_id: str) -> List[Tuple[int, Part]]:
     """一處（版本、樂章）的分譜列連同列號"""
     return [(row, part) for row, part in parts if (part.edition_id, part.movement_id) == (edition_id, movement_id)]
+
+
+def next_sort_order(parts: Sequence[Tuple[int, Part]]) -> str:
+    """一處新增的聲部接在樂器表最後時的排序欄：最大的加一；有聲部的排序欄空白或不是數字時（排在有數字的後面）留空，
+    才不會排到它前面
+
+    Args:
+        parts: 那處的分譜列連同列號（parts_at），含這次已經新增的
+    """
+    orders = [part.sort_order.strip() for _, part in parts if not is_true(part.is_score)]
+    if not all(order.isdigit() for order in orders):
+        return ""
+    return str(max(map(int, orders), default=0) + 1)
+
+
+def headcount_cells(headcount: Headcount) -> Dict[str, str]:
+    """人數寫進分譜列的三欄：最少（留空時空白，0 寫「0」）、最多（留空＝未填或等於最少）、是否「以上」"""
+    return {
+        "headcount_min": "" if headcount.minimum is None else str(headcount.minimum),
+        "headcount_max": str(headcount.maximum) if headcount.maximum else "",
+        "headcount_open_ended": CATALOG_TRUE if headcount.open_ended else "",
+    }
 
 
 def part_headcount(part: Part) -> Headcount:

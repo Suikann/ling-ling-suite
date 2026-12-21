@@ -1,20 +1,22 @@
 # -*- coding: utf-8 -*-
 """
-登記新的曲目與版本：一次寫入裡新增哪些列
+登記新的曲目與版本，與把檔登記到分譜列：一次寫入裡新增哪些列、改哪些格子
 
 新建版本、舊譜批次登記與收進人在曲目總覽上加的列都經 add_editions，使用中的版本怎麼設只在這裡。分不分得出來與版本名稱
 的檢查是 core/catalog_display.py 的 indistinct_piece 與 edition_names，版本資料夾由譜庫服務建立。
+版本頁、存入譜庫、舊譜批次登記與收進人貼上的分譜連結，登記檔都經 register_file 與 add_score；被換掉的舊檔要不要丟由呼叫端
+決定，這裡不碰 Drive。
 
 使用範例：
     from core.catalog_register import add_editions
     edition_id = edits.new_id(SHEET_EDITIONS)
     add_editions(edits, [{"id": edition_id, "piece_id": "p1", "edition_label": "甲出版社版"}])
 """
-from typing import Dict, Mapping, Sequence, Set
+from typing import Dict, Mapping, Sequence, Set, Tuple
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_PIECES
+from core.catalog_constants import CATALOG_TRUE, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_edits import SheetEdits
-from core.catalog_models import Edition, Piece
+from core.catalog_models import Edition, Part, Piece
 from core.catalog_rows import numbered_models, read_models
 
 
@@ -41,3 +43,29 @@ def add_editions(
         edits.add(SHEET_PIECES, {**record, "active_edition_id": first.get(record["id"], "")})
     for record in editions:
         edits.add(SHEET_EDITIONS, record)
+
+
+def register_file(edits: SheetEdits, target: Tuple[int, Part], file_id: str, file_name: str) -> str:
+    """把分譜列改登記成一份檔（已經登記這一份時不寫）；file_id 是空字串時拿掉登記
+
+    Args:
+        edits: 這次寫入
+        target: 分譜列的列號與內容
+        file_id: Drive 檔案 ID
+        file_name: 檔名
+
+    Returns:
+        被換掉的舊檔 ID；沒有時為空字串
+    """
+    row, part = target
+    old = part.drive_file_id.strip()
+    if old != file_id:
+        edits.set(SHEET_PARTS, row, "drive_file_id", file_id)
+    if part.file_name.strip() != file_name:
+        edits.set(SHEET_PARTS, row, "file_name", file_name)
+    return old if old != file_id else ""
+
+
+def add_score(edits: SheetEdits, edition_id: str, movement_id: str, **values: str) -> None:
+    """一處還沒有總譜列時新增一列：只以 is_score 標記，聲部名稱留空；values 是其他要填的欄（登記的檔、備註）"""
+    edits.add(SHEET_PARTS, {"edition_id": edition_id, "movement_id": movement_id, "is_score": CATALOG_TRUE, **values})

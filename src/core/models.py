@@ -17,7 +17,8 @@ from typing import (
 )
 from core.constants import (
     DEFAULT_MASTER_TEMPLATE, DEFAULT_ORCHESTRA_TYPE, DEFAULT_PARTS_SUBFOLDER_NAME, DEFAULT_SUBFOLDER_TEMPLATE,
-    HUAXIA_DURATION_STEP_MINUTES, INSTRUMENTATION_FILE_VERSION, MAX_DURATION_MINUTES, HuaXiaEnsemble,
+    HUAXIA_DURATION_STEP_MINUTES, INSTRUMENTATION_FILE_VERSION, MAX_DURATION_MINUTES, MAX_HEADCOUNT,
+    HuaXiaEnsemble,
     LEGACY_PROJECT_FILE_VERSIONS, PROJECT_FILE_VERSION, OperationKind,
     OrchestraType, PartsOutputMode, WorkspaceStatus,
 )
@@ -171,12 +172,34 @@ class Headcount(NamedTuple):
     @classmethod
     def from_text(cls, text: str) -> "Headcount":
         """由 HuaXia 的人數記法（text 的寫法，例如編制寫入紀錄裡的值）還原；空白或認不得的寫法為留空，「0」為單獨的 0"""
-        text = text.strip()
-        open_ended = text.endswith("↑")
-        low, _, high = text.rstrip("↑").partition("-")
-        if not low.strip().isdigit() or (high and not high.strip().isdigit()):
+        try:
+            return cls.parse(text)
+        except ValueError:
             return cls()
-        return cls(int(low), int(high) if high else None, open_ended).normalized()
+
+    @classmethod
+    def parse(cls, text: str) -> "Headcount":
+        """人打的人數：「6」「6-8」「2↑」，範圍也可以寫「6~8」「6 到 8」，「以上」也可以寫成字或「+」；全形也認
+
+        Args:
+            text: 打的字
+
+        Returns:
+            人數（整理過）；空白為未填，「0」為單獨的 0
+
+        Raises:
+            ValueError: 看不懂，最多比最少小，或超過 MAX_HEADCOUNT
+        """
+        text = unicodedata.normalize("NFKC", text).strip()
+        if not text:
+            return cls()
+        match = re.fullmatch(r"([0-9]+)\s*(?:[-~–—〜到至]\s*([0-9]+)|(↑|\+|以上))?", text)
+        if match is None:
+            raise ValueError(f"not a headcount: {text}")
+        minimum, maximum = int(match.group(1)), int(match.group(2) or match.group(1))
+        if not minimum <= maximum <= MAX_HEADCOUNT:
+            raise ValueError(f"not a headcount: {text}")
+        return cls(minimum, maximum, match.group(3) is not None).normalized()
 
     def to_data(self) -> Dict[str, Any]:
         """專案檔中存的內容"""

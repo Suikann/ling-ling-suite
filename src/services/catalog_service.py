@@ -113,14 +113,16 @@ from core.catalog_models import (
 )
 from core.catalog_revert import RevertRow, revert_rows
 from core.catalog_pages import CORE_SOURCES
-from core.catalog_register import add_editions
+from core.catalog_register import add_editions, add_score, register_file
 from core.catalog_take_in import FolderRename, NewFolder, TakeInReport, TakenNote, pending_folders, pending_renames
 from core.catalog_rows import numbered_models, numbered_records, read_models, read_records
 from core.catalog_sync import (
     CurrentPlace, Decision, ItemReview, PlaceReview, PlaceWrite, SyncField, SyncItem, SyncOutcome, Verdict, WriteSource,
     duration_log_record, final_voices, log_record, review_items,
 )
-from core.catalog_voices import EditionVoices, part_headcount, parts_at, score_part, voice_parts
+from core.catalog_voices import (
+    EditionVoices, headcount_cells, next_sort_order, part_headcount, parts_at, score_part, voice_parts,
+)
 from core.deposit import (
     SCORE_VOICE, DepositRecord, FolderSpot, PlaceFiles, folder_key, missing_folders, movement_folder_name, tree_by_key,
 )
@@ -172,17 +174,6 @@ def _random_id() -> str:
     return uuid.uuid4().hex[:8]
 
 
-def _register_row(batch: CatalogBatch, target: Tuple[int, Part], file: DriveFile) -> str:
-    """把分譜列改登記成 file（已經登記這一份時不寫），回傳被換掉的舊檔 ID（沒有時為空字串）"""
-    row, part = target
-    old = part.drive_file_id.strip()
-    if old != file.id:
-        batch.set(SHEET_PARTS, row, "drive_file_id", file.id)
-    if part.file_name.strip() != file.name:
-        batch.set(SHEET_PARTS, row, "file_name", file.name)
-    return old if old != file.id else ""
-
-
 def _registered_by(part: Part, entry: DepositLogEntry) -> bool:
     """分譜列是不是存入紀錄這一列登記的：同一處、登記同一個 Drive 檔，而且是同一聲部（總譜列對總譜）"""
     return (
@@ -214,27 +205,10 @@ def _add_publish_rows(batch: CatalogBatch, publish_id: str, records: Sequence[Pu
         })
 
 
-def _add_score_row(batch: CatalogBatch, edition_id: str, movement_id: str, file: DriveFile) -> None:
-    """一處還沒有總譜列時新增一列登記 file：只以 is_score 標記，聲部名稱留空"""
-    batch.add(SHEET_PARTS, {
-        "edition_id": edition_id, "movement_id": movement_id, "is_score": CATALOG_TRUE,
-        "drive_file_id": file.id, "file_name": file.name,
-    })
-
-
 def _relocation(file: DriveFile, folder_id: str) -> Tuple[str, List[str]]:
     """把檔搬進 folder_id 要加進的資料夾（已經在裡面時為空字串）與要離開的資料夾"""
     add = folder_id if folder_id not in file.parents else ""
     return add, [parent for parent in file.parents if parent != folder_id]
-
-
-def _headcount_cells(headcount: Headcount) -> Dict[str, str]:
-    """人數寫進分譜列的三欄：最少（留空時空白，0 寫「0」）、最多（留空＝未填或等於最少）、是否「以上」"""
-    return {
-        "headcount_min": "" if headcount.minimum is None else str(headcount.minimum),
-        "headcount_max": str(headcount.maximum) if headcount.maximum else "",
-        "headcount_open_ended": CATALOG_TRUE if headcount.open_ended else "",
-    }
 
 
 def _used_voice_names(part_rows: List[List[str]]) -> List[str]:
@@ -458,7 +432,7 @@ class _PlaceTables:
                 created.append(key)
             elif item.field is SyncField.HEADCOUNT:
                 row, part = parts[key]
-                for column, value in _headcount_cells(item.new).items():
+                for column, value in headcount_cells(item.new).items():
                     if getattr(part, column).strip() != value:
                         batch.set(SHEET_PARTS, row, column, value)
             elif item.field is SyncField.SECTION:
@@ -474,7 +448,7 @@ class _PlaceTables:
                 if key in created:
                     batch.add(SHEET_PARTS, {
                         "edition_id": write.edition_id, "movement_id": write.movement_id, "instrument_name": name,
-                        "sort_order": str(order), **_headcount_cells(headcounts.get(key, Headcount())),
+                        "sort_order": str(order), **headcount_cells(headcounts.get(key, Headcount())),
                     })
                 elif key in parts and parts[key][1].sort_order.strip() != str(order):
                     batch.set(SHEET_PARTS, parts[key][0], "sort_order", str(order))
@@ -930,7 +904,7 @@ class CatalogService:
 
     def _writer_of(self, sheets: SheetsPort) -> CatalogWriter:
         """寫進 sheets 那份試算表的出口"""
-        return CatalogWriter(sheets, self._call, self._new_id, self._is_folder, self.drive_ids)
+        return CatalogWriter(sheets, self._call, self._new_id, self._pasted_file, self.drive_ids)
 
     # --- 收進 ---
 
@@ -1048,15 +1022,15 @@ class CatalogService:
             editions = [replace(e, drive_folder_id=made[folder]) if e is edition else e for e in editions]
         return made, error
 
-    def _is_folder(self, file_id: str) -> bool:
-        """人貼上的連結是不是譜庫帳號讀得到、不在垃圾桶裡的資料夾"""
+    def _pasted_file(self, file_id: str) -> Optional[DriveFile]:
+        """人貼上的連結指到的檔案或資料夾；譜庫帳號讀不到或在垃圾桶裡時為 None"""
         try:
             file = self._drive.get_file(file_id)
         except CatalogError as error:
             if error.kind in (CatalogErrorKind.NOT_FOUND, CatalogErrorKind.NO_PERMISSION):
-                return False
+                return None
             raise
-        return file.mime_type == DRIVE_FOLDER_MIME and not file.trashed
+        return None if file.trashed else file
 
     # --- 打開時的整理 ---
 
@@ -1735,10 +1709,12 @@ class CatalogService:
                     key = voice_key(record.voice)
                     target = next((pair for pair in voice_parts(here) if voice_key(pair[1].instrument_name) == key), None)
                 if target is not None:
-                    _register_row(batch, target, file)
+                    register_file(batch, target, file.id, file.name)
                 elif record.voice == SCORE_VOICE and (record.edition_id, record.movement_id) not in added_scores:
                     added_scores.add((record.edition_id, record.movement_id))
-                    _add_score_row(batch, record.edition_id, record.movement_id, file)
+                    add_score(
+                        batch, record.edition_id, record.movement_id, drive_file_id=file.id, file_name=file.name,
+                    )
                 batch.add(SHEET_DEPOSIT_LOG, _deposit_row(deposit_id, stamp, operator, record, file.head_revision, ""))
         self._write(plan, {SHEET_PARTS: WHOLE}, {SHEET_DEPOSIT_LOG: IDS})
 
@@ -2125,23 +2101,25 @@ class CatalogService:
             voices = {voice_key(part.instrument_name): (row, part) for row, part in voice_parts(here)}
             score = score_part(here)
             targets = []
-            order = max((int(part.sort_order) for _, part in here if part.sort_order.strip().isdigit()), default=0)
             for voice, file in pending.voices.items():
                 if voice_key(voice) in voices:
                     targets.append((voices[voice_key(voice)], file))
                 elif pending.add_voices:
-                    order += 1
+                    order = next_sort_order(here)
+                    here.append((0, Part(sort_order=order)))
                     batch.add(SHEET_PARTS, {
                         "edition_id": pending.edition_id, "movement_id": pending.movement_id, "instrument_name": voice,
-                        "sort_order": str(order), "drive_file_id": file.id, "file_name": file.name,
+                        "sort_order": order, "drive_file_id": file.id, "file_name": file.name,
                     })
                 else:
                     raise CatalogError(CatalogErrorKind.GONE, f"voice {voice} is no longer in the catalog")
             if pending.score is not None and score is None:
-                _add_score_row(batch, pending.edition_id, pending.movement_id, pending.score)
+                add_score(
+                    batch, pending.edition_id, pending.movement_id, drive_file_id=pending.score.id, file_name=pending.score.name,
+                )
             elif pending.score is not None:
                 targets.append((score, pending.score))
-            replaced = [old for old in (_register_row(batch, target, file) for target, file in targets) if old]
+            replaced = [old for old in (register_file(batch, target, file.id, file.name) for target, file in targets) if old]
             # 舊檔還登記在別的列（不分版本與樂章）就不丟，那列的登記才不會指向垃圾桶裡的檔
             moved = {row for (row, _), _ in targets}
             still = {part.drive_file_id.strip() for row, part in parts if row not in moved}

@@ -44,6 +44,7 @@ from core.catalog_constants import (
 from core.catalog_decisions import Picked
 from core.catalog_headers import header_locale, header_row, tables_locale
 from core.catalog_layout import LayoutChange, SheetState, is_internal, layout_change
+from core.catalog_models import DriveFile
 from core.catalog_numbering import require_numbered
 from core.catalog_page_compare import PageChanges, PageReading, PageRecord
 from core.catalog_pages import CORE_SOURCES, PAGE_SOURCES, PAGES, CatalogContent, LinkedText, Page
@@ -316,7 +317,7 @@ class _PageUpdates:
         self.layout = LayoutChange()
 
     def take_in(
-        self, batch: CatalogBatch, is_folder: Callable[[str], bool], drive_ids: Callable[[int], List[str]],
+        self, batch: CatalogBatch, look_up: Callable[[str], Optional[DriveFile]], drive_ids: Callable[[int], List[str]],
         decisions: Sequence[Picked] = (),
     ) -> None:
         """把人在各頁上改的收進 batch，之後 batch.tables 就是收進之後的內容；要跟著改名與建立的資料夾記進頁面紀錄工作表
@@ -325,24 +326,24 @@ class _PageUpdates:
 
         Args:
             batch: 這次寫入
-            is_folder: 一個 Drive ID 是不是讀得到的資料夾
+            look_up: 一個 Drive ID 是哪個檔案或資料夾，讀不到或在垃圾桶裡時為 None
             drive_ids: 向 Drive 預先要幾個檔案 ID（有新版本要建資料夾時才要，一次要齊）
             decisions: 判斷不了的改動，人選的
         """
         self._took_in = True
         if decisions:
-            undecided = self._take_pages(batch.trial(), is_folder).undecided
+            undecided = self._take_pages(batch.trial(), look_up).undecided
             self.stale = settle_decisions(self._readings, batch, undecided, decisions)
-        self.found = self._take_pages(batch, is_folder)
+        self.found = self._take_pages(batch, look_up)
         record_renames(batch, self.found.renames)
         record_folders(batch, self.found.folders, drive_ids)
 
-    def _take_pages(self, batch: CatalogBatch, is_folder: Callable[[str], bool]) -> TakeIn:
+    def _take_pages(self, batch: CatalogBatch, look_up: Callable[[str], Optional[DriveFile]]) -> TakeIn:
         """把每一頁收進 batch；打開譜庫時連同判斷不了的寫出來，其他寫入不問人，也不必寫"""
         found = TakeIn(blocked=self._blocked)
         for page in PAGES:
             if page.title in self._readings:
-                take_in_page(page, self._readings[page.title], batch, is_folder, found)
+                take_in_page(page, self._readings[page.title], batch, look_up, found)
                 batch.show_changes()
         if found.waiting and self._sheets is not None:
             found.list_undecided(CatalogContent(batch.tables, batch.locale))
@@ -367,7 +368,7 @@ class _PageUpdates:
                 grid = self._grids[page.title]
                 changes = self._readings[page.title].changes(
                     wanted, self.found.accepted_on(page), self.found.unread_on(page) if self._took_in else None,
-                    self.found.registered_on(page),
+                    self.found.registered_on(page), self.found.restored_on(page),
                 )
                 self.found.settle(page, changes.settled, {row.id for row in wanted})
                 self._add(page, changes)
@@ -452,14 +453,14 @@ class _PageUpdates:
             batch.delete(sheet, number)
 
 
-def _remembered(is_folder: Callable[[str], bool]) -> Callable[[str], bool]:
+def _remembered(look_up: Callable[[str], Optional[DriveFile]]) -> Callable[[str], Optional[DriveFile]]:
     """同一個連結在一次寫入裡只向 Drive 問一次"""
-    known: Dict[str, bool] = {}
+    known: Dict[str, Optional[DriveFile]] = {}
 
-    def ask(file_id: str) -> bool:
+    def ask(file_id: str) -> Optional[DriveFile]:
         """問過的直接回答"""
         if file_id not in known:
-            known[file_id] = is_folder(file_id)
+            known[file_id] = look_up(file_id)
         return known[file_id]
     return ask
 
@@ -469,20 +470,21 @@ class CatalogWriter:
 
     def __init__(
         self, sheets: SheetsPort, call: Callable[[Callable[[], object]], object], new_id: Callable[[], str],
-        is_folder: Callable[[str], bool], drive_ids: Callable[[int], List[str]],
+        look_up: Callable[[str], Optional[DriveFile]], drive_ids: Callable[[int], List[str]],
     ):
         """
         Args:
             sheets: 試算表關口
             call: 執行一次寫入，達到用量上限時等一下再整個重來（CatalogService._call）
             new_id: 抽一個 ID 的函式（可能撞號）
-            is_folder: 一個 Drive ID 是不是譜庫帳號讀得到的資料夾（收進人貼上的資料夾連結時才問）；讀不到 Drive 時丟出 CatalogError
+            look_up: 一個 Drive ID 是哪個檔案或資料夾，譜庫帳號讀不到或在垃圾桶裡時為 None（收進人貼上的連結時才問）；
+                連不上 Drive 時丟出 CatalogError
             drive_ids: 向 Drive 預先要幾個檔案 ID（收進新版本、要建資料夾時才要）；要不到時丟出 CatalogError
         """
         self._sheets = sheets
         self._call = call
         self._new_id = new_id
-        self._is_folder = is_folder
+        self._look_up = look_up
         self._drive_ids = drive_ids
 
     def write(
@@ -513,7 +515,7 @@ class CatalogWriter:
             result = plan(batch) if open_pages else None
             if pages is not None and take_in:
                 batch.show_changes()
-                pages.take_in(batch, _remembered(self._is_folder), self._drive_ids, decisions)
+                pages.take_in(batch, _remembered(self._look_up), self._drive_ids, decisions)
             if not open_pages:
                 result = plan(batch)
             if pages is not None and (open_pages or batch.changed or pages.found.changes_page):

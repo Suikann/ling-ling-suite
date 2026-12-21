@@ -21,7 +21,8 @@ from PySide6.QtWidgets import (
 )
 
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+    SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE,
+    SHEET_PIECES,
 )
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_decisions import (
@@ -380,6 +381,23 @@ class TestCatalogWindow(WritesTestCase):
         self.assertEqual(self.bar_shown.message.text(), "已從譜庫目錄收進 1 首新曲目、1 個新版本、1 處修改。")
         self.assertEqual(self.edit(4, t("catalog.edition.label"), 1).text(), "乙版")
 
+    def test_new_voices_and_rows_that_cannot_be_deleted_are_told_and_listed(self):
+        add_row(self.google, SHEET_PARTS, id="t1", edition_id="e1", instrument_name="琵琶", drive_file_id="f1")
+        self.refresh()
+        self.assertTrue(self.bar_shown.isHidden())
+        number = next(n for n, row in enumerate(self.google.sheets.rows(SHEET_PARTS_PAGE), start=1) if row[1] == "t1")
+        self.google.sheets.remove_row(SHEET_PARTS_PAGE, number)
+        self.google.sheets.type_row(SHEET_PARTS_PAGE, ["春江花月夜", "", "", "", "中阮", "2-3"])
+        self.refresh()
+        self.assertEqual(self.bar_shown.message.text(), "已從譜庫目錄收進 1 個新聲部。1 列不能刪，已放回。")
+        self.assertEqual(viewed(self.bar_shown), [
+            ["不能刪，已放回（1）", "", "", "", ""],
+            ["編制與分譜", "春江花月夜　琵琶", "", "", "登記了檔案，只能放回"],
+            ["新增（1）", "", "", "", ""],
+            ["編制與分譜", "春江花月夜　中阮", "新聲部", "", "人數 2-3"],
+        ])
+        self.assertTrue(self.window.findChild(DecideBar).isHidden())
+
     def perform(self, **values: str) -> QTableWidget:
         """春江花月夜演過一場（p1），顯示它的演出紀錄頁籤"""
         add_row(self.google, SHEET_PERFORMANCES, id="s1", piece_id="p1", performance_date="2026-05-20", venue="中山堂",
@@ -561,6 +579,17 @@ class TestOpeningAProject(RefreshWindowTestCase):
         self.assertEqual(self.window.project.groups[1].duration_seconds, 480)
         self.assertEqual(self.notice().message.text(), "已從譜庫目錄收進 1 處修改。")
         self.assertFalse(self.is_marked_unsaved())
+
+    def test_a_headcount_and_a_new_voice_typed_in_the_spreadsheet(self):
+        rows = self.google.sheets.rows(SHEET_PARTS_PAGE)
+        number, row = next((n, row) for n, row in enumerate(rows, start=1) if len(row) > 4 and row[4] == "琵琶")
+        self.google.sheets.set_cell(SHEET_PARTS_PAGE, f"F{number}", "6-8")
+        self.reopen()
+        self.assertEqual((self.group.headcounts[1], self.list_bar().isHidden()), (Headcount(6, 8), True))
+        self.assertFalse(self.is_marked_unsaved())
+        self.google.sheets.type_row(SHEET_PARTS_PAGE, [row[0], "", row[2], row[3], "中阮"])
+        self.reopen()
+        self.assertEqual((self.group.instruments, self.list_bar().isHidden()), (["二胡 I", "琵琶"], False))
 
     def test_without_a_network_the_project_opens_and_the_next_open_takes_it_in(self):
         type_on_page(self.google, "時長", "8")

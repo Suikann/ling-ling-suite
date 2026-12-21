@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core.catalog_constants import (
     SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS, SHEET_OVERVIEW,
-    SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PIECES,
+    SHEET_PAGE_RECORD, SHEET_PARTS_PAGE, SHEET_PIECES,
 )
 from core.catalog_decisions import UndecidedKind
 from core.catalog_errors import CatalogError, CatalogErrorKind
@@ -190,17 +190,6 @@ class TestTakenOnOpen(TakeInTestCase):
             counts.append(self.google.requests - before)
         # 列出工作表、讀取、寫入各一次
         self.assertEqual(counts, [3, 3])
-
-    def test_changes_on_the_other_pages_stay_as_they_are(self):
-        add_row(self.google, SHEET_PARTS, id="t1", edition_id="e1", instrument_name="琵琶", headcount_min="1")
-        self.open()
-        row = next(n for n, cells in enumerate(self.google.sheets.rows(SHEET_PARTS_PAGE), start=1) if cells[1] == "t1")
-        self.google.sheets.set_cell(SHEET_PARTS_PAGE, f"F{row}", "2-3")
-        self.reports.clear()
-        self.open()
-        self.assertEqual((self.record(SHEET_PARTS, "t1")["headcount_min"], self.google.sheets.rows(SHEET_PARTS_PAGE)[row - 1][5]),
-                         ("1", "2-3"))
-        self.assertEqual(self.reports, [])
 
 
 class TestComposer(TakeInTestCase):

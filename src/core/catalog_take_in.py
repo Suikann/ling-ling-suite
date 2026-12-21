@@ -4,7 +4,7 @@
 
 寫入出口（services/catalog_writer.py）每次寫入前對每一頁呼叫 take_in_page：以三方比對（core/catalog_page_compare.py）
 找出人改過的格子，走跟泠靈裡編輯相同的規則，把改動放進同一次寫入（SheetEdits），所以收進與頁的更新全成或全不成。
-這裡只吃資料、回傳資料；貼上的連結是不是讀得到的資料夾由呼叫端查（is_folder）。
+這裡只吃資料、回傳資料；貼上的連結是哪個檔案或資料夾由呼叫端查（look_up）。
 
 一次收進的結果是 TakeIn：
 
@@ -19,7 +19,7 @@
 
 每一頁怎麼收在 _TAKERS：頁的名稱 → 收這一頁的函式；沒有的頁照樣比對、更新，人改的原樣留在頁上。
 收不收得進看的是全部的改動放在一起之後的樣子，依譜庫的順序，不看列在頁上的順序，排序過的頁結果相同。
-演出在曲目總覽之後收，同一次新登記的曲目也對得到；曲名與版本怎麼對在 _Titles，對不上的等人選。
+編制與分譜、演出在曲目總覽之後收，同一次新登記的曲目也對得到；曲名與版本怎麼對在 _Titles，兩頁相同，對不上的等人選。
 曲目總覽新增的列在既有的格子都改好之後才看：跟既有的（或同一次前面的列）是同一首的是新版本，其餘是新曲目；整列收或整列不收，
 不收的原樣留在頁上、編號仍空白，下次再看。
 
@@ -27,7 +27,7 @@
     from core.catalog_take_in import TakeIn, misplaced_column, take_in_page
     found = TakeIn()
     blocked = misplaced_column(OVERVIEW, grid, records, locale)   # 欄位被移動過時不收也不寫這一頁
-    take_in_page(OVERVIEW, reading, batch, is_folder, found)
+    take_in_page(OVERVIEW, reading, batch, look_up, found)
     changes = reading.changes(OVERVIEW.rows(content), found.accepted_on(OVERVIEW), found.unread_on(OVERVIEW))
 """
 import json
@@ -36,8 +36,9 @@ from enum import Enum
 from typing import Callable, Collection, Dict, Hashable, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_INSTRUMENTATION_LOG, SHEET_MENU, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PERFORMANCES,
-    SHEET_PERFORMANCES_PAGE, SHEET_PIECES, PerformanceStatus,
+    CATALOG_TRUE, DRIVE_FOLDER_MIME, DRIVE_PDF_MIME, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_INSTRUMENTATION_LOG, SHEET_MENU,
+    SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+    PerformanceStatus,
 )
 from core.catalog_decisions import (
     Choice, ChoiceField, Comparison, Dropped, PageSpot, Phrase, Picked, PutBack, Removed, Settled, Step, Typed, UndecidedChange,
@@ -45,26 +46,30 @@ from core.catalog_decisions import (
 )
 from core.catalog_display import (
     NEW_EDITION, composer_name, composer_named, edition_folder_name, edition_names, indistinct_piece, link_edition_text,
-    piece_folder_name, text_key,
+    movement_text, piece_folder_name, text_key,
 )
 from core.catalog_durations import PieceDurations, write_duration
 from core.catalog_edits import SheetEdits
-from core.catalog_models import Composer, Edition, Performance, Piece, active_edition
+from core.catalog_models import Composer, DriveFile, Edition, Part, Performance, Piece, active_edition, sort_order_key
 from core.catalog_numbering import is_numbered
 from core.catalog_page_compare import (
     CellChange, CellKey, PageReading, PageRecord, RegisteredRow, ShownRow, as_added, cell_identity, compare_cell,
     editable_columns,
 )
-from core.catalog_pages import CatalogContent, LinkedText, Page, PageColumn, PageRow, drive_id_of
+from core.catalog_pages import (
+    CatalogContent, LinkedText, Page, PageColumn, PageRow, drive_id_of, is_score_row, score_row_id,
+)
 from core.catalog_performances import parse_performance_date, parse_performance_status
-from core.catalog_register import add_editions
+from core.catalog_register import add_editions, add_score, register_file
 from core.catalog_removal import REMOVALS
 from core.catalog_rows import numbered_models, read_models
-from core.catalog_sync import WriteSource, duration_log_record
-from core.constants import LOCALE_EN
+from core.catalog_sync import SyncField, SyncItem, WriteSource, change_log_record, duration_log_record
+from core.catalog_voices import headcount_cells, next_sort_order, part_headcount, parts_at, score_part, voice_parts
+from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.locale import t, t_in
 from core.log_entry import now_text
-from core.models import parse_duration
+from core.models import Headcount, parse_duration
+from core.voice_names import same_voice
 
 # 頁面紀錄工作表的「頁」欄裡，記著還沒跟著改名的資料夾的列（不是頁的名稱）
 RENAMES_PAGE = "資料夾改名"
@@ -110,6 +115,8 @@ class AddedKind(Enum):
     """收進的一列是什麼"""
     PIECE = "piece"        # 新曲目
     EDITION = "edition"    # 既有曲目的新版本
+    VOICE = "voice"        # 新聲部
+    SCORE = "score"        # 還沒有聲部的一處的總譜
     PERFORMANCE = "performance"    # 一場演出
 
 
@@ -119,8 +126,8 @@ class AddedRow:
 
     Attributes:
         spot: 哪一列；編號是登記好的那一筆的
-        kind: 新曲目、新版本還是演出
-        fields: 填了哪些欄：（欄名，譜庫的寫法），曲名與樂譜除外；新版本只列版本的欄
+        kind: 哪一種（新曲目、新版本、聲部、總譜或演出）
+        fields: 填了哪些欄：（欄名，譜庫的寫法），曲名與樂譜除外；新版本只列版本的欄，新聲部只列人數、分譜（檔名）與備註
         notes: 連帶做的事，包含資料夾怎麼來的
         read_as: 登記之前暫時的編號（之前列過這一列看不懂的格子時，用來認出是同一列）
     """
@@ -152,6 +159,18 @@ class UnreadCell:
 
 
 @dataclass(frozen=True)
+class RestoredRow:
+    """人刪掉（或整列清空）、不能刪而直接放回的一列
+
+    Attributes:
+        spot: 哪一列
+        reason: 為什麼不能刪
+    """
+    spot: PageSpot
+    reason: Phrase
+
+
+@dataclass(frozen=True)
 class BlockedPage:
     """欄位被移動過的一頁：不收也不寫
 
@@ -177,6 +196,7 @@ class TakeInReport:
         unread: 看不懂的值
         undecided: 判斷不了、等人選的
         blocked: 整頁不收的頁
+        restored: 不能刪、直接放回的列
         relisted: undecided 裡有幾處是人選好了、寫入前卻又變了，沒有照做的
     """
     taken: Tuple[TakenCell, ...] = ()
@@ -184,11 +204,12 @@ class TakeInReport:
     unread: Tuple[UnreadCell, ...] = ()
     undecided: Tuple[UndecidedChange, ...] = ()
     blocked: Tuple[BlockedPage, ...] = ()
+    restored: Tuple[RestoredRow, ...] = ()
     relisted: int = 0
 
     def __bool__(self) -> bool:
         """有沒有要讓人看到的"""
-        return bool(self.taken or self.added or self.unread or self.undecided or self.blocked)
+        return bool(self.taken or self.added or self.unread or self.undecided or self.blocked or self.restored)
 
     def only_new(self) -> "TakeInReport":
         """拿掉之前就看過的：已經標過紅底的看不懂的值，與還沒決定的改動（打開譜庫時才再列出）"""
@@ -204,6 +225,7 @@ class TakeInReport:
         )
         return TakeInReport(
             self.taken + later.taken, self.added + later.added, unread + later.unread, later.undecided, later.blocked,
+            self.restored + later.restored,
         )
 
 
@@ -258,6 +280,7 @@ class TakeIn:
     unread: List[UnreadCell] = field(default_factory=list)
     undecided: List[UndecidedChange] = field(default_factory=list)
     blocked: List[BlockedPage] = field(default_factory=list)
+    restored: List[RestoredRow] = field(default_factory=list)
     accepted: Dict[str, Dict[CellKey, LinkedText]] = field(default_factory=dict)
     registered: Dict[str, Dict[str, RegisteredRow]] = field(default_factory=dict)
     renames: List[FolderRename] = field(default_factory=list)
@@ -268,8 +291,8 @@ class TakeIn:
 
     @property
     def changes_page(self) -> bool:
-        """頁要不要跟著改：有收進的，或有還沒標紅底的看不懂的值"""
-        return any(self.accepted.values()) or any(cell.new for cell in self.unread)
+        """頁要不要跟著改：有收進的、要放回的，或有還沒標紅底的看不懂的值"""
+        return bool(any(self.accepted.values()) or self.restored or any(cell.new for cell in self.unread))
 
     def accepted_on(self, page: Page) -> Dict[CellKey, LinkedText]:
         """一頁裡收進的格子（編號是頁上讀到的）與收進之後譜庫的內容"""
@@ -283,8 +306,13 @@ class TakeIn:
         """一頁裡看不懂的格子"""
         return {(cell.spot.row_id, cell.spot.key) for cell in self.unread if cell.spot.page == page.title}
 
+    def restored_on(self, page: Page) -> Set[str]:
+        """一頁裡直接放回的列（編號）"""
+        return {row.spot.row_id for row in self.restored if row.spot.page == page.title}
+
     def settle(self, page: Page, settled: Set[CellKey], row_ids: Set[str]) -> None:
         """只留下真的收進了的：同一次寫入裡又被泠靈改成別的值的（不在 settled 裡）或刪掉的（不在 row_ids 裡），不說收進了"""
+        self.restored = [row for row in self.restored if row.spot.page != page.title or row.spot.row_id in row_ids]
         self.added = [row for row in self.added if row.spot.page != page.title or row.spot.row_id in row_ids]
         self.taken = [
             cell for cell in self.taken
@@ -300,7 +328,7 @@ class TakeIn:
         places = {change.place for change in self.undecided}
         return TakeInReport(
             tuple(self.taken), tuple(self.added), tuple(self.unread), tuple(self.undecided), tuple(self.blocked),
-            sum(decision.change.place in places for decision in stale),
+            tuple(self.restored), sum(decision.change.place in places for decision in stale),
         )
 
 
@@ -408,7 +436,7 @@ def column_letter(index: int) -> str:
 
 
 def take_in_page(
-    page: Page, reading: PageReading, edits: SheetEdits, is_folder: Callable[[str], bool], found: TakeIn,
+    page: Page, reading: PageReading, edits: SheetEdits, look_up: Callable[[str], Optional[DriveFile]], found: TakeIn,
 ) -> None:
     """收進一頁上人改過的格子與新增的列：改動放進 edits（之後 edits.tables 就是收進之後的內容），結果加進 found
 
@@ -416,12 +444,12 @@ def take_in_page(
         page: 哪一頁
         reading: 讀到的這一頁
         edits: 這次寫入；頁的內容要的工作表都讀了全部的欄
-        is_folder: 一個 Drive ID 是不是譜庫帳號讀得到、不在垃圾桶裡的資料夾
+        look_up: 一個 Drive ID 是哪個檔案或資料夾；譜庫帳號讀不到或在垃圾桶裡時為 None
         found: 結果
     """
     taker = _TAKERS.get(page.title)
     if taker is not None:
-        taker(_Turn(page, reading, edits, is_folder, found))
+        taker(_Turn(page, reading, edits, look_up, found))
 
 
 def settle_decisions(
@@ -488,11 +516,12 @@ class _Turn:
     """收進一頁時共用的部分：讀出人改過的格子與新增的列、同一筆在幾列的改動合成一個，與記下結果"""
 
     def __init__(
-        self, page: Page, reading: PageReading, edits: SheetEdits, is_folder: Callable[[str], bool], found: TakeIn,
+        self, page: Page, reading: PageReading, edits: SheetEdits, look_up: Callable[[str], Optional[DriveFile]],
+        found: TakeIn,
     ):
         self.page = page
         self.edits = edits
-        self.is_folder = is_folder
+        self._look_up = look_up
         self.found = found
         self.content = CatalogContent(edits.tables, edits.locale)
         # 收進之前頁上應該有的每一列，依譜庫的順序
@@ -505,11 +534,25 @@ class _Turn:
         # 收進之後的內容與它的每一列（accept 用；每一處修改都是同一份內容，只算一次）
         self._after: Optional[Tuple[CatalogContent, Dict[str, PageRow]]] = None
 
-    def edited(self, readers: Mapping[str, Callable[[LinkedText], object]]) -> List[_Edit]:
+    def is_folder(self, file_id: str) -> bool:
+        """一個 Drive ID 是不是讀得到的資料夾"""
+        file = self._look_up(file_id)
+        return file is not None and file.mime_type == DRIVE_FOLDER_MIME
+
+    def pdf(self, file_id: str) -> Optional[DriveFile]:
+        """一個 Drive ID 指到的 PDF；讀不到或不是 PDF 時為 None"""
+        file = self._look_up(file_id)
+        return file if file is not None and file.mime_type == DRIVE_PDF_MIME else None
+
+    def edited(
+        self, readers: Mapping[str, Callable[[LinkedText], object]],
+        locked: Callable[[PageRow, PageColumn], str] = lambda row, column: "",
+    ) -> List[_Edit]:
         """人改過、看得懂的格子，依譜庫的順序；看不懂的記進結果，整列的內容都清掉的那一列等人選
 
         Args:
             readers: 欄的鍵 → 把一格讀成值的函式，看不懂時丟出 ValueError；沒給的欄是去掉前後空白的文字
+            locked: （哪一列，哪一欄）→ 不能在這一頁改的原因，可以改時為空字串；改了的當成看不懂的值
         """
         found: List[_Edit] = []
         columns = editable_columns(self.page)
@@ -527,28 +570,35 @@ class _Turn:
                 change = compare_cell(column, cell, last, row.cells[column.key])
                 if change in (CellChange.NONE, CellChange.CATALOG):
                     continue
+                reason = locked(row, column)
+                reader = _same_as(row.cells[column.key]) if reason else readers.get(column.key, _text)
                 try:
-                    value = _read(cell, readers.get(column.key, _text))
+                    value = _read(cell, reader)
                 except ValueError:
                     self.unreadable(
                         self.spot(row, shown.id, column), cell, _displayed(row.cells[column.key]), column,
-                        new=record is None or column.key not in record.marked,
+                        new=record is None or column.key not in record.marked, hint=reason,
                     )
                     continue
                 # 兩邊改成同一個值、只是寫法不同的（5 與 5:00）不必問
-                clash = change is CellChange.BOTH and not _means(
-                    row.cells[column.key], readers.get(column.key, _text), value,
-                )
+                clash = change is CellChange.BOTH and not _means(row.cells[column.key], reader, value)
                 found.append(_Edit(row, shown, column, value, clash))
         return found
 
     def ask_about_missing(self) -> None:
-        """頁上少了的列都等人選：放回或從譜庫移除"""
+        """頁上少了的列都等人選：放回或從譜庫移除；不能移除的直接放回"""
         for row in self._reading.missing_rows(self.before):
             self._ask_about_gone(UndecidedKind.MISSING, row)
 
     def _ask_about_gone(self, kind: UndecidedKind, row: PageRow) -> None:
-        """少了或清空的一列等人選；放回時照譜庫現在的內容"""
+        """少了或清空的一列等人選，放回時照譜庫現在的內容；不能移除的（Removal.kept）沒有選擇，直接放回"""
+        reason = REMOVALS[self.page.title].kept(row)
+        if reason is not None:
+            self.found.restored.append(RestoredRow(self.spot(row, row.id), reason))
+            if kind is UndecidedKind.EMPTIED:
+                accepted = self.found.accepted_on(self.page)
+                accepted.update({(row.id, column.key): row.cells[column.key] for column in editable_columns(self.page)})
+            return
         self._gone.append(row.id)
 
         def describe(content: CatalogContent) -> UndecidedChange:
@@ -613,10 +663,12 @@ class _Turn:
         """頁上一列的頁面紀錄；沒有時為 None"""
         return self._reading.record_of(row_id)
 
-    def unreadable(self, spot: PageSpot, cell: LinkedText, kept: str, column: PageColumn, new: bool) -> None:
-        """記下看不懂的一格"""
+    def unreadable(
+        self, spot: PageSpot, cell: LinkedText, kept: str, column: PageColumn, new: bool, hint: str = "",
+    ) -> None:
+        """記下看不懂的一格；hint 是不能在這裡改的原因，省略時是該怎麼寫"""
         self.found.unread.append(UnreadCell(
-            spot, _displayed(cell), kept, _how_to_write(column, self.content.locale), cell.formula, new,
+            spot, _displayed(cell), kept, hint or _how_to_write(column, self.content.locale), cell.formula, new,
         ))
 
     def agreed(self, edits: Iterable[_Edit], owner_of: Callable[[_Edit], str]) -> Dict[Tuple[str, str], List[_Edit]]:
@@ -793,6 +845,16 @@ def _means(cell: LinkedText, reader: Callable[[LinkedText], object], value: obje
         return _read(cell, reader) == value
     except ValueError:
         return False
+
+
+def _same_as(kept: LinkedText) -> Callable[[LinkedText], str]:
+    """不能在頁上改的欄：只有前後空白不同時算沒改，其餘看不懂"""
+    def read(cell: LinkedText) -> str:
+        """跟 kept 相同時交回文字"""
+        if cell.text.strip() != kept.text:
+            raise ValueError(f"not changed here: {cell.text}")
+        return kept.text
+    return read
 
 
 def _text(cell: LinkedText) -> str:
@@ -1724,7 +1786,9 @@ def _ask_about_title(turn: _Turn, shown: ShownRow, pieces: Sequence[str], row: O
     turn.undecide(describe)
 
 
-def _ask_about_edition(turn: _Turn, shown: ShownRow, piece_id: str, count: int, row: Optional[PageRow] = None) -> None:
+def _ask_about_edition(
+    turn: _Turn, shown: ShownRow, piece_id: str, count: int, row: Optional[PageRow] = None, needed: bool = False,
+) -> None:
     """版本對不到，或那首有幾個同名的，等人選：是哪個版本、留空，或不要這一列（既有的改回原本的）
 
     Args:
@@ -1733,6 +1797,7 @@ def _ask_about_edition(turn: _Turn, shown: ShownRow, piece_id: str, count: int, 
         piece_id: 對到的曲目
         count: 對到幾個版本
         row: 既有的那一列；新增的為 None
+        needed: 一定要知道是哪個版本（編制與分譜）：有兩個以上版本時不能留空，沒寫的也在這裡問
     """
     typed = shown.cells["label"].text.strip()
 
@@ -1740,15 +1805,13 @@ def _ask_about_edition(turn: _Turn, shown: ShownRow, piece_id: str, count: int, 
         """選單列那首有名稱的版本"""
         labels = [edition.edition_label.strip() for edition in content.editions_of.get(piece_id, [])]
         keys = [text_key(label) for label in labels]
+        blank = [] if needed and len(labels) > 1 else [Choice(phrase("decide.no_edition"), (Typed(shown.id, "label"),))]
         options = tuple(label for label, key in zip(labels, keys) if key and keys.count(key) == 1)
         return _unplaced(
             turn, shown, row, content, UndecidedKind.UNKNOWN_EDITION, "label",
             phrase("decide.why.edition_shared" if count else "decide.why.edition_unknown",
-                   title=content.piece_texts.get(piece_id, ""), name=typed),
-            [
-                *_pick_one(shown.id, "label", phrase("decide.this_edition"), phrase("decide.field.this_edition"), options),
-                Choice(phrase("decide.no_edition"), (Typed(shown.id, "label"),)),
-            ],
+                   title=content.piece_texts.get(piece_id, ""), name=typed) if typed else phrase("decide.why.edition_unsaid"),
+            [*_pick_one(shown.id, "label", phrase("decide.this_edition"), phrase("decide.field.this_edition"), options), *blank],
             ("piece", "label"),
         )
     turn.undecide(describe)
@@ -1795,9 +1858,425 @@ def _unplaced(
     )
 
 
-# 頁的名稱 → 收這一頁的函式；沒有的頁還收不進，人改的、新增與刪掉的列原樣留著
+# --- 編制與分譜 ---
+
+# 說明一列是哪一筆的欄：在這一頁改不了，改了哪一列是哪一筆就變了
+_PLACE_KEYS = ("piece", "label", "movement")
+# 總譜沒有的欄
+_VOICE_ONLY = ("voice", "headcount")
+# 欄的鍵 → 怎麼讀
+_VOICE_READERS: Dict[str, Callable[[LinkedText], object]] = {
+    "piece": _required, "voice": _required, "headcount": lambda cell: Headcount.parse(cell.text), "file": _folder,
+}
+
+
+def _voice_record(cells: Mapping[str, LinkedText]) -> str:
+    """一首曲目的哪一個聲部：前面寫出頁上寫的版本與樂章"""
+    return " › ".join(text for text in (cells[key].text.strip() for key in ("label", "movement", "voice")) if text)
+
+
+class _Lineups:
+    """分譜工作表裡的每一處（版本，樂章；整首為空字串）：頁上的每一列是哪一處、哪一筆"""
+
+    def __init__(self, turn: _Turn):
+        """
+        Args:
+            turn: 這次收進，既有的格子還沒改
+        """
+        self._parts = numbered_models(turn.edits.tables[SHEET_PARTS], SHEET_PARTS, Part)
+        self._rows = {part.id: (row, part) for row, part in self._parts}
+        # 頁上一列的編號 → 哪一處；總譜的編號是版本與樂章組成的
+        self.place_of: Dict[str, Tuple[str, str]] = {}
+        for editions in turn.content.editions_of.values():
+            for edition in editions:
+                for place in turn.content.voices.places(edition.id):
+                    where = edition.id, place.movement_id
+                    self.place_of[score_row_id(*where)] = where
+                    self.place_of.update({part.id: where for part in place.voices})
+
+    def parts(self, place: Tuple[str, str]) -> List[Tuple[int, Part]]:
+        """一處的分譜列連同列號"""
+        return parts_at(self._parts, *place)
+
+    def part(self, row_id: str) -> Optional[Tuple[int, Part]]:
+        """頁上一列的分譜列連同列號；還沒登記的總譜為 None"""
+        if is_score_row(row_id):
+            return score_part(self.parts(self.place_of[row_id]))
+        return self._rows[row_id]
+
+
+def _take_voices(turn: _Turn) -> None:
+    """收進編制與分譜：既有的列只收聲部的名稱、人數、分譜與備註，樂器表的順序不從列的位置讀；都改好之後才看新增的列"""
+    lineups = _Lineups(turn)
+
+    def locked(row: PageRow, column: PageColumn) -> str:
+        """不能在這裡改的原因：哪首、哪個版本、哪個樂章要在泠靈裡改；總譜沒有名稱與人數"""
+        if column.key in _PLACE_KEYS:
+            return t("take_in.elsewhere")
+        return t("take_in.score_only") if is_score_row(row.id) and column.key in _VOICE_ONLY else ""
+    groups = turn.agreed(turn.edited(_VOICE_READERS, locked), lambda edit: edit.row.id)
+    _check_voice_names(turn, lineups, groups)
+    _check_files(turn, groups)
+    _write_voices(turn, lineups, groups)
+    turn.edits.show_changes()
+    registered = _register_voices(turn, lineups, turn.added(_VOICE_READERS, (*_PLACE_KEYS, "voice"), "piece"))
+    turn.ask_about_missing()
+    after = CatalogContent(turn.edits.tables, turn.edits.locale)
+    for group in groups.values():
+        turn.accept(group, after, {})
+    for new in registered:
+        _accept_voice(turn, new, after)
+
+
+def _check_voice_names(turn: _Turn, lineups: _Lineups, groups: _Groups) -> None:
+    """改名之後同一處不能有兩個同一聲部，也不能叫總譜；不合的從 groups 拿掉。全部改好之後才比，兩個聲部可以互換名稱"""
+    names: Dict[Tuple[str, str], Dict[str, str]] = {}
+    for row_id, place in lineups.place_of.items():
+        if not is_score_row(row_id):
+            names.setdefault(place, {})[row_id] = lineups.part(row_id)[1].instrument_name
+    for here in names.values():
+        changed = {row_id: str(groups[(row_id, "voice")][0].value) for row_id in here if (row_id, "voice") in groups}
+        while True:
+            after = {**here, **changed}
+            wrong = {}
+            for row_id, name in changed.items():
+                there = next((other for other_id, other in after.items() if other_id != row_id and same_voice(other, name)), "")
+                if there or _names_score(name):
+                    wrong[row_id] = there or name
+            if not wrong:
+                break
+            for row_id, there in wrong.items():
+                del changed[row_id]
+                _ask_about_voice_name(turn, groups.pop((row_id, "voice"))[0], there)
+
+
+def _names_score(name: str) -> bool:
+    """聲部欄寫的是不是總譜（兩種欄位語言的寫法都認）"""
+    return text_key(name) in {text_key(t_in(locale, "catalog_page.missing.score")) for locale in (LOCALE_ZH_TW, LOCALE_EN)}
+
+
+def _ask_about_voice_name(turn: _Turn, typed: _Edit, there: str) -> None:
+    """既有的聲部改成那一處已經有的，等人選：改回原本的名稱，或改寫；there 是已經有的那個"""
+    def describe(content: CatalogContent) -> UndecidedChange:
+        """寫出原本的名稱"""
+        now = turn.now(content, typed.row)
+        return UndecidedChange(
+            turn.spot(now, now.id, typed.column, content), UndecidedKind.VOICE, phrase("decide.why.voice_there", name=there),
+            (
+                Choice(phrase("decide.revert_to", value=_quoted(now.cells["voice"])), (Typed(now.id, "voice", now.cells["voice"]),)),
+                _rename_voice(now.id),
+            ),
+            basis=(_displayed(typed.shown.cells["voice"]),),
+        )
+    turn.undecide(describe)
+
+
+def _rename_voice(row_id: str) -> Choice:
+    """改寫聲部名稱"""
+    return Choice(
+        phrase("decide.rewrite_voice"), (Typed(row_id, "voice", field="voice"),),
+        (ChoiceField("voice", phrase("decide.field.voice"), phrase("decide.hint.voice")),),
+    )
+
+
+def _check_files(turn: _Turn, groups: _Groups) -> None:
+    """貼上的分譜連結要是讀得到的 PDF；不合的從 groups 拿掉。同一份檔可以登記給好幾個聲部"""
+    for (row_id, key), group in list(groups.items()):
+        if key == "file" and group[0].value and turn.pdf(str(group[0].value)) is None:
+            _ask_about_file(turn, groups.pop((row_id, key))[0])
+
+
+def _ask_about_file(turn: _Turn, typed: _Edit) -> None:
+    """既有的列貼的檔案用不了，等人選：用原本的，或換一個連結"""
+    def describe(content: CatalogContent) -> UndecidedChange:
+        """寫出原本有沒有登記"""
+        now = turn.now(content, typed.row)
+        original = now.cells["file"]
+        return UndecidedChange(
+            turn.spot(now, now.id, typed.column, content), UndecidedKind.FILE, phrase("decide.why.file_unreadable"),
+            (
+                Choice(
+                    phrase("decide.keep_file") if _displayed(original) else phrase("decide.no_folder"),
+                    (Typed(now.id, "file", original),),
+                ),
+                _relink_file(now.id),
+            ),
+            basis=(_displayed(original), _displayed(typed.shown.cells["file"])),
+        )
+    turn.undecide(describe)
+
+
+def _relink_file(row_id: str) -> Choice:
+    """換一個分譜的連結"""
+    return Choice(
+        phrase("decide.relink"), (Typed(row_id, "file", field="file"),),
+        (ChoiceField("file", phrase("decide.field.link"), phrase("decide.hint.file_link"), link=True),),
+    )
+
+
+def _write_voices(turn: _Turn, lineups: _Lineups, groups: _Groups) -> None:
+    """分譜工作表：既有的列改過的格子，與編制寫入紀錄"""
+    changes: Dict[str, Dict[str, object]] = {}
+    for (row_id, key), group in groups.items():
+        if key not in _PLACE_KEYS:
+            changes.setdefault(row_id, {})[key] = group[0].value
+    for row_id, values in changes.items():
+        place, target = lineups.place_of[row_id], lineups.part(row_id)
+        file_id = str(values.get("file", ""))
+        file = turn.pdf(file_id) if file_id else None
+        if target is None:
+            registered = {"drive_file_id": file.id, "file_name": file.name} if file else {}
+            add_score(turn.edits, *place, notes=str(values.get("notes", "")), **registered)
+            continue
+        row, part = target
+        if "file" in values:
+            register_file(turn.edits, target, file.id if file else "", file.name if file else "")
+        if "notes" in values and values["notes"] != part.notes:
+            turn.edits.set(SHEET_PARTS, row, "notes", str(values["notes"]))
+        if is_score_row(row_id):
+            continue
+        name = str(values.get("voice", part.instrument_name))
+        if name != part.instrument_name:
+            turn.edits.set(SHEET_PARTS, row, "instrument_name", name)
+            _log_voice(turn, place, part.instrument_name, name)
+        old, new = part_headcount(part), values.get("headcount", part_headcount(part))
+        if new != old:
+            for column, value in headcount_cells(new).items():
+                if getattr(part, column).strip() != value:
+                    turn.edits.set(SHEET_PARTS, row, column, value)
+            _log(turn, place, SyncField.HEADCOUNT, name, old, new)
+
+
+def _log(turn: _Turn, place: Tuple[str, str], what: SyncField, voice: str, old: object, new: object) -> None:
+    """編制寫入紀錄的一列；不知道是誰在試算表上改的，操作者留空"""
+    turn.edits.add(SHEET_INSTRUMENTATION_LOG, change_log_record(
+        now_text(), "", WriteSource.SPREADSHEET, *place, SyncItem(what, voice, old, new),
+    ))
+
+
+def _log_voice(turn: _Turn, place: Tuple[str, str], old: str, new: str) -> None:
+    """聲部的增刪與改名（沒有的那一邊為空字串）：改名跟存檔時一樣記成刪掉舊的、新增新的，只是換一種寫法時一列"""
+    if old and new and same_voice(old, new):
+        _log(turn, place, SyncField.VOICE, new, old, new)
+        return
+    if old:
+        _log(turn, place, SyncField.VOICE, old, old, "")
+    if new:
+        _log(turn, place, SyncField.VOICE, new, "", new)
+
+
+# --- 編制與分譜上新增的列 ---
+
+
+@dataclass
+class _NewVoice:
+    """登記成一個聲部（或還沒有聲部的一處的總譜）的一列
+
+    Attributes:
+        row: 人新增的那一列
+        id: 登記好之後那一列的編號
+        kind: 聲部或總譜
+        file: 登記的檔；沒有時為 None
+    """
+    row: _NewRow
+    id: str
+    kind: AddedKind
+    file: Optional[DriveFile]
+
+
+def _register_voices(turn: _Turn, lineups: _Lineups, rows: Sequence[_NewRow]) -> List[_NewVoice]:
+    """把人新增的列登記成聲部，接在那一處樂器表的最後；曲名、版本、樂章對不到，已有同一聲部或檔案用不了的整列不收
+
+    聲部欄寫總譜的是總譜；曲目還沒有版本時新增它的第一個版本並設成使用中，跟曲目總覽填了版本的欄時相同。
+
+    Returns:
+        登記了的列；聲部、版本與編制寫入紀錄都放進這次寫入
+    """
+    content, titles = turn.content, _Titles(turn)
+    editions_of = {piece.id: list(content.editions_of.get(piece.id, [])) for piece in content.pieces}
+    # 手動加、還沒有編號的版本或樂章也是可能的對象：打開譜庫時補好編號才看這首的列
+    waiting = {
+        record.piece_id for record in (*read_models(turn.edits.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition), *content.movements)
+        if not is_numbered(record.id)
+    }
+    parts = numbered_models(turn.edits.tables[SHEET_PARTS], SHEET_PARTS, Part)
+    here_of: Dict[Tuple[str, str], List[Tuple[int, Part]]] = {}
+    listed = set(lineups.place_of.values())
+    first_editions: List[Dict[str, str]] = []
+    registered: List[_NewVoice] = []
+    for row in rows:
+        pieces = titles.pieces(str(row.values["piece"]))
+        if len(pieces) != 1:
+            _ask_about_title(turn, row.shown, pieces)
+            continue
+        piece_id = pieces[0]
+        if piece_id in waiting:
+            continue
+        editions = editions_of[piece_id]
+        edition = _edition_of(turn, titles, row, piece_id, editions) if editions else Edition(
+            turn.edits.new_id(SHEET_EDITIONS), piece_id, edition_label=str(row.values["label"]),
+        )
+        movement_id = _movement_of(turn, row, edition) if edition is not None else None
+        if edition is None or movement_id is None:
+            continue
+        place = edition.id, movement_id
+        here = here_of.setdefault(place, parts_at(parts, *place))
+        name = str(row.values["voice"])
+        is_score = _names_score(name)
+        there = name if is_score and (place in listed or score_part(here)) else next(
+            (part.instrument_name for _, part in voice_parts(here) if same_voice(part.instrument_name, name)), "",
+        )
+        if there:
+            _ask_about_new_voice(turn, row, UndecidedKind.VOICE, "voice", phrase("decide.why.voice_there", name=there),
+                                 [_rename_voice(row.shown.id)])
+            continue
+        file_id = _typed_file(turn, row)
+        file = turn.pdf(file_id) if file_id else None
+        if file_id and file is None:
+            _ask_about_new_voice(turn, row, UndecidedKind.FILE, "file", phrase("decide.why.file_unreadable"), [
+                Choice(phrase("decide.skip_file"), (Typed(row.shown.id, "file"),)), _relink_file(row.shown.id),
+            ])
+            continue
+        if not editions:
+            editions.append(edition)
+            first_editions.append({"id": edition.id, "piece_id": piece_id, "edition_label": edition.edition_label})
+        part = Part(
+            id=turn.edits.new_id(SHEET_PARTS), edition_id=edition.id, movement_id=movement_id,
+            instrument_name="" if is_score else name, sort_order="" if is_score else next_sort_order(here),
+            drive_file_id=file.id if file else "", file_name=file.name if file else "", notes=str(row.values["notes"]),
+            is_score=CATALOG_TRUE if is_score else "",
+        )
+        here.append((0, part))
+        _add_part(turn, part, Headcount() if is_score else row.values.get("headcount", Headcount()))
+        registered.append(_NewVoice(
+            row, score_row_id(*place) if is_score else part.id, AddedKind.SCORE if is_score else AddedKind.VOICE, file,
+        ))
+    add_editions(turn.edits, first_editions)
+    turn.edits.show_changes()
+    return registered
+
+
+def _add_part(turn: _Turn, part: Part, headcount: Headcount) -> None:
+    """分譜工作表新增一列，連同編制寫入紀錄"""
+    place = part.edition_id, part.movement_id
+    file = {"drive_file_id": part.drive_file_id, "file_name": part.file_name, "notes": part.notes}
+    if part.is_score:
+        add_score(turn.edits, *place, id=part.id, **file)
+        return
+    turn.edits.add(SHEET_PARTS, {
+        "id": part.id, "edition_id": part.edition_id, "movement_id": part.movement_id, "instrument_name": part.instrument_name,
+        "sort_order": part.sort_order, **file, **headcount_cells(headcount),
+    })
+    _log_voice(turn, place, "", part.instrument_name)
+    if headcount != Headcount():
+        _log(turn, place, SyncField.HEADCOUNT, part.instrument_name, Headcount(), headcount)
+
+
+def _typed_file(turn: _Turn, row: _NewRow) -> str:
+    """新增的一列貼的分譜的 Drive ID；複製一列來改時跟著複製過來的、原本那一列的檔案不當成人貼上的"""
+    file_id = str(row.values.get("file", ""))
+    original = turn.original(row.shown)
+    if original is None:
+        return file_id
+    before = next((shown for shown in turn.before if shown.id == original.id), None)
+    copied = {drive_id_of(row.cells["file"]) for row in (original, before) if row is not None}
+    return "" if file_id in copied else file_id
+
+
+def _ask_about_new_voice(
+    turn: _Turn, row: _NewRow, kind: UndecidedKind, key: str, reason: Phrase, choices: Sequence[Choice],
+) -> None:
+    """新增的一列登記不了，等人選：choices，或不要這一列；key 是哪一欄"""
+    turn.undecide(lambda content: _unplaced(turn, row.shown, None, content, kind, key, reason, choices, ()))
+
+
+def _edition_of(turn: _Turn, titles: _Titles, row: _NewRow, piece_id: str, editions: Sequence[Edition]) -> Optional[Edition]:
+    """新增的一列寫的是曲目的哪個版本：只有一個版本時可以留空。對不到時為 None，等人選
+
+    Args:
+        turn: 這次收進
+        titles: 版本名稱怎麼對
+        row: 新增的那一列
+        piece_id: 哪首曲目
+        editions: 它的版本（至少一個），含這次新增的第一個
+    """
+    label = str(row.values["label"])
+    if not label and len(editions) == 1:
+        return editions[0]
+    found = titles.editions(piece_id, label) if label else []
+    # 這次新增的第一個版本，titles 還不知道
+    found = found or [edition.id for edition in editions if label and text_key(edition.edition_label) == text_key(label)]
+    if len(found) == 1:
+        return next(edition for edition in editions if edition.id == found[0])
+    _ask_about_edition(turn, row.shown, piece_id, len(found), needed=True)
+    return None
+
+
+def _movement_of(turn: _Turn, row: _NewRow, edition: Edition) -> Optional[str]:
+    """新增的一列寫的是哪個樂章（編號；整首為空字串）；對不到或對到兩個以上時為 None，等人選
+
+    寫頁上的寫法、樂章名稱或編號都認。留空是整首，版本的編制只登記在各樂章時除外：不知道是漏寫還是整首，加進整首會讓
+    編制只剩這一個聲部；真的是整首時寫「整首」。
+    """
+    typed, content = str(row.values["movement"]), turn.content
+    key, locale = text_key(typed), content.locale
+    movements = sorted(
+        (movement for movement in content.movements if movement.piece_id == edition.piece_id),
+        key=lambda movement: sort_order_key(movement.sort_order),
+    )
+    voiced = {
+        place.movement_id for place in content.voices.places(edition.id)
+        if place.voices and (place.movement or not place.movement_id)
+    }
+    if key in {text_key(t_in(each, "catalog.link.whole")) for each in (LOCALE_ZH_TW, LOCALE_EN)}:
+        return ""
+    if not key and ("" in voiced or not voiced):
+        return ""
+    found = next((matches for matches in (
+        [movement.id for movement in movements if key and key == text_key(name(movement))]
+        for name in (movement_text, lambda movement: movement.name, lambda movement: movement.movement_number)
+    ) if matches), [])
+    if len(found) == 1:
+        return found[0]
+    reason = phrase("decide.why.movement_unsaid") if not key else (
+        phrase("decide.why.movement_many", count=len(found), name=typed) if found else
+        phrase("decide.why.movement_unknown", name=typed)
+    )
+    names = [t_in(locale, "catalog.link.whole"), *(movement_text(movement) for movement in movements)]
+    keys = [text_key(name) for name in names]
+    _ask_about_new_voice(turn, row, UndecidedKind.MOVEMENT, "movement", reason, _pick_one(
+        row.shown.id, "movement", phrase("decide.this_movement"), phrase("decide.field.movement"),
+        tuple(name for name, each in zip(names, keys) if keys.count(each) == 1),
+    ))
+    return None
+
+
+def _accept_voice(turn: _Turn, new: _NewVoice, after: CatalogContent) -> None:
+    """新增的一列登記好了：記下它的每一格收進之後的內容與看不懂的格子，與要讓人看到的"""
+    row = turn.rows_of(after)[new.id]
+    shown = replace(new.row.shown, id=new.id)
+    turn.found.registered_on(turn.page)[new.id] = RegisteredRow(shown)
+    accepted = turn.found.accepted_on(turn.page)
+    fields = []
+    for column in editable_columns(turn.page):
+        key, cell = column.key, row.cells[column.key]
+        ignored = new.kind is AddedKind.SCORE and key == "headcount" and shown.cells[key] != LinkedText()
+        if ignored or column in new.row.unread:
+            hint = t("take_in.score_only") if ignored else ""
+            turn.unreadable(turn.spot(row, new.id, column, after), shown.cells[key], _displayed(cell), column, new=True, hint=hint)
+            continue
+        accepted[(new.id, key)] = cell
+        value = new.file.name if key == "file" and new.file else _displayed(cell)
+        if key in ("headcount", "file", "notes") and value:
+            fields.append((column.names[_language(after.locale)], value))
+    turn.found.added.append(AddedRow(turn.spot(row, new.id, content=after), new.kind, tuple(fields), read_as=new.row.shown.id))
+
+
+# 頁的名稱 → 收這一頁的函式
 _TAKERS: Dict[str, Callable[[_Turn], None]] = {
-    SHEET_OVERVIEW: _take_overview, SHEET_PERFORMANCES_PAGE: _take_performances,
+    SHEET_OVERVIEW: _take_overview, SHEET_PARTS_PAGE: _take_voices, SHEET_PERFORMANCES_PAGE: _take_performances,
 }
 # 頁的名稱 → 一列是曲目裡的哪一筆，從它的格子寫出來；沒有的頁寫版本
-_RECORDS: Dict[str, Callable[[Mapping[str, LinkedText]], str]] = {SHEET_PERFORMANCES_PAGE: _performance_record}
+_RECORDS: Dict[str, Callable[[Mapping[str, LinkedText]], str]] = {
+    SHEET_PARTS_PAGE: _voice_record, SHEET_PERFORMANCES_PAGE: _performance_record,
+}

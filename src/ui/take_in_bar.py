@@ -3,8 +3,8 @@
 收進的提示列與「查看」
 
 泠靈把人在譜庫目錄上改的收進譜庫之後（core/catalog_take_in.py 的 TakeInReport），譜庫視窗與主視窗頂端一條藍色提示列
-寫出收進幾首新曲目、幾個新版本、幾處修改，幾格看不懂、哪一頁的欄位被移動過；沒有的不寫，都沒有時隱藏。
-關掉之前又收進的接在一起。按「查看」開對照表，一處一列，分成沒有收的頁、看不懂、新增、修改幾段；按「關閉」就沒有了，不另外留紀錄。
+寫出收進幾首新曲目、幾個新版本、幾個新聲部、幾處修改，幾格看不懂、幾列不能刪而放回了、哪一頁的欄位被移動過；沒有的不寫，都沒有時隱藏。
+關掉之前又收進的接在一起。按「查看」開對照表，一處一列，分成沒有收的頁、看不懂、放回、新增、修改幾段；按「關閉」就沒有了，不另外留紀錄。
 判斷不了的改動不在這裡，另有一條提示列（ui/decide_bar.py）。
 
 使用範例：
@@ -34,22 +34,28 @@ _NOTE_KEYS = {
     TakenNote.FOLDER_LINKED: "take_in.note.folder_linked", TakenNote.FOLDER_CREATED: "take_in.note.folder_created",
     TakenNote.FOLDER_PENDING: "take_in.note.folder_pending",
 }
-_ADDED_KEYS = {AddedKind.PIECE: "take_in.added.piece", AddedKind.EDITION: "take_in.added.edition",
-               AddedKind.PERFORMANCE: "take_in.added.performance"}
+# 新增的一列是什麼：（「查看」裡的名稱，提示列裡算幾個的寫法），依提示列的先後
+_ADDED_KEYS = {
+    AddedKind.PIECE: ("take_in.added.piece", "take_in.count.pieces"),
+    AddedKind.EDITION: ("take_in.added.edition", "take_in.count.editions"),
+    AddedKind.VOICE: ("take_in.added.voice", "take_in.count.voices"),
+    AddedKind.SCORE: ("take_in.added.score", "take_in.count.scores"),
+    AddedKind.PERFORMANCE: ("take_in.added.performance", "take_in.count.performances"),
+}
 
 
 def notice_text(report: TakeInReport) -> str:
     """提示列的句子；沒有要說的時為空字串"""
     counts = (
-        ("take_in.count.pieces", sum(row.kind is AddedKind.PIECE for row in report.added)),
-        ("take_in.count.editions", sum(row.kind is AddedKind.EDITION for row in report.added)),
-        ("take_in.count.performances", sum(row.kind is AddedKind.PERFORMANCE for row in report.added)),
+        *((key, sum(row.kind is kind for row in report.added)) for kind, (_, key) in _ADDED_KEYS.items()),
         ("take_in.count.edits", len(report.taken)),
     )
     taken = [t(key, count=count) for key, count in counts if count]
     sentences = [t("take_in.taken", items=t("take_in.separator").join(taken))] if taken else []
     if report.unread:
         sentences.append(t("take_in.unread", count=len(report.unread)))
+    if report.restored:
+        sentences.append(t("take_in.restored", count=len(report.restored)))
     sentences += [t("take_in.blocked", page=blocked.page, reason=_blocked_reason(blocked)) for blocked in report.blocked]
     return t("take_in.sentence_separator").join(sentences)
 
@@ -112,7 +118,7 @@ class TakeInBar(QFrame):
 
 
 class TakeInDialog(QDialog):
-    """「查看」：收進的對照表，一處一列；沒有收的（欄位被移動過的頁、看不懂的值）排在前面"""
+    """「查看」：收進的對照表，一處一列；沒有收的（欄位被移動過的頁、看不懂的值、不能刪的列）排在前面"""
 
     def __init__(self, report: TakeInReport, open_spreadsheet: Callable[[], None], parent: Optional[QWidget] = None):
         """
@@ -164,10 +170,13 @@ class TakeInDialog(QDialog):
                 *_place(cell.spot), t("take_in.kept", value=cell.kept) if cell.kept else t("catalog.list.blank"),
                 t("take_in.typed", value=typed, hint=hint) if hint else typed,
             ], new_color=red)
+        self._band("take_in.band.restored", len(report.restored), ALERT_COLORS)
+        for restored in report.restored:
+            self._add([*_place(restored.spot), "", restored.reason.text], new_color=red)
         self._band("take_in.band.added", len(report.added), SUCCESS_COLORS)
         for row in report.added:
             page, record, _ = _place(row.spot)
-            self._add([page, record, t(_ADDED_KEYS[row.kind]), "", _added_text(row)], new_color=SUCCESS_COLORS[0])
+            self._add([page, record, t(_ADDED_KEYS[row.kind][0]), "", _added_text(row)], new_color=SUCCESS_COLORS[0])
         self._band("take_in.band.edits", len(report.taken), INFO_COLORS)
         for cell in report.taken:
             notes = _notes_text(cell.notes)

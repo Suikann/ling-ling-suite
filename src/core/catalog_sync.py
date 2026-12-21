@@ -412,5 +412,23 @@ def duration_log_record(
         old: 原本的秒數
         new: 新的秒數；None 為清空
     """
-    item = SyncItem(SyncField.DURATION, "", old, new)
-    return log_record(stamp, operator, source, PlaceWrite("", "", edition_id, "", [], [item]), ItemReview(item, old, Verdict.WRITE))
+    return change_log_record(stamp, operator, source, edition_id, "", SyncItem(SyncField.DURATION, "", old, new))
+
+
+def change_log_record(
+    stamp: str, operator: str, source: WriteSource, edition_id: str, movement_id: str, item: SyncItem,
+) -> Dict[str, str]:
+    """編制寫入紀錄的一列：不經群組改了一處的一格
+
+    Args:
+        stamp: 時間
+        operator: 操作者；不知道是誰改的時為空字串
+        source: 來源
+        edition_id: 版本
+        movement_id: 樂章；整首為空字串
+        item: 改了什麼；聲部的增刪與改名，原值與新值是聲部名稱（沒有時為空字串）
+    """
+    record = log_record(
+        stamp, operator, source, PlaceWrite("", "", edition_id, movement_id, [], [item]), ItemReview(item, item.old, Verdict.WRITE),
+    )
+    return {**record, "old_value": item.old, "new_value": item.new} if item.field is SyncField.VOICE else record

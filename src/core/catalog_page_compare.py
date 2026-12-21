@@ -11,7 +11,7 @@
 
 算出來的欄不比，一律改回譜庫的值。列以編號認，不看在第幾列，人排序過照樣對得到；編號重複（複製一列來改）時，
 跟上次寫的內容最像的是原本那筆，其餘跟編號空白的一樣是人新增的列（PageReading.added）。有紀錄而頁上沒有的是人刪掉的
-（PageReading.missing_rows）。刪掉的列原樣留著，不補回，等人選；新增的列登記成一筆之後（RegisteredRow）就是那一筆的列，還沒登記的不寫進去。
+（PageReading.missing_rows）。刪掉的列原樣留著，不補回，等人選（不能刪的由 restored 直接補回）；新增的列登記成一筆之後（RegisteredRow）就是那一筆的列，還沒登記的不寫進去。
 
 人改的格子收不收、收進成什麼由 core/catalog_take_in.py 決定，結果交給 PageReading.changes：收進的當成上次寫的就是它，
 頁跟著譜庫的寫法更新；看不懂的標紅底，頁面紀錄記著哪幾欄標了（PageRecord.marked），改好後恢復。
@@ -294,6 +294,7 @@ class PageReading:
     def changes(
         self, wanted: Sequence[PageRow], taken: Optional[Mapping[CellKey, LinkedText]] = None,
         unreadable: Optional[Collection[CellKey]] = None, registered: Optional[Mapping[str, RegisteredRow]] = None,
+        restored: Collection[str] = (),
     ) -> PageChanges:
         """算出讓頁跟譜庫一致的改動；人改過、還沒收進的格子，人刪掉的列與新增、還沒登記的列不動
 
@@ -302,6 +303,7 @@ class PageReading:
             taken: 這次收進的格子（編號是頁上讀到的）與收進之後譜庫的內容；沒有收進時省略
             unreadable: 看不懂、要標紅底的格子，不在裡面的恢復底色；沒有收進、不知道看不看得懂時為 None，底色不動
             registered: 這次登記的、人新增的列（登記好的編號 → 哪一列）；又不在 wanted 裡的（同一次寫入刪掉了那一筆）連列刪掉
+            restored: 人刪掉、不必問就放回的列（編號）
         """
         changes = PageChanges()
         registered = registered or {}
@@ -310,7 +312,7 @@ class PageReading:
         fresh: Set[str] = set()
         for row in wanted:
             shown = shown_for[row.id]
-            if shown is None and row.id in self._records:
+            if shown is None and row.id in self._records and row.id not in restored:
                 changes.records.append(self._records[row.id])
                 changes.settled |= {
                     (row.id, column.key) for column in self._page.columns if (row.id, column.key) in self._typed_missing

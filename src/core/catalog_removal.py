@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-從譜庫移除一首曲目、一個版本或一場演出：連同哪些登記一起移除，與移除前告訴人的那一句
+從譜庫移除一首曲目、一個版本、一個聲部或一場演出：連同哪些登記一起移除，與移除前告訴人的那一句
 
+移除一個聲部只移除它；登記了檔案的不能移除，總譜那一列也一直都在，少了就直接放回（Removal.kept）。
 移除一首曲目連同它的版本、樂章、版本的分譜與演出紀錄（譜庫視窗的刪除曲目也以 belongings 決定）。移除其中一個版本只
 移除它與它的分譜：曲目與其他版本的資料不變，寫著這個版本的演出留著、不再寫版本；它是最後一個版本時移除曲目。
 Drive 上的檔都不動。
@@ -14,18 +15,20 @@ REMOVALS 是每一頁一個做法（頁的名稱 → Removal）：頁上少了�
     REMOVALS[SHEET_OVERVIEW].remove(edits, row_id)                      # 只改 edits，Drive 不動
 """
 from dataclasses import dataclass
-from typing import Callable, Collection, Dict, List, Mapping, Sequence, Set, Tuple
+from typing import Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import (
-    SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE,
-    SHEET_PIECES,
+    SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE,
+    SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
 from core.catalog_decisions import Phrase, phrase
 from core.catalog_durations import PieceDurations, keep_durations
 from core.catalog_edits import SheetEdits
-from core.catalog_models import Duration, Edition, Movement, Piece
-from core.catalog_pages import CatalogContent
+from core.catalog_models import Duration, Edition, Movement, Part, Piece
+from core.catalog_pages import CatalogContent, LinkedText, PageRow, is_score_row
 from core.catalog_rows import numbered_models, numbered_records, read_models
+from core.catalog_sync import SyncField, SyncItem, WriteSource, change_log_record
+from core.log_entry import now_text
 
 # 跟著曲目一起移除的工作表
 PIECE_SHEETS: Tuple[str, ...] = (SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES)
@@ -38,9 +41,11 @@ class Removal:
     Attributes:
         note: （譜庫內容，那一列的編號，頁上少了的每一列的編號）→ 選之前告訴人的：連同什麼一起移除
         remove: （這次寫入，那一列的編號）→ 改掉譜庫的資料；已經不在時不動
+        kept: （頁上應該有的那一列）→ 不能移除、要直接放回的原因；可以由人選時為 None
     """
     note: Callable[[CatalogContent, str, Collection[str]], Tuple[Phrase, ...]]
     remove: Callable[[SheetEdits, str], None]
+    kept: Callable[[PageRow], Optional[Phrase]] = lambda row: None
 
 
 def belongings(records: Mapping[str, Sequence[Mapping[str, str]]], piece_id: str) -> Dict[str, Set[str]]:
@@ -145,6 +150,27 @@ def _counted(counts: Mapping[str, int]) -> Tuple[Phrase, ...]:
     return tuple(phrase(key, count=count) for key, count in counts.items() if count)
 
 
+# --- 編制與分譜 ---
+
+
+def _remove_voice(edits: SheetEdits, row_id: str) -> None:
+    """編制與分譜的一列：那個聲部，連同一列編制寫入紀錄；這時已經登記了檔案的不動"""
+    for row, part in numbered_models(edits.tables[SHEET_PARTS], SHEET_PARTS, Part):
+        if part.id == row_id and not part.drive_file_id.strip():
+            edits.delete(SHEET_PARTS, row)
+            edits.add(SHEET_INSTRUMENTATION_LOG, change_log_record(
+                now_text(), "", WriteSource.SPREADSHEET, part.edition_id, part.movement_id,
+                SyncItem(SyncField.VOICE, part.instrument_name, part.instrument_name, ""),
+            ))
+
+
+def _voice_kept(row: PageRow) -> Optional[Phrase]:
+    """總譜那一列與登記了檔案的聲部不能移除"""
+    if is_score_row(row.id):
+        return phrase("take_in.restored.score")
+    return phrase("take_in.restored.file") if row.cells["file"] != LinkedText() else None
+
+
 # --- 演出 ---
 
 
@@ -158,6 +184,7 @@ def _remove_performance(edits: SheetEdits, row_id: str) -> None:
 # 頁的名稱 → 頁上的一列怎麼從譜庫移除
 REMOVALS: Dict[str, Removal] = {
     SHEET_OVERVIEW: Removal(_overview_note, _remove_overview_row),
-    # 沒有東西跟著一場演出
+    # 沒有東西跟著一個聲部、一場演出
+    SHEET_PARTS_PAGE: Removal(lambda content, row_id, missing: (), _remove_voice, _voice_kept),
     SHEET_PERFORMANCES_PAGE: Removal(lambda content, row_id, missing: (), _remove_performance),
 }
