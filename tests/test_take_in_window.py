@@ -14,6 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFormLayout, QGroupBox, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton,
     QTableWidget, QTabWidget, QTextEdit, QWidget,
@@ -62,9 +63,14 @@ def viewed(bar: TakeInBar) -> list:
 
 
 def click(dialog: DecideDialog, text: str) -> None:
-    """按畫面上寫著 text 的按鈕，等它換好那一頁"""
+    """按畫面上寫著 text 的按鈕，等它換好那一頁
+
+    畫面以 0 毫秒的計時器換頁，處理一輪事件不保證輪到它；之後排的同樣計時器觸發了，它就做完了。
+    """
     next(b for b in dialog.findChildren(QPushButton) if b.text() == text).click()
-    QApplication.processEvents()
+    done = []
+    QTimer.singleShot(0, lambda: done.append(True))
+    wait_until(lambda: bool(done))
 
 
 def deciding(bar: DecideBar, *clicks: str) -> None:
