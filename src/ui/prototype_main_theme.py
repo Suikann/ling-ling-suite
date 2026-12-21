@@ -14,16 +14,21 @@ PROTOTYPE（拋棄式，只留在 prototype/main-window-theme 分支，不進 de
 鍵盤左右鍵（焦點不在輸入框時）換配色，Shift 加左右鍵換排法。
 
 四種畫面共用的結構整理：
-- 主要動作（預覽並重新命名、發譜、執行分割）用強調色；刪除此群組、移除選取、刪除檔案是一般按鈕，「刪除此群組」收進「群組 ▾」。
+- 主要動作（預覽並重新命名、發譜、執行分割）用強調色；刪除此群組、移除選取、刪除檔案是一般按鈕，
+  「刪除此群組」收進分頁列右上角的「此群組 ▾」，不擺在群組名稱旁。排法三的工具列按鈕一律不上色。
 - 表單排成格線：標籤一欄、欄位一欄，同列兩組時兩欄等寬。
-- 按鈕三種高度：一般 32、視窗主要動作 36、行內小鈕 24；寬度依文字，不滿版。
+- 按鈕三種高度：一般 32（輸入框、下拉選單、工具列按鈕同高）、視窗主要動作 36、行內小鈕 24；寬度依文字，不滿版。
+  排法二的流程列按鈕兩行字，是唯一的例外。內距為了湊出這些高度與 2px 焦點框，不照間距級距。
 - 字級 12／14／16／20；間距 2／4／8／12／16／24／32。
-- 強調色只用在主要按鈕、焦點框與勾選；選取用帶色調的淺底配主要文字。
+- 強調色只用在主要按鈕、焦點框與勾選；選取用帶色調的淺底配主要文字；進度條用次要文字色。
+  主要按鈕的焦點框用強調色上的白色；勾選框的邊框一律是輸入框邊框色，落在交替列、選取與狀態底上都達 3:1。
 - 編制表停用時中間寫「先建立群組並選取」；只靠顏色的狀態補上文字（猜的、譜庫已移除、移到第 N）。
 - 分割視窗的輸出資料夾改成兩列，不截斷；按鈕用標準按鈕列，跟著平台慣例排。
 """
 import argparse
+import atexit
 import os
+import shutil
 import sys
 import tempfile
 
@@ -42,44 +47,46 @@ from PySide6.QtWidgets import (
 THEMES = {
     "A-dark": dict(
         window="#121620", panel="#181d29", raised="#212736", hover="#283043", alt_row="#1c2230",
-        separator="#2b3345", button_border="#353e53", border="#6a7693",
+        separator="#2b3345", button_border="#353e53", border="#7c88a4",
         text="#e2e7f0", text_secondary="#a2abbd", text_disabled="#737c90",
         accent="#2c66c2", accent_hover="#3270cc", on_accent="#ffffff", focus="#5e95e8", selection="#203556",
-        danger="#f0716a", success="#4fc08d", warning="#e3b04b",
-        added="#173a2b", removed="#45202a", moved="#1b3352", guessed="#41381a",
+        danger="#f0716a", success="#4fc08d", warning="#e3b04b", info="#7eaef0",
+        added="#173a2b", removed="#45202a", moved="#30264a", guessed="#41381a",
     ),
     "A-light": dict(
         window="#eef1f6", panel="#ffffff", raised="#f7f9fc", hover="#e6ebf3", alt_row="#f5f7fa",
-        separator="#d9dfe8", button_border="#c4ccd9", border="#7c879b",
+        separator="#d9dfe8", button_border="#c4ccd9", border="#717c90",
         text="#18202e", text_secondary="#4f5a6e", text_disabled="#8d96a7",
         accent="#2660bd", accent_hover="#1f54a8", on_accent="#ffffff", focus="#2660bd", selection="#d8e5fa",
-        danger="#c0352d", success="#1d7a4b", warning="#8a5d00",
-        added="#dcf3e5", removed="#fbe1e0", moved="#dce8f9", guessed="#fbf0c9",
+        danger="#c0352d", success="#1d7a4b", warning="#8a5d00", info="#2459a8",
+        added="#dcf3e5", removed="#fbe1e0", moved="#ece3f8", guessed="#fbf0c9",
     ),
     "B-dark": dict(
         window="#151617", panel="#1c1d1f", raised="#252628", hover="#2e2f32", alt_row="#202123",
-        separator="#323336", button_border="#3c3e41", border="#6f7277",
+        separator="#323336", button_border="#3c3e41", border="#808388",
         text="#e5e6e7", text_secondary="#a6a8ac", text_disabled="#75787d",
         accent="#227588", accent_hover="#277f93", on_accent="#ffffff", focus="#5aaabb", selection="#1b383f",
-        danger="#ef7a70", success="#5cbf8a", warning="#ddb055",
-        added="#1a3427", removed="#43222a", moved="#1b3340", guessed="#3b3420",
+        danger="#ef7a70", success="#5cbf8a", warning="#ddb055", info="#86ace0",
+        added="#1a3427", removed="#43222a", moved="#2f2840", guessed="#3b3420",
     ),
     "B-light": dict(
         window="#f2f2f3", panel="#ffffff", raised="#f8f8f9", hover="#eaeaec", alt_row="#f6f6f7",
-        separator="#dedfe1", button_border="#c9cacd", border="#83868b",
+        separator="#dedfe1", button_border="#c9cacd", border="#76797e",
         text="#1b1c1e", text_secondary="#55585d", text_disabled="#9a9ca1",
         accent="#1d6878", accent_hover="#185a68", on_accent="#ffffff", focus="#1d6878", selection="#d6eaee",
-        danger="#bd3a30", success="#237a4c", warning="#875c00",
-        added="#dcf2e4", removed="#f9e0de", moved="#dbe9f0", guessed="#f7efcf",
+        danger="#bd3a30", success="#237a4c", warning="#875c00", info="#2d5ea6",
+        added="#dcf2e4", removed="#f9e0de", moved="#ebe4f5", guessed="#f7efcf",
     ),
 }
+# 正式程式另外寫死的狀態色收進用途：重複、缺少 → danger；有 → success；未同步 → warning；
+# 待指派、譜庫清單變動 → info；沒有 → text_disabled；列底的新增、移除、移動、猜的 → 四個狀態底。
 THEME_NAMES = {"A-dark": "甲 精修深藍・暗", "A-light": "甲 精修深藍・亮", "B-dark": "乙 灰加墨青・暗", "B-light": "乙 灰加墨青・亮"}
 ROLE_NAMES = {
     "window": "視窗底", "panel": "面板底（清單、輸入框、分頁內容）", "raised": "凸起（按鈕、表頭、選單）", "hover": "懸停底",
     "alt_row": "交替列", "separator": "分隔線", "button_border": "按鈕邊框", "border": "輸入框邊框",
     "text": "主要文字", "text_secondary": "次要文字", "text_disabled": "停用文字",
     "accent": "強調色", "accent_hover": "強調色懸停", "on_accent": "強調色上的文字", "focus": "焦點框",
-    "selection": "選取底", "danger": "危險", "success": "成功", "warning": "警告",
+    "selection": "選取底", "danger": "危險", "success": "成功", "warning": "警告", "info": "說明（待指派、清單變動）",
     "added": "狀態底：新增", "removed": "狀態底：移除", "moved": "狀態底：移動", "guessed": "狀態底：猜的",
 }
 # （前景, 底色）；文字 4.5:1，元件 3:1，停用文字照 WCAG 不設門檻、只列出來
@@ -88,11 +95,15 @@ TEXT_PAIRS = [
     ("text", "selection"), ("text_secondary", "window"), ("text_secondary", "panel"), ("text_secondary", "raised"),
     ("text_secondary", "alt_row"), ("on_accent", "accent"), ("on_accent", "accent_hover"),
     ("danger", "window"), ("danger", "panel"), ("success", "window"), ("success", "panel"),
-    ("warning", "window"), ("warning", "panel"),
+    ("warning", "window"), ("warning", "panel"), ("info", "window"), ("info", "panel"),
     ("text", "added"), ("text", "removed"), ("text", "moved"), ("text", "guessed"),
 ]
-UI_PAIRS = [("border", "panel"), ("border", "window"), ("focus", "panel"), ("focus", "window"), ("accent", "panel")]
-INFO_PAIRS = [("text_disabled", "panel"), ("text_disabled", "window"), ("separator", "panel")]
+# 勾選框的邊框一律用 border，落在各種列底上；勾選狀態靠強調色上的白勾（同「強調色上的文字」那組）。
+# 主要按鈕的焦點框也用強調色上的白色，所以同樣看那組。單選鈕的外圈是強調色，落在面板底與視窗底。
+UI_PAIRS = [("border", bg) for bg in ("panel", "window", "alt_row", "selection", "added", "removed", "moved", "guessed")]
+UI_PAIRS += [("focus", "panel"), ("focus", "window"), ("accent", "panel"), ("accent", "window")]
+INFO_PAIRS = [("text_disabled", "panel"), ("text_disabled", "window"), ("separator", "panel"), ("button_border", "raised"),
+              ("selection", "panel")]
 
 SECTION_COLORS = ("#3B82F6", "#10B981", "#F59E0B", "#EF4444", "#8B5CF6", "#EC4899", "#06B6D4", "#F97316")
 PROTO_BG, PROTO_FG = "#f5c518", "#111111"
@@ -162,6 +173,8 @@ QLabel[role="heading"] {{ font-size: 16px; font-weight: 600; }}
 QLabel[role="secondary"] {{ color: {t['text_secondary']}; }}
 QLabel[role="caption"] {{ color: {t['text_secondary']}; font-size: 12px; }}
 QLabel[role="success"] {{ color: {t['success']}; font-size: 12px; }}
+QLabel[role="info"] {{ color: {t['info']}; font-size: 12px; }}
+QLabel[role="warning"] {{ color: {t['warning']}; font-size: 12px; }}
 QLabel[role="danger"] {{ color: {t['danger']}; font-size: 12px; }}
 QLabel[role="empty"] {{ color: {t['text_secondary']}; font-size: 16px; }}
 
@@ -169,51 +182,56 @@ QMenuBar {{ background: {t['window']}; border-bottom: 1px solid {t['separator']}
 QMenuBar::item {{ padding: 4px 12px; border-radius: 4px; }}
 QMenuBar::item:selected {{ background: {t['hover']}; }}
 QMenu {{ background: {t['raised']}; border: 1px solid {t['separator']}; padding: 4px; color: {t['text']}; }}
-QMenu::item {{ padding: 6px 32px 6px 24px; border-radius: 4px; }}
+QMenu::item {{ padding: 4px 32px 4px 24px; border-radius: 4px; }}
 QMenu::item:selected {{ background: {t['selection']}; color: {t['text']}; }}
 QMenu::item:disabled {{ color: {t['text_disabled']}; }}
 QMenu::separator {{ height: 1px; background: {t['separator']}; margin: 4px 8px; }}
 QToolTip {{ background: {t['raised']}; color: {t['text']}; border: 1px solid {t['separator']}; padding: 4px 8px; }}
 
 QToolBar {{ background: {t['window']}; border: none; border-bottom: 1px solid {t['separator']}; padding: 4px 12px; spacing: 4px; }}
-QToolBar QToolButton {{ padding: 5px 12px; border-radius: 4px; color: {t['text']}; }}
+QToolBar QToolButton {{ padding: 4px 12px; min-height: 22px; max-height: 22px; border: 1px solid transparent; border-radius: 4px; color: {t['text']}; }}
 QToolBar QToolButton:hover {{ background: {t['hover']}; }}
 QToolBar QLabel {{ color: {t['text_secondary']}; font-size: 12px; padding: 0 4px 0 12px; }}
 QToolBar::separator {{ background: {t['separator']}; width: 1px; margin: 4px 8px; }}
 
 QPushButton, QToolButton#more {{
     background: {t['raised']}; color: {t['text']}; border: 1px solid {t['button_border']};
-    border-radius: 4px; padding: 5px 12px; min-height: 20px;
+    border-radius: 4px; padding: 4px 12px; min-height: 22px;
 }}
 QPushButton:hover, QToolButton#more:hover {{ background: {t['hover']}; }}
 QPushButton:pressed {{ background: {t['separator']}; }}
-QPushButton:focus {{ border: 2px solid {t['focus']}; padding: 4px 11px; }}
+QPushButton:focus {{ border: 2px solid {t['focus']}; padding: 3px 11px; }}
+QToolButton#more:disabled {{ color: {t['text_disabled']}; background: {t['window']}; border-color: {t['separator']}; }}
 QPushButton:disabled {{ color: {t['text_disabled']}; background: {t['window']}; border-color: {t['separator']}; }}
 QPushButton[kind="primary"] {{ background: {t['accent']}; color: {t['on_accent']}; border: 1px solid {t['accent']}; font-weight: 600; }}
 QPushButton[kind="primary"]:hover {{ background: {t['accent_hover']}; border-color: {t['accent_hover']}; }}
-QPushButton[kind="primary"]:focus {{ border: 2px solid {t['text']}; }}
-QPushButton[kind="primary"]:disabled, QPushButton[kind="step"][kind2="primary"]:disabled {{
+QPushButton[kind="primary"]:focus {{ border: 2px solid {t['on_accent']}; }}
+QPushButton[kind="primary"]:disabled, QPushButton[kind="step"][primary="true"]:disabled {{
     background: {t['window']}; color: {t['text_disabled']}; border-color: {t['separator']};
 }}
-QPushButton[size="large"] {{ padding: 7px 20px; }}
-QPushButton[size="large"]:focus {{ padding: 6px 19px; }}
-QPushButton[size="small"] {{ padding: 1px 8px; min-height: 20px; font-size: 12px; }}
+QPushButton[btnSize="large"] {{ padding: 6px 24px; }}
+QPushButton[btnSize="large"]:focus {{ padding: 5px 23px; }}
+QPushButton[btnSize="small"] {{ padding: 1px 8px; min-height: 20px; font-size: 12px; }}
+QPushButton[btnSize="small"]:focus {{ padding: 0 7px; }}
 QPushButton[kind="step"] {{ background: transparent; border: 1px solid transparent; text-align: left; padding: 4px 12px; }}
 QPushButton[kind="step"]:hover {{ background: {t['hover']}; }}
-QPushButton[kind="step"][kind2="primary"] {{ background: {t['accent']}; color: {t['on_accent']}; border-color: {t['accent']}; }}
-QPushButton[kind="step"][kind2="primary"]:hover {{ background: {t['accent_hover']}; }}
-QToolButton#more {{ padding-right: 20px; }}
-QToolButton#more::menu-indicator {{ image: url("{arrow}"); subcontrol-position: right center; right: 6px; width: 12px; }}
+QPushButton[kind="step"]:focus {{ border: 2px solid {t['focus']}; padding: 3px 11px; }}
+QPushButton[kind="step"][primary="true"] {{ background: {t['accent']}; color: {t['on_accent']}; border-color: {t['accent']}; }}
+QPushButton[kind="step"][primary="true"]:hover {{ background: {t['accent_hover']}; }}
+QPushButton[kind="step"][primary="true"]:focus {{ border: 2px solid {t['on_accent']}; }}
+QToolButton#more {{ padding-right: 24px; min-height: 22px; max-height: 22px; }}
+QToolButton#more::menu-indicator {{ image: url("{arrow}"); subcontrol-position: right center; right: 8px; width: 12px; }}
 
 QLineEdit, QComboBox {{
     background: {t['panel']}; color: {t['text']}; border: 1px solid {t['border']};
-    border-radius: 4px; padding: 5px 8px; min-height: 20px; selection-background-color: {t['selection']};
+    border-radius: 4px; padding: 4px 8px; min-height: 22px; selection-background-color: {t['selection']};
     selection-color: {t['text']};
 }}
-QLineEdit:focus, QComboBox:focus {{ border: 2px solid {t['focus']}; padding: 4px 7px; }}
+QLineEdit:focus, QComboBox:focus {{ border: 2px solid {t['focus']}; padding: 3px 7px; }}
+QComboBox:focus {{ padding-right: 31px; }}
 QLineEdit:disabled, QComboBox:disabled {{ color: {t['text_disabled']}; background: {t['window']}; border-color: {t['separator']}; }}
 QLineEdit[readOnly="true"] {{ background: {t['window']}; color: {t['text_secondary']}; }}
-QComboBox {{ padding-right: 28px; combobox-popup: 0; }}
+QComboBox {{ padding-right: 32px; combobox-popup: 0; }}
 QComboBox::drop-down {{ border: none; width: 24px; subcontrol-position: right center; }}
 QComboBox::down-arrow {{ image: url("{arrow}"); width: 14px; height: 14px; }}
 QComboBox QAbstractItemView {{
@@ -245,17 +263,17 @@ QCheckBox, QRadioButton {{ color: {t['text']}; spacing: 8px; }}
 QCheckBox::indicator, QRadioButton::indicator, QTableView::indicator {{ width: 16px; height: 16px; border: 1px solid {t['border']}; background: {t['panel']}; }}
 QCheckBox::indicator, QTableView::indicator {{ border-radius: 4px; }}
 QRadioButton::indicator {{ border-radius: 9px; }}
-QCheckBox::indicator:checked, QTableView::indicator:checked {{ background: {t['accent']}; border-color: {t['accent']}; image: url("{check}"); }}
+QCheckBox::indicator:checked, QTableView::indicator:checked {{ background: {t['accent']}; image: url("{check}"); }}
 QRadioButton::indicator:checked {{ background: {t['on_accent']}; border: 5px solid {t['accent']}; width: 8px; height: 8px; }}
 QCheckBox:disabled, QRadioButton:disabled {{ color: {t['text_disabled']}; }}
 
 QProgressBar {{ background: {t['panel']}; border: 1px solid {t['border']}; border-radius: 4px; height: 8px; max-height: 8px; }}
-QProgressBar::chunk {{ background: {t['accent']}; border-radius: 3px; }}
+QProgressBar::chunk {{ background: {t['text_secondary']}; border-radius: 3px; }}
 QScrollArea {{ border: none; background: transparent; }}
 QScrollArea > QWidget > QWidget {{ background: transparent; }}
-QScrollBar:vertical {{ width: 10px; background: transparent; margin: 2px; }}
+QScrollBar:vertical {{ width: 8px; background: transparent; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {t['text_disabled']}; border-radius: 3px; min-height: 24px; }}
-QScrollBar:horizontal {{ height: 10px; background: transparent; margin: 2px; }}
+QScrollBar:horizontal {{ height: 8px; background: transparent; margin: 2px; }}
 QScrollBar::handle:horizontal {{ background: {t['text_disabled']}; border-radius: 3px; min-width: 24px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QSplitter::handle {{ background: {t['window']}; }}
@@ -280,7 +298,7 @@ def build_palette(t):
                       (QPalette.AlternateBase, "alt_row"), (QPalette.ToolTipBase, "raised"), (QPalette.ToolTipText, "text"),
                       (QPalette.Text, "text"), (QPalette.Button, "raised"), (QPalette.ButtonText, "text"),
                       (QPalette.Highlight, "selection"), (QPalette.HighlightedText, "text"),
-                      (QPalette.PlaceholderText, "text_secondary"), (QPalette.Link, "accent")]:
+                      (QPalette.PlaceholderText, "text_secondary"), (QPalette.Link, "info")]:
         p.setColor(role, QColor(t[key]))
     for role in (QPalette.Text, QPalette.ButtonText, QPalette.WindowText):
         p.setColor(QPalette.Disabled, role, QColor(t["text_disabled"]))
@@ -301,7 +319,7 @@ def button(text, kind=None, size=None, tip=None):
     if kind:
         b.setProperty("kind", kind)
     if size:
-        b.setProperty("size", size)
+        b.setProperty("btnSize", size)  # 不用 size：那是 QWidget 內建屬性，寫字串會靜默失敗
     if tip:
         b.setToolTip(tip)
     return b
@@ -341,7 +359,6 @@ VOICES = [
     ("大提琴", "2", "2", False, "拉弦", None), ("低音提琴", "1", "1", False, "拉弦", None),
 ]
 STATUS_TEXT = {"guessed": "（猜的）", "removed": "（譜庫已移除）", "moved": "（移到第 7）"}
-STATUS_ROLE = {"guessed": "guessed", "removed": "removed", "moved": "moved"}
 UNGROUPED = ["茉莉花_總譜.pdf", "茉莉花_梆笛.pdf", "茉莉花_揚琴.pdf", "茉莉花_二胡.pdf", "演出順序.pdf"]
 
 # 動作：(文字, 快捷鍵)
@@ -367,6 +384,11 @@ def plain(key):
 def tip(key):
     text, shortcut = ACT[key]
     return f"{plain(key)}（{shortcut}）" if shortcut else plain(key)
+
+
+# 背景工作中停用的動作：會動到檔案或專案的（照案卷〈背景執行〉）
+BUSY_DISABLED = {"save", "save_as", "undo", "redo", "import_files", "import_folder", "add_group", "link", "split", "rotate",
+                 "compress", "compress_folder", "rename", "publish", "deposit", "clear", "cleanup"}
 
 
 # --- 主視窗 -----------------------------------------------------------------
@@ -412,10 +434,8 @@ class MainScreen(QMainWindow):
         a = QAction(text, self)
         if shortcut:
             a.setShortcut(QKeySequence(shortcut))
-        a.triggered.connect(lambda: self.say(f"原型：「{plain(key)}」不做事"))
-        if self.busy and key in ("undo", "redo", "import_files", "import_folder", "split", "rotate", "compress",
-                                 "compress_folder", "rename", "publish", "deposit", "clear", "save", "save_as"):
-            a.setEnabled(False)
+        a.triggered.connect(lambda: self.noop(key))
+        a.setEnabled(not (self.busy and key in BUSY_DISABLED))
         menu.addAction(a)
         return a
 
@@ -496,17 +516,18 @@ class MainScreen(QMainWindow):
         lay = QHBoxLayout(bar)
         lay.setContentsMargins(16, 8, 16, 8)
         lay.setSpacing(4)
-        steps = [("1", "匯入", "未分組 5 份", "import_files"), ("2", "分割", "總譜已分割", "split"),
-                 ("3", "編制", "2 個群組", "add_group"), ("4", "重新命名", "11 份待命名", "rename"),
-                 ("5", "存入", "譜庫有 1 首沒存", "deposit"), ("6", "發譜", "3 人待寄", "publish")]
+        # 第二行只寫專案裡查得到的事實，不假設程式追蹤存入與發譜的進度
+        steps = [("1", "匯入", "未分組 5 份", "import_files"), ("2", "分割", "合訂譜拆成分譜", "split"),
+                 ("3", "編制", "2 個群組", "add_group"), ("4", "重新命名", "11 份分譜", "rename"),
+                 ("5", "存入", "存到譜庫", "deposit"), ("6", "發譜", "寄給團員", "publish")]
         for i, (n, name, state, key) in enumerate(steps):
             if i:
                 lay.addWidget(label("›", "secondary"))
             b = button(f"{n}  {name}\n{state}", "step", tip=tip(key))
-            if key == "rename":
-                b.setProperty("kind2", "primary")
-            b.setEnabled(not (self.busy and key != "add_group"))
-            b.clicked.connect(lambda _=False, k=key: self.say(f"原型：「{plain(k)}」不做事"))
+            if key in ("rename", "publish"):
+                b.setProperty("primary", "true")
+            b.setEnabled(not (self.busy and key in BUSY_DISABLED))
+            b.clicked.connect(lambda _=False, k=key: self.noop(k))
             lay.addWidget(b, stretch=1)
         wrap = QWidget()
         w = QVBoxLayout(wrap)
@@ -531,8 +552,8 @@ class MainScreen(QMainWindow):
             for k in keys:
                 a = QAction(plain(k), self)
                 a.setToolTip(tip(k))
-                a.setEnabled(not (self.busy and k not in ("add_group", "link")))
-                a.triggered.connect(lambda _=False, kk=k: self.say(f"原型：「{plain(kk)}」不做事"))
+                a.setEnabled(not (self.busy and k in BUSY_DISABLED))
+                a.triggered.connect(lambda _=False, kk=k: self.noop(kk))
                 tb.addAction(a)
         return tb
 
@@ -551,6 +572,8 @@ class MainScreen(QMainWindow):
         lay.addWidget(stack, stretch=1)
         empty = QWidget()
         e = QVBoxLayout(empty)
+        e.setContentsMargins(16, 16, 16, 16)
+        e.setSpacing(12)
         e.addStretch(1)
         msg = label("先建立群組並選取", "empty")
         msg.setAlignment(Qt.AlignCenter)
@@ -562,7 +585,8 @@ class MainScreen(QMainWindow):
         stack.addWidget(empty)
         stack.addWidget(self._instrumentation_body())
         stack.setCurrentIndex(0 if self.new_project else 1)
-        link.setEnabled(not self.new_project)
+        link.setEnabled(not self.new_project and not self.busy)
+        stack.setEnabled(not self.busy)
         return box
 
     def _instrumentation_body(self):
@@ -586,6 +610,7 @@ class MainScreen(QMainWindow):
         grid.addLayout(hbox(preset, copy, "stretch"), 1, 1)
         grid.setColumnStretch(1, 1)
         lay.addLayout(grid)
+        lay.addWidget(label("譜庫的聲部清單變了，變動寫在聲部名稱後。", "info"))
         table = QTableWidget(len(VOICES), 6)
         table.setHorizontalHeaderLabels(["本專案有", "聲部", "最少", "最多", "以上", "聲部組"])
         table.verticalHeader().setVisible(False)
@@ -606,7 +631,7 @@ class MainScreen(QMainWindow):
                 cells[c].setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             for c, item in enumerate(cells):
                 if status:
-                    item.setBackground(QColor(self.t[STATUS_ROLE[status]]))
+                    item.setBackground(QColor(self.t[status]))
                 table.setItem(r, c, item)
         table.selectRow(7)
         lay.addWidget(table, stretch=1)
@@ -626,6 +651,8 @@ class MainScreen(QMainWindow):
         if self.layout_key != "3":
             add = button("+ 新增群組", tip=tip("add_group"))
             link = button("連結為樂章…")
+            for b in (add, link):
+                b.setEnabled(not self.busy)
             lay.addLayout(hbox(add, link, "stretch"))
         tabs = QTabWidget()
         tabs.addTab(self._ungrouped_page(), f"未分組（{len(UNGROUPED)}）")
@@ -633,6 +660,9 @@ class MainScreen(QMainWindow):
             tabs.addTab(self._group_page(), PIECE)
             tabs.addTab(QWidget(), "茉莉花")
             tabs.setCurrentIndex(1)
+            tabs.setCornerWidget(self._group_menu(), Qt.TopRightCorner)
+        for i in range(tabs.count()):
+            tabs.widget(i).setEnabled(not self.busy)
         lay.addWidget(tabs, stretch=1)
         return box
 
@@ -649,14 +679,11 @@ class MainScreen(QMainWindow):
         lay.addWidget(label("從檔案總管拖進來也可以加入。", "caption"))
         return w
 
-    def _group_page(self):
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(16, 16, 16, 16)
-        lay.setSpacing(12)
+    def _group_menu(self):
+        """目前群組的次要操作；刪除此群組收在這裡，不擺在群組名稱旁"""
         more = QToolButton()
         more.setObjectName("more")
-        more.setText("群組")
+        more.setText("此群組")
         more.setPopupMode(QToolButton.InstantPopup)
         menu = QMenu(more)
         menu.addAction("連結為樂章…")
@@ -664,6 +691,14 @@ class MainScreen(QMainWindow):
         menu.addSeparator()
         menu.addAction("刪除此群組…")
         more.setMenu(menu)
+        more.setEnabled(not self.busy)
+        return more
+
+    def _group_page(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(16, 16, 16, 16)
+        lay.setSpacing(12)
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(8)
@@ -676,7 +711,7 @@ class MainScreen(QMainWindow):
                 f.setFixedWidth(width)
             return f
         grid.addWidget(label("群組名稱"), 0, 0)
-        grid.addLayout(hbox(field(PIECE), more), 0, 1, 1, 3)
+        grid.addWidget(field(PIECE), 0, 1, 1, 3)
         grid.addWidget(label("曲名"), 1, 0)
         grid.addLayout(hbox(field(PIECE), button("自動偵測")), 1, 1)
         grid.addWidget(label("作曲家"), 1, 2)
@@ -751,7 +786,7 @@ class MainScreen(QMainWindow):
             row.addWidget(bar)
             row.addWidget(button("停止"))
         if self.layout_key == "1":
-            pub = button("發譜…", tip=tip("publish"), size="large")
+            pub = button("發譜…", "primary", "large", tip("publish"))
             pub.setEnabled(not self.busy)
             row.addWidget(pub)
         if self.layout_key in ("1", "3"):
@@ -763,6 +798,9 @@ class MainScreen(QMainWindow):
 
     def say(self, text):
         self.status.setText(text)
+
+    def noop(self, key):
+        self.say(f"原型：「{plain(key)}」不做事")
 
 
 # --- 分割視窗 ---------------------------------------------------------------
@@ -823,20 +861,22 @@ class SplitScreen(QWidget):
         path.setWordWrap(True)
         rl.addWidget(path)
         rl.addWidget(custom)
-        folder = QLineEdit()
-        folder.setReadOnly(True)
-        folder.setPlaceholderText("尚未選擇資料夾")
-        browse = button("瀏覽…")
+        folder = label("還沒選，存到合訂譜所在的資料夾：~/社團/2026 秋季公演/掃描檔/春江花月夜", "caption")
+        folder.setWordWrap(True)
+        browse = button("選擇資料夾…")
         folder.setEnabled(False)
         browse.setEnabled(False)
         custom.toggled.connect(folder.setEnabled)
         custom.toggled.connect(browse.setEnabled)
-        rl.addLayout(hbox(24, folder, browse))
+        folder.setContentsMargins(24, 0, 0, 0)
+        rl.addWidget(folder)
+        rl.addLayout(hbox(24, browse, "stretch"))
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 1)
         splitter.setSizes([700, 360])
         root.addWidget(splitter, stretch=1)
         box = QDialogButtonBox()
+        box.setContentsMargins(0, 0, 0, 0)
         cancel = box.addButton(QDialogButtonBox.Cancel)
         cancel.setText("取消")
         cancel.setIcon(QIcon())
@@ -936,7 +976,7 @@ class ContrastScreen(QWidget):
         lay.addWidget(label(f"對比表：{THEME_NAMES[theme]}", "title"))
         rows = contrast_rows(theme)
         fails = [r for r in rows if r[3] and r[2] < r[3]]
-        lay.addWidget(label(f"文字 4.5:1、輸入框邊框與焦點框 3:1；未達 {len(fails)} 組。停用文字與分隔線只列出、不設門檻。", "secondary"))
+        lay.addWidget(label(f"文字 4.5:1；勾選框、單選鈕、輸入框邊框與焦點框 3:1；未達 {len(fails)} 組。最後幾列只列出、不設門檻。", "secondary"))
         table = QTableWidget(len(rows), 5)
         table.setHorizontalHeaderLabels(["前景", "底色", "範例", "對比", "門檻"])
         table.verticalHeader().setVisible(False)
@@ -971,6 +1011,7 @@ class Proto(QWidget):
         self.new_project = False
         self.busy = False
         self.icons = tempfile.mkdtemp(prefix="prototype_main_theme_")
+        atexit.register(shutil.rmtree, self.icons, True)
         self.setWindowTitle("泠靈小工具（原型：主視窗與分割視窗）")
         self.resize(1200, 860)
         root = QVBoxLayout(self)
