@@ -3,9 +3,9 @@
 打開譜庫時先做的整理
 
 打開譜庫視窗、連線對話框或連著譜庫的專案時，讀取之前先把人直接在工作表上加的列整理成程式認得的樣子：
-編號留空或跟前面的列重複的補上新編號，作曲家編號欄填的是名稱的換成編號。由譜庫服務的 tidy_on_open 經寫入出口
+編號留空或跟前面的列重複的補上新編號，作曲家編號欄填的是名稱的換成編號。由譜庫服務的 open_with 經寫入出口
 （services/catalog_writer.py）執行，全部改動在同一個請求裡，沒有要整理的就不寫。
-之後打開時要一起做的事接在 tidy 後面，看著它交回的、整理好的各工作表決定。
+收進與更新給人看的頁由寫入出口接在 tidy 之後，看到的是整理好的內容。
 
 使用範例：
     from services.catalog_opening import tidy
@@ -20,15 +20,9 @@ from core.catalog_numbering import copied_references, has_content, looks_generat
 from services.catalog_writer import CatalogBatch
 
 
-def tidy(batch: CatalogBatch) -> Dict[str, List[List[str]]]:
-    """把 batch 讀到的各工作表整理好，改動放進 batch
-
-    Returns:
-        整理好的各工作表（含標題列），列號跟讀到的相同，這次新增的列接在後面；還沒建立的不在裡面
-    """
-    tables = number_rows(batch, NUMBERED_SHEETS)
-    _link_composers(batch, tables)
-    return tables
+def tidy(batch: CatalogBatch) -> None:
+    """把 batch 讀到的各工作表整理好，改動放進 batch"""
+    _link_composers(batch, number_rows(batch, NUMBERED_SHEETS))
 
 
 def number_rows(batch: CatalogBatch, sheets: Sequence[str]) -> Dict[str, List[List[str]]]:

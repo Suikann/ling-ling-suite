@@ -176,6 +176,10 @@ class Page:
     identity: Tuple[str, ...]
     by_piece: bool = True
 
+    def column(self, key: str) -> PageColumn:
+        """鍵是 key 的那一欄"""
+        return next(column for column in self.columns if column.key == key)
+
     def header(self, locale: str) -> List[NotedText]:
         """欄名列：每一欄的欄名、說明與固定選項，照 locale 的語言"""
         return [

@@ -189,27 +189,29 @@ def _sole(edition: Edition, editions: Sequence[Edition]) -> bool:
     return not any(other.id != edition.id and other.piece_id == edition.piece_id for other in editions)
 
 
-def edition_text(edition: Edition, editions: Sequence[Edition]) -> str:
+def edition_text(edition: Edition, editions: Sequence[Edition], locale: str = "") -> str:
     """版本的顯示文字：版本名稱，沒有就出版社；都沒有時，曲目唯一的版本是「唯一的版本」，否則「未命名版本」
 
     Args:
         edition: 要顯示的版本
         editions: 譜庫裡全部的版本，或至少這首曲目的全部版本（數這首曲目有幾個）
+        locale: 沒有名稱時寫成哪個語言；省略時照介面語言
     """
     named = edition.edition_label.strip() or edition.publisher.strip()
     if named:
         return named
-    return t("catalog.edition.sole") if _sole(edition, editions) else t("catalog.edition.unnamed")
+    return t_in(locale or get_locale(), "catalog.edition.sole" if _sole(edition, editions) else "catalog.edition.unnamed")
 
 
-def link_edition_text(edition: Edition, editions: Sequence[Edition]) -> str:
+def link_edition_text(edition: Edition, editions: Sequence[Edition], locale: str = "") -> str:
     """連線的顯示（曲目 › 版本 › 樂章）裡的版本：曲目只有一個版本時是空字串（略過版本），否則同 edition_text
 
     Args:
         edition: 連到的版本
         editions: 譜庫裡全部的版本，或至少這首曲目的全部版本
+        locale: 同 edition_text
     """
-    return "" if _sole(edition, editions) else edition_text(edition, editions)
+    return "" if _sole(edition, editions) else edition_text(edition, editions, locale)
 
 
 def place_text(piece_title: str, edition_label: str, movement_id: str, movement_name: str) -> str:

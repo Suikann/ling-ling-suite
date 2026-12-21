@@ -525,12 +525,10 @@ def take_in_page(
         look_up: 一個 Drive ID 是哪個檔案或資料夾；譜庫帳號讀不到或在垃圾桶裡時為 None
         found: 結果
     """
-    taker = _TAKERS.get(page.title)
-    if taker is not None:
-        turn = _Turn(page, reading, edits, look_up, found)
-        found.known[page.title] = {row.id for row in turn.before}
-        turn.ask_about_originals()
-        taker(turn)
+    turn = _Turn(page, reading, edits, look_up, found)
+    found.known[page.title] = {row.id for row in turn.before}
+    turn.ask_about_originals()
+    _TAKERS[page.title](turn)
 
 
 def settle_decisions(
@@ -602,6 +600,7 @@ class _Turn:
         self, page: Page, reading: PageReading, edits: SheetEdits, look_up: Callable[[str], Optional[DriveFile]],
         found: TakeIn,
     ):
+        """參數同 take_in_page"""
         self.page = page
         self.edits = edits
         self._look_up = look_up
@@ -773,9 +772,14 @@ class _Turn:
             rows.append(_NewRow(shown, values, tuple(wrong)))
         return rows
 
-    def original(self, row: ShownRow) -> Optional[ShownRow]:
-        """人新增的列是複製哪一列來改的（頁上現在的樣子）；不是複製的為 None"""
-        return self._reading.rows.get(row.copied) if row.copied else None
+    def typed_link(self, new: _NewRow, key: str) -> str:
+        """人新增的列在一個連結欄貼的 Drive ID；複製一列來改時跟著複製過來的、原本那一列的（頁上或譜庫的）不當成人貼上的，
+        同 catalog_numbering 的 copied_references"""
+        original = self._reading.rows.get(new.shown.copied)
+        before = next((row for row in self.before if original is not None and row.id == original.id), None)
+        copied = {drive_id_of(row.cells[key]) for row in (original, before) if row is not None}
+        file_id = str(new.values.get(key, ""))
+        return "" if file_id in copied else file_id
 
     def record_of(self, row_id: str) -> Optional[PageRecord]:
         """頁上一列的頁面紀錄；沒有時為 None"""
@@ -832,8 +836,10 @@ class _Turn:
                 differing.setdefault(cell_identity(column, cell), (row, cell))
             names = [
                 phrase("decide.side.page") if len(differing) == 1 else
-                phrase("decide.text", text=self.spot(row, row.id, content=content).record or t("take_in.row", number=index))
-                for index, (row, _) in enumerate(differing.values(), start=1)
+                phrase("decide.text", text=record) if record else phrase("take_in.row", number=index)
+                for index, record in enumerate(
+                    (self.spot(row, row.id, content=content).record for row, _ in differing.values()), start=1,
+                )
             ]
             sides = [
                 *([(phrase("decide.side.original"), original)] if original is not None else []),
@@ -860,6 +866,32 @@ class _Turn:
                 phrase("decide.why.both_changed") if original is not None else phrase("decide.why.not_the_same"),
                 tuple(choices),
                 Comparison(tuple(name for name, _ in sides), ((spot.column, tuple(_displayed(cell) for _, cell in sides)),)),
+            )
+        self.undecide(describe)
+
+    def ask_about_link(
+        self, typed: _Edit, kind: UndecidedKind, reason: Callable[[CatalogContent], Phrase], keep: str, hint: str,
+    ) -> None:
+        """既有的列貼的連結用不了，等人選：用原本的（沒有時清空），或換一個
+
+        Args:
+            typed: 貼了連結的那一格
+            kind: 哪一種
+            reason: 為什麼用不了
+            keep: 「用原本的」寫什麼（字串鍵）
+            hint: 換一個連結時欄位的提示（字串鍵）
+        """
+        def describe(content: CatalogContent) -> UndecidedChange:
+            """寫出原本有沒有"""
+            now, key = self.now(content, typed.row), typed.column.key
+            original = now.cells[key]
+            return UndecidedChange(
+                self.spot(now, now.id, typed.column, content), kind, reason(content),
+                (
+                    Choice(phrase(keep) if _displayed(original) else phrase("decide.no_link"), (Typed(now.id, key, original),)),
+                    _relink(now.id, key, hint),
+                ),
+                basis=(_displayed(original), _displayed(typed.shown.cells[key])),
             )
         self.undecide(describe)
 
@@ -898,6 +930,46 @@ class _Turn:
                 spot, _displayed(old), _displayed(new), notes, folder_of, now if now != first.row.piece_id else "",
             ))
 
+    def accept_added(
+        self, new: _NewRow, row_id: str, kind: AddedKind, after: CatalogContent, listed: Collection[str],
+        texts: Mapping[str, str] = {}, notes: Tuple[TakenNote, ...] = (), left: Mapping[str, UndecidedKind] = {},
+        filled: Collection[str] = (), ignored: Mapping[str, str] = {},
+    ) -> None:
+        """人新增的一列登記好了：記下它的每一格收進之後的內容、看不懂的格子，與要讓人看到的
+
+        Args:
+            new: 人新增的那一列
+            row_id: 登記好的那一筆在頁上的編號
+            kind: 登記成什麼
+            after: 收進之後的譜庫內容
+            listed: 「查看」裡寫出來的欄（鍵），空白的不寫
+            texts: 欄的鍵 → 「查看」裡的寫法跟頁上不同的
+            notes: 連帶做的事
+            left: 沒收、等人選的欄 → 為什麼；跟譜庫的值不同的當成不知道上次寫的是什麼，下次才不會被當成人改的
+            filled: 替既有的那一筆補上的欄：各算一處修改
+            ignored: 這一筆沒有的欄 → 原因：當成看不懂
+        """
+        row, shown = self.rows_of(after)[row_id], replace(new.shown, id=row_id)
+        disputed = frozenset(key for key, why in left.items() if why is UndecidedKind.BOTH_CHANGED)
+        self.found.registered_on(self.page)[row_id] = RegisteredRow(shown, disputed)
+        accepted = self.found.accepted_on(self.page)
+        fields = []
+        for column in editable_columns(self.page):
+            key, value = column.key, _displayed(row.cells[column.key])
+            if column in new.unread or key in ignored:
+                self.unreadable(
+                    self.spot(row, row_id, column, after), shown.cells[key], value, column, new=True, hint=ignored.get(key, ""),
+                )
+            elif key not in left:
+                accepted[(row_id, key)] = row.cells[key]
+                if key in filled:
+                    self.found.taken.append(TakenCell(self.spot(row, row_id, column, after), "", value))
+                elif key in listed and value:
+                    fields.append((in_language(column.names, after.locale), texts.get(key, value)))
+        self.found.added.append(AddedRow(
+            self.spot(row, row_id, content=after), kind, tuple(fields), notes, new.shown.id,
+        ))
+
     def rows_of(self, after: CatalogContent) -> Dict[str, PageRow]:
         """收進之後頁上應該有的每一列（編號 → 列）"""
         if self._after is None or self._after[0] is not after:
@@ -925,7 +997,7 @@ class _Turn:
         else:
             editions = (content or self.content).editions_of.get(row.piece_id, [])
             edition = next((edition for edition in editions if edition.id == row.id), None)
-            record = link_edition_text(edition, editions) if edition else ""
+            record = link_edition_text(edition, editions, (content or self.content).locale) if edition else ""
         content = content or self.content
         return PageSpot(
             self.page.title, row_id, column.key if column else "", row.piece_id,
@@ -989,6 +1061,20 @@ def _folder(cell: LinkedText) -> str:
     return folder_id
 
 
+def _revert(cells: Sequence[Typed]) -> Choice:
+    """改回原本的：補打原本的內容；只有一欄、有內容時按鈕上寫出來"""
+    single = cells[0].cell if len({cell.key for cell in cells}) == 1 else LinkedText()
+    return Choice(phrase("decide.revert_to", value=_quoted(single)) if _displayed(single) else phrase("decide.revert"), tuple(cells))
+
+
+def _relink(row_id: str, key: str, hint: str) -> Choice:
+    """換一個連結；hint 是欄位的提示（字串鍵）"""
+    return Choice(
+        phrase("decide.relink"), (Typed(row_id, key, field=key),),
+        (ChoiceField(key, phrase("decide.field.link"), phrase(hint), link=True),),
+    )
+
+
 def _quoted(cell: LinkedText) -> Phrase:
     """按鈕上寫出一格的內容：加引號，太長時只寫開頭"""
     text = _displayed(cell)
@@ -1031,6 +1117,10 @@ class _Composers:
     """收進時的作曲家：人填的名稱對到既有的，沒有的先抽好編號，曲目真的收進了才新增"""
 
     def __init__(self, edits: SheetEdits):
+        """
+        Args:
+            edits: 這次寫入，作曲家工作表讀了全部的欄
+        """
         self._edits = edits
         self.known = read_models(edits.tables.get(SHEET_COMPOSERS, []), SHEET_COMPOSERS, Composer)
         self._new: Dict[str, Composer] = {}
@@ -1153,16 +1243,11 @@ def _ask_about_indistinct(turn: _Turn, typed: Sequence[_Edit], other_id: str, ot
         old = {
             (row.id, edit.column.key): row.cells[edit.column.key] for edit in typed for row in [turn.now(content, edit.row)]
         }
-        changed = {edit.column.key for edit in typed}
-        single = now.cells[typed[0].column.key] if len(changed) == 1 else LinkedText()
         return UndecidedChange(
             replace(turn.spot(now, now.id, content=content), record=""), UndecidedKind.INDISTINCT,
             phrase("decide.why.indistinct", title=content.piece_texts[other_id]),
             (
-                Choice(
-                    phrase("decide.revert_to", value=_quoted(single)) if _displayed(single) else phrase("decide.revert"),
-                    tuple(Typed(row_id, key, cell) for (row_id, key), cell in old.items()),
-                ),
+                _revert([Typed(row_id, key, cell) for (row_id, key), cell in old.items()]),
                 Choice(
                     phrase("decide.rewrite_distinction"), tuple(Typed(row.id, "distinction", field="distinction") for row in rows),
                     (_DISTINCTION_FIELD,),
@@ -1214,10 +1299,7 @@ def _ask_about_edition_name(turn: _Turn, typed: Sequence[_Edit], name: str) -> N
             turn.spot(now, now.id, column, content), UndecidedKind.EDITION_NAME,
             phrase("decide.why.edition_twice", name=name) if name else phrase("decide.why.edition_blank"),
             (
-                Choice(
-                    phrase("decide.revert_to", value=_quoted(old)) if _displayed(old) else phrase("decide.revert"),
-                    (Typed(now.id, "label", old),),
-                ),
+                _revert([Typed(now.id, "label", old)]),
                 Choice(
                     phrase("decide.rewrite_edition"), (Typed(now.id, "label", field="label"),),
                     (_edition_field("label", phrase("decide.field.edition")),),
@@ -1245,35 +1327,13 @@ def _check_folders(turn: _Turn, groups: _Groups) -> None:
             continue
         used_by = owners.get(folder_id, owner)
         if used_by != owner or not turn.is_folder(folder_id):
-            _ask_about_folder(turn, groups.pop((owner, key))[0], used_by if used_by != owner else "")
+            other = used_by if used_by != owner else ""
+            turn.ask_about_link(
+                groups.pop((owner, key))[0], UndecidedKind.FOLDER, lambda content, other=other: _folder_reason(turn, content, other),
+                "decide.keep_folder", "decide.hint.link",
+            )
         else:
             owners[folder_id] = owner
-
-
-def _ask_about_folder(turn: _Turn, typed: _Edit, used_by: str) -> None:
-    """既有版本貼的資料夾用不了，等人選：用原本的，或換一個連結
-
-    Args:
-        turn: 這次收進
-        typed: 貼了連結的那一格
-        used_by: 已經用這個資料夾的版本；讀不到時為空字串
-    """
-    def describe(content: CatalogContent) -> UndecidedChange:
-        """寫出為什麼用不了"""
-        now = turn.now(content, typed.row)
-        original = now.cells["folder"]
-        return UndecidedChange(
-            turn.spot(now, now.id, typed.column, content), UndecidedKind.FOLDER, _folder_reason(turn, content, used_by),
-            (
-                Choice(
-                    phrase("decide.keep_folder") if _displayed(original) else phrase("decide.no_folder"),
-                    (Typed(now.id, "folder", original),),
-                ),
-                _relink(now.id),
-            ),
-            basis=(_displayed(original), _displayed(typed.shown.cells["folder"])),
-        )
-    turn.undecide(describe)
 
 
 def _folder_reason(turn: _Turn, content: CatalogContent, used_by: str) -> Phrase:
@@ -1285,14 +1345,6 @@ def _folder_reason(turn: _Turn, content: CatalogContent, used_by: str) -> Phrase
     return phrase(
         "decide.why.folder_used",
         owner=phrase("take_in.record", title=spot.title, record=spot.record) if spot.record else spot.title,
-    )
-
-
-def _relink(row_id: str) -> Choice:
-    """換一個連結"""
-    return Choice(
-        phrase("decide.relink"), (Typed(row_id, "folder", field="folder"),),
-        (ChoiceField("folder", phrase("decide.field.link"), phrase("decide.hint.link"), link=True),),
     )
 
 
@@ -1425,9 +1477,7 @@ def _register_rows(turn: _Turn, rows: Sequence[_NewRow], composers: _Composers) 
         if piece is not None and not is_numbered(piece.id):
             # 跟手動加、還沒有編號的曲目是同一首：打開譜庫時補好編號才看
             continue
-        label, folder = str(row.values["label"]), str(row.values["folder"])
-        if folder in _original_folders(turn, row):
-            folder = ""
+        label, folder = str(row.values["label"]), turn.typed_link(row, "folder")
         problem = _edition_problem(names.get(piece.id, {}), label) if piece is not None else None
         if problem is None and folder and (folder in owners or not turn.is_folder(folder)):
             problem = UndecidedKind.FOLDER
@@ -1474,10 +1524,6 @@ def _ask_about_new_row(turn: _Turn, shown: ShownRow, kind: UndecidedKind, piece_
             [_edition_field(edition_id, name) for edition_id, name in zip(unnamed, names)],
         )
 
-    def column(key: str) -> PageColumn:
-        """鍵是 key 的那一欄"""
-        return next(column for column in turn.page.columns if column.key == key)
-
     def indistinct(content: CatalogContent) -> UndecidedChange:
         """跟既有曲目完全相同、又沒有版本名稱：是另一首、另一個版本，還是重複了"""
         existing = next(row for row in turn.rows_of(content).values() if row.piece_id == piece_id)
@@ -1500,7 +1546,7 @@ def _ask_about_new_row(turn: _Turn, shown: ShownRow, kind: UndecidedKind, piece_
     def same_name(content: CatalogContent) -> UndecidedChange:
         """新增的版本跟既有的同名"""
         return UndecidedChange(
-            turn.added_spot(shown, "title", column("label")), kind, phrase("decide.why.edition_twice_new", name=label),
+            turn.added_spot(shown, "title", turn.page.column("label")), kind, phrase("decide.why.edition_twice_new", name=label),
             (
                 Choice(
                     phrase("decide.rename_new"), (Typed(shown.id, "label", field="label"),),
@@ -1522,8 +1568,8 @@ def _ask_about_new_row(turn: _Turn, shown: ShownRow, kind: UndecidedKind, piece_
     def folder(content: CatalogContent) -> UndecidedChange:
         """貼的資料夾用不了"""
         return UndecidedChange(
-            turn.added_spot(shown, "title", column("folder")), kind, _folder_reason(turn, content, used_by),
-            (Choice(phrase("decide.create_folder"), (Typed(shown.id, "folder"),)), _relink(shown.id), drop), basis=basis,
+            turn.added_spot(shown, "title", turn.page.column("folder")), kind, _folder_reason(turn, content, used_by),
+            (Choice(phrase("decide.create_folder"), (Typed(shown.id, "folder"),)), _relink(shown.id, "folder", "decide.hint.link"), drop), basis=basis,
         )
     turn.undecide({
         UndecidedKind.INDISTINCT: indistinct, UndecidedKind.EDITION_NAME: same_name, UndecidedKind.UNNAMED_EDITION: unnamed,
@@ -1539,21 +1585,9 @@ def _ask_about_left(turn: _Turn, registered: Sequence[_Registered]) -> None:
             left.setdefault((new.piece_id, key), []).append(new)
     for (piece_id, key), rows in left.items():
         turn.ask_which_value(
-            rows[0].left[key], next(column for column in turn.page.columns if column.key == key),
+            rows[0].left[key], turn.page.column(key),
             [(PageRow(new.edition_id, piece_id), new.row.shown.cells[key]) for new in rows], shared=True,
         )
-
-
-def _original_folders(turn: _Turn, row: _NewRow) -> Set[str]:
-    """複製一列來改時，跟著複製過來的、原本那個版本的資料夾：不當成人貼上的（同 catalog_numbering 的 copied_references）"""
-    original = turn.original(row.shown)
-    if original is None:
-        return set()
-    own = {
-        edition.drive_folder_id.strip() for editions in turn.content.editions_of.values() for edition in editions
-        if edition.id == original.id
-    }
-    return (own | {drive_id_of(original.cells["folder"])}) - {""}
 
 
 def _edition_problem(names: Mapping[str, str], label: str) -> Optional[UndecidedKind]:
@@ -1627,7 +1661,7 @@ def _shared_values(
     """
     values: Dict[str, object] = {}
     for key in _SHARED:
-        column = next(column for column in turn.page.columns if column.key == key)
+        column = turn.page.column(key)
         if key == "duration":
             current: object = content.durations.whole(piece.id)
         else:
@@ -1657,31 +1691,15 @@ def _as_copied(turn: _Turn, shown: ShownRow, column: PageColumn) -> bool:
 
 
 def _accept_row(turn: _Turn, new: _Registered, after: CatalogContent, composers: _Composers) -> None:
-    """新增的一列登記好了：記下它的每一格收進之後的內容、看不懂與判斷不了的格子，與要讓人看到的"""
-    row = turn.rows_of(after)[new.edition_id]
-    shown = replace(new.row.shown, id=new.edition_id)
-    # 跟既有的值不同的當成不知道上次寫的是什麼，下次才不會被當成人改的
-    disputed = frozenset(key for key, kind in new.left.items() if kind is UndecidedKind.BOTH_CHANGED)
-    turn.found.registered_on(turn.page)[new.edition_id] = RegisteredRow(shown, disputed)
-    accepted = turn.found.accepted_on(turn.page)
+    """新增的一列登記好了：新版本只列版本的欄，資料夾怎麼來的寫在連帶做的事"""
     listed = _EDITION_FIELDS if new.kind is AddedKind.EDITION else (*_PIECE_FIELDS, "duration", *_EDITION_FIELDS)
-    fields = []
-    for column in editable_columns(turn.page):
-        key, value = column.key, _displayed(row.cells[column.key])
-        if column in new.row.unread:
-            turn.unreadable(turn.spot(row, shown.id, column, after), shown.cells[key], value, column, new=True)
-        elif key not in new.left:
-            accepted[(new.edition_id, key)] = row.cells[key]
-            if key in new.filled:
-                turn.found.taken.append(TakenCell(turn.spot(row, shown.id, column, after), "", value))
-            elif key in listed and key not in ("title", "folder") and value:
-                fields.append((in_language(column.names, after.locale), value))
     notes = [TakenNote.COMPOSER_ADDED] if composers.is_new(str(new.row.values["composer"])) else []
     if new.folder:
         notes.append(TakenNote.FOLDER_LINKED)
-    turn.found.added.append(AddedRow(
-        turn.spot(row, shown.id, content=after), new.kind, tuple(fields), tuple(notes), new.row.shown.id,
-    ))
+    turn.accept_added(
+        new.row, new.edition_id, new.kind, after, set(listed) - {"title", "folder"}, notes=tuple(notes), left=new.left,
+        filled=new.filled,
+    )
 
 
 # --- 演出 ---
@@ -1816,7 +1834,9 @@ def _take_performances(turn: _Turn) -> None:
     for group in (*groups.values(), *([edit] for each in placed.values() for edit in each.edits)):
         turn.accept(group, after, {})
     for performance_id, row in registered.items():
-        _accept_performance(turn, performance_id, row, after)
+        # 沒填的狀態存成已規劃，不算人填的
+        typed = {key for key, cell in row.shown.cells.items() if _displayed(cell)}
+        turn.accept_added(row, performance_id, AddedKind.PERFORMANCE, after, typed - {"piece"})
 
 
 def _placed_performances(turn: _Turn, titles: _Titles, edits: Sequence[_Edit]) -> Dict[str, _Placed]:
@@ -1877,24 +1897,6 @@ def _register_performances(turn: _Turn, titles: _Titles, rows: Sequence[_NewRow]
         })
         registered[performance_id] = row
     return registered
-
-
-def _accept_performance(turn: _Turn, performance_id: str, new: _NewRow, after: CatalogContent) -> None:
-    """新增的一列登記好了：記下它的每一格收進之後的內容、看不懂的格子，與要讓人看到的"""
-    row, shown = turn.rows_of(after)[performance_id], replace(new.shown, id=performance_id)
-    turn.found.registered_on(turn.page)[performance_id] = RegisteredRow(shown)
-    fields = []
-    for column in editable_columns(turn.page):
-        typed, value = shown.cells[column.key], row.cells[column.key]
-        if column in new.unread:
-            turn.unreadable(turn.spot(row, shown.id, column, after), typed, _displayed(value), column, new=True)
-            continue
-        turn.found.accepted_on(turn.page)[(performance_id, column.key)] = value
-        if column.key != "piece" and _displayed(typed):
-            fields.append((in_language(column.names, after.locale), _displayed(value)))
-    turn.found.added.append(AddedRow(
-        turn.spot(row, shown.id, content=after), AddedKind.PERFORMANCE, tuple(fields), read_as=new.shown.id,
-    ))
 
 
 def _ask_about_title(
@@ -1989,17 +1991,13 @@ def _unplaced(
         choices: 是哪一個
         undone: 改回原本的時要改回的欄
     """
-    column = next(column for column in turn.page.columns if column.key == key)
+    column = turn.page.column(key)
     basis = tuple(_displayed(shown.cells[column.key]) for column in editable_columns(turn.page))
     if row is None:
         last = Choice(phrase("decide.drop"), (Dropped(shown.id),))
         return UndecidedChange(turn.added_spot(shown, "piece", column), kind, reason, (*choices, last), basis=basis)
     now = turn.now(content, row)
-    single = _displayed(now.cells[undone[0]]) if len(undone) == 1 else ""
-    last = Choice(
-        phrase("decide.revert_to", value=_quoted(now.cells[undone[0]])) if single else phrase("decide.revert"),
-        tuple(Typed(shown.id, each, now.cells[each]) for each in undone),
-    )
+    last = _revert([Typed(shown.id, each, now.cells[each]) for each in undone])
     return UndecidedChange(
         turn.spot(now, shown.id, column, content), kind, reason, (*choices, last),
         basis=(*basis, *(_displayed(now.cells[each]) for each in ("piece", "label"))),
@@ -2111,7 +2109,7 @@ def _ask_about_voice_name(turn: _Turn, typed: _Edit, there: str) -> None:
         return UndecidedChange(
             turn.spot(now, now.id, typed.column, content), UndecidedKind.VOICE, phrase("decide.why.voice_there", name=there),
             (
-                Choice(phrase("decide.revert_to", value=_quoted(now.cells["voice"])), (Typed(now.id, "voice", now.cells["voice"]),)),
+                _revert([Typed(now.id, "voice", now.cells["voice"])]),
                 _rename_voice(now.id),
             ),
             basis=(_displayed(typed.shown.cells["voice"]),),
@@ -2131,35 +2129,10 @@ def _check_files(turn: _Turn, groups: _Groups) -> None:
     """貼上的分譜連結要是讀得到的 PDF；不合的從 groups 拿掉。同一份檔可以登記給好幾個聲部"""
     for (row_id, key), group in list(groups.items()):
         if key == "file" and group[0].value and turn.pdf(str(group[0].value)) is None:
-            _ask_about_file(turn, groups.pop((row_id, key))[0])
-
-
-def _ask_about_file(turn: _Turn, typed: _Edit) -> None:
-    """既有的列貼的檔案用不了，等人選：用原本的，或換一個連結"""
-    def describe(content: CatalogContent) -> UndecidedChange:
-        """寫出原本有沒有登記"""
-        now = turn.now(content, typed.row)
-        original = now.cells["file"]
-        return UndecidedChange(
-            turn.spot(now, now.id, typed.column, content), UndecidedKind.FILE, phrase("decide.why.file_unreadable"),
-            (
-                Choice(
-                    phrase("decide.keep_file") if _displayed(original) else phrase("decide.no_folder"),
-                    (Typed(now.id, "file", original),),
-                ),
-                _relink_file(now.id),
-            ),
-            basis=(_displayed(original), _displayed(typed.shown.cells["file"])),
-        )
-    turn.undecide(describe)
-
-
-def _relink_file(row_id: str) -> Choice:
-    """換一個分譜的連結"""
-    return Choice(
-        phrase("decide.relink"), (Typed(row_id, "file", field="file"),),
-        (ChoiceField("file", phrase("decide.field.link"), phrase("decide.hint.file_link"), link=True),),
-    )
+            turn.ask_about_link(
+                groups.pop((row_id, key))[0], UndecidedKind.FILE, lambda content: phrase("decide.why.file_unreadable"),
+                "decide.keep_file", "decide.hint.file_link",
+            )
 
 
 def _write_voices(turn: _Turn, places: _VoicePlaces, groups: _Groups) -> None:
@@ -2266,11 +2239,12 @@ def _register_voices(turn: _Turn, places: _VoicePlaces, rows: Sequence[_NewRow])
             _ask_about_new_voice(turn, row, UndecidedKind.VOICE, "voice", phrase("decide.why.voice_there", name=there),
                                  [_rename_voice(row.shown.id)])
             continue
-        file_id = _typed_file(turn, row)
+        file_id = turn.typed_link(row, "file")
         file = turn.pdf(file_id) if file_id else None
         if file_id and file is None:
             _ask_about_new_voice(turn, row, UndecidedKind.FILE, "file", phrase("decide.why.file_unreadable"), [
-                Choice(phrase("decide.skip_file"), (Typed(row.shown.id, "file"),)), _relink_file(row.shown.id),
+                Choice(phrase("decide.skip_file"), (Typed(row.shown.id, "file"),)), 
+                _relink(row.shown.id, "file", "decide.hint.file_link"),
             ])
             continue
         if not editions:
@@ -2306,17 +2280,6 @@ def _add_part(turn: _Turn, part: Part, headcount: Headcount) -> None:
     _log(turn, spreadsheet_voice_records(*place, "", part.instrument_name))
     if headcount != Headcount():
         _log(turn, [spreadsheet_record(*place, SyncItem(SyncField.HEADCOUNT, part.instrument_name, Headcount(), headcount))])
-
-
-def _typed_file(turn: _Turn, row: _NewRow) -> str:
-    """新增的一列貼的分譜的 Drive ID；複製一列來改時跟著複製過來的、原本那一列的檔案不當成人貼上的"""
-    file_id = str(row.values.get("file", ""))
-    original = turn.original(row.shown)
-    if original is None:
-        return file_id
-    before = next((shown for shown in turn.before if shown.id == original.id), None)
-    copied = {drive_id_of(row.cells["file"]) for row in (original, before) if row is not None}
-    return "" if file_id in copied else file_id
 
 
 def _ask_about_new_voice(
@@ -2388,24 +2351,12 @@ def _movement_of(turn: _Turn, row: _NewRow, edition: Edition) -> Optional[str]:
 
 
 def _accept_voice(turn: _Turn, new: _NewVoice, after: CatalogContent) -> None:
-    """新增的一列登記好了：記下它的每一格收進之後的內容與看不懂的格子，與要讓人看到的"""
-    row = turn.rows_of(after)[new.id]
-    shown = replace(new.row.shown, id=new.id)
-    turn.found.registered_on(turn.page)[new.id] = RegisteredRow(shown)
-    accepted = turn.found.accepted_on(turn.page)
-    fields = []
-    for column in editable_columns(turn.page):
-        key, cell = column.key, row.cells[column.key]
-        ignored = new.kind is AddedKind.SCORE and key == "headcount" and shown.cells[key] != LinkedText()
-        if ignored or column in new.row.unread:
-            hint = t("take_in.score_only") if ignored else ""
-            turn.unreadable(turn.spot(row, new.id, column, after), shown.cells[key], _displayed(cell), column, new=True, hint=hint)
-            continue
-        accepted[(new.id, key)] = cell
-        value = new.file.name if key == "file" and new.file else _displayed(cell)
-        if key in ("headcount", "file", "notes") and value:
-            fields.append((in_language(column.names, after.locale), value))
-    turn.found.added.append(AddedRow(turn.spot(row, new.id, content=after), new.kind, tuple(fields), read_as=new.row.shown.id))
+    """新增的一列登記好了：分譜寫檔名；總譜沒有人數，填了的當成看不懂"""
+    typed = new.row.shown.cells["headcount"] != LinkedText()
+    turn.accept_added(
+        new.row, new.id, new.kind, after, ("headcount", "file", "notes"), texts={"file": new.file.name} if new.file else {},
+        ignored={"headcount": t("take_in.score_only")} if new.kind is AddedKind.SCORE and typed else {},
+    )
 
 
 # 頁的名稱 → 收這一頁的函式

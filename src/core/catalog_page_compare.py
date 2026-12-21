@@ -337,7 +337,7 @@ class PageReading:
 
     def _column(self, key: str) -> int:
         """鍵是 key 的欄是第幾欄（從 0 起算）"""
-        return next(index for index, column in enumerate(self._page.columns) if column.key == key)
+        return self._page.columns.index(self._page.column(key))
 
     def settle(self, row_id: str, key: str, cell: LinkedText) -> None:
         """一格照頁上的：上次寫的當成 cell（譜庫現在的值），頁上不同的就是人改的"""
