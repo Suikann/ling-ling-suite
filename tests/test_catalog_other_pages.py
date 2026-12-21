@@ -22,6 +22,7 @@ from core.constants import OrchestraType
 from core.deposit import DepositAction, DepositRecord
 from core.models import Headcount, Project
 from core.publish_log import PublishAction, PublishRecord
+from services.catalog_ports import SheetWrite
 from services.catalog_service import PendingRegistration
 from test_catalog_overview_page import OverviewPageTestCase
 from test_catalog_link import records
@@ -465,8 +466,8 @@ class TestLayout(OtherPagesTestCase):
         self.catalog.tidy_on_open()
         # 舊版泠靈只認得程式用的工作表，以名稱與位置讀寫
         self.assertEqual(self.google.sheets.read_ranges([f"'{SHEET_PARTS}'!A:ZZ"])[0][2][3], "曲笛")
-        self.google.sheets.write_cells([(f"'{SHEET_PARTS}'!J3", [["3"]])])
-        self.google.sheets.write_cells([], [(SHEET_PERFORMANCES, [["s2", "p1", "", "2027-06-05", "", "", "", "planned"]])])
+        self.google.sheets.write_cells(SheetWrite([(f"'{SHEET_PARTS}'!J3", [["3"]])]))
+        self.google.sheets.write_cells(SheetWrite([], [(SHEET_PERFORMANCES, [["s2", "p1", "", "2027-06-05", "", "", "", "planned"]])]))
         self.assertIsNone(self.catalog.tidy_on_open())
         self.assertEqual(self.parts("聲部", "人數")[1], ("曲笛", "3"))
         self.assertEqual(self.performances("日期", "狀態"), [("2026-12-11", "已演出"), ("2027-06-05", "已規劃")])

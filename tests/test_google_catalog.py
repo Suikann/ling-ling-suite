@@ -25,7 +25,7 @@ from core.catalog_constants import DRIVE_FOLDER_MIME
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_layout import LayoutChange, SheetState
 from core.catalog_pages import OVERVIEW, PARTS_PAGE, PERFORMANCES_PAGE, LinkedText, Page
-from services.catalog_ports import NewPage, NewSheet, PageMenus
+from services.catalog_ports import NewPage, NewSheet, PageMenus, SheetWrite
 from services.catalog_service import CatalogService
 from services.google_auth_service import GoogleAuthService
 from services.google_catalog import (
@@ -118,9 +118,9 @@ class TestNewPageRequests(unittest.TestCase):
     def requests(self, rows: list, page: Page = OVERVIEW) -> list:
         """在只有「作曲家」的試算表建立一頁（預設是曲目總覽），回傳送出的請求"""
         http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 0, "title": "作曲家"}}]}), ok({})])
-        GoogleSheets("sheet-1", http=http).write_cells(
+        GoogleSheets("sheet-1", http=http).write_cells(SheetWrite(
             [], new_pages=[NewPage(page, 0, page.header("zh_TW"), rows)], new_sheets=[NewSheet("頁面紀錄", hidden=True)],
-        )
+        ))
         self.assertEqual(len(http.request_sequence), 2)
         return sent_body(http, 1)["requests"]
 
@@ -242,7 +242,7 @@ class TestSheetsRequests(unittest.TestCase):
 
     def test_writes_cells_as_raw_text(self):
         http = HttpMockSequence([ok({})])
-        GoogleSheets("sheet-1", http=http).write_cells([("'曲目'!C2", [["=1+1"]])])
+        GoogleSheets("sheet-1", http=http).write_cells(SheetWrite([("'曲目'!C2", [["=1+1"]])]))
         self.assertIn("values:batchUpdate", http.request_sequence[0][0])
         self.assertEqual(sent_body(http, 0)["valueInputOption"], "RAW")
         self.assertEqual(sent_body(http, 0)["data"], [{"range": "'曲目'!C2", "values": [["=1+1"]]}])
@@ -256,7 +256,7 @@ class TestSheetsRequests(unittest.TestCase):
         ])
         sheets = GoogleSheets("sheet-1", http=http)
         sheets.sheet_titles()
-        sheets.write_cells([("'曲目'!C9", [["新曲名"]])], [("版本", [["e1", "=SUM(A1)"]])], [("曲目", 3), ("版本", 2), ("曲目", 6)])
+        sheets.write_cells(SheetWrite([("'曲目'!C9", [["新曲名"]])], [("版本", [["e1", "=SUM(A1)"]])], [("曲目", 3), ("版本", 2), ("曲目", 6)]))
         self.assertEqual(len(http.request_sequence), 2)
         requests = sent_body(http, 1)["requests"]
         # 列號都以送出前的為準：先改格子，再由下往上刪列，最後才接新列
@@ -284,10 +284,10 @@ class TestSheetsRequests(unittest.TestCase):
         ])
         sheets = GoogleSheets("sheet-1", http=http)
         sheets.sheet_titles()
-        sheets.write_cells(
+        sheets.write_cells(SheetWrite(
             [("'分譜'!B5", [["=1+1", ""]]), ("'發譜紀錄'!A1", [["id", "publish_id"]])],
             [("發譜紀錄", [["r1", "p1"]])],
-        )
+        ))
         self.assertEqual(len(http.request_sequence), 2)
         self.assertIn(":batchUpdate", http.request_sequence[1][0])
         self.assertEqual(sent_body(http, 1)["requests"], [
@@ -314,14 +314,14 @@ class TestSheetsRequests(unittest.TestCase):
 
     def test_appending_to_a_sheet_whose_id_is_not_known_asks_for_the_ids_first(self):
         http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 4, "title": "存入紀錄"}}]}), ok({})])
-        GoogleSheets("sheet-1", http=http).write_cells([], [("存入紀錄", [["r1"]])])
+        GoogleSheets("sheet-1", http=http).write_cells(SheetWrite([], [("存入紀錄", [["r1"]])]))
         self.assertEqual(sent_query(http, 0)["fields"], ["sheets(properties(sheetId,title,hidden),tables(tableId,name,range),protectedRanges(range,description))"])
         self.assertEqual(sent_body(http, 1)["requests"][0]["appendCells"]["sheetId"], 4)
 
     def test_writing_to_a_sheet_that_does_not_exist_is_a_catalog_error_and_writes_nothing(self):
         http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 4, "title": "曲目"}}]})])
         with self.assertRaises(CatalogError) as raised:
-            GoogleSheets("sheet-1", http=http).write_cells([], [("存入紀錄", [["r1"]])])
+            GoogleSheets("sheet-1", http=http).write_cells(SheetWrite([], [("存入紀錄", [["r1"]])]))
         self.assertEqual(raised.exception.kind, CatalogErrorKind.OTHER)
         self.assertEqual(len(http.request_sequence), 1)
 
@@ -335,8 +335,8 @@ class TestSheetsRequests(unittest.TestCase):
         ])
         sheets = GoogleSheets("sheet-1", http=http)
         with self.assertRaises(CatalogError):
-            sheets.write_cells([], deletes=[("曲目", 2)])
-        sheets.write_cells([], deletes=[("曲目", 2)])
+            sheets.write_cells(SheetWrite([], deletes=[("曲目", 2)]))
+        sheets.write_cells(SheetWrite([], deletes=[("曲目", 2)]))
         self.assertEqual(sent_body(http, 3)["requests"][0]["deleteDimension"]["range"]["sheetId"], 5)
 
     def test_a_new_sheet_and_its_first_rows_go_in_one_batch_update(self):
@@ -348,10 +348,10 @@ class TestSheetsRequests(unittest.TestCase):
             ok({}), ok({}),
         ])
         sheets = GoogleSheets("sheet-1", http=http)
-        sheets.write_cells(
+        sheets.write_cells(SheetWrite(
             [("'社團設定'!A1", [["鍵", "值"]])], [("社團設定", [["發譜平台", "華夏國樂社"]])],
             new_sheets=[NewSheet("社團設定"), NewSheet("頁面紀錄", hidden=True)],
-        )
+        ))
         requests = sent_body(http, 1)["requests"]
         self.assertEqual(requests[:3], [
             {"addSheet": {"properties": {"sheetId": 2, "title": "社團設定"}}},
@@ -365,7 +365,7 @@ class TestSheetsRequests(unittest.TestCase):
         self.assertEqual(requests[3]["updateCells"]["start"]["sheetId"], 2)
         self.assertEqual(requests[4]["appendCells"]["sheetId"], 2)
         # 建好之後記得它們的 sheetId，不必再問
-        sheets.write_cells([], [("頁面紀錄", [["r1"]])])
+        sheets.write_cells(SheetWrite([], [("頁面紀錄", [["r1"]])]))
         self.assertEqual(sent_body(http, 2)["requests"][0]["appendCells"]["sheetId"], 3)
 
     def test_sheets_are_hidden_warned_about_and_put_in_order_in_one_batch_update(self):
@@ -373,9 +373,9 @@ class TestSheetsRequests(unittest.TestCase):
         http = HttpMockSequence([
             ok({"sheets": [{"properties": {"sheetId": number, "title": title}} for number, title in enumerate(titles)]}), ok({}),
         ])
-        GoogleSheets("sheet-1", http=http).write_cells(
+        GoogleSheets("sheet-1", http=http).write_cells(SheetWrite(
             [], layout=LayoutChange(hide=("曲目", "時長"), warn=("曲目",), order=("社團設定", "聲部組對照")),
-        )
+        ))
         self.assertEqual(len(http.request_sequence), 2)
         self.assertEqual(sent_body(http, 1)["requests"], [
             {"updateSheetProperties": {"properties": {"sheetId": 0, "hidden": True}, "fields": "hidden"}},
@@ -407,19 +407,19 @@ class TestSheetsRequests(unittest.TestCase):
         ])
         sheets = GoogleSheets("sheet-1", http=http)
         self.assertEqual(sheets.sheet_states(), [SheetState("演出紀錄（115）", table="演出")])
-        sheets.write_cells([], [("演出", [["2026-12-11"]])], renames={"演出紀錄（115）": "演出"})
+        sheets.write_cells(SheetWrite([], [("演出", [["2026-12-11"]])], renames={"演出紀錄（115）": "演出"}))
         rename, append = sent_body(http, 1)["requests"]
         self.assertEqual(rename, {"updateSheetProperties": {"properties": {"sheetId": 5, "title": "演出"}, "fields": "title"}})
         self.assertEqual((append["appendCells"]["sheetId"], append["appendCells"]["tableId"]), (5, "t-5"))
         # 之後以新的名稱找得到，不必再問
-        sheets.write_cells([], [("演出", [["2026-12-12"]])])
+        sheets.write_cells(SheetWrite([], [("演出", [["2026-12-12"]])]))
         self.assertEqual(sent_body(http, 2)["requests"][0]["appendCells"]["tableId"], "t-5")
 
     def test_the_menus_of_a_page_are_set_again(self):
         http = HttpMockSequence([
             ok({"sheets": [{"properties": {"sheetId": 5, "title": "演出"}, "tables": [{"tableId": "t-5", "range": {}}]}]}), ok({}),
         ])
-        GoogleSheets("sheet-1", http=http).write_cells([], menus=[PageMenus(PERFORMANCES_PAGE, PERFORMANCES_PAGE.header("en"))])
+        GoogleSheets("sheet-1", http=http).write_cells(SheetWrite([], menus=[PageMenus(PERFORMANCES_PAGE, PERFORMANCES_PAGE.header("en"))]))
         table, menu = sent_body(http, 1)["requests"]
         self.assertEqual((table["updateTable"]["table"]["tableId"], table["updateTable"]["fields"]), ("t-5", "columnProperties"))
         columns = table["updateTable"]["table"]["columnProperties"]
@@ -460,9 +460,9 @@ class TestSheetsRequests(unittest.TestCase):
 
     def test_a_cell_is_marked_red_or_put_back_before_rows_move(self):
         http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 5, "title": "曲目總覽"}}]}), ok({})])
-        GoogleSheets("sheet-1", http=http).write_cells(
+        GoogleSheets("sheet-1", http=http).write_cells(SheetWrite(
             [], deletes=[("曲目總覽", 2)], marks=[("曲目總覽", 3, 8, True), ("曲目總覽", 4, 7, False)],
-        )
+        ))
         red, plain, moved = sent_body(http, 1)["requests"]
         cell = lambda row, column: {
             "sheetId": 5, "startRowIndex": row, "endRowIndex": row + 1, "startColumnIndex": column, "endColumnIndex": column + 1,
@@ -476,7 +476,7 @@ class TestSheetsRequests(unittest.TestCase):
 
     def test_inserted_rows_do_not_take_over_a_red_background_but_keep_the_grey_of_computed_columns(self):
         http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 5, "title": "曲目總覽"}}]}), ok({})])
-        GoogleSheets("sheet-1", http=http).write_cells([], inserts=[("曲目總覽", 3, [["甲"], ["乙"]])])
+        GoogleSheets("sheet-1", http=http).write_cells(SheetWrite([], inserts=[("曲目總覽", 3, [["甲"], ["乙"]])]))
         insert, *resets, _ = sent_body(http, 1)["requests"]
         self.assertIn("insertDimension", insert)
         ranges = [reset["repeatCell"]["range"] for reset in resets]
@@ -494,11 +494,11 @@ class TestSheetsRequests(unittest.TestCase):
             ok({}),
         ])
         link = LinkedText("開啟資料夾", "https://drive.google.com/drive/folders/f1")
-        GoogleSheets("sheet-1", http=http).write_cells(
+        GoogleSheets("sheet-1", http=http).write_cells(SheetWrite(
             [("'曲目總覽'!L3", [[link]]), ("'曲目總覽'!L4", [[LinkedText()]]), ("'曲目總覽'!A5", [["=1+1"]])],
             [("曲目總覽", [["新的", link]])], [("曲目總覽", 7), ("曲目總覽", 4)],
             inserts=[("曲目總覽", 1, [["最上面"]]), ("曲目總覽", 6, [["甲", link], ["乙", LinkedText()]])],
-        )
+        ))
         linked = {"userEnteredValue": {"stringValue": "開啟資料夾"},
                   "textFormatRuns": [{"format": {"link": {"uri": "https://drive.google.com/drive/folders/f1"}}}]}
         both = "userEnteredValue,textFormatRuns"

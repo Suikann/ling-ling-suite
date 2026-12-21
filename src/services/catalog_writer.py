@@ -57,7 +57,7 @@ from core.catalog_take_in_report import BlockedPage, FailedPage, TakeInReport
 from core.catalog_take_in_turn import TakeIn
 from core.constants import LOCALE_EN
 from services.catalog_ports import (
-    CellMark, CellWrite, NewPage, NewSheet, PageMenus, RowDelete, RowInsert, SheetsPort, sheet_range,
+    CellMark, CellWrite, NewPage, NewSheet, PageMenus, RowDelete, RowInsert, SheetsPort, SheetWrite, sheet_range,
 )
 
 T = TypeVar("T")
@@ -663,13 +663,12 @@ class CatalogWriter:
         cells = [
             (sheet_range(sheet, f"{column_letter(column)}{row}"), [values]) for sheet, row, column, values in batch._cells
         ] + pages.cells
-        rows = pages.inserts or pages.deletes or pages.appends or pages.new_pages
-        if not (batch.changed or cells or rows or pages.marks or pages.menus or pages.layout.changed or pages.renames):
-            return
-        self._sheets.write_cells(
+        write = SheetWrite(
             cells, [(sheet, rows) for sheet, rows in batch.new_rows().items() if rows] + pages.appends,
             batch._deletes + pages.deletes,
             # 程式用的一建立就隱藏
             [NewSheet(sheet, hidden=is_internal(sheet)) for sheet in batch.created], pages.inserts, pages.new_pages,
             pages.menus, pages.layout, pages.marks, pages.renames,
         )
+        if write.changed:
+            self._sheets.write_cells(write)

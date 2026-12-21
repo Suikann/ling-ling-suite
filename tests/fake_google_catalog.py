@@ -36,7 +36,7 @@ from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_layout import LayoutChange, SheetState
 from core.catalog_models import DriveFile, DriveListing, DriveRevision
 from core.catalog_pages import LinkedText, NotedText
-from services.catalog_ports import NewPage, NewSheet, PageMenus
+from services.catalog_ports import NewPage, SheetWrite
 
 # 假 Drive 的根資料夾（我的雲端硬碟）真正的 ID；照 Drive，請求裡也能寫成別名 ROOT_ALIAS，回應裡一律是真正的 ID
 ROOT = "my-drive-root"
@@ -400,12 +400,7 @@ class FakeSheets:
         """假 Google 只有一份試算表：連著另一份的也是它"""
         return self
 
-    def write_cells(
-        self, data: Sequence[tuple], appends: Sequence[tuple] = (), deletes: Sequence[Tuple[str, int]] = (),
-        new_sheets: Sequence[NewSheet] = (), inserts: Sequence[tuple] = (), new_pages: Sequence[NewPage] = (),
-        menus: Sequence[PageMenus] = (), layout: LayoutChange = LayoutChange(),
-        marks: Sequence[Tuple[str, int, int, bool]] = (), renames: Optional[Mapping[str, str]] = None,
-    ) -> None:
+    def write_cells(self, write: SheetWrite) -> None:
         """一次建立工作表（已有同名的時失敗）、改多個範圍、插入與刪掉列（列號都以送出前的為準），再把新列接在各工作表
         最後一列有內容的列之後（有表格的填進表格的第一個空白列，沒有空白列時表格變長），並重設選單、隱藏與排列工作表，
         全成或全不成"""
@@ -417,24 +412,24 @@ class FakeSheets:
         def handle():
             """寫入：先確認每張工作表都在，才逐格寫、由下往上刪列、接上新列"""
             self._another_computer_writes()
-            for title, name in (renames or {}).items():
+            for title, name in write.renames.items():
                 if name in self._tabs:
                     raise CatalogError(CatalogErrorKind.OTHER, f"A sheet with the name \"{name}\" already exists.")
                 self._tab(title)
                 self.rename_tab(title, name)
-            targets = [(_parse_range(text), values) for text, values in data]
-            created = [sheet.title for sheet in new_sheets] + [new_page.page.title for new_page in new_pages]
+            targets = [(_parse_range(text), values) for text, values in write.cells]
+            created = [sheet.title for sheet in write.new_sheets] + [new_page.page.title for new_page in write.new_pages]
             for title in created:
                 if title in self._tabs:
                     raise CatalogError(CatalogErrorKind.OTHER, f"A sheet with the name \"{title}\" already exists.")
-            arranged = [*layout.hide, *layout.warn, *layout.order, *(changed.page.title for changed in menus)]
+            arranged = [*write.layout.hide, *write.layout.warn, *write.layout.order, *(changed.page.title for changed in write.menus)]
             for sheet in [target[0] for target, _values in targets] + [
-                change[0] for change in (*appends, *deletes, *inserts, *marks)
+                change[0] for change in (*write.appends, *write.deletes, *write.inserts, *write.marks)
             ] + arranged:
                 if sheet not in created:
                     self._tab(sheet)
-            self._tabs.update({sheet.title: [] for sheet in new_sheets})
-            for sheet in new_sheets:
+            self._tabs.update({sheet.title: [] for sheet in write.new_sheets})
+            for sheet in write.new_sheets:
                 if sheet.hidden:
                     self._hidden.add(sheet.title)
                     self._warned.add(sheet.title)
@@ -442,25 +437,25 @@ class FakeSheets:
                 for i, line in enumerate(values):
                     for j, value in enumerate(line):
                         self._put(self._tabs[sheet], row + i, col + j, _stored(value))
-            for sheet, row, col, marked in marks:
+            for sheet, row, col, marked in write.marks:
                 tab = self._tabs[sheet]
                 self._put(tab, row - 1, col, tab[row - 1][col] if row <= len(tab) and col < len(tab[row - 1]) else "")
                 tab[row - 1][col] = _styled(str(tab[row - 1][col]), tab[row - 1][col], marked)
-            self._move_rows(deletes, inserts)
-            for sheet, rows in appends:
+            self._move_rows(write.deletes, write.inserts)
+            for sheet, rows in write.appends:
                 self._append(sheet, [[_stored(value) for value in row] for row in rows])
-            for new_page in new_pages:
+            for new_page in write.new_pages:
                 self._add_page(new_page)
-            for changed in menus:
+            for changed in write.menus:
                 self._pages[changed.page.title] = replace(self._pages[changed.page.title], header=changed.header)
                 self._lost_menus.discard(changed.page.title)
-            self._arrange(layout)
+            self._arrange(write.layout)
             self.writes.append(
-                [(text, [list(line) for line in values]) for text, values in data]
-                + [(f"'{sheet}'!{row}:{row}", []) for sheet, row in deletes]
-                + [(f"'{sheet}'!{after}:{after}", [list(row) for row in rows]) for sheet, after, rows in inserts]
-                + [(f"'{sheet}'!A:A", [list(row) for row in rows]) for sheet, rows in appends]
-                + [(f"'{new_page.page.title}'!A1", [list(row) for row in new_page.rows]) for new_page in new_pages]
+                [(text, [list(line) for line in values]) for text, values in write.cells]
+                + [(f"'{sheet}'!{row}:{row}", []) for sheet, row in write.deletes]
+                + [(f"'{sheet}'!{after}:{after}", [list(row) for row in rows]) for sheet, after, rows in write.inserts]
+                + [(f"'{sheet}'!A:A", [list(row) for row in rows]) for sheet, rows in write.appends]
+                + [(f"'{new_page.page.title}'!A1", [list(row) for row in new_page.rows]) for new_page in write.new_pages]
             )
         self._google.request(handle, "sheets")
 

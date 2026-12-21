@@ -10,12 +10,13 @@
 以「=」開頭也不會變成公式。
 
 使用範例：
-    from services.catalog_ports import SheetsPort, DrivePort, sheet_range
+    from services.catalog_ports import DrivePort, SheetsPort, SheetWrite, sheet_range
     values = sheets.read_ranges([sheet_range("曲目", "A:ZZ")])[0]
+    sheets.write_cells(SheetWrite([(sheet_range("曲目", "B2"), [["春江花月夜"]])], deletes=[("曲目", 5)]))
     listing = drive.list_files("'root' in parents and trashed = false")
 """
-from dataclasses import dataclass
-from typing import List, Mapping, Optional, Protocol, Sequence, Tuple, Union
+from dataclasses import dataclass, field
+from typing import List, Mapping, Protocol, Sequence, Tuple, Union
 
 from core.catalog_layout import LayoutChange, SheetState
 from core.catalog_models import DriveFile, DriveListing, DriveRevision
@@ -74,6 +75,52 @@ class PageMenus:
     header: Sequence[NotedText]
 
 
+@dataclass(frozen=True)
+class SheetWrite:
+    """一次寫入要送出的全部改動
+
+    先改 renames 的名稱，其他改動都寫改了之後的；再建 new_sheets，之後的改動就能寫進它們。列號都以送出前的為準：先寫 cells 與
+    marks，再做 inserts 與 deletes（插入的列不承襲旁邊那列的紅底），然後接 appends（所以新工作表的標題列在新列之前），最後是
+    new_pages 的內容、menus 與 layout。新列由 Google 接在寫入那一刻的最後一列之後，讀與寫之間別人新增的列不會被蓋掉，
+    工作表的列數不夠時也會跟著變長。
+
+    Attributes:
+        cells: （A1 範圍，值）；範圍是一格的左上角（例如 "'分譜'!B5"）
+        appends: （工作表名稱，新列）
+        deletes: （工作表名稱，從 1 起算的列號）
+        new_sheets: 要建立的工作表，接在既有的後面
+        inserts: （工作表名稱，插在第幾列之後，新列）
+        new_pages: 要建立的給人看的頁
+        menus: 要重設選單的頁；表格被人拿掉的頁不設固定的選項
+        layout: 要隱藏、設編輯警告與重排的工作表
+        marks: 要標紅底或恢復底色的格子
+        renames: 要改名的工作表：現在的名稱 → 新的名稱
+    """
+    cells: Sequence[CellWrite] = ()
+    appends: Sequence[RowAppend] = ()
+    deletes: Sequence[RowDelete] = ()
+    new_sheets: Sequence[NewSheet] = ()
+    inserts: Sequence[RowInsert] = ()
+    new_pages: Sequence[NewPage] = ()
+    menus: Sequence[PageMenus] = ()
+    layout: LayoutChange = LayoutChange()
+    marks: Sequence[CellMark] = ()
+    renames: Mapping[str, str] = field(default_factory=dict)
+
+    @property
+    def only_cells(self) -> bool:
+        """除了改格子之外沒有別的改動"""
+        return not (
+            self.appends or self.deletes or self.new_sheets or self.inserts or self.new_pages or self.menus or self.layout.changed
+            or self.marks or self.renames
+        )
+
+    @property
+    def changed(self) -> bool:
+        """有沒有要送出的改動"""
+        return bool(self.cells) or not self.only_cells
+
+
 def sheet_range(sheet: str, cells: str = "") -> str:
     """組出工作表裡的 A1 範圍，工作表名加單引號（名稱裡的單引號寫成兩個）
 
@@ -116,36 +163,13 @@ class SheetsPort(Protocol):
             CatalogError: 讀取失敗；任一範圍的工作表不存在時整個請求失敗
         """
 
-    def write_cells(
-        self, data: Sequence[CellWrite], appends: Sequence[RowAppend] = (), deletes: Sequence[RowDelete] = (),
-        new_sheets: Sequence[NewSheet] = (), inserts: Sequence[RowInsert] = (), new_pages: Sequence[NewPage] = (),
-        menus: Sequence[PageMenus] = (), layout: LayoutChange = LayoutChange(), marks: Sequence[CellMark] = (),
-        renames: Optional[Mapping[str, str]] = None,
-    ) -> None:
-        """一次建立工作表、改多個範圍與底色、插入與刪掉列，在幾張工作表最後一列有內容的列之後新增列，並隱藏與排列工作表
-        （一個請求，全成或全不成），值一律當成純文字
+    def write_cells(self, write: SheetWrite) -> None:
+        """一次寫入 write 的全部改動（一個請求，全成或全不成），先後見 SheetWrite；值一律當成純文字
 
-        先改 renames 的名稱，其他改動都寫改了之後的；再建 new_sheets，之後的改動就能寫進它們。列號都以送出前的為準：先寫 data 與 marks，再做 inserts 與 deletes
-        （插入的列不承襲旁邊那列的紅底），
-        然後接 appends（所以新工作表的標題列在新列之前），最後是 new_pages 的內容、menus 與 layout。新列由 Google
-        接在寫入那一刻的最後一列之後，讀與寫之間別人新增的列不會被蓋掉，工作表的列數不夠時也會跟著變長。
-        data 只有純文字、沒有別的改動時是一個 values.batchUpdate（RAW）；其餘是一個
-        spreadsheets.batchUpdate（services/sheet_requests.py）。
-
-        Args:
-            data: （A1 範圍，值）；範圍是一格的左上角（例如 "'分譜'!B5"）
-            appends: （工作表名稱，新列）
-            deletes: （工作表名稱，從 1 起算的列號）
-            new_sheets: 要建立的工作表，接在既有的後面
-            inserts: （工作表名稱，插在第幾列之後，新列）
-            new_pages: 要建立的給人看的頁
-            menus: 要重設選單的頁；表格被人拿掉的頁不設固定的選項
-            layout: 要隱藏、設編輯警告與重排的工作表
-            marks: 要標紅底或恢復底色的格子
-            renames: 要改名的工作表：現在的名稱 → 新的名稱
+        只改純文字的格子時是一個 values.batchUpdate（RAW）；其餘是一個 spreadsheets.batchUpdate（services/sheet_requests.py）。
 
         Raises:
-            CatalogError: 寫入失敗，什麼都沒改；要建立的工作表已有同名的也是
+            CatalogError: 寫入失敗，什麼都沒改；要建立的工作表或表格已有同名的也是
         """
 
     def sheet_titles(self) -> List[str]:

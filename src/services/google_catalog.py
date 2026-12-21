@@ -25,12 +25,10 @@ from typing import TYPE_CHECKING, Any, Collection, Dict, List, Mapping, Optional
 from core.catalog_constants import DRIVE_FOLDER_MIME, DRIVE_PDF_MIME
 from core.catalog_errors import CatalogError, CatalogErrorKind, exception_message
 from core.constants import CATALOG_SPREADSHEET_ID_KEY
-from core.catalog_layout import LayoutChange, SheetState
+from core.catalog_layout import SheetState
 from core.catalog_models import DriveFile, DriveListing, DriveRevision
 from core.catalog_pages import LinkedText
-from services.catalog_ports import (
-    CellMark, CellWrite, NewPage, NewSheet, PageMenus, RowAppend, RowDelete, RowInsert, SheetCell, SheetsPort,
-)
+from services.catalog_ports import SheetCell, SheetsPort, SheetWrite
 from services.catalog_service import CatalogService
 from services.google_auth_service import GoogleAuthService, LoginReason
 from services.sheet_requests import (
@@ -207,30 +205,23 @@ class GoogleSheets(_Gateway):
             _linked_rows(next(grids.get(_RANGE_SHEET.match(text).group(1).replace("''", "'"), iter(())), {})) for text in ranges
         ]
 
-    def write_cells(
-        self, data: Sequence[CellWrite], appends: Sequence[RowAppend] = (), deletes: Sequence[RowDelete] = (),
-        new_sheets: Sequence[NewSheet] = (), inserts: Sequence[RowInsert] = (), new_pages: Sequence[NewPage] = (),
-        menus: Sequence[PageMenus] = (), layout: LayoutChange = LayoutChange(), marks: Sequence[CellMark] = (),
-        renames: Optional[Mapping[str, str]] = None,
-    ) -> None:
-        """一次建立工作表、改多個範圍、插入與刪除列、新增列、隱藏與排列工作表：只改純文字的格子時是 values.batchUpdate（RAW）；其餘是一個
-        spreadsheets.batchUpdate（services/sheet_requests.py），新工作表的 sheetId 自己挑還沒用過的，後面的改動才指得到
+    def write_cells(self, write: SheetWrite) -> None:
+        """一次寫入 write 的全部改動：只改純文字的格子時是 values.batchUpdate（RAW）；其餘是一個 spreadsheets.batchUpdate
+        （services/sheet_requests.py），新工作表的 sheetId 自己挑還沒用過的，後面的改動才指得到
 
         sheetId 與表格的 ID 取自之前讀到或建立的工作表；有沒見過的工作表時先讀一次。寫入失敗時忘掉記下的，
         工作表被人刪掉重建過時，重送就會讀到新的。
         """
-        renames = renames or {}
-        others = renames or appends or deletes or new_sheets or inserts or new_pages or menus or marks or layout.changed
-        if not others and all(is_plain(rows) for _, rows in data):
+        if write.only_cells and all(is_plain(rows) for _, rows in write.cells):
             self._execute(self._api.spreadsheets().values().batchUpdate(
                 spreadsheetId=self._bound_id(),
-                body={"valueInputOption": "RAW", "data": [{"range": r, "values": v} for r, v in data]},
+                body={"valueInputOption": "RAW", "data": [{"range": r, "values": v} for r, v in write.cells]},
             ))
             return
-        cells = [_placed_cells(text, rows) for text, rows in data]
-        created = [sheet.title for sheet in new_sheets] + [new_page.page.title for new_page in new_pages]
-        touched = {sheet for sheet, *_ in (*cells, *appends, *deletes, *inserts, *marks)}
-        touched |= {*layout.hide, *layout.warn, *layout.order, *(changed.page.title for changed in menus)}
+        cells, renames = [_placed_cells(text, rows) for text, rows in write.cells], write.renames
+        created = [sheet.title for sheet in write.new_sheets] + [new_page.page.title for new_page in write.new_pages]
+        touched = {sheet for sheet, *_ in (*cells, *write.appends, *write.deletes, *write.inserts, *write.marks)}
+        touched |= {*write.layout.hide, *write.layout.warn, *write.layout.order, *(changed.page.title for changed in write.menus)}
         now = {title: old for old, title in renames.items()}
         known = self._ids_of({now.get(title, title) for title in touched - set(created)} | set(renames))
         ids = {renames.get(title, title): sheet_id for title, sheet_id in known.items()}
@@ -239,16 +230,16 @@ class GoogleSheets(_Gateway):
         new_ids = dict(zip(created, unused))
         ids.update(new_ids)
         requests: List[dict] = [rename_request(ids[title], title) for title in renames.values()]
-        for sheet in new_sheets:
+        for sheet in write.new_sheets:
             requests += add_sheet_requests(ids[sheet.title], sheet)
-        requests += [add_page_request(ids[new_page.page.title], new_page) for new_page in new_pages]
-        requests += write_requests(cells, inserts, deletes, appends, ids, table_ids, marks)
-        for new_page in new_pages:
+        requests += [add_page_request(ids[new_page.page.title], new_page) for new_page in write.new_pages]
+        requests += write_requests(cells, write.inserts, write.deletes, write.appends, ids, table_ids, write.marks)
+        for new_page in write.new_pages:
             requests += page_requests(ids[new_page.page.title], new_page)
-        for changed in menus:
+        for changed in write.menus:
             title = changed.page.title
             requests += menu_requests(ids[title], table_ids.get(title), changed)
-        requests += layout_requests(layout, ids)
+        requests += layout_requests(write.layout, ids)
         try:
             self._execute(self._api.spreadsheets().batchUpdate(
                 spreadsheetId=self._bound_id(), body={"requests": requests},
