@@ -24,6 +24,7 @@ from core.models import Headcount, Project
 from core.publish_log import PublishAction, PublishRecord
 from services.catalog_service import PendingRegistration
 from test_catalog_overview_page import OverviewPageTestCase
+from test_catalog_link import records
 from test_catalog_service import add_row
 
 # 兩頁的欄，依看到的順序（#175 的定案；編號藏在主要那一欄後面）
@@ -440,6 +441,25 @@ class TestLayout(OtherPagesTestCase):
         self.assertEqual(self.google.sheets.visible_tabs()[:5], VISIBLE)
         self.assertEqual(self.google.sheets.visible_tabs()[5:], ["選曲草稿"])
         self.assertFalse(self.google.sheets.is_warned("選曲草稿"))
+
+    def test_a_renamed_page_gets_its_name_back_and_nothing_typed_on_it_is_lost(self):
+        self.catalog.open_with(lambda: None)
+        self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, "E2", "藝文中心")
+        self.google.sheets.rename_tab(SHEET_PERFORMANCES_PAGE, "演出紀錄（115）")
+        self.google.sheets.move_tab("演出紀錄（115）", 4)
+        self.assertIsNone(self.catalog.open_with(lambda: None).error)
+        self.assertEqual(self.google.sheets.visible_tabs()[:3], [SHEET_OVERVIEW, SHEET_PARTS_PAGE, SHEET_PERFORMANCES_PAGE])
+        self.assertNotIn("演出紀錄（115）", self.google.sheets.tabs())
+        self.assertEqual(records(self.google, SHEET_PERFORMANCES)[0]["venue"], "藝文中心")
+        writes = len(self.google.sheets.writes)
+        self.catalog.open_with(lambda: None)
+        self.assertEqual(len(self.google.sheets.writes), writes)
+
+    def test_another_write_gives_a_renamed_page_its_name_back_too(self):
+        self.catalog.open_with(lambda: None)
+        self.google.sheets.rename_tab(SHEET_OVERVIEW, "總表")
+        self.catalog.update_piece("p1", {"notes": "適合迎新"})
+        self.assertIn("適合迎新", self.google.sheets.rows(SHEET_OVERVIEW)[1])
 
     def test_an_older_version_still_reads_and_writes_the_hidden_sheets(self):
         self.catalog.tidy_on_open()

@@ -137,6 +137,11 @@ def layout_requests(change: LayoutChange, sheet_ids: Mapping[str, int]) -> List[
     return requests + [_sheet_properties(sheet_ids[sheet], index=index) for index, sheet in enumerate(change.order)]
 
 
+def rename_request(sheet_id: int, title: str) -> dict:
+    """把工作表改名"""
+    return _sheet_properties(sheet_id, title=title)
+
+
 def _sheet_properties(sheet_id: int, **properties: object) -> dict:
     """改一張工作表的幾項性質"""
     return {"updateSheetProperties": {

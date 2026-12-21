@@ -15,7 +15,7 @@
     listing = drive.list_files("'root' in parents and trashed = false")
 """
 from dataclasses import dataclass
-from typing import List, Mapping, Protocol, Sequence, Tuple, Union
+from typing import List, Mapping, Optional, Protocol, Sequence, Tuple, Union
 
 from core.catalog_layout import LayoutChange, SheetState
 from core.catalog_models import DriveFile, DriveListing, DriveRevision
@@ -120,11 +120,12 @@ class SheetsPort(Protocol):
         self, data: Sequence[CellWrite], appends: Sequence[RowAppend] = (), deletes: Sequence[RowDelete] = (),
         new_sheets: Sequence[NewSheet] = (), inserts: Sequence[RowInsert] = (), new_pages: Sequence[NewPage] = (),
         menus: Sequence[PageMenus] = (), layout: LayoutChange = LayoutChange(), marks: Sequence[CellMark] = (),
+        renames: Optional[Mapping[str, str]] = None,
     ) -> None:
         """一次建立工作表、改多個範圍與底色、插入與刪掉列，在幾張工作表最後一列有內容的列之後新增列，並隱藏與排列工作表
         （一個請求，全成或全不成），值一律當成純文字
 
-        先建 new_sheets，之後的改動就能寫進它們。列號都以送出前的為準：先寫 data 與 marks，再做 inserts 與 deletes
+        先改 renames 的名稱，其他改動都寫改了之後的；再建 new_sheets，之後的改動就能寫進它們。列號都以送出前的為準：先寫 data 與 marks，再做 inserts 與 deletes
         （插入的列不承襲旁邊那列的紅底），
         然後接 appends（所以新工作表的標題列在新列之前），最後是 new_pages 的內容、menus 與 layout。新列由 Google
         接在寫入那一刻的最後一列之後，讀與寫之間別人新增的列不會被蓋掉，工作表的列數不夠時也會跟著變長。
@@ -141,6 +142,7 @@ class SheetsPort(Protocol):
             menus: 要重設選單的頁；表格被人拿掉的頁不設固定的選項
             layout: 要隱藏、設編輯警告與重排的工作表
             marks: 要標紅底或恢復底色的格子
+            renames: 要改名的工作表：現在的名稱 → 新的名稱
 
         Raises:
             CatalogError: 寫入失敗，什麼都沒改；要建立的工作表已有同名的也是
@@ -159,7 +161,7 @@ class SheetsPort(Protocol):
         """
 
     def sheet_states(self) -> List[SheetState]:
-        """同 sheet_titles，連同每張工作表是不是隱藏的、設了編輯警告沒有
+        """同 sheet_titles，連同每張工作表是不是隱藏的、設了編輯警告沒有、表格叫什麼
 
         Raises:
             CatalogError: 讀取失敗

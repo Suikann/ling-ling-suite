@@ -35,7 +35,7 @@ from services.catalog_service import CatalogService
 from services.google_auth_service import GoogleAuthService, LoginReason
 from services.sheet_requests import (
     SHEET_WARNING, PlacedCells, add_page_request, add_sheet_requests, is_plain, layout_requests, menu_requests, page_requests,
-    write_requests,
+    rename_request, write_requests,
 )
 
 if TYPE_CHECKING:
@@ -71,7 +71,7 @@ _LINKED_FIELDS = (
 )
 # 列出工作表時要的欄位
 _SHEET_FIELDS = (
-    "sheets(properties(sheetId,title,hidden),tables(tableId,range),protectedRanges(range,description))"
+    "sheets(properties(sheetId,title,hidden),tables(tableId,name,range),protectedRanges(range,description))"
 )
 
 
@@ -211,6 +211,7 @@ class GoogleSheets(_Gateway):
         self, data: Sequence[CellWrite], appends: Sequence[RowAppend] = (), deletes: Sequence[RowDelete] = (),
         new_sheets: Sequence[NewSheet] = (), inserts: Sequence[RowInsert] = (), new_pages: Sequence[NewPage] = (),
         menus: Sequence[PageMenus] = (), layout: LayoutChange = LayoutChange(), marks: Sequence[CellMark] = (),
+        renames: Optional[Mapping[str, str]] = None,
     ) -> None:
         """一次建立工作表、改多個範圍、插入與刪除列、新增列、隱藏與排列工作表：只改純文字的格子時是 values.batchUpdate（RAW）；其餘是一個
         spreadsheets.batchUpdate（services/sheet_requests.py），新工作表的 sheetId 自己挑還沒用過的，後面的改動才指得到
@@ -218,7 +219,8 @@ class GoogleSheets(_Gateway):
         sheetId 與表格的 ID 取自之前讀到或建立的工作表；有沒見過的工作表時先讀一次。寫入失敗時忘掉記下的，
         工作表被人刪掉重建過時，重送就會讀到新的。
         """
-        others = appends or deletes or new_sheets or inserts or new_pages or menus or marks or layout.changed
+        renames = renames or {}
+        others = renames or appends or deletes or new_sheets or inserts or new_pages or menus or marks or layout.changed
         if not others and all(is_plain(rows) for _, rows in data):
             self._execute(self._api.spreadsheets().values().batchUpdate(
                 spreadsheetId=self._bound_id(),
@@ -229,20 +231,23 @@ class GoogleSheets(_Gateway):
         created = [sheet.title for sheet in new_sheets] + [new_page.page.title for new_page in new_pages]
         touched = {sheet for sheet, *_ in (*cells, *appends, *deletes, *inserts, *marks)}
         touched |= {*layout.hide, *layout.warn, *layout.order, *(changed.page.title for changed in menus)}
-        ids = self._ids_of(touched - set(created))
+        now = {title: old for old, title in renames.items()}
+        known = self._ids_of({now.get(title, title) for title in touched - set(created)} | set(renames))
+        ids = {renames.get(title, title): sheet_id for title, sheet_id in known.items()}
+        table_ids = {renames.get(title, title): table_id for title, table_id in self._table_ids.items()}
         unused = (number for number in itertools.count() if number not in self._sheet_ids.values())
         new_ids = dict(zip(created, unused))
         ids.update(new_ids)
-        requests: List[dict] = []
+        requests: List[dict] = [rename_request(ids[title], title) for title in renames.values()]
         for sheet in new_sheets:
             requests += add_sheet_requests(ids[sheet.title], sheet)
         requests += [add_page_request(ids[new_page.page.title], new_page) for new_page in new_pages]
-        requests += write_requests(cells, inserts, deletes, appends, ids, self._table_ids, marks)
+        requests += write_requests(cells, inserts, deletes, appends, ids, table_ids, marks)
         for new_page in new_pages:
             requests += page_requests(ids[new_page.page.title], new_page)
         for changed in menus:
             title = changed.page.title
-            requests += menu_requests(ids[title], self._table_ids.get(title), changed)
+            requests += menu_requests(ids[title], table_ids.get(title), changed)
         requests += layout_requests(layout, ids)
         try:
             self._execute(self._api.spreadsheets().batchUpdate(
@@ -251,7 +256,10 @@ class GoogleSheets(_Gateway):
         except CatalogError:
             self._sheet_ids, self._table_ids = {}, {}
             raise
-        self._sheet_ids.update(new_ids)
+        self._sheet_ids = {
+            **{title: sheet_id for title, sheet_id in self._sheet_ids.items() if title not in renames}, **ids,
+        }
+        self._table_ids = table_ids
 
     def _ids_of(self, sheets: Collection[str]) -> Dict[str, int]:
         """這幾張工作表的 sheetId；有沒記下的（或一張都還沒記下）時先讀一次，試算表裡沒有的丟出 CatalogError"""
@@ -272,15 +280,17 @@ class GoogleSheets(_Gateway):
         properties = [sheet.get("properties", {}) for sheet in response.get("sheets", [])]
         self._sheet_ids = {p["title"]: p["sheetId"] for p in properties if "title" in p and "sheetId" in p}
         # 只認從第一列開始的表格，人在旁邊另外加的不算
-        self._table_ids = {
-            sheet["properties"]["title"]: table["tableId"]
+        tables = {
+            sheet["properties"]["title"]: table
             for sheet in response.get("sheets", []) for table in sheet.get("tables", [])
             if not table.get("range", {}).get("startRowIndex") and not table.get("range", {}).get("startColumnIndex")
         }
+        self._table_ids = {title: table["tableId"] for title, table in tables.items()}
         return [
             SheetState(
                 sheet.get("properties", {}).get("title", ""), bool(sheet.get("properties", {}).get("hidden", False)),
                 any(_covers_sheet(protected) for protected in sheet.get("protectedRanges", [])),
+                tables.get(sheet.get("properties", {}).get("title", ""), {}).get("name", ""),
             )
             for sheet in response.get("sheets", [])
         ]

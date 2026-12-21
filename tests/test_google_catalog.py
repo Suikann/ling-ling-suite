@@ -315,7 +315,7 @@ class TestSheetsRequests(unittest.TestCase):
     def test_appending_to_a_sheet_whose_id_is_not_known_asks_for_the_ids_first(self):
         http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 4, "title": "存入紀錄"}}]}), ok({})])
         GoogleSheets("sheet-1", http=http).write_cells([], [("存入紀錄", [["r1"]])])
-        self.assertEqual(sent_query(http, 0)["fields"], ["sheets(properties(sheetId,title,hidden),tables(tableId,range),protectedRanges(range,description))"])
+        self.assertEqual(sent_query(http, 0)["fields"], ["sheets(properties(sheetId,title,hidden),tables(tableId,name,range),protectedRanges(range,description))"])
         self.assertEqual(sent_body(http, 1)["requests"][0]["appendCells"]["sheetId"], 4)
 
     def test_writing_to_a_sheet_that_does_not_exist_is_a_catalog_error_and_writes_nothing(self):
@@ -399,6 +399,21 @@ class TestSheetsRequests(unittest.TestCase):
             SheetState("曲目", hidden=True, warned=True), SheetState("演出"), SheetState("時長"),
         ])
         self.assertEqual(len(http.request_sequence), 1)
+
+    def test_a_renamed_page_is_known_by_its_table_and_renamed_before_it_is_written_to(self):
+        table = {"tableId": "t-5", "name": "演出", "range": {"endRowIndex": 9}}
+        http = HttpMockSequence([
+            ok({"sheets": [{"properties": {"sheetId": 5, "title": "演出紀錄（115）"}, "tables": [table]}]}), ok({}), ok({}),
+        ])
+        sheets = GoogleSheets("sheet-1", http=http)
+        self.assertEqual(sheets.sheet_states(), [SheetState("演出紀錄（115）", table="演出")])
+        sheets.write_cells([], [("演出", [["2026-12-11"]])], renames={"演出紀錄（115）": "演出"})
+        rename, append = sent_body(http, 1)["requests"]
+        self.assertEqual(rename, {"updateSheetProperties": {"properties": {"sheetId": 5, "title": "演出"}, "fields": "title"}})
+        self.assertEqual((append["appendCells"]["sheetId"], append["appendCells"]["tableId"]), (5, "t-5"))
+        # 之後以新的名稱找得到，不必再問
+        sheets.write_cells([], [("演出", [["2026-12-12"]])])
+        self.assertEqual(sent_body(http, 2)["requests"][0]["appendCells"]["tableId"], "t-5")
 
     def test_the_menus_of_a_page_are_set_again(self):
         http = HttpMockSequence([
@@ -517,7 +532,7 @@ class TestSheetsRequests(unittest.TestCase):
         self.assertEqual(titles, ["曲目", "社團設定"])
         self.assertEqual(len(http.request_sequence), 1)
         self.assertIn("/spreadsheets/sheet-1?", http.request_sequence[0][0])
-        self.assertEqual(sent_query(http, 0)["fields"], ["sheets(properties(sheetId,title,hidden),tables(tableId,range),protectedRanges(range,description))"])
+        self.assertEqual(sent_query(http, 0)["fields"], ["sheets(properties(sheetId,title,hidden),tables(tableId,name,range),protectedRanges(range,description))"])
 
     def test_creates_a_spreadsheet_with_its_first_rows_and_header_rows_frozen_in_one_request(self):
         http = HttpMockSequence([ok({"spreadsheetId": "new-1"})])

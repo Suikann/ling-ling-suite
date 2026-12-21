@@ -34,7 +34,7 @@ plan 可以在好幾張工作表改格子、清空列、刪列與新增列，缺
     composer_id, report = written.value, written.report
 """
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, Generic, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
 
 from core.catalog_constants import (
@@ -44,7 +44,7 @@ from core.catalog_constants import (
 from core.catalog_decisions import Picked
 from core.catalog_errors import CatalogError
 from core.catalog_headers import header_locale, header_row, tables_locale
-from core.catalog_layout import LayoutChange, SheetState, is_internal, layout_change
+from core.catalog_layout import LayoutChange, SheetState, is_internal, layout_change, renamed_pages
 from core.catalog_models import DriveFile
 from core.catalog_numbering import require_numbered
 from core.catalog_page_compare import PageChanges, PageReading, PageRecord
@@ -328,6 +328,8 @@ class _PageUpdates:
         self.new_pages: List[NewPage] = []
         self.menus: List[PageMenus] = []
         self.layout = LayoutChange()
+        # 被人改了名稱、要改回來的頁：現在的名稱 → 原本的名稱
+        self.renames: Mapping[str, str] = {}
 
     def take_in(
         self, batch: CatalogBatch, look_up: Callable[[str], Optional[DriveFile]], drive_ids: Callable[[int], List[str]],
@@ -576,6 +578,9 @@ class CatalogWriter:
         wanted = {**reads, **optional}
         feeds_pages = open_pages or not set(PAGE_SOURCES).isdisjoint(wanted)
         sheets = self._sheets.sheet_states() if optional or feeds_pages else []
+        # 頁的名稱被改掉時照現在的名稱讀，寫入時一起改回來；之後都當成已經改好了
+        renames = renamed_pages(sheets) if feeds_pages else {}
+        sheets = [replace(sheet, title=renames.get(sheet.title, sheet.title)) for sheet in sheets]
         titles = {sheet.title for sheet in sheets} if optional or feeds_pages else set(wanted)
         absent = set(optional) - titles
         shown: List[Page] = []
@@ -597,15 +602,20 @@ class CatalogWriter:
         reference = {SHEET_PIECES: HEADER} if SHEET_PIECES in titles and SHEET_PIECES not in wanted else {}
         if shown:
             # 頁跟程式用的工作表在同一個請求裡讀，比對的才是同一刻的內容
-            read = self._read_linked({**present, **{page.title: WHOLE for page in shown}})
-            grids = {page.title: read.pop(page.title) for page in shown}
+            now = {title: old for old, title in renames.items()}
+            read = self._read_linked({**present, **{now.get(page.title, page.title): WHOLE for page in shown}})
+            grids = {page.title: read.pop(now.get(page.title, page.title)) for page in shown}
             tables = {sheet: [[cell.text for cell in row] for row in rows] for sheet, rows in read.items()}
         else:
             grids = {}
             tables = self._read_tables({**present, **reference}, self._sheets.read_ranges)
         locale = tables_locale(tables) or LOCALE_EN
         batch = CatalogBatch({sheet: tables[sheet] for sheet in present}, absent, locale, self._new_id)
-        return batch, _PageUpdates(batch, grids, missing, sheets if open_pages else None) if shown or missing else None
+        if not (shown or missing):
+            return batch, None
+        pages = _PageUpdates(batch, grids, missing, sheets if open_pages else None)
+        pages.renames = renames
+        return batch, pages
 
     def _read_linked(self, columns: Mapping[str, str]) -> Dict[str, List[List[LinkedText]]]:
         """同 _read_tables，連同每一格的連結"""
@@ -644,12 +654,12 @@ class CatalogWriter:
             (sheet_range(sheet, f"{column_letter(column)}{row}"), [values]) for sheet, row, column, values in batch._cells
         ] + pages.cells
         rows = pages.inserts or pages.deletes or pages.appends or pages.new_pages
-        if not (batch.changed or cells or rows or pages.marks or pages.menus or pages.layout.changed):
+        if not (batch.changed or cells or rows or pages.marks or pages.menus or pages.layout.changed or pages.renames):
             return
         self._sheets.write_cells(
             cells, [(sheet, rows) for sheet, rows in batch.new_rows().items() if rows] + pages.appends,
             batch._deletes + pages.deletes,
             # 程式用的一建立就隱藏
             [NewSheet(sheet, hidden=is_internal(sheet)) for sheet in batch.created], pages.inserts, pages.new_pages,
-            pages.menus, pages.layout, pages.marks,
+            pages.menus, pages.layout, pages.marks, pages.renames,
         )

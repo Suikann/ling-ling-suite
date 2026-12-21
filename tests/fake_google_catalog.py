@@ -212,6 +212,8 @@ class FakeSheets:
         self._warned: Set[str] = set()
         # 給人看的頁：建立時的樣子，與表格現在到第幾列（含欄名列）
         self._pages: Dict[str, NewPage] = {}
+        # 有表格的工作表 → 表格的名稱：整份試算表裡不能重複，工作表改名時不跟著變
+        self._tables: Dict[str, str] = {}
         self._table_ends: Dict[str, int] = {}
         # 每次 write_cells 送出的（範圍，值），依送出順序；接在最後的新列記成（工作表的 A:A，那幾列）；
         # 刪掉的列記成（工作表的那一列，沒有值）；失敗的請求不記
@@ -232,6 +234,7 @@ class FakeSheets:
         """拿掉一張工作表（例如還沒有這張工作表的舊譜庫）"""
         self._tabs.pop(title)
         self._pages.pop(title, None)
+        self._tables.pop(title, None)
         self._table_ends.pop(title, None)
         self._hidden.discard(title)
         self._warned.discard(title)
@@ -240,6 +243,17 @@ class FakeSheets:
             name for name, new_page in self._pages.items()
             if any(column.menu and column.menu[0] == title for column in new_page.page.columns)
         )
+
+    def rename_tab(self, title: str, name: str) -> None:
+        """人把工作表改名：內容、表格（名稱照舊）、格式與選單都跟著"""
+        self._tabs = {name if tab == title else tab: rows for tab, rows in self._tabs.items()}
+        for kept in (self._pages, self._table_ends, self._tables):
+            if title in kept:
+                kept[name] = kept.pop(title)
+        for marked in (self._hidden, self._warned, self._lost_menus):
+            if title in marked:
+                marked.remove(title)
+                marked.add(name)
 
     def rows(self, title: str) -> List[List[str]]:
         """工作表目前的內容（含標題列；去掉結尾的空格與空列）"""
@@ -390,7 +404,7 @@ class FakeSheets:
         self, data: Sequence[tuple], appends: Sequence[tuple] = (), deletes: Sequence[Tuple[str, int]] = (),
         new_sheets: Sequence[NewSheet] = (), inserts: Sequence[tuple] = (), new_pages: Sequence[NewPage] = (),
         menus: Sequence[PageMenus] = (), layout: LayoutChange = LayoutChange(),
-        marks: Sequence[Tuple[str, int, int, bool]] = (),
+        marks: Sequence[Tuple[str, int, int, bool]] = (), renames: Optional[Mapping[str, str]] = None,
     ) -> None:
         """一次建立工作表（已有同名的時失敗）、改多個範圍、插入與刪掉列（列號都以送出前的為準），再把新列接在各工作表
         最後一列有內容的列之後（有表格的填進表格的第一個空白列，沒有空白列時表格變長），並重設選單、隱藏與排列工作表，
@@ -403,6 +417,11 @@ class FakeSheets:
         def handle():
             """寫入：先確認每張工作表都在，才逐格寫、由下往上刪列、接上新列"""
             self._another_computer_writes()
+            for title, name in (renames or {}).items():
+                if name in self._tabs:
+                    raise CatalogError(CatalogErrorKind.OTHER, f"A sheet with the name \"{name}\" already exists.")
+                self._tab(title)
+                self.rename_tab(title, name)
             targets = [(_parse_range(text), values) for text, values in data]
             created = [sheet.title for sheet in new_sheets] + [new_page.page.title for new_page in new_pages]
             for title in created:
@@ -488,6 +507,9 @@ class FakeSheets:
     def _add_page(self, new_page: NewPage) -> None:
         """建立一頁給人看的工作表：排在指定的位置，表格至少有一列資料"""
         title = new_page.page.title
+        if title in self._tables.values():
+            raise CatalogError(CatalogErrorKind.OTHER, f"A table with the name \"{title}\" already exists.")
+        self._tables[title] = title
         rows = [[_stored(cell) for cell in row] for row in (new_page.header, *new_page.rows)]
         tabs = list(self._tabs.items())
         tabs.insert(new_page.index, (title, rows))
@@ -500,9 +522,9 @@ class FakeSheets:
         return self._google.request(lambda: list(self._tabs), "sheets")
 
     def sheet_states(self) -> List[SheetState]:
-        """列出所有工作表，連同是不是隱藏的、設了編輯警告沒有"""
+        """列出所有工作表，連同是不是隱藏的、設了編輯警告沒有、表格叫什麼"""
         return self._google.request(lambda: [
-            SheetState(title, title in self._hidden, title in self._warned) for title in self._tabs
+            SheetState(title, title in self._hidden, title in self._warned, self._tables.get(title, "")) for title in self._tabs
         ], "sheets")
 
     def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[Sequence[str]]]) -> str:
@@ -511,7 +533,7 @@ class FakeSheets:
             """換成新試算表的工作表，並在 Drive 根資料夾放一個試算表檔"""
             self._tabs = {name: [[str(value) for value in row] for row in rows] for name, rows in sheets.items()}
             self._frozen = {name: 1 for name in sheets}
-            self._hidden, self._warned, self._pages, self._table_ends = set(), set(), {}, {}
+            self._hidden, self._warned, self._pages, self._table_ends, self._tables = set(), set(), {}, {}, {}
             return self._google.drive.add_file(title, ROOT, b"", DRIVE_SPREADSHEET_MIME)
         return self._google.request(handle, "sheets")
 

@@ -186,6 +186,7 @@ Anything starting with `=` or `+` becomes a formula, which Ling Ling doesn't tak
 - **The three gray columns**: "Instrumentation", "Missing Parts" and "Last Performed" on 曲目總覽 are worked out by Ling Ling. Whatever you type there is changed back, and after you change a headcount or register a part they only update the next time Ling Ling opens the catalog
 - **What is changed in Ling Ling**: movement names ("Movement Management" in the catalog window), publisher and year ("Edition Management"), the duration of a single movement (the project group linked to that movement) and the order of the voices. The title, edition and movement of an existing row on 編制與分譜 can't be changed there either
 - **Columns**: don't move, insert or delete whole columns, or that sheet won't be taken in
+- **Sheet names**: if you rename one of the first three sheets, Ling Ling changes the name back the next time it writes; the contents stay
 
 ### When you open Ling Ling again
 
