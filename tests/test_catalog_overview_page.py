@@ -82,7 +82,7 @@ class TestAddedOnOpen(OverviewPageTestCase):
 
     def test_opening_a_catalog_without_the_page_puts_it_in_front_with_a_row_for_the_edition(self):
         self.add_moon()
-        self.assertIsNone(self.catalog.tidy_on_open())
+        self.assertIsNone(self.catalog.open_with(lambda: None).error)
         self.assertEqual(self.google.sheets.tabs()[0], SHEET_OVERVIEW)
         self.assertEqual(self.page(), [dict(zip(COLUMNS, [
             "花好月圓", "e1", "黃貽鈞", "彭修文", "", "", "合奏", "3", "4:30", "曲笛×2、琵琶、中阮×2、二胡 I×6-8",
@@ -93,7 +93,7 @@ class TestAddedOnOpen(OverviewPageTestCase):
     def test_adding_the_page_leaves_every_other_sheet_as_it_was(self):
         self.add_moon()
         before = {title: self.google.sheets.rows(title) for title in self.google.sheets.tabs()}
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         after = {title: self.google.sheets.rows(title) for title in self.google.sheets.tabs()}
         self.assertEqual({title: after[title] for title in before}, before)
         self.assertEqual(set(after) - set(before), {*(page.title for page in PAGES), SHEET_PAGE_RECORD, SHEET_MENU})
@@ -103,17 +103,17 @@ class TestAddedOnOpen(OverviewPageTestCase):
         self.add_moon()
         before = {title: self.google.sheets.rows(title) for title in self.google.sheets.tabs()}
         self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE)
-        self.assertIs(self.catalog.tidy_on_open().kind, CatalogErrorKind.OFFLINE)
+        self.assertIs(self.catalog.open_with(lambda: None).error.kind, CatalogErrorKind.OFFLINE)
         self.assertEqual({title: self.google.sheets.rows(title) for title in self.google.sheets.tabs()}, before)
-        self.assertIsNone(self.catalog.tidy_on_open())
+        self.assertIsNone(self.catalog.open_with(lambda: None).error)
         self.assertEqual(self.column("曲名"), ["花好月圓"])
 
     def test_opening_again_after_the_response_was_lost_writes_nothing_more(self):
         self.add_moon()
         self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE, applied=True)
-        self.assertIs(self.catalog.tidy_on_open().kind, CatalogErrorKind.OFFLINE)
+        self.assertIs(self.catalog.open_with(lambda: None).error.kind, CatalogErrorKind.OFFLINE)
         writes = len(self.google.sheets.writes)
-        self.assertIsNone(self.catalog.tidy_on_open())
+        self.assertIsNone(self.catalog.open_with(lambda: None).error)
         self.assertEqual(len(self.google.sheets.writes), writes)
         self.assertEqual(self.column("曲名"), ["花好月圓"])
 
@@ -125,7 +125,7 @@ class TestAddedOnOpen(OverviewPageTestCase):
                 add_row(self.google, SHEET_PIECES, id=f"x{n}", title=f"曲{n}")
                 add_row(self.google, SHEET_EDITIONS, id=f"y{n}", piece_id=f"x{n}")
             before = self.google.requests
-            self.catalog.tidy_on_open()
+            self.catalog.open_with(lambda: None).error
             self.assertEqual(len(self.page()), size)
             counts.append(self.google.requests - before)
         # 列出工作表名稱、讀取、寫入各一次
@@ -133,13 +133,13 @@ class TestAddedOnOpen(OverviewPageTestCase):
 
     def test_pieces_added_by_hand_get_their_id_and_their_row_in_the_same_request(self):
         add_row(self.google, SHEET_PIECES, title="將軍令", composer_id="新作曲家")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         piece_id = self.google.sheets.rows(SHEET_PIECES)[1][0]
         self.assertEqual([(row["曲名"], row["編號"], row["作曲家"]) for row in self.page()], [("將軍令", piece_id, "新作曲家")])
         self.assertEqual(len(self.google.sheets.writes), 2)
 
     def test_a_catalog_without_pieces_gets_an_empty_page_that_the_first_piece_fills(self):
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.page(), [])
         self.catalog.add_rows(self.catalog.new_rows(SHEET_PIECES, [{"title": "將軍令"}]))
         self.assertEqual(self.column("曲名"), ["將軍令"])
@@ -147,15 +147,15 @@ class TestAddedOnOpen(OverviewPageTestCase):
 
     def test_deleting_the_page_brings_it_back_on_the_next_open(self):
         self.add_moon()
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.google.sheets.delete_tab(SHEET_OVERVIEW)
         self.catalog.update_piece("p1", {"title": "花好月圓夜"})
         self.assertNotIn(SHEET_OVERVIEW, self.google.sheets.tabs())
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual((self.google.sheets.tabs()[0], self.column("曲名")), (SHEET_OVERVIEW, ["花好月圓夜"]))
 
     def test_blank_cells_that_are_still_to_be_filled_are_marked(self):
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         columns = self.google.sheets.page(SHEET_OVERVIEW).page.columns
         self.assertEqual([c.names[0] for c in columns if c.needed], ["作曲家", "曲種", "難度", "時長"])
         self.assertEqual([c.names[0] for c in columns if c.computed], ["編制", "缺譜", "上次演出"])
@@ -171,7 +171,7 @@ class TestRows(OverviewPageTestCase):
         add_row(self.google, SHEET_PIECES, id="p3", title="牧歌")
         add_row(self.google, SHEET_EDITIONS, id="e2", piece_id="p2")
         add_row(self.google, SHEET_EDITIONS, id="e3", piece_id="p1", edition_label="乙出版社版")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual([(row["曲名"], row["版本"], row["編號"]) for row in self.page()], [
             ("展覽會之畫", "甲出版社版", "e1"), ("展覽會之畫", "乙出版社版", "e3"), ("夜行船", "", "e2"), ("牧歌", "", "p3"),
         ])
@@ -182,7 +182,7 @@ class TestRows(OverviewPageTestCase):
         for edition, voice in (("e1", "Flute"), ("e2", "Oboe")):
             add_row(self.google, SHEET_EDITIONS, id=edition, piece_id="p1", edition_label=edition)
             add_row(self.google, SHEET_PARTS, id=f"t-{edition}", edition_id=edition, instrument_name=voice)
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.column("編制"), ["Flute", "Oboe"])
 
     def test_only_the_movements_have_a_duration(self):
@@ -190,7 +190,7 @@ class TestRows(OverviewPageTestCase):
         for movement, seconds in (("m1", "150"), ("m2", "120")):
             add_row(self.google, SHEET_MOVEMENTS, id=movement, piece_id="p1", name=movement)
             add_row(self.google, SHEET_DURATIONS, id=f"d-{movement}", piece_id="p1", movement_id=movement, seconds=seconds)
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.column("時長"), ["4:30"])
 
 
@@ -212,7 +212,7 @@ class TestMissingParts(OverviewPageTestCase):
 
     def missing(self) -> str:
         """打開譜庫後，這一列的缺譜"""
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         return self.column("缺譜")[0]
 
     def test_everything_is_there(self):
@@ -257,7 +257,7 @@ class TestUpdatedWithEveryWrite(OverviewPageTestCase):
         self.root = self.google.drive.add_folder("譜庫")
         self.scores = self.catalog.scores_folder(self.root)
         self.add_moon()
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
 
     def cells_written(self, write) -> list:
         """執行 write，回傳它寫進曲目總覽的範圍；一定在一次寫入裡"""
@@ -360,7 +360,7 @@ class TestUpdatedWithEveryWrite(OverviewPageTestCase):
     def test_a_write_that_changes_nothing_sends_nothing(self):
         writes = len(self.google.sheets.writes)
         self.catalog.set_piece_duration("p1", 270, "me@example.com")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(len(self.google.sheets.writes), writes)
 
     def test_a_failed_write_leaves_the_page_and_the_catalog_alone(self):
@@ -382,7 +382,7 @@ class TestUpdatedWithEveryWrite(OverviewPageTestCase):
         for size in (0, 200):
             for n in range(size):
                 add_row(self.google, SHEET_PIECES, id=f"x{n}", title=f"曲{n}")
-            self.catalog.tidy_on_open()
+            self.catalog.open_with(lambda: None).error
             before = self.google.sheets_requests
             self.catalog.update_record(SHEET_PIECES, "p1", {"notes": f"第 {size} 次"})
             counts.append(self.google.sheets_requests - before)
@@ -391,7 +391,7 @@ class TestUpdatedWithEveryWrite(OverviewPageTestCase):
 
     def test_what_an_older_version_wrote_shows_up_on_the_next_open(self):
         self.google.sheets.set_cell(SHEET_PIECES, "J2", "5")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.column("難度"), ["5"])
 
     def test_changing_the_header_language_changes_the_page_too(self):
@@ -413,7 +413,7 @@ class TestWhatPeopleDidOnThePage(OverviewPageTestCase):
         for piece_id, title, level in (("p2", "山村組曲", "4"), ("p3", "望月", "1")):
             add_row(self.google, SHEET_PIECES, id=piece_id, title=title, difficulty_level=level)
             add_row(self.google, SHEET_EDITIONS, id=f"e-{piece_id}", piece_id=piece_id, drive_folder_id=f"folder-{piece_id}")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
 
     def row(self, edition_id: str) -> dict:
         """頁上編號是 edition_id 的那一列"""
@@ -483,7 +483,7 @@ class TestWhatPeopleDidOnThePage(OverviewPageTestCase):
     def test_a_row_a_person_deleted_is_not_put_back(self):
         self.google.sheets.remove_row(SHEET_OVERVIEW, 3)
         self.catalog.update_piece("p2", {"notes": "改備註"})
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.column("曲名"), ["花好月圓", "望月"])
         records = self.google.sheets.rows(SHEET_PAGE_RECORD)[1:]
         self.assertEqual([row[0] for row in records if row[1] == SHEET_OVERVIEW], ["e1", "e-p2", "e-p3"])

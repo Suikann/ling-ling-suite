@@ -469,7 +469,7 @@ class TestFailures(NewRowsTestCase):
     def test_two_windows_reading_at_the_same_time_register_it_once(self):
         self.add(曲名="步步高")
         other = CatalogService(self.google.sheets, self.google.drive)
-        meanwhile = threading.Thread(target=other.tidy_on_open)
+        meanwhile = threading.Thread(target=other.open_with, args=(lambda: None,))
 
         def open_the_other() -> None:
             """這邊讀好、還沒寫的時候，另一個視窗也打開"""

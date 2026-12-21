@@ -60,7 +60,7 @@ class TestPartsPage(OtherPagesTestCase):
     def test_each_voice_and_the_score_have_a_row_with_headcount_and_link(self):
         self.add_moon()
         self.google.sheets.set_cell(SHEET_PARTS, "I3", "可用新笛代替")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.google.sheets.tabs()[1], SHEET_PARTS_PAGE)
         self.assertEqual(self.parts("曲名", "版本", "樂章", "聲部", "人數", "分譜", "備註"), [
             ("花好月圓", "", "", "總譜", "", "開啟總譜", ""),
@@ -75,7 +75,7 @@ class TestPartsPage(OtherPagesTestCase):
 
     def test_every_movement_lists_its_own_voices_and_score_in_order(self):
         self.catalog_with_movements()
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.parts("曲名", "版本", "樂章", "聲部", "分譜"), [
             ("山村組曲", "甲版", "1 晨霧", "總譜", "開啟總譜"), ("山村組曲", "甲版", "1 晨霧", "曲笛", ""),
             ("山村組曲", "甲版", "2 市集", "總譜", ""), ("山村組曲", "甲版", "2 市集", "琵琶", ""),
@@ -121,7 +121,7 @@ class TestPerformancesPage(OtherPagesTestCase):
         self.perform(
             "s1", "p1", "2026-12-11", "2", edition_id="e2", venue="藝文中心", conductor="周指揮", ensemble="聯合樂團", notes="安可",
         )
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.google.sheets.tabs()[2], SHEET_PERFORMANCES_PAGE)
         self.assertEqual(self.performances(*PERFORMANCES_COLUMNS), [
             ("2026-12-11", "s1", "展覽會之畫", "乙出版社版", "藝文中心", "周指揮", "聯合樂團", "已演出", "2", "安可"),
@@ -132,13 +132,13 @@ class TestPerformancesPage(OtherPagesTestCase):
         self.perform("s2", "p1", "2026-12-11", "10")
         self.perform("s3", "p2", "2026-12-11", "2")
         self.perform("s4", "p2", "2026-06-06", "1")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual([row for row, in self.performances("編號")], ["s4", "s3", "s2", "s1"])
 
     def test_the_status_is_written_in_the_language_of_the_catalog(self):
         for number, status in enumerate(["planned", "rehearsing", "performed", "cancelled", "改期", ""], start=1):
             self.perform(f"s{number}", "p1", "2026-12-11", str(number), status)
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual([row for row, in self.performances("狀態")], ["已規劃", "排練中", "已演出", "已取消", "改期", ""])
         self.assertEqual(self.google.sheets.choices(SHEET_PERFORMANCES_PAGE, "狀態"), ["已規劃", "排練中", "已演出", "已取消"])
         self.catalog.set_header_locale("en")
@@ -151,7 +151,7 @@ class TestPerformancesPage(OtherPagesTestCase):
     def test_a_new_performance_goes_last_even_when_its_piece_was_played_before(self):
         self.perform("s1", "p1", "2026-06-06", "1")
         self.perform("s2", "p2", "2026-06-06", "2")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.catalog.add_rows(self.catalog.new_rows(SHEET_PERFORMANCES, [
             {"piece_id": "p1", "performance_date": "2026-12-11", "status": "planned"},
         ]))
@@ -179,7 +179,7 @@ class TestPieceMenu(OtherPagesTestCase):
 
     def test_the_hidden_menu_lists_what_each_piece_is_called_and_namesakes_differ(self):
         self.namesakes()
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertTrue(self.google.sheets.is_hidden(SHEET_MENU))
         self.assertEqual(self.menu(), [
             ("p1", "花好月圓（黃貽鈞，彭修文 編曲）"), ("p2", "花好月圓（林假名，彭修文 編曲）"),
@@ -190,12 +190,12 @@ class TestPieceMenu(OtherPagesTestCase):
 
     def test_the_menu_comes_back_after_its_sheet_was_deleted(self):
         self.add_moon()
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.google.sheets.delete_tab(SHEET_MENU)
         self.assertIsNone(self.google.sheets.menu(SHEET_PARTS_PAGE, "曲名"))
         self.catalog.update_piece("p1", {"title": "花好月圓夜"})
         self.assertNotIn(SHEET_MENU, self.google.sheets.tabs())
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.menu(), [("p1", "花好月圓夜")])
         for title in (SHEET_PARTS_PAGE, SHEET_PERFORMANCES_PAGE):
             self.assertEqual(self.google.sheets.menu(title, "曲名"), (SHEET_MENU, "B"))
@@ -204,12 +204,12 @@ class TestPieceMenu(OtherPagesTestCase):
         self.namesakes()
         add_row(self.google, SHEET_EDITIONS, id="e1", piece_id="p2")
         add_row(self.google, SHEET_PARTS, id="t1", edition_id="e1", instrument_name="二胡")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.parts("曲名", "聲部")[1], ("花好月圓（林假名，彭修文 編曲）", "二胡"))
 
     def test_a_piece_that_becomes_a_namesake_changes_the_menu_and_the_rows_in_the_same_request(self):
         self.add_moon()
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.menu(), [("p1", "花好月圓")])
         writes = len(self.google.sheets.writes)
         self.catalog.add_rows(self.catalog.new_rows(SHEET_PIECES, [{"title": "花好月圓", "distinction": "簡易版"}]))
@@ -228,7 +228,7 @@ class TestUpdatedWithEveryWrite(OtherPagesTestCase):
         self.root = self.google.drive.add_folder("譜庫")
         self.catalog.scores_folder(self.root)
         self.add_moon()
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
 
     def written(self, title: str, write) -> list:
         """執行 write，回傳它寫進一頁的範圍；一定在一次寫入裡"""
@@ -258,7 +258,7 @@ class TestUpdatedWithEveryWrite(OtherPagesTestCase):
         add_row(self.google, SHEET_PIECES, id="p2", title="將軍令")
         add_row(self.google, SHEET_EDITIONS, id="e2", piece_id="p2")
         add_row(self.google, SHEET_PARTS, id="u1", edition_id="e2", instrument_name="笛")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
 
         def add_between(project, group) -> None:
             """把笙加在曲笛與琵琶之間"""
@@ -329,7 +329,7 @@ class TestUpdatedWithEveryWrite(OtherPagesTestCase):
                 add_row(self.google, SHEET_PARTS, id=f"z{n}", edition_id=f"y{n}", instrument_name="二胡")
                 add_row(self.google, SHEET_PERFORMANCES, id=f"w{n}", piece_id=f"x{n}", performance_date="2026-01-01")
             before = self.google.sheets_requests
-            self.catalog.tidy_on_open()
+            self.catalog.open_with(lambda: None).error
             opened = self.google.sheets_requests - before
             before = self.google.sheets_requests
             sent = self.written(
@@ -364,20 +364,20 @@ class TestLayout(OtherPagesTestCase):
 
     def test_opening_an_existing_catalog_shows_only_the_sheets_for_people(self):
         before = {title: self.google.sheets.rows(title) for title in self.google.sheets.tabs()}
-        self.assertIsNone(self.catalog.tidy_on_open())
+        self.assertIsNone(self.catalog.open_with(lambda: None).error)
         self.assert_laid_out()
         self.assertEqual({title: self.google.sheets.rows(title) for title in before}, before)
         self.assertEqual(len(self.google.sheets.writes), 2)
 
     def test_opening_again_writes_nothing(self):
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         writes = len(self.google.sheets.writes)
-        self.assertIsNone(self.catalog.tidy_on_open())
+        self.assertIsNone(self.catalog.open_with(lambda: None).error)
         self.assertEqual(len(self.google.sheets.writes), writes)
 
     def with_only_the_overview(self) -> None:
         """只補過曲目總覽的譜庫目錄：沒有另外兩頁與選單，程式用的工作表還看得到"""
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         sheets = self.google.sheets
         for title in (SHEET_PARTS_PAGE, SHEET_PERFORMANCES_PAGE, SHEET_MENU):
             sheets.delete_tab(title)
@@ -392,53 +392,53 @@ class TestLayout(OtherPagesTestCase):
         self.google.sheets.set_cell(SHEET_OVERVIEW, "H2", "五")
         before = {title: self.google.sheets.rows(title) for title in self.google.sheets.tabs() if title != SHEET_PAGE_RECORD}
         writes = len(self.google.sheets.writes)
-        self.assertIsNone(self.catalog.tidy_on_open())
+        self.assertIsNone(self.catalog.open_with(lambda: None).error)
         self.assert_laid_out()
         # 人在曲目總覽上改的難度收進曲目工作表，其餘不變
         before[SHEET_PIECES][1][9] = "五"
         self.assertEqual({title: self.google.sheets.rows(title) for title in before}, before)
         self.assertEqual(len(self.parts("聲部")), 5)
         self.assertEqual(len(self.google.sheets.writes), writes + 1)
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(len(self.google.sheets.writes), writes + 1)
 
     def test_a_failure_half_way_leaves_everything_as_it_was(self):
         self.with_only_the_overview()
         before = self.everything()
         self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE)
-        self.assertIs(self.catalog.tidy_on_open().kind, CatalogErrorKind.OFFLINE)
+        self.assertIs(self.catalog.open_with(lambda: None).error.kind, CatalogErrorKind.OFFLINE)
         self.assertEqual(self.everything(), before)
-        self.assertIsNone(self.catalog.tidy_on_open())
+        self.assertIsNone(self.catalog.open_with(lambda: None).error)
         self.assert_laid_out()
 
     def test_the_sheets_people_fill_in_are_created_when_an_old_catalog_lacks_them(self):
         for sheet in (SHEET_CLUB_SETTINGS, SHEET_SECTIONS):
             self.google.sheets.delete_tab(sheet)
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assert_laid_out()
         self.assertEqual(self.google.sheets.rows(SHEET_CLUB_SETTINGS), [["鍵", "值"]])
         self.assertEqual(self.google.sheets.rows(SHEET_SECTIONS), [["編號", "樂團類型", "樂器", "聲部組"]])
 
     def test_a_sheet_an_older_version_added_and_one_a_person_unhid_are_hidden_again(self):
         self.google.sheets.delete_tab(SHEET_DEPOSIT_LOG)
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.google.sheets.create_tab(SHEET_DEPOSIT_LOG, [SHEET_HEADERS[SHEET_DEPOSIT_LOG]])
         self.google.sheets.show_tab(SHEET_PIECES)
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assert_laid_out()
 
     def test_a_log_created_by_a_later_write_is_hidden_from_the_start(self):
         self.google.sheets.delete_tab(SHEET_PUBLISH_LOG)
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.catalog.begin_publish([PublishRecord(PublishAction.START, group="花好月圓")], "officer_amy")
         self.assert_laid_out()
 
     def test_sheets_in_another_order_are_put_back_and_a_sheet_of_their_own_is_left_alone(self):
         self.google.sheets.create_tab("選曲草稿", [["想演的"]])
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.google.sheets.move_tab(SHEET_PERFORMANCES_PAGE, 0)
         self.google.sheets.move_tab(SHEET_SECTIONS, 0)
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.google.sheets.visible_tabs()[:5], VISIBLE)
         self.assertEqual(self.google.sheets.visible_tabs()[5:], ["選曲草稿"])
         self.assertFalse(self.google.sheets.is_warned("選曲草稿"))
@@ -463,12 +463,12 @@ class TestLayout(OtherPagesTestCase):
         self.assertIn("適合迎新", self.google.sheets.rows(SHEET_OVERVIEW)[1])
 
     def test_an_older_version_still_reads_and_writes_the_hidden_sheets(self):
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         # 舊版泠靈只認得程式用的工作表，以名稱與位置讀寫
         self.assertEqual(self.google.sheets.read_ranges([f"'{SHEET_PARTS}'!A:ZZ"])[0][2][3], "曲笛")
         self.google.sheets.write_cells(SheetWrite([(f"'{SHEET_PARTS}'!J3", [["3"]])]))
         self.google.sheets.write_cells(SheetWrite([], [(SHEET_PERFORMANCES, [["s2", "p1", "", "2027-06-05", "", "", "", "planned"]])]))
-        self.assertIsNone(self.catalog.tidy_on_open())
+        self.assertIsNone(self.catalog.open_with(lambda: None).error)
         self.assertEqual(self.parts("聲部", "人數")[1], ("曲笛", "3"))
         self.assertEqual(self.performances("日期", "狀態"), [("2026-12-11", "已演出"), ("2027-06-05", "已規劃")])
 

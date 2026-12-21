@@ -2,7 +2,7 @@
 """
 手動加的列補上編號的測試：編號留空或跟前面重複的列、作曲家編號欄直接填名稱的曲目，對假 Google 驗證
 
-打開譜庫視窗或連著譜庫的專案時先整理（CatalogService.tidy_on_open）再讀取，整理寫不進去時照樣讀得到，
+打開譜庫視窗或連著譜庫的專案時先整理（CatalogService.open_with）再讀取，整理寫不進去時照樣讀得到，
 沒有編號的列不能編輯，不會寫到別的列。
 """
 import itertools
@@ -56,7 +56,7 @@ class TestBlankIds(BlankIdTestCase):
     def test_two_pieces_without_ids_each_get_one_and_editing_the_second_leaves_the_first_alone(self):
         add_row(self.google, SHEET_PIECES, title="花好月圓")
         add_row(self.google, SHEET_PIECES, title="將軍令")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         first, second = self.catalog.overview(self.root).pieces
         self.catalog.update_piece(second.id, {"notes": "適合迎新"})
         self.assertEqual(self.records(SHEET_PIECES), [
@@ -73,7 +73,7 @@ class TestBlankIds(BlankIdTestCase):
         for sheet, values in rows.items():
             self.google.sheets.create_tab(sheet, [SHEET_HEADERS[sheet], ["", " "]])
             add_row(self.google, sheet, **values)
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         for sheet, values in rows.items():
             with self.subTest(sheet=sheet):
                 blank, filled = self.google.sheets.rows(sheet)[1:]
@@ -84,13 +84,13 @@ class TestBlankIds(BlankIdTestCase):
     def test_logs_only_the_program_writes_are_left_alone(self):
         add_row(self.google, SHEET_INSTRUMENTATION_LOG, voice="琵琶")
         before = self.google.sheets.rows(SHEET_INSTRUMENTATION_LOG)
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.google.sheets.rows(SHEET_INSTRUMENTATION_LOG), before)
 
     def test_a_new_id_never_repeats_one_in_the_sheet(self):
         add_row(self.google, SHEET_PIECES, id="n1", title="花好月圓")
         add_row(self.google, SHEET_PIECES, title="將軍令")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.column(SHEET_PIECES, "id"), ["n1", "n2"])
 
     def test_a_catalog_missing_the_newer_sheets_and_columns_is_filled_without_creating_those_the_program_uses(self):
@@ -98,7 +98,7 @@ class TestBlankIds(BlankIdTestCase):
             self.google.sheets.delete_tab(sheet)
         tabs = self.google.sheets.tabs()
         add_row(self.google, SHEET_PIECES, title="花好月圓")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.column(SHEET_PIECES, "id"), ["n1"])
         # 只多了給人看的頁與人填寫的聲部組對照
         self.assertEqual(set(self.google.sheets.tabs()) - set(tabs), {*(page.title for page in PAGES), SHEET_SECTIONS})
@@ -116,7 +116,7 @@ class TestCopiedRows(BlankIdTestCase):
     def test_the_later_row_is_a_new_piece_and_the_original_keeps_its_editions_and_parts(self):
         before = self.catalog.piece_detail("p1")
         add_row(self.google, SHEET_PIECES, id="p1", title="將軍令", active_edition_id="e1")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.catalog.piece_detail("p1"), before)
         copy = self.catalog.piece_detail("n1")
         self.assertEqual((copy.piece.title, copy.editions), ("將軍令", []))
@@ -124,7 +124,7 @@ class TestCopiedRows(BlankIdTestCase):
     def test_a_copied_edition_does_not_share_the_original_folder(self):
         add_row(self.google, SHEET_EDITIONS, id="e1", piece_id="p1", publisher="乙", drive_folder_id="f1", source_folder_id="s1")
         add_row(self.google, SHEET_EDITIONS, id="e1", piece_id="p1", publisher="丙", drive_folder_id="f3")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.records(SHEET_EDITIONS), [
             {"id": "e1", "piece_id": "p1", "publisher": "甲", "drive_folder_id": "f1", "source_folder_id": "s1"},
             {"id": "n1", "piece_id": "p1", "publisher": "乙"},
@@ -133,7 +133,7 @@ class TestCopiedRows(BlankIdTestCase):
 
     def test_a_copied_part_does_not_share_the_original_file(self):
         add_row(self.google, SHEET_PARTS, id="t1", edition_id="e1", instrument_name="二胡 II", drive_file_id="d1", file_name="二胡 I.pdf")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.records(SHEET_PARTS), [
             {"id": "t1", "edition_id": "e1", "instrument_name": "二胡 I", "drive_file_id": "d1", "file_name": "二胡 I.pdf"},
             {"id": "n1", "edition_id": "e1", "instrument_name": "二胡 II"},
@@ -144,7 +144,7 @@ class TestCopiedRows(BlankIdTestCase):
         add_row(self.google, SHEET_EDITIONS, id="e2", piece_id="p2")
         add_row(self.google, SHEET_DURATIONS, id="d1", edition_id="e1", seconds="270", piece_id="p1")
         add_row(self.google, SHEET_DURATIONS, id="d1", edition_id="e2", seconds="180", piece_id="p1")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         seconds = [listing.duration_seconds for listing in self.catalog.overview(self.root).listings]
         self.assertEqual(seconds, [270, 180])
 
@@ -163,7 +163,7 @@ class TestComposerNames(BlankIdTestCase):
     def test_a_name_becomes_the_id_of_the_composer_it_matches_in_full_or_short(self):
         for name in ("穆索斯基", " modest mussorgsky ", "c1"):
             add_row(self.google, SHEET_PIECES, title=f"展覽會之畫 {name}", composer_id=name)
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.column(SHEET_PIECES, "composer_id"), ["c1", "c1", "c1"])
         self.assertEqual(self.listed(), ["穆索斯基"] * 3)
         self.assertEqual(self.column(SHEET_COMPOSERS, "id"), ["c1"])
@@ -171,21 +171,21 @@ class TestComposerNames(BlankIdTestCase):
     def test_an_unknown_name_is_added_once_for_all_its_pieces(self):
         for title, name in (("花好月圓", "黃貽鈞"), ("良宵", "劉天華"), ("別首", " 黃貽鈞")):
             add_row(self.google, SHEET_PIECES, title=title, composer_id=name)
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.listed(), ["黃貽鈞", "劉天華", "黃貽鈞"])
         self.assertEqual(self.column(SHEET_COMPOSERS, "name"), ["Modest Mussorgsky", "黃貽鈞", "劉天華"])
 
     def test_a_name_matches_a_composer_added_by_hand_without_an_id(self):
         add_row(self.google, SHEET_COMPOSERS, name="黃貽鈞")
         add_row(self.google, SHEET_PIECES, title="花好月圓", composer_id="黃貽鈞")
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.listed(), ["黃貽鈞"])
         self.assertEqual(self.column(SHEET_COMPOSERS, "name"), ["Modest Mussorgsky", "黃貽鈞"])
 
     def test_the_id_of_a_composer_no_longer_in_the_catalog_is_not_taken_for_a_name(self):
         add_row(self.google, SHEET_PIECES, id="p1", title="花好月圓", composer_id="3f9a0c1e")
         before = self.records(SHEET_COMPOSERS)
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.column(SHEET_PIECES, "composer_id"), ["3f9a0c1e"])
         self.assertEqual(self.records(SHEET_COMPOSERS), before)
 
@@ -205,30 +205,30 @@ class TestWriting(BlankIdTestCase):
 
     def test_nothing_is_written_when_nothing_is_missing_or_a_second_time(self):
         self.fill()
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(len(self.google.sheets.writes), 1)
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(len(self.google.sheets.writes), 1)
 
     def test_a_failed_write_changes_nothing(self):
         self.fill()
         before = self.contents()
         self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE)
-        self.assertEqual(self.catalog.tidy_on_open().kind, CatalogErrorKind.OFFLINE)
+        self.assertEqual(self.catalog.open_with(lambda: None).error.kind, CatalogErrorKind.OFFLINE)
         self.assertEqual(self.contents(), before)
 
     def test_retrying_after_a_lost_response_adds_no_composer_and_keeps_the_ids(self):
         self.fill()
         self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE, applied=True)
-        self.assertEqual(self.catalog.tidy_on_open().kind, CatalogErrorKind.OFFLINE)
+        self.assertEqual(self.catalog.open_with(lambda: None).error.kind, CatalogErrorKind.OFFLINE)
         written = self.contents()
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(self.contents(), written)
         self.assertEqual(self.column(SHEET_COMPOSERS, "name"), ["作曲家0"])
 
     def test_the_request_count_does_not_grow_with_the_number_of_rows(self):
         self.fill(200)
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         # 列出工作表名稱、讀、寫各一次
         self.assertEqual(self.google.requests, 3)
 

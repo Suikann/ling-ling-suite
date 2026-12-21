@@ -592,7 +592,7 @@ class CatalogWindow(QMainWindow):
     def _refresh_all(self, then: Callable[[], None] = lambda: None):
         """經譜庫服務重新讀取曲目清單、作曲家與「樂譜」裡還沒登記的資料夾；用過的聲部名稱記進自動完成的候選來源
 
-        讀取之前先補上手動加的列的編號與還沒有的、給人看的頁，並收進人在曲目總覽上改的（CatalogService.open_with）；
+        讀取之前先補上手動加的列的編號與還沒有的、給人看的頁，並收進人在給人看的頁上改的（CatalogService.open_with）；
         寫不進去時清單照樣顯示，頂端提示列說明。
 
         Args:

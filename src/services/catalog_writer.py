@@ -15,7 +15,7 @@ plan 可以在好幾張工作表改格子、清空列、刪列與新增列，缺
 同一個執行檔裡的寫入一次只有一個（_WRITING）：主視窗與譜庫視窗各有一個譜庫服務，同時收進同一列會登記兩次。
 還沒有編號的列讀到的暫時的編號（core/catalog_numbering.py）不寫進去：放進 batch 時丟出「這一列還沒有編號」。
 
-不經這裡的只有兩種寫入：建立新的譜庫目錄，與整列改寫標題的語言（理由見 docs/architecture/modules.md）。
+不經這裡的只有建立新的譜庫目錄（還沒有可讀、可改的內容，見 docs/architecture/modules.md）。
 
 請求數固定，不隨列數增加：讀一次、寫一次；有 optional 的工作表或要更新頁時先列出工作表名稱一次，
 還沒建立而要寫的在寫入的同一個請求裡建立。
@@ -23,7 +23,7 @@ plan 可以在好幾張工作表改格子、清空列、刪列與新增列，缺
 
 使用範例：
     from services.catalog_writer import IDS, WHOLE, CatalogBatch, CatalogWriter
-    writer = CatalogWriter(sheets, call, new_id)
+    writer = CatalogWriter(sheets, call, new_id, look_up, drive_ids)
 
     def plan(batch: CatalogBatch) -> str:
         rows = batch.tables[SHEET_PIECES]                        # 剛讀到的，含標題列；第 i 個是第 i + 1 列

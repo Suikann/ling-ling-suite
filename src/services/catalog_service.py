@@ -23,10 +23,10 @@ create_edition_folder、舊譜批次登記共用同一套規則 _place_edition_f
 確認後才搬移、改名、把混在一起的樂章分進樂章資料夾（位置與建子資料夾跟存入共用）、登記或移到「雜項」，
 檔案與資料夾的 ID 不變。
 
-人直接在工作表上加的列在打開譜庫時補上編號（open_with、tidy_on_open，規則在 services/catalog_opening.py）；
+人直接在工作表上加的列在打開譜庫時補上編號（open_with，規則在 services/catalog_opening.py）；
 還沒補上的列讀得到、不能編輯（core/catalog_numbering.py）。給人看的頁（曲目總覽、編制與分譜、演出，
 core/catalog_pages.py）在打開時的同一個請求裡補上，程式用的工作表也在那時隱藏（core/catalog_layout.py）；之後每次寫入
-由寫入出口一起更新，這裡的各個操作不必知道。人在曲目總覽上改的與新增的列在打開時與每次寫入之前收進
+由寫入出口一起更新，這裡的各個操作不必知道。人在給人看的頁上改的與新增的列在打開時與每次寫入之前收進
 （core/catalog_take_in.py），資料夾接著改名、建立（中途失敗時下次接著做，services/catalog_folder_service.py），收進了什麼通知 watch_take_in 的一方。
 
 網路請求會卡住呼叫的執行緒，UI 要在背景執行緒呼叫。
@@ -36,7 +36,7 @@ core/catalog_pages.py）在打開時的同一個請求裡補上，程式用的�
     catalog = CatalogService(sheets, drive)          # 兩個關口；真的 Google 見 services/google_catalog.py
     opened = catalog.open_with(lambda: catalog.overview(root_folder_id))  # 先補編號與給人看的頁、收進再讀；寫不進去時 opened.error 有值
     catalog.settle([Picked(opened.undecided[0], 0)])   # 收進時判斷不了的，照人選的處理；寫入前又變了的重新列出
-    catalog.watch_take_in(show_taken)                # 每次收進人在曲目總覽上改的就以 TakeInReport 通知
+    catalog.watch_take_in(show_taken)                # 每次收進人在給人看的頁上改的就以 TakeInReport 通知
     overview = catalog.overview(root_folder_id, OrchestraType.CHINESE)  # 曲目清單、作曲家、還沒登記的資料夾、聲部名稱
     detail = catalog.piece_detail(piece_id)
     platform = catalog.publishing_platform()         # 社團設定啟用的發譜平台，沒有時為 None
@@ -865,10 +865,6 @@ class CatalogService:
         return None if file.trashed else file
 
     # --- 打開時的整理 ---
-
-    def tidy_on_open(self) -> Optional[CatalogError]:
-        """打開譜庫時、讀取之前先整理與收進：只交回寫不進去的錯誤，見 _open"""
-        return self._open().error
 
     def _open(self) -> OpenedCatalog[None]:
         """打開譜庫時、讀取之前先整理（services/catalog_opening.py 的 tidy）：補上留空與重複的編號，作曲家的名稱換成編號，

@@ -132,7 +132,7 @@ class TestRegister(BulkTestCase):
         self.assertEqual(self.google.drive.content(copy.id), "花好月圓 梆笛.pdf".encode())
 
     def test_the_registered_songs_are_on_the_overview_page(self):
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.register(self.plan())
         rows = [row + [""] * (15 - len(row)) for row in self.google.sheets.rows(SHEET_OVERVIEW)[1:]]
         # 曲名、編制、缺譜與樂譜的連結
@@ -144,7 +144,7 @@ class TestRegister(BulkTestCase):
         self.assertTrue(links["花好月圓"].endswith("/" + self.piece_folder("花好月圓")))
         # 頁已經跟譜庫一致：再打開一次沒有東西可寫
         writes = len(self.google.sheets.writes)
-        self.catalog.tidy_on_open()
+        self.catalog.open_with(lambda: None).error
         self.assertEqual(len(self.google.sheets.writes), writes)
 
     def test_the_originals_and_the_concert_folder_stay_as_they_were(self):

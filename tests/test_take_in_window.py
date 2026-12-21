@@ -305,7 +305,7 @@ class TestCatalogWindow(WritesTestCase):
     def test_saving_a_form_does_not_put_back_what_another_window_took_in_meanwhile(self):
         info = self.open_piece(self.window).widget(0)
         type_on_page(self.google, "備註", "適合迎新")
-        CatalogService(self.google.sheets, self.google.drive).tidy_on_open()
+        CatalogService(self.google.sheets, self.google.drive).open_with(lambda: None).error
         next(e for e in info.findChildren(QLineEdit) if e.text() == "春江花月夜").setText("春江")
         self.button(info, t("catalog.save")).click()
         wait_until(lambda: records(self.google, SHEET_PIECES)[0]["title"] == "春江")
@@ -452,7 +452,7 @@ class TestCatalogWindow(WritesTestCase):
         self.perform().item(0, 1).setText("藝文中心")
         self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, "A2", "2026/6/6")
         self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, "H2", "已取消")
-        CatalogService(self.google.sheets, self.google.drive).tidy_on_open()
+        CatalogService(self.google.sheets, self.google.drive).open_with(lambda: None).error
         self.save_performance()
         record = records(self.google, SHEET_PERFORMANCES)[0]
         self.assertEqual((record["venue"], record["performance_date"], record["status"]), ("藝文中心", "2026-06-06", "cancelled"))
