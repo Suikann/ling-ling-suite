@@ -161,11 +161,13 @@ class Page:
         title: 工作表的名稱，也是表格的名稱；兩種語言都一樣
         columns: 各欄，依看到的順序；第一欄是主要的那一欄（有內容才算一列資料），第二欄是編號
         rows: 從譜庫內容算出應該有的每一列，依第一次寫入時的順序
+        identity: 認得出是哪一筆的欄（鍵）：複製一列來改、編號重複時，先看它們沒改的是原本那筆
         by_piece: 之後新的一列排在同一首曲目的列旁邊；不是時一律接在最後
     """
     title: str
     columns: Tuple[PageColumn, ...]
     rows: Callable[[CatalogContent], List[PageRow]]
+    identity: Tuple[str, ...]
     by_piece: bool = True
 
     def header(self, locale: str) -> List[NotedText]:
@@ -344,7 +346,7 @@ OVERVIEW = Page(SHEET_OVERVIEW, (
     PageColumn("last_performed", ("上次演出", "Last Performed"), 90, computed=True, centered=True),
     PageColumn("notes", ("備註", "Notes"), 150),
     PageColumn("edition_notes", ("版本備註", "Edition Notes"), 150),
-), _overview_rows)
+), _overview_rows, ("title", "composer", "arranger", "distinction", "label"))
 
 PARTS_PAGE = Page(SHEET_PARTS_PAGE, (
     PageColumn("piece", ("曲名", "Title"), 190, menu=_PIECE_MENU),
@@ -357,7 +359,7 @@ PARTS_PAGE = Page(SHEET_PARTS_PAGE, (
     ),
     PageColumn("file", ("分譜", "Part"), 100, ("貼上 Drive 檔案的連結", "Paste the link of a Drive file"), linked=True),
     PageColumn("notes", ("備註", "Notes"), 200),
-), _parts_rows)
+), _parts_rows, ("piece", "label", "movement", "voice"))
 
 PERFORMANCES_PAGE = Page(SHEET_PERFORMANCES_PAGE, (
     PageColumn(
@@ -372,7 +374,7 @@ PERFORMANCES_PAGE = Page(SHEET_PERFORMANCES_PAGE, (
     PageColumn("status", ("狀態", "Status"), 80, centered=True, choices=tuple(PERFORMANCE_STATUS_LABELS.values())),
     PageColumn("order", ("節目序", "Program Order"), 70, centered=True),
     PageColumn("notes", ("備註", "Notes"), 200),
-), _performances_rows, by_piece=False)
+), _performances_rows, ("date", "piece", "label"), by_piece=False)
 
 # 全部的頁，依在試算表最前面的順序
 PAGES: Tuple[Page, ...] = (OVERVIEW, PARTS_PAGE, PERFORMANCES_PAGE)

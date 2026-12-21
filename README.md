@@ -197,6 +197,7 @@ What you changed in the catalog spreadsheet is **taken in** when Ling Ling opens
 - **What it can't decide**: an amber bar at the top reads "1 change(s) in the catalog spreadsheet need your decision." Press "Decide…", choose for each one, then press "Apply". With "Later", or for anything you leave undecided, nothing happens yet; the other changes are still taken in, and these are listed again the next time. You are asked about:
   - A missing or emptied row: "Put it back" or "Remove from the catalog". Before you remove it you see what goes with it; files on Drive stay. A voice with a registered file and the score row can't be deleted and are simply put back
   - A new row that can't be told apart from an existing piece: it's another piece (fill in a distinction), it's another edition (fill in the edition name), or discard the row
+  - A copied row where both the row and the copy were edited: which one is the original (its folder and files stay with it); the others count as new rows
   - A piece with several editions where one has no name or two share a name
   - A title, edition or movement on 編制與分譜 or 演出 that can't be found, or a voice that is already there
   - A pasted link that can't be read (not shared with the catalog account, or deleted), isn't a folder or a PDF, or is the folder of another edition

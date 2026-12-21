@@ -41,8 +41,8 @@ from core.catalog_constants import (
     PerformanceStatus,
 )
 from core.catalog_decisions import (
-    Choice, ChoiceField, Comparison, Dropped, PageSpot, Phrase, Picked, PutBack, Removed, Settled, Step, Typed, UndecidedChange,
-    UndecidedKind, matched, phrase,
+    Choice, ChoiceField, Comparison, Dropped, Original, PageSpot, Phrase, Picked, PutBack, Removed, Settled, Step, Typed,
+    UndecidedChange, UndecidedKind, matched, phrase,
 )
 from core.catalog_display import (
     NEW_EDITION, composer_name, composer_named, edition_folder_name, edition_names, indistinct_piece, link_edition_text,
@@ -449,7 +449,9 @@ def take_in_page(
     """
     taker = _TAKERS.get(page.title)
     if taker is not None:
-        taker(_Turn(page, reading, edits, look_up, found))
+        turn = _Turn(page, reading, edits, look_up, found)
+        turn.ask_about_originals()
+        taker(turn)
 
 
 def settle_decisions(
@@ -485,6 +487,8 @@ def settle_decisions(
             reading.drop(step.row_id)
         elif isinstance(step, PutBack):
             reading.put_back(step.row_id)
+        elif isinstance(step, Original):
+            reading.choose_original(step.row_id, step.number)
     return stale
 
 
@@ -584,6 +588,43 @@ class _Turn:
                 clash = change is CellChange.BOTH and not _means(row.cells[column.key], reader, value)
                 found.append(_Edit(row, shown, column, value, clash))
         return found
+
+    def ask_about_originals(self) -> None:
+        """編號重複、分不出哪一列是原本的（PageReading.contested）等人選，那幾列都不收；那一筆已經不在譜庫時沒有什麼好分的，
+        取最前面的"""
+        rows = {row.id: row for row in self.before}
+        for row_id, contested in list(self._reading.contested.items()):
+            if row_id in rows:
+                self._ask_about_original(rows[row_id], contested)
+            else:
+                self._reading.choose_original(row_id, contested[0].number)
+
+    def _ask_about_original(self, row: PageRow, contested: Sequence[ShownRow]) -> None:
+        """編號重複的幾列等人選哪一列是原本的，並排寫出跟上次寫的不同的欄"""
+        record = self.record_of(row.id)
+        columns = [
+            column for column in editable_columns(self.page)
+            if len({cell_identity(column, shown.cells[column.key]) for shown in contested}) > 1
+        ]
+        last = {column.key: (record.cells.get(column.key) if record else None) or LinkedText() for column in columns}
+        names = [phrase("take_in.row", number=shown.number) for shown in contested]
+
+        def describe(content: CatalogContent) -> UndecidedChange:
+            """每一列一個選擇"""
+            now = self.now(content, row)
+            return UndecidedChange(
+                self.spot(now, row.id, content=content), UndecidedKind.ORIGINAL, phrase("decide.why.original"),
+                tuple(
+                    Choice(phrase("decide.is_original", row=name), (Original(row.id, shown.number),))
+                    for name, shown in zip(names, contested)
+                ),
+                Comparison((phrase("decide.side.original"), *names), tuple(
+                    (column.names[_language(content.locale)],
+                     (_displayed(last[column.key]), *(_displayed(shown.cells[column.key]) for shown in contested)))
+                    for column in columns
+                )),
+            )
+        self.undecide(describe)
 
     def ask_about_missing(self) -> None:
         """頁上少了的列都等人選：放回或從譜庫移除；不能移除的直接放回"""

@@ -4,7 +4,7 @@
 
 收進（core/catalog_take_in.py）判斷不了的一處是一個 UndecidedChange，不分是哪一頁、哪一種，畫面（ui/decide_bar.py）照它寫，
 不認得個別的種類。每個選擇（Choice）寫成幾個步驟：把人本來該在頁上打的補打上去（Typed）、不要這一列（Dropped）、
-放回（PutBack）、從譜庫移除（Removed）。照做之後再走一次平常的收進，所以選完之後的檢查、資料夾與紀錄都跟人直接在
+放回（PutBack）、從譜庫移除（Removed）、編號重複的列裡哪一列是原本的（Original）。照做之後再走一次平常的收進，所以選完之後的檢查、資料夾與紀錄都跟人直接在
 頁上改好一樣，仍不合的照樣再列出。
 
 加一種：在 UndecidedKind 與 KIND_TITLES 各加一項，收那一頁時（core/catalog_take_in.py）以 undecide 交出 UndecidedChange，
@@ -100,6 +100,7 @@ class UndecidedKind(Enum):
     FILE = "file"                    # 分譜連結讀不到，或不是 PDF
     MISSING = "missing"              # 少了一列
     EMPTIED = "emptied"              # 整列的內容都清掉了
+    ORIGINAL = "original"            # 複製一列來改，兩列都改過，分不出哪一列是原本那筆
 
 
 # 種類 → 名稱（字串鍵）
@@ -117,6 +118,7 @@ KIND_TITLES: Dict[UndecidedKind, str] = {
     UndecidedKind.FILE: "decide.kind.file",
     UndecidedKind.MISSING: "decide.kind.missing",
     UndecidedKind.EMPTIED: "decide.kind.emptied",
+    UndecidedKind.ORIGINAL: "decide.kind.original",
 }
 
 
@@ -158,7 +160,14 @@ class Removed:
     row_id: str
 
 
-Step = Union[Typed, Settled, Dropped, PutBack, Removed]
+@dataclass(frozen=True)
+class Original:
+    """編號重複的幾列裡，第 number 列是原本那筆，其餘是人新增的"""
+    row_id: str
+    number: int
+
+
+Step = Union[Typed, Settled, Dropped, PutBack, Removed, Original]
 
 
 @dataclass(frozen=True)

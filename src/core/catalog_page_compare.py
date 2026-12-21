@@ -10,7 +10,9 @@
 - 兩邊改成不同的值，或沒有紀錄可以比：判斷不了；不蓋掉
 
 算出來的欄不比，一律改回譜庫的值。列以編號認，不看在第幾列，人排序過照樣對得到；編號重複（複製一列來改）時，
-跟上次寫的內容最像的是原本那筆，其餘跟編號空白的一樣是人新增的列（PageReading.added）。有紀錄而頁上沒有的是人刪掉的
+認得出是哪一筆的欄（Page.identity）沒改的是原本那筆，都一樣時看其餘的欄哪一列改得少；其餘跟編號空白的一樣是人新增的列
+（PageReading.added）。各改了不同的欄、分不出來的（PageReading.contested）等人選（choose_original），選之前那幾列原樣留著。
+有紀錄而頁上沒有的是人刪掉的
 （PageReading.missing_rows）。刪掉的列原樣留著，不補回，等人選（不能刪的由 restored 直接補回）；新增的列登記成一筆之後（RegisteredRow）就是那一筆的列，還沒登記的不寫進去。
 
 人改的格子收不收、收進成什麼由 core/catalog_take_in.py 決定，結果交給 PageReading.changes：收進的當成上次寫的就是它，
@@ -144,6 +146,8 @@ class ShownRow:
 
 # 人新增、還沒登記的列暫時的編號的開頭
 _ADDED = "added:"
+# 人選過不是原本那筆的複製的列，編號欄寫的開頭，後面是原本那筆的編號：下次不必再問
+_COPY_OF = "copy:"
 
 
 def added_row_id(number: int) -> str:
@@ -212,15 +216,21 @@ class PageReading:
                  if any(cell != LinkedText() for cell in row.cells.values())]
         candidates: Dict[str, List[ShownRow]] = {}
         for row in shown:
-            if row.id:
+            if row.id and not row.copied:
                 candidates.setdefault(row.id, []).append(row)
         # 編號 → 原本的那一列
-        self.rows: Dict[str, ShownRow] = {
-            row_id: max(rows, key=self._likeness) for row_id, rows in candidates.items()
-        }
-        originals = {row.number for row in self.rows.values()}
+        self.rows: Dict[str, ShownRow] = {}
+        # 編號 → 編號重複、分不出哪一列是原本的那幾列
+        self.contested: Dict[str, List[ShownRow]] = {}
+        for row_id, rows in candidates.items():
+            original = self._original(rows)
+            if original is None:
+                self.contested[row_id] = rows
+            else:
+                self.rows[row_id] = original
+        known = {row.number for rows in (self.rows.values(), *self.contested.values()) for row in rows}
         # 人新增的列：編號空白，或跟原本那列重複
-        self.added: List[ShownRow] = [as_added(row) for row in shown if row.number not in originals]
+        self.added: List[ShownRow] = [row if row.copied else as_added(row) for row in shown if row.number not in known]
         # 人選了之後替他打在頁上的：（列號，從 0 起算的欄號）→ 內容；不要的新增的列的列號
         self._typed: Dict[Tuple[int, int], LinkedText] = {}
         self._dropped: List[int] = []
@@ -233,18 +243,55 @@ class PageReading:
         for index, column in enumerate(self._page.columns):
             cell = cells[index] if index < len(cells) else LinkedText()
             by_key[column.key] = cell if column.linked else LinkedText(cell.text, formula=cell.formula)
-        return ShownRow(number, by_key[ID_COLUMN].text.strip(), by_key)
+        row_id = by_key[ID_COLUMN].text.strip()
+        if row_id.startswith(_COPY_OF):
+            return ShownRow(number, added_row_id(number), by_key, row_id[len(_COPY_OF):])
+        return ShownRow(number, row_id, by_key)
 
-    def _likeness(self, row: ShownRow) -> int:
-        """跟上次寫的內容有幾格相同；編號重複時用來認出原本那一列"""
-        record = self._records.get(row.id)
-        if record is None:
-            return 0
-        return sum(
-            record.cells.get(column.key) is not None
+    def _original(self, rows: Sequence[ShownRow]) -> Optional[ShownRow]:
+        """編號重複的幾列裡，原本的那一列；分不出來時為 None。沒有頁面紀錄的不知道原本寫什麼，取最前面的"""
+        if len(rows) == 1 or rows[0].id not in self._records:
+            return rows[0]
+        return next((
+            row for row in rows
+            if all(not self._differing(row, other) or self._outranks(row, other) for other in rows)
+        ), None)
+
+    def _differing(self, one: ShownRow, other: ShownRow) -> Set[str]:
+        """兩列人改得了的欄裡，內容不同的（鍵）"""
+        return {
+            column.key for column in editable_columns(self._page)
+            if cell_identity(column, one.cells[column.key]) != cell_identity(column, other.cells[column.key])
+        }
+
+    def _outranks(self, one: ShownRow, other: ShownRow) -> bool:
+        """編號重複的兩列，one 是不是比 other 更像原本的那一列
+
+        先看認得出是哪一筆的欄：兩列寫得不同的那幾欄，one 都沒改。one 也改了其中一欄時不是，不能只比改了幾格：
+        把曲名改掉的是另一首，補上作曲家與編曲的還是原本那首。這幾欄兩列都寫得一樣時，才看其餘的欄哪一列改得少。
+        """
+        kept = self._unchanged(one)
+        named = self._differing(one, other) & set(self._page.identity)
+        return named <= kept if named else len(kept) > len(self._unchanged(other))
+
+    def _unchanged(self, row: ShownRow) -> Set[str]:
+        """跟上次寫的內容相同的欄（鍵）"""
+        record = self._records[row.id]
+        return {
+            column.key for column in editable_columns(self._page)
+            if record.cells.get(column.key) is not None
             and cell_identity(column, row.cells[column.key]) == cell_identity(column, record.cells[column.key])
-            for column in self._page.columns
-        )
+        }
+
+    def choose_original(self, row_id: str, number: int) -> None:
+        """編號重複、分不出來的幾列裡，第 number 列是原本的，其餘是人新增的；其餘的編號欄記下是複製的，下次不必再問"""
+        rows = self.contested.pop(row_id)
+        for row in rows:
+            if row.number == number:
+                self.rows[row_id] = row
+            else:
+                self.added.append(as_added(row))
+                self._typed[(row.number, self._column(ID_COLUMN))] = LinkedText(f"{_COPY_OF}{row_id}")
 
     def record_of(self, row_id: str) -> Optional[PageRecord]:
         """頁上一列（ShownRow.id）的頁面紀錄；沒有時為 None"""
@@ -256,13 +303,16 @@ class PageReading:
         if shown is None:
             self._typed_missing[(row_id, key)] = cell
             return
-        index = next(index for index, column in enumerate(self._page.columns) if column.key == key)
-        self._typed[(shown.number, index)] = cell
+        self._typed[(shown.number, self._column(key))] = cell
         typed = replace(shown, cells={**shown.cells, key: cell})
         if row_id in self.rows:
             self.rows[row_id] = typed
         else:
             self.added = [typed if row.id == row_id else row for row in self.added]
+
+    def _column(self, key: str) -> int:
+        """鍵是 key 的欄是第幾欄（從 0 起算）"""
+        return next(index for index, column in enumerate(self._page.columns) if column.key == key)
 
     def settle(self, row_id: str, key: str, cell: LinkedText) -> None:
         """一格照頁上的：上次寫的當成 cell（譜庫現在的值），頁上不同的就是人改的"""
@@ -282,7 +332,9 @@ class PageReading:
     def missing_rows(self, wanted: Sequence[PageRow]) -> List[PageRow]:
         """應該有的列裡，寫過、頁上卻沒有的：人刪掉的"""
         shown = self.shown_for(wanted)
-        return [row for row in wanted if shown[row.id] is None and row.id in self._records]
+        return [
+            row for row in wanted if shown[row.id] is None and row.id in self._records and row.id not in self.contested
+        ]
 
     def typed_missing(self, row: PageRow) -> Optional[ShownRow]:
         """替人打了字、頁上卻少了的一列，沒打的格子照譜庫；沒有打字時為 None"""
@@ -312,7 +364,7 @@ class PageReading:
         fresh: Set[str] = set()
         for row in wanted:
             shown = shown_for[row.id]
-            if shown is None and row.id in self._records and row.id not in restored:
+            if shown is None and (row.id in self.contested or row.id in self._records and row.id not in restored):
                 changes.records.append(self._records[row.id])
                 changes.settled |= {
                     (row.id, column.key) for column in self._page.columns if (row.id, column.key) in self._typed_missing
@@ -326,6 +378,9 @@ class PageReading:
                 }))
             else:
                 self._update(changes, shown, row, taken or {}, unreadable, registered.get(row.id))
+        # 那一筆在這次寫入裡刪掉了，還分不出哪一列是它的：紀錄留著，下次收進時再處理
+        ids = {row.id for row in wanted}
+        changes.records += [self._records[row_id] for row_id in self.contested if row_id not in ids and row_id in self._records]
         changes.deletes = sorted([
             *(row.number for row_id, row in self.rows.items() if row.number not in kept and row_id in self._records),
             *(row.shown.number for row in registered.values() if row.shown.number not in kept), *self._dropped,
@@ -448,7 +503,8 @@ class PageReading:
 
     def _keep_one_row(self, changes: PageChanges) -> None:
         """要刪掉表格僅有的幾列時留下一列、清成空白：表格不能一列資料都沒有，之後新增的列會先填進它"""
-        rows = {row.number for row in (*self.rows.values(), *self.added)}
+        contested = [row for rows in self.contested.values() for row in rows]
+        rows = {row.number for row in (*self.rows.values(), *self.added, *contested)}
         if changes.deletes and not rows - set(changes.deletes) and not changes.inserts:
             number = changes.deletes.pop(0)
             changes.cells += [
