@@ -15,10 +15,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core.catalog_constants import (
     SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS,
-    SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
+    SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile, EditionFields
+from core.catalog_pages import PAGES
 from core.constants import OrchestraType
 from services.catalog_service import (
     CatalogService, PendingEdition, PendingEditionFolder, PendingPlace, PendingRegistration,
@@ -92,15 +93,15 @@ class TestBlankIds(BlankIdTestCase):
         self.catalog.tidy_on_open()
         self.assertEqual(self.column(SHEET_PIECES, "id"), ["n1", "n2"])
 
-    def test_a_catalog_missing_the_newer_sheets_and_columns_is_filled_without_creating_any(self):
+    def test_a_catalog_missing_the_newer_sheets_and_columns_is_filled_without_creating_those_the_program_uses(self):
         for sheet in (SHEET_DURATIONS, SHEET_SECTIONS, SHEET_PERFORMANCES):
             self.google.sheets.delete_tab(sheet)
         tabs = self.google.sheets.tabs()
         add_row(self.google, SHEET_PIECES, title="花好月圓")
         self.catalog.tidy_on_open()
         self.assertEqual(self.column(SHEET_PIECES, "id"), ["n1"])
-        # 只多了曲目總覽
-        self.assertEqual(self.google.sheets.tabs(), [SHEET_OVERVIEW, *tabs])
+        # 只多了給人看的頁與人填寫的聲部組對照
+        self.assertEqual(set(self.google.sheets.tabs()) - set(tabs), {*(page.title for page in PAGES), SHEET_SECTIONS})
 
 
 class TestCopiedRows(BlankIdTestCase):

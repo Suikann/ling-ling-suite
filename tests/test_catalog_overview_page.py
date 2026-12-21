@@ -12,11 +12,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS,
+    SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MENU, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS,
     SHEET_PERFORMANCES, SHEET_PIECES,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile, EditionFields
+from core.catalog_pages import PAGES
 from core.catalog_sync import WriteSource, place_writes
 from core.constants import OrchestraType
 from core.deposit import DepositAction, DepositRecord
@@ -39,7 +40,8 @@ class OverviewPageTestCase(CatalogTestCase):
         self.catalog = CatalogService(
             self.google.sheets, self.google.drive, sleep=self.waits.append, new_id=lambda: f"n{next(numbers)}",
         )
-        self.google.sheets.delete_tab(SHEET_PAGE_RECORD)
+        for sheet in (SHEET_PAGE_RECORD, SHEET_MENU):
+            self.google.sheets.delete_tab(sheet)
         self.catalog.set_header_locale("zh_TW")
         add_row(self.google, SHEET_COMPOSERS, id="c1", name="黃貽鈞")
 
@@ -94,7 +96,7 @@ class TestAddedOnOpen(OverviewPageTestCase):
         self.catalog.tidy_on_open()
         after = {title: self.google.sheets.rows(title) for title in self.google.sheets.tabs()}
         self.assertEqual({title: after[title] for title in before}, before)
-        self.assertEqual(set(after) - set(before), {SHEET_OVERVIEW, SHEET_PAGE_RECORD})
+        self.assertEqual(set(after) - set(before), {*(page.title for page in PAGES), SHEET_PAGE_RECORD, SHEET_MENU})
         self.assertTrue(self.google.sheets.is_hidden(SHEET_PAGE_RECORD))
 
     def test_a_failure_leaves_the_catalog_as_it_was_and_the_next_open_adds_the_page(self):
@@ -483,7 +485,8 @@ class TestWhatPeopleDidOnThePage(OverviewPageTestCase):
         self.catalog.update_piece("p2", {"notes": "改備註"})
         self.catalog.tidy_on_open()
         self.assertEqual(self.column("曲名"), ["花好月圓", "望月"])
-        self.assertEqual([row[0] for row in self.google.sheets.rows(SHEET_PAGE_RECORD)[1:]], ["e1", "e-p2", "e-p3"])
+        records = self.google.sheets.rows(SHEET_PAGE_RECORD)[1:]
+        self.assertEqual([row[0] for row in records if row[1] == SHEET_OVERVIEW], ["e1", "e-p2", "e-p3"])
 
     def test_without_the_record_a_cell_that_differs_is_kept(self):
         self.google.sheets.set_cell(SHEET_OVERVIEW, "H2", "5")

@@ -265,7 +265,8 @@ class PageReading:
     def _place_new_rows(
         self, changes: PageChanges, wanted: Sequence[PageRow], shown_for: Mapping[str, Optional[ShownRow]], fresh: Set[str],
     ) -> None:
-        """新的每一列放在哪裡：同一首曲目排在它前面的那一列之後，沒有時在排在它後面的那一列之前，都沒有時接在最後"""
+        """新的每一列放在哪裡：同一首曲目排在它前面的那一列之後，沒有時在排在它後面的那一列之前，都沒有時（或這一頁
+        不照曲目排）接在最後"""
         inserts: Dict[int, List[List[PageCell]]] = {}
         numbers: Dict[str, List[Tuple[int, int]]] = {}
         for order, row in enumerate(wanted):
@@ -275,7 +276,7 @@ class PageReading:
         for order, row in enumerate(wanted):
             if row.id not in fresh:
                 continue
-            siblings = numbers.get(row.piece_id, [])
+            siblings = numbers.get(row.piece_id, []) if self._page.by_piece else []
             before = [number for other, number in siblings if other < order]
             after = before[-1] if before else siblings[0][1] - 1 if siblings else self._last_row
             cells = [_written(column, row.cells[column.key]) if column.key != ID_COLUMN else row.id

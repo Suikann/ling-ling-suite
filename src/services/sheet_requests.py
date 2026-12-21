@@ -7,8 +7,11 @@
 凍結標題列與主要那一欄，所有格子是純文字格式並自動換行。
 
 Google 的規矩（#175 在真的試算表上試出來的）：
-- 表格的欄不指定欄型：指定成文字的欄不能設選單，原有的選單也會消失
-- 選單在建立表格之後才設，對整欄設；插入與新增的列才都有
+- 表格的欄不指定欄型：指定成文字的欄不能設選單，原有的選單也會消失。只有固定選項的欄（狀態）指定成 DROPDOWN，
+  它只收固定的清單，選單以外的字照樣填得進去
+- 取自別張工作表的選單在建立表格之後才設，對整欄設；插入與新增的列才都有
+- 整張工作表的編輯警告是沒有列與欄界線的保護範圍，warningOnly 時不擋死，程式照樣寫得進去
+- 排列工作表由前往後一張一張排：每張都是往前移，index 就是它最後的位置
 - 連結是文字加 textFormatRuns，不用公式；只寫文字會洗掉連結，所以連結欄的文字與連結一起送
 - 接在表格最後的列要指定 tableId，表格才會跟著變長；直接寫在表格下一列不會納入表格
 
@@ -19,8 +22,9 @@ Google 的規矩（#175 在真的試算表上試出來的）：
 """
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
+from core.catalog_layout import LayoutChange
 from core.catalog_pages import LinkedText, NotedText, PageColumn
-from services.catalog_ports import NewPage, RowAppend, RowDelete, RowInsert, SheetCell, sheet_range
+from services.catalog_ports import NewPage, NewSheet, PageMenus, RowAppend, RowDelete, RowInsert, SheetCell, sheet_range
 
 # 一格的位置：（工作表名稱，從 0 起算的列，從 0 起算的欄）與由它往右下填的內容
 PlacedCells = Tuple[str, int, int, Sequence[Sequence[SheetCell]]]
@@ -41,6 +45,8 @@ _ALERT_TEXT = _rgb("#b45309")
 _FIRST_BAND, _SECOND_BAND = _rgb("#ffffff"), _rgb("#f3f6fa")
 # 欄名列的編輯警告（Google 在有人改它時跳出，不擋死）
 _HEADER_WARNING = "欄名"
+# 程式用的工作表整張的編輯警告
+SHEET_WARNING = "程式用的工作表，請改最前面三頁"
 
 
 def is_plain(rows: Sequence[Sequence[SheetCell]]) -> bool:
@@ -79,6 +85,36 @@ def write_requests(
             "sheetId": sheet_ids[sheet], **table, "rows": _row_data(rows), "fields": _fields(rows),
         }})
     return requests
+
+
+def add_sheet_requests(sheet_id: int, new_sheet: NewSheet) -> List[dict]:
+    """建立一張空的工作表，接在既有的後面；隱藏的一起設編輯警告"""
+    if not new_sheet.hidden:
+        return [{"addSheet": {"properties": {"sheetId": sheet_id, "title": new_sheet.title}}}]
+    return [
+        {"addSheet": {"properties": {"sheetId": sheet_id, "title": new_sheet.title, "hidden": True}}}, _warn_sheet(sheet_id),
+    ]
+
+
+def layout_requests(change: LayoutChange, sheet_ids: Mapping[str, int]) -> List[dict]:
+    """隱藏工作表、整張設編輯警告，並把工作表依序排到最前面"""
+    requests = [_sheet_properties(sheet_ids[sheet], hidden=True) for sheet in change.hide]
+    requests += [_warn_sheet(sheet_ids[sheet]) for sheet in change.warn]
+    return requests + [_sheet_properties(sheet_ids[sheet], index=index) for index, sheet in enumerate(change.order)]
+
+
+def _sheet_properties(sheet_id: int, **properties: object) -> dict:
+    """改一張工作表的幾項性質"""
+    return {"updateSheetProperties": {
+        "properties": {"sheetId": sheet_id, **properties}, "fields": ",".join(properties),
+    }}
+
+
+def _warn_sheet(sheet_id: int) -> dict:
+    """整張工作表設編輯警告"""
+    return {"addProtectedRange": {"protectedRange": {
+        "range": {"sheetId": sheet_id}, "description": SHEET_WARNING, "warningOnly": True,
+    }}}
 
 
 def add_page_request(sheet_id: int, new_page: NewPage) -> dict:
@@ -122,16 +158,37 @@ def page_requests(sheet_id: int, new_page: NewPage) -> List[dict]:
             "name": new_page.page.title,
             # 表格至少要有一列資料；還沒有曲目時留一列空白
             "range": _grid(sheet_id, 0, max(len(new_page.rows), 1) + 1, 0, count),
-            "columnProperties": [
-                {"columnIndex": index, "columnName": name.text} for index, name in enumerate(new_page.header)
-            ],
+            "columnProperties": _table_columns(new_page.header),
             "rowsProperties": {
                 "headerColorStyle": {"rgbColor": _HEADER_BACKGROUND}, "firstBandColorStyle": {"rgbColor": _FIRST_BAND},
                 "secondBandColorStyle": {"rgbColor": _SECOND_BAND},
             },
         }}},
     ]
-    return requests + [
+    return requests + _source_menus(sheet_id, columns)
+
+
+def menu_requests(sheet_id: int, table_id: Optional[str], menus: PageMenus) -> List[dict]:
+    """重設已經有的一頁的選單；沒有表格時（被人拿掉）只設取自別張工作表的"""
+    requests = [{"updateTable": {
+        "table": {"tableId": table_id, "columnProperties": _table_columns(menus.header)}, "fields": "columnProperties",
+    }}] if table_id else []
+    return requests + _source_menus(sheet_id, menus.page.columns)
+
+
+def _table_columns(header: Sequence[NotedText]) -> List[dict]:
+    """表格各欄的名稱；有固定選項的欄是下拉選單"""
+    return [
+        {"columnIndex": index, "columnName": name.text, **({"columnType": "DROPDOWN", "dataValidationRule": {"condition": {
+            "type": "ONE_OF_LIST", "values": [{"userEnteredValue": choice} for choice in name.choices],
+        }}} if name.choices else {})}
+        for index, name in enumerate(header)
+    ]
+
+
+def _source_menus(sheet_id: int, columns: Sequence[PageColumn]) -> List[dict]:
+    """取自別張工作表的選單，對整欄設"""
+    return [
         {"setDataValidation": {"range": _grid(sheet_id, 1, None, index, index + 1), "rule": {
             "condition": {"type": "ONE_OF_RANGE", "values": [{"userEnteredValue": _menu_source(*column.menu)}]},
             "strict": False, "showCustomUi": True,

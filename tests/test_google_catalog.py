@@ -23,8 +23,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from core.catalog_constants import DRIVE_FOLDER_MIME
 from core.catalog_errors import CatalogError, CatalogErrorKind
-from core.catalog_pages import OVERVIEW, LinkedText
-from services.catalog_ports import NewPage, NewSheet
+from core.catalog_layout import LayoutChange, SheetState
+from core.catalog_pages import OVERVIEW, PARTS_PAGE, PERFORMANCES_PAGE, LinkedText, Page
+from services.catalog_ports import NewPage, NewSheet, PageMenus
 from services.catalog_service import CatalogService
 from services.google_auth_service import GoogleAuthService
 from services.google_catalog import (
@@ -114,11 +115,11 @@ def sent_query(http: HttpMockSequence, index: int) -> dict:
 class TestNewPageRequests(unittest.TestCase):
     """建立給人看的一頁：工作表、內容、格式、選單與表格在同一個請求裡（#175 定案的版面，方向 C）"""
 
-    def requests(self, rows: list) -> list:
-        """在只有「作曲家」的試算表建立曲目總覽，回傳送出的請求"""
+    def requests(self, rows: list, page: Page = OVERVIEW) -> list:
+        """在只有「作曲家」的試算表建立一頁（預設是曲目總覽），回傳送出的請求"""
         http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 0, "title": "作曲家"}}]}), ok({})])
         GoogleSheets("sheet-1", http=http).write_cells(
-            [], new_pages=[NewPage(OVERVIEW, 0, OVERVIEW.header("zh_TW"), rows)], new_sheets=[NewSheet("頁面紀錄", hidden=True)],
+            [], new_pages=[NewPage(page, 0, page.header("zh_TW"), rows)], new_sheets=[NewSheet("頁面紀錄", hidden=True)],
         )
         self.assertEqual(len(http.request_sequence), 2)
         return sent_body(http, 1)["requests"]
@@ -181,7 +182,8 @@ class TestNewPageRequests(unittest.TestCase):
         grey = [r["range"]["startColumnIndex"] for r in self.of_kind(self.sent, "repeatCell")
                 if "foregroundColor" in r["cell"]["userEnteredFormat"].get("textFormat", {}) and r["range"]["startRowIndex"] == 1]
         self.assertEqual(grey, [9, 10, 12])
-        protected = [p["protectedRange"] for p in self.of_kind(self.sent, "addProtectedRange")]
+        protected = [p["protectedRange"] for p in self.of_kind(self.sent, "addProtectedRange")
+                     if p["protectedRange"]["range"]["sheetId"] == 2]
         self.assertEqual(
             [(p["range"]["startRowIndex"], p["range"]["endRowIndex"], p["warningOnly"]) for p in protected], [(0, 1, True)],
         )
@@ -198,6 +200,28 @@ class TestNewPageRequests(unittest.TestCase):
             "condition": {"type": "ONE_OF_RANGE", "values": [{"userEnteredValue": "='作曲家'!$B$2:$B"}]},
             "strict": False, "showCustomUi": True,
         })
+
+    def test_the_piece_menu_comes_from_the_hidden_sheet_and_the_status_is_a_fixed_drop_down(self):
+        sent = self.requests([["2026-12-11", "s1", "花好月圓"]], PERFORMANCES_PAGE)
+        columns = self.of_kind(sent, "addTable")[0]["table"]["columnProperties"]
+        self.assertEqual([column["columnName"] for column in columns if "columnType" in column], ["狀態"])
+        self.assertEqual(columns[7], {
+            "columnIndex": 7, "columnName": "狀態", "columnType": "DROPDOWN", "dataValidationRule": {"condition": {
+                "type": "ONE_OF_LIST",
+                "values": [{"userEnteredValue": status} for status in ("已規劃", "排練中", "已演出", "已取消")],
+            }},
+        })
+        menus = [(menu["range"]["startColumnIndex"], menu["rule"]["condition"]["values"], menu["rule"]["strict"])
+                 for menu in self.of_kind(sent, "setDataValidation")]
+        self.assertEqual(menus, [(2, [{"userEnteredValue": "='選單'!$B$2:$B"}], False)])
+
+    def test_part_links_are_written_with_their_text(self):
+        link = LinkedText("開啟分譜", "https://drive.google.com/file/d/f1/view")
+        sent = self.requests([["花好月圓", "t1", "", "", "二胡", "6-8", link, ""]], PARTS_PAGE)
+        cells = self.of_kind(sent, "updateCells")[1]["rows"][0]["values"]
+        self.assertEqual(cells[5:7], [{"userEnteredValue": {"stringValue": "6-8"}}, {
+            "userEnteredValue": {"stringValue": "開啟分譜"}, "textFormatRuns": [{"format": {"link": {"uri": link.url}}}],
+        }])
 
     def test_without_pieces_the_table_has_one_blank_row(self):
         sent = self.requests([])
@@ -291,7 +315,7 @@ class TestSheetsRequests(unittest.TestCase):
     def test_appending_to_a_sheet_whose_id_is_not_known_asks_for_the_ids_first(self):
         http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 4, "title": "存入紀錄"}}]}), ok({})])
         GoogleSheets("sheet-1", http=http).write_cells([], [("存入紀錄", [["r1"]])])
-        self.assertEqual(sent_query(http, 0)["fields"], ["sheets(properties(sheetId,title),tables(tableId,range))"])
+        self.assertEqual(sent_query(http, 0)["fields"], ["sheets(properties(sheetId,title,hidden),tables(tableId,range),protectedRanges(range,description))"])
         self.assertEqual(sent_body(http, 1)["requests"][0]["appendCells"]["sheetId"], 4)
 
     def test_writing_to_a_sheet_that_does_not_exist_is_a_catalog_error_and_writes_nothing(self):
@@ -329,16 +353,64 @@ class TestSheetsRequests(unittest.TestCase):
             new_sheets=[NewSheet("社團設定"), NewSheet("頁面紀錄", hidden=True)],
         )
         requests = sent_body(http, 1)["requests"]
-        self.assertEqual(requests[:2], [
+        self.assertEqual(requests[:3], [
             {"addSheet": {"properties": {"sheetId": 2, "title": "社團設定"}}},
             {"addSheet": {"properties": {"sheetId": 3, "title": "頁面紀錄", "hidden": True}}},
+            # 隱藏的整張設編輯警告：沒有列與欄的界線，不擋死
+            {"addProtectedRange": {"protectedRange": {
+                "range": {"sheetId": 3}, "description": "程式用的工作表，請改最前面三頁", "warningOnly": True,
+            }}},
         ])
-        self.assertEqual([list(request)[0] for request in requests[2:]], ["updateCells", "appendCells"])
-        self.assertEqual(requests[2]["updateCells"]["start"]["sheetId"], 2)
-        self.assertEqual(requests[3]["appendCells"]["sheetId"], 2)
+        self.assertEqual([list(request)[0] for request in requests[3:]], ["updateCells", "appendCells"])
+        self.assertEqual(requests[3]["updateCells"]["start"]["sheetId"], 2)
+        self.assertEqual(requests[4]["appendCells"]["sheetId"], 2)
         # 建好之後記得它們的 sheetId，不必再問
         sheets.write_cells([], [("頁面紀錄", [["r1"]])])
         self.assertEqual(sent_body(http, 2)["requests"][0]["appendCells"]["sheetId"], 3)
+
+    def test_sheets_are_hidden_warned_about_and_put_in_order_in_one_batch_update(self):
+        titles = ["曲目", "聲部組對照", "社團設定", "時長"]
+        http = HttpMockSequence([
+            ok({"sheets": [{"properties": {"sheetId": number, "title": title}} for number, title in enumerate(titles)]}), ok({}),
+        ])
+        GoogleSheets("sheet-1", http=http).write_cells(
+            [], layout=LayoutChange(hide=("曲目", "時長"), warn=("曲目",), order=("社團設定", "聲部組對照")),
+        )
+        self.assertEqual(len(http.request_sequence), 2)
+        self.assertEqual(sent_body(http, 1)["requests"], [
+            {"updateSheetProperties": {"properties": {"sheetId": 0, "hidden": True}, "fields": "hidden"}},
+            {"updateSheetProperties": {"properties": {"sheetId": 3, "hidden": True}, "fields": "hidden"}},
+            {"addProtectedRange": {"protectedRange": {
+                "range": {"sheetId": 0}, "description": "程式用的工作表，請改最前面三頁", "warningOnly": True,
+            }}},
+            # 一張一張往前移，index 就是最後的位置
+            {"updateSheetProperties": {"properties": {"sheetId": 2, "index": 0}, "fields": "index"}},
+            {"updateSheetProperties": {"properties": {"sheetId": 1, "index": 1}, "fields": "index"}},
+        ])
+
+    def test_reads_which_sheets_are_hidden_and_warned_about(self):
+        whole, header = {"sheetId": 1}, {"sheetId": 2, "startRowIndex": 0, "endRowIndex": 1}
+        http = HttpMockSequence([ok({"sheets": [
+            {"properties": {"sheetId": 1, "title": "曲目", "hidden": True}, "protectedRanges": [{"range": whole}]},
+            {"properties": {"sheetId": 2, "title": "演出"}, "protectedRanges": [{"range": header, "description": "欄名"}]},
+            {"properties": {"sheetId": 3, "title": "時長"}},
+        ]})])
+        self.assertEqual(GoogleSheets("sheet-1", http=http).sheet_states(), [
+            SheetState("曲目", hidden=True, warned=True), SheetState("演出"), SheetState("時長"),
+        ])
+        self.assertEqual(len(http.request_sequence), 1)
+
+    def test_the_menus_of_a_page_are_set_again(self):
+        http = HttpMockSequence([
+            ok({"sheets": [{"properties": {"sheetId": 5, "title": "演出"}, "tables": [{"tableId": "t-5", "range": {}}]}]}), ok({}),
+        ])
+        GoogleSheets("sheet-1", http=http).write_cells([], menus=[PageMenus(PERFORMANCES_PAGE, PERFORMANCES_PAGE.header("en"))])
+        table, menu = sent_body(http, 1)["requests"]
+        self.assertEqual((table["updateTable"]["table"]["tableId"], table["updateTable"]["fields"]), ("t-5", "columnProperties"))
+        columns = table["updateTable"]["table"]["columnProperties"]
+        self.assertEqual((len(columns), columns[0]), (10, {"columnIndex": 0, "columnName": "Date"}))
+        self.assertEqual(columns[7]["dataValidationRule"]["condition"]["values"][0], {"userEnteredValue": "Planned"})
+        self.assertEqual(menu["setDataValidation"]["range"]["startColumnIndex"], 2)
 
     def test_reads_links_with_the_text_in_one_spreadsheets_get(self):
         # 智慧型方塊、整格的連結、文字上的連結都讀得出網址；結尾的空格與空列去掉，跟 values.batchGet 一樣
@@ -408,7 +480,7 @@ class TestSheetsRequests(unittest.TestCase):
         self.assertEqual(titles, ["曲目", "社團設定"])
         self.assertEqual(len(http.request_sequence), 1)
         self.assertIn("/spreadsheets/sheet-1?", http.request_sequence[0][0])
-        self.assertEqual(sent_query(http, 0)["fields"], ["sheets(properties(sheetId,title),tables(tableId,range))"])
+        self.assertEqual(sent_query(http, 0)["fields"], ["sheets(properties(sheetId,title,hidden),tables(tableId,range),protectedRanges(range,description))"])
 
     def test_creates_a_spreadsheet_with_its_first_rows_and_header_rows_frozen_in_one_request(self):
         http = HttpMockSequence([ok({"spreadsheetId": "new-1"})])

@@ -17,6 +17,7 @@
 from dataclasses import dataclass
 from typing import List, Mapping, Protocol, Sequence, Tuple, Union
 
+from core.catalog_layout import LayoutChange, SheetState
 from core.catalog_models import DriveFile, DriveListing, DriveRevision
 from core.catalog_page_compare import PageCell
 from core.catalog_pages import LinkedText, NotedText, Page
@@ -35,7 +36,7 @@ RowDelete = Tuple[str, int]
 
 @dataclass(frozen=True)
 class NewSheet:
-    """要建立的一張空的工作表；hidden 時建好就是隱藏的（程式用的，人不必看到）"""
+    """要建立的一張空的工作表；hidden 時建好就是隱藏的，並設編輯警告（程式用的，人不必看到）"""
 
     title: str
     hidden: bool = False
@@ -56,6 +57,19 @@ class NewPage:
     index: int
     header: Sequence[NotedText]
     rows: Sequence[Sequence[PageCell]]
+
+
+@dataclass(frozen=True)
+class PageMenus:
+    """已經有的一頁要重設的選單：固定的選項換了語言，或選單取自的工作表重新建立
+
+    Attributes:
+        page: 欄怎麼呈現
+        header: 欄名、說明與固定的選項
+    """
+
+    page: Page
+    header: Sequence[NotedText]
 
 
 def sheet_range(sheet: str, cells: str = "") -> str:
@@ -103,12 +117,13 @@ class SheetsPort(Protocol):
     def write_cells(
         self, data: Sequence[CellWrite], appends: Sequence[RowAppend] = (), deletes: Sequence[RowDelete] = (),
         new_sheets: Sequence[NewSheet] = (), inserts: Sequence[RowInsert] = (), new_pages: Sequence[NewPage] = (),
+        menus: Sequence[PageMenus] = (), layout: LayoutChange = LayoutChange(),
     ) -> None:
-        """一次建立工作表、改多個範圍、插入與刪掉列，並在幾張工作表最後一列有內容的列之後新增列（一個請求，全成或全不成），
-        值一律當成純文字
+        """一次建立工作表、改多個範圍、插入與刪掉列，在幾張工作表最後一列有內容的列之後新增列，並隱藏與排列工作表
+        （一個請求，全成或全不成），值一律當成純文字
 
         先建 new_sheets，之後的改動就能寫進它們。列號都以送出前的為準：先寫 data，再做 inserts 與 deletes，
-        然後接 appends（所以新工作表的標題列在新列之前），最後建立 new_pages。新列由 Google
+        然後接 appends（所以新工作表的標題列在新列之前），最後是 new_pages 的內容、menus 與 layout。新列由 Google
         接在寫入那一刻的最後一列之後，讀與寫之間別人新增的列不會被蓋掉，工作表的列數不夠時也會跟著變長。
         data 只有純文字、沒有別的改動時是一個 values.batchUpdate（RAW）；其餘是一個
         spreadsheets.batchUpdate（services/sheet_requests.py）。
@@ -120,6 +135,8 @@ class SheetsPort(Protocol):
             new_sheets: 要建立的工作表，接在既有的後面
             inserts: （工作表名稱，插在第幾列之後，新列）
             new_pages: 要建立的給人看的頁
+            menus: 要重設選單的頁；表格被人拿掉的頁不設固定的選項
+            layout: 要隱藏、設編輯警告與重排的工作表
 
         Raises:
             CatalogError: 寫入失敗，什麼都沒改；要建立的工作表已有同名的也是
@@ -132,6 +149,13 @@ class SheetsPort(Protocol):
 
         Returns:
             工作表名稱，依試算表裡的順序
+
+        Raises:
+            CatalogError: 讀取失敗
+        """
+
+    def sheet_states(self) -> List[SheetState]:
+        """同 sheet_titles，連同每張工作表是不是隱藏的、設了編輯警告沒有
 
         Raises:
             CatalogError: 讀取失敗

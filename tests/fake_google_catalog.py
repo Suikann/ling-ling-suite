@@ -26,16 +26,17 @@ import itertools
 import os
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import DRIVE_FOLDER_MIME, DRIVE_PDF_MIME, DRIVE_SPREADSHEET_MIME
 from core.catalog_errors import CatalogError, CatalogErrorKind
+from core.catalog_layout import LayoutChange, SheetState
 from core.catalog_models import DriveFile, DriveListing, DriveRevision
 from core.catalog_pages import LinkedText, NotedText
-from services.catalog_ports import NewPage, NewSheet
+from services.catalog_ports import NewPage, NewSheet, PageMenus
 
 # 假 Drive 的根資料夾（我的雲端硬碟）真正的 ID；照 Drive，請求裡也能寫成別名 ROOT_ALIAS，回應裡一律是真正的 ID
 ROOT = "my-drive-root"
@@ -196,6 +197,10 @@ class FakeSheets:
         self._tabs: Dict[str, List[List[str]]] = {}
         self._frozen: Dict[str, int] = {}
         self._hidden: Set[str] = set()
+        # 選單取自的工作表被刪掉、還沒重設選單的頁
+        self._lost_menus: Set[str] = set()
+        # 整張設了編輯警告的工作表
+        self._warned: Set[str] = set()
         # 給人看的頁：建立時的樣子，與表格現在到第幾列（含欄名列）
         self._pages: Dict[str, NewPage] = {}
         self._table_ends: Dict[str, int] = {}
@@ -219,6 +224,13 @@ class FakeSheets:
         self._tabs.pop(title)
         self._pages.pop(title, None)
         self._table_ends.pop(title, None)
+        self._hidden.discard(title)
+        self._warned.discard(title)
+        self._lost_menus.discard(title)
+        self._lost_menus.update(
+            name for name, new_page in self._pages.items()
+            if any(column.menu and column.menu[0] == title for column in new_page.page.columns)
+        )
 
     def rows(self, title: str) -> List[List[str]]:
         """工作表目前的內容（含標題列；去掉結尾的空格與空列）"""
@@ -290,6 +302,34 @@ class FakeSheets:
         """工作表是不是隱藏的"""
         return title in self._hidden
 
+    def is_warned(self, title: str) -> bool:
+        """改這張工作表會不會跳出編輯警告"""
+        return title in self._warned
+
+    def visible_tabs(self) -> List[str]:
+        """人看得到的工作表的名稱，依先後"""
+        return [title for title in self._tabs if title not in self._hidden]
+
+    def show_tab(self, title: str) -> None:
+        """人取消隱藏一張工作表"""
+        self._hidden.discard(title)
+
+    def move_tab(self, title: str, index: int) -> None:
+        """把一張工作表排到第 index 張（從 0 起算）"""
+        tabs = [(name, rows) for name, rows in self._tabs.items() if name != title]
+        tabs.insert(index, (title, self._tabs[title]))
+        self._tabs = dict(tabs)
+
+    def menu(self, title: str, name: str) -> Optional[Tuple[str, str]]:
+        """一頁叫 name 的那一欄的選單取自哪張工作表的哪一欄；那張工作表被刪掉、選單還沒重設時為 None"""
+        new_page = self._pages[title]
+        column = next(column for column, head in zip(new_page.page.columns, new_page.header) if head.text == name)
+        return None if title in self._lost_menus else column.menu
+
+    def choices(self, title: str, name: str) -> List[str]:
+        """一頁叫 name 的那一欄的固定選項"""
+        return next(list(column.choices) for column in self._pages[title].header if column.text == name)
+
     # --- 試算表關口 ---
 
     def read_ranges(self, ranges: Sequence[str]) -> List[List[List[str]]]:
@@ -309,9 +349,11 @@ class FakeSheets:
     def write_cells(
         self, data: Sequence[tuple], appends: Sequence[tuple] = (), deletes: Sequence[Tuple[str, int]] = (),
         new_sheets: Sequence[NewSheet] = (), inserts: Sequence[tuple] = (), new_pages: Sequence[NewPage] = (),
+        menus: Sequence[PageMenus] = (), layout: LayoutChange = LayoutChange(),
     ) -> None:
         """一次建立工作表（已有同名的時失敗）、改多個範圍、插入與刪掉列（列號都以送出前的為準），再把新列接在各工作表
-        最後一列有內容的列之後（有表格的填進表格的第一個空白列，沒有空白列時表格變長），全成或全不成"""
+        最後一列有內容的列之後（有表格的填進表格的第一個空白列，沒有空白列時表格變長），並重設選單、隱藏與排列工作表，
+        全成或全不成"""
         self._writes_sent += 1
         if self._writes_sent in self._write_failures:
             kind, applied = self._write_failures.pop(self._writes_sent)
@@ -325,11 +367,17 @@ class FakeSheets:
             for title in created:
                 if title in self._tabs:
                     raise CatalogError(CatalogErrorKind.OTHER, f"A sheet with the name \"{title}\" already exists.")
-            for sheet in [target[0] for target, _values in targets] + [change[0] for change in (*appends, *deletes, *inserts)]:
+            arranged = [*layout.hide, *layout.warn, *layout.order, *(changed.page.title for changed in menus)]
+            for sheet in [target[0] for target, _values in targets] + [
+                change[0] for change in (*appends, *deletes, *inserts)
+            ] + arranged:
                 if sheet not in created:
                     self._tab(sheet)
             self._tabs.update({sheet.title: [] for sheet in new_sheets})
-            self._hidden.update(sheet.title for sheet in new_sheets if sheet.hidden)
+            for sheet in new_sheets:
+                if sheet.hidden:
+                    self._hidden.add(sheet.title)
+                    self._warned.add(sheet.title)
             for (sheet, row, col, _, _), values in targets:
                 for i, line in enumerate(values):
                     for j, value in enumerate(line):
@@ -339,6 +387,10 @@ class FakeSheets:
                 self._append(sheet, [[_stored(value) for value in row] for row in rows])
             for new_page in new_pages:
                 self._add_page(new_page)
+            for changed in menus:
+                self._pages[changed.page.title] = replace(self._pages[changed.page.title], header=changed.header)
+                self._lost_menus.discard(changed.page.title)
+            self._arrange(layout)
             self.writes.append(
                 [(text, [list(line) for line in values]) for text, values in data]
                 + [(f"'{sheet}'!{row}:{row}", []) for sheet, row in deletes]
@@ -347,6 +399,15 @@ class FakeSheets:
                 + [(f"'{new_page.page.title}'!A1", [list(row) for row in new_page.rows]) for new_page in new_pages]
             )
         self._google.request(handle, "sheets")
+
+    def _arrange(self, layout: LayoutChange) -> None:
+        """隱藏、設編輯警告與排列工作表；照 Google，不能把每一張都藏起來"""
+        if set(self._tabs) <= self._hidden | set(layout.hide):
+            raise CatalogError(CatalogErrorKind.OTHER, "You can't hide all the sheets in a document.")
+        self._hidden.update(layout.hide)
+        self._warned.update(layout.warn)
+        for index, title in enumerate(layout.order):
+            self.move_tab(title, index)
 
     def _move_rows(self, deletes: Sequence[Tuple[str, int]], inserts: Sequence[tuple]) -> None:
         """由下往上刪列與插入列，列號都以送出前的為準；表格跟著變短或變長"""
@@ -393,13 +454,19 @@ class FakeSheets:
         """列出所有工作表的名稱"""
         return self._google.request(lambda: list(self._tabs), "sheets")
 
+    def sheet_states(self) -> List[SheetState]:
+        """列出所有工作表，連同是不是隱藏的、設了編輯警告沒有"""
+        return self._google.request(lambda: [
+            SheetState(title, title in self._hidden, title in self._warned) for title in self._tabs
+        ], "sheets")
+
     def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[Sequence[str]]]) -> str:
         """建立新的試算表（放在 Drive 的根資料夾）：每張工作表有一開始的列並凍結標題列；假 Google 只有一份試算表，以它為這份"""
         def handle():
             """換成新試算表的工作表，並在 Drive 根資料夾放一個試算表檔"""
             self._tabs = {name: [[str(value) for value in row] for row in rows] for name, rows in sheets.items()}
             self._frozen = {name: 1 for name in sheets}
-            self._hidden, self._pages, self._table_ends = set(), {}, {}
+            self._hidden, self._warned, self._pages, self._table_ends = set(), set(), {}, {}
             return self._google.drive.add_file(title, ROOT, b"", DRIVE_SPREADSHEET_MIME)
         return self._google.request(handle, "sheets")
 

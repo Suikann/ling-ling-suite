@@ -4,7 +4,8 @@
 
 每個畫面顯示曲目時都經 piece_text，不自己組：只有一首叫這個名稱時寫曲名；同名時在括號裡加上編曲者
 （「花好月圓（彭修文 編曲）」），沒有編曲者加作曲家（簡稱優先），再沒有就只寫區別；有區別時接在後面
-（「花好月圓（彭修文 編曲，簡易版）」）。曲名比對時不看前後空白與大小寫（text_key，譜庫的名稱比對都經它）。
+（「花好月圓（彭修文 編曲，簡易版）」）；編曲者相同、作曲家不同的兩首再加上作曲家
+（「花好月圓（黃貽鈞，彭修文 編曲）」）。譜庫目錄的曲名選單用同一個寫法，照譜庫目錄的語言（piece_texts）。曲名比對時不看前後空白與大小寫（text_key，譜庫的名稱比對都經它）。
 
 同一首曲目是曲名、作曲家與編曲者都相同（GLOSSARY.md 的「曲目」）；都相同的兩首要靠區別分開，
 indistinct_piece 找出跟要新建或改成的曲目分不出來的那首（新建與編輯時擋下，畫面送出前也以它判斷要不要填區別）。
@@ -29,7 +30,7 @@ indistinct_piece 找出跟要新建或改成的曲目分不出來的那首（新
     check = edition_names({"e1": "甲出版社版", NEW_EDITION: ""})   # check.missing == (NEW_EDITION,)
 """
 from dataclasses import dataclass
-from typing import Collection, Dict, Mapping, Optional, Sequence, Tuple
+from typing import Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_models import Composer, Edition, EditionFields, Movement, Piece
 from core.locale import get_locale, t, t_in
@@ -70,20 +71,35 @@ def composer_named(name: str, composers: Sequence[Composer]) -> Optional[Compose
     )
 
 
-def piece_text(piece: Piece, pieces: Sequence[Piece], composers: Sequence[Composer]) -> str:
+def piece_text(piece: Piece, pieces: Sequence[Piece], composers: Sequence[Composer], locale: str = "") -> str:
     """曲目的顯示文字：只有一首叫這個名稱時是曲名，同名時加上分得出來的說明
 
     Args:
         piece: 要顯示的曲目
         pieces: 譜庫裡全部的曲目（判斷有沒有同名的；可以不含 piece 本身）
         composers: 作曲家工作表的全部作曲家
+        locale: 說明寫成哪個語言；省略時照介面語言
 
     Returns:
         顯示文字
     """
+    locale = locale or get_locale()
     title = piece.title.strip()
-    namesake = any(other.id != piece.id and text_key(other.title) == text_key(title) for other in pieces)
-    return _with_details(piece, composers, get_locale()) if namesake else title
+    namesakes = [other for other in pieces if other.id != piece.id and text_key(other.title) == text_key(title)]
+    if not namesakes:
+        return title
+    text = _with_details(piece, composers, locale)
+    if any(text_key(_with_details(other, composers, locale)) == text_key(text) for other in namesakes):
+        return _with_details(piece, composers, locale, both=True)
+    return text
+
+
+def piece_texts(pieces: Sequence[Piece], composers: Sequence[Composer], locale: str) -> Dict[str, str]:
+    """每首曲目的顯示文字（piece_text，照 locale 的語言）：曲目編號 → 文字"""
+    namesakes: Dict[str, List[Piece]] = {}
+    for piece in pieces:
+        namesakes.setdefault(text_key(piece.title), []).append(piece)
+    return {piece.id: piece_text(piece, namesakes[text_key(piece.title)], composers, locale) for piece in pieces}
 
 
 def piece_folder_name(piece: Piece, composers: Sequence[Composer], locale: str) -> str:
@@ -113,12 +129,24 @@ def edition_folder_name(edition: Edition, locale: str) -> str:
     return edition.edition_label.strip() or edition.publisher.strip() or t_in(locale, "catalog.edition.unnamed")
 
 
-def _with_details(piece: Piece, composers: Sequence[Composer], locale: str) -> str:
-    """曲名加上括號裡的編曲者（沒有時作曲家）與區別，括號與連接詞照 locale 的語言；兩者都沒有時只有曲名"""
+def _with_details(piece: Piece, composers: Sequence[Composer], locale: str, both: bool = False) -> str:
+    """曲名加上括號裡的編曲者（沒有時作曲家）與區別，括號與連接詞照 locale 的語言；兩者都沒有時只有曲名
+
+    Args:
+        piece: 曲目
+        composers: 作曲家工作表的全部作曲家
+        locale: 語言
+        both: 作曲家（寫全名）與編曲者都寫
+    """
     title = piece.title.strip()
     arranger = piece.arranger.strip()
-    origin = t_in(locale, "catalog.piece.arranged_by", name=arranger) if arranger else composer_name(piece, composers)
-    details = [text for text in (origin, piece.distinction.strip()) if text]
+    arranged = t_in(locale, "catalog.piece.arranged_by", name=arranger) if arranger else ""
+    if both:
+        composer = _composer(piece, composers)
+        origins = [(composer.name.strip() or composer_label(composer)) if composer else "", arranged]
+    else:
+        origins = [arranged or composer_name(piece, composers)]
+    details = [text for text in (*origins, piece.distinction.strip()) if text]
     if not details:
         return title
     separator = t_in(locale, "catalog.piece.detail_separator")

@@ -25,12 +25,18 @@ from typing import TYPE_CHECKING, Any, Collection, Dict, List, Mapping, Optional
 from core.catalog_constants import DRIVE_FOLDER_MIME, DRIVE_PDF_MIME
 from core.catalog_errors import CatalogError, CatalogErrorKind, exception_message
 from core.constants import CATALOG_SPREADSHEET_ID_KEY
+from core.catalog_layout import LayoutChange, SheetState
 from core.catalog_models import DriveFile, DriveListing, DriveRevision
 from core.catalog_pages import LinkedText
-from services.catalog_ports import CellWrite, NewPage, NewSheet, RowAppend, RowDelete, RowInsert, SheetCell, SheetsPort
+from services.catalog_ports import (
+    CellWrite, NewPage, NewSheet, PageMenus, RowAppend, RowDelete, RowInsert, SheetCell, SheetsPort,
+)
 from services.catalog_service import CatalogService
 from services.google_auth_service import GoogleAuthService, LoginReason
-from services.sheet_requests import PlacedCells, add_page_request, is_plain, page_requests, write_requests
+from services.sheet_requests import (
+    SHEET_WARNING, PlacedCells, add_page_request, add_sheet_requests, is_plain, layout_requests, menu_requests, page_requests,
+    write_requests,
+)
 
 if TYPE_CHECKING:
     from google.oauth2.credentials import Credentials
@@ -62,6 +68,10 @@ _RANGE_SHEET = re.compile(r"'((?:[^']|'')*)'")
 _LINKED_FIELDS = (
     "sheets(properties.title,data.rowData.values(formattedValue,hyperlink,textFormatRuns.format.link.uri,"
     "chipRuns.chip.richLinkProperties.uri))"
+)
+# 列出工作表時要的欄位
+_SHEET_FIELDS = (
+    "sheets(properties(sheetId,title,hidden),tables(tableId,range),protectedRanges(range,description))"
 )
 
 
@@ -197,14 +207,16 @@ class GoogleSheets(_Gateway):
     def write_cells(
         self, data: Sequence[CellWrite], appends: Sequence[RowAppend] = (), deletes: Sequence[RowDelete] = (),
         new_sheets: Sequence[NewSheet] = (), inserts: Sequence[RowInsert] = (), new_pages: Sequence[NewPage] = (),
+        menus: Sequence[PageMenus] = (), layout: LayoutChange = LayoutChange(),
     ) -> None:
-        """一次建立工作表、改多個範圍、插入與刪除列、新增列：只改純文字的格子時是 values.batchUpdate（RAW）；其餘是一個
+        """一次建立工作表、改多個範圍、插入與刪除列、新增列、隱藏與排列工作表：只改純文字的格子時是 values.batchUpdate（RAW）；其餘是一個
         spreadsheets.batchUpdate（services/sheet_requests.py），新工作表的 sheetId 自己挑還沒用過的，後面的改動才指得到
 
         sheetId 與表格的 ID 取自之前讀到或建立的工作表；有沒見過的工作表時先讀一次。寫入失敗時忘掉記下的，
         工作表被人刪掉重建過時，重送就會讀到新的。
         """
-        if not (appends or deletes or new_sheets or inserts or new_pages) and all(is_plain(rows) for _, rows in data):
+        others = appends or deletes or new_sheets or inserts or new_pages or menus or layout.changed
+        if not others and all(is_plain(rows) for _, rows in data):
             self._execute(self._api.spreadsheets().values().batchUpdate(
                 spreadsheetId=self._bound_id(),
                 body={"valueInputOption": "RAW", "data": [{"range": r, "values": v} for r, v in data]},
@@ -213,20 +225,22 @@ class GoogleSheets(_Gateway):
         cells = [_placed_cells(text, rows) for text, rows in data]
         created = [sheet.title for sheet in new_sheets] + [new_page.page.title for new_page in new_pages]
         touched = {sheet for sheet, *_ in (*cells, *appends, *deletes, *inserts)}
+        touched |= {*layout.hide, *layout.warn, *layout.order, *(changed.page.title for changed in menus)}
         ids = self._ids_of(touched - set(created))
         unused = (number for number in itertools.count() if number not in self._sheet_ids.values())
         new_ids = dict(zip(created, unused))
         ids.update(new_ids)
-        requests: List[dict] = [
-            {"addSheet": {"properties": {
-                "sheetId": ids[sheet.title], "title": sheet.title, **({"hidden": True} if sheet.hidden else {}),
-            }}}
-            for sheet in new_sheets
-        ]
+        requests: List[dict] = []
+        for sheet in new_sheets:
+            requests += add_sheet_requests(ids[sheet.title], sheet)
         requests += [add_page_request(ids[new_page.page.title], new_page) for new_page in new_pages]
         requests += write_requests(cells, inserts, deletes, appends, ids, self._table_ids)
         for new_page in new_pages:
             requests += page_requests(ids[new_page.page.title], new_page)
+        for changed in menus:
+            title = changed.page.title
+            requests += menu_requests(ids[title], self._table_ids.get(title), changed)
+        requests += layout_requests(layout, ids)
         try:
             self._execute(self._api.spreadsheets().batchUpdate(
                 spreadsheetId=self._bound_id(), body={"requests": requests},
@@ -246,10 +260,12 @@ class GoogleSheets(_Gateway):
         return {sheet: self._sheet_ids[sheet] for sheet in sheets}
 
     def sheet_titles(self) -> List[str]:
-        """列出所有工作表的名稱（spreadsheets.get，取名稱、sheetId 與表格，記下 sheetId 與表格的 ID）"""
-        response = self._execute(self._api.spreadsheets().get(
-            spreadsheetId=self._bound_id(), fields="sheets(properties(sheetId,title),tables(tableId,range))",
-        ))
+        """列出所有工作表的名稱（sheet_states）"""
+        return [sheet.title for sheet in self.sheet_states()]
+
+    def sheet_states(self) -> List[SheetState]:
+        """列出所有工作表（spreadsheets.get，不取內容），記下 sheetId 與表格的 ID"""
+        response = self._execute(self._api.spreadsheets().get(spreadsheetId=self._bound_id(), fields=_SHEET_FIELDS))
         properties = [sheet.get("properties", {}) for sheet in response.get("sheets", [])]
         self._sheet_ids = {p["title"]: p["sheetId"] for p in properties if "title" in p and "sheetId" in p}
         # 只認從第一列開始的表格，人在旁邊另外加的不算
@@ -258,7 +274,13 @@ class GoogleSheets(_Gateway):
             for sheet in response.get("sheets", []) for table in sheet.get("tables", [])
             if not table.get("range", {}).get("startRowIndex") and not table.get("range", {}).get("startColumnIndex")
         }
-        return [p.get("title", "") for p in properties]
+        return [
+            SheetState(
+                sheet.get("properties", {}).get("title", ""), bool(sheet.get("properties", {}).get("hidden", False)),
+                any(_covers_sheet(protected) for protected in sheet.get("protectedRanges", [])),
+            )
+            for sheet in response.get("sheets", [])
+        ]
 
     def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[Sequence[str]]]) -> str:
         """建立一份新的試算表（spreadsheets.create）：每張工作表寫好一開始的列並凍結標題列"""
@@ -371,6 +393,13 @@ class GoogleDrive(_Gateway):
     def download_revision(self, file_id: str, revision_id: str) -> bytes:
         """下載一個版本的內容（revisions.get，alt=media），回傳原始位元組"""
         return self._send(self._api.revisions().get_media(fileId=file_id, revisionId=revision_id)) or b""
+
+
+def _covers_sheet(protected: dict) -> bool:
+    """一個保護範圍是不是整張工作表：泠靈設的編輯警告，或人自己對整張設的"""
+    limits = {"startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex"}
+    whole = "range" in protected and not limits & set(protected["range"])
+    return whole or protected.get("description") == SHEET_WARNING
 
 
 def _placed_cells(text: str, rows: Sequence[Sequence[SheetCell]]) -> PlacedCells:

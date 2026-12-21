@@ -2,10 +2,12 @@
 """
 譜庫目錄給人看、也給人改的頁：有哪些欄、每一列寫什麼
 
-PAGES 是全部的頁，依在試算表最前面的順序；現在有曲目總覽一頁（GLOSSARY.md、ADR 0007）。每一頁是一個 Page：
+PAGES 是全部的頁，依在試算表最前面的順序；曲目總覽、編制與分譜、演出（GLOSSARY.md、ADR 0007）。每一頁是一個 Page：
 欄的定義（PageColumn：欄名、寬度、怎麼呈現）與從程式用的工作表算出每一列的函式。這裡只吃資料、回傳資料：
 頁上的列跟上次寫的差在哪裡、要改哪幾格在 core/catalog_page_compare.py，寫進試算表在 services/catalog_writer.py，
 格式變成 Google 的請求在 services/sheet_requests.py，三處都照 PAGES 做，加一頁只要在這裡加一個 Page。
+曲名的選單取自隱藏的工作表「選單」（SHEET_MENU，曲目編號與顯示文字 CatalogContent.piece_texts），曲目總覽以外的頁曲名也照它寫，
+同名的曲目才分得出來。
 
 欄名、格式說明與算出來的文字（缺譜、連結的文字）照譜庫目錄的欄位語言，不看介面語言：每台電腦寫出來的才一樣，
 不會你改過來、我改回去。程式照欄的位置讀寫，不看欄名；編號欄藏在主要那一欄後面（第二欄），框選看得到的欄排序時
@@ -23,13 +25,13 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES,
-    SHEET_PIECES,
+    PERFORMANCE_STATUS_LABELS, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MENU, SHEET_MOVEMENTS, SHEET_OVERVIEW,
+    SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
-from core.catalog_display import movement_text
+from core.catalog_display import movement_text, piece_texts
 from core.catalog_durations import PieceDurations
 from core.catalog_list import last_performed, lineup_text
-from core.catalog_models import Composer, Duration, Edition, Movement, Part, Performance, Piece
+from core.catalog_models import Composer, Duration, Edition, Movement, Part, Performance, Piece, sort_order_key
 from core.catalog_numbering import is_numbered
 from core.catalog_rows import numbered_models, read_models
 from core.catalog_voices import EditionVoices, PlaceParts, part_headcount
@@ -45,6 +47,7 @@ CORE_SOURCES = (SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, 
 PAGE_SOURCES = CORE_SOURCES + (SHEET_PERFORMANCES, SHEET_DURATIONS)
 
 _FOLDER_URL = "https://drive.google.com/drive/folders/{}"
+_FILE_URL = "https://drive.google.com/file/d/{}/view"
 # Google 雲端硬碟的網址裡的檔案或資料夾 ID；網址列複製的帶 /u/4/ 一類的帳號序號
 _DRIVE_ID = re.compile(r"https?://(?:drive|docs)\.google\.com/\S*?(?:/folders/|/d/|[?&]id=)([\w-]+)")
 
@@ -58,9 +61,10 @@ class LinkedText:
 
 @dataclass(frozen=True)
 class NotedText:
-    """一格的文字與滑鼠停留時顯示的說明（試算表的附註）；沒有說明時 note 為空字串"""
+    """欄名列的一格：文字、滑鼠停留時顯示的說明（試算表的附註）與這一欄的固定選項；沒有說明、沒有固定選項時為空的"""
     text: str = ""
     note: str = ""
+    choices: Tuple[str, ...] = ()
 
 
 def drive_id_of(cell: LinkedText) -> str:
@@ -83,6 +87,7 @@ class PageColumn:
         needed: 空白時標淡黃底，看得出還沒填
         centered: 內容置中
         menu: 選單取自哪張工作表的哪一欄（工作表名稱，欄位字母），選單以外的字也填得進去；沒有選單時為 None
+        choices: 固定的選項（中文、英文），選單以外的字也填得進去；沒有時為空的
         alerts: 內容以其中一個開頭時標橘色粗體（各語言的寫法都列，改了欄位語言也認得）
     """
     key: str
@@ -94,6 +99,7 @@ class PageColumn:
     needed: bool = False
     centered: bool = False
     menu: Optional[Tuple[str, str]] = None
+    choices: Tuple[Tuple[str, str], ...] = ()
     alerts: Tuple[str, ...] = ()
 
 
@@ -103,7 +109,7 @@ class PageRow:
 
     Attributes:
         id: 這一列的編號（寫在編號欄）
-        piece_id: 這一列屬於哪首曲目：新的一列排在同一首的列旁邊
+        piece_id: 這一列屬於哪首曲目
         cells: 欄的鍵 → 內容；編號欄以外每一欄都有
     """
     id: str
@@ -126,6 +132,8 @@ class CatalogContent:
         self.locale = locale
         self.pieces: List[Piece] = [piece for piece in models(SHEET_PIECES, Piece) if is_numbered(piece.id)]
         self.composers: Dict[str, Composer] = {composer.id: composer for composer in models(SHEET_COMPOSERS, Composer)}
+        # 曲目編號 → 顯示文字：曲名選單的內容，其他頁的曲名也照它寫，同名的才分得出來
+        self.piece_texts = piece_texts(self.pieces, list(self.composers.values()), locale)
         editions = models(SHEET_EDITIONS, Edition)
         movements = models(SHEET_MOVEMENTS, Movement)
         # 還沒有編號的列先不列：打開譜庫時補上編號之後才有
@@ -134,6 +142,8 @@ class CatalogContent:
             if is_numbered(edition.id):
                 self.editions_of.setdefault(edition.piece_id, []).append(edition)
         self.voices = EditionVoices(numbered_models(tables.get(SHEET_PARTS, []), SHEET_PARTS, Part), movements)
+        self.edition_labels = {edition.id: edition.edition_label.strip() for edition in editions}
+        self.performances = [record for record in models(SHEET_PERFORMANCES, Performance) if is_numbered(record.id)]
         self.last_performed = last_performed(models(SHEET_PERFORMANCES, Performance))
         self.durations = PieceDurations(
             numbered_models(tables.get(SHEET_DURATIONS, []), SHEET_DURATIONS, Duration), self.pieces, editions, movements,
@@ -148,17 +158,20 @@ class Page:
         title: 工作表的名稱，也是表格的名稱；兩種語言都一樣
         columns: 各欄，依看到的順序；第一欄是主要的那一欄（有內容才算一列資料），第二欄是編號
         rows: 從譜庫內容算出應該有的每一列，依第一次寫入時的順序
+        by_piece: 之後新的一列排在同一首曲目的列旁邊；不是時一律接在最後
     """
     title: str
     columns: Tuple[PageColumn, ...]
     rows: Callable[[CatalogContent], List[PageRow]]
+    by_piece: bool = True
 
     def header(self, locale: str) -> List[NotedText]:
-        """欄名列：每一欄的欄名與說明，照 locale 的語言"""
+        """欄名列：每一欄的欄名、說明與固定選項，照 locale 的語言"""
         language = 1 if locale == LOCALE_EN else 0
         return [
             NotedText(column.names[language], _COMPUTED_NOTE[language] if column.computed else
-                      column.notes[language] if column.notes else "")
+                      column.notes[language] if column.notes else "",
+                      tuple(names[language] for names in column.choices))
             for column in self.columns
         ]
 
@@ -228,8 +241,75 @@ def _overview_rows(content: CatalogContent) -> List[PageRow]:
     return rows
 
 
+def _parts_rows(content: CatalogContent) -> List[PageRow]:
+    """編制與分譜的每一列：依曲目、版本、樂章與樂器表的順序，每一處總譜在前，之後一個聲部一列
+
+    只列編制表認得的列（EditionVoices）；樂章已經不在樂章工作表的不列，跟缺譜相同。
+    """
+    rows = []
+    for piece in content.pieces:
+        for edition in content.editions_of.get(piece.id, []):
+            for place in content.voices.places(edition.id):
+                if (place.movement_id and not place.movement) or not (place.voices or place.score):
+                    continue
+                where = {
+                    "piece": LinkedText(content.piece_texts[piece.id]), "label": LinkedText(edition.edition_label.strip()),
+                    "movement": LinkedText(movement_text(place.movement) if place.movement else ""),
+                }
+                rows.append(PageRow(score_row_id(edition.id, place.movement_id), piece.id, {
+                    **where, "voice": LinkedText(t_in(content.locale, "catalog_page.missing.score")), "headcount": LinkedText(),
+                    "file": _file_link(place.score, t_in(content.locale, "catalog_page.open_score")),
+                    "notes": LinkedText(place.score.notes.strip() if place.score else ""),
+                }))
+                rows += [
+                    PageRow(part.id, piece.id, {
+                        **where, "voice": LinkedText(part.instrument_name.strip()),
+                        "headcount": LinkedText(part_headcount(part).stored_text()),
+                        "file": _file_link(part, t_in(content.locale, "catalog_page.open_part")),
+                        "notes": LinkedText(part.notes.strip()),
+                    })
+                    for part in place.voices if is_numbered(part.id)
+                ]
+    return rows
+
+
+def score_row_id(edition_id: str, movement_id: str) -> str:
+    """編制與分譜裡一處的總譜那一列的編號：還沒登記總譜時分譜工作表沒有這一列，所以以版本與樂章認，登記前後都一樣"""
+    return f"score:{edition_id}:{movement_id}"
+
+
+def _file_link(part: Optional[Part], text: str) -> LinkedText:
+    """分譜列登記的檔的連結；沒有登記時空白"""
+    file_id = part.drive_file_id.strip() if part else ""
+    return LinkedText(text, _FILE_URL.format(file_id)) if file_id else LinkedText()
+
+
+def _performances_rows(content: CatalogContent) -> List[PageRow]:
+    """演出的每一列：依日期與節目序，沒有日期的在最後；曲目已經不在曲目工作表的，曲名空白"""
+    language = 1 if content.locale == LOCALE_EN else 0
+    statuses = {status.value: names[language] for status, names in PERFORMANCE_STATUS_LABELS.items()}
+    ordered = sorted(content.performances, key=lambda performance: (
+        not performance.performance_date.strip(), performance.performance_date.strip(),
+        sort_order_key(performance.program_order),
+    ))
+    return [
+        PageRow(performance.id, performance.piece_id, {key: LinkedText(value.strip()) for key, value in {
+            "date": performance.performance_date, "piece": content.piece_texts.get(performance.piece_id, ""),
+            "label": content.edition_labels.get(performance.edition_id, ""), "venue": performance.venue,
+            "conductor": performance.conductor, "ensemble": performance.ensemble,
+            # 不認得的狀態照原樣
+            "status": statuses.get(performance.status.strip(), performance.status),
+            "order": performance.program_order, "notes": performance.notes,
+        }.items()})
+        for performance in ordered
+    ]
+
+
 # 算出來的欄，欄名的說明
 _COMPUTED_NOTE = ("泠靈算好的，不在這裡改", "Worked out by Ling Ling Suite; not edited here")
+_SOLE_EDITION_NOTE = ("只有一個版本時留空", "Leave blank when there is only one")
+# 曲名的選單：每首曲目的顯示文字
+_PIECE_MENU = (SHEET_MENU, "B")
 _ID = PageColumn(ID_COLUMN, ("編號", "ID"), 60)
 
 OVERVIEW = Page(SHEET_OVERVIEW, (
@@ -241,7 +321,7 @@ OVERVIEW = Page(SHEET_OVERVIEW, (
     ),
     PageColumn("arranger", ("編曲", "Arranger"), 80, ("原創作品留空", "Leave blank for original works")),
     PageColumn("distinction", ("區別", "Distinction"), 80, ("同名時才需要", "Only needed for namesakes")),
-    PageColumn("label", ("版本", "Edition"), 100, ("只有一個版本時留空", "Leave blank when there is only one")),
+    PageColumn("label", ("版本", "Edition"), 100, _SOLE_EDITION_NOTE),
     PageColumn("genre", ("曲種", "Genre"), 70, needed=True),
     PageColumn("level", ("難度", "Difficulty"), 60, needed=True, centered=True),
     PageColumn(
@@ -258,5 +338,33 @@ OVERVIEW = Page(SHEET_OVERVIEW, (
     PageColumn("edition_notes", ("版本備註", "Edition Notes"), 150),
 ), _overview_rows)
 
+PARTS_PAGE = Page(SHEET_PARTS_PAGE, (
+    PageColumn("piece", ("曲名", "Title"), 190, menu=_PIECE_MENU),
+    _ID,
+    PageColumn("label", ("版本", "Edition"), 100, _SOLE_EDITION_NOTE),
+    PageColumn("movement", ("樂章", "Movement"), 90, ("整首的留空", "Leave blank for the whole piece")),
+    PageColumn("voice", ("聲部", "Voice"), 110),
+    PageColumn(
+        "headcount", ("人數", "Players"), 70, ("6、6-8、2↑，可有可無寫 0-1", "6, 6-8 or 2↑; 0-1 if optional"), centered=True,
+    ),
+    PageColumn("file", ("分譜", "Part"), 100, ("貼上 Drive 檔案的連結", "Paste the link of a Drive file"), linked=True),
+    PageColumn("notes", ("備註", "Notes"), 200),
+), _parts_rows)
+
+PERFORMANCES_PAGE = Page(SHEET_PERFORMANCES_PAGE, (
+    PageColumn(
+        "date", ("日期", "Date"), 100, ("年-月-日，例如 2026-12-11", "year-month-day, e.g. 2026-12-11"), centered=True,
+    ),
+    _ID,
+    PageColumn("piece", ("曲名", "Title"), 190, menu=_PIECE_MENU),
+    PageColumn("label", ("版本", "Edition"), 100, _SOLE_EDITION_NOTE),
+    PageColumn("venue", ("場地", "Venue"), 110),
+    PageColumn("conductor", ("指揮", "Conductor"), 80),
+    PageColumn("ensemble", ("團體", "Ensemble"), 90),
+    PageColumn("status", ("狀態", "Status"), 80, centered=True, choices=tuple(PERFORMANCE_STATUS_LABELS.values())),
+    PageColumn("order", ("節目序", "Program Order"), 70, centered=True),
+    PageColumn("notes", ("備註", "Notes"), 200),
+), _performances_rows, by_piece=False)
+
 # 全部的頁，依在試算表最前面的順序
-PAGES: Tuple[Page, ...] = (OVERVIEW,)
+PAGES: Tuple[Page, ...] = (OVERVIEW, PARTS_PAGE, PERFORMANCES_PAGE)

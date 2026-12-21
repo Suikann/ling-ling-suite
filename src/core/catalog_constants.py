@@ -48,8 +48,13 @@ SHEET_PUBLISH_LOG = "發譜紀錄"
 # 頁面紀錄：泠靈上次寫進給人看的頁的內容，頁上每一列一列；讀到頁跟它不同就是人改過（core/catalog_page_compare.py）。
 # 編號是頁上那一列的編號，內容是 JSON（只記人改得了的欄）。只由泠靈寫，建立時就隱藏
 SHEET_PAGE_RECORD = "頁面紀錄"
+# 選單：每首曲目的顯示文字，給人看的頁的曲名選單取自它（core/catalog_pages.py）。編號是曲目的編號，讀得出選的是哪一首。
+# 只由泠靈寫，跟頁一起建立，建立時就隱藏
+SHEET_MENU = "選單"
 # 給人看、也給人改的頁（ADR 0007）；欄與內容在 core/catalog_pages.py，不在 SHEET_HEADERS 裡
 SHEET_OVERVIEW = "曲目總覽"
+SHEET_PARTS_PAGE = "編制與分譜"
+SHEET_PERFORMANCES_PAGE = "演出"
 
 SHEET_HEADERS = {
     SHEET_COMPOSERS: [
@@ -114,6 +119,7 @@ SHEET_HEADERS = {
         "files_deleted", "events", "failure", "parts_deleted",
     ],
     SHEET_PAGE_RECORD: ["id", "page", "piece_id", "content"],
+    SHEET_MENU: ["id", "piece"],
 }
 
 # 每一列各有編號、可能有人直接在上面加列的工作表：打開譜庫時替編號留空的列補上（services/catalog_opening.py）。
@@ -179,6 +185,7 @@ SHEET_HEADER_NAMES_ZH = {
         "files_deleted": "刪掉的檔案", "events": "掛上的公演", "failure": "失敗原因", "parts_deleted": "刪掉的聲部",
     },
     SHEET_PAGE_RECORD: {"id": "編號", "page": "頁", "piece_id": "曲目編號", "content": "內容"},
+    SHEET_MENU: {"id": "編號", "piece": "曲目"},
 }
 
 # 存入紀錄的狀態欄：動 Drive 之前先寫一列「要做」，做完再另寫一列（只新增、不修改）。

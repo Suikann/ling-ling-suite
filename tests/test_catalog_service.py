@@ -11,12 +11,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core.catalog_constants import (
-    DRIVE_FOLDER_MIME, DRIVE_SPREADSHEET_MIME, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PAGE_RECORD,
-   
-    SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, PublishingPlatform,
+    DRIVE_FOLDER_MIME, DRIVE_SPREADSHEET_MIME, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MENU, SHEET_MOVEMENTS,
+    SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, PublishingPlatform,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_headers import header_row, localized_sheets
+from core.catalog_pages import PAGES
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from fake_google_catalog import ROOT, FakeGoogle
 from core.catalog_models import EditionFields
@@ -538,11 +538,13 @@ class TestCreateCatalog(unittest.TestCase):
         self.assertEqual([f.id for f in self.catalog.spreadsheets_in(self.folder)], [spreadsheet_id])
         self.assertEqual(self.google.drive.file(spreadsheet_id).parents, (self.folder,))
         self.assertEqual(self.google.drive.file(spreadsheet_id).name, "譜庫目錄")
-        # 第一頁是曲目總覽；頁面紀錄跟著它建立，隱藏在最後
-        self.assertEqual(self.google.sheets.tabs(), [SHEET_OVERVIEW, *SHEET_HEADERS])
-        self.assertTrue(self.google.sheets.is_hidden(SHEET_PAGE_RECORD))
+        # 看得到的只有給人用的，曲目總覽在最前面；頁面紀錄與選單跟著頁建立
+        self.assertEqual(sorted(self.google.sheets.tabs()), sorted([*(page.title for page in PAGES), *SHEET_HEADERS]))
+        self.assertEqual(self.google.sheets.visible_tabs(), ["曲目總覽", "編制與分譜", "演出", "社團設定", "聲部組對照"])
+        self.assertTrue(all(self.google.sheets.is_warned(title) for title in self.google.sheets.tabs()
+                            if self.google.sheets.is_hidden(title)))
         for title, headers in SHEET_HEADERS.items():
-            if title != SHEET_PAGE_RECORD:
+            if title not in (SHEET_PAGE_RECORD, SHEET_MENU):
                 self.assertEqual(self.google.sheets.rows(title)[:1], [headers])
                 self.assertEqual(self.google.sheets.frozen_rows(title), 1)
         self.assertNotIn(ROOT, self.google.drive.file(spreadsheet_id).parents)
@@ -551,7 +553,7 @@ class TestCreateCatalog(unittest.TestCase):
         self.catalog.create_catalog(PendingCatalog("譜庫目錄", self.folder, LOCALE_ZH_TW))
         self.assertEqual(self.google.sheets.rows(SHEET_PIECES)[0][:3], ["編號", "作曲家編號", "曲名"])
         for title in SHEET_HEADERS:
-            if title != SHEET_PAGE_RECORD:
+            if title not in (SHEET_PAGE_RECORD, SHEET_MENU):
                 self.assertEqual(self.google.sheets.rows(title)[:1], [header_row(title, LOCALE_ZH_TW)])
         self.assertEqual(self.google.sheets.rows(SHEET_OVERVIEW)[0][:3], ["曲名", "編號", "作曲家"])
         self.assertEqual(self.catalog.header_locale(), LOCALE_ZH_TW)

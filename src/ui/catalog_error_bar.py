@@ -113,7 +113,7 @@ class CatalogErrorBar(QFrame):
             self._log.record(failure.log_entry())
 
     def show_unfilled(self, error: Optional[CatalogError], retry: Callable[[], None]) -> None:
-        """打開譜庫時補編號與曲目總覽寫不進去（CatalogService.open_with 的 error）：內容照樣讀到了，提示列說明原因；沒有錯誤時不動
+        """打開譜庫時補編號與給人看的頁寫不進去（CatalogService.open_with 的 error）：內容照樣讀到了，提示列說明原因；沒有錯誤時不動
 
         Args:
             error: 整理失敗的錯誤；None 為沒有失敗

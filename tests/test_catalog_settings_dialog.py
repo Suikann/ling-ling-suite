@@ -395,7 +395,8 @@ class TestFindCatalog(CatalogFolderTestCase):
         sheet = self.preferences.get(CATALOG_SPREADSHEET_ID_KEY)
         self.assertEqual(self.google.drive.file(sheet).parents, (self.folder,))
         self.assertEqual(self.google.drive.file(sheet).name, "社團譜庫")
-        self.assertEqual(self.google.sheets.tabs(), [SHEET_OVERVIEW, *SHEET_HEADERS])
+        self.assertEqual(self.google.sheets.visible_tabs()[0], SHEET_OVERVIEW)
+        self.assertLess(set(SHEET_HEADERS), set(self.google.sheets.tabs()))
         self.assertTrue(self.shows(dialog, t("catalog.settings.catalog_created")))
         self.assertEqual(sorted(f.name for f in self.google.drive.children(self.folder)), ["樂譜", "社團譜庫", "雜項"])
 
