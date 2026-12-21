@@ -340,19 +340,19 @@ class TestRemembersClubSettings(CatalogWindowTestCase):
 
     def test_unreadable_club_settings_keep_the_remembered_result_without_a_bar(self):
         self.preferences.set(CLUB_PUBLISHING_PLATFORM_KEY, PublishingPlatform.HUAXIA.value)
-        # 補編號兩次請求（列出工作表名稱、讀試算表），總覽三次（同樣兩次，再列「樂譜」），第 6 次是讀社團設定
-        self.google.fail_at(6, CatalogErrorKind.OFFLINE)
+        # 打開時的整理三次請求（列出工作表名稱、讀、補上曲目總覽），總覽三次（同樣前兩次，再列「樂譜」），第 7 次是讀社團設定
+        self.google.fail_at(7, CatalogErrorKind.OFFLINE)
         window = self.open_window()
-        wait_until(lambda: self.google.requests >= 6)
+        wait_until(lambda: self.google.requests >= 7)
         deadline = time.monotonic() + 0.2
         while time.monotonic() < deadline:
             QApplication.processEvents()
-        self.assertEqual(self.google.requests, 6)
+        self.assertEqual(self.google.requests, 7)
         self.assertTrue(self.bar(window).isHidden())
         self.assertIs(self.remembered(), PublishingPlatform.HUAXIA)
 
     def test_unreadable_club_settings_are_written_to_the_log(self):
-        self.google.fail_at(6, CatalogErrorKind.OFFLINE, "club settings unreachable")
+        self.google.fail_at(7, CatalogErrorKind.OFFLINE, "club settings unreachable")
         self.open_window()
         wait_until(lambda: "club settings unreachable" in self.log_text())
         self.assertIn("讀取社團設定", self.log_text())
@@ -363,6 +363,36 @@ class TestRemembersClubSettings(CatalogWindowTestCase):
         self.open_window()
         self.assertEqual(self.google.requests, 1)
         self.assertIs(self.remembered(), PublishingPlatform.HUAXIA)
+
+
+class TestOpenTheSpreadsheet(CatalogWindowTestCase):
+    """工具列的「開啟譜庫目錄」以瀏覽器開啟設定的那份試算表；開不了時寫出網址"""
+
+    URL = "https://docs.google.com/spreadsheets/d/sheet-1/edit"
+
+    def open_with(self, opener) -> CatalogWindow:
+        """以 opener 開網址的譜庫視窗"""
+        window = CatalogWindow(
+            self.auth, self.preferences, log=ActivityLog(FileService(), self.log_dir), opener=opener,
+            catalog_factory=lambda: CatalogService(self.google.sheets, self.google.drive, sleep=lambda s: None),
+        )
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
+        wait_until(lambda: self.list_names(window))
+        return window
+
+    def test_the_button_opens_the_catalog_spreadsheet(self):
+        opener = mock.Mock()
+        self.button(self.open_with(opener), "開啟譜庫目錄").click()
+        opener.open.assert_called_once_with(self.URL)
+
+    def test_the_address_is_shown_when_the_browser_does_not_start(self):
+        opener = mock.Mock()
+        opener.open.return_value = False
+        window = self.open_with(opener)
+        with answering_prompts() as shown:
+            self.button(window, "開啟譜庫目錄").click()
+        self.assertIn(self.URL, shown[0][1])
 
 
 class TestFailuresAreLogged(CatalogWindowTestCase):
@@ -769,8 +799,8 @@ class TestWriteFailures(WritesTestCase):
         window = self.open_settled()
         info = self.open_piece(window).widget(0)
         next(e for e in info.findChildren(QLineEdit) if e.text() == "春江花月夜").setText("春江")
-        # 第 1、2 次請求讀寫曲目，第 3 次讀曲目資料夾
-        self.google.fail_at(self.google.requests + 3, CatalogErrorKind.OFFLINE)
+        # 第 1 到 3 次請求列出工作表名稱、讀、寫曲目，第 4 次讀曲目資料夾
+        self.google.fail_at(self.google.requests + 4, CatalogErrorKind.OFFLINE)
         self.button(info, t("catalog.save")).click()
         wait_until(lambda: not self.bar(window).isHidden())
         self.idle()
@@ -785,8 +815,8 @@ class TestWriteFailures(WritesTestCase):
     def test_retrying_an_add_whose_response_was_lost_adds_one_row(self):
         window = self.open_settled()
         performances = self.open_piece(window).widget(2)
-        # 第 1 次請求讀 ID，第 2 次新增：Google 做完了，回應卻沒收到
-        self.google.fail_at(self.google.requests + 2, CatalogErrorKind.OFFLINE, applied=True)
+        # Google 做完了，回應卻沒收到
+        self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE, applied=True)
         self.button(performances, t("catalog.performance.add")).click()
         wait_until(lambda: not self.bar(window).isHidden())
         self.button(self.bar(window), "重試").click()
@@ -898,9 +928,11 @@ class TestEditionPage(WritesTestCase):
 
     def test_an_assigned_file_is_written_only_when_saved(self):
         page, editor, table = self.open_page()
+        # 打開視窗時補上曲目總覽寫過一次
+        writes = len(self.google.sheets.writes)
         self.assign(page, table, "琵琶.pdf", 1)
         self.idle()
-        self.assertEqual(self.google.sheets.writes, [])
+        self.assertEqual(len(self.google.sheets.writes), writes)
         self.assertEqual(self.part("琵琶")["drive_file_id"], "")
         self.assertEqual(table.item(1, editor.column("status")).text(), t("catalog.page.pending"))
         self.save(page)
@@ -935,9 +967,10 @@ class TestEditionPage(WritesTestCase):
 
     def test_instrumentation_edits_go_through_the_write_back_and_are_logged_as_the_catalog_window(self):
         page, editor, table = self.open_page()
+        writes = len(self.google.sheets.writes)
         table.cellWidget(1, editor.column("minimum")).setValue(3)
         self.idle()
-        self.assertEqual(self.google.sheets.writes, [])
+        self.assertEqual(len(self.google.sheets.writes), writes)
         self.assertEqual(self.part("琵琶")["headcount_min"], "")
         self.save(page)
         self.assertEqual(self.part("琵琶")["headcount_min"], "3")
@@ -946,6 +979,7 @@ class TestEditionPage(WritesTestCase):
 
     def test_a_cell_changed_elsewhere_opens_the_conflict_screen_and_cancelling_writes_nothing(self):
         page, editor, table = self.open_page()
+        writes = len(self.google.sheets.writes)
         table.cellWidget(1, editor.column("minimum")).setValue(3)
         self.assign(page, table, "琵琶.pdf", 1)
         self.google.sheets.set_cell(SHEET_PARTS, "J3", "5")
@@ -960,7 +994,7 @@ class TestEditionPage(WritesTestCase):
             wait_until(lambda: opened)
         self.idle()
         self.assertEqual(opened, ["CatalogConflictDialog"])
-        self.assertEqual(self.google.sheets.writes, [])
+        self.assertEqual(len(self.google.sheets.writes), writes)
         self.assertEqual(self.part("琵琶")["drive_file_id"], "")
 
     def test_the_conflict_screen_button_says_write(self):

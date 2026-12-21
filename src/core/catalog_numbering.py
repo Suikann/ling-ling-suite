@@ -65,6 +65,11 @@ def row_ids(rows: Sequence[Sequence[str]], sheet: str) -> List[str]:
     return [own or f"{_UNNUMBERED}{sheet}:{index + 1}" for index, own in enumerate(own_ids(rows))]
 
 
+def is_numbered(record_id: str) -> bool:
+    """record_id 是不是列自己的編號（不是暫時的編號）"""
+    return not record_id.startswith(_UNNUMBERED)
+
+
 def require_numbered(*ids: str) -> None:
     """確認都不是暫時的編號：要改、刪或讓別的列指向的那筆要先有自己的編號
 
@@ -72,7 +77,7 @@ def require_numbered(*ids: str) -> None:
         CatalogError: 有一個是暫時的編號（CatalogErrorKind.UNNUMBERED）
     """
     for record_id in ids:
-        if record_id.startswith(_UNNUMBERED):
+        if not is_numbered(record_id):
             raise CatalogError(CatalogErrorKind.UNNUMBERED, f"row {record_id[len(_UNNUMBERED):]} has no id of its own")
 
 

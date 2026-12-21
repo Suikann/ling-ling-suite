@@ -5,12 +5,15 @@
 譜庫服務（services/catalog_service.py）的每一次寫入都經 CatalogWriter.write：寫入前一刻讀要用的工作表、
 由呼叫端給的 plan 看著讀到的內容把改動放進 CatalogBatch、最後以一個請求送出，全成或全不成。
 plan 可以在好幾張工作表改格子、清空列、刪列與新增列，缺的標題與欄自動一起補上；列號一律以讀到的為準。
-每次寫入都要一起更新的內容（給人看的頁）加在 write 裡，各個 plan 不必知道。
+給人看的頁（core/catalog_pages.py）由 write 一起更新，各個 plan 不必知道：plan 會動到算得出頁的工作表時，連同頁與
+頁面紀錄一起讀，以 plan 改完之後的內容算出頁上要改的格子（core/catalog_page_compare.py），放進同一個請求。
+還沒有的頁只在 open_pages 時建立（打開譜庫與新建譜庫目錄），其他寫入不建。
 還沒有編號的列讀到的暫時的編號（core/catalog_numbering.py）不寫進去：放進 batch 時丟出「這一列還沒有編號」。
 
 不經這裡的只有兩種寫入：建立新的譜庫目錄，與整列改寫標題的語言（理由見 docs/architecture/modules.md）。
 
-請求數固定，不隨列數增加：讀一次、寫一次；有 optional 的工作表時先列出工作表名稱一次，還沒建立而要寫的在寫入的同一個請求裡建立。
+請求數固定，不隨列數增加：讀一次、寫一次；有 optional 的工作表或要更新頁時先列出工作表名稱一次，
+還沒建立而要寫的在寫入的同一個請求裡建立。
 達到用量上限時從讀取整個重來，等待期間別人改過也會照新的內容寫，所以 plan 可能執行好幾次。
 
 使用範例：
@@ -24,13 +27,15 @@ plan 可以在好幾張工作表改格子、清空列、刪列與新增列，缺
         return batch.add(SHEET_COMPOSERS, {"name": "黃貽鈞"})     # 新增一列，交回抽好的 ID
     composer_id = writer.write(plan, {SHEET_PIECES: WHOLE, SHEET_EDITIONS: IDS, SHEET_COMPOSERS: IDS})
 """
-from typing import Callable, Dict, List, Mapping, Optional, Set, Tuple, TypeVar
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
 
-from core.catalog_constants import SHEET_HEADERS, SHEET_PIECES
+from core.catalog_constants import SHEET_HEADERS, SHEET_PAGE_RECORD, SHEET_PIECES
 from core.catalog_headers import header_locale, header_row, tables_locale
 from core.catalog_numbering import require_numbered
+from core.catalog_page_compare import PageChanges, PageReading, PageRecord
+from core.catalog_pages import CORE_SOURCES, PAGE_SOURCES, PAGES, CatalogContent, LinkedText, Page
 from core.constants import LOCALE_EN
-from services.catalog_ports import CellWrite, NewSheet, RowDelete, SheetsPort, sheet_range
+from services.catalog_ports import CellWrite, NewPage, NewSheet, RowDelete, RowInsert, SheetsPort, sheet_range
 
 T = TypeVar("T")
 
@@ -73,7 +78,8 @@ class CatalogBatch:
         self._absent = absent
         self._new_id = new_id
         self._taken: Dict[Tuple[str, str], Set[str]] = {}
-        self._cells: List[CellWrite] = []
+        # 要改的格子：（工作表，從 1 起算的列號，從 0 起算的欄號，由它往右填的值）
+        self._cells: List[Tuple[str, int, int, List[str]]] = []
         self._adds: Dict[str, List[List[str]]] = {}
         self._deletes: List[RowDelete] = []
         self._touched: Set[str] = set()
@@ -89,13 +95,12 @@ class CatalogBatch:
         """
         self._touch(sheet)
         require_numbered(str(value))
-        letter = _column_letter(SHEET_HEADERS[sheet].index(column))
-        self._cells.append((sheet_range(sheet, f"{letter}{row}"), [[str(value)]]))
+        self._cells.append((sheet, row, SHEET_HEADERS[sheet].index(column), [str(value)]))
 
     def clear(self, sheet: str, row: int) -> None:
         """清空既有的一列（刪掉這筆紀錄但不刪列，其他列的列號不變）"""
         self._touch(sheet)
-        self._cells.append((sheet_range(sheet, f"A{row}"), [[""] * len(SHEET_HEADERS[sheet])]))
+        self._cells.append((sheet, row, 0, [""] * len(SHEET_HEADERS[sheet])))
 
     def delete(self, sheet: str, row: int) -> None:
         """刪掉既有的一列；同一次寫入的其他列號仍以讀到的為準，不必自己往上移"""
@@ -137,6 +142,33 @@ class CatalogBatch:
         taken.add(candidate)
         return candidate
 
+    def rewrite_headers(self, sheets: Sequence[str], locale: str) -> None:
+        """把 sheets 的標題列整列改寫成 locale 的語言，缺的欄一併補上；這次寫入之後譜庫的語言就是它"""
+        self.locale = locale
+        for sheet in sheets:
+            self._check_read(sheet)
+            self._touched.add(sheet)
+            self._cells.append((sheet, 1, 0, header_row(sheet, locale)))
+
+    @property
+    def changed(self) -> bool:
+        """放進了要送出的改動沒有"""
+        return bool(self._cells or self._adds or self._deletes)
+
+    def result(self, sheet: str) -> List[List[str]]:
+        """這張工作表套用 batch 的改動之後的列（含標題列）；還沒建立、也沒寫到的為空，要讀到全部的欄才完整"""
+        rows = [list(row) for row in self.tables.get(sheet, [])]
+        for target, number, column, values in self._cells:
+            if target == sheet:
+                rows += [[] for _ in range(number - len(rows))]
+                line = rows[number - 1]
+                line += [""] * (column + len(values) - len(line))
+                line[column:column + len(values)] = values
+        deleted = {number for target, number in self._deletes if target == sheet}
+        return [row for number, row in enumerate(rows, start=1) if number not in deleted] + [
+            list(row) for row in self._adds.get(sheet, [])
+        ]
+
     def _touch(self, sheet: str) -> None:
         """第一次寫到這張工作表時補上標題列缺的欄"""
         self._check_read(sheet)
@@ -148,12 +180,98 @@ class CatalogBatch:
         headers = header_row(sheet, header_locale(sheet, present) or self.locale)
         if len(present) < len(headers):
             start = len(present)
-            self._cells.append((sheet_range(sheet, f"{_column_letter(start)}1"), [headers[start:]]))
+            self._cells.append((sheet, 1, start, headers[start:]))
 
     def _check_read(self, sheet: str) -> None:
         """只能寫這次讀過的工作表：沒讀就不知道列號、標題與用過的 ID"""
         if sheet not in self.tables and sheet not in self._absent:
             raise ValueError(f"sheet {sheet} was not read before writing")
+
+
+class _PageUpdates:
+    """一次寫入裡給人看的頁要做的改動：讀到的頁，與要送出的格子、列與新的頁"""
+
+    def __init__(self, grids: Dict[str, List[List[LinkedText]]], missing: Sequence[Page]):
+        """
+        Args:
+            grids: 已經有的頁讀到的列（工作表名稱 → 含欄名列）
+            missing: 這次要建立的頁
+        """
+        self._grids = grids
+        self._missing = missing
+        self.cells: List[CellWrite] = []
+        self.inserts: List[RowInsert] = []
+        self.deletes: List[RowDelete] = []
+        self.appends: List[Tuple[str, List[list]]] = []
+        self.new_pages: List[NewPage] = []
+
+    def plan(self, batch: CatalogBatch) -> None:
+        """以 batch 改完之後的譜庫內容算出每一頁的改動，頁面紀錄的改動放進 batch"""
+        tables = {sheet: batch.result(sheet) for sheet in PAGE_SOURCES}
+        # 欄名混用兩種語言的舊譜庫也要每次都算出同一種，所以只看曲目工作表
+        header = next(iter(tables[SHEET_PIECES]), [])
+        locale = header_locale(SHEET_PIECES, header) or batch.locale
+        content = CatalogContent(tables, locale)
+        for index, page in enumerate(PAGES):
+            header = page.header(locale)
+            wanted = page.rows(content)
+            if page in self._missing:
+                # 還沒有曲目時頁面紀錄也跟著頁一起建立
+                batch._touch(SHEET_PAGE_RECORD)
+                changes = PageReading(page, [], []).changes(wanted)
+                self.new_pages.append(NewPage(page, index, header, changes.appends))
+            elif page.title in self._grids:
+                grid = self._grids[page.title]
+                changes = PageReading(page, grid, self._records(batch, page)).changes(wanted)
+                self._add(page, changes)
+                shown = [cell.text for cell in grid[0]] if grid else []
+                if shown[:len(header)] != [name.text for name in header]:
+                    self.cells.append((sheet_range(page.title, "A1"), [header]))
+            else:
+                continue
+            self._keep_records(batch, page, changes.records)
+
+    def _add(self, page: Page, changes: PageChanges) -> None:
+        """一頁的改動寫成要送出的格子與列"""
+        self.cells += [
+            (sheet_range(page.title, f"{_column_letter(column)}{row}"), [[cell]]) for row, column, cell in changes.cells
+        ]
+        self.inserts += [(page.title, after, rows) for after, rows in changes.inserts]
+        self.deletes += [(page.title, row) for row in changes.deletes]
+        if changes.appends:
+            self.appends.append((page.title, changes.appends))
+
+    @staticmethod
+    def _record_rows(batch: CatalogBatch, page: Page) -> List[Tuple[int, List[str]]]:
+        """頁面紀錄裡這一頁的列號與列（編號、頁、曲目編號、內容）"""
+        width = len(SHEET_HEADERS[SHEET_PAGE_RECORD])
+        rows = [row + [""] * (width - len(row)) for row in batch.tables.get(SHEET_PAGE_RECORD, [])]
+        return [(number, row) for number, row in enumerate(rows, start=1) if number > 1 and row[1] == page.title]
+
+    def _records(self, batch: CatalogBatch, page: Page) -> List[PageRecord]:
+        """這一頁的頁面紀錄"""
+        return [PageRecord.parse(page, row[0], row[2], row[3]) for _, row in self._record_rows(batch, page)]
+
+    def _keep_records(self, batch: CatalogBatch, page: Page, records: Sequence[PageRecord]) -> None:
+        """把這一頁的頁面紀錄改成 records，只寫變了的；多出來的刪掉"""
+        existing: Dict[str, Tuple[int, List[str]]] = {}
+        for number, row in self._record_rows(batch, page):
+            if existing.setdefault(row[0], (number, row))[0] != number:
+                batch.delete(SHEET_PAGE_RECORD, number)
+        for record in records:
+            number, row = existing.pop(record.id, (0, []))
+            if not number:
+                batch.add(SHEET_PAGE_RECORD, {
+                    "id": record.id, "page": page.title, "piece_id": record.piece_id, "content": record.content(),
+                })
+                continue
+            for column, (old, new) in {
+                "piece_id": (row[2], record.piece_id), "content": (row[3], record.content()),
+            }.items():
+                if old != new:
+                    batch.set(SHEET_PAGE_RECORD, number, column, new)
+        for number, _ in existing.values():
+            batch.delete(SHEET_PAGE_RECORD, number)
 
 
 class CatalogWriter:
@@ -172,13 +290,16 @@ class CatalogWriter:
 
     def write(
         self, plan: Callable[[CatalogBatch], T], reads: Mapping[str, str], optional: Optional[Mapping[str, str]] = None,
+        open_pages: bool = False,
     ) -> T:
-        """寫入前一刻讀 reads 與 optional，執行 plan，把它放進 batch 的改動以一個請求送出；沒有改動時不送
+        """寫入前一刻讀 reads 與 optional，執行 plan，把它放進 batch 的改動連同給人看的頁要改的以一個請求送出；沒有改動時不送
 
         Args:
             plan: 看著 batch.tables 決定要改什麼；達到用量上限時會重新執行，丟出例外時什麼都不寫
             reads: 要讀的工作表 → 要讀的欄（WHOLE、IDS、HEADER 或例如 "A:B"）；不存在時讀取失敗
             optional: 同上，但舊的譜庫目錄可能還沒有的工作表：不存在時不在 batch.tables 裡，寫到時才建立
+            open_pages: 打開譜庫時：還沒有的頁一起建立，plan 沒有改動時頁也照譜庫現在的內容更新（舊版泠靈改過的）；
+                程式用的工作表不齊時不建
 
         Returns:
             plan 的回傳值
@@ -188,50 +309,91 @@ class CatalogWriter:
         """
         def attempt() -> T:
             """讀、規劃、送出各一次"""
-            batch = self._read(reads, optional or {})
+            batch, pages = self._read(reads, optional or {}, open_pages)
             result = plan(batch)
-            self._send(batch)
+            if pages is not None and (open_pages or batch.changed):
+                pages.plan(batch)
+            self._send(batch, pages)
             return result
         return self._call(attempt)
 
-    def _read(self, reads: Mapping[str, str], optional: Mapping[str, str]) -> CatalogBatch:
-        """以一個請求讀要用的工作表；有 optional 時先列出工作表名稱（讀不存在的工作表會讓整個請求失敗），
-        並多讀曲目工作表的標題列，新建的工作表才沿用得到譜庫的語言"""
-        wanted = {**reads, **optional}
-        absent: Set[str] = set()
-        reference: Dict[str, str] = {}
-        if optional:
-            titles = set(self._sheets.sheet_titles())
-            absent = set(optional) - titles
-            if SHEET_PIECES in titles and SHEET_PIECES not in wanted:
-                reference = {SHEET_PIECES: HEADER}
-        present = {sheet: columns for sheet, columns in wanted.items() if sheet not in absent}
-        tables = self._read_tables({**present, **reference})
-        locale = tables_locale(tables) or LOCALE_EN
-        return CatalogBatch({sheet: tables[sheet] for sheet in present}, absent, locale, self._new_id)
+    def _read(
+        self, reads: Mapping[str, str], optional: Mapping[str, str], open_pages: bool,
+    ) -> Tuple[CatalogBatch, Optional[_PageUpdates]]:
+        """以一個請求讀要用的工作表；有 optional 或會動到頁的內容時先列出工作表名稱（讀不存在的工作表會讓整個請求失敗），
+        並多讀曲目工作表的標題列，新建的工作表才沿用得到譜庫的語言
 
-    def _read_tables(self, columns: Mapping[str, str]) -> Dict[str, List[List[str]]]:
-        """以一個請求讀各工作表；只讀幾欄的也讀整列標題，第 i 個一律是第 i + 1 列"""
+        Returns:
+            讀到的內容，與給人看的頁（不必更新時為 None）
+        """
+        wanted = {**reads, **optional}
+        feeds_pages = open_pages or not set(PAGE_SOURCES).isdisjoint(wanted)
+        titles = set(self._sheets.sheet_titles()) if optional or feeds_pages else set(wanted)
+        absent = set(optional) - titles
+        shown: List[Page] = []
+        missing: List[Page] = []
+        if feeds_pages and set(CORE_SOURCES) <= titles:
+            shown = [page for page in PAGES if page.title in titles]
+            missing = [page for page in PAGES if open_pages and page.title not in titles]
+        if shown or missing:
+            # 頁要看著全部的內容算，只讀編號的也改讀整張
+            wanted.update({sheet: WHOLE for sheet in (*PAGE_SOURCES, SHEET_PAGE_RECORD) if sheet in titles})
+            absent |= {SHEET_PAGE_RECORD} - titles
+        present = {sheet: columns for sheet, columns in wanted.items() if sheet not in absent}
+        reference = {SHEET_PIECES: HEADER} if SHEET_PIECES in titles and SHEET_PIECES not in wanted else {}
+        if shown:
+            # 頁跟程式用的工作表在同一個請求裡讀，比對的才是同一刻的內容
+            read = self._read_linked({**present, **{page.title: WHOLE for page in shown}})
+            grids = {page.title: read.pop(page.title) for page in shown}
+            tables = {sheet: [[cell.text for cell in row] for row in rows] for sheet, rows in read.items()}
+        else:
+            grids = {}
+            tables = self._read_tables({**present, **reference}, self._sheets.read_ranges)
+        locale = tables_locale(tables) or LOCALE_EN
+        batch = CatalogBatch({sheet: tables[sheet] for sheet in present}, absent, locale, self._new_id)
+        return batch, _PageUpdates(grids, missing) if shown or missing else None
+
+    def _read_linked(self, columns: Mapping[str, str]) -> Dict[str, List[List[LinkedText]]]:
+        """同 _read_tables，連同每一格的連結"""
+        # 整張工作表只寫名稱：以這種方式讀時，超出工作表欄數的範圍不保證讀得到
+        named = {sheet: "" if cells == WHOLE else cells for sheet, cells in columns.items()}
+        return self._read_tables(named, self._sheets.read_linked)
+
+    @staticmethod
+    def _read_tables(columns: Mapping[str, str], read: Callable[[Sequence[str]], list]) -> Dict[str, list]:
+        """以一個請求讀各工作表；只讀幾欄的也讀整列標題，第 i 個一律是第 i + 1 列
+
+        Args:
+            columns: 工作表 → 要讀的欄（空字串也是全部）
+            read: 關口的 read_ranges 或 read_linked
+        """
+        single = (WHOLE, "", HEADER)
         ranges: List[str] = []
         for sheet, cells in columns.items():
-            ranges += [sheet_range(sheet, c) for c in ([cells] if cells in (WHOLE, HEADER) else [HEADER, cells])]
+            ranges += [sheet_range(sheet, c) for c in ([cells] if cells in single else [HEADER, cells])]
         if not ranges:
             return {}
-        values = iter(self._sheets.read_ranges(ranges))
+        values = iter(read(ranges))
         tables = {}
         for sheet, cells in columns.items():
             rows = next(values)
-            if cells not in (WHOLE, HEADER):
+            if cells not in single:
                 below = next(values)[1:]
                 rows = (rows or [[]]) + below if below else rows
             tables[sheet] = rows
         return tables
 
-    def _send(self, batch: CatalogBatch) -> None:
-        """送出 batch 的全部改動（一個請求），連同建立寫到而還沒有的工作表"""
-        if not batch._cells and not batch._adds and not batch._deletes:
+    def _send(self, batch: CatalogBatch, pages: Optional[_PageUpdates]) -> None:
+        """送出 batch 與頁的全部改動（一個請求），連同建立寫到而還沒有的工作表"""
+        pages = pages or _PageUpdates({}, ())
+        cells = [
+            (sheet_range(sheet, f"{_column_letter(column)}{row}"), [values]) for sheet, row, column, values in batch._cells
+        ] + pages.cells
+        if not (batch.changed or cells or pages.inserts or pages.deletes or pages.appends or pages.new_pages):
             return
         missing = sorted(batch._touched & batch._absent, key=list(SHEET_HEADERS).index)
         self._sheets.write_cells(
-            batch._cells, list(batch._adds.items()), batch._deletes, [NewSheet(sheet) for sheet in missing],
+            cells, list(batch._adds.items()) + pages.appends, batch._deletes + pages.deletes,
+            # 頁面紀錄只給程式讀，一建立就隱藏
+            [NewSheet(sheet, hidden=sheet == SHEET_PAGE_RECORD) for sheet in missing], pages.inserts, pages.new_pages,
         )

@@ -45,6 +45,11 @@ SHEET_DEPOSIT_LOG = "存入紀錄"
 # 發譜紀錄：每次發譜一個發譜編號、每個群組一列，只新增、不修改；先寫「開始發譜」，結束後補「發譜結果」。
 # 動作寫 core/publish_log.py 的 PublishAction 的值，清單與物件的欄寫 JSON（PublishRecord.cells）
 SHEET_PUBLISH_LOG = "發譜紀錄"
+# 頁面紀錄：泠靈上次寫進給人看的頁的內容，頁上每一列一列；讀到頁跟它不同就是人改過（core/catalog_page_compare.py）。
+# 編號是頁上那一列的編號，內容是 JSON（只記人改得了的欄）。只由泠靈寫，建立時就隱藏
+SHEET_PAGE_RECORD = "頁面紀錄"
+# 給人看、也給人改的頁（ADR 0007）；欄與內容在 core/catalog_pages.py，不在 SHEET_HEADERS 裡
+SHEET_OVERVIEW = "曲目總覽"
 
 SHEET_HEADERS = {
     SHEET_COMPOSERS: [
@@ -108,6 +113,7 @@ SHEET_HEADERS = {
         "new_piece", "parts_created", "parts_updated", "files_uploaded", "scores_added", "scores_removed",
         "files_deleted", "events", "failure", "parts_deleted",
     ],
+    SHEET_PAGE_RECORD: ["id", "page", "piece_id", "content"],
 }
 
 # 每一列各有編號、可能有人直接在上面加列的工作表：打開譜庫時替編號留空的列補上（services/catalog_opening.py）。
@@ -172,6 +178,7 @@ SHEET_HEADER_NAMES_ZH = {
         "files_uploaded": "上傳的檔案", "scores_added": "登記的樂譜", "scores_removed": "撤掉登記的樂譜",
         "files_deleted": "刪掉的檔案", "events": "掛上的公演", "failure": "失敗原因", "parts_deleted": "刪掉的聲部",
     },
+    SHEET_PAGE_RECORD: {"id": "編號", "page": "頁", "piece_id": "曲目編號", "content": "內容"},
 }
 
 # 存入紀錄的狀態欄：動 Drive 之前先寫一列「要做」，做完再另寫一列（只新增、不修改）。
@@ -204,6 +211,8 @@ DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
 DRIVE_PDF_MIME = "application/pdf"
 # Google 試算表在 Drive 上的 mimeType
 DRIVE_SPREADSHEET_MIME = "application/vnd.google-apps.spreadsheet"
+# 譜庫目錄在瀏覽器打開的網址（填試算表 ID）
+SPREADSHEET_URL = "https://docs.google.com/spreadsheets/d/{}/edit"
 # Drive 根資料夾（我的雲端硬碟）的別名：請求裡可以代替它的 ID，回應的 parents 卻是真正的 ID，所以不拿來存或比對
 DRIVE_ROOT_ALIAS = "root"
 

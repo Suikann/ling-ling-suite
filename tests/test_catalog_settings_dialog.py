@@ -25,7 +25,9 @@ from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QDialogButtonBox, QInputDialog, QLabel, QPushButton, QTreeWidget,
 )
 
-from core.catalog_constants import DRIVE_SPREADSHEET_MIME, SHEET_HEADERS, SHEET_PARTS, SHEET_PIECES, PublishingPlatform
+from core.catalog_constants import (
+    DRIVE_SPREADSHEET_MIME, SHEET_HEADERS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, PublishingPlatform,
+)
 from core.catalog_headers import header_row
 from core.catalog_errors import CatalogErrorKind
 from core.constants import (
@@ -393,7 +395,7 @@ class TestFindCatalog(CatalogFolderTestCase):
         sheet = self.preferences.get(CATALOG_SPREADSHEET_ID_KEY)
         self.assertEqual(self.google.drive.file(sheet).parents, (self.folder,))
         self.assertEqual(self.google.drive.file(sheet).name, "社團譜庫")
-        self.assertEqual(self.google.sheets.tabs(), list(SHEET_HEADERS))
+        self.assertEqual(self.google.sheets.tabs(), [SHEET_OVERVIEW, *SHEET_HEADERS])
         self.assertTrue(self.shows(dialog, t("catalog.settings.catalog_created")))
         self.assertEqual(sorted(f.name for f in self.google.drive.children(self.folder)), ["樂譜", "社團譜庫", "雜項"])
 

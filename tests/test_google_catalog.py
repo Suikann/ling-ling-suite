@@ -23,7 +23,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from core.catalog_constants import DRIVE_FOLDER_MIME
 from core.catalog_errors import CatalogError, CatalogErrorKind
-from services.catalog_ports import NewSheet
+from core.catalog_pages import OVERVIEW, LinkedText
+from services.catalog_ports import NewPage, NewSheet
 from services.catalog_service import CatalogService
 from services.google_auth_service import GoogleAuthService
 from services.google_catalog import (
@@ -108,6 +109,100 @@ def sent_body(http: HttpMockSequence, index: int) -> dict:
 def sent_query(http: HttpMockSequence, index: int) -> dict:
     """第 index 個請求網址的 query 參數"""
     return parse_qs(urlparse(http.request_sequence[index][0]).query)
+
+
+class TestNewPageRequests(unittest.TestCase):
+    """建立給人看的一頁：工作表、內容、格式、選單與表格在同一個請求裡（#175 定案的版面，方向 C）"""
+
+    def requests(self, rows: list) -> list:
+        """在只有「作曲家」的試算表建立曲目總覽，回傳送出的請求"""
+        http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 0, "title": "作曲家"}}]}), ok({})])
+        GoogleSheets("sheet-1", http=http).write_cells(
+            [], new_pages=[NewPage(OVERVIEW, 0, OVERVIEW.header("zh_TW"), rows)], new_sheets=[NewSheet("頁面紀錄", hidden=True)],
+        )
+        self.assertEqual(len(http.request_sequence), 2)
+        return sent_body(http, 1)["requests"]
+
+    def of_kind(self, requests: list, kind: str) -> list:
+        """這一種請求的內容"""
+        return [request[kind] for request in requests if kind in request]
+
+    def body(self, column: int, end: int = 0) -> dict:
+        """從第二列起、不限到哪一列的一欄（或幾欄）"""
+        return {"sheetId": 2, "startRowIndex": 1, "startColumnIndex": column, "endColumnIndex": end or column + 1}
+
+    def setUp(self):
+        self.link = LinkedText("開啟資料夾", "https://drive.google.com/drive/folders/f1")
+        self.row = ["花好月圓", "e1", "黃貽鈞", "", "", "", "", "3", "4:30", "曲笛", "缺 1：中阮", self.link, "", "", ""]
+        self.sent = self.requests([self.row])
+
+    def test_the_sheet_comes_first_in_the_spreadsheet(self):
+        titles = [added["properties"]["title"] for added in self.of_kind(self.sent, "addSheet")]
+        self.assertEqual(titles, ["頁面紀錄", "曲目總覽"])
+        page = self.of_kind(self.sent, "addSheet")[1]["properties"]
+        self.assertEqual((page["sheetId"], page["index"]), (2, 0))
+
+    def test_header_names_carry_their_notes_and_links_go_with_their_text(self):
+        header, rows = self.of_kind(self.sent, "updateCells")
+        self.assertEqual(header["rows"][0]["values"][:2], [
+            {"userEnteredValue": {"stringValue": "曲名"}, "note": "必填"}, {"userEnteredValue": {"stringValue": "編號"}},
+        ])
+        self.assertEqual((rows["start"]["rowIndex"], rows["fields"]), (1, "userEnteredValue,textFormatRuns"))
+        self.assertEqual(rows["rows"][0]["values"][11], {
+            "userEnteredValue": {"stringValue": "開啟資料夾"},
+            "textFormatRuns": [{"format": {"link": {"uri": self.link.url}}}],
+        })
+
+    def test_every_cell_is_plain_text_that_wraps_including_rows_added_later(self):
+        look = next(r for r in self.of_kind(self.sent, "repeatCell") if r["range"] == self.body(0, 15))
+        self.assertEqual(look["cell"]["userEnteredFormat"]["numberFormat"], {"type": "TEXT", "pattern": "@"})
+        self.assertEqual(look["cell"]["userEnteredFormat"]["wrapStrategy"], "WRAP")
+
+    def test_the_id_column_is_hidden_behind_the_title_and_both_are_frozen(self):
+        columns = self.of_kind(self.sent, "updateDimensionProperties")
+        self.assertEqual([c["range"]["startIndex"] for c in columns if c["properties"]["hiddenByUser"]], [1])
+        frozen = self.of_kind(self.sent, "updateSheetProperties")[0]["properties"]["gridProperties"]
+        self.assertEqual(frozen, {"frozenRowCount": 1, "frozenColumnCount": 2})
+
+    def test_blank_cells_to_fill_are_yellow_and_missing_parts_stand_out(self):
+        rules = {
+            rule["rule"]["ranges"][0]["startColumnIndex"]: rule["rule"]["booleanRule"]
+            for rule in self.of_kind(self.sent, "addConditionalFormatRule")
+        }
+        self.assertEqual(sorted(rules), [2, 6, 7, 8, 10])
+        formula = rules[2]["condition"]["values"][0]["userEnteredValue"]
+        self.assertEqual(formula, "=AND(LEN($A2)>0,LEN(TRIM(C2))=0)")
+        self.assertIn("backgroundColor", rules[2]["format"])
+        self.assertEqual(rules[10]["condition"]["values"][0]["userEnteredValue"],
+                         '=OR(LEFT($K2,1)="缺",LEFT($K2,7)="Missing")')
+        self.assertTrue(rules[10]["format"]["textFormat"]["bold"])
+
+    def test_computed_columns_are_grey_without_a_warning_and_only_the_header_warns(self):
+        grey = [r["range"]["startColumnIndex"] for r in self.of_kind(self.sent, "repeatCell")
+                if "foregroundColor" in r["cell"]["userEnteredFormat"].get("textFormat", {}) and r["range"]["startRowIndex"] == 1]
+        self.assertEqual(grey, [9, 10, 12])
+        protected = [p["protectedRange"] for p in self.of_kind(self.sent, "addProtectedRange")]
+        self.assertEqual(
+            [(p["range"]["startRowIndex"], p["range"]["endRowIndex"], p["warningOnly"]) for p in protected], [(0, 1, True)],
+        )
+
+    def test_the_menu_is_set_after_the_table_whose_columns_have_no_type(self):
+        self.assertEqual([list(request)[0] for request in self.sent[-2:]], ["addTable", "setDataValidation"])
+        table = self.sent[-2]["addTable"]["table"]
+        self.assertEqual((table["name"], table["range"]["endRowIndex"]), ("曲目總覽", 2))
+        self.assertEqual(table["columnProperties"][0], {"columnIndex": 0, "columnName": "曲名"})
+        self.assertTrue(all("columnType" not in column for column in table["columnProperties"]))
+        menu = self.sent[-1]["setDataValidation"]
+        self.assertEqual(menu["range"], self.body(2))
+        self.assertEqual(menu["rule"], {
+            "condition": {"type": "ONE_OF_RANGE", "values": [{"userEnteredValue": "='作曲家'!$B$2:$B"}]},
+            "strict": False, "showCustomUi": True,
+        })
+
+    def test_without_pieces_the_table_has_one_blank_row(self):
+        sent = self.requests([])
+        self.assertEqual(self.of_kind(sent, "addTable")[0]["table"]["range"]["endRowIndex"], 2)
+        self.assertEqual(len(self.of_kind(sent, "updateCells")), 1)
 
 
 class TestSheetsRequests(unittest.TestCase):
@@ -196,7 +291,7 @@ class TestSheetsRequests(unittest.TestCase):
     def test_appending_to_a_sheet_whose_id_is_not_known_asks_for_the_ids_first(self):
         http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 4, "title": "存入紀錄"}}]}), ok({})])
         GoogleSheets("sheet-1", http=http).write_cells([], [("存入紀錄", [["r1"]])])
-        self.assertEqual(sent_query(http, 0)["fields"], ["sheets.properties(sheetId,title)"])
+        self.assertEqual(sent_query(http, 0)["fields"], ["sheets(properties(sheetId,title),tables(tableId,range))"])
         self.assertEqual(sent_body(http, 1)["requests"][0]["appendCells"]["sheetId"], 4)
 
     def test_writing_to_a_sheet_that_does_not_exist_is_a_catalog_error_and_writes_nothing(self):
@@ -245,13 +340,75 @@ class TestSheetsRequests(unittest.TestCase):
         sheets.write_cells([], [("頁面紀錄", [["r1"]])])
         self.assertEqual(sent_body(http, 2)["requests"][0]["appendCells"]["sheetId"], 3)
 
+    def test_reads_links_with_the_text_in_one_spreadsheets_get(self):
+        # 智慧型方塊、整格的連結、文字上的連結都讀得出網址；結尾的空格與空列去掉，跟 values.batchGet 一樣
+        chip = {"formattedValue": "花好月圓", "chipRuns": [{"chip": {"richLinkProperties": {"uri": "https://chip"}}}]}
+        run = {"formattedValue": "開啟資料夾", "textFormatRuns": [{"format": {"link": {"uri": "https://run"}}}]}
+        http = HttpMockSequence([ok({"sheets": [
+            {"properties": {"title": "曲目總覽"}, "data": [{"rowData": [
+                {"values": [{"formattedValue": "曲名"}, {"formattedValue": "樂譜"}, {}]},
+                {"values": [chip, {"formattedValue": "x", "hyperlink": "https://cell"}]}, {"values": [{}, run]},
+                {}, {"values": [{}]},
+            ]}]},
+            {"properties": {"title": "時長"}, "data": [{"rowData": [{"values": [{"formattedValue": "id"}]}]}, {}]},
+        ]})])
+        time_header, time_ids, page = GoogleSheets("sheet-1", http=http).read_linked(["'時長'!1:1", "'時長'!A:A", "'曲目總覽'"])
+        self.assertEqual((time_header, time_ids), ([[LinkedText("id")]], []))
+        self.assertEqual(page, [
+            [LinkedText("曲名"), LinkedText("樂譜")],
+            [LinkedText("花好月圓", "https://chip"), LinkedText("x", "https://cell")],
+            [LinkedText(), LinkedText("開啟資料夾", "https://run")],
+        ])
+        self.assertEqual(len(http.request_sequence), 1)
+        self.assertEqual(sent_query(http, 0)["ranges"], ["'時長'!1:1", "'時長'!A:A", "'曲目總覽'"])
+        self.assertEqual(sent_query(http, 0)["includeGridData"], ["true"])
+
+    def test_page_rows_are_inserted_deleted_and_added_to_the_table_with_their_links(self):
+        http = HttpMockSequence([
+            ok({"sheets": [{
+                "properties": {"sheetId": 5, "title": "曲目總覽"},
+                "tables": [{"tableId": "other", "range": {"startRowIndex": 30}}, {"tableId": "t-5", "range": {"endRowIndex": 9}}],
+            }]}),
+            ok({}),
+        ])
+        link = LinkedText("開啟資料夾", "https://drive.google.com/drive/folders/f1")
+        GoogleSheets("sheet-1", http=http).write_cells(
+            [("'曲目總覽'!L3", [[link]]), ("'曲目總覽'!L4", [[LinkedText()]]), ("'曲目總覽'!A5", [["=1+1"]])],
+            [("曲目總覽", [["新的", link]])], [("曲目總覽", 7), ("曲目總覽", 4)],
+            inserts=[("曲目總覽", 1, [["最上面"]]), ("曲目總覽", 6, [["甲", link], ["乙", LinkedText()]])],
+        )
+        linked = {"userEnteredValue": {"stringValue": "開啟資料夾"},
+                  "textFormatRuns": [{"format": {"link": {"uri": "https://drive.google.com/drive/folders/f1"}}}]}
+        both = "userEnteredValue,textFormatRuns"
+        rows = lambda start, end: {"sheetId": 5, "dimension": "ROWS", "startIndex": start, "endIndex": end}
+        put = lambda row, column, cells, fields: {"updateCells": {
+            "start": {"sheetId": 5, "rowIndex": row, "columnIndex": column}, "rows": [{"values": c} for c in cells], "fields": fields,
+        }}
+        text = lambda value: {"userEnteredValue": {"stringValue": value}}
+        self.assertEqual(sent_body(http, 1)["requests"], [
+            put(2, 11, [[linked]], both), put(3, 11, [[{}]], both), put(4, 0, [[text("=1+1")]], "userEnteredValue"),
+            # 由下往上，列號才都以送出前的為準；同一個位置先刪再插入
+            {"deleteDimension": {"range": rows(6, 7)}},
+            {"insertDimension": {"range": rows(6, 8), "inheritFromBefore": True}},
+            put(6, 0, [[text("甲"), linked], [text("乙"), {}]], both),
+            {"deleteDimension": {"range": rows(3, 4)}},
+            {"insertDimension": {"range": rows(1, 2), "inheritFromBefore": False}},
+            put(1, 0, [[text("最上面")]], "userEnteredValue"),
+            {"appendCells": {"sheetId": 5, "tableId": "t-5", "rows": [{"values": [text("新的"), linked]}], "fields": both}},
+        ])
+
+    def test_another_spreadsheet_with_the_same_login(self):
+        http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 1, "title": "曲目"}}]})])
+        self.assertEqual(GoogleSheets("", http=http).opened("new-1").sheet_titles(), ["曲目"])
+        self.assertIn("/spreadsheets/new-1?", http.request_sequence[0][0])
+
     def test_lists_sheet_titles_with_one_spreadsheets_get(self):
         http = HttpMockSequence([ok({"sheets": [{"properties": {"title": "曲目"}}, {"properties": {"title": "社團設定"}}]})])
         titles = GoogleSheets("sheet-1", http=http).sheet_titles()
         self.assertEqual(titles, ["曲目", "社團設定"])
         self.assertEqual(len(http.request_sequence), 1)
         self.assertIn("/spreadsheets/sheet-1?", http.request_sequence[0][0])
-        self.assertEqual(sent_query(http, 0)["fields"], ["sheets.properties(sheetId,title)"])
+        self.assertEqual(sent_query(http, 0)["fields"], ["sheets(properties(sheetId,title),tables(tableId,range))"])
 
     def test_creates_a_spreadsheet_with_its_first_rows_and_header_rows_frozen_in_one_request(self):
         http = HttpMockSequence([ok({"spreadsheetId": "new-1"})])

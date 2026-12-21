@@ -14,20 +14,23 @@
     setup = open_google_drive(auth)                       # 還沒有譜庫目錄時（譜庫設定）
     error = catalog_error_from(exception)                 # CatalogError，kind 為六種類別之一
 """
+import copy
 import io
 import itertools
 import json
 import re
 import threading
-from typing import TYPE_CHECKING, Any, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Collection, Dict, List, Mapping, Optional, Sequence
 
 from core.catalog_constants import DRIVE_FOLDER_MIME, DRIVE_PDF_MIME
 from core.catalog_errors import CatalogError, CatalogErrorKind, exception_message
 from core.constants import CATALOG_SPREADSHEET_ID_KEY
 from core.catalog_models import DriveFile, DriveListing, DriveRevision
-from services.catalog_ports import CellWrite, NewSheet, RowAppend, RowDelete
+from core.catalog_pages import LinkedText
+from services.catalog_ports import CellWrite, NewPage, NewSheet, RowAppend, RowDelete, RowInsert, SheetCell, SheetsPort
 from services.catalog_service import CatalogService
 from services.google_auth_service import GoogleAuthService, LoginReason
+from services.sheet_requests import PlacedCells, add_page_request, is_plain, page_requests, write_requests
 
 if TYPE_CHECKING:
     from google.oauth2.credentials import Credentials
@@ -53,6 +56,13 @@ _DRIVE_FILE_FIELDS = f"nextPageToken, files({_DRIVE_ONE_FILE_FIELDS})"
 _REVISION_PAGE_SIZE = 1000
 # 譜庫服務寫入的一格範圍：「'工作表'!欄列」（工作表名裡的單引號寫成兩個）
 _CELL_RANGE = re.compile(r"'((?:[^']|'')*)'!([A-Z]+)([0-9]+)")
+# 範圍裡的工作表名稱
+_RANGE_SHEET = re.compile(r"'((?:[^']|'')*)'")
+# 讀連同連結的內容時要的欄位（_cell_link）
+_LINKED_FIELDS = (
+    "sheets(properties.title,data.rowData.values(formattedValue,hyperlink,textFormatRuns.format.link.uri,"
+    "chipRuns.chip.richLinkProperties.uri))"
+)
 
 
 def open_google_catalog(auth: GoogleAuthService, spreadsheet_id: str) -> CatalogService:
@@ -146,6 +156,14 @@ class GoogleSheets(_Gateway):
         self._spreadsheet_id = spreadsheet_id
         # 讀到或建立工作表時記下的 sheetId（spreadsheets.batchUpdate 以它指定工作表）
         self._sheet_ids: Dict[str, int] = {}
+        # 給人看的頁的表格 ID（新增列要指定它，表格才會跟著變長）
+        self._table_ids: Dict[str, str] = {}
+
+    def opened(self, spreadsheet_id: str) -> SheetsPort:
+        """同一個登入、連著另一份試算表的通事；共用用戶端與鎖，記下的 sheetId 另外記"""
+        other = copy.copy(self)
+        other._spreadsheet_id, other._sheet_ids, other._table_ids = spreadsheet_id, {}, {}
+        return other
 
     def _bound_id(self) -> str:
         """連著的試算表 ID；沒有時不送請求，丟出找不到"""
@@ -163,26 +181,38 @@ class GoogleSheets(_Gateway):
             for value_range in response.get("valueRanges", [])
         ]
 
+    def read_linked(self, ranges: Sequence[str]) -> List[List[List[LinkedText]]]:
+        """讀多個範圍連同每一格的連結（spreadsheets.get，includeGridData）"""
+        response = self._execute(self._api.spreadsheets().get(
+            spreadsheetId=self._bound_id(), ranges=list(ranges), includeGridData=True, fields=_LINKED_FIELDS,
+        ))
+        # 回應依工作表分，每張工作表的 data 依它的範圍在請求裡的順序
+        grids = {
+            sheet.get("properties", {}).get("title", ""): iter(sheet.get("data", [])) for sheet in response.get("sheets", [])
+        }
+        return [
+            _linked_rows(next(grids.get(_RANGE_SHEET.match(text).group(1).replace("''", "'"), iter(())), {})) for text in ranges
+        ]
+
     def write_cells(
         self, data: Sequence[CellWrite], appends: Sequence[RowAppend] = (), deletes: Sequence[RowDelete] = (),
-        new_sheets: Sequence[NewSheet] = (),
+        new_sheets: Sequence[NewSheet] = (), inserts: Sequence[RowInsert] = (), new_pages: Sequence[NewPage] = (),
     ) -> None:
-        """一次建立工作表、改多個範圍、刪列並新增列：只改格子時是 values.batchUpdate（RAW）；其餘是一個
-        spreadsheets.batchUpdate，依序是 addSheet（sheetId 自己挑還沒用過的，後面的改動才指得到）、updateCells、deleteDimension（由下往上，列號才都以送出前的為準）與
-        appendCells（接在最後一列有內容的列之後），值都是 stringValue（不解讀成公式或數字）
+        """一次建立工作表、改多個範圍、插入與刪除列、新增列：只改純文字的格子時是 values.batchUpdate（RAW）；其餘是一個
+        spreadsheets.batchUpdate（services/sheet_requests.py），新工作表的 sheetId 自己挑還沒用過的，後面的改動才指得到
 
-        sheetId 取自之前讀到或建立的工作表；有沒見過的工作表時先讀一次。寫入失敗時忘掉記下的 sheetId，
+        sheetId 與表格的 ID 取自之前讀到或建立的工作表；有沒見過的工作表時先讀一次。寫入失敗時忘掉記下的，
         工作表被人刪掉重建過時，重送就會讀到新的。
         """
-        if not appends and not deletes and not new_sheets:
+        if not (appends or deletes or new_sheets or inserts or new_pages) and all(is_plain(rows) for _, rows in data):
             self._execute(self._api.spreadsheets().values().batchUpdate(
                 spreadsheetId=self._bound_id(),
                 body={"valueInputOption": "RAW", "data": [{"range": r, "values": v} for r, v in data]},
             ))
             return
-        cells = [(_CELL_RANGE.fullmatch(text), values) for text, values in data]
-        created = [sheet.title for sheet in new_sheets]
-        touched = {_sheet_name(match) for match, _ in cells} | {sheet for sheet, _ in (*appends, *deletes)}
+        cells = [_placed_cells(text, rows) for text, rows in data]
+        created = [sheet.title for sheet in new_sheets] + [new_page.page.title for new_page in new_pages]
+        touched = {sheet for sheet, *_ in (*cells, *appends, *deletes, *inserts)}
         ids = self._ids_of(touched - set(created))
         unused = (number for number in itertools.count() if number not in self._sheet_ids.values())
         new_ids = dict(zip(created, unused))
@@ -192,30 +222,17 @@ class GoogleSheets(_Gateway):
                 "sheetId": ids[sheet.title], "title": sheet.title, **({"hidden": True} if sheet.hidden else {}),
             }}}
             for sheet in new_sheets
-        ] + [
-            {"updateCells": {
-                "start": {
-                    "sheetId": ids[_sheet_name(match)],
-                    "rowIndex": int(match.group(3)) - 1, "columnIndex": _column_index(match.group(2)),
-                },
-                "rows": _row_data(values), "fields": "userEnteredValue",
-            }}
-            for match, values in cells
-        ] + [
-            {"deleteDimension": {"range": {
-                "sheetId": ids[sheet], "dimension": "ROWS", "startIndex": row - 1, "endIndex": row,
-            }}}
-            for sheet, row in sorted(set(deletes), key=lambda target: (ids[target[0]], -target[1]))
-        ] + [
-            {"appendCells": {"sheetId": ids[sheet], "rows": _row_data(rows), "fields": "userEnteredValue"}}
-            for sheet, rows in appends
         ]
+        requests += [add_page_request(ids[new_page.page.title], new_page) for new_page in new_pages]
+        requests += write_requests(cells, inserts, deletes, appends, ids, self._table_ids)
+        for new_page in new_pages:
+            requests += page_requests(ids[new_page.page.title], new_page)
         try:
             self._execute(self._api.spreadsheets().batchUpdate(
                 spreadsheetId=self._bound_id(), body={"requests": requests},
             ))
         except CatalogError:
-            self._sheet_ids = {}
+            self._sheet_ids, self._table_ids = {}, {}
             raise
         self._sheet_ids.update(new_ids)
 
@@ -229,12 +246,18 @@ class GoogleSheets(_Gateway):
         return {sheet: self._sheet_ids[sheet] for sheet in sheets}
 
     def sheet_titles(self) -> List[str]:
-        """列出所有工作表的名稱（spreadsheets.get，取名稱與 sheetId，記下 sheetId）"""
+        """列出所有工作表的名稱（spreadsheets.get，取名稱、sheetId 與表格，記下 sheetId 與表格的 ID）"""
         response = self._execute(self._api.spreadsheets().get(
-            spreadsheetId=self._bound_id(), fields="sheets.properties(sheetId,title)",
+            spreadsheetId=self._bound_id(), fields="sheets(properties(sheetId,title),tables(tableId,range))",
         ))
         properties = [sheet.get("properties", {}) for sheet in response.get("sheets", [])]
         self._sheet_ids = {p["title"]: p["sheetId"] for p in properties if "title" in p and "sheetId" in p}
+        # 只認從第一列開始的表格，人在旁邊另外加的不算
+        self._table_ids = {
+            sheet["properties"]["title"]: table["tableId"]
+            for sheet in response.get("sheets", []) for table in sheet.get("tables", [])
+            if not table.get("range", {}).get("startRowIndex") and not table.get("range", {}).get("startColumnIndex")
+        }
         return [p.get("title", "") for p in properties]
 
     def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[Sequence[str]]]) -> str:
@@ -350,9 +373,10 @@ class GoogleDrive(_Gateway):
         return self._send(self._api.revisions().get_media(fileId=file_id, revisionId=revision_id)) or b""
 
 
-def _sheet_name(match: "re.Match") -> str:
-    """_CELL_RANGE 對到的範圍裡的工作表名稱"""
-    return match.group(1).replace("''", "'")
+def _placed_cells(text: str, rows: Sequence[Sequence[SheetCell]]) -> PlacedCells:
+    """譜庫服務寫入的一格範圍（_CELL_RANGE）與內容，寫成工作表名稱、從 0 起算的列與欄、內容"""
+    match = _CELL_RANGE.fullmatch(text)
+    return match.group(1).replace("''", "'"), int(match.group(3)) - 1, _column_index(match.group(2)), rows
 
 
 def _column_index(letters: str) -> int:
@@ -363,12 +387,25 @@ def _column_index(letters: str) -> int:
     return index - 1
 
 
-def _row_data(rows: Sequence[Sequence[str]]) -> List[dict]:
-    """spreadsheets.batchUpdate 的列：每格是純文字的 stringValue，空字串是空的格子（清掉原值）"""
-    return [
-        {"values": [{"userEnteredValue": {"stringValue": str(value)}} if str(value) else {} for value in row]}
-        for row in rows
-    ]
+def _linked_rows(grid: dict) -> List[List[LinkedText]]:
+    """spreadsheets.get 的一個範圍寫成每列的文字與連結；每列結尾的空格與結尾的空列去掉，跟 values.batchGet 一樣"""
+    rows: List[List[LinkedText]] = []
+    for row in grid.get("rowData", []):
+        cells = [LinkedText(cell.get("formattedValue", ""), _cell_link(cell)) for cell in row.get("values", [])]
+        while cells and cells[-1] == LinkedText():
+            cells.pop()
+        rows.append(cells)
+    while rows and not rows[-1]:
+        rows.pop()
+    return rows
+
+
+def _cell_link(cell: dict) -> str:
+    """一格的連結：智慧型方塊指到的網址、整格的連結、文字上的連結，依序取第一個有的；都沒有時為空字串"""
+    links = [run.get("chip", {}).get("richLinkProperties", {}).get("uri") for run in cell.get("chipRuns", [])]
+    links.append(cell.get("hyperlink"))
+    links += [run.get("format", {}).get("link", {}).get("uri") for run in cell.get("textFormatRuns", [])]
+    return next((link for link in links if link), "")
 
 
 def _drive_file(item: dict) -> DriveFile:

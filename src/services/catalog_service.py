@@ -24,14 +24,15 @@ create_edition_folder、舊譜批次登記共用同一套規則 _place_edition_f
 檔案與資料夾的 ID 不變。
 
 人直接在工作表上加的列在打開譜庫時補上編號（open_with、tidy_on_open，規則在 services/catalog_opening.py）；
-還沒補上的列讀得到、不能編輯（core/catalog_numbering.py）。
+還沒補上的列讀得到、不能編輯（core/catalog_numbering.py）。給人看的頁（曲目總覽，core/catalog_pages.py）在打開時的
+同一個請求裡補上，之後每次寫入由寫入出口一起更新，這裡的各個操作不必知道。
 
 網路請求會卡住呼叫的執行緒，UI 要在背景執行緒呼叫。
 
 使用範例：
     from services.catalog_service import CatalogService
     catalog = CatalogService(sheets, drive)          # 兩個關口；真的 Google 見 services/google_catalog.py
-    opened = catalog.open_with(lambda: catalog.overview(root_folder_id))  # 先補編號再讀；補不進去時 opened.error 有值
+    opened = catalog.open_with(lambda: catalog.overview(root_folder_id))  # 先補編號與曲目總覽再讀；補不進去時 opened.error 有值
     overview = catalog.overview(root_folder_id, OrchestraType.CHINESE)  # 曲目清單、作曲家、還沒登記的資料夾、聲部名稱
     detail = catalog.piece_detail(piece_id)
     platform = catalog.publishing_platform()         # 社團設定啟用的發譜平台，沒有時為 None
@@ -74,8 +75,8 @@ from core.catalog_constants import (
     CLUB_SETTING_SCORES_FOLDER, DEPOSIT_PENDING, DRIVE_FOLDER_MIME,
     DRIVE_PDF_MIME, DRIVE_ROOT_ALIAS,
     DRIVE_SPREADSHEET_MIME, NUMBERED_SHEETS, PUBLISHING_PLATFORM_NAMES, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_DURATIONS,
-    SHEET_DEPOSIT_LOG, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES,
-    SHEET_PIECES, SHEET_PUBLISH_LOG, SHEET_SECTIONS, PublishingPlatform,
+    SHEET_DEPOSIT_LOG, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS, SHEET_PAGE_RECORD,
+    SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_PUBLISH_LOG, SHEET_SECTIONS, PublishingPlatform,
 )
 from core.bulk_register import (
     BulkFile, BulkPlan, BulkResult, BulkSong, FileRole, alike_pieces, bulk_named_editions, folders_above, mark_twins,
@@ -105,6 +106,7 @@ from core.catalog_models import (
     active_edition, is_true,
 )
 from core.catalog_revert import RevertRow, revert_rows
+from core.catalog_pages import CORE_SOURCES
 from core.catalog_rows import numbered_models, numbered_records, read_models, read_records
 from core.catalog_sync import (
     CurrentPlace, Decision, ItemReview, PlaceReview, PlaceWrite, SyncField, SyncItem, SyncOutcome, Verdict, WriteSource,
@@ -883,6 +885,7 @@ class CatalogService:
         self._sleep = sleep
         self._rate_limit_retries = rate_limit_retries
         self._first_wait = first_wait
+        self._new_id = new_id
         self._writer = CatalogWriter(sheets, self._call, new_id)
         # 讀到的社團設定記的「雜項」：列出資料夾時略過它（還沒讀過或還沒有時為空字串）
         self._misc_folder_id = ""
@@ -890,7 +893,8 @@ class CatalogService:
     # --- 打開時的整理 ---
 
     def tidy_on_open(self) -> Optional[CatalogError]:
-        """打開譜庫時、讀取之前先整理（services/catalog_opening.py 的 tidy）：補上留空與重複的編號，作曲家的名稱換成編號
+        """打開譜庫時、讀取之前先整理（services/catalog_opening.py 的 tidy）：補上留空與重複的編號，作曲家的名稱換成編號，
+        並在同一個請求裡補上還沒有的給人看的頁（曲目總覽），已經有的照譜庫現在的內容更新
 
         列出工作表名稱與讀取各一次請求，有要整理的才以一個請求寫入（全成或全不成），請求數不隨列數增加。
         每次都照寫入前一刻讀到的決定，所以失敗或回應沒收到時再呼叫一次即可，已補好的不會再補。
@@ -909,7 +913,7 @@ class CatalogService:
             planned = True
             tidy(batch)
         try:
-            self._writer.write(plan, {}, dict.fromkeys(NUMBERED_SHEETS, WHOLE))
+            self._writer.write(plan, {}, dict.fromkeys(NUMBERED_SHEETS, WHOLE), open_pages=True)
         except CatalogError as error:
             if not planned:
                 raise
@@ -2150,8 +2154,8 @@ class CatalogService:
         """在譜庫資料夾建出根目錄的三樣：「樂譜」「雜項」兩個資料夾，與新的譜庫目錄（每張工作表有 pending.locale 語言的
         標題列並凍結，社團設定記著兩個資料夾的 ID）
 
-        先建資料夾再建試算表，試算表建好後搬進譜庫資料夾。每樣建好就記在 pending：中途失敗時以同一個 pending
-        再呼叫一次只補缺的，不再建第二份。
+        先建資料夾再建試算表，接著補上給人看的頁（曲目總覽，排在最前面），最後把試算表搬進譜庫資料夾。每樣建好就記在
+        pending：中途失敗時以同一個 pending 再呼叫一次只補缺的，不再建第二份。
 
         Args:
             pending: 要建立的譜庫目錄；上一次失敗時傳入同一個
@@ -2170,9 +2174,13 @@ class CatalogService:
                 if file_id not in pending._made:
                     self.create_folder(t_in(pending.locale, _ROOT_FOLDER_NAMES[key]), pending.folder_id, file_id)
                     pending._made.add(file_id)
-            sheets = {sheet: [header_row(sheet, pending.locale)] for sheet in SHEET_HEADERS}
+            # 頁面紀錄跟著給人看的頁一起建立，一建立就隱藏
+            sheets = {sheet: [header_row(sheet, pending.locale)] for sheet in SHEET_HEADERS if sheet != SHEET_PAGE_RECORD}
             sheets[SHEET_CLUB_SETTINGS] += [[key, file_id] for key, file_id in folders]
             pending.spreadsheet_id = self._call(lambda: self._sheets.create_spreadsheet(pending.name, sheets))
+        # 給人看的頁跟既有的譜庫走同一個補上的步驟：已經補好的不再補，重送不會有第二頁
+        writer = CatalogWriter(self._sheets.opened(pending.spreadsheet_id), self._call, self._new_id)
+        writer.write(lambda batch: None, dict.fromkeys(CORE_SOURCES, WHOLE), open_pages=True)
         self.move_file(self._call(lambda: self._drive.get_file(pending.spreadsheet_id)), pending.folder_id)
         return pending.spreadsheet_id
 
@@ -2192,18 +2200,18 @@ class CatalogService:
         return catalog_header_locale({sheet: (row[0] if row else []) for sheet, row in zip(sheets, rows)})
 
     def set_header_locale(self, locale: str) -> None:
-        """把已經建立的各工作表的標題列整列改寫成 locale 的語言（列出工作表名稱、寫入各一次請求）
+        """把已經建立的各工作表的標題列整列改寫成 locale 的語言，給人看的頁的欄名與泠靈寫的文字跟著改（列出工作表名稱、
+        讀取、寫入各一次請求）
 
         標題列較短的舊工作表一併補上缺的欄；還沒建立的工作表不建，之後建立時沿用譜庫已有的語言。
 
         Raises:
             CatalogError: 讀不到或寫不進去（寫入全成或全不成）
         """
-        sheets = self._present_localized_sheets()
-        if sheets:
-            # 不經 CatalogWriter：不看、也不改任何資料列，標題整列蓋掉，重送結果相同
-            data = [(sheet_range(sheet, "A1"), [header_row(sheet, locale)]) for sheet in sheets]
-            self._call(lambda: self._sheets.write_cells(data))
+        self._writer.write(
+            lambda batch: batch.rewrite_headers([sheet for sheet in localized_sheets() if sheet in batch.tables], locale),
+            {}, dict.fromkeys(localized_sheets(), HEADER),
+        )
 
     def _present_localized_sheets(self) -> List[str]:
         """已經建立、標題列分中英文的工作表（列出工作表名稱一次請求）"""

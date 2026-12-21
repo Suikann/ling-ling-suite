@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core.bulk_register import FileRole, mark_twins, replacement, song_clash, song_edition_names
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
+    SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import EditionFields
@@ -130,6 +130,22 @@ class TestRegister(BulkTestCase):
         ])
         copy = next(f for f in self.google.drive.children(folder) if f.name == "花好月圓 梆笛.pdf")
         self.assertEqual(self.google.drive.content(copy.id), "花好月圓 梆笛.pdf".encode())
+
+    def test_the_registered_songs_are_on_the_overview_page(self):
+        self.catalog.tidy_on_open()
+        self.register(self.plan())
+        rows = [row + [""] * (15 - len(row)) for row in self.google.sheets.rows(SHEET_OVERVIEW)[1:]]
+        # 曲名、編制、缺譜與樂譜的連結
+        self.assertEqual(
+            {row[0]: (row[9], row[10]) for row in rows},
+            {"花好月圓": ("二胡I、梆笛", "齊全"), "將軍令": ("大鼓、琵琶", "缺 1：總譜")},
+        )
+        links = {row[0]: self.google.sheets.link(SHEET_OVERVIEW, f"L{number}") for number, row in enumerate(rows, start=2)}
+        self.assertTrue(links["花好月圓"].endswith("/" + self.piece_folder("花好月圓")))
+        # 頁已經跟譜庫一致：再打開一次沒有東西可寫
+        writes = len(self.google.sheets.writes)
+        self.catalog.tidy_on_open()
+        self.assertEqual(len(self.google.sheets.writes), writes)
 
     def test_the_originals_and_the_concert_folder_stay_as_they_were(self):
         before = {f.id: (f.name, f.parents, f.md5) for f in self.google.drive.children(self.moon)}
@@ -712,8 +728,8 @@ class TestResend(BulkTestCase):
     def test_retrying_after_the_registration_write_response_was_lost_adds_no_rows(self):
         plan = self.plan()
         pending = PendingBulkRegister(plan, self.root)
-        # 列出工作表名稱、讀、要 ID、寫入前一刻再讀，第 5 次是寫入登記
-        self.google.fail_at(self.google.requests + 5, CatalogErrorKind.OFFLINE, applied=True)
+        # 登記是第一次寫入試算表：Google 做完了，回應卻沒收到
+        self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE, applied=True)
         with self.assertRaises(CatalogError):
             self.catalog.bulk_register(pending)
         self.assertEqual(len(records(self.google, SHEET_PIECES)), 2)
@@ -723,7 +739,7 @@ class TestResend(BulkTestCase):
     def test_retrying_after_the_registration_write_failed_writes_it(self):
         plan = self.plan()
         pending = PendingBulkRegister(plan, self.root)
-        self.google.fail_at(self.google.requests + 5, CatalogErrorKind.OFFLINE)
+        self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE)
         with self.assertRaises(CatalogError):
             self.catalog.bulk_register(pending)
         self.assertEqual(records(self.google, SHEET_PIECES), [])

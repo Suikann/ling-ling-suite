@@ -1,0 +1,234 @@
+# -*- coding: utf-8 -*-
+"""
+把一次寫入變成 Google 試算表的 batchUpdate 請求
+
+只組請求、不送出，也不匯入 Google 的程式庫；送出由通事（services/google_catalog.py）負責。值一律是 stringValue，
+不解讀成公式或數字。給人看的頁（core/catalog_pages.py）的呈現都在這裡：每一頁是一個內建的表格，隔行換色、標題列深藍底白字，
+凍結標題列與主要那一欄，所有格子是純文字格式並自動換行。
+
+Google 的規矩（#175 在真的試算表上試出來的）：
+- 表格的欄不指定欄型：指定成文字的欄不能設選單，原有的選單也會消失
+- 選單在建立表格之後才設，對整欄設；插入與新增的列才都有
+- 連結是文字加 textFormatRuns，不用公式；只寫文字會洗掉連結，所以連結欄的文字與連結一起送
+- 接在表格最後的列要指定 tableId，表格才會跟著變長；直接寫在表格下一列不會納入表格
+
+使用範例：
+    from services.sheet_requests import write_requests
+    requests = write_requests(cells, inserts, deletes, appends, sheet_ids, table_ids)
+    requests += page_requests(sheet_id, new_page)
+"""
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+
+from core.catalog_pages import LinkedText, NotedText, PageColumn
+from services.catalog_ports import NewPage, RowAppend, RowDelete, RowInsert, SheetCell, sheet_range
+
+# 一格的位置：（工作表名稱，從 0 起算的列，從 0 起算的欄）與由它往右下填的內容
+PlacedCells = Tuple[str, int, int, Sequence[Sequence[SheetCell]]]
+
+# 給人看的頁一開始至少留幾列空白，直接在表格下面打字就有地方
+_SPARE_ROWS = 200
+
+
+def _rgb(text: str) -> Dict[str, float]:
+    """「#33415c」寫成 Google 的顏色"""
+    return {name: int(text[start:start + 2], 16) / 255 for name, start in (("red", 1), ("green", 3), ("blue", 5))}
+
+
+_HEADER_BACKGROUND, _HEADER_TEXT = _rgb("#33415c"), _rgb("#ffffff")
+_NEEDED_BACKGROUND = _rgb("#fff4c2")
+_COMPUTED_BACKGROUND, _COMPUTED_TEXT = _rgb("#f1f3f4"), _rgb("#5f6368")
+_ALERT_TEXT = _rgb("#b45309")
+_FIRST_BAND, _SECOND_BAND = _rgb("#ffffff"), _rgb("#f3f6fa")
+# 欄名列的編輯警告（Google 在有人改它時跳出，不擋死）
+_HEADER_WARNING = "欄名"
+
+
+def is_plain(rows: Sequence[Sequence[SheetCell]]) -> bool:
+    """每一格都只是文字，沒有連結與說明"""
+    return all(isinstance(cell, str) for row in rows for cell in row)
+
+
+def write_requests(
+    cells: Sequence[PlacedCells], inserts: Sequence[RowInsert], deletes: Sequence[RowDelete], appends: Sequence[RowAppend],
+    sheet_ids: Mapping[str, int], table_ids: Mapping[str, str],
+) -> List[dict]:
+    """改格子、插入與刪掉列、接上新列，列號都以送出前的為準：先改格子，再由下往上插入與刪除，最後才接新列
+
+    Args:
+        cells: 要改的格子
+        inserts: 要插入的列
+        deletes: 要刪掉的列
+        appends: 接在最後一列有內容的列之後的新列
+        sheet_ids: 工作表名稱 → sheetId
+        table_ids: 有表格的工作表名稱 → 表格的 ID
+    """
+    requests = [_put(sheet_ids[sheet], row, column, rows) for sheet, row, column, rows in cells]
+    # 同一個位置先刪再插入，插進去的列才不會被刪掉
+    moves = [((sheet_ids[sheet], 1 - row, 0), [_dimension("deleteDimension", sheet_ids[sheet], row - 1, 1)])
+             for sheet, row in set(deletes)]
+    for sheet, after, rows in inserts:
+        insert = _dimension("insertDimension", sheet_ids[sheet], after, len(rows))
+        # 承上一列的格式；第一列資料的上面是欄名列，改承下一列的
+        insert["insertDimension"]["inheritFromBefore"] = after > 1
+        moves.append(((sheet_ids[sheet], -after, 1), [insert, _put(sheet_ids[sheet], after, 0, rows)]))
+    for _, move in sorted(moves, key=lambda pair: pair[0]):
+        requests += move
+    for sheet, rows in appends:
+        table = {"tableId": table_ids[sheet]} if sheet in table_ids else {}
+        requests.append({"appendCells": {
+            "sheetId": sheet_ids[sheet], **table, "rows": _row_data(rows), "fields": _fields(rows),
+        }})
+    return requests
+
+
+def add_page_request(sheet_id: int, new_page: NewPage) -> dict:
+    """建立一頁的工作表：排在指定的位置，標籤有顏色，留得下一開始的列與空白的列"""
+    return {"addSheet": {"properties": {
+        "sheetId": sheet_id, "title": new_page.page.title, "index": new_page.index, "tabColor": _HEADER_BACKGROUND,
+        "gridProperties": {"rowCount": len(new_page.rows) + _SPARE_ROWS, "columnCount": len(new_page.page.columns) + 1},
+    }}}
+
+
+def page_requests(sheet_id: int, new_page: NewPage) -> List[dict]:
+    """剛建立的一頁的欄名、內容與格式，最後建表格、設選單"""
+    columns = new_page.page.columns
+    count = len(columns)
+    body = _grid(sheet_id, 1, None, 0, count)
+    requests = [
+        # 人會打字的格子都是純文字，包含還沒有內容的列：「6-8」「12:30」才不會變成日期與時間
+        _style(body, {
+            "numberFormat": {"type": "TEXT", "pattern": "@"}, "verticalAlignment": "MIDDLE", "wrapStrategy": "WRAP",
+            "textFormat": {"fontSize": 10},
+        }, "numberFormat", "verticalAlignment", "wrapStrategy", "textFormat.fontSize"),
+        _put(sheet_id, 0, 0, [new_page.header]),
+        _style(_grid(sheet_id, 0, 1, 0, count), {
+            "backgroundColor": _HEADER_BACKGROUND, "horizontalAlignment": "CENTER", "verticalAlignment": "MIDDLE",
+            "wrapStrategy": "WRAP", "textFormat": {"bold": True, "foregroundColor": _HEADER_TEXT, "fontSize": 10},
+        }, "backgroundColor", "horizontalAlignment", "verticalAlignment", "wrapStrategy", "textFormat"),
+    ]
+    if new_page.rows:
+        requests.append(_put(sheet_id, 1, 0, new_page.rows))
+    for index, column in enumerate(columns):
+        requests += _column_requests(sheet_id, index, column, hidden=index == 1)
+    requests += [
+        {"addProtectedRange": {"protectedRange": {
+            "range": _grid(sheet_id, 0, 1, 0, count), "description": _HEADER_WARNING, "warningOnly": True,
+        }}},
+        {"updateSheetProperties": {
+            "properties": {"sheetId": sheet_id, "gridProperties": {"frozenRowCount": 1, "frozenColumnCount": 2}},
+            "fields": "gridProperties(frozenRowCount,frozenColumnCount)",
+        }},
+        {"addTable": {"table": {
+            "name": new_page.page.title,
+            # 表格至少要有一列資料；還沒有曲目時留一列空白
+            "range": _grid(sheet_id, 0, max(len(new_page.rows), 1) + 1, 0, count),
+            "columnProperties": [
+                {"columnIndex": index, "columnName": name.text} for index, name in enumerate(new_page.header)
+            ],
+            "rowsProperties": {
+                "headerColorStyle": {"rgbColor": _HEADER_BACKGROUND}, "firstBandColorStyle": {"rgbColor": _FIRST_BAND},
+                "secondBandColorStyle": {"rgbColor": _SECOND_BAND},
+            },
+        }}},
+    ]
+    return requests + [
+        {"setDataValidation": {"range": _grid(sheet_id, 1, None, index, index + 1), "rule": {
+            "condition": {"type": "ONE_OF_RANGE", "values": [{"userEnteredValue": _menu_source(*column.menu)}]},
+            "strict": False, "showCustomUi": True,
+        }}}
+        for index, column in enumerate(columns) if column.menu
+    ]
+
+
+def _column_requests(sheet_id: int, index: int, column: PageColumn, hidden: bool) -> List[dict]:
+    """一欄的寬度與呈現：置中、算出來的灰底灰字、空白時淡黃底、警示的橘色粗體"""
+    body = _grid(sheet_id, 1, None, index, index + 1)
+    here, key = f"{_letter(index)}2", "$A2"
+    requests = [{"updateDimensionProperties": {
+        "range": {"sheetId": sheet_id, "dimension": "COLUMNS", "startIndex": index, "endIndex": index + 1},
+        "properties": {"pixelSize": column.width, "hiddenByUser": hidden}, "fields": "pixelSize,hiddenByUser",
+    }}]
+    if column.centered:
+        requests.append(_style(body, {"horizontalAlignment": "CENTER"}, "horizontalAlignment"))
+    if column.computed:
+        # 不設編輯警告：整欄設了之後，在瀏覽器裡排序與插入列都會跳出警告
+        requests.append(_style(
+            body, {"backgroundColor": _COMPUTED_BACKGROUND, "textFormat": {"foregroundColor": _COMPUTED_TEXT}},
+            "backgroundColor", "textFormat.foregroundColor",
+        ))
+    if column.needed:
+        # 只在主要那一欄有內容的列生效，填了立刻恢復
+        requests.append(_rule(body, f"=AND(LEN({key})>0,LEN(TRIM({here}))=0)", {"backgroundColor": _NEEDED_BACKGROUND}))
+    if column.alerts:
+        starts = ",".join(f'LEFT(${here},{len(alert)})="{alert}"' for alert in column.alerts)
+        requests.append(_rule(body, f"=OR({starts})", {"textFormat": {"bold": True, "foregroundColor": _ALERT_TEXT}}))
+    return requests
+
+
+def _menu_source(sheet: str, letter: str) -> str:
+    """選單的來源：一張工作表的一欄，不含標題列"""
+    return f"={sheet_range(sheet, f'${letter}$2:${letter}')}"
+
+
+def _put(sheet_id: int, row: int, column: int, rows: Sequence[Sequence[SheetCell]]) -> dict:
+    """從一格往右下填內容"""
+    return {"updateCells": {
+        "start": {"sheetId": sheet_id, "rowIndex": row, "columnIndex": column},
+        "rows": _row_data(rows), "fields": _fields(rows),
+    }}
+
+
+def _row_data(rows: Sequence[Sequence[SheetCell]]) -> List[dict]:
+    """列寫成 RowData；空白的格子留空"""
+    return [{"values": [_cell_data(cell) for cell in row]} for row in rows]
+
+
+def _cell_data(cell: SheetCell) -> dict:
+    """一格的內容：文字是 stringValue，連結是整段文字的 textFormatRuns，說明是附註"""
+    text = cell if isinstance(cell, str) else cell.text
+    data: dict = {"userEnteredValue": {"stringValue": text}} if text else {}
+    if isinstance(cell, LinkedText) and cell.url and text:
+        data["textFormatRuns"] = [{"format": {"link": {"uri": cell.url}}}]
+    if isinstance(cell, NotedText) and cell.note:
+        data["note"] = cell.note
+    return data
+
+
+def _fields(rows: Sequence[Sequence[SheetCell]]) -> str:
+    """這幾格要改的部分：有連結欄時連同連結（清成空白也要清掉連結），有說明時連同說明"""
+    kinds = {type(cell) for row in rows for cell in row}
+    return ",".join(
+        ["userEnteredValue"] + (["textFormatRuns"] if LinkedText in kinds else []) + (["note"] if NotedText in kinds else [])
+    )
+
+
+def _dimension(kind: str, sheet_id: int, start: int, count: int) -> dict:
+    """插入或刪掉 count 列（從 0 起算的 start 起）"""
+    return {kind: {"range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": start, "endIndex": start + count}}}
+
+
+def _grid(sheet_id: int, first_row: int, end_row: Optional[int], first_column: int, end_column: int) -> dict:
+    """一個範圍，從 0 起算、不含結束；end_row 為 None 時不限到哪一列（之後加的列也算）"""
+    grid = {
+        "sheetId": sheet_id, "startRowIndex": first_row, "startColumnIndex": first_column, "endColumnIndex": end_column,
+    }
+    return grid if end_row is None else {**grid, "endRowIndex": end_row}
+
+
+def _style(grid: dict, look: dict, *fields: str) -> dict:
+    """把一個範圍的格式改成 look，只動 fields"""
+    return {"repeatCell": {
+        "range": grid, "cell": {"userEnteredFormat": look}, "fields": ",".join(f"userEnteredFormat.{name}" for name in fields),
+    }}
+
+
+def _rule(grid: dict, formula: str, look: dict) -> dict:
+    """條件格式：公式成立的格子換成 look"""
+    return {"addConditionalFormatRule": {"index": 0, "rule": {"ranges": [grid], "booleanRule": {
+        "condition": {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": formula}]}, "format": look,
+    }}}}
+
+
+def _letter(index: int) -> str:
+    """從 0 起算的欄號轉成欄位字母（頁的欄不超過 26 欄）"""
+    return chr(ord("A") + index)

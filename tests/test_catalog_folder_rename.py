@@ -142,8 +142,8 @@ class TestRenameFails(EditionFoldersTestCase):
     """改名請求失敗：譜庫目錄照樣存好，結果記著錯誤；以同一個結果再改一次就補上"""
 
     def test_the_piece_is_saved_and_the_error_is_reported(self):
-        # 第 1、2 次請求讀寫譜庫目錄，之後是找資料夾（讀資料夾、社團設定）與改名
-        for number in range(3, 7):
+        # 第 1 到 3 次請求列出工作表名稱、讀、寫譜庫目錄，之後是找資料夾（讀資料夾、社團設定）與改名
+        for number in range(4, 8):
             with self.subTest(failed_request=number):
                 self.setUp()
                 self.google.fail_at(self.google.requests + number, CatalogErrorKind.OFFLINE)
@@ -156,7 +156,7 @@ class TestRenameFails(EditionFoldersTestCase):
 
     def test_the_edition_is_saved_and_the_error_is_reported(self):
         second = self.catalog.create_edition(self.pending_second())
-        self.google.fail_at(self.google.requests + 4, CatalogErrorKind.OFFLINE)
+        self.google.fail_at(self.google.requests + 5, CatalogErrorKind.OFFLINE)
         renames = self.catalog.update_edition(second, {"edition_label": "乙出版社修訂版"})
         self.assertEqual(self.editions()[second]["edition_label"], "乙出版社修訂版")
         self.assertEqual(renames.error.kind, CatalogErrorKind.OFFLINE)

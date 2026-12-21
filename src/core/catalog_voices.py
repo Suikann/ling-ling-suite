@@ -61,10 +61,12 @@ class PlaceParts:
     """一個版本的一處（整首或一個樂章）的分譜列
 
     Attributes:
+        movement_id: 樂章 ID；整首為空字串
         movement: 樂章；整首或已經不在樂章工作表的為 None
         voices: 認得的聲部，依樂器表的順序
         score: 總譜列；沒有時為 None
     """
+    movement_id: str
     movement: Optional[Movement]
     voices: Tuple[Part, ...]
     score: Optional[Part]
@@ -95,7 +97,7 @@ class EditionVoices:
         """版本有分譜列的每一處：整首在前，樂章依排序"""
         return [
             PlaceParts(
-                self._movements.get(movement_id), tuple(part for _, part in voice_parts(rows)),
+                movement_id, self._movements.get(movement_id), tuple(part for _, part in voice_parts(rows)),
                 score[1] if (score := score_part(rows)) else None,
             )
             for movement_id, rows in self._places.get(edition_id, {}).items()

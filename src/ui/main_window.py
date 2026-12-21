@@ -1307,7 +1307,7 @@ class MainWindow(QMainWindow):
             self._auth_service, self._preferences, catalog_factory=self._catalog_factory, log=self._log,
             huaxia_auth=self._huaxia_auth, voice_candidates=self._voice_candidates, reverter=self,
             downloads=self._download_service, orchestra_type=self.project.orchestra_type,
-            club_settings=self._club_settings,
+            club_settings=self._club_settings, opener=self._opener,
         )
         self._catalog_window.show()
         return True

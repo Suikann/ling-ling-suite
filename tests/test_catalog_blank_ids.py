@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core.catalog_constants import (
     SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS,
-    SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
+    SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile, EditionFields
@@ -82,8 +82,9 @@ class TestBlankIds(BlankIdTestCase):
 
     def test_logs_only_the_program_writes_are_left_alone(self):
         add_row(self.google, SHEET_INSTRUMENTATION_LOG, voice="琵琶")
+        before = self.google.sheets.rows(SHEET_INSTRUMENTATION_LOG)
         self.catalog.tidy_on_open()
-        self.assertEqual(self.google.sheets.writes, [])
+        self.assertEqual(self.google.sheets.rows(SHEET_INSTRUMENTATION_LOG), before)
 
     def test_a_new_id_never_repeats_one_in_the_sheet(self):
         add_row(self.google, SHEET_PIECES, id="n1", title="花好月圓")
@@ -98,7 +99,8 @@ class TestBlankIds(BlankIdTestCase):
         add_row(self.google, SHEET_PIECES, title="花好月圓")
         self.catalog.tidy_on_open()
         self.assertEqual(self.column(SHEET_PIECES, "id"), ["n1"])
-        self.assertEqual(self.google.sheets.tabs(), tabs)
+        # 只多了曲目總覽
+        self.assertEqual(self.google.sheets.tabs(), [SHEET_OVERVIEW, *tabs])
 
 
 class TestCopiedRows(BlankIdTestCase):
@@ -181,8 +183,10 @@ class TestComposerNames(BlankIdTestCase):
 
     def test_the_id_of_a_composer_no_longer_in_the_catalog_is_not_taken_for_a_name(self):
         add_row(self.google, SHEET_PIECES, id="p1", title="花好月圓", composer_id="3f9a0c1e")
+        before = self.records(SHEET_COMPOSERS)
         self.catalog.tidy_on_open()
-        self.assertEqual(self.google.sheets.writes, [])
+        self.assertEqual(self.column(SHEET_PIECES, "composer_id"), ["3f9a0c1e"])
+        self.assertEqual(self.records(SHEET_COMPOSERS), before)
 
 
 class TestWriting(BlankIdTestCase):

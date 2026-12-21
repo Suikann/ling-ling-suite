@@ -11,7 +11,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core.catalog_constants import (
-    DRIVE_FOLDER_MIME, DRIVE_SPREADSHEET_MIME, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS,
+    DRIVE_FOLDER_MIME, DRIVE_SPREADSHEET_MIME, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PAGE_RECORD,
+   
     SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, PublishingPlatform,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
@@ -228,8 +229,8 @@ class TestAddRows(CatalogTestCase):
 
     def test_sending_again_after_a_lost_response_adds_no_duplicate_rows(self):
         rows = self.catalog.new_rows(SHEET_PIECES, [{"title": "甲"}, {"title": "乙"}])
-        # 第 1 次請求讀 ID，第 2 次新增：Google 做完了，回應卻沒收到
-        self.google.fail_at(2, CatalogErrorKind.OFFLINE, applied=True)
+        # Google 做完了，回應卻沒收到
+        self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE, applied=True)
         with self.assertRaises(CatalogError):
             self.catalog.add_rows(rows)
         ids = self.catalog.add_rows(rows)
@@ -238,13 +239,13 @@ class TestAddRows(CatalogTestCase):
 
     def test_a_retry_after_a_rate_limit_adds_no_duplicate_rows(self):
         rows = self.catalog.new_rows(SHEET_PIECES, [{"title": "甲"}])
-        self.google.fail_at(2, CatalogErrorKind.RATE_LIMITED, applied=True)
+        self.google.sheets.fail_write(1, CatalogErrorKind.RATE_LIMITED, applied=True)
         self.catalog.add_rows(rows)
         self.assertEqual([r[2] for r in self.piece_rows()], ["甲"])
 
     def test_a_resend_after_a_rejected_request_adds_the_rows(self):
         rows = self.catalog.new_rows(SHEET_PIECES, [{"title": "甲"}, {"title": "乙"}])
-        self.google.fail_at(2, CatalogErrorKind.OFFLINE)
+        self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE)
         with self.assertRaises(CatalogError):
             self.catalog.add_rows(rows)
         self.catalog.add_rows(rows)
@@ -304,7 +305,8 @@ class TestUpdateRecord(CatalogTestCase):
         self.catalog.update_record(SHEET_PIECES, "p2", {"title": "=乙改", "genre": "絲竹"})
         row = self.google.sheets.rows(SHEET_PIECES)[1]
         self.assertEqual((row[0], row[2], row[6]), ("p2", "=乙改", "絲竹"))
-        self.assertEqual(self.google.requests, 2)
+        # 列出工作表名稱、讀、寫各一次
+        self.assertEqual(self.google.requests, 3)
 
     def test_leaves_other_fields_alone(self):
         add_row(self.google, SHEET_PIECES, id="p1", title="甲", active_edition_id="e1")
@@ -314,9 +316,9 @@ class TestUpdateRecord(CatalogTestCase):
     def test_waiting_out_a_rate_limit_writes_all_fields_at_once_to_the_row_found_again(self):
         add_row(self.google, SHEET_PIECES, id="p1", title="甲")
         add_row(self.google, SHEET_PIECES, id="p2", title="乙")
-        # 第 2 次請求（寫入）達到用量上限；等待期間另一台電腦刪掉了 p1，p2 往上移了一列
-        self.google.fail_at(2, CatalogErrorKind.RATE_LIMITED)
-        self.google.before_request(3, lambda: self.google.sheets.create_tab(
+        # 第 3 次請求（寫入）達到用量上限；等待期間另一台電腦刪掉了 p1，p2 往上移了一列
+        self.google.fail_at(3, CatalogErrorKind.RATE_LIMITED)
+        self.google.before_request(4, lambda: self.google.sheets.create_tab(
             SHEET_PIECES, [SHEET_HEADERS[SHEET_PIECES], self.google.sheets.rows(SHEET_PIECES)[2]]))
         self.catalog.update_record(SHEET_PIECES, "p2", {"title": "=乙改", "genre": "絲竹"})
         self.assertEqual([(r[0], r[2], r[6]) for r in self.google.sheets.rows(SHEET_PIECES)[1:]], [("p2", "=乙改", "絲竹")])
@@ -357,8 +359,8 @@ class TestDelete(CatalogTestCase):
         self.assertEqual(self.ids(SHEET_PARTS), ["t9"])
         self.assertEqual(self.ids(SHEET_PERFORMANCES), [])
         self.assertEqual(self.ids(SHEET_MOVEMENTS), [])
-        # 讀一次、五張工作表的列一次刪完
-        self.assertEqual(self.google.requests, 2)
+        # 列出工作表名稱、讀各一次，五張工作表的列一次刪完
+        self.assertEqual(self.google.requests, 3)
         self.assertEqual(len(self.google.sheets.writes), 1)
 
     def test_deleting_a_movement_deletes_its_parts(self):
@@ -378,14 +380,14 @@ class TestDelete(CatalogTestCase):
         self.assertEqual(self.ids(SHEET_PIECES), ["p0", "p2"])
 
     def test_a_rejected_delete_removes_nothing(self):
-        self.google.fail_at(2, CatalogErrorKind.OFFLINE)
+        self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE)
         with self.assertRaises(CatalogError):
             self.catalog.delete_piece("p1")
         self.assertEqual(self.ids(SHEET_PIECES), ["p1", "p2"])
         self.assertEqual(self.ids(SHEET_EDITIONS), ["e0", "e1", "e2", "e9"])
 
     def test_deleting_again_after_a_lost_response_deletes_nothing_more(self):
-        self.google.fail_at(2, CatalogErrorKind.OFFLINE, applied=True)
+        self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE, applied=True)
         with self.assertRaises(CatalogError):
             self.catalog.delete_piece("p1")
         self.catalog.delete_piece("p1")
@@ -425,7 +427,7 @@ class TestTagFolderAsPiece(CatalogTestCase):
         self.assert_tagged(self.catalog.tag_folder_as_piece(self.pending()))
 
     def test_tagging_again_after_any_failed_request_finishes_without_duplicates(self):
-        for number in range(1, 11):
+        for number in range(1, 16):
             with self.subTest(failed_request=number):
                 self.setUp()
                 pending = self.pending()
@@ -536,17 +538,22 @@ class TestCreateCatalog(unittest.TestCase):
         self.assertEqual([f.id for f in self.catalog.spreadsheets_in(self.folder)], [spreadsheet_id])
         self.assertEqual(self.google.drive.file(spreadsheet_id).parents, (self.folder,))
         self.assertEqual(self.google.drive.file(spreadsheet_id).name, "譜庫目錄")
-        self.assertEqual(self.google.sheets.tabs(), list(SHEET_HEADERS))
+        # 第一頁是曲目總覽；頁面紀錄跟著它建立，隱藏在最後
+        self.assertEqual(self.google.sheets.tabs(), [SHEET_OVERVIEW, *SHEET_HEADERS])
+        self.assertTrue(self.google.sheets.is_hidden(SHEET_PAGE_RECORD))
         for title, headers in SHEET_HEADERS.items():
-            self.assertEqual(self.google.sheets.rows(title)[:1], [headers])
-            self.assertEqual(self.google.sheets.frozen_rows(title), 1)
+            if title != SHEET_PAGE_RECORD:
+                self.assertEqual(self.google.sheets.rows(title)[:1], [headers])
+                self.assertEqual(self.google.sheets.frozen_rows(title), 1)
         self.assertNotIn(ROOT, self.google.drive.file(spreadsheet_id).parents)
 
     def test_header_rows_are_written_in_the_language_given(self):
         self.catalog.create_catalog(PendingCatalog("譜庫目錄", self.folder, LOCALE_ZH_TW))
         self.assertEqual(self.google.sheets.rows(SHEET_PIECES)[0][:3], ["編號", "作曲家編號", "曲名"])
         for title in SHEET_HEADERS:
-            self.assertEqual(self.google.sheets.rows(title)[:1], [header_row(title, LOCALE_ZH_TW)])
+            if title != SHEET_PAGE_RECORD:
+                self.assertEqual(self.google.sheets.rows(title)[:1], [header_row(title, LOCALE_ZH_TW)])
+        self.assertEqual(self.google.sheets.rows(SHEET_OVERVIEW)[0][:3], ["曲名", "編號", "作曲家"])
         self.assertEqual(self.catalog.header_locale(), LOCALE_ZH_TW)
 
     def test_my_drive_is_the_root_folder_under_its_real_id(self):
@@ -556,11 +563,14 @@ class TestCreateCatalog(unittest.TestCase):
 
     def test_creating_again_after_a_failed_move_reuses_the_created_spreadsheet(self):
         pending = PendingCatalog("譜庫目錄", self.folder, LOCALE_ZH_TW)
-        # 第 1 次請求要資料夾的 ID、第 2、3 次建「樂譜」「雜項」、第 4 次建試算表、第 5 次取它的中繼資料、第 6 次搬進資料夾
-        self.google.fail_at(6, CatalogErrorKind.OFFLINE)
+        # 第 1 次請求要資料夾的 ID、第 2、3 次建「樂譜」「雜項」、第 4 次建試算表、第 5 到 7 次補上曲目總覽
+        # （列出工作表名稱、讀、寫），第 8 次取試算表的中繼資料、第 9 次搬進資料夾
+        self.google.fail_at(9, CatalogErrorKind.OFFLINE)
         with self.assertRaises(CatalogError):
             self.catalog.create_catalog(pending)
+        writes = len(self.google.sheets.writes)
         spreadsheet_id = self.catalog.create_catalog(pending)
+        self.assertEqual(len(self.google.sheets.writes), writes)
         everywhere = self.catalog.spreadsheets_in(ROOT) + self.catalog.spreadsheets_in(self.folder)
         self.assertEqual([f.id for f in everywhere], [spreadsheet_id])
         self.assertEqual(self.google.drive.file(spreadsheet_id).parents, (self.folder,))
@@ -584,7 +594,8 @@ class TestHeaderLanguage(CatalogTestCase):
     def test_rewriting_changes_every_header_row_and_keeps_the_records(self):
         self.google.requests = 0
         self.catalog.set_header_locale(LOCALE_ZH_TW)
-        self.assertEqual(self.google.requests, 2)
+        # 列出工作表名稱、讀、寫各一次
+        self.assertEqual(self.google.requests, 3)
         for sheet in SHEET_HEADERS:
             self.assertEqual(self.google.sheets.rows(sheet)[0], header_row(sheet, LOCALE_ZH_TW))
         self.assertEqual(self.google.sheets.rows(SHEET_PIECES)[1][:3], ["p1", "c1", "春江花月夜"])

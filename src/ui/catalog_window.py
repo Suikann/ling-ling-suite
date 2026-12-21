@@ -5,7 +5,7 @@
 上半部是譜庫目錄的曲目清單（每首一列：顯示文字、作曲、編曲、編制、時長、難度、上次演出，空白的格子看得出空白），
 工具列的搜尋框以曲名、作曲家、編曲者篩選；選到的曲目在下半部顯示頁籤（曲目資訊、編制與分譜、演出紀錄、樂章、版本管理）。
 「樂譜」裡還沒登記的資料夾寫在清單上方的提示列，按「列出」展開成清單頂端的琥珀色列，可以標記為曲目、移入檔案；
-工具列的「新增資料夾」在「樂譜」裡建資料夾。清單與還沒登記的資料夾由譜庫服務的總覽一次讀出（overview），
+工具列的「開啟譜庫目錄」在瀏覽器打開試算表，「新增資料夾」在「樂譜」裡建資料夾。清單與還沒登記的資料夾由譜庫服務的總覽一次讀出（overview），
 編制的寫法與搜尋的比對在 core/catalog_list.py。
 曲目資訊可以改編曲者與區別；改到跟另一首曲目分不出來（同名、作曲家與編曲者都相同）時區別欄標紅框、不送出。
 曲目資訊的時長是整首的（各版本共用），寫成「分:秒」，看不懂時標紅框、不送出；有改才寫。
@@ -56,7 +56,7 @@ from core.constants import (
 )
 from core.locale import t
 from core.catalog_constants import (
-    PerformanceStatus, SHEET_COMPOSERS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES,
+    PerformanceStatus, SHEET_COMPOSERS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES, SPREADSHEET_URL,
 )
 from core.catalog_display import (
     composer_label, composer_named, edition_names, edition_text, indistinct_piece, piece_text,
@@ -81,6 +81,7 @@ from services.catalog_service import (
 from services.club_settings_service import ClubSettingsService
 from services.deposit_revert_service import RevertOutcome
 from services.download_service import DownloadOutcome, DownloadService
+from services.external_opener import ExternalOpener
 from services.google_auth_service import GoogleAuthService
 from services.huaxia_auth_service import HuaXiaAuthService
 from services.recall_reminder import RecallReminder
@@ -148,7 +149,7 @@ class CatalogWindow(QMainWindow):
         reverter: Optional[DepositReverter] = None,
         downloads: Optional[DownloadService] = None,
         orchestra_type: OrchestraType = DEFAULT_ORCHESTRA_TYPE,
-        club_settings: Optional[ClubSettingsService] = None,
+        club_settings: Optional[ClubSettingsService] = None, opener: Optional[ExternalOpener] = None,
     ):
         """
         Args:
@@ -165,6 +166,7 @@ class CatalogWindow(QMainWindow):
             downloads: 下載服務（主視窗那一份）；省略時版本頁沒有「下載…」
             orchestra_type: 開著的專案的樂團類型：版本頁與聲部組對照一開始顯示這一套，可以切換
             club_settings: 社團設定服務（全程式一份，主視窗訂閱它的通知），也交給譜庫設定；省略時以偏好設定與紀錄檔建立
+            opener: 以瀏覽器開啟譜庫目錄；省略時依目前的平台建立
         """
         super().__init__(parent)
         self._auth = auth_service
@@ -182,6 +184,7 @@ class CatalogWindow(QMainWindow):
         self._recaller = (
             RecallService(huaxia_auth, self._log, reminder=self._reminder) if huaxia_auth is not None else None
         )
+        self._opener = opener or ExternalOpener()
         self._downloads = downloads
         self._reverter = reverter
         self._orchestra_type = orchestra_type
@@ -376,11 +379,14 @@ class CatalogWindow(QMainWindow):
             self._catalog = None
 
     def _build_ui(self):
-        """排出工具列（新增資料夾、重新整理、聲部組對照、舊譜批次登記、發譜紀錄、搜尋）、錯誤提示列、還沒登記的資料夾的提示列、
+        """排出工具列（開啟譜庫目錄、新增資料夾、重新整理、聲部組對照、舊譜批次登記、發譜紀錄、搜尋）、錯誤提示列、還沒登記的資料夾的提示列、
         上方的曲目清單與下方的詳細面板、狀態列"""
         self._toolbar = QToolBar()
         self._toolbar.setMovable(False)
         self.addToolBar(self._toolbar)
+        spreadsheet_btn = QPushButton(t("catalog.toolbar.open_spreadsheet"))
+        spreadsheet_btn.clicked.connect(self._open_spreadsheet)
+        self._toolbar.addWidget(spreadsheet_btn)
         new_folder_btn = QPushButton(t("catalog.toolbar.new_folder"))
         new_folder_btn.clicked.connect(self._create_subfolder)
         self._toolbar.addWidget(new_folder_btn)
@@ -462,6 +468,12 @@ class CatalogWindow(QMainWindow):
         self._download_cancel_btn.setVisible(False)
         self._status_bar.addPermanentWidget(self._download_cancel_btn)
 
+    def _open_spreadsheet(self):
+        """工具列的「開啟譜庫目錄」：以瀏覽器開啟現在設定的那份試算表，第一頁是曲目總覽；開不了時提示"""
+        url = SPREADSHEET_URL.format(self._prefs.get(CATALOG_SPREADSHEET_ID_KEY) or "")
+        if not self._opener.open(url):
+            QMessageBox.warning(self, t("dialog.error"), t("dialog.error.external_open_failed", target=url))
+
     def _register_old_scores(self):
         """工具列的「舊譜批次登記…」：選公演資料夾、確認對照表後複製進譜庫並登記（ui/bulk_register_dialog.py），做完重新讀取"""
         from ui.bulk_register_dialog import register_old_scores
@@ -507,7 +519,7 @@ class CatalogWindow(QMainWindow):
     def _refresh_all(self, then: Callable[[], None] = lambda: None):
         """經譜庫服務重新讀取曲目清單、作曲家與「樂譜」裡還沒登記的資料夾；用過的聲部名稱記進自動完成的候選來源
 
-        讀取之前先補上手動加的列的編號（CatalogService.open_with）；補不進去時清單照樣顯示，頂端提示列說明。
+        讀取之前先補上手動加的列的編號與還沒有的曲目總覽（CatalogService.open_with）；補不進去時清單照樣顯示，頂端提示列說明。
 
         Args:
             then: 讀到、填好之後呼叫（例如再顯示收起的提示列）
