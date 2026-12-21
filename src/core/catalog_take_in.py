@@ -328,6 +328,8 @@ class TakeIn:
     discarded: List[DiscardedCell] = field(default_factory=list)
     # 頁的名稱 → 收進時在譜庫裡的每一列（編號）
     known: Dict[str, Set[str]] = field(default_factory=dict)
+    # 「選單」裡先不改寫的曲目：人照原本的寫法填了曲名，還分不出是哪一首
+    menu_kept: Set[str] = field(default_factory=set)
     accepted: Dict[str, Dict[CellKey, LinkedText]] = field(default_factory=dict)
     registered: Dict[str, Dict[str, RegisteredRow]] = field(default_factory=dict)
     renames: List[FolderRename] = field(default_factory=list)
@@ -1716,18 +1718,10 @@ def _performance_record(cells: Mapping[str, LinkedText]) -> str:
     return _displayed(cells["date"]) or _displayed(cells["venue"])
 
 
-def _title_choices(content: CatalogContent, locale: str) -> Dict[str, str]:
-    """等人選是哪一首時，選單列的每首曲目的寫法（曲目編號 → 文字）：打在頁上認得出是哪一首
-
-    顯示文字就是曲名、又有別首也叫這個曲名的（沒寫編曲者、作曲家與區別），另外寫明；只寫曲名會再問一次。
-    """
-    texts = content.piece_texts if locale == content.locale else content.translated_texts
-    titles = [text_key(piece.title) for piece in content.pieces]
-    return {
-        piece.id: t_in(locale, "take_in.no_composer", title=texts[piece.id])
-        if text_key(texts[piece.id]) == key and key and titles.count(key) > 1 else texts[piece.id]
-        for piece, key in zip(content.pieces, titles)
-    }
+def _with_origin(piece: Piece, content: CatalogContent, locale: str) -> str:
+    """一首曲目一定帶著編曲者、作曲家或區別的寫法；都沒有時寫明沒寫作曲家"""
+    text = piece_folder_name(piece, list(content.composers.values()), locale)
+    return t_in(locale, "take_in.no_composer", title=text) if text_key(text) == text_key(piece.title) else text
 
 
 class _Titles:
@@ -1739,6 +1733,7 @@ class _Titles:
             turn: 這次收進；曲目總覽已經收好了
         """
         content = turn.content
+        self._content = content
         self._editions_of = content.editions_of
         # 曲名；選單寫著的（上次寫的，人挑的時候看到的），與現在的顯示文字、等人選時的寫法（兩種欄位語言的都認）
         self._bare: Dict[str, List[str]] = {}
@@ -1748,12 +1743,11 @@ class _Titles:
         for row in turn.edits.tables.get(SHEET_MENU, [])[1:]:
             if len(row) > 1 and row[0] in pieces:
                 self._seen.setdefault(text_key(row[1]), []).append(row[0])
-        written = [
-            content.piece_texts, content.translated_texts, *(_title_choices(content, locale) for locale in (LOCALE_ZH_TW, LOCALE_EN)),
-        ]
         for piece in content.pieces:
             self._bare.setdefault(text_key(piece.title), []).append(piece.id)
-            for text in {text_key(names[piece.id]) for names in written}:
+            texts = {content.piece_texts[piece.id], content.translated_texts[piece.id]}
+            texts |= {_with_origin(piece, content, locale) for locale in (LOCALE_ZH_TW, LOCALE_EN)}
+            for text in {text_key(text) for text in texts}:
                 self._texts.setdefault(text, []).append(piece.id)
         # 同一次在曲目總覽改了名稱的版本，改之前的名稱
         self._former_labels = {
@@ -1763,11 +1757,21 @@ class _Titles:
     def pieces(self, text: str) -> List[str]:
         """叫 text 的曲目（編號）；對不到時為空的，分不出是哪一首時有好幾首
 
-        只寫曲名、而有兩首以上叫這個曲名的一律分不出來，選單上有一首剛好就這樣寫也一樣：人不一定是從選單挑的。
+        只寫曲名、而有兩首以上叫這個曲名的一律分不出來，選單上有一首剛好就這樣寫也一樣：人不一定是從選單挑的。選單上這樣寫的
+        那首改了名稱、又有另一首叫這個曲名時也是。
         """
         key = text_key(text)
-        bare = self._bare.get(key, [])
-        return bare if len(bare) > 1 else self._seen.get(key) or bare or self._texts.get(key, [])
+        bare, seen = self._bare.get(key, []), self._seen.get(key, [])
+        return bare if len(bare) > 1 else list(dict.fromkeys(seen + bare)) or self._texts.get(key, [])
+
+    def seen_as(self, text: str) -> List[str]:
+        """選單上寫成 text 的曲目（編號）"""
+        return self._seen.get(text_key(text), [])
+
+    def option(self, piece: Piece) -> str:
+        """等人選是哪一首時，選單列的一首曲目的寫法：顯示文字；只這樣寫還分不出來時寫明編曲者或作曲家，都沒有時寫明沒有"""
+        text = self._content.piece_texts[piece.id]
+        return text if self.pieces(text) in ([], [piece.id]) else _with_origin(piece, self._content, self._content.locale)
 
     def editions(self, piece_id: str, label: str) -> List[str]:
         """曲目的版本裡叫 label 的（編號）；沒填時是不寫版本（空字串）"""
@@ -1859,7 +1863,7 @@ def _placed_performances(turn: _Turn, titles: _Titles, edits: Sequence[_Edit]) -
             continue
         pieces = titles.pieces(str(typed["piece"].value)) if "piece" in typed else [performance.piece_id]
         if len(pieces) != 1:
-            _ask_about_title(turn, first.shown, pieces, first.row)
+            _ask_about_title(turn, titles, first.shown, pieces, first.row)
             continue
         editions = [performance.edition_id]
         if "label" in typed or pieces[0] != performance.piece_id:
@@ -1881,7 +1885,7 @@ def _register_performances(turn: _Turn, titles: _Titles, rows: Sequence[_NewRow]
     for row in rows:
         pieces = titles.pieces(str(row.values["piece"]))
         if len(pieces) != 1:
-            _ask_about_title(turn, row.shown, pieces)
+            _ask_about_title(turn, titles, row.shown, pieces)
             continue
         editions = titles.editions(pieces[0], str(row.values.get("label", "")))
         if len(editions) != 1:
@@ -1913,27 +1917,34 @@ def _accept_performance(turn: _Turn, performance_id: str, new: _NewRow, after: C
     ))
 
 
-def _ask_about_title(turn: _Turn, shown: ShownRow, pieces: Sequence[str], row: Optional[PageRow] = None) -> None:
+def _ask_about_title(
+    turn: _Turn, titles: _Titles, shown: ShownRow, pieces: Sequence[str], row: Optional[PageRow] = None,
+) -> None:
     """曲名對不到，或對到兩首以上，等人選：是哪一首，或不要這一列（既有的改回原本的）
 
     Args:
         turn: 這次收進
+        titles: 曲名怎麼對
         shown: 頁上的那一列
         pieces: 對到的曲目；對不到時為空的
         row: 既有的那一列；新增的為 None
     """
     typed = shown.cells["piece"].text.strip()
+    # 選單上這樣寫的先不改寫：選之前再打開，這樣寫仍是同一個意思
+    turn.found.menu_kept.update(titles.seen_as(typed))
 
     def describe(content: CatalogContent) -> UndecidedChange:
         """選單列對到的那幾首，對不到時列全部；寫法完全相同、挑了也分不出來的不列"""
-        choices = _title_choices(content, content.locale)
-        texts = [choices[piece.id] for piece in content.pieces]
+        texts = [titles.option(piece) for piece in content.pieces]
         keys = [text_key(text) for text in texts]
         options = tuple(
             text for piece, text, key in zip(content.pieces, texts, keys)
             if key and keys.count(key) == 1 and (piece.id in pieces or not pieces)
         )
-        reason = phrase("decide.why.title_shared", count=len(pieces), title=typed) if pieces else phrase(
+        same = all(text_key(piece.title) == text_key(typed) for piece in content.pieces if piece.id in pieces)
+        reason = phrase(
+            "decide.why.title_shared" if same else "decide.why.title_moved", count=len(pieces), title=typed,
+        ) if pieces else phrase(
             "decide.why.title_unknown", title=typed,
         )
         return _unplaced(
@@ -2264,7 +2275,7 @@ def _register_voices(turn: _Turn, lineups: _Lineups, rows: Sequence[_NewRow]) ->
     for row in rows:
         pieces = titles.pieces(str(row.values["piece"]))
         if len(pieces) != 1:
-            _ask_about_title(turn, row.shown, pieces)
+            _ask_about_title(turn, titles, row.shown, pieces)
             continue
         piece_id = pieces[0]
         if piece_id in waiting:

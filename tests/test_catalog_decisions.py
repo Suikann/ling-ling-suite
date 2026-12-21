@@ -92,6 +92,21 @@ class DecisionTestCase(NewRowsTestCase):
         self.open()
 
 
+class TestEmptiedRowMeanwhileChanged(DecisionTestCase):
+    """整列清空、還沒選之前，譜庫那邊又改了"""
+
+    def test_the_row_stays_empty_and_is_still_the_same_question(self):
+        for column in range(len(COLUMNS)):
+            if COLUMNS[column] != "編號":
+                self.google.sheets.set_cell(SHEET_OVERVIEW, f"{chr(ord('A') + column)}2", "")
+        self.assertEqual(self.only().kind, UndecidedKind.EMPTIED)
+        self.catalog.update_piece("p1", {"arranger": "彭修文"})
+        change = self.only()
+        self.assertEqual((change.kind, self.google.sheets.rows(SHEET_OVERVIEW)[1]), (UndecidedKind.EMPTIED, ["", "e1"]))
+        self.assertEqual(self.settle(pick(change, "放回")), [])
+        self.assertEqual((self.shown("e1")["曲名"], self.shown("e1")["編曲"]), ("花好月圓", "彭修文"))
+
+
 class TestMissingRow(DecisionTestCase):
     """少了一列：放回或從譜庫移除，選之前什麼都不改"""
 

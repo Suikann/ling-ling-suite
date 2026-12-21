@@ -412,8 +412,16 @@ class _PageUpdates:
             self._keep_records(batch, page, changes.records)
         if self._sheets is not None or SHEET_MENU in batch.tables:
             batch._touch(SHEET_MENU)
-            self._keep_rows(batch, SHEET_MENU, list(enumerate(batch.tables.get(SHEET_MENU, []), start=1))[1:], [
-                {"id": piece_id, "piece": text} for piece_id, text in content.piece_texts.items() if text
+            menu = list(enumerate(batch.tables.get(SHEET_MENU, []), start=1))[1:]
+            texts = dict(content.piece_texts)
+            for _, row in menu:
+                # 頁上照原本的寫法填了曲名、還分不出是哪一首的先不改寫；這次沒有收進、不知道有沒有這種列時，只跟著換語言
+                if len(row) > 1 and row[0] in texts and (
+                    row[0] in self.found.menu_kept or not self._took_in and row[1] != content.translated_texts[row[0]]
+                ):
+                    texts[row[0]] = row[1]
+            self._keep_rows(batch, SHEET_MENU, menu, [
+                {"id": piece_id, "piece": text} for piece_id, text in texts.items() if text
             ])
         if self._sheets is not None:
             self._open_layout(batch, self._sheets, locale)

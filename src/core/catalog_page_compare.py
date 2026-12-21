@@ -490,6 +490,14 @@ class PageReading:
         """
         record = self._records.get(shown.id)
         editable = [column.key for column in editable_columns(self._page)]
+        if (
+            registered is None and record is not None and all(shown.cells[key] == LinkedText() for key in editable)
+            and any(cell not in (None, LinkedText()) for cell in record.cells.values())
+            and not any((shown.id, key) in taken for key in editable)
+        ):
+            # 整列清空、還沒選放回或移除：整列不動，不然填回一格就不是清空的了
+            changes.records.append(record)
+            return
         if registered is not None:
             last = {key: None if key in registered.disputed else row.cells[key] for key in editable}
         else:

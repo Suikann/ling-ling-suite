@@ -212,12 +212,23 @@ class TestTitle(PerformancesTestCase):
         self.assertIn(("山村組曲", "曲名", "山村組曲", "花好月圓（黃貽鈞）"), self.taken())
 
     def test_the_menu_is_read_as_the_person_saw_it(self):
-        # 選單上還是「花好月圓」，同時在曲目總覽把它改了名稱、又加了一首同名的
+        # 選單上還是「花好月圓」，同時在曲目總覽把它改了名稱
         self.type("e1", "曲名", "花好月圓夜")
-        self.add(曲名="花好月圓", 編曲="彭修文")
         self.perform(日期="2026-12-24", 曲名="花好月圓")
         self.open()
         self.assertEqual((self.new()["piece_id"], self.performances()[-1]["曲名"]), ("p1", "花好月圓夜"))
+
+    def test_the_old_title_of_one_piece_and_the_new_title_of_another_is_asked(self):
+        # 選單上的「花好月圓」改了名稱，同時加了一首叫這個曲名的：看不出說的是哪一首
+        self.type("e1", "曲名", "花好月圓夜")
+        self.add(曲名="花好月圓", 編曲="彭修文")
+        self.perform(日期="2026-12-24", 曲名="花好月圓")
+        before = len(self.stored())
+        change = self.only()
+        self.assertEqual((change.reason.text, change.choices[0].fields[0].options, len(self.stored())),
+                         ("有 2 首可能是「花好月圓」。", ("花好月圓夜", "花好月圓（彭修文 編曲）"), before))
+        self.assertEqual(self.settle(pick(change, "是這一首", 曲目="花好月圓夜")), [])
+        self.assertEqual(self.new()["piece_id"], "p1")
 
     def test_the_bare_title_is_enough_when_only_one_piece_has_it(self):
         add_row(self.google, SHEET_PIECES, id="p3", title="將軍令")
