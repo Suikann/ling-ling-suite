@@ -94,9 +94,12 @@ def write_requests(
         requests += move
     for sheet, rows in appends:
         table = {"tableId": table_ids[sheet]} if sheet in table_ids else {}
-        requests.append({"appendCells": {
-            "sheetId": sheet_ids[sheet], **table, "rows": _row_data(rows), "fields": _fields(rows),
-        }})
+        fields, width = _fields(rows), _page_width(sheet)
+        if width:
+            # 表格往下長時 Google 把上一列的底色一起帶下來，上一列標了紅底時不能跟著紅：fields 有底色而格子沒寫就是清掉
+            fields += ",userEnteredFormat.backgroundColor"
+            rows = [[*row, *[""] * (width - len(row))] for row in rows]
+        requests.append({"appendCells": {"sheetId": sheet_ids[sheet], **table, "rows": _row_data(rows), "fields": fields}})
     return requests
 
 

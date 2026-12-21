@@ -498,6 +498,20 @@ class TestSheetsRequests(unittest.TestCase):
         self.assertEqual([(r["startColumnIndex"], r["endColumnIndex"]) for r in ranges], [(0, 15)])
         self.assertTrue(all(reset["repeatCell"]["cell"] == {"userEnteredFormat": {}} for reset in resets))
 
+    def test_rows_added_to_a_page_do_not_take_over_a_red_background_either(self):
+        http = HttpMockSequence([
+            ok({"sheets": [
+                {"properties": {"sheetId": 5, "title": "演出"}, "tables": [{"tableId": "t-5", "range": {"endRowIndex": 3}}]},
+                {"properties": {"sheetId": 6, "title": "演出紀錄"}},
+            ]}), ok({}),
+        ])
+        GoogleSheets("sheet-1", http=http).write_cells(SheetWrite([], [("演出", [["2026-12-11"]]), ("演出紀錄", [["s1"]])]))
+        page, internal = [request["appendCells"] for request in sent_body(http, 1)["requests"]]
+        # 表格往下長時 Google 把上一列的底色一起帶下來；fields 有底色而格子沒寫就是清掉，整列每一欄都要
+        self.assertEqual(page["fields"], "userEnteredValue,userEnteredFormat.backgroundColor")
+        self.assertEqual(page["rows"], [{"values": [{"userEnteredValue": {"stringValue": "2026-12-11"}}, *[{}] * 9]}])
+        self.assertEqual((internal["fields"], len(internal["rows"][0]["values"])), ("userEnteredValue", 1))
+
     def test_page_rows_are_inserted_deleted_and_added_to_the_table_with_their_links(self):
         http = HttpMockSequence([
             ok({"sheets": [{
@@ -531,7 +545,8 @@ class TestSheetsRequests(unittest.TestCase):
             {"deleteDimension": {"range": rows(3, 4)}},
             {"insertDimension": {"range": rows(1, 2), "inheritFromBefore": False}},
             put(1, 0, [[text("最上面")]], "userEnteredValue"),
-            {"appendCells": {"sheetId": 5, "tableId": "t-5", "rows": [{"values": [text("新的"), linked]}], "fields": both}},
+            {"appendCells": {"sheetId": 5, "tableId": "t-5", "rows": [{"values": [text("新的"), linked, *[{}] * 13]}],
+                             "fields": both + ",userEnteredFormat.backgroundColor"}},
         ])
 
     def test_another_spreadsheet_with_the_same_login(self):
