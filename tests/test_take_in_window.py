@@ -15,13 +15,17 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from PySide6.QtWidgets import (
-    QApplication, QFormLayout, QGroupBox, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTabWidget, QTextEdit, QWidget,
+    QApplication, QComboBox, QDialog, QFormLayout, QGroupBox, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton,
+    QTableWidget, QTabWidget, QTextEdit, QWidget,
 )
 
-from core.catalog_constants import SHEET_COMPOSERS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES
 from core.catalog_errors import CatalogErrorKind
-from core.catalog_take_in import AddedKind, AddedRow, BlockedPage, PageSpot, TakeInReport, TakenCell, UnreadCell
-from core.locale import t
+from core.catalog_decisions import (
+    Choice, ChoiceField, Dropped, PageSpot, Picked, PutBack, Removed, Typed, UndecidedChange, UndecidedKind, phrase,
+)
+from core.catalog_take_in import AddedKind, AddedRow, BlockedPage, TakeInReport, TakenCell, UnreadCell
+from core.locale import get_locale, set_locale, t
 from core.models import Headcount
 from services.catalog_service import CatalogService
 from test_catalog_link import records
@@ -31,6 +35,7 @@ from test_catalog_service import add_row
 from test_catalog_window import WritesTestCase, wait_until
 from tests.test_main_window import answering_prompts, opening
 from ui.catalog_error_bar import CatalogErrorBar
+from ui.decide_bar import DecideBar, DecideDialog
 from ui.instrumentation_table import InstrumentationTable
 from ui.take_in_bar import TakeInBar, TakeInDialog, notice_text
 
@@ -54,6 +59,127 @@ def viewed(bar: TakeInBar) -> list:
     with mock.patch.object(TakeInDialog, "exec", read):
         bar.view_button.click()
     return tables[0]
+
+
+def click(dialog: DecideDialog, text: str) -> None:
+    """按畫面上寫著 text 的按鈕，等它換好那一頁"""
+    next(b for b in dialog.findChildren(QPushButton) if b.text() == text).click()
+    QApplication.processEvents()
+
+
+def deciding(bar: DecideBar, *clicks: str) -> None:
+    """按提示列的「處理…」，依序按畫面上的按鈕，最後按「套用」"""
+    def choose(dialog: DecideDialog) -> int:
+        """選好就套用"""
+        for text in clicks:
+            click(dialog, text)
+        assert dialog.apply_button.isEnabled()
+        return QDialog.Accepted
+    with mock.patch.object(DecideDialog, "exec", choose):
+        bar.open_button.click()
+
+
+class TestDecideDialog(unittest.TestCase):
+    """一次看一處的畫面：只照 UndecidedChange 寫，不認得個別的種類"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    @staticmethod
+    def missing(title: str) -> UndecidedChange:
+        """少了一列"""
+        return UndecidedChange(
+            PageSpot(SHEET_OVERVIEW, title, "", title, title), UndecidedKind.MISSING, phrase("decide.why.missing"),
+            (
+                Choice(phrase("decide.put_back"), (PutBack(title),)),
+                Choice(phrase("decide.remove"), (Removed(title),), note=(phrase("decide.remove.drive_kept"),), danger=True),
+            ),
+        )
+
+    # 有選單與要打字的欄位，種類的名稱與選擇都由資料給
+    NEW = UndecidedChange(
+        PageSpot("演出", "added:5", "", "", "展覽會之畫"), UndecidedKind.INDISTINCT, phrase("decide.why.indistinct_new"),
+        (
+            Choice(phrase("decide.other_piece"), (Typed("added:5", "piece", field="piece"),), (
+                ChoiceField("piece", phrase("decide.text", text="曲目"), phrase("decide.text", text="選一首"), ("甲", "乙")),
+            )),
+            Choice(phrase("decide.rewrite_distinction"), (), (
+                ChoiceField("x", phrase("decide.field.distinction"), phrase("decide.hint.distinction")),
+            )),
+            Choice(phrase("decide.drop"), (Dropped("added:5"),)),
+        ),
+    )
+
+    def dialog(self, *changes: UndecidedChange) -> DecideDialog:
+        """開著這幾處的畫面"""
+        dialog = DecideDialog(changes)
+        self.addCleanup(dialog.deleteLater)
+        return dialog
+
+    def names(self, dialog: DecideDialog) -> QListWidget:
+        """左邊的清單"""
+        return dialog.findChild(QListWidget)
+
+    def test_a_choice_without_fields_goes_on_to_the_next_and_again_takes_it_back(self):
+        first, second = self.missing("花好月圓"), self.missing("山村組曲")
+        dialog = self.dialog(first, second)
+        self.assertEqual((dialog.count.text(), dialog.apply_button.isEnabled()), ("選好 0 處，2 處先不處理", False))
+        click(dialog, "從譜庫移除")
+        wait_until(lambda: self.names(dialog).currentRow() == 1)
+        self.assertEqual(self.names(dialog).item(0).text(), "花好月圓\n少了一列｜從譜庫移除")
+        self.assertEqual((dialog.count.text(), dialog.apply_button.isEnabled()), ("選好 1 處，1 處先不處理", True))
+        self.assertEqual(dialog.decisions(), [Picked(first, 1)])
+        self.names(dialog).setCurrentRow(0)
+        click(dialog, "✓ 從譜庫移除")
+        self.assertEqual((dialog.decisions(), dialog.apply_button.isEnabled()), ([], False))
+
+    def test_fields_are_filled_before_it_can_be_applied(self):
+        dialog = self.dialog(self.NEW, self.missing("花好月圓"))
+        click(dialog, "是另一首曲目")
+        menu = dialog.findChild(QComboBox)
+        self.assertEqual((menu.currentIndex(), dialog.apply_button.isEnabled()), (-1, False))
+        self.assertEqual(dialog.count.text(), "選好 0 處，1 處還沒填完，1 處先不處理")
+        self.assertIn("是另一首曲目（還沒填）", self.names(dialog).item(0).text())
+        menu.setCurrentText("乙")
+        self.assertEqual(dialog.decisions(), [Picked(self.NEW, 0, (("piece", "乙"),))])
+        click(dialog, "改寫區別")
+        edit = dialog.findChild(QLineEdit)
+        edit.setText("  ")
+        self.assertFalse(dialog.apply_button.isEnabled())
+        edit.setText("簡易版")
+        self.assertTrue(dialog.apply_button.isEnabled())
+        click(dialog, "下一處")
+        self.assertEqual(self.names(dialog).currentRow(), 1)
+        self.names(dialog).setCurrentRow(0)
+        self.assertEqual(dialog.findChild(QLineEdit).text(), "簡易版")
+
+    def test_missing_rows_are_put_back_together(self):
+        gone = self.missing("花好月圓"), self.missing("山村組曲")
+        dialog = self.dialog(self.NEW, *gone)
+        click(dialog, "少的 2 列全部放回")
+        self.assertEqual(dialog.decisions(), [Picked(change, 0) for change in gone])
+
+    def test_a_single_one_has_no_list(self):
+        dialog = self.dialog(self.missing("花好月圓"))
+        self.assertTrue(self.names(dialog).parentWidget().isHidden())
+        self.assertIn("Drive 上的檔不動。", [label.text() for label in dialog.findChildren(QLabel)])
+
+    def test_later_hides_the_same_ones_until_something_else_comes_up(self):
+        bar = DecideBar(lambda decisions: None)
+        one, two = self.missing("花好月圓"), self.missing("山村組曲")
+        bar.show_changes((one, two))
+        self.assertEqual((bar.message.text(), bar.isHidden()), ("譜庫目錄有 2 處改動要由你決定。", False))
+        bar.later_button.click()
+        bar.show_changes((one,))
+        self.assertTrue(bar.isHidden())
+        bar.show_changes(None)
+        self.assertTrue(bar.isHidden())
+        bar.show_changes((one, self.NEW), relisted=1)
+        self.assertEqual((bar.message.text(), bar.isHidden()),
+                         ("譜庫目錄有 2 處改動要由你決定。1 處剛才又變了，沒有套用。", False))
+        bar.show_changes(())
+        self.assertTrue(bar.isHidden())
 
 
 class TestNotice(unittest.TestCase):
@@ -245,6 +371,60 @@ class TestCatalogWindow(WritesTestCase):
         self.assertEqual(self.bar_shown.message.text(), "已從譜庫目錄收進 1 首新曲目、1 個新版本、1 處修改。")
         self.assertEqual(self.edit(4, t("catalog.edition.label"), 1).text(), "乙版")
 
+    def decide_bar(self) -> DecideBar:
+        """頂端判斷不了的提示列"""
+        return self.window.findChild(DecideBar)
+
+    def test_a_missing_row_is_put_back_from_the_bar(self):
+        self.assertTrue(self.decide_bar().isHidden())
+        self.google.sheets.remove_row(SHEET_OVERVIEW, 2)
+        self.refresh()
+        self.assertEqual(self.decide_bar().message.text(), "譜庫目錄有 1 處改動要由你決定。")
+        deciding(self.decide_bar(), "放回")
+        self.idle()
+        self.assertEqual([row[0] for row in self.google.sheets.rows(SHEET_OVERVIEW)[1:]], ["春江花月夜"])
+        self.assertTrue(self.decide_bar().isHidden())
+
+    def test_a_removed_piece_leaves_the_list_and_the_details(self):
+        self.open_piece(self.window)
+        self.google.sheets.remove_row(SHEET_OVERVIEW, 2)
+        self.refresh()
+        deciding(self.decide_bar(), "從譜庫移除")
+        self.idle()
+        self.assertEqual((records(self.google, SHEET_PIECES), self.list_names(self.window)), ([], []))
+        self.assertIsNone(self.window.findChild(QTabWidget))
+
+    def test_a_failure_is_told_and_retry_applies_the_same_choice(self):
+        self.google.sheets.remove_row(SHEET_OVERVIEW, 2)
+        self.refresh()
+        self.google.fail_next(CatalogErrorKind.OFFLINE)
+        deciding(self.decide_bar(), "放回")
+        self.idle()
+        self.assertEqual((self.decide_bar().isHidden(), len(self.google.sheets.rows(SHEET_OVERVIEW))), (False, 1))
+        self.button(self.bar(self.window), "重試").click()
+        self.idle()
+        self.assertEqual((self.decide_bar().isHidden(), len(self.google.sheets.rows(SHEET_OVERVIEW))), (True, 2))
+
+    def test_saving_is_not_interrupted_and_later_stays_until_refresh(self):
+        info = self.open_piece(self.window).widget(0)
+        self.google.sheets.remove_row(SHEET_OVERVIEW, 2)
+        self.google.sheets.type_row(SHEET_OVERVIEW, ["春江花月夜"])
+        self.button(info, t("catalog.save")).click()
+        self.idle()
+        with mock.patch.object(DecideDialog, "exec", side_effect=AssertionError("asked while saving")):
+            next(e for e in self.window.findChildren(QLineEdit) if e.text() == "春江花月夜").setText("春江")
+            self.button(self.window.findChild(QTabWidget).widget(0), t("catalog.save")).click()
+            self.idle()
+        self.assertEqual(records(self.google, SHEET_PIECES)[0]["title"], "春江")
+        self.refresh()
+        self.assertFalse(self.decide_bar().isHidden())
+        self.decide_bar().later_button.click()
+        self.window._refresh_all()
+        self.idle()
+        self.assertTrue(self.decide_bar().isHidden())
+        self.refresh()
+        self.assertFalse(self.decide_bar().isHidden())
+
     def test_view_opens_the_spreadsheet(self):
         opened = []
         dialog = TakeInDialog(TakeInReport(), lambda: opened.append(True))
@@ -302,6 +482,46 @@ class TestOpeningAProject(RefreshWindowTestCase):
         self.assertEqual(records(self.google, SHEET_PIECES)[0]["difficulty_level"], "4")
         self.assertEqual(self.window.project.groups[1].duration_seconds, 480)
         self.assertEqual(self.notice().message.text(), "已從譜庫目錄收進 2 處修改。")
+
+    def test_a_conflict_is_listed_and_the_chosen_value_reaches_the_project(self):
+        self.google.sheets.append_by_another_computer(SHEET_DURATIONS, ["d1", "e1", "", "300"])
+        type_on_page(self.google, "時長", "8")
+        self.reopen()
+        bar = self.window.findChild(DecideBar)
+        self.assertEqual(bar.message.text(), "譜庫目錄有 1 處改動要由你決定。")
+        self.assertEqual(self.window.project.groups[1].duration_seconds, 300)
+        deciding(bar, "用譜庫目錄的「8」")
+        self.assertEqual(self.window.project.groups[1].duration_seconds, 480)
+        self.assertTrue(bar.isHidden())
+
+    def test_the_bar_stays_when_the_language_changes(self):
+        self.google.sheets.remove_row(SHEET_OVERVIEW, 2)
+        self.reopen()
+        self.addCleanup(set_locale, get_locale())
+        self.trigger_menu(t("menu.view.language.en"))
+        shown = [bar for bar in self.window.findChildren(DecideBar) if not bar.isHidden()]
+        self.assertEqual(shown[-1].message.text(), t("decide.bar", count=1))
+        self.assertIn("1 change(s)", shown[-1].message.text())
+
+    def test_what_the_catalog_window_solved_leaves_the_bar_here_too(self):
+        self.google.sheets.remove_row(SHEET_OVERVIEW, 2)
+        self.reopen()
+        bar = self.window.findChild(DecideBar)
+        self.assertFalse(bar.isHidden())
+        with mock.patch.object(self.window, "_catalog_ready", return_value=True):
+            self.window._open_catalog()
+        window = self.window._catalog_window
+        self.addCleanup(window.close)
+        wait_until(lambda: not window.findChild(DecideBar).isHidden())
+        deciding(window.findChild(DecideBar), "放回")
+        wait_until(bar.isHidden)
+
+    def test_saving_does_not_ask(self):
+        self.google.sheets.remove_row(SHEET_OVERVIEW, 2)
+        self.window.project.set_headcount(self.group, 1, Headcount(3))
+        self.save()
+        self.assertTrue(self.window.findChild(DecideBar).isHidden())
+        self.assertEqual(self.headcount_in_catalog("琵琶"), "3")
 
     def test_saving_tells_what_was_taken_in(self):
         type_on_page(self.google, "難度", "4")

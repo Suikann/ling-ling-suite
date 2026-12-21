@@ -5,12 +5,15 @@
 定義譜庫系統的核心資料結構：試算表各工作表的一列、Drive 上的檔案與資料夾內容，以及群組連線時讀到的一處編制。
 """
 from dataclasses import dataclass, field
-from typing import Dict, Generic, List, Optional, Sequence, Tuple, TypeVar
+from typing import TYPE_CHECKING, Dict, Generic, List, Optional, Sequence, Tuple, TypeVar
 
 from core.catalog_constants import CATALOG_TRUE_VALUES, DEPOSIT_PENDING
 from core.catalog_errors import CatalogError
 from core.models import Headcount
 from core.voice_names import voice_key
+
+if TYPE_CHECKING:
+    from core.catalog_decisions import UndecidedChange
 
 T = TypeVar("T")
 
@@ -324,10 +327,12 @@ class OpenedCatalog(Generic[T]):
         value: 讀到的內容
         error: 讀取之前的整理與收進寫不進去的錯誤；沒有失敗時為 None
         folder_error: 收進了、Drive 資料夾沒建好或沒跟著改名的錯誤（下次打開或寫入時接著做）；沒有失敗時為 None
+        undecided: 收進時判斷不了、等人選的全部；寫不進去、不知道時為 None
     """
     value: T
     error: Optional[CatalogError] = None
     folder_error: Optional[CatalogError] = None
+    undecided: Optional[Tuple["UndecidedChange", ...]] = None
 
 
 @dataclass(frozen=True)

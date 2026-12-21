@@ -59,6 +59,7 @@ from core.locale import t
 from core.catalog_constants import (
     PerformanceStatus, SHEET_COMPOSERS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
+from core.catalog_decisions import Picked, UndecidedChange
 from core.catalog_display import (
     composer_label, composer_named, edition_names, edition_text, indistinct_piece, piece_text,
 )
@@ -94,6 +95,7 @@ from services.preferences_service import PreferencesService
 from ui.catalog_error_bar import CatalogErrorBar
 from ui.background_task import BackgroundTask, TaskSlot, TaskTexts
 from ui.catalog_tasks import CatalogTasks, catalog_work, wait_for_catalog
+from ui.decide_bar import DecideBar
 from ui.edition_fields import EditionFieldsWidget, NewEditionDialog
 from ui.edition_page import EditionPagePanel
 from ui.form_fields import Focus, FormFields
@@ -156,6 +158,8 @@ class CatalogWindow(QMainWindow):
 
     # 譜庫服務在背景執行緒通知收進了什麼（TakeInReport）：經這個訊號轉回主執行緒才顯示
     _taken_in = Signal(object)
+    # 判斷不了的改動現在有哪些（UndecidedChange 的序列）：主視窗的提示列跟著更新
+    undecided_listed = Signal(object)
 
     def __init__(
         self, auth_service: GoogleAuthService,
@@ -419,7 +423,7 @@ class CatalogWindow(QMainWindow):
         self._toolbar.addWidget(new_folder_btn)
         self._toolbar.addSeparator()
         refresh_btn = QPushButton(t("catalog.toolbar.refresh"))
-        refresh_btn.clicked.connect(lambda: self._refresh_all())
+        refresh_btn.clicked.connect(self._refresh)
         self._toolbar.addWidget(refresh_btn)
         section_map_btn = QPushButton(t("catalog.sections.title"))
         section_map_btn.clicked.connect(lambda: self._show_section_map(self._orchestra_type))
@@ -451,6 +455,8 @@ class CatalogWindow(QMainWindow):
         self._take_in_bar = TakeInBar(self._open_spreadsheet)
         self._taken_in.connect(self._show_taken_in)
         layout.addWidget(self._take_in_bar)
+        self._decide_bar = DecideBar(self._settle)
+        layout.addWidget(self._decide_bar)
         layout.addWidget(self._build_unregistered_bar())
         splitter = QSplitter(Qt.Vertical)
         self._list = QTableWidget(0, len(_LIST_COLUMNS))
@@ -511,6 +517,20 @@ class CatalogWindow(QMainWindow):
         if self._tabs is not None and self._current_detail.piece.id in changed:
             self._reread_piece()
 
+    def _settle(self, decisions: List[Picked]):
+        """判斷不了的改動選好了：照著寫進譜庫，再重新讀取；失敗時按「重試」以同樣的選擇再送一次"""
+        def settled(report: TakeInReport):
+            """寫好了：提示列寫剩下幾處；下方顯示的曲目也可能改了或移除了"""
+            self._list_undecided(report.undecided, report.relisted)
+            self._refresh_all(lambda: self._reread_piece() if self._tabs is not None else None)
+        self._write(t("decide.action"), lambda catalog: catalog.settle(decisions), settled)
+
+    def _list_undecided(self, changes: Optional[Sequence[UndecidedChange]], relisted: int = 0):
+        """判斷不了的改動寫在頂端的提示列，並告訴主視窗；參數同 DecideBar.show_changes"""
+        self._decide_bar.show_changes(changes, relisted)
+        if changes is not None:
+            self.undecided_listed.emit(changes)
+
     def _catch_up(self):
         """寫入順便收進了、之後沒有重新讀取曲目清單時，在這裡讀：新的曲目與改過的名稱才看得到
 
@@ -561,6 +581,11 @@ class CatalogWindow(QMainWindow):
         label.setStyleSheet("color: gray; font-size: 14px;")
         return label
 
+    def _refresh(self):
+        """工具列的「重新整理」：重新讀取，說過之後再說的改動也再列出"""
+        self._decide_bar.remind()
+        self._refresh_all()
+
     def _refresh_all(self, then: Callable[[], None] = lambda: None):
         """經譜庫服務重新讀取曲目清單、作曲家與「樂譜」裡還沒登記的資料夾；用過的聲部名稱記進自動完成的候選來源
 
@@ -579,6 +604,7 @@ class CatalogWindow(QMainWindow):
             self._list_behind = False
             self._error_bar.clear()
             self._error_bar.show_unfilled(opened, self._refresh_all)
+            self._list_undecided(opened.undecided)
             self._list_pane.setCurrentIndex(0)
             self._pieces = overview.pieces
             self._composers = overview.composers

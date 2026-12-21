@@ -99,6 +99,10 @@ class PieceDurations:
         """時長工作表裡記著這個時長的列號與列；沒有時為空清單"""
         return self._rows.get(key, [])
 
+    def stored(self, key: DurationKey) -> Optional[int]:
+        """時長工作表裡記著的值（秒），不看加總與原本的分鐘數；沒有時為 None"""
+        return self._stored.get(key)
+
     def whole(self, piece_id: str) -> Optional[int]:
         """整首的時長（秒），依模組說明的順序；沒有時為 None"""
         return self._whole((piece_id, ""))
@@ -141,6 +145,21 @@ class PieceDurations:
             return summed
         piece = self._pieces.get(key[0])
         return _legacy_seconds(piece.duration_minutes) if piece and key not in self._cleared else None
+
+
+def keep_durations(edits: SheetEdits, durations: PieceDurations, piece_id: str, movement_ids: Iterable[str]) -> None:
+    """移除一個版本之前：曲目整首與各樂章記著的時長，每一列都寫成現在的值並補上曲目編號，版本不在了仍是同一個值
+
+    Args:
+        edits: 要送出的改動
+        durations: 現在的時長
+        piece_id: 曲目
+        movement_ids: 曲目的樂章
+    """
+    for key in (durations.key(piece_id), *(durations.key(piece_id, movement_id) for movement_id in movement_ids)):
+        seconds = durations.stored(key)
+        if seconds:
+            write_duration(edits, durations, key, piece_id, "", seconds)
 
 
 def write_duration(

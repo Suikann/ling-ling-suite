@@ -5,7 +5,7 @@
 泠靈把人在譜庫目錄上改的收進譜庫之後（core/catalog_take_in.py 的 TakeInReport），譜庫視窗與主視窗頂端一條藍色提示列
 寫出收進幾首新曲目、幾個新版本、幾處修改，幾格看不懂、哪一頁的欄位被移動過；沒有的不寫，都沒有時隱藏。
 關掉之前又收進的接在一起。按「查看」開對照表，一處一列，分成沒有收的頁、看不懂、新增、修改幾段；按「關閉」就沒有了，不另外留紀錄。
-判斷不了的改動不在這裡，原樣留在頁上。
+判斷不了的改動不在這裡，另有一條提示列（ui/decide_bar.py）。
 
 使用範例：
     from ui.take_in_bar import TakeInBar
@@ -22,7 +22,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from core.catalog_take_in import AddedKind, AddedRow, BlockedPage, PageSpot, TakeInReport, TakenNote
+from core.catalog_decisions import PageSpot
+from core.catalog_take_in import AddedKind, AddedRow, BlockedPage, TakeInReport, TakenNote
 from core.constants import ALERT_COLORS, INFO_BANNER_STYLE, INFO_COLORS, MUTED_TEXT_COLOR, SUCCESS_COLORS
 from core.locale import t
 

@@ -11,10 +11,12 @@
 
 算出來的欄不比，一律改回譜庫的值。列以編號認，不看在第幾列，人排序過照樣對得到；編號重複（複製一列來改）時，
 跟上次寫的內容最像的是原本那筆，其餘跟編號空白的一樣是人新增的列（PageReading.added）。有紀錄而頁上沒有的是人刪掉的
-（PageReading.missing）。刪掉的列原樣留著，不補回；新增的列登記成一筆之後（RegisteredRow）就是那一筆的列，還沒登記的不寫進去。
+（PageReading.missing_rows）。刪掉的列原樣留著，不補回，等人選；新增的列登記成一筆之後（RegisteredRow）就是那一筆的列，還沒登記的不寫進去。
 
 人改的格子收不收、收進成什麼由 core/catalog_take_in.py 決定，結果交給 PageReading.changes：收進的當成上次寫的就是它，
 頁跟著譜庫的寫法更新；看不懂的標紅底，頁面紀錄記著哪幾欄標了（PageRecord.marked），改好後恢復。
+判斷不了的由人選了之後（core/catalog_decisions.py），以 type_in、settle、drop、put_back 改這份讀到的內容，之後的比對當成人
+本來就在頁上這樣改的，補打的字也由 changes 寫回頁上。
 
 PageReading.changes 算出要讓頁跟譜庫一致的改動，只有變了的格子；新的一列插在同一首曲目的列旁邊，不重排既有的列。
 這裡只吃資料、回傳資料，對每一頁（core/catalog_pages.py 的 Page）都一樣。
@@ -140,9 +142,18 @@ class ShownRow:
     copied: str = ""
 
 
+# 人新增、還沒登記的列暫時的編號的開頭
+_ADDED = "added:"
+
+
 def added_row_id(number: int) -> str:
     """人新增、還沒登記的列暫時的編號（只在這一次比對裡用，不寫進頁）"""
-    return f"added:{number}"
+    return f"{_ADDED}{number}"
+
+
+def is_added_row(row_id: str) -> bool:
+    """是不是人新增、還沒登記的列暫時的編號"""
+    return row_id.startswith(_ADDED)
 
 
 @dataclass(frozen=True)
@@ -210,8 +221,11 @@ class PageReading:
         originals = {row.number for row in self.rows.values()}
         # 人新增的列：編號空白，或跟原本那列重複
         self.added: List[ShownRow] = [as_added(row) for row in shown if row.number not in originals]
-        # 人刪掉的列
-        self.missing: List[PageRecord] = [record for record in self._records.values() if record.id not in self.rows]
+        # 人選了之後替他打在頁上的：（列號，從 0 起算的欄號）→ 內容；不要的新增的列的列號
+        self._typed: Dict[Tuple[int, int], LinkedText] = {}
+        self._dropped: List[int] = []
+        # 打在頁上少了的列的：（編號，欄的鍵）→ 內容；那一列不在頁上，只收進、不寫
+        self._typed_missing: Dict[CellKey, LinkedText] = {}
 
     def _shown(self, number: int, cells: Sequence[LinkedText]) -> ShownRow:
         """頁上的一列，缺的格子當成空白；不是連結欄的只看文字與是不是公式（人打的網址會自動帶連結）"""
@@ -236,6 +250,47 @@ class PageReading:
         """頁上一列（ShownRow.id）的頁面紀錄；沒有時為 None"""
         return self._records.get(row_id)
 
+    def type_in(self, row_id: str, key: str, cell: LinkedText) -> None:
+        """替人在一格打字：之後讀到的就是它，changes 寫回頁上；頁上少了的列只收進"""
+        shown = self.rows.get(row_id) or next((row for row in self.added if row.id == row_id), None)
+        if shown is None:
+            self._typed_missing[(row_id, key)] = cell
+            return
+        index = next(index for index, column in enumerate(self._page.columns) if column.key == key)
+        self._typed[(shown.number, index)] = cell
+        typed = replace(shown, cells={**shown.cells, key: cell})
+        if row_id in self.rows:
+            self.rows[row_id] = typed
+        else:
+            self.added = [typed if row.id == row_id else row for row in self.added]
+
+    def settle(self, row_id: str, key: str, cell: LinkedText) -> None:
+        """一格照頁上的：上次寫的當成 cell（譜庫現在的值），頁上不同的就是人改的"""
+        record = self._records.get(row_id) or PageRecord(row_id, cells=dict.fromkeys(c.key for c in editable_columns(self._page)))
+        self._records[row_id] = replace(record, cells={**record.cells, key: cell})
+
+    def drop(self, row_id: str) -> None:
+        """不要人新增的一列：changes 把它刪掉"""
+        self._dropped += [row.number for row in self.added if row.id == row_id]
+        self.added = [row for row in self.added if row.id != row_id]
+
+    def put_back(self, row_id: str) -> None:
+        """放回頁上少了的一列：當成還沒寫過，changes 照譜庫的內容補上；還在頁上（只是清空）的不動"""
+        if row_id not in self.rows:
+            self._records.pop(row_id, None)
+
+    def missing_rows(self, wanted: Sequence[PageRow]) -> List[PageRow]:
+        """應該有的列裡，寫過、頁上卻沒有的：人刪掉的"""
+        shown = self.shown_for(wanted)
+        return [row for row in wanted if shown[row.id] is None and row.id in self._records]
+
+    def typed_missing(self, row: PageRow) -> Optional[ShownRow]:
+        """替人打了字、頁上卻少了的一列，沒打的格子照譜庫；沒有打字時為 None"""
+        typed = {key: cell for (row_id, key), cell in self._typed_missing.items() if row_id == row.id}
+        if not typed or row.id not in self._records:
+            return None
+        return ShownRow(0, row.id, {ID_COLUMN: LinkedText(row.id), **row.cells, **typed})
+
     def changes(
         self, wanted: Sequence[PageRow], taken: Optional[Mapping[CellKey, LinkedText]] = None,
         unreadable: Optional[Collection[CellKey]] = None, registered: Optional[Mapping[str, RegisteredRow]] = None,
@@ -257,6 +312,10 @@ class PageReading:
             shown = shown_for[row.id]
             if shown is None and row.id in self._records:
                 changes.records.append(self._records[row.id])
+                changes.settled |= {
+                    (row.id, column.key) for column in self._page.columns if (row.id, column.key) in self._typed_missing
+                    and (taken or {}).get((row.id, column.key)) == row.cells[column.key]
+                }
                 continue
             if shown is None:
                 fresh.add(row.id)
@@ -267,11 +326,20 @@ class PageReading:
                 self._update(changes, shown, row, taken or {}, unreadable, registered.get(row.id))
         changes.deletes = sorted([
             *(row.number for row_id, row in self.rows.items() if row.number not in kept and row_id in self._records),
-            *(row.shown.number for row in registered.values() if row.shown.number not in kept),
+            *(row.shown.number for row in registered.values() if row.shown.number not in kept), *self._dropped,
         ])
+        self._write_typed(changes)
         self._place_new_rows(changes, wanted, shown_for, fresh)
         self._keep_one_row(changes)
         return changes
+
+    def _write_typed(self, changes: PageChanges) -> None:
+        """替人打的字寫回頁上；之後又改成譜庫的寫法的，與要刪掉的列不寫"""
+        written = {(number, index) for number, index, _ in changes.cells}
+        changes.cells += [
+            (number, index, _written(self._page.columns[index], cell)) for (number, index), cell in self._typed.items()
+            if (number, index) not in written and number not in changes.deletes
+        ]
 
     @staticmethod
     def _record(

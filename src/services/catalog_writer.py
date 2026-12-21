@@ -11,6 +11,7 @@ plan 可以在好幾張工作表改格子、清空列、刪列與新增列，缺
 （core/catalog_layout.py）也在那時一起改好。
 寫入前先把人在頁上改的收進同一個請求（core/catalog_take_in.py），plan 看到的就是收進之後的內容；打開譜庫時 plan 是整理
 （services/catalog_opening.py），整理好才收。收進了什麼、哪些資料夾要跟著改名或建立隨結果交回（Written），欄位被移動過的頁不收也不寫。
+判斷不了的改動人選好了時（decisions），先試收一次，跟選的時候相同的才照做（core/catalog_decisions.py）。
 同一個執行檔裡的寫入一次只有一個（_WRITING）：主視窗與譜庫視窗各有一個譜庫服務，同時收進同一列會登記兩次。
 還沒有編號的列讀到的暫時的編號（core/catalog_numbering.py）不寫進去：放進 batch 時丟出「這一列還沒有編號」。
 
@@ -40,6 +41,7 @@ from core.catalog_constants import (
     SHEET_CLUB_SETTINGS, SHEET_DURATIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MENU, SHEET_PAGE_RECORD,
     SHEET_PIECES, SHEET_SECTIONS,
 )
+from core.catalog_decisions import Picked
 from core.catalog_headers import header_locale, header_row, tables_locale
 from core.catalog_layout import LayoutChange, SheetState, is_internal, layout_change
 from core.catalog_numbering import require_numbered
@@ -47,7 +49,7 @@ from core.catalog_page_compare import PageChanges, PageReading, PageRecord
 from core.catalog_pages import CORE_SOURCES, PAGE_SOURCES, PAGES, CatalogContent, LinkedText, Page
 from core.catalog_take_in import (
     BlockedPage, FolderRename, NewFolder, TakeIn, TakeInReport, column_letter, misplaced_column, pending_folders,
-    pending_renames, record_folders, record_renames, take_in_page,
+    pending_renames, record_folders, record_renames, settle_decisions, take_in_page,
 )
 from core.constants import LOCALE_EN
 from services.catalog_ports import (
@@ -210,10 +212,21 @@ class CatalogBatch:
 
     def show_changes(self) -> None:
         """讓 tables 反映已經放進來的改動：改過的格子換成新的值，新增的列接在後面，之後照樣可以以列號改；
-        要刪的列還在（列號才不會變）"""
+        要刪的列換成空的一列（列號才不會變）"""
+        deleted = set(self._deletes)
         self.tables = {**self.tables, **{
-            sheet: self._changed_rows(sheet) + [list(row or ()) for row in self._adds.get(sheet, [])] for sheet in self._touched
+            sheet: [
+                [] if (sheet, number) in deleted else row for number, row in enumerate(self._changed_rows(sheet), start=1)
+            ] + [list(row or ()) for row in self._adds.get(sheet, [])]
+            for sheet in self._touched | {sheet for sheet, _ in deleted}
         }}
+
+    def trial(self) -> "CatalogBatch":
+        """內容是現在的 tables 的另一份，拿來試做：改它不影響這一份，也不送出"""
+        return CatalogBatch(
+            {sheet: [list(row) for row in rows] for sheet, rows in self.tables.items()}, set(self._absent), self.locale,
+            self._new_id,
+        )
 
     def result(self, sheet: str) -> List[List[str]]:
         """這張工作表套用 batch 的改動之後的列（含標題列）；還沒建立、也沒寫到的為空，要讀到全部的欄才完整"""
@@ -274,7 +287,11 @@ class _PageUpdates:
         self._grids = grids
         self._missing = missing
         self._sheets = sheets
-        records = {page.title: self._records(batch, page) for page in PAGES if page.title in grids}
+        # 整頁連欄名都清空了，跟頁不見一樣直接補上，不逐列問
+        records = {
+            page.title: self._records(batch, page) if any(cell != LinkedText() for row in grids[page.title] for cell in row) else []
+            for page in PAGES if page.title in grids
+        }
         blocked = {
             page.title: misplaced_column(page, grids[page.title], records[page.title], batch.locale)
             for page in PAGES if page.title in grids
@@ -287,6 +304,8 @@ class _PageUpdates:
         self._took_in = False
         # 收進的結果；沒有收進時是空的
         self.found = TakeIn()
+        # 人選了、寫入前又變了而沒有照做的
+        self.stale: List[Picked] = []
         self.marks: List[CellMark] = []
         self.cells: List[CellWrite] = []
         self.inserts: List[RowInsert] = []
@@ -298,22 +317,36 @@ class _PageUpdates:
 
     def take_in(
         self, batch: CatalogBatch, is_folder: Callable[[str], bool], drive_ids: Callable[[int], List[str]],
+        decisions: Sequence[Picked] = (),
     ) -> None:
         """把人在各頁上改的收進 batch，之後 batch.tables 就是收進之後的內容；要跟著改名與建立的資料夾記進頁面紀錄工作表
+
+        有人選的時，先在另一份上試收一次，看現在判斷不了的是哪些；跟選的時候相同的照選的改好讀到的頁，再收。
 
         Args:
             batch: 這次寫入
             is_folder: 一個 Drive ID 是不是讀得到的資料夾
             drive_ids: 向 Drive 預先要幾個檔案 ID（有新版本要建資料夾時才要，一次要齊）
+            decisions: 判斷不了的改動，人選的
         """
         self._took_in = True
-        self.found.blocked = self._blocked
-        for page in PAGES:
-            if page.title in self._readings:
-                take_in_page(page, self._readings[page.title], batch, is_folder, self.found)
-                batch.show_changes()
+        if decisions:
+            undecided = self._take_pages(batch.trial(), is_folder).undecided
+            self.stale = settle_decisions(self._readings, batch, undecided, decisions)
+        self.found = self._take_pages(batch, is_folder)
         record_renames(batch, self.found.renames)
         record_folders(batch, self.found.folders, drive_ids)
+
+    def _take_pages(self, batch: CatalogBatch, is_folder: Callable[[str], bool]) -> TakeIn:
+        """把每一頁收進 batch；打開譜庫時連同判斷不了的寫出來，其他寫入不問人，也不必寫"""
+        found = TakeIn(blocked=self._blocked)
+        for page in PAGES:
+            if page.title in self._readings:
+                take_in_page(page, self._readings[page.title], batch, is_folder, found)
+                batch.show_changes()
+        if found.waiting and self._sheets is not None:
+            found.list_undecided(CatalogContent(batch.tables, batch.locale))
+        return found
 
     def plan(self, batch: CatalogBatch) -> None:
         """以 batch 改完之後的譜庫內容算出每一頁的改動，頁面紀錄的改動放進 batch"""
@@ -419,6 +452,18 @@ class _PageUpdates:
             batch.delete(sheet, number)
 
 
+def _remembered(is_folder: Callable[[str], bool]) -> Callable[[str], bool]:
+    """同一個連結在一次寫入裡只向 Drive 問一次"""
+    known: Dict[str, bool] = {}
+
+    def ask(file_id: str) -> bool:
+        """問過的直接回答"""
+        if file_id not in known:
+            known[file_id] = is_folder(file_id)
+        return known[file_id]
+    return ask
+
+
 class CatalogWriter:
     """譜庫資料的寫入出口：讀、規劃、一個請求送出"""
 
@@ -442,7 +487,7 @@ class CatalogWriter:
 
     def write(
         self, plan: Callable[[CatalogBatch], T], reads: Mapping[str, str], optional: Optional[Mapping[str, str]] = None,
-        open_pages: bool = False, take_in: bool = True,
+        open_pages: bool = False, take_in: bool = True, decisions: Sequence[Picked] = (),
     ) -> Written[T]:
         """寫入前一刻讀 reads 與 optional，收進人在頁上改的、執行 plan，把放進 batch 的改動連同給人看的頁要改的以一個請求送出；
         沒有改動時不送
@@ -454,6 +499,7 @@ class CatalogWriter:
             open_pages: 打開譜庫時：還沒有的頁一起建立，plan 沒有改動時頁也照譜庫現在的內容更新（舊版泠靈改過的），
                 並隱藏與排列工作表（core/catalog_layout.py）；程式用的工作表不齊時都不做。這時先執行 plan（整理）再收進
             take_in: 要不要先收進人在頁上改的；不收時人改的原樣留在頁上，下次再收
+            decisions: 判斷不了的改動人選的；跟這次讀到的不是同一回事的不照做，重新列出
 
         Returns:
             plan 的回傳值與收進的結果
@@ -467,7 +513,7 @@ class CatalogWriter:
             result = plan(batch) if open_pages else None
             if pages is not None and take_in:
                 batch.show_changes()
-                pages.take_in(batch, self._is_folder, self._drive_ids)
+                pages.take_in(batch, _remembered(self._is_folder), self._drive_ids, decisions)
             if not open_pages:
                 result = plan(batch)
             if pages is not None and (open_pages or batch.changed or pages.found.changes_page):
@@ -478,7 +524,7 @@ class CatalogWriter:
             records = batch.result(SHEET_PAGE_RECORD)
             renames, folders = pending_renames(records), pending_folders(records)
             return Written(
-                result, pages.found.report(), tuple(renames), tuple(folders),
+                result, pages.found.report(pages.stale), tuple(renames), tuple(folders),
                 {sheet: batch.result(sheet) for sheet in CORE_SOURCES} if renames or folders else {}, batch.locale,
             )
 

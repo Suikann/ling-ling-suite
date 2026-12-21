@@ -20,6 +20,7 @@ from core.constants import (
     PROJECT_EXTENSION, TEMPLATE_VARIABLES, OperationKind, OrchestraType,
 )
 from core.catalog_constants import PublishingPlatform
+from core.catalog_decisions import Picked, UndecidedChange
 from core.catalog_errors import CatalogError, CatalogErrorKind, CatalogFailure
 from core.catalog_models import OpenedCatalog
 from core.catalog_sync import PlaceWrite, SyncOutcome, WriteSource, place_writes
@@ -65,6 +66,7 @@ from ui.compress_pdf import size_text
 from ui.instrumentation_table import InstrumentationTable
 from ui.huaxia_prompts import ensure_signed_in, huaxia_error_text, not_officer_text
 from ui.waiting_dialog import run_while_waiting
+from ui.decide_bar import DecideBar
 from ui.take_in_bar import TakeInBar
 from ui.widgets import ask_save_path, not_downloaded_text, open_spreadsheet
 
@@ -196,6 +198,7 @@ class MainWindow(QMainWindow):
         self._connect_catalog = catalog_factory or self._open_google_catalog
         # 頂端寫出收進了什麼的提示列（_create_ui 建立；切換介面語言重建畫面時沿用寫著的）
         self._take_in_bar: Optional[TakeInBar] = None
+        self._decide_bar: Optional[DecideBar] = None
         self._taken_in.connect(self._show_taken_in)
         self._compressor = compressor or CompressionService(self.file_service)
         self._compression_output = CompressionOutputService(self.file_service, self._compressor)
@@ -324,6 +327,10 @@ class MainWindow(QMainWindow):
         self._take_in_bar = TakeInBar(self._open_spreadsheet)
         self._take_in_bar.show_report(shown)
         main_layout.addWidget(self._take_in_bar)
+        former, self._decide_bar = self._decide_bar, DecideBar(self._settle_catalog)
+        if former is not None:
+            self._decide_bar.take_over(former)
+        main_layout.addWidget(self._decide_bar)
         self._recall_reminder_bar = RecallReminderBar()
         self._recall_reminder_bar.view_requested.connect(self._view_recall)
         self._recall_reminder_bar.dismissed.connect(self._dismiss_recall_reminder)
@@ -737,6 +744,7 @@ class MainWindow(QMainWindow):
             return
         self._catalog_error_bar.clear()
         self._catalog_error_bar.show_unfilled(opened, self._refresh_from_catalog)
+        self._decide_bar.show_changes(opened.undecided)
         modified = self.project.is_modified()
         gone = []
         for group, place in zip(groups, opened.value):
@@ -756,6 +764,22 @@ class MainWindow(QMainWindow):
             self._catalog_error_bar.show_failure(
                 t("catalog.refresh.gone", groups=names), failure, self._refresh_from_catalog,
             )
+
+    def _settle_catalog(self, decisions: List[Picked]):
+        """判斷不了的改動選好了：照著寫進譜庫，提示列寫剩下幾處，再照譜庫現在的內容更新快照
+
+        寫不進去時頂端顯示提示列，按「重試」以同樣的選擇再送一次。
+        """
+        settled, report = wait_for_catalog(
+            self, self._catalog_error_bar, t("decide.action"), t("decide.waiting"),
+            lambda: self._catalog_factory().settle(decisions), t("catalog.error.cannot_write"),
+            lambda: self._settle_catalog(decisions),
+        )
+        if not settled:
+            return
+        self._catalog_error_bar.clear()
+        self._decide_bar.show_changes(report.undecided, report.relisted)
+        self._refresh_from_catalog()
 
     def _confirm_unsynced(self) -> bool:
         """專案還有未同步的群組時提醒一次（關閉專案或程式前），回傳可不可以繼續關閉"""
@@ -1321,6 +1345,7 @@ class MainWindow(QMainWindow):
             downloads=self._download_service, orchestra_type=self.project.orchestra_type,
             club_settings=self._club_settings, opener=self._opener,
         )
+        self._catalog_window.undecided_listed.connect(self._list_undecided)
         self._catalog_window.show()
         return True
 
@@ -1343,6 +1368,10 @@ class MainWindow(QMainWindow):
     def _show_taken_in(self, report: TakeInReport):
         """收進了人在譜庫目錄上改的：頂端提示列寫出來"""
         self._take_in_bar.show_report(report)
+
+    def _list_undecided(self, changes: Sequence[UndecidedChange]):
+        """譜庫視窗重新讀取、處理過判斷不了的改動：頂端提示列跟著寫剩下幾處"""
+        self._decide_bar.show_changes(changes)
 
     def _open_spreadsheet(self):
         """收進的「查看」裡的「開啟譜庫目錄」：以瀏覽器開啟現在設定的那份試算表"""

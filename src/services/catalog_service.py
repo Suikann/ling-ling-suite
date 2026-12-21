@@ -35,6 +35,7 @@ core/catalog_pages.py）在打開時的同一個請求裡補上，程式用的�
     from services.catalog_service import CatalogService
     catalog = CatalogService(sheets, drive)          # 兩個關口；真的 Google 見 services/google_catalog.py
     opened = catalog.open_with(lambda: catalog.overview(root_folder_id))  # 先補編號與給人看的頁、收進再讀；寫不進去時 opened.error 有值
+    catalog.settle([Picked(opened.undecided[0], 0)])   # 收進時判斷不了的，照人選的處理；寫入前又變了的重新列出
     catalog.watch_take_in(show_taken)                # 每次收進人在曲目總覽上改的就以 TakeInReport 通知
     overview = catalog.overview(root_folder_id, OrchestraType.CHINESE)  # 曲目清單、作曲家、還沒登記的資料夾、聲部名稱
     detail = catalog.piece_detail(piece_id)
@@ -85,6 +86,7 @@ from core.bulk_register import (
     BulkFile, BulkPlan, BulkResult, BulkSong, FileRole, alike_pieces, bulk_named_editions, folders_above, mark_twins,
     recognize_files, song_key, song_title, with_bowings,
 )
+from core.catalog_decisions import Picked
 from core.catalog_display import (
     NEW_EDITION, composer_name, composer_named, current_edition_names, edition_folder_name, edition_names, indistinct_piece,
     link_edition_text, piece_folder_name, piece_text,
@@ -96,6 +98,7 @@ from core.catalog_reorganize import (
     same_named_folders, with_file_counts,
 )
 from core.catalog_list import last_performed
+from core.catalog_removal import PIECE_SHEETS, belongings
 from core.catalog_headers import catalog_header_locale, header_row, localized_sheets, tables_locale
 from core.constants import CATALOG_ROOT_FOLDER_ID_KEY, DEFAULT_ORCHESTRA_TYPE, LOCALE_EN, OrchestraType
 from core.locale import t_in
@@ -1059,9 +1062,9 @@ class CatalogService:
 
     def tidy_on_open(self) -> Optional[CatalogError]:
         """打開譜庫時、讀取之前先整理與收進：只交回寫不進去的錯誤，見 _open"""
-        return self._open()[0]
+        return self._open().error
 
-    def _open(self) -> Tuple[Optional[CatalogError], Optional[CatalogError]]:
+    def _open(self) -> OpenedCatalog[None]:
         """打開譜庫時、讀取之前先整理（services/catalog_opening.py 的 tidy）：補上留空與重複的編號，作曲家的名稱換成編號，
         接著收進人在給人看的頁上改的，並在同一個請求裡補上還沒有的頁與社團設定、聲部組對照，已經有的頁照譜庫現在的內容更新，
         程式用的工作表隱藏起來
@@ -1070,7 +1073,8 @@ class CatalogService:
         每次都照寫入前一刻讀到的決定，所以失敗或回應沒收到時再呼叫一次即可，已補好的不會再補。
 
         Returns:
-            （讀得到、寫不進去時的錯誤，什麼都沒改；寫好了、資料夾沒建好或沒跟著改名時的錯誤，下次接著做），沒有失敗的為 None
+            還沒有讀到的內容（value 為 None）的結果：讀得到、寫不進去時的錯誤（什麼都沒改），寫好了、資料夾沒建好或沒跟著改名時的
+            錯誤（下次接著做），與判斷不了的改動
 
         Raises:
             CatalogError: 讀不到
@@ -1087,8 +1091,8 @@ class CatalogService:
         except CatalogError as error:
             if not planned:
                 raise
-            return error, None
-        return None, self._follow_take_in(written, written.report)
+            return OpenedCatalog(None, error)
+        return OpenedCatalog(None, None, self._follow_take_in(written, written.report), written.report.undecided)
 
     def open_with(self, read: Callable[[], T]) -> OpenedCatalog[T]:
         """打開譜庫：先整理、收進人在給人看的頁上改的，再讀取；寫不進去時照樣讀取，錯誤記在結果裡
@@ -1099,13 +1103,35 @@ class CatalogService:
             read: 讀取的函式（例如 overview、read_places）
 
         Returns:
-            讀到的內容，整理與收進寫不進去的錯誤，與資料夾沒建好或沒跟著改名的錯誤
+            讀到的內容，整理與收進寫不進去的錯誤，資料夾沒建好或沒跟著改名的錯誤，與判斷不了、等人選的改動
 
         Raises:
             CatalogError: 讀不到
         """
-        error, folder_error = self._open()
-        return OpenedCatalog(read(), error, folder_error)
+        opened = self._open()
+        return replace(opened, value=read())
+
+    def settle(self, decisions: Sequence[Picked]) -> TakeInReport:
+        """照人選的處理判斷不了的改動（core/catalog_decisions.py），連同這時頁上其他改動一起收進
+
+        寫入前一刻重新讀取、比對：跟選的時候不是同一回事的不照做，留在結果的 undecided 裡重新列出（relisted 是幾處）。
+        全部在一個請求裡，失敗或回應沒收到時以同樣的 decisions 再呼叫一次即可：已經做好的比對不到，不會再做一次。
+        資料夾沒建好或沒跟著改名時不丟出，下次打開時說明、接著做。
+
+        Args:
+            decisions: 人選的；沒選的不必給
+
+        Returns:
+            收進的結果，連同還判斷不了的
+
+        Raises:
+            CatalogError: 讀不到或寫不進去，什麼都沒改
+        """
+        written = self._writer.write(
+            tidy, {}, dict.fromkeys(NUMBERED_SHEETS, WHOLE), open_pages=True, decisions=decisions,
+        )
+        self._follow_take_in(written, written.report)
+        return written.report
 
     # --- 讀取 ---
 
@@ -2854,19 +2880,7 @@ class CatalogService:
         """
         require_numbered(piece_id)
 
-        def doomed(records: Dict[str, List[Dict[str, str]]]) -> Dict[str, Set[str]]:
-            """曲目與連帶的紀錄"""
-            editions = {r["id"] for r in records[SHEET_EDITIONS] if r["piece_id"] == piece_id}
-            return {
-                SHEET_PIECES: {piece_id},
-                SHEET_EDITIONS: editions,
-                SHEET_MOVEMENTS: {r["id"] for r in records[SHEET_MOVEMENTS] if r["piece_id"] == piece_id},
-                SHEET_PARTS: {r["id"] for r in records[SHEET_PARTS] if r["edition_id"] in editions},
-                SHEET_PERFORMANCES: {r["id"] for r in records[SHEET_PERFORMANCES] if r["piece_id"] == piece_id},
-            }
-        self._delete(
-            [SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES], doomed,
-        )
+        self._delete(PIECE_SHEETS, lambda records: belongings(records, piece_id))
 
     def delete_movement(self, movement_id: str) -> None:
         """刪掉一個樂章，連同它的分譜；請求數固定

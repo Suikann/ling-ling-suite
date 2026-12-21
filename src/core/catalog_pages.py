@@ -136,18 +136,18 @@ class CatalogContent:
         # 曲目編號 → 顯示文字：曲名選單的內容，其他頁的曲名也照它寫，同名的才分得出來
         self.piece_texts = piece_texts(self.pieces, list(self.composers.values()), locale)
         editions = models(SHEET_EDITIONS, Edition)
-        movements = models(SHEET_MOVEMENTS, Movement)
+        self.movements: List[Movement] = models(SHEET_MOVEMENTS, Movement)
         # 還沒有編號的列先不列：打開譜庫時補上編號之後才有
         self.editions_of: Dict[str, List[Edition]] = {}
         for edition in editions:
             if is_numbered(edition.id):
                 self.editions_of.setdefault(edition.piece_id, []).append(edition)
-        self.voices = EditionVoices(numbered_models(tables.get(SHEET_PARTS, []), SHEET_PARTS, Part), movements)
+        self.voices = EditionVoices(numbered_models(tables.get(SHEET_PARTS, []), SHEET_PARTS, Part), self.movements)
         self.edition_labels = {edition.id: edition.edition_label.strip() for edition in editions}
         self.performances = [record for record in models(SHEET_PERFORMANCES, Performance) if is_numbered(record.id)]
         self.last_performed = last_performed(models(SHEET_PERFORMANCES, Performance))
         self.durations = PieceDurations(
-            numbered_models(tables.get(SHEET_DURATIONS, []), SHEET_DURATIONS, Duration), self.pieces, editions, movements,
+            numbered_models(tables.get(SHEET_DURATIONS, []), SHEET_DURATIONS, Duration), self.pieces, editions, self.movements,
         )
 
 

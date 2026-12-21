@@ -1,0 +1,148 @@
+# -*- coding: utf-8 -*-
+"""
+從譜庫移除一首曲目或一個版本：連同哪些登記一起移除，與移除前告訴人的那一句
+
+移除一首曲目連同它的版本、樂章、版本的分譜與演出紀錄（譜庫視窗的刪除曲目也以 belongings 決定）。移除其中一個版本只
+移除它與它的分譜：曲目與其他版本的資料不變，寫著這個版本的演出留著、不再寫版本；它是最後一個版本時移除曲目。
+Drive 上的檔都不動。
+
+REMOVALS 是每一頁一個做法（頁的名稱 → Removal）：頁上少了一列而人選了移除時，由收進（core/catalog_take_in.py）照著做。
+
+使用範例：
+    from core.catalog_removal import REMOVALS
+    note = REMOVALS[SHEET_OVERVIEW].note(content, row_id, missing)      # 「一起移除：14 個聲部、2 場演出。」…
+    REMOVALS[SHEET_OVERVIEW].remove(edits, row_id)                      # 只改 edits，Drive 不動
+"""
+from dataclasses import dataclass
+from typing import Callable, Collection, Dict, List, Mapping, Sequence, Set, Tuple
+
+from core.catalog_constants import (
+    SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
+)
+from core.catalog_decisions import Phrase, phrase
+from core.catalog_durations import PieceDurations, keep_durations
+from core.catalog_edits import SheetEdits
+from core.catalog_models import Duration, Edition, Movement, Piece
+from core.catalog_pages import CatalogContent
+from core.catalog_rows import numbered_models, numbered_records, read_models
+
+# 跟著曲目一起移除的工作表
+PIECE_SHEETS: Tuple[str, ...] = (SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES)
+
+
+@dataclass(frozen=True)
+class Removal:
+    """一頁上的一列怎麼從譜庫移除
+
+    Attributes:
+        note: （譜庫內容，那一列的編號，頁上少了的每一列的編號）→ 選之前告訴人的：連同什麼一起移除
+        remove: （這次寫入，那一列的編號）→ 改掉譜庫的資料；已經不在時不動
+    """
+    note: Callable[[CatalogContent, str, Collection[str]], Tuple[Phrase, ...]]
+    remove: Callable[[SheetEdits, str], None]
+
+
+def belongings(records: Mapping[str, Sequence[Mapping[str, str]]], piece_id: str) -> Dict[str, Set[str]]:
+    """一首曲目與跟著它的紀錄：工作表 → 編號
+
+    Args:
+        records: PIECE_SHEETS 各工作表的紀錄；還沒建立的可以沒有
+        piece_id: 曲目的編號
+    """
+    editions = {r["id"] for r in records.get(SHEET_EDITIONS, ()) if r["piece_id"] == piece_id}
+    return {
+        SHEET_PIECES: {piece_id},
+        SHEET_EDITIONS: editions,
+        SHEET_MOVEMENTS: {r["id"] for r in records.get(SHEET_MOVEMENTS, ()) if r["piece_id"] == piece_id},
+        SHEET_PARTS: {r["id"] for r in records.get(SHEET_PARTS, ()) if r["edition_id"] in editions},
+        SHEET_PERFORMANCES: {r["id"] for r in records.get(SHEET_PERFORMANCES, ()) if r["piece_id"] == piece_id},
+    }
+
+
+# --- 曲目總覽 ---
+
+
+def _remove_overview_row(edits: SheetEdits, row_id: str) -> None:
+    """曲目總覽的一列：那個版本；是最後一個版本，或列的編號是曲目的（還沒有版本）時整首曲目"""
+    editions = read_models(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)
+    piece_id = next((edition.piece_id for edition in editions if edition.id == row_id), row_id)
+    others = [edition for edition in editions if edition.piece_id == piece_id and edition.id != row_id]
+    if others and piece_id != row_id:
+        _remove_edition(edits, row_id, piece_id, others)
+        return
+    records = {sheet: numbered_records(edits.tables.get(sheet, []), sheet) for sheet in PIECE_SHEETS}
+    doomed = belongings({sheet: [record for _, record in rows] for sheet, rows in records.items()}, piece_id)
+    for sheet, rows in records.items():
+        for row, record in rows:
+            if record["id"] in doomed[sheet]:
+                edits.delete(sheet, row)
+
+
+def _remove_edition(edits: SheetEdits, edition_id: str, piece_id: str, others: List[Edition]) -> None:
+    """曲目的其中一個版本與它的分譜；曲目的時長、演出與其他版本留著
+
+    Args:
+        edits: 這次寫入
+        edition_id: 要移除的版本
+        piece_id: 它的曲目
+        others: 曲目其他的版本
+    """
+    pieces = numbered_models(edits.tables[SHEET_PIECES], SHEET_PIECES, Piece)
+    movements = read_models(edits.tables.get(SHEET_MOVEMENTS, []), SHEET_MOVEMENTS, Movement)
+    editions = read_models(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)
+    # 舊版泠靈寫的時長只記著版本，幾個版本的值也可能不同：先認到曲目，版本不在了才不會跟著變
+    durations = PieceDurations(
+        numbered_models(edits.tables.get(SHEET_DURATIONS, []), SHEET_DURATIONS, Duration), [piece for _, piece in pieces],
+        editions, movements,
+    )
+    keep_durations(edits, durations, piece_id, [movement.id for movement in movements if movement.piece_id == piece_id])
+    for row, piece in pieces:
+        if piece.id == piece_id and piece.active_edition_id == edition_id:
+            edits.set(SHEET_PIECES, row, "active_edition_id", others[0].id)
+    for row, record in numbered_records(edits.tables.get(SHEET_PERFORMANCES, []), SHEET_PERFORMANCES):
+        if record["edition_id"] == edition_id:
+            edits.set(SHEET_PERFORMANCES, row, "edition_id", "")
+    for sheet, column in ((SHEET_PARTS, "edition_id"), (SHEET_EDITIONS, "id")):
+        for row, record in numbered_records(edits.tables.get(sheet, []), sheet):
+            if record[column] == edition_id:
+                edits.delete(sheet, row)
+
+
+def _overview_note(content: CatalogContent, row_id: str, missing: Collection[str]) -> Tuple[Phrase, ...]:
+    """移除曲目總覽的一列會連同什麼：聲部、譜的登記，移除曲目時還有樂章與演出；還有別的版本時演出留著"""
+    piece_id = next((
+        edition.piece_id for editions in content.editions_of.values() for edition in editions if edition.id == row_id
+    ), row_id)
+    editions = [edition.id for edition in content.editions_of.get(piece_id, [])]
+    places = content.voices.places(row_id)
+    files = [part for place in places for part in (*place.voices, place.score) if part and part.drive_file_id.strip()]
+    registered = _counted({
+        "decide.remove.voices": sum(len(place.voices) for place in places), "decide.remove.files": len(files),
+    })
+    performances = [record for record in content.performances if record.piece_id == piece_id]
+    with_piece = _counted({
+        "decide.remove.movements": sum(movement.piece_id == piece_id for movement in content.movements),
+        "decide.remove.performances": len(performances),
+    })
+    last = len(editions) < 2
+    items = registered + with_piece if last else registered
+    note = [phrase("decide.remove.together", items=items)] if items else []
+    if not last:
+        kept = sum(record.edition_id == row_id for record in performances)
+        if kept:
+            note.append(phrase("decide.remove.performances_kept", count=kept))
+        if set(editions) <= set(missing):
+            note.append(
+                phrase("decide.remove.every_edition_with", items=with_piece) if with_piece else
+                phrase("decide.remove.every_edition"),
+            )
+    return (*note, phrase("decide.remove.drive_kept"))
+
+
+def _counted(counts: Mapping[str, int]) -> Tuple[Phrase, ...]:
+    """有幾個什麼（字串鍵 → 個數），沒有的不寫"""
+    return tuple(phrase(key, count=count) for key, count in counts.items() if count)
+
+
+# 頁的名稱 → 頁上的一列怎麼從譜庫移除
+REMOVALS: Dict[str, Removal] = {SHEET_OVERVIEW: Removal(_overview_note, _remove_overview_row)}

@@ -18,7 +18,7 @@ REFERENCE_LOCALE = "zh_TW"
 
 
 def _literal_keys_in_source():
-    """掃描 src/ 下所有以字面值呼叫的 t("…")
+    """掃描 src/ 下所有以字面值呼叫的 t("…") 與 phrase("…")
 
     Returns:
         （鍵，「相對路徑:行號」）的清單
@@ -36,7 +36,7 @@ def _literal_keys_in_source():
                 if (
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Name)
-                    and node.func.id == "t"
+                    and node.func.id in ("t", "phrase")
                     and node.args
                     and isinstance(node.args[0], ast.Constant)
                     and isinstance(node.args[0].value, str)
@@ -55,7 +55,7 @@ class TestStringKeys(unittest.TestCase):
     def test_every_literal_key_exists_in_every_locale(self):
         """程式碼以字面值引用的鍵，每種語言的字典都要有
 
-        限制：只認得第一個引數是字串字面值的 t("…")。以 f-string 組出的鍵
+        限制：只認得第一個引數是字串字面值的 t("…") 與 phrase("…")。以 f-string 組出的鍵
         （例如 t(f"workspace.status.{…}")），以及先存進變數再傳入的鍵都掃描不到，
         這類鍵漏加時本測試不會失敗。
         """

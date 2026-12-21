@@ -14,10 +14,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core.catalog_constants import (
     SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_INSTRUMENTATION_LOG, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PIECES,
 )
+from core.catalog_decisions import UndecidedKind
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import EditionFields
 from core.catalog_sync import WriteSource, place_writes
-from core.catalog_take_in import FOLDERS_PAGE, AddedKind, TakenNote, UndecidedKind
+from core.catalog_take_in import FOLDERS_PAGE, AddedKind, TakenNote
 from core.constants import OrchestraType
 from core.models import Project
 from services.catalog_service import (

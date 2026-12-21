@@ -9,7 +9,8 @@
 一次收進的結果是 TakeIn：
 
 - report：要讓人看到的（TakeInReport）。收進的修改、新增的列、看不懂的值、判斷不了的改動、欄位被移動過而整頁不收的頁。
-  每一種都只寫頁、哪一筆與欄，不管是哪一頁
+  每一種都只寫頁、哪一筆與欄，不管是哪一頁。判斷不了的（少了一列也是）由人選，形狀在 core/catalog_decisions.py；人選了之後
+  settle_decisions 照著改讀到的頁，再照平常收一次
 - accepted：收進了的格子與收進之後譜庫的內容，交給 PageReading.changes 更新頁與頁面紀錄
 - registered：登記成一筆的、人新增的列，之後就是那一筆在頁上的列
 - renames、folders：名稱要跟著改的資料夾，與新版本還沒建立的資料夾；Drive 不在試算表的請求裡，先跟著收進一起記在頁面紀錄
@@ -36,6 +37,10 @@ from typing import Callable, Collection, Dict, Hashable, Iterable, List, Mapping
 from core.catalog_constants import (
     SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_INSTRUMENTATION_LOG, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PIECES,
 )
+from core.catalog_decisions import (
+    Choice, ChoiceField, Comparison, Dropped, PageSpot, Phrase, Picked, PutBack, Removed, Settled, Step, Typed, UndecidedChange,
+    UndecidedKind, matched, phrase,
+)
 from core.catalog_display import (
     NEW_EDITION, composer_name, composer_named, edition_folder_name, edition_names, indistinct_piece, link_edition_text,
     piece_folder_name, text_key,
@@ -50,6 +55,7 @@ from core.catalog_page_compare import (
 )
 from core.catalog_pages import CatalogContent, LinkedText, Page, PageColumn, PageRow, drive_id_of
 from core.catalog_register import add_editions
+from core.catalog_removal import REMOVALS
 from core.catalog_rows import numbered_models, read_models
 from core.catalog_sync import WriteSource, duration_log_record
 from core.constants import LOCALE_EN
@@ -61,36 +67,11 @@ from core.models import parse_duration
 RENAMES_PAGE = "資料夾改名"
 # 同上，記著新版本還沒建立的資料夾的列
 FOLDERS_PAGE = "建立資料夾"
+# 按鈕上寫出一格的內容時，最多幾個字
+_QUOTED = 24
 
 
 # --- 要讓人看到的 ---
-
-
-@dataclass(frozen=True)
-class PageSpot:
-    """頁上的一處：「查看」的頁、哪一筆與欄
-
-    Attributes:
-        page: 頁的名稱
-        row_id: 頁上那一列的編號；人新增、還沒登記的列是暫時的編號（added_row_id）
-        key: 欄的鍵；整列時為空字串
-        piece_id: 屬於哪首曲目；還沒登記的列為空字串
-        title: 曲目的顯示文字；還沒登記的列是填的曲名，沒填時寫第幾列
-        record: 曲目裡的哪一筆（例如版本）；不必分時為空字串
-        column: 欄名，照譜庫目錄的欄位語言（跟試算表上看到的一樣）；整列時為空字串
-    """
-    page: str
-    row_id: str
-    key: str
-    piece_id: str
-    title: str
-    record: str = ""
-    column: str = ""
-
-    @property
-    def cell(self) -> Tuple[str, str, str]:
-        """哪一頁的哪一格（曲目改了名稱也認得）"""
-        return self.page, self.row_id, self.key
 
 
 class TakenNote(Enum):
@@ -164,24 +145,6 @@ class UnreadCell:
     new: bool = True
 
 
-class UndecidedKind(Enum):
-    """判斷不了的種類"""
-    INDISTINCT = "indistinct"        # 改完跟另一首曲目分不出來；新增的列跟既有曲目完全相同、又沒有版本名稱
-    EDITION_NAME = "edition_name"    # 曲目有兩個以上版本，改完沒有名稱或同名；新增的版本跟既有的同名
-    UNNAMED_EDITION = "unnamed_edition"    # 曲目要有第二個版本，原本的版本還沒有名稱
-    FOLDER = "folder"                # 資料夾連結讀不到，或已經是別的版本的資料夾
-    BOTH_CHANGED = "both_changed"    # 同一格在頁上與譜庫改成不同的值（或不知道上次寫的是什麼）
-    ROWS_DIFFER = "rows_differ"      # 同一首曲目的幾列改成不同的值
-    EMPTIED = "emptied"              # 整列的內容都清掉了
-
-
-@dataclass(frozen=True)
-class UndecidedChange:
-    """判斷不了的一處改動：不收，原樣留在頁上，下次再列出"""
-    spot: PageSpot
-    kind: UndecidedKind
-
-
 @dataclass(frozen=True)
 class BlockedPage:
     """欄位被移動過的一頁：不收也不寫
@@ -200,12 +163,22 @@ class BlockedPage:
 
 @dataclass(frozen=True)
 class TakeInReport:
-    """一次收進要讓人看到的，不分是哪一頁"""
+    """一次收進要讓人看到的，不分是哪一頁
+
+    Attributes:
+        taken: 收進的修改
+        added: 登記了的列
+        unread: 看不懂的值
+        undecided: 判斷不了、等人選的
+        blocked: 整頁不收的頁
+        relisted: undecided 裡有幾處是人選好了、寫入前卻又變了，沒有照做的
+    """
     taken: Tuple[TakenCell, ...] = ()
     added: Tuple[AddedRow, ...] = ()
     unread: Tuple[UnreadCell, ...] = ()
     undecided: Tuple[UndecidedChange, ...] = ()
     blocked: Tuple[BlockedPage, ...] = ()
+    relisted: int = 0
 
     def __bool__(self) -> bool:
         """有沒有要讓人看到的"""
@@ -213,7 +186,7 @@ class TakeInReport:
 
     def only_new(self) -> "TakeInReport":
         """拿掉之前就看過的：已經標過紅底的看不懂的值，與還沒決定的改動（打開譜庫時才再列出）"""
-        return replace(self, unread=tuple(cell for cell in self.unread if cell.new), undecided=())
+        return replace(self, unread=tuple(cell for cell in self.unread if cell.new), undecided=(), relisted=0)
 
     def followed_by(self, later: "TakeInReport") -> "TakeInReport":
         """接著又收進了 later：收進的接在後面，其餘以 later 看到的為準（同一處不列兩次）"""
@@ -283,6 +256,9 @@ class TakeIn:
     registered: Dict[str, Dict[str, RegisteredRow]] = field(default_factory=dict)
     renames: List[FolderRename] = field(default_factory=list)
     folders: List[NewFolder] = field(default_factory=list)
+    # 判斷不了的，等全部的頁都收完才寫（照收進之後的譜庫內容）：下次比對時內容沒變，寫出來的才相同。
+    # 只有打開譜庫時才寫，那時每一筆都有編號了
+    waiting: List[Callable[[CatalogContent], UndecidedChange]] = field(default_factory=list)
 
     @property
     def changes_page(self) -> bool:
@@ -309,10 +285,16 @@ class TakeIn:
             if cell.spot.page != page.title or (cell.spot.row_id, cell.spot.key) in settled
         ]
 
-    def report(self) -> TakeInReport:
-        """要讓人看到的"""
+    def list_undecided(self, after: CatalogContent) -> None:
+        """全部的頁都收完了：寫出判斷不了的每一處；after 是收進之後的譜庫內容"""
+        self.undecided = [describe(after) for describe in self.waiting]
+
+    def report(self, stale: Sequence[Picked] = ()) -> TakeInReport:
+        """要讓人看到的；stale 是人選了、沒有照做的"""
+        places = {change.place for change in self.undecided}
         return TakeInReport(
             tuple(self.taken), tuple(self.added), tuple(self.unread), tuple(self.undecided), tuple(self.blocked),
+            sum(decision.change.place in places for decision in stale),
         )
 
 
@@ -436,6 +418,42 @@ def take_in_page(
         taker(_Turn(page, reading, edits, is_folder, found))
 
 
+def settle_decisions(
+    readings: Mapping[str, PageReading], edits: SheetEdits, undecided: Iterable[UndecidedChange], decisions: Sequence[Picked],
+) -> List[Picked]:
+    """照人選的改讀到的頁（像是人本來就在頁上這樣改的）與譜庫，之後照平常收進；移除的先做，空出來的曲名才用得了
+
+    Args:
+        readings: 頁的名稱 → 讀到的那一頁
+        edits: 這次寫入，還沒收進
+        undecided: 以同一份內容試收一次，判斷不了的（core/catalog_decisions.py 的 matched）
+        decisions: 人選的
+
+    Returns:
+        已經不是同一回事、沒有照做的
+    """
+    chosen, stale = matched(undecided, decisions)
+    steps = [
+        (change.spot.page, step, dict(decision.values)) for change, decision in chosen
+        for step in change.choices[decision.choice].steps
+    ]
+    for page, step, _ in steps:
+        if isinstance(step, Removed):
+            REMOVALS[page].remove(edits, step.row_id)
+            edits.show_changes()
+    for page, step, values in steps:
+        reading = readings[page]
+        if isinstance(step, Typed):
+            reading.type_in(step.row_id, step.key, LinkedText(values[step.field].strip()) if step.field else step.cell)
+        elif isinstance(step, Settled):
+            reading.settle(step.row_id, step.key, step.cell)
+        elif isinstance(step, Dropped):
+            reading.drop(step.row_id)
+        elif isinstance(step, PutBack):
+            reading.put_back(step.row_id)
+    return stale
+
+
 @dataclass(frozen=True)
 class _Edit:
     """人改過、看得懂的一格：頁上應該有的那一列、頁上讀到的那一列、哪一欄、讀出的值，與譜庫是不是也改過"""
@@ -474,12 +492,15 @@ class _Turn:
         # 收進之前頁上應該有的每一列，依譜庫的順序
         self.before: List[PageRow] = page.rows(self.content)
         self._reading = reading
-        self._shown = reading.shown_for(self.before)
+        shown = reading.shown_for(self.before)
+        self._shown = {row.id: shown[row.id] or reading.typed_missing(row) for row in self.before}
+        # 頁上少了的與整列清空的，列的編號
+        self._gone: List[str] = []
         # 收進之後的內容與它的每一列（accept 用；每一處修改都是同一份內容，只算一次）
         self._after: Optional[Tuple[CatalogContent, Dict[str, PageRow]]] = None
 
     def edited(self, readers: Mapping[str, Callable[[LinkedText], object]]) -> List[_Edit]:
-        """人改過、看得懂的格子，依譜庫的順序；看不懂的記進結果，整列的內容都清掉的那一列不收
+        """人改過、看得懂的格子，依譜庫的順序；看不懂的記進結果，整列的內容都清掉的那一列等人選
 
         Args:
             readers: 欄的鍵 → 把一格讀成值的函式，看不懂時丟出 ValueError；沒給的欄是去掉前後空白的文字
@@ -491,7 +512,7 @@ class _Turn:
             if shown is None:
                 continue
             if all(shown.cells[column.key] == LinkedText() for column in columns):
-                self.undecided(UndecidedKind.EMPTIED, row, shown)
+                self._ask_about_gone(UndecidedKind.EMPTIED, row)
                 continue
             record = self.record_of(shown.id)
             for column in columns:
@@ -504,12 +525,42 @@ class _Turn:
                     value = _read(cell, readers.get(column.key, _text))
                 except ValueError:
                     self.unreadable(
-                        self.spot(row, shown, column), cell, _displayed(row.cells[column.key]), column,
+                        self.spot(row, shown.id, column), cell, _displayed(row.cells[column.key]), column,
                         new=record is None or column.key not in record.marked,
                     )
                     continue
-                found.append(_Edit(row, shown, column, value, change is CellChange.BOTH))
+                # 兩邊改成同一個值、只是寫法不同的（5 與 5:00）不必問
+                clash = change is CellChange.BOTH and value != _read(row.cells[column.key], readers.get(column.key, _text))
+                found.append(_Edit(row, shown, column, value, clash))
         return found
+
+    def ask_about_missing(self) -> None:
+        """頁上少了的列都等人選：放回或從譜庫移除"""
+        for row in self._reading.missing_rows(self.before):
+            self._ask_about_gone(UndecidedKind.MISSING, row)
+
+    def _ask_about_gone(self, kind: UndecidedKind, row: PageRow) -> None:
+        """少了或清空的一列等人選；放回時照譜庫現在的內容"""
+        self._gone.append(row.id)
+
+        def describe(content: CatalogContent) -> UndecidedChange:
+            """放回，或從譜庫移除"""
+            now = self.now(content, row)
+            emptied = kind is UndecidedKind.EMPTIED
+            restored = [Typed(now.id, column.key, now.cells[column.key]) for column in editable_columns(self.page)]
+            return UndecidedChange(
+                self.spot(now, now.id, content=content), kind,
+                phrase("decide.why.emptied") if emptied else phrase("decide.why.missing"),
+                (
+                    Choice(phrase("decide.put_back"), (*(restored if emptied else ()), PutBack(now.id))),
+                    Choice(
+                        phrase("decide.remove"), (Removed(now.id),),
+                        note=REMOVALS[self.page.title].note(content, now.id, self._gone), danger=True,
+                    ),
+                ),
+                basis=tuple(_displayed(now.cells[column.key]) for column in self.page.columns if column.key in now.cells),
+            )
+        self.undecide(describe)
 
     def added(
         self, readers: Mapping[str, Callable[[LinkedText], object]], deciding: Collection[str], title_key: str,
@@ -569,24 +620,80 @@ class _Turn:
             groups.setdefault((owner_of(edit), edit.column.key), []).append(edit)
         agreed = {}
         for key, group in groups.items():
-            if any(edit.clash for edit in group):
-                self.undecide(UndecidedKind.BOTH_CHANGED, group)
-            elif any(edit.value != group[0].value for edit in group):
-                self.undecide(UndecidedKind.ROWS_DIFFER, group)
+            clash = any(edit.clash for edit in group)
+            if clash or any(edit.value != group[0].value for edit in group):
+                self.ask_which_value(
+                    UndecidedKind.BOTH_CHANGED if clash else UndecidedKind.ROWS_DIFFER, group[0].column,
+                    [(edit.row, edit.shown.cells[edit.column.key]) for edit in group], shared=key[0] != group[0].row.id,
+                )
             else:
                 agreed[key] = group
         return agreed
 
-    def undecide(self, kind: UndecidedKind, group: Sequence[_Edit]) -> None:
-        """這一個改動判斷不了：記進結果，頁上原樣留著"""
-        self.undecided(kind, group[0].row, group[0].shown, group[0].column)
-
-    def undecided(
-        self, kind: UndecidedKind, row: PageRow, shown: ShownRow, column: Optional[PageColumn] = None,
-        content: Optional[CatalogContent] = None,
+    def ask_which_value(
+        self, kind: UndecidedKind, column: PageColumn, typed: Sequence[Tuple[PageRow, LinkedText]], shared: bool,
     ) -> None:
-        """記下判斷不了的一處；沒有給欄時是整列，content 同 spot"""
-        self.found.undecided.append(UndecidedChange(self.spot(row, shown, column, content), kind))
+        """同一欄有幾個不同的值，等人選用哪一個
+
+        Args:
+            kind: BOTH_CHANGED（譜庫也改過，可以用譜庫的）或 ROWS_DIFFER（幾列改成不同的值）
+            column: 哪一欄
+            typed: 填了的每一列與填的內容
+            shared: 這一欄是幾列共用的（例如曲目的欄，各版本的列都有）
+        """
+        last = self.record_of(typed[0][0].id)
+
+        def describe(content: CatalogContent) -> UndecidedChange:
+            """頁上每個不同的值一個選擇，譜庫也改過時加上譜庫的"""
+            order = list(self.rows_of(content))
+            rows = sorted(((self.now(content, row), cell) for row, cell in typed), key=lambda pair: order.index(pair[0].id))
+            catalog = rows[0][0].cells[column.key]
+            both = kind is UndecidedKind.BOTH_CHANGED
+            original = (last.cells.get(column.key) if last else None) if both else catalog
+            differing: Dict[str, Tuple[PageRow, LinkedText]] = {}
+            for row, cell in rows:
+                differing.setdefault(cell_identity(column, cell), (row, cell))
+            names = [
+                phrase("decide.side.page") if len(differing) == 1 else
+                phrase("decide.text", text=self.spot(row, row.id, content=content).record or t("take_in.row", number=index))
+                for index, (row, _) in enumerate(differing.values(), start=1)
+            ]
+            sides = [
+                *([(phrase("decide.side.original"), original)] if original is not None else []),
+                *zip(names, (cell for _, cell in differing.values())),
+                *([(phrase("decide.side.catalog"), catalog)] if both else []),
+            ]
+            settled = [Settled(row.id, column.key, catalog) for row, _ in rows]
+            choices = [
+                Choice(
+                    phrase("decide.use.page", value=_quoted(cell)) if len(differing) == 1 else phrase("decide.use.row", row=name),
+                    (*(Typed(row.id, column.key, cell) for row, _ in rows), *settled),
+                )
+                for name, (_, cell) in zip(names, differing.values())
+            ]
+            if both:
+                choices.append(Choice(
+                    phrase("decide.use.catalog", value=_quoted(catalog)),
+                    tuple(Typed(row.id, column.key, catalog) for row, _ in rows),
+                ))
+            spot = self.spot(rows[0][0], rows[0][0].id, column, content)
+            return UndecidedChange(
+                replace(spot, record="") if shared else spot, kind,
+                phrase("decide.why.rows_differ") if not both else
+                phrase("decide.why.both_changed") if original is not None else phrase("decide.why.not_the_same"),
+                tuple(choices),
+                Comparison(tuple(name for name, _ in sides), ((spot.column, tuple(_displayed(cell) for _, cell in sides)),)),
+            )
+        self.undecide(describe)
+
+    def undecide(self, describe: Callable[[CatalogContent], UndecidedChange]) -> None:
+        """判斷不了的一處，頁上原樣留著；describe 等全部的頁都收完，以收進之後的譜庫內容寫出怎麼了、有哪些選擇"""
+        self.found.waiting.append(describe)
+
+    def now(self, content: CatalogContent, row: PageRow) -> PageRow:
+        """一列在 content 裡的樣子；還沒有版本的曲目有了第一個版本時是那個版本的列"""
+        rows = self.rows_of(content)
+        return rows.get(row.id) or next((other for other in rows.values() if other.piece_id == row.piece_id), row)
 
     def accept(
         self, group: Sequence[_Edit], after: CatalogContent, now_ids: Mapping[str, str],
@@ -608,7 +715,7 @@ class _Turn:
         first = group[0]
         old, new = first.row.cells[first.column.key], accepted[(first.shown.id, first.column.key)]
         if cell_identity(first.column, old) != cell_identity(first.column, new):
-            spot = self.spot(first.row, first.shown, first.column, after)
+            spot = self.spot(first.row, first.shown.id, first.column, after)
             self.found.taken.append(TakenCell(spot, _displayed(old), _displayed(new), notes, folder_of))
 
     def rows_of(self, after: CatalogContent) -> Dict[str, PageRow]:
@@ -626,14 +733,15 @@ class _Turn:
         )
 
     def spot(
-        self, row: PageRow, shown: ShownRow, column: Optional[PageColumn] = None, content: Optional[CatalogContent] = None,
+        self, row: PageRow, row_id: str, column: Optional[PageColumn] = None, content: Optional[CatalogContent] = None,
     ) -> PageSpot:
-        """頁上的一處；曲目有兩個以上版本時寫出是哪個版本。content 是照哪一份譜庫內容寫，省略時是收進之前的"""
+        """頁上的一處，row_id 是那一列在頁上的編號；曲目有兩個以上版本時寫出是哪個版本。content 是照哪一份譜庫內容寫，
+        省略時是收進之前的"""
         content = content or self.content
         editions = content.editions_of.get(row.piece_id, [])
         edition = next((edition for edition in editions if edition.id == row.id), None)
         return PageSpot(
-            self.page.title, shown.id, column.key if column else "", row.piece_id,
+            self.page.title, row_id, column.key if column else "", row.piece_id,
             content.piece_texts.get(row.piece_id, ""),
             link_edition_text(edition, editions) if edition else "", column.names[_language(content.locale)] if column else "",
         )
@@ -675,6 +783,14 @@ def _folder(cell: LinkedText) -> str:
     return folder_id
 
 
+def _quoted(cell: LinkedText) -> Phrase:
+    """按鈕上寫出一格的內容：加引號，太長時只寫開頭"""
+    text = _displayed(cell)
+    if not text:
+        return phrase("catalog.list.blank")
+    return phrase("decide.quoted", text=text if len(text) <= _QUOTED else text[:_QUOTED] + "…")
+
+
 def _displayed(cell: LinkedText) -> str:
     """「查看」裡一格的寫法：連結寫網址（泠靈寫的文字每一格都一樣，看不出差別），其餘是文字"""
     return cell.url or cell.text.strip()
@@ -695,6 +811,11 @@ _EDITION_FIELDS = {"label": "edition_label", "folder": "drive_folder_id", "editi
 _DECIDING = (*_IDENTITY, "label", "folder")
 # 曲目其餘的欄：各版本的列都有，新增的版本填了不同的值時由人選
 _SHARED = ("genre", "level", "duration", "notes")
+
+# 兩列並排比較時寫出來的欄
+_COMPARED = ("title", "composer", "arranger", "distinction", "label", "level", "duration")
+# 跟另一首分不出來時填的區別
+_DISTINCTION_FIELD = ChoiceField("distinction", phrase("decide.field.distinction"), phrase("decide.hint.distinction"))
 
 # 合成一個之後的改動：（曲目或版本的編號，欄的鍵）→ 改了它的每一格
 _Groups = Dict[Tuple[str, str], List[_Edit]]
@@ -759,6 +880,8 @@ def _take_overview(turn: _Turn) -> None:
     turn.found.renames += renames
     renamed = {rename.target_id for rename in renames}
     registered = _register_rows(turn, turn.added(readers, _DECIDING, "title"), composers)
+    turn.ask_about_missing()
+    _ask_about_left(turn, registered)
     after = CatalogContent(turn.edits.tables, turn.edits.locale)
     for (owner, key), group in groups.items():
         notes = (TakenNote.COMPOSER_ADDED,) if key == "composer" and composers.is_new(str(group[0].value)) else ()
@@ -783,21 +906,77 @@ def _changed_pieces(turn: _Turn, groups: _Groups, composers: _Composers) -> Dict
     def identity(piece: Piece) -> Tuple[Hashable, ...]:
         """分不分得出來看的值"""
         return text_key(piece.title), piece.composer_id, text_key(piece.arranger), text_key(piece.distinction)
+    typed = {piece_id: [edit for key in _IDENTITY for edit in groups.get((piece_id, key), ())] for piece_id in drafts}
     unchanged = {piece.id for piece in everyone if piece.id in drafts and identity(drafts[piece.id]) == identity(piece)}
     while True:
         after = [drafts.get(piece.id, piece) for piece in everyone]
-        clashing = [
-            piece_id for piece_id, piece in drafts.items() if piece_id not in unchanged and indistinct_piece(
+        clashing = {
+            piece_id: clash.id for piece_id, piece in drafts.items() if piece_id not in unchanged
+            for clash in [indistinct_piece(
                 piece.title, composer_name(piece, composers.everyone), piece.arranger, piece.distinction, after,
                 composers.everyone, exclude_id=piece_id,
-            )
-        ]
+            )] if clash is not None
+        }
         if not clashing:
             return drafts
-        for piece_id in clashing:
+        for piece_id, other_id in clashing.items():
             del drafts[piece_id]
-            removed = [groups.pop((piece_id, key)) for key in _IDENTITY if (piece_id, key) in groups]
-            turn.undecide(UndecidedKind.INDISTINCT, removed[0])
+            for key in _IDENTITY:
+                groups.pop((piece_id, key), None)
+            _ask_about_indistinct(turn, typed[piece_id], other_id, typed.get(other_id, ()))
+
+
+def _ask_about_indistinct(turn: _Turn, typed: Sequence[_Edit], other_id: str, other_typed: Sequence[_Edit]) -> None:
+    """改完跟另一首分不出來，等人選：改回原本的值，或改寫區別
+
+    Args:
+        turn: 這次收進
+        typed: 人改的、分不分得出來看的格子
+        other_id: 分不出來的另一首
+        other_typed: 另一首也改了的（兩首改成一樣時）
+    """
+    def describe(content: CatalogContent) -> UndecidedChange:
+        """並排寫出兩首"""
+        now = turn.now(content, typed[0].row)
+        rows = [row for row in turn.rows_of(content).values() if row.piece_id == now.piece_id]
+        other = next(row for row in turn.rows_of(content).values() if row.piece_id == other_id)
+        old = {
+            (row.id, edit.column.key): row.cells[edit.column.key] for edit in typed for row in [turn.now(content, edit.row)]
+        }
+        changed = {edit.column.key for edit in typed}
+        single = now.cells[typed[0].column.key] if len(changed) == 1 else LinkedText()
+        return UndecidedChange(
+            replace(turn.spot(now, now.id, content=content), record=""), UndecidedKind.INDISTINCT,
+            phrase("decide.why.indistinct", title=content.piece_texts[other_id]),
+            (
+                Choice(
+                    phrase("decide.revert_to", value=_quoted(single)) if _displayed(single) else phrase("decide.revert"),
+                    tuple(Typed(row_id, key, cell) for (row_id, key), cell in old.items()),
+                ),
+                Choice(
+                    phrase("decide.rewrite_distinction"), tuple(Typed(row.id, "distinction", field="distinction") for row in rows),
+                    (_DISTINCTION_FIELD,),
+                ),
+            ),
+            _compared(turn, phrase("decide.side.changed_row"), {**now.cells, **_typed_cells(typed)},
+                      phrase("decide.side.other_piece"), {**other.cells, **_typed_cells(other_typed)}),
+        )
+    turn.undecide(describe)
+
+
+def _typed_cells(edits: Sequence[_Edit]) -> Dict[str, LinkedText]:
+    """人改的格子在頁上的內容：欄的鍵 → 內容"""
+    return {edit.column.key: edit.shown.cells[edit.column.key] for edit in edits}
+
+
+def _compared(
+    turn: _Turn, one: Phrase, one_cells: Mapping[str, LinkedText], other: Phrase, other_cells: Mapping[str, LinkedText],
+) -> Comparison:
+    """並排比較兩列認得出是哪一首的欄（_COMPARED）"""
+    return Comparison((one, other), tuple(
+        (column.names[_language(turn.content.locale)], (_displayed(one_cells[column.key]), _displayed(other_cells[column.key])))
+        for column in turn.page.columns if column.key in _COMPARED
+    ))
 
 
 def _check_edition_names(turn: _Turn, groups: _Groups) -> None:
@@ -812,8 +991,36 @@ def _check_edition_names(turn: _Turn, groups: _Groups) -> None:
             if not wrong:
                 break
             for edition_id in wrong:
-                del changed[edition_id]
-                turn.undecide(UndecidedKind.EDITION_NAME, groups.pop((edition_id, "label")))
+                _ask_about_edition_name(turn, groups.pop((edition_id, "label")), changed.pop(edition_id))
+
+
+def _ask_about_edition_name(turn: _Turn, typed: Sequence[_Edit], name: str) -> None:
+    """既有版本的名稱清空了，或改成跟別的版本同名，等人選：改回原本的名稱，或改寫"""
+    def describe(content: CatalogContent) -> UndecidedChange:
+        """寫出原本與改過的名稱"""
+        now = turn.now(content, typed[0].row)
+        old, new, column = now.cells["label"], typed[0].shown.cells["label"], typed[0].column
+        return UndecidedChange(
+            turn.spot(now, now.id, column, content), UndecidedKind.EDITION_NAME,
+            phrase("decide.why.edition_twice", name=name) if name else phrase("decide.why.edition_blank"),
+            (
+                Choice(
+                    phrase("decide.revert_to", value=_quoted(old)) if _displayed(old) else phrase("decide.revert"),
+                    (Typed(now.id, "label", old),),
+                ),
+                Choice(
+                    phrase("decide.rewrite_edition"), (Typed(now.id, "label", field="label"),),
+                    (_edition_field("label", phrase("decide.field.edition")),),
+                ),
+            ),
+            basis=(_displayed(new),),
+        )
+    turn.undecide(describe)
+
+
+def _edition_field(key: str, label: Phrase, hint: Phrase = phrase("decide.hint.edition")) -> ChoiceField:
+    """填一個版本名稱的欄位"""
+    return ChoiceField(key, label, hint)
 
 
 def _check_folders(turn: _Turn, groups: _Groups) -> None:
@@ -826,10 +1033,57 @@ def _check_folders(turn: _Turn, groups: _Groups) -> None:
         folder_id = str(group[0].value)
         if key != "folder" or not folder_id:
             continue
-        if owners.get(folder_id, owner) != owner or not turn.is_folder(folder_id):
-            turn.undecide(UndecidedKind.FOLDER, groups.pop((owner, key)))
+        used_by = owners.get(folder_id, owner)
+        if used_by != owner or not turn.is_folder(folder_id):
+            _ask_about_folder(turn, groups.pop((owner, key))[0], used_by if used_by != owner else "")
         else:
             owners[folder_id] = owner
+
+
+def _ask_about_folder(turn: _Turn, typed: _Edit, used_by: str) -> None:
+    """既有版本貼的資料夾用不了，等人選：用原本的，或換一個連結
+
+    Args:
+        turn: 這次收進
+        typed: 貼了連結的那一格
+        used_by: 已經用這個資料夾的版本；讀不到時為空字串
+    """
+    def describe(content: CatalogContent) -> UndecidedChange:
+        """寫出為什麼用不了"""
+        now = turn.now(content, typed.row)
+        original = now.cells["folder"]
+        return UndecidedChange(
+            turn.spot(now, now.id, typed.column, content), UndecidedKind.FOLDER, _folder_reason(turn, content, used_by),
+            (
+                Choice(
+                    phrase("decide.keep_folder") if _displayed(original) else phrase("decide.no_folder"),
+                    (Typed(now.id, "folder", original),),
+                ),
+                _relink(now.id),
+            ),
+            basis=(_displayed(original), _displayed(typed.shown.cells["folder"])),
+        )
+    turn.undecide(describe)
+
+
+def _folder_reason(turn: _Turn, content: CatalogContent, used_by: str) -> Phrase:
+    """貼上的資料夾為什麼用不了：讀不到，或已經是 used_by 這個版本的"""
+    owner = turn.rows_of(content).get(used_by)
+    if owner is None:
+        return phrase("decide.why.folder_unreadable")
+    spot = turn.spot(owner, owner.id, content=content)
+    return phrase(
+        "decide.why.folder_used",
+        owner=phrase("take_in.record", title=spot.title, record=spot.record) if spot.record else spot.title,
+    )
+
+
+def _relink(row_id: str) -> Choice:
+    """換一個連結"""
+    return Choice(
+        phrase("decide.relink"), (Typed(row_id, "folder", field="folder"),),
+        (ChoiceField("folder", phrase("decide.field.link"), phrase("decide.hint.link"), link=True),),
+    )
 
 
 def _write_pieces(turn: _Turn, groups: _Groups) -> None:
@@ -949,7 +1203,8 @@ def _register_rows(turn: _Turn, rows: Sequence[_NewRow], composers: _Composers) 
     pieces = read_models(turn.edits.tables[SHEET_PIECES], SHEET_PIECES, Piece)
     existing = {piece.id for piece in pieces}
     names = {piece_id: {e.id: e.edition_label for e in editions} for piece_id, editions in content.editions_of.items()}
-    owned = {e.drive_folder_id.strip() for editions in content.editions_of.values() for e in editions} - {""}
+    owners = {e.drive_folder_id.strip(): e.id for editions in content.editions_of.values() for e in editions}
+    owners.pop("", None)
     registered: List[_Registered] = []
     for row in sorted(rows, key=lambda row: not row.values["label"]):
         draft = Piece(
@@ -966,12 +1221,10 @@ def _register_rows(turn: _Turn, rows: Sequence[_NewRow], composers: _Composers) 
         if folder in _original_folders(turn, row):
             folder = ""
         problem = _edition_problem(names.get(piece.id, {}), label) if piece is not None else None
-        if problem is None and folder and (folder in owned or not turn.is_folder(folder)):
+        if problem is None and folder and (folder in owners or not turn.is_folder(folder)):
             problem = UndecidedKind.FOLDER
         if problem is not None:
-            key = {UndecidedKind.EDITION_NAME: "label", UndecidedKind.FOLDER: "folder"}.get(problem)
-            column = next((column for column in turn.page.columns if column.key == key), None)
-            turn.found.undecided.append(UndecidedChange(turn.added_spot(row.shown, "title", column), problem))
+            _ask_about_new_row(turn, row.shown, problem, piece.id if piece is not None else "", owners.get(folder, ""))
             continue
         kind = AddedKind.PIECE if piece is None else AddedKind.EDITION
         if piece is None:
@@ -979,12 +1232,108 @@ def _register_rows(turn: _Turn, rows: Sequence[_NewRow], composers: _Composers) 
             pieces.append(piece)
         new = _Registered(row, piece.id, turn.edits.new_id(SHEET_EDITIONS), kind, folder)
         names.setdefault(piece.id, {})[new.edition_id] = label
-        owned |= {folder} - {""}
+        if folder:
+            owners[folder] = new.edition_id
         registered.append(new)
     _write_new_rows(turn, content, {piece.id: piece for piece in pieces}, existing, registered)
     composers.add(str(new.row.values["composer"]) for new in registered)
     turn.edits.show_changes()
     return registered
+
+
+def _ask_about_new_row(turn: _Turn, shown: ShownRow, kind: UndecidedKind, piece_id: str, used_by: str) -> None:
+    """新增的一列登記不了，等人選：補上缺的，或不要這一列
+
+    Args:
+        turn: 這次收進
+        shown: 頁上的那一列
+        kind: 為什麼登記不了
+        piece_id: 分不出來、或要加版本的既有曲目（含這次剛登記的）；資料夾用不了的新曲目為空字串
+        used_by: 已經用貼上的資料夾的版本；讀不到時為空字串
+    """
+    label = shown.cells["label"].text.strip()
+    basis = tuple(_displayed(shown.cells[column.key]) for column in editable_columns(turn.page))
+    drop = Choice(phrase("decide.drop"), (Dropped(shown.id),))
+
+    def rename_unnamed(content: CatalogContent) -> Tuple[List[Step], List[ChoiceField]]:
+        """替原本沒有名稱的版本取名：補打的格子與要填的欄位"""
+        unnamed = [edition.id for edition in content.editions_of.get(piece_id, []) if not edition.edition_label.strip()]
+        names = [phrase("decide.field.original")] if len(unnamed) == 1 else [
+            phrase("decide.field.original_of", number=number) for number in range(1, len(unnamed) + 1)
+        ]
+        return (
+            [Typed(edition_id, "label", field=edition_id) for edition_id in unnamed],
+            [_edition_field(edition_id, name) for edition_id, name in zip(unnamed, names)],
+        )
+
+    def column(key: str) -> PageColumn:
+        """鍵是 key 的那一欄"""
+        return next(column for column in turn.page.columns if column.key == key)
+
+    def indistinct(content: CatalogContent) -> UndecidedChange:
+        """跟既有曲目完全相同、又沒有版本名稱：是另一首、另一個版本，還是重複了"""
+        existing = next(row for row in turn.rows_of(content).values() if row.piece_id == piece_id)
+        steps, fields = rename_unnamed(content)
+        return UndecidedChange(
+            turn.added_spot(shown, "title"), kind, phrase("decide.why.indistinct_new"),
+            (
+                Choice(
+                    phrase("decide.other_piece"), (Typed(shown.id, "distinction", field="distinction"),), (_DISTINCTION_FIELD,),
+                ),
+                Choice(
+                    phrase("decide.other_edition"), (Typed(shown.id, "label", field="label"), *steps),
+                    (_edition_field("label", phrase("decide.field.new_edition"), phrase("decide.hint.new_edition")), *fields),
+                ),
+                drop,
+            ),
+            _compared(turn, phrase("decide.side.new_row"), shown.cells, phrase("decide.side.existing"), existing.cells), basis,
+        )
+
+    def same_name(content: CatalogContent) -> UndecidedChange:
+        """新增的版本跟既有的同名"""
+        return UndecidedChange(
+            turn.added_spot(shown, "title", column("label")), kind, phrase("decide.why.edition_twice_new", name=label),
+            (
+                Choice(
+                    phrase("decide.rename_new"), (Typed(shown.id, "label", field="label"),),
+                    (_edition_field("label", phrase("decide.field.edition")),),
+                ),
+                drop,
+            ),
+            basis=basis,
+        )
+
+    def unnamed(content: CatalogContent) -> UndecidedChange:
+        """原本的版本還沒有名稱"""
+        steps, fields = rename_unnamed(content)
+        return UndecidedChange(
+            turn.added_spot(shown, "title"), kind, phrase("decide.why.unnamed", name=label),
+            (Choice(phrase("decide.name_original"), tuple(steps), tuple(fields)), drop), basis=basis,
+        )
+
+    def folder(content: CatalogContent) -> UndecidedChange:
+        """貼的資料夾用不了"""
+        return UndecidedChange(
+            turn.added_spot(shown, "title", column("folder")), kind, _folder_reason(turn, content, used_by),
+            (Choice(phrase("decide.create_folder"), (Typed(shown.id, "folder"),)), _relink(shown.id), drop), basis=basis,
+        )
+    turn.undecide({
+        UndecidedKind.INDISTINCT: indistinct, UndecidedKind.EDITION_NAME: same_name, UndecidedKind.UNNAMED_EDITION: unnamed,
+        UndecidedKind.FOLDER: folder,
+    }[kind])
+
+
+def _ask_about_left(turn: _Turn, registered: Sequence[_Registered]) -> None:
+    """登記了的列裡，曲目的欄填的跟既有的值不同，或同一首的幾列填的不同：一首一欄一處，等人選"""
+    left: Dict[Tuple[str, str], List[_Registered]] = {}
+    for new in registered:
+        for key in new.left:
+            left.setdefault((new.piece_id, key), []).append(new)
+    for (piece_id, key), rows in left.items():
+        turn.ask_which_value(
+            rows[0].left[key], next(column for column in turn.page.columns if column.key == key),
+            [(PageRow(new.edition_id, piece_id), new.row.shown.cells[key]) for new in rows], shared=True,
+        )
 
 
 def _original_folders(turn: _Turn, row: _NewRow) -> Set[str]:
@@ -1112,22 +1461,20 @@ def _accept_row(turn: _Turn, new: _Registered, after: CatalogContent, composers:
     for column in editable_columns(turn.page):
         key, value = column.key, _displayed(row.cells[column.key])
         if column in new.row.unread:
-            turn.unreadable(turn.spot(row, shown, column, after), shown.cells[key], value, column, new=True)
-        elif key in new.left:
-            turn.undecided(new.left[key], row, shown, column, after)
-        else:
+            turn.unreadable(turn.spot(row, shown.id, column, after), shown.cells[key], value, column, new=True)
+        elif key not in new.left:
             accepted[(new.edition_id, key)] = row.cells[key]
             if key in new.filled:
-                turn.found.taken.append(TakenCell(turn.spot(row, shown, column, after), "", value))
+                turn.found.taken.append(TakenCell(turn.spot(row, shown.id, column, after), "", value))
             elif key in listed and key not in ("title", "folder") and value:
                 fields.append((column.names[_language(after.locale)], value))
     notes = [TakenNote.COMPOSER_ADDED] if composers.is_new(str(new.row.values["composer"])) else []
     if new.folder:
         notes.append(TakenNote.FOLDER_LINKED)
     turn.found.added.append(AddedRow(
-        turn.spot(row, shown, content=after), new.kind, tuple(fields), tuple(notes), new.row.shown.id,
+        turn.spot(row, shown.id, content=after), new.kind, tuple(fields), tuple(notes), new.row.shown.id,
     ))
 
 
-# 頁的名稱 → 收這一頁的函式；沒有的頁還收不進，人改的與新增的列原樣留著
+# 頁的名稱 → 收這一頁的函式；沒有的頁還收不進，人改的、新增與刪掉的列原樣留著
 _TAKERS: Dict[str, Callable[[_Turn], None]] = {SHEET_OVERVIEW: _take_overview}
