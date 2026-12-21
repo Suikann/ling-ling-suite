@@ -66,8 +66,8 @@ create_edition_folder、舊譜批次登記共用同一套規則 _place_edition_f
 import hashlib
 import time
 import uuid
-from dataclasses import fields, replace
-from typing import Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Type, TypeVar
+from dataclasses import replace
+from typing import Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
 
 from core.catalog_constants import (
     CATALOG_TRUE, CLUB_SETTING_MISC_FOLDER, CLUB_SETTING_PUBLISHING_PLATFORM,
@@ -75,7 +75,7 @@ from core.catalog_constants import (
     DRIVE_PDF_MIME, DRIVE_ROOT_ALIAS,
     DRIVE_SPREADSHEET_MIME, NUMBERED_SHEETS, PUBLISHING_PLATFORM_NAMES, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_DURATIONS,
     SHEET_DEPOSIT_LOG, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES,
-    SHEET_PIECES, SHEET_PUBLISH_LOG, SHEET_SECTIONS, PerformanceStatus, PublishingPlatform,
+    SHEET_PIECES, SHEET_PUBLISH_LOG, SHEET_SECTIONS, PublishingPlatform,
 )
 from core.bulk_register import (
     BulkFile, BulkPlan, BulkResult, BulkSong, FileRole, alike_pieces, bulk_named_editions, folders_above, mark_twins,
@@ -91,23 +91,26 @@ from core.catalog_reorganize import (
     MAX_PATH_DEPTH, DriveState, FolderTarget, ReorganizeChoices, ReorganizePlan, piece_folder_of, reorganize_plan,
     same_named_folders, with_file_counts,
 )
+from core.catalog_list import last_performed
 from core.catalog_headers import catalog_header_locale, header_row, localized_sheets, tables_locale
 from core.constants import CATALOG_ROOT_FOLDER_ID_KEY, DEFAULT_ORCHESTRA_TYPE, LOCALE_EN, OrchestraType
 from core.locale import t_in
 from core.voice_suggestions import ranked_by_usage
-from core.catalog_numbering import has_content, require_numbered, row_ids
+from core.catalog_numbering import require_numbered
 from core.catalog_models import (
     CatalogOverview, CatalogPlace, Composer, DepositLogEntry, DriveFile, DriveRevision, Duration, Edition, EditionFields,
     EditionFiles,
     EditionPage, FolderContents, FolderPdf, InstrumentationLogEntry, LinkTargets, ListedVoice, Movement,
     OpenedCatalog, Part, Performance, Piece, PieceDetail, PieceListing, Registration, SectionMapEntry,
-    active_edition, is_true, sort_order_key,
+    active_edition, is_true,
 )
 from core.catalog_revert import RevertRow, revert_rows
+from core.catalog_rows import numbered_models, numbered_records, read_models, read_records
 from core.catalog_sync import (
     CurrentPlace, Decision, ItemReview, PlaceReview, PlaceWrite, SyncField, SyncItem, SyncOutcome, Verdict, WriteSource,
     final_voices, review_items, value_text,
 )
+from core.catalog_voices import EditionVoices, part_headcount, parts_at, score_part, voice_parts
 from core.deposit import (
     SCORE_VOICE, DepositRecord, FolderSpot, PlaceFiles, folder_key, missing_folders, movement_folder_name, tree_by_key,
 )
@@ -116,7 +119,7 @@ from core.log_entry import now_text
 from core.models import Headcount
 from core.publish_log import PublishRecord
 from core.sections import section_for, stored_section
-from core.voice_names import VoiceKey, instrument_key, instrument_name, voice_key
+from core.voice_names import instrument_key, instrument_name, voice_key
 from services.catalog_ports import DrivePort, SheetsPort, sheet_range
 from services.catalog_opening import number_rows, tidy
 from services.catalog_writer import HEADER, IDS, WHOLE, CatalogBatch, CatalogWriter
@@ -157,73 +160,6 @@ _ROOT_FOLDER_NAMES = {
 def _random_id() -> str:
     """抽一個 8 碼的 ID（十六進位）"""
     return uuid.uuid4().hex[:8]
-
-
-def _numbered_records(rows: List[List[str]], sheet: str) -> List[Tuple[int, Dict[str, str]]]:
-    """把工作表讀到的列（含標題列）依程式的欄位常數轉成欄位名稱對值，連同從 1 起算的列號；標題列與空列略過
-
-    沒有自己編號的列（留空，或跟前面的列重複）的 id 是暫時的編號（core/catalog_numbering.py），不會跟別的列混在一起。
-    其他列轉資料模型的寫法（_models、_numbered、_records）都從這裡來。
-    """
-    headers = SHEET_HEADERS[sheet]
-    ids = row_ids(rows, sheet)
-    return [
-        (index + 1, {
-            header: (row[i] if i < len(row) else "") for i, header in enumerate(headers)
-        } | {headers[0]: ids[index]})
-        for index, row in enumerate(rows) if index > 0 and has_content(row)
-    ]
-
-
-def _numbered(rows: List[List[str]], sheet: str, model_class: Type[T]) -> List[Tuple[int, T]]:
-    """把工作表讀到的列轉成資料模型（只取模型有的欄位），連同從 1 起算的列號；標題列與空列略過"""
-    names = {f.name for f in fields(model_class)}
-    return [
-        (row, model_class(**{name: value for name, value in record.items() if name in names}))
-        for row, record in _numbered_records(rows, sheet)
-    ]
-
-
-def _models(rows: List[List[str]], sheet: str, model_class: Type[T]) -> List[T]:
-    """把工作表讀到的列轉成資料模型；標題列與空列略過"""
-    return [model for _, model in _numbered(rows, sheet, model_class)]
-
-
-def _records(rows: List[List[str]], sheet: str) -> List[Dict[str, str]]:
-    """把工作表讀到的列轉成欄位名稱對值；標題列與空列略過"""
-    return [record for _, record in _numbered_records(rows, sheet)]
-
-
-def _count(value: str, allow_zero: bool = False) -> Optional[int]:
-    """人數或秒數欄的值；空白或不是正整數時為 None
-
-    Args:
-        value: 欄裡的文字
-        allow_zero: 0 是否也算一個值（最少人數欄）
-
-    Returns:
-        欄裡的數；空白或認不得時為 None
-    """
-    value = value.strip()
-    return int(value) if value.isdigit() and (allow_zero or int(value) > 0) else None
-
-
-def _voice_parts(parts: List[Tuple[int, Part]]) -> List[Tuple[int, Part]]:
-    """一處認得的聲部列（連同列號）：依排序欄排，略過總譜列與沒有名稱的列；同一聲部有兩列時只認排在前面那一列"""
-    seen = set()
-    voices = []
-    for row, part in sorted(parts, key=lambda pair: sort_order_key(pair[1].sort_order)):
-        key = voice_key(part.instrument_name)
-        if is_true(part.is_score) or not part.instrument_name.strip() or key in seen:
-            continue
-        seen.add(key)
-        voices.append((row, part))
-    return voices
-
-
-def _score_part(parts: List[Tuple[int, Part]]) -> Optional[Tuple[int, Part]]:
-    """一處的總譜列與列號：有幾列時只認排在前面那一列；沒有時為 None"""
-    return next(((row, part) for row, part in parts if is_true(part.is_score)), None)
 
 
 def _register_row(batch: CatalogBatch, target: Tuple[int, Part], file: DriveFile) -> str:
@@ -268,11 +204,6 @@ def _add_publish_rows(batch: CatalogBatch, publish_id: str, records: Sequence[Pu
         })
 
 
-def _at(parts: List[Tuple[int, Part]], edition_id: str, movement_id: str) -> List[Tuple[int, Part]]:
-    """一處（版本、樂章）的分譜列連同列號"""
-    return [(row, part) for row, part in parts if (part.edition_id, part.movement_id) == (edition_id, movement_id)]
-
-
 def _write_duration(
     batch: CatalogBatch, durations: PieceDurations, key: DurationKey, piece_id: str, edition_id: str, seconds: Optional[int],
 ) -> None:
@@ -315,13 +246,6 @@ def _relocation(file: DriveFile, folder_id: str) -> Tuple[str, List[str]]:
     return add, [parent for parent in file.parents if parent != folder_id]
 
 
-def _headcount(part: Part) -> Headcount:
-    """分譜列記的人數（整理過）；最少欄的「0」是 0，空白是留空"""
-    return Headcount(
-        _count(part.headcount_min, allow_zero=True), _count(part.headcount_max), is_true(part.headcount_open_ended),
-    ).normalized()
-
-
 def _headcount_cells(headcount: Headcount) -> Dict[str, str]:
     """人數寫進分譜列的三欄：最少（留空時空白，0 寫「0」）、最多（留空＝未填或等於最少）、是否「以上」"""
     return {
@@ -333,7 +257,7 @@ def _headcount_cells(headcount: Headcount) -> Dict[str, str]:
 
 def _used_voice_names(part_rows: List[List[str]]) -> List[str]:
     """分譜工作表用過的聲部名稱，依使用次數排序（給自動完成）"""
-    return ranked_by_usage(part.instrument_name for part in _models(part_rows, SHEET_PARTS, Part))
+    return ranked_by_usage(part.instrument_name for part in read_models(part_rows, SHEET_PARTS, Part))
 
 
 def _piece_listings(
@@ -350,22 +274,12 @@ def _piece_listings(
     editions_of: Dict[str, List[Edition]] = {}
     for edition in editions:
         editions_of.setdefault(edition.piece_id, []).append(edition)
-    movement_order = {
-        movement.id: position for position, movement in
-        enumerate(sorted(movements, key=lambda m: sort_order_key(m.sort_order)))
-    }
-    parts_at: Dict[Tuple[str, str], List[Tuple[int, Part]]] = {}
-    for row, part in parts:
-        parts_at.setdefault((part.edition_id, part.movement_id), []).append((row, part))
-    performed: Dict[str, str] = {}
-    for performance in performances:
-        date = performance.performance_date.strip()
-        if performance.status.strip() == PerformanceStatus.PERFORMED.value and date:
-            performed[performance.piece_id] = max(performed.get(performance.piece_id, ""), date)
+    voices_of = EditionVoices(parts, movements)
+    performed = last_performed(performances)
     listings = []
     for piece in pieces:
         edition = active_edition(piece, editions_of.get(piece.id, []))
-        voices = _listed_voices(edition.id, parts_at, movement_order) if edition else []
+        voices = voices_of.listed(edition.id) if edition else []
         composer = next((c for c in composers if c.id and c.id == piece.composer_id), None)
         listings.append(PieceListing(
             piece=piece,
@@ -377,34 +291,6 @@ def _piece_listings(
             duration_seconds=durations.whole(piece.id),
         ))
     return listings
-
-
-def _listed_voices(
-    edition_id: str, parts_at: Mapping[Tuple[str, str], List[Tuple[int, Part]]], movement_order: Mapping[str, int],
-) -> List[Tuple[str, Headcount]]:
-    """一個版本的編制（聲部與人數）：整首有樂器表就用它，否則依樂章的排序合併各樂章的（同一聲部只列一次，人數取最多的）"""
-    whole = _voice_parts(parts_at.get((edition_id, ""), []))
-    if whole:
-        return [(part.instrument_name, _headcount(part)) for _, part in whole]
-    places = sorted(
-        (movement_id for place_edition, movement_id in parts_at if place_edition == edition_id and movement_id),
-        key=lambda movement_id: movement_order.get(movement_id, len(movement_order)),
-    )
-    merged: Dict[VoiceKey, Tuple[str, Headcount]] = {}
-    for movement_id in places:
-        for _, part in _voice_parts(parts_at[(edition_id, movement_id)]):
-            key = voice_key(part.instrument_name)
-            name, count = merged.get(key, (part.instrument_name, Headcount()))
-            merged[key] = (name, _larger(count, _headcount(part)))
-    return list(merged.values())
-
-
-def _larger(a: Headcount, b: Headcount) -> Headcount:
-    """兩個樂章同一聲部的人數合在一起：最少、最多各取大的，其中一個是「以上」就是「以上」"""
-    def most(x: Optional[int], y: Optional[int]) -> Optional[int]:
-        """兩個可能留空的數取大的（都留空時留空）"""
-        return max(v for v in (x, y) if v is not None) if x is not None or y is not None else None
-    return Headcount(most(a.minimum, b.minimum), most(a.maximum, b.maximum), a.open_ended or b.open_ended).normalized()
 
 
 def _club_sections(records: List[Dict[str, str]], orchestra_type: OrchestraType) -> Dict[str, str]:
@@ -446,19 +332,19 @@ class _PlaceTables:
             orchestra_type: 專案的樂團類型
         """
         self._orchestra_type = orchestra_type
-        self.pieces = {p.id: p for p in _models(tables[SHEET_PIECES], SHEET_PIECES, Piece)}
-        self.composers = _models(tables.get(SHEET_COMPOSERS, []), SHEET_COMPOSERS, Composer)
-        self.editions = {e.id: e for e in _models(tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)}
-        self.movements = {m.id: m for m in _models(tables[SHEET_MOVEMENTS], SHEET_MOVEMENTS, Movement)}
-        self._parts = _numbered(tables[SHEET_PARTS], SHEET_PARTS, Part)
+        self.pieces = {p.id: p for p in read_models(tables[SHEET_PIECES], SHEET_PIECES, Piece)}
+        self.composers = read_models(tables.get(SHEET_COMPOSERS, []), SHEET_COMPOSERS, Composer)
+        self.editions = {e.id: e for e in read_models(tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)}
+        self.movements = {m.id: m for m in read_models(tables[SHEET_MOVEMENTS], SHEET_MOVEMENTS, Movement)}
+        self._parts = numbered_models(tables[SHEET_PARTS], SHEET_PARTS, Part)
         self.durations = PieceDurations(
-            _numbered(tables.get(SHEET_DURATIONS, []), SHEET_DURATIONS, Duration), self.pieces.values(),
+            numbered_models(tables.get(SHEET_DURATIONS, []), SHEET_DURATIONS, Duration), self.pieces.values(),
             list(self.editions.values()), self.movements.values(),
         )
         # 這次要寫的時長：比對過、決定要寫的，最後各寫一次（幾個群組連到同一首的不同版本時是同一個時長）
         self._new_durations: Dict[DurationKey, Tuple[PlaceWrite, Optional[int]]] = {}
         self._sections = [
-            (row, record) for row, record in _numbered_records(tables.get(SHEET_SECTIONS, []), SHEET_SECTIONS)
+            (row, record) for row, record in numbered_records(tables.get(SHEET_SECTIONS, []), SHEET_SECTIONS)
             if record["orchestra_type"].strip() == orchestra_type.value and record["instrument"].strip()
         ]
 
@@ -478,7 +364,7 @@ class _PlaceTables:
         parts = self._voice_rows(edition_id, movement_id)
         planned = self._new_durations.get(self.durations.key_at(edition_id, movement_id))
         return CurrentPlace(
-            voices=[(part.instrument_name, _headcount(part)) for _, part in parts],
+            voices=[(part.instrument_name, part_headcount(part)) for _, part in parts],
             duration_seconds=planned[1] if planned else self.durations.at(edition_id, movement_id),
             sections=_club_sections([record for _, record in self._sections], self._orchestra_type),
             filed=[part.instrument_name for _, part in parts if part.drive_file_id.strip()],
@@ -625,11 +511,11 @@ class _PlaceTables:
 
     def _voice_rows(self, edition_id: str, movement_id: str) -> List[Tuple[int, Part]]:
         """一處認得的聲部列與列號"""
-        return _voice_parts(_at(self._parts, edition_id, movement_id))
+        return voice_parts(parts_at(self._parts, edition_id, movement_id))
 
     def _score_row(self, edition_id: str, movement_id: str) -> Optional[Tuple[int, Part]]:
         """一處的總譜列與列號；有幾列時只認排在前面那一列"""
-        return _score_part(_at(self._parts, edition_id, movement_id))
+        return score_part(parts_at(self._parts, edition_id, movement_id))
 
 
 def _log_record(
@@ -1078,16 +964,16 @@ class CatalogService:
         (piece_rows, composer_rows, edition_rows, movement_rows, part_rows, performance_rows, section_rows,
          duration_rows) = tables
         self._misc_folder_id = settings.get(CLUB_SETTING_MISC_FOLDER, "")
-        pieces = _models(piece_rows, SHEET_PIECES, Piece)
-        composers = _models(composer_rows, SHEET_COMPOSERS, Composer)
-        editions = _models(edition_rows, SHEET_EDITIONS, Edition)
+        pieces = read_models(piece_rows, SHEET_PIECES, Piece)
+        composers = read_models(composer_rows, SHEET_COMPOSERS, Composer)
+        editions = read_models(edition_rows, SHEET_EDITIONS, Edition)
         scores_folder_id = settings.get(CLUB_SETTING_SCORES_FOLDER, "")
-        movements = _models(movement_rows, SHEET_MOVEMENTS, Movement)
+        movements = read_models(movement_rows, SHEET_MOVEMENTS, Movement)
         listings = _piece_listings(
             pieces, composers, editions, movements,
-            _numbered(part_rows, SHEET_PARTS, Part), _models(performance_rows, SHEET_PERFORMANCES, Performance),
-            _club_sections(_records(section_rows, SHEET_SECTIONS), orchestra_type), orchestra_type,
-            PieceDurations(_numbered(duration_rows, SHEET_DURATIONS, Duration), pieces, editions, movements),
+            numbered_models(part_rows, SHEET_PARTS, Part), read_models(performance_rows, SHEET_PERFORMANCES, Performance),
+            _club_sections(read_records(section_rows, SHEET_SECTIONS), orchestra_type), orchestra_type,
+            PieceDurations(numbered_models(duration_rows, SHEET_DURATIONS, Duration), pieces, editions, movements),
         )
         return CatalogOverview(
             pieces=pieces,
@@ -1159,26 +1045,26 @@ class CatalogService:
             optional=(SHEET_DURATIONS,),
         )
         piece_rows, composer_rows, edition_rows, movement_rows, part_rows, performance_rows, duration_rows = tables
-        piece = next((p for p in _models(piece_rows, SHEET_PIECES, Piece) if p.id == piece_id), None)
+        piece = next((p for p in read_models(piece_rows, SHEET_PIECES, Piece) if p.id == piece_id), None)
         if piece is None:
             return None
         composer = next(
-            (c for c in _models(composer_rows, SHEET_COMPOSERS, Composer) if c.id and c.id == piece.composer_id), None,
+            (c for c in read_models(composer_rows, SHEET_COMPOSERS, Composer) if c.id and c.id == piece.composer_id), None,
         )
-        editions = [e for e in _models(edition_rows, SHEET_EDITIONS, Edition) if e.piece_id == piece_id]
+        editions = [e for e in read_models(edition_rows, SHEET_EDITIONS, Edition) if e.piece_id == piece_id]
         edition_ids = {e.id for e in editions}
-        movements = [m for m in _models(movement_rows, SHEET_MOVEMENTS, Movement) if m.piece_id == piece_id]
+        movements = [m for m in read_models(movement_rows, SHEET_MOVEMENTS, Movement) if m.piece_id == piece_id]
         durations = PieceDurations(
-            _numbered(duration_rows, SHEET_DURATIONS, Duration), [piece], editions, movements,
+            numbered_models(duration_rows, SHEET_DURATIONS, Duration), [piece], editions, movements,
         )
         return PieceDetail(
             piece=piece,
             composer=composer,
             editions=editions,
             movements=movements,
-            parts=[p for p in _models(part_rows, SHEET_PARTS, Part) if p.edition_id in edition_ids],
+            parts=[p for p in read_models(part_rows, SHEET_PARTS, Part) if p.edition_id in edition_ids],
             performances=[
-                p for p in _models(performance_rows, SHEET_PERFORMANCES, Performance) if p.piece_id == piece_id
+                p for p in read_models(performance_rows, SHEET_PERFORMANCES, Performance) if p.piece_id == piece_id
             ],
             duration_seconds=durations.whole(piece_id),
         )
@@ -1274,11 +1160,11 @@ class CatalogService:
             SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_COMPOSERS,
         )
         return LinkTargets(
-            pieces=_models(piece_rows, SHEET_PIECES, Piece),
-            editions=_models(edition_rows, SHEET_EDITIONS, Edition),
-            movements=_models(movement_rows, SHEET_MOVEMENTS, Movement),
+            pieces=read_models(piece_rows, SHEET_PIECES, Piece),
+            editions=read_models(edition_rows, SHEET_EDITIONS, Edition),
+            movements=read_models(movement_rows, SHEET_MOVEMENTS, Movement),
             voice_names=_used_voice_names(part_rows),
-            composers=_models(composer_rows, SHEET_COMPOSERS, Composer),
+            composers=read_models(composer_rows, SHEET_COMPOSERS, Composer),
         )
 
     def read_place(self, edition_id: str, movement_id: str, orchestra_type: OrchestraType) -> CatalogPlace:
@@ -1419,7 +1305,7 @@ class CatalogService:
             if error.kind is CatalogErrorKind.GONE:
                 return []
             raise
-        entries = _models(tables[SHEET_INSTRUMENTATION_LOG], SHEET_INSTRUMENTATION_LOG, InstrumentationLogEntry)
+        entries = read_models(tables[SHEET_INSTRUMENTATION_LOG], SHEET_INSTRUMENTATION_LOG, InstrumentationLogEntry)
         return revert_rows(entries, edition_id, movement_id, current.voices, current.filed, group_id, group_name)
 
     def section_map(self) -> Dict[OrchestraType, List[SectionMapEntry]]:
@@ -1563,9 +1449,9 @@ class CatalogService:
             CatalogError: 讀不到
         """
         edition_rows, movement_rows, part_rows = self._read_sheets(SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS)
-        editions = {edition.id: edition for edition in _models(edition_rows, SHEET_EDITIONS, Edition)}
-        movements = {movement.id: movement for movement in _models(movement_rows, SHEET_MOVEMENTS, Movement)}
-        parts = _numbered(part_rows, SHEET_PARTS, Part)
+        editions = {edition.id: edition for edition in read_models(edition_rows, SHEET_EDITIONS, Edition)}
+        movements = {movement.id: movement for movement in read_models(movement_rows, SHEET_MOVEMENTS, Movement)}
+        parts = numbered_models(part_rows, SHEET_PARTS, Part)
         claimed = frozenset(part.drive_file_id.strip() for _, part in parts if part.drive_file_id.strip())
         # 版本資料夾的樹：子資料夾以比對鍵認，同名（不分大小寫）的只認先列到的那個（tree_by_key）
         trees: Dict[str, Tuple[Dict[Tuple[str, ...], str], Dict[Tuple[str, ...], List[DriveFile]]]] = {}
@@ -1577,9 +1463,9 @@ class CatalogService:
             if folder_id and folder_id not in trees:
                 trees[folder_id] = tree_by_key(self._folder_tree(folder_id))
             folders, files = trees.get(folder_id, ({}, {}))
-            here = _at(parts, edition_id, movement_id)
-            voices = _voice_parts(here)
-            score = _score_part(here)
+            here = parts_at(parts, edition_id, movement_id)
+            voices = voice_parts(here)
+            score = score_part(here)
             listed = [(part.instrument_name, part) for _, part in voices] + ([(SCORE_VOICE, score[1])] if score else [])
             in_tree = {file.id: file for pdfs in files.values() for file in pdfs}
             registered = []
@@ -1638,17 +1524,17 @@ class CatalogService:
         """
         def plan(batch: CatalogBatch) -> None:
             """登記分譜列，每份檔一列做了的存入紀錄"""
-            parts = _numbered(batch.tables[SHEET_PARTS], SHEET_PARTS, Part)
+            parts = numbered_models(batch.tables[SHEET_PARTS], SHEET_PARTS, Part)
             stamp = now_text()
             added_scores: Set[Tuple[str, str]] = set()
             for record in records:
                 file = record.drive_file
-                here = _at(parts, record.edition_id, record.movement_id)
+                here = parts_at(parts, record.edition_id, record.movement_id)
                 if record.voice == SCORE_VOICE:
-                    target = _score_part(here)
+                    target = score_part(here)
                 else:
                     key = voice_key(record.voice)
-                    target = next((pair for pair in _voice_parts(here) if voice_key(pair[1].instrument_name) == key), None)
+                    target = next((pair for pair in voice_parts(here) if voice_key(pair[1].instrument_name) == key), None)
                 if target is not None:
                     _register_row(batch, target, file)
                 elif record.voice == SCORE_VOICE and (record.edition_id, record.movement_id) not in added_scores:
@@ -1758,7 +1644,7 @@ class CatalogService:
         """
         if SHEET_DEPOSIT_LOG not in self._call(self._sheets.sheet_titles):
             return []
-        return _models(self._read_sheets(SHEET_DEPOSIT_LOG)[0], SHEET_DEPOSIT_LOG, DepositLogEntry)
+        return read_models(self._read_sheets(SHEET_DEPOSIT_LOG)[0], SHEET_DEPOSIT_LOG, DepositLogEntry)
 
     def begin_publish(self, records: Sequence[PublishRecord], operator: str) -> str:
         """以新抽的發譜編號寫幾列發譜紀錄，一個請求寫入，回傳這個發譜編號
@@ -1807,7 +1693,7 @@ class CatalogService:
         if SHEET_PUBLISH_LOG not in self._call(self._sheets.sheet_titles):
             return []
         rows = self._read_sheets(SHEET_PUBLISH_LOG)[0]
-        records = (PublishRecord.from_cells(cells) for cells in _records(rows, SHEET_PUBLISH_LOG))
+        records = (PublishRecord.from_cells(cells) for cells in read_records(rows, SHEET_PUBLISH_LOG))
         return [record for record in records if record is not None]
 
     def revert_reading(self, deposit_id: str, orchestra_type: OrchestraType) -> RevertReading:
@@ -1829,7 +1715,7 @@ class CatalogService:
         titles = self._call(self._sheets.sheet_titles)
         logs = [sheet for sheet in (SHEET_DEPOSIT_LOG, SHEET_INSTRUMENTATION_LOG) if sheet in titles]
         tables = self._read_named(_place_sheets(titles) + logs)
-        entries = _models(tables.get(SHEET_DEPOSIT_LOG, []), SHEET_DEPOSIT_LOG, DepositLogEntry)
+        entries = read_models(tables.get(SHEET_DEPOSIT_LOG, []), SHEET_DEPOSIT_LOG, DepositLogEntry)
         ours = [entry for entry in entries if entry.deposit_id == deposit_id]
         catalog = _PlaceTables(tables, orchestra_type)
         places = {}
@@ -1841,7 +1727,7 @@ class CatalogService:
         for entry in ours:
             if entry.drive_file_id not in revisions and needs_revisions(entry, files.get(entry.drive_file_id)):
                 revisions[entry.drive_file_id] = self._call(lambda: self._drive.list_revisions(entry.drive_file_id))
-        instrumentation = _models(
+        instrumentation = read_models(
             tables.get(SHEET_INSTRUMENTATION_LOG, []), SHEET_INSTRUMENTATION_LOG, InstrumentationLogEntry,
         )
         return RevertReading(entries, files, revisions, places, instrumentation)
@@ -1909,7 +1795,7 @@ class CatalogService:
         """
         def plan(batch: CatalogBatch) -> None:
             """清空撤掉的登記，每份檔一列存入紀錄"""
-            parts = _numbered(batch.tables[SHEET_PARTS], SHEET_PARTS, Part)
+            parts = numbered_models(batch.tables[SHEET_PARTS], SHEET_PARTS, Part)
             revert_id = batch.new_id(SHEET_DEPOSIT_LOG, "deposit_id")
             stamp = now_text()
             for reverted, head in done:
@@ -1992,7 +1878,7 @@ class CatalogService:
             CatalogError: 讀不到
         """
         rows = self._read_sheets(SHEET_MOVEMENTS)[0]
-        count = sum(1 for movement in _models(rows, SHEET_MOVEMENTS, Movement) if movement.piece_id == piece_id)
+        count = sum(1 for movement in read_models(rows, SHEET_MOVEMENTS, Movement) if movement.piece_id == piece_id)
         order = str(count + 1)
         return self.new_rows(SHEET_MOVEMENTS, [{
             "piece_id": piece_id, "movement_number": number or order, "name": name, "sort_order": order,
@@ -2036,10 +1922,10 @@ class CatalogService:
 
         def plan(batch: CatalogBatch) -> None:
             """找列號，放進登記"""
-            parts = _numbered(batch.tables[SHEET_PARTS], SHEET_PARTS, Part)
-            here = _at(parts, pending.edition_id, pending.movement_id)
-            voices = {voice_key(part.instrument_name): (row, part) for row, part in _voice_parts(here)}
-            score = _score_part(here)
+            parts = numbered_models(batch.tables[SHEET_PARTS], SHEET_PARTS, Part)
+            here = parts_at(parts, pending.edition_id, pending.movement_id)
+            voices = {voice_key(part.instrument_name): (row, part) for row, part in voice_parts(here)}
+            score = score_part(here)
             targets = []
             order = max((int(part.sort_order) for _, part in here if part.sort_order.strip().isdigit()), default=0)
             for voice, file in pending.voices.items():
@@ -2116,12 +2002,12 @@ class CatalogService:
 
         def plan(batch: CatalogBatch) -> _FolderFollow:
             """檢查分得出來後放進要改的格子；回傳曲目資料夾要怎麼跟著改名"""
-            numbered = _numbered(batch.tables[SHEET_PIECES], SHEET_PIECES, Piece)
+            numbered = numbered_models(batch.tables[SHEET_PIECES], SHEET_PIECES, Piece)
             row, piece = next(((row, p) for row, p in numbered if p.id == piece_id), (None, None))
             if piece is None:
                 raise CatalogError(CatalogErrorKind.GONE, f"{piece_id} is no longer in sheet {SHEET_PIECES}")
             edited = replace(piece, **{name: str(value) for name, value in values.items()})
-            composers = _models(batch.tables[SHEET_COMPOSERS], SHEET_COMPOSERS, Composer)
+            composers = read_models(batch.tables[SHEET_COMPOSERS], SHEET_COMPOSERS, Composer)
             clash = indistinct_piece(
                 edited.title, composer_name(edited, composers), edited.arranger, edited.distinction,
                 [p for _, p in numbered], composers, exclude_id=piece_id,
@@ -2130,7 +2016,7 @@ class CatalogService:
                 raise _indistinct(clash)
             for name, value in values.items():
                 batch.set(SHEET_PIECES, row, name, value)
-            editions = _models(batch.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)
+            editions = read_models(batch.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)
             folder_ids = [e.drive_folder_id for e in editions if e.piece_id == piece_id and e.drive_folder_id]
             return _FolderFollow(
                 list(dict.fromkeys(folder_ids)), piece_folder_name(piece, composers, batch.locale),
@@ -2198,7 +2084,7 @@ class CatalogService:
 
         def plan(batch: CatalogBatch) -> _FolderFollow:
             """檢查名稱後放進要改的格子；回傳版本資料夾要怎麼跟著改名"""
-            numbered = _numbered(batch.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)
+            numbered = numbered_models(batch.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)
             row, edition = next(((row, e) for row, e in numbered if e.id == edition_id), (None, None))
             if edition is None:
                 raise CatalogError(CatalogErrorKind.GONE, f"{edition_id} is no longer in sheet {SHEET_EDITIONS}")
@@ -2427,10 +2313,10 @@ class CatalogService:
     def _check_new_edition(self, pending: PendingEdition) -> None:
         """讀曲目與版本，檢查新版本與要補的名稱；記下曲名、要不要設為使用中，與真的要補名稱的原本的版本"""
         piece_rows, edition_rows = self._read_sheets(SHEET_PIECES, SHEET_EDITIONS)
-        piece = next((p for p in _models(piece_rows, SHEET_PIECES, Piece) if p.id == pending.piece_id), None)
+        piece = next((p for p in read_models(piece_rows, SHEET_PIECES, Piece) if p.id == pending.piece_id), None)
         if piece is None:
             raise CatalogError(CatalogErrorKind.GONE, f"{pending.piece_id} is no longer in sheet {SHEET_PIECES}")
-        existing = [e for e in _models(edition_rows, SHEET_EDITIONS, Edition) if e.piece_id == pending.piece_id]
+        existing = [e for e in read_models(edition_rows, SHEET_EDITIONS, Edition) if e.piece_id == pending.piece_id]
         pending.named = {e.id: pending.named[e.id] for e in existing if e.id in pending.named}
         names = current_edition_names(existing, pending.named)
         names[NEW_EDITION] = pending.fields.name
@@ -2449,17 +2335,17 @@ class CatalogService:
         composers: List[Composer] = []
         if pending._piece_rows is None:
             piece_rows, composer_rows = self._read_sheets(SHEET_PIECES, SHEET_COMPOSERS)
-            composers = _models(composer_rows, SHEET_COMPOSERS, Composer)
+            composers = read_models(composer_rows, SHEET_COMPOSERS, Composer)
             clash = indistinct_piece(
                 pending.title, composer, pending.arranger, pending.distinction,
-                _models(piece_rows, SHEET_PIECES, Piece), composers,
+                read_models(piece_rows, SHEET_PIECES, Piece), composers,
             )
             if clash is not None:
                 raise _indistinct(clash)
         if composer and not pending.composer_id:
             if pending._composer_rows is None:
                 existing = composer_named(
-                    composer, composers or _models(self._read_sheets(SHEET_COMPOSERS)[0], SHEET_COMPOSERS, Composer),
+                    composer, composers or read_models(self._read_sheets(SHEET_COMPOSERS)[0], SHEET_COMPOSERS, Composer),
                 )
                 if existing is not None:
                     pending.composer_id = existing.id
@@ -2497,14 +2383,14 @@ class CatalogService:
         if not pending.folder_id:
             piece_rows, edition_rows = self._read_sheets(SHEET_PIECES, SHEET_EDITIONS)
             edition = next(
-                (e for e in _models(edition_rows, SHEET_EDITIONS, Edition) if e.id == pending.edition_id), None,
+                (e for e in read_models(edition_rows, SHEET_EDITIONS, Edition) if e.id == pending.edition_id), None,
             )
             if edition is None:
                 raise CatalogError(CatalogErrorKind.GONE, f"{pending.edition_id} is no longer in sheet {SHEET_EDITIONS}")
             if edition.drive_folder_id:
                 pending.folder_id = edition.drive_folder_id
                 return pending.folder_id
-            piece = next((p for p in _models(piece_rows, SHEET_PIECES, Piece) if p.id == edition.piece_id), None)
+            piece = next((p for p in read_models(piece_rows, SHEET_PIECES, Piece) if p.id == edition.piece_id), None)
             if piece is None:
                 raise CatalogError(CatalogErrorKind.GONE, f"{edition.piece_id} is no longer in sheet {SHEET_PIECES}")
             pending.folder_id = self._edition_folder(
@@ -2532,12 +2418,12 @@ class CatalogService:
             SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS,
         )
         piece = next(
-            (p for p in _models(piece_rows, SHEET_PIECES, Piece) if p.id == piece_id), Piece(id=piece_id, title=title),
+            (p for p in read_models(piece_rows, SHEET_PIECES, Piece) if p.id == piece_id), Piece(id=piece_id, title=title),
         )
         scores = self._root_folder(CLUB_SETTING_SCORES_FOLDER, root_folder_id, ids.scores, settings, locale)
         return self._place_edition_folder(
-            scores, root_folder_id, piece, edition, _models(edition_rows, SHEET_EDITIONS, Edition),
-            _models(composer_rows, SHEET_COMPOSERS, Composer), locale, ids,
+            scores, root_folder_id, piece, edition, read_models(edition_rows, SHEET_EDITIONS, Edition),
+            read_models(composer_rows, SHEET_COMPOSERS, Composer), locale, ids,
         )
 
     def _place_edition_folder(
@@ -2824,7 +2710,7 @@ class CatalogService:
         def plan(batch: CatalogBatch) -> None:
             """找列號，放進要刪的列"""
             tables = number_rows(batch, sheets)
-            ids = doomed({sheet: _records(tables[sheet], sheet) for sheet in sheets})
+            ids = doomed({sheet: read_records(tables[sheet], sheet) for sheet in sheets})
             for sheet in sheets:
                 for index, line in enumerate(tables[sheet]):
                     if index > 0 and line and line[0] in ids.get(sheet, set()):
@@ -2858,11 +2744,11 @@ class CatalogService:
         settings, (piece_rows, composer_rows, edition_rows, part_rows, movement_rows), _ = self._club_settings_with(
             SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS, optional=(SHEET_MOVEMENTS,),
         )
-        pieces = _models(piece_rows, SHEET_PIECES, Piece)
-        composers = _models(composer_rows, SHEET_COMPOSERS, Composer)
-        editions = _models(edition_rows, SHEET_EDITIONS, Edition)
-        parts = _models(part_rows, SHEET_PARTS, Part)
-        movements = _models(movement_rows, SHEET_MOVEMENTS, Movement)
+        pieces = read_models(piece_rows, SHEET_PIECES, Piece)
+        composers = read_models(composer_rows, SHEET_COMPOSERS, Composer)
+        editions = read_models(edition_rows, SHEET_EDITIONS, Edition)
+        parts = read_models(part_rows, SHEET_PARTS, Part)
+        movements = read_models(movement_rows, SHEET_MOVEMENTS, Movement)
         known = _used_voice_names(part_rows)
         sources = {e.source_folder_id: e for e in editions if e.source_folder_id}
         songs = []
@@ -2945,16 +2831,16 @@ class CatalogService:
             raise CatalogError(CatalogErrorKind.INDISTINCT, "two songs replace the same edition")
         settings, tables, locale = self._club_settings_with(SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS)
         named = dict(zip((SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS), tables))
-        editions = {e.id: e for e in _models(named[SHEET_EDITIONS], SHEET_EDITIONS, Edition)}
+        editions = {e.id: e for e in read_models(named[SHEET_EDITIONS], SHEET_EDITIONS, Edition)}
         for song in pending.songs:
             if song.replaces:
                 self._replacement_folders(song, editions)
         self._reserve_bulk_ids(pending)
         if any(not song.registered and not song.replaces for song in pending.songs):
             named = self._write_bulk_rows(pending)
-        pieces = {p.id: p for p in _models(named[SHEET_PIECES], SHEET_PIECES, Piece)}
-        editions = {e.id: e for e in _models(named[SHEET_EDITIONS], SHEET_EDITIONS, Edition)}
-        composers = _models(named[SHEET_COMPOSERS], SHEET_COMPOSERS, Composer)
+        pieces = {p.id: p for p in read_models(named[SHEET_PIECES], SHEET_PIECES, Piece)}
+        editions = {e.id: e for e in read_models(named[SHEET_EDITIONS], SHEET_EDITIONS, Edition)}
+        composers = read_models(named[SHEET_COMPOSERS], SHEET_COMPOSERS, Composer)
         total = sum(len(song.remaining) for song in pending.songs)
         copied = 0
         scores = ""
@@ -3143,7 +3029,7 @@ class CatalogService:
         """
         tables = batch.tables
         written = {
-            e.source_folder_id: e for e in _models(tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition) if e.source_folder_id
+            e.source_folder_id: e for e in read_models(tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition) if e.source_folder_id
         }
         registered = []
         new = []
@@ -3156,10 +3042,10 @@ class CatalogService:
                 new.append(song)
         if not new:
             return registered
-        piece_rows = _numbered(tables[SHEET_PIECES], SHEET_PIECES, Piece)
+        piece_rows = numbered_models(tables[SHEET_PIECES], SHEET_PIECES, Piece)
         pieces = [piece for _, piece in piece_rows]
-        composers = _models(tables[SHEET_COMPOSERS], SHEET_COMPOSERS, Composer)
-        edition_rows = _numbered(tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)
+        composers = read_models(tables[SHEET_COMPOSERS], SHEET_COMPOSERS, Composer)
+        edition_rows = numbered_models(tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)
         new_pieces = [song for song in new if not song.edition_of]
         for i, song in enumerate(new_pieces):
             clash = indistinct_piece(song.title, song.composer, song.arranger, song.distinction, pieces, composers)
@@ -3256,8 +3142,8 @@ class CatalogService:
             SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, optional=(SHEET_MOVEMENTS, SHEET_PARTS),
         )
         self._misc_folder_id = settings.get(CLUB_SETTING_MISC_FOLDER, "")
-        editions = _models(edition_rows, SHEET_EDITIONS, Edition)
-        parts = _models(part_rows, SHEET_PARTS, Part)
+        editions = read_models(edition_rows, SHEET_EDITIONS, Edition)
+        parts = read_models(part_rows, SHEET_PARTS, Part)
         folders: Dict[str, DriveFile] = {}
         missing: Set[str] = set()
         scores = self._live_file(settings[CLUB_SETTING_SCORES_FOLDER]) if settings.get(CLUB_SETTING_SCORES_FOLDER) else None
@@ -3289,8 +3175,8 @@ class CatalogService:
         for edition in editions:
             if edition.id in split and edition.drive_folder_id in folders:
                 tree(edition.drive_folder_id)
-        pieces = _models(piece_rows, SHEET_PIECES, Piece)
-        composers = _models(composer_rows, SHEET_COMPOSERS, Composer)
+        pieces = read_models(piece_rows, SHEET_PIECES, Piece)
+        composers = read_models(composer_rows, SHEET_COMPOSERS, Composer)
         drive = DriveState(
             root_folder_id, scores.id if scores is not None else "",
             scores.name if scores is not None else t_in(locale, _ROOT_FOLDER_NAMES[CLUB_SETTING_SCORES_FOLDER]),
@@ -3302,7 +3188,7 @@ class CatalogService:
             if not self._children(folder_id)
         ))
         plan = reorganize_plan(
-            drive, locale, pieces, composers, editions, _models(movement_rows, SHEET_MOVEMENTS, Movement), parts,
+            drive, locale, pieces, composers, editions, read_models(movement_rows, SHEET_MOVEMENTS, Movement), parts,
         )
         listed = [step.folder_id for card in plan.cards for step in card.folders]
         listed += [folder.folder_id for folder in plan.loose]
@@ -3394,9 +3280,9 @@ class CatalogService:
         piece_id = self.tag_folder_as_piece(pending._places[folder_id])
         if folder_id not in pending._names:
             piece_rows, composer_rows = self._read_sheets(SHEET_PIECES, SHEET_COMPOSERS)
-            piece = next(p for p in _models(piece_rows, SHEET_PIECES, Piece) if p.id == piece_id)
+            piece = next(p for p in read_models(piece_rows, SHEET_PIECES, Piece) if p.id == piece_id)
             pending._names[folder_id] = piece_folder_name(
-                piece, _models(composer_rows, SHEET_COMPOSERS, Composer), pending.plan.locale,
+                piece, read_models(composer_rows, SHEET_COMPOSERS, Composer), pending.plan.locale,
             )
         self._relocate(folder_id, parents, self._reorganize_scores(pending), pending._names[folder_id])
 

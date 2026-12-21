@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-譜庫視窗曲目清單的編制寫法與搜尋
+譜庫視窗曲目清單的編制寫法、上次演出與搜尋
 
-清單的每一列（core/catalog_models.py 的 PieceListing）由譜庫服務讀總覽時組好；這裡只決定怎麼寫出編制與怎麼比對搜尋。
+清單的每一列（core/catalog_models.py 的 PieceListing）由譜庫服務讀總覽時組好；這裡決定怎麼寫出編制、哪天是上次演出與怎麼比對搜尋。
 編制依樂器表的順序寫成「曲笛×2、琵琶、二胡 I×6-8」（人數沒填或是 1 時只寫聲部），沒有樂器表時寫曲目工作表的編制欄；
 完整的編制依聲部組分行（「吹管｜曲笛×2 笙」），聲部組依在樂器表裡第一次出現的順序。
 搜尋比對曲名、顯示文字、作曲家（簡稱與全名）、編曲者與區別，不看前後空白與大小寫；空白的搜尋全部符合。
@@ -13,9 +13,10 @@
     cell = instrumentation_text(listing)           # 「曲笛×2、琵琶、二胡 I×6-8」
     tip = instrumentation_by_section(listing)      # 「吹管｜曲笛×2\\n彈撥｜琵琶\\n拉弦｜二胡 I×6-8」
 """
-from typing import Dict, List
+from typing import Dict, Iterable, List
 
-from core.catalog_models import ListedVoice, PieceListing
+from core.catalog_constants import PerformanceStatus
+from core.catalog_models import ListedVoice, Performance, PieceListing
 from core.locale import t
 from core.sections import section_label
 
@@ -54,3 +55,13 @@ def listing_matches(listing: PieceListing, query: str) -> bool:
     piece = listing.piece
     fields = (piece.title, listing.text, listing.composer, listing.composer_full, piece.arranger, piece.distinction)
     return any(wanted in text.casefold() for text in fields)
+
+
+def last_performed(performances: Iterable[Performance]) -> Dict[str, str]:
+    """每首曲目上次演出的日期（曲目 ID → 日期）：狀態為已演出、有日期的演出紀錄裡最晚的；沒有演出過的不在裡面"""
+    dates: Dict[str, str] = {}
+    for performance in performances:
+        date = performance.performance_date.strip()
+        if performance.status.strip() == PerformanceStatus.PERFORMED.value and date:
+            dates[performance.piece_id] = max(dates.get(performance.piece_id, ""), date)
+    return dates
