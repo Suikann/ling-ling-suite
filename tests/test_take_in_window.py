@@ -14,9 +14,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtWidgets import QApplication, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTextEdit
+from PySide6.QtWidgets import (
+    QApplication, QFormLayout, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTabWidget, QTextEdit, QWidget,
+)
 
-from core.catalog_constants import SHEET_OVERVIEW, SHEET_PIECES
+from core.catalog_constants import SHEET_COMPOSERS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_take_in import AddedKind, AddedRow, BlockedPage, PageSpot, TakeInReport, TakenCell, UnreadCell
 from core.locale import t
@@ -25,9 +27,11 @@ from services.catalog_service import CatalogService
 from test_catalog_link import records
 from test_catalog_overview_page import COLUMNS
 from test_catalog_refresh_window import RefreshWindowTestCase
+from test_catalog_service import add_row
 from test_catalog_window import WritesTestCase, wait_until
 from tests.test_main_window import answering_prompts, opening
 from ui.catalog_error_bar import CatalogErrorBar
+from ui.instrumentation_table import InstrumentationTable
 from ui.take_in_bar import TakeInBar, TakeInDialog, notice_text
 
 
@@ -149,6 +153,68 @@ class TestCatalogWindow(WritesTestCase):
         wait_until(lambda: records(self.google, SHEET_PIECES)[0]["title"] == "春江")
         self.idle()
         self.assertEqual(records(self.google, SHEET_PIECES)[0]["notes"], "適合迎新")
+
+    def edit(self, tab: int, label: str, index: int = 0) -> QWidget:
+        """下方第 tab 個頁籤裡，標籤是 label 的第 index 個欄位"""
+        found = []
+        for form in self.window.findChild(QTabWidget).widget(tab).findChildren(QFormLayout):
+            for row in range(form.rowCount()):
+                name, field = form.itemAt(row, QFormLayout.LabelRole), form.itemAt(row, QFormLayout.FieldRole)
+                if name is not None and name.widget() is not None and name.widget().text() == label:
+                    found.append(field.widget())
+        return found[index]
+
+    def test_what_was_typed_and_not_saved_stays_when_the_open_piece_is_taken_in(self):
+        self.open_piece(self.window)
+        self.edit(0, t("catalog.piece.name")).setText("春江")
+        self.edit(0, t("catalog.piece.composer")).setEditText("任光")
+        self.edit(4, t("catalog.edition.publisher")).setText("甲出版社")
+        type_on_page(self.google, "難度", "4")
+        type_on_page(self.google, "作曲家", "黃貽鈞")
+        type_on_page(self.google, "版本備註", "有弓法")
+        self.refresh()
+        self.assertEqual(self.edit(0, t("catalog.piece.difficulty")).text(), "4")
+        self.assertEqual(self.edit(4, t("catalog.edition.notes")).text(), "有弓法")
+        self.assertEqual(self.edit(0, t("catalog.piece.name")).text(), "春江")
+        self.assertEqual(self.edit(0, t("catalog.piece.composer")).currentText(), "任光")
+        self.assertEqual(self.edit(4, t("catalog.edition.publisher")).text(), "甲出版社")
+        self.button(self.window.findChild(QTabWidget).widget(0), t("catalog.save")).click()
+        wait_until(lambda: records(self.google, SHEET_PIECES)[0]["title"] == "春江")
+        self.idle()
+        piece = records(self.google, SHEET_PIECES)[0]
+        names = {composer["id"]: composer["name"] for composer in records(self.google, SHEET_COMPOSERS)}
+        self.assertEqual((names[piece["composer_id"]], piece["difficulty_level"]), ("任光", "4"))
+
+    def test_a_composer_taken_in_shows_in_a_form_nobody_typed_in(self):
+        self.open_piece(self.window)
+        type_on_page(self.google, "作曲家", "任光")
+        self.refresh()
+        self.assertEqual(self.edit(0, t("catalog.piece.composer")).currentText(), "任光")
+
+    def test_an_unsaved_headcount_on_the_edition_page_stays(self):
+        add_row(self.google, SHEET_PARTS, id="t1", edition_id="e1", instrument_name="琵琶", headcount_min="1")
+        editor = self.open_piece(self.window).widget(1).findChild(InstrumentationTable)
+        wait_until(lambda: editor.isEnabled())
+        table = next(table for table in editor.findChildren(QTableWidget) if table.objectName() != "score_row")
+        table.cellWidget(0, editor.column("minimum")).setValue(3)
+        type_on_page(self.google, "難度", "4")
+        self.refresh()
+        self.assertEqual(self.edit(0, t("catalog.piece.difficulty")).text(), "4")
+        self.button(self.window.findChild(QTabWidget).widget(1), t("catalog.save")).click()
+        wait_until(lambda: records(self.google, SHEET_PARTS)[0]["headcount_min"] == "3")
+
+    def test_the_field_being_typed_in_keeps_the_focus_and_the_cursor(self):
+        self.open_piece(self.window)
+        self.window.activateWindow()
+        title = self.edit(0, t("catalog.piece.name"))
+        title.setText("春江月夜")
+        title.setFocus()
+        title.setCursorPosition(2)
+        type_on_page(self.google, "難度", "4")
+        self.refresh()
+        title = self.edit(0, t("catalog.piece.name"))
+        self.assertIs(self.window.focusWidget(), title)
+        self.assertEqual(title.cursorPosition(), 2)
 
     def test_view_opens_the_spreadsheet(self):
         opened = []
