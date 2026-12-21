@@ -165,23 +165,37 @@ class TestNewPageRequests(unittest.TestCase):
         frozen = self.of_kind(self.sent, "updateSheetProperties")[0]["properties"]["gridProperties"]
         self.assertEqual(frozen, {"frozenRowCount": 1, "frozenColumnCount": 2})
 
-    def test_blank_cells_to_fill_are_yellow_and_missing_parts_stand_out(self):
-        rules = {
-            rule["rule"]["ranges"][0]["startColumnIndex"]: rule["rule"]["booleanRule"]
-            for rule in self.of_kind(self.sent, "addConditionalFormatRule")
-        }
-        self.assertEqual(sorted(rules), [2, 6, 7, 8, 10])
-        formula = rules[2]["condition"]["values"][0]["userEnteredValue"]
-        self.assertEqual(formula, "=AND(LEN($A2)>0,LEN(TRIM(C2))=0)")
-        self.assertIn("backgroundColor", rules[2]["format"])
-        self.assertEqual(rules[10]["condition"]["values"][0]["userEnteredValue"],
-                         '=OR(LEFT($K2,1)="缺",LEFT($K2,7)="Missing")')
-        self.assertTrue(rules[10]["format"]["textFormat"]["bold"])
+    def rules(self, column: int) -> list:
+        """一欄的條件格式（公式，格式），先看的在前"""
+        return [
+            (rule["rule"]["booleanRule"]["condition"]["values"][0]["userEnteredValue"], rule["rule"]["booleanRule"]["format"])
+            for rule in reversed(self.of_kind(self.sent, "addConditionalFormatRule"))
+            if rule["rule"]["ranges"] == [self.body(column)] and rule["index"] == 0
+        ]
 
-    def test_computed_columns_are_grey_without_a_warning_and_only_the_header_warns(self):
-        grey = [r["range"]["startColumnIndex"] for r in self.of_kind(self.sent, "repeatCell")
-                if "foregroundColor" in r["cell"]["userEnteredFormat"].get("textFormat", {}) and r["range"]["startRowIndex"] == 1]
-        self.assertEqual(grey, [9, 10, 12])
+    def test_blank_cells_to_fill_are_yellow(self):
+        self.assertEqual([column for column in range(15) if self.rules(column)], [0, 2, 6, 7, 8, 9, 10, 12])
+        (formula, look), = self.rules(2)
+        self.assertEqual(formula, "=AND(LEN($A2)>0,LEN(TRIM(C2))=0)")
+        self.assertIn("backgroundColor", look)
+        # 曲名必填：填了別的而它空白時標出來
+        (required, title), = self.rules(0)
+        self.assertEqual((required, title), ("=AND(LEN(TRIM(A2))=0,COUNTA($A2:$O2)>0)", look))
+
+    def test_computed_columns_are_grey_by_rule_and_missing_parts_stand_out(self):
+        # 固定的底色在表格變長時會被 Google 重設，之後加的列就不灰了
+        fixed = [r["range"] for r in self.of_kind(self.sent, "repeatCell")
+                 if "backgroundColor" in r["fields"] and r["range"]["startRowIndex"] > 0]
+        self.assertEqual(fixed, [])
+        grey = self.rules(9)[0]
+        self.assertEqual((grey, self.rules(12)), (("=LEN($A2)>0", grey[1]), [grey]))
+        alert, behind = self.rules(10)
+        self.assertEqual((alert[0], behind), ('=OR(LEFT($K2,1)="缺",LEFT($K2,7)="Missing")', grey))
+        self.assertTrue(alert[1]["textFormat"]["bold"])
+        # 先成立的那一條也帶著灰底，不靠兩條一起套用
+        self.assertEqual(alert[1]["backgroundColor"], grey[1]["backgroundColor"])
+
+    def test_only_the_header_warns(self):
         protected = [p["protectedRange"] for p in self.of_kind(self.sent, "addProtectedRange")
                      if p["protectedRange"]["range"]["sheetId"] == 2]
         self.assertEqual(
@@ -474,15 +488,14 @@ class TestSheetsRequests(unittest.TestCase):
         self.assertEqual([request["repeatCell"]["fields"] for request in (red, plain)], ["userEnteredFormat.backgroundColor"] * 2)
         self.assertIn("deleteDimension", moved)
 
-    def test_inserted_rows_do_not_take_over_a_red_background_but_keep_the_grey_of_computed_columns(self):
+    def test_inserted_rows_do_not_take_over_a_red_background(self):
         http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 5, "title": "曲目總覽"}}]}), ok({})])
         GoogleSheets("sheet-1", http=http).write_cells(SheetWrite([], inserts=[("曲目總覽", 3, [["甲"], ["乙"]])]))
         insert, *resets, _ = sent_body(http, 1)["requests"]
         self.assertIn("insertDimension", insert)
         ranges = [reset["repeatCell"]["range"] for reset in resets]
         self.assertEqual({(r["startRowIndex"], r["endRowIndex"]) for r in ranges}, {(3, 5)})
-        # 編制、缺譜（J、K）與上次演出（M）是算出來的，灰底留著
-        self.assertEqual([(r["startColumnIndex"], r["endColumnIndex"]) for r in ranges], [(0, 9), (11, 12), (13, 15)])
+        self.assertEqual([(r["startColumnIndex"], r["endColumnIndex"]) for r in ranges], [(0, 15)])
         self.assertTrue(all(reset["repeatCell"]["cell"] == {"userEnteredFormat": {}} for reset in resets))
 
     def test_page_rows_are_inserted_deleted_and_added_to_the_table_with_their_links(self):

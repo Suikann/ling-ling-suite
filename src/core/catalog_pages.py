@@ -94,6 +94,7 @@ class PageColumn:
         computed: 泠靈算好的：灰底，在這裡打的字由泠靈下次寫入時改回來
         linked: 值是連結（LinkedText），文字與連結一起讀寫
         needed: 空白時標淡黃底，看得出還沒填
+        required: 沒有它整列都不收；填了別的欄而它空白時標淡黃底
         centered: 內容置中
         menu: 選單取自哪張工作表的哪一欄（工作表名稱，欄位字母），選單以外的字也填得進去；沒有選單時為 None
         choices: 固定的選項（中文、英文），選單以外的字也填得進去；沒有時為空的
@@ -106,6 +107,7 @@ class PageColumn:
     computed: bool = False
     linked: bool = False
     needed: bool = False
+    required: bool = False
     centered: bool = False
     menu: Optional[Tuple[str, str]] = None
     choices: Tuple[Tuple[str, str], ...] = ()
@@ -362,17 +364,17 @@ _PIECE_MENU = (SHEET_MENU, "B")
 _ID = PageColumn(ID_COLUMN, ("編號", "ID"), 60)
 
 OVERVIEW = Page(SHEET_OVERVIEW, (
-    PageColumn("title", ("曲名", "Title"), 150, ("必填", "Required")),
+    PageColumn("title", ("曲名", "Title"), 150, ("必填", "Required"), required=True),
     _ID,
     PageColumn(
-        "composer", ("作曲家", "Composer"), 90, ("可直接填新的名稱", "New names can be typed in"), needed=True,
+        "composer", ("作曲家", "Composer"), 120, ("可直接填新的名稱", "New names can be typed in"), needed=True,
         menu=(SHEET_COMPOSERS, "B"),
     ),
     PageColumn("arranger", ("編曲", "Arranger"), 80, ("原創作品留空", "Leave blank for original works")),
     PageColumn("distinction", ("區別", "Distinction"), 80, ("同名時才需要", "Only needed for namesakes")),
     PageColumn("label", ("版本", "Edition"), 100, _SOLE_EDITION_NOTE),
     PageColumn("genre", ("曲種", "Genre"), 70, needed=True),
-    PageColumn("level", ("難度", "Difficulty"), 60, needed=True, centered=True),
+    PageColumn("level", ("難度", "Difficulty"), 80, needed=True, centered=True),
     PageColumn(
         "duration", ("時長", "Duration"), 70,
         ("分:秒，例如 12:30；只寫 12 是 12 分鐘", "min:sec, e.g. 12:30; 12 alone means 12 minutes"), needed=True, centered=True,
@@ -388,11 +390,11 @@ OVERVIEW = Page(SHEET_OVERVIEW, (
 ), _overview_rows, ("title", "composer", "arranger", "distinction", "label"), "title")
 
 PARTS_PAGE = Page(SHEET_PARTS_PAGE, (
-    PageColumn("piece", ("曲名", "Title"), 190, ("必填", "Required"), menu=_PIECE_MENU),
+    PageColumn("piece", ("曲名", "Title"), 190, ("必填", "Required"), required=True, menu=_PIECE_MENU),
     _ID,
     PageColumn("label", ("版本", "Edition"), 100, _SOLE_EDITION_NOTE),
     PageColumn("movement", ("樂章", "Movement"), 90, ("整首的留空", "Leave blank for the whole piece")),
-    PageColumn("voice", ("聲部", "Voice"), 110, ("必填，一個聲部一列，例如琵琶", "Required; one row per voice, e.g. Pipa")),
+    PageColumn("voice", ("聲部", "Voice"), 110, ("必填，一個聲部一列，例如琵琶", "Required; one row per voice, e.g. Pipa"), required=True),
     PageColumn(
         "headcount", ("人數", "Players"), 70, ("6、6-8、2↑，可有可無寫 0-1", "6, 6-8 or 2↑; 0-1 if optional"), centered=True,
     ),
@@ -408,7 +410,7 @@ PERFORMANCES_PAGE = Page(SHEET_PERFORMANCES_PAGE, (
         "date", ("日期", "Date"), 110, ("年-月-日，例如 2026-12-11", "year-month-day, e.g. 2026-12-11"), centered=True,
     ),
     _ID,
-    PageColumn("piece", ("曲名", "Title"), 190, ("必填", "Required"), menu=_PIECE_MENU),
+    PageColumn("piece", ("曲名", "Title"), 190, ("必填", "Required"), required=True, menu=_PIECE_MENU),
     PageColumn("label", ("版本", "Edition"), 100, _SOLE_EDITION_NOTE),
     PageColumn("venue", ("場地", "Venue"), 130),
     PageColumn("conductor", ("指揮", "Conductor"), 110),

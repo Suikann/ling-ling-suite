@@ -86,9 +86,9 @@ def write_requests(
         insert = _dimension("insertDimension", sheet_ids[sheet], after, len(rows))
         # 承上一列的格式；第一列資料的上面是欄名列，改承下一列的
         insert["insertDimension"]["inheritFromBefore"] = after > 1
-        plain = [
-            _background(_grid(sheet_ids[sheet], after, after + len(rows), start, end), None) for start, end in _typed_columns(sheet)
-        ]
+        # 旁邊那一列標了紅底時不跟著紅
+        width = _page_width(sheet)
+        plain = [_background(_grid(sheet_ids[sheet], after, after + len(rows), 0, width), None)] if width else []
         moves.append(((sheet_ids[sheet], -after, 1), [insert, *plain, _put(sheet_ids[sheet], after, 0, rows)]))
     for _, move in sorted(moves, key=lambda pair: pair[0]):
         requests += move
@@ -100,21 +100,9 @@ def write_requests(
     return requests
 
 
-def _typed_columns(sheet: str) -> List[Tuple[int, int]]:
-    """一頁裡沒有固定底色的欄（算出來的欄是灰底），相連的合成一段（從 0 起算，不含結束）；不是給人看的頁時為空
-
-    插入的列承襲旁邊那列的格式，那一列標了紅底時，這幾欄要恢復。
-    """
-    columns = next((page.columns for page in PAGES if page.title == sheet), ())
-    spans: List[Tuple[int, int]] = []
-    for index, column in enumerate(columns):
-        if column.computed:
-            continue
-        if spans and spans[-1][1] == index:
-            spans[-1] = (spans[-1][0], index + 1)
-        else:
-            spans.append((index, index + 1))
-    return spans
+def _page_width(sheet: str) -> int:
+    """一頁有幾欄；不是給人看的頁時為 0"""
+    return next((len(page.columns) for page in PAGES if page.title == sheet), 0)
 
 
 def _background(grid: dict, color: Optional[dict]) -> dict:
@@ -185,7 +173,7 @@ def page_requests(sheet_id: int, new_page: NewPage) -> List[dict]:
     if new_page.rows:
         requests.append(_put(sheet_id, 1, 0, new_page.rows))
     for index, column in enumerate(columns):
-        requests += _column_requests(sheet_id, index, column, hidden=index == 1)
+        requests += _column_requests(sheet_id, index, column, count, hidden=index == 1)
     requests += [
         {"addProtectedRange": {"protectedRange": {
             "range": _grid(sheet_id, 0, 1, 0, count), "description": _HEADER_WARNING, "warningOnly": True,
@@ -237,8 +225,18 @@ def _source_menus(sheet_id: int, columns: Sequence[PageColumn]) -> List[dict]:
     ]
 
 
-def _column_requests(sheet_id: int, index: int, column: PageColumn, hidden: bool) -> List[dict]:
-    """一欄的寬度與呈現：置中、算出來的灰底灰字、空白時淡黃底、警示的橘色粗體"""
+def _column_requests(sheet_id: int, index: int, column: PageColumn, count: int, hidden: bool) -> List[dict]:
+    """一欄的寬度與呈現：置中、算出來的灰底灰字、空白時淡黃底、警示的橘色粗體
+
+    底色都用條件格式：固定的底色在表格變長時會被 Google 重設，之後加的列就沒有了。
+
+    Args:
+        sheet_id: 頁的 sheetId
+        index: 第幾欄（從 0 起算）
+        column: 這一欄
+        count: 這一頁有幾欄
+        hidden: 是不是藏起來的
+    """
     body = _grid(sheet_id, 1, None, index, index + 1)
     here, key = f"{column_letter(index)}2", "$A2"
     requests = [{"updateDimensionProperties": {
@@ -249,16 +247,22 @@ def _column_requests(sheet_id: int, index: int, column: PageColumn, hidden: bool
         requests.append(_style(body, {"horizontalAlignment": "CENTER"}, "horizontalAlignment"))
     if column.computed:
         # 不設編輯警告：整欄設了之後，在瀏覽器裡排序與插入列都會跳出警告
-        requests.append(_style(
-            body, {"backgroundColor": _COMPUTED_BACKGROUND, "textFormat": {"foregroundColor": _COMPUTED_TEXT}},
-            "backgroundColor", "textFormat.foregroundColor",
-        ))
+        requests.append(_rule(body, f"=LEN({key})>0", {
+            "backgroundColor": _COMPUTED_BACKGROUND, "textFormat": {"foregroundColor": _COMPUTED_TEXT},
+        }))
     if column.needed:
         # 只在主要那一欄有內容的列生效，填了立刻恢復
         requests.append(_rule(body, f"=AND(LEN({key})>0,LEN(TRIM({here}))=0)", {"backgroundColor": _NEEDED_BACKGROUND}))
+    if column.required:
+        last = column_letter(count - 1)
+        requests.append(_rule(
+            body, f"=AND(LEN(TRIM({here}))=0,COUNTA($A2:${last}2)>0)", {"backgroundColor": _NEEDED_BACKGROUND},
+        ))
     if column.alerts:
+        # 後加的規則先看；帶著灰底，不靠兩條規則一起套用
+        plain = {"backgroundColor": _COMPUTED_BACKGROUND} if column.computed else {}
         starts = ",".join(f'LEFT(${here},{len(alert)})="{alert}"' for alert in column.alerts)
-        requests.append(_rule(body, f"=OR({starts})", {"textFormat": {"bold": True, "foregroundColor": _ALERT_TEXT}}))
+        requests.append(_rule(body, f"=OR({starts})", {**plain, "textFormat": {"bold": True, "foregroundColor": _ALERT_TEXT}}))
     return requests
 
 
