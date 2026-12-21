@@ -62,6 +62,6 @@ python -m pytest tests/ -v      # 執行測試
 
 Name branches without digits: the pre-commit hook refuses commits on a branch whose name has one.
 
-A ticket cut from a spec (a sub-issue) is built on the spec's branch and gets no PR of its own. Before the first commit, read the spec's comments for a line `Spec branch: <name>`: switch to that branch, or when none exists, create it with `git fetch origin develop && git switch -c <name> origin/develop` and post that line as a comment on the spec. Once the ticket's work is committed and pushed, comment on the ticket naming the branch and its commits, then close the ticket. When every ticket under the spec is closed, open one PR for the whole spec with `Closes #<spec>` in its body.
+A ticket cut from a spec (a sub-issue) is built on the spec's branch and gets no PR of its own. Before the first commit, read the spec's comments for a line `Spec branch: <name>`: switch to that branch, or when none exists, create it with `git fetch origin develop && git switch -c <name> origin/develop` and post that line as a comment on the spec. Once the ticket's work is reviewed and every commit, review fixes included, is pushed, comment on the ticket naming the branch and its commits, then close the ticket. When every ticket under the spec is closed, open one PR for the whole spec with `Closes #<spec>` in its body.
 
 <!-- /lingling:git-workflow -->

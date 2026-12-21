@@ -1,4 +1,4 @@
-# simplified_only_chars.txt — 由 generate_charsets.py 從 OpenCC 字典生成（ADR-0010）。
+# simplified_only_chars.txt — 由 generate_charsets.py 從 OpenCC 字典生成（依據 ADR-0039 第 2 點；生成腳本不在本 repo）。
 # 每行一個簡體字（繁體不存在的字形）。請勿手改、改 OpenCC 後重跑腳本。
 # 公式：(STCharacters 鍵 − STCharacters 值) − TWVariants 值。
 㐷
