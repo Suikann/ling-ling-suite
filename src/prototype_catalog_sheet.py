@@ -9,10 +9,12 @@ PROTOTYPE（拋棄式，只留在 prototype/catalog-sheet-pages 分支，不進 
 
     python src/prototype_catalog_sheet.py login    # 開瀏覽器，由你選帳號
     python src/prototype_catalog_sheet.py build    # 建三個版面方向與一份試打用的試算表，印出網址
-    python src/prototype_catalog_sheet.py rebuild B  # 只重建一個方向（A、B、C、試打）
+    python src/prototype_catalog_sheet.py rebuild B  # 只重建一個方向（A、B、C、試打、試打二）
     python src/prototype_catalog_sheet.py probe    # 以 API 試每一項，印出結果
     python src/prototype_catalog_sheet.py probe-rows  # 同上，試排序、插入與複製
+    python src/prototype_catalog_sheet.py probe-table # 同上，試方向 C 的內建表格
     python src/prototype_catalog_sheet.py check    # 在瀏覽器試打之後，讀回來看 Google 存成什麼
+    python src/prototype_catalog_sheet.py check-table # 讀回第二輪試打（內建表格）
     python src/prototype_catalog_sheet.py links    # 再印一次網址
     python src/prototype_catalog_sheet.py clean    # 整個資料夾丟進垃圾桶，刪掉這筆登入
 """
@@ -377,7 +379,7 @@ def page(sheet: int, cols: List[Col], rows: List[dict], direction: str, key: str
             out.append(style(rng, {"backgroundColor": GRAY_BG, "textFormat": {"foregroundColor": GRAY_FG}},
                              "backgroundColor,textFormat.foregroundColor"))
             out.append(warn(rng, "泠靈算好的，在這裡改會被改回來"))
-        if c.menu and not (direction == "C" and c.menu == "status"):
+        if c.menu and direction != "C":
             out.append({"setDataValidation": {"range": rng, "rule": menu_rule(c.menu, direction)}})
         if c.need:
             here = f"{letter(i)}{first}"
@@ -401,7 +403,8 @@ def page(sheet: int, cols: List[Col], rows: List[dict], direction: str, key: str
     if direction == "C":
         columns = []
         for i, c in enumerate(cols):
-            column = {"columnIndex": i, "columnName": c.name, "columnType": "TEXT"}
+            # 不指定欄型：TEXT 欄不能設選單，DROPDOWN 欄只收固定清單、不能取自別張工作表
+            column = {"columnIndex": i, "columnName": c.name}
             if c.menu == "status":
                 condition = {k: v for k, v in menu_rule("status", "C").items() if k == "condition"}
                 column.update(columnType="DROPDOWN", dataValidationRule=condition)
@@ -412,6 +415,8 @@ def page(sheet: int, cols: List[Col], rows: List[dict], direction: str, key: str
             "rowsProperties": {"headerColorStyle": {"rgbColor": HEADER_BG},
                                "firstBandColorStyle": {"rgbColor": rgb("#ffffff")},
                                "secondBandColorStyle": {"rgbColor": rgb("#f3f6fa")}}}}})
+        out += [{"setDataValidation": {"range": grid(sheet, head, None, i, i + 1), "rule": menu_rule(c.menu, direction)}}
+                for i, c in enumerate(cols) if c.menu and c.menu != "status"]
     else:
         out.append({"setBasicFilter": {"filter": {"range": grid(sheet, head - 1, None, 0, n)}}})
     return out
@@ -503,8 +508,16 @@ def book(g: Google, state: dict, direction: str, title: str) -> str:
     reqs.append(put(ids["作曲家"], 1, 0, [[f"c{i + 1}", c] for i, c in enumerate(COMPOSERS)]))
     reqs.append(put(ids["社團設定"], 1, 0, [["發譜平台", "華夏國樂社"]]))
     reqs.append(put(ids["選單"], 0, 0, [["曲目"]] + [[piece_label(p)] for p in PIECES]))
+    # C：編號藏在主要那一欄後面，框選看得到的欄來排序時會一起動
+    after = lambda cols: [k for k in cols if k != "id"][:1] + ["id"] + [k for k in cols if k != "id"][1:]  # noqa: E731
     pick = lambda cols, order: [cols[k] for k in (order or list(cols))]  # noqa: E731
     b = direction == "B"
+    if direction == "C":
+        reqs += page(ids["曲目總覽"], pick(OVERVIEW, after(ORDER_A)), overview_rows(state), direction, "title")
+        reqs += page(ids["編制與分譜"], pick(PARTS, after(PARTS)), parts_rows(state), direction, "piece")
+        reqs += page(ids["演出"], pick(PLAYS, after(PLAYS)), play_rows(state), direction, "date")
+        g.batch(sid, reqs)
+        return sid
     reqs += page(ids["曲目總覽"], pick(OVERVIEW, ORDER_B if b else ORDER_A), overview_rows(state), direction, "title")
     reqs += page(ids["編制與分譜"], pick(PARTS, PARTS_B if b else None), parts_rows(state), direction, "piece")
     reqs += page(ids["演出"], pick(PLAYS, PLAYS_B if b else None), play_rows(state), direction, "date")
@@ -559,6 +572,59 @@ def try_book(g: Google, state: dict) -> str:
     return sid
 
 
+TABLE_STEPS = [
+    ("到「曲目總覽」頁，按欄名「曲名」旁的箭頭，由 A 到 Z 排序", "跳出警告？"),
+    ("在第 6 列上方插入一列，曲名打「插入的」，時長打 12:30", "跳出警告？"),
+    ("對第 3 列的列號按右鍵複製，貼到表格最後一列的下一列，曲名改成「複製的」", "跳出警告？"),
+    ("在表格下面第一個空白列，曲名打「加在最後」，時長打 6-8", "跳出警告？"),
+    ("「加在最後」那列的作曲家，從選單挑一位", "看得到選單？"),
+    ("「插入的」那列的作曲家，打選單沒有的「新作曲家」", "填得進去？"),
+    ("在任一格「缺譜」打字", "跳出警告？"),
+    ("點任一格「開啟資料夾」", "開得起來？"),
+    ("到「演出」頁，把一列的狀態改打「改期」", "填得進去？"),
+]
+
+
+def table_try_book(g: Google, state: dict) -> str:
+    """第二輪試打：方向 C 的整份假譜庫目錄，最前面加一頁步驟"""
+    sid = book(g, state, "C", "原型 試打第二輪（表格）")
+    answer = {"condition": {"type": "ONE_OF_LIST", "values": [{"userEnteredValue": v} for v in ("有／可以", "沒有／不行")]},
+              "strict": False, "showCustomUi": True}
+    n = len(TABLE_STEPS) + 1
+    g.batch(sid, [
+        {"addSheet": {"properties": {"sheetId": 99, "title": "步驟（從這裡開始）", "index": 0, "tabColor": rgb("#b45309"),
+                                     "gridProperties": {"rowCount": n + 2, "columnCount": 4, "frozenRowCount": 1}}}},
+        put(99, 0, 0, [["", "照順序做", "要回答的", "答案"]] + [[str(i), *step, ""] for i, step in enumerate(TABLE_STEPS, 1)]),
+        style(grid(99, 0, 1, 0, 4), {"textFormat": {"bold": True}}, "textFormat"),
+        style(grid(99, 1, n, 3, 4), {"backgroundColor": rgb("#e6f4ea")}, "backgroundColor"),
+        style(grid(99, 0, n, 0, 4), {"wrapStrategy": "WRAP", "verticalAlignment": "MIDDLE"}, "wrapStrategy,verticalAlignment"),
+        {"setDataValidation": {"range": grid(99, 1, n, 3, 4), "rule": answer}},
+        *[{"updateDimensionProperties": {"range": {"sheetId": 99, "dimension": "COLUMNS", "startIndex": i, "endIndex": i + 1},
+                                         "properties": {"pixelSize": w}, "fields": "pixelSize"}} for i, w in enumerate((40, 460, 120, 130))],
+    ])
+    return sid
+
+
+def check_table() -> None:
+    """讀回第二輪試打"""
+    g, state = Google(), load()
+    sid = state["books"]["試打二"]
+    for (text, ask), row in zip(TABLE_STEPS, g.cells(sid, f"步驟（從這裡開始）!D2:D{len(TABLE_STEPS) + 1}") + [[]] * 20):
+        print("-", text, "|", ask, (row[0].get("formattedValue") if row else None) or "（沒填）")
+    got = g.sheets.get(spreadsheetId=sid, fields="sheets(properties.title,tables.range)").execute()["sheets"]
+    print({s["properties"]["title"]: s["tables"][0]["range"]["endRowIndex"] for s in got if s.get("tables")})
+    truth = {r["id"]: r for r in overview_rows(state)}
+    for n, row in enumerate(g.cells(sid, "曲目總覽!A2:O40"), 2):
+        v = [c.get("formattedValue", "") for c in row] + [""] * 15
+        if any(v):
+            base = truth.get(v[1])
+            link = (row[11].get("hyperlink") if len(row) > 11 else None)
+            state_ = "新的一列" if base is None else ("相符" if base["title"] == v[0] and base["folder"][1] == link else "不符")
+            print(n, v[1] or "（空）", v[0], v[2], v[8], "缺譜:", v[10], state_, "選單" if len(row) > 2 and row[2].get("dataValidation") else "沒有選單",
+                  (row[8].get("userEnteredValue") if len(row) > 8 else ""))
+    print("狀態：", [r[0].get("formattedValue") if r else "" for r in g.cells(sid, "演出!H2:H12")])
+
+
 def pdf(text: str) -> bytes:
     import pymupdf
     doc = pymupdf.open()
@@ -573,7 +639,8 @@ def rebuild(name: str) -> None:
     """重建一個方向（或試打），舊的丟進垃圾桶"""
     g, state = Google(), load()
     old = state["books"].get(name)
-    sid = try_book(g, state) if name == "試打" else book(g, state, name, TITLES[name])
+    make = {"試打": try_book, "試打二": table_try_book}.get(name)
+    sid = make(g, state) if make else book(g, state, name, TITLES[name])
     remember(name, sid)
     if old:
         g.drive.files().update(fileId=old, body={"trashed": True}, fields="id").execute()
@@ -733,14 +800,69 @@ def probe_rows() -> None:
     print("篩選的範圍：", sheet["basicFilter"])
 
 
+def probe_table() -> None:
+    """方向 C：Google 內建表格的新增列、排序、插入、改欄名與警告"""
+    g, state = Google(), load()
+    sid = book(g, state, "C", "原型 API 試驗（表格）")
+    remember("API 試驗（表格）", sid)
+    names = ["曲目總覽", "編制與分譜", "演出"]
+    n = len(overview_rows(state))
+    order = ["title", "id"] + ORDER_A[2:]
+    at = {k: i for i, k in enumerate(order)}
+
+    def tables() -> dict:
+        got = g.sheets.get(spreadsheetId=sid, fields="sheets(properties.title,tables)").execute()["sheets"]
+        return {s["properties"]["title"]: s["tables"][0] for s in got if s.get("tables")}
+
+    def end(name: str = "曲目總覽") -> int:
+        return tables()[name]["range"]["endRowIndex"]
+
+    def attempt(what: str, requests: List[dict]) -> None:
+        try:
+            g.batch(sid, requests)
+            print(f"{what}：成功，表格到第 {end()} 列")
+        except Exception as e:
+            print(f"{what}：失敗 {str(e)[-260:]}")
+    print("\n== 4 內建表格")
+    for name in names:
+        print(name, [(c["columnName"], c.get("columnType", "")) for c in tables()[name]["columnProperties"]][:4], "到第", end(name), "列")
+    row = lambda text: [[text, "", "", "", "", "", "", "", "12:30"]]  # noqa: E731
+    attempt("updateCells 寫在表格下一列", [put(1, n + 1, 0, row("緊接在下"))])
+    table = tables()["曲目總覽"]["tableId"]
+    attempt("appendCells 指定 tableId", [{"appendCells": {"sheetId": 1, "tableId": table, "fields": "userEnteredValue",
+                                                      "rows": [{"values": [cell(v) for v in r]} for r in row("加進表格")]}}])
+    attempt("在表格中間插入一列", [{"insertDimension": {"range": {"sheetId": 1, "dimension": "ROWS", "startIndex": 4, "endIndex": 5},
+                                                "inheritFromBefore": True}}, put(1, 4, 0, row("插在中間"))])
+    last = end()
+    for r, c in enumerate(g.cells(sid, f"曲目總覽!A1:O{last + 1}"), 1):
+        title = c[0].get("formattedValue", "") if c else ""
+        if title in ("緊接在下", "加進表格", "插在中間"):
+            d = c[at["duration"]]
+            print("  第", r, "列", title, "時長", d.get("userEnteredValue"), "格式", d.get("effectiveFormat", {}).get("numberFormat"),
+                  "空白難度底色", hexa(c[at["level"]]), "作曲家選單", bool(c[2].get("dataValidation")))
+    before = snapshot(g, sid, "曲目總覽", last, at)
+    attempt("sortRange 依難度排序", [{"sortRange": {"range": grid(1, 1, last, 0, len(ORDER_A)),
+                                                "sortSpecs": [{"dimensionIndex": at["level"], "sortOrder": "ASCENDING"}]}}])
+    after = snapshot(g, sid, "曲目總覽", last, at)
+    plain = lambda rows: {i: {k: v for k, v in r.items() if not k.startswith("bg_")} for i, r in rows.items()}  # noqa: E731
+    print("  編號、內容、連結仍對得起來（底色隔行換，不比）：", plain(after) == plain(before), "順序變了：", list(after) != list(before))
+    attempt("刪掉一列", [{"deleteDimension": {"range": {"sheetId": 1, "dimension": "ROWS", "startIndex": 4, "endIndex": 5}}}])
+    attempt("狀態打選單以外的字", [put(3, 1, 7, [["改期"]])])
+    print("  狀態那格：", brief(g.cells(sid, "演出!H2")[0][0]))
+    g.typed(sid, "曲目總覽!A1", "曲子")
+    print("改了 A1 之後的欄名：", tables()["曲目總覽"]["columnProperties"][0]["columnName"])
+    g.batch(sid, [put(1, 0, 0, [["曲名"]])])
+
+
 def snapshot(g: Google, sid: str, sheet: str, last: int, at: Dict[str, int]) -> Dict[str, dict]:
     """每個編號的內容、連結與底色"""
     out = {}
     for row in g.cells(sid, f"{sheet}!A2:{letter(len(at) - 1)}{last}"):
-        if not row or not row[0].get("formattedValue"):
+        rid = row[at["id"]].get("formattedValue") if len(row) > at["id"] else None
+        if not rid:
             continue
         get = lambda k: row[at[k]] if at[k] < len(row) else {}  # noqa: E731, B023
-        out[row[0]["formattedValue"]] = {
+        out[rid] = {
             **{k: get(k).get("formattedValue", "") for k in at}, "link": get("folder").get("hyperlink"),
             "bg_level": hexa(get("level")), "bg_duration": hexa(get("duration"))}
     return out
@@ -805,7 +927,7 @@ def login() -> None:
 
 
 if __name__ == "__main__":
-    commands = {"login": login, "build": build_all, "probe": probe, "probe-rows": probe_rows, "check": check, "links": links, "clean": clean}
+    commands = {"login": login, "build": build_all, "probe": probe, "probe-rows": probe_rows, "probe-table": probe_table, "check": check, "check-table": check_table, "links": links, "clean": clean}
     if len(sys.argv) == 3 and sys.argv[1] == "rebuild":
         rebuild(sys.argv[2])
         sys.exit()
