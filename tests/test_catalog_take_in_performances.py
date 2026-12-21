@@ -253,6 +253,34 @@ class TestTitle(PerformancesTestCase):
         self.assertEqual(self.settle(pick(change, "是這一首", 曲目="花好月圓（彭修文 編曲）")), [])
         self.assertEqual(self.new()["piece_id"], "p3")
 
+    def test_a_bare_title_two_pieces_have_is_asked_even_when_one_of_them_is_listed_that_way(self):
+        # 山村組曲沒有作曲家與編曲，選單上只寫曲名；同名的另一首帶編曲者
+        add_row(self.google, SHEET_PIECES, id="p3", title="山村組曲", arranger="彭修文")
+        self.open()
+        for piece, option in (("p2", "山村組曲（沒寫作曲家）"), ("p3", "山村組曲（彭修文 編曲）")):
+            with self.subTest(piece=piece):
+                self.perform(日期="2026-12-24", 曲名="山村組曲", 版本="甲版" if piece == "p2" else "", 場地=piece)
+                change = self.only()
+                self.assertEqual((change.kind, change.reason.text), (UndecidedKind.UNKNOWN_PIECE, "譜庫裡有 2 首「山村組曲」。"))
+                self.assertEqual(change.choices[0].fields[0].options, ("山村組曲（沒寫作曲家）", "山村組曲（彭修文 編曲）"))
+                self.assertEqual(self.settle(pick(change, "是這一首", 曲目=option)), [])
+                self.assertEqual(next(r for r in self.stored() if r["venue"] == piece)["piece_id"], piece)
+        self.assertEqual([row["曲名"] for row in self.performances()][-2:], ["山村組曲", "山村組曲（彭修文 編曲）"])
+
+    def test_a_title_that_becomes_shared_in_the_same_opening_is_asked(self):
+        self.add(曲名="花好月圓", 作曲家="任光")
+        self.perform(日期="2026-12-24", 曲名="花好月圓")
+        change = self.only()
+        self.assertEqual((change.kind, change.choices[0].fields[0].options),
+                         (UndecidedKind.UNKNOWN_PIECE, ("花好月圓（黃貽鈞）", "花好月圓（任光）")))
+        self.assertEqual(len(self.stored()), 2)
+
+    def test_a_performance_moved_away_while_its_title_becomes_shared_is_not_a_clash(self):
+        self.add(曲名="花好月圓", 作曲家="任光")
+        self.write("s1", 曲名="山村組曲", 版本="乙版")
+        self.assertEqual(self.listed(), [])
+        self.assertEqual(self.piece_of("s1"), ("p2", "e3"))
+
     def test_a_title_changed_to_something_unknown_can_go_back_and_the_rest_is_taken_in(self):
         for choice, fields, piece in (("改回「花好月圓」", {}, "p1"), ("是這一首", {"曲目": "山村組曲"}, "p2")):
             with self.subTest(choice=choice):

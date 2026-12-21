@@ -473,6 +473,18 @@ class TestNewVoice(NewVoicesTestCase):
         self.assertEqual([row["聲部"] for row in self.voices_page() if row["曲名"] == "步步高"], ["總譜", "高胡", "揚琴"])
         self.assertEqual([row[0] for row in self.added()], [AddedKind.PIECE, AddedKind.VOICE, AddedKind.VOICE])
 
+    def test_a_bare_title_two_pieces_have_is_asked_and_the_picked_piece_is_remembered(self):
+        # 選了哪一首之後還要問版本：再問的時候不會又回到哪一首
+        add_row(self.google, SHEET_PIECES, id="p4", title="山村組曲", arranger="彭修文")
+        self.open()
+        self.add_voice(曲名="山村組曲", 聲部="中阮")
+        change = self.only()
+        self.assertEqual((change.kind, change.reason.text), (UndecidedKind.UNKNOWN_PIECE, "譜庫裡有 2 首「山村組曲」。"))
+        change, = self.settle(pick(change, "是這一首", 曲目="山村組曲（沒寫作曲家）"))
+        self.assertEqual(change.kind, UndecidedKind.UNKNOWN_EDITION)
+        self.assertEqual(self.settle(pick(change, "是這個版本", 版本="乙版")), [])
+        self.assertEqual(self.lineup("e3"), [("揚琴", "1"), ("中阮", "")])
+
     def test_the_title_is_the_one_the_menu_showed_even_when_it_changes_at_the_same_time(self):
         self.type("e1", "曲名", "花好月圓夜")
         self.add_voice(曲名="花好月圓", 聲部="中阮")

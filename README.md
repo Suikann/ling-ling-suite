@@ -200,7 +200,7 @@ What you changed in the catalog spreadsheet is **taken in** when Ling Ling opens
   - A new row that can't be told apart from an existing piece: it's another piece (fill in a distinction), it's another edition (fill in the edition name), or discard the row
   - A copied row where both the row and the copy were edited: which one is the original (its folder and files stay with it); the others count as new rows
   - A piece with several editions where one has no name or two share a name
-  - A title, edition or movement on 編制與分譜 or 演出 that can't be found, or a voice that is already there
+  - A title, edition or movement on 編制與分譜 or 演出 that can't be found, a bare title that two pieces share, or a voice that is already there
   - A pasted link that can't be read (not shared with the catalog account, or deleted), isn't a folder or a PDF, or is the folder of another edition
   - A cell also changed in Ling Ling, or different values in the rows of two editions of the same piece
 

@@ -1716,6 +1716,20 @@ def _performance_record(cells: Mapping[str, LinkedText]) -> str:
     return _displayed(cells["date"]) or _displayed(cells["venue"])
 
 
+def _title_choices(content: CatalogContent, locale: str) -> Dict[str, str]:
+    """等人選是哪一首時，選單列的每首曲目的寫法（曲目編號 → 文字）：打在頁上認得出是哪一首
+
+    顯示文字就是曲名、又有別首也叫這個曲名的（沒寫編曲者、作曲家與區別），另外寫明；只寫曲名會再問一次。
+    """
+    texts = content.piece_texts if locale == content.locale else content.translated_texts
+    titles = [text_key(piece.title) for piece in content.pieces]
+    return {
+        piece.id: t_in(locale, "take_in.no_composer", title=texts[piece.id])
+        if text_key(texts[piece.id]) == key and key and titles.count(key) > 1 else texts[piece.id]
+        for piece, key in zip(content.pieces, titles)
+    }
+
+
 class _Titles:
     """把人在「曲名」「版本」欄打的字對到譜庫裡的曲目與版本，先照人打字時看到的寫法"""
 
@@ -1726,25 +1740,34 @@ class _Titles:
         """
         content = turn.content
         self._editions_of = content.editions_of
-        # 選單寫著的（上次寫的，人挑的時候看到的）、曲名、現在的顯示文字（兩種欄位語言的寫法都認），依先後看
-        self._names: Tuple[Dict[str, List[str]], ...] = ({}, {}, {})
-        seen, titles, texts = self._names
+        # 曲名；選單寫著的（上次寫的，人挑的時候看到的），與現在的顯示文字、等人選時的寫法（兩種欄位語言的都認）
+        self._bare: Dict[str, List[str]] = {}
+        self._seen: Dict[str, List[str]] = {}
+        self._texts: Dict[str, List[str]] = {}
         pieces = {piece.id for piece in content.pieces}
         for row in turn.edits.tables.get(SHEET_MENU, [])[1:]:
             if len(row) > 1 and row[0] in pieces:
-                seen.setdefault(text_key(row[1]), []).append(row[0])
+                self._seen.setdefault(text_key(row[1]), []).append(row[0])
+        written = [
+            content.piece_texts, content.translated_texts, *(_title_choices(content, locale) for locale in (LOCALE_ZH_TW, LOCALE_EN)),
+        ]
         for piece in content.pieces:
-            titles.setdefault(text_key(piece.title), []).append(piece.id)
-            for text in {text_key(names[piece.id]) for names in (content.piece_texts, content.translated_texts)}:
-                texts.setdefault(text, []).append(piece.id)
+            self._bare.setdefault(text_key(piece.title), []).append(piece.id)
+            for text in {text_key(names[piece.id]) for names in written}:
+                self._texts.setdefault(text, []).append(piece.id)
         # 同一次在曲目總覽改了名稱的版本，改之前的名稱
         self._former_labels = {
             cell.spot.row_id: cell.old for cell in turn.found.taken if cell.spot.page == SHEET_OVERVIEW and cell.spot.key == "label"
         }
 
     def pieces(self, text: str) -> List[str]:
-        """叫 text 的曲目（編號）；對不到時為空的，分不出是哪一首時有好幾首"""
-        return next((names[text_key(text)] for names in self._names if text_key(text) in names), [])
+        """叫 text 的曲目（編號）；對不到時為空的，分不出是哪一首時有好幾首
+
+        只寫曲名、而有兩首以上叫這個曲名的一律分不出來，選單上有一首剛好就這樣寫也一樣：人不一定是從選單挑的。
+        """
+        key = text_key(text)
+        bare = self._bare.get(key, [])
+        return bare if len(bare) > 1 else self._seen.get(key) or bare or self._texts.get(key, [])
 
     def editions(self, piece_id: str, label: str) -> List[str]:
         """曲目的版本裡叫 label 的（編號）；沒填時是不寫版本（空字串）"""
@@ -1771,7 +1794,7 @@ class _Titles:
             now, named = performance.piece_id, self.pieces
         else:
             now, named = performance.edition_id, lambda text: self.editions(performance.piece_id, text)
-        return named(str(edit.value)) != [now] and (last is None or named(last.text) != [now])
+        return named(str(edit.value)) != [now] and (last is None or now not in named(last.text))
 
 
 @dataclass(frozen=True)
@@ -1903,7 +1926,8 @@ def _ask_about_title(turn: _Turn, shown: ShownRow, pieces: Sequence[str], row: O
 
     def describe(content: CatalogContent) -> UndecidedChange:
         """選單列對到的那幾首，對不到時列全部；寫法完全相同、挑了也分不出來的不列"""
-        texts = [content.piece_texts[piece.id] for piece in content.pieces]
+        choices = _title_choices(content, content.locale)
+        texts = [choices[piece.id] for piece in content.pieces]
         keys = [text_key(text) for text in texts]
         options = tuple(
             text for piece, text, key in zip(content.pieces, texts, keys)
