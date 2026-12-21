@@ -323,11 +323,11 @@ class OpenedCatalog(Generic[T]):
     Attributes:
         value: 讀到的內容
         error: 讀取之前的整理與收進寫不進去的錯誤；沒有失敗時為 None
-        rename_error: 收進了、資料夾沒跟著改名的錯誤（下次打開或寫入時再改）；沒有失敗時為 None
+        folder_error: 收進了、Drive 資料夾沒建好或沒跟著改名的錯誤（下次打開或寫入時接著做）；沒有失敗時為 None
     """
     value: T
     error: Optional[CatalogError] = None
-    rename_error: Optional[CatalogError] = None
+    folder_error: Optional[CatalogError] = None
 
 
 @dataclass(frozen=True)

@@ -11,7 +11,7 @@
 
 算出來的欄不比，一律改回譜庫的值。列以編號認，不看在第幾列，人排序過照樣對得到；編號重複（複製一列來改）時，
 跟上次寫的內容最像的是原本那筆，其餘跟編號空白的一樣是人新增的列（PageReading.added）。有紀錄而頁上沒有的是人刪掉的
-（PageReading.missing）。新增的與刪掉的列都原樣留著，不補回、也不寫進去。
+（PageReading.missing）。刪掉的列原樣留著，不補回；新增的列登記成一筆之後（RegisteredRow）就是那一筆的列，還沒登記的不寫進去。
 
 人改的格子收不收、收進成什麼由 core/catalog_take_in.py 決定，結果交給 PageReading.changes：收進的當成上次寫的就是它，
 頁跟著譜庫的寫法更新；看不懂的標紅底，頁面紀錄記著哪幾欄標了（PageRecord.marked），改好後恢復。
@@ -26,7 +26,7 @@ PageReading.changes 算出要讓頁跟譜庫一致的改動，只有變了的格
     if changes.touches_page: ...                       # 要改的格子、插入、新增與刪掉的列，與更新後的頁面紀錄
 """
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Collection, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
@@ -126,10 +126,40 @@ def _parsed_cell(value: object) -> Optional[LinkedText]:
 
 @dataclass(frozen=True)
 class ShownRow:
-    """頁上讀到的一列：從 1 起算的列號、編號（可能空白）與每一欄的內容"""
+    """頁上讀到的一列
+
+    Attributes:
+        number: 從 1 起算的列號
+        id: 編號；人新增的列還沒有自己的編號，是 added_row_id 的暫時的編號，每一列都不同
+        cells: 欄的鍵 → 內容
+        copied: 人新增的列編號欄寫著的編號（複製一列來改時是原本那列的）；空白或不是新增的列時為空字串
+    """
     number: int
     id: str
     cells: Mapping[str, LinkedText]
+    copied: str = ""
+
+
+def added_row_id(number: int) -> str:
+    """人新增、還沒登記的列暫時的編號（只在這一次比對裡用，不寫進頁）"""
+    return f"added:{number}"
+
+
+@dataclass(frozen=True)
+class RegisteredRow:
+    """這次登記成一筆的、人新增的列
+
+    Attributes:
+        shown: 頁上讀到的那一列，編號換成登記好的那一筆的
+        disputed: 填的值跟那一筆原本的值不同、還沒決定用哪個的欄：不當成上次寫的，下次仍判斷不了
+    """
+    shown: ShownRow
+    disputed: FrozenSet[str] = frozenset()
+
+
+def as_added(row: ShownRow) -> ShownRow:
+    """把一列當成人新增的：編號換成暫時的，原本寫的記在 copied"""
+    return replace(row, id=added_row_id(row.number), copied=row.id)
 
 
 @dataclass
@@ -179,7 +209,7 @@ class PageReading:
         }
         originals = {row.number for row in self.rows.values()}
         # 人新增的列：編號空白，或跟原本那列重複
-        self.added: List[ShownRow] = [row for row in shown if row.number not in originals]
+        self.added: List[ShownRow] = [as_added(row) for row in shown if row.number not in originals]
         # 人刪掉的列
         self.missing: List[PageRecord] = [record for record in self._records.values() if record.id not in self.rows]
 
@@ -208,17 +238,19 @@ class PageReading:
 
     def changes(
         self, wanted: Sequence[PageRow], taken: Optional[Mapping[CellKey, LinkedText]] = None,
-        unreadable: Optional[Collection[CellKey]] = None,
+        unreadable: Optional[Collection[CellKey]] = None, registered: Optional[Mapping[str, RegisteredRow]] = None,
     ) -> PageChanges:
-        """算出讓頁跟譜庫一致的改動；人改過、還沒收進的格子與人新增、刪掉的列不動
+        """算出讓頁跟譜庫一致的改動；人改過、還沒收進的格子，人刪掉的列與新增、還沒登記的列不動
 
         Args:
             wanted: 頁上應該有的每一列（Page.rows）
             taken: 這次收進的格子（編號是頁上讀到的）與收進之後譜庫的內容；沒有收進時省略
             unreadable: 看不懂、要標紅底的格子，不在裡面的恢復底色；沒有收進、不知道看不看得懂時為 None，底色不動
+            registered: 這次登記的、人新增的列（登記好的編號 → 哪一列）；又不在 wanted 裡的（同一次寫入刪掉了那一筆）連列刪掉
         """
         changes = PageChanges()
-        shown_for = self.shown_for(wanted)
+        registered = registered or {}
+        shown_for = {**self.shown_for(wanted), **{row.id: registered[row.id].shown for row in wanted if row.id in registered}}
         kept = {shown.number for shown in shown_for.values() if shown is not None}
         fresh: Set[str] = set()
         for row in wanted:
@@ -232,10 +264,11 @@ class PageReading:
                     column.key: row.cells[column.key] for column in editable_columns(self._page)
                 }))
             else:
-                self._update(changes, shown, row, taken or {}, unreadable)
-        changes.deletes = sorted(
-            row.number for row_id, row in self.rows.items() if row.number not in kept and row_id in self._records
-        )
+                self._update(changes, shown, row, taken or {}, unreadable, registered.get(row.id))
+        changes.deletes = sorted([
+            *(row.number for row_id, row in self.rows.items() if row.number not in kept and row_id in self._records),
+            *(row.shown.number for row in registered.values() if row.shown.number not in kept),
+        ])
         self._place_new_rows(changes, wanted, shown_for, fresh)
         self._keep_one_row(changes)
         return changes
@@ -270,22 +303,30 @@ class PageReading:
 
     def _update(
         self, changes: PageChanges, shown: ShownRow, row: PageRow, taken: Mapping[CellKey, LinkedText],
-        unreadable: Optional[Collection[CellKey]],
+        unreadable: Optional[Collection[CellKey]], registered: Optional[RegisteredRow] = None,
     ) -> None:
-        """既有的一列：算出要改的格子、要標或恢復的底色與改完之後的頁面紀錄"""
+        """既有的或剛登記的一列：算出要改的格子、要標或恢復的底色與改完之後的頁面紀錄
+
+        剛登記的（registered）當成上次寫的就是譜庫的值：看不懂的留在頁上，改好之後才認得出是人改的；底色一律重設，
+        複製來的紅底才不會留著。
+        """
         record = self._records.get(shown.id)
-        last = dict(record.cells) if record else dict.fromkeys(column.key for column in editable_columns(self._page))
+        editable = [column.key for column in editable_columns(self._page)]
+        if registered is not None:
+            last = {key: None if key in registered.disputed else row.cells[key] for key in editable}
+        else:
+            last = dict(record.cells) if record else dict.fromkeys(editable)
         marked = record.marked if record else frozenset()
         if unreadable is not None:
             wrong = frozenset(key for row_id, key in unreadable if row_id == shown.id)
             changes.marks += [
                 (shown.number, index, column.key in wrong) for index, column in enumerate(self._page.columns)
-                if (column.key in wrong) != (column.key in marked)
+                if (column.key in wrong) != (column.key in marked) or (registered is not None and column.key in editable)
             ]
             marked = wrong
         for index, column in enumerate(self._page.columns):
             if column.key == ID_COLUMN:
-                if shown.id != row.id:
+                if shown.cells[ID_COLUMN].text.strip() != row.id:
                     changes.cells.append((shown.number, index, row.id))
                 continue
             page_cell, catalog_cell = shown.cells[column.key], row.cells[column.key]
@@ -297,6 +338,8 @@ class PageReading:
                 if accepted is not None and cell_identity(column, accepted) == cell_identity(column, catalog_cell):
                     known = page_cell
                     changes.settled.add((shown.id, column.key))
+                elif accepted is not None and registered is not None:
+                    known = last[column.key] = None
                 change = compare_cell(column, page_cell, known, catalog_cell)
                 # 相同時只在譜庫那邊的寫法變了才改（例如欄位語言改了，連結的文字跟著改），人換成的智慧型方塊不動
                 write = change is CellChange.CATALOG or (

@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from PySide6.QtWidgets import (
-    QApplication, QFormLayout, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTabWidget, QTextEdit, QWidget,
+    QApplication, QFormLayout, QGroupBox, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTabWidget, QTextEdit, QWidget,
 )
 
 from core.catalog_constants import SHEET_COMPOSERS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES
@@ -126,7 +126,7 @@ class TestCatalogWindow(WritesTestCase):
         # 列出工作表、讀取、寫入之後改名
         self.google.fail_at(self.google.requests + 4, CatalogErrorKind.OFFLINE)
         self.refresh()
-        self.assertTrue(self.bar_text(self.window).startswith(t("take_in.folder_not_renamed") + "｜連不上網路："))
+        self.assertTrue(self.bar_text(self.window).startswith(t("take_in.folders_behind") + "｜連不上網路："))
         self.button(self.bar(self.window), "重試").click()
         self.idle()
         self.assertEqual(self.google.drive.file(self.piece_folder).name, "春江")
@@ -215,6 +215,35 @@ class TestCatalogWindow(WritesTestCase):
         title = self.edit(0, t("catalog.piece.name"))
         self.assertIs(self.window.focusWidget(), title)
         self.assertEqual(title.cursorPosition(), 2)
+
+    def test_new_rows_are_counted_listed_and_shown_in_the_list(self):
+        self.google.sheets.type_row(SHEET_OVERVIEW, ["步步高", "", "呂文成", "", "", "", "合奏"])
+        self.refresh()
+        self.assertEqual(self.list_names(self.window), ["春江花月夜", "步步高"])
+        self.assertEqual(self.bar_shown.message.text(), "已從譜庫目錄收進 1 首新曲目。")
+        self.assertEqual(viewed(self.bar_shown)[1:], [
+            ["曲目總覽", "步步高", "新曲目", "", "作曲家 呂文成、曲種 合奏（新增作曲家、資料夾由泠靈建立）"],
+        ])
+
+    def test_a_row_that_was_fixed_is_no_longer_listed_as_not_understood(self):
+        self.google.sheets.type_row(SHEET_OVERVIEW, ["", "", "呂文成"])
+        self.refresh()
+        self.assertEqual(self.bar_shown.message.text(), "1 格看不懂，沒有收。")
+        self.google.sheets.set_cell(SHEET_OVERVIEW, "A3", "步步高")
+        self.refresh()
+        self.assertEqual(self.bar_shown.message.text(), "已從譜庫目錄收進 1 首新曲目。")
+
+    def test_a_row_taken_in_by_saving_an_edition_shows_in_the_list_and_on_the_open_piece(self):
+        self.open_piece(self.window)
+        self.google.sheets.type_row(SHEET_OVERVIEW, ["步步高"])
+        type_on_page(self.google, "版本", "甲版")
+        self.google.sheets.type_row(SHEET_OVERVIEW, ["春江花月夜", "", "", "", "", "乙版"])
+        self.edit(4, t("catalog.edition.publisher")).setText("甲出版社")
+        self.button(self.window.findChild(QTabWidget).widget(4).findChild(QGroupBox), t("catalog.save")).click()
+        wait_until(lambda: "步步高" in self.list_names(self.window))
+        self.idle()
+        self.assertEqual(self.bar_shown.message.text(), "已從譜庫目錄收進 1 首新曲目、1 個新版本、1 處修改。")
+        self.assertEqual(self.edit(4, t("catalog.edition.label"), 1).text(), "乙版")
 
     def test_view_opens_the_spreadsheet(self):
         opened = []

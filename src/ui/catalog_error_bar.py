@@ -114,7 +114,7 @@ class CatalogErrorBar(QFrame):
             self._log.record(failure.log_entry())
 
     def show_unfilled(self, opened: OpenedCatalog, retry: Callable[[], None]) -> None:
-        """打開譜庫時整理與收進寫不進去，或收進了、資料夾沒跟著改名（CatalogService.open_with）：內容照樣讀到了，提示列說明
+        """打開譜庫時整理與收進寫不進去，或收進了、Drive 資料夾沒建好或沒跟著改名（CatalogService.open_with）：內容照樣讀到了，提示列說明
         原因；都沒有失敗時不動
 
         Args:
@@ -124,9 +124,9 @@ class CatalogErrorBar(QFrame):
         if opened.error is not None:
             failure = CatalogFailure.from_error(opened.error, t("catalog.action.fill_ids"))
             self.show_failure(t("catalog.error.cannot_write"), failure, retry)
-        elif opened.rename_error is not None:
-            failure = CatalogFailure.from_error(opened.rename_error, t("catalog.action.rename_folder"))
-            self.show_failure(t("take_in.folder_not_renamed"), failure, retry)
+        elif opened.folder_error is not None:
+            failure = CatalogFailure.from_error(opened.folder_error, t("take_in.action.folders"))
+            self.show_failure(t("take_in.folders_behind"), failure, retry)
 
     def clear(self) -> None:
         """收起提示列"""

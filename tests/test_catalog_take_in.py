@@ -54,7 +54,7 @@ class TakeInTestCase(OverviewPageTestCase):
     def open(self) -> None:
         """打開譜庫，沒有寫不進去的"""
         opened = self.catalog.open_with(lambda: None)
-        self.assertEqual((opened.error, opened.rename_error), (None, None))
+        self.assertEqual((opened.error, opened.folder_error), (None, None))
 
     def type(self, row_id: str, column: str, value: str) -> None:
         """人在編號是 row_id 的那一列的一欄打字"""
@@ -389,13 +389,12 @@ class TestSameRulesAsInTheProgram(TakeInTestCase):
         self.assertEqual((piece["title"], piece["difficulty_level"], piece["composer_id"]), ("花好月圓", "3", "c1"))
         self.assertEqual(self.undecided(), [("花好月圓", UndecidedKind.EMPTIED)])
 
-    def test_new_and_deleted_rows_are_left(self):
-        self.google.sheets.type_row(SHEET_OVERVIEW, ["採茶小調", "", "不詳"])
+    def test_deleted_rows_are_left(self):
         self.google.sheets.remove_row(SHEET_OVERVIEW, 2)
         self.type("e2", "難度", "2")
         self.open()
         self.assertEqual([record["title"] for record in records(self.google, SHEET_PIECES)], ["花好月圓", "山村組曲"])
-        self.assertEqual(sorted(self.column("曲名")), sorted(["山村組曲", "山村組曲", "採茶小調"]))
+        self.assertEqual(self.column("曲名"), ["山村組曲", "山村組曲"])
 
 
 class TestUnreadable(TakeInTestCase):
@@ -534,7 +533,7 @@ class TestFolderNames(TakeInTestCase):
         self.type("e1", "曲名", "花好月圓夜")
         self.type("e2", "曲名", "山村")
         self.google.fail_at(self.google.requests + 4, CatalogErrorKind.NO_PERMISSION)
-        self.assertIs(self.catalog.open_with(lambda: None).rename_error.kind, CatalogErrorKind.NO_PERMISSION)
+        self.assertIs(self.catalog.open_with(lambda: None).folder_error.kind, CatalogErrorKind.NO_PERMISSION)
         self.assertEqual((self.folder_name(self.moon_folder), self.folder_name(self.village_folder)), ("花好月圓（黃貽鈞）", "山村"))
         self.open()
         self.assertEqual(self.folder_name(self.moon_folder), "花好月圓夜（黃貽鈞）")
@@ -544,7 +543,7 @@ class TestFolderNames(TakeInTestCase):
         # 列出工作表、讀取、寫入之後改名
         self.google.fail_at(self.google.requests + 4, CatalogErrorKind.OFFLINE)
         opened = self.catalog.open_with(lambda: None)
-        self.assertEqual((opened.error, opened.rename_error.kind), (None, CatalogErrorKind.OFFLINE))
+        self.assertEqual((opened.error, opened.folder_error.kind), (None, CatalogErrorKind.OFFLINE))
         self.assertEqual(self.folder_name(self.moon_folder), "花好月圓（黃貽鈞）")
         self.assertEqual(self.taken(), [("花好月圓夜", "曲名", "花好月圓", "花好月圓夜")])
         self.type("e1", "曲名", "月圓")

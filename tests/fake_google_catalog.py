@@ -291,6 +291,12 @@ class FakeSheets:
         tab[:] = _trimmed(tab) + [[str(value) for value in row]]
         self._table_ends[title] = max(self._table_ends.get(title, 0), len(tab))
 
+    def copy_row(self, title: str, number: int) -> None:
+        """人複製第 number 列（從 1 起算）、貼在表格下面第一個空白列：編號、連結與底色都跟著"""
+        tab = self._tabs[title]
+        tab[:] = _trimmed(tab) + [list(tab[number - 1])]
+        self._table_ends[title] = max(self._table_ends.get(title, 0), len(tab))
+
     def remove_row(self, title: str, number: int) -> None:
         """人刪掉第 number 列（從 1 起算）"""
         del self._tabs[title][number - 1]

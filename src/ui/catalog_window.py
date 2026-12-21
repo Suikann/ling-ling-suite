@@ -220,6 +220,8 @@ class CatalogWindow(QMainWindow):
         self._tasks = CatalogTasks(self)
         # 讀社團設定另用一組：它不顯示載入中，也不讓其他讀取以為還有東西在跑
         self._club_tasks = CatalogTasks(self)
+        # 收進了還沒反映在曲目清單上的（寫入時順便收進的；打開時收進的接著就讀清單）
+        self._list_behind = False
         # 正在顯示的曲目的頁籤與每個頁籤裡人填的欄位（重新讀取時留著還沒儲存的字）；沒有顯示曲目時為 None 與空的
         self._tabs: Optional[QTabWidget] = None
         self._forms: List[FormFields] = []
@@ -245,7 +247,9 @@ class CatalogWindow(QMainWindow):
 
     def _open_google_catalog(self) -> CatalogService:
         """以登入服務的憑證接 Google（背景執行緒呼叫）"""
-        return open_google_catalog(self._auth, self._prefs.get(CATALOG_SPREADSHEET_ID_KEY) or "")
+        return open_google_catalog(
+            self._auth, self._prefs.get(CATALOG_SPREADSHEET_ID_KEY) or "", self._prefs.get(CATALOG_ROOT_FOLDER_ID_KEY) or "",
+        )
 
     def _connected(self) -> CatalogService:
         """譜庫服務，第一次用到時才建立（背景執行緒呼叫，同時有幾件讀取也只建一次；拿不到時丟出 CatalogError）"""
@@ -309,6 +313,7 @@ class CatalogWindow(QMainWindow):
             self._settle_loading()
             self._error_bar.clear()
             done(result)
+            self._catch_up()
 
         def failed(error: CatalogError):
             """寫不進去：頂端顯示提示列"""
@@ -498,11 +503,21 @@ class CatalogWindow(QMainWindow):
         open_spreadsheet(self, self._opener, self._prefs.get(CATALOG_SPREADSHEET_ID_KEY) or "")
 
     def _show_taken_in(self, report: TakeInReport):
-        """收進了人在譜庫目錄上改的：頂端提示列寫出來；下方顯示的曲目也改了時重新讀取，欄位裡才不是舊的值"""
+        """收進了人在譜庫目錄上改的：頂端提示列寫出來；下方顯示的曲目改了或多了版本時重新讀取，欄位裡才不是舊的值；
+        曲目清單在這次寫入做完之後才重新讀取（_catch_up）"""
         self._take_in_bar.show_report(report)
-        detail = self._current_detail
-        if self._tabs is not None and any(cell.spot.piece_id == detail.piece.id for cell in report.taken):
+        changed = {item.spot.piece_id for item in (*report.taken, *report.added)}
+        self._list_behind = self._list_behind or bool(changed)
+        if self._tabs is not None and self._current_detail.piece.id in changed:
             self._reread_piece()
+
+    def _catch_up(self):
+        """寫入順便收進了、之後沒有重新讀取曲目清單時，在這裡讀：新的曲目與改過的名稱才看得到
+
+        提示列正說明著失敗時先不讀（讀好會收起它），等下次寫入或重新讀取。
+        """
+        if self._list_behind and self._error_bar.isHidden():
+            self._refresh_all()
 
     def _register_old_scores(self):
         """工具列的「舊譜批次登記…」：選公演資料夾、確認對照表後複製進譜庫並登記（ui/bulk_register_dialog.py），做完重新讀取"""
@@ -556,10 +571,12 @@ class CatalogWindow(QMainWindow):
             then: 讀到、填好之後呼叫（例如再顯示收起的提示列）
         """
         root_id = self._prefs.get(CATALOG_ROOT_FOLDER_ID_KEY) or ""
+        self._list_behind = False
 
         def on_done(opened: OpenedCatalog[CatalogOverview]):
             """讀到了：填進曲目清單，收起提示列（編號補不進去時說明）"""
             overview = opened.value
+            self._list_behind = False
             self._error_bar.clear()
             self._error_bar.show_unfilled(opened, self._refresh_all)
             self._list_pane.setCurrentIndex(0)

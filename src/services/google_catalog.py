@@ -75,12 +75,13 @@ _SHEET_FIELDS = (
 )
 
 
-def open_google_catalog(auth: GoogleAuthService, spreadsheet_id: str) -> CatalogService:
+def open_google_catalog(auth: GoogleAuthService, spreadsheet_id: str, root_folder_id: str = "") -> CatalogService:
     """以登入服務的憑證建立接 Google 的譜庫服務（會續期憑證，要在背景執行緒呼叫）
 
     Args:
         auth: Google 登入服務
         spreadsheet_id: 譜庫目錄的 ID
+        root_folder_id: 譜庫根資料夾的 Drive ID（收進新的曲目而還沒有「樂譜」時建在這裡）；不收進的地方省略
 
     Returns:
         接上 Google 試算表與 Drive 的譜庫服務
@@ -92,7 +93,9 @@ def open_google_catalog(auth: GoogleAuthService, spreadsheet_id: str) -> Catalog
     if not spreadsheet_id:
         raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_SPREADSHEET_ID_KEY} is empty")
     credentials = _credentials(auth)
-    return CatalogService(GoogleSheets(spreadsheet_id, credentials), GoogleDrive(credentials))
+    return CatalogService(
+        GoogleSheets(spreadsheet_id, credentials), GoogleDrive(credentials), root_folder_id=root_folder_id,
+    )
 
 
 def open_google_drive(auth: GoogleAuthService) -> CatalogService:

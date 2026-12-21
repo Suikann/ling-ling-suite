@@ -1351,7 +1351,10 @@ class MainWindow(QMainWindow):
     def _open_google_catalog(self) -> "CatalogService":
         """以登入服務的憑證接 Google 的譜庫服務（背景執行緒呼叫，拿不到時丟出 CatalogError）"""
         from services.google_catalog import open_google_catalog
-        return open_google_catalog(self._auth_service, self._preferences.get(CATALOG_SPREADSHEET_ID_KEY) or "")
+        return open_google_catalog(
+            self._auth_service, self._preferences.get(CATALOG_SPREADSHEET_ID_KEY) or "",
+            self._preferences.get(CATALOG_ROOT_FOLDER_ID_KEY) or "",
+        )
 
     def _link_group_to_catalog(self):
         """編制表按了「連到譜庫…」：樂器表有重名的列時寫出是哪幾列；譜庫還沒設定時先引導設定，再開連線對話框"""

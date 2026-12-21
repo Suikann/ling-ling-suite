@@ -10,7 +10,8 @@ plan 可以在好幾張工作表改格子、清空列、刪列與新增列，缺
 還沒有的頁只在 open_pages 時建立（打開譜庫與新建譜庫目錄），其他寫入不建；工作表的隱藏、編輯警告與先後
 （core/catalog_layout.py）也在那時一起改好。
 寫入前先把人在頁上改的收進同一個請求（core/catalog_take_in.py），plan 看到的就是收進之後的內容；打開譜庫時 plan 是整理
-（services/catalog_opening.py），整理好才收。收進了什麼、哪些資料夾要跟著改名隨結果交回（Written），欄位被移動過的頁不收也不寫。
+（services/catalog_opening.py），整理好才收。收進了什麼、哪些資料夾要跟著改名或建立隨結果交回（Written），欄位被移動過的頁不收也不寫。
+同一個執行檔裡的寫入一次只有一個（_WRITING）：主視窗與譜庫視窗各有一個譜庫服務，同時收進同一列會登記兩次。
 還沒有編號的列讀到的暫時的編號（core/catalog_numbering.py）不寫進去：放進 batch 時丟出「這一列還沒有編號」。
 
 不經這裡的只有兩種寫入：建立新的譜庫目錄，與整列改寫標題的語言（理由見 docs/architecture/modules.md）。
@@ -31,6 +32,7 @@ plan 可以在好幾張工作表改格子、清空列、刪列與新增列，缺
     written = writer.write(plan, {SHEET_PIECES: WHOLE, SHEET_EDITIONS: IDS, SHEET_COMPOSERS: IDS})
     composer_id, report = written.value, written.report
 """
+import threading
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Generic, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
 
@@ -44,8 +46,8 @@ from core.catalog_numbering import require_numbered
 from core.catalog_page_compare import PageChanges, PageReading, PageRecord
 from core.catalog_pages import CORE_SOURCES, PAGE_SOURCES, PAGES, CatalogContent, LinkedText, Page
 from core.catalog_take_in import (
-    BlockedPage, FolderRename, TakeIn, TakeInReport, column_letter, misplaced_column, pending_renames, record_renames,
-    take_in_page,
+    BlockedPage, FolderRename, NewFolder, TakeIn, TakeInReport, column_letter, misplaced_column, pending_folders,
+    pending_renames, record_folders, record_renames, take_in_page,
 )
 from core.constants import LOCALE_EN
 from services.catalog_ports import (
@@ -62,6 +64,9 @@ HEADER = "1:1"
 
 _ID_COLUMN = "id"
 
+# 從讀到送出之間只有一個寫入在跑：在這之間別的執行緒也收進同一列時，兩邊都看不到對方登記的
+_WRITING = threading.RLock()
+
 
 @dataclass(frozen=True)
 class Written(Generic[T]):
@@ -71,12 +76,14 @@ class Written(Generic[T]):
         value: plan 的回傳值
         report: 收進了什麼（沒有收進時為空的）
         renames: 還要跟著改名的資料夾，含之前沒改好的；記在頁面紀錄工作表裡，改好後要刪掉
-        tables: 有 renames 時，寫入之後的各工作表（找資料夾與取名用）
+        folders: 新版本還沒建立的資料夾，含之前沒建好的；同樣記在頁面紀錄工作表裡，建好後要刪掉
+        tables: 有 renames 或 folders 時，寫入之後的各工作表（找資料夾與取名用）
         locale: 譜庫目錄的欄位語言
     """
     value: T
     report: TakeInReport = TakeInReport()
     renames: Tuple[FolderRename, ...] = ()
+    folders: Tuple[NewFolder, ...] = ()
     tables: Mapping[str, List[List[str]]] = field(default_factory=dict)
     locale: str = LOCALE_EN
 
@@ -289,12 +296,15 @@ class _PageUpdates:
         self.menus: List[PageMenus] = []
         self.layout = LayoutChange()
 
-    def take_in(self, batch: CatalogBatch, is_folder: Callable[[str], bool]) -> None:
-        """把人在各頁上改的收進 batch，之後 batch.tables 就是收進之後的內容；要跟著改名的資料夾記進頁面紀錄工作表
+    def take_in(
+        self, batch: CatalogBatch, is_folder: Callable[[str], bool], drive_ids: Callable[[int], List[str]],
+    ) -> None:
+        """把人在各頁上改的收進 batch，之後 batch.tables 就是收進之後的內容；要跟著改名與建立的資料夾記進頁面紀錄工作表
 
         Args:
             batch: 這次寫入
             is_folder: 一個 Drive ID 是不是讀得到的資料夾
+            drive_ids: 向 Drive 預先要幾個檔案 ID（有新版本要建資料夾時才要，一次要齊）
         """
         self._took_in = True
         self.found.blocked = self._blocked
@@ -303,6 +313,7 @@ class _PageUpdates:
                 take_in_page(page, self._readings[page.title], batch, is_folder, self.found)
                 batch.show_changes()
         record_renames(batch, self.found.renames)
+        record_folders(batch, self.found.folders, drive_ids)
 
     def plan(self, batch: CatalogBatch) -> None:
         """以 batch 改完之後的譜庫內容算出每一頁的改動，頁面紀錄的改動放進 batch"""
@@ -323,8 +334,9 @@ class _PageUpdates:
                 grid = self._grids[page.title]
                 changes = self._readings[page.title].changes(
                     wanted, self.found.accepted_on(page), self.found.unread_on(page) if self._took_in else None,
+                    self.found.registered_on(page),
                 )
-                self.found.settle(page, changes.settled)
+                self.found.settle(page, changes.settled, {row.id for row in wanted})
                 self._add(page, changes)
                 shown = [cell.text for cell in grid[0]] if grid else []
                 if shown[:len(header)] != [name.text for name in header]:
@@ -412,7 +424,7 @@ class CatalogWriter:
 
     def __init__(
         self, sheets: SheetsPort, call: Callable[[Callable[[], object]], object], new_id: Callable[[], str],
-        is_folder: Callable[[str], bool],
+        is_folder: Callable[[str], bool], drive_ids: Callable[[int], List[str]],
     ):
         """
         Args:
@@ -420,11 +432,13 @@ class CatalogWriter:
             call: 執行一次寫入，達到用量上限時等一下再整個重來（CatalogService._call）
             new_id: 抽一個 ID 的函式（可能撞號）
             is_folder: 一個 Drive ID 是不是譜庫帳號讀得到的資料夾（收進人貼上的資料夾連結時才問）；讀不到 Drive 時丟出 CatalogError
+            drive_ids: 向 Drive 預先要幾個檔案 ID（收進新版本、要建資料夾時才要）；要不到時丟出 CatalogError
         """
         self._sheets = sheets
         self._call = call
         self._new_id = new_id
         self._is_folder = is_folder
+        self._drive_ids = drive_ids
 
     def write(
         self, plan: Callable[[CatalogBatch], T], reads: Mapping[str, str], optional: Optional[Mapping[str, str]] = None,
@@ -453,7 +467,7 @@ class CatalogWriter:
             result = plan(batch) if open_pages else None
             if pages is not None and take_in:
                 batch.show_changes()
-                pages.take_in(batch, self._is_folder)
+                pages.take_in(batch, self._is_folder, self._drive_ids)
             if not open_pages:
                 result = plan(batch)
             if pages is not None and (open_pages or batch.changed or pages.found.changes_page):
@@ -461,12 +475,18 @@ class CatalogWriter:
             self._send(batch, pages)
             if pages is None:
                 return Written(result)
-            renames = pending_renames(batch.result(SHEET_PAGE_RECORD))
+            records = batch.result(SHEET_PAGE_RECORD)
+            renames, folders = pending_renames(records), pending_folders(records)
             return Written(
-                result, pages.found.report(), tuple(renames),
-                {sheet: batch.result(sheet) for sheet in CORE_SOURCES} if renames else {}, batch.locale,
+                result, pages.found.report(), tuple(renames), tuple(folders),
+                {sheet: batch.result(sheet) for sheet in CORE_SOURCES} if renames or folders else {}, batch.locale,
             )
-        return self._call(attempt)
+
+        def alone() -> Written[T]:
+            """一次只有一個寫入在跑；等用量上限時不佔著"""
+            with _WRITING:
+                return attempt()
+        return self._call(alone)
 
     def _read(
         self, reads: Mapping[str, str], optional: Mapping[str, str], open_pages: bool,

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from core.catalog_take_in import AddedKind, BlockedPage, PageSpot, TakeInReport, TakenNote
+from core.catalog_take_in import AddedKind, AddedRow, BlockedPage, PageSpot, TakeInReport, TakenNote
 from core.constants import ALERT_COLORS, INFO_BANNER_STYLE, INFO_COLORS, MUTED_TEXT_COLOR, SUCCESS_COLORS
 from core.locale import t
 
@@ -30,6 +30,8 @@ from core.locale import t
 _COLUMNS = ("take_in.column.page", "take_in.column.record", "take_in.column.field", "take_in.column.old", "take_in.column.new")
 _NOTE_KEYS = {
     TakenNote.FOLDER_RENAMED: "take_in.note.folder_renamed", TakenNote.COMPOSER_ADDED: "take_in.note.composer_added",
+    TakenNote.FOLDER_LINKED: "take_in.note.folder_linked", TakenNote.FOLDER_CREATED: "take_in.note.folder_created",
+    TakenNote.FOLDER_PENDING: "take_in.note.folder_pending",
 }
 _ADDED_KEYS = {AddedKind.PIECE: "take_in.added.piece", AddedKind.EDITION: "take_in.added.edition"}
 
@@ -162,10 +164,10 @@ class TakeInDialog(QDialog):
         self._band("take_in.band.added", len(report.added), SUCCESS_COLORS)
         for row in report.added:
             page, record, _ = _place(row.spot)
-            self._add([page, record, t(_ADDED_KEYS[row.kind]), "", row.text], new_color=SUCCESS_COLORS[0])
+            self._add([page, record, t(_ADDED_KEYS[row.kind]), "", _added_text(row)], new_color=SUCCESS_COLORS[0])
         self._band("take_in.band.edits", len(report.taken), INFO_COLORS)
         for cell in report.taken:
-            notes = t("take_in.separator").join(t(_NOTE_KEYS[note]) for note in cell.notes)
+            notes = _notes_text(cell.notes)
             old, new = (value or t("catalog.list.blank") for value in (cell.old, cell.new))
             self._add(
                 [*_place(cell.spot), old, t("take_in.noted", value=new, notes=notes) if notes else new], old_color=MUTED_TEXT_COLOR,
@@ -196,6 +198,18 @@ class TakeInDialog(QDialog):
                 item.setForeground(QColor(color))
             self._table.setItem(row, column, item)
         return row
+
+
+def _notes_text(notes: Sequence[TakenNote]) -> str:
+    """連帶做的事，連成一句"""
+    return t("take_in.separator").join(t(_NOTE_KEYS[note]) for note in notes)
+
+
+def _added_text(row: AddedRow) -> str:
+    """新增的一列填了哪些欄，連帶的事接在後面"""
+    fields = t("take_in.separator").join(t("take_in.field", name=name, value=value) for name, value in row.fields)
+    notes = _notes_text(row.notes)
+    return t("take_in.added.noted", fields=fields, notes=notes) if fields and notes else fields or notes
 
 
 def _place(spot: PageSpot) -> List[str]:

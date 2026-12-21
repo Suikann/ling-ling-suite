@@ -427,7 +427,7 @@ class TestTagFolderAsPiece(CatalogTestCase):
         self.assert_tagged(self.catalog.tag_folder_as_piece(self.pending()))
 
     def test_tagging_again_after_any_failed_request_finishes_without_duplicates(self):
-        for number in range(1, 16):
+        for number in range(1, 15):
             with self.subTest(failed_request=number):
                 self.setUp()
                 pending = self.pending()
