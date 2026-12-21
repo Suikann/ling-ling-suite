@@ -2,7 +2,7 @@
 """
 譜庫目錄給人看、也給人改的頁：有哪些欄、每一列寫什麼
 
-PAGES 是全部的頁，依在試算表最前面的順序；曲目總覽、編制與分譜、演出（GLOSSARY.md、ADR 0007）。每一頁是一個 Page：
+PAGES 是全部的頁，依在試算表最前面的順序；曲目總覽、演出、編制與分譜（GLOSSARY.md、ADR 0007）。每一頁是一個 Page：
 欄的定義（PageColumn：欄名、寬度、怎麼呈現）與從程式用的工作表算出每一列的函式。這裡只吃資料、回傳資料：
 頁上的列跟上次寫的差在哪裡、要改哪幾格在 core/catalog_page_compare.py，寫進試算表在 services/catalog_writer.py，
 格式變成 Google 的請求在 services/sheet_requests.py，三處都照 PAGES 做，不認得個別的頁。加一頁時在三個地方各加一項：
@@ -177,6 +177,7 @@ class Page:
         title_key: 曲名在哪一欄（鍵）
         record: （一列的格子）→ 告訴人時怎麼寫它是曲目裡的哪一筆；一列是一個版本的（曲目總覽）為 None
         by_piece: 之後新的一列排在同一首曲目的列旁邊；不是時一律接在最後
+        usage: 這一頁什麼時候用（中文、英文），寫在第一欄的欄名說明最前面；看欄名就懂的頁為 None
     """
     title: str
     columns: Tuple[PageColumn, ...]
@@ -185,6 +186,7 @@ class Page:
     title_key: str
     record: Optional[Callable[[Mapping[str, LinkedText]], str]] = None
     by_piece: bool = True
+    usage: Optional[Tuple[str, str]] = None
 
     def column(self, key: str) -> PageColumn:
         """鍵是 key 的那一欄"""
@@ -192,10 +194,12 @@ class Page:
 
     def header(self, locale: str) -> List[NotedText]:
         """欄名列：每一欄的欄名、說明與固定選項，照 locale 的語言"""
+        def note(column: PageColumn) -> str:
+            """一欄的說明；第一欄前面加上這一頁什麼時候用"""
+            texts = (self.usage if column is self.columns[0] else None, _COMPUTED_NOTE if column.computed else column.notes)
+            return "\n".join(in_language(text, locale) for text in texts if text)
         return [
-            NotedText(in_language(column.names, locale), in_language(_COMPUTED_NOTE, locale) if column.computed else
-                      in_language(column.notes, locale) if column.notes else "",
-                      tuple(in_language(names, locale) for names in column.choices))
+            NotedText(in_language(column.names, locale), note(column), tuple(in_language(names, locale) for names in column.choices))
             for column in self.columns
         ]
 
@@ -384,17 +388,20 @@ OVERVIEW = Page(SHEET_OVERVIEW, (
 ), _overview_rows, ("title", "composer", "arranger", "distinction", "label"), "title")
 
 PARTS_PAGE = Page(SHEET_PARTS_PAGE, (
-    PageColumn("piece", ("曲名", "Title"), 190, menu=_PIECE_MENU),
+    PageColumn("piece", ("曲名", "Title"), 190, ("必填", "Required"), menu=_PIECE_MENU),
     _ID,
     PageColumn("label", ("版本", "Edition"), 100, _SOLE_EDITION_NOTE),
     PageColumn("movement", ("樂章", "Movement"), 90, ("整首的留空", "Leave blank for the whole piece")),
-    PageColumn("voice", ("聲部", "Voice"), 110, ("必填", "Required")),
+    PageColumn("voice", ("聲部", "Voice"), 110, ("必填，一個聲部一列，例如琵琶", "Required; one row per voice, e.g. Pipa")),
     PageColumn(
         "headcount", ("人數", "Players"), 70, ("6、6-8、2↑，可有可無寫 0-1", "6, 6-8 or 2↑; 0-1 if optional"), centered=True,
     ),
     PageColumn("file", ("分譜", "Part"), 100, ("貼上 Drive 檔案的連結", "Paste the link of a Drive file"), linked=True),
     PageColumn("notes", ("備註", "Notes"), 200),
-), _parts_rows, ("piece", "label", "movement", "voice"), "piece", _voice_record)
+), _parts_rows, ("piece", "label", "movement", "voice"), "piece", _voice_record, usage=(
+    "平常在泠靈裡改編制，不必填這一頁；泠靈打不開時才在這裡改",
+    "Normally edited in Ling Ling Suite, not here; use this sheet only when it can't be opened",
+))
 
 PERFORMANCES_PAGE = Page(SHEET_PERFORMANCES_PAGE, (
     PageColumn(
@@ -411,5 +418,5 @@ PERFORMANCES_PAGE = Page(SHEET_PERFORMANCES_PAGE, (
     PageColumn("notes", ("備註", "Notes"), 200),
 ), _performances_rows, ("date", "piece", "label"), "piece", _performance_record, by_piece=False)
 
-# 全部的頁，依在試算表最前面的順序
-PAGES: Tuple[Page, ...] = (OVERVIEW, PARTS_PAGE, PERFORMANCES_PAGE)
+# 全部的頁，依在試算表最前面的順序：平常會看的在前，編制與分譜只在泠靈打不開時用
+PAGES: Tuple[Page, ...] = (OVERVIEW, PERFORMANCES_PAGE, PARTS_PAGE)

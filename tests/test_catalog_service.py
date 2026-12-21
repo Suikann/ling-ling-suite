@@ -540,7 +540,7 @@ class TestCreateCatalog(unittest.TestCase):
         self.assertEqual(self.google.drive.file(spreadsheet_id).name, "譜庫目錄")
         # 看得到的只有給人用的，曲目總覽在最前面；頁面紀錄與選單跟著頁建立
         self.assertEqual(sorted(self.google.sheets.tabs()), sorted([*(page.title for page in PAGES), *SHEET_HEADERS]))
-        self.assertEqual(self.google.sheets.visible_tabs(), ["曲目總覽", "編制與分譜", "演出", "社團設定", "聲部組對照"])
+        self.assertEqual(self.google.sheets.visible_tabs(), ["曲目總覽", "演出", "編制與分譜", "社團設定", "聲部組對照"])
         self.assertTrue(all(self.google.sheets.is_warned(title) for title in self.google.sheets.tabs()
                             if self.google.sheets.is_hidden(title)))
         for title, headers in SHEET_HEADERS.items():

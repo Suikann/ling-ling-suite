@@ -131,8 +131,8 @@ A group can be linked to a piece, edition and movement in the catalog. Once link
 The first three sheets of the catalog spreadsheet are for people to read and edit:
 
 - **曲目總覽** (piece overview): one row per edition. Choose repertoire, look up missing parts and open score folders here
-- **編制與分譜** (instrumentation and parts): one row per voice, with its headcount and a link to its part; the first row of each edition or movement is the score
 - **演出** (performances): one row each time a piece is performed
+- **編制與分譜** (instrumentation and parts): one row per voice, with its headcount and a link to its part; the first row of each edition or movement is the score. Normally there is no need to read it or fill it in: 曲目總覽 shows the instrumentation, and Ling Ling is where you edit it. Use this sheet only when Ling Ling can't be opened, to change a headcount, add a voice or open a single part
 
 The next two, "社團設定" (club settings) and "聲部組對照" (section map), are filled in by people too. The remaining sheets belong to Ling Ling and are hidden; please don't edit them. An older catalog spreadsheet gets the three sheets the first time a new version of Ling Ling opens the catalog, and its existing data stays as it is.
 
@@ -156,8 +156,13 @@ All three sheets work the same way: **type in the first blank row under the tabl
 
 - **A new piece**: add a row on 曲目總覽; only the title is required. Pick the composer from the menu or type a new name; leave the arranger blank for an original work. If the scores are already on Drive, paste the folder's link under "Scores": Ling Ling uses that folder without moving it. If you leave it blank, Ling Ling creates a folder the next time it opens the catalog. The catalog account must be able to open the folder
 - **A second edition of the same piece** (for example from another publisher): add a row on 曲目總覽 with exactly the same title, composer, arranger and distinction as the existing row, and a name under "Edition"; if "Edition" is blank in the existing row, give that one a name too. Genre, difficulty, duration and notes can stay blank; Ling Ling copies them from the existing row. If any of those four columns differs, the row is registered as another piece. A different arrangement is another piece anyway, so register it as a new one
-- **A voice**: add a row on 編制與分譜; title and voice are required. Fill in the edition when the piece has more than one, and the movement when the instrumentation is registered by movement. Paste the link of a PDF on Drive under "Part". For a piece without any voices yet, typing "Score" as the voice registers the score. A new voice goes to the end of the instrument list; change the order in Ling Ling
 - **A performance**: add a row on 演出; the title is required. A blank status means "Planned"; change it to "Performed" after the concert, or "Last Performed" won't update
+- **A voice** (unless it's urgent, wait until Ling Ling works again): add a row on 編制與分譜; title and voice are required. Fill in the edition when the piece has more than one, and the movement when the instrumentation is registered by movement. Paste the link of a PDF on Drive under "Part". For a piece without any voices yet, typing "Score" as the voice registers the score. A new voice goes to the end of the instrument list; change the order in Ling Ling. For example, for a piece that needs two or more pipas and six erhus, add these two rows:
+
+  | Title | Edition | Movement | Voice | Players | Part | Notes |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | 花好月圓 | | | Pipa | 2↑ | | |
+  | 花好月圓 | | | Erhu | 6 | | |
 
 Picking the title from the menu is safest; the menu adds the arranger or composer to pieces with the same title. A piece you have just added on 曲目總覽 isn't in the menu yet, but typing its title works.
 

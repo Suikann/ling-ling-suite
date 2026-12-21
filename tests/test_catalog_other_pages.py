@@ -32,7 +32,7 @@ from test_catalog_service import add_row
 PARTS_COLUMNS = ["曲名", "編號", "版本", "樂章", "聲部", "人數", "分譜", "備註"]
 PERFORMANCES_COLUMNS = ["日期", "編號", "曲名", "版本", "場地", "指揮", "團體", "狀態", "節目序", "備註"]
 # 看得到的工作表，依先後（案卷 #156）；其餘 SHEET_HEADERS 的工作表都是程式用的
-VISIBLE = ["曲目總覽", "編制與分譜", "演出", "社團設定", "聲部組對照"]
+VISIBLE = ["曲目總覽", "演出", "編制與分譜", "社團設定", "聲部組對照"]
 
 
 class OtherPagesTestCase(OverviewPageTestCase):
@@ -61,7 +61,7 @@ class TestPartsPage(OtherPagesTestCase):
         self.add_moon()
         self.google.sheets.set_cell(SHEET_PARTS, "I3", "可用新笛代替")
         self.catalog.open_with(lambda: None).error
-        self.assertEqual(self.google.sheets.tabs()[1], SHEET_PARTS_PAGE)
+        self.assertEqual(self.google.sheets.tabs()[2], SHEET_PARTS_PAGE)
         self.assertEqual(self.parts("曲名", "版本", "樂章", "聲部", "人數", "分譜", "備註"), [
             ("花好月圓", "", "", "總譜", "", "開啟總譜", ""),
             ("花好月圓", "", "", "曲笛", "2", "開啟分譜", "可用新笛代替"),
@@ -72,6 +72,12 @@ class TestPartsPage(OtherPagesTestCase):
         self.assertEqual(self.google.sheets.link(SHEET_PARTS_PAGE, "G2"), "https://drive.google.com/file/d/f0/view")
         self.assertEqual(self.google.sheets.link(SHEET_PARTS_PAGE, "G5"), "")
         self.assertEqual([name for name, in self.parts("編號")][1:], ["t1", "t2", "t3", "t4"])
+
+    def test_the_title_column_says_what_the_page_is_for(self):
+        self.catalog.open_with(lambda: None)
+        header = self.google.sheets.page(SHEET_PARTS_PAGE).header
+        self.assertEqual((header[0].text, header[0].note), ("曲名", "平常在泠靈裡改編制，不必填這一頁；泠靈打不開時才在這裡改\n必填"))
+        self.assertEqual({name.text: name.note for name in header}["聲部"], "必填，一個聲部一列，例如琵琶")
 
     def test_every_movement_lists_its_own_voices_and_score_in_order(self):
         self.catalog_with_movements()
@@ -122,7 +128,7 @@ class TestPerformancesPage(OtherPagesTestCase):
             "s1", "p1", "2026-12-11", "2", edition_id="e2", venue="藝文中心", conductor="周指揮", ensemble="聯合樂團", notes="安可",
         )
         self.catalog.open_with(lambda: None).error
-        self.assertEqual(self.google.sheets.tabs()[2], SHEET_PERFORMANCES_PAGE)
+        self.assertEqual(self.google.sheets.tabs()[1], SHEET_PERFORMANCES_PAGE)
         self.assertEqual(self.performances(*PERFORMANCES_COLUMNS), [
             ("2026-12-11", "s1", "展覽會之畫", "乙出版社版", "藝文中心", "周指揮", "聯合樂團", "已演出", "2", "安可"),
         ])
@@ -449,7 +455,7 @@ class TestLayout(OtherPagesTestCase):
         self.google.sheets.rename_tab(SHEET_PERFORMANCES_PAGE, "演出紀錄（115）")
         self.google.sheets.move_tab("演出紀錄（115）", 4)
         self.assertIsNone(self.catalog.open_with(lambda: None).error)
-        self.assertEqual(self.google.sheets.visible_tabs()[:3], [SHEET_OVERVIEW, SHEET_PARTS_PAGE, SHEET_PERFORMANCES_PAGE])
+        self.assertEqual(self.google.sheets.visible_tabs()[:3], [SHEET_OVERVIEW, SHEET_PERFORMANCES_PAGE, SHEET_PARTS_PAGE])
         self.assertNotIn("演出紀錄（115）", self.google.sheets.tabs())
         self.assertEqual(records(self.google, SHEET_PERFORMANCES)[0]["venue"], "藝文中心")
         writes = len(self.google.sheets.writes)

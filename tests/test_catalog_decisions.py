@@ -236,7 +236,7 @@ class TestMissingRow(DecisionTestCase):
 class TestWholePage(DecisionTestCase):
     """整頁不見時直接重建，不問"""
 
-    PAGES = (SHEET_OVERVIEW, SHEET_PARTS_PAGE, SHEET_PERFORMANCES_PAGE)
+    PAGES = (SHEET_OVERVIEW, SHEET_PERFORMANCES_PAGE, SHEET_PARTS_PAGE)
 
     def test_a_deleted_page_comes_back_with_the_same_rows(self):
         for title in self.PAGES:

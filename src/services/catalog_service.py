@@ -24,7 +24,7 @@ create_edition_folder、舊譜批次登記共用同一套規則 _place_edition_f
 檔案與資料夾的 ID 不變。
 
 人直接在工作表上加的列在打開譜庫時補上編號（open_with，規則在 services/catalog_opening.py）；
-還沒補上的列讀得到、不能編輯（core/catalog_numbering.py）。給人看的頁（曲目總覽、編制與分譜、演出，
+還沒補上的列讀得到、不能編輯（core/catalog_numbering.py）。給人看的頁（曲目總覽、演出、編制與分譜，
 core/catalog_pages.py）在打開時的同一個請求裡補上，程式用的工作表也在那時隱藏（core/catalog_layout.py）；之後每次寫入
 由寫入出口一起更新，這裡的各個操作不必知道。人在給人看的頁上改的與新增的列在打開時與每次寫入之前收進
 （core/catalog_take_in.py），資料夾接著改名、建立（中途失敗時下次接著做，services/catalog_folder_service.py），收進了什麼通知 watch_take_in 的一方。
