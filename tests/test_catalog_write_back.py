@@ -21,6 +21,7 @@ from core.catalog_headers import header_row
 from core.catalog_sync import Choice, Decision, SyncField, Verdict, WriteSource, place_writes
 from core.constants import LOCALE_ZH_TW
 from core.models import CatalogChangeKind, FiledVoicesError, Headcount, Project
+from services.catalog_service import CatalogService
 from test_catalog_link import LinkTestCase, ProjectLinkTestCase, part_file, records
 from test_catalog_service import add_row
 
@@ -324,6 +325,33 @@ class TestVoicesWithDriveFiles(SyncTestCase):
         self.assertEqual(
             [c.kind for c in self.project.catalog_changes(self.group)], [CatalogChangeKind.VOICES],
         )
+
+
+class TestAnotherComputerWritingAtTheSameTime(WriteBackTestCase):
+    """讀與寫之間、等用量上限的期間，別台電腦改了分譜工作表"""
+
+    def test_a_row_added_between_reading_and_writing_is_not_overwritten_by_a_new_voice(self):
+        self.project.add_instrument(self.group, "中阮")
+        self.google.sheets.before_each_write(lambda: self.google.sheets.append_by_another_computer(
+            SHEET_PARTS, ["other", "e-other", "", "大提琴"],
+        ))
+        self.assertTrue(self.sync().written)
+        names = [r["instrument_name"] for r in records(self.google, SHEET_PARTS)]
+        self.assertEqual((names.count("大提琴"), names.count("中阮")), (1, 1))
+
+    def test_after_waiting_out_a_rate_limit_the_rows_are_looked_up_again(self):
+        self.project.set_headcount(self.group, 2, Headcount(3))
+        # 寫入達到用量上限；等待期間別台電腦在最上面加了一列，後面的列都往下移
+        rows = self.google.sheets.rows(SHEET_PARTS)
+        self.google.sheets.fail_write(1, CatalogErrorKind.RATE_LIMITED)
+        self.catalog = CatalogService(
+            self.google.sheets, self.google.drive,
+            sleep=lambda _: self.google.sheets.create_tab(SHEET_PARTS, [rows[0], ["other", "e-other"], *rows[1:]]),
+        )
+        self.assertTrue(self.sync().written)
+        self.assertEqual(self.row("琵琶")["headcount_min"], "3")
+        changed = [r["id"] for r in records(self.google, SHEET_PARTS) if r["headcount_min"] == "3"]
+        self.assertEqual(changed, [self.row("琵琶")["id"]])
 
 
 class TestWriteLog(WriteBackTestCase):

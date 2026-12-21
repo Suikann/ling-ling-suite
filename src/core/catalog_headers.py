@@ -8,9 +8,10 @@ SHEET_HEADERS 的欄位鍵）。程式照欄位位置讀寫、不看標題文字
 語言從標題列的第一欄認：是 id 為英文，其他為中文。社團設定兩種語言的標題列相同，不算進譜庫的語言。
 
 使用範例：
-    from core.catalog_headers import header_row, header_locale, catalog_header_locale
+    from core.catalog_headers import header_row, header_locale, tables_locale, catalog_header_locale
     row = header_row(SHEET_PARTS, LOCALE_ZH_TW)          # ["編號", "版本編號", ...]
     locale = header_locale(SHEET_PARTS, rows[0])          # 這張表現在的語言；沒有標題列時為 None
+    locale = tables_locale({sheet: rows})                 # 讀到的工作表裡第一張認得出語言的；都認不出時為 None
     catalog = catalog_header_locale({sheet: rows[0]})     # 各表一致時的語言；不一致或認不出時為 None
 """
 from typing import List, Mapping, Optional, Sequence
@@ -57,6 +58,12 @@ def header_locale(sheet: str, row: Sequence[str]) -> Optional[str]:
     if sheet not in SHEET_HEADER_NAMES_ZH or not row or not row[0].strip():
         return None
     return LOCALE_EN if row[0].strip() == _ENGLISH_FIRST_COLUMN else LOCALE_ZH_TW
+
+
+def tables_locale(tables: Mapping[str, Sequence[Sequence[str]]]) -> Optional[str]:
+    """讀到的各工作表（含標題列）裡第一張認得出語言的標題列的語言；都認不出時為 None"""
+    found = (header_locale(sheet, rows[0]) for sheet, rows in tables.items() if rows)
+    return next((locale for locale in found if locale), None)
 
 
 def catalog_header_locale(first_rows: Mapping[str, Sequence[str]]) -> Optional[str]:

@@ -712,8 +712,8 @@ class TestResend(BulkTestCase):
     def test_retrying_after_the_registration_write_response_was_lost_adds_no_rows(self):
         plan = self.plan()
         pending = PendingBulkRegister(plan, self.root)
-        # 要 ID、列出工作表名稱、讀，第 4 次是寫入登記
-        self.google.fail_at(self.google.requests + 4, CatalogErrorKind.OFFLINE, applied=True)
+        # 列出工作表名稱、讀、要 ID、寫入前一刻再讀，第 5 次是寫入登記
+        self.google.fail_at(self.google.requests + 5, CatalogErrorKind.OFFLINE, applied=True)
         with self.assertRaises(CatalogError):
             self.catalog.bulk_register(pending)
         self.assertEqual(len(records(self.google, SHEET_PIECES)), 2)
@@ -723,7 +723,7 @@ class TestResend(BulkTestCase):
     def test_retrying_after_the_registration_write_failed_writes_it(self):
         plan = self.plan()
         pending = PendingBulkRegister(plan, self.root)
-        self.google.fail_at(self.google.requests + 4, CatalogErrorKind.OFFLINE)
+        self.google.fail_at(self.google.requests + 5, CatalogErrorKind.OFFLINE)
         with self.assertRaises(CatalogError):
             self.catalog.bulk_register(pending)
         self.assertEqual(records(self.google, SHEET_PIECES), [])

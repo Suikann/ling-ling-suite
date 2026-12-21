@@ -120,15 +120,40 @@ class TestSheetsRequests(unittest.TestCase):
         self.assertIn("values:batchGet", http.request_sequence[0][0])
         self.assertEqual(sent_query(http, 0)["ranges"], ["'曲目'!A:ZZ", "'版本'!A:ZZ"])
 
-    def test_writes_and_appends_values_as_raw_text(self):
-        http = HttpMockSequence([ok({}), ok({})])
-        sheets = GoogleSheets("sheet-1", http=http)
-        sheets.write_cells([("'曲目'!C2", [["=1+1"]])])
-        sheets.append_rows("曲目", [["p1", "", "=SUM(A1)"]])
+    def test_writes_cells_as_raw_text(self):
+        http = HttpMockSequence([ok({})])
+        GoogleSheets("sheet-1", http=http).write_cells([("'曲目'!C2", [["=1+1"]])])
+        self.assertIn("values:batchUpdate", http.request_sequence[0][0])
         self.assertEqual(sent_body(http, 0)["valueInputOption"], "RAW")
         self.assertEqual(sent_body(http, 0)["data"], [{"range": "'曲目'!C2", "values": [["=1+1"]]}])
-        self.assertEqual(sent_query(http, 1)["valueInputOption"], ["RAW"])
-        self.assertEqual(sent_body(http, 1)["values"], [["p1", "", "=SUM(A1)"]])
+
+    def test_cells_deleted_rows_and_new_rows_go_in_one_batch_update(self):
+        http = HttpMockSequence([
+            ok({"sheets": [
+                {"properties": {"sheetId": 3, "title": "曲目"}}, {"properties": {"sheetId": 7, "title": "版本"}},
+            ]}),
+            ok({}),
+        ])
+        sheets = GoogleSheets("sheet-1", http=http)
+        sheets.sheet_titles()
+        sheets.write_cells([("'曲目'!C9", [["新曲名"]])], [("版本", [["e1", "=SUM(A1)"]])], [("曲目", 3), ("版本", 2), ("曲目", 6)])
+        self.assertEqual(len(http.request_sequence), 2)
+        requests = sent_body(http, 1)["requests"]
+        # 列號都以送出前的為準：先改格子，再由下往上刪列，最後才接新列
+        self.assertEqual([list(request)[0] for request in requests],
+                         ["updateCells", "deleteDimension", "deleteDimension", "deleteDimension", "appendCells"])
+        self.assertEqual(requests[0]["updateCells"]["start"], {"sheetId": 3, "rowIndex": 8, "columnIndex": 2})
+        self.assertEqual([request["deleteDimension"]["range"] for request in requests[1:4]], [
+            {"sheetId": 3, "dimension": "ROWS", "startIndex": 5, "endIndex": 6},
+            {"sheetId": 3, "dimension": "ROWS", "startIndex": 2, "endIndex": 3},
+            {"sheetId": 7, "dimension": "ROWS", "startIndex": 1, "endIndex": 2},
+        ])
+        self.assertEqual(requests[4]["appendCells"], {
+            "sheetId": 7, "fields": "userEnteredValue",
+            "rows": [{"values": [
+                {"userEnteredValue": {"stringValue": "e1"}}, {"userEnteredValue": {"stringValue": "=SUM(A1)"}},
+            ]}],
+        })
 
     def test_cells_and_rows_appended_after_the_last_row_go_in_one_batch_update(self):
         http = HttpMockSequence([
@@ -173,6 +198,27 @@ class TestSheetsRequests(unittest.TestCase):
         self.assertEqual(sent_query(http, 0)["fields"], ["sheets.properties(sheetId,title)"])
         self.assertEqual(sent_body(http, 1)["requests"][0]["appendCells"]["sheetId"], 4)
 
+    def test_writing_to_a_sheet_that_does_not_exist_is_a_catalog_error_and_writes_nothing(self):
+        http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 4, "title": "曲目"}}]})])
+        with self.assertRaises(CatalogError) as raised:
+            GoogleSheets("sheet-1", http=http).write_cells([], [("存入紀錄", [["r1"]])])
+        self.assertEqual(raised.exception.kind, CatalogErrorKind.OTHER)
+        self.assertEqual(len(http.request_sequence), 1)
+
+    def test_a_failed_write_asks_for_the_sheet_ids_again(self):
+        # 有人在網頁上刪掉工作表再重建：sheetId 變了，重送時要用新的
+        http = HttpMockSequence([
+            ok({"sheets": [{"properties": {"sheetId": 4, "title": "曲目"}}]}),
+            ({"status": "400"}, json.dumps({"error": {"code": 400, "message": "No grid with id: 4"}})),
+            ok({"sheets": [{"properties": {"sheetId": 5, "title": "曲目"}}]}),
+            ok({}),
+        ])
+        sheets = GoogleSheets("sheet-1", http=http)
+        with self.assertRaises(CatalogError):
+            sheets.write_cells([], deletes=[("曲目", 2)])
+        sheets.write_cells([], deletes=[("曲目", 2)])
+        self.assertEqual(sent_body(http, 3)["requests"][0]["deleteDimension"]["range"]["sheetId"], 5)
+
     def test_adds_a_sheet(self):
         http = HttpMockSequence([ok({})])
         GoogleSheets("sheet-1", http=http).add_sheet("社團設定")
@@ -185,24 +231,6 @@ class TestSheetsRequests(unittest.TestCase):
         self.assertEqual(len(http.request_sequence), 1)
         self.assertIn("/spreadsheets/sheet-1?", http.request_sequence[0][0])
         self.assertEqual(sent_query(http, 0)["fields"], ["sheets.properties(sheetId,title)"])
-
-    def test_lists_sheet_ids(self):
-        http = HttpMockSequence([ok({"sheets": [
-            {"properties": {"sheetId": 0, "title": "曲目"}}, {"properties": {"sheetId": 7, "title": "版本"}},
-        ]})])
-        self.assertEqual(GoogleSheets("sheet-1", http=http).sheet_ids(), {"曲目": 0, "版本": 7})
-        self.assertEqual(sent_query(http, 0)["fields"], ["sheets.properties(sheetId,title)"])
-
-    def test_deletes_rows_bottom_up_in_one_batch_update(self):
-        http = HttpMockSequence([ok({})])
-        GoogleSheets("sheet-1", http=http).delete_rows([(0, 2), (7, 1), (0, 5)])
-        starts = [
-            (r["deleteDimension"]["range"]["sheetId"], r["deleteDimension"]["range"]["startIndex"],
-             r["deleteDimension"]["range"]["endIndex"])
-            for r in sent_body(http, 0)["requests"]
-        ]
-        self.assertEqual(starts, [(0, 5, 6), (0, 2, 3), (7, 1, 2)])
-        self.assertEqual(len(http.request_sequence), 1)
 
     def test_creates_a_spreadsheet_with_its_first_rows_and_header_rows_frozen_in_one_request(self):
         http = HttpMockSequence([ok({"spreadsheetId": "new-1"})])

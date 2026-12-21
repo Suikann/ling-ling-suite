@@ -173,12 +173,11 @@ class FakeSheets:
         """
         self._google = google
         self._tabs: Dict[str, List[List[str]]] = {}
-        self._sheet_ids: Dict[str, int] = {}
-        self._next_sheet_id = itertools.count(1)
         self._frozen: Dict[str, int] = {}
-        # 每次 write_cells 送出的（範圍，值），依送出順序；接在最後的新列記成（工作表的 A:A，那幾列）；失敗的請求不記
+        # 每次 write_cells 送出的（範圍，值），依送出順序；接在最後的新列記成（工作表的 A:A，那幾列）；
+        # 刪掉的列記成（工作表的那一列，沒有值）；失敗的請求不記
         self.writes: List[List[Tuple[str, List[List[str]]]]] = []
-        # 每次寫入（write_cells、append_rows）生效之前，另一台電腦先做的改動
+        # 每次寫入（write_cells）生效之前，另一台電腦先做的改動
         self._before_writes: List[Callable[[], None]] = []
         # 第幾次 write_cells 要丟出的錯誤（fail_write）與已經送了幾次
         self._write_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
@@ -189,12 +188,10 @@ class FakeSheets:
     def create_tab(self, title: str, rows: Sequence[Sequence[str]] = ()) -> None:
         """建立一張工作表並放進 rows（第一列通常是標題列）；已有這張時換掉內容"""
         self._tabs[title] = [[str(value) for value in row] for row in rows]
-        self._sheet_ids.setdefault(title, next(self._next_sheet_id))
 
     def delete_tab(self, title: str) -> None:
         """拿掉一張工作表（例如還沒有這張工作表的舊譜庫）"""
         self._tabs.pop(title)
-        self._sheet_ids.pop(title)
 
     def rows(self, title: str) -> List[List[str]]:
         """工作表目前的內容（含標題列；去掉結尾的空格與空列）"""
@@ -234,41 +231,34 @@ class FakeSheets:
 
     def write_cells(
         self, data: Sequence[Tuple[str, List[List[str]]]], appends: Sequence[Tuple[str, List[List[str]]]] = (),
+        deletes: Sequence[Tuple[str, int]] = (),
     ) -> None:
-        """一次寫入多個範圍，再把新列接在各工作表最後一列有內容的列之後，全成或全不成"""
+        """一次改多個範圍、刪掉多列（列號都以送出前的為準），再把新列接在各工作表最後一列有內容的列之後，全成或全不成"""
         self._writes_sent += 1
         if self._writes_sent in self._write_failures:
             kind, applied = self._write_failures.pop(self._writes_sent)
             self._google.fail_at(self._google.requests + 1, kind, applied=applied)
 
         def handle():
-            """寫入：先確認每張工作表都在，才逐格寫、接上新列"""
+            """寫入：先確認每張工作表都在，才逐格寫、由下往上刪列、接上新列"""
             self._another_computer_writes()
             targets = [(_parse_range(text), values) for text, values in data]
-            for (sheet, *_), _values in targets:
-                self._tab(sheet)
-            for sheet, _rows in appends:
+            for sheet in [target[0] for target, _values in targets] + [sheet for sheet, _ in (*appends, *deletes)]:
                 self._tab(sheet)
             for (sheet, row, col, _, _), values in targets:
                 for i, line in enumerate(values):
                     for j, value in enumerate(line):
                         self._put(self._tabs[sheet], row + i, col + j, str(value))
+            for sheet, row in sorted(set(deletes), key=lambda target: -target[1]):
+                del self._tabs[sheet][row - 1:row]
             for sheet, rows in appends:
                 tab = self._tabs[sheet]
                 tab[:] = _trimmed(tab) + [[str(value) for value in row] for row in rows]
             self.writes.append(
                 [(text, [list(line) for line in values]) for text, values in data]
+                + [(f"'{sheet}'!{row}:{row}", []) for sheet, row in deletes]
                 + [(f"'{sheet}'!A:A", [list(row) for row in rows]) for sheet, rows in appends]
             )
-        self._google.request(handle, "sheets")
-
-    def append_rows(self, sheet: str, rows: Sequence[List[str]]) -> None:
-        """在最後一列有內容的列之後新增多列"""
-        def handle():
-            """接在最後一列有內容的列之後"""
-            self._another_computer_writes()
-            tab = self._tab(sheet)
-            tab[:] = _trimmed(tab) + [[str(value) for value in row] for row in rows]
         self._google.request(handle, "sheets")
 
     def add_sheet(self, title: str) -> None:
@@ -278,25 +268,6 @@ class FakeSheets:
             if title in self._tabs:
                 raise CatalogError(CatalogErrorKind.OTHER, f"A sheet with the name \"{title}\" already exists.")
             self._tabs[title] = []
-            self._sheet_ids[title] = next(self._next_sheet_id)
-        self._google.request(handle, "sheets")
-
-    def sheet_ids(self) -> Dict[str, int]:
-        """每張工作表的 sheetId"""
-        return self._google.request(lambda: dict(self._sheet_ids), "sheets")
-
-    def delete_rows(self, rows: Sequence[Tuple[int, int]]) -> None:
-        """刪掉多列（sheetId、從 0 起算的列號，都以刪除前為準），全成或全不成"""
-        def handle():
-            """確認 sheetId 都在才由下往上刪"""
-            titles = {sheet_id: title for title, sheet_id in self._sheet_ids.items()}
-            for sheet_id, _row in rows:
-                if sheet_id not in titles:
-                    raise CatalogError(CatalogErrorKind.OTHER, f"No grid with id: {sheet_id}")
-            for sheet_id, row in sorted(set(rows), key=lambda target: -target[1]):
-                tab = self._tabs[titles[sheet_id]]
-                if row < len(tab):
-                    del tab[row]
         self._google.request(handle, "sheets")
 
     def sheet_titles(self) -> List[str]:
@@ -308,7 +279,6 @@ class FakeSheets:
         def handle():
             """換成新試算表的工作表，並在 Drive 根資料夾放一個試算表檔"""
             self._tabs = {name: [[str(value) for value in row] for row in rows] for name, rows in sheets.items()}
-            self._sheet_ids = {name: next(self._next_sheet_id) for name in sheets}
             self._frozen = {name: 1 for name in sheets}
             return self._google.drive.add_file(title, ROOT, b"", DRIVE_SPREADSHEET_MIME)
         return self._google.request(handle, "sheets")

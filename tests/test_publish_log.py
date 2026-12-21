@@ -100,6 +100,16 @@ class TestStartAndResult(PublishLogTestCase):
         self.assertEqual(self.google.sheets.rows(SHEET_PUBLISH_LOG)[0], header_row(SHEET_PUBLISH_LOG, LOCALE_ZH_TW))
         self.assertEqual(len(self.rows()), 1)
 
+    def test_a_write_that_fails_after_the_sheet_was_created_still_gets_the_header_language_when_sent_again(self):
+        self.google.sheets.delete_tab(SHEET_PUBLISH_LOG)
+        self.catalog.set_header_locale(LOCALE_ZH_TW)
+        self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE)
+        with self.assertRaises(CatalogError):
+            self.catalog.begin_publish([start("烽火操")], "officer_amy")
+        self.catalog.begin_publish([start("烽火操")], "officer_amy")
+        self.assertEqual(self.google.sheets.rows(SHEET_PUBLISH_LOG)[0], header_row(SHEET_PUBLISH_LOG, LOCALE_ZH_TW))
+        self.assertEqual(len(self.rows()), 1)
+
 
 class TestAnotherComputerWritingAtTheSameTime(PublishLogTestCase):
     """發譜紀錄只新增：別台電腦（或背景的發譜與譜庫視窗的撤回）在讀與寫之間新增的列不會被蓋掉"""

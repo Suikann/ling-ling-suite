@@ -255,18 +255,6 @@ class TestAddRows(CatalogTestCase):
         self.assertEqual(self.piece_rows()[0][2], "=SUM(A1:A2)")
 
 
-class TestWriteCells(CatalogTestCase):
-    """一次寫入多格：一個請求、值以純文字寫入、429 後自動重試"""
-
-    def test_writes_all_cells_in_one_request(self):
-        add_row(self.google, SHEET_PIECES, id="p1", title="舊", genre="國樂")
-        self.google.fail_next(CatalogErrorKind.RATE_LIMITED)
-        self.catalog.write_cells([("'曲目'!C2", [["=新曲名"]]), ("'曲目'!G2", [["絲竹"]])])
-        self.assertEqual(self.google.sheets.rows(SHEET_PIECES)[1][2], "=新曲名")
-        self.assertEqual(self.google.sheets.rows(SHEET_PIECES)[1][6], "絲竹")
-        self.assertEqual(self.google.requests, 2)
-
-
 class TestPublishingPlatform(CatalogTestCase):
     """社團設定的「發譜平台」：讀到「華夏國樂社」為 HuaXia；沒有這一列或沒有這張工作表為沒有"""
 
@@ -323,6 +311,18 @@ class TestUpdateRecord(CatalogTestCase):
         self.catalog.update_record(SHEET_PIECES, "p1", {"title": "乙"})
         self.assertEqual(self.google.sheets.rows(SHEET_PIECES)[1][11], "e1")
 
+    def test_waiting_out_a_rate_limit_writes_all_fields_at_once_to_the_row_found_again(self):
+        add_row(self.google, SHEET_PIECES, id="p1", title="甲")
+        add_row(self.google, SHEET_PIECES, id="p2", title="乙")
+        # 第 2 次請求（寫入）達到用量上限；等待期間另一台電腦刪掉了 p1，p2 往上移了一列
+        self.google.fail_at(2, CatalogErrorKind.RATE_LIMITED)
+        self.google.before_request(3, lambda: self.google.sheets.create_tab(
+            SHEET_PIECES, [SHEET_HEADERS[SHEET_PIECES], self.google.sheets.rows(SHEET_PIECES)[2]]))
+        self.catalog.update_record(SHEET_PIECES, "p2", {"title": "=乙改", "genre": "絲竹"})
+        self.assertEqual([(r[0], r[2], r[6]) for r in self.google.sheets.rows(SHEET_PIECES)[1:]], [("p2", "=乙改", "絲竹")])
+        self.assertEqual(self.waits, [1.0])
+        self.assertEqual([len(write) for write in self.google.sheets.writes], [2])
+
     def test_a_record_no_longer_in_the_sheet_raises_gone_instead_of_writing(self):
         with self.assertRaises(CatalogError) as raised:
             self.catalog.update_record(SHEET_PIECES, "gone", {"title": "乙"})
@@ -357,7 +357,9 @@ class TestDelete(CatalogTestCase):
         self.assertEqual(self.ids(SHEET_PARTS), ["t9"])
         self.assertEqual(self.ids(SHEET_PERFORMANCES), [])
         self.assertEqual(self.ids(SHEET_MOVEMENTS), [])
-        self.assertEqual(self.google.requests, 3)
+        # 讀一次、五張工作表的列一次刪完
+        self.assertEqual(self.google.requests, 2)
+        self.assertEqual(len(self.google.sheets.writes), 1)
 
     def test_deleting_a_movement_deletes_its_parts(self):
         self.catalog.delete_movement("m1")
@@ -375,8 +377,15 @@ class TestDelete(CatalogTestCase):
         self.catalog.delete_record(SHEET_PIECES, "p1")
         self.assertEqual(self.ids(SHEET_PIECES), ["p0", "p2"])
 
+    def test_a_rejected_delete_removes_nothing(self):
+        self.google.fail_at(2, CatalogErrorKind.OFFLINE)
+        with self.assertRaises(CatalogError):
+            self.catalog.delete_piece("p1")
+        self.assertEqual(self.ids(SHEET_PIECES), ["p1", "p2"])
+        self.assertEqual(self.ids(SHEET_EDITIONS), ["e0", "e1", "e2", "e9"])
+
     def test_deleting_again_after_a_lost_response_deletes_nothing_more(self):
-        self.google.fail_at(3, CatalogErrorKind.OFFLINE, applied=True)
+        self.google.fail_at(2, CatalogErrorKind.OFFLINE, applied=True)
         with self.assertRaises(CatalogError):
             self.catalog.delete_piece("p1")
         self.catalog.delete_piece("p1")
