@@ -51,8 +51,8 @@ exe = EXE(
     exclude_binaries=True,
     name="LingLingSuite",
     console=False,
-    # 程式圖示（#92）到位前不套任何圖示
-    icon="NONE",
+    # PNG 由 PyInstaller 以 Pillow 轉成 .ico；Linux 的執行檔沒有圖示，這個參數不起作用
+    icon=os.path.join(SRC, "assets", "app_icon.png"),
 )
 coll = COLLECT(
     exe,

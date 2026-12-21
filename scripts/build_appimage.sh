@@ -26,9 +26,9 @@ readonly OUTPUT_NAME=LingLingSuite-x86_64.AppImage
 # .desktop 的檔名、Icon、StartupWMClass 都是 src/core/constants.py 的 APP_ID（tests/test_linux_desktop_entry.py 核對）
 readonly DESKTOP_FILE=packaging/linux/lingling-suite.desktop
 readonly APP_RUN=packaging/linux/AppRun
-# 程式圖示（#91）：交件後填上 repo 裡圖示檔的路徑（.png 或 .svg）。空著時放全透明的佔位圖，
+# 程式圖示（.png 或 .svg），與視窗、Windows exe 共用同一份。空著時放全透明的佔位圖，
 # 因為 appimagetool 找不到 .desktop 的 Icon 指的檔就不肯打包
-readonly ICON_FILE=""
+readonly ICON_FILE="src/assets/app_icon.png"
 
 readonly BUNDLE=dist/LingLingSuite
 readonly APPDIR=build/LingLingSuite.AppDir

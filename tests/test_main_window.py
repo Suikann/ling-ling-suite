@@ -22,7 +22,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QAction, QGuiApplication
+from PySide6.QtGui import QAction, QGuiApplication, QIcon
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QLabel, QLineEdit, QListWidget, QMenu, QMessageBox,
@@ -2006,6 +2006,11 @@ class TestSingleInstanceLaunch(unittest.TestCase):
         self.addCleanup(first.kill)
         self._launch()
         self.assertTrue(os.path.exists(self.expired_log))
+
+    def test_main_window_shows_the_app_icon(self):
+        QApplication.setWindowIcon(QIcon())
+        window, shown, opened = self._launch()
+        self.assertFalse(window.windowIcon().isNull())
 
     def test_opens_main_window_after_first_instance_exits(self):
         OtherInstance(self.lock.lock_path).exit()
