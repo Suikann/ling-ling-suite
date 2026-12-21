@@ -4,7 +4,7 @@
 
 清單的每一列（core/catalog_models.py 的 PieceListing）由譜庫服務讀總覽時組好；這裡決定怎麼寫出編制、哪天是上次演出與怎麼比對搜尋。
 編制依樂器表的順序寫成「曲笛×2、琵琶、二胡 I×6-8」（人數沒填或是 1 時只寫聲部），沒有樂器表時寫曲目工作表的編制欄，
-譜庫目錄的曲目總覽用同一個寫法（lineup_text）；
+譜庫目錄的曲目總覽用同一個寫法（edition_instrumentation）；
 完整的編制依聲部組分行（「吹管｜曲笛×2 笙」），聲部組依在樂器表裡第一次出現的順序。
 搜尋比對曲名、顯示文字、作曲家（簡稱與全名）、編曲者與區別，不看前後空白與大小寫；空白的搜尋全部符合。
 
@@ -29,7 +29,7 @@ def voice_text(name: str, headcount: Headcount, locale: str) -> str:
     return name if count in ("", "1") else t_in(locale, "catalog.list.voice_count", voice=name, count=count)
 
 
-def lineup_text(piece: Piece, voices: Sequence[Tuple[str, Headcount]], locale: str) -> str:
+def edition_instrumentation(piece: Piece, voices: Sequence[Tuple[str, Headcount]], locale: str) -> str:
     """一個版本的編制：依樂器表的順序列出聲部與人數；沒有樂器表時是曲目工作表的編制欄（也沒有時為空字串）
 
     Args:
@@ -43,8 +43,8 @@ def lineup_text(piece: Piece, voices: Sequence[Tuple[str, Headcount]], locale: s
 
 
 def instrumentation_text(listing: PieceListing) -> str:
-    """清單一列的編制（lineup_text，照介面語言）"""
-    return lineup_text(listing.piece, [(voice.name, voice.headcount) for voice in listing.voices], get_locale())
+    """清單一列的編制（edition_instrumentation，照介面語言）"""
+    return edition_instrumentation(listing.piece, [(voice.name, voice.headcount) for voice in listing.voices], get_locale())
 
 
 def instrumentation_by_section(listing: PieceListing) -> str:

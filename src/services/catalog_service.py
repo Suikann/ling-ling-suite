@@ -75,8 +75,7 @@ from dataclasses import replace
 from typing import Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
 
 from core.catalog_constants import (
-    CATALOG_TRUE, CLUB_SETTING_MISC_FOLDER, CLUB_SETTING_PUBLISHING_PLATFORM,
-    CLUB_SETTING_SCORES_FOLDER, DEPOSIT_PENDING, DRIVE_FOLDER_MIME,
+    CLUB_SETTING_MISC_FOLDER, CLUB_SETTING_PUBLISHING_PLATFORM, CLUB_SETTING_SCORES_FOLDER, DEPOSIT_PENDING, DRIVE_FOLDER_MIME,
     DRIVE_PDF_MIME, DRIVE_ROOT_ALIAS,
     DRIVE_SPREADSHEET_MIME, NUMBERED_SHEETS, PUBLISHING_PLATFORM_NAMES, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_DURATIONS,
     SHEET_DEPOSIT_LOG, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MENU, SHEET_MOVEMENTS, SHEET_PAGE_RECORD,
@@ -3286,12 +3285,13 @@ class CatalogService:
                 "source_folder_id": song.folder.id, "notes": t_in(batch.locale, "bulk.bowings") if song.bowings else "",
             })
             for order, file in enumerate(song.recognised, start=1):
-                row = {"edition_id": edition_id, "drive_file_id": file.target_id, "file_name": file.file.name}
+                registered_file = {"drive_file_id": file.target_id, "file_name": file.file.name}
                 if file.role is FileRole.SCORE:
-                    row["is_score"] = CATALOG_TRUE
+                    add_score(batch, edition_id, "", **registered_file)
                 else:
-                    row.update(instrument_name=file.voice, sort_order=str(order))
-                batch.add(SHEET_PARTS, row)
+                    batch.add(SHEET_PARTS, {
+                        "edition_id": edition_id, "instrument_name": file.voice, "sort_order": str(order), **registered_file,
+                    })
         add_editions(batch, added_editions, added_pieces)
         return registered
 

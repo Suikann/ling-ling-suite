@@ -54,6 +54,7 @@ from core.catalog_display import (
 from core.catalog_durations import PieceDurations, write_duration
 from core.catalog_edits import SheetEdits
 from core.catalog_errors import exception_message
+from core.catalog_headers import column_letter, in_language
 from core.catalog_models import Composer, DriveFile, Edition, Part, Performance, Piece, active_edition, sort_order_key
 from core.catalog_numbering import is_numbered
 from core.catalog_page_compare import (
@@ -67,11 +68,10 @@ from core.catalog_performances import parse_performance_date, parse_performance_
 from core.catalog_register import add_editions, add_score, register_file
 from core.catalog_removal import REMOVALS
 from core.catalog_rows import numbered_models, read_models
-from core.catalog_sync import SyncField, SyncItem, WriteSource, change_log_record, duration_log_record
+from core.catalog_sync import SyncField, SyncItem, spreadsheet_record, spreadsheet_voice_records
 from core.catalog_voices import headcount_cells, next_sort_order, part_headcount, parts_at, score_part, voice_parts
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.locale import t, t_in
-from core.log_entry import now_text
 from core.models import Headcount, parse_duration
 from core.voice_names import same_voice
 
@@ -396,7 +396,7 @@ class TakeIn:
                 PageSpot(
                     page.title, cell.record.id, cell.column.key, cell.record.piece_id,
                     _displayed(last["title"] if "title" in last else last["piece"]), record_text(last),
-                    cell.column.names[_language(locale)],
+                    in_language(cell.column.names, locale),
                 ),
                 _displayed(cell.typed), _displayed(last[cell.column.key]),
             ))
@@ -509,18 +509,8 @@ def misplaced_column(
         if any(index < len(row) and row[index] != LinkedText() for row in grid):
             continue
         if any(record.cells.get(column.key) not in (None, LinkedText()) for record in records):
-            return BlockedPage(page.title, column.names[_language(locale)], "", column_letter(index))
+            return BlockedPage(page.title, in_language(column.names, locale), "", column_letter(index))
     return None
-
-
-def column_letter(index: int) -> str:
-    """從 0 起算的欄號轉成欄位字母（0 → A、26 → AA）"""
-    letters = ""
-    index += 1
-    while index:
-        index, remainder = divmod(index - 1, 26)
-        letters = chr(ord("A") + remainder) + letters
-    return letters
 
 
 def take_in_page(
@@ -706,7 +696,7 @@ class _Turn:
                     for name, shown in zip(names, contested)
                 ),
                 Comparison((phrase("decide.side.original"), *names), tuple(
-                    (column.names[_language(content.locale)],
+                    (in_language(column.names, content.locale),
                      (_displayed(last[column.key]), *(_displayed(shown.cells[column.key]) for shown in contested)))
                     for column in columns
                 )),
@@ -921,7 +911,7 @@ class _Turn:
             self.page.title, shown.id, column.key if column else "", "",
             shown.cells[title_key].text.strip() or t("take_in.row", number=shown.number),
             record_text(shown.cells) if record_text else "",
-            column=column.names[_language(self.content.locale)] if column else "",
+            column=in_language(column.names, self.content.locale) if column else "",
         )
 
     def spot(
@@ -939,20 +929,14 @@ class _Turn:
         content = content or self.content
         return PageSpot(
             self.page.title, row_id, column.key if column else "", row.piece_id,
-            content.piece_texts.get(row.piece_id, ""), record, column.names[_language(content.locale)] if column else "",
+            content.piece_texts.get(row.piece_id, ""), record, in_language(column.names, content.locale) if column else "",
         )
-
-
-def _language(locale: str) -> int:
-    """欄名與說明用哪一種語言寫的那一個"""
-    return 1 if locale == LOCALE_EN else 0
 
 
 def _how_to_write(column: PageColumn, locale: str) -> str:
     """一欄該怎麼寫：欄名的說明，沒有說明時是固定的選項；都沒有時為空字串"""
-    language = _language(locale)
-    return column.notes[language] if column.notes else t_in(locale, "take_in.separator").join(
-        names[language] for names in column.choices
+    return in_language(column.notes, locale) if column.notes else t_in(locale, "take_in.separator").join(
+        in_language(names, locale) for names in column.choices
     )
 
 
@@ -1200,7 +1184,7 @@ def _compared(
 ) -> Comparison:
     """並排比較兩列認得出是哪一首的欄（_COMPARED）"""
     return Comparison((one, other), tuple(
-        (column.names[_language(turn.content.locale)], (_displayed(one_cells[column.key]), _displayed(other_cells[column.key])))
+        (in_language(column.names, turn.content.locale), (_displayed(one_cells[column.key]), _displayed(other_cells[column.key])))
         for column in turn.page.columns if column.key in _COMPARED
     ))
 
@@ -1359,11 +1343,9 @@ def _write_durations(turn: _Turn, groups: _Groups) -> None:
 def _write_duration(
     turn: _Turn, durations: PieceDurations, piece_id: str, edition_id: str, old: Optional[int], new: Optional[int],
 ) -> None:
-    """一首曲目整首的時長與它的編制寫入紀錄；不知道是誰在試算表上改的，操作者留空"""
+    """一首曲目整首的時長與它的編制寫入紀錄"""
     write_duration(turn.edits, durations, durations.key(piece_id), piece_id, edition_id, new)
-    turn.edits.add(SHEET_INSTRUMENTATION_LOG, duration_log_record(
-        now_text(), "", WriteSource.SPREADSHEET, edition_id, old, new,
-    ))
+    _log(turn, [spreadsheet_record(edition_id, "", SyncItem(SyncField.DURATION, "", old, new))])
 
 
 def _folder_renames(
@@ -1693,7 +1675,7 @@ def _accept_row(turn: _Turn, new: _Registered, after: CatalogContent, composers:
             if key in new.filled:
                 turn.found.taken.append(TakenCell(turn.spot(row, shown.id, column, after), "", value))
             elif key in listed and key not in ("title", "folder") and value:
-                fields.append((column.names[_language(after.locale)], value))
+                fields.append((in_language(column.names, after.locale), value))
     notes = [TakenNote.COMPOSER_ADDED] if composers.is_new(str(new.row.values["composer"])) else []
     if new.folder:
         notes.append(TakenNote.FOLDER_LINKED)
@@ -1909,7 +1891,7 @@ def _accept_performance(turn: _Turn, performance_id: str, new: _NewRow, after: C
             continue
         turn.found.accepted_on(turn.page)[(performance_id, column.key)] = value
         if column.key != "piece" and _displayed(typed):
-            fields.append((column.names[_language(after.locale)], _displayed(value)))
+            fields.append((in_language(column.names, after.locale), _displayed(value)))
     turn.found.added.append(AddedRow(
         turn.spot(row, shown.id, content=after), AddedKind.PERFORMANCE, tuple(fields), read_as=new.shown.id,
     ))
@@ -2041,7 +2023,7 @@ def _voice_record(cells: Mapping[str, LinkedText]) -> str:
     return " › ".join(text for text in (cells[key].text.strip() for key in ("label", "movement", "voice")) if text)
 
 
-class _Lineups:
+class _VoicePlaces:
     """分譜工作表裡的每一處（版本，樂章；整首為空字串）：頁上的每一列是哪一處、哪一筆"""
 
     def __init__(self, turn: _Turn):
@@ -2073,7 +2055,7 @@ class _Lineups:
 
 def _take_voices(turn: _Turn) -> None:
     """收進編制與分譜：既有的列只收聲部的名稱、人數、分譜與備註，樂器表的順序不從列的位置讀；都改好之後才看新增的列"""
-    lineups = _Lineups(turn)
+    places = _VoicePlaces(turn)
 
     def locked(row: PageRow, column: PageColumn) -> str:
         """不能在這裡改的原因：哪首、哪個版本、哪個樂章要在泠靈裡改；總譜沒有名稱與人數"""
@@ -2081,11 +2063,11 @@ def _take_voices(turn: _Turn) -> None:
             return t("take_in.elsewhere")
         return t("take_in.score_only") if is_score_row(row.id) and column.key in _VOICE_ONLY else ""
     groups = turn.agreed(turn.edited(_VOICE_READERS, locked), lambda edit: edit.row.id)
-    _check_voice_names(turn, lineups, groups)
+    _check_voice_names(turn, places, groups)
     _check_files(turn, groups)
-    _write_voices(turn, lineups, groups)
+    _write_voices(turn, places, groups)
     turn.edits.show_changes()
-    registered = _register_voices(turn, lineups, turn.added(_VOICE_READERS, (*_PLACE_KEYS, "voice"), "piece"))
+    registered = _register_voices(turn, places, turn.added(_VOICE_READERS, (*_PLACE_KEYS, "voice"), "piece"))
     turn.ask_about_missing()
     after = CatalogContent(turn.edits.tables, turn.edits.locale)
     for group in groups.values():
@@ -2094,12 +2076,12 @@ def _take_voices(turn: _Turn) -> None:
         _accept_voice(turn, new, after)
 
 
-def _check_voice_names(turn: _Turn, lineups: _Lineups, groups: _Groups) -> None:
+def _check_voice_names(turn: _Turn, places: _VoicePlaces, groups: _Groups) -> None:
     """改名之後同一處不能有兩個同一聲部，也不能叫總譜；不合的從 groups 拿掉。全部改好之後才比，兩個聲部可以互換名稱"""
     names: Dict[Tuple[str, str], Dict[str, str]] = {}
-    for row_id, place in lineups.place_of.items():
+    for row_id, place in places.place_of.items():
         if not is_score_row(row_id):
-            names.setdefault(place, {})[row_id] = lineups.part(row_id)[1].instrument_name
+            names.setdefault(place, {})[row_id] = places.part(row_id)[1].instrument_name
     for here in names.values():
         changed = {row_id: str(groups[(row_id, "voice")][0].value) for row_id in here if (row_id, "voice") in groups}
         while True:
@@ -2180,14 +2162,14 @@ def _relink_file(row_id: str) -> Choice:
     )
 
 
-def _write_voices(turn: _Turn, lineups: _Lineups, groups: _Groups) -> None:
+def _write_voices(turn: _Turn, places: _VoicePlaces, groups: _Groups) -> None:
     """分譜工作表：既有的列改過的格子，與編制寫入紀錄"""
     changes: Dict[str, Dict[str, object]] = {}
     for (row_id, key), group in groups.items():
         if key not in _PLACE_KEYS:
             changes.setdefault(row_id, {})[key] = group[0].value
     for row_id, values in changes.items():
-        place, target = lineups.place_of[row_id], lineups.part(row_id)
+        place, target = places.place_of[row_id], places.part(row_id)
         file_id = str(values.get("file", ""))
         file = turn.pdf(file_id) if file_id else None
         if target is None:
@@ -2204,31 +2186,19 @@ def _write_voices(turn: _Turn, lineups: _Lineups, groups: _Groups) -> None:
         name = str(values.get("voice", part.instrument_name))
         if name != part.instrument_name:
             turn.edits.set(SHEET_PARTS, row, "instrument_name", name)
-            _log_voice(turn, place, part.instrument_name, name)
+            _log(turn, spreadsheet_voice_records(*place, part.instrument_name, name))
         old, new = part_headcount(part), values.get("headcount", part_headcount(part))
         if new != old:
             for column, value in headcount_cells(new).items():
                 if getattr(part, column).strip() != value:
                     turn.edits.set(SHEET_PARTS, row, column, value)
-            _log(turn, place, SyncField.HEADCOUNT, name, old, new)
+            _log(turn, [spreadsheet_record(*place, SyncItem(SyncField.HEADCOUNT, name, old, new))])
 
 
-def _log(turn: _Turn, place: Tuple[str, str], what: SyncField, voice: str, old: object, new: object) -> None:
-    """編制寫入紀錄的一列；不知道是誰在試算表上改的，操作者留空"""
-    turn.edits.add(SHEET_INSTRUMENTATION_LOG, change_log_record(
-        now_text(), "", WriteSource.SPREADSHEET, *place, SyncItem(what, voice, old, new),
-    ))
-
-
-def _log_voice(turn: _Turn, place: Tuple[str, str], old: str, new: str) -> None:
-    """聲部的增刪與改名（沒有的那一邊為空字串）：改名跟存檔時一樣記成刪掉舊的、新增新的，只是換一種寫法時一列"""
-    if old and new and same_voice(old, new):
-        _log(turn, place, SyncField.VOICE, new, old, new)
-        return
-    if old:
-        _log(turn, place, SyncField.VOICE, old, old, "")
-    if new:
-        _log(turn, place, SyncField.VOICE, new, "", new)
+def _log(turn: _Turn, records: Iterable[Mapping[str, str]]) -> None:
+    """編制寫入紀錄加幾列"""
+    for record in records:
+        turn.edits.add(SHEET_INSTRUMENTATION_LOG, record)
 
 
 # --- 編制與分譜上新增的列 ---
@@ -2250,7 +2220,7 @@ class _NewVoice:
     file: Optional[DriveFile]
 
 
-def _register_voices(turn: _Turn, lineups: _Lineups, rows: Sequence[_NewRow]) -> List[_NewVoice]:
+def _register_voices(turn: _Turn, places: _VoicePlaces, rows: Sequence[_NewRow]) -> List[_NewVoice]:
     """把人新增的列登記成聲部，接在那一處樂器表的最後；曲名、版本、樂章對不到，已有同一聲部或檔案用不了的整列不收
 
     聲部欄寫總譜的是總譜；曲目還沒有版本時新增它的第一個版本並設成使用中，跟曲目總覽填了版本的欄時相同。
@@ -2267,7 +2237,7 @@ def _register_voices(turn: _Turn, lineups: _Lineups, rows: Sequence[_NewRow]) ->
     }
     parts = numbered_models(turn.edits.tables[SHEET_PARTS], SHEET_PARTS, Part)
     here_of: Dict[Tuple[str, str], List[Tuple[int, Part]]] = {}
-    listed = set(lineups.place_of.values())
+    listed = set(places.place_of.values())
     first_editions: List[Dict[str, str]] = []
     registered: List[_NewVoice] = []
     for row in rows:
@@ -2333,9 +2303,9 @@ def _add_part(turn: _Turn, part: Part, headcount: Headcount) -> None:
         "id": part.id, "edition_id": part.edition_id, "movement_id": part.movement_id, "instrument_name": part.instrument_name,
         "sort_order": part.sort_order, **file, **headcount_cells(headcount),
     })
-    _log_voice(turn, place, "", part.instrument_name)
+    _log(turn, spreadsheet_voice_records(*place, "", part.instrument_name))
     if headcount != Headcount():
-        _log(turn, place, SyncField.HEADCOUNT, part.instrument_name, Headcount(), headcount)
+        _log(turn, [spreadsheet_record(*place, SyncItem(SyncField.HEADCOUNT, part.instrument_name, Headcount(), headcount))])
 
 
 def _typed_file(turn: _Turn, row: _NewRow) -> str:
@@ -2434,7 +2404,7 @@ def _accept_voice(turn: _Turn, new: _NewVoice, after: CatalogContent) -> None:
         accepted[(new.id, key)] = cell
         value = new.file.name if key == "file" and new.file else _displayed(cell)
         if key in ("headcount", "file", "notes") and value:
-            fields.append((column.names[_language(after.locale)], value))
+            fields.append((in_language(column.names, after.locale), value))
     turn.found.added.append(AddedRow(turn.spot(row, new.id, content=after), new.kind, tuple(fields), read_as=new.row.shown.id))
 
 

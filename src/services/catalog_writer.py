@@ -43,14 +43,14 @@ from core.catalog_constants import (
 )
 from core.catalog_decisions import Picked
 from core.catalog_errors import CatalogError
-from core.catalog_headers import header_locale, header_row, tables_locale
+from core.catalog_headers import column_letter, header_locale, header_row, tables_locale
 from core.catalog_layout import LayoutChange, SheetState, is_internal, layout_change, renamed_pages
 from core.catalog_models import DriveFile
 from core.catalog_numbering import require_numbered
 from core.catalog_page_compare import PageChanges, PageReading, PageRecord
 from core.catalog_pages import CORE_SOURCES, PAGE_SOURCES, PAGES, CatalogContent, LinkedText, Page
 from core.catalog_take_in import (
-    BlockedPage, FailedPage, FolderRename, NewFolder, TakeIn, TakeInReport, column_letter, misplaced_column, pending_folders,
+    BlockedPage, FailedPage, FolderRename, NewFolder, TakeIn, TakeInReport, misplaced_column, pending_folders,
     pending_renames, record_folders, record_renames, settle_decisions, take_in_page,
 )
 from core.constants import LOCALE_EN

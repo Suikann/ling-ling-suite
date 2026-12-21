@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 from core.catalog_constants import DRIVE_ROOT_ALIAS
 from core.catalog_errors import CatalogError, CatalogFailure
 from core.catalog_models import DriveFile
+from core.catalog_pages import LinkedText, drive_id_of
 from core.locale import t
 from services.activity_log import ActivityLog
 from services.catalog_service import CatalogService
@@ -41,9 +42,9 @@ _SHARED_ROLE = Qt.UserRole + 2
 def extract_folder_id(text: str) -> str:
     """從網址或純 ID 中擷取資料夾 ID；我的雲端硬碟的網址為根資料夾的別名"""
     text = text.strip()
-    match = re.search(r'/folders/([a-zA-Z0-9_-]+)', text)
-    if match:
-        return match.group(1)
+    folder_id = drive_id_of(LinkedText(text if "://" in text else f"https://{text}"))
+    if folder_id:
+        return folder_id
     if re.search(r'/drive/(u/\d+/)?my-drive\b', text):
         return DRIVE_ROOT_ALIAS
     return text

@@ -30,12 +30,12 @@ from core.catalog_constants import (
 )
 from core.catalog_display import movement_text, piece_texts
 from core.catalog_durations import PieceDurations
-from core.catalog_list import last_performed, lineup_text
+from core.catalog_headers import in_language, other_language
+from core.catalog_list import edition_instrumentation, last_performed
 from core.catalog_models import Composer, Duration, Edition, Movement, Part, Performance, Piece, sort_order_key
 from core.catalog_numbering import is_numbered
 from core.catalog_rows import numbered_models, read_models
 from core.catalog_voices import EditionVoices, PlaceParts, part_headcount
-from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.locale import t_in
 from core.models import format_duration
 
@@ -141,7 +141,7 @@ class CatalogContent:
         # 曲目編號 → 顯示文字：曲名選單的內容，其他頁的曲名也照它寫，同名的才分得出來
         self.piece_texts = piece_texts(self.pieces, list(self.composers.values()), locale)
         # 同上，另一種欄位語言的寫法
-        self.other_locale = LOCALE_ZH_TW if locale == LOCALE_EN else LOCALE_EN
+        self.other_locale = other_language(locale)
         self.translated_texts = piece_texts(self.pieces, list(self.composers.values()), self.other_locale)
         editions = models(SHEET_EDITIONS, Edition)
         self.movements: List[Movement] = models(SHEET_MOVEMENTS, Movement)
@@ -178,11 +178,10 @@ class Page:
 
     def header(self, locale: str) -> List[NotedText]:
         """欄名列：每一欄的欄名、說明與固定選項，照 locale 的語言"""
-        language = 1 if locale == LOCALE_EN else 0
         return [
-            NotedText(column.names[language], _COMPUTED_NOTE[language] if column.computed else
-                      column.notes[language] if column.notes else "",
-                      tuple(names[language] for names in column.choices))
+            NotedText(in_language(column.names, locale), in_language(_COMPUTED_NOTE, locale) if column.computed else
+                      in_language(column.notes, locale) if column.notes else "",
+                      tuple(in_language(names, locale) for names in column.choices))
             for column in self.columns
         ]
 
@@ -239,7 +238,7 @@ def _overview_rows(content: CatalogContent) -> List[PageRow]:
                 "composer": (composer.name.strip() or composer.name_short) if composer else "",
                 "label": version.edition_label, "genre": piece.genre, "level": piece.difficulty_level,
                 "duration": format_duration(content.durations.whole(piece.id)),
-                "lineup": lineup_text(piece, content.voices.listed(version.id) if edition else [], content.locale),
+                "instrumentation": edition_instrumentation(piece, content.voices.listed(version.id) if edition else [], content.locale),
                 "missing": missing_text(content.voices.places(version.id) if edition else [], content.locale),
                 "last_performed": content.last_performed.get(piece.id, ""), "notes": piece.notes,
                 "edition_notes": version.notes,
@@ -303,9 +302,10 @@ def _file_link(part: Optional[Part], text: str) -> LinkedText:
 
 def _performances_rows(content: CatalogContent) -> List[PageRow]:
     """演出的每一列：依日期與節目序，沒有日期的在最後；曲目已經不在曲目工作表的，曲名空白"""
-    language = 1 if content.locale == LOCALE_EN else 0
-    statuses = {status.value: names[language] for status, names in PERFORMANCE_STATUS_LABELS.items()}
-    translated = {status.value: names[1 - language] for status, names in PERFORMANCE_STATUS_LABELS.items()}
+    statuses, translated = (
+        {status.value: in_language(names, locale) for status, names in PERFORMANCE_STATUS_LABELS.items()}
+        for locale in (content.locale, content.other_locale)
+    )
     ordered = sorted(content.performances, key=lambda performance: (
         not performance.performance_date.strip(), performance.performance_date.strip(),
         sort_order_key(performance.program_order),
@@ -349,7 +349,7 @@ OVERVIEW = Page(SHEET_OVERVIEW, (
         "duration", ("時長", "Duration"), 70,
         ("分:秒，例如 12:30；只寫 12 是 12 分鐘", "min:sec, e.g. 12:30; 12 alone means 12 minutes"), needed=True, centered=True,
     ),
-    PageColumn("lineup", ("編制", "Instrumentation"), 300, computed=True),
+    PageColumn("instrumentation", ("編制", "Instrumentation"), 300, computed=True),
     PageColumn("missing", ("缺譜", "Missing Parts"), 190, computed=True, alerts=("缺", "Missing")),
     PageColumn(
         "folder", ("樂譜", "Scores"), 90, ("貼上 Drive 資料夾的連結", "Paste the link of a Drive folder"), linked=True,

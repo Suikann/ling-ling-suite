@@ -27,8 +27,7 @@ from core.catalog_edits import SheetEdits
 from core.catalog_models import Duration, Edition, Movement, Part, Piece
 from core.catalog_pages import CatalogContent, LinkedText, PageRow, is_score_row
 from core.catalog_rows import numbered_models, numbered_records, read_models
-from core.catalog_sync import SyncField, SyncItem, WriteSource, change_log_record
-from core.log_entry import now_text
+from core.catalog_sync import spreadsheet_voice_records
 
 # 跟著曲目一起移除的工作表
 PIECE_SHEETS: Tuple[str, ...] = (SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES)
@@ -158,10 +157,8 @@ def _remove_voice(edits: SheetEdits, row_id: str) -> None:
     for row, part in numbered_models(edits.tables[SHEET_PARTS], SHEET_PARTS, Part):
         if part.id == row_id and not part.drive_file_id.strip():
             edits.delete(SHEET_PARTS, row)
-            edits.add(SHEET_INSTRUMENTATION_LOG, change_log_record(
-                now_text(), "", WriteSource.SPREADSHEET, part.edition_id, part.movement_id,
-                SyncItem(SyncField.VOICE, part.instrument_name, part.instrument_name, ""),
-            ))
+            for record in spreadsheet_voice_records(part.edition_id, part.movement_id, part.instrument_name, ""):
+                edits.add(SHEET_INSTRUMENTATION_LOG, record)
 
 
 def _voice_kept(row: PageRow) -> Optional[Phrase]:

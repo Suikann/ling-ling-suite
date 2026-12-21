@@ -24,6 +24,7 @@ from enum import Enum
 from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_models import SectionMapEntry
+from core.log_entry import now_text
 from core.models import CatalogChangeKind, CatalogRevert, Headcount, Project, format_duration
 from core.sections import stored_section
 from core.voice_names import VoiceKey, instrument_key, voice_key
@@ -402,7 +403,7 @@ def log_record(stamp: str, operator: str, source: WriteSource, write: PlaceWrite
 def duration_log_record(
     stamp: str, operator: str, source: WriteSource, edition_id: str, old: Optional[int], new: Optional[int],
 ) -> Dict[str, str]:
-    """編制寫入紀錄的一列：不經群組改了一首曲目整首的時長（譜庫視窗的曲目資訊、收進）
+    """編制寫入紀錄的一列：不經群組改了一首曲目整首的時長（譜庫視窗的曲目資訊）
 
     Args:
         stamp: 時間
@@ -412,23 +413,37 @@ def duration_log_record(
         old: 原本的秒數
         new: 新的秒數；None 為清空
     """
-    return change_log_record(stamp, operator, source, edition_id, "", SyncItem(SyncField.DURATION, "", old, new))
+    return _change_record(stamp, operator, source, edition_id, "", SyncItem(SyncField.DURATION, "", old, new))
 
 
-def change_log_record(
-    stamp: str, operator: str, source: WriteSource, edition_id: str, movement_id: str, item: SyncItem,
-) -> Dict[str, str]:
-    """編制寫入紀錄的一列：不經群組改了一處的一格
+def spreadsheet_record(edition_id: str, movement_id: str, item: SyncItem) -> Dict[str, str]:
+    """編制寫入紀錄的一列：人在譜庫目錄上改、由泠靈收進的一格；不知道是誰改的，操作者留空
 
     Args:
-        stamp: 時間
-        operator: 操作者；不知道是誰改的時為空字串
-        source: 來源
         edition_id: 版本
         movement_id: 樂章；整首為空字串
-        item: 改了什麼；聲部的增刪與改名，原值與新值是聲部名稱（沒有時為空字串）
+        item: 改了什麼；聲部的增刪與改名用 spreadsheet_voice_records
     """
-    record = log_record(
+    return _change_record(now_text(), "", WriteSource.SPREADSHEET, edition_id, movement_id, item)
+
+
+def spreadsheet_voice_records(edition_id: str, movement_id: str, old: str, new: str) -> List[Dict[str, str]]:
+    """同 spreadsheet_record，聲部的增刪與改名（沒有的那一邊為空字串）：改名跟存檔時一樣記成刪掉舊的、新增新的，只是換一種
+    寫法時一列"""
+    changes = [(old, new)] if old and new and voice_key(old) == voice_key(new) else [
+        pair for pair in ((old, ""), ("", new)) if any(pair)
+    ]
+    return [
+        {**spreadsheet_record(edition_id, movement_id, SyncItem(SyncField.VOICE, after or before, before, after)),
+         "old_value": before, "new_value": after}
+        for before, after in changes
+    ]
+
+
+def _change_record(
+    stamp: str, operator: str, source: WriteSource, edition_id: str, movement_id: str, item: SyncItem,
+) -> Dict[str, str]:
+    """編制寫入紀錄的一列：不經群組改了一處的一格"""
+    return log_record(
         stamp, operator, source, PlaceWrite("", "", edition_id, movement_id, [], [item]), ItemReview(item, item.old, Verdict.WRITE),
     )
-    return {**record, "old_value": item.old, "new_value": item.new} if item.field is SyncField.VOICE else record

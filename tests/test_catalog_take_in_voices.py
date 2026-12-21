@@ -90,7 +90,7 @@ class VoicesTestCase(DecisionTestCase):
 
     # --- 結果 ---
 
-    def lineup(self, edition_id: str, movement_id: str = "") -> list:
+    def instrumentation(self, edition_id: str, movement_id: str = "") -> list:
         """譜庫裡一處的聲部與人數，依樂器表的順序"""
         place = self.catalog.read_place(edition_id, movement_id, OrchestraType.CHINESE)
         return [(name, headcount.stored_text()) for name, headcount in place.voices]
@@ -120,7 +120,7 @@ class TestEditedRow(VoicesTestCase):
     def test_a_changed_headcount_is_in_the_catalog_and_the_overview(self):
         self.type_voice("t3", "人數", "6-8")
         self.open()
-        self.assertEqual(self.lineup("e1"), [("曲笛", "2"), ("琵琶", "1"), ("二胡 I", "6-8")])
+        self.assertEqual(self.instrumentation("e1"), [("曲笛", "2"), ("琵琶", "1"), ("二胡 I", "6-8")])
         self.assertEqual(self.shown("e1")["編制"], "曲笛×2、琵琶、二胡 I×6-8")
         self.assertEqual(self.edits(), [("花好月圓", "二胡 I", "人數", "6", "6-8")])
         self.assertEqual(self.log(), [("spreadsheet", "e1", "", "二胡 I", "headcount", "6", "6-8")])
@@ -135,7 +135,7 @@ class TestEditedRow(VoicesTestCase):
             with self.subTest(typed=typed):
                 self.type_voice("t2", "人數", typed)
                 self.open()
-                self.assertEqual((dict(self.lineup("e1"))["琵琶"], self.voice_row("t2")["人數"]), (shown, shown))
+                self.assertEqual((dict(self.instrumentation("e1"))["琵琶"], self.voice_row("t2")["人數"]), (shown, shown))
                 self.assertFalse(self.marked("t2", "人數"))
 
     def test_a_headcount_that_cannot_be_read_stays_marked_until_it_is_fixed(self):
@@ -143,12 +143,12 @@ class TestEditedRow(VoicesTestCase):
             with self.subTest(typed=typed):
                 self.type_voice("t3", "人數", typed)
                 self.open()
-                self.assertEqual((dict(self.lineup("e1"))["二胡 I"], self.voice_row("t3")["人數"]), ("6", typed))
+                self.assertEqual((dict(self.instrumentation("e1"))["二胡 I"], self.voice_row("t3")["人數"]), ("6", typed))
                 self.assertTrue(self.marked("t3", "人數"))
                 self.assertEqual(self.unread_cells(), [("二胡 I", "人數", typed, "6", "6、6-8、2↑，可有可無寫 0-1")])
         self.type_voice("t3", "人數", "7")
         self.open()
-        self.assertEqual((dict(self.lineup("e1"))["二胡 I"], self.marked("t3", "人數")), ("7", False))
+        self.assertEqual((dict(self.instrumentation("e1"))["二胡 I"], self.marked("t3", "人數")), ("7", False))
 
     def test_another_way_to_write_the_same_headcount_is_not_an_edit(self):
         self.type_voice("t3", "人數", " 6-6 ")
@@ -171,7 +171,7 @@ class TestEditedRow(VoicesTestCase):
         before = self.record(SHEET_PARTS, "t1")
         self.open()
         self.assertEqual(self.record(SHEET_PARTS, "t1"), {**before, "instrument_name": "梆笛"})
-        self.assertEqual(self.lineup("e1")[0], ("梆笛", "2"))
+        self.assertEqual(self.instrumentation("e1")[0], ("梆笛", "2"))
         self.assertEqual(self.edits(), [("花好月圓", "梆笛", "聲部", "曲笛", "梆笛")])
         # 跟存檔時改名一樣，記成刪掉舊的、新增新的
         self.assertEqual(self.log(), [
@@ -188,12 +188,12 @@ class TestEditedRow(VoicesTestCase):
         self.type_voice("t1", "聲部", "琵琶")
         self.type_voice("t2", "聲部", "曲笛")
         self.open()
-        self.assertEqual(self.lineup("e1")[:2], [("琵琶", "2"), ("曲笛", "1")])
+        self.assertEqual(self.instrumentation("e1")[:2], [("琵琶", "2"), ("曲笛", "1")])
 
     def test_a_blank_voice_is_not_read(self):
         self.type_voice("t2", "聲部", "")
         self.open()
-        self.assertEqual((self.lineup("e1")[1], self.marked("t2", "聲部")), (("琵琶", "1"), True))
+        self.assertEqual((self.instrumentation("e1")[1], self.marked("t2", "聲部")), (("琵琶", "1"), True))
 
     def test_a_pasted_file_is_registered_and_the_one_before_stays_on_drive(self):
         other = self.google.drive.add_file("曲笛 新版.pdf", self.root)
@@ -222,7 +222,7 @@ class TestEditedRow(VoicesTestCase):
         self.type_voice("t1", "人數", "3")
         page = [row["編號"] for row in self.voices_page()]
         self.open()
-        self.assertEqual([name for name, _ in self.lineup("e1")], ["曲笛", "琵琶", "二胡 I"])
+        self.assertEqual([name for name, _ in self.instrumentation("e1")], ["曲笛", "琵琶", "二胡 I"])
         self.assertEqual([self.record(SHEET_PARTS, f"t{n}")["sort_order"] for n in (1, 2, 3)], ["1", "2", "3"])
         self.assertEqual([row["編號"] for row in self.voices_page()], page)
 
@@ -290,7 +290,7 @@ class TestLinkedProject(VoicesTestCase):
         self.assertEqual(self.group.headcounts[2], Headcount(4))
         outcome = self.save()
         self.assertEqual([review.theirs for _, review in outcome.conflicts], [Headcount(6, 8)])
-        self.assertEqual(dict(self.lineup("e1"))["二胡 I"], "6-8")
+        self.assertEqual(dict(self.instrumentation("e1"))["二胡 I"], "6-8")
 
     def test_saving_takes_the_page_in_first_and_finds_the_conflict(self):
         self.project.set_headcount(self.group, 2, Headcount(4))
@@ -353,7 +353,7 @@ class TestNewVoice(NewVoicesTestCase):
         self.add_voice(曲名="花好月圓", 聲部="中阮", 人數="2-3", 備註="可用大阮")
         row = len(self.google.sheets.rows(SHEET_PARTS_PAGE))
         self.open()
-        self.assertEqual(self.lineup("e1"), [("曲笛", "2"), ("琵琶", "1"), ("二胡 I", "6"), ("中阮", "2-3")])
+        self.assertEqual(self.instrumentation("e1"), [("曲笛", "2"), ("琵琶", "1"), ("二胡 I", "6"), ("中阮", "2-3")])
         self.assertEqual(self.shown("e1")["缺譜"], "缺 3：琵琶、二胡 I、中阮")
         part = self.voice("中阮")
         self.assertEqual((part["sort_order"], part["notes"], part["movement_id"]), ("4", "可用大阮", ""))
@@ -364,7 +364,7 @@ class TestNewVoice(NewVoicesTestCase):
         ])
         writes = len(self.google.sheets.writes)
         self.open()
-        self.assertEqual((len(self.google.sheets.writes), len(self.lineup("e1"))), (writes, 4))
+        self.assertEqual((len(self.google.sheets.writes), len(self.instrumentation("e1"))), (writes, 4))
 
     def test_the_edition_and_the_movement_say_where_it_goes(self):
         for label, movement in (("甲版", "1 晨霧"), (" 甲版 ", "市集"), ("乙版", ""), ("乙版", "整首")):
@@ -390,13 +390,13 @@ class TestNewVoice(NewVoicesTestCase):
         self.add_voice(曲名="山村組曲", 版本="乙版", 聲部="中阮")
         self.add_voice(曲名="山村組曲", 版本="乙版", 聲部="大阮")
         self.open()
-        self.assertEqual([name for name, _ in self.lineup("e3")], ["揚琴", "古箏", "中阮", "大阮"])
+        self.assertEqual([name for name, _ in self.instrumentation("e3")], ["揚琴", "古箏", "中阮", "大阮"])
 
     def test_registering_a_file_for_a_new_voice_from_an_old_folder_goes_last_too(self):
         add_row(self.google, SHEET_PARTS, id="t7", edition_id="e3", instrument_name="古箏")
         file = self.google.drive.file(self.flute_file)
         self.catalog.register_files(PendingRegistration("e3", "", {"中阮": file, "大阮": file}, add_voices=True))
-        self.assertEqual([name for name, _ in self.lineup("e3")], ["揚琴", "古箏", "中阮", "大阮"])
+        self.assertEqual([name for name, _ in self.instrumentation("e3")], ["揚琴", "古箏", "中阮", "大阮"])
 
     def test_a_pasted_file_is_registered_with_the_voice(self):
         file = self.google.drive.add_file("中阮.pdf", self.root)
@@ -424,7 +424,7 @@ class TestNewVoice(NewVoicesTestCase):
         self.assertEqual([cell[:3] for cell in self.unread_cells()], [("中阮", "人數", "兩人")])
         self.type_voice(new, "人數", "2")
         self.open()
-        self.assertEqual((self.lineup("e1")[-1], self.marked(new, "人數")), (("中阮", "2"), False))
+        self.assertEqual((self.instrumentation("e1")[-1], self.marked(new, "人數")), (("中阮", "2"), False))
 
     def test_a_row_without_a_title_or_a_voice_stays_and_is_listed(self):
         self.add_voice(聲部="中阮", 人數="2")
@@ -442,7 +442,7 @@ class TestNewVoice(NewVoicesTestCase):
         self.add_with_file(self.score_file, 曲名="步步高", 聲部="總譜", 人數="1", 備註="手抄")
         self.add_voice(曲名="步步高", 聲部="揚琴")
         self.open()
-        self.assertEqual(self.lineup("e4"), [("揚琴", "")])
+        self.assertEqual(self.instrumentation("e4"), [("揚琴", "")])
         score = self.voice_row("score:e4:")
         self.assertEqual((score["聲部"], score["分譜"], score["備註"], score["人數"]), ("總譜", "開啟總譜", "手抄", "1"))
         self.assertTrue(self.marked("score:e4:", "人數"))
@@ -459,7 +459,7 @@ class TestNewVoice(NewVoicesTestCase):
         editions = self.editions("將軍令")
         self.assertEqual([edition["edition_label"] for edition in editions], ["甲版"])
         self.assertEqual(self.piece("將軍令")["active_edition_id"], editions[0]["id"])
-        self.assertEqual([name for name, _ in self.lineup(editions[0]["id"])], ["嗩吶", "鑼"])
+        self.assertEqual([name for name, _ in self.instrumentation(editions[0]["id"])], ["嗩吶", "鑼"])
         self.assertEqual([(row["編號"], row["編制"]) for row in self.rows_of("將軍令")], [(editions[0]["id"], "嗩吶、鑼")])
 
     def test_a_new_piece_and_its_voices_are_taken_in_together(self):
@@ -468,7 +468,7 @@ class TestNewVoice(NewVoicesTestCase):
         self.add_voice(曲名="步步高", 聲部="揚琴", 人數="1")
         self.open()
         edition = self.editions("步步高")[0]
-        self.assertEqual(self.lineup(edition["id"]), [("高胡", "2"), ("揚琴", "1")])
+        self.assertEqual(self.instrumentation(edition["id"]), [("高胡", "2"), ("揚琴", "1")])
         self.assertEqual(self.shown(edition["id"])["編制"], "高胡×2、揚琴")
         self.assertEqual([row["聲部"] for row in self.voices_page() if row["曲名"] == "步步高"], ["總譜", "高胡", "揚琴"])
         self.assertEqual([row[0] for row in self.added()], [AddedKind.PIECE, AddedKind.VOICE, AddedKind.VOICE])
@@ -483,14 +483,14 @@ class TestNewVoice(NewVoicesTestCase):
         change, = self.settle(pick(change, "是這一首", 曲目="山村組曲（沒寫作曲家）"))
         self.assertEqual(change.kind, UndecidedKind.UNKNOWN_EDITION)
         self.assertEqual(self.settle(pick(change, "是這個版本", 版本="乙版")), [])
-        self.assertEqual(self.lineup("e3"), [("揚琴", "1"), ("中阮", "")])
+        self.assertEqual(self.instrumentation("e3"), [("揚琴", "1"), ("中阮", "")])
 
     def test_the_title_is_the_one_the_menu_showed_even_when_it_changes_at_the_same_time(self):
         self.type("e1", "曲名", "花好月圓夜")
         self.add_voice(曲名="花好月圓", 聲部="中阮")
         self.add_voice(曲名="花好月圓夜", 聲部="大阮")
         self.open()
-        self.assertEqual([name for name, _ in self.lineup("e1")][3:], ["中阮", "大阮"])
+        self.assertEqual([name for name, _ in self.instrumentation("e1")][3:], ["中阮", "大阮"])
         self.assertEqual(self.voice_row(self.voice("中阮")["id"])["曲名"], "花好月圓夜")
 
     def test_the_edition_can_be_written_the_way_it_was_before_it_was_renamed(self):
@@ -540,7 +540,7 @@ class TestUndecidedVoice(NewVoicesTestCase):
         self.assertEqual((change.spot.title, change.spot.record, change.choices[0].fields[0].options),
                          ("花好月園", "中阮", ("花好月圓", "山村組曲")))
         self.assertEqual(self.settle(pick(change, "是這一首", 曲目="花好月圓")), [])
-        self.assertEqual(self.lineup("e1")[-1], ("中阮", "2"))
+        self.assertEqual(self.instrumentation("e1")[-1], ("中阮", "2"))
         self.assertEqual(self.voice_row(self.voice("中阮")["id"])["曲名"], "花好月圓")
 
     def test_the_row_is_not_wanted(self):
@@ -597,7 +597,7 @@ class TestUndecidedVoice(NewVoicesTestCase):
                 self.add_voice(曲名="花好月圓", 聲部=name)
                 change = self.asked(UndecidedKind.VOICE, f"這一處已經有「{there}」。", "改寫聲部名稱", "不要這一列")
                 self.assertEqual(self.settle(pick(change, "改寫聲部名稱", 聲部名稱="二胡 II")), [])
-                self.assertEqual([voice for voice, _ in self.lineup("e1")], ["曲笛", "琵琶", "二胡 I", "二胡 II"])
+                self.assertEqual([voice for voice, _ in self.instrumentation("e1")], ["曲笛", "琵琶", "二胡 I", "二胡 II"])
 
     def test_the_same_new_voice_twice_is_taken_in_once(self):
         for _ in range(2):
@@ -614,9 +614,9 @@ class TestUndecidedVoice(NewVoicesTestCase):
                 change = self.only()
                 self.assertEqual((change.kind, change.reason.text, change.spot.record, change.spot.column),
                                  (UndecidedKind.VOICE, "這一處已經有「曲笛」。", "琵琶", "聲部"))
-                self.assertEqual(self.lineup("e1")[1], ("琵琶", "3"))
+                self.assertEqual(self.instrumentation("e1")[1], ("琵琶", "3"))
                 self.assertEqual(self.settle(pick(change, choice, **fields)), [])
-                self.assertEqual((self.lineup("e1")[1], self.voice_row("t2")["聲部"]), ((wanted, "3"), wanted))
+                self.assertEqual((self.instrumentation("e1")[1], self.voice_row("t2")["聲部"]), ((wanted, "3"), wanted))
 
     def test_a_file_that_cannot_be_read_or_is_not_a_pdf(self):
         reason = "讀不到貼上的檔案：沒有分享給譜庫帳號、已經刪除，或不是 PDF。"
@@ -650,7 +650,7 @@ class TestUndecidedVoice(NewVoicesTestCase):
                 change = self.only()
                 self.assertEqual((change.kind, change.spot.record), (UndecidedKind.BOTH_CHANGED, "二胡 I"))
                 self.assertEqual(self.settle(pick(change, choice)), [])
-                self.assertEqual((self.lineup("e1")[2][1], self.voice_row("t3")["人數"]), (wanted, wanted))
+                self.assertEqual((self.instrumentation("e1")[2][1], self.voice_row("t3")["人數"]), (wanted, wanted))
 
     def sheet_row(self, part_id: str) -> int:
         """分譜工作表裡這一列的列號"""
@@ -688,7 +688,7 @@ class TestRemovedVoice(NewVoicesTestCase):
                                  (UndecidedKind.MISSING, "琵琶", ["放回", "從譜庫移除"]))
                 self.assertEqual((self.everything(), self.restored()), (before, []))
                 self.assertEqual(self.settle(pick(change, choice)), [])
-                self.assertEqual([name for name, _ in self.lineup("e1")], left)
+                self.assertEqual([name for name, _ in self.instrumentation("e1")], left)
                 self.assertEqual(self.voices_page(), [row for row in page if row["編號"] != "t2" or "琵琶" in left])
                 self.assertEqual(self.log(), [("spreadsheet", "e1", "", "琵琶", "voice", "琵琶", "")] if len(left) == 2 else [])
 
@@ -723,7 +723,7 @@ class TestRemovedVoice(NewVoicesTestCase):
                          ("曲笛", "2", [("曲笛", "登記了檔案，只能放回")]))
         self.assertEqual(self.google.sheets.link(SHEET_PARTS_PAGE, self.voice_cell("t1", "分譜")), FILE_URL.format(self.flute_file))
         self.assertEqual(self.settle(pick(change, "從譜庫移除")), [])
-        self.assertEqual([name for name, _ in self.lineup("e1")], ["曲笛", "二胡 I"])
+        self.assertEqual([name for name, _ in self.instrumentation("e1")], ["曲笛", "二胡 I"])
 
     def test_every_row_of_a_place_removed(self):
         self.remove_voice("score:e3:", "t6")
@@ -738,7 +738,7 @@ class TestRemovedVoice(NewVoicesTestCase):
         file = self.google.drive.file(self.flute_file)
         CatalogService(self.google.sheets, self.google.drive).register_files(PendingRegistration("e1", "", {"琵琶": file}))
         self.catalog.settle([decision])
-        self.assertEqual([name for name, _ in self.lineup("e1")], ["曲笛", "琵琶", "二胡 I"])
+        self.assertEqual([name for name, _ in self.instrumentation("e1")], ["曲笛", "琵琶", "二胡 I"])
         self.assertEqual(self.voice_row("t2")["分譜"], "開啟分譜")
 
     def test_the_edition_removed_together_with_its_rows(self):
@@ -754,7 +754,7 @@ class TestRemovedVoice(NewVoicesTestCase):
         self.add_voice(曲名="花好月圓", 聲部="琵琶", 人數="4")
         gone = next(change for change in self.listed() if change.kind is UndecidedKind.MISSING)
         self.assertEqual(self.settle(pick(gone, "從譜庫移除")), [])
-        self.assertEqual(self.lineup("e1"), [("曲笛", "2"), ("二胡 I", "6"), ("琵琶", "4")])
+        self.assertEqual(self.instrumentation("e1"), [("曲笛", "2"), ("二胡 I", "6"), ("琵琶", "4")])
 
 
 class TestVoiceFailures(NewVoicesTestCase):
@@ -779,10 +779,10 @@ class TestVoiceFailures(NewVoicesTestCase):
 
     def assert_taken_in_once(self) -> None:
         """每一處都收進了一次，沒有多的列，沒有檔被丟進垃圾桶"""
-        self.assertEqual(self.lineup("e1"), [("曲笛", "2"), ("柳琴", "1"), ("二胡 I", "6-8"), ("中阮", "1")])
+        self.assertEqual(self.instrumentation("e1"), [("曲笛", "2"), ("柳琴", "1"), ("二胡 I", "6-8"), ("中阮", "1")])
         edition = self.editions("步步高")
         self.assertEqual(len(edition), 1)
-        self.assertEqual(self.lineup(edition[0]["id"]), [("高胡", "2")])
+        self.assertEqual(self.instrumentation(edition[0]["id"]), [("高胡", "2")])
         parts = records(self.google, SHEET_PARTS)
         self.assertEqual(sorted(part["drive_file_id"] for part in parts if part["drive_file_id"]),
                          sorted([self.score_file, self.score_file, self.flute_file, self.file]))
@@ -846,7 +846,7 @@ class TestVoiceFailures(NewVoicesTestCase):
                         break
                     reached += 1
                     self.assertEqual(self.catalog.settle(decisions).undecided, ())
-                    self.assertEqual(self.lineup("e1"), [("曲笛", "2"), ("二胡 I", "6"), ("中阮", "")])
+                    self.assertEqual(self.instrumentation("e1"), [("曲笛", "2"), ("二胡 I", "6"), ("中阮", "")])
                     self.assertEqual([row[3:] for row in self.log()], [("琵琶", "voice", "琵琶", ""), ("中阮", "voice", "", "中阮")])
         self.assertGreater(reached, 4)
 
@@ -936,7 +936,7 @@ class TestUnexpectedError(VoicesTestCase):
             self.assertIn("KeyError: 'parents'", failed[0].message)
             self.assertEqual(self.page(), rows)
         self.assertEqual(self.record(SHEET_PIECES, "p1")["difficulty_level"], "3")
-        self.assertEqual(self.lineup("e1")[-1], ("二胡 I", "8"))
+        self.assertEqual(self.instrumentation("e1")[-1], ("二胡 I", "8"))
         self.assertEqual(len(records(self.google, SHEET_PIECES)), 2)
 
     def test_other_writes_work_and_nothing_typed_is_lost(self):

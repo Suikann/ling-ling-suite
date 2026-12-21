@@ -22,6 +22,7 @@ Google 的規矩（#175 在真的試算表上試出來的）：
 """
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
+from core.catalog_headers import column_letter
 from core.catalog_layout import LayoutChange
 from core.catalog_pages import PAGES, LinkedText, NotedText, PageColumn
 from services.catalog_ports import (
@@ -239,7 +240,7 @@ def _source_menus(sheet_id: int, columns: Sequence[PageColumn]) -> List[dict]:
 def _column_requests(sheet_id: int, index: int, column: PageColumn, hidden: bool) -> List[dict]:
     """一欄的寬度與呈現：置中、算出來的灰底灰字、空白時淡黃底、警示的橘色粗體"""
     body = _grid(sheet_id, 1, None, index, index + 1)
-    here, key = f"{_letter(index)}2", "$A2"
+    here, key = f"{column_letter(index)}2", "$A2"
     requests = [{"updateDimensionProperties": {
         "range": {"sheetId": sheet_id, "dimension": "COLUMNS", "startIndex": index, "endIndex": index + 1},
         "properties": {"pixelSize": column.width, "hiddenByUser": hidden}, "fields": "pixelSize,hiddenByUser",
@@ -323,8 +324,3 @@ def _rule(grid: dict, formula: str, look: dict) -> dict:
     return {"addConditionalFormatRule": {"index": 0, "rule": {"ranges": [grid], "booleanRule": {
         "condition": {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": formula}]}, "format": look,
     }}}}
-
-
-def _letter(index: int) -> str:
-    """從 0 起算的欄號轉成欄位字母（頁的欄不超過 26 欄）"""
-    return chr(ord("A") + index)
