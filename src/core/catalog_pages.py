@@ -89,7 +89,7 @@ class PageColumn:
     Attributes:
         key: 程式用的鍵
         names: 欄名（中文、英文）
-        width: 欄寬（像素）
+        width: 欄寬（像素）；兩種語言的欄名都放得下，改欄位語言時欄寬不變
         notes: 欄名的說明（中文、英文），格式怎麼寫；沒有時為 None
         computed: 泠靈算好的：灰底，在這裡打的字由泠靈下次寫入時改回來
         linked: 值是連結（LinkedText），文字與連結一起讀寫
@@ -370,13 +370,13 @@ OVERVIEW = Page(SHEET_OVERVIEW, (
         "composer", ("作曲家", "Composer"), 120, ("可直接填新的名稱", "New names can be typed in"), needed=True,
         menu=(SHEET_COMPOSERS, "B"),
     ),
-    PageColumn("arranger", ("編曲", "Arranger"), 80, ("原創作品留空", "Leave blank for original works")),
-    PageColumn("distinction", ("區別", "Distinction"), 80, ("同名時才需要", "Only needed for namesakes")),
+    PageColumn("arranger", ("編曲", "Arranger"), 100, ("原創作品留空", "Leave blank for original works")),
+    PageColumn("distinction", ("區別", "Distinction"), 120, ("同名時才需要", "Only needed for namesakes")),
     PageColumn("label", ("版本", "Edition"), 100, _SOLE_EDITION_NOTE),
-    PageColumn("genre", ("曲種", "Genre"), 70, needed=True),
-    PageColumn("level", ("難度", "Difficulty"), 80, needed=True, centered=True),
+    PageColumn("genre", ("曲種", "Genre"), 90, needed=True),
+    PageColumn("level", ("難度", "Difficulty"), 115, needed=True, centered=True),
     PageColumn(
-        "duration", ("時長", "Duration"), 70,
+        "duration", ("時長", "Duration"), 100,
         ("分:秒，例如 12:30；只寫 12 是 12 分鐘", "min:sec, e.g. 12:30; 12 alone means 12 minutes"), needed=True, centered=True,
     ),
     PageColumn("instrumentation", ("編制", "Instrumentation"), 300, computed=True),
@@ -384,7 +384,7 @@ OVERVIEW = Page(SHEET_OVERVIEW, (
     PageColumn(
         "folder", ("樂譜", "Scores"), 90, ("貼上 Drive 資料夾的連結", "Paste the link of a Drive folder"), linked=True,
     ),
-    PageColumn("last_performed", ("上次演出", "Last Performed"), 90, computed=True, centered=True),
+    PageColumn("last_performed", ("上次演出", "Last Performed"), 110, computed=True, centered=True),
     PageColumn("notes", ("備註", "Notes"), 150),
     PageColumn("edition_notes", ("版本備註", "Edition Notes"), 150),
 ), _overview_rows, ("title", "composer", "arranger", "distinction", "label"), "title")
@@ -393,10 +393,10 @@ PARTS_PAGE = Page(SHEET_PARTS_PAGE, (
     PageColumn("piece", ("曲名", "Title"), 190, ("必填", "Required"), required=True, menu=_PIECE_MENU),
     _ID,
     PageColumn("label", ("版本", "Edition"), 100, _SOLE_EDITION_NOTE),
-    PageColumn("movement", ("樂章", "Movement"), 90, ("整首的留空", "Leave blank for the whole piece")),
+    PageColumn("movement", ("樂章", "Movement"), 115, ("整首的留空", "Leave blank for the whole piece")),
     PageColumn("voice", ("聲部", "Voice"), 110, ("必填，一個聲部一列，例如琵琶", "Required; one row per voice, e.g. Pipa"), required=True),
     PageColumn(
-        "headcount", ("人數", "Players"), 70, ("6、6-8、2↑，可有可無寫 0-1", "6, 6-8 or 2↑; 0-1 if optional"), centered=True,
+        "headcount", ("人數", "Players"), 95, ("6、6-8、2↑，可有可無寫 0-1", "6, 6-8 or 2↑; 0-1 if optional"), centered=True,
     ),
     PageColumn("file", ("分譜", "Part"), 100, ("貼上 Drive 檔案的連結", "Paste the link of a Drive file"), linked=True),
     PageColumn("notes", ("備註", "Notes"), 200),
@@ -416,7 +416,7 @@ PERFORMANCES_PAGE = Page(SHEET_PERFORMANCES_PAGE, (
     PageColumn("conductor", ("指揮", "Conductor"), 110),
     PageColumn("ensemble", ("演出團體", "Ensemble"), 120),
     PageColumn("status", ("狀態", "Status"), 120, centered=True, choices=tuple(PERFORMANCE_STATUS_LABELS.values())),
-    PageColumn("order", ("節目序", "Program Order"), 90, centered=True),
+    PageColumn("order", ("節目序", "Program Order"), 100, centered=True),
     PageColumn("notes", ("備註", "Notes"), 200),
 ), _performances_rows, ("date", "piece", "label"), "piece", _performance_record, by_piece=False)
 

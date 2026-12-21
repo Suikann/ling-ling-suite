@@ -375,6 +375,18 @@ class TestLayout(OtherPagesTestCase):
         self.assertEqual({title: self.google.sheets.rows(title) for title in before}, before)
         self.assertEqual(len(self.google.sheets.writes), 2)
 
+    def test_no_column_name_is_cut_inside_a_word_in_either_language(self):
+        self.catalog.open_with(lambda: None)
+        # 在真的試算表上量的：粗體的英文字母約 7.2 像素、中文字約 14 像素，兩側留白與欄名旁的箭頭共約 40 像素
+        needed = lambda word: 40 + sum(14 if ord(letter) > 0x2E80 else 7.2 for letter in word)
+        for title in VISIBLE[:3]:
+            for column in self.google.sheets.page(title).page.columns:
+                if column.key == "id":
+                    continue
+                for word in " ".join(column.names).split():
+                    with self.subTest(page=title, word=word):
+                        self.assertLessEqual(needed(word), column.width)
+
     def test_opening_again_writes_nothing(self):
         self.catalog.open_with(lambda: None).error
         writes = len(self.google.sheets.writes)
