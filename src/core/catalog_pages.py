@@ -405,16 +405,16 @@ PARTS_PAGE = Page(SHEET_PARTS_PAGE, (
 
 PERFORMANCES_PAGE = Page(SHEET_PERFORMANCES_PAGE, (
     PageColumn(
-        "date", ("日期", "Date"), 100, ("年-月-日，例如 2026-12-11", "year-month-day, e.g. 2026-12-11"), centered=True,
+        "date", ("日期", "Date"), 110, ("年-月-日，例如 2026-12-11", "year-month-day, e.g. 2026-12-11"), centered=True,
     ),
     _ID,
     PageColumn("piece", ("曲名", "Title"), 190, ("必填", "Required"), menu=_PIECE_MENU),
     PageColumn("label", ("版本", "Edition"), 100, _SOLE_EDITION_NOTE),
-    PageColumn("venue", ("場地", "Venue"), 110),
-    PageColumn("conductor", ("指揮", "Conductor"), 80),
-    PageColumn("ensemble", ("團體", "Ensemble"), 90),
-    PageColumn("status", ("狀態", "Status"), 80, centered=True, choices=tuple(PERFORMANCE_STATUS_LABELS.values())),
-    PageColumn("order", ("節目序", "Program Order"), 70, centered=True),
+    PageColumn("venue", ("場地", "Venue"), 130),
+    PageColumn("conductor", ("指揮", "Conductor"), 110),
+    PageColumn("ensemble", ("演出團體", "Ensemble"), 120),
+    PageColumn("status", ("狀態", "Status"), 120, centered=True, choices=tuple(PERFORMANCE_STATUS_LABELS.values())),
+    PageColumn("order", ("節目序", "Program Order"), 90, centered=True),
     PageColumn("notes", ("備註", "Notes"), 200),
 ), _performances_rows, ("date", "piece", "label"), "piece", _performance_record, by_piece=False)
 

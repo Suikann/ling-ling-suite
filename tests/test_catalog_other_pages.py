@@ -30,7 +30,7 @@ from test_catalog_service import add_row
 
 # 兩頁的欄，依看到的順序（#175 的定案；編號藏在主要那一欄後面）
 PARTS_COLUMNS = ["曲名", "編號", "版本", "樂章", "聲部", "人數", "分譜", "備註"]
-PERFORMANCES_COLUMNS = ["日期", "編號", "曲名", "版本", "場地", "指揮", "團體", "狀態", "節目序", "備註"]
+PERFORMANCES_COLUMNS = ["日期", "編號", "曲名", "版本", "場地", "指揮", "演出團體", "狀態", "節目序", "備註"]
 # 看得到的工作表，依先後（案卷 #156）；其餘 SHEET_HEADERS 的工作表都是程式用的
 VISIBLE = ["曲目總覽", "演出", "編制與分譜", "社團設定", "聲部組對照"]
 
@@ -448,6 +448,14 @@ class TestLayout(OtherPagesTestCase):
         self.assertEqual(self.google.sheets.visible_tabs()[:5], VISIBLE)
         self.assertEqual(self.google.sheets.visible_tabs()[5:], ["選曲草稿"])
         self.assertFalse(self.google.sheets.is_warned("選曲草稿"))
+
+    def test_a_column_named_the_old_way_gets_its_new_name_and_what_was_typed_there_is_taken_in(self):
+        self.catalog.open_with(lambda: None)
+        self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, "G1", "團體")
+        self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, "G2", "聯合樂團")
+        self.assertIsNone(self.catalog.open_with(lambda: None).error)
+        self.assertEqual(self.google.sheets.rows(SHEET_PERFORMANCES_PAGE)[0], PERFORMANCES_COLUMNS)
+        self.assertEqual(records(self.google, SHEET_PERFORMANCES)[0]["ensemble"], "聯合樂團")
 
     def test_a_renamed_page_gets_its_name_back_and_nothing_typed_on_it_is_lost(self):
         self.catalog.open_with(lambda: None)

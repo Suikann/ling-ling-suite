@@ -77,7 +77,7 @@ class TestEditedCells(PerformancesTestCase):
     """改過的格子"""
 
     def test_every_plain_column_is_taken_in_and_reported(self):
-        self.write("s1", 日期="2026/6/6", 場地=" 藝文中心 ", 指揮="", 團體="聯合樂團", 狀態="已取消", 節目序="2", 備註="改期")
+        self.write("s1", 日期="2026/6/6", 場地=" 藝文中心 ", 指揮="", 演出團體="聯合樂團", 狀態="已取消", 節目序="2", 備註="改期")
         self.open()
         record = self.record(SHEET_PERFORMANCES, "s1")
         self.assertEqual(
@@ -392,7 +392,7 @@ class TestAddedRows(PerformancesTestCase):
         self.assertEqual((len(self.google.sheets.writes), len(self.stored())), (writes, 3))
 
     def test_a_performed_one_shows_in_the_window_and_on_the_overview(self):
-        self.perform(**{"日期": "2026/12/24", "曲名": "花好月圓", "場地": "藝文中心", "指揮": "周指揮", "團體": "國樂社",
+        self.perform(**{"日期": "2026/12/24", "曲名": "花好月圓", "場地": "藝文中心", "指揮": "周指揮", "演出團體": "國樂社",
                         "狀態": "performed", "節目序": "3", "備註": "安可"})
         self.open()
         record = self.new()
@@ -407,7 +407,7 @@ class TestAddedRows(PerformancesTestCase):
         self.assertEqual((added.kind, added.spot.title, added.spot.record, added.spot.piece_id, added.spot.row_id),
                          (AddedKind.PERFORMANCE, "花好月圓", "2026-12-24", "p1", record["id"]))
         self.assertEqual(added.fields, (
-            ("日期", "2026-12-24"), ("場地", "藝文中心"), ("指揮", "周指揮"), ("團體", "國樂社"), ("狀態", "已演出"), ("節目序", "3"),
+            ("日期", "2026-12-24"), ("場地", "藝文中心"), ("指揮", "周指揮"), ("演出團體", "國樂社"), ("狀態", "已演出"), ("節目序", "3"),
             ("備註", "安可"),
         ))
         self.assertEqual((added.notes, self.reports[0].taken), ((), ()))
