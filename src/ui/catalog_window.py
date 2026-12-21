@@ -58,16 +58,20 @@ from core.locale import t
 from core.catalog_constants import (
     PerformanceStatus, SHEET_COMPOSERS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
-from core.catalog_display import composer_label, edition_names, edition_text, indistinct_piece, piece_text
+from core.catalog_display import (
+    composer_label, composer_named, edition_names, edition_text, indistinct_piece, piece_text,
+)
 from core.catalog_download import DownloadItem, folder_items
 from core.catalog_errors import CatalogError, CatalogFailure
 from core.catalog_list import instrumentation_by_section, instrumentation_text, listing_matches
 from core.catalog_models import (
-    CatalogOverview, Composer, DepositLogEntry, DriveFile, FolderPdf, Piece, Edition, PieceDetail, PieceListing,
+    CatalogOverview, Composer, DepositLogEntry, DriveFile, FolderPdf, OpenedCatalog, Piece, Edition, PieceDetail,
+    PieceListing,
 )
 from core.deposit_revert import Deposit, RevertChoice, RevertPreview, deposits
 from core.models import format_duration, parse_duration
 from core.publish_log import PublishAction, PublishLogEntry, publish_entries
+from core.catalog_numbering import require_numbered
 from core.catalog_sync import Decision, SyncField, SyncItem, SyncOutcome
 from core.voice_suggestions import VoiceCandidates
 from services.activity_log import ActivityLog
@@ -358,9 +362,13 @@ class CatalogWindow(QMainWindow):
 
     def _reload(self):
         """提示列的「重新讀取」：重新讀取曲目清單與正在顯示的曲目（要改的紀錄已經不在譜庫時）"""
-        self._refresh_all()
-        if self._current_detail is not None:
-            self._show_piece_detail(self._current_detail.piece.id)
+        detail, version = self._current_detail, self._detail_version
+
+        def reread():
+            """清單讀好（編號也補好）才讀曲目，讀到的才是補好之後的；這期間換了別的內容就不讀"""
+            if detail is not None and version == self._detail_version:
+                self._show_piece_detail(detail.piece.id)
+        self._refresh_all(reread)
 
     def _forget_connection(self):
         """登入或設定改了：下次讀寫時重新建立譜庫服務"""
@@ -499,14 +507,18 @@ class CatalogWindow(QMainWindow):
     def _refresh_all(self, then: Callable[[], None] = lambda: None):
         """經譜庫服務重新讀取曲目清單、作曲家與「樂譜」裡還沒登記的資料夾；用過的聲部名稱記進自動完成的候選來源
 
+        讀取之前先補上手動加的列的編號（CatalogService.open_with）；補不進去時清單照樣顯示，頂端提示列說明。
+
         Args:
             then: 讀到、填好之後呼叫（例如再顯示收起的提示列）
         """
         root_id = self._prefs.get(CATALOG_ROOT_FOLDER_ID_KEY) or ""
 
-        def on_done(overview: CatalogOverview):
-            """讀到了：填進曲目清單，收起提示列"""
+        def on_done(opened: OpenedCatalog[CatalogOverview]):
+            """讀到了：填進曲目清單，收起提示列（編號補不進去時說明）"""
+            overview = opened.value
             self._error_bar.clear()
+            self._error_bar.show_unfilled(opened.error, self._refresh_all)
             self._list_pane.setCurrentIndex(0)
             self._pieces = overview.pieces
             self._composers = overview.composers
@@ -528,7 +540,8 @@ class CatalogWindow(QMainWindow):
             self._list_pane.setCurrentIndex(1)
 
         self._read(
-            lambda catalog: catalog.overview(root_id, self._orchestra_type), on_done, unreadable, lambda: self._refresh_all(),
+            lambda catalog: catalog.open_with(lambda: catalog.overview(root_id, self._orchestra_type)), on_done, unreadable,
+            lambda: self._refresh_all(),
         )
 
     def _remember_club_settings(self):
@@ -987,10 +1000,12 @@ class CatalogWindow(QMainWindow):
         version = self._detail_version
         composer_id = self._piece_composer_combo.currentData() or ""
         if not composer_id and composer_text:
-            for c in self._composers:
-                if composer_text in (composer_label(c), c.name):
-                    composer_id = c.id
-                    break
+            known = composer_named(composer_text, self._composers)
+            composer_id = known.id if known is not None else ""
+        # 作曲家編號欄填的名稱還沒換成編號（補不進去）時選單是空白的：沒選別人就不動那一欄，名稱才不會被清掉
+        untouched = not composer_text and bool(piece.composer_id) and not any(
+            c.id == piece.composer_id for c in self._composers
+        )
         add_composer = self._adding(SHEET_COMPOSERS, [{"name": composer_text}])
         values = {
             "title": self._piece_title_edit.text().strip(),
@@ -1007,10 +1022,12 @@ class CatalogWindow(QMainWindow):
 
         def save(catalog: CatalogService):
             """新的作曲家先新增、改過的時長先寫，再寫曲目的欄位（分不出來時譜庫服務不寫）"""
+            require_numbered(piece.id, composer_id)
             if duration_edited:
                 catalog.set_piece_duration(piece.id, duration, operator)
             new_composer = add_composer(catalog)[0] if not composer_id and composer_text else composer_id
-            return catalog.update_piece(piece.id, {**values, "composer_id": new_composer})
+            composer = {} if untouched else {"composer_id": new_composer}
+            return catalog.update_piece(piece.id, {**values, **composer})
         title = self._piece_text(piece)
 
         def saved(renames: FolderRenames):

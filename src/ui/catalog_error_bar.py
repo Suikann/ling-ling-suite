@@ -23,7 +23,9 @@ from typing import Callable, Optional
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QTextEdit, QVBoxLayout, QWidget
 
-from core.catalog_errors import CATALOG_ERROR_RULES, CATALOG_REMEDY_KEYS, CatalogFailure, CatalogRemedy
+from core.catalog_errors import (
+    CATALOG_ERROR_RULES, CATALOG_REMEDY_KEYS, CatalogError, CatalogFailure, CatalogRemedy,
+)
 from core.constants import ALERT_COLORS
 from core.locale import t
 from services.activity_log import ActivityLog
@@ -109,6 +111,17 @@ class CatalogErrorBar(QFrame):
         self.show()
         if self._log is not None:
             self._log.record(failure.log_entry())
+
+    def show_unfilled(self, error: Optional[CatalogError], retry: Callable[[], None]) -> None:
+        """打開譜庫時補編號寫不進去（CatalogService.open_with 的 error）：內容照樣讀到了，提示列說明原因；沒有錯誤時不動
+
+        Args:
+            error: 整理失敗的錯誤；None 為沒有失敗
+            retry: 再打開一次，處理按鈕做完時呼叫
+        """
+        if error is not None:
+            failure = CatalogFailure.from_error(error, t("catalog.action.fill_ids"))
+            self.show_failure(t("catalog.error.cannot_write"), failure, retry)
 
     def clear(self) -> None:
         """收起提示列"""

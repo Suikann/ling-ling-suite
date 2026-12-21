@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from PySide6.QtWidgets import QLabel, QMessageBox, QPushButton, QTableWidget, QWidget
 
-from core.catalog_constants import SHEET_DURATIONS, SHEET_EDITIONS, SHEET_PARTS
+from core.catalog_constants import SHEET_DURATIONS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_errors import CatalogErrorKind
 from core.locale import t
 from core.models import Headcount
@@ -149,6 +149,29 @@ class TestPlaceGoneOnOpen(RefreshWindowTestCase):
         bar = self.window.findChild(CatalogErrorBar)
         self.assertFalse(bar.isHidden())
         self.assertIn(t("catalog.refresh.gone", groups="別處"), bar.findChild(QLabel).text())
+
+
+class TestRowsAddedByHandOnOpen(RefreshWindowTestCase):
+    """開啟連著譜庫的專案時補上手動加的列的編號；補不進去時照樣更新快照"""
+
+    def setUp(self):
+        super().setUp()
+        add_row(self.google, SHEET_PIECES, title="花好月圓")
+        self.google.sheets.set_cell(SHEET_PARTS, "J3", "4")
+
+    def test_ids_are_filled_in(self):
+        self.reopen()
+        self.assertTrue(self.google.sheets.rows(SHEET_PIECES)[2][0])
+        self.assertEqual(self.group.headcounts[1], Headcount(4))
+        self.assertTrue(self.window.findChild(CatalogErrorBar).isHidden())
+
+    def test_the_snapshot_is_still_refreshed_when_they_cannot_be_written(self):
+        self.google.sheets.fail_write(1, CatalogErrorKind.NO_PERMISSION)
+        self.reopen()
+        self.assertEqual(self.group.headcounts[1], Headcount(4))
+        bar = self.window.findChild(CatalogErrorBar)
+        self.assertFalse(bar.isHidden())
+        self.assertIn(t("catalog.error.cannot_write"), bar.findChild(QLabel).text())
 
 
 class TestCatalogUnreachableOnOpen(RefreshWindowTestCase):

@@ -110,6 +110,13 @@ SHEET_HEADERS = {
     ],
 }
 
+# 每一列各有編號、可能有人直接在上面加列的工作表：打開譜庫時替編號留空的列補上（services/catalog_opening.py）。
+# 社團設定沒有編號；各種紀錄只由泠靈寫
+NUMBERED_SHEETS = (
+    SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_DURATIONS,
+    SHEET_SECTIONS,
+)
+
 # 標題列的中文欄名（英文標題列就是 SHEET_HEADERS 的欄位鍵）；程式照欄位位置讀寫，不看標題文字。
 # 不在這裡的工作表（社團設定）兩種語言的標題列相同。見 core/catalog_headers.py
 SHEET_HEADER_NAMES_ZH = {

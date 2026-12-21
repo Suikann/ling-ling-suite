@@ -6,6 +6,7 @@
 由呼叫端給的 plan 看著讀到的內容把改動放進 CatalogBatch、最後以一個請求送出，全成或全不成。
 plan 可以在好幾張工作表改格子、清空列、刪列與新增列，缺的標題與欄自動一起補上；列號一律以讀到的為準。
 每次寫入都要一起更新的內容（給人看的頁）加在 write 裡，各個 plan 不必知道。
+還沒有編號的列讀到的暫時的編號（core/catalog_numbering.py）不寫進去：放進 batch 時丟出「這一列還沒有編號」。
 
 不經這裡的只有兩種寫入：建立新的譜庫目錄，與整列改寫標題的語言（理由見 docs/architecture/modules.md）。
 
@@ -27,6 +28,7 @@ from typing import Callable, Dict, List, Mapping, Optional, Set, Tuple, TypeVar
 
 from core.catalog_constants import SHEET_HEADERS, SHEET_PIECES
 from core.catalog_headers import header_locale, header_row, tables_locale
+from core.catalog_numbering import require_numbered
 from core.constants import LOCALE_EN
 from services.catalog_ports import CellWrite, RowDelete, SheetsPort, sheet_range
 
@@ -86,6 +88,7 @@ class CatalogBatch:
             value: 新值，一律當成純文字
         """
         self._touch(sheet)
+        require_numbered(str(value))
         letter = _column_letter(SHEET_HEADERS[sheet].index(column))
         self._cells.append((sheet_range(sheet, f"{letter}{row}"), [[str(value)]]))
 
@@ -114,6 +117,7 @@ class CatalogBatch:
         values = {header: str(record.get(header, "")) for header in headers}
         if _ID_COLUMN in headers and not values[_ID_COLUMN]:
             values[_ID_COLUMN] = self.new_id(sheet)
+        require_numbered(*values.values())
         self._adds.setdefault(sheet, []).append([values[header] for header in headers])
         return values.get(_ID_COLUMN, "")
 

@@ -8,7 +8,7 @@
 
 同一首曲目是曲名、作曲家與編曲者都相同（GLOSSARY.md 的「曲目」）；都相同的兩首要靠區別分開，
 indistinct_piece 找出跟要新建或改成的曲目分不出來的那首（新建與編輯時擋下，畫面送出前也以它判斷要不要填區別）。
-編曲者寫「不詳」也只是一個值。
+編曲者寫「不詳」也只是一個值。人填的作曲家名稱是哪一位經 composer_named（全名或簡稱），沒有才新增。
 
 曲目資料夾的名稱也在這裡（piece_folder_name），括號裡的寫法跟顯示文字相同，只是不論有沒有同名一律加上：
 「花好月圓（彭修文 編曲）」、原創作品「展覽會之畫（穆索斯基）」，都沒有時只有曲名。泠靈建、改名或整理曲目資料夾都經它。
@@ -58,6 +58,16 @@ def composer_label(composer: Optional[Composer]) -> str:
 def composer_name(piece: Piece, composers: Sequence[Composer]) -> str:
     """曲目的作曲家顯示的名稱（composer_label）；沒有作曲家時為空字串"""
     return composer_label(_composer(piece, composers))
+
+
+def composer_named(name: str, composers: Sequence[Composer]) -> Optional[Composer]:
+    """名稱是 name 的作曲家：先找全名、再找簡稱相同的（不看前後空白與大小寫），有幾位時取第一位；沒有時為 None"""
+    key = text_key(name)
+    if not key:
+        return None
+    return next((c for c in composers if text_key(c.name) == key), None) or next(
+        (c for c in composers if text_key(c.name_short) == key), None,
+    )
 
 
 def piece_text(piece: Piece, pieces: Sequence[Piece], composers: Sequence[Composer]) -> str:

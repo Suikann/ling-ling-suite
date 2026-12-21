@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 from core.catalog_display import edition_text, indistinct_piece, movement_text, piece_text, text_key
 from core.catalog_errors import CatalogError, CatalogFailure
 from core.constants import INVALID_FIELD_STYLE
-from core.catalog_models import CatalogPlace, Edition, LinkTargets, Movement, Piece
+from core.catalog_models import CatalogPlace, Edition, LinkTargets, Movement, OpenedCatalog, Piece
 from core.catalog_revert import RevertRow, pending_revert, revert_count
 from core.locale import t
 from core.models import DuplicateVoicesError, Group, LinkChoice, LinkResult, Project
@@ -151,14 +151,24 @@ class CatalogLinkDialog(QDialog):
     # --- 讀取可以挑的 ---
 
     def _load(self):
-        """在背景讀曲目、版本與樂章"""
+        """在背景讀曲目、版本與樂章，讀之前先補上手動加的列的編號（補不進去時照樣列出，頂端提示列說明）"""
+        def work() -> OpenedCatalog[LinkTargets]:
+            """接譜庫，補編號再讀"""
+            catalog = self._connect()
+            return catalog.open_with(catalog.link_targets)
+
+        def loaded(opened: OpenedCatalog[LinkTargets]):
+            """讀到了：列出可以挑的"""
+            self._show_targets(opened.value)
+            self._error_bar.show_unfilled(opened.error, self._load)
+
         def failed(error: CatalogError):
             """讀不到：顯示提示列，重試時再讀一次"""
             self._error_bar.show_failure(
                 t("catalog.error.cannot_read"), CatalogFailure.from_error(error, t("catalog.link.title")), self._load,
             )
         self._error_bar.clear()
-        self._tasks.run(lambda: self._connect().link_targets(), self._show_targets, failed)
+        self._tasks.run(work, loaded, failed)
 
     def _show_targets(self, targets: LinkTargets):
         """列出曲目（最後一項是新建），預選曲名與群組相同的那首；記下譜庫用過的聲部名稱給自動完成

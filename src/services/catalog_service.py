@@ -23,11 +23,15 @@ create_edition_folder、舊譜批次登記共用同一套規則 _place_edition_f
 確認後才搬移、改名、把混在一起的樂章分進樂章資料夾（位置與建子資料夾跟存入共用）、登記或移到「雜項」，
 檔案與資料夾的 ID 不變。
 
+人直接在工作表上加的列在打開譜庫時補上編號（open_with、tidy_on_open，規則在 services/catalog_opening.py）；
+還沒補上的列讀得到、不能編輯（core/catalog_numbering.py）。
+
 網路請求會卡住呼叫的執行緒，UI 要在背景執行緒呼叫。
 
 使用範例：
     from services.catalog_service import CatalogService
     catalog = CatalogService(sheets, drive)          # 兩個關口；真的 Google 見 services/google_catalog.py
+    opened = catalog.open_with(lambda: catalog.overview(root_folder_id))  # 先補編號再讀；補不進去時 opened.error 有值
     overview = catalog.overview(root_folder_id, OrchestraType.CHINESE)  # 曲目清單、作曲家、還沒登記的資料夾、聲部名稱
     detail = catalog.piece_detail(piece_id)
     platform = catalog.publishing_platform()         # 社團設定啟用的發譜平台，沒有時為 None
@@ -69,7 +73,7 @@ from core.catalog_constants import (
     CATALOG_TRUE, CLUB_SETTING_MISC_FOLDER, CLUB_SETTING_PUBLISHING_PLATFORM,
     CLUB_SETTING_SCORES_FOLDER, DEPOSIT_PENDING, DRIVE_FOLDER_MIME,
     DRIVE_PDF_MIME, DRIVE_ROOT_ALIAS,
-    DRIVE_SPREADSHEET_MIME, PUBLISHING_PLATFORM_NAMES, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_DURATIONS,
+    DRIVE_SPREADSHEET_MIME, NUMBERED_SHEETS, PUBLISHING_PLATFORM_NAMES, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_DURATIONS,
     SHEET_DEPOSIT_LOG, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES,
     SHEET_PIECES, SHEET_PUBLISH_LOG, SHEET_SECTIONS, PerformanceStatus, PublishingPlatform,
 )
@@ -78,7 +82,7 @@ from core.bulk_register import (
     recognize_files, song_key, song_title, with_bowings,
 )
 from core.catalog_display import (
-    NEW_EDITION, composer_name, current_edition_names, edition_folder_name, edition_names, indistinct_piece,
+    NEW_EDITION, composer_name, composer_named, current_edition_names, edition_folder_name, edition_names, indistinct_piece,
     link_edition_text, piece_folder_name, piece_text,
 )
 from core.catalog_durations import DurationKey, PieceDurations
@@ -91,12 +95,13 @@ from core.catalog_headers import catalog_header_locale, header_row, localized_sh
 from core.constants import CATALOG_ROOT_FOLDER_ID_KEY, DEFAULT_ORCHESTRA_TYPE, LOCALE_EN, OrchestraType
 from core.locale import t_in
 from core.voice_suggestions import ranked_by_usage
+from core.catalog_numbering import has_content, require_numbered, row_ids
 from core.catalog_models import (
     CatalogOverview, CatalogPlace, Composer, DepositLogEntry, DriveFile, DriveRevision, Duration, Edition, EditionFields,
     EditionFiles,
-    EditionPage, FolderContents, FolderPdf, InstrumentationLogEntry, LinkTargets, ListedVoice, Movement, Part,
-    Performance, Piece, PieceDetail, PieceListing, Registration, SectionMapEntry, active_edition, is_true,
-    sort_order_key,
+    EditionPage, FolderContents, FolderPdf, InstrumentationLogEntry, LinkTargets, ListedVoice, Movement,
+    OpenedCatalog, Part, Performance, Piece, PieceDetail, PieceListing, Registration, SectionMapEntry,
+    active_edition, is_true, sort_order_key,
 )
 from core.catalog_revert import RevertRow, revert_rows
 from core.catalog_sync import (
@@ -113,6 +118,7 @@ from core.publish_log import PublishRecord
 from core.sections import section_for, stored_section
 from core.voice_names import VoiceKey, instrument_key, instrument_name, voice_key
 from services.catalog_ports import DrivePort, SheetsPort, sheet_range
+from services.catalog_opening import number_rows, tidy
 from services.catalog_writer import HEADER, IDS, WHOLE, CatalogBatch, CatalogWriter
 
 T = TypeVar("T")
@@ -156,12 +162,16 @@ def _random_id() -> str:
 def _numbered_records(rows: List[List[str]], sheet: str) -> List[Tuple[int, Dict[str, str]]]:
     """把工作表讀到的列（含標題列）依程式的欄位常數轉成欄位名稱對值，連同從 1 起算的列號；標題列與空列略過
 
+    沒有自己編號的列（留空，或跟前面的列重複）的 id 是暫時的編號（core/catalog_numbering.py），不會跟別的列混在一起。
     其他列轉資料模型的寫法（_models、_numbered、_records）都從這裡來。
     """
     headers = SHEET_HEADERS[sheet]
+    ids = row_ids(rows, sheet)
     return [
-        (index + 1, {header: (row[i] if i < len(row) else "") for i, header in enumerate(headers)})
-        for index, row in enumerate(rows) if index > 0 and any(row)
+        (index + 1, {
+            header: (row[i] if i < len(row) else "") for i, header in enumerate(headers)
+        } | {headers[0]: ids[index]})
+        for index, row in enumerate(rows) if index > 0 and has_content(row)
     ]
 
 
@@ -458,8 +468,9 @@ class _PlaceTables:
         時長在同一次寫回裡已有別的群組要寫（plan_duration）時是要寫的新值：兩個群組改成不同的值才會列為衝突。
 
         Raises:
-            CatalogError: 版本或樂章已不在譜庫
+            CatalogError: 版本或樂章已不在譜庫，或還沒有編號
         """
+        require_numbered(edition_id, movement_id)
         if edition_id not in self.editions:
             raise CatalogError(CatalogErrorKind.GONE, f"edition {edition_id} is no longer in the catalog")
         if movement_id and movement_id not in self.movements:
@@ -989,6 +1000,52 @@ class CatalogService:
         self._writer = CatalogWriter(sheets, self._call, new_id)
         # 讀到的社團設定記的「雜項」：列出資料夾時略過它（還沒讀過或還沒有時為空字串）
         self._misc_folder_id = ""
+
+    # --- 打開時的整理 ---
+
+    def tidy_on_open(self) -> Optional[CatalogError]:
+        """打開譜庫時、讀取之前先整理（services/catalog_opening.py 的 tidy）：補上留空與重複的編號，作曲家的名稱換成編號
+
+        列出工作表名稱與讀取各一次請求，有要整理的才以一個請求寫入（全成或全不成），請求數不隨列數增加。
+        每次都照寫入前一刻讀到的決定，所以失敗或回應沒收到時再呼叫一次即可，已補好的不會再補。
+
+        Returns:
+            讀得到、寫不進去時的錯誤（什麼都沒改）；整理好了或沒有要整理的為 None
+
+        Raises:
+            CatalogError: 讀不到
+        """
+        planned = False
+
+        def plan(batch: CatalogBatch) -> None:
+            """記下讀到了，放進要整理的"""
+            nonlocal planned
+            planned = True
+            tidy(batch)
+        try:
+            self._writer.write(plan, {}, dict.fromkeys(NUMBERED_SHEETS, WHOLE))
+        except CatalogError as error:
+            if not planned:
+                raise
+            return error
+        return None
+
+    def open_with(self, read: Callable[[], T]) -> OpenedCatalog[T]:
+        """打開譜庫：先整理（tidy_on_open）再讀取；整理寫不進去時照樣讀取，錯誤記在結果裡
+
+        譜庫視窗讀曲目清單、連線對話框讀可以挑的曲目、開啟連著譜庫的專案時都經它。
+
+        Args:
+            read: 讀取的函式（例如 overview、read_places）
+
+        Returns:
+            讀到的內容與整理的錯誤
+
+        Raises:
+            CatalogError: 讀不到
+        """
+        error = self.tidy_on_open()
+        return OpenedCatalog(read(), error)
 
     # --- 讀取 ---
 
@@ -1975,6 +2032,8 @@ class CatalogService:
         Raises:
             CatalogError: 讀不到或寫不進去；要登記的聲部已不在譜庫時為已經不在譜庫
         """
+        require_numbered(pending.edition_id, pending.movement_id)
+
         def plan(batch: CatalogBatch) -> None:
             """找列號，放進登記"""
             parts = _numbered(batch.tables[SHEET_PARTS], SHEET_PARTS, Part)
@@ -2023,6 +2082,8 @@ class CatalogService:
         Raises:
             CatalogError: 寫不進去；工作表裡已經沒有這筆紀錄時為已經不在譜庫（重送不會成功）
         """
+        require_numbered(record_id)
+
         def plan(batch: CatalogBatch) -> None:
             """找列號，放進要改的格子"""
             rows = batch.tables[sheet]
@@ -2051,6 +2112,8 @@ class CatalogService:
             CatalogError: 寫不進去；曲目已經不在譜庫時為已經不在譜庫；改完跟另一首曲目的曲名、作曲家、編曲者與區別
                 都相同時為分不出來（core/catalog_display.py 的 indistinct_piece）
         """
+        require_numbered(piece_id)
+
         def plan(batch: CatalogBatch) -> _FolderFollow:
             """檢查分得出來後放進要改的格子；回傳曲目資料夾要怎麼跟著改名"""
             numbered = _numbered(batch.tables[SHEET_PIECES], SHEET_PIECES, Piece)
@@ -2091,6 +2154,8 @@ class CatalogService:
             CatalogError: 讀不到或寫不進去（沒有任何一格被寫入，以同樣的參數再呼叫一次即可）；
                 曲目已經不在譜庫時為已經不在譜庫
         """
+        require_numbered(piece_id)
+
         def plan(batch: CatalogBatch) -> None:
             """跟現在的值不同時，放進時長與編制寫入紀錄"""
             catalog = _PlaceTables(batch.tables, DEFAULT_ORCHESTRA_TYPE)
@@ -2129,6 +2194,8 @@ class CatalogService:
         Raises:
             CatalogError: 寫不進去；版本已經不在譜庫時為已經不在譜庫；名稱不合時為版本要有不同的名稱
         """
+        require_numbered(edition_id)
+
         def plan(batch: CatalogBatch) -> _FolderFollow:
             """檢查名稱後放進要改的格子；回傳版本資料夾要怎麼跟著改名"""
             numbered = _numbered(batch.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)
@@ -2334,6 +2401,7 @@ class CatalogService:
             CatalogError: 寫不進去，以同一個 pending 再呼叫一次即可補齊；名稱不合時為版本要有不同的名稱；
                 曲目已不在譜庫時為已經不在譜庫；要建資料夾卻沒設定根資料夾時為找不到
         """
+        require_numbered(pending.piece_id, *pending.named)
         if not pending.folder_id and not pending.root_folder_id:
             raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
         if not pending._checked:
@@ -2390,10 +2458,9 @@ class CatalogService:
                 raise _indistinct(clash)
         if composer and not pending.composer_id:
             if pending._composer_rows is None:
-                existing = next((
-                    c for c in composers or _models(self._read_sheets(SHEET_COMPOSERS)[0], SHEET_COMPOSERS, Composer)
-                    if composer in (c.name.strip(), c.name_short.strip())
-                ), None)
+                existing = composer_named(
+                    composer, composers or _models(self._read_sheets(SHEET_COMPOSERS)[0], SHEET_COMPOSERS, Composer),
+                )
                 if existing is not None:
                     pending.composer_id = existing.id
                 else:
@@ -2424,6 +2491,7 @@ class CatalogService:
             CatalogError: 讀不到或寫不進去，以同一個 pending 再呼叫一次即可補齊；版本或曲目已不在譜庫時為已經不在譜庫；
                 沒設定根資料夾時為找不到
         """
+        require_numbered(pending.edition_id)
         if not pending.root_folder_id:
             raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
         if not pending.folder_id:
@@ -2699,11 +2767,12 @@ class CatalogService:
         self._call(lambda: self._drive.rename_or_move(file_id, name=name))
 
     def delete_record(self, sheet: str, record_id: str) -> None:
-        """刪掉一筆紀錄（同一個 ID 有幾列就刪幾列）；請求數固定
+        """刪掉一筆紀錄；請求數固定
 
         Raises:
             CatalogError: 刪不掉，沒有任何一列被刪掉；以同樣的參數再呼叫一次即可
         """
+        require_numbered(record_id)
         self._delete([sheet], lambda records: {sheet: {record_id}})
 
     def delete_piece(self, piece_id: str) -> None:
@@ -2712,6 +2781,8 @@ class CatalogService:
         Raises:
             CatalogError: 刪不掉，沒有任何一列被刪掉；以同樣的參數再呼叫一次即可
         """
+        require_numbered(piece_id)
+
         def doomed(records: Dict[str, List[Dict[str, str]]]) -> Dict[str, Set[str]]:
             """曲目與連帶的紀錄"""
             editions = {r["id"] for r in records[SHEET_EDITIONS] if r["piece_id"] == piece_id}
@@ -2732,6 +2803,7 @@ class CatalogService:
         Raises:
             CatalogError: 刪不掉，沒有任何一列被刪掉；以同樣的參數再呼叫一次即可
         """
+        require_numbered(movement_id)
         self._delete([SHEET_MOVEMENTS, SHEET_PARTS], lambda records: {
             SHEET_MOVEMENTS: {movement_id},
             SHEET_PARTS: {r["id"] for r in records[SHEET_PARTS] if r["movement_id"] == movement_id},
@@ -2742,15 +2814,19 @@ class CatalogService:
     ) -> None:
         """寫入前一刻才讀 sheets 的全部列，刪掉 doomed 選出的 ID 所在的列（讀、刪各一次請求）
 
+        這幾張工作表裡沒有自己編號的列在同一個請求裡先補上（number_rows）：複製來改、編號還重複的列是另一筆，
+        不跟著刪，回應沒收到而重送時也不會刪到它。
+
         Args:
             sheets: 要讀的工作表
             doomed: 以各工作表的紀錄選出各工作表要刪的 ID
         """
         def plan(batch: CatalogBatch) -> None:
             """找列號，放進要刪的列"""
-            ids = doomed({sheet: _records(batch.tables[sheet], sheet) for sheet in sheets})
+            tables = number_rows(batch, sheets)
+            ids = doomed({sheet: _records(tables[sheet], sheet) for sheet in sheets})
             for sheet in sheets:
-                for index, line in enumerate(batch.tables[sheet]):
+                for index, line in enumerate(tables[sheet]):
                     if index > 0 and line and line[0] in ids.get(sheet, set()):
                         batch.delete(sheet, index + 1)
         self._writer.write(plan, dict.fromkeys(sheets, WHOLE))
@@ -3098,7 +3174,7 @@ class CatalogService:
             name = song.composer.strip()
             if not name or name in composer_ids:
                 continue
-            found = next((c for c in composers if name in (c.name.strip(), c.name_short.strip())), None)
+            found = composer_named(name, composers)
             composer_ids[name] = found.id if found is not None else batch.add(SHEET_COMPOSERS, {"name": name})
         for row, edition in edition_rows:
             if edition.id in named:

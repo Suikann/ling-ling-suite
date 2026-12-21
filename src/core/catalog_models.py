@@ -5,11 +5,14 @@
 定義譜庫系統的核心資料結構：試算表各工作表的一列、Drive 上的檔案與資料夾內容，以及群組連線時讀到的一處編制。
 """
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, Generic, List, Optional, Sequence, Tuple, TypeVar
 
 from core.catalog_constants import CATALOG_TRUE_VALUES, DEPOSIT_PENDING
+from core.catalog_errors import CatalogError
 from core.models import Headcount
 from core.voice_names import voice_key
+
+T = TypeVar("T")
 
 
 def _same_group(row_group_id: str, row_group: str, group_id: str, group_name: str) -> bool:
@@ -311,6 +314,14 @@ class PieceListing:
     voices: Tuple[ListedVoice, ...] = ()
     last_performed: str = ""
     duration_seconds: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class OpenedCatalog(Generic[T]):
+    """打開譜庫的結果：讀到的內容，與讀取之前的整理（CatalogService.tidy_on_open）
+    寫不進去的錯誤（沒有失敗時為 None）"""
+    value: T
+    error: Optional[CatalogError] = None
 
 
 @dataclass(frozen=True)

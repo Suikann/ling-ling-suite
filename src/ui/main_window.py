@@ -21,6 +21,7 @@ from core.constants import (
 )
 from core.catalog_constants import PublishingPlatform
 from core.catalog_errors import CatalogError, CatalogErrorKind, CatalogFailure
+from core.catalog_models import OpenedCatalog
 from core.catalog_sync import PlaceWrite, SyncOutcome, WriteSource, place_writes
 from core.clear_local import ClearPlan
 from core.deposit_revert import LocalProject, RevertChoice, RevertPreview
@@ -701,7 +702,8 @@ class MainWindow(QMainWindow):
     def _refresh_from_catalog(self):
         """開啟專案時從譜庫更新連到譜庫的群組的快照：人數與時長直接套用，聲部清單變了時由編制表頂端的提示列決定
 
-        各處一起讀（背景執行、期間顯示等待視窗）。開啟時沒有未存檔的改動、更新後有改動時再存一次專案檔。
+        各處一起讀（背景執行、期間顯示等待視窗），讀之前先補上譜庫裡手動加的列的編號，補不進去時照樣更新、
+        頂端提示列說明。開啟時沒有未存檔的改動、更新後有改動時再存一次專案檔。
         讀不到時照快照開啟，頂端顯示提示列，按處理按鈕再讀一次；連到的那處已不在譜庫的群組照快照，其他群組照常更新，
         提示列寫出是哪些群組。唯讀的專案不更新。
         """
@@ -711,19 +713,21 @@ class MainWindow(QMainWindow):
         orchestra_type = self.project.orchestra_type
         targets = [(group.catalog_link.edition_id, group.catalog_link.movement_id) for group in groups]
 
-        def work() -> list:
-            """在背景接譜庫並讀出各處"""
-            return self._catalog_factory().read_places(targets, orchestra_type)
-        read, places = wait_for_catalog(
+        def work() -> OpenedCatalog[list]:
+            """在背景接譜庫，補編號並讀出各處"""
+            catalog = self._catalog_factory()
+            return catalog.open_with(lambda: catalog.read_places(targets, orchestra_type))
+        read, opened = wait_for_catalog(
             self, self._catalog_error_bar, t("catalog.refresh.title"), t("catalog.refresh.waiting"), work,
             t("catalog.refresh.heading"), self._refresh_from_catalog,
         )
         if not read:
             return
         self._catalog_error_bar.clear()
+        self._catalog_error_bar.show_unfilled(opened.error, self._refresh_from_catalog)
         modified = self.project.is_modified()
         gone = []
-        for group, place in zip(groups, places):
+        for group, place in zip(groups, opened.value):
             if place is None:
                 gone.append(group.name)
             else:

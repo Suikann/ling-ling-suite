@@ -224,6 +224,53 @@ class TestReadsThroughCatalogService(CatalogWindowTestCase):
         self.assertEqual(files.item(0).text(), "總譜.pdf")
 
 
+class TestRowsAddedByHand(CatalogWindowTestCase):
+    """人在工作表加的、沒有編號的曲目：開啟視窗時補上編號，補不進去時照樣列出並說明"""
+
+    def setUp(self):
+        super().setUp()
+        add_row(self.google, SHEET_PIECES, title="花好月圓", composer_id="黃貽鈞")
+
+    def ids(self) -> list:
+        """曲目工作表每一列的編號"""
+        return [row[0] for row in self.google.sheets.rows(SHEET_PIECES)[1:]]
+
+    def save_piece(self, window: CatalogWindow) -> None:
+        """等曲目的頁籤出現，按曲目資訊的「儲存」"""
+        wait_until(lambda: window.findChild(QTabWidget) is not None)
+        self.button(window.findChild(QTabWidget).widget(0), t("catalog.save")).click()
+
+    def test_opening_the_window_fills_the_id_and_shows_the_composer(self):
+        window = self.open_window()
+        self.assertTrue(all(self.ids()))
+        self.assertEqual(self.list_row(window, "花好月圓")[1], "黃貽鈞")
+        self.assertTrue(self.bar(window).isHidden())
+
+    def test_when_the_id_cannot_be_written_the_list_still_shows_and_retrying_fills_it(self):
+        self.google.sheets.fail_write(1, CatalogErrorKind.NO_PERMISSION)
+        window = self.open_window()
+        self.assertEqual(self.list_names(window), ["春江花月夜", "花好月圓"])
+        self.assertIn(t("catalog.error.cannot_write"), self.bar_text(window))
+        self.pick_row(window, "花好月圓")
+        self.save_piece(window)
+        wait_until(lambda: self.remedy_buttons(window) == {"重新讀取"})
+        self.assertIn(t("catalog.error.unnumbered.title"), self.bar_text(window))
+        self.assertEqual(self.ids(), ["p1", ""])
+        self.button(self.bar(window), "重新讀取").click()
+        wait_until(lambda: self.list_row(window, "花好月圓")[1] == "黃貽鈞")
+        self.assertTrue(all(self.ids()))
+        self.assertTrue(self.bar(window).isHidden())
+
+    def test_saving_a_piece_keeps_a_composer_name_not_turned_into_an_id_yet(self):
+        self.google.sheets.set_cell(SHEET_PIECES, "B2", "劉天華")
+        self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE)
+        window = self.open_window()
+        self.pick_row(window, "春江花月夜")
+        self.save_piece(window)
+        wait_until(lambda: self.list_row(window, "春江花月夜")[1] == "劉天華")
+        self.assertEqual(self.list_row(window, "春江花月夜")[1], "劉天華")
+
+
 class TestErrorBar(CatalogWindowTestCase):
     """讀不到時，頂端的提示列寫出類別與怎麼辦，給對應的按鈕，內容區寫「讀不到」"""
 
@@ -293,19 +340,19 @@ class TestRemembersClubSettings(CatalogWindowTestCase):
 
     def test_unreadable_club_settings_keep_the_remembered_result_without_a_bar(self):
         self.preferences.set(CLUB_PUBLISHING_PLATFORM_KEY, PublishingPlatform.HUAXIA.value)
-        # 總覽三次請求（列出工作表名稱、讀試算表、列「樂譜」），第 4 次是讀社團設定
-        self.google.fail_at(4, CatalogErrorKind.OFFLINE)
+        # 補編號兩次請求（列出工作表名稱、讀試算表），總覽三次（同樣兩次，再列「樂譜」），第 6 次是讀社團設定
+        self.google.fail_at(6, CatalogErrorKind.OFFLINE)
         window = self.open_window()
-        wait_until(lambda: self.google.requests >= 4)
+        wait_until(lambda: self.google.requests >= 6)
         deadline = time.monotonic() + 0.2
         while time.monotonic() < deadline:
             QApplication.processEvents()
-        self.assertEqual(self.google.requests, 4)
+        self.assertEqual(self.google.requests, 6)
         self.assertTrue(self.bar(window).isHidden())
         self.assertIs(self.remembered(), PublishingPlatform.HUAXIA)
 
     def test_unreadable_club_settings_are_written_to_the_log(self):
-        self.google.fail_at(4, CatalogErrorKind.OFFLINE, "club settings unreachable")
+        self.google.fail_at(6, CatalogErrorKind.OFFLINE, "club settings unreachable")
         self.open_window()
         wait_until(lambda: "club settings unreachable" in self.log_text())
         self.assertIn("讀取社團設定", self.log_text())
