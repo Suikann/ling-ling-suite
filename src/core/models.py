@@ -6,6 +6,8 @@
 """
 import math
 import os
+import re
+import unicodedata
 import uuid
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -15,7 +17,9 @@ from typing import (
 )
 from core.constants import (
     DEFAULT_MASTER_TEMPLATE, DEFAULT_ORCHESTRA_TYPE, DEFAULT_PARTS_SUBFOLDER_NAME, DEFAULT_SUBFOLDER_TEMPLATE,
-    HUAXIA_DURATION_STEP_MINUTES, INSTRUMENTATION_FILE_VERSION, HuaXiaEnsemble, LEGACY_PROJECT_FILE_VERSIONS, PROJECT_FILE_VERSION, OperationKind,
+    HUAXIA_DURATION_STEP_MINUTES, INSTRUMENTATION_FILE_VERSION, MAX_DURATION_MINUTES, MAX_HEADCOUNT,
+    HuaXiaEnsemble,
+    LEGACY_PROJECT_FILE_VERSIONS, PROJECT_FILE_VERSION, OperationKind,
     OrchestraType, PartsOutputMode, WorkspaceStatus,
 )
 from core.paths import path_key
@@ -168,12 +172,34 @@ class Headcount(NamedTuple):
     @classmethod
     def from_text(cls, text: str) -> "Headcount":
         """由 HuaXia 的人數記法（text 的寫法，例如編制寫入紀錄裡的值）還原；空白或認不得的寫法為留空，「0」為單獨的 0"""
-        text = text.strip()
-        open_ended = text.endswith("↑")
-        low, _, high = text.rstrip("↑").partition("-")
-        if not low.strip().isdigit() or (high and not high.strip().isdigit()):
+        try:
+            return cls.parse(text)
+        except ValueError:
             return cls()
-        return cls(int(low), int(high) if high else None, open_ended).normalized()
+
+    @classmethod
+    def parse(cls, text: str) -> "Headcount":
+        """人打的人數：「6」「6-8」「2↑」，範圍也可以寫「6~8」「6 到 8」，「以上」也可以寫成字或「+」；全形也認
+
+        Args:
+            text: 打的字
+
+        Returns:
+            人數（整理過）；空白為未填，「0」為單獨的 0
+
+        Raises:
+            ValueError: 看不懂，最多比最少小，或超過 MAX_HEADCOUNT
+        """
+        text = unicodedata.normalize("NFKC", text).strip()
+        if not text:
+            return cls()
+        match = re.fullmatch(r"([0-9]+)\s*(?:[-~–—〜到至]\s*([0-9]+)|(↑|\+|以上))?", text)
+        if match is None:
+            raise ValueError(f"not a headcount: {text}")
+        minimum, maximum = int(match.group(1)), int(match.group(2) or match.group(1))
+        if not minimum <= maximum <= MAX_HEADCOUNT:
+            raise ValueError(f"not a headcount: {text}")
+        return cls(minimum, maximum, match.group(3) is not None).normalized()
 
     def to_data(self) -> Dict[str, Any]:
         """專案檔中存的內容"""
@@ -201,6 +227,31 @@ def format_duration(seconds: Optional[int]) -> str:
         return ""
     minutes, rest = divmod(seconds, 60)
     return f"{minutes}:{rest:02d}"
+
+
+def parse_duration(text: str) -> Optional[int]:
+    """人打的時長換成秒：「分:秒」（4:30，秒寫兩位），只寫一個數是分鐘（12、4.5）；全形的數字與冒號也認
+
+    Args:
+        text: 打的字
+
+    Returns:
+        秒數；空白或 0 為 None（未填）
+
+    Raises:
+        ValueError: 看不懂，或超過 MAX_DURATION_MINUTES 分鐘
+    """
+    text = unicodedata.normalize("NFKC", text).strip()
+    if not text:
+        return None
+    match = re.fullmatch(r"([0-9]+)(?::([0-5][0-9])|(\.[0-9]+))?", text)
+    if match is None:
+        raise ValueError(f"not a duration: {text}")
+    minutes, seconds, fraction = match.groups()
+    total = int(minutes) * 60 + int(seconds or 0) + round(float(fraction or 0) * 60)
+    if total >= (MAX_DURATION_MINUTES + 1) * 60:
+        raise ValueError(f"duration too long: {text}")
+    return total or None
 
 
 def duration_minutes(seconds: Optional[int]) -> Optional[float]:
@@ -1822,6 +1873,7 @@ class Project:
         選「用譜庫的」的人數、時長、聲部組與順序照譜庫的值改群組（聲部組改的是專案的對照）；人數衝突而譜庫已刪掉那個聲部時，
         群組也拿掉它，分譜移到未分組。快照改成群組現在的編制、時長與聲部組，加上無法寫回、還留在譜庫的聲部，
         之後 catalog_changes 只剩無法寫回的改動；未同步的標記清掉。改連後的撤掉寫進去了就拿掉，不改群組與快照。
+        時長各版本共用、整首可能是樂章的加總：沒有另外改時長的每個群組（包括這次沒有寫的）都換成寫入後的值。
 
         Args:
             outcome: 已寫入的結果（CatalogService.sync_instrumentation）
@@ -1873,6 +1925,12 @@ class Project:
                 },
                 filed=list(place.filed),
             ))
+        for group in self.groups:
+            link = group.catalog_link
+            if link is not None and (link.edition_id, link.movement_id) in outcome.durations:
+                now = outcome.durations[(link.edition_id, link.movement_id)]
+                duration = self._refreshed_duration(group, link.snapshot.duration_seconds, now)
+                group.catalog_link = replace(link, snapshot=replace(link.snapshot, duration_seconds=duration))
         self._changed()
 
     def refresh_catalog(self, group: Group, place: "CatalogPlace") -> None:
@@ -1911,18 +1969,20 @@ class Project:
             self._catalog_lists.pop(group.id, None)
         else:
             self._catalog_lists[group.id] = place
-        duration = snapshot.duration_seconds
-        if place.duration_seconds != duration:
-            if group.duration_seconds == duration:
-                group.duration_seconds = place.duration_seconds
-            if group.duration_seconds == place.duration_seconds:
-                duration = place.duration_seconds
+        duration = self._refreshed_duration(group, snapshot.duration_seconds, place.duration_seconds)
         group.catalog_link = replace(
             link, piece_title=place.piece_title, edition_label=place.edition_label,
             movement_name=place.movement_name, other_pieces=_other_pieces(group.instruments, place.other_pieces),
             snapshot=replace(snapshot, voices=voices, duration_seconds=duration, filed=list(place.filed)),
         )
         self._changed()
+
+    @staticmethod
+    def _refreshed_duration(group: Group, old: Optional[int], new: Optional[int]) -> Optional[int]:
+        """更新快照時的時長：群組是快照的原值就改成譜庫的；回傳快照的新值（群組另有改動時留著原值）"""
+        if group.duration_seconds == old:
+            group.duration_seconds = new
+        return new if group.duration_seconds == new else old
 
     @staticmethod
     def _refreshed_headcount(group: Group, voice: str, old: Headcount, new: Headcount) -> Headcount:

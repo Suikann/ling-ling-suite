@@ -10,32 +10,129 @@
 以「=」開頭也不會變成公式。
 
 使用範例：
-    from services.catalog_ports import SheetsPort, DrivePort, sheet_range
+    from services.catalog_ports import DrivePort, SheetsPort, SheetWrite, sheet_range
     values = sheets.read_ranges([sheet_range("曲目", "A:ZZ")])[0]
+    sheets.write_cells(SheetWrite([(sheet_range("曲目", "B2"), [["春江花月夜"]])], deletes=[("曲目", 5)]))
     listing = drive.list_files("'root' in parents and trashed = false")
 """
-from typing import Dict, List, Mapping, Protocol, Sequence, Tuple
+from dataclasses import dataclass, field
+from typing import List, Mapping, Protocol, Sequence, Tuple, Union
 
+from core.catalog_layout import LayoutChange, SheetState
 from core.catalog_models import DriveFile, DriveListing, DriveRevision
+from core.catalog_page_compare import PageCell
+from core.catalog_pages import LinkedText, NotedText, Page
 
+# 要寫進一格的內容：文字、帶連結的文字，或帶說明（附註）的文字
+SheetCell = Union[PageCell, NotedText]
 # 一個範圍與要寫進去的值（由左上角往右下填）
-CellWrite = Tuple[str, List[List[str]]]
-# 一張工作表的名稱與要接在它最後一列有內容的列之後的新列
-RowAppend = Tuple[str, List[List[str]]]
+CellWrite = Tuple[str, Sequence[Sequence[SheetCell]]]
+# 一張工作表的名稱與要接在它最後一列有內容的列之後的新列；工作表有表格時加進表格
+RowAppend = Tuple[str, Sequence[Sequence[SheetCell]]]
+# 一張工作表的名稱、插在第幾列之後（從 1 起算）與要插入的新列
+RowInsert = Tuple[str, int, Sequence[Sequence[SheetCell]]]
+# 一張工作表的名稱與要刪掉的列（從 1 起算，跟 A1 的列號相同）
+RowDelete = Tuple[str, int]
+# 一格的紅底（人填的值看不懂）：（工作表名稱，從 1 起算的列，從 0 起算的欄號，True 是標上、False 是恢復原本的底色）
+CellMark = Tuple[str, int, int, bool]
 
 
-def sheet_range(sheet: str, cells: str) -> str:
+@dataclass(frozen=True)
+class NewSheet:
+    """要建立的一張空的工作表；hidden 時建好就是隱藏的，並設編輯警告（程式用的，人不必看到）"""
+
+    title: str
+    hidden: bool = False
+
+
+@dataclass(frozen=True)
+class NewPage:
+    """要建立的一頁給人看的工作表：建好就有欄名、內容、格式、選單與表格
+
+    Attributes:
+        page: 欄怎麼呈現（core/catalog_pages.py）
+        index: 排在試算表的第幾張（從 0 起算）
+        header: 欄名與說明
+        rows: 一開始的列
+    """
+
+    page: Page
+    index: int
+    header: Sequence[NotedText]
+    rows: Sequence[Sequence[PageCell]]
+
+
+@dataclass(frozen=True)
+class PageMenus:
+    """已經有的一頁要重設的選單：固定的選項換了語言，或選單取自的工作表重新建立
+
+    Attributes:
+        page: 欄怎麼呈現
+        header: 欄名、說明與固定的選項
+    """
+
+    page: Page
+    header: Sequence[NotedText]
+
+
+@dataclass(frozen=True)
+class SheetWrite:
+    """一次寫入要送出的全部改動
+
+    先改 renames 的名稱，其他改動都寫改了之後的；再建 new_sheets，之後的改動就能寫進它們。列號都以送出前的為準：先寫 cells 與
+    marks，再做 inserts 與 deletes（插入的列不承襲旁邊那列的紅底），然後接 appends（所以新工作表的標題列在新列之前），最後是
+    new_pages 的內容、menus 與 layout。新列由 Google 接在寫入那一刻的最後一列之後，讀與寫之間別人新增的列不會被蓋掉，
+    工作表的列數不夠時也會跟著變長。
+
+    Attributes:
+        cells: （A1 範圍，值）；範圍是一格的左上角（例如 "'分譜'!B5"）
+        appends: （工作表名稱，新列）
+        deletes: （工作表名稱，從 1 起算的列號）
+        new_sheets: 要建立的工作表，接在既有的後面
+        inserts: （工作表名稱，插在第幾列之後，新列）
+        new_pages: 要建立的給人看的頁
+        menus: 要重設選單的頁；表格被人拿掉的頁不設固定的選項
+        layout: 要隱藏、設編輯警告與重排的工作表
+        marks: 要標紅底或恢復底色的格子
+        renames: 要改名的工作表：現在的名稱 → 新的名稱
+    """
+    cells: Sequence[CellWrite] = ()
+    appends: Sequence[RowAppend] = ()
+    deletes: Sequence[RowDelete] = ()
+    new_sheets: Sequence[NewSheet] = ()
+    inserts: Sequence[RowInsert] = ()
+    new_pages: Sequence[NewPage] = ()
+    menus: Sequence[PageMenus] = ()
+    layout: LayoutChange = LayoutChange()
+    marks: Sequence[CellMark] = ()
+    renames: Mapping[str, str] = field(default_factory=dict)
+
+    @property
+    def only_cells(self) -> bool:
+        """除了改格子之外沒有別的改動"""
+        return not (
+            self.appends or self.deletes or self.new_sheets or self.inserts or self.new_pages or self.menus or self.layout.changed
+            or self.marks or self.renames
+        )
+
+    @property
+    def changed(self) -> bool:
+        """有沒有要送出的改動"""
+        return bool(self.cells) or not self.only_cells
+
+
+def sheet_range(sheet: str, cells: str = "") -> str:
     """組出工作表裡的 A1 範圍，工作表名加單引號（名稱裡的單引號寫成兩個）
 
     Args:
         sheet: 工作表名稱
-        cells: 工作表裡的範圍，例如 "A:ZZ"、"B5"、"A2:C3"
+        cells: 工作表裡的範圍，例如 "A:ZZ"、"B5"、"A2:C3"；空字串為整張工作表
 
     Returns:
-        例如 "'曲目'!A:ZZ"
+        例如 "'曲目'!A:ZZ"；整張工作表是 "'曲目'"
     """
     quoted = sheet.replace("'", "''")
-    return f"'{quoted}'!{cells}"
+    return f"'{quoted}'!{cells}" if cells else f"'{quoted}'"
 
 
 class SheetsPort(Protocol):
@@ -54,33 +151,25 @@ class SheetsPort(Protocol):
             CatalogError: 讀取失敗；任一範圍的工作表不存在時整個請求失敗
         """
 
-    def write_cells(self, data: Sequence[CellWrite], appends: Sequence[RowAppend] = ()) -> None:
-        """一次寫入多個範圍，並在幾張工作表最後一列有內容的列之後新增列（一個請求，全成或全不成），值一律當成純文字
+    def read_linked(self, ranges: Sequence[str]) -> List[List[List[LinkedText]]]:
+        """同 read_ranges，連同每一格的連結（spreadsheets.get）：values.batchGet 只拿得到顯示的文字
 
-        只新增的工作表（各種紀錄）以 appends 寫：新列由 Google 接在寫入那一刻的最後一列之後，讀與寫之間別人新增的列
-        不會被蓋掉。沒有 appends 時是一個 values.batchUpdate（RAW）；有時是一個 spreadsheets.batchUpdate
-        （updateCells 加 appendCells，cells 先寫，所以新工作表的標題列在新列之前）。
+        連結是智慧型方塊指到的網址，其次是整格的連結，再其次是文字上的連結；都沒有時為空字串。另外記著這一格是不是公式。
 
         Args:
-            data: （A1 範圍，值）；範圍是一格的左上角（例如 "'分譜'!B5"）
-            appends: （工作表名稱，新列）
+            ranges: A1 範圍，或整張工作表（sheet_range 不給範圍）
 
         Raises:
-            CatalogError: 寫入失敗，沒有任何一格被寫入
+            CatalogError: 讀取失敗；任一範圍的工作表不存在時整個請求失敗
         """
 
-    def append_rows(self, sheet: str, rows: Sequence[List[str]]) -> None:
-        """在工作表最後一列之後新增多列（values.append），值以 RAW 寫入
+    def write_cells(self, write: SheetWrite) -> None:
+        """一次寫入 write 的全部改動（一個請求，全成或全不成），先後見 SheetWrite；值一律當成純文字
+
+        只改純文字的格子時是一個 values.batchUpdate（RAW）；其餘是一個 spreadsheets.batchUpdate（services/sheet_requests.py）。
 
         Raises:
-            CatalogError: 新增失敗
-        """
-
-    def add_sheet(self, title: str) -> None:
-        """建立一張空的工作表
-
-        Raises:
-            CatalogError: 建立失敗，例如已有同名的工作表
+            CatalogError: 寫入失敗，什麼都沒改；要建立的工作表或表格已有同名的也是
         """
 
     def sheet_titles(self) -> List[str]:
@@ -95,22 +184,15 @@ class SheetsPort(Protocol):
             CatalogError: 讀取失敗
         """
 
-    def sheet_ids(self) -> Dict[str, int]:
-        """每張工作表的名稱與 sheetId（spreadsheets.get）
+    def sheet_states(self) -> List[SheetState]:
+        """同 sheet_titles，連同每張工作表是不是隱藏的、設了編輯警告沒有、表格叫什麼
 
         Raises:
             CatalogError: 讀取失敗
         """
 
-    def delete_rows(self, rows: Sequence[Tuple[int, int]]) -> None:
-        """一次刪掉多列（一個 batchUpdate，全成或全不成）
-
-        Args:
-            rows: （sheetId，從 0 起算的列號）；列號都以這次刪除之前的為準
-
-        Raises:
-            CatalogError: 刪除失敗，沒有任何一列被刪掉
-        """
+    def opened(self, spreadsheet_id: str) -> "SheetsPort":
+        """同一個登入、連著另一份試算表的關口（剛建立的譜庫目錄接著要補上給人看的頁）；不送請求"""
 
     def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[Sequence[str]]]) -> str:
         """建立一份新的試算表（spreadsheets.create，放在 Drive 的根資料夾），跟這個關口連著的那份無關

@@ -17,7 +17,8 @@ from core.catalog_models import DriveFile
 from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
 from core.locale import get_locale, set_locale
 from fake_google_catalog import ROOT, FakeGoogle
-from services.catalog_service import CatalogService, PendingCatalog, PendingPlace, PendingRootFolder
+from services.catalog_folder_service import PendingRootFolder
+from services.catalog_service import CatalogService, PendingCatalog, PendingPlace
 from test_catalog_link import records
 from test_catalog_service import add_row
 

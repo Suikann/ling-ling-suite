@@ -100,7 +100,15 @@ The AppImage supports x86_64 only and needs glibc 2.39 or later (Ubuntu 24.04 an
 
 ## Catalog
 
-A group can be linked to a piece, edition and movement in the catalog (the club's Google spreadsheet plus Drive). Once linked, the catalog holds the instrumentation and duration:
+The catalog is one Google spreadsheet (the catalog spreadsheet, which holds pieces, instrumentation and so on) plus Drive folders with the music files, all owned by the club's catalog account. Ling Ling recognizes the catalog spreadsheet by its ID, not its name, so one created by an older version needs no renaming.
+
+The catalog spreadsheet can be read and edited without Ling Ling. If Ling Ling won't start, go straight to [Finding and registering scores without Ling Ling](#finding-and-registering-scores-without-ling-ling).
+
+The folder chosen in Catalog Settings always holds three things: the catalog spreadsheet, "Scores" and "Misc" (named 「樂譜」 and 「雜項」 in a Chinese catalog). Each piece has one folder directly inside "Scores", named "Title (arr. Arranger)", or "Title (Composer)" for an original work. "Misc" is for handover notes and scores still being sorted; Ling Ling leaves it alone and does not list what is in it. A new catalog gets all three at once; an existing catalog gets them when they are first needed. The IDs of the two folders are kept on the "社團設定" (club settings) sheet of the catalog spreadsheet, so they can be renamed or moved on Drive; please don't delete those two rows.
+
+The top of the catalog window lists the pieces, one per row, with title, composer, arranger, instrumentation, duration, difficulty and last performance. The duration belongs to the piece, is shared by its editions and is the same one the project uses; when only the movements have one, their sum is shown. Edit it as min:sec under "Piece Info". A duration or difficulty not filled in yet reads "(blank)". The search box matches title, composer or arranger. The instrumentation lists voices and headcounts in the order of the instrument list; hover over it to see it by section. Folders in "Scores" that are not registered yet are reported above the list; "Show" lists them so each can be tagged as a piece.
+
+A group can be linked to a piece, edition and movement in the catalog. Once linked, the catalog holds the instrumentation and duration (the duration belongs to the piece and is shared by its editions):
 
 - Pressing **Save** on the project also writes the group's changed voices, order, headcounts, duration and sections to the catalog; nothing is written until you save. Only changed cells are written. If someone else changed the same cell in the catalog, every change of this save is listed first, with the conflicts in red for you to choose a side
 - If a group was linked to the wrong place, click "Relink…" next to the link above the instrumentation table to link it elsewhere (there is no plain unlink). If the previous place still has instrumentation this group wrote and nobody changed since, you are asked whether to revert it: choose "Revert" and the next save removes the voices it added and puts headcounts back; anything changed by someone else since is left alone, and the table shows who changed it and when
@@ -115,19 +123,120 @@ A group can be linked to a piece, edition and movement in the catalog (the club'
 - **Download from Catalog**: when a group has files only in the catalog, the group tab (and the note in the rename preview) shows "Download from Catalog", which puts them back at the path and name they had before clearing, recreating deleted folders; if the catalog copy was archived again after clearing, the newest copy comes back. A different file already at that location is never overwritten; it is listed instead. Each file is first downloaded to a temporary file and only put in place once its MD5 matches Drive, so an interrupted or mismatched download leaves no partial file; downloading can be cancelled, and pressing it again finishes the rest
 - **Download to a folder of your choice**: on the catalog window's edition page, press "Download…", check some files or "Whole edition" (subfolders kept), and pick a folder; the download runs in the background, so you can print old parts on Linux without a Drive sync client. If the folder already has a file with the same name, identical content is skipped and different content gets a " (1)" suffix; nothing is overwritten, and every download is checked against its MD5
 - **Revert Archive**: if you archived to the wrong edition or movement, open "Archive Log…" on the catalog window's edition page, pick that archive, press "Revert Archive…" and check the groups to revert. Files uploaded that time go to the Drive trash (recoverable for 30 days) and are unregistered; content they overwrote is restored while Drive still keeps the old version. Files archived again or changed on Drive since are left alone and listed with the reason. Groups whose local files were cleared are downloaded back and verified first; a group that cannot be downloaded back is not reverted. You can also revert the instrumentation the group wrote to that place before the archive, if nobody changed it since (added voices removed, headcounts restored); this is unchecked by default
-- **Column language**: the column names in the first row of each sheet of the catalog spreadsheet are written in Chinese or English, following the interface language when the catalog is created; "Column language" in Catalog Settings rewrites them all in the other language. Ling Ling reads and writes columns by position, not by name
+- **Column language**: the column names in the first row of each sheet of the catalog spreadsheet are written in Chinese or English, following the interface language when the catalog is created; "Column language" in Catalog Settings rewrites them all in the other language, along with the wording of "Missing Parts" and the choices of a performance's "Status"; the sheet names are always Chinese. Ling Ling reads and writes columns by position, not by name, so don't move, insert or delete columns
 - **After upgrading, do not open the catalog with an older version of Ling Ling**: its part status menu creates fake voices, its deletions shift row numbers, and its updates overwrite the first columns with old data
+
+### Finding and registering scores without Ling Ling
+
+The first three sheets of the catalog spreadsheet are for people to read and edit:
+
+- **曲目總覽** (piece overview): one row per edition. Choose repertoire, look up missing parts and open score folders here
+- **演出** (performances): one row each time a piece is performed
+- **編制與分譜** (instrumentation and parts): one row per voice, with its headcount and a link to its part; the first row of each edition or movement is the score. Normally there is no need to read it or fill it in: 曲目總覽 shows the instrumentation, and Ling Ling is where you edit it. Use this sheet only when Ling Ling can't be opened, to change a headcount, add a voice or open a single part
+
+The next two, "社團設定" (club settings) and "聲部組對照" (section map), are filled in by people too. The remaining sheets belong to Ling Ling and are hidden; please don't edit them. An older catalog spreadsheet gets the three sheets the first time a new version of Ling Ling opens the catalog, and its existing data stays as it is.
+
+The column names below are the English ones; a Chinese catalog shows them in Chinese.
+
+#### Opening the catalog spreadsheet
+
+Sign in to [Google Drive](https://drive.google.com/) with the catalog account and open the spreadsheet in the catalog folder, usually called "Catalog Spreadsheet" or 「譜庫目錄」. While Ling Ling still works, choose "Open Catalog..." from the Catalog menu and press "Open Catalog Spreadsheet" in the catalog window to open it in the browser; bookmark the address while you are there. If the browser is signed in to another account and you can't see or edit it, switch to the catalog account.
+
+#### Finding scores
+
+- **Which parts are missing**: see "Missing Parts" on 曲目總覽. "Complete" means everything is there. "Missing 2: Zhongruan, Cello" names the voices without a registered file, and the score counts as one. A voice marked "(optional)" isn't strictly needed. "Instrumentation not registered" means nobody knows yet
+- **Opening scores**: click "Open folder" on 曲目總覽 for the edition's Drive folder, or "Open part" or "Open score" on 編制與分譜 for a single file. A blank cell means nothing is registered yet
+- **Data still to fill in**: a blank composer, genre, difficulty or duration has a pale yellow background until it is filled in
+- **What has been performed**: see 演出. "Last Performed" on 曲目總覽 only counts performances whose status is "Performed"
+- **Sorting and filtering**: use the arrow next to a column name; Ling Ling still recognizes every row. Durations and program orders are sorted as text, so 12:30 comes before 2:55 and program order 10 comes before 2
+
+#### Registering
+
+All three sheets work the same way: **type in the first blank row under the table**, and the table grows by itself. Ling Ling fills in the IDs; you don't have to. Hover over a column name to see how to write that column.
+
+- **A new piece**: add a row on 曲目總覽; only the title is required. Pick the composer from the menu or type a new name; leave the arranger blank for an original work. If the scores are already on Drive, paste the folder's link under "Scores": Ling Ling uses that folder without moving it. If you leave it blank, Ling Ling creates a folder the next time it opens the catalog. The catalog account must be able to open the folder
+- **A second edition of the same piece** (for example from another publisher): add a row on 曲目總覽 with exactly the same title, composer, arranger and distinction as the existing row, and a name under "Edition"; if "Edition" is blank in the existing row, give that one a name too. Genre, difficulty, duration and notes can stay blank; Ling Ling copies them from the existing row. If any of those four columns differs, the row is registered as another piece. A different arrangement is another piece anyway, so register it as a new one
+- **A performance**: add a row on 演出; the title is required. A blank status means "Planned"; change it to "Performed" after the concert, or "Last Performed" won't update
+- **A voice** (unless it's urgent, wait until Ling Ling works again): add a row on 編制與分譜; title and voice are required. Fill in the edition when the piece has more than one, and the movement when the instrumentation is registered by movement. Paste the link of a PDF on Drive under "Part". For a piece without any voices yet, typing "Score" as the voice registers the score. A new voice goes to the end of the instrument list; change the order in Ling Ling. For example, for a piece that needs two or more pipas and six erhus, add these two rows:
+
+  | Title | Edition | Movement | Voice | Players | Part | Notes |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | 花好月圓 | | | Pipa | 2↑ | | |
+  | 花好月圓 | | | Erhu | 6 | | |
+
+Picking the title from the menu is safest; the menu adds the arranger or composer to pieces with the same title. A piece you have just added on 曲目總覽 isn't in the menu yet, but typing its title works.
+
+For something similar you can also copy a whole row to a new one and edit the copy. The copied folder or part link doesn't count; paste the right one.
+
+#### Correcting
+
+Change the cell itself. Emptying it removes the value (a title or voice can't be blank).
+
+- On 曲目總覽, title, composer, arranger, distinction, genre, difficulty, duration and notes belong to the whole piece, so with two editions changing one of the rows is enough; edition, scores and edition notes belong to that row only
+- Change headcounts, voice names, part links and the notes of a voice on 編制與分譜
+
+| Column | How to write it |
+| --- | --- |
+| Duration | `12:30`; `12` alone means 12 minutes |
+| Players | `6` or `6-8`; `6↑` or `6+` for six or more; `0-1` for an optional voice |
+| Date | `2026-12-11` or `2026/12/11`; the year is required and comes first |
+| Status | Planned, Rehearsing, Performed, Cancelled |
+| Scores | The link of a Drive folder |
+| Part | The link of a PDF on Drive |
+
+Anything starting with `=` or `+` becomes a formula, which Ling Ling doesn't take in.
+
+#### What not to change here
+
+- **The three gray columns**: "Instrumentation", "Missing Parts" and "Last Performed" on 曲目總覽 are worked out by Ling Ling. Whatever you type there is changed back, and after you change a headcount or register a part they only update the next time Ling Ling opens the catalog
+- **What is changed in Ling Ling**: movement names ("Movement Management" in the catalog window), publisher and year ("Edition Management"), the duration of a single movement (the project group linked to that movement) and the order of the voices. The title, edition and movement of an existing row on 編制與分譜 can't be changed there either
+- **Columns**: don't move, insert or delete whole columns, or that sheet won't be taken in
+- **Sheet names**: if you rename one of the first three sheets, Ling Ling changes the name back the next time it writes; the contents stay
+
+### When you open Ling Ling again
+
+What you changed in the catalog spreadsheet is **taken in** when Ling Ling opens the catalog window or a project linked to the catalog, and also before Ling Ling writes to the catalog. Just starting Ling Ling, without opening either, takes nothing in. Nothing is taken in while offline either; it happens the next time.
+
+- **What was taken in**: a blue bar at the top reads "Taken in from the catalog spreadsheet: 1 new piece(s), 2 edit(s)." Press "View" to see each cell before and after. Once closed it is gone, as no log is kept; if something is wrong, change the cell back in the catalog spreadsheet
+- **Folders**: Ling Ling creates a folder for a new edition without a link. When a title, composer, arranger, distinction or edition name changes, folders named by Ling Ling are renamed too; folders you named yourself are left alone
+- **Values it can't understand**: for example a headcount of "six people", a date without a year, or a column on 編制與分譜 that can't be changed there. The value isn't taken in, the cell turns red and Ling Ling keeps using the previous value; "View" says how to write it. The red goes away once a corrected value is taken in. A new row with a blank title (or voice), or something other than a Drive link under "Scores", isn't taken in at all; it is listed in "View" without turning red, and the blank title or voice has a pale yellow background
+- **What it can't decide**: an amber bar at the top reads "1 change(s) in the catalog spreadsheet need your decision." Press "Decide…", choose for each one, then press "Apply". With "Later", or for anything you leave undecided, nothing happens yet; the other changes are still taken in, and these are listed again the next time. You are asked about:
+  - A missing or emptied row: "Put it back" or "Remove from the catalog". Before you remove it you see what goes with it; files on Drive stay. A voice with a registered file and the score row can't be deleted and are simply put back
+  - A new row that can't be told apart from an existing piece: it's another piece (fill in a distinction), it's another edition (fill in the edition name), or discard the row
+  - A copied row where both the row and the copy were edited: which one is the original (its folder and files stay with it); the others count as new rows
+  - A piece with several editions where one has no name or two share a name
+  - A title, edition or movement on 編制與分譜 or 演出 that can't be found, a bare title that two pieces share, or a voice that is already there
+  - A pasted link that can't be read (not shared with the catalog account, or deleted), isn't a folder or a PDF, or is the folder of another edition
+  - A cell also changed in Ling Ling, or different values in the rows of two editions of the same piece
+
+### Sharing it with conductors and officers
+
+Conductors and officers choosing repertoire only need 曲目總覽 and don't have to install Ling Ling:
+
+1. Open the catalog spreadsheet with the catalog account and press "Share" at the top right
+2. Add their Google account with the role "Viewer"
+
+- **Share only this spreadsheet**, not the catalog folder. They can see which pieces there are and which parts are missing, but "Open folder" won't open the scores for them; they ask the librarian for those
+- **Only the librarian edits it**, using the catalog account. Don't make anyone else an "Editor"
+- Hidden sheets are out of sight, not confidential: their logs contain the catalog account's email address and the paths archived files had on the computer, so don't open the spreadsheet to "Anyone with the link"
 
 ### If the spreadsheet gets corrupted
 
-When rows were written to the wrong place or a sheet was deleted, restore it from Google Sheets' version history (neither Ling Ling nor the API can restore versions):
+See which case it is first; most don't need the whole spreadsheet restored:
+
+- **One wrong cell**: change it back
+- **A row deleted by mistake**: open Ling Ling's catalog window, press "Decide…" on the bar and choose "Put it back"
+- **One of the first three sheets deleted**: opening Ling Ling's catalog window rebuilds it without asking about each row. Changes on it that were not taken in yet are lost; use the version history below if you need them
+- **A column moved or deleted**: that sheet is neither taken in nor updated, and the bar says which column goes back where. Put it back, then open the catalog again
+
+When a hidden sheet was damaged or deleted, or too much went wrong on the first three, restore the spreadsheet from Google Sheets' version history (neither Ling Ling nor the API can restore versions):
 
 1. Open the catalog spreadsheet in a browser with the catalog account
 2. Choose File → Version history → See version history
 3. Pick a point in time before the problem on the right and check its content
 4. Click "Restore this version"
 
-Every change anyone made to the spreadsheet after that point is rolled back too, so check with the other score librarians first and redo the changes worth keeping afterwards.
+Every change anyone made to the spreadsheet after that point, including what Ling Ling wrote, is rolled back too, so check with the other score librarians first and redo the changes worth keeping afterwards. Files and folders on Drive are not rolled back.
 
 ## Distribute
 

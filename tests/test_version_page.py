@@ -143,7 +143,8 @@ class TestRegister(RegisterTestCase):
 
     def test_sending_again_after_the_trash_failed_finishes_without_writing_twice(self):
         pending = PendingRegistration("e1", "m1", {"二胡 I": self.file(self.new)})
-        self.google.fail_at(3, CatalogErrorKind.OFFLINE)
+        # 第 1 到 3 次請求列出工作表名稱、讀、寫，第 4 次丟舊檔
+        self.google.fail_at(4, CatalogErrorKind.OFFLINE)
         with self.assertRaises(Exception):
             self.catalog.register_files(pending)
         self.assertEqual(self.row("二胡 I")["drive_file_id"], self.new)
@@ -154,7 +155,7 @@ class TestRegister(RegisterTestCase):
 
     def test_a_write_whose_response_was_lost_still_trashes_the_old_file_when_sent_again(self):
         pending = PendingRegistration("e1", "m1", {"二胡 I": self.file(self.new)})
-        self.google.fail_at(2, CatalogErrorKind.OFFLINE, applied=True)
+        self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE, applied=True)
         with self.assertRaises(Exception):
             self.catalog.register_files(pending)
         self.catalog.register_files(pending)

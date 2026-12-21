@@ -130,7 +130,8 @@ INVALID_COLOR = "#c0392b"
 INVALID_FIELD_STYLE = f"border: 1px solid {INVALID_COLOR};"
 INVALID_TEXT_STYLE = f"color: {INVALID_COLOR};"
 # 會做成的事的綠色字（存入的新上傳、可以清除的檔）
-POSITIVE_TEXT_COLOR = "#7ddc9a"
+SUCCESS_COLORS = ("#7ddc9a", "#1d4a2f")
+POSITIVE_TEXT_COLOR = SUCCESS_COLORS[0]
 # 擋下動作的紅色提示列（例如未存檔時不能存入、清除，撤銷會毀掉唯一一份的群組）；存入、清除、撤銷存入與撤回的預覽共用
 ALERT_BANNER_STYLE = (
     f"background-color: {ALERT_COLORS[1]}; color: {ALERT_COLORS[0]}; border-radius: 5px; padding: 6px 10px;"
@@ -476,6 +477,8 @@ CONCERT_KIND = "concert"
 HUAXIA_DURATION_STEP_MINUTES = 0.5
 # 時長欄位的上限（分鐘）；編制表與發譜預覽新建曲目的時長共用
 MAX_DURATION_MINUTES = 999
+# 一個聲部人數的上限；編制表的欄位與收進人在譜庫目錄上打的人數共用
+MAX_HEADCOUNT = 999
 
 
 # 各樂團類型的聲部組，依選單順序；兩套都另有 OTHER_SECTION

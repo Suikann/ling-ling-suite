@@ -9,7 +9,8 @@
 - 只撤聲部的增刪與人數；順序、時長與聲部組不撤，這個群組刪掉的聲部也不加回去
 - 紀錄的哪些列是這個群組寫的，以群組 ID 認（同名的群組分得開，群組改名後也認得）；沒有群組 ID 的舊列以群組名稱認
 - 「之後沒人改過」以紀錄判斷：這個群組在那處對一個聲部的寫入之後，同一聲部的增刪或人數還有別人（別的群組、譜庫視窗）
-  的寫入，就是之後被改過，寫出最後是誰在何時改的；紀錄裡沒有、譜庫現在的值卻跟它寫的不同，是在試算表上被改過
+  的寫入，就是之後被改過，寫出最後是誰在何時改的；紀錄裡沒有、譜庫現在的值卻跟它寫的不同，或之後的寫入是從譜庫目錄收進的
+  （不知道是誰），是在試算表上被改過
 - 新增的聲部已登記 Drive 檔案時不刪
 - 這個群組撤掉過的（紀錄的來源是撤銷）不再列
 
@@ -45,7 +46,7 @@ class RevertOutcome(Enum):
 class KeepReason(Enum):
     """不動的原因"""
     CHANGED = "changed"  # 之後被別人改過，紀錄寫著誰在何時改的
-    EDITED = "edited"    # 譜庫現在的值跟這個群組寫的不同，紀錄裡沒有（在試算表上改的）
+    EDITED = "edited"    # 之後在試算表上改過：從譜庫目錄收進的，或紀錄裡沒有、譜庫的值跟這個群組寫的不同
     FILED = "filed"      # 新增的聲部已登記 Drive 檔案
 
 
@@ -140,6 +141,8 @@ def _row(run: _Run, current: Optional[Headcount], filed: bool) -> Optional[Rever
     """一個聲部的那一列；人數寫回原值、沒什麼好撤的時為 None"""
     written = Headcount.from_text(run.written or "")
     row = RevertRow(run.voice, run.added, written, current, RevertOutcome.KEEP)
+    if run.changed is not None and run.changed.source == WriteSource.SPREADSHEET.value:
+        return row._replace(keep_reason=KeepReason.EDITED)
     if run.changed is not None:
         return row._replace(
             keep_reason=KeepReason.CHANGED, changed_by=run.changed.operator, changed_at=run.changed.time,

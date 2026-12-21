@@ -139,11 +139,13 @@ class TestSaving(SectionMapWindowTestCase):
 
     def test_nothing_is_written_until_saved(self):
         editor = self.open_map()
+        # 打開視窗時補上曲目總覽寫過一次
+        writes = len(self.google.sheets.writes)
         self.move(editor, "柳琴", "彈撥")
         self.move(editor, "琵琶", "低音")
         self.idle()
         self.window.close()
-        self.assertEqual(self.google.sheets.writes, [])
+        self.assertEqual(len(self.google.sheets.writes), writes)
 
     def test_saving_writes_only_the_moved_instruments(self):
         editor = self.open_map()

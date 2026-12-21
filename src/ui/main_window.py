@@ -20,8 +20,11 @@ from core.constants import (
     PROJECT_EXTENSION, TEMPLATE_VARIABLES, OperationKind, OrchestraType,
 )
 from core.catalog_constants import PublishingPlatform
+from core.catalog_decisions import Picked, UndecidedChange
 from core.catalog_errors import CatalogError, CatalogErrorKind, CatalogFailure
+from core.catalog_models import OpenedCatalog
 from core.catalog_sync import PlaceWrite, SyncOutcome, WriteSource, place_writes
+from core.catalog_take_in_report import TakeInReport
 from core.clear_local import ClearPlan
 from core.deposit_revert import LocalProject, RevertChoice, RevertPreview
 from core.launch_env import app_version, current_build
@@ -63,7 +66,9 @@ from ui.compress_pdf import size_text
 from ui.instrumentation_table import InstrumentationTable
 from ui.huaxia_prompts import ensure_signed_in, huaxia_error_text, not_officer_text
 from ui.waiting_dialog import run_while_waiting
-from ui.widgets import ask_save_path, not_downloaded_text
+from ui.decide_bar import DecideBar
+from ui.take_in_bar import TakeInBar, log_failures
+from ui.widgets import ask_save_path, not_downloaded_text, open_spreadsheet
 
 if TYPE_CHECKING:
     from services.catalog_service import CatalogService
@@ -144,6 +149,8 @@ class MainWindow(QMainWindow):
     _huaxia_login_not_saved = Signal()
     # 重讀社團設定多在背景執行緒完成（譜庫視窗、譜庫設定的「儲存設定」）：經這個訊號轉回主執行緒更新「發譜」
     _club_settings_read = Signal()
+    # 譜庫服務在背景執行緒通知收進了什麼（TakeInReport）：經這個訊號轉回主執行緒才顯示
+    _taken_in = Signal(object)
 
     def __init__(
         self, preferences: PreferencesService, parent=None, history: Optional[MoveHistory] = None,
@@ -188,7 +195,11 @@ class MainWindow(QMainWindow):
         self._huaxia_auth = huaxia_auth or HuaXiaAuthService(opener=self._opener)
         self._huaxia_login_not_saved.connect(self._warn_huaxia_login_not_saved)
         self._huaxia_auth.subscribe_not_saved(self._huaxia_login_not_saved.emit)
-        self._catalog_factory = catalog_factory or self._open_google_catalog
+        self._connect_catalog = catalog_factory or self._open_google_catalog
+        # 頂端寫出收進了什麼的提示列（_create_ui 建立；切換介面語言重建畫面時沿用寫著的）
+        self._take_in_bar: Optional[TakeInBar] = None
+        self._decide_bar: Optional[DecideBar] = None
+        self._taken_in.connect(self._show_taken_in)
         self._compressor = compressor or CompressionService(self.file_service)
         self._compression_output = CompressionOutputService(self.file_service, self._compressor)
         self._log = log or ActivityLog(self.file_service)
@@ -312,6 +323,14 @@ class MainWindow(QMainWindow):
         self._catalog_error_bar = CatalogErrorBar(log=self._log)
         self._catalog_error_bar.connect_remedies(self._sign_in_google, self._open_catalog_settings)
         main_layout.addWidget(self._catalog_error_bar)
+        shown = self._take_in_bar.report if self._take_in_bar is not None else TakeInReport()
+        self._take_in_bar = TakeInBar(self._open_spreadsheet)
+        self._take_in_bar.show_report(shown)
+        main_layout.addWidget(self._take_in_bar)
+        former, self._decide_bar = self._decide_bar, DecideBar(self._settle_catalog)
+        if former is not None:
+            self._decide_bar.take_over(former)
+        main_layout.addWidget(self._decide_bar)
         self._recall_reminder_bar = RecallReminderBar()
         self._recall_reminder_bar.view_requested.connect(self._view_recall)
         self._recall_reminder_bar.dismissed.connect(self._dismiss_recall_reminder)
@@ -669,7 +688,8 @@ class MainWindow(QMainWindow):
     def _sync_catalog_on_open(self):
         """開啟專案後與譜庫同步：先重試未同步的群組，沒有寫不進去才從譜庫更新快照
 
-        先重試再更新，未同步的改動才會以原本的快照比對，不會被當成譜庫的新值蓋掉。唯讀的專案兩者都不做。
+        先重試再更新，未同步的改動才會以原本的快照比對，不會被當成譜庫的新值蓋掉。人在譜庫目錄上改的一定先收進：
+        重試時的寫入先收進才比對、寫入（在同一個請求裡），更新快照前也先收進才讀。唯讀的專案兩者都不做。
         """
         if self._retry_unsynced() is not _WriteBack.FAILED:
             self._refresh_from_catalog()
@@ -701,7 +721,8 @@ class MainWindow(QMainWindow):
     def _refresh_from_catalog(self):
         """開啟專案時從譜庫更新連到譜庫的群組的快照：人數與時長直接套用，聲部清單變了時由編制表頂端的提示列決定
 
-        各處一起讀（背景執行、期間顯示等待視窗）。開啟時沒有未存檔的改動、更新後有改動時再存一次專案檔。
+        各處一起讀（背景執行、期間顯示等待視窗），讀之前先補上譜庫裡手動加的列的編號，補不進去時照樣更新、
+        頂端提示列說明。開啟時沒有未存檔的改動、更新後有改動時再存一次專案檔。
         讀不到時照快照開啟，頂端顯示提示列，按處理按鈕再讀一次；連到的那處已不在譜庫的群組照快照，其他群組照常更新，
         提示列寫出是哪些群組。唯讀的專案不更新。
         """
@@ -711,19 +732,22 @@ class MainWindow(QMainWindow):
         orchestra_type = self.project.orchestra_type
         targets = [(group.catalog_link.edition_id, group.catalog_link.movement_id) for group in groups]
 
-        def work() -> list:
-            """在背景接譜庫並讀出各處"""
-            return self._catalog_factory().read_places(targets, orchestra_type)
-        read, places = wait_for_catalog(
+        def work() -> OpenedCatalog[list]:
+            """在背景接譜庫，補編號並讀出各處"""
+            catalog = self._catalog_factory()
+            return catalog.open_with(lambda: catalog.read_places(targets, orchestra_type))
+        read, opened = wait_for_catalog(
             self, self._catalog_error_bar, t("catalog.refresh.title"), t("catalog.refresh.waiting"), work,
             t("catalog.refresh.heading"), self._refresh_from_catalog,
         )
         if not read:
             return
         self._catalog_error_bar.clear()
+        self._catalog_error_bar.show_unfilled(opened, self._refresh_from_catalog)
+        self._decide_bar.show_changes(opened.undecided)
         modified = self.project.is_modified()
         gone = []
-        for group, place in zip(groups, places):
+        for group, place in zip(groups, opened.value):
             if place is None:
                 gone.append(group.name)
             else:
@@ -740,6 +764,22 @@ class MainWindow(QMainWindow):
             self._catalog_error_bar.show_failure(
                 t("catalog.refresh.gone", groups=names), failure, self._refresh_from_catalog,
             )
+
+    def _settle_catalog(self, decisions: List[Picked]):
+        """判斷不了的改動選好了：照著寫進譜庫，提示列寫剩下幾處，再照譜庫現在的內容更新快照
+
+        寫不進去時頂端顯示提示列，按「重試」以同樣的選擇再送一次。
+        """
+        settled, report = wait_for_catalog(
+            self, self._catalog_error_bar, t("decide.action"), t("decide.waiting"),
+            lambda: self._catalog_factory().settle(decisions), t("catalog.error.cannot_write"),
+            lambda: self._settle_catalog(decisions),
+        )
+        if not settled:
+            return
+        self._catalog_error_bar.clear()
+        self._decide_bar.show_changes(report.undecided, report.relisted)
+        self._refresh_from_catalog()
 
     def _confirm_unsynced(self) -> bool:
         """專案還有未同步的群組時提醒一次（關閉專案或程式前），回傳可不可以繼續關閉"""
@@ -1300,11 +1340,12 @@ class MainWindow(QMainWindow):
             return False
         from ui.catalog_window import CatalogWindow
         self._catalog_window = CatalogWindow(
-            self._auth_service, self._preferences, catalog_factory=self._catalog_factory, log=self._log,
+            self._auth_service, self._preferences, catalog_factory=self._connect_catalog, log=self._log,
             huaxia_auth=self._huaxia_auth, voice_candidates=self._voice_candidates, reverter=self,
             downloads=self._download_service, orchestra_type=self.project.orchestra_type,
-            club_settings=self._club_settings,
+            club_settings=self._club_settings, opener=self._opener,
         )
+        self._catalog_window.undecided_listed.connect(self._list_undecided)
         self._catalog_window.show()
         return True
 
@@ -1318,10 +1359,32 @@ class MainWindow(QMainWindow):
         """收回提醒按了「之後再說」：這次不再顯示，下次開泠靈再提醒"""
         self._recall_titles = []
 
+    def _catalog_factory(self) -> "CatalogService":
+        """譜庫服務（背景執行緒呼叫，拿不到時丟出 CatalogError）；寫入前收進了人在譜庫目錄上改的時，寫在頂端的提示列"""
+        catalog = self._connect_catalog()
+        catalog.watch_take_in(self._taken_in.emit)
+        return catalog
+
+    def _show_taken_in(self, report: TakeInReport):
+        """收進了人在譜庫目錄上改的：頂端提示列寫出來"""
+        log_failures(report, self._log)
+        self._take_in_bar.show_report(report)
+
+    def _list_undecided(self, changes: Sequence[UndecidedChange]):
+        """譜庫視窗重新讀取、處理過判斷不了的改動：頂端提示列跟著寫剩下幾處"""
+        self._decide_bar.show_changes(changes)
+
+    def _open_spreadsheet(self):
+        """收進的「查看」裡的「開啟譜庫目錄」：以瀏覽器開啟現在設定的那份試算表"""
+        open_spreadsheet(self, self._opener, self._preferences.get(CATALOG_SPREADSHEET_ID_KEY) or "")
+
     def _open_google_catalog(self) -> "CatalogService":
         """以登入服務的憑證接 Google 的譜庫服務（背景執行緒呼叫，拿不到時丟出 CatalogError）"""
         from services.google_catalog import open_google_catalog
-        return open_google_catalog(self._auth_service, self._preferences.get(CATALOG_SPREADSHEET_ID_KEY) or "")
+        return open_google_catalog(
+            self._auth_service, self._preferences.get(CATALOG_SPREADSHEET_ID_KEY) or "",
+            self._preferences.get(CATALOG_ROOT_FOLDER_ID_KEY) or "",
+        )
 
     def _link_group_to_catalog(self):
         """編制表按了「連到譜庫…」：樂器表有重名的列時寫出是哪幾列；譜庫還沒設定時先引導設定，再開連線對話框"""

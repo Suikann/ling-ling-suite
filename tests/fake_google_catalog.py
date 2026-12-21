@@ -7,7 +7,7 @@
 或在第 N 次請求之前讓「另一台電腦」改動譜庫（before_request）。每次寫入多格送出的內容依序記在 sheets.writes；
 試算表與 Drive 的請求另外分開計數（sheets_requests、drive_requests）。
 
-試算表照 Google 的行為：讀取時每列結尾的空格與結尾的空列不回傳；batchUpdate 全成或全不成；
+試算表照 Google 的行為：給人看的頁有表格，新增的列加進表格，寫入文字會洗掉原本的連結；讀取時每列結尾的空格與結尾的空列不回傳；batchUpdate 全成或全不成；
 範圍的工作表不存在時整個請求失敗。Drive 解析查詢字串裡的字串值（反斜線跳脫），沒跳脫好的查詢會失敗，條件以 and 連接、括號裡可以 or，別人分享的（add_folder／add_file 的 shared）以 sharedWithMe 查得到；根資料夾照 Drive 有別名 root，
 請求裡的 root 都當成根資料夾，回應的 parents 與取根資料夾得到的是它真正的 ID（ROOT）；檔案的每次內容是一個版本，
 以預先要到的 ID 建檔或複製重送時回 409（已經存在），複製、丟進垃圾桶與試算表寫入可以排定第 N 次失敗（fail_copy、fail_trash、fail_write）；可以讓某個檔下載時內容壞掉（corrupt_downloads）；
@@ -26,14 +26,17 @@ import itertools
 import os
 import re
 import sys
-from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from dataclasses import dataclass, field, replace
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import DRIVE_FOLDER_MIME, DRIVE_PDF_MIME, DRIVE_SPREADSHEET_MIME
 from core.catalog_errors import CatalogError, CatalogErrorKind
+from core.catalog_layout import LayoutChange, SheetState
 from core.catalog_models import DriveFile, DriveListing, DriveRevision
+from core.catalog_pages import LinkedText, NotedText
+from services.catalog_ports import NewPage, SheetWrite
 
 # 假 Drive 的根資料夾（我的雲端硬碟）真正的 ID；照 Drive，請求裡也能寫成別名 ROOT_ALIAS，回應裡一律是真正的 ID
 ROOT = "my-drive-root"
@@ -129,8 +132,36 @@ def _column_index(letters: str) -> int:
 _CELL = re.compile(r"^([A-Z]*)(\d*)$")
 
 
+class _Linked(str):
+    """假試算表裡帶連結、公式或紅底的一格：看起來是文字，另外記著網址、是不是公式與底色；列移動時跟著走"""
+
+    url = ""
+    formula = False
+    marked = False
+
+
+def _styled(text: str, source: object, marked: bool) -> str:
+    """跟 source 有同樣連結與公式、底色是 marked 的一格"""
+    cell = _Linked(text)
+    cell.url, cell.formula, cell.marked = getattr(source, "url", ""), getattr(source, "formula", False), marked
+    return cell
+
+
+def _stored(cell: object) -> str:
+    """寫進假試算表的一格：連結記在格子上；只寫文字時沒有連結（同 Google：寫入新的值會洗掉原本的連結）"""
+    if isinstance(cell, LinkedText):
+        linked = _Linked(cell.text)
+        linked.url = cell.url
+        return linked
+    return cell.text if isinstance(cell, NotedText) else str(cell)
+
+
 def _parse_range(text: str) -> Tuple[str, int, int, Optional[int], Optional[int]]:
-    """解析「'工作表'!A1:C3」，回傳（工作表、起始列、起始欄、結束列、結束欄），列與欄從 0 起算；沒寫的結束為 None"""
+    """解析「'工作表'!A1:C3」，回傳（工作表、起始列、起始欄、結束列、結束欄），列與欄從 0 起算；沒寫的結束為 None；
+    只有加了單引號的工作表名稱時是整張"""
+    whole = re.match(r"^'((?:[^']|'')*)'$", text)
+    if whole:
+        return whole.group(1).replace("''", "'"), 0, 0, None, None
     match = re.match(r"^'((?:[^']|'')*)'!(.+)$", text) or re.match(r"^([^!']+)!(.+)$", text)
     if not match:
         raise CatalogError(CatalogErrorKind.OTHER, f"Unable to parse range: {text}")
@@ -173,12 +204,21 @@ class FakeSheets:
         """
         self._google = google
         self._tabs: Dict[str, List[List[str]]] = {}
-        self._sheet_ids: Dict[str, int] = {}
-        self._next_sheet_id = itertools.count(1)
         self._frozen: Dict[str, int] = {}
-        # 每次 write_cells 送出的（範圍，值），依送出順序；接在最後的新列記成（工作表的 A:A，那幾列）；失敗的請求不記
+        self._hidden: Set[str] = set()
+        # 選單取自的工作表被刪掉、還沒重設選單的頁
+        self._lost_menus: Set[str] = set()
+        # 整張設了編輯警告的工作表
+        self._warned: Set[str] = set()
+        # 給人看的頁：建立時的樣子，與表格現在到第幾列（含欄名列）
+        self._pages: Dict[str, NewPage] = {}
+        # 有表格的工作表 → 表格的名稱：整份試算表裡不能重複，工作表改名時不跟著變
+        self._tables: Dict[str, str] = {}
+        self._table_ends: Dict[str, int] = {}
+        # 每次 write_cells 送出的（範圍，值），依送出順序；接在最後的新列記成（工作表的 A:A，那幾列）；
+        # 刪掉的列記成（工作表的那一列，沒有值）；失敗的請求不記
         self.writes: List[List[Tuple[str, List[List[str]]]]] = []
-        # 每次寫入（write_cells、append_rows）生效之前，另一台電腦先做的改動
+        # 每次寫入（write_cells）生效之前，另一台電腦先做的改動
         self._before_writes: List[Callable[[], None]] = []
         # 第幾次 write_cells 要丟出的錯誤（fail_write）與已經送了幾次
         self._write_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
@@ -189,12 +229,31 @@ class FakeSheets:
     def create_tab(self, title: str, rows: Sequence[Sequence[str]] = ()) -> None:
         """建立一張工作表並放進 rows（第一列通常是標題列）；已有這張時換掉內容"""
         self._tabs[title] = [[str(value) for value in row] for row in rows]
-        self._sheet_ids.setdefault(title, next(self._next_sheet_id))
 
     def delete_tab(self, title: str) -> None:
         """拿掉一張工作表（例如還沒有這張工作表的舊譜庫）"""
         self._tabs.pop(title)
-        self._sheet_ids.pop(title)
+        self._pages.pop(title, None)
+        self._tables.pop(title, None)
+        self._table_ends.pop(title, None)
+        self._hidden.discard(title)
+        self._warned.discard(title)
+        self._lost_menus.discard(title)
+        self._lost_menus.update(
+            name for name, new_page in self._pages.items()
+            if any(column.menu and column.menu[0] == title for column in new_page.page.columns)
+        )
+
+    def rename_tab(self, title: str, name: str) -> None:
+        """人把工作表改名：內容、表格（名稱照舊）、格式與選單都跟著"""
+        self._tabs = {name if tab == title else tab: rows for tab, rows in self._tabs.items()}
+        for kept in (self._pages, self._table_ends, self._tables):
+            if title in kept:
+                kept[name] = kept.pop(title)
+        for marked in (self._hidden, self._warned, self._lost_menus):
+            if title in marked:
+                marked.remove(title)
+                marked.add(name)
 
     def rows(self, title: str) -> List[List[str]]:
         """工作表目前的內容（含標題列；去掉結尾的空格與空列）"""
@@ -204,6 +263,72 @@ class FakeSheets:
         """改動一格（例如另一台電腦在網頁上改了它）"""
         _, row, col, _, _ = _parse_range(f"'{title}'!{cell}")
         self._put(self._tabs[title], row, col, value)
+
+    def link(self, title: str, cell: str) -> str:
+        """一格的連結；沒有時為空字串"""
+        _, row, col, _, _ = _parse_range(f"'{title}'!{cell}")
+        rows = self._tabs[title]
+        return getattr(rows[row][col], "url", "") if row < len(rows) and col < len(rows[row]) else ""
+
+    def type_link(self, title: str, cell: str, text: str, url: str) -> None:
+        """人在一格放上連結（貼上網址、換成智慧型方塊或 Ctrl+K）"""
+        _, row, col, _, _ = _parse_range(f"'{title}'!{cell}")
+        self._put(self._tabs[title], row, col, _stored(LinkedText(text, url)))
+
+    def type_formula(self, title: str, cell: str, shown: str) -> None:
+        """人在一格打了公式，算出來顯示 shown"""
+        _, row, col, _, _ = _parse_range(f"'{title}'!{cell}")
+        formula = _Linked(shown)
+        formula.formula = True
+        self._put(self._tabs[title], row, col, formula)
+
+    def is_marked(self, title: str, cell: str) -> bool:
+        """一格標了紅底沒有"""
+        _, row, col, _, _ = _parse_range(f"'{title}'!{cell}")
+        rows = self._tabs[title]
+        return row < len(rows) and col < len(rows[row]) and getattr(rows[row][col], "marked", False)
+
+    def insert_column(self, title: str, column: int, name: str = "") -> None:
+        """人在第 column 欄（從 0 起算）前面插入一欄，欄名是 name"""
+        for index, row in enumerate(self._tabs[title]):
+            row += [""] * (column - len(row))
+            row.insert(column, name if index == 0 else "")
+
+    def remove_column(self, title: str, column: int) -> None:
+        """人刪掉第 column 欄（從 0 起算）"""
+        for row in self._tabs[title]:
+            del row[column:column + 1]
+
+    def type_row(self, title: str, row: Sequence[str]) -> None:
+        """人在表格下面第一個空白列打一列，表格自動納入它"""
+        tab = self._tabs[title]
+        tab[:] = _trimmed(tab) + [[str(value) for value in row]]
+        self._table_ends[title] = max(self._table_ends.get(title, 0), len(tab))
+
+    def copy_row(self, title: str, number: int) -> None:
+        """人複製第 number 列（從 1 起算）、貼在表格下面第一個空白列：編號、連結與底色都跟著"""
+        tab = self._tabs[title]
+        tab[:] = _trimmed(tab) + [list(tab[number - 1])]
+        self._table_ends[title] = max(self._table_ends.get(title, 0), len(tab))
+
+    def remove_row(self, title: str, number: int) -> None:
+        """人刪掉第 number 列（從 1 起算）"""
+        del self._tabs[title][number - 1]
+        if title in self._table_ends:
+            self._table_ends[title] -= 1
+
+    def sort_rows(self, title: str, column: int, reverse: bool = False) -> None:
+        """人依第 column 欄（從 0 起算）排序，標題列不動，連結跟著那一列"""
+        tab = self._tabs[title]
+        tab[1:] = sorted(tab[1:], key=lambda row: row[column] if column < len(row) else "", reverse=reverse)
+
+    def page(self, title: str) -> NewPage:
+        """一頁給人看的工作表建立時的樣子（欄的呈現、欄名的說明）"""
+        return self._pages[title]
+
+    def table_end(self, title: str) -> int:
+        """一頁的表格現在到第幾列（從 1 起算，含欄名列）"""
+        return self._table_ends[title]
 
     def append_by_another_computer(self, title: str, row: Sequence[str]) -> None:
         """另一台電腦在工作表最後一列有內容的列之後新增一列"""
@@ -226,90 +351,184 @@ class FakeSheets:
         """工作表凍結了幾列"""
         return self._frozen.get(title, 0)
 
+    def is_hidden(self, title: str) -> bool:
+        """工作表是不是隱藏的"""
+        return title in self._hidden
+
+    def is_warned(self, title: str) -> bool:
+        """改這張工作表會不會跳出編輯警告"""
+        return title in self._warned
+
+    def visible_tabs(self) -> List[str]:
+        """人看得到的工作表的名稱，依先後"""
+        return [title for title in self._tabs if title not in self._hidden]
+
+    def show_tab(self, title: str) -> None:
+        """人取消隱藏一張工作表"""
+        self._hidden.discard(title)
+
+    def move_tab(self, title: str, index: int) -> None:
+        """把一張工作表排到第 index 張（從 0 起算）"""
+        tabs = [(name, rows) for name, rows in self._tabs.items() if name != title]
+        tabs.insert(index, (title, self._tabs[title]))
+        self._tabs = dict(tabs)
+
+    def menu(self, title: str, name: str) -> Optional[Tuple[str, str]]:
+        """一頁叫 name 的那一欄的選單取自哪張工作表的哪一欄；那張工作表被刪掉、選單還沒重設時為 None"""
+        new_page = self._pages[title]
+        column = next(column for column, head in zip(new_page.page.columns, new_page.header) if head.text == name)
+        return None if title in self._lost_menus else column.menu
+
+    def choices(self, title: str, name: str) -> List[str]:
+        """一頁叫 name 的那一欄的固定選項"""
+        return next(list(column.choices) for column in self._pages[title].header if column.text == name)
+
     # --- 試算表關口 ---
 
     def read_ranges(self, ranges: Sequence[str]) -> List[List[List[str]]]:
         """讀多個範圍；任一工作表不存在時整個請求失敗"""
         return self._google.request(lambda: [self._read(text) for text in ranges], "sheets")
 
-    def write_cells(
-        self, data: Sequence[Tuple[str, List[List[str]]]], appends: Sequence[Tuple[str, List[List[str]]]] = (),
-    ) -> None:
-        """一次寫入多個範圍，再把新列接在各工作表最後一列有內容的列之後，全成或全不成"""
+    def read_linked(self, ranges: Sequence[str]) -> List[List[List[LinkedText]]]:
+        """讀多個範圍連同每一格的連結；任一工作表不存在時整個請求失敗"""
+        return self._google.request(lambda: [
+            [[LinkedText(str(cell), getattr(cell, "url", ""), getattr(cell, "formula", False)) for cell in row]
+             for row in self._read(text)] for text in ranges
+        ], "sheets")
+
+    def opened(self, spreadsheet_id: str) -> "FakeSheets":
+        """假 Google 只有一份試算表：連著另一份的也是它"""
+        return self
+
+    def write_cells(self, write: SheetWrite) -> None:
+        """一次建立工作表（已有同名的時失敗）、改多個範圍、插入與刪掉列（列號都以送出前的為準），再把新列接在各工作表
+        最後一列有內容的列之後（有表格的填進表格的第一個空白列，沒有空白列時表格變長），並重設選單、隱藏與排列工作表，
+        全成或全不成"""
         self._writes_sent += 1
         if self._writes_sent in self._write_failures:
             kind, applied = self._write_failures.pop(self._writes_sent)
             self._google.fail_at(self._google.requests + 1, kind, applied=applied)
 
         def handle():
-            """寫入：先確認每張工作表都在，才逐格寫、接上新列"""
+            """寫入：先確認每張工作表都在，才逐格寫、由下往上刪列、接上新列"""
             self._another_computer_writes()
-            targets = [(_parse_range(text), values) for text, values in data]
-            for (sheet, *_), _values in targets:
-                self._tab(sheet)
-            for sheet, _rows in appends:
-                self._tab(sheet)
+            for title, name in write.renames.items():
+                if name in self._tabs:
+                    raise CatalogError(CatalogErrorKind.OTHER, f"A sheet with the name \"{name}\" already exists.")
+                self._tab(title)
+                self.rename_tab(title, name)
+            targets = [(_parse_range(text), values) for text, values in write.cells]
+            created = [sheet.title for sheet in write.new_sheets] + [new_page.page.title for new_page in write.new_pages]
+            for title in created:
+                if title in self._tabs:
+                    raise CatalogError(CatalogErrorKind.OTHER, f"A sheet with the name \"{title}\" already exists.")
+            arranged = [*write.layout.hide, *write.layout.warn, *write.layout.order, *(changed.page.title for changed in write.menus)]
+            for sheet in [target[0] for target, _values in targets] + [
+                change[0] for change in (*write.appends, *write.deletes, *write.inserts, *write.marks)
+            ] + arranged:
+                if sheet not in created:
+                    self._tab(sheet)
+            self._tabs.update({sheet.title: [] for sheet in write.new_sheets})
+            for sheet in write.new_sheets:
+                if sheet.hidden:
+                    self._hidden.add(sheet.title)
+                    self._warned.add(sheet.title)
             for (sheet, row, col, _, _), values in targets:
                 for i, line in enumerate(values):
                     for j, value in enumerate(line):
-                        self._put(self._tabs[sheet], row + i, col + j, str(value))
-            for sheet, rows in appends:
+                        self._put(self._tabs[sheet], row + i, col + j, _stored(value))
+            for sheet, row, col, marked in write.marks:
                 tab = self._tabs[sheet]
-                tab[:] = _trimmed(tab) + [[str(value) for value in row] for row in rows]
+                self._put(tab, row - 1, col, tab[row - 1][col] if row <= len(tab) and col < len(tab[row - 1]) else "")
+                tab[row - 1][col] = _styled(str(tab[row - 1][col]), tab[row - 1][col], marked)
+            self._move_rows(write.deletes, write.inserts)
+            for sheet, rows in write.appends:
+                self._append(sheet, [[_stored(value) for value in row] for row in rows])
+            for new_page in write.new_pages:
+                self._add_page(new_page)
+            for changed in write.menus:
+                self._pages[changed.page.title] = replace(self._pages[changed.page.title], header=changed.header)
+                self._lost_menus.discard(changed.page.title)
+            self._arrange(write.layout)
             self.writes.append(
-                [(text, [list(line) for line in values]) for text, values in data]
-                + [(f"'{sheet}'!A:A", [list(row) for row in rows]) for sheet, rows in appends]
+                [(text, [list(line) for line in values]) for text, values in write.cells]
+                + [(f"'{sheet}'!{row}:{row}", []) for sheet, row in write.deletes]
+                + [(f"'{sheet}'!{after}:{after}", [list(row) for row in rows]) for sheet, after, rows in write.inserts]
+                + [(f"'{sheet}'!A:A", [list(row) for row in rows]) for sheet, rows in write.appends]
+                + [(f"'{new_page.page.title}'!A1", [list(row) for row in new_page.rows]) for new_page in write.new_pages]
             )
         self._google.request(handle, "sheets")
 
-    def append_rows(self, sheet: str, rows: Sequence[List[str]]) -> None:
-        """在最後一列有內容的列之後新增多列"""
-        def handle():
-            """接在最後一列有內容的列之後"""
-            self._another_computer_writes()
-            tab = self._tab(sheet)
-            tab[:] = _trimmed(tab) + [[str(value) for value in row] for row in rows]
-        self._google.request(handle, "sheets")
+    def _arrange(self, layout: LayoutChange) -> None:
+        """隱藏、設編輯警告與排列工作表；照 Google，不能把每一張都藏起來"""
+        if set(self._tabs) <= self._hidden | set(layout.hide):
+            raise CatalogError(CatalogErrorKind.OTHER, "You can't hide all the sheets in a document.")
+        self._hidden.update(layout.hide)
+        self._warned.update(layout.warn)
+        for index, title in enumerate(layout.order):
+            self.move_tab(title, index)
 
-    def add_sheet(self, title: str) -> None:
-        """建立一張空的工作表；已有同名的時失敗"""
-        def handle():
-            """建立工作表"""
-            if title in self._tabs:
-                raise CatalogError(CatalogErrorKind.OTHER, f"A sheet with the name \"{title}\" already exists.")
-            self._tabs[title] = []
-            self._sheet_ids[title] = next(self._next_sheet_id)
-        self._google.request(handle, "sheets")
+    def _move_rows(self, deletes: Sequence[Tuple[str, int]], inserts: Sequence[tuple]) -> None:
+        """由下往上刪列與插入列，列號都以送出前的為準；表格跟著變短或變長"""
+        moves = [(row - 1, 0, sheet, None) for sheet, row in set(deletes)] + [
+            (after, 1, sheet, rows) for sheet, after, rows in inserts
+        ]
+        for index, _, sheet, rows in sorted(moves, key=lambda move: (-move[0], move[1])):
+            if sheet in self._table_ends and index < self._table_ends[sheet]:
+                self._table_ends[sheet] += len(rows) if rows else -1
+                if self._table_ends[sheet] < 2:
+                    raise CatalogError(CatalogErrorKind.OTHER, "a table must keep at least one row of data")
+            if rows is None:
+                del self._tabs[sheet][index:index + 1]
+            else:
+                self._tabs[sheet][index:index] = [[_stored(value) for value in row] for row in rows]
 
-    def sheet_ids(self) -> Dict[str, int]:
-        """每張工作表的 sheetId"""
-        return self._google.request(lambda: dict(self._sheet_ids), "sheets")
+    def _append(self, sheet: str, rows: List[List[str]]) -> None:
+        """接上新列：沒有表格的接在最後一列有內容的列之後，有表格的從表格的第一個空白列填起，不夠時插入新的列"""
+        tab = self._tabs[sheet]
+        if sheet not in self._table_ends:
+            tab[:] = _trimmed(tab) + rows
+            return
+        for row in rows:
+            end = self._table_ends[sheet]
+            tab += [[] for _ in range(end - len(tab))]
+            blank = next((index for index in range(1, end) if not any(tab[index])), None)
+            if blank is None:
+                tab.insert(end, row)
+                self._table_ends[sheet] += 1
+            else:
+                tab[blank] = row
 
-    def delete_rows(self, rows: Sequence[Tuple[int, int]]) -> None:
-        """刪掉多列（sheetId、從 0 起算的列號，都以刪除前為準），全成或全不成"""
-        def handle():
-            """確認 sheetId 都在才由下往上刪"""
-            titles = {sheet_id: title for title, sheet_id in self._sheet_ids.items()}
-            for sheet_id, _row in rows:
-                if sheet_id not in titles:
-                    raise CatalogError(CatalogErrorKind.OTHER, f"No grid with id: {sheet_id}")
-            for sheet_id, row in sorted(set(rows), key=lambda target: -target[1]):
-                tab = self._tabs[titles[sheet_id]]
-                if row < len(tab):
-                    del tab[row]
-        self._google.request(handle, "sheets")
+    def _add_page(self, new_page: NewPage) -> None:
+        """建立一頁給人看的工作表：排在指定的位置，表格至少有一列資料"""
+        title = new_page.page.title
+        if title in self._tables.values():
+            raise CatalogError(CatalogErrorKind.OTHER, f"A table with the name \"{title}\" already exists.")
+        self._tables[title] = title
+        rows = [[_stored(cell) for cell in row] for row in (new_page.header, *new_page.rows)]
+        tabs = list(self._tabs.items())
+        tabs.insert(new_page.index, (title, rows))
+        self._tabs = dict(tabs)
+        self._pages[title] = new_page
+        self._table_ends[title] = max(len(rows), 2)
 
     def sheet_titles(self) -> List[str]:
         """列出所有工作表的名稱"""
         return self._google.request(lambda: list(self._tabs), "sheets")
+
+    def sheet_states(self) -> List[SheetState]:
+        """列出所有工作表，連同是不是隱藏的、設了編輯警告沒有、表格叫什麼"""
+        return self._google.request(lambda: [
+            SheetState(title, title in self._hidden, title in self._warned, self._tables.get(title, "")) for title in self._tabs
+        ], "sheets")
 
     def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[Sequence[str]]]) -> str:
         """建立新的試算表（放在 Drive 的根資料夾）：每張工作表有一開始的列並凍結標題列；假 Google 只有一份試算表，以它為這份"""
         def handle():
             """換成新試算表的工作表，並在 Drive 根資料夾放一個試算表檔"""
             self._tabs = {name: [[str(value) for value in row] for row in rows] for name, rows in sheets.items()}
-            self._sheet_ids = {name: next(self._next_sheet_id) for name in sheets}
             self._frozen = {name: 1 for name in sheets}
+            self._hidden, self._warned, self._pages, self._table_ends, self._tables = set(), set(), {}, {}, {}
             return self._google.drive.add_file(title, ROOT, b"", DRIVE_SPREADSHEET_MIME)
         return self._google.request(handle, "sheets")
 
@@ -337,13 +556,13 @@ class FakeSheets:
 
     @staticmethod
     def _put(tab: List[List[str]], row: int, col: int, value: str) -> None:
-        """寫一格，不足的列與欄補空字串"""
+        """寫一格，不足的列與欄補空字串；底色照舊（同 Google：打字與寫入值不改格式）"""
         while len(tab) <= row:
             tab.append([])
         line = tab[row]
         while len(line) <= col:
             line.append("")
-        line[col] = value
+        line[col] = _styled(value, value, True) if getattr(line[col], "marked", False) else value
 
 
 @dataclass

@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core.catalog_constants import (
-    DEPOSIT_PENDING, SHEET_DEPOSIT_LOG, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
+    DEPOSIT_PENDING, SHEET_DEPOSIT_LOG, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PIECES,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.constants import PROJECT_FILE_VERSION, PartsOutputMode
@@ -101,6 +101,15 @@ class DepositFixture:
         self.google.sheets.set_cell(SHEET_EDITIONS, f"A{next(i + 1 for i, r in enumerate(rows) if r[:1] == ['e2'])}", "x")
         return group
 
+    def rename_on_page(self, **names: str) -> None:
+        """人在「編制與分譜」改聲部的名稱（分譜列的編號 → 新名稱），還沒收進；頁還沒有時先打開一次譜庫補上"""
+        if SHEET_PARTS_PAGE not in self.google.sheets.tabs():
+            self.assertIsNone(self.catalog.open_with(lambda: None).error)
+        rows = self.google.sheets.rows(SHEET_PARTS_PAGE)
+        for part_id, name in names.items():
+            number = next(number for number, row in enumerate(rows, start=1) if row[1] == part_id)
+            self.google.sheets.set_cell(SHEET_PARTS_PAGE, f"E{number}", name)
+
     def drive_path(self, file_id: str) -> str:
         """Drive 上的檔在版本資料夾下的路徑（資料夾以 / 分隔）"""
         names = []
@@ -157,6 +166,15 @@ class TestNewUpload(DepositTestCase):
             self.parts[1].original_path: md5("琵琶".encode()),
         })
 
+
+    def test_voices_renamed_on_the_page_after_the_preview_keep_their_own_files(self):
+        plan = self.service.preview(self.project, self.catalog)
+        self.rename_on_page(pt1="琵琶", pt2="柳琴")
+        outcome = self.service.deposit(plan, self.catalog, "office@example.com", lambda: False, lambda progress: None)
+        self.assertIsNone(outcome.error)
+        self.assertEqual({voice: name for voice, (_, name) in self.registered().items()}, {
+            "總譜": "總譜.pdf", "琵琶": "二胡 I.pdf", "柳琴": "琵琶.pdf",
+        })
 
     def test_the_score_is_registered_on_the_existing_score_row(self):
         add_row(self.google, SHEET_PARTS, id="sc", edition_id="e1", movement_id="m1", is_score="TRUE")

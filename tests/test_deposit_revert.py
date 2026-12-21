@@ -443,6 +443,27 @@ class TestRegistrationsElsewhere(RevertTestCase):
         self.assertEqual(rows["pt2"], "")
 
 
+class TestVoicesRenamedAfterwards(RevertTestCase):
+    """存入之後在譜庫目錄上改了聲部的名稱：移除的仍是那次登記的那一列"""
+
+    def test_swapped_names_do_not_leave_a_voice_registered_to_a_trashed_file(self):
+        deposit_id = self.archive()
+        self.rename_on_page(pt1="琵琶", pt2="柳琴")
+        _, outcome = self.revert(deposit_id)
+        self.assertEqual((outcome.error, outcome.completed), (None, 3))
+        self.assertEqual(self.registered_ids(), {"總譜": "", "琵琶": "", "柳琴": ""})
+
+    def test_a_deposit_logged_before_part_ids_is_found_by_its_only_registration(self):
+        deposit_id = self.archive()
+        column = chr(ord("A") + SHEET_HEADERS[SHEET_DEPOSIT_LOG].index("part_id"))
+        for number in range(2, len(self.google.sheets.rows(SHEET_DEPOSIT_LOG)) + 1):
+            self.google.sheets.set_cell(SHEET_DEPOSIT_LOG, f"{column}{number}", "")
+        self.rename_on_page(pt2="柳琴")
+        _, outcome = self.revert(deposit_id)
+        self.assertEqual((outcome.error, outcome.completed), (None, 3))
+        self.assertEqual(self.registered_ids(), {"總譜": "", "二胡 I": "", "柳琴": ""})
+
+
 class ClearedTestCase(RevertTestCase):
     """第二個群組「將軍令」連到另一首曲目；兩個群組一起存入後，本機檔案都清除了"""
 

@@ -99,6 +99,27 @@ class TestPickingAPlace(LinkDialogTestCase):
         self.assertEqual(self.group.instruments, ["二胡 I", "琵琶"])
         self.assertEqual(len(self.results), 1)
 
+    def test_a_piece_added_by_hand_without_ids_can_be_linked(self):
+        self.google.sheets.set_cell(SHEET_MOVEMENTS, "A2", "")
+        dialog = self.open_dialog()
+        self.assertTrue(dialog.findChild(CatalogErrorBar).isHidden())
+        self.confirm(dialog)
+        movement_id = self.google.sheets.rows(SHEET_MOVEMENTS)[1][0]
+        self.assertTrue(movement_id)
+        self.assertEqual(self.group.catalog_link.movement_id, movement_id)
+
+    def test_a_movement_whose_id_cannot_be_filled_in_is_listed_but_not_linked_as_the_whole_piece(self):
+        self.google.sheets.set_cell(SHEET_MOVEMENTS, "A2", "")
+        self.google.sheets.fail_write(1, CatalogErrorKind.OFFLINE)
+        dialog = self.open_dialog()
+        self.assertIn("江樓鐘鼓", self.combo(dialog, 2).currentText())
+        bar = dialog.findChild(CatalogErrorBar)
+        self.assertIn(t("catalog.error.cannot_write"), bar.findChild(QLabel).text())
+        self.confirm(dialog)
+        wait_until(lambda: t("catalog.error.unnumbered.title") in bar.findChild(QLabel).text())
+        self.assertIn(t("catalog.error.unnumbered.title"), bar.findChild(QLabel).text())
+        self.assertIsNone(self.group.catalog_link)
+
     def test_voice_names_used_in_the_catalog_become_candidates(self):
         self.open_dialog()
         self.assertEqual(self.candidates.for_group(self.project, self.group), ["二胡 I", "琵琶"])

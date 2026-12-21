@@ -133,7 +133,7 @@ class TestCreateEdition(EditionsTestCase):
         self.assert_nothing_created(before)
 
     def test_sending_again_after_any_failed_request_creates_nothing_twice(self):
-        for number in range(1, 16):
+        for number in range(1, 26):
             with self.subTest(failed_request=number):
                 self.setUp()
                 self.edition("e1")

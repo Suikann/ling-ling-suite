@@ -166,13 +166,13 @@ class EditionPagePanel(QWidget):
         """選單選的樂團類型"""
         return OrchestraType(self._orchestra_combo.currentData())
 
-    def _unsaved_changes(self) -> bool:
+    def unsaved_changes(self) -> bool:
         """有沒有還沒儲存的改動（編制或指定了的檔）"""
         return self._page is not None and (self._project.is_modified() or bool(self._pending_files()))
 
     def _keep_unsaved(self) -> bool:
         """有沒儲存的改動時問要不要放棄；選不放棄時為 True"""
-        if not self._unsaved_changes():
+        if not self.unsaved_changes():
             return False
         answer = QMessageBox.question(self, t("catalog.page.discard"), t("catalog.page.discard_confirm"))
         return answer != QMessageBox.Yes
@@ -273,7 +273,7 @@ class EditionPagePanel(QWidget):
 
     def _show_unsaved(self):
         """編制改了或有指定了的檔時，儲存列寫出還沒儲存"""
-        self._unsaved.setText(t("catalog.page.unsaved") if self._unsaved_changes() else "")
+        self._unsaved.setText(t("catalog.page.unsaved") if self.unsaved_changes() else "")
 
     def _on_instruments_changed(self):
         """編制表改了聲部清單：指定給已不在清單裡的聲部的檔放回右欄"""
@@ -321,7 +321,7 @@ class EditionPagePanel(QWidget):
         writes = place_writes(self._project)
         pending = PendingRegistration(
             edition_id, movement_id, {voice: pdf.file for voice, pdf in self._assigned.items()},
-            score=self._score_assigned.file if self._score_assigned else None,
+            score=self._score_assigned.file if self._score_assigned else None, part_ids=self._page.part_ids,
         ) if self._pending_files() else None
         operator = self._operator()
 

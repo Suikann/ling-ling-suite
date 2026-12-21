@@ -8,11 +8,13 @@ from typing import Callable, List, Optional, Tuple
 from PySide6.QtWidgets import QListWidget, QAbstractItemView, QFileDialog, QMessageBox, QWidget
 from PySide6.QtGui import QPainter, QPen, QColor
 from PySide6.QtCore import Qt, QRect, QObject, Signal
+from core.catalog_constants import SPREADSHEET_URL
 from core.constants import PDF_EXTENSION
 from core.filename import ensure_extension
 from core.locale import t
 from core.models import Group, Project
 from services.download_service import DownloadOutcome
+from services.external_opener import ExternalOpener
 from services.file_service import FileService
 
 
@@ -28,6 +30,19 @@ def not_downloaded_text(outcome: DownloadOutcome) -> str:
     if not parts:
         return ""
     return "\n\n".join([t("download.not_done", count=len(outcome.not_done))] + parts)
+
+
+def open_spreadsheet(parent: QWidget, opener: ExternalOpener, spreadsheet_id: str) -> None:
+    """以瀏覽器開啟譜庫目錄（試算表），第一頁是曲目總覽；開不了時提示
+
+    Args:
+        parent: 提示的父元件
+        opener: 以預設程式開啟網址
+        spreadsheet_id: 現在設定的譜庫目錄的 ID
+    """
+    url = SPREADSHEET_URL.format(spreadsheet_id)
+    if not opener.open(url):
+        QMessageBox.warning(parent, t("dialog.error"), t("dialog.error.external_open_failed", target=url))
 
 
 def ensure_file_exists(parent: QWidget, path: str, file_service: FileService) -> bool:

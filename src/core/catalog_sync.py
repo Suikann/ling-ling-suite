@@ -24,6 +24,7 @@ from enum import Enum
 from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_models import SectionMapEntry
+from core.log_entry import now_text
 from core.models import CatalogChangeKind, CatalogRevert, Headcount, Project, format_duration
 from core.sections import stored_section
 from core.voice_names import VoiceKey, instrument_key, voice_key
@@ -34,6 +35,7 @@ class WriteSource(str, Enum):
     SAVE = "save"                      # 專案存檔
     CATALOG_WINDOW = "catalog_window"  # 譜庫視窗按編制表的儲存
     UNDO = "undo"                      # 撤銷存入、改連時撤掉編制
+    SPREADSHEET = "spreadsheet"        # 人直接在譜庫目錄給人看的頁上改、由泠靈收進的
 
 
 class SyncField(str, Enum):
@@ -153,9 +155,12 @@ class SyncOutcome:
     Attributes:
         places: 每一處的比對結果
         written: 是否已寫入；還有沒選邊的衝突時為 False，譜庫沒有任何變動
+        durations: 寫入後譜庫每一處的時長：（版本，樂章；整首為空字串）→ 秒，沒填為 None。時長各版本共用、
+            整首可能是樂章的加總，寫一處會動到連到別處的群組；沒寫入時為空
     """
     places: List[PlaceReview]
     written: bool
+    durations: Dict[Tuple[str, str], Optional[int]] = field(default_factory=dict)
 
     @property
     def conflicts(self) -> List[Tuple[PlaceReview, ItemReview]]:
@@ -379,3 +384,67 @@ def reorder_like(names: Sequence[str], reference: Sequence[str]) -> List[str]:
     for slot, name in zip(slots, ordered):
         result[slot] = name
     return result
+
+
+def log_record(stamp: str, operator: str, source: WriteSource, write: PlaceWrite, review: ItemReview) -> Dict[str, str]:
+    """編制寫入紀錄的一列：一格改動的原值（寫入前譜庫的值）與新值"""
+    item = review.item
+    if item.field is SyncField.VOICE:
+        old, new = (item.voice if review.theirs else ""), (item.voice if item.new else "")
+    else:
+        old, new = value_text(item.field, review.theirs), value_text(item.field, item.new)
+    return {
+        "time": stamp, "operator": operator, "source": source.value, "edition_id": write.edition_id,
+        "movement_id": write.movement_id, "voice": item.voice, "field": item.field.value, "old_value": old,
+        "new_value": new, "group": write.group_name, "group_id": write.group_id if write.edition_id else "",
+    }
+
+
+def duration_log_record(
+    stamp: str, operator: str, source: WriteSource, edition_id: str, old: Optional[int], new: Optional[int],
+) -> Dict[str, str]:
+    """編制寫入紀錄的一列：不經群組改了一首曲目整首的時長（譜庫視窗的曲目資訊）
+
+    Args:
+        stamp: 時間
+        operator: 操作者；不知道是誰改的時為空字串
+        source: 來源
+        edition_id: 使用中的版本；曲目沒有版本時為空字串
+        old: 原本的秒數
+        new: 新的秒數；None 為清空
+    """
+    return _change_record(stamp, operator, source, edition_id, "", SyncItem(SyncField.DURATION, "", old, new))
+
+
+def spreadsheet_record(edition_id: str, movement_id: str, item: SyncItem) -> Dict[str, str]:
+    """編制寫入紀錄的一列：人在譜庫目錄上改、由泠靈收進的一格；不知道是誰改的，操作者留空
+
+    Args:
+        edition_id: 版本
+        movement_id: 樂章；整首為空字串
+        item: 改了什麼；聲部的增刪與改名用 spreadsheet_voice_records
+    """
+    return _change_record(now_text(), "", WriteSource.SPREADSHEET, edition_id, movement_id, item)
+
+
+def spreadsheet_voice_records(edition_id: str, movement_id: str, old: str, new: str) -> List[Dict[str, str]]:
+    """同 spreadsheet_record，聲部的增刪與改名（沒有的那一邊為空字串）：改名跟存檔時一樣記成刪掉舊的、新增新的，只是換一種
+    寫法時一列"""
+    changes = [(old, new)] if old and new and voice_key(old) == voice_key(new) else [
+        pair for pair in ((old, ""), ("", new)) if any(pair)
+    ]
+    return [
+        {**spreadsheet_record(edition_id, movement_id, SyncItem(SyncField.VOICE, after or before, before, after)),
+         "old_value": before, "new_value": after}
+        for before, after in changes
+    ]
+
+
+def _change_record(
+    stamp: str, operator: str, source: WriteSource, edition_id: str, movement_id: str, item: SyncItem,
+) -> Dict[str, str]:
+    """編制寫入紀錄的一列：不經群組改了一處的一格"""
+    return log_record(
+        stamp, operator, source, PlaceWrite("", "", edition_id, movement_id, [], [item]),
+        ItemReview(item, item.old, Verdict.WRITE),
+    )

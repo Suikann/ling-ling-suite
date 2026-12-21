@@ -460,7 +460,7 @@ class TestMixedMovementsAgain(MixedMovementsTestCase):
 
     def test_sending_the_same_pending_again_after_any_failed_request_finishes_the_rest(self):
         for applied in (False, True):
-            for number in range(1, 10):
+            for number in range(1, 16):
                 with self.subTest(applied=applied, number=number):
                     self.setUp()
                     pending = PendingReorganize(self.plan(), self.plan().default_choices())
@@ -504,7 +504,7 @@ class TestRunAgain(ReorganizeTestCase):
 
     def test_sending_the_same_pending_again_after_any_failed_request_finishes_the_rest(self):
         for applied in (False, True):
-            for number in range(1, 12):
+            for number in range(1, 17):
                 with self.subTest(applied=applied, number=number):
                     self.setUp()
                     pending = PendingReorganize(self.plan(), self.plan().default_choices())
@@ -520,7 +520,7 @@ class TestRunAgain(ReorganizeTestCase):
 
     def test_planning_again_after_a_failure_lists_only_what_is_left(self):
         for applied in (False, True):
-            for number in range(1, 12):
+            for number in range(1, 17):
                 with self.subTest(applied=applied, number=number):
                     self.setUp()
                     self.google.fail_at(self.google.requests + number, CatalogErrorKind.OFFLINE, applied=applied)

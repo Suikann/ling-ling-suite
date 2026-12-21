@@ -30,7 +30,8 @@ SHEET_PARTS = "分譜"
 SHEET_PERFORMANCES = "演出紀錄"
 # 社團設定：「鍵、值」兩欄，由譜務在試算表上手動填寫；「樂譜」「雜項」資料夾的 ID 由泠靈建立資料夾時寫入
 SHEET_CLUB_SETTINGS = "社團設定"
-# 時長：每個（版本、樂章或整首）一列，記秒數；樂章欄空白就是整首
+# 時長：每首曲目的整首與每個樂章各一列，記秒數，各版本共用（core/catalog_durations.py）；樂章欄空白就是整首。
+# 版本編號是從哪個版本寫的，給舊版泠靈讀
 SHEET_DURATIONS = "時長"
 # 聲部組對照：（樂團類型、樂器）→ 聲部組，全社團共用；樂團類型寫 OrchestraType 的值
 SHEET_SECTIONS = "聲部組對照"
@@ -44,6 +45,16 @@ SHEET_DEPOSIT_LOG = "存入紀錄"
 # 發譜紀錄：每次發譜一個發譜編號、每個群組一列，只新增、不修改；先寫「開始發譜」，結束後補「發譜結果」。
 # 動作寫 core/publish_log.py 的 PublishAction 的值，清單與物件的欄寫 JSON（PublishRecord.cells）
 SHEET_PUBLISH_LOG = "發譜紀錄"
+# 頁面紀錄：泠靈上次寫進給人看的頁的內容，頁上每一列一列；讀到頁跟它不同就是人改過（core/catalog_page_compare.py）。
+# 編號是頁上那一列的編號，內容是 JSON（只記人改得了的欄）。只由泠靈寫，建立時就隱藏
+SHEET_PAGE_RECORD = "頁面紀錄"
+# 選單：每首曲目的顯示文字，給人看的頁的曲名選單取自它（core/catalog_pages.py）。編號是曲目的編號，讀得出選的是哪一首。
+# 只由泠靈寫，跟頁一起建立，建立時就隱藏
+SHEET_MENU = "選單"
+# 給人看、也給人改的頁（ADR 0007）；欄與內容在 core/catalog_pages.py，不在 SHEET_HEADERS 裡
+SHEET_OVERVIEW = "曲目總覽"
+SHEET_PARTS_PAGE = "編制與分譜"
+SHEET_PERFORMANCES_PAGE = "演出"
 
 SHEET_HEADERS = {
     SHEET_COMPOSERS: [
@@ -79,7 +90,11 @@ SHEET_HEADERS = {
         "program_order", "notes",
     ],
     SHEET_CLUB_SETTINGS: ["鍵", "值"],
-    SHEET_DURATIONS: ["id", "edition_id", "movement_id", "seconds"],
+    SHEET_DURATIONS: [
+        "id", "edition_id", "movement_id", "seconds",
+        # 新增的欄只加在後面：曲目（舊的列空白，以版本找到曲目）
+        "piece_id",
+    ],
     SHEET_SECTIONS: ["id", "orchestra_type", "instrument", "section"],
     SHEET_INSTRUMENTATION_LOG: [
         "id", "time", "operator", "source", "edition_id", "movement_id", "voice", "field", "old_value", "new_value",
@@ -96,6 +111,8 @@ SHEET_HEADERS = {
         "group_id",
         # 存入前先寫的「要做」列是 DEPOSIT_PENDING；做完寫的列（與舊的列）空白
         "state",
+        # 登記的分譜列（聲部之後改了名稱也認得出；舊的列空白，以處與聲部名稱認）
+        "part_id",
     ],
     # 新增的欄只加在後面
     SHEET_PUBLISH_LOG: [
@@ -103,7 +120,16 @@ SHEET_HEADERS = {
         "new_piece", "parts_created", "parts_updated", "files_uploaded", "scores_added", "scores_removed",
         "files_deleted", "events", "failure", "parts_deleted",
     ],
+    SHEET_PAGE_RECORD: ["id", "page", "piece_id", "content"],
+    SHEET_MENU: ["id", "piece"],
 }
+
+# 每一列各有編號、可能有人直接在上面加列的工作表：打開譜庫時替編號留空的列補上（services/catalog_opening.py）。
+# 社團設定沒有編號；各種紀錄只由泠靈寫
+NUMBERED_SHEETS = (
+    SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_DURATIONS,
+    SHEET_SECTIONS,
+)
 
 # 標題列的中文欄名（英文標題列就是 SHEET_HEADERS 的欄位鍵）；程式照欄位位置讀寫，不看標題文字。
 # 不在這裡的工作表（社團設定）兩種語言的標題列相同。見 core/catalog_headers.py
@@ -137,7 +163,9 @@ SHEET_HEADER_NAMES_ZH = {
         "venue": "場地", "conductor": "指揮", "ensemble": "演出團體", "status": "狀態",
         "program_order": "節目序", "notes": "備註",
     },
-    SHEET_DURATIONS: {"id": "編號", "edition_id": "版本編號", "movement_id": "樂章編號", "seconds": "秒數"},
+    SHEET_DURATIONS: {
+        "id": "編號", "edition_id": "版本編號", "movement_id": "樂章編號", "seconds": "秒數", "piece_id": "曲目編號",
+    },
     SHEET_SECTIONS: {"id": "編號", "orchestra_type": "樂團類型", "instrument": "樂器", "section": "聲部組"},
     SHEET_INSTRUMENTATION_LOG: {
         "id": "編號", "time": "時間", "operator": "操作者", "source": "來源", "edition_id": "版本編號",
@@ -149,7 +177,7 @@ SHEET_HEADER_NAMES_ZH = {
         "movement_id": "樂章編號", "group": "群組", "voice": "聲部", "local_path": "本機路徑",
         "drive_file_id": "Drive 檔案 ID", "action": "動作", "revision_after": "寫入後的 Drive 版本 ID",
         "revision_before": "寫入前的 Drive 版本 ID", "reverts": "撤銷的存入編號", "group_id": "群組編號",
-        "state": "狀態",
+        "state": "狀態", "part_id": "分譜編號",
     },
     SHEET_PUBLISH_LOG: {
         "id": "編號", "publish_id": "發譜編號", "time": "時間", "operator": "操作者", "action": "動作",
@@ -158,6 +186,8 @@ SHEET_HEADER_NAMES_ZH = {
         "files_uploaded": "上傳的檔案", "scores_added": "登記的樂譜", "scores_removed": "撤掉登記的樂譜",
         "files_deleted": "刪掉的檔案", "events": "掛上的公演", "failure": "失敗原因", "parts_deleted": "刪掉的聲部",
     },
+    SHEET_PAGE_RECORD: {"id": "編號", "page": "頁", "piece_id": "曲目編號", "content": "內容"},
+    SHEET_MENU: {"id": "編號", "piece": "曲目"},
 }
 
 # 存入紀錄的狀態欄：動 Drive 之前先寫一列「要做」，做完再另寫一列（只新增、不修改）。
@@ -190,6 +220,8 @@ DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
 DRIVE_PDF_MIME = "application/pdf"
 # Google 試算表在 Drive 上的 mimeType
 DRIVE_SPREADSHEET_MIME = "application/vnd.google-apps.spreadsheet"
+# 譜庫目錄在瀏覽器打開的網址（填試算表 ID）
+SPREADSHEET_URL = "https://docs.google.com/spreadsheets/d/{}/edit"
 # Drive 根資料夾（我的雲端硬碟）的別名：請求裡可以代替它的 ID，回應的 parents 卻是真正的 ID，所以不拿來存或比對
 DRIVE_ROOT_ALIAS = "root"
 

@@ -34,7 +34,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from core.catalog_display import edition_folder_name, piece_folder_name, piece_text
+from core.catalog_display import composer_named, edition_folder_name, piece_folder_name, piece_text
 from core.catalog_models import Composer, DriveFile, Edition, Movement, Part, Piece, sort_order_key
 from core.deposit import folder_key, movement_folder_name, placed_folders, tree_by_key
 
@@ -253,7 +253,7 @@ class ReorganizePlan:
     def new_piece_folder_name(self, piece: NewPiece) -> str:
         """還沒登記的資料夾登記成 piece 後的資料夾名稱（作曲家以全名或簡稱對到已有的作曲家，對不到時照寫的）"""
         composer = piece.composer.strip()
-        known = next((c for c in self.composers if composer and composer in (c.name.strip(), c.name_short.strip())), None)
+        known = composer_named(composer, self.composers)
         composers = [known] if known is not None else [Composer(id="new", name=composer)] if composer else []
         return piece_folder_name(
             Piece(title=piece.title, composer_id=composers[0].id if composers else "", arranger=piece.arranger,

@@ -5,11 +5,17 @@
 定義譜庫系統的核心資料結構：試算表各工作表的一列、Drive 上的檔案與資料夾內容，以及群組連線時讀到的一處編制。
 """
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, Generic, List, Optional, Sequence, Tuple, TypeVar
 
 from core.catalog_constants import CATALOG_TRUE_VALUES, DEPOSIT_PENDING
+from core.catalog_errors import CatalogError
 from core.models import Headcount
 from core.voice_names import voice_key
+
+if TYPE_CHECKING:
+    from core.catalog_decisions import UndecidedChange
+
+T = TypeVar("T")
 
 
 def _same_group(row_group_id: str, row_group: str, group_id: str, group_name: str) -> bool:
@@ -74,6 +80,16 @@ class Edition:
     source_folder_id: str = ""
 
 
+def active_edition(piece: Piece, editions: Sequence[Edition]) -> Optional[Edition]:
+    """曲目使用中的版本：沒設定或已不在時是第一個版本；沒有版本時為 None
+
+    Args:
+        piece: 曲目
+        editions: 這首曲目的版本，依工作表的順序
+    """
+    return next((e for e in editions if e.id == piece.active_edition_id), editions[0] if editions else None)
+
+
 @dataclass(frozen=True)
 class EditionFields:
     """新建版本時填的欄位，也是替原本沒有名稱的版本補上的：版本名稱（寫進版本標籤欄）、出版社、年份"""
@@ -97,6 +113,16 @@ class Movement:
     key_signature: str = ""
     sort_order: str = ""
     notes: str = ""
+
+
+@dataclass(frozen=True)
+class Duration:
+    """時長工作表的一列：一首曲目的整首或一個樂章（樂章欄空白就是整首）的秒數；舊的列沒有曲目編號，只有版本"""
+    id: str = ""
+    edition_id: str = ""
+    movement_id: str = ""
+    seconds: str = ""
+    piece_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -162,6 +188,7 @@ class DepositLogEntry:
     reverts: str = ""
     group_id: str = ""
     state: str = ""
+    part_id: str = ""
 
     @property
     def pending(self) -> bool:
@@ -202,6 +229,8 @@ class PieceDetail:
     movements: List[Movement] = field(default_factory=list)
     parts: List[Part] = field(default_factory=list)
     performances: List[Performance] = field(default_factory=list)
+    # 整首的時長（秒；core/catalog_durations.py）；沒填為 None
+    duration_seconds: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -274,12 +303,13 @@ class PieceListing:
     """譜庫視窗曲目清單的一列（顯示與搜尋見 core/catalog_list.py）
 
     Attributes:
-        piece: 曲目（曲名、編曲者、區別、時長、難度照工作表的值，空白就是還沒填）
+        piece: 曲目（曲名、編曲者、區別、難度照工作表的值，空白就是還沒填）
         text: 曲目的顯示文字（core/catalog_display.py 的 piece_text）
         composer: 作曲家顯示的名稱（簡稱優先）；沒有作曲家時為空字串
         composer_full: 作曲家的全名（搜尋也比對它）；沒有作曲家時為空字串
         voices: 使用中的版本的編制，依樂器表的順序；沒有樂器表時為空
         last_performed: 上次演出的日期（狀態為已演出的最晚一筆）；沒有時為空字串
+        duration_seconds: 整首的時長（秒；core/catalog_durations.py）；沒填為 None
     """
     piece: Piece
     text: str = ""
@@ -287,6 +317,23 @@ class PieceListing:
     composer_full: str = ""
     voices: Tuple[ListedVoice, ...] = ()
     last_performed: str = ""
+    duration_seconds: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class OpenedCatalog(Generic[T]):
+    """打開譜庫的結果
+
+    Attributes:
+        value: 讀到的內容
+        error: 讀取之前的整理與收進寫不進去的錯誤；沒有失敗時為 None
+        folder_error: 收進了、Drive 資料夾沒建好或沒跟著改名的錯誤（下次打開或寫入時接著做）；沒有失敗時為 None
+        undecided: 收進時判斷不了、等人選的全部；寫不進去、不知道時為 None
+    """
+    value: T
+    error: Optional[CatalogError] = None
+    folder_error: Optional[CatalogError] = None
+    undecided: Optional[Tuple["UndecidedChange", ...]] = None
 
 
 @dataclass(frozen=True)
@@ -389,12 +436,14 @@ class EditionPage:
         score: 總譜列登記的檔；沒有總譜列或沒登記時為 None
         unregistered: 版本資料夾（含子資料夾）裡沒被任何分譜列登記的 PDF，依路徑排序
         pdfs: 版本資料夾（含子資料夾）裡全部的 PDF，不分登記與否，依路徑排序（一般下載從這裡挑）
+        part_ids: 聲部（譜庫的寫法）→ 分譜工作表的編號：之後登記時以它認，名稱可能改了
     """
     place: CatalogPlace
     registrations: Dict[str, Registration] = field(default_factory=dict)
     score: Optional[Registration] = None
     unregistered: List[FolderPdf] = field(default_factory=list)
     pdfs: List[FolderPdf] = field(default_factory=list)
+    part_ids: Dict[str, str] = field(default_factory=dict)
 
     def registration(self, voice: str) -> Optional[Registration]:
         """聲部登記的檔（同一聲部的規則比對寫法）；沒登記時為 None，狀態就是缺"""

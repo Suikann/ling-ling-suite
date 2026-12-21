@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Signal, Qt
 from PySide6.QtGui import QBrush, QColor, QKeySequence, QPalette, QShortcut, QValidator
 from core.catalog_display import place_text
-from core.constants import INSTRUMENT_PRESETS, MAX_DURATION_MINUTES, TEXT_EXTENSION, UNSYNCED_COLOR
+from core.constants import INSTRUMENT_PRESETS, MAX_DURATION_MINUTES, MAX_HEADCOUNT, TEXT_EXTENSION, UNSYNCED_COLOR
 from core.instrument_list import instrument_list_text
 from core.locale import localized, t
 from core.models import (
@@ -69,8 +69,6 @@ _HEADERS = {
     "status": "catalog.page.status",
     "file": "catalog.page.file",
 }
-# 人數欄的上限（超過的樂譜要求不實際）
-_MAX_HEADCOUNT = 999
 # 最少欄表示留空的值（0 是可有可無的聲部的最少，所以留空另用一個值）
 _BLANK_MINIMUM = -1
 # 列高比編輯欄多留的空間（格線與上下的間隙）
@@ -301,7 +299,7 @@ class InstrumentationTable(QWidget):
 
     def _row_height(self) -> int:
         """放得下人數欄與聲部組選單的列高（依目前的字型與樣式表量）"""
-        spin, combo = _count_spin(_MAX_HEADCOUNT), QComboBox()
+        spin, combo = _count_spin(MAX_HEADCOUNT), QComboBox()
         combo.addItem(t("instrumentation.section"))
         heights = []
         for editor in (spin, combo):
@@ -315,8 +313,8 @@ class InstrumentationTable(QWidget):
         rows = self._table.verticalHeader()
         rows.setSectionResizeMode(QHeaderView.Fixed)
         rows.setDefaultSectionSize(max(rows.defaultSectionSize(), self._row_height()))
-        probe = _count_spin(_MAX_HEADCOUNT)
-        probe.setValue(_MAX_HEADCOUNT)
+        probe = _count_spin(MAX_HEADCOUNT)
+        probe.setValue(MAX_HEADCOUNT)
         probe.ensurePolished()
         width = probe.sizeHint().width()
         probe.deleteLater()
@@ -535,7 +533,7 @@ class InstrumentationTable(QWidget):
                 name.setToolTip(catalog_now)
         self._table.setItem(row, self.column("voice"), name)
         for column, tip in (("minimum", "instrumentation.minimum_tip"), ("maximum", "instrumentation.maximum_tip")):
-            spin = _MinimumSpin() if column == "minimum" else _count_spin(_MAX_HEADCOUNT)
+            spin = _MinimumSpin() if column == "minimum" else _count_spin(MAX_HEADCOUNT)
             spin.setToolTip(t(tip) + (f"\n{catalog_now}" if unsynced else ""))
             spin.valueChanged.connect(lambda _value, r=row: self._on_headcount_edited(r))
             self._table.setCellWidget(row, self.column(column), spin)
@@ -916,7 +914,7 @@ class _MinimumSpin(QSpinBox):
     def __init__(self):
         """建立留空的最少欄"""
         super().__init__()
-        self.setRange(_BLANK_MINIMUM, _MAX_HEADCOUNT)
+        self.setRange(_BLANK_MINIMUM, MAX_HEADCOUNT)
         # 空字串會被 Qt 當成沒有特殊值，所以用一個空格
         self.setSpecialValueText(" ")
         self.setKeyboardTracking(False)
