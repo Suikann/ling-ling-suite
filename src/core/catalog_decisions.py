@@ -90,6 +90,8 @@ class UndecidedKind(Enum):
     INDISTINCT = "indistinct"        # 改完跟另一首曲目分不出來；新增的列跟既有曲目完全相同、又沒有版本名稱
     EDITION_NAME = "edition_name"    # 曲目有兩個以上版本，改完沒有名稱或同名；新增的版本跟既有的同名
     UNNAMED_EDITION = "unnamed_edition"    # 曲目要有第二個版本，原本的版本還沒有名稱
+    UNKNOWN_PIECE = "unknown_piece"        # 填的曲名對不到曲目，或對到兩首以上
+    UNKNOWN_EDITION = "unknown_edition"    # 填的版本不是那首曲目的，或有幾個同名的
     FOLDER = "folder"                # 資料夾連結讀不到，或已經是別的版本的資料夾
     BOTH_CHANGED = "both_changed"    # 同一格在頁上與譜庫改成不同的值（或不知道上次寫的是什麼）
     ROWS_DIFFER = "rows_differ"      # 同一首曲目的幾列改成不同的值
@@ -102,6 +104,8 @@ KIND_TITLES: Dict[UndecidedKind, str] = {
     UndecidedKind.INDISTINCT: "decide.kind.indistinct",
     UndecidedKind.EDITION_NAME: "decide.kind.edition_name",
     UndecidedKind.UNNAMED_EDITION: "decide.kind.edition_name",
+    UndecidedKind.UNKNOWN_PIECE: "decide.kind.unknown_piece",
+    UndecidedKind.UNKNOWN_EDITION: "decide.kind.unknown_edition",
     UndecidedKind.FOLDER: "decide.kind.folder",
     UndecidedKind.BOTH_CHANGED: "decide.kind.values",
     UndecidedKind.ROWS_DIFFER: "decide.kind.values",

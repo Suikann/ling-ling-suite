@@ -74,6 +74,7 @@ from core.deposit_revert import Deposit, RevertChoice, RevertPreview, deposits
 from core.models import format_duration, parse_duration
 from core.publish_log import PublishAction, PublishLogEntry, publish_entries
 from core.catalog_numbering import require_numbered
+from core.catalog_performances import stored_performance_date
 from core.catalog_sync import Decision, SyncField, SyncItem, SyncOutcome
 from core.catalog_take_in import TakeInReport
 from core.voice_suggestions import VoiceCandidates
@@ -135,7 +136,7 @@ def _edited(original: object, values: Mapping[str, str]) -> Dict[str, str]:
     """跟讀到的不同的欄位：沒改的不送，讀取之後別人改過、或剛從譜庫目錄收進的值才不會被舊的值蓋掉
 
     Args:
-        original: 讀到的曲目或版本
+        original: 讀到的曲目、版本或演出
         values: 畫面上的每個欄位（去掉前後空白）
     """
     return {name: value for name, value in values.items() if value != getattr(original, name).strip()}
@@ -512,7 +513,7 @@ class CatalogWindow(QMainWindow):
         """收進了人在譜庫目錄上改的：頂端提示列寫出來；下方顯示的曲目改了或多了版本時重新讀取，欄位裡才不是舊的值；
         曲目清單在這次寫入做完之後才重新讀取（_catch_up）"""
         self._take_in_bar.show_report(report)
-        changed = {item.spot.piece_id for item in (*report.taken, *report.added)}
+        changed = {item.spot.piece_id for item in (*report.taken, *report.added)} | {cell.moved_to for cell in report.taken} - {""}
         self._list_behind = self._list_behind or bool(changed)
         if self._tabs is not None and self._current_detail.piece.id in changed:
             self._reread_piece()
@@ -1821,9 +1822,10 @@ class CatalogWindow(QMainWindow):
                 status_combo.addItem(
                     t(f"catalog.performance.status.{s}"), s,
                 )
-            idx = (status_options.index(perf.status)
-                   if perf.status in status_options else 0)
-            status_combo.setCurrentIndex(idx)
+            if perf.status not in status_options:
+                # 不認得的狀態照原樣顯示，沒改就不送
+                status_combo.addItem(perf.status, perf.status)
+            status_combo.setCurrentIndex(status_combo.findData(perf.status))
             table.setCellWidget(row, 4, status_combo)
             table.setItem(row, 5, QTableWidgetItem(perf.program_order))
             for column in range(6):
@@ -1855,16 +1857,17 @@ class CatalogWindow(QMainWindow):
         )
 
     def _save_performance(self, original, table, row, piece_id):
-        """儲存演出紀錄變更"""
-        status_combo = table.cellWidget(row, 4)
-        values = {
+        """儲存一場演出改過的欄位"""
+        values = _edited(original, {
             "performance_date": table.item(row, 0).text().strip(),
             "venue": table.item(row, 1).text().strip(),
             "conductor": table.item(row, 2).text().strip(),
             "ensemble": table.item(row, 3).text().strip(),
-            "status": status_combo.currentData() if status_combo else original.status,
+            "status": table.cellWidget(row, 4).currentData().strip(),
             "program_order": table.item(row, 5).text().strip(),
-        }
+        })
+        if "performance_date" in values:
+            values["performance_date"] = stored_performance_date(values["performance_date"])
         self._write(
             t("catalog.save"), lambda catalog: catalog.update_record(SHEET_PERFORMANCES, original.id, values),
             lambda _result: self._show_piece_detail(piece_id), piece_title=self._piece_title(piece_id),

@@ -19,7 +19,8 @@
 
 每一頁怎麼收在 _TAKERS：頁的名稱 → 收這一頁的函式；沒有的頁照樣比對、更新，人改的原樣留在頁上。
 收不收得進看的是全部的改動放在一起之後的樣子，依譜庫的順序，不看列在頁上的順序，排序過的頁結果相同。
-新增的列在既有的格子都改好之後才看：跟既有的（或同一次前面的列）是同一首的是新版本，其餘是新曲目；整列收或整列不收，
+演出在曲目總覽之後收，同一次新登記的曲目也對得到；曲名與版本怎麼對在 _Titles，對不上的等人選。
+曲目總覽新增的列在既有的格子都改好之後才看：跟既有的（或同一次前面的列）是同一首的是新版本，其餘是新曲目；整列收或整列不收，
 不收的原樣留在頁上、編號仍空白，下次再看。
 
 使用範例：
@@ -35,7 +36,8 @@ from enum import Enum
 from typing import Callable, Collection, Dict, Hashable, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_INSTRUMENTATION_LOG, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PIECES,
+    SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_INSTRUMENTATION_LOG, SHEET_MENU, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PERFORMANCES,
+    SHEET_PERFORMANCES_PAGE, SHEET_PIECES, PerformanceStatus,
 )
 from core.catalog_decisions import (
     Choice, ChoiceField, Comparison, Dropped, PageSpot, Phrase, Picked, PutBack, Removed, Settled, Step, Typed, UndecidedChange,
@@ -47,19 +49,20 @@ from core.catalog_display import (
 )
 from core.catalog_durations import PieceDurations, write_duration
 from core.catalog_edits import SheetEdits
-from core.catalog_models import Composer, Edition, Piece, active_edition
+from core.catalog_models import Composer, Edition, Performance, Piece, active_edition
 from core.catalog_numbering import is_numbered
 from core.catalog_page_compare import (
     CellChange, CellKey, PageReading, PageRecord, RegisteredRow, ShownRow, as_added, cell_identity, compare_cell,
     editable_columns,
 )
 from core.catalog_pages import CatalogContent, LinkedText, Page, PageColumn, PageRow, drive_id_of
+from core.catalog_performances import parse_performance_date, parse_performance_status
 from core.catalog_register import add_editions
 from core.catalog_removal import REMOVALS
 from core.catalog_rows import numbered_models, read_models
 from core.catalog_sync import WriteSource, duration_log_record
 from core.constants import LOCALE_EN
-from core.locale import t
+from core.locale import t, t_in
 from core.log_entry import now_text
 from core.models import parse_duration
 
@@ -93,18 +96,21 @@ class TakenCell:
         new: 新值（譜庫的寫法）
         notes: 連帶做的事
         folder_of: 資料夾名稱可能因此改變的曲目或版本的編號；不會時為空字串
+        moved_to: 那一筆改屬於的另一首曲目的編號（演出改了曲名）；沒有換時為空字串
     """
     spot: PageSpot
     old: str
     new: str
     notes: Tuple[TakenNote, ...] = ()
     folder_of: str = ""
+    moved_to: str = ""
 
 
 class AddedKind(Enum):
     """收進的一列是什麼"""
     PIECE = "piece"        # 新曲目
     EDITION = "edition"    # 既有曲目的新版本
+    PERFORMANCE = "performance"    # 一場演出
 
 
 @dataclass(frozen=True)
@@ -113,7 +119,7 @@ class AddedRow:
 
     Attributes:
         spot: 哪一列；編號是登記好的那一筆的
-        kind: 新曲目還是新版本
+        kind: 新曲目、新版本還是演出
         fields: 填了哪些欄：（欄名，譜庫的寫法），曲名與樂譜除外；新版本只列版本的欄
         notes: 連帶做的事，包含資料夾怎麼來的
         read_as: 登記之前暫時的編號（之前列過這一列看不懂的格子時，用來認出是同一列）
@@ -133,7 +139,7 @@ class UnreadCell:
         spot: 哪一處
         typed: 人打的字
         kept: 譜庫沿用的值
-        hint: 該怎麼寫（欄名的說明，照譜庫目錄的欄位語言）；沒有說明時為空字串
+        hint: 該怎麼寫（欄名的說明或固定的選項，照譜庫目錄的欄位語言）；都沒有時為空字串
         formula: 這一格是公式
         new: 這次才看到（還沒標過紅底）；整列不收的不標紅底，一律當成看過了，打開譜庫時才列出
     """
@@ -530,7 +536,9 @@ class _Turn:
                     )
                     continue
                 # 兩邊改成同一個值、只是寫法不同的（5 與 5:00）不必問
-                clash = change is CellChange.BOTH and value != _read(row.cells[column.key], readers.get(column.key, _text))
+                clash = change is CellChange.BOTH and not _means(
+                    row.cells[column.key], readers.get(column.key, _text), value,
+                )
                 found.append(_Edit(row, shown, column, value, clash))
         return found
 
@@ -608,8 +616,7 @@ class _Turn:
     def unreadable(self, spot: PageSpot, cell: LinkedText, kept: str, column: PageColumn, new: bool) -> None:
         """記下看不懂的一格"""
         self.found.unread.append(UnreadCell(
-            spot, _displayed(cell), kept, column.notes[_language(self.content.locale)] if column.notes else "",
-            cell.formula, new,
+            spot, _displayed(cell), kept, _how_to_write(column, self.content.locale), cell.formula, new,
         ))
 
     def agreed(self, edits: Iterable[_Edit], owner_of: Callable[[_Edit], str]) -> Dict[Tuple[str, str], List[_Edit]]:
@@ -716,7 +723,10 @@ class _Turn:
         old, new = first.row.cells[first.column.key], accepted[(first.shown.id, first.column.key)]
         if cell_identity(first.column, old) != cell_identity(first.column, new):
             spot = self.spot(first.row, first.shown.id, first.column, after)
-            self.found.taken.append(TakenCell(spot, _displayed(old), _displayed(new), notes, folder_of))
+            now = rows[now_ids.get(first.row.id, first.row.id)].piece_id
+            self.found.taken.append(TakenCell(
+                spot, _displayed(old), _displayed(new), notes, folder_of, now if now != first.row.piece_id else "",
+            ))
 
     def rows_of(self, after: CatalogContent) -> Dict[str, PageRow]:
         """收進之後頁上應該有的每一列（編號 → 列）"""
@@ -726,30 +736,44 @@ class _Turn:
 
     def added_spot(self, shown: ShownRow, title_key: str, column: Optional[PageColumn] = None) -> PageSpot:
         """人新增、還沒登記的一列：哪一筆寫填的曲名，沒填時寫第幾列"""
+        record_text = _RECORDS.get(self.page.title)
         return PageSpot(
             self.page.title, shown.id, column.key if column else "", "",
             shown.cells[title_key].text.strip() or t("take_in.row", number=shown.number),
+            record_text(shown.cells) if record_text else "",
             column=column.names[_language(self.content.locale)] if column else "",
         )
 
     def spot(
         self, row: PageRow, row_id: str, column: Optional[PageColumn] = None, content: Optional[CatalogContent] = None,
     ) -> PageSpot:
-        """頁上的一處，row_id 是那一列在頁上的編號；曲目有兩個以上版本時寫出是哪個版本。content 是照哪一份譜庫內容寫，
-        省略時是收進之前的"""
+        """頁上的一處，row_id 是那一列在頁上的編號；曲目有兩個以上版本時寫出是哪個版本，_RECORDS 裡的頁寫它的那一種。
+        content 是照哪一份譜庫內容寫，省略時是收進之前的"""
+        record_text = _RECORDS.get(self.page.title)
+        if record_text is not None:
+            record = record_text((self.rows_of(content).get(row.id, row) if content else row).cells)
+        else:
+            editions = (content or self.content).editions_of.get(row.piece_id, [])
+            edition = next((edition for edition in editions if edition.id == row.id), None)
+            record = link_edition_text(edition, editions) if edition else ""
         content = content or self.content
-        editions = content.editions_of.get(row.piece_id, [])
-        edition = next((edition for edition in editions if edition.id == row.id), None)
         return PageSpot(
             self.page.title, row_id, column.key if column else "", row.piece_id,
-            content.piece_texts.get(row.piece_id, ""),
-            link_edition_text(edition, editions) if edition else "", column.names[_language(content.locale)] if column else "",
+            content.piece_texts.get(row.piece_id, ""), record, column.names[_language(content.locale)] if column else "",
         )
 
 
 def _language(locale: str) -> int:
     """欄名與說明用哪一種語言寫的那一個"""
     return 1 if locale == LOCALE_EN else 0
+
+
+def _how_to_write(column: PageColumn, locale: str) -> str:
+    """一欄該怎麼寫：欄名的說明，沒有說明時是固定的選項；都沒有時為空字串"""
+    language = _language(locale)
+    return column.notes[language] if column.notes else t_in(locale, "take_in.separator").join(
+        names[language] for names in column.choices
+    )
 
 
 def _read(cell: LinkedText, reader: Callable[[LinkedText], object]) -> object:
@@ -761,6 +785,14 @@ def _read(cell: LinkedText, reader: Callable[[LinkedText], object]) -> object:
     if cell.formula:
         raise ValueError(f"a formula: {cell.text}")
     return reader(cell)
+
+
+def _means(cell: LinkedText, reader: Callable[[LinkedText], object], value: object) -> bool:
+    """譜庫的一格讀出來是不是 value；譜庫裡的也看不懂時（例如在泠靈裡填的日期）不是"""
+    try:
+        return _read(cell, reader) == value
+    except ValueError:
+        return False
 
 
 def _text(cell: LinkedText) -> str:
@@ -1476,5 +1508,296 @@ def _accept_row(turn: _Turn, new: _Registered, after: CatalogContent, composers:
     ))
 
 
+# --- 演出 ---
+
+# 欄的鍵 → 演出紀錄工作表的欄；曲名與版本要先對到曲目，另外處理
+_PERFORMANCE_FIELDS = {
+    "date": "performance_date", "venue": "venue", "conductor": "conductor", "ensemble": "ensemble", "status": "status",
+    "order": "program_order", "notes": "notes",
+}
+
+
+def _performance_record(cells: Mapping[str, LinkedText]) -> str:
+    """一首曲目的哪一場演出：日期，沒有日期時寫場地"""
+    return _displayed(cells["date"]) or _displayed(cells["venue"])
+
+
+class _Titles:
+    """把人在「曲名」「版本」欄打的字對到譜庫裡的曲目與版本，先照人打字時看到的寫法"""
+
+    def __init__(self, turn: _Turn):
+        """
+        Args:
+            turn: 這次收進；曲目總覽已經收好了
+        """
+        content = turn.content
+        self._editions_of = content.editions_of
+        # 選單寫著的（上次寫的，人挑的時候看到的）、曲名、現在的顯示文字，依先後看
+        self._names: Tuple[Dict[str, List[str]], ...] = ({}, {}, {})
+        seen, titles, texts = self._names
+        pieces = {piece.id for piece in content.pieces}
+        for row in turn.edits.tables.get(SHEET_MENU, [])[1:]:
+            if len(row) > 1 and row[0] in pieces:
+                seen.setdefault(text_key(row[1]), []).append(row[0])
+        for piece in content.pieces:
+            titles.setdefault(text_key(piece.title), []).append(piece.id)
+            texts.setdefault(text_key(content.piece_texts[piece.id]), []).append(piece.id)
+        # 同一次在曲目總覽改了名稱的版本，改之前的名稱
+        self._former_labels = {
+            cell.spot.row_id: cell.old for cell in turn.found.taken if cell.spot.page == SHEET_OVERVIEW and cell.spot.key == "label"
+        }
+
+    def pieces(self, text: str) -> List[str]:
+        """叫 text 的曲目（編號）；對不到時為空的，分不出是哪一首時有好幾首"""
+        return next((names[text_key(text)] for names in self._names if text_key(text) in names), [])
+
+    def editions(self, piece_id: str, label: str) -> List[str]:
+        """曲目的版本裡叫 label 的（編號）；沒填時是不寫版本（空字串）"""
+        if not text_key(label):
+            return [""]
+        labels = {edition.id: edition.edition_label for edition in self._editions_of.get(piece_id, [])}
+        for names in ({**labels, **{key: old for key, old in self._former_labels.items() if key in labels}}, labels):
+            found = [edition_id for edition_id, name in names.items() if text_key(name) == text_key(label)]
+            if found:
+                return found
+        return []
+
+    def clash(self, edit: _Edit, performance: Performance, last: Optional[LinkedText]) -> bool:
+        """一場演出的曲名或版本，譜庫是不是真的也改成別的了；只是那首曲目或那個版本改了名稱、寫法跟著變的不算
+
+        Args:
+            edit: 人改的那一格
+            performance: 譜庫裡的那一場
+            last: 上次寫進頁的內容；不知道時為 None
+        """
+        if not edit.clash:
+            return False
+        if edit.column.key == "piece":
+            now, named = performance.piece_id, self.pieces
+        else:
+            now, named = performance.edition_id, lambda text: self.editions(performance.piece_id, text)
+        return named(str(edit.value)) != [now] and (last is None or named(last.text) != [now])
+
+
+@dataclass(frozen=True)
+class _Placed:
+    """一場演出改成哪首曲目的哪個版本，與改了的格子"""
+    piece_id: str
+    edition_id: str
+    edits: Tuple[_Edit, ...]
+
+
+def _take_performances(turn: _Turn) -> None:
+    """收進演出；曲目總覽先收，同一次新增的曲目這裡就對得到"""
+    readers = {
+        "piece": _required, "date": lambda cell: parse_performance_date(cell.text),
+        "status": lambda cell: parse_performance_status(cell.text),
+    }
+    titles = _Titles(turn)
+    cells = turn.edited(readers)
+    groups = turn.agreed([edit for edit in cells if edit.column.key in _PERFORMANCE_FIELDS], lambda edit: edit.row.id)
+    placed = _placed_performances(turn, titles, [edit for edit in cells if edit.column.key not in _PERFORMANCE_FIELDS])
+    for row, performance in numbered_models(turn.edits.tables.get(SHEET_PERFORMANCES, []), SHEET_PERFORMANCES, Performance):
+        values = {
+            column: str(groups[(performance.id, key)][0].value) for key, column in _PERFORMANCE_FIELDS.items()
+            if (performance.id, key) in groups
+        }
+        if performance.id in placed:
+            values.update(piece_id=placed[performance.id].piece_id, edition_id=placed[performance.id].edition_id)
+        for column, value in values.items():
+            if value != getattr(performance, column):
+                turn.edits.set(SHEET_PERFORMANCES, row, column, value)
+    registered = _register_performances(turn, titles, turn.added(readers, ("piece",), "piece"))
+    turn.edits.show_changes()
+    turn.ask_about_missing()
+    after = CatalogContent(turn.edits.tables, turn.edits.locale)
+    for group in (*groups.values(), *([edit] for each in placed.values() for edit in each.edits)):
+        turn.accept(group, after, {})
+    for performance_id, row in registered.items():
+        _accept_performance(turn, performance_id, row, after)
+
+
+def _placed_performances(turn: _Turn, titles: _Titles, edits: Sequence[_Edit]) -> Dict[str, _Placed]:
+    """改了曲名或版本的演出（編號）改成哪首的哪個版本；對不上的等人選，曲名與版本都先不收
+
+    改了曲名、沒改版本時，版本照頁上寫的在新的曲目裡找。
+    """
+    performances = {performance.id: performance for performance in turn.content.performances}
+    of_row: Dict[str, Dict[str, _Edit]] = {}
+    for edit in edits:
+        of_row.setdefault(edit.row.id, {})[edit.column.key] = edit
+    placed = {}
+    for row_id, typed in of_row.items():
+        performance, first = performances[row_id], next(iter(typed.values()))
+        record = turn.record_of(first.shown.id)
+        clashing = [
+            edit for edit in typed.values() if titles.clash(edit, performance, record.cells.get(edit.column.key) if record else None)
+        ]
+        for edit in clashing:
+            turn.ask_which_value(
+                UndecidedKind.BOTH_CHANGED, edit.column, [(edit.row, edit.shown.cells[edit.column.key])], shared=False,
+            )
+        if clashing:
+            continue
+        pieces = titles.pieces(str(typed["piece"].value)) if "piece" in typed else [performance.piece_id]
+        if len(pieces) != 1:
+            _ask_about_title(turn, first.shown, pieces, first.row)
+            continue
+        editions = [performance.edition_id]
+        if "label" in typed or pieces[0] != performance.piece_id:
+            label = first.shown.cells["label"]
+            editions = titles.editions(pieces[0], "" if label.formula else label.text)
+        if len(editions) != 1:
+            _ask_about_edition(turn, first.shown, pieces[0], len(editions), first.row)
+            continue
+        placed[row_id] = _Placed(pieces[0], editions[0], tuple(typed.values()))
+    return placed
+
+
+def _register_performances(turn: _Turn, titles: _Titles, rows: Sequence[_NewRow]) -> Dict[str, _NewRow]:
+    """把人新增的列登記成演出，交回登記好的編號 → 哪一列；曲名或版本對不上的整列不收，等人選
+
+    狀態沒填（或看不懂）的是已規劃。
+    """
+    registered = {}
+    for row in rows:
+        pieces = titles.pieces(str(row.values["piece"]))
+        if len(pieces) != 1:
+            _ask_about_title(turn, row.shown, pieces)
+            continue
+        editions = titles.editions(pieces[0], str(row.values.get("label", "")))
+        if len(editions) != 1:
+            _ask_about_edition(turn, row.shown, pieces[0], len(editions))
+            continue
+        values = {column: str(row.values.get(key, "")) for key, column in _PERFORMANCE_FIELDS.items()}
+        performance_id = turn.edits.add(SHEET_PERFORMANCES, {
+            **values, "status": values["status"] or PerformanceStatus.PLANNED.value, "piece_id": pieces[0], "edition_id": editions[0],
+        })
+        registered[performance_id] = row
+    return registered
+
+
+def _accept_performance(turn: _Turn, performance_id: str, new: _NewRow, after: CatalogContent) -> None:
+    """新增的一列登記好了：記下它的每一格收進之後的內容、看不懂的格子，與要讓人看到的"""
+    row, shown = turn.rows_of(after)[performance_id], replace(new.shown, id=performance_id)
+    turn.found.registered_on(turn.page)[performance_id] = RegisteredRow(shown)
+    fields = []
+    for column in editable_columns(turn.page):
+        typed, value = shown.cells[column.key], row.cells[column.key]
+        if column in new.unread:
+            turn.unreadable(turn.spot(row, shown.id, column, after), typed, _displayed(value), column, new=True)
+            continue
+        turn.found.accepted_on(turn.page)[(performance_id, column.key)] = value
+        if column.key != "piece" and _displayed(typed):
+            fields.append((column.names[_language(after.locale)], _displayed(value)))
+    turn.found.added.append(AddedRow(
+        turn.spot(row, shown.id, content=after), AddedKind.PERFORMANCE, tuple(fields), read_as=new.shown.id,
+    ))
+
+
+def _ask_about_title(turn: _Turn, shown: ShownRow, pieces: Sequence[str], row: Optional[PageRow] = None) -> None:
+    """曲名對不到，或對到兩首以上，等人選：是哪一首，或不要這一列（既有的改回原本的）
+
+    Args:
+        turn: 這次收進
+        shown: 頁上的那一列
+        pieces: 對到的曲目；對不到時為空的
+        row: 既有的那一列；新增的為 None
+    """
+    typed = shown.cells["piece"].text.strip()
+
+    def describe(content: CatalogContent) -> UndecidedChange:
+        """選單列對到的那幾首，對不到時列全部；寫法完全相同、挑了也分不出來的不列"""
+        texts = [content.piece_texts[piece.id] for piece in content.pieces]
+        keys = [text_key(text) for text in texts]
+        options = tuple(
+            text for piece, text, key in zip(content.pieces, texts, keys)
+            if key and keys.count(key) == 1 and (piece.id in pieces or not pieces)
+        )
+        reason = phrase("decide.why.title_shared", count=len(pieces), title=typed) if pieces else phrase(
+            "decide.why.title_unknown", title=typed,
+        )
+        return _unplaced(
+            turn, shown, row, content, UndecidedKind.UNKNOWN_PIECE, "piece", reason,
+            _pick_one(shown.id, "piece", phrase("decide.this_piece"), phrase("decide.field.piece"), options), ("piece",),
+        )
+    turn.undecide(describe)
+
+
+def _ask_about_edition(turn: _Turn, shown: ShownRow, piece_id: str, count: int, row: Optional[PageRow] = None) -> None:
+    """版本對不到，或那首有幾個同名的，等人選：是哪個版本、留空，或不要這一列（既有的改回原本的）
+
+    Args:
+        turn: 這次收進
+        shown: 頁上的那一列
+        piece_id: 對到的曲目
+        count: 對到幾個版本
+        row: 既有的那一列；新增的為 None
+    """
+    typed = shown.cells["label"].text.strip()
+
+    def describe(content: CatalogContent) -> UndecidedChange:
+        """選單列那首有名稱的版本"""
+        labels = [edition.edition_label.strip() for edition in content.editions_of.get(piece_id, [])]
+        keys = [text_key(label) for label in labels]
+        options = tuple(label for label, key in zip(labels, keys) if key and keys.count(key) == 1)
+        return _unplaced(
+            turn, shown, row, content, UndecidedKind.UNKNOWN_EDITION, "label",
+            phrase("decide.why.edition_shared" if count else "decide.why.edition_unknown",
+                   title=content.piece_texts.get(piece_id, ""), name=typed),
+            [
+                *_pick_one(shown.id, "label", phrase("decide.this_edition"), phrase("decide.field.this_edition"), options),
+                Choice(phrase("decide.no_edition"), (Typed(shown.id, "label"),)),
+            ],
+            ("piece", "label"),
+        )
+    turn.undecide(describe)
+
+
+def _pick_one(row_id: str, key: str, text: Phrase, label: Phrase, options: Tuple[str, ...]) -> List[Choice]:
+    """從選單挑一個、補打在那一格的選擇；沒有可以挑的時沒有這個選擇"""
+    if not options:
+        return []
+    return [Choice(text, (Typed(row_id, key, field=key),), (ChoiceField(key, label, phrase("decide.hint.pick"), options),))]
+
+
+def _unplaced(
+    turn: _Turn, shown: ShownRow, row: Optional[PageRow], content: CatalogContent, kind: UndecidedKind, key: str,
+    reason: Phrase, choices: Sequence[Choice], undone: Sequence[str],
+) -> UndecidedChange:
+    """曲名或版本對不上的一列：choices 之外，新增的可以不要，既有的可以改回原本的
+
+    Args:
+        turn: 這次收進
+        shown: 頁上的那一列
+        row: 既有的那一列；新增的為 None
+        content: 收進之後的譜庫內容
+        kind: 種類
+        key: 對不上的那一欄
+        reason: 怎麼了
+        choices: 是哪一個
+        undone: 改回原本的時要改回的欄
+    """
+    column = next(column for column in turn.page.columns if column.key == key)
+    basis = tuple(_displayed(shown.cells[column.key]) for column in editable_columns(turn.page))
+    if row is None:
+        last = Choice(phrase("decide.drop"), (Dropped(shown.id),))
+        return UndecidedChange(turn.added_spot(shown, "piece", column), kind, reason, (*choices, last), basis=basis)
+    now = turn.now(content, row)
+    single = _displayed(now.cells[undone[0]]) if len(undone) == 1 else ""
+    last = Choice(
+        phrase("decide.revert_to", value=_quoted(now.cells[undone[0]])) if single else phrase("decide.revert"),
+        tuple(Typed(shown.id, each, now.cells[each]) for each in undone),
+    )
+    return UndecidedChange(
+        turn.spot(now, shown.id, column, content), kind, reason, (*choices, last),
+        basis=(*basis, *(_displayed(now.cells[each]) for each in ("piece", "label"))),
+    )
+
+
 # 頁的名稱 → 收這一頁的函式；沒有的頁還收不進，人改的、新增與刪掉的列原樣留著
-_TAKERS: Dict[str, Callable[[_Turn], None]] = {SHEET_OVERVIEW: _take_overview}
+_TAKERS: Dict[str, Callable[[_Turn], None]] = {
+    SHEET_OVERVIEW: _take_overview, SHEET_PERFORMANCES_PAGE: _take_performances,
+}
+# 頁的名稱 → 一列是曲目裡的哪一筆，從它的格子寫出來；沒有的頁寫版本
+_RECORDS: Dict[str, Callable[[Mapping[str, LinkedText]], str]] = {SHEET_PERFORMANCES_PAGE: _performance_record}

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-從譜庫移除一首曲目或一個版本：連同哪些登記一起移除，與移除前告訴人的那一句
+從譜庫移除一首曲目、一個版本或一場演出：連同哪些登記一起移除，與移除前告訴人的那一句
 
 移除一首曲目連同它的版本、樂章、版本的分譜與演出紀錄（譜庫視窗的刪除曲目也以 belongings 決定）。移除其中一個版本只
 移除它與它的分譜：曲目與其他版本的資料不變，寫著這個版本的演出留著、不再寫版本；它是最後一個版本時移除曲目。
@@ -17,7 +17,8 @@ from dataclasses import dataclass
 from typing import Callable, Collection, Dict, List, Mapping, Sequence, Set, Tuple
 
 from core.catalog_constants import (
-    SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
+    SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE,
+    SHEET_PIECES,
 )
 from core.catalog_decisions import Phrase, phrase
 from core.catalog_durations import PieceDurations, keep_durations
@@ -144,5 +145,19 @@ def _counted(counts: Mapping[str, int]) -> Tuple[Phrase, ...]:
     return tuple(phrase(key, count=count) for key, count in counts.items() if count)
 
 
+# --- 演出 ---
+
+
+def _remove_performance(edits: SheetEdits, row_id: str) -> None:
+    """演出的一列：那一筆演出紀錄"""
+    for row, record in numbered_records(edits.tables.get(SHEET_PERFORMANCES, []), SHEET_PERFORMANCES):
+        if record["id"] == row_id:
+            edits.delete(SHEET_PERFORMANCES, row)
+
+
 # 頁的名稱 → 頁上的一列怎麼從譜庫移除
-REMOVALS: Dict[str, Removal] = {SHEET_OVERVIEW: Removal(_overview_note, _remove_overview_row)}
+REMOVALS: Dict[str, Removal] = {
+    SHEET_OVERVIEW: Removal(_overview_note, _remove_overview_row),
+    # 沒有東西跟著一場演出
+    SHEET_PERFORMANCES_PAGE: Removal(lambda content, row_id, missing: (), _remove_performance),
+}

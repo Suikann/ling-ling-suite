@@ -20,7 +20,9 @@ from PySide6.QtWidgets import (
     QTableWidget, QTabWidget, QTextEdit, QWidget,
 )
 
-from core.catalog_constants import SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import (
+    SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+)
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_decisions import (
     Choice, ChoiceField, Dropped, PageSpot, Picked, PutBack, Removed, Typed, UndecidedChange, UndecidedKind, phrase,
@@ -200,10 +202,11 @@ class TestNotice(unittest.TestCase):
     def test_new_pieces_new_editions_edits_and_unreadable_cells_are_counted_separately(self):
         report = TakeInReport(
             taken=(TakenCell(self.SPOT, "3", "4"),) * 7,
-            added=(AddedRow(self.SPOT, AddedKind.PIECE),) * 3 + (AddedRow(self.SPOT, AddedKind.EDITION),),
+            added=(AddedRow(self.SPOT, AddedKind.PIECE),) * 3 + (AddedRow(self.SPOT, AddedKind.EDITION),)
+            + (AddedRow(self.SPOT, AddedKind.PERFORMANCE),) * 2,
             unread=(UnreadCell(self.SPOT, "四", "3"),) * 2,
         )
-        self.assertEqual(notice_text(report), "已從譜庫目錄收進 3 首新曲目、1 個新版本、7 處修改。2 格看不懂，沒有收。")
+        self.assertEqual(notice_text(report), "已從譜庫目錄收進 3 首新曲目、1 個新版本、2 場演出、7 處修改。2 格看不懂，沒有收。")
         self.assertEqual(notice_text(TakeInReport(taken=report.taken[:1])), "已從譜庫目錄收進 1 處修改。")
         self.assertEqual(notice_text(TakeInReport(unread=report.unread[:1])), "1 格看不懂，沒有收。")
 
@@ -376,6 +379,98 @@ class TestCatalogWindow(WritesTestCase):
         self.idle()
         self.assertEqual(self.bar_shown.message.text(), "已從譜庫目錄收進 1 首新曲目、1 個新版本、1 處修改。")
         self.assertEqual(self.edit(4, t("catalog.edition.label"), 1).text(), "乙版")
+
+    def perform(self, **values: str) -> QTableWidget:
+        """春江花月夜演過一場（p1），顯示它的演出紀錄頁籤"""
+        add_row(self.google, SHEET_PERFORMANCES, id="s1", piece_id="p1", performance_date="2026-05-20", venue="中山堂",
+                **{"status": "performed", **values})
+        self.refresh()
+        self.open_piece(self.window)
+        return self.performances()
+
+    def performances(self) -> QTableWidget:
+        """演出紀錄頁籤的表格"""
+        return self.window.findChild(QTabWidget).widget(2).findChild(QTableWidget)
+
+    def save_performance(self) -> None:
+        """按第一場演出的「儲存」，等寫好"""
+        self.performances().cellWidget(0, 6).click()
+        self.idle()
+
+    def test_a_performance_typed_on_the_page_shows_on_the_open_piece_and_in_the_list(self):
+        self.perform()
+        self.google.sheets.type_row(SHEET_PERFORMANCES_PAGE, ["2026/12/24", "", "春江花月夜", "", "藝文中心", "", "", "已演出"])
+        self.refresh()
+        self.assertEqual([self.performances().item(row, 0).text() for row in range(self.performances().rowCount())],
+                         ["2026-05-20", "2026-12-24"])
+        self.assertEqual(self.bar_shown.message.text(), "已從譜庫目錄收進 1 場演出。")
+        self.assertEqual(viewed(self.bar_shown)[1:], [
+            ["演出", "春江花月夜　2026-12-24", "演出", "", "日期 2026-12-24、場地 藝文中心、狀態 已演出"],
+        ])
+
+    def test_saving_a_performance_sends_only_what_was_edited(self):
+        self.perform().item(0, 1).setText("藝文中心")
+        self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, "A2", "2026/6/6")
+        self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, "H2", "已取消")
+        CatalogService(self.google.sheets, self.google.drive).tidy_on_open()
+        self.save_performance()
+        record = records(self.google, SHEET_PERFORMANCES)[0]
+        self.assertEqual((record["venue"], record["performance_date"], record["status"]), ("藝文中心", "2026-06-06", "cancelled"))
+
+    def test_a_date_typed_in_the_form_is_stored_the_same_way_and_an_old_one_is_left_alone(self):
+        table = self.perform()
+        for typed, stored in (("2026/6/6", "2026-06-06"), ("六月初", "六月初")):
+            table.item(0, 0).setText(typed)
+            self.save_performance()
+            table = self.performances()
+            self.assertEqual(records(self.google, SHEET_PERFORMANCES)[0]["performance_date"], stored)
+        self.google.sheets.set_cell(SHEET_PERFORMANCES, "D2", "2026/6/6")
+        self.refresh()
+        self.performances().item(0, 1).setText("藝文中心")
+        self.save_performance()
+        self.assertEqual(records(self.google, SHEET_PERFORMANCES)[0]["performance_date"], "2026/6/6")
+
+    def test_saving_a_performance_leaves_a_status_the_program_does_not_know(self):
+        table = self.perform(status="改期")
+        self.assertEqual(table.cellWidget(0, 4).currentText(), "改期")
+        table.item(0, 1).setText("藝文中心")
+        self.save_performance()
+        record = records(self.google, SHEET_PERFORMANCES)[0]
+        self.assertEqual((record["venue"], record["status"]), ("藝文中心", "改期"))
+        status = self.performances().cellWidget(0, 4)
+        status.setCurrentIndex(status.findText("已規劃"))
+        self.save_performance()
+        self.assertEqual(records(self.google, SHEET_PERFORMANCES)[0]["status"], "planned")
+
+    def test_a_performance_moved_to_the_open_piece_while_saving_shows_up(self):
+        add_row(self.google, SHEET_PIECES, id="p9", title="步步高")
+        add_row(self.google, SHEET_PERFORMANCES, id="s9", piece_id="p9", performance_date="2026-10-10")
+        self.perform().item(0, 1).setText("藝文中心")
+        number = next(n for n, row in enumerate(self.google.sheets.rows(SHEET_PERFORMANCES_PAGE), start=1) if row[1] == "s9")
+        self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, f"C{number}", "春江花月夜")
+        # 寫入其他曲目時收進：畫面上的這首多了一場
+        self.window._write("", lambda catalog: catalog.update_piece("p9", {"genre": "合奏"}), lambda _result: None)
+        self.idle()
+        shown = {(self.performances().item(row, 0).text(), self.performances().item(row, 1).text()) for row in range(2)}
+        self.assertEqual(shown, {("2026-05-20", "藝文中心"), ("2026-10-10", "")})
+
+    def test_a_title_that_matches_nothing_is_picked_from_the_menu(self):
+        self.google.sheets.type_row(SHEET_PERFORMANCES_PAGE, ["2026-12-24", "", "春江花月亱"])
+        self.refresh()
+        change, = self.decide_bar().changes
+
+        def choose(dialog: DecideDialog) -> int:
+            """挑選單裡的那一首，套用"""
+            click(dialog, "是這一首")
+            wait_until(lambda: dialog.findChild(QComboBox) is not None)
+            dialog.findChild(QComboBox).setCurrentText("春江花月夜")
+            assert dialog.apply_button.isEnabled()
+            return QDialog.Accepted
+        with mock.patch.object(DecideDialog, "exec", choose):
+            self.decide_bar().open_button.click()
+        self.idle()
+        self.assertEqual((change.spot.title, records(self.google, SHEET_PERFORMANCES)[0]["piece_id"]), ("春江花月亱", "p1"))
+        self.assertTrue(self.decide_bar().isHidden())
 
     def decide_bar(self) -> DecideBar:
         """頂端判斷不了的提示列"""

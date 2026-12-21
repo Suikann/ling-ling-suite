@@ -39,7 +39,7 @@ from typing import Callable, Dict, Generic, List, Mapping, Optional, Sequence, S
 
 from core.catalog_constants import (
     SHEET_CLUB_SETTINGS, SHEET_DURATIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MENU, SHEET_PAGE_RECORD,
-    SHEET_PIECES, SHEET_SECTIONS,
+    SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
 )
 from core.catalog_decisions import Picked
 from core.catalog_headers import header_locale, header_row, tables_locale
@@ -556,11 +556,11 @@ class CatalogWriter:
         if shown or missing:
             # 頁要看著全部的內容算，只讀編號的也改讀整張
             wanted.update({sheet: WHOLE for sheet in (*PAGE_SOURCES, SHEET_PAGE_RECORD, SHEET_MENU) if sheet in titles})
-            # 收進時可能要寫的：時長與它的編制寫入紀錄（紀錄只要抽不撞號的 ID）
+            # 收進時可能要寫的：演出、時長與它的編制寫入紀錄（紀錄只要抽不撞號的 ID）
             if SHEET_INSTRUMENTATION_LOG in titles:
                 wanted.setdefault(SHEET_INSTRUMENTATION_LOG, IDS)
             absent |= {
-                SHEET_PAGE_RECORD, SHEET_MENU, SHEET_DURATIONS, SHEET_INSTRUMENTATION_LOG,
+                SHEET_PAGE_RECORD, SHEET_MENU, SHEET_PERFORMANCES, SHEET_DURATIONS, SHEET_INSTRUMENTATION_LOG,
                 *((SHEET_CLUB_SETTINGS, SHEET_SECTIONS) if open_pages else ()),
             } - titles
         present = {sheet: columns for sheet, columns in wanted.items() if sheet not in absent}

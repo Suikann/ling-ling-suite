@@ -357,7 +357,7 @@ PERFORMANCES_PAGE = Page(SHEET_PERFORMANCES_PAGE, (
         "date", ("日期", "Date"), 100, ("年-月-日，例如 2026-12-11", "year-month-day, e.g. 2026-12-11"), centered=True,
     ),
     _ID,
-    PageColumn("piece", ("曲名", "Title"), 190, menu=_PIECE_MENU),
+    PageColumn("piece", ("曲名", "Title"), 190, ("必填", "Required"), menu=_PIECE_MENU),
     PageColumn("label", ("版本", "Edition"), 100, _SOLE_EDITION_NOTE),
     PageColumn("venue", ("場地", "Venue"), 110),
     PageColumn("conductor", ("指揮", "Conductor"), 80),

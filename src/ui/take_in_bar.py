@@ -34,7 +34,8 @@ _NOTE_KEYS = {
     TakenNote.FOLDER_LINKED: "take_in.note.folder_linked", TakenNote.FOLDER_CREATED: "take_in.note.folder_created",
     TakenNote.FOLDER_PENDING: "take_in.note.folder_pending",
 }
-_ADDED_KEYS = {AddedKind.PIECE: "take_in.added.piece", AddedKind.EDITION: "take_in.added.edition"}
+_ADDED_KEYS = {AddedKind.PIECE: "take_in.added.piece", AddedKind.EDITION: "take_in.added.edition",
+               AddedKind.PERFORMANCE: "take_in.added.performance"}
 
 
 def notice_text(report: TakeInReport) -> str:
@@ -42,6 +43,7 @@ def notice_text(report: TakeInReport) -> str:
     counts = (
         ("take_in.count.pieces", sum(row.kind is AddedKind.PIECE for row in report.added)),
         ("take_in.count.editions", sum(row.kind is AddedKind.EDITION for row in report.added)),
+        ("take_in.count.performances", sum(row.kind is AddedKind.PERFORMANCE for row in report.added)),
         ("take_in.count.edits", len(report.taken)),
     )
     taken = [t(key, count=count) for key, count in counts if count]
