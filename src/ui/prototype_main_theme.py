@@ -7,10 +7,13 @@ PROTOTYPE（拋棄式，只留在 prototype/main-window-theme 分支，不進 de
 
     python src/ui/prototype_main_theme.py
     python src/ui/prototype_main_theme.py --theme=B-light --layout=2 --screen=split
+    python src/ui/prototype_main_theme.py --theme=B-light --layout=3 --toolbar=rail
     python src/ui/prototype_main_theme.py --shots=<資料夾>    # 每種組合截一張圖後結束
     python src/ui/prototype_main_theme.py --check             # 印出四組配色的對比表（Markdown）後結束
 
-底部黃色切換列不屬於被評估的設計：左邊選畫面、配色與排法，右邊兩個「模擬」切換新專案（編制表停用）與背景工作中。
+底部黃色切換列不屬於被評估的設計：第一列選畫面、配色與排法；第二列選排法三的工具列（原版、分組按鈕、
+圖示加文字、左側直欄、不要工具列），右邊兩個「模擬」切換新專案（編制表停用）與背景工作中。
+新的四種工具列都不放「連結為樂章」（在「此群組 ▾」與「編輯」選單），匯入合成一顆分裂按鈕。
 鍵盤左右鍵（焦點不在輸入框時）換配色，Shift 加左右鍵換排法。
 
 四種畫面共用的結構整理：
@@ -32,7 +35,7 @@ import shutil
 import sys
 import tempfile
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QIcon, QAction, QActionGroup, QColor, QGuiApplication, QKeySequence, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialogButtonBox, QFrame, QGridLayout,
@@ -162,6 +165,25 @@ def _icons(t, folder):
     return check, arrow
 
 
+# 24×24 線條圖示（stroke 用主要文字色）
+ICON_PATHS = {
+    "import": "M6 3h8l4 4v14H6z M14 3v4h4 M12 10v7 M9 14l3 3 3-3",
+    "split": "M4 4h7v16H4z M13 4h7v16h-7z",
+    "rotate": "M20 12a8 8 0 1 1-2.3-5.6 M20 4v5h-5",
+    "add_group": "M3 6h6l2 2h10v11H3z M12 11v6 M9 14h6",
+    "deposit": "M3 6h18v4H3z M5 10v10h14V10 M12 18v-6 M9.5 14.5L12 12l2.5 2.5",
+    "publish": "M3 11l18-8-7 18-3-7z M11 14l10-11",
+}
+
+
+def action_icon(key, t, folder):
+    path = os.path.join(folder, f"icon_{key}.svg")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="' + ICON_PATHS[key] + f'" stroke="{t["text"]}" '
+                'stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>')
+    return QIcon(path)
+
+
 def build_qss(t, folder):
     check, arrow = _icons(t, folder)
     return f"""
@@ -189,10 +211,33 @@ QMenu::separator {{ height: 1px; background: {t['separator']}; margin: 4px 8px; 
 QToolTip {{ background: {t['raised']}; color: {t['text']}; border: 1px solid {t['separator']}; padding: 4px 8px; }}
 
 QToolBar {{ background: {t['window']}; border: none; border-bottom: 1px solid {t['separator']}; padding: 4px 12px; spacing: 4px; }}
-QToolBar QToolButton {{ padding: 4px 12px; min-height: 22px; max-height: 22px; border: 1px solid transparent; border-radius: 4px; color: {t['text']}; }}
-QToolBar QToolButton:hover {{ background: {t['hover']}; }}
-QToolBar QLabel {{ color: {t['text_secondary']}; font-size: 12px; padding: 0 4px 0 12px; }}
-QToolBar::separator {{ background: {t['separator']}; width: 1px; margin: 4px 8px; }}
+QToolBar::separator {{ background: {t['separator']}; width: 1px; height: 1px; margin: 4px 8px; }}
+QToolBar#plainBar QToolButton {{ padding: 4px 12px; min-height: 22px; max-height: 22px; border: 1px solid transparent; border-radius: 4px; color: {t['text']}; }}
+QToolBar#plainBar QToolButton:hover {{ background: {t['hover']}; }}
+QToolBar#plainBar QLabel {{ color: {t['text_secondary']}; font-size: 12px; padding: 0 4px 0 12px; }}
+QToolBar#segBar {{ padding: 8px 16px; }}
+QToolButton[seg] {{
+    background: {t['raised']}; color: {t['text']}; border: 1px solid {t['button_border']}; border-radius: 0;
+    padding: 4px 12px; min-height: 22px; max-height: 22px;
+}}
+QToolButton[seg]:hover {{ background: {t['hover']}; }}
+QToolButton[seg]:disabled {{ color: {t['text_disabled']}; background: {t['window']}; border-color: {t['separator']}; }}
+QToolButton[seg="only"] {{ border-radius: 4px; }}
+QToolButton[seg="first"] {{ border-top-left-radius: 4px; border-bottom-left-radius: 4px; }}
+QToolButton[seg="mid"] {{ border-left: none; }}
+QToolButton[seg="last"] {{ border-left: none; border-top-right-radius: 4px; border-bottom-right-radius: 4px; }}
+QToolButton[seg][popupMode="1"] {{ padding-right: 32px; }}
+QToolButton::menu-button {{ border: none; border-left: 1px solid {t['button_border']}; width: 24px; }}
+QToolButton::menu-arrow {{ image: url("{arrow}"); width: 12px; height: 12px; }}
+QToolBar#iconBar, QToolBar#railBar {{ padding: 4px 12px; spacing: 2px; }}
+QToolBar#railBar {{ border-bottom: none; border-right: 1px solid {t['separator']}; padding: 12px 4px; }}
+QToolBar#iconBar QToolButton, QToolBar#railBar QToolButton {{
+    color: {t['text']}; font-size: 12px; border: 1px solid transparent; border-radius: 4px; padding: 4px 8px; min-width: 48px;
+}}
+QToolBar#iconBar QToolButton:hover, QToolBar#railBar QToolButton:hover {{ background: {t['hover']}; }}
+QToolBar#iconBar QToolButton:disabled, QToolBar#railBar QToolButton:disabled {{ color: {t['text_disabled']}; }}
+QToolBar#iconBar QToolButton[popupMode="1"], QToolBar#railBar QToolButton[popupMode="1"] {{ padding-right: 24px; }}
+QToolBar#railBar QToolButton {{ min-width: 56px; }}
 
 QPushButton, QToolButton#more {{
     background: {t['raised']}; color: {t['text']}; border: 1px solid {t['button_border']};
@@ -409,8 +454,15 @@ class MainScreen(QMainWindow):
         root.setSpacing(0)
         if layout == "2":
             root.addWidget(self._step_bar())
-        if layout == "3":
+        self.toolbar = proto.toolbar if layout == "3" else None
+        if self.toolbar == "plain":
             self.addToolBar(self._tool_bar())
+        elif self.toolbar == "seg":
+            self.addToolBar(self._seg_bar())
+        elif self.toolbar == "icon":
+            self.addToolBar(self._icon_bar(Qt.Horizontal))
+        elif self.toolbar == "rail":
+            self.addToolBar(Qt.LeftToolBarArea, self._icon_bar(Qt.Vertical))
         body = QVBoxLayout()
         body.setContentsMargins(16, 12, 16, 12)
         body.setSpacing(12)
@@ -541,6 +593,7 @@ class MainScreen(QMainWindow):
 
     def _tool_bar(self):
         tb = QToolBar()
+        tb.setObjectName("plainBar")
         tb.setMovable(False)
         tb.setToolButtonStyle(Qt.ToolButtonTextOnly)
         sections = [("準備", ["import_files", "import_folder", "split", "rotate"]), ("編制", ["add_group", "link"]),
@@ -555,6 +608,88 @@ class MainScreen(QMainWindow):
                 a.setEnabled(not (self.busy and k in BUSY_DISABLED))
                 a.triggered.connect(lambda _=False, kk=k: self.noop(kk))
                 tb.addAction(a)
+        return tb
+
+    def _import_menu(self, parent):
+        menu = QMenu(parent)
+        for k in ("import_files", "import_folder"):
+            a = menu.addAction(plain(k) + "…")
+            a.triggered.connect(lambda _=False, kk=k: self.noop(kk))
+        return menu
+
+    def _tool(self, key, text=None, icon=None, seg=None, menu=None):
+        """工具列與就地放置共用的按鈕；menu 給了就是按本體做預設動作、按箭頭展開的分裂按鈕"""
+        b = QToolButton()
+        b.setText(text or plain(key))
+        b.setToolTip(tip(key))
+        if icon:
+            b.setIcon(action_icon(icon, self.t, self.proto.icons))
+        if seg:
+            b.setProperty("seg", seg)
+        if menu:
+            b.setMenu(menu)
+            b.setPopupMode(QToolButton.MenuButtonPopup)
+            b.setProperty("popupMode", "1")
+        b.setEnabled(not (self.busy and key in BUSY_DISABLED))
+        b.clicked.connect(lambda _=False: self.noop(key))
+        return b
+
+    def _segments(self, groups):
+        """groups：[[(key, 文字, menu)]]；同一組的按鈕相連"""
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        for group in groups:
+            if group == "stretch":
+                row.addStretch(1)
+                continue
+            seg = QHBoxLayout()
+            seg.setSpacing(0)
+            for i, (key, text, menu) in enumerate(group):
+                pos = "only" if len(group) == 1 else "first" if i == 0 else "last" if i == len(group) - 1 else "mid"
+                seg.addWidget(self._tool(key, text, seg=pos, menu=menu))
+            row.addLayout(seg)
+        return row
+
+    # 工具列一：分組按鈕。連結為樂章不放（在「此群組 ▾」與「編輯」選單）
+    def _seg_bar(self):
+        tb = QToolBar()
+        tb.setObjectName("segBar")
+        tb.setMovable(False)
+        holder = QWidget()
+        holder.setLayout(self._segments([
+            [("import_files", "匯入", self._import_menu(holder))],
+            [("split", "分割 PDF", None), ("rotate", "旋轉 PDF", None)],
+            [("add_group", "新增群組", None)],
+            "stretch",
+            [("deposit", "存入譜庫", None), ("publish", "發譜", None)],
+        ]))
+        holder.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        tb.addWidget(holder)
+        return tb
+
+    # 工具列二、三：圖示加文字（橫的在選單下，直的在視窗左側）
+    def _icon_bar(self, orientation):
+        tb = QToolBar()
+        tb.setObjectName("iconBar" if orientation == Qt.Horizontal else "railBar")
+        tb.setMovable(False)
+        tb.setOrientation(orientation)
+        tb.setIconSize(QSize(20, 20))
+        items = [("import_files", "匯入", "import", True), None, ("split", "分割", "split", False),
+                 ("rotate", "旋轉", "rotate", False), None, ("add_group", "新增群組", "add_group", False), "stretch",
+                 ("deposit", "存入譜庫", "deposit", False), ("publish", "發譜", "publish", False)]
+        for item in items:
+            if item is None:
+                tb.addSeparator()
+            elif item == "stretch":
+                gap = QWidget()
+                gap.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+                tb.addWidget(gap)
+            else:
+                key, text, icon, has_menu = item
+                b = self._tool(key, text, icon=icon, menu=self._import_menu(tb) if has_menu else None)
+                b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+                tb.addWidget(b)
         return tb
 
     # 左：編制表 -------------------------------------------------------------
@@ -654,6 +789,11 @@ class MainScreen(QMainWindow):
             for b in (add, link):
                 b.setEnabled(not self.busy)
             lay.addLayout(hbox(add, link, "stretch"))
+        elif self.toolbar == "none":
+            holder = QWidget()
+            holder.setLayout(self._segments([[("import_files", "匯入", self._import_menu(holder))],
+                                             [("add_group", "+ 新增群組", None)], "stretch"]))
+            lay.addWidget(holder)
         tabs = QTabWidget()
         tabs.addTab(self._ungrouped_page(), f"未分組（{len(UNGROUPED)}）")
         if not self.new_project:
@@ -745,7 +885,11 @@ class MainScreen(QMainWindow):
             tree.addTopLevelItem(QTreeWidgetItem([name_, f"{PIECE}_{name_.replace(' ', '')}.pdf"]))
         tree.setCurrentItem(tree.topLevelItem(2))
         lay.addWidget(tree, stretch=1)
-        lay.addLayout(hbox(button("加入檔案…"), button("移到未分組"), "stretch", button("刪除檔案…")))
+        if self.toolbar == "none":
+            split, rotate = button("分割…", tip=tip("split")), button("旋轉…", tip=tip("rotate"))
+            lay.addLayout(hbox(button("加入檔案…"), button("移到未分組"), split, rotate, "stretch", button("刪除檔案…")))
+        else:
+            lay.addLayout(hbox(button("加入檔案…"), button("移到未分組"), "stretch", button("刪除檔案…")))
         custom = QCheckBox("這個群組用自己的命名格式")
         fmt = QLineEdit("{序號}-{曲名}-{樂器}.pdf")
         fmt.setEnabled(False)
@@ -789,6 +933,12 @@ class MainScreen(QMainWindow):
             pub = button("發譜…", "primary", "large", tip("publish"))
             pub.setEnabled(not self.busy)
             row.addWidget(pub)
+        if self.toolbar == "none":
+            for k in ("deposit", "publish"):
+                b = button(plain(k) + "…", None, "large", tip(k))
+                b.setEnabled(not self.busy)
+                b.clicked.connect(lambda _=False, kk=k: self.noop(kk))
+                row.addWidget(b)
         if self.layout_key in ("1", "3"):
             ren = button("預覽並重新命名…", "primary", "large", tip("rename"))
             ren.setEnabled(not self.busy and not self.new_project)
@@ -1003,17 +1153,19 @@ class ContrastScreen(QWidget):
 class Proto(QWidget):
     SCREENS = [("main", "主視窗"), ("split", "分割視窗"), ("contrast", "對比表")]
     LAYOUTS = [("1", "一 底部按鈕"), ("2", "二 流程列"), ("3", "三 工具列")]
+    TOOLBARS = [("plain", "原版"), ("seg", "分組按鈕"), ("icon", "圖示加文字"), ("rail", "左側直欄"), ("none", "不要工具列")]
 
-    def __init__(self, app, theme, layout, screen):
+    def __init__(self, app, theme, layout, screen, toolbar="seg"):
         super().__init__()
         self.app = app
+        self.toolbar = toolbar
         self.theme, self.layout_key, self.screen = theme, layout, screen
         self.new_project = False
         self.busy = False
         self.icons = tempfile.mkdtemp(prefix="prototype_main_theme_")
         atexit.register(shutil.rmtree, self.icons, True)
         self.setWindowTitle("泠靈小工具（原型：主視窗與分割視窗）")
-        self.resize(1200, 860)
+        self.resize(1280, 880)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -1041,15 +1193,24 @@ class Proto(QWidget):
         bar = QWidget()
         bar.setObjectName("protoBar")
         bar.setAttribute(Qt.WA_StyledBackground, True)
-        lay = QHBoxLayout(bar)
-        lay.setContentsMargins(12, 6, 12, 6)
+        rows = QVBoxLayout(bar)
+        rows.setContentsMargins(12, 4, 12, 4)
+        rows.setSpacing(4)
+        lay = QHBoxLayout()
         lay.setSpacing(4)
+        rows.addLayout(lay)
         lay.addWidget(QLabel("原型｜畫面"))
         self.screen_btns = self._choice(lay, self.SCREENS, self.screen, self.set_screen)
         lay.addWidget(QLabel("　配色"))
         self.theme_btns = self._choice(lay, [(k, THEME_NAMES[k]) for k in THEMES], self.theme, self.set_theme)
         lay.addWidget(QLabel("　排法"))
         self.layout_btns = self._choice(lay, self.LAYOUTS, self.layout_key, self.set_layout)
+        lay.addStretch(1)
+        lay = QHBoxLayout()
+        lay.setSpacing(4)
+        rows.addLayout(lay)
+        lay.addWidget(QLabel("排法三的工具列"))
+        self.toolbar_btns = self._choice(lay, self.TOOLBARS, self.toolbar, self.set_toolbar)
         lay.addStretch(1)
         for text, attr in (("模擬：新專案", "new_project"), ("模擬：背景工作中", "busy")):
             b = QPushButton(text)
@@ -1069,6 +1230,10 @@ class Proto(QWidget):
 
     def set_theme(self, key):
         self.theme = key
+        self.refresh()
+
+    def set_toolbar(self, key):
+        self.toolbar = key
         self.refresh()
 
     def set_layout(self, key):
@@ -1092,6 +1257,9 @@ class Proto(QWidget):
         for key, b in self.layout_btns.items():
             b.setChecked(key == self.layout_key)
             b.setEnabled(self.screen == "main")
+        for key, b in self.toolbar_btns.items():
+            b.setChecked(key == self.toolbar)
+            b.setEnabled(self.screen == "main" and self.layout_key == "3")
         if self.content is not None:
             self.holder.removeWidget(self.content)
             self.content.deleteLater()
@@ -1134,6 +1302,9 @@ def shots(proto, folder):
     for theme in THEMES:
         for layout, _ in Proto.LAYOUTS:
             plan.append((f"main_{theme}_{layout}", dict(screen="main", theme=theme, layout_key=layout, new_project=False, busy=False)))
+        for toolbar, _ in Proto.TOOLBARS:
+            plan.append((f"main_{theme}_3{toolbar}", dict(screen="main", theme=theme, layout_key="3", toolbar=toolbar,
+                                                          new_project=False, busy=False)))
         plan.append((f"main_{theme}_empty", dict(screen="main", theme=theme, layout_key="1", new_project=True, busy=False)))
         plan.append((f"main_{theme}_busy", dict(screen="main", theme=theme, layout_key="1", new_project=False, busy=True)))
         plan.append((f"split_{theme}", dict(screen="split", theme=theme)))
@@ -1156,6 +1327,7 @@ def main():
     parser.add_argument("--theme", default="A-dark", choices=list(THEMES))
     parser.add_argument("--layout", default="1", choices=["1", "2", "3"])
     parser.add_argument("--screen", default="main", choices=["main", "split", "contrast"])
+    parser.add_argument("--toolbar", default="seg", choices=[k for k, _ in Proto.TOOLBARS])
     parser.add_argument("--shots")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
@@ -1164,7 +1336,7 @@ def main():
         return
     app = QApplication(sys.argv)
     app.setStyle(QStyleFactory.create("Fusion"))
-    proto = Proto(app, args.theme, args.layout, args.screen)
+    proto = Proto(app, args.theme, args.layout, args.screen, args.toolbar)
     keys = ArrowKeys(proto)
     app.installEventFilter(keys)
     proto.show()
