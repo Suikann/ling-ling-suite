@@ -327,7 +327,7 @@ def page(sheet: int, cols: List[Col], rows: List[dict], direction: str, key: str
     # 所有人會打字的格子都是純文字，包含還沒有內容的列
     out.append(style(grid(sheet, head, None, 0, n), {
         "numberFormat": {"type": "TEXT", "pattern": "@"}, "verticalAlignment": "MIDDLE" if direction != "B" else "TOP",
-        "wrapStrategy": "CLIP" if direction != "B" else "WRAP",
+        "wrapStrategy": "WRAP" if direction in "BC" else "CLIP",
         "textFormat": {"fontSize": 10},
     }, "numberFormat,verticalAlignment,wrapStrategy,textFormat.fontSize"))
     names = [c.name for c in cols]
@@ -378,7 +378,9 @@ def page(sheet: int, cols: List[Col], rows: List[dict], direction: str, key: str
         if c.computed:
             out.append(style(rng, {"backgroundColor": GRAY_BG, "textFormat": {"foregroundColor": GRAY_FG}},
                              "backgroundColor,textFormat.foregroundColor"))
-            out.append(warn(rng, "泠靈算好的，在這裡改會被改回來"))
+            # C 不設：整欄的編輯警告在排序與插入列時也會跳出（第二輪試打，2026-12-21）
+            if direction != "C":
+                out.append(warn(rng, "泠靈算好的，在這裡改會被改回來"))
         if c.menu and direction != "C":
             out.append({"setDataValidation": {"range": rng, "rule": menu_rule(c.menu, direction)}})
         if c.need:
