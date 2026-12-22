@@ -5,7 +5,7 @@ PROTOTYPE（拋棄式，只留在 prototype/main-window-theme 分支，不進 de
 回答 #191（案卷 #155）：主視窗與分割視窗的版面整理，加上兩個配色方向各自的暗色與亮色，共四種畫面；
 主要流程（匯入、分割、編制、重新命名、存入、發譜）在主視窗的三種排法。資料全是假的，按鈕不動任何檔案。
 
-    python src/ui/prototype_main_theme.py
+    python src/ui/prototype_main_theme.py                   # 預設開在排法四、乙′（Radix）亮色
     python src/ui/prototype_main_theme.py --theme=B-light --layout=2 --screen=split
     python src/ui/prototype_main_theme.py --theme=B-light --layout=3 --toolbar=rail
     python src/ui/prototype_main_theme.py --shots=<資料夾>    # 每種組合截一張圖後結束
@@ -16,7 +16,10 @@ PROTOTYPE（拋棄式，只留在 prototype/main-window-theme 分支，不進 de
 新的四種工具列都不放「連結為樂章」（在「此群組 ▾」與「編輯」選單），匯入合成一顆分裂按鈕。
 鍵盤左右鍵（焦點不在輸入框時）換配色，Shift 加左右鍵換排法。
 
-四種畫面共用的結構整理：
+排法四（群組導覽）與乙′（Radix）配色是對照 #155 七份參考後重做的，對照清單在 prototype_main_theme_references.md；
+排法一到三與甲、乙留著對照。
+
+排法一到三共用的結構整理：
 - 主要動作（預覽並重新命名、發譜、執行分割）用強調色；刪除此群組、移除選取、刪除檔案是一般按鈕，
   「刪除此群組」收進分頁列右上角的「此群組 ▾」，不擺在群組名稱旁。排法三的工具列按鈕一律不上色。
 - 表單排成格線：標籤一欄、欄位一欄，同列兩組時兩欄等寬。
@@ -36,10 +39,10 @@ import sys
 import tempfile
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QIcon, QAction, QActionGroup, QColor, QGuiApplication, QKeySequence, QPainter, QPalette, QPen, QPixmap
+from PySide6.QtGui import QIcon, QAction, QActionGroup, QColor, QFont, QGuiApplication, QKeySequence, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialogButtonBox, QFrame, QGridLayout,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QProgressBar, QPushButton,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QProgressBar, QPushButton,
     QRadioButton, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QStyleFactory, QTableWidget, QTableWidgetItem,
     QTabWidget, QToolBar, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
@@ -80,10 +83,38 @@ THEMES = {
         danger="#bd3a30", success="#237a4c", warning="#875c00", info="#2d5ea6",
         added="#dcf2e4", removed="#f9e0de", moved="#ebe4f5", guessed="#f7efcf",
     ),
+    # 乙′：數值直接取 Radix Colors 的色階（gray、cyan、red、green、amber、blue、violet），括號是階數。
+    # 輸入框邊框用 10 階（7、8 階不到 3:1）；亮色的強調色懸停沒有剛好的階，用 cyan11 疊 blackA2。
+    # 外框（shell）是第二層中性底，給導覽欄、選單列與底部列用，帶墨青色調，取 cyan 的 2 至 5 階。
+    "C-light": dict(
+        window="#f0f0f0", panel="#ffffff", raised="#f9f9f9", hover="#e8e8e8", alt_row="#f9f9f9",  # gray3 白 gray2 gray4 gray2
+        separator="#d9d9d9", button_border="#cecece", border="#838383",  # gray6 gray7 gray10
+        text="#202020", text_secondary="#646464", text_disabled="#8d8d8d",  # gray12 gray11 gray9
+        accent="#107d98", accent_hover="#0e7089", on_accent="#ffffff", focus="#107d98", selection="#caf1f6",  # cyan11 cyan4
+        danger="#ce2c31", success="#218358", warning="#ab6400", info="#0d74ce",  # 各色 11 階
+        added="#e6f6eb", removed="#feebec", moved="#f4f0fe", guessed="#fff7c2",  # 各色 3 階
+        shell="#f2fafb", shell_hover="#def7f9", shell_selection="#caf1f6", shell_border="#b5e9f0",  # cyan2 3 4 5
+    ),
+    "C-dark": dict(
+        window="#111111", panel="#191919", raised="#222222", hover="#2a2a2a", alt_row="#222222",  # gray1 2 3 4 3
+        separator="#3a3a3a", button_border="#484848", border="#7b7b7b",  # gray6 gray7 gray10
+        text="#eeeeee", text_secondary="#b4b4b4", text_disabled="#6e6e6e",  # gray12 gray11 gray9
+        accent="#11809c", accent_hover="#12677e", on_accent="#ffffff", focus="#23afd0", selection="#082c36",  # cyan8 7 10 3
+        danger="#ff9592", success="#3dd68c", warning="#ffca16", info="#70b8ff",  # 各色 11 階
+        added="#132d21", removed="#3b1219", moved="#291f43", guessed="#302008",  # 各色 3 階
+        shell="#101b20", shell_hover="#082c36", shell_selection="#003848", shell_border="#004558",  # cyan2 3 4 5
+    ),
 }
+# 甲、乙沒有另訂外框，用視窗底那一套
+for _t in THEMES.values():
+    _t.setdefault("shell", _t["window"])
+    _t.setdefault("shell_hover", _t["hover"])
+    _t.setdefault("shell_selection", _t["selection"])
+    _t.setdefault("shell_border", _t["separator"])
 # 正式程式另外寫死的狀態色收進用途：重複、缺少 → danger；有 → success；未同步 → warning；
 # 待指派、譜庫清單變動 → info；沒有 → text_disabled；列底的新增、移除、移動、猜的 → 四個狀態底。
-THEME_NAMES = {"A-dark": "甲 精修深藍・暗", "A-light": "甲 精修深藍・亮", "B-dark": "乙 灰加墨青・暗", "B-light": "乙 灰加墨青・亮"}
+THEME_NAMES = {"A-dark": "甲 精修深藍・暗", "A-light": "甲 精修深藍・亮", "B-dark": "乙 灰加墨青・暗", "B-light": "乙 灰加墨青・亮",
+               "C-light": "乙′ Radix・亮", "C-dark": "乙′ Radix・暗"}
 ROLE_NAMES = {
     "window": "視窗底", "panel": "面板底（清單、輸入框、分頁內容）", "raised": "凸起（按鈕、表頭、選單）", "hover": "懸停底",
     "alt_row": "交替列", "separator": "分隔線", "button_border": "按鈕邊框", "border": "輸入框邊框",
@@ -91,21 +122,25 @@ ROLE_NAMES = {
     "accent": "強調色", "accent_hover": "強調色懸停", "on_accent": "強調色上的文字", "focus": "焦點框",
     "selection": "選取底", "danger": "危險", "success": "成功", "warning": "警告", "info": "說明（待指派、清單變動）",
     "added": "狀態底：新增", "removed": "狀態底：移除", "moved": "狀態底：移動", "guessed": "狀態底：猜的",
+    "shell": "外框底（導覽欄、選單列、底部列）", "shell_hover": "外框懸停底", "shell_selection": "外框選取底",
+    "shell_border": "外框邊線",
 }
 # （前景, 底色）；文字 4.5:1，元件 3:1，停用文字照 WCAG 不設門檻、只列出來
 TEXT_PAIRS = [
     ("text", "window"), ("text", "panel"), ("text", "raised"), ("text", "hover"), ("text", "alt_row"),
     ("text", "selection"), ("text_secondary", "window"), ("text_secondary", "panel"), ("text_secondary", "raised"),
     ("text_secondary", "alt_row"), ("on_accent", "accent"), ("on_accent", "accent_hover"),
-    ("danger", "window"), ("danger", "panel"), ("success", "window"), ("success", "panel"),
-    ("warning", "window"), ("warning", "panel"), ("info", "window"), ("info", "panel"),
+    ("danger", "panel"), ("success", "panel"), ("warning", "panel"), ("info", "panel"),
+    ("text", "shell"), ("text_secondary", "shell"), ("text", "shell_hover"), ("text", "shell_selection"),
     ("text", "added"), ("text", "removed"), ("text", "moved"), ("text", "guessed"),
 ]
 # 勾選框的邊框一律用 border，落在各種列底上；勾選狀態靠強調色上的白勾（同「強調色上的文字」那組）。
 # 主要按鈕的焦點框也用強調色上的白色，所以同樣看那組。單選鈕的外圈是強調色，落在面板底與視窗底。
 UI_PAIRS = [("border", bg) for bg in ("panel", "window", "alt_row", "selection", "added", "removed", "moved", "guessed")]
-UI_PAIRS += [("focus", "panel"), ("focus", "window"), ("accent", "panel"), ("accent", "window")]
-INFO_PAIRS = [("text_disabled", "panel"), ("text_disabled", "window"), ("separator", "panel"), ("button_border", "raised"),
+UI_PAIRS += [("focus", "panel"), ("focus", "window"), ("focus", "shell"), ("accent", "panel"), ("accent", "window")]
+# 狀態色文字只放在面板底：Radix 11 階的綠、琥珀、藍在亮色的視窗底（gray3）上不到 4.5:1
+INFO_PAIRS = [("danger", "window"), ("success", "window"), ("warning", "window"), ("info", "window"),
+              ("text_disabled", "panel"), ("text_disabled", "window"), ("separator", "panel"), ("button_border", "raised"),
               ("selection", "panel")]
 
 SECTION_COLORS = ("#3B82F6", "#10B981", "#F59E0B", "#EF4444", "#8B5CF6", "#EC4899", "#06B6D4", "#F97316")
@@ -187,7 +222,6 @@ def action_icon(key, t, folder):
 def build_qss(t, folder):
     check, arrow = _icons(t, folder)
     return f"""
-* {{ font-size: 14px; }}
 QMainWindow, QDialog, #screen {{ background: {t['window']}; }}
 QLabel {{ color: {t['text']}; padding: 0; }}
 QLabel[role="title"] {{ font-size: 20px; font-weight: 600; }}
@@ -254,8 +288,8 @@ QPushButton[kind="primary"]:focus {{ border: 2px solid {t['on_accent']}; }}
 QPushButton[kind="primary"]:disabled, QPushButton[kind="step"][primary="true"]:disabled {{
     background: {t['window']}; color: {t['text_disabled']}; border-color: {t['separator']};
 }}
-QPushButton[btnSize="large"] {{ padding: 6px 24px; }}
-QPushButton[btnSize="large"]:focus {{ padding: 5px 23px; }}
+QPushButton[btnSize="large"] {{ padding: 4px 16px; }}
+QPushButton[btnSize="large"]:focus {{ padding: 3px 15px; }}
 QPushButton[btnSize="small"] {{ padding: 1px 8px; min-height: 20px; font-size: 12px; }}
 QPushButton[btnSize="small"]:focus {{ padding: 0 7px; }}
 QPushButton[kind="step"] {{ background: transparent; border: 1px solid transparent; text-align: left; padding: 4px 12px; }}
@@ -305,10 +339,10 @@ QHeaderView::section {{
 }}
 
 QCheckBox, QRadioButton {{ color: {t['text']}; spacing: 8px; }}
-QCheckBox::indicator, QRadioButton::indicator, QTableView::indicator {{ width: 16px; height: 16px; border: 1px solid {t['border']}; background: {t['panel']}; }}
-QCheckBox::indicator, QTableView::indicator {{ border-radius: 4px; }}
+QCheckBox::indicator, QRadioButton::indicator, QTableView::indicator, QListView::indicator {{ width: 16px; height: 16px; border: 1px solid {t['border']}; background: {t['panel']}; }}
+QCheckBox::indicator, QTableView::indicator, QListView::indicator {{ border-radius: 4px; }}
 QRadioButton::indicator {{ border-radius: 9px; }}
-QCheckBox::indicator:checked, QTableView::indicator:checked {{ background: {t['accent']}; image: url("{check}"); }}
+QCheckBox::indicator:checked, QTableView::indicator:checked, QListView::indicator:checked {{ background: {t['accent']}; image: url("{check}"); }}
 QRadioButton::indicator:checked {{ background: {t['on_accent']}; border: 5px solid {t['accent']}; width: 8px; height: 8px; }}
 QCheckBox:disabled, QRadioButton:disabled {{ color: {t['text_disabled']}; }}
 
@@ -325,6 +359,41 @@ QSplitter::handle {{ background: {t['window']}; }}
 QSplitter::handle:hover {{ background: {t['separator']}; }}
 QFrame[role="rule"] {{ background: {t['separator']}; max-height: 1px; min-height: 1px; border: none; }}
 QFrame[role="card"] {{ background: {t['panel']}; border: 1px solid {t['separator']}; border-radius: 4px; }}
+
+/* 排法四：外框（選單列、導覽欄、底部列）與內容區 */
+QMenuBar#shellMenu {{ background: {t['shell']}; border-bottom: 1px solid {t['shell_border']}; }}
+QMenuBar#shellMenu::item:selected {{ background: {t['shell_hover']}; }}
+#nav {{ background: {t['shell']}; border-right: 1px solid {t['shell_border']}; }}
+#nav QTreeWidget {{ background: transparent; border: none; }}
+#nav QTreeWidget::item {{ padding: 4px 4px; }}
+#nav QTreeWidget::item:hover {{ background: {t['shell_hover']}; }}
+#nav QTreeWidget::item:selected {{ background: {t['shell_selection']}; color: {t['text']}; }}
+#nav QPushButton, #footer QPushButton, #nav QToolButton#more {{ background: transparent; }}
+#nav QPushButton:hover, #footer QPushButton:hover {{ background: {t['shell_hover']}; }}
+#nav QPushButton:disabled, #footer QPushButton:disabled {{ background: transparent; }}
+#footer QPushButton[kind="primary"] {{ background: {t['accent']}; }}
+#footer QPushButton[kind="primary"]:hover {{ background: {t['accent_hover']}; }}
+#footer QPushButton[kind="primary"]:disabled {{ background: transparent; }}
+#footer {{ background: {t['shell']}; border-top: 1px solid {t['shell_border']}; }}
+#footer QLineEdit, #footer QComboBox {{ background: {t['panel']}; }}
+#content {{ background: {t['panel']}; }}
+#content QLineEdit:disabled {{ background: {t['panel']}; }}
+QLabel[role="label"] {{ color: {t['text_secondary']}; }}
+QLabel[role="flow"] {{ color: {t['text_secondary']}; padding: 0 2px; }}
+QTableWidget#parts::item {{ padding: 0 8px; }}
+QTableWidget#parts {{ border: none; border-top: 1px solid {t['separator']}; border-bottom: 1px solid {t['separator']}; border-radius: 0; }}
+QListWidget#inbox {{ border: none; border-top: 1px solid {t['separator']}; border-bottom: 1px solid {t['separator']}; border-radius: 0; }}
+QToolButton#fold {{ border: none; background: transparent; color: {t['text_secondary']}; padding: 0; }}
+QToolButton#tile {{
+    background: transparent; border: 2px solid transparent; border-radius: 4px; padding: 4px; color: {t['text_secondary']}; font-size: 12px;
+}}
+QToolButton#tile:hover {{ background: {t['hover']}; }}
+QToolButton#tile:focus {{ border-color: {t['focus']}; }}
+QToolButton#tile[band="1"] {{ background: {t['alt_row']}; }}
+QToolButton#tile:checked {{ border-color: {t['accent']}; color: {t['text']}; font-weight: 600; }}
+QLabel[role="badge"] {{
+    background: {t['hover']}; color: {t['text']}; border-radius: 4px; padding: 0 6px; font-size: 12px; font-weight: 600;
+}}
 
 #protoBar {{ background: {PROTO_BG}; }}
 #protoBar QLabel {{ color: {PROTO_FG}; font-weight: 600; font-size: 12px; padding: 0 4px; }}
@@ -1148,11 +1217,494 @@ class ContrastScreen(QWidget):
         lay.addWidget(table, stretch=1)
 
 
+# --- 排法四：群組導覽 -------------------------------------------------------
+# 依 #155 的參考整理（對照清單見同資料夾的 prototype_main_theme_references.md）：
+# - 不要全域工具列：動作放在它作用的資料旁邊（匯入與新增群組在導覽欄、檔案動作在分譜表上方）。
+# - 群組改成左側導覽：未分組當收件匣，樂章縮排在曲目下，每列帶狀態；一場 8 到 15 首不會擠爆分頁。
+# - 編制表與檔案清單合成一張「分譜」表，照總譜的系統順序分段（吹管、彈撥、拉弦），右欄直接預覽新檔名。
+# - 底部照流程排：預覽並重新命名 › 存入譜庫 › 發譜，只有下一步是強調色。
+# - 外框（選單列、導覽欄、底部列）用帶墨青色調的第二層中性底，內容區是面板底。
+
+NAV_GROUPS = [
+    (PIECE, "11/11", []),
+    ("茉莉花", "缺 2", []),
+    ("長城隨想", "", [("第三樂章 豫北敘事曲", "12/12"), ("第四樂章 烽火操", "22/23")]),
+]
+FAMILY_ORDER = ["吹管", "彈撥", "拉弦"]
+
+
+def tabular(font):
+    """數字等寬，人數、頁碼、份數上下對齊"""
+    font.setFeature(QFont.Tag("tnum"), 1)
+    return font
+
+
+class NavMainScreen(MainScreen):
+    """排法四：左側群組導覽、中間合併的分譜表、底部依流程排的動作"""
+
+    def __init__(self, proto, theme, new_project, busy):
+        QMainWindow.__init__(self)
+        self.setWindowFlags(Qt.Widget)
+        self.proto, self.layout_key, self.t, self.new_project, self.busy = proto, "4", THEMES[theme], new_project, busy
+        self.toolbar = None
+        self._build_menus()
+        self.menuBar().setObjectName("shellMenu")
+        central = QWidget()
+        central.setObjectName("screen")
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self._inbox_page())
+        self.pages.addWidget(self._group_page4())
+        content = QWidget()
+        content.setObjectName("content")
+        content.setAttribute(Qt.WA_StyledBackground, True)
+        cl = QVBoxLayout(content)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.addWidget(self.pages)
+        body.addWidget(self._nav())
+        body.addWidget(content, stretch=1)
+        root.addLayout(body, stretch=1)
+        root.addWidget(self._footer())
+        self.pages.setCurrentIndex(0 if new_project else 1)
+
+    def _nav(self):
+        nav = QWidget()
+        nav.setObjectName("nav")
+        nav.setAttribute(Qt.WA_StyledBackground, True)
+        nav.setFixedWidth(288)
+        lay = QVBoxLayout(nav)
+        lay.setContentsMargins(12, 16, 12, 12)
+        lay.setSpacing(8)
+        lay.addWidget(label("2026 秋季公演", "heading"))
+        lay.addWidget(label("還沒有群組" if self.new_project else "4 首・未分組 5 份", "caption"))
+        imp = self._tool("import_files", "匯入", seg="only", menu=self._import_menu(nav))
+        add = self._tool("add_group", "+ 新增群組", seg="only")
+        lay.addLayout(hbox(imp, add, "stretch"))
+        lay.addSpacing(8)
+        tree = QTreeWidget()
+        tree.setHeaderHidden(True)
+        tree.setColumnCount(2)
+        tree.setIndentation(16)
+        tree.header().setStretchLastSection(False)
+        tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        tree.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        tree.setFocusPolicy(Qt.StrongFocus)
+        secondary = QColor(self.t["text_secondary"])
+
+        def row(parent, name, state, page):
+            it = QTreeWidgetItem(parent, [name, state])
+            it.setToolTip(0, name)
+            it.setData(0, Qt.UserRole, page)
+            it.setForeground(1, secondary)
+            it.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+            it.setFont(1, tabular(QFont(tree.font())))
+            if state.startswith("缺"):
+                f = QFont(it.font(1))
+                f.setWeight(QFont.DemiBold)
+                it.setFont(1, f)
+                it.setForeground(1, QColor(self.t["text"]))
+            return it
+        inbox = row(tree, "未分組", str(len(UNGROUPED)), 0)
+        heading = QTreeWidgetItem(tree, ["曲目"])
+        heading.setFlags(Qt.NoItemFlags)
+        heading.setForeground(0, secondary)
+        small = QFont(tree.font())
+        small.setPixelSize(12)
+        heading.setFont(0, small)
+        current = inbox
+        if not self.new_project:
+            for name, state, children in NAV_GROUPS:
+                it = row(tree, name, state, 1)
+                if name == PIECE:
+                    current = it
+                for child, child_state in children:
+                    row(it, child, child_state, 1)
+                it.setExpanded(True)
+        tree.setCurrentItem(current)
+        tree.currentItemChanged.connect(lambda cur, _prev: cur and self.pages.setCurrentIndex(cur.data(0, Qt.UserRole) or 0))
+        lay.addWidget(tree, stretch=1)
+        hint = label("從檔案總管拖檔案進來：放在曲目上加進那一首，其他地方加進未分組。", "caption")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        return nav
+
+    def _page(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(24, 20, 24, 16)
+        lay.setSpacing(12)
+        w.setEnabled(not self.busy)
+        return w, lay
+
+    def _inbox_page(self):
+        w, lay = self._page()
+        lay.addLayout(hbox(label("未分組", "title"), label(f"{len(UNGROUPED)} 份還沒放進曲目", "secondary"), "stretch"))
+        if self.new_project:
+            lay.addSpacing(8)
+            lay.addWidget(label("先建立群組並選取", "heading"))
+            hint = label("勾選要放進同一首的檔案，按「以選取的建立群組」；編制表跟著群組。", "secondary")
+            hint.setWordWrap(True)
+            lay.addWidget(hint)
+        lay.addLayout(hbox(QCheckBox("全選"), "stretch", button("移到曲目…"),
+                           button("以選取的建立群組", "primary" if self.new_project else None)))
+        lst = QListWidget()
+        lst.setObjectName("inbox")
+        lst.setAlternatingRowColors(True)
+        for i, name in enumerate(UNGROUPED):
+            it = QListWidgetItem(name)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if self.new_project and i < 4 else Qt.Unchecked)
+            lst.addItem(it)
+        lay.addWidget(lst, stretch=1)
+        return w
+
+    def _group_page4(self):
+        w, lay = self._page()
+        lay.addLayout(hbox(label(PIECE, "title"), "stretch", self._group_menu()))
+        fold = QToolButton()
+        fold.setObjectName("fold")
+        fold.setCheckable(True)
+        summary = "秦鵬章 編・絲竹・6 分 30 秒・譜庫：春江花月夜 › 秦鵬章 編"
+        fold.setText("▸ " + summary)
+        lay.addWidget(fold)
+        form = QWidget()
+        grid = QGridLayout(form)
+        grid.setContentsMargins(0, 4, 0, 8)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+
+        def pair(r, c, text, field):
+            lab = label(text, "label")
+            if isinstance(field, QWidget):
+                lab.setBuddy(field)
+                grid.addWidget(field, r, c + 1)
+            else:
+                grid.addLayout(field, r, c + 1)
+            grid.addWidget(lab, r, c)
+        name = QLineEdit(PIECE)
+        piece = QLineEdit(PIECE)
+        pair(0, 0, "群組名稱", name)
+        pair(0, 2, "曲名", hbox(piece, button("自動偵測")))
+        pair(1, 0, "作曲家", QLineEdit("秦鵬章 編"))
+        pair(1, 2, "曲種", QLineEdit("絲竹"))
+        num, mv = QLineEdit(), QLineEdit()
+        num.setFixedWidth(64)
+        pair(2, 0, "樂章編號", hbox(num, label("樂章名稱", "label"), mv))
+        mm, ss = QLineEdit("6"), QLineEdit("30")
+        for f in (mm, ss):
+            f.setFixedWidth(48)
+            f.setAlignment(Qt.AlignRight)
+        pair(2, 2, "時長", hbox(mm, label("分"), ss, label("秒"), "stretch"))
+        pair(3, 0, "總譜", hbox(label(f"{PIECE}_總譜.pdf"), "stretch", button("從清單指定"), button("清除")))
+        pair(3, 2, "總譜命名為", QLineEdit("總譜"))
+        pair(4, 0, "譜庫", hbox(label("春江花月夜 › 秦鵬章 編"), "stretch", button("改連…")))
+        form.setVisible(False)
+
+        def toggle(on):
+            form.setVisible(on)
+            fold.setText(("▾ 曲目資訊" if on else "▸ " + summary))
+        fold.toggled.connect(toggle)
+        self.fold = fold
+        lay.addWidget(form)
+        lay.addWidget(label("譜庫的聲部清單變了，變動寫在聲部名稱後。", "info"))
+        instruments = QToolButton()
+        instruments.setObjectName("more")
+        instruments.setText("樂器表")
+        instruments.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(instruments)
+        preset = menu.addMenu("載入預設樂器表")
+        for p in ("國樂團（標準）", "國樂團（小編制）", "絲竹室內樂"):
+            preset.addAction(p)
+        copy = menu.addMenu("從其他曲目複製")
+        copy.addAction("茉莉花")
+        menu.addAction("從檔名擷取聲部")
+        menu.addSeparator()
+        menu.addAction("匯出樂器表…")
+        instruments.setMenu(menu)
+        lay.addLayout(hbox(label("分譜", "heading"), label("11 份・聲部與檔案相符", "secondary"), "stretch",
+                           button("加入檔案…"), button("分割 PDF…", tip=tip("split")), button("旋轉 PDF…", tip=tip("rotate")),
+                           instruments))
+        lay.addWidget(self._parts_table(), stretch=1)
+        entry = QLineEdit()
+        entry.setPlaceholderText("新增聲部：輸入名稱後按 Enter")
+        entry.setFixedWidth(280)
+        lay.addLayout(hbox(entry, "stretch", label("已選：曲笛", "secondary"), button("移到未分組"), button("刪除檔案…")))
+        custom = QCheckBox("這一首用自己的命名格式")
+        fmt = QLineEdit("{序號}-{曲名}-{樂器}.pdf")
+        fmt.setEnabled(False)
+        custom.toggled.connect(fmt.setEnabled)
+        lay.addLayout(hbox(custom, fmt))
+        return w
+
+    def _parts_table(self):
+        rows = [("section", "總譜"), ("score", None)]
+        for family in FAMILY_ORDER:
+            rows.append(("section", family))
+            rows += [("voice", v) for v in VOICES if v[4] == family]
+        table = QTableWidget(len(rows), 5)
+        table.setObjectName("parts")
+        table.setHorizontalHeaderLabels(["本專案有", "聲部", "人數", "檔案", "重新命名後"])
+        table.verticalHeader().setVisible(False)
+        table.setShowGrid(False)
+        table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        h = table.horizontalHeader()
+        for c in range(5):
+            h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(3, QHeaderView.Stretch)
+        secondary = QColor(self.t["text_secondary"])
+        number = tabular(QFont(table.font()))
+        n = 0
+        select = 0
+        for r, (kind, data) in enumerate(rows):
+            if kind == "section":
+                it = QTableWidgetItem(data)
+                f = QFont(table.font())
+                f.setPixelSize(12)
+                f.setWeight(QFont.DemiBold)
+                it.setFont(f)
+                it.setForeground(secondary)
+                it.setFlags(Qt.NoItemFlags)
+                table.setItem(r, 0, it)
+                table.setSpan(r, 0, 1, 5)
+                table.setRowHeight(r, 40 if r else 32)
+                it.setTextAlignment(Qt.AlignLeft | Qt.AlignBottom)
+                continue
+            table.setRowHeight(r, 32)
+            if kind == "score":
+                cells = [QTableWidgetItem(), QTableWidgetItem("總譜"), QTableWidgetItem("—"),
+                         QTableWidgetItem(f"{PIECE}_總譜.pdf"), QTableWidgetItem(f"00-{PIECE}-總譜.pdf")]
+                cells[0].setCheckState(Qt.Checked)
+                status = None
+            else:
+                name, lo, hi, plus, _family, status = data
+                n += 1
+                count = lo if lo == hi else f"{lo}–{hi}"
+                file_ = "—" if status == "removed" else f"{PIECE}_{name.replace(' ', '')}.pdf"
+                after = "" if status == "removed" else f"{n:02d}-{PIECE}-{name.replace(' ', '')}.pdf"
+                cells = [QTableWidgetItem(), QTableWidgetItem(name + STATUS_TEXT.get(status, "")),
+                         QTableWidgetItem(count + (" 以上" if plus else "")), QTableWidgetItem(file_), QTableWidgetItem(after)]
+                cells[0].setCheckState(Qt.Unchecked if status == "removed" else Qt.Checked)
+                if name == "曲笛":
+                    select = r
+            cells[2].setFont(number)
+            cells[2].setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            cells[4].setForeground(secondary)
+            for c, item in enumerate(cells):
+                if status:
+                    item.setBackground(QColor(self.t[status]))
+                table.setItem(r, c, item)
+        table.selectRow(select)
+        return table
+
+    def _footer(self):
+        foot = QWidget()
+        foot.setObjectName("footer")
+        foot.setAttribute(Qt.WA_StyledBackground, True)
+        lay = QVBoxLayout(foot)
+        lay.setContentsMargins(24, 12, 24, 12)
+        lay.setSpacing(12)
+        combo = QComboBox()
+        combo.addItems(["國樂團", "管弦樂團", "管樂團"])
+        fmt = QLineEdit("{序號}-{曲名}-{樂器}.pdf")
+        fmt.setToolTip("用「/」分段時會建立子資料夾")
+        a, b = label("樂團類型", "label"), label("命名格式", "label")
+        a.setBuddy(combo)
+        b.setBuddy(fmt)
+        lay.addLayout(hbox(a, combo, 16, b, fmt, button("插入變數…")))
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.status = label("已載入「2026 秋季公演」", "secondary")
+        row.addWidget(self.status, stretch=1)
+        if self.busy:
+            row.addWidget(label("壓縮中 4／11", "secondary"))
+            bar = QProgressBar()
+            bar.setRange(0, 11)
+            bar.setValue(4)
+            bar.setTextVisible(False)
+            bar.setFixedWidth(160)
+            row.addWidget(bar)
+            row.addWidget(button("停止"))
+            row.addSpacing(16)
+        ren = button("預覽並重新命名…", "primary", tip=tip("rename"))
+        ren.setEnabled(not self.busy and not self.new_project)
+        ren.clicked.connect(lambda: self.say("原型：開啟預覽"))
+        row.addWidget(ren)
+        for k in ("deposit", "publish"):
+            row.addWidget(label("›", "flow"))
+            b_ = button(plain(k) + "…", tip=tip(k))
+            b_.setEnabled(not self.busy and not self.new_project)
+            b_.clicked.connect(lambda _=False, kk=k: self.noop(kk))
+            row.addWidget(b_)
+        lay.addLayout(row)
+        return foot
+
+
+class FlowSplitScreen(QWidget):
+    """排法四的分割視窗：頁面連續排、分割點是可勾選的縮圖、段落用編號不用顏色"""
+
+    PAGES = 18
+
+    def __init__(self, theme):
+        super().__init__()
+        self.setObjectName("screen")
+        self.t = THEMES[theme]
+        self.starts = {0, 3, 6, 9, 11, 14}
+        self.names = ["梆笛", "曲笛", "笙", "揚琴", "琵琶", "中阮", "二胡 I", "二胡 II"]
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 20, 24, 16)
+        root.setSpacing(12)
+        root.addWidget(label("分割 PDF", "title"))
+        group, file_ = QComboBox(), QComboBox()
+        group.addItems([PIECE, "未分組", "茉莉花"])
+        file_.addItems([f"{PIECE}_分譜合訂.pdf", f"{PIECE}_總譜.pdf"])
+        g, f = label("群組", "label"), label("檔案", "label")
+        g.setBuddy(group)
+        f.setBuddy(file_)
+        root.addLayout(hbox(g, group, 16, f, file_, label(f"共 {self.PAGES} 頁", "secondary"), "stretch"))
+        splitter = QSplitter(Qt.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(16)
+        self.thumbs = QScrollArea()
+        self.thumbs.setWidgetResizable(True)
+        self.thumbs.setMinimumWidth(480)
+        splitter.addWidget(self.thumbs)
+        right = QWidget()
+        right.setMinimumWidth(320)
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(8)
+        clear = button("全部清除…", size="small")
+        clear.setToolTip("清除所有分割點（會先確認）")
+        clear.clicked.connect(self._clear)
+        rl.addLayout(hbox(label("分譜", "heading"), "stretch", clear))
+        hint = label("點縮圖或按空白鍵設分割點，雙擊放大。", "caption")
+        hint.setWordWrap(True)
+        rl.addWidget(hint)
+        self.assign = QScrollArea()
+        self.assign.setWidgetResizable(True)
+        rl.addWidget(self.assign, stretch=1)
+        rl.addWidget(rule())
+        rl.addWidget(label("輸出到", "heading"))
+        ws, custom = QRadioButton("工作區"), QRadioButton("指定資料夾")
+        ws.setChecked(True)
+        rl.addWidget(ws)
+        path = label(f"~/泠靈/工作區/2026 秋季公演/{PIECE}", "caption")
+        path.setContentsMargins(24, 0, 0, 0)
+        path.setWordWrap(True)
+        rl.addWidget(path)
+        rl.addWidget(custom)
+        folder = label("還沒選，存到合訂譜所在的資料夾：~/社團/2026 秋季公演/掃描檔/春江花月夜", "caption")
+        folder.setWordWrap(True)
+        folder.setContentsMargins(24, 0, 0, 0)
+        rl.addWidget(folder)
+        browse = button("選擇資料夾…")
+        browse.setEnabled(False)
+        custom.toggled.connect(browse.setEnabled)
+        rl.addLayout(hbox(24, browse, "stretch"))
+        splitter.addWidget(right)
+        splitter.setStretchFactor(0, 1)
+        splitter.setSizes([780, 340])
+        root.addWidget(splitter, stretch=1)
+        box = QDialogButtonBox()
+        box.setContentsMargins(0, 0, 0, 0)
+        cancel = box.addButton(QDialogButtonBox.Cancel)
+        cancel.setText("取消")
+        cancel.setIcon(QIcon())
+        run = box.addButton("執行分割", QDialogButtonBox.AcceptRole)
+        run.setProperty("kind", "primary")
+        root.addWidget(box)
+        self._render()
+
+    def _sections(self):
+        s = sorted(self.starts)
+        return [(a, (s[i + 1] if i + 1 < len(s) else self.PAGES) - 1) for i, a in enumerate(s)]
+
+    def _clear(self):
+        self.starts = {0}
+        self._render()
+
+    def _toggle(self, page):
+        if page:
+            self.starts ^= {page}
+            self._render()
+
+    def _pixmap(self):
+        dpr = self.devicePixelRatioF()
+        pm = QPixmap(QSize(96, 132) * dpr)
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(QColor("#ffffff"))
+        p = QPainter(pm)
+        p.setPen(QPen(QColor("#9aa0a8"), 1))
+        for sys_ in range(4):
+            y0 = 20 + sys_ * 28
+            for line in range(5):
+                p.drawLine(QPointF(10, y0 + line * 3), QPointF(86, y0 + line * 3))
+        p.setPen(QPen(QColor(self.t["separator"]), 1))
+        p.drawRect(QRectF(0.5, 0.5, 95, 131))
+        p.end()
+        return QIcon(pm)
+
+    def _render(self):
+        holder = QWidget()
+        grid = QGridLayout(holder)
+        grid.setContentsMargins(0, 0, 8, 0)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(8)
+        icon = self._pixmap()
+        sections = self._sections()
+        for i, (a, b) in enumerate(sections):
+            name = self.names[i] if i < len(self.names) else f"分譜 {i + 1}"
+            for pg in range(a, b + 1):
+                tile = QToolButton()
+                tile.setObjectName("tile")
+                tile.setIcon(icon)
+                tile.setIconSize(QSize(96, 132))
+                tile.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+                tile.setText(f"{i + 1} {name}" if pg == a else f"第 {pg + 1} 頁")
+                tile.setToolTip(f"第 {pg + 1} 頁")
+                tile.setCheckable(True)
+                tile.setChecked(pg == a)
+                tile.setFocusPolicy(Qt.StrongFocus)
+                tile.setProperty("band", str(i % 2))
+                tile.clicked.connect(lambda _=False, p=pg: self._toggle(p))
+                grid.addWidget(tile, pg // 6, pg % 6)
+        grid.setColumnStretch(6, 1)
+        grid.setRowStretch(self.PAGES // 6 + 1, 1)
+        self.thumbs.setWidget(holder)
+        rows = QWidget()
+        rl = QGridLayout(rows)
+        rl.setContentsMargins(0, 0, 8, 0)
+        rl.setHorizontalSpacing(8)
+        rl.setVerticalSpacing(8)
+        for i, (a, b) in enumerate(sections):
+            badge = label(str(i + 1), "badge")
+            badge.setAlignment(Qt.AlignCenter)
+            badge.setFixedWidth(24)
+            entry = QLineEdit(self.names[i] if i < len(self.names) else "")
+            entry.setPlaceholderText("分譜名稱")
+            pages = label(f"{a + 1}–{b + 1} 頁", "caption")
+            pages.setFont(tabular(QFont(pages.font())))
+            rl.addWidget(badge, i, 0)
+            rl.addWidget(entry, i, 1)
+            rl.addWidget(pages, i, 2)
+        rl.setColumnStretch(1, 1)
+        rl.setRowStretch(len(sections), 1)
+        self.assign.setWidget(rows)
+
+
 # --- 原型外框與切換列 -------------------------------------------------------
 
 class Proto(QWidget):
     SCREENS = [("main", "主視窗"), ("split", "分割視窗"), ("contrast", "對比表")]
-    LAYOUTS = [("1", "一 底部按鈕"), ("2", "二 流程列"), ("3", "三 工具列")]
+    LAYOUTS = [("4", "四 群組導覽"), ("1", "一 底部按鈕"), ("2", "二 流程列"), ("3", "三 工具列")]
     TOOLBARS = [("plain", "原版"), ("seg", "分組按鈕"), ("icon", "圖示加文字"), ("rail", "左側直欄"), ("none", "不要工具列")]
 
     def __init__(self, app, theme, layout, screen, toolbar="seg"):
@@ -1203,13 +1755,13 @@ class Proto(QWidget):
         self.screen_btns = self._choice(lay, self.SCREENS, self.screen, self.set_screen)
         lay.addWidget(QLabel("　配色"))
         self.theme_btns = self._choice(lay, [(k, THEME_NAMES[k]) for k in THEMES], self.theme, self.set_theme)
-        lay.addWidget(QLabel("　排法"))
-        self.layout_btns = self._choice(lay, self.LAYOUTS, self.layout_key, self.set_layout)
         lay.addStretch(1)
         lay = QHBoxLayout()
         lay.setSpacing(4)
         rows.addLayout(lay)
-        lay.addWidget(QLabel("排法三的工具列"))
+        lay.addWidget(QLabel("排法"))
+        self.layout_btns = self._choice(lay, self.LAYOUTS, self.layout_key, self.set_layout)
+        lay.addWidget(QLabel("　排法三的工具列"))
         self.toolbar_btns = self._choice(lay, self.TOOLBARS, self.toolbar, self.set_toolbar)
         lay.addStretch(1)
         for text, attr in (("模擬：新專案", "new_project"), ("模擬：背景工作中", "busy")):
@@ -1256,15 +1808,19 @@ class Proto(QWidget):
             b.setChecked(key == self.theme)
         for key, b in self.layout_btns.items():
             b.setChecked(key == self.layout_key)
-            b.setEnabled(self.screen == "main")
+            b.setEnabled(self.screen in ("main", "split"))
         for key, b in self.toolbar_btns.items():
             b.setChecked(key == self.toolbar)
             b.setEnabled(self.screen == "main" and self.layout_key == "3")
         if self.content is not None:
             self.holder.removeWidget(self.content)
             self.content.deleteLater()
-        if self.screen == "main":
+        if self.screen == "main" and self.layout_key == "4":
+            self.content = NavMainScreen(self, self.theme, self.new_project, self.busy)
+        elif self.screen == "main":
             self.content = MainScreen(self, self.layout_key, self.theme, self.new_project, self.busy)
+        elif self.screen == "split" and self.layout_key == "4":
+            self.content = FlowSplitScreen(self.theme)
         elif self.screen == "split":
             self.content = SplitScreen(self.theme)
         else:
@@ -1305,9 +1861,10 @@ def shots(proto, folder):
         for toolbar, _ in Proto.TOOLBARS:
             plan.append((f"main_{theme}_3{toolbar}", dict(screen="main", theme=theme, layout_key="3", toolbar=toolbar,
                                                           new_project=False, busy=False)))
-        plan.append((f"main_{theme}_empty", dict(screen="main", theme=theme, layout_key="1", new_project=True, busy=False)))
-        plan.append((f"main_{theme}_busy", dict(screen="main", theme=theme, layout_key="1", new_project=False, busy=True)))
-        plan.append((f"split_{theme}", dict(screen="split", theme=theme)))
+        for layout in ("1", "4"):
+            plan.append((f"main_{theme}_{layout}empty", dict(screen="main", theme=theme, layout_key=layout, new_project=True, busy=False)))
+            plan.append((f"main_{theme}_{layout}busy", dict(screen="main", theme=theme, layout_key=layout, new_project=False, busy=True)))
+            plan.append((f"split_{theme}_{layout}", dict(screen="split", theme=theme, layout_key=layout, new_project=False, busy=False)))
         plan.append((f"contrast_{theme}", dict(screen="contrast", theme=theme)))
 
     def step(i=0):
@@ -1324,8 +1881,8 @@ def shots(proto, folder):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--theme", default="A-dark", choices=list(THEMES))
-    parser.add_argument("--layout", default="1", choices=["1", "2", "3"])
+    parser.add_argument("--theme", default="C-light", choices=list(THEMES))
+    parser.add_argument("--layout", default="4", choices=["1", "2", "3", "4"])
     parser.add_argument("--screen", default="main", choices=["main", "split", "contrast"])
     parser.add_argument("--toolbar", default="seg", choices=[k for k, _ in Proto.TOOLBARS])
     parser.add_argument("--shots")
@@ -1336,6 +1893,9 @@ def main():
         return
     app = QApplication(sys.argv)
     app.setStyle(QStyleFactory.create("Fusion"))
+    font = app.font()
+    font.setPixelSize(14)
+    app.setFont(font)
     proto = Proto(app, args.theme, args.layout, args.screen, args.toolbar)
     keys = ArrowKeys(proto)
     app.installEventFilter(keys)
