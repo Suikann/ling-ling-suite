@@ -26,6 +26,9 @@ from ui.app.icons import icon, pixmap
 # 畫面上的一段文字：介面文字是 Phrase，換語言時重寫；曲名這類資料是字串
 Words = Union[str, Phrase]
 
+# Qt 替選單算的寬度跟字剛好一樣寬，有的字型還少一兩點，多留一些
+_SPARE = QSize(4, 0)
+
 
 class _Worded:
     """寫著字的元件共用：切換介面語言時自己重寫"""
@@ -181,6 +184,14 @@ class Choice(_Pressable, QComboBox):
             self.setAccessibleName(written(self._name))
             for index, (_value, words) in enumerate(self._options):
                 self.setItemText(index, written(words))
+
+    def sizeHint(self) -> QSize:
+        """放得下最長的那一項"""
+        return super().sizeHint() + _SPARE
+
+    def minimumSizeHint(self) -> QSize:
+        """同 sizeHint：字不截短"""
+        return super().minimumSizeHint() + _SPARE
 
     def wheelEvent(self, event):
         """滾輪留給整頁捲動，經過時不會改到值"""

@@ -26,6 +26,8 @@ WIDTHS = range(900, 1401, 20)
 HEIGHT = 700
 # 差不到這麼多的兩條邊，看起來是沒對齊，不是刻意錯開；同一種欄位、卡片不管差多少都要齊
 NEAR = 12
+# 量之前先等這麼久（毫秒）：選單的項目變動後 20 毫秒，Qt 會先把它縮成自己的寬度，再由版面撐回來
+_SETTLING = 60
 _SAME_WIDTH = (Card, QComboBox, QLineEdit, QAbstractItemView)
 # 上下兩顆按鈕隔不到這麼多，看起來是疊在一起的
 STACKED = 24
@@ -61,6 +63,7 @@ def layout_problems(page: QWidget, widths: Iterable[int] = WIDTHS) -> List[str]:
         問題的清單，每一項寫出寬度、哪一個元件、怎麼了；沒有問題時是空的
     """
     window, found = page.window(), []
+    QTest.qWait(_SETTLING)
     for width in widths:
         window.resize(width, HEIGHT)
         QApplication.processEvents()

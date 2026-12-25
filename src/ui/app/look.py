@@ -191,9 +191,9 @@ def stylesheet(c: Colors) -> str:
 
     QComboBox {{ background: {c.field}; color: {c.text}; border: {FOCUS_WIDTH}px solid {c.field};
         border-radius: {CONTROL_RADIUS}px; padding: 0 {INSET - FOCUS_WIDTH}px; min-height: {inner}px; max-height: {inner}px; }}
-    QComboBox {{ combobox-popup: 0; padding-right: {ICON + INSET}px; }}
+    QComboBox {{ combobox-popup: 0; padding-right: {INSET}px; }}
     QComboBox:hover {{ background: {c.hover}; border-color: {c.hover}; }}
-    QComboBox::drop-down {{ border: none; width: {ICON + INSET}px; }}
+    QComboBox::drop-down {{ border: none; width: {ICON}px; }}
     QComboBox::down-arrow {{ image: none; }}
     QComboBox QAbstractItemView {{ background: {c.base}; color: {c.text}; border: 1px solid {c.button}; outline: none;
         padding: 4px; selection-background-color: {c.selected}; selection-color: {c.on_selected}; }}

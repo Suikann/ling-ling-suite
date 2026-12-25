@@ -592,7 +592,7 @@ class TestMessages(AppWindowTestCase):
     def test_a_notice_too_long_for_the_window_can_be_read_in_full(self):
         window = self.open_window()
         window.resize(900, 600)
-        words = "「神遊浯州醉金城與薰風的聯合公演」" * 4 + "演完了"
+        words = "「神遊浯州醉金城與薰風的聯合公演」" * 12 + "演完了"
         window.set_notice("overdue", Notice(words, (("去收回", print), ("這場不收回", print))))
         self.app.processEvents()
         label = next(label for label in window.findChildren(QLabel) if label.text() == words)

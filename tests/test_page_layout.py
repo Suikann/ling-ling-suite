@@ -4,6 +4,7 @@
 """
 import os
 import sys
+import time
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -87,6 +88,16 @@ class TestLayoutProblems(unittest.TestCase):
         choice, field = Choice("聲部名稱", ((1, "中文"),), 1), QLineEdit("{序號}-{曲名}-{聲部}")
         choice.setFixedWidth(130)
         self.assertEqual(layout_problems(self.show(choice, field)), [])
+
+    def test_waits_until_the_page_has_settled(self):
+        """選單的項目變動後過 20 毫秒，Qt 先把它縮成自己的寬度，下一輪才由版面撐回來；不能剛好量到中間"""
+        card = Card("介面")
+        card.add_line("介面語言", Choice("介面語言", ((1, "神遊浯州醉金城神遊浯州醉金城"),), 1))
+        card.add_line("外觀", Choice("外觀", ((1, "亮色"),), 1))
+        page = self.show(card)
+        self.app.processEvents()
+        time.sleep(0.05)
+        self.assertEqual(layout_problems(page, (900,)), [])
 
     def test_columns_in_a_splitter_are_measured_too(self):
         shifted = row(PushButton("匯出", nothing), None)
