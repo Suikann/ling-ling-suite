@@ -1,0 +1,264 @@
+# -*- coding: utf-8 -*-
+"""
+版面量測：給新視窗的一頁，在各種寬度下量出沒對齊、按鈕不同寬、截字與重疊的地方
+
+新視窗的每一頁都要有一個測試套用它，亮暗不影響版面，中英文各量一次。只量看得到的元件，量不到的（自己畫的清單裡面）
+由那一頁自己的測試補。
+
+使用範例：
+    from tests.page_layout import layout_problems, out_of_keyboard_reach
+    self.assertEqual(layout_problems(window.centralWidget()), [])
+    self.assertEqual(out_of_keyboard_reach(window), [])
+"""
+import itertools
+from typing import Iterable, Iterator, List, NamedTuple, Optional, Sequence
+
+from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import (
+    QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QComboBox, QGridLayout, QLabel, QLayout,
+    QLineEdit, QScrollArea, QStyle, QStyleOptionComboBox, QVBoxLayout, QWidget,
+)
+
+from ui.app.parts import Card, ShortText
+
+WIDTHS = range(900, 1401, 20)
+HEIGHT = 700
+# 差不到這麼多的兩條邊，看起來是沒對齊，不是刻意錯開
+NEAR = 12
+# 上下兩顆按鈕隔不到這麼多，看起來是疊在一起的
+STACKED = 24
+_CONTROLS = (QAbstractButton, QComboBox, QLineEdit, QLabel, QAbstractItemView)
+
+
+class _Block(NamedTuple):
+    """量的單位：一個控制項、一段文字或一張卡片，與它在頁面上的位置"""
+    widget: QWidget
+    box: QRect
+
+    @property
+    def left(self) -> int:
+        """左緣"""
+        return self.box.left()
+
+    @property
+    def right(self) -> int:
+        """右緣（不含）"""
+        return self.box.left() + self.box.width()
+
+
+def layout_problems(page: QWidget, widths: Iterable[int] = WIDTHS) -> List[str]:
+    """把視窗拉成每一種寬度，量這一頁
+
+    Args:
+        page: 要量的一頁，已經顯示在視窗裡；給主視窗的 centralWidget 就連最左欄與上方的提示一起量
+        widths: 視窗的寬度
+
+    Returns:
+        問題的清單，每一項寫出寬度、哪一個元件、怎麼了；沒有問題時是空的
+    """
+    window, found = page.window(), []
+    for width in widths:
+        window.resize(width, HEIGHT)
+        QApplication.processEvents()
+        if window.width() != width:
+            found.append(f"{width}：視窗縮不到這麼窄，停在 {window.width()}")
+        found += [f"{width}：{problem}" for problem in _measure(page)]
+    return found
+
+
+def out_of_keyboard_reach(window: QWidget) -> List[str]:
+    """一直按 Tab 都到不了的按鈕、選單與欄位
+
+    Args:
+        window: 主視窗，已經顯示
+
+    Returns:
+        到不了的元件；都到得了時是空的
+    """
+    window.activateWindow()
+    QTest.qWaitForWindowActive(window)
+    wanted = [
+        widget for widget in window.findChildren(QWidget)
+        if isinstance(widget, (QAbstractButton, QComboBox, QLineEdit)) and widget.isVisible() and widget.isEnabled()
+        and not isinstance(widget.parentWidget(), QComboBox)
+    ]
+    reached = set()
+    for _step in range(2 * len(wanted) + 2):
+        QTest.keyClick(QApplication.focusWidget() or window, Qt.Key_Tab)
+        reached.add(QApplication.focusWidget())
+    return [_name(widget) for widget in wanted if widget not in reached]
+
+
+def _measure(page: QWidget) -> List[str]:
+    """現在這個寬度下的問題"""
+    blocks = [_Block(widget, _box(widget, page)) for widget in _leaves(page)]
+    return [
+        *_cut_off(blocks), *_spilling(blocks, page), *_overlapping(blocks), *_uneven_buttons(blocks), *_ragged(page),
+    ]
+
+
+# --- 找出要量的元件 ---
+
+
+def _leaves(widget: QWidget) -> Iterator[QWidget]:
+    """看得到的控制項與文字；控制項裡面的零件不算"""
+    if isinstance(widget, QScrollArea):
+        children = [widget.widget()] if widget.widget() else []
+    else:
+        children = [child for child in widget.children() if isinstance(child, QWidget)]
+    for child in children:
+        if not child.isVisible() or child.isWindow():
+            continue
+        if isinstance(child, QLabel) and not child.text() and child.pixmap().isNull():
+            continue
+        inner = child.findChildren(QWidget)
+        if isinstance(child, _CONTROLS) or (not inner and child.layout() is None):
+            yield child
+        else:
+            yield from _leaves(child)
+
+
+def _box(widget: QWidget, page: QWidget) -> QRect:
+    """元件在頁面上的位置"""
+    return QRect(widget.mapTo(page, QPoint(0, 0)), widget.size())
+
+
+def _name(widget: QWidget) -> str:
+    """認得出是哪一個元件"""
+    words = widget.currentText() if isinstance(widget, QComboBox) else getattr(widget, "text", lambda: "")()
+    return f"{type(widget).__name__}「{words or widget.accessibleName() or widget.objectName()}」"
+
+
+# --- 截字、超出、重疊 ---
+
+
+def _cut_off(blocks: Sequence[_Block]) -> Iterator[str]:
+    """字放不下的；ShortText 本來就會截短，不算"""
+    for widget, _place in blocks:
+        if isinstance(widget, ShortText):
+            continue
+        if isinstance(widget, QComboBox):
+            option = QStyleOptionComboBox()
+            widget.initStyleOption(option)
+            room = widget.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxEditField, widget).width()
+            lacking = widget.fontMetrics().horizontalAdvance(widget.currentText()) - room
+        elif isinstance(widget, QLineEdit):
+            lacking = widget.fontMetrics().horizontalAdvance(widget.placeholderText()) - widget.contentsRect().width()
+        elif isinstance(widget, QLabel) and widget.wordWrap():
+            lacking = widget.heightForWidth(widget.width()) - widget.height()
+        elif isinstance(widget, (QLabel, QAbstractButton)):
+            needed = widget.sizeHint()
+            lacking = max(needed.width() - widget.width(), needed.height() - widget.height())
+        else:
+            continue
+        if lacking > 0:
+            yield f"{_name(widget)}的字被截掉，少 {lacking}"
+
+
+def _spilling(blocks: Sequence[_Block], page: QWidget) -> Iterator[str]:
+    """超出外面那一塊、因此看不到一部分的；可以捲動的方向不算"""
+    for widget, _place in blocks:
+        inside, outer = widget, widget.parentWidget()
+        while inside is not page and outer is not None:
+            place, scrolling = _box(widget, outer), isinstance(outer.parentWidget(), QAbstractScrollArea)
+            beyond = max(-place.left(), place.left() + place.width() - outer.width())
+            if not scrolling:
+                beyond = max(beyond, -place.top(), place.top() + place.height() - outer.height())
+            if beyond > 0:
+                yield f"{_name(widget)}超出 {beyond}"
+                break
+            inside, outer = outer, outer.parentWidget()
+
+
+def _overlapping(blocks: Sequence[_Block]) -> Iterator[str]:
+    """疊在一起的兩個元件"""
+    for one, other in itertools.combinations(blocks, 2):
+        if one.box.intersects(other.box):
+            yield f"{_name(one.widget)}和{_name(other.widget)}疊在一起"
+
+
+# --- 對齊 ---
+
+
+def _uneven_buttons(blocks: Sequence[_Block]) -> Iterator[str]:
+    """上下相疊、同一邊對齊，卻不同寬的按鈕"""
+    buttons = [block for block in blocks if isinstance(block.widget, QAbstractButton)]
+    for upper, lower in itertools.permutations(buttons, 2):
+        gap = lower.box.top() - upper.box.top() - upper.box.height()
+        lefts, rights = abs(upper.left - lower.left), abs(upper.right - lower.right)
+        if 0 <= gap <= STACKED and min(lefts, rights) <= NEAR and max(lefts, rights) > 0:
+            yield f"{_name(upper.widget)}和下面的{_name(lower.widget)}左邊差 {lefts}、右邊差 {rights}"
+
+
+def _ragged(page: QWidget) -> Iterator[str]:
+    """同一欄裡，左緣不在同一條線上，或右緣差一點點的"""
+    for layout in _stacks(page.layout()):
+        for rows in _columns(layout, page):
+            lefts = {row[0].left: row[0] for row in rows if row[0] is not None}
+            if len(lefts) > 1:
+                yield "左緣不齊：" + "、".join(f"{_name(block.widget)}在 {left}" for left, block in sorted(lefts.items()))
+            rights = sorted({row[1].right: row[1] for row in rows if row[1] is not None}.items())
+            for (near, one), (far, other) in zip(rights, rights[1:]):
+                if far - near <= NEAR:
+                    yield f"右緣差 {far - near}：{_name(one.widget)}與{_name(other.widget)}"
+
+
+def _stacks(layout: Optional[QLayout]) -> Iterator[QLayout]:
+    """由上到下排的每一欄，包含裡面的"""
+    if layout is None:
+        return
+    if isinstance(layout, (QVBoxLayout, QGridLayout)):
+        yield layout
+    for index in range(layout.count()):
+        item = layout.itemAt(index)
+        if item.layout() is not None:
+            yield from _stacks(item.layout())
+        elif item.widget() is not None and item.widget().isVisible():
+            yield from _stacks(_layout_of(item.widget()))
+
+
+def _layout_of(widget: QWidget) -> Optional[QLayout]:
+    """元件裡面怎麼排；捲動區看它捲動的內容，換頁的看現在那一頁"""
+    if isinstance(widget, QScrollArea):
+        return widget.widget().layout() if widget.widget() else None
+    return None if isinstance(widget, _CONTROLS) else widget.layout()
+
+
+def _columns(layout: QLayout, page: QWidget) -> Iterator[list]:
+    """一欄的每一列：（最左邊的，最右邊的）；格線的每一直行各是一欄"""
+    if isinstance(layout, QGridLayout):
+        for number in range(layout.columnCount()):
+            cells = [layout.itemAtPosition(line, number) for line in range(layout.rowCount())]
+            yield [_ends(cell, page) for cell in cells if cell is not None]
+    else:
+        yield [_ends(layout.itemAt(index), page) for index in range(layout.count())]
+
+
+def _ends(item, page: QWidget) -> tuple:
+    """一列裡最左邊與最右邊的；左邊先留空白（靠右的一列）時沒有最左邊的，最右邊是文字時看不出右緣"""
+    layout = item.layout() or (_layout_of(item.widget()) if item.widget() else None)
+    pushed = layout is not None and layout.count() and layout.itemAt(0).spacerItem() is not None
+    blocks = list(_blocks(item, page))
+    if not blocks:
+        return None, None
+    first, last = min(blocks, key=lambda block: block.left), max(blocks, key=lambda block: block.right)
+    return None if pushed else first, None if isinstance(last.widget, QLabel) else last
+
+
+def _blocks(item, page: QWidget) -> Iterator[_Block]:
+    """一列裡看得到的控制項、文字與卡片；卡片是一整塊，不看裡面"""
+    if item.layout() is not None:
+        for index in range(item.layout().count()):
+            yield from _blocks(item.layout().itemAt(index), page)
+        return
+    widget = item.widget()
+    if widget is None or not widget.isVisible():
+        return
+    inner = _layout_of(widget)
+    if isinstance(widget, Card) or inner is None:
+        if not (isinstance(widget, QLabel) and not widget.text()):
+            yield _Block(widget, _box(widget, page))
+        return
+    for index in range(inner.count()):
+        yield from _blocks(inner.itemAt(index), page)

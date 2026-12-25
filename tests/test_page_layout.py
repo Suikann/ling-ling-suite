@@ -1,0 +1,123 @@
+# -*- coding: utf-8 -*-
+"""
+版面量測本身的測試：故意排壞的頁，每一種問題都量得出來；排好的不誤報
+"""
+import os
+import sys
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QMainWindow, QVBoxLayout, QWidget
+
+from tests.page_layout import layout_problems, out_of_keyboard_reach
+from ui.app import look
+from ui.app.parts import Card, Choice, PushButton, ShortText, Text, band, column, row
+
+
+def nothing():
+    """按了沒事"""
+
+
+class TestLayoutProblems(unittest.TestCase):
+    """排壞的地方量得出來"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def show(self, *lines) -> QWidget:
+        """把幾列由上到下排成一頁，放進視窗打開
+
+        Args:
+            lines: 元件或一列（layout）
+        """
+        page, stack = QWidget(), column(look.GAP, (look.PAD,) * 4)
+        for line in lines:
+            stack.addWidget(line) if isinstance(line, QWidget) else stack.addLayout(line)
+        stack.addStretch(1)
+        page.setLayout(stack)
+        window = QMainWindow()
+        window.setCentralWidget(page)
+        look.dress(window, look.LIGHT)
+        window.show()
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
+        return page
+
+    def assert_found(self, page: QWidget, words: str):
+        """每一種寬度都量得出這個問題"""
+        found = layout_problems(page, (900, 1400))
+        for width in ("900", "1400"):
+            self.assertTrue([one for one in found if one.startswith(width) and words in one], found)
+
+    def test_a_tidy_page_has_no_problems(self):
+        card = Card("介面")
+        card.add_line("介面語言", Choice("介面語言", ((1, "繁體中文"), (2, "English")), 1))
+        card.add_line("外觀", Choice("外觀", ((1, "亮色"),), 1))
+        self.assertEqual(layout_problems(self.show(Text("設定", "title"), card, row(PushButton("匯入", nothing), None))), [])
+
+    def test_left_edges_that_do_not_line_up(self):
+        shifted = row(PushButton("匯出", nothing), None)
+        shifted.setContentsMargins(3, 0, 0, 0)
+        self.assert_found(self.show(Text("望春風"), shifted), "左緣不齊")
+
+    def test_right_edges_that_almost_line_up(self):
+        almost = row(None, PushButton("收起譜", nothing))
+        almost.setContentsMargins(0, 0, 10, 0)
+        choice = Choice("版本", ((1, "原版"),), 1)
+        self.assert_found(self.show(choice, almost), "右緣差 10")
+
+    def test_stacked_buttons_of_different_widths(self):
+        self.assert_found(
+            self.show(row(None, PushButton("登出", nothing)), row(None, PushButton("換一個譜庫", nothing))), "右邊差 0",
+        )
+
+    def test_words_that_do_not_fit(self):
+        button, label, choice = PushButton("匯入一整個資料夾", nothing), Text("神遊浯州醉金城"), Choice("甲", ((1, "神遊浯州醉金城"),), 1)
+        for widget in (button, label, choice):
+            widget.setFixedWidth(60)
+        page = self.show(button, label, choice)
+        self.assert_found(page, "PushButton「匯入一整個資料夾」的字被截掉")
+        self.assert_found(page, "Text「神遊浯州醉金城」的字被截掉")
+        self.assert_found(page, "Choice「神遊浯州醉金城」的字被截掉")
+
+    def test_text_meant_to_be_shortened_is_not_a_problem(self):
+        name = ShortText("神遊浯州醉金城")
+        name.setFixedWidth(60)
+        self.assertEqual(layout_problems(self.show(name)), [])
+
+    def test_widgets_on_top_of_each_other(self):
+        page = self.show(PushButton("切譜", nothing))
+        stray = PushButton("匯出", nothing)
+        stray.setParent(page)
+        stray.move(look.PAD + 4, look.PAD + 4)
+        stray.show()
+        self.assert_found(page, "疊在一起")
+
+    def test_widgets_that_stick_out(self):
+        wide = PushButton("匯出", nothing)
+        wide.setFixedWidth(500)
+        holder = QWidget()
+        holder.setFixedWidth(200)
+        inside = QVBoxLayout(holder)
+        inside.setSizeConstraint(QVBoxLayout.SetNoConstraint)
+        inside.addWidget(wide)
+        self.assert_found(self.show(holder), "超出")
+
+    def test_a_page_that_cannot_shrink_to_the_narrowest_width(self):
+        stiff = QWidget()
+        stiff.setFixedWidth(1000)
+        self.assertIn("900：視窗縮不到這麼窄", layout_problems(self.show(stiff), (900,))[0])
+
+    def test_buttons_the_keyboard_cannot_reach(self):
+        lost = PushButton("匯出", nothing)
+        lost.setFocusPolicy(Qt.ClickFocus)
+        page = self.show(band(PushButton("匯入", nothing), lost, None))
+        self.assertEqual(out_of_keyboard_reach(page.window()), ["PushButton「匯出」"])
+
+
+if __name__ == "__main__":
+    unittest.main()

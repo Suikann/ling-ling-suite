@@ -17,7 +17,7 @@
 | 人數範圍的整理與 HuaXia 記法（`6`、`6-8`、`2↑`） | `core/models.py` 的 `Headcount`（`normalized`、`text`、`filled`）；人打的人數以 `Headcount.parse` 讀（「6 到 8」「6 以上」也認，看不懂時丟出 `ValueError`），`from_text` 還原存的寫法；上限是 `core/constants.py` 的 `MAX_HEADCOUNT`；合計用 `sum_headcounts`，時長的「分:秒」用 `format_duration`，人打的時長換成秒用 `parse_duration` |
 | 譜庫裡一首曲目（整首或一個樂章）的時長是多少，記在時長工作表的哪幾列 | `core/catalog_durations.py` 的 `PieceDurations`：讀的順序（整首的值、各樂章的加總、曲目工作表原本的分鐘數）、各版本共用、舊的列怎麼認都在這裡（見 [project.md](project.md) 的連到譜庫）；寫入只有同一個模組的 `write_duration`，寫回編制、曲目資訊的 `set_piece_duration` 與收進共用。曲目使用中的版本是 `core/catalog_models.py` 的 `active_edition` |
 | 依介面語言挑選中英文版本 | `core/locale.py` 的 `is_english`、`localized` |
-| 可選的介面語言與它們的名稱 | `core/locale.py` 的 `language_names`：檢視選單的語言與譜庫設定的欄位語言選單共用 |
+| 可選的介面語言與它們的名稱 | `core/locale.py` 的 `language_names`：檢視選單的語言、新視窗的設定與譜庫設定的欄位語言選單共用 |
 | 檔名清理（非法字元換底線、空名回退）與同名後綴（「 (1)」） | `core/filename.py`：清理由重新命名與分割共用，同名後綴 `numbered` 由重新命名的重複目標與從譜庫下載的同名檔共用 |
 | 一格（總譜或第 N 份分譜）的檔名與資料夾；群組是否已重新命名（檔都在命名結果的位置，存入譜庫與發譜共用） | `core/naming.py`（見 [naming.md](naming.md)）；已重新命名是 `is_renamed`，單一份檔是 `is_named_at` |
 | 走訪專案引用的檔案（總譜＋分譜＋未分組）；依路徑取代、移除引用 | `Project.file_refs()`、`Project.replace_paths`、`Project.remove_paths` |
@@ -68,6 +68,11 @@
 | 在背景做會卡住的事時顯示可取消的等待視窗（例如等瀏覽器登入回來） | `ui/waiting_dialog.py` 的 `run_while_waiting`，背景執行緒同樣由 `BackgroundTask` 管 |
 | 分割、旋轉對話框與比較畫面共用的 UI 輔助 | `ui/widgets.py`：`ThumbnailLoader` 在背景算繪 PDF 頁面（縮圖、比較畫面的頁面），只交出最近一次載入的結果，`close` 等還在算繪的執行緒結束才回傳（比較畫面關閉時，呼叫端接著丟掉的壓縮檔才不會還開著）；`ensure_file_exists` 提示找不到檔案 |
 | 存檔對話框：沒打副檔名時補上，補上後的檔名已有檔案時先確認取代 | `ui/widgets.py` 的 `ask_save_path` |
+| 新視窗（#155，`ui/app/`）的外觀：顏色、對齊線、字級、按鈕種類與尺寸 | `ui/app/look.py`；現在用哪一組顏色全程式一份，`dress` 換上、`colors()` 讀。圖示在 `ui/app/icons.py`，照現在的顏色上色。規則見 [CODING_STANDARDS.md](../../CODING_STANDARDS.md) 的「介面」 |
+| 新視窗的文字、按鈕、選單、卡片、標題列與捲動區 | `ui/app/parts.py`：換語言、換外觀、鍵盤外框與 Enter 都由元件自己處理 |
+| 新視窗跟人說話：上方需要人決定的事、下方做完的一句話 | `ui/app/window.py` 的 `AppWindow.set_notice`、`say`（實作在 `ui/app/messages.py`）；最左欄的「復原」經 `set_undo` |
+| 系統的深淺色：現在是哪一種、切換時通知、讓標題列跟著選的外觀 | `ui/app/system_appearance.py` 的 `SystemAppearance`；測試注入替身 |
+| 先帶著一句介面文字，顯示時才照當下的介面語言寫 | `core/locale.py` 的 `Phrase`、`phrase` |
 
 檔名容易誤會的：`ui/merge_dialog.py` 是連結樂章（`LinkMovementsDialog` → `Project.link_movements`），與合併譜無關。
 
@@ -75,6 +80,7 @@
 
 - 一律以 pytest 執行：`tests/conftest.py` 在任何測試模組匯入前把使用者資料目錄（`APPDATA_DIR`）導到臨時目錄，只有 pytest 會載入它（直接執行測試檔時不會，測試可能寫進真實的使用者資料目錄）。它也關掉自動垃圾回收，改在每個測試收尾後於主執行緒回收：測試留下的 Qt 物件不會在背景執行緒（例如壓縮）被解構而 segfault（`tests/test_garbage_collection.py` 釘住）
 - UI 接線測試在匯入 PySide6 之前設定 `os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")`，只測與服務層的接線、不測畫面，不需要顯示器
+- 新視窗（`ui/app/`）從主視窗測：打開 `AppWindow`，用滑鼠與鍵盤操作，看畫面上的字與能不能按（`tests/test_app_window.py` 的 `AppWindowTestCase`）。每一頁另外套用 `tests/page_layout.py` 量版面與鍵盤到不到得了，中英文各一次；量測本身由 `tests/test_page_layout.py` 以故意排壞的頁釘住
 - 共用 fixture：
   - `tests/path_spellings.py`：同一路徑的不同寫法（大小寫、相對路徑、多餘分隔符），測路徑比對
   - `tests/failing_writes.py`：寫到（原子寫入或附加）指定檔案就失敗的 `FileService`，注入給要測寫入失敗的服務

@@ -3,6 +3,7 @@
 泠靈小工具 - 應用程式進入點
 
 啟動前補上輸入法環境變數、設定應用程式識別名，再啟動 PySide6 主視窗；同一時間只允許一個程式執行。
+平常打開舊的主視窗（ui/main_window.py）；加啟動參數 --new-window 打開重做中的新主視窗（ui/app/window.py）。
 """
 import sys
 import os
@@ -12,7 +13,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QProxyStyle, QStyleFactory
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QGuiApplication, QIcon
+from PySide6.QtGui import QCursor, QGuiApplication, QIcon
 from core.constants import APP_ID, INSTANCE_LOCK_FILE, LOCALE_ZH_TW, LOG_DIR, PREFERENCES_FILE, TEMP_DIR
 from core.launch_env import qt_environment_defaults
 from core.locale import t, set_locale
@@ -22,6 +23,10 @@ from services.compression_service import CompressionService
 from services.file_service import FileService
 from services.instance_lock import InstanceLock
 from services.preferences_service import PreferencesService
+
+
+# 打開重做中的新主視窗；換掉舊視窗之後拿掉
+NEW_WINDOW_FLAG = "--new-window"
 
 
 class _AppStyle(QProxyStyle):
@@ -46,9 +51,11 @@ def main():
     set_locale(language)
     app = QApplication(sys.argv)
     app.setStyle(_AppStyle())
-    _apply_dark_theme(app)
+    new_window = NEW_WINDOW_FLAG in sys.argv[1:]
+    if not new_window:
+        _apply_dark_theme(app)
     lock = InstanceLock(INSTANCE_LOCK_FILE)
-    window = launch(prefs, lock)
+    window = launch(prefs, lock, new_window=new_window)
     if window is None:
         return
     try:
@@ -70,6 +77,7 @@ def prepare_application() -> None:
 
 def launch(
     prefs: PreferencesService, lock: InstanceLock, temp_dir: str = TEMP_DIR, log_dir: str = LOG_DIR,
+    new_window: bool = False,
 ) -> Optional[QMainWindow]:
     """設定程式圖示，取得單一實例鎖後清掉暫存資料夾的殘檔與過期的紀錄檔、開啟主視窗，並排定檢查上次中斷的重新命名
 
@@ -81,6 +89,7 @@ def launch(
         lock: 單一實例鎖
         temp_dir: 暫存資料夾
         log_dir: 紀錄檔資料夾
+        new_window: 打開新的主視窗，不是舊的；新的沒有專案檔，不檢查上次中斷的重新命名
 
     Returns:
         主視窗；已有另一個程式在執行，或鎖檔建不起來、開不了時，提示後回傳 None
@@ -94,11 +103,17 @@ def launch(
     if not acquired:
         QMessageBox.information(None, t("app.title"), t("app.already_running"))
         return None
-    from ui.main_window import MainWindow
     compressor = CompressionService(FileService(), temp_dir)
     compressor.clear_leftovers()
     log = ActivityLog(FileService(), log_dir)
     log.remove_expired()
+    if new_window:
+        from ui.app.window import AppWindow
+        window = AppWindow(prefs)
+        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        window.open_centered(screen.availableGeometry())
+        return window
+    from ui.main_window import MainWindow
     window = MainWindow(prefs, compressor=compressor, log=log)
     window.setWindowTitle(t("app.title"))
     window.resize(1200, 800)

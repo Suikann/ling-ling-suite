@@ -1,0 +1,65 @@
+# -*- coding: utf-8 -*-
+"""
+新視窗的圖示：以線條畫成的 SVG，照現在的顏色上色
+
+圖示一律配文字（清單上的垃圾桶除外），不單獨表達意思。加圖示就在 _SHAPES 加一項：24×24 的畫布，只寫線條，
+粗細與顏色由 pixmap 統一給。
+
+使用範例：
+    from ui.app.icons import icon, pixmap
+    button.setIcon(icon("undo", look.RAIL_ICON))
+"""
+from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtSvg import QSvgRenderer
+from ui.app import look
+
+_SHAPES = {
+    "catalog": '<path d="M5 4v16M9 4v16M13 4.5l5 15"/><path d="M3 20h18"/>',
+    "performances": '<rect x="4" y="5" width="16" height="15" rx="2.5"/><path d="M4 10h16M8.5 3v4M15.5 3v4"/>',
+    "settings": '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+    "undo": '<path d="M8 5L4 9l4 4"/><path d="M4 9h10a5.5 5.5 0 0 1 0 11h-4"/>',
+    "cloud_off": (
+        '<path d="M7 18.5a4 4 0 0 1-.6-7.95 5.5 5.5 0 0 1 10.7 1A3.6 3.6 0 0 1 17 18.5z"/><path d="M12 11v3M12 16.2v.1"/>'
+    ),
+    "down": '<path d="M7 10l5 5 5-5"/>',
+}
+# 螢幕縮放 100%、125%、150%、200% 各畫一張，Qt 挑剛好的那張，不拿別的大小縮放
+_RATIOS = (1.0, 1.25, 1.5, 2.0)
+
+
+def pixmap(name: str, size: int, color: str, ratio: float) -> QPixmap:
+    """把一個圖示畫成一種顏色
+
+    Args:
+        name: _SHAPES 的名稱
+        size: 邊長
+        color: 線條的顏色
+        ratio: 螢幕縮放的倍數
+    """
+    source = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.7" '
+        f'stroke-linecap="round" stroke-linejoin="round">{_SHAPES[name]}</svg>'
+    )
+    drawn = QPixmap(round(size * ratio), round(size * ratio))
+    drawn.fill(Qt.transparent)
+    painter = QPainter(drawn)
+    QSvgRenderer(QByteArray(source.encode())).render(painter)
+    painter.end()
+    drawn.setDevicePixelRatio(ratio)
+    return drawn
+
+
+def icon(name: str, size: int) -> QIcon:
+    """按鈕用的圖示：平常、選到（checked）與按不下去時各一種顏色
+
+    Args:
+        name: _SHAPES 的名稱
+        size: 邊長
+    """
+    colors, made = look.colors(), QIcon()
+    for ratio in _RATIOS:
+        made.addPixmap(pixmap(name, size, colors.text, ratio), QIcon.Normal, QIcon.Off)
+        made.addPixmap(pixmap(name, size, colors.on_accent, ratio), QIcon.Normal, QIcon.On)
+        made.addPixmap(pixmap(name, size, colors.muted, ratio), QIcon.Disabled)
+    return made

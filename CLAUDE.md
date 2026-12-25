@@ -38,6 +38,7 @@ issue 與 spec 都在 GitHub Issues（`Suikann/ling-ling-suite`），一律用 `
 
 ```bash
 python src/main.py              # 啟動程式
+python src/main.py --new-window # 啟動重做中的新視窗（#155）
 python -m pytest tests/ -v      # 執行測試
 ```
 

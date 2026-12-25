@@ -1,0 +1,166 @@
+# -*- coding: utf-8 -*-
+"""
+新視窗跟人說話的兩個地方：上方的提示（NoticeBar）與下方的一句話（Toast）
+
+上方只放需要人決定的事，處理完由放的人收走，人也可以先不理；下方說做完了什麼，過一下自己消失。
+每一頁經主視窗的 set_notice 與 say 使用，不自己建。
+"""
+from dataclasses import dataclass
+from itertools import zip_longest
+from typing import Any, Callable, Dict, Optional, Set, Tuple
+from PySide6.QtCore import QEvent, QTimer
+from PySide6.QtWidgets import QFrame, QWidget
+from core.locale import phrase
+from ui.app import look
+from ui.app.parts import PushButton, ShortText, Words, column, panel, row
+
+# 下方那句話留多久（毫秒）：只是說一聲的，與有「復原」可以按的
+_TOLD, _UNDOABLE = 2000, 5000
+
+
+@dataclass(frozen=True)
+class Notice:
+    """一件要人決定的事
+
+    Attributes:
+        words: 出了什麼事
+        actions: 可以怎麼辦：（按鈕上的字，按了做什麼）
+        urgent: 不處理會出事的，底色醒目
+    """
+    words: Words
+    actions: Tuple[Tuple[Words, Callable[[], Any]], ...] = ()
+    urgent: bool = False
+
+
+class NoticeBar(QWidget):
+    """上方的提示，一件事一條；沒有事時不佔位置"""
+
+    def __init__(self):
+        """一開始沒有事"""
+        super().__init__()
+        self._dismissed: Set[str] = set()
+        self._lines: Dict[str, QFrame] = {}
+        self._stack = column()
+        self.setLayout(self._stack)
+        self.hide()
+
+    def set_notice(self, key: str, notice: Optional[Notice]):
+        """放上、換掉或收走一件事
+
+        人按過「先不理」的，內容換了也不再出現；事情解決（收走）之後又發生，才再提示。
+
+        Args:
+            key: 哪一件事，例如 "google.expired"
+            notice: 要放的；None 是解決了，收走
+        """
+        if notice is None:
+            self._dismissed.discard(key)
+        old = self._lines.pop(key, None)
+        place = self._stack.indexOf(old) if old else self._stack.count()
+        if old:
+            self._stack.removeWidget(old)
+            old.hide()
+            old.deleteLater()
+        if notice is not None and key not in self._dismissed:
+            self._lines[key] = self._line(key, notice)
+            self._stack.insertWidget(place, self._lines[key])
+        self.setVisible(bool(self._lines))
+        self._even()
+
+    def event(self, event) -> bool:
+        """換語言之後，按鈕的字長變了，重新排成一樣寬"""
+        handled = super().event(event)
+        if event.type() == QEvent.LanguageChange:
+            self._even()
+        return handled
+
+    def _even(self):
+        """上下相疊的按鈕一樣寬：每一條從右邊數來的同一顆，都照最寬的那顆"""
+        rows = [reversed(line.findChildren(PushButton)) for line in self._lines.values()]
+        for stacked in zip_longest(*rows):
+            buttons = [button for button in stacked if button is not None]
+            for button in buttons:
+                button.ensurePolished()
+            widest = max(button.sizeHint().width() for button in buttons)
+            for button in buttons:
+                button.setMinimumWidth(widest)
+
+    def _line(self, key: str, notice: Notice) -> QFrame:
+        """一條：左邊是出了什麼事，右邊是可以怎麼辦與「先不理」"""
+        buttons = [PushButton(words, action) for words, action in notice.actions]
+        dismiss = PushButton(phrase("window.notice.dismiss"), lambda: self._dismiss(key))
+        words = ShortText(notice.words)
+        layout = row(words, *buttons, dismiss, margin=look.PAD)
+        layout.setStretchFactor(words, 1)
+        line = panel("urgent" if notice.urgent else "notice", layout)
+        line.setFixedHeight(look.NOTICE_HEIGHT)
+        return line
+
+    def _dismiss(self, key: str):
+        """這次先不理"""
+        self.set_notice(key, None)
+        self._dismissed.add(key)
+
+
+class Toast(QFrame):
+    """下方的一句話；做的事改得回來時附「復原」"""
+
+    def __init__(self, parent: QWidget):
+        """
+        Args:
+            parent: 主視窗；放在它的下方正中間
+        """
+        super().__init__(parent)
+        self.setProperty("ground", "toast")
+        self._undo: Optional[Callable[[], Any]] = None
+        self._words = ShortText("")
+        self._button = PushButton(phrase("window.undo"), self._undo_it, kind="toast")
+        inside = row(self._words, self._button, margin=look.PAD)
+        inside.setContentsMargins(look.PAD, look.GAP, look.PAD, look.GAP)
+        self.setLayout(inside)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._leave)
+        self.hide()
+
+    def say(self, words: Words, undo: Optional[Callable[[], Any]] = None):
+        """說一句話，換掉上一句
+
+        Args:
+            words: 做了什麼
+            undo: 按「復原」時做什麼；改不回來的事是 None，不附按鈕
+        """
+        self._undo = undo
+        self._words.set_words(words)
+        self._button.setVisible(undo is not None)
+        self.place()
+        self.show()
+        self.raise_()
+        self._timer.start(_UNDOABLE if undo else _TOLD)
+
+    def event(self, event) -> bool:
+        """裡面的字變長變短（換一句、換語言）之後重新置中"""
+        handled = super().event(event)
+        if event.type() == QEvent.LayoutRequest:
+            self.place()
+        return handled
+
+    def place(self):
+        """放到視窗下方正中間；視窗換大小之後由主視窗呼叫"""
+        room = self.parentWidget().size()
+        self.ensurePolished()
+        self.resize(min(self.sizeHint().width(), room.width() - 2 * look.PAD), self.sizeHint().height())
+        self.move((room.width() - self.width()) // 2, room.height() - look.TOAST_BOTTOM - self.height())
+
+    def _undo_it(self):
+        """收起這句話，把那件事改回去"""
+        undo = self._undo
+        self.hide()
+        undo()
+
+    def _leave(self):
+        """時間到了收起來；人正停在上面或用鍵盤選到「復原」時多留一輪"""
+        if self.underMouse() or self._button.hasFocus():
+            self._timer.start(_UNDOABLE)
+        else:
+            self.hide()

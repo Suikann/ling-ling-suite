@@ -85,9 +85,22 @@ RECALL_REMINDER_KEY = "recall_reminder"
 # 譜庫設定：譜庫目錄的 ID 與譜庫根資料夾的 Drive ID；按下譜庫設定的「儲存設定」才寫入
 CATALOG_SPREADSHEET_ID_KEY = "catalog_spreadsheet_id"
 CATALOG_ROOT_FOLDER_ID_KEY = "catalog_root_folder_id"
+# 新視窗的外觀（AppearanceMode 的值）與上次關閉時的視窗大小（寬、高）
+APPEARANCE_MODE_KEY = "appearance_mode"
+WINDOW_SIZE_KEY = "window_size"
+
+
+class AppearanceMode(str, Enum):
+    """新視窗的外觀：跟隨系統，或固定亮色、暗色"""
+    SYSTEM = "System"
+    LIGHT = "Light"
+    DARK = "Dark"
+
+
 DEFAULT_PREFERENCES = {
     "language": LOCALE_ZH_TW,
-    "appearance_mode": "Dark",
+    APPEARANCE_MODE_KEY: AppearanceMode.SYSTEM.value,
+    WINDOW_SIZE_KEY: [1400, 880],
     RECENT_PROJECTS_KEY: [],
     CATALOG_SPREADSHEET_ID_KEY: "",
     CATALOG_ROOT_FOLDER_ID_KEY: "",
