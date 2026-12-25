@@ -69,10 +69,11 @@
 | 分割、旋轉對話框與比較畫面共用的 UI 輔助 | `ui/widgets.py`：`ThumbnailLoader` 在背景算繪 PDF 頁面（縮圖、比較畫面的頁面），只交出最近一次載入的結果，`close` 等還在算繪的執行緒結束才回傳（比較畫面關閉時，呼叫端接著丟掉的壓縮檔才不會還開著）；`ensure_file_exists` 提示找不到檔案 |
 | 存檔對話框：沒打副檔名時補上，補上後的檔名已有檔案時先確認取代 | `ui/widgets.py` 的 `ask_save_path` |
 | 新視窗（#155，`ui/app/`）的外觀：顏色、對齊線、字級、按鈕種類與尺寸 | `ui/app/look.py`；現在用哪一組顏色全程式一份，`dress` 換上、`colors()` 讀。圖示在 `ui/app/icons.py`，照現在的顏色上色。規則見 [CODING_STANDARDS.md](../../CODING_STANDARDS.md) 的「介面」 |
-| 新視窗的文字、按鈕、選單、卡片、標題列與捲動區 | `ui/app/parts.py`：換語言、換外觀、鍵盤外框與 Enter 都由元件自己處理 |
-| 新視窗跟人說話：上方需要人決定的事、下方做完的一句話 | `ui/app/window.py` 的 `AppWindow.set_notice`、`say`（實作在 `ui/app/messages.py`）；最左欄的「復原」經 `set_undo` |
+| 新視窗的文字、按鈕、選單、卡片、標題列與一整頁 | `ui/app/parts.py`：換語言、換外觀與 Enter 都由元件自己處理 |
+| 新視窗的鍵盤外框：什麼時候畫、畫在哪裡 | `ui/app/focus_outline.py` 的 `FocusOutline`，由主視窗建立；長相在 `look.py` 的 `tabbed` |
+| 新視窗跟人說話：上方需要人決定、沒做成的事，下方做完的一句話 | `ui/app/window.py` 的 `AppWindow.set_notice`、`say`（實作在 `ui/app/messages.py`）；最左欄的「復原」經 `set_undo` |
 | 系統的深淺色：現在是哪一種、切換時通知、讓標題列跟著選的外觀 | `ui/app/system_appearance.py` 的 `SystemAppearance`；測試注入替身 |
-| 先帶著一句介面文字，顯示時才照當下的介面語言寫 | `core/locale.py` 的 `Phrase`、`phrase` |
+| 先帶著一句介面文字，顯示時才照當下的介面語言寫 | `core/locale.py` 的 `Phrase`、`phrase`；混著字串時以 `written` 寫出 |
 
 檔名容易誤會的：`ui/merge_dialog.py` 是連結樂章（`LinkMovementsDialog` → `Project.link_movements`），與合併譜無關。
 

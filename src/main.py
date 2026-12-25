@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QProxyStyle, QStyleFactory
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication, QIcon
-from core.constants import APP_ID, INSTANCE_LOCK_FILE, LOCALE_ZH_TW, LOG_DIR, PREFERENCES_FILE, TEMP_DIR
+from core.constants import APP_ID, INSTANCE_LOCK_FILE, LANGUAGE_KEY, LOCALE_ZH_TW, LOG_DIR, PREFERENCES_FILE, TEMP_DIR
 from core.launch_env import qt_environment_defaults
 from core.locale import t, set_locale
 from core.models import Project
@@ -47,7 +47,7 @@ def main():
     prepare_application()
     prefs = PreferencesService(PREFERENCES_FILE)
     prefs.load()
-    language = prefs.get("language") or LOCALE_ZH_TW
+    language = prefs.get(LANGUAGE_KEY) or LOCALE_ZH_TW
     set_locale(language)
     app = QApplication(sys.argv)
     app.setStyle(_AppStyle())
@@ -79,8 +79,9 @@ def launch(
     prefs: PreferencesService, lock: InstanceLock, temp_dir: str = TEMP_DIR, log_dir: str = LOG_DIR,
     new_window: bool = False,
 ) -> Optional[QMainWindow]:
-    """設定程式圖示，取得單一實例鎖後清掉暫存資料夾的殘檔與過期的紀錄檔、開啟主視窗，並排定檢查上次中斷的重新命名
+    """設定程式圖示，取得單一實例鎖後清掉暫存資料夾的殘檔與過期的紀錄檔，再開啟主視窗
 
+    舊的主視窗另外排定檢查上次中斷的重新命名；新的沒有專案檔，不檢查。
     鎖要在檢查進行中紀錄、清暫存資料夾與紀錄檔之前取得：另一個程式執行中時，它的進行中紀錄不是上次中斷留下的，
     暫存資料夾裡的檔也還在用，紀錄檔也還在寫。所以鎖檔建不起來或開不了時也不繼續，顯示錯誤後結束。
 
@@ -89,7 +90,7 @@ def launch(
         lock: 單一實例鎖
         temp_dir: 暫存資料夾
         log_dir: 紀錄檔資料夾
-        new_window: 打開新的主視窗，不是舊的；新的沒有專案檔，不檢查上次中斷的重新命名
+        new_window: 打開新的主視窗，不是舊的
 
     Returns:
         主視窗；已有另一個程式在執行，或鎖檔建不起來、開不了時，提示後回傳 None

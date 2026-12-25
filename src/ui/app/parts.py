@@ -1,15 +1,16 @@
 # -*- coding: utf-8 -*-
 """
-新視窗共用的元件：文字、按鈕、選單、卡片、標題列與捲動區
+新視窗共用的元件：文字、按鈕、選單、卡片、標題列與一整頁
 
 每一頁都用這裡的元件排，不直接建 QLabel、QPushButton、QComboBox，這樣每個元件都：
     - 切換介面語言時自己換文字（給 phrase("…")；曲名這類資料直接給字串）
     - 換外觀時自己換圖示的顏色
-    - 用鍵盤移到時才畫外框，Enter 與空白鍵都按得下去
+    - Enter 與空白鍵都按得下去
 
 使用範例：
-    from ui.app.parts import Card, Choice, PushButton, Text, band
-    page.addWidget(band(Text(phrase("window.settings"), "title"), None, PushButton(phrase("…"), save, kind="main")))
+    from ui.app.parts import Card, Page, Text
+    page = Page(phrase("window.settings"))
+    page.add(Text(phrase("window.upload.only_here"), "muted"))
 """
 from typing import Any, Callable, Optional, Sequence, Tuple, Union
 from PySide6.QtCore import QEvent, QSize, Qt, Signal
@@ -18,80 +19,19 @@ from PySide6.QtWidgets import (
     QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea, QSizePolicy,
     QToolButton, QVBoxLayout, QWidget,
 )
-from core.locale import Phrase
+from core.locale import Phrase, written
 from ui.app import look
 from ui.app.icons import icon, pixmap
 
 # 畫面上的一段文字：介面文字是 Phrase，換語言時重寫；曲名這類資料是字串
 Words = Union[str, Phrase]
 
-_KEYBOARD_REASONS = (Qt.TabFocusReason, Qt.BacktabFocusReason, Qt.ShortcutFocusReason)
-# 焦點只是暫時離開：切到別的視窗、打開自己的選單。回來時外框照舊
-_PASSING_REASONS = (Qt.ActiveWindowFocusReason, Qt.PopupFocusReason, Qt.MenuBarFocusReason)
-# 卡片裡項目名稱那一欄至少多寬，各張卡片的欄位才對得齊
-_NAME_WIDTH = 120
 
-
-def written(words: Words) -> str:
-    """照現在的介面語言寫出來"""
-    return words.text if isinstance(words, Phrase) else words
-
-
-class _Pressable:
-    """按得到的元件共用：用鍵盤移到時畫外框，按 Enter 等於按下去"""
-
-    def focusInEvent(self, event):
-        """以鍵盤移過來時畫外框；滑鼠點的、程式移過來的不畫"""
-        super().focusInEvent(event)
-        if event.reason() not in _PASSING_REASONS:
-            self._outline(event.reason() in _KEYBOARD_REASONS)
-
-    def focusOutEvent(self, event):
-        """移走時拿掉外框"""
-        super().focusOutEvent(event)
-        if event.reason() not in _PASSING_REASONS:
-            self._outline(False)
-
-    def mousePressEvent(self, event):
-        """改用滑鼠時拿掉外框"""
-        self._outline(False)
-        super().mousePressEvent(event)
-
-    def keyPressEvent(self, event):
-        """Enter 等於按下去（Qt 只認空白鍵）"""
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
-            self._press()
-        else:
-            super().keyPressEvent(event)
-
-    def _press(self):
-        """按 Enter 時做什麼"""
-        self.click()
-
-    def _outline(self, shown: bool):
-        """畫上或拿掉外框"""
-        if bool(self.property("tabbed")) != shown:
-            self.setProperty("tabbed", shown)
-            self.style().unpolish(self)
-            self.style().polish(self)
-
-
-class Text(QLabel):
-    """一段文字"""
-
-    def __init__(self, words: Words, role: str = ""):
-        """
-        Args:
-            words: 文字
-            role: 樣式表的 role：title、strong、muted、caption；空字串是內文
-        """
-        super().__init__(written(words))
-        self.setTextFormat(Qt.PlainText)
-        self.setProperty("role", role)
-        self._words = words
+class _Worded:
+    """寫著字的元件共用：切換介面語言時自己重寫"""
 
     def set_words(self, words: Words):
-        """換一段文字"""
+        """換上這段文字"""
         self._words = words
         self.setText(written(words))
 
@@ -100,6 +40,36 @@ class Text(QLabel):
         super().changeEvent(event)
         if event.type() == QEvent.LanguageChange:
             self.set_words(self._words)
+
+
+class _Pressable:
+    """按得到的元件共用：按 Enter 等於按下去（Qt 只認空白鍵）"""
+
+    def keyPressEvent(self, event):
+        """Enter 按下去；按著不放只算一次"""
+        if event.key() not in (Qt.Key_Return, Qt.Key_Enter):
+            super().keyPressEvent(event)
+        elif not event.isAutoRepeat():
+            self._press()
+
+    def _press(self):
+        """按 Enter 時做什麼"""
+        self.click()
+
+
+class Text(_Worded, QLabel):
+    """一段文字"""
+
+    def __init__(self, words: Words, role: str = ""):
+        """
+        Args:
+            words: 文字
+            role: 樣式表的 role：title、strong、muted、caption；空字串是內文
+        """
+        super().__init__()
+        self.setTextFormat(Qt.PlainText)
+        self.setProperty("role", role)
+        self.set_words(words)
 
 
 class ShortText(Text):
@@ -123,7 +93,7 @@ class ShortText(Text):
         )
 
 
-class PushButton(_Pressable, QPushButton):
+class PushButton(_Worded, _Pressable, QPushButton):
     """有字的按鈕"""
 
     def __init__(self, words: Words, action: Callable[[], Any], kind: str = "plain"):
@@ -133,20 +103,14 @@ class PushButton(_Pressable, QPushButton):
             action: 按了做什麼
             kind: 樣式表的 kind：plain、main（這一頁最主要的那顆）、danger（會刪掉東西）、toast
         """
-        super().__init__(written(words))
+        super().__init__()
         self.setProperty("kind", kind)
         self.setCursor(Qt.PointingHandCursor)
-        self._words = words
+        self.set_words(words)
         self.clicked.connect(lambda: action())
 
-    def changeEvent(self, event):
-        """換語言時重寫"""
-        super().changeEvent(event)
-        if event.type() == QEvent.LanguageChange:
-            self.setText(written(self._words))
 
-
-class RailButton(_Pressable, QToolButton):
+class RailButton(_Worded, _Pressable, QToolButton):
     """最左欄的按鈕：圖示在上、字在下"""
 
     def __init__(self, icon_name: str, words: Words, action: Callable[[], Any], checkable: bool = False):
@@ -158,8 +122,8 @@ class RailButton(_Pressable, QToolButton):
             checkable: 是不是一個地方（人在那裡時亮著）
         """
         super().__init__()
-        self._icon_name, self._words = icon_name, words
-        self.setText(written(words))
+        self._icon_name = icon_name
+        self.set_words(words)
         self.setIcon(icon(icon_name, look.RAIL_ICON))
         self.setIconSize(QSize(look.RAIL_ICON, look.RAIL_ICON))
         self.setProperty("kind", "rail")
@@ -172,11 +136,9 @@ class RailButton(_Pressable, QToolButton):
         self.clicked.connect(lambda: action())
 
     def changeEvent(self, event):
-        """換語言時重寫，換外觀時圖示重新上色"""
+        """換外觀時圖示重新上色"""
         super().changeEvent(event)
-        if event.type() == QEvent.LanguageChange:
-            self.setText(written(self._words))
-        elif event.type() == QEvent.StyleChange:
+        if event.type() == QEvent.StyleChange:
             self.setIcon(icon(self._icon_name, look.RAIL_ICON))
 
 
@@ -242,7 +204,7 @@ class Choice(_Pressable, QComboBox):
             self.chosen.emit(value)
 
 
-def panel(ground: str, layout: Optional[QLayout] = None) -> QFrame:
+def panel(ground: str, layout: QLayout) -> QFrame:
     """一塊底色
 
     Args:
@@ -251,8 +213,7 @@ def panel(ground: str, layout: Optional[QLayout] = None) -> QFrame:
     """
     frame = QFrame()
     frame.setProperty("ground", ground)
-    if layout is not None:
-        frame.setLayout(layout)
+    frame.setLayout(layout)
     return frame
 
 
@@ -287,19 +248,18 @@ def column(spacing: int = 0, margins: Tuple[int, int, int, int] = (0, 0, 0, 0)) 
     return stack
 
 
-def band(*items: Optional[QWidget], ground: str = "side") -> QFrame:
+def band(*items: Optional[QWidget]) -> QFrame:
     """每一欄最上面那一排：高度與左右邊距都一樣，隔著欄看過去是一直線
 
     Args:
         items: 同 row
-        ground: 底色
     """
-    frame = panel(ground, row(*items, margin=look.PAD))
+    frame = panel("side", row(*items, margin=look.PAD))
     frame.setFixedHeight(look.TOP)
     return frame
 
 
-class Scroll(QScrollArea):
+class _Scroll(QScrollArea):
     """一頁的內容：靠左，太長時上下捲；視窗很寬時停在 CONTENT_WIDTH，不把一行拉得太長"""
 
     def __init__(self, body: QWidget):
@@ -334,7 +294,7 @@ class Card(QFrame):
         self._lines = QGridLayout()
         self._lines.setHorizontalSpacing(look.ROW_GAP)
         self._lines.setVerticalSpacing(look.ROW_GAP)
-        self._lines.setColumnMinimumWidth(0, _NAME_WIDTH)
+        self._lines.setColumnMinimumWidth(0, look.NAME_WIDTH)
         self._lines.setColumnStretch(2, 1)
         inside = column(look.SECTION_GAP, (look.PAD,) * 4)
         inside.addWidget(Text(title, "strong"))
@@ -351,3 +311,24 @@ class Card(QFrame):
         line = self._lines.count() // 2
         self._lines.addWidget(Text(name), line, 0)
         self._lines.addWidget(control, line, 1)
+
+
+class Page(QWidget):
+    """只有一欄的一頁：上面是標題列，下面的內容由上到下排，太長時捲動"""
+
+    def __init__(self, title: Words):
+        """
+        Args:
+            title: 標題
+        """
+        super().__init__()
+        self._contents = column(look.PAD, (look.PAD,) * 4)
+        self._contents.addStretch(1)
+        whole = column()
+        whole.addWidget(band(Text(title, "title"), None))
+        whole.addWidget(_Scroll(panel("canvas", self._contents)), 1)
+        self.setLayout(whole)
+
+    def add(self, content: QWidget):
+        """在最下面加一段內容，例如一張卡片"""
+        self._contents.insertWidget(self._contents.count() - 1, content)

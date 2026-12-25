@@ -19,11 +19,13 @@ from ui.app.look import DARK, LIGHT, TEXT_ON, stylesheet
 APP_DIR = os.path.join(SRC_DIR, "ui", "app")
 LOOK_FILE = "look.py"
 READABLE_CONTRAST = 4.5
-# 字串裡的色碼：#rrggbb 之類、rgb()、hsl()
-COLOR_IN_STRING = re.compile(r"#[0-9a-fA-F]{3,8}\b|\b(?:rgb|hsl|hsv)a?\(")
+# 字串裡的色碼：#rrggbb 之類、rgb()、hsl()，以及樣式表裡的顏色名稱
+COLOR_IN_STRING = re.compile(
+    r"#[0-9a-fA-F]{3,8}\b|\b(?:rgb|hsl|hsv)a?\(|\b(?:color|background)\s*:\s*(?!transparent|none|inherit)[a-z]+"
+)
 # 程式裡的顏色：QColor 直接給數字或名稱、Qt 的內建顏色
 COLOR_IN_CODE = re.compile(
-    r"QColor\(\s*[\d\"']|"
+    r"QColor\(\s*[\d\"']|QColor\.from|"
     r"Qt\.(?:GlobalColor\.)?(?:(?:dark|light)?(?:[Rr]ed|[Gg]reen|[Bb]lue|[Cc]yan|[Mm]agenta|[Yy]ellow|[Gg]ray)|black|white)\b"
 )
 
@@ -106,6 +108,7 @@ class TestNoColorCodes(unittest.TestCase):
     def test_finds_colors_however_they_are_written(self):
         for code in (
             '"#333"', '"#5561e6"', 'f"color: #5561e6; width: {w}px"', '"rgba(1, 2, 3, 0.5)"', "QColor(1, 2, 3)", 'QColor("red")',
+            '"color: white"', '"QLabel { background:red; }"', "QColor.fromRgb(1, 2, 3)",
             "Qt.white", "Qt.darkGray", "Qt.GlobalColor.red",
         ):
             with self.subTest(code=code):
@@ -113,6 +116,7 @@ class TestNoColorCodes(unittest.TestCase):
 
     def test_issue_numbers_in_docstrings_and_comments_are_not_colors(self):
         self.assertEqual(color_codes('"""新視窗（#155）"""\nx = Qt.transparent  # 見 #207'), [])
+        self.assertEqual(color_codes('x = f"color: {c.text}; background: transparent"'), [])
 
     def test_only_the_look_module_has_color_codes(self):
         checked = 0

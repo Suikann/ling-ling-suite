@@ -12,7 +12,7 @@
     ground  底色：rail、side、base、canvas、notice、urgent、card、toast
     role    文字：title、strong、muted、caption
     kind    按鈕：plain、main、danger、rail、toast
-    tabbed  用鍵盤移到這裡，畫外框（parts 的元件自己設）
+    tabbed  用鍵盤移到這裡，畫外框（focus_outline 設）
 
 使用範例：
     from ui.app import look
@@ -26,25 +26,43 @@ from PySide6.QtWidgets import QWidget
 
 # 對齊：每一欄左右各一條線，離邊緣 PAD，按鈕、欄位與選到的那列外緣都貼著它；框裡的字再內縮 INSET；按鈕之間 GAP；
 # 每一欄第一排的高度 TOP，隔著欄看過去是一直線
-PAD, INSET, GAP, TOP = 14, 10, 8, 60
+PAD = 14
+INSET = 10
+GAP = 8
+TOP = 60
 # 一列控制項之間、一段與下一段之間
-ROW_GAP, SECTION_GAP = 10, 12
+ROW_GAP = 10
+SECTION_GAP = 12
 # 按鈕與欄位的高度（含邊框），以及按鈕左右的留白（含邊框）
-CONTROL_HEIGHT, BUTTON_PAD = 32, 14
+CONTROL_HEIGHT = 32
+BUTTON_PAD = 14
 # 字級：標題、內文、次要、最小
-TITLE_SIZE, BODY_SIZE, SMALL_SIZE, CAPTION_SIZE = 18, 14, 13, 12
+TITLE_SIZE = 18
+BODY_SIZE = 14
+SMALL_SIZE = 13
+CAPTION_SIZE = 12
 # 圓角：按鈕與欄位、卡片、最左欄的按鈕
-CONTROL_RADIUS, CARD_RADIUS, RAIL_RADIUS = 7, 8, 12
+CONTROL_RADIUS = 7
+CARD_RADIUS = 8
+RAIL_RADIUS = 12
 # 最左欄：寬度、左右邊距、上下邊距、按鈕高
-RAIL_WIDTH, RAIL_PAD, RAIL_TOP, RAIL_BUTTON_HEIGHT = 72, 8, 12, 58
+RAIL_WIDTH = 72
+RAIL_PAD = 8
+RAIL_TOP = 12
+RAIL_BUTTON_HEIGHT = 58
 # 圖示：最左欄的、按鈕與欄位裡的
-RAIL_ICON, ICON = 20, 16
-# 鍵盤移到時的外框；平常留著同樣寬的透明邊，出現時不會把東西推開
+RAIL_ICON = 20
+ICON = 16
+# 鍵盤移到時的外框；平常留著同樣寬的邊，出現時不會把東西推開
 FOCUS_WIDTH = 2
-# 選單至少多寬
+# 卡片裡項目名稱那一欄、選單，至少多寬
+NAME_WIDTH = 120
 CHOICE_WIDTH = 130
-# 內容放得很寬時的上限（含左右的邊距）；上方一條提示的高度；下方那句話離視窗底多遠
-CONTENT_WIDTH, NOTICE_HEIGHT, TOAST_BOTTOM = 820, 46, 52
+# 內容放得很寬時的上限（含左右的邊距）
+CONTENT_WIDTH = 820
+# 上方一條提示的高度；下方那句話離視窗底多遠
+NOTICE_HEIGHT = 46
+TOAST_BOTTOM = 52
 
 _FONTS = '"Noto Sans CJK TC", "Microsoft JhengHei UI", "PingFang TC"'
 
@@ -133,7 +151,7 @@ def stylesheet(c: Colors) -> str:
     """一組顏色的樣式表"""
     inner = CONTROL_HEIGHT - 2 * FOCUS_WIDTH
     return f"""
-    * {{ font-family: {_FONTS}; font-size: {BODY_SIZE}px; color: {c.text}; }}
+    * {{ font-family: {_FONTS}; font-size: {BODY_SIZE}px; color: {c.text}; outline: none; }}
     QToolTip {{ background: {c.side}; color: {c.text}; border: 1px solid {c.line}; padding: 4px 6px; }}
 
     QMainWindow, [ground="canvas"] {{ background: {c.canvas}; }}
@@ -171,9 +189,8 @@ def stylesheet(c: Colors) -> str:
     QToolButton[kind="rail"]:checked {{ background: {c.accent}; color: {c.on_accent}; border-color: {c.accent}; }}
     QToolButton[kind="rail"]:disabled {{ background: transparent; color: {c.muted}; border-color: transparent; }}
 
-    QComboBox, QLineEdit {{ background: {c.field}; color: {c.text}; border: {FOCUS_WIDTH}px solid {c.field};
+    QComboBox {{ background: {c.field}; color: {c.text}; border: {FOCUS_WIDTH}px solid {c.field};
         border-radius: {CONTROL_RADIUS}px; padding: 0 {INSET - FOCUS_WIDTH}px; min-height: {inner}px; max-height: {inner}px; }}
-    QLineEdit {{ placeholder-text-color: {c.muted}; selection-background-color: {c.accent}; selection-color: {c.on_accent}; }}
     QComboBox {{ combobox-popup: 0; padding-right: {ICON + INSET}px; }}
     QComboBox:hover {{ background: {c.hover}; border-color: {c.hover}; }}
     QComboBox::drop-down {{ border: none; width: {ICON + INSET}px; }}
@@ -182,7 +199,7 @@ def stylesheet(c: Colors) -> str:
         padding: 4px; selection-background-color: {c.selected}; selection-color: {c.on_selected}; }}
     QComboBox QAbstractItemView::item {{ min-height: {inner}px; padding: 0 {INSET - 4}px; }}
 
-    QPushButton[tabbed="true"], QToolButton[tabbed="true"], QComboBox[tabbed="true"], QLineEdit[tabbed="true"] {{
+    QPushButton[tabbed="true"], QToolButton[tabbed="true"], QComboBox[tabbed="true"] {{
         border-color: {c.accent_text}; }}
     QToolButton[kind="rail"][tabbed="true"]:checked, QPushButton[kind="main"][tabbed="true"],
     QPushButton[kind="danger"][tabbed="true"] {{ border-color: {c.text}; }}

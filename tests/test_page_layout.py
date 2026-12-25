@@ -10,11 +10,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QMainWindow, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QLineEdit, QMainWindow, QSplitter, QVBoxLayout, QWidget
 
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from ui.app import look
-from ui.app.parts import Card, Choice, PushButton, ShortText, Text, band, column, row
+from ui.app.parts import Card, Choice, PushButton, ShortText, Text, band, column, panel, row
 
 
 def nothing():
@@ -70,6 +70,50 @@ class TestLayoutProblems(unittest.TestCase):
         choice = Choice("版本", ((1, "原版"),), 1)
         self.assert_found(self.show(choice, almost), "右緣差 10")
 
+    def test_fields_and_cards_of_different_widths(self):
+        """同一欄的同一種欄位、卡片，右緣差多少都算"""
+        for difference in (13, 40):
+            with self.subTest(difference=difference):
+                short, long = Choice("甲", ((1, "甲"),), 1), Choice("乙", ((1, "乙"),), 1)
+                short.setFixedWidth(200)
+                long.setFixedWidth(200 + difference)
+                self.assert_found(self.show(short, long), "右緣不齊")
+                narrow, wide = Card("帳號"), Card("介面")
+                narrow.setFixedWidth(400)
+                wide.setFixedWidth(400 + difference)
+                self.assert_found(self.show(narrow, wide), "右緣不齊")
+
+    def test_a_short_choice_above_a_long_field_is_fine(self):
+        choice, field = Choice("聲部名稱", ((1, "中文"),), 1), QLineEdit("{序號}-{曲名}-{聲部}")
+        choice.setFixedWidth(130)
+        self.assertEqual(layout_problems(self.show(choice, field)), [])
+
+    def test_columns_in_a_splitter_are_measured_too(self):
+        shifted = row(PushButton("匯出", nothing), None)
+        shifted.setContentsMargins(3, 0, 0, 0)
+        inside = column(look.GAP, (look.PAD,) * 4)
+        inside.addWidget(Text("望春風"))
+        inside.addLayout(shifted)
+        inside.addStretch(1)
+        splitter = QSplitter()
+        splitter.addWidget(panel("base", inside))
+        splitter.addWidget(QWidget())
+        self.assert_found(self.show(splitter), "左緣不齊")
+
+    def test_centered_buttons_of_different_widths(self):
+        first, second = PushButton("匯出", nothing), PushButton("匯入一整個資料夾", nothing)
+        first.setFixedWidth(100)
+        second.setFixedWidth(180)
+        self.assert_found(self.show(row(None, first, None), row(None, second, None)), "左邊差 40、右邊差 40")
+
+    def test_a_field_whose_words_do_not_fit(self):
+        for write in (QLineEdit.setText, QLineEdit.setPlaceholderText):
+            with self.subTest(write=write.__name__):
+                field = QLineEdit()
+                write(field, "新增聲部，按 Enter 加下一個")
+                field.setFixedWidth(60)
+                self.assert_found(self.show(field), "的字被截掉")
+
     def test_stacked_buttons_of_different_widths(self):
         self.assert_found(
             self.show(row(None, PushButton("登出", nothing)), row(None, PushButton("換一個譜庫", nothing))), "右邊差 0",
@@ -78,7 +122,7 @@ class TestLayoutProblems(unittest.TestCase):
     def test_words_that_do_not_fit(self):
         button, label, choice = PushButton("匯入一整個資料夾", nothing), Text("神遊浯州醉金城"), Choice("甲", ((1, "神遊浯州醉金城"),), 1)
         for widget in (button, label, choice):
-            widget.setFixedWidth(60)
+            widget.setFixedWidth(30)
         page = self.show(button, label, choice)
         self.assert_found(page, "PushButton「匯入一整個資料夾」的字被截掉")
         self.assert_found(page, "Text「神遊浯州醉金城」的字被截掉")
@@ -86,7 +130,7 @@ class TestLayoutProblems(unittest.TestCase):
 
     def test_text_meant_to_be_shortened_is_not_a_problem(self):
         name = ShortText("神遊浯州醉金城")
-        name.setFixedWidth(60)
+        name.setFixedWidth(30)
         self.assertEqual(layout_problems(self.show(name)), [])
 
     def test_widgets_on_top_of_each_other(self):

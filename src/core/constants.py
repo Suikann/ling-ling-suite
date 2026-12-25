@@ -71,8 +71,9 @@ LOG_RETENTION_DAYS = 30
 LOCALE_ZH_TW = "zh_TW"
 LOCALE_EN = "en"
 
-# 使用者偏好：檔案位置、各鍵的預設值；最近專案清單由專案存取（services/project_access.py）維護，最多記這麼多筆
+# 使用者偏好：檔案位置、介面語言的鍵、各鍵的預設值；最近專案清單由專案存取（services/project_access.py）維護，最多記這麼多筆
 PREFERENCES_FILE = os.path.join(APPDATA_DIR, "preferences.json")
+LANGUAGE_KEY = "language"
 RECENT_PROJECTS_KEY = "recent_projects"
 MAX_RECENT_PROJECTS = 8
 # 上次登入的 Google 帳號 email：譜庫設定顯示它，下次登入帶 login_hint；不是祕密，不放安全儲存
@@ -85,9 +86,10 @@ RECALL_REMINDER_KEY = "recall_reminder"
 # 譜庫設定：譜庫目錄的 ID 與譜庫根資料夾的 Drive ID；按下譜庫設定的「儲存設定」才寫入
 CATALOG_SPREADSHEET_ID_KEY = "catalog_spreadsheet_id"
 CATALOG_ROOT_FOLDER_ID_KEY = "catalog_root_folder_id"
-# 新視窗的外觀（AppearanceMode 的值）與上次關閉時的視窗大小（寬、高）
+# 新視窗的外觀（AppearanceMode 的值）、上次關閉時的視窗大小（寬、高；最大化時是放大前的）與是不是最大化
 APPEARANCE_MODE_KEY = "appearance_mode"
 WINDOW_SIZE_KEY = "window_size"
+WINDOW_MAXIMIZED_KEY = "window_maximized"
 
 
 class AppearanceMode(str, Enum):
@@ -98,9 +100,10 @@ class AppearanceMode(str, Enum):
 
 
 DEFAULT_PREFERENCES = {
-    "language": LOCALE_ZH_TW,
+    LANGUAGE_KEY: LOCALE_ZH_TW,
     APPEARANCE_MODE_KEY: AppearanceMode.SYSTEM.value,
     WINDOW_SIZE_KEY: [1400, 880],
+    WINDOW_MAXIMIZED_KEY: False,
     RECENT_PROJECTS_KEY: [],
     CATALOG_SPREADSHEET_ID_KEY: "",
     CATALOG_ROOT_FOLDER_ID_KEY: "",

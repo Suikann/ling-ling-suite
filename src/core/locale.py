@@ -3279,7 +3279,7 @@ class Phrase:
     @property
     def text(self) -> str:
         """照介面語言寫出來"""
-        return t(self.key, **{name: _written(value) for name, value in self.values})
+        return t(self.key, **{name: written(value) for name, value in self.values})
 
 
 def phrase(key: str, **values: Union[str, int, Phrase, Tuple[Phrase, ...]]) -> Phrase:
@@ -3287,8 +3287,8 @@ def phrase(key: str, **values: Union[str, int, Phrase, Tuple[Phrase, ...]]) -> P
     return Phrase(key, tuple(values.items()))
 
 
-def _written(value: Union[str, int, Phrase, Tuple[Phrase, ...]]) -> Union[str, int]:
-    """一句裡填進去的值寫成文字"""
+def written(value: Union[str, int, Phrase, Tuple[Phrase, ...]]) -> Union[str, int]:
+    """照介面語言寫成文字：Phrase 是一句，幾句以頓號連起來；字串與數字（曲名、數量）照原樣"""
     if isinstance(value, tuple):
         return t("take_in.separator").join(part.text for part in value)
     return value.text if isinstance(value, Phrase) else value

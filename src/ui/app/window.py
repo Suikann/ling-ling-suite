@@ -2,25 +2,29 @@
 """
 新的主視窗：最左邊固定一欄，右邊是譜庫、演出或設定其中一頁
 
-其他都是主視窗裡的一頁，不另開對話框（系統的選檔視窗除外）。每一頁經這裡跟人說話：需要人決定的事放在上方
+其他都是主視窗裡的一頁，不另開對話框（系統的選檔視窗除外）。每一頁經這裡跟人說話：需要人決定、沒做成的事放在上方
 （set_notice），做完的事在下方說一句（say）。取代 ui/main_window.py 之前，以啟動參數 --new-window 打開。
 
 使用範例：
     from ui.app.window import AppWindow
     window = AppWindow(preferences)
     window.open_centered(QGuiApplication.primaryScreen().availableGeometry())
-    window.say(phrase("window.renamed"), undo=catalog.undo)
+    window.say(phrase("window.upload.only_here"))
 """
 from enum import Enum
-from typing import Any, Callable, Optional
+from functools import partial
+from typing import Any, Callable, Dict, Optional
 from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSize
 from PySide6.QtWidgets import QHBoxLayout, QMainWindow, QStackedWidget, QWidget
-from core.constants import APPEARANCE_MODE_KEY, DEFAULT_PREFERENCES, WINDOW_SIZE_KEY, AppearanceMode
+from core.constants import (
+    APPEARANCE_MODE_KEY, DEFAULT_PREFERENCES, LANGUAGE_KEY, WINDOW_MAXIMIZED_KEY, WINDOW_SIZE_KEY, AppearanceMode,
+)
 from core.locale import phrase, set_locale, t
 from services.preferences_service import PreferencesService
 from ui.app import look
+from ui.app.focus_outline import FocusOutline
 from ui.app.messages import Notice, NoticeBar, Toast
-from ui.app.parts import RailButton, Text, Words, band, column, panel
+from ui.app.parts import Page, RailButton, Text, Words, column, panel
 from ui.app.settings_page import SettingsPage
 from ui.app.system_appearance import SystemAppearance
 
@@ -29,7 +33,7 @@ _MINIMUM_SIZE = QSize(900, 600)
 
 
 class Place(Enum):
-    """最左欄可以去的地方"""
+    """最左欄可以去的地方；值是圖示的名稱（ui/app/icons.py）"""
     CATALOG = "catalog"
     PERFORMANCES = "performances"
     SETTINGS = "settings"
@@ -51,12 +55,12 @@ class AppWindow(QMainWindow):
         self._mode = self._saved_mode()
         self._system.follow(self._mode)
         self._dress()
-        self._places = {
-            Place.CATALOG: RailButton("catalog", phrase("window.catalog"), lambda: self.go(Place.CATALOG), checkable=True),
-            Place.PERFORMANCES: RailButton(
-                "performances", phrase("window.performances"), lambda: self.go(Place.PERFORMANCES), checkable=True,
-            ),
-            Place.SETTINGS: RailButton("settings", phrase("window.settings"), lambda: self.go(Place.SETTINGS), checkable=True),
+        names = {
+            Place.CATALOG: phrase("window.catalog"), Place.PERFORMANCES: phrase("window.performances"),
+            Place.SETTINGS: phrase("window.settings"),
+        }
+        self._place_buttons = {
+            place: RailButton(place.value, name, partial(self.go, place), checkable=True) for place, name in names.items()
         }
         self._upload = RailButton(
             "cloud_off", phrase("window.upload.signed_out"), lambda: self.say(phrase("window.upload.only_here")),
@@ -64,19 +68,20 @@ class AppWindow(QMainWindow):
         self._undo_button = RailButton("undo", phrase("window.undo"), lambda: self._undo())
         self._undo_button.setEnabled(False)
         self._notices = NoticeBar()
+        catalog = Page(names[Place.CATALOG])
+        catalog.add(Text(phrase("window.catalog.empty"), "muted"))
+        performances = Page(names[Place.PERFORMANCES])
+        performances.add(Text(phrase("window.performances.empty"), "muted"))
         settings = SettingsPage(self._mode)
         settings.language_chosen.connect(self._choose_language)
         settings.appearance_chosen.connect(self._choose_mode)
-        self._pages = {
-            Place.CATALOG: _empty_page(phrase("window.catalog"), phrase("window.catalog.empty")),
-            Place.PERFORMANCES: _empty_page(phrase("window.performances"), phrase("window.performances.empty")),
-            Place.SETTINGS: settings,
-        }
+        self._pages = {Place.CATALOG: catalog, Place.PERFORMANCES: performances, Place.SETTINGS: settings}
         self._stack = QStackedWidget()
         for page in self._pages.values():
             self._stack.addWidget(page)
         self._arrange()
         self._toast = Toast(self)
+        self._outline = FocusOutline(self)
         self._system.changed.connect(self._dress)
         self.setWindowTitle(t("app.title"))
         self.go(Place.CATALOG)
@@ -86,7 +91,7 @@ class AppWindow(QMainWindow):
     def go(self, place: Place):
         """換到一個地方，最左欄跟著亮"""
         self._stack.setCurrentWidget(self._pages[place])
-        for each, button in self._places.items():
+        for each, button in self._place_buttons.items():
             button.setChecked(each is place)
 
     def say(self, words: Words, undo: Optional[Callable[[], Any]] = None):
@@ -99,7 +104,7 @@ class AppWindow(QMainWindow):
         self._toast.say(words, undo)
 
     def set_notice(self, key: str, notice: Optional[Notice]):
-        """在上方放一件需要人決定的事；同一個 key 只有一條
+        """在上方放一件需要人決定、或沒做成的事；同一個 key 只有一條
 
         Args:
             key: 哪一件事，例如 "google.expired"
@@ -119,7 +124,7 @@ class AppWindow(QMainWindow):
     # --- 視窗大小與位置 ---
 
     def open_centered(self, area: QRect):
-        """以上次的大小打開，放在正中間；放不下時縮到放得下
+        """以上次的大小打開，放在正中間；放不下時縮到放得下，上次是最大化的照樣最大化
 
         Args:
             area: 螢幕上放得下視窗的範圍（扣掉工作列）
@@ -133,20 +138,23 @@ class AppWindow(QMainWindow):
             area.x() + (room.width() - self.width()) // 2,
             area.y() + (room.height() - self.height()) // 2,
         )
-        self.show()
+        if self._preferences.get(WINDOW_MAXIMIZED_KEY) is True:
+            self.windowHandle().setGeometry(self.geometry())  # 先告訴系統放大前多大，之後才還原得回去
+            self.showMaximized()
+        else:
+            self.show()
 
     def resizeEvent(self, event):
         """下方那句話留在正中間"""
         super().resizeEvent(event)
-        self._toast.place()
+        self._toast.center()
 
     def closeEvent(self, event):
-        """記住視窗大小"""
-        self._preferences.set(WINDOW_SIZE_KEY, [self.width(), self.height()])
-        try:
-            self._preferences.save()
-        except OSError:
-            pass  # 大小記不住不值得擋住關閉
+        """記住視窗大小；最大化時記放大前的，還原時才回得去。記不住不擋關閉"""
+        maximized = self.isMaximized()
+        size = self.normalGeometry().size() if maximized else self.size()
+        self._remember({WINDOW_SIZE_KEY: [size.width(), size.height()], WINDOW_MAXIMIZED_KEY: maximized})
+        self._outline.stop()
         super().closeEvent(event)
 
     def _saved_size(self) -> QSize:
@@ -181,21 +189,28 @@ class AppWindow(QMainWindow):
         self._mode = mode
         self._system.follow(mode)
         self._dress()
-        self._remember(APPEARANCE_MODE_KEY, mode.value)
+        self._remember({APPEARANCE_MODE_KEY: mode.value})
 
     def _choose_language(self, code: str):
         """換介面語言，立即生效並記住；人留在原本那一頁"""
         set_locale(code)
         QCoreApplication.sendEvent(self, QEvent(QEvent.LanguageChange))
-        self._remember("language", code)
+        self._remember({LANGUAGE_KEY: code})
 
-    def _remember(self, key: str, value: Any):
-        """把一項設定記進偏好；存不下來時說一聲，這次仍照選的"""
-        self._preferences.set(key, value)
+    def _remember(self, chosen: Dict[str, Any]):
+        """把選的記進偏好；存不下來時這次仍照選的，在上方提示到存得下來為止
+
+        Args:
+            chosen: 偏好的鍵與值
+        """
+        for key, value in chosen.items():
+            self._preferences.set(key, value)
         try:
             self._preferences.save()
         except OSError as error:
-            self.say(phrase("settings.not_saved", error=str(error)))
+            self.set_notice("settings.not_saved", Notice(phrase("settings.not_saved", error=str(error)), urgent=True))
+        else:
+            self.set_notice("settings.not_saved", None)
 
     # --- 版面 ---
 
@@ -203,12 +218,12 @@ class AppWindow(QMainWindow):
         """最左欄在左；右邊上面是提示，下面是現在這一頁"""
         rail = column(look.GAP, (look.RAIL_PAD, look.RAIL_TOP, look.RAIL_PAD, look.RAIL_TOP))
         rail.addStrut(look.RAIL_WIDTH - 2 * look.RAIL_PAD)  # 至少這麼寬，英文的字長時照字撐開
-        rail.addWidget(self._places[Place.CATALOG])
-        rail.addWidget(self._places[Place.PERFORMANCES])
+        rail.addWidget(self._place_buttons[Place.CATALOG])
+        rail.addWidget(self._place_buttons[Place.PERFORMANCES])
         rail.addStretch(1)
         rail.addWidget(self._upload)
         rail.addWidget(self._undo_button)
-        rail.addWidget(self._places[Place.SETTINGS])
+        rail.addWidget(self._place_buttons[Place.SETTINGS])
         right = column()
         right.addWidget(self._notices)
         right.addWidget(self._stack, 1)
@@ -220,16 +235,3 @@ class AppWindow(QMainWindow):
         center = QWidget()
         center.setLayout(whole)
         self.setCentralWidget(center)
-
-
-def _empty_page(title: Words, words: Words) -> QWidget:
-    """還沒有內容的一頁：標題，下面說這裡是空的"""
-    page = QWidget()
-    whole = column()
-    whole.addWidget(band(Text(title, "title"), None))
-    inside = column(0, (look.PAD,) * 4)
-    inside.addWidget(Text(words, "muted"))
-    inside.addStretch(1)
-    whole.addLayout(inside, 1)
-    page.setLayout(whole)
-    return page

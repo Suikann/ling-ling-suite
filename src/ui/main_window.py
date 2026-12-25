@@ -16,7 +16,7 @@ from PySide6.QtCore import QEvent, QStandardPaths, Qt, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from core.constants import (
     CATALOG_ROOT_FOLDER_ID_KEY, CATALOG_SPREADSHEET_ID_KEY, DEFAULT_MASTER_TEMPLATE, DEFAULT_MASTER_TEMPLATE_EN,
-    DEFAULT_SUBFOLDER_TEMPLATE, DEFAULT_SUBFOLDER_TEMPLATE_EN,
+    DEFAULT_SUBFOLDER_TEMPLATE, DEFAULT_SUBFOLDER_TEMPLATE_EN, LANGUAGE_KEY,
     PROJECT_EXTENSION, TEMPLATE_VARIABLES, OperationKind, OrchestraType,
 )
 from core.catalog_constants import PublishingPlatform
@@ -1290,7 +1290,7 @@ class MainWindow(QMainWindow):
         if lang_code == get_locale():
             return
         set_locale(lang_code)
-        self._preferences.set("language", lang_code)
+        self._preferences.set(LANGUAGE_KEY, lang_code)
         self._preferences.save()
         self.project.convert_template_language(lang_code)
         self.menuBar().clear()

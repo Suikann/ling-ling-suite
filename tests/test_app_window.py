@@ -16,8 +16,8 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from PySide6.QtCore import QObject, QPoint, QPointF, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QWheelEvent
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QKeyEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QWidget
 
@@ -89,6 +89,16 @@ class AppWindowTestCase(unittest.TestCase):
         window.open_centered(area)
         self.app.processEvents()
         return window
+
+    def activate(self, window: AppWindow):
+        """切到這個視窗，等到它真的是作用中的（qWaitForWindowActive 在離螢幕時會提早回報）"""
+        window.activateWindow()
+        for _step in range(100):
+            self.app.processEvents()
+            if window.isActiveWindow():
+                return
+            QTest.qWait(20)
+        self.fail("視窗沒有變成作用中")
 
     def button(self, window: QWidget, words: str) -> QAbstractButton:
         """畫面上寫著這幾個字的按鈕"""
@@ -188,9 +198,12 @@ class TestPlaces(AppWindowTestCase):
         self.assertEqual(lit(), ["演出"])
 
     def test_the_leftmost_column_is_as_wide_as_it_was_drawn(self):
+        """72；字放不下時（英文，或這台電腦沒有中文字型）才照字撐寬"""
         window = self.open_window()
         self.app.processEvents()
-        self.assertEqual(self.button(window, "譜庫").parentWidget().width(), 72)
+        buttons = [self.button(window, words) for words in ("譜庫", "演出", "沒登入", "復原", "設定")]
+        needed = max(button.sizeHint().width() for button in buttons) + 2 * 8
+        self.assertEqual(buttons[0].parentWidget().width(), max(72, needed))
 
     def test_undo_cannot_be_pressed_when_there_is_nothing_to_undo(self):
         window = self.open_window()
@@ -283,7 +296,11 @@ class TestAppearance(AppWindowTestCase):
         window.go(Place.SETTINGS)
         self.choose(window, "外觀", AppearanceMode.DARK)
         self.assert_dressed(window, look.DARK)
-        self.assertTrue([words for words in self.words_on(window) if words.startswith("設定存不下來")])
+        failed = lambda: [words for words in self.words_on(window) if words.startswith("設定存不下來")]
+        self.assertEqual(len(failed()), 1)
+        os.rmdir(self.preferences_path)
+        self.choose(window, "外觀", AppearanceMode.LIGHT)
+        self.assertEqual(failed(), [])
 
     def test_the_wheel_over_a_choice_does_not_change_it(self):
         window = self.open_window()
@@ -391,6 +408,20 @@ class TestWindowSize(AppWindowTestCase):
                 window = self.open_window()
                 self.assertEqual((window.width(), window.height()), (1400, 880))
 
+    def test_a_maximized_window_opens_maximized_and_keeps_its_own_size(self):
+        window = self.open_window()
+        window.resize(1010, 720)
+        window.showMaximized()
+        self.app.processEvents()
+        window.close()
+        window = self.open_window()
+        self.assertTrue(window.isMaximized())
+        window.showNormal()
+        self.app.processEvents()
+        self.assertEqual((window.width(), window.height()), (1010, 720))
+        window.close()
+        self.assertFalse(self.open_window().isMaximized())
+
     def test_closing_with_an_unwritable_preference_file_still_closes(self):
         window = self.open_window()
         os.mkdir(self.preferences_path)
@@ -405,16 +436,18 @@ class TestKeyboard(AppWindowTestCase):
         self.app.processEvents()
         found = []
         for button in window.findChildren(QAbstractButton):
-            if button.isVisible():
-                edge = button.grab().toImage().pixelColor(button.width() // 2, 0).name()
-                if edge in (look.LIGHT.accent_text, look.LIGHT.text):
-                    found.append(button.text())
+            if button.isVisible() and self.edge(button) in (look.LIGHT.accent_text, look.LIGHT.text, look.LIGHT.on_toast):
+                found.append(button.text())
         return found
+
+    def edge(self, widget: QWidget) -> str:
+        """元件上緣正中間的顏色：有外框時是外框的"""
+        self.app.processEvents()
+        return widget.grab().toImage().pixelColor(widget.width() // 2, 0).name()
 
     def test_the_outline_follows_the_keyboard_and_leaves_with_the_mouse(self):
         window = self.open_window()
-        window.activateWindow()
-        QTest.qWaitForWindowActive(window)
+        self.activate(window)
         self.assertEqual(self.outlined(window), [])
         self.click(window, "演出")
         self.assertEqual(self.outlined(window), [])
@@ -426,6 +459,76 @@ class TestKeyboard(AppWindowTestCase):
         self.assertEqual(self.outlined(window), [])
         self.button(window, "設定").setFocus()  # 換頁時程式自己移的
         self.assertEqual(self.outlined(window), [])
+
+    def test_no_outline_when_what_the_mouse_pressed_goes_away(self):
+        """按了之後那顆按鈕消失或按不下去，Qt 會把焦點推給下一個；沒有用鍵盤就不畫"""
+        window = self.open_window()
+        self.activate(window)
+        window.set_undo(lambda: window.set_undo(None))
+        self.click(window, "復原")
+        self.assertEqual(self.outlined(window), [])
+        window.set_notice("sheet", Notice("改了 1 處"))
+        self.click(window, "先不理")
+        self.assertEqual(self.outlined(window), [])
+        window.say("改名了", undo=print)
+        self.app.processEvents()
+        undo = next(b for b in window.findChildren(QAbstractButton) if b.text() == "復原" and b.isEnabled())
+        QTest.mouseClick(undo, Qt.LeftButton)
+        self.assertEqual(self.outlined(window), [])
+
+    def test_the_outline_moves_on_when_what_the_keyboard_pressed_goes_away(self):
+        window = self.open_window()
+        self.activate(window)
+        window.set_undo(lambda: window.set_undo(None))
+        for _step in range(4):
+            QTest.keyClick(QApplication.focusWidget() or window, Qt.Key_Tab)
+            if self.outlined(window) == ["復原"]:
+                break
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Return)
+        self.assertEqual(self.outlined(window), ["設定"])
+
+    def test_the_outline_is_still_there_after_a_choice_was_opened_and_closed(self):
+        window = self.open_window()
+        self.activate(window)
+        self.click(window, "設定")
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Tab)
+        choice = QApplication.focusWidget()
+        self.assertIsInstance(choice, Choice)
+        self.assertEqual(self.edge(choice), look.LIGHT.accent_text)
+        for closing in (Qt.Key_Escape, Qt.Key_Return):
+            with self.subTest(closing=closing):
+                QTest.keyClick(choice, Qt.Key_Return)
+                self.assertTrue(choice.view().isVisible())
+                QTest.keyClick(choice.view(), closing)
+                self.assertFalse(choice.view().isVisible())
+                self.app.processEvents()
+                self.activate(window)  # 離螢幕時選單關掉後，視窗要自己切回來
+                self.assertTrue(choice.hasFocus())
+                self.assertEqual(self.edge(choice), look.LIGHT.accent_text)
+
+    def test_the_only_outline_is_ours(self):
+        """Qt 自己的焦點框（字外面的淡藍框）不出現：除了外圈，畫面跟沒有焦點時一樣"""
+        window = self.open_window()
+        self.activate(window)
+        window.set_notice("sheet", Notice("改了 1 處"))
+        self.app.processEvents()
+        button = self.button(window, "先不理")
+        inside = button.rect().adjusted(4, 4, -4, -4)
+        before = button.grab(inside).toImage()
+        for _step in range(12):
+            QTest.keyClick(QApplication.focusWidget() or window, Qt.Key_Tab)
+            if button.hasFocus():
+                break
+        self.assertEqual(self.outlined(window), ["先不理"])
+        self.assertEqual(button.grab(inside).toImage(), before)
+
+    def test_holding_enter_presses_once(self):
+        window, undone = self.open_window(), []
+        window.set_undo(lambda: undone.append(True))
+        button = self.button(window, "復原")
+        for repeated in (False, True, True):
+            self.app.sendEvent(button, QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier, "\r", repeated))
+        self.assertEqual(undone, [True])
 
     def test_space_and_enter_press_what_the_keyboard_is_on(self):
         for key in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
@@ -485,6 +588,16 @@ class TestMessages(AppWindowTestCase):
         window.set_notice("sheet", None)
         window.set_notice("sheet", Notice("改了 3 處"))
         self.assertIn("改了 3 處", self.words_on(window))
+
+    def test_a_notice_too_long_for_the_window_can_be_read_in_full(self):
+        window = self.open_window()
+        window.resize(900, 600)
+        words = "「神遊浯州醉金城與薰風的聯合公演」" * 4 + "演完了"
+        window.set_notice("overdue", Notice(words, (("去收回", print), ("這場不收回", print))))
+        self.app.processEvents()
+        label = next(label for label in window.findChildren(QLabel) if label.text() == words)
+        self.assertLess(label.width(), label.sizeHint().width())
+        self.assertEqual(label.toolTip(), words)
 
     def test_something_done_can_be_undone_from_the_words_below(self):
         window = self.open_window()

@@ -2,7 +2,7 @@
 """
 新視窗跟人說話的兩個地方：上方的提示（NoticeBar）與下方的一句話（Toast）
 
-上方只放需要人決定的事，處理完由放的人收走，人也可以先不理；下方說做完了什麼，過一下自己消失。
+上方放需要人決定的、沒做成的事，處理完由放的人收走，人也可以先不理；下方說做完了什麼，過一下自己消失。
 每一頁經主視窗的 set_notice 與 say 使用，不自己建。
 """
 from dataclasses import dataclass
@@ -15,17 +15,18 @@ from ui.app import look
 from ui.app.parts import PushButton, ShortText, Words, column, panel, row
 
 # 下方那句話留多久（毫秒）：只是說一聲的，與有「復原」可以按的
-_TOLD, _UNDOABLE = 2000, 5000
+_TOLD = 2000
+_UNDOABLE = 5000
 
 
 @dataclass(frozen=True)
 class Notice:
-    """一件要人決定的事
+    """一件要人決定、或沒做成的事
 
     Attributes:
-        words: 出了什麼事
+        words: 出了什麼事；輕重要從字裡看得出來，不能只靠底色
         actions: 可以怎麼辦：（按鈕上的字，按了做什麼）
-        urgent: 不處理會出事的，底色醒目
+        urgent: 不處理會出事的，底色再醒目一點
     """
     words: Words
     actions: Tuple[Tuple[Words, Callable[[], Any]], ...] = ()
@@ -56,14 +57,14 @@ class NoticeBar(QWidget):
         if notice is None:
             self._dismissed.discard(key)
         old = self._lines.pop(key, None)
-        place = self._stack.indexOf(old) if old else self._stack.count()
+        position = self._stack.indexOf(old) if old else self._stack.count()
         if old:
             self._stack.removeWidget(old)
             old.hide()
             old.deleteLater()
         if notice is not None and key not in self._dismissed:
             self._lines[key] = self._line(key, notice)
-            self._stack.insertWidget(place, self._lines[key])
+            self._stack.insertWidget(position, self._lines[key])
         self.setVisible(bool(self._lines))
         self._even()
 
@@ -133,7 +134,7 @@ class Toast(QFrame):
         self._undo = undo
         self._words.set_words(words)
         self._button.setVisible(undo is not None)
-        self.place()
+        self.center()
         self.show()
         self.raise_()
         self._timer.start(_UNDOABLE if undo else _TOLD)
@@ -142,10 +143,10 @@ class Toast(QFrame):
         """裡面的字變長變短（換一句、換語言）之後重新置中"""
         handled = super().event(event)
         if event.type() == QEvent.LayoutRequest:
-            self.place()
+            self.center()
         return handled
 
-    def place(self):
+    def center(self):
         """放到視窗下方正中間；視窗換大小之後由主視窗呼叫"""
         room = self.parentWidget().size()
         self.ensurePolished()
