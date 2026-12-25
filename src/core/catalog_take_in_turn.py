@@ -23,8 +23,8 @@ from typing import Callable, Collection, Dict, Iterable, List, Mapping, Optional
 
 from core.catalog_constants import DRIVE_FOLDER_MIME, DRIVE_PDF_MIME, SHEET_INSTRUMENTATION_LOG
 from core.catalog_decisions import (
-    Choice, ChoiceField, Comparison, Dropped, Original, PageSpot, Phrase, Picked, PutBack, Removed, Settled, Typed,
-    UndecidedChange, UndecidedKind, phrase,
+    Choice, ChoiceField, Comparison, Dropped, Original, PageSpot, Picked, PutBack, Removed, Settled, Typed,
+    UndecidedChange, UndecidedKind,
 )
 from core.catalog_display import link_edition_text
 from core.catalog_edits import SheetEdits
@@ -40,7 +40,7 @@ from core.catalog_removal import REMOVALS
 from core.catalog_take_in_report import (
     AddedKind, AddedRow, BlockedPage, DiscardedCell, FailedPage, RestoredRow, TakeInReport, TakenCell, TakenNote, UnreadCell,
 )
-from core.locale import t, t_in
+from core.locale import Phrase, phrase, t, t_in
 
 # 按鈕上寫出一格的內容時，最多幾個字
 _QUOTED = 24

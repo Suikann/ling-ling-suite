@@ -14,9 +14,11 @@
     status = t("status.imported_files", count=5)
     template = localized(DEFAULT_MASTER_TEMPLATE, DEFAULT_MASTER_TEMPLATE_EN)
     folder = t_in("zh_TW", "catalog.folder.scores")   # 不看介面語言，照指定的語言
+    done = phrase("status.imported_files", count=5)   # 先帶著，done.text 才照當時的介面語言寫
 """
 import os
-from typing import Dict, FrozenSet, List, Optional, Tuple, TypeVar
+from dataclasses import dataclass
+from typing import Dict, FrozenSet, List, Optional, Tuple, TypeVar, Union
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
 
 _T = TypeVar("_T")
@@ -3240,3 +3242,27 @@ def t_in(locale_code: str, key: str, **kwargs) -> str:
         except (KeyError, ValueError):
             pass
     return text
+
+
+@dataclass(frozen=True)
+class Phrase:
+    """一句介面文字：字串鍵與要填進去的值；值可以是另一句，或以頓號連起來的幾句"""
+    key: str
+    values: Tuple[Tuple[str, Union[str, int, "Phrase", Tuple["Phrase", ...]]], ...] = ()
+
+    @property
+    def text(self) -> str:
+        """照介面語言寫出來"""
+        return t(self.key, **{name: _written(value) for name, value in self.values})
+
+
+def phrase(key: str, **values: Union[str, int, Phrase, Tuple[Phrase, ...]]) -> Phrase:
+    """組一句：phrase("decide.why.missing")"""
+    return Phrase(key, tuple(values.items()))
+
+
+def _written(value: Union[str, int, Phrase, Tuple[Phrase, ...]]) -> Union[str, int]:
+    """一句裡填進去的值寫成文字"""
+    if isinstance(value, tuple):
+        return t("take_in.separator").join(part.text for part in value)
+    return value.text if isinstance(value, Phrase) else value

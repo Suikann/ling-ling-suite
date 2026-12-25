@@ -15,7 +15,7 @@ from typing import Dict, Hashable, Iterable, List, Mapping, Optional, Sequence, 
 
 from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PIECES
 from core.catalog_decisions import (
-    Choice, ChoiceField, Comparison, Dropped, Phrase, Step, Typed, UndecidedChange, UndecidedKind, phrase,
+    Choice, ChoiceField, Comparison, Dropped, Step, Typed, UndecidedChange, UndecidedKind,
 )
 from core.catalog_display import (
     NEW_EDITION, composer_name, composer_named, edition_folder_name, edition_names, indistinct_piece, piece_folder_name,
@@ -34,6 +34,7 @@ from core.catalog_rows import numbered_models, read_models
 from core.catalog_sync import SyncField, SyncItem, spreadsheet_record
 from core.catalog_take_in_report import AddedKind, TakenNote
 from core.catalog_take_in_turn import EditedCell, Groups, NewRow, Turn, drive_link, relink, required_text, revert
+from core.locale import Phrase, phrase
 from core.models import parse_duration
 
 # 欄的鍵 → 曲目工作表的欄；作曲家與時長不在曲目工作表裡，另外處理

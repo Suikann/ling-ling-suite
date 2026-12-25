@@ -21,13 +21,13 @@ from core.catalog_constants import (
     SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE,
     SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
-from core.catalog_decisions import Phrase, phrase
 from core.catalog_durations import PieceDurations, keep_durations
 from core.catalog_edits import SheetEdits
 from core.catalog_models import Duration, Edition, Movement, Part, Piece
 from core.catalog_pages import CatalogContent, LinkedText, PageRow, is_score_row
 from core.catalog_rows import numbered_models, numbered_records, read_models
 from core.catalog_sync import spreadsheet_voice_records
+from core.locale import Phrase, phrase
 
 # 跟著曲目一起移除的工作表
 PIECE_SHEETS: Tuple[str, ...] = (SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES)

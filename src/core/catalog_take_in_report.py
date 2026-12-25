@@ -17,8 +17,9 @@ from dataclasses import dataclass, fields, replace
 from enum import Enum
 from typing import Tuple
 
-from core.catalog_decisions import PageSpot, Phrase, UndecidedChange
+from core.catalog_decisions import PageSpot, UndecidedChange
 from core.catalog_errors import exception_message
+from core.locale import Phrase
 
 
 class TakenNote(Enum):

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from core.catalog_constants import CATALOG_TRUE, SHEET_EDITIONS, SHEET_PARTS
-from core.catalog_decisions import Choice, ChoiceField, Phrase, Typed, UndecidedChange, UndecidedKind, phrase
+from core.catalog_decisions import Choice, ChoiceField, Typed, UndecidedChange, UndecidedKind
 from core.catalog_display import movement_text, text_key
 from core.catalog_models import DriveFile, Edition, Part, sort_order_key
 from core.catalog_numbering import is_numbered
@@ -26,7 +26,7 @@ from core.catalog_take_in_titles import Titles
 from core.catalog_take_in_turn import EditedCell, Groups, NewRow, Turn, drive_link, pick_one, relink, required_text, revert
 from core.catalog_voices import headcount_cells, next_sort_order, part_headcount, parts_at, score_part, voice_parts
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
-from core.locale import t, t_in
+from core.locale import Phrase, phrase, t, t_in
 from core.models import Headcount
 from core.voice_names import same_voice
 

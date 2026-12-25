@@ -25,7 +25,7 @@ from typing import Dict, Iterable, List, Mapping, Sequence, Tuple, Union
 
 from core.catalog_page_compare import is_added_row
 from core.catalog_pages import LinkedText, drive_id_of
-from core.locale import t
+from core.locale import Phrase
 
 
 @dataclass(frozen=True)
@@ -53,33 +53,6 @@ class PageSpot:
     def cell(self) -> Tuple[str, str, str]:
         """哪一頁的哪一格（曲目改了名稱也認得）"""
         return self.page, self.row_id, self.key
-
-
-# --- 文字 ---
-
-
-@dataclass(frozen=True)
-class Phrase:
-    """一句介面文字：字串鍵與要填進去的值；值可以是另一句，或以頓號連起來的幾句"""
-    key: str
-    values: Tuple[Tuple[str, Union[str, int, "Phrase", Tuple["Phrase", ...]]], ...] = ()
-
-    @property
-    def text(self) -> str:
-        """照介面語言寫出來"""
-        return t(self.key, **{name: _written(value) for name, value in self.values})
-
-
-def phrase(key: str, **values: Union[str, int, Phrase, Tuple[Phrase, ...]]) -> Phrase:
-    """組一句：phrase("decide.why.missing")"""
-    return Phrase(key, tuple(values.items()))
-
-
-def _written(value: Union[str, int, Phrase, Tuple[Phrase, ...]]) -> Union[str, int]:
-    """一句裡填進去的值寫成文字"""
-    if isinstance(value, tuple):
-        return t("take_in.separator").join(part.text for part in value)
-    return value.text if isinstance(value, Phrase) else value
 
 
 # --- 哪一處、怎麼了 ---

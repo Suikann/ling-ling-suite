@@ -14,14 +14,14 @@
 from typing import Dict, List, Optional, Sequence
 
 from core.catalog_constants import SHEET_MENU, SHEET_OVERVIEW
-from core.catalog_decisions import Choice, Typed, UndecidedChange, UndecidedKind, phrase
+from core.catalog_decisions import Choice, Typed, UndecidedChange, UndecidedKind
 from core.catalog_display import piece_folder_name, text_key
 from core.catalog_models import Edition, Performance, Piece
 from core.catalog_page_compare import ShownRow
 from core.catalog_pages import CatalogContent, LinkedText, PageRow
 from core.catalog_take_in_turn import EditedCell, Turn, pick_one
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
-from core.locale import t_in
+from core.locale import phrase, t_in
 
 
 def _with_origin(piece: Piece, content: CatalogContent, locale: str) -> str:
