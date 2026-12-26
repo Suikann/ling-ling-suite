@@ -87,6 +87,19 @@ class TestLink(unittest.TestCase):
         for side in sides:
             self.assertEqual(side.called, ["begin", "go on", "resume", "go on"])
 
+    def test_several_that_fail_together_wait_as_long_as_one(self):
+        self.link.start()
+        turn = self.turn()
+        for _score in range(3):
+            self.link.halts(turn, CatalogError(CatalogErrorKind.OFFLINE))
+        self.jobs.advance(RETRY_SECONDS[0])
+        self.assertTrue(self.link.can_work)
+        self.link.halts(turn, CatalogError(CatalogErrorKind.OFFLINE))
+        self.jobs.advance(RETRY_SECONDS[0])
+        self.assertFalse(self.link.can_work)
+        self.jobs.advance(RETRY_SECONDS[1] - RETRY_SECONDS[0])
+        self.assertTrue(self.link.can_work)
+
     def test_only_what_stops_everything_halts(self):
         self.link.start()
         turn = self.turn()
@@ -94,7 +107,8 @@ class TestLink(unittest.TestCase):
             with self.subTest(kind=kind):
                 halts = kind in (CatalogErrorKind.OFFLINE, CatalogErrorKind.SIGN_IN, CatalogErrorKind.RATE_LIMITED)
                 self.assertEqual(self.link.halts(turn, CatalogError(kind)), halts)
-        self.assertTrue(self.link.halts(turn, OSError("disk full")))
+        self.link.start()
+        self.assertTrue(self.link.halts(self.turn(), OSError("disk full")))
         self.assertIs(self.link.halted, Halt.FULL)
 
     def test_a_service_is_used_again_but_never_by_two_at_once(self):

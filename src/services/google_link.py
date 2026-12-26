@@ -190,7 +190,8 @@ class GoogleLink:
         if reason is None:
             return False
         with self.lock:
-            if self.is_current(turn):
+            # 同時做的幾件一起失敗時只算一次，再試的時間才不會一次就排到最久
+            if self.is_current(turn) and self._halted is None:
                 self._halted = reason
                 if reason is not Halt.SIGN_IN:
                     self.retry_later(turn)

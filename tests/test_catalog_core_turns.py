@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_scores import wanted_scores
 from core.catalog_status import StatusKind
+from services.jobs import Lane
 from tests.catalog_core_case import GoogleCoreTestCase
 
 # 等另一個執行緒最多幾秒；它卡在鎖上時會等滿
@@ -112,6 +113,33 @@ class TestSigningInAgain(TurnsTestCase):
 
 class TestTwoAtOnce(TurnsTestCase):
     """兩個執行緒同時做"""
+
+    def test_a_download_whose_turn_ends_just_as_it_begins_leaves_the_new_turn_alone(self):
+        """看過這一輪還算數、還沒動手時，人重新登入了：它不能把新的一輪排了幾份算錯"""
+        core = self.computer()
+        core.start()
+        self.jobs.step()
+        link, begun = core._link, []
+        still = link.is_current
+
+        def signs_in_right_after(turn: int) -> bool:
+            """看的時候還算數，看完就不算了"""
+            current = still(turn)
+            if not begun:
+                begun.append(True)
+                core.start()
+            return current
+        with mock.patch.object(link, "is_current", signs_in_right_after):  # 這一刻只有從裡面才排得出來
+            self.jobs.step()
+        while self.jobs.step() is not Lane.CATALOG:
+            pass
+        waiting = 0
+        while self.jobs.busy:
+            waiting = max(waiting, self.jobs.queued)
+            self.jobs.step()
+        self.assertLessEqual(waiting, Lane.SCORES.width)
+        self.assertEqual((core.status.kind, core.status.remaining), (StatusKind.COMPLETE, 0))
+        self.assertEqual(len(self.google.drive.downloaded), len(set(self.google.drive.downloaded)))
 
     def test_two_files_that_changed_are_each_fetched_once_more(self):
         core = self.computer()

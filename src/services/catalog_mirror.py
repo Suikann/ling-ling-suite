@@ -86,6 +86,8 @@ class CatalogMirror:
         self._running: Set[str] = set()            # 這一輪正在抄的
         self._workers = 0                          # 這一輪排了幾份
         self._to_read = self._is_reading = False
+        self._to_look = False                      # 要看別處有沒有改；看到一半停下來的，可以再試時接著看
+        self._look_halted: Optional[Halt] = None   # 看到一半停下來的原因，看完才算過去
         self._untidied = 0                         # 連續幾次讀到了、打開時的整理卻沒做完
         self._read_again = False
         self._seen = ""                            # 上次讀的時候，譜庫目錄是什麼時候改過的
@@ -105,8 +107,9 @@ class CatalogMirror:
                 *(LackingScore(place, Why.GONE) for place in self._unknown),
                 *(LackingScore(self._wanted[md5].place, self._failed[md5]) for md5 in missing if md5 in self._failed),
             )
-            if self._link.halted in _HALTED:
-                kind = _HALTED[self._link.halted]
+            halted = self._link.halted or self._look_halted
+            if halted in _HALTED:
+                kind = _HALTED[halted]
             elif self._to_read:
                 kind = StatusKind.READING
             elif remaining:
@@ -126,6 +129,7 @@ class CatalogMirror:
         self._failed.clear()
         self._attempts.clear()
         self._to_read, self._is_reading = True, False
+        self._to_look, self._look_halted = False, None
         self._running, self._workers = set(), 0  # 上一輪還在抄的，做完改的是它自己的那一份
         self._untidied = 0
 
@@ -136,14 +140,15 @@ class CatalogMirror:
     def go_on(self) -> None:
         """還有沒做的而且做得了，就排進背景工作：先讀目錄，讀完了譜一次幾份；有寫不進這台電腦的先只試那一份"""
         with self._lock:
-            read = self._link.can_work and self._to_read and not self._is_reading
+            only_if_changed = not self._to_read
+            read = self._link.can_work and (self._to_read or self._to_look) and not self._is_reading
             self._is_reading = self._is_reading or read
             waiting = sum(self._is_waiting(md5) for md5 in self._wanted) if self._may_fetch() else 0
             width = 1 if self._unstored else Lane.SCORES.width
             more = max(min(width - self._workers, waiting), 0)
             self._workers += more
             if read:
-                self._link.run(Lane.CATALOG, self._read)
+                self._link.run(Lane.CATALOG, lambda turn: self._read(turn, only_if_changed))
             for _worker in range(more):
                 self._link.run(Lane.SCORES, self._fetch_next)
 
@@ -169,21 +174,23 @@ class CatalogMirror:
     def look(self) -> None:
         """看別處有沒有改，改過才重讀；定時或切回視窗時呼叫
 
-        只問 Drive 一次譜庫目錄什麼時候改過。跟 start 不同：狀態不會變成讀取中，抄不下來的不重試。停下來或正在讀時什麼都不做。
+        只問 Drive 一次譜庫目錄什麼時候改過。跟 start 不同：狀態不會變成讀取中，抄不下來的不重試。停下來或正在讀時什麼都不做；
+        看到一半斷線的，跟別的一樣過一會兒再看。
         """
         with self._lock:
             if not self._link.can_work or self._to_read or self._is_reading:
                 return
-            self._is_reading = True
-            self._link.run(Lane.CATALOG, lambda turn: self._read(turn, only_if_changed=True))
+            self._to_look = True
+        self.go_on()
 
-    def _read(self, turn: int, only_if_changed: bool = False) -> None:
+    def _read(self, turn: int, only_if_changed: bool) -> None:
         """讀一次；讀不到時照原因停下來或過一會兒再讀
 
         Args:
             turn: 哪一輪
             only_if_changed: 上次讀過之後沒有人改過就不讀
         """
+        halted = False
         try:
             with self._link.service(turn) as service:
                 # 讀之前先記：讀的時候又有人改的，下次才看得出來
@@ -196,13 +203,18 @@ class CatalogMirror:
                 for error in _unwritten(whole):
                     self._link.note(turn, error, phrase("catalog.action.fill_ids"))
                 self._settle(turn, None, whole, seen)
+            else:
+                self._link.worked(turn)
         except Exception as error:
             self._link.note(turn, error, phrase("catalog.action.read"))
-            if not self._link.halts(turn, error):
+            halted = self._link.halts(turn, error)
+            if not halted:
                 self._settle(turn, _WHY.get(as_catalog_error(error).kind, Why.NO_ANSWER), troubles=_troubles_of(error))
         with self._lock:
             if self._link.is_current(turn):
                 self._is_reading = False
+                self._to_look = self._to_look and halted
+                self._look_halted = self._link.halted if self._to_look else None
         self.go_on()
         self._changed()
 
@@ -254,6 +266,8 @@ class CatalogMirror:
     def _fetch_next(self, turn: int) -> None:
         """抄一份，抄完再排下一份；上次寫不進這台電腦的先放好"""
         with self._lock:
+            if not self._link.is_current(turn):
+                return  # 等鎖的時候重新開始了：新的一輪另外算排了幾份
             unstored = self._unstored
             running = self._running
             score = unstored.score if unstored else self._next()

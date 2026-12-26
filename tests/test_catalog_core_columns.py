@@ -20,7 +20,7 @@ from core.catalog_status import StatusKind, Why
 from core.constants import LOCALE_ZH_TW
 from services.catalog_core import CatalogCore
 from services.file_service import FileService
-from services.google_link import Remote
+from services.google_link import RETRY_SECONDS, Remote
 from tests.catalog_core_case import GoogleCoreTestCase
 
 
@@ -277,6 +277,32 @@ class TestLooking(SheetCase):
         self.jobs.finish()
         self.assertIn("望鄉", [entry.title for entry in core.view.pieces])
         self.assertEqual(set(kinds), {StatusKind.COMPLETE})
+
+    def test_a_look_that_lost_the_connection_is_made_again(self):
+        core = self.read()
+        self.sheets.append_by_another_computer(SHEET_PIECES, ["9999999a", "", "望鄉"])
+        self.google.drive.change_at(self.released.spreadsheet, "2099-01-01T00:00:00Z")
+        requests, kinds = self.google.requests, []
+        self.google.fail_next(CatalogErrorKind.OFFLINE, 2)
+        core.look()
+        self.jobs.finish()
+        core.subscribe_status(lambda: kinds.append(core.status.kind))
+        self.assertIs(core.status.kind, StatusKind.OFFLINE)
+        self.jobs.advance(RETRY_SECONDS[0])
+        self.assertEqual((self.google.requests, core.status.kind), (requests + 2, StatusKind.OFFLINE))
+        self.assertEqual(set(kinds), {StatusKind.OFFLINE})  # 還沒問到之前不說已下載
+        self.jobs.advance(RETRY_SECONDS[1])
+        self.assertIs(core.status.kind, StatusKind.COMPLETE)
+        self.assertIn("望鄉", [entry.title for entry in core.view.pieces])
+
+    def test_a_look_that_finds_nothing_new_starts_the_waiting_over(self):
+        core = self.read()
+        for _time in range(2):
+            self.google.fail_next(CatalogErrorKind.OFFLINE)
+            core.look()
+            self.jobs.finish()
+            self.jobs.advance(RETRY_SECONDS[0])  # 每一次都是第一次斷線，等一樣久
+            self.assertIs(core.status.kind, StatusKind.COMPLETE)
 
     def test_scores_that_did_not_come_down_stay_listed(self):
         gone = next(file for file in self.google.drive.everything() if file.name.endswith(".pdf"))

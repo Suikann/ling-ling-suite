@@ -73,6 +73,11 @@ class ManualJobs:
         """還有排著、現在就能做的"""
         return bool(self._queued)
 
+    @property
+    def queued(self) -> int:
+        """排著幾件現在就能做的"""
+        return len(self._queued)
+
     def step(self) -> Lane:
         """做下一件，回傳是哪一條的"""
         lane, action = self._queued.popleft()
