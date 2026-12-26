@@ -122,6 +122,17 @@ class TestFirstTime(GoogleWindowTestCase):
         self.jobs.step()
         self.assertEqual([self.google.drive.file(each).name for each in self.google.drive.downloaded], ["01-春-梆笛.pdf"])
 
+    def test_a_score_is_shown_as_soon_as_it_comes_down(self):
+        window = self.open_window()
+        self.sign_in(window)
+        self.click(window, "打開")
+        self.jobs.step()
+        self.app.processEvents()
+        self.click_words(window, "曲目", "望春風")
+        self.assertTrue(self.is_there(window, "這台電腦上還沒有總譜"), self.words_on(window))
+        self.finish_jobs()
+        self.assertFalse(self.is_there(window, "這台電腦上還沒有"), self.words_on(window))
+
     def test_starting_a_new_catalog(self):
         window = self.open_window()
         self.sign_in(window)
