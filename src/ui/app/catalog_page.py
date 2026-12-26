@@ -14,7 +14,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
 from core.catalog_import import PieceExists, PieceImport
 from core.catalog_scores import ScorePlace
-from core.catalog_status import StatusKind
+from core.catalog_status import CatalogStatus
 from core.catalog_trouble import TroubleKind
 from core.constants import CLOSE_WAIT_SECONDS
 from core.import_draft import ImportDraft
@@ -29,6 +29,7 @@ from ui.app.messages import Notice
 from ui.app.parts import Page, PushButton, Text, beside
 from ui.app.piece_list import PieceKey, PieceList
 from ui.app.score_pane import ScorePane
+from ui.app.status_panel import about
 from ui.app.voice_list import VoiceList
 from ui.background_task import BackgroundTask
 
@@ -94,7 +95,7 @@ class CatalogPage(QWidget):
         unfinished = phrase("import.unfinished", title=core.unfinished)
         window.set_notice("import.unfinished", Notice(unfinished, urgent=True) if core.unfinished else None)
         self.refresh()
-        self.show_status()
+        self.show_status(core.status)
 
     # --- 打開哪一首 ---
 
@@ -128,14 +129,17 @@ class CatalogPage(QWidget):
         self.open_piece(place.piece_id, place.movement_id)
         self._voices.pick(place.part_id)
 
-    def show_status(self):
-        """跟 Google 上的那一份之間有進展：正在看的那一份抄下來了就換上，還沒有曲目時說正在讀"""
+    def show_status(self, status: CatalogStatus):
+        """跟 Google 上的那一份之間有進展：正在看的那一份抄下來了就換上；還沒讀到過這個譜庫時說為什麼，不說成沒有曲目
+
+        Args:
+            status: 現在怎麼樣（Catalogs.status）
+        """
         voice = self._voices.voice()
         if voice is not None:
             self._score.show_voice(voice)
-        reading = self._core.status.kind is StatusKind.READING
         self._why_empty.set_words(
-            self._trouble() if self._read_only() else phrase("library.reading" if reading else "window.catalog.empty"),
+            self._trouble() if self._read_only() else about(status) if status.never_read else phrase("window.catalog.empty"),
         )
 
     def _open(self, key: Union[PieceKey, ImportDraft]):

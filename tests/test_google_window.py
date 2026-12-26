@@ -6,19 +6,24 @@ import os
 import shutil
 import sys
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QWidget
 
+from core.catalog_columns import SheetTrouble, SheetTroubleKind
 from core.catalog_errors import CatalogErrorKind
+from core.catalog_scores import ScorePlace
+from core.catalog_status import CatalogStatus, LackingScore, StatusKind, Why
 from tests.app_window_case import AppWindowTestCase
 from tests.catalog_core_case import score_folder
-from tests.page_layout import layout_problems, out_of_keyboard_reach
+from tests.page_layout import layout_problems, out_of_keyboard_reach, wider_letters
 from tests.released_catalog import add_released_catalog
+from ui.app import look
 from ui.app.parts import ShortText
 from ui.app.status_panel import StatusPanel
 from ui.app.window import AppWindow, Place
@@ -192,6 +197,19 @@ class TestSigningIn(GoogleWindowTestCase):
         window.close()
         self.assertTrue(self.jobs.closed)
 
+    def test_the_window_is_gone_before_anything_is_waited_for(self):
+        window = self.signed_in_window()
+        seen = []
+
+        def wait(*_seconds):
+            """等的時候還看得到視窗沒有"""
+            seen.append(window.isVisible())
+        with mock.patch.object(window._sign_in, "stop", wait), mock.patch.object(window._libraries, "stop", wait), \
+                mock.patch.object(window._catalog, "stop", wait), mock.patch.object(self.catalogs, "close", wait):
+            window.close()
+        self.assertEqual(seen, [False] * 4)
+        self.assertEqual(self.open_window().size(), window.size())
+
     def test_closing_while_waiting_for_the_browser_does_not_hang(self):
         window = self.open_window()
         self.account.browser.stay_silent()
@@ -248,7 +266,7 @@ class TestStatus(GoogleWindowTestCase):
         window = self.signed_in_window()
         self.click(window, "演出")
         panel = self.open_panel(window, "沒下載完")
-        for words in ("1 份沒下載下來", "望春風　梆笛", "下載下來是壞的"):
+        for words in ("1 份沒下載下來", "望春風", "梆笛", "下載下來是壞的"):
             self.assertIn(words, self.words_on(panel))
         self.click(panel, "看這份")
         self.assertTrue(self.button(window, "譜庫").isChecked())
@@ -264,7 +282,7 @@ class TestStatus(GoogleWindowTestCase):
         self.google.drive.corrupt_downloads(broken)
         window = self.signed_in_window()
         panel = self.open_panel(window, "沒下載完")
-        self.assertIn("四季 Ⅱ 夏　梆笛", self.words_on(panel))
+        self.assertIn("四季 Ⅱ 夏", self.words_on(panel))
         self.click(panel, "看這份")
         self.assertIn("四季 Ⅱ 夏", self.words_on(window))
 
@@ -282,6 +300,37 @@ class TestStatus(GoogleWindowTestCase):
         self.assertEqual(out_of_keyboard_reach(panel), [])
         QTest.keyClick(panel, Qt.Key_Escape)
         self.assertTrue(window._status.property("tabbed"))
+
+    def test_a_catalog_that_was_never_read_is_not_said_to_be_empty(self):
+        for kind, middle in (
+            (CatalogErrorKind.OFFLINE, "沒有網路，連上才讀得到這個譜庫"),
+            (CatalogErrorKind.SIGN_IN, "Google 登入過期了，重新登入才讀得到這個譜庫"),
+            (CatalogErrorKind.NOT_FOUND, "這個譜庫已經不在 Google 上"),
+        ):
+            with self.subTest(kind=kind):
+                self.setUp()
+                window = self.open_window()
+                self.sign_in(window)
+                self.click(window, "打開")
+                self.assertTrue(self.is_there(window, "正在讀 Google 上的譜庫"))
+                self.google.fail_next(kind, 4)
+                self.finish_jobs()
+                self.assertTrue(self.is_there(window, middle), self.words_on(window))
+                self.assertFalse(self.is_there(window, "還沒有曲目"))
+                panel = window.findChild(StatusPanel)
+                panel.open_beside(window._status)
+                self.assertFalse(any("這台電腦上" in words for words in self.words_on(panel)), self.words_on(panel))
+                panel.close()
+                window.close()
+
+    def test_a_page_that_stopped_is_said_with_the_reason(self):
+        window = self.signed_in_window()
+        for line in self.google.spreadsheets[self.released.spreadsheet]._tabs["曲目總覽"]:
+            line[0], line[2] = line[2], line[0]
+        self.catalogs.core.start()
+        self.finish_jobs()
+        panel = self.open_panel(window, "沒更新")
+        self.assertIn("「曲目總覽」的「作曲家」欄從 C 移到了 A，移回去才會更新", self.words_on(panel))
 
     def test_escape_closes_the_panel_and_the_focus_goes_back(self):
         window = self.open_window()
@@ -350,22 +399,75 @@ class TestLayout(GoogleWindowTestCase):
             self.google.drive.corrupt_downloads(next(f.id for f in self.google.drive.everything() if f.name == name))
         window = self.signed_in_window()
         panel = window.findChild(StatusPanel)
-        for language in ("zh_TW", "en"):
-            if language == "en":
-                window.go(Place.SETTINGS)
-                self.choose(window, "介面語言", language)
-            panel.open_beside(window._status)
-            self.app.processEvents()
-            with self.subTest(language=language):
+        for name, language in (("介面語言", "en"), ("Language", "zh_TW")):
+            window.go(Place.SETTINGS)
+            self.choose(window, name, language)  # 換了語言之後第一次打開，就要是對的
+            self.each_status_is_tidy(window, panel, language)
+            with wider_letters(window):
+                self.each_status_is_tidy(window, panel, f"{language}（寬字型）")
+
+    def each_status_is_tidy(self, window: AppWindow, panel: StatusPanel, how: str):
+        """每一種狀態各打開一次小面板，量它；一打開就要是對的，不能等下一次重排
+
+        Args:
+            window: 主視窗
+            panel: 小面板
+            how: 哪一種語言與字型
+        """
+        for status in self.every_status():
+            with self.subTest(how=how, status=status), mock.patch.object(
+                type(self.catalogs), "status", new_callable=mock.PropertyMock, return_value=status,
+            ):
+                panel.open_beside(window._status)
                 self.assertEqual(self.crooked(panel), [])
-            panel.close()
+                self.app.processEvents()
+                self.assertEqual(self.crooked(panel), [])
+                panel.close()
+
+    def every_status(self) -> list:
+        """最左欄可能有的每一種狀態、每一種原因、每一種譜庫目錄的問題，與很長的曲名"""
+        place = ScorePlace("b0000002", "", "a0000001", "望春風", "高胡")
+        far = ScorePlace("b0000002", "", "a0000001", "幻想曲《很長的曲名》與一個更長的副標題，第二樂章慢板", "Contrabass Clarinet")
+        scores = [LackingScore(where, why) for why in (Why.GONE, Why.NO_PERMISSION, Why.DAMAGED, Why.NO_ANSWER) for where in (place, far)]
+        sheets = [SheetTrouble(kind, "編制與分譜", "作曲家編號", found, "C") for kind in SheetTroubleKind for found in ("", "K")]
+        return [
+            *(CatalogStatus(kind, never_read=never) for kind in StatusKind if kind is not StatusKind.UNREADABLE for never in (False, True)),
+            *(CatalogStatus(StatusKind.UNREADABLE, why=why, never_read=never) for why in Why for never in (False, True)),
+            CatalogStatus(StatusKind.OFFLINE, 1200), CatalogStatus(StatusKind.DOWNLOADING, 1200),
+            *(CatalogStatus(StatusKind.INCOMPLETE, lacking=(score,)) for score in scores),
+            CatalogStatus(StatusKind.INCOMPLETE, lacking=tuple(scores)),
+            *(CatalogStatus(StatusKind.NOT_UPDATED, troubles=(trouble,)) for trouble in sheets),
+            CatalogStatus(StatusKind.UNREADABLE, why=Why.LACKING, troubles=tuple(sheets[:4])),
+        ]
 
     def crooked(self, panel: StatusPanel) -> list:
-        """小面板裡截掉的字；它自己一個視窗，不隨主視窗變寬"""
-        return [
-            label.text() for label in panel.findChildren(QLabel)
-            if label.isVisible() and not isinstance(label, ShortText) and label.sizeHint().width() > label.width()
+        """小面板哪裡不對：截掉的字、太寬、底下多出空白；它自己一個視窗，不隨主視窗變寬"""
+        labels = [label for label in panel.findChildren(QLabel) if label.isVisible()]
+        wrong = [
+            f"截掉：{label.text()}" for label in labels if not isinstance(label, ShortText) and (
+                label.heightForWidth(label.width()) > label.height() if label.wordWrap() else label.sizeHint().width() > label.width()
+            )
         ]
+        if panel.width() > look.PANEL_WIDTH:
+            wrong.append(f"太寬：{panel.width()}")
+        shown = [each for each in (*labels, *panel.findChildren(QAbstractButton)) if each.isVisible()]
+        bottom = max(each.mapTo(panel, QPoint(0, each.height())).y() for each in shown)
+        if abs(panel.height() - bottom - look.PAD - look.PANEL_EDGE) > 1:
+            wrong.append(f"底下留 {panel.height() - bottom}")
+        return wrong
+
+    def test_a_long_title_is_cut_before_the_name_of_the_voice(self):
+        window = self.signed_in_window()
+        panel = window.findChild(StatusPanel)
+        status = CatalogStatus(StatusKind.INCOMPLETE, lacking=(LackingScore(ScorePlace(
+            "b0000002", "", "a0000001", "幻想曲《很長的曲名》與一個更長的副標題" * 5, "高胡",
+        ), Why.GONE),))
+        with mock.patch.object(type(self.catalogs), "status", new_callable=mock.PropertyMock, return_value=status):
+            panel.open_beside(window._status)
+            shown = {label.text()[:2]: label for label in panel.findChildren(ShortText)}
+            self.assertGreaterEqual(shown["高胡"].width(), shown["高胡"].sizeHint().width())
+            self.assertLess(shown["幻想"].width(), shown["幻想"].sizeHint().width())
+            panel.close()
 
 
 if __name__ == "__main__":

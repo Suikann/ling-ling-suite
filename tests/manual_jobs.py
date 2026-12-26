@@ -4,7 +4,7 @@
 
 使用範例：
     jobs = ManualJobs()
-    core = CatalogCore(folder, files, LOCALE_ZH_TW, connect, jobs)
+    core = CatalogCore(folder, files, LOCALE_ZH_TW, Remote(connect, jobs))
     core.start()
     jobs.step()          # 只做下一件
     jobs.finish()        # 排著的都做完；還沒到時間的不算

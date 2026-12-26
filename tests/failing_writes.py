@@ -38,6 +38,10 @@ class FailingWrites(FileService):
         """之後寫入 path 一律失敗"""
         self._blocked.add(path_key(path))
 
+    def unblock(self) -> None:
+        """都寫得進去了"""
+        self._blocked.clear()
+
     def write_text_atomic(self, path, text) -> None:
         """寫入被擋下的檔案時拋出 OSError，其餘照常原子寫入"""
         if path_key(path) in self._blocked:
@@ -67,13 +71,13 @@ class FullDisk(FileService):
             capacity: 最多放得下多少位元組
         """
         super().__init__()
-        self._folder, self._capacity = folder, capacity
+        self._folder, self.capacity = folder, capacity  # 測試之後可以改大：人清出空間了
 
     def _check_room(self, size: int) -> None:
         """再放 size 位元組就滿了時拋出 OSError"""
         kept = [os.path.join(folder, name) for folder, _inside, names in os.walk(self._folder) for name in names]
         used = sum(os.path.getsize(path) for path in kept)
-        if used + size > self._capacity:
+        if used + size > self.capacity:
             raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
 
     def copy_counting_md5(self, source, target) -> str:

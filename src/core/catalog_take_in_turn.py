@@ -43,7 +43,7 @@ from core.catalog_take_in_report import (
 from core.locale import Phrase, phrase, t, t_in
 
 # 是非欄除了 CATALOG_TRUE_VALUES 之外，人打勾的寫法；與「不是」的寫法
-_TICKS = frozenset({"V", "✓", "✔"})
+_TICKS = frozenset({"V", "✓", "\u2714"})
 _NO = frozenset({"否", "不是", "N", "NO", "FALSE", "0", "X"})
 # 按鈕上寫出一格的內容時，最多幾個字
 _QUOTED = 24

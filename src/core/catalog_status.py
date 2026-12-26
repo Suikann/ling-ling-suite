@@ -13,7 +13,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional, Tuple
 
+from core.catalog_columns import SheetTrouble
 from core.catalog_scores import ScorePlace
+
 
 class StatusKind(Enum):
     """現在怎麼樣"""
@@ -21,10 +23,12 @@ class StatusKind(Enum):
     EXPIRED = "expired"          # 登入過期了
     UNCHOSEN = "unchosen"        # 登入了，還沒選要用哪個譜庫
     OFFLINE = "offline"          # 連不上 Google，連上就接著做
+    FULL = "full"                # 寫不進這台電腦，寫得進去就接著做
     UNREADABLE = "unreadable"    # 讀不到譜庫目錄
     READING = "reading"          # 正在讀譜庫目錄
     DOWNLOADING = "downloading"  # 正在把譜抄到這台電腦
     INCOMPLETE = "incomplete"    # 有幾份沒抄下來，其他的都在
+    NOT_UPDATED = "not_updated"  # 譜都在，Google 上的譜庫目錄有地方寫不進去或停了
     COMPLETE = "complete"        # 每一份都在這台電腦
 
 
@@ -36,6 +40,7 @@ class Why(Enum):
     NOT_STORED = "not_stored"        # 寫不進這台電腦
     NO_ANSWER = "no_answer"          # Google 沒有照平常回應
     NEWER = "newer"                  # 更新版的泠靈改過的譜庫
+    LACKING = "lacking"              # 譜庫目錄少了工作表或欄
 
 
 # 再試一次也沒有用的
@@ -58,15 +63,21 @@ class CatalogStatus:
         remaining: 還有幾份譜沒抄到這台電腦，不算抄不下來的
         lacking: 抄不下來的
         why: 讀不到譜庫目錄（UNREADABLE）的原因；其他時候為 None
+        troubles: 譜庫目錄哪裡有問題：少了什麼、哪一頁停了、為什麼寫不進去
+        never_read: 還沒讀到過這個譜庫：不能說成譜庫是空的，也不能說譜都在這台電腦上
     """
     kind: StatusKind
     remaining: int = 0
     lacking: Tuple[LackingScore, ...] = ()
     why: Optional[Why] = None
+    troubles: Tuple[SheetTrouble, ...] = ()
+    never_read: bool = False
 
     @property
     def can_retry(self) -> bool:
-        """按「再試一次」有沒有用"""
+        """按「再試一次」有沒有用：讀不到、寫不進去或有幾份沒抄下來，而且不是再試也一樣的"""
         if self.kind is StatusKind.UNREADABLE:
             return self.why not in LASTING
-        return any(each.why not in LASTING for each in self.lacking)
+        if self.kind in (StatusKind.NOT_UPDATED, StatusKind.FULL):
+            return True
+        return self.kind is StatusKind.INCOMPLETE and any(each.why not in LASTING for each in self.lacking)

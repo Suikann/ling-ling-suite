@@ -22,7 +22,7 @@ from core.catalog_status import CatalogStatus, StatusKind
 from core.catalog_view import PieceView
 from core.constants import LOCALE_ZH_TW
 from services.catalog_core import CatalogCore
-from services.catalog_mirror import Remote
+from services.google_link import Remote
 from services.catalog_service import CatalogService
 from services.file_service import FileService
 from tests.fake_google_catalog import FakeGoogle

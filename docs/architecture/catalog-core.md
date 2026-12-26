@@ -10,7 +10,7 @@
 |---|---|
 | 用的是哪一個、登入、換一個、開新的 | `services/catalogs.py` 的 `Catalogs`；啟動時由 `main.launch` 建一個，交給主視窗。`core` 是現在用的那一個，換了之後是另一個 |
 | 打開 | `CatalogCore(folder, files, locale, remote)`，由 `Catalogs` 建；`remote` 是 Google 那一邊，只在這台電腦的沒有 |
-| 從 Google 讀進來 | `start()`；做到哪裡是 `status`（`core/catalog_status.py`），變了以 `subscribe_status` 通知。`fetch_first(piece_id)` 讓那一首的譜先抄 |
+| 從 Google 讀進來 | `start()`；之後看別處有沒有改用 `look()`。做到哪裡是 `status`（`core/catalog_status.py`），變了以 `subscribe_status` 通知。`fetch_first(piece_id)` 讓那一首的譜先抄 |
 | 讀 | `view`：某一刻的 `CatalogView`（`core/catalog_view.py`），交出來就不會變，改了之後是另一份。`view.pieces` 是清單（連同每首的樂章），`view.piece(id, movement_id)` 是打開的一首或它的一個樂章 |
 | 一份譜在這台電腦的哪裡 | `score_path(md5)`；不在這台電腦上時為空字串。只能讀 |
 | 改 | 每個操作一個方法，回來時已經寫進這台電腦。做不成就丟出例外，譜庫維持原本的樣子 |
@@ -59,7 +59,7 @@
 
 `services/catalog_mirror.py` 的 `CatalogMirror`，只由核心使用：
 
-1. 讀譜庫目錄：`CatalogService.read_whole` 打開（整理、收進人改的、補上缺的欄與頁，見 [project.md](project.md) 的後來加的欄與頁）、讀出全部的列，並列出 Drive 上每份登記的檔現在的 MD5。請求數不隨曲目數增加
+1. 讀譜庫目錄：`CatalogService.read_whole` 先核對標題列（見下面的少了工作表或欄），打開（整理、收進人改的、補上缺的欄與頁，見 [project.md](project.md) 的後來加的欄與頁）、讀出全部的列，並列出 Drive 上每份登記的檔現在的 MD5。請求數不隨曲目數增加
 2. 核心把它跟這台電腦的合在一起（見下面），曲目這時就看得到
 3. 在背後一份一份抄譜，同時三份；點到的那首排在最前面。抄下來先核對 MD5 才放好，所以中途斷線、關掉或當掉都只要抄剩下的
 
@@ -71,10 +71,34 @@
 | 要重新登入 | 全部停下來，登入之後由 `start` 接著做 |
 | 達到用量上限 | 譜庫服務自己等著再試過了還不行，停一輪再接著做，不算出錯 |
 | Google 沒有照平常回應、抄下來不一樣 | 先抄別的，一共試三次，還是不行就列進 `status.lacking` |
-| 已經不在 Google 上、看不到、寫不進這台電腦 | 直接列進 `status.lacking` |
+| 已經不在 Google 上、看不到 | 直接列進 `status.lacking` |
+| 寫不進這台電腦 | 全部停下來（`FULL`），跟連不上一樣再試；手上抄好的那一份留著，寫得進去了才抄下一份 |
 | 更新版的泠靈改過的譜庫 | 不讀也不寫，`status.why` 是 `NEWER` |
+| 少了工作表或欄 | 不寫也不合併，`status.why` 是 `LACKING`，`status.troubles` 說是哪一張表、哪一欄 |
+| 讀得到、寫不進去，或給人看的一頁停了 | 讀到的照用，過一會兒再試；譜都抄完之後是 `NOT_UPDATED`，`status.troubles` 說原因 |
 
-`start` 重新讀一次目錄，並再試一次列出來的那幾份。沒做成的寫進紀錄檔，一直連不上時只寫第一次。
+沒做成的寫進紀錄檔，一直停在同一個原因時只寫第一次。
+
+- `start` 從頭來過：狀態回到讀取中，列出來的那幾份再試一次。打開、重新登入、人按了「再試一次」時用
+- `look` 只看別處有沒有改：問 Drive 一次譜庫目錄什麼時候改過，跟上次讀的時候不同才重讀；狀態不變，抄不下來的不重試。定時或切回視窗時用；現在還沒有人呼叫
+
+還沒讀到過這個譜庫時 `status.never_read` 是 True：畫面不能說譜庫是空的，也不能說譜都在這台電腦上。
+
+### 連線與第幾輪
+
+停下來的原因、隔多久再試、接好的服務在 `services/google_link.py` 的 `GoogleLink`，讀目錄、抄譜與之後的送出共用一個：做事的以 `join` 加進來，實作 `begin`、`resume`、`go_on`，每一件事以 `run` 排、以 `service` 借接好的服務，失敗了交給 `halts`。
+
+每 `start` 一次是新的一輪，`stop` 之後哪一輪都不算；背後的事記著自己是哪一輪排的。不算數的那一輪，還沒開始的不碰 Google，做到一半的做完不改狀態、不停住新的，也不寫下讀到的內容。`CatalogCore.stop` 等正在寫的寫完才回來，所以換到別的譜庫又馬上換回來、同一個資料夾由另一個核心打開時，舊的不會蓋掉新的。
+
+鎖的先後固定是核心的 `_lock` 在外、連線的 `lock` 在內：拿著連線的鎖時不呼叫核心。要抄哪些譜（`want`）在核心的鎖裡算好就交出去，兩份譜同時換了內容時才不會留下舊的那一份。
+
+### 少了工作表或欄
+
+程式照欄的位置讀，少了的照讀會被當成人清空了，這台電腦的好複本就跟著不見。`core/catalog_columns.py` 的 `lacking_columns` 在寫之前與讀出來之後各核對一次每張工作表的標題列（中英文欄名都認得）：
+
+- 該有的欄是譜庫目錄自己記著的（頁面紀錄的「版面」），加上這台電腦上次讀到有內容的。少了、或不在自己的位置就停，一格都不寫
+- 這一版才加的工作表與欄，舊的譜庫本來就沒有，不算少
+- 分不出來的當成少了。人從試算表的版本記錄找回來之後，再讀一次就好
 
 ### 兩邊改的合在一起
 
@@ -94,7 +118,7 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 - `use(found)` 換一個：停下原本的、另外打開一個 `CatalogCore`，馬上就換好，內容在背後讀
 - `find(report)` 找出這個帳號看得到的譜庫：列出全部的試算表，有譜庫目錄該有的工作表的才算；名稱是根資料夾的
 - `create(name)` 開一個新的（`CatalogService.create_library`）：我的雲端硬碟裡一個以它為名的資料夾，裡面是「樂譜」「雜項」與譜庫目錄。沒做完的以同一個名稱再呼叫一次就接著做，不會有兩個；只記在記憶體，做到一半關掉泠靈的要重開一個
-- 登入經 `GoogleSignIn`：真的登入是 `services/google_auth_service.py`，接上譜庫是 `open_google_catalog`。沒登入過、也沒有選譜庫時，啟動不讀系統的安全儲存
+- 登入、登出、取消與現在登不登入著都在 `GoogleSignIn`：真的登入是 `services/google_auth_service.py`，接上譜庫是 `open_google_catalog`。沒登入過、也沒有選譜庫時，啟動不讀系統的安全儲存
 - `status` 在核心的狀態之上再分出沒登入、登入過期與沒選譜庫
 
 畫面：設定的「帳號」（`ui/app/account_card.py`）、「換一個譜庫」（`ui/app/libraries_page.py`）與最左欄的狀態（`ui/app/status_panel.py`）。換了譜庫時主視窗另外建一個 `CatalogPage`，改到一半還沒匯入的帶過去；正在讀檔或匯入時不能換。

@@ -178,7 +178,7 @@ class AppWindow(QMainWindow):
         """譜庫的狀態變了：每一處照現在的重寫"""
         for each in (self._status, self._panel, self._account, self._libraries):
             each.refresh()
-        self._catalog.show_status()
+        self._catalog.show_status(self._catalogs.status)
         expired = self._catalogs.status.kind is StatusKind.EXPIRED and not self._sign_in.waiting
         self.set_notice(_EXPIRED, Notice(
             phrase("status.expired.about"), ((phrase("google.sign_in_again"), self._sign_in.start),), urgent=True,
@@ -275,21 +275,24 @@ class AppWindow(QMainWindow):
         self._toast.center()
 
     def closeEvent(self, event):
-        """匯入到一半時先留著讓人選；關的時候記住視窗大小，最大化時記放大前的，還原時才回得去。記不住不擋關閉"""
+        """匯入到一半時先留著讓人選；關的時候記住視窗大小，最大化時記放大前的，還原時才回得去。記不住不擋關閉
+
+        要等背後的事停下來，先藏起來才等，不讓人看著一個不動的視窗。
+        """
         if not self._catalog.may_close():
             event.ignore()
             return
+        maximized = self.isMaximized()
+        size = self.normalGeometry().size() if maximized else self.size()
+        self.hide()
         self._stop_listening()
         self._sign_in.stop()
         self._libraries.stop()
         self._catalog.stop()
         self._drawer.close()
-        maximized = self.isMaximized()
-        size = self.normalGeometry().size() if maximized else self.size()
         self._remember({WINDOW_SIZE_KEY: [size.width(), size.height()], WINDOW_MAXIMIZED_KEY: maximized})
         self._outline.stop()
         super().closeEvent(event)
-        self.hide()  # 等的時候不讓人看著一個不動的視窗
         self._catalogs.close(_LAST_JOBS_SECONDS)
 
     def _saved_size(self) -> QSize:

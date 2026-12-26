@@ -5,15 +5,16 @@
 StatusButton 寫短短幾個字，按了在旁邊打開 StatusPanel：出了什麼事、哪幾份、可以怎麼辦。打開著的時候跟著變，點外面或按 Esc
 就關。每一種狀態寫什麼在 _FACES 與 _words。
 """
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QWidget
+from core.catalog_columns import SheetTrouble, SheetTroubleKind
 from core.catalog_scores import ScorePlace
 from core.catalog_status import CatalogStatus, LackingScore, StatusKind, Why
 from core.locale import Phrase, phrase
 from services.catalogs import Catalogs
 from ui.app import look
-from ui.app.parts import PushButton, RailButton, ShortText, Text, Words, beside, clear, column, panel, row
+from ui.app.parts import PushButton, RailButton, ShortText, Text, Words, clear, column, panel, row
 
 # 狀態 → 圖示、寫什麼、要不要緊
 _FACES: Dict[StatusKind, Tuple[str, Phrase, bool]] = {
@@ -21,34 +22,43 @@ _FACES: Dict[StatusKind, Tuple[str, Phrase, bool]] = {
     StatusKind.EXPIRED: ("cloud_off", phrase("status.expired"), True),
     StatusKind.UNCHOSEN: ("cloud_off", phrase("status.unchosen"), False),
     StatusKind.OFFLINE: ("cloud_off", phrase("status.offline"), False),
+    StatusKind.FULL: ("cloud_off", phrase("status.full"), True),
     StatusKind.UNREADABLE: ("cloud_off", phrase("status.unreadable"), True),
     StatusKind.READING: ("cloud_down", phrase("status.reading"), False),
     StatusKind.DOWNLOADING: ("cloud_down", phrase("status.downloading"), False),
     StatusKind.INCOMPLETE: ("cloud_off", phrase("status.incomplete"), True),
+    StatusKind.NOT_UPDATED: ("cloud_off", phrase("status.not_updated"), True),
     StatusKind.COMPLETE: ("cloud_ok", phrase("status.complete"), False),
 }
 # 一份譜沒抄下來的原因
 _WHY = {
     Why.GONE: phrase("status.why.gone"), Why.NO_PERMISSION: phrase("status.why.no_permission"),
-    Why.DAMAGED: phrase("status.why.damaged"), Why.NOT_STORED: phrase("status.why.not_stored"),
-    Why.NO_ANSWER: phrase("status.why.no_answer"),
+    Why.DAMAGED: phrase("status.why.damaged"), Why.NO_ANSWER: phrase("status.why.no_answer"),
 }
 # 讀不到譜庫目錄的原因
 _UNREADABLE = {
     Why.GONE: phrase("status.unreadable.gone"), Why.NO_PERMISSION: phrase("status.unreadable.no_permission"),
-    Why.NOT_STORED: phrase("status.unreadable.not_stored"), Why.NEWER: phrase("status.unreadable.newer"),
+    Why.NOT_STORED: phrase("status.full.about"), Why.NEWER: phrase("status.unreadable.newer"),
+    Why.LACKING: phrase("status.unreadable.lacking"),
+}
+# 還沒讀到過這個譜庫時，這幾種另外說：不能說譜都在這台電腦上、照樣能用
+_NEVER_READ = {
+    StatusKind.SIGNED_OUT: phrase("status.signed_out.never_read"), StatusKind.EXPIRED: phrase("status.expired.never_read"),
+    StatusKind.OFFLINE: phrase("status.offline.never_read"), StatusKind.COMPLETE: phrase("status.reading.about"),
 }
 # 沒抄下來的最多列幾份，其他的寫還有幾份
 _LISTED = 5
 
 
-def _words(status: CatalogStatus, on_google: bool) -> Phrase:
-    """按了看到的那句話
+def about(status: CatalogStatus, on_google: bool = True) -> Phrase:
+    """現在怎麼樣，寫成一句話
 
     Args:
         status: 現在怎麼樣
         on_google: 用的是 Google 上的譜庫，不是只在這台電腦的
     """
+    if status.never_read and status.kind in _NEVER_READ:
+        return _NEVER_READ[status.kind]
     if status.kind is StatusKind.SIGNED_OUT:
         return phrase("status.signed_out.kept" if on_google else "status.signed_out.only_here")
     if status.kind is StatusKind.UNREADABLE:
@@ -59,10 +69,34 @@ def _words(status: CatalogStatus, on_google: bool) -> Phrase:
         return phrase("status.incomplete.about", count=len(status.lacking))
     return {
         StatusKind.EXPIRED: phrase("status.expired.about"), StatusKind.UNCHOSEN: phrase("status.unchosen.about"),
-        StatusKind.OFFLINE: phrase("status.offline.about"), StatusKind.READING: phrase("status.reading.about"),
+        StatusKind.OFFLINE: phrase("status.offline.about"), StatusKind.FULL: phrase("status.full.about"),
+        StatusKind.READING: phrase("status.reading.about"),
         StatusKind.DOWNLOADING: phrase("status.downloading.about", count=status.remaining),
-        StatusKind.COMPLETE: phrase("status.complete.about"),
+        StatusKind.NOT_UPDATED: phrase("status.not_updated.about"), StatusKind.COMPLETE: phrase("status.complete.about"),
     }[status.kind]
+
+
+def _notes(status: CatalogStatus) -> List[Phrase]:
+    """那句話底下一行一件的：譜庫目錄哪裡有問題；讀不到時，說看到的是哪一份"""
+    notes = [_trouble(each) for each in status.troubles]
+    if status.kind is StatusKind.UNREADABLE and status.why is not Why.NOT_STORED and not status.never_read:
+        notes.append(phrase("status.unreadable.kept"))
+    return notes
+
+
+def _trouble(trouble: SheetTrouble) -> Phrase:
+    """譜庫目錄的一個問題：哪一張工作表、哪一欄"""
+    places = {"sheet": trouble.sheet, "column": trouble.column}
+    if trouble.kind is SheetTroubleKind.PAGE_MOVED and trouble.found:
+        return phrase("status.sheet.page_moved", **places, found=trouble.found, expected=trouble.expected)
+    return {
+        SheetTroubleKind.LACKS_SHEET: phrase("status.sheet.lacks_sheet", sheet=trouble.sheet),
+        SheetTroubleKind.LACKS_COLUMN: phrase("status.sheet.lacks_column", **places),
+        SheetTroubleKind.PAGE_MOVED: phrase("status.sheet.page_lacks_column", **places),
+        SheetTroubleKind.PAGE_FAILED: phrase("status.sheet.page_failed", sheet=trouble.sheet),
+        SheetTroubleKind.READ_ONLY: phrase("status.sheet.read_only"),
+        SheetTroubleKind.UNWRITTEN: phrase("status.sheet.unwritten"),
+    }[trouble.kind]
 
 
 class StatusButton(RailButton):
@@ -104,20 +138,23 @@ class StatusPanel(QWidget):
         self._catalogs, self._sign_in, self._choose, self._look_at = catalogs, sign_in, choose, look_at
         self._button: Optional[QWidget] = None
         self._listed: Tuple[LackingScore, ...] = ()
-        self._words = Text("")
+        self._voices: List[Text] = []  # 列出來的每一份是哪個聲部，曲名長時不縮它
+        self._words = _wrapped(Text(""))
+        self._notes, self._note_list = QWidget(), column(look.NOTE_GAP)
+        self._notes.setLayout(self._note_list)
         self._lines, self._list = QWidget(), column(look.ROW_GAP)
         self._lines.setLayout(self._list)
         self._more = Text("", "muted")
         self._act = PushButton("", self._do)
+        self._acts = QWidget()  # 沒有按鈕時整排藏起來，不留空白
+        self._acts.setLayout(row(None, self._act))
         self._action: Callable[[], Any] = lambda: None
         inside = column(look.ROW_GAP, (look.PANEL_PAD, look.PAD, look.PANEL_PAD, look.PAD))
-        for each in (self._words, self._lines, self._more):
+        for each in (self._words, self._notes, self._lines, self._more, self._acts):
             inside.addWidget(each)
-        inside.addLayout(row(None, self._act))
         whole = column()
         whole.addWidget(panel("panel", inside))
         self.setLayout(whole)
-        self.setMaximumWidth(look.PANEL_WIDTH)
 
     def open_beside(self, button: QWidget):
         """在按鈕右邊打開，底邊對齊"""
@@ -125,18 +162,22 @@ class StatusPanel(QWidget):
         self.refresh()
         self._place()
         self.show()
-        self._place()  # 第一次顯示之後，樣式才算進每一樣東西的大小
         (self._act if self._act.isVisibleTo(self) else self).setFocus()
 
     def refresh(self):
         """照現在的狀態重寫"""
         status = self._catalogs.status
-        self._words.set_words(_words(status, bool(self._catalogs.spreadsheet_id)))
-        if status.lacking != self._listed:
+        self._words.set_words(about(status, bool(self._catalogs.spreadsheet_id)))
+        clear(self._note_list)
+        notes = _notes(status)
+        for note in notes:
+            self._note_list.addWidget(_wrapped(Text(note, "muted")))
+        self._notes.setVisible(bool(notes))
+        if status.lacking != self._listed or not status.lacking:
             self._list_lacking(status.lacking)
         words, self._action = self._offer(status)
         self._act.set_words(words)
-        self._act.setVisible(words != "")
+        self._acts.setVisible(words != "")
         if self.isVisible():
             self._place()
 
@@ -150,7 +191,7 @@ class StatusPanel(QWidget):
             return phrase("status.choose"), self._choose
         if status.kind is StatusKind.UNREADABLE and status.why in (Why.GONE, Why.NO_PERMISSION):
             return phrase("google.change"), self._choose
-        if status.kind in (StatusKind.UNREADABLE, StatusKind.INCOMPLETE) and status.can_retry:
+        if status.can_retry:
             return phrase("status.retry"), self._catalogs.core.start
         return "", lambda: None
 
@@ -161,7 +202,7 @@ class StatusPanel(QWidget):
 
     def _list_lacking(self, lacking: Tuple[LackingScore, ...]):
         """列出沒抄下來的：哪一首哪一份、原因與「看這份」"""
-        self._listed = lacking
+        self._listed, self._voices = lacking, []
         clear(self._list)
         for each in lacking[:_LISTED]:
             self._list.addWidget(self._line(each))
@@ -170,24 +211,51 @@ class StatusPanel(QWidget):
         self._more.set_words(phrase("status.more", count=len(lacking) - _LISTED))
 
     def _line(self, lacking: LackingScore) -> QWidget:
-        """一份"""
+        """一份：曲名與聲部，底下是原因，右邊是「看這份」"""
         place = lacking.place
 
         def look_at():
             """收起來，到譜庫看這一份"""
             self.close()
             self._look_at(place)
-        name = ShortText(beside(place.title or phrase("status.unlisted"), place.voice or phrase("library.score")))
+        title = ShortText(place.title or phrase("status.unlisted"))
+        voice = ShortText(place.voice or phrase("library.score"))
+        self._voices.append(voice)
+        which = row(title, voice, None)
+        which.setSpacing(look.GAP)
+        words = column(look.NOTE_GAP)
+        words.addLayout(which)
+        words.addWidget(Text(_WHY[lacking.why], "muted"))
         look_button = PushButton(phrase("status.look"), look_at)
         look_button.setEnabled(bool(place.piece_id))
-        line, items = QWidget(), row(name, Text(_WHY[lacking.why], "muted"), None, look_button)
+        both, line = QWidget(), QWidget()
+        both.setLayout(words)
+        items = row(both, look_button)
         items.setSpacing(look.PAD)
+        items.setStretch(0, 1)
         line.setLayout(items)
         return line
 
     def _place(self):
-        """放在按鈕右邊"""
-        self.adjustSize()
+        """照裡面的字決定多寬多高，放在按鈕右邊：放得下一行的不折行，最寬到 PANEL_WIDTH
+
+        還沒顯示過、剛換過字與語言的，樣式與排版都還沒算，先算好再量。
+        """
+        for each in self.findChildren(QWidget):
+            each.ensurePolished()
+        for voice in self._voices:
+            voice.setMinimumWidth(min(voice.sizeHint().width(), look.PANEL_VOICE_WIDTH))
+        for each in (*reversed(self.findChildren(QWidget)), self):
+            if each.layout() is not None:
+                each.layout().invalidate()
+            each.updateGeometry()  # 外面那一層記著它上次多大
+        sentences = [self._words, *(self._note_list.itemAt(index).widget() for index in range(self._note_list.count()))]
+        longest = max(each.fontMetrics().horizontalAdvance(each.text()) for each in sentences)
+        # 一句話折不折行都要多留一點：QLabel 量字與排字差不到一點，剛好塞滿會多折一行
+        wanted = max(longest + 2 + 2 * (look.PANEL_PAD + look.PANEL_EDGE), self.layout().minimumSize().width(), look.PANEL_NARROW)
+        width = min(max(wanted, self.layout().sizeHint().width() if self._listed else 0), look.PANEL_WIDTH)
+        self.setFixedSize(width, self.layout().totalHeightForWidth(width))
+        self.layout().activate()
         corner = self._button.mapToGlobal(QPoint(self._button.width() + look.INSET, self._button.height()))
         self.move(corner - QPoint(0, self.height()))
 
@@ -203,3 +271,9 @@ class StatusPanel(QWidget):
         super().closeEvent(event)
         if self._button is not None:
             self._button.setFocus()
+
+
+def _wrapped(text: Text) -> Text:
+    """放不下時折成幾行"""
+    text.setWordWrap(True)
+    return text

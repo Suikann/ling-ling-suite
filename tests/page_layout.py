@@ -15,6 +15,7 @@ layout_problems 每一種寬度量兩次：先用這台電腦的字型，再把�
     self.assertEqual(out_of_keyboard_reach(window), [])
 """
 import itertools
+from contextlib import contextmanager
 from typing import Iterable, Iterator, List, NamedTuple, Sequence
 
 from PySide6.QtCore import QPoint, QRect, QRectF, Qt
@@ -71,17 +72,26 @@ def layout_problems(page: QWidget, widths: Iterable[int] = WIDTHS) -> List[str]:
     Returns:
         問題的清單，每一項寫出寬度、哪一個元件、怎麼了；沒有問題時是空的
     """
-    window, widths, normal = page.window(), list(widths), QApplication.font()
-    found, dressed, wide = _at_each_width(page, widths), window.styleSheet(), QFont(normal)
+    widths = list(widths)
+    found = _at_each_width(page, widths)
+    with wider_letters(page.window()):
+        found += [f"{problem}（寬字型）" for problem in _at_each_width(page, widths)]
+    return found
+
+
+@contextmanager
+def wider_letters(window: QWidget) -> Iterator[None]:
+    """在這裡面，主視窗的字拉寬到 115%：剛好塞滿的，在字比較寬的電腦上會截掉"""
+    normal, dressed = QApplication.font(), window.styleSheet()
+    wide = QFont(normal)
     wide.setStretch(_WIDER)
     try:
         QApplication.setFont(wide)
         window.setStyleSheet(f"{dressed} ")  # 樣式表要重套一次，元件才換上拉寬的字；內容一樣時 Qt 不重套，所以多一格空白
-        found += [f"{problem}（寬字型）" for problem in _at_each_width(page, widths)]
+        yield
     finally:
         QApplication.setFont(normal)
         window.setStyleSheet(dressed)
-    return found
 
 
 def _at_each_width(page: QWidget, widths: Iterable[int]) -> List[str]:

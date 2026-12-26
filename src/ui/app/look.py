@@ -67,9 +67,15 @@ FOCUS_WIDTH = 2
 # 卡片裡項目名稱那一欄、選單，至少多寬
 NAME_WIDTH = 120
 CHOICE_WIDTH = 130
-# 浮出來的小面板：左右的留白、最寬多少
+# 浮出來的小面板：左右的留白、外框、最窄與最寬多少；列出來的一份譜，聲部名稱最多留多寬
 PANEL_PAD = 16
+PANEL_EDGE = 1
+PANEL_NARROW = 200
 PANEL_WIDTH = 420
+PANEL_VOICE_WIDTH = 140
+# 上下兩行是同一件事的兩句話之間；清單上一個譜庫與下一個之間
+NOTE_GAP = 4
+LIBRARY_GAP = 6
 # 填一個新名稱的欄位、清單上靠右的按鈕多寬
 NEW_NAME_WIDTH = 240
 LINE_BUTTON_WIDTH = 80

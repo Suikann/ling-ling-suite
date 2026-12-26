@@ -21,6 +21,7 @@
 import os
 import threading
 from dataclasses import replace
+from enum import Enum
 from typing import Callable, List, Optional
 
 from core.catalog_errors import CatalogError, CatalogErrorKind
@@ -31,11 +32,11 @@ from core.constants import (
 )
 from services.activity_log import ActivityLog
 from services.catalog_core import CatalogCore
-from services.catalog_mirror import Remote
 from services.catalog_service import CatalogService, PendingLibrary
 from services.file_service import FileService
 from services.google_auth_service import GoogleAuthService, LoginReason
 from services.google_catalog import open_google_catalog, open_google_drive
+from services.google_link import Remote
 from services.jobs import Jobs, Lane
 from services.preferences_service import PreferencesService
 
@@ -51,12 +52,18 @@ def _connect_google(auth: GoogleAuthService, spreadsheet_id: str, root_folder_id
     return open_google_drive(auth, sleep)
 
 
-class GoogleSignIn:
-    """登入 Google，與以登入的帳號接上譜庫；同一時間只有一個在讀登入，系統的解鎖視窗才不會跳兩次
+class SignedIn(Enum):
+    """登不登入著"""
+    UNKNOWN = "unknown"  # 還沒看過
+    YES = "yes"
+    NO = "no"
+    EXPIRED = "expired"  # 登入過，過期或被撤銷了
 
-    Attributes:
-        auth: Google 登入服務
-        expired: 接不上而要重新登入時，是登入過期了；False 是本來就沒登入
+
+class GoogleSignIn:
+    """登入 Google：登入、登出、取消、現在登不登入著，與以登入的帳號接上譜庫
+
+    同一時間只有一個在讀登入，系統的解鎖視窗才不會跳兩次。
     """
 
     def __init__(
@@ -68,10 +75,44 @@ class GoogleSignIn:
             auth: Google 登入服務
             connect: 以登入的憑證接上一個譜庫；測試換成接假 Google 的
         """
-        self.auth = auth
-        self.expired = True
-        self._connect = connect
+        self._auth, self._connect = auth, connect
         self._reading = threading.Lock()
+        self._lock = threading.Lock()  # 底下兩項一起換
+        self._state = SignedIn.UNKNOWN
+        self._times = 0                # 登入、登出過幾次
+
+    @property
+    def state(self) -> SignedIn:
+        """現在登不登入著；接上譜庫、登入與登出之後就知道"""
+        return self._state
+
+    def sign_in(self) -> Optional[LoginReason]:
+        """開瀏覽器登入，等到登入好或沒登入成；在背景執行緒呼叫
+
+        Returns:
+            登入好了，但這台電腦記不住、下次打開要再登入時的原因；記住了時為 None
+
+        Raises:
+            LoginFailed: 沒登入成，原因見 failure
+        """
+        self._auth.authenticate()
+        self._changed(SignedIn.YES)
+        return self._auth.status().reason
+
+    def cancel(self) -> None:
+        """不等瀏覽器了；sign_in 隨即以 CANCELLED 結束"""
+        self._auth.cancel_login()
+
+    def sign_out(self) -> None:
+        """登出；會碰安全儲存，在背景執行緒呼叫"""
+        self._auth.logout()
+        self._changed(SignedIn.NO)
+
+    def look(self) -> None:
+        """看還登不登入著：讀安全儲存，可能連網。連不上時當成登入著，連上了才知道"""
+        times = self._times
+        status = self._auth.status()
+        self._learn(times, _state_of(status.signed_in or status.reason is LoginReason.UNREACHABLE, status.reason))
 
     def open(self, spreadsheet_id: str, root_folder_id: str, sleep: Sleep) -> CatalogService:
         """接上一個譜庫；還沒有選時兩個 ID 都是空字串，只能找譜庫與開新的
@@ -85,13 +126,39 @@ class GoogleSignIn:
             CatalogError: 拿不到憑證：連不上 Google 為斷網，其餘為要重新登入
         """
         with self._reading:
-            self.expired = True  # 接上之後才要重新登入的，都是過期
+            times = self._times
             try:
-                return self._connect(self.auth, spreadsheet_id, root_folder_id, sleep)
+                service = self._connect(self._auth, spreadsheet_id, root_folder_id, sleep)
             except CatalogError as error:
                 if error.kind is CatalogErrorKind.SIGN_IN:
-                    self.expired = self.auth.status().reason is LoginReason.TOKEN_REJECTED
+                    self._learn(times, _state_of(False, self._auth.status().reason))
                 raise
+            self._learn(times, SignedIn.YES)
+            return service
+
+    def _changed(self, state: SignedIn) -> None:
+        """人登入或登出了"""
+        with self._lock:
+            self._state = state
+            self._times += 1
+
+    def _learn(self, times: int, state: SignedIn) -> None:
+        """看到了登不登入著；看的時候人又登入或登出過的不算
+
+        Args:
+            times: 開始看的時候登入、登出過幾次
+            state: 看到的
+        """
+        with self._lock:
+            if times == self._times:
+                self._state = state
+
+
+def _state_of(signed_in: bool, reason: Optional[LoginReason]) -> SignedIn:
+    """登入服務說的換成登不登入著：沒有登入時，憑證被退回的是過期"""
+    if signed_in:
+        return SignedIn.YES
+    return SignedIn.EXPIRED if reason is LoginReason.TOKEN_REJECTED else SignedIn.NO
 
 
 class Catalogs:
@@ -114,7 +181,6 @@ class Catalogs:
         self._folder, self._files, self._preferences, self._locale = folder, files, preferences, locale
         self._google, self._jobs, self._log = google, jobs, log
         self._listeners: List[Callable[[], None]] = []
-        self._account: Optional[bool] = None  # 登入著；還沒看過時為 None，選了譜庫的看譜庫的狀態就知道
         self._pending: Optional[PendingLibrary] = None
         self._stop_listening: Callable[[], None] = lambda: None
         self.core = self._open_core()
@@ -131,17 +197,15 @@ class Catalogs:
         """登入著 Google；登入過期的不算"""
         if self.spreadsheet_id:
             return self.status.kind not in (StatusKind.SIGNED_OUT, StatusKind.EXPIRED)
-        return bool(self._account)
+        return self._google.state is SignedIn.YES
 
     @property
     def status(self) -> CatalogStatus:
         """最左欄寫的：沒登入、沒選譜庫，或這個譜庫讀到、抄到哪裡"""
         status = self.core.status
         if not self.spreadsheet_id:
-            return CatalogStatus(StatusKind.UNCHOSEN) if self._account and status.kind is StatusKind.SIGNED_OUT else status
-        if self._account is False or status.kind is StatusKind.EXPIRED and not self._google.expired:
-            return replace(status, kind=StatusKind.SIGNED_OUT)
-        return status
+            return CatalogStatus(StatusKind.UNCHOSEN) if self.signed_in and status.kind is StatusKind.SIGNED_OUT else status
+        return replace(status, kind=StatusKind.SIGNED_OUT) if self._google.state is SignedIn.NO else status
 
     def subscribe(self, listener: Callable[[], None]) -> Callable[[], None]:
         """status 變了，或換了另一個譜庫之後呼叫 listener，在哪個執行緒不一定
@@ -185,27 +249,24 @@ class Catalogs:
         Raises:
             LoginFailed: 沒登入成，原因見 failure
         """
-        self._google.auth.authenticate()
-        self._account = True
+        not_kept = self._google.sign_in()
         self.core.start()
         self._tell()
-        return self._google.auth.status().reason
+        return not_kept
 
     def cancel_sign_in(self) -> None:
         """不等瀏覽器了；sign_in 隨即以 CANCELLED 結束"""
-        self._google.auth.cancel_login()
+        self._google.cancel()
 
     def sign_out(self) -> None:
         """登出，不再碰 Google；譜庫在這台電腦上的那一份照樣能用。會碰安全儲存，在背景執行緒呼叫"""
         self.core.stop()
-        self._google.auth.logout()
-        self._account = False
+        self._google.sign_out()
         self._tell()
 
     def _look_whether_signed_in(self) -> None:
         """看還登不登入著：讀安全儲存，可能連網"""
-        status = self._google.auth.status()
-        self._account = status.signed_in or status.reason is LoginReason.UNREACHABLE
+        self._google.look()
         self._tell()
 
     # --- 選哪一個 ---
@@ -242,7 +303,6 @@ class Catalogs:
         Returns:
             偏好設定寫不進去時的錯誤：這次照用，下次打開還是原本的。記下來了時為 None
         """
-        self._account = True
         self._preferences.set(CATALOG_SPREADSHEET_ID_KEY, found.spreadsheet_id)
         self._preferences.set(CATALOG_ROOT_FOLDER_ID_KEY, found.root_folder_id)
         self._stop_listening()
@@ -266,7 +326,9 @@ class Catalogs:
     def _open_core(self) -> CatalogCore:
         """照偏好打開選了的那一個；沒有選的是只在這台電腦的"""
         spreadsheet_id, root = self.spreadsheet_id, self._preferences.get(CATALOG_ROOT_FOLDER_ID_KEY) or ""
-        remote = Remote(lambda: self._google.open(spreadsheet_id, root, self._jobs.sleep), self._jobs, self._log)
+        remote = Remote(
+            lambda: self._google.open(spreadsheet_id, root, self._jobs.sleep), self._jobs, self._log, spreadsheet_id,
+        )
         core = CatalogCore(
             os.path.join(self._folder, spreadsheet_id or LOCAL_ONLY_CATALOG), self._files, self._locale,
             remote if spreadsheet_id else None,

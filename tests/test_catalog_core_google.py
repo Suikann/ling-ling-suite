@@ -12,7 +12,7 @@ from core.catalog_constants import SHEET_PARTS, SHEET_PIECES
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_status import StatusKind, Why
 from core.catalog_trouble import TroubleKind
-from services.catalog_mirror import RETRY_SECONDS
+from services.google_link import RETRY_SECONDS
 from services.jobs import Lane
 from tests.catalog_core_case import GoogleCoreTestCase
 from tests.failing_writes import FailingWrites, FullDisk
@@ -221,11 +221,20 @@ class TestFailures(GoogleCoreTestCase):
         size = sum(
             os.path.getsize(os.path.join(folder, name)) for folder, _, names in os.walk(self.temporary) for name in names
         )
-        core = self.computer(files=FullDisk(self.temporary, size + 60))
+        files = FullDisk(self.temporary, size + 60)
+        core = self.computer(files=files)
         core.start()
         self.jobs.finish()
-        self.assertEqual({each.why for each in core.status.lacking}, {Why.NOT_STORED})
+        self.assertEqual((core.status.kind, core.status.lacking), (StatusKind.FULL, ()))
         self.assertEqual(self.shown_titles(core), kept)
+        fetched = len(self.google.drive.downloaded)
+        self.assertLess(fetched, SCORES)
+        self.jobs.advance(300)  # 每隔一陣子再試，都先放手上那一份，不再抄了又丟掉
+        self.assertEqual((core.status.kind, len(self.google.drive.downloaded)), (StatusKind.FULL, fetched))
+        files.capacity += 10 ** 6
+        self.jobs.advance(60)
+        self.assertEqual((core.status.kind, core.status.remaining), (StatusKind.COMPLETE, 0))
+        self.assertLess(len(self.google.drive.downloaded), SCORES + fetched)
 
     def shown_titles(self, core) -> list:
         """曲目清單上的曲名"""
@@ -237,8 +246,11 @@ class TestFailures(GoogleCoreTestCase):
         files.block(os.path.join(self.temporary, "這台", "catalogs", "google", "catalog.json"))
         core.start()
         self.jobs.finish()
-        self.assertEqual((core.status.kind, core.status.why), (StatusKind.UNREADABLE, Why.NOT_STORED))
-        self.assertEqual(self.shown_titles(core), [])
+        self.assertEqual((core.status.kind, core.status.never_read), (StatusKind.FULL, True))
+        self.assertEqual((self.shown_titles(core), self.google.drive.downloaded), ([], []))
+        files.unblock()
+        self.jobs.advance(60)
+        self.assertEqual((core.status.kind, core.status.never_read), (StatusKind.COMPLETE, False))
 
     def test_a_catalog_a_newer_version_changed_is_not_read_or_written(self):
         self.sheets.append_by_another_computer("社團設定", ["譜庫格式", "2"])
@@ -273,7 +285,7 @@ class TestFailures(GoogleCoreTestCase):
                 self.sheets.delete_tab(sheet)
                 core.start()
                 self.jobs.finish()
-                self.assertEqual((core.status.kind, core.status.why), (StatusKind.UNREADABLE, Why.NO_ANSWER))
+                self.assertEqual((core.status.kind, core.status.why), (StatusKind.UNREADABLE, Why.LACKING))
                 self.assertEqual(self.shown(core), shown)
                 self.sheets.create_tab(sheet, kept)
         core.start()

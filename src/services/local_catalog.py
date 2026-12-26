@@ -19,6 +19,7 @@
 """
 import json
 import os
+import re
 import uuid
 from dataclasses import dataclass, replace
 from typing import Iterator, NamedTuple, Optional, Set, Tuple
@@ -36,6 +37,8 @@ _FILES = "files"
 _INCOMING = "incoming"
 _IMPORTING = "importing.json"
 _BASE_PREFIX, _BASE_SUFFIX = "base-", ".json"
+# 內容的 MD5。它來自試算表，人改得到：不是這個樣子的不當成檔名，才不會指到這個資料夾外面
+_MD5 = re.compile(r"[0-9a-f]{32}")
 
 
 class Importing(NamedTuple):
@@ -194,13 +197,15 @@ class LocalCatalog:
         """刪掉一份譜檔；沒有任何地方用到它時才能呼叫，刪不掉就留著"""
         try:
             self._files.remove_file(self._place_of(md5))
-        except OSError:
+        except (OSError, ValueError):
             pass
 
     def score_path(self, md5: str) -> str:
-        """這份內容的譜檔在哪裡；不在這台電腦上時為空字串"""
-        path = self._place_of(md5) if md5 else ""
-        return path if path and self._files.file_exists(path) else ""
+        """這份內容的譜檔在哪裡；不在這台電腦上，或不是 MD5 時為空字串"""
+        if not _MD5.fullmatch(md5):
+            return ""
+        path = self._place_of(md5)
+        return path if self._files.file_exists(path) else ""
 
     def _is_intact(self, md5: str) -> bool:
         """這台電腦上的那份內容跟檔名對得上；讀不到時不算"""
@@ -210,7 +215,13 @@ class LocalCatalog:
             return False
 
     def _place_of(self, md5: str) -> str:
-        """這份內容該放在哪裡"""
+        """這份內容該放在哪裡
+
+        Raises:
+            ValueError: 不是 MD5
+        """
+        if not _MD5.fullmatch(md5):
+            raise ValueError(f"not an MD5: {md5!r}")
         return os.path.join(self._scores, md5[:2], md5 + PDF_EXTENSION)
 
     def _read(self, locale: str) -> Tuple[CatalogState, Optional[Trouble]]:
