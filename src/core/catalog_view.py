@@ -10,33 +10,54 @@ missing_text）：每個版本、每個樂章，沒有譜的聲部與總譜各�
     [(entry.title, entry.missing) for entry in view.pieces]
     piece = view.piece(view.pieces[0].id)
     [voice.name for voice in piece.voices if voice.missing]
+    view.piece(entry.id, entry.movements[1].id)    # 打開第二個樂章
 """
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from core.catalog_display import composer_name
 from core.catalog_import import namesake
-from core.catalog_models import Edition, Part, Piece
+from core.catalog_models import Edition, Part, Piece, sort_order_key
+from core.catalog_numbering import is_numbered
 from core.catalog_pages import CatalogContent
 from core.catalog_state import CatalogState
 from core.catalog_voices import PlaceParts, has_file
+from core.movement_names import movement_numeral
 from core.score_order import orchestra_of, section_of
 
 
 @dataclass(frozen=True)
+class MovementEntry:
+    """一個樂章
+
+    Attributes:
+        id: 樂章的編號（樂章工作表的）
+        number: 第幾樂章，寫成「Ⅳ」；沒寫時為空字串
+        name: 樂章名稱；沒寫時為空字串
+    """
+    id: str
+    number: str
+    name: str
+
+
+@dataclass(frozen=True)
 class PieceEntry:
-    """曲目清單的一列
+    """曲目清單的一首
 
     Attributes:
         id: 曲目的編號
         title: 曲名
         composer: 作曲家；沒填時為空字串
-        missing: 缺幾份譜
+        missing: 缺幾份譜：全部版本、全部樂章加起來
+        composer_full: 作曲家的全名；composer 寫的是簡稱時，找得到全名才對得上
+        movements: 樂章，依順序；沒有分樂章時是空的
     """
     id: str
     title: str
     composer: str
     missing: int
+    composer_full: str = ""
+    movements: Tuple[MovementEntry, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -61,7 +82,7 @@ class VoiceEntry:
 
 @dataclass(frozen=True)
 class PieceView:
-    """打開來看的一首
+    """打開來看的一首，或它的一個樂章
 
     Attributes:
         id: 曲目的編號
@@ -69,12 +90,14 @@ class PieceView:
         composer: 作曲家；沒填時為空字串
         score: 總譜那一列；沒有樂器表也沒有總譜時不算缺
         voices: 樂器表，依總譜的順序；重名的也在
+        movement: 打開的是哪個樂章；整首時為 None
     """
     id: str
     title: str
     composer: str
     score: VoiceEntry
     voices: Tuple[VoiceEntry, ...]
+    movement: Optional[MovementEntry] = None
 
     @property
     def missing(self) -> int:
@@ -93,19 +116,36 @@ class CatalogView:
         self._content = CatalogContent(state.tables(), state.locale)
         self._composers = list(self._content.composers.values())
         self._pieces: Dict[str, Piece] = {piece.id: piece for piece in self._content.pieces}
+        movements: Dict[str, List[MovementEntry]] = {}
+        for each in sorted(self._content.movements, key=lambda movement: sort_order_key(movement.sort_order)):
+            if is_numbered(each.id):
+                entry = MovementEntry(each.id, movement_numeral(each.movement_number), each.name.strip())
+                movements.setdefault(each.piece_id, []).append(entry)
         self.pieces: Tuple[PieceEntry, ...] = tuple(
-            PieceEntry(piece.id, piece.title.strip(), composer_name(piece, self._composers), self._missing(piece))
+            PieceEntry(
+                piece.id, piece.title.strip(), composer_name(piece, self._composers), self._missing(piece),
+                self._full_name(piece), tuple(movements.get(piece.id, ())),
+            )
             for piece in self._content.pieces
         )
+        self._movements = {piece.id: {each.id: each for each in piece.movements} for piece in self.pieces}
 
-    def piece(self, piece_id: str) -> Optional[PieceView]:
-        """打開一首：使用中的版本，整首有樂器表就是整首，否則第一個樂章；已經不在譜庫時為 None"""
+    def piece(self, piece_id: str, movement_id: str = "") -> Optional[PieceView]:
+        """打開一首使用中的版本；已經不在譜庫時為 None
+
+        Args:
+            piece_id: 曲目的編號
+            movement_id: 打開哪個樂章；省略或已經沒有這個樂章時，整首有樂器表就是整首，否則是第一個有的樂章
+        """
         piece = self._pieces.get(piece_id)
         if piece is None:
             return None
         editions = self._content.editions_of.get(piece_id, [])
         edition = next((e for e in editions if e.id == piece.active_edition_id), editions[0] if editions else Edition())
-        place = next(iter(self._content.voices.places(edition.id)), PlaceParts("", None, (), None, ()))
+        places, movements = self._content.voices.places(edition.id), self._movements[piece_id]
+        if movement_id in movements:
+            places = [place for place in places if place.movement_id == movement_id]
+        place = next(iter(places), PlaceParts(movement_id, None, (), None, ()))
         orchestra = orchestra_of(part.instrument_name for part in place.named)
         return PieceView(
             piece.id, piece.title.strip(), composer_name(piece, self._composers),
@@ -114,11 +154,17 @@ class CatalogView:
                 _entry(part, number, section_of(part.instrument_name, orchestra), missing=not has_file(part))
                 for number, part in enumerate(place.named, start=1)
             ),
+            movements.get(place.movement_id),
         )
 
     def has(self, title: str, composer: str) -> bool:
         """譜庫已經有同名、可能就是這一首的（core/catalog_import.py 的 namesake）"""
         return namesake(title, composer, self._content.pieces, self._composers) is not None
+
+    def _full_name(self, piece: Piece) -> str:
+        """作曲家的全名；沒填時為空字串"""
+        composer = self._content.composers.get(piece.composer_id)
+        return composer.name.strip() if composer else ""
 
     def _missing(self, piece: Piece) -> int:
         """一首缺幾份：全部版本、全部樂章加起來"""

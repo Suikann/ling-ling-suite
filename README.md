@@ -322,3 +322,5 @@ python3 -m venv .venv
 ## License
 
 See [LICENSE](LICENSE) for details.
+
+Stroke counts used to sort titles: Ministry of Digital Affairs, Taiwan (數位發展部), 2026, CNS11643 中文標準交換碼全字庫, version 2026-08-05. The Open Data is made available to the public under the Open Government Data License, User can make use of it when complying to the condition and obligation of its terms. Open Government Data License: https://data.gov.tw/license

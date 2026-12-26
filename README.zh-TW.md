@@ -319,3 +319,5 @@ python3 -m venv .venv
 ## 授權
 
 詳見 [LICENSE](LICENSE)。
+
+依筆畫排曲名用的筆畫資料：數位發展部 2026 年「CNS11643 中文標準交換碼全字庫」2026-08-05 版。此開放資料依政府資料開放授權條款（Open Government Data License）進行公眾釋出，使用者於遵守本條款各項規定之前提下，得利用之。政府資料開放授權條款：https://data.gov.tw/license

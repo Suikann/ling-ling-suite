@@ -9,7 +9,7 @@
 | 要做的事 | 入口 |
 |---|---|
 | 打開 | `CatalogCore(folder, files, locale)`；啟動時由 `main.launch` 建一個，交給主視窗 |
-| 讀 | `view`：某一刻的 `CatalogView`（`core/catalog_view.py`），交出來就不會變，改了之後是另一份。`view.pieces` 是清單，`view.piece(id)` 是打開的一首 |
+| 讀 | `view`：某一刻的 `CatalogView`（`core/catalog_view.py`），交出來就不會變，改了之後是另一份。`view.pieces` 是清單（連同每首的樂章），`view.piece(id, movement_id)` 是打開的一首或它的一個樂章 |
 | 一份譜在這台電腦的哪裡 | `score_path(md5)`；不在這台電腦上時為空字串。只能讀 |
 | 改 | 每個操作一個方法，回來時已經寫進這台電腦。做不成就丟出例外，譜庫維持原本的樣子 |
 | 知道改了 | `subscribe(listener)`：改了之後呼叫，在做這件事的執行緒；畫面自己轉回主執行緒 |
@@ -64,5 +64,15 @@
 ## 樂器表的順序與聲部組
 
 `core/score_order.py`：國樂團依總譜是吹管、彈撥、打擊、拉弦、低音，西樂團是木管、銅管、打擊、鍵盤、弦樂；是哪一種看有哪些樂器（`orchestra_of`）。認不得的樂器沒有聲部組，畫面寫「未設定」。舊畫面的 `core/sections.py` 順序不同，認不得的歸「其他」。
+
+## 找曲目與清單的排法
+
+`core/piece_search.py` 的 `PieceSearch(view.pieces)`：`found(打的字, 怎麼排, 只看缺譜的)` 交出要列的每一列（`Found`：曲目，靠樂章找到的連同那個樂章）。只看 `view.pieces`，不碰譜庫核心，所以打字時不會重建檢視；譜庫改了才再建一次。比對與排序的規則在模組 docstring，例子在 `tests/test_piece_search.py`。
+
+- 依筆畫排用 `core/strokes.py` 的 `stroke_key`：筆畫是全字庫的資料（`core/stroke_table.py`，寫明來源與授權），照台灣的寫法，不靠系統，Windows 與 Linux 排出來一樣
+- 最近加入照 `view.pieces` 的先後倒過來：沒有另外記加入的時間
+- 樂章的編號在試算表上怎麼寫都行，`MovementEntry.number` 一律是「Ⅳ」（`core/movement_names.py`）
+
+## 缺幾份
 
 一首缺幾份跟譜庫目錄的曲目總覽是同一份算法（`core/catalog_voices.py` 的 `PlaceParts.lacking`、`lacks_score`）：每個版本、每個樂章，沒有譜的聲部與總譜各算一份，重名的每一列都看，還沒有樂器表的不算。

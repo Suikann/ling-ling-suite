@@ -20,6 +20,7 @@ from core.catalog_trouble import TroubleKind
 from services.catalog_core import CatalogReadOnly
 from tests.catalog_core_case import CoreTestCase, score_folder
 from tests.failing_writes import Crash, CrashingWrites, FailingWrites, FullDisk
+from tests.stocked_catalog import Stocked, StockedMovement, stock
 from tests.synthetic_pdfs import encrypted_pdf, file_digest
 
 
@@ -270,6 +271,44 @@ class TestMissing(CoreTestCase):
             content = CatalogContent(unpacked(json.load(f)).tables(), LOCALE_ZH_TW)
         edition = content.editions_of[content.pieces[0].id][0]
         self.assertEqual(missing_text(content.voices.places(edition.id), LOCALE_ZH_TW), "缺 2：二胡1、中胡")
+
+
+class TestMovements(CoreTestCase):
+    """分樂章的曲目：清單上有每個樂章，打得開其中一個"""
+
+    def setUp(self):
+        super().setUp()
+        stock(
+            self.catalog, Stocked("望春風", "鄧雨賢", ("梆笛",)),
+            Stocked("四季", "彭修文", movements=(
+                StockedMovement("一", "春之晨", ("梆笛", "二胡"), ("二胡",)),
+                StockedMovement("2", "夏之夜——太平山下不夜城", ("新笛", "琵琶", "高胡"), ("琵琶", "高胡")),
+                StockedMovement("", "秋之歌"),
+            ), composer_short="彭"),
+        )
+        self.view = self.open().view
+
+    def test_the_list_knows_every_movement(self):
+        whole, seasons = self.view.pieces
+        self.assertEqual(whole.movements, ())
+        self.assertEqual([(each.number, each.name) for each in seasons.movements], [
+            ("Ⅰ", "春之晨"), ("Ⅱ", "夏之夜——太平山下不夜城"), ("", "秋之歌"),
+        ])
+        self.assertEqual((seasons.composer, seasons.composer_full, seasons.missing), ("彭", "彭修文", 3))
+
+    def test_opening_a_movement_shows_its_own_sheet(self):
+        piece = self.view.pieces[1]
+        first, second, third = (self.view.piece(piece.id, each.id) for each in piece.movements)
+        self.assertEqual([voice.name for voice in first.voices], ["梆笛", "二胡"])
+        self.assertEqual([voice.name for voice in second.voices], ["新笛", "琵琶", "高胡"])
+        self.assertEqual((second.movement, second.missing), (piece.movements[1], 2))
+        self.assertEqual((third.movement, third.voices, third.missing), (piece.movements[2], (), 0))
+
+    def test_without_saying_which_the_first_movement_with_a_sheet_is_opened(self):
+        whole, seasons = self.view.pieces
+        self.assertIsNone(self.view.piece(whole.id).movement)
+        self.assertEqual(self.view.piece(seasons.id).movement, seasons.movements[0])
+        self.assertEqual(self.view.piece(seasons.id, "gone").movement, seasons.movements[0])
 
 
 class TestSameTitle(CoreTestCase):
