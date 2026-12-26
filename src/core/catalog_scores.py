@@ -9,8 +9,9 @@
 from dataclasses import dataclass
 from typing import List, Mapping
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_state import CatalogState, Rows
+from core.movement_names import movement_numeral, movement_title
 
 
 @dataclass(frozen=True)
@@ -19,11 +20,13 @@ class ScorePlace:
 
     Attributes:
         piece_id: 哪一首；版本已經不在譜庫的是空字串
+        movement_id: 哪個樂章；整首的是空字串
         part_id: 樂器表的哪一列
-        title: 曲名
+        title: 曲名；是樂章的寫到那個樂章：「四季 Ⅱ 夏」
         voice: 聲部名稱；總譜是空字串
     """
     piece_id: str
+    movement_id: str
     part_id: str
     title: str
     voice: str
@@ -49,7 +52,7 @@ def wanted_scores(state: CatalogState) -> List[WantedScore]:
     Args:
         state: 這台電腦的譜庫
     """
-    pieces, editions = state.rows[SHEET_PIECES], state.rows[SHEET_EDITIONS]
+    pieces, editions, movements = (state.rows[sheet] for sheet in (SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS))
     order = {piece_id: number for number, piece_id in enumerate(pieces)}
     found = []
     for part_id, part in state.rows[SHEET_PARTS].items():
@@ -59,9 +62,11 @@ def wanted_scores(state: CatalogState) -> List[WantedScore]:
         piece_id = editions.get(part["edition_id"], {}).get("piece_id", "")
         piece_id = piece_id if piece_id in pieces else ""
         title = pieces[piece_id]["title"].strip() if piece_id else ""
-        found.append(WantedScore(
-            file_id, part["md5"].strip(), ScorePlace(piece_id, part_id, title, part["instrument_name"].strip()),
-        ))
+        movement = movements.get(part["movement_id"])
+        if title and movement is not None:
+            title = movement_title(title, movement_numeral(movement["movement_number"]), movement["name"].strip())
+        place = ScorePlace(piece_id, part["movement_id"], part_id, title, part["instrument_name"].strip())
+        found.append(WantedScore(file_id, part["md5"].strip(), place))
     return sorted(found, key=lambda score: order.get(score.place.piece_id, len(order)))
 
 

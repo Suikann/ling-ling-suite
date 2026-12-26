@@ -27,7 +27,7 @@ from services.preferences_service import PreferencesService
 from tests.app_window_case import DESKTOP, AppWindowTestCase
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from ui.app import look
-from ui.app.messages import Notice
+from ui.app.messages import Notice, Toast
 from ui.app.parts import Choice
 from ui.app.system_appearance import SystemAppearance
 from ui.app.window import AppWindow, Place
@@ -116,11 +116,6 @@ class TestPlaces(AppWindowTestCase):
         self.assertEqual(undone, ["改名"])
         window.set_undo(None)
         self.assertFalse(self.button(window, "復原").isEnabled())
-
-    def test_the_upload_state_says_the_catalog_is_only_on_this_computer(self):
-        window = self.open_window()
-        self.click(window, "沒登入")
-        self.assertIn("譜庫只在這台電腦", self.words_on(window))
 
 
 class TestAppearance(AppWindowTestCase):
@@ -241,16 +236,19 @@ class TestLanguage(AppWindowTestCase):
 
     def test_switching_language_rewrites_everything_and_stays_on_the_page(self):
         window = self.open_window()
-        window.set_notice("expired", Notice(phrase("window.upload.signed_out")))
-        window.say(phrase("window.upload.only_here"), undo=print)
+        window.set_notice("expired", Notice(phrase("google.signed_out")))
+        window.say(phrase("google.only_here"), undo=print)
         self.click(window, "設定")
         self.choose(window, "介面語言", "en")
-        for words in ("Settings", "Interface", "Language", "Appearance", "Not signed in", "The catalog is only on this computer"):
+        for words in ("Settings", "Interface", "Language", "Appearance", "Not signed in", "Only on this computer"):
             with self.subTest(words=words):
                 self.assertIn(words, self.words_on(window))
         self.assertTrue(self.button(window, "Settings").isChecked())
         self.assertEqual(window.windowTitle(), t("app.title"))
-        told = next(label for label in window.findChildren(QLabel) if label.text() == "The catalog is only on this computer")
+        told = next(
+            label for toast in window.findChildren(Toast) for label in toast.findChildren(QLabel)
+            if label.text() == "Only on this computer"
+        )
         self.assertGreaterEqual(told.width(), told.sizeHint().width())
         choice = next(c for c in window.findChildren(Choice) if c.accessibleName() == "Appearance")
         self.assertEqual([choice.itemText(i) for i in range(choice.count())], ["Match system", "Light", "Dark"])
@@ -393,8 +391,11 @@ class TestKeyboard(AppWindowTestCase):
         window = self.open_window()
         self.activate(window)
         self.click(window, "設定")
-        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Tab)
-        choice = QApplication.focusWidget()
+        for _step in range(10):
+            QTest.keyClick(QApplication.focusWidget(), Qt.Key_Tab)
+            choice = QApplication.focusWidget()
+            if isinstance(choice, Choice):
+                break
         self.assertIsInstance(choice, Choice)
         self.assertEqual(self.edge(choice), look.LIGHT.accent_text)
         for closing in (Qt.Key_Escape, Qt.Key_Return):

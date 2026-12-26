@@ -97,6 +97,8 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 - 登入經 `GoogleSignIn`：真的登入是 `services/google_auth_service.py`，接上譜庫是 `open_google_catalog`。沒登入過、也沒有選譜庫時，啟動不讀系統的安全儲存
 - `status` 在核心的狀態之上再分出沒登入、登入過期與沒選譜庫
 
+畫面：設定的「帳號」（`ui/app/account_card.py`）、「換一個譜庫」（`ui/app/libraries_page.py`）與最左欄的狀態（`ui/app/status_panel.py`）。換了譜庫時主視窗另外建一個 `CatalogPage`，改到一半還沒匯入的帶過去；正在讀檔或匯入時不能換。
+
 ## 匯入一首
 
 1. `read_scores(paths)`（`services/import_reader.py`）：資料夾連同每一層子資料夾、與散的 PDF，都當成同一首；問出每份的頁數與打不打得開，數出略過幾個不是 PDF 的（系統自己放的隱藏檔不算）。只讀

@@ -28,8 +28,11 @@ from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QMenu, QWid
 
 from core.locale import get_locale, set_locale
 from services.catalog_core import CatalogCore
+from services.catalogs import Catalogs
 from services.file_service import FileService
 from services.preferences_service import PreferencesService
+from tests.fake_account import FakeAccount
+from tests.manual_jobs import ManualJobs
 from ui.app.parts import Choice
 from ui.app.rows import DrawnList
 from ui.app.window import AppWindow
@@ -98,16 +101,25 @@ class AppWindowTestCase(unittest.TestCase):
         self.outside = os.path.join(folder, "使用者的檔案")
         os.makedirs(self.outside)
         self.system, self.picker, self.files = FakeSystem(), FakePicker(), FileService()
+        self.account = FakeAccount(folder)
+        self.addCleanup(self.account.browser.finish)
+        self.jobs = ManualJobs()
 
     def open_window(self, area: QRect = DESKTOP) -> AppWindow:
-        """像啟動程式那樣讀偏好、打開這台電腦上的譜庫與主視窗
+        """像啟動程式那樣讀偏好、打開這台電腦上的譜庫與主視窗；用的譜庫是 self.catalogs，背景工作在
+        self.jobs、由測試一步一步做
 
         Args:
             area: 螢幕上放得下視窗的範圍
         """
         preferences = PreferencesService(self.preferences_path)
         preferences.load()
-        window = AppWindow(preferences, self.open_core(), self.system, self.picker)
+        self.jobs = ManualJobs()
+        self.catalogs = Catalogs(
+            os.path.dirname(self.catalog), self.files, preferences, get_locale(), self.account.sign_in_with(preferences),
+            self.jobs,
+        )
+        window = AppWindow(preferences, self.catalogs, self.system, self.picker)
         self.addCleanup(window.deleteLater)
         self.addCleanup(window.close)
         window.open_centered(area)
@@ -115,7 +127,7 @@ class AppWindowTestCase(unittest.TestCase):
         return window
 
     def open_core(self) -> CatalogCore:
-        """這台電腦上的譜庫，以 self.files 讀寫；主視窗打開時也是它"""
+        """只在這台電腦的譜庫，以 self.files 讀寫；還沒選 Google 上的譜庫時，主視窗打開的也是它"""
         return CatalogCore(self.catalog, self.files, get_locale())
 
     def activate(self, window: AppWindow):

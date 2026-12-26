@@ -7,6 +7,7 @@
 from PySide6.QtCore import Signal
 from core.constants import AppearanceMode
 from core.locale import get_locale, language_names, phrase
+from ui.app.account_card import AccountCard
 from ui.app.parts import Card, Choice, Page
 
 
@@ -16,12 +17,14 @@ class SettingsPage(Page):
     language_chosen = Signal(object)    # 語言代碼
     appearance_chosen = Signal(object)  # AppearanceMode
 
-    def __init__(self, mode: AppearanceMode):
+    def __init__(self, mode: AppearanceMode, account: AccountCard):
         """
         Args:
             mode: 現在的外觀
+            account: 「帳號」那張卡片
         """
         super().__init__(phrase("window.settings"))
+        self.add(account)
         language_name, appearance_name = phrase("settings.language"), phrase("settings.appearance")
         language = Choice(language_name, language_names(), get_locale())
         language.chosen.connect(self.language_chosen)

@@ -7,35 +7,47 @@
 
 使用範例：
     from ui.app.window import AppWindow
-    window = AppWindow(preferences, core)
+    window = AppWindow(preferences, catalogs)
     window.open_centered(QGuiApplication.primaryScreen().availableGeometry())
-    window.say(phrase("window.upload.only_here"))
+    window.say(phrase("google.signed_in.done"))
 """
 from enum import Enum
 from functools import partial
-from typing import Any, Callable, Dict, List, Optional
-from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSize
+from typing import Any, Callable, Dict, List, Optional, Sequence
+from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSize, Signal
 from PySide6.QtWidgets import QHBoxLayout, QMainWindow, QStackedWidget, QWidget
 from core.constants import (
     APPEARANCE_MODE_KEY, DEFAULT_PREFERENCES, LANGUAGE_KEY, PIECE_LIST_FOLDED_KEY, WINDOW_MAXIMIZED_KEY, WINDOW_SIZE_KEY,
     AppearanceMode,
 )
+from core.catalog_models import FoundCatalog
+from core.catalog_scores import ScorePlace
+from core.catalog_status import StatusKind
+from core.import_draft import ImportDraft
 from core.locale import phrase, set_locale, t
-from services.catalog_core import CatalogCore
+from services.catalogs import Catalogs
 from services.page_drawer import PageDrawer
 from services.preferences_service import PreferencesService
 from ui.app import look
+from ui.app.account_card import AccountCard
 from ui.app.catalog_page import CatalogPage
 from ui.app.file_picker import FilePicker
 from ui.app.focus_outline import FocusOutline
 from ui.app.landing import Landing
+from ui.app.libraries_page import LibrariesPage
 from ui.app.messages import Notice, NoticeBar, Toast
 from ui.app.parts import Page, RailButton, Text, Words, column, panel
 from ui.app.settings_page import SettingsPage
+from ui.app.sign_in import SignIn
+from ui.app.status_panel import StatusButton, StatusPanel
 from ui.app.system_appearance import SystemAppearance
 
 # 視窗最小縮到這麼小；螢幕更小時跟著螢幕
 _MINIMUM_SIZE = QSize(900, 600)
+# 關閉時，正在抄的那幾份最多等幾秒；抄到一半的下次重抄，不必等很久
+_LAST_JOBS_SECONDS = 3
+# 上方提示的鍵：登入過期、等人在瀏覽器登入
+_EXPIRED, _WAITING = "google.expired", "google.waiting"
 
 
 class Place(Enum):
@@ -48,14 +60,16 @@ class Place(Enum):
 class AppWindow(QMainWindow):
     """新的主視窗"""
 
+    _catalogs_changed = Signal()  # 譜庫的狀態變了；在哪個執行緒通知不一定，經它回到主執行緒
+
     def __init__(
-        self, preferences: PreferencesService, core: CatalogCore, system: Optional[SystemAppearance] = None,
+        self, preferences: PreferencesService, catalogs: Catalogs, system: Optional[SystemAppearance] = None,
         picker: Optional[FilePicker] = None,
     ):
         """
         Args:
             preferences: 已載入的使用者偏好
-            core: 譜庫核心
+            catalogs: 這台電腦上的譜庫；打開之後由這裡 start，關閉時由這裡 close
             system: 系統的深淺色
             picker: 系統的選檔視窗
         """
@@ -73,40 +87,58 @@ class AppWindow(QMainWindow):
         self._place_buttons = {
             place: RailButton(place.value, name, partial(self.go, place), checkable=True) for place, name in names.items()
         }
-        self._upload = RailButton(
-            "cloud_off", phrase("window.upload.signed_out"), lambda: self.say(phrase("window.upload.only_here")),
-        )
+        self._catalogs, self._picker = catalogs, picker or FilePicker()
+        self._sign_in = SignIn(catalogs, self.set_notice, self)
+        self._status = StatusButton(catalogs, self._open_status)
+        self._panel = StatusPanel(self, catalogs, self._sign_in.start, self._choose_library, self._look_at)
         self._undo_button = RailButton("undo", phrase("window.undo"), lambda: self._undo())
         self._undo_button.setEnabled(False)
         self._notices = NoticeBar()
         self._drawer = PageDrawer()
-        list_folded = preferences.get(PIECE_LIST_FOLDED_KEY) is True
-        self._catalog = CatalogPage(core, self, picker or FilePicker(), self._drawer, list_folded)
-        self._catalog.folded.connect(lambda folded: self._remember({PIECE_LIST_FOLDED_KEY: folded}))
+        self._catalog = self._catalog_page()
+        self._libraries = LibrariesPage(catalogs, self._sign_in)
+        self._libraries.opened.connect(self._use_library)
+        self._libraries.cancelled.connect(partial(self.go, Place.SETTINGS))
+        self._account = AccountCard(catalogs, self._sign_in, self._choose_library)
         performances = Page(names[Place.PERFORMANCES])
         performances.add(Text(phrase("window.performances.empty"), "muted"))
-        settings = SettingsPage(self._mode)
+        settings = SettingsPage(self._mode, self._account)
         settings.language_chosen.connect(self._choose_language)
         settings.appearance_chosen.connect(self._choose_mode)
         self._pages = {Place.CATALOG: self._catalog, Place.PERFORMANCES: performances, Place.SETTINGS: settings}
         self._stack = QStackedWidget()
-        for page in self._pages.values():
+        for page in (*self._pages.values(), self._libraries):
             self._stack.addWidget(page)
         self._arrange()
-        Landing(self, self._right, self._catalog.can_import, self._take)
+        Landing(self, self._right, lambda: self._catalog.can_import(), self._take)
         self._toast = Toast(self)
         self._outline = FocusOutline(self)
         self._system.changed.connect(self._dress)
         self.setWindowTitle(t("app.title"))
         self.go(Place.CATALOG)
+        self._sign_in.changed.connect(self._show_status)
+        self._sign_in.done.connect(self._go_on_signed_in)
+        self._catalogs_changed.connect(self._show_status)
+        self._stop_listening = catalogs.subscribe(self._catalogs_changed.emit)
+        catalogs.start()
 
     # --- 給每一頁用的 ---
 
     def go(self, place: Place):
         """換到一個地方，最左欄跟著亮"""
-        self._stack.setCurrentWidget(self._pages[place])
+        self._show_page(self._pages[place], place)
+
+    def _show_page(self, page: QWidget, place: Place):
+        """換到一頁
+
+        Args:
+            page: 哪一頁
+            place: 它算在哪一個地方，最左欄亮它
+        """
+        self._stack.setCurrentWidget(page)
         for each, button in self._place_buttons.items():
             button.setChecked(each is place)
+        self._show_waiting()
 
     def say(self, words: Words, undo: Optional[Callable[[], Any]] = None):
         """在下方說一句做完了什麼，過一下自己消失
@@ -139,6 +171,80 @@ class AppWindow(QMainWindow):
         """檔案拖進視窗：到譜庫那一頁匯入"""
         self.go(Place.CATALOG)
         self._catalog.take(paths)
+
+    # --- 用哪一個譜庫 ---
+
+    def _show_status(self):
+        """譜庫的狀態變了：每一處照現在的重寫"""
+        for each in (self._status, self._panel, self._account, self._libraries):
+            each.refresh()
+        self._catalog.show_status()
+        expired = self._catalogs.status.kind is StatusKind.EXPIRED and not self._sign_in.waiting
+        self.set_notice(_EXPIRED, Notice(
+            phrase("status.expired.about"), ((phrase("google.sign_in_again"), self._sign_in.start),), urgent=True,
+        ) if expired else None)
+        self._show_waiting()
+
+    def _show_waiting(self):
+        """等人在瀏覽器登入時，不在設定與換譜庫那兩頁的在上方說，才取消得了"""
+        elsewhere = self._stack.currentWidget() not in (self._pages[Place.SETTINGS], self._libraries)
+        self.set_notice(_WAITING, Notice(
+            phrase("google.waiting"), ((phrase("google.cancel"), self._sign_in.cancel),),
+        ) if self._sign_in.waiting and elsewhere else None)
+
+    def _open_status(self):
+        """按了最左欄的狀態"""
+        self._panel.open_beside(self._status)
+
+    def _choose_library(self):
+        """到「換一個譜庫」"""
+        self._show_page(self._libraries, Place.CATALOG)
+        self._libraries.open()
+
+    def _go_on_signed_in(self):
+        """登入好了：還沒選譜庫的接著選"""
+        if not self._catalogs.spreadsheet_id or self._stack.currentWidget() is self._libraries:
+            self._choose_library()
+            self.say(phrase("google.signed_in.choose"))
+        else:
+            self.say(phrase("google.signed_in.done"))
+
+    def _use_library(self, found: FoundCatalog, is_new: bool):
+        """換成選好的譜庫，到譜庫那一頁看它的曲目
+
+        Args:
+            found: 選了哪一個
+            is_new: 剛開的
+        """
+        if not self._catalog.may_switch():
+            self.say(phrase("google.busy"))
+            return
+        old, drafts = self._catalog, self._catalog.leave()
+        error = self._catalogs.use(found)
+        self._catalog = self._pages[Place.CATALOG] = self._catalog_page(drafts)
+        self._stack.insertWidget(0, self._catalog)
+        self._stack.removeWidget(old)
+        old.deleteLater()
+        self.go(Place.CATALOG)
+        self._show_status()
+        self._tell_saved(error)
+        self.say(phrase("google.created" if is_new else "google.opened", name=found.name))
+
+    def _catalog_page(self, drafts: Sequence[ImportDraft] = ()) -> CatalogPage:
+        """現在用的譜庫的那一頁
+
+        Args:
+            drafts: 換譜庫之前改到一半、還沒匯入的
+        """
+        folded = self._preferences.get(PIECE_LIST_FOLDED_KEY) is True
+        page = CatalogPage(self._catalogs.core, self, self._picker, self._drawer, folded, drafts)
+        page.folded.connect(lambda folded: self._remember({PIECE_LIST_FOLDED_KEY: folded}))
+        return page
+
+    def _look_at(self, place: ScorePlace):
+        """到譜庫看這一份"""
+        self.go(Place.CATALOG)
+        self._catalog.open_score(place)
 
     # --- 視窗大小與位置 ---
 
@@ -173,6 +279,9 @@ class AppWindow(QMainWindow):
         if not self._catalog.may_close():
             event.ignore()
             return
+        self._stop_listening()
+        self._sign_in.stop()
+        self._libraries.stop()
         self._catalog.stop()
         self._drawer.close()
         maximized = self.isMaximized()
@@ -180,6 +289,8 @@ class AppWindow(QMainWindow):
         self._remember({WINDOW_SIZE_KEY: [size.width(), size.height()], WINDOW_MAXIMIZED_KEY: maximized})
         self._outline.stop()
         super().closeEvent(event)
+        self.hide()  # 等的時候不讓人看著一個不動的視窗
+        self._catalogs.close(_LAST_JOBS_SECONDS)
 
     def _saved_size(self) -> QSize:
         """上次關閉時的大小；存的不是兩個合理的數字時用預設的"""
@@ -232,9 +343,15 @@ class AppWindow(QMainWindow):
         try:
             self._preferences.save()
         except OSError as error:
-            self.set_notice("settings.not_saved", Notice(phrase("settings.not_saved", error=str(error)), urgent=True))
+            self._tell_saved(error)
         else:
-            self.set_notice("settings.not_saved", None)
+            self._tell_saved(None)
+
+    def _tell_saved(self, error: Optional[OSError]):
+        """偏好存不下來時在上方說；存下來了（None）就收走"""
+        self.set_notice("settings.not_saved", None if error is None else Notice(
+            phrase("settings.not_saved", error=str(error)), urgent=True,
+        ))
 
     # --- 版面 ---
 
@@ -245,7 +362,7 @@ class AppWindow(QMainWindow):
         rail.addWidget(self._place_buttons[Place.CATALOG])
         rail.addWidget(self._place_buttons[Place.PERFORMANCES])
         rail.addStretch(1)
-        rail.addWidget(self._upload)
+        rail.addWidget(self._status)
         rail.addWidget(self._undo_button)
         rail.addWidget(self._place_buttons[Place.SETTINGS])
         right = column()

@@ -22,6 +22,13 @@ _SHAPES = {
     "cloud_off": (
         '<path d="M7 18.5a4 4 0 0 1-.6-7.95 5.5 5.5 0 0 1 10.7 1A3.6 3.6 0 0 1 17 18.5z"/><path d="M12 11v3M12 16.2v.1"/>'
     ),
+    "cloud_ok": (
+        '<path d="M7 18.5a4 4 0 0 1-.6-7.95 5.5 5.5 0 0 1 10.7 1A3.6 3.6 0 0 1 17 18.5z"/><path d="M9.3 14l2 2 3.6-3.7"/>'
+    ),
+    "cloud_down": (
+        '<path d="M7 18.5a4 4 0 0 1-.6-7.95 5.5 5.5 0 0 1 10.7 1A3.6 3.6 0 0 1 17 18.5"/>'
+        '<path d="M12 12.2v7M9.3 16.8l2.7 2.7 2.7-2.7"/>'
+    ),
     "plus": '<path d="M12 5v14M5 12h14"/>',
     "minus": '<path d="M6 12h12"/>',
     "down": '<path d="M7 10l5 5 5-5"/>',
@@ -55,16 +62,17 @@ def pixmap(name: str, size: int, color: str, ratio: float) -> QPixmap:
     return drawn
 
 
-def icon(name: str, size: int) -> QIcon:
+def icon(name: str, size: int, urgent: bool = False) -> QIcon:
     """按鈕用的圖示：平常、選到（checked）與按不下去時各一種顏色
 
     Args:
         name: _SHAPES 的名稱
         size: 邊長
+        urgent: 出了事，平常也用警示的顏色
     """
     colors, made = look.colors(), QIcon()
     for ratio in _RATIOS:
-        made.addPixmap(pixmap(name, size, colors.text, ratio), QIcon.Normal, QIcon.Off)
+        made.addPixmap(pixmap(name, size, colors.warn if urgent else colors.text, ratio), QIcon.Normal, QIcon.Off)
         made.addPixmap(pixmap(name, size, colors.on_accent, ratio), QIcon.Normal, QIcon.On)
         made.addPixmap(pixmap(name, size, colors.muted, ratio), QIcon.Disabled)
     return made

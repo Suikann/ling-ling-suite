@@ -11,10 +11,11 @@
 樣式表認的屬性：
     ground  底色：rail、list（整欄的清單）、side（底下有一條線的一排）、base、canvas、notice、urgent、card、toast、
             landing（檔案拖進來時蓋上的）、plate（它中間那句話的底）、missing（缺譜的位置，虛線框）、
-            zoom（看譜右下角的放大縮小）
+            zoom（看譜右下角的放大縮小）、panel（浮出來的小面板）
     role    文字：title、strong、muted、caption、warn
     kind    按鈕：plain、main、danger、rail、toast、zoom
     quiet   選單：沒有底色，只有字與箭頭
+    urgent  最左欄的按鈕：出了事，用警示的顏色
     tabbed  用鍵盤移到這裡，畫外框（focus_outline 設）
 
 使用範例：
@@ -56,6 +57,8 @@ RAIL_WIDTH = 72
 RAIL_PAD = 8
 RAIL_TOP = 12
 RAIL_BUTTON_HEIGHT = 58
+# 最左欄按鈕左右的留白（含邊框）
+RAIL_BUTTON_PAD = 3
 # 圖示：最左欄的、按鈕與欄位裡的
 RAIL_ICON = 20
 ICON = 16
@@ -64,6 +67,12 @@ FOCUS_WIDTH = 2
 # 卡片裡項目名稱那一欄、選單，至少多寬
 NAME_WIDTH = 120
 CHOICE_WIDTH = 130
+# 浮出來的小面板：左右的留白、最寬多少
+PANEL_PAD = 16
+PANEL_WIDTH = 420
+# 填一個新名稱的欄位、清單上靠右的按鈕多寬
+NEW_NAME_WIDTH = 240
+LINE_BUTTON_WIDTH = 80
 # 內容放得很寬時的上限（含左右的邊距）
 CONTENT_WIDTH = 820
 # 譜庫的三欄：清單、樂器表的寬度；看譜分不到 VIEW_ROOM 時前兩欄用窄的
@@ -221,6 +230,7 @@ def stylesheet(c: Colors) -> str:
     [ground="plate"] {{ background: {c.base}; border-radius: {CARD_RADIUS}px; }}
     [ground="missing"] {{ border: 2px dashed {c.muted}; border-radius: {MISSING_RADIUS}px; }}
     [ground="zoom"] {{ background: {c.button}; border-radius: {ZOOM_RADIUS}px; }}
+    [ground="panel"] {{ background: {c.base}; border: 1px solid {c.button}; border-radius: {CARD_RADIUS}px; }}
 
     QLabel {{ background: transparent; }}
     QLabel[role="title"] {{ font-size: {TITLE_SIZE}px; font-weight: 600; }}
@@ -248,8 +258,9 @@ def stylesheet(c: Colors) -> str:
     QPushButton[kind="zoom"]:pressed {{ background: {c.selected}; border-color: {c.selected}; }}
 
     QToolButton[kind="rail"] {{ background: transparent; border: {FOCUS_WIDTH}px solid transparent;
-        border-radius: {RAIL_RADIUS}px; padding: 4px 1px; font-size: {CAPTION_SIZE}px; }}
+        border-radius: {RAIL_RADIUS}px; padding: 4px {RAIL_BUTTON_PAD - FOCUS_WIDTH}px; font-size: {CAPTION_SIZE}px; }}
     QToolButton[kind="rail"]:hover {{ background: {c.side}; border-color: {c.side}; }}
+    QToolButton[kind="rail"][urgent="true"] {{ color: {c.warn}; }}
     QToolButton[kind="rail"]:checked {{ background: {c.accent}; color: {c.on_accent}; border-color: {c.accent}; }}
     QToolButton[kind="rail"]:disabled {{ background: transparent; color: {c.muted}; border-color: transparent; }}
 

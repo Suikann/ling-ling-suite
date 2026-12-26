@@ -8,11 +8,13 @@
 匯入頁改到一半去看別首時，那一首留在清單最前面，按「匯入譜庫」或「取消」才離開；關掉泠靈就不留了。
 """
 from enum import Enum
-from typing import Any, Callable, List, Optional, TYPE_CHECKING, Union
+from typing import Any, Callable, List, Optional, Sequence, TYPE_CHECKING, Union
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
 from core.catalog_import import PieceExists, PieceImport
+from core.catalog_scores import ScorePlace
+from core.catalog_status import StatusKind
 from core.catalog_trouble import TroubleKind
 from core.constants import CLOSE_WAIT_SECONDS
 from core.import_draft import ImportDraft
@@ -51,7 +53,10 @@ class CatalogPage(QWidget):
     folded = Signal(bool)  # 人收起（True）或打開（False）曲目清單
     _changed = Signal()  # 譜庫改了；譜庫核心在做這件事的執行緒通知，經它回到主執行緒
 
-    def __init__(self, core: CatalogCore, window: "AppWindow", picker: FilePicker, drawer: PageDrawer, folded: bool):
+    def __init__(
+        self, core: CatalogCore, window: "AppWindow", picker: FilePicker, drawer: PageDrawer, folded: bool,
+        drafts: Sequence[ImportDraft] = (),
+    ):
         """
         Args:
             core: 譜庫核心
@@ -59,12 +64,13 @@ class CatalogPage(QWidget):
             picker: 系統的選檔視窗
             drawer: 畫譜的行程
             folded: 曲目清單一開始是不是收著
+            drafts: 換譜庫之前改到一半、還沒匯入的，接著改
         """
         super().__init__()
         self._core, self._window, self._picker = core, window, picker
         self._piece: Optional[PieceKey] = None             # 打開的是哪一首、哪個樂章
         self._task: Optional[BackgroundTask] = None
-        self._drafts: List[ImportDraft] = []               # 改到一半、還沒匯入的，依放進來的先後
+        self._drafts: List[ImportDraft] = list(drafts)     # 改到一半、還沒匯入的，依放進來的先後
         self._importing: Optional[ImportDraft] = None      # 正在放進譜庫的那一首
         self._closing = _Closing.NO
         self._pieces = PieceList(self._choose_files, self._choose_folder, folded)
@@ -79,16 +85,16 @@ class CatalogPage(QWidget):
         self._import.accepted.connect(self._import_piece)
         self._import.cancelled.connect(self._cancel_draft)
         self._import.retitled.connect(self._list_pieces)
-        self._empty = Page(phrase("window.catalog"))
-        self._empty.add(Text(self._trouble() if self._read_only() else phrase("window.catalog.empty"), "muted"))
+        self._empty, self._why_empty = Page(phrase("window.catalog")), Text("", "muted")
+        self._empty.add(self._why_empty)
         self._arrange()
         self._changed.connect(self.refresh)
         self._stop_listening = core.subscribe(self._changed.emit)
-        if core.trouble is not None:
-            window.set_notice("library.trouble", Notice(self._trouble(), urgent=True))
-        if core.unfinished:
-            window.set_notice("import.unfinished", Notice(phrase("import.unfinished", title=core.unfinished), urgent=True))
+        window.set_notice("library.trouble", Notice(self._trouble(), urgent=True) if core.trouble else None)
+        unfinished = phrase("import.unfinished", title=core.unfinished)
+        window.set_notice("import.unfinished", Notice(unfinished, urgent=True) if core.unfinished else None)
         self.refresh()
+        self.show_status()
 
     # --- 打開哪一首 ---
 
@@ -117,6 +123,21 @@ class CatalogPage(QWidget):
         self._pieces.show_open(self._piece)
         self._show_busy()
 
+    def open_score(self, place: ScorePlace):
+        """打開一份譜所在的那一首，選到它"""
+        self.open_piece(place.piece_id, place.movement_id)
+        self._voices.pick(place.part_id)
+
+    def show_status(self):
+        """跟 Google 上的那一份之間有進展：正在看的那一份抄下來了就換上，還沒有曲目時說正在讀"""
+        voice = self._voices.voice()
+        if voice is not None:
+            self._score.show_voice(voice)
+        reading = self._core.status.kind is StatusKind.READING
+        self._why_empty.set_words(
+            self._trouble() if self._read_only() else phrase("library.reading" if reading else "window.catalog.empty"),
+        )
+
     def _open(self, key: Union[PieceKey, ImportDraft]):
         """點了清單的一列：譜庫的一首，或還沒匯入的一首；點的就是打開的那一首時，留在原本那個樂章"""
         if isinstance(key, ImportDraft):
@@ -132,10 +153,11 @@ class CatalogPage(QWidget):
         self._pieces.show_pieces(self._core.view, self._drafts, opened)
 
     def _write_piece(self):
-        """把打開的那一首寫上樂器表與看譜，記下打開的是哪個樂章"""
+        """把打開的那一首寫上樂器表與看譜，記下打開的是哪個樂章；它的譜還沒抄下來的先抄"""
         piece = self._core.view.piece(*self._piece) if self._piece else None
         if piece is not None:
             self._piece = PieceKey(piece.id, piece.movement.id if piece.movement else "")
+            self._core.fetch_first(piece.id)
             self._voices.show_piece(piece)
             self._score.show_voice(self._voices.voice())
 
@@ -276,7 +298,16 @@ class CatalogPage(QWidget):
         self._pieces.set_import(self.can_import(), reading)
         self._import.set_state(self._importing is self._import.draft, self._task is not None)
 
-    # --- 關閉視窗 ---
+    # --- 換譜庫、關閉視窗 ---
+
+    def may_switch(self) -> bool:
+        """現在能不能換另一個譜庫：正在讀檔或匯入時先不換"""
+        return self._task is None
+
+    def leave(self) -> List[ImportDraft]:
+        """要換成另一個譜庫的頁了：不再聽原本的譜庫，交出還沒匯入的"""
+        self.stop()
+        return self._drafts
 
     def may_close(self) -> bool:
         """視窗現在能不能關：正在匯入時先留著，寫出來讓人選；再按一次關閉就直接關。系統要關機時不擋"""

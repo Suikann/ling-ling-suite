@@ -72,6 +72,8 @@
 | 分割、旋轉對話框與比較畫面共用的 UI 輔助 | `ui/widgets.py`：`ThumbnailLoader` 在背景算繪 PDF 頁面（縮圖、比較畫面的頁面），只交出最近一次載入的結果，`close` 等還在算繪的執行緒結束才回傳（比較畫面關閉時，呼叫端接著丟掉的壓縮檔才不會還開著）；`ensure_file_exists` 提示找不到檔案 |
 | 存檔對話框：沒打副檔名時補上，補上後的檔名已有檔案時先確認取代 | `ui/widgets.py` 的 `ask_save_path` |
 | 新視窗用的是哪一個譜庫、登入 Google、有哪些譜庫可以用、換一個、開新的 | `services/catalogs.py` 的 `Catalogs`；選了哪一個只由它寫進偏好設定（舊視窗在譜庫設定另外寫同一組鍵）（見 [catalog-core.md](catalog-core.md) 的用哪一個譜庫） |
+| 新視窗登入 Google：等瀏覽器、取消、沒登入成的原因、登出 | `ui/app/sign_in.py` 的 `SignIn`，全視窗一份：設定、最左欄的狀態、換譜庫那一頁與上方的提示都從它登入，登入好了接著做什麼由主視窗聽 `done` |
+| 新視窗最左欄的狀態寫什麼、按了給什麼按鈕 | `ui/app/status_panel.py` 的 `_FACES`、`_words` 與 `StatusPanel`，照 `Catalogs.status`；加一種狀態時在 `core/catalog_status.py` 的 `StatusKind` 加一項，這裡補上它的字 |
 | 計時與背景工作（譜庫核心用的） | `services/jobs.py` 的 `Jobs`：核心與它用的服務不自己開執行緒、不直接問時間或睡；畫面要等一件事做完的仍用 `ui/background_task.py` |
 | 新視窗讀寫譜庫：曲目、樂器表、譜在這台電腦的位置、匯入、把 Google 上的抄下來 | `services/catalog_core.py` 的 `CatalogCore`，畫面只經它；換掉內容只在它的 `_change` 與 `_keep_read`，碰這台電腦上的譜庫資料夾只在 `services/local_catalog.py`，碰 Google 只在 `services/catalog_mirror.py`（見 [catalog-core.md](catalog-core.md)）。舊畫面仍經上面的 `CatalogService` 那幾列 |
 | 分譜的一列有沒有譜、一處缺哪些 | `core/catalog_voices.py` 的 `has_file`：登記了 Drive 檔，或記著內容（`md5`，還沒上傳的）；一處缺哪些是 `PlaceParts.lacking` 與 `lacks_score`，曲目總覽與新視窗的清單都照它 |

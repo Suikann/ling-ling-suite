@@ -11,7 +11,7 @@ QPushButton、QLineEdit、QMenu，這樣每個元件都：
 使用範例：
     from ui.app.parts import Card, Page, Text
     page = Page(phrase("window.settings"))
-    page.add(Text(phrase("window.upload.only_here"), "muted"))
+    page.add(Text(phrase("google.signed_in.done"), "muted"))
 """
 from typing import Any, Callable, Optional, Sequence, Tuple, Union
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, Signal
@@ -168,10 +168,8 @@ class RailButton(_Worded, _Pressable, QToolButton):
             checkable: 是不是一個地方（人在那裡時亮著）
         """
         super().__init__()
-        self._icon_name = icon_name
-        self.set_words(words)
-        self.setIcon(icon(icon_name, look.RAIL_ICON))
         self.setIconSize(QSize(look.RAIL_ICON, look.RAIL_ICON))
+        self.show_as(icon_name, words)
         self.setProperty("kind", "rail")
         self.setCheckable(checkable)
         self.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
@@ -181,11 +179,39 @@ class RailButton(_Worded, _Pressable, QToolButton):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.clicked.connect(lambda: action())
 
+    def show_as(self, icon_name: str, words: Words, urgent: bool = False):
+        """換圖示與字
+
+        Args:
+            icon_name: icons 的圖示名稱
+            words: 圖示下面的字
+            urgent: 出了事，用警示的顏色
+        """
+        self._icon_name, self._urgent = icon_name, urgent
+        self.set_words(words)
+        self.setProperty("urgent", urgent)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self._draw_icon()
+
+    def sizeHint(self) -> QSize:
+        """放得下字就好；Qt 另外在兩邊各留一個空白，四個字的就會把整欄撐寬"""
+        words = self.fontMetrics().horizontalAdvance(self.text())
+        return QSize(words + 2 * look.RAIL_BUTTON_PAD, super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:
+        """同 sizeHint：字不截短"""
+        return self.sizeHint()
+
     def changeEvent(self, event):
         """換外觀時圖示重新上色"""
         super().changeEvent(event)
         if event.type() == QEvent.StyleChange:
-            self.setIcon(icon(self._icon_name, look.RAIL_ICON))
+            self._draw_icon()
+
+    def _draw_icon(self):
+        """照現在的顏色畫圖示"""
+        self.setIcon(icon(self._icon_name, look.RAIL_ICON, self._urgent))
 
 
 class Choice(_Pressable, QComboBox):
@@ -438,6 +464,14 @@ def column(spacing: int = 0, margins: Tuple[int, int, int, int] = (0, 0, 0, 0)) 
     return stack
 
 
+def clear(layout: QLayout) -> None:
+    """拿掉裡面全部的元件，馬上就看不到"""
+    while layout.count():
+        gone = layout.takeAt(0).widget()
+        gone.hide()
+        gone.deleteLater()
+
+
 def band(*items: Optional[QWidget], ground: str = "side") -> QFrame:
     """每一欄最上面那一排：高度與左右邊距都一樣，隔著欄看過去是一直線
 
@@ -473,7 +507,7 @@ class _Scroll(QScrollArea):
 
 
 class Card(QFrame):
-    """一張卡片：標題，底下一列一項，左邊是名稱、右邊是控制項；控制項上下對齊、一樣寬"""
+    """一張卡片：標題，底下一列一項：左邊是名稱、右邊是控制項，控制項上下對齊、一樣寬；或整排的一段內容"""
 
     def __init__(self, title: Words):
         """
@@ -487,21 +521,30 @@ class Card(QFrame):
         self._lines.setVerticalSpacing(look.ROW_GAP)
         self._lines.setColumnMinimumWidth(0, look.NAME_WIDTH)
         self._lines.setColumnStretch(2, 1)
-        inside = column(look.SECTION_GAP, (look.PAD,) * 4)
-        inside.addWidget(Text(title, "strong"))
-        inside.addLayout(self._lines)
-        self.setLayout(inside)
+        self._count = 0
+        self._inside = column(look.SECTION_GAP, (look.PAD,) * 4)
+        self._inside.addWidget(Text(title, "strong"))
+        self.setLayout(self._inside)
 
-    def add_line(self, name: Words, control: QWidget):
+    def add_line(self, name: Words, control: QWidget, button: Optional[QWidget] = None):
         """加一列
 
         Args:
             name: 左邊的名稱
-            control: 右邊的控制項
+            control: 右邊的控制項，或寫現在是什麼的文字
+            button: 靠右的按鈕，每一列的一樣寬；沒有時省略
         """
-        line = self._lines.count() // 2
-        self._lines.addWidget(Text(name), line, 0)
-        self._lines.addWidget(control, line, 1)
+        if not self._count:
+            self._inside.addLayout(self._lines)
+        self._lines.addWidget(Text(name), self._count, 0)
+        self._lines.addWidget(control, self._count, 1)
+        if button is not None:
+            self._lines.addWidget(button, self._count, 3)
+        self._count += 1
+
+    def add(self, content: QWidget):
+        """加整排的一段內容"""
+        self._inside.addWidget(content)
 
 
 class _Middle(QFrame):
@@ -561,16 +604,17 @@ class EmptyPlace(QFrame):
 class Page(QWidget):
     """只有一欄的一頁：上面是標題列，下面的內容由上到下排，太長時捲動"""
 
-    def __init__(self, title: Words):
+    def __init__(self, title: Words, *buttons: QWidget):
         """
         Args:
             title: 標題
+            buttons: 標題列右邊的按鈕
         """
         super().__init__()
         self._contents = column(look.PAD, (look.PAD,) * 4)
         self._contents.addStretch(1)
         whole = column()
-        whole.addWidget(band(Text(title, "title"), None))
+        whole.addWidget(band(Text(title, "title"), None, *buttons))
         whole.addWidget(_Scroll(panel("canvas", self._contents)), 1)
         self.setLayout(whole)
 

@@ -17,7 +17,7 @@ class FocusOutline(QObject):
     def __init__(self, window: QWidget):
         """
         Args:
-            window: 主視窗；只管它裡面的元件，不管打開的選單
+            window: 主視窗；管它裡面的元件，連同從它打開的小面板
         """
         super().__init__(window)
         self._window = window
@@ -45,9 +45,15 @@ class FocusOutline(QObject):
 
     def _show(self, target: QObject, shown: bool):
         """在這個元件畫上或拿掉外框"""
-        if not isinstance(target, QWidget) or not self._window.isAncestorOf(target):
+        if not isinstance(target, QWidget) or not self._has(target):
             return
         if bool(target.property("tabbed")) != shown:
             target.setProperty("tabbed", shown)
             target.style().unpolish(target)
             target.style().polish(target)
+
+    def _has(self, widget: QWidget) -> bool:
+        """是不是這個視窗的：在它裡面，或在從它打開的小面板裡（自己一個視窗，isAncestorOf 不算）"""
+        while widget is not None and widget is not self._window:
+            widget = widget.parentWidget()
+        return widget is not None

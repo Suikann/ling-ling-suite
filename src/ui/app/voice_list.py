@@ -145,6 +145,12 @@ class VoiceList(QWidget):
         """焦點放到選到的那一列；不用 focusProxy：這一欄有它時，按 Tab 會跳過上面的按鈕"""
         self._list.setFocus()
 
+    def pick(self, part_id: str):
+        """選到分譜的這一列，跟人點的一樣；沒有這一列時不動"""
+        if self._piece is not None and any(voice.part_id == part_id for voice in self._piece.voices):
+            self._list.choose(part_id)
+            self.picked.emit(self.voice())
+
     def voice(self) -> Optional[VoiceEntry]:
         """選到的那一列；還沒有打開哪一首時為 None"""
         if self._piece is None:

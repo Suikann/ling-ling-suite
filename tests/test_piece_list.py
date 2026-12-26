@@ -20,7 +20,6 @@ from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QWidget
 from core.catalog_import import PieceImport, VoiceImport
 from core.locale import get_locale, t
 from core.piece_search import PieceOrder
-from services.catalog_core import CatalogCore
 from tests.app_window_case import AppWindowTestCase
 from tests.catalog_core_case import score_folder
 from tests.page_layout import layout_problems, out_of_keyboard_reach
@@ -50,11 +49,6 @@ class PieceListTestCase(AppWindowTestCase):
     def setUp(self):
         super().setUp()
         stock(self.catalog, *self.PIECES)
-
-    def open_core(self) -> CatalogCore:
-        """這台電腦上的譜庫，記著給測試從背後改"""
-        self.core = super().open_core()
-        return self.core
 
     def search_field(self, window: QWidget) -> QLineEdit:
         """找曲目的欄位"""
@@ -517,7 +511,7 @@ class TestManyPieces(PieceListTestCase):
         window = self.open_window()
         pieces = self.drawn_list(window, "曲目")
         pieces.verticalScrollBar().setValue(700)
-        self.core.import_piece(PieceImport("霓裳曲", "古曲", "", (VoiceImport("琵琶", ""),)))
+        self.catalogs.core.import_piece(PieceImport("霓裳曲", "古曲", "", (VoiceImport("琵琶", ""),)))
         self.app.processEvents()
         self.assertIn("霓裳曲", self.titles(window))
         self.assertEqual(pieces.verticalScrollBar().value(), 700)

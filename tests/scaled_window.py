@@ -117,20 +117,24 @@ def _main(what: str, pdf: str, folder: str, zoom: str = "1") -> None:
     from PySide6.QtWidgets import QApplication
     from core.catalog_import import PieceImport
     from core.locale import LOCALE_EN, set_locale
-    from services.catalog_core import CatalogCore
+    from services.catalogs import Catalogs
     from services.file_service import FileService
     from services.preferences_service import PreferencesService
     from tests.app_window_case import FakePicker, FakeSystem
+    from tests.fake_account import FakeAccount
+    from tests.manual_jobs import ManualJobs
     from ui.app import look
     from ui.app.score_view import ScoreView
     from ui.app.window import AppWindow
     app = QApplication([])
     set_locale(LOCALE_EN)
-    core = CatalogCore(os.path.join(folder, "catalog"), FileService(), LOCALE_EN)
-    core.import_piece(PieceImport("望春風", "", pdf, ()))
     preferences = PreferencesService(os.path.join(folder, "preferences.json"))
     preferences.load()
-    window = AppWindow(preferences, core, FakeSystem(), FakePicker())
+    catalogs = Catalogs(
+        os.path.join(folder, "catalogs"), FileService(), preferences, LOCALE_EN, FakeAccount(folder).sign_in_with(preferences), ManualJobs(),
+    )
+    catalogs.core.import_piece(PieceImport("望春風", "", pdf, ()))
+    window = AppWindow(preferences, catalogs, FakeSystem(), FakePicker())
     window.open_centered(QRect(0, 0, 1920, 1080))
     window.resize(1401, 733)
     view = window.findChild(ScoreView)

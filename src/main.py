@@ -21,8 +21,7 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QProxyStyl
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication, QIcon
 from core.constants import (
-    APP_ID, INSTANCE_LOCK_FILE, LANGUAGE_KEY, LOCAL_CATALOGS_DIR, LOCAL_ONLY_CATALOG, LOCALE_ZH_TW, LOG_DIR, PREFERENCES_FILE,
-    TEMP_DIR,
+    APP_ID, INSTANCE_LOCK_FILE, LANGUAGE_KEY, LOCAL_CATALOGS_DIR, LOCALE_ZH_TW, LOG_DIR, PREFERENCES_FILE, TEMP_DIR,
 )
 from core.launch_env import qt_environment_defaults
 from core.locale import get_locale, t, set_locale
@@ -119,9 +118,15 @@ def launch(
     log = ActivityLog(FileService(), log_dir)
     log.remove_expired()
     if new_window:
-        from services.catalog_core import CatalogCore
+        from services.catalogs import Catalogs, GoogleSignIn
+        from services.google_auth_service import GoogleAuthService
+        from services.jobs import BackgroundJobs
         from ui.app.window import AppWindow
-        window = AppWindow(prefs, CatalogCore(os.path.join(catalogs_dir, LOCAL_ONLY_CATALOG), FileService(), get_locale()))
+        auth = GoogleAuthService(FileService(), preferences=prefs)
+        auth.remove_legacy_token()
+        window = AppWindow(prefs, Catalogs(
+            catalogs_dir, FileService(), prefs, get_locale(), GoogleSignIn(auth), BackgroundJobs(), log,
+        ))
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         window.open_centered(screen.availableGeometry())
         return window
