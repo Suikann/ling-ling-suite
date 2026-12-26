@@ -169,6 +169,18 @@ class TestLayoutProblems(unittest.TestCase):
         self.assert_found(page, "Text「神遊浯州醉金城」的字被截掉")
         self.assert_found(page, "Choice「神遊浯州醉金城」的字被截掉")
 
+    def test_words_have_to_fit_in_a_wide_font_too(self):
+        """每個字母都跟中文字一樣寬時放不放得下；Windows 的 CI 沒有字型，量出來就是那樣"""
+        button = PushButton("Import", nothing)
+        button.setFixedWidth(6 * look.BODY_SIZE + 2 * look.BUTTON_PAD - 16)
+        page = self.show(button)
+        dressed = page.window().styleSheet()
+        self.assertIn("900：PushButton「Import」的字被截掉，少 16（寬字型）", layout_problems(page, (900,)))
+        self.assertEqual(page.window().styleSheet(), dressed, "量完換回原本的字型")
+        chinese = PushButton("匯入", nothing)
+        chinese.setFixedWidth(2 * look.BODY_SIZE + 2 * look.BUTTON_PAD)
+        self.assertEqual(layout_problems(self.show(chinese), (900,)), [])
+
     def test_a_choice_without_a_ground_lines_up_by_its_words(self):
         for left, lined_up in ((look.INSET, True), (0, False)):
             title = row(Text("望春風"), None)

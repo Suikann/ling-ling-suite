@@ -82,6 +82,8 @@ class FakePicker:
 class AppWindowTestCase(unittest.TestCase):
     """打開新的主視窗；偏好放在臨時資料夾，語言測完還原"""
 
+    maxDiff = None  # 版面量測失敗時列得出全部問題
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])

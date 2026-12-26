@@ -5,16 +5,23 @@
 新視窗的每一頁都要有一個測試套用它，亮暗不影響版面，中英文各量一次。自己畫的清單（ui/app/rows.py）連每一列裡面的字
 一起量；其他自己畫的元件量不到裡面，由那一頁自己的測試補。
 
+layout_problems 每一種寬度量兩次：先用這台電腦的字型，再換成每個字（英文字母與空格也是）都跟中文字一樣寬的字型，
+問題後面寫「（寬字型）」。Windows 的 CI 沒有字型，Qt 量出來就是這麼寬，所以在 Linux 上也抓得到只有那裡會失敗的；
+字真的變寬（使用者換了字型、別的平台）時也才放得下。放不下時縮短英文、讓欄位縮、按鈕只留字或換到下一排，不改量測。
+
 使用範例：
     from tests.page_layout import layout_problems, out_of_keyboard_reach
     self.assertEqual(layout_problems(window.centralWidget()), [])
     self.assertEqual(out_of_keyboard_reach(window), [])
 """
+import base64
+import functools
 import itertools
+import zlib
 from typing import Iterable, Iterator, List, NamedTuple, Sequence
 
 from PySide6.QtCore import QPoint, QRect, QRectF, Qt
-from PySide6.QtGui import QFontMetricsF
+from PySide6.QtGui import QFontDatabase, QFontMetricsF
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QComboBox, QGridLayout, QLabel, QLayout,
@@ -37,6 +44,15 @@ STACKED = 24
 # QLineEdit 在樣式表的內縮之外，字的左右自己再留的
 _FIELD_MARGIN = 2
 _CONTROLS = (QAbstractButton, QComboBox, QLineEdit, QLabel, QAbstractItemView)
+# 每個字都是一個方塊、寬度剛好是字級的 TrueType 字型（zlib 壓縮後以 base64 寫下）。以 fontTools 做的：只有一個字符，
+# cmap 用 format 13（很多字對到同一個字符）從 U+0020 對到 U+10FFFF
+_WIDE_FONT = (
+    "eNqFUbFKw1AUPcmrVou1FkRBRF7BoZsgpQgKgkJ1EIRa6KbGJjaF1JY2hbo5FHF0cfMT/ACHDtLJRf0Fhw7irJNCPC9NUBT1JI+cc999N+feBw"
+    "1ADCcQkNs7C4sb3c1lQEszul+qGnWkUKA+p06XnePD3kPvjvqGOmNbhnngrS+RX3FlbQaiMXFK3ueat6tuO7IFk/ln1MNOrWRgBnHqa6WrRruO"
+    "CIapR6jlkVG1+ruTa9Qv1O16renSF6E7ah/KK9fzxf3bXmLlFUI84TtM71J09C6ZgB7EeEZIjz6Zb8IUHb/SV2h+RKebwY7+oy7/xSkMMeMfeA"
+    "FCvUoo954XeJC4DXP0ru9Uhs4CL4I3AoypSRGzn10wc8KvrHics1Qs7JiTmk6mkqaQfN8f/9gBu8gGnWpIBPVU11EqAS0yysgcpgKuYxyZXMtx"
+    "ZLFiurYsWE03b5VbjtFADi04fCSKqLADFzZ5ARaa5Hl+y36GgcbgLn/HB3wYanM="
+)
 
 
 class _Block(NamedTuple):
@@ -65,6 +81,23 @@ def layout_problems(page: QWidget, widths: Iterable[int] = WIDTHS) -> List[str]:
     Returns:
         問題的清單，每一項寫出寬度、哪一個元件、怎麼了；沒有問題時是空的
     """
+    window, widths = page.window(), list(widths)
+    found, dressed = _at_each_width(page, widths), window.styleSheet()
+    window.setStyleSheet(f'{dressed} * {{ font-family: "{_wide_family()}"; }}')
+    found += [f"{problem}（寬字型）" for problem in _at_each_width(page, widths)]
+    window.setStyleSheet(dressed)
+    return found
+
+
+@functools.lru_cache(maxsize=None)
+def _wide_family() -> str:
+    """把寬字型交給 Qt，回傳它的名稱"""
+    number = QFontDatabase.addApplicationFontFromData(zlib.decompress(base64.b64decode(_WIDE_FONT)))
+    return QFontDatabase.applicationFontFamilies(number)[0]
+
+
+def _at_each_width(page: QWidget, widths: Iterable[int]) -> List[str]:
+    """以現在的字型，每一種寬度下的問題"""
     window, found = page.window(), []
     QTest.qWait(_SETTLING)
     for width in widths:

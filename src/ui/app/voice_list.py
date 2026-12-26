@@ -52,7 +52,7 @@ class _VoicePainter(RowPainter):
         left = box.left() + look.INSET - 2
         name = box.adjusted(left - box.left() + look.BADGE_ROOM, 0, -look.INSET, 0)
         if isinstance(data, _Heading):
-            return [Drawn(data.words(), name.adjusted(0, 2, 0, 0), "muted", look.CAPTION_SIZE, QFont.DemiBold)]
+            return [Drawn(data.words(), name.adjusted(0, 2, 0, 0), "muted", look.CAPTION_SIZE, QFont.DemiBold, short=True)]
         middle = box.center().y()
         texts = [badge(str(data.number) if data.number else t("library.score.badge"), left, middle)]
         if data.missing:
