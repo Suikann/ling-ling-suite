@@ -3,7 +3,7 @@
 最左欄的狀態：這台電腦的譜庫跟 Google 上的那一份現在怎麼樣，每一頁都看得到
 
 StatusButton 寫短短幾個字，按了在旁邊打開 StatusPanel：出了什麼事、哪幾份、可以怎麼辦。打開著的時候跟著變，點外面或按 Esc
-就關。每一種狀態寫什麼在 _FACES 與 _words。
+就關。每一種狀態寫什麼在 _FACES 與 about。
 """
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from PySide6.QtCore import QPoint, Qt
@@ -25,10 +25,20 @@ _FACES: Dict[StatusKind, Tuple[str, Phrase, bool]] = {
     StatusKind.FULL: ("cloud_off", phrase("status.full"), True),
     StatusKind.UNREADABLE: ("cloud_off", phrase("status.unreadable"), True),
     StatusKind.READING: ("cloud_down", phrase("status.reading"), False),
+    StatusKind.UPLOADING: ("cloud_up", phrase("status.uploading"), False),
     StatusKind.DOWNLOADING: ("cloud_down", phrase("status.downloading"), False),
     StatusKind.INCOMPLETE: ("cloud_off", phrase("status.incomplete"), True),
     StatusKind.NOT_UPDATED: ("cloud_off", phrase("status.not_updated"), True),
     StatusKind.COMPLETE: ("cloud_ok", phrase("status.complete"), False),
+}
+# 有幾份沒傳上去的，比沒下載下來的先說
+_NOT_SENT = ("cloud_off", phrase("status.not_sent"), True)
+# 一份譜沒傳上去的原因
+_WHY_NOT_SENT = {
+    Why.GONE: phrase("status.why.gone"), Why.NO_PERMISSION: phrase("status.why.not_allowed"),
+    Why.NO_ANSWER: phrase("status.why.no_answer"), Why.BROKEN: phrase("status.why.broken"),
+    Why.NO_SPACE: phrase("status.why.no_space"), Why.NO_FOLDER: phrase("status.why.no_folder"),
+    Why.CHANGED: phrase("status.why.changed"),
 }
 # 一份譜沒抄下來的原因
 _WHY = {
@@ -46,7 +56,12 @@ _NEVER_READ = {
     StatusKind.SIGNED_OUT: phrase("status.signed_out.never_read"), StatusKind.EXPIRED: phrase("status.expired.never_read"),
     StatusKind.OFFLINE: phrase("status.offline.never_read"), StatusKind.COMPLETE: phrase("status.reading.about"),
 }
-# 沒抄下來的最多列幾份，其他的寫還有幾份
+# 還有沒傳的時候，這幾種寫出有幾處
+_UNSENT = {
+    StatusKind.SIGNED_OUT: "status.signed_out.unsent", StatusKind.EXPIRED: "status.expired.unsent",
+    StatusKind.OFFLINE: "status.offline.unsent",
+}
+# 沒傳上去、沒抄下來的最多列幾份，其他的寫還有幾份
 _LISTED = 5
 
 
@@ -59,6 +74,8 @@ def about(status: CatalogStatus, on_google: bool = True) -> Phrase:
     """
     if status.never_read and status.kind in _NEVER_READ:
         return _NEVER_READ[status.kind]
+    if on_google and status.unsent and status.kind in _UNSENT:
+        return phrase(_UNSENT[status.kind], count=status.unsent)
     if status.kind is StatusKind.SIGNED_OUT:
         return phrase("status.signed_out.kept" if on_google else "status.signed_out.only_here")
     if status.kind is StatusKind.UNREADABLE:
@@ -66,19 +83,32 @@ def about(status: CatalogStatus, on_google: bool = True) -> Phrase:
     if status.kind is StatusKind.OFFLINE and status.remaining:
         return phrase("status.offline.remaining", count=status.remaining)
     if status.kind is StatusKind.INCOMPLETE:
-        return phrase("status.incomplete.about", count=len(status.lacking))
+        failed = _not_sent(status)
+        return phrase("status.not_sent.about", count=failed) if failed else phrase("status.incomplete.about", count=len(status.lacking))
     return {
         StatusKind.EXPIRED: phrase("status.expired.about"), StatusKind.UNCHOSEN: phrase("status.unchosen.about"),
         StatusKind.OFFLINE: phrase("status.offline.about"), StatusKind.FULL: phrase("status.full.about"),
         StatusKind.READING: phrase("status.reading.about"),
+        StatusKind.UPLOADING: phrase("status.uploading.about", count=status.unsent),
         StatusKind.DOWNLOADING: phrase("status.downloading.about", count=status.remaining),
         StatusKind.NOT_UPDATED: phrase("status.not_updated.about"), StatusKind.COMPLETE: phrase("status.complete.about"),
     }[status.kind]
 
 
+def _not_sent(status: CatalogStatus) -> int:
+    """有幾份沒傳上去"""
+    return sum(each.is_upload for each in status.lacking)
+
+
 def _notes(status: CatalogStatus) -> List[Phrase]:
-    """那句話底下一行一件的：譜庫目錄哪裡有問題；讀不到時，說看到的是哪一份"""
+    """那句話底下一行一件的：另外還有什麼沒好、譜庫目錄哪裡有問題；讀不到時，說看到的是哪一份"""
     notes = [_trouble(each) for each in status.troubles]
+    if status.unsent and status.kind in (StatusKind.FULL, StatusKind.UNREADABLE, StatusKind.NOT_UPDATED):
+        notes.append(phrase("status.unsent", count=status.unsent))
+    if status.kind is StatusKind.INCOMPLETE and 0 < _not_sent(status) < len(status.lacking):
+        notes.append(phrase("status.incomplete.about", count=len(status.lacking) - _not_sent(status)))
+    if status.conflicts:
+        notes.append(phrase("status.conflicts", count=status.conflicts))
     if status.kind is StatusKind.UNREADABLE and status.why is not Why.NOT_STORED and not status.never_read:
         notes.append(phrase("status.unreadable.kept"))
     return notes
@@ -114,7 +144,9 @@ class StatusButton(RailButton):
 
     def refresh(self):
         """照現在的狀態重寫"""
-        icon_name, words, urgent = _FACES[self._catalogs.status.kind]
+        status = self._catalogs.status
+        is_not_sent = status.kind is StatusKind.INCOMPLETE and _not_sent(status)
+        icon_name, words, urgent = _NOT_SENT if is_not_sent else _FACES[status.kind]
         self.show_as(icon_name, words, urgent)
 
 
@@ -123,7 +155,7 @@ class StatusPanel(QWidget):
 
     def __init__(
         self, window: QWidget, catalogs: Catalogs, sign_in: Callable[[], Any], choose: Callable[[], Any],
-        look_at: Callable[[ScorePlace], Any],
+        look_at: Callable[[ScorePlace], Any], send_again: Callable[[], Any],
     ):
         """
         Args:
@@ -132,10 +164,12 @@ class StatusPanel(QWidget):
             sign_in: 登入 Google
             choose: 到「換一個譜庫」
             look_at: 到譜庫看這一份
+            send_again: 沒傳上去的再傳一次
         """
         super().__init__(window, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)  # 圓角外面透明，底色由裡面那一塊畫
         self._catalogs, self._sign_in, self._choose, self._look_at = catalogs, sign_in, choose, look_at
+        self._send_again = send_again
         self._button: Optional[QWidget] = None
         self._listed: Tuple[LackingScore, ...] = ()
         self._voices: List[Text] = []  # 列出來的每一份是哪個聲部，曲名長時不縮它
@@ -191,6 +225,8 @@ class StatusPanel(QWidget):
             return phrase("status.choose"), self._choose
         if status.kind is StatusKind.UNREADABLE and status.why in (Why.GONE, Why.NO_PERMISSION):
             return phrase("google.change"), self._choose
+        if status.kind is StatusKind.INCOMPLETE and status.failed_uploads:
+            return phrase("status.send_again"), self._send_again
         if status.can_retry:
             return phrase("status.retry"), self._catalogs.core.start
         return "", lambda: None
@@ -201,7 +237,7 @@ class StatusPanel(QWidget):
         self._action()
 
     def _list_lacking(self, lacking: Tuple[LackingScore, ...]):
-        """列出沒抄下來的：哪一首哪一份、原因與「看這份」"""
+        """列出沒傳上去、沒抄下來的：哪一首哪一份、原因與「看這份」"""
         self._listed, self._voices = lacking, []
         clear(self._list)
         for each in lacking[:_LISTED]:
@@ -225,7 +261,7 @@ class StatusPanel(QWidget):
         which.setSpacing(look.GAP)
         words = column(look.NOTE_GAP)
         words.addLayout(which)
-        words.addWidget(Text(_WHY[lacking.why], "muted"))
+        words.addWidget(Text((_WHY_NOT_SENT if lacking.is_upload else _WHY)[lacking.why], "muted"))
         look_button = PushButton(phrase("status.look"), look_at)
         look_button.setEnabled(bool(place.piece_id))
         both, line = QWidget(), QWidget()

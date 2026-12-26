@@ -6,7 +6,8 @@
     - 改：每個操作一個方法，回來時已經寫進這台電腦；做不成時丟出例外，譜庫維持原本的樣子
     - 通知：改了之後呼叫 subscribe 的函式，在做這件事的執行緒；畫面自己轉回主執行緒
     - 打開時的事：trouble 是譜庫讀不出來，unfinished 是上次沒匯入完的
-    - Google：給了 remote 的是 Google 上的譜庫，start 之後在背後讀進全部的內容、把譜抄下來（services/catalog_mirror.py）；
+    - Google：給了 remote 的是 Google 上的譜庫，start 之後在背後讀進全部的內容、把譜抄下來（services/catalog_mirror.py），
+      這台電腦改的停手一下就送出去（services/catalog_sending.py），譜也傳上去（services/catalog_uploads.py）；
       做到哪裡是 status，變了呼叫 subscribe_status 的函式。點到的那首以 fetch_first 先抄
 
 畫面只透過它讀寫，不碰檔案、試算表與 Drive。每個操作都是一個 plan：看著現在的內容，把改動放進 SheetEdits，
@@ -20,27 +21,32 @@
     piece = core.view.piece(piece_id)
     core.score_path(piece.voices[0].md5)
 
-    core = CatalogCore(folder, FileService(), LOCALE_ZH_TW, Remote(connect, BackgroundJobs()))
+    core = CatalogCore(folder, FileService(), LOCALE_ZH_TW, Remote(connect, BackgroundJobs()), device="9f2c61d0")
     core.start()
-    core.status.remaining
+    core.status.unsent
 """
 import threading
 import uuid
-from dataclasses import replace
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, TypeVar
+from dataclasses import dataclass, replace
+from datetime import datetime
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
 
-from core.catalog_constants import NUMBERED_SHEETS, SHEET_PARTS
+from core.catalog_constants import NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_PARTS
 from core.catalog_edits import SheetEdits
 from core.catalog_import import PieceImport, add_import
-from core.catalog_merge import merged, without_base
-from core.catalog_models import WholeCatalog
-from core.catalog_scores import wanted_scores, with_contents
+from core.catalog_files import ScoreUpload, marked, still_wanted, unmarked_parts, wanted_uploads
+from core.catalog_merge import STAMPS, Conflict, Merged, merged, with_shared_composers, without_base
+from core.catalog_models import DriveFile, WholeCatalog
+from core.catalog_scores import SeenContent, as_on_drive, seen_contents, wanted_scores, with_contents
 from core.catalog_state import CatalogState, Rows, rows_of
 from core.catalog_status import CatalogStatus, StatusKind, Why
 from core.catalog_trouble import Trouble, TroubleKind
+from core.catalog_unsent import Outgoing, acknowledged, outgoing, settled, unsent_places
 from core.catalog_view import CatalogView
 from core.import_draft import ImportDraft
 from services.catalog_mirror import CatalogMirror
+from services.catalog_sending import CatalogSending
+from services.catalog_uploads import ScoreUploads
 from services.catalog_writer import CatalogBatch
 from services.file_service import FileService
 from services.google_link import GoogleLink, Remote
@@ -59,6 +65,20 @@ def _random_id() -> str:
     return uuid.uuid4().hex[:16]
 
 
+def _local_now() -> datetime:
+    """這台電腦的現在，帶時區"""
+    return datetime.now().astimezone()
+
+
+@dataclass(frozen=True)
+class _Step:
+    """送一次：送的那一份內容、跟 Google 上的合好的、要寫哪幾格，與合的時候的 base"""
+    before: Rows
+    both: Merged
+    out: Outgoing
+    base: Rows
+
+
 def _listen(listeners: List[Callable[[], None]], listener: Callable[[], None]) -> Callable[[], None]:
     """把 listener 加進去，交出拿掉它的函式"""
     listeners.append(listener)
@@ -73,7 +93,10 @@ def _listen(listeners: List[Callable[[], None]], listener: Callable[[], None]) -
 class CatalogCore:
     """一個譜庫"""
 
-    def __init__(self, folder: str, files: FileService, locale: str, remote: Optional[Remote] = None):
+    def __init__(
+        self, folder: str, files: FileService, locale: str, remote: Optional[Remote] = None, device: str = "",
+        now: Optional[Callable[[], datetime]] = None,
+    ):
         """打開這台電腦上的那一份；接 Google 的之後另外呼叫 start
 
         Args:
@@ -81,8 +104,11 @@ class CatalogCore:
             files: 檔案服務
             locale: 還沒有內容時，新譜庫的欄位語言
             remote: Google 那一邊；只在這台電腦的譜庫沒有
+            device: 這台電腦的代號（services/this_computer.py），改過的列記著是在哪裡改的
+            now: 現在幾點，帶時區；省略時用 remote 的時鐘，沒有 remote 時用系統的
         """
         self._files = files
+        self._device, self._now = device, now or (remote.jobs.now if remote is not None else _local_now)
         self._store = LocalCatalog(folder, files)
         self._lock = threading.Lock()
         self._listeners: List[Callable[[], None]] = []
@@ -91,13 +117,26 @@ class CatalogCore:
         self._state = opened.state
         self._base = opened.base
         self._trouble = opened.trouble
+        self._conflicts: Tuple[Conflict, ...] = ()
+        self._on_drive: Mapping[str, SeenContent] = {}   # 登記的檔 → 分譜工作表寫的內容與 Drive 上真的是什麼
+        self._unsent: Set[Tuple[str, str]] = set()
         self._link: Optional[GoogleLink] = None
         self._mirror: Optional[CatalogMirror] = None
+        self._sending: Optional[CatalogSending] = None
+        self._uploads: Optional[ScoreUploads] = None
         if remote is not None and not self._read_only:
             self._link = GoogleLink(remote, self._tell_status)
-            self._mirror = CatalogMirror(self._store, self._link, remote, _Keeper(self), self._tell_status)
-            self._link.join(self._mirror)
-            self._mirror.want(wanted_scores(opened.state))
+            keeper = _Keeper(self)
+            self._mirror = CatalogMirror(self._store, self._link, remote, keeper, self._tell_status)
+            self._sending = CatalogSending(
+                self._link, remote.jobs, keeper, lambda: self._mirror.is_read, self._mirror.read_again, self._tell_status,
+            )
+            self._uploads = ScoreUploads(self._store, self._link, keeper, lambda: self._mirror.is_read, self._tell_status)
+            for member in (self._mirror, self._sending, self._uploads):
+                self._link.join(member)
+            uploads = {**opened.state.uploads, **unmarked_parts(opened.state, opened.base)}
+            self._state = replace(opened.state, uploads=still_wanted(uploads, opened.state.rows, opened.base))
+            self._look_over()
         self._view = CatalogView(opened.state)
         importing = opened.importing
         self._unfinished = importing.title if importing and not self._view.has(*importing) else ""
@@ -140,13 +179,32 @@ class CatalogCore:
 
     @property
     def status(self) -> CatalogStatus:
-        """讀到哪裡、還有幾份譜沒抄下來、出了什麼事；只在這台電腦的譜庫一律是沒登入"""
+        """讀到哪裡、還有幾處沒送、幾份譜沒抄下來、出了什麼事；只在這台電腦的譜庫一律是沒登入"""
         if self._mirror is not None:
-            return replace(self._mirror.status, never_read=not self._state.base)
+            return self._google_status()
         if self._read_only:
             newer = self._trouble.kind is TroubleKind.NEWER
             return CatalogStatus(StatusKind.UNREADABLE, why=Why.NEWER if newer else Why.NOT_STORED)
         return CatalogStatus(StatusKind.SIGNED_OUT)
+
+    def _google_status(self) -> CatalogStatus:
+        """讀與抄的那一邊說的，加上還沒送的：沒傳上去的先說，再來是正在傳、正在抄"""
+        status, failed = self._mirror.status, self._uploads.lacking
+        unsent = self._unsent - {(SHEET_PARTS, each.place.part_id) for each in failed}
+        trouble = self._sending.trouble
+        troubles = tuple(dict.fromkeys((*status.troubles, *((trouble,) if trouble else ()))))
+        kind = status.kind
+        if kind in (StatusKind.DOWNLOADING, StatusKind.INCOMPLETE, StatusKind.NOT_UPDATED, StatusKind.COMPLETE):
+            if failed:
+                kind = StatusKind.INCOMPLETE
+            elif unsent and not self._sending.is_stuck:
+                kind = StatusKind.UPLOADING
+            elif kind is StatusKind.COMPLETE and (troubles or self._conflicts or unsent):
+                kind = StatusKind.NOT_UPDATED
+        return replace(
+            status, kind=kind, lacking=(*failed, *status.lacking), troubles=troubles, never_read=not self._state.base,
+            unsent=len(unsent), conflicts=len(self._conflicts),
+        )
 
     def subscribe_status(self, listener: Callable[[], None]) -> Callable[[], None]:
         """status 變了之後呼叫 listener，在哪個執行緒不一定；每抄好一份譜都會呼叫
@@ -168,6 +226,11 @@ class CatalogCore:
         """看別處有沒有改，改過才重讀；start 之後定時或切回視窗時呼叫，沒有改過時只有一個請求，狀態不變"""
         if self._mirror is not None:
             self._mirror.look()
+
+    def send_now(self) -> None:
+        """不等停手，現在就把還沒送的送出去；要關閉、等它傳完時用"""
+        if self._sending is not None:
+            self._sending.hurry()
 
     def fetch_first(self, piece_id: str) -> None:
         """這一首的譜先抄"""
@@ -266,17 +329,47 @@ class CatalogCore:
             state = self._state.with_tables({sheet: batch.result(sheet) for sheet in NUMBERED_SHEETS})
             if state == self._state:
                 return result
+            state = self._signed(state)
             view = CatalogView(state)
             self._store.save(state)
             self._state, self._view = state, view
-            self._want_scores()
+            self._look_over(touched=True)
         self._tell()
+        self._tell_status()
         return result
 
-    def _want_scores(self) -> None:
-        """要抄的譜跟著現在的內容換；_lock 拿著時呼叫，兩邊同時改時才不會留下舊的那一份"""
-        if self._mirror is not None:
-            self._mirror.want(wanted_scores(self._state))
+    def _signed(self, state: CatalogState) -> CatalogState:
+        """人改了之後的內容：改過的列記下什麼時候、在哪台電腦改的，新放的譜記下要傳"""
+        stamp = dict(zip(STAMPS, (self._now().isoformat(timespec="seconds"), self._device)))
+        rows: Dict[str, Dict[str, Mapping[str, str]]] = {}
+        for sheet, found in state.rows.items():
+            before = self._state.rows[sheet]
+            rows[sheet] = {
+                row_id: row if row == before.get(row_id) or STAMPS[0] not in row else {**row, **stamp}
+                for row_id, row in found.items()
+            }
+        uploads = marked(state.uploads, self._state.rows, rows)
+        return replace(state, rows=rows, uploads=still_wanted(uploads, rows, self._base))
+
+    def _look_over(self, touched: bool = False) -> None:
+        """內容換了：要抄的、要傳的與還有幾處沒送跟著換；_lock 拿著時呼叫，兩邊同時改時才不會留下舊的那一份
+
+        Args:
+            touched: 是這台電腦剛改的，要等人停手才送
+        """
+        if self._mirror is None:
+            return
+        state, base = self._state, self._base if self._base is not None else CatalogState.empty(self._state.locale).rows
+        self._mirror.want(wanted_scores(state))
+        sheet = unsent_places(base, state.rows, self._conflicts, self._held())
+        self._unsent = sheet | {(SHEET_PARTS, part_id) for part_id in state.uploads}
+        self._sending.expect(bool(sheet), touched)
+        self._uploads.want(wanted_uploads(state, self._base, self._conflicts))
+
+    def _held(self) -> Set[str]:
+        """登記的檔先不寫進試算表的分譜：檔已經在 Drive 上，內容還沒換好"""
+        parts = self._state.rows[SHEET_PARTS]
+        return {part_id for part_id in self._state.uploads if part_id in parts and parts[part_id]["drive_file_id"]}
 
     def _tell(self) -> None:
         """內容換了"""
@@ -310,16 +403,139 @@ class CatalogCore:
         Raises:
             OSError: 寫不進這台電腦，維持原本的樣子
         """
-        remote = with_contents(rows_of(whole.tables), {file_id: file.md5 for file_id, file in whole.files.items()})
+        there = rows_of(whole.tables)
+        on_drive = seen_contents(there, {file_id: file.md5 for file_id, file in whole.files.items()})
         with self._lock:
             if not is_current():
                 return
+            self._on_drive = on_drive = self._without_ours(on_drive)
+            remote = as_on_drive(there, on_drive)
             base = self._base if self._base is not None else without_base(self._state.rows, remote)
-            both = merged(base, self._state.rows, remote)
-            state = replace(self._state, locale=whole.locale, rows=both.rows, name=self._state.name or whole.name)
-            changed = self._keep_read(state, both.base)
+            base = acknowledged(base, self._state.sent, remote)
+            both = merged(base, with_shared_composers(base, self._state.rows, remote), remote)
+            state = replace(self._state, locale=whole.locale, name=self._state.name or whole.name, sent={})
+            changed = self._keep_merged(state, both)
         if changed:
             self._tell()
+
+    def _without_ours(self, on_drive: Mapping[str, SeenContent]) -> Mapping[str, SeenContent]:
+        """這台電腦換過、內容已經到了 Drive、還沒寫進試算表的檔，當成還是原本的內容：照樣要寫，別台電腦才看得出換過"""
+        found = dict(on_drive)
+        for part_id, part in (self._base or {SHEET_PARTS: {}})[SHEET_PARTS].items():
+            file_id = part["drive_file_id"].strip()
+            seen, here = found.get(file_id), self._state.rows[SHEET_PARTS].get(part_id)
+            if seen and here and part["md5"] != here["md5"] == seen.drive != seen.sheet:
+                found[file_id] = SeenContent(seen.sheet, part["md5"])
+        return found
+
+    # --- 送到 Google 的 ---
+
+    def _next_step(self, remote: Rows, is_current: Callable[[], bool]) -> _Step:
+        """照 Google 上現在的內容比出要寫哪幾格；寫之前先記下要寫什麼，回應沒收到時才認得出是自己寫的
+
+        Args:
+            remote: Google 上現在的
+            is_current: 這一輪還算不算數；不算數的一格都不寫
+
+        Raises:
+            OSError: 寫不進這台電腦，什麼都不送
+        """
+        with self._lock:
+            if not is_current():
+                return _Step(self._state.rows, Merged(self._state.rows, remote), Outgoing(), remote)
+            # 讀過之後才寫上去的內容指紋是對的，不必再換成那時 Drive 上的
+            now = {part["drive_file_id"].strip(): part["md5"] for part in remote[SHEET_PARTS].values()}
+            self._on_drive = {file_id: seen for file_id, seen in self._on_drive.items() if now.get(file_id, seen.sheet) == seen.sheet}
+            remote = as_on_drive(remote, self._on_drive)
+            base = acknowledged(self._base, self._state.sent, remote)
+            rows = with_shared_composers(base, self._state.rows, remote)
+            both = merged(base, rows, remote)
+            out = outgoing(both, remote, self._held())
+            state = replace(self._state, rows=rows, sent=out.sent)
+            if base != self._base:
+                self._state, self._base = self._store.save_read(state, base), base
+            elif state != self._state:
+                self._store.save(state)
+                self._state = state
+            return _Step(self._state.rows, both, out, base)
+
+    def _sent(self, step: _Step, is_current: Callable[[], bool]) -> None:
+        """寫進去了：base 往前，讀到的別處改的收進來；送的時候人又改的留著，下次再送
+
+        Args:
+            step: 送的那一次
+            is_current: 這一輪還算不算數；不算數的不收，下次讀到時認得出是自己寫的
+
+        Raises:
+            OSError: 寫不進這台電腦，維持原本的樣子
+        """
+        with self._lock:
+            if not is_current():
+                return
+            done = settled(step.before, self._state.rows, step.both, step.out, step.base)
+            changed = self._keep_merged(replace(self._state, sent={}), done)
+        if changed:
+            self._tell()
+
+    def _keep_merged(self, state: CatalogState, both: Merged) -> bool:
+        """寫下跟 Google 上的合好之後的樣子，_lock 拿著時呼叫
+
+        Args:
+            state: 列以外的都換好了
+            both: 合好的
+
+        Returns:
+            內容有沒有變
+        """
+        self._conflicts = both.conflicts
+        state = replace(state, rows=both.rows, uploads=still_wanted(state.uploads, both.rows, both.base))
+        return self._keep_read(state, both.base)
+
+    # --- 傳到 Drive 的 ---
+
+    def _fill(self, state: CatalogState) -> None:
+        """寫下泠靈自己填的（檔案 ID、檔名、資料夾）；看得到的都沒有變，不必通知。_lock 拿著時呼叫
+
+        Raises:
+            OSError: 寫不進這台電腦，維持原本的樣子
+        """
+        if state != self._state:
+            self._store.save(state)
+            self._state = state
+            self._look_over(touched=True)
+
+    def _reserve(self, files: Mapping[str, str], folders: Mapping[str, str], is_current: Callable[[], bool]) -> None:
+        """記下跟 Drive 要好的 ID；已經有的不換"""
+        with self._lock:
+            if is_current():
+                uploads = {part_id: file_id or files.get(part_id, "") for part_id, file_id in self._state.uploads.items()}
+                self._fill(replace(self._state, uploads=uploads, folders={**folders, **self._state.folders}))
+
+    def _folder_made(self, edition_id: str, folder_id: str, is_current: Callable[[], bool]) -> None:
+        """版本的資料夾建好了，登記在版本上"""
+        with self._lock:
+            editions = self._state.rows[SHEET_EDITIONS]
+            if is_current() and edition_id in editions and not editions[edition_id]["drive_folder_id"]:
+                rows = {**self._state.rows, SHEET_EDITIONS: {
+                    **editions, edition_id: {**editions[edition_id], "drive_folder_id": folder_id},
+                }}
+                self._fill(replace(self._state, rows=rows))
+
+    def _uploaded(self, upload: ScoreUpload, file: DriveFile, is_current: Callable[[], bool]) -> None:
+        """一份的內容到了 Drive：登記在分譜上；傳的時候人又換了內容的，之後再以同一個檔傳一次"""
+        part_id = upload.place.part_id
+        with self._lock:
+            parts = self._state.rows[SHEET_PARTS]
+            if not is_current() or part_id not in parts:
+                return
+            row = {**parts[part_id], "drive_file_id": file.id, "file_name": file.name}
+            uploads = dict(self._state.uploads)
+            if row["md5"] == upload.md5:
+                uploads.pop(part_id, None)
+            elif part_id in uploads:
+                uploads[part_id] = file.id
+            rows = {**self._state.rows, SHEET_PARTS: {**parts, part_id: row}}
+            self._fill(replace(self._state, rows=rows, uploads=uploads))
 
     def _take_content(self, file_id: str, md5: str, is_current: Callable[[], bool]) -> None:
         """Drive 上的檔換了內容，新的已經抄下來：分譜記的內容跟著換，算 Google 那邊的改動"""
@@ -327,6 +543,8 @@ class CatalogCore:
             if not is_current():
                 return
             contents = {file_id: md5}
+            if file_id in self._on_drive:
+                self._on_drive = {**self._on_drive, file_id: SeenContent(self._on_drive[file_id].sheet, md5)}
             state = replace(self._state, rows=with_contents(self._state.rows, contents))
             changed = self._keep_read(state, with_contents(self._base or CatalogState.empty(state.locale).rows, contents))
         if changed:
@@ -339,11 +557,13 @@ class CatalogCore:
             有沒有變
         """
         if state == self._state and base == self._base:
+            self._look_over()
             return False
-        view = CatalogView(state)
+        is_same = state.rows == self._state.rows
+        view = self._view if is_same and state.locale == self._state.locale else CatalogView(state)
         self._state, self._base, self._view = self._store.save_read(state, base), base, view
-        self._want_scores()
-        return True
+        self._look_over()
+        return not is_same
 
     def _discard_unused(self, scores: Sequence[str]) -> None:
         """刪掉沒有用到的譜檔
@@ -359,7 +579,10 @@ class CatalogCore:
 
 
 class _Keeper:
-    """背後抄來的內容怎麼進譜庫核心（services/catalog_mirror.py 的 Keeper），不放在譜庫核心對外的方法裡"""
+    """背後抄來的、送出去的怎麼進譜庫核心，不放在譜庫核心對外的方法裡
+
+    是 services/catalog_mirror.py 的 Keeper、catalog_sending.py 的 SendingKeeper 與 catalog_uploads.py 的 UploadKeeper。
+    """
 
     def __init__(self, core: CatalogCore):
         """
@@ -379,3 +602,28 @@ class _Keeper:
     def take_content(self, file_id: str, md5: str, is_current: Callable[[], bool]) -> None:
         """一份檔換了內容"""
         self._core._take_content(file_id, md5, is_current)
+
+    def next_step(self, remote: Rows, is_current: Callable[[], bool]) -> _Step:
+        """比出要寫哪幾格"""
+        return self._core._next_step(remote, is_current)
+
+    def sent(self, step: _Step, is_current: Callable[[], bool]) -> None:
+        """寫進去了"""
+        self._core._sent(step, is_current)
+
+    @property
+    def state(self) -> CatalogState:
+        """這台電腦現在的內容"""
+        return self._core._state
+
+    def reserve(self, files: Mapping[str, str], folders: Mapping[str, str], is_current: Callable[[], bool]) -> None:
+        """記下跟 Drive 要好的 ID"""
+        self._core._reserve(files, folders, is_current)
+
+    def folder_made(self, edition_id: str, folder_id: str, is_current: Callable[[], bool]) -> None:
+        """版本的資料夾建好了"""
+        self._core._folder_made(edition_id, folder_id, is_current)
+
+    def uploaded(self, upload: ScoreUpload, file: DriveFile, is_current: Callable[[], bool]) -> None:
+        """一份的內容到了 Drive"""
+        self._core._uploaded(upload, file, is_current)

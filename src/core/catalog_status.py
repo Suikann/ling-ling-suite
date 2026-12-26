@@ -26,14 +26,15 @@ class StatusKind(Enum):
     FULL = "full"                # 寫不進這台電腦，寫得進去就接著做
     UNREADABLE = "unreadable"    # 讀不到譜庫目錄
     READING = "reading"          # 正在讀譜庫目錄
+    UPLOADING = "uploading"      # 還有沒送到 Google 的，正在送
     DOWNLOADING = "downloading"  # 正在把譜抄到這台電腦
-    INCOMPLETE = "incomplete"    # 有幾份沒抄下來，其他的都在
+    INCOMPLETE = "incomplete"    # 有幾份沒傳上去或沒抄下來，其他的都好了
     NOT_UPDATED = "not_updated"  # 譜都在，Google 上的譜庫目錄有地方寫不進去或停了
-    COMPLETE = "complete"        # 每一份都在這台電腦
+    COMPLETE = "complete"        # 改的都在 Google 上，每一份譜也都在這台電腦
 
 
 class Why(Enum):
-    """讀不到譜庫目錄，或一份譜沒抄下來的原因"""
+    """讀不到譜庫目錄，或一份譜沒抄下來、沒傳上去的原因"""
     GONE = "gone"                    # 已經不在 Google 上
     NO_PERMISSION = "no_permission"  # 這個帳號看不到
     DAMAGED = "damaged"              # 抄下來的跟 Google 上的不一樣
@@ -41,17 +42,22 @@ class Why(Enum):
     NO_ANSWER = "no_answer"          # Google 沒有照平常回應
     NEWER = "newer"                  # 更新版的泠靈改過的譜庫
     LACKING = "lacking"              # 譜庫目錄少了工作表或欄
+    BROKEN = "broken"                # 這台電腦上的檔壞了，要換一個檔
+    NO_SPACE = "no_space"            # Google 雲端硬碟的空間用完了
+    NO_FOLDER = "no_folder"          # 要放進去的資料夾已經不在 Google 上
+    CHANGED = "changed"              # 別處也換過這份譜
 
 
 # 再試一次也沒有用的
-LASTING = frozenset({Why.GONE, Why.NEWER})
+LASTING = frozenset({Why.GONE, Why.NEWER, Why.BROKEN})
 
 
 @dataclass(frozen=True)
 class LackingScore:
-    """沒抄下來的一份譜：在譜庫的哪裡，與原因"""
+    """沒抄下來、或沒傳上去（is_upload）的一份譜：在譜庫的哪裡，與原因"""
     place: ScorePlace
     why: Why
+    is_upload: bool = False
 
 
 @dataclass(frozen=True)
@@ -61,10 +67,12 @@ class CatalogStatus:
     Attributes:
         kind: 哪一種
         remaining: 還有幾份譜沒抄到這台電腦，不算抄不下來的
-        lacking: 抄不下來的
+        lacking: 傳不上去的，接著抄不下來的
         why: 讀不到譜庫目錄（UNREADABLE）的原因；其他時候為 None
         troubles: 譜庫目錄哪裡有問題：少了什麼、哪一頁停了、為什麼寫不進去
         never_read: 還沒讀到過這個譜庫：不能說成譜庫是空的，也不能說譜都在這台電腦上
+        unsent: 這台電腦改了、還沒送到 Google 的有幾處，不算傳不上去的與要人選的；一份譜一處，一首的其他資訊一處
+        conflicts: 兩台電腦改到同一格、要人選的有幾格；先照這台電腦的，沒有寫到 Google
     """
     kind: StatusKind
     remaining: int = 0
@@ -72,6 +80,18 @@ class CatalogStatus:
     why: Optional[Why] = None
     troubles: Tuple[SheetTrouble, ...] = ()
     never_read: bool = False
+    unsent: int = 0
+    conflicts: int = 0
+
+    @property
+    def will_send(self) -> bool:
+        """放著就會送完：關閉前值得等"""
+        return self.unsent > 0 and self.kind in (StatusKind.READING, StatusKind.UPLOADING, StatusKind.INCOMPLETE)
+
+    @property
+    def failed_uploads(self) -> int:
+        """傳不上去、再試一次可能傳得上去的有幾份；壞掉的檔不算"""
+        return sum(each.is_upload and each.why not in LASTING for each in self.lacking)
 
     @property
     def can_retry(self) -> bool:

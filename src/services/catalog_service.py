@@ -1017,6 +1017,30 @@ class CatalogService:
             opened.error or opened.folder_error, tuple(troubles),
         )
 
+    def send(self, plan: Callable[[CatalogBatch], T], filled: Mapping[str, Collection[str]] = MappingProxyType({})) -> T:
+        """把這台電腦改的送出去：讀出 NUMBERED_SHEETS 全部的列，收進人在頁上改的，執行 plan，以一個請求寫入（讀兩次、寫一次）
+
+        先核對每張工作表的欄都在自己的位置，跟 read_whole 一樣；給人看的頁一起更新。
+
+        Args:
+            plan: 看著 batch.tables（Google 上現在的，連同剛收進的）放進改動；達到用量上限時會重新執行
+            filled: 這台電腦上次讀到時，每張工作表有內容的欄
+
+        Returns:
+            plan 的回傳值
+
+        Raises:
+            LackingColumns: 少了工作表或欄，什麼都不寫
+            CatalogError: 讀不到或寫不進去；更新版的泠靈改過的譜庫為 NEWER
+        """
+        def check(batch: CatalogBatch) -> None:
+            """格式比這一版新、少了欄的不寫"""
+            check_format(batch)
+            check_columns(batch.tables, filled, batch.locale)
+        written = self._writer.write(plan, {}, dict.fromkeys((*NUMBERED_SHEETS, SHEET_CLUB_SETTINGS), WHOLE), check=check)
+        self._follow_take_in(written, written.report.only_new())
+        return written.value
+
     def _numbered_tables(self, filled: Mapping[str, Collection[str]]) -> Tuple[Dict[str, List[List[str]]], str]:
         """讀出 NUMBERED_SHEETS 每一張全部的列，欄都在自己的位置；還沒有的工作表是空的
 
@@ -2660,6 +2684,39 @@ class CatalogService:
             scores, root_folder_id, piece, edition, read_models(edition_rows, SHEET_EDITIONS, Edition),
             read_models(composer_rows, SHEET_COMPOSERS, Composer), locale, ids,
         )
+
+    def scores_home(self, reserved_id: str) -> str:
+        """「樂譜」的 Drive ID；還沒有時以預先要到的 reserved_id 在根資料夾建立（scores_folder）"""
+        return self.scores_folder(self._root_folder_id, PendingRootFolder(reserved_id))
+
+    def place_edition(
+        self, scores: str, edition_id: str, tables: Mapping[str, List[List[str]]], locale: str, ids: EditionFolderIds,
+    ) -> str:
+        """照這台電腦的內容建一個版本的資料夾，回傳 ID；放哪裡、叫什麼照 _place_edition_folder，不讀試算表
+
+        Args:
+            scores: 「樂譜」的 Drive ID（scores_home）
+            edition_id: 哪個版本
+            tables: 工作表 → 全部的列（含標題列）
+            locale: 譜庫目錄的語言
+            ids: 預先要到的 ID；回應沒收到時以同樣的再呼叫一次，不會有第二個
+        """
+        editions = read_models(tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)
+        edition = next(each for each in editions if each.id == edition_id)
+        piece = next(
+            (each for each in read_models(tables[SHEET_PIECES], SHEET_PIECES, Piece) if each.id == edition.piece_id),
+            Piece(id=edition.piece_id),
+        )
+        return self._place_edition_folder(
+            scores, self._root_folder_id, piece, edition, editions, read_models(tables[SHEET_COMPOSERS], SHEET_COMPOSERS, Composer),
+            locale, ids,
+        )
+
+    def place_subfolder(self, folder_id: str, name: str, reserved_id: str) -> str:
+        """資料夾裡叫這個名稱的子資料夾（不分大小寫）的 ID；沒有時以預先要到的 reserved_id 建立"""
+        key = folder_key((name,))
+        found = next((each for each in self.subfolders(folder_id) if folder_key((each.name,)) == key), None)
+        return found.id if found else self.create_folder(name, folder_id, reserved_id).id
 
     def _place_edition_folder(
         self, scores: str, root_folder_id: str, piece: Piece, edition: Edition, editions: Sequence[Edition],

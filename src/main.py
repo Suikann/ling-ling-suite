@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QProxyStyl
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication, QIcon
 from core.constants import (
-    APP_ID, INSTANCE_LOCK_FILE, LANGUAGE_KEY, LOCAL_CATALOGS_DIR, LOCALE_ZH_TW, LOG_DIR, PREFERENCES_FILE, TEMP_DIR,
+    APP_ID, INSTANCE_LOCK_FILE, LANGUAGE_KEY, LOCAL_CATALOGS_DIR, LOCAL_DEVICE_PATH, LOCALE_ZH_TW, LOG_DIR, PREFERENCES_FILE, TEMP_DIR,
 )
 from core.launch_env import qt_environment_defaults
 from core.locale import get_locale, t, set_locale
@@ -85,7 +85,7 @@ def prepare_application() -> None:
 
 def launch(
     prefs: PreferencesService, lock: InstanceLock, temp_dir: str = TEMP_DIR, log_dir: str = LOG_DIR,
-    new_window: bool = False, catalogs_dir: str = LOCAL_CATALOGS_DIR,
+    new_window: bool = False, catalogs_dir: str = LOCAL_CATALOGS_DIR, device_path: str = LOCAL_DEVICE_PATH,
 ) -> Optional[QMainWindow]:
     """設定程式圖示，取得單一實例鎖後清掉暫存資料夾的殘檔與過期的紀錄檔，再開啟主視窗
 
@@ -100,6 +100,7 @@ def launch(
         log_dir: 紀錄檔資料夾
         new_window: 打開新的主視窗，不是舊的
         catalogs_dir: 譜庫在這台電腦上的資料夾，新的主視窗用
+        device_path: 這台電腦的代號記在哪個檔，新的主視窗用
 
     Returns:
         主視窗；已有另一個程式在執行，或鎖檔建不起來、開不了時，提示後回傳 None
@@ -121,11 +122,13 @@ def launch(
         from services.catalogs import Catalogs, GoogleSignIn
         from services.google_auth_service import GoogleAuthService
         from services.jobs import BackgroundJobs
+        from services.this_computer import this_computer
         from ui.app.window import AppWindow
         auth = GoogleAuthService(FileService(), preferences=prefs)
         auth.remove_legacy_token()
         window = AppWindow(prefs, Catalogs(
             catalogs_dir, FileService(), prefs, get_locale(), GoogleSignIn(auth), BackgroundJobs(), log,
+            this_computer(device_path, FileService()),
         ))
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         window.open_centered(screen.availableGeometry())

@@ -22,7 +22,7 @@ from core.constants import (
 )
 from core.catalog_models import FoundCatalog
 from core.catalog_scores import ScorePlace
-from core.catalog_status import StatusKind
+from core.catalog_status import StatusKind, Why
 from core.import_draft import ImportDraft
 from core.locale import phrase, set_locale, t
 from services.catalogs import Catalogs
@@ -34,6 +34,7 @@ from ui.app.catalog_page import CatalogPage
 from ui.app.file_picker import FilePicker
 from ui.app.focus_outline import FocusOutline
 from ui.app.landing import Landing
+from ui.app.leaving import Leaving
 from ui.app.libraries_page import LibrariesPage
 from ui.app.messages import Notice, NoticeBar, Toast
 from ui.app.parts import Page, RailButton, Text, Words, column, panel
@@ -90,7 +91,8 @@ class AppWindow(QMainWindow):
         self._catalogs, self._picker = catalogs, picker or FilePicker()
         self._sign_in = SignIn(catalogs, self.set_notice, self)
         self._status = StatusButton(catalogs, self._open_status)
-        self._panel = StatusPanel(self, catalogs, self._sign_in.start, self._choose_library, self._look_at)
+        self._panel = StatusPanel(self, catalogs, self._sign_in.start, self._choose_library, self._look_at, self._send_again)
+        self._leaving, self._sending_again = Leaving(catalogs, self.set_notice, self.close), False
         self._undo_button = RailButton("undo", phrase("window.undo"), lambda: self._undo())
         self._undo_button.setEnabled(False)
         self._notices = NoticeBar()
@@ -184,6 +186,29 @@ class AppWindow(QMainWindow):
             phrase("status.expired.about"), ((phrase("google.sign_in_again"), self._sign_in.start),), urgent=True,
         ) if expired else None)
         self._show_waiting()
+        self._tell_sent_again()
+        self._leaving.refresh()
+
+    def close_when_sent(self):
+        """關視窗；剛改的還沒傳到 Google 的話，傳完再關"""
+        if not self.close():
+            self._leaving.wait()
+
+    def _send_again(self):
+        """沒傳上去的再傳一次；結果由 _tell_sent_again 說"""
+        self._sending_again = True
+        self._catalogs.core.start()
+
+    def _tell_sent_again(self):
+        """按過「再傳一次」的，傳完時說一句"""
+        status = self._catalogs.status
+        if not self._sending_again or status.kind in (StatusKind.READING, StatusKind.UPLOADING):
+            return
+        self._sending_again = False
+        if not status.unsent and not any(each.is_upload for each in status.lacking):
+            self.say(phrase("status.sent"))
+        elif status.lacking and all(each.why is Why.BROKEN for each in status.lacking if each.is_upload):
+            self.say(phrase("status.only_broken"))
 
     def _show_waiting(self):
         """等人在瀏覽器登入時，不在設定與換譜庫那兩頁的在上方說，才取消得了"""
@@ -207,7 +232,7 @@ class AppWindow(QMainWindow):
             self._choose_library()
             self.say(phrase("google.signed_in.choose"))
         else:
-            self.say(phrase("google.signed_in.done"))
+            self.say(phrase("google.signed_in.sending" if self._catalogs.status.unsent else "google.signed_in.done"))
 
     def _use_library(self, found: FoundCatalog, is_new: bool):
         """換成選好的譜庫，到譜庫那一頁看它的曲目
@@ -275,11 +300,11 @@ class AppWindow(QMainWindow):
         self._toast.center()
 
     def closeEvent(self, event):
-        """匯入到一半時先留著讓人選；關的時候記住視窗大小，最大化時記放大前的，還原時才回得去。記不住不擋關閉
+        """匯入到一半、還沒傳完時先留著讓人選；關的時候記住視窗大小，最大化時記放大前的，還原時才回得去。記不住不擋關閉
 
         要等背後的事停下來，先藏起來才等，不讓人看著一個不動的視窗。
         """
-        if not self._catalog.may_close():
+        if not self._catalog.may_close() or not self._leaving.may_close():
             event.ignore()
             return
         maximized = self.isMaximized()

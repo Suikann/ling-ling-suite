@@ -95,7 +95,7 @@ class TestFirstTime(GoogleWindowTestCase):
         self.jobs.step()
         self.assertIn("正在把譜下載到這台電腦，還剩 9 份", self.words_on(panel))
         self.finish_jobs()
-        self.assertIn("每一份譜都在這台電腦上", self.words_on(panel))
+        self.assertIn("譜庫都傳到 Google 了", self.words_on(panel))
         panel.close()
         window.close()
         self.google.fail_next(CatalogErrorKind.OFFLINE, times=100)
@@ -143,7 +143,7 @@ class TestFirstTime(GoogleWindowTestCase):
         self.wait_for(lambda: self.is_there(window, "開好「測試用譜庫」，匯入的會放進這裡"), "開好新的譜庫")
         self.finish_jobs()
         self.assertTrue(self.is_there(window, "譜庫還沒有曲目"))
-        self.assertTrue(self.button_there(window, "已下載"))
+        self.assertTrue(self.button_there(window, "已上傳"))
         self.click(window, "設定")
         self.assertTrue(self.is_there(window, "測試用譜庫"))
         self.assertEqual(len(self.google.drive.files_named("測試用譜庫")), 1)
@@ -240,7 +240,7 @@ class TestSigningIn(GoogleWindowTestCase):
         self.wait_for(lambda: self.is_there(window, "登入了"), "登入好")
         self.finish_jobs()
         self.assertFalse(self.is_there(window, "過期"))
-        self.assertTrue(self.button_there(window, "已下載"))
+        self.assertTrue(self.button_there(window, "已上傳"))
 
     def test_signing_out_keeps_the_pieces(self):
         window = self.signed_in_window()
@@ -286,7 +286,7 @@ class TestStatus(GoogleWindowTestCase):
         panel = self.open_panel(window, "沒下載完")
         self.click(panel, "再試一次")
         self.finish_jobs()
-        self.assertTrue(self.button_there(window, "已下載"))
+        self.assertTrue(self.button_there(window, "已上傳"))
 
     def test_a_score_of_a_movement_opens_that_movement(self):
         broken = next(file.id for file in self.google.drive.everything() if file.name == "01-夏-梆笛.pdf")
@@ -449,6 +449,9 @@ class TestLayout(GoogleWindowTestCase):
         place = ScorePlace("b0000002", "", "a0000001", "望春風", "高胡")
         far = ScorePlace("b0000002", "", "a0000001", "幻想曲《很長的曲名》與一個更長的副標題，第二樂章慢板", "Contrabass Clarinet")
         scores = [LackingScore(where, why) for why in (Why.GONE, Why.NO_PERMISSION, Why.DAMAGED, Why.NO_ANSWER) for where in (place, far)]
+        unsent = [LackingScore(where, why, is_upload=True) for why in (
+            Why.GONE, Why.NO_PERMISSION, Why.NO_ANSWER, Why.BROKEN, Why.NO_SPACE, Why.NO_FOLDER, Why.CHANGED,
+        ) for where in (place, far)]
         sheets = [SheetTrouble(kind, "編制與分譜", "作曲家編號", found, "C") for kind in SheetTroubleKind for found in ("", "K")]
         return [
             *(CatalogStatus(kind, never_read=never) for kind in StatusKind if kind is not StatusKind.UNREADABLE for never in (False, True)),
@@ -456,6 +459,9 @@ class TestLayout(GoogleWindowTestCase):
             CatalogStatus(StatusKind.OFFLINE, 1200), CatalogStatus(StatusKind.DOWNLOADING, 1200),
             *(CatalogStatus(StatusKind.INCOMPLETE, lacking=(score,)) for score in scores),
             CatalogStatus(StatusKind.INCOMPLETE, lacking=tuple(scores)),
+            *(CatalogStatus(StatusKind.INCOMPLETE, lacking=(score,)) for score in unsent),
+            CatalogStatus(StatusKind.INCOMPLETE, lacking=(*unsent[:3], *scores), unsent=12),
+            *(CatalogStatus(kind, 1200, unsent=1200, conflicts=conflicts) for kind in StatusKind for conflicts in (0, 12)),
             *(CatalogStatus(StatusKind.NOT_UPDATED, troubles=(trouble,)) for trouble in sheets),
             CatalogStatus(StatusKind.UNREADABLE, why=Why.LACKING, troubles=tuple(sheets[:4])),
         ]

@@ -121,7 +121,7 @@ class AppWindowTestCase(unittest.TestCase):
         )
         window = AppWindow(preferences, self.catalogs, self.system, self.picker)
         self.addCleanup(window.deleteLater)
-        self.addCleanup(window.close)
+        self.addCleanup(lambda: window.close() or window.close())  # 還沒傳完的，再按一次就關
         window.open_centered(area)
         self.app.processEvents()
         return window

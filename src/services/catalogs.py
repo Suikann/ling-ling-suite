@@ -166,7 +166,7 @@ class Catalogs:
 
     def __init__(
         self, folder: str, files: FileService, preferences: PreferencesService, locale: str, google: GoogleSignIn, jobs: Jobs,
-        log: Optional[ActivityLog] = None,
+        log: Optional[ActivityLog] = None, device: str = "",
     ):
         """
         Args:
@@ -176,10 +176,11 @@ class Catalogs:
             locale: 新譜庫的欄位語言
             google: 登入 Google 與接上譜庫
             jobs: 時鐘與背景工作；close 時一起關掉
-            log: 讀不到與抄不下來的寫進紀錄檔；沒有給時不寫
+            log: 讀不到、抄不下來與送不出去的寫進紀錄檔；沒有給時不寫
+            device: 這台電腦的代號（services/this_computer.py）
         """
         self._folder, self._files, self._preferences, self._locale = folder, files, preferences, locale
-        self._google, self._jobs, self._log = google, jobs, log
+        self._google, self._jobs, self._log, self._device = google, jobs, log, device
         self._listeners: List[Callable[[], None]] = []
         self._seen: SeenSpreadsheets = {}  # 找譜庫時看過的試算表，再找一次時沒改過的不重看
         self._pending: Optional[PendingLibrary] = None
@@ -339,7 +340,7 @@ class Catalogs:
         )
         core = CatalogCore(
             os.path.join(self._folder, spreadsheet_id or LOCAL_ONLY_CATALOG), self._files, self._locale,
-            remote if spreadsheet_id else None,
+            remote if spreadsheet_id else None, self._device, self._jobs.now,
         )
         self._stop_listening = core.subscribe_status(self._tell)
         return core

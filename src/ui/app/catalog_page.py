@@ -284,7 +284,7 @@ class CatalogPage(QWidget):
             close = settle(None)
             done(result)
             if close:
-                self._window.close()
+                self._window.close_when_sent()
         task.finished.connect(finished)
         task.failed.connect(lambda _message: settle(Notice(self._failure(task.error), urgent=True)))
         task.start()

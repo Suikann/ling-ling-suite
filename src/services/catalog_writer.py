@@ -557,6 +557,7 @@ class CatalogWriter:
     def write(
         self, plan: Callable[[CatalogBatch], T], reads: Mapping[str, str], optional: Optional[Mapping[str, str]] = None,
         open_pages: bool = False, take_in: bool = True, decisions: Sequence[Picked] = (),
+        check: Callable[[CatalogBatch], None] = lambda _batch: None,
     ) -> Written[T]:
         """寫入前一刻讀 reads 與 optional，收進人在頁上改的、執行 plan，把放進 batch 的改動連同給人看的頁要改的以一個請求送出；
         沒有改動時不送
@@ -569,6 +570,7 @@ class CatalogWriter:
                 並隱藏與排列工作表（core/catalog_layout.py）；程式用的工作表不齊時都不做。這時先執行 plan（整理）再收進
             take_in: 要不要先收進人在頁上改的；不收時人改的原樣留在頁上，下次再收
             decisions: 判斷不了的改動人選的；跟這次讀到的不是同一回事的不照做，重新列出
+            check: 收進與 plan 之前先看讀到的內容（收進時會補上缺的欄名，之後就看不出少了什麼）；丟出例外時什麼都不寫
 
         Returns:
             plan 的回傳值與收進的結果
@@ -579,6 +581,7 @@ class CatalogWriter:
         def attempt() -> Written[T]:
             """讀、收進、規劃、送出各一次"""
             batch, pages = self._read(reads, optional or {}, open_pages)
+            check(batch)
             result = plan(batch) if open_pages else None
             if pages is not None and take_in:
                 batch.show_changes()

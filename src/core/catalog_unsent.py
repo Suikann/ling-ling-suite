@@ -150,15 +150,19 @@ def settled(before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows) ->
     return Merged(again.rows, {**next_base, **kept}, tuple(conflicts))
 
 
-def unsent_places(base: Rows, rows: Rows, conflicts: Sequence[Conflict] = ()) -> Set[Place]:
-    """還沒送到 Google 的有哪幾處；要人選的不算
+def unsent_places(
+    base: Rows, rows: Rows, conflicts: Sequence[Conflict] = (), held: AbstractSet[str] = frozenset(),
+) -> Set[Place]:
+    """還沒寫進 Google 上的譜庫目錄的有哪幾處；要人選的不算
 
     Args:
         base: 上次同步時的樣子
         rows: 這台電腦現在的
         conflicts: 兩邊改到同一格的
+        held: 先不寫登記的檔的分譜（outgoing）
     """
-    unsettled = _unsettled(conflicts)
+    unsettled = _unsettled(conflicts) | {(SHEET_PARTS, row_id, key) for row_id in held for key in REGISTER}
+    new_composers: Set[Place] = set()
     places: Set[Place] = set()
     for sheet, now in rows.items():
         before = base[sheet]
@@ -170,20 +174,20 @@ def unsent_places(base: Rows, rows: Rows, conflicts: Sequence[Conflict] = ()) ->
                 value != old.get(key, "") and key not in STAMPS and (sheet, row_id, key) not in unsettled
                 for key, value in row.items()
             ):
-                places |= _place(sheet, row_id, row or old or {}, rows, is_new=old is None)
-    return places
+                if sheet == SHEET_COMPOSERS and old is None:
+                    new_composers.add((sheet, row_id))
+                else:
+                    places.add(_place(sheet, row_id, row or old or {}, rows))
+    return places or new_composers  # 作曲家多半是跟著曲目一起加的，不另外算
 
 
-def _place(sheet: str, row_id: str, row: Row, rows: Rows, is_new: bool) -> Set[Place]:
-    """一列算哪一處：曲目的事都算在那首曲目；跟著曲目一起加的作曲家不另外算"""
-    if sheet == SHEET_COMPOSERS and is_new:
-        return set()
+def _place(sheet: str, row_id: str, row: Row, rows: Rows) -> Place:
+    """一列算哪一處：曲目的事都算在那首曲目"""
     if sheet in (SHEET_EDITIONS, SHEET_MOVEMENTS):
-        return {(SHEET_PIECES, row["piece_id"])}
+        return SHEET_PIECES, row["piece_id"]
     if sheet == SHEET_DURATIONS:
-        piece_id = row["piece_id"] or rows[SHEET_EDITIONS].get(row["edition_id"], {}).get("piece_id", "")
-        return {(SHEET_PIECES, piece_id)}
-    return {(sheet, row_id)}
+        return SHEET_PIECES, row["piece_id"] or rows[SHEET_EDITIONS].get(row["edition_id"], {}).get("piece_id", "")
+    return sheet, row_id
 
 
 def _unsettled(conflicts: Iterable[Conflict]) -> Set[Tuple[str, str, str]]:

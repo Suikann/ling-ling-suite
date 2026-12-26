@@ -18,6 +18,8 @@ from typing import Optional
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from core.catalog_constants import SHEET_PARTS
+from core.catalog_rows import numbered_records, read_records
 from core.catalog_status import CatalogStatus, StatusKind
 from core.catalog_view import PieceView
 from core.constants import LOCALE_ZH_TW
@@ -127,7 +129,45 @@ class GoogleCoreTestCase(CoreTestCase):
             files: 檔案服務；要模擬寫不進去時給替身
         """
         folder = os.path.join(self.temporary, name, "catalogs", "google")
-        return CatalogCore(folder, files or FileService(), LOCALE_ZH_TW, Remote(self.connect, self.jobs))
+        return CatalogCore(folder, files or FileService(), LOCALE_ZH_TW, Remote(self.connect, self.jobs), device=name)
+
+    def started(self, name: str = "這台", files: Optional[FileService] = None) -> CatalogCore:
+        """一台電腦打開那個譜庫，讀完、抄完，也送完"""
+        core = self.computer(name, files)
+        core.start()
+        self.jobs.advance(60)
+        return core
+
+    def edit(self, core: CatalogCore, sheet: str, row_id: str, **values: str) -> None:
+        """在一台電腦上改一列的幾格：改名稱、人數這些操作由之後的工單加，先直接經它們都會走的那一個入口"""
+        def plan(edits):
+            """找到那一列，放進改動"""
+            number = next(number for number, record in numbered_records(edits.tables[sheet], sheet) if record["id"] == row_id)
+            for key, value in values.items():
+                edits.set(sheet, number, key, value)
+        core._change(plan)
+
+    def replace_score(self, core: CatalogCore, part_id: str, path: str) -> str:
+        """在一台電腦上換一份譜，回傳新的內容（MD5）；同上，換譜的操作之後才有"""
+        md5 = core._store.keep(path).md5
+        self.edit(core, SHEET_PARTS, part_id, md5=md5)
+        return md5
+
+    def row_of(self, sheet: str, **values: str) -> dict:
+        """Google 上的譜庫目錄裡，這幾格是這些值的那一列"""
+        return next(row for row in self.rows_of(sheet) if all(row[key] == value for key, value in values.items()))
+
+    def rows_of(self, sheet: str) -> list:
+        """Google 上的譜庫目錄裡一張工作表的每一列"""
+        return read_records(self.sheets.rows(sheet), sheet)
+
+    def drive_path(self, file_id: str) -> str:
+        """Drive 上一個檔在哪裡，從根資料夾底下算起：「樂譜/望春風/01-望春風-梆笛.pdf」"""
+        names, file = [], self.google.drive.file(file_id)
+        while file.id != self.released.root:
+            names.append(file.name)
+            file = self.google.drive.file(file.parents[0])
+        return "/".join(reversed(names))
 
     def everything(self, core: CatalogCore) -> dict:
         """每一首每一份譜在這台電腦上的內容：（曲名，版本以外看得到的聲部）→ 內容；缺譜的不列，還沒抄下來的是 None"""

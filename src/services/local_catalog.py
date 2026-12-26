@@ -17,6 +17,7 @@
     kept = store.keep("/media/usb/望春風-二胡.pdf")     # kept.md5、kept.is_new
     store.save(state)
 """
+import hashlib
 import json
 import os
 import re
@@ -183,6 +184,14 @@ class LocalCatalog:
         finally:
             if self._files.file_exists(temporary):
                 self._files.remove_file(temporary)
+
+    def read_score(self, md5: str) -> Optional[bytes]:
+        """一份譜的內容；不在這台電腦上、讀不到，或跟檔名對不上（檔案壞了）時為 None"""
+        try:
+            content = self._files.read_bytes(self._place_of(md5))
+        except (OSError, ValueError):
+            return None
+        return content if hashlib.md5(content).hexdigest() == md5 else None
 
     def stored_scores(self) -> Set[str]:
         """這台電腦上有哪些譜檔（內容的 MD5）；還沒有放譜檔的資料夾，或讀不到時當成沒有"""

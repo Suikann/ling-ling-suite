@@ -341,8 +341,7 @@ class TestBothSides(GoogleCoreTestCase):
             titles = [entry.title for entry in each.view.pieces]
             self.assertEqual(titles, ["花好月圓", "望春風", "四季", "將軍令", "夜來香", "將進酒"])
             self.assertEqual(len([data for (title, _), data in self.everything(each).items() if title == "將進酒" and data]), 2)
-        # 這張先只讀：匯入的還沒有送到 Google
-        self.assertNotIn("將進酒", str(self.sheets.rows(SHEET_PIECES)))
+        self.assertIn("將進酒", str(self.sheets.rows(SHEET_PIECES)))
 
     def test_a_piece_deleted_there_is_gone_here(self):
         core = self.started()

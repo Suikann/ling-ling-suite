@@ -122,6 +122,12 @@ class CatalogMirror:
                 kind = StatusKind.NOT_UPDATED if self._troubles else StatusKind.COMPLETE
             return CatalogStatus(kind, remaining, lacking, self._unread, tuple(self._troubles))
 
+    @property
+    def is_read(self) -> bool:
+        """這一輪讀到譜庫目錄了：之後才知道有什麼要送"""
+        with self._lock:
+            return not self._to_read and self._unread is None
+
     # --- 開始、接著做（services/google_link.py 的 Member）---
 
     def begin(self) -> None:
@@ -171,6 +177,12 @@ class CatalogMirror:
 
     # --- 讀譜庫目錄 ---
 
+    def read_again(self) -> None:
+        """譜庫目錄哪裡不對：重新讀一次，狀態就說得出來"""
+        with self._lock:
+            self._to_read = True
+        self.go_on()
+
     def look(self) -> None:
         """看別處有沒有改，改過才重讀；定時或切回視窗時呼叫
 
@@ -215,8 +227,7 @@ class CatalogMirror:
                 self._is_reading = False
                 self._to_look = self._to_look and halted
                 self._look_halted = self._link.halted if self._to_look else None
-        self.go_on()
-        self._changed()
+        self._link.go_on()  # 要送的等的是讀完；狀態變了也由它說
 
     def _settle(
         self, turn: int, unread: Optional[Why], whole: Optional[WholeCatalog] = None, seen: str = "",

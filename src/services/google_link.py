@@ -116,7 +116,7 @@ class GoogleLink:
             self._idle = []  # 重新登入之後，舊的拿著舊的憑證
             for member in self._members:
                 member.begin()
-        self._go_on()
+        self.go_on()
 
     def stop(self) -> None:
         """都停下來：還沒開始的不做，做到一半的做完不算數；要接著做時再呼叫 start"""
@@ -233,10 +233,10 @@ class GoogleLink:
             self._halted = None
             for member in self._members:
                 member.resume()
-        self._go_on()
+        self.go_on()
 
-    def _go_on(self) -> None:
-        """每一邊看有沒有要做的"""
+    def go_on(self) -> None:
+        """每一邊看有沒有要做的；一邊做完了、另一邊等的是它時也呼叫"""
         for member in self._members:
             member.go_on()
         self._changed()
