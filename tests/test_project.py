@@ -224,15 +224,20 @@ class TestUnsavedIsDifferenceFromSavedContent(unittest.TestCase):
         groups = [_rich_group(f"g{i}", [f"Part {n}" for n in range(30)]) for i in range(200)]
         project = Project(groups=groups)
         project.groups[-1].files[-1].display_name = "changed.pdf"
-        # 取最快的一次：CI 主機的排程雜訊只會讓量測變慢，最快的那次才是判斷本身的成本。主機可能一整段都忙，最多量兩秒
-        fastest, patience = float("inf"), time.perf_counter() + 2
+        self.assertTrue(project.is_modified())
+        stored = json.dumps(project.to_data())
+
+        def seconds(do) -> float:
+            """做一次要算多久：只算這條執行緒，主機在忙別的不算；Windows 的這個鐘一格約 16 毫秒，所以一次量十遍"""
+            start = time.thread_time()
+            for _time in range(10):
+                do()
+            return (time.thread_time() - start) / 10
         with _coverage_paused():
-            while fastest >= 0.010 and time.perf_counter() < patience:
-                start = time.perf_counter()
-                modified = project.is_modified()
-                fastest = min(fastest, time.perf_counter() - start)
-        self.assertTrue(modified)
-        self.assertLess(fastest, 0.010)
+            taken = min(seconds(project.is_modified) for _round in range(5))
+            reading = min(seconds(lambda: json.loads(stored)) for _round in range(3))
+        # 慢的或正在忙的主機連算的時間都變長：拿讀同一份內容的 JSON 當尺，它在量出 10 毫秒這個標準的電腦上要 14.3 毫秒
+        self.assertLess(taken, max(0.010, reading * 0.7))
 
 
 class TestOpenedProjectIsSaved(unittest.TestCase):

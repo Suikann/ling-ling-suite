@@ -27,6 +27,7 @@ from PySide6.QtWidgets import QAbstractButton, QAbstractSlider, QApplication, QW
 
 from core.catalog_import import PieceImport, VoiceImport
 from core.locale import get_locale, t
+from services.page_drawer import DrawJob, MusicJob, OpenJob
 from tests.app_window_case import AppWindowTestCase
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.scaled_window import PAGE_TOP, SCROLLED, grab_window, hold_window, on_screen
@@ -108,13 +109,13 @@ class ScoreTestCase(AppWindowTestCase):
             time.sleep(0.005)
 
     def time_to_draw(self, path: str, wide: int) -> float:
-        """在這個行程直接畫第一頁要幾秒：三次裡最快的"""
+        """在這個行程直接畫第一頁，這個行程要算幾秒：三次裡最快的；不算主機在忙別的的時間"""
         taken = []
         for _time in range(3):
-            started = time.perf_counter()
+            started = time.process_time()
             with pymupdf.open(path) as doc:
                 doc[0].get_pixmap(matrix=pymupdf.Matrix(wide / A4[0], wide / A4[0]))
-            taken.append(time.perf_counter() - started)
+            taken.append(time.process_time() - started)
         return min(taken)
 
     def named_button(self, window: QWidget, name: str) -> QAbstractButton:
@@ -280,17 +281,32 @@ class TestCover(ScoreTestCase):
         self.wait_for_color(window, RED)
         self.core.import_piece(PieceImport("四季", "", slow, (VoiceImport("揚琴", self.pdf("揚琴.pdf", MarkedPage(BLUE))),)))
         self.wait_for(lambda: len(self.rows_of(window, "曲目")) == 2, "清單多一首")
-        one_page = self.time_to_draw(slow, 900)
-        started = time.perf_counter()
+        done = self.jobs_done(window)
         self.click_words(window, "曲目", "四季")
         self.wait_for(lambda: "8 頁" in self.words_on(window), "打開")
-        self.assertLess(time.perf_counter() - started, 3 * one_page)
         self.wait_for(lambda: self.has_grain(window), "第一頁")
-        self.assertLess(time.perf_counter() - started, 6 * one_page)
+        self.wait_for(lambda: MusicJob(done[0].path, 2) in done, "接著找第三頁")
+        first = next(index for index, job in enumerate(done) if isinstance(job, DrawJob))
+        self.assertIsInstance(done[0], OpenJob)
+        # 只先看兩頁就畫第一頁，其他六頁排在後面
+        self.assertEqual({job.page for job in done[:first] if isinstance(job, MusicJob)}, {0, 1})
         self.click_words(window, "樂器表", "揚琴")
-        started = time.perf_counter()
+        before = len(done)
         self.wait_for_color(window, BLUE)
-        self.assertLess(time.perf_counter() - started, 3 * one_page)
+        # 換走的那一刻最多一頁看到一半；還沒看的不看了，揚琴不必等
+        self.assertLessEqual(sum(isinstance(job, MusicJob) for job in done[before:]), 1)
+
+    def jobs_done(self, window: QWidget) -> list:
+        """畫譜的行程之後替看譜做好的每一件，依先後；一邊做一邊多"""
+        view, done = self.view(window), []
+        hear = view._hear
+
+        def note(job, answer):
+            """記下來，照樣交給看譜"""
+            done.append(job)
+            hear(job, answer)
+        view._hear = note  # 先後在另一個行程決定，畫面上只看得到結果；量時間的話主機一忙就不準
+        return done
 
     def has_grain(self, window: QWidget) -> bool:
         """掃描的第一頁畫出來了：紙上有灰的顆粒"""
@@ -467,7 +483,10 @@ class TestDrawing(ScoreTestCase):
     """畫譜在另一個行程做"""
 
     def test_drawing_a_heavy_scan_does_not_hold_up_the_window(self):
-        """換到很重的掃描譜：名稱與畫面立刻換掉，畫的時候主執行緒停住的時間遠短於畫一頁要的時間"""
+        """換到很重的掃描譜：名稱與畫面立刻換掉，畫的時候主執行緒停住的時間遠短於畫一頁要的時間
+
+        量的是這個行程算了多久：在這個行程裡畫的話，不管哪條執行緒畫，都會算在主執行緒停住的那一次裡。
+        """
         scans = [heavy_scan_pdf(os.path.join(self.outside, f"scan{number}.pdf")) for number in range(3)]
         window = self.window_with(self.pdf("總譜.pdf", MarkedPage(RED)), {
             "二胡": scans[0], "中胡": scans[1], "高胡": scans[2], "揚琴": self.pdf("揚琴.pdf", MarkedPage(BLUE)),
@@ -480,10 +499,10 @@ class TestDrawing(ScoreTestCase):
             self.assertNotEqual(self.top_color(window), RED)
             end = time.monotonic() + 0.6
             while time.monotonic() < end or not self.view(window).is_drawn():
-                started = time.perf_counter()
+                started = time.process_time()
                 self.app.processEvents()
                 time.sleep(0.001)
-                longest = max(longest, time.perf_counter() - started)
+                longest = max(longest, time.process_time() - started)
                 self.assertLess(time.monotonic(), end + 60, "一直沒有畫出來")
         self.assertLess(longest, self.time_to_draw(scans[0], round(self.view(window).width() * 0.9)) / 2)
         for _step in range(4):  # 一路按過去，畫面停在最後那一份

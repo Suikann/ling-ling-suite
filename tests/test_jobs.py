@@ -53,14 +53,27 @@ class TestBackgroundJobs(unittest.TestCase):
             self.assertTrue(finished.wait(PATIENCE))
 
     def test_what_is_due_first_is_done_first_and_what_is_called_off_is_not_done(self):
-        done, finished = [], threading.Event()
-        self.jobs.later(0.2, lambda: (done.append("late"), finished.set()))
-        self.jobs.later(0.05, lambda: done.append("early"))
-        cancel = self.jobs.later(0.1, lambda: done.append("called off"))
+        now, done, finished = [0], [], threading.Event()
+        jobs = BackgroundJobs(clock=lambda: now[0])
+        self.addCleanup(jobs.close, PATIENCE)
+        jobs.later(3, lambda: done.append("late"))
+        jobs.later(1, lambda: done.append("early"))
+        cancel = jobs.later(2, lambda: done.append("called off"))
         cancel()
         cancel()
+        now[0] = 10
+        jobs.later(0, finished.set)  # 排在 10，前面那幾件都比它先到時間
         self.assertTrue(finished.wait(PATIENCE))
         self.assertEqual(done, ["early", "late"])
+
+    def test_nothing_is_done_before_its_time(self):
+        now, done, finished = [0], [], threading.Event()
+        jobs = BackgroundJobs(clock=lambda: now[0])
+        self.addCleanup(jobs.close, PATIENCE)
+        jobs.later(3, lambda: done.append("later"))
+        jobs.later(0, finished.set)
+        self.assertTrue(finished.wait(PATIENCE))
+        self.assertEqual(done, [])
 
     def test_closing_wakes_what_is_waiting_and_starts_nothing_new(self):
         started, done = threading.Event(), []

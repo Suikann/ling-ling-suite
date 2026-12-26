@@ -61,8 +61,13 @@ class Jobs(Protocol):
 class BackgroundJobs:
     """真的時鐘與執行緒；執行緒第一次用到時才開，都不擋程式結束"""
 
-    def __init__(self):
-        """還沒有開始做任何事"""
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        """還沒有開始做任何事
+
+        Args:
+            clock: later 照它算時間到了沒有，秒；測試換成自己撥的
+        """
+        self._seconds = clock
         self._closed = threading.Event()
         self._queues: Dict[Lane, "queue.SimpleQueue[Action]"] = {lane: queue.SimpleQueue() for lane in Lane}
         self._threads: Dict[Lane, List[threading.Thread]] = {lane: [] for lane in Lane}
@@ -79,7 +84,7 @@ class BackgroundJobs:
 
     def later(self, seconds: float, action: Action) -> Action:
         """過 seconds 秒在計時的執行緒做；關掉之後不再做"""
-        entry = (time.monotonic() + seconds, next(self._order), action)
+        entry = (self._seconds() + seconds, next(self._order), action)
         with self._clock:
             if not self._timer and not self._closed.is_set():
                 self._timer.append(self._thread(self._keep_time))
@@ -148,8 +153,8 @@ class BackgroundJobs:
         """計時的執行緒：時間到了就做"""
         while True:
             with self._clock:
-                while not self._closed.is_set() and not (self._waiting and self._waiting[0][0] <= time.monotonic()):
-                    self._clock.wait(max(self._waiting[0][0] - time.monotonic(), 0) if self._waiting else None)
+                while not self._closed.is_set() and not (self._waiting and self._waiting[0][0] <= self._seconds()):
+                    self._clock.wait(max(self._waiting[0][0] - self._seconds(), 0) if self._waiting else None)
                 if self._closed.is_set():
                     return
                 action = heapq.heappop(self._waiting)[2]

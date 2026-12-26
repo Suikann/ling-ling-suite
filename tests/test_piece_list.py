@@ -461,11 +461,11 @@ class TestManyPieces(PieceListTestCase):
         """做一件事到畫面重畫好，最快幾秒；別的程式同時在跑，只看最快的一次"""
         spent, pieces = [], self.drawn_list(window, "曲目")
         for _time in range(times):
-            started = time.perf_counter()
+            started = time.thread_time()
             do()
             pieces.viewport().repaint()
             self.app.processEvents()
-            spent.append(time.perf_counter() - started)
+            spent.append(time.thread_time() - started)
         return min(spent)
 
     def test_the_list_follows_every_letter_within_a_tenth_of_a_second(self):
