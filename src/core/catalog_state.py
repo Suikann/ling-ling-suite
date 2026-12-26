@@ -15,7 +15,7 @@
     state = state.with_tables({sheet: batch.result(sheet) for sheet in NUMBERED_SHEETS})
     unpacked(packed(state)) == state
 """
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Collection, Dict, Iterable, List, Mapping, Sequence, Set
 
 from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS, SHEET_PARTS
@@ -29,6 +29,7 @@ Rows = Mapping[str, Mapping[str, Mapping[str, str]]]
 # 存成檔案的格式。多一欄、一張工作表或一個鍵時不必改：舊版不認得就不打開（_check_known）；原本就有的東西改了意思才加一
 FORMAT = 1
 _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY = "format", "locale", "rows", "name", "base"
+_UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY = "uploads", "folders", "sent"
 
 
 class NewerCatalog(Exception):
@@ -43,12 +44,18 @@ class CatalogState:
         locale: 欄位語言：給人看的頁、資料夾名稱照它，不隨介面語言變
         rows: 每張工作表的列；NUMBERED_SHEETS 每一張都有，每一列每一欄都有
         name: Google 上的譜庫叫什麼；只在這台電腦的、還不知道的是空字串
-        base: 上次讀到的 Google 上的內容存在哪個檔（services/local_catalog.py）；還沒讀過時是空字串
+        base: 上次同步時的樣子存在哪個檔（services/local_catalog.py）；還沒讀過 Google 時是空字串
+        uploads: 這台電腦放的、內容還沒到 Drive 的分譜 → 要放在哪個 Drive 檔；還沒要到 ID 的是空字串（core/catalog_files.py）
+        folders: 要建的資料夾 → 預先要到的 Drive ID；建好就拿掉
+        sent: 上次送出去、還不知道有沒有寫進去的（core/catalog_unsent.py 的 Outgoing.sent）；只有那幾欄
     """
     locale: str
     rows: Rows
     name: str = ""
     base: str = ""
+    uploads: Mapping[str, str] = field(default_factory=dict)
+    folders: Mapping[str, str] = field(default_factory=dict)
+    sent: Rows = field(default_factory=dict)
 
     @classmethod
     def empty(cls, locale: str) -> "CatalogState":
@@ -89,6 +96,7 @@ def packed(state: CatalogState) -> Dict[str, Any]:
     """換成可以存成 JSON 的樣子；空白的欄不寫，檔案小很多"""
     return {
         _FORMAT_KEY: FORMAT, _LOCALE_KEY: state.locale, _NAME_KEY: state.name, _BASE_KEY: state.base,
+        _UPLOADS_KEY: state.uploads, _FOLDERS_KEY: state.folders, _SENT_KEY: state.sent,
         _ROWS_KEY: {
             sheet: {row_id: {key: value for key, value in row.items() if value} for row_id, row in rows.items()}
             for sheet, rows in state.rows.items()
@@ -107,24 +115,50 @@ def unpacked(data: Any) -> CatalogState:
         raise ValueError("not a catalog")
     if data[_FORMAT_KEY] > FORMAT:
         raise NewerCatalog(f"format {data[_FORMAT_KEY]}")
-    _check_known(data, (_FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY))
+    _check_known(data, (
+        _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY, _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY,
+    ))
     locale, stored = data.get(_LOCALE_KEY), data.get(_ROWS_KEY)
     name, base = data.get(_NAME_KEY, ""), data.get(_BASE_KEY, "")
     if not all(isinstance(text, str) for text in (locale, name, base)) or not isinstance(stored, dict):
         raise ValueError("no rows")
     _check_known(stored, NUMBERED_SHEETS)
     rows = {sheet: _unpacked_rows(sheet, stored.get(sheet, {})) for sheet in NUMBERED_SHEETS}
-    return CatalogState(locale, rows, name, base)
+    sent = data.get(_SENT_KEY, {})
+    if not isinstance(sent, dict):
+        raise ValueError("unreadable sent")
+    _check_known(sent, NUMBERED_SHEETS)
+    for sheet, partial in sent.items():
+        _check_rows(sheet, partial)
+    return CatalogState(locale, rows, name, base, _texts(data, _UPLOADS_KEY), _texts(data, _FOLDERS_KEY), sent)
+
+
+def _texts(data: Mapping[str, Any], key: str) -> Dict[str, str]:
+    """值都是文字的一個對照；沒有寫的是空的"""
+    found = data.get(key, {})
+    if not isinstance(found, dict) or not all(isinstance(value, str) for value in found.values()):
+        raise ValueError(f"unreadable {key}")
+    return found
 
 
 def _unpacked_rows(sheet: str, stored: Any) -> Dict[str, Dict[str, str]]:
     """一張工作表的列，補回空白的欄"""
+    _check_rows(sheet, stored)
+    return {row_id: {key: row.get(key, "") for key in SHEET_HEADERS[sheet]} for row_id, row in stored.items()}
+
+
+def _check_rows(sheet: str, stored: Any) -> None:
+    """是不是一張工作表的列：編號 → 欄 → 文字
+
+    Raises:
+        NewerCatalog: 有不認得的欄
+        ValueError: 內容壞了
+    """
     if not isinstance(stored, dict) or not all(isinstance(row, dict) for row in stored.values()):
         raise ValueError(f"unreadable rows in {sheet}")
     if not all(isinstance(value, str) for row in stored.values() for value in row.values()):
         raise ValueError(f"unreadable values in {sheet}")
     _check_known((key for row in stored.values() for key in row), SHEET_HEADERS[sheet])
-    return {row_id: {key: row.get(key, "") for key in SHEET_HEADERS[sheet]} for row_id, row in stored.items()}
 
 
 def _check_known(names: Iterable[str], known: Collection[str]) -> None:

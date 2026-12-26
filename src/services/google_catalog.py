@@ -42,6 +42,8 @@ if TYPE_CHECKING:
 
 # 403 裡算「達到用量上限」的 reason（去掉底線、轉小寫後比對；Sheets 寫成 RATE_LIMIT_EXCEEDED）
 _USAGE_LIMIT_REASONS = {"ratelimitexceeded", "userratelimitexceeded", "quotaexceeded", "dailylimitexceeded"}
+# 403 裡雲端硬碟的空間用完了的 reason（比對法同上）
+_NO_SPACE_REASONS = {"storagequotaexceeded"}
 # HTTP 狀態碼對應的類別；403 另看 reason，其餘狀態碼為其他
 _STATUS_KINDS = {
     401: CatalogErrorKind.SIGN_IN,
@@ -519,8 +521,11 @@ def _kind_of(error: BaseException) -> CatalogErrorKind:
     import httplib2
     if isinstance(error, HttpError):
         status = error.resp.status
-        if status == 403 and _reasons(error.content) & _USAGE_LIMIT_REASONS:
+        reasons = _reasons(error.content) if status == 403 else set()
+        if reasons & _USAGE_LIMIT_REASONS:
             return CatalogErrorKind.RATE_LIMITED
+        if reasons & _NO_SPACE_REASONS:
+            return CatalogErrorKind.NO_SPACE
         return _STATUS_KINDS.get(status, CatalogErrorKind.OTHER)
     if isinstance(error, auth_exceptions.RefreshError):
         # 可重試的續期失敗是權杖端點暫時出錯，不是權杖被拒

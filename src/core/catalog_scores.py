@@ -7,7 +7,7 @@
         score.md5, score.place.title
 """
 from dataclasses import dataclass
-from typing import List, Mapping
+from typing import Dict, List, Mapping, NamedTuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_state import CatalogState, Rows
@@ -46,28 +46,64 @@ class WantedScore:
     place: ScorePlace
 
 
+def score_place(rows: Rows, part_id: str) -> ScorePlace:
+    """分譜的一列在譜庫的哪裡"""
+    pieces, part = rows[SHEET_PIECES], rows[SHEET_PARTS][part_id]
+    piece_id = rows[SHEET_EDITIONS].get(part["edition_id"], {}).get("piece_id", "")
+    piece_id = piece_id if piece_id in pieces else ""
+    title = pieces[piece_id]["title"].strip() if piece_id else ""
+    movement = rows[SHEET_MOVEMENTS].get(part["movement_id"])
+    if title and movement is not None:
+        title = movement_title(title, movement_numeral(movement["movement_number"]), movement["name"].strip())
+    return ScorePlace(piece_id, part["movement_id"], part_id, title, part["instrument_name"].strip())
+
+
 def wanted_scores(state: CatalogState) -> List[WantedScore]:
     """登記了 Drive 檔的每一份，照曲目清單的先後；清單上沒有的在最後
 
     Args:
         state: 這台電腦的譜庫
     """
-    pieces, editions, movements = (state.rows[sheet] for sheet in (SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS))
-    order = {piece_id: number for number, piece_id in enumerate(pieces)}
+    order = {piece_id: number for number, piece_id in enumerate(state.rows[SHEET_PIECES])}
     found = []
     for part_id, part in state.rows[SHEET_PARTS].items():
         file_id = part["drive_file_id"].strip()
         if not file_id:
             continue
-        piece_id = editions.get(part["edition_id"], {}).get("piece_id", "")
-        piece_id = piece_id if piece_id in pieces else ""
-        title = pieces[piece_id]["title"].strip() if piece_id else ""
-        movement = movements.get(part["movement_id"])
-        if title and movement is not None:
-            title = movement_title(title, movement_numeral(movement["movement_number"]), movement["name"].strip())
-        place = ScorePlace(piece_id, part["movement_id"], part_id, title, part["instrument_name"].strip())
-        found.append(WantedScore(file_id, part["md5"].strip(), place))
+        found.append(WantedScore(file_id, part["md5"].strip(), score_place(state.rows, part_id)))
     return sorted(found, key=lambda score: order.get(score.place.piece_id, len(order)))
+
+
+class SeenContent(NamedTuple):
+    """讀譜庫目錄時，登記的一個檔：分譜工作表寫的內容，與 Drive 上真的是什麼"""
+    sheet: str
+    drive: str
+
+
+def seen_contents(rows: Rows, contents: Mapping[str, str]) -> Dict[str, SeenContent]:
+    """每個登記的檔兩邊各是什麼內容
+
+    Args:
+        rows: 試算表上的列
+        contents: Drive 檔的 ID → MD5
+    """
+    found = {}
+    for part in rows[SHEET_PARTS].values():
+        file_id = part["drive_file_id"].strip()
+        if contents.get(file_id):
+            found[file_id] = SeenContent(part["md5"], contents[file_id])
+    return found
+
+
+def as_on_drive(rows: Rows, seen: Mapping[str, SeenContent]) -> Rows:
+    """試算表上的內容指紋換成 Drive 上真的內容；試算表上的跟讀的時候不同的，是那之後傳好才寫的，照試算表的
+
+    舊版泠靈換檔時不改分譜工作表的內容指紋，人也可能直接在 Drive 換掉檔案，所以不能只看試算表。
+    """
+    return with_contents(rows, {
+        part["drive_file_id"].strip(): content.drive for part in rows[SHEET_PARTS].values()
+        if (content := seen.get(part["drive_file_id"].strip())) is not None and content.sheet == part["md5"]
+    })
 
 
 def with_contents(rows: Rows, contents: Mapping[str, str]) -> Rows:

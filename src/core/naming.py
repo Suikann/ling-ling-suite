@@ -148,7 +148,7 @@ def name_slot(
         number, voice = SCORE_NUMBER, group.score_label
     elif 1 <= slot <= len(slots):
         position, voice = slots[slot - 1]
-        number = str(position).zfill(max(MIN_NUMBER_WIDTH, len(str(count))))
+        number = number_text(position, count)
     else:
         raise ValueError(f"第 {slot} 格超出聲部數 {len(slots)}")
     variables = _variables(group, number, voice)
@@ -162,6 +162,25 @@ def name_slot(
             folders.append(_section_folder(voice, settings.sections))
     file_name = ensure_pdf_extension(sanitize_filename(_substitute(settings.template, variables)))
     return SlotName(file_name, tuple(name for name in map(_folder_name, folders) if name))
+
+
+def file_name_of(template: str, number: str, piece_name: str, voice: str) -> str:
+    """不經群組，直接以命名格式替一份譜取檔名；空的連同旁邊的分隔符號省略
+
+    Args:
+        template: 命名格式
+        number: 序號（number_text）；不在樂器表上的為空字串
+        piece_name: 曲名
+        voice: 聲部
+    """
+    values = {"number": number, "piece_name": piece_name, "voice": voice}
+    variables = {name: values.get(var.source, "") for name, var in _VARIABLES_BY_NAME.items()}
+    return ensure_pdf_extension(sanitize_filename(_substitute(template, variables)))
+
+
+def number_text(position: int, count: int) -> str:
+    """樂器表第幾個聲部（從 1 起算）寫成的序號；count 是總共幾個"""
+    return str(position).zfill(max(MIN_NUMBER_WIDTH, len(str(count))))
 
 
 def name_group(group: Group, settings: NamingSettings, voices: Optional[Sequence[str]] = None) -> GroupNaming:

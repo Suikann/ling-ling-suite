@@ -75,6 +75,8 @@ class TestErrorKinds(unittest.TestCase):
             (http_error(403, "User Rate Limit Exceeded", reason="userRateLimitExceeded"),
              CatalogErrorKind.RATE_LIMITED),
             (http_error(403, "Quota exceeded", reason="quotaExceeded"), CatalogErrorKind.RATE_LIMITED),
+            (http_error(403, "The user's Drive storage quota has been exceeded.", reason="storageQuotaExceeded"),
+             CatalogErrorKind.NO_SPACE),
             (http_error(403, "Daily Limit Exceeded", reason="dailyLimitExceeded"), CatalogErrorKind.RATE_LIMITED),
             (http_error(500, "Internal error encountered."), CatalogErrorKind.OTHER),
             (http_error(400, "Unable to parse range: '社團設定'!A:B"), CatalogErrorKind.OTHER),

@@ -85,6 +85,8 @@ LOG_RETENTION_DAYS = 30
 # 約一百首 1 GB，所以不放會漫遊的使用者資料目錄
 LOCAL_CATALOGS_DIR = os.path.join(_get_local_data_dir(), "catalogs")
 LOCAL_ONLY_CATALOG = "local"
+# 這台電腦的代號（services/this_computer.py）
+LOCAL_DEVICE_PATH = os.path.join(_get_local_data_dir(), "device.json")
 
 # 介面語言代碼：繁體中文（預設）與英文
 LOCALE_ZH_TW = "zh_TW"
@@ -393,6 +395,8 @@ TEMPLATE_VARIABLES: List[TemplateVariable] = [
 # 序號的最少位數（分譜為 01、02…，超過 99 個聲部才用三位）與總譜的序號
 MIN_NUMBER_WIDTH = 2
 SCORE_NUMBER = "00"
+# 譜庫的譜在 Drive 上的檔名（core/catalog_files.py）
+DRIVE_NAME_FORMAT = "{序號}-{曲名}-{樂器}"
 
 
 @dataclass(frozen=True)
