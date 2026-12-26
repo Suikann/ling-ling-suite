@@ -170,12 +170,12 @@ class TestLayoutProblems(unittest.TestCase):
         self.assert_found(page, "Choice「神遊浯州醉金城」的字被截掉")
 
     def test_words_that_only_just_fit_are_a_problem(self):
-        """別的電腦的字型寬一點就截字；留了一點空間的才算放得下"""
-        for spare, fits in ((0, False), (20, True)):
+        """別的電腦的字型寬一點就截字；留了兩成空間的才算放得下"""
+        for spare, fits in ((0, False), (0.2, True)):
             with self.subTest(spare=spare):
                 button = PushButton("Import into Catalog", nothing)
                 page = self.show(button)
-                button.setFixedWidth(button.sizeHint().width() + spare)
+                button.setFixedWidth(round(button.sizeHint().width() * (1 + spare)))
                 found = layout_problems(page, (900,))
                 self.assertEqual(found == [], fits, found)
                 self.assertTrue(all("Import into Catalog" in one and one.endswith("（寬字型）") for one in found), found)
