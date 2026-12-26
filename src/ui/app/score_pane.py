@@ -6,15 +6,14 @@
 （例如還沒下載）、打不開。
 """
 from typing import Any, Callable, Optional, Tuple
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QSizePolicy, QStackedWidget, QWidget
+from PySide6.QtWidgets import QSizePolicy, QStackedWidget, QWidget
 from core.catalog_view import VoiceEntry
 from core.constants import CompressionProblem
 from core.locale import Phrase, phrase
 from services.page_drawer import PageDrawer
 from services.pdf_service import PdfDefect
 from ui.app import look
-from ui.app.parts import PushButton, ShortText, Text, Words, band, beside, column, panel, row
+from ui.app.parts import EmptyPlace, PushButton, ShortText, Text, Words, band, beside, column
 from ui.app.score_view import ScoreView
 from ui.app.voice_list import voice_words
 
@@ -39,12 +38,10 @@ class ScorePane(QWidget):
         self._view = ScoreView(phrase("score.view"), drawer)
         self._view.opened.connect(lambda count: self._pages.set_words(phrase("score.pages", count=count)))
         self._view.failed.connect(self._tell_unreadable)
-        self._reason = _Reason()
+        self._reason = EmptyPlace()
         self._body = QStackedWidget()
         self._body.addWidget(self._view)
-        middle = row(None, self._reason, None)
-        middle.setAlignment(self._reason, Qt.AlignVCenter)
-        self._body.addWidget(panel("canvas", middle))
+        self._body.addWidget(self._reason)
         whole = column()
         whole.addWidget(band(self._name, self._pages, None, self._fold, ground="base"))
         whole.addWidget(self._body, 1)
@@ -95,39 +92,5 @@ class ScorePane(QWidget):
             reason: 為什麼；說不出來時為空字串
             framed: 加虛線框：缺譜的位置
         """
-        self._reason.write(title, reason, framed)
+        self._reason.write(title, reason, "missing" if framed else "")
         self._body.setCurrentIndex(1)
-
-
-class _Reason(QFrame):
-    """譜的位置正中間寫的：怎麼了，與為什麼"""
-
-    def __init__(self):
-        """一開始是空的"""
-        super().__init__()
-        self._title, self._why = Text("", "strong"), Text("", "muted")
-        lines = column(look.GAP, (look.PAD,) * 4)
-        lines.addStretch(1)
-        for line in (self._title, self._why):
-            line.setAlignment(Qt.AlignCenter)
-            line.setWordWrap(True)
-            lines.addWidget(line)
-        lines.addStretch(1)
-        self.setLayout(lines)
-        self.setFixedWidth(look.GAP_BOX_WIDTH)
-        self.setMinimumHeight(look.GAP_BOX_HEIGHT)
-
-    def write(self, title: Words, why: Words, framed: bool):
-        """寫上去
-
-        Args:
-            title: 怎麼了
-            why: 為什麼；沒有時為空字串
-            framed: 加虛線框
-        """
-        self._title.set_words(title)
-        self._why.set_words(why)
-        self._why.setVisible(bool(self._why.text()))
-        self.setProperty("ground", "gap" if framed else "")
-        self.style().unpolish(self)
-        self.style().polish(self)

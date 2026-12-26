@@ -21,7 +21,7 @@ from PySide6.QtCore import QPoint, QRect, QRectF, Qt
 from PySide6.QtGui import QFont, QFontMetricsF
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QComboBox, QGridLayout, QLabel, QLayout,
+    QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QComboBox, QFrame, QGridLayout, QLabel, QLayout,
     QLineEdit, QScrollArea, QSplitter, QStackedWidget, QStyle, QStyleOptionComboBox, QStyleOptionFrame, QVBoxLayout, QWidget,
 )
 
@@ -122,10 +122,11 @@ def out_of_keyboard_reach(window: QWidget) -> List[str]:
 
 def _measure(page: QWidget) -> List[str]:
     """現在這個寬度下的問題"""
-    blocks = [_Block(widget, _box(widget, page)) for widget in _leaves(page)]
+    leaves = list(_leaves(page))
+    blocks = [_Block(widget, _box(widget, page)) for widget in leaves]
     return [
-        *_cut_off(blocks), *_spilling(blocks, page), *_overlapping(blocks), *_uneven_buttons(blocks), *_ragged(page),
-        *_inside_lists(blocks),
+        *_cut_off(blocks), *_spilling([*leaves, *_painted(page)], page), *_overlapping(blocks), *_uneven_buttons(blocks),
+        *_ragged(page), *_inside_lists(blocks),
     ]
 
 
@@ -170,7 +171,7 @@ def _box(widget: QWidget, page: QWidget) -> QRect:
 def _name(widget: QWidget) -> str:
     """認得出是哪一個元件"""
     words = widget.currentText() if isinstance(widget, QComboBox) else getattr(widget, "text", lambda: "")()
-    return f"{type(widget).__name__}「{words or widget.accessibleName() or widget.objectName()}」"
+    return f"{type(widget).__name__}「{words or widget.accessibleName() or widget.objectName() or widget.property('ground')}」"
 
 
 # --- 截字、超出、重疊 ---
@@ -203,9 +204,14 @@ def _cut_off(blocks: Sequence[_Block]) -> Iterator[str]:
             yield f"{_name(widget)}的字被截掉，少 {lacking}"
 
 
-def _spilling(blocks: Sequence[_Block], page: QWidget) -> Iterator[str]:
+def _painted(page: QWidget) -> List[QWidget]:
+    """看得到底色或框的每一塊；字放得下，框還是可能被切掉"""
+    return [frame for frame in page.findChildren(QFrame) if frame.property("ground") and frame.isVisible()]
+
+
+def _spilling(widgets: Iterable[QWidget], page: QWidget) -> Iterator[str]:
     """超出外面那一塊、因此看不到一部分的；可以捲動的方向不算"""
-    for widget, _place in blocks:
+    for widget in widgets:
         inside, outer = widget, widget.parentWidget()
         while inside is not page and outer is not None:
             place, scrolling = _box(widget, outer), isinstance(outer.parentWidget(), QAbstractScrollArea)

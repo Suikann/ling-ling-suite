@@ -10,7 +10,7 @@
 
 樣式表認的屬性：
     ground  底色：rail、list（整欄的清單）、side（底下有一條線的一排）、base、canvas、notice、urgent、card、toast、
-            landing（檔案拖進來時蓋上的）、plate（它中間那句話的底）、gap（缺譜的位置，虛線框）、
+            landing（檔案拖進來時蓋上的）、plate（它中間那句話的底）、missing（缺譜的位置，虛線框）、
             zoom（看譜右下角的放大縮小）
     role    文字：title、strong、muted、caption、warn
     kind    按鈕：plain、main、danger、rail、toast、zoom
@@ -102,8 +102,9 @@ SHADOW_SPREAD, SHADOW_DROP = 8, 3
 # 右下角的放大縮小：按鈕的寬（比例那顆固定，數字變長兩邊也不動）、四周與之間留多少、圓角
 ZOOM_WIDTH, ZOOM_VALUE_WIDTH = 35, 56
 ZOOM_PAD, ZOOM_GAP, ZOOM_RADIUS = 4, 2, 9
-# 譜的位置正中間寫為什麼沒有譜：多寬、至少多高，缺譜時虛線框的圓角
-GAP_BOX_WIDTH, GAP_BOX_HEIGHT, GAP_BOX_RADIUS = 300, 140, 5
+# 一塊地方空著時，正中間寫為什麼的那一塊：放得下時多寬、至少多高；缺譜時虛線框的圓角
+EMPTY_WIDTH, EMPTY_HEIGHT = 300, 140
+MISSING_RADIUS = 5
 # 上方一條提示的高度；下方那句話離視窗底多遠
 NOTICE_HEIGHT = 46
 TOAST_BOTTOM = 52
@@ -218,7 +219,7 @@ def stylesheet(c: Colors) -> str:
 
     [ground="landing"] {{ background: {c.landing}; border: 2px dashed {c.accent}; border-radius: {LANDING_RADIUS}px; }}
     [ground="plate"] {{ background: {c.base}; border-radius: {CARD_RADIUS}px; }}
-    [ground="gap"] {{ border: 2px dashed {c.muted}; border-radius: {GAP_BOX_RADIUS}px; }}
+    [ground="missing"] {{ border: 2px dashed {c.muted}; border-radius: {MISSING_RADIUS}px; }}
     [ground="zoom"] {{ background: {c.button}; border-radius: {ZOOM_RADIUS}px; }}
 
     QLabel {{ background: transparent; }}

@@ -504,6 +504,60 @@ class Card(QFrame):
         self._lines.addWidget(control, line, 1)
 
 
+class _Middle(QFrame):
+    """EmptyPlace 正中間那一塊：放得下時 look.EMPTY_WIDTH 寬，放不下時跟著縮，字自己換行"""
+
+    def __init__(self):
+        """至少 look.EMPTY_HEIGHT 高"""
+        super().__init__()
+        self.setMinimumHeight(look.EMPTY_HEIGHT)
+
+    def sizeHint(self) -> QSize:
+        """放得下時多大"""
+        return QSize(look.EMPTY_WIDTH, super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:
+        """可以縮得比一行字窄"""
+        return QSize(0, super().minimumSizeHint().height())
+
+
+class EmptyPlace(QFrame):
+    """一塊地方沒有東西可看時，正中間寫怎麼了、為什麼"""
+
+    def __init__(self):
+        """一開始是空的"""
+        super().__init__()
+        self.setProperty("ground", "canvas")
+        self._title, self._why = Text("", "strong"), Text("", "muted")
+        lines = column(look.GAP, (look.PAD,) * 4)
+        lines.addStretch(1)
+        for text in (self._title, self._why):
+            text.setAlignment(Qt.AlignCenter)
+            text.setWordWrap(True)
+            lines.addWidget(text)
+        lines.addStretch(1)
+        self._middle = _Middle()
+        self._middle.setLayout(lines)
+        whole = row(None, self._middle, None, margin=look.PAD)
+        whole.setAlignment(self._middle, Qt.AlignVCenter)
+        self.setLayout(whole)
+
+    def write(self, title: Words, why: Words = "", ground: str = ""):
+        """寫上去
+
+        Args:
+            title: 怎麼了
+            why: 為什麼；沒有時為空字串
+            ground: 那一塊的樣子（樣式表的 ground），例如缺譜的虛線框 missing；沒有時為空字串
+        """
+        self._title.set_words(title)
+        self._why.set_words(why)
+        self._why.setVisible(bool(self._why.text()))
+        self._middle.setProperty("ground", ground)
+        self._middle.style().unpolish(self._middle)
+        self._middle.style().polish(self._middle)
+
+
 class Page(QWidget):
     """只有一欄的一頁：上面是標題列，下面的內容由上到下排，太長時捲動"""
 

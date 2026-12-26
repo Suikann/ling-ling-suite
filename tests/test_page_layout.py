@@ -260,6 +260,18 @@ class TestLayoutProblems(unittest.TestCase):
         inside.addWidget(wide)
         self.assert_found(self.show(holder), "超出")
 
+    def test_a_painted_box_that_sticks_out_even_when_its_words_fit(self):
+        """有底色或框的一塊超出去時看得出來，不管裡面的字放不放得下"""
+        inside = row(Text("缺總譜"), None)
+        box = panel("missing", inside)
+        box.setFixedWidth(500)
+        holder = QWidget()
+        holder.setFixedWidth(200)
+        around = QVBoxLayout(holder)
+        around.setSizeConstraint(QVBoxLayout.SetNoConstraint)
+        around.addWidget(box)
+        self.assert_found(self.show(holder), "超出")
+
     def test_a_page_that_cannot_shrink_to_the_narrowest_width(self):
         stiff = QWidget()
         stiff.setFixedWidth(1000)

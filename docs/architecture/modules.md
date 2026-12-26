@@ -78,7 +78,7 @@
 | 樂章的編號（「4」「IV」「四」都寫成「Ⅳ」）與「春天 Ⅳ 水鄉綠野」的寫法（新視窗） | `core/movement_names.py` 的 `movement_numeral`、`movement_title`；聲部名稱結尾的編號是另一回事，見 `core/voice_names.py` |
 | 從檔名猜曲名、總譜與聲部（新視窗的匯入） | `core/import_guess.py` 的 `guess`；舊畫面用 `core/template_engine.py` |
 | 新視窗（#155，`ui/app/`）的外觀：顏色、對齊線、字級、按鈕種類與尺寸 | `ui/app/look.py`；現在用哪一組顏色全程式一份，`dress` 換上、`colors()` 讀。圖示在 `ui/app/icons.py`，照現在的顏色上色。規則見 [CODING_STANDARDS.md](../../CODING_STANDARDS.md) 的「介面」 |
-| 新視窗的文字、按鈕、欄位、選單、開關、卡片、標題列與一整頁 | `ui/app/parts.py`：換語言、換外觀與 Enter 都由元件自己處理，按鈕放不下時以 `show_icon` 只留字；幾件事寫成一行用 `beside`，在一個地方打開選單用 `open_menu` |
+| 新視窗的文字、按鈕、欄位、選單、開關、卡片、標題列與一整頁 | `ui/app/parts.py`：換語言、換外觀與 Enter 都由元件自己處理，按鈕放不下時以 `show_icon` 只留字；幾件事寫成一行用 `beside`，在一個地方打開選單用 `open_menu`，一塊地方沒有東西可看時以 `EmptyPlace` 寫怎麼了、為什麼 |
 | 新視窗自己畫的清單：選到、滑過、鍵盤走到哪裡，每一列的字 | `ui/app/rows.py` 的 `DrawnList` 與 `RowPainter`；編號方塊是 `badge`，「缺」這種標記是 `pill`，列上的按鈕是 `button` |
 | 新視窗左邊的清單那一欄：收起、打開、每一欄多寬 | `ui/app/side_list.py` 的 `SideList`：曲目清單（`ui/app/piece_list.py`）用它，演出的場次清單也用它；那一頁在 `resizeEvent` 呼叫 `fit`，緊鄰清單的以 `beside` 包起來 |
 | 檔案拖進新視窗 | `ui/app/landing.py` 的 `Landing`，由主視窗建立，整個視窗都接、一律當成複製；其他元件不接（`Field` 關掉了，`tests/test_library_window.py` 會查） |
