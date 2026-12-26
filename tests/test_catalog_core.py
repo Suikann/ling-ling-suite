@@ -295,6 +295,7 @@ class TestMovements(CoreTestCase):
             ("Ⅰ", "春之晨"), ("Ⅱ", "夏之夜——太平山下不夜城"), ("", "秋之歌"),
         ])
         self.assertEqual((seasons.composer, seasons.composer_full, seasons.missing), ("彭", "彭修文", 3))
+        self.assertEqual([each.missing for each in seasons.movements], [1, 2, 0])
 
     def test_opening_a_movement_shows_its_own_sheet(self):
         piece = self.view.pieces[1]

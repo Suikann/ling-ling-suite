@@ -13,9 +13,9 @@ from core.piece_search import PieceOrder, PieceSearch
 
 
 def piece(title: str, composer: str = "", missing: int = 0, movements: tuple = (), composer_full: str = "") -> PieceEntry:
-    """清單的一首；編號就是曲名加作曲家"""
+    """清單的一首；編號就是曲名加作曲家，樂章寫成（編號，名稱）或（編號，名稱，缺幾份）"""
     return PieceEntry(title + composer, title, composer, missing, composer_full or composer, tuple(
-        MovementEntry(f"{composer}{number}", number, name) for number, name in movements
+        MovementEntry(f"{composer}{number}", number, name, *lacking) for number, name, *lacking in movements
     ))
 
 
@@ -58,7 +58,31 @@ class TestFound(unittest.TestCase):
             with self.subTest(words=words):
                 self.assertEqual(self.found(words)[0], "四季 Ⅱ 夏之夜——太平山下不夜城／彭修文")
         self.assertEqual(self.found("盧亮輝 春"), ["四季 Ⅰ 春／盧亮輝"])
-        self.assertEqual(self.found("春天 iv"), ["春天 Ⅳ 水鄉綠野／顧冠仁"])
+
+    def test_the_number_of_a_movement_has_to_be_the_whole_number(self):
+        for words in ("四季 Ⅱ", "四季 2", "四季第二樂章", "II 四季"):
+            with self.subTest(words=words):
+                self.assertEqual(self.found(words), ["四季 Ⅱ 夏之夜——太平山下不夜城／彭修文", "四季 Ⅱ 夏／盧亮輝"])
+        for words in ("春天 4", "春天第四樂章", "春天 iv", "春天 Ⅳ", "春天四", "水鄉綠野 4", "4 顧冠仁"):
+            with self.subTest(words=words):
+                self.assertEqual(self.found(words), ["春天 Ⅳ 水鄉綠野／顧冠仁"])
+        self.assertEqual(self.found("春天 Ⅱ"), [], "春天沒有第二樂章")
+
+    def test_a_number_alone_does_not_list_a_movement_of_every_piece(self):
+        for words in ("Ⅳ", "4", "第四樂章", "Ⅰ 2"):
+            with self.subTest(words=words):
+                self.assertEqual(self.found(words), [])
+        self.assertEqual(self.found("i"), ["The Planets Ⅳ Jupiter／霍爾斯特"], "名稱裡有的才算")
+        self.assertEqual(self.found("v"), ["The Planets／霍爾斯特"], "Gustav 裡有")
+
+    def test_a_movement_named_in_the_number_column_is_found_like_a_name(self):
+        search = PieceSearch((piece("流水操", "彭修文", 0, (("尾聲", ""),)),))
+        self.assertEqual([one.title for one in search.found("尾聲")], ["流水操 尾聲"])
+
+    def test_two_ways_of_writing_taiwan_are_the_same(self):
+        search = PieceSearch((piece("臺灣追想曲", "蘇文慶"), piece("台灣民謠")))
+        for words in ("台灣", "臺灣"):
+            self.assertEqual([one.title for one in search.found(words)], ["台灣民謠", "臺灣追想曲"], "排序還是照各自的筆畫")
 
     def test_every_movement_that_fits_is_listed(self):
         self.assertEqual(self.found("十二月夜"), ["十二月 Ⅵ 六月——白沙之夜／彭修文", "十二月 Ⅺ 冬月——風雪夜歸人／彭修文"])
@@ -122,6 +146,13 @@ class TestOrder(unittest.TestCase):
             "The Planets", "幻想曲《秦・兵馬俑》", "四季",
         ])
         self.assertEqual([one.piece.composer for one in PieceSearch(PIECES).found("四季", only_missing=True)], ["彭修文"])
+
+    def test_a_movement_is_missing_only_its_own_scores(self):
+        search = PieceSearch((piece("四季", "彭修文", 3, (("Ⅰ", "春之晨", 0), ("Ⅱ", "夏之夜", 1), ("Ⅲ", "秋之夜", 2))),))
+        self.assertEqual([(one.title, one.missing) for one in search.found("夜")], [("四季 Ⅱ 夏之夜", 1), ("四季 Ⅲ 秋之夜", 2)])
+        self.assertEqual([one.missing for one in search.found("四季")], [3])
+        self.assertEqual(search.found("春之晨", only_missing=True), [])
+        self.assertEqual([one.title for one in search.found("之", only_missing=True)], ["四季 Ⅱ 夏之夜", "四季 Ⅲ 秋之夜"])
 
 
 if __name__ == "__main__":

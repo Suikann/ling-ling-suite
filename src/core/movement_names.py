@@ -25,6 +25,11 @@ def movement_numeral(words: str) -> str:
     return _NUMBERS.get(plain, words.strip())
 
 
+def is_movement_numeral(number: str) -> bool:
+    """這個編號是數字（Ⅰ 到 Ⅻ，或更後面寫成阿拉伯數字的），不是「尾聲」這種寫在編號欄的名稱"""
+    return number in tuple(_NUMERALS) or number.isdecimal()
+
+
 def movement_title(piece_title: str, number: str, name: str) -> str:
     """單獨指一個樂章時的寫法；編號或名稱空白的略過
 
