@@ -42,7 +42,7 @@ class ScoreUpload:
         movement_folder: 樂章的子資料夾叫什麼；整首的是空字串
         place: 在譜庫的哪裡
         is_registered: 換的是已經登記在分譜的檔，不是新的
-        replaces: 換掉的是哪個內容，Drive 上不是它時就是別處也換過了；新的，或還沒送到試算表的是空字串
+        replaces: Drive 上原本該是哪個內容：上次同步時的，與這台電腦放過的；都不是時就是別處也換過了。新的，或還沒送到試算表的是空的
     """
     file_id: str
     md5: str
@@ -52,12 +52,17 @@ class ScoreUpload:
     movement_folder: str
     place: ScorePlace
     is_registered: bool = False
-    replaces: str = ""
+    replaces: Tuple[str, ...] = ()
 
     @property
     def key(self) -> Tuple[str, str]:
         """哪一份的哪個內容：換了內容就是另一份要傳的"""
         return self.place.part_id, self.md5
+
+
+def folder_keys(edition_id: str) -> Tuple[str, str]:
+    """建一個版本的資料夾要用的兩個 ID 在 CatalogState.folders 的鍵：它自己的，與有好幾個版本時的曲目資料夾"""
+    return edition_id, f"piece/{edition_id}"
 
 
 def marked(uploads: Mapping[str, str], before: Rows, after: Rows) -> Dict[str, str]:
@@ -94,6 +99,15 @@ def still_wanted(uploads: Mapping[str, str], rows: Rows, base: Optional[Rows]) -
     return {part_id: file_id for part_id, file_id in uploads.items() if is_wanted(part_id)}
 
 
+def still_put(put: Mapping[str, Sequence[str]], rows: Rows, base: Optional[Rows]) -> Dict[str, Sequence[str]]:
+    """CatalogState.put 拿掉不必再記的：內容已經跟 Google 上的一樣，或分譜不在了"""
+    known = base[SHEET_PARTS] if base is not None else {}
+    return {
+        part_id: contents for part_id, contents in put.items()
+        if part_id in rows[SHEET_PARTS] and part_id in known and rows[SHEET_PARTS][part_id]["md5"] != known[part_id]["md5"]
+    }
+
+
 def unmarked_parts(state: CatalogState, base: Optional[Rows]) -> Dict[str, str]:
     """這台電腦放的、卻沒有記下要傳的：以前的版本存的譜庫沒有這份紀錄。沒送到 Google 過的列一定是這台電腦加的"""
     known = base[SHEET_PARTS] if base is not None else {}
@@ -112,7 +126,8 @@ def wanted_uploads(state: CatalogState, base: Optional[Rows], conflicts: Sequenc
         conflicts: 兩邊改到同一格的
     """
     unsettled = {
-        row_id for conflict in conflicts if conflict.sheet == SHEET_PARTS and "md5" in conflict.keys for row_id in conflict.row_ids
+        row_id for conflict in conflicts if conflict.sheet == SHEET_PARTS and "md5" in conflict.keys
+        for row_id in conflict.row_ids
     }
     wanted = [part_id for part_id in state.uploads if part_id not in unsettled and part_id in state.rows[SHEET_PARTS]]
     names = _names(state, wanted)
@@ -121,11 +136,13 @@ def wanted_uploads(state: CatalogState, base: Optional[Rows], conflicts: Sequenc
         part = state.rows[SHEET_PARTS][part_id]
         there = base[SHEET_PARTS].get(part_id) if base is not None else None
         movement = state.rows[SHEET_MOVEMENTS].get(part["movement_id"])
+        is_registered = bool(part["drive_file_id"])
+        is_same_file = is_registered and there is not None and there["drive_file_id"] == part["drive_file_id"]
         found.append(ScoreUpload(
             state.uploads[part_id], part["md5"], names[part_id], part["edition_id"],
             state.rows[SHEET_EDITIONS][part["edition_id"]]["drive_folder_id"],
-            movement_folder_name(_movement(movement)) if movement else "", score_place(state.rows, part_id), bool(part["drive_file_id"]),
-            there["md5"] if there and there["drive_file_id"] and there["drive_file_id"] == part["drive_file_id"] else "",
+            movement_folder_name(_movement(movement)) if movement else "", score_place(state.rows, part_id), is_registered,
+            (there["md5"], *state.put.get(part_id, ())) if is_same_file else (),
         ))
     return found
 
@@ -133,13 +150,15 @@ def wanted_uploads(state: CatalogState, base: Optional[Rows], conflicts: Sequenc
 def _names(state: CatalogState, wanted: Sequence[str]) -> Dict[str, str]:
     """這幾份譜的檔名"""
     parts = state.rows[SHEET_PARTS]
-    places: Dict[Tuple[str, str], List[Tuple[int, Part]]] = {(parts[each]["edition_id"], parts[each]["movement_id"]): [] for each in wanted}
-    if places:
-        for row in parts.values():
-            if (row["edition_id"], row["movement_id"]) in places:
-                places[(row["edition_id"], row["movement_id"])].append((0, Part(
-                    id=row["id"], instrument_name=row["instrument_name"], sort_order=row["sort_order"], is_score=row["is_score"],
-                )))
+    places: Dict[Tuple[str, str], List[Tuple[int, Part]]] = {
+        (parts[part_id]["edition_id"], parts[part_id]["movement_id"]): [] for part_id in wanted
+    }
+    for row in parts.values() if places else ():
+        place = places.get((row["edition_id"], row["movement_id"]))
+        if place is not None:
+            place.append((0, Part(
+                id=row["id"], instrument_name=row["instrument_name"], sort_order=row["sort_order"], is_score=row["is_score"],
+            )))
     numbers = {}
     for rows in places.values():
         voices = named_parts(rows)

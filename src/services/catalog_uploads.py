@@ -17,7 +17,7 @@ from typing import Callable, Dict, List, Mapping, Optional, Protocol, Sequence, 
 
 from core.catalog_constants import SHEET_EDITIONS
 from core.catalog_errors import CatalogErrorKind, as_catalog_error
-from core.catalog_files import ScoreUpload
+from core.catalog_files import ScoreUpload, folder_keys
 from core.catalog_models import DriveFile
 from core.catalog_state import CatalogState
 from core.catalog_status import LackingScore, Why
@@ -34,9 +34,8 @@ _WHY = {
     CatalogErrorKind.NOT_FOUND: Why.NO_FOLDER, CatalogErrorKind.NO_PERMISSION: Why.NO_PERMISSION,
     CatalogErrorKind.NO_SPACE: Why.NO_SPACE,
 }
-# 要建的資料夾在 CatalogState.folders 的鍵：「樂譜」、版本的（版本的編號），與有好幾個版本時的曲目資料夾
+# 「樂譜」要用的 ID 在 CatalogState.folders 的鍵；版本的是 core/catalog_files.py 的 folder_keys
 _SCORES = "scores"
-_PIECE_OF = "piece/{}"
 
 
 class UploadKeeper(Protocol):
@@ -51,6 +50,9 @@ class UploadKeeper(Protocol):
 
     def folder_made(self, edition_id: str, folder_id: str, is_current: Callable[[], bool]) -> None:
         """版本的資料夾建好了"""
+
+    def putting(self, upload: ScoreUpload, is_current: Callable[[], bool]) -> None:
+        """要換掉登記過的檔的內容了：先記下，回應沒收到、又換了一次時才認得出 Drive 上的是自己放的"""
 
     def uploaded(self, upload: ScoreUpload, file: DriveFile, is_current: Callable[[], bool]) -> None:
         """一份的內容到了 Drive"""
@@ -94,7 +96,8 @@ class ScoreUploads:
         """傳不上去的"""
         with self._lock:
             return tuple(
-                LackingScore(each.place, self._failed[each.key], is_upload=True) for each in self._wanted if each.key in self._failed
+                LackingScore(each.place, self._failed[each.key], is_upload=True)
+                for each in self._wanted if each.key in self._failed
             )
 
     # --- 開始、接著做（services/google_link.py 的 Member）---
@@ -179,7 +182,7 @@ class ScoreUploads:
         folders = [
             key for key in dict.fromkeys((
                 *((_SCORES,) if without_folder else ()),
-                *(key for edition_id in without_folder for key in (edition_id, _PIECE_OF.format(edition_id))),
+                *(key for edition_id in without_folder for key in folder_keys(edition_id)),
             )) if key not in state.folders
         ]
         subfolders = [
@@ -198,9 +201,9 @@ class ScoreUploads:
         if state.rows[SHEET_EDITIONS].get(edition_id, {"drive_folder_id": "gone"})["drive_folder_id"]:
             return  # 已經不在譜庫，或別台電腦建好了
         self._scores = self._scores or service.scores_home(state.folders[_SCORES])
+        own, piece = (state.folders[key] for key in folder_keys(edition_id))
         folder_id = service.place_edition(
-            self._scores, edition_id, state.tables(), state.locale,
-            EditionFolderIds(piece=state.folders[_PIECE_OF.format(edition_id)], edition=state.folders[edition_id]),
+            self._scores, edition_id, state.tables(), state.locale, EditionFolderIds(piece=piece, edition=own),
         )
         self._keeper.folder_made(edition_id, folder_id, lambda: self._link.is_current(turn))
 
@@ -267,12 +270,14 @@ class ScoreUploads:
                 file = service.drive_file(upload.file_id)
                 if file is None or file.trashed:
                     raise _NotSent(Why.GONE)
-                if file.md5 not in (upload.md5, upload.replaces) and upload.replaces:
+                if upload.replaces and file.md5 not in (upload.md5, *upload.replaces):
                     raise _NotSent(Why.CHANGED)
                 name, folder_id = file.name, next(iter(file.parents), "")
             else:
                 file, name = service.upload_file(upload.file_id, upload.name, folder_id, content), upload.name
             if file.md5 != upload.md5:
+                if upload.is_registered:
+                    self._keeper.putting(upload, lambda: self._link.is_current(turn))
                 file = service.update_file(file, content, name, folder_id)
         if file.md5 != upload.md5:
             raise _NotSent(Why.NO_ANSWER)

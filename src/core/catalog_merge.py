@@ -135,7 +135,8 @@ def with_shared_composers(base: Rows, local: Rows, remote: Rows) -> Rows:
     Returns:
         換好的這台電腦的內容；沒有要換的時就是 local
     """
-    new = [row for row_id, row in local[SHEET_COMPOSERS].items() if row_id not in base[SHEET_COMPOSERS] and row_id not in remote[SHEET_COMPOSERS]]
+    sent = {*base[SHEET_COMPOSERS], *remote[SHEET_COMPOSERS]}
+    new = [row for row_id, row in local[SHEET_COMPOSERS].items() if row_id not in sent]
     if not new:
         return local
     known = [Composer(row_id, row["name"], row["name_short"]) for row_id, row in remote[SHEET_COMPOSERS].items()]
@@ -149,7 +150,10 @@ def with_shared_composers(base: Rows, local: Rows, remote: Rows) -> Rows:
         return local
     return {
         **local,
-        SHEET_COMPOSERS: {row_id: row for row_id, row in local[SHEET_COMPOSERS].items() if row_id not in same},
+        SHEET_COMPOSERS: {
+            **{row_id: row for row_id, row in local[SHEET_COMPOSERS].items() if row_id not in same},
+            **{row_id: remote[SHEET_COMPOSERS][row_id] for row_id in same.values()},
+        },
         SHEET_PIECES: {
             row_id: {**row, "composer_id": same[row["composer_id"]]} if row["composer_id"] in same else row
             for row_id, row in local[SHEET_PIECES].items()

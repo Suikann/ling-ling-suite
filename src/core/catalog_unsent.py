@@ -71,7 +71,9 @@ def outgoing(both: Merged, remote: Rows, held: AbstractSet[str] = frozenset()) -
             if row is there or row == there or (sheet, row_id, "") in unsettled:
                 continue
             if there is None:
-                added.setdefault(sheet, {})[row_id] = row
+                # 登記的檔裡還是舊的內容：先寫成還沒上傳的，換好再登記
+                is_held = sheet == SHEET_PARTS and row_id in held
+                added.setdefault(sheet, {})[row_id] = {**row, "drive_file_id": "", "file_name": ""} if is_held else row
                 continue
             skipped = REGISTER if sheet == SHEET_PARTS and row_id in held else ()
             changed = {

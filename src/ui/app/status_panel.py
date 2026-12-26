@@ -84,7 +84,9 @@ def about(status: CatalogStatus, on_google: bool = True) -> Phrase:
         return phrase("status.offline.remaining", count=status.remaining)
     if status.kind is StatusKind.INCOMPLETE:
         failed = _not_sent(status)
-        return phrase("status.not_sent.about", count=failed) if failed else phrase("status.incomplete.about", count=len(status.lacking))
+        if failed:
+            return phrase("status.not_sent.about", count=failed)
+        return phrase("status.incomplete.about", count=len(status.lacking))
     return {
         StatusKind.EXPIRED: phrase("status.expired.about"), StatusKind.UNCHOSEN: phrase("status.unchosen.about"),
         StatusKind.OFFLINE: phrase("status.offline.about"), StatusKind.FULL: phrase("status.full.about"),

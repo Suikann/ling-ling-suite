@@ -165,6 +165,65 @@ class TestTwoComputersAtRandom(unittest.TestCase):
         self.assertEqual(rows, [pieces(google)] * 2)
         self.assertEqual({(row_id, key): rows[0][row_id][key] for row_id, key in expected}, expected)
 
+    def test_nothing_is_written_over_a_value_this_computer_has_not_seen(self):
+        for seed in range(400):
+            with self.subTest(seed=seed):
+                self.run_over_each_other(random.Random(seed))
+
+    def run_over_each_other(self, chance: random.Random):
+        """兩台改同樣的幾列：改一格、加一列、刪一列、重排；寫下去的每一格，寫之前 Google 上的都是這台電腦看過的"""
+        voices = {name: {"edition_id": "e1", "instrument_name": name, "sort_order": str(number)} for number, name in enumerate("甲乙丙丁", 1)}
+        google = content(SHEET_PARTS, **voices)
+        computers = [{"base": google, "rows": google, "sent": {}} for _ in range(2)]
+        names = itertools.count()
+
+        def change(each: dict):
+            """一台電腦上做一件事"""
+            rows = dict(each["rows"][SHEET_PARTS])
+            kind = chance.choice(("cell", "cell", "add", "remove", "move"))
+            if kind == "add" or not rows:
+                name = f"新{next(names)}"
+                rows[name] = {**content(SHEET_PARTS, x={})[SHEET_PARTS]["x"], "id": name, "edition_id": "e1", "sort_order": str(len(rows) + 1)}
+            elif kind == "cell":
+                row_id = chance.choice(list(rows))
+                rows[row_id] = {**rows[row_id], chance.choice(("notes", "status", "headcount_min")): f"字{next(names)}"}
+            elif kind == "remove":
+                del rows[chance.choice(list(rows))]
+            else:
+                order = list(rows)
+                chance.shuffle(order)
+                rows = {row_id: {**row, "sort_order": str(order.index(row_id) + 1)} for row_id, row in rows.items()}
+            each["rows"] = {**each["rows"], SHEET_PARTS: rows}
+
+        def send(each: dict, answers: bool):
+            """一台電腦送一次；沒有人在改的話，送完就沒有剩的"""
+            nonlocal google
+            base = acknowledged(each["base"], each["sent"], google)
+            before, both = each["rows"], merged(base, each["rows"], google)
+            out = outgoing(both, google)
+            for row_id, cells in out.cells.get(SHEET_PARTS, {}).items():
+                for key in set(cells) - {"sort_order"}:
+                    self.assertEqual(google[SHEET_PARTS][row_id][key], base[SHEET_PARTS][row_id][key])
+            for row_id in out.removed.get(SHEET_PARTS, ()):
+                theirs, seen = google[SHEET_PARTS][row_id], base[SHEET_PARTS][row_id]
+                self.assertEqual({**theirs, "sort_order": ""}, {**seen, "sort_order": ""})
+            google = written(google, out)
+            if chance.random() < 0.3:
+                change(each)
+            if not answers:
+                each.update(base=base, sent=out.sent)
+                return
+            done = settled(before, each["rows"], both, out, base)
+            if each["rows"] is before:
+                self.assertEqual(unsent_places(done.base, done.rows, done.conflicts), set())
+            each.update(base=done.base, rows=done.rows, sent={})
+        for _step in range(14):
+            each = chance.choice(computers)
+            if chance.random() < 0.5:
+                change(each)
+            else:
+                send(each, answers=chance.random() < 0.7)
+
 
 if __name__ == "__main__":
     unittest.main()

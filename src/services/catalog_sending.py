@@ -178,7 +178,8 @@ class CatalogSending:
         """看著 Google 上現在的列，把要寫的放進 batch"""
         numbers, remote = {}, {}
         for sheet in NUMBERED_SHEETS:
-            records = [(row, record) for row, record in numbered_records(batch.tables.get(sheet, []), sheet) if is_numbered(record["id"])]
+            found = numbered_records(batch.tables.get(sheet, []), sheet)
+            records = [(row, record) for row, record in found if is_numbered(record["id"])]
             numbers[sheet] = {record["id"]: row for row, record in records}
             remote[sheet] = {record["id"]: record for _row, record in records}
         step = self._keeper.next_step(remote, is_current)

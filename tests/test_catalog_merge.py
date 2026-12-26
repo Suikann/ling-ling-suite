@@ -194,7 +194,7 @@ class TestSharedComposers(unittest.TestCase):
             p1={"title": "望春風", "composer_id": "c1"}, p2={"title": "花好月圓", "composer_id": "c2"},
         )[SHEET_PIECES]}
         rows = with_shared_composers(content(), here, content(SHEET_COMPOSERS, c9={"name": "鄧雨賢", "name_short": "鄧"}))
-        self.assertEqual(list(rows[SHEET_COMPOSERS]), ["c2"])
+        self.assertEqual(list(rows[SHEET_COMPOSERS]), ["c2", "c9"])
         self.assertEqual([row["composer_id"] for row in rows[SHEET_PIECES].values()], ["c9", "c2"])
 
 

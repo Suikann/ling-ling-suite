@@ -4,6 +4,7 @@
 """
 import hashlib
 import os
+import random
 import shutil
 import sys
 import tempfile
@@ -22,7 +23,7 @@ from services.catalog_sending import LONGEST_SECONDS, QUIET_SECONDS
 from services.file_service import FileService
 from services.local_catalog import LocalCatalog
 from tests.catalog_core_case import GoogleCoreTestCase, score_folder
-from tests.failing_writes import Crash, CrashingWrites
+from tests.failing_writes import Crash, CrashingWrites, FailingWrites
 from tests.stocked_catalog import Stocked, StockedMovement, stock
 from tests.synthetic_pdfs import numbered_pdf
 
@@ -243,7 +244,7 @@ class TestOffline(SendingTestCase):
         self.import_into(core, self.spring_wind())
         path = os.path.join(self.temporary, "這台", "catalogs", "google", "catalog.json")
         old = packed(core._state)
-        for key in ("uploads", "folders", "sent"):
+        for key in ("uploads", "folders", "sent", "put"):
             del old[key]
         core._files.write_json_atomic(path, old)
         again = self.started()
@@ -371,15 +372,16 @@ class TestEveryCrash(OverAndOverTestCase):
         self.sheets.set_cell(SHEET_PIECES, self.sheets.cell_of(SHEET_PIECES, "備註", 2), "別台改的")
 
 
-def failing_upload(drive, md5: str):
-    """drive.upload 換成：傳這個內容時 Google 沒有照平常回應，其他的照常；md5 是空字串時每一份都失敗"""
-    real = drive.upload
+def failing_upload(drive, md5: str, name: str = "upload"):
+    """drive 的 upload（或 update_content）換成：傳這個內容時 Google 沒有照平常回應，其他的照常；md5 是空字串時每一份都失敗"""
+    real = getattr(drive, name)
 
-    def upload(file_id, name, parent, content):
+    def upload(*given):
         """看是哪一份"""
+        content = next(each for each in given if isinstance(each, bytes))
         if md5 in ("", hashlib.md5(content).hexdigest()):
             raise CatalogError(CatalogErrorKind.OTHER, "500")
-        return real(file_id, name, parent, content)
+        return real(*given)
     return upload
 
 
@@ -478,6 +480,73 @@ class TestTwoComputers(SendingTestCase):
         self.assertEqual(self.sheets.rows(SHEET_OVERVIEW)[number - 1][ord(cell[0]) - ord("A")], "人在頁上打的")
 
 
+class TestAtRandom(OverAndOverTestCase):
+    """兩台電腦各自改、匯入、換譜、關掉再開，請求隨時失敗或沒收到回應；每次的先後由編號決定，失敗了可以重來"""
+
+    ROUNDS, STEPS = 40, 40
+
+    def test_both_computers_and_google_end_up_the_same_with_everything_in_it(self):
+        for seed in range(self.ROUNDS):
+            with self.subTest(seed=seed):
+                self.start_over()
+                self.go_wild(random.Random(seed))
+
+    def go_wild(self, chance: random.Random):
+        """亂做一輪，再等到都送完
+
+        Args:
+            chance: 每一步做什麼
+        """
+        cores = {name: self.started(name) for name in ("甲", "乙")}
+        own = {"甲": ("notes", "genre"), "乙": ("opus", "instrumentation")}  # 各改各的欄，不會改到同一格
+        expected, songs = {}, []
+        for step in range(self.STEPS):
+            name = chance.choice(("甲", "乙"))
+            core, roll = cores[name], chance.random()
+            if roll < 0.35:
+                piece, key = chance.choice([entry.id for entry in core.view.pieces]), chance.choice(own[name])
+                self.edit(core, SHEET_PIECES, piece, **{key: f"{name}{step}"})
+                expected[(SHEET_PIECES, piece, key)] = f"{name}{step}"
+            elif roll < 0.42:
+                songs.append(f"{name}的{step}號")
+                self.import_into(core, score_folder(self.outside, songs[-1], f"01-{songs[-1]}-梆笛.pdf", f"02-{songs[-1]}-二胡.pdf"))
+            elif roll < 0.55:
+                mine = [part_id for part_id, row in core._state.rows[SHEET_PARTS].items() if row["changed_by"] == name and row["md5"]]
+                if mine:
+                    part_id = chance.choice(mine)
+                    path = numbered_pdf(os.path.join(self.outside, f"{step}.pdf"), f"step {step}")
+                    expected[(SHEET_PARTS, part_id, "md5")] = self.replace_score(core, part_id, path)
+            elif roll < 0.6:
+                core.stop()
+                cores[name] = self.computer(name)
+                cores[name].start()
+            elif roll < 0.8 and self.jobs.busy:
+                self.jobs.step()
+            else:
+                self.jobs.advance(chance.choice((0.5, 3, 12)))
+            if chance.random() < 0.3:
+                kind = chance.choice((CatalogErrorKind.OFFLINE, CatalogErrorKind.OTHER, CatalogErrorKind.RATE_LIMITED))
+                self.google.fail_at(self.google.requests + chance.randint(1, 4), kind, applied=chance.random() < 0.5)
+        self.google.stop_failing()
+        for _again in range(2):  # 第二次看得到另一台後來送的
+            for core in cores.values():
+                core.start()
+            self.jobs.advance(120)
+        for core in cores.values():
+            status = core.status
+            self.assertEqual((status.kind, status.unsent, status.conflicts), (StatusKind.COMPLETE, 0, 0))
+            self.assert_same_as_google(core)
+            self.assertEqual({(sheet, row_id, key): core._state.rows[sheet][row_id][key] for sheet, row_id, key in expected}, expected)
+        for song in songs:
+            self.assertEqual([path for path, _md5 in self.drive_files(song)], [
+                f"樂譜/{song}", f"樂譜/{song}/01-{song}-梆笛.pdf", f"樂譜/{song}/02-{song}-二胡.pdf",
+            ])
+            self.assertEqual([row["title"] for row in self.rows_of(SHEET_PIECES)].count(song), 1)
+        for row in self.rows_of(SHEET_PARTS):
+            if row["md5"]:
+                self.assertEqual(self.google.drive.file(row["drive_file_id"]).md5, row["md5"])
+
+
 class TestScores(SendingTestCase):
     """傳譜"""
 
@@ -516,6 +585,43 @@ class TestScores(SendingTestCase):
         self.assertEqual(self.row_of(SHEET_PARTS, id=part.part_id)["md5"], md5)
         self.assertEqual(len(self.google.drive.revisions(before["drive_file_id"])), 2)
         self.assertEqual((self.core.status.kind, self.core.status.unsent), (StatusKind.COMPLETE, 0))
+
+    def test_a_new_score_replaced_before_it_was_written_down_ends_as_the_last_one(self):
+        piece = self.import_into(self.core, self.spring_wind())
+        part = self.core.view.piece(piece).voices[0]
+        self.jobs.finish()  # 檔傳好了，還沒到寫試算表的時候
+        self.assertEqual(len(self.drive_files()), 4)
+        last = self.replace_score(self.core, part.part_id, numbered_pdf(os.path.join(self.outside, "最後.pdf"), "last"))
+        self.google.drive.update_content = failing_upload(self.google.drive, last, "update_content")
+        self.jobs.advance(QUIET_SECONDS)
+        row = self.row_of(SHEET_PARTS, id=part.part_id)
+        self.assertEqual((row["drive_file_id"], row["md5"]), ("", last), "Drive 上還是舊的內容，不能說那個檔就是它")
+        del self.google.drive.update_content
+        self.core.start()
+        self.jobs.advance(60)
+        row = self.row_of(SHEET_PARTS, id=part.part_id)
+        self.assertEqual((row["md5"], self.google.drive.file(row["drive_file_id"]).md5), (last, last))
+        self.assertEqual((len(self.drive_files()), self.core.status.kind), (4, StatusKind.COMPLETE))
+
+    def test_replacing_twice_is_not_taken_for_someone_else(self):
+        part = self.part()
+        file_id = self.row_of(SHEET_PARTS, id=part.part_id)["drive_file_id"]
+        for reopen in (False, True):
+            for applied in (False, True):
+                with self.subTest(reopen=reopen, applied=applied):
+                    for number in range(3):  # 換了，傳到一半沒收到回應，又換
+                        self.google.fail_at(self.google.requests + 2, CatalogErrorKind.OFFLINE, applied=applied)
+                        path = numbered_pdf(os.path.join(self.outside, f"{number}.pdf"), f"new {reopen} {applied} {number}")
+                        md5 = self.replace_score(self.core, part.part_id, path)
+                        self.jobs.finish()
+                        if reopen:
+                            self.core.stop()
+                            self.core = self.computer()
+                            self.core.start()
+                            self.jobs.finish()
+                    self.jobs.advance(60)
+                    self.assertEqual((self.core.status.kind, self.core.status.conflicts), (StatusKind.COMPLETE, 0))
+                    self.assertEqual((self.google.drive.file(file_id).md5, self.row_of(SHEET_PARTS, id=part.part_id)["md5"]), (md5, md5))
 
     def test_the_sheet_never_says_a_content_that_is_not_on_drive_yet(self):
         part = self.part()
@@ -591,6 +697,37 @@ class TestScores(SendingTestCase):
         self.jobs.advance(60)
         self.assertEqual([each.why for each in self.core.status.lacking], [Why.NO_SPACE])
         self.assertTrue(self.core.status.can_retry)
+
+    def test_a_catalog_that_lost_a_column_meanwhile_is_not_written(self):
+        piece = self.core.view.pieces[0].id
+        rows, writes = self.sheets.rows(SHEET_PIECES), len(self.sheets.writes)
+        self.sheets.remove_column(SHEET_PIECES, 2)
+        self.edit(self.core, SHEET_PIECES, piece, notes="改了")
+        self.jobs.advance(60)
+        self.assertEqual((self.core.status.kind, self.core.status.why, self.core.status.unsent), (StatusKind.UNREADABLE, Why.LACKING, 1))
+        self.assertEqual((len(self.sheets.writes), len(self.core.view.pieces)), (writes, 4))
+        requests = self.google.requests
+        self.jobs.advance(3600)
+        self.assertEqual(self.google.requests, requests)
+        self.sheets.create_tab(SHEET_PIECES, rows)
+        self.core.start()
+        self.jobs.advance(60)
+        self.assertEqual((self.core.status.kind, self.row_of(SHEET_PIECES, id=piece)["notes"]), (StatusKind.COMPLETE, "改了"))
+
+    def test_a_full_disk_stops_everything_and_nothing_is_sent_twice(self):
+        folder = os.path.join(self.temporary, "這台", "catalogs", "google")
+        self.import_into(self.core, self.spring_wind())
+        files = FailingWrites(os.path.join(folder, "catalog.json"))
+        self.core.stop()
+        self.core = self.computer(files=files)
+        self.core.start()
+        self.jobs.advance(60)
+        self.assertIs(self.core.status.kind, StatusKind.FULL)
+        self.assertEqual(self.drive_files(), [])
+        files.unblock()
+        self.jobs.advance(60)
+        self.assertEqual((self.core.status.kind, self.core.status.unsent, len(self.drive_files())), (StatusKind.COMPLETE, 0, 4))
+        self.assert_same_as_google(self.core)
 
     def test_an_account_that_may_only_look_says_so_and_stops_asking(self):
         write = self.sheets.write_cells

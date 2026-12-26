@@ -75,24 +75,27 @@ def wanted_scores(state: CatalogState) -> List[WantedScore]:
 
 
 class SeenContent(NamedTuple):
-    """讀譜庫目錄時，登記的一個檔：分譜工作表寫的內容，與 Drive 上真的是什麼"""
+    """讀譜庫目錄時，一份登記的譜：哪個 Drive 檔、分譜工作表寫的內容，與 Drive 上真的是什麼"""
+    file_id: str
     sheet: str
     drive: str
 
 
 def seen_contents(rows: Rows, contents: Mapping[str, str]) -> Dict[str, SeenContent]:
-    """每個登記的檔兩邊各是什麼內容
+    """每一份登記的譜兩邊各是什麼內容；Drive 上看不到的不在裡面
 
     Args:
         rows: 試算表上的列
         contents: Drive 檔的 ID → MD5
+
+    Returns:
+        分譜的編號 → 兩邊的內容
     """
-    found = {}
-    for part in rows[SHEET_PARTS].values():
-        file_id = part["drive_file_id"].strip()
-        if contents.get(file_id):
-            found[file_id] = SeenContent(part["md5"], contents[file_id])
-    return found
+    files = {part_id: part["drive_file_id"].strip() for part_id, part in rows[SHEET_PARTS].items()}
+    return {
+        part_id: SeenContent(file_id, rows[SHEET_PARTS][part_id]["md5"], contents[file_id])
+        for part_id, file_id in files.items() if contents.get(file_id)
+    }
 
 
 def as_on_drive(rows: Rows, seen: Mapping[str, SeenContent]) -> Rows:
@@ -100,10 +103,12 @@ def as_on_drive(rows: Rows, seen: Mapping[str, SeenContent]) -> Rows:
 
     舊版泠靈換檔時不改分譜工作表的內容指紋，人也可能直接在 Drive 換掉檔案，所以不能只看試算表。
     """
-    return with_contents(rows, {
-        part["drive_file_id"].strip(): content.drive for part in rows[SHEET_PARTS].values()
-        if (content := seen.get(part["drive_file_id"].strip())) is not None and content.sheet == part["md5"]
-    })
+    parts = dict(rows[SHEET_PARTS])
+    for part_id, content in seen.items():
+        part = parts.get(part_id)
+        if part and (part["drive_file_id"].strip(), part["md5"]) == (content.file_id, content.sheet):
+            parts[part_id] = {**part, "md5": content.drive}
+    return {**rows, SHEET_PARTS: parts}
 
 
 def with_contents(rows: Rows, contents: Mapping[str, str]) -> Rows:

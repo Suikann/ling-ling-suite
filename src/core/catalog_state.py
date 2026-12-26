@@ -29,7 +29,7 @@ Rows = Mapping[str, Mapping[str, Mapping[str, str]]]
 # 存成檔案的格式。多一欄、一張工作表或一個鍵時不必改：舊版不認得就不打開（_check_known）；原本就有的東西改了意思才加一
 FORMAT = 1
 _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY = "format", "locale", "rows", "name", "base"
-_UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY = "uploads", "folders", "sent"
+_UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _PUT_KEY = "uploads", "folders", "sent", "put"
 
 
 class NewerCatalog(Exception):
@@ -46,8 +46,9 @@ class CatalogState:
         name: Google 上的譜庫叫什麼；只在這台電腦的、還不知道的是空字串
         base: 上次同步時的樣子存在哪個檔（services/local_catalog.py）；還沒讀過 Google 時是空字串
         uploads: 這台電腦放的、內容還沒到 Drive 的分譜 → 要放在哪個 Drive 檔；還沒要到 ID 的是空字串（core/catalog_files.py）
-        folders: 要建的資料夾 → 預先要到的 Drive ID；建好就拿掉
+        folders: 要建的資料夾 → 預先要到的 Drive ID；建好就拿掉（「樂譜」的留著，下次要建時用）
         sent: 上次送出去、還不知道有沒有寫進去的（core/catalog_unsent.py 的 Outgoing.sent）；只有那幾欄
+        put: 換內容的分譜 → 這台電腦放到那個 Drive 檔過的內容，還沒寫進試算表的；Drive 上是它們時不是別處換的
     """
     locale: str
     rows: Rows
@@ -56,6 +57,7 @@ class CatalogState:
     uploads: Mapping[str, str] = field(default_factory=dict)
     folders: Mapping[str, str] = field(default_factory=dict)
     sent: Rows = field(default_factory=dict)
+    put: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
     @classmethod
     def empty(cls, locale: str) -> "CatalogState":
@@ -96,7 +98,7 @@ def packed(state: CatalogState) -> Dict[str, Any]:
     """換成可以存成 JSON 的樣子；空白的欄不寫，檔案小很多"""
     return {
         _FORMAT_KEY: FORMAT, _LOCALE_KEY: state.locale, _NAME_KEY: state.name, _BASE_KEY: state.base,
-        _UPLOADS_KEY: state.uploads, _FOLDERS_KEY: state.folders, _SENT_KEY: state.sent,
+        _UPLOADS_KEY: state.uploads, _FOLDERS_KEY: state.folders, _SENT_KEY: state.sent, _PUT_KEY: state.put,
         _ROWS_KEY: {
             sheet: {row_id: {key: value for key, value in row.items() if value} for row_id, row in rows.items()}
             for sheet, rows in state.rows.items()
@@ -116,7 +118,7 @@ def unpacked(data: Any) -> CatalogState:
     if data[_FORMAT_KEY] > FORMAT:
         raise NewerCatalog(f"format {data[_FORMAT_KEY]}")
     _check_known(data, (
-        _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY, _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY,
+        _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY, _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _PUT_KEY,
     ))
     locale, stored = data.get(_LOCALE_KEY), data.get(_ROWS_KEY)
     name, base = data.get(_NAME_KEY, ""), data.get(_BASE_KEY, "")
@@ -130,7 +132,10 @@ def unpacked(data: Any) -> CatalogState:
     _check_known(sent, NUMBERED_SHEETS)
     for sheet, partial in sent.items():
         _check_rows(sheet, partial)
-    return CatalogState(locale, rows, name, base, _texts(data, _UPLOADS_KEY), _texts(data, _FOLDERS_KEY), sent)
+    put = data.get(_PUT_KEY, {})
+    if not isinstance(put, dict) or not all(isinstance(contents, list) for contents in put.values()):
+        raise ValueError("unreadable put")
+    return CatalogState(locale, rows, name, base, _texts(data, _UPLOADS_KEY), _texts(data, _FOLDERS_KEY), sent, put)
 
 
 def _texts(data: Mapping[str, Any], key: str) -> Dict[str, str]:
