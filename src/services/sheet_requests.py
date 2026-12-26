@@ -60,8 +60,8 @@ _FIRST_BAND, _SECOND_BAND = _rgb("#ffffff"), _rgb("#f3f6fa")
 _HEADER_WARNING = "欄名"
 # 程式用的工作表整張的編輯警告
 SHEET_WARNING = "程式用的工作表，請改最前面給人看的幾頁"
-# 換過幾次版面記成具名範圍，ID 是它接著第幾次（layout_mark）
-LAYOUT_MARK_ID = "linglinglayout"
+# 換過幾次版面記成具名範圍，ID 與名稱都是它接著第幾次（layout_mark）；兩個都不能重複，複製出來的試算表只留著名稱
+LAYOUT_MARK_ID, LAYOUT_MARK_NAME = "linglinglayout", "lingling_layout_"
 
 
 def is_plain(rows: Sequence[Sequence[SheetCell]]) -> bool:
@@ -191,7 +191,7 @@ def layout_mark(number: int, sheet_id: int) -> dict:
         sheet_id: 記在哪張工作表上，左上角那一格
     """
     return {"addNamedRange": {"namedRange": {
-        "namedRangeId": f"{LAYOUT_MARK_ID}{number}", "name": f"lingling_layout_{number}", "range": _grid(sheet_id, 0, 1, 0, 1),
+        "namedRangeId": f"{LAYOUT_MARK_ID}{number}", "name": f"{LAYOUT_MARK_NAME}{number}", "range": _grid(sheet_id, 0, 1, 0, 1),
     }}}
 
 

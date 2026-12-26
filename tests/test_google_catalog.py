@@ -100,7 +100,7 @@ class TestErrorKinds(unittest.TestCase):
 # 列出工作表時要的欄位
 SHEET_FIELDS = (
     "sheets(properties(sheetId,title,hidden,gridProperties(columnCount)),tables(tableId,name,range),"
-    "protectedRanges(range,description)),namedRanges(namedRangeId)"
+    "protectedRanges(range,description)),namedRanges(namedRangeId,name)"
 )
 
 
@@ -543,6 +543,18 @@ class TestSheetsRequests(unittest.TestCase):
         self.assertEqual(room["insertDimension"]["range"], {"sheetId": 7, "dimension": "COLUMNS", "startIndex": 14, "endIndex": 17})
         sheets.write_cells(SheetWrite([("'曲目'!A2", [["b1"]])], wider=[("曲目", 2)]))
         self.assertEqual([next(iter(request)) for request in sent_body(http, 2)["requests"]], ["appendDimension", "updateCells"])
+
+    def test_a_copied_spreadsheet_goes_on_from_the_names_it_kept(self):
+        """複製出來的試算表，具名範圍換了編號、名稱還在；名稱也不能重複"""
+        state = {"sheets": [{"properties": {"sheetId": 7, "title": "曲目"}}], "namedRanges": [
+            {"namedRangeId": "x1y2", "name": "lingling_layout_4"}, {"namedRangeId": "z3", "name": "lingling_layout_old"},
+        ]}
+        http = HttpMockSequence([ok(state), ok({})])
+        sheets = GoogleSheets("sheet-1", http=http)
+        sheets.sheet_states()
+        sheets.write_cells(SheetWrite(rooms=[("曲目", 14, 3)]))
+        mark = sent_body(http, 1)["requests"][0]["addNamedRange"]["namedRange"]
+        self.assertEqual((mark["namedRangeId"], mark["name"]), ("linglinglayout5", "lingling_layout_5"))
 
     def test_asking_for_unknown_sheets_does_not_forget_what_was_read_before(self):
         """寫入前才又列一次工作表的，要寫的仍是照先前讀到的算的：之間有人換過版面就不能成"""

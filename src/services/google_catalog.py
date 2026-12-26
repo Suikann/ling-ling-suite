@@ -33,7 +33,7 @@ from services.catalog_ports import SheetCell, SheetsPort, SheetWrite
 from services.catalog_service import CatalogService
 from services.google_auth_service import GoogleAuthService, LoginReason
 from services.sheet_requests import (
-    LAYOUT_MARK_ID, SHEET_WARNING, PlacedCells, add_page_request, add_sheet_requests, column_requests, is_plain, layout_mark,
+    LAYOUT_MARK_ID, LAYOUT_MARK_NAME, SHEET_WARNING, PlacedCells, add_page_request, add_sheet_requests, column_requests, is_plain, layout_mark,
     layout_requests, menu_requests, page_requests, rename_request, room_requests, wider_request, write_requests,
 )
 
@@ -71,8 +71,10 @@ _LINKED_FIELDS = (
 # 列出工作表時要的欄位
 _SHEET_FIELDS = (
     "sheets(properties(sheetId,title,hidden,gridProperties(columnCount)),tables(tableId,name,range),"
-    "protectedRanges(range,description)),namedRanges(namedRangeId)"
+    "protectedRanges(range,description)),namedRanges(namedRangeId,name)"
 )
+# 具名範圍的哪一欄以什麼開頭時，是換過版面的記號（services/sheet_requests.py 的 layout_mark）
+_LAYOUT_MARKS = (("namedRangeId", LAYOUT_MARK_ID), ("name", LAYOUT_MARK_NAME))
 
 
 def open_google_catalog(
@@ -302,8 +304,9 @@ class GoogleSheets(_Gateway):
         }
         self._table_ids = {title: table["tableId"] for title, table in tables.items()}
         self._tables = tables
-        marks = (named.get("namedRangeId", "") for named in response.get("namedRanges", []))
-        numbers = (mark.removeprefix(LAYOUT_MARK_ID) for mark in marks if mark.startswith(LAYOUT_MARK_ID))
+        named = response.get("namedRanges", [])
+        marks = ((each.get(field, ""), prefix) for each in named for field, prefix in _LAYOUT_MARKS)
+        numbers = (mark.removeprefix(prefix) for mark, prefix in marks if mark.startswith(prefix))
         self._layouts = max((int(number) for number in numbers if number.isdigit()), default=0)
         return [
             SheetState(
