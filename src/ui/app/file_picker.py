@@ -1,0 +1,27 @@
+# -*- coding: utf-8 -*-
+"""
+系統的選檔視窗；測試時整個換成替身
+"""
+from typing import List
+from PySide6.QtWidgets import QFileDialog, QWidget
+from core.constants import PDF_EXTENSION
+from core.locale import t
+
+
+class FilePicker:
+    """系統的選檔視窗"""
+
+    def scores(self, parent: QWidget) -> List[str]:
+        """選幾份譜
+
+        Args:
+            parent: 主視窗
+
+        Returns:
+            選到的檔；按取消時是空的
+        """
+        return QFileDialog.getOpenFileNames(parent, t("import.title"), "", f"{t('import.filter')} (*{PDF_EXTENSION})")[0]
+
+    def folder(self, parent: QWidget) -> str:
+        """選一個資料夾；按取消時是空字串"""
+        return QFileDialog.getExistingDirectory(parent, t("import.title"))

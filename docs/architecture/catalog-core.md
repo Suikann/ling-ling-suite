@@ -45,8 +45,8 @@
 - `catalog.json` 整份先寫暫名再換上去（`FileService.write_text_atomic`），磁碟上只會是完整的舊版或新版
 - 譜檔寫好就不再改，一樣的內容只放一份。使用者的檔只讀一次：邊抄邊算 MD5，抄進 `incoming/`，再換到正式的位置
 - 先放好譜檔，才寫提到它的 `catalog.json`。中途當掉時多出來的只是沒有人提到的譜檔，不影響譜庫；目前不清，要清的話得先確定讀得懂 `catalog.json`
-- `catalog.json` 的 `format` 是格式版本（`core/catalog_state.py` 的 `FORMAT`）。舊版打開會少讀東西的改變，發行時都要加一
-- 讀不懂的 `catalog.json` 改名成 `catalog-unreadable.json` 留著，從空的開始；格式比自己新的、讀不到的都不動，這次只能看
+- 更新版的泠靈存的不打開、也不蓋掉，這次只能看：`format`（`core/catalog_state.py` 的 `FORMAT`）比自己新，或有不認得的鍵、工作表、欄。所以加欄、加鍵不必改 `FORMAT`，原本就有的東西改了意思才加一；加一個鍵時 `packed`、`unpacked` 都要寫到它
+- 讀不懂的 `catalog.json` 改名成 `catalog-unreadable.json` 留著，從空的開始；檔案讀不到時不動它，這次只能看
 
 ## 匯入一首
 
@@ -54,6 +54,8 @@
 2. 從檔名猜（`core/import_guess.py`）：曲名是檔名共同的開頭，沒有才用資料夾名；共同的開頭只切在斷得開、後面看得出樂器的地方。規則與例子在模組 docstring 與 `tests/test_import_guess.py`
 3. 交出 `ImportDraft`（`core/import_draft.py`），人在上面改：曲名、作曲、每份檔是總譜、哪個聲部或不要。打不開的檔先當成不要。有編號的照編號排，沒有的照總譜順序，改了名稱跟著重排
 4. `import_piece(draft.chosen())`：抄檔，再以 `core/catalog_import.py` 的 `add_import` 新增曲目、版本、總譜與聲部。譜庫已有同名、可能就是同一首的丟出 `PieceExists`
+
+畫面是 `ui/app/import_page.py`（改 `ImportDraft`）與 `ui/app/catalog_page.py`（讀檔、抄檔在背景做，做完打開那一首）。譜庫那一頁的三欄各在自己的檔：`piece_list.py`、`voice_list.py`、`score_pane.py`。
 
 ## 樂器表的順序與聲部組
 

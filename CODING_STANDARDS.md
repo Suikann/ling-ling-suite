@@ -26,7 +26,8 @@
 新視窗（`src/ui/app/`，規格 #155）的每一頁都照這一節；舊畫面不必改，換上新視窗時一起刪掉。
 
 - **外觀只從一處取**：顏色、對齊線、字級、按鈕種類與尺寸都在 `ui/app/look.py`，亮暗兩組同一套用途名稱；其他檔不寫色碼。數值是維護者看過原型定案的（[`docs/notes/ui-needs.md`](docs/notes/ui-needs.md) 的〈外觀〉），改之前先問
-- **元件只用 `ui/app/parts.py` 的**：文字、按鈕、選單、卡片、標題列、一整頁（`Page`）。介面文字給 `phrase("…")`，換語言時元件自己重寫；曲名這類資料給字串。缺的元件加在那裡，不在頁面裡另做一個
+- **元件只用 `ui/app/parts.py` 與 `ui/app/rows.py` 的**：文字、按鈕、欄位、選單、卡片、標題列、一整頁（`Page`）在 `parts.py`；一列一件事的清單是 `rows.py` 的 `DrawnList`，每一列寫什麼、寫在哪裡以 `RowPainter.texts` 列出來，不另外自己畫，版面量測才量得到。介面文字給 `phrase("…")`，換語言時元件自己重寫；曲名這類資料給字串。缺的元件加在那裡，不在頁面裡另做一個
+- **讀寫譜庫只經 `CatalogCore`**（[`docs/architecture/catalog-core.md`](docs/architecture/catalog-core.md)）：畫面拿 `view` 來畫，改了之後會收到通知再重畫
 - **跟人說話經主視窗**：需要人決定的、沒做成的事用 `set_notice` 放在上方，解決了就收走；做完的事用 `say` 在下方說一句，改得回來的附 `undo`。不另開對話框（系統的選檔視窗除外）
 
 畫面怎麼排：

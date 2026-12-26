@@ -7,22 +7,26 @@
 
 使用範例：
     from ui.app.window import AppWindow
-    window = AppWindow(preferences)
+    window = AppWindow(preferences, core)
     window.open_centered(QGuiApplication.primaryScreen().availableGeometry())
     window.say(phrase("window.upload.only_here"))
 """
 from enum import Enum
 from functools import partial
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSize
 from PySide6.QtWidgets import QHBoxLayout, QMainWindow, QStackedWidget, QWidget
 from core.constants import (
     APPEARANCE_MODE_KEY, DEFAULT_PREFERENCES, LANGUAGE_KEY, WINDOW_MAXIMIZED_KEY, WINDOW_SIZE_KEY, AppearanceMode,
 )
 from core.locale import phrase, set_locale, t
+from services.catalog_core import CatalogCore
 from services.preferences_service import PreferencesService
 from ui.app import look
+from ui.app.catalog_page import CatalogPage
+from ui.app.file_picker import FilePicker
 from ui.app.focus_outline import FocusOutline
+from ui.app.landing import Landing
 from ui.app.messages import Notice, NoticeBar, Toast
 from ui.app.parts import Page, RailButton, Text, Words, column, panel
 from ui.app.settings_page import SettingsPage
@@ -42,11 +46,16 @@ class Place(Enum):
 class AppWindow(QMainWindow):
     """新的主視窗"""
 
-    def __init__(self, preferences: PreferencesService, system: Optional[SystemAppearance] = None):
+    def __init__(
+        self, preferences: PreferencesService, core: CatalogCore, system: Optional[SystemAppearance] = None,
+        picker: Optional[FilePicker] = None,
+    ):
         """
         Args:
             preferences: 已載入的使用者偏好
+            core: 譜庫核心
             system: 系統的深淺色
+            picker: 系統的選檔視窗
         """
         super().__init__()
         self._preferences = preferences
@@ -68,18 +77,18 @@ class AppWindow(QMainWindow):
         self._undo_button = RailButton("undo", phrase("window.undo"), lambda: self._undo())
         self._undo_button.setEnabled(False)
         self._notices = NoticeBar()
-        catalog = Page(names[Place.CATALOG])
-        catalog.add(Text(phrase("window.catalog.empty"), "muted"))
+        self._catalog = CatalogPage(core, self, picker or FilePicker())
         performances = Page(names[Place.PERFORMANCES])
         performances.add(Text(phrase("window.performances.empty"), "muted"))
         settings = SettingsPage(self._mode)
         settings.language_chosen.connect(self._choose_language)
         settings.appearance_chosen.connect(self._choose_mode)
-        self._pages = {Place.CATALOG: catalog, Place.PERFORMANCES: performances, Place.SETTINGS: settings}
+        self._pages = {Place.CATALOG: self._catalog, Place.PERFORMANCES: performances, Place.SETTINGS: settings}
         self._stack = QStackedWidget()
         for page in self._pages.values():
             self._stack.addWidget(page)
         self._arrange()
+        Landing(self, self._right, self._catalog.can_import, self._take)
         self._toast = Toast(self)
         self._outline = FocusOutline(self)
         self._system.changed.connect(self._dress)
@@ -121,6 +130,11 @@ class AppWindow(QMainWindow):
         self._undo = undo
         self._undo_button.setEnabled(undo is not None)
 
+    def _take(self, paths: List[str]):
+        """檔案拖進視窗：到譜庫那一頁匯入"""
+        self.go(Place.CATALOG)
+        self._catalog.take(paths)
+
     # --- 視窗大小與位置 ---
 
     def open_centered(self, area: QRect):
@@ -150,7 +164,8 @@ class AppWindow(QMainWindow):
         self._toast.center()
 
     def closeEvent(self, event):
-        """記住視窗大小；最大化時記放大前的，還原時才回得去。記不住不擋關閉"""
+        """等正在做的做完，記住視窗大小；最大化時記放大前的，還原時才回得去。記不住不擋關閉"""
+        self._catalog.stop()
         maximized = self.isMaximized()
         size = self.normalGeometry().size() if maximized else self.size()
         self._remember({WINDOW_SIZE_KEY: [size.width(), size.height()], WINDOW_MAXIMIZED_KEY: maximized})
@@ -227,11 +242,13 @@ class AppWindow(QMainWindow):
         right = column()
         right.addWidget(self._notices)
         right.addWidget(self._stack, 1)
+        self._right = QWidget()
+        self._right.setLayout(right)
         whole = QHBoxLayout()
         whole.setContentsMargins(0, 0, 0, 0)
         whole.setSpacing(0)
         whole.addWidget(panel("rail", rail))
-        whole.addLayout(right, 1)
+        whole.addWidget(self._right, 1)
         center = QWidget()
         center.setLayout(whole)
         self.setCentralWidget(center)

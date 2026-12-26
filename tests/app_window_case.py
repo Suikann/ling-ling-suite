@@ -1,0 +1,228 @@
+# -*- coding: utf-8 -*-
+"""
+新的主視窗測試共用的：真的打開主視窗，用滑鼠、鍵盤與選單操作，讀畫面上的字
+
+系統的深淺色與選檔視窗換成替身；偏好與譜庫寫到臨時資料夾，關掉再開時還在。
+
+使用範例：
+    class TestSomething(AppWindowTestCase):
+        def test_x(self):
+            window = self.open_window()
+            self.click(window, "匯入")
+            self.pick_from_menu("選資料夾…")
+            self.assertEqual(self.rows_of(window, "曲目"), [["望春風", "作曲家未填"]])
+"""
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
+
+from PySide6.QtCore import QObject, QRect, Qt, Signal
+from PySide6.QtGui import QInputMethodEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QMenu, QWidget
+
+from core.locale import get_locale, set_locale
+from services.catalog_core import CatalogCore
+from services.file_service import FileService
+from services.preferences_service import PreferencesService
+from ui.app.parts import Choice
+from ui.app.rows import DrawnList
+from ui.app.window import AppWindow
+
+DESKTOP = QRect(0, 0, 1920, 1080)
+
+
+class FakeSystem(QObject):
+    """替身的系統深淺色：測試直接切換"""
+
+    changed = Signal()
+
+    def __init__(self, dark: bool = False):
+        """
+        Args:
+            dark: 系統一開始是不是暗色
+        """
+        super().__init__()
+        self.dark = dark
+
+    def is_dark(self) -> bool:
+        """系統現在是不是暗色"""
+        return self.dark
+
+    def follow(self, mode):
+        """標題列跟著選的外觀；替身沒有標題列"""
+
+    def switch(self, dark: bool):
+        """使用者在系統設定切換深淺色"""
+        self.dark = dark
+        self.changed.emit()
+
+
+class FakePicker:
+    """替身的選檔視窗：交出測試先放好的，沒放時等於按取消"""
+
+    def __init__(self):
+        """一開始什麼都沒選"""
+        self.files, self.chosen_folder = [], ""
+
+    def scores(self, _parent) -> list:
+        """選到的檔"""
+        return self.files
+
+    def folder(self, _parent) -> str:
+        """選到的資料夾"""
+        return self.chosen_folder
+
+
+class AppWindowTestCase(unittest.TestCase):
+    """打開新的主視窗；偏好放在臨時資料夾，語言測完還原"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.addCleanup(set_locale, get_locale())
+        set_locale("zh_TW")
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.preferences_path = os.path.join(folder, "preferences.json")
+        self.catalog = os.path.join(folder, "catalogs", "local")
+        self.outside = os.path.join(folder, "使用者的檔案")
+        os.makedirs(self.outside)
+        self.system, self.picker = FakeSystem(), FakePicker()
+
+    def open_window(self, area: QRect = DESKTOP) -> AppWindow:
+        """像啟動程式那樣讀偏好、打開這台電腦上的譜庫與主視窗
+
+        Args:
+            area: 螢幕上放得下視窗的範圍
+        """
+        preferences = PreferencesService(self.preferences_path)
+        preferences.load()
+        window = AppWindow(preferences, self.open_core(), self.system, self.picker)
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
+        window.open_centered(area)
+        self.app.processEvents()
+        return window
+
+    def open_core(self) -> CatalogCore:
+        """這台電腦上的譜庫；主視窗打開時也是它"""
+        return CatalogCore(self.catalog, FileService(), get_locale())
+
+    def activate(self, window: AppWindow):
+        """切到這個視窗，等到它真的是作用中的（qWaitForWindowActive 在離螢幕時會提早回報）"""
+        window.activateWindow()
+        for _step in range(100):
+            self.app.processEvents()
+            if window.isActiveWindow():
+                return
+            QTest.qWait(20)
+        self.fail("視窗沒有變成作用中")
+
+    def button(self, window: QWidget, words: str) -> QAbstractButton:
+        """畫面上寫著這幾個字的按鈕"""
+        found = [b for b in window.findChildren(QAbstractButton) if b.text() == words and b.isVisible()]
+        self.assertEqual(len(found), 1, f"「{words}」應該剛好一顆")
+        return found[0]
+
+    def click(self, window: QWidget, words: str):
+        """用滑鼠按寫著這幾個字的按鈕"""
+        QTest.mouseClick(self.button(window, words), Qt.LeftButton)
+        self.app.processEvents()
+
+    def choose(self, window: QWidget, name: str, value):
+        """在設定頁用鍵盤把一項換成某個值
+
+        Args:
+            window: 主視窗，停在設定頁
+            name: 那一項的名稱
+            value: 要換成的值
+        """
+        choice = next(c for c in window.findChildren(Choice) if c.accessibleName() == name)
+        for key in (Qt.Key_Up, Qt.Key_Down):
+            for _step in range(choice.count()):
+                if choice.value() == value:
+                    break
+                QTest.keyClick(choice, key)
+        self.assertEqual(choice.value(), value)
+        self.app.processEvents()
+
+    def words_on(self, window: QWidget) -> list:
+        """畫面上看得到的每一段文字"""
+        self.app.processEvents()
+        return [label.text() for label in window.findChildren(QLabel) if label.isVisible()]
+
+    # --- 打字、等、選單、清單 ---
+
+    def type_words(self, field: QWidget, words: str):
+        """在欄位裡打字，像輸入法那樣一次送出（QTest 只打得出英文）；選取的字會被換掉"""
+        event = QInputMethodEvent()
+        event.setCommitString(words)
+        self.app.sendEvent(field, event)
+        self.app.processEvents()
+
+    def wait_for(self, happened, what: str):
+        """等背景的事做完
+
+        Args:
+            happened: 等到它回傳 True
+            what: 在等什麼，等不到時說
+        """
+        for _step in range(500):
+            self.app.processEvents()
+            if happened():
+                return
+            QTest.qWait(10)
+        self.fail(f"等不到{what}")
+
+    def pick_from_menu(self, words: str):
+        """在打開的選單裡選一項"""
+        menu = QApplication.activePopupWidget()
+        self.assertIsInstance(menu, QMenu)
+        action = next((action for action in menu.actions() if action.text() == words), None)
+        self.assertIsNotNone(action, [action.text() for action in menu.actions()])
+        QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(action).center())
+        self.app.processEvents()
+
+    def drawn_list(self, window: QWidget, name: str) -> DrawnList:
+        """畫面上叫這個名稱的清單"""
+        found = [each for each in window.findChildren(DrawnList) if each.accessibleName() == name and each.isVisible()]
+        self.assertEqual(len(found), 1, f"「{name}」應該剛好一份")
+        return found[0]
+
+    def rows_of(self, window: QWidget, name: str) -> list:
+        """清單每一列畫出來的字，由左到右、由上到下"""
+        self.app.processEvents()
+        drawn = self.drawn_list(window, name)
+        return [
+            [text.words for text in sorted(drawn.texts_in(row), key=lambda text: (text.box.left(), text.box.top()))]
+            for row in range(drawn.count())
+        ]
+
+    def click_words(self, window: QWidget, name: str, row_with: str, words: str = ""):
+        """點清單上的一段字
+
+        Args:
+            window: 主視窗
+            name: 哪一份清單
+            row_with: 哪一列：寫著這幾個字的第一列
+            words: 點那一列的哪一段；省略時就是 row_with
+        """
+        drawn = self.drawn_list(window, name)
+        for row in range(drawn.count()):
+            texts = drawn.texts_in(row)
+            if any(text.words == row_with for text in texts):
+                drawn.scrollToItem(drawn.item(row))
+                place = next(text.box.center().toPoint() for text in drawn.texts_in(row) if text.words == (words or row_with))
+                QTest.mouseMove(drawn.viewport(), place)
+                QTest.mouseClick(drawn.viewport(), Qt.LeftButton, pos=place)
+                self.app.processEvents()
+                return
+        self.fail(f"「{name}」裡沒有「{row_with}」")

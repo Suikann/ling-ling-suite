@@ -16,122 +16,21 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QKeyEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QWidget
 
 from core.constants import AppearanceMode
-from core.locale import get_locale, phrase, set_locale, t
+from core.locale import get_locale, phrase, t
 from services.preferences_service import PreferencesService
+from tests.app_window_case import DESKTOP, AppWindowTestCase
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from ui.app import look
 from ui.app.messages import Notice
 from ui.app.parts import Choice
 from ui.app.system_appearance import SystemAppearance
 from ui.app.window import AppWindow, Place
-
-DESKTOP = QRect(0, 0, 1920, 1080)
-
-
-class FakeSystem(QObject):
-    """替身的系統深淺色：測試直接切換"""
-
-    changed = Signal()
-
-    def __init__(self, dark: bool = False):
-        """
-        Args:
-            dark: 系統一開始是不是暗色
-        """
-        super().__init__()
-        self.dark = dark
-
-    def is_dark(self) -> bool:
-        """系統現在是不是暗色"""
-        return self.dark
-
-    def follow(self, mode):
-        """標題列跟著選的外觀；替身沒有標題列"""
-
-    def switch(self, dark: bool):
-        """使用者在系統設定切換深淺色"""
-        self.dark = dark
-        self.changed.emit()
-
-
-class AppWindowTestCase(unittest.TestCase):
-    """打開新的主視窗；偏好放在臨時資料夾，語言測完還原"""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-
-    def setUp(self):
-        self.addCleanup(set_locale, get_locale())
-        set_locale("zh_TW")
-        folder = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, folder, True)
-        self.preferences_path = os.path.join(folder, "preferences.json")
-        self.system = FakeSystem()
-
-    def open_window(self, area: QRect = DESKTOP) -> AppWindow:
-        """像啟動程式那樣讀偏好、開主視窗
-
-        Args:
-            area: 螢幕上放得下視窗的範圍
-        """
-        preferences = PreferencesService(self.preferences_path)
-        preferences.load()
-        window = AppWindow(preferences, self.system)
-        self.addCleanup(window.deleteLater)
-        self.addCleanup(window.close)
-        window.open_centered(area)
-        self.app.processEvents()
-        return window
-
-    def activate(self, window: AppWindow):
-        """切到這個視窗，等到它真的是作用中的（qWaitForWindowActive 在離螢幕時會提早回報）"""
-        window.activateWindow()
-        for _step in range(100):
-            self.app.processEvents()
-            if window.isActiveWindow():
-                return
-            QTest.qWait(20)
-        self.fail("視窗沒有變成作用中")
-
-    def button(self, window: QWidget, words: str) -> QAbstractButton:
-        """畫面上寫著這幾個字的按鈕"""
-        found = [b for b in window.findChildren(QAbstractButton) if b.text() == words and b.isVisible()]
-        self.assertEqual(len(found), 1, f"「{words}」應該剛好一顆")
-        return found[0]
-
-    def click(self, window: QWidget, words: str):
-        """用滑鼠按寫著這幾個字的按鈕"""
-        QTest.mouseClick(self.button(window, words), Qt.LeftButton)
-        self.app.processEvents()
-
-    def choose(self, window: QWidget, name: str, value):
-        """在設定頁用鍵盤把一項換成某個值
-
-        Args:
-            window: 主視窗，停在設定頁
-            name: 那一項的名稱
-            value: 要換成的值
-        """
-        choice = next(c for c in window.findChildren(Choice) if c.accessibleName() == name)
-        for key in (Qt.Key_Up, Qt.Key_Down):
-            for _step in range(choice.count()):
-                if choice.value() == value:
-                    break
-                QTest.keyClick(choice, key)
-        self.assertEqual(choice.value(), value)
-        self.app.processEvents()
-
-    def words_on(self, window: QWidget) -> list:
-        """畫面上看得到的每一段文字"""
-        self.app.processEvents()
-        return [label.text() for label in window.findChildren(QLabel) if label.isVisible()]
 
 
 class TestLaunch(unittest.TestCase):

@@ -302,15 +302,22 @@ class TestSaving(CoreTestCase):
         self.assertEqual(len(kept), len(broken))
 
     def test_a_catalog_from_a_newer_version_is_left_alone(self):
-        content = b'{"format": 999, "locale": "zh_TW", "rows": {}}'
-        path = self.written(content)
+        """格式比較新，或有這一版不認得的東西：存回去就會少掉"""
         folder = self.folder("望春風", "望春風-梆笛.pdf")
-        core = self.open()
-        self.assertEqual((core.trouble.kind, core.trouble.path), (TroubleKind.NEWER, path))
-        with self.assertRaises(CatalogReadOnly):
-            self.import_into(core, folder)
-        with open(path, "rb") as f:
-            self.assertEqual(f.read(), content)
+        for content in (
+            {"format": 999}, {"format": 1, "locale": "zh_TW", "rows": {}, "steps": []},
+            {"format": 1, "locale": "zh_TW", "rows": {"場次": {}}},
+            {"format": 1, "locale": "zh_TW", "rows": {"曲目": {"p1": {"id": "p1", "form": "組曲"}}}},
+        ):
+            with self.subTest(content=content):
+                written = json.dumps(content).encode()
+                path = self.written(written)
+                core = self.open()
+                self.assertEqual((core.trouble.kind, core.trouble.path), (TroubleKind.NEWER, path))
+                with self.assertRaises(CatalogReadOnly):
+                    self.import_into(core, folder)
+                with open(path, "rb") as f:
+                    self.assertEqual(f.read(), written)
 
     def test_a_catalog_that_cannot_be_read_is_left_alone(self):
         os.makedirs(os.path.join(self.catalog, "catalog.json"))

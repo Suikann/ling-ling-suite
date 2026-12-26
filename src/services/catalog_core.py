@@ -78,9 +78,19 @@ class CatalogCore:
         """一份譜在這台電腦的哪裡（樂器表一列的 md5）；不在這台電腦上時為空字串。只能讀，不能改"""
         return self._store.score_path(md5)
 
-    def subscribe(self, listener: Callable[[], None]) -> None:
-        """譜庫每次改了之後呼叫 listener，在做這件事的執行緒"""
+    def subscribe(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """譜庫每次改了之後呼叫 listener，在做這件事的執行緒
+
+        Returns:
+            不再聽時呼叫的函式；呼叫幾次都可以
+        """
         self._listeners.append(listener)
+
+        def stop() -> None:
+            """不再聽"""
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+        return stop
 
     # --- 匯入 ---
 

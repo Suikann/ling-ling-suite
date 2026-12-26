@@ -2,8 +2,8 @@
 """
 版面量測：給新視窗的一頁，在各種寬度下量出沒對齊、按鈕不同寬、截字與重疊的地方
 
-新視窗的每一頁都要有一個測試套用它，亮暗不影響版面，中英文各量一次。只量看得到的元件，量不到的（自己畫的清單裡面）
-由那一頁自己的測試補。
+新視窗的每一頁都要有一個測試套用它，亮暗不影響版面，中英文各量一次。自己畫的清單（ui/app/rows.py）連每一列裡面的字
+一起量；其他自己畫的元件量不到裡面，由那一頁自己的測試補。
 
 使用範例：
     from tests.page_layout import layout_problems, out_of_keyboard_reach
@@ -13,14 +13,17 @@
 import itertools
 from typing import Iterable, Iterator, List, NamedTuple, Sequence
 
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QPoint, QRect, QRectF, Qt
+from PySide6.QtGui import QFontMetricsF
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QComboBox, QGridLayout, QLabel, QLayout,
     QLineEdit, QScrollArea, QSplitter, QStyle, QStyleOptionComboBox, QStyleOptionFrame, QVBoxLayout, QWidget,
 )
 
+from ui.app import look
 from ui.app.parts import Card, ShortText
+from ui.app.rows import DrawnList
 
 WIDTHS = range(900, 1401, 20)
 HEIGHT = 700
@@ -101,6 +104,7 @@ def _measure(page: QWidget) -> List[str]:
     blocks = [_Block(widget, _box(widget, page)) for widget in _leaves(page)]
     return [
         *_cut_off(blocks), *_spilling(blocks, page), *_overlapping(blocks), *_uneven_buttons(blocks), *_ragged(page),
+        *_inside_lists(blocks),
     ]
 
 
@@ -126,8 +130,11 @@ def _leaves(widget: QWidget) -> Iterator[QWidget]:
 
 
 def _box(widget: QWidget, page: QWidget) -> QRect:
-    """元件在頁面上的位置"""
-    return QRect(widget.mapTo(page, QPoint(0, 0)), widget.size())
+    """元件在頁面上的位置；自己畫的清單看每一列貼齊的那兩條線"""
+    size = QRect(QPoint(0, 0), widget.size())
+    if isinstance(widget, DrawnList):
+        size.adjust(look.PAD, 0, -look.PAD, 0)
+    return size.translated(widget.mapTo(page, QPoint(0, 0)))
 
 
 def _name(widget: QWidget) -> str:
@@ -186,6 +193,32 @@ def _overlapping(blocks: Sequence[_Block]) -> Iterator[str]:
     for one, other in itertools.combinations(blocks, 2):
         if one.box.intersects(other.box):
             yield f"{_name(one.widget)}和{_name(other.widget)}疊在一起"
+
+
+def _inside_lists(blocks: Sequence[_Block]) -> Iterator[str]:
+    """自己畫的清單，每一列裡面：字放不下的、超出這一列的、疊在一起的"""
+    for widget, _place in blocks:
+        for row in range(widget.count()) if isinstance(widget, DrawnList) else ():
+            area = widget.box(widget.visualItemRect(widget.item(row)))
+            texts = widget.texts_in(row)
+            for text in texts:
+                if not text.short and text.is_cut(widget.font()):
+                    yield f"{_name(widget)}第 {row + 1} 列的「{text.words}」放不下"
+                if text.box.width() <= 0 or not area.adjusted(-1, -1, 1, 1).contains(text.box):
+                    yield f"{_name(widget)}第 {row + 1} 列的「{text.words}」超出這一列"
+            for one, other in itertools.combinations(texts, 2):
+                if _written(one, widget).intersects(_written(other, widget)):
+                    yield f"{_name(widget)}第 {row + 1} 列的「{one.words}」和「{other.words}」疊在一起"
+
+
+def _written(text, widget: DrawnList) -> QRectF:
+    """清單上一段字真的佔到的範圍：有底色的是整塊，其他是字的寬度與高度"""
+    if text.ground:
+        return text.box
+    metrics, room = QFontMetricsF(text.font(widget.font())), text.room()
+    width, height = min(metrics.horizontalAdvance(text.words), room.width()), metrics.capHeight()
+    left = {Qt.AlignRight: room.right() - width, Qt.AlignHCenter: room.center().x() - width / 2}.get(text.align, room.left())
+    return QRectF(left, room.center().y() - height / 2, width, height)
 
 
 # --- 對齊 ---

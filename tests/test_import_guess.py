@@ -63,6 +63,7 @@ class TestGuess(unittest.TestCase):
         self.assert_guessed("3月", {"3月-梆笛": "梆笛", "3月-曲笛": "曲笛"})
         self.assert_guessed("春", {"春-梆笛": "梆笛", "春-總譜": SCORE})
         self.assert_guessed("Beautiful Day", {"Beautiful Day-Flute": "Flute", "Beautiful Day-Oboe": "Oboe"})
+        self.assert_guessed("Full Moon", {"Full Moon-Flute": "Flute", "Full Moon-Score": SCORE})
 
     def test_abbreviations_keep_their_dots(self):
         self.assert_guessed("望春風", {"b.di": "b.di", "q.di": "q.di"}, "望春風")

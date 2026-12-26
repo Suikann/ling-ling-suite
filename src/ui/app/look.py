@@ -9,8 +9,9 @@
 在收到 QEvent.StyleChange 時以 colors() 重畫。
 
 樣式表認的屬性：
-    ground  底色：rail、side、base、canvas、notice、urgent、card、toast
-    role    文字：title、strong、muted、caption
+    ground  底色：rail、list（整欄的清單）、side（底下有一條線的一排）、base、canvas、notice、urgent、card、toast、
+            landing（檔案拖進來時蓋上的）、plate（它中間那句話的底）
+    role    文字：title、strong、muted、caption、warn
     kind    按鈕：plain、main、danger、rail、toast
     tabbed  用鍵盤移到這裡，畫外框（focus_outline 設）
 
@@ -33,14 +34,17 @@ TOP = 60
 # 一列控制項之間、一段與下一段之間
 ROW_GAP = 10
 SECTION_GAP = 12
+# 欄位上面的小標離欄位多遠
+CAPTION_GAP = 6
 # 按鈕與欄位的高度（含邊框），以及按鈕左右的留白（含邊框）
 CONTROL_HEIGHT = 32
 BUTTON_PAD = 14
-# 字級：標題、內文、次要、最小
+# 字級：標題、內文、次要、說明、清單上的編號
 TITLE_SIZE = 18
 BODY_SIZE = 14
 SMALL_SIZE = 13
 CAPTION_SIZE = 12
+BADGE_SIZE = 11
 # 圓角：按鈕與欄位、卡片、最左欄的按鈕
 CONTROL_RADIUS = 7
 CARD_RADIUS = 8
@@ -60,6 +64,27 @@ NAME_WIDTH = 120
 CHOICE_WIDTH = 130
 # 內容放得很寬時的上限（含左右的邊距）
 CONTENT_WIDTH = 820
+# 譜庫的三欄：清單、樂器表的寬度；看譜分不到 VIEW_ROOM 時前兩欄用窄的
+LIST_WIDTH, LIST_NARROW = 256, 236
+SHEET_WIDTH, SHEET_NARROW = 304, 260
+VIEW_ROOM = 470
+# 清單的列高：曲目、聲部、聲部組的標題，與一整頁的清單裡有兩行字的
+PIECE_ROW = 50
+VOICE_ROW = 36
+HEADING_ROW = 32
+TWO_LINE_ROW = 54
+# 清單上的編號方塊：邊長、圓角，與它後面的名稱離方塊左緣多遠
+BADGE = 22
+BADGE_RADIUS = 7
+BADGE_ROOM = 34
+# 「缺」這種標記的高度與左右的留白；清單上可以直接改的名稱，欄位的高度與圓角
+PILL_HEIGHT = 20
+PILL_PAD = 9
+INLINE_FIELD_HEIGHT = 26
+INLINE_FIELD_RADIUS = 6
+INLINE_PAD = 8
+# 檔案拖進來時蓋上的框，圓角多大
+LANDING_RADIUS = 12
 # 上方一條提示的高度；下方那句話離視窗底多遠
 NOTICE_HEIGHT = 46
 TOAST_BOTTOM = 52
@@ -95,6 +120,7 @@ class Colors:
     on_toast: str
     toast_action: str
     scrollbar: str
+    landing: str         # 檔案拖進來時蓋上的，看得到底下
 
 
 LIGHT = Colors(
@@ -103,6 +129,7 @@ LIGHT = Colors(
     selected="#d9dcf9", on_selected="#262c86", hover="#e4e7ec", field="#e9ebef", button="#dce0e7", button_hover="#cfd4dd",
     warn="#994a00", warn_ground="#fdeedb", danger="#bf413b", on_danger="#ffffff",
     toast="#14161b", on_toast="#ffffff", toast_action="#a9b2ff", scrollbar="rgba(90, 97, 109, 0.35)",
+    landing="rgba(85, 97, 230, 0.16)",
 )
 DARK = Colors(
     rail="#1a1b1f", side="#25262b", base="#2d2f35", canvas="#212227", line="#1d1e22", text="#e3e5ea", muted="#acb1bc",
@@ -110,6 +137,7 @@ DARK = Colors(
     selected="#40434d", on_selected="#ffffff", hover="#33353c", field="#1a1b1f", button="#3d4049", button_hover="#494d58",
     warn="#f0b132", warn_ground="#443a22", danger="#bf413b", on_danger="#ffffff",
     toast="#14161b", on_toast="#ffffff", toast_action="#a9b2ff", scrollbar="rgba(172, 177, 188, 0.35)",
+    landing="rgba(90, 102, 230, 0.16)",
 )
 
 # 哪種文字可以放在哪些底色上；要用沒列的搭配先加進來，測試會量它的對比
@@ -117,11 +145,11 @@ TEXT_ON: Dict[str, Tuple[str, ...]] = {
     "text": (
         "rail", "side", "base", "canvas", "field", "hover", "button", "button_hover", "selected", "warn_ground",
     ),
-    "muted": ("rail", "side", "base", "canvas", "field", "hover", "button"),
+    "muted": ("rail", "side", "base", "canvas", "field", "hover", "button", "selected"),
     "accent_text": ("rail", "side", "base", "canvas", "field"),
     "on_accent": ("accent", "accent_hover"),
     "on_selected": ("selected",),
-    "warn": ("rail", "side", "base", "canvas", "warn_ground"),
+    "warn": ("rail", "side", "base", "canvas", "warn_ground", "hover", "selected"),
     "on_danger": ("danger",),
     "on_toast": ("toast",),
     "toast_action": ("toast",),
@@ -156,6 +184,7 @@ def stylesheet(c: Colors) -> str:
 
     QMainWindow, [ground="canvas"] {{ background: {c.canvas}; }}
     [ground="rail"] {{ background: {c.rail}; }}
+    [ground="list"] {{ background: {c.side}; }}
     [ground="side"] {{ background: {c.side}; border-bottom: 1px solid {c.line}; }}
     [ground="base"] {{ background: {c.base}; }}
     [ground="card"] {{ background: {c.base}; border-radius: {CARD_RADIUS}px; }}
@@ -163,11 +192,15 @@ def stylesheet(c: Colors) -> str:
     [ground="urgent"] {{ background: {c.warn_ground}; border-bottom: 1px solid {c.line}; }}
     [ground="toast"] {{ background: {c.toast}; border-radius: {CARD_RADIUS}px; }}
 
+    [ground="landing"] {{ background: {c.landing}; border: 2px dashed {c.accent}; border-radius: {LANDING_RADIUS}px; }}
+    [ground="plate"] {{ background: {c.base}; border-radius: {CARD_RADIUS}px; }}
+
     QLabel {{ background: transparent; }}
     QLabel[role="title"] {{ font-size: {TITLE_SIZE}px; font-weight: 600; }}
     QLabel[role="strong"] {{ font-weight: 600; }}
     QLabel[role="muted"] {{ color: {c.muted}; font-size: {SMALL_SIZE}px; }}
     QLabel[role="caption"] {{ color: {c.muted}; font-size: {CAPTION_SIZE}px; }}
+    QLabel[role="warn"] {{ color: {c.warn}; font-size: {SMALL_SIZE}px; }}
     [ground="toast"] QLabel {{ background: {c.toast}; color: {c.on_toast}; }}
 
     QPushButton {{ background: {c.button}; color: {c.text}; border: {FOCUS_WIDTH}px solid {c.button};
@@ -199,13 +232,25 @@ def stylesheet(c: Colors) -> str:
         padding: 4px; selection-background-color: {c.selected}; selection-color: {c.on_selected}; }}
     QComboBox QAbstractItemView::item {{ min-height: {inner}px; padding: 0 {INSET - 4}px; }}
 
+    QLineEdit {{ background: {c.field}; color: {c.text}; border: 1px solid {c.field}; border-radius: {CONTROL_RADIUS}px;
+        padding: 0 {INSET - 1}px; min-height: {CONTROL_HEIGHT - 2}px; max-height: {CONTROL_HEIGHT - 2}px;
+        placeholder-text-color: {c.muted}; selection-background-color: {c.accent}; selection-color: {c.on_accent}; }}
+    QLineEdit:focus {{ border-color: {c.accent_text}; }}
+    QLineEdit[inline="true"] {{ background: {c.base}; border-color: {c.accent_text}; border-radius: {INLINE_FIELD_RADIUS}px;
+        padding: 0 {INLINE_PAD - 1}px; min-height: 0; }}
+
+    QMenu {{ background: {c.base}; color: {c.text}; border: 1px solid {c.button}; border-radius: {CARD_RADIUS}px; padding: 5px; }}
+    QMenu::item {{ padding: 6px 24px 6px 12px; border-radius: 5px; }}
+    QMenu::item:selected {{ background: {c.selected}; color: {c.on_selected}; }}
+    QMenu::separator {{ height: 1px; background: {c.button}; margin: 5px 8px; }}
+
     QPushButton[tabbed="true"], QToolButton[tabbed="true"], QComboBox[tabbed="true"] {{
         border-color: {c.accent_text}; }}
     QToolButton[kind="rail"][tabbed="true"]:checked, QPushButton[kind="main"][tabbed="true"],
     QPushButton[kind="danger"][tabbed="true"] {{ border-color: {c.text}; }}
     QPushButton[kind="toast"][tabbed="true"] {{ border-color: {c.on_toast}; }}
 
-    QScrollArea {{ background: transparent; border: none; }}
+    QScrollArea, QListWidget {{ background: transparent; border: none; }}
     QScrollBar:vertical {{ background: transparent; width: 9px; margin: 2px; }}
     QScrollBar:horizontal {{ background: transparent; height: 9px; margin: 2px; }}
     QScrollBar::handle {{ background: {c.scrollbar}; border-radius: 2px; }}

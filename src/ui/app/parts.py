@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-新視窗共用的元件：文字、按鈕、選單、卡片、標題列與一整頁
+新視窗共用的元件：文字、按鈕、欄位、選單、卡片、標題列與一整頁
 
-每一頁都用這裡的元件排，不直接建 QLabel、QPushButton、QComboBox，這樣每個元件都：
+每一頁都用這裡的元件排（清單在 ui/app/rows.py），不直接建 QLabel、QPushButton、QLineEdit、QMenu，這樣每個元件都：
     - 切換介面語言時自己換文字（給 phrase("…")；曲名這類資料直接給字串）
     - 換外觀時自己換圖示的顏色
     - Enter 與空白鍵都按得下去
@@ -13,13 +13,13 @@
     page.add(Text(phrase("window.upload.only_here"), "muted"))
 """
 from typing import Any, Callable, Optional, Sequence, Tuple, Union
-from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, Signal
 from PySide6.QtGui import QPainter, QPalette
 from PySide6.QtWidgets import (
-    QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea, QSizePolicy,
+    QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QPushButton, QScrollArea, QSizePolicy,
     QToolButton, QVBoxLayout, QWidget,
 )
-from core.locale import Phrase, written
+from core.locale import Phrase, phrase, written
 from ui.app import look
 from ui.app.icons import icon, pixmap
 
@@ -28,6 +28,14 @@ Words = Union[str, Phrase]
 
 # Qt 替選單算的寬度跟字剛好一樣寬，有的字型還少一兩點，多留一些
 _SPARE = QSize(4, 0)
+
+
+def beside(*facts: Words) -> Words:
+    """幾件事寫成一行，中間空開：「18 份分譜　總譜」；空字串的略過"""
+    line, *rest = [fact for fact in facts if fact != ""] or [""]
+    for fact in rest:
+        line = phrase("window.beside", left=line, right=fact)
+    return line
 
 
 class _Worded:
@@ -99,18 +107,29 @@ class ShortText(Text):
 class PushButton(_Worded, _Pressable, QPushButton):
     """有字的按鈕"""
 
-    def __init__(self, words: Words, action: Callable[[], Any], kind: str = "plain"):
+    def __init__(self, words: Words, action: Callable[[], Any], kind: str = "plain", icon_name: str = ""):
         """
         Args:
             words: 按鈕上的字
             action: 按了做什麼
             kind: 樣式表的 kind：plain、main（這一頁最主要的那顆）、danger（會刪掉東西）、toast
+            icon_name: 字左邊的圖示（icons 的名稱）；沒有時為空字串
         """
         super().__init__()
+        self._icon_name = icon_name
+        if icon_name:
+            self.setIconSize(QSize(look.ICON, look.ICON))
+            self.setIcon(icon(icon_name, look.ICON))
         self.setProperty("kind", kind)
         self.setCursor(Qt.PointingHandCursor)
         self.set_words(words)
         self.clicked.connect(lambda: action())
+
+    def changeEvent(self, event):
+        """換外觀時圖示重新上色"""
+        super().changeEvent(event)
+        if event.type() == QEvent.StyleChange and self._icon_name:
+            self.setIcon(icon(self._icon_name, look.ICON))
 
 
 class RailButton(_Worded, _Pressable, QToolButton):
@@ -215,6 +234,61 @@ class Choice(_Pressable, QComboBox):
             self.chosen.emit(value)
 
 
+class Field(QLineEdit):
+    """打字的欄位；叫什麼寫在上面或左邊，另外給 Text"""
+
+    def __init__(self, name: Words, typed: Callable[[str], Any], hint: Words = ""):
+        """
+        Args:
+            name: 這一欄叫什麼（給螢幕閱讀器）
+            typed: 人每打一個字就以整段文字呼叫；程式 setText 的不算
+            hint: 空著時的提示
+        """
+        super().__init__()
+        self._name, self._hint = name, hint
+        self.setAcceptDrops(False)  # 拖進視窗的檔案交給主視窗，不當成文字貼進來
+        self.textEdited.connect(typed)
+        self._write()
+
+    def keyPressEvent(self, event):
+        """Enter 到這裡為止，不讓外面的清單再當成按了那一列"""
+        super().keyPressEvent(event)
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            event.accept()
+
+    def changeEvent(self, event):
+        """換語言時重寫名稱與提示"""
+        super().changeEvent(event)
+        if event.type() == QEvent.LanguageChange:
+            self._write()
+
+    def _write(self):
+        """照現在的語言寫名稱與提示"""
+        self.setAccessibleName(written(self._name))
+        self.setPlaceholderText(written(self._hint))
+
+
+def open_menu(owner: QWidget, place: QPoint, entries: Sequence[Optional[Tuple[Words, Callable[[], Any]]]]) -> None:
+    """在一個地方打開選單，選了或點別處就收起來
+
+    Args:
+        owner: 從哪個元件打開；關掉後焦點回到它
+        place: 左上角在 owner 裡的哪裡
+        entries: 由上到下的每一項：（字，選了做什麼）；None 是分隔線
+    """
+    menu = QMenu(owner)
+    menu.setAttribute(Qt.WA_TranslucentBackground)  # 圓角外面透明
+    menu.setWindowFlags(menu.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+    for entry in entries:
+        if entry is None:
+            menu.addSeparator()
+        else:
+            words, action = entry
+            menu.addAction(written(words)).triggered.connect(lambda _checked=False, action=action: action())
+    menu.aboutToHide.connect(menu.deleteLater)
+    menu.popup(owner.mapToGlobal(place))
+
+
 def panel(ground: str, layout: QLayout) -> QFrame:
     """一塊底色
 
@@ -259,13 +333,14 @@ def column(spacing: int = 0, margins: Tuple[int, int, int, int] = (0, 0, 0, 0)) 
     return stack
 
 
-def band(*items: Optional[QWidget]) -> QFrame:
+def band(*items: Optional[QWidget], ground: str = "side") -> QFrame:
     """每一欄最上面那一排：高度與左右邊距都一樣，隔著欄看過去是一直線
 
     Args:
         items: 同 row
+        ground: 樣式表的 ground；整欄同一個底色的，跟著那一欄
     """
-    frame = panel("side", row(*items, margin=look.PAD))
+    frame = panel(ground, row(*items, margin=look.PAD))
     frame.setFixedHeight(look.TOP)
     return frame
 

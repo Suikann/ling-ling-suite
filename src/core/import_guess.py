@@ -18,7 +18,7 @@ import os
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from core.constants import SCORE_KEYWORDS
 from core.score_order import is_instrument, names_an_instrument
@@ -31,6 +31,8 @@ _SCORE = re.compile("|".join(
 ), re.IGNORECASE)
 # 只說「這是分譜」、不是名稱的字
 _PARTS = re.compile(r"分譜|(?<![a-z])parts?(?![a-z])", re.IGNORECASE)
+# 混在曲名裡、說明是什麼譜的字；full、conductor 單獨出現時可能就是曲名
+_KINDS = re.compile(r"總譜|全譜|指揮譜|分譜|(?<![a-z])(?:full[\s_-]*)?(?:scores?|parts?)(?![a-z])", re.IGNORECASE)
 _SEPARATORS = " \t\u3000-－–—_.、，,:：;；·~～"
 _OPENING = "（([【〔「"
 # 整個被一對括號或引號包著
@@ -154,7 +156,7 @@ def _breaks_at(stem: str, end: int) -> bool:
 
 def _clean(words: str) -> str:
     """整理成曲名：去掉「總譜」「分譜」這些字、說明有什麼譜的括號、前後的分隔符號，與包著整個曲名的括號"""
-    words = _PARTS.sub("", _SCORE.sub("", _ABOUT_SCORES.sub("", words)))
+    words = _KINDS.sub("", _ABOUT_SCORES.sub("", words))
     return _unwrapped(words.lstrip(_SEPARATORS).rstrip(_SEPARATORS + _OPENING))
 
 

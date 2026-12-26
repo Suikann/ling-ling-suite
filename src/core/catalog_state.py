@@ -16,7 +16,7 @@
     unpacked(packed(state)) == state
 """
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Sequence
+from typing import Any, Collection, Dict, Iterable, List, Mapping, Sequence
 
 from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS
 from core.catalog_headers import header_row
@@ -25,8 +25,9 @@ from core.catalog_rows import read_records
 # 工作表 → 編號 → 欄位鍵 → 文字
 Rows = Mapping[str, Mapping[str, Mapping[str, str]]]
 
-# 存成檔案的格式。舊版泠靈打開會少讀東西的改變（多一欄、一張工作表、一個鍵）發行時都要加一，舊版才知道不能碰
+# 存成檔案的格式。多一欄、一張工作表或一個鍵時不必改：舊版不認得就不打開（_check_known）；原本就有的東西改了意思才加一
 FORMAT = 1
+_FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY = "format", "locale", "rows"
 
 
 class NewerCatalog(Exception):
@@ -66,8 +67,8 @@ class CatalogState:
 def packed(state: CatalogState) -> Dict[str, Any]:
     """換成可以存成 JSON 的樣子；空白的欄不寫，檔案小很多"""
     return {
-        "format": FORMAT, "locale": state.locale,
-        "rows": {
+        _FORMAT_KEY: FORMAT, _LOCALE_KEY: state.locale,
+        _ROWS_KEY: {
             sheet: {row_id: {key: value for key, value in row.items() if value} for row_id, row in rows.items()}
             for sheet, rows in state.rows.items()
         },
@@ -78,16 +79,18 @@ def unpacked(data: Any) -> CatalogState:
     """packed 的反方向；沒寫的欄是空白
 
     Raises:
-        NewerCatalog: 更新版的泠靈存的
+        NewerCatalog: 更新版的泠靈存的：格式比較新，或有這一版不認得的東西
         ValueError: 不是泠靈存的譜庫，或內容壞了
     """
-    if not isinstance(data, dict) or type(data.get("format")) is not int:
+    if not isinstance(data, dict) or type(data.get(_FORMAT_KEY)) is not int:
         raise ValueError("not a catalog")
-    if data["format"] > FORMAT:
-        raise NewerCatalog(f"format {data['format']}")
-    locale, stored = data.get("locale"), data.get("rows")
+    if data[_FORMAT_KEY] > FORMAT:
+        raise NewerCatalog(f"format {data[_FORMAT_KEY]}")
+    _check_known(data, (_FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY))
+    locale, stored = data.get(_LOCALE_KEY), data.get(_ROWS_KEY)
     if not isinstance(locale, str) or not isinstance(stored, dict):
         raise ValueError("no rows")
+    _check_known(stored, NUMBERED_SHEETS)
     return CatalogState(locale, {sheet: _unpacked_rows(sheet, stored.get(sheet, {})) for sheet in NUMBERED_SHEETS})
 
 
@@ -97,4 +100,12 @@ def _unpacked_rows(sheet: str, stored: Any) -> Dict[str, Dict[str, str]]:
         raise ValueError(f"unreadable rows in {sheet}")
     if not all(isinstance(value, str) for row in stored.values() for value in row.values()):
         raise ValueError(f"unreadable values in {sheet}")
+    _check_known((key for row in stored.values() for key in row), SHEET_HEADERS[sheet])
     return {row_id: {key: row.get(key, "") for key in SHEET_HEADERS[sheet]} for row_id, row in stored.items()}
+
+
+def _check_known(names: Iterable[str], known: Collection[str]) -> None:
+    """有不認得的名稱就是更新版存的：讀進來會少掉它，存回去就不見了"""
+    strange = set(names) - set(known)
+    if strange:
+        raise NewerCatalog(f"unknown: {', '.join(sorted(strange))}")

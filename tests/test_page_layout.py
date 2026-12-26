@@ -10,16 +10,29 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRectF, Qt
 from PySide6.QtWidgets import QApplication, QLineEdit, QMainWindow, QSplitter, QVBoxLayout, QWidget
 
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from ui.app import look
 from ui.app.parts import Card, Choice, PushButton, ShortText, Text, band, column, panel, row
+from ui.app.rows import Drawn, DrawnList, Line, RowPainter
 
 
 def nothing():
     """按了沒事"""
+
+
+class _Texts(RowPainter):
+    """照給的寬度，由左到右寫幾段字：（字，從哪裡，多寬，截不截短）"""
+
+    def height(self, _texts) -> int:
+        """固定一樣高"""
+        return 40
+
+    def texts(self, texts, box, _state) -> list:
+        """每一段字"""
+        return [Drawn(words, QRectF(box.left() + left, box.top(), width, box.height()), short=short) for words, left, width, short in texts]
 
 
 class TestLayoutProblems(unittest.TestCase):
@@ -53,6 +66,23 @@ class TestLayoutProblems(unittest.TestCase):
         found = layout_problems(page, (900, 1400))
         for width in ("900", "1400"):
             self.assertTrue([one for one in found if one.startswith(width) and words in one], found)
+
+    def drawn(self, *texts) -> DrawnList:
+        """只有一列的清單
+
+        Args:
+            texts: 那一列的每一段字（見 _Texts）
+        """
+        drawn = DrawnList("曲目", _Texts)
+        drawn.fill([Line(1, texts, "一列")])
+        return drawn
+
+    def test_what_is_drawn_in_a_list_is_measured_too(self):
+        self.assertEqual(layout_problems(self.show(self.drawn(("望春風", 0, 200, False), ("缺 1", 210, 60, False)))), [])
+        self.assert_found(self.show(self.drawn(("神遊浯州醉金城", 0, 30, False))), "放不下")
+        self.assertEqual(layout_problems(self.show(self.drawn(("神遊浯州醉金城", 0, 30, True)))), [])
+        self.assert_found(self.show(self.drawn(("望春風", 0, 200, False), ("缺 1", 10, 60, False))), "疊在一起")
+        self.assert_found(self.show(self.drawn(("望春風", -20, 200, False))), "超出這一列")
 
     def test_a_tidy_page_has_no_problems(self):
         card = Card("介面")

@@ -14,9 +14,12 @@ sys.path.insert(0, os.path.dirname(__file__))
 from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QProxyStyle, QStyleFactory
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication, QIcon
-from core.constants import APP_ID, INSTANCE_LOCK_FILE, LANGUAGE_KEY, LOCALE_ZH_TW, LOG_DIR, PREFERENCES_FILE, TEMP_DIR
+from core.constants import (
+    APP_ID, INSTANCE_LOCK_FILE, LANGUAGE_KEY, LOCAL_CATALOGS_DIR, LOCAL_ONLY_CATALOG, LOCALE_ZH_TW, LOG_DIR, PREFERENCES_FILE,
+    TEMP_DIR,
+)
 from core.launch_env import qt_environment_defaults
-from core.locale import t, set_locale
+from core.locale import get_locale, t, set_locale
 from core.models import Project
 from services.activity_log import ActivityLog
 from services.compression_service import CompressionService
@@ -77,7 +80,7 @@ def prepare_application() -> None:
 
 def launch(
     prefs: PreferencesService, lock: InstanceLock, temp_dir: str = TEMP_DIR, log_dir: str = LOG_DIR,
-    new_window: bool = False,
+    new_window: bool = False, catalogs_dir: str = LOCAL_CATALOGS_DIR,
 ) -> Optional[QMainWindow]:
     """設定程式圖示，取得單一實例鎖後清掉暫存資料夾的殘檔與過期的紀錄檔，再開啟主視窗
 
@@ -91,6 +94,7 @@ def launch(
         temp_dir: 暫存資料夾
         log_dir: 紀錄檔資料夾
         new_window: 打開新的主視窗，不是舊的
+        catalogs_dir: 譜庫在這台電腦上的資料夾，新的主視窗用
 
     Returns:
         主視窗；已有另一個程式在執行，或鎖檔建不起來、開不了時，提示後回傳 None
@@ -109,8 +113,9 @@ def launch(
     log = ActivityLog(FileService(), log_dir)
     log.remove_expired()
     if new_window:
+        from services.catalog_core import CatalogCore
         from ui.app.window import AppWindow
-        window = AppWindow(prefs)
+        window = AppWindow(prefs, CatalogCore(os.path.join(catalogs_dir, LOCAL_ONLY_CATALOG), FileService(), get_locale()))
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         window.open_centered(screen.availableGeometry())
         return window
