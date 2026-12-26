@@ -7,6 +7,7 @@
 
     - 該有的欄：譜庫目錄自己記著的（頁面紀錄，寫法同 core/catalog_page_layout.py），加上這台電腦上次讀到有內容的
     - 這一版才加的欄，舊的譜庫本來就沒有，不算少，寫入時補上
+    - 只有一欄的欄名改成不認得的字、後面的都還在原位時，是改了欄名，照常讀；最後一欄分不出來，當成少了
     - 人在程式用的欄右邊加的欄不是程式的：補欄時插在它前面（room_for_columns），人的字往右移，不會被讀成新的欄
 
 使用範例：
@@ -105,15 +106,21 @@ def lacking_columns(
             if expected or sheet in CORE_SOURCES:
                 troubles.append(SheetTrouble(SheetTroubleKind.LACKS_SHEET, sheet))
             continue
-        index = _first_lacking(sheet, tables[sheet], expected)
+        index = _first_lacking(sheet, tables[sheet], expected, filled.get(sheet, ()))
         if index is not None:
             troubles.append(SheetTrouble(SheetTroubleKind.LACKS_COLUMN, sheet, header_row(sheet, locale)[index]))
     return troubles
 
 
-def _first_lacking(sheet: str, rows: Sequence[Sequence[str]], expected: Set[str]) -> Optional[int]:
+def _first_lacking(
+    sheet: str, rows: Sequence[Sequence[str]], expected: Set[str], filled: Collection[str],
+) -> Optional[int]:
     """第一個不在自己位置上的欄；都在，或只是還沒補上這一版才加的欄時為 None"""
     keys = SHEET_HEADERS[sheet]
+    renamed = _renamed(sheet, _header(rows))
+    if renamed is not None and keys[renamed] in filled and _has_content(rows[1:], 0):
+        if not any(row[renamed].strip() for row in rows[1:] if len(row) > renamed):
+            return renamed  # 上次有內容，現在整欄是空的：不只是改了欄名
     count = _matched(sheet, rows)
     if count == len(keys):
         return None
@@ -156,13 +163,26 @@ def _header(rows: Sequence[Sequence[str]]) -> List[str]:
 
 
 def _matched(sheet: str, rows: Sequence[Sequence[str]]) -> int:
-    """從第一欄起，連續幾欄的欄名在自己的位置上"""
-    count = 0
-    for key, name in zip(SHEET_HEADERS[sheet], _header(rows)):
-        if name not in _names(sheet, key):
+    """從第一欄起，連續幾欄在自己的位置上；只改了欄名的那一欄也算"""
+    header, count = _header(rows), 0
+    renamed = _renamed(sheet, header)
+    for index, (key, name) in enumerate(zip(SHEET_HEADERS[sheet], header)):
+        if name not in _names(sheet, key) and index != renamed:
             break
         count += 1
     return count
+
+
+def _renamed(sheet: str, header: Sequence[str]) -> Optional[int]:
+    """第一個對不上的欄是不是只改了欄名：寫著不認得的字，下一欄還在原位，它原本的欄名也沒有出現在別處。不是時為 None"""
+    keys = SHEET_HEADERS[sheet]
+    fits = [name in _names(sheet, key) for key, name in zip(keys, header)]
+    if all(fits):
+        return None
+    index = fits.index(False)
+    known = {name for key in keys for name in _names(sheet, key)}
+    is_renamed = header[index] != "" and header[index] not in known and fits[index + 1:index + 2] == [True]
+    return index if is_renamed and _names(sheet, keys[index]).isdisjoint(header) else None
 
 
 def _names(sheet: str, key: str) -> Set[str]:

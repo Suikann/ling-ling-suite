@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from core.catalog_columns import SheetTrouble, SheetTroubleKind
 from core.catalog_constants import (
-    NUMBERED_SHEETS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_LOANS, SHEET_OVERVIEW, SHEET_PERFORMANCES,
+    COLUMNS_BEFORE_LAYOUTS, NUMBERED_SHEETS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_LOANS, SHEET_OVERVIEW, SHEET_PERFORMANCES,
     SHEET_PIECES, SHEET_SECTIONS,
 )
 from core.catalog_errors import CatalogErrorKind
@@ -128,8 +128,44 @@ class TestSomethingIsMissing(SheetCase):
         self.stays_out(core, SheetTrouble(SheetTroubleKind.LACKS_COLUMN, SHEET_PIECES, "編號"))
 
 
+    def test_a_column_deleted_while_reading_does_not_empty_this_computer(self):
+        """整理寫好了、內容還沒讀出來時才刪掉的，寫之前那一次核對看不出來"""
+        self.read()
+        self.google.requests = 0
+        self.read()
+        for number in range(1, self.google.requests + 1):
+            with self.subTest(number=number):
+                self.setUp()
+                core = self.read()
+                kept = self.rows(core)[SHEET_PIECES]
+                self.google.before_request(self.google.requests + number, lambda: self.sheets.remove_column(SHEET_PIECES, 2))
+                core.start()
+                self.jobs.finish()
+                self.assertEqual(self.rows(core)[SHEET_PIECES], kept)
+
+    def test_a_column_somebody_renamed_goes_on(self):
+        core = self.read()
+        kept = self.rows(core)
+        self.sheets.set_cell(SHEET_PIECES, "A1", "代號")
+        self.sheets.set_cell(SHEET_PERFORMANCES, self.sheets.cell_of(SHEET_PERFORMANCES, "場地", 1), "在哪裡")
+        core.start()
+        self.jobs.finish()
+        self.assertEqual((core.status.kind, self.rows(core)), (StatusKind.COMPLETE, kept))
+        self.assertEqual(self.sheets.rows(SHEET_PIECES)[0][:3], ["代號", "作曲家編號", "曲名"])
+
+
 class TestColumnsPeopleAdded(SheetCase):
     """人在程式用的工作表右邊自己加了欄"""
+
+    def test_a_column_added_to_any_sheet_does_not_stop_the_catalog(self):
+        for sheet in COLUMNS_BEFORE_LAYOUTS:
+            with self.subTest(sheet=sheet):
+                self.setUp()
+                self.sheets.insert_column(sheet, len(self.sheets.rows(sheet)[0]), "館藏位置")
+                self.sheets.set_cell(sheet, self.sheets.cell_of(sheet, "館藏位置", 2), "二樓櫃子")
+                core = self.read()
+                self.assertEqual((core.status.kind, core.status.troubles), (StatusKind.COMPLETE, ()))
+                self.assertEqual(self.sheets.rows(sheet)[1][-1], "二樓櫃子")
 
     def test_their_words_stay_and_are_not_read_as_a_new_column(self):
         end = len(self.sheets.rows(SHEET_PIECES)[0])

@@ -23,9 +23,6 @@ from core.constants import LOCALE_EN, LOCALE_ZH_TW
 
 T = TypeVar("T")
 
-# 英文標題列第一欄的欄名
-_ENGLISH_FIRST_COLUMN = "id"
-
 
 def in_language(texts: Tuple[T, T], locale: str) -> T:
     """（中文，英文）兩種寫法裡，locale 這個欄位語言的那一個"""
@@ -70,7 +67,7 @@ def header_row(sheet: str, locale: str) -> List[str]:
 
 
 def header_locale(sheet: str, row: Sequence[str]) -> Optional[str]:
-    """從工作表現有的標題列認出語言：第一欄是 id 為英文，其他為中文
+    """從工作表現有的標題列認出語言：第一欄是 id 為英文，其他為中文；第一欄被改成別的字時看其他欄
 
     Args:
         sheet: 工作表名稱
@@ -81,7 +78,9 @@ def header_locale(sheet: str, row: Sequence[str]) -> Optional[str]:
     """
     if sheet not in SHEET_HEADER_NAMES_ZH or not row or not row[0].strip():
         return None
-    return LOCALE_EN if row[0].strip() == _ENGLISH_FIRST_COLUMN else LOCALE_ZH_TW
+    names = SHEET_HEADER_NAMES_ZH[sheet]
+    first = next((name.strip() for name in row if name.strip() in names or name.strip() in names.values()), "")
+    return LOCALE_EN if first in names else LOCALE_ZH_TW
 
 
 def tables_locale(tables: Mapping[str, Sequence[Sequence[str]]]) -> Optional[str]:
