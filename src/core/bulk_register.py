@@ -29,7 +29,7 @@
 譜庫服務讀計畫與寫入時用的純計算也在這裡：看起來同一首的譜庫曲目（alike_pieces）、資料夾的各層上層（folders_above）、
 寫入前一刻檢查收成另一個版本的名稱（bulk_named_editions）。
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Dict, Iterable, List, Mapping, Sequence, Set, Tuple
 
@@ -83,6 +83,11 @@ class BulkFile:
     in_catalog: str = ""
     twin: str = ""
     copied: Dict[str, str] = field(default_factory=dict)
+
+    @property
+    def as_copied(self) -> DriveFile:
+        """複製進譜庫的那份：名稱與內容跟原檔相同，登記用它"""
+        return replace(self.file, id=self.target_id)
 
 
 @dataclass

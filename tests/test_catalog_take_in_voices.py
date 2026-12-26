@@ -26,6 +26,7 @@ from test_catalog_decisions import DecisionTestCase, pick
 from test_catalog_link import records
 from test_catalog_other_pages import PARTS_COLUMNS
 from test_catalog_service import add_row
+from tests.registered_files import wrong_contents
 
 FILE_URL = "https://drive.google.com/file/d/{}/view"
 
@@ -203,18 +204,26 @@ class TestEditedRow(VoicesTestCase):
         self.open()
         part = self.record(SHEET_PARTS, "t1")
         self.assertEqual((part["drive_file_id"], part["file_name"]), (other, "曲笛 新版.pdf"))
+        self.assertEqual(wrong_contents(self.google, "t1", self.record_of_score("e3")["id"]), [])
         self.assertEqual(self.google.drive.everything(), drive)
         self.assertEqual(self.voice_row("t1")["分譜"], "開啟分譜")
         self.assertEqual(self.google.sheets.link(SHEET_PARTS_PAGE, self.voice_cell("t1", "分譜")), FILE_URL.format(other))
         self.assertEqual(self.voice_row("score:e3:")["分譜"], "開啟總譜")
         self.assertEqual(self.shown("e3")["缺譜"], "缺 1：揚琴")
 
+    def record_of_score(self, edition_id: str) -> dict:
+        """一個版本整首的總譜那一列"""
+        return next(row for row in records(self.google, SHEET_PARTS) if row["edition_id"] == edition_id and row["is_score"])
+
     def test_a_cleared_link_only_takes_the_registration_away(self):
+        self.paste_file("t1", self.google.drive.add_file("曲笛 新版.pdf", self.root))
+        self.open()
         drive = self.google.drive.everything()
         self.google.sheets.type_link(SHEET_PARTS_PAGE, self.voice_cell("t1", "分譜"), "", "")
         self.open()
         part = self.record(SHEET_PARTS, "t1")
         self.assertEqual((part["drive_file_id"], part["file_name"], self.google.drive.everything()), ("", "", drive))
+        self.assertEqual(wrong_contents(self.google, "t1"), [])
         self.assertEqual(self.shown("e1")["缺譜"], "缺 3：曲笛、琵琶、二胡 I")
 
     def test_the_order_of_the_rows_is_not_the_order_of_the_voices(self):
@@ -405,6 +414,7 @@ class TestNewVoice(NewVoicesTestCase):
         self.open()
         part = self.voice("中阮")
         self.assertEqual((part["drive_file_id"], part["file_name"], self.google.drive.everything()), (file, "中阮.pdf", drive))
+        self.assertEqual(wrong_contents(self.google, part["id"]), [])
         self.assertEqual(self.added()[0][3], (("分譜", "中阮.pdf"),))
         self.assertEqual(self.voice_row(part["id"])["分譜"], "開啟分譜")
 
@@ -691,6 +701,14 @@ class TestRemovedVoice(NewVoicesTestCase):
                 self.assertEqual([name for name, _ in self.instrumentation("e1")], left)
                 self.assertEqual(self.voices_page(), [row for row in page if row["編號"] != "t2" or "琵琶" in left])
                 self.assertEqual(self.log(), [("spreadsheet", "e1", "", "琵琶", "voice", "琵琶", "")] if len(left) == 2 else [])
+
+    def test_a_voice_whose_score_is_not_on_drive_yet_is_not_removed(self):
+        """另一台電腦匯入、還沒上傳的：只記著內容，不是缺譜"""
+        add_row(self.google, SHEET_PARTS, id="t9", edition_id="e1", instrument_name="古箏", sort_order="9", md5="9e107d9d372bb6826bd81d3542a419d6")
+        self.open()
+        self.remove_voice("t9")
+        self.settle(pick(self.only(), "從譜庫移除"))
+        self.assertIn("古箏", [name for name, _ in self.instrumentation("e1")])
 
     def test_a_voice_with_a_file_and_the_score_come_straight_back(self):
         page = sorted(self.voices_page(), key=lambda row: row["編號"])

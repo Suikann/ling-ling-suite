@@ -4,7 +4,7 @@
 
 新建版本、舊譜批次登記與收進人在曲目總覽上加的列都經 add_editions，使用中的版本怎麼設只在這裡。分不分得出來與版本名稱
 的檢查是 core/catalog_display.py 的 indistinct_piece 與 edition_names，版本資料夾由譜庫服務建立。
-版本頁、存入譜庫、舊譜批次登記與收進人貼上的分譜連結，登記檔都經 register_file 與 add_score；被換掉的舊檔要不要丟由呼叫端
+版本頁、存入譜庫、舊譜批次登記與收進人貼上的分譜連結，登記檔都經 register_file 與 add_score，要寫哪幾欄是 file_cells；被換掉的舊檔要不要丟由呼叫端
 決定，這裡不碰 Drive。
 
 使用範例：
@@ -12,11 +12,11 @@
     edition_id = edits.new_id(SHEET_EDITIONS)
     add_editions(edits, [{"id": edition_id, "piece_id": "p1", "edition_label": "甲出版社版"}])
 """
-from typing import Dict, Mapping, Sequence, Set, Tuple
+from typing import Dict, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import CATALOG_TRUE, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_edits import SheetEdits
-from core.catalog_models import Edition, Part, Piece
+from core.catalog_models import DriveFile, Edition, Part, Piece
 from core.catalog_rows import numbered_models, read_models
 
 
@@ -45,25 +45,31 @@ def add_editions(
         edits.add(SHEET_EDITIONS, record)
 
 
-def register_file(edits: SheetEdits, target: Tuple[int, Part], file_id: str, file_name: str) -> str:
-    """把分譜列改登記成一份檔（已經登記這一份時不寫）；file_id 是空字串時拿掉登記
+def file_cells(file: Optional[DriveFile]) -> Dict[str, str]:
+    """分譜列登記一份檔的三欄：Drive 檔案 ID、檔名與內容，要一起寫，內容才不會指著上一份檔；沒有登記檔時三欄都是空白"""
+    return {"drive_file_id": file.id, "file_name": file.name, "md5": file.md5} if file else {
+        "drive_file_id": "", "file_name": "", "md5": "",
+    }
+
+
+def register_file(edits: SheetEdits, target: Tuple[int, Part], file: Optional[DriveFile]) -> str:
+    """把分譜列改登記成一份檔，只寫跟原本不同的欄
 
     Args:
         edits: 這次寫入
         target: 分譜列的列號與內容
-        file_id: Drive 檔案 ID
-        file_name: 檔名
+        file: 要登記的檔；None 是拿掉登記
 
     Returns:
         被換掉的舊檔 ID；沒有時為空字串
     """
     row, part = target
     old = part.drive_file_id.strip()
-    if old != file_id:
-        edits.set(SHEET_PARTS, row, "drive_file_id", file_id)
-    if part.file_name.strip() != file_name:
-        edits.set(SHEET_PARTS, row, "file_name", file_name)
-    return old if old != file_id else ""
+    cells = file_cells(file)
+    for column, value in cells.items():
+        if getattr(part, column).strip() != value:
+            edits.set(SHEET_PARTS, row, column, value)
+    return old if old != cells["drive_file_id"] else ""
 
 
 def add_score(edits: SheetEdits, edition_id: str, movement_id: str, **values: str) -> str:

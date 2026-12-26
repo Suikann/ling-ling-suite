@@ -19,6 +19,7 @@ from fake_google_catalog import FakeGoogle
 from services.catalog_service import CatalogService, PendingRegistration
 from test_catalog_link import records
 from test_catalog_service import add_row, empty_catalog
+from tests.registered_files import wrong_contents
 
 
 class VersionPageTestCase(unittest.TestCase):
@@ -113,12 +114,14 @@ class TestRegister(RegisterTestCase):
     def test_registers_a_file_on_a_voice_without_one_in_one_write(self):
         self.catalog.register_files(PendingRegistration("e1", "m1", {"琵琶": self.file(self.pipa)}))
         self.assertEqual((self.row("琵琶")["drive_file_id"], self.row("琵琶")["file_name"]), (self.pipa, "琵琶.pdf"))
+        self.assertEqual(wrong_contents(self.google, self.row("琵琶")["id"]), [])
         self.assertEqual(len(self.google.sheets.writes), 1)
         self.assertEqual(self.page().registration("琵琶").file_id, self.pipa)
 
     def test_replacing_a_registered_file_throws_the_old_one_into_the_drive_trash(self):
         self.catalog.register_files(PendingRegistration("e1", "m1", {"二胡 I": self.file(self.new)}))
         self.assertEqual(self.row("二胡 I")["drive_file_id"], self.new)
+        self.assertEqual(wrong_contents(self.google, self.row("二胡 I")["id"]), [])
         self.assertTrue(self.google.drive.is_trashed(self.old))
         self.assertFalse(self.google.drive.is_trashed(self.new))
 

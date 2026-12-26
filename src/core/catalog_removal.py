@@ -27,6 +27,7 @@ from core.catalog_models import Duration, Edition, Movement, Part, Piece
 from core.catalog_pages import CatalogContent, LinkedText, PageRow, is_score_row
 from core.catalog_rows import numbered_models, numbered_records, read_models
 from core.catalog_sync import spreadsheet_voice_records
+from core.catalog_voices import has_file
 from core.locale import Phrase, phrase
 
 # 跟著曲目一起移除的工作表
@@ -120,7 +121,7 @@ def _overview_note(content: CatalogContent, row_id: str, missing: Collection[str
     ), row_id)
     editions = [edition.id for edition in content.editions_of.get(piece_id, [])]
     places = content.voices.places(row_id)
-    files = [part for place in places for part in (*place.voices, place.score) if part and part.drive_file_id.strip()]
+    files = [part for place in places for part in (*place.voices, place.score) if has_file(part)]
     registered = _counted({
         "decide.remove.voices": sum(len(place.voices) for place in places), "decide.remove.files": len(files),
     })
@@ -153,9 +154,9 @@ def _counted(counts: Mapping[str, int]) -> Tuple[Phrase, ...]:
 
 
 def _remove_voice(edits: SheetEdits, row_id: str) -> None:
-    """編制與分譜的一列：那個聲部，連同一列編制寫入紀錄；這時已經登記了檔案的不動"""
+    """編制與分譜的一列：那個聲部，連同一列編制寫入紀錄；這時已經有譜的（包含還沒上傳的）不動"""
     for row, part in numbered_models(edits.tables[SHEET_PARTS], SHEET_PARTS, Part):
-        if part.id == row_id and not part.drive_file_id.strip():
+        if part.id == row_id and not has_file(part):
             edits.delete(SHEET_PARTS, row)
             for record in spreadsheet_voice_records(part.edition_id, part.movement_id, part.instrument_name, ""):
                 edits.add(SHEET_INSTRUMENTATION_LOG, record)

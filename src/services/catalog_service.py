@@ -112,7 +112,7 @@ from core.catalog_models import (
 )
 from core.catalog_revert import RevertRow, revert_rows
 from core.catalog_pages import CORE_SOURCES
-from core.catalog_register import add_editions, add_score, register_file
+from core.catalog_register import add_editions, add_score, file_cells, register_file
 from core.catalog_folder_todo import pending_folders
 from core.catalog_take_in_report import TakeInReport
 from core.catalog_rows import numbered_models, numbered_records, read_models, read_records
@@ -1539,12 +1539,10 @@ class CatalogService:
                     target = voice_row(here, record.voice, record.part_id)
                 part_id = target[1].id if target is not None else record.part_id
                 if target is not None:
-                    register_file(batch, target, file.id, file.name)
+                    register_file(batch, target, file)
                 elif record.voice == SCORE_VOICE and (record.edition_id, record.movement_id) not in added_scores:
                     added_scores.add((record.edition_id, record.movement_id))
-                    part_id = add_score(
-                        batch, record.edition_id, record.movement_id, drive_file_id=file.id, file_name=file.name,
-                    )
+                    part_id = add_score(batch, record.edition_id, record.movement_id, **file_cells(file))
                 batch.add(SHEET_DEPOSIT_LOG, _deposit_row(
                     deposit_id, stamp, operator, replace(record, part_id=part_id), file.head_revision, "",
                 ))
@@ -1786,9 +1784,9 @@ class CatalogService:
     def record_revert(self, deposit_id: str, done: Sequence[Tuple[RevertFile, str]], operator: str) -> None:
         """撤銷存入後移除登記並寫存入紀錄：寫入前一刻才讀分譜工作表找列號，全部以一個請求寫入
 
-        丟進垃圾桶與只移除登記的檔，那次存入登記的分譜列（以存入紀錄的分譜編號認，見 _registered_rows）清空 drive_file_id、file_name，
-        同一個檔另外登記在別處的列不動；每份撤掉的檔一列存入紀錄，這一批共用一個新抽的存入編號，reverts 記被撤銷的
-        存入編號，local_path 記本機那份現在的位置（RevertFile.local_path，存入之後重新命名過的是新的路徑）。
+        丟進垃圾桶與只移除登記的檔，那次存入登記的分譜列（以存入紀錄的分譜編號認，見 _registered_rows）清空登記的三欄（file_cells），
+        還原成舊版本的改記舊版本的內容，同一個檔另外登記在別處的列不動；每份撤掉的檔一列存入紀錄，這一批共用一個新抽的
+        存入編號，reverts 記被撤銷的存入編號，local_path 記本機那份現在的位置（RevertFile.local_path，存入之後重新命名過的是新的路徑）。
         只新增、不修改存入紀錄。請求數固定：列出工作表名稱、讀取、寫入各一次。
 
         Args:
@@ -1808,8 +1806,11 @@ class CatalogService:
                 entry = reverted.entry
                 if reverted.action in UNREGISTERING:
                     for row in _registered_rows(parts, reverted):
-                        batch.set(SHEET_PARTS, row, "drive_file_id", "")
-                        batch.set(SHEET_PARTS, row, "file_name", "")
+                        for column, value in file_cells(None).items():
+                            batch.set(SHEET_PARTS, row, column, value)
+                elif reverted.restore_to is not None:
+                    for row in _registered_rows(parts, reverted):
+                        batch.set(SHEET_PARTS, row, "md5", reverted.restore_to.md5)
                 batch.add(SHEET_DEPOSIT_LOG, {
                     "deposit_id": revert_id, "time": stamp, "operator": operator, "edition_id": entry.edition_id,
                     "movement_id": entry.movement_id, "group": entry.group, "voice": entry.voice,
@@ -1940,17 +1941,15 @@ class CatalogService:
                     here.append((0, Part(sort_order=order)))
                     batch.add(SHEET_PARTS, {
                         "edition_id": pending.edition_id, "movement_id": pending.movement_id, "instrument_name": voice,
-                        "sort_order": order, "drive_file_id": file.id, "file_name": file.name,
+                        "sort_order": order, **file_cells(file),
                     })
                 else:
                     raise CatalogError(CatalogErrorKind.GONE, f"voice {voice} is no longer in the catalog")
             if pending.score is not None and score is None:
-                add_score(
-                    batch, pending.edition_id, pending.movement_id, drive_file_id=pending.score.id, file_name=pending.score.name,
-                )
+                add_score(batch, pending.edition_id, pending.movement_id, **file_cells(pending.score))
             elif pending.score is not None:
                 targets.append((score, pending.score))
-            replaced = [old for old in (register_file(batch, target, file.id, file.name) for target, file in targets) if old]
+            replaced = [old for old in (register_file(batch, target, file) for target, file in targets) if old]
             # 舊檔還登記在別的列（不分版本與樂章）就不丟，那列的登記才不會指向垃圾桶裡的檔
             moved = {row for (row, _), _ in targets}
             still = {part.drive_file_id.strip() for row, part in parts if row not in moved}
@@ -2912,8 +2911,8 @@ class CatalogService:
             score = next((f for f in song.recognised if f.role is FileRole.SCORE), None)
             registration = PendingRegistration(
                 song.replaces, "",
-                {f.voice: DriveFile(f.target_id, f.file.name) for f in song.recognised if f.role is FileRole.VOICE},
-                DriveFile(score.target_id, score.file.name) if score is not None else None,
+                {f.voice: f.as_copied for f in song.recognised if f.role is FileRole.VOICE},
+                score.as_copied if score is not None else None,
                 add_voices=True,
             )
             pending._registrations[song.folder.id] = registration
@@ -3090,7 +3089,7 @@ class CatalogService:
                 "source_folder_id": song.folder.id, "notes": t_in(batch.locale, "bulk.bowings") if song.bowings else "",
             })
             for order, file in enumerate(song.recognised, start=1):
-                registered_file = {"drive_file_id": file.target_id, "file_name": file.file.name}
+                registered_file = file_cells(file.as_copied)
                 if file.role is FileRole.SCORE:
                     add_score(batch, edition_id, "", **registered_file)
                 else:

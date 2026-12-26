@@ -24,6 +24,7 @@ from services.catalog_service import CatalogService, PendingBulkRegister
 from test_catalog_folders import SCORES_KEY, catalog_in
 from test_catalog_link import records
 from test_catalog_service import add_row
+from tests.registered_files import wrong_contents
 
 
 class BulkTestCase(unittest.TestCase):
@@ -175,6 +176,7 @@ class TestRegister(BulkTestCase):
             ]),
         )
         self.assertTrue(all(p["headcount_min"] == "" and p["headcount_max"] == "" for p in parts))
+        self.assertEqual(wrong_contents(self.google), [])
 
     def test_unchecked_songs_are_neither_registered_nor_copied(self):
         plan = self.plan()
@@ -492,6 +494,7 @@ class TestReplace(BulkTestCase):
             [(row["edition_id"], row["movement_id"], row["instrument_name"], row["drive_file_id"]) for row in added],
             [("e1", "", "二胡I", self.copy_in_folder("花好月圓 二胡I.pdf"))],
         )
+        self.assertEqual(wrong_contents(self.google, "r1", "r2", *(row["id"] for row in added)), [])
         self.assertTrue(self.google.drive.is_trashed(self.old["總譜"]))
         self.assertTrue(self.google.drive.is_trashed(self.old["梆笛"]))
         self.assertFalse(self.google.drive.is_trashed(self.old["琵琶"]))

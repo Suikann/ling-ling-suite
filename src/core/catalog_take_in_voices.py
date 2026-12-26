@@ -18,7 +18,7 @@ from core.catalog_display import movement_text, text_key
 from core.catalog_models import DriveFile, Edition, Part, sort_order_key
 from core.catalog_numbering import is_numbered
 from core.catalog_pages import CatalogContent, LinkedText, PageColumn, PageRow, is_score_row, score_row_id
-from core.catalog_register import add_editions, add_score, register_file
+from core.catalog_register import add_editions, add_score, file_cells, register_file
 from core.catalog_rows import numbered_models, read_models
 from core.catalog_sync import SyncField, SyncItem, spreadsheet_record, spreadsheet_voice_records
 from core.catalog_take_in_report import AddedKind
@@ -165,12 +165,11 @@ def _write_voices(turn: Turn, places: _VoicePlaces, groups: Groups) -> None:
         file_id = str(values.get("file", ""))
         file = turn.pdf(file_id) if file_id else None
         if target is None:
-            registered = {"drive_file_id": file.id, "file_name": file.name} if file else {}
-            add_score(turn.edits, *place, notes=str(values.get("notes", "")), **registered)
+            add_score(turn.edits, *place, notes=str(values.get("notes", "")), **file_cells(file))
             continue
         row, part = target
         if "file" in values:
-            register_file(turn.edits, target, file.id if file else "", file.name if file else "")
+            register_file(turn.edits, target, file)
         if "notes" in values and values["notes"] != part.notes:
             turn.edits.set(SHEET_PARTS, row, "notes", str(values["notes"]))
         if is_score_row(row_id):
@@ -257,8 +256,7 @@ def _register_voices(turn: Turn, places: _VoicePlaces, rows: Sequence[NewRow]) -
         part = Part(
             id=turn.edits.new_id(SHEET_PARTS), edition_id=edition.id, movement_id=movement_id,
             instrument_name="" if is_score else name, sort_order="" if is_score else next_sort_order(here),
-            drive_file_id=file.id if file else "", file_name=file.name if file else "", notes=str(row.values["notes"]),
-            is_score=CATALOG_TRUE if is_score else "",
+            notes=str(row.values["notes"]), is_score=CATALOG_TRUE if is_score else "", **file_cells(file),
         )
         here.append((0, part))
         _add_part(turn, part, Headcount() if is_score else row.values.get("headcount", Headcount()))
@@ -273,7 +271,7 @@ def _register_voices(turn: Turn, places: _VoicePlaces, rows: Sequence[NewRow]) -
 def _add_part(turn: Turn, part: Part, headcount: Headcount) -> None:
     """分譜工作表新增一列，連同編制寫入紀錄"""
     place = part.edition_id, part.movement_id
-    file = {"drive_file_id": part.drive_file_id, "file_name": part.file_name, "notes": part.notes}
+    file = {"drive_file_id": part.drive_file_id, "file_name": part.file_name, "md5": part.md5, "notes": part.notes}
     if part.is_score:
         add_score(turn.edits, *place, id=part.id, **file)
         return

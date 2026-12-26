@@ -32,6 +32,7 @@ from services.file_service import FileService
 from test_catalog_link import records
 from test_catalog_service import add_row
 from test_deposit import DepositFixture
+from tests.registered_files import wrong_contents
 
 OPERATOR = "office@example.com"
 
@@ -110,7 +111,9 @@ class TestNewUploads(RevertTestCase):
     def test_new_files_go_to_the_trash_and_their_registration_is_removed(self):
         deposit_id = self.archive()
         ids = self.registered_ids()
+        self.assertEqual(wrong_contents(self.google), [])
         preview, outcome = self.revert(deposit_id)
+        self.assertEqual(wrong_contents(self.google), [])
         self.assertEqual(self.outcomes(preview.groups[0]), {
             "總譜.pdf": (RevertAction.TRASH, None),
             "二胡 I.pdf": (RevertAction.TRASH, None),
@@ -188,7 +191,9 @@ class TestUpdatedContent(RevertTestCase):
         self.deposit_id = self.archive()
 
     def test_the_overwritten_content_comes_back_into_the_same_file(self):
+        self.assertEqual(wrong_contents(self.google), [])
         preview, outcome = self.revert(self.deposit_id)
+        self.assertEqual(wrong_contents(self.google), [])
         self.assertEqual(self.outcomes(preview.groups[0]), {
             "總譜.pdf": (RevertAction.KEEP, KeptBecause.SKIPPED),
             "二胡 I.pdf": (RevertAction.KEEP, KeptBecause.SKIPPED),
