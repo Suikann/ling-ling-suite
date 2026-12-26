@@ -15,8 +15,13 @@ Google 的規矩（#175 在真的試算表上試出來的）：
 - 連結是文字加 textFormatRuns，不用公式；只寫文字會洗掉連結，所以連結欄的文字與連結一起送
 - 接在表格最後的列要指定 tableId，表格才會跟著變長；直接寫在表格下一列不會納入表格
 
-照文件寫的、還沒有在真的試算表上看過的（https://developers.google.com/workspace/sheets/api/guides/tables）：在表格裡面插入
-一欄（insertDimension）表格跟著變寬，刪掉一欄（deleteDimension）跟著變窄；所以新的欄一律插在最後一欄之前
+還沒有在真的試算表上試過的：
+
+- 在表格裡面插入一欄（insertDimension）之後表格會不會跟著變寬，文件沒有寫
+  （https://developers.google.com/workspace/sheets/api/guides/tables 只說可以這樣加欄），所以不靠它：插好之後以 updateTable 把表格的
+  範圍寫成新的寬度（文件寫著改範圍用它）
+- 自己取的 namedRangeId 收不收：文件寫可以自己給，已經有同一個 ID 時是錯誤（.../reference/rest/v4/spreadsheets/request 的
+  AddNamedRangeRequest），沒寫 ID 要長什麼樣子。整個請求裡有一項不對就全部不做（batchUpdate 的說明），所以它擋得住第二次插欄
 
 使用範例：
     from services.sheet_requests import write_requests
@@ -55,6 +60,8 @@ _FIRST_BAND, _SECOND_BAND = _rgb("#ffffff"), _rgb("#f3f6fa")
 _HEADER_WARNING = "欄名"
 # 程式用的工作表整張的編輯警告
 SHEET_WARNING = "程式用的工作表，請改最前面給人看的幾頁"
+# 換過幾次版面記成具名範圍，ID 是它接著第幾次（layout_mark）
+LAYOUT_MARK_ID = "linglinglayout"
 
 
 def is_plain(rows: Sequence[Sequence[SheetCell]]) -> bool:
@@ -176,8 +183,38 @@ def _header_style(sheet_id: int, first: int, end: int) -> dict:
     }, "backgroundColor", "horizontalAlignment", "verticalAlignment", "wrapStrategy", "textFormat")
 
 
-def column_requests(sheet_id: int, move: ColumnMove) -> List[dict]:
-    """既有的一頁換版面：由右往左刪掉幾欄，再由左往右插進幾欄並設好格式；插進來的先清掉從旁邊帶來的格式與選單"""
+def layout_mark(number: int, sheet_id: int) -> dict:
+    """記下這份試算表第幾次換版面：另一台電腦也照同一次讀到的來換時，同一個 ID 已經有了，整個請求失敗
+
+    Args:
+        number: 第幾次；讀的時候有幾次，這次就是下一次
+        sheet_id: 記在哪張工作表上，左上角那一格
+    """
+    return {"addNamedRange": {"namedRange": {
+        "namedRangeId": f"{LAYOUT_MARK_ID}{number}", "name": f"lingling_layout_{number}", "range": _grid(sheet_id, 0, 1, 0, 1),
+    }}}
+
+
+def room_requests(sheet_id: int, at: int, count: int) -> List[dict]:
+    """程式用的工作表在第 at 欄之前插進 count 個空欄"""
+    insert = _dimension("insertDimension", sheet_id, at, count, "COLUMNS")
+    insert["insertDimension"]["inheritFromBefore"] = at > 0
+    return [insert]
+
+
+def wider_request(sheet_id: int, count: int) -> dict:
+    """最右邊加 count 欄：寫到格線外面會失敗"""
+    return {"appendDimension": {"sheetId": sheet_id, "dimension": "COLUMNS", "length": count}}
+
+
+def column_requests(sheet_id: int, move: ColumnMove, table: Optional[Mapping[str, object]] = None) -> List[dict]:
+    """既有的一頁換版面：由右往左刪掉幾欄，再由左往右插進幾欄並設好格式；插進來的先清掉從旁邊帶來的格式與選單
+
+    Args:
+        sheet_id: 頁的 sheetId
+        move: 換掉哪幾欄
+        table: 換之前的表格（tableId 與 range）；沒有表格時為 None
+    """
     count = len(move.page.columns)
     requests = [_dimension("deleteDimension", sheet_id, index, 1, "COLUMNS") for index in sorted(move.removed, reverse=True)]
     for index in sorted(move.added):
@@ -189,6 +226,12 @@ def column_requests(sheet_id: int, move: ColumnMove) -> List[dict]:
             _body_style(sheet_id, index, index + 1), _header_style(sheet_id, index, index + 1),
             *_column_requests(sheet_id, index, move.page.columns[index], count, hidden=False),
         ]
+    if table is not None and "endColumnIndex" in table["range"]:
+        area = {**table["range"], "sheetId": sheet_id}
+        kept = area["endColumnIndex"] - sum(index < area["endColumnIndex"] for index in move.removed)
+        # 人拉進表格裡的欄照樣算在裡面
+        area["endColumnIndex"] = kept + len(move.added)
+        requests.append({"updateTable": {"table": {"tableId": table["tableId"], "range": area}, "fields": "range"}})
     return requests
 
 

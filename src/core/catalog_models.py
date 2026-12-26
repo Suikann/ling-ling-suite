@@ -5,7 +5,7 @@
 定義譜庫系統的核心資料結構：試算表各工作表的一列、Drive 上的檔案與資料夾內容，以及群組連線時讀到的一處編制。
 """
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Dict, Generic, List, Optional, Sequence, Tuple, TypeVar
+from typing import TYPE_CHECKING, Dict, Generic, List, Optional, Sequence, Tuple, TypeVar, Union
 
 from core.catalog_constants import CATALOG_TRUE_VALUES, DEPOSIT_PENDING
 from core.catalog_errors import CatalogError
@@ -13,7 +13,9 @@ from core.models import Headcount
 from core.voice_names import voice_key
 
 if TYPE_CHECKING:
+    from core.catalog_columns import SheetTrouble
     from core.catalog_decisions import UndecidedChange
+    from core.catalog_take_in_report import BlockedPage, FailedPage
 
 T = TypeVar("T")
 
@@ -324,12 +326,16 @@ class WholeCatalog:
         files: 分譜登記的 Drive 檔 → 它現在的樣子；已經不在 Drive 上、或這個帳號看不到的不在裡面
         name: 譜庫叫什麼：根資料夾的名稱；沒有設定根資料夾時為空字串
         tidied: 打開時的整理都做完了；False 時人剛加的列可能還沒有編號、不在裡面，或資料夾還沒建好，過一會兒再讀一次就有
+        unwritten: 打開時的整理、收進與補上新的欄寫不進去的錯誤；寫進去了，或沒有要寫的時為 None
+        troubles: 譜庫目錄哪裡有問題，讀到的照樣能用：哪一頁停了、為什麼寫不進去
     """
     locale: str
     tables: Dict[str, List[List[str]]]
     files: Dict[str, DriveFile]
     name: str = ""
     tidied: bool = True
+    unwritten: Optional[CatalogError] = None
+    troubles: Tuple["SheetTrouble", ...] = ()
 
 
 @dataclass(frozen=True)
@@ -406,11 +412,13 @@ class OpenedCatalog(Generic[T]):
         error: 讀取之前的整理與收進寫不進去的錯誤；沒有失敗時為 None
         folder_error: 收進了、Drive 資料夾沒建好或沒跟著改名的錯誤（下次打開或寫入時接著做）；沒有失敗時為 None
         undecided: 收進時判斷不了、等人選的全部；寫不進去、不知道時為 None
+        stopped: 給人看的頁裡，這次不收也不寫的：欄被移動過的（BlockedPage）、收進時出錯的（FailedPage）
     """
     value: T
     error: Optional[CatalogError] = None
     folder_error: Optional[CatalogError] = None
     undecided: Optional[Tuple["UndecidedChange", ...]] = None
+    stopped: Tuple[Union["BlockedPage", "FailedPage"], ...] = ()
 
 
 @dataclass(frozen=True)

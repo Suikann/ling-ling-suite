@@ -94,8 +94,8 @@ class ColumnMove:
 class SheetWrite:
     """一次寫入要送出的全部改動
 
-    先改 renames 的名稱，其他改動都寫改了之後的；再換 columns 的版面，之後的欄號都是換好之後的；再建 new_sheets，之後的改動
-    就能寫進它們。列號都以送出前的為準：先寫 cells 與
+    先改 renames 的名稱，其他改動都寫改了之後的；再換 columns 的版面、插 rooms 的空欄、加 wider 的欄，之後的欄號都是換好之後的；
+    再建 new_sheets，之後的改動就能寫進它們。列號都以送出前的為準：先寫 cells 與
     marks，再做 inserts 與 deletes（插入的列不承襲旁邊那列的紅底），然後接 appends（所以新工作表的標題列在新列之前），最後是
     new_pages 的內容、menus 與 layout。新列由 Google 接在寫入那一刻的最後一列之後，讀與寫之間別人新增的列不會被蓋掉，
     工作表的列數不夠時也會跟著變長。
@@ -112,6 +112,10 @@ class SheetWrite:
         marks: 要標紅底或恢復底色的格子
         renames: 要改名的工作表：現在的名稱 → 新的名稱
         columns: 要換版面的頁；欄名與新的欄的內容另外放在 cells，選單放在 menus
+        rooms: （程式用的工作表名稱，插在第幾欄之前，插幾個空欄），從 0 起算；人自己加在右邊的欄往右移
+        wider: （工作表名稱，最右邊加幾欄），格線不夠寬時
+
+    columns 與 rooms 照讀到的欄號做，讀與寫之間別台電腦先換過就不能再做一次：關口要讓整個請求失敗，重讀之後再試。
     """
     cells: Sequence[CellWrite] = ()
     appends: Sequence[RowAppend] = ()
@@ -124,13 +128,20 @@ class SheetWrite:
     marks: Sequence[CellMark] = ()
     renames: Mapping[str, str] = field(default_factory=dict)
     columns: Sequence[ColumnMove] = ()
+    rooms: Sequence[Tuple[str, int, int]] = ()
+    wider: Sequence[Tuple[str, int]] = ()
+
+    @property
+    def moves_columns(self) -> bool:
+        """有沒有照讀到的欄號插欄或刪欄"""
+        return bool(self.columns or self.rooms)
 
     @property
     def only_cells(self) -> bool:
         """除了改格子之外沒有別的改動"""
         return not (
             self.appends or self.deletes or self.new_sheets or self.inserts or self.new_pages or self.menus or self.layout.changed
-            or self.marks or self.renames or self.columns
+            or self.marks or self.renames or self.columns or self.rooms or self.wider
         )
 
     @property

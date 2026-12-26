@@ -11,10 +11,12 @@
     from services.catalog_opening import tidy
     writer.write(tidy, {}, dict.fromkeys(NUMBERED_SHEETS, WHOLE))
 """
-from typing import Dict, List, Sequence
+from typing import Collection, Dict, List, Mapping, Sequence
 
+from core.catalog_columns import LackingColumns, lacking_columns, recorded_columns
 from core.catalog_constants import (
-    CATALOG_FORMAT, CLUB_SETTING_FORMAT, NUMBERED_SHEETS, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_HEADERS, SHEET_PIECES,
+    CATALOG_FORMAT, CLUB_SETTING_FORMAT, NUMBERED_SHEETS, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_HEADERS, SHEET_PAGE_RECORD,
+    SHEET_PIECES,
 )
 from core.catalog_display import composer_named
 from core.catalog_errors import CatalogError, CatalogErrorKind
@@ -30,6 +32,22 @@ def check_format(batch: CatalogBatch) -> None:
     written = next((row[1].strip() for row in rows if len(row) > 1 and row[0].strip() == CLUB_SETTING_FORMAT), "")
     if written.isdigit() and int(written) > CATALOG_FORMAT:
         raise CatalogError(CatalogErrorKind.NEWER, f"{CLUB_SETTING_FORMAT}: {written}")
+
+
+def check_columns(tables: Mapping[str, Sequence[Sequence[str]]], filled: Mapping[str, Collection[str]], locale: str) -> None:
+    """工作表都在、欄都在自己的位置才往下做
+
+    Args:
+        tables: 讀到的工作表，連同頁面紀錄與選單
+        filled: 這台電腦上次讀到有內容的欄
+        locale: 譜庫目錄的欄位語言
+
+    Raises:
+        LackingColumns: 少了工作表或欄
+    """
+    troubles = lacking_columns(tables, recorded_columns(tables.get(SHEET_PAGE_RECORD, [])), filled, locale)
+    if troubles:
+        raise LackingColumns(troubles)
 
 
 def tidy(batch: CatalogBatch) -> None:

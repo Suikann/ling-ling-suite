@@ -72,8 +72,10 @@ import hashlib
 import time
 import uuid
 from dataclasses import replace
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
+from types import MappingProxyType
+from typing import Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union
 
+from core.catalog_columns import SheetTrouble, SheetTroubleKind, room_for_columns, with_room
 from core.catalog_constants import (
     CLUB_SETTING_MISC_FOLDER, CLUB_SETTING_PUBLISHING_PLATFORM, CLUB_SETTING_SCORES_FOLDER, DEPOSIT_PENDING, DRIVE_FOLDER_MIME,
     DRIVE_PDF_MIME, DRIVE_ROOT_ALIAS,
@@ -113,7 +115,7 @@ from core.catalog_revert import RevertRow, revert_rows
 from core.catalog_pages import CORE_SOURCES
 from core.catalog_register import add_editions, add_score, file_cells, register_file
 from core.catalog_folder_todo import pending_folders
-from core.catalog_take_in_report import TakeInReport
+from core.catalog_take_in_report import BlockedPage, FailedPage, TakeInReport
 from core.catalog_rows import numbered_models, numbered_records, read_models, read_records
 from core.catalog_sync import (
     CurrentPlace, Decision, ItemReview, PlaceReview, PlaceWrite, SyncField, SyncItem, SyncOutcome, Verdict, WriteSource,
@@ -133,7 +135,7 @@ from core.sections import section_for, stored_section
 from core.voice_names import instrument_key, instrument_name, voice_key
 from services.catalog_folder_service import EditionFolderIds, FolderFollow, FolderTodos, PendingRootFolder
 from services.catalog_ports import DrivePort, SheetsPort, sheet_range
-from services.catalog_opening import check_format, number_rows, tidy
+from services.catalog_opening import check_columns, check_format, number_rows, tidy
 from services.catalog_writer import HEADER, IDS, WHOLE, CatalogBatch, CatalogWriter, Written
 
 T = TypeVar("T")
@@ -886,13 +888,16 @@ class CatalogService:
 
     # --- 打開時的整理 ---
 
-    def _open(self) -> OpenedCatalog[None]:
+    def _open(self, check: Callable[[CatalogBatch], None] = lambda _batch: None) -> OpenedCatalog[None]:
         """打開譜庫時、讀取之前先整理（services/catalog_opening.py 的 tidy）：補上留空與重複的編號，作曲家的名稱換成編號，
         接著收進人在給人看的頁上改的，並在同一個請求裡補上還沒有的頁與社團設定、聲部組對照，已經有的頁照譜庫現在的內容更新，
         程式用的工作表隱藏起來
 
         列出工作表名稱與讀取各一次請求，有要整理的才以一個請求寫入（全成或全不成），請求數不隨列數增加。
         每次都照寫入前一刻讀到的決定，所以失敗或回應沒收到時再呼叫一次即可，已補好的不會再補。
+
+        Args:
+            check: 整理之前看讀到的內容；丟出 CatalogError 就什麼都不寫，錯誤記在結果裡
 
         Returns:
             還沒有讀到的內容（value 為 None）的結果：讀得到、寫不進去時的錯誤（什麼都沒改），寫好了、資料夾沒建好或沒跟著改名時的
@@ -908,6 +913,7 @@ class CatalogService:
             nonlocal planned
             planned = True
             check_format(batch)
+            check(batch)
             tidy(batch)
         try:
             written = self._writer.write(
@@ -917,7 +923,10 @@ class CatalogService:
             if not planned:
                 raise
             return OpenedCatalog(None, error)
-        return OpenedCatalog(None, None, self._follow_take_in(written, written.report), written.report.undecided)
+        return OpenedCatalog(
+            None, None, self._follow_take_in(written, written.report), written.report.undecided,
+            (*written.report.blocked, *written.report.failed),
+        )
 
     def open_with(self, read: Callable[[], T]) -> OpenedCatalog[T]:
         """打開譜庫：先整理、收進人在給人看的頁上改的，再讀取；寫不進去時照樣讀取，錯誤記在結果裡
@@ -960,21 +969,27 @@ class CatalogService:
 
     # --- 整個讀進這台電腦 ---
 
-    def read_whole(self) -> WholeCatalog:
-        """打開譜庫（open_with：整理、收進人改的、補上缺的欄與頁），讀出全部的內容與每份登記的譜現在的 MD5
+    def read_whole(self, filled: Mapping[str, Collection[str]] = MappingProxyType({})) -> WholeCatalog:
+        """打開譜庫（_open：整理、收進人改的、補上缺的欄與頁），讀出全部的內容與每份登記的譜現在的 MD5
 
-        寫不進去時照樣讀。譜的 MD5 以 Drive 的為準：舊版泠靈換檔時不改分譜工作表的那一欄，人也可能直接在 Drive 換掉檔案。
+        先核對每張工作表的欄都在自己的位置（core/catalog_columns.py）：少了的照讀會被當成人清空了，所以什麼都不寫、也不交出內容。
+        寫不進去時照樣讀，原因在結果裡。譜的 MD5 以 Drive 的為準：舊版泠靈換檔時不改分譜工作表的那一欄，人也可能直接在 Drive 換掉檔案。
         請求數不隨曲目數增加：Drive 列出全部的 PDF（逐頁），不在裡面的（在垃圾桶裡或已經沒有）才各問一次。
 
+        Args:
+            filled: 這台電腦上次讀到時，每張工作表有內容的欄；不見了就是被人刪掉的。還沒讀過時省略
+
         Raises:
-            CatalogError: 讀不到，或一定要有的工作表（CORE_SOURCES）不見了；更新版的泠靈改過的譜庫為 NEWER，什麼都不寫
+            LackingColumns: 少了工作表或欄，什麼都不寫
+            CatalogError: 讀不到；更新版的泠靈改過的譜庫為 NEWER，什麼都不寫
         """
-        others = [sheet for sheet in NUMBERED_SHEETS if sheet not in CORE_SOURCES]
-        opened = self.open_with(lambda: self._club_settings_with(*CORE_SOURCES, optional=others))
-        if opened.error is not None and opened.error.kind is CatalogErrorKind.NEWER:
+        def check(batch: CatalogBatch) -> None:
+            """打開之前看少了什麼"""
+            check_columns(batch.tables, filled, batch.locale)
+        opened = self._open(check)
+        if opened.error is not None and opened.error.kind in (CatalogErrorKind.NEWER, CatalogErrorKind.LACKING):
             raise opened.error
-        _, tables, locale = opened.value
-        whole = dict(zip((*CORE_SOURCES, *others), tables))
+        whole, locale = self._numbered_tables(filled)
         registered = {part.drive_file_id.strip() for part in read_models(whole[SHEET_PARTS], SHEET_PARTS, Part)} - {""}
         pdfs = self._list_files(f"mimeType = {drive_literal(DRIVE_PDF_MIME)} and trashed = false") if registered else []
         files = {pdf.id: pdf for pdf in pdfs if pdf.id in registered}
@@ -983,7 +998,39 @@ class CatalogService:
             if file is not None:
                 files[file_id] = file
         root = self._visible_file(self._root_folder_id) if self._root_folder_id else None
-        return WholeCatalog(locale, whole, files, root.name if root else "", opened.error is None and opened.folder_error is None)
+        troubles = [_page_trouble(page) for page in opened.stopped]
+        if opened.error is not None:
+            read_only = opened.error.kind is CatalogErrorKind.NO_PERMISSION
+            troubles.append(SheetTrouble(SheetTroubleKind.READ_ONLY if read_only else SheetTroubleKind.UNWRITTEN))
+        return WholeCatalog(
+            locale, whole, files, root.name if root else "", opened.error is None and opened.folder_error is None,
+            opened.error or opened.folder_error, tuple(troubles),
+        )
+
+    def _numbered_tables(self, filled: Mapping[str, Collection[str]]) -> Tuple[Dict[str, List[List[str]]], str]:
+        """讀出 NUMBERED_SHEETS 每一張全部的列，欄都在自己的位置；還沒有的工作表是空的
+
+        整理與讀取之間也可能有人改，所以再核對一次；補欄沒有寫進去時，人自己加的欄先移到右邊，才不會讀成後來加的欄。
+
+        Args:
+            filled: 同 read_whole
+
+        Returns:
+            工作表 → 列（含標題列），與譜庫目錄的語言
+
+        Raises:
+            LackingColumns: 少了工作表或欄
+            CatalogError: 讀不到
+        """
+        titles = set(self._call(self._sheets.sheet_titles))
+        wanted = [sheet for sheet in (*NUMBERED_SHEETS, SHEET_PAGE_RECORD, SHEET_MENU) if sheet in titles]
+        values = self._call(lambda: self._sheets.read_ranges([sheet_range(sheet, WHOLE) for sheet in wanted])) if wanted else []
+        read = dict(zip(wanted, values))
+        locale = tables_locale(read) or LOCALE_EN
+        check_columns(read, filled, locale)
+        return {
+            sheet: with_room(read.get(sheet, []), room_for_columns(sheet, read.get(sheet, []))) for sheet in NUMBERED_SHEETS
+        }, locale
 
     def _visible_file(self, file_id: str) -> Optional[DriveFile]:
         """同 drive_file，這個帳號看不到的也是 None"""
@@ -3487,3 +3534,10 @@ class CatalogService:
                     raise
                 self._sleep(self._first_wait * 2 ** attempt)
         raise AssertionError("unreachable")
+
+
+def _page_trouble(page: Union[BlockedPage, FailedPage]) -> SheetTrouble:
+    """給人看的一頁停了：欄被移動過，或收進時出錯"""
+    if isinstance(page, BlockedPage):
+        return SheetTrouble(SheetTroubleKind.PAGE_MOVED, page.page, page.column, page.found, page.expected)
+    return SheetTrouble(SheetTroubleKind.PAGE_FAILED, page.page, detail=page.message)

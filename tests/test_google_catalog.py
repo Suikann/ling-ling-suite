@@ -97,6 +97,13 @@ class TestErrorKinds(unittest.TestCase):
         self.assertIn("404", error.message)
 
 
+# 列出工作表時要的欄位
+SHEET_FIELDS = (
+    "sheets(properties(sheetId,title,hidden,gridProperties(columnCount)),tables(tableId,name,range),"
+    "protectedRanges(range,description)),namedRanges(namedRangeId)"
+)
+
+
 def ok(payload: dict) -> tuple:
     """HttpMockSequence 的一個 200 回應"""
     return {"status": "200"}, json.dumps(payload)
@@ -337,7 +344,7 @@ class TestSheetsRequests(unittest.TestCase):
     def test_appending_to_a_sheet_whose_id_is_not_known_asks_for_the_ids_first(self):
         http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 4, "title": "存入紀錄"}}]}), ok({})])
         GoogleSheets("sheet-1", http=http).write_cells(SheetWrite([], [("存入紀錄", [["r1"]])]))
-        self.assertEqual(sent_query(http, 0)["fields"], ["sheets(properties(sheetId,title,hidden),tables(tableId,name,range),protectedRanges(range,description))"])
+        self.assertEqual(sent_query(http, 0)["fields"], [SHEET_FIELDS])
         self.assertEqual(sent_body(http, 1)["requests"][0]["appendCells"]["sheetId"], 4)
 
     def test_writing_to_a_sheet_that_does_not_exist_is_a_catalog_error_and_writes_nothing(self):
@@ -509,6 +516,48 @@ class TestSheetsRequests(unittest.TestCase):
         self.assertEqual((table["table"]["tableId"], table["fields"]), ("t-5", "columnProperties"))
         self.assertEqual([c["columnName"] for c in table["table"]["columnProperties"]][5:9], ["體裁", "版本", "出版社", "年份"])
 
+    def test_the_table_is_written_as_wide_as_its_columns_now_are(self):
+        table = {"tableId": "t-5", "name": "曲目總覽", "range": {"endRowIndex": 6, "endColumnIndex": 16}}  # 0 不會回傳
+        http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 5, "title": "曲目總覽"}, "tables": [table]}]}), ok({})])
+        sheets = GoogleSheets("sheet-1", http=http)
+        sheets.sheet_states()
+        sheets.write_cells(SheetWrite(columns=[ColumnMove(OVERVIEW, removed=(3,), added=(5, 7, 8))]))
+        sent = [request["updateTable"] for request in sent_body(http, 1)["requests"] if "updateTable" in request]
+        self.assertEqual(sent, [{"fields": "range", "table": {
+            "tableId": "t-5", "range": {"sheetId": 5, "endRowIndex": 6, "endColumnIndex": 18},
+        }}])
+
+    def test_moving_columns_marks_the_spreadsheet_so_that_the_same_move_cannot_be_made_twice(self):
+        state = {"sheets": [{"properties": {"sheetId": 7, "title": "曲目"}}], "namedRanges": [
+            {"namedRangeId": "linglinglayout2"}, {"namedRangeId": "linglinglayout1"}, {"namedRangeId": "someone-else"},
+        ]}
+        http = HttpMockSequence([ok(state), ok({}), ok({})])
+        sheets = GoogleSheets("sheet-1", http=http)
+        sheets.sheet_states()
+        sheets.write_cells(SheetWrite(rooms=[("曲目", 14, 3)]))
+        mark, room = sent_body(http, 1)["requests"]
+        self.assertEqual(mark, {"addNamedRange": {"namedRange": {
+            "namedRangeId": "linglinglayout3", "name": "lingling_layout_3",
+            "range": {"sheetId": 7, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 1},
+        }}})
+        self.assertEqual(room["insertDimension"]["range"], {"sheetId": 7, "dimension": "COLUMNS", "startIndex": 14, "endIndex": 17})
+        sheets.write_cells(SheetWrite([("'曲目'!A2", [["b1"]])], wider=[("曲目", 2)]))
+        self.assertEqual([next(iter(request)) for request in sent_body(http, 2)["requests"]], ["appendDimension", "updateCells"])
+
+    def test_asking_for_unknown_sheets_does_not_forget_what_was_read_before(self):
+        """寫入前才又列一次工作表的，要寫的仍是照先前讀到的算的：之間有人換過版面就不能成"""
+        def state(marks: int, *titles: str) -> dict:
+            """換過幾次版面、有哪幾張工作表"""
+            return {
+                "sheets": [{"properties": {"sheetId": number, "title": title}} for number, title in enumerate(titles, 1)],
+                "namedRanges": [{"namedRangeId": f"linglinglayout{number}"} for number in range(1, marks + 1)],
+            }
+        http = HttpMockSequence([ok(state(0, "曲目")), ok(state(1, "曲目", "版本")), ok({})])
+        sheets = GoogleSheets("sheet-1", http=http)
+        sheets.sheet_states()
+        sheets.write_cells(SheetWrite(rooms=[("版本", 9, 2)]))
+        self.assertEqual(sent_body(http, 2)["requests"][0]["addNamedRange"]["namedRange"]["namedRangeId"], "linglinglayout1")
+
     def test_a_cell_is_marked_red_or_put_back_before_rows_move(self):
         http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 5, "title": "曲目總覽"}}]}), ok({})])
         GoogleSheets("sheet-1", http=http).write_cells(SheetWrite(
@@ -597,7 +646,7 @@ class TestSheetsRequests(unittest.TestCase):
         self.assertEqual(titles, ["曲目", "社團設定"])
         self.assertEqual(len(http.request_sequence), 1)
         self.assertIn("/spreadsheets/sheet-1?", http.request_sequence[0][0])
-        self.assertEqual(sent_query(http, 0)["fields"], ["sheets(properties(sheetId,title,hidden),tables(tableId,name,range),protectedRanges(range,description))"])
+        self.assertEqual(sent_query(http, 0)["fields"], [SHEET_FIELDS])
 
     def test_creates_a_spreadsheet_with_its_first_rows_and_header_rows_frozen_in_one_request(self):
         http = HttpMockSequence([ok({"spreadsheetId": "new-1"})])

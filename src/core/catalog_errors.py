@@ -9,7 +9,7 @@
 以及「版本要有不同的名稱」：曲目有兩個以上版本時，要新建或改的版本沒有名稱或跟另一個同名，重送也不會成功；
 以及「這一列還沒有編號」：人直接在工作表上加的列，打開譜庫時編號補不進去，補好之前不能編輯；
 與「沒分享給譜庫帳號」：舊譜批次登記選的公演資料夾譜庫帳號看不到（Drive 回找不到），分享之後再試一次；
-以及「更新版的泠靈改過」：譜庫目錄的格式比這一版新，寫進去會弄壞，更新之前不寫。
+以及「更新版的泠靈改過」：譜庫目錄的格式比這一版新，寫進去會弄壞，更新之前不寫；「少了工作表或欄」：放回去之前不寫。
 每類有自己的標題、怎麼辦與處理按鈕（CATALOG_ERROR_RULES）。Google 的例外由通事（services/google_catalog.py）
 轉成 CatalogError；畫面上的提示列與紀錄檔都以 CatalogFailure 記下的同一份內容呈現（log_entry() 是紀錄檔的一筆，
 detail_text() 是它的內容）。
@@ -46,6 +46,7 @@ class CatalogErrorKind(Enum):
     UNNUMBERED = "unnumbered"        # 這一列還沒有編號：人在工作表上加的列，編號還沒補進去，不能編輯
     NOT_SHARED = "not_shared"        # 沒分享給譜庫帳號：舊譜批次登記選的公演資料夾，譜庫帳號看不到
     NEWER = "newer"                  # 更新版的泠靈改過的譜庫：格式比這一版新，不寫
+    LACKING = "lacking"              # 譜庫目錄少了工作表或欄（core/catalog_columns.py）：不寫，讀到的也不用
 
 
 class CatalogRemedy(Enum):
@@ -99,6 +100,8 @@ CATALOG_ERROR_RULES = {
         "catalog.error.not_shared.title", "catalog.error.not_shared.advice", CatalogRemedy.RETRY),
     CatalogErrorKind.NEWER: CatalogErrorRule(
         "catalog.error.newer.title", "catalog.error.newer.advice", CatalogRemedy.RELOAD),
+    CatalogErrorKind.LACKING: CatalogErrorRule(
+        "catalog.error.lacking.title", "catalog.error.lacking.advice", CatalogRemedy.RELOAD),
 }
 
 # 處理按鈕的介面字串

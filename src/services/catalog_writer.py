@@ -38,6 +38,7 @@ import threading
 from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, Generic, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
 
+from core.catalog_columns import Room, room_for_columns, with_room
 from core.catalog_constants import (
     NUMBERED_SHEETS, SHEET_CLUB_SETTINGS, SHEET_DURATIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MENU,
     SHEET_PAGE_RECORD, SHEET_PERFORMANCES, SHEET_PIECES,
@@ -52,7 +53,7 @@ from core.catalog_layout import LayoutChange, SheetState, is_internal, layout_ch
 from core.catalog_models import DriveFile
 from core.catalog_numbering import require_numbered
 from core.catalog_page_compare import PageChanges, PageReading, PageRecord
-from core.catalog_page_layout import LAYOUTS_PAGE, PageLayout, layout_content, page_layout
+from core.catalog_page_layout import LAYOUTS_PAGE, PageLayout, keys_content, layout_content, page_layout
 from core.catalog_pages import CORE_SOURCES, PAGE_SOURCES, PAGES, CatalogContent, LinkedText, Page
 from core.catalog_take_in import settle_decisions, take_in_page
 from core.catalog_take_in_report import BlockedPage, FailedPage, TakeInReport
@@ -103,16 +104,21 @@ class CatalogBatch:
     沿用那張工作表已有標題的語言；還沒有標題列的用譜庫已有的語言，不混用。
     """
 
-    def __init__(self, tables: Dict[str, List[List[str]]], absent: Set[str], locale: str, new_id: Callable[[], str]):
+    def __init__(
+        self, tables: Dict[str, List[List[str]]], absent: Set[str], locale: str, new_id: Callable[[], str],
+        rooms: Optional[Mapping[str, Room]] = None,
+    ):
         """
         Args:
-            tables: 寫入前一刻讀到的各工作表（含標題列），還沒建立的不在裡面
+            tables: 寫入前一刻讀到的各工作表（含標題列），還沒建立的不在裡面；有 rooms 的已經空出那幾欄（with_room）
             absent: 可以寫、但還沒建立的工作表
             locale: 譜庫標題列的語言
             new_id: 抽一個 ID 的函式（可能撞號）
+            rooms: 補上缺的欄之前要先插空欄的工作表：人自己加的欄在那裡
         """
         self.tables = tables
         self.locale = locale
+        self._rooms = rooms or {}
         # 讀到的內容；tables 在 show_changes 之後連同已經放進來的改動
         self._read = tables
         self._absent = absent
@@ -203,6 +209,17 @@ class CatalogBatch:
             self._cells.append((sheet, 1, 0, header_row(sheet, locale)))
 
     @property
+    def rooms(self) -> List[Tuple[str, int, int]]:
+        """寫到了的工作表裡，補上缺的欄之前要插的空欄：（工作表，插在第幾欄之前，插幾欄）"""
+        return [(sheet, *room) for sheet, room in self._rooms.items() if sheet in self._touched]
+
+    def lacks_columns(self, sheet: str) -> bool:
+        """讀到的這張工作表還沒有後來加的欄"""
+        return sheet in self.tables and (
+            sheet in self._rooms or len(next(iter(self.tables[sheet]), ())) < len(SHEET_HEADERS[sheet])
+        )
+
+    @property
     def created(self) -> List[str]:
         """這次寫到、還沒有而要一起建立的工作表，依建立的先後"""
         return sorted(self._touched & self._absent, key=list(SHEET_HEADERS).index)
@@ -231,7 +248,7 @@ class CatalogBatch:
         """內容是現在的 tables 的另一份，拿來試做：改它不影響這一份，也不送出"""
         return CatalogBatch(
             {sheet: [list(row) for row in rows] for sheet, rows in self.tables.items()}, set(self._absent), self.locale,
-            self._new_id,
+            self._new_id, self._rooms,
         )
 
     def checkpoint(self) -> Callable[[], None]:
@@ -276,8 +293,9 @@ class CatalogBatch:
         rows = self._read.get(sheet, [])
         present = rows[0] if rows else []
         headers = header_row(sheet, header_locale(sheet, present) or self.locale)
-        if len(present) < len(headers):
-            start = len(present)
+        room = self._rooms.get(sheet)
+        start = room.at if room else len(present)
+        if start < len(headers):
             self._cells.append((sheet, 1, start, headers[start:]))
 
     def _check_read(self, sheet: str) -> None:
@@ -416,6 +434,11 @@ class _PageUpdates:
                 continue
             self._keep_records(batch, page, changes.records)
             layout_rows[page.title] = layout_content(page)
+        # 寫好之後，補過欄的與剛建的程式用的工作表也有全部的欄了：記著，之後少了才看得出來（core/catalog_columns.py）
+        layout_rows.update({
+            sheet: keys_content(SHEET_HEADERS[sheet]) for sheet in NUMBERED_SHEETS
+            if self._sheets is not None or sheet in batch._touched or sheet in batch.tables and not batch.lacks_columns(sheet)
+        })
         self._keep_rows(batch, SHEET_PAGE_RECORD, self._record_rows(batch, LAYOUTS_PAGE), [
             {"id": title, "page": LAYOUTS_PAGE, "piece_id": "", "content": keys} for title, keys in layout_rows.items()
         ])
@@ -438,8 +461,7 @@ class _PageUpdates:
     def _open_layout(self, batch: CatalogBatch, sheets: Sequence[SheetState], locale: str) -> None:
         """打開譜庫時：建立還沒有的工作表、補上缺的欄，隱藏程式用的，並把看得到的排好；選單重新建立時，原有的頁再取自它"""
         for sheet in (*NUMBERED_SHEETS, SHEET_CLUB_SETTINGS):
-            lacks_columns = sheet in batch.tables and len(next(iter(batch.tables[sheet]), ())) < len(SHEET_HEADERS[sheet])
-            if sheet in batch._absent or lacks_columns:
+            if sheet in batch._absent or batch.lacks_columns(sheet):
                 batch._touch(sheet)
         after = [*sheets, *(SheetState(sheet, is_internal(sheet), is_internal(sheet)) for sheet in batch.created)]
         for new_page in self.new_pages:
@@ -529,6 +551,8 @@ class CatalogWriter:
         self._new_id = new_id
         self._look_up = look_up
         self._drive_ids = drive_ids
+        # 上次列出工作表時每一張的格線有幾欄；沒有列出過的不知道
+        self._widths: Dict[str, int] = {}
 
     def write(
         self, plan: Callable[[CatalogBatch], T], reads: Mapping[str, str], optional: Optional[Mapping[str, str]] = None,
@@ -623,7 +647,12 @@ class CatalogWriter:
             grids = {}
             tables = self._read_tables({**present, **reference}, self._sheets.read_ranges)
         locale = tables_locale(tables) or LOCALE_EN
-        batch = CatalogBatch({sheet: tables[sheet] for sheet in present}, absent, locale, self._new_id)
+        # 人自己加的欄從讀到就往右移：之後照位置讀的，才不會把它當成後來加的欄
+        rooms = {sheet: room for sheet, room in ((sheet, room_for_columns(sheet, tables[sheet])) for sheet in present) if room}
+        batch = CatalogBatch(
+            {sheet: with_room(tables[sheet], rooms.get(sheet)) for sheet in present}, absent, locale, self._new_id, rooms,
+        )
+        self._widths = {sheet.title: sheet.columns for sheet in sheets if sheet.columns}
         if not (shown or missing):
             return batch, None
         pages = _PageUpdates(batch, grids, missing, sheets if open_pages else None)
@@ -666,12 +695,26 @@ class CatalogWriter:
         cells = [
             (sheet_range(sheet, f"{column_letter(column)}{row}"), [values]) for sheet, row, column, values in batch._cells
         ] + pages.cells
+        rooms = batch.rooms
         write = SheetWrite(
             cells, [(sheet, rows) for sheet, rows in batch.new_rows().items() if rows] + pages.appends,
             batch._deletes + pages.deletes,
             # 程式用的一建立就隱藏
             [NewSheet(sheet, hidden=is_internal(sheet)) for sheet in batch.created], pages.inserts, pages.new_pages,
             list(pages.menus.values()), pages.layout, pages.marks, pages.renames, pages.columns,
+            rooms, self._wider(batch, rooms),
         )
         if write.changed:
             self._sheets.write_cells(write)
+
+    def _wider(self, batch: CatalogBatch, rooms: Sequence[Tuple[str, int, int]]) -> List[Tuple[str, int]]:
+        """格線不夠寬、寫之前要先加欄的程式用的工作表，與加幾欄；人刪掉過右邊空白的欄時才有"""
+        widths = dict(self._widths)
+        for sheet, _at, count in rooms:
+            widths[sheet] = widths.get(sheet, 0) and widths[sheet] + count
+        needed: Dict[str, int] = {}
+        for sheet, _row, column, values in batch._cells:
+            needed[sheet] = max(needed.get(sheet, 0), column + len(values))
+        for sheet, rows in batch.new_rows().items():
+            needed[sheet] = max(needed.get(sheet, 0), *(len(row) for row in rows), 0)
+        return [(sheet, count - widths[sheet]) for sheet, count in needed.items() if widths.get(sheet) and count > widths[sheet]]

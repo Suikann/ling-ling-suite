@@ -173,6 +173,76 @@ class TestReleasedCatalog(ReleasedCatalogCase):
         self.assertEqual({title: self.sheets.rows(title) for title in self.sheets.tabs()}, before)
 
 
+class TestTwoComputersAtOnce(ReleasedCatalogCase):
+    """兩台電腦同時打開還沒換過版面的譜庫"""
+
+    def service(self, sheets) -> CatalogService:
+        """一台電腦的譜庫服務"""
+        return CatalogService(
+            sheets, self.google.drive, sleep=lambda seconds: None, new_id=self.new_id, root_folder_id=self.released.root,
+        )
+
+    def test_the_columns_are_put_in_once(self):
+        self.open()
+        done = self.content()
+        for only_columns in (False, True):
+            with self.subTest(only_columns=only_columns):
+                self.setUp()
+                if only_columns:  # 新的工作表都在了，只有頁被舊版的泠靈重建過
+                    self.open()
+                    for index, name in reversed(list(enumerate(OVERVIEW_COLUMNS))):
+                        if name in ("體裁", "出版社", "年份", "不可外借"):
+                            self.sheets.remove_column(SHEET_OVERVIEW, index)
+                first, second = self.sheets.connected(), self.sheets.connected()
+                raced = []
+
+                def the_other_one_is_faster():
+                    """另一台讀到的一樣，先寫完了"""
+                    if not raced:
+                        raced.append(True)
+                        self.assertIsNone(self.service(second).open_with(lambda: None).error)
+                self.sheets.before_each_write(the_other_one_is_faster)
+                self.assertIs(self.service(first).open_with(lambda: None).error.kind, CatalogErrorKind.OTHER)
+                self.assertEqual(self.content(), done)
+                self.assertIsNone(self.service(first).open_with(lambda: None).error)
+                self.assertEqual(self.content(), done)
+
+
+class TestColumnsPeopleAddedThemselves(ReleasedCatalogCase):
+    """人自己在頁的右邊加過跟新的欄同名的欄"""
+
+    def test_their_words_stay_and_the_page_goes_on(self):
+        for title, name, typed in ((SHEET_OVERVIEW, "出版社", "手抄"), (SHEET_PERFORMANCES_PAGE, "獨奏", "王小明")):
+            with self.subTest(title=title):
+                self.setUp()
+                width = len(self.sheets.rows(title)[0])
+                self.sheets.insert_column(title, width, name)
+                self.sheets.set_cell(title, self.sheets.cell_of(title, name, 2), typed)
+                for _again in range(3):
+                    opened = self.open()
+                    self.assertEqual((opened.error, opened.stopped), (None, ()))
+                header, first = self.sheets.rows(title)[:2]
+                own = len(header) - 1
+                self.assertEqual((header.count(name), header[own], first[own]), (2, name, typed))
+        self.setUp()
+        self.sheets.insert_column(SHEET_OVERVIEW, len(self.sheets.rows(SHEET_OVERVIEW)[0]), "出版社")
+        self.open()
+        rows = self.sheets.rows(SHEET_OVERVIEW)
+        number = next(number for number, row in enumerate(rows, 1) if row[1] == "e0000003")
+        self.sheets.set_cell(SHEET_OVERVIEW, self.sheets.cell_of(SHEET_OVERVIEW, "出版社", number), "人民音樂")
+        self.open()
+        self.assertEqual(
+            next(row["出版社"] for row in self.records(SHEET_EDITIONS) if row["編號"] == "e0000003"), "人民音樂",
+        )
+
+    def test_a_page_whose_own_column_moved_away_still_stops(self):
+        self.open()
+        for row in self.sheets._tabs[SHEET_OVERVIEW]:
+            row += [""] * (len(OVERVIEW_COLUMNS) - len(row))
+            row.append(row.pop(OVERVIEW_COLUMNS.index("出版社")))
+        self.assertEqual([page.page for page in self.open().stopped], [SHEET_OVERVIEW])
+
+
 class TestPeopleOnTheNewColumns(ReleasedCatalogCase):
     """人在新的欄上打字"""
 

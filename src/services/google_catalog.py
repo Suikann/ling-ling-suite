@@ -33,8 +33,8 @@ from services.catalog_ports import SheetCell, SheetsPort, SheetWrite
 from services.catalog_service import CatalogService
 from services.google_auth_service import GoogleAuthService, LoginReason
 from services.sheet_requests import (
-    SHEET_WARNING, PlacedCells, add_page_request, add_sheet_requests, column_requests, is_plain, layout_requests,
-    menu_requests, page_requests, rename_request, write_requests,
+    LAYOUT_MARK_ID, SHEET_WARNING, PlacedCells, add_page_request, add_sheet_requests, column_requests, is_plain, layout_mark,
+    layout_requests, menu_requests, page_requests, rename_request, room_requests, wider_request, write_requests,
 )
 
 if TYPE_CHECKING:
@@ -70,7 +70,8 @@ _LINKED_FIELDS = (
 )
 # 列出工作表時要的欄位
 _SHEET_FIELDS = (
-    "sheets(properties(sheetId,title,hidden),tables(tableId,name,range),protectedRanges(range,description))"
+    "sheets(properties(sheetId,title,hidden,gridProperties(columnCount)),tables(tableId,name,range),"
+    "protectedRanges(range,description)),namedRanges(namedRangeId)"
 )
 
 
@@ -174,11 +175,15 @@ class GoogleSheets(_Gateway):
         self._sheet_ids: Dict[str, int] = {}
         # 給人看的頁的表格 ID（新增列要指定它，表格才會跟著變長）
         self._table_ids: Dict[str, str] = {}
+        # 有表格的工作表 → 表格（tableId 與 range），換版面時照它算新的寬度
+        self._tables: Dict[str, dict] = {}
+        # 上次列出工作表時，這份試算表換過幾次版面（services/sheet_requests.py 的 layout_mark）
+        self._layouts = 0
 
     def opened(self, spreadsheet_id: str) -> SheetsPort:
         """同一個登入、連著另一份試算表的通事；共用用戶端與鎖，記下的 sheetId 另外記"""
         other = copy.copy(self)
-        other._spreadsheet_id, other._sheet_ids, other._table_ids = spreadsheet_id, {}, {}
+        other._spreadsheet_id, other._sheet_ids, other._table_ids, other._tables, other._layouts = spreadsheet_id, {}, {}, {}, 0
         return other
 
     def _bound_id(self) -> str:
@@ -228,6 +233,7 @@ class GoogleSheets(_Gateway):
         touched = {sheet for sheet, *_ in (*cells, *write.appends, *write.deletes, *write.inserts, *write.marks)}
         touched |= {*write.layout.hide, *write.layout.warn, *write.layout.order}
         touched |= {changed.page.title for changed in (*write.menus, *write.columns)}
+        touched |= {sheet for sheet, *_ in (*write.rooms, *write.wider)}
         now = {title: old for old, title in renames.items()}
         known = self._ids_of({now.get(title, title) for title in touched - set(created)} | set(renames))
         ids = {renames.get(title, title): sheet_id for title, sheet_id in known.items()}
@@ -236,8 +242,15 @@ class GoogleSheets(_Gateway):
         new_ids = dict(zip(created, unused))
         ids.update(new_ids)
         requests: List[dict] = [rename_request(ids[title], title) for title in renames.values()]
+        if write.moves_columns:
+            first = write.columns[0].page.title if write.columns else write.rooms[0][0]
+            requests.append(layout_mark(self._layouts + 1, ids[first]))
+        tables = {renames.get(title, title): table for title, table in self._tables.items()}
         for move in write.columns:
-            requests += column_requests(ids[move.page.title], move)
+            requests += column_requests(ids[move.page.title], move, tables.get(move.page.title))
+        for sheet, at, count in write.rooms:
+            requests += room_requests(ids[sheet], at, count)
+        requests += [wider_request(ids[sheet], count) for sheet, count in write.wider]
         for sheet in write.new_sheets:
             requests += add_sheet_requests(ids[sheet.title], sheet)
         requests += [add_page_request(ids[new_page.page.title], new_page) for new_page in write.new_pages]
@@ -253,17 +266,20 @@ class GoogleSheets(_Gateway):
                 spreadsheetId=self._bound_id(), body={"requests": requests},
             ))
         except CatalogError:
-            self._sheet_ids, self._table_ids = {}, {}
+            self._sheet_ids, self._table_ids, self._tables = {}, {}, {}
             raise
         self._sheet_ids = {
             **{title: sheet_id for title, sheet_id in self._sheet_ids.items() if title not in renames}, **ids,
         }
         self._table_ids = table_ids
+        self._layouts += write.moves_columns
 
     def _ids_of(self, sheets: Collection[str]) -> Dict[str, int]:
         """這幾張工作表的 sheetId；有沒記下的（或一張都還沒記下）時先讀一次，試算表裡沒有的丟出 CatalogError"""
         if not self._sheet_ids or not set(sheets) <= set(self._sheet_ids):
+            layouts = self._layouts
             self.sheet_titles()
+            self._layouts = layouts  # 要寫的是照先前讀到的算的：之後有人換過版面，這次就不能成
         missing = set(sheets) - set(self._sheet_ids)
         if missing:
             raise CatalogError(CatalogErrorKind.OTHER, f"no sheet named {sorted(missing)}")
@@ -285,11 +301,16 @@ class GoogleSheets(_Gateway):
             if not table.get("range", {}).get("startRowIndex") and not table.get("range", {}).get("startColumnIndex")
         }
         self._table_ids = {title: table["tableId"] for title, table in tables.items()}
+        self._tables = tables
+        marks = (named.get("namedRangeId", "") for named in response.get("namedRanges", []))
+        numbers = (mark.removeprefix(LAYOUT_MARK_ID) for mark in marks if mark.startswith(LAYOUT_MARK_ID))
+        self._layouts = max((int(number) for number in numbers if number.isdigit()), default=0)
         return [
             SheetState(
                 sheet.get("properties", {}).get("title", ""), bool(sheet.get("properties", {}).get("hidden", False)),
                 any(_covers_sheet(protected) for protected in sheet.get("protectedRanges", [])),
                 tables.get(sheet.get("properties", {}).get("title", ""), {}).get("name", ""),
+                sheet.get("properties", {}).get("gridProperties", {}).get("columnCount", 0),
             )
             for sheet in response.get("sheets", [])
         ]

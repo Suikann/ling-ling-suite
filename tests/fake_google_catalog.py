@@ -244,6 +244,8 @@ class FakeSheets:
         # 第幾次 write_cells 要丟出的錯誤（fail_write）與已經送了幾次
         self._write_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
         self._writes_sent = 0
+        # 照讀到的欄號插欄、刪欄過幾次（services/sheet_requests.py 的 layout_mark）
+        self.layouts = 0
 
     # --- 測試直接操作（不算請求）---
 
@@ -434,6 +436,10 @@ class FakeSheets:
         """連著另一份試算表的關口；沒有那一份時，之後的請求都找不到"""
         return self._google.spreadsheets.get(spreadsheet_id) or FakeSheets(self._google, spreadsheet_id or "nothing")
 
+    def connected(self) -> "ConnectedSheets":
+        """一台電腦連著這份試算表的關口：各自記得上次讀到時換過幾次版面，兩台同時換時後到的那一台失敗"""
+        return ConnectedSheets(self)
+
     def _request(self, handle: Callable[[], object]) -> object:
         """執行一次請求；這份試算表不在 Drive 上（或在垃圾桶裡刪掉了）時找不到"""
         def reach():
@@ -447,18 +453,35 @@ class FakeSheets:
         """工作表有幾欄；測試直接放進更寬的內容時照內容"""
         return self._widths.get(title, max(_COLUMNS, *(len(row) for row in self._tabs[title]), 0))
 
-    def write_cells(self, write: SheetWrite) -> None:
+    def write_cells(self, write: SheetWrite, layouts: Optional[int] = None) -> None:
         """一次建立工作表（已有同名的時失敗）、改多個範圍、插入與刪掉列（列號都以送出前的為準），再把新列接在各工作表
         最後一列有內容的列之後（有表格的填進表格的第一個空白列，沒有空白列時表格變長），並重設選單、隱藏與排列工作表，
-        全成或全不成"""
+        全成或全不成
+
+        Args:
+            write: 要送出的改動
+            layouts: 寫的這台電腦讀到時換過幾次版面（ConnectedSheets）；省略時不核對
+        """
         self._writes_sent += 1
         if self._writes_sent in self._write_failures:
             kind, applied = self._write_failures.pop(self._writes_sent)
             self._google.fail_at(self._google.requests + 1, kind, applied=applied)
 
         def handle():
-            """寫入：先確認每張工作表都在，才逐格寫、由下往上刪列、接上新列"""
+            """寫入；中途有一項不對時，做了的都不算"""
             self._another_computer_writes()
+            before = {name: _copied(value) for name, value in vars(self).items() if isinstance(value, (dict, set))}
+            try:
+                if write.moves_columns and layouts is not None and layouts != self.layouts:
+                    raise CatalogError(CatalogErrorKind.OTHER, "A named range with the given ID already exists.")
+                apply()
+                self.layouts += write.moves_columns
+            except CatalogError:
+                vars(self).update(before)
+                raise
+
+        def apply():
+            """先確認每張工作表都在，才逐格寫、由下往上刪列、接上新列"""
             for title, name in write.renames.items():
                 if name in self._tabs:
                     raise CatalogError(CatalogErrorKind.OTHER, f"A sheet with the name \"{name}\" already exists.")
@@ -471,6 +494,7 @@ class FakeSheets:
                     raise CatalogError(CatalogErrorKind.OTHER, f"A sheet with the name \"{title}\" already exists.")
             arranged = [*write.layout.hide, *write.layout.warn, *write.layout.order]
             arranged += [changed.page.title for changed in (*write.menus, *write.columns)]
+            arranged += [sheet for sheet, *_ in (*write.rooms, *write.wider)]
             for sheet in [target[0] for target, _values in targets] + [
                 change[0] for change in (*write.appends, *write.deletes, *write.inserts, *write.marks)
             ] + arranged:
@@ -478,6 +502,11 @@ class FakeSheets:
                     self._tab(sheet)
             for move in write.columns:
                 self._change_columns(move)
+            for sheet, at, count in write.rooms:
+                for _column in range(count):
+                    self.insert_column(sheet, at)
+            for sheet, count in write.wider:
+                self._widths[sheet] = self._width(sheet) + count
             self._tabs.update({sheet.title: [] for sheet in write.new_sheets})
             for sheet in write.new_sheets:
                 if sheet.hidden:
@@ -587,7 +616,8 @@ class FakeSheets:
     def sheet_states(self) -> List[SheetState]:
         """列出所有工作表，連同是不是隱藏的、設了編輯警告沒有、表格叫什麼"""
         return self._request(lambda: [
-            SheetState(title, title in self._hidden, title in self._warned, self._tables.get(title, "")) for title in self._tabs
+            SheetState(title, title in self._hidden, title in self._warned, self._tables.get(title, ""), self._width(title))
+            for title in self._tabs
         ])
 
     def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[Sequence[str]]]) -> str:
@@ -637,6 +667,40 @@ class FakeSheets:
         while len(line) <= col:
             line.append("")
         line[col] = _styled(value, value, True) if getattr(line[col], "marked", False) else value
+
+
+class ConnectedSheets:
+    """一台電腦連著一份試算表的關口：內容在 FakeSheets，自己只記上次列出工作表時換過幾次版面"""
+
+    def __init__(self, sheets: FakeSheets):
+        """
+        Args:
+            sheets: 連著哪一份
+        """
+        self._sheets, self._layouts = sheets, 0
+
+    def __getattr__(self, name: str):
+        """其他的都是那一份試算表的"""
+        return getattr(self._sheets, name)
+
+    def sheet_states(self) -> List[SheetState]:
+        """列出所有工作表，記下換過幾次版面"""
+        states = self._sheets.sheet_states()
+        self._layouts = self._sheets.layouts
+        return states
+
+    def write_cells(self, write: SheetWrite) -> None:
+        """寫入；讀到之後別台電腦換過版面時，照舊的欄號插欄的整個失敗"""
+        self._sheets.write_cells(write, self._layouts)
+
+
+def _copied(value):
+    """一份內容的複本：改了原本的，它不會跟著變"""
+    if isinstance(value, dict):
+        return {key: _copied(each) for key, each in value.items()}
+    if isinstance(value, list):
+        return [_copied(each) for each in value]
+    return set(value) if isinstance(value, set) else value
 
 
 @dataclass

@@ -116,7 +116,7 @@ class GoogleCoreTestCase(CoreTestCase):
     def connect(self) -> CatalogService:
         """這台電腦接上那個譜庫；一個背景工作一個"""
         return CatalogService(
-            self.sheets, self.google.drive, sleep=self.jobs.sleep, root_folder_id=self.released.root,
+            self.sheets.connected(), self.google.drive, sleep=self.jobs.sleep, root_folder_id=self.released.root,
         )
 
     def computer(self, name: str = "這台", files: Optional[FileService] = None) -> CatalogCore:

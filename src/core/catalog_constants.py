@@ -70,7 +70,7 @@ SHEET_INSTRUMENTS_PAGE = "樂器"
 _CHANGED = ["changed_at", "changed_by"]
 _CHANGED_ZH = {"changed_at": "改動時間", "changed_by": "在哪裡改的"}
 
-# 新增的欄只加在後面，既有的譜庫打開時補上欄名（services/catalog_opening.py 的 complete）
+# 新增的欄只加在後面，既有的譜庫打開時補上欄名（services/catalog_writer.py 的 _open_layout）
 SHEET_HEADERS = {
     SHEET_COMPOSERS: [
         "id", "name", "name_short", "nationality", "era", "notes", *_CHANGED,
@@ -160,6 +160,12 @@ NUMBERED_SHEETS = (
     SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_DURATIONS,
     SHEET_SECTIONS, SHEET_CONCERTS, SHEET_CONCERT_HEADCOUNTS, SHEET_LOANS, SHEET_INSTRUMENTS,
 )
+
+# 頁面紀錄開始記程式用的工作表有哪些欄之前，每張有幾欄；是舊的譜庫的樣子，不隨 SHEET_HEADERS 改。不在這裡的那時還沒有
+COLUMNS_BEFORE_LAYOUTS = {
+    SHEET_COMPOSERS: 6, SHEET_PIECES: 14, SHEET_EDITIONS: 9, SHEET_MOVEMENTS: 8, SHEET_PARTS: 14, SHEET_PERFORMANCES: 10,
+    SHEET_DURATIONS: 5, SHEET_SECTIONS: 4, SHEET_PAGE_RECORD: 4, SHEET_MENU: 2,
+}
 
 # 標題列的中文欄名（英文標題列就是 SHEET_HEADERS 的欄位鍵）；程式照欄位位置讀寫，不看標題文字。
 # 不在這裡的工作表（社團設定）兩種語言的標題列相同。見 core/catalog_headers.py

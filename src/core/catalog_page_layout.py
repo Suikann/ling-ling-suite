@@ -74,7 +74,12 @@ class PageLayout:
 
 def layout_content(page: Page) -> str:
     """一頁有哪些欄，寫進頁面紀錄內容欄的 JSON"""
-    return json.dumps([column.key for column in page.columns], separators=(",", ":"))
+    return keys_content([column.key for column in page.columns])
+
+
+def keys_content(keys: Sequence[str]) -> str:
+    """有哪些欄（鍵），寫進頁面紀錄內容欄的 JSON；程式用的工作表也這樣記（core/catalog_columns.py）"""
+    return json.dumps(list(keys), separators=(",", ":"))
 
 
 def page_layout(
@@ -97,7 +102,7 @@ def page_layout(
         PageRecord.parse(known, row[0], row[2], row[3]) for row in record_rows if row[1] == page.title
     )
     recorded = next((row[3] for row in record_rows if row[1] == LAYOUTS_PAGE and row[0] == page.title), None)
-    shown = [_with_columns(page, keys) for keys in (_read_keys(recorded), _ORIGINAL.get(page.title))]
+    shown = [_with_columns(page, keys) for keys in (read_keys(recorded), _ORIGINAL.get(page.title))]
     candidates = [each for each in (*shown, page) if each is not None]
     blocked = [misplaced_column(each, grid, records, locale) for each in candidates]
     if None not in blocked:
@@ -106,7 +111,7 @@ def page_layout(
     return _moves(page, old, grid, records)
 
 
-def _read_keys(content: Optional[str]) -> Optional[Tuple[str, ...]]:
+def read_keys(content: Optional[str]) -> Optional[Tuple[str, ...]]:
     """記著的版面有哪些欄；沒有記或讀不懂時為 None"""
     try:
         keys = json.loads(content or "")
@@ -182,6 +187,8 @@ def misplaced_column(
     places = {name: index for index, column in enumerate(page.columns) for name in column.names}
     header = [cell.text.strip() for cell in grid[0]] if grid else []
     for index, name in enumerate(header):
+        if index >= len(page.columns) and name in places and header[places[name]] in page.columns[places[name]].names:
+            continue  # 頁自己的那一欄好好的在原位，這是人另外加的，剛好同名
         if places.get(name, index) != index:
             return BlockedPage(page.title, name, column_letter(index), column_letter(places[name]))
     if not any(header):
