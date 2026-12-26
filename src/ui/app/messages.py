@@ -69,9 +69,9 @@ class NoticeBar(QWidget):
         self._even()
 
     def event(self, event) -> bool:
-        """換語言之後，按鈕的字長變了，重新排成一樣寬"""
+        """按鈕的字長變了（換語言、換字型），重新排成一樣寬"""
         handled = super().event(event)
-        if event.type() == QEvent.LanguageChange:
+        if event.type() in (QEvent.LanguageChange, QEvent.LayoutRequest):
             self._even()
         return handled
 
