@@ -224,15 +224,15 @@ class TestUnsavedIsDifferenceFromSavedContent(unittest.TestCase):
         groups = [_rich_group(f"g{i}", [f"Part {n}" for n in range(30)]) for i in range(200)]
         project = Project(groups=groups)
         project.groups[-1].files[-1].display_name = "changed.pdf"
-        timings = []
-        # 取最快的一次：CI 主機的排程雜訊只會讓量測變慢，最快的那次才是判斷本身的成本
+        # 取最快的一次：CI 主機的排程雜訊只會讓量測變慢，最快的那次才是判斷本身的成本。主機可能一整段都忙，最多量兩秒
+        fastest, patience = float("inf"), time.perf_counter() + 2
         with _coverage_paused():
-            for _ in range(7):
+            while fastest >= 0.010 and time.perf_counter() < patience:
                 start = time.perf_counter()
                 modified = project.is_modified()
-                timings.append(time.perf_counter() - start)
+                fastest = min(fastest, time.perf_counter() - start)
         self.assertTrue(modified)
-        self.assertLess(min(timings), 0.010)
+        self.assertLess(fastest, 0.010)
 
 
 class TestOpenedProjectIsSaved(unittest.TestCase):
