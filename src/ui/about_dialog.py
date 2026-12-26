@@ -2,7 +2,7 @@
 """
 「關於泠靈小工具」視窗（PySide6）
 
-顯示版號、GitHub 網址與授權；網址經外部開啟（services/external_opener.py）以瀏覽器開啟。
+顯示版號、GitHub 網址、授權與用到的開放資料；網址經外部開啟（services/external_opener.py）以瀏覽器開啟。
 版號由呼叫端以 core.launch_env.app_version 取得，開發版顯示「開發版」。
 
 使用範例：
@@ -15,6 +15,9 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QMessageBox, QPushBu
 from core.constants import APP_REPOSITORY_URL
 from core.locale import t
 from services.external_opener import ExternalOpener
+
+# 資料來源那一段折成好幾行，每行多寬
+_TEXT_WIDTH = 420
 
 
 class AboutDialog(QDialog):
@@ -44,6 +47,11 @@ class AboutDialog(QDialog):
         link.linkActivated.connect(self._open_link)
         layout.addWidget(link)
         layout.addWidget(QLabel(t("about.license")))
+        sources = QLabel(t("about.stroke_data"))
+        sources.setWordWrap(True)
+        sources.setMinimumWidth(_TEXT_WIDTH)
+        sources.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        layout.addWidget(sources)
         buttons = QHBoxLayout()
         buttons.addStretch()
         close = QPushButton(t("about.close"))

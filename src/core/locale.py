@@ -158,6 +158,12 @@ _STRINGS: Dict[str, Dict[str, str]] = {
         "about.version": "版號：{version}",
         "about.dev_version": "開發版",
         "about.license": "授權：MIT",
+        # 開放資料的授權要求寫出來，README 與 core/stroke_table.py 的說明也有；換資料時三處一起改
+        "about.stroke_data": (
+            "曲名依筆畫排的資料：數位發展部 2026 年「CNS11643 中文標準交換碼全字庫」2026-08-05 版。此開放資料依政府資料開放"
+            "授權條款（Open Government Data License）進行公眾釋出，使用者於遵守本條款各項規定之前提下，得利用之。"
+            "政府資料開放授權條款：https://data.gov.tw/license"
+        ),
         "about.close": "關閉",
         # 對話框標題
         "dialog.close": "關閉程式",
@@ -1787,6 +1793,12 @@ _STRINGS: Dict[str, Dict[str, str]] = {
         "about.version": "Version: {version}",
         "about.dev_version": "Development build",
         "about.license": "License: MIT",
+        "about.stroke_data": (
+            "Stroke counts used to sort titles: Ministry of Digital Affairs, Taiwan, 2026, CNS11643 Chinese Standard "
+            "Interchange Code (全字庫), version 2026-08-05. The Open Data is made available to the public under the Open "
+            "Government Data License, User can make use of it when complying to the condition and obligation of its terms. "
+            "Open Government Data License: https://data.gov.tw/license"
+        ),
         "about.close": "Close",
         # 對話框標題
         "dialog.close": "Close",

@@ -72,7 +72,7 @@
 | 分譜的一列有沒有譜、一處缺哪些 | `core/catalog_voices.py` 的 `has_file`：登記了 Drive 檔，或記著內容（`md5`，還沒上傳的）；一處缺哪些是 `PlaceParts.lacking` 與 `lacks_score`，曲目總覽與新視窗的清單都照它 |
 | 樂器在總譜上的先後、屬於哪個聲部組、一份編制是國樂團還是西樂團（新視窗） | `core/score_order.py` 的 `placement`、`section_of`、`orchestra_of`；舊畫面用 `core/sections.py` |
 | 找曲目：打的字對不對得上、清單怎麼排、只看缺譜的（新視窗） | `core/piece_search.py` 的 `PieceSearch`：曲目清單用它，挑另一首、演出加曲目也用它；欄位是 `parts.SearchField`，以 `rows.search_in` 接上底下的清單（打字捲到最像的、清掉捲回選到的、Enter 與下鍵）；舊畫面用 `core/catalog_list.py` 的 `listing_matches` |
-| 曲名與人名依筆畫排 | `core/strokes.py` 的 `stroke_key`；筆畫資料是 `core/stroke_table.py` |
+| 曲名與人名依筆畫排 | `core/strokes.py` 的 `stroke_key`；筆畫資料是 `core/stroke_table.py`，授權要求的出處在 `about.stroke_data`，「關於」寫出來 |
 | 樂章的編號（「4」「IV」「四」都寫成「Ⅳ」）與「春天 Ⅳ 水鄉綠野」的寫法（新視窗） | `core/movement_names.py` 的 `movement_numeral`、`movement_title`；聲部名稱結尾的編號是另一回事，見 `core/voice_names.py` |
 | 從檔名猜曲名、總譜與聲部（新視窗的匯入） | `core/import_guess.py` 的 `guess`；舊畫面用 `core/template_engine.py` |
 | 新視窗（#155，`ui/app/`）的外觀：顏色、對齊線、字級、按鈕種類與尺寸 | `ui/app/look.py`；現在用哪一組顏色全程式一份，`dress` 換上、`colors()` 讀。圖示在 `ui/app/icons.py`，照現在的顏色上色。規則見 [CODING_STANDARDS.md](../../CODING_STANDARDS.md) 的「介面」 |
