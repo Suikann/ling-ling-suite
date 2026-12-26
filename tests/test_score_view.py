@@ -56,10 +56,11 @@ class ScoreTestCase(AppWindowTestCase):
             voices: 聲部名稱 → 檔；缺譜時為空字串
             title: 曲名
         """
-        core = self.core = self.open_core()
-        self.open_core = lambda: core  # 主視窗用同一份核心，測試改譜庫時它會知道
-        core.import_piece(PieceImport(title, "鄧雨賢", score, tuple(VoiceImport(*voice) for voice in voices.items())))
+        self.open_core().import_piece(
+            PieceImport(title, "鄧雨賢", score, tuple(VoiceImport(*voice) for voice in voices.items())),
+        )
         window = self.open_window()
+        self.core = self.catalogs.core  # 主視窗用的那一份核心，測試改譜庫時它會知道
         self.activate(window)
         return window
 
