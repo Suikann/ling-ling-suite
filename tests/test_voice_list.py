@@ -7,6 +7,7 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
@@ -17,8 +18,10 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QMenu
 
 from core.catalog_import import PieceImport, VoiceImport
+from core.catalog_steps import Spot
 from core.locale import get_locale, t
 from core.models import Headcount
+from services.catalog_core import Travelled
 from services.file_service import FileService
 from tests.app_window_case import AppWindowTestCase
 from tests.failing_writes import FailingWrites
@@ -111,6 +114,13 @@ class SheetTestCase(AppWindowTestCase):
         self.click_words(window, "樂器表", voice)
         self.click_words(window, "樂器表", voice, cell)
         self.type_in(window, words)
+
+    def place_of(self, window, words: str) -> QPoint:
+        """一段字，或叫這個的圖示，在清單的哪裡"""
+        drawn = self.drawn_list(window, "樂器表")
+        return next(
+            text.box.center().toPoint() for row in range(drawn.count()) for text in drawn.texts_in(row) if text.words == words
+        )
 
     def told(self, window) -> str:
         """下方那句話；沒有時是空字串"""
@@ -345,13 +355,6 @@ class TestRemoving(SheetTestCase):
         view = self.catalogs.core.view
         return view.piece(view.pieces[0].id).voices
 
-    def place_of(self, window, voice: str) -> QPoint:
-        """一段字，或叫這個的圖示，在清單的哪裡"""
-        drawn = self.drawn_list(window, "樂器表")
-        return next(
-            text.box.center().toPoint() for row in range(drawn.count()) for text in drawn.texts_in(row) if text.words == voice
-        )
-
     def test_pressing_the_trash_twice_quickly_removes_one(self):
         window = self.opened("梆笛", "高胡", "二胡", "中胡")
         self.click_words(window, "樂器表", "高胡")
@@ -457,6 +460,19 @@ class TestMoving(SheetTestCase):
         self.drag(window, "口白", "二胡")
         self.assertEqual(self.sheet(window), "拉弦 二胡 口白 高胡")
         self.assertEqual(self.told(window), "「口白」換到拉弦了")
+
+    def test_dragging_to_the_edge_scrolls(self):
+        window = self.opened(*(f"二胡 {number}" for number in range(1, 41)))
+        drawn = self.drawn_list(window, "樂器表")
+        bar, edge = drawn.verticalScrollBar(), QPoint(100, drawn.viewport().height() - 3)
+        self.assertGreater(bar.maximum(), 0)
+        self.mouse(drawn, QEvent.MouseButtonPress, self.place_of(window, "二胡 1"), Qt.LeftButton)
+        for place in (edge - QPoint(0, 40), edge):
+            self.mouse(drawn, QEvent.MouseMove, place, Qt.LeftButton)
+        self.wait_for(lambda: bar.value() == bar.maximum(), "捲到最下面")
+        self.mouse(drawn, QEvent.MouseButtonRelease, edge, Qt.NoButton)
+        self.settle()
+        self.assertTrue(self.sheet(window).endswith("二胡 40 二胡 1"))
 
     def hold_alt(self, window, *keys):
         """按著 Alt 按幾個鍵，再放開（QTest 每按一個鍵都會把 Alt 放開）"""
@@ -588,6 +604,16 @@ class TestComingBack(SheetTestCase):
         self.click(window.findChild(Toast), "重做")
         self.assertEqual(self.sheet(window), "吹管 梆笛")
         self.assertIn("望春風", self.words_on(window))
+
+    def test_what_another_computer_changed_since_is_told(self):
+        window = self.opened("梆笛")
+        spot = Spot(piece_id=self.catalogs.core.view.pieces[0].id)
+        for done, words in (
+            (Travelled(spot, 2), "復原了　2 處別台電腦改過，沒有動"), (Travelled(spot, 1, is_changed=False), "別台電腦改過了，沒有動"),
+        ):
+            with mock.patch.object(self.catalogs.core, "undo", return_value=done):  # 真的兩台電腦在 test_catalog_undo.py
+                window.undo()
+            self.assertEqual(self.told(window), words)
 
     def test_still_there_after_closing(self):
         window = self.opened("梆笛")

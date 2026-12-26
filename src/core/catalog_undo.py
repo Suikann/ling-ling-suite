@@ -13,6 +13,7 @@
     done = reverted(step, after)
     done.rows == before
 """
+from dataclasses import replace
 from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import (
@@ -121,6 +122,29 @@ def joined(first: Step, second: Step) -> Step:
         else:
             changes[key] = RowChange(*key, before, after, early.follows if early.is_whole else change.follows)
     return Step(first.spot, tuple(changes.values()))
+
+
+def with_merged_composers(steps: Sequence[Step], before: Rows, after: Rows) -> Tuple[Step, ...]:
+    """兩台電腦各加的同一位作曲家併成一位之後（core/catalog_merge.py 的 with_shared_composers），記的每一步跟著換成那一位；
+    那不是人改的，不換的話復原會以為是別台電腦改過曲目
+
+    Args:
+        steps: 記的每一步
+        before: 併之前的內容
+        after: 併之後的內容
+    """
+    same = {
+        old["composer_id"]: after[SHEET_PIECES][row_id]["composer_id"] for row_id, old in before[SHEET_PIECES].items()
+        if after[SHEET_PIECES][row_id]["composer_id"] != old["composer_id"]
+    }
+
+    def replaced(side: Optional[Row]) -> Optional[Row]:
+        """曲目的一邊換成併好的那一位"""
+        return {**side, "composer_id": same[side["composer_id"]]} if side and side.get("composer_id") in same else side
+    return tuple(replace(step, changes=tuple(
+        change._replace(before=replaced(change.before), after=replaced(change.after)) if change.sheet == SHEET_PIECES else change
+        for change in step.changes
+    )) for step in steps) if same else tuple(steps)
 
 
 # --- 改回去 ---

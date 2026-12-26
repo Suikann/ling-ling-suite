@@ -13,14 +13,15 @@
     set_headcount(edits, part_id, typed_headcount("2-4"))
     move_voice(edits, part_id, follows="t9", section="低音")
 """
+from dataclasses import fields
 from typing import Dict, List, Sequence, Set, Tuple
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_edits import SheetEdits
 from core.catalog_models import Edition, Movement, Part, Piece, is_true
 from core.catalog_register import active_edition, add_editions
-from core.catalog_rows import numbered_models, read_models
-from core.catalog_voices import headcount_cells, named_parts, parts_at
+from core.catalog_rows import read_models
+from core.catalog_voices import headcount_cells, named_parts
 from core.constants import OrchestraType
 from core.models import Headcount
 from core.score_order import orchestra_of, section_names
@@ -192,7 +193,7 @@ class _Sheet:
             movement_id: 哪個樂章；整首的為空字串
         """
         self._edits = edits
-        self.parts: Rows = named_parts(parts_at(numbered_models(edits.tables[SHEET_PARTS], SHEET_PARTS, Part), edition_id, movement_id))
+        self.parts: Rows = named_parts(_parts(edits, edition_id=edition_id, movement_id=movement_id))
         self.orchestra: OrchestraType = orchestra_of(part.instrument_name for _row, part in self.parts)
         self._shared = SharedSections(edits.tables)
 
@@ -273,12 +274,23 @@ class _Sheet:
 
 # --- 找到要改的 ---
 
+def _parts(edits: SheetEdits, **wanted: str) -> Rows:
+    """這幾欄是這些值的分譜列連同列號；整個譜庫的分譜有幾千列，只換成要的那幾列"""
+    names = SHEET_HEADERS[SHEET_PARTS]
+    cells, kept = [(names.index(key), value) for key, value in wanted.items()], {field.name for field in fields(Part)}
+    return [
+        (number, Part(**{name: value for name, value in zip(names, row) if name in kept}))
+        for number, row in enumerate(edits.tables[SHEET_PARTS][1:], start=2)
+        if row and all(row[place] == value for place, value in cells)
+    ]
+
+
 def _part(edits: SheetEdits, part_id: str) -> Tuple[int, Part]:
     """分譜現在的列與列號"""
-    for row, part in numbered_models(edits.tables[SHEET_PARTS], SHEET_PARTS, Part):
-        if part.id == part_id:
-            return row, part
-    raise NotThere(part_id)
+    found = _parts(edits, id=part_id)
+    if not found:
+        raise NotThere(part_id)
+    return found[0]
 
 
 def _edition(edits: SheetEdits, piece_id: str, movement_id: str) -> str:
@@ -316,8 +328,12 @@ def _choose_section(edits: SheetEdits, sheet: _Sheet, part: Part, section: str) 
 
 def _voices_of_places(edits: SheetEdits) -> Dict[Tuple[str, str], List[str]]:
     """每一處（版本、樂章）的聲部名稱"""
+    names = SHEET_HEADERS[SHEET_PARTS]
+    edition, movement, voice, score = (
+        names.index(key) for key in ("edition_id", "movement_id", "instrument_name", "is_score")
+    )
     places: Dict[Tuple[str, str], List[str]] = {}
-    for _row, part in numbered_models(edits.tables[SHEET_PARTS], SHEET_PARTS, Part):
-        if not is_true(part.is_score) and part.instrument_name.strip():
-            places.setdefault((part.edition_id, part.movement_id), []).append(part.instrument_name)
+    for row in edits.tables[SHEET_PARTS][1:]:
+        if row and row[voice].strip() and not is_true(row[score]):
+            places.setdefault((row[edition], row[movement]), []).append(row[voice])
     return places

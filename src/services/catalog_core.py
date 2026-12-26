@@ -45,7 +45,7 @@ from core.catalog_state import CatalogState, rows_of
 from core.catalog_status import CatalogStatus, StatusKind, Why
 from core.catalog_steps import STEPS_KEPT, Spot, Step
 from core.catalog_trouble import Trouble, TroubleKind
-from core.catalog_undo import joined, reverted, step_between
+from core.catalog_undo import joined, reverted, step_between, with_merged_composers
 from core.catalog_unsent import Outgoing, outgoing, settled, unsent_places
 from core.catalog_unsent_scores import (
     held_parts, still_wanted, unmarked_parts, wanted_uploads, with_changes, with_merged, without_ours,
@@ -592,10 +592,15 @@ class CatalogCore:
             remote = as_on_drive(there, on_drive)
             base = self._base if self._base is not None else without_base(self._state.rows, remote)
             found = reconciled(self._state.rows, self._state.sent, base, remote)
-            state = replace(self._state, locale=whole.locale, name=self._state.name or whole.name)
+            state = replace(self._with_composers_of(found), locale=whole.locale, name=self._state.name or whole.name)
             changed = self._keep_merged(state, found.both)
         if changed:
             self._tell()
+
+    def _with_composers_of(self, found: Reconciled) -> CatalogState:
+        """兩台各加的作曲家合的時候併成一位，復原與重做記的也跟著換"""
+        steps, undone = (with_merged_composers(each, self._state.rows, found.rows) for each in (self._state.steps, self._state.undone))
+        return replace(self._state, steps=steps, undone=undone)
 
     # --- 送到 Google 的 ---
 
@@ -624,7 +629,7 @@ class CatalogCore:
             # 合好之後登記的檔可能換成別台傳的那一個了：這台電腦的內容還沒放進去的，先不說它就在裡面
             held = held_parts(with_merged(self._state, found.both.rows, found.both.base, self._has_score))
             out = outgoing(found.both, remote, held)
-            changed = self._keep_read(replace(self._state, rows=found.rows, sent=out.sent), found.base)
+            changed = self._keep_read(replace(self._with_composers_of(found), rows=found.rows, sent=out.sent), found.base)
         if changed:
             self._tell()
         return _Step(found, out, remote)

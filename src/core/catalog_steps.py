@@ -6,7 +6,8 @@
 這台電腦（core/catalog_state.py 的 steps 與 undone），關掉再開還在。
 
 使用範例：
-    step = Step(Spot(piece_id="p1", part_id="t2"), (RowChange(SHEET_PARTS, "t2", {"instrument_name": "二胡"}, {"instrument_name": "高胡"}),))
+    change = RowChange(SHEET_PARTS, "t2", {"instrument_name": "二胡"}, {"instrument_name": "高胡"})
+    step = Step(Spot(piece_id="p1", part_id="t2"), (change,))
     unpacked_step(packed_step(step)) == step
 """
 from dataclasses import asdict, dataclass, fields

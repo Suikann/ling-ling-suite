@@ -7,13 +7,15 @@
 import inspect
 import json
 import os
+import random
 import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import NUMBERED_SHEETS, SHEET_INSTRUMENTS
-from core.catalog_import import PieceImport
+from core.catalog_import import PieceImport, VoiceImport
+from core.catalog_errors import CatalogErrorKind
 from core.catalog_state import unpacked
 from core.catalog_steps import STEPS_KEPT, Spot
 from core.models import Headcount
@@ -283,11 +285,113 @@ class TestOtherComputers(EveryChange, GoogleCoreTestCase):
         self.assertEqual((done.skipped, done.is_changed), (1, False))
         self.assertEqual(self.names(self.mine), ["琵琶", "二胡I", "二胡II", "大提琴"])
 
+    def test_an_import_whose_composer_turned_out_to_be_shared_can_still_be_taken_back(self):
+        """兩台都離線匯入同一位作曲家的曲目，送出去時併成一位；那不是別台改的，復原照樣拿得掉"""
+        self.mine.import_piece(PieceImport("春天組曲", "顧冠仁", "", ()))
+        self.theirs.import_piece(PieceImport("夏天組曲", "顧冠仁", "", ()))
+        self.synced()
+        self.synced()
+        turned = [core.undo() for core in (self.theirs, self.mine)]
+        self.assertEqual([(done.skipped, done.is_changed) for done in turned], [(0, True), (0, True)])
+        self.synced()
+        self.assertEqual({entry[0] for entry in self.shown(self.mine)} & {"春天組曲", "夏天組曲"}, set())
+        self.mine.redo()
+        self.assertEqual([entry[1] for entry in self.shown(self.mine) if entry[0] == "春天組曲"], ["顧冠仁"])
+
     def test_the_same_instrument_put_in_a_section_offline_on_both_is_one_instrument(self):
         for core in (self.mine, self.theirs):
             core.set_section(self.piece.voices[4].part_id, "拉弦")
         self.synced()
         self.assertEqual([row["name_zh"] for row in self.rows_of(SHEET_INSTRUMENTS)], ["大提琴"])
+
+
+class TestAtRandom(EveryChange, GoogleCoreTestCase):
+    """兩台電腦各改各的一首，亂改、亂復原與重做、關掉再開，請求隨時失敗；先後由編號決定，失敗了可以重來"""
+
+    ROUNDS, STEPS = 25, 50
+
+    def test_undoing_everything_goes_back_to_the_start(self):
+        for seed in range(self.ROUNDS):
+            with self.subTest(seed=seed):
+                self.setUp()
+                self.go_wild(random.Random(seed))
+
+    def go_wild(self, chance: random.Random):
+        """亂做一輪，送完，再把自己做的全部復原、再送完"""
+        cores, pieces, starts = {}, {}, {}
+        for name in ("甲", "乙"):
+            cores[name] = self.started(name)
+            voices = tuple(VoiceImport(voice, "") for voice in ("梆笛", "琵琶", "口白" if name == "甲" else "旁白", "高胡", "二胡", "大提琴"))
+            pieces[name] = cores[name].import_piece(PieceImport(f"{name}的", "", "", voices))
+            self.jobs.advance(30)
+        for name, core in cores.items():
+            core.start()
+            self.jobs.advance(30)
+            starts[name] = self.seen(core, pieces[name])
+        depth = dict.fromkeys(cores, 0)
+        for _step in range(self.STEPS):
+            name = chance.choice(("甲", "乙"))
+            core, roll = cores[name], chance.random()
+            if roll < 0.45:
+                turns = core.turns
+                self.change(core, pieces[name], chance, "口白" if name == "甲" else "旁白")
+                depth[name] += core.turns - turns
+            elif roll < 0.65 and depth[name]:
+                core.undo()
+                depth[name] -= 1
+            elif roll < 0.75 and core.redo():
+                depth[name] += 1
+            elif roll < 0.8:
+                core.stop()
+                cores[name] = self.computer(name)
+                cores[name].start()
+            else:
+                self.jobs.advance(chance.choice((0.5, 3, 12)))
+            if chance.random() < 0.2:
+                self.google.fail_at(self.google.requests + chance.randint(1, 4), CatalogErrorKind.OFFLINE, applied=chance.random() < 0.5)
+        self.google.stop_failing()
+        self.settle(cores)
+        for name, core in cores.items():
+            for _time in range(depth[name]):
+                self.assertEqual(core.undo().skipped, 0)
+        self.settle(cores)
+        for name in cores:
+            for core in cores.values():
+                self.assertEqual(self.seen(core, pieces[name]), starts[name])
+
+    def change(self, core: CatalogCore, piece_id: str, chance: random.Random, unset: str):
+        """隨便改一次自己那一首；換組的只有自己才有的樂器"""
+        voices = core.view.piece(piece_id).voices
+        voice = chance.choice(voices) if voices else None
+        kind = chance.choice(("add", "rename", "headcount", "remove", "move", "section"))
+        if voice is None or kind == "add":
+            core.add_voice(piece_id, "", chance.choice(("中胡", "笙", "柳琴", "三弦")), voice.part_id if voice else "")
+        elif kind == "rename":
+            core.rename_voice(voice.part_id, chance.choice(("新笛", "中阮", "板胡")))
+        elif kind == "headcount":
+            core.set_headcount(voice.part_id, Headcount(chance.randint(1, 9)))
+        elif kind == "remove" and len(voices) > 3:
+            core.remove_voice(voice.part_id)
+        elif kind == "move":
+            core.move_voice(voice.part_id, chance.choice(("", *(each.part_id for each in voices))), voice.section)
+        else:
+            mine = next((each for each in voices if each.name == unset), None)
+            if mine:
+                core.set_section(mine.part_id, chance.choice(("打擊", "彈撥", "低音")))
+
+    def settle(self, cores: dict):
+        """兩台都送完，也看過另一台送的"""
+        for _again in range(2):
+            for core in cores.values():
+                core.start()
+            self.jobs.advance(120)
+        for core in cores.values():
+            self.assertEqual((core.status.unsent, core.status.conflicts), (0, 0))
+        self.assertEqual(*({entry[0]: entry for entry in self.shown(core)} for core in cores.values()))
+
+    def seen(self, core: CatalogCore, piece_id: str) -> list:
+        """一首的樂器表"""
+        return [(voice.part_id, voice.name, voice.section, voice.headcount) for voice in core.view.piece(piece_id).voices]
 
 
 if __name__ == "__main__":
