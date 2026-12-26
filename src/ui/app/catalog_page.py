@@ -9,9 +9,9 @@
 """
 from enum import Enum
 from typing import Any, Callable, List, Optional, TYPE_CHECKING, Union
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QHBoxLayout, QStackedWidget, QWidget
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
 from core.catalog_import import PieceExists, PieceImport
 from core.catalog_trouble import TroubleKind
 from core.constants import CLOSE_WAIT_SECONDS
@@ -71,6 +71,7 @@ class CatalogPage(QWidget):
         self._pieces.opened.connect(self._open)
         self._pieces.folded.connect(self.folded)
         self._unfold = PushButton(phrase("score.show"), lambda: self._fold(False), icon_name="panel")
+        self._unfold.setFocusPolicy(Qt.TabFocus)  # 同「收起譜」
         self._unfold.hide()
         self._voices, self._score = VoiceList(self._unfold), ScorePane(core.score_path, drawer, lambda: self._fold(True))
         self._voices.picked.connect(self._score.show_voice)
@@ -321,17 +322,19 @@ class CatalogPage(QWidget):
     # --- 版面 ---
 
     def _fold(self, folded: bool):
-        """收起譜，樂器表撐滿；或再打開。焦點到換它回來的那顆按鈕
+        """收起譜，樂器表撐滿；或再打開。焦點在收起來的那一塊時，到換它回來的那顆按鈕
 
         Args:
             folded: 收起來
         """
+        focused = QApplication.focusWidget()
+        moving = focused is self._unfold or (focused is not None and self._score.isAncestorOf(focused))
         self._score.setVisible(not folded)
         self._unfold.setVisible(folded)
         self._pieces.stretch_neighbor(folded)
-        if folded:
+        if moving and folded:
             self._unfold.setFocus()
-        else:
+        elif moving:
             self._score.focus_fold()
 
     def _arrange(self):

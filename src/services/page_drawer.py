@@ -3,7 +3,8 @@
 畫譜：在另一個行程打開 PDF、一頁一頁畫好，畫面不會頓
 
 PyMuPDF 畫圖時不放開 Python 的全域鎖，在背景執行緒畫，主執行緒照樣停住：量過 600 dpi 的彩色掃描譜，畫一頁停 260 毫秒，
-放大後停 700 毫秒。所以由另一個行程畫，做好的像素傳回來。它當掉時再開一個、重做一次，還是不行才算那一件做不成。
+放大後停 700 毫秒。所以由另一個行程畫，做好的像素傳回來。它當掉時再開一個、重做一次，還是不行才算那一件做不成（Stopped），
+後面的照做。檔案本身打不開是另一回事（PdfDefect）。
 
 一個 PageDrawer 一個行程，要畫第一頁時才開。要畫什麼由各個畫面以 want 交出整份清單，最想看的排最前面；再交一次就換掉還沒畫的，
 捲過去的、換掉的不會白畫。做好了在這裡的執行緒通知，畫面自己轉回主執行緒。
@@ -13,8 +14,8 @@ PyMuPDF 畫圖時不放開 Python 的全域鎖，在背景執行緒畫，主執�
 
 使用範例：
     drawer = PageDrawer()
-    drawer.want(view, [OpenJob(path, skip_cover=True)], arrived)     # arrived(工作, Opened 或 PdfDefect)
-    drawer.want(view, [DrawJob(path, 0, 1230)], arrived)             # arrived(工作, DrawnPart 或 PdfDefect)
+    drawer.want(view, [OpenJob(path)], arrived)             # arrived(工作, Opened；打不開時是 PdfDefect 或 Stopped)
+    drawer.want(view, [DrawJob(path, 0, 1230)], arrived)    # arrived(工作, DrawnPart；畫不出來時同上)
     drawer.close()
 """
 import atexit
@@ -33,10 +34,19 @@ class OpenJob(NamedTuple):
 
     Attributes:
         path: PDF 檔案路徑
-        skip_cover: 是總譜，要找出第一頁有樂譜的
     """
     path: str
-    skip_cover: bool = False
+
+
+class MusicJob(NamedTuple):
+    """看一頁有沒有樂譜，總譜用來略過封面；要畫出整頁才知道，跟畫一頁一樣久，所以一頁一件
+
+    Attributes:
+        path: PDF 檔案路徑
+        page: 第幾頁（從 0 起算）
+    """
+    path: str
+    page: int
 
 
 class DrawJob(NamedTuple):
@@ -59,14 +69,21 @@ class Opened(NamedTuple):
 
     Attributes:
         sizes: 每一頁的寬與高（點）
-        start: 從第幾頁看起（從 0 起算）；總譜略過封面，其他是 0
     """
     sizes: Tuple[Tuple[float, float], ...]
-    start: int
 
 
-Job = Union[OpenJob, DrawJob]
-Answer = Union[Opened, DrawnPart, PdfDefect]
+class Stopped(NamedTuple):
+    """不是檔案的問題：畫譜的行程跑不起來，或一做這件就當掉
+
+    Attributes:
+        detail: 系統給的原因；沒有時為空字串
+    """
+    detail: str = ""
+
+
+Job = Union[OpenJob, MusicJob, DrawJob]
+Answer = Union[Opened, bool, DrawnPart, PdfDefect, Stopped]
 Listener = Callable[[Job, Answer], Any]
 
 
@@ -89,7 +106,7 @@ class PageDrawer:
         Args:
             who: 哪個畫面要的；各個畫面的清單分開
             jobs: 要做的；空的就是都不要了
-            listener: 每做好一件，以（工作, 結果）呼叫，在這裡的執行緒；做不成時結果是 PdfDefect
+            listener: 每做好一件，以（工作, 結果）呼叫，在這裡的執行緒；做不成時結果是 PdfDefect 或 Stopped
         """
         with self._news:
             if jobs:
@@ -126,27 +143,47 @@ class PageDrawer:
                     return
                 who, job = self._doing = self._next()
                 self._wanted[who][0].remove(job)
-            try:
-                answer = self._ask(job)
-            except (EOFError, OSError):  # 行程當掉了：可能是記憶體不夠被系統結束的，再試一次
-                answer = self._ask_again(job)
+            answer = self._ask_twice(job)
             with self._news:
                 self._doing = None
                 if self._closed:
                     return
                 _jobs, listener = self._wanted.get(who, ((), None))
             if listener is not None:
-                listener(job, answer)
+                self._tell(who, listener, job, answer)
+
+    def _tell(self, who: Any, listener: Listener, job: Job, answer: Answer) -> None:
+        """通知那個畫面；它收不下時（例如記憶體不夠）改說這一件做不成，連這都收不下就是它已經不在了，不再替它做"""
+        try:
+            listener(job, answer)
+        except Exception as e:
+            try:
+                listener(job, Stopped(str(e)))
+            except Exception:
+                self.want(who, (), listener)
 
     def _next(self) -> Optional[Tuple[Any, Job]]:
         """下一件要做的，與哪個畫面要的；沒有時為 None"""
         return next(((who, jobs[0]) for who, (jobs, _listener) in self._wanted.items() if jobs), None)
 
+    def _ask_twice(self, job: Job) -> Answer:
+        """交給行程做；行程當掉、收不下來時換一個新的重做一次，再不行就算這一件做不成"""
+        reason = ""
+        for _time in range(2):
+            try:
+                return self._ask(job)
+            except (EOFError, ConnectionError):  # 行程當掉了
+                reason = ""
+            except Exception as e:  # 不管是什麼都不能讓執行緒停在這裡，後面的還要畫
+                reason = getattr(e, "strerror", None) or str(e)
+            self._clear_away()  # 管子裡可能還有這一件的結果，不能接著用
+        return Stopped(reason)
+
     def _ask(self, job: Job) -> Answer:
         """交給行程做，等它做好
 
         Raises:
-            OSError: 行程開不起來或當掉了
+            OSError: 行程開不起來；當掉時是其中的 ConnectionError
             EOFError: 行程當掉了，或已經關了
         """
         self._start()
@@ -155,15 +192,6 @@ class PageDrawer:
         if self._pipe not in wait([self._pipe, self._process.sentinel]):
             raise EOFError
         return self._pipe.recv()
-
-    def _ask_again(self, job: Job) -> Answer:
-        """行程當掉之後再開一個，重做一次；還是不行就算做不成"""
-        try:
-            self._clear_away()
-            return self._ask(job)
-        except (EOFError, OSError) as e:
-            self._clear_away()
-            return PdfDefect(CompressionProblem.UNREADABLE, str(e))
 
     def _start(self) -> None:
         """行程還沒開時開一個
@@ -191,7 +219,6 @@ class PageDrawer:
             if self._process is not None:
                 self._process.kill()
                 self._process.join()
-                self._process.close()
                 self._pipe.close()
                 self._process = self._pipe = None
 
@@ -230,10 +257,9 @@ class _Desk:
         """做一件；做不成時交出原因"""
         try:
             if isinstance(job, OpenJob):
-                score = self._open(job.path)
-                return Opened(tuple(score.sizes()), score.first_music() if job.skip_cover else 0)
+                return Opened(tuple(self._open(job.path).sizes()))
             score = self._score if self._path == job.path else self._open(job.path)
-            return score.draw(job.page, job.wide, job.part)
+            return score.has_music(job.page) if isinstance(job, MusicJob) else score.draw(job.page, job.wide, job.part)
         except DefectivePdf as e:
             return e.defect
         except OSError as e:

@@ -7,18 +7,16 @@
 
 使用範例：
     page.gamma_with(line_depth(wide / page.rect.width))
-    first_music(count_long_lines(gray, wide) for gray, wide in pages)
+    start = next((page for page in range(COVER_PAGES) if has_music(gray_of(page), COVER_PAGE_WIDTH)), 0)
 """
-from itertools import islice
-from typing import Iterable
-
 # 以每點幾個像素計：到 _FAINT 為止都用 _DEEPEST，放大到 _CLEAR 就不加深
 _FAINT, _CLEAR, _DEEPEST = 1.0, 2.2, 1.6
-# 找封面時一頁畫多寬（像素）；多暗算黑、黑的超過多寬算一條橫貫線；前幾頁裡找，幾條以上算有樂譜
+# 總譜在前幾頁裡找第一頁有樂譜的，找的時候一頁畫多寬（像素）
+COVER_PAGES = 8
 COVER_PAGE_WIDTH = 900
+# 多暗算黑、黑的超過多寬算一條橫貫線，幾條以上算有樂譜
 _DARK = 225
 _LONG = 0.45
-_COVER_PAGES = 8
 _MUSIC_LINES = 20
 
 _BLACK = bytes(value < _DARK for value in range(256))
@@ -34,8 +32,8 @@ def line_depth(scale: float) -> float:
     return _DEEPEST - (_DEEPEST - 1) * faded
 
 
-def count_long_lines(gray: bytes, wide: int) -> int:
-    """一頁有幾條橫貫的線；上下兩列合起來看，稍微歪的也算得到，相連的幾列是同一條
+def has_music(gray: bytes, wide: int) -> bool:
+    """這一頁有沒有樂譜，不是封面：數有幾條橫貫的線；上下兩列合起來看，稍微歪的也算得到，相連的幾列是同一條
 
     Args:
         gray: 灰階的像素，由左到右、由上到下
@@ -47,13 +45,4 @@ def count_long_lines(gray: bytes, wide: int) -> int:
         long = (above | below).bit_count() > wide * _LONG
         count += long and not inside
         inside = long
-    return count
-
-
-def first_music(lines: Iterable[int]) -> int:
-    """第一頁有樂譜的是第幾頁（從 0 起算）；前幾頁都看不出來時是第一頁
-
-    Args:
-        lines: 每一頁有幾條橫貫的線；找到了就不再往下看
-    """
-    return next((number for number, count in enumerate(islice(lines, _COVER_PAGES)) if count >= _MUSIC_LINES), 0)
+    return count >= _MUSIC_LINES

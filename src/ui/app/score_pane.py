@@ -5,12 +5,13 @@
 上面一排是哪一份、幾頁與「收起譜」；下面是譜（ui/app/score_view.py）。沒有譜可看時寫出原因，三種分得出來：缺譜、這台電腦上還沒有
 （例如還沒下載）、打不開。
 """
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, Optional, Tuple, Union
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QSizePolicy, QStackedWidget, QWidget
 from core.catalog_view import VoiceEntry
 from core.constants import CompressionProblem
 from core.locale import Phrase, phrase
-from services.page_drawer import PageDrawer
+from services.page_drawer import PageDrawer, Stopped
 from services.pdf_service import PdfDefect
 from ui.app import look
 from ui.app.parts import EmptyPlace, PushButton, ShortText, Text, Words, band, beside, column
@@ -35,6 +36,7 @@ class ScorePane(QWidget):
         self._name, self._pages = ShortText("", "strong"), Text("", "muted")
         self._name.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)  # 頁數緊接在名稱後面
         self._fold = PushButton(phrase("score.hide"), fold, icon_name="panel")
+        self._fold.setFocusPolicy(Qt.TabFocus)  # 滑鼠點了不搶，樂器表的上下鍵照樣能用
         self._view = ScoreView(phrase("score.view"), drawer)
         self._view.opened.connect(lambda count: self._pages.set_words(phrase("score.pages", count=count)))
         self._view.failed.connect(self._tell_unreadable)
@@ -74,10 +76,14 @@ class ScorePane(QWidget):
         self._pages.setVisible(roomy)
         self._fold.show_icon(roomy)
 
-    def _tell_unreadable(self, defect: PdfDefect):
-        """這份打不開：寫出原因"""
-        encrypted = defect.problem is CompressionProblem.ENCRYPTED
-        reason = phrase("score.encrypted") if encrypted else beside(phrase("score.damaged"), defect.detail)
+    def _tell_unreadable(self, why: Union[PdfDefect, Stopped]):
+        """這份打不開：寫出原因，是檔案的問題還是畫譜的行程跑不起來"""
+        if isinstance(why, Stopped):
+            reason = beside(phrase("score.stopped"), why.detail)
+        elif why.problem is CompressionProblem.ENCRYPTED:
+            reason = phrase("score.encrypted")
+        else:
+            reason = beside(phrase("score.damaged"), why.detail)
         self._tell(self._about("score.unreadable"), reason)
 
     def _about(self, key: str) -> Phrase:

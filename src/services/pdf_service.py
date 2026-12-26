@@ -20,7 +20,7 @@ from PyPDF2 import PdfReader, PdfWriter
 
 from core.constants import CompressionProblem
 from core.paths import same_path
-from core.score_page import COVER_PAGE_WIDTH, count_long_lines, first_music, line_depth
+from core.score_page import COVER_PAGE_WIDTH, has_music, line_depth
 
 POINTS_PER_INCH = 72
 # 比較畫面算繪一頁的像素上限：A4 以 600 dpi 算繪約 3500 萬像素
@@ -292,15 +292,17 @@ class OpenedPdf:
         return [(page.rect.width, page.rect.height) for page in self._doc]
 
     @_exclusive
-    def first_music(self) -> int:
-        """第一頁有樂譜的是第幾頁（從 0 起算），總譜用來略過封面；看不出來時是第一頁"""
+    def has_music(self, page_index: int) -> bool:
+        """這一頁有沒有樂譜，不是封面
+
+        Args:
+            page_index: 頁面索引（從 0 開始）
+        """
         import pymupdf
-        def long_lines(page) -> int:
-            """這一頁有幾條橫貫的線"""
-            scale = COVER_PAGE_WIDTH / page.rect.width
-            pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csGRAY, alpha=False)
-            return count_long_lines(pix.samples, pix.width)
-        return first_music(long_lines(page) for page in self._doc)
+        page = self._doc[page_index]
+        scale = COVER_PAGE_WIDTH / page.rect.width
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csGRAY, alpha=False)
+        return has_music(pix.samples, pix.width)
 
     @_exclusive
     def draw(self, page_index: int, wide: int, part: Optional[Tuple[int, int, int, int]] = None) -> DrawnPart:

@@ -211,8 +211,15 @@ def framed_pdf(path: str, pages: int = 2) -> str:
     return path
 
 
-def heavy_scan_pdf(path: str, pages: int = 1, dpi: int = 500) -> str:
-    """像真的掃描總譜那麼重：A4 彩色、有顆粒的 JPEG，畫一頁要幾百毫秒"""
+def heavy_scan_pdf(path: str, pages: int = 1, dpi: int = 500, lines: int = 100) -> str:
+    """像真的掃描總譜那麼重：A4 彩色、有顆粒的 JPEG，每頁各一張，畫一頁要幾百毫秒
+
+    Args:
+        path: 輸出路徑
+        pages: 幾頁
+        dpi: 掃描的 dpi
+        lines: 每頁有幾條橫貫的線；20 條以上算有樂譜
+    """
     width, height = (side * dpi // POINTS_PER_INCH for side in A4)
     grain = Image.effect_noise((512, 512), 40).point(lambda v: min(255, 200 + v // 4))
     scan = Image.new("L", (width, height))
@@ -220,13 +227,13 @@ def heavy_scan_pdf(path: str, pages: int = 1, dpi: int = 500) -> str:
         for left in range(0, width, 512):
             scan.paste(grain, (left, top))
     draw = ImageDraw.Draw(scan)
-    for line in range(100):
-        draw.rectangle([width * 0.05, height * line / 100, width * 0.95, height * line / 100 + dpi // 100], fill=0)
-    data = _encode(scan.convert("RGB"), "JPEG")
+    for line in range(lines):
+        draw.rectangle([width * 0.05, height * line / lines, width * 0.95, height * line / lines + dpi // 100], fill=0)
     with pymupdf.open() as doc:
         for number in range(1, pages + 1):
+            draw.rectangle([0, 0, number * 40, 40], fill=0)  # 每頁的影像都不同，畫過一頁也不會讓下一頁變快
             page = doc.new_page(width=A4[0], height=A4[1])
-            page.insert_image(page.rect, stream=data)
+            page.insert_image(page.rect, stream=_encode(scan.convert("RGB"), "JPEG"))
             page.insert_text((40, 40), f"{os.path.basename(path)} {number}".encode("ascii", "replace").decode())
         doc.save(path)
     return path

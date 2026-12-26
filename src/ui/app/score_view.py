@@ -12,18 +12,20 @@
 使用範例：
     view = ScoreView(phrase("score.view"), drawer)
     view.opened.connect(show_page_count)
-    view.failed.connect(show_reason)              # PdfDefect
+    view.failed.connect(show_reason)              # PdfDefect；畫譜的行程有問題時是 Stopped
     view.show_score(path, skip_cover=True)
 """
 import math
 from collections import OrderedDict
+from dataclasses import dataclass, field
 from typing import Dict, Iterator, List, NamedTuple, Optional, Tuple, Union
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QNativeGestureEvent, QPainter, QPen, QShortcut, QTransform
 from PySide6.QtWidgets import QAbstractScrollArea, QFrame, QLayout
 from core.locale import phrase, t, written
-from services.page_drawer import Answer, DrawJob, Job, Opened, OpenJob, PageDrawer
-from services.pdf_service import DrawnPart, PdfDefect
+from core.score_page import COVER_PAGES
+from services.page_drawer import Answer, DrawJob, Job, MusicJob, Opened, OpenJob, PageDrawer
+from services.pdf_service import DrawnPart
 from ui.app import look
 from ui.app.parts import PushButton, Words, panel, row
 
@@ -41,6 +43,8 @@ _WHOLE_PAGE, _TILE = 6_000_000, 1024
 _KEPT_BYTES = 200_000_000
 # 視窗再窄，紙也有這麼寬（點）
 _NARROWEST = 120
+# 找總譜第一頁有樂譜的：前幾頁找過了才畫看得到的，封面多半只有一頁，不會先閃過；其他的邊畫邊找
+_LOOK_FIRST = 2
 
 
 class _Place(NamedTuple):
@@ -48,6 +52,31 @@ class _Place(NamedTuple):
     page: int
     across: float
     down: float
+
+
+@dataclass
+class _Known:
+    """打開過的一份
+
+    Attributes:
+        sizes: 每一頁的寬與高（點）
+        start: 當成總譜時從第幾頁看起（從 0 起算）；還沒找到，或前幾頁都沒有樂譜時是 0
+        unsure: 還沒看過有沒有樂譜的頁；找到之後是空的
+    """
+    sizes: Tuple[Tuple[float, float], ...]
+    start: int = 0
+    unsure: List[int] = field(init=False)
+
+    def __post_init__(self):
+        """前幾頁都還沒看"""
+        self.unsure = list(range(min(COVER_PAGES, len(self.sizes))))
+
+    def learn(self, page: int, has_music: bool):
+        """看過一頁了；由前往後一頁一頁看，第一頁有樂譜的就是"""
+        if page in self.unsure:
+            self.unsure.remove(page)
+            if has_music:
+                self.start, self.unsure = page, []
 
 
 class _Hold(NamedTuple):
@@ -113,7 +142,7 @@ class ScoreView(QAbstractScrollArea):
     """看一份譜"""
 
     opened = Signal(int)            # 打開了，有幾頁
-    failed = Signal(object)         # 打不開：PdfDefect
+    failed = Signal(object)         # 打不開：PdfDefect，或畫譜的行程有問題（Stopped）
     _answered = Signal(object, object)  # 畫譜的行程做好一件；在它的執行緒通知，經這裡回到主執行緒
 
     def __init__(self, name: Words, drawer: PageDrawer):
@@ -124,8 +153,8 @@ class ScoreView(QAbstractScrollArea):
         """
         super().__init__()
         self._name, self._drawer = name, drawer
-        self._score: Optional[OpenJob] = None
-        self._known: Dict[OpenJob, Opened] = {}
+        self._path, self._skip_cover = "", False  # 看的是哪個檔，是不是總譜；沒有時是空字串
+        self._known: Dict[str, _Known] = {}
         self._pictures = _Pictures()
         self._pages: List[QRect] = []   # 每一頁在整份裡的位置（像素）
         self._ratio = 1.0               # 一點是幾個像素；排位置時記下，移到別的螢幕時才知道原本在哪裡
@@ -135,7 +164,7 @@ class ScoreView(QAbstractScrollArea):
         self._drag: Optional[Tuple[QPointF, int, int]] = None
         self._scrolling = False         # 是程式在捲，不是人
         self.setFrameShape(QFrame.NoFrame)
-        self.setFocusPolicy(Qt.TabFocus)  # 用鍵盤移得到，再用上下鍵捲；滑鼠點了不搶，樂器表的上下鍵照樣能用
+        self.setFocusPolicy(Qt.TabFocus)  # 用鍵盤移得到，再用上下鍵捲；滑鼠點了不搶，同右下角的按鈕
         self.setAccessibleName(written(name))
         self.verticalScrollBar().setSingleStep(20)
         self.horizontalScrollBar().setSingleStep(20)
@@ -162,42 +191,50 @@ class ScoreView(QAbstractScrollArea):
             skip_cover: 是總譜，從第一頁有樂譜的看起；封面往上捲得到
         """
         self._pictures.forget_failures(path)
-        self._change(OpenJob(path, skip_cover))
-        if self._score in self._known:
+        self._change(path, skip_cover)
+        if self._opened:
             self.opened.emit(len(self._pages))
 
     def clear(self):
         """不看哪一份了；之後不再有 opened 與 failed"""
-        self._change(None)
+        self._change("", False)
 
-    def _change(self, score: Optional[OpenJob]):
+    def _change(self, path: str, skip_cover: bool):
         """換成這一份，從頭看起
 
         Args:
-            score: 打開哪一份；沒有時為 None
+            path: 哪個檔；沒有時為空字串
+            skip_cover: 同 show_score
         """
-        self._score = score
+        self._path, self._skip_cover = path, skip_cover
         self._untouched, self._drag, self._hold = True, None, None
         self._lay_out()
         self._to_start()
         self._ask()
 
+    @property
+    def _opened(self) -> Optional[_Known]:
+        """現在這一份；還沒打開時為 None"""
+        return self._known.get(self._path)
+
     def _take(self, job: Job, answer: Union[Answer, QImage]):
-        """做好了一件：打開的排出每一頁，畫好的貼上"""
+        """做好了一件：打開的排出每一頁，找到第一頁有樂譜的就到那裡，畫好的貼上"""
         if isinstance(job, DrawJob):
             self._pictures.keep(job, answer if isinstance(answer, QImage) else None)
             self.viewport().update()
-            return
-        if isinstance(answer, Opened):
-            self._known[job] = answer
-        if job != self._score:
-            return
-        if isinstance(answer, Opened):
-            self._lay_out()
-            self._to_start()
-            self._ask()
-            self.opened.emit(len(self._pages))
-        else:
+        elif isinstance(job, MusicJob):
+            self._known[job.path].learn(job.page, answer is True)
+            if job.path == self._path:
+                if self._untouched:
+                    self._to_start()
+                self._ask()
+        elif isinstance(answer, Opened):
+            self._known[job.path] = _Known(answer.sizes)
+            if job.path == self._path:
+                self._lay_out()
+                self._ask()
+                self.opened.emit(len(self._pages))
+        elif job.path == self._path:
             self.failed.emit(answer)
 
     def _hear(self, job: Job, answer: Answer):
@@ -212,13 +249,23 @@ class ScoreView(QAbstractScrollArea):
     def _ask(self):
         """跟畫譜的行程要現在看得到、還沒有的；看不到這一塊時不要"""
         jobs: List[Job] = []
-        if self._score is not None and self.isVisible():
-            jobs = self._lacking(_AHEAD) if self._score in self._known else [self._score]
+        if self._path and self.isVisible():
+            if self._opened:
+                looking = [MusicJob(self._path, page) for page in self._unsure()]
+                jobs = [job for job in looking if job.page < _LOOK_FIRST]
+                jobs += [*self._lacking(_AHEAD), *(job for job in looking if job.page >= _LOOK_FIRST)]
+            else:
+                jobs = [OpenJob(self._path)]
         self._drawer.want(self, jobs, self._hear)
 
+    def _unsure(self) -> List[int]:
+        """總譜還要看哪幾頁才知道從哪裡看起；人已經捲過就不必找了"""
+        return self._opened.unsure if self._opened and self._skip_cover and self._untouched else []
+
     def is_drawn(self) -> bool:
-        """看得到的每一頁都照現在的大小畫好了（或畫不出來），不是還空著、或拿舊的圖撐著"""
-        return bool(self._pages) and not self._settled.isActive() and not self._lacking(ahead=0)
+        """停在該停的地方，看得到的每一頁都照現在的大小畫好了（或畫不出來），不是還空著、或拿舊的圖撐著"""
+        ready = bool(self._pages) and not self._unsure() and not self._settled.isActive()
+        return ready and not self._lacking(ahead=0)
 
     def _lacking(self, ahead: int) -> List[DrawJob]:
         """看得到的與上下各多少裡還沒畫的，看得到的排前面
@@ -242,12 +289,12 @@ class ScoreView(QAbstractScrollArea):
             page: 那一頁在整份的哪裡
         """
         if page.width() * page.height() <= _WHOLE_PAGE:
-            yield DrawJob(self._score.path, number, page.width()), page
+            yield DrawJob(self._path, number, page.width()), page
             return
         for top in range(0, page.height(), _TILE):
             for left in range(0, page.width(), _TILE):
                 part = (left, top, min(_TILE, page.width() - left), min(_TILE, page.height() - top))
-                yield DrawJob(self._score.path, number, page.width(), part), QRect(*part).translated(page.topLeft())
+                yield DrawJob(self._path, number, page.width(), part), QRect(*part).translated(page.topLeft())
 
     # --- 排位置，都以螢幕像素計 ---
 
@@ -264,7 +311,7 @@ class ScoreView(QAbstractScrollArea):
     def _lay_out(self):
         """照現在的大小與比例排出每一頁，算出可以捲多遠"""
         ratio = self._ratio = self.viewport().devicePixelRatioF()
-        opened = self._known.get(self._score)
+        opened = self._opened
         # 不管現在有沒有捲軸都先扣掉它，捲軸出現時紙才不會變窄、又讓捲軸消失
         room = self.width() - self.verticalScrollBar().sizeHint().width() - 2 * look.PAPER_MARGIN
         wide = round(max(_NARROWEST, min(room, look.PAPER_WIDTH)) * self._zoom * ratio)
@@ -287,8 +334,8 @@ class ScoreView(QAbstractScrollArea):
 
     def _to_start(self):
         """捲到打開時該停的高度：總譜是第一頁有樂譜的，其他是最上面"""
-        opened = self._known.get(self._score)
-        top = self._pages[opened.start].top() - self._pages[0].top() if opened else 0
+        start = self._opened.start if self._opened and self._skip_cover else 0
+        top = self._pages[start].top() - self._pages[0].top() if self._pages else 0
         self._scroll_to(self.horizontalScrollBar().value(), math.floor(top / self._ratio))
 
     def _place_at(self, at: QPointF) -> Optional[_Place]:
@@ -378,6 +425,8 @@ class ScoreView(QAbstractScrollArea):
             button.setAutoRepeat(True)
             button.setAutoRepeatInterval(_REPEAT)
         self._percent.setFixedWidth(look.ZOOM_VALUE_WIDTH)
+        for button in (smaller, self._percent, larger):
+            button.setFocusPolicy(Qt.TabFocus)  # 滑鼠點了不搶，樂器表的上下鍵照樣能用
         line = row(smaller, self._percent, larger)
         line.setSpacing(look.ZOOM_GAP)
         line.setContentsMargins(*(look.ZOOM_PAD,) * 4)
@@ -512,7 +561,7 @@ class ScoreView(QAbstractScrollArea):
         parts = [(job, spot) for job, spot in self._parts(number, page) if spot.intersects(shown)]
         if any(job not in self._pictures for job, _spot in parts):
             painter.setRenderHint(QPainter.SmoothPixmapTransform)
-            for job in self._pictures.older(self._score.path, number, page.width()):
+            for job in self._pictures.older(self._path, number, page.width()):
                 self._stretch(painter, job, place)
         for job, spot in parts:
             image = self._pictures.get(job)

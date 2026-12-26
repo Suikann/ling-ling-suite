@@ -58,7 +58,7 @@
 | 以預設程式開啟網址或本機的檔案、資料夾（瀏覽器、PDF 閱讀器、檔案管理員） | `services/external_opener.py` 的 `ExternalOpener.open`；Linux 打包版替外部程式還原 `LD_LIBRARY_PATH`（`core/launch_env.py`）。不直接呼叫 `QDesktopServices.openUrl` 或 `xdg-open` |
 | PDF 壓縮：級數、三層檢查、暫存的壓縮檔 | `services/compression_service.py` 的 `CompressionService`；PDF 內容的讀寫在 `services/pdf_service.py`（`save_lossless`、`save_downsampled`、`check_compressed`） |
 | 使用 PyMuPDF（算繪、壓縮、檢查） | `services/pdf_service.py` 裡掛 `_exclusive` 的函式：全部經同一把鎖，一次只有一個在執行（PyMuPDF 不能多執行緒同時使用，壓縮檢查讀的 MuPDF 警告也是全程式一份）。新的 PyMuPDF 呼叫也要掛上。新視窗要畫的頁不在主視窗的行程畫，見下一列 |
-| 新視窗畫一頁譜 | `services/page_drawer.py` 的 `PageDrawer`，由主視窗建一個、關閉時收掉：在另一個行程畫，各個畫面以 `want` 交出要哪幾頁、多寬、哪一塊。PyMuPDF 畫圖時不放開 Python 的全域鎖，放在背景執行緒畫，主執行緒照樣停住；量到的數字在模組 docstring。那個行程以 `OpenedPdf`（`services/pdf_service.py`）畫，加深與略過封面的規則在 `core/score_page.py` |
+| 新視窗畫一頁譜 | `services/page_drawer.py` 的 `PageDrawer`，由主視窗建一個、關閉時收掉：在另一個行程畫，各個畫面以 `want` 交出要哪幾頁、多寬、哪一塊。PyMuPDF 畫圖時不放開 Python 的全域鎖，放在背景執行緒畫，主執行緒照樣停住；量到的數字在模組 docstring。那個行程以 `OpenedPdf`（`services/pdf_service.py`）畫，加深與認出封面的規則在 `core/score_page.py`；檔案打不開（`PdfDefect`）與畫譜的行程跑不起來（`Stopped`）是兩回事，畫面分開寫 |
 | 新視窗看一份譜：排每一頁、捲動、放大縮小、清楚度 | `ui/app/score_view.py` 的 `ScoreView`：給 PDF 的路徑就能看，不管是譜庫的哪一份；沒有譜時寫什麼由用它的畫面決定（譜庫那一欄是 `ui/app/score_pane.py`） |
 | 壓縮的比較畫面：逐份對照原檔與壓縮後、決定留下或不要、開啟壓縮檔 | `ui/compression_compare.py` 的 `CompressionCompareDialog`：只接（顯示名稱，壓縮結果），由 `kept()` 交回要交出的結果；獨立壓縮由 `MainWindow._deliver_compressed` 開啟，發譜預覽「檔案」步的「比較」以單一份開啟（不要這份就是不發這份） |
 | 壓縮的批次（多選檔、整個資料夾、另存單一檔）、輸出位置規則（預設位置、一批擋下輸入的資料夾、另存單一檔只擋原檔、會被覆蓋的檔）、整批壓縮與交出 | `services/compression_output_service.py` 的 `CompressionOutputService`；單一檔是只有一份的一批。主視窗整批壓完後由 `MainWindow._deliver_compressed` 先開比較畫面，再交出留下的。不交到輸出位置、每份壓好就交回的逐份壓縮（發譜預覽「檔案」步壓縮超過上限的檔，取消後可以再壓沒壓到的）是同一檔的 `compress_each`，進度文字同樣由 `ui/compress_pdf.py` 的 `describe_progress` 寫 |
@@ -100,7 +100,7 @@
   - `tests/failing_writes.py`：寫到（原子寫入或附加）指定檔案就失敗的 `FailingWrites`，做到第幾步就當掉、把寫到一半的留在磁碟上的 `CrashingWrites`，放到這麼大就滿了的 `FullDisk`，與抄檔時停住的 `SlowCopies`，都是 `FileService`，注入給要測寫入失敗的服務
   - `tests/catalog_core_case.py`：譜庫核心的 `CoreTestCase`（臨時資料夾裡的譜庫，`open` 再呼叫一次就是關掉再開）與放著合成譜的資料夾 `score_folder`；情況多的、當掉的在 `tests/test_catalog_core.py` 測，主視窗只走完整的一輪
   - `tests/other_instance.py`：以子行程扮演另一個持有單一實例鎖的程式
-  - `tests/scaled_window.py`：以子行程打開新的主視窗看一份譜：在指定的螢幕縮放下抓圖（`grab_window`），或一直開著讓測試結束它（`hold_window`）
+  - `tests/scaled_window.py`：以子行程打開新的主視窗看一份譜：在指定的螢幕縮放下、或從另一個螢幕移過去之後抓圖（`grab_window`），或一直開著讓測試結束它（`hold_window`）
   - `tests/memory_keyring.py`：記憶體裡的 keyring backend，注入給 `SecureStorage`；可設成沒有安全儲存、被鎖住、寫入或刪除失敗。測試一律注入它，不碰系統的安全儲存
   - `tests/fake_google.py`：Google 權杖端點的替身（兌換授權碼時回傳指定的續期權杖、範圍與帳號 email；續期時回傳指定權杖、拒絕續期、連不上），以及寫出測試用用戶端檔的 `write_client_secrets`
   - `tests/fake_google_catalog.py`：假 Google，記憶體裡的譜庫目錄加 Drive，實作兩個關口，注入給 `CatalogService`；每次呼叫計為一次請求（試算表與 Drive 另外分開計數），可以設定第 N 次請求（或第 N 次上傳）丟出某類錯誤（可選擇請求生效之後才丟，扮演回應沒收到），或在第 N 次請求之前讓另一台電腦改動譜庫。給人看的頁記著建立時的呈現（`page`）、表格到第幾列（`table_end`）與格子的連結（`link`），也可以扮演人在瀏覽器裡排序、打一列、放連結與刪列（`sort_rows`、`type_row`、`type_link`、`type_formula`、`remove_row`、`insert_column`、`remove_column`），格子有沒有標紅底以 `is_marked` 查、取消隱藏與搬動工作表（`show_tab`、`move_tab`），工作表看不看得到、有沒有編輯警告以 `visible_tabs`、`is_warned` 查；表格的一列資料都不剩時照 Google 失敗。Drive 的檔有各次內容的版本，以預先要到的 ID 建檔重送時回已經存在（409），可以讓某個檔下載時內容壞掉（`corrupt_downloads`），舊版本可以設成永久保留，也可以扮演 Drive 清掉了某個舊版本（`purge_revision`）；根資料夾照 Drive 有別名 `root`，回應的 `parents` 是它真正的 ID（`ROOT`）。譜庫讀寫的測試一律用它，不接真的 Google

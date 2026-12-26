@@ -4,12 +4,16 @@
 
 譜是合成的 PDF，由真的畫譜行程畫；看抓下來的畫面，不看裡面怎麼做。
 """
+import contextlib
 import multiprocessing
+import multiprocessing.connection
+import multiprocessing.spawn
 import os
 import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
@@ -19,7 +23,7 @@ from PIL import Image, ImageChops
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QImage, QNativeGestureEvent, QPointingDevice, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget
+from PySide6.QtWidgets import QAbstractButton, QAbstractSlider, QApplication, QWidget
 
 from core.catalog_import import PieceImport, VoiceImport
 from core.locale import get_locale, t
@@ -102,6 +106,16 @@ class ScoreTestCase(AppWindowTestCase):
             self.app.processEvents()
             time.sleep(0.005)
 
+    def time_to_draw(self, path: str, wide: int) -> float:
+        """在這個行程直接畫第一頁要幾秒：三次裡最快的"""
+        taken = []
+        for _time in range(3):
+            started = time.perf_counter()
+            with pymupdf.open(path) as doc:
+                doc[0].get_pixmap(matrix=pymupdf.Matrix(wide / A4[0], wide / A4[0]))
+            taken.append(time.perf_counter() - started)
+        return min(taken)
+
     def named_button(self, window: QWidget, name: str) -> QAbstractButton:
         """只有圖示的按鈕，照給螢幕閱讀器的名稱找"""
         return next(b for b in window.findChildren(QAbstractButton) if b.accessibleName().startswith(name) and b.isVisible())
@@ -126,6 +140,25 @@ def scroll(view: ScoreView, down: int, at: QPointF = None, modifiers=Qt.NoModifi
         at, QPointF(port.mapToGlobal(at.toPoint())), QPoint(), QPoint(0, -down), Qt.NoButton, modifiers, Qt.NoScrollPhase, False,
     ))
     QApplication.processEvents()
+
+
+@contextlib.contextmanager
+def out_of_memory(times: int):
+    """這段期間，收下畫譜行程的結果時有幾次記憶體不夠
+
+    Args:
+        times: 前幾次
+    """
+    pipe, left = multiprocessing.connection._ConnectionBase, [times]  # Windows 與其他平台的管子共用的
+    real = pipe.recv
+    def recv(self):
+        """收下結果，或記憶體不夠"""
+        if left[0]:
+            left[0] -= 1
+            raise MemoryError
+        return real(self)
+    with mock.patch.object(pipe, "recv", recv):
+        yield
 
 
 class TestPicking(ScoreTestCase):
@@ -192,6 +225,24 @@ class TestPicking(ScoreTestCase):
         self.wait_for(lambda: len(self.rows_of(window, "曲目")) == 2, "清單多一首")
         self.assertEqual(self.shown(window), before)
 
+    def test_making_the_window_narrower_stays_at_the_same_place(self):
+        colors = (RED, GREEN, BLUE, CYAN)
+        window = self.window_with("", {"揚琴": self.pdf("揚琴.pdf", *(MarkedPage(color, 25) for color in colors))})
+        self.click_words(window, "樂器表", "揚琴")
+        self.wait_for_color(window, RED)
+        view, turns = self.view(window), 0
+        while not self.area_of(window, BLUE) or self.area_of(window, BLUE)[1] > 40:
+            scroll(view, 40)
+            self.wait_until_drawn(window)
+            turns += 1
+            self.assertLess(turns, 200)
+        before = self.area_of(window, BLUE)
+        window.resize(window.width() - 150, window.height())
+        self.wait_until_drawn(window)
+        after = self.area_of(window, BLUE)
+        self.assertLess(after[2] - after[0], before[2] - before[0])
+        self.assertLessEqual(abs(after[1] - before[1]), 12)
+
     def test_picking_the_same_score_again_starts_from_the_top(self):
         both = self.pdf("揚琴.pdf", *[MarkedPage(BLUE, 25)] * 4)
         window = self.window_with("", {"揚琴（線譜）": both, "揚琴（簡譜）": both})
@@ -220,6 +271,44 @@ class TestCover(ScoreTestCase):
         for _turn in range(4):
             scroll(self.view(window), -2400)
         self.wait_for_color(window, RED)
+
+    def test_the_pages_show_before_the_whole_search_for_the_music_is_over(self):
+        """前幾頁都沒有五線譜（例如簡譜）：看完八頁之前就看得到第一頁，換到別份也不必等"""
+        slow = heavy_scan_pdf(os.path.join(self.outside, "簡譜.pdf"), pages=8, lines=6)
+        window = self.window_with(self.pdf("總譜.pdf", MarkedPage(RED, 25)), {})
+        self.wait_for_color(window, RED)
+        self.core.import_piece(PieceImport("四季", "", slow, (VoiceImport("揚琴", self.pdf("揚琴.pdf", MarkedPage(BLUE))),)))
+        self.wait_for(lambda: len(self.rows_of(window, "曲目")) == 2, "清單多一首")
+        one_page = self.time_to_draw(slow, 900)
+        started = time.perf_counter()
+        self.click_words(window, "曲目", "四季")
+        self.wait_for(lambda: "8 頁" in self.words_on(window), "打開")
+        self.assertLess(time.perf_counter() - started, 3 * one_page)
+        self.wait_for(lambda: self.has_grain(window), "第一頁")
+        self.assertLess(time.perf_counter() - started, 6 * one_page)
+        self.click_words(window, "樂器表", "揚琴")
+        started = time.perf_counter()
+        self.wait_for_color(window, BLUE)
+        self.assertLess(time.perf_counter() - started, 3 * one_page)
+
+    def has_grain(self, window: QWidget) -> bool:
+        """掃描的第一頁畫出來了：紙上有灰的顆粒"""
+        return self.shown(window).crop((60, 100, 160, 160)).getextrema()[0][0] < 255
+
+    def test_someone_who_already_scrolled_is_not_pulled_back(self):
+        """還在找第一頁有樂譜的，人就捲走了：找到之後不拉回去"""
+        slow = heavy_scan_pdf(os.path.join(self.outside, "scan.pdf"), pages=4, lines=6)
+        with pymupdf.open(slow) as doc, pymupdf.open(self.pdf("rest.pdf", self.COVER, self.MUSIC, *[MarkedPage(BLUE, 30)] * 3)) as rest:
+            doc.insert_pdf(rest)
+            doc.save(os.path.join(self.outside, "總譜.pdf"))
+        window = self.window_with(os.path.join(self.outside, "總譜.pdf"), {})
+        self.wait_for(lambda: "9 頁" in self.words_on(window), "打開")
+        scroll(self.view(window), 120)
+        place = self.view(window).verticalScrollBar().value()
+        self.assertGreater(place, 0)
+        self.wait_until_drawn(window)
+        self.run_for(0.3)
+        self.assertEqual(self.view(window).verticalScrollBar().value(), place, "被拉到別的地方了")
 
     def test_without_a_cover_it_opens_at_the_first_page(self):
         window = self.window_with(self.pdf("總譜.pdf", self.MUSIC, MarkedPage(BLUE, 30)), {})
@@ -317,6 +406,23 @@ class TestZoom(ScoreTestCase):
         self.assertEqual(sheet.chosen(), sheet.current_key())
         self.assertIn("揚琴", self.words_on(self.window))
 
+    def test_up_and_down_still_change_the_voice_after_the_mouse_used_the_zoom_buttons(self):
+        for name in ("放大", "縮小"):
+            QTest.mouseClick(self.named_button(self.window, name), Qt.LeftButton)
+        QTest.mouseClick(self.percent(self.window), Qt.LeftButton)
+        QTest.mouseClick(self.port, Qt.LeftButton)
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Down)
+        self.wait_for_color(self.window, CYAN)
+
+    def test_the_corner_between_the_scroll_bars_is_the_same_color_as_around_it(self):
+        for _step in range(5):
+            QTest.mouseClick(self.named_button(self.window, "放大"), Qt.LeftButton)
+        self.wait_until_drawn(self.window)
+        view = self.view(self.window)
+        self.assertTrue(view.horizontalScrollBar().isVisible() and view.verticalScrollBar().isVisible())
+        corner = view.grab().toImage().pixelColor(view.width() - 4, view.height() - 4).name()
+        self.assertEqual(corner, look.colors().canvas)
+
     def test_the_wheel_with_ctrl_zooms_around_the_mouse(self):
         blue = self.spot_of(self.window, BLUE)
         for _turn in range(5):
@@ -383,22 +489,10 @@ class TestDrawing(ScoreTestCase):
             QTest.keyClick(sheet, Qt.Key_Down)
         self.assertEqual(sheet.chosen(), sheet.current_key())
 
-    def time_to_draw(self, path: str, wide: int) -> float:
-        """在這個行程直接畫一頁要幾秒：三次裡最快的"""
-        taken = []
-        for _time in range(3):
-            started = time.perf_counter()
-            with pymupdf.open(path) as doc:
-                doc[0].get_pixmap(matrix=pymupdf.Matrix(wide / A4[0], wide / A4[0]))
-            taken.append(time.perf_counter() - started)
-        return min(taken)
-
     def test_scores_still_show_after_the_drawing_process_is_killed(self):
         window = self.window_with(self.pdf("總譜.pdf", MarkedPage(RED)), {"揚琴": self.pdf("揚琴.pdf", MarkedPage(BLUE))})
         self.wait_for_color(window, RED)
-        for process in multiprocessing.active_children():
-            process.kill()
-            process.join()
+        self.kill_drawing()
         self.click_words(window, "樂器表", "揚琴")
         self.wait_for_color(window, BLUE)
 
@@ -426,6 +520,85 @@ class TestDrawing(ScoreTestCase):
         self.wait_until_drawn(window)
         self.assertLess(self.shown(window).crop((60, 60, 160, 160)).getextrema()[0][0], 255)
 
+    def test_something_else_going_wrong_with_one_page_does_not_stop_the_others(self):
+        """收下畫好的一頁時記憶體不夠：再試一次就有，之後的照畫"""
+        window = self.window_with(self.pdf("總譜.pdf", MarkedPage(RED)), {
+            "揚琴": self.pdf("揚琴.pdf", MarkedPage(BLUE)), "二胡": self.pdf("二胡.pdf", MarkedPage(CYAN)),
+        })
+        self.wait_for_color(window, RED)
+        with out_of_memory(times=1):
+            self.click_words(window, "樂器表", "揚琴")
+            self.wait_for_color(window, BLUE)
+        with out_of_memory(times=1000):
+            self.click_words(window, "樂器表", "二胡")
+            self.wait_for(lambda: "二胡的譜打不開" in self.words_on(window), "放棄這一份")
+        self.click_words(window, "樂器表", "總譜")
+        self.click_words(window, "樂器表", "二胡")
+        self.wait_for_color(window, CYAN)
+
+    def test_when_the_drawing_process_cannot_start_the_file_is_not_blamed(self):
+        window = self.window_with(self.pdf("總譜.pdf", MarkedPage(RED)), {"揚琴": self.pdf("揚琴.pdf", MarkedPage(BLUE))})
+        self.wait_for_color(window, RED)
+        self.addCleanup(multiprocessing.spawn.set_executable, multiprocessing.spawn.get_executable())
+        multiprocessing.spawn.set_executable(os.path.join(self.outside, "沒有這個程式"))
+        self.kill_drawing()
+        self.click_words(window, "樂器表", "揚琴")
+        self.wait_for(lambda: "揚琴的譜打不開" in self.words_on(window), "打不開的原因")
+        self.assertTrue(any(words.startswith("畫譜的程式跑不起來") for words in self.words_on(window)), self.words_on(window))
+        self.assertFalse(any("檔案" in words for words in self.words_on(window)), self.words_on(window))
+
+    def test_the_file_is_free_once_opened(self):
+        """打開之後不佔著檔案、也不再讀它：Windows 上換得掉、刪得掉。把內容清掉，後面的頁照樣畫得出來"""
+        window = self.window_with(self.pdf("總譜.pdf", *[MarkedPage(RED, 25)] * 9, *[MarkedPage(GREEN, 25)] * 3), {})
+        self.wait_for_color(window, RED)
+        self.wait_until_drawn(window)
+        with open(self.core.score_path(self.core.view.piece(self.core.view.pieces[0].id).score.md5), "wb") as f:
+            f.write(b"")
+        self.view(window).verticalScrollBar().triggerAction(QAbstractSlider.SliderToMaximum)
+        self.wait_until_drawn(window)
+        self.assertIsNotNone(self.area_of(window, GREEN))
+
+    def test_what_can_be_seen_is_drawn_first(self):
+        """捲到第二頁再放大一點：看得到的第二頁先畫，剛好在上面看不到的第一頁後畫"""
+        window = self.window_with("", {"二胡": heavy_scan_pdf(os.path.join(self.outside, "scan.pdf"), pages=3)})
+        self.click_words(window, "樂器表", "二胡")
+        self.wait_until_drawn(window)
+        view = self.view(window)
+        down = view.verticalScrollBar()
+        whole = down.maximum() + view.viewport().height() - 2 * look.PAPER_MARGIN + look.PAPER_GAP  # 三頁，各連著一個間隔
+        down.setValue(look.PAPER_MARGIN + whole // 3 - 10)
+        scroll(view, -120, QPointF(300, 10), Qt.ControlModifier)
+        self.wait_until_drawn(window)
+        down.setValue(down.value() - 100)
+        self.assertFalse(view.is_drawn(), "看不到的先畫了")
+
+    def test_only_so_many_drawn_pages_are_kept(self):
+        """畫好的最多留 200 MB：剛看過的還在，隔了一百多頁的要重畫"""
+        window = self.window_with(self.pdf("總譜.pdf", *[MarkedPage(RED, 25)] * 160), {})
+        self.wait_for_color(window, RED)
+        self.wait_until_drawn(window)
+        down = self.view(window).verticalScrollBar()
+        page = (down.maximum() + down.pageStep()) // 160
+        def go_to(number: int) -> bool:
+            """捲到第幾頁，說出是不是馬上就有"""
+            down.setValue(number * page)
+            ready = self.view(window).is_drawn()
+            self.wait_until_drawn(window)
+            return ready
+        for number in range(1, 6):
+            go_to(number)
+        self.assertTrue(go_to(0), "剛看過的不必重畫")
+        for number in range(1, 150):
+            go_to(number)
+        self.assertTrue(go_to(147), "剛看過的不必重畫")
+        self.assertFalse(go_to(0), "留了超過 200 MB")
+
+    def kill_drawing(self):
+        """畫譜的行程被系統結束"""
+        for process in multiprocessing.active_children():
+            process.kill()
+            process.join()
+
     def test_closing_the_window_leaves_no_process_behind(self):
         window = self.window_with(heavy_scan_pdf(os.path.join(self.outside, "scan.pdf")), {})
         self.wait_for(multiprocessing.active_children, "畫譜的行程")
@@ -443,33 +616,44 @@ class TestDrawing(ScoreTestCase):
         self.wait_for(lambda: not is_running(drawing), "畫譜的行程自己結束")
 
     def test_what_is_on_screen_is_exactly_what_was_drawn(self):
-        """螢幕縮放 100%、125%、150%：螢幕上的跟直接畫的逐點相同，打開時與捲到第二頁時都是"""
-        pdf = framed_pdf(os.path.join(self.outside, "framed.pdf"))
-        pictures = [
-            (scale, page, picture) for scale in ("1", "1.25", "1.5")
-            for page, picture in enumerate(grab_window(pdf, scale, self.outside), start=1)
-        ]
-        for scale, page, picture in pictures:
-            with self.subTest(scale=scale, page=page):
-                box = self.paper_on(picture, float(scale), page)
-                self.assertGreater(min(box[2] - box[0], box[3] - box[1]), 400)
-                self.assertEqual(self.difference(picture, box, pdf, page, box[2] - box[0]), 0)
-                with Image.open(picture) as window, Image.open(on_screen(picture)) as screen:
-                    seen = screen.convert("RGB")
-                    self.assertEqual(ImageChops.difference(window.convert("RGB").crop((0, 0, *seen.size)), seen).getbbox(), None)
+        """螢幕縮放 100%、125%、150%：螢幕上的跟直接畫的逐點相同，紙也剛好在該在的地方；打開時與捲到第二頁時都是"""
+        for scale in ("1", "1.25", "1.5"):
+            with self.subTest(scale=scale):
+                self.check_paper(framed_pdf(os.path.join(self.outside, "framed.pdf")), scale)
+
+    def test_moving_to_a_screen_with_another_scaling_draws_it_again(self):
+        self.check_paper(framed_pdf(os.path.join(self.outside, "framed.pdf")), "1.5", from_another_screen=True)
+
+    def check_paper(self, pdf: str, scale: str, **how):
+        """抓下主視窗，兩張圖上的紙都在該在的地方、跟直接畫的逐點相同
+
+        Args:
+            pdf: 哪一份譜
+            scale: 螢幕縮放的倍數
+            how: 見 grab_window
+        """
+        grabbed = grab_window(pdf, scale, self.outside, **how)
+        self.assertGreater(grabbed.wide, 400)
+        for page, picture in enumerate((grabbed.first, grabbed.second), start=1):
+            box = self.paper_on(picture, float(scale), page)
+            self.assertEqual((box[0], box[2] - box[0]), (grabbed.left, grabbed.wide), f"第 {page} 頁的左緣與寬")
+            self.assertEqual(self.difference(picture, box, pdf, page, grabbed.wide), 0, f"第 {page} 頁")
+            with Image.open(picture) as window, Image.open(on_screen(picture)) as screen:
+                seen = screen.convert("RGB")
+                self.assertEqual(ImageChops.difference(window.convert("RGB").crop((0, 0, *seen.size)), seen).getbbox(), None)
+        self.assertEqual(self.paper_on(grabbed.first, float(scale))[1], grabbed.top)
 
     def test_a_page_too_big_to_draw_in_one_go_has_no_seams(self):
         """放到 400%：一頁分成好幾塊畫，接起來跟整頁一次畫的一樣，差的只有斜線邊緣的深淺"""
         pdf = framed_pdf(os.path.join(self.outside, "framed.pdf"))
-        left, _top, right, _bottom = self.paper_on(grab_window(pdf, "1", self.outside)[0], 1)
-        wide = 4 * (right - left)
-        corner, scrolled = grab_window(pdf, "1", self.outside, zoom="4")
-        left, top, right, bottom = self.paper_on(corner, 1, whole=False)
-        self.assertLess(self.difference(corner, (left, top, right, bottom), pdf, 1, wide), 40)
+        grabbed = grab_window(pdf, "1", self.outside, zoom="4")
+        left, top, right, bottom = self.paper_on(grabbed.first, 1, whole=False)
+        self.assertEqual((left, top), (grabbed.left, grabbed.top))
+        self.assertLess(self.difference(grabbed.first, (left, top, right, bottom), pdf, 1, grabbed.wide), 40)
         margin = look.PAPER_MARGIN
         box, inside = (left - margin, top - margin, right, bottom), SCROLLED - margin
         self.assertGreater(inside + min(box[2] - box[0], box[3] - box[1]), 1100, "看不到兩塊相接的地方")
-        self.assertLess(self.difference(scrolled, box, pdf, 1, wide, (inside, inside)), 40)
+        self.assertLess(self.difference(grabbed.second, box, pdf, 1, grabbed.wide, (inside, inside)), 40)
 
     def paper_on(self, picture: str, scale: float, page: int = 1, whole: bool = True) -> tuple:
         """紙在圖的哪裡（左、上、右、下）：從黑框的左上角到右邊的框，下面到右下角的按鈕上面
@@ -544,6 +728,24 @@ class TestFolding(ScoreTestCase):
         self.click(window, "看譜")
         self.wait_for_color(window, BLUE)
         self.assertEqual(sheet.width(), before)
+
+    def test_up_and_down_still_change_the_voice_after_the_mouse_folded_the_score(self):
+        window = self.window_with(self.pdf("總譜.pdf", MarkedPage(RED)), {"揚琴": self.pdf("揚琴.pdf", MarkedPage(BLUE))})
+        self.click_words(window, "樂器表", "總譜")
+        self.click(window, "收起譜")
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Down)
+        self.click(window, "看譜")
+        self.wait_for_color(window, BLUE)
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Up)
+        self.wait_for_color(window, RED)
+
+    def test_folding_the_list_leaves_no_gap_when_the_score_is_folded_too(self):
+        window = self.window_with(self.pdf("總譜.pdf", MarkedPage(RED)), {})
+        window.resize(1000, 700)
+        self.click(window, "收起譜")
+        self.click(window, "收起清單")
+        sheet = self.drawn_list(window, "樂器表")
+        self.assertEqual(sheet.mapTo(window, sheet.rect().topRight()).x(), window.width() - 1)
 
     def test_the_keyboard_can_fold_and_unfold_again_and_again(self):
         window = self.window_with(self.pdf("總譜.pdf", MarkedPage(RED)), {})

@@ -285,6 +285,7 @@ def stylesheet(c: Colors) -> str:
     QPushButton[kind="toast"][tabbed="true"] {{ border-color: {c.on_toast}; }}
 
     QScrollArea, QListWidget {{ background: transparent; border: none; }}
+    QAbstractScrollArea::corner {{ background: {c.canvas}; border: none; }}
     QScrollBar:vertical {{ background: transparent; width: 9px; margin: 2px; }}
     QScrollBar:horizontal {{ background: transparent; height: 9px; margin: 2px; }}
     QScrollBar::handle {{ background: {c.scrollbar}; border-radius: 2px; }}
