@@ -1703,7 +1703,7 @@ _STRINGS: Dict[str, Dict[str, str]] = {
         "window.list.fold": "Hide List",
         "library.pieces": "Pieces",
         "library.list": "Piece List",
-        "library.find": "Find a piece",
+        "library.find": "Search",
         "library.none_found": "No such piece",
         "library.none_found_missing": "None with missing scores",
         "library.none_missing": "No scores missing",
