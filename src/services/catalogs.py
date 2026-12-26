@@ -23,7 +23,7 @@ import threading
 from dataclasses import replace
 from typing import Callable, List, Optional
 
-from core.catalog_errors import CatalogError
+from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import FoundCatalog
 from core.catalog_status import CatalogStatus, StatusKind
 from core.constants import (
@@ -88,8 +88,9 @@ class GoogleSignIn:
             self.expired = True  # 接上之後才要重新登入的，都是過期
             try:
                 return self._connect(self.auth, spreadsheet_id, root_folder_id, sleep)
-            except CatalogError:
-                self.expired = self.auth.status().reason is LoginReason.TOKEN_REJECTED
+            except CatalogError as error:
+                if error.kind is CatalogErrorKind.SIGN_IN:
+                    self.expired = self.auth.status().reason is LoginReason.TOKEN_REJECTED
                 raise
 
 

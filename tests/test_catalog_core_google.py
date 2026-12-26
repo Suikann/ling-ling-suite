@@ -13,6 +13,7 @@ from core.catalog_errors import CatalogErrorKind
 from core.catalog_status import StatusKind, Why
 from core.catalog_trouble import TroubleKind
 from services.catalog_mirror import RETRY_SECONDS
+from services.jobs import Lane
 from tests.catalog_core_case import GoogleCoreTestCase
 from tests.failing_writes import FailingWrites, FullDisk
 
@@ -167,7 +168,7 @@ class TestFailures(GoogleCoreTestCase):
         requests = self.google.requests
         self.jobs.advance(sum(RETRY_SECONDS) + RETRY_SECONDS[-1] * 2)
         self.assertLessEqual(self.google.requests - requests, 5 * 3)
-        self.google._failures.clear()
+        self.google.stop_failing()
         self.jobs.advance(RETRY_SECONDS[-1])
         self.assertEqual((core.status.kind, core.status.remaining), (StatusKind.COMPLETE, 0))
 
@@ -260,6 +261,38 @@ class TestFailures(GoogleCoreTestCase):
         self.jobs.finish()
         self.assertEqual((again.status.kind, again.status.why), (StatusKind.UNREADABLE, Why.GONE))
         self.assertEqual(self.shown(again), shown)
+
+    def test_a_sheet_that_disappeared_is_not_taken_for_an_empty_catalog(self):
+        core = self.computer()
+        core.start()
+        self.jobs.finish()
+        shown = self.shown(core)
+        for sheet in (SHEET_PIECES, SHEET_PARTS):
+            with self.subTest(sheet=sheet):
+                kept = self.sheets.rows(sheet)
+                self.sheets.delete_tab(sheet)
+                core.start()
+                self.jobs.finish()
+                self.assertEqual((core.status.kind, core.status.why), (StatusKind.UNREADABLE, Why.NO_ANSWER))
+                self.assertEqual(self.shown(core), shown)
+                self.sheets.create_tab(sheet, kept)
+        core.start()
+        self.jobs.finish()
+        self.assertEqual((core.status.kind, self.shown(core)), (StatusKind.COMPLETE, shown))
+
+    def test_no_download_asks_to_sign_in_before_the_catalog_was_read(self):
+        core = self.computer()
+        core.start()
+        self.jobs.step()
+        core.stop()
+        self.jobs.finish()
+        again = self.computer()
+        self.assertEqual(again.status.remaining, SCORES)
+        again.start()
+        self.google.fail_next(CatalogErrorKind.SIGN_IN)
+        self.assertIs(self.jobs.step(), Lane.CATALOG)
+        self.assertFalse(self.jobs.busy)
+        self.assertIs(again.status.kind, StatusKind.EXPIRED)
 
     def test_a_copy_from_a_newer_version_is_left_alone(self):
         path = os.path.join(self.temporary, "這台", "catalogs", "google", "catalog.json")

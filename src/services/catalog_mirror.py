@@ -2,7 +2,8 @@
 """
 把 Google 上的譜庫抄到這台電腦：先讀譜庫目錄，再把譜一份一份抄下來（ADR 0009）
 
-目錄讀一次就全部拿到，交給譜庫核心合進這台電腦的內容；譜在背後抄，一次幾份，點到的那首排在最前面。每一份以內容的 MD5
+目錄讀一次就全部拿到，交給譜庫核心合進這台電腦的內容；讀的時候也看得出登不登入著，所以讀完才開始抄，不會好幾份一起
+跳出要登入。譜在背後抄，一次幾份，點到的那首排在最前面。每一份以內容的 MD5
 放好，核對過才算數：中途斷線、關掉或當掉，已經抄好的不重抄，剩下的下次接著抄。
 
     - 連不上 Google：全部停下來，過一會兒再試（RETRY_SECONDS，一直連不上就隔久一點），連上就接著做
@@ -188,11 +189,11 @@ class CatalogMirror:
     # --- 抄譜 ---
 
     def _go_on(self) -> None:
-        """還有沒做的而且做得了，就排進背景工作：讀目錄一件，譜一次幾份"""
+        """還有沒做的而且做得了，就排進背景工作：先讀目錄，讀完了譜一次幾份"""
         with self._lock:
             read = self._may_work() and self._to_read and not self._is_reading
             self._is_reading = self._is_reading or read
-            waiting = sum(self._is_waiting(md5) for md5 in self._wanted) if self._may_work() else 0
+            waiting = sum(self._is_waiting(md5) for md5 in self._wanted) if self._may_fetch() else 0
             more = max(min(Lane.SCORES.width - self._workers, waiting), 0)
             self._workers += more
         if read:
@@ -204,13 +205,17 @@ class CatalogMirror:
         """現在抄得了"""
         return self._started and self._halted is None
 
+    def _may_fetch(self) -> bool:
+        """現在抄得了譜：目錄這次讀過了，不管讀到沒有"""
+        return self._may_work() and not self._to_read
+
     def _is_waiting(self, md5: str) -> bool:
         """這一份還沒有、沒有在抄，也不是抄不下來的"""
         return md5 not in self._here and md5 not in self._running and md5 not in self._failed
 
     def _next(self) -> Optional[WantedScore]:
         """接下來抄哪一份：點到的那首的先；試過沒成的排在最後。沒有了或抄不了時為 None"""
-        if not self._may_work():
+        if not self._may_fetch():
             return None
         waiting = [score for md5, score in self._wanted.items() if self._is_waiting(md5)]
         return min(

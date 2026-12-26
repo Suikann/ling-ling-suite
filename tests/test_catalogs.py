@@ -248,7 +248,7 @@ class TestLog(CatalogsTestCase):
         self.google.fail_next(CatalogErrorKind.OFFLINE, times=100)
         self.catalogs.core.start()
         self.jobs.advance(300)
-        self.google._failures.clear()
+        self.google.stop_failing()
         self.jobs.advance(60)
         self.assertIs(self.catalogs.status.kind, StatusKind.INCOMPLETE)
         logs = os.path.join(self.folder, "logs")

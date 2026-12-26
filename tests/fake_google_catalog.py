@@ -100,6 +100,10 @@ class FakeGoogle:
         for number in range(self.requests + 1, self.requests + times + 1):
             self.fail_at(number, kind)
 
+    def stop_failing(self) -> None:
+        """排定的錯誤都不算了，之後的請求照常"""
+        self._failures.clear()
+
     def before_request(self, number: int, change: Callable[[], None]) -> None:
         """第 number 次請求之前，讓另一台電腦做 change（不算這邊的請求）"""
         self._changes.setdefault(number, []).append(change)

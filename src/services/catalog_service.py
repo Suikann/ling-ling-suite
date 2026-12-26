@@ -967,13 +967,14 @@ class CatalogService:
         請求數不隨曲目數增加：Drive 列出全部的 PDF（逐頁），不在裡面的（在垃圾桶裡或已經沒有）才各問一次。
 
         Raises:
-            CatalogError: 讀不到；更新版的泠靈改過的譜庫為 NEWER，什麼都不寫
+            CatalogError: 讀不到，或一定要有的工作表（CORE_SOURCES）不見了；更新版的泠靈改過的譜庫為 NEWER，什麼都不寫
         """
-        opened = self.open_with(lambda: self._club_settings_with(optional=NUMBERED_SHEETS))
+        others = [sheet for sheet in NUMBERED_SHEETS if sheet not in CORE_SOURCES]
+        opened = self.open_with(lambda: self._club_settings_with(*CORE_SOURCES, optional=others))
         if opened.error is not None and opened.error.kind is CatalogErrorKind.NEWER:
             raise opened.error
         _, tables, locale = opened.value
-        whole = dict(zip(NUMBERED_SHEETS, tables))
+        whole = dict(zip((*CORE_SOURCES, *others), tables))
         registered = {part.drive_file_id.strip() for part in read_models(whole[SHEET_PARTS], SHEET_PARTS, Part)} - {""}
         pdfs = self._list_files(f"mimeType = {drive_literal(DRIVE_PDF_MIME)} and trashed = false") if registered else []
         files = {pdf.id: pdf for pdf in pdfs if pdf.id in registered}
