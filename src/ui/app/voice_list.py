@@ -102,8 +102,11 @@ class VoiceList(QWidget):
 
     picked = Signal(object)  # 換了一列：VoiceEntry
 
-    def __init__(self):
-        """一開始是空的"""
+    def __init__(self, *buttons: QWidget):
+        """
+        Args:
+            buttons: 曲名右邊的按鈕，由左到右
+        """
         super().__init__()
         self._piece: Optional[PieceView] = None
         self._title, self._summary = ShortText("", "title"), _Summary()
@@ -117,9 +120,8 @@ class VoiceList(QWidget):
         names.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self._list = DrawnList(phrase("library.sheet"), _VoicePainter, follow=True)
         self._list.picked.connect(lambda _key: self.picked.emit(self.voice()))
-        self.setFocusProxy(self._list)
         inside = column()
-        inside.addWidget(band(names, ground="base"))
+        inside.addWidget(band(names, *buttons, ground="base"))
         inside.addWidget(self._list, 1)
         whole = column()
         whole.addWidget(panel("base", inside))
@@ -138,6 +140,10 @@ class VoiceList(QWidget):
             lines.append(Line(None, heading, heading.words, heading=True))
             lines += [Line(voice.part_id, voice, voice.name) for voice in voices]
         self._list.fill(lines, kept if any(line.key == kept for line in lines) else _SCORE)
+
+    def focus_list(self):
+        """焦點放到選到的那一列；不用 focusProxy：這一欄有它時，按 Tab 會跳過上面的按鈕"""
+        self._list.setFocus()
 
     def voice(self) -> Optional[VoiceEntry]:
         """選到的那一列；還沒有打開哪一首時為 None"""

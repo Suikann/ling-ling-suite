@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtWidgets import (
-    QAbstractScrollArea, QApplication, QLineEdit, QMainWindow, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
+    QAbstractScrollArea, QApplication, QLayout, QLineEdit, QMainWindow, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from tests.page_layout import layout_problems, out_of_keyboard_reach
@@ -145,16 +145,22 @@ class TestLayoutProblems(unittest.TestCase):
 
     def test_buttons_floating_on_something_drawn_are_measured_but_not_against_it(self):
         """看譜：自己畫滿一整塊，貼到邊，右下角浮著按鈕"""
-        for width, problems in ((None, 0), (10, 1)):
+        for width, problem in ((None, ""), (10, "的字被截掉")):
             with self.subTest(width=width):
                 canvas, button = QAbstractScrollArea(), PushButton("100%", nothing)
                 canvas.setMinimumHeight(200)
                 if width:
                     button.setFixedWidth(width)
-                floating = panel("base", row(button))
+                inside = row(button)
+                inside.setSizeConstraint(QLayout.SetFixedSize)
+                floating = panel("base", inside)
                 floating.setParent(canvas)
                 floating.move(40, 40)
-                self.assertEqual(len(layout_problems(self.show(Text("望春風"), canvas), (900,))), problems)
+                page = self.show(Text("望春風"), canvas)
+                if problem:
+                    self.assert_found(page, problem)
+                else:
+                    self.assertEqual(layout_problems(page), [])
 
     def test_pages_on_top_of_each_other_are_measured_one_at_a_time(self):
         """疊著的幾頁只看現在那一頁"""

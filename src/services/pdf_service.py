@@ -2,7 +2,7 @@
 """
 PDF 工具服務
 
-提供 PDF 的頁數查詢、頁面擷取（分割模組用來寫出分譜）、分段旋轉、縮圖與比較畫面的頁面算繪，
+提供 PDF 的頁數查詢、頁面擷取（分割模組用來寫出分譜）、分段旋轉、縮圖與比較畫面的頁面算繪、看譜的一頁一頁畫（OpenedPdf），
 以及壓縮服務用的 PDF 內容讀寫：能否開啟、無損壓縮、降解析度與壓縮檢查。
 
 PyMuPDF 不能在多個執行緒同時使用，MuPDF 的警告（壓縮檢查會讀它）也是全程式共用一份，
@@ -20,6 +20,7 @@ from PyPDF2 import PdfReader, PdfWriter
 
 from core.constants import CompressionProblem
 from core.paths import same_path
+from core.score_page import COVER_PAGE_WIDTH, count_long_lines, first_music, line_depth
 
 POINTS_PER_INCH = 72
 # 比較畫面算繪一頁的像素上限：A4 以 600 dpi 算繪約 3500 萬像素
@@ -222,6 +223,106 @@ def probe_pdf(pdf_path: str) -> PdfProbe:
             return PdfProbe(doc.page_count)
     except Exception as e:
         return PdfProbe(0, PdfDefect(CompressionProblem.UNREADABLE, str(e)))
+
+
+class DrawnPart(NamedTuple):
+    """畫好的一塊
+
+    Attributes:
+        width: 寬（像素）
+        height: 高（像素）
+        pixels: RGB，每色 8 位元，由左到右、由上到下，列與列之間不留空
+    """
+    width: int
+    height: int
+    pixels: bytes
+
+
+class DefectivePdf(Exception):
+    """PDF 打不開；defect 是原因"""
+
+    def __init__(self, defect: PdfDefect):
+        """
+        Args:
+            defect: 打不開的原因
+        """
+        super().__init__(defect.detail or defect.problem.value)
+        self.defect = defect
+
+
+class OpenedPdf:
+    """打開著的一份譜，看譜時一頁一頁畫
+
+    整份先讀進記憶體，檔案不佔著（Windows 上開著的檔換不掉也刪不掉）。打開著接著畫，掃描的影像不必每次重新解開，
+    同一頁再畫一次快十倍。
+    """
+
+    @_exclusive
+    def __init__(self, pdf_path: str):
+        """
+        Args:
+            pdf_path: PDF 檔案路徑
+
+        Raises:
+            OSError: 檔案讀不到
+            DefectivePdf: 要密碼，或壞到打不開
+        """
+        import pymupdf
+        with open(pdf_path, "rb") as f:
+            content = f.read()
+        try:
+            self._doc = pymupdf.open(stream=content, filetype="pdf")
+            needs_password, empty = self._doc.needs_pass, not self._doc.page_count
+        except Exception as e:
+            raise DefectivePdf(PdfDefect(CompressionProblem.UNREADABLE, str(e))) from e
+        if needs_password or empty:
+            self._doc.close()
+            raise DefectivePdf(
+                PdfDefect(CompressionProblem.ENCRYPTED) if needs_password else PdfDefect(CompressionProblem.UNREADABLE, "0 pages"),
+            )
+
+    @_exclusive
+    def close(self) -> None:
+        """不看了，放掉記憶體"""
+        self._doc.close()
+
+    @_exclusive
+    def sizes(self) -> List[Tuple[float, float]]:
+        """每一頁的寬與高（點）"""
+        return [(page.rect.width, page.rect.height) for page in self._doc]
+
+    @_exclusive
+    def first_music(self) -> int:
+        """第一頁有樂譜的是第幾頁（從 0 起算），總譜用來略過封面；看不出來時是第一頁"""
+        import pymupdf
+        def long_lines(page) -> int:
+            """這一頁有幾條橫貫的線"""
+            scale = COVER_PAGE_WIDTH / page.rect.width
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csGRAY, alpha=False)
+            return count_long_lines(pix.samples, pix.width)
+        return first_music(long_lines(page) for page in self._doc)
+
+    @_exclusive
+    def draw(self, page_index: int, wide: int, part: Optional[Tuple[int, int, int, int]] = None) -> DrawnPart:
+        """把一頁畫成剛好 wide 個像素寬，縮得小時把淡的線加深（core/score_page.py 的 line_depth）
+
+        Args:
+            page_index: 頁面索引（從 0 開始）
+            wide: 整頁畫成幾個像素寬
+            part: 只畫哪一塊：左、上、寬、高（像素）；整頁時為 None
+        """
+        import pymupdf
+        page = self._doc[page_index]
+        scale = wide / page.rect.width
+        clip = None
+        if part is not None:
+            left, top, width, height = part
+            clip = pymupdf.Rect(left / scale, top / scale, (left + width) / scale, (top + height) / scale)
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csRGB, clip=clip, alpha=False)
+        depth = line_depth(scale)
+        if depth > 1:
+            pix.gamma_with(depth)
+        return DrawnPart(pix.width, pix.height, pix.samples)
 
 
 @_exclusive

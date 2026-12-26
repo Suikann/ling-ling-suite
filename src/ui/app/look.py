@@ -10,9 +10,10 @@
 
 樣式表認的屬性：
     ground  底色：rail、list（整欄的清單）、side（底下有一條線的一排）、base、canvas、notice、urgent、card、toast、
-            landing（檔案拖進來時蓋上的）、plate（它中間那句話的底）
+            landing（檔案拖進來時蓋上的）、plate（它中間那句話的底）、gap（缺譜的位置，虛線框）、
+            zoom（看譜右下角的放大縮小）
     role    文字：title、strong、muted、caption、warn
-    kind    按鈕：plain、main、danger、rail、toast
+    kind    按鈕：plain、main、danger、rail、toast、zoom
     quiet   選單：沒有底色，只有字與箭頭
     tabbed  用鍵盤移到這裡，畫外框（focus_outline 設）
 
@@ -93,6 +94,16 @@ INLINE_FIELD_RADIUS = 6
 INLINE_PAD = 8
 # 檔案拖進來時蓋上的框，圓角多大
 LANDING_RADIUS = 12
+# 看譜：紙離左右與上緣多遠、最寬多少、頁與頁之間，紙下面的影子散多開、往下偏多少
+PAPER_MARGIN = 26
+PAPER_WIDTH = 820
+PAPER_GAP = 18
+SHADOW_SPREAD, SHADOW_DROP = 8, 3
+# 右下角的放大縮小：按鈕的寬（比例那顆固定，數字變長兩邊也不動）、四周與之間留多少、圓角
+ZOOM_WIDTH, ZOOM_VALUE_WIDTH = 35, 56
+ZOOM_PAD, ZOOM_GAP, ZOOM_RADIUS = 4, 2, 9
+# 譜的位置正中間寫為什麼沒有譜：多寬、至少多高，缺譜時虛線框的圓角
+GAP_BOX_WIDTH, GAP_BOX_HEIGHT, GAP_BOX_RADIUS = 300, 140, 5
 # 上方一條提示的高度；下方那句話離視窗底多遠
 NOTICE_HEIGHT = 46
 TOAST_BOTTOM = 52
@@ -129,6 +140,10 @@ class Colors:
     toast_action: str
     scrollbar: str
     landing: str         # 檔案拖進來時蓋上的，看得到底下
+    paper: str           # 譜的紙
+    ink: str             # 泠靈寫在紙上的字
+    shadow: str          # 紙的影子的一層，一層一層疊起來
+    veil: str            # 蓋在紙上，暗色時不刺眼；亮色時不蓋
 
 
 LIGHT = Colors(
@@ -137,7 +152,7 @@ LIGHT = Colors(
     selected="#d9dcf9", on_selected="#262c86", hover="#e4e7ec", field="#e9ebef", button="#dce0e7", button_hover="#cfd4dd",
     warn="#994a00", warn_ground="#fdeedb", danger="#bf413b", on_danger="#ffffff",
     toast="#14161b", on_toast="#ffffff", toast_action="#a9b2ff", scrollbar="rgba(90, 97, 109, 0.35)",
-    landing="rgba(85, 97, 230, 0.16)",
+    landing="rgba(85, 97, 230, 0.16)", paper="#ffffff", ink="#5a616d", shadow="#050f141e", veil="#00000000",
 )
 DARK = Colors(
     rail="#1a1b1f", side="#25262b", base="#2d2f35", canvas="#212227", line="#1d1e22", text="#e3e5ea", muted="#acb1bc",
@@ -145,7 +160,7 @@ DARK = Colors(
     selected="#40434d", on_selected="#ffffff", hover="#33353c", field="#1a1b1f", button="#3d4049", button_hover="#494d58",
     warn="#f0b132", warn_ground="#443a22", danger="#bf413b", on_danger="#ffffff",
     toast="#14161b", on_toast="#ffffff", toast_action="#a9b2ff", scrollbar="rgba(172, 177, 188, 0.35)",
-    landing="rgba(90, 102, 230, 0.16)",
+    landing="rgba(90, 102, 230, 0.16)", paper="#ffffff", ink="#5a616d", shadow="#050f141e", veil="#14181a22",
 )
 
 # 哪種文字可以放在哪些底色上；要用沒列的搭配先加進來，測試會量它的對比
@@ -161,6 +176,7 @@ TEXT_ON: Dict[str, Tuple[str, ...]] = {
     "on_danger": ("danger",),
     "on_toast": ("toast",),
     "toast_action": ("toast",),
+    "ink": ("paper",),
 }
 
 _current = LIGHT
@@ -202,6 +218,8 @@ def stylesheet(c: Colors) -> str:
 
     [ground="landing"] {{ background: {c.landing}; border: 2px dashed {c.accent}; border-radius: {LANDING_RADIUS}px; }}
     [ground="plate"] {{ background: {c.base}; border-radius: {CARD_RADIUS}px; }}
+    [ground="gap"] {{ border: 2px dashed {c.muted}; border-radius: {GAP_BOX_RADIUS}px; }}
+    [ground="zoom"] {{ background: {c.button}; border-radius: {ZOOM_RADIUS}px; }}
 
     QLabel {{ background: transparent; }}
     QLabel[role="title"] {{ font-size: {TITLE_SIZE}px; font-weight: 600; }}
@@ -223,6 +241,10 @@ def stylesheet(c: Colors) -> str:
     QPushButton[kind="danger"]:disabled {{ background: {c.field}; color: {c.muted}; border-color: {c.field}; }}
     QPushButton[kind="toast"] {{ background: {c.toast}; color: {c.toast_action}; border-color: {c.toast};
         padding: 0 {INSET - FOCUS_WIDTH}px; font-weight: 600; }}
+
+    QPushButton[kind="zoom"] {{ background: transparent; border-color: transparent; padding: 0; }}
+    QPushButton[kind="zoom"]:hover {{ background: {c.button_hover}; border-color: {c.button_hover}; }}
+    QPushButton[kind="zoom"]:pressed {{ background: {c.selected}; border-color: {c.selected}; }}
 
     QToolButton[kind="rail"] {{ background: transparent; border: {FOCUS_WIDTH}px solid transparent;
         border-radius: {RAIL_RADIUS}px; padding: 4px 1px; font-size: {CAPTION_SIZE}px; }}

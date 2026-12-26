@@ -5,6 +5,12 @@
 啟動前補上輸入法環境變數、設定應用程式識別名，再啟動 PySide6 主視窗；同一時間只允許一個程式執行。
 平常打開舊的主視窗（ui/main_window.py）；加啟動參數 --new-window 打開重做中的新主視窗（ui/app/window.py）。
 """
+import multiprocessing
+
+if __name__ == "__main__":
+    # 打包版裡，畫譜的行程（services/page_drawer.py）也是從這個檔跑起來：在這裡接手、做完就結束，不往下載入畫面
+    multiprocessing.freeze_support()
+
 import sys
 import os
 from typing import Optional

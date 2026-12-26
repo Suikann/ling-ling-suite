@@ -49,7 +49,7 @@ class SideList(QWidget):
         self._fold = PushButton(phrase("window.list.fold"), partial(self._turn, True), icon_name="back")
         self._doors: List[PushButton] = []
         self._neighbor: Optional[Tuple[QWidget, Tuple[int, int]]] = None
-        self._is_roomy = False
+        self._is_roomy = self._is_stretched = False
         self._first, self._second = QHBoxLayout(), QHBoxLayout()
         self._first.setContentsMargins(look.PAD, _EDGE, look.PAD, _EDGE)
         inside = column()
@@ -99,10 +99,21 @@ class SideList(QWidget):
             door.parentWidget().setVisible(not shown)
         if neighbor:
             neighbor.setFixedWidth(slim if narrow else wide)
+            if self._is_stretched:
+                neighbor.setMaximumWidth(self.parentWidget().maximumWidth())
         if roomy is not self._is_roomy:
             for before, after in itertools.pairwise(self._arrange(roomy)):
                 self.setTabOrder(before, after)
         self.fit_inside(self.width() - 2 * look.PAD)
+
+    def stretch_neighbor(self, stretched: bool):
+        """緊鄰清單的那一欄要不要佔滿剩下的寬度：它右邊的收起來時要
+
+        Args:
+            stretched: 佔滿；不佔滿時照 beside 給的寬度
+        """
+        self._is_stretched = stretched
+        self.fit()
 
     def fit_inside(self, room: int):
         """欄寬或字變了：第一排的按鈕放不下時只留字

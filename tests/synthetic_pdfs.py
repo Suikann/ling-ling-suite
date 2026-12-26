@@ -5,10 +5,14 @@
 頁面是邊長 SIDE_INCHES 英寸的正方形，滿版放一張影像，影像的有效 dpi 即其像素寬度除以 SIDE_INCHES。
 掃描影像是淡灰底加顆粒雜訊、五條譜線與一排音符頭，像真實的掃描分譜一樣壓不太小；
 乾淨影像沒有雜訊，無損壓縮就能壓得很小。
+
+看譜用的在最後面：marked_pdf 一頁一種顏色，看得出畫面上是哪一頁；framed_pdf 沿著紙邊有黑框，量得出紙畫在哪裡；
+heavy_scan_pdf 像真的掃描總譜那麼重。
 """
 import hashlib
 import io
-from typing import List
+import os
+from typing import List, NamedTuple, Sequence
 
 import pymupdf
 from PIL import Image, ImageDraw
@@ -141,3 +145,88 @@ def file_digest(path: str) -> str:
     """檔案內容的雜湊，確認原檔沒被改動"""
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
+
+
+# --- 看譜用的 ---
+
+A4 = (595, 842)
+
+
+class MarkedPage(NamedTuple):
+    """marked_pdf 的一頁
+
+    Attributes:
+        color: 頁面最上面那一塊的顏色，紅綠藍各是 0 或 1（加深也不會變）
+        lines: 橫貫的線有幾條；封面最多 6 條，有樂譜的至少 20 條
+        size: 寬與高（點）
+    """
+    color: tuple
+    lines: int = 0
+    size: tuple = A4
+
+
+def marked_pdf(path: str, *pages: MarkedPage) -> str:
+    """一頁一種顏色：最上面三分之一高的一塊，寬度不到一半（不算橫貫的線）；底下是橫貫的線"""
+    with pymupdf.open() as doc:
+        for color, lines, (width, height) in pages:
+            page = doc.new_page(width=width, height=height)
+            page.draw_rect(pymupdf.Rect(width * 0.3, 0, width * 0.7, height / 3), color=color, fill=color, width=0)
+            for number in range(lines):
+                y = height * (0.4 + 0.5 * number / lines)
+                page.draw_line((width * 0.05, y), (width * 0.95, y), width=1)
+        doc.save(path)
+    return path
+
+
+def dotted_pdf(path: str, *dots: tuple) -> str:
+    """一頁 A4，在幾個地方各有一個純色的小方塊
+
+    Args:
+        path: 輸出路徑
+        dots: 每個方塊的（顏色，橫的在哪裡，直的在哪裡），位置是占寬與高的比例
+    """
+    width, height = A4
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=width, height=height)
+        for color, across, down in dots:
+            x, y = across * width, down * height
+            page.draw_rect(pymupdf.Rect(x - 4, y - 4, x + 4, y + 4), color=color, fill=color, width=0)
+        doc.save(path)
+    return path
+
+
+def framed_pdf(path: str, pages: int = 2) -> str:
+    """線很細、有斜線與小字的向量譜，沿著紙邊有 1 點寬的黑框；每頁內容不同"""
+    width, height = A4
+    with pymupdf.open() as doc:
+        for number in range(pages):
+            page = doc.new_page(width=width, height=height)
+            page.draw_rect(pymupdf.Rect(0.5, 0.5, width - 0.5, height - 0.5), width=1)
+            for line in range(60):
+                y = 40 + line * 12.7
+                page.draw_line((30, y), (width - 30, y), width=0.4)
+                page.draw_line((30 + line * 8, y), (38 + line * 8, y + 11 + number), width=0.5)
+                page.insert_text((60 + line * 3, y + 4), f"{number} {line} mp cresc.", fontsize=7)
+        doc.save(path)
+    return path
+
+
+def heavy_scan_pdf(path: str, pages: int = 1, dpi: int = 500) -> str:
+    """像真的掃描總譜那麼重：A4 彩色、有顆粒的 JPEG，畫一頁要幾百毫秒"""
+    width, height = (side * dpi // POINTS_PER_INCH for side in A4)
+    grain = Image.effect_noise((512, 512), 40).point(lambda v: min(255, 200 + v // 4))
+    scan = Image.new("L", (width, height))
+    for top in range(0, height, 512):
+        for left in range(0, width, 512):
+            scan.paste(grain, (left, top))
+    draw = ImageDraw.Draw(scan)
+    for line in range(100):
+        draw.rectangle([width * 0.05, height * line / 100, width * 0.95, height * line / 100 + dpi // 100], fill=0)
+    data = _encode(scan.convert("RGB"), "JPEG")
+    with pymupdf.open() as doc:
+        for number in range(1, pages + 1):
+            page = doc.new_page(width=A4[0], height=A4[1])
+            page.insert_image(page.rect, stream=data)
+            page.insert_text((40, 40), f"{os.path.basename(path)} {number}".encode("ascii", "replace").decode())
+        doc.save(path)
+    return path

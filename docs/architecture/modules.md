@@ -57,7 +57,9 @@
 | 兩階段批次搬移 | `services/move_service.py`，只有 `services/move_history.py` 使用（見 [move-history.md](move-history.md)） |
 | 以預設程式開啟網址或本機的檔案、資料夾（瀏覽器、PDF 閱讀器、檔案管理員） | `services/external_opener.py` 的 `ExternalOpener.open`；Linux 打包版替外部程式還原 `LD_LIBRARY_PATH`（`core/launch_env.py`）。不直接呼叫 `QDesktopServices.openUrl` 或 `xdg-open` |
 | PDF 壓縮：級數、三層檢查、暫存的壓縮檔 | `services/compression_service.py` 的 `CompressionService`；PDF 內容的讀寫在 `services/pdf_service.py`（`save_lossless`、`save_downsampled`、`check_compressed`） |
-| 使用 PyMuPDF（算繪、壓縮、檢查） | `services/pdf_service.py` 裡掛 `_exclusive` 的函式：全部經同一把鎖，一次只有一個在執行（PyMuPDF 不能多執行緒同時使用，壓縮檢查讀的 MuPDF 警告也是全程式一份）。新的 PyMuPDF 呼叫也要掛上 |
+| 使用 PyMuPDF（算繪、壓縮、檢查） | `services/pdf_service.py` 裡掛 `_exclusive` 的函式：全部經同一把鎖，一次只有一個在執行（PyMuPDF 不能多執行緒同時使用，壓縮檢查讀的 MuPDF 警告也是全程式一份）。新的 PyMuPDF 呼叫也要掛上。新視窗要畫的頁不在主視窗的行程畫，見下一列 |
+| 新視窗畫一頁譜 | `services/page_drawer.py` 的 `PageDrawer`，由主視窗建一個、關閉時收掉：在另一個行程畫，各個畫面以 `want` 交出要哪幾頁、多寬、哪一塊。PyMuPDF 畫圖時不放開 Python 的全域鎖，放在背景執行緒畫，主執行緒照樣停住；量到的數字在模組 docstring。那個行程以 `OpenedPdf`（`services/pdf_service.py`）畫，加深與略過封面的規則在 `core/score_page.py` |
+| 新視窗看一份譜：排每一頁、捲動、放大縮小、清楚度 | `ui/app/score_view.py` 的 `ScoreView`：給 PDF 的路徑就能看，不管是譜庫的哪一份；沒有譜時寫什麼由用它的畫面決定（譜庫那一欄是 `ui/app/score_pane.py`） |
 | 壓縮的比較畫面：逐份對照原檔與壓縮後、決定留下或不要、開啟壓縮檔 | `ui/compression_compare.py` 的 `CompressionCompareDialog`：只接（顯示名稱，壓縮結果），由 `kept()` 交回要交出的結果；獨立壓縮由 `MainWindow._deliver_compressed` 開啟，發譜預覽「檔案」步的「比較」以單一份開啟（不要這份就是不發這份） |
 | 壓縮的批次（多選檔、整個資料夾、另存單一檔）、輸出位置規則（預設位置、一批擋下輸入的資料夾、另存單一檔只擋原檔、會被覆蓋的檔）、整批壓縮與交出 | `services/compression_output_service.py` 的 `CompressionOutputService`；單一檔是只有一份的一批。主視窗整批壓完後由 `MainWindow._deliver_compressed` 先開比較畫面，再交出留下的。不交到輸出位置、每份壓好就交回的逐份壓縮（發譜預覽「檔案」步壓縮超過上限的檔，取消後可以再壓沒壓到的）是同一檔的 `compress_each`，進度文字同樣由 `ui/compress_pdf.py` 的 `describe_progress` 寫 |
 | 在背景執行可取消的長工作：進度與取消鈕、期間鎖住重新命名、分割、旋轉、復原、重做（存入譜庫、清除本機檔案、下載回原位與撤銷存入另以 `locks_project` 連專案編輯與存檔也鎖住），關閉時詢問要不要取消 | 一個視窗一次一件的長工作經 `ui/background_task.py` 的 `TaskSlot`（狀態列進度、取消、拋出例外時的錯誤框、關閉時詢問並等 `CLOSE_WAIT_SECONDS`；各種工作的字串鍵是 `TaskTexts.of(開頭)`）：主視窗是 `MainWindow._run_in_background`（加上鎖住專案），譜庫視窗的一般下載也用它。發譜在主視窗另有一個 `TaskSlot`（`MainWindow._publishing`），不占用上面那一件、不鎖住任何操作（發出去的是快照，見 [publish.md](publish.md)）。結束後把指紋交回專案的工作，只存專案檔的規則是 `MainWindow._save_after_task`。要接譜庫的長工作以 `ui/catalog_tasks.py` 的 `catalog_work` 包起來（接不上時交回帶錯誤的結果）。背景執行緒由 `BackgroundTask` 管：工作交回後在主執行緒刪掉；關閉時等不到它停下就 `abandon`，背景執行緒之後不再碰它。要分失敗的種類時看 `BackgroundTask.error`，它是工作拋出的例外本身 |
@@ -76,7 +78,7 @@
 | 樂章的編號（「4」「IV」「四」都寫成「Ⅳ」）與「春天 Ⅳ 水鄉綠野」的寫法（新視窗） | `core/movement_names.py` 的 `movement_numeral`、`movement_title`；聲部名稱結尾的編號是另一回事，見 `core/voice_names.py` |
 | 從檔名猜曲名、總譜與聲部（新視窗的匯入） | `core/import_guess.py` 的 `guess`；舊畫面用 `core/template_engine.py` |
 | 新視窗（#155，`ui/app/`）的外觀：顏色、對齊線、字級、按鈕種類與尺寸 | `ui/app/look.py`；現在用哪一組顏色全程式一份，`dress` 換上、`colors()` 讀。圖示在 `ui/app/icons.py`，照現在的顏色上色。規則見 [CODING_STANDARDS.md](../../CODING_STANDARDS.md) 的「介面」 |
-| 新視窗的文字、按鈕、欄位、選單、開關、卡片、標題列與一整頁 | `ui/app/parts.py`：換語言、換外觀與 Enter 都由元件自己處理；幾件事寫成一行用 `beside`，在一個地方打開選單用 `open_menu` |
+| 新視窗的文字、按鈕、欄位、選單、開關、卡片、標題列與一整頁 | `ui/app/parts.py`：換語言、換外觀與 Enter 都由元件自己處理，按鈕放不下時以 `show_icon` 只留字；幾件事寫成一行用 `beside`，在一個地方打開選單用 `open_menu` |
 | 新視窗自己畫的清單：選到、滑過、鍵盤走到哪裡，每一列的字 | `ui/app/rows.py` 的 `DrawnList` 與 `RowPainter`；編號方塊是 `badge`，「缺」這種標記是 `pill`，列上的按鈕是 `button` |
 | 新視窗左邊的清單那一欄：收起、打開、每一欄多寬 | `ui/app/side_list.py` 的 `SideList`：曲目清單（`ui/app/piece_list.py`）用它，演出的場次清單也用它；那一頁在 `resizeEvent` 呼叫 `fit`，緊鄰清單的以 `beside` 包起來 |
 | 檔案拖進新視窗 | `ui/app/landing.py` 的 `Landing`，由主視窗建立，整個視窗都接、一律當成複製；其他元件不接（`Field` 關掉了，`tests/test_library_window.py` 會查） |
@@ -92,18 +94,19 @@
 
 - 一律以 pytest 執行：`tests/conftest.py` 在任何測試模組匯入前把使用者資料目錄（`APPDATA_DIR`）與本機的譜庫（`LOCAL_CATALOGS_DIR`）導到臨時目錄，只有 pytest 會載入它（直接執行測試檔時不會，測試可能寫進真實的使用者資料目錄）。它也關掉自動垃圾回收，改在每個測試收尾後於主執行緒回收：測試留下的 Qt 物件不會在背景執行緒（例如壓縮）被解構而 segfault（`tests/test_garbage_collection.py` 釘住）
 - UI 接線測試在匯入 PySide6 之前設定 `os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")`，只測與服務層的接線、不測畫面，不需要顯示器
-- 新視窗（`ui/app/`）從主視窗測：打開 `AppWindow`，用滑鼠與鍵盤操作，看畫面上的字與能不能按（`tests/app_window_case.py` 的 `AppWindowTestCase`：譜庫、選檔視窗與系統深淺色都是替身或在臨時資料夾，再開一次視窗就是關掉再開；還沒有畫面做得出來的內容（樂章）與很多首時以 `tests/stocked_catalog.py` 的 `stock` 直接放好；自己畫的清單以 `rows_of` 讀、`click_words` 點）。每一頁另外套用 `tests/page_layout.py` 量版面（連同 `DrawnList` 每一列裡面，這台電腦的字型與拉寬到 115% 各一次）與鍵盤到不到得了，中英文各一次；量測本身由 `tests/test_page_layout.py` 以故意排壞的頁釘住
+- 新視窗（`ui/app/`）從主視窗測：打開 `AppWindow`，用滑鼠與鍵盤操作，看畫面上的字與能不能按（`tests/app_window_case.py` 的 `AppWindowTestCase`：譜庫、選檔視窗與系統深淺色都是替身或在臨時資料夾，再開一次視窗就是關掉再開；還沒有畫面做得出來的內容（樂章）與很多首時以 `tests/stocked_catalog.py` 的 `stock` 直接放好；自己畫的清單以 `rows_of` 讀、`click_words` 點）。每一頁另外套用 `tests/page_layout.py` 量版面（連同 `DrawnList` 每一列裡面，這台電腦的字型與拉寬到 115% 各一次）與鍵盤到不到得了，中英文各一次；量測本身由 `tests/test_page_layout.py` 以故意排壞的頁釘住。等畫譜時不要用 `QTest.qWait` 一次等很久：它不讓別的執行緒動，畫好的頁送不進來（用 `wait_for`）
 - 共用 fixture：
   - `tests/path_spellings.py`：同一路徑的不同寫法（大小寫、相對路徑、多餘分隔符），測路徑比對
   - `tests/failing_writes.py`：寫到（原子寫入或附加）指定檔案就失敗的 `FailingWrites`，做到第幾步就當掉、把寫到一半的留在磁碟上的 `CrashingWrites`，放到這麼大就滿了的 `FullDisk`，與抄檔時停住的 `SlowCopies`，都是 `FileService`，注入給要測寫入失敗的服務
   - `tests/catalog_core_case.py`：譜庫核心的 `CoreTestCase`（臨時資料夾裡的譜庫，`open` 再呼叫一次就是關掉再開）與放著合成譜的資料夾 `score_folder`；情況多的、當掉的在 `tests/test_catalog_core.py` 測，主視窗只走完整的一輪
   - `tests/other_instance.py`：以子行程扮演另一個持有單一實例鎖的程式
+  - `tests/scaled_window.py`：以子行程打開新的主視窗看一份譜：在指定的螢幕縮放下抓圖（`grab_window`），或一直開著讓測試結束它（`hold_window`）
   - `tests/memory_keyring.py`：記憶體裡的 keyring backend，注入給 `SecureStorage`；可設成沒有安全儲存、被鎖住、寫入或刪除失敗。測試一律注入它，不碰系統的安全儲存
   - `tests/fake_google.py`：Google 權杖端點的替身（兌換授權碼時回傳指定的續期權杖、範圍與帳號 email；續期時回傳指定權杖、拒絕續期、連不上），以及寫出測試用用戶端檔的 `write_client_secrets`
   - `tests/fake_google_catalog.py`：假 Google，記憶體裡的譜庫目錄加 Drive，實作兩個關口，注入給 `CatalogService`；每次呼叫計為一次請求（試算表與 Drive 另外分開計數），可以設定第 N 次請求（或第 N 次上傳）丟出某類錯誤（可選擇請求生效之後才丟，扮演回應沒收到），或在第 N 次請求之前讓另一台電腦改動譜庫。給人看的頁記著建立時的呈現（`page`）、表格到第幾列（`table_end`）與格子的連結（`link`），也可以扮演人在瀏覽器裡排序、打一列、放連結與刪列（`sort_rows`、`type_row`、`type_link`、`type_formula`、`remove_row`、`insert_column`、`remove_column`），格子有沒有標紅底以 `is_marked` 查、取消隱藏與搬動工作表（`show_tab`、`move_tab`），工作表看不看得到、有沒有編輯警告以 `visible_tabs`、`is_warned` 查；表格的一列資料都不剩時照 Google 失敗。Drive 的檔有各次內容的版本，以預先要到的 ID 建檔重送時回已經存在（409），可以讓某個檔下載時內容壞掉（`corrupt_downloads`），舊版本可以設成永久保留，也可以扮演 Drive 清掉了某個舊版本（`purge_revision`）；根資料夾照 Drive 有別名 `root`，回應的 `parents` 是它真正的 ID（`ROOT`）。譜庫讀寫的測試一律用它，不接真的 Google
   - `tests/fake_browser.py`：開瀏覽器的替身，注入給本機回呼與登入服務；拿到授權網址後在背景真的對其中的 `127.0.0.1` 回呼（`redirect_uri`，沒有時 `redirect_to`）送 HTTP 請求，帶 `code` 或 `error`，或設成永遠不送；建立時傳入提供者（例如假 HuaXia 的 `authorize`）時，授權碼由它依授權網址發給
   - `tests/fake_huaxia.py`：假 HuaXia，記憶體裡的 Supabase，當作 HTTP session 注入 `HuaXiaClient`：Auth（PKCE 兌換、續期與輪替，重用用過的續期權杖會撤銷 session、`scope=local` 與 global 登出）、PostgREST 的讀取（照 HuaXia 的 RLS，一次最多回傳 `max_rows` 列、多的要分頁，含曲目 `add_piece` 與聲部 `add_part`；聲部組沒給時照觸發器以 `guess_section` 補上，`remove_part`、`rename_part` 扮演幹部在網頁上刪改聲部；`add_part` 給 `parent_id` 是分部，`set_parent` 扮演幹部在網頁上設定所屬聲部，分部的規則照觸發器擋下、回 `23514`）、`rpc/is_officer` 與發譜函式和它的版本查詢（預設沒有，`install_publish_function` 裝上指定版本；發譜函式照 [docs/huaxia/LINGLING.md](../huaxia/LINGLING.md) 實作：全成或全不成、RLS、文件裡的錯誤代碼、介面版本 2 的收分部 `absorb`、介面版本 3 改現有聲部的 `sort`）、樂譜（`add_score`，`rename_score` 扮演幹部在網頁上改名）、學期、場次與曲目掛上場次（`add_semester`、`add_event`、`attach_piece`）、Storage 的列出、上傳（不覆寫）與刪除（`put_object` 放檔）、撤回與收回經 REST 的刪除（只有幹部刪得到樂譜與聲部，刪聲部連帶刪掉分部、排人與樂譜）、撤回取消歸分部經 REST 的修改（PATCH，只有幹部改得到聲部，其他人改不到也不報錯）與排人（`assign`）；可以讓某幾個請求斷線（`drop_requests`）或某首曲目的切換失敗（`fail_switch`）；新的 Discord 帳號第一次登入時建立待核准的帳號。可設成連不上，或讓續期卡住直到放行。HuaXia 的測試一律用它，不接真的 HuaXia
-  - `tests/synthetic_pdfs.py`：以 PyMuPDF 產生的合成掃描分譜（8-bit 灰階、JPEG、1-bit、未壓縮的串流、加密、宣告錯誤的 JPEG），測壓縮服務與壓縮檢查；`numbered_pdf` 是看得出哪一份、第幾頁的小 PDF；壓縮服務的測試不接替身，以注入的大小上限代替 20MB
+  - `tests/synthetic_pdfs.py`：以 PyMuPDF 產生的合成掃描分譜（8-bit 灰階、JPEG、1-bit、未壓縮的串流、加密、宣告錯誤的 JPEG），測壓縮服務與壓縮檢查；`numbered_pdf` 是看得出哪一份、第幾頁的小 PDF；看譜用的在檔尾（`marked_pdf` 一頁一種顏色、指定幾條橫貫線，`dotted_pdf`、`framed_pdf` 量位置與清楚度，`heavy_scan_pdf` 像真的掃描譜那麼重）；壓縮服務的測試不接替身，以注入的大小上限代替 20MB
 
 ## 文件
 

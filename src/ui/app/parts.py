@@ -110,22 +110,29 @@ class ShortText(Text):
 class PushButton(_Worded, _Pressable, QPushButton):
     """有字的按鈕"""
 
-    def __init__(self, words: Words, action: Callable[[], Any], kind: str = "plain", icon_name: str = ""):
+    def __init__(self, words: Words, action: Callable[[], Any], kind: str = "plain", icon_name: str = "", tip: Words = ""):
         """
         Args:
-            words: 按鈕上的字
+            words: 按鈕上的字；放大縮小的加減號是空字串，只有圖示
             action: 按了做什麼
-            kind: 樣式表的 kind：plain、main（這一頁最主要的那顆）、danger（會刪掉東西）、toast
+            kind: 樣式表的 kind：plain、main（這一頁最主要的那顆）、danger（會刪掉東西）、toast、zoom
             icon_name: 字左邊的圖示（icons 的名稱）；沒有時為空字串
+            tip: 停在上面時寫什麼；只有圖示時也是它的名稱（給螢幕閱讀器）。字說得清楚時為空字串
         """
         super().__init__()
-        self._icon_name, self._icon_shown = icon_name, bool(icon_name)
+        self._icon_name, self._icon_shown, self._tip = icon_name, bool(icon_name), tip
         self.setIconSize(QSize(look.ICON, look.ICON))
         self._draw_icon()
         self.setProperty("kind", kind)
         self.setCursor(Qt.PointingHandCursor)
         self.set_words(words)
         self.clicked.connect(lambda: action())
+
+    def set_words(self, words: Words):
+        """換上這段文字；提示照介面語言重寫"""
+        super().set_words(words)
+        self.setToolTip(written(self._tip))
+        self.setAccessibleName("" if self.text() else self.toolTip())
 
     def full_width(self) -> int:
         """連圖示要多寬，不管現在有沒有寫出圖示"""

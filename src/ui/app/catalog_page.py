@@ -19,11 +19,12 @@ from core.import_draft import ImportDraft
 from core.locale import Phrase, phrase
 from core.piece_search import PieceSearch
 from services.catalog_core import CatalogCore
+from services.page_drawer import PageDrawer
 from ui.app import look
 from ui.app.file_picker import FilePicker
 from ui.app.import_page import ImportPage
 from ui.app.messages import Notice
-from ui.app.parts import Page, Text, beside
+from ui.app.parts import Page, PushButton, Text, beside
 from ui.app.piece_list import PieceKey, PieceList
 from ui.app.score_pane import ScorePane
 from ui.app.voice_list import VoiceList
@@ -50,12 +51,13 @@ class CatalogPage(QWidget):
     folded = Signal(bool)  # 人收起（True）或打開（False）曲目清單
     _changed = Signal()  # 譜庫改了；譜庫核心在做這件事的執行緒通知，經它回到主執行緒
 
-    def __init__(self, core: CatalogCore, window: "AppWindow", picker: FilePicker, folded: bool):
+    def __init__(self, core: CatalogCore, window: "AppWindow", picker: FilePicker, drawer: PageDrawer, folded: bool):
         """
         Args:
             core: 譜庫核心
             window: 主視窗；要跟人說的話經它的 say 與 set_notice
             picker: 系統的選檔視窗
+            drawer: 畫譜的行程
             folded: 曲目清單一開始是不是收著
         """
         super().__init__()
@@ -68,7 +70,9 @@ class CatalogPage(QWidget):
         self._pieces = PieceList(self._choose_files, self._choose_folder, folded)
         self._pieces.opened.connect(self._open)
         self._pieces.folded.connect(self.folded)
-        self._voices, self._score = VoiceList(), ScorePane()
+        self._unfold = PushButton(phrase("score.show"), lambda: self._fold(False), icon_name="panel")
+        self._unfold.hide()
+        self._voices, self._score = VoiceList(self._unfold), ScorePane(core.score_path, drawer, lambda: self._fold(True))
         self._voices.picked.connect(self._score.show_voice)
         self._import = ImportPage(lambda title, composer: core.view.has(title, composer))
         self._import.accepted.connect(self._import_piece)
@@ -204,7 +208,7 @@ class CatalogPage(QWidget):
         self._show_piece()
         self._list_pieces()
         self._show_busy()
-        self._voices.setFocus()
+        self._voices.focus_list()
 
     def _import_piece(self, chosen: PieceImport):
         """按了「匯入譜庫」：抄進譜庫，做完打開那一首；人已經去看別首時不拉回來"""
@@ -217,7 +221,7 @@ class CatalogPage(QWidget):
                 self.open_piece(piece_id)
                 self._list_pieces()
                 self._pieces.reveal()
-                self._voices.setFocus()
+                self._voices.focus_list()
             else:
                 self._list_pieces()
             self._window.say(phrase("import.done", title=chosen.title))
@@ -315,6 +319,20 @@ class CatalogPage(QWidget):
         }[trouble.kind]
 
     # --- 版面 ---
+
+    def _fold(self, folded: bool):
+        """收起譜，樂器表撐滿；或再打開。焦點到換它回來的那顆按鈕
+
+        Args:
+            folded: 收起來
+        """
+        self._score.setVisible(not folded)
+        self._unfold.setVisible(folded)
+        self._pieces.stretch_neighbor(folded)
+        if folded:
+            self._unfold.setFocus()
+        else:
+            self._score.focus_fold()
 
     def _arrange(self):
         """曲目清單在左；右邊是樂器表與看譜、匯入頁，或還沒有曲目。清單收著時，緊鄰它的上面多一排「曲目清單」"""

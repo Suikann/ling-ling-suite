@@ -22,6 +22,7 @@ from core.constants import (
 )
 from core.locale import phrase, set_locale, t
 from services.catalog_core import CatalogCore
+from services.page_drawer import PageDrawer
 from services.preferences_service import PreferencesService
 from ui.app import look
 from ui.app.catalog_page import CatalogPage
@@ -78,7 +79,9 @@ class AppWindow(QMainWindow):
         self._undo_button = RailButton("undo", phrase("window.undo"), lambda: self._undo())
         self._undo_button.setEnabled(False)
         self._notices = NoticeBar()
-        self._catalog = CatalogPage(core, self, picker or FilePicker(), preferences.get(PIECE_LIST_FOLDED_KEY) is True)
+        self._drawer = PageDrawer()
+        list_folded = preferences.get(PIECE_LIST_FOLDED_KEY) is True
+        self._catalog = CatalogPage(core, self, picker or FilePicker(), self._drawer, list_folded)
         self._catalog.folded.connect(lambda folded: self._remember({PIECE_LIST_FOLDED_KEY: folded}))
         performances = Page(names[Place.PERFORMANCES])
         performances.add(Text(phrase("window.performances.empty"), "muted"))
@@ -171,6 +174,7 @@ class AppWindow(QMainWindow):
             event.ignore()
             return
         self._catalog.stop()
+        self._drawer.close()
         maximized = self.isMaximized()
         size = self.normalGeometry().size() if maximized else self.size()
         self._remember({WINDOW_SIZE_KEY: [size.width(), size.height()], WINDOW_MAXIMIZED_KEY: maximized})
