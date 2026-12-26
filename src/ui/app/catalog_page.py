@@ -127,9 +127,10 @@ class CatalogPage(QWidget):
         self._pieces.show_pieces(self._core.view, self._drafts, opened)
 
     def _write_piece(self):
-        """把打開的那一首寫上樂器表與看譜"""
+        """把打開的那一首寫上樂器表與看譜，記下打開的是哪個樂章"""
         piece = self._core.view.piece(*self._piece) if self._piece else None
         if piece is not None:
+            self._piece = PieceKey(piece.id, piece.movement.id if piece.movement else "")
             self._voices.show_piece(piece)
             self._score.show_voice(self._voices.voice())
 
@@ -174,11 +175,13 @@ class CatalogPage(QWidget):
             self._window.say(phrase("import.nothing"))
         elif joined in self._drafts:
             self._open_draft(joined)
+            self._pieces.reveal()
             added = self._import.add(draft)
             self._window.say(beside(phrase("import.added", count=added), skipped) if added else phrase("import.added.none"))
         else:
             self._drafts.append(draft)
             self._open_draft(draft)
+            self._pieces.reveal()
             if skipped:
                 self._window.say(skipped)
 
@@ -212,8 +215,11 @@ class CatalogPage(QWidget):
             self._drafts.remove(draft)
             if self._on_import_page() and self._import.draft is draft:
                 self.open_piece(piece_id)
+                self._list_pieces()
+                self._pieces.reveal()
                 self._voices.setFocus()
-            self._list_pieces()
+            else:
+                self._list_pieces()
             self._window.say(phrase("import.done", title=chosen.title))
         self._work(lambda: self._core.import_piece(chosen), done)
 

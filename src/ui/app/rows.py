@@ -7,6 +7,8 @@ DrawnList 是清單本身：哪一列選到了、滑過、鍵盤走到哪裡、�
 
 選到的（chosen）與鍵盤走到的（current）分開：follow 的清單走到就是選到，其他的按 Enter 或空白鍵才算。
 
+清單上面有找東西的欄位時用 search_in 接起來：打字、清掉、Enter 與下鍵都照它。
+
 使用範例：
     class PiecePainter(RowPainter):
         def height(self, data): return look.PIECE_ROW
@@ -24,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 from core.locale import written
 from ui.app import look
-from ui.app.parts import Words
+from ui.app.parts import SearchField, Words
 
 _LINE = Qt.UserRole + 1
 
@@ -388,3 +390,37 @@ class DrawnList(QListWidget):
         """鍵盤或滑鼠走到另一列"""
         if self._follow and not self._filling and item:
             self.pick(self.row(item))
+
+
+def search_in(field: SearchField, drawn: DrawnList, write: Callable[[], Any]) -> None:
+    """把找東西的欄位接上底下的清單
+
+    打一個字就重寫清單，最像的在最上面；清掉就捲回選到的那一列。按 Enter 等於按最上面那一列，按下鍵走進清單：
+    打了字時到最上面那一列，沒打字時到選到的那一列。
+
+    Args:
+        field: 找東西的欄位
+        drawn: 底下的清單
+        write: 照 field 的文字以 drawn.fill 重寫每一列，最像的在最上面
+    """
+    def typed(words: str):
+        """打了一個字，或清掉"""
+        write()
+        if words.strip():
+            drawn.scrollToTop()
+        else:
+            drawn.choose(drawn.chosen())
+
+    def enter():
+        """按了 Enter"""
+        if field.text().strip() and drawn.count():
+            drawn.press(0)
+
+    def go_down():
+        """按了下鍵"""
+        if drawn.count():
+            drawn.go_to(drawn.line(0).key if field.text().strip() else drawn.chosen())
+            drawn.setFocus(Qt.TabFocusReason)
+    field.typed.connect(typed)
+    field.returnPressed.connect(enter)
+    field.down.connect(go_down)

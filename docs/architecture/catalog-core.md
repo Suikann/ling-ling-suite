@@ -74,7 +74,7 @@
 - 樂章的編號在試算表上怎麼寫都行，`MovementEntry.number` 一律是「Ⅳ」（`core/movement_names.py`）；找的時候要整個編號相同，打的字也經同一個 `movement_numeral`
 - 靠樂章找到的那一列，缺幾份是那個樂章的（`Found.missing`），只看缺譜的也照它；整首的一列是全部樂章加起來
 
-畫面是 `ui/app/piece_list.py`：還沒匯入的排在最前面，打字時也要對得上才列，只看缺譜的時候照列。點一列送出 `PieceKey`（曲目，靠樂章找到的連同樂章），由 `CatalogPage.open_piece` 打開。
+畫面是 `ui/app/piece_list.py`：還沒匯入的排在最前面，打字時也要對得上才列，只看缺譜的時候照列。點一列送出 `PieceKey`（曲目，靠樂章找到的連同樂章），由 `CatalogPage.open_piece` 打開。剛放進來、剛匯入好的那一首被打的字或「缺譜的」擋住時，擋住它的那一個清掉（`PieceList.reveal`）；人已經去看別首時不動。
 
 ## 缺幾份
 

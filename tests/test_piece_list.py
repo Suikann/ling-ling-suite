@@ -98,6 +98,9 @@ class TestSearch(PieceListTestCase):
         window = self.open_window()
         self.search(window, "太平山")
         self.assertEqual(self.rows_of(window, "曲目"), [["四季 Ⅱ 夏之夜——太平山下不夜城", "彭修文", "缺 1"]])
+        self.search(window, "冬之雪")
+        self.assertEqual(self.rows_of(window, "曲目"), [["四季 Ⅳ 冬之雪", "彭修文"]], "缺的是夏之夜，不是這一個")
+        self.search(window, "太平山")
         self.click_words(window, "曲目", "四季 Ⅱ 夏之夜——太平山下不夜城")
         self.assertIn("四季 Ⅱ 夏之夜——太平山下不夜城", self.words_on(window))
         self.assertEqual(self.rows_of(window, "樂器表"), [
@@ -119,6 +122,14 @@ class TestSearch(PieceListTestCase):
         self.click_words(window, "曲目", "月兒高")
         self.click_words(window, "曲目", "彭修文　4 個樂章")
         self.assertIn("四季 Ⅰ 春之晨", self.words_on(window))
+
+    def test_the_movement_that_is_open_is_lit_even_when_nobody_picked_it(self):
+        """點一首分樂章的，打開的是第一個有樂器表的樂章；找到那個樂章時亮著的就是它"""
+        window = self.open_window()
+        self.click_words(window, "曲目", "彭修文　4 個樂章")
+        self.assertIn("四季 Ⅰ 春之晨", self.words_on(window))
+        self.search(window, "之")
+        self.assertEqual(self.chosen(window), ["四季 Ⅰ 春之晨"])
 
     def test_it_says_so_when_there_is_no_such_piece(self):
         window = self.open_window()
@@ -154,6 +165,26 @@ class TestSearch(PieceListTestCase):
         window = self.open_window()
         self.search(window, "《")
         self.assertEqual(len(self.titles(window)), 5)
+
+
+class TestSecondLine(PieceListTestCase):
+    """第二行放不放得下"""
+
+    PIECES = (SEASONS, Stocked("四季", "名字很長的作曲家與另一位編曲者", movements=SEASONS.movements))
+
+    def test_how_many_movements_is_written_whole_or_left_out(self):
+        window = self.open_window()
+        window.go(Place.SETTINGS)
+        self.choose(window, "介面語言", "en")
+        window.go(Place.CATALOG)
+        window.resize(900, 700)
+        self.app.processEvents()
+        pieces = self.drawn_list(window, "Pieces")
+        self.assertEqual(self.rows_of(window, "Pieces"), [
+            ["四季", "名字很長的作曲家與另一位編曲者", "Missing 1"], ["四季", "彭修文\u20034 movements", "Missing 1"],
+        ])
+        about = pieces.texts_in(1)[-1]
+        self.assertFalse(about.is_cut(pieces.font()), about.words)
 
 
 class TestOrder(PieceListTestCase):
@@ -195,7 +226,12 @@ class TestOrder(PieceListTestCase):
         self.click(window, "缺譜的")
         self.assertEqual(self.rows_of(window, "曲目"), [["四季", "彭修文　4 個樂章", "缺 1"], ["望春風", "鄧雨賢", "缺 1"]])
         self.search(window, "盧亮輝")
-        self.assertIn("沒有這首", self.words_on(window))
+        self.assertIn("缺譜的裡沒有這首", self.words_on(window))
+        self.click(window, "缺譜的")
+        self.assertEqual(self.rows_of(window, "曲目"), [["四季", "盧亮輝"]])
+        self.click(window, "缺譜的")
+        self.search(window, "冬之雪")
+        self.assertEqual(self.rows_of(window, "曲目"), [], "這個樂章不缺")
         self.search(window, "")
         self.click(window, "缺譜的")
         self.assertEqual(len(self.titles(window)), 5)
@@ -231,6 +267,42 @@ class TestWaiting(PieceListTestCase):
         self.pick_from_menu("選資料夾…")
         self.wait_for(lambda: title in self.titles(window) and "作曲" in self.words_on(window), "匯入頁")
 
+    def accept(self, window: QWidget, title: str):
+        """按「匯入譜庫」，等它放好"""
+        self.click(window, "匯入譜庫")
+        self.wait_for(lambda: f"匯入了「{title}」" in self.words_on(window), "匯入完")
+
+    def test_what_was_just_put_in_can_be_seen(self):
+        """正在找別首時放進來的、匯入好的：對不上就清掉打的字"""
+        window = self.open_window()
+        self.search(window, "四季")
+        self.import_folder(window, "豐收鑼鼓")
+        self.assertEqual((self.search_field(window).text(), self.chosen(window)), ("", ["豐收鑼鼓"]))
+        self.search(window, "望春風")
+        self.accept(window, "豐收鑼鼓")
+        self.assertEqual((self.search_field(window).text(), self.chosen(window)), ("", ["豐收鑼鼓"]))
+
+    def test_words_that_fit_what_was_just_put_in_stay(self):
+        window = self.open_window()
+        self.search(window, "鑼鼓")
+        self.import_folder(window, "豐收鑼鼓")
+        self.accept(window, "豐收鑼鼓")
+        self.assertEqual((self.search_field(window).text(), self.titles(window)), ("鑼鼓", ["豐收鑼鼓"]))
+
+    def test_a_complete_piece_just_imported_is_not_hidden_by_the_switch(self):
+        window = self.open_window()
+        self.click(window, "缺譜的")
+        self.picker.chosen_folder = score_folder(self.outside, "將軍令", "將軍令-總譜.pdf", "將軍令-梆笛.pdf")
+        self.click(window, "匯入")
+        self.pick_from_menu("選資料夾…")
+        self.wait_for(lambda: "作曲" in self.words_on(window), "匯入頁")
+        self.assertTrue(self.button(window, "缺譜的").isChecked())
+        self.search(window, "軍令")
+        self.accept(window, "將軍令")
+        self.assertEqual(self.chosen(window), ["將軍令"])
+        self.assertFalse(self.button(window, "缺譜的").isChecked())
+        self.assertEqual(self.search_field(window).text(), "軍令", "擋住它的不是打的字")
+
     def test_it_stays_on_top_whatever_the_order(self):
         window = self.open_window()
         self.import_folder(window, "豐收鑼鼓")
@@ -265,12 +337,20 @@ class TestFolding(PieceListTestCase):
         self.app.processEvents()
         return [
             each.text() for each in window.findChildren(QAbstractButton)
-            if each.text() in ("收起清單", "曲目清單") and each.isVisible()
+            if each.text() in (t("window.list.fold"), t("library.list")) and each.isVisible()
         ]
 
     def is_listed(self, window: QWidget) -> bool:
         """清單看得到"""
-        return any(each.accessibleName() == "曲目" and each.isVisible() for each in window.findChildren(DrawnList))
+        return any(
+            each.accessibleName() == t("library.pieces") and each.isVisible() for each in window.findChildren(DrawnList)
+        )
+
+    def speak(self, window: QWidget, language: str):
+        """在設定換介面語言，再回到譜庫"""
+        window.go(Place.SETTINGS)
+        self.choose(window, t("settings.language"), language)
+        window.go(Place.CATALOG)
 
     def place_of(self, window: QWidget, words: str) -> QPoint:
         """按鈕在視窗的哪裡"""
@@ -301,8 +381,12 @@ class TestFolding(PieceListTestCase):
                         self.resize(window, 1400)
                         self.assertEqual((self.is_listed(window), self.buttons(window)), (True, []))
                         self.resize(window, 1000)
+                    elif step == "換語言":
+                        self.speak(window, "en")
+                        self.assertEqual(get_locale(), "en")
                     self.assertEqual(self.is_listed(window), not folded)
-                    self.assertEqual(self.buttons(window), ["曲目清單" if folded else "收起清單"])
+                    self.assertEqual(self.buttons(window), [t("library.list" if folded else "window.list.fold")])
+            self.speak(window, "zh_TW")
 
     def test_picking_a_piece_leaves_it_open(self):
         window = self.open_window()

@@ -21,7 +21,7 @@ from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLayout, QWidget
 from core.locale import phrase
 from ui.app import look
-from ui.app.parts import Field, PushButton, Words, column, panel, row
+from ui.app.parts import PushButton, SearchField, Words, column, panel, row
 
 # 第一排的按鈕離上下緣多遠
 _EDGE = (look.TOP - look.CONTROL_HEIGHT) // 2
@@ -33,7 +33,7 @@ class SideList(QWidget):
     folded = Signal(bool)  # 人按了收起（True）或打開（False）
 
     def __init__(
-        self, name: Words, action: PushButton, contents: Sequence[Union[QWidget, QLayout]], search: Optional[Field] = None,
+        self, name: Words, action: PushButton, contents: Sequence[Union[QWidget, QLayout]], search: Optional[SearchField] = None,
         folded: bool = False,
     ):
         """

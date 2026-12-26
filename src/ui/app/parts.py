@@ -345,6 +345,27 @@ class Field(QLineEdit):
         self.setPlaceholderText(written(self._hint))
 
 
+class SearchField(Field):
+    """找東西的欄位：打字時底下的清單跟著變；接上清單用 rows.search_in"""
+
+    typed = Signal(str)  # 人每打一個字，整段文字；清掉是空字串
+    down = Signal()      # 按了下鍵，要到清單去
+
+    def __init__(self, name: Words):
+        """
+        Args:
+            name: 找什麼；也是空著時的提示
+        """
+        super().__init__(name, lambda words: self.typed.emit(words), name)
+
+    def keyPressEvent(self, event):
+        """下鍵離開欄位"""
+        if event.key() == Qt.Key_Down:
+            self.down.emit()
+        else:
+            super().keyPressEvent(event)
+
+
 def open_menu(owner: QWidget, place: QPoint, entries: Sequence[Optional[Tuple[Words, Callable[[], Any]]]]) -> None:
     """在一個地方打開選單，選了或點別處就收起來
 
