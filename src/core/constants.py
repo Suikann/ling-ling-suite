@@ -109,6 +109,8 @@ CATALOG_ROOT_FOLDER_ID_KEY = "catalog_root_folder_id"
 APPEARANCE_MODE_KEY = "appearance_mode"
 WINDOW_SIZE_KEY = "window_size"
 WINDOW_MAXIMIZED_KEY = "window_maximized"
+# 視窗窄的時候，譜庫的曲目清單收著沒有；只有人按才會變
+PIECE_LIST_FOLDED_KEY = "piece_list_folded"
 
 
 class AppearanceMode(str, Enum):
@@ -123,6 +125,7 @@ DEFAULT_PREFERENCES = {
     APPEARANCE_MODE_KEY: AppearanceMode.SYSTEM.value,
     WINDOW_SIZE_KEY: [1400, 880],
     WINDOW_MAXIMIZED_KEY: False,
+    PIECE_LIST_FOLDED_KEY: False,
     RECENT_PROJECTS_KEY: [],
     CATALOG_SPREADSHEET_ID_KEY: "",
     CATALOG_ROOT_FOLDER_ID_KEY: "",

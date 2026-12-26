@@ -17,13 +17,14 @@ from core.catalog_trouble import TroubleKind
 from core.constants import CLOSE_WAIT_SECONDS
 from core.import_draft import ImportDraft
 from core.locale import Phrase, phrase
+from core.piece_search import PieceSearch
 from services.catalog_core import CatalogCore
 from ui.app import look
 from ui.app.file_picker import FilePicker
 from ui.app.import_page import ImportPage
 from ui.app.messages import Notice
 from ui.app.parts import Page, Text, beside
-from ui.app.piece_list import PieceList
+from ui.app.piece_list import PieceKey, PieceList
 from ui.app.score_pane import ScorePane
 from ui.app.voice_list import VoiceList
 from ui.background_task import BackgroundTask
@@ -46,24 +47,27 @@ class _Closing(Enum):
 class CatalogPage(QWidget):
     """譜庫"""
 
+    folded = Signal(bool)  # 人收起（True）或打開（False）曲目清單
     _changed = Signal()  # 譜庫改了；譜庫核心在做這件事的執行緒通知，經它回到主執行緒
 
-    def __init__(self, core: CatalogCore, window: "AppWindow", picker: FilePicker):
+    def __init__(self, core: CatalogCore, window: "AppWindow", picker: FilePicker, folded: bool):
         """
         Args:
             core: 譜庫核心
             window: 主視窗；要跟人說的話經它的 say 與 set_notice
             picker: 系統的選檔視窗
+            folded: 曲目清單一開始是不是收著
         """
         super().__init__()
         self._core, self._window, self._picker = core, window, picker
-        self._piece_id: Optional[str] = None
+        self._piece: Optional[PieceKey] = None             # 打開的是哪一首、哪個樂章
         self._task: Optional[BackgroundTask] = None
         self._drafts: List[ImportDraft] = []               # 改到一半、還沒匯入的，依放進來的先後
         self._importing: Optional[ImportDraft] = None      # 正在放進譜庫的那一首
         self._closing = _Closing.NO
-        self._pieces = PieceList(self._choose_files, self._choose_folder)
+        self._pieces = PieceList(self._choose_files, self._choose_folder, folded)
         self._pieces.opened.connect(self._open)
+        self._pieces.folded.connect(self.folded)
         self._voices, self._score = VoiceList(), ScorePane()
         self._voices.picked.connect(self._score.show_voice)
         self._import = ImportPage(lambda title, composer: core.view.has(title, composer))
@@ -84,46 +88,54 @@ class CatalogPage(QWidget):
     # --- 打開哪一首 ---
 
     def refresh(self):
-        """照現在的譜庫重寫每一欄；打開的那一首不在了就打開第一首"""
+        """照現在的譜庫重寫每一欄；打開的那一首不在了就打開曲名筆畫最少的那一首"""
         view = self._core.view
-        if self._piece_id is None or view.piece(self._piece_id) is None:
-            self._piece_id = view.pieces[0].id if view.pieces else None
+        if self._piece is None or view.piece(self._piece.piece_id) is None:
+            first = next(iter(PieceSearch(view.pieces).found()), None)
+            self._piece = PieceKey(first.piece.id) if first else None
         self._write_piece()
         if not self._on_import_page():
             self._show_piece()
         self._list_pieces()
         self._show_busy()
 
-    def open_piece(self, piece_id: str):
-        """打開一首；正在匯入頁時離開它，改到一半的留在清單上"""
-        self._piece_id = piece_id
+    def open_piece(self, piece_id: str, movement_id: str = ""):
+        """打開一首；正在匯入頁時離開它，改到一半的留在清單上
+
+        Args:
+            piece_id: 曲目的編號
+            movement_id: 打開哪個樂章；省略時照 CatalogView.piece
+        """
+        self._piece = PieceKey(piece_id, movement_id)
         self._write_piece()
         self._show_piece()
-        self._pieces.show_open(piece_id)
+        self._pieces.show_open(self._piece)
         self._show_busy()
 
-    def _open(self, key: Union[str, ImportDraft]):
-        """點了清單的一列：譜庫的一首，或還沒匯入的一首"""
+    def _open(self, key: Union[PieceKey, ImportDraft]):
+        """點了清單的一列：譜庫的一首，或還沒匯入的一首；點的就是打開的那一首時，留在原本那個樂章"""
         if isinstance(key, ImportDraft):
             self._open_draft(key)
+        elif not key.movement_id and self._piece and key.piece_id == self._piece.piece_id:
+            self.open_piece(*self._piece)
         else:
-            self.open_piece(key)
+            self.open_piece(*key)
 
     def _list_pieces(self):
         """重寫曲目清單"""
-        opened = self._import.draft if self._on_import_page() else self._piece_id
+        opened = self._import.draft if self._on_import_page() else self._piece
         self._pieces.show_pieces(self._core.view, self._drafts, opened)
 
     def _write_piece(self):
         """把打開的那一首寫上樂器表與看譜"""
-        piece = self._core.view.piece(self._piece_id) if self._piece_id else None
+        piece = self._core.view.piece(*self._piece) if self._piece else None
         if piece is not None:
             self._voices.show_piece(piece)
             self._score.show_voice(self._voices.voice())
 
     def _show_piece(self):
         """右邊換成打開的那一首；譜庫是空的時候說一聲"""
-        self._right.setCurrentWidget(self._opened if self._piece_id else self._empty)
+        self._right.setCurrentWidget(self._opened if self._piece else self._empty_page)
 
     # --- 匯入 ---
 
@@ -174,13 +186,13 @@ class CatalogPage(QWidget):
         """打開匯入頁；已經在改這一首時留在原本的地方"""
         if not self._on_import_page() or self._import.draft is not draft:
             self._import.show_draft(draft)
-            self._right.setCurrentWidget(self._import)
+            self._right.setCurrentWidget(self._importing_page)
         self._list_pieces()
         self._show_busy()
 
     def _on_import_page(self) -> bool:
         """右邊是匯入頁"""
-        return self._right.currentWidget() is self._import
+        return self._right.currentWidget() is self._importing_page
 
     def _cancel_draft(self):
         """按了「取消」：不匯入這一首，回到打開的那一首；焦點放到樂器表，鍵盤才接得下去"""
@@ -299,15 +311,17 @@ class CatalogPage(QWidget):
     # --- 版面 ---
 
     def _arrange(self):
-        """曲目清單在左；右邊是樂器表與看譜、匯入頁，或還沒有曲目"""
+        """曲目清單在左；右邊是樂器表與看譜、匯入頁，或還沒有曲目。清單收著時，緊鄰它的上面多一排「曲目清單」"""
         self._opened, sides = QWidget(), QHBoxLayout()
         sides.setContentsMargins(0, 0, 0, 0)
         sides.setSpacing(0)
-        sides.addWidget(self._voices)
+        sides.addWidget(self._pieces.beside(self._voices, "base", (look.SHEET_WIDTH, look.SHEET_NARROW)))
         sides.addWidget(self._score, 1)
         self._opened.setLayout(sides)
         self._right = QStackedWidget()
-        for page in (self._empty, self._opened, self._import):
+        self._importing_page = self._pieces.beside(self._import, "list")
+        self._empty_page = self._pieces.beside(self._empty, "list")
+        for page in (self._empty_page, self._opened, self._importing_page):
             self._right.addWidget(page)
         whole = QHBoxLayout()
         whole.setContentsMargins(0, 0, 0, 0)
@@ -317,8 +331,6 @@ class CatalogPage(QWidget):
         self.setLayout(whole)
 
     def resizeEvent(self, event):
-        """看譜分不到 VIEW_ROOM 時，前兩欄變窄"""
+        """重算每一欄多寬"""
         super().resizeEvent(event)
-        narrow = self.width() - look.LIST_WIDTH - look.SHEET_WIDTH < look.VIEW_ROOM
-        self._pieces.setFixedWidth(look.LIST_NARROW if narrow else look.LIST_WIDTH)
-        self._voices.setFixedWidth(look.SHEET_NARROW if narrow else look.SHEET_WIDTH)
+        self._pieces.fit()

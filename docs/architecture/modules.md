@@ -76,8 +76,9 @@
 | 樂章的編號（「4」「IV」「四」都寫成「Ⅳ」）與「春天 Ⅳ 水鄉綠野」的寫法（新視窗） | `core/movement_names.py` 的 `movement_numeral`、`movement_title`；聲部名稱結尾的編號是另一回事，見 `core/voice_names.py` |
 | 從檔名猜曲名、總譜與聲部（新視窗的匯入） | `core/import_guess.py` 的 `guess`；舊畫面用 `core/template_engine.py` |
 | 新視窗（#155，`ui/app/`）的外觀：顏色、對齊線、字級、按鈕種類與尺寸 | `ui/app/look.py`；現在用哪一組顏色全程式一份，`dress` 換上、`colors()` 讀。圖示在 `ui/app/icons.py`，照現在的顏色上色。規則見 [CODING_STANDARDS.md](../../CODING_STANDARDS.md) 的「介面」 |
-| 新視窗的文字、按鈕、欄位、選單、卡片、標題列與一整頁 | `ui/app/parts.py`：換語言、換外觀與 Enter 都由元件自己處理；幾件事寫成一行用 `beside`，在一個地方打開選單用 `open_menu` |
+| 新視窗的文字、按鈕、欄位、選單、開關、卡片、標題列與一整頁 | `ui/app/parts.py`：換語言、換外觀與 Enter 都由元件自己處理；幾件事寫成一行用 `beside`，在一個地方打開選單用 `open_menu` |
 | 新視窗自己畫的清單：選到、滑過、鍵盤走到哪裡，每一列的字 | `ui/app/rows.py` 的 `DrawnList` 與 `RowPainter`；編號方塊是 `badge`，「缺」這種標記是 `pill`，列上的按鈕是 `button` |
+| 新視窗左邊的清單那一欄：收起、打開、每一欄多寬 | `ui/app/side_list.py` 的 `SideList`：曲目清單（`ui/app/piece_list.py`）用它，演出的場次清單也用它；那一頁在 `resizeEvent` 呼叫 `fit`，緊鄰清單的以 `beside` 包起來 |
 | 檔案拖進新視窗 | `ui/app/landing.py` 的 `Landing`，由主視窗建立，整個視窗都接、一律當成複製；其他元件不接（`Field` 關掉了，`tests/test_library_window.py` 會查） |
 | 新視窗開系統的選檔視窗 | `ui/app/file_picker.py` 的 `FilePicker`；測試注入替身 |
 | 新視窗的鍵盤外框：什麼時候畫、畫在哪裡 | `ui/app/focus_outline.py` 的 `FocusOutline`，由主視窗建立；長相在 `look.py` 的 `tabbed` |
@@ -91,7 +92,7 @@
 
 - 一律以 pytest 執行：`tests/conftest.py` 在任何測試模組匯入前把使用者資料目錄（`APPDATA_DIR`）與本機的譜庫（`LOCAL_CATALOGS_DIR`）導到臨時目錄，只有 pytest 會載入它（直接執行測試檔時不會，測試可能寫進真實的使用者資料目錄）。它也關掉自動垃圾回收，改在每個測試收尾後於主執行緒回收：測試留下的 Qt 物件不會在背景執行緒（例如壓縮）被解構而 segfault（`tests/test_garbage_collection.py` 釘住）
 - UI 接線測試在匯入 PySide6 之前設定 `os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")`，只測與服務層的接線、不測畫面，不需要顯示器
-- 新視窗（`ui/app/`）從主視窗測：打開 `AppWindow`，用滑鼠與鍵盤操作，看畫面上的字與能不能按（`tests/app_window_case.py` 的 `AppWindowTestCase`：譜庫、選檔視窗與系統深淺色都是替身或在臨時資料夾，再開一次視窗就是關掉再開；自己畫的清單以 `rows_of` 讀、`click_words` 點）。每一頁另外套用 `tests/page_layout.py` 量版面（連同 `DrawnList` 每一列裡面）與鍵盤到不到得了，中英文各一次；量測本身由 `tests/test_page_layout.py` 以故意排壞的頁釘住
+- 新視窗（`ui/app/`）從主視窗測：打開 `AppWindow`，用滑鼠與鍵盤操作，看畫面上的字與能不能按（`tests/app_window_case.py` 的 `AppWindowTestCase`：譜庫、選檔視窗與系統深淺色都是替身或在臨時資料夾，再開一次視窗就是關掉再開；還沒有畫面做得出來的內容（樂章）與很多首時以 `tests/stocked_catalog.py` 的 `stock` 直接放好；自己畫的清單以 `rows_of` 讀、`click_words` 點）。每一頁另外套用 `tests/page_layout.py` 量版面（連同 `DrawnList` 每一列裡面）與鍵盤到不到得了，中英文各一次；量測本身由 `tests/test_page_layout.py` 以故意排壞的頁釘住
 - 共用 fixture：
   - `tests/path_spellings.py`：同一路徑的不同寫法（大小寫、相對路徑、多餘分隔符），測路徑比對
   - `tests/failing_writes.py`：寫到（原子寫入或附加）指定檔案就失敗的 `FailingWrites`，做到第幾步就當掉、把寫到一半的留在磁碟上的 `CrashingWrites`，放到這麼大就滿了的 `FullDisk`，與抄檔時停住的 `SlowCopies`，都是 `FileService`，注入給要測寫入失敗的服務

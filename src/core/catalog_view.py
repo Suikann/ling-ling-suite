@@ -22,7 +22,7 @@ from core.catalog_numbering import is_numbered
 from core.catalog_pages import CatalogContent
 from core.catalog_state import CatalogState
 from core.catalog_voices import PlaceParts, has_file
-from core.movement_names import movement_numeral
+from core.movement_names import movement_numeral, movement_title
 from core.score_order import orchestra_of, section_of
 
 
@@ -98,6 +98,11 @@ class PieceView:
     score: VoiceEntry
     voices: Tuple[VoiceEntry, ...]
     movement: Optional[MovementEntry] = None
+
+    @property
+    def full_title(self) -> str:
+        """曲名；打開的是樂章時寫到那個樂章：「春天 Ⅳ 水鄉綠野」"""
+        return movement_title(self.title, self.movement.number, self.movement.name) if self.movement else self.title
 
     @property
     def missing(self) -> int:

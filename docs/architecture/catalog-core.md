@@ -73,6 +73,8 @@
 - 最近加入照 `view.pieces` 的先後倒過來：沒有另外記加入的時間
 - 樂章的編號在試算表上怎麼寫都行，`MovementEntry.number` 一律是「Ⅳ」（`core/movement_names.py`）
 
+畫面是 `ui/app/piece_list.py`：還沒匯入的排在最前面，打字時也要對得上才列，只看缺譜的時候照列。點一列送出 `PieceKey`（曲目，靠樂章找到的連同樂章），由 `CatalogPage.open_piece` 打開。
+
 ## 缺幾份
 
 一首缺幾份跟譜庫目錄的曲目總覽是同一份算法（`core/catalog_voices.py` 的 `PlaceParts.lacking`、`lacks_score`）：每個版本、每個樂章，沒有譜的聲部與總譜各算一份，重名的每一列都看，還沒有樂器表的不算。

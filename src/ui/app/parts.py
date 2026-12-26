@@ -2,7 +2,8 @@
 """
 新視窗共用的元件：文字、按鈕、欄位、選單、卡片、標題列與一整頁
 
-每一頁都用這裡的元件排（清單在 ui/app/rows.py），不直接建 QLabel、QPushButton、QLineEdit、QMenu，這樣每個元件都：
+每一頁都用這裡的元件排（清單在 ui/app/rows.py，左邊收得起來的那一欄在 ui/app/side_list.py），不直接建 QLabel、
+QPushButton、QLineEdit、QMenu，這樣每個元件都：
     - 切換介面語言時自己換文字（給 phrase("…")；曲名這類資料直接給字串）
     - 換外觀時自己換圖示的顏色
     - Enter 與空白鍵都按得下去
@@ -13,11 +14,11 @@
     page.add(Text(phrase("window.upload.only_here"), "muted"))
 """
 from typing import Any, Callable, Optional, Sequence, Tuple, Union
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt, Signal
-from PySide6.QtGui import QPainter, QPalette
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
-    QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QPushButton, QScrollArea, QSizePolicy,
-    QToolButton, QVBoxLayout, QWidget,
+    QAbstractButton, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QPushButton,
+    QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 from core.locale import Phrase, phrase, written
 from ui.app import look
@@ -28,6 +29,8 @@ Words = Union[str, Phrase]
 
 # Qt 替選單算的寬度跟字剛好一樣寬，有的字型還少一兩點，多留一些
 _SPARE = QSize(4, 0)
+# 按鈕的圖示離字多遠（Qt 固定的）
+_ICON_GAP = 4
 
 
 def beside(*facts: Words) -> Words:
@@ -116,20 +119,34 @@ class PushButton(_Worded, _Pressable, QPushButton):
             icon_name: 字左邊的圖示（icons 的名稱）；沒有時為空字串
         """
         super().__init__()
-        self._icon_name = icon_name
-        if icon_name:
-            self.setIconSize(QSize(look.ICON, look.ICON))
-            self.setIcon(icon(icon_name, look.ICON))
+        self._icon_name, self._icon_shown = icon_name, bool(icon_name)
+        self.setIconSize(QSize(look.ICON, look.ICON))
+        self._draw_icon()
         self.setProperty("kind", kind)
         self.setCursor(Qt.PointingHandCursor)
         self.set_words(words)
         self.clicked.connect(lambda: action())
 
+    def full_width(self) -> int:
+        """連圖示要多寬，不管現在有沒有寫出圖示"""
+        hidden = self._icon_name and not self._icon_shown
+        return self.sizeHint().width() + (look.ICON + _ICON_GAP if hidden else 0)
+
+    def show_icon(self, shown: bool):
+        """放不下時只留字"""
+        if self._icon_name and shown != self._icon_shown:
+            self._icon_shown = shown
+            self._draw_icon()
+
     def changeEvent(self, event):
         """換外觀時圖示重新上色"""
         super().changeEvent(event)
-        if event.type() == QEvent.StyleChange and self._icon_name:
-            self.setIcon(icon(self._icon_name, look.ICON))
+        if event.type() == QEvent.StyleChange:
+            self._draw_icon()
+
+    def _draw_icon(self):
+        """照現在的顏色畫圖示；沒有圖示時什麼都不放"""
+        self.setIcon(icon(self._icon_name, look.ICON) if self._icon_shown else QIcon())
 
 
 class RailButton(_Worded, _Pressable, QToolButton):
@@ -169,21 +186,23 @@ class Choice(_Pressable, QComboBox):
 
     chosen = Signal(object)  # 人選了另一個時送出它的值；set_value 換的不送
 
-    def __init__(self, name: Words, options: Sequence[Tuple[Any, Words]], value: Any):
+    def __init__(self, name: Words, options: Sequence[Tuple[Any, Words]], value: Any, quiet: bool = False):
         """
         Args:
             name: 這一欄叫什麼（給螢幕閱讀器）
             options: 依顯示順序列出（值，顯示的字）
             value: 一開始選的值
+            quiet: 沒有底色，只有字與箭頭。字貼齊對齊線，滑過的底往左多 INSET，所以放的時候往左移 INSET
         """
         super().__init__()
         self._name, self._options, self._value = name, tuple(options), value
+        self.setProperty("quiet", quiet)
         for _value, words in self._options:
             self.addItem(written(words))
         self.set_value(value)
         self.setAccessibleName(written(name))
         self.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        self.setMinimumWidth(look.CHOICE_WIDTH)
+        self.setMinimumWidth(0 if quiet else look.CHOICE_WIDTH)
         self.setCursor(Qt.PointingHandCursor)
         self.activated.connect(self._choose)
 
@@ -222,6 +241,13 @@ class Choice(_Pressable, QComboBox):
         arrow = pixmap("down", look.ICON, look.colors().muted, self.devicePixelRatioF())
         QPainter(self).drawPixmap(self.width() - look.ICON - look.INSET, (self.height() - look.ICON) // 2, arrow)
 
+    def showPopup(self):
+        """沒有底色的，打開的選單左緣貼齊對齊線"""
+        super().showPopup()
+        if self.property("quiet"):
+            opened = self.view().window()
+            opened.move(opened.x() + look.INSET, opened.y())
+
     def _press(self):
         """按 Enter 打開選單"""
         self.showPopup()
@@ -232,6 +258,57 @@ class Choice(_Pressable, QComboBox):
         if value != self._value:
             self._value = value
             self.chosen.emit(value)
+
+
+class Switch(_Worded, _Pressable, QAbstractButton):
+    """一個開關：字在左、軌道在右，開著時亮起"""
+
+    def __init__(self, words: Words, turned: Callable[[bool], Any]):
+        """
+        Args:
+            words: 開著是什麼樣子
+            turned: 人開或關之後呼叫，傳現在是不是開著
+        """
+        super().__init__()
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.set_words(words)
+        self.toggled.connect(turned)
+
+    def sizeHint(self) -> QSize:
+        """字、間隔與軌道"""
+        words = QFontMetrics(self._font()).horizontalAdvance(self.text())
+        return QSize(words + look.INSET + look.SWITCH_WIDTH, look.CONTROL_HEIGHT)
+
+    def paintEvent(self, event):
+        """字、軌道與圓鈕；鍵盤移到時軌道加外框"""
+        colors, painter, on = look.colors(), QPainter(self), self.isChecked()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setFont(self._font())
+        painter.setPen(QColor(colors.text if on else colors.muted))
+        painter.drawText(self.rect(), Qt.AlignVCenter | Qt.AlignLeft, self.text())
+        track = QRectF(
+            self.width() - look.SWITCH_WIDTH, (self.height() - look.SWITCH_HEIGHT) / 2, look.SWITCH_WIDTH, look.SWITCH_HEIGHT,
+        )
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(colors.accent if on else colors.field))
+        painter.drawRoundedRect(track, look.SWITCH_HEIGHT / 2, look.SWITCH_HEIGHT / 2)
+        painter.setBrush(QColor(colors.on_accent if on else colors.muted))
+        aside = look.SWITCH_HEIGHT / 2
+        painter.drawEllipse(
+            QPointF(track.right() - aside if on else track.left() + aside, track.center().y()), look.SWITCH_KNOB, look.SWITCH_KNOB,
+        )
+        if self.property("tabbed"):
+            inside = look.FOCUS_WIDTH / 2
+            painter.setPen(QPen(QColor(colors.text if on else colors.accent_text), look.FOCUS_WIDTH))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRoundedRect(track.adjusted(inside, inside, -inside, -inside), aside - inside, aside - inside)
+
+    def _font(self) -> QFont:
+        """次要文字的大小"""
+        font = QFont(self.font())
+        font.setPixelSize(look.SMALL_SIZE)
+        return font
 
 
 class Field(QLineEdit):

@@ -242,7 +242,7 @@ class TestImport(LibraryTestCase):
         self.type_words(self.field(window, "作曲"), "彭修文")
         self.assertNotIn("譜庫已經有「四季」", self.words_on(window))
         self.accept(window)
-        self.assertEqual(self.rows_of(window, "曲目"), [["四季", "盧亮輝", "缺 2"], ["四季", "彭修文", "缺 1"]])
+        self.assertEqual(self.rows_of(window, "曲目"), [["四季", "彭修文", "缺 1"], ["四季", "盧亮輝", "缺 2"]])
 
     def test_cancelling_leaves_the_catalog_as_it_was(self):
         window = self.open_window()
@@ -431,8 +431,9 @@ class TestCatalogPage(LibraryTestCase):
     def test_missing_scores_are_marked_and_counted(self):
         window = self.open_window()
         self.assertEqual(self.rows_of(window, "曲目"), [
-            ["望春風", "鄧雨賢", "缺 1"], ["四季", "作曲家未填", "缺 1"], ["月兒高", "古曲"],
+            ["月兒高", "古曲"], ["四季", "作曲家未填", "缺 1"], ["望春風", "鄧雨賢", "缺 1"],
         ])
+        self.click_words(window, "曲目", "望春風")
         self.assertIn("鄧雨賢　4 個聲部　缺 1", self.words_on(window))
         self.assertEqual(self.rows_of(window, "樂器表"), [
             ["總", "總譜"], ["吹管　2"], ["1", "梆笛"], ["2", "低音笙", "缺"], ["彈撥　1"], ["3", "揚琴"], ["未設定　1"], ["4", "口白"],
@@ -445,6 +446,7 @@ class TestCatalogPage(LibraryTestCase):
     def test_the_voice_picked_is_named_above_the_score(self):
         window = self.open_window()
         self.activate(window)
+        self.click_words(window, "曲目", "望春風")
         self.click_words(window, "樂器表", "揚琴")
         self.assertIn("揚琴", self.words_on(window))
         sheet = self.drawn_list(window, "樂器表")
@@ -464,7 +466,7 @@ class TestCatalogPage(LibraryTestCase):
         pieces = self.drawn_list(window, "曲目")
         pieces.setFocus(Qt.TabFocusReason)
         QTest.keyClick(pieces, Qt.Key_Down)
-        self.assertIn("鄧雨賢　4 個聲部　缺 1", self.words_on(window))
+        self.assertIn("古曲", self.words_on(window))
         QTest.keyClick(pieces, Qt.Key_Return)
         self.assertIn("作曲家未填　1 個聲部　缺 1", self.words_on(window))
 
@@ -495,6 +497,7 @@ class TestCatalogPage(LibraryTestCase):
         self.click(window, "設定")
         self.choose(window, "介面語言", "en")
         self.click(window, "Catalog")
+        self.click_words(window, "Pieces", "望春風")
         self.assertEqual(self.rows_of(window, "Pieces")[1], ["四季", "No composer", "Missing 1"])
         self.assertEqual(self.rows_of(window, "Instrument list"), [
             ["S", "Score"], ["Winds　2".replace("　", "\u2003")], ["1", "梆笛"], ["2", "低音笙", "Missing"], ["Plucked Strings\u20031"],

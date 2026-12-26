@@ -129,7 +129,7 @@ class VoiceList(QWidget):
         """寫上這一首；同一首時留在原本那一列，換一首或那一列不在了就到總譜"""
         kept = self._list.chosen() if self._piece and self._piece.id == piece.id else _SCORE
         self._piece = piece
-        self._title.set_words(piece.title)
+        self._title.set_words(piece.full_title)
         self._summary.show_piece(piece)
         lines = [Line(_SCORE, piece.score, phrase("library.score"))]
         for section, voices in itertools.groupby(piece.voices, key=lambda voice: voice.section):

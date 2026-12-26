@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QMainWindow, QSplitter, Q
 
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from ui.app import look
-from ui.app.parts import Card, Choice, PushButton, ShortText, Text, band, column, panel, row
+from ui.app.parts import Card, Choice, PushButton, ShortText, Switch, Text, band, column, panel, row
 from ui.app.rows import Drawn, DrawnList, Line, RowPainter
 
 
@@ -168,6 +168,19 @@ class TestLayoutProblems(unittest.TestCase):
         self.assert_found(page, "PushButton「匯入一整個資料夾」的字被截掉")
         self.assert_found(page, "Text「神遊浯州醉金城」的字被截掉")
         self.assert_found(page, "Choice「神遊浯州醉金城」的字被截掉")
+
+    def test_a_choice_without_a_ground_lines_up_by_its_words(self):
+        for left, lined_up in ((look.INSET, True), (0, False)):
+            title = row(Text("望春風"), None)
+            title.setContentsMargins(left, 0, 0, 0)
+            page = self.show(title, row(Choice("排序", ((1, "依曲名"),), 1, quiet=True), None))
+            self.assertEqual(layout_problems(page, (900,)) == [], lined_up)
+
+    def test_a_switch_is_not_a_button(self):
+        """開關沒有底色，上面是按鈕時不必一樣寬"""
+        self.assertEqual(layout_problems(self.show(
+            row(None, PushButton("匯入", nothing)), row(None, Switch("只看缺譜的曲目", lambda _on: None)),
+        )), [])
 
     def test_text_meant_to_be_shortened_is_not_a_problem(self):
         name = ShortText("神遊浯州醉金城")

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.app import look
-from ui.app.parts import Card, ShortText
+from ui.app.parts import Card, ShortText, Switch
 from ui.app.rows import DrawnList
 
 WIDTHS = range(900, 1401, 20)
@@ -130,10 +130,12 @@ def _leaves(widget: QWidget) -> Iterator[QWidget]:
 
 
 def _box(widget: QWidget, page: QWidget) -> QRect:
-    """元件在頁面上的位置；自己畫的清單看每一列貼齊的那兩條線"""
+    """元件在頁面上的位置；自己畫的清單看每一列貼齊的那兩條線，沒有底色的選單看字從哪裡開始"""
     size = QRect(QPoint(0, 0), widget.size())
     if isinstance(widget, DrawnList):
         size.adjust(look.PAD, 0, -look.PAD, 0)
+    elif widget.property("quiet"):
+        size.adjust(look.INSET, 0, 0, 0)
     return size.translated(widget.mapTo(page, QPoint(0, 0)))
 
 
@@ -225,8 +227,8 @@ def _written(text, widget: DrawnList) -> QRectF:
 
 
 def _uneven_buttons(blocks: Sequence[_Block]) -> Iterator[str]:
-    """上下相疊卻不同寬的按鈕：有一邊對齊，或窄的那顆有一半以上在另一顆的正上、正下方"""
-    buttons = [block for block in blocks if isinstance(block.widget, QAbstractButton)]
+    """上下相疊卻不同寬的按鈕：有一邊對齊，或窄的那顆有一半以上在另一顆的正上、正下方；開關沒有底色，不算按鈕"""
+    buttons = [block for block in blocks if isinstance(block.widget, QAbstractButton) and not isinstance(block.widget, Switch)]
     for upper, lower in itertools.permutations(buttons, 2):
         gap = lower.box.top() - upper.box.top() - upper.box.height()
         lefts, rights = abs(upper.left - lower.left), abs(upper.right - lower.right)

@@ -13,6 +13,7 @@
             landing（檔案拖進來時蓋上的）、plate（它中間那句話的底）
     role    文字：title、strong、muted、caption、warn
     kind    按鈕：plain、main、danger、rail、toast
+    quiet   選單：沒有底色，只有字與箭頭
     tabbed  用鍵盤移到這裡，畫外框（focus_outline 設）
 
 使用範例：
@@ -68,6 +69,13 @@ CONTENT_WIDTH = 820
 LIST_WIDTH, LIST_NARROW = 256, 236
 SHEET_WIDTH, SHEET_NARROW = 304, 260
 VIEW_ROOM = 470
+# 視窗到這麼寬，左邊的清單一直都在；再窄就由人決定要不要收起來
+ROOMY = 1260
+# 清單上面那幾排離下一排、離清單多遠
+FILTER_GAP = 6
+# 開關：軌道的寬與高、圓鈕的半徑，字離軌道多遠
+SWITCH_WIDTH, SWITCH_HEIGHT = 36, 20
+SWITCH_KNOB = 7
 # 清單的列高：曲目、聲部、聲部組的標題，與一整頁的清單裡有兩行字的
 PIECE_ROW = 50
 VOICE_ROW = 36
@@ -228,6 +236,9 @@ def stylesheet(c: Colors) -> str:
     QComboBox:hover {{ background: {c.hover}; border-color: {c.hover}; }}
     QComboBox::drop-down {{ border: none; width: {ICON}px; }}
     QComboBox::down-arrow {{ image: none; }}
+    QComboBox[quiet="true"] {{ background: transparent; border-color: transparent; color: {c.muted}; font-size: {SMALL_SIZE}px;
+        padding-left: {INSET - FOCUS_WIDTH}px; }}
+    QComboBox[quiet="true"]:hover {{ background: {c.hover}; border-color: {c.hover}; }}
     QComboBox QAbstractItemView {{ background: {c.base}; color: {c.text}; border: 1px solid {c.button}; outline: none;
         padding: 4px; selection-background-color: {c.selected}; selection-color: {c.on_selected}; }}
     QComboBox QAbstractItemView::item {{ min-height: {inner}px; padding: 0 {INSET - 4}px; }}
