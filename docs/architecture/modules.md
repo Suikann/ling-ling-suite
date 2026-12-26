@@ -71,7 +71,9 @@
 | 在背景做會卡住的事時顯示可取消的等待視窗（例如等瀏覽器登入回來） | `ui/waiting_dialog.py` 的 `run_while_waiting`，背景執行緒同樣由 `BackgroundTask` 管 |
 | 分割、旋轉對話框與比較畫面共用的 UI 輔助 | `ui/widgets.py`：`ThumbnailLoader` 在背景算繪 PDF 頁面（縮圖、比較畫面的頁面），只交出最近一次載入的結果，`close` 等還在算繪的執行緒結束才回傳（比較畫面關閉時，呼叫端接著丟掉的壓縮檔才不會還開著）；`ensure_file_exists` 提示找不到檔案 |
 | 存檔對話框：沒打副檔名時補上，補上後的檔名已有檔案時先確認取代 | `ui/widgets.py` 的 `ask_save_path` |
-| 新視窗讀寫譜庫：曲目、樂器表、譜在這台電腦的位置、匯入 | `services/catalog_core.py` 的 `CatalogCore`，畫面只經它；換掉內容只在它的 `_change`，碰這台電腦上的譜庫資料夾只在 `services/local_catalog.py`（見 [catalog-core.md](catalog-core.md)）。舊畫面仍經上面的 `CatalogService` 那幾列 |
+| 新視窗用的是哪一個譜庫、登入 Google、有哪些譜庫可以用、換一個、開新的 | `services/catalogs.py` 的 `Catalogs`；選了哪一個只由它寫進偏好設定（舊視窗在譜庫設定另外寫同一組鍵）（見 [catalog-core.md](catalog-core.md) 的用哪一個譜庫） |
+| 計時與背景工作（譜庫核心用的） | `services/jobs.py` 的 `Jobs`：核心與它用的服務不自己開執行緒、不直接問時間或睡；畫面要等一件事做完的仍用 `ui/background_task.py` |
+| 新視窗讀寫譜庫：曲目、樂器表、譜在這台電腦的位置、匯入、把 Google 上的抄下來 | `services/catalog_core.py` 的 `CatalogCore`，畫面只經它；換掉內容只在它的 `_change` 與 `_keep_read`，碰這台電腦上的譜庫資料夾只在 `services/local_catalog.py`，碰 Google 只在 `services/catalog_mirror.py`（見 [catalog-core.md](catalog-core.md)）。舊畫面仍經上面的 `CatalogService` 那幾列 |
 | 分譜的一列有沒有譜、一處缺哪些 | `core/catalog_voices.py` 的 `has_file`：登記了 Drive 檔，或記著內容（`md5`，還沒上傳的）；一處缺哪些是 `PlaceParts.lacking` 與 `lacks_score`，曲目總覽與新視窗的清單都照它 |
 | 樂器在總譜上的先後、屬於哪個聲部組、一份編制是國樂團還是西樂團（新視窗） | `core/score_order.py` 的 `placement`、`section_of`、`orchestra_of`；舊畫面用 `core/sections.py` |
 | 找曲目：打的字對不對得上、清單怎麼排、只看缺譜的（新視窗） | `core/piece_search.py` 的 `PieceSearch`：曲目清單用它，挑另一首、演出加曲目也用它；欄位是 `parts.SearchField`，以 `rows.search_in` 接上底下的清單（打字捲到最像的、清掉捲回選到的、Enter 與下鍵）；舊畫面用 `core/catalog_list.py` 的 `listing_matches` |
@@ -99,7 +101,9 @@
 - 共用 fixture：
   - `tests/path_spellings.py`：同一路徑的不同寫法（大小寫、相對路徑、多餘分隔符），測路徑比對
   - `tests/failing_writes.py`：寫到（原子寫入或附加）指定檔案就失敗的 `FailingWrites`，做到第幾步就當掉、把寫到一半的留在磁碟上的 `CrashingWrites`，放到這麼大就滿了的 `FullDisk`，與抄檔時停住的 `SlowCopies`，都是 `FileService`，注入給要測寫入失敗的服務
-  - `tests/catalog_core_case.py`：譜庫核心的 `CoreTestCase`（臨時資料夾裡的譜庫，`open` 再呼叫一次就是關掉再開）與放著合成譜的資料夾 `score_folder`；情況多的、當掉的在 `tests/test_catalog_core.py` 測，主視窗只走完整的一輪
+  - `tests/catalog_core_case.py`：譜庫核心的 `CoreTestCase`（臨時資料夾裡的譜庫，`open` 再呼叫一次就是關掉再開）、接著假 Google 的 `GoogleCoreTestCase`（`computer` 是一台電腦，不同名稱就是另一台）與放著合成譜的資料夾 `score_folder`；情況多的、當掉的在 `tests/test_catalog_core.py`、每一種請求失敗在 `tests/test_catalog_core_google.py` 測，主視窗只走完整的一輪
+  - `tests/manual_jobs.py`：`ManualJobs`，時鐘與背景工作的替身：`step` 做下一件、`finish` 排著的都做完、`advance` 過幾秒
+  - `tests/fake_account.py`：`FakeAccount`，一個譜庫帳號：真的登入服務配替身的權杖端點、安全儲存與瀏覽器，登入之後接的是假 Google
   - `tests/other_instance.py`：以子行程扮演另一個持有單一實例鎖的程式
   - `tests/scaled_window.py`：以子行程打開新的主視窗看一份譜：在指定的螢幕縮放下、或從另一個螢幕移過去之後抓圖（`grab_window`），或一直開著讓測試結束它（`hold_window`）
   - `tests/memory_keyring.py`：記憶體裡的 keyring backend，注入給 `SecureStorage`；可設成沒有安全儲存、被鎖住、寫入或刪除失敗。測試一律注入它，不碰系統的安全儲存

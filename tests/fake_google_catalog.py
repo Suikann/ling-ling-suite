@@ -645,6 +645,8 @@ class _DriveItem:
     parents: List[str]
     revisions: List[Tuple[str, bytes]] = field(default_factory=list)
     trashed: bool = False
+    # 什麼時候改過（RFC 3339）
+    modified: str = "2026-12-01T00:00:00.000Z"
     kept: set = field(default_factory=set)
     # 別人分享給這個帳號的（在「與我共用」裡）
     shared: bool = False
@@ -657,10 +659,12 @@ class _DriveItem:
     def as_file(self) -> DriveFile:
         """以關口回傳的形狀呈現"""
         if self.mime_type.startswith("application/vnd.google-apps."):
-            return DriveFile(self.id, self.name, self.mime_type, tuple(self.parents), trashed=self.trashed)
+            return DriveFile(
+                self.id, self.name, self.mime_type, tuple(self.parents), trashed=self.trashed, modified=self.modified,
+            )
         return DriveFile(
             self.id, self.name, self.mime_type, tuple(self.parents), hashlib.md5(self.content).hexdigest(),
-            self.revisions[-1][0] if self.revisions else "", self.trashed,
+            self.revisions[-1][0] if self.revisions else "", self.trashed, self.modified,
         )
 
 
@@ -694,6 +698,8 @@ class FakeDrive:
         self._trashings = 0
         # 下載時內容壞掉的檔（corrupt_downloads）
         self._corrupt: set = set()
+        # 下載過的檔，依先後；失敗的不記
+        self.downloaded: List[str] = []
         self.page_size = 100
 
     # --- 測試直接操作（不算請求）---
@@ -716,6 +722,10 @@ class FakeDrive:
     def trash(self, file_id: str) -> None:
         """把檔案丟進垃圾桶"""
         self._items[file_id].trashed = True
+
+    def change_at(self, file_id: str, modified: str) -> None:
+        """檔案上次是在什麼時候改的（RFC 3339）"""
+        self._items[file_id].modified = modified
 
     def is_trashed(self, file_id: str) -> bool:
         """檔案是否在垃圾桶裡"""
@@ -775,6 +785,14 @@ class FakeDrive:
     def corrupt_downloads(self, file_id: str) -> None:
         """之後下載這個檔收到的內容跟它的 md5Checksum 不符（扮演傳輸途中壞掉）"""
         self._corrupt.add(file_id)
+
+    def mend_downloads(self) -> None:
+        """之後下載的內容都是好的"""
+        self._corrupt.clear()
+
+    def delete_forever(self, file_id: str) -> None:
+        """人從垃圾桶永久刪掉一個檔，之後找不到"""
+        del self._items[file_id]
 
     def files_named(self, name: str) -> List[DriveFile]:
         """名稱是 name、不在垃圾桶的檔案（不分資料夾）"""
@@ -901,6 +919,7 @@ class FakeDrive:
         def handle():
             """取內容；排定壞掉的檔多接一段"""
             content = self._item(file_id).content
+            self.downloaded.append(file_id)
             return content + b" corrupted" if file_id in self._corrupt else content
         return self._google.request(handle)
 

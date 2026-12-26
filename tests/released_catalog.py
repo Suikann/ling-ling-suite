@@ -2,7 +2,8 @@
 """
 現有版本的泠靈建的譜庫：試算表與 Drive，放進假 Google
 
-內容在 released_catalog.json，由 develop 的 25d72d0（還沒有新視窗的那一版）的程式碼對當時的假 Google 建出來的，不是手寫的：
+內容在 released_catalog.json，由 develop 的 25d72d0（還沒有新視窗的那一版）的程式碼對當時的假 Google 建出來的，不是手寫的（只把
+Drive 的 ID 都改成 released- 開頭，不會跟測試裡新建的撞在一起）：
 三首曲目（花好月圓有兩個版本、缺中阮，望春風，分樂章的四季）、兩場演出，程式用的工作表、給人看的三頁與頁面紀錄都是它寫的。
 之後人在頁上改了還沒有人收：四季的難度、一場的狀態與演出團體、看不懂的時長（標了紅底）、加了一首《將軍令》與一場望春風，
 曲目總覽依曲名排過。
@@ -17,7 +18,7 @@ import os
 from typing import NamedTuple
 
 from core.catalog_pages import PAGES
-from fake_google_catalog import ROOT, FakeGoogle, FakeSheets, _DriveItem, _Linked
+from tests.fake_google_catalog import ROOT, FakeGoogle, FakeSheets, _DriveItem, _Linked
 from services.catalog_ports import NewPage
 
 

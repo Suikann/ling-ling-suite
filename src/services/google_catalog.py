@@ -20,7 +20,8 @@ import itertools
 import json
 import re
 import threading
-from typing import TYPE_CHECKING, Any, Collection, Dict, List, Mapping, Optional, Sequence
+import time
+from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, List, Mapping, Optional, Sequence
 
 from core.catalog_constants import DRIVE_FOLDER_MIME, DRIVE_PDF_MIME
 from core.catalog_errors import CatalogError, CatalogErrorKind, exception_message
@@ -51,7 +52,7 @@ _STATUS_KINDS = {
 }
 # Drive 列出檔案時一頁最多幾筆（API 上限 1000）
 _DRIVE_PAGE_SIZE = 1000
-_DRIVE_ONE_FILE_FIELDS = "id, name, mimeType, parents, md5Checksum, headRevisionId, trashed"
+_DRIVE_ONE_FILE_FIELDS = "id, name, mimeType, parents, md5Checksum, headRevisionId, trashed, modifiedTime"
 # 比這大的檔改用 resumable 上傳（分段送出，斷線時不必整份重送）；一段的大小要是 256 KB 的倍數
 _RESUMABLE_THRESHOLD = 5 * 1024 * 1024
 _RESUMABLE_CHUNK_SIZE = 5 * 1024 * 1024
@@ -73,13 +74,16 @@ _SHEET_FIELDS = (
 )
 
 
-def open_google_catalog(auth: GoogleAuthService, spreadsheet_id: str, root_folder_id: str = "") -> CatalogService:
+def open_google_catalog(
+    auth: GoogleAuthService, spreadsheet_id: str, root_folder_id: str = "", sleep: Callable[[float], None] = time.sleep,
+) -> CatalogService:
     """以登入服務的憑證建立接 Google 的譜庫服務（會續期憑證，要在背景執行緒呼叫）
 
     Args:
         auth: Google 登入服務
         spreadsheet_id: 譜庫目錄的 ID
         root_folder_id: 譜庫根資料夾的 Drive ID（收進新的曲目而還沒有「樂譜」時建在這裡）；不收進的地方省略
+        sleep: 達到用量上限時怎麼等
 
     Returns:
         接上 Google 試算表與 Drive 的譜庫服務
@@ -92,17 +96,18 @@ def open_google_catalog(auth: GoogleAuthService, spreadsheet_id: str, root_folde
         raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_SPREADSHEET_ID_KEY} is empty")
     credentials = _credentials(auth)
     return CatalogService(
-        GoogleSheets(spreadsheet_id, credentials), GoogleDrive(credentials), root_folder_id=root_folder_id,
+        GoogleSheets(spreadsheet_id, credentials), GoogleDrive(credentials), sleep, root_folder_id=root_folder_id,
     )
 
 
-def open_google_drive(auth: GoogleAuthService) -> CatalogService:
+def open_google_drive(auth: GoogleAuthService, sleep: Callable[[float], None] = time.sleep) -> CatalogService:
     """還沒有譜庫目錄時，以登入服務的憑證建立接 Google 的譜庫服務（要在背景執行緒呼叫）
 
     譜庫設定以它瀏覽 Drive 資料夾、找資料夾裡的試算表、建立新的譜庫目錄；讀寫譜庫目錄的方法都丟出找不到。
 
     Args:
         auth: Google 登入服務
+        sleep: 達到用量上限時怎麼等
 
     Returns:
         接上 Google Drive、還沒有連著譜庫目錄的譜庫服務
@@ -111,7 +116,7 @@ def open_google_drive(auth: GoogleAuthService) -> CatalogService:
         CatalogError: 拿不到憑證時，連不上 Google 為斷網，其餘為要重新登入
     """
     credentials = _credentials(auth)
-    return CatalogService(GoogleSheets("", credentials), GoogleDrive(credentials))
+    return CatalogService(GoogleSheets("", credentials), GoogleDrive(credentials), sleep)
 
 
 def _credentials(auth: GoogleAuthService) -> "Credentials":
@@ -453,6 +458,7 @@ def _drive_file(item: dict) -> DriveFile:
         id=item["id"], name=item.get("name", ""), mime_type=item.get("mimeType", ""),
         parents=tuple(item.get("parents", [])), md5=item.get("md5Checksum", ""),
         head_revision=item.get("headRevisionId", ""), trashed=bool(item.get("trashed", False)),
+        modified=item.get("modifiedTime", ""),
     )
 
 

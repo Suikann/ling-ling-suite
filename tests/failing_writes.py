@@ -86,6 +86,11 @@ class FullDisk(FileService):
         self._check_room(len(text.encode()))
         super().write_text_atomic(path, text)
 
+    def write_bytes(self, path, content) -> None:
+        """從 Google 抄下來的，放不下時失敗"""
+        self._check_room(len(content))
+        super().write_bytes(path, content)
+
 
 class SlowCopies(FileService):
     """抄檔時停住的檔案服務，用來在匯入到一半時做別的事"""

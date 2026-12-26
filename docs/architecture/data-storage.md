@@ -2,7 +2,7 @@
 
 使用者資料目錄由 `core/constants.py` 的 `APPDATA_DIR` 決定：Windows 為 `%APPDATA%/LingLingSuite/`，Linux／macOS 為 `$XDG_CONFIG_HOME/LingLingSuite/`（預設 `~/.config/LingLingSuite/`）。測試時由 `tests/conftest.py` 導到臨時目錄。
 
-譜庫在這台電腦上的一整份（約一百首 1 GB）不放使用者資料目錄，放不隨帳號漫遊的本機資料目錄：Windows 為 `%LOCALAPPDATA%/LingLingSuite/`，Linux／macOS 為 `$XDG_DATA_HOME/LingLingSuite/`（預設 `~/.local/share/LingLingSuite/`）。底下只有 `catalogs/`（`LOCAL_CATALOGS_DIR`），一個譜庫一個資料夾，沒登入時用的叫 `local`（`LOCAL_ONLY_CATALOG`）；裡面有什麼、怎麼寫見 [catalog-core.md](catalog-core.md)。刪掉它等於刪掉還沒上傳的譜。
+譜庫在這台電腦上的一整份（約一百首 1 GB）不放使用者資料目錄，放不隨帳號漫遊的本機資料目錄：Windows 為 `%LOCALAPPDATA%/LingLingSuite/`，Linux／macOS 為 `$XDG_DATA_HOME/LingLingSuite/`（預設 `~/.local/share/LingLingSuite/`）。底下只有 `catalogs/`（`LOCAL_CATALOGS_DIR`），一個譜庫一個資料夾：Google 上的以譜庫目錄的 ID 為名，還沒選時用的叫 `local`（`LOCAL_ONLY_CATALOG`）；裡面有什麼、怎麼寫見 [catalog-core.md](catalog-core.md)。刪掉它等於刪掉還沒上傳的譜。
 
 | 項目 | 位置（`<使用者資料目錄>/` 之下） | 說明 |
 |------|------|------|

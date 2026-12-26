@@ -8,7 +8,6 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core.catalog_constants import (
     NUMBERED_SHEETS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADER_NAMES_ZH, SHEET_HEADERS, SHEET_INSTRUMENTS_PAGE,
@@ -19,8 +18,8 @@ from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_page_layout import _ORIGINAL, LAYOUTS_PAGE, page_layout
 from core.catalog_pages import PAGES, LinkedText, Page, PageColumn
 from core.constants import LOCALE_ZH_TW
-from fake_google_catalog import FakeGoogle
-from released_catalog import add_released_catalog
+from tests.fake_google_catalog import FakeGoogle
+from tests.released_catalog import add_released_catalog
 from services.catalog_service import CatalogService
 
 # 曲目總覽換好之後的欄，依看到的順序

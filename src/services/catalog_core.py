@@ -6,9 +6,12 @@
     - 改：每個操作一個方法，回來時已經寫進這台電腦；做不成時丟出例外，譜庫維持原本的樣子
     - 通知：改了之後呼叫 subscribe 的函式，在做這件事的執行緒；畫面自己轉回主執行緒
     - 打開時的事：trouble 是譜庫讀不出來，unfinished 是上次沒匯入完的
+    - Google：給了 remote 的是 Google 上的譜庫，start 之後在背後讀進全部的內容、把譜抄下來（services/catalog_mirror.py）；
+      做到哪裡是 status，變了呼叫 subscribe_status 的函式。點到的那首以 fetch_first 先抄
 
 畫面只透過它讀寫，不碰檔案、試算表與 Drive。每個操作都是一個 plan：看著現在的內容，把改動放進 SheetEdits，
-經 _change 一次套用、一次寫下，所以只會整個做完或整個沒做。可以在背景執行緒呼叫。
+經 _change 一次套用、一次寫下，所以只會整個做完或整個沒做。從 Google 讀到的跟這台電腦改了的合在一起
+（core/catalog_merge.py）。可以在背景執行緒呼叫。
 
 使用範例：
     core = CatalogCore(os.path.join(LOCAL_CATALOGS_DIR, LOCAL_ONLY_CATALOG), FileService(), LOCALE_ZH_TW)
@@ -16,17 +19,28 @@
     piece_id = core.import_piece(draft.chosen())
     piece = core.view.piece(piece_id)
     core.score_path(piece.voices[0].md5)
+
+    core = CatalogCore(folder, FileService(), LOCALE_ZH_TW, Remote(connect, BackgroundJobs()))
+    core.start()
+    core.status.remaining
 """
 import threading
 import uuid
+from dataclasses import replace
 from typing import Callable, Dict, List, Optional, Sequence, TypeVar
 
 from core.catalog_constants import NUMBERED_SHEETS
 from core.catalog_edits import SheetEdits
 from core.catalog_import import PieceImport, add_import
-from core.catalog_trouble import Trouble
+from core.catalog_merge import merged, without_base
+from core.catalog_models import WholeCatalog
+from core.catalog_scores import wanted_scores, with_contents
+from core.catalog_state import CatalogState, Rows, rows_of
+from core.catalog_status import CatalogStatus, StatusKind, Why
+from core.catalog_trouble import Trouble, TroubleKind
 from core.catalog_view import CatalogView
 from core.import_draft import ImportDraft
+from services.catalog_mirror import CatalogMirror, Remote
 from services.catalog_writer import CatalogBatch
 from services.file_service import FileService
 from services.import_reader import read_scores
@@ -44,24 +58,42 @@ def _random_id() -> str:
     return uuid.uuid4().hex[:16]
 
 
+def _listen(listeners: List[Callable[[], None]], listener: Callable[[], None]) -> Callable[[], None]:
+    """把 listener 加進去，交出拿掉它的函式"""
+    listeners.append(listener)
+
+    def stop() -> None:
+        """不再聽"""
+        if listener in listeners:
+            listeners.remove(listener)
+    return stop
+
+
 class CatalogCore:
     """一個譜庫"""
 
-    def __init__(self, folder: str, files: FileService, locale: str):
-        """打開譜庫
+    def __init__(self, folder: str, files: FileService, locale: str, remote: Optional[Remote] = None):
+        """打開這台電腦上的那一份；接 Google 的之後另外呼叫 start
 
         Args:
             folder: 譜庫在這台電腦上的資料夾；還沒有時第一次改動才建
             files: 檔案服務
             locale: 還沒有內容時，新譜庫的欄位語言
+            remote: Google 那一邊；只在這台電腦的譜庫沒有
         """
         self._files = files
         self._store = LocalCatalog(folder, files)
         self._lock = threading.Lock()
         self._listeners: List[Callable[[], None]] = []
+        self._status_listeners: List[Callable[[], None]] = []
         opened = self._store.open(locale)
         self._state = opened.state
+        self._base = opened.base
         self._trouble = opened.trouble
+        self._mirror: Optional[CatalogMirror] = None
+        if remote is not None and not self._read_only:
+            self._mirror = CatalogMirror(self._store, remote, self._take_in, self._take_content, self._tell_status)
+            self._mirror.want(wanted_scores(opened.state))
         self._view = CatalogView(opened.state)
         importing = opened.importing
         self._unfinished = importing.title if importing and not self._view.has(*importing) else ""
@@ -72,6 +104,11 @@ class CatalogCore:
     def view(self) -> CatalogView:
         """現在的譜庫"""
         return self._view
+
+    @property
+    def name(self) -> str:
+        """Google 上的譜庫叫什麼；只在這台電腦的、還沒讀到的是空字串"""
+        return self._state.name
 
     @property
     def trouble(self) -> Optional[Trouble]:
@@ -93,13 +130,54 @@ class CatalogCore:
         Returns:
             不再聽時呼叫的函式；呼叫幾次都可以
         """
-        self._listeners.append(listener)
+        return _listen(self._listeners, listener)
 
-        def stop() -> None:
-            """不再聽"""
-            if listener in self._listeners:
-                self._listeners.remove(listener)
-        return stop
+    # --- 跟 Google 上的那一份 ---
+
+    @property
+    def status(self) -> CatalogStatus:
+        """讀到哪裡、還有幾份譜沒抄下來、出了什麼事；只在這台電腦的譜庫一律是沒登入"""
+        if self._mirror is not None:
+            return self._mirror.status
+        if self._read_only:
+            newer = self._trouble.kind is TroubleKind.NEWER
+            return CatalogStatus(StatusKind.UNREADABLE, why=Why.NEWER if newer else Why.NOT_STORED)
+        return CatalogStatus(StatusKind.SIGNED_OUT)
+
+    def subscribe_status(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """status 變了之後呼叫 listener，在哪個執行緒不一定；每抄好一份譜都會呼叫
+
+        Returns:
+            不再聽時呼叫的函式；呼叫幾次都可以
+        """
+        return _listen(self._status_listeners, listener)
+
+    def start(self) -> None:
+        """在背後讀進 Google 上的全部內容，把還沒有的譜抄下來；重新登入之後、人要再試一次時也是它"""
+        if self._mirror is not None:
+            self._mirror.start()
+
+    def fetch_first(self, piece_id: str) -> None:
+        """這一首的譜先抄"""
+        if self._mirror is not None:
+            self._mirror.fetch_first(piece_id)
+
+    def stop(self) -> None:
+        """停下來，不再碰 Google；正在做的那幾件做完就停，要接著做時再呼叫 start"""
+        if self._mirror is not None:
+            self._mirror.stop()
+
+    def call_it(self, name: str) -> None:
+        """記下這個譜庫在 Google 上叫什麼；寫不進這台電腦也沒關係，讀到內容時再記一次"""
+        with self._lock:
+            state = replace(self._state, name=name)
+            if self._read_only or state == self._state:
+                return
+            self._state = state
+            try:
+                self._store.save(state)
+            except OSError:
+                pass
 
     # --- 匯入 ---
 
@@ -146,9 +224,14 @@ class CatalogCore:
 
     # --- 改 ---
 
+    @property
+    def _read_only(self) -> bool:
+        """這次不能改"""
+        return self._trouble is not None and self._trouble.read_only
+
     def _check_writable(self) -> None:
         """不能改時丟出 CatalogReadOnly"""
-        if self._trouble is not None and self._trouble.read_only:
+        if self._read_only:
             raise CatalogReadOnly(self._trouble.path)
 
     def _change(self, plan: Callable[[SheetEdits], T]) -> T:
@@ -170,9 +253,58 @@ class CatalogCore:
             view = CatalogView(state)
             self._store.save(state)
             self._state, self._view = state, view
+        self._tell()
+        return result
+
+    def _tell(self) -> None:
+        """內容換了：要抄的譜跟著換，並通知"""
+        if self._mirror is not None:
+            self._mirror.want(wanted_scores(self._state))
         for listener in list(self._listeners):
             listener()
-        return result
+
+    def _tell_status(self) -> None:
+        """status 變了"""
+        for listener in list(self._status_listeners):
+            listener()
+
+    # --- 從 Google 讀到的 ---
+
+    def _take_in(self, whole: WholeCatalog) -> None:
+        """讀到了 Google 上的全部內容：跟這台電腦改了的合在一起，寫下並通知
+
+        Raises:
+            OSError: 寫不進這台電腦，維持原本的樣子
+        """
+        remote = with_contents(rows_of(whole.tables), {file_id: file.md5 for file_id, file in whole.files.items()})
+        with self._lock:
+            base = self._base if self._base is not None else without_base(self._state.rows, remote)
+            both = merged(base, self._state.rows, remote)
+            state = replace(self._state, locale=whole.locale, rows=both.rows, name=self._state.name or whole.name)
+            changed = self._keep_read(state, both.base)
+        if changed:
+            self._tell()
+
+    def _take_content(self, file_id: str, md5: str) -> None:
+        """Drive 上的檔換了內容，新的已經抄下來：分譜記的內容跟著換，算 Google 那邊的改動"""
+        with self._lock:
+            contents = {file_id: md5}
+            state = replace(self._state, rows=with_contents(self._state.rows, contents))
+            changed = self._keep_read(state, with_contents(self._base or CatalogState.empty(state.locale).rows, contents))
+        if changed:
+            self._tell()
+
+    def _keep_read(self, state: CatalogState, base: Rows) -> bool:
+        """寫下讀到 Google 上的內容之後的樣子，_lock 拿著時呼叫；跟原本一樣時不寫
+
+        Returns:
+            有沒有變
+        """
+        if state == self._state and base == self._base:
+            return False
+        view = CatalogView(state)
+        self._state, self._base, self._view = self._store.save_read(state, base), base, view
+        return True
 
     def _discard_unused(self, scores: Sequence[str]) -> None:
         """刪掉沒有用到的譜檔

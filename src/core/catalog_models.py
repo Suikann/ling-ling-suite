@@ -284,6 +284,7 @@ class DriveFile:
         md5: 內容的 MD5（md5Checksum）；資料夾與 Google 文件為空字串
         head_revision: 目前內容的版本 ID（headRevisionId）；資料夾與 Google 文件為空字串
         trashed: 是否在垃圾桶裡
+        modified: 什麼時候改過（modifiedTime，RFC 3339 的 UTC 時間）
     """
     id: str
     name: str
@@ -292,6 +293,43 @@ class DriveFile:
     md5: str = ""
     head_revision: str = ""
     trashed: bool = False
+    modified: str = ""
+
+
+@dataclass(frozen=True)
+class FoundCatalog:
+    """Google 上找到的一個譜庫
+
+    Attributes:
+        spreadsheet_id: 譜庫目錄的 Drive ID
+        root_folder_id: 譜庫根資料夾的 Drive ID；看不到上一層時為空字串
+        name: 根資料夾的名稱；譜庫目錄直接放在我的雲端硬碟時是它自己的名稱
+        pieces: 有幾首曲目
+        modified: 譜庫目錄什麼時候改過（DriveFile.modified）
+    """
+    spreadsheet_id: str
+    root_folder_id: str
+    name: str
+    pieces: int = 0
+    modified: str = ""
+
+
+@dataclass(frozen=True)
+class WholeCatalog:
+    """一次讀出來的整個譜庫
+
+    Attributes:
+        locale: 譜庫目錄的欄位語言
+        tables: 工作表（NUMBERED_SHEETS）→ 全部的列，含標題列；還沒有的是空的
+        files: 分譜登記的 Drive 檔 → 它現在的樣子；已經不在 Drive 上、或這個帳號看不到的不在裡面
+        name: 譜庫叫什麼：根資料夾的名稱；沒有設定根資料夾時為空字串
+        tidied: 打開時的整理都做完了；False 時人剛加的列可能還沒有編號、不在裡面，或資料夾還沒建好，過一會兒再讀一次就有
+    """
+    locale: str
+    tables: Dict[str, List[List[str]]]
+    files: Dict[str, DriveFile]
+    name: str = ""
+    tidied: bool = True
 
 
 @dataclass(frozen=True)

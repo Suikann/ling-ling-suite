@@ -20,6 +20,7 @@ from typing import Any, Collection, Dict, Iterable, List, Mapping, Sequence, Set
 
 from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS, SHEET_PARTS
 from core.catalog_headers import header_row
+from core.catalog_numbering import is_numbered
 from core.catalog_rows import read_records
 
 # 工作表 → 編號 → 欄位鍵 → 文字
@@ -27,7 +28,7 @@ Rows = Mapping[str, Mapping[str, Mapping[str, str]]]
 
 # 存成檔案的格式。多一欄、一張工作表或一個鍵時不必改：舊版不認得就不打開（_check_known）；原本就有的東西改了意思才加一
 FORMAT = 1
-_FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY = "format", "locale", "rows"
+_FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY = "format", "locale", "rows", "name", "base"
 
 
 class NewerCatalog(Exception):
@@ -41,9 +42,13 @@ class CatalogState:
     Attributes:
         locale: 欄位語言：給人看的頁、資料夾名稱照它，不隨介面語言變
         rows: 每張工作表的列；NUMBERED_SHEETS 每一張都有，每一列每一欄都有
+        name: Google 上的譜庫叫什麼；只在這台電腦的、還不知道的是空字串
+        base: 上次讀到的 Google 上的內容存在哪個檔（services/local_catalog.py）；還沒讀過時是空字串
     """
     locale: str
     rows: Rows
+    name: str = ""
+    base: str = ""
 
     @classmethod
     def empty(cls, locale: str) -> "CatalogState":
@@ -61,19 +66,29 @@ class CatalogState:
 
     def with_tables(self, tables: Mapping[str, Sequence[Sequence[str]]]) -> "CatalogState":
         """列換成 tables、其他照舊的另一份；給的是 NUMBERED_SHEETS 每一張的全部（含標題列）"""
-        return replace(self, rows={
-            sheet: {record["id"]: record for record in read_records(tables[sheet], sheet)} for sheet in NUMBERED_SHEETS
-        })
+        return replace(self, rows=rows_of(tables))
 
     def scores(self) -> Set[str]:
         """用到的譜檔（內容的 MD5）；不在裡面的才能刪"""
         return {row["md5"] for row in self.rows[SHEET_PARTS].values()} - {""}
 
 
+def rows_of(tables: Mapping[str, Sequence[Sequence[str]]]) -> Rows:
+    """工作表的列（含標題列）換成內容的形狀；還沒有自己編號的列不算，補好編號之後才有
+
+    Args:
+        tables: NUMBERED_SHEETS 每一張的全部
+    """
+    return {
+        sheet: {record["id"]: record for record in read_records(tables[sheet], sheet) if is_numbered(record["id"])}
+        for sheet in NUMBERED_SHEETS
+    }
+
+
 def packed(state: CatalogState) -> Dict[str, Any]:
     """換成可以存成 JSON 的樣子；空白的欄不寫，檔案小很多"""
     return {
-        _FORMAT_KEY: FORMAT, _LOCALE_KEY: state.locale,
+        _FORMAT_KEY: FORMAT, _LOCALE_KEY: state.locale, _NAME_KEY: state.name, _BASE_KEY: state.base,
         _ROWS_KEY: {
             sheet: {row_id: {key: value for key, value in row.items() if value} for row_id, row in rows.items()}
             for sheet, rows in state.rows.items()
@@ -92,12 +107,14 @@ def unpacked(data: Any) -> CatalogState:
         raise ValueError("not a catalog")
     if data[_FORMAT_KEY] > FORMAT:
         raise NewerCatalog(f"format {data[_FORMAT_KEY]}")
-    _check_known(data, (_FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY))
+    _check_known(data, (_FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY))
     locale, stored = data.get(_LOCALE_KEY), data.get(_ROWS_KEY)
-    if not isinstance(locale, str) or not isinstance(stored, dict):
+    name, base = data.get(_NAME_KEY, ""), data.get(_BASE_KEY, "")
+    if not all(isinstance(text, str) for text in (locale, name, base)) or not isinstance(stored, dict):
         raise ValueError("no rows")
     _check_known(stored, NUMBERED_SHEETS)
-    return CatalogState(locale, {sheet: _unpacked_rows(sheet, stored.get(sheet, {})) for sheet in NUMBERED_SHEETS})
+    rows = {sheet: _unpacked_rows(sheet, stored.get(sheet, {})) for sheet in NUMBERED_SHEETS}
+    return CatalogState(locale, rows, name, base)
 
 
 def _unpacked_rows(sheet: str, stored: Any) -> Dict[str, Dict[str, str]]:

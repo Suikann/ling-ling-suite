@@ -3,10 +3,11 @@
 一個譜庫在這台電腦上的資料夾：內容（catalog.json）與譜檔
 
     catalog.json            整份內容（core/catalog_state.py），先寫暫名再換上去
+    base-<n>.json           上次讀到的 Google 上的內容，catalog.json 的 base 指到現在用的那一個；沒接 Google 的沒有
     files/<前兩碼>/<md5>.pdf  譜檔，檔名就是內容的 MD5；寫好就不再改，換一份譜是換一個檔名
     incoming/               抄到一半的，與正在匯入哪一首（importing.json）；打開譜庫時清掉
 
-譜檔先放好，才寫提到它的 catalog.json：中途當掉時多出來的只是沒有人提到的譜檔，不會有提到了卻不在的。
+譜檔與 base 先放好，才寫提到它的 catalog.json：中途當掉時多出來的只是沒有人提到的檔，不會有提到了卻不在的。
 
 只有 services/catalog_core.py 使用。
 
@@ -19,10 +20,10 @@
 import json
 import os
 import uuid
-from dataclasses import dataclass
-from typing import Iterator, NamedTuple, Optional, Tuple
+from dataclasses import dataclass, replace
+from typing import Iterator, NamedTuple, Optional, Set, Tuple
 
-from core.catalog_state import CatalogState, NewerCatalog, packed, unpacked
+from core.catalog_state import CatalogState, NewerCatalog, Rows, packed, unpacked
 from core.catalog_trouble import Trouble, TroubleKind
 from core.constants import PDF_EXTENSION
 from core.filename import numbered
@@ -34,6 +35,7 @@ _SET_ASIDE = "catalog-unreadable.json"
 _FILES = "files"
 _INCOMING = "incoming"
 _IMPORTING = "importing.json"
+_BASE_PREFIX, _BASE_SUFFIX = "base-", ".json"
 
 
 class Importing(NamedTuple):
@@ -56,10 +58,12 @@ class OpenedLocal:
         state: 內容
         trouble: 出了什麼事；沒事時為 None
         importing: 上次關掉或當掉時正在匯入的；沒有時為 None
+        base: 上次讀到的 Google 上的內容；還沒讀過，或那個檔讀不出來時為 None
     """
     state: CatalogState
     trouble: Optional[Trouble] = None
     importing: Optional[Importing] = None
+    base: Optional[Rows] = None
 
 
 class LocalCatalog:
@@ -72,6 +76,7 @@ class LocalCatalog:
             files: 檔案服務
         """
         self._files = files
+        self._folder = folder
         self._content = os.path.join(folder, _CONTENT)
         self._scores = os.path.join(folder, _FILES)
         self._incoming = os.path.join(folder, _INCOMING)
@@ -89,7 +94,8 @@ class LocalCatalog:
         importing = self._read_importing()
         self._files.discard_directory(self._incoming)
         self._files.remove_atomic_residue(self._content)
-        return OpenedLocal(state, trouble, importing)
+        self._remove_old_bases(state.base)
+        return OpenedLocal(state, trouble, importing, self._read_base(state.base))
 
     def save(self, state: CatalogState) -> None:
         """寫下整份內容：磁碟上只會是完整的舊版或新版
@@ -98,6 +104,28 @@ class LocalCatalog:
             OSError: 寫不進去，原本的還在
         """
         self._files.write_text_atomic(self._content, json.dumps(packed(state), ensure_ascii=False, separators=(",", ":")))
+
+    def save_read(self, state: CatalogState, base: Rows) -> CatalogState:
+        """寫下讀到 Google 上的內容之後的樣子：先寫新的 base，再寫指到它的 catalog.json，最後才刪舊的
+
+        Args:
+            state: 這台電腦接下來的內容
+            base: 上次讀到的 Google 上的內容
+
+        Returns:
+            寫下的內容，base 指到剛寫的那個檔
+
+        Raises:
+            OSError: 寫不進去，原本的還在
+        """
+        saved = replace(state, base=f"{_BASE_PREFIX}{_base_number(state.base) + 1}{_BASE_SUFFIX}")
+        content = packed(CatalogState(state.locale, base))
+        self._files.write_text_atomic(
+            os.path.join(self._folder, saved.base), json.dumps(content, ensure_ascii=False, separators=(",", ":")),
+        )
+        self.save(saved)
+        self._remove_old_bases(saved.base)
+        return saved
 
     def begin_import(self, importing: Importing) -> None:
         """記下開始匯入哪一首；匯入完（end_import）之前關掉或當掉，下次打開時交出來
@@ -136,6 +164,31 @@ class LocalCatalog:
             if self._files.file_exists(temporary):
                 self._files.remove_file(temporary)
         return Kept(md5, is_new)
+
+    def put(self, md5: str, content: bytes) -> None:
+        """放好從 Google 抄下來、核對過的一份譜；已經有時不再放
+
+        Raises:
+            OSError: 寫不進去
+        """
+        if self.score_path(md5):
+            return
+        temporary = os.path.join(self._incoming, uuid.uuid4().hex)
+        try:
+            self._files.write_bytes(temporary, content)
+            self._files.put_in_place(temporary, self._place_of(md5))
+        finally:
+            if self._files.file_exists(temporary):
+                self._files.remove_file(temporary)
+
+    def stored_scores(self) -> Set[str]:
+        """這台電腦上有哪些譜檔（內容的 MD5）；還沒有放譜檔的資料夾，或讀不到時當成沒有"""
+        try:
+            paths = self._files.walk_files(self._scores)
+        except OSError:
+            return set()
+        names = (os.path.splitext(os.path.basename(path)) for path in paths)
+        return {md5 for md5, extension in names if extension == PDF_EXTENSION}
 
     def discard(self, md5: str) -> None:
         """刪掉一份譜檔；沒有任何地方用到它時才能呼叫，刪不掉就留著"""
@@ -176,6 +229,24 @@ class LocalCatalog:
         except ValueError as e:
             return empty, self._set_aside(str(e))
 
+    def _read_base(self, name: str) -> Optional[Rows]:
+        """上次讀到的 Google 上的內容；沒有記在哪個檔，或讀不出來時為 None"""
+        if not name:
+            return None
+        try:
+            return unpacked(self._files.read_json(os.path.join(self._folder, name))).rows
+        except (OSError, ValueError, NewerCatalog):
+            return None
+
+    def _remove_old_bases(self, kept: str) -> None:
+        """刪掉沒有人指到的 base，連同寫到一半的；刪不掉就留著，下次再刪"""
+        try:
+            for path in self._files.list_entries(self._folder):
+                if os.path.basename(path).startswith(_BASE_PREFIX) and os.path.basename(path) != kept:
+                    self._files.remove_file(path)
+        except OSError:
+            pass
+
     def _read_importing(self) -> Optional[Importing]:
         """上次正在匯入哪一首；沒有，或記的讀不懂時為 None"""
         try:
@@ -201,3 +272,9 @@ class LocalCatalog:
             count += 1
             name = numbered(first, count)
             yield name
+
+
+def _base_number(name: str) -> int:
+    """base-<n>.json 的 n；還沒有時是 0"""
+    digits = name[len(_BASE_PREFIX):-len(_BASE_SUFFIX)]
+    return int(digits) if digits.isdigit() else 0

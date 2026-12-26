@@ -105,9 +105,8 @@ from core.voice_suggestions import ranked_by_usage
 from core.catalog_numbering import is_numbered, require_numbered
 from core.catalog_models import (
     CatalogOverview, CatalogPlace, Composer, DepositLogEntry, DriveFile, DriveRevision, Duration, Edition, EditionFields,
-    EditionFiles,
-    EditionPage, FolderContents, FolderPdf, InstrumentationLogEntry, LinkTargets, ListedVoice, Movement,
-    OpenedCatalog, Part, Performance, Piece, PieceDetail, PieceListing, Registration, SectionMapEntry,
+    EditionFiles, EditionPage, FolderContents, FolderPdf, FoundCatalog, InstrumentationLogEntry, LinkTargets, ListedVoice,
+    Movement, OpenedCatalog, Part, Performance, Piece, PieceDetail, PieceListing, Registration, SectionMapEntry, WholeCatalog,
     active_edition, is_true,
 )
 from core.catalog_revert import RevertRow, revert_rows
@@ -549,6 +548,27 @@ class PendingCatalog:
         # 「樂譜」「雜項」預先要到的 ID，與已經建好的
         self._folder_ids: List[str] = []
         self._made: Set[str] = set()
+        # 試算表不能以預先要到的 ID 建：先取這個不會重複的名稱，回應沒收到時找得回已經建好的那份，放好之後才改成 name
+        self._draft_name = f"{name} {uuid.uuid4().hex}"
+        self._asked = False
+
+
+class PendingLibrary:
+    """要開的一個新譜庫：我的雲端硬碟裡的根資料夾，與裡面的譜庫目錄
+
+    開到一半失敗時把同一個再交給 CatalogService.create_library，已經建好的不再建第二份。
+    """
+
+    def __init__(self, name: str, locale: str):
+        """
+        Args:
+            name: 譜庫的名稱，就是根資料夾的名稱
+            locale: 譜庫目錄的欄位語言，也是「樂譜」「雜項」與譜庫目錄的名稱的語言
+        """
+        self.name = name
+        self.locale = locale
+        self._root_id = ""
+        self._catalog: Optional[PendingCatalog] = None
 
 
 class PendingEdition:
@@ -937,6 +957,79 @@ class CatalogService:
         )
         self._follow_take_in(written, written.report)
         return written.report
+
+    # --- 整個讀進這台電腦 ---
+
+    def read_whole(self) -> WholeCatalog:
+        """打開譜庫（open_with：整理、收進人改的、補上缺的欄與頁），讀出全部的內容與每份登記的譜現在的 MD5
+
+        寫不進去時照樣讀。譜的 MD5 以 Drive 的為準：舊版泠靈換檔時不改分譜工作表的那一欄，人也可能直接在 Drive 換掉檔案。
+        請求數不隨曲目數增加：Drive 列出全部的 PDF（逐頁），不在裡面的（在垃圾桶裡或已經沒有）才各問一次。
+
+        Raises:
+            CatalogError: 讀不到；更新版的泠靈改過的譜庫為 NEWER，什麼都不寫
+        """
+        opened = self.open_with(lambda: self._club_settings_with(optional=NUMBERED_SHEETS))
+        if opened.error is not None and opened.error.kind is CatalogErrorKind.NEWER:
+            raise opened.error
+        _, tables, locale = opened.value
+        whole = dict(zip(NUMBERED_SHEETS, tables))
+        registered = {part.drive_file_id.strip() for part in read_models(whole[SHEET_PARTS], SHEET_PARTS, Part)} - {""}
+        pdfs = self._list_files(f"mimeType = {drive_literal(DRIVE_PDF_MIME)} and trashed = false") if registered else []
+        files = {pdf.id: pdf for pdf in pdfs if pdf.id in registered}
+        for file_id in registered - set(files):
+            file = self._visible_file(file_id)
+            if file is not None:
+                files[file_id] = file
+        root = self._visible_file(self._root_folder_id) if self._root_folder_id else None
+        return WholeCatalog(locale, whole, files, root.name if root else "", opened.error is None and opened.folder_error is None)
+
+    def _visible_file(self, file_id: str) -> Optional[DriveFile]:
+        """同 drive_file，這個帳號看不到的也是 None"""
+        try:
+            return self.drive_file(file_id)
+        except CatalogError as error:
+            if error.kind is CatalogErrorKind.NO_PERMISSION:
+                return None
+            raise
+
+    def find_catalogs(self, report: Callable[[FoundCatalog], None], should_stop: Callable[[], bool] = lambda: False) -> None:
+        """找出這個帳號看得到的譜庫，最近改過的先：每份試算表看有沒有譜庫目錄該有的工作表，是的才數有幾首
+
+        Args:
+            report: 找到一個就呼叫
+            should_stop: 每看一份之前問一次，不必再找時為 True
+
+        Raises:
+            CatalogError: 讀不到；看不到的那幾份略過
+        """
+        my_drive = self.my_drive().id
+        sheets = self._list_files(f"mimeType = {drive_literal(DRIVE_SPREADSHEET_MIME)} and trashed = false")
+        names: Dict[str, str] = {}
+        for sheet in sorted(sheets, key=lambda sheet: sheet.modified, reverse=True):
+            if should_stop():
+                return
+            pieces = self._count_pieces(sheet.id)
+            if pieces is None:
+                continue
+            parent = sheet.parents[0] if sheet.parents else ""
+            if parent and parent != my_drive and parent not in names:
+                folder = self._visible_file(parent)
+                names[parent] = folder.name if folder else ""
+            report(FoundCatalog(sheet.id, parent, names.get(parent) or sheet.name, pieces, sheet.modified))
+
+    def _count_pieces(self, spreadsheet_id: str) -> Optional[int]:
+        """一份試算表裡有幾首曲目；不是譜庫目錄，或看不到時為 None"""
+        sheets = self._sheets.opened(spreadsheet_id)
+        try:
+            if not set(CORE_SOURCES) <= set(self._call(sheets.sheet_titles)):
+                return None
+            ids = self._call(lambda: sheets.read_ranges([sheet_range(SHEET_PIECES, IDS)]))[0]
+        except CatalogError as error:
+            if error.kind in (CatalogErrorKind.NOT_FOUND, CatalogErrorKind.NO_PERMISSION):
+                return None
+            raise
+        return sum(1 for row in ids[1:] if row and row[0].strip())
 
     # --- 讀取 ---
 
@@ -2155,12 +2248,29 @@ class CatalogService:
                 renamed = True
         return renamed
 
+    def create_library(self, pending: PendingLibrary) -> FoundCatalog:
+        """在我的雲端硬碟開一個新的譜庫：以譜庫名稱取名的根資料夾，裡面是「樂譜」「雜項」與譜庫目錄
+
+        Args:
+            pending: 要開的譜庫；上一次失敗時傳入同一個
+
+        Raises:
+            CatalogError: 建不起來；以同一個 pending 再呼叫一次即可補齊
+        """
+        if pending._catalog is None:
+            pending._root_id = pending._root_id or self.drive_ids(1)[0]
+            root = self.create_folder(pending.name, DRIVE_ROOT_ALIAS, pending._root_id)
+            name = t_in(pending.locale, "catalog.settings.default_catalog_name")
+            pending._catalog = PendingCatalog(name, root.id, pending.locale)
+        spreadsheet_id = self.create_catalog(pending._catalog)
+        return FoundCatalog(spreadsheet_id, pending._root_id, pending.name)
+
     def create_catalog(self, pending: PendingCatalog) -> str:
         """在譜庫資料夾建出根目錄的三樣：「樂譜」「雜項」兩個資料夾，與新的譜庫目錄（每張工作表有 pending.locale 語言的
         標題列並凍結，社團設定記著兩個資料夾的 ID）
 
-        先建資料夾再建試算表，接著補上給人看的頁（排在最前面）、隱藏程式用的工作表，最後把試算表搬進譜庫資料夾。每樣建好就記在
-        pending：中途失敗時以同一個 pending 再呼叫一次只補缺的，不再建第二份。
+        先建資料夾再建試算表，搬進譜庫資料夾並取好名稱，最後補上給人看的頁（排在最前面）、隱藏程式用的工作表。每樣建好就記在
+        pending：中途失敗時以同一個 pending 再呼叫一次只補缺的，不再建第二份；建試算表的回應沒收到時先找是不是已經建好了。
 
         Args:
             pending: 要建立的譜庫目錄；上一次失敗時傳入同一個
@@ -2185,11 +2295,16 @@ class CatalogService:
                 if sheet not in (SHEET_PAGE_RECORD, SHEET_MENU)
             }
             sheets[SHEET_CLUB_SETTINGS] += [[key, file_id] for key, file_id in folders]
-            pending.spreadsheet_id = self._call(lambda: self._sheets.create_spreadsheet(pending.name, sheets))
+            query = f"name = {drive_literal(pending._draft_name)} and trashed = false"
+            made = self._list_files(query) if pending._asked else []
+            pending._asked = True
+            pending.spreadsheet_id = made[0].id if made else self._call(
+                lambda: self._sheets.create_spreadsheet(pending._draft_name, sheets),
+            )
+        self.place_file(self._call(lambda: self._drive.get_file(pending.spreadsheet_id)), pending.name, pending.folder_id)
         # 給人看的頁跟既有的譜庫走同一個補上的步驟：已經補好的不再補，重送不會有第二頁
         writer = self._writer_of(self._sheets.opened(pending.spreadsheet_id))
         writer.write(lambda batch: None, dict.fromkeys(CORE_SOURCES, WHOLE), open_pages=True)
-        self.move_file(self._call(lambda: self._drive.get_file(pending.spreadsheet_id)), pending.folder_id)
         return pending.spreadsheet_id
 
     def header_locale(self) -> Optional[str]:

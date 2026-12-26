@@ -567,14 +567,13 @@ class TestCreateCatalog(unittest.TestCase):
 
     def test_creating_again_after_a_failed_move_reuses_the_created_spreadsheet(self):
         pending = PendingCatalog("譜庫目錄", self.folder, LOCALE_ZH_TW)
-        # 第 1 次請求要資料夾的 ID、第 2、3 次建「樂譜」「雜項」、第 4 次建試算表、第 5 到 7 次補上曲目總覽
-        # （列出工作表名稱、讀、寫），第 8 次取試算表的中繼資料、第 9 次搬進資料夾
-        self.google.fail_at(9, CatalogErrorKind.OFFLINE)
+        # 第 1 次請求要資料夾的 ID、第 2、3 次建「樂譜」「雜項」、第 4 次建試算表、第 5 次取試算表的中繼資料、第 6 次搬進
+        # 資料夾並取好名稱，第 7 到 9 次補上給人看的頁（列出工作表名稱、讀、寫）
+        self.google.fail_at(6, CatalogErrorKind.OFFLINE)
         with self.assertRaises(CatalogError):
             self.catalog.create_catalog(pending)
-        writes = len(self.google.sheets.writes)
         spreadsheet_id = self.catalog.create_catalog(pending)
-        self.assertEqual(len(self.google.sheets.writes), writes)
+        self.assertEqual(self.google.requests, 6 + 5)
         everywhere = self.catalog.spreadsheets_in(ROOT) + self.catalog.spreadsheets_in(self.folder)
         self.assertEqual([f.id for f in everywhere], [spreadsheet_id])
         self.assertEqual(self.google.drive.file(spreadsheet_id).parents, (self.folder,))

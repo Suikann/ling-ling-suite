@@ -18,10 +18,16 @@ from typing import Optional
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from core.catalog_status import CatalogStatus, StatusKind
 from core.catalog_view import PieceView
 from core.constants import LOCALE_ZH_TW
 from services.catalog_core import CatalogCore
+from services.catalog_mirror import Remote
+from services.catalog_service import CatalogService
 from services.file_service import FileService
+from tests.fake_google_catalog import FakeGoogle
+from tests.manual_jobs import ManualJobs
+from tests.released_catalog import add_released_catalog
 from tests.synthetic_pdfs import numbered_pdf
 
 
@@ -90,8 +96,56 @@ class CoreTestCase(unittest.TestCase):
         return found
 
     def content(self, core: CatalogCore, row) -> Optional[bytes]:
-        """樂器表一列的譜在這台電腦上的內容；缺譜時為 None"""
-        if row.missing:
+        """樂器表一列的譜在這台電腦上的內容；缺譜，或還沒有樂器表的曲目沒有總譜時為 None"""
+        if row.missing or not row.md5:
             return None
         with open(core.score_path(row.md5), "rb") as f:
             return f.read()
+
+
+class GoogleCoreTestCase(CoreTestCase):
+    """接著假 Google 的譜庫：上面是現有版本的泠靈建的那一份（tests/released_catalog.py），背景工作由測試一步一步做"""
+
+    def setUp(self):
+        super().setUp()
+        self.google = FakeGoogle()
+        self.released = add_released_catalog(self.google)
+        self.sheets = self.google.spreadsheets[self.released.spreadsheet]
+        self.jobs = ManualJobs()
+
+    def connect(self) -> CatalogService:
+        """這台電腦接上那個譜庫；一個背景工作一個"""
+        return CatalogService(
+            self.sheets, self.google.drive, sleep=self.jobs.sleep, root_folder_id=self.released.root,
+        )
+
+    def computer(self, name: str = "這台", files: Optional[FileService] = None) -> CatalogCore:
+        """一台電腦打開那個譜庫，還沒開始讀；同一台再呼叫一次就是關掉再開
+
+        Args:
+            name: 哪一台
+            files: 檔案服務；要模擬寫不進去時給替身
+        """
+        folder = os.path.join(self.temporary, name, "catalogs", "google")
+        return CatalogCore(folder, files or FileService(), LOCALE_ZH_TW, Remote(self.connect, self.jobs))
+
+    def everything(self, core: CatalogCore) -> dict:
+        """每一首每一份譜在這台電腦上的內容：（曲名，版本以外看得到的聲部）→ 內容；缺譜的不列，還沒抄下來的是 None"""
+        found = {}
+        for entry in core.view.pieces:
+            piece = core.view.piece(entry.id)
+            for row in (piece.score, *piece.voices):
+                if row.md5:
+                    found[(piece.title, row.name)] = self.content(core, row) if core.score_path(row.md5) else None
+        return found
+
+    def until(self, core: CatalogCore, kind: StatusKind) -> CatalogStatus:
+        """一直做到 status 是 kind 為止，做不到就失敗"""
+        for _step in range(200):
+            if core.status.kind is kind:
+                return core.status
+            if self.jobs.busy:
+                self.jobs.step()
+            else:
+                self.jobs.advance(1)
+        self.fail(f"一直是 {core.status}")

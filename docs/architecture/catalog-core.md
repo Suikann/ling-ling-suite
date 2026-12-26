@@ -1,6 +1,6 @@
 # Catalog Core
 
-譜庫核心是新視窗（規格 #155）讀寫譜庫的唯一入口，沒有畫面：`services/catalog_core.py` 的 `CatalogCore`。每台電腦留一整份譜庫（[ADR 0009](../adr/0009-local-mirror-then-background-sync.md)），改動先寫進這台電腦。目前只存在這台電腦，還不接 Google。
+譜庫核心是新視窗（規格 #155）讀寫譜庫的唯一入口，沒有畫面：`services/catalog_core.py` 的 `CatalogCore`。每台電腦留一整份譜庫（[ADR 0009](../adr/0009-local-mirror-then-background-sync.md)），改動先寫進這台電腦。Google 上的譜庫會整份讀進來、把譜抄下來；這台電腦改的還不會送出去。
 
 舊畫面不經過它：它們仍以專案檔加 `CatalogService` 直接讀寫 Google（見 [project.md](project.md)）。
 
@@ -8,7 +8,9 @@
 
 | 要做的事 | 入口 |
 |---|---|
-| 打開 | `CatalogCore(folder, files, locale)`；啟動時由 `main.launch` 建一個，交給主視窗 |
+| 用的是哪一個、登入、換一個、開新的 | `services/catalogs.py` 的 `Catalogs`；啟動時由 `main.launch` 建一個，交給主視窗。`core` 是現在用的那一個，換了之後是另一個 |
+| 打開 | `CatalogCore(folder, files, locale, remote)`，由 `Catalogs` 建；`remote` 是 Google 那一邊，只在這台電腦的沒有 |
+| 從 Google 讀進來 | `start()`；做到哪裡是 `status`（`core/catalog_status.py`），變了以 `subscribe_status` 通知。`fetch_first(piece_id)` 讓那一首的譜先抄 |
 | 讀 | `view`：某一刻的 `CatalogView`（`core/catalog_view.py`），交出來就不會變，改了之後是另一份。`view.pieces` 是清單（連同每首的樂章），`view.piece(id, movement_id)` 是打開的一首或它的一個樂章 |
 | 一份譜在這台電腦的哪裡 | `score_path(md5)`；不在這台電腦上時為空字串。只能讀 |
 | 改 | 每個操作一個方法，回來時已經寫進這台電腦。做不成就丟出例外，譜庫維持原本的樣子 |
@@ -22,13 +24,14 @@
 
 `core/catalog_state.py` 的 `CatalogState`：工作表 → 編號 → 欄位鍵 → 文字，就是譜庫目錄裡程式用的工作表（`NUMBERED_SHEETS`），保留列的先後，值全是文字。以 `tables()` 換成工作表的列之後，吃列的規則（`CatalogContent`、`EditionVoices`、`add_editions`、`composer_named` 等）直接能用，不另寫一套；跟 Google 上那份比對時也是同一個形狀。社團設定還不在裡面：它是「鍵、值」兩欄，沒有 `id`，要放進來得另外決定以什麼當編號。
 
+- `name` 是 Google 上的譜庫叫什麼，沒網路時設定頁也寫得出來；`base` 是上次讀到的內容存在哪個檔
 - 編號在這台電腦抽，16 碼十六進位：離線時沒有別台的編號可以對照。直接寫試算表的舊流程抽 8 碼，兩種都認（`core/catalog_numbering.py` 的 `looks_generated`）
 - 一份譜是分譜那一列的 `md5`（內容的 MD5，跟 Drive 的 `md5Checksum` 同一種寫法）。換一份譜就是換一個值，譜檔不必搬。有 `md5` 而沒有 `drive_file_id` 的是還沒上傳，不是缺譜；一列有沒有譜只看 `core/catalog_voices.py` 的 `has_file`
 - `drive_file_id`、`file_name`、`drive_folder_id` 由上傳填，人的操作不寫。登記 Drive 檔的三欄（檔案 ID、檔名、`md5`）一律以 `core/catalog_register.py` 的 `file_cells` 一起寫
 
 ## 改
 
-每個操作是一個 `plan(edits)`：看著現在的內容，把改動放進 `SheetEdits`（`core/catalog_edits.py`），經 `CatalogCore._change` 一次套用、一次寫下、通知一次；改完跟原本一樣時不寫也不通知。`_change` 是唯一會換掉內容的地方。規則寫成吃 `SheetEdits` 的函式放在 `core/`，寫進這台電腦與收進試算表的共用一份。
+每個操作是一個 `plan(edits)`：看著現在的內容，把改動放進 `SheetEdits`（`core/catalog_edits.py`），經 `CatalogCore._change` 一次套用、一次寫下、通知一次；改完跟原本一樣時不寫也不通知。會換掉內容的只有 `_change` 與從 Google 讀到時的 `_keep_read`。規則寫成吃 `SheetEdits` 的函式放在 `core/`，寫進這台電腦與收進試算表的共用一份。
 
 加一個操作：在 `core/` 寫規則，`CatalogCore` 加一個方法呼叫 `_change`；要放譜檔的先以 `LocalCatalog.keep` 抄進來，再在 plan 裡寫 `md5`；沒做成時把這次新抄的刪掉（`_discard_unused`，譜庫有用到的留著），磁碟滿了也才還寫得進別的改動。
 
@@ -39,15 +42,60 @@
 ```
 <本機資料目錄>/catalogs/<譜庫>/
   catalog.json             整份內容
+  base-<n>.json            上次讀到的 Google 上的內容；沒接 Google 的沒有
   files/<前兩碼>/<md5>.pdf  譜檔，檔名就是內容的 MD5
   incoming/                抄到一半的，與正在匯入哪一首（importing.json）；打開譜庫時清掉
 ```
 
 - `catalog.json` 整份先寫暫名再換上去（`FileService.write_text_atomic`），磁碟上只會是完整的舊版或新版
 - 譜檔寫好就不再改，一樣的內容只放一份；同一份再放進來時順便核對，原本那份壞掉就換成好的。使用者的檔只讀一次：邊抄邊算 MD5，抄進 `incoming/`，再換到正式的位置
-- 先放好譜檔，才寫提到它的 `catalog.json`。中途當掉時多出來的只是沒有人提到的譜檔，不影響譜庫；目前不清，要清的話得先確定讀得懂 `catalog.json`，而且只清 `CatalogState.scores` 沒有的
+- 先放好譜檔與新的 `base-<n>.json`，才寫提到它的 `catalog.json`，最後才刪舊的 base。中途當掉時多出來的只是沒有人提到的譜檔，不影響譜庫；目前不清，要清的話得先確定讀得懂 `catalog.json`，而且只清 `CatalogState.scores` 沒有的
 - 更新版的泠靈存的不打開、也不蓋掉，這次 `view` 是空的，也不能改：`format`（`core/catalog_state.py` 的 `FORMAT`）比自己新，或有不認得的鍵、工作表、欄。所以加欄、加鍵不必改 `FORMAT`，原本就有的東西改了意思才加一；加一個鍵時 `CatalogState` 加一欄，`packed`、`unpacked` 都要寫到它；改列的 `with_tables` 會留著其他欄
 - 讀不懂的 `catalog.json` 改名成 `catalog-unreadable.json` 留著，從空的開始，寫了新的之前每次打開都說；檔案讀不到時什麼都不動，這次 `view` 是空的，也不能改
+
+## 接 Google 上的譜庫
+
+### 讀與抄
+
+`services/catalog_mirror.py` 的 `CatalogMirror`，只由核心使用：
+
+1. 讀譜庫目錄：`CatalogService.read_whole` 打開（整理、收進人改的、補上缺的欄與頁，見 [project.md](project.md) 的後來加的欄與頁）、讀出全部的列，並列出 Drive 上每份登記的檔現在的 MD5。請求數不隨曲目數增加
+2. 核心把它跟這台電腦的合在一起（見下面），曲目這時就看得到
+3. 在背後一份一份抄譜，同時三份；點到的那首排在最前面。抄下來先核對 MD5 才放好，所以中途斷線、關掉或當掉都只要抄剩下的
+
+一份譜的內容以 Drive 的 `md5Checksum` 為準，不看分譜工作表的 `md5`：舊版泠靈換檔時不改那一欄，人也可能直接在 Drive 換掉檔案。讀目錄之後才換的，抄的時候認出來，照新的放。
+
+| 沒做成 | 怎麼辦 |
+|---|---|
+| 連不上 Google | 全部停下來，過 3、10、30 秒（之後都是 30）再試，連上就接著做 |
+| 要重新登入 | 全部停下來，登入之後由 `start` 接著做 |
+| 達到用量上限 | 譜庫服務自己等著再試過了還不行，停一輪再接著做，不算出錯 |
+| Google 沒有照平常回應、抄下來不一樣 | 先抄別的，一共試三次，還是不行就列進 `status.lacking` |
+| 已經不在 Google 上、看不到、寫不進這台電腦 | 直接列進 `status.lacking` |
+| 更新版的泠靈改過的譜庫 | 不讀也不寫，`status.why` 是 `NEWER` |
+
+`start` 重新讀一次目錄，並再試一次列出來的那幾份。沒做成的寫進紀錄檔，一直連不上時只寫第一次。
+
+### 兩邊改的合在一起
+
+`core/catalog_merge.py` 的 `merged`，一格一格比上次讀到的（base）、這台電腦的與剛讀到的：這台電腦沒改過的照 Google 的；只有這台電腦改過的留著；兩邊改成不同的先留這台電腦的，base 那一格不往前，下次照樣比得出來。**還沒送到 Google 的改動就是內容跟 base 的差，不另外記**。人數的三欄、登記的檔的三欄各算一格。Drive 上的 MD5 先填進讀到的內容再比，所以不算這台電腦的改動。
+
+base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦有的留著（`without_base`）。
+
+### 時鐘與背景工作
+
+`services/jobs.py` 的 `Jobs`，由外面給：`now`、`later`（過幾秒做）、`run`（在背景做，`Lane.CATALOG` 一次一件、`Lane.SCORES` 一次三件）、`sleep`（關掉時馬上醒）。核心不直接用 `datetime.now`、`threading.Timer`、`time.sleep`。正式的是 `BackgroundJobs`，測試是 `tests/manual_jobs.py` 的 `ManualJobs`：同一個執行緒依序做，時間由測試往前撥。
+
+### 用哪一個譜庫
+
+`services/catalogs.py` 的 `Catalogs`：
+
+- 選了哪一個記在偏好設定的 `CATALOG_SPREADSHEET_ID_KEY`、`CATALOG_ROOT_FOLDER_ID_KEY`，跟舊視窗同一組。還沒選時用只在這台電腦的那一個（`LOCAL_ONLY_CATALOG`），選了之後那一份留著不動
+- `use(found)` 換一個：停下原本的、另外打開一個 `CatalogCore`，馬上就換好，內容在背後讀
+- `find(report)` 找出這個帳號看得到的譜庫：列出全部的試算表，有譜庫目錄該有的工作表的才算；名稱是根資料夾的
+- `create(name)` 開一個新的（`CatalogService.create_library`）：我的雲端硬碟裡一個以它為名的資料夾，裡面是「樂譜」「雜項」與譜庫目錄。沒做完的以同一個名稱再呼叫一次就接著做，不會有兩個；只記在記憶體，做到一半關掉泠靈的要重開一個
+- 登入經 `GoogleSignIn`：真的登入是 `services/google_auth_service.py`，接上譜庫是 `open_google_catalog`。沒登入過、也沒有選譜庫時，啟動不讀系統的安全儲存
+- `status` 在核心的狀態之上再分出沒登入、登入過期與沒選譜庫
 
 ## 匯入一首
 

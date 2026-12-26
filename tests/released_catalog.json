@@ -83,8 +83,8 @@
   ],
   "社團設定": [
    ["鍵", "值"],
-   ["樂譜資料夾", "gen-1"],
-   ["雜項資料夾", "gen-2"]
+   ["樂譜資料夾", "released-gen-1"],
+   ["雜項資料夾", "released-gen-2"]
   ],
   "時長": [
    ["編號", "版本編號", "樂章編號", "秒數", "曲目編號"],
@@ -135,10 +135,10 @@
  },
  "drive": [
    {"id": "released-1", "name": "華夏國樂社譜庫", "mime_type": "application/vnd.google-apps.folder", "parents": ["my-drive-root"], "content": ""},
-   {"id": "gen-1", "name": "樂譜", "mime_type": "application/vnd.google-apps.folder", "parents": ["released-1"], "content": ""},
-   {"id": "gen-2", "name": "雜項", "mime_type": "application/vnd.google-apps.folder", "parents": ["released-1"], "content": ""},
+   {"id": "released-gen-1", "name": "樂譜", "mime_type": "application/vnd.google-apps.folder", "parents": ["released-1"], "content": ""},
+   {"id": "released-gen-2", "name": "雜項", "mime_type": "application/vnd.google-apps.folder", "parents": ["released-1"], "content": ""},
    {"id": "released-2", "name": "譜庫目錄", "mime_type": "application/vnd.google-apps.spreadsheet", "parents": ["released-1"], "content": ""},
-   {"id": "released-3", "name": "花好月圓（彭修文 編曲）", "mime_type": "application/vnd.google-apps.folder", "parents": ["gen-1"], "content": ""},
+   {"id": "released-3", "name": "花好月圓（彭修文 編曲）", "mime_type": "application/vnd.google-apps.folder", "parents": ["released-gen-1"], "content": ""},
    {"id": "released-4", "name": "人民音樂版", "mime_type": "application/vnd.google-apps.folder", "parents": ["released-3"], "content": ""},
    {"id": "released-5", "name": "社團製譜", "mime_type": "application/vnd.google-apps.folder", "parents": ["released-3"], "content": ""},
    {"id": "released-6", "name": "00-花好月圓-總譜.pdf", "mime_type": "application/pdf", "parents": ["released-4"], "content": "%PDF-1.4 00-花好月圓-總譜.pdf"},
@@ -146,11 +146,11 @@
    {"id": "released-8", "name": "02-花好月圓-琵琶.pdf", "mime_type": "application/pdf", "parents": ["released-4"], "content": "%PDF-1.4 02-花好月圓-琵琶.pdf"},
    {"id": "released-9", "name": "04-花好月圓-二胡 I.pdf", "mime_type": "application/pdf", "parents": ["released-4"], "content": "%PDF-1.4 04-花好月圓-二胡 I.pdf"},
    {"id": "released-10", "name": "01-花好月圓-曲笛（社團）.pdf", "mime_type": "application/pdf", "parents": ["released-5"], "content": "%PDF-1.4 01-花好月圓-曲笛（社團）.pdf"},
-   {"id": "released-11", "name": "望春風（鄧雨賢）", "mime_type": "application/vnd.google-apps.folder", "parents": ["gen-1"], "content": ""},
+   {"id": "released-11", "name": "望春風（鄧雨賢）", "mime_type": "application/vnd.google-apps.folder", "parents": ["released-gen-1"], "content": ""},
    {"id": "released-12", "name": "00-望春風-總譜.pdf", "mime_type": "application/pdf", "parents": ["released-11"], "content": "%PDF-1.4 00-望春風-總譜.pdf"},
    {"id": "released-13", "name": "01-望春風-梆笛.pdf", "mime_type": "application/pdf", "parents": ["released-11"], "content": "%PDF-1.4 01-望春風-梆笛.pdf"},
    {"id": "released-14", "name": "02-望春風-高胡.pdf", "mime_type": "application/pdf", "parents": ["released-11"], "content": "%PDF-1.4 02-望春風-高胡.pdf"},
-   {"id": "released-15", "name": "四季（盧亮輝）", "mime_type": "application/vnd.google-apps.folder", "parents": ["gen-1"], "content": ""},
+   {"id": "released-15", "name": "四季（盧亮輝）", "mime_type": "application/vnd.google-apps.folder", "parents": ["released-gen-1"], "content": ""},
    {"id": "released-16", "name": "1 春", "mime_type": "application/vnd.google-apps.folder", "parents": ["released-15"], "content": ""},
    {"id": "released-17", "name": "01-春-梆笛.pdf", "mime_type": "application/pdf", "parents": ["released-16"], "content": "%PDF-1.4 01-春-梆笛.pdf"},
    {"id": "released-18", "name": "2 夏", "mime_type": "application/vnd.google-apps.folder", "parents": ["released-15"], "content": ""},
