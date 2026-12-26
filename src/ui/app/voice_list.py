@@ -13,7 +13,7 @@ from core.locale import phrase, written
 from core.preset_sheets import PRESET_SHEETS, PresetSheet
 from ui.app import look
 from ui.app.parts import Field, PushButton, ShortText, band, beside, column, open_menu, panel, row, suggest_voices
-from ui.app.voice_rows import SCORE, VoiceRows
+from ui.app.voice_rows import SCORE, VoiceRows, place_of
 
 
 class _Summary(ShortText):
@@ -94,8 +94,8 @@ class VoiceList(QWidget):
         self.setLayout(whole)
 
     def show_piece(self, piece: PieceView):
-        """寫上這一首；同一首時留在原本那一列，那一列不在了就到接著的一列，換一首時到總譜"""
-        is_same = self._piece is not None and self._piece.id == piece.id
+        """寫上這一首；還是這一首時留在原本那一列，那一列不在了就到接著的一列；換一首、換一個樂章時到總譜"""
+        is_same = self._piece is not None and place_of(self._piece) == place_of(piece)
         voices, kept = {voice.part_id: voice for voice in piece.voices}, self.rows.chosen() if is_same else SCORE
         if kept != SCORE and kept not in voices:
             kept = piece.voices[min(self._number, len(piece.voices)) - 1].part_id if piece.voices else SCORE

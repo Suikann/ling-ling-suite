@@ -18,7 +18,7 @@ from ui.app.messages import Notice
 from ui.app.parts import MenuEntry, open_menu
 from ui.app.score_pane import ScorePane
 from ui.app.voice_list import VoiceList
-from ui.app.voice_rows import Cell
+from ui.app.voice_rows import Cell, place_of
 
 if TYPE_CHECKING:
     from ui.app.window import AppWindow
@@ -70,11 +70,8 @@ class SheetEditor(QObject):
 
     def _add(self, name: str):
         """新增一個聲部，接在選到的那一列後面，換它選到"""
-        piece, beside = self._voices.piece, self._voices.voice()
-        movement_id = piece.movement.id if piece.movement else ""
-        self._do(
-            lambda: self._core.add_voice(piece.id, movement_id, name, beside.part_id if beside.number else ""), self._voices.pick,
-        )
+        place, beside = place_of(self._voices.piece), self._voices.voice()
+        self._do(lambda: self._core.add_voice(*place, name, beside.part_id if beside.number else ""), self._voices.pick)
 
     def _remove(self, part_id: str):
         """刪掉一個聲部，連同它的譜"""
@@ -113,15 +110,16 @@ class SheetEditor(QObject):
 
     def _use_preset(self, preset: PresetSheet):
         """放上預設的一套"""
-        piece = self._voices.piece
+        place = place_of(self._voices.piece)
         self._do(
-            lambda: self._core.use_preset(piece.id, piece.movement.id if piece.movement else "", preset.voices),
+            lambda: self._core.use_preset(*place, preset.voices),
             lambda count: count and self._window.say(phrase("library.preset.used", count=count), undoable=True),
         )
 
     def _open_menu(self, part_id: str, place: QPoint):
         """一個聲部的選單：列上能做的都在這裡，鍵盤也開得了"""
         rows, piece, voice = self._voices.rows, self._voices.piece, self._voices.rows.voice(part_id)
+        removing = phrase("library.voice.remove" if voice.missing else "library.voice.remove.with_score")
         sections: List[MenuEntry] = [
             (section_label(section), lambda section=section: self._set_section(part_id, section))
             for section in piece.sections if section != voice.section
@@ -133,5 +131,5 @@ class SheetEditor(QObject):
             (phrase("library.voice.up"), lambda: rows.nudge(part_id, -1)),
             (phrase("library.voice.down"), lambda: rows.nudge(part_id, 1)),
             None,
-            (phrase("library.voice.remove" if voice.missing else "library.voice.remove.with_score"), lambda: self._remove(part_id)),
+            (removing, lambda: self._remove(part_id)),
         ])

@@ -26,7 +26,9 @@ from services.file_service import FileService
 from tests.app_window_case import AppWindowTestCase
 from tests.failing_writes import FailingWrites
 from tests.page_layout import layout_problems, out_of_keyboard_reach
+from tests.stocked_catalog import Stocked, StockedMovement, stock
 from tests.synthetic_pdfs import numbered_pdf
+from ui.app.catalog_page import CatalogPage
 from ui.app.messages import Toast
 from ui.app.parts import Choice
 from ui.app.window import Place
@@ -244,7 +246,27 @@ class TestEditingInPlace(SheetTestCase):
         core.remove_voice(core.view.piece(core.view.pieces[0].id).voices[1].part_id)
         self.type_in(window, "二胡")
         self.assertEqual(self.told(window), "這個聲部已經被別台電腦刪掉了")
-        self.assertEqual(self.sheet(window), "吹管 梆笛")
+        self.assertEqual((self.sheet(window), self.chosen(window)), ("吹管 梆笛", "梆笛"))
+        self.assertIn("梆笛", self.words_on(window))  # 看譜那邊也跟著
+
+    def test_a_movement_is_edited_on_its_own(self):
+        stock(self.catalog, Stocked("春天", movements=(
+            StockedMovement("I", "杜鵑花開", ("梆笛", "高胡"), ("梆笛", "高胡")), StockedMovement("IV", "水鄉綠野", ("揚琴",)),
+        )))
+        window = self.open_window()
+        self.activate(window)
+        self.edit(window, "高胡", "二胡")
+        self.adder(window).setFocus()
+        self.type_words(self.adder(window), "琵琶")
+        self.press(self.adder(window), Qt.Key_Return)
+        core = self.catalogs.core
+        first, fourth = core.view.pieces[0].movements
+        sheets = [[voice.name for voice in core.view.piece(core.view.pieces[0].id, each.id).voices] for each in (first, fourth)]
+        self.assertEqual(sheets, [["梆笛", "琵琶", "二胡"], ["揚琴"]])
+        window.findChild(CatalogPage).open_piece(core.view.pieces[0].id, fourth.id)
+        self.assertEqual(self.chosen(window), "")  # 換一個樂章從總譜看起
+        self.click(window, "復原")
+        self.assertEqual((self.sheet(window), self.chosen(window)), ("吹管 梆笛｜拉弦 二胡", ""))
 
     def test_a_change_that_cannot_be_written_is_told(self):
         self.files = FailingWrites()

@@ -73,6 +73,11 @@ class _Zones(NamedTuple):
     people: QRectF
 
 
+def place_of(piece: PieceView) -> Tuple[str, str]:
+    """打開的是哪一首、哪個樂章的樂器表；整首的樂章是空字串"""
+    return piece.id, piece.movement.id if piece.movement else ""
+
+
 def section_words(section: str) -> Words:
     """聲部組在介面上的名稱；空字串是「未設定」"""
     return section_label(section) if section else phrase("library.section.unset")
@@ -264,7 +269,7 @@ class VoiceRows(DrawnList):
         self.people_width = float(_PEOPLE_WIDTH)
         self._piece: Optional[PieceView] = None
         self._folded: Set[str] = set()
-        self._waiting = False                                  # 改到一半時背後換了內容，做完要重寫
+        self._waiting: Any = None                              # 改到一半時背後換了內容，做完要重寫，選到這一列
         self._next: Optional[Tuple[str, Cell]] = None          # 收好這一格之後接著改哪一格
         self._was_chosen = False
         self._pressed: Optional[Tuple[int, QPointF, bool]] = None  # 滑鼠按在第幾列、哪裡，那一列本來就選到了
@@ -286,17 +291,17 @@ class VoiceRows(DrawnList):
             piece: 打開的那一首
             chosen: 選到哪一列（SCORE 或分譜的編號）
         """
-        is_same = self._piece is not None and (self._piece.id, self._piece.movement) == (piece.id, piece.movement)
+        is_same = self._piece is not None and place_of(self._piece) == place_of(piece)
         self._piece = piece
         if is_same and (self._is_editing() or self._carried):
-            self._waiting = True
+            self._waiting = chosen
             return
         self._drop_carried()
         self._write(chosen)
 
     def _write(self, chosen: Any):
         """照現在的這一首重寫每一列"""
-        self._waiting = False
+        self._waiting = None
         piece = self._piece
         written_there = {t("library.people.unset"), *(people_words(voice.headcount) for voice in piece.voices)}
         widest = max(width_of(words, self.font(), look.CAPTION_SIZE) for words in written_there)
@@ -365,6 +370,14 @@ class VoiceRows(DrawnList):
         elif words.strip():
             self.renamed.emit(part_id, words.strip())
 
+    def _catch_up(self):
+        """改到一半時背後換過內容的，現在換上；選到的那一列不在了，看譜那邊跟著到接著的一列"""
+        if self._waiting is not None:
+            chosen, before = self._waiting, self.chosen()
+            self._write(chosen)
+            if chosen != before:
+                self.picked.emit(chosen)
+
     def _is_editing(self) -> bool:
         """有一格正在改"""
         return self.state() == self.State.EditingState
@@ -373,8 +386,7 @@ class VoiceRows(DrawnList):
         """一格收起來了：背後換過內容的現在換上，要接著改的打開"""
         if self._is_editing():
             return
-        if self._waiting:
-            self._write(self.chosen())
+        self._catch_up()
         if self._next is not None:
             (part_id, cell), self._next = self._next, None
             if self.voice(part_id) is not None:
@@ -607,8 +619,8 @@ class VoiceRows(DrawnList):
         self._scroller.stop()
         self.viewport().setCursor(Qt.ArrowCursor)
         self.viewport().update()
-        if self._waiting and not self._is_editing():
-            self._write(self.chosen())
+        if not self._is_editing():
+            self._catch_up()
 
     def paintEvent(self, event):
         """每一列；拿著聲部時畫出會放在哪裡"""
