@@ -1,0 +1,134 @@
+# -*- coding: utf-8 -*-
+"""
+復原與重做記的一步：改在哪裡，每一列改之前與改之後
+
+一步由譜庫核心自己比出來（core/catalog_undo.py 的 step_between），操作不必寫反過來怎麼做。跟著譜庫一起存在
+這台電腦（core/catalog_state.py 的 steps 與 undone），關掉再開還在。
+
+使用範例：
+    step = Step(Spot(piece_id="p1", part_id="t2"), (RowChange(SHEET_PARTS, "t2", {"instrument_name": "二胡"}, {"instrument_name": "高胡"}),))
+    unpacked_step(packed_step(step)) == step
+"""
+from dataclasses import asdict, dataclass, fields
+from enum import Enum
+from typing import Any, Dict, NamedTuple, Optional, Tuple
+
+from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS
+from core.catalog_rows import Row
+
+# 留最近幾步
+STEPS_KEPT = 200
+
+
+class Area(str, Enum):
+    """改在哪一頁；存的是值"""
+    CATALOG = "catalog"
+    PERFORMANCES = "performances"
+    SETTINGS = "settings"
+
+
+@dataclass(frozen=True)
+class Spot:
+    """改在哪裡，復原時帶人回去；不知道、用不到的是空字串
+
+    Attributes:
+        area: 哪一頁
+        piece_id: 哪一首
+        movement_id: 哪個樂章
+        part_id: 樂器表的哪一列
+    """
+    area: Area = Area.CATALOG
+    piece_id: str = ""
+    movement_id: str = ""
+    part_id: str = ""
+
+
+class RowChange(NamedTuple):
+    """一列改了什麼
+
+    Attributes:
+        sheet: 哪張工作表
+        row_id: 哪一列
+        before: 改之前：改到的那幾欄；原本沒有這一列時為 None，刪掉的是整列
+        after: 改之後：同上；新增的是整列，刪掉的為 None。跟 before 一樣的沒有改，只是記下當時排在哪裡
+        follows: 新增與刪掉的列原本接在哪一列後面；在最前面時為空字串
+    """
+    sheet: str
+    row_id: str
+    before: Optional[Row]
+    after: Optional[Row]
+    follows: str = ""
+
+    @property
+    def is_whole(self) -> bool:
+        """新增或刪掉的整列"""
+        return self.before is None or self.after is None
+
+
+@dataclass(frozen=True)
+class Step:
+    """復原一次改回去的全部
+
+    Attributes:
+        spot: 改在哪裡
+        changes: 改到的每一列
+    """
+    spot: Spot
+    changes: Tuple[RowChange, ...]
+
+    @property
+    def is_empty(self) -> bool:
+        """沒有改到東西"""
+        return all(change.before == change.after for change in self.changes)
+
+
+class NewerStep(Exception):
+    """更新版的泠靈記的一步：有這一版不認得的頁、工作表或欄"""
+
+
+def packed_step(step: Step) -> Dict[str, Any]:
+    """換成可以存成 JSON 的樣子；整列的不寫空白的欄"""
+    return {
+        "spot": {key: value for key, value in asdict(step.spot).items() if value},
+        "changes": [[
+            change.sheet, change.row_id, *(
+                side if side is None or not change.is_whole else {key: value for key, value in side.items() if value}
+                for side in (change.before, change.after)
+            ), change.follows,
+        ] for change in step.changes],
+    }
+
+
+def unpacked_step(data: Any) -> Step:
+    """packed_step 的反方向；整列的補回空白的欄
+
+    Raises:
+        NewerStep: 更新版的泠靈記的
+        ValueError: 內容壞了
+    """
+    try:
+        spot, changes = data["spot"], tuple(_unpacked_change(RowChange(*change)) for change in data["changes"])
+        area = spot.get("area", Area.CATALOG.value)
+        if set(spot) - {field.name for field in fields(Spot)} or area not in {each.value for each in Area}:
+            raise NewerStep(f"unknown spot: {spot}")
+        if not all(isinstance(text, str) for text in spot.values()):
+            raise ValueError("unreadable spot")
+        return Step(Spot(**{**spot, "area": Area(area)}), changes)
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ValueError(f"unreadable step: {error}") from error
+
+
+def _unpacked_change(change: RowChange) -> RowChange:
+    """核對一列的形狀，整列的補回空白的欄"""
+    sides = [side for side in (change.before, change.after) if side is not None]
+    texts = [change.sheet, change.row_id, change.follows, *(text for side in sides for text in (*side.keys(), *side.values()))]
+    if not all(isinstance(text, str) for text in texts):
+        raise ValueError("unreadable change")
+    if change.sheet not in NUMBERED_SHEETS or any(set(side) - set(SHEET_HEADERS[change.sheet]) for side in sides):
+        raise NewerStep(f"unknown column in {change.sheet}")
+    if not change.is_whole:
+        return change
+    blank = dict.fromkeys(SHEET_HEADERS[change.sheet], "")
+    return change._replace(**{
+        name: {**blank, **side} for name, side in (("before", change.before), ("after", change.after)) if side is not None
+    })

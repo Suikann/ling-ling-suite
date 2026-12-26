@@ -23,11 +23,13 @@ from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS, SHEET_PARTS
 from core.catalog_headers import header_row
 from core.catalog_numbering import is_numbered
 from core.catalog_rows import Rows, read_records
+from core.catalog_steps import NewerStep, Step, packed_step, unpacked_step
 
 # 存成檔案的格式。多一欄、一張工作表或一個鍵時不必改：舊版不認得就不打開（_check_known）；原本就有的東西改了意思才加一
 FORMAT = 1
 _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY = "format", "locale", "rows", "name", "base"
 _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY, _CONFLICTS_KEY = "uploads", "folders", "sent", "known_on_drive", "conflicts"
+_STEPS_KEY, _UNDONE_KEY = "steps", "undone"
 # known_on_drive 以前叫 put，只有還沒發行的版本寫過，不讀
 _CONFLICT_KEYS = ("sheet", "row_ids", "keys", "along", "theirs")
 
@@ -52,6 +54,8 @@ class CatalogState:
         known_on_drive: 換過內容、試算表還沒寫的分譜 → 登記的那個 Drive 檔裡可能是哪些內容：換之前的，與這台電腦放過的；
             Drive 上是別的時，就是別處也換過
         conflicts: 兩邊改到同一格、要人選的；上次跟 Google 上的合在一起時比出來的
+        steps: 改過的每一步，最近的在最後（core/catalog_undo.py）
+        undone: 復原掉、還可以重做的每一步，最近復原的在最後；又改了別的就清掉
     """
     locale: str
     rows: Rows
@@ -62,6 +66,8 @@ class CatalogState:
     sent: Rows = field(default_factory=dict)
     known_on_drive: Mapping[str, Sequence[str]] = field(default_factory=dict)
     conflicts: Tuple[Conflict, ...] = ()
+    steps: Tuple[Step, ...] = ()
+    undone: Tuple[Step, ...] = ()
 
     @classmethod
     def empty(cls, locale: str) -> "CatalogState":
@@ -82,8 +88,12 @@ class CatalogState:
         return replace(self, rows=rows_of(tables))
 
     def scores(self) -> Set[str]:
-        """用到的譜檔（內容的 MD5）；不在裡面的才能刪"""
-        return {row["md5"] for row in self.rows[SHEET_PARTS].values()} - {""}
+        """用到的譜檔（內容的 MD5），連同復原、重做拿得回來的；不在裡面的才能刪"""
+        sides = [
+            side for step in (*self.steps, *self.undone) for change in step.changes if change.sheet == SHEET_PARTS
+            for side in (change.before, change.after) if side
+        ]
+        return {row.get("md5", "") for row in (*self.rows[SHEET_PARTS].values(), *sides)} - {""}
 
 
 def rows_of(tables: Mapping[str, Sequence[Sequence[str]]]) -> Rows:
@@ -106,6 +116,7 @@ def packed(state: CatalogState) -> Dict[str, Any]:
         _CONFLICTS_KEY: [dict(zip(_CONFLICT_KEYS, (
             each.sheet, each.row_ids, each.keys, each.along, _packed_rows(each.theirs),
         ))) for each in state.conflicts],
+        _STEPS_KEY: [packed_step(step) for step in state.steps], _UNDONE_KEY: [packed_step(step) for step in state.undone],
         _ROWS_KEY: _packed_rows(state.rows),
     }
 
@@ -131,7 +142,7 @@ def unpacked(data: Any) -> CatalogState:
         raise NewerCatalog(f"format {data[_FORMAT_KEY]}")
     _check_known(data, (
         _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY, _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY,
-        _CONFLICTS_KEY,
+        _CONFLICTS_KEY, _STEPS_KEY, _UNDONE_KEY,
     ))
     locale, stored = data.get(_LOCALE_KEY), data.get(_ROWS_KEY)
     name, base = data.get(_NAME_KEY, ""), data.get(_BASE_KEY, "")
@@ -150,8 +161,19 @@ def unpacked(data: Any) -> CatalogState:
         raise ValueError("unreadable known_on_drive")
     return CatalogState(
         locale, rows, name, base, _texts(data, _UPLOADS_KEY), _texts(data, _FOLDERS_KEY), sent, put,
-        _unpacked_conflicts(data.get(_CONFLICTS_KEY, [])),
+        _unpacked_conflicts(data.get(_CONFLICTS_KEY, [])), _steps(data, _STEPS_KEY), _steps(data, _UNDONE_KEY),
     )
+
+
+def _steps(data: Mapping[str, Any], key: str) -> Tuple[Step, ...]:
+    """復原或重做的每一步；沒有寫的是空的"""
+    found = data.get(key, [])
+    if not isinstance(found, list):
+        raise ValueError(f"unreadable {key}")
+    try:
+        return tuple(unpacked_step(each) for each in found)
+    except NewerStep as error:
+        raise NewerCatalog(str(error)) from error
 
 
 def _unpacked_conflicts(stored: Any) -> Tuple[Conflict, ...]:

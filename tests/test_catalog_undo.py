@@ -1,0 +1,294 @@
+# -*- coding: utf-8 -*-
+"""
+復原與重做的測試：每一種改動都復原得回來、重做得回去，一模一樣，也都送到 Google
+
+加了新的操作就在 CHANGES 加一行，底下每一個測試都會跟著跑；忘了加會被 test_every_operation_is_here 擋下。
+"""
+import inspect
+import json
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+from core.catalog_constants import NUMBERED_SHEETS, SHEET_INSTRUMENTS
+from core.catalog_import import PieceImport
+from core.catalog_state import unpacked
+from core.catalog_steps import STEPS_KEPT, Spot
+from core.models import Headcount
+from core.preset_sheets import PRESET_SHEETS
+from services.catalog_core import CatalogCore
+from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase
+from tests.failing_writes import FailingWrites
+
+# 「春江花月夜」樂器表的先後：0 曲笛、1 琵琶、2 二胡 I、3 二胡 II、4 大提琴；「空的」只有總譜。folder 建一個放著譜的資料夾
+CHANGES = {
+    "import_piece": lambda core, piece, empty, folder: core.import_piece(
+        core.read_scores([folder("秦兵馬俑", "00-秦兵馬俑-總譜.pdf", "01-秦兵馬俑-梆笛.pdf", "02-秦兵馬俑-高胡.pdf")]).chosen()),
+    "add_voice": lambda core, piece, empty, folder: core.add_voice(piece.id, "", "中胡", piece.voices[0].part_id),
+    "rename_voice": lambda core, piece, empty, folder: core.rename_voice(piece.voices[0].part_id, "神秘樂器"),
+    "set_headcount": lambda core, piece, empty, folder: core.set_headcount(piece.voices[1].part_id, Headcount(1, 2)),
+    "remove_voice": lambda core, piece, empty, folder: core.remove_voice(piece.voices[2].part_id),
+    "move_voice": lambda core, piece, empty, folder: core.move_voice(piece.voices[3].part_id, piece.voices[1].part_id, "拉弦"),
+    "move_voice 換組": lambda core, piece, empty, folder: core.move_voice(piece.voices[2].part_id, piece.voices[4].part_id, "低音"),
+    "set_section": lambda core, piece, empty, folder: core.set_section(piece.voices[4].part_id, "拉弦"),
+    "use_preset": lambda core, piece, empty, folder: core.use_preset(empty.id, "", PRESET_SHEETS[0].voices),
+}
+
+
+class EveryChange:
+    """每一種改動都從同樣的兩首開始"""
+
+    def started_with_pieces(self, core: CatalogCore):
+        """匯入兩首：有樂器表的「春江花月夜」，與只有總譜的「空的」"""
+        piece = self.imported(core, self.folder(
+            "春江花月夜", "00-春江花月夜-總譜.pdf", "01-春江花月夜-曲笛.pdf", "02-春江花月夜-琵琶.pdf", "03-春江花月夜-二胡I.pdf",
+            "04-春江花月夜-二胡II.pdf", "05-春江花月夜-大提琴.pdf",
+        ))
+        return piece, self.imported(core, self.folder("空的", "空的-總譜.pdf"))
+
+    def stored(self, folder: str) -> dict:
+        """存在這台電腦上的每一列，依先後；什麼時候、在哪裡改的不比"""
+        with open(os.path.join(folder, "catalog.json"), encoding="utf-8") as f:
+            rows = unpacked(json.load(f)).rows
+        return {sheet: [_plain(row) for row in found.values()] for sheet, found in rows.items()}
+
+
+def _plain(row: dict) -> dict:
+    """一列，不含什麼時候、在哪裡改的"""
+    return {key: value for key, value in row.items() if key not in ("changed_at", "changed_by")}
+
+
+class TestEveryChange(EveryChange, CoreTestCase):
+    """不接 Google：復原、重做、關掉再開"""
+
+    def test_every_operation_is_here(self):
+        """譜庫核心每個會改譜庫的操作都在 CHANGES"""
+        operations = {
+            name for name, method in inspect.getmembers(CatalogCore, inspect.isfunction)
+            if not name.startswith("_") and "self._change(" in inspect.getsource(method)
+        }
+        self.assertEqual(operations, {name.split()[0] for name in CHANGES})
+
+    def test_undone_and_redone_it_is_exactly_the_same(self):
+        for name, change in CHANGES.items():
+            with self.subTest(name=name):
+                self.setUp()
+                core = self.open()
+                piece, empty = self.started_with_pieces(core)
+                before, seen = self.stored(self.catalog), self.shown(core)
+                change(core, piece, empty, self.folder)
+                after, seen_after = self.stored(self.catalog), self.shown(core)
+                self.assertNotEqual(after, before)
+                for _time in range(2):
+                    core = self.open()  # 關掉再開還復原得了
+                    self.assertTrue(core.undo().is_changed)
+                    self.assertEqual((self.stored(self.catalog), self.shown(core)), (before, seen))
+                    core = self.open()
+                    self.assertTrue(core.redo().is_changed)
+                    self.assertEqual((self.stored(self.catalog), self.shown(core)), (after, seen_after))
+                self.assertFalse(core.can_redo)
+
+    def test_several_changes_are_one_step(self):
+        core = self.open()
+        piece, empty = self.started_with_pieces(core)
+        before = self.stored(self.catalog)
+        with core.one_step():
+            for change in CHANGES.values():
+                change(core, core.view.piece(piece.id), empty, self.folder)
+                core.rename_voice(piece.voices[4].part_id, "低音提琴")
+                core.rename_voice(piece.voices[4].part_id, "大提琴")
+                if self.started_voices(core, piece) < 5:
+                    break
+        after = self.stored(self.catalog)
+        core.undo()
+        self.assertEqual(self.stored(self.catalog), before)
+        core.redo()
+        self.assertEqual(self.stored(self.catalog), after)
+
+    def started_voices(self, core: CatalogCore, piece) -> int:
+        """「春江花月夜」原本的五個聲部還在幾個"""
+        there = {voice.part_id for voice in core.view.piece(piece.id).voices}
+        return sum(voice.part_id in there for voice in piece.voices)
+
+
+class TestSending(EveryChange, GoogleCoreTestCase):
+    """接著 Google：改了、復原、重做都送出去，譜不重傳"""
+
+    def test_each_time_google_gets_the_same(self):
+        for name, change in CHANGES.items():
+            with self.subTest(name=name):
+                self.setUp()
+                core = self.started()
+                piece, empty = self.started_with_pieces(core)
+                self.jobs.advance(60)
+                before = self.on_google()
+                change(core, piece, empty, self.folder)
+                self.jobs.advance(60)
+                after, uploads = self.on_google(), len(self.google.drive.everything())
+                self.assertNotEqual(after, before)
+                for turn, expected in ((core.undo, before), (core.redo, after), (core.undo, before), (core.redo, after)):
+                    self.assertEqual(turn().skipped, 0)
+                    self.jobs.advance(60)
+                    self.assertEqual(core.status.unsent, 0)
+                    self.assertEqual(self.on_google(), expected)
+                self.assertEqual(len(self.google.drive.everything()), uploads)
+                self.assertEqual(self.shown(self.started("另一台")), self.shown(core))
+
+    def on_google(self) -> dict:
+        """Google 上的譜庫目錄現在的每一列；列的先後 Google 自己排，不比"""
+        return {sheet: {row["id"]: _plain(row) for row in self.rows_of(sheet)} for sheet in NUMBERED_SHEETS}
+
+
+class TestSteps(EveryChange, CoreTestCase):
+    """一步一步"""
+
+    def test_nothing_to_undo_at_first(self):
+        core = self.open()
+        self.assertFalse(core.can_undo or core.can_redo)
+        self.assertIsNone(core.undo())
+        self.assertIsNone(core.redo())
+
+    def test_it_says_where_the_change_was(self):
+        core = self.open()
+        piece, empty = self.started_with_pieces(core)
+        core.rename_voice(piece.voices[2].part_id, "板胡")
+        core.use_preset(empty.id, "", PRESET_SHEETS[1].voices)
+        self.assertEqual(core.undo().spot, Spot(piece_id=empty.id))
+        self.assertEqual(core.undo().spot, Spot(piece_id=piece.id, part_id=piece.voices[2].part_id))
+        self.assertEqual(core.undo().spot, Spot(piece_id=empty.id))
+        self.assertEqual(core.redo().spot, Spot(piece_id=empty.id))
+
+    def test_changing_nothing_is_not_a_step(self):
+        core = self.open()
+        piece, _empty = self.started_with_pieces(core)
+        turns = core.turns
+        core.move_voice(piece.voices[2].part_id, piece.voices[1].part_id, "拉弦")
+        core.rename_voice(piece.voices[0].part_id, "曲笛")
+        core.set_section(piece.voices[0].part_id, "吹管")
+        core.set_headcount(piece.voices[0].part_id, Headcount())
+        self.assertEqual(core.turns, turns)
+
+    def test_a_new_change_drops_what_could_be_redone(self):
+        core = self.open()
+        piece, _empty = self.started_with_pieces(core)
+        core.rename_voice(piece.voices[0].part_id, "梆笛")
+        core.undo()
+        self.assertTrue(core.can_redo)
+        core.rename_voice(piece.voices[0].part_id, "新笛")
+        self.assertFalse(core.can_redo)
+        core.undo()
+        self.assertEqual(core.view.piece(piece.id).voices[0].name, "曲笛")
+
+    def test_the_last_two_hundred_are_kept(self):
+        core = self.open()
+        piece, _empty = self.started_with_pieces(core)
+        for number in range(STEPS_KEPT + 5):
+            core.set_headcount(piece.voices[0].part_id, Headcount(number + 1))
+        while core.undo():
+            pass
+        self.assertEqual(core.view.piece(piece.id).voices[0].headcount, Headcount(5))
+
+    def test_a_deleted_score_comes_back_from_this_computer(self):
+        """刪掉的譜檔留在這台電腦：之後匯入失敗、清掉沒用到的檔也不會動到它"""
+        core = self.open()
+        folder = self.folder("春江花月夜", "00-春江花月夜-總譜.pdf", "01-春江花月夜-曲笛.pdf")
+        piece = self.imported(core, folder)
+        content = self.content(core, piece.voices[0])
+        core.remove_voice(piece.voices[0].part_id)
+        broken = CatalogCore(self.catalog, FailingWrites(os.path.join(self.catalog, "catalog.json")), "zh_TW")
+        with self.assertRaises(OSError):
+            broken.import_piece(PieceImport("另一首", "", os.path.join(folder, "01-春江花月夜-曲笛.pdf"), ()))
+        core = self.open()
+        core.undo()
+        self.assertEqual(self.content(core, core.view.piece(piece.id).voices[0]), content)
+
+    def test_an_undo_that_cannot_be_written_changes_nothing(self):
+        core = self.open()
+        piece, _empty = self.started_with_pieces(core)
+        core.rename_voice(piece.voices[0].part_id, "梆笛")
+        broken = CatalogCore(self.catalog, FailingWrites(os.path.join(self.catalog, "catalog.json")), "zh_TW")
+        with self.assertRaises(OSError):
+            broken.undo()
+        self.assertEqual(broken.view.piece(piece.id).voices[0].name, "梆笛")
+        self.assertTrue(broken.can_undo)
+
+
+class TestOtherComputers(EveryChange, GoogleCoreTestCase):
+    """改了之後別台電腦也改過：只復原自己改的"""
+
+    def setUp(self):
+        super().setUp()
+        self.mine = self.started("我的")
+        self.piece, self.empty = self.started_with_pieces(self.mine)
+        self.jobs.advance(60)
+        self.theirs = self.started("別台")
+
+    def synced(self):
+        """兩台都送完、看過"""
+        for _time in range(2):
+            self.jobs.advance(60)
+            for core in (self.mine, self.theirs):
+                core.look()
+        self.jobs.advance(60)
+        self.assertEqual(self.shown(self.mine), self.shown(self.theirs))
+
+    def names(self, core: CatalogCore) -> list:
+        """「春江花月夜」的樂器表"""
+        return [voice.name for voice in core.view.piece(self.piece.id).voices]
+
+    def test_a_cell_changed_elsewhere_is_left_and_told(self):
+        part_id = self.piece.voices[0].part_id
+        with self.mine.one_step():
+            self.mine.rename_voice(part_id, "梆笛")
+            self.mine.set_headcount(part_id, Headcount(2))
+        self.synced()
+        self.theirs.rename_voice(part_id, "新笛")
+        self.synced()
+        done = self.mine.undo()
+        self.assertEqual((done.skipped, done.is_changed), (1, True))
+        self.synced()
+        voice = self.theirs.view.piece(self.piece.id).voices[0]
+        self.assertEqual((voice.name, voice.headcount), ("新笛", Headcount()))
+
+    def test_a_piece_others_have_worked_on_is_not_taken_away(self):
+        self.theirs.set_headcount(self.piece.voices[1].part_id, Headcount(3))
+        self.theirs.add_voice(self.piece.id, "", "中胡")
+        self.synced()
+        seen = self.shown(self.mine)
+        self.mine.undo()  # 「空的」沒有人動過，拿得掉
+        self.assertEqual([entry[0] for entry in self.shown(self.mine) if entry[0] == "空的"], [])
+        self.mine.redo()
+        self.mine.undo()
+        done = self.mine.undo()
+        self.assertFalse(done.is_changed)
+        self.assertGreater(done.skipped, 0)
+        self.assertEqual(self.shown(self.mine), [entry for entry in seen if entry[0] != "空的"])
+
+    def test_a_voice_added_elsewhere_stays_where_it_was_put(self):
+        self.mine.move_voice(self.piece.voices[4].part_id, "", "")  # 大提琴到最前面
+        self.synced()
+        self.theirs.add_voice(self.piece.id, "", "中胡", self.piece.voices[3].part_id)
+        self.synced()
+        self.assertEqual(self.mine.undo().skipped, 0)
+        self.assertEqual(self.names(self.mine), ["曲笛", "琵琶", "二胡I", "二胡II", "中胡", "大提琴"])
+
+    def test_a_voice_removed_elsewhere_does_not_come_back_by_undoing_its_name(self):
+        self.mine.rename_voice(self.piece.voices[0].part_id, "梆笛")
+        self.synced()
+        self.theirs.remove_voice(self.piece.voices[0].part_id)
+        self.synced()
+        done = self.mine.undo()
+        self.assertEqual((done.skipped, done.is_changed), (1, False))
+        self.assertEqual(self.names(self.mine), ["琵琶", "二胡I", "二胡II", "大提琴"])
+
+    def test_the_same_instrument_put_in_a_section_offline_on_both_is_one_instrument(self):
+        for core in (self.mine, self.theirs):
+            core.set_section(self.piece.voices[4].part_id, "拉弦")
+        self.synced()
+        self.assertEqual([row["name_zh"] for row in self.rows_of(SHEET_INSTRUMENTS)], ["大提琴"])
+
+
+if __name__ == "__main__":
+    unittest.main()

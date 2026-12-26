@@ -498,7 +498,7 @@ class TestSaving(CoreTestCase):
         """格式比較新，或有這一版不認得的東西：存回去就會少掉"""
         folder = self.folder("望春風", "望春風-梆笛.pdf")
         for content in (
-            {"format": 999}, {"format": 1, "locale": "zh_TW", "rows": {}, "steps": []},
+            {"format": 999}, {"format": 1, "locale": "zh_TW", "rows": {}, "shelves": []},
             {"format": 1, "locale": "zh_TW", "rows": {"樂譜櫃": {}}},
             {"format": 1, "locale": "zh_TW", "rows": {"曲目": {"p1": {"id": "p1", "shelf": "左邊第三格"}}}},
         ):

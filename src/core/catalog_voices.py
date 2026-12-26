@@ -16,7 +16,7 @@
     voice_row(parts_at(parts, "e1", ""), "琵琶", "t2")    # 讀到時編號是 t2 的琵琶現在的列，改了名稱也找得到
 """
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 from core.catalog_constants import CATALOG_TRUE
 from core.catalog_models import Movement, Part, is_true, sort_order_key
@@ -175,6 +175,11 @@ class EditionVoices:
             )
             for movement_id, rows in self._places.get(edition_id, {}).items()
         ]
+
+    def all_places(self) -> Iterator[PlaceParts]:
+        """全部版本有分譜列的每一處"""
+        for edition_id in self._places:
+            yield from self.places(edition_id)
 
     def listed(self, edition_id: str) -> List[Tuple[str, Headcount]]:
         """一個版本的編制（聲部與人數）：整首有樂器表就用它，否則依樂章的排序合併各樂章的（同一聲部只列一次，人數取最多的）"""

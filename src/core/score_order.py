@@ -15,7 +15,7 @@
     sorted(voices, key=lambda voice: placement(voice, orchestra))
 """
 import re
-from typing import Dict, Iterable, List, Mapping, Tuple
+from typing import Dict, Iterable, Mapping, Tuple
 
 from core.constants import OTHER_SECTION, OrchestraType
 from core.sections import detect_section
@@ -35,23 +35,35 @@ _SCORE_ORDER: Mapping[OrchestraType, Tuple[Tuple[str, Tuple[str, ...]], ...]] = 
     ),
     OrchestraType.WESTERN: (
         ("木管", (
-            "Piccolo", "Flute", "Oboe", "English Horn", "Clarinet", "Bass Clarinet", "Bassoon", "Contrabassoon",
-            "Alto Saxophone", "Tenor Saxophone", "Baritone Saxophone",
+            "短笛", "長笛", "雙簧管", "英國管", "單簧管", "低音單簧管", "低音管", "倍低音管", "中音薩克斯風", "次中音薩克斯風",
+            "上低音薩克斯風",
         )),
-        ("銅管", ("Horn", "Trumpet", "Trombone", "Bass Trombone", "Euphonium", "Tuba")),
-        ("打擊", ("Timpani", "Percussion")),
-        ("鍵盤", ()),
-        ("弦樂", ("Violin", "Viola", "Violoncello", "Contrabass", "String Bass")),
+        ("銅管", ("法國號", "小號", "長號", "低音長號", "上低音號", "低音號")),
+        ("打擊", ("定音鼓", "擊樂", "木琴", "鐵琴", "鐘琴")),
+        ("鍵盤", ("豎琴", "鋼琴", "鋼片琴", "管風琴")),
+        ("弦樂", ("小提琴", "中提琴", "大提琴", "低音提琴")),
     ),
 }
 # 同一種樂器的另一個名稱裡，剛好包含表上別種樂器的：「低音大提琴」是低音提琴，不是大提琴
 _OTHER_NAMES = {"低音大提琴": "低音提琴", "低革胡": "倍革胡"}
+# 西樂樂器的英文名稱；舊的樂器表與內建的編制這樣寫
+ENGLISH_NAMES: Mapping[str, str] = {
+    "Piccolo": "短笛", "Flute": "長笛", "Oboe": "雙簧管", "English Horn": "英國管", "Clarinet": "單簧管",
+    "Bass Clarinet": "低音單簧管", "Bassoon": "低音管", "Contrabassoon": "倍低音管", "Alto Saxophone": "中音薩克斯風",
+    "Tenor Saxophone": "次中音薩克斯風", "Baritone Saxophone": "上低音薩克斯風", "Horn": "法國號", "Trumpet": "小號",
+    "Trombone": "長號", "Bass Trombone": "低音長號", "Euphonium": "上低音號", "Tuba": "低音號", "Timpani": "定音鼓",
+    "Percussion": "擊樂", "Violin": "小提琴", "Viola": "中提琴", "Violoncello": "大提琴", "Contrabass": "低音提琴",
+    "String Bass": "低音提琴",
+}
 # 樂器的比對鍵 →（聲部組是第幾個，在組裡是第幾個）
 _PLACES: Dict[OrchestraType, Dict[str, Tuple[int, int]]] = {
     orchestra: {
         instrument_key(name): (section, position)
         for section, (_section, listed) in enumerate(sections) for position, listed_name in enumerate(listed)
-        for name in (listed_name, *(other for other, same in _OTHER_NAMES.items() if same == listed_name))
+        for name in (listed_name, *(
+            other for other, same in (*_OTHER_NAMES.items(), *(ENGLISH_NAMES.items() if orchestra is OrchestraType.WESTERN else ()))
+            if same == listed_name
+        ))
     }
     for orchestra, sections in _SCORE_ORDER.items()
 }
@@ -69,25 +81,41 @@ def section_of(voice: str, orchestra: OrchestraType) -> str:
     return "" if detected == OTHER_SECTION else detected
 
 
+def listed_instruments() -> Tuple[str, ...]:
+    """表上全部的樂器（中文名稱），先國樂、再西樂，依總譜由上往下"""
+    return tuple(dict.fromkeys(name for sections in _SCORE_ORDER.values() for _section, names in sections for name in names))
+
+
 def placement(voice: str, orchestra: OrchestraType) -> Tuple[int, int, int]:
     """聲部在總譜上的先後，拿來排序：聲部組、組裡的樂器、結尾編號；表上沒有的接在同一組的最後，未設定的在最後面"""
     found, number = _listed(voice, orchestra), voice_key(voice)[1] or 0
     if found:
         return (*_PLACES[orchestra][found], number)
-    sections: List[str] = [section for section, _names in _SCORE_ORDER[orchestra]]
+    sections = section_names(orchestra)
     section = section_of(voice, orchestra)
     return sections.index(section) if section else len(sections), len(_PLACES[orchestra]), number
 
 
 def orchestra_of(voices: Iterable[str]) -> OrchestraType:
-    """這些聲部是國樂團還是西樂團：有只有西樂團才有的樂器，又沒有國樂器的是西樂團，其他（包含看不出來的）是國樂團"""
+    """這些聲部是國樂團還是西樂團：有只有西樂團才有的樂器，又沒有國樂器的是西樂團，其他（包含看不出來的）是國樂團
+
+    兩種樂團的表上都有的（短笛、豎琴、大提琴）看不出來。
+    """
     western = False
     for voice in voices:
+        if _listed(voice, OrchestraType.WESTERN):
+            western = western or not _listed(voice, OrchestraType.CHINESE)
+            continue
         section = section_of(voice, OrchestraType.CHINESE)
         if section in _ONLY_CHINESE:
             return OrchestraType.CHINESE
         western = western or not section and bool(section_of(voice, OrchestraType.WESTERN))
     return OrchestraType.WESTERN if western else OrchestraType.CHINESE
+
+
+def section_names(orchestra: OrchestraType) -> Tuple[str, ...]:
+    """這種樂團有哪幾個聲部組（中文名稱），依總譜由上往下"""
+    return tuple(section for section, _names in _SCORE_ORDER[orchestra])
 
 
 def is_instrument(words: str) -> bool:

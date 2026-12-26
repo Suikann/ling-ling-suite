@@ -53,6 +53,11 @@ _ORDERED: Mapping[str, _Order] = {
 }
 
 
+def ordering(sheet: str) -> Optional[_Order]:
+    """這張工作表的順序怎麼寫：哪幾欄一樣的排在一起、寫在哪一欄；沒有順序的為 None"""
+    return _ORDERED.get(sheet)
+
+
 @dataclass(frozen=True)
 class Merged:
     """合好的結果

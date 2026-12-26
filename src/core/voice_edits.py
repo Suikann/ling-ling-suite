@@ -1,0 +1,319 @@
+# -*- coding: utf-8 -*-
+"""
+改樂器表的規則：新增、改名、改人數、刪除、換位置、換聲部組、放上預設的
+
+一處（一個版本的整首或一個樂章）的樂器表依聲部組一段一段排。這裡的每個操作都不讓同一組多出一段：新增的、改名之後
+換了組的、換組的，接到那一組的最後。人自己拖出來的順序照人的。
+
+聲部組跟著樂器走、全社團共用（core/shared_sections.py）：換一個二胡，每一首的二胡都換；這一處的二胡一起移過去，
+別首只換聲部組，順序不動，跟那一首的總譜才對得上。
+
+使用範例：
+    part_id = add_voice(edits, "p1", "", "二胡 II", beside="t3")
+    set_headcount(edits, part_id, typed_headcount("2-4"))
+    move_voice(edits, part_id, follows="t9", section="低音")
+"""
+from typing import Dict, List, Sequence, Set, Tuple
+
+from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_edits import SheetEdits
+from core.catalog_models import Edition, Movement, Part, Piece, is_true
+from core.catalog_register import active_edition, add_editions
+from core.catalog_rows import numbered_models, read_models
+from core.catalog_voices import headcount_cells, named_parts, parts_at
+from core.constants import OrchestraType
+from core.models import Headcount
+from core.score_order import orchestra_of, section_names
+from core.shared_sections import SharedSections, put_section
+from core.voice_names import instrument_key
+
+Rows = List[Tuple[int, Part]]  # 分譜的列號與列
+
+
+class NotThere(Exception):
+    """要改的曲目或聲部已經不在譜庫，例如剛被別台電腦刪掉"""
+
+
+# --- 每一種改動 ---
+
+def add_voice(edits: SheetEdits, piece_id: str, movement_id: str, name: str, beside: str = "") -> str:
+    """新增一個聲部，還沒有譜
+
+    Args:
+        edits: 這次改動
+        piece_id: 哪一首；加在使用中的版本，沒有版本時一起新增
+        movement_id: 哪個樂章；整首的樂器表為空字串
+        name: 聲部名稱
+        beside: 接在哪個聲部後面（分譜的編號）；不同組時接在同一組的最後
+
+    Returns:
+        分譜的編號
+
+    Raises:
+        NotThere: 曲目或樂章已經不在
+    """
+    edition_id = _edition(edits, piece_id, movement_id)
+    part_id = edits.add(SHEET_PARTS, {"edition_id": edition_id, "movement_id": movement_id, "instrument_name": name.strip()})
+    edits.show_changes()
+    _Sheet(edits, edition_id, movement_id).gather({part_id}, beside)
+    return part_id
+
+
+def rename_voice(edits: SheetEdits, part_id: str, name: str) -> None:
+    """改一個聲部的名稱；換了聲部組而且會多出一段時，移到那一組的最後
+
+    Raises:
+        NotThere: 聲部已經不在
+    """
+    row, part = _part(edits, part_id)
+    before = _Sheet(edits, part.edition_id, part.movement_id).section_of(part)
+    edits.set(SHEET_PARTS, row, "instrument_name", name.strip())
+    edits.show_changes()
+    sheet = _Sheet(edits, part.edition_id, part.movement_id)
+    if sheet.section_of(_part(edits, part_id)[1]) != before:
+        sheet.settle({part_id})
+
+
+def set_headcount(edits: SheetEdits, part_id: str, headcount: Headcount) -> None:
+    """改一個聲部的人數（樂譜的要求）；空的是拿掉
+
+    Raises:
+        NotThere: 聲部已經不在
+    """
+    row, _part_there = _part(edits, part_id)
+    for column, value in headcount_cells(headcount).items():
+        edits.set(SHEET_PARTS, row, column, value)
+
+
+def remove_voice(edits: SheetEdits, part_id: str) -> None:
+    """刪掉一個聲部，連同它的譜；譜檔留著，復原拿得回來
+
+    Raises:
+        NotThere: 聲部已經不在
+    """
+    edits.delete(SHEET_PARTS, _part(edits, part_id)[0])
+
+
+def move_voice(edits: SheetEdits, part_id: str, follows: str, section: str) -> int:
+    """把一個聲部移到另一個聲部後面；到了別的聲部組時，那種樂器全部換到那一組，這一處的一起移過去
+
+    Args:
+        edits: 這次改動
+        part_id: 移哪一個
+        follows: 移到哪個聲部後面（分譜的編號）；最前面為空字串
+        section: 移到哪個聲部組；空字串是「未設定」那一段，不換組
+
+    Returns:
+        換了聲部組時，有幾首曲目的這種樂器一起換（連同這一首）；沒有換組時是 0
+
+    Raises:
+        NotThere: 聲部已經不在
+    """
+    _row, part = _part(edits, part_id)
+    sheet = _Sheet(edits, part.edition_id, part.movement_id)
+    if not section or section == sheet.section_of(part):
+        sheet.put({part_id}, follows)
+        return 0
+    sheet.put(sheet.same_instrument(part), follows)
+    return _choose_section(edits, sheet, part, section)
+
+
+def set_section(edits: SheetEdits, part_id: str, section: str) -> int:
+    """把一個聲部的樂器換到另一個聲部組；會多出一段時，這一處的這種樂器移到那一組的最後
+
+    Args:
+        edits: 這次改動
+        part_id: 哪個聲部
+        section: 換到哪個聲部組（中文名稱）
+
+    Returns:
+        同 move_voice
+
+    Raises:
+        NotThere: 聲部已經不在
+    """
+    _row, part = _part(edits, part_id)
+    sheet = _Sheet(edits, part.edition_id, part.movement_id)
+    if section == sheet.section_of(part):
+        return 0
+    pieces = _choose_section(edits, sheet, part, section)
+    edits.show_changes()
+    _Sheet(edits, part.edition_id, part.movement_id).settle(sheet.same_instrument(part))
+    return pieces
+
+
+def use_preset(edits: SheetEdits, piece_id: str, movement_id: str, voices: Sequence[str]) -> int:
+    """還沒有樂器表時放上預設的一套；已經有聲部時不動
+
+    Args:
+        edits: 這次改動
+        piece_id: 哪一首
+        movement_id: 哪個樂章；整首的為空字串
+        voices: 要放上的聲部，依樂器表的順序
+
+    Returns:
+        放上幾個聲部
+
+    Raises:
+        NotThere: 曲目或樂章已經不在
+    """
+    edition_id = _edition(edits, piece_id, movement_id)
+    if _Sheet(edits, edition_id, movement_id).parts:
+        return 0
+    for number, voice in enumerate(voices, start=1):
+        edits.add(SHEET_PARTS, {
+            "edition_id": edition_id, "movement_id": movement_id, "instrument_name": voice, "sort_order": str(number),
+        })
+    return len(voices)
+
+
+def typed_headcount(words: str) -> Headcount:
+    """人在樂器表打的人數：「2」「1-2」「2↑」「2 以上」，可有可無的「0-1」；後面寫了「人」也認，空白是拿掉
+
+    Raises:
+        ValueError: 看不懂；單獨的 0 也是，樂譜上沒有不要人的聲部
+    """
+    headcount = Headcount.parse(words.strip().removesuffix("人"))
+    if headcount.minimum is not None and not headcount.filled:
+        raise ValueError(f"not a headcount: {words}")
+    return headcount
+
+
+# --- 一處的樂器表 ---
+
+class _Sheet:
+    """一處的樂器表：聲部依順序，與它們各在哪個聲部組"""
+
+    def __init__(self, edits: SheetEdits, edition_id: str, movement_id: str):
+        """
+        Args:
+            edits: 這次改動，已經放進來的要先 show_changes 才看得到
+            edition_id: 哪個版本
+            movement_id: 哪個樂章；整首的為空字串
+        """
+        self._edits = edits
+        self.parts: Rows = named_parts(parts_at(numbered_models(edits.tables[SHEET_PARTS], SHEET_PARTS, Part), edition_id, movement_id))
+        self.orchestra: OrchestraType = orchestra_of(part.instrument_name for _row, part in self.parts)
+        self._shared = SharedSections(edits.tables)
+
+    def section_of(self, part: Part) -> str:
+        """這個聲部在哪個聲部組；未設定的是空字串"""
+        return self._shared.section_of(part.instrument_name, self.orchestra)
+
+    def same_instrument(self, part: Part) -> Set[str]:
+        """這一處跟它同一種樂器的聲部，連同它自己"""
+        key = instrument_key(part.instrument_name)
+        return {each.id for _row, each in self.parts if instrument_key(each.instrument_name) == key}
+
+    def put(self, moving: Set[str], follows: str) -> None:
+        """把幾個聲部移到一個聲部後面，照原本的先後
+
+        Args:
+            moving: 哪幾個
+            follows: 移到哪個聲部後面；最前面為空字串，已經不在的當成最後面
+        """
+        ids = [part.id for _row, part in self.parts]
+        above = ids.index(follows) + 1 if follows in ids else 0 if not follows else len(ids)
+        self._place(moving, sum(part_id not in moving for part_id in ids[:above]))
+
+    def settle(self, moving: Set[str]) -> None:
+        """幾個聲部（同一種樂器）換了組：會多出一段時才移到那一組裡（gather）
+
+        Args:
+            moving: 哪幾個
+        """
+        ids, sections = ([part.id for _row, part in self.parts], [self.section_of(part) for _row, part in self.parts])
+        first = next(place for place, part_id in enumerate(ids) if part_id in moving)
+        last = first + len(moving)
+        section = sections[first]
+        above, below = sections[first - 1] if first else None, sections[last] if last < len(sections) else None
+        is_new = section not in sections[:first] + sections[last:]
+        if set(ids[first:last]) != moving or not (section in (above, below) or is_new and above != below):
+            self.gather(moving)
+
+    def gather(self, moving: Set[str], beside: str = "") -> None:
+        """把幾個聲部（同一組）放到同一組的最後；還沒有那一組時依總譜的先後插在兩組之間，未設定的在最後面
+
+        Args:
+            moving: 哪幾個
+            beside: 它也在這一組時，改接在它後面
+        """
+        others = [part for _row, part in self.parts if part.id not in moving]
+        section = next(self.section_of(part) for _row, part in self.parts if part.id in moving)
+        sections = [self.section_of(part) for part in others]
+        kin = [place for place, name in enumerate(sections, start=1) if name == section]
+        if kin:
+            self._place(moving, next((place for place in kin if others[place - 1].id == beside), kin[-1]))
+            return
+        ranks = {name: rank for rank, name in enumerate(section_names(self.orchestra))}
+        rank = ranks.get(section, len(ranks))
+        self._place(moving, max(
+            (place for place, name in enumerate(sections, start=1) if ranks.get(name, len(ranks)) < rank), default=0,
+        ))
+
+    def _place(self, moving: Set[str], place: int) -> None:
+        """把幾個聲部拿出來，放到其他聲部的第 place 個之後；排序欄寫得出這個順序時不重寫"""
+        others = [pair for pair in self.parts if pair[1].id not in moving]
+        order = [*others[:place], *(pair for pair in self.parts if pair[1].id in moving), *others[place:]]
+        numbers = [part.sort_order.strip() for _row, part in order]
+        if len(moving) == 1 and place == len(others) and not numbers[-1]:
+            numbers[-1] = str(int(numbers[-2]) + 1) if place and numbers[-2].isdigit() else "1"
+        if not all(number.isdigit() for number in numbers) or any(
+            int(number) >= int(after) for number, after in zip(numbers, numbers[1:])
+        ):
+            numbers = [str(number) for number in range(1, len(order) + 1)]
+        for (row, part), number in zip(order, numbers):
+            if part.sort_order != number:
+                self._edits.set(SHEET_PARTS, row, "sort_order", number)
+
+
+# --- 找到要改的 ---
+
+def _part(edits: SheetEdits, part_id: str) -> Tuple[int, Part]:
+    """分譜現在的列與列號"""
+    for row, part in numbered_models(edits.tables[SHEET_PARTS], SHEET_PARTS, Part):
+        if part.id == part_id:
+            return row, part
+    raise NotThere(part_id)
+
+
+def _edition(edits: SheetEdits, piece_id: str, movement_id: str) -> str:
+    """曲目使用中的版本；一個版本都沒有時新增"""
+    piece = next((each for each in read_models(edits.tables[SHEET_PIECES], SHEET_PIECES, Piece) if each.id == piece_id), None)
+    movements = {each.id for each in read_models(edits.tables[SHEET_MOVEMENTS], SHEET_MOVEMENTS, Movement)}
+    if piece is None or movement_id and movement_id not in movements:
+        raise NotThere(piece_id)
+    editions = read_models(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)
+    edition = active_edition(piece, [each for each in editions if each.piece_id == piece_id])
+    if edition is not None:
+        return edition.id
+    edition_id = edits.new_id(SHEET_EDITIONS)
+    add_editions(edits, [{"id": edition_id, "piece_id": piece_id}])
+    return edition_id
+
+
+def _choose_section(edits: SheetEdits, sheet: _Sheet, part: Part, section: str) -> int:
+    """換一種樂器的聲部組，說出有幾首曲目一起換：樂團類型一樣、有這種樂器的
+
+    Args:
+        edits: 這次改動
+        sheet: 從哪一處換的
+        part: 哪個聲部
+        section: 換到哪個聲部組
+    """
+    key, places = instrument_key(part.instrument_name), _voices_of_places(edits)
+    pieces = {edition.id: edition.piece_id for edition in read_models(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)}
+    put_section(edits, part.instrument_name, sheet.orchestra, section)
+    return len({
+        pieces.get(edition_id) for (edition_id, _movement_id), voices in places.items()
+        if any(instrument_key(voice) == key for voice in voices) and orchestra_of(voices) is sheet.orchestra
+    } - {None})
+
+
+def _voices_of_places(edits: SheetEdits) -> Dict[Tuple[str, str], List[str]]:
+    """每一處（版本、樂章）的聲部名稱"""
+    places: Dict[Tuple[str, str], List[str]] = {}
+    for _row, part in numbered_models(edits.tables[SHEET_PARTS], SHEET_PARTS, Part):
+        if not is_true(part.is_score) and part.instrument_name.strip():
+            places.setdefault((part.edition_id, part.movement_id), []).append(part.instrument_name)
+    return places

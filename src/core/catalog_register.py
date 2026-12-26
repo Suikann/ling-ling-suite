@@ -20,6 +20,16 @@ from core.catalog_models import DriveFile, Edition, Part, Piece
 from core.catalog_rows import numbered_models, read_models
 
 
+def active_edition(piece: Piece, editions: Sequence[Edition]) -> Optional[Edition]:
+    """曲目使用中的版本：記的那一個，已經不在時是第一個；一個版本都沒有時為 None
+
+    Args:
+        piece: 曲目
+        editions: 它的版本
+    """
+    return next((each for each in editions if each.id == piece.active_edition_id), next(iter(editions), None))
+
+
 def add_editions(
     edits: SheetEdits, editions: Sequence[Mapping[str, str]], pieces: Sequence[Mapping[str, str]] = (),
 ) -> None:

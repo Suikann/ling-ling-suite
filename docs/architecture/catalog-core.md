@@ -37,6 +37,7 @@
 | 讀 | `view`：某一刻的 `CatalogView`（`core/catalog_view.py`），交出來就不會變，改了之後是另一份。`view.pieces` 是清單（連同每首的樂章），`view.piece(id, movement_id)` 是打開的一首或它的一個樂章 |
 | 一份譜在這台電腦的哪裡 | `score_path(md5)`；不在這台電腦上時為空字串。只能讀 |
 | 改 | 每個操作一個方法，回來時已經寫進這台電腦。做不成就丟出例外，譜庫維持原本的樣子 |
+| 復原與重做 | `undo()`、`redo()`，`can_undo`、`can_redo` 說有沒有；回傳改在哪裡（`Spot`）、有幾處別台電腦改過沒有動。一次做好幾件算一步：`with core.one_step():` |
 | 知道改了 | `subscribe(listener)`：改了之後呼叫，在做這件事的執行緒；畫面自己轉回主執行緒 |
 | 打開時出了什麼事 | `trouble`（`core/catalog_trouble.py` 的 `Trouble`）；`read_only` 時 `view` 是空的，每個改的操作都丟出 `CatalogReadOnly` |
 | 上次匯入到一半就關掉或當掉 | `unfinished`：沒有放進來的那一首的曲名，只有那之後第一次打開說得出來 |
@@ -47,7 +48,7 @@
 
 `core/catalog_state.py` 的 `CatalogState`：工作表 → 編號 → 欄位鍵 → 文字，就是譜庫目錄裡程式用的工作表（`NUMBERED_SHEETS`），保留列的先後，值全是文字。以 `tables()` 換成工作表的列之後，吃列的規則（`CatalogContent`、`EditionVoices`、`add_editions`、`composer_named` 等）直接能用，不另寫一套；跟 Google 上那份比對時也是同一個形狀。社團設定還不在裡面：它是「鍵、值」兩欄，沒有 `id`，要放進來得另外決定以什麼當編號。
 
-- `name` 是 Google 上的譜庫叫什麼，沒網路時設定頁也寫得出來；`base` 是上次同步時的樣子存在哪個檔；`uploads`、`folders`、`known_on_drive`、`sent` 見下面的送到 Google，`conflicts` 見兩邊改的合在一起
+- `name` 是 Google 上的譜庫叫什麼，沒網路時設定頁也寫得出來；`base` 是上次同步時的樣子存在哪個檔；`steps`、`undone` 是復原與重做；`uploads`、`folders`、`known_on_drive`、`sent` 見下面的送到 Google，`conflicts` 見兩邊改的合在一起
 - 編號在這台電腦抽，16 碼十六進位：離線時沒有別台的編號可以對照。直接寫試算表的舊流程抽 8 碼，兩種都認（`core/catalog_numbering.py` 的 `looks_generated`）
 - 一份譜是分譜那一列的 `md5`（內容的 MD5，跟 Drive 的 `md5Checksum` 同一種寫法）。換一份譜就是換一個值，譜檔不必搬。有 `md5` 而沒有 `drive_file_id` 的是還沒上傳，不是缺譜；一列有沒有譜只看 `core/catalog_voices.py` 的 `has_file`
 - `drive_file_id`、`file_name`、`drive_folder_id` 由上傳填（`CatalogCore._fill`，不通知、不算人改的），人的操作不寫，復原時也不改回去；這種欄都列在 `core/catalog_constants.py` 的 `FILLED_COLUMNS`，加一欄要登記在那裡。`changed_at`、`changed_by` 由 `_change` 填：這一列什麼時候（帶時區）、在哪一台改的。登記 Drive 檔的三欄（`REGISTER`：檔案 ID、檔名、`md5`）在這裡分兩次寫：人放譜時寫 `md5`，傳好了才補上另外兩欄；直接寫試算表的舊流程一律以 `core/catalog_register.py` 的 `file_cells` 一起寫
@@ -56,7 +57,21 @@
 
 每個操作是一個 `plan(edits)`：看著現在的內容，把改動放進 `SheetEdits`（`core/catalog_edits.py`），經 `CatalogCore._change` 一次套用、一次寫下、通知一次；改完跟原本一樣時不寫也不通知。會換掉內容的只有四處：`_change`、泠靈自己填的 `_fill`、跟 Google 上的合好之後（與抄到新的內容時）的 `_keep_read`，與只記名稱的 `call_it`。前三處換了之後都經 `_look_over`，要抄的、要傳的、還有幾處沒送才跟得上。規則寫成吃 `SheetEdits` 的函式放在 `core/`，寫進這台電腦與收進試算表的共用一份。
 
-加一個操作：在 `core/` 寫規則，`CatalogCore` 加一個方法呼叫 `_change`；要放譜檔的先以 `LocalCatalog.keep` 抄進來，再在 plan 裡寫 `md5`；沒做成時把這次新抄的刪掉（`_discard_unused`，譜庫有用到的留著），磁碟滿了也才還寫得進別的改動。
+加一個操作：在 `core/` 寫規則，`CatalogCore` 加一個方法呼叫 `_change`，以 `spot` 說改在哪裡，在 `tests/test_catalog_undo.py` 的 `CHANGES` 加一行；要放譜檔的先以 `LocalCatalog.keep` 抄進來，再在 plan 裡寫 `md5`；沒做成時把這次新抄的刪掉（`_discard_unused`，譜庫有用到的留著），磁碟滿了也才還寫得進別的改動。
+
+## 復原與重做
+
+譜庫與演出共用一串，存在 `catalog.json`，留最近 200 步（`STEPS_KEPT`），關掉再開還在。操作不必寫反過來怎麼做：
+
+- `_change` 自己比出這次改了哪幾列、哪幾欄，前後各是什麼，記成一步（`core/catalog_undo.py` 的 `step_between`，形狀在 `core/catalog_steps.py`）。沒有改到東西就沒有這一步，所以拿起來又放回原處不算
+- 只記操作改的：`_fill` 填的（檔案 ID、檔名、資料夾）與什麼時候、在哪裡改的不是一步。動到順序時，那一處每一列當時排在哪裡也記著
+- 改回去（`reverted`）用跟收進別處改動同一套三方比對：這一步改完的樣子當 base、改之前的當這台電腦的、現在的當 Google 的。之後被別台電腦改過的那一格不動，算在 `skipped`；別台加的列、排的順序留著
+- 復原掉的再比成一步放進 `undone`，記的是當下真的改掉的值，連同那時已經有的 Drive 檔 ID，重做時譜不必再傳。又改了別的，`undone` 就清掉
+- 新增的列別台電腦已經用到（例如匯入的一首，別台填了人數）時，整首留著，不會只剩一半；拿回來的列主人已經不在了就不拿回來
+- 復原也是一次改動：一樣寫下、通知、送到 Google
+- 一步用到的譜檔算譜庫有用到（`CatalogState.scores`），刪掉聲部之後復原才拿得回譜
+
+加欄或加工作表不必管復原；一列屬於另一張工作表的哪一列、用到哪一列，要登記在 `core/catalog_undo.py` 的 `_OWNERS` 與 `_USES`。`Spot` 要多記一種地方（哪一場、哪一首）時加一欄。
 
 ## 這台電腦上的檔
 
@@ -209,7 +224,11 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 
 ## 樂器表的順序與聲部組
 
-`core/score_order.py`：國樂團依總譜是吹管、彈撥、打擊、拉弦、低音，西樂團是木管、銅管、打擊、鍵盤、弦樂；是哪一種看有哪些樂器（`orchestra_of`）。認不得的樂器沒有聲部組，畫面寫「未設定」。舊畫面的 `core/sections.py` 順序不同，認不得的歸「其他」。
+改樂器表的規則在 `core/voice_edits.py`：新增、改名、改人數、刪除、換位置、換聲部組、放上預設的（`core/preset_sheets.py`）。每一處的樂器表依聲部組分段，這些操作不讓同一組多出一段：新增的接在同一組的最後（選到的那一列也在這一組時接在它後面），沒有那一組時依總譜的先後插在兩組之間，未設定的在最後面；改名、換組之後會多出一段的，移到那一組的最後。人拖出來的位置照人的。
+
+聲部組全社團共用、跟著樂器走（`core/shared_sections.py` 的 `SharedSections`）：先看樂器對照工作表（國樂團與西樂團各一欄），再看舊的聲部組對照，都沒有才照內建的。換組寫進樂器對照；還沒有那種樂器時加一列，編號由樂器名稱算出來，兩台電腦都離線時加的是同一列。換組時這一處的那種樂器一起移過去，別首只換聲部組、順序不動，才對得上那一首的總譜。
+
+內建的在 `core/score_order.py`：國樂團依總譜是吹管、彈撥、打擊、拉弦、低音，西樂團是木管、銅管、打擊、鍵盤、弦樂；是哪一種看有哪些樂器（`orchestra_of`），兩種樂團都有的（短笛、豎琴、大提琴）不算。西樂的樂器中英文名稱都認。認不得的樂器沒有聲部組，畫面寫「未設定」。舊畫面的 `core/sections.py` 順序不同，認不得的歸「其他」。
 
 ## 找曲目與清單的排法
 

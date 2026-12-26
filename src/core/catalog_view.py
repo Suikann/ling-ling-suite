@@ -13,7 +13,8 @@ missing_text）：每個版本、每個樂章，沒有譜的聲部與總譜各�
     view.piece(entry.id, entry.movements[1].id)    # 打開第二個樂章
 """
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from core.catalog_display import composer_name
@@ -21,10 +22,16 @@ from core.catalog_import import namesake
 from core.catalog_models import Edition, Movement, Part, Piece, sort_order_key
 from core.catalog_numbering import is_numbered
 from core.catalog_pages import CatalogContent
+from core.catalog_register import active_edition
 from core.catalog_state import CatalogState
-from core.catalog_voices import PlaceParts, has_file
+from core.catalog_voices import PlaceParts, has_file, part_headcount
+from core.models import Headcount
 from core.movement_names import movement_numeral, movement_title
-from core.score_order import orchestra_of, section_of
+from core.preset_sheets import PRESET_SHEETS
+from core.score_order import listed_instruments, orchestra_of, section_names
+from core.shared_sections import SharedSections
+from core.voice_names import duplicate_rows
+from core.voice_suggestions import ranked_by_usage
 
 
 @dataclass(frozen=True)
@@ -74,6 +81,8 @@ class VoiceEntry:
         section: 聲部組；認不得的樂器（未設定）與總譜是空字串
         md5: 譜的內容，以 CatalogCore.score_path 找到這台電腦上的檔
         missing: 缺譜
+        headcount: 樂譜要求幾個人
+        repeated: 跟另一列重名
     """
     part_id: str
     number: int
@@ -81,6 +90,8 @@ class VoiceEntry:
     section: str
     md5: str
     missing: bool
+    headcount: Headcount = Headcount()
+    repeated: bool = False
 
 
 @dataclass(frozen=True)
@@ -94,6 +105,7 @@ class PieceView:
         score: 總譜那一列；沒有樂器表也沒有總譜時不算缺
         voices: 樂器表，依總譜的順序；重名的也在
         movement: 打開的是哪個樂章；整首時為 None
+        sections: 這種樂團有哪幾個聲部組，依總譜的順序
     """
     id: str
     title: str
@@ -101,6 +113,7 @@ class PieceView:
     score: VoiceEntry
     voices: Tuple[VoiceEntry, ...]
     movement: Optional[MovementEntry] = None
+    sections: Tuple[str, ...] = ()
 
     @property
     def full_title(self) -> str:
@@ -121,7 +134,8 @@ class CatalogView:
         Args:
             state: 譜庫的內容
         """
-        self._content = CatalogContent(state.tables(), state.locale)
+        tables = state.tables()
+        self._content, self._sections = CatalogContent(tables, state.locale), SharedSections(tables)
         self._composers = list(self._content.composers.values())
         self._pieces: Dict[str, Piece] = {piece.id: piece for piece in self._content.pieces}
         movements: Dict[str, List[Movement]] = {}
@@ -144,21 +158,33 @@ class CatalogView:
         if piece is None:
             return None
         editions = self._content.editions_of.get(piece_id, [])
-        edition = next((e for e in editions if e.id == piece.active_edition_id), editions[0] if editions else Edition())
+        edition = active_edition(piece, editions) or Edition()
         places, movements = self._content.voices.places(edition.id), self._movements[piece_id]
         if movement_id in movements:
             places = [place for place in places if place.movement_id == movement_id]
         place = next(iter(places), PlaceParts(movement_id, None, (), None, ()))
-        orchestra = orchestra_of(part.instrument_name for part in place.named)
+        names = [part.instrument_name for part in place.named]
+        orchestra, repeated = orchestra_of(names), set(duplicate_rows(names))
         return PieceView(
             piece.id, piece.title.strip(), composer_name(piece, self._composers),
             _voice(place.score or Part(), 0, "", missing=place.lacks_score),
             tuple(
-                _voice(part, number, section_of(part.instrument_name, orchestra), missing=not has_file(part))
-                for number, part in enumerate(place.named, start=1)
+                replace(
+                    _voice(part, number, self._sections.section_of(part.instrument_name, orchestra), missing=not has_file(part)),
+                    repeated=number - 1 in repeated,
+                ) for number, part in enumerate(place.named, start=1)
             ),
-            movements.get(place.movement_id),
+            movements.get(place.movement_id), section_names(orchestra),
         )
+
+    @cached_property
+    def voice_names(self) -> Tuple[str, ...]:
+        """打聲部名稱時的建議：這個譜庫用過的，用得多的在前；再接上預設的樂器表與認得的樂器"""
+        used = ranked_by_usage(
+            part.instrument_name for places in self._content.voices.all_places() for part in places.named
+        )
+        known = (*(voice for preset in PRESET_SHEETS for voice in preset.voices), *listed_instruments())
+        return tuple(dict.fromkeys((*used, *known)))
 
     def has(self, title: str, composer: str) -> bool:
         """譜庫已經有同名、可能就是這一首的（core/catalog_import.py 的 namesake）"""
@@ -187,4 +213,4 @@ class CatalogView:
 
 def _voice(part: Part, number: int, section: str, missing: bool) -> VoiceEntry:
     """分譜的一列換成樂器表的一列"""
-    return VoiceEntry(part.id, number, part.instrument_name.strip(), section, part.md5.strip(), missing)
+    return VoiceEntry(part.id, number, part.instrument_name.strip(), section, part.md5.strip(), missing, part_headcount(part))

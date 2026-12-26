@@ -79,7 +79,10 @@
 | 譜庫目錄少了工作表或欄、人在程式用的工作表右邊加了欄 | `core/catalog_columns.py` 的 `lacking_columns` 與 `room_for_columns`（見 [catalog-core.md](catalog-core.md) 的少了工作表或欄） |
 | 新視窗讀寫譜庫：曲目、樂器表、譜在這台電腦的位置、匯入、把 Google 上的抄下來、改的送到 Google | `services/catalog_core.py` 的 `CatalogCore`，畫面只經它；換掉內容只在它的 `_change`、`_fill` 與 `_keep_read`，碰這台電腦上的譜庫資料夾只在 `services/local_catalog.py`，碰 Google 只在 `services/catalog_mirror.py`（讀與抄譜）、`services/catalog_sending.py`（寫譜庫目錄）與 `services/catalog_uploads.py`（傳譜），停下來、再試與第幾輪在 `services/google_link.py`，一份一份做的在 `services/score_queue.py`；跟 Google 上的合在一起只經 `core/catalog_reconcile.py` 的 `reconciled`（見 [catalog-core.md](catalog-core.md)）。舊畫面仍經上面的 `CatalogService` 那幾列 |
 | 分譜的一列有沒有譜、一處缺哪些 | `core/catalog_voices.py` 的 `has_file`：登記了 Drive 檔，或記著內容（`md5`，還沒上傳的）；一處缺哪些是 `PlaceParts.lacking` 與 `lacks_score`，曲目總覽與新視窗的清單都照它 |
-| 樂器在總譜上的先後、屬於哪個聲部組、一份編制是國樂團還是西樂團（新視窗） | `core/score_order.py` 的 `placement`、`section_of`、`orchestra_of`；舊畫面用 `core/sections.py` |
+| 樂器在總譜上的先後、內建的聲部組、一份編制是國樂團還是西樂團（新視窗） | `core/score_order.py` 的 `placement`、`section_of`、`orchestra_of`；舊畫面用 `core/sections.py` |
+| 一種樂器在這個社團歸哪個聲部組（新視窗） | `core/shared_sections.py` 的 `SharedSections`（讀）與 `put_section`（寫）：人選過的優先，沒有才用內建的；畫面拿 `VoiceEntry.section` |
+| 改樂器表：新增、改名、改人數、刪除、換位置、換聲部組、放上預設的（新視窗） | `core/voice_edits.py`，經 `CatalogCore` 的同名方法；預設的五套是 `core/preset_sheets.py`；人打的人數以 `typed_headcount` 讀 |
+| 復原與重做：每一種改動怎麼記、怎麼改回去（新視窗） | `CatalogCore._change` 自己比出來，操作不寫反向；規則在 `core/catalog_undo.py`，存的形狀在 `core/catalog_steps.py`（見 [catalog-core.md](catalog-core.md) 的復原與重做）；每一種改動都復原得回來由 `tests/test_catalog_undo.py` 的 `CHANGES` 測。舊視窗的搬移仍是 `services/move_history.py` |
 | 找曲目：打的字對不對得上、清單怎麼排、只看缺譜的（新視窗） | `core/piece_search.py` 的 `PieceSearch`：曲目清單用它，挑另一首、演出加曲目也用它；欄位是 `parts.SearchField`，以 `rows.search_in` 接上底下的清單（打字捲到最像的、清掉捲回選到的、Enter 與下鍵）；舊畫面用 `core/catalog_list.py` 的 `listing_matches` |
 | 曲名與人名依筆畫排 | `core/strokes.py` 的 `stroke_key`；筆畫資料是 `core/stroke_table.py`，授權要求的出處在 `about.stroke_data`，「關於」寫出來 |
 | 樂章的編號（「4」「IV」「四」都寫成「Ⅳ」）與「春天 Ⅳ 水鄉綠野」的寫法（新視窗） | `core/movement_names.py` 的 `movement_numeral`、`movement_title`；聲部名稱結尾的編號是另一回事，見 `core/voice_names.py` |

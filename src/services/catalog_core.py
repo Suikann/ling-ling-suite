@@ -27,12 +27,13 @@
 """
 import threading
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
+from typing import Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
 
 from core.catalog_conflicts import still_open
-from core.catalog_constants import NUMBERED_SHEETS, SHEET_PARTS, STAMPS
+from core.catalog_constants import NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_PARTS, STAMPS
 from core.catalog_edits import SheetEdits
 from core.catalog_import import PieceImport, add_import
 from core.catalog_merge import Merged, without_base
@@ -42,13 +43,17 @@ from core.catalog_scores import SeenContent, as_on_drive, seen_contents, wanted_
 from core.catalog_rows import Rows
 from core.catalog_state import CatalogState, rows_of
 from core.catalog_status import CatalogStatus, StatusKind, Why
+from core.catalog_steps import STEPS_KEPT, Spot, Step
 from core.catalog_trouble import Trouble, TroubleKind
+from core.catalog_undo import joined, reverted, step_between
 from core.catalog_unsent import Outgoing, outgoing, settled, unsent_places
 from core.catalog_unsent_scores import (
     held_parts, still_wanted, unmarked_parts, wanted_uploads, with_changes, with_merged, without_ours,
 )
 from core.catalog_view import CatalogView
 from core.import_draft import ImportDraft
+from core.models import Headcount
+from core.voice_edits import add_voice, move_voice, remove_voice, rename_voice, set_headcount, set_section, use_preset
 from services.catalog_mirror import CatalogMirror
 from services.catalog_sending import CatalogSending
 from services.catalog_uploads import ScoreUploads
@@ -73,6 +78,26 @@ def _random_id() -> str:
 def _local_now() -> datetime:
     """這台電腦的現在，帶時區"""
     return datetime.now().astimezone()
+
+
+@dataclass(frozen=True)
+class Travelled:
+    """復原或重做了一步
+
+    Attributes:
+        spot: 改在哪裡
+        skipped: 有幾處之後被別台電腦改過，沒有動
+        is_changed: 有改回去的；全部都被別台電腦改過時是 False
+    """
+    spot: Spot
+    skipped: int = 0
+    is_changed: bool = True
+
+
+class _Together(threading.local):
+    """這個執行緒是不是在「算一步」的那一段裡（one_step），與目前併成的那一步"""
+    is_open = False
+    step: Optional[Step] = None
 
 
 @dataclass(frozen=True)
@@ -115,6 +140,7 @@ class CatalogCore:
         self._device, self._now = device, now or (remote.jobs.now if remote is not None else _local_now)
         self._store = LocalCatalog(folder, files)
         self._lock = threading.Lock()
+        self._turns, self._together = 0, _Together()
         self._listeners: List[Callable[[], None]] = []
         self._status_listeners: List[Callable[[], None]] = []
         opened = self._store.open(locale)
@@ -300,13 +326,129 @@ class CatalogCore:
                 contents[path], is_new = self._store.keep(path)
                 if is_new:
                     new.append(contents[path])
-            piece_id = self._change(lambda edits: add_import(edits, chosen, contents))
+            piece_id = self._change(lambda edits: add_import(edits, chosen, contents), lambda piece_id: Spot(piece_id=piece_id))
         except Exception:
             self._discard_unused(new)
             self._store.end_import()
             raise
         self._store.end_import()
         return piece_id
+
+    # --- 樂器表 ---
+    # 每一個都丟得出 NotThere（曲目或聲部已經不在）、CatalogReadOnly 與 OSError（寫不進這台電腦）
+
+    def add_voice(self, piece_id: str, movement_id: str, name: str, beside: str = "") -> str:
+        """新增一個聲部，回傳分譜的編號；接在 beside 後面，不同聲部組時接在同一組的最後（core/voice_edits.py）"""
+        return self._change(
+            lambda edits: add_voice(edits, piece_id, movement_id, name, beside),
+            lambda part_id: Spot(piece_id=piece_id, movement_id=movement_id, part_id=part_id),
+        )
+
+    def rename_voice(self, part_id: str, name: str) -> None:
+        """改聲部的名稱"""
+        self._change(lambda edits: rename_voice(edits, part_id, name), lambda _done: self._spot_of(part_id))
+
+    def set_headcount(self, part_id: str, headcount: Headcount) -> None:
+        """改樂譜要求幾個人"""
+        self._change(lambda edits: set_headcount(edits, part_id, headcount), lambda _done: self._spot_of(part_id))
+
+    def remove_voice(self, part_id: str) -> None:
+        """刪掉一個聲部，連同它的譜；譜檔留在這台電腦，復原拿得回來"""
+        self._change(lambda edits: remove_voice(edits, part_id), lambda _done: self._spot_of(part_id))
+
+    def move_voice(self, part_id: str, follows: str, section: str) -> int:
+        """把聲部移到 follows 後面；到了別的聲部組時整種樂器換組，回傳有幾首曲目一起換，沒有換組時是 0"""
+        return self._change(
+            lambda edits: move_voice(edits, part_id, follows, section), lambda _done: self._spot_of(part_id),
+        )
+
+    def set_section(self, part_id: str, section: str) -> int:
+        """把聲部的樂器換到另一個聲部組，全社團共用；回傳有幾首曲目一起換"""
+        return self._change(lambda edits: set_section(edits, part_id, section), lambda _done: self._spot_of(part_id))
+
+    def use_preset(self, piece_id: str, movement_id: str, voices: Sequence[str]) -> int:
+        """還沒有樂器表時放上預設的一套（core/preset_sheets.py），回傳放上幾個聲部"""
+        return self._change(
+            lambda edits: use_preset(edits, piece_id, movement_id, voices),
+            lambda _done: Spot(piece_id=piece_id, movement_id=movement_id),
+        )
+
+    def _spot_of(self, part_id: str) -> Spot:
+        """樂器表的一列在哪裡"""
+        part = self._state.rows[SHEET_PARTS][part_id]
+        edition = self._state.rows[SHEET_EDITIONS].get(part["edition_id"], {})
+        return Spot(piece_id=edition.get("piece_id", ""), movement_id=part["movement_id"], part_id=part_id)
+
+    # --- 復原與重做 ---
+
+    @property
+    def can_undo(self) -> bool:
+        """有沒有可以復原的"""
+        return bool(self._state.steps) and not self._read_only
+
+    @property
+    def can_redo(self) -> bool:
+        """有沒有可以重做的"""
+        return bool(self._state.undone) and not self._read_only
+
+    @property
+    def turns(self) -> int:
+        """打開之後改過、復原過、重做過幾次；跟之前問的不一樣，就是又改了別的"""
+        return self._turns
+
+    def undo(self) -> Optional[Travelled]:
+        """改回上一步；送到 Google 過的也再送一次。之後被別台電腦改過的那幾格不動
+
+        Returns:
+            改在哪裡、有幾處沒有動；沒有可以復原的時為 None
+
+        Raises:
+            CatalogReadOnly: 這次不能改譜庫
+            OSError: 寫不進這台電腦，維持原本的樣子
+        """
+        return self._travel(is_undo=True)
+
+    def redo(self) -> Optional[Travelled]:
+        """把剛剛復原的那一步再做一次；回傳與例外同 undo"""
+        return self._travel(is_undo=False)
+
+    @contextmanager
+    def one_step(self) -> Iterator[None]:
+        """這一段裡在同一個執行緒做的幾件事，復原時算一步；每一件照樣做完就寫下
+
+        例如一次匯入幾十首：with core.one_step(): …
+        """
+        if self._together.is_open:
+            yield  # 已經在另一段裡面，跟著它算
+            return
+        self._together.is_open, self._together.step = True, None
+        try:
+            yield
+        finally:
+            self._together.is_open, self._together.step = False, None
+
+    def _travel(self, is_undo: bool) -> Optional[Travelled]:
+        """復原或重做一步：這一步從一邊拿出來，真的改掉了什麼放進另一邊；早就跟改之前一樣的跳過"""
+        self._check_writable()
+        with self._lock:
+            steps, others = (self._state.steps, self._state.undone) if is_undo else (self._state.undone, self._state.steps)
+            rows, done = self._state.rows, None
+            while steps and done is None:
+                steps, step = steps[:-1], steps[-1]
+                rows, skipped = reverted(step, self._state.rows)
+                back = step_between(self._state.rows, rows, step.spot)
+                if not back.is_empty:
+                    others = (*others, back)[-STEPS_KEPT:]
+                if skipped or not back.is_empty:
+                    done = Travelled(step.spot, skipped, not back.is_empty)
+            steps, undone = (steps, others) if is_undo else (others, steps)
+            state = replace(self._state, rows=rows, steps=steps, undone=undone)
+            if state == self._state:
+                return None
+            self._keep_changed(state)
+        self._tell()
+        self._tell_status()
+        return done
 
     # --- 改 ---
 
@@ -320,11 +462,12 @@ class CatalogCore:
         if self._read_only:
             raise CatalogReadOnly(self._trouble.path)
 
-    def _change(self, plan: Callable[[SheetEdits], T]) -> T:
-        """套用一次改動並寫下；全部的改動都經這裡。改完跟原本一樣時不寫也不通知
+    def _change(self, plan: Callable[[SheetEdits], T], spot: Callable[[T], Spot] = lambda _result: Spot()) -> T:
+        """套用一次改動並寫下；全部的改動都經這裡，自己比出改了什麼，記成可以復原的一步。改完跟原本一樣時不寫也不通知
 
         Args:
             plan: 看著現在的內容放進改動；丟出例外就什麼都不改
+            spot: 以 plan 的回傳值說改在哪裡，復原時帶人回去
 
         Returns:
             plan 的回傳值
@@ -337,15 +480,31 @@ class CatalogCore:
             if state == self._state:
                 self._look_over()  # 壞掉的譜換成同一份好的，內容一樣，也要再傳
                 return result
-            state = self._signed(state)
-            view = CatalogView(state)
-            self._store.save(state)
-            self._to_compare = self._to_compare or len(state.conflicts) < len(self._state.conflicts)
-            self._state, self._view = state, view
-            self._look_over(touched=True)
+            steps, step = list(self._state.steps), step_between(self._state.rows, state.rows, spot(result))
+            if self._together.is_open:
+                before = next((each for each in steps if each is self._together.step), None)
+                if before is not None:
+                    steps.remove(before)
+                    step = joined(before, step)
+                self._together.step = step
+            self._keep_changed(replace(state, steps=(*steps, step)[-STEPS_KEPT:], undone=()))
         self._tell()
         self._tell_status()
         return result
+
+    def _keep_changed(self, state: CatalogState) -> None:
+        """寫下人改了之後的內容，_lock 拿著時呼叫
+
+        Raises:
+            OSError: 寫不進這台電腦，維持原本的樣子
+        """
+        state = self._signed(state)
+        view = CatalogView(state)
+        self._store.save(state)
+        self._to_compare = self._to_compare or len(state.conflicts) < len(self._state.conflicts)
+        self._state, self._view = state, view
+        self._turns += 1
+        self._look_over(touched=True)
 
     def _signed(self, state: CatalogState) -> CatalogState:
         """人改了之後的內容：改過的列記下什麼時候、在哪台電腦改的，新放的譜記下要傳"""
@@ -357,7 +516,10 @@ class CatalogCore:
                 row_id: before[row_id] if row == before.get(row_id) else {**row, **stamp} if STAMPS[0] in row else row
                 for row_id, row in found.items()
             }
-        return replace(with_changes(self._state, rows, self._base, self._has_score), conflicts=still_open(state.conflicts, rows))
+        return replace(
+            with_changes(self._state, rows, self._base, self._has_score), conflicts=still_open(state.conflicts, rows),
+            steps=state.steps, undone=state.undone,
+        )
 
     @property
     def _base_rows(self) -> Rows:
