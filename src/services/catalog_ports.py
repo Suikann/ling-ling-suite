@@ -76,10 +76,26 @@ class PageMenus:
 
 
 @dataclass(frozen=True)
+class ColumnMove:
+    """已經有的一頁換版面：刪掉幾欄、插進幾欄（空白的，格式與選單照 page）；同一列的其他格子、人加在旁邊的欄都不動
+
+    Attributes:
+        page: 換好之後的欄
+        removed: 要刪的欄，換之前的欄號（從 0 起算）
+        added: 要插的欄，換好之後的欄號；不在最後一欄之後，插進來才在表格裡
+    """
+
+    page: Page
+    removed: Sequence[int] = ()
+    added: Sequence[int] = ()
+
+
+@dataclass(frozen=True)
 class SheetWrite:
     """一次寫入要送出的全部改動
 
-    先改 renames 的名稱，其他改動都寫改了之後的；再建 new_sheets，之後的改動就能寫進它們。列號都以送出前的為準：先寫 cells 與
+    先改 renames 的名稱，其他改動都寫改了之後的；再換 columns 的版面，之後的欄號都是換好之後的；再建 new_sheets，之後的改動
+    就能寫進它們。列號都以送出前的為準：先寫 cells 與
     marks，再做 inserts 與 deletes（插入的列不承襲旁邊那列的紅底），然後接 appends（所以新工作表的標題列在新列之前），最後是
     new_pages 的內容、menus 與 layout。新列由 Google 接在寫入那一刻的最後一列之後，讀與寫之間別人新增的列不會被蓋掉，
     工作表的列數不夠時也會跟著變長。
@@ -95,6 +111,7 @@ class SheetWrite:
         layout: 要隱藏、設編輯警告與重排的工作表
         marks: 要標紅底或恢復底色的格子
         renames: 要改名的工作表：現在的名稱 → 新的名稱
+        columns: 要換版面的頁；欄名與新的欄的內容另外放在 cells，選單放在 menus
     """
     cells: Sequence[CellWrite] = ()
     appends: Sequence[RowAppend] = ()
@@ -106,13 +123,14 @@ class SheetWrite:
     layout: LayoutChange = LayoutChange()
     marks: Sequence[CellMark] = ()
     renames: Mapping[str, str] = field(default_factory=dict)
+    columns: Sequence[ColumnMove] = ()
 
     @property
     def only_cells(self) -> bool:
         """除了改格子之外沒有別的改動"""
         return not (
             self.appends or self.deletes or self.new_sheets or self.inserts or self.new_pages or self.menus or self.layout.changed
-            or self.marks or self.renames
+            or self.marks or self.renames or self.columns
         )
 
     @property

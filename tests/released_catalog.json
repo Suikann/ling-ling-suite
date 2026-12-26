@@ -1,0 +1,159 @@
+{
+ "made_by": "25d72d0",
+ "spreadsheet": "released-2",
+ "root": "released-1",
+ "hidden": ["作曲家", "分譜", "存入紀錄", "時長", "曲目", "樂章", "演出紀錄", "版本", "發譜紀錄", "編制寫入紀錄", "選單", "頁面紀錄"],
+ "warned": ["作曲家", "分譜", "存入紀錄", "時長", "曲目", "樂章", "演出紀錄", "版本", "發譜紀錄", "編制寫入紀錄", "選單", "頁面紀錄"],
+ "tables": {"曲目總覽": "曲目總覽", "演出": "演出", "編制與分譜": "編制與分譜"},
+ "table_ends": {"曲目總覽": 6, "演出": 4, "編制與分譜": 15},
+ "tabs": {
+  "曲目總覽": [
+   ["曲名", "編號", "作曲家", "編曲", "區別", "版本", "曲種", "難度", "時長", "編制", "缺譜", "樂譜", "上次演出", "備註", "版本備註"],
+   ["四季", "e0000004", "盧亮輝", "", "", "", "", "4", "", "梆笛", "缺 2：1 春：總譜、2 夏：總譜", {"text": "開啟資料夾", "url": "https://drive.google.com/drive/folders/released-15"}],
+   ["將軍令", "", "", "", "", "", "", "", "", "", "", "", "", "還沒拿到譜"],
+   ["望春風", "e0000003", "鄧雨賢", "", "", "", "", "", {"text": "很長", "marked": true}, "梆笛、高胡", "齊全", {"text": "開啟資料夾", "url": "https://drive.google.com/drive/folders/released-11"}],
+   ["花好月圓", "e0000001", "黃貽鈞", "彭修文", "", "人民音樂版", "合奏", "3", "4:30", "曲笛×2、琵琶、中阮×2、二胡 I×6-8", "缺 1：中阮", {"text": "開啟資料夾", "url": "https://drive.google.com/drive/folders/released-4"}, "2025-12-11", "適合迎新", "有弓法"],
+   ["花好月圓", "e0000002", "黃貽鈞", "彭修文", "", "社團製譜", "合奏", "3", "4:30", "曲笛", "缺 1：總譜", {"text": "開啟資料夾", "url": "https://drive.google.com/drive/folders/released-5"}, "2025-12-11", "適合迎新"]
+  ],
+  "演出": [
+   ["日期", "編號", "曲名", "版本", "場地", "指揮", "演出團體", "狀態", "節目序", "備註"],
+   ["2025-12-11", "90000001", "花好月圓", "人民音樂版", "中山堂", "王老師", "華夏國樂社", "已演出", "1", "安可"],
+   ["2027-05-20", "90000002", "四季", "", "大安森林公園", "", "校友團", "排練中", "2"],
+   ["2026-06-01", "", "望春風", "", "實驗劇場", "李老師"]
+  ],
+  "編制與分譜": [
+   ["曲名", "編號", "版本", "樂章", "聲部", "人數", "分譜", "備註"],
+   ["花好月圓", "score:e0000001:", "人民音樂版", "", "總譜", "", {"text": "開啟總譜", "url": "https://drive.google.com/file/d/released-6/view"}, ""],
+   ["花好月圓", "f0000011", "人民音樂版", "", "曲笛", "2", {"text": "開啟分譜", "url": "https://drive.google.com/file/d/released-7/view"}, ""],
+   ["花好月圓", "f0000012", "人民音樂版", "", "琵琶", "1", {"text": "開啟分譜", "url": "https://drive.google.com/file/d/released-8/view"}, ""],
+   ["花好月圓", "f0000013", "人民音樂版", "", "中阮", "2", "", ""],
+   ["花好月圓", "f0000014", "人民音樂版", "", "二胡 I", "6-8", {"text": "開啟分譜", "url": "https://drive.google.com/file/d/released-9/view"}, ""],
+   ["花好月圓", "score:e0000002:", "社團製譜", "", "總譜", "", "", ""],
+   ["花好月圓", "f0000021", "社團製譜", "", "曲笛", "", {"text": "開啟分譜", "url": "https://drive.google.com/file/d/released-10/view"}, ""],
+   ["望春風", "score:e0000003:", "", "", "總譜", "", {"text": "開啟總譜", "url": "https://drive.google.com/file/d/released-12/view"}, ""],
+   ["望春風", "f0000031", "", "", "梆笛", "", {"text": "開啟分譜", "url": "https://drive.google.com/file/d/released-13/view"}, ""],
+   ["望春風", "f0000032", "", "", "高胡", "", {"text": "開啟分譜", "url": "https://drive.google.com/file/d/released-14/view"}, ""],
+   ["四季", "score:e0000004:a0000001", "", "1 春", "總譜", "", "", ""],
+   ["四季", "f0000041", "", "1 春", "梆笛", "", {"text": "開啟分譜", "url": "https://drive.google.com/file/d/released-17/view"}, ""],
+   ["四季", "score:e0000004:a0000002", "", "2 夏", "總譜", "", "", ""],
+   ["四季", "f0000042", "", "2 夏", "梆笛", "", {"text": "開啟分譜", "url": "https://drive.google.com/file/d/released-19/view"}, ""]
+  ],
+  "作曲家": [
+   ["編號", "全名", "簡稱", "國籍", "時期", "備註"],
+   ["c0000001", "黃貽鈞", "", "", "", ""],
+   ["c0000002", "鄧雨賢", "", "", "", ""],
+   ["c0000003", "盧亮輝", "", "", "", ""]
+  ],
+  "曲目": [
+   ["編號", "作曲家編號", "曲名", "簡稱", "作品號", "目錄號", "曲種", "編制", "時長（分鐘）", "難度", "備註", "使用中的版本編號", "編曲者", "區別"],
+   ["b0000001", "c0000001", "花好月圓", "", "", "", "合奏", "", "", "3", "適合迎新", "e0000001", "彭修文", ""],
+   ["b0000002", "c0000002", "望春風", "", "", "", "", "", "", "", "", "e0000003", "", ""],
+   ["b0000003", "c0000003", "四季", "", "", "", "", "", "", "", "", "e0000004", "", ""]
+  ],
+  "版本": [
+   ["編號", "曲目編號", "出版社", "版本標籤", "出版目錄號", "年份", "Drive 資料夾 ID", "備註", "複製來源資料夾 ID"],
+   ["e0000001", "b0000001", "人民音樂", "人民音樂版", "", "1998", "released-4", "有弓法", ""],
+   ["e0000002", "b0000001", "", "社團製譜", "", "", "released-5", "", ""],
+   ["e0000003", "b0000002", "", "", "", "", "released-11", "", ""],
+   ["e0000004", "b0000003", "", "", "", "", "released-15", "", ""]
+  ],
+  "樂章": [
+   ["編號", "曲目編號", "樂章序號", "樂章名稱", "速度標記", "調性", "排序", "備註"],
+   ["a0000001", "b0000003", "1", "春", "", "", "1", ""],
+   ["a0000002", "b0000003", "2", "夏", "", "", "2", ""]
+  ],
+  "分譜": [
+   ["編號", "版本編號", "樂章編號", "聲部", "排序", "狀態", "Drive 檔案 ID", "檔名", "備註", "最少人數", "最多人數", "人數以上", "總譜"],
+   ["f0000001", "e0000001", "", "", "", "", "released-6", "00-花好月圓-總譜.pdf", "", "", "", "", "TRUE"],
+   ["f0000011", "e0000001", "", "曲笛", "1", "", "released-7", "01-花好月圓-曲笛.pdf", "", "2", "", "", ""],
+   ["f0000012", "e0000001", "", "琵琶", "2", "", "released-8", "02-花好月圓-琵琶.pdf", "", "1", "", "", ""],
+   ["f0000013", "e0000001", "", "中阮", "3", "", "", "", "", "2", "", "", ""],
+   ["f0000014", "e0000001", "", "二胡 I", "4", "", "released-9", "04-花好月圓-二胡 I.pdf", "", "6", "8", "", ""],
+   ["f0000021", "e0000002", "", "曲笛", "1", "", "released-10", "01-花好月圓-曲笛（社團）.pdf", "", "", "", "", ""],
+   ["f0000030", "e0000003", "", "", "", "", "released-12", "00-望春風-總譜.pdf", "", "", "", "", "TRUE"],
+   ["f0000031", "e0000003", "", "梆笛", "1", "", "released-13", "01-望春風-梆笛.pdf", "", "", "", "", ""],
+   ["f0000032", "e0000003", "", "高胡", "2", "", "released-14", "02-望春風-高胡.pdf", "", "", "", "", ""],
+   ["f0000041", "e0000004", "a0000001", "梆笛", "1", "", "released-17", "01-春-梆笛.pdf", "", "", "", "", ""],
+   ["f0000042", "e0000004", "a0000002", "梆笛", "1", "", "released-19", "01-夏-梆笛.pdf", "", "", "", "", ""]
+  ],
+  "演出紀錄": [
+   ["編號", "曲目編號", "版本編號", "演出日期", "場地", "指揮", "演出團體", "狀態", "節目序", "備註"],
+   ["90000001", "b0000001", "e0000001", "2025-12-11", "中山堂", "王老師", "華夏國樂社", "performed", "1", "安可"],
+   ["90000002", "b0000003", "e0000004", "2027-05-20", "大安森林公園", "", "", "planned", "2", ""]
+  ],
+  "社團設定": [
+   ["鍵", "值"],
+   ["樂譜資料夾", "gen-1"],
+   ["雜項資料夾", "gen-2"]
+  ],
+  "時長": [
+   ["編號", "版本編號", "樂章編號", "秒數", "曲目編號"],
+   ["d0000001", "e0000001", "", "270", "b0000001"]
+  ],
+  "聲部組對照": [
+   ["編號", "樂團類型", "樂器", "聲部組"],
+   ["80000001", "chinese", "革胡", "低音"]
+  ],
+  "編制寫入紀錄": [
+   ["編號", "時間", "操作者", "來源", "版本編號", "樂章編號", "聲部", "項目", "原值", "新值", "群組", "群組編號"]
+  ],
+  "存入紀錄": [
+   ["編號", "存入編號", "時間", "操作者", "版本編號", "樂章編號", "群組", "聲部", "本機路徑", "Drive 檔案 ID", "動作", "寫入後的 Drive 版本 ID", "寫入前的 Drive 版本 ID", "撤銷的存入編號", "群組編號", "狀態", "分譜編號"]
+  ],
+  "發譜紀錄": [
+   ["編號", "發譜編號", "時間", "操作者", "動作", "群組編號", "群組", "HuaXia 曲目編號", "曲名", "新建的曲目", "新建的聲部", "覆寫的聲部", "上傳的檔案", "登記的樂譜", "撤掉登記的樂譜", "刪掉的檔案", "掛上的公演", "失敗原因", "刪掉的聲部"]
+  ],
+  "頁面紀錄": [
+   ["編號", "頁", "曲目編號", "內容"],
+   ["e0000001", "曲目總覽", "b0000001", "{\"title\":\"花好月圓\",\"composer\":\"黃貽鈞\",\"arranger\":\"彭修文\",\"label\":\"人民音樂版\",\"genre\":\"合奏\",\"level\":\"3\",\"duration\":\"4:30\",\"folder\":[\"開啟資料夾\",\"https://drive.google.com/drive/folders/released-4\"],\"notes\":\"適合迎新\",\"edition_notes\":\"有弓法\"}"],
+   ["e0000002", "曲目總覽", "b0000001", "{\"title\":\"花好月圓\",\"composer\":\"黃貽鈞\",\"arranger\":\"彭修文\",\"label\":\"社團製譜\",\"genre\":\"合奏\",\"level\":\"3\",\"duration\":\"4:30\",\"folder\":[\"開啟資料夾\",\"https://drive.google.com/drive/folders/released-5\"],\"notes\":\"適合迎新\"}"],
+   ["e0000003", "曲目總覽", "b0000002", "{\"title\":\"望春風\",\"composer\":\"鄧雨賢\",\"folder\":[\"開啟資料夾\",\"https://drive.google.com/drive/folders/released-11\"],\"#marked\":[\"duration\"]}"],
+   ["e0000004", "曲目總覽", "b0000003", "{\"title\":\"四季\",\"composer\":\"盧亮輝\",\"folder\":[\"開啟資料夾\",\"https://drive.google.com/drive/folders/released-15\"]}"],
+   ["90000001", "演出", "b0000001", "{\"date\":\"2025-12-11\",\"piece\":\"花好月圓\",\"label\":\"人民音樂版\",\"venue\":\"中山堂\",\"conductor\":\"王老師\",\"ensemble\":\"華夏國樂社\",\"status\":\"已演出\",\"order\":\"1\",\"notes\":\"安可\"}"],
+   ["90000002", "演出", "b0000003", "{\"date\":\"2027-05-20\",\"piece\":\"四季\",\"venue\":\"大安森林公園\",\"status\":\"已規劃\",\"order\":\"2\"}"],
+   ["score:e0000001:", "編制與分譜", "b0000001", "{\"piece\":\"花好月圓\",\"label\":\"人民音樂版\",\"voice\":\"總譜\",\"file\":[\"開啟總譜\",\"https://drive.google.com/file/d/released-6/view\"]}"],
+   ["f0000011", "編制與分譜", "b0000001", "{\"piece\":\"花好月圓\",\"label\":\"人民音樂版\",\"voice\":\"曲笛\",\"headcount\":\"2\",\"file\":[\"開啟分譜\",\"https://drive.google.com/file/d/released-7/view\"]}"],
+   ["f0000012", "編制與分譜", "b0000001", "{\"piece\":\"花好月圓\",\"label\":\"人民音樂版\",\"voice\":\"琵琶\",\"headcount\":\"1\",\"file\":[\"開啟分譜\",\"https://drive.google.com/file/d/released-8/view\"]}"],
+   ["f0000013", "編制與分譜", "b0000001", "{\"piece\":\"花好月圓\",\"label\":\"人民音樂版\",\"voice\":\"中阮\",\"headcount\":\"2\"}"],
+   ["f0000014", "編制與分譜", "b0000001", "{\"piece\":\"花好月圓\",\"label\":\"人民音樂版\",\"voice\":\"二胡 I\",\"headcount\":\"6-8\",\"file\":[\"開啟分譜\",\"https://drive.google.com/file/d/released-9/view\"]}"],
+   ["score:e0000002:", "編制與分譜", "b0000001", "{\"piece\":\"花好月圓\",\"label\":\"社團製譜\",\"voice\":\"總譜\"}"],
+   ["f0000021", "編制與分譜", "b0000001", "{\"piece\":\"花好月圓\",\"label\":\"社團製譜\",\"voice\":\"曲笛\",\"file\":[\"開啟分譜\",\"https://drive.google.com/file/d/released-10/view\"]}"],
+   ["score:e0000003:", "編制與分譜", "b0000002", "{\"piece\":\"望春風\",\"voice\":\"總譜\",\"file\":[\"開啟總譜\",\"https://drive.google.com/file/d/released-12/view\"]}"],
+   ["f0000031", "編制與分譜", "b0000002", "{\"piece\":\"望春風\",\"voice\":\"梆笛\",\"file\":[\"開啟分譜\",\"https://drive.google.com/file/d/released-13/view\"]}"],
+   ["f0000032", "編制與分譜", "b0000002", "{\"piece\":\"望春風\",\"voice\":\"高胡\",\"file\":[\"開啟分譜\",\"https://drive.google.com/file/d/released-14/view\"]}"],
+   ["score:e0000004:a0000001", "編制與分譜", "b0000003", "{\"piece\":\"四季\",\"movement\":\"1 春\",\"voice\":\"總譜\"}"],
+   ["f0000041", "編制與分譜", "b0000003", "{\"piece\":\"四季\",\"movement\":\"1 春\",\"voice\":\"梆笛\",\"file\":[\"開啟分譜\",\"https://drive.google.com/file/d/released-17/view\"]}"],
+   ["score:e0000004:a0000002", "編制與分譜", "b0000003", "{\"piece\":\"四季\",\"movement\":\"2 夏\",\"voice\":\"總譜\"}"],
+   ["f0000042", "編制與分譜", "b0000003", "{\"piece\":\"四季\",\"movement\":\"2 夏\",\"voice\":\"梆笛\",\"file\":[\"開啟分譜\",\"https://drive.google.com/file/d/released-19/view\"]}"]
+  ],
+  "選單": [
+   ["編號", "曲目"],
+   ["b0000001", "花好月圓"],
+   ["b0000002", "望春風"],
+   ["b0000003", "四季"]
+  ]
+ },
+ "drive": [
+   {"id": "released-1", "name": "華夏國樂社譜庫", "mime_type": "application/vnd.google-apps.folder", "parents": ["my-drive-root"], "content": ""},
+   {"id": "gen-1", "name": "樂譜", "mime_type": "application/vnd.google-apps.folder", "parents": ["released-1"], "content": ""},
+   {"id": "gen-2", "name": "雜項", "mime_type": "application/vnd.google-apps.folder", "parents": ["released-1"], "content": ""},
+   {"id": "released-2", "name": "譜庫目錄", "mime_type": "application/vnd.google-apps.spreadsheet", "parents": ["released-1"], "content": ""},
+   {"id": "released-3", "name": "花好月圓（彭修文 編曲）", "mime_type": "application/vnd.google-apps.folder", "parents": ["gen-1"], "content": ""},
+   {"id": "released-4", "name": "人民音樂版", "mime_type": "application/vnd.google-apps.folder", "parents": ["released-3"], "content": ""},
+   {"id": "released-5", "name": "社團製譜", "mime_type": "application/vnd.google-apps.folder", "parents": ["released-3"], "content": ""},
+   {"id": "released-6", "name": "00-花好月圓-總譜.pdf", "mime_type": "application/pdf", "parents": ["released-4"], "content": "%PDF-1.4 00-花好月圓-總譜.pdf"},
+   {"id": "released-7", "name": "01-花好月圓-曲笛.pdf", "mime_type": "application/pdf", "parents": ["released-4"], "content": "%PDF-1.4 01-花好月圓-曲笛.pdf"},
+   {"id": "released-8", "name": "02-花好月圓-琵琶.pdf", "mime_type": "application/pdf", "parents": ["released-4"], "content": "%PDF-1.4 02-花好月圓-琵琶.pdf"},
+   {"id": "released-9", "name": "04-花好月圓-二胡 I.pdf", "mime_type": "application/pdf", "parents": ["released-4"], "content": "%PDF-1.4 04-花好月圓-二胡 I.pdf"},
+   {"id": "released-10", "name": "01-花好月圓-曲笛（社團）.pdf", "mime_type": "application/pdf", "parents": ["released-5"], "content": "%PDF-1.4 01-花好月圓-曲笛（社團）.pdf"},
+   {"id": "released-11", "name": "望春風（鄧雨賢）", "mime_type": "application/vnd.google-apps.folder", "parents": ["gen-1"], "content": ""},
+   {"id": "released-12", "name": "00-望春風-總譜.pdf", "mime_type": "application/pdf", "parents": ["released-11"], "content": "%PDF-1.4 00-望春風-總譜.pdf"},
+   {"id": "released-13", "name": "01-望春風-梆笛.pdf", "mime_type": "application/pdf", "parents": ["released-11"], "content": "%PDF-1.4 01-望春風-梆笛.pdf"},
+   {"id": "released-14", "name": "02-望春風-高胡.pdf", "mime_type": "application/pdf", "parents": ["released-11"], "content": "%PDF-1.4 02-望春風-高胡.pdf"},
+   {"id": "released-15", "name": "四季（盧亮輝）", "mime_type": "application/vnd.google-apps.folder", "parents": ["gen-1"], "content": ""},
+   {"id": "released-16", "name": "1 春", "mime_type": "application/vnd.google-apps.folder", "parents": ["released-15"], "content": ""},
+   {"id": "released-17", "name": "01-春-梆笛.pdf", "mime_type": "application/pdf", "parents": ["released-16"], "content": "%PDF-1.4 01-春-梆笛.pdf"},
+   {"id": "released-18", "name": "2 夏", "mime_type": "application/vnd.google-apps.folder", "parents": ["released-15"], "content": ""},
+   {"id": "released-19", "name": "01-夏-梆笛.pdf", "mime_type": "application/pdf", "parents": ["released-18"], "content": "%PDF-1.4 01-夏-梆笛.pdf"}
+ ]
+}

@@ -93,15 +93,19 @@ class TestBlankIds(BlankIdTestCase):
         self.catalog.open_with(lambda: None).error
         self.assertEqual(self.column(SHEET_PIECES, "id"), ["n1", "n2"])
 
-    def test_a_catalog_missing_the_newer_sheets_and_columns_is_filled_without_creating_those_the_program_uses(self):
+    def test_a_catalog_missing_the_newer_sheets_and_columns_gets_them_and_its_rows_get_ids(self):
         for sheet in (SHEET_DURATIONS, SHEET_SECTIONS, SHEET_PERFORMANCES):
             self.google.sheets.delete_tab(sheet)
-        tabs = self.google.sheets.tabs()
-        add_row(self.google, SHEET_PIECES, title="花好月圓")
+        tabs, header = self.google.sheets.tabs(), SHEET_HEADERS[SHEET_PIECES]
+        self.google.sheets.create_tab(SHEET_PIECES, [header[:12], ["", "", "花好月圓"]])
         self.catalog.open_with(lambda: None).error
         self.assertEqual(self.column(SHEET_PIECES, "id"), ["n1"])
-        # 只多了給人看的頁與人填寫的聲部組對照
-        self.assertEqual(set(self.google.sheets.tabs()) - set(tabs), {*(page.title for page in PAGES), SHEET_SECTIONS})
+        self.assertEqual(self.google.sheets.rows(SHEET_PIECES)[0], header)
+        self.assertEqual(
+            set(self.google.sheets.tabs()) - set(tabs),
+            {*(page.title for page in PAGES), SHEET_DURATIONS, SHEET_SECTIONS, SHEET_PERFORMANCES},
+        )
+        self.assertEqual(self.google.sheets.is_hidden(SHEET_PERFORMANCES), True)
 
 
 class TestCopiedRows(BlankIdTestCase):

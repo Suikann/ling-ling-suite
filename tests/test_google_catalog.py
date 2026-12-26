@@ -25,7 +25,7 @@ from core.catalog_constants import DRIVE_FOLDER_MIME
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_layout import LayoutChange, SheetState
 from core.catalog_pages import OVERVIEW, PARTS_PAGE, PERFORMANCES_PAGE, LinkedText, Page
-from services.catalog_ports import NewPage, NewSheet, PageMenus, SheetWrite
+from services.catalog_ports import ColumnMove, NewPage, NewSheet, PageMenus, SheetWrite
 from services.catalog_service import CatalogService
 from services.google_auth_service import GoogleAuthService
 from services.google_catalog import (
@@ -134,7 +134,12 @@ class TestNewPageRequests(unittest.TestCase):
 
     def setUp(self):
         self.link = LinkedText("開啟資料夾", "https://drive.google.com/drive/folders/f1")
-        self.row = ["花好月圓", "e1", "黃貽鈞", "", "", "", "", "3", "4:30", "曲笛", "缺 1：中阮", self.link, "", "", ""]
+        cells = {
+            "title": "花好月圓", "id": "e1", "composer": "黃貽鈞", "level": "3", "duration": "4:30", "instrumentation": "曲笛",
+            "missing": "缺 1：中阮", "folder": self.link,
+        }
+        self.keys = [column.key for column in OVERVIEW.columns]
+        self.row = [cells.get(key, "") for key in self.keys]
         self.sent = self.requests([self.row])
 
     def test_the_sheet_comes_first_in_the_spreadsheet(self):
@@ -149,13 +154,13 @@ class TestNewPageRequests(unittest.TestCase):
             {"userEnteredValue": {"stringValue": "曲名"}, "note": "必填"}, {"userEnteredValue": {"stringValue": "編號"}},
         ])
         self.assertEqual((rows["start"]["rowIndex"], rows["fields"]), (1, "userEnteredValue,textFormatRuns"))
-        self.assertEqual(rows["rows"][0]["values"][11], {
+        self.assertEqual(rows["rows"][0]["values"][self.keys.index("folder")], {
             "userEnteredValue": {"stringValue": "開啟資料夾"},
             "textFormatRuns": [{"format": {"link": {"uri": self.link.url}}}],
         })
 
     def test_every_cell_is_plain_text_that_wraps_including_rows_added_later(self):
-        look = next(r for r in self.of_kind(self.sent, "repeatCell") if r["range"] == self.body(0, 15))
+        look = next(r for r in self.of_kind(self.sent, "repeatCell") if r["range"] == self.body(0, len(self.keys)))
         self.assertEqual(look["cell"]["userEnteredFormat"]["numberFormat"], {"type": "TEXT", "pattern": "@"})
         self.assertEqual(look["cell"]["userEnteredFormat"]["wrapStrategy"], "WRAP")
 
@@ -165,8 +170,9 @@ class TestNewPageRequests(unittest.TestCase):
         frozen = self.of_kind(self.sent, "updateSheetProperties")[0]["properties"]["gridProperties"]
         self.assertEqual(frozen, {"frozenRowCount": 1, "frozenColumnCount": 2})
 
-    def rules(self, column: int) -> list:
+    def rules(self, key: str) -> list:
         """一欄的條件格式（公式，格式），先看的在前"""
+        column = self.keys.index(key)
         return [
             (rule["rule"]["booleanRule"]["condition"]["values"][0]["userEnteredValue"], rule["rule"]["booleanRule"]["format"])
             for rule in reversed(self.of_kind(self.sent, "addConditionalFormatRule"))
@@ -174,23 +180,25 @@ class TestNewPageRequests(unittest.TestCase):
         ]
 
     def test_blank_cells_to_fill_are_yellow(self):
-        self.assertEqual([column for column in range(15) if self.rules(column)], [0, 2, 6, 7, 8, 9, 10, 12])
-        (formula, look), = self.rules(2)
+        self.assertEqual([key for key in self.keys if self.rules(key)], [
+            "title", "composer", "genre", "level", "duration", "instrumentation", "missing", "last_performed",
+        ])
+        (formula, look), = self.rules("composer")
         self.assertEqual(formula, "=AND(LEN($A2)>0,LEN(TRIM(C2))=0)")
         self.assertIn("backgroundColor", look)
         # 曲名必填：填了別的而它空白時標出來
-        (required, title), = self.rules(0)
-        self.assertEqual((required, title), ("=AND(LEN(TRIM(A2))=0,COUNTA($A2:$O2)>0)", look))
+        (required, title), = self.rules("title")
+        self.assertEqual((required, title), ("=AND(LEN(TRIM(A2))=0,COUNTA($A2:$S2)>0)", look))
 
     def test_computed_columns_are_grey_by_rule_and_missing_parts_stand_out(self):
         # 固定的底色在表格變長時會被 Google 重設，之後加的列就不灰了
         fixed = [r["range"] for r in self.of_kind(self.sent, "repeatCell")
                  if "backgroundColor" in r["fields"] and r["range"]["startRowIndex"] > 0]
         self.assertEqual(fixed, [])
-        grey = self.rules(9)[0]
-        self.assertEqual((grey, self.rules(12)), (("=LEN($A2)>0", grey[1]), [grey]))
-        alert, behind = self.rules(10)
-        self.assertEqual((alert[0], behind), ('=OR(LEFT($K2,1)="缺",LEFT($K2,7)="Missing")', grey))
+        grey = self.rules("instrumentation")[0]
+        self.assertEqual((grey, self.rules("last_performed")), (("=LEN($A2)>0", grey[1]), [grey]))
+        alert, behind = self.rules("missing")
+        self.assertEqual((alert[0], behind), ('=OR(LEFT($O2,1)="缺",LEFT($O2,7)="Missing")', grey))
         self.assertTrue(alert[1]["textFormat"]["bold"])
         # 先成立的那一條也帶著灰底，不靠兩條一起套用
         self.assertEqual(alert[1]["backgroundColor"], grey[1]["backgroundColor"])
@@ -207,7 +215,7 @@ class TestNewPageRequests(unittest.TestCase):
         table = self.sent[-2]["addTable"]["table"]
         self.assertEqual((table["name"], table["range"]["endRowIndex"]), ("曲目總覽", 2))
         self.assertEqual(table["columnProperties"][0], {"columnIndex": 0, "columnName": "曲名"})
-        self.assertTrue(all("columnType" not in column for column in table["columnProperties"]))
+        self.assertEqual([c["columnName"] for c in table["columnProperties"] if "columnType" in c], ["不可外借"])
         menu = self.sent[-1]["setDataValidation"]
         self.assertEqual(menu["range"], self.body(2))
         self.assertEqual(menu["rule"], {
@@ -219,15 +227,15 @@ class TestNewPageRequests(unittest.TestCase):
         sent = self.requests([["2026-12-11", "s1", "花好月圓"]], PERFORMANCES_PAGE)
         columns = self.of_kind(sent, "addTable")[0]["table"]["columnProperties"]
         self.assertEqual([column["columnName"] for column in columns if "columnType" in column], ["狀態"])
-        self.assertEqual(columns[7], {
-            "columnIndex": 7, "columnName": "狀態", "columnType": "DROPDOWN", "dataValidationRule": {"condition": {
+        self.assertEqual(columns[10], {
+            "columnIndex": 10, "columnName": "狀態", "columnType": "DROPDOWN", "dataValidationRule": {"condition": {
                 "type": "ONE_OF_LIST",
                 "values": [{"userEnteredValue": status} for status in ("已規劃", "排練中", "已演出", "已取消")],
             }},
         })
         menus = [(menu["range"]["startColumnIndex"], menu["rule"]["condition"]["values"], menu["rule"]["strict"])
                  for menu in self.of_kind(sent, "setDataValidation")]
-        self.assertEqual(menus, [(2, [{"userEnteredValue": "='選單'!$B$2:$B"}], False)])
+        self.assertEqual(menus, [(3, [{"userEnteredValue": "='選單'!$B$2:$B"}], False)])
 
     def test_part_links_are_written_with_their_text(self):
         link = LinkedText("開啟分譜", "https://drive.google.com/file/d/f1/view")
@@ -372,7 +380,7 @@ class TestSheetsRequests(unittest.TestCase):
             {"addSheet": {"properties": {"sheetId": 3, "title": "頁面紀錄", "hidden": True}}},
             # 隱藏的整張設編輯警告：沒有列與欄的界線，不擋死
             {"addProtectedRange": {"protectedRange": {
-                "range": {"sheetId": 3}, "description": "程式用的工作表，請改最前面三頁", "warningOnly": True,
+                "range": {"sheetId": 3}, "description": "程式用的工作表，請改最前面給人看的幾頁", "warningOnly": True,
             }}},
         ])
         self.assertEqual([list(request)[0] for request in requests[3:]], ["updateCells", "appendCells"])
@@ -395,7 +403,7 @@ class TestSheetsRequests(unittest.TestCase):
             {"updateSheetProperties": {"properties": {"sheetId": 0, "hidden": True}, "fields": "hidden"}},
             {"updateSheetProperties": {"properties": {"sheetId": 3, "hidden": True}, "fields": "hidden"}},
             {"addProtectedRange": {"protectedRange": {
-                "range": {"sheetId": 0}, "description": "程式用的工作表，請改最前面三頁", "warningOnly": True,
+                "range": {"sheetId": 0}, "description": "程式用的工作表，請改最前面給人看的幾頁", "warningOnly": True,
             }}},
             # 一張一張往前移，index 就是最後的位置
             {"updateSheetProperties": {"properties": {"sheetId": 2, "index": 0}, "fields": "index"}},
@@ -437,9 +445,9 @@ class TestSheetsRequests(unittest.TestCase):
         table, menu = sent_body(http, 1)["requests"]
         self.assertEqual((table["updateTable"]["table"]["tableId"], table["updateTable"]["fields"]), ("t-5", "columnProperties"))
         columns = table["updateTable"]["table"]["columnProperties"]
-        self.assertEqual((len(columns), columns[0]), (10, {"columnIndex": 0, "columnName": "Date"}))
-        self.assertEqual(columns[7]["dataValidationRule"]["condition"]["values"][0], {"userEnteredValue": "Planned"})
-        self.assertEqual(menu["setDataValidation"]["range"]["startColumnIndex"], 2)
+        self.assertEqual((len(columns), columns[0]), (14, {"columnIndex": 0, "columnName": "Date"}))
+        self.assertEqual(columns[10]["dataValidationRule"]["condition"]["values"][0], {"userEnteredValue": "Planned"})
+        self.assertEqual(menu["setDataValidation"]["range"]["startColumnIndex"], 3)
 
     def test_reads_links_with_the_text_in_one_spreadsheets_get(self):
         # 智慧型方塊、整格的連結、文字上的連結都讀得出網址；結尾的空格與空列去掉，跟 values.batchGet 一樣
@@ -472,6 +480,35 @@ class TestSheetsRequests(unittest.TestCase):
                          [[[LinkedText("4", formula=True), LinkedText("4")]]])
         self.assertIn("userEnteredValue.formulaValue", sent_query(http, 0)["fields"][0])
 
+    def test_a_page_gets_its_new_columns_before_anything_else_is_written_to_it(self):
+        http = HttpMockSequence([
+            ok({"sheets": [{"properties": {"sheetId": 5, "title": "曲目總覽"}, "tables": [{"tableId": "t-5", "range": {}}]}]}), ok({}),
+        ])
+        GoogleSheets("sheet-1", http=http).write_cells(SheetWrite(
+            [("'曲目總覽'!H2", [["人民音樂"]])], columns=[ColumnMove(OVERVIEW, removed=(3, 9), added=(5, 7))],
+            menus=[PageMenus(OVERVIEW, OVERVIEW.header("zh_TW"))],
+        ))
+        sent = sent_body(http, 1)["requests"]
+        # 由右往左刪、由左往右插，插進來的才在要的位置
+        moves = [
+            (kind, request[kind]["range"]["dimension"], request[kind]["range"]["startIndex"])
+            for request in sent for kind in ("deleteDimension", "insertDimension") if kind in request
+        ]
+        self.assertEqual(moves, [
+            ("deleteDimension", "COLUMNS", 9), ("deleteDimension", "COLUMNS", 3), ("insertDimension", "COLUMNS", 5),
+            ("insertDimension", "COLUMNS", 7),
+        ])
+        # 新的欄是純文字、有寬度，之後才寫內容，最後表格認得每一欄的名稱
+        text = [r["repeatCell"]["range"] for r in sent if "numberFormat" in str(r.get("repeatCell", {}).get("fields"))]
+        self.assertEqual([(r["startColumnIndex"], r["startRowIndex"]) for r in text], [(5, 1), (7, 1)])
+        widths = [r["updateDimensionProperties"]["properties"]["pixelSize"] for r in sent if "updateDimensionProperties" in r]
+        self.assertEqual(widths, [80, 110])
+        kinds = [next(iter(request)) for request in sent]
+        self.assertLess(max(i for i, kind in enumerate(kinds) if kind == "insertDimension"), kinds.index("updateCells"))
+        table = sent[kinds.index("updateTable")]["updateTable"]
+        self.assertEqual((table["table"]["tableId"], table["fields"]), ("t-5", "columnProperties"))
+        self.assertEqual([c["columnName"] for c in table["table"]["columnProperties"]][5:9], ["體裁", "版本", "出版社", "年份"])
+
     def test_a_cell_is_marked_red_or_put_back_before_rows_move(self):
         http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 5, "title": "曲目總覽"}}]}), ok({})])
         GoogleSheets("sheet-1", http=http).write_cells(SheetWrite(
@@ -495,7 +532,7 @@ class TestSheetsRequests(unittest.TestCase):
         self.assertIn("insertDimension", insert)
         ranges = [reset["repeatCell"]["range"] for reset in resets]
         self.assertEqual({(r["startRowIndex"], r["endRowIndex"]) for r in ranges}, {(3, 5)})
-        self.assertEqual([(r["startColumnIndex"], r["endColumnIndex"]) for r in ranges], [(0, 15)])
+        self.assertEqual([(r["startColumnIndex"], r["endColumnIndex"]) for r in ranges], [(0, len(OVERVIEW.columns))])
         self.assertTrue(all(reset["repeatCell"]["cell"] == {"userEnteredFormat": {}} for reset in resets))
 
     def test_rows_added_to_a_page_do_not_take_over_a_red_background_either(self):
@@ -509,7 +546,7 @@ class TestSheetsRequests(unittest.TestCase):
         page, internal = [request["appendCells"] for request in sent_body(http, 1)["requests"]]
         # 表格往下長時 Google 把上一列的底色一起帶下來；fields 有底色而格子沒寫就是清掉，整列每一欄都要
         self.assertEqual(page["fields"], "userEnteredValue,userEnteredFormat.backgroundColor")
-        self.assertEqual(page["rows"], [{"values": [{"userEnteredValue": {"stringValue": "2026-12-11"}}, *[{}] * 9]}])
+        self.assertEqual(page["rows"], [{"values": [{"userEnteredValue": {"stringValue": "2026-12-11"}}, *[{}] * 13]}])
         self.assertEqual((internal["fields"], len(internal["rows"][0]["values"])), ("userEnteredValue", 1))
 
     def test_page_rows_are_inserted_deleted_and_added_to_the_table_with_their_links(self):
@@ -545,7 +582,7 @@ class TestSheetsRequests(unittest.TestCase):
             {"deleteDimension": {"range": rows(3, 4)}},
             {"insertDimension": {"range": rows(1, 2), "inheritFromBefore": False}},
             put(1, 0, [[text("最上面")]], "userEnteredValue"),
-            {"appendCells": {"sheetId": 5, "tableId": "t-5", "rows": [{"values": [text("新的"), linked, *[{}] * 13]}],
+            {"appendCells": {"sheetId": 5, "tableId": "t-5", "rows": [{"values": [text("新的"), linked, *[{}] * 17]}],
                              "fields": both + ",userEnteredFormat.backgroundColor"}},
         ])
 

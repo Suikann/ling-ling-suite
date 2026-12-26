@@ -499,8 +499,8 @@ class TestSaving(CoreTestCase):
         folder = self.folder("望春風", "望春風-梆笛.pdf")
         for content in (
             {"format": 999}, {"format": 1, "locale": "zh_TW", "rows": {}, "steps": []},
-            {"format": 1, "locale": "zh_TW", "rows": {"場次": {}}},
-            {"format": 1, "locale": "zh_TW", "rows": {"曲目": {"p1": {"id": "p1", "form": "組曲"}}}},
+            {"format": 1, "locale": "zh_TW", "rows": {"樂譜櫃": {}}},
+            {"format": 1, "locale": "zh_TW", "rows": {"曲目": {"p1": {"id": "p1", "shelf": "左邊第三格"}}}},
         ):
             with self.subTest(content=content):
                 written = json.dumps(content).encode()

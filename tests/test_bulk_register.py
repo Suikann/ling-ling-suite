@@ -135,13 +135,17 @@ class TestRegister(BulkTestCase):
     def test_the_registered_songs_are_on_the_overview_page(self):
         self.catalog.open_with(lambda: None).error
         self.register(self.plan())
-        rows = [row + [""] * (15 - len(row)) for row in self.google.sheets.rows(SHEET_OVERVIEW)[1:]]
+        header, *rows = self.google.sheets.rows(SHEET_OVERVIEW)
+        rows = [dict(zip(header, row)) for row in rows]
         # 曲名、編制、缺譜與樂譜的連結
         self.assertEqual(
-            {row[0]: (row[9], row[10]) for row in rows},
+            {row["曲名"]: (row["編制"], row["缺譜"]) for row in rows},
             {"花好月圓": ("二胡I、梆笛", "齊全"), "將軍令": ("大鼓、琵琶", "缺 1：總譜")},
         )
-        links = {row[0]: self.google.sheets.link(SHEET_OVERVIEW, f"L{number}") for number, row in enumerate(rows, start=2)}
+        links = {
+            row["曲名"]: self.google.sheets.link(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "樂譜", number))
+            for number, row in enumerate(rows, start=2)
+        }
         self.assertTrue(links["花好月圓"].endswith("/" + self.piece_folder("花好月圓")))
         # 頁已經跟譜庫一致：再打開一次沒有東西可寫
         writes = len(self.google.sheets.writes)
@@ -217,7 +221,7 @@ class TestRegister(BulkTestCase):
     def test_an_old_catalog_without_the_source_column_gets_its_header(self):
         self.google.sheets.create_tab(SHEET_EDITIONS, [self.google.sheets.rows(SHEET_EDITIONS)[0][:8]])
         self.register(self.plan())
-        self.assertEqual(self.google.sheets.rows(SHEET_EDITIONS)[0][-1], "複製來源資料夾 ID")
+        self.assertEqual(self.google.sheets.rows(SHEET_EDITIONS)[0][8], "複製來源資料夾 ID")
 
 
 class TestDuplicates(BulkTestCase):

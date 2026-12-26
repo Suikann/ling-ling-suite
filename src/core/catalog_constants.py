@@ -51,62 +51,81 @@ SHEET_PAGE_RECORD = "頁面紀錄"
 # 選單：每首曲目的顯示文字，給人看的頁的曲名選單取自它（core/catalog_pages.py）。編號是曲目的編號，讀得出選的是哪一首。
 # 只由泠靈寫，跟頁一起建立，建立時就隱藏
 SHEET_MENU = "選單"
+# 場次：一場演出一列；演出紀錄的每一列（一場裡的一首）以 concert_id 指到它
+SHEET_CONCERTS = "場次"
+# 這場人數：一場裡一首的一個聲部跟樂譜要求不同的才有一列
+SHEET_CONCERT_HEADCOUNTS = "這場人數"
+# 外借紀錄：一個版本借出一次一列
+SHEET_LOANS = "外借紀錄"
+# 樂器對照：一種樂器一列，中英文全名、譜上也會寫成什麼、國樂團與西樂團各歸哪個聲部組
+SHEET_INSTRUMENTS = "樂器對照"
 # 給人看、也給人改的頁（ADR 0007）；欄與內容在 core/catalog_pages.py，不在 SHEET_HEADERS 裡
 SHEET_OVERVIEW = "曲目總覽"
 SHEET_PARTS_PAGE = "編制與分譜"
 SHEET_PERFORMANCES_PAGE = "演出"
+SHEET_LOANS_PAGE = "外借"
+SHEET_INSTRUMENTS_PAGE = "樂器"
 
+# 這一列什麼時候、在哪一台電腦改的，每張人會改的工作表最後都有；只由程式填
+_CHANGED = ["changed_at", "changed_by"]
+_CHANGED_ZH = {"changed_at": "改動時間", "changed_by": "在哪裡改的"}
+
+# 新增的欄只加在後面，既有的譜庫打開時補上欄名（services/catalog_opening.py 的 complete）
 SHEET_HEADERS = {
     SHEET_COMPOSERS: [
-        "id", "name", "name_short", "nationality", "era", "notes",
+        "id", "name", "name_short", "nationality", "era", "notes", *_CHANGED,
     ],
     SHEET_PIECES: [
         "id", "composer_id", "title", "title_short", "opus",
         "catalog_number", "genre", "instrumentation",
         "duration_minutes", "difficulty_level", "notes",
         "active_edition_id",
-        # 新增的欄只加在後面：編曲者（原創作品空白，可以寫「不詳」）、區別（同名、作曲家與編曲者都相同時的說明）
-        "arranger", "distinction",
+        # 編曲者（原創作品空白，可以寫「不詳」）、區別（同名、作曲家與編曲者都相同時的說明）、體裁（組曲、套曲，寫在書名號外面）
+        "arranger", "distinction", "form", *_CHANGED,
     ],
     SHEET_EDITIONS: [
         "id", "piece_id", "publisher", "edition_label",
         "catalog_number", "year", "drive_folder_id", "notes",
-        # 新增的欄只加在後面：舊譜批次登記時複製來源的公演子資料夾（再登記同一個資料夾時接著補，不重複登記）
-        "source_folder_id",
+        # 舊譜批次登記時複製來源的公演子資料夾（再登記同一個資料夾時接著補，不重複登記）、不可外借（是非欄）
+        "source_folder_id", "not_for_loan", *_CHANGED,
     ],
     SHEET_MOVEMENTS: [
         "id", "piece_id", "movement_number", "name",
-        "tempo_marking", "key_signature", "sort_order", "notes",
+        "tempo_marking", "key_signature", "sort_order", "notes", *_CHANGED,
     ],
     SHEET_PARTS: [
         "id", "edition_id", "movement_id", "instrument_name",
         "sort_order", "status", "drive_file_id", "file_name", "notes",
-        # 新增的欄只加在後面：人數（最少留空＝未填，最多留空＝等於最少）、是否「以上」、是否為總譜列、
-        # 這份譜的內容（MD5，跟 Drive 的 md5Checksum 同一種寫法；有它而沒有 drive_file_id 的是還沒上傳，不是缺譜）
-        "headcount_min", "headcount_max", "headcount_open_ended", "is_score", "md5",
+        # 人數（最少留空＝未填，最多留空＝等於最少）、是否「以上」、是否為總譜列、
+        # 這份譜的內容（MD5，跟 Drive 的 md5Checksum 同一種寫法；有它而沒有 drive_file_id 的是還沒上傳，不是缺譜）、
+        # 是否為還沒切的合併譜
+        "headcount_min", "headcount_max", "headcount_open_ended", "is_score", "md5", "is_combined", *_CHANGED,
     ],
     SHEET_PERFORMANCES: [
         "id", "piece_id", "edition_id", "performance_date",
         "venue", "conductor", "ensemble", "status",
         "program_order", "notes",
+        # 哪一場（場次的編號）、哪個樂章（整首的空白）、獨奏、這一場在 HuaXia 的曲目、聲部對到 HuaXia 的哪個聲部（JSON）、
+        # 上次發譜時的內容（JSON，比對有沒有更動用）
+        "concert_id", "movement_id", "soloist", "huaxia_piece_id", "huaxia_parts", "published", *_CHANGED,
     ],
     SHEET_CLUB_SETTINGS: ["鍵", "值"],
     SHEET_DURATIONS: [
         "id", "edition_id", "movement_id", "seconds",
-        # 新增的欄只加在後面：曲目（舊的列空白，以版本找到曲目）
-        "piece_id",
+        # 曲目（舊的列空白，以版本找到曲目）
+        "piece_id", *_CHANGED,
     ],
     SHEET_SECTIONS: ["id", "orchestra_type", "instrument", "section"],
     SHEET_INSTRUMENTATION_LOG: [
         "id", "time", "operator", "source", "edition_id", "movement_id", "voice", "field", "old_value", "new_value",
         "group",
-        # 新增的欄只加在後面：群組 ID（同名的群組分得開，群組改名後也認得出；舊的列空白，以群組名稱認）
+        # 群組 ID（同名的群組分得開，群組改名後也認得出；舊的列空白，以群組名稱認）
         "group_id",
     ],
     SHEET_DEPOSIT_LOG: [
         "id", "deposit_id", "time", "operator", "edition_id", "movement_id", "group", "voice", "local_path",
         "drive_file_id", "action", "revision_after", "revision_before",
-        # 新增的欄只加在後面：撤銷存入的列記被撤銷的存入編號
+        # 撤銷存入的列記被撤銷的存入編號
         "reverts",
         # 群組 ID（同名的群組分得開，群組改名後也認得出；舊的列空白，以群組名稱認）
         "group_id",
@@ -115,21 +134,31 @@ SHEET_HEADERS = {
         # 登記的分譜列（聲部之後改了名稱也認得出；舊的列空白，以處與聲部名稱認）
         "part_id",
     ],
-    # 新增的欄只加在後面
     SHEET_PUBLISH_LOG: [
         "id", "publish_id", "time", "operator", "action", "group_id", "group", "piece_id", "piece_title",
         "new_piece", "parts_created", "parts_updated", "files_uploaded", "scores_added", "scores_removed",
         "files_deleted", "events", "failure", "parts_deleted",
+        # 哪一場發的（場次的編號；從專案檔發的空白）
+        "concert_id",
     ],
     SHEET_PAGE_RECORD: ["id", "page", "piece_id", "content"],
     SHEET_MENU: ["id", "piece"],
+    # 不收回是「這場不收回、不再提醒」；公演行程可以有幾個，以逗號分隔
+    SHEET_CONCERTS: ["id", "name", "date", "venue", "keep", "huaxia_folder_id", "huaxia_event_ids", "notes", *_CHANGED],
+    SHEET_CONCERT_HEADCOUNTS: [
+        "id", "performance_id", "part_id", "headcount_min", "headcount_max", "headcount_open_ended", *_CHANGED,
+    ],
+    SHEET_LOANS: ["id", "edition_id", "date", "borrower", "items", "notes", *_CHANGED],
+    SHEET_INSTRUMENTS: [
+        "id", "name_zh", "name_en", "aliases", "section_chinese", "section_western", "sort_order", *_CHANGED,
+    ],
 }
 
 # 每一列各有編號、可能有人直接在上面加列的工作表：打開譜庫時替編號留空的列補上（services/catalog_opening.py）。
 # 社團設定沒有編號；各種紀錄只由泠靈寫
 NUMBERED_SHEETS = (
     SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_DURATIONS,
-    SHEET_SECTIONS,
+    SHEET_SECTIONS, SHEET_CONCERTS, SHEET_CONCERT_HEADCOUNTS, SHEET_LOANS, SHEET_INSTRUMENTS,
 )
 
 # 標題列的中文欄名（英文標題列就是 SHEET_HEADERS 的欄位鍵）；程式照欄位位置讀寫，不看標題文字。
@@ -137,35 +166,40 @@ NUMBERED_SHEETS = (
 SHEET_HEADER_NAMES_ZH = {
     SHEET_COMPOSERS: {
         "id": "編號", "name": "全名", "name_short": "簡稱", "nationality": "國籍", "era": "時期", "notes": "備註",
+        **_CHANGED_ZH,
     },
     SHEET_PIECES: {
         "id": "編號", "composer_id": "作曲家編號", "title": "曲名", "title_short": "簡稱", "opus": "作品號",
         "catalog_number": "目錄號", "genre": "曲種", "instrumentation": "編制",
         "duration_minutes": "時長（分鐘）", "difficulty_level": "難度", "notes": "備註",
-        "active_edition_id": "使用中的版本編號", "arranger": "編曲者", "distinction": "區別",
+        "active_edition_id": "使用中的版本編號", "arranger": "編曲者", "distinction": "區別", "form": "體裁",
+        **_CHANGED_ZH,
     },
     SHEET_EDITIONS: {
         "id": "編號", "piece_id": "曲目編號", "publisher": "出版社", "edition_label": "版本標籤",
         "catalog_number": "出版目錄號", "year": "年份", "drive_folder_id": "Drive 資料夾 ID", "notes": "備註",
-        "source_folder_id": "複製來源資料夾 ID",
+        "source_folder_id": "複製來源資料夾 ID", "not_for_loan": "不可外借", **_CHANGED_ZH,
     },
     SHEET_MOVEMENTS: {
         "id": "編號", "piece_id": "曲目編號", "movement_number": "樂章序號", "name": "樂章名稱",
         "tempo_marking": "速度標記", "key_signature": "調性", "sort_order": "排序", "notes": "備註",
+        **_CHANGED_ZH,
     },
     SHEET_PARTS: {
         "id": "編號", "edition_id": "版本編號", "movement_id": "樂章編號", "instrument_name": "聲部",
         "sort_order": "排序", "status": "狀態", "drive_file_id": "Drive 檔案 ID", "file_name": "檔名", "notes": "備註",
         "headcount_min": "最少人數", "headcount_max": "最多人數", "headcount_open_ended": "人數以上",
-        "is_score": "總譜", "md5": "內容指紋",
+        "is_score": "總譜", "md5": "內容指紋", "is_combined": "合併譜", **_CHANGED_ZH,
     },
     SHEET_PERFORMANCES: {
         "id": "編號", "piece_id": "曲目編號", "edition_id": "版本編號", "performance_date": "演出日期",
         "venue": "場地", "conductor": "指揮", "ensemble": "演出團體", "status": "狀態",
-        "program_order": "節目序", "notes": "備註",
+        "program_order": "節目序", "notes": "備註", "concert_id": "場次編號", "movement_id": "樂章編號", "soloist": "獨奏",
+        "huaxia_piece_id": "HuaXia 曲目編號", "huaxia_parts": "HuaXia 聲部配對", "published": "上次發的內容", **_CHANGED_ZH,
     },
     SHEET_DURATIONS: {
         "id": "編號", "edition_id": "版本編號", "movement_id": "樂章編號", "seconds": "秒數", "piece_id": "曲目編號",
+        **_CHANGED_ZH,
     },
     SHEET_SECTIONS: {"id": "編號", "orchestra_type": "樂團類型", "instrument": "樂器", "section": "聲部組"},
     SHEET_INSTRUMENTATION_LOG: {
@@ -186,9 +220,25 @@ SHEET_HEADER_NAMES_ZH = {
         "new_piece": "新建的曲目", "parts_created": "新建的聲部", "parts_updated": "覆寫的聲部",
         "files_uploaded": "上傳的檔案", "scores_added": "登記的樂譜", "scores_removed": "撤掉登記的樂譜",
         "files_deleted": "刪掉的檔案", "events": "掛上的公演", "failure": "失敗原因", "parts_deleted": "刪掉的聲部",
+        "concert_id": "場次編號",
     },
     SHEET_PAGE_RECORD: {"id": "編號", "page": "頁", "piece_id": "曲目編號", "content": "內容"},
     SHEET_MENU: {"id": "編號", "piece": "曲目"},
+    SHEET_CONCERTS: {
+        "id": "編號", "name": "名稱", "date": "日期", "venue": "場地", "keep": "不收回", "huaxia_folder_id": "HuaXia 資料夾編號",
+        "huaxia_event_ids": "公演行程編號", "notes": "備註", **_CHANGED_ZH,
+    },
+    SHEET_CONCERT_HEADCOUNTS: {
+        "id": "編號", "performance_id": "演出紀錄編號", "part_id": "分譜編號", "headcount_min": "最少人數", "headcount_max": "最多人數",
+        "headcount_open_ended": "人數以上", **_CHANGED_ZH,
+    },
+    SHEET_LOANS: {
+        "id": "編號", "edition_id": "版本編號", "date": "日期", "borrower": "借給誰", "items": "給了什麼", "notes": "備註", **_CHANGED_ZH,
+    },
+    SHEET_INSTRUMENTS: {
+        "id": "編號", "name_zh": "中文全名", "name_en": "英文全名", "aliases": "譜上也會寫成", "section_chinese": "國樂團聲部組",
+        "section_western": "西樂團聲部組", "sort_order": "排序", **_CHANGED_ZH,
+    },
 }
 
 # 存入紀錄的狀態欄：動 Drive 之前先寫一列「要做」，做完再另寫一列（只新增、不修改）。
@@ -215,6 +265,10 @@ PUBLISHING_PLATFORM_NAMES = {
 # 之後換電腦或換人都以這個 ID 認，資料夾被改名或搬移也一樣，不靠名稱
 CLUB_SETTING_SCORES_FOLDER = "樂譜資料夾"
 CLUB_SETTING_MISC_FOLDER = "雜項資料夾"
+# 社團設定裡記譜庫目錄格式的鍵，沒有這一列的是 CATALOG_FORMAT 1。只加欄、加頁不必改；原本就有的東西改了意思時才加一並
+# 寫進去，之後舊的泠靈看到比自己新的就不寫（CatalogErrorKind.NEWER）
+CLUB_SETTING_FORMAT = "譜庫格式"
+CATALOG_FORMAT = 1
 
 # Drive 的資料夾與 PDF 的 mimeType
 DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"

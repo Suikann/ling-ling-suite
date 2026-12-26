@@ -13,60 +13,27 @@
 也對得到。不收的原樣留在頁上，下次再看。
 
 使用範例：
-    from core.catalog_take_in import misplaced_column, take_in_page
+    from core.catalog_take_in import take_in_page
     from core.catalog_take_in_turn import TakeIn
     found = TakeIn()
-    blocked = misplaced_column(OVERVIEW, grid, records, locale)   # 欄位被移動過時不收也不寫這一頁
     take_in_page(OVERVIEW, reading, batch, look_up, found)
     changes = reading.changes(OVERVIEW.rows(content), found.accepted_on(OVERVIEW), found.unread_on(OVERVIEW))
 """
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
-from core.catalog_constants import SHEET_OVERVIEW, SHEET_PARTS_PAGE, SHEET_PERFORMANCES_PAGE
+from core.catalog_constants import (
+    SHEET_INSTRUMENTS_PAGE, SHEET_LOANS_PAGE, SHEET_OVERVIEW, SHEET_PARTS_PAGE, SHEET_PERFORMANCES_PAGE,
+)
 from core.catalog_decisions import Dropped, Original, Picked, PutBack, Removed, Settled, Typed, UndecidedChange, matched
 from core.catalog_edits import SheetEdits
-from core.catalog_headers import column_letter, in_language
 from core.catalog_models import DriveFile
-from core.catalog_page_compare import PageReading, PageRecord
+from core.catalog_page_compare import PageReading
 from core.catalog_pages import LinkedText, Page
 from core.catalog_removal import REMOVALS
 from core.catalog_take_in_overview import take_overview
 from core.catalog_take_in_performances import take_performances
-from core.catalog_take_in_report import BlockedPage
 from core.catalog_take_in_turn import TakeIn, Turn
 from core.catalog_take_in_voices import take_voices
-
-
-def misplaced_column(
-    page: Page, grid: Sequence[Sequence[LinkedText]], records: Sequence[PageRecord], locale: str,
-) -> Optional[BlockedPage]:
-    """頁上的欄被移動、插入或刪掉了沒有：照位置讀會讀成別的欄，整頁不收也不寫
-
-    認得的欄名（中文或英文）出現在別的欄的位置就是移動過；改成不認得的字照舊依位置讀寫。一欄的欄名與內容都空了、
-    上次卻寫過內容，是那一欄（通常是最後一欄）被刪掉，照空白收進會把那一欄全部清掉。
-
-    Args:
-        page: 哪一頁
-        grid: 頁上讀到的列（含欄名列）
-        records: 這一頁的頁面紀錄
-        locale: 譜庫目錄的欄位語言
-
-    Returns:
-        哪一欄不在自己的位置；都在時為 None
-    """
-    places = {name: index for index, column in enumerate(page.columns) for name in column.names}
-    header = [cell.text.strip() for cell in grid[0]] if grid else []
-    for index, name in enumerate(header):
-        if places.get(name, index) != index:
-            return BlockedPage(page.title, name, column_letter(index), column_letter(places[name]))
-    if not any(header):
-        return None
-    for index, column in enumerate(page.columns):
-        if any(index < len(row) and row[index] != LinkedText() for row in grid):
-            continue
-        if any(record.cells.get(column.key) not in (None, LinkedText()) for record in records):
-            return BlockedPage(page.title, in_language(column.names, locale), "", column_letter(index))
-    return None
 
 
 def take_in_page(
@@ -125,7 +92,12 @@ def settle_decisions(
     return stale
 
 
+def _leave_as_typed(turn: Turn) -> None:
+    """還沒有收法的頁：人打的字原樣留在頁上，有了收法之後照樣收得到"""
+
+
 # 頁的名稱 → 收這一頁的函式
 _TAKERS: Dict[str, Callable[[Turn], None]] = {
     SHEET_OVERVIEW: take_overview, SHEET_PARTS_PAGE: take_voices, SHEET_PERFORMANCES_PAGE: take_performances,
+    SHEET_LOANS_PAGE: _leave_as_typed, SHEET_INSTRUMENTS_PAGE: _leave_as_typed,
 }

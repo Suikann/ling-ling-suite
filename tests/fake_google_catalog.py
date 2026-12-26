@@ -1,13 +1,16 @@
 # -*- coding: utf-8 -*-
 """
-假 Google：記憶體裡的譜庫目錄加 Drive
+假 Google：記憶體裡的一份或好幾份譜庫目錄加 Drive
+
+google.sheets 是第一份試算表，還沒有 Drive 上的檔時，第一次建立的就是它；之後建立的與 load_catalog 放進來的是別份，以 ID 打開
+（opened）。沒有這個 ID、或在 Drive 上看不到的試算表，讀寫都找不到。
 
 實作試算表關口與 Drive 關口（services/catalog_ports.py），注入給譜庫服務。每次呼叫計為一次請求（requests），
 可以設定在第 N 次請求時丟出某類錯誤（fail_at，可選擇在請求已經生效之後才丟出，扮演回應沒收到），
 或在第 N 次請求之前讓「另一台電腦」改動譜庫（before_request）。每次寫入多格送出的內容依序記在 sheets.writes；
 試算表與 Drive 的請求另外分開計數（sheets_requests、drive_requests）。
 
-試算表照 Google 的行為：給人看的頁有表格，新增的列加進表格，寫入文字會洗掉原本的連結；讀取時每列結尾的空格與結尾的空列不回傳；batchUpdate 全成或全不成；
+試算表照 Google 的行為：每張工作表有固定的欄數，寫到外面的失敗；給人看的頁有表格，新增的列加進表格，寫入文字會洗掉原本的連結；讀取時每列結尾的空格與結尾的空列不回傳；batchUpdate 全成或全不成；
 範圍的工作表不存在時整個請求失敗。Drive 解析查詢字串裡的字串值（反斜線跳脫），沒跳脫好的查詢會失敗，條件以 and 連接、括號裡可以 or，別人分享的（add_folder／add_file 的 shared）以 sharedWithMe 查得到；根資料夾照 Drive 有別名 root，
 請求裡的 root 都當成根資料夾，回應的 parents 與取根資料夾得到的是它真正的 ID（ROOT）；檔案的每次內容是一個版本，
 以預先要到的 ID 建檔或複製重送時回 409（已經存在），複製、丟進垃圾桶與試算表寫入可以排定第 N 次失敗（fail_copy、fail_trash、fail_write）；可以讓某個檔下載時內容壞掉（corrupt_downloads）；
@@ -36,13 +39,15 @@ from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_layout import LayoutChange, SheetState
 from core.catalog_models import DriveFile, DriveListing, DriveRevision
 from core.catalog_pages import LinkedText, NotedText
-from services.catalog_ports import NewPage, SheetWrite
+from services.catalog_ports import ColumnMove, NewPage, SheetWrite
 
 # 假 Drive 的根資料夾（我的雲端硬碟）真正的 ID；照 Drive，請求裡也能寫成別名 ROOT_ALIAS，回應裡一律是真正的 ID
 ROOT = "my-drive-root"
 ROOT_ALIAS = "root"
 # 以 ROOT 或 ROOT_ALIAS 取根資料夾時回應的名稱
 ROOT_NAME = "我的雲端硬碟"
+# 新的工作表有幾欄（Google 的預設）
+_COLUMNS = 26
 
 
 def _real_id(file_id: str) -> str:
@@ -70,6 +75,14 @@ class FakeGoogle:
         self._changes: Dict[int, List[Callable[[], None]]] = {}
         self.sheets = FakeSheets(self)
         self.drive = FakeDrive(self)
+        # 試算表在 Drive 上的 ID → 內容
+        self.spreadsheets: Dict[str, "FakeSheets"] = {}
+
+    def add_spreadsheet(self, name: str, parent: str = ROOT) -> str:
+        """放一份空的試算表，回傳 ID；內容以 spreadsheets[ID] 直接改"""
+        file_id = self.drive.add_file(name, parent, b"", DRIVE_SPREADSHEET_MIME)
+        self.spreadsheets[file_id] = FakeSheets(self, file_id)
+        return file_id
 
     def fail_at(self, number: int, kind: CatalogErrorKind, message: str = "", applied: bool = False) -> None:
         """第 number 次請求丟出 kind 類的錯誤
@@ -196,14 +209,18 @@ def _trimmed(rows: List[List[str]]) -> List[List[str]]:
 class FakeSheets:
     """記憶體裡的一份試算表：實作試算表關口"""
 
-    def __init__(self, google: FakeGoogle):
+    def __init__(self, google: FakeGoogle, spreadsheet_id: str = ""):
         """空的試算表
 
         Args:
             google: 計請求與排定錯誤的假 Google
+            spreadsheet_id: 它在 Drive 上的 ID；還沒有檔時為空字串
         """
         self._google = google
+        self._id = spreadsheet_id
         self._tabs: Dict[str, List[List[str]]] = {}
+        # 每張工作表有幾欄；沒有記的是 _COLUMNS
+        self._widths: Dict[str, int] = {}
         self._frozen: Dict[str, int] = {}
         self._hidden: Set[str] = set()
         # 選單取自的工作表被刪掉、還沒重設選單的頁
@@ -236,6 +253,7 @@ class FakeSheets:
         self._pages.pop(title, None)
         self._tables.pop(title, None)
         self._table_ends.pop(title, None)
+        self._widths.pop(title, None)
         self._hidden.discard(title)
         self._warned.discard(title)
         self._lost_menus.discard(title)
@@ -247,7 +265,7 @@ class FakeSheets:
     def rename_tab(self, title: str, name: str) -> None:
         """人把工作表改名：內容、表格（名稱照舊）、格式與選單都跟著"""
         self._tabs = {name if tab == title else tab: rows for tab, rows in self._tabs.items()}
-        for kept in (self._pages, self._table_ends, self._tables):
+        for kept in (self._pages, self._table_ends, self._tables, self._widths):
             if title in kept:
                 kept[name] = kept.pop(title)
         for marked in (self._hidden, self._warned, self._lost_menus):
@@ -290,20 +308,32 @@ class FakeSheets:
 
     def insert_column(self, title: str, column: int, name: str = "") -> None:
         """人在第 column 欄（從 0 起算）前面插入一欄，欄名是 name"""
+        self._widths[title] = self._width(title) + 1
         for index, row in enumerate(self._tabs[title]):
             row += [""] * (column - len(row))
             row.insert(column, name if index == 0 else "")
 
     def remove_column(self, title: str, column: int) -> None:
         """人刪掉第 column 欄（從 0 起算）"""
+        self._widths[title] = self._width(title) - 1
         for row in self._tabs[title]:
             del row[column:column + 1]
+
+    def cell_of(self, title: str, name: str, row: int) -> str:
+        """欄名是 name 的那一欄、第 row 列（從 1 起算）是哪一格，例如 "H2" """
+        return f"{chr(ord('A') + [str(cell) for cell in self._tabs[title][0]].index(name))}{row}"
 
     def type_row(self, title: str, row: Sequence[str]) -> None:
         """人在表格下面第一個空白列打一列，表格自動納入它"""
         tab = self._tabs[title]
         tab[:] = _trimmed(tab) + [[str(value) for value in row]]
         self._table_ends[title] = max(self._table_ends.get(title, 0), len(tab))
+
+    def type_cells(self, title: str, **cells: str) -> None:
+        """同 type_row，只填這幾欄（欄名 → 內容）"""
+        header = [str(name) for name in self._tabs[title][0]]
+        assert set(cells) <= set(header), set(cells) - set(header)
+        self.type_row(title, [cells.get(name, "") for name in header])
 
     def copy_row(self, title: str, number: int) -> None:
         """人複製第 number 列（從 1 起算）、貼在表格下面第一個空白列：編號、連結與底色都跟著"""
@@ -387,18 +417,31 @@ class FakeSheets:
 
     def read_ranges(self, ranges: Sequence[str]) -> List[List[List[str]]]:
         """讀多個範圍；任一工作表不存在時整個請求失敗"""
-        return self._google.request(lambda: [self._read(text) for text in ranges], "sheets")
+        return self._request(lambda: [self._read(text) for text in ranges])
 
     def read_linked(self, ranges: Sequence[str]) -> List[List[List[LinkedText]]]:
         """讀多個範圍連同每一格的連結；任一工作表不存在時整個請求失敗"""
-        return self._google.request(lambda: [
+        return self._request(lambda: [
             [[LinkedText(str(cell), getattr(cell, "url", ""), getattr(cell, "formula", False)) for cell in row]
              for row in self._read(text)] for text in ranges
-        ], "sheets")
+        ])
 
     def opened(self, spreadsheet_id: str) -> "FakeSheets":
-        """假 Google 只有一份試算表：連著另一份的也是它"""
-        return self
+        """連著另一份試算表的關口；沒有那一份時，之後的請求都找不到"""
+        return self._google.spreadsheets.get(spreadsheet_id) or FakeSheets(self._google, spreadsheet_id or "nothing")
+
+    def _request(self, handle: Callable[[], object]) -> object:
+        """執行一次請求；這份試算表不在 Drive 上（或在垃圾桶裡刪掉了）時找不到"""
+        def reach():
+            """先看得到這份試算表"""
+            if self._id and self._google.spreadsheets.get(self._id) is not self:
+                raise CatalogError(CatalogErrorKind.NOT_FOUND, "Requested entity was not found.")
+            return handle()
+        return self._google.request(reach, "sheets")
+
+    def _width(self, title: str) -> int:
+        """工作表有幾欄；測試直接放進更寬的內容時照內容"""
+        return self._widths.get(title, max(_COLUMNS, *(len(row) for row in self._tabs[title]), 0))
 
     def write_cells(self, write: SheetWrite) -> None:
         """一次建立工作表（已有同名的時失敗）、改多個範圍、插入與刪掉列（列號都以送出前的為準），再把新列接在各工作表
@@ -422,12 +465,15 @@ class FakeSheets:
             for title in created:
                 if title in self._tabs:
                     raise CatalogError(CatalogErrorKind.OTHER, f"A sheet with the name \"{title}\" already exists.")
-            arranged = [*write.layout.hide, *write.layout.warn, *write.layout.order, *(changed.page.title for changed in write.menus)]
+            arranged = [*write.layout.hide, *write.layout.warn, *write.layout.order]
+            arranged += [changed.page.title for changed in (*write.menus, *write.columns)]
             for sheet in [target[0] for target, _values in targets] + [
                 change[0] for change in (*write.appends, *write.deletes, *write.inserts, *write.marks)
             ] + arranged:
                 if sheet not in created:
                     self._tab(sheet)
+            for move in write.columns:
+                self._change_columns(move)
             self._tabs.update({sheet.title: [] for sheet in write.new_sheets})
             for sheet in write.new_sheets:
                 if sheet.hidden:
@@ -435,6 +481,8 @@ class FakeSheets:
                     self._warned.add(sheet.title)
             for (sheet, row, col, _, _), values in targets:
                 for i, line in enumerate(values):
+                    if col + len(line) > self._width(sheet):
+                        raise CatalogError(CatalogErrorKind.OTHER, f"'{sheet}' exceeds grid limits: {self._width(sheet)} columns")
                     for j, value in enumerate(line):
                         self._put(self._tabs[sheet], row + i, col + j, _stored(value))
             for sheet, row, col, marked in write.marks:
@@ -457,7 +505,22 @@ class FakeSheets:
                 + [(f"'{sheet}'!A:A", [list(row) for row in rows]) for sheet, rows in write.appends]
                 + [(f"'{new_page.page.title}'!A1", [list(row) for row in new_page.rows]) for new_page in write.new_pages]
             )
-        self._google.request(handle, "sheets")
+        self._request(handle)
+
+    def _change_columns(self, move: ColumnMove) -> None:
+        """既有的一頁刪掉幾欄（由右往左）、插進幾欄（由左往右）：每一列的連結、底色與人加在旁邊的欄都跟著移
+
+        照 Google，插在表格裡面的才成為表格的一欄，所以插在最後一欄之後的當成錯誤；表格的欄名要另外寫。
+        """
+        title = move.page.title
+        last = len(move.page.columns) - 1
+        if any(index >= last for index in move.added):
+            raise CatalogError(CatalogErrorKind.OTHER, "a column inserted after the table does not join it")
+        for index in sorted(move.removed, reverse=True):
+            self.remove_column(title, index)
+        for index in sorted(move.added):
+            self.insert_column(title, index)
+        self._pages[title] = replace(self._pages[title], page=move.page)
 
     def _arrange(self, layout: LayoutChange) -> None:
         """隱藏、設編輯警告與排列工作表；照 Google，不能把每一張都藏起來"""
@@ -509,27 +572,34 @@ class FakeSheets:
         tabs = list(self._tabs.items())
         tabs.insert(new_page.index, (title, rows))
         self._tabs = dict(tabs)
+        self._widths[title] = len(new_page.page.columns) + 1
         self._pages[title] = new_page
         self._table_ends[title] = max(len(rows), 2)
 
     def sheet_titles(self) -> List[str]:
         """列出所有工作表的名稱"""
-        return self._google.request(lambda: list(self._tabs), "sheets")
+        return self._request(lambda: list(self._tabs))
 
     def sheet_states(self) -> List[SheetState]:
         """列出所有工作表，連同是不是隱藏的、設了編輯警告沒有、表格叫什麼"""
-        return self._google.request(lambda: [
+        return self._request(lambda: [
             SheetState(title, title in self._hidden, title in self._warned, self._tables.get(title, "")) for title in self._tabs
-        ], "sheets")
+        ])
 
     def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[Sequence[str]]]) -> str:
-        """建立新的試算表（放在 Drive 的根資料夾）：每張工作表有一開始的列並凍結標題列；假 Google 只有一份試算表，以它為這份"""
+        """建立新的試算表（放在 Drive 的根資料夾）：每張工作表有一開始的列並凍結標題列；這個關口連著的那份不受影響"""
         def handle():
-            """換成新試算表的工作表，並在 Drive 根資料夾放一個試算表檔"""
-            self._tabs = {name: [[str(value) for value in row] for row in rows] for name, rows in sheets.items()}
-            self._frozen = {name: 1 for name in sheets}
-            self._hidden, self._warned, self._pages, self._table_ends, self._tables = set(), set(), {}, {}, {}
-            return self._google.drive.add_file(title, ROOT, b"", DRIVE_SPREADSHEET_MIME)
+            """在 Drive 根資料夾放一個試算表檔，寫好它的工作表"""
+            file_id = self._google.add_spreadsheet(title)
+            if not self._google.sheets._id:
+                self._google.spreadsheets[file_id] = self._google.sheets
+                self._google.sheets._id = file_id
+            created = self._google.spreadsheets[file_id]
+            created._tabs = {name: [[str(value) for value in row] for row in rows] for name, rows in sheets.items()}
+            created._frozen = {name: 1 for name in sheets}
+            created._hidden, created._warned, created._pages = set(), set(), {}
+            created._table_ends, created._tables, created._widths = {}, {}, {}
+            return file_id
         return self._google.request(handle, "sheets")
 
     def _another_computer_writes(self) -> None:

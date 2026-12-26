@@ -13,11 +13,23 @@
 """
 from typing import Dict, List, Sequence
 
-from core.catalog_constants import NUMBERED_SHEETS, SHEET_COMPOSERS, SHEET_HEADERS, SHEET_PIECES
+from core.catalog_constants import (
+    CATALOG_FORMAT, CLUB_SETTING_FORMAT, NUMBERED_SHEETS, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_HEADERS, SHEET_PIECES,
+)
 from core.catalog_display import composer_named
+from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import Composer
 from core.catalog_numbering import copied_references, has_content, looks_generated, own_ids
+from core.catalog_rows import read_models
 from services.catalog_writer import CatalogBatch
+
+
+def check_format(batch: CatalogBatch) -> None:
+    """譜庫目錄的格式比這一版新時丟出 CatalogError：看不懂的地方寫進去會弄壞（社團設定的 CLUB_SETTING_FORMAT）"""
+    rows = batch.tables.get(SHEET_CLUB_SETTINGS, [])
+    written = next((row[1].strip() for row in rows if len(row) > 1 and row[0].strip() == CLUB_SETTING_FORMAT), "")
+    if written.isdigit() and int(written) > CATALOG_FORMAT:
+        raise CatalogError(CatalogErrorKind.NEWER, f"{CLUB_SETTING_FORMAT}: {written}")
 
 
 def tidy(batch: CatalogBatch) -> None:
@@ -69,7 +81,7 @@ def _link_composers(batch: CatalogBatch, tables: Dict[str, List[List[str]]]) -> 
         tables: 補好編號的各工作表（number_rows）
     """
     headers = SHEET_HEADERS[SHEET_COMPOSERS]
-    composers = [Composer(**dict(zip(headers, row))) for row in tables.get(SHEET_COMPOSERS, [])[1:] if row[0]]
+    composers = [composer for composer in read_models(tables.get(SHEET_COMPOSERS, []), SHEET_COMPOSERS, Composer) if composer.id]
     known = {composer.id for composer in composers}
     column = SHEET_HEADERS[SHEET_PIECES].index("composer_id")
     for index, row in enumerate(tables.get(SHEET_PIECES, [])):
@@ -80,6 +92,6 @@ def _link_composers(batch: CatalogBatch, tables: Dict[str, List[List[str]]]) -> 
         if composer is None:
             composer = Composer(id=batch.add(SHEET_COMPOSERS, {"name": name}), name=name)
             composers.append(composer)
-            tables.setdefault(SHEET_COMPOSERS, [list(headers)]).append([getattr(composer, header) for header in headers])
+            tables.setdefault(SHEET_COMPOSERS, [list(headers)]).append([getattr(composer, header, "") for header in headers])
         batch.set(SHEET_PIECES, index + 1, "composer_id", composer.id)
         row[column] = composer.id

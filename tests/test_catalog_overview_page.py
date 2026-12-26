@@ -28,7 +28,10 @@ from services.catalog_service import CatalogService, PendingEdition, PendingRegi
 from test_catalog_service import CatalogTestCase, add_row
 
 # 曲目總覽的欄，依看到的順序（案卷 #156 的三頁的內容；編號藏在曲名後面）
-COLUMNS = ["曲名", "編號", "作曲家", "編曲", "區別", "版本", "曲種", "難度", "時長", "編制", "缺譜", "樂譜", "上次演出", "備註", "版本備註"]
+COLUMNS = [
+    "曲名", "編號", "作曲家", "編曲", "區別", "體裁", "版本", "出版社", "年份", "不可外借", "曲種", "難度", "時長", "編制", "缺譜",
+    "樂譜", "上次演出", "備註", "版本備註",
+]
 
 
 class OverviewPageTestCase(CatalogTestCase):
@@ -85,10 +88,10 @@ class TestAddedOnOpen(OverviewPageTestCase):
         self.assertIsNone(self.catalog.open_with(lambda: None).error)
         self.assertEqual(self.google.sheets.tabs()[0], SHEET_OVERVIEW)
         self.assertEqual(self.page(), [dict(zip(COLUMNS, [
-            "花好月圓", "e1", "黃貽鈞", "彭修文", "", "", "合奏", "3", "4:30", "曲笛×2、琵琶、中阮×2、二胡 I×6-8",
+            "花好月圓", "e1", "黃貽鈞", "彭修文", "", "", "", "", "", "", "合奏", "3", "4:30", "曲笛×2、琵琶、中阮×2、二胡 I×6-8",
             "缺 1：中阮", "開啟資料夾", "2026-12-11", "適合迎新", "有弓法",
         ]))])
-        self.assertEqual(self.google.sheets.link(SHEET_OVERVIEW, "L2"), "https://drive.google.com/drive/folders/folder-1")
+        self.assertEqual(self.google.sheets.link(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "樂譜", 2)), "https://drive.google.com/drive/folders/folder-1")
 
     def test_adding_the_page_leaves_every_other_sheet_as_it_was(self):
         self.add_moon()
@@ -175,7 +178,7 @@ class TestRows(OverviewPageTestCase):
         self.assertEqual([(row["曲名"], row["版本"], row["編號"]) for row in self.page()], [
             ("展覽會之畫", "甲出版社版", "e1"), ("展覽會之畫", "乙出版社版", "e3"), ("夜行船", "", "e2"), ("牧歌", "", "p3"),
         ])
-        self.assertEqual(self.google.sheets.link(SHEET_OVERVIEW, "L2"), "")
+        self.assertEqual(self.google.sheets.link(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "樂譜", 2)), "")
 
     def test_the_instrumentation_is_the_one_of_the_edition_in_the_row(self):
         add_row(self.google, SHEET_PIECES, id="p1", title="展覽會之畫", active_edition_id="e1")
@@ -269,7 +272,7 @@ class TestUpdatedWithEveryWrite(OverviewPageTestCase):
 
     def test_editing_a_piece_changes_only_its_cell(self):
         sent = self.cells_written(lambda: self.catalog.update_piece("p1", {"difficulty_level": "4"}))
-        self.assertEqual((sent, self.column("難度")), ([f"'{SHEET_OVERVIEW}'!H2"], ["4"]))
+        self.assertEqual((sent, self.column("難度")), ([f"'{SHEET_OVERVIEW}'!L2"], ["4"]))
 
     def test_editing_a_piece_changes_every_edition_of_it(self):
         self.catalog.create_edition(PendingEdition("p1", EditionFields("乙版"), {"e1": EditionFields("甲版")}, self.root))
@@ -285,7 +288,7 @@ class TestUpdatedWithEveryWrite(OverviewPageTestCase):
         sent = self.cells_written(
             lambda: self.catalog.register_files(PendingRegistration("e1", "", {"中阮": file}, None)),
         )
-        self.assertEqual((sent, self.column("缺譜")), ([f"'{SHEET_OVERVIEW}'!K2"], ["齊全"]))
+        self.assertEqual((sent, self.column("缺譜")), ([f"'{SHEET_OVERVIEW}'!O2"], ["齊全"]))
 
     def test_saving_a_project(self):
         project = Project()
@@ -323,7 +326,7 @@ class TestUpdatedWithEveryWrite(OverviewPageTestCase):
 
     def test_a_piece_keeps_its_row_when_it_gets_its_first_edition_and_when_it_loses_its_last(self):
         piece_id = self.catalog.add_rows(self.catalog.new_rows(SHEET_PIECES, [{"title": "將軍令"}]))[0]
-        self.google.sheets.set_cell(SHEET_OVERVIEW, "H3", "5")
+        self.google.sheets.set_cell(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "難度", 3), "5")
         edition_id = self.catalog.create_edition(PendingEdition(piece_id, EditionFields(), {}, self.root))
         self.assertEqual([(row["曲名"], row["編號"], row["難度"]) for row in self.page()],
                          [("花好月圓", "e1", "3"), ("將軍令", edition_id, "5")])
@@ -335,7 +338,7 @@ class TestUpdatedWithEveryWrite(OverviewPageTestCase):
         self.catalog.add_rows(self.catalog.new_rows(SHEET_PIECES, [{"title": "將軍令"}]))
         self.catalog.delete_piece("p1")
         self.assertEqual(self.column("曲名"), ["將軍令"])
-        self.assertEqual(len(self.google.sheets.rows(SHEET_PAGE_RECORD)), 2)
+        self.assertEqual([row[1] for row in self.google.sheets.rows(SHEET_PAGE_RECORD)[1:]].count(SHEET_OVERVIEW), 1)
 
     def test_deleting_the_only_piece_leaves_a_blank_row_that_the_next_piece_fills(self):
         self.catalog.delete_piece("p1")
@@ -347,9 +350,9 @@ class TestUpdatedWithEveryWrite(OverviewPageTestCase):
 
     def test_a_new_folder_brings_its_link(self):
         self.catalog.update_edition("e1", {"drive_folder_id": "folder-2"})
-        self.assertEqual(self.google.sheets.link(SHEET_OVERVIEW, "L2"), "https://drive.google.com/drive/folders/folder-2")
+        self.assertEqual(self.google.sheets.link(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "樂譜", 2)), "https://drive.google.com/drive/folders/folder-2")
         self.catalog.update_edition("e1", {"drive_folder_id": ""})
-        self.assertEqual((self.column("樂譜"), self.google.sheets.link(SHEET_OVERVIEW, "L2")), ([""], ""))
+        self.assertEqual((self.column("樂譜"), self.google.sheets.link(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "樂譜", 2))), ([""], ""))
 
     def test_logs_do_not_read_or_write_the_page(self):
         before = self.google.requests
@@ -395,11 +398,11 @@ class TestUpdatedWithEveryWrite(OverviewPageTestCase):
         self.assertEqual(self.column("難度"), ["5"])
 
     def test_changing_the_header_language_changes_the_page_too(self):
-        self.google.sheets.set_cell(SHEET_OVERVIEW, "H2", "5")
+        self.google.sheets.set_cell(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "難度", 2), "5")
         self.catalog.set_header_locale("en")
         rows = self.google.sheets.rows(SHEET_OVERVIEW)
         self.assertEqual(rows[0][:4], ["Title", "ID", "Composer", "Arranger"])
-        self.assertEqual(rows[1][7:12], ["5", "4:30", "曲笛×2, 琵琶, 中阮×2, 二胡 I×6-8", "Missing 1: 中阮", "Open folder"])
+        self.assertEqual(rows[1][COLUMNS.index("難度"):COLUMNS.index("樂譜") + 1], ["5", "4:30", "曲笛×2, 琵琶, 中阮×2, 二胡 I×6-8", "Missing 1: 中阮", "Open folder"])
         self.catalog.set_header_locale("zh_TW")
         self.assertEqual([(row["缺譜"], row["樂譜"], row["難度"]) for row in self.page()], [("缺 1：中阮", "開啟資料夾", "5")])
 
@@ -420,32 +423,32 @@ class TestWhatPeopleDidOnThePage(OverviewPageTestCase):
         return next(row for row in self.page() if row["編號"] == edition_id)
 
     def test_after_sorting_the_right_row_is_still_the_one_updated(self):
-        self.google.sheets.sort_rows(SHEET_OVERVIEW, 7)
+        self.google.sheets.sort_rows(SHEET_OVERVIEW, COLUMNS.index("難度"))
         self.assertEqual(self.column("曲名"), ["望月", "花好月圓", "山村組曲"])
         self.catalog.update_piece("p1", {"title": "花好月圓夜"})
         self.catalog.delete_piece("p3")
         self.assertEqual([(row["曲名"], row["編號"]) for row in self.page()], [("花好月圓夜", "e1"), ("山村組曲", "e-p2")])
 
     def test_a_cell_a_person_changed_is_kept_while_the_others_are_updated(self):
-        self.google.sheets.set_cell(SHEET_OVERVIEW, "H2", "五")
+        self.google.sheets.set_cell(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "難度", 2), "五")
         self.catalog.update_piece("p1", {"title": "花好月圓夜", "difficulty_level": "2"})
         self.catalog.update_piece("p1", {"notes": "改過兩次"})
         row = self.row("e1")
         self.assertEqual((row["曲名"], row["難度"], row["備註"]), ("花好月圓夜", "五", "改過兩次"))
 
     def test_a_cell_a_person_emptied_stays_empty(self):
-        self.google.sheets.set_cell(SHEET_OVERVIEW, "N2", "")
+        self.google.sheets.set_cell(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "備註", 2), "")
         self.catalog.update_piece("p1", {"title": "花好月圓夜"})
         self.assertEqual(self.row("e1")["備註"], "")
 
     def test_a_cell_changed_to_the_same_value_on_both_sides_follows_the_catalog_again(self):
-        self.google.sheets.set_cell(SHEET_OVERVIEW, "H2", "5")
+        self.google.sheets.set_cell(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "難度", 2), "5")
         self.catalog.update_piece("p1", {"difficulty_level": "5"})
         self.catalog.update_piece("p1", {"difficulty_level": "2"})
         self.assertEqual(self.row("e1")["難度"], "2")
 
     def test_the_computed_columns_are_put_back(self):
-        for cell in ("J2", "K2", "M2"):
+        for cell in (self.google.sheets.cell_of(SHEET_OVERVIEW, name, 2) for name in ("編制", "缺譜", "上次演出")):
             self.google.sheets.set_cell(SHEET_OVERVIEW, cell, "打錯地方")
         self.catalog.update_piece("p2", {"title": "山村"})
         row = self.row("e1")
@@ -454,17 +457,17 @@ class TestWhatPeopleDidOnThePage(OverviewPageTestCase):
 
     def test_a_pasted_link_is_kept(self):
         url = "https://drive.google.com/drive/u/4/folders/another?usp=drive_link"
-        self.google.sheets.type_link(SHEET_OVERVIEW, "L2", url, url)
+        self.google.sheets.type_link(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "樂譜", 2), url, url)
         self.catalog.update_edition("e1", {"drive_folder_id": "folder-9", "notes": "校過"})
-        self.assertEqual((self.row("e1")["版本備註"], self.google.sheets.link(SHEET_OVERVIEW, "L2")), ("校過", url))
+        self.assertEqual((self.row("e1")["版本備註"], self.google.sheets.link(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "樂譜", 2))), ("校過", url))
 
     def test_the_same_folder_as_a_smart_chip_is_not_a_change_and_is_left_as_it_is(self):
         url = "https://drive.google.com/drive/folders/folder-1?usp=drive_link"
-        self.google.sheets.type_link(SHEET_OVERVIEW, "L2", "花好月圓（彭修文 編曲）", url)
+        self.google.sheets.type_link(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "樂譜", 2), "花好月圓（彭修文 編曲）", url)
         self.catalog.update_edition("e1", {"notes": "校過"})
         self.assertEqual(self.row("e1")["樂譜"], "花好月圓（彭修文 編曲）")
         self.catalog.update_edition("e1", {"drive_folder_id": "folder-9"})
-        self.assertEqual(self.google.sheets.link(SHEET_OVERVIEW, "L2"), "https://drive.google.com/drive/folders/folder-9")
+        self.assertEqual(self.google.sheets.link(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "樂譜", 2)), "https://drive.google.com/drive/folders/folder-9")
 
     def test_a_row_typed_below_the_table_is_left_alone_and_new_pieces_go_after_it(self):
         self.google.sheets.type_row(SHEET_OVERVIEW, ["採茶小調", "", "不詳"])
@@ -473,9 +476,9 @@ class TestWhatPeopleDidOnThePage(OverviewPageTestCase):
 
     def test_a_copied_row_sorted_in_front_of_the_original_is_not_taken_for_it(self):
         copied = list(self.google.sheets.rows(SHEET_OVERVIEW)[1])
-        copied[0], copied[7] = "一首新的", "2"
+        copied[0], copied[COLUMNS.index("難度")] = "一首新的", "2"
         self.google.sheets.type_row(SHEET_OVERVIEW, copied)
-        self.google.sheets.sort_rows(SHEET_OVERVIEW, 7)
+        self.google.sheets.sort_rows(SHEET_OVERVIEW, COLUMNS.index("難度"))
         self.catalog.update_piece("p1", {"genre": "絲竹"})
         self.assertEqual([(row["曲名"], row["曲種"]) for row in self.page() if row["編號"] == "e1"],
                          [("一首新的", "合奏"), ("花好月圓", "絲竹")])
@@ -489,7 +492,7 @@ class TestWhatPeopleDidOnThePage(OverviewPageTestCase):
         self.assertEqual([row[0] for row in records if row[1] == SHEET_OVERVIEW], ["e1", "e-p2", "e-p3"])
 
     def test_without_the_record_a_cell_that_differs_is_kept(self):
-        self.google.sheets.set_cell(SHEET_OVERVIEW, "H2", "5")
+        self.google.sheets.set_cell(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "難度", 2), "5")
         self.google.sheets.delete_tab(SHEET_PAGE_RECORD)
         self.catalog.update_piece("p1", {"title": "花好月圓夜"})
         self.catalog.update_piece("p1", {"notes": "再改一次"})

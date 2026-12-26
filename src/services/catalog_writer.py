@@ -8,7 +8,8 @@ plan 可以在好幾張工作表改格子、清空列、刪列與新增列，缺
 給人看的頁（core/catalog_pages.py）由 write 一起更新，各個 plan 不必知道：plan 會動到算得出頁的工作表時，連同頁與
 頁面紀錄一起讀，以 plan 改完之後的內容算出頁上要改的格子（core/catalog_page_compare.py），放進同一個請求。
 還沒有的頁只在 open_pages 時建立（打開譜庫與新建譜庫目錄），其他寫入不建；工作表的隱藏、編輯警告與先後
-（core/catalog_layout.py）也在那時一起改好。
+（core/catalog_layout.py）、程式用的工作表缺的欄與整張缺的工作表也在那時一起補好。已經有的頁跟現在的定義差了欄時
+（core/catalog_page_layout.py），每次寫入都先換好版面再寫，新的欄跟著其他改動一起填。
 寫入前先把人在頁上改的收進同一個請求（core/catalog_take_in.py），plan 看到的就是收進之後的內容；打開譜庫時 plan 是整理
 （services/catalog_opening.py），整理好才收。收進了什麼、哪些資料夾要跟著改名或建立隨結果交回（Written），欄位被移動過的頁不收也不寫。
 判斷不了的改動人選好了時（decisions），先試收一次，跟選的時候相同的才照做（core/catalog_decisions.py）。
@@ -38,8 +39,8 @@ from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, Generic, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
 
 from core.catalog_constants import (
-    SHEET_CLUB_SETTINGS, SHEET_DURATIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MENU, SHEET_PAGE_RECORD,
-    SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
+    NUMBERED_SHEETS, SHEET_CLUB_SETTINGS, SHEET_DURATIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MENU,
+    SHEET_PAGE_RECORD, SHEET_PERFORMANCES, SHEET_PIECES,
 )
 from core.catalog_decisions import Picked
 from core.catalog_errors import CatalogError
@@ -51,13 +52,14 @@ from core.catalog_layout import LayoutChange, SheetState, is_internal, layout_ch
 from core.catalog_models import DriveFile
 from core.catalog_numbering import require_numbered
 from core.catalog_page_compare import PageChanges, PageReading, PageRecord
+from core.catalog_page_layout import LAYOUTS_PAGE, PageLayout, layout_content, page_layout
 from core.catalog_pages import CORE_SOURCES, PAGE_SOURCES, PAGES, CatalogContent, LinkedText, Page
-from core.catalog_take_in import misplaced_column, settle_decisions, take_in_page
+from core.catalog_take_in import settle_decisions, take_in_page
 from core.catalog_take_in_report import BlockedPage, FailedPage, TakeInReport
 from core.catalog_take_in_turn import TakeIn
 from core.constants import LOCALE_EN
 from services.catalog_ports import (
-    CellMark, CellWrite, NewPage, NewSheet, PageMenus, RowDelete, RowInsert, SheetsPort, SheetWrite, sheet_range,
+    CellMark, CellWrite, ColumnMove, NewPage, NewSheet, PageMenus, RowDelete, RowInsert, SheetsPort, SheetWrite, sheet_range,
 )
 
 T = TypeVar("T")
@@ -298,23 +300,19 @@ class _PageUpdates:
             missing: 這次要建立的頁
             sheets: 打開譜庫時，現在的全部工作表；其他寫入為 None，不動工作表的排法，也不建立選單
         """
-        self._grids = grids
         self._missing = missing
         self._sheets = sheets
-        # 整頁連欄名都清空了，跟頁不見一樣直接補上，不逐列問
-        records = {
-            page.title: self._records(batch, page) if any(cell != LinkedText() for row in grids[page.title] for cell in row) else []
-            for page in PAGES if page.title in grids
+        record_rows = [row for _, row in self._record_rows(batch)]
+        layouts = {
+            page.title: page_layout(page, grids[page.title], record_rows, batch.locale) for page in PAGES if page.title in grids
         }
-        blocked = {
-            page.title: misplaced_column(page, grids[page.title], records[page.title], batch.locale)
-            for page in PAGES if page.title in grids
-        }
+        # 收得了也寫得了的頁：換好之後的版面，與照它排好的列
+        self._layouts: Dict[str, PageLayout] = {title: layout for title, layout in layouts.items() if layout.blocked is None}
+        self._grids = {title: layout.moved(grids[title]) for title, layout in self._layouts.items()}
         self._readings = {
-            page.title: PageReading(page, grids[page.title], records[page.title])
-            for page in PAGES if page.title in grids and blocked[page.title] is None
+            title: PageReading(layout.page, self._grids[title], layout.records) for title, layout in self._layouts.items()
         }
-        self._blocked: List[BlockedPage] = [block for block in blocked.values() if block is not None]
+        self._blocked: List[BlockedPage] = [layout.blocked for layout in layouts.values() if layout.blocked is not None]
         self._took_in = False
         # 收進時程式出錯而退回的頁：這次不寫
         self._skipped: Set[str] = set()
@@ -328,8 +326,10 @@ class _PageUpdates:
         self.deletes: List[RowDelete] = []
         self.appends: List[Tuple[str, List[list]]] = []
         self.new_pages: List[NewPage] = []
-        self.menus: List[PageMenus] = []
+        # 頁的名稱 → 要重設的選單
+        self.menus: Dict[str, PageMenus] = {}
         self.layout = LayoutChange()
+        self.columns: List[ColumnMove] = []
         # 被人改了名稱、要改回來的頁：現在的名稱 → 原本的名稱
         self.renames: Mapping[str, str] = {}
 
@@ -362,9 +362,7 @@ class _PageUpdates:
         """
         found = TakeIn(blocked=self._blocked)
         self._skipped = set()
-        for page in PAGES:
-            if page.title not in self._readings:
-                continue
+        for page in (layout.page for layout in self._layouts.values()):
             before, roll_back = found.copy(), batch.checkpoint()
             try:
                 take_in_page(page, self._readings[page.title], batch, look_up, found)
@@ -387,9 +385,11 @@ class _PageUpdates:
         header = next(iter(tables[SHEET_PIECES]), [])
         locale = header_locale(SHEET_PIECES, header) or batch.locale
         content = CatalogContent(tables, locale)
+        layout_rows = {row[0]: row[3] for _, row in self._record_rows(batch) if row[1] == LAYOUTS_PAGE}
         for index, page in enumerate(PAGES):
-            header = page.header(locale)
-            wanted = page.rows(content)
+            layout = self._layouts.get(page.title)
+            page = layout.page if layout else page
+            header, wanted = page.header(locale), page.rows(content)
             if page in self._missing:
                 # 還沒有曲目時頁面紀錄也跟著頁一起建立
                 batch._touch(SHEET_PAGE_RECORD)
@@ -403,15 +403,22 @@ class _PageUpdates:
                 )
                 self.found.settle(page, changes.settled, {row.id for row in wanted})
                 self.found.discard(page, changes.discarded, wanted, locale)
+                if layout.changes:
+                    self.columns.append(ColumnMove(page, layout.removed, layout.added))
+                    self.menus[page.title] = PageMenus(page, header)
                 self._add(page, changes)
                 shown = [cell.text for cell in grid[0]] if grid else []
                 if shown[:len(header)] != [name.text for name in header]:
                     self.cells.append((sheet_range(page.title, "A1"), [header]))
                     if any(name.choices for name in header):
-                        self.menus.append(PageMenus(page, header))
+                        self.menus[page.title] = PageMenus(page, header)
             else:
                 continue
             self._keep_records(batch, page, changes.records)
+            layout_rows[page.title] = layout_content(page)
+        self._keep_rows(batch, SHEET_PAGE_RECORD, self._record_rows(batch, LAYOUTS_PAGE), [
+            {"id": title, "page": LAYOUTS_PAGE, "piece_id": "", "content": keys} for title, keys in layout_rows.items()
+        ])
         if self._sheets is not None or SHEET_MENU in batch.tables:
             batch._touch(SHEET_MENU)
             menu = list(enumerate(batch.tables.get(SHEET_MENU, []), start=1))[1:]
@@ -429,19 +436,19 @@ class _PageUpdates:
             self._open_layout(batch, self._sheets, locale)
 
     def _open_layout(self, batch: CatalogBatch, sheets: Sequence[SheetState], locale: str) -> None:
-        """打開譜庫時：建立還沒有的、由人填寫的工作表，隱藏程式用的，並把看得到的排好；選單重新建立時，原有的頁再取自它"""
-        for sheet in (SHEET_CLUB_SETTINGS, SHEET_SECTIONS):
-            if sheet in batch._absent:
+        """打開譜庫時：建立還沒有的工作表、補上缺的欄，隱藏程式用的，並把看得到的排好；選單重新建立時，原有的頁再取自它"""
+        for sheet in (*NUMBERED_SHEETS, SHEET_CLUB_SETTINGS):
+            lacks_columns = sheet in batch.tables and len(next(iter(batch.tables[sheet]), ())) < len(SHEET_HEADERS[sheet])
+            if sheet in batch._absent or lacks_columns:
                 batch._touch(sheet)
         after = [*sheets, *(SheetState(sheet, is_internal(sheet), is_internal(sheet)) for sheet in batch.created)]
         for new_page in self.new_pages:
             after.insert(new_page.index, SheetState(new_page.page.title))
         self.layout = layout_change(after)
         if SHEET_MENU in batch.created:
-            self.menus = [
-                PageMenus(page, page.header(locale)) for page in PAGES
-                if page.title in self._readings and any(column.menu and column.menu[0] == SHEET_MENU for column in page.columns)
-            ]
+            for title, layout in self._layouts.items():
+                if any(column.menu and column.menu[0] == SHEET_MENU for column in layout.page.columns):
+                    self.menus.setdefault(title, PageMenus(layout.page, layout.page.header(locale)))
 
     def _add(self, page: Page, changes: PageChanges) -> None:
         """一頁的改動寫成要送出的格子與列"""
@@ -455,19 +462,15 @@ class _PageUpdates:
             self.appends.append((page.title, changes.appends))
 
     @staticmethod
-    def _record_rows(batch: CatalogBatch, page: Page) -> List[Tuple[int, List[str]]]:
-        """頁面紀錄裡這一頁的列號與列（編號、頁、曲目編號、內容）"""
+    def _record_rows(batch: CatalogBatch, name: str = "") -> List[Tuple[int, List[str]]]:
+        """頁面紀錄裡「頁」欄是 name 的列號與列（編號、頁、曲目編號、內容）；省略時全部"""
         width = len(SHEET_HEADERS[SHEET_PAGE_RECORD])
         rows = [row + [""] * (width - len(row)) for row in batch.tables.get(SHEET_PAGE_RECORD, [])]
-        return [(number, row) for number, row in enumerate(rows, start=1) if number > 1 and row[1] == page.title]
-
-    def _records(self, batch: CatalogBatch, page: Page) -> List[PageRecord]:
-        """這一頁的頁面紀錄"""
-        return [PageRecord.parse(page, row[0], row[2], row[3]) for _, row in self._record_rows(batch, page)]
+        return [(number, row) for number, row in enumerate(rows, start=1) if number > 1 and (not name or row[1] == name)]
 
     def _keep_records(self, batch: CatalogBatch, page: Page, records: Sequence[PageRecord]) -> None:
         """把這一頁的頁面紀錄改成 records"""
-        self._keep_rows(batch, SHEET_PAGE_RECORD, self._record_rows(batch, page), [
+        self._keep_rows(batch, SHEET_PAGE_RECORD, self._record_rows(batch, page.title), [
             {"id": record.id, "page": page.title, "piece_id": record.piece_id, "content": record.content()}
             for record in records
         ])
@@ -606,7 +609,7 @@ class CatalogWriter:
                 wanted.setdefault(SHEET_INSTRUMENTATION_LOG, IDS)
             absent |= {
                 SHEET_PAGE_RECORD, SHEET_MENU, SHEET_PERFORMANCES, SHEET_DURATIONS, SHEET_INSTRUMENTATION_LOG,
-                *((SHEET_CLUB_SETTINGS, SHEET_SECTIONS) if open_pages else ()),
+                *((SHEET_CLUB_SETTINGS, *NUMBERED_SHEETS) if open_pages else ()),
             } - titles
         present = {sheet: columns for sheet, columns in wanted.items() if sheet not in absent}
         reference = {SHEET_PIECES: HEADER} if SHEET_PIECES in titles and SHEET_PIECES not in wanted else {}
@@ -668,7 +671,7 @@ class CatalogWriter:
             batch._deletes + pages.deletes,
             # 程式用的一建立就隱藏
             [NewSheet(sheet, hidden=is_internal(sheet)) for sheet in batch.created], pages.inserts, pages.new_pages,
-            pages.menus, pages.layout, pages.marks, pages.renames,
+            list(pages.menus.values()), pages.layout, pages.marks, pages.renames, pages.columns,
         )
         if write.changed:
             self._sheets.write_cells(write)

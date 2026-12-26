@@ -32,8 +32,8 @@ from services.catalog_ports import SheetCell, SheetsPort, SheetWrite
 from services.catalog_service import CatalogService
 from services.google_auth_service import GoogleAuthService, LoginReason
 from services.sheet_requests import (
-    SHEET_WARNING, PlacedCells, add_page_request, add_sheet_requests, is_plain, layout_requests, menu_requests, page_requests,
-    rename_request, write_requests,
+    SHEET_WARNING, PlacedCells, add_page_request, add_sheet_requests, column_requests, is_plain, layout_requests,
+    menu_requests, page_requests, rename_request, write_requests,
 )
 
 if TYPE_CHECKING:
@@ -221,7 +221,8 @@ class GoogleSheets(_Gateway):
         cells, renames = [_placed_cells(text, rows) for text, rows in write.cells], write.renames
         created = [sheet.title for sheet in write.new_sheets] + [new_page.page.title for new_page in write.new_pages]
         touched = {sheet for sheet, *_ in (*cells, *write.appends, *write.deletes, *write.inserts, *write.marks)}
-        touched |= {*write.layout.hide, *write.layout.warn, *write.layout.order, *(changed.page.title for changed in write.menus)}
+        touched |= {*write.layout.hide, *write.layout.warn, *write.layout.order}
+        touched |= {changed.page.title for changed in (*write.menus, *write.columns)}
         now = {title: old for old, title in renames.items()}
         known = self._ids_of({now.get(title, title) for title in touched - set(created)} | set(renames))
         ids = {renames.get(title, title): sheet_id for title, sheet_id in known.items()}
@@ -230,6 +231,8 @@ class GoogleSheets(_Gateway):
         new_ids = dict(zip(created, unused))
         ids.update(new_ids)
         requests: List[dict] = [rename_request(ids[title], title) for title in renames.values()]
+        for move in write.columns:
+            requests += column_requests(ids[move.page.title], move)
         for sheet in write.new_sheets:
             requests += add_sheet_requests(ids[sheet.title], sheet)
         requests += [add_page_request(ids[new_page.page.title], new_page) for new_page in write.new_pages]

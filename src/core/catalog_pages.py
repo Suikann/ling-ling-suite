@@ -2,11 +2,16 @@
 """
 譜庫目錄給人看、也給人改的頁：有哪些欄、每一列寫什麼
 
-PAGES 是全部的頁，依在試算表最前面的順序；曲目總覽、演出、編制與分譜（GLOSSARY.md、ADR 0007）。每一頁是一個 Page：
+PAGES 是全部的頁，依在試算表最前面的順序；曲目總覽、演出、外借、樂器、編制與分譜（GLOSSARY.md、ADR 0007）。每一頁是一個 Page：
 欄的定義（PageColumn：欄名、寬度、怎麼呈現）與從程式用的工作表算出每一列的函式。這裡只吃資料、回傳資料：
 頁上的列跟上次寫的差在哪裡、要改哪幾格在 core/catalog_page_compare.py，寫進試算表在 services/catalog_writer.py，
-格式變成 Google 的請求在 services/sheet_requests.py，三處都照 PAGES 做，不認得個別的頁。加一頁時在三個地方各加一項：
-這裡的 Page、收進怎麼做（core/catalog_take_in.py 的 _TAKERS）與從譜庫移除一列怎麼做（core/catalog_removal.py 的 REMOVALS）。
+格式變成 Google 的請求在 services/sheet_requests.py，三處都照 PAGES 做，不認得個別的頁。
+
+加一欄：在那一頁的 columns 加一個 PageColumn（放在備註這類最後一欄的前面，不改既有的先後），rows 算出它的內容；既有的譜庫
+下次打開時自己補上（core/catalog_page_layout.py）。要讓人改得了再加收進（core/catalog_take_in.py）。
+拿掉一欄：從 columns 移到 retired，rows 照樣算它的內容，人改了還沒收的收完才會真的刪掉。
+加一頁：加一個 Page 放進 PAGES，既有的譜庫下次打開時自己補上；要收進時在 core/catalog_take_in.py 的 _TAKERS 換上收法，在
+core/catalog_removal.py 的 REMOVALS 加上從譜庫移除一列怎麼做。
 曲名的選單取自隱藏的工作表「選單」（SHEET_MENU，曲目編號與顯示文字 CatalogContent.piece_texts），曲目總覽以外的頁曲名也照它寫，
 同名的曲目才分得出來。
 
@@ -26,14 +31,17 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_constants import (
-    PERFORMANCE_STATUS_LABELS, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MENU, SHEET_MOVEMENTS, SHEET_OVERVIEW,
-    SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+    PERFORMANCE_STATUS_LABELS, SHEET_COMPOSERS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS,
+    SHEET_INSTRUMENTS_PAGE, SHEET_LOANS, SHEET_LOANS_PAGE, SHEET_MENU, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS,
+    SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
 from core.catalog_display import movement_text, piece_texts
 from core.catalog_durations import PieceDurations
 from core.catalog_headers import in_language, other_language
 from core.catalog_list import edition_instrumentation, last_performed
-from core.catalog_models import Composer, Duration, Edition, Movement, Part, Performance, Piece, sort_order_key
+from core.catalog_models import (
+    Composer, Concert, Duration, Edition, Instrument, Loan, Movement, Part, Performance, Piece, is_true, sort_order_key,
+)
 from core.catalog_numbering import is_numbered
 from core.catalog_rows import numbered_models, read_models
 from core.catalog_voices import EditionVoices, PlaceParts, part_headcount
@@ -43,9 +51,9 @@ from core.models import format_duration
 # 編號欄的鍵：每一頁都有，藏在主要那一欄後面
 ID_COLUMN = "id"
 
-# 頁的內容從哪些工作表算出來：寫入會動到其中任一張時，頁跟著更新。前五張一定要有，後兩張舊的譜庫目錄可能還沒有
+# 頁的內容從哪些工作表算出來：寫入會動到其中任一張時，頁跟著更新。CORE_SOURCES 一定要有，其餘的舊的譜庫目錄可能還沒有
 CORE_SOURCES = (SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS)
-PAGE_SOURCES = CORE_SOURCES + (SHEET_PERFORMANCES, SHEET_DURATIONS)
+PAGE_SOURCES = CORE_SOURCES + (SHEET_PERFORMANCES, SHEET_DURATIONS, SHEET_CONCERTS, SHEET_LOANS, SHEET_INSTRUMENTS)
 
 _FOLDER_URL = "https://drive.google.com/drive/folders/{}"
 _FILE_URL = "https://drive.google.com/file/d/{}/view"
@@ -162,6 +170,10 @@ class CatalogContent:
         self.edition_labels = {edition.id: edition.edition_label.strip() for edition in editions}
         self.performances = [record for record in models(SHEET_PERFORMANCES, Performance) if is_numbered(record.id)]
         self.last_performed = last_performed(models(SHEET_PERFORMANCES, Performance))
+        # 場次的編號 → 演出名稱
+        self.concert_names = {concert.id: concert.name.strip() for concert in models(SHEET_CONCERTS, Concert)}
+        self.loans = [loan for loan in models(SHEET_LOANS, Loan) if is_numbered(loan.id)]
+        self.instruments = [instrument for instrument in models(SHEET_INSTRUMENTS, Instrument) if is_numbered(instrument.id)]
         self.durations = PieceDurations(
             numbered_models(tables.get(SHEET_DURATIONS, []), SHEET_DURATIONS, Duration), self.pieces, editions, self.movements,
         )
@@ -180,6 +192,7 @@ class Page:
         record: （一列的格子）→ 告訴人時怎麼寫它是曲目裡的哪一筆；一列是一個版本的（曲目總覽）為 None
         by_piece: 之後新的一列排在同一首曲目的列旁邊；不是時一律接在最後
         usage: 這一頁什麼時候用（中文、英文），寫在第一欄的欄名說明最前面；看欄名就懂的頁為 None
+        retired: 已經拿掉、舊的譜庫可能還有的欄；rows 照樣要有它們的內容（core/catalog_page_layout.py）
     """
     title: str
     columns: Tuple[PageColumn, ...]
@@ -189,6 +202,7 @@ class Page:
     record: Optional[Callable[[Mapping[str, LinkedText]], str]] = None
     by_piece: bool = True
     usage: Optional[Tuple[str, str]] = None
+    retired: Tuple[PageColumn, ...] = ()
 
     def column(self, key: str) -> PageColumn:
         """鍵是 key 的那一欄"""
@@ -261,13 +275,14 @@ def _overview_rows(content: CatalogContent) -> List[PageRow]:
                 "instrumentation": edition_instrumentation(piece, content.voices.listed(version.id) if edition else [], content.locale),
                 "missing": missing_text(content.voices.places(version.id) if edition else [], content.locale),
                 "last_performed": content.last_performed.get(piece.id, ""), "notes": piece.notes,
-                "edition_notes": version.notes,
+                "edition_notes": version.notes, "form": piece.form, "publisher": version.publisher, "year": version.year,
+                "not_for_loan": in_language(YES, content.locale) if is_true(version.not_for_loan) else "",
             }
             rows.append(PageRow(version.id or piece.id, piece.id, {
                 **{key: LinkedText(value.strip()) for key, value in cells.items()},
                 "folder": LinkedText(t_in(content.locale, "catalog_page.folder"), _FOLDER_URL.format(folder))
                 if folder else LinkedText(),
-            }))
+            }, {"not_for_loan": LinkedText(in_language(YES, content.other_locale))} if cells["not_for_loan"] else {}))
     return rows
 
 
@@ -326,6 +341,7 @@ def _performances_rows(content: CatalogContent) -> List[PageRow]:
         {status.value: in_language(names, locale) for status, names in PERFORMANCE_STATUS_LABELS.items()}
         for locale in (content.locale, content.other_locale)
     )
+    movements = {movement.id: movement_text(movement) for movement in content.movements}
     ordered = sorted(content.performances, key=lambda performance: (
         not performance.performance_date.strip(), performance.performance_date.strip(),
         sort_order_key(performance.program_order),
@@ -338,11 +354,39 @@ def _performances_rows(content: CatalogContent) -> List[PageRow]:
             # 不認得的狀態照原樣
             "status": statuses.get(performance.status.strip(), performance.status),
             "order": performance.program_order, "notes": performance.notes,
+            "concert": content.concert_names.get(performance.concert_id, ""),
+            "movement": movements.get(performance.movement_id, ""), "soloist": performance.soloist,
+            # 只寫跟樂譜不同的；這場人數做好之前都是空白
+            "headcount": "",
         }.items()}, {
             "piece": LinkedText(content.translated_texts.get(performance.piece_id, "")),
             "status": LinkedText(translated.get(performance.status.strip(), performance.status.strip())),
         })
         for performance in ordered
+    ]
+
+
+def _loans_rows(content: CatalogContent) -> List[PageRow]:
+    """外借的每一列：借出一次一列，依記下的先後；版本已經不在的，曲名空白"""
+    pieces = {edition.id: piece_id for piece_id, editions in content.editions_of.items() for edition in editions}
+    return [
+        PageRow(loan.id, pieces.get(loan.edition_id, ""), {key: LinkedText(value.strip()) for key, value in {
+            "date": loan.date, "piece": content.piece_texts.get(pieces.get(loan.edition_id, ""), ""),
+            "label": content.edition_labels.get(loan.edition_id, ""), "borrower": loan.borrower, "items": loan.items,
+            "notes": loan.notes,
+        }.items()}, {"piece": LinkedText(content.translated_texts.get(pieces.get(loan.edition_id, ""), ""))})
+        for loan in content.loans
+    ]
+
+
+def _instruments_rows(content: CatalogContent) -> List[PageRow]:
+    """樂器的每一列：一種樂器一列，照總譜由上往下"""
+    return [
+        PageRow(instrument.id, "", {key: LinkedText(value.strip()) for key, value in {
+            "name": instrument.name_zh, "english": instrument.name_en, "aliases": instrument.aliases,
+            "chinese": instrument.section_chinese, "western": instrument.section_western,
+        }.items()})
+        for instrument in sorted(content.instruments, key=lambda instrument: sort_order_key(instrument.sort_order))
     ]
 
 
@@ -356,9 +400,17 @@ def _performance_record(cells: Mapping[str, LinkedText]) -> str:
     return cells["date"].displayed or cells["venue"].displayed
 
 
+def _loan_record(cells: Mapping[str, LinkedText]) -> str:
+    """一首曲目借出的哪一次：日期，沒有日期時寫借給誰"""
+    return cells["date"].displayed or cells["borrower"].displayed
+
+
+# 是非欄寫成什麼（中文、英文）；不是的空白
+YES = ("是", "Yes")
 # 算出來的欄，欄名的說明
 _COMPUTED_NOTE = ("泠靈算好的，不在這裡改", "Worked out by Ling Ling Suite; not edited here")
 _SOLE_EDITION_NOTE = ("只有一個版本時留空", "Leave blank when there is only one")
+_DATE_NOTE = ("年-月-日，例如 2026-12-11", "year-month-day, e.g. 2026-12-11")
 # 曲名的選單：每首曲目的顯示文字
 _PIECE_MENU = (SHEET_MENU, "B")
 _ID = PageColumn(ID_COLUMN, ("編號", "ID"), 60)
@@ -372,7 +424,15 @@ OVERVIEW = Page(SHEET_OVERVIEW, (
     ),
     PageColumn("arranger", ("編曲", "Arranger"), 100, ("原創作品留空", "Leave blank for original works")),
     PageColumn("distinction", ("區別", "Distinction"), 120, ("同名時才需要", "Only needed for namesakes")),
+    PageColumn("form", ("體裁", "Form"), 80, ("例如組曲、套曲，寫在書名號外面", "Such as Suite; written outside the title marks")),
     PageColumn("label", ("版本", "Edition"), 100, _SOLE_EDITION_NOTE),
+    PageColumn("publisher", ("出版社", "Publisher"), 110),
+    PageColumn("year", ("年份", "Year"), 70, centered=True),
+    PageColumn(
+        "not_for_loan", ("不可外借", "Not for Loan"), 100,
+        ("不能給別團的寫「是」，可以借的留空", "Yes if it can't be given to other groups; otherwise leave blank"), centered=True,
+        choices=(YES,),
+    ),
     PageColumn("genre", ("曲種", "Genre"), 90, needed=True),
     PageColumn("level", ("難度", "Difficulty"), 115, needed=True, centered=True),
     PageColumn(
@@ -407,18 +467,44 @@ PARTS_PAGE = Page(SHEET_PARTS_PAGE, (
 
 PERFORMANCES_PAGE = Page(SHEET_PERFORMANCES_PAGE, (
     PageColumn(
-        "date", ("日期", "Date"), 110, ("年-月-日，例如 2026-12-11", "year-month-day, e.g. 2026-12-11"), centered=True,
+        "date", ("日期", "Date"), 110, _DATE_NOTE, centered=True,
     ),
     _ID,
+    PageColumn("concert", ("演出名稱", "Performance Name"), 150),
     PageColumn("piece", ("曲名", "Title"), 190, ("必填", "Required"), required=True, menu=_PIECE_MENU),
     PageColumn("label", ("版本", "Edition"), 100, _SOLE_EDITION_NOTE),
+    PageColumn("movement", ("樂章", "Movement"), 115, ("整首的留空", "Leave blank for the whole piece")),
     PageColumn("venue", ("場地", "Venue"), 130),
     PageColumn("conductor", ("指揮", "Conductor"), 110),
+    PageColumn("soloist", ("獨奏", "Soloist"), 110),
     PageColumn("ensemble", ("演出團體", "Ensemble"), 120),
     PageColumn("status", ("狀態", "Status"), 120, centered=True, choices=tuple(PERFORMANCE_STATUS_LABELS.values())),
     PageColumn("order", ("節目序", "Program Order"), 100, centered=True),
+    PageColumn(
+        "headcount", ("這場人數", "Players This Time"), 170,
+        ("只寫跟樂譜不同的，例如：梆笛 不用、二胡 I 8", "Only what differs from the score, e.g. Bangdi none, Erhu I 8"),
+    ),
     PageColumn("notes", ("備註", "Notes"), 200),
 ), _performances_rows, ("date", "piece", "label"), "piece", _performance_record, by_piece=False)
 
-# 全部的頁，依在試算表最前面的順序：平常會看的在前，編制與分譜只在泠靈打不開時用
-PAGES: Tuple[Page, ...] = (OVERVIEW, PERFORMANCES_PAGE, PARTS_PAGE)
+LOANS_PAGE = Page(SHEET_LOANS_PAGE, (
+    PageColumn("date", ("日期", "Date"), 110, _DATE_NOTE, centered=True),
+    _ID,
+    PageColumn("piece", ("曲名", "Title"), 190, ("必填", "Required"), required=True, menu=_PIECE_MENU),
+    PageColumn("label", ("版本", "Edition"), 100, _SOLE_EDITION_NOTE),
+    PageColumn("borrower", ("借給誰", "Lent To"), 150),
+    PageColumn("items", ("給了什麼", "What Was Given"), 220),
+    PageColumn("notes", ("備註", "Notes"), 200),
+), _loans_rows, ("date", "piece", "label", "borrower"), "piece", _loan_record, by_piece=False)
+
+INSTRUMENTS_PAGE = Page(SHEET_INSTRUMENTS_PAGE, (
+    PageColumn("name", ("樂器", "Instrument"), 130, ("中文全名，必填", "Full name in Chinese; required"), required=True),
+    _ID,
+    PageColumn("english", ("英文", "English"), 130),
+    PageColumn("aliases", ("譜上也會寫成", "Also Written As"), 220, ("以頓號或逗號分開", "Separate with commas")),
+    PageColumn("chinese", ("國樂團聲部組", "Section in Chinese Orchestra"), 130),
+    PageColumn("western", ("西樂團聲部組", "Section in Western Orchestra"), 130),
+), _instruments_rows, ("name",), "name", by_piece=False)
+
+# 全部的頁，依在試算表最前面的順序：平常會看的在前，樂器很少改，編制與分譜只在泠靈打不開時用，排在最後（ADR 0007）
+PAGES: Tuple[Page, ...] = (OVERVIEW, PERFORMANCES_PAGE, LOANS_PAGE, INSTRUMENTS_PAGE, PARTS_PAGE)

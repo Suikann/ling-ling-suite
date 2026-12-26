@@ -15,6 +15,9 @@ Google 的規矩（#175 在真的試算表上試出來的）：
 - 連結是文字加 textFormatRuns，不用公式；只寫文字會洗掉連結，所以連結欄的文字與連結一起送
 - 接在表格最後的列要指定 tableId，表格才會跟著變長；直接寫在表格下一列不會納入表格
 
+照文件寫的、還沒有在真的試算表上看過的（https://developers.google.com/workspace/sheets/api/guides/tables）：在表格裡面插入
+一欄（insertDimension）表格跟著變寬，刪掉一欄（deleteDimension）跟著變窄；所以新的欄一律插在最後一欄之前
+
 使用範例：
     from services.sheet_requests import write_requests
     requests = write_requests(cells, inserts, deletes, appends, sheet_ids, table_ids)
@@ -26,7 +29,7 @@ from core.catalog_headers import column_letter
 from core.catalog_layout import LayoutChange
 from core.catalog_pages import PAGES, LinkedText, NotedText, PageColumn
 from services.catalog_ports import (
-    CellMark, NewPage, NewSheet, PageMenus, RowAppend, RowDelete, RowInsert, SheetCell, sheet_range,
+    CellMark, ColumnMove, NewPage, NewSheet, PageMenus, RowAppend, RowDelete, RowInsert, SheetCell, sheet_range,
 )
 
 # 一格的位置：（工作表名稱，從 0 起算的列，從 0 起算的欄）與由它往右下填的內容
@@ -51,7 +54,7 @@ _FIRST_BAND, _SECOND_BAND = _rgb("#ffffff"), _rgb("#f3f6fa")
 # 欄名列的編輯警告（Google 在有人改它時跳出，不擋死）
 _HEADER_WARNING = "欄名"
 # 程式用的工作表整張的編輯警告
-SHEET_WARNING = "程式用的工作表，請改最前面三頁"
+SHEET_WARNING = "程式用的工作表，請改最前面給人看的幾頁"
 
 
 def is_plain(rows: Sequence[Sequence[SheetCell]]) -> bool:
@@ -156,22 +159,45 @@ def add_page_request(sheet_id: int, new_page: NewPage) -> dict:
     }}}
 
 
+def _body_style(sheet_id: int, first: int, end: int) -> dict:
+    """從第 first 欄到 end 之前，欄名列以外的格式：人會打字的格子都是純文字，包含還沒有內容的列，「6-8」「12:30」才不會
+    變成日期與時間"""
+    return _style(_grid(sheet_id, 1, None, first, end), {
+        "numberFormat": {"type": "TEXT", "pattern": "@"}, "verticalAlignment": "MIDDLE", "wrapStrategy": "WRAP",
+        "textFormat": {"fontSize": 10},
+    }, "numberFormat", "verticalAlignment", "wrapStrategy", "textFormat.fontSize")
+
+
+def _header_style(sheet_id: int, first: int, end: int) -> dict:
+    """從第 first 欄到 end 之前，欄名列的格式"""
+    return _style(_grid(sheet_id, 0, 1, first, end), {
+        "backgroundColor": _HEADER_BACKGROUND, "horizontalAlignment": "CENTER", "verticalAlignment": "MIDDLE",
+        "wrapStrategy": "WRAP", "textFormat": {"bold": True, "foregroundColor": _HEADER_TEXT, "fontSize": 10},
+    }, "backgroundColor", "horizontalAlignment", "verticalAlignment", "wrapStrategy", "textFormat")
+
+
+def column_requests(sheet_id: int, move: ColumnMove) -> List[dict]:
+    """既有的一頁換版面：由右往左刪掉幾欄，再由左往右插進幾欄並設好格式；插進來的先清掉從旁邊帶來的格式與選單"""
+    count = len(move.page.columns)
+    requests = [_dimension("deleteDimension", sheet_id, index, 1, "COLUMNS") for index in sorted(move.removed, reverse=True)]
+    for index in sorted(move.added):
+        insert = _dimension("insertDimension", sheet_id, index, 1, "COLUMNS")
+        insert["insertDimension"]["inheritFromBefore"] = True
+        requests += [
+            insert, _style(_grid(sheet_id, 1, None, index, index + 1), {}, "horizontalAlignment", "backgroundColor"),
+            {"setDataValidation": {"range": _grid(sheet_id, 1, None, index, index + 1)}},
+            _body_style(sheet_id, index, index + 1), _header_style(sheet_id, index, index + 1),
+            *_column_requests(sheet_id, index, move.page.columns[index], count, hidden=False),
+        ]
+    return requests
+
+
 def page_requests(sheet_id: int, new_page: NewPage) -> List[dict]:
     """剛建立的一頁的欄名、內容與格式，最後建表格、設選單"""
     columns = new_page.page.columns
     count = len(columns)
-    body = _grid(sheet_id, 1, None, 0, count)
     requests = [
-        # 人會打字的格子都是純文字，包含還沒有內容的列：「6-8」「12:30」才不會變成日期與時間
-        _style(body, {
-            "numberFormat": {"type": "TEXT", "pattern": "@"}, "verticalAlignment": "MIDDLE", "wrapStrategy": "WRAP",
-            "textFormat": {"fontSize": 10},
-        }, "numberFormat", "verticalAlignment", "wrapStrategy", "textFormat.fontSize"),
-        _put(sheet_id, 0, 0, [new_page.header]),
-        _style(_grid(sheet_id, 0, 1, 0, count), {
-            "backgroundColor": _HEADER_BACKGROUND, "horizontalAlignment": "CENTER", "verticalAlignment": "MIDDLE",
-            "wrapStrategy": "WRAP", "textFormat": {"bold": True, "foregroundColor": _HEADER_TEXT, "fontSize": 10},
-        }, "backgroundColor", "horizontalAlignment", "verticalAlignment", "wrapStrategy", "textFormat"),
+        _body_style(sheet_id, 0, count), _put(sheet_id, 0, 0, [new_page.header]), _header_style(sheet_id, 0, count),
     ]
     if new_page.rows:
         requests.append(_put(sheet_id, 1, 0, new_page.rows))
@@ -306,9 +332,9 @@ def _fields(rows: Sequence[Sequence[SheetCell]]) -> str:
     )
 
 
-def _dimension(kind: str, sheet_id: int, start: int, count: int) -> dict:
-    """插入或刪掉 count 列（從 0 起算的 start 起）"""
-    return {kind: {"range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": start, "endIndex": start + count}}}
+def _dimension(kind: str, sheet_id: int, start: int, count: int, dimension: str = "ROWS") -> dict:
+    """插入或刪掉 count 列（從 0 起算的 start 起）；dimension 是 COLUMNS 時是欄"""
+    return {kind: {"range": {"sheetId": sheet_id, "dimension": dimension, "startIndex": start, "endIndex": start + count}}}
 
 
 def _grid(sheet_id: int, first_row: int, end_row: Optional[int], first_column: int, end_column: int) -> dict:

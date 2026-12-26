@@ -375,7 +375,7 @@ class TestCatalogWindow(WritesTestCase):
         self.assertEqual(title.cursorPosition(), 2)
 
     def test_new_rows_are_counted_listed_and_shown_in_the_list(self):
-        self.google.sheets.type_row(SHEET_OVERVIEW, ["步步高", "", "呂文成", "", "", "", "合奏"])
+        self.google.sheets.type_cells(SHEET_OVERVIEW, 曲名="步步高", 作曲家="呂文成", 曲種="合奏")
         self.refresh()
         self.assertEqual(self.list_names(self.window), ["春江花月夜", "步步高"])
         self.assertEqual(self.bar_shown.message.text(), "已從譜庫目錄收進 1 首新曲目。")
@@ -395,7 +395,7 @@ class TestCatalogWindow(WritesTestCase):
         self.open_piece(self.window)
         self.google.sheets.type_row(SHEET_OVERVIEW, ["步步高"])
         type_on_page(self.google, "版本", "甲版")
-        self.google.sheets.type_row(SHEET_OVERVIEW, ["春江花月夜", "", "", "", "", "乙版"])
+        self.google.sheets.type_cells(SHEET_OVERVIEW, 曲名="春江花月夜", 版本="乙版")
         self.edit(4, t("catalog.edition.publisher")).setText("甲出版社")
         self.button(self.window.findChild(QTabWidget).widget(4).findChild(QGroupBox), t("catalog.save")).click()
         wait_until(lambda: "步步高" in self.list_names(self.window))
@@ -439,7 +439,9 @@ class TestCatalogWindow(WritesTestCase):
 
     def test_a_performance_typed_on_the_page_shows_on_the_open_piece_and_in_the_list(self):
         self.perform()
-        self.google.sheets.type_row(SHEET_PERFORMANCES_PAGE, ["2026/12/24", "", "春江花月夜", "", "藝文中心", "", "", "已演出"])
+        self.google.sheets.type_cells(
+            SHEET_PERFORMANCES_PAGE, 日期="2026/12/24", 曲名="春江花月夜", 場地="藝文中心", 狀態="已演出",
+        )
         self.refresh()
         self.assertEqual([self.performances().item(row, 0).text() for row in range(self.performances().rowCount())],
                          ["2026-05-20", "2026-12-24"])
@@ -451,7 +453,7 @@ class TestCatalogWindow(WritesTestCase):
     def test_saving_a_performance_sends_only_what_was_edited(self):
         self.perform().item(0, 1).setText("藝文中心")
         self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, "A2", "2026/6/6")
-        self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, "H2", "已取消")
+        self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, self.google.sheets.cell_of(SHEET_PERFORMANCES_PAGE, "狀態", 2), "已取消")
         CatalogService(self.google.sheets, self.google.drive).open_with(lambda: None).error
         self.save_performance()
         record = records(self.google, SHEET_PERFORMANCES)[0]
@@ -487,7 +489,7 @@ class TestCatalogWindow(WritesTestCase):
         add_row(self.google, SHEET_PERFORMANCES, id="s9", piece_id="p9", performance_date="2026-10-10")
         self.perform().item(0, 1).setText("藝文中心")
         number = next(n for n, row in enumerate(self.google.sheets.rows(SHEET_PERFORMANCES_PAGE), start=1) if row[1] == "s9")
-        self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, f"C{number}", "春江花月夜")
+        self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, self.google.sheets.cell_of(SHEET_PERFORMANCES_PAGE, "曲名", number), "春江花月夜")
         # 寫入其他曲目時收進：畫面上的這首多了一場
         self.window._write("", lambda catalog: catalog.update_piece("p9", {"genre": "合奏"}), lambda _result: None)
         self.idle()
@@ -495,7 +497,7 @@ class TestCatalogWindow(WritesTestCase):
         self.assertEqual(shown, {("2026-05-20", "藝文中心"), ("2026-10-10", "")})
 
     def test_a_title_that_matches_nothing_is_picked_from_the_menu(self):
-        self.google.sheets.type_row(SHEET_PERFORMANCES_PAGE, ["2026-12-24", "", "春江花月亱"])
+        self.google.sheets.type_cells(SHEET_PERFORMANCES_PAGE, 日期="2026-12-24", 曲名="春江花月亱")
         self.refresh()
         change, = self.decide_bar().changes
 

@@ -63,7 +63,7 @@ class TestOldCatalog(PiecesTestCase):
             PendingPlace(title="春江花月夜", arranger="彭修文", root_folder_id=self.root), OrchestraType.CHINESE,
         )
         self.assertEqual(self.google.sheets.rows(SHEET_PIECES)[0], header_row(SHEET_PIECES, LOCALE_ZH_TW))
-        self.assertEqual(self.google.sheets.rows(SHEET_PIECES)[0][-2:], ["編曲者", "區別"])
+        self.assertEqual(self.google.sheets.rows(SHEET_PIECES)[0][_OLD_PIECE_COLUMNS:][:2], ["編曲者", "區別"])
         created = next(r for r in records(self.google, SHEET_PIECES) if r["title"] == "春江花月夜")
         self.assertEqual(created["arranger"], "彭修文")
 

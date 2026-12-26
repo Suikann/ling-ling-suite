@@ -63,6 +63,8 @@ class Piece:
     # 編曲者（原創作品空白）與區別（同名、作曲家與編曲者都相同時的說明）；舊的譜庫目錄沒有這兩欄時空白
     arranger: str = ""
     distinction: str = ""
+    # 組曲、套曲這些，寫在書名號外面
+    form: str = ""
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,8 @@ class Edition:
     notes: str = ""
     # 舊譜批次登記時複製來源的公演子資料夾（不是批次登記的、舊的譜庫目錄沒有這欄時空白）
     source_folder_id: str = ""
+    # 不可外借（是非欄）
+    not_for_loan: str = ""
 
 
 def active_edition(piece: Piece, editions: Sequence[Edition]) -> Optional[Edition]:
@@ -219,6 +223,40 @@ class Performance:
     status: str = "planned"
     program_order: str = ""
     notes: str = ""
+    # 哪一場（場次的編號）、哪個樂章（整首的空白）
+    concert_id: str = ""
+    movement_id: str = ""
+    soloist: str = ""
+
+
+@dataclass(frozen=True)
+class Concert:
+    """場次：一場演出"""
+    id: str = ""
+    name: str = ""
+
+
+@dataclass(frozen=True)
+class Loan:
+    """外借紀錄：一個版本借出一次"""
+    id: str = ""
+    edition_id: str = ""
+    date: str = ""
+    borrower: str = ""
+    items: str = ""
+    notes: str = ""
+
+
+@dataclass(frozen=True)
+class Instrument:
+    """樂器對照：一種樂器"""
+    id: str = ""
+    name_zh: str = ""
+    name_en: str = ""
+    aliases: str = ""
+    section_chinese: str = ""
+    section_western: str = ""
+    sort_order: str = ""
 
 
 @dataclass

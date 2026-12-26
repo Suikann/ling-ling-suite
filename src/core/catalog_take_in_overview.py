@@ -33,23 +33,28 @@ from core.catalog_register import add_editions
 from core.catalog_rows import numbered_models, read_models
 from core.catalog_sync import SyncField, SyncItem, spreadsheet_record
 from core.catalog_take_in_report import AddedKind, TakenNote
-from core.catalog_take_in_turn import EditedCell, Groups, NewRow, Turn, drive_link, relink, required_text, revert
+from core.catalog_take_in_turn import EditedCell, Groups, NewRow, Turn, drive_link, relink, required_text, revert, yes_or_no
 from core.locale import Phrase, phrase
 from core.models import parse_duration
 
 # 欄的鍵 → 曲目工作表的欄；作曲家與時長不在曲目工作表裡，另外處理
 _PIECE_FIELDS = {
     "title": "title", "composer": "composer_id", "arranger": "arranger", "distinction": "distinction", "genre": "genre",
-    "level": "difficulty_level", "notes": "notes",
+    "level": "difficulty_level", "notes": "notes", "form": "form",
 }
 # 分不分得出來看的欄，改了曲目資料夾的名稱也跟著變
 _IDENTITY = ("title", "composer", "arranger", "distinction")
 # 欄的鍵 → 版本工作表的欄
-_EDITION_FIELDS = {"label": "edition_label", "folder": "drive_folder_id", "edition_notes": "notes"}
+_EDITION_FIELDS = {
+    "label": "edition_label", "folder": "drive_folder_id", "edition_notes": "notes", "publisher": "publisher", "year": "year",
+    "not_for_loan": "not_for_loan",
+}
+# 版本資料夾的名稱照這兩欄取：版本名稱，沒有就出版社
+_EDITION_NAMED_BY = ("label", "publisher")
 # 新增的列裡，決定它是哪一首、哪個版本、用哪個資料夾的欄：看不懂時整列不收
 _DECIDING = (*_IDENTITY, "label", "folder")
 # 曲目其餘的欄：各版本的列都有，新增的版本填了不同的值時由人選
-_SHARED = ("genre", "level", "duration", "notes")
+_SHARED = ("form", "genre", "level", "duration", "notes")
 # 兩列並排比較時寫出來的欄
 _COMPARED = ("title", "composer", "arranger", "distinction", "label", "level", "duration")
 # 跟另一首分不出來時填的區別
@@ -102,6 +107,7 @@ def take_overview(turn: Turn) -> None:
     composers = _Composers(turn.edits)
     readers = {
         "title": required_text, "composer": composers.read, "duration": lambda cell: parse_duration(cell.text), "folder": drive_link,
+        "not_for_loan": yes_or_no,
     }
     cells = turn.edited(readers)
     # 填的是手動加、還沒有編號的作曲家：打開譜庫時補好編號才收
@@ -128,7 +134,7 @@ def take_overview(turn: Turn) -> None:
     after = CatalogContent(turn.edits.tables, turn.edits.locale)
     for (owner, key), group in groups.items():
         notes = (TakenNote.COMPOSER_ADDED,) if key == "composer" and composers.is_new(str(group[0].value)) else ()
-        follows = owner if owner in renamed and key in (*_IDENTITY, "label") else ""
+        follows = owner if owner in renamed and key in (*_IDENTITY, *_EDITION_NAMED_BY) else ""
         turn.accept(group, after, first_editions, notes, follows)
     for new in registered:
         _accept_row(turn, new, after, composers)
@@ -346,7 +352,7 @@ def _write_duration(
 def _folder_renames(
     turn: Turn, pieces: Mapping[str, Piece], composers: _Composers, groups: Groups,
 ) -> List[FolderRename]:
-    """名稱因為收進而改變的資料夾：曲目資料夾（曲名、作曲家、編曲、區別）與版本資料夾（版本名稱）"""
+    """名稱因為收進而改變的資料夾：曲目資料夾（曲名、作曲家、編曲、區別）與版本資料夾（版本名稱、出版社）"""
     locale = turn.edits.locale
     renames = []
     for piece in turn.content.pieces:
@@ -356,9 +362,12 @@ def _folder_renames(
             if old != piece_folder_name(pieces[piece.id], composers.everyone, locale):
                 renames.append(FolderRename(piece.id, piece.id, (old,)))
         for edition in editions:
-            if (edition.id, "label") in groups and edition.drive_folder_id.strip():
-                old = edition_folder_name(edition, locale)
-                renamed = replace(edition, edition_label=str(groups[(edition.id, "label")][0].value))
+            named = {
+                _EDITION_FIELDS[key]: str(groups[(edition.id, key)][0].value) for key in _EDITION_NAMED_BY
+                if (edition.id, key) in groups
+            }
+            if named and edition.drive_folder_id.strip():
+                old, renamed = edition_folder_name(edition, locale), replace(edition, **named)
                 if old != edition_folder_name(renamed, locale):
                     renames.append(FolderRename(edition.id, piece.id, (old,)))
     return renames
@@ -585,7 +594,8 @@ def _write_new_rows(
             durations.append((piece_id, edition.id if edition else rows[0].edition_id, int(str(duration))))
     add_editions(turn.edits, [{
         "id": new.edition_id, "piece_id": new.piece_id, "edition_label": str(new.row.values["label"]),
-        "drive_folder_id": new.folder, "notes": str(new.row.values.get("edition_notes", "")),
+        "drive_folder_id": new.folder,
+        **{_EDITION_FIELDS[key]: str(new.row.values.get(key, "")) for key in ("edition_notes", "publisher", "year", "not_for_loan")},
     } for new in registered], new_pieces)
     for piece_id, edition_id, seconds in durations:
         _write_duration(turn, content.durations, piece_id, edition_id, None, seconds)

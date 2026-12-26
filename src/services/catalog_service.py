@@ -134,7 +134,7 @@ from core.sections import section_for, stored_section
 from core.voice_names import instrument_key, instrument_name, voice_key
 from services.catalog_folder_service import EditionFolderIds, FolderFollow, FolderTodos, PendingRootFolder
 from services.catalog_ports import DrivePort, SheetsPort, sheet_range
-from services.catalog_opening import number_rows, tidy
+from services.catalog_opening import check_format, number_rows, tidy
 from services.catalog_writer import HEADER, IDS, WHOLE, CatalogBatch, CatalogWriter, Written
 
 T = TypeVar("T")
@@ -887,9 +887,12 @@ class CatalogService:
             """記下讀到了，放進要整理的"""
             nonlocal planned
             planned = True
+            check_format(batch)
             tidy(batch)
         try:
-            written = self._writer.write(plan, {}, dict.fromkeys(NUMBERED_SHEETS, WHOLE), open_pages=True)
+            written = self._writer.write(
+                plan, {}, dict.fromkeys((*NUMBERED_SHEETS, SHEET_CLUB_SETTINGS), WHOLE), open_pages=True,
+            )
         except CatalogError as error:
             if not planned:
                 raise

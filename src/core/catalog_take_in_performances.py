@@ -24,8 +24,10 @@ from core.catalog_take_in_turn import EditedCell, NewRow, Turn, required_text
 # 欄的鍵 → 演出紀錄工作表的欄；曲名與版本要先對到曲目，另外處理
 _PERFORMANCE_FIELDS = {
     "date": "performance_date", "venue": "venue", "conductor": "conductor", "ensemble": "ensemble", "status": "status",
-    "order": "program_order", "notes": "notes",
+    "order": "program_order", "notes": "notes", "soloist": "soloist",
 }
+# 還沒有收法的欄：人打的字原樣留在頁上，有了收法之後照樣收得到
+_LEFT_AS_TYPED = ("concert", "movement", "headcount")
 
 
 @dataclass(frozen=True)
@@ -43,7 +45,7 @@ def take_performances(turn: Turn) -> None:
         "status": lambda cell: parse_performance_status(cell.text),
     }
     titles = Titles(turn)
-    cells = turn.edited(readers)
+    cells = [edit for edit in turn.edited(readers) if edit.column.key not in _LEFT_AS_TYPED]
     groups = turn.agreed([edit for edit in cells if edit.column.key in _PERFORMANCE_FIELDS], lambda edit: edit.row.id)
     placed = _placed_performances(turn, titles, [edit for edit in cells if edit.column.key not in _PERFORMANCE_FIELDS])
     for row, performance in numbered_models(turn.edits.tables.get(SHEET_PERFORMANCES, []), SHEET_PERFORMANCES, Performance):
@@ -65,7 +67,10 @@ def take_performances(turn: Turn) -> None:
     for performance_id, row in registered.items():
         # 沒填的狀態存成已規劃，不算人填的
         typed = {key for key, cell in row.shown.cells.items() if cell.displayed}
-        turn.accept_added(row, performance_id, AddedKind.PERFORMANCE, after, typed - {"piece"})
+        turn.accept_added(
+            row, performance_id, AddedKind.PERFORMANCE, after, typed - {"piece"},
+            left=dict.fromkeys(typed.intersection(_LEFT_AS_TYPED), UndecidedKind.BOTH_CHANGED),
+        )
 
 
 def _placed_performances(turn: Turn, titles: Titles, edits: Sequence[EditedCell]) -> Dict[str, _Placed]:

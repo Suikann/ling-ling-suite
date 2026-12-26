@@ -21,7 +21,7 @@ from copy import copy
 from dataclasses import dataclass, field, fields, replace
 from typing import Callable, Collection, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
-from core.catalog_constants import DRIVE_FOLDER_MIME, DRIVE_PDF_MIME, SHEET_INSTRUMENTATION_LOG
+from core.catalog_constants import CATALOG_TRUE, DRIVE_FOLDER_MIME, DRIVE_PDF_MIME, SHEET_INSTRUMENTATION_LOG
 from core.catalog_decisions import (
     Choice, ChoiceField, Comparison, Dropped, Original, PageSpot, Picked, PutBack, Removed, Settled, Typed,
     UndecidedChange, UndecidedKind,
@@ -30,7 +30,7 @@ from core.catalog_display import link_edition_text
 from core.catalog_edits import SheetEdits
 from core.catalog_folder_todo import FolderRename, NewFolder
 from core.catalog_headers import in_language
-from core.catalog_models import DriveFile
+from core.catalog_models import DriveFile, is_true
 from core.catalog_page_compare import (
     CellChange, CellKey, LostCell, PageReading, PageRecord, RegisteredRow, ShownRow, as_added, cell_identity, compare_cell,
     editable_columns,
@@ -42,6 +42,9 @@ from core.catalog_take_in_report import (
 )
 from core.locale import Phrase, phrase, t, t_in
 
+# 是非欄除了 CATALOG_TRUE_VALUES 之外，人打勾的寫法；與「不是」的寫法
+_TICKS = frozenset({"V", "✓", "✔"})
+_NO = frozenset({"否", "不是", "N", "NO", "FALSE", "0", "X"})
 # 按鈕上寫出一格的內容時，最多幾個字
 _QUOTED = 24
 
@@ -666,6 +669,16 @@ def required_text(cell: LinkedText) -> str:
     if not cell.text.strip():
         raise ValueError("a required cell is blank")
     return cell.text.strip()
+
+
+def yes_or_no(cell: LinkedText) -> str:
+    """是非欄：是存成 CATALOG_TRUE，不是與空白存成空字串；兩種都不是時看不懂"""
+    typed = cell.text.strip()
+    if is_true(typed) or typed.upper() in _TICKS:
+        return CATALOG_TRUE
+    if typed and typed.upper() not in _NO:
+        raise ValueError(f"neither yes nor no: {typed}")
+    return ""
 
 
 def drive_link(cell: LinkedText) -> str:

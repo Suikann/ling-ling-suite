@@ -17,6 +17,7 @@ from core.catalog_constants import (
 from core.catalog_decisions import Picked, UndecidedChange, UndecidedKind
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_take_in_report import AddedKind
+from core.catalog_pages import PAGES
 from core.constants import OrchestraType
 from core.locale import get_locale, set_locale
 from services.catalog_service import CatalogService
@@ -161,7 +162,7 @@ class TestMissingRow(DecisionTestCase):
         self.assertEqual(self.catalog.read_place("e3", "m1", self.orchestra_type()).duration_seconds, 90)
         # 另外兩頁也沒有這個版本了
         self.assertEqual([row[1] for row in self.google.sheets.rows(SHEET_PARTS_PAGE)[1:]], ["score:e3:", "t3"])
-        self.assertEqual(sorted(row[3] if len(row) > 3 else "" for row in self.google.sheets.rows(SHEET_PERFORMANCES_PAGE)[1:]),
+        self.assertEqual(sorted(row[4] if len(row) > 4 else "" for row in self.google.sheets.rows(SHEET_PERFORMANCES_PAGE)[1:]),
                          ["", "", "乙版"])
 
     @staticmethod
@@ -247,7 +248,7 @@ class TestWholePage(DecisionTestCase):
                 self.google.sheets.delete_tab(title)
                 self.assertEqual(self.listed(), [])
                 self.assertEqual(self.google.sheets.rows(title), before)
-                self.assertEqual(self.google.sheets.visible_tabs()[:3], list(self.PAGES))
+                self.assertEqual(self.google.sheets.visible_tabs()[:5], [page.title for page in PAGES])
 
     def test_a_page_with_everything_cleared_is_filled_again(self):
         for title in self.PAGES:
@@ -421,7 +422,7 @@ class TestFolderLink(DecisionTestCase):
         """新增的列貼了甲版的資料夾"""
         self.add(曲名="步步高")
         url = FOLDER_URL.format(self.first_folder)
-        self.google.sheets.type_link(SHEET_OVERVIEW, f"L{len(self.google.sheets.rows(SHEET_OVERVIEW))}", url, url)
+        self.google.sheets.type_link(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "樂譜", len(self.google.sheets.rows(SHEET_OVERVIEW))), url, url)
         return self.only()
 
     def test_a_new_row_gets_a_folder_from_the_program(self):
@@ -531,7 +532,7 @@ class TestApplying(DecisionTestCase):
     def test_a_page_changed_meanwhile(self):
         self.add(曲名="花好月圓", 作曲家="黃貽鈞")
         decision = pick(self.only(), "不要這一列")
-        self.google.sheets.set_cell(SHEET_OVERVIEW, "N5", "還要補字")
+        self.google.sheets.set_cell(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "備註", 5), "還要補字")
         self.assert_not_applied(decision)
         self.assertEqual(len(self.page()), 4)
 

@@ -464,7 +464,7 @@ class TestAddedRows(PerformancesTestCase):
         self.google.sheets.delete_tab(SHEET_PERFORMANCES)
         self.google.sheets.delete_tab(SHEET_PERFORMANCES_PAGE)
         self.open()
-        self.assertNotIn(SHEET_PERFORMANCES, self.google.sheets.tabs())
+        self.google.sheets.delete_tab(SHEET_PERFORMANCES)
         self.perform(日期="2026-12-24", 曲名="花好月圓")
         self.catalog.update_piece("p1", {"genre": "合奏"})
         self.assertEqual([(record["piece_id"], record["performance_date"]) for record in self.stored()], [("p1", "2026-12-24")])
@@ -490,10 +490,12 @@ class TestAddedRows(PerformancesTestCase):
 
     def test_an_english_catalog_writes_its_own_labels(self):
         self.catalog.set_header_locale("en")
-        self.google.sheets.type_row(SHEET_PERFORMANCES_PAGE, ["2026/12/24", "", "花好月圓", "", "", "", "", "已演出"])
+        self.google.sheets.type_cells(SHEET_PERFORMANCES_PAGE, Date="2026/12/24", Title="花好月圓", Status="已演出")
         self.open()
         row = self.google.sheets.rows(SHEET_PERFORMANCES_PAGE)[-1]
-        self.assertEqual((row[0], row[7], self.new()["status"]), ("2026-12-24", "Performed", "performed"))
+        self.assertEqual(
+            (row[0], row[PERFORMANCES_COLUMNS.index("狀態")], self.new()["status"]), ("2026-12-24", "Performed", "performed"),
+        )
 
 
 class TestRemovedRows(PerformancesTestCase):
@@ -642,7 +644,10 @@ class TestLanguageChangedBeforeTakingIn(PerformancesTestCase):
         self.assertEqual(self.record(SHEET_PERFORMANCES, "s1")["status"], "cancelled")
         self.assertEqual([self.record(SHEET_PERFORMANCES, row)["piece_id"] for row in ("s2", "s3")], ["p3", "p2"])
         rows = {row[1]: row for row in self.google.sheets.rows(SHEET_PERFORMANCES_PAGE)[1:]}
-        self.assertEqual((rows["s1"][7], rows["s2"][2]), ("Cancelled", "花好月圓 (arr. 彭修文)"))
+        self.assertEqual(
+            (rows["s1"][PERFORMANCES_COLUMNS.index("狀態")], rows["s2"][PERFORMANCES_COLUMNS.index("曲名")]),
+            ("Cancelled", "花好月圓 (arr. 彭修文)"),
+        )
         writes = len(self.google.sheets.writes)
         self.open()
         self.assertEqual(len(self.google.sheets.writes), writes)
@@ -651,7 +656,9 @@ class TestLanguageChangedBeforeTakingIn(PerformancesTestCase):
         self.write("s1", 狀態="改期")
         self.catalog.set_header_locale("en")
         self.assertEqual(self.listed(), [])
-        self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, "H2", "Cancelled")
+        self.google.sheets.set_cell(
+            SHEET_PERFORMANCES_PAGE, self.google.sheets.cell_of(SHEET_PERFORMANCES_PAGE, "Status", 2), "Cancelled",
+        )
         self.assertEqual(self.google.sheets.rows(SHEET_PERFORMANCES_PAGE)[1][1], "s1")
         self.assertEqual(self.listed(), [])
         self.assertEqual(self.record(SHEET_PERFORMANCES, "s1")["status"], "cancelled")

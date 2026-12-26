@@ -315,7 +315,7 @@ class TestPastedFolder(NewRowsTestCase):
         """加一列並在樂譜欄貼上資料夾的網址"""
         self.add(**cells)
         url = FOLDER_URL.format(folder_id)
-        self.google.sheets.type_link(SHEET_OVERVIEW, f"L{len(self.google.sheets.rows(SHEET_OVERVIEW))}", url, url)
+        self.google.sheets.type_link(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "樂譜", len(self.google.sheets.rows(SHEET_OVERVIEW))), url, url)
 
     def test_the_pasted_folder_is_used(self):
         folder = self.google.drive.add_folder("步步高舊譜", self.root)

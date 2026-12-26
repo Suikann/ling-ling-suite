@@ -151,7 +151,7 @@ class TestTakenOnOpen(TakeInTestCase):
     def test_a_sorted_page_gives_the_same_result(self):
         self.type("e1", "曲名", "花好月圓夜")
         self.type("e3", "難度", "5")
-        self.google.sheets.sort_rows(SHEET_OVERVIEW, 5, reverse=True)
+        self.google.sheets.sort_rows(SHEET_OVERVIEW, COLUMNS.index("版本"), reverse=True)
         order = [row["編號"] for row in self.page()]
         self.assertNotEqual(order, ["e1", "e2", "e3"])
         self.open()
@@ -183,8 +183,8 @@ class TestTakenOnOpen(TakeInTestCase):
                 add_row(self.google, SHEET_EDITIONS, id=f"y{n}", piece_id=f"x{n}")
             self.open()
             for row in range(5, 5 + size):
-                self.google.sheets.set_cell(SHEET_OVERVIEW, f"C{row}", f"作曲家{row}")
-                self.google.sheets.set_cell(SHEET_OVERVIEW, f"I{row}", "12")
+                self.google.sheets.set_cell(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "作曲家", row), f"作曲家{row}")
+                self.google.sheets.set_cell(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "時長", row), "12")
             before = self.google.requests
             self.open()
             self.assertEqual(len(self.reports[-1].taken), 2 * size)
@@ -463,9 +463,9 @@ class TestUnreadable(TakeInTestCase):
         self.catalog.delete_piece("p2")
         self.type("e1", "時長", "六分半")
         self.open()
-        self.assertTrue(self.google.sheets.is_marked(SHEET_OVERVIEW, "I2"))
+        self.assertTrue(self.google.sheets.is_marked(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "時長", 2)))
         self.catalog.delete_piece("p1")
-        self.assertFalse(self.google.sheets.is_marked(SHEET_OVERVIEW, "I2"))
+        self.assertFalse(self.google.sheets.is_marked(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "時長", 2)))
 
 
 class TestFolderNames(TakeInTestCase):
@@ -659,27 +659,27 @@ class TestMovedColumns(TakeInTestCase):
         self.assert_untouched("作曲家", "D", "C")
 
     def test_a_column_name_in_the_other_language_counts_too(self):
-        self.google.sheets.set_cell(SHEET_OVERVIEW, "G1", "Difficulty")
-        self.assert_untouched("Difficulty", "G", "H")
+        self.google.sheets.set_cell(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "曲種", 1), "Difficulty")
+        self.assert_untouched("Difficulty", "K", "L")
 
     def test_the_last_column_removed(self):
         self.type("e1", "版本備註", "有弓法")
         self.open()
         self.google.sheets.remove_column(SHEET_OVERVIEW, COLUMNS.index("版本備註"))
-        self.assert_untouched("版本備註", "", "O")
+        self.assert_untouched("版本備註", "", "S")
         self.assertEqual(self.record(SHEET_EDITIONS, "e1")["notes"], "有弓法")
 
     def test_putting_it_back_brings_everything_up_to_date(self):
         self.google.sheets.insert_column(SHEET_OVERVIEW, 2)
-        self.google.sheets.set_cell(SHEET_OVERVIEW, "I2", "4")
+        self.google.sheets.set_cell(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "難度", 2), "4")
         self.catalog.update_piece("p1", {"notes": "期間寫的"})
         self.google.sheets.remove_column(SHEET_OVERVIEW, 2)
         self.open()
         self.assertEqual((self.record(SHEET_PIECES, "p1")["difficulty_level"], self.shown("e1")["備註"]), ("4", "期間寫的"))
 
     def test_a_column_renamed_to_something_unknown_still_works_by_its_place(self):
-        self.google.sheets.set_cell(SHEET_OVERVIEW, "H1", "幾級")
-        self.google.sheets.set_cell(SHEET_OVERVIEW, "H2", "4")
+        self.google.sheets.set_cell(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "難度", 2), "4")
+        self.google.sheets.set_cell(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "難度", 1), "幾級")
         self.open()
         self.assertEqual(self.record(SHEET_PIECES, "p1")["difficulty_level"], "4")
 
