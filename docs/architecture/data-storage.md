@@ -2,6 +2,8 @@
 
 使用者資料目錄由 `core/constants.py` 的 `APPDATA_DIR` 決定：Windows 為 `%APPDATA%/LingLingSuite/`，Linux／macOS 為 `$XDG_CONFIG_HOME/LingLingSuite/`（預設 `~/.config/LingLingSuite/`）。測試時由 `tests/conftest.py` 導到臨時目錄。
 
+譜庫在這台電腦上的一整份（約一百首 1 GB）不放使用者資料目錄，放不隨帳號漫遊的本機資料目錄：Windows 為 `%LOCALAPPDATA%/LingLingSuite/`，Linux／macOS 為 `$XDG_DATA_HOME/LingLingSuite/`（預設 `~/.local/share/LingLingSuite/`）。底下只有 `catalogs/`（`LOCAL_CATALOGS_DIR`），一個譜庫一個資料夾，沒登入時用的叫 `local`（`LOCAL_ONLY_CATALOG`）；裡面有什麼、怎麼寫見 [catalog-core.md](catalog-core.md)。刪掉它等於刪掉還沒上傳的譜。
+
 | 項目 | 位置（`<使用者資料目錄>/` 之下） | 說明 |
 |------|------|------|
 | 偏好設定 | `preferences.json`（`PREFERENCES_FILE`） | 語言、新視窗的外觀（`APPEARANCE_MODE_KEY`，`AppearanceMode` 的值；新安裝跟隨系統，舊檔已存的照舊）與上次關閉時的大小、是不是最大化（`WINDOW_SIZE_KEY`、`WINDOW_MAXIMIZED_KEY`；最大化時記的是放大前的大小，不記位置，每次置中）、最近專案清單、譜庫設定、上次登入的 Google 帳號 email（`GOOGLE_ACCOUNT_EMAIL_KEY`，不是祕密，不放安全儲存）等；鍵與預設值見 `DEFAULT_PREFERENCES`。另記住譜庫的社團設定裡啟用的發譜平台（`CLUB_PUBLISHING_PLATFORM_KEY`，`PublishingPlatform` 的值；沒有或從沒讀到過為空字串，發譜功能隱藏）：連上譜庫時在背景讀社團設定並寫入，讀不到時沿用原值、失敗寫進紀錄檔；譜庫設定按「儲存設定」一律在背景重讀，存了另一份譜庫目錄時先清成空字串再讀新譜庫的（找到或建好譜庫目錄後取消時，偏好設定不變）；寫入後主視窗隨即更新「發譜」；啟動時只看這個鍵，不連網、不讀安全儲存。另記收回提醒的摘要（`RECALL_REMINDER_KEY`）：已發譜、還沒收回也沒標不收回的曲目（曲目編號、曲名）與它們掛的公演結束時間，每次讀寫譜庫的發譜紀錄時以整份紀錄重算（`RecallReminder`，見 [publish.md](publish.md) 的收回提醒），開泠靈時只看這個鍵決定要不要提醒；寫不進去時這次執行期間仍記得。登入在背景執行緒記下 email，`PreferencesService` 的讀、改、存經同一把鎖，與主執行緒同時存檔不會蓋掉彼此的改動 |

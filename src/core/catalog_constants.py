@@ -81,8 +81,9 @@ SHEET_HEADERS = {
     SHEET_PARTS: [
         "id", "edition_id", "movement_id", "instrument_name",
         "sort_order", "status", "drive_file_id", "file_name", "notes",
-        # 新增的欄只加在後面：人數（最少留空＝未填，最多留空＝等於最少）、是否「以上」、是否為總譜列
-        "headcount_min", "headcount_max", "headcount_open_ended", "is_score",
+        # 新增的欄只加在後面：人數（最少留空＝未填，最多留空＝等於最少）、是否「以上」、是否為總譜列、
+        # 這份譜的內容（MD5，跟 Drive 的 md5Checksum 同一種寫法；有它而沒有 drive_file_id 的是還沒上傳，不是缺譜）
+        "headcount_min", "headcount_max", "headcount_open_ended", "is_score", "md5",
     ],
     SHEET_PERFORMANCES: [
         "id", "piece_id", "edition_id", "performance_date",
@@ -156,7 +157,7 @@ SHEET_HEADER_NAMES_ZH = {
         "id": "編號", "edition_id": "版本編號", "movement_id": "樂章編號", "instrument_name": "聲部",
         "sort_order": "排序", "status": "狀態", "drive_file_id": "Drive 檔案 ID", "file_name": "檔名", "notes": "備註",
         "headcount_min": "最少人數", "headcount_max": "最多人數", "headcount_open_ended": "人數以上",
-        "is_score": "總譜",
+        "is_score": "總譜", "md5": "內容指紋",
     },
     SHEET_PERFORMANCES: {
         "id": "編號", "piece_id": "曲目編號", "edition_id": "版本編號", "performance_date": "演出日期",

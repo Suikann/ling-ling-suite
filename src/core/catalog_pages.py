@@ -36,7 +36,7 @@ from core.catalog_list import edition_instrumentation, last_performed
 from core.catalog_models import Composer, Duration, Edition, Movement, Part, Performance, Piece, sort_order_key
 from core.catalog_numbering import is_numbered
 from core.catalog_rows import numbered_models, read_models
-from core.catalog_voices import EditionVoices, PlaceParts, part_headcount
+from core.catalog_voices import EditionVoices, PlaceParts, has_file, part_headcount
 from core.locale import t_in
 from core.models import format_duration
 
@@ -216,16 +216,16 @@ def missing_text(places: Sequence[PlaceParts], locale: str) -> str:
         places: 版本的各處（EditionVoices.places）；沒有聲部的與已經不在樂章工作表的不看
         locale: 譜庫目錄的欄位語言
     """
-    places = [place for place in places if place.voices and (place.movement or not place.movement_id)]
+    places = [place for place in places if place.is_listed]
     if not places:
         return t_in(locale, "catalog_page.missing.unknown")
     lost = []
     for place in places:
         names = []
-        if place.score is None or not place.score.drive_file_id.strip():
+        if not has_file(place.score):
             names.append(t_in(locale, "catalog_page.missing.score"))
         for part in place.voices:
-            if not part.drive_file_id.strip():
+            if not has_file(part):
                 headcount = part_headcount(part)
                 optional = headcount.filled and headcount.minimum == 0
                 name = part.instrument_name

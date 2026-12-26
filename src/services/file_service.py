@@ -136,6 +136,44 @@ class FileService:
                 digest.update(chunk)
         return digest.hexdigest()
 
+    def copy_counting_md5(self, source: str, target: str) -> str:
+        """把一份檔的內容抄到 target，同時算出它的 MD5；來源只讀一次，之後不再碰
+
+        target 是還沒就位的暫存檔，寫完 fsync，再以 put_in_place 就位。父目錄不存在時先建立。
+
+        Args:
+            source: 要抄的檔；只讀
+            target: 抄到哪裡，已有檔案時覆蓋
+
+        Returns:
+            內容的 MD5（寫法同 md5）
+
+        Raises:
+            OSError: 來源讀不到，或 target 寫不進去；target 可能留著寫到一半的
+        """
+        self.create_directory(os.path.dirname(target))
+        digest = hashlib.md5()
+        with open(source, "rb") as original, open(target, "wb") as copy:
+            for chunk in iter(lambda: original.read(_DIGEST_CHUNK_SIZE), b""):
+                digest.update(chunk)
+                copy.write(chunk)
+            copy.flush()
+            os.fsync(copy.fileno())
+        return digest.hexdigest()
+
+    def put_in_place(self, temporary: str, target: str) -> None:
+        """把寫好的暫存檔換到正式的位置，中途當掉時只會是還沒換或換好了；父目錄不存在時先建立
+
+        Args:
+            temporary: 寫好的暫存檔，要在同一個磁碟
+            target: 正式的位置，已有檔案時蓋掉
+
+        Raises:
+            OSError: 換不過去；暫存檔留在原處
+        """
+        self.create_directory(os.path.dirname(target))
+        self._replace_with_retry(temporary, target)
+
     def write_json_atomic(self, path: str, data: Any) -> None:
         """將資料序列化為 JSON 並原子寫入
 
@@ -335,6 +373,23 @@ class FileService:
         """
         with os.scandir(directory) as entries:
             return sorted((entry.path for entry in entries), key=lambda p: os.path.basename(p).lower())
+
+    def walk_files(self, directory: str) -> List[str]:
+        """列出目錄底下全部的檔案，連同每一層子目錄裡的（不跟著連結走）
+
+        Args:
+            directory: 目錄路徑
+
+        Returns:
+            檔案的完整路徑清單
+
+        Raises:
+            OSError: 有一層讀不到
+        """
+        def give_up(error: OSError):
+            """有一層讀不到時不默默略過"""
+            raise error
+        return [os.path.join(folder, name) for folder, _inside, names in os.walk(directory, onerror=give_up) for name in names]
 
     def has_subdirectories(self, directory: str) -> bool:
         """檢查目錄是否包含子目錄

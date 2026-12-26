@@ -1,0 +1,62 @@
+# Catalog Core
+
+譜庫核心是新視窗（規格 #155）讀寫譜庫的唯一入口，沒有畫面：`services/catalog_core.py` 的 `CatalogCore`。每台電腦留一整份譜庫（[ADR 0009](../adr/0009-local-mirror-then-background-sync.md)），改動先寫進這台電腦。目前只存在這台電腦，還不接 Google。
+
+舊畫面不經過它：它們仍以專案檔加 `CatalogService` 直接讀寫 Google（見 [project.md](project.md)）。
+
+## 對外的樣子
+
+| 要做的事 | 入口 |
+|---|---|
+| 打開 | `CatalogCore(folder, files, locale)`；啟動時由 `main.launch` 建一個，交給主視窗 |
+| 讀 | `view`：某一刻的 `CatalogView`（`core/catalog_view.py`），交出來就不會變，改了之後是另一份。`view.pieces` 是清單，`view.piece(id)` 是打開的一首 |
+| 一份譜在這台電腦的哪裡 | `score_path(md5)`；不在這台電腦上時為空字串。只能讀 |
+| 改 | 每個操作一個方法，回來時已經寫進這台電腦。做不成就丟出例外，譜庫維持原本的樣子 |
+| 知道改了 | `subscribe(listener)`：改了之後呼叫，在做這件事的執行緒；畫面自己轉回主執行緒 |
+| 打開時出了什麼事 | `trouble`（`services/local_catalog.py` 的 `Trouble`）；`read_only` 時每個改的操作都丟出 `CatalogReadOnly` |
+
+`CatalogCore` 可以在背景執行緒呼叫，改動一次一個。畫面不碰檔案、試算表與 Drive，也拿不到內部的列。
+
+## 內容的形狀
+
+`core/catalog_state.py` 的 `CatalogState`：工作表 → 編號 → 欄位鍵 → 文字，就是譜庫目錄裡程式用的工作表（`NUMBERED_SHEETS`），保留列的先後，值全是文字。以 `tables()` 換成工作表的列之後，吃列的規則（`CatalogContent`、`EditionVoices`、`add_editions`、`composer_named` 等）直接能用，不另寫一套；跟 Google 上那份比對時也是同一個形狀。
+
+- 編號在這台電腦抽，16 碼十六進位：離線時沒有別台的編號可以對照。直接寫試算表的舊流程抽 8 碼，兩種都認（`core/catalog_numbering.py` 的 `looks_generated`）
+- 一份譜是分譜那一列的 `md5`（內容的 MD5，跟 Drive 的 `md5Checksum` 同一種寫法）。換一份譜就是換一個值，譜檔不必搬。有 `md5` 而沒有 `drive_file_id` 的是還沒上傳，不是缺譜；一列有沒有譜只看 `core/catalog_voices.py` 的 `has_file`
+- `drive_file_id`、`file_name`、`drive_folder_id` 由上傳填，人的操作不寫
+
+## 改
+
+每個操作是一個 `plan(edits)`：看著現在的內容，把改動放進 `SheetEdits`（`core/catalog_edits.py`），經 `CatalogCore._change` 一次套用、一次寫下、通知一次。`_change` 是唯一會換掉內容的地方。規則寫成吃 `SheetEdits` 的函式放在 `core/`，寫進這台電腦與收進試算表的共用一份。
+
+加一個操作：在 `core/` 寫規則，`CatalogCore` 加一個方法呼叫 `_change`；要放譜檔的先以 `LocalCatalog.keep` 抄進來，再在 plan 裡寫 `md5`。
+
+## 這台電腦上的檔
+
+位置見 [data-storage.md](data-storage.md)，讀寫只在 `services/local_catalog.py` 的 `LocalCatalog`：
+
+```
+<本機資料目錄>/catalogs/<譜庫>/
+  catalog.json             整份內容
+  files/<前兩碼>/<md5>.pdf  譜檔，檔名就是內容的 MD5
+  incoming/                抄到一半的，打開譜庫時清掉
+```
+
+- `catalog.json` 整份先寫暫名再換上去（`FileService.write_text_atomic`），磁碟上只會是完整的舊版或新版
+- 譜檔寫好就不再改，一樣的內容只放一份。使用者的檔只讀一次：邊抄邊算 MD5，抄進 `incoming/`，再換到正式的位置
+- 先放好譜檔，才寫提到它的 `catalog.json`。中途當掉時多出來的只是沒有人提到的譜檔，不影響譜庫；目前不清，要清的話得先確定讀得懂 `catalog.json`
+- `catalog.json` 的 `format` 是格式版本（`core/catalog_state.py` 的 `FORMAT`）。舊版打開會少讀東西的改變，發行時都要加一
+- 讀不懂的 `catalog.json` 改名成 `catalog-unreadable.json` 留著，從空的開始；格式比自己新的、讀不到的都不動，這次只能看
+
+## 匯入一首
+
+1. `read_scores(paths)`（`services/import_reader.py`）：資料夾連同每一層子資料夾、與散的 PDF，都當成同一首；問出每份的頁數與打不打得開，數出略過幾個不是 PDF 的（系統自己放的隱藏檔不算）。只讀
+2. 從檔名猜（`core/import_guess.py`）：曲名是檔名共同的開頭，沒有才用資料夾名；共同的開頭只切在斷得開、後面看得出樂器的地方。規則與例子在模組 docstring 與 `tests/test_import_guess.py`
+3. 交出 `ImportDraft`（`core/import_draft.py`），人在上面改：曲名、作曲、每份檔是總譜、哪個聲部或不要。打不開的檔先當成不要。有編號的照編號排，沒有的照總譜順序，改了名稱跟著重排
+4. `import_piece(draft.chosen())`：抄檔，再以 `core/catalog_import.py` 的 `add_import` 新增曲目、版本、總譜與聲部。譜庫已有同名、可能就是同一首的丟出 `PieceExists`
+
+## 樂器表的順序與聲部組
+
+`core/score_order.py`：國樂團依總譜是吹管、彈撥、打擊、拉弦、低音，西樂團是木管、銅管、打擊、鍵盤、弦樂；是哪一種看有哪些樂器（`orchestra_of`）。認不得的樂器沒有聲部組，畫面寫「未設定」。舊畫面的 `core/sections.py` 順序不同，認不得的歸「其他」。
+
+一首缺幾份跟譜庫目錄的曲目總覽同一套算法：每個版本、每個樂章，沒有譜的聲部與總譜各算一份，還沒有樂器表的不算。

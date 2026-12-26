@@ -159,7 +159,10 @@ main.main()
         """
         folder = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, folder, True)
-        environment = dict(os.environ, QT_QPA_PLATFORM="offscreen", XDG_CONFIG_HOME=folder, APPDATA=folder)
+        environment = dict(
+            os.environ, QT_QPA_PLATFORM="offscreen",
+            **dict.fromkeys(("XDG_CONFIG_HOME", "APPDATA", "XDG_DATA_HOME", "LOCALAPPDATA"), folder),
+        )
         source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
         done = subprocess.run(
             [sys.executable, "-c", self.SCRIPT, source, *arguments], env=environment, capture_output=True, text=True, timeout=120,

@@ -183,10 +183,12 @@ class TestComposerNames(BlankIdTestCase):
         self.assertEqual(self.column(SHEET_COMPOSERS, "name"), ["Modest Mussorgsky", "黃貽鈞"])
 
     def test_the_id_of_a_composer_no_longer_in_the_catalog_is_not_taken_for_a_name(self):
-        add_row(self.google, SHEET_PIECES, id="p1", title="花好月圓", composer_id="3f9a0c1e")
+        gone = ["3f9a0c1e", "3f9a0c1e77d24b10"]  # 直接寫試算表的抽 8 碼，譜庫核心抽 16 碼
+        for composer_id in gone:
+            add_row(self.google, SHEET_PIECES, id=f"p-{composer_id}", title="花好月圓", composer_id=composer_id)
         before = self.records(SHEET_COMPOSERS)
         self.catalog.open_with(lambda: None).error
-        self.assertEqual(self.column(SHEET_PIECES, "composer_id"), ["3f9a0c1e"])
+        self.assertEqual(self.column(SHEET_PIECES, "composer_id"), gone)
         self.assertEqual(self.records(SHEET_COMPOSERS), before)
 
 

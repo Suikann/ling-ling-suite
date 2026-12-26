@@ -1,0 +1,97 @@
+# -*- coding: utf-8 -*-
+"""
+譜庫核心測試共用的：臨時資料夾裡的譜庫、放著譜的資料夾，與「關掉再開」
+
+使用範例：
+    class TestImport(CoreTestCase):
+        def test_x(self):
+            core = self.open()
+            piece = self.import_into(core, self.folder("望春風", "01-望春風-梆笛.pdf"))
+            self.assertEqual(self.open().view.piece(piece).title, "望春風")
+"""
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from typing import Optional
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+from core.catalog_view import PieceView
+from core.constants import LOCALE_ZH_TW
+from services.catalog_core import CatalogCore
+from services.file_service import FileService
+from tests.synthetic_pdfs import numbered_pdf
+
+
+def score_folder(parent: str, name: str, *files: str) -> str:
+    """建一個放著譜的資料夾
+
+    Args:
+        parent: 建在哪裡
+        name: 資料夾名稱
+        files: 檔名，可以帶子資料夾；PDF 每份一頁、內容都不同，其他的檔寫著自己的名稱
+
+    Returns:
+        資料夾的路徑
+    """
+    folder = os.path.join(parent, name)
+    os.makedirs(folder, exist_ok=True)
+    for number, file in enumerate(files, start=1):
+        path = os.path.join(folder, *file.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if file.lower().endswith(".pdf"):
+            numbered_pdf(path, f"{len(os.listdir(parent))}-{number}")
+        else:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(file)
+    return folder
+
+
+class CoreTestCase(unittest.TestCase):
+    """一個空的譜庫，在臨時資料夾裡"""
+
+    def setUp(self):
+        self.temporary = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.temporary, True)
+        self.catalog = os.path.join(self.temporary, "catalogs", "local")
+        self.outside = os.path.join(self.temporary, "使用者的檔案")
+        os.makedirs(self.outside)
+
+    def open(self, files: Optional[FileService] = None) -> CatalogCore:
+        """打開這台電腦上的譜庫；再呼叫一次就是關掉再開
+
+        Args:
+            files: 檔案服務；要模擬當掉或寫不進去時給替身
+        """
+        return CatalogCore(self.catalog, files or FileService(), LOCALE_ZH_TW)
+
+    def folder(self, name: str, *files: str) -> str:
+        """使用者的電腦上一個放著譜的資料夾（score_folder）"""
+        return score_folder(self.outside, name, *files)
+
+    def import_into(self, core: CatalogCore, *paths: str) -> str:
+        """照泠靈猜的匯入，回傳曲目的編號"""
+        return core.import_piece(core.read_scores(paths).chosen())
+
+    def imported(self, core: CatalogCore, *paths: str) -> PieceView:
+        """照泠靈猜的匯入，回傳打開的那一首"""
+        piece_id = self.import_into(core, *paths)
+        return core.view.piece(piece_id)
+
+    def shown(self, core: CatalogCore) -> list:
+        """譜庫裡看得到的全部：每首的曲名、作曲家、缺幾份，與樂器表每一列的（序號、聲部、聲部組、譜的內容）"""
+        found = []
+        for entry in core.view.pieces:
+            piece = core.view.piece(entry.id)
+            rows = [(row.number, row.name, row.section, self.content(core, row)) for row in (piece.score, *piece.voices)]
+            found.append((entry.title, entry.composer, entry.missing, rows))
+        return found
+
+    def content(self, core: CatalogCore, row) -> Optional[bytes]:
+        """樂器表一列的譜在這台電腦上的內容；缺譜時為 None"""
+        if row.missing:
+            return None
+        with open(core.score_path(row.md5), "rb") as f:
+            return f.read()

@@ -60,6 +60,15 @@ def scanned_pdf(path: str, dpi: int, pages: int = 1, jpeg: bool = False) -> str:
     return _save_pages(path, images, deflate=True)
 
 
+def numbered_pdf(path: str, words: str, pages: int = 1) -> str:
+    """看得出是哪一份、第幾頁的小 PDF：每頁寫著 words 與頁碼（從 1 起算），words 只能是英文與數字；不同的 words 內容不同"""
+    with pymupdf.open() as doc:
+        for number in range(1, pages + 1):
+            doc.new_page(width=200, height=280).insert_text((20, 40), f"{words} {number}")
+        doc.save(path)
+    return path
+
+
 def uncompressed_pdf(path: str, dpi: int) -> str:
     """影像串流沒有壓縮的乾淨譜面（無損壓縮就能壓得很小）"""
     return _save_pages(path, [_encode(_score_image(dpi, grain=False), "PNG")], deflate=False)

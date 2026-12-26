@@ -2,7 +2,8 @@
 """
 pytest 共用設定
 
-把使用者資料目錄導到暫存目錄，測試不會把紀錄寫進真實的 ~/.config/LingLingSuite/。
+把使用者資料目錄與不漫遊的本機資料目錄導到暫存目錄，測試不會寫進真實的 ~/.config/LingLingSuite/ 與
+~/.local/share/LingLingSuite/（譜庫在這裡）。
 core.constants 在匯入時就決定路徑，所以必須在任何測試模組匯入前設定環境變數。
 
 關掉自動垃圾回收，改在主執行緒回收：自動回收在哪個執行緒配置物件時達到門檻就在那裡執行，
@@ -18,8 +19,8 @@ import tempfile
 import pytest
 
 _data_dir = tempfile.mkdtemp(prefix="lingling-test-")
-os.environ["XDG_CONFIG_HOME"] = _data_dir
-os.environ["APPDATA"] = _data_dir
+os.environ["XDG_CONFIG_HOME"] = os.environ["APPDATA"] = os.path.join(_data_dir, "roaming")
+os.environ["XDG_DATA_HOME"] = os.environ["LOCALAPPDATA"] = os.path.join(_data_dir, "local")
 atexit.register(shutil.rmtree, _data_dir, True)
 
 gc.disable()

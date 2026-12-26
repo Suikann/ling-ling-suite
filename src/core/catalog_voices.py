@@ -2,7 +2,8 @@
 """
 從分譜工作表的列認出一處的聲部、總譜列與人數，以及一個版本的編制
 
-同一聲部（core/voice_names.py）有兩列時只認排在前面那一列；總譜列另外認，不算聲部。
+同一聲部（core/voice_names.py）有兩列時只認排在前面那一列（voice_parts）；重名的也要看得到的地方用 named_parts。
+總譜列另外認，不算聲部。一列有沒有譜是 has_file。
 新的聲部接在樂器表最後時，排序欄寫什麼也在這裡（next_sort_order）。
 一個版本的編制：整首有樂器表就用它，否則依樂章的排序把各樂章的聲部合在一起。譜庫視窗的曲目清單、版本頁與
 譜庫目錄的曲目總覽都從這裡取，寫法一致。
@@ -23,13 +24,26 @@ from core.models import Headcount
 from core.voice_names import VoiceKey, voice_key
 
 
+def has_file(part: Optional[Part]) -> bool:
+    """這一列有沒有譜：登記了 Drive 檔，或記著內容（還沒上傳的）；沒有這一列時沒有"""
+    return part is not None and bool(part.drive_file_id.strip() or part.md5.strip())
+
+
+def named_parts(parts: Sequence[Tuple[int, Part]]) -> List[Tuple[int, Part]]:
+    """一處有名稱的聲部列（連同列號），重名的都在：依排序欄排，略過總譜列與沒有名稱的列"""
+    return [
+        (row, part) for row, part in sorted(parts, key=lambda pair: sort_order_key(pair[1].sort_order))
+        if not is_true(part.is_score) and part.instrument_name.strip()
+    ]
+
+
 def voice_parts(parts: Sequence[Tuple[int, Part]]) -> List[Tuple[int, Part]]:
     """一處認得的聲部列（連同列號）：依排序欄排，略過總譜列與沒有名稱的列；同一聲部有兩列時只認排在前面那一列"""
     seen = set()
     voices = []
-    for row, part in sorted(parts, key=lambda pair: sort_order_key(pair[1].sort_order)):
+    for row, part in named_parts(parts):
         key = voice_key(part.instrument_name)
-        if is_true(part.is_score) or not part.instrument_name.strip() or key in seen:
+        if key in seen:
             continue
         seen.add(key)
         voices.append((row, part))
@@ -107,11 +121,18 @@ class PlaceParts:
         movement: 樂章；整首或已經不在樂章工作表的為 None
         voices: 認得的聲部，依樂器表的順序
         score: 總譜列；沒有時為 None
+        named: 有名稱的聲部列，重名的都在，依樂器表的順序
     """
     movement_id: str
     movement: Optional[Movement]
     voices: Tuple[Part, ...]
     score: Optional[Part]
+    named: Tuple[Part, ...]
+
+    @property
+    def is_listed(self) -> bool:
+        """有樂器表、樂章也還在的：才看得出缺哪些譜"""
+        return bool(self.voices) and (self.movement is not None or not self.movement_id)
 
 
 class EditionVoices:
@@ -140,7 +161,7 @@ class EditionVoices:
         return [
             PlaceParts(
                 movement_id, self._movements.get(movement_id), tuple(part for _, part in voice_parts(rows)),
-                score[1] if (score := score_part(rows)) else None,
+                score[1] if (score := score_part(rows)) else None, tuple(part for _, part in named_parts(rows)),
             )
             for movement_id, rows in self._places.get(edition_id, {}).items()
         ]

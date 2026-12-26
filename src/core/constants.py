@@ -36,6 +36,21 @@ def _get_user_data_dir() -> str:
     return os.path.join(base, APP_NAME)
 
 
+def _get_local_data_dir() -> str:
+    """取得只留在這台電腦、不隨帳號漫遊的資料目錄
+
+    Windows 使用 %LOCALAPPDATA%，其他平台遵循 XDG 規範（$XDG_DATA_HOME 或 ~/.local/share）。
+
+    Returns:
+        本機資料目錄的絕對路徑
+    """
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(base, APP_NAME)
+
+
 APPDATA_DIR = _get_user_data_dir()
 UNDO_DIR = os.path.join(APPDATA_DIR, "undo")
 REDO_DIR = os.path.join(APPDATA_DIR, "redo")
@@ -66,6 +81,10 @@ TEMP_DIR = os.path.join(APPDATA_DIR, "temp")
 LOG_DIR = os.path.join(APPDATA_DIR, "logs")
 LOG_FILE_EXTENSION = ".log"
 LOG_RETENTION_DAYS = 30
+# 每個譜庫在這台電腦上的一整份（ADR 0009）：一個譜庫一個資料夾，沒登入時用的那個叫 LOCAL_ONLY_CATALOG。
+# 約一百首 1 GB，所以不放會漫遊的使用者資料目錄
+LOCAL_CATALOGS_DIR = os.path.join(_get_local_data_dir(), "catalogs")
+LOCAL_ONLY_CATALOG = "local"
 
 # 介面語言代碼：繁體中文（預設）與英文
 LOCALE_ZH_TW = "zh_TW"

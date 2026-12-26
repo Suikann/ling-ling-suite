@@ -23,11 +23,12 @@ from core.catalog_errors import CatalogError, CatalogErrorKind
 # 只屬於一筆的欄：複製的列跟原本那列相同時清空
 _OWN_REFERENCES: Dict[str, Sequence[str]] = {
     SHEET_EDITIONS: ("drive_folder_id", "source_folder_id"),
-    SHEET_PARTS: ("drive_file_id", "file_name"),
+    SHEET_PARTS: ("drive_file_id", "file_name", "md5"),
 }
 
-# 泠靈抽的編號：8 碼十六進位（services/catalog_service.py 的 _random_id）
-_GENERATED_ID = re.compile(r"[0-9a-f]{8}")
+# 泠靈抽的編號：譜庫核心抽的是 16 碼十六進位（services/catalog_core.py；離線時沒有別台的可以對照，要長到不會撞），
+# 直接寫試算表的舊流程抽 8 碼（services/catalog_service.py 的 _random_id）
+_GENERATED_ID = re.compile(r"[0-9a-f]{8}|[0-9a-f]{16}")
 
 # 暫時的編號的開頭
 _UNNUMBERED = "unnumbered:"

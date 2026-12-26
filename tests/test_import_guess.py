@@ -1,0 +1,117 @@
+# -*- coding: utf-8 -*-
+"""
+從檔名猜曲名、總譜、聲部與編號的測試
+"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+from core.import_guess import guess
+
+SCORE = "總譜那一份"
+FOLDER = "0312 掃描"
+
+
+class TestGuess(unittest.TestCase):
+    """一首的檔名猜出來的"""
+
+    def assert_guessed(self, title: str, files: dict, folder: str = FOLDER):
+        """檢查一組檔名
+
+        Args:
+            title: 應該猜出的曲名
+            files: 檔名（不含副檔名）→ 應該猜出的聲部，總譜是 SCORE
+            folder: 資料夾名稱
+        """
+        found = guess([f"{name}.pdf" for name in files], folder)
+        self.assertEqual(found.title, title)
+        self.assertEqual([SCORE if file.is_score else file.voice for file in found.files], list(files.values()))
+
+    def test_the_title_is_what_the_file_names_share(self):
+        self.assert_guessed("望春風", {"00-望春風-總譜": SCORE, "01-望春風-梆笛": "梆笛", "03-望春風-高笙": "高笙"})
+        self.assert_guessed("春江花月夜", {"春江花月夜 總譜": SCORE, "春江花月夜 二胡I": "二胡I", "春江花月夜 二胡II": "二胡II"})
+        self.assert_guessed("春天 IV 水鄉綠野", {"春天 IV 水鄉綠野_揚琴": "揚琴", "春天 IV 水鄉綠野_柳琴": "柳琴"})
+        self.assert_guessed("望春風", {"望春風.梆笛": "梆笛", "望春風.總譜": SCORE})
+        self.assert_guessed("幻想曲《秦・兵馬俑》", {"幻想曲《秦・兵馬俑》-總譜": SCORE, "幻想曲《秦・兵馬俑》-高胡": "高胡"})
+        self.assert_guessed("望春風", {"《望春風》梆笛": "梆笛", "《望春風》總譜": SCORE, "《望春風》二胡": "二胡"})
+        self.assert_guessed("Spring", {"Spring - Full Score": SCORE, "Spring - Flute 1": "Flute 1", "Spring - Horn in F 2": "Horn in F 2"})
+
+    def test_part_of_an_instrument_name_is_not_part_of_the_title(self):
+        self.assert_guessed("望春風", {"望春風-高胡": "高胡", "望春風-高音笙": "高音笙"})
+        self.assert_guessed("望春風", {"望春風高胡": "高胡", "望春風高音笙": "高音笙"})
+        self.assert_guessed("望春風", {"望春風-二胡 I": "二胡 I", "望春風-二胡 II": "二胡 II"})
+        self.assert_guessed("望春風", {"01望春風二胡1": "二胡1", "02望春風二胡2": "二胡2"})
+
+    def test_a_shared_instrument_is_not_the_title(self):
+        self.assert_guessed("望春風", {"二胡 I": "二胡 I", "二胡 II": "二胡 II"}, "望春風")
+        self.assert_guessed("望春風", {"高音笙": "高音笙", "高音嗩吶": "高音嗩吶"}, "望春風")
+
+    def test_without_a_shared_beginning_the_folder_names_the_piece(self):
+        for folder, title in (
+            ("望春風", "望春風"), ("03 望春風", "望春風"), ("《望春風》", "望春風"), ("望春風（總譜+分譜）", "望春風"), ("0312", "0312"),
+            ("1812序曲", "1812序曲"),
+        ):
+            with self.subTest(folder=folder):
+                self.assert_guessed(title, {"梆笛": "梆笛", "總譜": SCORE, "高胡": "高胡"}, folder)
+
+    def test_a_title_may_look_like_an_instrument_or_a_number(self):
+        self.assert_guessed("二胡協奏曲", {"二胡協奏曲-二胡": "二胡", "二胡協奏曲-揚琴": "揚琴"})
+        self.assert_guessed("鳳陽花鼓", {"鳳陽花鼓-梆笛": "梆笛", "鳳陽花鼓-揚琴": "揚琴"})
+        self.assert_guessed("1812序曲", {"1812序曲-Flute": "Flute", "1812序曲-Oboe": "Oboe"})
+        self.assert_guessed("3月", {"3月-梆笛": "梆笛", "3月-曲笛": "曲笛"})
+        self.assert_guessed("春", {"春-梆笛": "梆笛", "春-總譜": SCORE})
+        self.assert_guessed("Beautiful Day", {"Beautiful Day-Flute": "Flute", "Beautiful Day-Oboe": "Oboe"})
+
+    def test_abbreviations_keep_their_dots(self):
+        self.assert_guessed("望春風", {"b.di": "b.di", "q.di": "q.di"}, "望春風")
+        self.assert_guessed("望春風", {"望春風-s.sheng": "s.sheng", "望春風-s.suona": "s.suona"})
+
+    def test_brackets_and_dashes_are_not_part_of_a_name(self):
+        for files in (
+            {"望春風(總譜)": SCORE, "望春風(梆笛)": "梆笛", "望春風(二胡 I)": "二胡 I"},
+            {"[望春風] 總譜": SCORE, "[望春風] 二胡": "二胡"},
+            {"「望春風」總譜": SCORE, "「望春風」二胡": "二胡"},
+            {"望春風 – 總譜": SCORE, "望春風 – 二胡": "二胡"},
+            {"望春風—總譜": SCORE, "望春風—二胡": "二胡"},
+        ):
+            with self.subTest(files=list(files)):
+                self.assert_guessed("望春風", files)
+
+    def test_the_title_may_come_last(self):
+        self.assert_guessed("望春風", {"01 梆笛-望春風": "梆笛", "02 高胡-望春風": "高胡", "總譜-望春風": SCORE}, "望春風")
+        self.assert_guessed("望春風", {"二胡 I": "二胡 I", "高胡 I": "高胡 I"}, "望春風")
+
+    def test_the_file_with_only_the_title_is_the_score(self):
+        self.assert_guessed("望春風", {"望春風": SCORE, "望春風-梆笛": "梆笛", "望春風-高胡": "高胡"})
+
+    def test_only_the_first_score_is_the_score(self):
+        self.assert_guessed("望春風", {"望春風-總譜": SCORE, "望春風-總譜 簡譜": "總譜 簡譜", "望春風-高胡": "高胡"})
+
+    def test_a_single_file(self):
+        self.assert_guessed("望春風", {"望春風-梆笛": "梆笛"})
+        self.assert_guessed("望春風", {"望春風總譜": SCORE})
+        self.assert_guessed("望春風", {"梆笛": "梆笛"}, "望春風")
+        self.assert_guessed("望春風", {"總譜": SCORE}, "望春風")
+        self.assert_guessed("望春風", {"望春風": ""})
+
+    def test_what_is_not_recognised_is_kept_as_written(self):
+        self.assert_guessed("望春風", {"望春風-竹笛Ⅰ 兼口笛": "竹笛Ⅰ 兼口笛", "望春風-弦樂四": "弦樂四", "望春風-揚琴（線譜）": "揚琴（線譜）"})
+        self.assert_guessed("望春風", {"望春風-梆笛分譜": "梆笛", "望春風-1": "", "望春風-2": ""})
+
+    def test_the_number_at_the_beginning(self):
+        for names, numbers in (
+            (("00-望春風-總譜", "01-望春風-梆笛", "13-2 望春風 擊樂"), [(0, 0), (1, 0), (13, 2)]),
+            (("望春風-01-梆笛", "望春風-2.高胡"), [(1, 0), (2, 0)]),
+            (("1梆笛", "10高胡"), [(1, 0), (10, 0)]),
+            (("3月-梆笛", "3月-曲笛"), [None, None]),
+            (("1st Violin", "2nd Violin"), [None, None]),
+            (("梆笛", "二胡 2"), [None, None]),
+        ):
+            with self.subTest(names=names):
+                self.assertEqual([file.number for file in guess([f"{name}.PDF" for name in names], FOLDER).files], numbers)
+
+
+if __name__ == "__main__":
+    unittest.main()

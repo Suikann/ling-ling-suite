@@ -141,6 +141,7 @@ class Part:
     headcount_max: str = ""
     headcount_open_ended: str = ""
     is_score: str = ""
+    md5: str = ""
 
 
 @dataclass(frozen=True)
