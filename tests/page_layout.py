@@ -3,7 +3,7 @@
 版面量測：給新視窗的一頁，在各種寬度下量出沒對齊、按鈕不同寬、截字與重疊的地方
 
 新視窗的每一頁都要有一個測試套用它，亮暗不影響版面，中英文各量一次。自己畫的清單（ui/app/rows.py）連每一列裡面的字
-一起量；其他自己畫的元件量不到裡面，由那一頁自己的測試補。
+一起量；其他自己畫的元件（例如看譜）量不到裡面，由那一頁自己的測試補，只量浮在它上面的按鈕。
 
 layout_problems 每一種寬度量兩次：先用這台電腦的字型，再把字拉寬到 115%，問題後面寫「（寬字型）」。每台電腦的字型寬度
 不一樣，剛好塞滿的那一排換一台就截字，這樣在自己的電腦上就看得到。放不下時先讓欄位縮、按鈕只留字或換到下一排，
@@ -22,7 +22,7 @@ from PySide6.QtGui import QFont, QFontMetricsF
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QComboBox, QGridLayout, QLabel, QLayout,
-    QLineEdit, QScrollArea, QSplitter, QStyle, QStyleOptionComboBox, QStyleOptionFrame, QVBoxLayout, QWidget,
+    QLineEdit, QScrollArea, QSplitter, QStackedWidget, QStyle, QStyleOptionComboBox, QStyleOptionFrame, QVBoxLayout, QWidget,
 )
 
 from ui.app import look
@@ -136,6 +136,8 @@ def _leaves(widget: QWidget) -> Iterator[QWidget]:
     """看得到的控制項與文字；控制項裡面的零件不算"""
     if isinstance(widget, QScrollArea):
         children = [widget.widget()] if widget.widget() else []
+    elif _is_canvas(widget):
+        children = [child for child in widget.children() if isinstance(child, QAbstractButton) or child.property("ground")]
     else:
         children = [child for child in widget.children() if isinstance(child, QWidget)]
     for child in children:
@@ -148,6 +150,11 @@ def _leaves(widget: QWidget) -> Iterator[QWidget]:
             yield child
         else:
             yield from _leaves(child)
+
+
+def _is_canvas(widget: QWidget) -> bool:
+    """自己畫滿一整塊、捲得動的（看譜）；本來就貼到邊，不跟別的對齊"""
+    return isinstance(widget, QAbstractScrollArea) and not isinstance(widget, (QScrollArea, QAbstractItemView))
 
 
 def _box(widget: QWidget, page: QWidget) -> QRect:
@@ -295,11 +302,13 @@ def _stacks_in(layout: QLayout) -> Iterator[QLayout]:
 
 
 def _layouts_of(widget: QWidget) -> List[QLayout]:
-    """元件裡面怎麼排：捲動區看它捲動的內容，左右分開的（QSplitter）看每一邊；控制項不看裡面"""
+    """元件裡面怎麼排：捲動區看它捲動的內容，疊著的幾頁看現在那一頁，左右分開的（QSplitter）看每一邊；控制項不看裡面"""
     if isinstance(widget, _CONTROLS):
         return []
     if isinstance(widget, QScrollArea):
         return _layouts_of(widget.widget()) if widget.widget() else []
+    if isinstance(widget, QStackedWidget):
+        return _layouts_of(widget.currentWidget()) if widget.count() else []
     if isinstance(widget, QSplitter):
         return [layout for index in range(widget.count()) for layout in _layouts_of(widget.widget(index))]
     return [widget.layout()] if widget.layout() is not None else []
@@ -333,7 +342,9 @@ def _blocks(item, page: QWidget) -> Iterator[_Block]:
             yield from _blocks(item.layout().itemAt(index), page)
         return
     widget = item.widget()
-    if widget is None or not widget.isVisible():
+    if isinstance(widget, QStackedWidget):
+        widget = widget.currentWidget()
+    if widget is None or not widget.isVisible() or _is_canvas(widget):
         return
     layouts = _layouts_of(widget)
     if isinstance(widget, Card) or not layouts:

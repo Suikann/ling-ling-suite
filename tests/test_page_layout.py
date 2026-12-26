@@ -11,7 +11,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtWidgets import QApplication, QLineEdit, QMainWindow, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QAbstractScrollArea, QApplication, QLineEdit, QMainWindow, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
+)
 
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from ui.app import look
@@ -140,6 +142,36 @@ class TestLayoutProblems(unittest.TestCase):
         splitter.addWidget(panel("base", inside))
         splitter.addWidget(QWidget())
         self.assert_found(self.show(splitter), "左緣不齊")
+
+    def test_buttons_floating_on_something_drawn_are_measured_but_not_against_it(self):
+        """看譜：自己畫滿一整塊，貼到邊，右下角浮著按鈕"""
+        for width, problems in ((None, 0), (10, 1)):
+            with self.subTest(width=width):
+                canvas, button = QAbstractScrollArea(), PushButton("100%", nothing)
+                canvas.setMinimumHeight(200)
+                if width:
+                    button.setFixedWidth(width)
+                floating = panel("base", row(button))
+                floating.setParent(canvas)
+                floating.move(40, 40)
+                self.assertEqual(len(layout_problems(self.show(Text("望春風"), canvas), (900,))), problems)
+
+    def test_pages_on_top_of_each_other_are_measured_one_at_a_time(self):
+        """疊著的幾頁只看現在那一頁"""
+        shifted = row(PushButton("匯出", nothing), None)
+        shifted.setContentsMargins(3, 0, 0, 0)
+        tidy, ragged = column(), column(look.GAP)
+        tidy.addWidget(PushButton("匯入", nothing), 0, Qt.AlignLeft)
+        ragged.addWidget(Text("望春風"))
+        ragged.addLayout(shifted)
+        pages = QStackedWidget()
+        for inside in (tidy, ragged):
+            inside.addStretch(1)
+            pages.addWidget(panel("base", inside))
+        page = self.show(Text("曲目"), pages)
+        self.assertEqual(layout_problems(page), [])
+        pages.setCurrentIndex(1)
+        self.assert_found(page, "左緣不齊")
 
     def test_centered_buttons_of_different_widths(self):
         first, second = PushButton("匯出", nothing), PushButton("匯入一整個資料夾", nothing)
