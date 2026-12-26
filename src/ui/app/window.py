@@ -164,7 +164,10 @@ class AppWindow(QMainWindow):
         self._toast.center()
 
     def closeEvent(self, event):
-        """等正在做的做完，記住視窗大小；最大化時記放大前的，還原時才回得去。記不住不擋關閉"""
+        """匯入到一半時先留著讓人選；關的時候記住視窗大小，最大化時記放大前的，還原時才回得去。記不住不擋關閉"""
+        if not self._catalog.may_close():
+            event.ignore()
+            return
         self._catalog.stop()
         maximized = self.isMaximized()
         size = self.normalGeometry().size() if maximized else self.size()

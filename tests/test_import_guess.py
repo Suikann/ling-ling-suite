@@ -11,6 +11,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from core.import_guess import guess
 
 SCORE = "總譜那一份"
+
+
+class Unsure(str):
+    """檔名看不出是哪個聲部，先拿剩下的字當名稱"""
+
+
 FOLDER = "0312 掃描"
 
 
@@ -22,12 +28,14 @@ class TestGuess(unittest.TestCase):
 
         Args:
             title: 應該猜出的曲名
-            files: 檔名（不含副檔名）→ 應該猜出的聲部，總譜是 SCORE
+            files: 檔名（不含副檔名）→ 應該猜出的聲部，總譜是 SCORE，看不出來的是 Unsure
             folder: 資料夾名稱
         """
         found = guess([f"{name}.pdf" for name in files], folder)
         self.assertEqual(found.title, title)
         self.assertEqual([SCORE if file.is_score else file.voice for file in found.files], list(files.values()))
+        unsure = [not file.is_score and not file.certain for file in found.files]
+        self.assertEqual(unsure, [isinstance(voice, Unsure) for voice in files.values()])
 
     def test_the_title_is_what_the_file_names_share(self):
         self.assert_guessed("望春風", {"00-望春風-總譜": SCORE, "01-望春風-梆笛": "梆笛", "03-望春風-高笙": "高笙"})
@@ -55,6 +63,12 @@ class TestGuess(unittest.TestCase):
         ):
             with self.subTest(folder=folder):
                 self.assert_guessed(title, {"梆笛": "梆笛", "總譜": SCORE, "高胡": "高胡"}, folder)
+
+    def test_files_named_only_by_their_voice_do_not_hide_the_title(self):
+        self.assert_guessed("望春風", {"總譜": SCORE, "望春風-中胡": "中胡", "望春風-梆笛": "梆笛"})
+        self.assert_guessed("望春風", {"總譜": SCORE, "望春風-中胡": "中胡", "二胡": "二胡"})
+        self.assert_guessed("望春風", {"CELLO": "CELLO", "梆笛": "梆笛", "總譜": SCORE}, "望春風")
+        self.assert_guessed("望春風", {"CELLO 1": "CELLO 1", "CELLO 2": "CELLO 2", "梆笛": "梆笛"}, "望春風")
 
     def test_a_title_may_look_like_an_instrument_or_a_number(self):
         self.assert_guessed("二胡協奏曲", {"二胡協奏曲-二胡": "二胡", "二胡協奏曲-揚琴": "揚琴"})
@@ -95,11 +109,27 @@ class TestGuess(unittest.TestCase):
         self.assert_guessed("望春風", {"望春風總譜": SCORE})
         self.assert_guessed("望春風", {"梆笛": "梆笛"}, "望春風")
         self.assert_guessed("望春風", {"總譜": SCORE}, "望春風")
-        self.assert_guessed("望春風", {"望春風": ""})
+        self.assert_guessed("望春風", {"望春風": Unsure("望春風")})
+        self.assert_guessed("望春風", {"03-望春風": Unsure("03")})
 
     def test_what_is_not_recognised_is_kept_as_written(self):
         self.assert_guessed("望春風", {"望春風-竹笛Ⅰ 兼口笛": "竹笛Ⅰ 兼口笛", "望春風-弦樂四": "弦樂四", "望春風-揚琴（線譜）": "揚琴（線譜）"})
-        self.assert_guessed("望春風", {"望春風-梆笛分譜": "梆笛", "望春風-1": "", "望春風-2": ""})
+        self.assert_guessed("望春風", {"望春風-梆笛分譜": "梆笛", "望春風-1": Unsure("1"), "望春風-2": Unsure("2")})
+
+    def test_what_is_left_of_the_name_stands_in_for_an_unknown_voice(self):
+        self.assert_guessed("望春風", {"01": Unsure("01"), "02": Unsure("02"), "梆笛": "梆笛"}, "望春風")
+        self.assert_guessed("望春風", {"望春風 (1)": Unsure("(1)"), "望春風 (2)": Unsure("(2)")})
+        self.assert_guessed("望春風", {"望春風-總譜": SCORE, "望春風-分譜": Unsure("分譜")})
+
+    def test_the_place_in_the_program_is_not_part_of_the_title(self):
+        """同一首的每份都帶著同一個節目編號；後面沒有分隔符號的不是編號"""
+        self.assert_guessed("望春風", {"03-望春風-梆笛": "梆笛", "03-望春風-高胡": "高胡", "03-望春風-總譜": SCORE})
+        self.assert_guessed("望春風", {"3. 望春風 01 梆笛": "梆笛", "3. 望春風 02 高胡": "高胡"})
+        self.assert_guessed("3月", {"3月-梆笛": "梆笛", "3月-曲笛": "曲笛"})
+        self.assertEqual([file.number for file in guess(["03-望春風-梆笛.pdf", "03-望春風-高胡.pdf"], FOLDER).files], [None, None])
+        self.assertEqual(
+            [file.number for file in guess(["3-望春風-1-梆笛.pdf", "3-望春風-2-高胡.pdf"], FOLDER).files], [(1, 0), (2, 0)],
+        )
 
     def test_the_number_at_the_beginning(self):
         for names, numbers in (

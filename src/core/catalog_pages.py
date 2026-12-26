@@ -36,7 +36,7 @@ from core.catalog_list import edition_instrumentation, last_performed
 from core.catalog_models import Composer, Duration, Edition, Movement, Part, Performance, Piece, sort_order_key
 from core.catalog_numbering import is_numbered
 from core.catalog_rows import numbered_models, read_models
-from core.catalog_voices import EditionVoices, PlaceParts, has_file, part_headcount
+from core.catalog_voices import EditionVoices, PlaceParts, part_headcount
 from core.locale import t_in
 from core.models import format_duration
 
@@ -209,7 +209,8 @@ class Page:
 def missing_text(places: Sequence[PlaceParts], locale: str) -> str:
     """一個版本缺哪些譜：「齊全」、「缺 2：中阮、大提琴」或「還沒登記編制」
 
-    編制裡沒有登記檔案的聲部與還沒登記的總譜都算一份；可有可無的聲部（最少 0 人）也算，另外註明。
+    沒有譜的聲部與總譜都算一份（PlaceParts.lacking、lacks_score，譜庫核心的清單也照它算），重名的每一列都看；
+    可有可無的聲部（最少 0 人）也算，另外註明。
     有樂章的寫出是哪個樂章；整首與樂章都有編制時，整首的也註明是整首。
 
     Args:
@@ -222,14 +223,13 @@ def missing_text(places: Sequence[PlaceParts], locale: str) -> str:
     lost = []
     for place in places:
         names = []
-        if not has_file(place.score):
+        if place.lacks_score:
             names.append(t_in(locale, "catalog_page.missing.score"))
-        for part in place.voices:
-            if not has_file(part):
-                headcount = part_headcount(part)
-                optional = headcount.filled and headcount.minimum == 0
-                name = part.instrument_name
-                names.append(t_in(locale, "catalog_page.missing.optional", voice=name) if optional else name)
+        for part in place.lacking:
+            headcount = part_headcount(part)
+            optional = headcount.filled and headcount.minimum == 0
+            name = part.instrument_name
+            names.append(t_in(locale, "catalog_page.missing.optional", voice=name) if optional else name)
         if place.movement or len(places) > 1:
             where = movement_text(place.movement) if place.movement else t_in(locale, "catalog.link.whole")
             names = [t_in(locale, "catalog_page.missing.place", place=where, voice=name) for name in names]

@@ -12,7 +12,7 @@ missing_text）：每個版本、每個樂章，沒有譜的聲部與總譜各�
     [voice.name for voice in piece.voices if voice.missing]
 """
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 from core.catalog_display import composer_name
 from core.catalog_import import namesake
@@ -109,7 +109,7 @@ class CatalogView:
         orchestra = orchestra_of(part.instrument_name for part in place.named)
         return PieceView(
             piece.id, piece.title.strip(), composer_name(piece, self._composers),
-            _entry(place.score or Part(), 0, "", missing=place.is_listed and not has_file(place.score)),
+            _entry(place.score or Part(), 0, "", missing=place.lacks_score),
             tuple(
                 _entry(part, number, section_of(part.instrument_name, orchestra), missing=not has_file(part))
                 for number, part in enumerate(place.named, start=1)
@@ -122,11 +122,10 @@ class CatalogView:
 
     def _missing(self, piece: Piece) -> int:
         """一首缺幾份：全部版本、全部樂章加起來"""
-        places: List[PlaceParts] = [
-            place for edition in self._content.editions_of.get(piece.id, ())
-            for place in self._content.voices.places(edition.id) if place.is_listed
-        ]
-        return sum(not has_file(part) for place in places for part in (place.score, *place.named))
+        return sum(
+            place.lacks_score + len(place.lacking) for edition in self._content.editions_of.get(piece.id, ())
+            for place in self._content.voices.places(edition.id)
+        )
 
 
 def _entry(part: Part, number: int, section: str, missing: bool) -> VoiceEntry:

@@ -134,6 +134,16 @@ class PlaceParts:
         """有樂器表、樂章也還在的：才看得出缺哪些譜"""
         return bool(self.voices) and (self.movement is not None or not self.movement_id)
 
+    @property
+    def lacks_score(self) -> bool:
+        """缺總譜"""
+        return self.is_listed and not has_file(self.score)
+
+    @property
+    def lacking(self) -> Tuple[Part, ...]:
+        """缺譜的聲部，依樂器表的順序；重名的每一列都看，才不會漏掉"""
+        return tuple(part for part in self.named if not has_file(part)) if self.is_listed else ()
+
 
 class EditionVoices:
     """讀到的分譜列裡，每個版本的編制與各處的列"""

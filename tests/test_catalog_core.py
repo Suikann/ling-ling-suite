@@ -5,18 +5,35 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_import import PieceExists, PieceImport, VoiceImport
+from core.catalog_pages import CatalogContent, missing_text
+from core.catalog_state import unpacked
+from core.constants import LOCALE_ZH_TW
 from core.import_draft import FileKind
+from core.catalog_trouble import TroubleKind
 from services.catalog_core import CatalogReadOnly
-from services.local_catalog import TroubleKind
-from tests.catalog_core_case import CoreTestCase
-from tests.failing_writes import Crash, CrashingWrites, FailingWrites
+from tests.catalog_core_case import CoreTestCase, score_folder
+from tests.failing_writes import Crash, CrashingWrites, FailingWrites, FullDisk
 from tests.synthetic_pdfs import encrypted_pdf, file_digest
+
+
+class TestLayers(unittest.TestCase):
+    """核心沒有畫面"""
+
+    def test_importing_the_core_does_not_load_qt(self):
+        src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
+        code = (
+            f"import sys; sys.path.insert(0, {src!r}); import services.catalog_core; "
+            "print('PySide6' in sys.modules, 'ui' in sys.modules)"
+        )
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.strip(), "False False")
 
 
 class TestImport(CoreTestCase):
@@ -109,14 +126,21 @@ class TestImport(CoreTestCase):
             rows = [(0, "", "", score.read()), (1, "高音笙", "吹管", part.read())]
         self.assertEqual(self.shown(self.open()), [("望春風（新編）", "鄧雨賢", 0, rows)])
 
-    def test_a_part_changed_from_the_score_needs_a_name_first(self):
+    def test_a_part_whose_voice_is_unknown_is_imported_with_what_is_left_of_its_name(self):
+        core = self.open()
+        draft = core.read_scores([self.folder("望春風", "01.pdf", "02.pdf", "03 梆笛.pdf")])
+        self.assertEqual([(file.voice, file.certain) for file in draft.parts], [("01", False), ("02", False), ("梆笛", True)])
+        self.assertEqual((draft.unsure, draft.ready), (2, True))
+        draft.rename(draft.parts[0], "曲笛")
+        self.assertEqual(draft.unsure, 1)
+        piece_id = core.import_piece(draft.chosen())
+        self.assertEqual([voice.name for voice in core.view.piece(piece_id).voices], ["曲笛", "02", "梆笛"])
+
+    def test_a_score_that_is_a_part_after_all_still_has_a_name(self):
         draft = self.open().read_scores([self.folder("望春風", "望春風-總譜.pdf", "望春風-梆笛.pdf")])
-        self.assertTrue(draft.ready)
         score = draft.score
         draft.set_kind(score, FileKind.PART)
-        self.assertEqual((draft.ready, draft.unnamed, draft.score), (False, 1, None))
-        draft.rename(score, "曲笛")
-        self.assertTrue(draft.ready)
+        self.assertEqual((score.voice, draft.unsure, draft.score, draft.ready), ("總譜", 1, None, True))
         draft.title = "  "
         self.assertFalse(draft.ready)
 
@@ -129,16 +153,78 @@ class TestImport(CoreTestCase):
         piece = core.view.piece(piece_id)
         self.assertEqual([voice.name for voice in piece.voices], ["二胡 I", "二胡1", "中胡"])
 
-    def test_files_that_cannot_be_opened_are_left_out(self):
-        folder = self.folder("望春風", "01-望春風-梆笛.pdf", "02-望春風-高胡.pdf")
-        with open(os.path.join(folder, "02-望春風-高胡.pdf"), "wb") as f:
-            f.write(b"not a pdf")
-        encrypted_pdf(os.path.join(folder, "03-望春風-中胡.pdf"), 72)
-        draft = self.open().read_scores([folder])
-        self.assertEqual([(file.voice, file.kind, file.file.pages) for file in draft.files], [
-            ("梆笛", FileKind.PART, 1), ("高胡", FileKind.SKIP, 0), ("中胡", FileKind.SKIP, 0),
+    def broken(self, folder: str, *names: str):
+        """放幾份打不開的 PDF"""
+        for name in names:
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(b"not a pdf")
+
+    def test_a_part_that_cannot_be_opened_is_missing_instead_of_forgotten(self):
+        folder = self.folder("望春風", "01-望春風-梆笛.pdf")
+        self.broken(folder, "00-望春風-總譜.pdf", "02-望春風-高胡.pdf", "03-望春風.pdf")
+        encrypted_pdf(os.path.join(folder, "04-望春風-中胡.pdf"), 72)
+        core = self.open()
+        draft = core.read_scores([folder])
+        self.assertEqual([(file.name, file.kind) for file in draft.files], [
+            ("00-望春風-總譜.pdf", FileKind.SCORE), ("01-望春風-梆笛.pdf", FileKind.PART), ("02-望春風-高胡.pdf", FileKind.PART),
+            ("04-望春風-中胡.pdf", FileKind.PART), ("03-望春風.pdf", FileKind.SKIP),
         ])
-        self.assertEqual([file.file.defect.value for file in draft.files[1:]], ["unreadable", "encrypted"])
+        self.assertEqual([file.file.defect and file.file.defect.value for file in draft.files], [
+            "unreadable", None, "unreadable", "encrypted", "unreadable",
+        ])
+        self.assertEqual(draft.broken, 4)
+        piece_id = core.import_piece(draft.chosen())
+        piece = core.view.piece(piece_id)
+        self.assertEqual([(voice.name, voice.missing) for voice in (piece.score, *piece.voices)], [
+            ("", True), ("梆笛", False), ("高胡", True), ("中胡", True),
+        ])
+
+    def test_nothing_can_be_imported_when_no_file_can_be_opened(self):
+        folder = self.folder("望春風")
+        self.broken(folder, "望春風-梆笛.pdf")
+        self.assertFalse(self.open().read_scores([folder]).ready)
+
+    def test_files_added_later_join_the_same_piece(self):
+        core = self.open()
+        folder = self.folder("望春風", "望春風-梆笛.pdf", "望春風-高笙.pdf", "望春風-二胡.pdf")
+        draft = core.read_scores([folder])
+        by_name = {file.name: file for file in draft.files}
+        draft.title, draft.composer = "望春風（新編）", "鄧雨賢"
+        draft.rename(by_name["望春風-高笙.pdf"], "高音笙")
+        draft.set_kind(by_name["望春風-二胡.pdf"], FileKind.SKIP)
+        added = draft.add(core.read_scores([folder, self.folder("總譜", "總譜.pdf", "望春風-中胡.pdf", "封面.jpg")]))
+        self.assertEqual((added, draft.skipped), (2, 1))
+        self.assertEqual((draft.title, draft.composer), ("望春風（新編）", "鄧雨賢"))
+        self.assertEqual([(file.kind, file.voice) for file in draft.files], [
+            (FileKind.SCORE, "總譜"), (FileKind.PART, "梆笛"), (FileKind.PART, "高音笙"), (FileKind.PART, "中胡"), (FileKind.SKIP, "二胡"),
+        ])
+
+    def test_a_second_score_does_not_replace_the_first(self):
+        core = self.open()
+        draft = core.read_scores([self.folder("望春風", "望春風-總譜.pdf", "望春風-梆笛.pdf")])
+        first = draft.score
+        draft.add(core.read_scores([self.folder("別處", "望春風-總譜修正.pdf")]))
+        self.assertIs(draft.score, first)
+        self.assertEqual([file.voice for file in draft.parts], ["梆笛", "總譜修正"])
+
+    def test_a_good_copy_takes_the_place_of_the_one_that_cannot_be_opened(self):
+        core = self.open()
+        folder = self.folder("望春風", "望春風-梆笛.pdf")
+        self.broken(folder, "望春風-總譜.pdf", "望春風-高胡.pdf", "望春風-中胡.pdf")
+        draft = core.read_scores([folder])
+        draft.rename(next(file for file in draft.files if file.voice == "中胡"), "二胡")
+        score_folder(self.outside, "望春風", "望春風-中胡.pdf")  # 同一個位置換成好的
+        draft.add(core.read_scores([
+            os.path.join(folder, "望春風-中胡.pdf"), self.folder("重新匯出", "望春風-總譜.pdf", "望春風-高胡.pdf"),
+        ]))
+        self.assertEqual([(file.kind, file.voice, file.file.defect) for file in draft.files if file.kind is not FileKind.SKIP], [
+            (FileKind.SCORE, "總譜", None), (FileKind.PART, "梆笛", None), (FileKind.PART, "高胡", None), (FileKind.PART, "二胡", None),
+        ])
+
+    @unittest.skipIf(os.path.normcase("A") == "a" or sys.platform == "darwin", "這個平台的檔名不分大小寫")
+    def test_names_that_differ_only_in_case_are_different_files(self):
+        folder = self.folder("Spring", "Flute.pdf", "flute.pdf")
+        self.assertEqual(len(self.open().read_scores([folder, os.path.join(folder, "flute.pdf")]).files), 2)
 
     def test_the_files_picked_are_not_touched(self):
         folder = self.folder("望春風", "00-望春風-總譜.pdf", "01-望春風-梆笛.pdf")
@@ -172,6 +258,18 @@ class TestMissing(CoreTestCase):
                 (1, "梆笛", False), (2, "低音笙", True), (3, "高胡", False),
             ])
             self.assertEqual([core.view.piece(each).missing for each in (whole, scored, alone)], [2, 0, 0])
+
+
+    def test_the_overview_page_counts_the_same_missing_scores(self):
+        """重名的兩列都看：後面那一列缺譜也不漏報"""
+        wind = os.path.join(self.folder("望春風", "梆笛.pdf"), "梆笛.pdf")
+        core = self.open()
+        core.import_piece(PieceImport("望春風", "", wind, (VoiceImport("二胡 I", wind), VoiceImport("二胡1", ""), VoiceImport("中胡", ""))))
+        self.assertEqual(core.view.pieces[0].missing, 2)
+        with open(os.path.join(self.catalog, "catalog.json"), encoding="utf-8") as f:
+            content = CatalogContent(unpacked(json.load(f)).tables(), LOCALE_ZH_TW)
+        edition = content.editions_of[content.pieces[0].id][0]
+        self.assertEqual(missing_text(content.voices.places(edition.id), LOCALE_ZH_TW), "缺 2：二胡1、中胡")
 
 
 class TestSameTitle(CoreTestCase):
@@ -223,12 +321,16 @@ class TestSaving(CoreTestCase):
                 self.import_into(crashing, second)
             except Crash:
                 pass
-            reopened = self.shown(self.open())
+            again = self.open()
+            reopened = self.shown(again)
             if not files.crashed:
+                self.assertEqual(again.unfinished, "")
                 break
             outcomes.append(len(reopened))
             with self.subTest(step=step):
                 self.assertEqual(reopened[:1], old)
+                self.assertEqual(again.unfinished, "" if len(reopened) > 1 or step < 2 else "四季")
+                self.assertEqual(self.open().unfinished, "", "說過一次就好")
                 if len(reopened) > 1:
                     self.assertEqual([row[1:3] for row in reopened[1][3]], [("", ""), ("高胡", "拉弦")])
                     self.assertTrue(all(row[3] for row in reopened[1][3]))
@@ -257,6 +359,49 @@ class TestSaving(CoreTestCase):
             self.import_into(core, folder)
         self.assertEqual(self.shown(core), [])
         self.assertEqual(self.shown(self.open()), [])
+
+    def test_a_failed_import_leaves_no_scores_behind(self):
+        first = self.folder("望春風", "望春風-梆笛.pdf")
+        shared = os.path.join(first, "望春風-梆笛.pdf")
+        core = self.open()
+        self.import_into(core, first)
+        kept = self.files_kept()
+        new = os.path.join(self.folder("四季", "四季-高胡.pdf"), "四季-高胡.pdf")
+        gone = os.path.join(self.outside, "沒有這份.pdf")
+        for chosen, error in (
+            (PieceImport("四季", "", new, (VoiceImport("梆笛", shared), VoiceImport("高胡", gone))), OSError),
+            (PieceImport("望春風", "", new, (VoiceImport("梆笛", shared),)), PieceExists),
+        ):
+            with self.subTest(error=error):
+                with self.assertRaises(error):
+                    core.import_piece(chosen)
+                self.assertEqual(self.files_kept(), kept)
+                self.assertEqual((self.open().unfinished, len(self.shown(self.open()))), ("", 1))
+
+    def test_after_the_disk_was_full_smaller_changes_still_fit(self):
+        folder = self.folder("望春風", *(f"{number:02d}-望春風-二胡 {number}.pdf" for number in range(1, 11)))
+        size = sum(os.path.getsize(os.path.join(folder, name)) for name in os.listdir(folder))
+        core = self.open(FullDisk(self.catalog, size // 2))
+        with self.assertRaises(OSError):
+            self.import_into(core, folder)
+        self.assertEqual(self.files_kept(), [])
+        core.import_piece(PieceImport("四季", "盧亮輝", "", (VoiceImport("梆笛", ""),)))
+        self.assertEqual([entry.title for entry in self.open().view.pieces], ["四季"])
+
+    def test_a_damaged_copy_is_replaced_when_the_same_score_comes_again(self):
+        folder = self.folder("望春風", "望春風-梆笛.pdf")
+        source = os.path.join(folder, "望春風-梆笛.pdf")
+        with open(source, "rb") as f:
+            good = f.read()
+        core = self.open()
+        path = core.score_path(self.imported(core, folder).voices[0].md5)
+        for damaged in (good[:100], bytes(len(good))):
+            with self.subTest(size=len(damaged)):
+                with open(path, "wb") as f:
+                    f.write(damaged)
+                core.import_piece(PieceImport(f"四季 {len(damaged)}", "", source, ()))
+                with open(path, "rb") as f:
+                    self.assertEqual(f.read(), good)
 
     def test_when_a_file_is_gone_nothing_is_imported(self):
         folder = self.folder("望春風", "00-望春風-總譜.pdf", "01-望春風-梆笛.pdf")
@@ -301,6 +446,14 @@ class TestSaving(CoreTestCase):
         kept = [name for name in os.listdir(self.catalog) if name.startswith("catalog-unreadable")]
         self.assertEqual(len(kept), len(broken))
 
+    def test_a_catalog_set_aside_is_mentioned_until_there_is_a_new_one(self):
+        self.written(b"{")
+        first = self.open().trouble
+        again = self.open()
+        self.assertEqual((again.trouble.kind, again.trouble.path), (TroubleKind.SET_ASIDE, first.path))
+        self.import_into(again, self.folder("望春風", "望春風-梆笛.pdf"))
+        self.assertIsNone(self.open().trouble)
+
     def test_a_catalog_from_a_newer_version_is_left_alone(self):
         """格式比較新，或有這一版不認得的東西：存回去就會少掉"""
         folder = self.folder("望春風", "望春風-梆笛.pdf")
@@ -336,6 +489,9 @@ class TestListening(CoreTestCase):
         core.subscribe(lambda: heard.append([entry.title for entry in core.view.pieces]))
         self.import_into(core, self.folder("望春風", "望春風-梆笛.pdf"))
         self.assertEqual(heard, [["望春風"]])
+        with self.assertRaises(PieceExists):
+            self.import_into(core, self.folder("望春風", "望春風-梆笛.pdf"))
+        self.assertEqual(len(heard), 1)
 
 
 if __name__ == "__main__":

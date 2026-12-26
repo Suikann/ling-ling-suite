@@ -34,12 +34,12 @@ Work = Callable[[Callable[[], bool], Callable[[Any], None]], Any]
 class _Channel:
     """背景執行緒送回主執行緒的唯一管道：放棄之後什麼都不送，送的當下不會被放棄"""
 
-    def __init__(self, reported: Callable[[Any], None], done: Callable[[Any], None], raised: Callable[[str], None]):
+    def __init__(self, reported: Callable[[Any], None], done: Callable[[Any], None], raised: Callable[[Exception], None]):
         """
         Args:
             reported: 送出進度的訊號 emit
             done: 送出結果的訊號 emit
-            raised: 送出錯誤訊息的訊號 emit
+            raised: 送出例外的訊號 emit
         """
         self._lock = threading.Lock()
         self._abandoned = False
@@ -60,9 +60,9 @@ class _Channel:
         """送出結果（背景執行緒呼叫）"""
         self._send(self._done, result)
 
-    def raised(self, message: str) -> None:
-        """送出錯誤訊息（背景執行緒呼叫）"""
-        self._send(self._raised, message)
+    def raised(self, error: Exception) -> None:
+        """送出工作拋出的例外（背景執行緒呼叫）"""
+        self._send(self._raised, error)
 
     def _send(self, emit: Callable[[Any], None], value: Any) -> None:
         """還沒被放棄時發出訊號；跨執行緒的訊號只排進主執行緒的事件佇列，持鎖時間很短"""
@@ -76,7 +76,7 @@ def _run(work: Work, should_cancel: Callable[[], bool], channel: _Channel) -> No
     try:
         result = work(should_cancel, channel.report)
     except Exception as e:
-        channel.raised(str(e))
+        channel.raised(e)
         return
     channel.done(result)
 
@@ -85,6 +85,7 @@ class BackgroundTask(QObject):
     """在背景執行緒執行一件可取消的工作
 
     progressed、finished、failed 都在主執行緒發出；finished 與 failed 只會發出其中一個，發出前 is_running 已轉為 False。
+    failed 只帶錯誤訊息；要分種類時收到之後看 error，它是工作拋出的例外本身。
     取消只是要求：工作在下一次呼叫 should_cancel 時自行停下，照常以 finished 交回結果。
     工作還在跑時要刪掉這個物件（例如關閉主視窗），先呼叫 abandon。
     """
@@ -94,7 +95,7 @@ class BackgroundTask(QObject):
     failed = Signal(str)
     _reported = Signal(object)
     _done = Signal(object)
-    _raised = Signal(str)
+    _raised = Signal(object)
 
     def __init__(self, work: Work, parent=None):
         """
@@ -108,6 +109,7 @@ class BackgroundTask(QObject):
         self._channel = _Channel(self._reported.emit, self._done.emit, self._raised.emit)
         self._thread = None
         self._running = False
+        self.error: Optional[Exception] = None
         self._reported.connect(self.progressed)
         self._done.connect(self._deliver_result)
         self._raised.connect(self._deliver_error)
@@ -160,10 +162,11 @@ class BackgroundTask(QObject):
         self._running = False
         self.finished.emit(result)
 
-    def _deliver_error(self, message: str) -> None:
-        """在主執行緒交回工作拋出的錯誤訊息"""
+    def _deliver_error(self, error: Exception) -> None:
+        """在主執行緒交回工作拋出的例外"""
         self._running = False
-        self.failed.emit(message)
+        self.error = error
+        self.failed.emit(str(error))
 
 
 class TaskTexts(NamedTuple):

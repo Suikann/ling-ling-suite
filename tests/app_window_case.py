@@ -95,7 +95,7 @@ class AppWindowTestCase(unittest.TestCase):
         self.catalog = os.path.join(folder, "catalogs", "local")
         self.outside = os.path.join(folder, "使用者的檔案")
         os.makedirs(self.outside)
-        self.system, self.picker = FakeSystem(), FakePicker()
+        self.system, self.picker, self.files = FakeSystem(), FakePicker(), FileService()
 
     def open_window(self, area: QRect = DESKTOP) -> AppWindow:
         """像啟動程式那樣讀偏好、打開這台電腦上的譜庫與主視窗
@@ -113,8 +113,8 @@ class AppWindowTestCase(unittest.TestCase):
         return window
 
     def open_core(self) -> CatalogCore:
-        """這台電腦上的譜庫；主視窗打開時也是它"""
-        return CatalogCore(self.catalog, FileService(), get_locale())
+        """這台電腦上的譜庫，以 self.files 讀寫；主視窗打開時也是它"""
+        return CatalogCore(self.catalog, self.files, get_locale())
 
     def activate(self, window: AppWindow):
         """切到這個視窗，等到它真的是作用中的（qWaitForWindowActive 在離螢幕時會提早回報）"""

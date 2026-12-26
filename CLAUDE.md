@@ -53,7 +53,7 @@ python -m pytest tests/ -v      # 執行測試
 - `move_history.py`、`move_service.py`、`preview_dialog.py`、`MainWindow.prompt_pending_recovery`，或預檢、復原／重做、中斷還原：`docs/architecture/move-history.md`
 - `split_service.py`、`workspace_service.py`、`split_dialog.py`、`workspace_dialog.py`，或分割、工作區：`docs/architecture/workspace.md`
 - `publish_service.py`、`publish_runner.py`、`orphan_cleanup.py`、`retract_service.py`、`recall_service.py`、`publish_run.py`、`publish_retract_dialog.py`、`publish_recall_dialog.py`，或發譜、撤回、收回：`docs/architecture/publish.md`
-- `catalog_core.py`、`local_catalog.py`、`import_reader.py`、`catalog_state.py`、`catalog_view.py`、`catalog_import.py`、`import_draft.py`、`import_guess.py`、`score_order.py`，或新視窗讀寫譜庫、匯入：`docs/architecture/catalog-core.md`
+- `catalog_core.py`、`local_catalog.py`、`import_reader.py`、`catalog_state.py`、`catalog_view.py`、`catalog_import.py`、`catalog_trouble.py`、`import_draft.py`、`import_guess.py`、`score_order.py`，或新視窗讀寫譜庫、匯入：`docs/architecture/catalog-core.md`
 - 讀寫使用者資料目錄（`APPDATA_DIR`）或本機的譜庫（`LOCAL_CATALOGS_DIR`）的程式碼：`docs/architecture/data-storage.md`
 
 <!-- lingling:git-workflow trunk=develop guarded=main -->

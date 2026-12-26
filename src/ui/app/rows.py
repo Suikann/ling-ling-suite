@@ -16,7 +16,7 @@ DrawnList 是清單本身：哪一列選到了、滑過、鍵盤走到哪裡、�
     pieces.picked.connect(open_piece)     # 送出那一列的 key
 """
 from dataclasses import dataclass
-from typing import Any, List, Optional, Sequence, Type
+from typing import Any, Callable, List, Optional, Sequence, Type, Union
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -36,13 +36,18 @@ class Line:
     Attributes:
         key: 認得出是哪一列；重新填過之後照它找回選到的
         data: 交給 RowPainter 畫的內容
-        name: 這一列叫什麼（給螢幕閱讀器）
+        name: 這一列叫什麼（給螢幕閱讀器）；要照介面語言組出來的給函式，換語言時再問一次
         heading: 是一段的標題，選不到
     """
     key: Any
     data: Any
-    name: Words
+    name: Union[Words, Callable[[], str]]
     heading: bool = False
+
+    @property
+    def spoken(self) -> str:
+        """照現在的介面語言叫什麼"""
+        return self.name() if callable(self.name) else written(self.name)
 
 
 @dataclass(frozen=True)
@@ -139,6 +144,23 @@ def pill(words: str, right: float, middle: float, base: QFont) -> Drawn:
     return Drawn(
         words, QRectF(right - width, middle - look.PILL_HEIGHT / 2, width, look.PILL_HEIGHT), "warn", look.CAPTION_SIZE,
         QFont.DemiBold, Qt.AlignHCenter, ground="warn_ground", radius=look.PILL_HEIGHT // 2,
+    )
+
+
+def button(words: str, right: float, middle: float, base: QFont, lit: bool) -> Drawn:
+    """清單上的一顆按鈕：跟一般的按鈕一樣大，上下疊著才對得齊
+
+    Args:
+        words: 按鈕上的字
+        right: 右緣
+        middle: 上下的中間在哪裡
+        base: 清單的字型
+        lit: 這一列亮著；底色深一點，才看得出是按鈕
+    """
+    width = width_of(words, base) + 2 * look.BUTTON_PAD
+    return Drawn(
+        words, QRectF(right - width, middle - look.CONTROL_HEIGHT / 2, width, look.CONTROL_HEIGHT), align=Qt.AlignHCenter,
+        ground="button_hover" if lit else "button", radius=look.CONTROL_RADIUS,
     )
 
 
@@ -243,7 +265,7 @@ class DrawnList(QListWidget):
         for line in lines:
             item = QListWidgetItem()
             item.setData(_LINE, line)
-            item.setData(Qt.AccessibleTextRole, written(line.name))
+            item.setData(Qt.AccessibleTextRole, line.spoken)
             item.setFlags(Qt.NoItemFlags if line.heading else Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable)
             self.addItem(item)
         self._chosen = chosen
@@ -352,7 +374,7 @@ class DrawnList(QListWidget):
         if event.type() == QEvent.LanguageChange:
             self.setAccessibleName(written(self._name))
             for row in range(self.count()):
-                self.item(row).setData(Qt.AccessibleTextRole, written(self.line(row).name))
+                self.item(row).setData(Qt.AccessibleTextRole, self.line(row).spoken)
         self.viewport().update()
 
     def event(self, event) -> bool:

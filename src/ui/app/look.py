@@ -146,7 +146,7 @@ TEXT_ON: Dict[str, Tuple[str, ...]] = {
         "rail", "side", "base", "canvas", "field", "hover", "button", "button_hover", "selected", "warn_ground",
     ),
     "muted": ("rail", "side", "base", "canvas", "field", "hover", "button", "selected"),
-    "accent_text": ("rail", "side", "base", "canvas", "field"),
+    "accent_text": ("rail", "side", "base", "canvas", "field", "hover", "selected"),
     "on_accent": ("accent", "accent_hover"),
     "on_selected": ("selected",),
     "warn": ("rail", "side", "base", "canvas", "warn_ground", "hover", "selected"),

@@ -85,6 +85,19 @@ class TestAbandonedCatalogTasks(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_what_was_raised_can_be_told_apart(self):
+        error, told = FileNotFoundError("沒有這份"), []
+
+        def work(_should_cancel, _report):
+            """丟出例外的工作"""
+            raise error
+        task = BackgroundTask(work)
+        task.failed.connect(lambda message: told.append((message, task.error)))
+        task.start()
+        self.assertTrue(task.wait(5))
+        QApplication.processEvents()
+        self.assertEqual(told, [("沒有這份", error)])
+
     def test_a_result_already_on_its_way_is_dropped_after_abandoning(self):
         parent = QObject()
         self.addCleanup(parent.deleteLater)

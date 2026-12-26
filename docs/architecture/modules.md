@@ -8,7 +8,7 @@
 
 | 職責 | 入口 |
 |------|------|
-| 判斷兩條路徑是否同一個檔（絕對路徑、不分大小寫） | `core/paths.py` 的 `path_key`、`same_path`、`is_inside`；沒有本機路徑的名稱（Drive 檔名）用同一規則的 `name_key` |
+| 判斷兩條路徑是否同一個檔（絕對路徑、不分大小寫） | `core/paths.py` 的 `path_key`、`same_path`、`is_inside`；沒有本機路徑的名稱（Drive 檔名）用同一規則的 `name_key`。漏掉一份比重複列一份嚴重時（讀進使用者選的檔）用 `exact_path_key`：Linux 上只有大小寫不同的是兩個檔 |
 | 判斷兩個聲部名稱是否同一聲部（結尾編號互通）或同一樂器（去掉結尾編號） | `core/voice_names.py` 的 `same_voice`、`voice_key`、`same_instrument`、`instrument_key`；規則寫死在模組 docstring。依名稱配對分譜、同一份樂器表不重名（`duplicate_rows` 列出重名的列，`voice_index` 找同一聲部的第一列）、發譜對到 HuaXia 聲部、依聲部配值（`match_by_voice`：舊專案人數展開、換樂器表時沿用人數、複製編制）、自動完成的同名標記都經它，同一樂器只用在聲部組對照的鍵。只用於比對，各處保留自己的寫法；檔名與路徑用上一列的 `name_key`、`path_key` |
 | 聲部名稱的自動完成（候選來源、排序與「同一聲部」標記） | 候選在 `core/voice_suggestions.py`：`VoiceCandidates` 全程式一份，由 `MainWindow` 建立後交給編制表、分割視窗與譜庫視窗；譜庫視窗讀到總覽時記下譜庫用過的聲部名稱（`CatalogOverview.voice_names`，依使用次數排序，與總覽同一次試算表讀取），還沒讀過譜庫時候選是專案其他群組的名稱加上預設樂器表；`suggest` 列出包含輸入文字或同一聲部的候選。欄位掛上自動完成經 `ui/voice_completer.py` 的 `attach_voice_completer`（表格的編輯欄用 `VoiceNameDelegate`）。只提示、不改寫輸入，也不參與比對 |
 | 聲部清單換成譜庫的時，分譜依聲部名稱帶著走（依名稱配對）與套用前的預覽 | `Project.apply_catalog_voices`；預覽每個聲部配到的分譜是 `Project.merge_rows`，兩者同一套規則（見 [project.md](project.md) 的連到譜庫）。連線選用譜庫的經它，開啟專案時套用譜庫的新清單也沿用，不另寫一份配對 |
@@ -60,7 +60,7 @@
 | 使用 PyMuPDF（算繪、壓縮、檢查） | `services/pdf_service.py` 裡掛 `_exclusive` 的函式：全部經同一把鎖，一次只有一個在執行（PyMuPDF 不能多執行緒同時使用，壓縮檢查讀的 MuPDF 警告也是全程式一份）。新的 PyMuPDF 呼叫也要掛上 |
 | 壓縮的比較畫面：逐份對照原檔與壓縮後、決定留下或不要、開啟壓縮檔 | `ui/compression_compare.py` 的 `CompressionCompareDialog`：只接（顯示名稱，壓縮結果），由 `kept()` 交回要交出的結果；獨立壓縮由 `MainWindow._deliver_compressed` 開啟，發譜預覽「檔案」步的「比較」以單一份開啟（不要這份就是不發這份） |
 | 壓縮的批次（多選檔、整個資料夾、另存單一檔）、輸出位置規則（預設位置、一批擋下輸入的資料夾、另存單一檔只擋原檔、會被覆蓋的檔）、整批壓縮與交出 | `services/compression_output_service.py` 的 `CompressionOutputService`；單一檔是只有一份的一批。主視窗整批壓完後由 `MainWindow._deliver_compressed` 先開比較畫面，再交出留下的。不交到輸出位置、每份壓好就交回的逐份壓縮（發譜預覽「檔案」步壓縮超過上限的檔，取消後可以再壓沒壓到的）是同一檔的 `compress_each`，進度文字同樣由 `ui/compress_pdf.py` 的 `describe_progress` 寫 |
-| 在背景執行可取消的長工作：進度與取消鈕、期間鎖住重新命名、分割、旋轉、復原、重做（存入譜庫、清除本機檔案、下載回原位與撤銷存入另以 `locks_project` 連專案編輯與存檔也鎖住），關閉時詢問要不要取消 | 一個視窗一次一件的長工作經 `ui/background_task.py` 的 `TaskSlot`（狀態列進度、取消、拋出例外時的錯誤框、關閉時詢問並等 `CLOSE_WAIT_SECONDS`；各種工作的字串鍵是 `TaskTexts.of(開頭)`）：主視窗是 `MainWindow._run_in_background`（加上鎖住專案），譜庫視窗的一般下載也用它。發譜在主視窗另有一個 `TaskSlot`（`MainWindow._publishing`），不占用上面那一件、不鎖住任何操作（發出去的是快照，見 [publish.md](publish.md)）。結束後把指紋交回專案的工作，只存專案檔的規則是 `MainWindow._save_after_task`。要接譜庫的長工作以 `ui/catalog_tasks.py` 的 `catalog_work` 包起來（接不上時交回帶錯誤的結果）。背景執行緒由 `BackgroundTask` 管：工作交回後在主執行緒刪掉；關閉時等不到它停下就 `abandon`，背景執行緒之後不再碰它 |
+| 在背景執行可取消的長工作：進度與取消鈕、期間鎖住重新命名、分割、旋轉、復原、重做（存入譜庫、清除本機檔案、下載回原位與撤銷存入另以 `locks_project` 連專案編輯與存檔也鎖住），關閉時詢問要不要取消 | 一個視窗一次一件的長工作經 `ui/background_task.py` 的 `TaskSlot`（狀態列進度、取消、拋出例外時的錯誤框、關閉時詢問並等 `CLOSE_WAIT_SECONDS`；各種工作的字串鍵是 `TaskTexts.of(開頭)`）：主視窗是 `MainWindow._run_in_background`（加上鎖住專案），譜庫視窗的一般下載也用它。發譜在主視窗另有一個 `TaskSlot`（`MainWindow._publishing`），不占用上面那一件、不鎖住任何操作（發出去的是快照，見 [publish.md](publish.md)）。結束後把指紋交回專案的工作，只存專案檔的規則是 `MainWindow._save_after_task`。要接譜庫的長工作以 `ui/catalog_tasks.py` 的 `catalog_work` 包起來（接不上時交回帶錯誤的結果）。背景執行緒由 `BackgroundTask` 管：工作交回後在主執行緒刪掉；關閉時等不到它停下就 `abandon`，背景執行緒之後不再碰它。要分失敗的種類時看 `BackgroundTask.error`，它是工作拋出的例外本身 |
 | OAuth 登入時開瀏覽器、在 `127.0.0.1` 的隨機埠等回呼（Google 與 Discord 共用） | `services/local_callback.py` 的 `LocalCallback`：回傳回呼的 query 參數，逾時、取消都關掉本機伺服器；兌換權杖與檢查 `state` 由各登入服務做 |
 | 這次執行是否為打包版、打包版的資源目錄（`sys.frozen`、`sys._MEIPASS`） | `core/launch_env.py` 的 `current_build`，呼叫當下讀；repo 根目錄是 `core/constants.py` 的 `REPO_ROOT`。不在別處直接讀 `sys.frozen`、`sys._MEIPASS` 或以 `__file__` 推 repo 根目錄 |
 | 內附 Google 用戶端檔的位置 | `core/launch_env.py` 的 `bundled_client_secrets_path`：打包版讀資源目錄，從原始碼執行讀 repo 根目錄 |
@@ -69,12 +69,12 @@
 | 分割、旋轉對話框與比較畫面共用的 UI 輔助 | `ui/widgets.py`：`ThumbnailLoader` 在背景算繪 PDF 頁面（縮圖、比較畫面的頁面），只交出最近一次載入的結果，`close` 等還在算繪的執行緒結束才回傳（比較畫面關閉時，呼叫端接著丟掉的壓縮檔才不會還開著）；`ensure_file_exists` 提示找不到檔案 |
 | 存檔對話框：沒打副檔名時補上，補上後的檔名已有檔案時先確認取代 | `ui/widgets.py` 的 `ask_save_path` |
 | 新視窗讀寫譜庫：曲目、樂器表、譜在這台電腦的位置、匯入 | `services/catalog_core.py` 的 `CatalogCore`，畫面只經它；換掉內容只在它的 `_change`，碰這台電腦上的譜庫資料夾只在 `services/local_catalog.py`（見 [catalog-core.md](catalog-core.md)）。舊畫面仍經上面的 `CatalogService` 那幾列 |
-| 分譜的一列有沒有譜（缺不缺） | `core/catalog_voices.py` 的 `has_file`：登記了 Drive 檔，或記著內容（`md5`，還沒上傳的） |
+| 分譜的一列有沒有譜、一處缺哪些 | `core/catalog_voices.py` 的 `has_file`：登記了 Drive 檔，或記著內容（`md5`，還沒上傳的）；一處缺哪些是 `PlaceParts.lacking` 與 `lacks_score`，曲目總覽與新視窗的清單都照它 |
 | 樂器在總譜上的先後、屬於哪個聲部組、一份編制是國樂團還是西樂團（新視窗） | `core/score_order.py` 的 `placement`、`section_of`、`orchestra_of`；舊畫面用 `core/sections.py` |
 | 從檔名猜曲名、總譜與聲部（新視窗的匯入） | `core/import_guess.py` 的 `guess`；舊畫面用 `core/template_engine.py` |
 | 新視窗（#155，`ui/app/`）的外觀：顏色、對齊線、字級、按鈕種類與尺寸 | `ui/app/look.py`；現在用哪一組顏色全程式一份，`dress` 換上、`colors()` 讀。圖示在 `ui/app/icons.py`，照現在的顏色上色。規則見 [CODING_STANDARDS.md](../../CODING_STANDARDS.md) 的「介面」 |
 | 新視窗的文字、按鈕、欄位、選單、卡片、標題列與一整頁 | `ui/app/parts.py`：換語言、換外觀與 Enter 都由元件自己處理；幾件事寫成一行用 `beside`，在一個地方打開選單用 `open_menu` |
-| 新視窗自己畫的清單：選到、滑過、鍵盤走到哪裡，每一列的字 | `ui/app/rows.py` 的 `DrawnList` 與 `RowPainter`；編號方塊是 `badge`，「缺」這種標記是 `pill` |
+| 新視窗自己畫的清單：選到、滑過、鍵盤走到哪裡，每一列的字 | `ui/app/rows.py` 的 `DrawnList` 與 `RowPainter`；編號方塊是 `badge`，「缺」這種標記是 `pill`，列上的按鈕是 `button` |
 | 檔案拖進新視窗 | `ui/app/landing.py` 的 `Landing`，由主視窗建立，整個視窗都接、一律當成複製；其他元件不接（`Field` 關掉了，`tests/test_library_window.py` 會查） |
 | 新視窗開系統的選檔視窗 | `ui/app/file_picker.py` 的 `FilePicker`；測試注入替身 |
 | 新視窗的鍵盤外框：什麼時候畫、畫在哪裡 | `ui/app/focus_outline.py` 的 `FocusOutline`，由主視窗建立；長相在 `look.py` 的 `tabbed` |
@@ -91,7 +91,7 @@
 - 新視窗（`ui/app/`）從主視窗測：打開 `AppWindow`，用滑鼠與鍵盤操作，看畫面上的字與能不能按（`tests/app_window_case.py` 的 `AppWindowTestCase`：譜庫、選檔視窗與系統深淺色都是替身或在臨時資料夾，再開一次視窗就是關掉再開；自己畫的清單以 `rows_of` 讀、`click_words` 點）。每一頁另外套用 `tests/page_layout.py` 量版面（連同 `DrawnList` 每一列裡面）與鍵盤到不到得了，中英文各一次；量測本身由 `tests/test_page_layout.py` 以故意排壞的頁釘住
 - 共用 fixture：
   - `tests/path_spellings.py`：同一路徑的不同寫法（大小寫、相對路徑、多餘分隔符），測路徑比對
-  - `tests/failing_writes.py`：寫到（原子寫入或附加）指定檔案就失敗的 `FailingWrites`，與做到第幾步就當掉、把寫到一半的留在磁碟上的 `CrashingWrites`，都是 `FileService`，注入給要測寫入失敗的服務
+  - `tests/failing_writes.py`：寫到（原子寫入或附加）指定檔案就失敗的 `FailingWrites`，做到第幾步就當掉、把寫到一半的留在磁碟上的 `CrashingWrites`，放到這麼大就滿了的 `FullDisk`，與抄檔時停住的 `SlowCopies`，都是 `FileService`，注入給要測寫入失敗的服務
   - `tests/catalog_core_case.py`：譜庫核心的 `CoreTestCase`（臨時資料夾裡的譜庫，`open` 再呼叫一次就是關掉再開）與放著合成譜的資料夾 `score_folder`；情況多的、當掉的在 `tests/test_catalog_core.py` 測，主視窗只走完整的一輪
   - `tests/other_instance.py`：以子行程扮演另一個持有單一實例鎖的程式
   - `tests/memory_keyring.py`：記憶體裡的 keyring backend，注入給 `SecureStorage`；可設成沒有安全儲存、被鎖住、寫入或刪除失敗。測試一律注入它，不碰系統的安全儲存

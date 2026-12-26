@@ -6,13 +6,13 @@
 「望春風-高胡」「望春風-高音笙」共同的是「望春風」，不是「望春風-高」；切在哪裡以切完之後看得出樂器的多少決定，
 「二胡 I」「二胡 II」共同的「二胡」是樂器，不是曲名。
 
-聲部名稱照檔名寫，不換成全名。
+聲部名稱照檔名寫，不換成全名；看不出來的拿檔名剩下的字先當名稱（FileGuess.certain 是 False），人再改。
 
 使用範例：
     from core.import_guess import guess
     found = guess(["00-望春風-總譜.pdf", "01-望春風-梆笛.pdf"], "0312")
     found.title                                   # 望春風
-    [(file.is_score, file.voice, file.number) for file in found.files]   # [(True, "", (0, 0)), (False, "梆笛", (1, 0))]
+    [(file.is_score, file.voice, file.number) for file in found.files]   # [(True, "總譜", (0, 0)), (False, "梆笛", (1, 0))]
 """
 import os
 import re
@@ -55,11 +55,13 @@ class FileGuess:
 
     Attributes:
         is_score: 是總譜
-        voice: 聲部名稱；總譜與看不出來的是空字串
+        voice: 聲部名稱；看不出來的與總譜是檔名剩下的字，不會是空的
+        certain: voice 是檔名寫的聲部名稱，不是剩下的字
         number: 檔名開頭的編號（第幾，之幾）；沒有編號時為 None
     """
     is_score: bool
     voice: str
+    certain: bool
     number: Optional[Number]
 
 
@@ -80,10 +82,11 @@ def guess(names: Sequence[str], folder: str) -> Guess:
     Returns:
         猜的結果
     """
-    stems, numbers = _numbered([unicodedata.normalize("NFC", os.path.splitext(name)[0]).strip() for name in names])
-    cut = _title_end(stems)
-    title = _clean(stems[0][:cut]) if stems else ""
-    rests = [stem[cut:].strip(_SEPARATORS) for stem in stems]
+    whole = [unicodedata.normalize("NFC", os.path.splitext(name)[0]).strip() for name in names]
+    stems, numbers = _numbered(whole)
+    cuts = _title_ends(stems)
+    title = _clean(next((stem[:cut] for stem, cut in zip(stems, cuts) if cut), ""))
+    rests = [stem[cut:].strip(_SEPARATORS) for stem, cut in zip(stems, cuts)]
     known = [_looks_named(rest) for rest in rests]
     if not _is_title(title, any(known)):
         title = ""
@@ -95,7 +98,8 @@ def guess(names: Sequence[str], folder: str) -> Guess:
     files = []
     for index, number in enumerate(numbers):
         voice, inner = named.get(index, ("", None))
-        files.append(FileGuess(index == score, voice, number or inner))
+        left_over = _left_over(whole[index], stems[index], cuts[index])
+        files.append(FileGuess(index == score, voice or left_over, bool(voice), number or inner))
     return Guess(title or _folder_title(folder), tuple(files))
 
 
@@ -103,12 +107,14 @@ def guess(names: Sequence[str], folder: str) -> Guess:
 
 
 def _numbered(stems: Sequence[str]) -> Tuple[List[str], List[Optional[Number]]]:
-    """去掉開頭的編號；每份都是同一個編號時是曲名的一部分（「3月」），不去掉"""
+    """去掉開頭的編號。每份都是同一個編號時不是先後：後面有分隔符號的是這首在節目單上的編號（「03-望春風」），照樣去掉；
+    沒有的是曲名的一部分（「3月」），留著"""
     found = [_split_number(stem) for stem in stems]
-    numbers = [number for _rest, number in found]
+    rests, numbers = [rest for rest, _number in found], [number for _rest, number in found]
     if len(stems) > 1 and None not in numbers and len(set(numbers)) == 1:
-        return list(stems), [None] * len(stems)
-    return [rest for rest, _number in found], numbers
+        separated = all(stem[:len(stem) - len(rest)][-1] in _SEPARATORS + ")）" for stem, rest in zip(stems, rests))
+        return rests if separated else list(stems), [None] * len(stems)
+    return rests, numbers
 
 
 def _split_number(words: str) -> Tuple[str, Optional[Number]]:
@@ -118,6 +124,22 @@ def _split_number(words: str) -> Tuple[str, Optional[Number]]:
 
 
 # --- 曲名 ---
+
+
+def _title_ends(stems: Sequence[str]) -> List[int]:
+    """每份檔名裡曲名到第幾個字為止；沒有寫曲名的是 0
+
+    有幾份只寫聲部（「總譜」「二胡」）時，看其他的共同的開頭；其他的切完要看得出樂器，不然那個開頭可能就是樂器
+    （「CELLO 1」「CELLO 2」）。
+    """
+    end = _title_end(stems) if stems else 0
+    others = [stem for stem in stems if not _is_exactly_named(stem)]
+    if end or not 0 < len(others) < len(stems):
+        return [end] * len(stems)
+    end = _title_end(others)
+    if not any(_looks_named(stem[end:]) for stem in others):
+        end = 0
+    return [0 if _is_exactly_named(stem) else end for stem in stems]
 
 
 def _title_end(stems: Sequence[str]) -> int:
@@ -169,7 +191,9 @@ def _unwrapped(words: str) -> str:
 def _is_title(words: str, named_after: bool) -> bool:
     """看起來是曲名：後面看得出樂器時有字就算，否則要兩個中文字或三個英文字母，而且不是樂器的名稱"""
     letters = sum(3 if ord(char) > 0x2E7F else 1 for char in words if char.isalpha())
-    return letters >= 3 if named_after else letters >= (6 if any(ord(char) > 0x2E7F for char in words) else 3) and not is_instrument(words)
+    if named_after:
+        return letters >= 3
+    return letters >= (6 if any(ord(char) > 0x2E7F for char in words) else 3) and not is_instrument(words)
 
 
 def _folder_title(folder: str) -> str:
@@ -179,6 +203,17 @@ def _folder_title(folder: str) -> str:
 
 
 # --- 聲部 ---
+
+
+def _left_over(whole: str, stem: str, cut: int) -> str:
+    """看不出聲部時先當名稱的：檔名（去掉副檔名）拿掉曲名之後剩下的字，連同編號；都沒有剩時是整個檔名
+
+    Args:
+        whole: 整個檔名
+        stem: 去掉開頭編號的
+        cut: 曲名在 stem 裡到第幾個字為止
+    """
+    return (whole[:len(whole) - len(stem)] + stem[cut:]).strip(_SEPARATORS) or whole
 
 
 def _voices(rests: Sequence[str]) -> List[Tuple[str, Optional[Number]]]:

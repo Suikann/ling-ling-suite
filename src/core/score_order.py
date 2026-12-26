@@ -44,11 +44,14 @@ _SCORE_ORDER: Mapping[OrchestraType, Tuple[Tuple[str, Tuple[str, ...]], ...]] = 
         ("弦樂", ("Violin", "Viola", "Violoncello", "Contrabass", "String Bass")),
     ),
 }
+# 同一種樂器的另一個名稱裡，剛好包含表上別種樂器的：「低音大提琴」是低音提琴，不是大提琴
+_OTHER_NAMES = {"低音大提琴": "低音提琴", "低革胡": "倍革胡"}
 # 樂器的比對鍵 →（聲部組是第幾個，在組裡是第幾個）
 _PLACES: Dict[OrchestraType, Dict[str, Tuple[int, int]]] = {
     orchestra: {
         instrument_key(name): (section, position)
-        for section, (_section, names) in enumerate(sections) for position, name in enumerate(names)
+        for section, (_section, listed) in enumerate(sections) for position, listed_name in enumerate(listed)
+        for name in (listed_name, *(other for other, same in _OTHER_NAMES.items() if same == listed_name))
     }
     for orchestra, sections in _SCORE_ORDER.items()
 }

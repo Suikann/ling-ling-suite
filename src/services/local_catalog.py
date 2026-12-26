@@ -4,7 +4,7 @@
 
     catalog.json            整份內容（core/catalog_state.py），先寫暫名再換上去
     files/<前兩碼>/<md5>.pdf  譜檔，檔名就是內容的 MD5；寫好就不再改，換一份譜是換一個檔名
-    incoming/               抄到一半的，打開譜庫時清掉
+    incoming/               抄到一半的，與正在匯入哪一首（importing.json）；打開譜庫時清掉
 
 譜檔先放好，才寫提到它的 catalog.json：中途當掉時多出來的只是沒有人提到的譜檔，不會有提到了卻不在的。
 
@@ -13,17 +13,17 @@
 使用範例：
     store = LocalCatalog(os.path.join(LOCAL_CATALOGS_DIR, LOCAL_ONLY_CATALOG), FileService())
     opened = store.open(LOCALE_ZH_TW)
-    md5 = store.keep("/media/usb/望春風-二胡.pdf")
+    kept = store.keep("/media/usb/望春風-二胡.pdf")     # kept.md5、kept.is_new
     store.save(state)
 """
 import json
 import os
 import uuid
 from dataclasses import dataclass
-from enum import Enum
-from typing import Optional
+from typing import Iterator, NamedTuple, Optional, Tuple
 
 from core.catalog_state import CatalogState, NewerCatalog, packed, unpacked
+from core.catalog_trouble import Trouble, TroubleKind
 from core.constants import PDF_EXTENSION
 from core.filename import numbered
 from services.file_service import FileService
@@ -33,39 +33,33 @@ _CONTENT = "catalog.json"
 _SET_ASIDE = "catalog-unreadable.json"
 _FILES = "files"
 _INCOMING = "incoming"
+_IMPORTING = "importing.json"
 
 
-class TroubleKind(Enum):
-    """打開譜庫時出了什麼事"""
-    SET_ASIDE = "set_aside"  # 內容讀不懂，改名留著，從空的開始
-    NEWER = "newer"          # 更新版的泠靈存的，不能改
-    UNREADABLE = "unreadable"  # 檔案讀不到，不能改
+class Importing(NamedTuple):
+    """正在匯入哪一首"""
+    title: str
+    composer: str
 
 
-@dataclass(frozen=True)
-class Trouble:
-    """打開譜庫時出了什麼事
-
-    Attributes:
-        kind: 哪一種
-        path: 說的是哪個檔；SET_ASIDE 是改名之後的
-        error: 作業系統或 JSON 的錯誤訊息
-    """
-    kind: TroubleKind
-    path: str
-    error: str = ""
-
-    @property
-    def read_only(self) -> bool:
-        """這次不能改譜庫，免得蓋掉讀不到的內容"""
-        return self.kind is not TroubleKind.SET_ASIDE
+class Kept(NamedTuple):
+    """抄進來的一份譜：內容的 MD5，是不是這次才放進來的"""
+    md5: str
+    is_new: bool
 
 
 @dataclass(frozen=True)
 class OpenedLocal:
-    """打開的結果：內容，與出了什麼事（沒事時為 None）"""
+    """打開的結果
+
+    Attributes:
+        state: 內容
+        trouble: 出了什麼事；沒事時為 None
+        importing: 上次關掉或當掉時正在匯入的；沒有時為 None
+    """
     state: CatalogState
     trouble: Optional[Trouble] = None
+    importing: Optional[Importing] = None
 
 
 class LocalCatalog:
@@ -81,26 +75,21 @@ class LocalCatalog:
         self._content = os.path.join(folder, _CONTENT)
         self._scores = os.path.join(folder, _FILES)
         self._incoming = os.path.join(folder, _INCOMING)
+        self._importing = os.path.join(self._incoming, _IMPORTING)
 
     def open(self, locale: str) -> OpenedLocal:
-        """讀出內容，清掉上次寫到一半的
+        """讀出內容，清掉上次寫到一半的；不能改的譜庫什麼都不動
 
         Args:
             locale: 還沒有內容時，新譜庫的欄位語言
         """
+        state, trouble = self._read(locale)
+        if trouble is not None and trouble.read_only:
+            return OpenedLocal(state, trouble)
+        importing = self._read_importing()
         self._files.discard_directory(self._incoming)
         self._files.remove_atomic_residue(self._content)
-        empty = CatalogState.empty(locale)
-        try:
-            return OpenedLocal(unpacked(self._files.read_json(self._content)))
-        except FileNotFoundError:
-            return OpenedLocal(empty)
-        except NewerCatalog as e:
-            return OpenedLocal(empty, Trouble(TroubleKind.NEWER, self._content, str(e)))
-        except OSError as e:
-            return OpenedLocal(empty, Trouble(TroubleKind.UNREADABLE, self._content, str(e)))
-        except ValueError as e:
-            return OpenedLocal(empty, self._set_aside(str(e)))
+        return OpenedLocal(state, trouble, importing)
 
     def save(self, state: CatalogState) -> None:
         """寫下整份內容：磁碟上只會是完整的舊版或新版
@@ -110,14 +99,29 @@ class LocalCatalog:
         """
         self._files.write_text_atomic(self._content, json.dumps(packed(state), ensure_ascii=False, separators=(",", ":")))
 
-    def keep(self, source: str) -> str:
-        """抄一份譜進來；一樣的內容已經有時不再放一份
+    def begin_import(self, importing: Importing) -> None:
+        """記下開始匯入哪一首；匯入完（end_import）之前關掉或當掉，下次打開時交出來
+
+        Raises:
+            OSError: 寫不進去
+        """
+        self._files.write_text_atomic(self._importing, json.dumps(importing, ensure_ascii=False))
+
+    def end_import(self) -> None:
+        """匯入完了，或沒做成而收拾好了；刪不掉也沒關係，打開時會再看那一首在不在"""
+        try:
+            self._files.remove_file(self._importing)
+        except OSError:
+            pass
+
+    def keep(self, source: str) -> Kept:
+        """抄一份譜進來；一樣的內容已經有時不再放一份，原本那份壞掉時換成好的
 
         Args:
             source: 使用者的檔；只讀一次，不會被改動
 
         Returns:
-            內容的 MD5，以 score_path 找得到
+            內容的 MD5，以 score_path 找得到；與是不是這次才放進來的
 
         Raises:
             OSError: 讀不到，或寫不進去
@@ -125,31 +129,75 @@ class LocalCatalog:
         temporary = os.path.join(self._incoming, uuid.uuid4().hex)
         try:
             md5 = self._files.copy_counting_md5(source, temporary)
-            if not self.score_path(md5):
+            is_new = not self.score_path(md5)
+            if is_new or not self._is_intact(md5):
                 self._files.put_in_place(temporary, self._place_of(md5))
         finally:
             if self._files.file_exists(temporary):
                 self._files.remove_file(temporary)
-        return md5
+        return Kept(md5, is_new)
+
+    def discard(self, md5: str) -> None:
+        """刪掉一份譜檔；沒有任何地方用到它時才能呼叫，刪不掉就留著"""
+        try:
+            self._files.remove_file(self._place_of(md5))
+        except OSError:
+            pass
 
     def score_path(self, md5: str) -> str:
         """這份內容的譜檔在哪裡；不在這台電腦上時為空字串"""
         path = self._place_of(md5) if md5 else ""
         return path if path and self._files.file_exists(path) else ""
 
+    def _is_intact(self, md5: str) -> bool:
+        """這台電腦上的那份內容跟檔名對得上；讀不到時不算"""
+        try:
+            return self._files.md5(self._place_of(md5)) == md5
+        except OSError:
+            return False
+
     def _place_of(self, md5: str) -> str:
         """這份內容該放在哪裡"""
         return os.path.join(self._scores, md5[:2], md5 + PDF_EXTENSION)
 
+    def _read(self, locale: str) -> Tuple[CatalogState, Optional[Trouble]]:
+        """讀出內容與出了什麼事；讀不出來時內容是空的"""
+        empty = CatalogState.empty(locale)
+        try:
+            return unpacked(self._files.read_json(self._content)), None
+        except FileNotFoundError:
+            # 上次改名留著之後還沒有寫過新的：照樣說，不然看起來像是整個譜庫不見了
+            kept = [name for name in self._set_aside_names() if self._files.file_exists(name)]
+            return empty, Trouble(TroubleKind.SET_ASIDE, kept[-1]) if kept else None
+        except NewerCatalog as e:
+            return empty, Trouble(TroubleKind.NEWER, self._content, str(e))
+        except OSError as e:
+            return empty, Trouble(TroubleKind.UNREADABLE, self._content, str(e))
+        except ValueError as e:
+            return empty, self._set_aside(str(e))
+
+    def _read_importing(self) -> Optional[Importing]:
+        """上次正在匯入哪一首；沒有，或記的讀不懂時為 None"""
+        try:
+            return Importing(*map(str, self._files.read_json(self._importing)))
+        except (OSError, ValueError, TypeError):
+            return None
+
     def _set_aside(self, error: str) -> Trouble:
         """讀不懂的內容改名留著，之後才能寫新的；改不了名時不能寫"""
-        kept, count = os.path.join(os.path.dirname(self._content), _SET_ASIDE), 0
-        name = kept
-        while self._files.file_exists(name):
-            count += 1
-            name = numbered(kept, count)
+        *_taken, name = self._set_aside_names()
         try:
             self._files.put_in_place(self._content, name)
         except OSError as e:
             return Trouble(TroubleKind.UNREADABLE, self._content, str(e))
         return Trouble(TroubleKind.SET_ASIDE, name, error)
+
+    def _set_aside_names(self) -> Iterator[str]:
+        """改名留著的檔，由舊到新；最後一個是還沒有人用的名稱"""
+        first = os.path.join(os.path.dirname(self._content), _SET_ASIDE)
+        yield first
+        name, count = first, 0
+        while self._files.file_exists(name):
+            count += 1
+            name = numbered(first, count)
+            yield name

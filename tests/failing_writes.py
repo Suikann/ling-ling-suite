@@ -4,6 +4,8 @@
 
 FailingWrites 模擬檔案被鎖住或位置唯讀：原子寫入或附加到指定檔案時失敗，其餘照常。
 CrashingWrites 模擬寫到一半當掉（停電、強制結束）：第幾步停下，暫名與寫到一半的檔都留在磁碟上。
+SlowCopies 模擬抄檔很久：停在那裡，直到放行，或程式在這時結束。
+FullDisk 模擬磁碟滿了：一個資料夾放到這麼大就再也寫不進去，刪掉一些才寫得進去。
 注入給要測寫入失敗的服務，不必替換全域常數或私有成員。
 
 使用範例：
@@ -14,8 +16,10 @@ CrashingWrites 模擬寫到一半當掉（停電、強制結束）：第幾步�
     with self.assertRaises(Crash):
         CatalogCore(folder, CrashingWrites(3), LOCALE_ZH_TW).import_piece(chosen)
 """
+import errno
 import os
 import sys
+import threading
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
@@ -51,6 +55,65 @@ class FailingWrites(FileService):
         if path_key(path) in self._blocked:
             raise OSError(f"read-only: {path}")
         super().append_text(path, text)
+
+
+class FullDisk(FileService):
+    """只放得下這麼多的檔案服務"""
+
+    def __init__(self, folder: str, capacity: int):
+        """
+        Args:
+            folder: 算哪個資料夾裡的
+            capacity: 最多放得下多少位元組
+        """
+        super().__init__()
+        self._folder, self._capacity = folder, capacity
+
+    def _check_room(self, size: int) -> None:
+        """再放 size 位元組就滿了時拋出 OSError"""
+        kept = [os.path.join(folder, name) for folder, _inside, names in os.walk(self._folder) for name in names]
+        used = sum(os.path.getsize(path) for path in kept)
+        if used + size > self._capacity:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    def copy_counting_md5(self, source, target) -> str:
+        """放得下才抄"""
+        self._check_room(self.file_size(source))
+        return super().copy_counting_md5(source, target)
+
+    def write_text_atomic(self, path, text) -> None:
+        """放得下才寫；換上去之前新舊兩份都在"""
+        self._check_room(len(text.encode()))
+        super().write_text_atomic(path, text)
+
+
+class SlowCopies(FileService):
+    """抄檔時停住的檔案服務，用來在匯入到一半時做別的事"""
+
+    def __init__(self):
+        """一開始就會停住"""
+        super().__init__()
+        self._go_on, self._dead = threading.Event(), False
+        self.waiting, self.ended = threading.Event(), threading.Event()
+
+    def copy_counting_md5(self, source, target) -> str:
+        """停住，等放行"""
+        self.waiting.set()
+        self._go_on.wait(30)
+        if self._dead:
+            self.ended.set()
+            raise SystemExit()  # 執行緒就停在這裡，後面的收拾都不會做
+        return super().copy_counting_md5(source, target)
+
+    def release(self) -> None:
+        """放行，照常做完"""
+        self._go_on.set()
+
+    def end_process(self) -> None:
+        """程式結束了：抄到一半的不再往下做"""
+        self._dead = True
+        self._go_on.set()
+        self.ended.wait(30)
 
 
 class Crash(BaseException):

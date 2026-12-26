@@ -10,6 +10,7 @@
     from core.paths import name_key, path_key, same_path
     same_path("Flute.pdf", os.path.abspath("FLUTE.pdf"))  # True
     in_use = {path_key(p) for p in paths}
+    exact_path_key("Flute.pdf") == exact_path_key("flute.pdf")  # Windows 為 True，Linux 為 False
     name_key("Flute.pdf") == name_key("FLUTE.pdf")  # True
     is_inside("out/Sym/01.pdf", "OUT")  # True
 """
@@ -31,6 +32,20 @@ def path_key(path: str) -> str:
         正規化後的絕對路徑，全部小寫
     """
     return name_key(os.path.normcase(os.path.abspath(path)))
+
+
+def exact_path_key(path: str) -> str:
+    """路徑在這個平台上的比對鍵：Windows 不分大小寫，Linux 上只有大小寫不同的是兩個檔
+
+    只在漏掉一份比重複列一份嚴重時用（讀進使用者選的檔）；其他地方一律用 path_key。
+
+    Args:
+        path: 絕對或相對路徑
+
+    Returns:
+        正規化後的絕對路徑
+    """
+    return os.path.normcase(os.path.abspath(path))
 
 
 def same_path(a: str, b: str) -> bool:

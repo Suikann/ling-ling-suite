@@ -6,6 +6,7 @@
 """
 import os
 import sys
+import threading
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -18,8 +19,10 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QWidget
 
 from core.catalog_import import PieceImport, VoiceImport
 from core.locale import get_locale, t
+from services.file_service import FileService
 from tests.app_window_case import AppWindowTestCase
 from tests.catalog_core_case import score_folder
+from tests.failing_writes import SlowCopies
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.synthetic_pdfs import encrypted_pdf, file_digest
 from ui.app import look
@@ -180,21 +183,32 @@ class TestImport(LibraryTestCase):
         ])
         self.click_words(window, "譜", "不要", "更改")
         self.pick_from_menu("分譜")
+        self.assertEqual(self.field(window, "聲部名稱").text(), "總譜")
         self.rename_to(window, "曲笛")
         self.assertIn("2 份分譜　總譜", self.words_on(window))
         self.accept(window)
         self.assertEqual(self.rows_of(window, "樂器表"), [["總", "總譜"], ["吹管　1"], ["1", "曲笛"], ["拉弦　1"], ["2", "二胡"]])
 
-    def test_a_part_without_a_name_cannot_be_imported_yet(self):
-        folder = self.folder("望春風", "望春風-1.pdf", "望春風-二胡.pdf")
+    def test_a_part_whose_voice_is_unknown_is_marked_and_can_be_imported(self):
+        folder = self.folder("望春風", "望春風-01.pdf", "望春風-02.pdf", "望春風-二胡.pdf")
         window = self.open_window()
         self.drop(window, folder)
         self.wait_for_import_page(window)
-        self.assertIn("2 份分譜　沒有總譜　1 份沒有聲部名稱", self.words_on(window))
-        self.assertFalse(self.button(window, "匯入譜庫").isEnabled())
-        self.click_words(window, "譜", "沒有聲部名稱")
+        self.assertIn("3 份分譜　沒有總譜", self.words_on(window))
+        self.assertIn("2 份看不出聲部", self.words_on(window))
+        self.assertEqual(self.rows_of(window, "譜")[0], ["1", "01", "望春風-01.pdf　1 頁", "看不出聲部", "更改"])
+        self.click_words(window, "譜", "01")
         self.rename_to(window, "梆笛")
-        self.assertTrue(self.button(window, "匯入譜庫").isEnabled())
+        self.assertIn("1 份看不出聲部", self.words_on(window))
+        self.accept(window)
+        self.assertEqual(self.rows_of(window, "樂器表"), [
+            ["總", "總譜", "缺"], ["吹管　1"], ["1", "梆笛"], ["未設定　1"], ["2", "02"], ["拉弦　1"], ["3", "二胡"],
+        ])
+
+    def test_a_piece_needs_a_title(self):
+        window = self.open_window()
+        self.drop(window, self.folder("望春風", "望春風-二胡.pdf"))
+        self.wait_for_import_page(window)
         title = self.field(window, "曲名")
         title.selectAll()
         QTest.keyClick(title, Qt.Key_Delete)
@@ -210,8 +224,13 @@ class TestImport(LibraryTestCase):
         self.wait_for_import_page(window)
         self.assertEqual(self.rows_of(window, "譜"), [
             ["1", "二胡 I", "1 二胡 I.pdf　1 頁", "重複", "更改"], ["2", "二胡1", "2 二胡1.pdf　1 頁", "重複", "更改"],
-            ["–", "不要", "3 中胡.pdf", "打不開"], ["–", "不要", "4 高胡.pdf", "有密碼，打不開"],
+            ["3", "中胡", "3 中胡.pdf", "打不開", "更改"], ["4", "高胡", "4 高胡.pdf", "有密碼，打不開", "更改"],
         ])
+        self.assertIn("2 份打不開", self.words_on(window))
+        self.click_words(window, "譜", "高胡", "更改")
+        self.pick_from_menu("不要")
+        self.accept(window)
+        self.assertEqual(self.rows_of(window, "樂器表")[2:], [["1", "二胡 I"], ["2", "二胡1"], ["3", "中胡", "缺"]])
 
     def test_a_piece_already_in_the_catalog_cannot_be_imported_again(self):
         self.open_core().import_piece(PieceImport("四季", "盧亮輝", "", (VoiceImport("梆笛", ""),)))
@@ -229,6 +248,7 @@ class TestImport(LibraryTestCase):
         window = self.open_window()
         self.drop(window, self.folder("望春風", "望春風-梆笛.pdf"))
         self.wait_for_import_page(window)
+        self.assertEqual(self.rows_of(window, "曲目"), [["望春風", "還沒匯入"]])
         self.click(window, "取消")
         self.assertIn("譜庫還沒有曲目", self.words_on(window))
         self.assertEqual(self.rows_of(window, "曲目"), [])
@@ -258,19 +278,118 @@ class TestImport(LibraryTestCase):
         self.click(window, "匯入譜庫")
         self.wait_for(failed, "說沒有匯入")
         self.assertIn("二胡", failed()[0])
-        self.assertEqual(self.rows_of(window, "曲目"), [])
+        self.assertEqual(self.rows_of(window, "曲目"), [["望春風", "還沒匯入"]])
         os.rename(gone + ".away", gone)
         self.accept(window)
         self.assertEqual(failed(), [])
         self.assertEqual(self.rows_of(window, "曲目"), [["望春風", "作曲家未填", "缺 1"]])
 
-    def test_closing_while_importing_finishes_first(self):
+    def test_cancelling_after_a_failure_takes_the_reason_away(self):
+        folder = self.folder("望春風", "望春風-梆笛.pdf")
         window = self.open_window()
-        self.drop(window, self.folder("望春風", *(f"{number:02d}-望春風-二胡 {number}.pdf" for number in range(1, 21))))
+        self.drop(window, folder)
+        self.wait_for_import_page(window)
+        os.remove(os.path.join(folder, "望春風-梆笛.pdf"))
+        failed = lambda: [words for words in self.words_on(window) if words.startswith("沒有匯入：")]
+        self.click(window, "匯入譜庫")
+        self.wait_for(failed, "說沒有匯入")
+        self.click(window, "取消")
+        self.assertEqual(failed(), [])
+
+    def test_files_dropped_on_the_import_page_join_the_same_piece(self):
+        window = self.open_window()
+        self.drop(window, self.folder("0312", "望春風-高笙.pdf", "望春風-二胡.pdf"))
+        self.wait_for_import_page(window)
+        self.type_words(self.field(window, "作曲"), "鄧雨賢")
+        self.click_words(window, "譜", "高笙")
+        self.type_words(self.field(window, "聲部名稱"), "高音笙")  # 還沒按 Enter
+        self.drop(window, self.folder("總譜", "望春風-總譜.pdf", "封面.jpg"))
+        self.wait_for(lambda: "加進 1 份　略過 1 個不是 PDF 的檔" in self.words_on(window), "說加進 1 份")
+        self.assertEqual(self.field(window, "作曲").text(), "鄧雨賢")
+        self.assertEqual([row[1] for row in self.rows_of(window, "譜")], ["總譜", "高音笙", "二胡"])
+        self.assertEqual(self.rows_of(window, "曲目"), [["望春風", "還沒匯入"]])
+        self.picker.files = [os.path.join(self.outside, "總譜", "望春風-總譜.pdf")]
+        self.click(window, "匯入")
+        self.pick_from_menu("選檔案…")
+        self.wait_for(lambda: "這些都已經在裡面了" in self.words_on(window), "說已經在裡面")
+
+    def test_a_piece_half_way_through_importing_waits_in_the_list(self):
+        self.open_core().import_piece(PieceImport("四季", "盧亮輝", "", (VoiceImport("梆笛", ""),)))
+        window = self.open_window()
+        self.drop(window, self.folder("望春風", "望春風-梆笛.pdf"))
+        self.wait_for_import_page(window)
+        self.type_words(self.field(window, "曲名"), "（新編）")
+        self.click_words(window, "譜", "梆笛")
+        self.rename_to(window, "曲笛")
+        self.assertEqual(self.rows_of(window, "曲目"), [["望春風（新編）", "還沒匯入"], ["四季", "盧亮輝", "缺 2"]])
+        self.click_words(window, "曲目", "四季")
+        self.assertIn("盧亮輝　1 個聲部　缺 2", self.words_on(window))
+        self.drop(window, self.folder("將軍令", "將軍令-梆笛.pdf"))
+        self.wait_for_import_page(window)
+        self.assertEqual(self.field(window, "曲名").text(), "將軍令")
+        self.assertEqual([row[0] for row in self.rows_of(window, "曲目")], ["望春風（新編）", "將軍令", "四季"])
+        self.click_words(window, "曲目", "望春風（新編）")
+        self.assertEqual(self.field(window, "曲名").text(), "望春風（新編）")
+        self.assertEqual([row[1] for row in self.rows_of(window, "譜")], ["曲笛"])
+        self.accept(window)
+        self.assertEqual([row[0] for row in self.rows_of(window, "曲目")], ["將軍令", "四季", "望春風（新編）"])
+
+
+class TestClosing(LibraryTestCase):
+    """匯入到一半關掉視窗"""
+
+    def setUp(self):
+        super().setUp()
+        self.files = SlowCopies()
+        self.addCleanup(self.files.release)
+        self.addCleanup(setattr, threading, "excepthook", threading.excepthook)
+        threading.excepthook = lambda _ended: None  # 扮演程式結束時停下的執行緒，不是沒接住的錯誤
+
+    def closing(self) -> QWidget:
+        """匯入到一半，按了關閉"""
+        window = self.open_window()
+        self.drop(window, self.folder("望春風", "望春風-梆笛.pdf"))
         self.wait_for_import_page(window)
         self.click(window, "匯入譜庫")
+        self.assertTrue(self.files.waiting.wait(30))
         window.close()
-        self.assertEqual(self.rows_of(self.open_window(), "曲目"), [["望春風", "作曲家未填", "缺 1"]])
+        self.assertTrue(window.isVisible())
+        self.assertIn("「望春風」還沒匯入完", self.words_on(window))
+        return window
+
+    def test_it_can_finish_first_and_then_close(self):
+        window = self.closing()
+        self.click(window, "做完再關")
+        self.assertIn("「望春風」匯入完就關閉", self.words_on(window))
+        self.files.release()
+        self.wait_for(lambda: not window.isVisible(), "視窗關閉")
+        window = self.open_window()
+        self.assertEqual(self.rows_of(window, "曲目"), [["望春風", "作曲家未填", "缺 1"]])
+        self.assertEqual([words for words in self.words_on(window) if "還沒匯入完" in words], [])
+
+    def test_when_it_finishes_before_an_answer_the_window_stays(self):
+        window = self.closing()
+        self.files.release()
+        self.wait_for(lambda: "匯入了「望春風」" in self.words_on(window), "匯入完")
+        self.assertTrue(window.isVisible())
+        self.assertNotIn("「望春風」還沒匯入完", self.words_on(window))
+
+    def test_closing_now_says_next_time_what_was_left_out(self):
+        for way in ("現在關閉", "再按一次關閉"):
+            with self.subTest(way=way):
+                self.setUp()
+                window = self.closing()
+                window.close() if way == "再按一次關閉" else self.click(window, way)
+                self.assertFalse(window.isVisible())
+                self.files.end_process()
+                self.files = FileService()
+                window = self.open_window()
+                self.assertIn("上次關閉時「望春風」還沒匯入完，沒有放進來", self.words_on(window))
+                self.assertEqual(self.rows_of(window, "曲目"), [])
+
+
+class TestDragging(LibraryTestCase):
+    """拖進視窗"""
 
     def test_dragging_shows_where_to_let_go_and_never_moves_the_files(self):
         window = self.open_window()
@@ -331,6 +450,10 @@ class TestCatalogPage(LibraryTestCase):
         sheet = self.drawn_list(window, "樂器表")
         QTest.keyClick(sheet, Qt.Key_Down)
         self.assertIn("口白", self.words_on(window))
+        self.assertEqual(
+            [sheet.item(row).data(Qt.AccessibleTextRole) for row in range(sheet.count())],
+            ["總譜", "吹管　2", "梆笛", "低音笙", "彈撥　1", "揚琴", "未設定　1", "口白"],
+        )
         self.assertNotIn("揚琴", self.words_on(window))
         self.click_words(window, "曲目", "四季")
         self.assertIn("總譜", self.words_on(window))
@@ -366,13 +489,6 @@ class TestCatalogPage(LibraryTestCase):
     def color_at(self, drawn: QWidget, x: int, y: int) -> str:
         """清單上一點的顏色"""
         return drawn.viewport().grab().toImage().pixelColor(x, y).name()
-
-    def test_opening_a_piece_leaves_the_import_page(self):
-        window = self.open_window()
-        self.drop(window, self.folder("將軍令", "將軍令-梆笛.pdf"))
-        self.wait_for_import_page(window)
-        self.click_words(window, "曲目", "四季")
-        self.assertIn("作曲家未填　1 個聲部　缺 1", self.words_on(window))
 
     def test_the_language_changes_what_is_drawn_too(self):
         window = self.open_window()
@@ -445,6 +561,10 @@ class TestLayout(LibraryTestCase):
             self.drop(window, folder)
             self.wait_for(lambda: t("import.field.composer") in self.words_on(window), "匯入頁")
             yield window, language, "匯入"
+            window.go(Place.CATALOG)
+            self.click_words(window, t("library.pieces"), "望春風")
+            yield window, language, "還沒匯入的在清單上"
+            self.click_words(window, t("library.pieces"), "神遊浯州醉金城")
             self.click(window, t("import.cancel"))
 
     def test_every_page_is_tidy_at_every_width(self):

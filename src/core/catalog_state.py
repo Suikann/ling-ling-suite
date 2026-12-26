@@ -15,10 +15,10 @@
     state = state.with_tables({sheet: batch.result(sheet) for sheet in NUMBERED_SHEETS})
     unpacked(packed(state)) == state
 """
-from dataclasses import dataclass
-from typing import Any, Collection, Dict, Iterable, List, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Any, Collection, Dict, Iterable, List, Mapping, Sequence, Set
 
-from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS
+from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS, SHEET_PARTS
 from core.catalog_headers import header_row
 from core.catalog_rows import read_records
 
@@ -53,15 +53,21 @@ class CatalogState:
     def tables(self) -> Dict[str, List[List[str]]]:
         """換成工作表的列（含標題列），欄照 SHEET_HEADERS 的順序"""
         return {
-            sheet: [header_row(sheet, self.locale)] + [list(row.values()) for row in self.rows[sheet].values()]
+            sheet: [header_row(sheet, self.locale)] + [
+                [row[key] for key in SHEET_HEADERS[sheet]] for row in self.rows[sheet].values()
+            ]
             for sheet in NUMBERED_SHEETS
         }
 
     def with_tables(self, tables: Mapping[str, Sequence[Sequence[str]]]) -> "CatalogState":
-        """列換成 tables 的另一份；給的是 NUMBERED_SHEETS 每一張的全部（含標題列）"""
-        return CatalogState(self.locale, {
+        """列換成 tables、其他照舊的另一份；給的是 NUMBERED_SHEETS 每一張的全部（含標題列）"""
+        return replace(self, rows={
             sheet: {record["id"]: record for record in read_records(tables[sheet], sheet)} for sheet in NUMBERED_SHEETS
         })
+
+    def scores(self) -> Set[str]:
+        """用到的譜檔（內容的 MD5）；不在裡面的才能刪"""
+        return {row["md5"] for row in self.rows[SHEET_PARTS].values()} - {""}
 
 
 def packed(state: CatalogState) -> Dict[str, Any]:

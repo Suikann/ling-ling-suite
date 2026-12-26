@@ -4,21 +4,25 @@
 
 三欄各在自己的檔：ui/app/piece_list.py、voice_list.py、score_pane.py。這裡只管哪一首打開了、每一欄多寬，與把人選的檔
 交給譜庫核心。讀寫都經 CatalogCore；會久一點的（讀檔、抄檔）在背景做，做完回到主執行緒。
+
+匯入頁改到一半去看別首時，那一首留在清單最前面，按「匯入譜庫」或「取消」才離開；關掉泠靈就不留了。
 """
-from typing import Any, Callable, List, Optional, TYPE_CHECKING
+from enum import Enum
+from typing import Any, Callable, List, Optional, TYPE_CHECKING, Union
 from PySide6.QtCore import Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QHBoxLayout, QStackedWidget, QWidget
-from core.catalog_import import PieceImport
+from core.catalog_import import PieceExists, PieceImport
+from core.catalog_trouble import TroubleKind
 from core.constants import CLOSE_WAIT_SECONDS
 from core.import_draft import ImportDraft
 from core.locale import Phrase, phrase
 from services.catalog_core import CatalogCore
-from services.local_catalog import TroubleKind
 from ui.app import look
 from ui.app.file_picker import FilePicker
 from ui.app.import_page import ImportPage
 from ui.app.messages import Notice
-from ui.app.parts import Page, Text
+from ui.app.parts import Page, Text, beside
 from ui.app.piece_list import PieceList
 from ui.app.score_pane import ScorePane
 from ui.app.voice_list import VoiceList
@@ -26,6 +30,17 @@ from ui.background_task import BackgroundTask
 
 if TYPE_CHECKING:
     from ui.app.window import AppWindow
+
+# 上方提示的鍵：沒匯入的原因、匯入到一半要關視窗
+_FAILED = "import.failed"
+_CLOSING = "import.closing"
+
+
+class _Closing(Enum):
+    """匯入到一半，人要關視窗沒有"""
+    NO = "no"
+    ASKED = "asked"          # 按了關閉，問過要不要等
+    WHEN_DONE = "when_done"  # 選了做完再關
 
 
 class CatalogPage(QWidget):
@@ -44,13 +59,17 @@ class CatalogPage(QWidget):
         self._core, self._window, self._picker = core, window, picker
         self._piece_id: Optional[str] = None
         self._task: Optional[BackgroundTask] = None
+        self._drafts: List[ImportDraft] = []               # 改到一半、還沒匯入的，依放進來的先後
+        self._importing: Optional[ImportDraft] = None      # 正在放進譜庫的那一首
+        self._closing = _Closing.NO
         self._pieces = PieceList(self._choose_files, self._choose_folder)
-        self._pieces.opened.connect(self.open_piece)
+        self._pieces.opened.connect(self._open)
         self._voices, self._score = VoiceList(), ScorePane()
         self._voices.picked.connect(self._score.show_voice)
         self._import = ImportPage(lambda title, composer: core.view.has(title, composer))
         self._import.accepted.connect(self._import_piece)
-        self._import.cancelled.connect(self._leave_import)
+        self._import.cancelled.connect(self._cancel_draft)
+        self._import.retitled.connect(self._list_pieces)
         self._empty = Page(phrase("window.catalog"))
         self._empty.add(Text(self._trouble() if self._read_only() else phrase("window.catalog.empty"), "muted"))
         self._arrange()
@@ -58,6 +77,8 @@ class CatalogPage(QWidget):
         self._stop_listening = core.subscribe(self._changed.emit)
         if core.trouble is not None:
             window.set_notice("library.trouble", Notice(self._trouble(), urgent=True))
+        if core.unfinished:
+            window.set_notice("import.unfinished", Notice(phrase("import.unfinished", title=core.unfinished), urgent=True))
         self.refresh()
 
     # --- 打開哪一首 ---
@@ -67,18 +88,31 @@ class CatalogPage(QWidget):
         view = self._core.view
         if self._piece_id is None or view.piece(self._piece_id) is None:
             self._piece_id = view.pieces[0].id if view.pieces else None
-        self._pieces.show_pieces(view, self._piece_id)
-        self._show_busy()
         self._write_piece()
-        if self._right.currentWidget() is not self._import:
+        if not self._on_import_page():
             self._show_piece()
+        self._list_pieces()
+        self._show_busy()
 
     def open_piece(self, piece_id: str):
-        """打開一首；正在匯入頁時離開它"""
+        """打開一首；正在匯入頁時離開它，改到一半的留在清單上"""
         self._piece_id = piece_id
-        self._pieces.show_open(piece_id)
         self._write_piece()
         self._show_piece()
+        self._pieces.show_open(piece_id)
+        self._show_busy()
+
+    def _open(self, key: Union[str, ImportDraft]):
+        """點了清單的一列：譜庫的一首，或還沒匯入的一首"""
+        if isinstance(key, ImportDraft):
+            self._open_draft(key)
+        else:
+            self.open_piece(key)
+
+    def _list_pieces(self):
+        """重寫曲目清單"""
+        opened = self._import.draft if self._on_import_page() else self._piece_id
+        self._pieces.show_pieces(self._core.view, self._drafts, opened)
 
     def _write_piece(self):
         """把打開的那一首寫上樂器表與看譜"""
@@ -93,23 +127,19 @@ class CatalogPage(QWidget):
 
     # --- 匯入 ---
 
-    def _leave_import(self):
-        """離開匯入頁，回到打開的那一首；焦點放到樂器表，鍵盤才接得下去"""
-        self._show_piece()
-        self._voices.setFocus()
-
     def can_import(self) -> bool:
         """現在能不能放檔案進來：譜庫改得了，也沒有正在讀或正在匯入的"""
         return not self._read_only() and self._task is None
 
     def take(self, paths: List[str]):
-        """讀進選好或拖進來的檔案與資料夾，猜好之後打開匯入頁
+        """讀進選好或拖進來的檔案與資料夾：在匯入頁時併進正在改的那一首，其他時候是新的一首
 
         Args:
             paths: 檔案與資料夾
         """
         if paths and self.can_import():
-            self._work(lambda: self._core.read_scores(paths), self._show_draft)
+            joined = self._import.draft if self._on_import_page() else None
+            self._work(lambda: self._core.read_scores(paths), lambda draft: self._show_read(draft, joined))
 
     def _choose_files(self):
         """「選檔案…」"""
@@ -120,61 +150,136 @@ class CatalogPage(QWidget):
         folder = self._picker.folder(self._window)
         self.take([folder] if folder else [])
 
-    def _show_draft(self, draft: ImportDraft):
-        """讀好了：打開匯入頁，說出略過幾個；一份 PDF 都沒有時只說一聲"""
+    def _show_read(self, draft: ImportDraft, joined: Optional[ImportDraft]):
+        """讀好了：併進正在改的那一首，或打開匯入頁；說出略過幾個
+
+        Args:
+            draft: 剛讀進來的
+            joined: 要併進哪一首；新的一首時為 None
+        """
+        skipped = phrase("import.skipped", count=draft.skipped) if draft.skipped else ""
         if not draft.files:
             self._window.say(phrase("import.nothing"))
-            return
-        self._import.show_draft(draft)
-        self._right.setCurrentWidget(self._import)
-        if draft.skipped:
-            self._window.say(phrase("import.skipped", count=draft.skipped))
+        elif joined in self._drafts:
+            self._open_draft(joined)
+            added = self._import.add(draft)
+            self._window.say(beside(phrase("import.added", count=added), skipped) if added else phrase("import.added.none"))
+        else:
+            self._drafts.append(draft)
+            self._open_draft(draft)
+            if skipped:
+                self._window.say(skipped)
+
+    def _open_draft(self, draft: ImportDraft):
+        """打開匯入頁；已經在改這一首時留在原本的地方"""
+        if not self._on_import_page() or self._import.draft is not draft:
+            self._import.show_draft(draft)
+            self._right.setCurrentWidget(self._import)
+        self._list_pieces()
+        self._show_busy()
+
+    def _on_import_page(self) -> bool:
+        """右邊是匯入頁"""
+        return self._right.currentWidget() is self._import
+
+    def _cancel_draft(self):
+        """按了「取消」：不匯入這一首，回到打開的那一首；焦點放到樂器表，鍵盤才接得下去"""
+        self._drafts.remove(self._import.draft)
+        self._window.set_notice(_FAILED, None)
+        self._show_piece()
+        self._list_pieces()
+        self._show_busy()
+        self._voices.setFocus()
 
     def _import_piece(self, chosen: PieceImport):
-        """按了「匯入譜庫」：抄進譜庫，做完打開那一首"""
+        """按了「匯入譜庫」：抄進譜庫，做完打開那一首；人已經去看別首時不拉回來"""
+        draft = self._importing = self._import.draft
+
         def done(piece_id: str):
             """放好了"""
-            self.open_piece(piece_id)
-            self._voices.setFocus()
+            self._drafts.remove(draft)
+            if self._on_import_page() and self._import.draft is draft:
+                self.open_piece(piece_id)
+                self._voices.setFocus()
+            self._list_pieces()
             self._window.say(phrase("import.done", title=chosen.title))
-        self._import.set_busy(True)
-        self._work(lambda: self._core.import_piece(chosen), done, lambda: self._right.setCurrentWidget(self._import))
+        self._work(lambda: self._core.import_piece(chosen), done)
 
     # --- 背景的事 ---
 
-    def stop(self):
-        """視窗要關了：等正在做的做完，等不到就放著；沒寫完的下次打開不會留下一半"""
-        self._stop_listening()
-        if self._task is not None:
-            self._task.wait(CLOSE_WAIT_SECONDS)
-            self._task.abandon()
-
-    def _work(self, work: Callable[[], Any], done: Callable[[Any], Any], failed: Callable[[], Any] = lambda: None):
-        """在背景做一件事；沒做成時在上方說原因，做成了就收走
+    def _work(self, work: Callable[[], Any], done: Callable[[Any], Any]):
+        """在背景做一件事，一次一件；沒做成時在上方說原因，做成了就收走
 
         Args:
             work: 要做的事
             done: 做成之後以它的回傳值呼叫
-            failed: 沒做成之後呼叫
         """
         task = self._task = BackgroundTask(lambda _should_cancel, _report: work(), self)
 
-        def settle(notice: Optional[Notice]):
-            """做完了，可以做下一件"""
-            self._task = None
+        def settle(notice: Optional[Notice]) -> bool:
+            """做完了，可以做下一件
+
+            Returns:
+                人選了「做完再關」
+            """
+            closing, self._closing = self._closing, _Closing.NO
+            self._task = self._importing = None
             task.deleteLater()
-            self._import.set_busy(False)
+            self._window.set_notice(_CLOSING, None)
+            self._window.set_notice(_FAILED, notice)
             self._show_busy()
-            self._window.set_notice("import.failed", notice)
-        task.finished.connect(lambda result: (settle(None), done(result)))
-        task.failed.connect(lambda error: (settle(Notice(phrase("import.failed", error=error), urgent=True)), failed()))
+            return closing is _Closing.WHEN_DONE
+
+        def finished(result: Any):
+            """做成了"""
+            close = settle(None)
+            done(result)
+            if close:
+                self._window.close()
+        task.finished.connect(finished)
+        task.failed.connect(lambda _message: settle(Notice(self._failure(task.error), urgent=True)))
         task.start()
         self._show_busy()
 
+    def _failure(self, error: Exception) -> Phrase:
+        """沒做成的原因"""
+        if isinstance(error, PieceExists):
+            return phrase("import.exists", title=str(error))
+        return phrase("import.failed", error=str(error))
+
     def _show_busy(self):
-        """「匯入」按不按得下去"""
-        reading = self._task is not None and self._right.currentWidget() is not self._import
+        """「匯入」與匯入頁現在按得下去什麼"""
+        reading = self._task is not None and self._importing is None
         self._pieces.set_import(self.can_import(), reading)
+        self._import.set_state(self._importing is self._import.draft, self._task is not None)
+
+    # --- 關閉視窗 ---
+
+    def may_close(self) -> bool:
+        """視窗現在能不能關：正在匯入時先留著，寫出來讓人選；再按一次關閉就直接關。系統要關機時不擋"""
+        if self._importing is None or self._closing is not _Closing.NO or QGuiApplication.instance().isSavingSession():
+            return True
+        self._closing = _Closing.ASKED
+        self._window.set_notice(_CLOSING, Notice(phrase("import.closing", title=self._importing.title.strip()), (
+            (phrase("import.closing.wait"), self._close_when_done), (phrase("import.closing.now"), self._window.close),
+        ), urgent=True))
+        return False
+
+    def _close_when_done(self):
+        """選了「做完再關」"""
+        self._closing = _Closing.WHEN_DONE
+        self._window.set_notice(_CLOSING, Notice(
+            phrase("import.closing.waiting", title=self._importing.title.strip()),
+            ((phrase("import.closing.now"), self._window.close),),
+        ))
+
+    def stop(self):
+        """視窗關了：讀到一半的等它停下；匯入到一半的是人選了不等，下次打開會說哪一首沒放進來"""
+        self._stop_listening()
+        if self._task is not None:
+            if self._importing is None:
+                self._task.wait(CLOSE_WAIT_SECONDS)
+            self._task.abandon()
 
     # --- 譜庫打不開 ---
 

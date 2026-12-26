@@ -13,7 +13,7 @@ from typing import List, Sequence
 
 from core.constants import PDF_EXTENSION
 from core.import_draft import ImportDraft, ScoreFile
-from core.paths import name_key, path_key
+from core.paths import exact_path_key, name_key
 from services.file_service import FileService
 from services.pdf_service import probe_pdf
 
@@ -42,7 +42,7 @@ def read_scores(files: FileService, paths: Sequence[str]) -> ImportDraft:
             files.stamp(path)  # 已經不在的在這裡說，不當成不是 PDF
             found.append(path)
     found = [path for path in found if not _is_by_system(os.path.basename(path))]
-    scores = {path_key(path): path for path in found if name_key(path).endswith(PDF_EXTENSION)}
+    scores = {exact_path_key(path): path for path in found if name_key(path).endswith(PDF_EXTENSION)}
     ordered = sorted(scores.values(), key=lambda path: name_key(os.path.splitext(os.path.basename(path))[0]))
     return ImportDraft.guessed(
         [_probed(path) for path in ordered], _folder_name(paths, files),
