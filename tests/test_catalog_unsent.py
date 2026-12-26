@@ -1,0 +1,170 @@
+# -*- coding: utf-8 -*-
+"""
+還沒送到 Google 的：要寫哪幾格、送的時候人又改了、回應沒收到
+"""
+import itertools
+import os
+import random
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_merge import merged
+from core.catalog_unsent import acknowledged, outgoing, settled, unsent_places, written
+from tests.test_catalog_merge import content
+
+
+def pieces(rows: dict) -> dict:
+    """曲目 → 有填的欄"""
+    return {row_id: {key: value for key, value in row.items() if value and key != "id"} for row_id, row in rows[SHEET_PIECES].items()}
+
+
+class TestSending(unittest.TestCase):
+    """送一次"""
+
+    def test_only_what_changed_here_is_written(self):
+        old = content(p1={"title": "一"}, p2={"title": "二"}, p3={"title": "三"})
+        here = content(p1={"title": "一", "notes": "這裡"}, p2={"title": "二"}, p9={"title": "新的"})
+        there = content(p1={"title": "壹"}, p2={"title": "二"}, p3={"title": "三"})
+        both = merged(old, here, there)
+        out = outgoing(both, there)
+        self.assertEqual((out.cells, list(out.added[SHEET_PIECES]), out.removed), (
+            {SHEET_PIECES: {"p1": {"notes": "這裡"}}}, ["p9"], {SHEET_PIECES: {"p3"}},
+        ))
+        done = settled(here, here, both, out, old)
+        self.assertEqual(pieces(written(there, out)), {"p1": {"title": "壹", "notes": "這裡"}, "p2": {"title": "二"}, "p9": {"title": "新的"}})
+        self.assertEqual((pieces(done.rows), unsent_places(done.base, done.rows)), (pieces(written(there, out)), set()))
+
+    def test_a_cell_changed_on_both_sides_is_not_written(self):
+        old, here, there = (content(p1={"title": title}) for title in ("春", "夏", "秋"))
+        both = merged(old, here, there)
+        self.assertTrue(outgoing(both, there).is_empty)
+        self.assertEqual(unsent_places(both.base, both.rows, both.conflicts), set())
+        self.assertEqual(unsent_places(both.base, both.rows), {(SHEET_PIECES, "p1")})
+
+    def test_a_score_whose_content_is_not_there_yet_is_held_back(self):
+        old = {"drive_file_id": "f1", "file_name": "甲.pdf", "md5": "m1"}
+        before, here = content(SHEET_PARTS, t1=old), content(SHEET_PARTS, t1={**old, "md5": "m2", "notes": "換過"})
+        both = merged(before, here, before)
+        self.assertEqual(outgoing(both, before, {"t1"}).cells, {SHEET_PARTS: {"t1": {"notes": "換過"}}})
+        self.assertEqual(outgoing(both, before).cells, {SHEET_PARTS: {"t1": {"notes": "換過", "md5": "m2"}}})
+
+    def test_the_places_are_counted_the_way_a_person_would(self):
+        here = {
+            **content(p1={"title": "望春風", "composer_id": "c1"}),
+            SHEET_COMPOSERS: content(SHEET_COMPOSERS, c1={"name": "鄧雨賢"})[SHEET_COMPOSERS],
+            SHEET_EDITIONS: content(SHEET_EDITIONS, e1={"piece_id": "p1"})[SHEET_EDITIONS],
+            SHEET_PARTS: content(SHEET_PARTS, t1={"edition_id": "e1"}, t2={"edition_id": "e1"})[SHEET_PARTS],
+        }
+        self.assertEqual(unsent_places(content(), here), {(SHEET_PIECES, "p1"), (SHEET_PARTS, "t1"), (SHEET_PARTS, "t2")})
+
+
+class TestChangedWhileSending(unittest.TestCase):
+    """送的時候人還在改"""
+
+    def after(self, old: dict, sent: dict, there: dict, now: dict):
+        """送出 sent 之後，這台電腦已經是 now"""
+        both = merged(old, sent, there)
+        return settled(sent, now, both, outgoing(both, there), old)
+
+    def test_what_was_typed_meanwhile_stays_and_goes_next_time(self):
+        done = self.after(content(p1={"title": "春"}), content(p1={"title": "夏"}), content(p1={"title": "春"}), content(p1={"title": "秋"}))
+        self.assertEqual((pieces(done.rows), pieces(done.base), done.conflicts), ({"p1": {"title": "秋"}}, {"p1": {"title": "夏"}}, ()))
+
+    def test_a_cell_that_also_changed_there_is_asked_about(self):
+        done = self.after(content(p1={"title": "春"}), content(p1={"title": "春", "notes": "這裡"}), content(p1={"title": "冬"}), content(
+            p1={"title": "秋", "notes": "這裡"},
+        ))
+        self.assertEqual((pieces(done.rows)["p1"]["title"], pieces(done.base)["p1"]["title"]), ("秋", "春"))
+        self.assertEqual([each.keys for each in done.conflicts], [("title",)])
+
+    def test_a_row_deleted_there_and_changed_here_meanwhile_is_asked_about(self):
+        done = self.after(content(p1={"title": "春"}), content(p1={"title": "春"}), content(), content(p1={"title": "秋"}))
+        self.assertEqual((pieces(done.rows), pieces(done.base)), ({"p1": {"title": "秋"}}, {"p1": {"title": "春"}}))
+        self.assertEqual([each.keys for each in done.conflicts], [()])
+
+
+class TestNoAnswer(unittest.TestCase):
+    """寫進去了，回應沒收到"""
+
+    def test_what_arrived_is_ours_even_when_it_was_changed_again_here(self):
+        old, sent = content(p1={"title": "春"}), content(p1={"title": "夏"}, p9={"title": "新的"})
+        out = outgoing(merged(old, sent, old), old)
+        there = written(old, out)
+        now = content(p1={"title": "秋"}, p9={"title": "又改了"})
+        both = merged(acknowledged(old, out.sent, there), now, there)
+        self.assertEqual((both.conflicts, pieces(both.rows)), ((), pieces(now)))
+        self.assertEqual(outgoing(both, there).cells, {SHEET_PIECES: {"p1": {"title": "秋"}, "p9": {"title": "又改了"}}})
+
+    def test_what_did_not_arrive_is_still_to_send(self):
+        old, here = content(p1={"title": "春"}), content(p1={"title": "夏"}, p9={"title": "新的"})
+        out = outgoing(merged(old, here, old), old)
+        self.assertEqual(acknowledged(old, out.sent, old), old)
+
+    def test_what_someone_changed_after_it_arrived_comes_in(self):
+        old, here = content(), content(p9={"title": "新的"})
+        out = outgoing(merged(old, here, old), old)
+        there = content(p9={"title": "那邊改的"})
+        both = merged(acknowledged(old, out.sent, there), here, there)
+        self.assertEqual((pieces(both.rows), both.conflicts), ({"p9": {"title": "那邊改的"}}, ()))
+
+
+class TestTwoComputersAtRandom(unittest.TestCase):
+    """兩台電腦各自亂改、輪流送、回應有時候沒收到：不該有的事一件都沒有"""
+
+    def test_nothing_is_ever_lost_without_being_asked_about(self):
+        for seed in range(300):
+            with self.subTest(seed=seed):
+                self.run_once(random.Random(seed))
+
+    def run_once(self, chance: random.Random):
+        """各改各的列：一定都不衝突，最後兩邊跟 Google 都一樣，而且是每一格最後改的值"""
+        google = content(p1={"title": "一"}, p2={"title": "二"})
+        computers = [{"base": google, "rows": google, "sent": {}} for _ in range(2)]
+        expected, texts = {}, itertools.count()
+
+        def change(number: int):
+            """第幾台改一格：同一格只有一台會改"""
+            row_id, key = chance.choice(("p1", "p2")), ("notes", "genre")[number]
+            each, value = computers[number], f"字{next(texts)}"
+            rows = each["rows"][SHEET_PIECES]
+            each["rows"] = {**each["rows"], SHEET_PIECES: {**rows, row_id: {**rows[row_id], key: value}}}
+            expected[(row_id, key)] = value
+
+        def send(number: int, answers: bool, quiet: bool = False):
+            """第幾台送一次；送的時候人有時候又改了，quiet 時沒有"""
+            nonlocal google
+            each = computers[number]
+            base = acknowledged(each["base"], each["sent"], google)
+            before = each["rows"]
+            both = merged(base, before, google)
+            self.assertEqual(both.conflicts, ())
+            out = outgoing(both, google)
+            google = written(google, out)
+            if not quiet and chance.random() < 0.4:
+                change(number)
+            if not answers:
+                each.update(base=base, sent=out.sent)
+                return
+            done = settled(before, each["rows"], both, out, base)
+            self.assertEqual(done.conflicts, ())
+            each.update(base=done.base, rows=done.rows, sent={})
+        for _step in range(12):
+            number = chance.randrange(2)
+            if chance.random() < 0.5:
+                change(number)
+            else:
+                send(number, answers=chance.random() < 0.6)
+        for number in (0, 1, 0, 1, 0, 1):
+            send(number, answers=True, quiet=True)
+        for each in computers:
+            self.assertEqual(unsent_places(each["base"], each["rows"]), set())
+        rows = [pieces(each["rows"]) for each in computers]
+        self.assertEqual(rows, [pieces(google)] * 2)
+        self.assertEqual({(row_id, key): rows[0][row_id][key] for row_id, key in expected}, expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

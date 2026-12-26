@@ -8,8 +8,10 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS, SHEET_PARTS, SHEET_PIECES
-from core.catalog_merge import merged, without_base
+from core.catalog_constants import (
+    NUMBERED_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_PARTS, SHEET_PIECES,
+)
+from core.catalog_merge import merged, with_shared_composers, without_base
 
 
 def content(sheet: str = SHEET_PIECES, **rows: dict) -> dict:
@@ -86,6 +88,114 @@ class TestMerged(unittest.TestCase):
         both = merged(without_base(local, remote), local, remote)
         self.assertEqual([title for title, _ in self.titles(both.rows)], ["新的", "只有這裡"])
         self.assertEqual([title for title, _ in self.titles(both.base)], ["新的"])
+
+    def test_what_cannot_be_settled_is_told_apart_from_what_only_changed_here(self):
+        both = merged(
+            content(p1={"title": "春"}, p2={"title": "一"}), content(p1={"title": "夏", "notes": "這裡"}),
+            content(p1={"title": "秋"}, p2={"title": "二"}),
+        )
+        self.assertEqual([(each.sheet, each.row_ids, each.keys) for each in both.conflicts], [
+            (SHEET_PIECES, ("p1",), ("title",)), (SHEET_PIECES, ("p2",), ()),
+        ])
+        self.assertEqual(merged(content(), content(p1={"title": "夏"}), content()).conflicts, ())
+
+
+class TestFilledByLingLing(unittest.TestCase):
+    """泠靈自己填的欄不算誰改的"""
+
+    def test_when_and_where_it_was_changed_does_not_make_two_rows_different(self):
+        old = content(p1={"title": "望春風"})
+        here = content(p1={"title": "望春風", "notes": "這裡", "changed_at": "2026-12-11T19:30:00+08:00", "changed_by": "a1"})
+        there = content(p1={"title": "望春風", "genre": "合奏", "changed_at": "2026-12-11T19:31:00+08:00", "changed_by": "b2"})
+        both = merged(old, here, there)
+        self.assertEqual((both.rows[SHEET_PIECES]["p1"]["changed_by"], both.conflicts), ("a1", ()))
+        # 送到了：兩邊只差在什麼時候、在哪裡改的，照 Google 的
+        done = merged(both.rows, both.rows, {**both.rows, SHEET_PIECES: {
+            "p1": {**both.rows[SHEET_PIECES]["p1"], "changed_by": "b2"},
+        }})
+        self.assertEqual((done.rows, done.conflicts), (done.base, ()))
+        self.assertEqual(done.rows[SHEET_PIECES]["p1"]["changed_by"], "b2")
+
+    def test_a_row_only_touched_by_lingling_does_not_keep_what_was_deleted_there(self):
+        old = {"instrument_name": "梆笛", "md5": "m1"}
+        both = merged(
+            content(SHEET_PARTS, t1=old),
+            content(SHEET_PARTS, t1={**old, "drive_file_id": "f1", "file_name": "01-望春風-梆笛.pdf", "changed_at": "剛剛"}),
+            content(SHEET_PARTS),
+        )
+        self.assertEqual((both.rows[SHEET_PARTS], both.conflicts), ({}, ()))
+
+    def test_a_score_uploaded_here_and_registered_there_keeps_the_one_on_google(self):
+        old = {"instrument_name": "梆笛", "md5": "m1"}
+        both = merged(
+            content(SHEET_PARTS, t1=old), content(SHEET_PARTS, t1={**old, "drive_file_id": "f1", "file_name": "甲.pdf"}),
+            content(SHEET_PARTS, t1={**old, "drive_file_id": "f2", "file_name": "乙.pdf"}),
+        )
+        self.assertEqual((both.rows, both.conflicts), (both.base, ()))
+        self.assertEqual(both.rows[SHEET_PARTS]["t1"]["drive_file_id"], "f2")
+
+    def test_a_score_replaced_here_goes_into_the_file_that_was_registered_there_meanwhile(self):
+        old = {"instrument_name": "梆笛", "md5": "m1"}
+        both = merged(
+            content(SHEET_PARTS, t1=old), content(SHEET_PARTS, t1={**old, "md5": "m2"}),
+            content(SHEET_PARTS, t1={**old, "drive_file_id": "f1", "file_name": "甲.pdf"}),
+        )
+        row = both.rows[SHEET_PARTS]["t1"]
+        self.assertEqual((row["drive_file_id"], row["file_name"], row["md5"]), ("f1", "甲.pdf", "m2"))
+        self.assertEqual((both.base[SHEET_PARTS]["t1"]["md5"], both.conflicts), ("m1", ()))
+
+    def test_a_folder_made_on_both_sides_keeps_the_one_on_google(self):
+        both = merged(*(content(SHEET_EDITIONS, e1={"drive_folder_id": folder}) for folder in ("", "here", "there")))
+        self.assertEqual((both.rows[SHEET_EDITIONS]["e1"]["drive_folder_id"], both.conflicts), ("there", ()))
+
+
+class TestOrder(unittest.TestCase):
+    """樂器表的順序整份算一格"""
+
+    def voices(self, *names: str) -> dict:
+        """一份樂器表，依這個順序；每個聲部的編號就是它的名稱"""
+        return content(SHEET_PARTS, **{
+            name: {"edition_id": "e1", "instrument_name": name, "sort_order": str(number)}
+            for number, name in enumerate(names, start=1)
+        })
+
+    def order(self, rows: dict) -> list:
+        """聲部依排序欄排"""
+        return [row["instrument_name"] for row in sorted(rows[SHEET_PARTS].values(), key=lambda row: int(row["sort_order"]))]
+
+    def test_a_voice_added_on_each_side_is_not_a_conflict(self):
+        both = merged(
+            self.voices("梆笛", "二胡", "大提琴"), self.voices("梆笛", "高胡", "二胡", "大提琴"),
+            self.voices("梆笛", "二胡", "中胡", "大提琴"),
+        )
+        self.assertEqual((self.order(both.rows), both.conflicts), (["梆笛", "高胡", "二胡", "中胡", "大提琴"], ()))
+        self.assertEqual(self.order(both.base), ["梆笛", "二胡", "中胡", "大提琴"])
+
+    def test_moving_on_one_side_and_adding_on_the_other_keeps_both(self):
+        old, moved, added = self.voices("甲", "乙", "丙"), self.voices("丙", "甲", "乙"), self.voices("甲", "丁", "乙", "丙")
+        for here, there in ((moved, added), (added, moved)):
+            both = merged(old, here, there)
+            self.assertEqual((self.order(both.rows), both.conflicts), (["丙", "甲", "丁", "乙"], ()))
+
+    def test_two_different_orders_are_one_conflict_and_stay_one(self):
+        old, here, there = self.voices("甲", "乙", "丙"), self.voices("乙", "甲", "丙"), self.voices("甲", "丙", "乙")
+        both = merged(old, here, there)
+        self.assertEqual((self.order(both.rows), self.order(both.base)), (["乙", "甲", "丙"], ["甲", "乙", "丙"]))
+        self.assertEqual([(set(each.row_ids), each.keys) for each in both.conflicts], [({"甲", "乙", "丙"}, ("sort_order",))])
+        self.assertEqual(merged(both.base, both.rows, there), both)
+        self.assertEqual(merged(old, here, here).conflicts, ())
+
+
+class TestSharedComposers(unittest.TestCase):
+    """兩台都離線時加了同一位作曲家"""
+
+    def test_a_composer_added_on_both_sides_becomes_the_one_on_google(self):
+        here = {**content(SHEET_COMPOSERS, c1={"name": "鄧雨賢"}, c2={"name": "黃貽鈞"}), SHEET_PIECES: content(
+            p1={"title": "望春風", "composer_id": "c1"}, p2={"title": "花好月圓", "composer_id": "c2"},
+        )[SHEET_PIECES]}
+        rows = with_shared_composers(content(), here, content(SHEET_COMPOSERS, c9={"name": "鄧雨賢", "name_short": "鄧"}))
+        self.assertEqual(list(rows[SHEET_COMPOSERS]), ["c2"])
+        self.assertEqual([row["composer_id"] for row in rows[SHEET_PIECES].values()], ["c9", "c2"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,193 @@
+# -*- coding: utf-8 -*-
+"""
+這台電腦改了、還沒送到 Google 的：要寫哪幾格、送的時候人又改了怎麼辦、回應沒收到怎麼認、還有幾處
+
+沒有另外記一份「要送什麼」：還沒送的就是內容跟 base（上次同步時的樣子）的差，合在一起（core/catalog_merge.py）之後比出來。
+只另外記最後一次送出去的是什麼（sent）：回應沒收到時，之後讀到 Google 上已經是那個值，才知道是自己寫的、不是別人改的。
+
+使用範例：
+    both = merged(acknowledged(base, sent, remote), local, remote)
+    out = outgoing(both, remote)
+    …以一個請求寫進去…
+    done = settled(local, 現在的內容, both, out, base)     # 送的時候人又改的留著，下次再送
+    len(unsent_places(done.base, done.rows, done.conflicts))
+"""
+from dataclasses import dataclass, field
+from typing import AbstractSet, Dict, FrozenSet, Iterable, Mapping, Sequence, Set, Tuple
+
+from core.catalog_constants import (
+    SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
+)
+from core.catalog_merge import REGISTER, STAMPS, Conflict, Merged, Row, merged
+from core.catalog_state import Rows
+
+# 一處：哪張工作表的哪一列；曲目、版本、樂章與時長都算在那首曲目
+Place = Tuple[str, str]
+
+
+@dataclass(frozen=True)
+class Outgoing:
+    """要寫進 Google 的，都是工作表 → 編號
+
+    Attributes:
+        cells: 要改的列 → 要改的欄與值
+        added: 要新增的列
+        removed: 要刪掉的列
+    """
+    cells: Mapping[str, Mapping[str, Row]] = field(default_factory=dict)
+    added: Mapping[str, Mapping[str, Row]] = field(default_factory=dict)
+    removed: Mapping[str, FrozenSet[str]] = field(default_factory=dict)
+
+    @property
+    def is_empty(self) -> bool:
+        """沒有要寫的"""
+        return not any(any(rows.values()) for rows in (self.cells, self.added, self.removed))
+
+    @property
+    def sent(self) -> Rows:
+        """送出去之前要記下的：每一列寫了哪幾欄、什麼值。刪掉的列不必記，兩邊都沒有就是刪好了"""
+        return {
+            sheet: {**self.cells.get(sheet, {}), **self.added.get(sheet, {})}
+            for sheet in dict.fromkeys((*self.cells, *self.added)) if self.cells.get(sheet) or self.added.get(sheet)
+        }
+
+
+def outgoing(both: Merged, remote: Rows, held: AbstractSet[str] = frozenset()) -> Outgoing:
+    """合好之後，Google 上要改哪幾格：兩邊改到同一格的不寫
+
+    Args:
+        both: 合好的
+        remote: Google 上現在的
+        held: 先不寫登記的檔的分譜：Drive 上的內容還沒換好
+    """
+    cells: Dict[str, Dict[str, Row]] = {}
+    added: Dict[str, Dict[str, Row]] = {}
+    removed: Dict[str, FrozenSet[str]] = {}
+    unsettled = _unsettled(both.conflicts)
+    for sheet, rows in both.rows.items():
+        theirs = remote[sheet]
+        for row_id, row in rows.items():
+            there = theirs.get(row_id)
+            if row is there or row == there or (sheet, row_id, "") in unsettled:
+                continue
+            if there is None:
+                added.setdefault(sheet, {})[row_id] = row
+                continue
+            skipped = REGISTER if sheet == SHEET_PARTS and row_id in held else ()
+            changed = {
+                key: value for key, value in row.items()
+                if value != there.get(key, "") and key not in skipped and (sheet, row_id, key) not in unsettled
+            }
+            if any(key not in STAMPS for key in changed):
+                cells.setdefault(sheet, {})[row_id] = changed
+        gone = frozenset(row_id for row_id in theirs if row_id not in rows and (sheet, row_id, "") not in unsettled)
+        if gone:
+            removed[sheet] = gone
+    return Outgoing(cells, added, removed)
+
+
+def written(rows: Rows, out: Outgoing) -> Rows:
+    """rows 寫進 out 之後的樣子；rows 裡沒有的列不改"""
+    result: Dict[str, Mapping[str, Row]] = {}
+    for sheet, there in rows.items():
+        cells, added, removed = out.cells.get(sheet, {}), out.added.get(sheet, {}), out.removed.get(sheet, frozenset())
+        result[sheet] = there if not (cells or added or removed) else {
+            **{row_id: {**row, **cells.get(row_id, {})} for row_id, row in there.items() if row_id not in removed}, **added,
+        }
+    return result
+
+
+def acknowledged(base: Rows, sent: Rows, remote: Rows) -> Rows:
+    """上次送出去、不知道有沒有寫進去的：Google 上已經是那個值的算寫進去了，base 跟著往前
+
+    Args:
+        base: 上次同步時的樣子
+        sent: 上次送出去的（Outgoing.sent）
+        remote: Google 上現在的
+    """
+    result = dict(base)
+    for sheet, rows in sent.items():
+        known = dict(base[sheet])
+        for row_id, row in rows.items():
+            old, there = base[sheet].get(row_id), remote[sheet].get(row_id)
+            if there is None:
+                continue
+            if old is None:
+                # 編號是這台電腦抽的：有這一列就是寫進去了，跟送的時候不一樣的是別人之後改的
+                known[row_id] = {**dict.fromkeys(there, ""), **row}
+            else:
+                known[row_id] = {**old, **{key: value for key, value in row.items() if there.get(key, "") == value}}
+        result[sheet] = known
+    return result
+
+
+def settled(before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows) -> Merged:
+    """寫進去之後，這台電腦接下來的內容與 base
+
+    送的時候人又改的留著：只有那一格 base 往前，下次再送；那一格 Google 上同時也改過的，算兩邊改到同一格。
+
+    Args:
+        before: 送的那一份內容
+        now: 現在的內容
+        both: before 跟 Google 上的合好的
+        out: 寫進去的
+        base: 合的時候的 base
+    """
+    next_base = written(both.base, out)
+    if now is before:
+        return Merged(both.rows, next_base, both.conflicts)
+    again = merged(before, now, both.rows)
+    kept: Dict[str, Dict[str, Row]] = {}
+    for conflict in again.conflicts:
+        rows = kept.setdefault(conflict.sheet, dict(next_base[conflict.sheet]))
+        for row_id in conflict.row_ids:
+            old = base[conflict.sheet].get(row_id)
+            if not conflict.keys and old is not None:
+                rows[row_id] = old
+            elif conflict.keys and old is not None and row_id in rows:
+                rows[row_id] = {**rows[row_id], **{key: old.get(key, "") for key in conflict.keys}}
+    conflicts = dict.fromkeys((*both.conflicts, *again.conflicts))
+    return Merged(again.rows, {**next_base, **kept}, tuple(conflicts))
+
+
+def unsent_places(base: Rows, rows: Rows, conflicts: Sequence[Conflict] = ()) -> Set[Place]:
+    """還沒送到 Google 的有哪幾處；要人選的不算
+
+    Args:
+        base: 上次同步時的樣子
+        rows: 這台電腦現在的
+        conflicts: 兩邊改到同一格的
+    """
+    unsettled = _unsettled(conflicts)
+    places: Set[Place] = set()
+    for sheet, now in rows.items():
+        before = base[sheet]
+        for row_id in dict.fromkeys((*now, *before)):
+            row, old = now.get(row_id), before.get(row_id)
+            if row is old or row == old or (sheet, row_id, "") in unsettled:
+                continue
+            if row is None or old is None or any(
+                value != old.get(key, "") and key not in STAMPS and (sheet, row_id, key) not in unsettled
+                for key, value in row.items()
+            ):
+                places |= _place(sheet, row_id, row or old or {}, rows, is_new=old is None)
+    return places
+
+
+def _place(sheet: str, row_id: str, row: Row, rows: Rows, is_new: bool) -> Set[Place]:
+    """一列算哪一處：曲目的事都算在那首曲目；跟著曲目一起加的作曲家不另外算"""
+    if sheet == SHEET_COMPOSERS and is_new:
+        return set()
+    if sheet in (SHEET_EDITIONS, SHEET_MOVEMENTS):
+        return {(SHEET_PIECES, row["piece_id"])}
+    if sheet == SHEET_DURATIONS:
+        piece_id = row["piece_id"] or rows[SHEET_EDITIONS].get(row["edition_id"], {}).get("piece_id", "")
+        return {(SHEET_PIECES, piece_id)}
+    return {(sheet, row_id)}
+
+
+def _unsettled(conflicts: Iterable[Conflict]) -> Set[Tuple[str, str, str]]:
+    """兩邊改到同一格的：（工作表，編號，欄）；整列的欄是空字串"""
+    return {
+        (conflict.sheet, row_id, key) for conflict in conflicts for row_id in conflict.row_ids for key in conflict.keys or ("",)
+    }
