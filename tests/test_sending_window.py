@@ -10,7 +10,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLineEdit
 
 from core.catalog_errors import CatalogErrorKind
 from core.locale import set_locale
@@ -94,6 +94,22 @@ class TestSending(SendingWindowTestCase):
         self.assertFalse(self.is_there(self.window, "過期"))
         self.assertTrue(self.button_there(self.window, "已上傳"))
         self.assertEqual((self.drive_files(), self.sheet_has("將進酒")), (self.ALL, True))
+
+
+    def test_a_new_catalog_is_filled_by_what_is_imported(self):
+        self.window._choose_library()
+        self.wait_for(lambda: self.window._libraries._finding is None, "找完")
+        name = next(field for field in self.window.findChildren(QLineEdit) if field.accessibleName() == "新譜庫的名稱")
+        self.type_words(name, "測試用譜庫")
+        self.click(self.window, "開一個新的")
+        self.wait_for(lambda: self.is_there(self.window, "開好「測試用譜庫」"), "開好新的譜庫")
+        self.wait()
+        self.import_song()
+        self.wait()
+        self.assertTrue(self.button_there(self.window, "已上傳"))
+        self.assertEqual(self.drive_files(), self.ALL)
+        self.assertIn("將進酒", str(self.google.spreadsheets[self.catalogs.spreadsheet_id].rows("曲目總覽")))
+        self.assertFalse(self.sheet_has("將進酒"), "不是放進原本的那一個")
 
 
 class TestNotSent(SendingWindowTestCase):

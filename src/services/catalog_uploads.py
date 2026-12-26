@@ -16,7 +16,7 @@ services/catalog_core.py 使用。
 from typing import Callable, Dict, List, Mapping, Optional, Protocol, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS
-from core.catalog_errors import CatalogErrorKind, as_catalog_error
+from core.catalog_errors import CatalogError, CatalogErrorKind, as_catalog_error
 from core.catalog_files import ScoreUpload, folder_keys
 from core.catalog_models import DriveFile
 from core.catalog_state import CatalogState
@@ -51,6 +51,9 @@ class UploadKeeper(Protocol):
     def folder_made(self, edition_id: str, folder_id: str, is_current: Callable[[], bool]) -> None:
         """版本的資料夾建好了"""
 
+    def folder_gone(self, edition_id: str, folder_id: str, is_current: Callable[[], bool]) -> None:
+        """版本登記的資料夾被人刪掉了，不再記著它"""
+
     def putting(self, upload: ScoreUpload, is_current: Callable[[], bool]) -> None:
         """要換掉登記過的檔的內容了：先記下，回應沒收到、又換了一次時才認得出 Drive 上的是自己放的"""
 
@@ -64,6 +67,14 @@ class _NotSent(Exception):
     def __init__(self, why: Why):
         super().__init__(why.value)
         self.why = why
+
+
+class _FolderGone(Exception):
+    """要放進去的資料夾被人刪掉了；is_edition 是連版本的資料夾也不在了"""
+
+    def __init__(self, is_edition: bool):
+        super().__init__("folder gone")
+        self.is_edition = is_edition
 
 
 class ScoreUploads:
@@ -245,6 +256,9 @@ class ScoreUploads:
             self._link.worked(turn)
         except _NotSent as error:
             self._give_up(turn, upload, error.why)
+        except _FolderGone as error:
+            self._forget_folder(turn, upload, folder_id, error.is_edition)
+            self._give_up(turn, upload, Why.NO_FOLDER)
         except Exception as error:
             self._link.note(turn, error, phrase("catalog.action.upload"), upload.place)
             if not self._link.halts(turn, error):
@@ -274,7 +288,7 @@ class ScoreUploads:
                     raise _NotSent(Why.CHANGED)
                 name, folder_id = file.name, next(iter(file.parents), "")
             else:
-                file, name = service.upload_file(upload.file_id, upload.name, folder_id, content), upload.name
+                file, name = self._put_new(service, upload, folder_id, content), upload.name
             if file.md5 != upload.md5:
                 if upload.is_registered:
                     self._keeper.putting(upload, lambda: self._link.is_current(turn))
@@ -283,13 +297,45 @@ class ScoreUploads:
             raise _NotSent(Why.NO_ANSWER)
         return file
 
+    @staticmethod
+    def _put_new(service: CatalogService, upload: ScoreUpload, folder_id: str, content: bytes) -> DriveFile:
+        """傳一個新的檔
+
+        Raises:
+            _FolderGone: 要放進去的資料夾被人刪掉了
+        """
+        try:
+            return service.upload_file(upload.file_id, upload.name, folder_id, content)
+        except CatalogError as error:
+            if error.kind is not CatalogErrorKind.NOT_FOUND:
+                raise
+            raise _FolderGone(folder_id == upload.folder_id or service.drive_file(upload.folder_id) is None) from error
+
+    def _forget_folder(self, turn: int, upload: ScoreUpload, folder_id: str, is_edition: bool) -> None:
+        """資料夾被人刪掉了：不再記著它，下次準備時重建
+
+        Args:
+            turn: 哪一輪
+            upload: 要放進去的那一份
+            folder_id: 被刪掉的
+            is_edition: 版本的資料夾也不在了；只有樂章的子資料夾不見時為 False
+        """
+        with self._lock:
+            self._subfolders = {spot: found for spot, found in self._subfolders.items() if found != folder_id}
+            self._subfolder_ids.pop((upload.edition_id, upload.movement_folder), None)
+        if is_edition:
+            try:
+                self._keeper.folder_gone(upload.edition_id, upload.folder_id, lambda: self._link.is_current(turn))
+            except OSError as error:
+                self._link.halts(turn, error)
+
     def _give_up(self, turn: int, upload: ScoreUpload, why: Why) -> None:
-        """這一份沒傳成：Google 沒有照平常回應的排到最後再試，試夠了或再試也沒用的列出來"""
+        """這一份沒傳成：Google 沒有照平常回應的、資料夾要重建的排到最後再試，試夠了或再試也沒用的列出來"""
         with self._lock:
             if not self._link.is_current(turn):
                 return
             self._attempts[upload.key] = self._attempts.get(upload.key, 0) + 1
-            if why is not Why.NO_ANSWER or self._attempts[upload.key] >= _ATTEMPTS:
+            if why not in (Why.NO_ANSWER, Why.NO_FOLDER) or self._attempts[upload.key] >= _ATTEMPTS:
                 self._failed[upload.key] = why
 
 

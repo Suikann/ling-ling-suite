@@ -45,6 +45,10 @@ class SendingTestCase(GoogleCoreTestCase):
             if title in file.name and not self.google.drive.is_trashed(file.id)
         )
 
+    def times_uploaded(self, title: str = "將進酒") -> set:
+        """Drive 上這首的每一份各傳過幾次內容，不重複地列"""
+        return {len(self.google.drive.revisions(file.id)) for file in self.google.drive.everything() if title in file.name and file.md5}
+
     def what_google_has(self) -> dict:
         """譜庫目錄每張工作表的每一列，不含編號、Drive 的 ID 與什麼時候改的；依內容排"""
         hidden = {"id", "piece_id", "edition_id", "active_edition_id", "composer_id", "drive_file_id", "drive_folder_id", *STAMPS}
@@ -323,6 +327,7 @@ class TestEveryFailure(OverAndOverTestCase):
                             self.assertEqual(self.google._failures, {}, "真的輪到這一次失敗了")
                             self.assertEqual((core.status.kind, core.status.unsent, core.status.conflicts), (StatusKind.COMPLETE, 0, 0))
                             self.assertEqual(self.drive_files(), drive)
+                            self.assertEqual(self.times_uploaded(), {1}, "已傳的不重傳")
                             self.assertEqual(self.what_google_has(), google)
                             self.assertEqual(self.shown(core), shown)
                             self.assert_same_as_google(core)
@@ -690,6 +695,21 @@ class TestScores(SendingTestCase):
         self.assertEqual([each.why for each in self.core.status.lacking], [Why.BROKEN])
         self.assertFalse(self.core.status.can_retry)
         self.assertEqual(len(self.drive_files()), 3)
+
+    def test_a_folder_deleted_on_drive_is_made_again(self):
+        for step in (1, 2):  # 資料夾剛建好就被刪掉；第一份傳好之後才被刪掉
+            with self.subTest(step=step):
+                title = f"將進酒 {step}"
+                piece = self.import_into(self.core, self.folder(title, f"{title}-梆笛.pdf", f"{title}-二胡.pdf"))
+                for _step in range(step):
+                    self.jobs.step()
+                edition = next(row for row in self.core._state.rows[SHEET_EDITIONS].values() if row["piece_id"] == piece)
+                self.google.drive.delete_forever(edition["drive_folder_id"])
+                self.jobs.advance(60)
+                self.assertEqual((self.core.status.kind, self.core.status.unsent), (StatusKind.COMPLETE, 0), self.core.status)
+                folder = self.row_of(SHEET_EDITIONS, piece_id=piece)["drive_folder_id"]
+                self.assertEqual(self.drive_path(folder), f"樂譜/{title}")
+                self.assert_same_as_google(self.core)
 
     def test_no_room_on_drive_is_said(self):
         self.google.drive.fail_upload(1, CatalogErrorKind.NO_SPACE)

@@ -99,7 +99,7 @@
 **譜檔**：`services/catalog_uploads.py` 的 `ScoreUploads`，同時三份，跟抄譜同一條。放哪裡、叫什麼在 `core/catalog_files.py`（ADR 0006）：一首一個資料夾（`CatalogService.place_edition`，跟新建版本同一個規則），有樂章的一個樂章一個子資料夾，檔名是「序號-曲名-聲部」，缺譜的序號照佔。
 
 - 要傳哪幾份記在 `uploads`：分譜 → 要放在哪個 Drive 檔。人放了新的內容時由 `_change` 記下，內容到了 Drive、登記好才拿掉。別台電腦還沒傳上來的看起來也是「有內容、沒有 Drive 檔」，沒有這份紀錄會各傳一份
-- 先跟 Drive 要好 ID、記進 `uploads` 與 `folders`，才建資料夾與傳檔；以同一個 ID 再傳一次時 Drive 回已經存在，不會多出一份
+- 先跟 Drive 要好 ID、記進 `uploads` 與 `folders`，才建資料夾與傳檔；以同一個 ID 再傳一次時 Drive 回已經存在，不會多出一份。資料夾被人在 Drive 上刪掉時重建一個
 - 登記過的檔換內容是同一個檔的新版本，連結不變。先傳到 Drive、再寫進試算表，所以試算表上的內容指紋在 Drive 上一定找得到；還沒傳好之前那一格先不寫（`_held`）。換之前先把內容記進 `put`，回應沒收到又換了一次時，才認得出 Drive 上的是自己放的。Drive 上已經不是原本的內容時不蓋掉（`Why.CHANGED`），重新讀過之後算兩邊改到同一格
 - 這台電腦上的檔壞了（跟 MD5 對不上、讀不到）列成 `Why.BROKEN`，再傳也沒有用；Google 沒有照平常回應的試三次。傳不上去的在 `status.lacking`，`is_upload` 是 True
 

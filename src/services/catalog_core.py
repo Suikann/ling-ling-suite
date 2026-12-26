@@ -533,6 +533,16 @@ class CatalogCore:
                 folders = {key: value for key, value in self._state.folders.items() if key not in folder_keys(edition_id)}
                 self._fill(replace(self._state, rows=rows, folders=folders))
 
+    def _folder_gone(self, edition_id: str, folder_id: str, is_current: Callable[[], bool]) -> None:
+        """版本登記的資料夾被人刪掉了，拿掉登記；已經換成另一個的不動"""
+        with self._lock:
+            editions = self._state.rows[SHEET_EDITIONS]
+            if is_current() and editions.get(edition_id, {}).get("drive_folder_id") == folder_id:
+                rows = {**self._state.rows, SHEET_EDITIONS: {
+                    **editions, edition_id: {**editions[edition_id], "drive_folder_id": ""},
+                }}
+                self._fill(replace(self._state, rows=rows))
+
     def _putting(self, upload: ScoreUpload, is_current: Callable[[], bool]) -> None:
         """要換掉登記過的檔的內容了：先記下放的是什麼"""
         part_id = upload.place.part_id
@@ -644,6 +654,10 @@ class _Keeper:
     def folder_made(self, edition_id: str, folder_id: str, is_current: Callable[[], bool]) -> None:
         """版本的資料夾建好了"""
         self._core._folder_made(edition_id, folder_id, is_current)
+
+    def folder_gone(self, edition_id: str, folder_id: str, is_current: Callable[[], bool]) -> None:
+        """版本登記的資料夾被人刪掉了"""
+        self._core._folder_gone(edition_id, folder_id, is_current)
 
     def putting(self, upload: ScoreUpload, is_current: Callable[[], bool]) -> None:
         """要換掉登記過的檔的內容了"""
