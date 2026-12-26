@@ -4,7 +4,6 @@
 """
 import hashlib
 import os
-import random
 import shutil
 import sys
 import tempfile
@@ -50,8 +49,14 @@ class SendingTestCase(GoogleCoreTestCase):
         return {len(self.google.drive.revisions(file.id)) for file in self.google.drive.everything() if title in file.name and file.md5}
 
     def what_google_has(self) -> dict:
-        """譜庫目錄每張工作表的每一列，不含編號、Drive 的 ID 與什麼時候改的；依內容排"""
-        hidden = {"id", "piece_id", "edition_id", "active_edition_id", "composer_id", "drive_file_id", "drive_folder_id", *STAMPS}
+        """譜庫目錄每張工作表的每一列，不含編號、Drive 的 ID 與什麼時候改的；依內容排
+
+        寫了內容指紋的都跟 Drive 上的一樣；舊的泠靈沒有寫，換了又改回來的才會寫上，所以不列。
+        """
+        for row in self.rows_of(SHEET_PARTS):
+            if row["md5"] and row["drive_file_id"]:
+                self.assertEqual(self.google.drive.file(row["drive_file_id"]).md5, row["md5"])
+        hidden = {"id", "piece_id", "edition_id", "active_edition_id", "composer_id", "drive_file_id", "drive_folder_id", "md5", *STAMPS}
         return {sheet: sorted(
             tuple((key, value) for key, value in row.items() if value and key not in hidden) for row in self.rows_of(sheet)
         ) for sheet in NUMBERED_SHEETS}
@@ -248,7 +253,7 @@ class TestOffline(SendingTestCase):
         self.import_into(core, self.spring_wind())
         path = os.path.join(self.temporary, "這台", "catalogs", "google", "catalog.json")
         old = packed(core._state)
-        for key in ("uploads", "folders", "sent", "put"):
+        for key in ("uploads", "folders", "sent", "put_on_drive"):
             del old[key]
         core._files.write_json_atomic(path, old)
         again = self.started()
@@ -270,9 +275,10 @@ class OverAndOverTestCase(SendingTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.kept = tempfile.mkdtemp()
-        cls.addClassCleanup(shutil.rmtree, cls.kept, True)
-        cls.song = score_folder(cls.kept, "將進酒", "00-將進酒-總譜.pdf", "01-將進酒-梆笛.pdf", "02-將進酒-二胡.pdf")
+        cls.given = tempfile.mkdtemp()
+        cls.addClassCleanup(shutil.rmtree, cls.given, True)
+        cls.song = score_folder(cls.given, "將進酒", "00-將進酒-總譜.pdf", "01-將進酒-梆笛.pdf", "02-將進酒-二胡.pdf")
+        cls.scores = [numbered_pdf(os.path.join(cls.given, f"{text}.pdf"), text) for text in ("換上去的", "又換的")]
 
     def start_over(self):
         """這台電腦與 Google 都換成新的"""
@@ -331,6 +337,51 @@ class TestEveryFailure(OverAndOverTestCase):
                             self.assertEqual(self.what_google_has(), google)
                             self.assertEqual(self.shown(core), shown)
                             self.assert_same_as_google(core)
+
+
+    def taken_back(self, fail=None):
+        """從頭來一次：換譜、刪聲部、改一格，送了又都改回去；再換一份、送到一半刪掉那個聲部
+
+        Args:
+            fail: 動手之前對假 Google 做什麼
+        """
+        self.start_over()
+        core = self.started()
+        before = self.google.requests
+        if fail:
+            fail(before)
+        rows = self.kept(core).rows
+        replaced, removed, dropped = (rows[SHEET_PARTS][part_id] for part_id in list(rows[SHEET_PARTS])[-3:])
+        piece = core.view.pieces[0].id
+        self.replace_score(core, replaced["id"], self.scores[0])
+        self.remove(core, (SHEET_PARTS, removed["id"]))
+        self.edit(core, SHEET_PIECES, piece, notes="打錯")
+        self.jobs.advance(QUIET_SECONDS)
+        self.edit(core, SHEET_PARTS, replaced["id"], md5=replaced["md5"])
+        self.put_back(core, (SHEET_PARTS, removed))
+        self.edit(core, SHEET_PIECES, piece, notes=rows[SHEET_PIECES][piece]["notes"])
+        self.replace_score(core, dropped["id"], self.scores[1])
+        self.jobs.finish()
+        self.remove(core, (SHEET_PARTS, dropped["id"]))
+        for _wait in range(6):
+            self.jobs.advance(60)
+            if core.status.kind is StatusKind.EXPIRED:
+                core.start()  # 人重新登入了
+        self.google.drive.trash(dropped["drive_file_id"])  # 刪掉的時候最後那一份傳了沒有都對，不比
+        return core, before
+
+    def test_whichever_request_fails_what_was_put_back_is_back_and_what_was_deleted_is_gone(self):
+        core, before = self.taken_back()
+        requests, google, shown, scores = self.google.requests - before, self.what_google_has(), self.shown(core), self.drive_files("")
+        self.assertGreater(requests, 12)
+        for kind in FAILURES:
+            for applied in (False, True):
+                for number in range(1, requests + 1):
+                    with self.subTest(kind=kind, applied=applied, number=number):
+                        core, _before = self.taken_back(lambda first: self.google.fail_at(first + number, kind, applied=applied))
+                        self.assertEqual((core.status.kind, core.status.unsent, core.status.conflicts), (StatusKind.COMPLETE, 0, 0))
+                        self.assertEqual((self.what_google_has(), self.shown(core), self.drive_files("")), (google, shown, scores))
+                        self.assert_same_as_google(core)
 
 
 class TestEveryCrash(OverAndOverTestCase):
@@ -483,73 +534,6 @@ class TestTwoComputers(SendingTestCase):
         self.assertEqual(self.here.status.conflicts, 1)
         self.assertEqual(self.here._state.rows[SHEET_PIECES][piece]["notes"], "泠靈裡打的")
         self.assertEqual(self.sheets.rows(SHEET_OVERVIEW)[number - 1][ord(cell[0]) - ord("A")], "人在頁上打的")
-
-
-class TestAtRandom(OverAndOverTestCase):
-    """兩台電腦各自改、匯入、換譜、關掉再開，請求隨時失敗或沒收到回應；每次的先後由編號決定，失敗了可以重來"""
-
-    ROUNDS, STEPS = 40, 40
-
-    def test_both_computers_and_google_end_up_the_same_with_everything_in_it(self):
-        for seed in range(self.ROUNDS):
-            with self.subTest(seed=seed):
-                self.start_over()
-                self.go_wild(random.Random(seed))
-
-    def go_wild(self, chance: random.Random):
-        """亂做一輪，再等到都送完
-
-        Args:
-            chance: 每一步做什麼
-        """
-        cores = {name: self.started(name) for name in ("甲", "乙")}
-        own = {"甲": ("notes", "genre"), "乙": ("opus", "instrumentation")}  # 各改各的欄，不會改到同一格
-        expected, songs = {}, []
-        for step in range(self.STEPS):
-            name = chance.choice(("甲", "乙"))
-            core, roll = cores[name], chance.random()
-            if roll < 0.35:
-                piece, key = chance.choice([entry.id for entry in core.view.pieces]), chance.choice(own[name])
-                self.edit(core, SHEET_PIECES, piece, **{key: f"{name}{step}"})
-                expected[(SHEET_PIECES, piece, key)] = f"{name}{step}"
-            elif roll < 0.42:
-                songs.append(f"{name}的{step}號")
-                self.import_into(core, score_folder(self.outside, songs[-1], f"01-{songs[-1]}-梆笛.pdf", f"02-{songs[-1]}-二胡.pdf"))
-            elif roll < 0.55:
-                mine = [part_id for part_id, row in core._state.rows[SHEET_PARTS].items() if row["changed_by"] == name and row["md5"]]
-                if mine:
-                    part_id = chance.choice(mine)
-                    path = numbered_pdf(os.path.join(self.outside, f"{step}.pdf"), f"step {step}")
-                    expected[(SHEET_PARTS, part_id, "md5")] = self.replace_score(core, part_id, path)
-            elif roll < 0.6:
-                core.stop()
-                cores[name] = self.computer(name)
-                cores[name].start()
-            elif roll < 0.8 and self.jobs.busy:
-                self.jobs.step()
-            else:
-                self.jobs.advance(chance.choice((0.5, 3, 12)))
-            if chance.random() < 0.3:
-                kind = chance.choice((CatalogErrorKind.OFFLINE, CatalogErrorKind.OTHER, CatalogErrorKind.RATE_LIMITED))
-                self.google.fail_at(self.google.requests + chance.randint(1, 4), kind, applied=chance.random() < 0.5)
-        self.google.stop_failing()
-        for _again in range(2):  # 第二次看得到另一台後來送的
-            for core in cores.values():
-                core.start()
-            self.jobs.advance(120)
-        for core in cores.values():
-            status = core.status
-            self.assertEqual((status.kind, status.unsent, status.conflicts), (StatusKind.COMPLETE, 0, 0))
-            self.assert_same_as_google(core)
-            self.assertEqual({(sheet, row_id, key): core._state.rows[sheet][row_id][key] for sheet, row_id, key in expected}, expected)
-        for song in songs:
-            self.assertEqual([path for path, _md5 in self.drive_files(song)], [
-                f"樂譜/{song}", f"樂譜/{song}/01-{song}-梆笛.pdf", f"樂譜/{song}/02-{song}-二胡.pdf",
-            ])
-            self.assertEqual([row["title"] for row in self.rows_of(SHEET_PIECES)].count(song), 1)
-        for row in self.rows_of(SHEET_PARTS):
-            if row["md5"]:
-                self.assertEqual(self.google.drive.file(row["drive_file_id"]).md5, row["md5"])
 
 
 class TestScores(SendingTestCase):

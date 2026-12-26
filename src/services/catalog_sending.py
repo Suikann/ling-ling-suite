@@ -192,7 +192,8 @@ class CatalogSending:
                 batch.add(sheet, record)
         for sheet, row_ids in step.out.removed.items():
             for row_id in row_ids:
-                batch.delete(sheet, numbers[sheet][row_id])
+                # 不刪列：讀到寫之間別台也送了的話，下面的列往上移，這一次要寫的就都寫到別的列上
+                batch.clear(sheet, numbers[sheet][row_id], whole=True)
         return step
 
     def _give_up(self, turn: int, kind: CatalogErrorKind) -> None:

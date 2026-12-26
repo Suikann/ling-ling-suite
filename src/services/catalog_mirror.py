@@ -48,6 +48,9 @@ class Keeper(Protocol):
     def filled_columns(self) -> Mapping[str, Set[str]]:
         """上次讀到的譜庫目錄裡，每張工作表有內容的欄；不見了就是被人刪掉的"""
 
+    def before_read(self) -> None:
+        """要讀譜庫目錄了；讀的時候這台電腦也可能在換 Drive 上的檔"""
+
     def take_in(self, whole: WholeCatalog, is_current: Callable[[], bool]) -> None:
         """讀到了全部的內容；寫不進這台電腦時丟出 OSError"""
 
@@ -204,6 +207,7 @@ class CatalogMirror:
         """
         halted = False
         try:
+            self._keeper.before_read()
             with self._link.service(turn) as service:
                 # 讀之前先記：讀的時候又有人改的，下次才看得出來
                 file = service.drive_file(self._spreadsheet_id) if self._spreadsheet_id else None

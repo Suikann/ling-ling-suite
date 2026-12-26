@@ -25,7 +25,7 @@
 
 `core/catalog_state.py` 的 `CatalogState`：工作表 → 編號 → 欄位鍵 → 文字，就是譜庫目錄裡程式用的工作表（`NUMBERED_SHEETS`），保留列的先後，值全是文字。以 `tables()` 換成工作表的列之後，吃列的規則（`CatalogContent`、`EditionVoices`、`add_editions`、`composer_named` 等）直接能用，不另寫一套；跟 Google 上那份比對時也是同一個形狀。社團設定還不在裡面：它是「鍵、值」兩欄，沒有 `id`，要放進來得另外決定以什麼當編號。
 
-- `name` 是 Google 上的譜庫叫什麼，沒網路時設定頁也寫得出來；`base` 是上次同步時的樣子存在哪個檔；`uploads`、`folders`、`put`、`sent` 見下面的送到 Google
+- `name` 是 Google 上的譜庫叫什麼，沒網路時設定頁也寫得出來；`base` 是上次同步時的樣子存在哪個檔；`uploads`、`folders`、`put_on_drive`、`sent` 見下面的送到 Google
 - 編號在這台電腦抽，16 碼十六進位：離線時沒有別台的編號可以對照。直接寫試算表的舊流程抽 8 碼，兩種都認（`core/catalog_numbering.py` 的 `looks_generated`）
 - 一份譜是分譜那一列的 `md5`（內容的 MD5，跟 Drive 的 `md5Checksum` 同一種寫法）。換一份譜就是換一個值，譜檔不必搬。有 `md5` 而沒有 `drive_file_id` 的是還沒上傳，不是缺譜；一列有沒有譜只看 `core/catalog_voices.py` 的 `has_file`
 - `drive_file_id`、`file_name`、`drive_folder_id` 由上傳填（`CatalogCore._fill`，不通知、不算人改的），人的操作不寫。`changed_at`、`changed_by` 由 `_change` 填：這一列什麼時候（帶時區）、在哪一台改的。登記 Drive 檔的三欄（檔案 ID、檔名、`md5`）一律以 `core/catalog_register.py` 的 `file_cells` 一起寫
@@ -92,7 +92,8 @@
 **譜庫目錄**：`services/catalog_sending.py` 的 `CatalogSending`。停手 3 秒送一次，一直改的話從第一個還沒送的算起最多 10 秒；一次讀 2 次、寫 1 次（`CatalogService.send`）：讀出現在的、收進人在頁上改的，核心一格一格比出要寫哪幾格（`_next_step`，規則在 `core/catalog_unsent.py`），寫好之後收下結果（`_sent`）。
 
 - 兩邊改到同一格的不寫，`status.conflicts` 說有幾格；等人選的時候不會一直送
-- 送出去之前先記下要寫什麼（`sent`）：回應沒收到、關掉或當掉之後，下次讀到 Google 上已經是那個值就認得出是自己寫的，不當成別人改的
+- 送出去之前先記下要寫什麼、刪哪幾列（`sent`）：回應沒收到、關掉或當掉之後，下次讀到 Google 上已經是那個值、那一列已經不在，就認得出是自己寫的，不當成別人改的。還有 `sent` 時算沒送完：人已經改回原樣的，Google 上可能是改回去之前的
+- 刪掉的列只清空，不刪列（`CatalogBatch.clear`）：兩台差不多同時送時，刪列會讓下面的往上移，另一台就寫錯列、刪錯列。讀的時候略過空白列；空白列留在原位，不搬新的列進去（兩台可能挑到同一列），也不整理掉。試算表的上限是一千萬格，分譜一列十七格，刪過一萬份譜也只多出十七萬格
 - 送的時候人又改的留著，下次再送；那一格 Google 上同時也改過的，算兩邊改到同一格
 - 目錄這一輪讀過了才送。只能看的帳號送一次就停，等人按「再試一次」
 
@@ -100,8 +101,10 @@
 
 - 要傳哪幾份記在 `uploads`：分譜 → 要放在哪個 Drive 檔。人放了新的內容時由 `_change` 記下，內容到了 Drive、登記好才拿掉。別台電腦還沒傳上來的看起來也是「有內容、沒有 Drive 檔」，沒有這份紀錄會各傳一份
 - 先跟 Drive 要好 ID、記進 `uploads` 與 `folders`，才建資料夾與傳檔；以同一個 ID 再傳一次時 Drive 回已經存在，不會多出一份。資料夾被人在 Drive 上刪掉時重建一個
-- 登記過的檔換內容是同一個檔的新版本，連結不變。先傳到 Drive、再寫進試算表，所以試算表上的內容指紋在 Drive 上一定找得到；還沒傳好之前那一格先不寫（`_held`）。換之前先把內容記進 `put`，回應沒收到又換了一次時，才認得出 Drive 上的是自己放的。Drive 上已經不是原本的內容時不蓋掉（`Why.CHANGED`），重新讀過之後算兩邊改到同一格
+- 登記過的檔換內容是同一個檔的新版本，連結不變。先傳到 Drive、再寫進試算表，所以試算表上的內容指紋在 Drive 上一定找得到；還沒傳好之前那一格先不寫（`_held`）。換之前先把內容記進 `put_on_drive`，試算表也寫好了才拿掉：回應沒收到又換了一次、聲部刪掉了，都認得出 Drive 上的是自己放的；裡面有別的內容時一定要傳，馬上又改回原本的也一樣。Drive 上已經不是原本的內容時不蓋掉（`Why.CHANGED`），重新讀過之後算兩邊改到同一格
 - 這台電腦上的檔壞了（跟 MD5 對不上、讀不到）列成 `Why.BROKEN`，再傳也沒有用；Google 沒有照平常回應的試三次。傳不上去的在 `status.lacking`，`is_upload` 是 True
+
+兩台真的同時換同一份時，都看過 Drive 上還是原本的才傳，先傳的會被後傳的換掉。先寫進試算表的那一台算數，另一台比試算表時列成兩邊改到同一格；被換掉的那份在 Drive 上是舊版本，也還在換它的那台電腦上。
 
 讀的時候 Drive 上的內容跟試算表寫的不同的，記在 `_on_drive`：舊版泠靈換檔不改試算表，送的時候也要當成 Drive 上的那個內容來比，才不會把好的蓋回舊的。
 

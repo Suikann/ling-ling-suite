@@ -148,11 +148,18 @@ class CatalogBatch:
         else:
             self._adds[sheet][added][index] = str(value)
 
-    def clear(self, sheet: str, row: int) -> None:
-        """清空既有的一列（刪掉這筆紀錄但不刪列，其他列的列號不變）"""
+    def clear(self, sheet: str, row: int, whole: bool = False) -> None:
+        """清空既有的一列（刪掉這筆紀錄但不刪列，其他列的列號不變）
+
+        Args:
+            sheet: 工作表名稱
+            row: 列號
+            whole: 連同人自己加在右邊的欄：留著的話，那一列看起來還有內容，打開譜庫時會當成人新增的、補上編號
+        """
         self._touch(sheet)
         if self._added_index(sheet, row) is None:
-            self._cells.append((sheet, row, 0, [""] * len(SHEET_HEADERS[sheet])))
+            width = len(self._read[sheet][row - 1]) if whole and row <= len(self._read.get(sheet, [])) else 0
+            self._cells.append((sheet, row, 0, [""] * max(len(SHEET_HEADERS[sheet]), width)))
         else:
             self.delete(sheet, row)
 

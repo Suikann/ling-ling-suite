@@ -119,6 +119,7 @@ class CatalogCore:
         self._trouble = opened.trouble
         self._conflicts: Tuple[Conflict, ...] = ()
         self._on_drive: Mapping[str, SeenContent] = {}   # 登記的每一份譜，試算表寫的內容與 Drive 上真的是什麼
+        self._just_put: Set[str] = set()  # 這次讀譜庫目錄以來，這台電腦換過內容的分譜
         self._unsent: Set[Tuple[str, str]] = set()
         self._link: Optional[GoogleLink] = None
         self._mirror: Optional[CatalogMirror] = None
@@ -135,7 +136,9 @@ class CatalogCore:
             for member in (self._mirror, self._sending, self._uploads):
                 self._link.join(member)
             uploads = {**opened.state.uploads, **unmarked_parts(opened.state, opened.base)}
-            self._state = replace(opened.state, uploads=still_wanted(uploads, opened.state.rows, opened.base))
+            self._state = replace(opened.state, uploads=still_wanted(
+                uploads, opened.state.rows, opened.base, opened.state.put_on_drive,
+            ))
             self._look_over()
         self._view = CatalogView(opened.state)
         importing = opened.importing
@@ -349,7 +352,7 @@ class CatalogCore:
                 for row_id, row in found.items()
             }
         uploads = marked(state.uploads, self._state.rows, rows)
-        return replace(state, rows=rows, uploads=still_wanted(uploads, rows, self._base))
+        return replace(state, rows=rows, uploads=still_wanted(uploads, rows, self._base, state.put_on_drive))
 
     def _look_over(self, touched: bool = False) -> None:
         """內容換了：要抄的、要傳的與還有幾處沒送跟著換；_lock 拿著時呼叫，兩邊同時改時才不會留下舊的那一份
@@ -361,8 +364,9 @@ class CatalogCore:
             return
         state, base = self._state, self._base if self._base is not None else CatalogState.empty(self._state.locale).rows
         self._mirror.want(wanted_scores(state))
-        sheet = unsent_places(base, state.rows, self._conflicts, self._held())
-        self._unsent = sheet | {(SHEET_PARTS, part_id) for part_id in state.uploads}
+        sheet = unsent_places(base, state.rows, self._conflicts, self._held(), state.sent)
+        undecided = {row_id for conflict in self._conflicts if conflict.sheet == SHEET_PARTS for row_id in conflict.row_ids}
+        self._unsent = sheet | {(SHEET_PARTS, part_id) for part_id in state.uploads if part_id not in undecided}
         self._sending.expect(bool(sheet), touched)
         self._uploads.want(wanted_uploads(state, self._base, self._conflicts))
 
@@ -393,6 +397,11 @@ class CatalogCore:
             filled.get(SHEET_PARTS, set()).discard("md5")
         return filled
 
+    def _before_read(self) -> None:
+        """要讀譜庫目錄了：之後這台電腦又換了內容的，這次讀到的是換之前或之後說不準"""
+        with self._lock:
+            self._just_put = set()
+
     def _take_in(self, whole: WholeCatalog, is_current: Callable[[], bool]) -> None:
         """讀到了 Google 上的全部內容：跟這台電腦改了的合在一起，寫下並通知
 
@@ -419,19 +428,18 @@ class CatalogCore:
             self._tell()
 
     def _without_ours(self, on_drive: Mapping[str, SeenContent]) -> Mapping[str, SeenContent]:
-        """這台電腦換過、內容已經到了 Drive、還沒寫進試算表的檔，當成還是原本的內容：照樣要寫，別台電腦才看得出換過"""
+        """這台電腦換過、內容已經到了 Drive、還沒寫進試算表的檔，照試算表的：照樣要寫，別台電腦才看得出換過
+
+        試算表上已經是別台寫的內容時也照試算表的，才看得出兩台都換過。讀的時候這台電腦還在換的，讀到的是換之前或之後說不準，一樣算。
+        """
         base = self._base[SHEET_PARTS] if self._base is not None else {}
 
-        def is_ours(part_id: str, seen: SeenContent) -> bool:
-            """這台電腦換的，試算表還沒寫"""
-            old, here = base.get(part_id), self._state.rows[SHEET_PARTS].get(part_id)
-            if not old or not here or old["md5"] == here["md5"] or seen.drive == seen.sheet:
-                return False
-            return seen.drive in (here["md5"], *self._state.put.get(part_id, ()))
-        return {
-            part_id: seen._replace(drive=base[part_id]["md5"]) if is_ours(part_id, seen) else seen
-            for part_id, seen in on_drive.items()
-        }
+        def as_written(part_id: str, seen: SeenContent) -> SeenContent:
+            """一份：是這台電腦放的就換成試算表上的；舊的泠靈沒有寫內容指紋的，是上次同步時的"""
+            if part_id not in base or not (part_id in self._just_put or seen.drive in self._state.put_on_drive.get(part_id, ())):
+                return seen
+            return seen._replace(drive=seen.sheet or base[part_id]["md5"])
+        return {part_id: as_written(part_id, seen) for part_id, seen in on_drive.items()}
 
     # --- 送到 Google 的 ---
 
@@ -496,10 +504,9 @@ class CatalogCore:
             內容有沒有變
         """
         self._conflicts = both.conflicts
-        state = replace(
-            state, rows=both.rows, uploads=still_wanted(state.uploads, both.rows, both.base),
-            put=still_put(state.put, both.rows, both.base),
-        )
+        uploads = still_wanted(state.uploads, both.rows, both.base, state.put_on_drive)
+        put = still_put(state.put_on_drive, both.rows, both.base, uploads)
+        state = replace(state, rows=both.rows, uploads=uploads, put_on_drive=put)
         return self._keep_read(state, both.base)
 
     # --- 傳到 Drive 的 ---
@@ -548,8 +555,9 @@ class CatalogCore:
         part_id = upload.place.part_id
         with self._lock:
             if is_current():
-                contents = dict.fromkeys((*self._state.put.get(part_id, ()), upload.md5))
-                self._fill(replace(self._state, put={**self._state.put, part_id: list(contents)}))
+                self._just_put.add(part_id)
+                contents = dict.fromkeys((*self._state.put_on_drive.get(part_id, ()), upload.md5))
+                self._fill(replace(self._state, put_on_drive={**self._state.put_on_drive, part_id: list(contents)}))
 
     def _uploaded(self, upload: ScoreUpload, file: DriveFile, is_current: Callable[[], bool]) -> None:
         """一份的內容到了 Drive：登記在分譜上；傳的時候人又換了內容的，之後再以同一個檔傳一次"""
@@ -565,7 +573,11 @@ class CatalogCore:
             elif part_id in uploads:
                 uploads[part_id] = file.id
             rows = {**self._state.rows, SHEET_PARTS: {**parts, part_id: row}}
-            self._fill(replace(self._state, rows=rows, uploads=uploads))
+            put = dict(self._state.put_on_drive)
+            if part_id in put:
+                self._just_put.add(part_id)
+                put[part_id] = [upload.md5]  # Drive 上確定是這一份了
+            self._fill(replace(self._state, rows=rows, uploads=uploads, put_on_drive=still_put(put, rows, self._base, uploads)))
 
     def _take_content(self, file_id: str, md5: str, is_current: Callable[[], bool]) -> None:
         """Drive 上的檔換了內容，新的已經抄下來：分譜記的內容跟著換，算 Google 那邊的改動"""
@@ -625,6 +637,10 @@ class _Keeper:
     def filled_columns(self) -> Mapping[str, Set[str]]:
         """上次讀到的譜庫目錄裡，每張工作表有內容的欄"""
         return self._core._filled_columns()
+
+    def before_read(self) -> None:
+        """要讀譜庫目錄了"""
+        self._core._before_read()
 
     def take_in(self, whole: WholeCatalog, is_current: Callable[[], bool]) -> None:
         """讀到了全部的內容"""

@@ -81,30 +81,47 @@ def marked(uploads: Mapping[str, str], before: Rows, after: Rows) -> Dict[str, s
     return found
 
 
-def still_wanted(uploads: Mapping[str, str], rows: Rows, base: Optional[Rows]) -> Dict[str, str]:
+def still_wanted(
+    uploads: Mapping[str, str], rows: Rows, base: Optional[Rows], put: Mapping[str, Sequence[str]],
+) -> Dict[str, str]:
     """拿掉不必傳的：分譜或它的版本已經不在、沒有譜了，或登記的檔跟 Google 上的一樣
+
+    換了又改回來的，內容跟試算表上的一樣也要傳：這台電腦放過別的內容，Drive 上可能是那一份。
 
     Args:
         uploads: 記著要傳的
         rows: 這台電腦現在的內容
         base: 上次同步時的樣子；還沒讀過時為 None
+        put: CatalogState.put_on_drive
     """
     def is_wanted(part_id: str) -> bool:
         """這一份還要傳"""
         part = rows[SHEET_PARTS].get(part_id)
         if part is None or not part["md5"] or part["edition_id"] not in rows[SHEET_EDITIONS]:
             return False
+        if any(content != part["md5"] for content in put.get(part_id, ())):
+            return True
         there = base[SHEET_PARTS].get(part_id) if base is not None else None
         return not (part["drive_file_id"] and there is not None and all(part[key] == there[key] for key in REGISTER))
     return {part_id: file_id for part_id, file_id in uploads.items() if is_wanted(part_id)}
 
 
-def still_put(put: Mapping[str, Sequence[str]], rows: Rows, base: Optional[Rows]) -> Dict[str, Sequence[str]]:
-    """CatalogState.put 拿掉不必再記的：內容已經跟 Google 上的一樣，或分譜不在了"""
+def still_put(
+    put: Mapping[str, Sequence[str]], rows: Rows, base: Optional[Rows], uploads: Mapping[str, str],
+) -> Dict[str, Sequence[str]]:
+    """CatalogState.put_on_drive 拿掉不必再記的：沒有要傳的，試算表也跟這台電腦的一樣了，或試算表上已經沒有那個分譜
+
+    這台電腦刪掉了、試算表還沒刪的留著：Drive 上的內容跟試算表的不同，不是別處換的，才刪得掉。
+    """
     known = base[SHEET_PARTS] if base is not None else {}
+
+    def is_settled(part_id: str) -> bool:
+        """試算表上的已經是這台電腦要的"""
+        part = rows[SHEET_PARTS].get(part_id)
+        return part is not None and part["md5"] == known[part_id]["md5"]
     return {
         part_id: contents for part_id, contents in put.items()
-        if part_id in rows[SHEET_PARTS] and part_id in known and rows[SHEET_PARTS][part_id]["md5"] != known[part_id]["md5"]
+        if part_id in known and (part_id in uploads or not is_settled(part_id))
     }
 
 
@@ -142,7 +159,7 @@ def wanted_uploads(state: CatalogState, base: Optional[Rows], conflicts: Sequenc
             state.uploads[part_id], part["md5"], names[part_id], part["edition_id"],
             state.rows[SHEET_EDITIONS][part["edition_id"]]["drive_folder_id"],
             movement_folder_name(_movement(movement)) if movement else "", score_place(state.rows, part_id), is_registered,
-            (there["md5"], *state.put.get(part_id, ())) if is_same_file else (),
+            (there["md5"], *state.put_on_drive.get(part_id, ())) if is_same_file else (),
         ))
     return found
 

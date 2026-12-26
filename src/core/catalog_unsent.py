@@ -13,6 +13,7 @@
     len(unsent_places(done.base, done.rows, done.conflicts))
 """
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import AbstractSet, Dict, FrozenSet, Iterable, Mapping, Sequence, Set, Tuple
 
 from core.catalog_constants import (
@@ -45,11 +46,14 @@ class Outgoing:
 
     @property
     def sent(self) -> Rows:
-        """送出去之前要記下的：每一列寫了哪幾欄、什麼值。刪掉的列不必記，兩邊都沒有就是刪好了"""
-        return {
-            sheet: {**self.cells.get(sheet, {}), **self.added.get(sheet, {})}
-            for sheet in dict.fromkeys((*self.cells, *self.added)) if self.cells.get(sheet) or self.added.get(sheet)
+        """送出去之前要記下的：每一列寫了哪幾欄、什麼值；刪掉的列是空的"""
+        sheets = {
+            sheet: {
+                **self.cells.get(sheet, {}), **self.added.get(sheet, {}), **{row_id: {} for row_id in self.removed.get(sheet, ())},
+            }
+            for sheet in dict.fromkeys((*self.cells, *self.added, *self.removed))
         }
+        return {sheet: rows for sheet, rows in sheets.items() if rows}
 
 
 def outgoing(both: Merged, remote: Rows, held: AbstractSet[str] = frozenset()) -> Outgoing:
@@ -112,7 +116,9 @@ def acknowledged(base: Rows, sent: Rows, remote: Rows) -> Rows:
         known = dict(base[sheet])
         for row_id, row in rows.items():
             old, there = base[sheet].get(row_id), remote[sheet].get(row_id)
-            if there is None:
+            if there is None or not row:
+                if there is None and not row:
+                    known.pop(row_id, None)  # 刪好了：這台電腦又放回去的，才看得出要再送
                 continue
             if old is None:
                 # 編號是這台電腦抽的：有這一列就是寫進去了，跟送的時候不一樣的是別人之後改的
@@ -153,7 +159,7 @@ def settled(before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows) ->
 
 
 def unsent_places(
-    base: Rows, rows: Rows, conflicts: Sequence[Conflict] = (), held: AbstractSet[str] = frozenset(),
+    base: Rows, rows: Rows, conflicts: Sequence[Conflict] = (), held: AbstractSet[str] = frozenset(), sent: Rows = MappingProxyType({}),
 ) -> Set[Place]:
     """還沒寫進 Google 上的譜庫目錄的有哪幾處；要人選的不算
 
@@ -162,24 +168,26 @@ def unsent_places(
         rows: 這台電腦現在的
         conflicts: 兩邊改到同一格的
         held: 先不寫登記的檔的分譜（outgoing）
+        sent: 送出去了、還不知道有沒有寫進去的：人已經改回原樣的也算，Google 上可能是改回去之前的
     """
     unsettled = _unsettled(conflicts) | {(SHEET_PARTS, row_id, key) for row_id in held for key in REGISTER}
     new_composers: Set[Place] = set()
     places: Set[Place] = set()
     for sheet, now in rows.items():
         before = base[sheet]
-        for row_id in dict.fromkeys((*now, *before)):
-            row, old = now.get(row_id), before.get(row_id)
-            if row is old or row == old or (sheet, row_id, "") in unsettled:
+        doubtful = sent.get(sheet, {})
+        for row_id in dict.fromkeys((*now, *before, *doubtful)):
+            row, old, in_doubt = now.get(row_id), before.get(row_id), row_id in doubtful
+            if (row is old or row == old) and not in_doubt or (sheet, row_id, "") in unsettled:
                 continue
-            if row is None or old is None or any(
+            if row is None or old is None or in_doubt or any(
                 value != old.get(key, "") and key not in STAMPS and (sheet, row_id, key) not in unsettled
                 for key, value in row.items()
             ):
                 if sheet == SHEET_COMPOSERS and old is None:
                     new_composers.add((sheet, row_id))
                 else:
-                    places.add(_place(sheet, row_id, row or old or {}, rows))
+                    places.add(_place(sheet, row_id, row or old or doubtful[row_id], rows))
     return places or new_composers  # 作曲家多半是跟著曲目一起加的，不另外算
 
 

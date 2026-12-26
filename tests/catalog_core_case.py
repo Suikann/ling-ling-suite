@@ -9,17 +9,19 @@
             piece = self.import_into(core, self.folder("望春風", "01-望春風-梆笛.pdf"))
             self.assertEqual(self.open().view.piece(piece).title, "望春風")
 """
+import json
 import os
 import shutil
 import sys
 import tempfile
 import unittest
-from typing import Optional
+from typing import Dict, List, Mapping, Optional, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_PARTS
+from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_rows import numbered_records, read_records
+from core.catalog_state import CatalogState, unpacked
 from core.catalog_status import CatalogStatus, StatusKind
 from core.catalog_view import PieceView
 from core.constants import LOCALE_ZH_TW
@@ -114,6 +116,7 @@ class GoogleCoreTestCase(CoreTestCase):
         self.released = add_released_catalog(self.google)
         self.sheets = self.google.spreadsheets[self.released.spreadsheet]
         self.jobs = ManualJobs()
+        self._folders: Dict[CatalogCore, str] = {}  # 哪個譜庫核心 → 它在那台電腦上的資料夾
 
     def connect(self) -> CatalogService:
         """這台電腦接上那個譜庫；一個背景工作一個"""
@@ -129,7 +132,14 @@ class GoogleCoreTestCase(CoreTestCase):
             files: 檔案服務；要模擬寫不進去時給替身
         """
         folder = os.path.join(self.temporary, name, "catalogs", "google")
-        return CatalogCore(folder, files or FileService(), LOCALE_ZH_TW, Remote(self.connect, self.jobs), device=name)
+        core = CatalogCore(folder, files or FileService(), LOCALE_ZH_TW, Remote(self.connect, self.jobs), device=name)
+        self._folders[core] = folder
+        return core
+
+    def kept(self, core: CatalogCore) -> CatalogState:
+        """一台電腦存在磁碟上的整份內容：畫面看不到的欄（內容指紋、Drive 檔、什麼時候改的）從這裡看"""
+        with open(os.path.join(self._folders[core], "catalog.json"), encoding="utf-8") as f:
+            return unpacked(json.load(f))
 
     def started(self, name: str = "這台", files: Optional[FileService] = None) -> CatalogCore:
         """一台電腦打開那個譜庫，讀完、抄完，也送完"""
@@ -146,6 +156,34 @@ class GoogleCoreTestCase(CoreTestCase):
             for key, value in values.items():
                 edits.set(sheet, number, key, value)
         core._change(plan)
+
+    def remove(self, core: CatalogCore, *targets: Tuple[str, str]) -> None:
+        """在一台電腦上刪掉幾列（工作表，編號）；同上，刪除的操作之後才有"""
+        def plan(edits):
+            """找到那幾列"""
+            for sheet, row_id in targets:
+                numbers = {record["id"]: number for number, record in numbered_records(edits.tables[sheet], sheet)}
+                edits.delete(sheet, numbers[row_id])
+        core._change(plan)
+
+    def put_back(self, core: CatalogCore, *rows: Tuple[str, Mapping[str, str]]) -> None:
+        """在一台電腦上把刪掉的幾列（工作表，那一列）以原本的編號放回去；同上，復原之後才有"""
+        def plan(edits):
+            """照原樣加回去"""
+            for sheet, row in rows:
+                edits.add(sheet, row)
+        core._change(plan)
+
+    def whole_piece(self, core: CatalogCore, piece_id: str) -> List[Tuple[str, Mapping[str, str]]]:
+        """一首曲目的全部：（工作表，那一列），曲目在前、分譜在後"""
+        rows = self.kept(core).rows
+        editions = [row for row in rows[SHEET_EDITIONS].values() if row["piece_id"] == piece_id]
+        parts = [row for row in rows[SHEET_PARTS].values() if row["edition_id"] in [edition["id"] for edition in editions]]
+        return [
+            (SHEET_PIECES, rows[SHEET_PIECES][piece_id]), *((SHEET_EDITIONS, row) for row in editions),
+            *((SHEET_MOVEMENTS, row) for row in rows[SHEET_MOVEMENTS].values() if row["piece_id"] == piece_id),
+            *((SHEET_PARTS, row) for row in parts),
+        ]
 
     def replace_score(self, core: CatalogCore, part_id: str, path: str) -> str:
         """在一台電腦上換一份譜，回傳新的內容（MD5）；同上，換譜的操作之後才有"""
