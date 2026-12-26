@@ -230,7 +230,7 @@ class TestImport(LibraryTestCase):
         self.click_words(window, "譜", "高胡", "更改")
         self.pick_from_menu("不要")
         self.accept(window)
-        self.assertEqual(self.rows_of(window, "樂器表")[2:], [["1", "二胡 I"], ["2", "二胡1"], ["3", "中胡", "缺"]])
+        self.assertEqual(self.rows_of(window, "樂器表")[2:], [["1", "二胡 I", "重名"], ["2", "二胡1", "重名"], ["3", "中胡", "缺"]])
 
     def test_a_piece_already_in_the_catalog_cannot_be_imported_again(self):
         self.open_core().import_piece(PieceImport("四季", "盧亮輝", "", (VoiceImport("梆笛", ""),)))
@@ -454,7 +454,7 @@ class TestCatalogPage(LibraryTestCase):
         self.assertIn("口白", self.words_on(window))
         self.assertEqual(
             [sheet.item(row).data(Qt.AccessibleTextRole) for row in range(sheet.count())],
-            ["總譜", "吹管　2", "梆笛", "低音笙", "彈撥　1", "揚琴", "未設定　1", "口白"],
+            ["總譜", "吹管　2", "梆笛", "低音笙　缺", "彈撥　1", "揚琴", "未設定　1", "口白"],
         )
         self.assertNotIn("揚琴", self.words_on(window))
         self.click_words(window, "曲目", "四季")
@@ -480,7 +480,7 @@ class TestCatalogPage(LibraryTestCase):
         ]
         self.click_words(window, "曲目", "四季")
         self.assertEqual(outlined(), [])
-        for _step in range(12):
+        for _step in range(20):
             QTest.keyClick(QApplication.focusWidget() or window, Qt.Key_Tab)
             if pieces.hasFocus():
                 break

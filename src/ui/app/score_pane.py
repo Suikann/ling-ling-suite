@@ -2,25 +2,31 @@
 """
 看譜那一欄：譜庫最右邊，樂器表選到的那一份
 
-上面一排是哪一份、幾頁與「收起譜」；下面是譜（ui/app/score_view.py）。沒有譜可看時寫出原因，三種分得出來：缺譜、這台電腦上還沒有
+上面一排是哪一份、幾頁與「收起譜」，選到的樂器還沒分組時在這裡選；下面是譜（ui/app/score_view.py）。沒有譜可看時寫出原因，三種分得出來：缺譜、這台電腦上還沒有
 （例如還沒下載）、打不開。
 """
-from typing import Any, Callable, Optional, Tuple, Union
-from PySide6.QtCore import Qt
+from typing import Any, Callable, Optional, Sequence, Tuple, Union
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QSizePolicy, QStackedWidget, QWidget
 from core.catalog_view import VoiceEntry
 from core.constants import CompressionProblem
 from core.locale import Phrase, phrase
+from core.sections import section_label
 from services.page_drawer import PageDrawer, Stopped
 from services.pdf_service import PdfDefect
 from ui.app import look
-from ui.app.parts import EmptyPlace, PushButton, ShortText, Text, Words, band, beside, column
+from ui.app.parts import Choice, EmptyPlace, PushButton, ShortText, Text, Words, band, beside, column
 from ui.app.score_view import ScoreView
-from ui.app.voice_list import voice_words
+from ui.app.voice_rows import voice_words
+
+# 還沒分組的
+_UNSET = ""
 
 
 class ScorePane(QWidget):
     """看譜那一欄"""
+
+    grouped = Signal(str, str)  # 人替還沒分組的樂器選了聲部組：分譜的編號，聲部組
 
     def __init__(self, path_of: Callable[[str], str], drawer: PageDrawer, fold: Callable[[], Any]):
         """
@@ -37,6 +43,9 @@ class ScorePane(QWidget):
         self._name.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)  # 頁數緊接在名稱後面
         self._fold = PushButton(phrase("score.hide"), fold, icon_name="panel")
         self._fold.setFocusPolicy(Qt.TabFocus)  # 滑鼠點了不搶，樂器表的上下鍵照樣能用
+        self._ungrouped = Text(phrase("score.ungrouped"), "muted")
+        self._group = Choice(phrase("library.section"), ((_UNSET, phrase("library.section.unset")),), _UNSET)
+        self._group.chosen.connect(lambda section: self.grouped.emit(self._voice.part_id, section))
         self._view = ScoreView(phrase("score.view"), drawer)
         self._view.opened.connect(lambda count: self._pages.set_words(phrase("score.pages", count=count)))
         self._view.failed.connect(self._tell_unreadable)
@@ -45,14 +54,25 @@ class ScorePane(QWidget):
         self._body.addWidget(self._view)
         self._body.addWidget(self._reason)
         whole = column()
-        whole.addWidget(band(self._name, self._pages, None, self._fold, ground="base"))
+        whole.addWidget(band(
+            self._name, self._pages, self._ungrouped, self._group, None, self._fold, ground="base",
+        ))
         whole.addWidget(self._body, 1)
         self.setLayout(whole)
 
-    def show_voice(self, voice: VoiceEntry):
-        """換成樂器表的這一列；還是同一份時留在原本的地方"""
+    def show_voice(self, voice: VoiceEntry, sections: Sequence[str]):
+        """換成樂器表的這一列；還是同一份時留在原本的地方
+
+        Args:
+            voice: 樂器表的一列
+            sections: 這種樂團有哪幾個聲部組
+        """
         self._voice = voice
         self._name.set_words(voice_words(voice))
+        self._group.offer([(_UNSET, phrase("library.section.unset")), *(
+            (section, section_label(section)) for section in sections
+        )], _UNSET)
+        self._fit()
         path = "" if voice.missing else self._path_of(voice.md5)
         if path and self._showing == (voice.part_id, path):
             return
@@ -72,8 +92,15 @@ class ScorePane(QWidget):
     def resizeEvent(self, event):
         """很窄時不寫頁數，按鈕只留字"""
         super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        """這個寬度寫得下什麼；選聲部組的在樂器表的右鍵選單裡也有"""
         roomy = self.width() >= look.VIEW_ROOM
+        is_ungrouped = self._voice is not None and bool(self._voice.number) and not self._voice.section
         self._pages.setVisible(roomy)
+        self._ungrouped.setVisible(roomy and is_ungrouped)
+        self._group.setVisible(roomy and is_ungrouped)
         self._fold.show_icon(roomy)
 
     def _tell_unreadable(self, why: Union[PdfDefect, Stopped]):

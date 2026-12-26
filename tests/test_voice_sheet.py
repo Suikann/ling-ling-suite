@@ -197,7 +197,7 @@ class TestMoving(SheetTestCase):
         }))
         self.assertEqual(self.sheet(piece), "拉弦 二胡｜其他 口白")
         self.core.set_section(self.part(piece, "口白"), "打擊")
-        self.assertEqual(self.sheet(piece), "拉弦 二胡｜打擊 口白")
+        self.assertEqual(self.sheet(piece), "打擊 口白｜拉弦 二胡")
 
 
 class TestPresets(SheetTestCase):

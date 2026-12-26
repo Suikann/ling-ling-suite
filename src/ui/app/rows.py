@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 from core.locale import written
 from ui.app import look
+from ui.app.icons import pixmap
 from ui.app.parts import SearchField, Words
 
 _LINE = Qt.UserRole + 1
@@ -40,11 +41,13 @@ class Line:
         data: 交給 RowPainter 畫的內容
         name: 這一列叫什麼（給螢幕閱讀器）；要照介面語言組出來的給函式，換語言時再問一次
         heading: 是一段的標題，選不到
+        reachable: 標題也走得到，按了做什麼由清單決定；例如收起來的一段，要走得到才打得開
     """
     key: Any
     data: Any
     name: Union[Words, Callable[[], str]]
     heading: bool = False
+    reachable: bool = False
 
     @property
     def spoken(self) -> str:
@@ -74,6 +77,7 @@ class Drawn:
         ground: 字底下鋪的顏色的用途；不鋪時為空字串
         radius: 鋪的圓角
         pad: 字離 box 左右多遠
+        icon: 改畫這個圖示（ui/app/icons.py）在 box 的正中間，words 是它叫什麼；畫字時為空字串
     """
     words: str
     box: QRectF
@@ -85,6 +89,7 @@ class Drawn:
     ground: str = ""
     radius: int = 0
     pad: int = 0
+    icon: str = ""
 
     def font(self, base: QFont) -> QFont:
         """照清單的字型，換成這段的字級與粗細"""
@@ -99,7 +104,7 @@ class Drawn:
 
     def is_cut(self, base: QFont) -> bool:
         """字比範圍寬"""
-        return QFontMetricsF(self.font(base)).horizontalAdvance(self.words) > self.room().width() + 0.5
+        return not self.icon and QFontMetricsF(self.font(base)).horizontalAdvance(self.words) > self.room().width() + 0.5
 
     def draw(self, painter: QPainter, base: QFont) -> None:
         """畫出來；放不下時截短"""
@@ -107,6 +112,12 @@ class Drawn:
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(getattr(look.colors(), self.ground)))
             painter.drawRoundedRect(self.box, self.radius, self.radius)
+        if self.icon:
+            place = QRectF(0, 0, look.ICON, look.ICON)
+            place.moveCenter(self.box.center())
+            color = getattr(look.colors(), self.color)
+            painter.drawPixmap(place.topLeft(), pixmap(self.icon, look.ICON, color, painter.device().devicePixelRatioF()))
+            return
         font, room = self.font(base), self.room()
         painter.setFont(font)
         painter.setPen(QColor(getattr(look.colors(), self.color)))
@@ -268,7 +279,8 @@ class DrawnList(QListWidget):
             item = QListWidgetItem()
             item.setData(_LINE, line)
             item.setData(Qt.AccessibleTextRole, line.spoken)
-            item.setFlags(Qt.NoItemFlags if line.heading else Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable)
+            is_reachable = line.reachable or not line.heading
+            item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable if is_reachable else Qt.NoItemFlags)
             self.addItem(item)
         self._chosen = chosen
         self.setCurrentRow(self._row_of(chosen if self._follow or self._row_of(current) < 0 else current))
@@ -350,8 +362,10 @@ class DrawnList(QListWidget):
         self.pick(row)
 
     def pick(self, row: int):
-        """選這一列；選到的就是它時不再送一次"""
+        """選這一列；選到的就是它時不再送一次，標題選不到"""
         key = self.line(row).key
+        if self.line(row).heading:
+            return
         if key != self._chosen or not self._follow:
             self._chosen = key
             self.viewport().update()

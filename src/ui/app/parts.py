@@ -13,9 +13,9 @@ QPushButton、QLineEdit、QMenu，這樣每個元件都：
     page = Page(phrase("window.settings"))
     page.add(Text(phrase("google.signed_in.done"), "muted"))
 """
-from typing import Any, Callable, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, List, Optional, Sequence, Tuple, Union
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPalette, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QAbstractButton, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QPushButton,
     QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from core.locale import Phrase, phrase, written
 from ui.app import look
 from ui.app.icons import icon, pixmap
+from ui.voice_completer import attach_voice_completer
 
 # 畫面上的一段文字：介面文字是 Phrase，換語言時重寫；曲名這類資料是字串
 Words = Union[str, Phrase]
@@ -248,6 +249,20 @@ class Choice(_Pressable, QComboBox):
         self._value = value
         self.setCurrentIndex([option for option, _words in self._options].index(value))
 
+    def offer(self, options: Sequence[Tuple[Any, Words]], value: Any):
+        """換一組可以選的，選到其中一個值，不算人選的
+
+        Args:
+            options: 依顯示順序列出（值，顯示的字）
+            value: 選到哪一個
+        """
+        if self._options != tuple(options):
+            self._options = tuple(options)
+            self.clear()
+            for _value, words in self._options:
+                self.addItem(written(words))
+        self.set_value(value)
+
     def changeEvent(self, event):
         """換語言時每一項重寫"""
         super().changeEvent(event)
@@ -360,6 +375,15 @@ class Field(QLineEdit):
         self.textEdited.connect(typed)
         self._write()
 
+    def event(self, event) -> bool:
+        """空的欄位沒有自己的可以復原、重做時，那個快捷鍵讓給譜庫的復原：連著新增聲部時欄位一直有焦點"""
+        if event.type() == QEvent.ShortcutOverride and not self.text() and not self.property("inline"):
+            undoes, redoes = event.matches(QKeySequence.Undo), event.matches(QKeySequence.Redo)
+            if undoes and not self.isUndoAvailable() or redoes and not self.isRedoAvailable():
+                event.ignore()
+                return True
+        return super().event(event)
+
     def keyPressEvent(self, event):
         """Enter 到這裡為止，不讓外面的清單再當成按了那一列"""
         super().keyPressEvent(event)
@@ -399,25 +423,57 @@ class SearchField(Field):
             super().keyPressEvent(event)
 
 
-def open_menu(owner: QWidget, place: QPoint, entries: Sequence[Optional[Tuple[Words, Callable[[], Any]]]]) -> None:
+def suggest_voices(field: Field, candidates: Callable[[], Sequence[str]]) -> None:
+    """打聲部名稱的欄位，邊打邊列出建議；選了才填進去
+
+    Args:
+        field: 欄位
+        candidates: 有哪些可以建議，先列的在前；每打一個字問一次
+    """
+    dressed = []
+
+    def listed() -> List[str]:
+        """有哪些；清單另外是一個視窗，樣式表傳不過去，換過外觀的要自己換上"""
+        if dressed != [look.colors()]:
+            dressed[:] = [look.colors()]
+            popup.setStyleSheet(look.stylesheet(look.colors()))
+            popup.ensurePolished()  # Qt 打開之前就量每一項多高
+        return list(candidates())
+    popup = attach_voice_completer(field, listed).popup()
+    popup.setProperty("ground", "suggestions")
+
+
+# 選單的一項：（字，選了做什麼）；做什麼的地方給另一串時是下一層的選單；None 是分隔線
+MenuEntry = Optional[Tuple[Words, Union[Callable[[], Any], Sequence["MenuEntry"]]]]
+
+
+def open_menu(owner: QWidget, place: QPoint, entries: Sequence[MenuEntry]) -> None:
     """在一個地方打開選單，選了或點別處就收起來
 
     Args:
         owner: 從哪個元件打開；關掉後焦點回到它
         place: 左上角在 owner 裡的哪裡
-        entries: 由上到下的每一項：（字，選了做什麼）；None 是分隔線
+        entries: 由上到下的每一項
     """
     menu = QMenu(owner)
+    _fill_menu(menu, entries)
+    menu.aboutToHide.connect(menu.deleteLater)
+    menu.popup(owner.mapToGlobal(place))
+
+
+def _fill_menu(menu: QMenu, entries: Sequence[MenuEntry]) -> None:
+    """放上每一項；下一層的選單長得一樣"""
     menu.setAttribute(Qt.WA_TranslucentBackground)  # 圓角外面透明
     menu.setWindowFlags(menu.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
     for entry in entries:
         if entry is None:
             menu.addSeparator()
-        else:
-            words, action = entry
+            continue
+        words, action = entry
+        if callable(action):
             menu.addAction(written(words)).triggered.connect(lambda _checked=False, action=action: action())
-    menu.aboutToHide.connect(menu.deleteLater)
-    menu.popup(owner.mapToGlobal(place))
+        else:
+            _fill_menu(menu.addMenu(written(words)), action)
 
 
 def panel(ground: str, layout: QLayout) -> QFrame:

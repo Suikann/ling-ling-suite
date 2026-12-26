@@ -22,6 +22,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QWidget
 
 from core.constants import AppearanceMode
+from core.catalog_constants import SHEET_COMPOSERS
 from core.locale import get_locale, phrase, t
 from services.preferences_service import PreferencesService
 from tests.app_window_case import DESKTOP, AppWindowTestCase
@@ -110,11 +111,10 @@ class TestPlaces(AppWindowTestCase):
     def test_undo_cannot_be_pressed_when_there_is_nothing_to_undo(self):
         window = self.open_window()
         self.assertFalse(self.button(window, "復原").isEnabled())
-        undone = []
-        window.set_undo(lambda: undone.append("改名"))
+        self.do_something("薰風")
+        self.assertTrue(self.button(window, "復原").isEnabled())
         self.click(window, "復原")
-        self.assertEqual(undone, ["改名"])
-        window.set_undo(None)
+        self.assertEqual(self.catalogs.core.view.pieces, ())
         self.assertFalse(self.button(window, "復原").isEnabled())
 
 
@@ -237,7 +237,7 @@ class TestLanguage(AppWindowTestCase):
     def test_switching_language_rewrites_everything_and_stays_on_the_page(self):
         window = self.open_window()
         window.set_notice("expired", Notice(phrase("google.signed_out")))
-        window.say(phrase("google.only_here"), undo=print)
+        window.say(phrase("google.only_here"), undoable=True)
         self.click(window, "設定")
         self.choose(window, "介面語言", "en")
         for words in ("Settings", "Interface", "Language", "Appearance", "Not signed in", "Only on this computer"):
@@ -364,13 +364,13 @@ class TestKeyboard(AppWindowTestCase):
         """按了之後那顆按鈕消失或按不下去，Qt 會把焦點推給下一個；沒有用鍵盤就不畫"""
         window = self.open_window()
         self.activate(window)
-        window.set_undo(lambda: window.set_undo(None))
+        self.do_something()
         self.click(window, "復原")
         self.assertEqual(self.outlined(window), [])
         window.set_notice("sheet", Notice("改了 1 處"))
         self.click(window, "先不理")
         self.assertEqual(self.outlined(window), [])
-        window.say("改名了", undo=print)
+        window.say("改名了", undoable=True)
         self.app.processEvents()
         undo = next(b for b in window.findChildren(QAbstractButton) if b.text() == "復原" and b.isEnabled())
         QTest.mouseClick(undo, Qt.LeftButton)
@@ -379,7 +379,7 @@ class TestKeyboard(AppWindowTestCase):
     def test_the_outline_moves_on_when_what_the_keyboard_pressed_goes_away(self):
         window = self.open_window()
         self.activate(window)
-        window.set_undo(lambda: window.set_undo(None))
+        self.do_something()
         for _step in range(4):
             QTest.keyClick(QApplication.focusWidget() or window, Qt.Key_Tab)
             if self.outlined(window) == ["復原"]:
@@ -426,12 +426,13 @@ class TestKeyboard(AppWindowTestCase):
         self.assertEqual(button.grab(inside).toImage(), before)
 
     def test_holding_enter_presses_once(self):
-        window, undone = self.open_window(), []
-        window.set_undo(lambda: undone.append(True))
+        window = self.open_window()
+        for title in ("薰風", "四季", "春江花月夜"):
+            self.do_something(title)
         button = self.button(window, "復原")
         for repeated in (False, True, True):
             self.app.sendEvent(button, QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier, "\r", repeated))
-        self.assertEqual(undone, [True])
+        self.assertEqual([piece.title for piece in self.catalogs.core.view.pieces], ["薰風", "四季"])
 
     def test_space_and_enter_press_what_the_keyboard_is_on(self):
         for key in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
@@ -502,22 +503,35 @@ class TestMessages(AppWindowTestCase):
         self.assertLess(label.width(), label.sizeHint().width())
         self.assertEqual(label.toolTip(), words)
 
-    def test_something_done_can_be_undone_from_the_words_below(self):
+    def test_something_done_can_be_undone_and_redone_from_the_words_below(self):
         window = self.open_window()
-        undone = []
-        window.say("「二胡」改成「高胡」", undo=lambda: undone.append(True))
-        self.assertIn("「二胡」改成「高胡」", self.words_on(window))
-        undo = [b for b in window.findChildren(QAbstractButton) if b.text() == "復原" and b.isVisible() and b.isEnabled()]
-        self.assertEqual(len(undo), 1)
-        QTest.mouseClick(undo[0], Qt.LeftButton)
-        self.assertEqual(undone, [True])
-        self.assertNotIn("「二胡」改成「高胡」", self.words_on(window))
+        self.do_something("薰風")
+        window.say("加了「薰風」", undoable=True)
+        for told, button, pieces in (("加了「薰風」", "復原", 0), ("復原了", "重做", 1), ("重做了", "復原", 0), ("復原了", "重做", 1)):
+            self.assertIn(told, self.words_on(window))
+            self.press_below(window, button)
+            self.assertNotIn(told, self.words_on(window))
+            self.assertEqual(len(self.catalogs.core.view.pieces), pieces)
 
-    def test_undoing_can_say_what_happened_in_the_same_place(self):
+    def press_below(self, window, words):
+        """按下方那句話附的按鈕"""
+        toast = window.findChild(Toast)
+        self.click(toast, words)
+
+    def test_the_words_below_leave_when_something_else_is_done(self):
+        """附的「復原」指的是那句話說的那件事；又做了別的，按下去會改錯，所以收起來"""
         window = self.open_window()
-        window.say("改名了", undo=lambda: window.say("改回來了"))
-        next(b for b in window.findChildren(QAbstractButton) if b.text() == "復原" and b.isEnabled()).click()
-        self.assertIn("改回來了", self.words_on(window))
+        self.do_something("薰風")
+        window.say("加了「薰風」", undoable=True)
+        self.do_something("四季")
+        self.assertNotIn("加了「薰風」", self.words_on(window))
+
+    def test_there_can_be_nothing_to_undo_or_redo(self):
+        window = self.open_window()
+        self.activate(window)
+        for keys, words in ((("Z", Qt.ControlModifier), "沒有可以復原的"), (("Y", Qt.ControlModifier), "沒有可以重做的")):
+            QTest.keyClick(window, *keys)
+            self.assertIn(words, self.words_on(window))
 
     def test_the_words_below_leave_by_themselves(self):
         window = self.open_window()
@@ -532,7 +546,7 @@ class TestMessages(AppWindowTestCase):
     def test_long_words_below_stay_inside_the_window(self):
         window = self.open_window()
         window.resize(900, 600)
-        window.say("神遊浯州醉金城" * 20, undo=print)
+        window.say("神遊浯州醉金城" * 20, undoable=True)
         self.app.processEvents()
         toast = next(b for b in window.findChildren(QAbstractButton) if b.text() == "復原" and b.isEnabled()).parentWidget()
         self.assertTrue(window.rect().contains(toast.geometry()))
@@ -546,7 +560,8 @@ class TestLayout(AppWindowTestCase):
         window = self.open_window()
         window.set_notice("broken", Notice("「薰風」發到一半斷線，還有 3 首未發", (("接著發", print),), urgent=True))
         window.set_notice("overdue", Notice("「薰風」演完了，譜還在華夏上", (("去收回", print), ("這場不收回", print))))
-        window.set_undo(print)
+        # 有東西可以復原，譜庫還是空的
+        self.catalogs.core._change(lambda edits: edits.add(SHEET_COMPOSERS, {"name": "鄧雨賢"}))
         for language in ("zh_TW", "en"):
             window.go(Place.SETTINGS)
             self.choose(window, "介面語言" if get_locale() == "zh_TW" else "Language", language)
@@ -561,7 +576,7 @@ class TestLayout(AppWindowTestCase):
 
     def test_the_keyboard_reaches_everything_that_can_be_pressed(self):
         for window, language, place in self.each_page():
-            window.say("改名了", undo=print)
+            window.say("改名了", undoable=True)
             with self.subTest(language=language, place=place):
                 self.assertEqual(out_of_keyboard_reach(window), [])
 

@@ -11,7 +11,7 @@
 樣式表認的屬性：
     ground  底色：rail、list（整欄的清單）、side（底下有一條線的一排）、base、canvas、notice、urgent、card、toast、
             landing（檔案拖進來時蓋上的）、plate（它中間那句話的底）、missing（缺譜的位置，虛線框）、
-            zoom（看譜右下角的放大縮小）、panel（浮出來的小面板）
+            zoom（看譜右下角的放大縮小）、panel（浮出來的小面板）、suggestions（打字時的建議）
     role    文字：title、strong、muted、caption、warn
     kind    按鈕：plain、main、danger、rail、toast、zoom
     quiet   選單：沒有底色，只有字與箭頭
@@ -187,7 +187,7 @@ TEXT_ON: Dict[str, Tuple[str, ...]] = {
     "muted": ("rail", "side", "base", "canvas", "field", "hover", "button", "selected"),
     "accent_text": ("rail", "side", "base", "canvas", "field", "hover", "selected"),
     "on_accent": ("accent", "accent_hover"),
-    "on_selected": ("selected",),
+    "on_selected": ("selected", "field"),
     "warn": ("rail", "side", "base", "canvas", "warn_ground", "hover", "selected"),
     "on_danger": ("danger",),
     "on_toast": ("toast",),
@@ -289,6 +289,10 @@ def stylesheet(c: Colors) -> str:
     QLineEdit:focus {{ border-color: {c.accent_text}; }}
     QLineEdit[inline="true"] {{ background: {c.base}; border-color: {c.accent_text}; border-radius: {INLINE_FIELD_RADIUS}px;
         padding: 0 {INLINE_PAD - 1}px; min-height: 0; }}
+
+    QListView[ground="suggestions"] {{ background: {c.base}; color: {c.text}; border: 1px solid {c.button};
+        selection-background-color: {c.selected}; selection-color: {c.on_selected}; }}
+    QListView[ground="suggestions"]::item {{ min-height: {inner}px; padding: 0 {INSET - 1}px; }}
 
     QMenu {{ background: {c.base}; color: {c.text}; border: 1px solid {c.button}; border-radius: {CARD_RADIUS}px; padding: 5px; }}
     QMenu::item {{ padding: 6px 24px 6px 12px; border-radius: 5px; }}

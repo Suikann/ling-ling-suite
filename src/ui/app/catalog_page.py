@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
 from core.catalog_import import PieceExists, PieceImport
 from core.catalog_scores import ScorePlace
 from core.catalog_status import CatalogStatus
+from core.catalog_steps import Spot
 from core.catalog_trouble import TroubleKind
 from core.constants import CLOSE_WAIT_SECONDS
 from core.import_draft import ImportDraft
@@ -29,6 +30,7 @@ from ui.app.messages import Notice
 from ui.app.parts import Page, PushButton, Text, beside
 from ui.app.piece_list import PieceKey, PieceList
 from ui.app.score_pane import ScorePane
+from ui.app.sheet_editor import SheetEditor
 from ui.app.status_panel import about
 from ui.app.voice_list import VoiceList
 from ui.background_task import BackgroundTask
@@ -80,8 +82,10 @@ class CatalogPage(QWidget):
         self._unfold = PushButton(phrase("score.show"), lambda: self._fold(False), icon_name="panel")
         self._unfold.setFocusPolicy(Qt.TabFocus)  # 同「收起譜」
         self._unfold.hide()
-        self._voices, self._score = VoiceList(self._unfold), ScorePane(core.score_path, drawer, lambda: self._fold(True))
-        self._voices.picked.connect(self._score.show_voice)
+        self._voices = VoiceList(lambda: core.view.voice_names, self._unfold)
+        self._score = ScorePane(core.score_path, drawer, lambda: self._fold(True))
+        self._voices.picked.connect(lambda _voice: self._show_score())
+        SheetEditor(core, window, self._voices, self._score)
         self._import = ImportPage(lambda title, composer: core.view.has(title, composer))
         self._import.accepted.connect(self._import_piece)
         self._import.cancelled.connect(self._cancel_draft)
@@ -129,15 +133,27 @@ class CatalogPage(QWidget):
         self.open_piece(place.piece_id, place.movement_id)
         self._voices.pick(place.part_id)
 
+    def come_back(self, spot: Spot):
+        """復原之後到改的那一首、那一列；那一首已經不在時留在現在這一首，匯入頁改到一半的留在清單上
+
+        Args:
+            spot: 改在哪裡
+        """
+        if self._core.view.piece(spot.piece_id) is not None:
+            self.open_piece(spot.piece_id, spot.movement_id)
+            self._voices.pick(spot.part_id)
+        else:
+            self._show_piece()
+        self._list_pieces()
+        self._pieces.reveal()
+
     def show_status(self, status: CatalogStatus):
         """跟 Google 上的那一份之間有進展：正在看的那一份抄下來了就換上；還沒讀到過這個譜庫時說為什麼，不說成沒有曲目
 
         Args:
             status: 現在怎麼樣（Catalogs.status）
         """
-        voice = self._voices.voice()
-        if voice is not None:
-            self._score.show_voice(voice)
+        self._show_score()
         self._why_empty.set_words(
             self._trouble() if self._read_only() else about(status) if status.never_read else phrase("window.catalog.empty"),
         )
@@ -163,7 +179,12 @@ class CatalogPage(QWidget):
             self._piece = PieceKey(piece.id, piece.movement.id if piece.movement else "")
             self._core.fetch_first(piece.id)
             self._voices.show_piece(piece)
-            self._score.show_voice(self._voices.voice())
+            self._show_score()
+
+    def _show_score(self):
+        """看譜換成樂器表選到的那一列"""
+        if self._voices.piece is not None:
+            self._score.show_voice(self._voices.voice(), self._voices.piece.sections)
 
     def _show_piece(self):
         """右邊換成打開的那一首；譜庫是空的時候說一聲"""
@@ -251,7 +272,7 @@ class CatalogPage(QWidget):
                 self._voices.focus_list()
             else:
                 self._list_pieces()
-            self._window.say(phrase("import.done", title=chosen.title))
+            self._window.say(phrase("import.done", title=chosen.title), undoable=True)
         self._work(lambda: self._core.import_piece(chosen), done)
 
     # --- 背景的事 ---

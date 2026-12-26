@@ -827,7 +827,7 @@ class TestScorePaneLayout(ScoreTestCase):
         view, outline = self.view(window), look.colors().accent_text
         corner = lambda: view.viewport().grab().toImage().pixelColor(0, 0).name()
         self.assertNotEqual(corner(), outline)
-        for _step in range(12):
+        for _step in range(20):
             QTest.keyClick(QApplication.focusWidget() or window, Qt.Key_Tab)
             if view.hasFocus():
                 break

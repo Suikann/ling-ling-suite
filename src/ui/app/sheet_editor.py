@@ -1,0 +1,137 @@
+# -*- coding: utf-8 -*-
+"""
+改樂器表：人在樂器表與看譜那兩欄做的事，交給譜庫核心，再說做了什麼
+
+當場看得到結果的（改名、改人數、新增、換順序）不說話，靠「復原」改回去；看不出影響多大的（換聲部組、刪除、放上預設的）
+在下方說一句，附「復原」。改好之後的畫面由譜庫核心通知，那一頁重寫。
+"""
+from typing import Any, Callable, List, TYPE_CHECKING
+from PySide6.QtCore import QObject, QPoint
+from core.catalog_view import VoiceEntry
+from core.locale import phrase
+from core.preset_sheets import PresetSheet
+from core.sections import section_label
+from core.voice_edits import NotThere, typed_headcount
+from core.voice_names import instrument_name
+from services.catalog_core import CatalogCore
+from ui.app.messages import Notice
+from ui.app.parts import MenuEntry, open_menu
+from ui.app.score_pane import ScorePane
+from ui.app.voice_list import VoiceList
+from ui.app.voice_rows import Cell
+
+if TYPE_CHECKING:
+    from ui.app.window import AppWindow
+
+# 上方提示的鍵：改的沒有寫進這台電腦
+NOT_STORED = "library.not_stored"
+
+
+class SheetEditor(QObject):
+    """接起樂器表、看譜與譜庫核心"""
+
+    def __init__(self, core: CatalogCore, window: "AppWindow", voices: VoiceList, score: ScorePane):
+        """
+        Args:
+            core: 譜庫核心
+            window: 主視窗；要跟人說的話經它的 say 與 set_notice
+            voices: 樂器表那一欄
+            score: 看譜那一欄
+        """
+        super().__init__(voices)
+        self._core, self._window, self._voices = core, window, voices
+        rows = voices.rows
+        rows.renamed.connect(lambda part_id, name: self._do(lambda: core.rename_voice(part_id, name)))
+        rows.counted.connect(lambda part_id, words: self._do(lambda: core.set_headcount(part_id, typed_headcount(words))))
+        rows.misread.connect(lambda words: window.say(phrase("library.people.misread", words=words)))
+        rows.removing.connect(self._remove)
+        rows.moved.connect(self._move)
+        rows.menu_wanted.connect(self._open_menu)
+        voices.adding.connect(self._add)
+        voices.preset_chosen.connect(self._use_preset)
+        score.grouped.connect(self._set_section)
+
+    def _do(self, change: Callable[[], Any], done: Callable[[Any], Any] = lambda _result: None):
+        """改一次；沒做成時說原因，樂器表維持原本的樣子
+
+        Args:
+            change: 經譜庫核心改什麼
+            done: 改好之後，以 change 的回傳值呼叫
+        """
+        try:
+            result = change()
+        except NotThere:
+            self._window.say(phrase("library.voice.gone"))
+        except OSError as error:
+            self._window.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=str(error)), urgent=True))
+        else:
+            self._window.set_notice(NOT_STORED, None)
+            done(result)
+
+    def _add(self, name: str):
+        """新增一個聲部，接在選到的那一列後面，換它選到"""
+        piece, beside = self._voices.piece, self._voices.voice()
+        movement_id = piece.movement.id if piece.movement else ""
+        self._do(
+            lambda: self._core.add_voice(piece.id, movement_id, name, beside.part_id if beside.number else ""), self._voices.pick,
+        )
+
+    def _remove(self, part_id: str):
+        """刪掉一個聲部，連同它的譜"""
+        voice = self._voices.rows.voice(part_id)
+        words = phrase("library.voice.removed" if voice.missing else "library.voice.removed.with_score", name=voice.name)
+        self._do(lambda: self._core.remove_voice(part_id), lambda _done: self._window.say(words, undoable=True))
+
+    def _move(self, part_id: str, follows: str, section: str):
+        """換位置；過了界線時說換到哪一組"""
+        voice = self._voices.rows.voice(part_id)
+        self._do(
+            lambda: self._core.move_voice(part_id, follows, section), lambda pieces: self._tell_section(voice, section, pieces),
+        )
+
+    def _set_section(self, part_id: str, section: str):
+        """換聲部組"""
+        voice = self._voices.rows.voice(part_id)
+        self._do(
+            lambda: self._core.set_section(part_id, section), lambda pieces: self._tell_section(voice, section, pieces),
+        )
+
+    def _tell_section(self, voice: VoiceEntry, section: str, pieces: int):
+        """說這種樂器換到哪一組、有幾首一起換；沒有換組（pieces 是 0）時不說話
+
+        Args:
+            voice: 哪個聲部
+            section: 換到哪個聲部組
+            pieces: 有幾首曲目一起換，連同這一首
+        """
+        self._voices.pick(voice.part_id)
+        if pieces:
+            key = "library.section.moved.everywhere" if pieces > 1 else "library.section.moved"
+            self._window.say(phrase(
+                key, instrument=instrument_name(voice.name), section=section_label(section), count=pieces,
+            ), undoable=True)
+
+    def _use_preset(self, preset: PresetSheet):
+        """放上預設的一套"""
+        piece = self._voices.piece
+        self._do(
+            lambda: self._core.use_preset(piece.id, piece.movement.id if piece.movement else "", preset.voices),
+            lambda count: count and self._window.say(phrase("library.preset.used", count=count), undoable=True),
+        )
+
+    def _open_menu(self, part_id: str, place: QPoint):
+        """一個聲部的選單：列上能做的都在這裡，鍵盤也開得了"""
+        rows, piece, voice = self._voices.rows, self._voices.piece, self._voices.rows.voice(part_id)
+        sections: List[MenuEntry] = [
+            (section_label(section), lambda section=section: self._set_section(part_id, section))
+            for section in piece.sections if section != voice.section
+        ]
+        open_menu(rows, place, [
+            (phrase("library.voice.rename"), lambda: rows.edit_cell(part_id, Cell.NAME)),
+            (phrase("library.voice.recount"), lambda: rows.edit_cell(part_id, Cell.PEOPLE)),
+            (phrase("library.section.change"), sections),
+            (phrase("library.voice.up"), lambda: rows.nudge(part_id, -1)),
+            (phrase("library.voice.down"), lambda: rows.nudge(part_id, 1)),
+            None,
+            (phrase("library.voice.remove" if voice.missing else "library.voice.remove.with_score"), lambda: self._remove(part_id)),
+        ])

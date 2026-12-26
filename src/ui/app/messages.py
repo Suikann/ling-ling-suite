@@ -107,7 +107,7 @@ class NoticeBar(QWidget):
 
 
 class Toast(QFrame):
-    """下方的一句話；做的事改得回來時附「復原」"""
+    """下方的一句話；做的事改得回來時附「復原」，剛復原的附「重做」"""
 
     def __init__(self, parent: QWidget):
         """
@@ -116,9 +116,9 @@ class Toast(QFrame):
         """
         super().__init__(parent)
         self.setProperty("ground", "toast")
-        self._undo: Optional[Callable[[], Any]] = None
+        self._action: Optional[Callable[[], Any]] = None
         self._words = ShortText("")
-        self._button = PushButton(phrase("window.undo"), self._undo_it, kind="toast")
+        self._button = PushButton("", self._press, kind="toast")
         inside = row(self._words, self._button, margin=look.PAD)
         inside.setContentsMargins(look.PAD, look.GAP, look.PAD, look.GAP)
         self.setLayout(inside)
@@ -127,20 +127,27 @@ class Toast(QFrame):
         self._timer.timeout.connect(self._leave)
         self.hide()
 
-    def say(self, words: Words, undo: Optional[Callable[[], Any]] = None):
+    def say(self, words: Words, button: Words = "", action: Optional[Callable[[], Any]] = None):
         """說一句話，換掉上一句
 
         Args:
             words: 做了什麼
-            undo: 按「復原」時做什麼；改不回來的事是 None，不附按鈕
+            button: 附的按鈕叫什麼：「復原」或「重做」
+            action: 按了做什麼；不附按鈕時是 None
         """
-        self._undo = undo
+        self._action = action
         self._words.set_words(words)
-        self._button.setVisible(undo is not None)
+        self._button.set_words(button)
+        self._button.setVisible(action is not None)
         self.center()
         self.show()
         self.raise_()
-        self._timer.start(_UNDOABLE if undo else _TOLD)
+        self._timer.start(_UNDOABLE if action else _TOLD)
+
+    def outdate(self):
+        """又改了別的：附著的按鈕指的已經不是這句話說的那件事，收起來"""
+        if self._action is not None:
+            self.hide()
 
     def event(self, event) -> bool:
         """裡面的字變長變短（換一句、換語言）之後重新置中"""
@@ -156,14 +163,13 @@ class Toast(QFrame):
         self.resize(min(self.sizeHint().width(), room.width() - 2 * look.PAD), self.sizeHint().height())
         self.move((room.width() - self.width()) // 2, room.height() - look.TOAST_BOTTOM - self.height())
 
-    def _undo_it(self):
-        """收起這句話，把那件事改回去"""
-        undo = self._undo
+    def _press(self):
+        """收起這句話，做按鈕說的那件事"""
         self.hide()
-        undo()
+        self._action()
 
     def _leave(self):
-        """時間到了收起來；人正停在上面或用鍵盤選到「復原」時多留一輪"""
+        """時間到了收起來；人正停在上面或用鍵盤選到按鈕時多留一輪"""
         if self.underMouse() or self._button.hasFocus():
             self._timer.start(_UNDOABLE)
         else:

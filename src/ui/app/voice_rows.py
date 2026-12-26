@@ -1,0 +1,622 @@
+# -*- coding: utf-8 -*-
+"""
+樂器表的清單：總譜與每個聲部一列，一個聲部組一段；在列上就能改
+
+    - 第一次點是選起來看譜；選到的那一列，名稱與人數畫成欄位，再點就在原地改（F2 改名稱，Tab 改下一個聲部的同一格）
+    - 滑過與選到的列有垃圾桶；鍵盤是 Delete
+    - 拖動換位置，過了界線就到那個聲部組；鍵盤按著 Alt 用上下鍵，放開才算，跟放開滑鼠一樣，Esc 不移
+    - 聲部組的標題點了收合；鍵盤在聲部上按左鍵收起它那一組，走到收起來的標題按 Enter 打開
+
+這裡只管看得到什麼、人做了什麼，要改的由訊號交出去。改到一半、拖到一半時背後換了內容，等人做完才換上（hold）。
+
+使用範例：
+    rows = VoiceRows(lambda: core.view.voice_names)
+    rows.show_piece(piece, chosen="t2")
+    rows.renamed.connect(core.rename_voice)     # 分譜的編號，打的名稱
+"""
+import itertools
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QContextMenuEvent, QFont, QPainter, QPen, QValidator
+from PySide6.QtWidgets import QAbstractItemDelegate, QApplication, QWidget
+from core.catalog_view import PieceView, VoiceEntry
+from core.locale import phrase, t, written
+from core.models import Headcount
+from core.sections import section_label
+from core.voice_edits import typed_headcount
+from ui.app import look
+from ui.app.parts import Field, Words, beside, suggest_voices
+from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, badge, pill, width_of
+
+# 總譜那一列認它用的；聲部認分譜的編號，聲部組的標題認（_SECTION，聲部組）
+SCORE = "score"
+_SECTION = "section"
+# 垃圾桶的邊長、人數那一格的高與至少多寬，標記之間；放了標記之後名稱至少留多寬
+_TRASH, _PEOPLE_HEIGHT, _PEOPLE_WIDTH, _MARK_GAP, _NAME_ROOM = 26, 24, 50, 4, 28
+# 人數那一格的右緣離底色的右緣、裡面的字離那一格
+_PEOPLE_EDGE, _PEOPLE_PAD = 6, 4
+# 拖到離上下緣這麼近時自己捲，每次捲多少、隔多久（毫秒）
+_SCROLL_EDGE, _SCROLL_STEP, _SCROLL_EVERY = 24, 12, 30
+
+
+class Cell(Enum):
+    """一列上可以改的"""
+    NAME = "name"
+    PEOPLE = "people"
+
+
+class Gap(NamedTuple):
+    """兩列之間：放在哪個聲部（分譜的編號，最前面是空字串）後面、算在哪個聲部組，線畫在第幾列底下"""
+    follows: str
+    section: str
+    row: int
+
+
+@dataclass(frozen=True)
+class _Heading:
+    """一段的標題：聲部組（未設定的是空字串）、這一段有幾個聲部、收起來沒有"""
+    section: str
+    count: int
+    is_folded: bool
+
+    def words(self) -> str:
+        """照介面語言寫：「吹管　5」"""
+        return written(beside(section_words(self.section), str(self.count)))
+
+
+class _Zones(NamedTuple):
+    """一列的幾塊：名稱可以用到哪裡、垃圾桶、人數"""
+    name: QRectF
+    trash: QRectF
+    people: QRectF
+
+
+def section_words(section: str) -> Words:
+    """聲部組在介面上的名稱；空字串是「未設定」"""
+    return section_label(section) if section else phrase("library.section.unset")
+
+
+def voice_words(voice: VoiceEntry) -> Words:
+    """這一列叫什麼：聲部名稱，總譜寫「總譜」"""
+    return voice.name if voice.number else phrase("library.score")
+
+
+def people_words(headcount: Headcount) -> str:
+    """幾個人：「1–2 人」「2↑ 人」；沒填的是空字串"""
+    return t("library.people", count=headcount.text().replace("-", "–")) if headcount.filled else ""
+
+
+class _VoicePainter(RowPainter):
+    """總譜、一個聲部，或一段的標題"""
+
+    radius = look.CONTROL_RADIUS
+
+    def height(self, data) -> int:
+        """標題矮一點"""
+        return look.HEADING_ROW if isinstance(data, _Heading) else look.VOICE_ROW
+
+    def zones(self, box: QRectF) -> _Zones:
+        """一列的名稱、垃圾桶與人數在哪裡；每一列的人數一樣寬，上下才對得齊"""
+        middle, width = box.center().y(), self.parent().people_width
+        people = QRectF(box.right() - _PEOPLE_EDGE - width, middle - _PEOPLE_HEIGHT / 2, width, _PEOPLE_HEIGHT)
+        trash = QRectF(people.left() - 2 - _TRASH, middle - _TRASH / 2, _TRASH, _TRASH)
+        left = box.left() + look.INSET - 2 + look.BADGE_ROOM - look.INLINE_PAD
+        height = look.INLINE_FIELD_HEIGHT
+        return _Zones(QRectF(left, middle - height / 2, trash.left() - _MARK_GAP - left, height), trash, people)
+
+    def texts(self, data, box: QRectF, state: RowState) -> List[Drawn]:
+        """編號、名稱、「重名」與「缺」、垃圾桶、人數"""
+        if isinstance(data, _Heading):
+            return self._heading(data, box)
+        zones, middle = self.zones(box), box.center().y()
+        is_voice = bool(data.number)
+        texts = [badge(str(data.number) if is_voice else t("library.score.badge"), box.left() + look.INSET - 2, middle)]
+        people = people_words(data.headcount) or (t("library.people.unset") if is_voice and (state.chosen or state.lit) else "")
+        name = QRectF(zones.name)
+        aside = zones.trash.right() if people else zones.people.right() - _PEOPLE_PAD
+        marks = self._marks(data, name, middle, aside if not is_voice or not (state.chosen or state.lit) else name.right())
+        if marks:
+            name.setRight(marks[-1].box.left() - _MARK_GAP)
+        color = "muted" if data.missing else "on_selected" if state.chosen else "text"
+        field = {"ground": "field", "radius": look.INLINE_FIELD_RADIUS} if is_voice and state.chosen else {}
+        texts.append(Drawn(written(voice_words(data)), name, color, weight=QFont.Medium, short=True, pad=look.INLINE_PAD, **field))
+        texts += reversed(marks)
+        if is_voice and (state.chosen or state.lit):
+            texts.append(Drawn(t("library.voice.remove"), zones.trash, "muted", icon="trash"))
+        if people:
+            texts.append(Drawn(
+                people, zones.people, "muted", look.CAPTION_SIZE, align=Qt.AlignRight, pad=_PEOPLE_PAD, **field,
+            ))
+        return texts
+
+    def _heading(self, data: _Heading, box: QRectF) -> List[Drawn]:
+        """收合的箭頭與「吹管　5」"""
+        left, middle = box.left() + look.INSET - 2, box.center().y() + 1
+        arrow = QRectF(left, middle - look.BADGE / 2, look.BADGE, look.BADGE)
+        name = QRectF(left + look.BADGE_ROOM, box.top() + 2, box.right() - look.INSET - left - look.BADGE_ROOM, box.height() - 2)
+        fold = t("library.section.unfold" if data.is_folded else "library.section.fold")
+        return [
+            Drawn(fold, arrow, "muted", icon="right" if data.is_folded else "down"),
+            Drawn(data.words(), name, "muted", look.CAPTION_SIZE, QFont.DemiBold, short=True),
+        ]
+
+    def _marks(self, voice: VoiceEntry, room: QRectF, middle: float, aside: float) -> List[Drawn]:
+        """「缺」與「重名」，由右到左；名稱的位置先留夠
+
+        Args:
+            voice: 哪個聲部
+            room: 名稱與標記一共可以用到哪裡
+            middle: 上下的中間在哪裡
+            aside: 名稱會放不下時，標記最多可以往右移到哪裡：這一列沒有垃圾桶、沒有人數時是空的
+
+        Returns:
+            名稱留不到 _NAME_ROOM 時先不寫「缺」（名稱的顏色與看譜那邊都看得出來），再不行才不寫「重名」
+        """
+        words = [t("library.lacking")] * voice.missing + [t("library.repeated")] * voice.repeated
+        needed = width_of(written(voice_words(voice)), self.font(), weight=QFont.Medium)
+        while words:
+            for right in (room.right(), aside):
+                marks, left = [], right
+                for each in words:
+                    marks.append(pill(each, left, middle, self.font()))
+                    left = marks[-1].box.left() - _MARK_GAP
+                kept = left - room.left() - 2 * look.INLINE_PAD
+                if kept >= needed:
+                    return marks
+            if kept >= _NAME_ROOM:
+                return marks
+            words.pop(0)
+        return []
+
+    # --- 在原地變成欄位 ---
+
+    def createEditor(self, parent: QWidget, _option, index) -> Field:
+        """改名稱或人數的欄位；名稱有建議，看不懂的人數按 Enter 不會收"""
+        rows = self.parent()
+        is_name = rows.editing is Cell.NAME
+        editor = Field(phrase("library.voice.name" if is_name else "library.voice.people"), lambda _words: None)
+        editor.setProperty("inline", True)
+        editor.setParent(parent)
+        if is_name:
+            suggest_voices(editor, rows.candidates)
+            editor.returnPressed.connect(lambda: self._finish(editor))  # 建議打開著時，Enter 不經過 eventFilter
+        else:
+            editor.setValidator(_PeopleValidator(editor))
+        return editor
+
+    def setEditorData(self, editor: Field, index):
+        """填上現在的，全選"""
+        voice = self.parent().line(index.row()).data
+        editor.setText(voice.name if self.parent().editing is Cell.NAME else voice.headcount.text())
+        editor.selectAll()
+
+    def setModelData(self, editor: Field, _model, index):
+        """按 Enter 或點別處：交出打的"""
+        self.parent().hand_over(self.parent().line(index.row()).key, editor.text())
+
+    def updateEditorGeometry(self, editor: Field, option, _index):
+        """欄位就在那一格的位置；沒填人數的從右邊往左放寬，看得到打了什麼"""
+        zones = self.zones(self.parent().box(option.rect))
+        editor.setGeometry((zones.name if self.parent().editing is Cell.NAME else zones.people.adjusted(-_TRASH, 0, 0, 0)).toRect())
+
+    def eventFilter(self, editor, event) -> bool:
+        """Enter 收好，Tab 收好再改下一個聲部的同一格；看不懂的人數不收，說一聲"""
+        if not isinstance(editor, Field):
+            return super().eventFilter(editor, event)
+        if event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self._finish(editor)
+            return True
+        if event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Tab, Qt.Key_Backtab):
+            self._finish(editor, 1 if event.key() == Qt.Key_Tab else -1)
+            return True
+        if event.type() == QEvent.FocusOut and event.reason() != Qt.PopupFocusReason and not editor.hasAcceptableInput():
+            self.parent().misread.emit(editor.text())
+        return super().eventFilter(editor, event)
+
+    def _finish(self, editor: Field, step: int = 0):
+        """收好一格
+
+        Args:
+            editor: 改的那一格
+            step: 收好之後接著改下一個（1）或上一個（-1）聲部的同一格；不接著改是 0
+        """
+        if not editor.hasAcceptableInput():
+            self.parent().misread.emit(editor.text())
+            return
+        if step:
+            self.parent().edit_next(step)
+        self.commitData.emit(editor)
+        self.closeEditor.emit(editor, QAbstractItemDelegate.NoHint)
+
+
+class _PeopleValidator(QValidator):
+    """看得懂的人數才收；打到一半的不擋"""
+
+    def validate(self, words: str, place: int):
+        """看不看得懂"""
+        try:
+            typed_headcount(words)
+        except ValueError:
+            return QValidator.Intermediate, words, place
+        return QValidator.Acceptable, words, place
+
+
+class VoiceRows(DrawnList):
+    """樂器表的每一列"""
+
+    renamed = Signal(str, str)            # 改名稱：分譜的編號，打的
+    counted = Signal(str, str)            # 改人數：同上，看得懂的才送
+    misread = Signal(str)                 # 打的人數看不懂
+    removing = Signal(str)                # 刪聲部
+    moved = Signal(str, str, str)         # 換位置：分譜的編號，移到哪個聲部後面（最前面是空字串），哪個聲部組
+    menu_wanted = Signal(str, QPoint)     # 開選單：分譜的編號，在清單的哪裡
+
+    def __init__(self, candidates: Callable[[], Sequence[str]]):
+        """
+        Args:
+            candidates: 打聲部名稱時的建議
+        """
+        super().__init__(phrase("library.sheet"), _VoicePainter, follow=True)
+        self.candidates = candidates
+        self.editing = Cell.NAME
+        self.people_width = float(_PEOPLE_WIDTH)
+        self._piece: Optional[PieceView] = None
+        self._folded: Set[str] = set()
+        self._waiting = False                                  # 改到一半時背後換了內容，做完要重寫
+        self._next: Optional[Tuple[str, Cell]] = None          # 收好這一格之後接著改哪一格
+        self._was_chosen = False
+        self._pressed: Optional[Tuple[int, QPointF, bool]] = None  # 滑鼠按在第幾列、哪裡，那一列本來就選到了
+        self._carried, self._gaps, self._gap = "", [], 0       # 拿起來的聲部、放得下的地方、現在在第幾個
+        self._homes: Set[int] = set()                          # 其中放下去等於沒有動的
+        self._pointer = QPointF()
+        self._scroller = QTimer(self)
+        self._scroller.setInterval(_SCROLL_EVERY)
+        self._scroller.timeout.connect(self._scroll)
+        # 等欄位真的收好才接著做；不用 QueuedConnection：送到時參數裡的欄位已經刪掉了
+        self._painter.closeEditor.connect(lambda _editor, _hint: QTimer.singleShot(0, self, self._close_edit))
+
+    # --- 內容 ---
+
+    def show_piece(self, piece: PieceView, chosen: Any):
+        """寫上這一首的每一列；同一首改到一半、拖到一半時，先留著原本的，做完才換
+
+        Args:
+            piece: 打開的那一首
+            chosen: 選到哪一列（SCORE 或分譜的編號）
+        """
+        is_same = self._piece is not None and (self._piece.id, self._piece.movement) == (piece.id, piece.movement)
+        self._piece = piece
+        if is_same and (self._is_editing() or self._carried):
+            self._waiting = True
+            return
+        self._drop_carried()
+        self._write(chosen)
+
+    def _write(self, chosen: Any):
+        """照現在的這一首重寫每一列"""
+        self._waiting = False
+        piece = self._piece
+        written_there = {t("library.people.unset"), *(people_words(voice.headcount) for voice in piece.voices)}
+        widest = max(width_of(words, self.font(), look.CAPTION_SIZE) for words in written_there)
+        self.people_width = max(_PEOPLE_WIDTH, widest + 2 * _PEOPLE_PAD + 1)
+        lines = [Line(SCORE, piece.score, phrase("library.score"))]
+        for section, voices in itertools.groupby(piece.voices, key=lambda voice: voice.section):
+            voices, is_folded = list(voices), section in self._folded
+            heading = _Heading(section, len(voices), is_folded)
+            lines.append(Line((_SECTION, section), heading, heading.words, heading=True, reachable=is_folded))
+            if not is_folded:
+                lines += [Line(voice.part_id, voice, lambda voice=voice: self._spoken(voice)) for voice in voices]
+        self.fill(lines, chosen)
+        if self.currentRow() < 0 and self.voice(chosen):  # 選到的在收起來的那一段裡
+            self.go_to((_SECTION, self.voice(chosen).section))
+
+    @staticmethod
+    def _spoken(voice: VoiceEntry) -> str:
+        """給螢幕閱讀器的：名稱、人數，與標了什麼"""
+        marks = [t("library.repeated")] if voice.repeated else []
+        marks += [t("library.lacking")] if voice.missing else []
+        return written(beside(voice.name, people_words(voice.headcount), *marks))
+
+    def changeEvent(self, event):
+        """換語言之後人數的寬度不一樣"""
+        super().changeEvent(event)
+        if event.type() in (QEvent.LanguageChange, QEvent.FontChange) and self._piece is not None:
+            self.show_piece(self._piece, self.chosen())
+
+    def voice(self, part_id: Any) -> Optional[VoiceEntry]:
+        """分譜的編號是這個的聲部；總譜與不在的是 None"""
+        return next((voice for voice in self._piece.voices if voice.part_id == part_id), None) if self._piece else None
+
+    def reveal(self, part_id: str):
+        """選到這一列，它那一組收著就打開"""
+        voice = self.voice(part_id)
+        if voice is not None and voice.section in self._folded:
+            self._folded.discard(voice.section)
+            self._write(part_id)
+        self.choose(part_id if voice is not None else SCORE)
+
+    def _toggle(self, section: str):
+        """收起或打開一段；人從哪裡按的，就留在那裡"""
+        self._folded ^= {section}
+        self._write(self.chosen())
+
+    # --- 在列上改 ---
+
+    def edit_cell(self, part_id: str, cell: Cell):
+        """打開一格來改；那一列不在時不做"""
+        self.reveal(part_id)
+        if self.voice(part_id) is not None:
+            self.editing = cell
+            self.setFocus()
+            self.editItem(self.currentItem())
+
+    def edit_next(self, step: int):
+        """收好這一格之後，接著改下一個（step 是 1）或上一個（-1）聲部的同一格；沒有了就不改"""
+        parts = [voice.part_id for voice in self._piece.voices]
+        place = parts.index(self.chosen()) + step if self.chosen() in parts else -1
+        self._next = (parts[place], self.editing) if 0 <= place < len(parts) else None
+
+    def hand_over(self, part_id: str, words: str):
+        """改好了一格，交出去；名稱空著的當成沒改"""
+        if self.editing is Cell.PEOPLE:
+            self.counted.emit(part_id, words)
+        elif words.strip():
+            self.renamed.emit(part_id, words.strip())
+
+    def _is_editing(self) -> bool:
+        """有一格正在改"""
+        return self.state() == self.State.EditingState
+
+    def _close_edit(self):
+        """一格收起來了：背後換過內容的現在換上，要接著改的打開"""
+        if self._is_editing():
+            return
+        if self._waiting:
+            self._write(self.chosen())
+        if self._next is not None:
+            (part_id, cell), self._next = self._next, None
+            if self.voice(part_id) is not None:
+                self.pick(self._row_of(part_id)) if self._row_of(part_id) >= 0 else None
+                self.edit_cell(part_id, cell)
+
+    # --- 滑鼠 ---
+
+    def mousePressEvent(self, event):
+        """記住按在哪裡；按垃圾桶不換選到的列"""
+        row = self._row_at(event.position())
+        self._pressed = None
+        if event.button() == Qt.LeftButton and row >= 0:
+            line = self.line(row)
+            self._pressed = row, event.position(), line.key == self.chosen()
+            if line.heading or self._zone_at(row, event.position()) == "trash":
+                self.setFocus(Qt.MouseFocusReason)
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        """按著移動就是拖；其他時候游標看得出哪裡按得到"""
+        if event.buttons() & Qt.LeftButton:
+            if self._pressed and not self._carried and self.voice(self.line(self._pressed[0]).key):
+                far = (event.position() - self._pressed[1]).manhattanLength() >= QApplication.startDragDistance()
+                if far and self._zone_at(self._pressed[0], self._pressed[1]) != "trash":
+                    self._pick_up(self.line(self._pressed[0]).key)
+                    self.viewport().setCursor(Qt.ClosedHandCursor)
+                    self._scroller.start()
+            if self._carried:
+                self._pointer = event.position()
+                self._aim()
+            return
+        super().mouseMoveEvent(event)
+        self._point_at(event.position())
+
+    def mouseReleaseEvent(self, event):
+        """放開：放下拖著的、收合一段，或刪掉聲部；其他的照清單（click）"""
+        pressed, self._pressed = self._pressed, None
+        if self._carried:
+            self._put_down()
+            self._point_at(event.position())
+            return
+        row = self._row_at(event.position())
+        if event.button() == Qt.LeftButton and pressed and pressed[0] == row:
+            line = self.line(row)
+            if line.heading:
+                self._toggle(line.data.section)
+                return
+            if self._zone_at(row, pressed[1]) == "trash":
+                if self._zone_at(row, event.position()) == "trash":
+                    self.removing.emit(line.key)
+                return
+            self._was_chosen = pressed[2]
+        super().mouseReleaseEvent(event)
+
+    def click(self, row: int, place: QPointF):
+        """點了一列：剛選起來的只是看譜，本來就選到的再點名稱或人數才是改"""
+        zone = self._zone_at(row, place)
+        if self._was_chosen and zone in ("name", "people"):
+            self.edit_cell(self.line(row).key, Cell(zone))
+        else:
+            self.pick(row)
+
+    def contextMenuEvent(self, event: QContextMenuEvent):
+        """右鍵或鍵盤的選單鍵；鍵盤的開在那一列底下"""
+        is_keyboard = event.reason() == QContextMenuEvent.Keyboard
+        row = self.currentRow() if is_keyboard else self._row_at(QPointF(self.viewport().mapFromGlobal(event.globalPos())))
+        if row < 0 or self.voice(self.line(row).key) is None:
+            return
+        self.setCurrentRow(row)
+        place = self.visualItemRect(self.item(row)).bottomLeft() + QPoint(look.PAD + look.BADGE_ROOM, 0) if is_keyboard else (
+            self.viewport().mapFromGlobal(event.globalPos())
+        )
+        self.menu_wanted.emit(self.line(row).key, self.viewport().mapTo(self, place))
+
+    def _row_at(self, place: QPointF) -> int:
+        """清單的這裡是第幾列；沒有時為 -1"""
+        item = self.itemAt(place.toPoint())
+        return self.row(item) if item else -1
+
+    def mouseDoubleClickEvent(self, event):
+        """連按兩下等於再按一下；垃圾桶不算，刪掉之後補上來的那一列不會跟著被刪"""
+        row = self._row_at(event.position())
+        if row < 0 or self._zone_at(row, event.position()) != "trash":
+            self.mousePressEvent(event)
+
+    def _zone_at(self, row: int, place: QPointF) -> str:
+        """點在這一列的哪一塊：name、trash、people；其他地方，或不是聲部的列是空字串"""
+        if self.voice(self.line(row).key) is None:
+            return ""
+        zones = self._painter.zones(self.box(self.visualItemRect(self.item(row))))
+        return next((name for name, zone in zones._asdict().items() if zone.contains(place)), "")
+
+    def _point_at(self, place: QPointF):
+        """游標的樣子：欄位上是打字的，按得下去的是手指"""
+        row, shape = self._row_at(place), Qt.ArrowCursor
+        if row >= 0:
+            zone = self._zone_at(row, place)
+            if self.line(row).heading or zone == "trash":
+                shape = Qt.PointingHandCursor
+            elif zone and self.line(row).key == self.chosen():
+                shape = Qt.IBeamCursor
+        self.viewport().setCursor(shape)
+
+    # --- 鍵盤 ---
+
+    def keyPressEvent(self, event):
+        """F2 改名稱、Delete 刪掉、左右收合、按著 Alt 上下換位置、Esc 放回原處"""
+        row, key = self.currentRow(), event.key()
+        voice = self.voice(self.current_key())
+        if self._carried and key == Qt.Key_Escape:
+            self._drop_carried()
+        elif voice and event.modifiers() & Qt.AltModifier and key in (Qt.Key_Up, Qt.Key_Down):
+            if not self._carried:
+                self._pick_up(voice.part_id)
+            self._step(1 if key == Qt.Key_Down else -1)
+            self.scrollToItem(self.item(self._gaps[self._gap].row))
+            self.viewport().update()
+        elif voice and key == Qt.Key_F2:
+            self.edit_cell(voice.part_id, Cell.NAME)
+        elif voice and key in (Qt.Key_Delete, Qt.Key_Backspace):
+            self.removing.emit(voice.part_id)
+        elif voice and key == Qt.Key_Left:
+            self._toggle(voice.section)
+        elif row >= 0 and self.line(row).heading and key == Qt.Key_Right:
+            self._unfold(row)
+        else:
+            super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):
+        """放開 Alt：放下拿起來的"""
+        if self._carried and event.key() == Qt.Key_Alt:
+            self._put_down()
+        else:
+            super().keyReleaseEvent(event)
+
+    def focusOutEvent(self, event):
+        """焦點走了，拿起來的放回原處"""
+        super().focusOutEvent(event)
+        self._drop_carried()
+
+    def press(self, row: int):
+        """按 Enter：收起來的標題打開"""
+        if self.line(row).heading:
+            self._unfold(row)
+        else:
+            super().press(row)
+
+    def _unfold(self, row: int):
+        """打開收起來的一段，走到它的第一個聲部"""
+        self._toggle(self.line(row).data.section)
+        self.setCurrentRow(row + 1)
+
+    # --- 拿起來、放下 ---
+
+    def nudge(self, part_id: str, step: int):
+        """往上（-1）或往下（1）移一格，跟按一下 Alt 加上下鍵一樣"""
+        self._pick_up(part_id)
+        self._step(step)
+        self._put_down()
+
+    def _pick_up(self, part_id: str):
+        """拿起一個聲部：列出放得下的地方，一開始在原處"""
+        voice, parts = self.voice(part_id), [each.part_id for each in self._piece.voices]
+        place = parts.index(part_id)
+        around = {part_id, parts[place - 1] if place else ""}
+        # 已經有聲部組的不能放進「未設定」
+        self._carried, self._gaps = part_id, [gap for gap in self._all_gaps() if gap.section or not voice.section]
+        self._homes = {
+            place for place, gap in enumerate(self._gaps) if gap.section == voice.section and gap.follows in around
+        }
+        self._gap = next(place for place in self._homes if self._gaps[place].follows == part_id)
+
+    def _step(self, step: int):
+        """鍵盤移一格：放下去等於沒有動的只停在原處那一個"""
+        place = self._gap + step
+        while place in self._homes and self._gaps[place].follows != self._carried:
+            place += step
+        if 0 <= place < len(self._gaps):
+            self._gap = place
+
+    def _all_gaps(self) -> List[Gap]:
+        """每一處放得下的：每個標題底下、每個聲部底下；收起來的一段放在它的最後"""
+        gaps, last = [], ""
+        sections: Dict[int, List[VoiceEntry]] = {}
+        headings = [row for row in range(self.count()) if self.line(row).heading]
+        for row, (_section, voices) in zip(headings, itertools.groupby(self._piece.voices, key=lambda voice: voice.section)):
+            sections[row] = list(voices)
+        for row in range(self.count()):
+            line = self.line(row)
+            if line.heading:
+                voices = sections[row]
+                gaps.append(Gap(voices[-1].part_id if line.data.is_folded else last, line.data.section, row))
+                last = voices[-1].part_id
+            elif line.key != SCORE:
+                gaps.append(Gap(line.key, line.data.section, row))
+        return gaps
+
+    def _aim(self):
+        """拖著的放在離滑鼠最近的那一處"""
+        def away(place: int) -> float:
+            """這一處的線離滑鼠多遠"""
+            return abs(self._line_of(self._gaps[place]) - self._pointer.y())
+        self._gap = min(range(len(self._gaps)), key=away)
+        self.viewport().update()
+
+    def _line_of(self, gap: Gap) -> float:
+        """一處的線畫在哪個高度"""
+        return self.visualItemRect(self.item(gap.row)).bottom() + 0.5
+
+    def _scroll(self):
+        """拖到上下緣時自己捲"""
+        height, y = self.viewport().height(), self._pointer.y()
+        step = -_SCROLL_STEP if y < _SCROLL_EDGE else _SCROLL_STEP if y > height - _SCROLL_EDGE else 0
+        if step:
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() + step)
+            self._aim()
+
+    def _put_down(self):
+        """放在現在那一處；就是原處時沒有事"""
+        part_id, gap, is_home = self._carried, self._gaps[self._gap], self._gap in self._homes
+        self._drop_carried()
+        if not is_home and self.voice(part_id) is not None:
+            self.moved.emit(part_id, gap.follows, gap.section)
+
+    def _drop_carried(self):
+        """不拿了；背後換過內容的現在換上"""
+        self._carried, self._gaps = "", []
+        self._scroller.stop()
+        self.viewport().setCursor(Qt.ArrowCursor)
+        self.viewport().update()
+        if self._waiting and not self._is_editing():
+            self._write(self.chosen())
+
+    def paintEvent(self, event):
+        """每一列；拿著聲部時畫出會放在哪裡"""
+        super().paintEvent(event)
+        if self._carried and self._gap not in self._homes:
+            painter = QPainter(self.viewport())
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(QPen(QColor(look.colors().accent_text), look.FOCUS_WIDTH, Qt.SolidLine, Qt.RoundCap))
+            y = self._line_of(self._gaps[self._gap])
+            painter.drawLine(QPointF(look.PAD + 1, y), QPointF(self.width() - look.PAD - 1, y))
+            painter.end()

@@ -26,6 +26,7 @@ from PySide6.QtGui import QInputMethodEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QMenu, QWidget
 
+from core.catalog_import import PieceImport
 from core.locale import get_locale, set_locale
 from services.catalog_core import CatalogCore
 from services.catalogs import Catalogs
@@ -130,6 +131,11 @@ class AppWindowTestCase(unittest.TestCase):
         """只在這台電腦的譜庫，以 self.files 讀寫；還沒選 Google 上的譜庫時，主視窗打開的也是它"""
         return CatalogCore(self.catalog, self.files, get_locale())
 
+    def do_something(self, title: str = "薰風") -> None:
+        """在打開的譜庫做一件可以復原的事：新增一首"""
+        self.catalogs.core.import_piece(PieceImport(title, "", "", ()))
+        self.app.processEvents()
+
     def activate(self, window: AppWindow):
         """切到這個視窗，等到它真的是作用中的（qWaitForWindowActive 在離螢幕時會提早回報）"""
         window.activateWindow()
@@ -212,11 +218,11 @@ class AppWindowTestCase(unittest.TestCase):
         return found[0]
 
     def rows_of(self, window: QWidget, name: str) -> list:
-        """清單每一列畫出來的字，由左到右、由上到下"""
+        """清單每一列畫出來的字，由左到右、由上到下；圖示不算，用 click_words 按得到"""
         self.app.processEvents()
         drawn = self.drawn_list(window, name)
         return [
-            [text.words for text in sorted(drawn.texts_in(row), key=lambda text: (text.box.left(), text.box.top()))]
+            [text.words for text in sorted(drawn.texts_in(row), key=lambda text: (text.box.left(), text.box.top())) if not text.icon]
             for row in range(drawn.count())
         ]
 

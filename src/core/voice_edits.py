@@ -217,18 +217,20 @@ class _Sheet:
         self._place(moving, sum(part_id not in moving for part_id in ids[:above]))
 
     def settle(self, moving: Set[str]) -> None:
-        """幾個聲部（同一種樂器）換了組：會多出一段時才移到那一組裡（gather）
+        """幾個聲部（同一種樂器）換了組：旁邊就是同一組，或還沒有那一組而先後對得上總譜的留在原處，其他的移過去（gather）
 
         Args:
             moving: 哪幾個
         """
-        ids, sections = ([part.id for _row, part in self.parts], [self.section_of(part) for _row, part in self.parts])
+        ids, sections = [part.id for _row, part in self.parts], [self.section_of(part) for _row, part in self.parts]
         first = next(place for place, part_id in enumerate(ids) if part_id in moving)
         last = first + len(moving)
-        section = sections[first]
-        above, below = sections[first - 1] if first else None, sections[last] if last < len(sections) else None
-        is_new = section not in sections[:first] + sections[last:]
-        if set(ids[first:last]) != moving or not (section in (above, below) or is_new and above != below):
+        section, above, below = sections[first], sections[:first], sections[last:]
+        is_beside = section in (*above[-1:], *below[:1])
+        is_in_order = section not in above + below and all(self._rank(name) < self._rank(section) for name in above[-1:]) and all(
+            self._rank(name) > self._rank(section) for name in below[:1]
+        )
+        if set(ids[first:last]) != moving or not (is_beside or is_in_order):
             self.gather(moving)
 
     def gather(self, moving: Set[str], beside: str = "") -> None:
@@ -244,12 +246,14 @@ class _Sheet:
         kin = [place for place, name in enumerate(sections, start=1) if name == section]
         if kin:
             self._place(moving, next((place for place in kin if others[place - 1].id == beside), kin[-1]))
-            return
-        ranks = {name: rank for rank, name in enumerate(section_names(self.orchestra))}
-        rank = ranks.get(section, len(ranks))
-        self._place(moving, max(
-            (place for place, name in enumerate(sections, start=1) if ranks.get(name, len(ranks)) < rank), default=0,
-        ))
+        else:
+            earlier = [place for place, name in enumerate(sections, start=1) if self._rank(name) < self._rank(section)]
+            self._place(moving, earlier[-1] if earlier else 0)
+
+    def _rank(self, section: str) -> int:
+        """聲部組在總譜上是第幾個；未設定的與社團自己取的在最後"""
+        names = section_names(self.orchestra)
+        return names.index(section) if section in names else len(names)
 
     def _place(self, moving: Set[str], place: int) -> None:
         """把幾個聲部拿出來，放到其他聲部的第 place 個之後；排序欄寫得出這個順序時不重寫"""

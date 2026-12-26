@@ -36,6 +36,8 @@ _SHAPES = {
     "plus": '<path d="M12 5v14M5 12h14"/>',
     "minus": '<path d="M6 12h12"/>',
     "down": '<path d="M7 10l5 5 5-5"/>',
+    "right": '<path d="M10 7l5 5-5 5"/>',
+    "trash": '<path d="M5 7h14M10 4h4M7 7l1 13h8l1-13"/>',
     "back": '<path d="M14.5 6L8.5 12l6 6"/>',
     "open": '<path d="M9.5 6L15.5 12l-6 6"/>',
     "panel": '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M14 5v14"/>',

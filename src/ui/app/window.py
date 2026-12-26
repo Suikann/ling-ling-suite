@@ -13,9 +13,10 @@
 """
 from enum import Enum
 from functools import partial
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSize, Signal
-from PySide6.QtWidgets import QHBoxLayout, QMainWindow, QStackedWidget, QWidget
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QMainWindow, QStackedWidget, QWidget
 from core.constants import (
     APPEARANCE_MODE_KEY, DEFAULT_PREFERENCES, LANGUAGE_KEY, PIECE_LIST_FOLDED_KEY, WINDOW_MAXIMIZED_KEY, WINDOW_SIZE_KEY,
     AppearanceMode,
@@ -23,8 +24,10 @@ from core.constants import (
 from core.catalog_models import FoundCatalog
 from core.catalog_scores import ScorePlace
 from core.catalog_status import StatusKind, Why
+from core.catalog_steps import Area, Spot
 from core.import_draft import ImportDraft
 from core.locale import phrase, set_locale, t
+from services.catalog_core import Travelled
 from services.catalogs import Catalogs
 from services.page_drawer import PageDrawer
 from services.preferences_service import PreferencesService
@@ -37,8 +40,9 @@ from ui.app.landing import Landing
 from ui.app.leaving import Leaving
 from ui.app.libraries_page import LibrariesPage
 from ui.app.messages import Notice, NoticeBar, Toast
-from ui.app.parts import Page, RailButton, Text, Words, column, panel
+from ui.app.parts import Page, RailButton, Text, Words, beside, column, panel
 from ui.app.settings_page import SettingsPage
+from ui.app.sheet_editor import NOT_STORED
 from ui.app.sign_in import SignIn
 from ui.app.status_panel import StatusButton, StatusPanel
 from ui.app.system_appearance import SystemAppearance
@@ -77,7 +81,6 @@ class AppWindow(QMainWindow):
         super().__init__()
         self._preferences = preferences
         self._system = system or SystemAppearance()
-        self._undo: Optional[Callable[[], Any]] = None
         self._mode = self._saved_mode()
         self._system.follow(self._mode)
         self._dress()
@@ -93,8 +96,7 @@ class AppWindow(QMainWindow):
         self._status = StatusButton(catalogs, self._open_status)
         self._panel = StatusPanel(self, catalogs, self._sign_in.start, self._choose_library, self._look_at, self._send_again)
         self._leaving, self._sending_again = Leaving(catalogs, self.set_notice, self.close), False
-        self._undo_button = RailButton("undo", phrase("window.undo"), lambda: self._undo())
-        self._undo_button.setEnabled(False)
+        self._undo_button = RailButton("undo", phrase("window.undo"), self.undo)
         self._notices = NoticeBar()
         self._drawer = PageDrawer()
         self._catalog = self._catalog_page()
@@ -113,7 +115,9 @@ class AppWindow(QMainWindow):
             self._stack.addWidget(page)
         self._arrange()
         Landing(self, self._right, lambda: self._catalog.can_import(), self._take)
-        self._toast = Toast(self)
+        self._toast, self._told_at = Toast(self), 0
+        for keys, travel in (("Ctrl+Z", self.undo), ("Ctrl+Shift+Z", self.redo), ("Ctrl+Y", self.redo)):
+            QShortcut(QKeySequence(keys), self, partial(self._press_keys, travel))
         self._outline = FocusOutline(self)
         self._system.changed.connect(self._dress)
         self.setWindowTitle(t("app.title"))
@@ -122,6 +126,7 @@ class AppWindow(QMainWindow):
         self._sign_in.done.connect(self._go_on_signed_in)
         self._catalogs_changed.connect(self._show_status)
         self._stop_listening = catalogs.subscribe(self._catalogs_changed.emit)
+        self._refresh_undo()
         catalogs.start()
 
     # --- 給每一頁用的 ---
@@ -142,14 +147,15 @@ class AppWindow(QMainWindow):
             button.setChecked(each is place)
         self._show_waiting()
 
-    def say(self, words: Words, undo: Optional[Callable[[], Any]] = None):
+    def say(self, words: Words, undoable: bool = False):
         """在下方說一句做完了什麼，過一下自己消失
 
         Args:
             words: 做了什麼
-            undo: 按「復原」時做什麼；改不回來的事不給，就不附按鈕
+            undoable: 剛做的這件事改得回來（經 CatalogCore 改的），附「復原」；又改了別的就收起來
         """
-        self._toast.say(words, undo)
+        self._told_at = self._catalogs.core.turns
+        self._toast.say(words, phrase("window.undo"), self.undo) if undoable else self._toast.say(words)
 
     def set_notice(self, key: str, notice: Optional[Notice]):
         """在上方放一件需要人決定、或沒做成的事；同一個 key 只有一條
@@ -160,14 +166,61 @@ class AppWindow(QMainWindow):
         """
         self._notices.set_notice(key, notice)
 
-    def set_undo(self, undo: Optional[Callable[[], Any]]):
-        """最左欄的「復原」按了做什麼
+    # --- 復原與重做 ---
+
+    def undo(self):
+        """改回上一個改動，到改的那個地方；每一頁共用一串"""
+        self._travel(self._catalogs.core.undo, ("window.undone", "window.redo", self.redo), "window.undo.none")
+
+    def redo(self):
+        """把剛剛復原的再做一次"""
+        self._travel(self._catalogs.core.redo, ("window.redone", "window.undo", self.undo), "window.redo.none")
+
+    def _travel(self, go: Callable[[], Optional[Travelled]], told: Tuple[str, str, Callable[[], Any]], none: str):
+        """復原或重做一步，帶人到改的那個地方，在下方說一句
 
         Args:
-            undo: 改回上一個改動；沒有東西可復原時是 None，按鈕按不下去
+            go: CatalogCore 的 undo 或 redo
+            told: 做好了說什麼、附的按鈕叫什麼、按了做什麼
+            none: 沒有可以做的時說什麼
         """
-        self._undo = undo
-        self._undo_button.setEnabled(undo is not None)
+        core = self._catalogs.core
+        try:
+            done = go() if core.can_undo or core.can_redo else None
+        except OSError as error:
+            self.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=str(error)), urgent=True))
+            return
+        self.set_notice(NOT_STORED, None)
+        if done is None:
+            self.say(phrase(none))
+            return
+        self._show_place(done.spot)
+        self._told_at = core.turns
+        words, button, other = told
+        if done.is_changed:
+            left = phrase("window.undo.left", count=done.skipped) if done.skipped else ""
+            self._toast.say(beside(phrase(words), left), phrase(button), other)
+        else:
+            self._toast.say(phrase("window.undo.overtaken"))
+
+    def _show_place(self, spot: Spot):
+        """到改的那個地方"""
+        self.go({Area.PERFORMANCES: Place.PERFORMANCES, Area.SETTINGS: Place.SETTINGS}.get(spot.area, Place.CATALOG))
+        if spot.area is Area.CATALOG:
+            self._catalog.come_back(spot)
+
+    def _press_keys(self, travel: Callable[[], Any]):
+        """按了快捷鍵；正在欄位裡打字時是那個欄位自己的事"""
+        field = QApplication.focusWidget()
+        if not isinstance(field, QLineEdit) or not (field.text() or field.property("inline")):
+            travel()
+
+    def _refresh_undo(self):
+        """最左欄的「復原」按不按得下去；下方那句話附著的按鈕過時了就收起來"""
+        core = self._catalogs.core
+        self._undo_button.setEnabled(core.can_undo)
+        if core.turns != self._told_at:
+            self._toast.outdate()
 
     def _take(self, paths: List[str]):
         """檔案拖進視窗：到譜庫那一頁匯入"""
@@ -180,6 +233,7 @@ class AppWindow(QMainWindow):
         """譜庫的狀態變了：每一處照現在的重寫"""
         for each in (self._status, self._panel, self._account, self._libraries):
             each.refresh()
+        self._refresh_undo()
         self._catalog.show_status(self._catalogs.status)
         expired = self._catalogs.status.kind is StatusKind.EXPIRED and not self._sign_in.waiting
         self.set_notice(_EXPIRED, Notice(

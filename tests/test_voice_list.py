@@ -1,0 +1,651 @@
+# -*- coding: utf-8 -*-
+"""
+新的主視窗：在樂器表上改，復原與重做（offscreen）
+
+用滑鼠、鍵盤、選單與拖動操作，看畫面上的字；譜庫在臨時資料夾。
+"""
+import os
+import sys
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
+
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QContextMenuEvent, QKeyEvent, QMouseEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QLineEdit, QMenu
+
+from core.catalog_import import PieceImport, VoiceImport
+from core.locale import get_locale, t
+from core.models import Headcount
+from services.file_service import FileService
+from tests.app_window_case import AppWindowTestCase
+from tests.failing_writes import FailingWrites
+from tests.page_layout import layout_problems, out_of_keyboard_reach
+from tests.synthetic_pdfs import numbered_pdf
+from ui.app.messages import Toast
+from ui.app.parts import Choice
+from ui.app.window import Place
+
+CONTROL, SHIFT = Qt.ControlModifier, Qt.ShiftModifier
+
+
+class SheetTestCase(AppWindowTestCase):
+    """打開一首有樂器表的曲目"""
+
+    def piece(self, title: str, *voices: str, lacking=()) -> str:
+        """譜庫裡新增一首；一個聲部一份譜，lacking 是缺譜的
+
+        Returns:
+            曲目的編號
+        """
+        def path(voice: str) -> str:
+            """這個聲部的譜"""
+            place = os.path.join(self.outside, f"{title}-{voice}.pdf")
+            numbered_pdf(place, f"{len(title)}{len(os.listdir(self.outside))}")
+            return place
+        core = self.catalogs.core if hasattr(self, "catalogs") else self.open_core()
+        return core.import_piece(PieceImport(title, "", "", tuple(
+            VoiceImport(voice, "" if voice in lacking else path(voice)) for voice in voices
+        )))
+
+    def opened(self, *voices: str, lacking=()):
+        """打開主視窗，看著這一首「望春風」"""
+        self.piece("望春風", *voices, lacking=lacking)
+        window = self.open_window()
+        self.activate(window)
+        return window
+
+    def sheet(self, window) -> str:
+        """樂器表照畫面：「吹管 梆笛 曲笛｜拉弦 高胡」；收起來的一段後面寫（收）"""
+        drawn, parts = self.drawn_list(window, t("library.sheet")), []
+        for row in range(1, drawn.count()):
+            texts = [text for text in drawn.texts_in(row)]
+            if drawn.line(row).heading:
+                parts.append(texts[1].words.split("　")[0] + ("（收）" if texts[0].icon == "right" else ""))
+            else:
+                parts[-1] += f" {texts[1].words}"
+        return "｜".join(parts)
+
+    def row_words(self, window, voice: str) -> list:
+        """一個聲部那一列寫的字，不含編號與名稱"""
+        return next(row[2:] for row in self.rows_of(window, "樂器表") if voice in row)
+
+    def chosen(self, window) -> str:
+        """選到的聲部"""
+        drawn = self.drawn_list(window, t("library.sheet"))
+        return next((drawn.line(row).data.name for row in range(drawn.count()) if drawn.state_of(row).chosen), "")
+
+    def editor(self, window) -> QLineEdit:
+        """列上打開的欄位"""
+        found = [each for each in window.findChildren(QLineEdit) if each.property("inline") and each.isVisible()]
+        self.assertEqual(len(found), 1, "應該剛好有一格在改")
+        return found[0]
+
+    def adder(self, window) -> QLineEdit:
+        """「新增聲部」的欄位"""
+        return next(each for each in window.findChildren(QLineEdit) if each.accessibleName() == "新增聲部")
+
+    def type_in(self, window, words: str, key=Qt.Key_Return):
+        """在列上打開的欄位打字，按一個鍵收好"""
+        editor = self.editor(window)
+        editor.selectAll()
+        QTest.keyClick(editor, Qt.Key_Delete)
+        self.type_words(editor, words)
+        self.press(editor, key)
+
+    def press(self, field: QLineEdit, *keys):
+        """在欄位按幾個鍵；建議打開著時由它先收到，跟真的鍵盤一樣"""
+        for key in keys:
+            QTest.keyClick(QApplication.activePopupWidget() or field, key)
+        self.settle()
+
+    def settle(self):
+        """等欄位收好、清單重寫"""
+        for _time in range(3):
+            self.app.processEvents()
+
+    def edit(self, window, voice: str, words: str, cell: str = ""):
+        """點一個聲部選起來，再點一格改成 words；cell 是點那一列的哪一段字，省略時是名稱"""
+        self.click_words(window, "樂器表", voice)
+        self.click_words(window, "樂器表", voice, cell)
+        self.type_in(window, words)
+
+    def told(self, window) -> str:
+        """下方那句話；沒有時是空字串"""
+        toast = window.findChild(Toast)
+        return " ".join(words for words in self.words_on(toast)) if toast.isVisible() else ""
+
+    def menu(self, window, voice: str) -> list:
+        """用鍵盤的選單鍵打開一個聲部的選單，回傳每一項"""
+        if self.chosen(window) != voice:
+            self.click_words(window, "樂器表", voice)
+        drawn = self.drawn_list(window, "樂器表")
+        self.app.sendEvent(drawn, QContextMenuEvent(QContextMenuEvent.Keyboard, QPoint(), drawn.mapToGlobal(QPoint())))
+        return [action.text() for action in QApplication.activePopupWidget().actions() if action.text()]
+
+    def pick_with_keys(self, words: str):
+        """在打開的選單用鍵盤走到一項，按 Enter；剛打開的選單有時不理滑鼠"""
+        menu = QApplication.activePopupWidget()
+        self.assertIsInstance(menu, QMenu)
+        for _step in menu.actions():
+            QTest.keyClick(menu, Qt.Key_Down)
+            if menu.activeAction() and menu.activeAction().text() == words:
+                break
+        self.assertEqual(menu.activeAction().text(), words)
+        QTest.keyClick(menu, Qt.Key_Return)
+        self.settle()
+
+    def pick_section(self, section: str):
+        """在打開的選單選「換到聲部組」裡的一組"""
+        self.pick_with_keys("換到聲部組")
+        self.sections = [action.text() for action in QApplication.activePopupWidget().actions()]
+        QTest.keyClick(QApplication.activePopupWidget(), Qt.Key_Up)  # 打開時停在第一項，先退一步
+        self.pick_with_keys(section)
+
+
+class TestEditingInPlace(SheetTestCase):
+    """點名稱或人數就能改"""
+
+    def test_the_first_click_only_picks(self):
+        window = self.opened("梆笛", "高胡")
+        self.click_words(window, "樂器表", "高胡")
+        self.assertEqual(self.chosen(window), "高胡")
+        self.assertFalse([each for each in window.findChildren(QLineEdit) if each.property("inline")])
+        self.click_words(window, "樂器表", "高胡")
+        self.assertEqual(self.editor(window).text(), "高胡")
+        self.assertEqual(self.editor(window).selectedText(), "高胡")
+
+    def test_a_name_typed_again_is_kept_and_can_be_undone(self):
+        window = self.opened("梆笛", "高胡")
+        self.edit(window, "高胡", "二胡 I")
+        self.assertEqual(self.sheet(window), "吹管 梆笛｜拉弦 二胡 I")
+        self.assertEqual(self.told(window), "")
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Z, CONTROL)
+        self.assertEqual((self.sheet(window), self.told(window)), ("吹管 梆笛｜拉弦 高胡", "復原了"))
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Z, CONTROL | SHIFT)
+        self.assertEqual((self.sheet(window), self.told(window)), ("吹管 梆笛｜拉弦 二胡 I", "重做了"))
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Z, CONTROL)
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Y, CONTROL)
+        self.assertEqual(self.sheet(window), "吹管 梆笛｜拉弦 二胡 I")
+
+    def test_escape_and_an_empty_name_change_nothing(self):
+        window = self.opened("梆笛")
+        turns = self.catalogs.core.turns
+        self.click_words(window, "樂器表", "梆笛")
+        for words, key in (("曲笛", Qt.Key_Escape), ("  ", Qt.Key_Return)):
+            QTest.keyClick(self.drawn_list(window, "樂器表"), Qt.Key_F2)
+            self.type_in(window, words, key)
+            self.assertEqual(self.sheet(window), "吹管 梆笛")
+        self.assertEqual(self.catalogs.core.turns, turns)
+
+    def test_headcounts_can_be_typed_even_when_the_score_is_missing(self):
+        window = self.opened("梆笛", "高胡", lacking=("高胡",))
+        self.click_words(window, "樂器表", "高胡")
+        self.assertEqual(self.row_words(window, "高胡"), ["缺", "人數"])
+        self.click_words(window, "樂器表", "高胡", "人數")
+        self.type_in(window, "1-2")
+        self.assertEqual(self.row_words(window, "高胡"), ["缺", "1–2 人"])
+        for typed, shown in (("2 以上", "2↑ 人"), ("0-1", "0–1 人"), ("", "人數")):
+            self.click_words(window, "樂器表", "高胡", self.row_words(window, "高胡")[1])
+            self.type_in(window, typed)
+            self.assertEqual(self.row_words(window, "高胡"), ["缺", shown])
+
+    def test_a_headcount_that_makes_no_sense_is_not_taken(self):
+        window = self.opened("梆笛")
+        self.click_words(window, "樂器表", "梆笛")
+        self.click_words(window, "樂器表", "梆笛", "人數")
+        self.type_in(window, "兩個")
+        self.assertEqual(self.told(window), "看不懂「兩個」，人數寫 2、1-2、2↑ 或 0-1")
+        self.assertEqual(self.editor(window).text(), "兩個")
+        self.type_in(window, "2")
+        self.assertEqual(self.row_words(window, "梆笛"), ["2 人"])
+
+    def test_tab_goes_on_to_the_next_voice(self):
+        window = self.opened("梆笛", "高胡", "二胡")
+        self.click_words(window, "樂器表", "梆笛")
+        self.click_words(window, "樂器表", "梆笛", "人數")
+        self.type_in(window, "2", Qt.Key_Tab)
+        self.type_in(window, "3", Qt.Key_Tab)
+        self.type_in(window, "4-8", Qt.Key_Tab)
+        self.assertEqual([self.row_words(window, voice)[:1] for voice in ("梆笛", "高胡", "二胡")], [["2 人"], ["3 人"], ["4–8 人"]])
+        self.assertEqual(self.chosen(window), "二胡")
+
+    def test_what_others_change_waits_until_the_words_are_typed(self):
+        """打到一半時背後收進別的改動：打的字還在，收好之後兩個都看得到"""
+        window = self.opened("梆笛", "高胡")
+        core = self.catalogs.core
+        voices = core.view.piece(core.view.pieces[0].id).voices
+        self.click_words(window, "樂器表", "高胡")
+        self.click_words(window, "樂器表", "高胡")
+        self.type_words(self.editor(window), "二")
+        core.rename_voice(voices[0].part_id, "曲笛")
+        self.settle()
+        self.type_words(self.editor(window), "胡")
+        self.press(self.editor(window), Qt.Key_Return)
+        self.assertEqual(self.sheet(window), "吹管 曲笛｜拉弦 二胡")
+
+    def test_a_voice_gone_meanwhile_is_told(self):
+        window = self.opened("梆笛", "高胡")
+        core = self.catalogs.core
+        self.click_words(window, "樂器表", "高胡")
+        self.click_words(window, "樂器表", "高胡")
+        core.remove_voice(core.view.piece(core.view.pieces[0].id).voices[1].part_id)
+        self.type_in(window, "二胡")
+        self.assertEqual(self.told(window), "這個聲部已經被別台電腦刪掉了")
+        self.assertEqual(self.sheet(window), "吹管 梆笛")
+
+    def test_a_change_that_cannot_be_written_is_told(self):
+        self.files = FailingWrites()
+        window = self.opened("梆笛")
+        self.files.block(os.path.join(self.catalog, "catalog.json"))
+        self.edit(window, "梆笛", "曲笛")
+        self.assertTrue(any(words.startswith("沒有存到這台電腦：") for words in self.words_on(window)))
+        self.assertEqual(self.sheet(window), "吹管 梆笛")
+        self.files.unblock()
+        self.edit(window, "梆笛", "曲笛")
+        self.assertFalse(any(words.startswith("沒有存到這台電腦：") for words in self.words_on(window)))
+        self.assertEqual(self.sheet(window), "吹管 曲笛")
+
+
+class TestAdding(SheetTestCase):
+    """在下面打字按 Enter 連續新增"""
+
+    def add(self, window, *names: str):
+        """一個一個打，按 Enter"""
+        self.adder(window).setFocus()
+        for name in names:
+            self.type_words(self.adder(window), name)
+            self.press(self.adder(window), Qt.Key_Return)
+
+    def test_one_after_another_without_leaving_the_field(self):
+        window = self.opened("梆笛", "高胡")
+        self.add(window, "二胡 I", "二胡 II", "揚琴")
+        self.assertEqual(self.sheet(window), "吹管 梆笛｜彈撥 揚琴｜拉弦 高胡 二胡 I 二胡 II")
+        self.assertEqual((self.chosen(window), self.adder(window).text(), self.adder(window).hasFocus()), ("揚琴", "", True))
+        self.assertEqual(self.row_words(window, "揚琴"), ["缺", "人數"])
+
+    def test_the_library_is_undone_when_the_field_is_empty(self):
+        """欄位裡有字時 Ctrl+Z 是欄位自己的；空的時候才是譜庫的"""
+        window = self.opened("梆笛")
+        self.add(window, "高胡")
+        self.type_words(self.adder(window), "二胡")
+        QTest.keyClick(self.adder(window), Qt.Key_Z, CONTROL)
+        self.assertEqual((self.sheet(window), self.adder(window).text()), ("吹管 梆笛｜拉弦 高胡", ""))
+        self.adder(window).setText("")
+        QTest.keyClick(self.adder(window), Qt.Key_Z, CONTROL)
+        self.assertEqual(self.sheet(window), "吹管 梆笛")
+
+    def test_suggestions_come_while_typing(self):
+        window = self.opened("梆笛", "加鍵中音嗩吶")
+        self.adder(window).setFocus()
+        self.type_words(self.adder(window), "中音")
+        popup = self.adder(window).completer().popup()
+        self.assertTrue(popup.isVisible())
+        shown = [popup.model().index(row, 0).data() for row in range(popup.model().rowCount())]
+        self.assertEqual(shown[:2], ["加鍵中音嗩吶", "中音笙"])  # 這個譜庫用過的在前面
+        self.press(self.adder(window), Qt.Key_Down)  # 停在開頭就對的第一個
+        self.assertEqual(self.adder(window).text(), "中音笙")
+        self.press(self.adder(window), Qt.Key_Return)
+        self.assertEqual(self.sheet(window), "吹管 梆笛 加鍵中音嗩吶 中音笙")
+        self.assertEqual(self.adder(window).text(), "")
+
+    def test_renaming_has_suggestions_too(self):
+        window = self.opened("梆笛")
+        self.click_words(window, "樂器表", "梆笛")
+        self.click_words(window, "樂器表", "梆笛")
+        self.type_words(self.editor(window), "曲")
+        self.press(self.editor(window), Qt.Key_Down, Qt.Key_Return)
+        self.assertEqual(self.sheet(window), "吹管 曲笛")
+
+    def test_the_same_name_twice_is_marked(self):
+        window = self.opened("二胡 I", "高胡")
+        self.add(window, "二胡1")
+        self.assertEqual(self.row_words(window, "二胡 I"), ["重名"])
+        self.assertEqual(self.row_words(window, "二胡1"), ["重名", "缺", "人數"])
+
+    def test_a_piece_without_voices_can_start_from_a_preset(self):
+        window = self.opened()
+        self.click(window, "用預設的")
+        menu = QApplication.activePopupWidget()
+        self.assertEqual([action.text() for action in menu.actions()], [
+            "國樂合奏　24 個聲部", "絲竹　9 個聲部", "管弦樂團　25 個聲部", "管樂團　30 個聲部", "弦樂團　5 個聲部",
+        ])
+        self.pick_from_menu("弦樂團　5 個聲部")
+        self.assertEqual(self.sheet(window), "弦樂 小提琴 I 小提琴 II 中提琴 大提琴 低音提琴")
+        self.assertEqual(self.told(window), "放上 5 個聲部")
+        self.assertFalse([b for b in window.findChildren(type(self.button(window, "匯入"))) if b.text() == "用預設的" and b.isVisible()])
+        self.click(window.findChild(Toast), "復原")
+        self.assertEqual(self.sheet(window), "")
+        self.button(window, "用預設的")
+
+
+class TestRemoving(SheetTestCase):
+    """垃圾桶、鍵盤與選單都刪得掉"""
+
+    def test_the_trash_takes_the_score_along_and_undo_brings_both_back(self):
+        window = self.opened("梆笛", "高胡", "二胡")
+        before = [voice.md5 for voice in self.voices()]
+        self.click_words(window, "樂器表", "梆笛")
+        drawn = self.drawn_list(window, "樂器表")
+        trash = QPoint(self.place_of(window, "刪除聲部").x(), self.place_of(window, "高胡").y())  # 每一列的垃圾桶上下對齊
+        QTest.mouseMove(drawn.viewport(), trash)
+        QTest.mouseClick(drawn.viewport(), Qt.LeftButton, pos=trash)
+        self.settle()
+        self.assertEqual((self.sheet(window), self.told(window)), ("吹管 梆笛｜拉弦 二胡", "刪除了聲部「高胡」和它的譜"))
+        self.assertEqual(self.chosen(window), "梆笛")
+        self.click(window.findChild(Toast), "復原")
+        self.assertEqual(self.sheet(window), "吹管 梆笛｜拉弦 高胡 二胡")
+        self.assertEqual([voice.md5 for voice in self.voices()], before)
+        self.assertEqual(self.chosen(window), "高胡")
+
+    def voices(self):
+        """「望春風」的樂器表"""
+        view = self.catalogs.core.view
+        return view.piece(view.pieces[0].id).voices
+
+    def place_of(self, window, voice: str) -> QPoint:
+        """一段字，或叫這個的圖示，在清單的哪裡"""
+        drawn = self.drawn_list(window, "樂器表")
+        return next(
+            text.box.center().toPoint() for row in range(drawn.count()) for text in drawn.texts_in(row) if text.words == voice
+        )
+
+    def test_pressing_the_trash_twice_quickly_removes_one(self):
+        window = self.opened("梆笛", "高胡", "二胡", "中胡")
+        self.click_words(window, "樂器表", "高胡")
+        drawn = self.drawn_list(window, "樂器表")
+        row = next(row for row in range(drawn.count()) if any(text.words == "高胡" for text in drawn.texts_in(row)))
+        trash = next(text.box.center().toPoint() for text in drawn.texts_in(row) if text.icon == "trash")
+        QTest.mouseClick(drawn.viewport(), Qt.LeftButton, pos=trash)
+        QTest.mouseDClick(drawn.viewport(), Qt.LeftButton, pos=trash)
+        self.settle()
+        self.assertEqual(self.sheet(window), "吹管 梆笛｜拉弦 二胡 中胡")
+
+    def test_delete_goes_on_to_the_next_one(self):
+        window = self.opened("梆笛", "高胡", "二胡", lacking=("高胡",))
+        self.click_words(window, "樂器表", "高胡")
+        drawn = self.drawn_list(window, "樂器表")
+        QTest.keyClick(drawn, Qt.Key_Delete)
+        self.assertEqual((self.told(window), self.chosen(window)), ("刪除了聲部「高胡」", "二胡"))
+        self.assertIn("二胡", self.words_on(window))
+        QTest.keyClick(drawn, Qt.Key_Backspace)
+        QTest.keyClick(drawn, Qt.Key_Delete)
+        self.assertEqual((self.sheet(window), self.chosen(window)), ("", ""))
+
+    def test_the_menu_says_when_the_score_goes_too(self):
+        window = self.opened("梆笛", "高胡", lacking=("高胡",))
+        self.assertEqual(self.menu(window, "梆笛"), [
+            "改名稱", "改人數", "換到聲部組", "往上移\tAlt+↑", "往下移\tAlt+↓", "刪除聲部和它的譜",
+        ])
+        self.pick_with_keys("刪除聲部和它的譜")
+        self.assertEqual(self.sheet(window), "拉弦 高胡")
+        self.assertEqual(self.menu(window, "高胡")[-1], "刪除聲部")
+        self.pick_with_keys("改人數")
+        self.type_in(window, "5人")
+        self.assertEqual(self.row_words(window, "高胡"), ["缺", "5 人"])
+
+
+class TestMoving(SheetTestCase):
+    """拖動與鍵盤都能換位置"""
+
+    def drag(self, window, voice: str, below: str, let_go: bool = True):
+        """按住一個聲部，拖到另一列底下放開
+
+        Args:
+            window: 主視窗
+            voice: 拖哪個
+            below: 拖到寫著這幾個字的那一列的下緣
+            let_go: 放開
+        """
+        drawn = self.drawn_list(window, "樂器表")
+        rows = {text.words: row for row in reversed(range(drawn.count())) for text in drawn.texts_in(row)}
+        start = drawn.visualItemRect(drawn.item(rows[voice])).center()
+        end = drawn.visualItemRect(drawn.item(rows[below])).bottomLeft() + QPoint(start.x(), 0)
+        self.mouse(drawn, QEvent.MouseButtonPress, start, Qt.LeftButton)
+        for step in range(1, 6):
+            self.mouse(drawn, QEvent.MouseMove, start + (end - start) * step / 5, Qt.LeftButton)
+        if let_go:
+            self.mouse(drawn, QEvent.MouseButtonRelease, end, Qt.NoButton)
+        self.settle()
+
+    def mouse(self, drawn, kind, place: QPoint, held):
+        """滑鼠的一個動作；拖著移動時 QTest 送不出按著的鍵"""
+        button = Qt.NoButton if kind == QEvent.MouseMove else Qt.LeftButton
+        event = QMouseEvent(kind, QPointF(place), QPointF(drawn.viewport().mapToGlobal(place)), button, held, Qt.NoModifier)
+        self.app.sendEvent(drawn.viewport(), event)
+
+    def test_dragging_within_a_section_says_nothing(self):
+        window = self.opened("梆笛", "曲笛", "新笛", "高胡")
+        self.drag(window, "梆笛", "新笛")
+        self.assertEqual((self.sheet(window), self.told(window)), ("吹管 曲笛 新笛 梆笛｜拉弦 高胡", ""))
+        self.assertEqual(self.chosen(window), "梆笛")
+        self.click(window, "復原")
+        self.assertEqual(self.sheet(window), "吹管 梆笛 曲笛 新笛｜拉弦 高胡")
+
+    def test_dragging_past_a_line_changes_the_section_and_says_how_many_pieces(self):
+        self.piece("春江花月夜", "二胡", "琵琶")
+        self.piece("四季", "二胡 II")
+        window = self.opened("高胡", "二胡", "大提琴")
+        self.click_words(window, "曲目", "望春風")
+        self.drag(window, "二胡", "低音　1")
+        self.assertEqual(self.sheet(window), "拉弦 高胡｜低音 二胡 大提琴")
+        self.assertEqual(self.told(window), "「二胡」換到低音了，3 首曲目的二胡都一起換")
+        self.click(window.findChild(Toast), "復原")
+        self.assertEqual(self.sheet(window), "拉弦 高胡 二胡｜低音 大提琴")
+
+    def test_putting_it_back_where_it_was_is_not_a_change(self):
+        window = self.opened("梆笛", "曲笛", "高胡")
+        turns = self.catalogs.core.turns
+        for voice, below in (("曲笛", "曲笛"), ("曲笛", "梆笛"), ("梆笛", "吹管　2")):
+            self.drag(window, voice, below)
+        self.assertEqual((self.sheet(window), self.catalogs.core.turns), ("吹管 梆笛 曲笛｜拉弦 高胡", turns))
+
+    def test_escape_while_dragging_puts_it_back(self):
+        window = self.opened("梆笛", "曲笛", "高胡")
+        self.drag(window, "梆笛", "高胡", let_go=False)
+        drawn = self.drawn_list(window, "樂器表")
+        QTest.keyClick(drawn, Qt.Key_Escape)
+        self.mouse(drawn, QEvent.MouseButtonRelease, QPoint(100, 10), Qt.NoButton)
+        self.assertEqual(self.sheet(window), "吹管 梆笛 曲笛｜拉弦 高胡")
+
+    def test_nothing_known_can_be_dropped_among_the_unset(self):
+        window = self.opened("高胡", "二胡", "口白")
+        self.drag(window, "高胡", "口白")
+        self.assertEqual(self.sheet(window), "拉弦 二胡 高胡｜未設定 口白")
+        self.drag(window, "口白", "二胡")
+        self.assertEqual(self.sheet(window), "拉弦 二胡 口白 高胡")
+        self.assertEqual(self.told(window), "「口白」換到拉弦了")
+
+    def hold_alt(self, window, *keys):
+        """按著 Alt 按幾個鍵，再放開（QTest 每按一個鍵都會把 Alt 放開）"""
+        drawn, down, up = self.drawn_list(window, "樂器表"), QEvent.KeyPress, QEvent.KeyRelease
+        strokes = [(kind, key, Qt.AltModifier) for key in keys for kind in (down, up)]
+        for stroke in ((down, Qt.Key_Alt, Qt.AltModifier), *strokes, (up, Qt.Key_Alt, Qt.NoModifier)):
+            self.app.sendEvent(drawn, QKeyEvent(*stroke))
+        self.settle()
+
+    def test_the_keyboard_moves_it_and_letting_go_is_one_step(self):
+        window = self.opened("梆笛", "曲笛", "琵琶", "高胡")
+        self.click_words(window, "樂器表", "曲笛")
+        self.hold_alt(window, Qt.Key_Up)
+        self.assertEqual(self.sheet(window), "吹管 曲笛 梆笛｜彈撥 琵琶｜拉弦 高胡")
+        self.hold_alt(window, *[Qt.Key_Down] * 4)  # 過了彈撥、經過琵琶、過了拉弦
+        self.assertEqual(self.sheet(window), "吹管 梆笛｜彈撥 琵琶｜拉弦 曲笛 高胡")
+        self.assertEqual(self.told(window), "「曲笛」換到拉弦了")
+        QTest.keyClick(self.drawn_list(window, "樂器表"), Qt.Key_Z, CONTROL)
+        self.assertEqual(self.sheet(window), "吹管 曲笛 梆笛｜彈撥 琵琶｜拉弦 高胡")
+
+    def test_there_and_back_with_the_keyboard_is_not_a_change(self):
+        window = self.opened("梆笛", "曲笛", "高胡")
+        turns = self.catalogs.core.turns
+        self.click_words(window, "樂器表", "曲笛")
+        self.hold_alt(window, Qt.Key_Down, Qt.Key_Down, Qt.Key_Up, Qt.Key_Up)
+        self.hold_alt(window, Qt.Key_Down, Qt.Key_Escape)
+        self.assertEqual((self.sheet(window), self.catalogs.core.turns), ("吹管 梆笛 曲笛｜拉弦 高胡", turns))
+
+    def test_the_menu_moves_it_too(self):
+        window = self.opened("梆笛", "曲笛", "高胡")
+        self.menu(window, "梆笛")
+        self.pick_with_keys("往下移\tAlt+↓")
+        self.assertEqual(self.sheet(window), "吹管 曲笛 梆笛｜拉弦 高胡")
+        self.menu(window, "梆笛")
+        self.pick_section("拉弦")
+        self.assertEqual((self.sheet(window), self.sections), ("吹管 曲笛｜拉弦 梆笛 高胡", ["彈撥", "打擊", "拉弦", "低音"]))
+
+
+class TestSections(SheetTestCase):
+    """聲部組收合，與還沒分組的樂器"""
+
+    def test_a_section_folds_and_stays_folded_in_other_pieces(self):
+        self.piece("春江花月夜", "曲笛", "琵琶")
+        window = self.opened("梆笛", "高胡")
+        self.click_words(window, "曲目", "望春風")
+        self.click_words(window, "樂器表", "吹管　1")
+        self.assertEqual(self.sheet(window), "吹管（收）｜拉弦 高胡")
+        self.click_words(window, "曲目", "春江花月夜")
+        self.assertEqual(self.sheet(window), "吹管（收）｜彈撥 琵琶")
+        self.adder(window).setFocus()
+        self.type_words(self.adder(window), "新笛")
+        self.press(self.adder(window), Qt.Key_Return)
+        self.assertEqual(self.sheet(window), "吹管 曲笛 新笛｜彈撥 琵琶")
+
+    def test_the_keyboard_folds_and_unfolds(self):
+        window = self.opened("梆笛", "曲笛", "高胡")
+        self.click_words(window, "樂器表", "曲笛")
+        drawn = self.drawn_list(window, "樂器表")
+        QTest.keyClick(drawn, Qt.Key_Left)
+        self.assertEqual((self.sheet(window), self.chosen(window)), ("吹管（收）｜拉弦 高胡", ""))
+        self.assertIn("曲笛", self.words_on(window))  # 看的還是它
+        QTest.keyClick(drawn, Qt.Key_Down)
+        self.assertEqual(self.chosen(window), "高胡")
+        QTest.keyClick(drawn, Qt.Key_Up)
+        self.assertEqual(self.chosen(window), "高胡")  # 走到標題，還沒換
+        QTest.keyClick(drawn, Qt.Key_Return)
+        self.assertEqual((self.sheet(window), self.chosen(window)), ("吹管 梆笛 曲笛｜拉弦 高胡", "梆笛"))
+
+    def test_an_instrument_not_known_is_set_once_for_every_piece(self):
+        self.piece("春江花月夜", "口白", "琵琶")
+        window = self.opened("高胡", "口白")
+        window.resize(1400, 800)
+        self.click_words(window, "曲目", "望春風")
+        self.assertEqual(self.sheet(window), "拉弦 高胡｜未設定 口白")
+        self.assertNotIn("這種樂器還沒分組", self.words_on(window))
+        self.click_words(window, "樂器表", "口白")
+        self.assertIn("這種樂器還沒分組", self.words_on(window))
+        choice = next(each for each in window.findChildren(Choice) if each.accessibleName() == "聲部組" and each.isVisible())
+        self.assertEqual(
+            [choice.itemText(row) for row in range(choice.count())], ["未設定", "吹管", "彈撥", "打擊", "拉弦", "低音"],
+        )
+        choice.setFocus()
+        for _step in range(3):
+            QTest.keyClick(choice, Qt.Key_Down)
+            self.settle()
+            if not choice.isVisible():
+                break
+        self.assertFalse(choice.isVisible())
+        self.assertEqual(self.sheet(window), "吹管 口白｜拉弦 高胡")
+        self.assertEqual(self.told(window), "「口白」換到吹管了，2 首曲目的口白都一起換")
+        self.click_words(window, "曲目", "春江花月夜")
+        self.click_words(window, "樂器表", "口白")
+        self.assertNotIn("這種樂器還沒分組", self.words_on(window))
+
+    def test_a_western_piece_has_western_sections(self):
+        window = self.opened("長笛", "小提琴", "大提琴")
+        self.assertEqual(self.sheet(window), "木管 長笛｜弦樂 小提琴 大提琴")
+        self.menu(window, "長笛")
+        self.pick_section("鍵盤")
+        self.assertEqual(self.sections, ["銅管", "打擊", "鍵盤", "弦樂"])
+
+
+class TestComingBack(SheetTestCase):
+    """在別的地方按復原，帶回改的那一頁、那一首、那個聲部"""
+
+    def test_from_another_page_and_another_piece(self):
+        self.piece("春江花月夜", "琵琶")
+        window = self.opened("梆笛", "高胡")
+        self.click_words(window, "曲目", "望春風")
+        self.edit(window, "高胡", "二胡")
+        self.click_words(window, "曲目", "春江花月夜")
+        self.click(window, "設定")
+        QTest.keyClick(window, Qt.Key_Z, CONTROL)
+        self.settle()
+        self.assertTrue(self.button(window, "譜庫").isChecked())
+        self.assertEqual((self.sheet(window), self.chosen(window)), ("吹管 梆笛｜拉弦 高胡", "高胡"))
+        self.click(window, "演出")
+        self.click(window.findChild(Toast), "重做")
+        self.assertEqual((self.sheet(window), self.chosen(window)), ("吹管 梆笛｜拉弦 二胡", "二胡"))
+
+    def test_an_import_can_be_taken_back(self):
+        self.piece("春江花月夜", "琵琶")
+        window = self.opened("梆笛")
+        self.click(window, "演出")
+        self.click(window, "復原")
+        self.assertEqual([row[0] for row in self.rows_of(window, "曲目")], ["春江花月夜"])
+        self.assertEqual(self.sheet(window), "彈撥 琵琶")
+        self.click(window, "演出")
+        self.click(window.findChild(Toast), "重做")
+        self.assertEqual(self.sheet(window), "吹管 梆笛")
+        self.assertIn("望春風", self.words_on(window))
+
+    def test_still_there_after_closing(self):
+        window = self.opened("梆笛")
+        self.edit(window, "梆笛", "曲笛")
+        window.close()
+        window = self.open_window()
+        self.click(window, "復原")
+        self.assertEqual(self.sheet(window), "吹管 梆笛")
+
+    def test_headcount_typed_in_the_window_is_in_the_catalog(self):
+        window = self.opened("梆笛")
+        self.click_words(window, "樂器表", "梆笛")
+        self.click_words(window, "樂器表", "梆笛", "人數")
+        self.type_in(window, "1-2")
+        window.close()
+        core = self.open_core()
+        self.assertEqual(core.view.piece(core.view.pieces[0].id).voices[0].headcount, Headcount(1, 2))
+
+
+class TestLayout(SheetTestCase):
+    """各種寬度下對齊、不截字、不重疊；鍵盤碰得到每一個能按的"""
+
+    def each_sheet(self):
+        """每種語言：重名又缺譜的、人數很寬的、沒分組的、收起來的、沒有樂器表的"""
+        self.files = FileService()
+        long = self.piece("望春風", "竹笛Ⅰ兼口笛與簫、壎，第二樂章起換新笛", "二胡 I", "二胡1", "口白", lacking=("二胡 I", "二胡1", "口白"))
+        self.piece("空的")
+        core = self.open_core()
+        for voice in core.view.piece(long).voices[:2]:
+            core.set_headcount(voice.part_id, Headcount(100, 120))
+        window = self.open_window()
+        for language in ("zh_TW", "en"):
+            window.go(Place.SETTINGS)
+            self.choose(window, "介面語言" if get_locale() == "zh_TW" else "Language", language)
+            window.go(Place.CATALOG)
+            self.click_words(window, t("library.pieces"), "望春風")
+            for voice in ("二胡1", "口白", "竹笛Ⅰ兼口笛與簫、壎，第二樂章起換新笛"):
+                self.click_words(window, t("library.sheet"), voice)
+                if voice.startswith("竹笛"):
+                    self.wait_for(lambda: t("score.pages", count=1) in self.words_on(window), "譜打開")
+                yield window, language, voice
+            drawn = self.drawn_list(window, t("library.sheet"))
+            QTest.keyClick(drawn, Qt.Key_Left)
+            yield window, language, "收起來"
+            QTest.keyClick(drawn, Qt.Key_Right)
+            self.click_words(window, t("library.pieces"), "空的")
+            yield window, language, "空的"
+
+    def test_it_is_tidy_at_every_width(self):
+        for window, language, what in self.each_sheet():
+            with self.subTest(language=language, what=what):
+                self.assertEqual(layout_problems(window.centralWidget()), [])
+
+    def test_the_keyboard_reaches_everything_that_can_be_pressed(self):
+        for window, language, what in self.each_sheet():
+            with self.subTest(language=language, what=what):
+                self.assertEqual(out_of_keyboard_reach(window), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
