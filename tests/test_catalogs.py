@@ -154,6 +154,80 @@ class TestChoosing(CatalogsTestCase):
         self.catalogs.sign_in()
         self.assertEqual([(f.name, f.root_folder_id) for f in self.found()], [("譜庫目錄", "my-drive-root")])
 
+    def many_spreadsheets(self, count: int) -> None:
+        """帳號裡另外有 count 份試算表，都比譜庫晚改過；試算表的讀取每分鐘最多 60 次"""
+        for number in range(count):
+            sheet = self.google.add_spreadsheet(f"社費收支 {number}")
+            self.google.drive.change_at(sheet, f"2026-12-20T03:{number // 60:02}:{number % 60:02}.000Z")
+        self.google.drive.change_at(self.released.spreadsheet, "2026-09-14T03:00:00.000Z")
+        self.asked, plain = [], self.google.request
+
+        def limited(handle, port="drive"):
+            """這一分鐘已經讀了 60 次的，不給"""
+            if port == "sheets":
+                now = self.jobs.now()
+                if sum((now - each).total_seconds() < 60 for each in self.asked) >= 60:
+                    raise CatalogError(CatalogErrorKind.RATE_LIMITED, "Quota exceeded")
+                self.asked.append(now)
+            return plain(handle, port)
+        self.google.request = limited
+
+    def test_an_account_with_many_spreadsheets_waits_for_the_quota_and_goes_on_from_there(self):
+        self.catalogs.sign_in()
+        self.many_spreadsheets(200)
+        self.assertEqual([found.spreadsheet_id for found in self.found()], [self.released.spreadsheet])
+        self.assertEqual(len(self.asked), 202)  # 每一份只看一次，譜庫多數一次曲目
+        self.assertEqual([found.pieces for found in self.found()], [3])  # 再找一次，沒有人改過的不重看
+        self.assertEqual(len(self.asked), 202)
+        self.google.drive.change_at(self.released.spreadsheet, "2026-12-21T03:00:00.000Z")
+        self.found()
+        self.assertEqual(len(self.asked), 204)
+
+    def test_giving_up_while_waiting_for_the_quota_stops_and_the_next_time_goes_on(self):
+        self.catalogs.sign_in()
+        self.many_spreadsheets(100)
+        waited = []
+
+        def enough() -> bool:
+            """等了 40 秒就不等了"""
+            waited.append(self.jobs.now())
+            return (waited[-1] - waited[0]).total_seconds() > 40
+        found = []
+        self.catalogs.find(found.append, enough)
+        self.assertEqual((found, len(self.asked)), ([], 60))
+        self.assertEqual(len(self.found()), 1)
+        self.assertEqual(len(self.asked), 102)
+
+    def test_a_quota_that_never_comes_back_is_an_error(self):
+        self.catalogs.sign_in()
+        self.google.fail_next(CatalogErrorKind.RATE_LIMITED, 1000)
+        with self.assertRaises(CatalogError) as raised:
+            self.found()
+        self.assertIs(raised.exception.kind, CatalogErrorKind.RATE_LIMITED)
+
+    def test_two_in_the_same_folder_can_be_told_apart(self):
+        copy = self.google.add_spreadsheet("譜庫目錄 的副本", self.released.root)
+        self.google.spreadsheets[copy]._tabs = self.google.spreadsheets[self.released.spreadsheet]._tabs
+        self.catalogs.sign_in()
+        self.assertEqual(sorted((found.name, found.file_name) for found in self.found()), [
+            ("華夏國樂社譜庫", "譜庫目錄"), ("華夏國樂社譜庫", "譜庫目錄 的副本"),
+        ])
+
+    def test_a_catalog_left_half_made_is_not_listed(self):
+        self.catalogs.sign_in()
+        self.google.requests = 0
+        self.catalogs.create("第二個譜庫")
+        for number in range(1, self.google.requests + 1):
+            with self.subTest(number=number):
+                self.setUp()
+                self.catalogs.sign_in()
+                self.google.fail_at(number, CatalogErrorKind.OFFLINE, applied=True)
+                with self.assertRaises(CatalogError):
+                    self.catalogs.create("第二個譜庫")
+                self.open()  # 沒有接著開，關掉了
+                self.catalogs.sign_in()
+                self.assertTrue({found.file_name for found in self.found()} <= {"譜庫目錄"})
+
     def test_looking_for_catalogs_while_signed_out_or_offline_is_an_error(self):
         with self.assertRaises(CatalogError) as raised:
             self.found()

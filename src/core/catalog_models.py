@@ -308,12 +308,14 @@ class FoundCatalog:
         name: 根資料夾的名稱；譜庫目錄直接放在我的雲端硬碟時是它自己的名稱
         pieces: 有幾首曲目
         modified: 譜庫目錄什麼時候改過（DriveFile.modified）
+        file_name: 譜庫目錄自己的名稱；同一個資料夾裡有兩份時才分得出來
     """
     spreadsheet_id: str
     root_folder_id: str
     name: str
     pieces: int = 0
     modified: str = ""
+    file_name: str = ""
 
 
 @dataclass(frozen=True)

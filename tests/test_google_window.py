@@ -332,6 +332,15 @@ class TestStatus(GoogleWindowTestCase):
         panel = self.open_panel(window, "沒更新")
         self.assertIn("「曲目總覽」的「作曲家」欄從 C 移到了 A，移回去才會更新", self.words_on(panel))
 
+    def test_two_catalogs_with_the_same_name_can_be_told_apart(self):
+        copy = self.google.add_spreadsheet("譜庫目錄 的副本", self.released.root)
+        self.google.spreadsheets[copy]._tabs = self.google.spreadsheets[self.released.spreadsheet]._tabs
+        window = self.open_window()
+        self.sign_in(window)
+        self.wait_for(lambda: self.is_there(window, "譜庫目錄 的副本"), "第二個也找到")
+        words = self.words_on(window)
+        self.assertEqual((words.count("華夏國樂社譜庫"), words.count("譜庫目錄")), (2, 1))
+
     def test_escape_closes_the_panel_and_the_focus_goes_back(self):
         window = self.open_window()
         self.activate(window)

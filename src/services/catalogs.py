@@ -32,7 +32,7 @@ from core.constants import (
 )
 from services.activity_log import ActivityLog
 from services.catalog_core import CatalogCore
-from services.catalog_service import CatalogService, PendingLibrary
+from services.catalog_service import CatalogService, PendingLibrary, SeenSpreadsheets
 from services.file_service import FileService
 from services.google_auth_service import GoogleAuthService, LoginReason
 from services.google_catalog import open_google_catalog, open_google_drive
@@ -181,6 +181,7 @@ class Catalogs:
         self._folder, self._files, self._preferences, self._locale = folder, files, preferences, locale
         self._google, self._jobs, self._log = google, jobs, log
         self._listeners: List[Callable[[], None]] = []
+        self._seen: SeenSpreadsheets = {}  # 找譜庫時看過的試算表，再找一次時沒改過的不重看
         self._pending: Optional[PendingLibrary] = None
         self._stop_listening: Callable[[], None] = lambda: None
         self.core = self._open_core()
@@ -250,6 +251,7 @@ class Catalogs:
             LoginFailed: 沒登入成，原因見 failure
         """
         not_kept = self._google.sign_in()
+        self._seen = {}
         self.core.start()
         self._tell()
         return not_kept
@@ -274,10 +276,16 @@ class Catalogs:
     def find(self, report: Callable[[FoundCatalog], None], should_stop: Callable[[], bool] = lambda: False) -> None:
         """找出這個帳號看得到的譜庫，找到一個就呼叫 report；在背景執行緒呼叫
 
+        試算表很多的帳號會達到用量上限，等到能接著找為止；停下來再找一次時，看過而沒有人改過的不重看。
+
+        Args:
+            report: 找到一個就呼叫
+            should_stop: 不必再找時為 True
+
         Raises:
             CatalogError: 讀不到
         """
-        self._drive().find_catalogs(report, should_stop)
+        self._drive().find_catalogs(report, should_stop, self._seen)
 
     def create(self, name: str) -> FoundCatalog:
         """在 Google 上開一個新的譜庫；在背景執行緒呼叫。沒做完的以同一個名稱再呼叫一次就接著做，不會有兩個

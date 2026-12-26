@@ -69,8 +69,10 @@ core/catalog_pages.py）在打開時的同一個請求裡補上，程式用的�
     catalog.reorganize(PendingReorganize(plan, plan.default_choices()))  # 照選擇整理；失敗時以同一個物件重送
 """
 import hashlib
+import re
 import time
 import uuid
+from collections import deque
 from dataclasses import replace
 from types import MappingProxyType
 from typing import Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union
@@ -147,6 +149,14 @@ DEFAULT_RATE_LIMIT_RETRIES = 5
 DEFAULT_FIRST_WAIT_SECONDS = 1.0
 # 找還沒登記的資料夾裡有沒有版本資料夾時，一次查詢最多列幾個資料夾的內容（查詢字串不要太長）
 _PARENTS_PER_QUERY = 40
+# 找譜庫時達到用量上限：上限每分鐘重新計算，等一分鐘再接著找；一直不行時最多等幾次
+_QUOTA_SECONDS = 60
+_QUOTA_WAITS = 5
+# 建到一半的譜庫目錄的名稱（PendingCatalog）：還沒放好、沒取好名稱，不當成一個譜庫
+_DRAFT_NAME = re.compile(r".* [0-9a-f]{32}")
+
+# 看過的試算表：Drive ID →（那時是什麼時候改過的，有幾首曲目；不是譜庫目錄時為 None）
+SeenSpreadsheets = Dict[str, Tuple[str, Optional[int]]]
 
 
 def drive_literal(value: str) -> str:
@@ -1041,12 +1051,18 @@ class CatalogService:
                 return None
             raise
 
-    def find_catalogs(self, report: Callable[[FoundCatalog], None], should_stop: Callable[[], bool] = lambda: False) -> None:
+    def find_catalogs(
+        self, report: Callable[[FoundCatalog], None], should_stop: Callable[[], bool] = lambda: False,
+        seen: Optional[SeenSpreadsheets] = None,
+    ) -> None:
         """找出這個帳號看得到的譜庫，最近改過的先：每份試算表看有沒有譜庫目錄該有的工作表，是的才數有幾首
+
+        一份要一到兩次請求，試算表多的帳號會達到用量上限：等到重新計算，從停下的那一份接著看。
 
         Args:
             report: 找到一個就呼叫
-            should_stop: 每看一份之前問一次，不必再找時為 True
+            should_stop: 每看一份之前與等的時候每秒問一次，不必再找時為 True
+            seen: 之前看過的，看完一份就記進去；之後沒有人改過的不重看。省略時每一份都看
 
         Raises:
             CatalogError: 讀不到；看不到的那幾份略過
@@ -1054,17 +1070,51 @@ class CatalogService:
         my_drive = self.my_drive().id
         sheets = self._list_files(f"mimeType = {drive_literal(DRIVE_SPREADSHEET_MIME)} and trashed = false")
         names: Dict[str, str] = {}
-        for sheet in sorted(sheets, key=lambda sheet: sheet.modified, reverse=True):
-            if should_stop():
-                return
-            pieces = self._count_pieces(sheet.id)
-            if pieces is None:
+        seen = {} if seen is None else seen
+        waiting = deque(sorted(
+            (sheet for sheet in sheets if not _DRAFT_NAME.fullmatch(sheet.name)), key=lambda sheet: sheet.modified, reverse=True,
+        ))
+        waits = 0
+        while waiting and not should_stop():
+            sheet = waiting[0]
+            try:
+                found = self._as_catalog(sheet, my_drive, names, seen)
+            except CatalogError as error:
+                if error.kind is not CatalogErrorKind.RATE_LIMITED or waits == _QUOTA_WAITS:
+                    raise
+                waits += 1
+                for _second in range(_QUOTA_SECONDS):
+                    if should_stop():
+                        return
+                    self._sleep(1)
                 continue
-            parent = sheet.parents[0] if sheet.parents else ""
-            if parent and parent != my_drive and parent not in names:
-                folder = self._visible_file(parent)
-                names[parent] = folder.name if folder else ""
-            report(FoundCatalog(sheet.id, parent, names.get(parent) or sheet.name, pieces, sheet.modified))
+            waits = 0
+            waiting.popleft()
+            if found is not None:
+                report(found)
+
+    def _as_catalog(
+        self, sheet: DriveFile, my_drive: str, names: Dict[str, str], seen: SeenSpreadsheets,
+    ) -> Optional[FoundCatalog]:
+        """一份試算表當成譜庫的樣子；不是譜庫目錄時為 None
+
+        Args:
+            sheet: Drive 上的試算表
+            my_drive: 我的雲端硬碟的 ID
+            names: 問過的資料夾的名稱，問到的記進去
+            seen: 看過的試算表，看完的記進去
+        """
+        modified, pieces = seen.get(sheet.id, ("", None))
+        if not modified or modified != sheet.modified:
+            pieces = self._count_pieces(sheet.id)
+            seen[sheet.id] = (sheet.modified, pieces)
+        if pieces is None:
+            return None
+        parent = sheet.parents[0] if sheet.parents else ""
+        if parent and parent != my_drive and parent not in names:
+            folder = self._visible_file(parent)
+            names[parent] = folder.name if folder else ""
+        return FoundCatalog(sheet.id, parent, names.get(parent) or sheet.name, pieces, sheet.modified, sheet.name)
 
     def _count_pieces(self, spreadsheet_id: str) -> Optional[int]:
         """一份試算表裡有幾首曲目；不是譜庫目錄，或看不到時為 None"""

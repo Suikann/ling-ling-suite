@@ -5,7 +5,7 @@
 打開這一頁時在背景找，找到一個列一個。選好之後換譜庫由主視窗做（opened）。
 """
 from datetime import datetime
-from typing import Optional
+from typing import List, Optional
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QWidget
 from core.catalog_errors import CatalogErrorKind, as_catalog_error
@@ -36,8 +36,9 @@ class LibrariesPage(Page):
         self._cancel, self._catalogs, self._sign_in = cancel, catalogs, sign_in
         self._finding: Optional[BackgroundTask] = None
         self._creating: Optional[BackgroundTask] = None
+        self._found: List[FoundCatalog] = []
         self._hint = Text("", "muted")
-        self._lines, self._list = QWidget(), column(look.INSET - 4)
+        self._lines, self._list = QWidget(), column(look.LIBRARY_GAP)
         self._lines.setLayout(self._list)
         self._note, self._again = Text("", "muted"), PushButton(phrase("google.page.again"), self.find)
         self._name = Field(phrase("google.page.new_name"), lambda _words: self.refresh(), phrase("google.page.new_name"))
@@ -104,6 +105,7 @@ class LibrariesPage(Page):
             self._finding.deleteLater()
             self._finding = None
         clear(self._list)
+        self._found = []
         if not self._catalogs.signed_in:
             return
         task = self._finding = BackgroundTask(
@@ -128,15 +130,27 @@ class LibrariesPage(Page):
         self.refresh()
 
     def _show_found(self, found: FoundCatalog):
-        """找到一個：名稱、有幾首、什麼時候改過，與「打開」或「現在這個」"""
+        """找到一個；跟前面的同名時，兩個都寫出分得出來的"""
+        self._found.append(found)
+        if sum(each.name == found.name for each in self._found) == 1:
+            self._list_one(found)
+            return
+        clear(self._list)
+        for each in self._found:
+            self._list_one(each)
+
+    def _list_one(self, found: FoundCatalog):
+        """清單上的一個：名稱、有幾首、什麼時候改過，與「打開」或「現在這個」；同名的多寫試算表叫什麼、改過的時刻"""
+        alike = sum(each.name == found.name for each in self._found) > 1
         current = found.spreadsheet_id == self._catalogs.spreadsheet_id
         choose = Text(phrase("google.page.current"), "muted") if current else PushButton(
             phrase("google.page.open"), lambda: self.opened.emit(found, False),
         )
-        facts = Text(beside(phrase("google.page.pieces", count=found.pieces), _changed_on(found.modified)), "muted")
+        facts = Text(beside(phrase("google.page.pieces", count=found.pieces), _changed_on(found.modified, alike)), "muted")
         if not current:
             choose.setMinimumWidth(look.LINE_BUTTON_WIDTH)
-        line = self._line(ShortText(found.name), facts, None, choose)
+        file_name = [ShortText(found.file_name, "muted")] if alike and found.file_name else []
+        line = self._line(ShortText(found.name), *file_name, facts, None, choose)
         line.setMinimumHeight(look.CONTROL_HEIGHT)
         self._list.addWidget(line)
 
@@ -186,8 +200,13 @@ def why_not(error: Exception) -> Phrase:
     }.get(as_catalog_error(error).kind, phrase("google.why.no_answer"))
 
 
-def _changed_on(modified: str) -> Words:
-    """什麼時候改過，照這台電腦的時區寫月日，不是今年的連同年；看不懂時不寫"""
+def _changed_on(modified: str, precise: bool = False) -> Words:
+    """什麼時候改過，照這台電腦的時區寫月日，不是今年的連同年；看不懂時不寫
+
+    Args:
+        modified: DriveFile.modified
+        precise: 連同幾點幾分
+    """
     try:
         when = datetime.fromisoformat(modified.replace("Z", "+00:00")).astimezone()
     except ValueError:
@@ -195,4 +214,6 @@ def _changed_on(modified: str) -> Words:
     day = f"{when.month}/{when.day}"
     if when.year != datetime.now().year:
         day = f"{when.year}/{day}"
+    if precise:
+        day = f"{day} {when:%H:%M}"
     return phrase("google.page.changed", day=day)
