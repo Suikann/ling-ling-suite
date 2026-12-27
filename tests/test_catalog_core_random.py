@@ -185,7 +185,8 @@ class Computer:
         self._parts.update(each.row_id for each in self._do(lambda: self.core._change(plan)) if each.sheet == SHEET_PARTS)
 
     def renumber(self, step: int) -> None:
-        """一首的樂章往後挪一個，或兩個對調：名稱都還在，卻是別的樂章的。多半馬上有一台在那一首補譜，另一台可能還不知道改了"""
+        """一首的樂章往後挪一個，或兩個對調：名稱都還在，卻是別的樂章的。多半馬上有一台在那一首補譜，另一台可能還不知道改了；改之前也常常
+        剛補過"""
         pieces = sorted(self._own_pieces | ({*self._case.from_before} & self.rows[SHEET_PIECES].keys() if self.name == "甲" else set()))
         pieces = [self.core.view.piece(piece_id) for piece_id in (self.rows[SHEET_PIECES] if self.shares else pieces)]
         numbered = [(piece, [each for each in piece.places if movement_place(each.number)]) for piece in pieces]
@@ -194,6 +195,10 @@ class Computer:
             return
         piece, places = self._chance.choice(numbered)
         first, last = places[0], places[-1]
+        if self._chance.random() < 0.5:  # 改之前剛傳過：記著的是改之前的
+            self.fill_movements(piece.id, step)
+            self._case.jobs.advance(30)
+            step += STEPS
         if self._chance.random() < 0.5:
             turns = [(each.id, str(movement_place(each.number) + 1)) for each in reversed(places)]
         else:
