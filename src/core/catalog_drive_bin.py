@@ -204,6 +204,12 @@ def unseen_files(state: CatalogState) -> Set[str]:
     return {item.key for item in binned(state) if item.thrown_at is None}
 
 
+def pieces_coming_back(state: CatalogState) -> Set[str]:
+    """有版本的資料夾還沒看過在不在垃圾桶裡的曲目：看過、拿回來之後才能替它的另一個版本建資料夾，不然那一個不會收進曲目資料夾"""
+    unseen = unseen_files(state)
+    return {row["piece_id"] for row in state.rows[SHEET_EDITIONS].values() if FOLDER + row["drive_folder_id"] in unseen}
+
+
 def folders_in_use(state: CatalogState) -> Set[str]:
     """還登記著的資料夾，與自己排著要看的：裡面的丟完了也不順便丟它"""
     registered = {key.removeprefix(FOLDER) for key in _registered(state.rows) if key.startswith(FOLDER)}

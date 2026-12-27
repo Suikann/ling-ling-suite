@@ -44,7 +44,7 @@ from core.catalog_constants import CHANGED_ON_SHEET, CORE_SHEETS, SHEET_EDITIONS
 from core.catalog_cuts import CutDraft, cut_made, moved_cuts, take_cut
 from core.catalog_decisions import Answered, Decision, Retyped
 from core.catalog_drive_bin import (
-    bin_tasks, unseen_files, with_others_change, with_overwritten, with_own_change,
+    bin_tasks, pieces_coming_back, unseen_files, with_others_change, with_overwritten, with_own_change,
 )
 from core.catalog_drive_names import DriveNames
 from core.catalog_edits import SheetEdits
@@ -942,7 +942,11 @@ class CatalogCore(ImportActions, ScoreActions):
         waits = bool(state.waiting) and not self._left_pages
         has_unsent = bool(sheet or self._to_compare or self._follow_pages or waits or self._outdated()) and not self._is_held
         self._sending.expect(has_unsent, touched)
-        self._uploads.want([each for each in uploads if each.file_id not in unseen])
+        returning = pieces_coming_back(state) if unseen else ()
+        self._uploads.want([
+            each for each in uploads if each.file_id not in unseen
+            and (each.is_registered or each.folder_id or each.place.piece_id not in returning)
+        ])
         self._trash.want(tasks)
         self._renames.want([] if self._is_held else rename_tasks(state, self._base, self._names))
 

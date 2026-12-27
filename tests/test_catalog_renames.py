@@ -1077,6 +1077,20 @@ class TestInTheBin(RenamesTestCase):
         self.finish()
         self.assert_in_place()
 
+    def test_a_second_edition_added_just_before_the_piece_was_deleted_and_taken_back(self):
+        """新的版本還沒有資料夾、曲名也改了，還沒做就刪掉整首：拿回來之後，原本的資料夾先拿回來，兩個版本才在同一個曲目資料夾裡"""
+        self.edit(self.core, SHEET_PIECES, self.piece, title="四季")
+        self.core._change(lambda edits: add_places(edits, self.piece))
+        for row in self.rows(SHEET_PARTS):
+            if not row["md5"] and row["edition_id"] in {each["id"] for each in self.rows(SHEET_EDITIONS) if each["piece_id"] == self.piece}:
+                self.replace_score(self.core, row["id"], os.path.join(self.folder(row["id"], "a.pdf"), "a.pdf"))
+        self.core.remove_piece(self.piece)
+        self.finish()
+        self.core.take_back(next(entry for entry in self.core.thrown if entry.piece_id == self.piece).mark)
+        self.finish()
+        self.assertEqual({tuple(path.split("/")[:2]) for path in self.names()}, {("樂譜", "四季")})
+        self.assert_in_place()
+
     def test_taken_out_on_drive_and_opened_again(self):
         folder = next(row["drive_folder_id"] for row in self.rows(SHEET_EDITIONS) if row["piece_id"] == self.piece)
         self.google.drive.trash(folder)
