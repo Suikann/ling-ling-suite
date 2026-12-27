@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_errors import CatalogErrorKind, as_catalog_error
+from core.catalog_scores import ScorePlace
 from core.catalog_state import CatalogState
 from core.catalog_steps import Spot
 from core.catalog_take_back import OldScore, ThrownEntry, brought_back, thrown_entries
@@ -140,6 +141,10 @@ class ScoreActions:
             lambda edits: remove_movement(edits, movement_id),
             lambda _done: Spot(piece_id=self._state.rows[SHEET_MOVEMENTS][movement_id]["piece_id"], movement_id=movement_id),
         )
+
+    def take_relinked(self: "CatalogCore") -> Tuple[ScorePlace, ...]:
+        """換了譜、原本登記的檔不能動，所以另外傳了一個、連結換了的（ScoreUploads.take_relinked）；拿過就不再給"""
+        return self._uploads.take_relinked() if self._uploads is not None else ()
 
     # --- 找回 ---
 

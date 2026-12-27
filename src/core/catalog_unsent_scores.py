@@ -14,6 +14,7 @@
         upload.file_id, upload.name, upload.folder_id
     state = with_uploaded(state, upload, file)
 """
+from collections import Counter
 from dataclasses import dataclass, replace
 from enum import Enum, auto
 from typing import AbstractSet, Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
@@ -50,6 +51,7 @@ class ScoreUpload:
         is_registered: 換的是已經登記在分譜的檔，不是新的
         replaces: Drive 上原本該是哪個內容：上次同步時的，與這台電腦放過的；都不是時不是這台電腦放的
         is_known: 試算表上這個分譜登記的就是這個檔
+        is_shared: 別的分譜也登記這個檔（舊的泠靈、或人貼的連結）：換內容會連那一份一起換掉
     """
     file_id: str
     md5: str
@@ -62,6 +64,7 @@ class ScoreUpload:
     is_registered: bool = False
     replaces: Tuple[str, ...] = ()
     is_known: bool = False
+    is_shared: bool = False
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -92,7 +95,7 @@ def putting(upload: ScoreUpload, file: Optional[DriveFile]) -> Putting:
     if file.md5 == upload.md5:
         return Putting.DONE
     if file.md5 in upload.replaces:
-        return Putting.REPLACE
+        return Putting.NEW_FILE if upload.is_shared else Putting.REPLACE
     # 試算表上沒有這個分譜時不會有人選：不知道是誰的就不動它
     return Putting.CHANGED if upload.is_known else Putting.NEW_FILE
 
@@ -307,6 +310,7 @@ def wanted_uploads(state: CatalogState, base: Optional[Rows]) -> List[ScoreUploa
     parts = state.rows[SHEET_PARTS]
     wanted = [part_id for part_id in state.uploads if part_id not in unsettled and parts.get(part_id, {}).get("md5")]
     names = drive_names(state, wanted)
+    owners = Counter(part["drive_file_id"] for part in parts.values()) if wanted else Counter()
     found = []
     for part_id in sorted(wanted, key=lambda part_id: names[part_id]):
         part = state.rows[SHEET_PARTS][part_id]
@@ -320,6 +324,7 @@ def wanted_uploads(state: CatalogState, base: Optional[Rows]) -> List[ScoreUploa
             part["drive_file_id"] or state.uploads[part_id], part["md5"], names[part_id], part["edition_id"],
             edition["drive_folder_id"], movement_id, subfolder.folder_id if subfolder is not None else "", score_place(state.rows, part_id), is_registered,
             (*((there["md5"],) if is_known else ()), *state.known_on_drive.get(part_id, ())), is_known,
+            is_registered and owners[part["drive_file_id"]] > 1,
         ))
     return found
 
@@ -379,17 +384,19 @@ def with_attempt(state: CatalogState, upload: ScoreUpload) -> CatalogState:
 
 
 def with_uploaded(state: CatalogState, upload: ScoreUpload, file: DriveFile) -> CatalogState:
-    """一份的內容到了 Drive：登記在分譜上；傳的時候人又換了內容的，之後再以同一個檔傳一次。那個檔已經跟著譜給了別的聲部的不動
+    """一份的內容到了 Drive：登記在分譜上；傳的時候人又換了內容的，之後再以同一個檔傳一次。那個檔已經跟著譜給了別的聲部的不登記，另外傳
+    一個
 
     人在 Drive 上替它取的名稱不登記，寫泠靈取的那一個：登記了就會當成泠靈取的，之後改掉它。
     """
     part_id = upload.place.part_id
-    part = state.rows[SHEET_PARTS].get(part_id)
-    if part is None or any(
-        row["drive_file_id"] == file.id for other, row in state.rows[SHEET_PARTS].items() if other != part_id
-    ):
+    part, uploads = state.rows[SHEET_PARTS].get(part_id), dict(state.uploads)
+    if part is None:
         return state
-    uploads = dict(state.uploads)
+    if part["drive_file_id"] != file.id and any(row["drive_file_id"] == file.id for row in state.rows[SHEET_PARTS].values()):
+        if uploads.get(part_id) == file.id:
+            uploads[part_id] = ""
+        return replace(state, uploads=uploads)
     if not part["md5"]:  # 傳的時候譜拿掉了：不登記，只記得是哪個檔
         known = dict.fromkeys((*state.known_on_drive.get(part_id, ()), upload.md5))
         return replace(state, uploads={**uploads, part_id: file.id}, known_on_drive={**state.known_on_drive, part_id: list(known)})

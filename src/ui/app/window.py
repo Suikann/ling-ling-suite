@@ -14,7 +14,7 @@
 from enum import Enum
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
-from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSize, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QMainWindow, QStackedWidget, QWidget
 from core.constants import (
@@ -135,6 +135,7 @@ class AppWindow(QMainWindow):
             lambda place, paths: self._catalog.spot_at(place, paths),
         )
         self._toast, self._told_at = Toast(self), 0
+        self._toast.gone.connect(self._tell_relinked, Qt.QueuedConnection)  # 收起來的當下可能正要說下一句
         for keys, travel in (("Ctrl+Z", self.undo), ("Ctrl+Shift+Z", self.redo), ("Ctrl+Y", self.redo)):
             QShortcut(QKeySequence(keys), self, partial(self._press_keys, travel))
         self._outline = FocusOutline(self)
@@ -320,6 +321,7 @@ class AppWindow(QMainWindow):
         ) if expired else None)
         self._show_waiting()
         self._show_elsewhere()
+        self._tell_relinked()
         self._elsewhere.refresh()
         self._tell_sent_again()
         self._leaving.refresh()
@@ -377,6 +379,17 @@ class AppWindow(QMainWindow):
         self.go(Place.CATALOG)
         self._catalog.open_piece(piece_id, movement_id, edition_id)
         self._catalog.open_info(field)
+
+    def _tell_relinked(self):
+        """換了譜，登記的檔不能動、另外傳了一個的：連結換了，說一聲。下方正說著別的時等它說完，免得蓋掉「復原」"""
+        if self._toast.isVisible():
+            return
+        places = self._catalogs.core.take_relinked()
+        if len(places) == 1:
+            title, voice = places[0].title, places[0].voice or phrase("library.combined" if places[0].is_combined else "library.score")
+            self.say(phrase("score.relinked", title=title, name=voice))
+        elif places:
+            self.say(phrase("score.relinked.several", count=len(places)))
 
     def _open_elsewhere(self):
         """到「別處改的」"""

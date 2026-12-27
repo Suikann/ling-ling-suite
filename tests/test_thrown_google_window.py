@@ -14,6 +14,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit
 
+from core.catalog_constants import SHEET_PARTS
 from core.catalog_errors import CatalogErrorKind
 from ui.app.score_view import ScoreView
 from ui.app.window import Place
@@ -215,6 +216,30 @@ class TestLateOldScore(ThrownGoogleTestCase):
         self.ask_for()
         self.arrive()
         self.assertEqual(self.said(), "連不上 Google，這份譜不在這台電腦上")
+
+
+class TestTheirOwnFile(ThrownGoogleTestCase):
+    """登記的檔被人搬到自己的資料夾"""
+
+    def test_replacing_it_says_the_link_changed(self):
+        part_id = self.part_id(self.voice)
+        file_id = self.core._state.rows[SHEET_PARTS][part_id]["drive_file_id"]
+        self.google.drive.move(file_id, self.google.drive.add_folder("我的譜"))
+        self.look_at(self.voice)
+        self.picker.chosen_score = self.new_score("now")
+        self.open_menu("換成別的譜")
+        self.pick_from_menu("選另一個檔案…")
+        self.close_menus()
+        self.wait_for(self.window._catalog.can_import, "放好譜")
+        self.jobs.advance(30)
+        self.finish_jobs()
+        self.assertEqual(self.said(), f"換了「{self.voice}」的譜", "「復原」還按得到")
+        self.window._toast.hide()
+        QTest.qWait(30)
+        self.assertEqual(self.said(), f"「望春風」的{self.voice}另外傳了一份，連結換了")
+        self.window._toast.hide()
+        QTest.qWait(30)
+        self.assertEqual(self.said(), "")
 
 
 class TestLateTakingBack(ThrownGoogleTestCase):

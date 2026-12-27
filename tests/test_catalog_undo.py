@@ -165,7 +165,7 @@ class TestEveryChange(EveryChange, CoreTestCase):
             "score_path", "subscribe", "subscribe_status", "start", "look", "look_if_due", "watch", "send_now", "fetch_first", "stop",
             "call_it", "read_scores", "undo", "redo", "one_step", "retype", "mark_seen",
             "choose",  # 要別台先改過才有得選，復原與重做在 tests/test_catalog_core_elsewhere.py
-            "old_scores", "bring_scores", "pages_of",
+            "old_scores", "bring_scores", "pages_of", "thrown_entry", "take_relinked", "now",
         }
         methods = {name for name, _method in inspect.getmembers(CatalogCore, callable) if not name.startswith("_")}
         self.assertEqual(methods - untouching, {name.split()[0] for name in CHANGES})

@@ -8,7 +8,7 @@
 from dataclasses import dataclass
 from itertools import zip_longest
 from typing import Any, Callable, Dict, Optional, Set, Tuple
-from PySide6.QtCore import QEvent, QTimer, Qt
+from PySide6.QtCore import QEvent, QTimer, Qt, Signal
 from PySide6.QtWidgets import QFrame, QWidget
 from core.locale import phrase
 from ui.app import look
@@ -115,6 +115,8 @@ class NoticeBar(QWidget):
 class Toast(QFrame):
     """下方的一句話；做的事改得回來時附「復原」，剛復原的附「重做」"""
 
+    gone = Signal()  # 收起來了，可以說下一句
+
     def __init__(self, parent: QWidget):
         """
         Args:
@@ -164,6 +166,12 @@ class Toast(QFrame):
         if event.type() == QEvent.LayoutRequest:
             self.center()
         return handled
+
+    def hideEvent(self, event):
+        """收起來了"""
+        super().hideEvent(event)
+        if not event.spontaneous():
+            self.gone.emit()
 
     def center(self):
         """放到視窗下方正中間；視窗換大小之後由主視窗呼叫"""

@@ -854,6 +854,10 @@ class FakeDrive:
         """檔案上次是在什麼時候改的（RFC 3339）"""
         self._items[file_id].modified = modified
 
+    def move(self, file_id: str, folder_id: str) -> None:
+        """有人把檔案搬到另一個資料夾"""
+        self._items[file_id].parents = [folder_id]
+
     def is_trashed(self, file_id: str) -> bool:
         """檔案是否在垃圾桶裡"""
         return self._items[file_id].trashed

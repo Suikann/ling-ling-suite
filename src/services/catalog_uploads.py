@@ -4,7 +4,7 @@
 
 每一份先跟 Drive 要好檔案 ID、記在這台電腦，才開始傳：回應沒收到、關掉或當掉之後，以同一個 ID 再傳一次，Drive 會說已經有了，不會多出
 一份。登記過的檔換內容是同一個檔的新版本，連結不變；換之前先看 Drive 上是不是還是原本的，別處也換過的不蓋掉。檔或資料夾在垃圾桶裡的先拿
-回來，拿不回來的另外傳一個。
+回來，拿不回來的另外傳一個。人自己的檔（services/library_files.py）與別的分譜也登記的檔不換內容，也是另外傳一個，連結會變。
 
 這台電腦上的檔壞了（跟記著的內容不同、讀不到）再傳也沒有用，直接列出來；其他沒做成的由 services/score_queue.py 再試。要記下什麼
 在 core/catalog_unsent_scores.py，經 UploadKeeper 的 change 一次寫下。只有 services/catalog_core.py 使用。
@@ -23,6 +23,7 @@ from core.catalog_drive_names import piece_names
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
 from core.catalog_renames import folder_names, ours, with_names_tried, with_new_folders
+from core.catalog_scores import ScorePlace
 from core.catalog_status import LackingScore, Why
 from core.catalog_unsent_scores import (
     Putting, ScoreUpload, folder_keys, putting, with_attempt, with_folder, with_ids, with_uploaded, without_file, without_folder,
@@ -33,6 +34,7 @@ from services.catalog_folder_service import EditionFolderIds
 from services.catalog_service import CatalogService
 from services.google_link import GoogleLink, Turn
 from services.jobs import Lane
+from services.library_files import LibraryFiles, edition_folders
 from services.local_catalog import LocalCatalog
 from services.movement_folders import UploadKeeper, placed_folder, tell_apart
 from services.score_queue import Refused, ScoreQueue
@@ -67,8 +69,11 @@ class ScoreUploads:
         self._wanted: Sequence[ScoreUpload] = ()
         self._queue = ScoreQueue(link, phrase("catalog.action.upload"), _WHY, self._ready, self._upload, changed)
         self._is_preparing = False
-        self._scores = ""                # 「樂譜」，這一輪看過了才有
-        self._folders: Set[str] = set()  # 這一輪看過、放得進去的資料夾：版本的，與樂章的子資料夾
+        self._scores = ""                    # 「樂譜」，這一輪看過了才有
+        self._folders: Set[str] = set()      # 這一輪看過、放得進去的資料夾：版本的，與樂章的子資料夾
+        self._library = LibraryFiles()
+        self._leaving: Set[str] = set()      # 登記的檔不能動、正要另外傳一個的分譜
+        self._relinked: List[ScorePlace] = []  # 另外傳好了、連結換了的，還沒跟人說
 
     @property
     def not_sent(self) -> Tuple[LackingScore, ...]:
@@ -83,6 +88,12 @@ class ScoreUploads:
         """正在傳的是哪幾個 Drive 檔"""
         return {each.file_id for each in self._queue.running}
 
+    def take_relinked(self) -> Tuple[ScorePlace, ...]:
+        """換了譜、原本登記的檔不能動（人自己的，或別的分譜也在用），所以另外傳了一個的：連結換了，跟人說一聲；拿過就不再給"""
+        with self._lock:
+            found, self._relinked = tuple(self._relinked), []
+        return found
+
     # --- 開始、接著做（services/google_link.py 的 Member）---
 
     def begin(self) -> None:
@@ -90,6 +101,7 @@ class ScoreUploads:
         self._queue.begin()
         self._is_preparing, self._scores = False, ""
         self._folders = set()
+        self._library = LibraryFiles()
 
     def resume(self) -> None:
         """停下來的可以再試了；沒傳的還在 _wanted 裡，不必做什麼"""
@@ -244,6 +256,10 @@ class ScoreUploads:
             raise Refused(Why.NO_FOLDER) from error
         if file is not None:
             self._keeper.change(partial(with_uploaded, upload=upload, file=file), turn)
+            with self._lock:
+                if turn.is_current and upload.place.part_id in self._leaving:
+                    self._leaving.discard(upload.place.part_id)
+                    self._relinked.append(upload.place)
         turn.worked()
 
     def _put(self, turn: Turn, upload: ScoreUpload, folder_id: str) -> Optional[DriveFile]:
@@ -278,12 +294,17 @@ class ScoreUploads:
         return content
 
     def _replace(self, turn: Turn, service: CatalogService, upload: ScoreUpload) -> Optional[DriveFile]:
-        """換掉登記過的檔的內容；怎麼放由 core/catalog_unsent_scores.py 的 putting 決定"""
+        """換掉登記過的檔的內容；怎麼放由 core/catalog_unsent_scores.py 的 putting 決定，人自己的檔不動、另外傳一個"""
         file = service.drive_file(upload.file_id)
         way = putting(upload, file)
+        if way in (Putting.TAKE_OUT, Putting.REPLACE) and not self._is_ours(service, file):
+            way = Putting.NEW_FILE
         if way is Putting.TAKE_OUT:
             file = service.revive(upload.file_id)
             way = putting(upload, file)
+        if way is Putting.NEW_FILE and file is not None:
+            with self._lock:
+                self._leaving.add(upload.place.part_id)
         if way is Putting.CHANGED:
             raise Refused(Why.CHANGED)
         if way is Putting.NEW_FILE:
@@ -295,17 +316,29 @@ class ScoreUploads:
         self._keeper.change(partial(with_attempt, upload=upload), turn)
         return service.update_file(file, content, file.name, next(iter(file.parents), ""))
 
-    def _add(self, turn: Turn, service: CatalogService, upload: ScoreUpload, folder_id: str) -> DriveFile:
-        """傳一個新的檔；同一個 ID 上次已經傳了的，放對地方、換成現在的內容"""
+    def _is_ours(self, service: CatalogService, file: DriveFile) -> bool:
+        """這個檔在譜庫裡；不在的是人自己的，不拿出垃圾桶、不改內容、不搬"""
+        return self._library.holds(service, file, edition_folders(self._keeper.state.rows))
+
+    def _add(self, turn: Turn, service: CatalogService, upload: ScoreUpload, folder_id: str) -> Optional[DriveFile]:
+        """傳一個新的檔；同一個 ID 上次已經傳了的，放對地方、換成現在的內容。那是刪掉的譜原本登記的、人自己的檔時不動它：內容一樣就登記
+        回去，不一樣的回傳 None，之後另外傳一個"""
         try:
             content = self._content(service, upload)
         except Refused:
-            file = service.revive(upload.file_id)  # 刪掉又放回來的，內容不在這台電腦上，可是檔還在 Drive
+            file = service.drive_file(upload.file_id)  # 刪掉又放回來的，內容不在這台電腦上，可是檔還在 Drive
+            if file is not None and file.trashed:
+                file = service.revive(upload.file_id) if self._is_ours(service, file) else None
             if file is None or file.md5 != upload.md5:
                 raise
             return file
         try:
             file = service.upload_file(upload.file_id, upload.name, folder_id, content)
+            if (file.trashed or folder_id not in file.parents) and not self._is_ours(service, file):
+                if not file.trashed and file.md5 == upload.md5:
+                    return file
+                self._keeper.change(partial(without_file, upload=upload), turn)
+                return None
             if file.trashed:  # 它或資料夾被丟掉了，拿得回來就好；不行就換一個檔、重看資料夾
                 file = service.revive(upload.file_id)
             if file is None:

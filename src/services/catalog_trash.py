@@ -5,7 +5,7 @@
 要丟哪些、要拿回來哪些由 core/catalog_drive_bin.py 說，這裡一個一個做。別的瀏覽器、別台電腦也會動垃圾桶，所以動之前先看它現在
 怎樣：要丟的已經不在了就算丟好；要拿回來的已經清掉時，這台電腦有內容就另外傳一個，沒有的那個聲部就是缺譜。
 
-版本的資料夾等裡面的譜都丟了、是空的才丟；人自己放了別的東西就留著。只由譜庫核心使用，跟傳譜同一條線（Lane.SCORES）。
+版本的資料夾等裡面的譜都丟了、是空的才丟；人自己放了別的東西就留著。人自己的檔與資料夾（services/library_files.py）不丟，也不從垃圾桶拿出來。只由譜庫核心使用，跟傳譜同一條線（Lane.SCORES）。
 
 使用範例：
     trash = DriveTrash(store, link, keeper, jobs.now, busy, changed)
@@ -18,7 +18,7 @@ from functools import partial
 from typing import Callable, List, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_PARTS
-from core.catalog_drive_bin import BinTask, with_lost_file, with_seen, with_thrown_away
+from core.catalog_drive_bin import FOLDER, BinTask, with_lost_file, with_seen, with_thrown_away
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
 from core.catalog_status import LackingScore, Why
@@ -26,6 +26,7 @@ from core.locale import phrase
 from services.catalog_service import CatalogService
 from services.movement_folders import UploadKeeper
 from services.google_link import GoogleLink, Turn
+from services.library_files import LibraryFiles, edition_folders
 from services.local_catalog import LocalCatalog
 from services.score_queue import ScoreQueue
 
@@ -62,6 +63,7 @@ class DriveTrash:
         self._store, self._link, self._keeper, self._now, self._busy = store, link, keeper, now, busy
         self._lock = link.lock
         self._wanted: Sequence[_Look] = ()
+        self._library = LibraryFiles()
         self._queue = ScoreQueue(link, phrase("catalog.action.trash"), _WHY, self._ready, self._do, changed)
 
     @property
@@ -78,6 +80,7 @@ class DriveTrash:
     def begin(self) -> None:
         """新的一輪：沒做成的再試；拿著 lock 時呼叫"""
         self._queue.begin()
+        self._library = LibraryFiles()
 
     def resume(self) -> None:
         """停下來的可以再試了；沒做的還在 _wanted 裡，不必做什麼"""
@@ -109,11 +112,12 @@ class DriveTrash:
         turn.worked()
 
     def _throw_away(self, service: CatalogService, task: BinTask) -> Callable:
-        """丟進垃圾桶；已經不在的、不是這個帳號的都算丟好，不會一直試"""
+        """丟進垃圾桶；已經不在的、人自己的、不是這個帳號的都算丟好，不會一直試"""
         done = partial(with_thrown_away, task=task, at=self._now().isoformat(timespec="seconds"))
         try:
             file = service.drive_file(task.file_id)
-            if file is not None and not file.trashed and not (task.is_folder and service.has_contents(task.file_id)):
+            is_there = file is not None and not file.trashed
+            if is_there and self._is_ours(service, file) and not (task.is_folder and service.has_contents(task.file_id)):
                 service.trash_file(task.file_id)
         except CatalogError as error:
             if error.kind not in (CatalogErrorKind.NOT_FOUND, CatalogErrorKind.NO_PERMISSION):
@@ -122,13 +126,26 @@ class DriveTrash:
 
     def _bring_back(self, service: CatalogService, task: BinTask) -> Callable:
         """在垃圾桶裡的拿回來；拿不回來的另外傳一個，內容不在這台電腦上時先試著抄下來"""
-        file = service.revive(task.file_id)
+        try:
+            file = service.drive_file(task.file_id)
+        except CatalogError as error:
+            if error.kind is not CatalogErrorKind.NO_PERMISSION:
+                raise
+            file = None
+        if file is not None and file.trashed:
+            file = service.revive(task.file_id) if self._is_ours(service, file) else None
         if file is not None:
             return partial(with_seen, task=task)
         md5 = next(
             (part["md5"] for part in self._keeper.state.rows[SHEET_PARTS].values() if part["drive_file_id"] == task.key), "",
         )
         return partial(with_lost_file, task=task, is_here=bool(md5) and self._has(service, task.file_id, md5))
+
+    def _is_ours(self, service: CatalogService, file: DriveFile) -> bool:
+        """在譜庫裡；剛從譜庫刪掉的版本，它的資料夾也算"""
+        state = self._keeper.state
+        just_removed = {key[len(FOLDER):] for key in state.drive_bin if key.startswith(FOLDER)}
+        return self._library.holds(service, file, edition_folders(state.rows) | just_removed)
 
     def _has(self, service: CatalogService, file_id: str, md5: str) -> bool:
         """這台電腦上有這份內容，或現在抄得下來"""
