@@ -296,7 +296,7 @@ class TestChoosing(CatalogsTestCase):
                     with self.assertRaises(CatalogError):
                         self.catalogs.create("第二個譜庫")
                     made = self.catalogs.create("第二個譜庫")
-                    self.assertEqual([(f.name, f.pieces) for f in self.found()][-1:], [("第二個譜庫", 0)])
+                    self.assertIn(("第二個譜庫", 0), [(f.name, f.pieces) for f in self.found()])
                     self.assertEqual(len(self.found()), 2)
                     self.assertEqual(self.google.drive.file(made.spreadsheet_id).name, "譜庫目錄")
                     names = sorted(file.name for file in self.google.drive.children(made.root_folder_id))

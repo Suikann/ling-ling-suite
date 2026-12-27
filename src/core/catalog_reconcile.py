@@ -1,23 +1,25 @@
 # -*- coding: utf-8 -*-
 """
-讀到 Google 上的內容之後，跟這台電腦的合在一起的唯一一處：認出自己上次送的、併掉兩台都加了的作曲家、三方比對，說出收進了什麼
+讀到 Google 上的內容之後，跟這台電腦的合在一起的唯一一處：認出自己上次送的、併掉兩台都加了的作曲家、三方比對
 
-讀進整份與送出之前都走這裡，所以「能不能合」的判斷（例如整張工作表被刪掉、又補了空白的）也放在這裡：看過 base 與 remote 之後、
-比對之前。
+讀進整份與送出之前都走這裡，所以「能不能合」的判斷也在這裡：整張工作表被刪掉、又補了空白的（core/catalog_lost.py）整份都不合併，
+先問人。
 
 使用範例：
-    found = reconciled(state.rows, state.sent, base, remote)
+    found = reconciled(state.rows, state.sent, base, remote, state.conflicts, Tabs(state.tabs, batch.sheet_ids))
     found.both.rows, found.both.base, found.both.conflicts
-    taken_in(state.rows, found.both.rows)     # 收進了什麼，原本是什麼
+    found.is_held                             # 沒有合併，要先問人
 """
-from dataclasses import dataclass
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from dataclasses import dataclass, replace
+from typing import Dict, Mapping, NamedTuple, Sequence
 
-from core.catalog_constants import FILLED_COLUMNS, SHEET_COMPOSERS, SHEET_PIECES, STAMPS
+from core.catalog_conflicts import Conflict, asked_again
+from core.catalog_constants import SHEET_COMPOSERS, SHEET_PIECES, STAMPS
 from core.catalog_display import composer_named
+from core.catalog_lost import wiped_sheets, with_put_back
 from core.catalog_merge import Merged, merged
 from core.catalog_models import Composer
-from core.catalog_rows import Row, Rows
+from core.catalog_rows import Rows
 from core.catalog_unsent import acknowledged
 
 
@@ -29,21 +31,23 @@ class Reconciled:
         both: 合好的內容、下次的 base 與要人選的
         rows: 比對的時候這台電腦的：併掉重複的作曲家之後；送的時候人又改了什麼，以它來比
         base: 比對的時候的 base：上次送出去的已經算進去
+        is_held: 有工作表整張換過或少掉很多列，沒有合併：both 是原本的，連同要人選的
     """
     both: Merged
     rows: Rows
     base: Rows
+    is_held: bool = False
 
 
-class TakenIn(NamedTuple):
-    """收進來的一列：這台電腦原本的與現在的；沒有那一列時為 None"""
-    sheet: str
-    row_id: str
-    before: Optional[Row]
-    after: Optional[Row]
+class Tabs(NamedTuple):
+    """每張工作表的 ID，上次的與現在的；不知道的不在裡面"""
+    before: Mapping[str, str] = {}
+    now: Mapping[str, str] = {}
 
 
-def reconciled(rows: Rows, sent: Rows, base: Rows, remote: Rows) -> Reconciled:
+def reconciled(
+    rows: Rows, sent: Rows, base: Rows, remote: Rows, conflicts: Sequence[Conflict] = (), tabs: Tabs = Tabs(),
+) -> Reconciled:
     """把 Google 上的跟這台電腦的合起來
 
     Args:
@@ -51,29 +55,19 @@ def reconciled(rows: Rows, sent: Rows, base: Rows, remote: Rows) -> Reconciled:
         sent: 上次送出去、不知道有沒有寫進去的（CatalogState.sent）
         base: 上次同步時的樣子
         remote: 剛讀到的 Google 上的內容
+        conflicts: 記著要人選的；選過又復原的這次比不出來，照樣留著
+        tabs: 每張工作表的 ID
     """
     base = acknowledged(base, sent, remote)
+    wiped = wiped_sheets(base, rows, remote, *tabs)
+    if wiped:
+        kept = tuple(conflict for conflict in conflicts if not conflict.is_wiped)
+        return Reconciled(Merged(rows, base, (*wiped, *kept)), rows, base, is_held=True)
+    base = with_put_back(base, rows, remote, *tabs, conflicts)
     rows = with_shared_composers(base, rows, remote)
-    both = merged(base, rows, remote)
-    return Reconciled(_with_used_composers(both, base, rows, remote), rows, base)
-
-
-def taken_in(before: Rows, after: Rows) -> Tuple[TakenIn, ...]:
-    """合好之後，這台電腦上跟原本不同的每一列；只有泠靈填的欄不同的不算
-
-    Args:
-        before: 這台電腦原本的
-        after: 合好的
-    """
-    found: List[TakenIn] = []
-    for sheet, now in after.items():
-        for row_id in dict.fromkeys((*before[sheet], *now)):
-            old, row = before[sheet].get(row_id), now.get(row_id)
-            if old is row or old == row:
-                continue
-            if old is None or row is None or any(old[key] != row[key] for key in row if key not in FILLED_COLUMNS[sheet]):
-                found.append(TakenIn(sheet, row_id, old, row))
-    return tuple(found)
+    both = _with_used_composers(merged(base, rows, remote), base, rows, remote)
+    again = asked_again(conflicts, rows, both.rows, both.conflicts)
+    return Reconciled(replace(both, conflicts=(*both.conflicts, *again)) if again else both, rows, base)
 
 
 def with_shared_composers(base: Rows, local: Rows, remote: Rows) -> Rows:

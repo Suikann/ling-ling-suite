@@ -4,6 +4,7 @@
 
     - 各做各的：兩台不改同一處。做過的一件都不能不見，刪掉的不能回來，最後兩台跟 Google 一模一樣
     - 一直插隊：同「各做各的」，而且每一台寫進試算表之前，常常剛好有另一台改了東西、整個送完。頁上的列號已經不是讀到時的了
+    - 有人在試算表上改：加列、刪列、打看不懂的值、刪掉整張工作表；要選的隨便選，收進來的隨便改回去。沒有人改掉過的值不能不見
     - 改到同一處：沒有看過別台的就改掉的，兩邊的都要說得出來；跟 Google 不同的就是要人選的那幾處，沒有上面的列不能留在譜庫
 
 每一輪的先後由編號決定，失敗的那一輪以同一個編號重來。平常只跑 ROUNDS 輪；改了送出、上傳或合併的規則之後在本機多跑一些：
@@ -20,13 +21,16 @@ import traceback
 import unittest
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
+from types import MappingProxyType
 from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.catalog_conflicts import undecided, undecided_rows
-from core.catalog_constants import NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, STAMPS
+from core.catalog_conflicts import Conflict, undecided, undecided_rows
+from core.catalog_constants import (
+    NUMBERED_SHEETS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, STAMPS,
+)
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_rows import Rows
 from core.catalog_status import StatusKind
@@ -162,6 +166,41 @@ class Computer:
         self._case.jobs.advance(QUIET_SECONDS)
         self.undo(step)
 
+    def choose(self, _step: int) -> None:
+        """要人選的選一處：兩邊改到同一格的、在試算表上刪掉一列的、整張換過的；不要的那一邊人看過了"""
+        asked = [
+            (each, number) for each in self.core.elsewhere.to_choose for number, option in enumerate(each.options) if not option.fields
+        ]
+        if not asked:
+            return
+        item, number = self._chance.choice(asked)
+        self._do(lambda: self.core.choose(item, number), is_new=False)
+        if isinstance(item.source, Conflict):
+            if number == 0:
+                self._case.live.reject(item.source)
+            elif item.source.is_wiped:
+                self._case.live.forget_rows(item.source.row_ids)
+        elif item.is_between:
+            self._case.live.forget(self._case.piece_of_row(item.source.spot.row_id))
+
+    def put_back(self, _step: int) -> None:
+        """收進來的改回去一項"""
+        taken = [*self.core.elsewhere.on_sheet, *self.core.elsewhere.on_computer]
+        if taken:
+            self._do(lambda: self.core.put_back(self._chance.choice(taken)), is_new=False)
+
+    def retype(self, step: int) -> None:
+        """看不懂的重打一格：這次看得懂，或還是看不懂"""
+        unread = [each for each in self.core.elsewhere.unread if each.source and each.source.typed in self._case.nonsense.values()]
+        if unread:
+            item, text = self._chance.choice(unread), self._chance.choice((f"{step % 50 + 1}:30", f"看不懂{step}"))
+            self._case.retyped(item, text)
+            self.core.retype(item, text)
+
+    def seen(self, _step: int) -> None:
+        """看過了"""
+        self.core.mark_seen()
+
     def reopen(self, _step: int) -> None:
         """關掉再開"""
         self.core.stop()
@@ -223,6 +262,7 @@ class Computer:
             if before[sheet].get(row_id) != after[sheet].get(row_id)
         ]
         self._case.live.note(changes, is_new=is_new)
+        self._case.note_what_goes_along(changes)
         for change in changes:
             row = change.sheet, change.row_id
             if change.after is None:
@@ -268,6 +308,22 @@ class Live:
                     cell.add(new)
 
 
+    def reject(self, conflict: Conflict) -> None:
+        """人看過 Google 上的，選了不要"""
+        for sheet, row_id in conflict.places:
+            theirs = conflict.their_row((sheet, row_id)) or {}
+            for key in conflict.keys or theirs:
+                self.values.get((sheet, row_id, key), set()).discard(theirs.get(key))
+
+    def forget_rows(self, row_ids: Sequence[str]) -> None:
+        """人選了這幾列都不要，還打在頁上的也是"""
+        self.values = {cell: values for cell, values in self.values.items() if cell[1] not in row_ids}
+
+    def forget(self, piece_id: str) -> None:
+        """在試算表上幾個不同的值裡，人選了一個"""
+        self.values.pop((SHEET_PIECES, piece_id, "difficulty_level"), None)
+
+
 class Round(GoogleCoreTestCase):
     """一輪：兩台電腦同一個譜庫"""
 
@@ -287,6 +343,12 @@ class Round(GoogleCoreTestCase):
             sheets.write_cells = write_after_the_other
             return self.connect(sheets)
         return self.opened(name, files, Remote(connect, self.jobs))
+
+    def setUp(self):
+        super().setUp()
+        self.nonsense: Dict[str, str] = {}  # 頁上哪一列 → 人打在時長那一格、看不懂的
+        self.has_wiped = False
+        self.said: Set[str] = set()         # 打在已經刪掉的那一筆上，泠靈說過沒有收的
 
     def go(self, seed: int, steps: int = STEPS) -> None:
         """亂做 steps 步，每一步之後都核對，再等到都送完
@@ -341,14 +403,64 @@ class Round(GoogleCoreTestCase):
             found = {rows[sheet][row_id][key] for rows in everywhere if row_id in rows[sheet]}
             self.assertLessEqual(values, found, f"無聲不見了 {sheet} {row_id} {key}")
 
-    def do(self, steps: int) -> None:
-        """亂做 steps 步，每一步之後都核對，最後等兩分鐘"""
-        around = {"step": 3, "wait": 3, "lose_request": 2, "type": 1, "cut_in": 1}
+    def go_on_the_sheet(self, seed: int, steps: int = STEPS) -> None:
+        """有人一直在試算表上改、加列、刪列、打看不懂的值，也刪掉過整張工作表；兩台都會改到同一處，要選的隨便選、收進來的隨便改回去。
+
+        沒有人選過、改掉過的值不能不見，刪掉列不等於從譜庫刪除，看不懂的留在原處；都選完之後兩台跟 Google 一模一樣。
+
+        Args:
+            seed: 第幾輪
+            steps: 做幾步
+        """
+        self.chance, self.live = random.Random(seed), Live()
+        self.computers = [Computer(self, name, ("notes", "genre"), lambda _number: True, shares=True) for name in ("甲", "乙")]
+        self.do(steps, {
+            "step": 4, "wait": 4, "lose_request": 1, "type_on_page": 4, "type_nonsense": 1, "add_row": 1, "remove_row": 1, "wipe": 0.3,
+            "cut_in": 1,
+        }, {"choose": 4, "put_back": 2, "retype": 1, "seen": 1, "look": 3})
+        self.settle()
+        for each in self.computers:
+            self.check_the_same(each)
+        for (sheet, row_id, key), values in self.live.values.items():
+            row = self.computers[0].rows[sheet].get(row_id)
+            self.assertLessEqual(values - self.said, {row[key]} if row else set(), f"無聲不見了 {sheet} {row_id} {key}")
+        page = {row[1]: row for row in self.sheets.rows(SHEET_OVERVIEW)[1:] if len(row) > 1}
+        for row_id, text in self.nonsense.items():
+            if row_id in page and text not in self.said:
+                self.assertIn(text, page[row_id], "看不懂的不在原處了")
+
+    def hear(self) -> None:
+        """記下泠靈說過「打了這個，那一筆已經刪掉了」的"""
+        self.said |= {each.typed for one in self.computers for each in one.core.elsewhere.unread if each.source is None}
+
+    def settle(self) -> None:
+        """都讀過、要選的都選完、都送完"""
+        for _round in range(30):
+            self.sync()
+            asking = [each for each in self.computers if each.core.elsewhere.to_choose]
+            if not asking:
+                self.sync()  # 等另一台選好才合得起來的，那時才送
+                asking = [each for each in self.computers if each.core.elsewhere.to_choose]
+            if not asking:
+                return
+            asking[0].choose(0)
+        self.fail(f"選不完 {[each.core.elsewhere.to_choose for each in self.computers]}")
+
+    def do(self, steps: int, around: Mapping[str, float] = MappingProxyType({}), more: Mapping[str, float] = MappingProxyType({})) -> None:
+        """亂做 steps 步，每一步之後都核對，最後等兩分鐘
+
+        Args:
+            steps: 做幾步
+            around: 背後與別處發生的 → 多常發生；省略時是沒有人在頁上改的那幾種
+            more: 電腦上多做的
+        """
+        around = around or {"step": 3, "wait": 3, "lose_request": 2, "type": 1, "cut_in": 1}
         self.is_cutting_in = False
-        names, often = zip(*{**Computer.ACTIONS, **around}.items())
+        names, often = zip(*{**Computer.ACTIONS, **more, **around}.items())
         for step in range(steps):
             computer, (name,) = self.chance.choice(self.computers), self.chance.choices(names, often)
             getattr(self if name in around else computer, name)(step)
+            self.hear()
             for each in self.computers:
                 each.check(f"第 {step} 步 {computer.name} {name}")
                 self.check_what_it_says(each)
@@ -365,6 +477,7 @@ class Round(GoogleCoreTestCase):
             for each in self.computers:
                 each.core.start()
             self.jobs.advance(120)
+            self.hear()
         requests = self.google.requests
         self.jobs.advance(3600)
         self.assertEqual(self.google.requests, requests, "沒有事了還一直送請求")
@@ -416,6 +529,105 @@ class Round(GoogleCoreTestCase):
         finally:
             self.is_cutting_in = False
 
+    # --- 人在給人看的頁上做的 ---
+
+    def rows_on_page(self) -> Dict[int, str]:
+        """曲目總覽裡泠靈寫過的每一列：第幾列 → 編號"""
+        pieces = {row["id"] for row in self.rows_of(SHEET_PIECES)}
+        known = {*pieces, *(row["id"] for row in self.rows_of(SHEET_EDITIONS) if row["piece_id"] in pieces)}
+        return {
+            number: row[1] for number, row in enumerate(self.sheets.rows(SHEET_OVERVIEW), start=1) if len(row) > 1 and row[1] in known
+        }
+
+    def piece_of_row(self, row_id: str) -> str:
+        """曲目總覽的一列是哪一首"""
+        everywhere = [self.rows_of(SHEET_EDITIONS), *(each.rows[SHEET_EDITIONS].values() for each in self.computers)]
+        return next((row["piece_id"] for rows in everywhere for row in rows if row["id"] == row_id), row_id)
+
+    def on_page(self, number: int, column: str) -> str:
+        """曲目總覽的一格現在寫什麼"""
+        name = self.sheets.cell_of(SHEET_OVERVIEW, column, number)
+        row = self.sheets.rows(SHEET_OVERVIEW)[number - 1]
+        index = ord(name[0]) - ord("A")
+        return str(row[index]) if index < len(row) else ""
+
+    def touch(self) -> None:
+        """試算表改過了"""
+        self.sheets.touch()
+
+    def type_on_page(self, step: int) -> None:
+        """在頁上改一首的難度"""
+        rows = self.rows_on_page()
+        if not rows:
+            return
+        number = self.chance.choice(list(rows))
+        cell = self.live.values.setdefault((SHEET_PIECES, self.piece_of_row(rows[number]), "difficulty_level"), set())
+        cell.discard(self.on_page(number, "難度"))
+        cell.add(f"難{step}")
+        self.sheets.set_cell(SHEET_OVERVIEW, self.sheets.cell_of(SHEET_OVERVIEW, "難度", number), f"難{step}")
+        self.touch()
+
+    def type_nonsense(self, step: int) -> None:
+        """在頁上的時長打看不懂的"""
+        rows = self.rows_on_page()
+        if rows:
+            number = self.chance.choice(list(rows))
+            self.sheets.set_cell(SHEET_OVERVIEW, self.sheets.cell_of(SHEET_OVERVIEW, "時長", number), f"很久{step}")
+            self.nonsense[rows[number]] = f"很久{step}"
+            self.touch()
+
+    def retyped(self, item, text: str) -> None:
+        """人在泠靈裡重打了：什麼時候送到、送到時那一格是不是又改過說不準，之後不核對它"""
+        self.nonsense.pop(item.source.spot.row_id, None)
+
+    def note_what_goes_along(self, changes: Sequence[Changed]) -> None:
+        """有人在泠靈裡改了時長、刪掉那一首：頁上那一格看不懂的跟著換掉、不見"""
+        changed = {(change.before or change.after)["piece_id"] for change in changes if change.sheet == SHEET_DURATIONS}
+        gone = {change.row_id for change in changes if change.sheet in (SHEET_PIECES, SHEET_EDITIONS) and change.after is None}
+        self.nonsense = {
+            row_id: text for row_id, text in self.nonsense.items() if row_id not in gone and self.piece_of_row(row_id) not in changed | gone
+        }
+
+    def add_row(self, step: int) -> None:
+        """在頁上加一首"""
+        self.sheets.type_cells(SHEET_OVERVIEW, 曲名=f"頁上第{step}首", 難度="簡單")
+        self.touch()
+
+    def remove_row(self, _step: int) -> None:
+        """在頁上刪掉一列：譜庫裡的還在；那一列還沒收進的字跟著不見"""
+        rows = self.rows_on_page()
+        if rows:
+            number = self.chance.choice(list(rows))
+            self._lose(number, rows[number])
+            self.sheets.remove_row(SHEET_OVERVIEW, number)
+            self.touch()
+
+    def _lose(self, number: int, row_id: str) -> None:
+        """那一列還沒有收進程式用的工作表的字，跟著列不見是人自己做的"""
+        piece_id, typed = self.piece_of_row(row_id), self.on_page(number, "難度")
+        taken = next((row["difficulty_level"] for row in self.rows_of(SHEET_PIECES) if row["id"] == piece_id), "")
+        if typed != taken:
+            self.live.values.get((SHEET_PIECES, piece_id, "difficulty_level"), set()).discard(typed)
+        self.nonsense.pop(row_id, None)
+
+    def wipe(self, _step: int) -> None:
+        """刪掉整張程式用的工作表，舊版泠靈打開時補了一張空白的；還沒有電腦讀過的列救不回來，有這種列時不做"""
+        sheet = self.chance.choice((SHEET_PIECES, SHEET_EDITIONS, SHEET_PARTS, SHEET_DURATIONS))
+        if {row["id"] for row in self.rows_of(sheet)} - {row_id for each in self.computers for row_id in each.rows[sheet]}:
+            return
+        for number, row_id in self.rows_on_page().items():
+            self._lose(number, row_id)
+        here = [each.rows[sheet] for each in self.computers]
+        for row in self.rows_of(sheet):  # 只有 Google 上有、還沒有電腦讀過的，是刪掉工作表的人弄丟的
+            for key, value in row.items():
+                if not any(value == rows.get(row["id"], {}).get(key) for rows in here):
+                    self.live.values.get((sheet, row["id"], key), set()).discard(value)
+        self.has_wiped = True
+        header = self.sheets.rows(sheet)[0]
+        self.sheets.delete_tab(sheet)
+        self.sheets.create_tab(sheet, [header])
+        self.touch()
+
     def power_off(self) -> None:
         """程式都結束了：排著的背景工作都不做；兩台重新打開"""
         for each in self.computers:
@@ -446,11 +658,13 @@ class Round(GoogleCoreTestCase):
     def check_the_same(self, computer: Computer) -> None:
         """這台電腦的跟 Google 上的一模一樣，狀態也這麼說"""
         status = computer.core.status
-        self.assertEqual((status.kind, status.unsent, status.conflicts), (StatusKind.COMPLETE, 0, 0), f"{computer.name} {status}")
+        self.assertEqual((status.kind, status.unsent, status.to_choose), (StatusKind.COMPLETE, 0, 0), f"{computer.name} {status}")
         self.assert_same_as_google(computer.core)
         rows = computer.rows
         self.check_nothing_is_loose(rows, computer.name)
         self.check_the_page()
+        if not self.has_wiped:  # 整張工作表不見的那段時間，Google 上本來就有找不到主人的列
+            self.check_nothing_is_loose(rows, computer.name)
         for part_id, row in rows[SHEET_PARTS].items():
             if row["md5"]:
                 self.assertEqual(self.google.drive.file(row["drive_file_id"]).md5, row["md5"], f"{computer.name}的 {part_id} 在 Drive 上")
@@ -466,7 +680,7 @@ class Round(GoogleCoreTestCase):
         """跟 Google 上不同的，都是要人選的；狀態也這麼說"""
         state, status = self.kept(computer.core), computer.core.status
         self.assertEqual(
-            (status.kind, status.unsent, status.conflicts),
+            (status.kind, status.unsent, status.to_choose),
             (StatusKind.UNDECIDED if state.conflicts else StatusKind.COMPLETE, 0, len(state.conflicts)), f"{computer.name} {status}",
         )
         asked = undecided(state.conflicts)
@@ -511,6 +725,11 @@ class TestAtRandom(unittest.TestCase):
             with self.subTest(seed=seed):
                 self.assertEqual(played(seed, "go_over_each_other"), "")
 
+    def test_what_people_change_in_the_spreadsheet(self):
+        for seed in range(ROUNDS):
+            with self.subTest(seed=seed):
+                self.assertEqual(played(seed, "go_on_the_sheet"), "")
+
 
 def played(seed: int, how: str = "go") -> str:
     """做一輪，回傳哪裡不對；都對時是空字串"""
@@ -529,6 +748,6 @@ def played(seed: int, how: str = "go") -> str:
 if __name__ == "__main__":
     first, last = (int(each) for each in sys.argv[1:3])
     with ProcessPoolExecutor() as pool:
-        for how in ("go", "go_cutting_in", "go_over_each_other"):
+        for how in sys.argv[3:] or ("go", "go_cutting_in", "go_over_each_other", "go_on_the_sheet"):
             wrong = [each for each in pool.map(partial(played, how=how), range(first, last), chunksize=8) if each]
             print(*wrong, f"{how} 壞掉 {len(wrong)} / {last - first}", sep="\n")

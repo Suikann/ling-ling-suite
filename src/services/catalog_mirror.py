@@ -21,6 +21,7 @@
     mirror.look()             # 之後看別處有沒有改
 """
 import hashlib
+from datetime import datetime
 from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Protocol, Sequence, Set
 
 from core.catalog_errors import CatalogError, CatalogErrorKind, as_catalog_error
@@ -28,8 +29,9 @@ from core.catalog_models import DriveFile, WholeCatalog
 from core.catalog_scores import ScorePlace, WantedScore
 from core.catalog_status import CatalogStatus, LackingScore, SheetTrouble, StatusKind, Why
 from core.locale import phrase
+from services.catalog_service import CatalogService
 from services.google_link import ATTEMPTS, GoogleLink, Halt, Remote, Turn
-from services.jobs import Lane
+from services.jobs import Action, Lane
 from services.local_catalog import LocalCatalog
 from services.score_queue import Refused, ScoreQueue
 
@@ -40,6 +42,13 @@ _WHY = {
 _HALTED = {Halt.SIGN_IN: StatusKind.EXPIRED, Halt.OFFLINE: StatusKind.OFFLINE, Halt.FULL: StatusKind.FULL}
 
 
+# 閒置時多久看一次別處有沒有改；切回視窗時，剛看過這麼久以內的不再看
+LOOK_SECONDS = 60
+LOOK_GAP_SECONDS = 10
+# 自己送完之後，讀與寫之間人在網頁上打的看不出來：停下來這麼久之後整份再讀一次
+SURE_SECONDS = 600
+
+
 class Keeper(Protocol):
     """收下抄來的內容的：譜庫核心。turn 是哪一輪讀到的，不算數的不寫"""
 
@@ -48,6 +57,9 @@ class Keeper(Protocol):
 
     def before_read(self) -> None:
         """要讀譜庫目錄了；讀的時候這台電腦也可能在換 Drive 上的檔"""
+
+    def stamp(self) -> Mapping[str, str]:
+        """從頁上收進的列要寫的：什麼時候、在試算表上改的"""
 
     def take_in(self, whole: WholeCatalog, turn: Turn) -> None:
         """讀到了全部的內容；寫不進這台電腦時丟出 OSError"""
@@ -84,6 +96,11 @@ class CatalogMirror:
         self._first = ""
         self._queue = ScoreQueue(link, phrase("catalog.action.fetch_score"), _WHY, self._to_fetch, self._fetch, changed)
         self._to_read = self._is_reading = False
+        self._jobs = remote.jobs
+        self._is_watching = False
+        self._cancel_look: Action = lambda: None
+        self._looked = remote.jobs.now()           # 上次讀、看或送是什麼時候
+        self._sent_at: Optional[datetime] = None   # 上次整份讀過之後，自己最後一次送是什麼時候
         self._to_look = False                      # 要看別處有沒有改；看到一半停下來的，可以再試時接著看
         self._look_halted: Optional[Halt] = None   # 看到一半停下來的原因，看完才算過去
         self._untidied = 0                         # 連續幾次讀到了、打開時的整理卻沒做完
@@ -129,11 +146,14 @@ class CatalogMirror:
         self._to_read, self._is_reading = True, False
         self._to_look, self._look_halted = False, None
         self._untidied = 0
+        self._looked = self._jobs.now()
+        self._look_later()
 
     def resume(self) -> None:
-        """停下來的可以再試了：目錄沒讀到的再讀；拿著 lock 時呼叫"""
+        """停下來的可以再試了：目錄沒讀到的再讀，讀過的看別處有沒有改；拿著 lock 時呼叫"""
         if self._read_again:
             self._ask_to_read()
+        self._to_look = self._to_look or not self._to_read
 
     def _ask_to_read(self) -> None:
         """要重新讀：讀到之前先不送；拿著 lock 時呼叫"""
@@ -186,6 +206,54 @@ class CatalogMirror:
             self._to_look = True
         self.go_on()
 
+    def look_if_due(self) -> None:
+        """切回視窗時呼叫：剛看過、剛送過的不再看，切來切去也不會一直問"""
+        with self._lock:
+            is_due = (self._jobs.now() - self._looked).total_seconds() >= LOOK_GAP_SECONDS
+        if is_due:
+            self.look()
+
+    def watch(self) -> None:
+        """從現在起，閒置時每 LOOK_SECONDS 秒看一次；停下來時不看，重新開始之後接著看"""
+        with self._lock:
+            self._is_watching = True
+            self._look_later()
+
+    def _look_later(self) -> None:
+        """排下一次看；拿著 lock 時呼叫"""
+        self._cancel_look()
+        if self._is_watching and self._link.turn.is_current:
+            idle = (self._jobs.now() - self._looked).total_seconds()
+            self._cancel_look = self._jobs.later(max(LOOK_SECONDS - idle, 0), self._look_now)
+
+    def _look_now(self) -> None:
+        """時間到了：這段時間沒有讀過、送過才看"""
+        with self._lock:
+            if not self._link.turn.is_current:
+                return
+            is_idle = (self._jobs.now() - self._looked).total_seconds() >= LOOK_SECONDS
+            if is_idle:
+                self._looked = self._jobs.now()
+            self._look_later()
+        if is_idle:
+            self.look()
+
+    def note_sent(self, turn: Turn, service: CatalogService) -> None:
+        """自己剛送完：記下譜庫目錄現在是什麼時候改的，下次看的時候才不會把自己寫的當成別處改的"""
+        modified = self._modified(service)
+        with self._lock:
+            if turn.is_current:
+                self._looked = self._sent_at = self._jobs.now()
+                self._seen = modified
+
+    def _modified(self, service: CatalogService) -> str:
+        """寫過之後，譜庫目錄現在是什麼時候改的；問不到時是空字串，下次看的時候整份再讀一次就好"""
+        try:
+            file = service.drive_file(self._spreadsheet_id) if self._spreadsheet_id else None
+        except CatalogError:
+            return ""
+        return file.modified if file else ""
+
     def _read(self, turn: Turn, only_if_changed: bool) -> None:
         """讀一次；讀不到時照原因停下來或過一會兒再讀
 
@@ -194,19 +262,22 @@ class CatalogMirror:
             only_if_changed: 上次讀過之後沒有人改過就不讀
         """
         halted = False
+        with self._lock:
+            self._looked = self._jobs.now()
         try:
             self._keeper.before_read()
             with turn.service() as service:
                 # 讀之前先記：讀的時候又有人改的，下次才看得出來
                 file = service.drive_file(self._spreadsheet_id) if self._spreadsheet_id else None
                 seen = file.modified if file else ""
-                unchanged = only_if_changed and seen != "" and seen == self._seen
-                whole = None if unchanged else service.read_whole(self._keeper.filled_columns())
+                unchanged = only_if_changed and seen != "" and seen == self._seen and not self._is_unsure()
+                whole = None if unchanged else service.read_whole(self._keeper.filled_columns(), self._keeper.stamp())
+                after = self._modified(service) if whole is not None else ""  # 讀的時候整理、收進也會寫
             if whole is not None:
                 self._keeper.take_in(whole, turn)
                 for error in _unwritten(whole):
                     turn.note(error, phrase("catalog.action.fill_ids"))
-                self._settle(turn, None, whole, seen)
+                self._settle(turn, None, whole, seen, after)
             else:
                 turn.worked()
         except Exception as error:
@@ -221,8 +292,13 @@ class CatalogMirror:
                 self._look_halted = turn.halted if self._to_look else None
         self._link.go_on()  # 要送的等的是讀完；狀態變了也由它說
 
+    def _is_unsure(self) -> bool:
+        """自己送完好一陣子了，還沒有整份再讀過"""
+        with self._lock:
+            return self._sent_at is not None and (self._jobs.now() - self._sent_at).total_seconds() >= SURE_SECONDS
+
     def _settle(
-        self, turn: Turn, unread: Optional[Why], whole: Optional[WholeCatalog] = None, seen: str = "",
+        self, turn: Turn, unread: Optional[Why], whole: Optional[WholeCatalog] = None, seen: str = "", after: str = "",
         troubles: Sequence[SheetTrouble] = (),
     ) -> None:
         """這次讀完了
@@ -231,7 +307,8 @@ class CatalogMirror:
             turn: 哪一輪
             unread: 讀不到的原因；讀到了時為 None
             whole: 讀到的；整理沒做完的，過一會兒再讀幾次
-            seen: 讀的時候譜庫目錄是什麼時候改過的
+            seen: 讀之前，譜庫目錄是什麼時候改過的
+            after: 讀完之後的；不同的是自己寫的，跟送完一樣過一陣子再整份讀一次
             troubles: 讀不到時，譜庫目錄哪裡有問題
         """
         with self._lock:
@@ -242,7 +319,7 @@ class CatalogMirror:
             self._untidied = 0 if whole is None or whole.tidied else self._untidied + 1
             self._read_again = unread is Why.NO_ANSWER or 0 < self._untidied < ATTEMPTS
             if whole is not None:
-                self._seen = seen
+                self._seen, self._sent_at = after, None if after == seen else self._jobs.now()
                 turn.worked()
             if self._read_again:
                 turn.retry_later()

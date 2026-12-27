@@ -8,20 +8,23 @@
 目錄讀過了才送；連不上、要登入時由 services/google_link.py 停下來，接得上了就送。只有 services/catalog_core.py 使用。
 
 使用範例：
-    sending = CatalogSending(link, jobs, core, mirror.read_again, changed)
+    sending = CatalogSending(link, jobs, core, mirror.read_again, mirror.note_sent, changed)
     link.join(sending)
     sending.expect(True, touched=True)     # 這台電腦又改了，還有沒送的
     sending.hurry()                        # 不等停手，馬上送（要關閉時）
 """
-from typing import Callable, Mapping, Optional, Protocol, Set
+from typing import Callable, Mapping, Optional, Protocol, Sequence, Set
 
 from core.catalog_columns import SheetTrouble, SheetTroubleKind
 from core.catalog_constants import NUMBERED_SHEETS
+from core.catalog_decisions import Decision
 from core.catalog_errors import CatalogErrorKind, as_catalog_error
 from core.catalog_numbering import is_numbered
 from core.catalog_rows import Rows, numbered_records
+from core.catalog_take_in_report import TakeInReport
 from core.catalog_unsent import Outgoing
 from core.locale import phrase
+from services.catalog_service import CatalogService
 from services.catalog_writer import CatalogBatch
 from services.google_link import ATTEMPTS, GoogleLink, Turn
 from services.jobs import Action, Jobs, Lane
@@ -45,18 +48,26 @@ class SendingKeeper(Protocol):
     def filled_columns(self) -> Mapping[str, Set[str]]:
         """上次讀到的譜庫目錄裡，每張工作表有內容的欄"""
 
-    def next_step(self, remote: Rows, turn: Turn) -> SendingStep:
-        """照 Google 上現在的內容比出要寫哪幾格，先記在這台電腦；達到用量上限時會再呼叫一次。寫不進這台電腦時丟出 OSError"""
+    def next_step(self, remote: Rows, tabs: Mapping[str, str], turn: Turn) -> SendingStep:
+        """照 Google 上現在的內容比出要寫哪幾格，先記在這台電腦；達到用量上限時會再呼叫一次。tabs 是每張工作表的 ID。
+        寫不進這台電腦時丟出 OSError"""
 
-    def sent(self, step: SendingStep, turn: Turn) -> None:
-        """寫進去了，連同讀到的別處改的收下；寫不進這台電腦時丟出 OSError"""
+    def sent(self, step: SendingStep, report: TakeInReport, decisions: Sequence[Decision], turn: Turn) -> None:
+        """寫進去了，連同讀到的別處改的、從頁上收進了什麼收下；decisions 是一起送去的。寫不進這台電腦時丟出 OSError"""
+
+    def stamp(self) -> Mapping[str, str]:
+        """從頁上收進的列要寫的：什麼時候、在試算表上改的"""
+
+    def decisions(self) -> Sequence[Decision]:
+        """人選好、重打了的，跟著這一次送"""
 
 
 class CatalogSending:
     """一個譜庫的送出；每個方法都可以在任何執行緒呼叫"""
 
     def __init__(
-        self, link: GoogleLink, jobs: Jobs, keeper: SendingKeeper, read_again: Callable[[], None], changed: Callable[[], None],
+        self, link: GoogleLink, jobs: Jobs, keeper: SendingKeeper, read_again: Callable[[], None],
+        note_sent: Callable[[Turn, CatalogService], None], changed: Callable[[], None],
     ):
         """
         Args:
@@ -64,10 +75,11 @@ class CatalogSending:
             jobs: 時鐘
             keeper: 比出要送什麼、收下結果的
             read_again: 譜庫目錄哪裡不對，重新讀一次讓它說
+            note_sent: 送完了，下次看別處有沒有改時才不會把自己送的當成別處改的
             changed: 狀態變了
         """
         self._link, self._jobs, self._keeper = link, jobs, keeper
-        self._read_again, self._changed = read_again, changed
+        self._read_again, self._note_sent, self._changed = read_again, note_sent, changed
         self._lock = link.lock
         self._has_unsent = False
         self._since = None                      # 第一個還沒送的是什麼時候改的
@@ -152,8 +164,12 @@ class CatalogSending:
         is_sent = False
         try:
             with turn.service() as service:
-                step, _report = service.send(lambda batch: self._plan(batch, turn), self._keeper.filled_columns())
-            self._keeper.sent(step, turn)
+                decisions = self._keeper.decisions()
+                step, report = service.send(
+                    lambda batch: self._plan(batch, turn), self._keeper.filled_columns(), self._keeper.stamp(), decisions,
+                )
+                self._note_sent(turn, service)
+            self._keeper.sent(step, report, decisions, turn)
             turn.worked()
             self._settle(turn, 0)
             is_sent = True
@@ -179,7 +195,7 @@ class CatalogSending:
             records = [(row, record) for row, record in found if is_numbered(record["id"])]
             numbers[sheet] = {record["id"]: row for row, record in records}
             remote[sheet] = {record["id"]: record for _row, record in records}
-        step = self._keeper.next_step(remote, turn)
+        step = self._keeper.next_step(remote, batch.sheet_ids, turn)
         for sheet, rows in step.out.cells.items():
             for row_id, cells in rows.items():
                 for key, value in cells.items():

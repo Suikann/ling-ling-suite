@@ -68,6 +68,8 @@ SHEET_INSTRUMENTS_PAGE = "樂器"
 
 # 這一列什麼時候、在哪一台電腦改的，每張人會改的工作表最後都有；只由程式填
 STAMPS = ("changed_at", "changed_by")
+# 人在給人看的頁上改、由泠靈收進的，changed_by 寫這個；其他是那台電腦的代號（services/this_computer.py）
+CHANGED_ON_SHEET = "試算表"
 _CHANGED = [*STAMPS]
 _CHANGED_ZH = {"changed_at": "改動時間", "changed_by": "在哪裡改的"}
 

@@ -55,7 +55,7 @@ class SafetyTestCase(GoogleCoreTestCase):
     def assert_sent(self, core: CatalogCore):
         """都傳好了，沒有要人選的"""
         status = core.status
-        self.assertEqual((status.kind, status.unsent, status.conflicts), (StatusKind.COMPLETE, 0, 0), status)
+        self.assertEqual((status.kind, status.unsent, status.to_choose), (StatusKind.COMPLETE, 0, 0), status)
 
 
 class TestReplacedAndPutBack(SafetyTestCase):
@@ -384,7 +384,7 @@ class TestTwoAtOnce(SafetyTestCase):
             for core in (first, second):
                 core.start()
             self.jobs.advance(60)
-        self.assertEqual((first.status.conflicts, second.status.conflicts), (1, 0))
+        self.assertEqual((first.status.to_choose, second.status.to_choose), (1, 0))
         there = self.there(SHEET_PARTS, part["id"])["md5"]
         self.assertEqual({there, self.row(first, SHEET_PARTS, part["id"])["md5"]}, contents, "兩份都還說得出來")
 
@@ -401,7 +401,7 @@ class TestAskedAbout(SafetyTestCase):
         second.start()
         self.jobs.advance(60)
         status = second.status
-        self.assertEqual((status.kind, status.unsent, status.conflicts), (StatusKind.UNDECIDED, 0, 1))
+        self.assertEqual((status.kind, status.unsent, status.to_choose), (StatusKind.UNDECIDED, 0, 1))
         self.assertFalse(status.will_send or status.can_retry)
         requests = self.google.requests
         self.jobs.advance(3600)
@@ -419,7 +419,7 @@ class TestAskedAbout(SafetyTestCase):
         self.edit(first, SHEET_PIECES, piece, notes="甲改的")
         self.edit(second, SHEET_PIECES, piece, notes="乙改的")
         self.jobs.advance(60)
-        self.assertEqual(second.status.conflicts, 0, "還沒連上，看不出來")
+        self.assertEqual(second.status.to_choose, 0, "還沒連上，看不出來")
         second.start()
         self.jobs.advance(60)
         second.stop()
@@ -428,7 +428,7 @@ class TestAskedAbout(SafetyTestCase):
         second.start()
         self.jobs.advance(60)
         status = second.status
-        self.assertEqual((status.kind, status.unsent, status.conflicts), (StatusKind.OFFLINE, 0, 1), "不能說連上就自動傳")
+        self.assertEqual((status.kind, status.unsent, status.to_choose), (StatusKind.OFFLINE, 0, 1), "不能說連上就自動傳")
 
     def test_changing_it_to_what_the_other_has_settles_it(self):
         first, second = self.started("甲"), self.started("乙")
@@ -436,10 +436,10 @@ class TestAskedAbout(SafetyTestCase):
         self.edit(first, SHEET_PIECES, piece, notes="甲改的", genre="合奏曲")
         self.edit(second, SHEET_PIECES, piece, notes="乙改的")
         self.jobs.advance(60)
-        self.assertEqual(second.status.conflicts, 1)
+        self.assertEqual(second.status.to_choose, 1)
         self.edit(second, SHEET_PIECES, piece, notes="又改了")
         self.jobs.advance(60)
-        self.assertEqual((second.status.conflicts, self.there(SHEET_PIECES, piece)["notes"]), (1, "甲改的"))
+        self.assertEqual((second.status.to_choose, self.there(SHEET_PIECES, piece)["notes"]), (1, "甲改的"))
         self.edit(second, SHEET_PIECES, piece, notes="甲改的")
         self.jobs.advance(60)
         self.assert_sent(second)
@@ -455,7 +455,7 @@ class TestAskedAbout(SafetyTestCase):
         self.assertIsNone(self.there(SHEET_PIECES, piece))
         second.start()
         self.jobs.advance(60)
-        self.assertEqual((second.status.kind, second.status.conflicts), (StatusKind.UNDECIDED, 1))
+        self.assertEqual((second.status.kind, second.status.to_choose), (StatusKind.UNDECIDED, 1))
         self.assertEqual([row[:3] for row in self.shown(second)], [row[:3] for row in shown])
         self.assertEqual(self.part(second)["md5"], new)
         self.assertEqual([row for row in self.rows_of(SHEET_PARTS) if row["edition_id"] == part["edition_id"]], [], "沒有版本的不留在 Google 上")
@@ -470,7 +470,7 @@ class TestAskedAbout(SafetyTestCase):
         self.jobs.advance(60)
         first.start()
         self.jobs.advance(60)
-        self.assertEqual((first.status.kind, first.status.conflicts), (StatusKind.UNDECIDED, 1))
+        self.assertEqual((first.status.kind, first.status.to_choose), (StatusKind.UNDECIDED, 1))
         self.assertEqual(len([row for row in self.rows_of(SHEET_PARTS) if row["edition_id"] == whole[1][1]["id"]]), len(whole) - 2)
         self.put_back(first, *whole)
         self.jobs.advance(60)

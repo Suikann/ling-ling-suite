@@ -12,7 +12,8 @@ from core.catalog_constants import (
     NUMBERED_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
 from core.catalog_merge import merged, without_base
-from core.catalog_reconcile import reconciled, taken_in, with_shared_composers
+from core.catalog_reconcile import reconciled, with_shared_composers
+from core.catalog_taken import Taken, with_taken
 from core.catalog_unsent import outgoing, written
 
 
@@ -350,9 +351,10 @@ class TestTakenIn(unittest.TestCase):
         old = content(p1={"title": "一"}, p2={"title": "二"}, p3={"title": "三"}, p4={"title": "四"})
         here = content(p1={"title": "一", "notes": "這裡"}, p2={"title": "二"}, p3={"title": "三"}, p4={"title": "四"})
         there = content(p1={"title": "壹"}, p2={"title": "二"}, p4={"title": "四", "changed_by": "別台"}, p5={"title": "五"})
-        found = {each.row_id: each for each in taken_in(here, reconciled(here, {}, old, there).both.rows)}
+        taken = with_taken(Taken(), here, reconciled(here, {}, old, there).both.rows, old, there)
+        found = {each.row_id: each for each in taken.on_computer.changes}
         self.assertEqual(found.keys(), {"p1", "p3", "p5"})
-        self.assertEqual((found["p1"].before["title"], found["p1"].after["title"], found["p1"].after["notes"]), ("一", "壹", "這裡"))
+        self.assertEqual((found["p1"].before, found["p1"].after), ({"title": "一"}, {"title": "壹"}))
         self.assertEqual((found["p3"].after, found["p5"].before), (None, None))
 
 

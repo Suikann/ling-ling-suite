@@ -29,6 +29,7 @@ from core.catalog_pages import CatalogContent, LinkedText, PageRow, is_score_row
 from core.catalog_rows import numbered_models, numbered_records, read_models
 from core.catalog_sync import spreadsheet_voice_records
 from core.catalog_voices import has_file
+from core.voice_edits import remove_voice
 from core.locale import Phrase, phrase
 
 # 跟著曲目一起移除的工作表
@@ -42,11 +43,11 @@ class Removal:
     Attributes:
         note: （譜庫內容，那一列的編號，頁上少了的每一列的編號）→ 選之前告訴人的：連同什麼一起移除
         remove: （這次寫入，那一列的編號）→ 改掉譜庫的資料；已經不在時不動
-        kept: （頁上應該有的那一列）→ 不能移除、要直接放回的原因；可以由人選時為 None
+        kept: （譜庫內容，頁上應該有的那一列，是不是由譜庫核心收進）→ 不能移除、要直接放回的原因；可以由人選時為 None
     """
     note: Callable[[CatalogContent, str, Collection[str]], Tuple[Phrase, ...]]
     remove: Callable[[SheetEdits, str], None]
-    kept: Callable[[PageRow], Optional[Phrase]] = lambda row: None
+    kept: Callable[[CatalogContent, PageRow, bool], Optional[Phrase]] = lambda content, row, by_core: None
 
 
 def belongings(records: Mapping[str, Sequence[Mapping[str, str]]], piece_id: str) -> Dict[str, Set[str]]:
@@ -162,11 +163,16 @@ def _remove_voice(edits: SheetEdits, row_id: str) -> None:
                 edits.add(SHEET_INSTRUMENTATION_LOG, record)
 
 
-def _voice_kept(row: PageRow) -> Optional[Phrase]:
-    """總譜那一列與登記了檔案的聲部不能移除"""
+def _voice_kept(content: CatalogContent, row: PageRow, by_core: bool) -> Optional[Phrase]:
+    """總譜那一列不能移除；有譜的聲部（包含還沒上傳的）只有復原得回來的新視窗（by_core）由人選"""
     if is_score_row(row.id):
         return phrase("take_in.restored.score")
-    return phrase("take_in.restored.file") if row.cells["file"] != LinkedText() else None
+    if by_core:
+        return None
+    is_held = row.cells["file"] != LinkedText() or any(
+        part.id == row.id and has_file(part) for place in content.voices.all_places() for part in place.named
+    )
+    return phrase("take_in.restored.file") if is_held else None
 
 
 # --- 演出 ---
@@ -186,3 +192,20 @@ REMOVALS: Dict[str, Removal] = {
     SHEET_PARTS_PAGE: Removal(lambda content, row_id, missing: (), _remove_voice, _voice_kept),
     SHEET_PERFORMANCES_PAGE: Removal(lambda content, row_id, missing: (), _remove_performance),
 }
+
+
+def remove_row(edits: SheetEdits, page: str, row_id: str) -> None:
+    """在這台電腦上從譜庫移除頁上的一列；聲部連同它的譜，之後都復原得回來
+
+    Args:
+        edits: 這次改動
+        page: 哪一頁
+        row_id: 那一列的編號
+
+    Raises:
+        NotThere: 聲部已經不在
+    """
+    if page == SHEET_PARTS_PAGE:
+        remove_voice(edits, row_id)
+    else:
+        REMOVALS[page].remove(edits, row_id)

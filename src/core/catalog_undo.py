@@ -107,7 +107,7 @@ def joined(first: Step, second: Step) -> Step:
             del changes[key]
         else:
             changes[key] = RowChange(*key, before, after, early.follows if early.is_whole else change.follows)
-    return replace(first, changes=tuple(changes.values()))
+    return replace(first, changes=tuple(changes.values()), answers=(*first.answers, *second.answers))
 
 
 def with_merged_composers(steps: Sequence[Step], before: Rows, after: Rows) -> Tuple[Step, ...]:

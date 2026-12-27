@@ -461,7 +461,7 @@ class TestLayout(GoogleWindowTestCase):
             CatalogStatus(StatusKind.INCOMPLETE, lacking=tuple(scores)),
             *(CatalogStatus(StatusKind.INCOMPLETE, not_sent=(score,)) for score in unsent),
             CatalogStatus(StatusKind.INCOMPLETE, lacking=tuple(scores), not_sent=tuple(unsent[:3]), unsent=12),
-            *(CatalogStatus(kind, 1200, unsent=1200, conflicts=conflicts) for kind in StatusKind for conflicts in (0, 12)),
+            *(CatalogStatus(kind, 1200, unsent=1200, to_choose=conflicts) for kind in StatusKind for conflicts in (0, 12)),
             *(CatalogStatus(StatusKind.NOT_UPDATED, troubles=(trouble,)) for trouble in sheets),
             CatalogStatus(StatusKind.UNREADABLE, why=Why.LACKING, troubles=tuple(sheets[:4])),
         ]

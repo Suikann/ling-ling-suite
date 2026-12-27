@@ -18,8 +18,11 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from core.catalog_constants import SHEET_PARTS
+from core.catalog_elsewhere import TakenItem
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_state import unpacked
+from core.catalog_steps import RowChange
 from core.models import Headcount
 from core.preset_sheets import PRESET_SHEETS
 from services.catalog_core import CatalogCore
@@ -72,6 +75,9 @@ ACTIONS = {
     "remove_voice": lambda turn: turn.core.remove_voice(turn.voice.part_id),
     "move_voice": lambda turn: turn.core.move_voice(turn.voice.part_id, turn.any_voice(), turn.any_section()),
     "set_section": lambda turn: turn.core.set_section(turn.voice.part_id, turn.chance.choice(turn.piece.sections)),
+    "put_back": lambda turn: turn.core.put_back(TakenItem("", turn.piece.id, "", "", changes=(RowChange(
+        SHEET_PARTS, turn.voice.part_id, {"instrument_name": turn.chance.choice(VOICES)}, {"instrument_name": turn.voice.name},
+    ),))),
 }
 _NEEDS_NO_VOICE = ("import_piece", "add_voice", "use_preset")
 

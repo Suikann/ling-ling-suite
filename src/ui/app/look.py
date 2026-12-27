@@ -79,6 +79,8 @@ LIBRARY_GAP = 6
 # 填一個新名稱的欄位、清單上靠右的按鈕多寬
 NEW_NAME_WIDTH = 240
 LINE_BUTTON_WIDTH = 80
+# 「別處改的」一邊是誰、什麼時候改的有多寬，兩邊的值才對得齊
+WHO_WIDTH = 210
 # 內容放得很寬時的上限（含左右的邊距）
 CONTENT_WIDTH = 820
 # 譜庫的三欄：清單、樂器表的寬度；看譜分不到 VIEW_ROOM 時前兩欄用窄的

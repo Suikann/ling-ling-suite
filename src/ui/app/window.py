@@ -34,6 +34,8 @@ from services.preferences_service import PreferencesService
 from ui.app import look
 from ui.app.account_card import AccountCard
 from ui.app.catalog_page import CatalogPage
+from ui.app.elsewhere_page import ElsewherePage
+from ui.app.elsewhere_page import notice as elsewhere_notice
 from ui.app.file_picker import FilePicker
 from ui.app.focus_outline import FocusOutline
 from ui.app.landing import Landing
@@ -51,8 +53,10 @@ from ui.app.system_appearance import SystemAppearance
 _MINIMUM_SIZE = QSize(900, 600)
 # 關閉時，正在抄的那幾份最多等幾秒；抄到一半的下次重抄，不必等很久
 _LAST_JOBS_SECONDS = 3
-# 上方提示的鍵：登入過期、等人在瀏覽器登入
-_EXPIRED, _WAITING = "google.expired", "google.waiting"
+# 上方提示的鍵：登入過期、等人在瀏覽器登入、別處改了什麼
+_EXPIRED, _WAITING, _ELSEWHERE = "google.expired", "google.waiting", "elsewhere"
+# 登入過期排在別處改了什麼的前面
+_EXPIRED_RANK = 10
 
 
 class Place(Enum):
@@ -94,7 +98,9 @@ class AppWindow(QMainWindow):
         self._catalogs, self._picker = catalogs, picker or FilePicker()
         self._sign_in = SignIn(catalogs, self.set_notice, self)
         self._status = StatusButton(catalogs, self._open_status)
-        self._panel = StatusPanel(self, catalogs, self._sign_in.start, self._choose_library, self._look_at, self._send_again)
+        self._panel = StatusPanel(
+            self, catalogs, self._sign_in.start, self._choose_library, self._look_at, self._send_again, self._open_elsewhere,
+        )
         self._leaving, self._sending_again = Leaving(catalogs, self.set_notice, self.close), False
         self._undo_button = RailButton("undo", phrase("window.undo"), self.undo)
         self._notices = NoticeBar()
@@ -103,6 +109,9 @@ class AppWindow(QMainWindow):
         self._libraries = LibrariesPage(catalogs, self._sign_in)
         self._libraries.opened.connect(self._use_library)
         self._libraries.cancelled.connect(partial(self.go, Place.SETTINGS))
+        self._elsewhere = ElsewherePage(catalogs, self)
+        self._elsewhere.left.connect(partial(self.go, Place.CATALOG))
+        self._told_elsewhere: Tuple = ()  # 上方提示的是哪幾處，或人先不理的是哪幾處
         self._account = AccountCard(catalogs, self._sign_in, self._choose_library)
         performances = Page(names[Place.PERFORMANCES])
         performances.add(Text(phrase("window.performances.empty"), "muted"))
@@ -111,7 +120,7 @@ class AppWindow(QMainWindow):
         settings.appearance_chosen.connect(self._choose_mode)
         self._pages = {Place.CATALOG: self._catalog, Place.PERFORMANCES: performances, Place.SETTINGS: settings}
         self._stack = QStackedWidget()
-        for page in (*self._pages.values(), self._libraries):
+        for page in (*self._pages.values(), self._libraries, self._elsewhere):
             self._stack.addWidget(page)
         self._arrange()
         Landing(self, self._right, lambda: self._catalog.can_import(), self._take)
@@ -146,6 +155,7 @@ class AppWindow(QMainWindow):
         for each, button in self._place_buttons.items():
             button.setChecked(each is place)
         self._show_waiting()
+        self._show_elsewhere()
 
     def say(self, words: Words, undoable: bool = False):
         """在下方說一句做完了什麼，過一下自己消失
@@ -214,6 +224,9 @@ class AppWindow(QMainWindow):
 
     def _show_place(self, spot: Spot):
         """到改的那個地方"""
+        if spot.area is Area.ELSEWHERE:
+            self._open_elsewhere()
+            return
         self.go({Area.PERFORMANCES: Place.PERFORMANCES, Area.SETTINGS: Place.SETTINGS}.get(spot.area, Place.CATALOG))
         if spot.area is Area.CATALOG:
             self._catalog.come_back(spot)
@@ -247,8 +260,11 @@ class AppWindow(QMainWindow):
         expired = self._catalogs.status.kind is StatusKind.EXPIRED and not self._sign_in.waiting
         self.set_notice(_EXPIRED, Notice(
             phrase("status.expired.about"), ((phrase("google.sign_in_again"), self._sign_in.start),), urgent=True,
+            rank=_EXPIRED_RANK,
         ) if expired else None)
         self._show_waiting()
+        self._show_elsewhere()
+        self._elsewhere.refresh()
         self._tell_sent_again()
         self._leaving.refresh()
 
@@ -268,7 +284,7 @@ class AppWindow(QMainWindow):
         if not self._sending_again or status.kind in (StatusKind.READING, StatusKind.UPLOADING):
             return
         self._sending_again = False
-        if not (status.unsent or status.not_sent or status.conflicts):
+        if not (status.unsent or status.not_sent or status.to_choose):
             self.say(phrase("status.sent"))
         elif status.not_sent and all(each.why is Why.BROKEN for each in status.not_sent):
             self.say(phrase("status.only_broken"))
@@ -279,6 +295,24 @@ class AppWindow(QMainWindow):
         self.set_notice(_WAITING, Notice(
             phrase("google.waiting"), ((phrase("google.cancel"), self._sign_in.cancel),),
         ) if self._sign_in.waiting and elsewhere else None)
+
+    def _show_elsewhere(self):
+        """別處改了、人還沒看過的在上方說；人已經在那一頁時不重複。先不理的，又有別的才再說"""
+        elsewhere = self._catalogs.core.elsewhere
+        news = (
+            *(each.key for each in (*elsewhere.new_to_choose, *elsewhere.new_unread)), *(each.key for each in elsewhere.on_sheet),
+        ) if self._stack.currentWidget() is not self._elsewhere else ()
+        if news == self._told_elsewhere:
+            return
+        self._told_elsewhere = news
+        self.set_notice(_ELSEWHERE, None)
+        if news:
+            self.set_notice(_ELSEWHERE, elsewhere_notice(elsewhere, self._open_elsewhere))
+
+    def _open_elsewhere(self):
+        """到「別處改的」"""
+        self._show_page(self._elsewhere, Place.CATALOG)
+        self._elsewhere.open()
 
     def _open_status(self):
         """按了最左欄的狀態"""
@@ -393,10 +427,12 @@ class AppWindow(QMainWindow):
     # --- 外觀與語言 ---
 
     def changeEvent(self, event):
-        """換語言時重寫標題（其他每段文字由元件自己換）"""
+        """換語言時重寫標題（其他每段文字由元件自己換）；切回視窗時看別處有沒有改"""
         super().changeEvent(event)
         if event.type() == QEvent.LanguageChange:
             self.setWindowTitle(t("app.title"))
+        elif event.type() == QEvent.ActivationChange and self.isActiveWindow():
+            self._catalogs.core.look_if_due()
 
     def _saved_mode(self) -> AppearanceMode:
         """偏好裡的外觀；看不懂的值當成跟隨系統"""

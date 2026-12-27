@@ -53,6 +53,12 @@ _ORDERED: Mapping[str, _Order] = {
 }
 
 
+def cell_of(sheet: str, key: str) -> Tuple[str, ...]:
+    """跟這一欄算同一格的每一欄：人數三欄、登記的檔三欄一起，其他一欄一格"""
+    together = (*_TOGETHER.get(sheet, ()), *((REGISTER,) if sheet == SHEET_PARTS else ()))
+    return next((keys for keys in together if key in keys), (key,))
+
+
 def ordering(sheet: str) -> Optional[_Order]:
     """這張工作表的順序怎麼寫：哪幾欄一樣的排在一起、寫在哪一欄；沒有順序的為 None"""
     return _ORDERED.get(sheet)

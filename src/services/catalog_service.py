@@ -89,7 +89,7 @@ from core.bulk_register import (
     BulkFile, BulkPlan, BulkResult, BulkSong, FileRole, alike_pieces, bulk_named_editions, folders_above, mark_twins,
     recognize_files, song_key, song_title, with_bowings,
 )
-from core.catalog_decisions import Picked
+from core.catalog_decisions import Decision, Picked
 from core.catalog_display import (
     NEW_EDITION, composer_name, composer_named, current_edition_names, edition_folder_name, edition_names, indistinct_piece,
     link_edition_text, piece_folder_name, piece_text,
@@ -1032,7 +1032,7 @@ class CatalogService:
 
     def send(
         self, plan: Callable[[CatalogBatch], T], filled: Mapping[str, Collection[str]] = MappingProxyType({}),
-        stamp: Mapping[str, str] = MappingProxyType({}), decisions: Sequence[Picked] = (),
+        stamp: Mapping[str, str] = MappingProxyType({}), decisions: Sequence[Decision] = (),
     ) -> Tuple[T, TakeInReport]:
         """把這台電腦改的送出去：讀出 NUMBERED_SHEETS 全部的列，整理、收進人在頁上改的，執行 plan，以一個請求寫入（讀兩次、寫一次）
 
@@ -1042,7 +1042,7 @@ class CatalogService:
             plan: 看著 batch.tables（Google 上現在的，連同剛收進的）放進改動；達到用量上限時會重新執行
             filled: 這台電腦上次讀到時，每張工作表有內容的欄
             stamp: 從頁上收進的每一列另外要寫的欄與值
-            decisions: 判斷不了的改動人選的；跟這次讀到的不是同一回事的不照做，重新列出
+            decisions: 判斷不了的改動人選的、看不懂的格子人重打的；跟這次讀到的不是同一回事的不照做，重新列出
 
         Returns:
             plan 的回傳值，與從頁上收進了什麼（連同看不懂的與判斷不了的）

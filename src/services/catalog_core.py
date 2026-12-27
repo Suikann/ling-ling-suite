@@ -30,20 +30,28 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
+from types import MappingProxyType
 from typing import Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
 
-from core.catalog_conflicts import still_open
-from core.catalog_constants import NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_PARTS, STAMPS
+from core.catalog_answers import again_open, answered, with_reopened, without_answered
+from core.catalog_conflicts import Conflict, still_open
+from core.catalog_constants import CHANGED_ON_SHEET, NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_PARTS, STAMPS
+from core.catalog_decisions import Decision, Picked, Retyped
 from core.catalog_edits import SheetEdits
+from core.catalog_elsewhere import Elsewhere, FromPages, TakenItem, ToChoose, Unread, removal_of
+from core.catalog_elsewhere import found as found_elsewhere
 from core.catalog_import import PieceImport, add_import
 from core.catalog_merge import Merged, without_base
 from core.catalog_models import WholeCatalog
-from core.catalog_reconcile import Reconciled, reconciled
+from core.catalog_reconcile import Reconciled, Tabs, reconciled
+from core.catalog_removal import remove_row
 from core.catalog_scores import SeenContent, as_on_drive, seen_contents, wanted_scores, with_contents
 from core.catalog_rows import Rows
 from core.catalog_state import CatalogState, rows_of
 from core.catalog_status import CatalogStatus, StatusKind, Why
-from core.catalog_steps import STEPS_KEPT, Spot, Step
+from core.catalog_steps import STEPS_KEPT, Answer, Area, Spot, Step
+from core.catalog_take_in_report import TakeInReport
+from core.catalog_taken import Taken, with_taken
 from core.catalog_trouble import Trouble, TroubleKind
 from core.catalog_undo import joined, reverted, step_between, with_merged_composers
 from core.catalog_unsent import Outgoing, outgoing, settled, unsent_places
@@ -105,6 +113,7 @@ class _Delivery:
     found: Reconciled
     out: Outgoing
     remote: Rows
+    tabs: Mapping[str, str]
 
 
 def _listen(listeners: List[Callable[[], None]], listener: Callable[[], None]) -> Callable[[], None]:
@@ -147,6 +156,8 @@ class CatalogCore:
         self._state = opened.state
         self._base = opened.base
         self._trouble = opened.trouble
+        self._elsewhere: Optional[Tuple[CatalogState, FromPages, Elsewhere]] = None  # 算好的，內容換了再算
+        self._pages = FromPages()        # 最近一次從給人看的頁收進時沒有收的，與人選好了還沒送的
         self._to_compare = False         # 要人選的那一處人又改了：要重新跟 Google 上的比一次
         self._on_drive: Mapping[str, SeenContent] = {}   # 登記的每一份譜，試算表寫的內容與 Drive 上真的是什麼
         self._just_put: Set[str] = set()  # 這次讀譜庫目錄以來，這台電腦換過內容的分譜
@@ -159,7 +170,9 @@ class CatalogCore:
             self._link = GoogleLink(remote, self._tell_status)
             keeper = _Keeper(self)
             self._mirror = CatalogMirror(self._store, self._link, remote, keeper, self._tell_status)
-            self._sending = CatalogSending(self._link, remote.jobs, keeper, self._mirror.read_again, self._tell_status)
+            self._sending = CatalogSending(
+                self._link, remote.jobs, keeper, self._mirror.read_again, self._mirror.note_sent, self._tell_status,
+            )
             self._uploads = ScoreUploads(self._store, self._link, keeper, self._tell_status)
             for member in (self._mirror, self._sending, self._uploads):
                 self._link.join(member)
@@ -222,21 +235,23 @@ class CatalogCore:
         """讀與抄的那一邊說的，加上還沒送的：沒傳上去的先說，再來是正在傳、正在抄"""
         status, failed = self._mirror.status, self._uploads.not_sent
         unsent = self._unsent - {(SHEET_PARTS, each.place.part_id) for each in failed}
-        trouble, conflicts = self._sending.trouble, self._state.conflicts
+        trouble, to_choose = self._sending.trouble, len(self.elsewhere.to_choose)
         troubles = tuple(dict.fromkeys((*status.troubles, *((trouble,) if trouble else ()))))
         kind = status.kind
         if kind in (StatusKind.DOWNLOADING, StatusKind.INCOMPLETE, StatusKind.NOT_UPDATED, StatusKind.COMPLETE):
             if failed:
                 kind = StatusKind.INCOMPLETE
-            elif unsent and not self._sending.is_stuck:
+            elif self._is_held:
+                kind = StatusKind.UNDECIDED
+            elif (unsent or self._pages.waiting) and not self._sending.is_stuck:
                 kind = StatusKind.UPLOADING
             elif kind is StatusKind.COMPLETE and (troubles or unsent):
                 kind = StatusKind.NOT_UPDATED
-            elif kind is StatusKind.COMPLETE and conflicts:
+            elif kind is StatusKind.COMPLETE and to_choose:
                 kind = StatusKind.UNDECIDED
         return replace(
             status, kind=kind, not_sent=failed, troubles=troubles, never_read=not self._state.base,
-            unsent=len(unsent), conflicts=len(conflicts),
+            unsent=len(unsent) + len(self._pages.waiting), to_choose=to_choose,
         )
 
     def subscribe_status(self, listener: Callable[[], None]) -> Callable[[], None]:
@@ -259,6 +274,16 @@ class CatalogCore:
         """看別處有沒有改，改過才重讀；start 之後定時或切回視窗時呼叫，沒有改過時只有一個請求，狀態不變"""
         if self._mirror is not None:
             self._mirror.look()
+
+    def look_if_due(self) -> None:
+        """切回視窗時呼叫的 look：剛看過的不再看"""
+        if self._mirror is not None:
+            self._mirror.look_if_due()
+
+    def watch(self) -> None:
+        """從現在起，閒置時每分鐘看一次別處有沒有改（services/catalog_mirror.py 的 LOOK_SECONDS）"""
+        if self._mirror is not None:
+            self._mirror.watch()
 
     def send_now(self) -> None:
         """不等停手，現在就把還沒送的送出去；要關閉、等它傳完時用"""
@@ -333,6 +358,106 @@ class CatalogCore:
             raise
         self._store.end_import()
         return piece_id
+
+    # --- 別處改的 ---
+
+    @property
+    def elsewhere(self) -> Elsewhere:
+        """別處改的：要人選的、看不懂沒收進來的、已經收進來的"""
+        state, pages = self._state, self._pages
+        if self._elsewhere is None or self._elsewhere[0] is not state or self._elsewhere[1] is not pages:
+            self._elsewhere = state, pages, found_elsewhere(state, pages, self._device)
+        return self._elsewhere[2]
+
+    def choose(self, item: ToChoose, option: int, values: Mapping[str, str] = MappingProxyType({})) -> bool:
+        """選好一處；兩邊改到同一格的馬上照選的換，復原時再問一次。給人看的頁上的跟著下一次送出做
+
+        Args:
+            item: elsewhere.to_choose 裡的一處
+            option: 選了第幾個（從 0 起算）
+            values: 選了要填的：欄位的鍵 → 填的字
+
+        Returns:
+            復原得回來
+
+        Raises:
+            CatalogReadOnly: 這次不能改譜庫
+            OSError: 寫不進這台電腦，維持原本的樣子
+        """
+        if isinstance(item.source, Conflict):
+            return self._answer(item.source, use_theirs=bool(option))
+        spot = removal_of(item.source, option)
+        if spot is not None:
+            self._change(lambda edits: remove_row(edits, spot.page, spot.row_id), lambda _done: Spot(Area.ELSEWHERE))
+            return True
+        self._send_with(Picked(item.source, option, tuple(values.items())))
+        return False
+
+    def retype(self, item: Unread, text: str) -> None:
+        """看不懂的一格重打，跟著下一次送出寫到試算表上再收進來；還是看不懂的會再列出來"""
+        self._send_with(Retyped(item.source.spot, item.typed, text))
+
+    def put_back(self, item: TakenItem) -> Optional[Travelled]:
+        """把收進來的一項改回去，也送到 Google；之後又改過的那幾格不動
+
+        Returns:
+            有幾處沒有動；什麼都沒有動時 is_changed 是 False
+
+        Raises:
+            CatalogReadOnly: 這次不能改譜庫
+            OSError: 寫不進這台電腦，維持原本的樣子
+        """
+        self._check_writable()
+        spot = Spot(Area.ELSEWHERE)
+        with self._lock:
+            rows, skipped = reverted(Step(spot, item.changes), self._state.rows)
+            step = step_between(self._state.rows, rows, spot)
+            if step.is_empty:
+                return Travelled(spot, skipped, is_changed=False)
+            self._keep_changed(replace(self._state, rows=rows, steps=self._with_step(step), undone=()))
+        self._tell()
+        self._tell_status()
+        return Travelled(spot, skipped)
+
+    def mark_seen(self) -> None:
+        """人看過了：收進來的不再列，還沒選、還沒改的留著，不再提示；寫不進這台電腦也沒關係，下次再提示一次"""
+        with self._lock:
+            state = replace(self._state, taken=Taken(), seen=self.elsewhere.keys)
+            self._pages = replace(self._pages, discarded=())
+            if not self._read_only and state != self._state:
+                try:
+                    self._store.save(state)
+                except OSError:
+                    pass
+                self._state = state
+        self._tell_status()
+
+    def _answer(self, conflict: Conflict, use_theirs: bool) -> bool:
+        """選好兩邊改到同一格的一處；已經不必選的不做"""
+        self._check_writable()
+        with self._lock:
+            state = self._state
+            if conflict not in state.conflicts:
+                return False
+            rows, base = answered(conflict, use_theirs, state.rows, self._base_rows)
+            step = replace(
+                step_between(state.rows, rows, Spot(Area.ELSEWHERE)), answers=(Answer(conflict, conflict.seen_in(state.rows)),),
+            )
+            conflicts = tuple(each for each in state.conflicts if each != conflict)
+            self._to_compare = True
+            self._keep_changed(replace(state, rows=rows, conflicts=conflicts, steps=self._with_step(step), undone=()), base)
+        self._tell()
+        self._tell_status()
+        return True
+
+    def _send_with(self, decision: Decision) -> None:
+        """跟著下一次送出做的一件，馬上送"""
+        self._check_writable()
+        with self._lock:
+            self._pages = replace(self._pages, waiting=(*self._pages.waiting, decision))
+            self._look_over(touched=True)
+        self.send_now()
+        self._tell_status()
 
     # --- 樂器表 ---
     # 每一個都丟得出 NotThere（曲目或聲部已經不在）、CatalogReadOnly 與 OSError（寫不進這台電腦）
@@ -452,17 +577,19 @@ class CatalogCore:
         self._check_writable()
         with self._lock:
             steps, others = (self._state.steps, self._state.undone) if is_undo else (self._state.undone, self._state.steps)
-            rows, done = self._state.rows, None
+            rows, conflicts, done = self._state.rows, self._state.conflicts, None
             while steps and done is None and steps[-1].mark not in self._unfinished_steps:
                 steps, step = steps[:-1], steps[-1]
                 rows, skipped = reverted(step, self._state.rows)
-                back = step_between(self._state.rows, rows, step.spot)
+                answers = again_open(step.answers, rows) if is_undo else step.answers
+                back = replace(step_between(self._state.rows, rows, step.spot), answers=answers)
+                conflicts = with_reopened(conflicts, answers) if is_undo else without_answered(conflicts, answers)
                 if not back.is_empty:
                     others = (*others, back)[-STEPS_KEPT:]
                 if skipped or not back.is_empty:
                     done = Travelled(step.spot, skipped, not back.is_empty)
             steps, undone = (steps, others) if is_undo else (others, steps)
-            state = replace(self._state, rows=rows, steps=steps, undone=undone)
+            state = replace(self._state, rows=rows, conflicts=conflicts, steps=steps, undone=undone)
             if state == self._state:
                 return None
             self._keep_changed(state)
@@ -506,22 +633,30 @@ class CatalogCore:
         self._tell_status()
         return result
 
-    def _keep_changed(self, state: CatalogState) -> None:
+    def _keep_changed(self, state: CatalogState, base: Optional[Rows] = None) -> None:
         """寫下人改了之後的內容，_lock 拿著時呼叫
+
+        Args:
+            state: 改了之後的
+            base: 上次同步時的樣子跟著換成什麼（人選了兩邊改到同一格的）；省略時不換
 
         Raises:
             OSError: 寫不進這台電腦，維持原本的樣子
         """
-        state = self._signed(state)
+        base = self._base if base is None else base
+        state = self._signed(state, base)
         view = CatalogView(state)
-        self._store.save(state)
+        if base is self._base:
+            self._store.save(state)
+        else:
+            state = self._store.save_read(state, base)
         self._to_compare = self._to_compare or len(state.conflicts) < len(self._state.conflicts)
-        self._state, self._view = state, view
+        self._state, self._base, self._view = state, base, view
         self._turns += 1
         self._look_over(touched=True)
 
-    def _signed(self, state: CatalogState) -> CatalogState:
-        """人改了之後的內容：改過的列記下什麼時候、在哪台電腦改的，新放的譜記下要傳"""
+    def _signed(self, state: CatalogState, base: Optional[Rows]) -> CatalogState:
+        """人改了之後的內容：改過的列記下什麼時候、在哪台電腦改的，新放的譜記下要傳；base 是上次同步時的樣子"""
         stamp = dict(zip(STAMPS, (self._now().isoformat(timespec="seconds"), self._device)))
         rows: Dict[str, Dict[str, Mapping[str, str]]] = {}
         for sheet, found in state.rows.items():
@@ -531,8 +666,8 @@ class CatalogCore:
                 for row_id, row in found.items()
             }
         return replace(
-            with_changes(self._state, rows, self._base, self._has_score), conflicts=still_open(state.conflicts, rows),
-            steps=state.steps, undone=state.undone,
+            with_changes(self._state, rows, base, self._has_score), steps=state.steps, undone=state.undone,
+            conflicts=still_open(state.conflicts, rows, base if base is not None else CatalogState.empty(state.locale).rows),
         )
 
     @property
@@ -553,8 +688,14 @@ class CatalogCore:
         sheet = unsent_places(self._base_rows, state.rows, state.conflicts, held_parts(state), state.sent)
         uploads = wanted_uploads(state, self._base)
         self._unsent = sheet | {(SHEET_PARTS, each.place.part_id) for each in uploads}
-        self._sending.expect(bool(sheet) or self._to_compare, touched)
+        has_unsent = bool(sheet or self._to_compare or self._pages.waiting) and not self._is_held
+        self._sending.expect(has_unsent, touched)
         self._uploads.want(uploads)
+
+    @property
+    def _is_held(self) -> bool:
+        """Google 上有工作表整張換過、一次少掉很多列，等人選：這之前不合併也不送"""
+        return any(conflict.is_wiped for conflict in self._state.conflicts)
 
     def _has_score(self, md5: str) -> bool:
         """這份內容在不在這台電腦上"""
@@ -605,11 +746,20 @@ class CatalogCore:
             self._on_drive = on_drive = without_ours(on_drive, self._state, self._base_rows, self._just_put)
             remote = as_on_drive(there, on_drive)
             base = self._base if self._base is not None else without_base(self._state.rows, remote)
-            found = reconciled(self._state.rows, self._state.sent, base, remote)
+            found = self._reconciled(base, remote, whole.sheet_ids)
+            if whole.report is not None:
+                self._pages = self._pages.after(whole.report)
             state = replace(self._with_composers_of(found), locale=whole.locale, name=self._state.name or whole.name)
-            changed = self._keep_merged(state, found.both)
+            if self._base is not None and state.base and not found.is_held:  # 第一次讀到的、不知道原本是什麼的，不算收進了什麼
+                state = replace(state, taken=with_taken(state.taken, found.rows, found.both.rows, found.base, remote))
+            changed = self._keep_merged(state, found, found.both, whole.sheet_ids)
         if changed:
             self._tell()
+
+    def _reconciled(self, base: Rows, remote: Rows, tabs: Mapping[str, str]) -> Reconciled:
+        """這台電腦的跟 Google 上的合起來；tabs 是現在每張工作表的 ID"""
+        state = self._state
+        return reconciled(state.rows, state.sent, base, remote, state.conflicts, Tabs(state.tabs, tabs))
 
     def _with_composers_of(self, found: Reconciled) -> CatalogState:
         """兩台各加的作曲家合的時候併成一位，復原與重做記的也跟著換"""
@@ -618,11 +768,12 @@ class CatalogCore:
 
     # --- 送到 Google 的 ---
 
-    def _next_step(self, remote: Rows, turn: Turn) -> _Delivery:
+    def _next_step(self, remote: Rows, tabs: Mapping[str, str], turn: Turn) -> _Delivery:
         """照 Google 上現在的內容比出要寫哪幾格；寫之前先記下要寫什麼，回應沒收到時才認得出是自己寫的
 
         Args:
             remote: Google 上現在的
+            tabs: 現在每張工作表的 ID
             turn: 哪一輪；不算數的什麼都不做
 
         Raises:
@@ -631,7 +782,7 @@ class CatalogCore:
         with self._lock:
             if not turn.is_current:
                 rows = self._state.rows
-                return _Delivery(Reconciled(Merged(rows, remote), rows, remote), Outgoing(), remote)
+                return _Delivery(Reconciled(Merged(rows, remote), rows, remote), Outgoing(), remote, tabs)
             # 讀過之後才寫上去的內容指紋是對的，不必再換成那時 Drive 上的
             parts = remote[SHEET_PARTS]
             self._on_drive = {
@@ -639,20 +790,24 @@ class CatalogCore:
                 if part_id not in parts or parts[part_id]["md5"] == seen.sheet
             }
             remote = as_on_drive(remote, self._on_drive)
-            found = reconciled(self._state.rows, self._state.sent, self._base, remote)
+            found = self._reconciled(self._base, remote, tabs)
+            if found.is_held:
+                return _Delivery(found, Outgoing(), remote, tabs)
             # 合好之後登記的檔可能換成別台傳的那一個了：這台電腦的內容還沒放進去的，先不說它就在裡面
             held = held_parts(with_merged(self._state, found.both.rows, found.both.base, self._has_score))
             out = outgoing(found.both, remote, held)
             changed = self._keep_read(replace(self._with_composers_of(found), rows=found.rows, sent=out.sent), found.base)
         if changed:
             self._tell()
-        return _Delivery(found, out, remote)
+        return _Delivery(found, out, remote, tabs)
 
-    def _sent(self, step: _Delivery, turn: Turn) -> None:
+    def _sent(self, step: _Delivery, report: TakeInReport, decisions: Sequence[Decision], turn: Turn) -> None:
         """寫進去了：base 往前，讀到的別處改的收進來；送的時候人又改的留著，下次再送
 
         Args:
             step: 送的那一次
+            report: 從給人看的頁收進了什麼
+            decisions: 一起送去的，人選的與重打的
             turn: 哪一輪；不算數的什麼都不做
 
         Raises:
@@ -661,23 +816,34 @@ class CatalogCore:
         with self._lock:
             if not turn.is_current:
                 return
-            done = settled(step.found.rows, self._state.rows, step.found.both, step.out, step.found.base, step.remote)
-            changed = self._keep_merged(self._state, done)
+            self._pages = self._pages.after(report, decisions)
+            found, state = step.found, self._state
+            if found.is_held:
+                changed = self._keep_merged(state, found, found.both, step.tabs)
+            else:
+                done = settled(found.rows, state.rows, found.both, step.out, found.base, step.remote)
+                state = replace(state, taken=with_taken(state.taken, state.rows, done.rows, found.base, step.remote))
+                changed = self._keep_merged(state, found, done, step.tabs)
         if changed:
             self._tell()
 
-    def _keep_merged(self, state: CatalogState, both: Merged) -> bool:
-        """寫下跟 Google 上的合好之後的樣子，_lock 拿著時呼叫
+    def _keep_merged(self, state: CatalogState, found: Reconciled, both: Merged, tabs: Mapping[str, str]) -> bool:
+        """寫下跟 Google 上的合好之後的樣子，_lock 拿著時呼叫；要先問人的只記下要問什麼
 
         Args:
             state: 列以外的都換好了
-            both: 合好的
+            found: 合的結果
+            both: 合好的；送的時候人又改的也在
+            tabs: 讀到的時候每張工作表的 ID
 
         Returns:
             內容有沒有變
         """
         self._to_compare = False
-        state = replace(with_merged(state, both.rows, both.base, self._has_score), sent={}, conflicts=both.conflicts)
+        if found.is_held:
+            return self._keep_read(replace(self._state, conflicts=found.both.conflicts), self._base_rows)
+        tabs = {**state.tabs, **{sheet: tab for sheet, tab in tabs.items() if tab and sheet in NUMBERED_SHEETS}}
+        state = replace(with_merged(state, both.rows, both.base, self._has_score), sent={}, conflicts=both.conflicts, tabs=tabs)
         return self._keep_read(state, both.base)
 
     # --- 傳到 Drive 的 ---
@@ -777,13 +943,21 @@ class _Keeper:
         """一份檔換了內容"""
         self._core._take_content(file_id, md5, turn)
 
-    def next_step(self, remote: Rows, turn: Turn) -> _Delivery:
-        """比出要寫哪幾格"""
-        return self._core._next_step(remote, turn)
+    def stamp(self) -> Mapping[str, str]:
+        """從頁上收進的列要寫的"""
+        return dict(zip(STAMPS, (self._core._now().isoformat(timespec="seconds"), CHANGED_ON_SHEET)))
 
-    def sent(self, step: _Delivery, turn: Turn) -> None:
+    def decisions(self) -> Sequence[Decision]:
+        """人選好、重打了的"""
+        return self._core._pages.waiting
+
+    def next_step(self, remote: Rows, tabs: Mapping[str, str], turn: Turn) -> _Delivery:
+        """比出要寫哪幾格"""
+        return self._core._next_step(remote, tabs, turn)
+
+    def sent(self, step: _Delivery, report: TakeInReport, decisions: Sequence[Decision], turn: Turn) -> None:
         """寫進去了"""
-        self._core._sent(step, turn)
+        self._core._sent(step, report, decisions, turn)
 
     @property
     def state(self) -> CatalogState:

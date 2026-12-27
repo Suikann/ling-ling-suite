@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass, field, fields
 from enum import Enum
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
+from core.catalog_conflicts import Conflict, NewerConflict, packed_conflict, unpacked_conflict
 from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS
 from core.catalog_rows import Row
 
@@ -26,6 +27,7 @@ class Area(str, Enum):
     CATALOG = "catalog"
     PERFORMANCES = "performances"
     SETTINGS = "settings"
+    ELSEWHERE = "elsewhere"
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,17 @@ class RowChange(NamedTuple):
         return self.before is None or self.after is None
 
 
+class Answer(NamedTuple):
+    """這一步選好的一處；復原時再問一次，除非那之後又改過了
+
+    Attributes:
+        conflict: 要人選的那一處
+        mine: 同一處，記的是選之前這台電腦的那幾列
+    """
+    conflict: Conflict
+    mine: Conflict
+
+
 @dataclass(frozen=True)
 class Step:
     """復原一次改回去的全部
@@ -74,15 +87,17 @@ class Step:
         spot: 改在哪裡
         changes: 改到的每一列
         mark: 一次做好幾件的，做完之前以它認出要併進哪一步；不存下來，其他的是空字串
+        answers: 選好的那幾處（core/catalog_answers.py）；留著這台電腦的那種沒有改到列
     """
     spot: Spot
     changes: Tuple[RowChange, ...]
     mark: str = field(default="", compare=False)
+    answers: Tuple[Answer, ...] = ()
 
     @property
     def is_empty(self) -> bool:
-        """沒有改到東西"""
-        return all(change.before == change.after for change in self.changes)
+        """沒有改到東西，也沒有選"""
+        return not self.answers and all(change.before == change.after for change in self.changes)
 
 
 class NewerStep(Exception):
@@ -99,6 +114,7 @@ def packed_step(step: Step) -> Dict[str, Any]:
                 for side in (change.before, change.after)
             ), change.follows,
         ] for change in step.changes],
+        **({"answers": [[packed_conflict(each) for each in answer] for answer in step.answers]} if step.answers else {}),
     }
 
 
@@ -116,7 +132,10 @@ def unpacked_step(data: Any) -> Step:
             raise NewerStep(f"unknown spot: {spot}")
         if not all(isinstance(text, str) for text in spot.values()):
             raise ValueError("unreadable spot")
-        return Step(Spot(**{**spot, "area": Area(area)}), changes)
+        answers = tuple(Answer(*(unpacked_conflict(each) for each in answer)) for answer in data.get("answers", ()))
+        return Step(Spot(**{**spot, "area": Area(area)}), changes, answers=answers)
+    except NewerConflict as error:
+        raise NewerStep(str(error)) from error
     except (KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"unreadable step: {error}") from error
 

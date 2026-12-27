@@ -5,17 +5,18 @@
 這台電腦的先留著、不寫到 Google；Google 上的是什麼、什麼時候在哪裡改的一起記著，離線時也說得出來。跟著譜庫的內容一起存
 （core/catalog_state.py 的 CatalogState.conflicts），下次合在一起時重新比出來，已經一樣的就不在了。
 
-選好之後（還沒有畫面）：「用這台電腦的」是把 base 的那幾格換成 theirs，之後就會送出去；「用 Google 上的」是 base 與內容都換成 theirs。
+選好之後怎麼做在 core/catalog_answers.py。選過又復原的（is_asked_again）不是比出來的，由記著的留到下一次選。
 
 使用範例：
     conflict = Conflict(SHEET_PIECES, ("p1",), ("title",), theirs={SHEET_PIECES: {"p1": {...}}})
     conflict.theirs[SHEET_PIECES]["p1"]["changed_by"]
     (SHEET_PIECES, "p1", "title") in undecided([conflict])
 """
-from dataclasses import dataclass, field
-from typing import Iterable, Set, Tuple
+from dataclasses import dataclass, field, replace
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from core.catalog_rows import Rows
+from core.catalog_constants import FILLED_COLUMNS, NUMBERED_SHEETS, SHEET_HEADERS
+from core.catalog_rows import Row, Rows
 
 # 哪張工作表的哪一列
 Place = Tuple[str, str]
@@ -31,43 +32,93 @@ class Conflict:
         keys: 哪幾欄；一邊刪了整列、另一邊改過時是空的
         along: 一邊刪掉一整首、一整個版本，另一邊改過或加了裡面的東西時，跟著一起留的其他列；選的時候要一起
         theirs: Google 上的那幾列（連同 changed_at、changed_by）；Google 上已經刪掉的不在裡面
+        is_wiped: 整張工作表換過、或一次少掉很多列（core/catalog_lost.py）：選好之前整份都不合併
+        is_asked_again: 選過又復原的：Google 上可能已經是這台電腦的，比不出來，留著等人再選
     """
     sheet: str
     row_ids: Tuple[str, ...]
     keys: Tuple[str, ...] = ()
     along: Tuple[Place, ...] = ()
     theirs: Rows = field(default_factory=dict, hash=False)
+    is_wiped: bool = False
+    is_asked_again: bool = False
 
     @property
     def places(self) -> Tuple[Place, ...]:
         """有關的每一列"""
         return (*((self.sheet, row_id) for row_id in self.row_ids), *self.along)
 
+    def their_row(self, place: Place) -> Optional[Row]:
+        """Google 上的那一列；已經刪掉的為 None"""
+        return self.theirs.get(place[0], {}).get(place[1])
+
     def seen_in(self, remote: Rows) -> "Conflict":
         """同一處，theirs 換成 remote 上的"""
-        theirs: dict = {}
+        theirs: Dict[str, Dict[str, Row]] = {}
         for sheet, row_id in self.places:
             if row_id in remote[sheet]:
                 theirs.setdefault(sheet, {})[row_id] = remote[sheet][row_id]
-        return Conflict(self.sheet, self.row_ids, self.keys, self.along, theirs)
+        return replace(self, theirs=theirs)
 
 
-def still_open(conflicts: Iterable[Conflict], rows: Rows) -> Tuple[Conflict, ...]:
-    """這台電腦又改了之後，還要人選的：已經改成跟 Google 上的一樣，或整列刪掉、放回去的不算，要重新比一次
+def _is_open(conflict: Conflict, rows: Rows) -> bool:
+    """這台電腦的跟 Google 上的還是不同"""
+    pairs = [(rows[sheet].get(row_id), conflict.their_row((sheet, row_id))) for sheet, row_id in conflict.places]
+    if not conflict.keys:
+        return any((mine is None) != (theirs is None) for mine, theirs in pairs)
+    return all(mine is not None for mine, _theirs in pairs) and any(
+        theirs is None or mine[key] != theirs[key] for mine, theirs in pairs for key in conflict.keys
+    )
+
+
+def is_same_at(conflict: Conflict, one: Rows, other: Rows) -> bool:
+    """有關的那幾格（整列的是整列）在兩份內容裡一樣不一樣"""
+    for sheet, row_id in conflict.places:
+        first, second = one[sheet].get(row_id), other[sheet].get(row_id)
+        if first is None or second is None:
+            if first is not second:
+                return False
+        elif any(first.get(key, "") != second.get(key, "") for key in conflict.keys or _typed_keys(sheet)):
+            return False
+    return True
+
+
+def _typed_keys(sheet: str) -> List[str]:
+    """人改得到的欄"""
+    return [key for key in SHEET_HEADERS[sheet] if key not in FILLED_COLUMNS[sheet]]
+
+
+def still_open(conflicts: Iterable[Conflict], rows: Rows, base: Rows) -> Tuple[Conflict, ...]:
+    """這台電腦又改了之後，還要人選的
+
+    已經改成跟 Google 上的一樣，或整列刪掉、放回去的不算；改回上次同步時的樣子（復原）的也不算，照 Google 的就好。這兩種都要重新
+    比一次。
 
     Args:
         conflicts: 記著的
         rows: 這台電腦現在的內容
+        base: 上次同步時的樣子
     """
-    def is_open(conflict: Conflict) -> bool:
-        """兩邊還是不同"""
-        pairs = [(rows[sheet].get(row_id), conflict.theirs.get(sheet, {}).get(row_id)) for sheet, row_id in conflict.places]
-        if not conflict.keys:
-            return any((mine is None) != (theirs is None) for mine, theirs in pairs)
-        return all(mine is not None for mine, _theirs in pairs) and any(
-            theirs is None or mine[key] != theirs[key] for mine, theirs in pairs for key in conflict.keys
-        )
-    return tuple(conflict for conflict in conflicts if is_open(conflict))
+    return tuple(
+        conflict for conflict in conflicts
+        if _is_open(conflict, rows) and (conflict.is_wiped or conflict.is_asked_again or not is_same_at(conflict, rows, base))
+    )
+
+
+def asked_again(conflicts: Iterable[Conflict], before: Rows, both: Rows, found: Iterable[Conflict]) -> Tuple[Conflict, ...]:
+    """選過又復原的裡，跟 Google 上的合好之後還要問的：這次又比出來同一處的、別處又改過的不算
+
+    Args:
+        conflicts: 記著的
+        before: 合之前這台電腦的
+        both: 合好的
+        found: 這次比出來的
+    """
+    asked = undecided(found)
+    return tuple(
+        conflict for conflict in conflicts if conflict.is_asked_again and _is_open(conflict, both)
+        and is_same_at(conflict, before, both) and not asked & undecided([conflict])
+    )
 
 
 def undecided(conflicts: Iterable[Conflict]) -> Set[Tuple[str, str, str]]:
@@ -80,3 +131,52 @@ def undecided(conflicts: Iterable[Conflict]) -> Set[Tuple[str, str, str]]:
 def undecided_rows(conflicts: Iterable[Conflict], sheet: str, key: str) -> Set[str]:
     """sheet 裡 key 這一欄、或整列要人選的有哪幾列"""
     return {row_id for name, row_id, column in undecided(conflicts) if name == sheet and column in ("", key)}
+
+
+# --- 存成檔案 ---
+
+_KEYS = ("sheet", "row_ids", "keys", "along", "theirs")
+_WIPED, _AGAIN = "wiped", "again"
+
+
+class NewerConflict(Exception):
+    """更新版的泠靈記的一處：有這一版不認得的東西"""
+
+
+def packed_conflict(conflict: Conflict) -> Dict[str, Any]:
+    """換成可以存成 JSON 的樣子；空白的欄不寫"""
+    theirs = {
+        sheet: {row_id: {key: value for key, value in row.items() if value} for row_id, row in rows.items()}
+        for sheet, rows in conflict.theirs.items()
+    }
+    marks = {name: True for name, is_set in ((_WIPED, conflict.is_wiped), (_AGAIN, conflict.is_asked_again)) if is_set}
+    return {**dict(zip(_KEYS, (conflict.sheet, conflict.row_ids, conflict.keys, conflict.along, theirs))), **marks}
+
+
+def unpacked_conflict(data: Any) -> Conflict:
+    """packed_conflict 的反方向；沒寫的欄是空白
+
+    Raises:
+        NewerConflict: 更新版的泠靈記的
+        ValueError: 內容壞了
+    """
+    if not isinstance(data, dict):
+        raise ValueError("unreadable conflict")
+    try:
+        sheet, row_ids, keys, along, theirs = (data[key] for key in _KEYS)
+        strange = {*data} - {*_KEYS, _WIPED, _AGAIN} | {sheet, *theirs} - {*NUMBERED_SHEETS}
+        strange |= {*keys} - {*SHEET_HEADERS.get(sheet, ())} | {
+            key for name, rows in theirs.items() for row in rows.values() for key in row if key not in SHEET_HEADERS.get(name, ())
+        }
+        if strange:
+            raise NewerConflict(f"unknown: {', '.join(sorted(strange))}")
+        rows = {
+            name: {row_id: {key: str(row.get(key, "")) for key in SHEET_HEADERS[name]} for row_id, row in found.items()}
+            for name, found in theirs.items()
+        }
+        return Conflict(
+            sheet, tuple(row_ids), tuple(keys), tuple((name, row_id) for name, row_id in along), rows,
+            bool(data.get(_WIPED)), bool(data.get(_AGAIN)),
+        )
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ValueError(f"unreadable conflict: {error}") from error

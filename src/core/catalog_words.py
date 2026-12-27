@@ -1,0 +1,248 @@
+# -*- coding: utf-8 -*-
+"""
+譜庫的一列、一格寫成人看得懂的：在哪一首、叫什麼、哪一欄、什麼值
+
+「別處改的」要寫出改了什麼、兩邊各是什麼，程式用的工作表卻是編號與代碼。這裡把它們換成曲名、聲部名稱、「8:30」這種寫法，不碰畫面；
+回傳的是 Phrase 或資料本身的字（曲名），換介面語言時照樣跟著換。
+
+加一欄給人改的：在 _FIELDS 加上它叫什麼，值要換寫法的在 _VALUES 加一個。沒有登記的寫「其他資料」。
+
+使用範例：
+    words = CatalogWords(state.rows)
+    words.title(words.piece_of(SHEET_PARTS, row))           # 望春風
+    words.name(SHEET_PARTS, row)                            # 梆笛
+    words.field(SHEET_PARTS, "headcount_min")               # 人數
+    words.value(SHEET_PARTS, row, ("headcount_min", ...))   # 2-4
+"""
+from typing import Callable, Dict, Iterable, Mapping, Sequence, Tuple, Union
+
+from core.catalog_constants import (
+    PERFORMANCE_STATUS_LABELS, SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS,
+    SHEET_INSTRUMENTS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
+)
+from core.catalog_models import Part, is_true
+from core.catalog_voices import part_headcount
+from core.catalog_rows import Row, Rows
+from core.locale import Phrase, phrase
+from core.models import format_duration
+from core.movement_names import movement_numeral
+
+Words = Union[str, Phrase]
+
+BLANK = phrase("elsewhere.blank")
+_OTHER = phrase("elsewhere.field.other")
+
+_NOTES = {"notes": "notes"}
+_HEADCOUNT = dict.fromkeys(("headcount_min", "headcount_max", "headcount_open_ended"), "headcount")
+# 工作表 → 欄 → 字串鍵 elsewhere.field.<它>
+_FIELDS: Mapping[str, Mapping[str, str]] = {
+    SHEET_PIECES: {
+        "title": "title", "title_short": "title_short", "composer_id": "composer", "arranger": "arranger", "distinction": "distinction",
+        "form": "form", "opus": "opus", "catalog_number": "catalog_number", "genre": "genre", "instrumentation": "instrumentation",
+        "duration_minutes": "duration", "difficulty_level": "level", "active_edition_id": "active_edition", **_NOTES,
+    },
+    SHEET_COMPOSERS: {"name": "name", "name_short": "name_short", "nationality": "nationality", "era": "era", **_NOTES},
+    SHEET_EDITIONS: {
+        "publisher": "publisher", "edition_label": "edition", "catalog_number": "catalog_number", "year": "year",
+        "not_for_loan": "not_for_loan", "notes": "edition_notes",
+    },
+    SHEET_MOVEMENTS: {
+        "movement_number": "movement_number", "name": "movement_name", "tempo_marking": "tempo", "key_signature": "key",
+        "sort_order": "movement_order", **_NOTES,
+    },
+    SHEET_PARTS: {
+        "instrument_name": "voice", "md5": "score", "file_name": "score", "drive_file_id": "score", "sort_order": "voice_order",
+        "movement_id": "movement", "edition_id": "edition", "status": "status", **_HEADCOUNT, **_NOTES,
+    },
+    SHEET_PERFORMANCES: {
+        "piece_id": "title", "edition_id": "edition", "performance_date": "date", "venue": "venue", "conductor": "conductor",
+        "ensemble": "ensemble", "status": "status", "program_order": "program_order", "concert_id": "concert", "movement_id": "movement",
+        "soloist": "soloist", **_NOTES,
+    },
+    SHEET_DURATIONS: {"seconds": "duration"},
+    SHEET_SECTIONS: {"section": "section", "instrument": "instrument"},
+    SHEET_CONCERTS: {"name": "concert", "date": "date", "venue": "venue", "keep": "keep", **_NOTES},
+    SHEET_CONCERT_HEADCOUNTS: {**_HEADCOUNT, "part_id": "voice"},
+    SHEET_LOANS: {"date": "date", "borrower": "borrower", "items": "items", "edition_id": "edition", **_NOTES},
+    SHEET_INSTRUMENTS: {
+        "name_zh": "name_zh", "name_en": "name_en", "aliases": "aliases", "section_chinese": "section_chinese",
+        "section_western": "section_western", "sort_order": "instrument_order",
+    },
+}
+
+
+def field_words(sheet: str, key: str) -> Phrase:
+    """一欄叫什麼；人改不到、沒有登記的寫「其他資料」"""
+    name = _FIELDS.get(sheet, {}).get(key)
+    return phrase(f"elsewhere.field.{name}") if name else _OTHER
+
+
+def is_known_field(sheet: str, key: str) -> bool:
+    """人看得懂這一欄"""
+    return key in _FIELDS.get(sheet, {})
+
+
+class CatalogWords:
+    """照一份譜庫的內容寫"""
+
+    def __init__(self, rows: Rows, gone: Iterable[Tuple[str, str, Row]] = ()):
+        """
+        Args:
+            rows: 譜庫的內容
+            gone: 已經不在裡面、照樣要寫出來的列：（工作表，編號，那一列）
+        """
+        self._rows = rows
+        self._gone: Dict[Tuple[str, str], Row] = {(sheet, row_id): row for sheet, row_id, row in gone}
+
+    def row(self, sheet: str, row_id: str) -> Row:
+        """一列；找不到時是空的"""
+        return self._rows[sheet].get(row_id) or self._gone.get((sheet, row_id)) or {}
+
+    # --- 在哪裡 ---
+
+    def piece_of(self, sheet: str, row: Row) -> str:
+        """一列算在哪一首：曲目的編號；不屬於哪一首的是空字串"""
+        if sheet == SHEET_PIECES:
+            return row.get("id", "")
+        if sheet in (SHEET_PARTS, SHEET_LOANS) or sheet == SHEET_DURATIONS and not row.get("piece_id"):
+            return self.row(SHEET_EDITIONS, row.get("edition_id", "")).get("piece_id", "")
+        if sheet == SHEET_CONCERT_HEADCOUNTS:
+            return self.row(SHEET_PERFORMANCES, row.get("performance_id", "")).get("piece_id", "")
+        return row.get("piece_id", "") if sheet in (SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_DURATIONS, SHEET_PERFORMANCES) else ""
+
+    def title(self, piece_id: str) -> Words:
+        """一首的曲名"""
+        return self.row(SHEET_PIECES, piece_id).get("title", "").strip() or phrase("elsewhere.untitled")
+
+    def name(self, sheet: str, row: Row) -> Words:
+        """一列叫什麼，寫在它的欄前面：聲部連同是哪個樂章、哪個版本；一首只有一個、不必分的是空字串"""
+        if sheet == SHEET_COMPOSERS:
+            return row.get("name", "").strip() or _OTHER
+        if sheet == SHEET_CONCERTS:
+            return row.get("name", "").strip() or _day(row.get("date", "")) or phrase("elsewhere.a_concert")
+        if sheet == SHEET_INSTRUMENTS:
+            return row.get("name_zh", "").strip() or row.get("name_en", "").strip() or _OTHER
+        if sheet == SHEET_SECTIONS:
+            return row.get("instrument", "").strip() or _OTHER
+        if sheet == SHEET_EDITIONS:
+            return self._edition(row.get("id", ""))
+        if sheet == SHEET_MOVEMENTS:
+            return self.movement(row.get("id", ""))
+        if sheet == SHEET_PARTS:
+            return self._joined(self.place(row), self.voice(row))
+        if sheet == SHEET_DURATIONS:
+            return self.movement(row.get("movement_id", ""))
+        if sheet == SHEET_PERFORMANCES:
+            concert = self.row(SHEET_CONCERTS, row.get("concert_id", ""))
+            day = _day(row.get("performance_date", "") or concert.get("date", ""))
+            return concert.get("name", "").strip() or day or phrase("elsewhere.a_concert")
+        if sheet == SHEET_CONCERT_HEADCOUNTS:
+            part = self.row(SHEET_PARTS, row.get("part_id", ""))
+            return self.voice(part) if part else ""
+        if sheet == SHEET_LOANS:
+            return row.get("borrower", "").strip() or _day(row.get("date", "")) or _OTHER
+        return ""
+
+    def voice(self, part: Row) -> Words:
+        """分譜的一列是哪個聲部；總譜寫「總譜」"""
+        return phrase("library.score") if is_true(part.get("is_score", "")) else part.get("instrument_name", "").strip() or _OTHER
+
+    def place(self, part: Row) -> str:
+        """分譜的一列在哪個版本、哪個樂章；只有一個時不寫"""
+        return self._joined(self._edition(part.get("edition_id", "")), self.movement(part.get("movement_id", "")))
+
+    def movement(self, movement_id: str) -> str:
+        """樂章：編號與名稱；整首的是空字串"""
+        row = self.row(SHEET_MOVEMENTS, movement_id)
+        return self._joined(movement_numeral(row.get("movement_number", "")), row.get("name", "").strip())
+
+    def _edition(self, edition_id: str) -> str:
+        """版本的名稱；一首只有一個版本時是空字串"""
+        row = self.row(SHEET_EDITIONS, edition_id)
+        is_sole = not any(
+            each["piece_id"] == row.get("piece_id") and each["id"] != edition_id for each in self._rows[SHEET_EDITIONS].values()
+        )
+        return "" if is_sole else row.get("edition_label", "").strip() or row.get("publisher", "").strip()
+
+    @staticmethod
+    def _joined(*texts: Words) -> Words:
+        """空白隔開，空的不寫"""
+        found = [text for text in texts if text]
+        if len(found) == 1 or all(isinstance(text, str) for text in found):
+            return found[0] if len(found) == 1 else " ".join(found)
+        return phrase("elsewhere.beside", first=found[0], second=found[1])
+
+    # --- 是什麼 ---
+
+    def value(self, sheet: str, row: Row, keys: Sequence[str]) -> Words:
+        """一格寫成人看得懂的；沒有填的寫「空白」
+
+        Args:
+            sheet: 哪張工作表
+            row: 那一列
+            keys: 哪幾欄：人數的三欄一起是一格
+        """
+        key = keys[0]
+        write = _VALUES.get((sheet, key)) or _VALUES.get(("", key))
+        return (write(self, row) if write else row.get(key, "").strip()) or BLANK
+
+    def _composer(self, row: Row) -> Words:
+        """曲目的作曲家"""
+        return self.row(SHEET_COMPOSERS, row.get("composer_id", "")).get("name", "").strip()
+
+    def _concert(self, row: Row) -> Words:
+        """演出紀錄是哪一場"""
+        found = self.row(SHEET_CONCERTS, row.get("concert_id", ""))
+        return self.name(SHEET_CONCERTS, found) if found else ""
+
+    def _active_edition(self, row: Row) -> Words:
+        """使用中的版本"""
+        return self._edition(row.get("active_edition_id", "")) or (phrase("elsewhere.only_edition") if row.get("active_edition_id") else "")
+
+
+def _day(text: str) -> str:
+    """日期寫成 2026/12/11；不是這種寫法的照原樣"""
+    return text.strip().replace("-", "/")
+
+
+def _yes(key: str) -> Callable[[CatalogWords, Row], Words]:
+    """是非欄"""
+    return lambda _words, row: phrase("elsewhere.yes") if is_true(row.get(key, "")) else phrase("elsewhere.no")
+
+
+def _score(_words: CatalogWords, row: Row) -> Words:
+    """有沒有譜"""
+    return phrase("elsewhere.has_score") if row.get("md5") or row.get("drive_file_id") else phrase("elsewhere.no_score")
+
+
+def _seconds(_words: CatalogWords, row: Row) -> Words:
+    """秒數寫成 8:30"""
+    text = row.get("seconds", "").strip()
+    return format_duration(int(text)) if text.isdigit() else text
+
+
+def _headcount(_words: CatalogWords, row: Row) -> Words:
+    """人數寫成 2-4、2 以上"""
+    return part_headcount(Part(**{key: row.get(key, "") for key in _HEADCOUNT})).stored_text()
+
+
+def _status(_words: CatalogWords, row: Row) -> Words:
+    """演出的狀態；不認得的照原樣"""
+    text = row.get("status", "").strip()
+    return phrase(f"catalog.performance.status.{text}") if text in PERFORMANCE_STATUS_LABELS else text
+
+
+# 值要換寫法的：（工作表，欄），工作表空白的是哪一張都一樣
+_VALUES: Mapping[Tuple[str, str], Callable[[CatalogWords, Row], Words]] = {
+    (SHEET_PIECES, "composer_id"): CatalogWords._composer, (SHEET_PIECES, "active_edition_id"): CatalogWords._active_edition,
+    (SHEET_EDITIONS, "not_for_loan"): _yes("not_for_loan"), (SHEET_CONCERTS, "keep"): _yes("keep"),
+    (SHEET_PERFORMANCES, "piece_id"): lambda words, row: words.title(row.get("piece_id", "")),
+    (SHEET_PERFORMANCES, "concert_id"): CatalogWords._concert, (SHEET_PERFORMANCES, "status"): _status,
+    (SHEET_DURATIONS, "seconds"): _seconds,
+    ("", "edition_id"): lambda words, row: words._edition(row.get("edition_id", "")) or phrase("elsewhere.only_edition"),
+    ("", "movement_id"): lambda words, row: words.movement(row.get("movement_id", "")) or phrase("elsewhere.whole_piece"),
+    ("", "part_id"): lambda words, row: words.voice(words.row(SHEET_PARTS, row.get("part_id", ""))),
+    **{("", key): _headcount for key in _HEADCOUNT},
+    **{(SHEET_PARTS, key): _score for key in ("md5", "drive_file_id", "file_name")},
+    **{("", key): (lambda key: lambda _words, row: _day(row.get(key, "")))(key) for key in ("date", "performance_date")},
+}

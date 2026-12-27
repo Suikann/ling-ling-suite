@@ -19,10 +19,11 @@ from core.catalog_constants import (
     NUMBERED_SHEETS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
 )
 from core.catalog_import import PieceImport, VoiceImport
+from core.catalog_elsewhere import TakenItem
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_rows import numbered_records
 from core.catalog_state import unpacked
-from core.catalog_steps import STEPS_KEPT, Spot
+from core.catalog_steps import STEPS_KEPT, RowChange, Spot
 from core.models import Headcount
 from core.preset_sheets import PRESET_SHEETS
 from services.catalog_core import CatalogCore
@@ -41,6 +42,9 @@ CHANGES = {
     "move_voice 換組": lambda core, piece, empty, folder: core.move_voice(piece.voices[2].part_id, piece.voices[4].part_id, "低音"),
     "set_section": lambda core, piece, empty, folder: core.set_section(piece.voices[4].part_id, "拉弦"),
     "use_preset": lambda core, piece, empty, folder: core.use_preset(empty.id, "", PRESET_SHEETS[0].voices),
+    "put_back": lambda core, piece, empty, folder: core.put_back(TakenItem("", piece.id, "", "", changes=(RowChange(
+        SHEET_PARTS, piece.voices[2].part_id, {"instrument_name": "柳琴"}, {"instrument_name": piece.voices[2].name},
+    ),))),
 }
 
 
@@ -73,8 +77,9 @@ class TestEveryChange(EveryChange, CoreTestCase):
     def test_every_operation_is_here(self):
         """CatalogCore 每個公開的方法，不是在 CHANGES，就是在下面這份不改譜庫內容的名單"""
         untouching = {
-            "score_path", "subscribe", "subscribe_status", "start", "look", "send_now", "fetch_first", "stop", "call_it", "read_scores",
-            "undo", "redo", "one_step",
+            "score_path", "subscribe", "subscribe_status", "start", "look", "look_if_due", "watch", "send_now", "fetch_first", "stop",
+            "call_it", "read_scores", "undo", "redo", "one_step", "retype", "mark_seen",
+            "choose",  # 要別台先改過才有得選，復原與重做在 tests/test_catalog_core_elsewhere.py
         }
         methods = {name for name, _method in inspect.getmembers(CatalogCore, callable) if not name.startswith("_")}
         self.assertEqual(methods - untouching, {name.split()[0] for name in CHANGES})
@@ -410,7 +415,7 @@ class TestOtherComputers(EveryChange, GoogleCoreTestCase):
                 self.google.fail_at(self.google.requests + lost, CatalogErrorKind.OFFLINE, applied=True)
                 self.jobs.advance(60)
                 self.synced()
-                self.assertEqual((self.mine.status.conflicts, self.theirs.status.conflicts), (0, 0))
+                self.assertEqual((self.mine.status.to_choose, self.theirs.status.to_choose), (0, 0))
                 self.assertEqual(sorted(self.names(self.mine)), sorted((*self.names_at_first, "中胡", "板胡")))
 
     def test_a_voice_removed_elsewhere_does_not_come_back_by_undoing_its_name(self):
@@ -581,7 +586,7 @@ class TestAtRandom(EveryChange, GoogleCoreTestCase):
                 core.start()
             self.jobs.advance(120)
         for core in cores.values():
-            self.assertEqual((core.status.unsent, core.status.conflicts), (0, 0))
+            self.assertEqual((core.status.unsent, core.status.to_choose), (0, 0))
         self.assertEqual(*({entry[0]: entry for entry in self.shown(core)} for core in cores.values()))
 
     def seen(self, core: CatalogCore, piece_id: str) -> list:

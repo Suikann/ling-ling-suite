@@ -337,6 +337,12 @@ class PageReading:
         else:
             self.added = [typed if row.id == row_id else row for row in self.added]
 
+    def type_over(self, row_id: str, key: str, typed: str, cell: LinkedText) -> None:
+        """頁上那一格還寫著 typed 時，替人換成 cell；又有人改過、列已經不在的不動"""
+        shown = self.rows.get(row_id) or next((row for row in self.added if row.id == row_id), None)
+        if shown is not None and shown.cells[key].displayed == typed:
+            self.type_in(row_id, key, cell)
+
     def _column(self, key: str) -> int:
         """鍵是 key 的欄是第幾欄（從 0 起算）"""
         return self._page.columns.index(self._page.column(key))

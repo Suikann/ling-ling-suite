@@ -28,11 +28,13 @@ class Notice:
         actions: 可以怎麼辦：（按鈕上的字，按了做什麼）
         urgent: 不處理會出事的，底色再醒目一點
         dismissed: 人按了「先不理」之後做什麼
+        rank: 排在第幾個，小的在上面；一樣的照放上去的先後
     """
     words: Words
     actions: Tuple[Tuple[Words, Callable[[], Any]], ...] = ()
     urgent: bool = False
     dismissed: Callable[[], Any] = lambda: None
+    rank: int = 50
 
 
 class NoticeBar(QWidget):
@@ -59,14 +61,16 @@ class NoticeBar(QWidget):
         if notice is None:
             self._dismissed.discard(key)
         old = self._lines.pop(key, None)
-        position = self._stack.indexOf(old) if old else self._stack.count()
         if old:
             self._stack.removeWidget(old)
             old.hide()
             old.deleteLater()
         if notice is not None and key not in self._dismissed:
-            self._lines[key] = self._line(key, notice)
-            self._stack.insertWidget(position, self._lines[key])
+            line = self._line(key, notice)
+            line.setProperty("rank", notice.rank)
+            above = [each for each in self._lines.values() if each.property("rank") <= notice.rank]
+            self._lines = dict(sorted({**self._lines, key: line}.items(), key=lambda each: each[1].property("rank")))
+            self._stack.insertWidget(len(above), line)
         self.setVisible(bool(self._lines))
         self._even()
 

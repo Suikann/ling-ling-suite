@@ -188,7 +188,7 @@ class TestWhenItSends(SendingTestCase):
         self.jobs.advance(QUIET_SECONDS)
         self.assertEqual((self.sent(), self.kept(self.core).rows[SHEET_PIECES][self.piece]["notes"]), ("先打的", "送的時候打的"))
         self.jobs.advance(QUIET_SECONDS)
-        self.assertEqual((self.sent(), self.core.status.conflicts), ("送的時候打的", 0))
+        self.assertEqual((self.sent(), self.core.status.to_choose), ("送的時候打的", 0))
 
     def test_it_says_when_and_where_it_was_changed(self):
         self.edit(self.core, SHEET_PIECES, self.piece, notes="改了")
@@ -321,7 +321,7 @@ class TestEveryFailure(OverAndOverTestCase):
                                 lambda first: self.google.fail_at(first + number, kind, applied=applied), reopen,
                             )
                             self.assertEqual(self.google._failures, {}, "真的輪到這一次失敗了")
-                            self.assertEqual((core.status.kind, core.status.unsent, core.status.conflicts), (StatusKind.COMPLETE, 0, 0))
+                            self.assertEqual((core.status.kind, core.status.unsent, core.status.to_choose), (StatusKind.COMPLETE, 0, 0))
                             self.assertEqual(self.drive_files(), drive)
                             self.assertEqual(self.times_uploaded(), {1}, "已傳的不重傳")
                             self.assertEqual(self.what_google_has(), google)
@@ -369,7 +369,7 @@ class TestEveryFailure(OverAndOverTestCase):
                 for number in range(1, requests + 1):
                     with self.subTest(kind=kind, applied=applied, number=number):
                         core, _before = self.taken_back(lambda first: self.google.fail_at(first + number, kind, applied=applied))
-                        self.assertEqual((core.status.kind, core.status.unsent, core.status.conflicts), (StatusKind.COMPLETE, 0, 0))
+                        self.assertEqual((core.status.kind, core.status.unsent, core.status.to_choose), (StatusKind.COMPLETE, 0, 0))
                         self.assertEqual((self.what_google_has(), self.shown(core), self.drive_files("")), (google, shown, scores))
                         self.assert_same_as_google(core)
 
@@ -406,7 +406,7 @@ class TestEveryCrash(OverAndOverTestCase):
                 if not any(entry.title == "將進酒" for entry in again.view.pieces):
                     self.import_into(again, self.song)
                     self.jobs.advance(60)
-                self.assertEqual((again.status.kind, again.status.unsent, again.status.conflicts), (StatusKind.COMPLETE, 0, 0))
+                self.assertEqual((again.status.kind, again.status.unsent, again.status.to_choose), (StatusKind.COMPLETE, 0, 0))
                 self.assertEqual((self.drive_files(), self.what_google_has()), (drive, google))
                 self.assert_same_as_google(again)
             if not files.crashed:
@@ -436,7 +436,7 @@ class TestEveryCrash(OverAndOverTestCase):
                 again = self.started()
                 here, file = self.kept(again).rows[SHEET_PARTS][part["id"]], self.google.drive.file(part["drive_file_id"])
                 self.assertIn(here["md5"], (replaced,) if replaced else (part["md5"], file.md5), "換好了才當掉的一定還在")
-                self.assertEqual((again.status.kind, again.status.unsent, again.status.conflicts), (StatusKind.COMPLETE, 0, 0))
+                self.assertEqual((again.status.kind, again.status.unsent, again.status.to_choose), (StatusKind.COMPLETE, 0, 0))
                 self.assertEqual((file.md5, here["drive_file_id"]), (here["md5"], part["drive_file_id"]))
                 self.assertLessEqual(len(self.google.drive.revisions(file.id)), 2, "傳上去了的不重傳")
                 self.assert_same_as_google(again)
@@ -482,7 +482,7 @@ class TestTwoComputers(SendingTestCase):
         self.jobs.advance(30)
         for core in (self.here, self.there):
             self.assertEqual((self.notes(core), self.notes(core, "genre")), ("甲改的", "乙改的"))
-            self.assertEqual((core.status.kind, core.status.unsent, core.status.conflicts), (StatusKind.COMPLETE, 0, 0))
+            self.assertEqual((core.status.kind, core.status.unsent, core.status.to_choose), (StatusKind.COMPLETE, 0, 0))
             self.assert_same_as_google(core)
 
     def test_the_same_cell_is_not_overwritten_by_either(self):
@@ -492,14 +492,14 @@ class TestTwoComputers(SendingTestCase):
         self.here.look()
         self.jobs.advance(30)
         self.assertEqual(self.row_of(SHEET_PIECES, id=self.piece)["notes"], "甲改的")
-        self.assertEqual((self.notes(self.there), self.there.status.conflicts, self.there.status.unsent), ("乙改的", 1, 0))
+        self.assertEqual((self.notes(self.there), self.there.status.to_choose, self.there.status.unsent), ("乙改的", 1, 0))
         self.assertEqual((self.there.status.kind, self.there.status.can_retry), (StatusKind.UNDECIDED, False))
         self.assertEqual((self.notes(self.here), self.notes(self.here, "genre")), ("甲改的", "合奏曲"))
         requests = self.google.sheets_requests
         self.jobs.advance(3600)
         self.assertEqual(self.google.sheets_requests, requests, "等人選的時候不一直送")
         again = self.started("乙")
-        self.assertEqual((self.notes(again), again.status.conflicts), ("乙改的", 1), "關掉再開照樣比得出來")
+        self.assertEqual((self.notes(again), again.status.to_choose), ("乙改的", 1), "關掉再開照樣比得出來")
 
     def test_a_composer_both_added_offline_is_only_there_once(self):
         for core, title in ((self.here, "將進酒"), (self.there, "月兒高")):
@@ -552,7 +552,7 @@ class TestTwoComputers(SendingTestCase):
         piece = next(entry.id for entry in self.here.view.pieces if entry.title == "花好月圓")
         self.edit(self.here, SHEET_PIECES, piece, notes="泠靈裡打的")
         self.jobs.advance(30)
-        self.assertEqual(self.here.status.conflicts, 1)
+        self.assertEqual(self.here.status.to_choose, 1)
         self.assertEqual(self.kept(self.here).rows[SHEET_PIECES][piece]["notes"], "泠靈裡打的")
         self.assertEqual(self.sheets.rows(SHEET_OVERVIEW)[number - 1][ord(cell[0]) - ord("A")], "人在頁上打的")
 
@@ -626,7 +626,7 @@ class TestScores(SendingTestCase):
                             self.core.start()
                             self.jobs.finish()
                     self.jobs.advance(60)
-                    self.assertEqual((self.core.status.kind, self.core.status.conflicts), (StatusKind.COMPLETE, 0))
+                    self.assertEqual((self.core.status.kind, self.core.status.to_choose), (StatusKind.COMPLETE, 0))
                     self.assertEqual((self.google.drive.file(file_id).md5, self.row_of(SHEET_PARTS, id=part.part_id)["md5"]), (md5, md5))
 
     def test_the_sheet_never_says_a_content_that_is_not_on_drive_yet(self):
@@ -652,7 +652,7 @@ class TestScores(SendingTestCase):
         self.assertEqual([each.why for each in self.core.status.not_sent], [Why.CHANGED])
         self.core.start()
         self.jobs.advance(60)
-        self.assertEqual((self.google.drive.content(file_id), self.core.status.conflicts), (b"%PDF-1.4 theirs", 1))
+        self.assertEqual((self.google.drive.content(file_id), self.core.status.to_choose), (b"%PDF-1.4 theirs", 1))
         self.assertEqual(self.kept(self.core).rows[SHEET_PARTS][part.part_id]["md5"], md5)
 
     def test_a_score_replaced_again_while_it_is_going_up_ends_as_the_last_one(self):

@@ -57,6 +57,11 @@ class SheetTrouble:
     expected: str = ""
     detail: str = ""
 
+    @property
+    def is_page(self) -> bool:
+        """給人看的一頁停了：不收也不寫"""
+        return self.kind in (SheetTroubleKind.PAGE_MOVED, SheetTroubleKind.PAGE_FAILED)
+
 
 class LackingColumns(CatalogError):
     """譜庫目錄少了工作表或欄：照讀會把少了的當成人清空了，所以什麼都沒寫，讀到的也不能用"""

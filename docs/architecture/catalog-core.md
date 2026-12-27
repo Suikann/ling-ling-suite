@@ -18,7 +18,8 @@
 | `services/score_queue.py` | 抄譜與傳譜共用的一份一份做 | 連線的 `lock` | `Lane.SCORES` |
 | `services/local_catalog.py` | 這台電腦上的檔 | 沒有：`catalog.json` 只在拿著核心的 `_lock` 時寫，譜檔先寫暫名再換上去 | 呼叫的那一條 |
 | `services/catalog_writer.py` | 一個請求寫進試算表，帶寫入記號 | `_WRITING`：整個程式一次只有一個寫入，舊視窗的也算；別台的由寫入記號擋 | `Lane.CATALOG` |
-| `core/catalog_reconcile.py`、`catalog_merge.py`、`catalog_trees.py`、`catalog_conflicts.py` | 跟 Google 上的合在一起、要人選的 | 沒有，由核心拿著 `_lock` 時呼叫 | 同左 |
+| `core/catalog_reconcile.py`、`catalog_merge.py`、`catalog_trees.py`、`catalog_conflicts.py`、`catalog_lost.py`、`catalog_answers.py` | 跟 Google 上的合在一起、要人選的、選好之後 | 沒有，由核心拿著 `_lock` 時呼叫 | 同左 |
+| `core/catalog_taken.py`、`catalog_elsewhere.py`、`catalog_words.py` | 收進了什麼；「別處改的」要列哪幾項、怎麼寫 | 同上 | 同左 |
 | `core/catalog_unsent.py` | 要寫哪幾格、寫進去之後、還有幾處 | 同上 | 同上 |
 | `core/catalog_unsent_scores.py`、`catalog_drive_names.py` | 要傳哪幾份、怎麼放、傳到哪裡了；放在哪裡、叫什麼 | 同上 | 同上 |
 | `core/catalog_undo.py`、`catalog_steps.py` | 復原與重做：比出一步、改回去；一步存成什麼樣子 | 同上 | 改的人那一條 |
@@ -36,6 +37,8 @@
 | 用的是哪一個、登入、換一個、開新的 | `services/catalogs.py` 的 `Catalogs`；啟動時由 `main.launch` 建一個，交給主視窗。`core` 是現在用的那一個，換了之後是另一個 |
 | 打開 | `CatalogCore(folder, files, locale, remote, device, now)`，由 `Catalogs` 建；`remote` 是 Google 那一邊，只在這台電腦的沒有；`device` 是這台電腦的代號（`services/this_computer.py`），改過的列記著 |
 | 從 Google 讀進來 | `start()`；之後看別處有沒有改用 `look()`。做到哪裡是 `status`（`core/catalog_status.py`），變了以 `subscribe_status` 通知，在讓它變的那一條執行緒（改的人的、背後的），畫面自己轉回主執行緒。`fetch_first(piece_id)` 讓那一首的譜先抄 |
+| 看別處有沒有改 | `watch()` 之後閒置時每分鐘看一次，切回視窗時 `look_if_due()` |
+| 別處改的 | `elsewhere`（`core/catalog_elsewhere.py`）：要人選的、看不懂的、收進來的；`choose`、`retype`、`put_back`、`mark_seen` |
 | 送到 Google | 不必做什麼，改了之後自己送；還有幾處是 `status.unsent`。要關閉、不等停手時用 `send_now()` |
 | 讀 | `view`：某一刻的 `CatalogView`（`core/catalog_view.py`），交出來就不會變，改了之後是另一份。`view.pieces` 是清單（連同每首的樂章），`view.piece(id, movement_id)` 是打開的一首或它的一個樂章 |
 | 一份譜在這台電腦的哪裡 | `score_path(md5)`；不在這台電腦上時為空字串。只能讀 |
@@ -51,7 +54,7 @@
 
 `core/catalog_state.py` 的 `CatalogState`：工作表 → 編號 → 欄位鍵 → 文字，就是譜庫目錄裡程式用的工作表（`NUMBERED_SHEETS`），保留列的先後，值全是文字。以 `tables()` 換成工作表的列之後，吃列的規則（`CatalogContent`、`EditionVoices`、`add_editions`、`composer_named` 等）直接能用，不另寫一套；跟 Google 上那份比對時也是同一個形狀。社團設定還不在裡面：它是「鍵、值」兩欄，沒有 `id`，要放進來得另外決定以什麼當編號。
 
-- `name` 是 Google 上的譜庫叫什麼，沒網路時設定頁也寫得出來；`base` 是上次同步時的樣子存在哪個檔；`steps`、`undone` 是復原與重做；`uploads`、`folders`、`known_on_drive`、`sent` 見下面的送到 Google，`conflicts` 見兩邊改的合在一起
+- `name` 是 Google 上的譜庫叫什麼，沒網路時設定頁也寫得出來；`base` 是上次同步時的樣子存在哪個檔；`steps`、`undone` 是復原與重做；`uploads`、`folders`、`known_on_drive`、`sent` 見下面的送到 Google，`conflicts`、`tabs` 見兩邊改的合在一起，`taken`、`seen` 見別處改的
 - 編號在這台電腦抽，16 碼十六進位：離線時沒有別台的編號可以對照。直接寫試算表的舊流程抽 8 碼，兩種都認（`core/catalog_numbering.py` 的 `looks_generated`）
 - 一份譜是分譜那一列的 `md5`（內容的 MD5，跟 Drive 的 `md5Checksum` 同一種寫法）。換一份譜就是換一個值，譜檔不必搬。有 `md5` 而沒有 `drive_file_id` 的是還沒上傳，不是缺譜；一列有沒有譜只看 `core/catalog_voices.py` 的 `has_file`
 - `drive_file_id`、`file_name`、`drive_folder_id` 由上傳填（`CatalogCore._fill`，不通知、不算人改的），人的操作不寫，復原時也不改回去；這種欄都列在 `core/catalog_constants.py` 的 `FILLED_COLUMNS`，加一欄要登記在那裡。`changed_at`、`changed_by` 由 `_change` 填：這一列什麼時候（帶時區）、在哪一台改的。登記 Drive 檔的三欄（`REGISTER`：檔案 ID、檔名、`md5`）在這裡分兩次寫：人放譜時寫 `md5`，傳好了才補上另外兩欄；直接寫試算表的舊流程一律以 `core/catalog_register.py` 的 `file_cells` 一起寫
@@ -122,7 +125,8 @@
 送出與上傳碰到連不上、要登入、達到用量上限、寫不進這台電腦時也一樣停下來再試。沒做成的寫進紀錄檔，一直停在同一個原因時只寫第一次。
 
 - `start` 從頭來過：狀態回到讀取中，列出來的那幾份再試一次。打開、重新登入、人按了「再試一次」時用
-- `look` 只看別處有沒有改：問 Drive 一次譜庫目錄什麼時候改過，跟上次讀的時候不同才重讀；狀態不變，抄不下來的不重試；看到一半斷線的，跟別的一樣過一會兒再看，看完之前狀態是離線。定時或切回視窗時用；現在還沒有人呼叫
+- `look` 只看別處有沒有改：問 Drive 一次譜庫目錄什麼時候改過，跟上次讀的時候不同才重讀；狀態不變，抄不下來的不重試；看到一半斷線的，跟別的一樣過一會兒再看，看完之前狀態是離線。`watch` 之後閒置（沒有讀也沒有送）每 `LOOK_SECONDS`（60）秒看一次，切回視窗時用 `look_if_due`：`LOOK_GAP_SECONDS`（10）秒內看過、送過的不再看；連不上又連上時也看一次
+- 自己寫的不算別處改的：送完、讀完各再問一次修改時間記下來（`note_sent`），所以送完之後不會整份重讀。讀與寫之間人在網頁上打的，那個時間看不出來，所以最後一次寫過之後 `SURE_SECONDS`（十分鐘）整份再讀一次
 
 還沒讀到過這個譜庫時 `status.never_read` 是 True：畫面不能說譜庫是空的，也不能說譜都在這台電腦上。
 
@@ -192,7 +196,7 @@
 
 ### 兩邊改的合在一起
 
-讀進整份與送出之前都經 `core/catalog_reconcile.py` 的 `reconciled`：認出上次送的（`acknowledged`）、併掉兩台都加了的作曲家，再三方比對；收進了哪幾列、原本是什麼由 `taken_in` 說。看了 Google 上的才決定能不能合的判斷也放在這裡。
+讀進整份與送出之前都經 `core/catalog_reconcile.py` 的 `reconciled`：認出上次送的（`acknowledged`）、看有沒有工作表整張換過、併掉兩台都加了的作曲家，再三方比對。看了 Google 上的才決定能不能合的判斷也放在這裡。
 
 `core/catalog_merge.py` 的 `merged` 一格一格比上次同步時的樣子（base）、這台電腦的與剛讀到的：這台電腦沒改過的照 Google 的；只有這台電腦改過的留著；兩邊改成不同的先留這台電腦的，base 那一格不往前，下次照樣比得出來。**還沒送到 Google 的改動就是內容跟 base 的差，不另外記**（`core/catalog_unsent.py`）。Drive 上的 MD5 先填進讀到的內容再比，所以不算這台電腦的改動。
 
@@ -206,7 +210,24 @@
 
 **一邊刪掉整首、另一邊改了裡面的**（`core/catalog_trees.py`）：改過或新加的那一列，連同它上面、底下被刪掉的整個算一處。這台電腦的照這台電腦的（刪了就看不到，改了就整首都在），Google 上的一列都不動，沒有版本的分譜不會留在 Google 上。誰在誰底下列在 `core/catalog_owners.py`，復原與還有幾處沒送也照它；演出與外借是紀錄，不算在曲目底下。
 
-**要人選的**在 `CatalogState.conflicts`，跟內容一起存，離線重開之後還說得出來。每一處（`core/catalog_conflicts.py` 的 `Conflict`）有哪張工作表、哪幾列、哪幾欄、跟著一起留的其他列，與 Google 上的那幾列（連同什麼時候、在哪裡改的）。人又把它改成跟 Google 上的一樣、或把刪掉的放回去時就不算了，重新比一次。只剩這種時 `status.kind` 是 `UNDECIDED`。
+**要人選的**在 `CatalogState.conflicts`，跟內容一起存，離線重開之後還說得出來。每一處（`core/catalog_conflicts.py` 的 `Conflict`）有哪張工作表、哪幾列、哪幾欄、跟著一起留的其他列，與 Google 上的那幾列（連同什麼時候、在哪裡改的）。人又把它改成跟 Google 上的一樣、把刪掉的放回去，或復原成上次同步時的樣子時就不算了，重新比一次。只剩要選的時候 `status.kind` 是 `UNDECIDED`，有幾處在 `status.to_choose`。
+
+選好之後（`core/catalog_answers.py` 的 `answered`）：「留著這個」是 base 的那幾格換成 Google 上的，之後就會送；「改用這個」是這台電腦的也換成 Google 上的。選也是可以復原的一步（`Step.answers`）：復原是再問一次，Google 上可能已經是這台電腦的、比不出來，所以記著是選過的（`is_asked_again`），留到再選為止；別處又改過的就不再問。
+
+**工作表整張換過**（`core/catalog_lost.py`）：有人刪掉整張程式用的工作表，舊版泠靈打開時會補一張空白的，照常合併就會把這台電腦的也清空。工作表的 ID 跟上次（`CatalogState.tabs`）不同而且列少了，或一次少掉 20 列以上、超過三分之一（上層的曲目或版本也不見的不算，那是刪了整首），就整份不合併也不送，列成要選的（`Conflict.is_wiped`）：「放回去」再送一次，「照 Google 的」連同它們底下的一起拿掉。別台電腦先放回去了的，跟這台電腦看過的不同時分不出哪一邊比較新，填得不同的由人選。
+
+### 別處改的
+
+`CatalogCore.elsewhere` 是某一刻的全部（`core/catalog_elsewhere.py`），畫面是 `ui/app/elsewhere_page.py`：
+
+- **要人選的**：上面說的 `conflicts`，加上從給人看的頁收進時判斷不了的（[project.md](project.md) 的判斷不了的由人選）。後者只在記憶體：字還在頁上，下次讀又列得出來。讀與送都會收進，每次都列（`CatalogService.send` 的 `tidy`）
+- 頁上的選了之後跟著下一次送出做（`Picked`，選了馬上送）；只有「從譜庫移除」直接在這台電腦上刪，復原得回來。舊視窗直接放回的有譜的聲部，這裡也由人選
+- **看不懂的**：留在試算表上，譜庫沿用原本的。在泠靈裡重打（`retype`）是寫回那一格再收進一次；直接在泠靈裡改了那一欄，頁上也換成新的。打在已經刪掉的那一筆上的，說過一次就不再列
+- **收進來的**：每次合好之後，這台電腦上跟原本不同的併進 `CatalogState.taken`（`core/catalog_taken.py`），在試算表上改的（`changed_by` 是「試算表」，收進時由寫入出口填）與別台電腦改的分開。同一格改了幾次，留最早的原本與最後的樣子。改回去跟復原同一套規則，也是可以復原的一步；改回去的、之後又改過的自然不列，復原了又回來。別台電腦改的只記到關掉為止，第一次讀到的不算
+- 照人想的一件事列一項：加一首、刪一首、同一處加了幾個聲部、重排一次各是一項；同一種改動 5 項以上併成一項，拆得開
+- **看過了**（`mark_seen`）：收進來的不再列；還沒選、還沒改的留著，記下是哪幾處（`seen`），別處又改了才再提示。別台電腦改的不提示
+
+欄叫什麼、值怎麼寫在 `core/catalog_words.py`；加一欄給人改的要登記在 `_FIELDS`。
 
 base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦有的留著（`without_base`）。
 

@@ -93,26 +93,26 @@ def about(status: CatalogStatus, on_google: bool = True) -> Phrase:
         StatusKind.READING: phrase("status.reading.about"),
         StatusKind.UPLOADING: phrase("status.uploading.about", count=status.unsent),
         StatusKind.DOWNLOADING: phrase("status.downloading.about", count=status.remaining),
-        StatusKind.UNDECIDED: phrase("status.conflicts", count=status.conflicts),
+        StatusKind.UNDECIDED: phrase("status.choose_count", count=status.to_choose),
         StatusKind.NOT_UPDATED: phrase("status.not_updated.about"), StatusKind.COMPLETE: phrase("status.complete.about"),
     }[status.kind]
 
 
 def _notes(status: CatalogStatus) -> List[Phrase]:
     """那句話底下一行一件的：另外還有什麼沒好、譜庫目錄哪裡有問題；讀不到時，說看到的是哪一份"""
-    notes = [_trouble(each) for each in status.troubles]
+    notes = [sheet_trouble(each) for each in status.troubles]
     if status.unsent and status.kind in (StatusKind.FULL, StatusKind.UNREADABLE, StatusKind.NOT_UPDATED):
         notes.append(phrase("status.unsent", count=status.unsent))
     if status.kind is StatusKind.INCOMPLETE and status.not_sent and status.lacking:
         notes.append(phrase("status.incomplete.about", count=len(status.lacking)))
-    if status.conflicts and status.kind is not StatusKind.UNDECIDED:
-        notes.append(phrase("status.conflicts", count=status.conflicts))
+    if status.to_choose and status.kind is not StatusKind.UNDECIDED:
+        notes.append(phrase("status.choose_count", count=status.to_choose))
     if status.kind is StatusKind.UNREADABLE and status.why is not Why.NOT_STORED and not status.never_read:
         notes.append(phrase("status.unreadable.kept"))
     return notes
 
 
-def _trouble(trouble: SheetTrouble) -> Phrase:
+def sheet_trouble(trouble: SheetTrouble) -> Phrase:
     """譜庫目錄的一個問題：哪一張工作表、哪一欄"""
     places = {"sheet": trouble.sheet, "column": trouble.column}
     if trouble.kind is SheetTroubleKind.PAGE_MOVED and trouble.found:
@@ -153,7 +153,7 @@ class StatusPanel(QWidget):
 
     def __init__(
         self, window: QWidget, catalogs: Catalogs, sign_in: Callable[[], Any], choose: Callable[[], Any],
-        look_at: Callable[[ScorePlace], Any], send_again: Callable[[], Any],
+        look_at: Callable[[ScorePlace], Any], send_again: Callable[[], Any], see_elsewhere: Callable[[], Any],
     ):
         """
         Args:
@@ -163,6 +163,7 @@ class StatusPanel(QWidget):
             choose: 到「換一個譜庫」
             look_at: 到譜庫看這一份
             send_again: 沒傳上去的再傳一次
+            see_elsewhere: 到「別處改的」
         """
         super().__init__(window, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)  # 圓角外面透明，底色由裡面那一塊畫
@@ -179,7 +180,9 @@ class StatusPanel(QWidget):
         self._more = Text("", "muted")
         self._act = PushButton("", self._do)
         self._acts = QWidget()  # 沒有按鈕時整排藏起來，不留空白
-        self._acts.setLayout(row(None, self._act))
+        self._see = PushButton("", self._go_elsewhere)
+        self._see_elsewhere = see_elsewhere
+        self._acts.setLayout(row(None, self._see, self._act))
         self._action: Callable[[], Any] = lambda: None
         inside = column(look.ROW_GAP, (look.PANEL_PAD, look.PAD, look.PANEL_PAD, look.PAD))
         for each in (self._words, self._notes, self._lines, self._more, self._acts):
@@ -194,7 +197,7 @@ class StatusPanel(QWidget):
         self.refresh()
         self._place()
         self.show()
-        (self._act if self._act.isVisibleTo(self) else self).setFocus()
+        next((each for each in (self._act, self._see) if each.isVisibleTo(self)), self).setFocus()
 
     def refresh(self):
         """照現在的狀態重寫"""
@@ -212,7 +215,11 @@ class StatusPanel(QWidget):
             self._list_lacking(lacking)
         words, self._action = self._offer(status)
         self._act.set_words(words)
-        self._acts.setVisible(words != "")
+        self._act.setVisible(words != "")
+        has_elsewhere = not self._catalogs.core.elsewhere.is_empty
+        self._see.set_words(phrase("elsewhere.go_choose" if status.to_choose else "elsewhere.see"))
+        self._see.setVisible(has_elsewhere)
+        self._acts.setVisible(words != "" or has_elsewhere)
         if self.isVisible():
             self._place()
 
@@ -236,6 +243,11 @@ class StatusPanel(QWidget):
         """按了按鈕：收起來，再去做"""
         self.close()
         self._action()
+
+    def _go_elsewhere(self):
+        """收起來，到「別處改的」"""
+        self.close()
+        self._see_elsewhere()
 
     def _list_lacking(self, lacking: Tuple[Tuple[LackingScore, Phrase], ...]):
         """列出沒傳上去、沒抄下來的：哪一首哪一份、原因與「看這份」"""

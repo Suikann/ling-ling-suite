@@ -251,8 +251,15 @@ class FakeSheets:
         # 每張工作表的 ID，第一次列出來時才給：刪掉再建一張同名的，ID 不同
         self._sheet_ids: Dict[str, str] = {}
         self._ids_given = 0
+        self._touches = 0
 
     # --- 測試直接操作（不算請求）---
+
+    def touch(self) -> None:
+        """改過了：Drive 上的修改時間跟著變。寫入時自己會變，直接操作的由測試呼叫"""
+        if self._id in self._google.drive._items:
+            self._touches += 1
+            self._google.drive.change_at(self._id, f"2027-01-01T00:00:00.{self._touches:06d}Z")
 
     def create_tab(self, title: str, rows: Sequence[Sequence[str]] = ()) -> None:
         """建立一張工作表並放進 rows（第一列通常是標題列）；已有這張時換掉內容"""
@@ -489,6 +496,7 @@ class FakeSheets:
             except CatalogError:
                 vars(self).update(before)
                 raise
+            self.touch()
 
         def apply():
             """先確認每張工作表都在，才逐格寫、由下往上刪列、接上新列"""

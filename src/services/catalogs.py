@@ -21,6 +21,7 @@
 import os
 import threading
 from dataclasses import replace
+from datetime import datetime
 from enum import Enum
 from typing import Callable, List, Optional
 
@@ -194,6 +195,10 @@ class Catalogs:
         """用的是 Google 上的哪一個譜庫（譜庫目錄的 ID）；只在這台電腦的是空字串"""
         return self._preferences.get(CATALOG_SPREADSHEET_ID_KEY) or ""
 
+    def now(self) -> datetime:
+        """現在幾點，帶時區"""
+        return self._jobs.now()
+
     @property
     def signed_in(self) -> bool:
         """登入著 Google；登入過期的不算"""
@@ -343,6 +348,7 @@ class Catalogs:
             remote if spreadsheet_id else None, self._device, self._jobs.now,
         )
         self._stop_listening = core.subscribe_status(self._tell)
+        core.watch()
         return core
 
     def _tell(self) -> None:

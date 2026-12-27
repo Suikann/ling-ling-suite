@@ -250,6 +250,24 @@ class Picked:
     values: Tuple[Tuple[str, str], ...] = ()
 
 
+@dataclass(frozen=True)
+class Retyped:
+    """看不懂的一格，人在泠靈裡重打的；像人本來就在頁上這樣打的
+
+    Attributes:
+        spot: 哪一格
+        typed: 頁上現在寫的：之後又有人改過就不照做
+        text: 重打的
+    """
+    spot: PageSpot
+    typed: str
+    text: str
+
+
+# 人選的與重打的，跟著下一次寫入一起做（services/catalog_writer.py）
+Decision = Union[Picked, Retyped]
+
+
 def matched(
     undecided: Iterable[UndecidedChange], decisions: Sequence[Picked],
 ) -> Tuple[List[Tuple[UndecidedChange, Picked]], List[Picked]]:

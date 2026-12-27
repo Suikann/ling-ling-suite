@@ -60,6 +60,8 @@ class TakeIn:
     restored: List[RestoredRow] = field(default_factory=list)
     failed: List[FailedPage] = field(default_factory=list)
     discarded: List[DiscardedCell] = field(default_factory=list)
+    # 由譜庫核心收進（新視窗）：少了的那一列有譜時也由人選，不直接放回；在泠靈裡刪掉的那一筆上打的字，也說出來
+    by_core: bool = False
     # 頁的名稱 → 收進時在譜庫裡的每一列（編號）
     known: Dict[str, Set[str]] = field(default_factory=dict)
     # 「選單」裡先不改寫的曲目：人照原本的寫法填了曲名，還分不出是哪一首
@@ -109,7 +111,7 @@ class TakeIn:
     def discard(self, page: Page, lost: Sequence[LostCell], wanted: Sequence[PageRow], locale: str) -> None:
         """記下一頁裡沒有地方收的格子；那一筆已經不在譜庫，所以照上次寫進頁的內容寫是哪一筆
 
-        收進時還在、在同一次寫入裡被泠靈刪掉的不算：人自己刪的。還沒有版本的曲目那一列換成第一個版本的那一列時，
+        收進時還在、在同一次寫入裡被泠靈刪掉的不算：人自己刪的；由譜庫核心收進的照列，可能是早就在這台電腦刪掉的。還沒有版本的曲目那一列換成第一個版本的那一列時，
         曲目還在，沒收進的照樣列。
 
         Args:
@@ -121,7 +123,7 @@ class TakeIn:
         pieces = {row.piece_id for row in wanted}
         lost = [
             cell for cell in lost
-            if cell.record.id not in self.known.get(page.title, ()) or cell.record.id == cell.record.piece_id in pieces
+            if self.by_core or cell.record.id not in self.known.get(page.title, ()) or cell.record.id == cell.record.piece_id in pieces
         ]
         for cell in lost:
             last = {column.key: cell.record.cells.get(column.key) or LinkedText() for column in page.columns}
@@ -297,7 +299,7 @@ class Turn:
 
     def _ask_about_gone(self, kind: UndecidedKind, row: PageRow) -> None:
         """少了或清空的一列等人選，放回時照譜庫現在的內容；不能移除的（Removal.kept）沒有選擇，直接放回"""
-        reason = REMOVALS[self.page.title].kept(row)
+        reason = REMOVALS[self.page.title].kept(self.content, row, self.found.by_core)
         if reason is not None:
             self.found.restored.append(RestoredRow(self.spot(row, row.id), reason))
             if kind is UndecidedKind.EMPTIED:

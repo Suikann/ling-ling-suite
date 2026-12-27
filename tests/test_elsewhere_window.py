@@ -1,0 +1,437 @@
+# -*- coding: utf-8 -*-
+"""
+新視窗的「別處改的」：上方提示、選一個、去改、改回去、看過了，從畫面上操作（#212）
+"""
+import os
+import sys
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
+
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QLabel, QWidget
+
+from core.catalog_constants import SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PIECES
+from core.catalog_errors import CatalogErrorKind
+from core.catalog_rows import numbered_records
+from services.catalog_core import CatalogCore
+from services.google_link import Remote
+from tests.page_layout import layout_problems, out_of_keyboard_reach
+from tests.test_google_window import GoogleWindowTestCase
+from ui.app.parts import Field, PushButton
+from ui.app.status_panel import StatusPanel
+from ui.app.window import AppWindow
+
+
+class ElsewhereWindowTestCase(GoogleWindowTestCase):
+    """登入好、選好譜庫的視窗；另一台電腦連著同一個譜庫，時間由同一個時鐘撥"""
+
+    def start(self) -> AppWindow:
+        """打開，原本就有的那一格看不懂的先看過"""
+        self.window = self.signed_in_window()
+        self.core.mark_seen()
+        self.app.processEvents()
+        return self.window
+
+    @property
+    def core(self) -> CatalogCore:
+        """這台電腦的譜庫"""
+        return self.catalogs.core
+
+    @property
+    def sheets(self):
+        """Google 上的譜庫目錄"""
+        return self.google.spreadsheets[self.released.spreadsheet]
+
+    def other_computer(self) -> CatalogCore:
+        """另一台電腦，讀完、抄完"""
+        core = CatalogCore(
+            os.path.join(os.path.dirname(self.catalog), "..", "那台"), self.files, "zh_TW",
+            Remote(self.connect, self.jobs), device="那台",
+        )
+        core.start()
+        self.pass_time(60)
+        return core
+
+    def connect(self):
+        """另一台電腦接上同一個譜庫"""
+        from services.catalog_service import CatalogService
+        return CatalogService(self.sheets.connected(), self.google.drive, sleep=self.jobs.sleep, root_folder_id=self.released.root)
+
+    def pass_time(self, seconds: float = 70) -> None:
+        """過一會兒，畫面跟上"""
+        self.jobs.advance(seconds)
+        self.app.processEvents()
+
+    def piece(self, title: str) -> str:
+        """一首的編號"""
+        return next(entry.id for entry in self.core.view.pieces if entry.title == title)
+
+    def edit(self, core: CatalogCore, title: str, **values: str) -> None:
+        """在一台電腦上改一首的幾格：改曲目資訊的操作之後才有，先直接經它們都會走的那一個入口"""
+        piece = self.piece(title)
+
+        def plan(edits):
+            """找到那一列"""
+            number = next(n for n, record in numbered_records(edits.tables[SHEET_PIECES], SHEET_PIECES) if record["id"] == piece)
+            for key, value in values.items():
+                edits.set(SHEET_PIECES, number, key, value)
+        core._change(plan)
+
+    # --- 人在試算表上做的 ---
+
+    def number(self, title: str, page: str = SHEET_OVERVIEW, *texts: str) -> int:
+        """頁上一首（連同這幾個字）在第幾列"""
+        return next(
+            n for n, row in enumerate(self.sheets.rows(page), start=1)
+            if any(title in cell for cell in row) and all(text in row for text in texts)
+        )
+
+    def type(self, title: str, column: str, value: str, page: str = SHEET_OVERVIEW, *texts: str) -> None:
+        """在頁上一首的一格打字"""
+        self.sheets.set_cell(page, self.sheets.cell_of(page, column, self.number(title, page, *texts)), value)
+        self.sheets.touch()
+
+    def remove_row(self, title: str, page: str = SHEET_OVERVIEW, *texts: str) -> None:
+        """在頁上刪掉一列"""
+        self.sheets.remove_row(page, self.number(title, page, *texts))
+        self.sheets.touch()
+
+    def wipe(self, sheet: str) -> None:
+        """刪掉整張程式用的工作表，舊版泠靈補了一張空白的"""
+        header = self.sheets.rows(sheet)[0]
+        self.sheets.delete_tab(sheet)
+        self.sheets.create_tab(sheet, [header])
+        self.sheets.touch()
+
+    # --- 看與按 ---
+
+    def see(self, *words: str) -> None:
+        """畫面上看得到這幾段字"""
+        shown = self.words_on(self.window)
+        for each in words:
+            self.assertTrue(any(each in text for text in shown), f"看不到「{each}」：{shown}")
+
+    def not_see(self, *words: str) -> None:
+        """畫面上看不到這幾段字"""
+        shown = self.words_on(self.window)
+        for each in words:
+            self.assertFalse(any(each in text for text in shown), f"還看得到「{each}」：{shown}")
+
+    def press(self, words: str, number: int = 0) -> None:
+        """按寫著這幾個字的第 number 顆按鈕"""
+        found = [b for b in self.window.findChildren(PushButton) if b.text() == words and b.isVisible()]
+        self.assertGreater(len(found), number, f"沒有「{words}」")
+        QTest.mouseClick(found[number], Qt.LeftButton)
+        self.app.processEvents()
+
+
+class TestFromTheNotice(ElsewhereWindowTestCase):
+    """從上方提示進去，做完離開"""
+
+    def test_what_was_typed_in_the_spreadsheet_can_be_changed_back(self):
+        self.start()
+        self.type("望春風", "難度", "中等")
+        self.pass_time()
+        self.see("有人在 Google 試算表上改了 1 處")
+        self.press("看改了什麼")
+        self.see("別處改的", "在 Google 試算表上改的，已經收進來", "望春風", "難度　空白 → 中等")
+        self.not_see("有人在 Google 試算表上改了 1 處")
+        self.assertTrue(self.button(self.window, "譜庫").isChecked())
+        self.press("改回去")
+        self.see("「望春風」改回去了", "別處沒有改什麼" if self.core.elsewhere.is_empty else "看不懂，沒有收進來")
+        self.not_see("難度　空白 → 中等")
+        self.press("復原", 0)
+        self.see("難度　空白 → 中等")
+        self.press("改回去")
+        self.pass_time()
+        row = self.sheets.rows(SHEET_OVERVIEW)[self.number("望春風") - 1]
+        self.assertNotIn("中等", row)
+
+    def test_done_puts_the_notice_away_and_leaves_what_is_not_chosen(self):
+        self.start()
+        there = self.other_computer()
+        self.edit(there, "望春風", notes="那台打的")
+        self.pass_time(10)
+        self.edit(self.core, "望春風", notes="這台打的")
+        self.pass_time()
+        self.see("兩台電腦改到同一格，要選一個")
+        self.press("看改了什麼")
+        self.see("兩邊改得不一樣，選一個", "備註", "這台電腦，", "另一台電腦，", "這台打的", "那台打的", "現在用的")
+        self.press("看過了")
+        self.not_see("兩台電腦改到同一格，要選一個", "別處改的")
+        self.pass_time(600)
+        self.not_see("兩台電腦改到同一格，要選一個")
+        panel = self.open_panel(self.window, "有要選的")
+        self.assertIn("還有 1 處要選", self.words_on(panel))
+        self.click(panel, "去選")
+        self.press("改用這個")
+        self.see("「望春風」改用別處的")
+        self.pass_time()
+        self.assertTrue(self.button_there(self.window, "已上傳"))
+        self.press("看過了")
+        self.assertEqual(self.core.elsewhere.to_choose, ())
+
+    def test_leaving_without_done_says_it_again_and_dismissing_waits_for_something_new(self):
+        self.start()
+        self.type("望春風", "難度", "中等")
+        self.pass_time()
+        self.press("看改了什麼")
+        self.click(self.window, "設定")
+        self.see("有人在 Google 試算表上改了 1 處")
+        self.press("先不理")
+        self.not_see("有人在 Google 試算表上改了")
+        self.click(self.window, "譜庫")
+        self.pass_time(300)
+        self.not_see("有人在 Google 試算表上改了")
+        self.type("望春風", "曲種", "獨奏曲")
+        self.pass_time()
+        self.see("有人在 Google 試算表上改了 2 處")
+
+    def test_a_sign_in_that_expired_is_said_above_it(self):
+        self.start()
+        self.type("望春風", "難度", "中等")
+        self.pass_time()
+        self.google.fail_next(CatalogErrorKind.SIGN_IN, times=50)
+        self.pass_time()
+        shown = sorted(
+            (each for each in self.window.findChildren(QLabel) if each.isVisible() and ("過期" in each.text() or "試算表上改了" in each.text())),
+            key=lambda each: each.mapToGlobal(each.rect().topLeft()).y(),
+        )
+        self.assertEqual([each.text() for each in shown], ["Google 登入過期了，改的先存在這台電腦", "有人在 Google 試算表上改了 1 處"])
+
+
+class TestNotUnderstood(ElsewhereWindowTestCase):
+    """看不懂的，直接去改"""
+
+    def test_it_is_fixed_right_there(self):
+        self.start()
+        self.type("望春風", "時長", "十來分鐘")
+        self.pass_time()
+        self.see("Google 試算表上有 1 處看不懂，沒收進來")
+        self.press("看改了什麼")
+        self.see("看不懂，沒有收進來", "時長打了「十來分鐘」")
+        index = [each.typed for each in self.core.elsewhere.unread].index("十來分鐘")
+        self.press("去改", index)
+        field = QApplication.focusWidget() if isinstance(QApplication.focusWidget(), Field) else next(
+            each for each in self.window.findChildren(Field) if each.isVisible()
+        )
+        self.assertEqual(field.text(), "十來分鐘")
+        self.type("四季", "備註", "背後又收進別的")
+        self.pass_time()
+        self.assertTrue(field.isVisible(), "正在打字，不能換掉")
+        field.selectAll()
+        self.type_words(field, "10:30")
+        QTest.keyClick(field, Qt.Key_Return)
+        self.pass_time(5)
+        self.not_see("十來分鐘")
+        self.see("時長　空白 → 10:30", "備註　空白 → 背後又收進別的")
+        self.assertIn("10:30", self.sheets.rows(SHEET_OVERVIEW)[self.number("望春風") - 1])
+
+    def test_escape_leaves_it_as_it_was(self):
+        self.start()
+        self.type("望春風", "時長", "十來分鐘")
+        self.pass_time()
+        self.press("看改了什麼")
+        self.press("去改")
+        field = next(each for each in self.window.findChildren(Field) if each.isVisible())
+        QTest.keyClick(field, Qt.Key_Escape)
+        self.app.processEvents()
+        self.see("時長打了「十來分鐘」")
+        self.assertEqual([each for each in self.window.findChildren(Field) if each.isVisible()], [])
+
+
+class TestDeletedRows(ElsewhereWindowTestCase):
+    """在試算表上刪掉一列、一整張"""
+
+    def test_a_deleted_row_is_put_back_or_removed(self):
+        self.start()
+        self.remove_row("望春風")
+        self.pass_time()
+        self.see("別處改的有 1 處要選")
+        self.press("看改了什麼")
+        self.see("要選一個", "望春風", "試算表的「曲目總覽」少了這一列", "放回", "從譜庫移除", "Drive")
+        self.press("選這個", 1)
+        self.see("「望春風」從譜庫移除了")
+        self.assertNotIn("望春風", [entry.title for entry in self.core.view.pieces])
+        self.press("復原")
+        self.assertIn("望春風", [entry.title for entry in self.core.view.pieces])
+        self.press("選這個", 0)
+        self.pass_time(5)
+        self.not_see("試算表的「曲目總覽」少了這一列")
+        self.assertTrue(self.number("望春風"))
+
+    def test_a_whole_sheet_gone_is_put_back(self):
+        self.start()
+        self.wipe(SHEET_PERFORMANCES)
+        self.pass_time()
+        self.see("別處改的有 1 處要選")
+        self.press("看改了什麼")
+        self.see("Google 上的譜庫", "一次少了", "筆演出")
+        self.press("放回去")
+        self.pass_time(10)
+        self.assertGreater(len(self.sheets.rows(SHEET_PERFORMANCES)), 1)
+        self.assertTrue(self.button_there(self.window, "已上傳"))
+
+    def test_without_a_network_it_says_the_choice_waits(self):
+        self.start()
+        self.remove_row("望春風")
+        self.pass_time()
+        self.press("看改了什麼")
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=500)
+        self.pass_time()
+        self.press("選這個", 0)
+        self.see("選好了，連上 Google 就照做")
+        self.google.stop_failing()
+        self.pass_time(60)
+        self.assertTrue(self.number("望春風"))
+
+
+class TestComingBack(ElsewhereWindowTestCase):
+    """切回視窗時看別處有沒有改"""
+
+    def test_switching_back_looks_at_once(self):
+        window = self.start()
+        self.pass_time(20)
+        other = QWidget()
+        self.addCleanup(other.deleteLater)
+        other.show()
+        other.activateWindow()
+        self.wait_for(lambda: not window.isActiveWindow(), "切到別的視窗")
+        self.type("望春風", "難度", "中等")
+        self.activate(window)
+        self.finish_jobs()
+        self.see("有人在 Google 試算表上改了 1 處")
+
+
+class Scenes(ElsewhereWindowTestCase):
+    """每一種樣子：版面量測與截圖共用"""
+
+    def runTest(self):
+        """不是測試，由 TestLayout 與截圖的腳本一個一個用"""
+
+    def show_scene(self, name: str, width: int = 1400, language: str = "zh_TW") -> AppWindow:
+        """打開，做出那個樣子，到「別處改的」（或停在看得到上方提示的譜庫）"""
+        window = self.start()
+        getattr(self, name)()
+        if language != "zh_TW":
+            window._choose_language(language)
+        window.resize(width, 880)
+        self.app.processEvents()
+        return window
+
+    def _open(self) -> None:
+        """到那一頁"""
+        self.pass_time()
+        self.window._open_elsewhere()
+        self.app.processEvents()
+
+    def scene_notice(self):
+        """上方提示：試算表上改了，有看不懂的"""
+        self.type("望春風", "難度", "中等")
+        self.type("四季", "時長", "十來分鐘")
+        self.pass_time()
+
+    def scene_choose(self):
+        """要選的：兩台改到同一格、順序、整首"""
+        there = self.other_computer()
+        for title, key, mine, theirs in (
+            ("望春風", "notes", "借給學弟妹前先問老師", "這一首借給校外之前要先問過老師，也要記在外借紀錄裡，不然之後找不到"),
+            ("花好月圓", "difficulty_level", "中等", "困難"),
+        ):
+            self.edit(there, title, **{key: theirs})
+            self.pass_time(10)
+            self.edit(self.core, title, **{key: mine})
+        self.type("望春風", "難度", "中等")
+        self._open()
+
+    def scene_pages(self):
+        """要選的：試算表上刪掉一列、兩列填得不同、要填的，與整張不見的"""
+        self.remove_row("望春風")
+        self.type("花好月圓", "難度", "中等", SHEET_OVERVIEW, "人民音樂版")
+        self.type("花好月圓", "難度", "困難", SHEET_OVERVIEW, "社團製譜")
+        self.type("四季", "樂譜", "https://drive.google.com/drive/folders/nobody-can-see-this-folder")
+        self._open()
+
+    def scene_wiped(self):
+        """整張工作表不見了"""
+        self.wipe(SHEET_PARTS)
+        self._open()
+
+    def scene_not_understood(self):
+        """看不懂的與收進來的"""
+        self.type("望春風", "時長", "十來分鐘")
+        self.type("望春風", "人數", "兩三個", SHEET_PARTS_PAGE, "梆笛")
+        self.type("四季", "備註", "借給學弟妹前先問老師，上次有一份少了第三頁，補印之前先對過總譜再發下去")
+        self.type("四季", "難度", "中等")
+        self.sheets.type_cells(SHEET_OVERVIEW, 曲名="月兒高", 作曲家="佚名")
+        self.sheets.touch()
+        self._open()
+
+    def scene_fixing(self):
+        """正在重打一格"""
+        self.scene_not_understood()
+        self.press("去改")
+
+    def scene_many(self):
+        """一大批：另一台電腦加了很多首、每一首都改了同一格，拆開來看"""
+        there = self.other_computer()
+        for number in range(7):
+            self.sheets.type_cells(SHEET_OVERVIEW, 曲名=f"民歌第 {number + 1} 首")
+        self.sheets.touch()
+        self.pass_time()
+        self.core.mark_seen()
+        for number in range(7):
+            self.type(f"民歌第 {number + 1} 首", "難度", "簡單")
+            self.type(f"民歌第 {number + 1} 首", "備註", f"第 {number + 1} 冊")
+        self.edit(there, "望春風", genre="獨奏曲", opus="作品 12")
+        self._open()
+        self.press("分開看", 0)
+
+    def scene_nothing(self):
+        """什麼都沒有"""
+        self._open()
+
+
+SCENES = [name for name in dir(Scenes) if name.startswith("scene_")]
+
+
+class TestLayout(unittest.TestCase):
+    """各種樣子、各種寬度下對齊、不截字、不重疊；鍵盤碰得到每一個能按的"""
+
+    def each_scene(self):
+        """每一種樣子，中英文各一次"""
+        for name in SCENES:
+            for language in ("zh_TW", "en"):
+                case = Scenes("runTest")
+                Scenes.setUpClass()
+                case.setUp()
+                try:
+                    yield name, language, case.show_scene(name, language=language)
+                finally:
+                    case.doCleanups()
+
+    def test_it_is_tidy_at_every_width(self):
+        for name, language, window in self.each_scene():
+            with self.subTest(name=name, language=language):
+                self.assertEqual(layout_problems(window.centralWidget()), [])
+
+    def test_the_keyboard_reaches_everything_that_can_be_pressed(self):
+        for name, language, window in self.each_scene():
+            with self.subTest(name=name, language=language):
+                self.assertEqual(out_of_keyboard_reach(window), [])
+
+    def test_the_way_back_is_in_the_panel(self):
+        for name, language, window in self.each_scene():
+            with self.subTest(name=name, language=language):
+                panel = window.findChild(StatusPanel)
+                panel.open_beside(window._status)
+                QApplication.processEvents()
+                self.assertEqual(layout_problems(panel, widths=(panel.window().width(),)), [])
+                panel.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

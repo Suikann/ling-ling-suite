@@ -702,12 +702,12 @@ class TestRemovedVoice(NewVoicesTestCase):
                 self.assertEqual(self.voices_page(), [row for row in page if row["編號"] != "t2" or "琵琶" in left])
                 self.assertEqual(self.log(), [("spreadsheet", "e1", "", "琵琶", "voice", "琵琶", "")] if len(left) == 2 else [])
 
-    def test_a_voice_whose_score_is_not_on_drive_yet_is_not_removed(self):
+    def test_a_voice_whose_score_is_not_on_drive_yet_comes_straight_back(self):
         """另一台電腦匯入、還沒上傳的：只記著內容，不是缺譜"""
         add_row(self.google, SHEET_PARTS, id="t9", edition_id="e1", instrument_name="古箏", sort_order="9", md5="9e107d9d372bb6826bd81d3542a419d6")
         self.open()
         self.remove_voice("t9")
-        self.settle(pick(self.only(), "從譜庫移除"))
+        self.assertEqual((self.listed(), self.restored()), ([], [("古箏", "登記了檔案，只能放回")]))
         self.assertIn("古箏", [name for name, _ in self.instrumentation("e1")])
 
     def test_a_voice_with_a_file_and_the_score_come_straight_back(self):
