@@ -201,6 +201,27 @@ class TestEmptyFolders(OwnFilesCase):
         self.assertEqual(self.folders(), before)
         self.assert_trash_is_right()
 
+    def test_the_one_who_throws_away_the_last_file_throws_the_folder_away(self):
+        """甲刪掉樂章時，資料夾裡還有乙剛傳上去、試算表還不知道的一份；乙選了跟著刪，空的資料夾由乙丟"""
+        other = self.started("乙")
+        self.jobs.advance(60)
+        before = {each.id for each in self.google.drive.everything()}
+        other.put_score(self.piece.id, self.movement, other.add_voice(self.piece.id, self.movement, "中胡"), self.new_score())
+        while not (new := [each for each in self.google.drive.everything() if each.id not in before and each.md5]):
+            self.jobs.step() if self.jobs.busy else other.send_now()
+        other.stop()
+        folder, = new[0].parents
+        self.core.remove_movement(self.movement)
+        self.settle()
+        self.assertFalse(self.google.drive.is_trashed(folder), "裡面還有乙的")
+        other = self.computer("乙")
+        other.start()
+        self.jobs.advance(60)
+        for asked in other.elsewhere.to_choose:
+            other.choose(asked, 1)
+        self.jobs.advance(60)
+        self.assertEqual([self.google.drive.is_trashed(each) for each in (new[0].id, folder)], [True, True])
+
     def test_one_people_put_something_in_or_made_stays(self):
         """樂章的子資料夾裡有人放的檔；譜被人搬進他自己建的資料夾"""
         first, second = [
