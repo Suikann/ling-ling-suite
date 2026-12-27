@@ -22,7 +22,7 @@ from typing import Collection, FrozenSet, Mapping, NamedTuple, Optional, Sequenc
 
 from core.catalog_conflicts import Conflict
 from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS
-from core.catalog_owners import RECORDS, owners_of, uses_of
+from core.catalog_owners import OWNED_SHEETS, RECORDS, owners_of, uses_of
 from core.catalog_rows import Rows
 
 # 一次少掉幾列以上算很多
@@ -140,6 +140,8 @@ def with_put_back(base: Rows, local: Rows, remote: Rows, tabs: Tabs, conflicts: 
 
     跟上次看到的不同時分不出哪一邊比較新（改動時間是整列一個），當成不知道上次的樣子：只有一邊填了的留著，填得不同的由人選。
 
+    有一邊正把它放回去的，底下的跟著回來：另一邊選了照 Google 的，底下的就都刪了，不是人一個一個刪的。
+
     Args:
         base: 上次同步時的樣子
         local: 這台電腦的
@@ -159,4 +161,14 @@ def with_put_back(base: Rows, local: Rows, remote: Rows, tabs: Tabs, conflicts: 
         }
         if unsure:
             result[sheet] = {row_id: row for row_id, row in rows.items() if row_id not in unsure}
+    for here, there in ((local, remote), (remote, local)):
+        for sheet in OWNED_SHEETS:  # 上層的在前
+            along = {
+                row_id for row_id, row in here[sheet].items() if row_id in result[sheet] and row_id not in there[sheet] and any(
+                    owner_id in here[name] and owner_id not in there[name] and owner_id not in result[name]
+                    for name, owner_id in owners_of(sheet, row)
+                )
+            }
+            if along:
+                result[sheet] = {row_id: row for row_id, row in result[sheet].items() if row_id not in along}
     return result

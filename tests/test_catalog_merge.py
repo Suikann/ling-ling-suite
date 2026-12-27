@@ -8,7 +8,6 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_answers import answered
 from core.catalog_constants import (
     CORE_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
@@ -206,16 +205,21 @@ class TestDeletedAsAWhole(unittest.TestCase):
         self.assertEqual(set(both.rows[SHEET_PARTS]), {"t1", "t9"})
         self.assertEqual(merged(old, old, self.deleted()).conflicts, ())
 
-
-    def test_a_voice_whose_edition_is_gone_on_both_sides_is_not_brought_back(self):
-        """版本整張不見、選了照 Google 的，同時別台改了其中一個聲部：拿回那個聲部也沒有地方放"""
-        voice = {"edition_id": "e1", "instrument_name": "梆笛"}
-        remote = whole(parts={"t1": {**voice, "headcount_min": "2"}})
-        both = merged(whole(parts={"t1": voice}), whole(), remote)
-        conflict, = both.conflicts
-        chosen = answered(conflict, use_theirs=True, rows=both.rows, base=both.base)
-        self.assertEqual(chosen.rows[SHEET_PARTS], {})
-        self.assertEqual(outgoing(merged(chosen.base, chosen.rows, remote), remote).removed, {SHEET_PARTS: frozenset({"t1"})})
+    def test_a_voice_whose_edition_is_gone_on_both_sides_waits_until_it_is_back(self):
+        """版本整張不見、選了照 Google 的，同時別台改了其中一個聲部：收進來沒有地方放，刪掉的話別台把版本放回去就少了它"""
+        voice, song = {"edition_id": "e1", "instrument_name": "梆笛"}, {"p1": {"title": "望春風"}}
+        old = whole(pieces=song, parts={"t1": voice, "t2": voice, "t3": voice})
+        remote = whole(pieces=song, parts={
+            "t1": {**voice, "headcount_min": "2", "changed_by": "那台"}, "t2": voice, "t3": {**voice, "headcount_min": "3", "changed_by": "這台"},
+        })
+        found = reconciled(whole(pieces=song), {}, old, remote, device="這台")
+        self.assertEqual((found.both.rows[SHEET_PARTS], found.both.conflicts), ({}, ()))
+        self.assertEqual(
+            outgoing(found.both, found.remote).removed, {SHEET_PARTS: frozenset({"t2", "t3"})}, "沒有人改過的、自己改的照樣跟著刪",
+        )
+        back = {**remote, **{SHEET_EDITIONS: whole(editions={"e1": {"piece_id": "p1"}})[SHEET_EDITIONS]}}
+        again = reconciled(found.both.rows, {}, found.both.base, back).both.rows
+        self.assertEqual(again[SHEET_PARTS]["t1"]["headcount_min"], "2")
 
 
 class TestFilledByLingLing(unittest.TestCase):

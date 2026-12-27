@@ -26,9 +26,9 @@ Google 上的譜庫跟這台電腦的這一份合在一起：兩邊各改了什�
     both.conflicts     # 兩邊改到同一格、要人選的
 """
 from dataclasses import dataclass
-from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
-from core.catalog_conflicts import Conflict
+from core.catalog_conflicts import Conflict, Place
 from core.catalog_constants import (
     CORE_SHEETS, FILLED_COLUMNS, REGISTER, SHEET_CONCERT_HEADCOUNTS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS,
     SHEET_PERFORMANCES, STAMPS,
@@ -79,13 +79,14 @@ class Merged:
     conflicts: Tuple[Conflict, ...] = ()
 
 
-def merged(base: Rows, local: Rows, remote: Rows) -> Merged:
+def merged(base: Rows, local: Rows, remote: Rows, skipped: Collection[Place] = ()) -> Merged:
     """把三份合起來；每一份都要有 CORE_SHEETS 的每一張
 
     Args:
         base: 上次同步時的樣子
         local: 這台電腦現在的內容
         remote: 剛讀到的 Google 上的內容
+        skipped: 沒有地方放的列（core/catalog_trees.py 的 loose_rows）：曲目留著時不跟著留
     """
     rows: Dict[str, Dict[str, Row]] = {}
     next_base: Dict[str, Dict[str, Row]] = {}
@@ -101,7 +102,7 @@ def merged(base: Rows, local: Rows, remote: Rows) -> Merged:
                 next_base[sheet][row_id] = seen
             conflicts += (Conflict(sheet, (row_id,), keys, is_mixed=rules.is_changed_besides(old, theirs, keys)) for keys in unsettled)
     for kept, deleted in ((local, remote), (remote, local)):
-        for (sheet, row_id), *along in kept_trees(base, kept, deleted, _is_changed):
+        for (sheet, row_id), *along in kept_trees(base, kept, deleted, _is_changed, skipped):
             conflicts.append(Conflict(sheet, (row_id,), along=tuple(along)))
             for name, each in conflicts[-1].places:
                 _set_row(rows[name], each, local[name].get(each))

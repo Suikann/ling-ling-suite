@@ -11,15 +11,16 @@
     found.is_held                             # 沒有合併，要先問人
 """
 from dataclasses import dataclass, replace
-from typing import Dict, Sequence
+from typing import Dict, Sequence, Tuple
 
 from core.catalog_conflicts import Conflict, as_first_seen, asked_again
-from core.catalog_constants import SHEET_COMPOSERS, SHEET_PIECES, STAMPS
+from core.catalog_constants import CHANGED_ON_SHEET, SHEET_COMPOSERS, SHEET_PIECES, STAMPS
 from core.catalog_display import composer_named
 from core.catalog_lost import Tabs, wiped_sheets, with_put_back
 from core.catalog_merge import Merged, merged
 from core.catalog_models import Composer
 from core.catalog_rows import Rows
+from core.catalog_trees import loose_rows, with_a_place
 from core.catalog_unsent import acknowledged, taken_back
 
 
@@ -31,16 +32,18 @@ class Reconciled:
         both: 合好的內容、下次的 base 與要人選的
         rows: 比對的時候這台電腦的：併掉重複的作曲家之後；送的時候人又改了什麼，以它來比
         base: 比對的時候的 base：上次送出去的已經算進去
+        remote: 比對的時候 Google 上的：先當成沒看到的（without_loose）不在裡面，要寫哪幾格照它
         is_held: 有工作表整張換過或少掉很多列，沒有合併：both 是原本的，連同要人選的
     """
     both: Merged
     rows: Rows
     base: Rows
+    remote: Rows
     is_held: bool = False
 
 
 def reconciled(
-    rows: Rows, sent: Rows, base: Rows, remote: Rows, conflicts: Sequence[Conflict] = (), tabs: Tabs = Tabs(),
+    rows: Rows, sent: Rows, base: Rows, remote: Rows, conflicts: Sequence[Conflict] = (), tabs: Tabs = Tabs(), device: str = "",
 ) -> Reconciled:
     """把 Google 上的跟這台電腦的合起來
 
@@ -51,18 +54,51 @@ def reconciled(
         remote: 剛讀到的 Google 上的內容
         conflicts: 記著要人選的；選過又復原的這次比不出來，照樣留著
         tabs: 每張工作表的 ID 與頁上列著誰
+        device: 這台電腦的代號
     """
     base, rows = acknowledged(base, sent, remote), taken_back(rows, base, sent, remote)
     wiped = wiped_sheets(base, rows, remote, tabs)
     if wiped:
         kept = tuple(conflict for conflict in conflicts if not conflict.holds)
-        return Reconciled(Merged(rows, base, (*wiped, *kept)), rows, base, is_held=True)
+        return Reconciled(Merged(rows, base, (*wiped, *kept)), rows, base, remote, is_held=True)
     base = with_put_back(base, rows, remote, tabs, conflicts)
+    base, remote = without_loose(base, rows, remote, device)
     rows = with_shared_composers(base, rows, remote)
-    both = _with_used_composers(merged(base, rows, remote), base, rows, remote)
+    both = _with_used_composers(merged(base, rows, remote, loose_rows(remote, rows)), base, rows, remote)
     found = as_first_seen(both.conflicts, conflicts)
-    again = asked_again(conflicts, rows, both.rows, found)
-    return Reconciled(replace(both, conflicts=(*found, *again)), rows, base)
+    again = with_a_place(asked_again(conflicts, rows, both.rows, found), both.rows)
+    return Reconciled(replace(both, conflicts=(*found, *again)), rows, base, remote)
+
+
+def without_loose(base: Rows, local: Rows, remote: Rows, device: str = "") -> Tuple[Rows, Rows]:
+    """Google 上有、這台電腦沒有，而它屬於的那一列兩邊都已經沒有的：不收，收進來沒有地方放
+
+    最後是別台改的先當成沒看到，不問，也不刪：這台選了照 Google 的、版本都拿掉了，還沒選的那一台又改了其中一個聲部就是這樣，刪掉的話
+    那一台把版本放回去時就少了它。版本回來了再收，那一台也不要的話由它刪。其他的沒有人會來收拾，從 Google 上刪掉。
+    沒有人改過的照樣跟著刪；第一次讀到的（base 是空的）照原樣收。
+
+    Args:
+        base: 上次同步時的樣子
+        local: 這台電腦的
+        remote: Google 上現在的
+        device: 這台電腦的代號
+
+    Returns:
+        （接下來比對用的 base，接下來比對用的 remote）；沒有這種列時原樣交回
+    """
+    loose = {
+        (sheet, row_id) for sheet, row_id in loose_rows(remote, local) if remote[sheet][row_id] != base[sheet].get(row_id)
+    } if any(base.values()) else ()
+    if not loose:
+        return base, remote
+    known, there = ({sheet: dict(rows) for sheet, rows in side.items()} for side in (base, remote))
+    for sheet, row_id in loose:
+        if remote[sheet][row_id].get(STAMPS[1], "") in ("", CHANGED_ON_SHEET, device):
+            known[sheet][row_id] = remote[sheet][row_id]  # 看過了、這台電腦沒有：就是要刪的
+        else:
+            known[sheet].pop(row_id, None)
+            del there[sheet][row_id]
+    return known, there
 
 
 def with_shared_composers(base: Rows, local: Rows, remote: Rows) -> Rows:

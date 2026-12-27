@@ -64,7 +64,7 @@ from core.catalog_take_back import gone_between, once_thrown, with_new, with_ret
 from core.catalog_take_in_report import TakeInReport
 from core.catalog_taken import with_taken, without_seen
 from core.catalog_taken_items import TakenItem
-from core.catalog_trees import without_gone_movements
+from core.catalog_trees import with_a_place, without_gone_movements
 from core.catalog_trouble import Trouble, TroubleKind
 from core.catalog_undo import joined, reverted, step_between, with_merged_composers, with_places
 from core.catalog_unsent import Outgoing, acknowledged, outgoing, settled, unsent_places, written
@@ -159,10 +159,9 @@ class _Wanted(NamedTuple):
 
 @dataclass(frozen=True)
 class _Delivery:
-    """送一次：跟 Google 上的合好的、要寫哪幾格，與寫之前 Google 上的、每張工作表的 ID"""
+    """送一次：跟 Google 上的合好的、要寫哪幾格，與每張工作表的 ID"""
     found: Reconciled
     out: Outgoing
-    remote: Rows
     tabs: Mapping[str, str]
 
 
@@ -922,7 +921,9 @@ class CatalogCore(ScoreActions):
             }
         return with_own_change(self._state, replace(
             with_changes(self._state, rows, base, self._has_score), steps=state.steps, undone=state.undone, thrown=state.thrown,
-            conflicts=still_open(state.conflicts, rows, base if base is not None else CatalogState.empty(state.locale).rows),
+            conflicts=with_a_place(
+                still_open(state.conflicts, rows, base if base is not None else CatalogState.empty(state.locale).rows), rows,
+            ),
             cuts=state.cuts,
         ))
 
@@ -1027,7 +1028,7 @@ class CatalogCore(ScoreActions):
             self._see_pages(whole.report)
             state = replace(self._with_composers_of(found), locale=whole.locale, name=self._state.name or whole.name)
             if self._base is not None and state.base and not found.is_held:  # 第一次讀到的、不知道原本是什麼的，不算收進了什麼
-                state = replace(state, taken=with_taken(state.taken, found.rows, found.both.rows, found.base, remote))
+                state = replace(state, taken=with_taken(state.taken, found.rows, found.both.rows, found.base, found.remote))
             changed = self._keep_merged(state, found, found.both, whole.sheet_ids)
             self._clean_up()
         if changed:
@@ -1036,7 +1037,7 @@ class CatalogCore(ScoreActions):
     def _reconciled(self, base: Rows, remote: Rows, tabs: Tabs) -> Reconciled:
         """這台電腦的跟 Google 上的合起來；tabs 是每張工作表的 ID 與頁上列著誰"""
         state = self._state
-        return reconciled(state.rows, state.sent, base, remote, state.conflicts, tabs)
+        return reconciled(state.rows, state.sent, base, remote, state.conflicts, tabs, self._device)
 
     def _see_pages(self, report: Optional[TakeInReport]) -> None:
         """從給人看的頁收進了一次，換上沒有收的；這次沒有動頁、不知道的（None）照舊。_lock 拿著時呼叫"""
@@ -1137,7 +1138,7 @@ class CatalogCore(ScoreActions):
         with self._lock:
             if not turn.is_current:
                 rows = self._state.rows
-                return _Delivery(Reconciled(Merged(rows, remote), rows, remote), Outgoing(), remote, tabs)
+                return _Delivery(Reconciled(Merged(rows, remote), rows, remote, remote), Outgoing(), tabs)
             # 讀過之後才寫上去的內容指紋是對的，不必再換成那時 Drive 上的
             parts = remote[SHEET_PARTS]
             self._on_drive = {
@@ -1147,15 +1148,15 @@ class CatalogCore(ScoreActions):
             remote = as_on_drive(remote, self._on_drive)
             found = self._reconciled(self._base, remote, Tabs(self._state.tabs, tabs, _listed(tables)))
             if found.is_held:
-                return _Delivery(found, Outgoing(), remote, tabs)
+                return _Delivery(found, Outgoing(), tabs)
             # 合好之後登記的檔可能換成別台傳的那一個了：這台電腦的內容還沒放進去的，先不說它就在裡面
             held = held_parts(with_merged(self._state, found.both.rows, found.both.base, self._has_score, self._device))
-            out = outgoing(found.both, remote, held)
+            out = outgoing(found.both, found.remote, held)
             state = replace(self._with_composers_of(found), rows=found.rows, sent=out.sent)
             changed = self._keep_read(with_overwritten(state, remote, written(remote, out)), found.base)
         if changed:
             self._tell()
-        return _Delivery(found, out, remote, tabs)
+        return _Delivery(found, out, tabs)
 
     def _sent(self, step: _Delivery, report: Optional[TakeInReport], decisions: Sequence[Decision], turn: Turn) -> None:
         """寫進去了：base 往前，讀到的別處改的收進來；送的時候人又改的留著，下次再送
@@ -1181,8 +1182,8 @@ class CatalogCore(ScoreActions):
             if found.is_held:
                 changed = self._keep_merged(state, found, found.both, step.tabs)
             else:
-                done = settled(found.rows, state.rows, found.both, step.out, found.base, step.remote)
-                state = replace(state, taken=with_taken(state.taken, state.rows, done.rows, found.base, step.remote))
+                done = settled(found.rows, state.rows, found.both, step.out, found.base, found.remote)
+                state = replace(state, taken=with_taken(state.taken, state.rows, done.rows, found.base, found.remote))
                 changed = self._keep_merged(state, found, done, step.tabs)
         if changed:
             self._tell()

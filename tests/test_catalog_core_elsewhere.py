@@ -1152,6 +1152,53 @@ class TestAWholeSheetGone(ElsewhereTestCase):
             self.assertEqual((rows[spring]["genre"], rows[moon]["notes"]), ("這台送過的", "那台還沒送的"))
             self.assert_same_as_google(core)
 
+    def test_what_one_computer_puts_back_comes_back_whole_after_the_other_followed_google(self):
+        """那台先選了照 Google 的，版本底下的聲部都從 Google 上刪了；這台選放回去，聲部與譜也要跟著回來，不是只剩空的版本"""
+        there, before = self.started("那台"), self.kept(self.here).rows
+        for is_there_first in (True, False):
+            with self.subTest(is_there_first=is_there_first):
+                self.wipe(SHEET_EDITIONS)
+                self.look()
+                self.look(there)
+                if is_there_first:
+                    there.choose(there.elsewhere.to_choose[0], 1)
+                    self.jobs.advance(60)
+                    self.assertEqual(self.rows_of(SHEET_PARTS), [])
+                    self.here.choose(self.here.elsewhere.to_choose[0], 0)
+                else:  # 那台選好了還沒送，這台先放回去
+                    self.here.choose(self.here.elsewhere.to_choose[0], 0)
+                    there.choose(there.elsewhere.to_choose[0], 1)
+                self.jobs.advance(120)
+                self.look(there)
+                self.look()
+                for sheet in (SHEET_EDITIONS, SHEET_PARTS):
+                    for rows in (self.kept(self.here).rows[sheet], self.kept(there).rows[sheet]):
+                        self.assertEqual(rows.keys(), before[sheet].keys(), sheet)
+                    self.assertEqual({row["id"] for row in self.rows_of(sheet)}, set(before[sheet]), sheet)
+                for core in (self.here, there):
+                    self.assertEqual((core.status.kind, core.elsewhere.to_choose), (StatusKind.COMPLETE, ()))
+                    self.assert_same_as_google(core)
+
+    def test_a_question_nobody_can_answer_any_more_goes_away(self):
+        """這台刪了一個聲部、那台改了它，還沒選；接著版本整張不見、這台選了照 Google 的：那個聲部留著也沒有地方放，不再問"""
+        there, spring = self.started("那台"), self.piece("望春風")
+        part = next(row for row in self.here.view.piece(spring).voices if row.name == "梆笛")
+        there.set_headcount(part.part_id, Headcount(3))
+        self.jobs.advance(30)
+        self.here.remove_voice(part.part_id)
+        self.jobs.advance(30)
+        self.assertEqual([said(each.what) for each in self.here.elsewhere.to_choose], ["梆笛"])
+        self.wipe(SHEET_EDITIONS)
+        self.look()
+        self.here.choose(next(each for each in self.here.elsewhere.to_choose if not each.is_between and "版本" in said(each.what)), 1)
+        self.assertEqual(self.here.elsewhere.to_choose, ())
+        self.jobs.advance(60)
+        self.look(there)
+        there.choose(there.elsewhere.to_choose[0], 0)
+        self.jobs.advance(120)
+        self.look()
+        self.assertEqual(self.here_row(SHEET_PARTS, part.part_id)["headcount_min"], "3", "版本回來了，那台改的也回來")
+
     def test_following_google_can_be_undone(self):
         before = self.kept(self.here).rows
         self.wipe(SHEET_PIECES)
