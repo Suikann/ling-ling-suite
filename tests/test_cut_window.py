@@ -12,11 +12,12 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 import pymupdf
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QContextMenuEvent, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLineEdit, QMenu
+from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QWidget
 
+from core.catalog_constants import SHEET_PARTS
 from core.locale import set_locale
 from core.voice_edits import NotThere
 from services.pdf_service import OpenedPdf
@@ -24,7 +25,8 @@ from tests.app_window_case import AppWindowTestCase
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.synthetic_pdfs import HeadedPage, encrypted_pdf, headed_pdf, numbered_pdf
 from ui.app.cut_sheet import CutSheet
-from ui.app.window import AppWindow, Place
+from ui.app.rows import RowState
+from ui.app.window import AppWindow
 
 SHEET = "樂器表"
 VOICES = ("梆笛", "高笙", "古箏", "高胡", "二胡", "中胡")
@@ -631,6 +633,142 @@ class TestLeaving(CutWindowCase):
             core.undo()
         self.app.processEvents()
         self.assertIn("要切的譜已經不在了", self.words_on(window))
+        self.assertFalse(window._catalog.is_cutting)
+
+
+class TestChangedMeanwhile(CutWindowCase):
+    """按下與放開之間、連按兩下之間、鍵盤停著時，背後換了內容：不會動到別的"""
+
+    def change(self, action):
+        """在背後改，處理完通知"""
+        thread = threading.Thread(target=action)
+        thread.start()
+        thread.join()
+        QTest.qWait(30)
+
+    def voice(self, name: str) -> str:
+        """樂器表上這個聲部的編號"""
+        return next(each.part_id for each in self.catalogs.core.view.piece(self.piece).voices if each.name == name)
+
+    def row_place(self, window: AppWindow, voice: str, words: str = ""):
+        """左邊這個聲部的那一列（或列上的這幾個字）在清單的哪裡"""
+        drawn = self.drawn_list(window, SHEET)
+        row = next(row for row in range(drawn.count()) if drawn.line(row).data.voice.name == voice)
+        if not words:
+            return drawn.visualItemRect(drawn.item(row)).center() - QPoint(40, 0)
+        QTest.mouseMove(drawn.viewport(), drawn.visualItemRect(drawn.item(row)).center())
+        box = drawn._painter.texts(drawn.line(row).data, drawn.box(drawn.visualItemRect(drawn.item(row))), RowState(lit=True))[-1]
+        self.assertEqual(box.words, words)
+        return box.box.center().toPoint()
+
+    def test_a_press_on_the_left_only_counts_for_the_voice_it_was_on(self):
+        for words in ("", "這份裡沒有"):
+            with self.subTest(words=words):
+                self.setUp()
+                window = self.window_with_combined()
+                self.press_page(self.cutting(window), 3)
+                before = self.given(window)
+                drawn, place = self.drawn_list(window, SHEET), self.row_place(window, "古箏", words)
+                gone = self.voice("梆笛") if words else self.voice("古箏")
+                self.change(lambda: self.catalogs.core.add_voice(self.piece, "", "嗩吶", self.voice("梆笛")))
+                before = self.given(window)
+                QTest.mousePress(drawn.viewport(), Qt.LeftButton, pos=place)
+                self.change(lambda: self.catalogs.core.remove_voice(gone))
+                after = self.given(window)
+                QTest.mouseRelease(drawn.viewport(), Qt.LeftButton, pos=place)
+                QTest.qWait(30)
+                self.assertEqual(self.given(window), after)
+
+    def test_the_button_pressed_twice_marks_once(self):
+        window = self.window_with_combined()
+        self.press_page(self.cutting(window), 3)
+        drawn, place = self.drawn_list(window, SHEET), self.row_place(window, "古箏", "這份裡沒有")
+        self.press_twice(drawn.viewport(), place)
+        QTest.mouseMove(drawn.viewport(), QPoint(5, drawn.viewport().height() - 5))
+        QTest.qWait(30)
+        marked = [drawn.line(row).data.voice.name for row in range(drawn.count()) if drawn.line(row).data.is_absent]
+        self.assertEqual(marked, ["古箏"])
+
+    def press_twice(self, viewport: QWidget, place: QPoint):
+        """連按兩下：按、放，再一次連按的按、放"""
+        QTest.mouseClick(viewport, Qt.LeftButton, pos=place)
+        QTest.qWait(10)
+        QTest.mouseDClick(viewport, Qt.LeftButton, pos=place)
+        QTest.mouseRelease(viewport, Qt.LeftButton, pos=place)
+
+    def test_a_page_pressed_twice_is_cut_once(self):
+        window = self.window_with_combined()
+        sheet = self.cutting(window)
+        self.press_twice(sheet.viewport(), sheet.page_box(2).center().toPoint())
+        QTest.qWait(30)
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "3–8"})
+
+    def test_a_key_does_not_fall_on_the_next_voice(self):
+        for key in (Qt.Key_Delete, Qt.Key_Return):
+            with self.subTest(key=key):
+                self.setUp()
+                window = self.window_with_combined()
+                self.press_page(self.cutting(window), 3)
+                drawn = self.drawn_list(window, SHEET)
+                drawn.setFocus(Qt.TabFocusReason)
+                QTest.keyClick(drawn, Qt.Key_Home)
+                for _step in range(3):
+                    QTest.keyClick(drawn, Qt.Key_Down)
+                self.assertEqual(drawn.current_key(), self.voice("高胡"))
+                self.change(lambda: self.catalogs.core.remove_voice(self.voice("高胡")))
+                before = [drawn.line(row).data for row in range(drawn.count())]
+                QTest.keyClick(drawn, key)
+                QTest.qWait(30)
+                self.assertEqual([drawn.line(row).data for row in range(drawn.count())], before)
+                self.assertIn("這個聲部已經被別台電腦刪掉了", self.words_on(window))
+
+    def test_a_voice_deleted_while_the_menu_is_open_is_not_chosen(self):
+        window = self.window_with_combined()
+        sheet = self.cutting(window)
+        self.press(sheet, sheet.name_box(0).topLeft() + QPointF(40, 10))
+        self.change(lambda: self.catalogs.core.remove_voice(self.voice("二胡")))
+        self.pick_from_menu("二胡")
+        self.assertIn("這個聲部已經被別台電腦刪掉了", self.words_on(window))
+        self.assertEqual(self.given(window), {"梆笛": "1–8"})
+
+    def test_what_the_button_said_is_what_is_taken(self):
+        """按下時寫「切好 2 份」，放開之前高笙在別處有了譜：變成會換掉一份，這一下不算"""
+        window = self.window_with_combined()
+        self.press_page(self.cutting(window), 3)
+        button, core = self.button(window, "切好 2 份"), self.catalogs.core
+        path = numbered_pdf(os.path.join(self.outside, "別處來的.pdf"), "O")
+
+        def put_score():
+            """別處替高笙放了一份"""
+            md5 = core._store.keep(path).md5
+
+            def plan(edits):
+                """那一列的內容"""
+                number = next(n for n, row in enumerate(edits.tables[SHEET_PARTS], start=1) if row and row[0] == self.voice("高笙"))
+                edits.set(SHEET_PARTS, number, "md5", md5)
+            core._change(plan)
+        QTest.mousePress(button, Qt.LeftButton)
+        self.change(put_score)
+        self.assertEqual(button.text(), "切好 2 份，換掉 1 份")
+        QTest.mouseRelease(button, Qt.LeftButton)
+        QTest.qWait(50)
+        self.assertTrue(window._catalog.is_cutting)
+        self.assertEqual(self.contents()["高笙"], "1")
+        self.click(window, "切好 2 份，換掉 1 份")
+        self.wait_for(lambda: "切好 2 份" in self.words_on(window), "切好")
+        self.assertEqual(self.contents()["高笙"], "3 4 5 6 7 8")
+
+    def test_the_cut_button_only_opens_what_was_shown_when_pressed(self):
+        window = self.window_with_combined()
+        self.press_page(self.cutting(window), 3)
+        self.accept(window, 2)
+        self.click_words(window, SHEET, "梆笛")
+        button = self.button(window, "切譜")
+        QTest.mousePress(button, Qt.LeftButton)
+        self.change(lambda: self.catalogs.core.remove_voice(self.voice("梆笛")))  # 接著看的是高笙，也有譜
+        self.assertTrue(button.isVisible())
+        QTest.mouseRelease(button, Qt.LeftButton)
+        QTest.qWait(30)
         self.assertFalse(window._catalog.is_cutting)
 
 

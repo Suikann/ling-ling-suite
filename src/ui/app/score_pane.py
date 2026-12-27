@@ -46,7 +46,9 @@ class ScorePane(QWidget):
         self._showing: Optional[Tuple[str, str]] = None  # 現在看的：分譜的編號與檔案
         self._name, self._pages = ShortText("", "strong"), Text("", "muted")
         self._name.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)  # 頁數緊接在名稱後面
-        self._cut = PushButton(phrase("cut.start"), lambda: self.cutting.emit(self._voice), icon_name="cut")
+        self._cut = PushButton(phrase("cut.start"), self._start_cut, icon_name="cut")
+        self._cut.pressed.connect(self._remember_pressed)
+        self._pressed_on = ""  # 按下「切譜」時看的是樂器表的哪一列
         self._cut.hide()
         self._fold = PushButton(phrase("score.hide"), fold, icon_name="panel")
         self._fold.setFocusPolicy(Qt.TabFocus)  # 滑鼠點了不搶，樂器表的上下鍵照樣能用
@@ -94,6 +96,15 @@ class ScorePane(QWidget):
         else:
             self._view.clear()
             self._tell(self._about("score.missing" if voice.missing else "score.not_here"), framed=voice.missing)
+
+    def _remember_pressed(self):
+        """按下「切譜」了；放開之前這一列在別處刪掉，看的會換成別列"""
+        self._pressed_on = self._voice.part_id
+
+    def _start_cut(self):
+        """放開「切譜」：看的還是按下時的那一列才算"""
+        if self._pressed_on == self._voice.part_id:
+            self.cutting.emit(self._voice)
 
     def focus_fold(self):
         """焦點放到「收起譜」"""

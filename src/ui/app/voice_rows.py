@@ -576,7 +576,8 @@ class VoiceRows(DrawnList):
         """F2 改名稱、Delete 刪掉、左右收合、按著 Alt 上下換位置；拿著的時候只認上下與 Esc（放回原處）"""
         row, key = self.currentRow(), event.key()
         voice, is_moving = self.voice(self.current_key()), event.modifiers() & Qt.AltModifier and key in (Qt.Key_Up, Qt.Key_Down)
-        if voice and not self._carried and (is_moving or key in (Qt.Key_F2, Qt.Key_Delete, Qt.Key_Backspace)):
+        there = self.row_there(self.current_key())
+        if there and not self._carried and (is_moving or key in (Qt.Key_F2, Qt.Key_Delete, Qt.Key_Backspace)):
             self._is_refused = event.isAutoRepeat() and self._is_refused or not self.is_meant()
             if self._is_refused:
                 return
@@ -592,9 +593,9 @@ class VoiceRows(DrawnList):
             return
         elif voice and key == Qt.Key_F2:
             self.edit_cell(voice.part_id, Cell.NAME)
-        elif self.row_there(self.current_key()) and key in (Qt.Key_Delete, Qt.Key_Backspace):
+        elif there and key in (Qt.Key_Delete, Qt.Key_Backspace):
             if not event.isAutoRepeat():  # 按著不放只刪一個
-                self.removing.emit(self.current_key())
+                self.removing.emit(there.part_id)
         elif voice and key == Qt.Key_Left:
             self._toggle(voice.section)
         elif row >= 0 and self.line(row).heading and key == Qt.Key_Right:

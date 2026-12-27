@@ -8,7 +8,7 @@
 匯入頁改到一半去看別首時，那一首留在清單最前面，按「匯入譜庫」或「取消」才離開；關掉泠靈就不留了。
 """
 from enum import Enum
-from typing import Any, Callable, List, Optional, Sequence, TYPE_CHECKING, Union
+from typing import Any, Callable, List, Optional, Sequence, TYPE_CHECKING, Tuple, Union
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
@@ -378,7 +378,10 @@ class CatalogPage(QWidget):
     def _take_cut(self, draft: CutDraft):
         """按了「切好」：在背後切出檔案、改譜庫，做完選到第一份；人已經去看別的時不拉回來，沒切好照樣說"""
         title = self._cutting_title = self._cut.title
-        task = self._cutting = BackgroundTask(lambda _should_cancel, _report: self._core.take_cut(draft), self)
+        def take() -> Tuple[int, int]:
+            """在背後收下；連同做完時改過幾次，之後又改了別的才認得出來"""
+            return self._core.take_cut(draft), self._core.turns
+        task = self._cutting = BackgroundTask(lambda _should_cancel, _report: take(), self)
         self._cut.set_busy(True)
 
         def settle(notice: Optional[Notice]):
@@ -387,8 +390,9 @@ class CatalogPage(QWidget):
             task.deleteLater()
             self._window.set_notice(_NOT_CUT, notice)
 
-        def finished(count: int):
+        def finished(result: Tuple[int, int]):
             """切好了"""
+            count, turns = result
             settle(None)
             if self.is_cutting:
                 first = next(iter(draft.cutting.kept([voice.part_id for voice in self._cut.voices_there()])))
@@ -398,7 +402,7 @@ class CatalogPage(QWidget):
             else:
                 self._write_piece()  # 按鈕與那一列不再寫切到一半
             self._cut.set_busy(False)
-            self._window.say(phrase("cut.done", count=count), undoable=True)
+            self._window.say(phrase("cut.done", count=count), undoable=self._core.turns == turns)
 
         def failed(_message: str):
             """沒切好：要切的不在了，或檔案、磁碟的問題"""

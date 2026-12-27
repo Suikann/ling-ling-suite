@@ -13,7 +13,7 @@
     page.open(part_id, title, name)
 """
 from dataclasses import replace
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple, Union
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QContextMenuEvent, QFont
@@ -32,7 +32,7 @@ from ui.app.cut_sheet import CardLabel, CutSheet
 from ui.app.parts import (
     EmptyPlace, Field, PushButton, ShortText, Switch, Text, Words, band, beside, column, open_menu, panel, row, suggest_voices,
 )
-from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, badge, width_of
+from ui.app.rows import Drawn, DrawnList, Line, Press, RowPainter, RowState, badge, width_of
 
 # 停手幾毫秒才記下改到哪裡：一直點時不必每一下都寫檔
 _KEEP_AFTER = 400
@@ -109,27 +109,60 @@ class _Voices(DrawnList):
     """左邊的樂器表；選到的是正在切的那一份的聲部"""
 
     marked = Signal(str)  # 標成這份裡沒有，或拿掉記號
+    vanished = Signal()   # 鍵盤走到的那個聲部在別處刪掉了，沒有做
 
     def __init__(self):
         """按 Enter 或空白鍵把正在切的那一份給它"""
         super().__init__(phrase("library.sheet"), _VoicePainter)
+        self._clicking: Optional[Press] = None  # 正在放開的這一下，是從哪裡按的
+        self._is_astray = False                 # 鍵盤走到的那個聲部不在了，還沒說過
+
+    def fill(self, lines: Sequence[Line], chosen: Any = None):
+        """換上每一列；鍵盤走到的那個聲部不在了時記著，接著按的不能算到別的聲部"""
+        before = self.current_key()
+        super().fill(lines, chosen)
+        self._is_astray = before is not None and self.hasFocus() and (self._is_astray or self.current_key() != before)
+
+    def _zone_at(self, row: int, place: QPointF) -> str:
+        """點在這一列的按鈕上時是 mark；其他地方是空字串"""
+        data: _Voice = self.line(row).data
+        if not data.voice.number:
+            return ""
+        box = self.box(self.visualItemRect(self.item(row)))
+        return "mark" if self._painter.texts(data, box, RowState(lit=True))[-1].box.contains(place) else ""
+
+    def mouseReleaseEvent(self, event):
+        """記住是從哪裡按的，click 用"""
+        self._clicking = self._pressed
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        """連按兩下的第二下在按鈕上時不算：剛標好的又拿掉，看起來像沒有反應"""
+        row = self._row_at(event.position())
+        if row >= 0 and self._zone_at(row, event.position()) != "mark":
+            super().mouseDoubleClickEvent(event)
 
     def click(self, row: int, place: QPointF):
-        """點右邊的按鈕是標記，點別的地方是把正在切的那一份給它"""
-        data: _Voice = self.line(row).data
-        button = self._painter.texts(data, self.box(self.visualItemRect(self.item(row))), RowState(lit=True))[-1]
-        if data.voice.number and button.box.contains(place):
-            self.marked.emit(data.voice.part_id)
-        else:
+        """點右邊的按鈕是標記，要在按鈕上按下也在按鈕上放開；點別的地方是把正在切的那一份給它"""
+        zone = self._zone_at(row, place)
+        if self._clicking.zone == "mark" and zone == "mark":
+            self.marked.emit(self.line(row).key)
+        elif not self._clicking.zone and not zone:
             self.pick(row)
 
     def keyPressEvent(self, event):
-        """Delete 標成這份裡沒有，再按一次拿掉"""
-        if event.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.currentItem():
-            if not event.isAutoRepeat() and self.line(self.currentRow()).data.voice.number:
-                self.marked.emit(self.current_key())
-        else:
+        """Delete 標成這份裡沒有，再按一次拿掉；走到的那個聲部剛在別處刪掉時，這一下不算，說一聲"""
+        marks = event.key() in (Qt.Key_Delete, Qt.Key_Backspace)
+        if marks or event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            is_astray, self._is_astray = self._is_astray, False
+            if is_astray:
+                self.vanished.emit()
+                return
+        if not marks:
+            self._is_astray = False
             super().keyPressEvent(event)
+        elif self.currentItem() and not event.isAutoRepeat() and self.line(self.currentRow()).data.voice.number:
+            self.marked.emit(self.current_key())
 
     def contextMenuEvent(self, event: QContextMenuEvent):
         """右鍵與選單鍵：標記"""
@@ -183,6 +216,8 @@ class CutPage(QWidget):
         self._whole = Switch(phrase("cut.whole"), self._show_whole)
         self._cancel = PushButton(phrase("cut.cancel"), self._give_up)
         self._accept = PushButton(phrase("cut.accept", count=0), self._take, "main")
+        self._accept.pressed.connect(self._remember_pressed)
+        self._pressed_on = ""                           # 按下「切好」時上面寫什麼
         self.sheet = CutSheet(drawer)
         self.sheet.toggled.connect(self._toggle)
         self.sheet.dropped.connect(lambda page: self._change(self._draft.cutting.with_dropped(page), held=page))
@@ -191,6 +226,7 @@ class CutPage(QWidget):
         self.voices = _Voices()
         self.voices.picked.connect(lambda part_id: self._choose(self._current, part_id))
         self.voices.marked.connect(self._mark)
+        self.voices.vanished.connect(lambda: self.told.emit(phrase("library.voice.gone")))
         self._adder = Field(phrase("cut.add"), lambda _words: None, phrase("library.voice.add"))
         self._adder.returnPressed.connect(self._add)
         suggest_voices(self._adder, lambda: core.view.voice_names)
@@ -345,9 +381,13 @@ class CutPage(QWidget):
         self._change(cutting, max(start for start in cutting.starts if start <= page), page)
 
     def _choose(self, start: int, voice: str):
-        """指定一份是哪個聲部，後面接著它帶"""
-        if self._draft is not None:
+        """指定一份是哪個聲部，後面接著它帶；選單開著時那個聲部在別處刪掉了，說一聲、不做"""
+        if self._draft is None:
+            return
+        if voice in ("", SCORE_VOICE, *self._ids()):
             self._change(self._draft.cutting.with_voice(start, voice), start)
+        else:
+            self.told.emit(phrase("library.voice.gone"))
 
     def _mark(self, voice: str):
         """標成這份裡沒有這個聲部，或拿掉記號"""
@@ -435,8 +475,14 @@ class CutPage(QWidget):
         except NotThere:
             return True
 
+    def _remember_pressed(self):
+        """按下「切好」了；放開之前別處改了樂器表，上面寫的份數可能就不一樣"""
+        self._pressed_on = self._accept.text()
+
     def _take(self):
-        """「切好」：還有沒選聲部的，捲過去說一聲，不收下"""
+        """「切好」：還有沒選聲部的，捲過去說一聲，不收下；按下與放開之間寫的換了就不做"""
+        if self._pressed_on != self._accept.text() or self._draft is None:
+            return
         nameless = self._draft.cutting.nameless(self._ids())
         if nameless is not None:
             self._current = nameless.start
