@@ -254,10 +254,12 @@ def cut_voices(edits: SheetEdits, rows: Rows, draft: CutDraft) -> List[CutVoice]
 
 
 def _add_voices(edits: SheetEdits, draft: CutDraft) -> None:
-    """把切譜時新增的聲部放進合併譜那個版本的樂器表"""
-    edition_id = next((row["edition_id"] for _number, row in _rows(edits) if row["id"] == draft.part_id), "")
+    """把切譜時新增的聲部放進樂器表：要切的那一列現在在哪個版本、哪個樂章，就放在那裡"""
+    edition_id, movement_id = next(
+        (_place(row) for _number, row in _rows(edits) if row["id"] == draft.part_id), ("", draft.movement_id),
+    )
     for each in draft.added:
-        add_voice(edits, draft.piece_id, draft.movement_id, each.name, each.beside, each.part_id, edition_id)
+        add_voice(edits, draft.piece_id, movement_id, each.name, each.beside, each.part_id, edition_id)
     edits.show_changes()
 
 
@@ -403,6 +405,26 @@ def combined_labels(title: str, notes: Sequence[str]) -> List[str]:
     rests = [(stem[len(title):] if title and stem.startswith(title) else stem).strip(_AROUND) for stem in stems]
     is_told = len(set(rests)) == len(rests) and all(rests)
     return rests if is_told else [str(number) for number in range(1, len(notes) + 1)]
+
+
+def moved_cuts(cuts: Sequence[Cut], before: Rows, after: Rows) -> Tuple[Cut, ...]:
+    """整首改成一個樂章、改回來時，切過的跟著樂器表換到那一處
+
+    Args:
+        cuts: 切過的
+        before: 改之前的內容
+        after: 改之後的內容
+    """
+    old = before[SHEET_PARTS]
+    places = {
+        _place(old[part_id]): _place(row) for part_id, row in after[SHEET_PARTS].items()
+        if (was := old.get(part_id)) is not None and was is not row and _place(was) != _place(row)
+    } if cuts else {}
+    if not places:
+        return tuple(cuts)
+    return tuple(
+        replace(cut, movement_id=places.get((cut.edition_id, cut.movement_id), ("", cut.movement_id))[1]) for cut in cuts
+    )
 
 
 # --- 留多久 ---

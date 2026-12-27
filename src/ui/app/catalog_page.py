@@ -456,7 +456,7 @@ class CatalogPage(QWidget):
             self._window.say(phrase("cut.gone"))
             return
         self._core.cuts.keep(draft)
-        self.open_piece(draft.piece_id, draft.movement_id)
+        self.open_piece(draft.piece_id, draft.movement_id, self._core.view.edition_of(draft.part_id))
         self._voices.pick(draft.part_id)
         self._open_cut(self._voices.voice())
 
@@ -486,7 +486,7 @@ class CatalogPage(QWidget):
             settle(None)
             if self.is_cutting:
                 first = next(iter(draft.cutting.kept([voice.part_id for voice in self._cut.voices_there()])))
-                self.open_piece(draft.piece_id, draft.movement_id)
+                self.open_piece(draft.piece_id, draft.movement_id, self._core.view.edition_of(first))
                 self._voices.pick(first)
                 self._voices.focus_list()
             else:

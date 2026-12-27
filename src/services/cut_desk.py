@@ -155,7 +155,7 @@ class CutDesk:
         part_id = next((each for each in mine if self._is_from(each, draft.source)), None)
         if part_id is None:
             return None
-        draft = replace(draft, part_id=part_id)
+        draft = replace(draft, part_id=part_id, movement_id=rows[part_id]["movement_id"])
         return draft.on_sheet(self._ids(draft))
 
     def _is_from(self, part_id: str, source: str) -> bool:

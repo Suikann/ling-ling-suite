@@ -36,7 +36,7 @@ from typing import Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional
 from core.catalog_answers import again_open, answered, with_reopened, without_answered
 from core.catalog_conflicts import Conflict, still_open
 from core.catalog_constants import CHANGED_ON_SHEET, CORE_SHEETS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES, STAMPS
-from core.catalog_cuts import CutDraft, cut_made, still_kept, take_cut
+from core.catalog_cuts import CutDraft, cut_made, moved_cuts, still_kept, take_cut
 from core.catalog_decisions import Decision, Picked, Retyped
 from core.catalog_drive_bin import (
     bin_tasks, unseen_files, with_others_change, with_overwritten, with_own_change, without_old,
@@ -539,6 +539,8 @@ class CatalogCore(ScoreActions):
             ValueError: 一份都沒有留下
         """
         self._check_writable()
+        source = self._state.rows[SHEET_PARTS].get(draft.part_id, {})
+        draft = replace(draft, movement_id=source.get("movement_id", draft.movement_id))  # 切到一半時整首改成了樂章
         voices, new = [voice.part_id for voice in self._cuts.voices(draft)], []
         missing = draft.missing_voice(voices)  # 剛在別處刪掉，畫面還不知道：不能把它的頁給下一個聲部
         if missing:
@@ -552,7 +554,10 @@ class CatalogCore(ScoreActions):
                 files = self._cuts.cut_files(draft, voices, new)
                 self._change(
                     lambda edits: take_cut(edits, draft, voices, files.contents, files.origin.applied),
-                    lambda _done: Spot(piece_id=draft.piece_id, movement_id=draft.movement_id, part_id=draft.part_id),
+                    lambda _done: Spot(
+                        piece_id=draft.piece_id, movement_id=draft.movement_id, part_id=draft.part_id,
+                        edition_id=self._told_edition(files.edition_id),
+                    ),
                     lambda state: replace(state, cuts=(
                         *still_kept(state.cuts, self._now()),
                         cut_made(
@@ -842,6 +847,7 @@ class CatalogCore(ScoreActions):
         """
         base = self._base if base is None else base
         state = with_moved(self._state, self._signed(state, base))
+        state = replace(state, cuts=moved_cuts(state.cuts, self._state.rows, state.rows))
         view = CatalogView(state, self._view)
         if base is self._base:
             self._store.save(state)

@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import pymupdf
 
-from core.catalog_constants import SHEET_PARTS
+from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS
 from core.catalog_cuts import CUT_DAYS, add_combined
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_import import PieceImport
@@ -25,6 +25,7 @@ from core.cutting import SCORE_VOICE
 from core.import_draft import FileKind
 from core.locale import LOCALE_ZH_TW
 from core.models import Headcount
+from core.piece_info import InfoField
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.file_service import FileService
@@ -428,6 +429,44 @@ class TestOneStep(CutCase):
         self.assertGreater(crashes, 5)
 
 
+class TestWhereItBelongs(CutCase):
+    """整首改成一個樂章、有第二個版本時，切譜的還是同一份"""
+
+    def test_a_piece_that_became_a_movement_can_still_be_cut_again(self):
+        core = self.open()
+        piece = self.with_combined(core)
+        core.take_cut(self.cut(core, piece.combined[0].part_id, 2, 4, 6))
+        first, name = core.view.piece(piece.id).voices[0], core.cuts.source_path(piece.voices[0].part_id)
+        movement = core.set_info(piece.id, "", piece.edition_id, InfoField.NUMBER, "4")
+        self.assertEqual(core.cuts.source_path(first.part_id), name)
+        draft = core.cuts.open(first.part_id, 8)
+        self.assertEqual((draft.movement_id, len(draft.cutting.kept([voice.part_id for voice in piece.voices]))), (movement, 4))
+        core.undo()
+        self.assertEqual(core.cuts.source_path(first.part_id), name)
+
+    def test_half_done_when_it_became_a_movement_the_new_voice_goes_there(self):
+        core = self.open()
+        piece = self.with_combined(core)
+        draft = core.cuts.with_new_voice(self.cut(core, piece.combined[0].part_id, 2, 4, 6), "古箏", "")
+        core.cuts.keep(draft)
+        movement = core.set_info(piece.id, "", piece.edition_id, InfoField.NUMBER, "4")
+        core.take_cut(draft)
+        self.assertIn("古箏", [voice.name for voice in core.view.piece(piece.id, movement).voices])
+        self.assertEqual(len(core.view.piece(piece.id).places), 1)
+
+    def test_a_combined_pdf_of_the_second_edition_adds_voices_there(self):
+        core = self.open()
+        piece = self.with_combined(core)
+        second = core._change(lambda edits: edits.add(SHEET_EDITIONS, {"piece_id": piece.id, "edition_label": "手抄譜"}))
+        core._change(lambda edits: add_combined(edits, second, "", piece.combined[0].md5, "手抄.pdf"))
+        core.use_preset(piece.id, "", VOICES, second)
+        combined = core.view.piece(piece.id, "", second).combined[0]
+        draft = core.cuts.with_new_voice(self.cut(core, combined.part_id, 2, 4, 6), "古箏", "")
+        core.take_cut(draft)
+        names = [[voice.name for voice in core.view.piece(piece.id, "", edition).voices] for edition in (piece.edition_id, second)]
+        self.assertEqual(["古箏" in each for each in names], [False, True])
+
+
 class TestHalfDone(CutCase):
     """改到一半"""
 
@@ -665,7 +704,8 @@ class TestInOneMovement(CutCase):
         self.assertEqual(before.combined, ())
         core.take_cut(self.cut(core, combined.part_id, 3, pages=4))
         self.assertEqual([voice.missing for voice in core.view.piece(entry.id, first.id).voices], [False, False])
-        self.assertEqual(core.view.piece(entry.id, second.id), before)
+        after = core.view.piece(entry.id, second.id)
+        self.assertEqual((after.score, after.voices, after.combined), (before.score, before.voices, ()))
         self.assertEqual(core.undo().spot.movement_id, first.id)
 
 
