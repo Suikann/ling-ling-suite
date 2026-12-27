@@ -526,7 +526,8 @@ class TestWrites(WritesTestCase):
         edits[t("catalog.piece.arranger")].setText("拉威爾")
         with mock.patch.object(QDialog, "exec", side_effect=AssertionError("不開對話框")):
             self.button(form, t("catalog.drive.tag_as_piece")).click()
-        wait_until(lambda: "未標記" in self.list_names(window) and window.findChild(QTabWidget) is not None)
+        # 標記之前清單上就有「未標記」，排在曲目前面；排到後面才是做好了
+        wait_until(lambda: self.list_names(window) == ["春江花月夜", "未標記"] and window.findChild(QTabWidget) is not None)
         self.assertEqual(self.list_names(window), ["春江花月夜", "未標記"])
         piece = next(p for p in self.rows(SHEET_PIECES) if p["title"] == "未標記")
         self.assertEqual(piece["arranger"], "拉威爾")
