@@ -45,10 +45,12 @@ class _Voice(NamedTuple):
         voice: 哪個聲部；總譜的序號是 0
         pages: 分到哪幾頁；沒有的是空的
         is_absent: 標了這份裡沒有
+        is_replacing: 收下會換掉它現在的譜，不是這一份切出來的
     """
     voice: CutVoice
     pages: Tuple[int, ...]
     is_absent: bool
+    is_replacing: bool = False
 
     @property
     def range(self) -> str:
@@ -56,6 +58,13 @@ class _Voice(NamedTuple):
         if len(self.pages) < 2:
             return "".join(str(page + 1) for page in self.pages)
         return t("cut.range", first=self.pages[0] + 1, last=self.pages[-1] + 1)
+
+    @property
+    def result(self) -> str:
+        """收下之後它的譜：「3–4」，會換掉現在的寫「換成 3–4」；沒有分到的是空字串，標了沒有的寫「沒有」"""
+        if self.is_absent:
+            return t("cut.absent")
+        return t("cut.replacing", pages=self.range) if self.is_replacing else self.range
 
 
 class _VoicePainter(RowPainter):
@@ -88,12 +97,12 @@ class _VoicePainter(RowPainter):
             return Drawn(
                 words, place, "text", look.CAPTION_SIZE, align=Qt.AlignHCenter, ground="button", radius=look.INLINE_FIELD_RADIUS,
             )
-        words = t("cut.absent") if data.is_absent else data.range
+        words = data.result
         if not words:
             return None
         across = width_of(words, self.font(), look.CAPTION_SIZE) + 1
         place = QRectF(box.right() - look.INSET - across, box.top(), across, box.height())
-        return Drawn(words, place, "muted", look.CAPTION_SIZE)
+        return Drawn(words, place, "warn" if data.is_replacing else "muted", look.CAPTION_SIZE)
 
 
 class _Voices(DrawnList):
@@ -145,7 +154,7 @@ class CutPage(QWidget):
     """切譜"""
 
     accepted = Signal(object)   # 按了「切好」：CutDraft
-    cancelled = Signal()        # 按了「取消」
+    cancelled = Signal(object)  # 按了「取消」：丟掉的切法（CutDraft），沒有改過時是 None
     vanished = Signal()         # 要切的已經不在了
     told = Signal(object)       # 要在下方說的一句
     changed = Signal()          # 改了切法：可不可以復原可能不一樣了
@@ -164,7 +173,7 @@ class CutPage(QWidget):
         self._draft: Optional[CutDraft] = None
         self._first: Optional[CutDraft] = None          # 打開時的樣子：沒有改就不必記
         self._was_started = self._is_kept = False       # 打開時就是改到一半的；這次記下過
-        self._is_busy = False
+        self._is_busy, self._replaced = False, 0        # 收下會換掉幾份別處來的譜
         self._voices: List[CutVoice] = []
         self._current = 0                               # 正在切的那一份的第一頁
         self._past: List[Tuple[CutDraft, int]] = []     # 復原用：改之前的切法，與那時正在切的
@@ -177,6 +186,7 @@ class CutPage(QWidget):
         self.sheet.toggled.connect(self._toggle)
         self.sheet.dropped.connect(lambda page: self._change(self._draft.cutting.with_dropped(page), held=page))
         self.sheet.naming.connect(self._open_names)
+        self.sheet.walked.connect(self._walk)
         self.voices = _Voices()
         self.voices.picked.connect(lambda part_id: self._choose(self._current, part_id))
         self.voices.marked.connect(self._mark)
@@ -221,7 +231,7 @@ class CutPage(QWidget):
         if job.path != self._path or self._draft is not None:
             return
         if not isinstance(answer, Opened):
-            self._reason.write(phrase("score.unreadable", name=self._name), self._why(answer))
+            self._reason.write(phrase("cut.unreadable", name=self._name), self._why(answer))
             self._body.setCurrentWidget(self._reason)
             return
         try:
@@ -313,6 +323,8 @@ class CutPage(QWidget):
             held: 哪一頁留在畫面上原本的地方
             added: 切譜時新增的聲部；不變時為 None
         """
+        if self._draft is None or self._is_busy:
+            return  # 選單開著的時候，要切的在別處沒了
         self._past.append((self._draft, self._current))
         self._later.clear()
         self._draft = replace(
@@ -325,16 +337,29 @@ class CutPage(QWidget):
 
     def _toggle(self, page: int):
         """從這一頁切開或接回；接著要選聲部的就是它"""
+        if self._draft is None:
+            return
         cutting = self._draft.cutting.toggled(page)
         self._change(cutting, max(start for start in cutting.starts if start <= page), page)
 
     def _choose(self, start: int, voice: str):
         """指定一份是哪個聲部，後面接著它帶"""
-        self._change(self._draft.cutting.with_voice(start, voice), start)
+        if self._draft is not None:
+            self._change(self._draft.cutting.with_voice(start, voice), start)
 
     def _mark(self, voice: str):
         """標成這份裡沒有這個聲部，或拿掉記號"""
-        self._change(self._draft.cutting.with_absent(voice))
+        if self._draft is not None:
+            self._change(self._draft.cutting.with_absent(voice))
+
+    def _walk(self, page: int):
+        """用鍵盤走到哪一份，左邊選聲部、新增聲部改的就是哪一份"""
+        if self._draft is None:
+            return
+        start = max(start for start in self._draft.cutting.starts if start <= page)
+        if start != self._current:
+            self._current = start
+            self._write()
 
     def _add(self):
         """新增一個聲部，正在切的那一份就是它；樂器表已經有的不重複加"""
@@ -385,12 +410,14 @@ class CutPage(QWidget):
     # --- 收下 ---
 
     def _give_up(self):
-        """「取消」：切法改回打開這一頁之前收下的樣子"""
+        """「取消」：切法改回打開這一頁之前收下的樣子；丟掉的交出去，人按了「復原」還拿得回來"""
         self._keeping.stop()
-        if self._draft is not None:
-            self._core.cuts.drop(self._draft)
-        self._draft = None
-        self.cancelled.emit()
+        draft, self._draft = self._draft, None
+        if draft is not None:
+            self._core.cuts.drop(draft)
+            if self._core.cuts.open(draft.part_id, draft.cutting.page_count).cutting == draft.cutting and not draft.added:
+                draft = None
+        self.cancelled.emit(draft)
 
     def _take(self):
         """「切好」：還有沒選聲部的，捲過去說一聲，不收下"""
@@ -417,17 +444,21 @@ class CutPage(QWidget):
             self._current = max(each.start for each in segments if each.start <= self._current)
         self.sheet.show_segments(segments, {each.start: self._label(each, voices) for each in segments}, self._current, held)
         given, absent = {each.voice: each.pages for each in segments if each.voice}, self._draft.cutting.absent
-        listed = [_Voice(voice, given.get(voice.part_id, ()), voice.part_id in absent) for voice in self._voices]
+        replaced = self._core.cuts.replaced(self._draft, self._ids())
+        listed = [
+            _Voice(voice, given.get(voice.part_id, ()), voice.part_id in absent, voice.part_id in replaced) for voice in self._voices
+        ]
         if SCORE_VOICE in given:  # 總譜多半另有一份：切給它的才列出來
-            listed.insert(0, _Voice(CutVoice(SCORE_VOICE, 0, ""), given[SCORE_VOICE], False))
+            listed.insert(0, _Voice(CutVoice(SCORE_VOICE, 0, ""), given[SCORE_VOICE], False, SCORE_VOICE in replaced))
         chosen = next((each.voice for each in segments if each.start == self._current and each.voice), None)
         self.voices.fill([Line(each.voice.part_id, each, lambda each=each: self._spoken(each)) for each in listed], chosen)
+        self._replaced = len(replaced)
         self._write_accept()
 
     @staticmethod
     def _spoken(voice: _Voice) -> str:
         """給螢幕閱讀器的：名稱與分到的頁，或這份裡沒有"""
-        return str(written(beside(name_of(voice.voice), t("cut.mark_absent") if voice.is_absent else voice.range)))
+        return str(written(beside(name_of(voice.voice), t("cut.mark_absent") if voice.is_absent else voice.result)))
 
     @staticmethod
     def _label(segment: Segment, voices: Dict[str, CutVoice]) -> CardLabel:
@@ -441,9 +472,12 @@ class CutPage(QWidget):
         return CardLabel("–", phrase("cut.choose"), "warn")
 
     def _write_accept(self):
-        """「切好 18 份」；一份都沒有、正在切時按不下去"""
+        """「切好 18 份」，會換掉別處來的譜時寫出幾份；一份都沒有、正在切時按不下去"""
         count = len(self._draft.cutting.kept(self._ids())) if self._draft else 0
-        self._accept.set_words(phrase("cut.accepting") if self._is_busy else phrase("cut.accept", count=count))
+        words = phrase("cut.accept", count=count)
+        if self._replaced and count:
+            words = phrase("cut.accept.replacing", count=count, replaced=self._replaced)
+        self._accept.set_words(phrase("cut.accepting") if self._is_busy else words)
         self._accept.setEnabled(bool(count) and not self._is_busy)
 
     def _open_names(self, start: int, place: QPoint):

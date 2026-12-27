@@ -87,8 +87,10 @@ def section_words(section: str) -> Words:
 
 
 def voice_words(voice: VoiceEntry) -> Words:
-    """這一列叫什麼：聲部名稱，總譜寫「總譜」，還沒切的寫「合併譜」"""
-    return voice.name if voice.number else phrase("library.combined" if voice.is_combined else "library.score")
+    """這一列叫什麼：聲部名稱，總譜寫「總譜」，還沒切的寫「合併譜」，有好幾份時接著寫是哪一份"""
+    if voice.is_combined:
+        return beside(phrase("library.combined"), voice.name)
+    return voice.name if voice.number else phrase("library.score")
 
 
 def people_words(headcount: Headcount) -> str:
@@ -141,17 +143,31 @@ class _VoicePainter(RowPainter):
         return texts
 
     def _combined(self, data: VoiceEntry, box: QRectF, state: RowState) -> List[Drawn]:
-        """還沒切的合併譜：右邊寫切到哪裡了"""
-        words = t("library.combined.started" if self.parent().is_started(data.part_id) else "library.combined.uncut")
+        """還沒切的合併譜：右邊寫切到哪裡了，滑過與選到時前面有垃圾桶"""
+        words, trash = self._how_far(data), self.combined_trash(data, box)
         across = width_of(words, self.font(), look.CAPTION_SIZE) + 1
-        left = box.left() + look.INSET - 2
-        right = QRectF(box.right() - look.INSET - across, box.top(), across, box.height())
-        name = QRectF(left + look.BADGE_ROOM, box.top(), right.left() - look.GAP - left - look.BADGE_ROOM, box.height())
-        return [
+        left, right = box.left() + look.INSET - 2, QRectF(box.right() - look.INSET - across, box.top(), across, box.height())
+        name = QRectF(left + look.BADGE_ROOM, box.top(), trash.left() - _MARK_GAP - left - look.BADGE_ROOM, box.height())
+        texts = [
             badge(t("library.combined.badge"), left, box.center().y()),
-            Drawn(written(voice_words(data)), name, "on_selected" if state.chosen else "text", weight=QFont.Medium, short=True),
+            # 有好幾份時只寫是哪一份：前面的方塊已經說是合併譜，窄的時候才看得到不一樣的那幾個字
+            Drawn(
+                data.name or t("library.combined"), name, "on_selected" if state.chosen else "text", weight=QFont.Medium, short=True,
+            ),
             Drawn(words, right, "muted", look.CAPTION_SIZE),
         ]
+        if state.chosen or state.lit:
+            texts.insert(2, Drawn(t("library.combined.remove"), trash, "muted", icon="trash"))
+        return texts
+
+    def combined_trash(self, data: VoiceEntry, box: QRectF) -> QRectF:
+        """合併譜那一列的垃圾桶：跟聲部的對齊，右邊的字比較長時往左讓"""
+        zone, across = self.zones(box).trash, width_of(self._how_far(data), self.font(), look.CAPTION_SIZE) + 1
+        return zone.translated(min(0.0, box.right() - look.INSET - across - _MARK_GAP - zone.right()), 0)
+
+    def _how_far(self, data: VoiceEntry) -> str:
+        """合併譜切到哪裡了"""
+        return t("library.combined.started" if self.parent().is_started(data.part_id) else "library.combined.uncut")
 
     def _heading(self, data: _Heading, box: QRectF) -> List[Drawn]:
         """收合的箭頭與「吹管　5」"""
@@ -269,7 +285,7 @@ class VoiceRows(DrawnList):
     renamed = Signal(str, str)            # 改名稱：分譜的編號，打的
     counted = Signal(str, str)            # 改人數：同上，看得懂的才送
     misread = Signal(str)                 # 打的人數看不懂
-    removing = Signal(str)                # 刪聲部
+    removing = Signal(str)                # 刪聲部，或還沒切的合併譜
     moved = Signal(str, str, str)         # 換位置：分譜的編號，移到哪個聲部後面（最前面是空字串），哪個聲部組
     menu_wanted = Signal(str, QPoint)     # 開選單：分譜的編號，在清單的哪裡
     vanished = Signal()                   # 人要改的那個聲部已經被別台刪掉，沒有做
@@ -327,7 +343,7 @@ class VoiceRows(DrawnList):
         piece = self._piece
         self._measure()
         lines = [Line(SCORE, piece.score, phrase("library.score")), *(
-            Line(each.part_id, each, phrase("library.combined")) for each in piece.combined
+            Line(each.part_id, each, voice_words(each)) for each in piece.combined
         )]
         above, times = None, Counter()  # 選到的收起來時，它在哪個標題底下；每一組出現過幾段
         for section, voices in itertools.groupby(piece.voices, key=lambda voice: voice.section):
@@ -516,7 +532,7 @@ class VoiceRows(DrawnList):
         is_keyboard = event.reason() == QContextMenuEvent.Keyboard
         asked, self._asked = self._asked, None
         row = self.currentRow() if is_keyboard else self._row_at(QPointF(self.viewport().mapFromGlobal(event.globalPos())))
-        if row < 0 or self.voice(self.line(row).key) is None:
+        if row < 0 or self.row_there(self.line(row).key) is None:
             return
         if not self.is_meant() if is_keyboard else asked not in (None, self.line(row).key):
             return
@@ -533,8 +549,12 @@ class VoiceRows(DrawnList):
             self.mousePressEvent(event)
 
     def _zone_at(self, row: int, place: QPointF) -> str:
-        """點在這一列的哪一塊：name、trash、people；其他地方，或不是聲部的列是空字串"""
-        if self.voice(self.line(row).key) is None:
+        """點在這一列的哪一塊：name、trash、people，合併譜只有 trash；其他地方，與總譜、標題是空字串"""
+        there = self.row_there(self.line(row).key)
+        if there is not None and there.is_combined:
+            is_trash = self._painter.combined_trash(there, self.box(self.visualItemRect(self.item(row)))).contains(place)
+            return "trash" if is_trash else ""
+        if there is None:
             return ""
         zones = self._painter.zones(self.box(self.visualItemRect(self.item(row))))
         return next((name for name, zone in zones._asdict().items() if zone.contains(place)), "")
@@ -572,9 +592,9 @@ class VoiceRows(DrawnList):
             return
         elif voice and key == Qt.Key_F2:
             self.edit_cell(voice.part_id, Cell.NAME)
-        elif voice and key in (Qt.Key_Delete, Qt.Key_Backspace):
+        elif self.row_there(self.current_key()) and key in (Qt.Key_Delete, Qt.Key_Backspace):
             if not event.isAutoRepeat():  # 按著不放只刪一個
-                self.removing.emit(voice.part_id)
+                self.removing.emit(self.current_key())
         elif voice and key == Qt.Key_Left:
             self._toggle(voice.section)
         elif row >= 0 and self.line(row).heading and key == Qt.Key_Right:

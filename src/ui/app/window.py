@@ -164,15 +164,17 @@ class AppWindow(QMainWindow):
         self._show_waiting()
         self._show_elsewhere()
 
-    def say(self, words: Words, undoable: bool = False):
+    def say(self, words: Words, undoable: bool = False, undo: Optional[Callable[[], Any]] = None):
         """在下方說一句做完了什麼，過一下自己消失
 
         Args:
             words: 做了什麼
             undoable: 剛做的這件事改得回來（經 CatalogCore 改的），附「復原」；又改了別的就收起來
+            undo: 不在譜庫那一串裡、那一頁自己改得回來的，按「復原」做什麼；例如取消掉的切法
         """
         self._told_at = self._catalogs.core.turns
-        self._toast.say(words, phrase("window.undo"), partial(self._undo_told, self._undo_catalog)) if undoable else self._toast.say(words)
+        action = undo or (partial(self._undo_told, self._undo_catalog) if undoable else None)
+        self._toast.say(words, phrase("window.undo"), action) if action else self._toast.say(words)
 
     def set_notice(self, key: str, notice: Optional[Notice]):
         """在上方放一件需要人決定、或沒做成的事；同一個 key 只有一條

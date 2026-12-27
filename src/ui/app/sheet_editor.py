@@ -76,9 +76,12 @@ class SheetEditor(QObject):
         self._do(lambda: self._core.add_voice(*place, name, beside.part_id if beside.number else ""), self._voices.pick)
 
     def _remove(self, part_id: str):
-        """刪掉一個聲部，連同它的譜"""
-        voice = self._voices.rows.voice(part_id)
-        words = phrase("library.voice.removed" if voice.missing else "library.voice.removed.with_score", name=voice.name)
+        """刪掉一個聲部，連同它的譜；或還沒切的合併譜"""
+        voice = self._voices.rows.row_there(part_id)
+        if voice.is_combined:
+            words = phrase("library.combined.removed")
+        else:
+            words = phrase("library.voice.removed" if voice.missing else "library.voice.removed.with_score", name=voice.name)
         self._do(lambda: self._core.remove_voice(part_id), lambda _done: self._window.say(words, undoable=True))
 
     def _move(self, part_id: str, follows: str, section: str):
@@ -126,18 +129,21 @@ class SheetEditor(QObject):
         )
 
     def _open_menu(self, part_id: str, place: QPoint):
-        """一個聲部的選單：列上能做的都在這裡，鍵盤也開得了；選單開著時那個聲部被別台刪掉了，選哪一項都說一聲"""
+        """一個聲部的選單：列上能做的都在這裡，鍵盤也開得了，合併譜只有刪除；選單開著時它被別台刪掉了，選哪一項都說一聲"""
         rows, piece, voice = self._voices.rows, self._voices.piece, self._voices.rows.voice(part_id)
 
         def item(words: Words, act: Callable[..., Any], *given: Any) -> MenuEntry:
             """一項：對這個聲部做 act"""
             def chosen():
                 """選了它"""
-                if rows.voice(part_id) is None:
+                if rows.row_there(part_id) is None:
                     self._window.say(phrase("library.voice.gone"))
                 else:
                     act(part_id, *given)
             return words, chosen
+        if voice is None:  # 還沒切的合併譜
+            open_menu(rows, place, [item(phrase("library.combined.remove"), self._remove)])
+            return
         sections = [
             item(section_label(section), self._set_section, section) for section in piece.sections if section != voice.section
         ]

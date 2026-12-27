@@ -14,24 +14,22 @@
     sheet.show_score(path, sizes)
     sheet.show_segments(segments, labels, current=0)
 """
-from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QContextMenuEvent, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QTransform
+from PySide6.QtGui import QColor, QContextMenuEvent, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QAbstractScrollArea, QFrame
 
 from core.cutting import Segment
 from core.locale import phrase, t, written
 from core.score_page import HEAD_TALL
 from services.page_drawer import Answer, DrawJob, HeadJob, Job, PageDrawer
-from services.pdf_service import DrawnPart
 from ui.app import look
+from ui.app.drawn_pages import PageJob, Pictures, in_pixels, on_screen
 from ui.app.icons import pixmap
 from ui.app.parts import Words, beside
 
-PageJob = Union[HeadJob, DrawJob]
 # 畫好的最多留多少位元組：一百頁的頁首，螢幕縮放 200% 也放得下
 _KEPT_BYTES = 250_000_000
 # 畫好的那一頁淡到多少，看得出是丟掉的
@@ -78,7 +76,7 @@ class CutSheet(QAbstractScrollArea):
         self._cards: Dict[int, QRect] = {}   # 每一份的卡片：它的第一頁 → 在哪裡
         self._names: Dict[int, QRect] = {}   # 畫在畫面哪裡的名稱
         self._tall = 0
-        self._images: "OrderedDict[PageJob, Optional[QImage]]" = OrderedDict()
+        self._pictures = Pictures(_KEPT_BYTES)
         self._page, self._hover = 0, -1      # 走到第幾頁；滑鼠在第幾頁上，都不在時是 -1
         self._by_keyboard = False
         self.setFrameShape(QFrame.NoFrame)
@@ -98,7 +96,7 @@ class CutSheet(QAbstractScrollArea):
             sizes: 每一頁的寬與高（點）
         """
         self._path, self._sizes, self._segments = path, tuple(sizes), ()
-        self._images.clear()
+        self._pictures.clear()
         self._page, self._hover, self._by_keyboard = 0, -1, False
         self._lay_out()
 
@@ -116,7 +114,7 @@ class CutSheet(QAbstractScrollArea):
         self._lay_out()
         if before is not None:
             self.verticalScrollBar().setValue(self._boxes[held].top() - before)
-        self._tell_page()
+        self._describe_page()
 
     def show_whole(self, is_whole: bool):
         """看整頁，或只看頁首；停在同一頁"""
@@ -158,7 +156,7 @@ class CutSheet(QAbstractScrollArea):
         """看得到的每一頁都畫好了，或畫不出來"""
         shown = QRect(0, self._offset(), self._wide(), self._high())
         seen = [page for page, box in self._boxes.items() if box.intersects(shown)]
-        return bool(seen) and all(self._job(page) in self._images for page in seen)
+        return bool(seen) and all(self._job(page) in self._pictures for page in seen)
 
     def _on_screen(self, box: QRect) -> QRectF:
         """整份的一塊（像素）在畫面的哪裡（點）"""
@@ -247,34 +245,18 @@ class CutSheet(QAbstractScrollArea):
             box = self._boxes[near[0]]
             room = max(1, _KEPT_BYTES // (4 * box.width() * box.height()))
             jobs = [self._job(page) for page in near[:room]]
-        self._drawer.want(self, [job for job in jobs if job not in self._images], self._hear)
+        self._drawer.want(self, [job for job in jobs if job not in self._pictures], self._hear)
 
     def _hear(self, job: Job, answer: Answer):
         """畫譜的行程做好一件（在它的執行緒呼叫）：先換成畫面用的格式"""
-        image = None
-        if isinstance(answer, DrawnPart):
-            image = QImage(answer.pixels, answer.width, answer.height, 3 * answer.width, QImage.Format_RGB888)
-            image = image.convertToFormat(QImage.Format_RGB32)  # 另外一份，不靠 answer 的記憶體
-        self._answered.emit(job, image)
+        self._answered.emit(job, on_screen(answer))
 
-    def _take(self, job: PageJob, image: Optional[QImage]):
-        """收下畫好的一頁；最久沒用到的先丟"""
-        if job.path != self._path:
-            return
-        self._images[job] = image
-        kept = sum(each.sizeInBytes() for each in self._images.values() if each)
-        while kept > _KEPT_BYTES:
-            _job, oldest = self._images.popitem(last=False)
-            kept -= oldest.sizeInBytes() if oldest else 0
-        if job.page in self._boxes and self._job(job.page) == job:
-            self.viewport().update(self.page_box(job.page).toAlignedRect())
-
-    def _picture(self, page: int) -> Tuple[bool, Optional[QImage]]:
-        """這一頁有沒有結果，與它的圖；畫不出來時是 None"""
-        job = self._job(page)
-        if job in self._images:
-            self._images.move_to_end(job)
-        return job in self._images, self._images.get(job)
+    def _take(self, job: PageJob, answer: Union[Answer, QImage]):
+        """收下畫好的一頁"""
+        if job.path == self._path:
+            self._pictures.keep(job, answer if isinstance(answer, QImage) else None)
+            if job.page in self._boxes and self._job(job.page) == job:
+                self.viewport().update(self.page_box(job.page).toAlignedRect())
 
     # --- 畫 ---
 
@@ -282,11 +264,7 @@ class CutSheet(QAbstractScrollArea):
         """看得到的每一張卡片與每一頁"""
         colors, painter = look.colors(), QPainter(self.viewport())
         painter.fillRect(self.viewport().rect(), QColor(colors.canvas))
-        # 一個單位就是一個像素，原點也對到像素（同 score_view.py）
-        real = painter.deviceTransform()
-        corner = real.map(QPointF())
-        start = QTransform.fromTranslate(round(corner.x()), round(corner.y()) - self._offset())
-        painter.setTransform(start * real.inverted()[0])
+        in_pixels(painter, self._offset())
         painter.setRenderHint(QPainter.Antialiasing)
         around = QRect(0, self._offset(), self._wide(), self._high()).adjusted(0, -self._px(look.CUT_TOP), 0, self._px(look.CUT_TOP))
         self._names = {}
@@ -358,31 +336,27 @@ class CutSheet(QAbstractScrollArea):
     def _paint_page(self, painter: QPainter, page: int, box: QRect, is_dropped: bool):
         """一頁：紙、畫好的、頁碼、一點寬的線；丟掉的變淡，走到的加外框，滑過的加垃圾桶"""
         px, colors, radius = self._px, look.colors(), self._px(look.CUT_PAGE_RADIUS)
-        shape = QPainterPath()
-        shape.addRoundedRect(QRectF(box), radius, radius)
-        painter.save()
-        painter.setClipPath(shape)
-        painter.fillRect(box, QColor(colors.field if is_dropped else colors.paper))
-        is_done, image = self._picture(page)
+        ground, ink = QColor(colors.field if is_dropped else colors.paper), QColor(colors.muted if is_dropped else colors.ink)
+        painter.fillRect(box, ground)
+        job = self._job(page)
+        is_done, image = job in self._pictures, self._pictures.get(job)
         if image is not None:
             painter.setOpacity(_DROPPED if is_dropped else 1)
             painter.drawImage(QPoint(box.left() + (box.width() - image.width()) // 2, box.top()), image)
             painter.setOpacity(1)
-        if not is_dropped:
-            painter.fillRect(box, QColor(colors.veil))
-        ground, ink = QColor(colors.field if is_dropped else colors.paper), QColor(colors.muted if is_dropped else colors.ink)
-        if is_done and image is None:
-            painter.setPen(ink)
-            painter.setFont(self._font(look.SMALL_SIZE))
-            painter.drawText(box, Qt.AlignCenter | Qt.TextWordWrap, t("score.page_failed"))
         painter.setFont(self._font(look.BADGE_SIZE))
         metrics = painter.fontMetrics()  # 頁碼底下墊一塊紙，不跟印在那裡的字疊在一起
         number = QRect(0, 0, metrics.horizontalAdvance(str(page + 1)) + 2 * px(4), metrics.height())
         number.moveBottomRight(box.bottomRight() - QPoint(px(5), px(4)))
         painter.fillRect(number, ground)
+        if not is_dropped:
+            painter.fillRect(box, QColor(colors.veil))  # 連頁碼底下的一起壓暗，才是同一張紙
         painter.setPen(ink)
         painter.drawText(number, Qt.AlignCenter, str(page + 1))
-        painter.restore()
+        if is_done and image is None:
+            painter.setFont(self._font(look.SMALL_SIZE))
+            painter.drawText(box, Qt.AlignCenter | Qt.TextWordWrap, t("score.page_failed"))
+        self._round_off(painter, box, radius, page)
         is_here = page == self._page and self._by_keyboard and self.hasFocus()
         line = px(look.FOCUS_WIDTH) if is_here else px(1)
         painter.setPen(QPen(QColor(colors.accent_text if is_here else colors.line), line))
@@ -392,6 +366,21 @@ class CutSheet(QAbstractScrollArea):
             trash = self._trash(box)
             self._round(painter, trash, look.CUT_TAG_RADIUS, colors.toast)
             self._draw_icon(painter, "undo" if is_dropped else "trash", trash, colors.on_toast)
+
+    def _round_off(self, painter: QPainter, box: QRect, radius: int, page: int):
+        """蓋掉紙的四個角，露出卡片的底；剪裁的邊緣沒有柔邊，會有碎點
+
+        Args:
+            painter: 一個單位是一個像素
+            box: 紙在哪裡
+            radius: 圓角
+            page: 第幾頁
+        """
+        outside, paper = QPainterPath(), QPainterPath()
+        outside.addRect(QRectF(box))
+        paper.addRoundedRect(QRectF(box), radius, radius)
+        is_current = self._start_of(page) == self._current
+        painter.fillPath(outside.subtracted(paper), QColor(look.colors().selected if is_current else look.colors().base))
 
     def _draw_icon(self, painter: QPainter, name: str, box: QRect, color: str):
         """圖示畫在一塊的正中間"""
@@ -482,6 +471,8 @@ class CutSheet(QAbstractScrollArea):
         card, view = self._cards[start], self._high()
         if card.bottom() < self._offset() or card.top() > self._offset() + view:
             self.go_to(start)
+        if self._start_of(self._page) != start:
+            self._page = start  # 接著用鍵盤走時從這一份走起
         box = self.name_box(start)
         self.naming.emit(start, QPoint(round(box.left()), round(box.top()) + 2 * look.CUT_BADGE))
 
@@ -524,11 +515,14 @@ class CutSheet(QAbstractScrollArea):
         self.viewport().update()
 
     def _tell_page(self):
+        """走到另一頁了"""
+        self._describe_page()
+        self.walked.emit(self._page)
+
+    def _describe_page(self):
         """給螢幕閱讀器：走到第幾頁、在哪一份"""
         label = self._labels.get(self._start_of(self._page))
-        where = beside(str(self._page + 1), label.name) if label else ""
-        self.setAccessibleDescription(str(written(where)))
-        self.walked.emit(self._page)
+        self.setAccessibleDescription(str(written(beside(str(self._page + 1), label.name))) if label else "")
 
     # --- 視窗 ---
 

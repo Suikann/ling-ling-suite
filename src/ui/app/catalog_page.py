@@ -99,6 +99,7 @@ class CatalogPage(QWidget):
         self._piece: Optional[PieceKey] = None             # 打開的是哪一首、哪個樂章
         self._task: Optional[BackgroundTask] = None
         self._cutting: Optional[BackgroundTask] = None     # 正在收下切好的
+        self._cutting_title = ""                           # 收下的是哪一首
         self._drafts: List[ImportDraft] = list(drafts)     # 改到一半、還沒匯入的，依放進來的先後
         self._importing: Optional[ImportDraft] = None      # 正在放進譜庫的那一首
         self._closing = _Closing.NO
@@ -328,11 +329,12 @@ class CatalogPage(QWidget):
         return self._cut
 
     def _open_cut(self, voice: VoiceEntry):
-        """按了「切譜」：整頁換成切譜；正在收下前一次切好的時先不打開"""
-        if self._read_only() or self._cutting is not None:
+        """按了「切譜」：整頁換成切譜；前一次切好的還在收下時先說一聲，不打開"""
+        if self._cutting is not None:
+            self._window.say(phrase("cut.busy", title=self._cutting_title))
             return
-        own = self._core.cuts.source_path(voice.part_id) == self._core.score_path(voice.md5)
-        name = voice_words(voice) if own else phrase("library.combined")
+        own = self._core.cuts.source_path(voice.part_id) == self._core.score_path(voice.md5) and not voice.is_combined
+        name = voice_words(voice) if own else self._core.cuts.source_name(voice.part_id) or phrase("library.combined")
         self._all.setCurrentWidget(self._cut)
         self._cut.open(voice.part_id, self._voices.piece.full_title, name)
         self.cut_changed.emit()
@@ -345,10 +347,28 @@ class CatalogPage(QWidget):
             self._write_piece()
             self.cut_changed.emit()
 
-    def _cancel_cut(self):
-        """按了「取消」：焦點放回樂器表，鍵盤才接得下去"""
+    def _cancel_cut(self, draft: Optional[CutDraft]):
+        """按了「取消」：焦點放回樂器表，鍵盤才接得下去；丟掉的切法還拿得回來
+
+        Args:
+            draft: 丟掉的切法；沒有改過時為 None
+        """
         self.leave_cut()
         self._voices.focus_list()
+        if draft is not None:
+            self._window.say(phrase("cut.cancelled"), undo=lambda: self._resume_cut(draft))
+
+    def _resume_cut(self, draft: CutDraft):
+        """「取消」之後按了「復原」：接著改剛剛丟掉的切法"""
+        self.leave_cut()  # 又打開來切了的先記下，再換成拿回來的
+        draft = self._core.cuts.current(draft)
+        if draft is None:
+            self._window.say(phrase("cut.gone"))
+            return
+        self._core.cuts.keep(draft)
+        self.open_piece(draft.piece_id, draft.movement_id)
+        self._voices.pick(draft.part_id)
+        self._open_cut(self._voices.voice())
 
     def _lose_cut(self):
         """要切的已經不在了，例如別台電腦切好了"""
@@ -356,7 +376,9 @@ class CatalogPage(QWidget):
         self._window.say(phrase("cut.gone"))
 
     def _take_cut(self, draft: CutDraft):
-        """按了「切好」：在背後切出檔案、改譜庫，做完選到第一份；人已經去看別的時不拉回來"""
+        """按了「切好」：在背後切出檔案、改譜庫，做完選到第一份；人已經去看別的時不拉回來，沒切好照樣說"""
+        self._cutting_title = self._core.view.piece(draft.piece_id, draft.movement_id).full_title
+        title = self._cutting_title
         task = self._cutting = BackgroundTask(lambda _should_cancel, _report: self._core.take_cut(draft), self)
         self._cut.set_busy(True)
 
@@ -374,15 +396,20 @@ class CatalogPage(QWidget):
                 self.open_piece(draft.piece_id, draft.movement_id)
                 self._voices.pick(first)
                 self._voices.focus_list()
+            else:
+                self._write_piece()  # 按鈕與那一列不再寫切到一半
             self._cut.set_busy(False)
             self._window.say(phrase("cut.done", count=count), undoable=True)
 
         def failed(_message: str):
             """沒切好：要切的不在了，或檔案、磁碟的問題"""
             error = task.error
-            settle(None if isinstance(error, NotThere) else Notice(phrase("cut.failed", error=str(error)), urgent=True))
+            settle(None if isinstance(error, NotThere) else Notice(phrase("cut.failed", title=title, error=str(error)), urgent=True))
             self._cut.set_busy(False)
-            self._cut.refresh()
+            if self.is_cutting:
+                self._cut.refresh()
+            elif isinstance(error, NotThere):
+                self._window.say(phrase("cut.gone"))
         task.finished.connect(finished)
         task.failed.connect(failed)
         task.start()

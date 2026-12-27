@@ -4,18 +4,21 @@
 """
 import os
 import sys
+import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 import pymupdf
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QContextMenuEvent, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QMenu
 
 from core.locale import set_locale
+from core.voice_edits import NotThere
 from services.pdf_service import OpenedPdf
 from tests.app_window_case import AppWindowTestCase
 from tests.page_layout import layout_problems, out_of_keyboard_reach
@@ -74,6 +77,10 @@ class CutWindowCase(AppWindowTestCase):
         menu = QApplication.activePopupWidget()
         self.assertIsInstance(menu, QMenu)
         self.pick_from_menu(next(each.text() for each in menu.actions() if each.text().split("　")[0] == voice))
+
+    def adder(self, window: AppWindow) -> QLineEdit:
+        """左邊最下面新增聲部的欄位"""
+        return next(each for each in window.findChildren(QLineEdit) if each.accessibleName() == "切譜時新增聲部")
 
     def given(self, window: AppWindow) -> dict:
         """左邊每個聲部分到哪幾頁；沒有的不列"""
@@ -222,7 +229,7 @@ class TestCutting(CutWindowCase):
         window = self.window_with_combined(voices=("梆笛",))
         sheet = self.cutting(window)
         self.press_page(sheet, 3)
-        field = next(each for each in window.findChildren(QLineEdit) if each.accessibleName() == "切譜時新增聲部")
+        field = self.adder(window)
         self.type_words(field, "高胡")
         QTest.keyClick(field, Qt.Key_Return)
         self.assertEqual(self.given(window), {"梆笛": "1–2", "高胡": "3–8"})
@@ -264,9 +271,95 @@ class TestCutting(CutWindowCase):
         path = self.catalogs.core.cuts.source_path(self.catalogs.core.view.piece(self.piece).combined[0].part_id)
         encrypted_pdf(path, 72)
         self.click(window, "切譜")
-        self.wait_for(lambda: "合併譜的譜打不開" in self.words_on(window) or "合併譜打不開" in self.words_on(window), "原因")
+        self.wait_for(lambda: "「望春風-分譜.pdf」打不開" in self.words_on(window), "原因")
         self.assertIn("要密碼才打得開", self.words_on(window))
         self.click(window, "取消")
+
+
+class TestOtherScores(CutWindowCase):
+    """已經有譜的聲部、好幾份合併譜"""
+
+    def window_with_two(self) -> AppWindow:
+        """有「管樂分譜」6 頁與「弦樂分譜」4 頁的「望春風」"""
+        folder = os.path.join(self.outside, "望春風")
+        os.makedirs(folder)
+        numbered_pdf(os.path.join(folder, "望春風-管樂分譜.pdf"), "W", pages=6)
+        numbered_pdf(os.path.join(folder, "望春風-弦樂分譜.pdf"), "X", pages=4)
+        core = self.open_core()
+        self.piece = core.import_piece(core.read_scores([folder]).chosen())
+        core.use_preset(self.piece, "", ("梆笛", "高笙", "高胡", "二胡"))
+        window = self.open_window()
+        self.activate(window)
+        return window
+
+    def test_two_combined_pdfs_can_be_told_apart_and_cut_without_touching_each_other(self):
+        window = self.window_with_two()
+        self.assertEqual([row for row in self.rows_of(window, SHEET) if row[0] == "合"], [
+            ["合", "弦樂分譜", "還沒切"], ["合", "管樂分譜", "還沒切"],
+        ])
+        for which, page in (("管樂分譜", 4), ("合併譜", 3)):  # 只剩一份時不必寫是哪一份
+            self.click_words(window, SHEET, which)
+            self.assertIn("合併譜　管樂分譜" if page == 4 else "合併譜", self.words_on(window))
+            sheet = self.cutting(window)
+            self.assertIn("望春風-管樂分譜.pdf　6 頁" if page == 4 else "望春風-弦樂分譜.pdf　4 頁", self.words_on(window))
+            self.press_page(sheet, page)
+            self.accept(window, 2)
+        before = self.contents()
+        self.assertEqual(before, {"梆笛": "1 2 3", "高笙": "4 5 6", "高胡": "1 2", "二胡": "3 4"})
+        self.click_words(window, SHEET, "高笙")
+        sheet = self.cutting(window)
+        self.press_page(sheet, 5)
+        self.assertEqual(self.given(window), {"梆笛": "1–3", "高笙": "4", "高胡": "沒有", "二胡": "沒有"})
+        self.assertIn("選聲部", ["".join(sheet.name_lines(4))])
+        self.click(window, "取消")
+        self.assertEqual(self.contents(), before)
+
+    def test_what_would_be_replaced_is_written_before_it_is(self):
+        window = self.window_with_two()
+        self.click_words(window, SHEET, "管樂分譜")
+        self.press_page(self.cutting(window), 4)
+        self.accept(window, 2)
+        self.click_words(window, SHEET, "合併譜")
+        self.cutting(window)
+        self.click_words(window, SHEET, "梆笛")
+        self.assertEqual(self.given(window)["梆笛"], "換成 1–4")
+        self.click(window, "切好 1 份，換掉 1 份")
+        self.wait_for(lambda: "切好 1 份" in self.words_on(window), "切好")
+        self.assertEqual(self.contents()["梆笛"], "1 2 3 4")
+
+
+class TestDeletingTheCombinedPdf(CutWindowCase):
+    """匯入錯的合併譜拿得掉"""
+
+    def test_it_goes_with_the_trash_the_key_and_the_menu_and_comes_back(self):
+        window = self.window_with_combined()
+
+        def trash():
+            """選到的那一列的垃圾桶"""
+            drawn = self.drawn_list(window, SHEET)
+            texts = drawn.texts_in(1)
+            place = next(text.box.center().toPoint() for text in texts if text.words == "刪除合併譜")
+            QTest.mouseClick(drawn.viewport(), Qt.LeftButton, pos=place)
+
+        def key():
+            """Delete"""
+            QTest.keyClick(self.drawn_list(window, SHEET), Qt.Key_Delete)
+
+        def menu():
+            """選單鍵"""
+            drawn = self.drawn_list(window, SHEET)
+            place = drawn.visualItemRect(drawn.item(1)).center()
+            QApplication.sendEvent(drawn.viewport(), QContextMenuEvent(QContextMenuEvent.Mouse, place, drawn.viewport().mapToGlobal(place)))
+            self.pick_from_menu("刪除合併譜")
+        for way in (trash, key, menu):
+            with self.subTest(way=way.__doc__):
+                self.assertEqual(self.rows_of(window, SHEET)[1], ["合", "合併譜", "還沒切"])
+                way()
+                self.app.processEvents()
+                self.assertIn("刪除了合併譜", self.words_on(window))
+                self.assertNotIn(["合", "合併譜", "還沒切"], self.rows_of(window, SHEET))
+                self.click(window._toast, "復原")
+                self.click_words(window, SHEET, "合併譜")
 
 
 class TestStrips(CutWindowCase):
@@ -360,6 +453,27 @@ class TestKeyboard(CutWindowCase):
         self.wait_for(lambda: "切好 2 份" in self.words_on(window), "切好")
         self.assertEqual({name: pages for name, pages in self.contents().items() if pages}, {"梆笛": "1 2", "高胡": "3 4 5 6 7"})
 
+    def test_the_sheet_on_the_left_works_on_the_score_walked_to(self):
+        """走到哪一份，左邊選聲部、新增聲部改的就是哪一份，兩邊都看得出來"""
+        window = self.window_with_combined()
+        sheet = self.cutting(window)
+        for page in (3, 6):
+            self.press_page(sheet, page)
+        sheet.setFocus(Qt.TabFocusReason)
+        QTest.keyClick(sheet, Qt.Key_Home)
+        drawn = self.drawn_list(window, SHEET)
+        voices = {voice.name: voice.part_id for voice in self.catalogs.core.view.piece(self.piece).voices}
+        self.assertEqual(drawn.chosen(), voices["梆笛"])
+        for _page in range(3):
+            QTest.keyClick(sheet, Qt.Key_Down)
+        self.assertEqual(drawn.chosen(), voices["高笙"])
+        self.click_words(window, SHEET, "二胡")
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "二胡": "3–5", "中胡": "6–8"})
+        QTest.keyClick(sheet, Qt.Key_Home)
+        self.type_words(self.adder(window), "嗩吶")
+        QTest.keyClick(self.adder(window), Qt.Key_Return)
+        self.assertEqual(self.given(window)["嗩吶"], "1–2")
+
     def test_nothing_is_out_of_reach(self):
         for language in ("zh_TW", "en"):
             with self.subTest(language=language):
@@ -404,6 +518,60 @@ class TestLeaving(CutWindowCase):
         self.click(window, "接著切")
         self.opened(window)
         self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "3–8"})
+
+    def test_a_cancelled_cut_can_be_taken_back(self):
+        window = self.window_with_combined()
+        self.press_page(self.cutting(window), 3)
+        self.click(window, "取消")
+        self.assertIn("取消了切譜", self.words_on(window))
+        self.click(window._toast, "復原")
+        self.opened(window)
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "3–8"})
+        self.click(window, "取消")
+        window._toast.hide()
+        self.cutting(window)
+        self.click(window, "取消")  # 沒有改過，沒有東西可以拿回來
+        self.assertNotIn("取消了切譜", self.words_on(window))
+
+    def test_leaving_while_it_is_being_taken_still_says_how_it_went(self):
+        """按了切好就去看別的：沒切好要說，切好之前再按切譜也要說"""
+        window = self.window_with_combined()
+        self.press_page(self.cutting(window), 3)
+        going, core = threading.Event(), self.catalogs.core
+        for error in (OSError("磁碟滿了"), NotThere("p1"), None):
+            going.clear()
+
+            def take(draft, error=error, real=core.take_cut):
+                """等人離開之後才做"""
+                going.wait(10)
+                if error is not None:
+                    raise error
+                return real(draft)
+            with self.subTest(error=error), mock.patch.object(core, "take_cut", take):
+                self.click(window, "切好 2 份")
+                self.click(window, "譜庫")
+                self.click(window, "接著切")
+                self.assertIn("還在切「望春風」，好了再切", self.words_on(window))
+                going.set()
+                expected = {OSError: "「望春風」沒有切好：磁碟滿了", NotThere: "要切的譜已經不在了"}.get(type(error), "切好 2 份")
+                self.wait_for(lambda: expected in self.words_on(window), expected)
+            if error is not None:
+                self.click(window, "接著切")
+                self.opened(window)
+        self.assertEqual(self.contents()["高笙"], "3 4 5 6 7 8")
+        self.assertEqual(self.button(window, "切譜").text(), "切譜")
+
+    def test_a_menu_left_open_does_nothing_when_the_pdf_is_gone(self):
+        window = self.window_with_combined()
+        sheet = self.cutting(window)
+        self.press(sheet, sheet.name_box(0).topLeft() + QPointF(40, 10))
+        core = self.catalogs.core
+        while core.view.piece(self.piece) is not None:
+            core.undo()
+        self.app.processEvents()
+        with self.assertNoLogs():
+            self.pick_from_menu("二胡")
+        self.assertFalse(window._catalog.is_cutting)
 
     def test_looking_without_changing_is_not_half_done(self):
         window = self.window_with_combined()
@@ -469,6 +637,22 @@ class TestLooks(CutWindowCase):
                 QApplication.sendEvent(window, TestKeyboard.language_change())
                 self.assertEqual(layout_problems(window.centralWidget()), [])
 
+    def test_in_the_dark_the_page_number_is_on_the_same_paper(self):
+        """頁碼底下墊的紙跟旁邊一樣暗，四個角是卡片的底"""
+        path = headed_pdf(os.path.join(self.outside, "望春風-分譜.pdf"), HeadedPage(), HeadedPage())
+        window = self.window_with_combined(path=path)
+        self.system.switch(True)
+        sheet = self.cutting(window)
+        self.wait_for(sheet.is_drawn, "畫好")
+        image, box = sheet.viewport().grab().toImage(), sheet.page_box(1)
+        ratio = image.devicePixelRatio()
+
+        def color(across: float, down: float) -> str:
+            """離右下角這麼遠的地方是什麼顏色"""
+            return image.pixelColor(int((box.right() - across) * ratio), int((box.bottom() - down) * ratio)).name()
+        self.assertEqual({color(7, down) for down in (6, 40, 60)}, {color(60, 60)})
+        self.assertEqual(image.pixelColor(int(box.left() * ratio), int(box.top() * ratio)).name(), color(box.width() + 8, 30))
+
     def test_the_names_on_the_cards_are_written_in_full(self):
         window = self.window_with_combined(voices=("揚琴（線譜）", "低音加鍵嗩吶"))
         sheet = self.cutting(window)
@@ -480,6 +664,18 @@ class TestLooks(CutWindowCase):
             lines = [sheet.name_lines(start) for start in (0, 2, 3, 4)]
             with self.subTest(language=language):
                 self.assertEqual([line for name in lines for line in name if "…" in line], [])
+
+    def test_the_combined_pdfs_fit_on_the_sheet(self):
+        for language in ("zh_TW", "en"):
+            with self.subTest(language=language):
+                self.setUp()
+                set_locale("zh_TW")
+                window = TestOtherScores.window_with_two(self)
+                self.click_words(window, SHEET, "管樂分譜")
+                self.wait_for(lambda: "6 頁" in self.words_on(window), "打開")
+                set_locale(language)
+                QApplication.sendEvent(window, TestKeyboard.language_change())
+                self.assertEqual(layout_problems(window.centralWidget()), [])
 
     def test_a_hundred_pages_answer_at_once(self):
         window = self.window_with_combined(pages=100, voices=tuple(f"第{number}部" for number in range(1, 31)))
