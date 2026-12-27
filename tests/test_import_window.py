@@ -22,6 +22,7 @@ from core.locale import get_locale, t
 from core.movement_guess import movement_from
 from core.piece_info import InfoField
 from services import import_reader
+from services.file_service import FileService
 from tests.failing_writes import SlowCopies
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.test_library_window import LibraryTestCase
@@ -565,6 +566,21 @@ class TestWhileReading(ImportCase):
         self.assertNotIn("正在讀第 1 份，共 5 份", self.words_on(window))
         window.go(Place.CATALOG)
         self.assertEqual(self.rows_of(window, "曲目"), [])
+
+    def test_it_tells_how_far_an_archive_is_unpacked(self):
+        """只放進一份壓縮檔：解開才花時間，也寫得出第幾份"""
+        path, gate, files = self.archive("四季.zip", "春/四季-梆笛.pdf", "夏/四季-梆笛.pdf"), self.gate, self.files
+
+        def held(target, source):
+            """等測試放行才解"""
+            gate.wait(20)
+            return FileService.write_stream(files, target, source)
+        with mock.patch.object(files, "write_stream", held):
+            window = self.open_window()
+            self.drop(window, path)
+            self.said(window, "正在解開第 1 份，共 2 份")
+            self.finish(window)
+        self.assertEqual(self.field(window, "曲名").text(), "四季")
 
     def test_cancelling_another_piece_leaves_the_archive_being_read(self):
         """讀壓縮檔時取消別首：正在解開的那一份不會被刪掉"""

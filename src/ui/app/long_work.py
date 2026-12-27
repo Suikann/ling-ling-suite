@@ -76,8 +76,8 @@ class LongWork(BackgroundTask):
     @property
     def _words(self):
         """現在做到哪裡"""
-        done, total = self._progress.done, self._progress.total
-        return phrase(self._text, done=done, total=total) if total else phrase("import.working")
+        done, total, is_unpacking = self._progress.done, self._progress.total, self._progress.is_unpacking
+        return phrase("import.unpacking.at" if is_unpacking else self._text, done=done, total=total) if total else phrase("import.working")
 
     def _tell(self):
         """做了一會兒還沒好：在上方說"""

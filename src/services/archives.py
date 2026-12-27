@@ -163,7 +163,7 @@ class Archives:
         Args:
             path: 使用者的壓縮檔；只讀
             folders: 記下解到哪個資料夾（reading 給的）
-            watch: 人要不要停
+            watch: 解開到第幾份，人要不要停
 
         Returns:
             每一份 PDF，放在哪個資料夾裡從壓縮檔的名稱算起
@@ -216,7 +216,7 @@ class Archives:
         name = os.path.splitext(os.path.basename(path))[0]
         found, broken = [], 0
         for number, (entry, inside) in enumerate(scores, start=1):
-            watch.tell()
+            watch.tell(number, len(scores), is_unpacking=True)
             place = os.path.join(target, str(number), _file_name(inside[-1]))
             try:
                 self._files.write_stream(place, _Content(archive, entry))

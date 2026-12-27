@@ -16,9 +16,10 @@ class Stopped(Exception):
 
 @dataclass(frozen=True)
 class Progress:
-    """做到第幾份、共幾份；還不知道有幾份時都是 0"""
+    """做到第幾份、共幾份；還不知道有幾份時都是 0。is_unpacking 是還在解開壓縮檔，數的是那一份裡面的"""
     done: int
     total: int
+    is_unpacking: bool = False
 
 
 class Watch:
@@ -32,12 +33,12 @@ class Watch:
         """
         self._should_stop, self._report = should_stop, report
 
-    def tell(self, done: int = 0, total: int = 0) -> None:
-        """說做到哪裡；一份一份之間呼叫
+    def tell(self, done: int = 0, total: int = 0, is_unpacking: bool = False) -> None:
+        """說做到哪裡（Progress）；一份一份之間呼叫
 
         Raises:
             Stopped: 人說要停
         """
         if self._should_stop():
             raise Stopped
-        self._report(Progress(done, total))
+        self._report(Progress(done, total, is_unpacking))
