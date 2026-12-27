@@ -192,7 +192,7 @@ class AppWindow(QMainWindow):
             return
         self.set_notice(NOT_STORED, None)
         if done is None:
-            self.say(phrase(none))
+            self.say(phrase("window.undo.wait" if core.is_in_step and go == core.undo else none))
             return
         self._show_place(done.spot)
         self._told_at = core.turns

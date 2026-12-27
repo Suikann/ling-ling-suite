@@ -763,6 +763,18 @@ class TestComingBack(SheetTestCase):
                 window.undo()
             self.assertEqual(self.told(window), words)
 
+    def test_what_is_still_being_done_cannot_be_undone_yet(self):
+        window = self.opened("梆笛")
+        with self.catalogs.core.one_step():
+            self.piece("四季", "二胡")
+            self.app.processEvents()
+            self.assertFalse(self.button(window, "復原").isEnabled())
+            QTest.keyClick(window, Qt.Key_Z, CONTROL)
+            self.assertEqual(self.told(window), "還在做，做完才能復原")
+        self.app.processEvents()
+        self.click(window, "復原")
+        self.assertEqual([row[0] for row in self.rows_of(window, "曲目")], ["望春風"])
+
     def test_still_there_after_closing(self):
         window = self.opened("梆笛")
         self.edit(window, "梆笛", "曲笛")
