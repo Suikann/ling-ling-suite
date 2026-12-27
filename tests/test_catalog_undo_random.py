@@ -20,9 +20,9 @@ from typing import List, Sequence
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
+from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_import import PieceImport, VoiceImport
-from core.catalog_namesakes import Asks, Choice, Wanted, Way
+from core.catalog_namesakes import Answer, Asks, Choice, Wanted, Way
 from core.catalog_state import unpacked
 from core.catalog_steps import RowChange
 from core.catalog_taken_items import TakenItem
@@ -133,6 +133,22 @@ class Turn:
             return  # 還沒選，畫面上按不下去
         self.core.import_pieces([[replace(each, answer=asked.answer) for each in suite]])
 
+    def settle_twin(self) -> None:
+        """別台也加了同名的一首，照隨便選的放好；另一首還沒有譜時直接放進去"""
+        with self.core.one_step():
+            twin = self.core._change(lambda edits: edits.add(SHEET_PIECES, {"title": self.piece.title}))
+            edition = self.core._change(lambda edits: edits.add(SHEET_EDITIONS, {"piece_id": twin}))
+            part = {"edition_id": edition, "instrument_name": self.chance.choice(VOICES), "sort_order": "1", "headcount_min": "3"}
+            self.core._change(lambda edits: edits.add(SHEET_PARTS, part))
+            self.core.put_score(twin, "", "", self.any_score())
+            wanted = Wanted(self.piece.title, itself=twin)
+            pieces = self.core.view.question(wanted).pieces
+            one = self.chance.choice([each for each in pieces if each.piece.id != twin])
+            asked = self.core.view.question(wanted, self.chance.choice((
+                Choice(one.piece.id, Way.REPLACE, one.active), Choice(one.piece.id, Way.EDITION, "", f"{self.number} 版", f"{self.number} 舊版"),
+            )))
+            self.core.settle_twin(twin, asked.answer or Answer(Way.NAMESAKE), arranger=f"編曲 {self.number}")
+
     def remove_one_of(self, sheet: str, remove) -> None:
         """刪掉這一首的一個版本或樂章；只有一個版本時不刪"""
         found = [row_id for row_id, row in self.core._state.rows[sheet].items() if row["piece_id"] == self.piece.id]
@@ -148,6 +164,7 @@ class Turn:
 ACTIONS = {
     "import_piece": lambda turn: turn.import_piece(),
     "import_pieces": lambda turn: turn.import_pieces(),
+    "settle_twin": lambda turn: turn.settle_twin(),
     "create_piece": lambda turn: turn.core.create_piece(f"第 {turn.number} 首", turn.chance.choice(("", "顧冠仁"))),
     "add_voice": lambda turn: turn.core.add_voice(turn.piece.id, "", turn.chance.choice(VOICES), turn.any_voice()),
     "use_preset": lambda turn: turn.core.use_preset(turn.piece.id, "", turn.chance.choice(PRESET_SHEETS).voices),
@@ -173,8 +190,8 @@ ACTIONS = {
     "take_back": lambda turn: turn.core.take_back(turn.chance.choice(turn.core.thrown).mark) if turn.core.thrown else None,
 }
 _NEEDS_NO_VOICE = (
-    "import_piece", "import_pieces", "create_piece", "add_voice", "use_preset", "remove_piece", "remove_edition", "remove_movement",
-    "take_back", "set_file_format", "set_info",
+    "import_piece", "import_pieces", "settle_twin", "create_piece", "add_voice", "use_preset", "remove_piece", "remove_edition",
+    "remove_movement", "take_back", "set_file_format", "set_info",
 )
 
 

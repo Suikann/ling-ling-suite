@@ -163,6 +163,23 @@ def create_piece(edits: SheetEdits, title: str, composer: str, arranger: str) ->
     return _new_piece(edits, PieceImport(title, composer, "", (), arranger=arranger))[0]
 
 
+def sign_piece(edits: SheetEdits, piece_id: str, composer: str, arranger: str) -> None:
+    """寫上一首的作曲家與編曲者，跟同名的才分得出來
+
+    Raises:
+        PieceExists: 寫了還是分不出來
+    """
+    row, record = next(
+        (row, record) for row, record in numbered_records(edits.tables[SHEET_PIECES], SHEET_PIECES) if record["id"] == piece_id
+    )
+    pieces = read_models(edits.tables[SHEET_PIECES], SHEET_PIECES, Piece)
+    composers = read_models(edits.tables[SHEET_COMPOSERS], SHEET_COMPOSERS, Composer)
+    if indistinct_piece(record["title"], composer, arranger, record["distinction"], pieces, composers, piece_id):
+        raise PieceExists(record["title"].strip())
+    edits.set(SHEET_PIECES, row, "composer_id", _composer_id(edits, composer))
+    edits.set(SHEET_PIECES, row, "arranger", arranger.strip())
+
+
 def is_taken(find: Find, wanted: Wanted) -> bool:
     """譜庫已有同名、分不出來的：兩邊只要有一邊沒寫作曲家，也算分不出來"""
     return not all(_is_other(wanted, each) for each in namesakes(find, wanted.title))

@@ -20,7 +20,7 @@
 import os
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Callable, Collection, List, Optional, Sequence, Tuple
+from typing import Callable, Collection, Iterator, List, Optional, Sequence, Tuple
 
 from core.catalog_display import text_key
 from core.catalog_import import PieceImport, VoiceImport
@@ -399,17 +399,17 @@ class ImportBatch:
         """不匯入這一首，或它匯入好了"""
         self.drafts.remove(draft)
 
-    def all_like(self, choice: Choice, ask: Callable[[Wanted, Choice], Question]) -> List[Tuple[ImportDraft, Optional[Answer]]]:
+    def all_like(self, choice: Choice, ask: Callable[[Wanted, Choice], Question]) -> Iterator[Tuple[ImportDraft, Optional[Answer]]]:
         """各自一首時，哪幾首可以照同樣的選法一起放；要另外取名、寫作曲家或選是哪一首的不在裡面，留著一首一首看
 
         Args:
             choice: 正在看的那一首選了什麼
             ask: 問譜庫（CatalogView.question）
 
-        Returns:
+        Yields:
             每一首，與它怎麼放（沒有同名的是 None）
         """
-        found, titles = [], set()
+        titles = set()
         for draft in self.drafts:
             asked = ask(draft.wanted, draft.about.choice)
             one = asked.pieces[0] if len(asked.pieces) == 1 else None
@@ -417,9 +417,8 @@ class ImportBatch:
                 asked = ask(draft.wanted, Choice(way=Way.REPLACE, edition_id=one.editions[0].id))
             is_decided = asked.answer is not None or asked.asks is Asks.NOTHING
             if draft.ready and is_decided and text_key(draft.title) not in titles:  # 曲名一樣的，第二首要等第一首放好再問
-                found.append((draft, asked.answer))
                 titles.add(text_key(draft.title))
-        return found
+                yield draft, asked.answer
 
     def chosen(self, answer: Optional[Answer] = None) -> List[PieceImport]:
         """整套要放什麼（ImportDraft.chosen）"""

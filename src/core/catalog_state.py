@@ -40,7 +40,7 @@ FORMAT = 1
 _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY = "format", "locale", "rows", "name", "base"
 _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY, _CONFLICTS_KEY = "uploads", "folders", "sent", "known_on_drive", "conflicts"
 _STEPS_KEY, _UNDONE_KEY, _THROWN_KEY, _BIN_KEY, _CUTS_KEY = "steps", "undone", "thrown", "drive_bin", "cuts"
-_NAMED_KEY, _RENAMING_KEY = "named", "renaming"
+_NAMED_KEY, _RENAMING_KEY, _TWINS_KEY = "named", "renaming", "twins"
 _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY, _WAITING_KEY = "taken", "seen", "tabs", "discarded", "waiting"
 _CLEANED_KEY = "cleaned"
 # known_on_drive 以前叫 put，只有還沒發行的版本寫過，不讀
@@ -79,6 +79,7 @@ class CatalogState:
         renaming: 要取的名稱，還不知道 Drive 上改成了沒有
         cleaned: 上次清掉滿 30 天的那時候是幾點（core/catalog_expiry.py）；還沒清過時是空字串
         waiting: 給人看的頁上判斷不了的，人選好了、重打了，還沒送到 Google 的（core/catalog_decisions.py）
+        twins: 別台也離線加了同名的：這台電腦加的那一首 → 另一首（core/catalog_twins.py）
     """
     locale: str
     rows: Rows
@@ -102,6 +103,7 @@ class CatalogState:
     renaming: Mapping[str, Sequence[str]] = field(default_factory=dict)
     cleaned: str = ""
     waiting: Tuple[Decision, ...] = ()
+    twins: Mapping[str, str] = field(default_factory=dict)
 
     @classmethod
     def empty(cls, locale: str) -> "CatalogState":
@@ -179,7 +181,7 @@ def _packed_rest(state: CatalogState) -> Dict[str, Any]:
     return {
         _FORMAT_KEY: FORMAT, _LOCALE_KEY: state.locale, _NAME_KEY: state.name, _BASE_KEY: state.base,
         _UPLOADS_KEY: state.uploads, _FOLDERS_KEY: state.folders, _SENT_KEY: state.sent, _KNOWN_KEY: state.known_on_drive,
-        _BIN_KEY: state.drive_bin, _NAMED_KEY: state.named, _RENAMING_KEY: state.renaming,
+        _BIN_KEY: state.drive_bin, _NAMED_KEY: state.named, _RENAMING_KEY: state.renaming, _TWINS_KEY: state.twins,
         _CONFLICTS_KEY: [packed_conflict(each) for each in state.conflicts],
         # 別台電腦改的只記到關掉為止，不然會一直長
         _TAKEN_KEY: packed_step(state.taken.on_sheet), _SEEN_KEY: sorted(state.seen), _TABS_KEY: state.tabs,
@@ -260,7 +262,7 @@ def unpacked(data: Any) -> CatalogState:
     _check_known(data, (
         _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY, _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY,
         _CONFLICTS_KEY, _STEPS_KEY, _UNDONE_KEY, _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY, _CUTS_KEY, _THROWN_KEY, _BIN_KEY,
-        _NAMED_KEY, _RENAMING_KEY, _CLEANED_KEY, _WAITING_KEY,
+        _NAMED_KEY, _RENAMING_KEY, _CLEANED_KEY, _WAITING_KEY, _TWINS_KEY,
     ))
     locale, stored = data.get(_LOCALE_KEY), data.get(_ROWS_KEY)
     name, base = data.get(_NAME_KEY, ""), data.get(_BASE_KEY, "")
@@ -281,7 +283,7 @@ def unpacked(data: Any) -> CatalogState:
         Taken(*_listed({_TAKEN_KEY: [data[_TAKEN_KEY]] if _TAKEN_KEY in data else []}, _TAKEN_KEY, unpacked_step)), _seen(data),
         _texts(data, _TABS_KEY), _discarded(data), _unpacked_cuts(data.get(_CUTS_KEY, [])),
         _listed(data, _THROWN_KEY, unpacked_thrown), _texts(data, _BIN_KEY), _texts(data, _NAMED_KEY), _lists(data, _RENAMING_KEY),
-        _time(data, _CLEANED_KEY), _listed(data, _WAITING_KEY, unpacked_decision),
+        _time(data, _CLEANED_KEY), _listed(data, _WAITING_KEY, unpacked_decision), _texts(data, _TWINS_KEY),
     )
 
 

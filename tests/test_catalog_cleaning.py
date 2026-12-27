@@ -85,6 +85,7 @@ MENTIONS = {
 # 裡面不會有譜檔的
 OTHERS = {
     "cleaned", "locale", "name", "base", "uploads", "folders", "drive_bin", "seen", "tabs", "discarded", "named", "renaming", "waiting",
+    "twins",
 }
 
 

@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_constants import CORE_SHEETS, SHEET_PARTS
-from core.catalog_import import PieceImport, VoiceImport, add_import
+from core.catalog_import import PieceImport, VoiceImport, place_import
 from core.catalog_state import CatalogState
 from core.locale import LOCALE_ZH_TW
 from core.models import Headcount
@@ -59,7 +59,7 @@ class TestLargeCatalog(CoreTestCase):
             paths = [f"{piece}/{voice}" for voice in range(VOICES)]
             contents = {path: hashlib.md5(path.encode()).hexdigest() for path in paths}
             voices = tuple(VoiceImport(f"聲部 {number}", path) for number, path in enumerate(paths))
-            add_import(batch, PieceImport(f"第 {piece} 首", "顧冠仁", "", voices), contents)
+            place_import(batch, [PieceImport(f"第 {piece} 首", "顧冠仁", "", voices)], contents)
         state = state.with_tables({sheet: batch.result(sheet) for sheet in CORE_SHEETS})
         parts = {
             part_id: {**part, "drive_file_id": f"file-{part_id}", "file_name": "譜.pdf"}

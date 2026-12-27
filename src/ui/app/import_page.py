@@ -8,6 +8,7 @@
 改的都在 ImportBatch 與 ImportDraft（core/import_draft.py）上，按「匯入譜庫」才交出去；抄檔、寫進譜庫與留著改到一半的都由譜庫那一頁做。
 """
 from dataclasses import dataclass
+from itertools import islice
 from typing import Any, Callable, List, Optional, Sequence, Tuple
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QFont
@@ -356,7 +357,8 @@ class ImportPage(QWidget):
         self._accept_all.setVisible(count > 1 and not batch.is_suite)
         if self._accept_all.isVisibleTo(self):
             self._accept_all.set_words(phrase("import.accept.all", count=count))
-            self._accept_all.setEnabled(is_ready and can_do and len(batch.all_like(draft.about.choice, view.question)) > 1)
+            several = islice(batch.all_like(draft.about.choice, view.question), 2)  # 有兩首就夠了，不必每打一個字都全部問一次
+            self._accept_all.setEnabled(is_ready and can_do and len(list(several)) > 1)
         self._fit()
 
     @property
@@ -426,7 +428,7 @@ class ImportPage(QWidget):
 
     def _order_all(self):
         """按了「都這樣放」：照同樣的選法放得進去的全部；其他的留著"""
-        found = self._batch.all_like(self._draft.about.choice, self._view().question)
+        found = list(self._batch.all_like(self._draft.about.choice, self._view().question))
         self.accepted.emit(ImportOrder(tuple(draft for draft, _answer in found), tuple((draft.chosen(answer),) for draft, answer in found)))
 
     def _open_kinds(self, file: DraftFile, place: QPoint):

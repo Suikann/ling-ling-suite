@@ -22,10 +22,10 @@ from core.catalog_constants import (
     CORE_SHEETS, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
 )
 from core.catalog_import import PieceImport, VoiceImport
-from core.catalog_namesakes import Choice, Way
+from core.catalog_namesakes import Answer, Choice, Way
 from core.catalog_taken_items import TakenItem
 from core.catalog_errors import CatalogErrorKind
-from core.catalog_rows import numbered_records
+from core.catalog_rows import numbered_records, read_records
 from core.catalog_state import unpacked
 from core.catalog_steps import STEPS_KEPT, RowChange, Spot, Step
 from core.catalog_undo import joined
@@ -67,6 +67,26 @@ def import_again(core: CatalogCore, folder, title: str, choice: Choice, *files: 
     core.import_pieces([batch.chosen(core.view.question(batch.drafts[0].wanted, choice).answer)])
 
 
+def settle_twin(core: CatalogCore, way: Way) -> None:
+    """把後來加的那一首「陽關三疊」照選的放好；前一件事已經放好時，再加一首"""
+    first, *others = [entry.id for entry in core.view.pieces if entry.title == "陽關三疊"]
+    if not others:
+        others = [core._change(lambda edits: _twin_of(edits, first))]
+    core.settle_twin(others[-1], Answer(way, first, core.view.piece(first).edition_id, "乙打的", "甲打的"), "黎英海", "某人")
+
+
+def _twin_of(edits, piece_id: str) -> str:
+    """別台也加的同名的一首：同樣的譜，多一個缺譜的聲部"""
+    parts = read_records(edits.tables[SHEET_PARTS], SHEET_PARTS)
+    editions = {each["id"] for each in read_records(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS) if each["piece_id"] == piece_id}
+    md5 = next(part["md5"] for part in parts if part["edition_id"] in editions and part["md5"])
+    twin = edits.add(SHEET_PIECES, {"title": "陽關三疊"})
+    edition = edits.add(SHEET_EDITIONS, {"piece_id": twin})
+    for number, (name, content) in enumerate((("古箏", md5), ("琵琶", "")), start=1):
+        edits.add(SHEET_PARTS, {"edition_id": edition, "instrument_name": name, "md5": content, "sort_order": str(number)})
+    return twin
+
+
 # 「春江花月夜」樂器表的先後：0 曲笛、1 琵琶、2 二胡 I、3 二胡 II、4 大提琴、5 低音提琴，另有一份 4 頁的合併譜；「空的」只有總譜。
 # folder 建一個放著譜的資料夾
 CHANGES = {
@@ -82,6 +102,9 @@ CHANGES = {
     "import_pieces 另一個版本": lambda core, piece, empty, folder: import_again(
         core, folder, "春江花月夜", Choice(way=Way.EDITION, name="社團打的", old_name="手抄譜"), "總譜.pdf", "琵琶.pdf"),
     "import_pieces 先建好的": lambda core, piece, empty, folder: import_again(core, folder, "十面埋伏", Choice(), "總譜.pdf", "琵琶.pdf"),
+    "settle_twin": lambda core, piece, empty, folder: settle_twin(core, Way.REPLACE),
+    "settle_twin 另一個版本": lambda core, piece, empty, folder: settle_twin(core, Way.EDITION),
+    "settle_twin 只是同名": lambda core, piece, empty, folder: settle_twin(core, Way.NAMESAKE),
     "create_piece": lambda core, piece, empty, folder: core.create_piece("彝族舞曲", "王惠然"),
     "add_voice": lambda core, piece, empty, folder: core.add_voice(piece.id, "", "中胡", piece.voices[0].part_id),
     "rename_voice": lambda core, piece, empty, folder: core.rename_voice(piece.voices[0].part_id, "神秘樂器"),
@@ -153,9 +176,12 @@ class EveryChange:
         return piece, self.imported(core, self.folder("空的", "空的-總譜.pdf"))
 
     def started_with_everything(self, core: CatalogCore):
-        """同上，再加一首先建好、還沒有譜的「十面埋伏」，與有兩個版本、兩個樂章的「春天」（suite），它的「板胡」剛刪掉"""
+        """同上，再加一首先建好、還沒有譜的「十面埋伏」，兩首同名的「陽關三疊」，
+        與有兩個版本、兩個樂章的「春天」（suite），它的「板胡」剛刪掉"""
         found = self.started_with_pieces(core)
         core.use_preset(core.create_piece("十面埋伏"), "", ("琵琶", "二胡"))
+        first = self.import_into(core, self.folder("陽關三疊", "陽關三疊-琵琶.pdf"))
+        core._change(lambda edits: _twin_of(edits, first))
         score = os.path.join(self.folder("春天", "01-春天-梆笛.pdf", "02-春天-板胡.pdf"), "%s")
         suite_id = core.import_piece(PieceImport("春天", "", "", (
             VoiceImport("梆笛", score % "01-春天-梆笛.pdf"), VoiceImport("高胡", ""), VoiceImport("板胡", score % "02-春天-板胡.pdf"),

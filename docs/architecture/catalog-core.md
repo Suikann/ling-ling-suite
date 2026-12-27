@@ -19,7 +19,7 @@
 | `services/catalog_renames.py`、`movement_folders.py` | Drive 上的資料夾與檔名跟著改；樂章的子資料夾是哪一個、沒有就建 | 連線的 `lock` | `Lane.SCORES` |
 | `services/score_queue.py` | 抄譜、傳譜與垃圾桶共用的一份一份做 | 連線的 `lock` | `Lane.SCORES` |
 | `services/import_actions.py`、`import_reader.py`、`archives.py` | `CatalogCore` 的匯入；讀使用者選的、解開壓縮檔 | 核心的 `_lock`，只在寫進譜庫那一下 | 匯入的那一條 |
-| `core/catalog_import.py`、`catalog_namesakes.py` | 匯入要改哪幾列；跟譜庫裡同名的要不要問、問什麼 | 改的時候由核心拿著 `_lock` 呼叫；問的時候不必 | 改的人那一條；問的在主執行緒 |
+| `core/catalog_import.py`、`catalog_namesakes.py`、`catalog_twins.py` | 匯入要改哪幾列；跟譜庫裡同名的要不要問、問什麼；別台也加了同一首的 | 改的時候由核心拿著 `_lock` 呼叫；問的時候不必 | 改的人那一條；問的在主執行緒 |
 | `services/score_actions.py` | `CatalogCore` 的換譜、刪除與找回 | 核心的 `_lock` | 改的人那一條；向 Google 要以前的譜在 `Lane.SCORES` |
 | `services/local_catalog.py` | 這台電腦上的檔 | 沒有：`catalog.json` 只在拿著核心的 `_lock` 時寫，譜檔先寫暫名再換上去 | 呼叫的那一條 |
 | `services/catalog_writer.py` | 一個請求寫進試算表，帶寫入記號 | `_WRITING`：整個程式一次只有一個寫入，舊視窗的也算；別台的由寫入記號擋 | `Lane.CATALOG` |
@@ -69,7 +69,7 @@
 
 `core/catalog_state.py` 的 `CatalogState`：工作表 → 編號 → 欄位鍵 → 文字，就是譜庫目錄裡程式用的工作表（`CORE_SHEETS`），保留列的先後，值全是文字。以 `tables()` 換成工作表的列之後，吃列的規則（`CatalogContent`、`EditionVoices`、`add_editions`、`composer_named` 等）直接能用，不另寫一套；跟 Google 上那份比對時也是同一個形狀。社團設定是「鍵、值」兩欄，沒有 `id`：以鍵當編號，只留譜庫核心管的那幾項（`CORE_SETTINGS`，讀寫在 `core/club_settings.py`），復原、兩邊改到同一格、在試算表上改都跟其他的列一樣；其他的鍵（發譜平台、資料夾的 ID）由 `CatalogService` 直接讀寫，核心不碰。加一項設定：`CORE_SETTINGS` 加鍵，`core/club_settings.py` 加讀寫，`core/catalog_words.py` 的 `SETTING_NAMES` 加它叫什麼。它沒有記在哪裡改的，別台改的也列在「在試算表上改的」。從 Google 的列挑出核心管的是哪幾列只在 `core/catalog_rows.py` 的 `core_records`。
 
-- `name` 是 Google 上的譜庫叫什麼，沒網路時設定頁也寫得出來；`base` 是上次同步時的樣子存在哪個檔；`steps`、`undone` 是復原與重做；`thrown` 與 `drive_bin` 見換掉與刪掉的；`uploads`、`folders`、`known_on_drive`、`sent` 見下面的送到 Google，`conflicts`、`tabs` 見兩邊改的合在一起，`taken`、`seen` 見別處改的
+- `name` 是 Google 上的譜庫叫什麼，沒網路時設定頁也寫得出來；`base` 是上次同步時的樣子存在哪個檔；`steps`、`undone` 是復原與重做；`thrown` 與 `drive_bin` 見換掉與刪掉的；`uploads`、`folders`、`known_on_drive`、`sent` 見下面的送到 Google，`conflicts`、`tabs` 見兩邊改的合在一起，`taken`、`seen` 見別處改的，`twins` 見兩台都離線加了同一首
 - 編號在這台電腦抽，16 碼十六進位：離線時沒有別台的編號可以對照。直接寫試算表的舊流程抽 8 碼，兩種都認（`core/catalog_numbering.py` 的 `looks_generated`）
 - 一份譜是分譜那一列的 `md5`（內容的 MD5，跟 Drive 的 `md5Checksum` 同一種寫法）。換一份譜就是換一個值，譜檔不必搬。有 `md5` 而沒有 `drive_file_id` 的是還沒上傳，不是缺譜；一列有沒有譜只看 `core/catalog_voices.py` 的 `has_file`
 - `drive_file_id`、`file_name`、`drive_folder_id` 由上傳填（`CatalogCore._fill`，不通知、不算人改的），人的操作不寫，復原時也不改回去；這種欄都列在 `core/catalog_constants.py` 的 `FILLED_COLUMNS`，加一欄要登記在那裡。`changed_at`、`changed_by` 由 `_change` 填：這一列什麼時候（帶時區）、在哪一台改的。登記 Drive 檔的三欄（`REGISTER`：檔案 ID、檔名、`md5`）在這裡分兩次寫：人放譜時寫 `md5`，傳好了才補上另外兩欄；直接寫試算表的舊流程一律以 `core/catalog_register.py` 的 `file_cells` 一起寫
@@ -362,6 +362,12 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
    - 另一個版本：每個版本都要有名稱，使用中的仍是原本的，樂章共用
    - 樂章對得上名稱或編號的就是那一個（「春」就是「Ⅰ 春之晨」），沒有的新增；原本照編號排的插在該在的地方
 6. 還沒有譜的先以 `create_piece` 建。匯入或取消之後以 `keep_unpacked` 刪掉用不到的解開的檔
+
+### 兩台都離線加了同一首
+
+合在一起時（`_keep_merged`），這台電腦還沒送出的一首跟剛讀到的一首同名，就記在 `CatalogState.twins`（`core/catalog_twins.py`）。先送出的那一台那時已經送完，不會也問。`twins` 是還要問的：兩首都還在、曲名還一樣、自己的那一首只有一個版本。
+
+問的跟匯入時一樣（`Wanted.itself` 不跟自己比），畫面是 `ui/app/twin_page.py`，從上方的提示打開。`settle_twin` 照選的放好：就是同一首的，把自己的那一首當成要匯入的放進另一首，用到它的演出、外借與時長改指過去，再刪掉它；只是同名的，寫上作曲家或編曲者。算一步；放在一起的復原之後會再問。
 
 畫面是 `ui/app/import_page.py`（一次看一首，改 `ImportBatch` 與 `ImportDraft`；要問的一組單選在 `question_box.py`）與 `ui/app/catalog_page.py`（讀檔、抄檔在背景做，做完看一起放進來的下一首，都放好了就打開它；改到一半去看別首的留在曲目清單最前面，一個樂章一列；匯入到一半要關視窗時先問）。同一套的樂章一起放好、一起取消。各自一首的可以照同樣的選法一起放（`ImportBatch.all_like`），要另外取名、寫作曲家或選是哪一首的留著。先建曲目也在這一頁，是沒有檔的 `ImportDraft`（`is_blank`）。譜庫那一頁的三欄各在自己的檔：`piece_list.py`、`voice_list.py`（每一列在 `voice_rows.py`）、`score_pane.py`。
 

@@ -83,10 +83,18 @@ class Choice:
 
 @dataclass(frozen=True)
 class Wanted:
-    """要放進來的是哪一首；不知道的為空字串"""
+    """要放進來的是哪一首；不知道的為空字串
+
+    Attributes:
+        title: 曲名
+        composer: 作曲家
+        arranger: 編曲者
+        itself: 它已經在譜庫裡時的編號（core/catalog_twins.py），不跟自己比；還沒放進來時為空字串
+    """
     title: str
     composer: str = ""
     arranger: str = ""
+    itself: str = ""
 
 
 @dataclass(frozen=True)
@@ -198,7 +206,7 @@ def namesakes(find: Find, title: str) -> List[Namesake]:
         title: 曲名；空白時沒有同名的
     """
     key = text_key(title)
-    pieces = [piece for piece in (as_model(row, Piece) for row in find(SHEET_PIECES, "", ())) if key and key in _titles(piece)]
+    pieces = [as_model(row, Piece) for row in find(SHEET_PIECES, "", ()) if key and key in _titles(row)]
     if not pieces:
         return []
     ids = {piece.id for piece in pieces}
@@ -228,7 +236,9 @@ def question(find: Find, wanted: Wanted, choice: Choice = Choice()) -> Question:
         wanted: 要放進來的是哪一首
         choice: 人選到哪裡了；選的那一首已經不在時當成還沒選
     """
-    found = _possible(namesakes(find, wanted.title), text_key(wanted.composer))
+    found = _possible([
+        each for each in namesakes(find, wanted.title) if each.piece.id != wanted.itself
+    ], text_key(wanted.composer))
     chosen = next((each for each in found if each.piece.id == choice.piece_id), None)
     if not found:
         return Question(Asks.NOTHING)
@@ -265,9 +275,9 @@ def alike_titles(find: Find, title: str) -> List[str]:
     return list(dict.fromkeys(found))
 
 
-def _titles(piece: Piece) -> Tuple[str, ...]:
-    """一首的曲名，比對用的寫法；有體裁的，連著寫的也是"""
-    title, form = piece.title.strip(), piece.form.strip()
+def _titles(piece: Row) -> Tuple[str, ...]:
+    """曲目的一列的曲名，比對用的寫法；有體裁的，連著寫的也是"""
+    title, form = piece["title"].strip(), piece["form"].strip()
     return (text_key(title), text_key(title + form)) if form else (text_key(title),)
 
 
@@ -306,6 +316,6 @@ def _as_namesake(find: Find, wanted: Wanted) -> Tuple[Optional[Answer], Lacks]:
         return None, Lacks.WHOSE
     pieces = [as_model(row, Piece) for row in find(SHEET_PIECES, "", ())]
     composers = [as_model(row, Composer) for row in find(SHEET_COMPOSERS, "", ())]
-    if indistinct_piece(wanted.title, wanted.composer, wanted.arranger, "", pieces, composers):
+    if indistinct_piece(wanted.title, wanted.composer, wanted.arranger, "", pieces, composers, wanted.itself):
         return None, Lacks.SAME_PIECE
     return Answer(Way.NAMESAKE), Lacks.NOTHING

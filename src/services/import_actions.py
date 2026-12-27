@@ -13,10 +13,13 @@
     core.keep_unpacked([])                                              # 沒有還沒匯入的了
     core.create_piece("彝族舞曲", "王惠然")                              # 還沒有譜的
 """
+from dataclasses import replace
 from typing import TYPE_CHECKING, Collection, Dict, List, Sequence, Tuple
 
 from core.catalog_import import PieceImport, Placed, create_piece, place_import
+from core.catalog_namesakes import Answer, Way
 from core.catalog_steps import Spot
+from core.catalog_twins import Twin, open_twins, settle_twin
 from core.import_draft import ImportDraft
 from services.import_reader import ImportReader, ReadScores
 from services.local_catalog import Importing
@@ -111,4 +114,33 @@ class ImportActions:
             raise ValueError("a piece needs a title")
         return self._change(
             lambda edits: create_piece(edits, title, composer, arranger), lambda piece_id: Spot(piece_id=piece_id),
+        )
+
+    # --- 兩台都離線加了同一首 ---
+
+    @property
+    def twins(self: "CatalogCore") -> Tuple[Twin, ...]:
+        """這台電腦加的、別台也加了同名的，還沒說是哪一種"""
+        return tuple(open_twins(self._state.twins, self._state.rows))
+
+    def settle_twin(self: "CatalogCore", piece_id: str, answer: Answer, composer: str = "", arranger: str = "") -> Placed:
+        """說好是哪一種：就是同一首的，把自己的那一首放進另一首；只是同名的，寫上作曲家或編曲者（core/catalog_twins.py）
+
+        Args:
+            piece_id: 自己的那一首（Twin.piece_id）
+            answer: 是什麼關係
+            composer: 只是同名時的作曲家
+            arranger: 只是同名時的編曲者
+
+        Raises:
+            NotThere: 自己的那一首、選的那一首或版本已經不在
+            PieceExists: 照選的放會分不出來
+            CatalogReadOnly: 這次不能改譜庫
+            OSError: 寫不進這台電腦
+        """
+        return self._change(
+            lambda edits: settle_twin(edits, piece_id, answer, composer, arranger),
+            lambda placed: Spot(piece_id=placed.piece_id, movement_id=next(iter(placed.movement_ids), "")),
+            lambda state: replace(state, twins={mine: other for mine, other in state.twins.items() if mine != piece_id})
+            if answer.way is Way.NAMESAKE else state,  # 就是同一首的，自己那一首不在就不問了；復原之後再問
         )

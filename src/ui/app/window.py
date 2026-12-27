@@ -451,6 +451,7 @@ class AppWindow(QMainWindow):
         """
         folded = self._preferences.get(PIECE_LIST_FOLDED_KEY) is True
         page = CatalogPage(self._catalogs.core, self, self._picker, self._drawer, folded, batches)
+        page.wanted.connect(partial(self.go, Place.CATALOG))
         page.cut_changed.connect(self._refresh_undo)
         page.folded.connect(lambda folded: self._remember({PIECE_LIST_FOLDED_KEY: folded}))
         return page

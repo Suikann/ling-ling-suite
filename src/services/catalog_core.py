@@ -66,6 +66,7 @@ from core.catalog_taken import with_taken, without_seen
 from core.catalog_taken_items import TakenItem
 from core.catalog_trees import with_a_place, without_gone_movements
 from core.catalog_trouble import Trouble, TroubleKind
+from core.catalog_twins import with_new_twins
 from core.catalog_undo import joined, reverted, step_between, with_merged_composers, with_places
 from core.catalog_unread import Cell, Seen, changed_since, still_listed, with_edit
 from core.catalog_unsent import Outgoing, acknowledged, outgoing, settled, unsent_places, with_fingerprints, written
@@ -889,7 +890,7 @@ class CatalogCore(ImportActions, ScoreActions):
             conflicts=with_a_place(
                 still_open(state.conflicts, rows, base if base is not None else CatalogState.empty(state.locale).rows), rows,
             ),
-            cuts=state.cuts,
+            cuts=state.cuts, twins=state.twins,
         ))
 
     @property
@@ -1206,6 +1207,7 @@ class CatalogCore(ImportActions, ScoreActions):
         tabs = {**state.tabs, **{sheet: tab for sheet, tab in tabs.items() if tab and sheet in CORE_SHEETS}}
         state = with_merged(state, both.rows, both.base, self._has_score, self._device)
         state = replace(state, sent={}, conflicts=both.conflicts, tabs=tabs)
+        state = replace(state, twins=with_new_twins(state.twins, self._state.rows, self._base_rows, state.rows))
         return self._keep_read(with_others_change(self._state, state, self._base_rows), both.base)
 
     # --- 傳到 Drive 的 ---

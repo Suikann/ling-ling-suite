@@ -15,21 +15,23 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
 from core.catalog_cuts import CutDraft
 from core.catalog_import import PieceExists, Placed
+from core.catalog_namesakes import Answer, Way
 from core.catalog_scores import ScorePlace
 from core.catalog_status import CatalogStatus
 from core.catalog_steps import Area, Spot
 from core.catalog_take_back import ThrownEntry
 from core.catalog_trouble import TroubleKind
+from core.catalog_twins import Twin
 from core.catalog_view import VoiceEntry
 from core.constants import CLOSE_WAIT_SECONDS, PDF_EXTENSION
 from core.disk_words import why_not_stored
-from core.import_draft import ImportBatch, ImportDraft
+from core.import_draft import About, ImportBatch, ImportDraft
 from core.locale import Phrase, phrase
 from core.movement_guess import MovementName
 from core.piece_info import InfoField
 from core.piece_search import PieceSearch
 from core.voice_edits import NotThere
-from services.catalog_core import CatalogCore
+from services.catalog_core import CatalogCore, CatalogReadOnly
 from services.import_reader import ReadScores, RefusedArchive
 from services.page_drawer import PageDrawer
 from services.score_actions import Fetched
@@ -48,6 +50,7 @@ from ui.app.score_tools import ScoreTools
 from ui.app.seen import Sight
 from ui.app.sheet_editor import SheetEditor
 from ui.app.status_panel import about
+from ui.app.twin_page import TwinPage
 from ui.app.voice_list import VoiceList
 from ui.app.voice_rows import voice_words
 from ui.background_task import BackgroundTask
@@ -58,6 +61,8 @@ if TYPE_CHECKING:
 # 上方提示的鍵：沒匯入的原因、用不了的壓縮檔、匯入到一半要關視窗
 _FAILED = "import.failed"
 _REFUSED = "import.refused"
+# 別台電腦也加了同一首
+_TWIN = "library.twin"
 _CLOSING = "import.closing"
 # 沒切好的原因
 _NOT_CUT = "cut.failed"
@@ -91,6 +96,7 @@ class CatalogPage(QWidget):
     """譜庫"""
 
     folded = Signal(bool)  # 人收起（True）或打開（False）曲目清單
+    wanted = Signal()      # 從別頁的上方提示要到這一頁來
     cut_changed = Signal()  # 打開、離開了切譜，或改了切法：可不可以復原可能不一樣了
     _changed = Signal()  # 譜庫改了；譜庫核心在做這件事的執行緒通知，經它回到主執行緒
 
@@ -152,6 +158,9 @@ class CatalogPage(QWidget):
         self._import.accepted.connect(self._import_order)
         self._import.cancelled.connect(self._cancel_draft)
         self._import.retitled.connect(self._list_pieces)
+        self._twin, self._told_twin = TwinPage(core), ""   # 上方提示說的是哪一首
+        self._twin.accepted.connect(self._settle_twin)
+        self._twin.cancelled.connect(self._leave_twin)
         self._empty, self._why_empty = Page(phrase("window.catalog")), Text("", "muted")
         self._empty.add(self._why_empty)
         self._arrange()
@@ -174,12 +183,13 @@ class CatalogPage(QWidget):
             if self._on_info_page():
                 self._show_opened()  # 正在看的那一首不見了：不在別首的資訊頁上，免得改到別首
         self._write_piece()
-        if not self._on_import_page():
+        if not self._on_import_page() and not (self._on_twin_page() and self._twin.refresh()):
             self._show_piece()
         self._list_pieces()
         self._show_busy()
         self._cut.refresh()
         self._tools.refresh()
+        self._tell_twin()
 
     def open_piece(self, piece_id: str, movement_id: str = "", edition_id: str = ""):
         """打開一首；正在匯入頁時離開它，改到一半的留在清單上。在曲目資訊頁時換成那一首的資訊
@@ -195,6 +205,7 @@ class CatalogPage(QWidget):
         self._show_piece()
         self._pieces.show_open(self._piece)
         self._show_busy()
+        self._tell_twin()
 
     def open_score(self, place: ScorePlace):
         """打開一份譜所在的那一首，選到它"""
@@ -424,6 +435,7 @@ class CatalogPage(QWidget):
         if not self._on_import_page() or self._import.draft is not draft:
             self._import.show_draft(self._batch_of(draft), draft)
             self._right.setCurrentWidget(self._importing_page)
+            self._tell_twin()
         self._list_pieces()
         self._show_busy()
 
@@ -492,6 +504,59 @@ class CatalogPage(QWidget):
             self._work(lambda: (Placed(self._core.create_piece(wanted.title, wanted.composer, wanted.arranger), "", ()),), done)
         else:
             self._work(lambda: self._core.import_pieces(order.suites), done)
+
+    # --- 別台電腦也加了同一首 ---
+
+    def _tell_twin(self):
+        """在上方說有兩首同名的，正在選的時候不說；說的還是同一首時不動它，人先不理的不再提"""
+        twin = None if self._on_twin_page() else next(iter(self._core.twins), None)
+        piece_id = twin.piece_id if twin else ""
+        if piece_id != self._told_twin:
+            self._told_twin = piece_id
+            self._window.set_notice(_TWIN, None)
+            if twin is not None:
+                self._window.set_notice(_TWIN, Notice(
+                    phrase("twin.notice", title=twin.title), ((phrase("twin.look"), self._open_twin),), urgent=True,
+                ))
+
+    def _open_twin(self):
+        """按了「選是哪一種」：打開那一首來選；已經不必問時收走提示"""
+        twin = next((each for each in self._core.twins if each.piece_id == self._told_twin), None)
+        if twin is None:
+            self._tell_twin()
+            return
+        self.wanted.emit()
+        self.open_piece(twin.piece_id)
+        self._right.setCurrentWidget(self._twin_page)
+        self._twin.show_twin(twin)
+        self._list_pieces()
+        self._tell_twin()
+
+    def _on_twin_page(self) -> bool:
+        """右邊是選哪一種的那一頁"""
+        return self._right.currentWidget() is self._twin_page
+
+    def _leave_twin(self):
+        """按了「取消」：提示回到上方，之後再選"""
+        self._show_piece()
+        self._tell_twin()
+        self._voices.focus_list()
+
+    def _settle_twin(self, twin: Twin, answer: Answer, said: About):
+        """按了「好」：照選的放好，打開放好的那一首"""
+        try:
+            placed = self._core.settle_twin(twin.piece_id, answer, said.composer, said.arranger)
+        except (PieceExists, NotThere):  # 按下去之前別處又改了
+            self._window.say(phrase("import.changed", title=twin.title))
+            self.refresh()
+            return
+        except (CatalogReadOnly, OSError) as error:
+            self._window.set_notice(_FAILED, Notice(self._failure(error), urgent=True))
+            return
+        self.open_piece(placed.piece_id, next(iter(placed.movement_ids), ""))
+        self._voices.focus_list()
+        is_namesake = answer.way is Way.NAMESAKE
+        self._window.say(phrase("twin.done.namesake", title=twin.title) if is_namesake else phrase("twin.done"), undoable=True)
 
     # --- 切譜 ---
 
@@ -669,6 +734,7 @@ class CatalogPage(QWidget):
     def leave(self) -> List[ImportBatch]:
         """要換成另一個譜庫的頁了：不再聽原本的譜庫，交出還沒匯入的"""
         self.stop()
+        self._window.set_notice(_TWIN, None)
         return self._batches
 
     def may_close(self) -> bool:
@@ -750,7 +816,8 @@ class CatalogPage(QWidget):
         self._importing_page = self._pieces.beside(self._import, "list")
         self._info_page = self._pieces.beside(self._info, "list")
         self._empty_page = self._pieces.beside(self._empty, "list")
-        for page in (self._empty_page, self._opened, self._importing_page, self._info_page):
+        self._twin_page = self._pieces.beside(self._twin, "list")
+        for page in (self._empty_page, self._opened, self._importing_page, self._info_page, self._twin_page):
             self._right.addWidget(page)
         browsing, both = _Browsing(self._pieces.fit), QHBoxLayout()
         both.setContentsMargins(0, 0, 0, 0)

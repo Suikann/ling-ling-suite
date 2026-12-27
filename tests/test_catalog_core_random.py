@@ -32,6 +32,7 @@ from core.catalog_constants import (
 )
 from core.catalog_drive_names import DriveNames
 from core.catalog_errors import CatalogErrorKind
+from core.catalog_namesakes import Choice, Wanted, Way
 from core.catalog_owners import OWNED_SHEETS, owners_of
 from core.catalog_rows import Rows
 from core.catalog_status import StatusKind
@@ -80,6 +81,7 @@ class Computer:
     ACTIONS = {
         "edit": 4, "add_piece": 1, "replace_score": 2, "add_voice": 1, "move_voice": 1, "remove_voice": 1, "remove_piece": 1,
         "remove_edition": 1, "remove_movement": 1, "swap_scores": 1, "drop_score": 1, "fill_missing": 1, "take_cut": 2, "take_back": 3,
+        "import_again": 2, "add_the_same": 1, "settle_twin": 2, "create_piece": 1,
         "several": 2, "undo": 4, "redo": 2, "change_mind": 1, "reopen": 1, "crash": 1, "look": 1, "set_info": 3, "set_format": 1,
         "add_movements": 1, "renumber": 2, "whole_or_movement": 2,
     }
@@ -221,6 +223,52 @@ class Computer:
         if self.shares or self.name == "甲":
             template = self._chance.choice(("{序號}-{曲名}-{聲部}", "{曲名} {聲部} {序號}", "{序號} {聲部} {曲名} {樂章}"))
             self._do(lambda: self.core.set_file_format(template))
+
+    def import_again(self, step: int) -> None:
+        """再匯入一次自己加的一首，換成修正過的或當成另一個版本；兩台會改到同一處時是任何一首"""
+        pieces = [entry for entry in self.core.view.pieces if self.shares or entry.id in self._own_pieces]
+        if not pieces:
+            return
+        entry = self._chance.choice(pieces)
+        folder = score_folder(self._case.outside, f"{self.name}再{step}", "總譜.pdf", "梆笛.pdf", "高胡.pdf")
+        batch, = self.core.read_batches([folder]).batches
+        batch.drafts[0].title, batch.drafts[0].movement = entry.title, self._chance.choice(("", "", "春雨"))
+        asked = self.core.view.question(Wanted(entry.title), Choice(piece_id=entry.id))
+        editions = [edition.id for one in asked.pieces if one.piece.id == entry.id for edition in one.editions]
+        choices = [Choice(entry.id, Way.EDITION, "", f"{self.name}{step}版", f"{self.name}{step}舊版")]
+        choices += [Choice(entry.id, Way.REPLACE, edition) for edition in editions]
+        answer = self.core.view.question(Wanted(entry.title), self._chance.choice(choices)).answer
+        if answer is not None:
+            changes = self._do(lambda: self.core.import_pieces([batch.chosen(answer)]))
+            self._parts.update(each.row_id for each in changes if each.sheet == SHEET_PARTS)
+
+    def add_the_same(self, step: int) -> None:
+        """加一首兩台都會加的；這台已經有同名的就不加"""
+        title = f"兩台都有{self._chance.randint(1, 3)}"
+        if not self.core.view.is_taken(Wanted(title)):
+            folder = score_folder(self._case.outside, f"{self.name}{step}同", f"{title}-琵琶.pdf", f"{title}-二胡.pdf")
+            changes = self._do(lambda: self.core.import_piece(self.core.read_scores([folder]).chosen()))
+            self._parts.update(each.row_id for each in changes if each.sheet == SHEET_PARTS)
+
+    def settle_twin(self, step: int) -> None:
+        """別台也加了同名的，說是哪一種；各做各的時候只說只是同名，才不會動到別台加的"""
+        if self.core.twins:
+            twin = self._chance.choice(self.core.twins)
+            one = self.core.view.question(Wanted(twin.title, itself=twin.piece_id)).pieces[0]
+            choices = [Choice(way=Way.NAMESAKE)]
+            if self.shares:
+                choices += [
+                    Choice(one.piece.id, Way.REPLACE, one.active), Choice(one.piece.id, Way.EDITION, "", f"{step}版", f"{step}舊版"),
+                ]
+            arranger = f"{self.name}{step}"
+            answer = self.core.view.question(Wanted(twin.title, "", arranger, twin.piece_id), self._chance.choice(choices)).answer
+            if answer is not None and (self.shares or answer.way is Way.NAMESAKE):
+                changes = self._do(lambda: self.core.settle_twin(twin.piece_id, answer, arranger=arranger))
+                self._parts.update(each.row_id for each in changes if each.sheet == SHEET_PARTS)
+
+    def create_piece(self, step: int) -> None:
+        """先建一首還沒有譜的"""
+        self._do(lambda: self.core.create_piece(f"{self.name}先建{step}"))
 
     def replace_score(self, step: int) -> None:
         """換一份譜"""
@@ -1059,7 +1107,7 @@ class Round(GoogleCoreTestCase):
         self.assertEqual(shown, {(row["title"], row["notes"]) for row in self.rows_of(SHEET_PIECES) if row["title"]})
 
     def check_drive(self) -> None:
-        """Drive 上沒有重複的：同一個資料夾裡沒有同名的譜"""
+        """Drive 上沒有重複的：同一個資料夾裡沒有同名的；不同版本、不同樂章的各在自己的資料夾"""
         names = sorted(
             (file.parents[0], file.name) for file in self.google.drive.everything() if "第" in file.name and file.md5 and not file.trashed
         )
