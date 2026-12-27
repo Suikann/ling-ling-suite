@@ -1216,6 +1216,73 @@ class TestHowItIsListed(ElsewhereTestCase):
         for core in (self.here, there):
             self.assertEqual([each.soloist for each in core.view.concerts.concert(concert).rows], ["高胡獨奏"])
 
+    def test_a_piece_deleted_here_while_there_it_was_put_on_a_program(self):
+        """另一台不知道它已經刪掉了：曲目單上照樣寫得出叫什麼，兩台都說得出來"""
+        there = self.started("那台")
+        there.mark_seen()
+        piece = self.piece("花好月圓")
+        concert = self.here.add_concert("夏季公演", "2027-07-17", "中山堂")
+        self.look()
+        self.look(there)
+        self.here.mark_seen()
+        there.mark_seen()
+        self.here.remove_piece(piece)
+        there.add_to_program(concert, [(piece, "")])
+        for core in (self.here, there, self.here, there):
+            self.look(core)
+        for core in (self.here, there):
+            self.assertEqual([row.full_title for row in core.view.concerts.concert(concert).rows], ["花好月圓"])
+            self.assert_same_as_google(core)
+        self.assertIn("花好月圓", str([self.line(each) for each in self.here.elsewhere.on_computer]))
+        self.assertIn("花好月圓", str([self.line(each) for each in there.elsewhere.on_computer]))
+
+    def test_a_program_put_in_another_order_is_one_line_that_can_be_changed_back(self):
+        there, concert, rows = self.a_program()
+        there.move_in_program([rows[1]], "")
+        self.look(there)
+        self.look()
+        item, = self.here.elsewhere.on_computer
+        self.assertEqual(self.line(item), ("夏季公演", "曲目單的順序", "望春風、花好月圓", "花好月圓、望春風"))
+        self.here.put_back(item)
+        self.assertEqual([row.id for row in self.here.view.concerts.concert(concert).rows], list(rows))
+        self.assertEqual(self.here.elsewhere.on_computer, ())
+
+    def test_a_concert_with_its_whole_program_is_one_line(self):
+        there, concert, rows = self.a_program()
+        voice = there.view.concerts.stage(rows[0]).voices[0].part_id
+        there.set_stage_headcount(rows[0], voice, Headcount(0))
+        self.look(there)
+        self.look()
+        self.here.mark_seen()
+        before = self.kept(self.here).rows[SHEET_PERFORMANCES]
+        there.remove_concert(concert)
+        self.look(there)
+        self.look()
+        item, = self.here.elsewhere.on_computer
+        self.assertEqual(self.line(item)[1], "刪掉了演出 夏季公演")
+        self.here.put_back(item)
+        self.assertEqual([row.id for row in self.here.view.concerts.concert(concert).rows], list(rows))
+        self.assertTrue(self.here.view.concerts.stage(rows[0]).voices[0].is_unused)
+        self.assertEqual(self.kept(self.here).rows[SHEET_PERFORMANCES].keys(), before.keys())
+        self.look()
+        self.look(there)
+        there.mark_seen()
+        self.here.add_to_program(self.here.add_concert("冬季公演", "2027-12-18"), [(self.piece("望春風"), "")])
+        self.look()
+        self.look(there)
+        self.assertEqual([self.line(each)[1] for each in there.elsewhere.on_computer], ["新增了演出 冬季公演"])
+
+    def a_program(self) -> tuple:
+        """兩台都有的一場「夏季公演」，排了兩首：（那台，場次，曲目單的每一列）"""
+        there = self.started("那台")
+        concert = self.here.add_concert("夏季公演", "2027-07-17", "中山堂")
+        rows = self.here.add_to_program(concert, [(self.piece("望春風"), ""), (self.piece("花好月圓"), "")])
+        self.look()
+        self.look(there)
+        self.here.mark_seen()
+        there.mark_seen()
+        return there, concert, rows
+
     def test_a_performance_typed_in_the_spreadsheet(self):
         number = next(n for n, row in enumerate(self.sheets.rows(SHEET_PERFORMANCES_PAGE), start=1) if "望春風" in "".join(row))
         self.sheets.set_cell(SHEET_PERFORMANCES_PAGE, self.sheets.cell_of(SHEET_PERFORMANCES_PAGE, "場地", number), "中山堂")

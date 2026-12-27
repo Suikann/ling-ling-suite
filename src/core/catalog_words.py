@@ -185,9 +185,20 @@ class CatalogWords:
             return self.row(SHEET_PERFORMANCES, row.get("performance_id", "")).get("piece_id", "")
         return row.get("piece_id", "") if sheet in (SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_DURATIONS, SHEET_PERFORMANCES) else ""
 
+    def concert_of(self, sheet: str, row: Row) -> str:
+        """一列算在哪一場：場次的編號；不屬於哪一場的是空字串"""
+        if sheet == SHEET_CONCERT_HEADCOUNTS:
+            row = self.row(SHEET_PERFORMANCES, row.get("performance_id", ""))
+        elif sheet == SHEET_CONCERTS:
+            return row.get("id", "")
+        return row.get("concert_id", "") if sheet in (SHEET_PERFORMANCES, SHEET_CONCERT_HEADCOUNTS) else ""
+
     def title(self, piece_id: str) -> Words:
-        """一首的曲名"""
-        return self.row(SHEET_PIECES, piece_id).get("title", "").strip() or phrase("elsewhere.untitled")
+        """一首的曲名；已經從譜庫刪掉的照演出記著的"""
+        return self.row(SHEET_PIECES, piece_id).get("title", "").strip() or next((
+            row["piece_title"].strip() for row in self._rows[SHEET_PERFORMANCES].values()
+            if row["piece_id"] == piece_id and row["piece_title"].strip()
+        ), "") or phrase("elsewhere.untitled")
 
     def name(self, sheet: str, row: Row) -> Words:
         """一列叫什麼，寫在它的欄前面：聲部連同是哪個樂章、哪個版本；一首只有一個、不必分的是空字串"""

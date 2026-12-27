@@ -36,6 +36,8 @@ _SOLE_VALUES = {
     SHEET_DURATIONS: ("seconds",), SHEET_SECTIONS: ("section",),
     SHEET_CONCERT_HEADCOUNTS: cell_of(SHEET_CONCERT_HEADCOUNTS, "headcount_min"),
 }
+# 曲目單的先後記在演出紀錄的這一欄
+_ORDER = "program_order"
 # 不屬於哪一首、底下也沒有東西的工作表
 _LOOSE = (SHEET_COMPOSERS, SHEET_INSTRUMENTS)
 
@@ -97,8 +99,9 @@ def taken_items(step: Step, rows: Rows) -> Tuple[TakenItem, ...]:
 
 
 def _by_piece(changes: Sequence[RowChange], words: CatalogWords) -> Dict[str, List[RowChange]]:
-    """每一首的改動；新增的作曲家算在用他的那一首，不屬於哪一首的在空字串"""
+    """每一首的改動；新增的作曲家算在用他的那一首，不屬於哪一首的在空字串：整場新增、刪掉的演出連同它的曲目單，曲目單的先後也是"""
     found: Dict[str, List[RowChange]] = {}
+    concerts = {change.row_id for change in changes if change.sheet == SHEET_CONCERTS and change.is_whole}
     used_by = {
         words.row(SHEET_PIECES, change.row_id).get("composer_id", ""): change.row_id for change in changes
         if change.sheet == SHEET_PIECES and (change.before is None or "composer_id" in (change.after or {}))
@@ -107,6 +110,13 @@ def _by_piece(changes: Sequence[RowChange], words: CatalogWords) -> Dict[str, Li
         row = words.row(change.sheet, change.row_id)
         is_new_composer = change.sheet == SHEET_COMPOSERS and change.before is None
         piece_id = used_by.get(change.row_id, "") if is_new_composer else words.piece_of(change.sheet, row)
+        if change.is_whole and words.concert_of(change.sheet, row) in concerts:
+            piece_id = ""
+        elif change.sheet == SHEET_PERFORMANCES and not change.is_whole and _ORDER in change.after:
+            found.setdefault("", []).append(_only(change, (_ORDER,)))
+            change = _only(change, [key for key in change.after if key != _ORDER])
+            if not change.after:
+                continue
         found.setdefault(piece_id, []).append(change)
     return found
 
@@ -174,7 +184,11 @@ def _covered(changes: Sequence[RowChange], words: CatalogWords) -> Dict[Place, T
     found = {}
     for change in changes:
         row = words.row(change.sheet, change.row_id)
-        top = next((tops[row[key]] for key in ("edition_id", "movement_id", "performance_id", "concert_id") if row.get(key) in tops), None)
+        concert = words.concert_of(change.sheet, row)
+        if change.is_whole and change.sheet != SHEET_CONCERTS and concert in tops:
+            found[(change.sheet, change.row_id)] = tops[concert]
+            continue
+        top = next((tops[row[key]] for key in ("edition_id", "movement_id", "performance_id") if row.get(key) in tops), None)
         if top is not None and change.is_whole and change.row_id not in tops:
             found[(change.sheet, change.row_id)] = top
     return found
@@ -259,7 +273,7 @@ def _orders(piece_id: str, changes: Sequence[RowChange], words: CatalogWords, ha
             [(row_id, words.short_name(sheet, words.row(sheet, row_id))) for row_id in side] for side in (before, after)
         ))
         what = of(words.place(first) if sheet == SHEET_PARTS else "", field_words(sheet, key))
-        title = words.title(piece_id) if piece_id else words.title_of(sheet, first)
+        title = words.title(piece_id) if piece_id else words.name(sheet, first) or words.title_of(sheet, first)
         entries.append(_Entry(TakenItem(
             item_key(sheet, owner, "order"), piece_id, title, what, *names, tuple(_only(change, (key,)) for change in listed),
             back=_cell_back(title, what),
