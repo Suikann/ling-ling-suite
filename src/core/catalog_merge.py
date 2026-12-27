@@ -206,6 +206,8 @@ class _Rules:
             filled = mine.get(key, "")
             if filled != old.get(key, "") and theirs.get(key, "") in (old.get(key, ""), ""):
                 kept[key] = filled
+        if kept["drive_file_id"] == mine.get("drive_file_id", "") != theirs.get("drive_file_id", ""):
+            kept["file_name"] = mine.get("file_name", "")  # 檔名是那個檔的，不是 Google 上登記的另一個的
         return []
 
     @staticmethod

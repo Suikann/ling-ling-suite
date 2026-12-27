@@ -222,6 +222,16 @@ class TestFilledByLingLing(unittest.TestCase):
         self.assertEqual((done.rows, done.conflicts), (done.base, ()))
         self.assertEqual(done.rows[SHEET_PIECES]["p1"]["changed_by"], "b2")
 
+    def test_the_name_of_a_file_goes_with_that_file(self):
+        """這台電腦換成新的檔，名稱剛好跟原本的一樣；Google 上原本那個檔被別台改了名稱"""
+        old = {"instrument_name": "梆笛", "md5": "m1", "drive_file_id": "f1", "file_name": "01-春-梆笛.pdf"}
+        both = merged(
+            content(SHEET_PARTS, t1=old), content(SHEET_PARTS, t1={**old, "md5": "m2", "drive_file_id": "f2"}),
+            content(SHEET_PARTS, t1={**old, "file_name": "春 梆笛 01.pdf"}),
+        )
+        row = both.rows[SHEET_PARTS]["t1"]
+        self.assertEqual((row["drive_file_id"], row["file_name"], row["md5"]), ("f2", "01-春-梆笛.pdf", "m2"))
+
     def test_a_row_only_touched_by_lingling_does_not_keep_what_was_deleted_there(self):
         old = {"instrument_name": "梆笛", "md5": "m1"}
         both = merged(
