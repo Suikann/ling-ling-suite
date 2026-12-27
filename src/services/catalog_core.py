@@ -1085,7 +1085,6 @@ class CatalogCore(ScoreActions):
             return self._keep_read(replace(self._state, conflicts=found.both.conflicts), self._base_rows)
         tabs = {**state.tabs, **{sheet: tab for sheet, tab in tabs.items() if tab and sheet in CORE_SHEETS}}
         state = replace(with_merged(state, both.rows, both.base, self._has_score), sent={}, conflicts=both.conflicts, tabs=tabs)
-        state = with_known_names(self._state, self._base_rows, state, both.base, self._names, self._given)
         return self._keep_read(with_others_change(self._state, state, self._base_rows), both.base)
 
     # --- 傳到 Drive 的 ---
@@ -1139,6 +1138,8 @@ class CatalogCore(ScoreActions):
         Returns:
             有沒有變
         """
+        state = with_known_names(self._state, self._base_rows, state, base, self._names, self._given)
+        state = replace(state, cuts=moved_cuts(state.cuts, self._state.rows, state.rows))
         if state == self._state and base == self._base:
             self._look_over()
             return False

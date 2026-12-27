@@ -467,6 +467,28 @@ class TestWhereItBelongs(CutCase):
         self.assertEqual(["古箏" in each for each in names], [False, True])
 
 
+class TestMovedElsewhere(CutCase, GoogleCoreTestCase):
+    """別台電腦把切過的那一首改成樂章"""
+
+    title = "將進酒"
+
+    def test_it_can_still_be_cut_again_here(self):
+        core, other = self.started("甲"), self.started("乙")
+        piece = self.with_combined(core)
+        core.take_cut(self.cut(core, piece.combined[0].part_id, 2, 4, 6))
+        self.jobs.advance(120)
+        other.look()
+        self.jobs.advance(60)
+        path = core.cuts.source_path(piece.voices[0].part_id)
+        self.assertNotEqual(path, core.score_path(core.view.piece(piece.id).voices[0].md5))
+        other.set_info(piece.id, "", piece.edition_id, InfoField.NUMBER, "4")
+        self.jobs.advance(60)
+        core.set_info(piece.id, "", piece.edition_id, InfoField.NOTES, "也有要送的")
+        self.jobs.advance(60)
+        self.assertEqual(core.view.piece(piece.id).full_title, "將進酒 Ⅳ")
+        self.assertEqual(core.cuts.source_path(piece.voices[0].part_id), path)
+
+
 class TestHalfDone(CutCase):
     """改到一半"""
 

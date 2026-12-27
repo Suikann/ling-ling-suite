@@ -41,7 +41,7 @@ from tests.synthetic_pdfs import numbered_pdf
 
 def cut(core: CatalogCore, row, *voices: str) -> None:
     """從一列切：第 1 頁給第一個聲部，第 2 頁起給第二個……；前一件事已經把那一列切掉、刪掉時換一列還有譜的"""
-    piece = next(core.view.piece(entry.id) for entry in core.view.pieces if entry.title == "春江花月夜")
+    piece = next(core.view.piece(entry.id) for entry in core.view.pieces if entry.title in ("春江花月夜", "春江"))
     part_id = next(each.part_id for each in (row, *piece.combined, *piece.voices) if core.cuts.source_path(each.part_id))
     voices = [voice for voice in voices if voice in {SCORE_VOICE, *(each.part_id for each in piece.voices)}]
     with pymupdf.open(core.cuts.source_path(part_id)) as doc:
