@@ -296,12 +296,18 @@ def with_unsure_places(before: CatalogState, state: CatalogState) -> CatalogStat
 
         - 換了樂章的：這台正在傳、還沒寫進試算表的，別的電腦搬的時候看不到它
         - 刪掉、拿掉過又登記回來的，與換成登記另一個檔的：不在的那段時間，那一首可能改成了樂章或改回整首，沒有跟著搬
+        - 版本換成別的資料夾的：兩台各替它建了一個，照試算表的，這台放在另一個裡的要搬過去
 
     Args:
         before: 之前的內容，記得沒有登記的檔（uploads）
         state: 現在的
     """
-    if before.rows[SHEET_PARTS] is state.rows[SHEET_PARTS]:
+    old_editions, editions = before.rows[SHEET_EDITIONS], state.rows[SHEET_EDITIONS]
+    moved_homes = {
+        edition_id for edition_id, edition in editions.items() if edition is not (old := old_editions.get(edition_id)) and old is not None
+        and "" != old["drive_folder_id"] != edition["drive_folder_id"] != ""
+    } if old_editions is not editions else set()
+    if before.rows[SHEET_PARTS] is state.rows[SHEET_PARTS] and not moved_homes:
         return state
     old_parts, parts = before.rows[SHEET_PARTS], state.rows[SHEET_PARTS]
     returned = []
@@ -312,7 +318,10 @@ def with_unsure_places(before: CatalogState, state: CatalogState) -> CatalogStat
         was = old["drive_file_id"] if old is not None else ""
         if was != part["drive_file_id"] and (was or before.uploads.get(part_id) == part["drive_file_id"]):
             returned.append(part_id)
-    unsure = {place_key(part_id): [] for part_id in (*(part["id"] for part, _old in moved_parts(before.rows, state.rows)), *returned)}
+    unsure = {place_key(part_id): [] for part_id in (
+        *(part["id"] for part, _old in moved_parts(before.rows, state.rows)), *returned,
+        *(part_id for part_id, part in parts.items() if part["edition_id"] in moved_homes and part["md5"]),
+    )}
     return replace(state, renaming={**state.renaming, **unsure}) if unsure else state
 
 

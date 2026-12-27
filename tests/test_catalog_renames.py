@@ -1016,6 +1016,69 @@ class TestMovedHalfWay(RenamesTestCase):
         self.assert_in_place()
 
 
+class TestTwoHomes(RenamesTestCase):
+    """新的一首剛寫進試算表、還沒有登記資料夾，兩台同時放譜：各建了一個，最後只剩一個，譜都在裡面"""
+
+    def step_until(self, is_done) -> None:
+        """一件一件做，不等時間；做到那樣為止"""
+        for _number in range(500):
+            if is_done():
+                return
+            self.assertTrue(self.jobs.one_more())
+        self.fail("一直做不到")
+
+    def both_make_one(self, has_movement: bool) -> tuple:
+        """甲匯入一首、傳好了還沒登記；乙看到那一首，也放一份：回傳兩個資料夾"""
+        other = self.other = self.started("乙")
+        self.piece = self.import_into(self.core, self.folder("將進酒", "01-將進酒-梆笛.pdf", "02-將進酒-二胡.pdf"))
+        if has_movement:
+            self.core.set_info(self.piece, "", "", InfoField.NUMBER, "1")
+        home = lambda core: next(
+            (row["drive_folder_id"] for row in self.kept(core).rows[SHEET_EDITIONS].values() if row["piece_id"] == self.piece), None,
+        )
+        self.core.send_now()
+        while not any(row["piece_id"] == self.piece for row in self.rows_of(SHEET_EDITIONS)):
+            self.jobs.step_newest()
+        self.assertEqual(self.row_of(SHEET_EDITIONS, piece_id=self.piece)["drive_folder_id"], "")
+        other.look()
+        self.step_until(lambda: home(other) is not None)
+        movement = next((row["id"] for row in self.rows(SHEET_MOVEMENTS) if row["piece_id"] == self.piece), "")
+        part = other.add_voice(self.piece, movement, "笙")
+        other.put_score(self.piece, movement, part, os.path.join(self.folder("笙的", "笙.pdf"), "笙.pdf"))
+        self.step_until(lambda: home(self.core) and home(other))
+        return home(self.core), home(other)
+
+    def test_the_other_one_is_emptied_and_thrown_away(self):
+        for has_movement in (False, True):
+            for other_first in (False, True):
+                with self.subTest(has_movement=has_movement, other_first=other_first):
+                    self.doCleanups()
+                    self.setUp()
+                    made = self.both_make_one(has_movement)
+                    self.assertNotEqual(*made)
+                    if other_first:  # 乙先登記，沒有算數的是甲建的
+                        self.other.send_now()
+                        while not self.row_of(SHEET_EDITIONS, piece_id=self.piece)["drive_folder_id"]:
+                            self.jobs.step_newest()
+                    for _time in range(2):
+                        self.finish()
+                        self.core.look()
+                        self.other.look()
+                    self.finish()
+                    self.assertEqual([self.google.drive.is_trashed(each) for each in made], [other_first, not other_first])
+                    place = "樂譜/將進酒/Ⅰ" if has_movement else "樂譜/將進酒"
+                    self.assertEqual({os.path.dirname(path) for path in self.names()}, {place})
+                    self.assertEqual(len(self.names()), 3)
+                    home = self.row_of(SHEET_EDITIONS, piece_id=self.piece)["drive_folder_id"]
+                    self.assertEqual({self.is_under_home(file_id, home) for file_id in self.paths()}, {True})
+                    self.assert_trash_is_right()
+
+    def is_under_home(self, file_id: str, home: str) -> bool:
+        """在登記的那個資料夾底下"""
+        above = self.google.drive.file(file_id).parents[0]
+        return home in (above, *self.google.drive.file(above).parents)
+
+
 class TestUndecided(RenamesTestCase):
     """還沒選好、還在垃圾桶裡的先等"""
 

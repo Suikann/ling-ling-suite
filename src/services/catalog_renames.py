@@ -16,7 +16,7 @@ from functools import partial
 from typing import Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
-from core.catalog_drive_bin import FOLDER
+from core.catalog_drive_bin import FOLDER, with_emptied
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
 from core.catalog_renames import RenameTask, files_of, ours, plain_folder, refused_place, with_looked, with_names_tried
@@ -211,7 +211,7 @@ class DriveRenames:
     ) -> None:
         """一個版本裡，換了樂章的譜搬到對的子資料夾；樂章已經不在了、搬空的子資料夾丟掉。都做好了才不再記著
 
-        只從版本的資料夾與泠靈自己的子資料夾搬出來：人放到別處的檔、人建的資料夾不動。版本的資料夾是人自己的（不在譜庫裡）時都不搬。版本的資料夾在垃圾桶裡時先不做；有一份在垃圾桶裡、
+        只從版本的資料夾、泠靈自己的子資料夾與這台建了卻沒有算數的那一個搬出來：人放到別處的檔、人建的資料夾不動。版本的資料夾是人自己的（不在譜庫裡）時都不搬。版本的資料夾在垃圾桶裡時先不做；有一份在垃圾桶裡、
         Drive 不讓搬時，其他的照搬，記號留著，拿回來了、再試一次時接著做。
 
         Args:
@@ -244,21 +244,32 @@ class DriveRenames:
         old = (gone | left) & inside_own.keys()
         edition_folder = self._library.file(service, home) if home else None
         if edition_folder is None or not self._library.holds(service, edition_folder, self._editions()):
-            inside, inside_own, old = [], {}, set()
+            inside, inside_own, old, left = [], {}, set(), set()
         moved = {moved_parts[part_id]["drive_file_id"] for part_id in moved_parts}
         targets, is_refused = {"": home}, False
+
+        def put_right(file: DriveFile, folder_id: str) -> None:
+            """一份搬到自己的樂章的子資料夾；已經在那裡、樂章不在了的不動"""
+            nonlocal is_refused
+            movement_id = places[file.id]
+            if movement_id not in targets:
+                targets[movement_id] = placed_folder(turn, service, self._keeper, self._library, edition_id, movement_id)
+            if targets[movement_id] and targets[movement_id] != folder_id:
+                is_refused |= not self._moved(service, file, folder_id, targets[movement_id])
         wanted = {file_id for file_id, movement_id in places.items() if file_id in moved or movement_id in unsettled}
         for folder_id, listed in ((home, inside), *inside_own.items()):
             for file in listed:
-                movement_id = places.get(file.id)
-                if movement_id is None or not (file.id in moved or movement_id in unsettled or folder_id in old):
-                    continue
-                if movement_id not in targets:
-                    targets[movement_id] = placed_folder(turn, service, self._keeper, self._library, edition_id, movement_id)
-                if targets[movement_id] and targets[movement_id] != folder_id:
-                    is_refused |= not self._moved(service, file, folder_id, targets[movement_id])
+                if file.id in places and (file.id in moved or places[file.id] in unsettled or folder_id in old):
+                    put_right(file, folder_id)
         elsewhere = wanted - {file.id for listed in (inside, *inside_own.values()) for file in listed}
         found = [file for file_id in sorted(elsewhere) if (file := service.drive_file(file_id)) is not None]
+        emptied = set()
+        for file in found:  # 兩台各替這個版本建了資料夾，這台建的那個沒有算數
+            for parent in left.intersection(file.parents if not file.trashed else ()):
+                put_right(file, parent)
+                emptied.add(parent)
+        if emptied:  # 空了由 Drive 的垃圾桶那一邊丟，連同裝它的那一層
+            self._keeper.change(partial(with_emptied, folder_ids=emptied), turn)
         if is_refused or any(map(_is_trashed, found)):
             for name in mine:
                 self._put(off=name, is_refused=is_refused, turn=turn)
