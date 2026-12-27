@@ -459,6 +459,17 @@ class TestOneStep(EveryChange, CoreTestCase):
             both = joined(first, Step(Spot(), (gone("c", "a"),)))
         self.assertEqual({change.row_id for change in both.changes}, {"a", "b", "c"})
 
+    def test_one_put_back_where_it_was_still_says_where_its_neighbour_goes(self):
+        """一次做好幾件：前面那個刪掉又拿回來，再刪掉它後面的；復原後面的，兩個的順序不會對調"""
+        piece = self.piece("望春風", "梆笛", "曲笛")
+        before = self.stored(self.catalog)
+        with self.core.one_step():
+            self.core.remove_voice(self.parts(piece)[0])
+            self.core.take_back(self.core.thrown[0].mark)
+            self.core.remove_voice(self.parts(piece)[1])
+        self.core.undo()
+        self.assertEqual(self.stored(self.catalog), before)
+
     def test_neighbours_removed_together_come_back_in_order(self):
         """排序欄空白的舊資料照工作表的先後排"""
         for removed in ((1, 2), (2, 1), (0, 1, 2), (3, 1, 2)):

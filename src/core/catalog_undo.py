@@ -141,7 +141,12 @@ def with_places(step: Step, start: Rows, now: Rows) -> Step:
             if change.after is None or change.moved and is_moved:
                 change = change._replace(follows=above.get(change.row_id, change.follows))
             elif change.moved and change.before == change.after:
-                continue  # 放回原本的地方，跟沒動過一樣
+                # 放回原本的地方，跟沒動過一樣；同一處別的列動過順序時，照樣要記得它排在哪裡（_neighbours）
+                order = ordering(sheet)
+                if order is None:
+                    continue
+                side = {order.key: (change.after or {}).get(order.key, "")}
+                change = RowChange(sheet, change.row_id, side, side)
             elif change.moved:
                 change = change._replace(follows="", moved=False)
             changes.append(change)
