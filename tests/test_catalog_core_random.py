@@ -7,6 +7,8 @@
     - 有人在試算表上改：加列、刪列、打看不懂的值、刪掉整張工作表；要選的隨便選，收進來的隨便改回去。沒有人改掉過的值不能不見
     - 改到同一處：沒有看過別台的就改掉的，兩邊的都要說得出來；跟 Google 不同的就是要人選的那幾處，沒有上面的列不能留在譜庫
 
+一半的時候譜庫裡先有以前的版本建的一首（Round.build_from_before）：樂章都有資料夾，沒有記是哪一個，兩台都是第一次打開。
+
 每一輪的先後由編號決定，失敗的那一輪以同一個編號重來。平常只跑 ROUNDS 輪；改了送出、上傳或合併的規則之後在本機多跑一些：
 
     python tests/test_catalog_core_random.py 0 3000
@@ -83,7 +85,7 @@ class Computer:
         "remove_edition": 1, "remove_movement": 1, "swap_scores": 1, "drop_score": 1, "fill_missing": 1, "take_cut": 2, "take_back": 3,
         "import_again": 2, "add_the_same": 1, "settle_twin": 2, "create_piece": 1,
         "several": 2, "undo": 4, "redo": 2, "change_mind": 1, "reopen": 1, "crash": 1, "look": 1, "set_info": 3, "set_format": 1,
-        "add_movements": 1, "renumber": 2, "whole_or_movement": 2,
+        "add_movements": 1, "renumber": 3, "whole_or_movement": 2,
     }
 
     def __init__(self, case: "Round", name: str, columns: Sequence[str], is_mine: Callable[[int], bool], shares: bool = False):
@@ -182,9 +184,10 @@ class Computer:
                     })
         self._parts.update(each.row_id for each in self._do(lambda: self.core._change(plan)) if each.sheet == SHEET_PARTS)
 
-    def renumber(self, _step: int) -> None:
-        """一首的樂章往後挪一個，或兩個對調：名稱都還在，卻是別的樂章的"""
-        pieces = [self.core.view.piece(piece_id) for piece_id in (self.rows[SHEET_PIECES] if self.shares else sorted(self._own_pieces))]
+    def renumber(self, step: int) -> None:
+        """一首的樂章往後挪一個，或兩個對調：名稱都還在，卻是別的樂章的。多半馬上有一台在那一首補譜，另一台可能還不知道改了"""
+        pieces = sorted(self._own_pieces | ({*self._case.from_before} & self.rows[SHEET_PIECES].keys() if self.name == "甲" else set()))
+        pieces = [self.core.view.piece(piece_id) for piece_id in (self.rows[SHEET_PIECES] if self.shares else pieces)]
         numbered = [(piece, [each for each in piece.places if movement_place(each.number)]) for piece in pieces]
         numbered = [(piece, places) for piece, places in numbered if len(places) > 1]
         if not numbered:
@@ -202,6 +205,31 @@ class Computer:
                 return
             if self._chance.random() < 0.3:
                 self._case.jobs.advance(self._chance.choice((0.5, 3)))
+        if self._chance.random() < 0.7:
+            self._case.jobs.advance(self._chance.choice((0, 3, 12, 30)))
+            is_anyones = self.shares or piece.id in self._case.from_before
+            self._chance.choice(self._case.computers if is_anyones else [self]).fill_movements(piece.id, step)
+
+    def fill_movements(self, piece_id: str, step: int) -> None:
+        """一首的一兩個樂章補上一份譜：自己缺的，沒有時是新的一個聲部"""
+        if piece_id not in self.rows[SHEET_PIECES]:
+            return
+        piece = self.core.view.piece(piece_id)
+        for number, place in enumerate(self._chance.sample(piece.places, min(2, len(piece.places)))):
+            rows = self.rows[SHEET_PARTS]
+            missing = [
+                part_id for part_id in self._mine if part_id not in self.scores
+                and (rows[part_id]["edition_id"], rows[part_id]["movement_id"]) == (piece.edition_id, place.id)
+            ]
+            if not missing:
+                try:
+                    changes = self._do(lambda: self.core.add_voice(piece_id, place.id, f"琵琶{step}{number}"))
+                except NotThere:  # 等的時候別台刪掉了
+                    return
+                missing = [each.row_id for each in changes if each.sheet == SHEET_PARTS and each.before is None]
+                self._parts.update(missing)
+            path = numbered_pdf(os.path.join(self._case.outside, f"{step}-{number}.pdf"), f"{self.name} {step} {number}")
+            self._do(lambda: self._case.replace_score(self.core, missing[0], path))
 
     def whole_or_movement(self, step: int) -> None:
         """整首成為一個樂章，或唯一的樂章改回整首"""
@@ -739,6 +767,9 @@ class Round(GoogleCoreTestCase):
         self.brought_back: Dict[Tuple[str, str], Mapping[str, str]] = {}  # 整張不見、有人選了放回去的每一列；之後有人不要的不算
         self.deleted: Set[Tuple[str, str]] = set()       # 有人刪過的每一列
         self.said: Set[str] = set()         # 打在已經刪掉的那一筆上，泠靈說過沒有收的
+        self.from_before: List[str] = []    # 以前的版本建的那一首
+        self.old_folders: Set[str] = set()  # 兩台都還沒打開時就在的資料夾
+        self.taken_off: Set[str] = set()    # 從譜庫拿掉過的檔
 
     def go(self, seed: int, steps: int = STEPS) -> None:
         """亂做 steps 步，每一步之後都核對，再等到都送完
@@ -749,6 +780,7 @@ class Round(GoogleCoreTestCase):
         """
         self.chance, self.live = random.Random(seed), Live()
         self.cuts, self.is_cutting_in, self.cut_ins = 0, True, itertools.count(1000)  # 兩台都打開之前不插隊
+        self.build_from_before()
         self.computers = [
             Computer(self, "甲", ("notes", "genre"), lambda number: number % 2 == 0),
             Computer(self, "乙", ("opus", "instrumentation"), lambda number: number % 2 == 1),
@@ -775,6 +807,7 @@ class Round(GoogleCoreTestCase):
         """
         self.chance, self.live = random.Random(seed), Live()
         self.cuts, self.is_cutting_in, self.cut_ins = 0, True, itertools.count(1000)  # 兩台都打開之前不插隊
+        self.build_from_before()
         self.computers = [Computer(self, name, ("notes", "genre"), lambda _number: True, shares=True) for name in ("甲", "乙")]
         self.do(steps)
         self.sync()
@@ -808,6 +841,7 @@ class Round(GoogleCoreTestCase):
         """
         self.chance, self.live = random.Random(seed), Live()
         self.cuts, self.is_cutting_in, self.cut_ins = 0, True, itertools.count(1000)  # 兩台都打開之前不插隊
+        self.build_from_before()
         self.computers = [Computer(self, name, ("notes", "genre"), lambda _number: True, shares=True) for name in ("甲", "乙")]
         self.do(steps, {
             "step": 4, "wait": 4, "lose_request": 1, "type_on_page": 4, "type_nonsense": 1, "add_row": 1, "remove_row": 1, "wipe": 0.3,
@@ -828,6 +862,35 @@ class Round(GoogleCoreTestCase):
         for row_id, text in self.nonsense.items():
             if row_id in page and text not in self.said:
                 self.assertIn(text, page[row_id], "看不懂的不在原處了")
+
+    def build_from_before(self) -> None:
+        """一半的時候，譜庫裡先有以前的版本建的一首，三個樂章各有兩個聲部、一份譜，版本工作表沒有記樂章的資料夾是哪一個"""
+        if self.chance.random() < 0.5:
+            self.build_one_from_before()
+        self.old_folders = {each.id for each in self.google.drive.everything() if each.is_folder}
+
+    def build_one_from_before(self) -> None:
+        """以前的版本建的那一首"""
+        core, title = self.started("以前的"), "以前第一首"
+        self.from_before = [self.import_into(core, score_folder(self.outside, title, f"01-{title}-梆笛.pdf", f"02-{title}-二胡.pdf"))]
+        piece = core.view.piece(self.from_before[0])
+
+        def plan(edits) -> None:
+            """三個只有編號的樂章"""
+            for number in ("1", "2", "3"):
+                movement = edits.add(SHEET_MOVEMENTS, {"piece_id": piece.id, "movement_number": number, "sort_order": number})
+                for place, voice in enumerate(("梆笛", "二胡"), start=1):
+                    edits.add(SHEET_PARTS, {
+                        "edition_id": piece.edition_id, "movement_id": movement, "instrument_name": voice, "sort_order": str(place),
+                        "md5": piece.voices[0].md5 if place == 1 else "",
+                    })
+        core._change(plan)
+        self.jobs.advance(120)
+        core.stop()
+        for number, line in enumerate(self.sheets.rows(SHEET_EDITIONS), start=1):
+            if number > 1 and any(line):
+                self.sheets.set_cell(SHEET_EDITIONS, self.sheets.cell_of(SHEET_EDITIONS, "樂章資料夾 ID", number), "")
+        self.sheets.touch()
 
     def hear(self) -> None:
         """記下泠靈說過「打了這個，那一筆已經刪掉了」的"""
@@ -932,8 +995,10 @@ class Round(GoogleCoreTestCase):
         """人在泠靈裡把自己搬走、取過名稱的那一份拿掉了：拿回來的還在那裡，再放上來的照泠靈的放，兩種都對"""
         for sheet, _row_id, before, after in changes:
             file_id = before["drive_file_id"] if sheet == SHEET_PARTS and before is not None else ""
-            if file_id in {*self.placed, *self.called} and file_id != (after or {}).get("drive_file_id"):
-                self.dropped.add(file_id)
+            if file_id and file_id != (after or {}).get("drive_file_id"):
+                self.taken_off.add(file_id)
+                if file_id in {*self.placed, *self.called}:
+                    self.dropped.add(file_id)
 
     def cut_in(self, _step: int) -> None:
         """下一次有一台要寫進試算表之前，另一台插隊"""
@@ -1142,6 +1207,9 @@ class Round(GoogleCoreTestCase):
                 continue
             # 看的是哪個資料夾，不是名稱：兩個樂章的名稱對調過也要放對
             folder, spot = file.parents[0], (edition["id"], row["movement_id"])
+            known = movement_folders(edition).get(row["movement_id"], MovementFolder(folder))
+            if folder != known.folder_id and folder in self.old_folders and file_id in self.taken_off:
+                continue  # 拿掉的那段時間，別台分不清它在的資料夾是不是人建的，另外建了一個；名稱也換過了，沒有人認得出原本那個
             self.assertEqual(places.setdefault(spot, folder), folder, f"{where}，不跟同一個樂章的在一起")
             if edition["drive_folder_id"].startswith("released-"):
                 continue
@@ -1150,7 +1218,6 @@ class Round(GoogleCoreTestCase):
                 self.assertEqual(folder, edition["drive_folder_id"], where)
                 continue
             # 刪掉又拿回來的樂章還沒記是哪個資料夾，下次用到時再認
-            known = movement_folders(edition).get(row["movement_id"], MovementFolder(folder))
             self.assertEqual(known, MovementFolder(folder), where)
             self.assertEqual(drive.file(folder).name, self.called.get(folder, wanted[movement_key(*spot)]), where)
         self.assertEqual(len(set(places.values())), len(places), f"{computer.name}：兩個樂章的放在同一個資料夾")
@@ -1160,8 +1227,8 @@ class Round(GoogleCoreTestCase):
         left = [
             self.drive_path(each.id) for each in drive.everything()
             if each.is_folder and not drive.is_trashed(each.id) and set(each.parents) & homes and each.id not in homes | live
-            and not each.id.startswith("released-") and each.id not in self.made and not drive.children(each.id)
-        ]
+            and each.id not in {*self.old_folders, *self.made} and not drive.children(each.id)
+        ]  # 以前的版本沒有記的，第一次用到之前就空了時，分不清是不是人建的
         self.assertEqual(left, [], "樂章已經不在了的空資料夾留著")
 
     def check_nothing_is_loose(self, rows: Rows, where: str) -> None:
