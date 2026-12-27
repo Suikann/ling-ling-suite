@@ -460,7 +460,7 @@ class CatalogCore:
             remote = as_on_drive(remote, self._on_drive)
             found = reconciled(self._state.rows, self._state.sent, self._base, remote)
             # 合好之後登記的檔可能換成別台傳的那一個了：這台電腦的內容還沒放進去的，先不說它就在裡面
-            held = held_parts(with_merged(self._state, found.both.rows, found.both.base))
+            held = held_parts(with_merged(self._state, found.both.rows, found.both.base, self._has_score))
             out = outgoing(found.both, remote, held)
             changed = self._keep_read(replace(self._state, rows=found.rows, sent=out.sent), found.base)
         if changed:
@@ -496,7 +496,7 @@ class CatalogCore:
             內容有沒有變
         """
         self._to_compare = False
-        state = replace(with_merged(state, both.rows, both.base), sent={}, conflicts=both.conflicts)
+        state = replace(with_merged(state, both.rows, both.base, self._has_score), sent={}, conflicts=both.conflicts)
         return self._keep_read(state, both.base)
 
     # --- 傳到 Drive 的 ---

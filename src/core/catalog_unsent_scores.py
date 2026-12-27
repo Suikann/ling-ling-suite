@@ -108,6 +108,10 @@ def with_changes(
         is_here: 這份內容（MD5）在不在這台電腦上。不在的是別台放的、還沒傳上去的，由那一台傳
     """
     uploads, known = dict(state.uploads), dict(state.known_on_drive)
+    there = base[SHEET_PARTS] if base is not None else {}
+    for part_id, old in state.rows[SHEET_PARTS].items():
+        if part_id not in rows[SHEET_PARTS] and old["drive_file_id"] not in ("", there.get(part_id, {}).get("drive_file_id")):
+            uploads[part_id] = old["drive_file_id"]  # 傳好了、試算表還不知道就刪掉的：只剩這裡記著那個檔
     for part_id, part in rows[SHEET_PARTS].items():
         old = state.rows[SHEET_PARTS].get(part_id)
         if part is old or not part["md5"] or old is not None and part["md5"] == old["md5"]:
@@ -121,22 +125,27 @@ def with_changes(
     return replace(state, rows=rows, uploads=still_wanted(uploads, rows, base, known), known_on_drive=known)
 
 
-def with_merged(state: CatalogState, rows: Rows, base: Rows) -> CatalogState:
+def with_merged(state: CatalogState, rows: Rows, base: Rows, is_here: Callable[[str], bool]) -> CatalogState:
     """跟 Google 上的合成 rows 之後的樣子，連同還要傳哪幾份
 
-    登記的檔換成別台另外傳的那一個時，這台電腦換上去、試算表還沒寫的內容不在那裡面，要再傳一次。
+    登記的檔換成別台另外傳的那一個、或被別台拿掉時，這台電腦放進舊的那個檔的內容不在那裡面，要再傳一次。內容換成別台的、
+    那一台還沒傳上來的，這台電腦沒有，不傳。
 
     Args:
         state: 合之前的
         rows: 合好的內容
         base: 下次的 base
+        is_here: 同 with_changes
     """
     uploads, known = dict(state.uploads), dict(state.known_on_drive)
     for part_id, part in rows[SHEET_PARTS].items():
         old, there = state.rows[SHEET_PARTS].get(part_id), base[SHEET_PARTS].get(part_id)
-        if old is None or old["drive_file_id"] in ("", part["drive_file_id"]) or not part["md5"]:
+        if old is None or part["md5"] != old["md5"]:
+            if part_id in uploads and not part["drive_file_id"] and not is_here(part["md5"]):
+                del uploads[part_id]
             continue
-        if there is None or there["md5"] != part["md5"]:
+        is_ours = part_id in known or part_id in uploads or there is None or there["md5"] != part["md5"]
+        if part["md5"] and old["drive_file_id"] not in ("", part["drive_file_id"]) and is_ours:
             uploads[part_id] = part["drive_file_id"]
             known.pop(part_id, None)
     uploads = still_wanted(uploads, rows, base, known)

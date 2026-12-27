@@ -112,6 +112,23 @@ class TestReplacedAndPutBack(SafetyTestCase):
         self.jobs.advance(60)
         self.assert_sent(core)
 
+    def test_before_the_original_was_downloaded(self):
+        other, core = self.started("別台"), self.computer()
+        part = self.part(other)
+        theirs = self.new_score(other, part, "別台換的")
+        self.jobs.advance(60)
+        self.google.drive.corrupt_downloads(part["drive_file_id"])
+        core.start()
+        self.jobs.advance(60)
+        self.new_score(core, part, "又換了")
+        self.jobs.advance(60)
+        self.assertEqual(core.score_path(theirs), "", "別台換的那一份一直沒有抄下來")
+        self.edit(core, SHEET_PARTS, part["id"], md5=theirs)
+        self.jobs.advance(60)
+        self.assertEqual(self.google.drive.file(part["drive_file_id"]).md5, theirs, "從 Drive 的舊版本拿回來")
+        self.assertNotEqual(core.score_path(theirs), "")
+        self.assert_sent(core)
+
     def test_a_replaced_score_whose_voice_is_deleted_is_deleted(self):
         core = self.started()
         part = self.part(core)
@@ -189,6 +206,36 @@ class TestNoAnswer(SafetyTestCase):
         self.jobs.advance(60)
         self.assertIsNone(self.there(SHEET_PIECES, piece))
         self.assert_sent(core)
+
+
+class TestDeletedWhileGoingUp(SafetyTestCase):
+    """匯入的正在傳的時候整首刪掉，之後又放回去"""
+
+    def files(self) -> list:
+        """Drive 上這首的譜：（檔名，ID）"""
+        return sorted((file.name, file.id) for file in self.google.drive.everything() if "將進酒" in file.name and file.md5)
+
+    def test_the_files_are_remembered_and_found_again(self):
+        for put_back in (True, False):
+            for number in range(1, 14):
+                with self.subTest(put_back=put_back, number=number):
+                    core = self.started()
+                    whole = self.whole_piece(core, self.import_into(core, self.folder("將進酒", "01-將進酒-梆笛.pdf", "02-將進酒-二胡.pdf")))
+                    self.google.before_request(
+                        self.google.requests + number, lambda: self.remove(core, *((sheet, row["id"]) for sheet, row in reversed(whole))),
+                    )
+                    self.jobs.advance(60)
+                    remembered = {*self.kept(core).uploads.values(), *(row["drive_file_id"] for row in self.rows_of(SHEET_PARTS))}
+                    self.assertLessEqual({file_id for _name, file_id in self.files()}, remembered, "留在 Drive 上的都說得出是哪一個")
+                    if put_back:
+                        self.put_back(core, *whole)  # 刪掉的時候還不知道 Drive 檔的那幾列
+                        self.jobs.advance(60)
+                        self.assertEqual([name for name, _file_id in self.files()], ["01-將進酒-梆笛.pdf", "02-將進酒-二胡.pdf"])
+                        self.assert_same_as_google(core)
+                    self.assert_sent(core)
+                    core.stop()
+                    self.doCleanups()
+                    self.setUp()
 
 
 class TestTwoAtOnce(SafetyTestCase):

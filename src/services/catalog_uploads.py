@@ -269,13 +269,17 @@ class ScoreUploads:
             raise Refused(Why.NO_ANSWER)
         return file
 
-    def _content(self, upload: ScoreUpload) -> bytes:
-        """要傳的內容
+    def _content(self, service: CatalogService, upload: ScoreUpload) -> bytes:
+        """要傳的內容；這台電腦上沒有而那個檔的舊版本裡有的（別台換的，還沒抄下來就又換掉、又改回去），從 Drive 拿回來放好
 
         Raises:
-            Refused: 這台電腦上的檔不見了、讀不到或壞了
+            Refused: 這台電腦上的檔不見了、讀不到或壞了，Drive 上也沒有
         """
         content = self._store.read_score(upload.md5)
+        if content is None and upload.is_registered:
+            content = service.old_content(upload.file_id, upload.md5)
+            if content is not None:
+                self._store.put(upload.md5, content)
         if content is None:
             raise Refused(Why.BROKEN)
         return content
@@ -294,13 +298,13 @@ class ScoreUploads:
             return None
         if way is Putting.DONE:
             return file
-        content = self._content(upload)
+        content = self._content(service, upload)
         self._keeper.change(partial(with_attempt, upload=upload), turn)
         return service.update_file(file, content, file.name, next(iter(file.parents), ""))
 
     def _add(self, service: CatalogService, upload: ScoreUpload, folder_id: str) -> DriveFile:
         """傳一個新的檔；同一個 ID 上次已經傳了的，放對地方、換成現在的內容"""
-        content = self._content(upload)
+        content = self._content(service, upload)
         try:
             file = service.upload_file(upload.file_id, upload.name, folder_id, content)
             if file.md5 != upload.md5 or folder_id not in file.parents:

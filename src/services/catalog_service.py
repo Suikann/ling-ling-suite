@@ -1974,6 +1974,22 @@ class CatalogService:
         """
         self._call(lambda: self._drive.move_to_trash(file_id))
 
+    def old_content(self, file_id: str, md5: str) -> Optional[bytes]:
+        """Drive 上一個檔的舊版本裡，內容是 md5 的那一個；沒有、已經被 Drive 清掉時為 None（兩次請求）
+
+        Raises:
+            CatalogError: 讀不到
+        """
+        try:
+            for revision in self._call(lambda: self._drive.list_revisions(file_id)):
+                if revision.md5 == md5:
+                    content = self._call(lambda: self._drive.download_revision(file_id, revision.id))
+                    return content if hashlib.md5(content).hexdigest() == md5 else None
+        except CatalogError as error:
+            if error.kind is not CatalogErrorKind.NOT_FOUND:
+                raise
+        return None
+
     def restore_revision(self, file: DriveFile, revision: DriveRevision) -> DriveFile:
         """把 Drive 上的檔的內容還原成一個舊版本：先把那個版本設成永久保留，下載並核對 MD5，再傳回同一個檔（檔案 ID 不變）
 
