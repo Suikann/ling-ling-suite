@@ -92,6 +92,7 @@ class Turn:
     Attributes:
         halted: 停下來的原因；沒有停時為 None
         is_read: 譜庫目錄這一輪讀到了；讀的那一邊拿著 lock 時寫
+        is_reconnected: 剛可以再試的這一次，是因為連不上才停下來的
     """
 
     def __init__(self, remote: Remote, lock: threading.RLock, resume: Callable[[], None], go_on: Callable[[], None]):
@@ -105,7 +106,7 @@ class Turn:
         self._remote, self._lock, self._resume, self._go_on = remote, lock, resume, go_on
         self._is_over = False
         self.halted: Optional[Halt] = None
-        self.is_read = False
+        self.is_read = self.is_reconnected = False
         self._failures = 0                     # 連續幾次停下來，做成了一件就重新算
         self._idle: List[CatalogService] = []  # 接好、沒有在用的；一個一次只送一個請求。重新登入就換一輪，不會拿到舊的憑證
         self._cancel_retry: Action = lambda: None
@@ -197,6 +198,7 @@ class Turn:
         with self._lock:
             if not self.is_current:
                 return
+            self.is_reconnected = self.halted is Halt.OFFLINE
             self.halted = None
             self._resume()
         self._go_on()

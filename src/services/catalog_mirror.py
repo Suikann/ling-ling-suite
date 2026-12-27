@@ -151,10 +151,10 @@ class CatalogMirror:
         self._look_later()
 
     def resume(self) -> None:
-        """停下來的可以再試了：目錄沒讀到的再讀，讀過的看別處有沒有改；拿著 lock 時呼叫"""
+        """停下來的可以再試了：目錄沒讀到的再讀，斷線又連上的看別處有沒有改；拿著 lock 時呼叫"""
         if self._read_again:
             self._ask_to_read()
-        self._to_look = self._to_look or not self._to_read
+        self._to_look = self._to_look or self._link.turn.is_reconnected and not self._to_read
 
     def _ask_to_read(self) -> None:
         """要重新讀：讀到之前先不送；拿著 lock 時呼叫"""
