@@ -67,7 +67,7 @@ from core.catalog_taken_items import TakenItem
 from core.catalog_trees import with_a_place, without_gone_movements
 from core.catalog_trouble import Trouble, TroubleKind
 from core.catalog_undo import joined, reverted, step_between, with_merged_composers, with_places
-from core.catalog_unread import Cell, changed_since
+from core.catalog_unread import Cell, Seen, changed_since, still_listed, with_edit
 from core.catalog_unsent import Outgoing, acknowledged, outgoing, settled, unsent_places, with_fingerprints, written
 from core.catalog_unsent_scores import (
     held_parts, outdated_fingerprints, still_wanted, unmarked_parts, wanted_uploads, with_changes, with_kept_scores, with_merged,
@@ -210,7 +210,7 @@ class CatalogCore(ScoreActions):
         self._trouble = opened.trouble
         self._elsewhere: Optional[Tuple[CatalogState, FromPages, Elsewhere]] = None  # 算好的，內容換了再算
         self._pages = FromPages()        # 最近一次從給人看的頁收進時沒有收的
-        self._unread_since: Dict[Tuple[Cell, str], Rows] = {}  # 看不懂的（哪一格，打了什麼）→ 第一次列出來時這台電腦的內容
+        self._seen_unread: Seen = {}     # 列出來過的、看不懂的每一格，與之後人在這台電腦上改了什麼
         self._left_pages = False         # 上一次送的時候沒有動給人看的頁：要等人選，再送也一樣
         self._follow_pages = False       # 剛把不見的放回去，頁要再送一次才跟上
         self._to_compare = False         # 要人選的那一處人又改了：要重新跟 Google 上的比一次
@@ -911,6 +911,7 @@ class CatalogCore(ScoreActions):
         else:
             state = self._store.save_read(state, base)
         self._to_compare = self._to_compare or len(state.conflicts) < len(self._state.conflicts)
+        self._seen_unread = with_edit(self._seen_unread, self._state.rows, state.rows)
         self._state, self._base, self._view = state, base, view
         self._turns += 1
         self._look_over(touched=True)
@@ -1059,9 +1060,8 @@ class CatalogCore(ScoreActions):
     def _see_pages(self, report: Optional[TakeInReport]) -> None:
         """從給人看的頁收進了一次，換上沒有收的；這次沒有動頁、不知道的（None）照舊。_lock 拿著時呼叫"""
         if report is not None:
-            self._pages, rows = FromPages.of(report), self._state.rows
-            cells = [(each.spot.cell, each.typed) for each in self._pages.unread]
-            self._unread_since = {cell: self._unread_since.get(cell, rows) for cell in cells}
+            self._pages = FromPages.of(report)
+            self._seen_unread = still_listed(self._seen_unread, self._pages.unread)
             self._left_pages = self._follow_pages = False
 
     def _leaves_pages(self, tables: Mapping[str, List[List[str]]], sheet_ids: Mapping[str, str]) -> bool:
@@ -1080,10 +1080,10 @@ class CatalogCore(ScoreActions):
             return leaves_pages(base, state.rows, remote, Tabs(state.tabs, sheet_ids, _listed(tables)))
 
     def _changed_since_seen(self, cells: Sequence[UnreadCell]) -> Set[Cell]:
-        """看不懂的這幾格裡，列出來之後又在這台電腦上改過的"""
+        """看不懂的這幾格裡，列出來之後人又在這台電腦上改過的"""
         with self._lock:
-            listed, state = self._unread_since, self._state
-        return changed_since(cells, listed, state)
+            seen, locale = self._seen_unread, self._state.locale
+        return changed_since(cells, seen, locale)
 
     def _with_composers_of(self, found: Reconciled) -> CatalogState:
         """兩台各加的作曲家合的時候併成一位，復原與重做記的也跟著換"""

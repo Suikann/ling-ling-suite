@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS,
+    SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS,
     SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
 from core.catalog_elsewhere import Clash
@@ -17,6 +17,7 @@ from core.catalog_errors import CatalogErrorKind
 from core.catalog_status import StatusKind
 from core.locale import Phrase, set_locale
 from core.models import Headcount
+from core.piece_info import InfoField
 from core.score_edits import OnHuaXia
 from services.catalog_core import Choosing
 from services.google_link import Remote
@@ -848,6 +849,34 @@ class TestNotUnderstood(ElsewhereTestCase):
                 self.here.set_headcount(part_id, Headcount(4))
                 self.jobs.advance(30)
                 self.assertEqual((self.unread(), self.shown_on_page("望春風", "人數", SHEET_PARTS_PAGE, "梆笛")), ([], "4"))
+
+    def test_a_total_that_changed_with_the_other_computer_does_not_replace_it(self):
+        """總覽的時長是樂章加起來的：這台改了一個樂章還沒送，讀到看不懂的字之後，又收進那台改的另一個樂章。這台的人沒有再改過，
+        打的字還在"""
+        piece, there = self.piece("四季"), self.started("那台")
+        first, second = [row["id"] for row in self.rows_of(SHEET_MOVEMENTS) if row["piece_id"] == piece][:2]
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=9999)
+        self.here.set_info(piece, first, "", InfoField.DURATION, "3:00")
+        self.jobs.advance(30)
+        self.google.stop_failing()
+        self.type("四季", "時長", "很久很久")
+        there.start()
+        self.jobs.finish()
+        self.here.start()
+        while not self.unread():
+            self.jobs.step()
+        there.set_info(piece, second, "", InfoField.DURATION, "4:00")
+        there.send_now()
+        while not any(row["movement_id"] == second for row in self.rows_of(SHEET_DURATIONS)):
+            self.jobs.step_newest()
+        self.here.start()
+        while not any(row["movement_id"] == second for row in self.kept(self.here).rows[SHEET_DURATIONS].values()):
+            self.jobs.step()
+        self.assertFalse(any(row["movement_id"] == first for row in self.rows_of(SHEET_DURATIONS)), "這台的還沒送")
+        self.jobs.advance(60)
+        self.look()
+        self.assertEqual(self.shown_on_page("四季", "時長"), "很久很久")
+        self.assertIn("很久很久", [each.typed for each in self.here.elsewhere.unread])
 
     def test_typing_it_again_after_seeing_what_the_library_has_is_taken_in(self):
         """列出來時寫著「現在還是 2-3」，在泠靈裡重打的就照重打的；有人直接在頁上改的沒有看過 2-3，兩邊都改過，由人選"""
