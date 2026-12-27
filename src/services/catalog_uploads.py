@@ -18,14 +18,16 @@ from functools import partial
 from typing import Callable, List, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS
+from core.catalog_drive_bin import own_folders
 from core.catalog_drive_names import piece_names
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
-from core.catalog_renames import folder_names, with_names_tried, with_new_folders
+from core.catalog_renames import folder_names, ours, with_names_tried, with_new_folders
 from core.catalog_status import LackingScore, Why
 from core.catalog_unsent_scores import (
     Putting, ScoreUpload, folder_keys, putting, with_attempt, with_folder, with_ids, with_uploaded, without_file, without_folder,
 )
+from core.drive_name_keys import file_key
 from core.locale import phrase
 from services.catalog_folder_service import EditionFolderIds
 from services.catalog_service import CatalogService
@@ -312,13 +314,30 @@ class ScoreUploads:
             if file.md5 not in (upload.md5, *upload.replaces):
                 self._keeper.change(partial(without_file, upload=upload), turn)
                 raise Refused(Why.NO_ANSWER)  # 放回來的那一列原本的檔，別台又換過了：不蓋掉，另外傳一個
+            name, folder_id = self._kept_by_people(upload, file, folder_id)
             if file.md5 != upload.md5 or folder_id not in file.parents:
-                file = service.update_file(file, content, upload.name, folder_id)
+                file = service.update_file(file, content, name, folder_id)
         except CatalogError as error:
             if error.kind is not CatalogErrorKind.NOT_FOUND:
                 raise
             raise _FolderGone() from error
         return file
+
+    def _kept_by_people(self, upload: ScoreUpload, file: DriveFile, folder_id: str) -> Tuple[str, str]:
+        """Drive 上已經有的那個檔該叫什麼、放在哪裡。登記過、拿掉又放回來的，人這段時間取的名稱、搬去的地方照人的；從來沒有登記過的，是上次
+        沒收到回應的，照現在的
+
+        Args:
+            upload: 要傳的
+            file: 那個檔
+            folder_id: 現在該放在哪個資料夾
+        """
+        state = self._keeper.state
+        names = ours(state, file_key(upload.place.part_id)) - {""}
+        if not names:
+            return upload.name, folder_id
+        is_in_ours = bool({folder_id, *own_folders(state)} & set(file.parents))
+        return upload.name if file.name in names else file.name, folder_id if is_in_ours else next(iter(file.parents), folder_id)
 
     def _forget_folder(self, upload: ScoreUpload, folder_id: str) -> None:
         """放不進去的資料夾：不再當成在，下次準備時看它還在不在、拿回來或重建"""

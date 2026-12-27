@@ -27,7 +27,7 @@ from core.catalog_scores import ScorePlace, same_scores, score_place, without_sc
 from core.catalog_state import CatalogState
 from core.catalog_thrown import KEPT_DAYS
 from core.drive_name_keys import Kind, NameKey
-from core.movement_folders import live_folders, without_drive_folder
+from core.movement_folders import COLUMN, live_folders, movement_folders, without_drive_folder
 
 # 版本的資料夾、樂章的子資料夾在 drive_bin 的鍵前面加這個，後面是它的 Drive ID
 FOLDER = "folder/"
@@ -109,6 +109,16 @@ def _registered(rows: Rows) -> Set[str]:
         *(part["drive_file_id"] for part in rows[SHEET_PARTS].values() if part["drive_file_id"]),
         *(FOLDER + edition["drive_folder_id"] for edition in rows[SHEET_EDITIONS].values() if edition["drive_folder_id"]),
         *(FOLDER + folder_id for folder_id in live_folders(rows)),
+    }
+
+
+def own_folders(state: CatalogState) -> Set[str]:
+    """泠靈放譜的資料夾：每個版本的、每個樂章的子資料夾（連同樂章已經不在、還沒丟的），與這台丟過、還記著的；人在裡面另外建的不算"""
+    editions = state.rows[SHEET_EDITIONS].values()
+    return {
+        *(edition["drive_folder_id"] for edition in editions if edition["drive_folder_id"]),
+        *(each.folder_id for edition in editions if edition[COLUMN] for each in movement_folders(edition).values() if each.folder_id),
+        *(key.removeprefix(FOLDER) for key in state.drive_bin if key.startswith(FOLDER)),
     }
 
 
@@ -210,11 +220,13 @@ def without_old(state: CatalogState, now: datetime) -> CatalogState:
     }
     if not old:
         return state
+    parts = state.rows[SHEET_PARTS]
     uploads = {part_id: file_id for part_id, file_id in state.uploads.items() if file_id not in old or _has_content(state.rows, part_id)}
     return replace(
         state, drive_bin={key: at for key, at in state.drive_bin.items() if key not in old}, uploads=uploads,
         renaming={
             key: tried for key, tried in state.renaming.items()
-            if NameKey(key).kind is not Kind.FILE or NameKey(key).row_id in {*state.rows[SHEET_PARTS], *uploads}
+            if NameKey(key).kind is not Kind.FILE or NameKey(key).row_id in uploads
+            or parts.get(NameKey(key).row_id, {}).get("drive_file_id")
         },
     )

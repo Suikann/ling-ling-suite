@@ -315,20 +315,21 @@ def with_unsure_places(before: CatalogState, state: CatalogState) -> CatalogStat
     return replace(state, renaming={**state.renaming, **unsure}) if unsure else state
 
 
-def with_lost_names(before: CatalogState, state: CatalogState, was: Rows) -> CatalogState:
-    """分譜刪掉了：這台取過、還沒寫進試算表的檔名記著，之後放回來的寫的是更早的，才認得出 Drive 上的是泠靈取的
+def with_lost_names(before: CatalogState, state: CatalogState) -> CatalogState:
+    """分譜刪掉、譜拿掉、換成另一個檔了：原本那個檔的檔名記著，之後放回來時才認得出 Drive 上的是泠靈取的，還是人取的
 
     Args:
         before: 之前的內容
         state: 現在的
-        was: 上次同步時的樣子
     """
-    old_parts, parts, there = before.rows[SHEET_PARTS], state.rows[SHEET_PARTS], was[SHEET_PARTS]
+    old_parts, parts = before.rows[SHEET_PARTS], state.rows[SHEET_PARTS]
+    if old_parts is parts:
+        return state
     lost = {
         file_key(part_id): list(dict.fromkeys((*state.renaming.get(file_key(part_id), ()), old["file_name"])))
-        for part_id, old in old_parts.items() if part_id not in parts
-        and old["file_name"] and old["file_name"] != there.get(part_id, {}).get("file_name", "")
-    } if old_parts is not parts else {}
+        for part_id, old in old_parts.items() if (part := parts.get(part_id)) is not old
+        and old["file_name"] and (part is None or part["drive_file_id"] != old["drive_file_id"])
+    }
     return replace(state, renaming={**state.renaming, **lost}) if lost else state
 
 

@@ -464,6 +464,22 @@ class TestWhoseName(RenamesTestCase):
         self.finish()
         self.assertEqual(self.paths()[mine], "樂譜/四季/一號笛.pdf")
 
+    def test_what_was_done_on_drive_stays_when_a_score_is_dropped_and_taken_back(self):
+        """譜拿掉、還沒收好的時候，人在 Drive 上取了名稱、搬進自己的資料夾：放回來之後照人的"""
+        part = self.core.view.piece(self.piece).voices[0].part_id
+        mine = next(file_id for file_id, path in self.paths().items() if "梆笛" in path)
+        self.core.drop_score(part)
+        folder = self.google.drive.file(mine).parents[0]
+        self.google.drive.call(mine, "一號笛.pdf")
+        for made in ("", self.google.drive.add_folder("我放的", folder)):
+            if made:
+                self.google.drive.move(mine, made)
+            self.core.undo()
+            self.finish()
+            self.assertEqual((self.google.drive.file(mine).name, self.google.drive.file(mine).parents), ("一號笛.pdf", (made or folder,)))
+            self.core.redo()
+            self.finish()
+
     def test_a_file_pasted_on_the_sheet_keeps_its_name(self):
         other = self.started("另一台")
         part = self.core.view.piece(self.piece).voices[0].part_id
