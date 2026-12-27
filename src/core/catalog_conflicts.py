@@ -69,10 +69,10 @@ class Conflict:
 
 
 def _is_open(conflict: Conflict, rows: Rows) -> bool:
-    """這台電腦的跟 Google 上的還是不同"""
+    """這台電腦的跟 Google 上的還是不同；整列的看最上面的那一列，它兩邊已經一樣時沒有什麼可以選，跟著它的重新比一次"""
     pairs = [(rows[sheet].get(row_id), conflict.their_row((sheet, row_id))) for sheet, row_id in conflict.places]
     if not conflict.keys:
-        return any((mine is None) != (theirs is None) for mine, theirs in pairs)
+        return any((mine is None) != (theirs is None) for mine, theirs in (pairs if conflict.is_wiped else pairs[:1]))
     return all(mine is not None for mine, _theirs in pairs) and any(
         theirs is None or mine[key] != theirs[key] for mine, theirs in pairs for key in conflict.keys
     )

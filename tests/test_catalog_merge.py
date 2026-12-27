@@ -8,6 +8,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from core.catalog_answers import answered
+from core.catalog_conflicts import Conflict
 from core.catalog_constants import (
     CORE_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
@@ -195,6 +197,20 @@ class TestDeletedAsAWhole(unittest.TestCase):
         both = merged(old, here, there)
         self.assertEqual((set(both.rows[SHEET_EDITIONS]), set(both.rows[SHEET_PARTS])), ({"e2"}, {"t2"}), "沒有版本的分譜不留")
 
+    def test_an_edition_and_a_movement_deleted_with_a_part_changed_under_both_are_one_question(self):
+        """分開問的話，選了一處，另一處要問的理由就不見了"""
+        parts = {"t1": {"edition_id": "e1", "movement_id": "m1"}, "t2": {"edition_id": "e2"}}
+        song = {
+            "pieces": {"p1": {"title": "春天"}}, "editions": {"e1": {"piece_id": "p1"}, "e2": {"piece_id": "p1"}},
+            "movements": {"m1": {"piece_id": "p1", "name": "水鄉綠野"}}, "parts": parts,
+        }
+        old, changed = whole(**song), whole(**{**song, "parts": {**parts, "t1": {**parts["t1"], "notes": "改過的"}}})
+        deleted = whole(**{**song, "editions": {"e2": {"piece_id": "p1"}}, "movements": {}, "parts": {"t2": parts["t2"]}})
+        for here, there in ((deleted, changed), (changed, deleted)):
+            conflict, = merged(old, here, there).conflicts
+            self.assertEqual(conflict.row_ids, ("e1",))
+            self.assertEqual(set(conflict.places), {(SHEET_EDITIONS, "e1"), (SHEET_MOVEMENTS, "m1"), (SHEET_PARTS, "t1")})
+
     def test_a_part_moved_out_of_the_deleted_movement_is_no_reason_to_keep_it(self):
         """一邊把樂章改回整首，另一邊改了裡面的分譜：不必問，兩邊改的都在"""
         parts = {"t1": {"edition_id": "e1", "movement_id": "m1"}}
@@ -205,6 +221,22 @@ class TestDeletedAsAWhole(unittest.TestCase):
             both = merged(old, here, there)
             part = both.rows[SHEET_PARTS]["t1"]
             self.assertEqual((both.conflicts, both.rows[SHEET_MOVEMENTS], part["movement_id"], part["notes"]), ((), {}, "", "改過的"))
+
+    def test_what_is_taken_from_there_comes_with_what_it_belongs_to(self):
+        """收下的那一列，它屬於的那一列在這之後被這台刪掉了：一起放回來。樂章兩邊都沒有了的，分譜照樣在"""
+        song = {
+            "pieces": {"p1": {"title": "春天"}}, "editions": {"e1": {"piece_id": "p1"}}, "movements": {"m1": {"piece_id": "p1"}},
+            "parts": {"t1": {"edition_id": "e1", "movement_id": "m1"}},
+        }
+        there = whole(**song)
+        part, edition = Conflict(SHEET_PARTS, ("t1",)).seen_in(there), Conflict(SHEET_EDITIONS, ("e1",), along=((SHEET_PARTS, "t1"),)).seen_in(there)
+        for name, conflict, base, expected in (
+            ("整首都刪了", part, there, self.ids(there)), ("樂章刪了", edition, there, self.ids(there)),
+            ("樂章兩邊都沒有了", edition, whole(**{**song, "movements": {}}), self.ids(there) - {(SHEET_MOVEMENTS, "m1")}),
+        ):
+            with self.subTest(name):
+                here = whole() if conflict is part else whole(pieces=song["pieces"])
+                self.assertEqual(self.ids(answered(conflict, True, here, base).rows), expected)
 
     def test_what_has_nothing_to_do_with_it_is_deleted(self):
         old = whole(**self.SONG)

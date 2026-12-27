@@ -2,6 +2,7 @@
 """
 別處改的：試算表上改的、別台電腦改的收進來，改到同一格與判斷不了的讓人選（#212、ADR 0007、ADR 0009）
 """
+import itertools
 import os
 import sys
 import unittest
@@ -386,6 +387,21 @@ class TestTwoComputers(ElsewhereTestCase):
         self.assertEqual(self.here_row(SHEET_PIECES, self.id, self.there)["notes"], "這台打的")
         self.assert_same_as_google(self.here)
 
+    def edition_deleted_here_and_made_a_movement_there(self) -> tuple:
+        """這台刪了一個版本，那台把整首改成一個樂章，等這台選；（版本，那個樂章，版本裡的分譜）"""
+        edition_id, = (row["id"] for row in self.rows_of(SHEET_EDITIONS) if row["piece_id"] == self.id)
+        part_ids = {row["id"] for row in self.rows_of(SHEET_PARTS) if row["edition_id"] == edition_id}
+        self.here._change(lambda edits: edits.add(SHEET_EDITIONS, {"piece_id": self.id, "edition_label": "手抄譜"}))
+        self.jobs.advance(30)
+        self.look(self.there)
+        self.there.set_info(self.id, "", edition_id, InfoField.MOVEMENT, "水鄉綠野")
+        self.there.send_now()
+        self.here.remove_edition(edition_id)
+        self.jobs.advance(30)
+        self.look()
+        movement, = self.here.view.piece(self.id).places
+        return edition_id, movement.id, part_ids
+
     def check_everywhere(self, movement_id: str, part_ids: set, has_movement: bool) -> None:
         """都送完、都看過之後，兩台與 Google 都一樣：分譜都在，在那個樂章裡或算整首的"""
         for _again in range(2):
@@ -397,6 +413,74 @@ class TestTwoComputers(ElsewhereTestCase):
             self.assertEqual(movement_id in rows[SHEET_MOVEMENTS], has_movement)
             self.assertLessEqual(part_ids, rows[SHEET_PARTS].keys(), "分譜不見了")
             self.assertEqual({rows[SHEET_PARTS][each]["movement_id"] for each in part_ids}, {movement_id if has_movement else ""})
+            self.assertEqual((core.status.kind, core.elsewhere.to_choose), (StatusKind.COMPLETE, ()))
+            self.assert_same_as_google(core)
+
+    def test_an_edition_taken_from_there_comes_with_the_movement_deleted_here(self):
+        """還沒選版本，這台又把那台改成的樂章刪掉、改回整首，再選用那台的版本：聲部還在那個樂章裡，不會默默移出來。選之前又比對過
+        沒有都一樣，只問一處，寫著會拿回什麼"""
+        for wait, removes in itertools.product((0, 60), (True, False)):
+            with self.subTest(wait=wait, removes=removes):
+                self.doCleanups()
+                self.setUp()
+                _edition_id, movement_id, part_ids = self.edition_deleted_here_and_made_a_movement_there()
+                if removes:
+                    self.here.remove_movement(movement_id)
+                else:
+                    self.here.set_info(self.id, movement_id, "", InfoField.MOVEMENT, "")
+                self.jobs.advance(wait)
+                item, = self.here.elsewhere.to_choose
+                self.assertEqual([said(note) for note in item.options[1].notes], ["拿回這台電腦，連同 1 個樂章、2 個聲部、3 份譜"])
+                self.here.choose(item, 1)
+                self.assertEqual(self.asked(), [])
+                self.check_everywhere(movement_id, part_ids, has_movement=True)
+                self.here.undo()
+                self.assertNotIn(movement_id, self.kept(self.here).rows[SHEET_MOVEMENTS], "一步復原")
+
+    def test_an_edition_and_its_movement_both_deleted_here_go_together(self):
+        """版本與樂章都是這台刪的，選了照樣刪掉：兩個都從 Google 上刪掉，不會又問一次"""
+        edition_id, movement_id, part_ids = self.edition_deleted_here_and_made_a_movement_there()
+        self.here.remove_movement(movement_id)
+        self.jobs.advance(60)
+        item, = self.here.elsewhere.to_choose
+        self.assertEqual([said(note) for note in item.options[0].notes], ["Google 上的也拿掉，連同 1 個樂章、2 個聲部、3 份譜"])
+        self.here.choose(item, 0)
+        for _again in range(2):
+            self.jobs.advance(60)
+            self.look()
+            self.look(self.there)
+        for core in (self.here, self.there):
+            rows = self.kept(core).rows
+            gone = {SHEET_EDITIONS: {edition_id}, SHEET_MOVEMENTS: {movement_id}, SHEET_PARTS: part_ids}
+            self.assertEqual({sheet: ids & rows[sheet].keys() for sheet, ids in gone.items()}, dict.fromkeys(gone, set()))
+            self.assertEqual((core.status.kind, core.elsewhere.to_choose), (StatusKind.COMPLETE, ()))
+            self.assert_same_as_google(core)
+
+    def test_what_was_asked_about_and_then_deleted_here_too_is_no_longer_asked(self):
+        """那台刪了版本與樂章、這台改過裡面的聲部，還沒選，這台自己也刪掉那個版本：兩邊都沒有了，不再問，頁也開得起來"""
+        edition_id = self.here.view.piece(self.id).edition_id
+        self.here._change(lambda edits: edits.add(SHEET_EDITIONS, {"piece_id": self.id, "edition_label": "手抄譜"}))
+        self.here.set_info(self.id, "", edition_id, InfoField.MOVEMENT, "水鄉綠野")
+        self.jobs.advance(30)
+        self.look(self.there)
+        movement_id = self.there.view.piece(self.id).places[0].id
+        part_id = next(row["id"] for row in self.rows_of(SHEET_PARTS) if row["movement_id"] == movement_id and row["instrument_name"])
+        self.there.remove_edition(edition_id)
+        self.there.remove_movement(movement_id)
+        self.there.send_now()
+        self.here.set_headcount(part_id, Headcount(3))
+        self.jobs.advance(30)
+        self.look()
+        self.assertEqual(len(self.here.elsewhere.to_choose), 1)
+        self.here.remove_edition(edition_id)
+        self.assertEqual(self.asked(), [])
+        for _again in range(2):
+            self.jobs.advance(60)
+            self.look(self.there)
+            self.look()
+        for core in (self.here, self.there):
+            rows = self.kept(core).rows
+            self.assertEqual((edition_id in rows[SHEET_EDITIONS], movement_id in rows[SHEET_MOVEMENTS], part_id in rows[SHEET_PARTS]), (False,) * 3)
             self.assertEqual((core.status.kind, core.elsewhere.to_choose), (StatusKind.COMPLETE, ()))
             self.assert_same_as_google(core)
 

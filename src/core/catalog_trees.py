@@ -81,6 +81,8 @@ def kept_trees(
 ) -> List[Tuple[Place, ...]]:
     """deleted 那一邊刪掉的列裡，因為 kept 那一邊改過或加了東西而要一起留著的，一處一組；最上面的那一列在前
 
+    一份分譜屬於的版本與樂章都刪掉了時算同一處：分開問的話，選了一處，另一處還要不要問就跟著變。
+
     kept 那一邊加在它們底下的新列也在裡面：上面的還沒選好，放不進去。兩邊都還在、因為它才要留的那一列也是：先送出去的話，下一次就
     看不出為什麼要留了。deleted 那一邊已經把它移出刪掉的那一列（樂章改回整首）的不算：它不需要那個樂章，兩邊改的照平常一格一格合。
 
@@ -137,9 +139,16 @@ def kept_trees(
         size = len(found)
         found |= {place for place, row in candidates.items() if follows(place, row)}
 
+    joined: Dict[Place, Place] = {}  # 併到別處的那一處 → 併到哪一處；都以最上面的那一列說
+
     def top(place: Place) -> Place:
         """這一處最上面的那一列"""
-        return next((top(each) for each in owners_of(place[0], candidates[place]) if each in found), place)
+        above = joined.get(place) or next((each for each in owners_of(place[0], candidates[place]) if each in found), None)
+        return place if above is None else top(above)
+    for place, row in candidates.items():
+        tops = list(dict.fromkeys(top(each) for each in owners_of(place[0], row) if each in found)) if place in found else []
+        for other in tops[1:]:
+            joined[other] = tops[0]
     trees: Dict[Place, List[Place]] = {}
     for place in candidates:
         if place in found:

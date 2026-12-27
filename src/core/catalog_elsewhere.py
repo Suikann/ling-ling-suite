@@ -19,7 +19,8 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
-from core.catalog_conflicts import Conflict, typed_keys, undecided
+from core.catalog_answers import answered
+from core.catalog_conflicts import Conflict, Place, typed_keys, undecided
 from core.catalog_constants import (
     CHANGED_ON_SHEET, CORE_SHEETS, NUMBERED_SHEETS, REGISTER, SHEET_CLUB_SETTINGS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW,
     SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES, STAMPS,
@@ -304,7 +305,7 @@ def _between(conflict: Conflict, rows: Rows, base: Rows, words: CatalogWords, de
             sides = [phrase("elsewhere.my_score"), phrase("elsewhere.their_score")]
     else:
         sides = [_what_is_left(conflict, side, other, base) for side, other in ((rows, conflict.theirs), (conflict.theirs, rows))]
-        notes = _what_follows(conflict, rows)
+        notes = _what_follows(conflict, rows, base)
         what = phrase("elsewhere.whole_piece") if sheet == SHEET_PIECES else words.which(sheet, row)
     (here_at, _), (there_at, changed_by) = (_latest(conflict, side) for side in (rows, conflict.theirs))
     title, who = words.title_of(sheet, row), _who(conflict, changed_by, device)
@@ -381,16 +382,27 @@ def _what_is_left(conflict: Conflict, side: Rows, other: Rows, base: Rows) -> Wo
     return phrase("elsewhere.kept_with" if len(items) <= NAMED else "elsewhere.kept_with_more", changes=listed)
 
 
-def _what_follows(conflict: Conflict, rows: Rows) -> Tuple[Tuple[Phrase, ...], Tuple[Phrase, ...]]:
-    """一邊刪掉了、另一邊改過時，選了這台電腦的、別處的各會怎樣"""
-    is_here = conflict.row_ids[0] in rows[conflict.sheet]
-    kept = rows if is_here else conflict.theirs
-    items = _counted(
-        [(sheet, row) for sheet, row_id in conflict.places if (row := kept.get(sheet, {}).get(row_id)) is not None], skips_first=True,
+def _what_follows(conflict: Conflict, rows: Rows, base: Rows) -> Tuple[Tuple[Phrase, ...], Tuple[Phrase, ...]]:
+    """一邊刪掉了、另一邊改過時，選了這台電腦的、別處的各會怎樣；照選了之後真的多了、少了哪幾列寫"""
+    first = conflict.sheet, conflict.row_ids[0]
+    after = answered(conflict, True, rows, base).rows
+    if first[1] in rows[first[0]]:
+        return (phrase("elsewhere.whole.stays"),), (_with(_only_in(rows, after, first), "elsewhere.whole.goes"),)
+    there = {sheet: {**found} for sheet, found in rows.items()}
+    for sheet, row_id in conflict.places:
+        if (row := conflict.their_row((sheet, row_id))) is not None:
+            there[sheet].setdefault(row_id, row)
+    return (
+        (_with(_only_in(there, rows, first), "elsewhere.whole.goes_there"),),
+        (_with(_only_in(after, rows, first), "elsewhere.whole.comes"),),
     )
-    if is_here:
-        return (phrase("elsewhere.whole.stays"),), (_with(items, "elsewhere.whole.goes"),)
-    return (_with(items, "elsewhere.whole.goes_there"),), (_with(items, "elsewhere.whole.comes"),)
+
+
+def _only_in(rows: Rows, others: Rows, first: Place) -> Tuple[Phrase, ...]:
+    """只有 rows 有的列裡有幾個什麼；first 是在說的那一列，只算跟著它的"""
+    found = [(sheet, row_id) for sheet in rows for row_id in rows[sheet].keys() - others[sheet].keys()]
+    found.sort(key=lambda each: each != first)
+    return _counted([(sheet, rows[sheet][row_id]) for sheet, row_id in found], skips_first=found[:1] == [first])
 
 
 def _counted(rows: Sequence[Tuple[str, Row]], skips_first: bool = False) -> Tuple[Phrase, ...]:

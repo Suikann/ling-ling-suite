@@ -5,7 +5,7 @@
 兩邊改到同一格的（core/catalog_conflicts.py）選之前哪一邊都沒有寫掉另一邊。選好之後：
 
     - 留著這台電腦的：上次同步時的樣子換成 Google 上的，兩份的差就是要送出去的
-    - 改用 Google 上的：這台電腦的也換成 Google 上的
+    - 改用 Google 上的：這台電腦的也換成 Google 上的，連同它們屬於的、這台電腦後來刪掉的
 
 選過又復原的（is_asked_again），上次同步時的樣子已經是對的，不必再換。
 
@@ -45,8 +45,12 @@ def answered(conflict: Conflict, use_theirs: bool, rows: Rows, base: Rows) -> Ch
     if order is not None and conflict.keys == (order.key,):
         return Chosen(_in_their_order(conflict, order.key, rows), new_base)
     new_rows = _with_theirs(conflict, rows)
+    if conflict.keys:
+        return Chosen(new_rows, new_base)
     gone = {place for place in conflict.places if conflict.their_row(place) is None}
-    return Chosen(_without_orphans(new_rows, gone) if gone and not conflict.keys else new_rows, new_base)
+    if gone:
+        new_rows = _without_orphans(new_rows, gone)
+    return Chosen(_with_owners(new_rows, base, [place for place in conflict.places if place not in gone]), new_base)
 
 
 def _with_theirs(conflict: Conflict, rows: Rows) -> Rows:
@@ -61,6 +65,25 @@ def _with_theirs(conflict: Conflict, rows: Rows) -> Rows:
         elif not conflict.keys:
             found[row_id] = theirs
     return {**rows, **result}
+
+
+def _with_owners(rows: Rows, base: Rows, places: Sequence[Place]) -> Rows:
+    """放回來的列，它屬於的那一列在這之後被這台電腦刪掉了，也一起放回來：留著版本，裡面的聲部還在原本的樂章裡
+
+    Args:
+        rows: 放回來之後的內容
+        base: 上次同步時的樣子；刪掉的那一列從這裡拿
+        places: 放回來的列
+    """
+    result, waiting = dict(rows), list(places)
+    while waiting:
+        sheet, row_id = waiting.pop()
+        row = result[sheet].get(row_id)  # 選了拿掉它屬於的那一列的，也一起拿掉了
+        for name, owner_id in owners_of(sheet, row) if row is not None else ():
+            if owner_id not in result[name] and owner_id in base[name]:
+                result[name] = {**result[name], owner_id: base[name][owner_id]}
+                waiting.append((name, owner_id))
+    return result
 
 
 def _in_their_order(conflict: Conflict, key: str, rows: Rows) -> Rows:
