@@ -215,6 +215,14 @@ class TestScoreTakenOff(unittest.TestCase):
         back = with_merged(off, self.state(md5="m1").rows, self.state(md5="m1").rows, lambda _md5: False)
         self.assertEqual([upload.file_id for upload in wanted_uploads(back, None)], ["f1"])
 
+    def test_a_score_replaced_before_it_went_up_is_sent_when_the_other_computer_puts_it_back(self):
+        """這台放了 m1、還沒傳就換成 m2 傳上去；別台把 m1 那時的一列放回來：只有這台有 m1，由這台傳"""
+        now, there = self.state(drive_file_id="f1", md5="m2"), self.state(md5="m1", changed_by="甲").rows
+        for device, is_here, expected in (("甲", True, [""]), ("乙", True, []), ("甲", False, [])):
+            with self.subTest(device=device, is_here=is_here):
+                back = with_merged(now, there, there, lambda _md5, is_here=is_here: is_here, device)
+                self.assertEqual([upload.file_id for upload in wanted_uploads(back, there)], expected)
+
 
 class TestTwoComputersAtRandom(unittest.TestCase):
     """兩台電腦各自亂改、輪流送、回應有時候沒收到：不該有的事一件都沒有"""

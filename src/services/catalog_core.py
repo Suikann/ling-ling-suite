@@ -1034,7 +1034,7 @@ class CatalogCore(ScoreActions):
             if found.is_held:
                 return _Delivery(found, Outgoing(), remote, tabs)
             # 合好之後登記的檔可能換成別台傳的那一個了：這台電腦的內容還沒放進去的，先不說它就在裡面
-            held = held_parts(with_merged(self._state, found.both.rows, found.both.base, self._has_score))
+            held = held_parts(with_merged(self._state, found.both.rows, found.both.base, self._has_score, self._device))
             out = outgoing(found.both, remote, held)
             state = replace(self._with_composers_of(found), rows=found.rows, sent=out.sent)
             changed = self._keep_read(with_overwritten(state, remote, written(remote, out)), found.base)
@@ -1096,7 +1096,8 @@ class CatalogCore(ScoreActions):
         if found.is_held:
             return self._keep_read(replace(self._state, conflicts=found.both.conflicts), self._base_rows)
         tabs = {**state.tabs, **{sheet: tab for sheet, tab in tabs.items() if tab and sheet in CORE_SHEETS}}
-        state = replace(with_merged(state, both.rows, both.base, self._has_score), sent={}, conflicts=both.conflicts, tabs=tabs)
+        state = with_merged(state, both.rows, both.base, self._has_score, self._device)
+        state = replace(state, sent={}, conflicts=both.conflicts, tabs=tabs)
         return self._keep_read(with_others_change(self._state, state, self._base_rows), both.base)
 
     # --- 傳到 Drive 的 ---

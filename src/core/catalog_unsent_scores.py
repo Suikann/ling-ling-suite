@@ -19,7 +19,7 @@ from enum import Enum, auto
 from typing import AbstractSet, Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_conflicts import undecided_rows
-from core.catalog_constants import REGISTER, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
+from core.catalog_constants import REGISTER, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, STAMPS
 from core.catalog_drive_names import drive_names
 from core.catalog_models import DriveFile
 from core.catalog_renames import ours
@@ -147,17 +147,20 @@ def with_changes(
     return replace(state, rows=rows, uploads=still_wanted(uploads, rows, base, known), known_on_drive=known)
 
 
-def with_merged(state: CatalogState, rows: Rows, base: Rows, is_here: Callable[[str], bool]) -> CatalogState:
+def with_merged(
+    state: CatalogState, rows: Rows, base: Rows, is_here: Callable[[str], bool], device: str = "",
+) -> CatalogState:
     """跟 Google 上的合成 rows 之後的樣子，連同還要傳哪幾份
 
     登記的檔換成別台另外傳的那一個時，這台電腦放進舊的那個檔的內容不在那裡面，要再傳一次；登記不見了的，接回原本那個檔。內容
-    換成別台的、那一台還沒傳上來的，這台電腦沒有，不傳。
+    換成別台的、那一台還沒傳上來的，這台電腦沒有，不傳。這台電腦放的、還沒傳就換掉了，別台又把那時的一列放回來的，由這台傳。
 
     Args:
         state: 合之前的
         rows: 合好的內容
         base: 下次的 base
         is_here: 同 with_changes
+        device: 這台電腦的代號（改動的「在哪裡改的」）
     """
     uploads, known = _remembered(state, rows), dict(state.known_on_drive)
     for part_id, part in rows[SHEET_PARTS].items():
@@ -171,6 +174,9 @@ def with_merged(state: CatalogState, rows: Rows, base: Rows, is_here: Callable[[
             thrown = _thrown_file(state, part_id, part["md5"]) if part["md5"] and not part["drive_file_id"] else ""
             if thrown and part_id not in uploads and all(row["drive_file_id"] != thrown for row in rows[SHEET_PARTS].values()):
                 uploads[part_id] = thrown  # 別台放回來的那一份，這台知道原本是哪個檔：看一下，登記回去
+            is_ours = bool(part["md5"]) and device != "" and part[STAMPS[1]] == device
+            if is_ours and part_id not in uploads and not part["drive_file_id"] and is_here(part["md5"]):
+                uploads[part_id] = ""
             continue
         if not part["md5"] or old["drive_file_id"] in ("", part["drive_file_id"]):
             continue
