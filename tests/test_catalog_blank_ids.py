@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS,
+    SHEET_COMPOSERS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS,
     SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
@@ -142,6 +142,21 @@ class TestCopiedRows(BlankIdTestCase):
             {"id": "t1", "edition_id": "e1", "instrument_name": "二胡 I", "drive_file_id": "d1", "file_name": "二胡 I.pdf"},
             {"id": "n1", "edition_id": "e1", "instrument_name": "二胡 II"},
         ])
+
+    def test_a_copied_performance_or_concert_is_not_on_huaxia(self):
+        """華夏上的譜與資料夾是原本那一筆的，複製出來的還沒發過"""
+        for sheet, shared in (
+            (SHEET_CONCERTS, {"huaxia_folder_id": "h1", "huaxia_event_ids": "e7"}),
+            (SHEET_PERFORMANCES, {"huaxia_piece_id": "h2", "huaxia_parts": "{}", "published": "2026-12-20"}),
+        ):
+            with self.subTest(sheet=sheet):
+                about = {"concert_id": "x1", "piece_id": "p1"} if sheet == SHEET_PERFORMANCES else {"name": "夏季公演"}
+                add_row(self.google, sheet, id="x1", **about, **shared)
+                add_row(self.google, sheet, id="x1", **about, **shared)
+                self.catalog.open_with(lambda: None).error
+                original, copy = self.records(sheet)
+                self.assertEqual({key: original.get(key) for key in shared}, shared)
+                self.assertEqual({key: copy.get(key, "") for key in shared}, dict.fromkeys(shared, ""))
 
     def test_a_duration_copied_for_another_edition_belongs_to_the_piece_of_that_edition(self):
         add_row(self.google, SHEET_PIECES, id="p2", title="將軍令")
