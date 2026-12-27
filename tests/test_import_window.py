@@ -241,6 +241,13 @@ class TestNamesakes(ImportCase):
         self.accept(window)
         self.assertEqual([row[0] for row in self.rows_of(window, "曲目")], ["漁舟唱晚", "漁舟唱晚新編"])
 
+    def test_someone_elses_piece_of_the_same_title_is_mentioned_by_composer(self):
+        """譜庫先建了別人的同名曲目：曲名一樣，不說「曲名不同」，說是哪一位的"""
+        self.open_core().create_piece("陽關三疊", "王震亞")
+        window = self.opened(self.folder("陽關三疊", "陽關三疊-琵琶.pdf"))
+        self.fill(window, "作曲", "黎英海")
+        self.assertIn("譜庫有王震亞的「陽關三疊」，會是同名的另一首", self.words_on(window))
+
     def test_the_option_changes_while_it_is_being_pressed(self):
         """按下去之後譜庫的版本變了，同一個地方已經是別的選項：放開不算"""
         piece_id = self.stock("望春風", "鄧雨賢", "梆笛")

@@ -241,6 +241,15 @@ class TestReadingWithTheRest(ArchiveCase):
                 ("四季 Ⅰ 春", [("總譜", "四季-總譜.pdf"), ("梆笛", "四季-梆笛.pdf")]), ("四季 Ⅱ 夏", [("梆笛", "四季-梆笛.pdf")]),
             ])
 
+    def test_folders_of_the_same_name_from_two_places_are_two_pieces(self):
+        """從兩個地方各放一個「四季」（一個是壓縮檔）：不合成一首"""
+        folder = self.folder("甲/四季", "春/梆笛.pdf", "夏/梆笛.pdf")
+        packed = self.archive("四季.zip", "春/二胡.pdf", "夏/二胡.pdf")
+        batches = self.open().read_batches([folder, packed]).batches
+        self.assertEqual([(batch.drafts[0].title, [[file.voice for file in draft.files] for draft in batch.drafts]) for batch in batches], [
+            ("四季", [["梆笛"], ["梆笛"]]), ("四季", [["二胡"], ["二胡"]]),
+        ])
+
     def test_the_unusable_one_is_named_and_the_rest_is_read(self):
         bad = os.path.join(self.folder("望春風", "望春風-梆笛.pdf"), "秋.zip")
         with open(bad, "wb") as f:

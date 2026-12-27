@@ -303,21 +303,35 @@ def _is_still(picked: Namesake, wanted: Wanted, choice: Choice) -> bool:
     return composer == text_key(choice.composer) or not picked.composers or composer in picked.composers
 
 
-def alike_titles(find: Find, title: str) -> List[str]:
-    """譜庫裡曲名差一點的：標點、空白、書名號不同，或一個包含另一個；只拿來提示，曲名一樣的不算
+@dataclass(frozen=True)
+class Alike:
+    """譜庫裡容易弄混、但不是同一首的
+
+    Attributes:
+        piece: 哪一首
+        is_same_title: 曲名一樣，是別人的；不是時是曲名差一點
+    """
+    piece: Namesake
+    is_same_title: bool
+
+
+def alike_pieces(find: Find, wanted: Wanted) -> List[Alike]:
+    """譜庫裡容易弄混的，只拿來提示：曲名一樣的在前；再來是標點、空白、書名號不同，或一個包含另一個的
 
     Args:
         find: 從哪裡取列
-        title: 要放進來的曲名
+        wanted: 要放進來的是哪一首，跟譜庫裡的都不算同一首（question 沒有要問的）
     """
-    key, found = loose_key(title), []
+    key = loose_key(wanted.title)
     if len(key) < _SHORTEST_ALIKE:
         return []
-    for row in find(SHEET_PIECES, "", ()):
-        other = loose_key(row["title"])
-        if len(other) >= _SHORTEST_ALIKE and (key in other or other in key):
-            found.append(row["title"].strip())
-    return list(dict.fromkeys(found))
+    alike = {
+        row["id"]: as_model(row, Piece) for row in find(SHEET_PIECES, "", ())
+        if len(other := loose_key(row["title"])) >= _SHORTEST_ALIKE and (key in other or other in key) and row["id"] != wanted.itself
+    }
+    keys = title_keys(wanted.title, wanted.form)
+    found = [Alike(each, bool(keys & title_keys(each.piece.title, each.piece.form))) for each in _whole(find, list(alike.values()))]
+    return sorted(found, key=lambda each: not each.is_same_title)
 
 
 def _possible(found: Sequence[Namesake], composer: str) -> List[Namesake]:

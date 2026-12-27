@@ -14,9 +14,10 @@
     found.skipped, found.refused                        # 略過幾個不是 PDF 的；用不了的壓縮檔
 """
 import os
+from collections import Counter
 from dataclasses import dataclass, replace
 from itertools import count
-from typing import Callable, List, Sequence, Tuple
+from typing import Callable, Dict, List, Sequence, Tuple
 
 from core.constants import ARCHIVE_EXTENSION, PDF_EXTENSION
 from core.import_draft import ImportBatch, ImportDraft, ScoreFile
@@ -117,8 +118,13 @@ class ImportReader:
 
     def _found(self, paths: Sequence[str], unpacked: List[str], watch: Watch) -> FoundScores:
         """find 的內裡；unpacked 記下解開了哪些"""
-        found, skipped, refused = {}, 0, []
-        for path in paths:
+        found: Dict[str, Tuple[int, FoundFile]] = {}  # 是不是同一份的鍵 → （在第幾堆，哪一份）
+        skipped, refused, same_names = 0, [], Counter()
+        for path in dict.fromkeys(paths):
+            is_whole = self._files.directory_exists(path) or name_key(path).endswith(ARCHIVE_EXTENSION)
+            name = name_key(_name(path) if self._files.directory_exists(path) else os.path.splitext(_name(path))[0])
+            pile = same_names[name] if is_whole else 0  # 從兩個地方各放一個「四季」不是同一首，分在兩堆
+            same_names[name] += is_whole
             if self._files.directory_exists(path):
                 top = os.path.abspath(path)
                 inside = [
@@ -133,7 +139,7 @@ class ImportReader:
                 if is_by_system((*folders[1:], name)):
                     continue
                 if name_key(name).endswith(PDF_EXTENSION):
-                    found.setdefault(exact_path_key(each), FoundFile(each, folders, each))
+                    found.setdefault(exact_path_key(each), (pile, FoundFile(each, folders, each)))
                 elif name_key(name).endswith(ARCHIVE_EXTENSION):
                     try:
                         opened = self._archives.unpack(each, unpacked, watch)
@@ -142,13 +148,15 @@ class ImportReader:
                         continue
                     skipped += opened.skipped
                     found.update({
-                        exact_path_key(file.origin): replace(file, folders=(*folders, *file.folders)) for file in opened.files
+                        exact_path_key(file.origin): (pile, replace(file, folders=(*folders, *file.folders))) for file in opened.files
                     })
                 else:
                     skipped += 1
-        ordered = sorted(found.values(), key=lambda file: name_key(os.path.splitext(os.path.basename(file.path))[0]))
-        is_loose = not any(file.folders for file in ordered)
-        return FoundScores(tuple(folder_batches(ordered, _above(paths))), skipped, tuple(refused), is_loose)
+        piles: Dict[int, List[FoundFile]] = {}
+        for pile, file in sorted(found.values(), key=lambda each: name_key(os.path.splitext(os.path.basename(each[1].path))[0])):
+            piles.setdefault(pile, []).append(file)
+        batches = tuple(batch for pile in sorted(piles) for batch in folder_batches(piles[pile], _above(paths)))
+        return FoundScores(batches, skipped, tuple(refused), not any(file.folders for _pile, file in found.values()))
 
 
 def probed(path: str) -> ScoreFile:

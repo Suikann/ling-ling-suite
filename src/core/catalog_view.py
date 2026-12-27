@@ -26,7 +26,7 @@ from core.catalog_display import composer_name
 from core.catalog_durations import PieceDurations
 from core.catalog_import import is_taken
 from core.catalog_models import Composer, Duration, Edition, Movement, Part, Piece, sort_order_key
-from core.catalog_namesakes import Choice, Question, Wanted, alike_titles, in_rows, question
+from core.catalog_namesakes import Alike, Choice, Question, Wanted, alike_pieces, in_rows, question
 from core.catalog_register import active_edition
 from core.catalog_rows import Row, Rows, as_model
 from core.catalog_state import CatalogState
@@ -348,9 +348,9 @@ class CatalogView:
         """先建曲目時，譜庫已經有同名、分不出來的（core/catalog_import.py）"""
         return is_taken(in_rows(self._rows), wanted)
 
-    def alike_titles(self, title: str) -> List[str]:
-        """譜庫裡曲名差一點的，只拿來提示"""
-        return alike_titles(in_rows(self._rows), title)
+    def alike_pieces(self, wanted: Wanted) -> List[Alike]:
+        """譜庫裡容易弄混、但不是同一首的，只拿來提示"""
+        return alike_pieces(in_rows(self._rows), wanted)
 
     @cached_property
     def _sections(self) -> SharedSections:

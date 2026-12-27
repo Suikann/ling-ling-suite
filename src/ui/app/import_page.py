@@ -398,11 +398,12 @@ class ImportPage(QWidget):
         if draft.is_blank:
             asked = Question(Asks.NOTHING)
         told: Words = ""
-        alike = view.alike_titles(draft.title) if asked.asks is Asks.NOTHING and not asked.pieces and not self._importing else ()
+        alike = view.alike_pieces(draft.wanted) if asked.asks is Asks.NOTHING and not asked.pieces and not self._importing else ()
         if asked.asks is Asks.NOTHING and asked.pieces:
             told = phrase("import.fills", piece=namesake_words(asked.pieces[0]))
         elif alike:
-            told = phrase("import.alike", title=alike[0])
+            told = phrase("import.alike.same", piece=namesake_words(alike[0].piece)) if alike[0].is_same_title else phrase(
+                "import.alike", title=alike[0].piece.piece.title.strip())
 
         def changes(one: Namesake, edition_id: str) -> Changes:
             """換成修正過的會換掉什麼"""
@@ -432,7 +433,8 @@ class ImportPage(QWidget):
         is_taken = draft.is_blank and view.is_taken(draft.wanted)
         return beside(
             phrase("import.same_piece", title=draft.title.strip()) if is_taken else lacking_words(self._asked, draft.title.strip()),
-            phrase("import.same_movement") if self._batch.repeats_a_movement else "",
+            phrase("import.same_movement") if self._batch.repeats_a_movement else phrase(
+                "import.same_number", number=self._batch.repeated_number) if self._batch.repeated_number else "",
             _empty_words([each for each in together if not each.has_scores]) if len(together) > 1 else "",
             phrase("import.broken", count=draft.broken) if draft.broken else "",
             phrase("import.unsure_count", count=draft.unsure) if draft.unsure else "",

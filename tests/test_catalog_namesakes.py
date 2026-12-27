@@ -70,7 +70,8 @@ class TestWhatIsAsked(NamesakeCase):
         batch = self.batch("漁舟唱晚新編", "漁舟唱晚新編-高胡.pdf")
         asked = self.asked(batch)
         self.assertEqual((asked.asks, asked.pieces, asked.answer), (Asks.NOTHING, (), None))
-        self.assertEqual(self.core.view.alike_titles("漁舟唱晚新編"), ["漁舟唱晚"], "差一點的只提示")
+        alike, = self.core.view.alike_pieces(Wanted("漁舟唱晚新編"))
+        self.assertEqual((alike.piece.piece.title, alike.is_same_title), ("漁舟唱晚", False), "差一點的只提示")
         self.put(batch)
         self.assertEqual([entry.title for entry in self.core.view.pieces], ["漁舟唱晚", "漁舟唱晚新編"])
 
@@ -434,6 +435,14 @@ class TestSuites(NamesakeCase):
         self.assertEqual((apart.is_suite, [draft.title for draft in apart.drafts]), (False, ["望春風", "月兒高"]))
         suite = self.batch("下載", "1 杜鵑花開/春天-梆笛.pdf", "1 杜鵑花開/春天-二胡.pdf", "2 採茶/春天-梆笛.pdf", "2 採茶/春天-二胡.pdf")
         self.assertEqual((suite.is_suite, [draft.full_title for draft in suite.drafts]), (True, ["春天 Ⅰ 杜鵑花開", "春天 Ⅱ 採茶"]))
+
+    def test_two_movements_with_the_same_number_are_only_mentioned(self):
+        """編號一樣、名稱不同的照樣放得進去"""
+        batch = self.batch("四季", "春/梆笛.pdf", "夏/梆笛.pdf")
+        batch.drafts[1].movement = "Ⅰ 夏之夜"
+        self.assertEqual((batch.ready, batch.repeats_a_movement, batch.repeated_number), (True, False, "Ⅰ"))
+        placed = self.put(batch)
+        self.assertEqual(len(set(placed.movement_ids)), 2)
 
     def test_two_drafts_for_one_movement_are_not_ready(self):
         batch = self.batch("四季", *self.SEASONS)

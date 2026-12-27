@@ -122,6 +122,13 @@ def folder_title(name: str) -> str:
     return title if any(char.isalnum() for char in title) else ""
 
 
+def title_in_name(name: str) -> str:
+    """一個檔名自己寫著的曲名：「望春風-梆笛.pdf」是望春風；後面看不出是樂器或總譜的（可能整個是聲部）為空字串"""
+    found = guess([name], "")
+    file, = found.files
+    return found.title if file.certain or file.is_score or file.is_set else ""
+
+
 def says_which_scores(name: str) -> bool:
     """資料夾名稱說了裡面是哪一種譜：「總譜」「望春風分譜」"""
     return bool(_KINDS.search(name))

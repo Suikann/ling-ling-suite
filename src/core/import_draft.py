@@ -429,6 +429,12 @@ class ImportBatch:
         movements = [movement_from(draft.movement).text for draft in self.drafts]
         return self.is_suite and len(set(movements)) < len(movements)
 
+    @property
+    def repeated_number(self) -> str:
+        """有兩個樂章寫著同樣的編號、名稱不同時是哪個編號：照樣放得進去，但多半是寫錯了；沒有時為空字串"""
+        numbers = [movement_from(draft.movement).number for draft in self.drafts] if self.is_suite else []
+        return next((number for place, number in enumerate(numbers) if number and number in numbers[:place]), "")
+
     def set_suite(self, on: bool) -> None:
         """當成同一套的樂章，或各自一首；人打過的作曲家帶過去"""
         composer = self.drafts[0].composer if self.drafts else ""

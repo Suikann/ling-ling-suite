@@ -73,6 +73,28 @@ class TestFolderBatches(unittest.TestCase):
             ("舊的", False, [("月兒高", "月兒高", ["二胡.pdf"])]),
         ])
 
+    def test_folders_by_season_or_month_are_not_movements(self):
+        """照月份分的演出譜：裡面好幾首的不合成一首，底下還有資料夾的也是"""
+        self.assertEqual(split(
+            "2024/三月/望春風/梆笛.pdf", "2024/三月/月兒高/琵琶.pdf", "2024/四月/將軍令/嗩吶.pdf",
+        ), [
+            ("三月", False, [("月兒高", "月兒高", ["琵琶.pdf"]), ("望春風", "望春風", ["梆笛.pdf"])]),
+            ("四月", False, [("將軍令", "將軍令", ["嗩吶.pdf"])]),
+        ])
+        self.assertEqual(split(
+            "2024/三月/望春風-梆笛.pdf", "2024/三月/望春風-二胡.pdf", "2024/三月/月兒高-琵琶.pdf", "2024/四月/將軍令-嗩吶.pdf",
+        ), [("2024", False, [
+            ("望春風", "", ["望春風-梆笛.pdf", "望春風-二胡.pdf"]), ("月兒高", "", ["月兒高-琵琶.pdf"]), ("四月", "Ⅳ 四月", ["將軍令-嗩吶.pdf"]),
+        ])])
+
+    def test_the_title_in_front_of_each_movement(self):
+        """「四季-春」這種連著曲名的資料夾，與放在上一層的「四季-春-總譜.pdf」"""
+        self.assertEqual(split(
+            "四季/四季-春/梆笛.pdf", "四季/四季-夏/梆笛.pdf", "四季/四季-夏-總譜.pdf", "四季/四季-總譜.pdf",
+        ), [("四季", True, [
+            ("四季", "", ["四季-總譜.pdf"]), ("四季-春", "Ⅰ 春", ["梆笛.pdf"]), ("四季-夏", "Ⅱ 夏", ["梆笛.pdf", "四季-夏-總譜.pdf"]),
+        ])])
+
     def test_folders_are_in_order(self):
         """照名稱，數字照大小"""
         (_title, _suite, groups), = split(*(f"譜庫/{name}/梆笛.pdf" for name in ("10 月兒高", "2 望春風", "二泉映月", "1 將軍令")))
