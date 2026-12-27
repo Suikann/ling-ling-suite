@@ -84,7 +84,7 @@ class _Row(QWidget):
         self.layout().addWidget(self._inside)
         self._inside.show()
         if place is not None:
-            now = self.stops()
+            now = [each for each in self.stops() if self._inside.isAncestorOf(each)]  # 舊的還看得到，焦點給了它，藏起來時會跳到下一列
             (now[min(place, len(now) - 1)] if now else self).setFocus()
         if old is not None:
             self.layout().removeWidget(old)

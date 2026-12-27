@@ -553,23 +553,39 @@ class TestNothingMovesAway(ElsewhereWindowTestCase):
         self.window._open_elsewhere()
         self.app.processEvents()
         self.assertEqual(typed(), expected, "看過了再回來")
+        before = {each for each in self.window._elsewhere.findChildren(Field) if each.isVisible()}
+        self.type("四季", "樂譜", "https://drive.google.com/drive/folders/nobody-can-see-this-one-either")
+        self.pass_time()
+        self.assertEqual(typed(), expected, "那一格在試算表上又換了，整列重畫")
+        self.assertNotEqual({each for each in self.window._elsewhere.findChildren(Field) if each.isVisible()}, before)
 
     def test_the_focus_stays_after_enter_and_escape(self):
+        """每一列都試：焦點跳到下一列的話，接著按空白鍵動到的是別首"""
         self.start()
-        self.type("四季", "時長", "很久很久")
+        typed = {"花好月圓": "不太長", "望春風": "很長", "四季": "很久很久"}
+        for title, text in typed.items():
+            self.type(title, "時長", text)
         self.go_elsewhere()
-        self.button_beside("去改", "很久很久").setFocus(Qt.TabFocusReason)
-        self.key(Qt.Key_Return)
-        self.assertIsInstance(QApplication.focusWidget(), Field)
-        self.key(Qt.Key_Escape)
-        self.assertIs(QApplication.focusWidget(), self.button_beside("去改", "很久很久"))
-        self.pass_time(1)
+        for text in typed.values():
+            with self.subTest(text=text):
+                self.button_beside("去改", text).setFocus(Qt.TabFocusReason)
+                self.key(Qt.Key_Return)
+                self.assertIsInstance(QApplication.focusWidget(), Field)
+                self.key(Qt.Key_Escape)
+                self.assertIs(QApplication.focusWidget(), self.button_beside("去改", text))
+                self.pass_time(1)
         self.key(Qt.Key_Return)
         self.type_words(QApplication.focusWidget(), "還是很久")
         self.key(Qt.Key_Return)
         self.assertEqual(QApplication.focusWidget().text(), "改好了")
         self.pass_time(10)
         self.assertIs(QApplication.focusWidget(), self.button_beside("去改", "還是很久"), "還是看不懂的，在原地再改")
+        for title, text in typed.items():
+            with self.subTest(changed=title):
+                self.button_beside("去改", "還是很久" if title == "四季" else text).setFocus(Qt.TabFocusReason)
+                self.type(title, "時長", f"{title}又換了")
+                self.pass_time()
+                self.assertIs(QApplication.focusWidget(), self.button_beside("去改", f"{title}又換了"), "背後換了內容")
 
     def test_the_keyboard_walks_in_the_order_things_are_shown(self):
         self.start()

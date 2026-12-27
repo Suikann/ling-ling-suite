@@ -224,10 +224,9 @@ class ElsewherePage(Page):
             field.selectAll()
 
     def _stop_fixing(self, place: str):
-        """不改了"""
+        """不改了；焦點由 KeptCards 換到同一列的「去改」"""
         self._forget(place)
         self.refresh()
-        self._cards.focus_on(place, PushButton)
 
     def _fix(self, item: Unread, field: Field, button: PushButton):
         """打好了，交出去；沒有改的、清成空白的當成不改了"""
