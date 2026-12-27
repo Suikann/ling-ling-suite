@@ -261,9 +261,9 @@ class TestOpeningOne(ConcertsWindowCase):
         self.pick_from_menu("刪除這場")
         window.go(Place.SETTINGS)
         self.app.processEvents()
-        row = self.rows_of(window, t("thrown.title"))[0]
+        row = self.rows_of(window, t("thrown.title", days=30))[0]
         self.assertEqual(row[1:], ["臺北場", "2027/07/17 的演出", "拿回來"])
-        self.click_words(window, t("thrown.title"), "臺北場", "拿回來")
+        self.click_words(window, t("thrown.title", days=30), "臺北場", "拿回來")
         window.go(Place.PERFORMANCES)
         self.assertEqual([row[2] for row in self.concerts(window)], ["高雄場", "臺北場"])
 
@@ -670,6 +670,26 @@ class TestAnotherComputer(ElsewhereWindowTestCase):
         QTest.keyClick(self.drawn, Qt.Key_Delete)
         self.assertNotEqual(self.program(), before)
 
+    def test_a_button_held_down_while_the_chosen_piece_vanishes_opens_no_other(self):
+        self.hold_button(
+            self.button(self.window, "開這首的譜"), lambda: self.meanwhile(lambda there: there.remove_from_program([self.rows[0]])),
+        )
+        self.assertTrue(self.window._concerts.isVisible())
+        self.assertIn("這首已經不在這場了", " ".join(self.words_on(self.window)))
+
+    def test_adding_held_down_while_one_vanishes_adds_nothing(self):
+        """按著「加入」時勾好的少了一首：加的跟按鈕上寫的不一樣了"""
+        self.core.remove_from_program([self.rows[2]])
+        self.click(self.window, "加曲目")
+        suite = next(piece for piece in self.core.view.pieces if piece.movements)
+        for title in (self.titles[2].strip("《》"), suite.title):
+            self.click_words(self.window, "譜庫的曲目", title)
+        before = self.program()
+        button = next(each for each in self.window.findChildren(PushButton) if each.isVisible() and each.text().startswith("加入 "))
+        self.hold_button(button, lambda: self.meanwhile(lambda there: there.remove_piece(suite.id)))
+        self.assertEqual(self.program(), before)
+        self.assertIn("挑的曲目已經不在譜庫了", " ".join(self.words_on(self.window)))
+
     def test_a_concert_gone_while_elsewhere_says_nothing(self):
         self.window.go(Place.CATALOG)
         self.meanwhile(lambda there: there.remove_concert(self.concert))
@@ -832,6 +852,17 @@ class TestLettingGo(ConcertsWindowCase):
         QTest.mouseRelease(program.viewport(), Qt.LeftButton, pos=place + QPoint(0, 75))
         QTest.qWait(1)
         self.assertEqual(self.program(window), ["《望春風》", "《神遊浯州醉金城》"])
+
+    def test_the_trash_held_down_while_the_item_grows_takes_nothing_off(self):
+        """按著一項的垃圾桶時，隔開的樂章連進來了：拿掉的會比看到的多"""
+        window = self.open_page(("夏季公演", "2027-07-17", "", ("春天", "望春風")))
+        core, program = self.catalogs.core, self.drawn_list(window, "曲目單")
+        concert = core.view.concerts.entries[0].id
+        rows = [row.id for row in core.view.concerts.concert(concert).rows]
+        core.move_in_program([rows[3]], rows[1])
+        self.click_words(window, "曲目單", "《春天》組曲 Ⅰ、Ⅲ")
+        self.hold(program, self.place_in(program, "從這場拿掉"), lambda: core.move_in_program([rows[3]], rows[2]))
+        self.assertEqual([row.id for row in core.view.concerts.concert(concert).rows], rows)
 
     def test_the_calendar_never_opens_for_a_concert_that_came_up(self):
         window = self.open_page(*self.THREE[1:])

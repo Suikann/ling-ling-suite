@@ -131,14 +131,14 @@ class PickPage(QWidget):
         self._picked: Set[Pick] = set()
         self.words = SearchField(phrase("library.find"))
         self._cancel = PushButton(phrase("concerts.pick.cancel"), self.cancelled.emit)
-        self._accept = PushButton(phrase("concerts.pick.accept"), self._add, "main")
+        self.accept = PushButton(phrase("concerts.pick.accept"), self._add, "main")
         self._none = Text("", "muted")
         self.rows = _PickRows()
         self.rows.picked.connect(self._toggle)
         self._best: Optional[PickKey] = None  # 打的字最像哪一列；靠樂章找到的是那個樂章
         search_in(self.words, self.rows, self._write, self._best_row)
         inside = column()
-        self._first = row(ShortText(phrase("concerts.pick"), "title"), None, self._cancel, self._accept, margin=look.PAD)
+        self._first = row(ShortText(phrase("concerts.pick"), "title"), None, self._cancel, self.accept, margin=look.PAD)
         self._second = row(margin=look.PAD)  # 放不下時找東西的欄位到下一排
         top = panel("canvas", self._first)
         top.setFixedHeight(look.TOP)
@@ -149,6 +149,11 @@ class PickPage(QWidget):
         whole = column()
         whole.addWidget(panel("canvas", inside))
         self.setLayout(whole)
+
+    @property
+    def picked(self) -> FrozenSet[Pick]:
+        """勾好的"""
+        return frozenset(self._picked)
 
     def resizeEvent(self, event):
         """找東西的欄位跟標題同一排，放不下就到下一排"""
@@ -203,8 +208,8 @@ class PickPage(QWidget):
         self._none.set_words(phrase("library.none_found") if self._pieces else phrase("window.catalog.empty"))
         self._none.setVisible(not lines)
         count = len(self._picked)
-        self._accept.set_words(phrase("concerts.pick.accept.count", count=count) if count else phrase("concerts.pick.accept"))
-        self._accept.setEnabled(bool(count))
+        self.accept.set_words(phrase("concerts.pick.accept.count", count=count) if count else phrase("concerts.pick.accept"))
+        self.accept.setEnabled(bool(count))
 
     def _best_row(self) -> int:
         """按 Enter 勾第幾列：靠樂章名稱找到的是那個樂章，其他的是最上面那一列"""

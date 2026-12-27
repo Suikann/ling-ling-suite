@@ -31,6 +31,7 @@ from ui.app.parts import MenuEntry, PushButton, Text, Words, band, column, open_
 from ui.app.pick_page import PickPage
 from ui.app.piece_menu import on_huaxia_words
 from ui.app.program_rows import ProgramKey, ProgramRows, key_in, rows_in
+from ui.app.seen import Seen, Sight
 from ui.app.stage_pane import StagePane
 
 if TYPE_CHECKING:
@@ -90,6 +91,11 @@ class ConcertsPage(QWidget):
         self._pick.accepted.connect(self._add)
         self._pick.cancelled.connect(self._stop_picking)
         self._arrange()
+        self._sight = Sight(core, window.say)
+        for button in (self._more, self._add_button, self._copy, self._pick_button):
+            button.watch(self._seen)
+        self._stage.open_button.watch(lambda: self._seen(lambda: self._chosen))
+        self._pick.accept.watch(lambda: self._seen(lambda: self._pick.picked, "concerts.piece.missing"))
         self._changed.connect(self.refresh)
         self._stop_listening = core.subscribe(self._changed.emit)
         self.refresh()
@@ -100,7 +106,6 @@ class ConcertsPage(QWidget):
         """照現在的譜庫重寫每一欄；打開的那一場不在了就到清單的第一場，人在這一頁時說是哪一場被別台電腦刪掉了"""
         views, turns = self._core.view.concerts, self._core.turns
         is_own, self._turns = turns != self._turns, turns  # 這台電腦改的、復原的
-        shown = self._concert_id, self._chosen
         order = [entry.id for entry in views.entries]
         is_moved = self._concert_id in order and self._concert_id in self._order and (
             order.index(self._concert_id) != self._order.index(self._concert_id)
@@ -120,9 +125,6 @@ class ConcertsPage(QWidget):
             self._program.settle()
         elif is_lost:
             self._program.lose()
-        if not is_own and shown != (self._concert_id, self._chosen):
-            for button in self.findChildren(PushButton):
-                button.setDown(False)  # 按著的時候換成別場、別首了，放開不算
 
     def open_concert(self, concert_id: str):
         """打開一場，選到它的第一首"""
@@ -188,6 +190,15 @@ class ConcertsPage(QWidget):
     def _concert(self) -> Optional[ConcertView]:
         """打開的那一場"""
         return self._core.view.concerts.concert(self._concert_id) if self._concert_id else None
+
+    def _seen(self, also: Callable[[], Any] = lambda: None, changed: str = "concerts.row.gone") -> Seen:
+        """人看到的是哪一場：按著、選單開著時背後換過了就不做
+
+        Args:
+            also: 除了那一場還看到什麼
+            changed: 那一場還在、看到的變了時說什麼（字串鍵）
+        """
+        return self._sight.of_concert(lambda: (self._concert_id, also()), self._opened_name, changed)
 
     def _still_there(self) -> Optional[ConcertView]:
         """打開的那一場；剛被別台刪掉、畫面還沒重寫時先重寫，回傳 None，按的那一下不做"""
@@ -285,10 +296,10 @@ class ConcertsPage(QWidget):
             return
         words = "concerts.delete.not_yet" if concert.is_on_huaxia else "concerts.delete"
         entries: List[MenuEntry] = [(phrase(words), partial(self._delete, concert.entry.id))]
-        open_menu(self._more, QPoint(0, self._more.height() + look.MENU_GAP), entries)
+        open_menu(self._more, QPoint(0, self._more.height() + look.MENU_GAP), entries, self._seen())
 
     def _delete(self, concert_id: str):
-        """刪除這場；選單開著時已經換到別場的，刪的還是按下「更多」時的那一場"""
+        """刪除這場"""
         concert = self._core.view.concerts.concert(concert_id)
         name = concert_words(concert.entry) if concert else ""
         self._do(
@@ -407,7 +418,8 @@ class ConcertsPage(QWidget):
         whole_program = column()
         whole_program.addWidget(panel("base", program))
         self._program_side.setLayout(whole_program)
-        self._no_program = self._empty("concerts.no_program", PushButton(phrase("concerts.pick.from_library"), self._start_picking, "main"))
+        self._pick_button = PushButton(phrase("concerts.pick.from_library"), self._start_picking, "main")
+        self._no_program = self._empty("concerts.no_program", self._pick_button)
         self._right = QStackedWidget()
         for page in (self._stage, self._pick, self._no_program):
             self._right.addWidget(page)

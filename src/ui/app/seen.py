@@ -50,7 +50,7 @@ class Seen:
 
 
 class Sight:
-    """人看到的跟譜庫現在的比：樂器表的幾列，或打開的那一首"""
+    """人看到的跟譜庫現在的比：樂器表的幾列、打開的那一首，或打開的那一場"""
 
     def __init__(self, core: CatalogCore, say: Callable[["Words"], Any]):
         """
@@ -96,6 +96,26 @@ class Sight:
             """譜庫現在的，與現在打開的是哪一處"""
             return self._piece_facts(self._core.view.piece(*place_of(piece))), place_of(opened())
         return Seen((self._piece_facts(piece), place_of(piece)), now, lambda found: self._say(_piece_words(found[0])))
+
+    def of_concert(self, opened: Callable[[], Tuple[str, Any]], name: "Words", changed: str = "concerts.row.gone") -> Seen:
+        """演出那一頁打開的那一場：還在、打開的還是它，看到的也沒變
+
+        Args:
+            opened: 現在打開的是哪一場（編號），與除了它還看到什麼，例如選到曲目單的哪一列
+            name: 那一場叫什麼
+            changed: 那一場還在、看到的變了時說什麼（字串鍵）
+        """
+        concert_id, was = opened()
+
+        def now() -> Any:
+            """譜庫現在的，與現在打開的"""
+            return self._core.view.concerts.concert(concert_id) is not None, opened()
+
+        def say(found: Any):
+            """說那一場不在了，還是看到的變了"""
+            is_other = not found[0] or found[1][0] != concert_id
+            self._say(phrase("concerts.gone.named", name=name) if is_other else phrase(changed))
+        return Seen((True, (concert_id, was)), now, say)
 
     def _row_now(self, piece: PieceView, row: VoiceEntry) -> Optional[VoiceEntry]:
         """這一列現在的樣子；已經不在時為 None。總譜那一列第一次放上時才有編號，以它是總譜來認"""

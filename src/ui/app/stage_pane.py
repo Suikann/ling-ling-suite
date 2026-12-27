@@ -36,7 +36,7 @@ class StagePane(QWidget):
         self._assigned: Optional[int] = None
         self._is_past = False
         self._title = ShortText("", "title")
-        self._open = PushButton(phrase("concerts.open_piece"), open_piece, icon_name="catalog")
+        self.open_button = PushButton(phrase("concerts.open_piece"), open_piece, icon_name="catalog")
         self.conductor = KeptField(
             phrase("concerts.conductor"), lambda row_id, words: credit(row_id, "conductor", words), phrase("concerts.conductor"),
         )
@@ -53,7 +53,7 @@ class StagePane(QWidget):
         self._credits.setVerticalSpacing(look.GAP)
         self._below = row(None, margin=look.PAD)  # 放不下時幾個人寫在底下
         inside = self._inside = column()
-        top = band(self._title, self._open, ground="canvas")
+        top = band(self._title, self.open_button, ground="canvas")
         top.layout().setStretch(0, 1)
         inside.addWidget(top)
         inside.addLayout(self._credits)
@@ -84,7 +84,7 @@ class StagePane(QWidget):
                 field.hand_to(owner)  # 還是這一項，只是第一個樂章被別台拿掉、換了先後
             field.show_value(owner, words)
         self._item = item.ids
-        self._open.setEnabled(not first.row.is_gone)
+        self.open_button.setEnabled(not first.row.is_gone)
         has_voices = any(stage.voices for stage in stages)
         self._why.set_words("" if has_voices else phrase("concerts.piece.deleted" if first.row.is_gone else "concerts.no_voices"))
         self._why.setVisible(not has_voices)
@@ -124,7 +124,7 @@ class StagePane(QWidget):
     def resizeEvent(self, event):
         """寬度變了，重新看放不放得下"""
         super().resizeEvent(event)
-        self._open.show_icon(self.width() >= look.VIEW_ROOM)
+        self.open_button.show_icon(self.width() >= look.VIEW_ROOM)
         self._fit()
 
     def changeEvent(self, event):

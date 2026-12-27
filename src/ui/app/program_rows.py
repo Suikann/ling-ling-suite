@@ -211,6 +211,10 @@ class ProgramRows(EditedRows):
         box = self.box(self.visualItemRect(self.item(row)))
         return "trash" if self._painter.trash(box, self.line(row).data).contains(place) else ""
 
+    def _promise(self, row: int, zone: str) -> Any:
+        """垃圾桶拿掉的是這時看到的這幾列：按著的時候旁邊的樂章連進來、拆出去了就不拿"""
+        return tuple(self.ids_of(self.line(row).key)) if zone else None
+
     def mousePressEvent(self, event):
         """按垃圾桶不換選到的列"""
         pressed = self._remember_press(event)
