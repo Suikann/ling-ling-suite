@@ -32,6 +32,7 @@ from core.catalog_constants import (
 )
 from core.catalog_drive_names import DriveNames
 from core.catalog_errors import CatalogErrorKind
+from core.catalog_owners import OWNED_SHEETS, owners_of
 from core.catalog_rows import Rows
 from core.catalog_status import StatusKind
 from core.catalog_take_back import ThrownEntry
@@ -42,7 +43,7 @@ from core.movement_names import movement_numeral, movement_place
 from core.piece_edits import BadInfo
 from core.piece_info import InfoField
 from core.voice_edits import NotThere
-from services.catalog_core import CatalogCore
+from services.catalog_core import CatalogCore, Choosing
 from services.catalog_sending import QUIET_SECONDS
 from services.catalog_service import CatalogService
 from services.google_link import Remote
@@ -368,22 +369,35 @@ class Computer:
         self._case.jobs.advance(QUIET_SECONDS)
         self.undo(step)
 
-    def choose(self, _step: int) -> None:
-        """要人選的選一處：兩邊改到同一格的、在試算表上刪掉一列的、整張換過的；不要的那一邊人看過了"""
+    def choose(self, _step: int) -> Optional[Choosing]:
+        """要人選的選一處：兩邊改到同一格的、在試算表上刪掉一列的、整張換過的；不要的那一邊人看過了。回傳做好了沒有"""
         asked = [
             (each, number) for each in self.core.elsewhere.to_choose for number, option in enumerate(each.options) if not option.fields
         ]
         if not asked:
-            return
+            return None
         item, number = self._chance.choice(asked)
-        self._do(lambda: self.core.choose(item, number), is_new=False)
+        done = []
+        # 選過又復原的，那幾列可能已經放回 Google 上了：這時選照 Google 的，是人要拿掉它們
+        follows = isinstance(item.source, Conflict) and item.source.is_wiped and number == 1 and not item.source.is_asked_again
+        self._do(lambda: done.append(self.core.choose(item, number)), is_new=False, follows=follows)
         if isinstance(item.source, Conflict):
             if number == 0:
                 self._case.live.reject(item.source)
+                if item.source.is_wiped:
+                    self._case.brought_back.update(self._with_what_is_under(item.source))
             elif item.source.is_wiped:
                 self._case.live.forget_rows(item.source.row_ids)
         elif item.is_between:
             self._case.live.forget(self._case.piece_of_row(item.source.spot.row_id))
+        return done[0]
+
+    def _with_what_is_under(self, conflict: Conflict) -> Dict[Tuple[str, str], Mapping[str, str]]:
+        """整張換過、選了放回去的那幾列，連同這台電腦上屬於它們的"""
+        rows, found = self.rows, {(conflict.sheet, row_id) for row_id in conflict.row_ids}
+        for sheet in OWNED_SHEETS:
+            found |= {(sheet, row_id) for row_id, row in rows[sheet].items() if any(owner in found for owner in owners_of(sheet, row))}
+        return {(sheet, row_id): rows[sheet][row_id] for sheet, row_id in found if row_id in rows[sheet]}
 
     def put_back(self, _step: int) -> None:
         """收進來的改回去一項"""
@@ -391,27 +405,26 @@ class Computer:
         if taken:
             self._do(lambda: self.core.put_back(self._chance.choice(taken)), is_new=False)
 
-    def retype(self, step: int) -> None:
-        """看不懂的重打一格：這次看得懂，或還是看不懂"""
+    def retype(self, step: int) -> bool:
+        """看不懂的重打一格：這次看得懂，或還是看不懂。回傳有沒有可以重打的"""
         unread = [each for each in self.core.elsewhere.unread if each.source and each.source.typed in self._case.nonsense.values()]
         if unread:
             item, text = self._chance.choice(unread), self._chance.choice((f"{step % 50 + 1}:30", f"看不懂{step}"))
             self._case.retyped(item, text)
             self.core.retype(item, text)
+        return bool(unread)
 
     def answer_offline(self, step: int) -> None:
         """沒有網路的時候選一處、重打一格，關掉再開：選好、還沒送的都還在，連上才照做"""
         self._case.google.fail_next(CatalogErrorKind.OFFLINE, times=9999)
-        self.choose(step)
-        self.retype(step)
+        self._case.jobs.advance(5)  # 正在做的都停下來了
+        before = len(self._case.kept(self.core).waiting)
+        chosen = [self.choose(step) is Choosing.WAITING, self.retype(step)].count(True)
         self._case.jobs.advance(5)
-        unsent = self.core.status.unsent
         self.core.stop()
-        self.core = self._case.computer(self.name)
-        self.check("離線選好之後重開")
-        self._case.assertEqual(self.core.status.unsent, unsent, f"{self.name}離線選好的不見了")
+        self.open_again("離線選好之後重開")
+        self._case.assertGreaterEqual(len(self._case.kept(self.core).waiting), before + chosen, f"{self.name}離線選好的不見了")
         self._case.google.stop_failing()
-        self.core.start()
 
     def seen(self, _step: int) -> None:
         """看過了"""
@@ -465,8 +478,14 @@ class Computer:
         rows = self.rows
         return rows[SHEET_EDITIONS][rows[SHEET_PARTS][part_id]["edition_id"]]["piece_id"]
 
-    def _do(self, action: Callable[[], object], is_new: bool = True) -> List[Changed]:
-        """做一件事，記下改了什麼，做到一半當掉的也記；is_new 是人打的新的值，不是改回去的"""
+    def _do(self, action: Callable[[], object], is_new: bool = True, follows: bool = False) -> List[Changed]:
+        """做一件事，記下改了什麼，做到一半當掉的也記
+
+        Args:
+            action: 做什麼
+            is_new: 人打的新的值，不是改回去的
+            follows: 整張不見的選了照 Google 的：底下的跟著拿掉，不是人一個一個刪的
+        """
         before, crash = self.rows, None
         try:
             action()
@@ -484,6 +503,9 @@ class Computer:
         for change in changes:
             row = change.sheet, change.row_id
             if change.after is None:
+                self._case.brought_back.pop(row, None)
+                if not follows:
+                    self._case.deleted.add(row)
                 self.removed.add(row)
                 self.expected = {cell: value for cell, value in self.expected.items() if cell[:2] != row}
                 continue
@@ -574,6 +596,8 @@ class Round(GoogleCoreTestCase):
         self.made: List[str] = []           # 人在 Drive 上建的資料夾
         self.dropped: Set[str] = set()      # 其中後來在泠靈裡拿掉過的
         self.called: Dict[str, str] = {}    # 人在 Drive 上自己取的名稱
+        self.brought_back: Dict[Tuple[str, str], Mapping[str, str]] = {}  # 整張不見、有人選了放回去的每一列；之後有人不要的不算
+        self.deleted: Set[Tuple[str, str]] = set()       # 有人刪過的每一列
         self.said: Set[str] = set()         # 打在已經刪掉的那一筆上，泠靈說過沒有收的
 
     def go(self, seed: int, steps: int = STEPS) -> None:
@@ -652,6 +676,11 @@ class Round(GoogleCoreTestCase):
         for (sheet, row_id, key), values in self.live.values.items():
             row = self.computers[0].rows[sheet].get(row_id)
             self.assertLessEqual(values - self.said, {row[key]} if row else set(), f"無聲不見了 {sheet} {row_id} {key}")
+        rows = self.computers[0].rows
+        for (sheet, row_id), row in self.brought_back.items():
+            has_place = all(owner_id in rows[name] for name, owner_id in owners_of(sheet, row))
+            if has_place and (sheet, row_id) not in self.deleted:
+                self.assertIn(row_id, rows[sheet], f"選了放回去的不見了 {sheet}")
         page = {row[1]: row for row in self.sheets.rows(SHEET_OVERVIEW)[1:] if len(row) > 1}
         for row_id, text in self.nonsense.items():
             if row_id in page and text not in self.said:
