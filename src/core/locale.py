@@ -2637,7 +2637,7 @@ _STRINGS: Dict[str, Dict[str, str]] = {
         "import.closing.waiting": "Closing once “{title}” is imported",
         # 切譜
         "cut.start": "Split",
-        "cut.resume": "Continue Splitting",
+        "cut.resume": "Resume",
         "cut.whole": "Whole Pages",
         "cut.cancel": "Cancel",
         "cut.accept": "Split into {count}",

@@ -465,6 +465,15 @@ class TestLayout(GoogleWindowTestCase):
             CatalogStatus(StatusKind.UNREADABLE, why=Why.LACKING, troubles=tuple(sheets[:4])),
         ]
 
+    def test_a_combined_pdf_that_was_not_sent_is_not_called_the_score(self):
+        window = self.signed_in_window()
+        panel, place = window.findChild(StatusPanel), ScorePlace("b0000002", "", "a0000001", "望春風", "", is_combined=True)
+        status = CatalogStatus(StatusKind.INCOMPLETE, not_sent=(LackingScore(place, Why.NO_SPACE),))
+        with mock.patch.object(type(self.catalogs), "status", new_callable=mock.PropertyMock, return_value=status):
+            panel.open_beside(window._status)
+            self.assertIn("合併譜", [label.text() for label in panel.findChildren(ShortText)])
+            panel.close()
+
     def test_a_long_title_is_cut_before_the_name_of_the_voice(self):
         window = self.signed_in_window()
         panel = window.findChild(StatusPanel)

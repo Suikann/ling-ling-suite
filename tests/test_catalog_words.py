@@ -85,7 +85,8 @@ class TestWords(unittest.TestCase):
 
     def test_a_row_says_which_one_it_is(self):
         for sheet, row, expected in (
-            (SHEET_PARTS, self.part, "Ⅱ 夏 梆笛"), (SHEET_PARTS, self.score, "總譜"), (SHEET_EDITIONS, self.edition, ""),
+            (SHEET_PARTS, self.part, "Ⅱ 夏 梆笛"), (SHEET_PARTS, self.score, "總譜"),
+            (SHEET_PARTS, {**self.score, "is_score": "", "is_combined": "TRUE"}, "合併譜"), (SHEET_EDITIONS, self.edition, ""),
             (SHEET_DURATIONS, self.duration, "Ⅱ 夏"), (SHEET_PERFORMANCES, self.performance, "2026/12/11"),
             (SHEET_LOANS, self.loan, "臺大國樂團"),
         ):

@@ -9,7 +9,7 @@
 """
 import random
 from dataclasses import replace
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import pymupdf
 
@@ -31,6 +31,7 @@ class RandomCuts:
         """
         self._chance = chance
         self._made: Dict[Tuple[str, str], str] = {}  # （分譜，切出來的內容）→ 從哪一份切的
+        self._cuts: List[Set[Tuple[str, str]]] = []  # 每切一次，樂器表上是它切出來的有哪些：（分譜，內容）
         self._wrong: List[str] = []                  # 核對不對的：插隊時是在背景工作裡切的，丟出去會被當成送不出去吃掉
 
     def cut_somehow(self, core: CatalogCore, part_id: str) -> None:
@@ -93,16 +94,24 @@ class RandomCuts:
         own = SCORE_VOICE if draft.part_id == piece.score.part_id else draft.part_id
         core.take_cut(draft)
         after = scores_of(core, draft)
+        # 切的那一份是哪幾次切出來的：再切是改其中一次的切法
+        lasts, made = [cut for cut in self._cuts if (own, before.get(own)) in cut and not is_combined], set()
         for voice, numbers in kept.items():
             wanted = [pages[number] for number in numbers]
             if not is_combined and after[voice] == before.get(voice) and after[voice]:
+                made |= {each for cut in lasts for each in cut if each[0] == voice}
                 continue  # 頁沒有變的那一份留著，之後可能換過
             assert written_on(core.score_path(after[voice])) == wanted, f"{voice} 不是分到的那幾頁：{wanted}"
             self._made[(voice, after[voice])] = path
+            made.add((voice, after[voice]))
+        self._cuts.append(made)
         for voice, md5 in before.items():
-            ours = self._made.get((voice, md5)) == path or voice == own
-            if voice not in kept and md5:
-                gone = not is_combined and ours
+            if voice in kept or not md5:
+                continue
+            # 同一次切出來的拿掉；別處來的、更早切的又拿回來的留著。那幾次裡有的有它、有的沒有時兩種都對
+            told = {(voice, md5) in cut for cut in lasts} or {False} if voice != own else {not is_combined}
+            if len(told) == 1:
+                gone = told.pop()
                 assert after.get(voice, "") == ("" if gone else md5), f"{voice} 沒有分到，譜{'還在' if gone else '不見了'}"
         assert all(row.md5 != draft.source for row in piece_of(core, draft).combined), "合併譜切好了還在"
 

@@ -37,9 +37,11 @@ _WHEN_WIDTH = 92
 
 
 def _what(entry: ThrownEntry) -> Words:
-    """是什麼：曲名、樂章、版本、聲部，或那個聲部的譜"""
+    """是什麼：曲名、樂章、版本、聲部，那個聲部的譜，或還沒切的合併譜"""
     if entry.sheet == SHEET_EDITIONS:
         return phrase("thrown.edition", name=entry.name) if entry.name else phrase("thrown.edition.unnamed")
+    if entry.is_combined:
+        return beside(phrase("library.combined"), entry.name)
     name = entry.name or phrase("library.score")
     return phrase("thrown.score", name=entry.name) if entry.is_score and entry.name else name
 
@@ -192,7 +194,7 @@ class ThrownCard(Card):
             self._window.say(failure_words(fetched.failed))
             return
         lost: Sequence[OldScore] = fetched.lost
-        if entry.is_score and lost:
+        if entry.is_only_score and lost:
             self._window.say(phrase("score.old.lost"))
             return
         try:

@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
@@ -15,7 +16,7 @@ import pymupdf
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QContextMenuEvent, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QMenu, QWidget
 
 from core.catalog_constants import SHEET_PARTS
 from core.locale import set_locale, t
@@ -26,7 +27,8 @@ from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.synthetic_pdfs import HeadedPage, encrypted_pdf, headed_pdf, numbered_pdf
 from ui.app.cut_sheet import CutSheet
 from ui.app.rows import RowState
-from ui.app.window import AppWindow
+from ui.app.score_pane import ScorePane
+from ui.app.window import AppWindow, Place
 
 SHEET = "樂器表"
 VOICES = ("梆笛", "高笙", "古箏", "高胡", "二胡", "中胡")
@@ -459,6 +461,52 @@ class TestDeletingTheCombinedPdf(CutWindowCase):
                 self.assertNotIn(["合", "合併譜", "還沒切"], self.rows_of(window, SHEET))
                 self.click(window._toast, "復原")
                 self.click_words(window, SHEET, "合併譜")
+
+
+class TestAboveTheScore(CutWindowCase):
+    """看譜上方的「切譜」跟「更多」，與設定裡刪掉的"""
+
+    def settings(self, window: AppWindow) -> list:
+        """設定的「刪掉和換掉的」：是什麼、在哪裡、按鈕"""
+        window.go(Place.SETTINGS)
+        self.app.processEvents()
+        return [row[1:] for row in self.rows_of(window, "刪掉和換掉的，留 30 天")]
+
+    def test_a_combined_pdf_can_only_be_deleted(self):
+        """沒有聲部可以留著，也不跟別份換"""
+        window = self.window_with_combined()
+        self.click(window.findChild(ScorePane), "更多")
+        menu = QApplication.activePopupWidget()
+        self.assertEqual([action.text() for action in menu.actions()], ["刪除合併譜"])
+        self.pick_from_menu("刪除合併譜")
+        self.assertIn("刪除了合併譜", self.words_on(window))
+        self.assertEqual(self.catalogs.core.view.piece(self.piece).combined, ())
+        self.click(window._toast, "復原")
+        self.assertEqual(len(self.catalogs.core.view.piece(self.piece).combined), 1)
+
+    def test_one_cut_elsewhere_while_the_menu_is_open_is_left_alone(self):
+        window, core = self.window_with_combined(), self.catalogs.core
+        self.click(window.findChild(ScorePane), "更多")
+        combined, = core.view.piece(self.piece).combined
+        draft = core.cuts.open(combined.part_id, 8)
+        core.take_cut(replace(draft, cutting=draft.cutting.toggled(4)))
+        before = self.contents()
+        self.app.processEvents()
+        self.pick_from_menu("刪除合併譜")
+        self.assertIn("這份剛剛換過了，沒有動它", self.words_on(window))
+        self.assertEqual(self.contents(), before)
+
+    def test_after_cutting_the_combined_pdf_is_in_the_settings_and_comes_back(self):
+        window = self.window_with_combined()
+        self.press_page(self.cutting(window), 3)
+        self.accept(window, 2)
+        before = self.contents()
+        self.assertEqual(self.settings(window), [["合併譜", "望春風", "拿回來"]])
+        self.click_words(window, "刪掉和換掉的，留 30 天", "合併譜", "拿回來")
+        self.wait_for(lambda: "「望春風」的合併譜拿回來了" in self.words_on(window), "拿回來")
+        window.go(Place.CATALOG)
+        self.assertEqual(self.rows_of(window, SHEET)[1], ["合", "合併譜", "還沒切"])
+        self.assertEqual(self.contents(), before)
 
 
 class TestStrips(CutWindowCase):
@@ -953,6 +1001,41 @@ class TestLooks(CutWindowCase):
             lines = [sheet.name_lines(start) for start in (0, 2, 3, 4)]
             with self.subTest(language=language):
                 self.assertEqual([line for name in lines for line in name if "…" in line], [])
+
+    def test_the_buttons_above_the_score_fit_at_every_width(self):
+        """「接著切」「更多」「收起譜」排在一起時最長"""
+        for language in ("zh_TW", "en"):
+            with self.subTest(language=language):
+                self.setUp()
+                set_locale("zh_TW")
+                window = self.window_with_combined(voices=(*VOICES, "揚琴（線譜）"))
+                self.press_page(self.cutting(window), 3)
+                self.click(window, "譜庫")
+                self.button(window, "接著切")
+                set_locale(language)
+                QApplication.sendEvent(window, TestKeyboard.language_change())
+                self.assertEqual(layout_problems(window.centralWidget()), [])
+
+    def test_when_there_is_no_room_cutting_is_in_the_menu(self):
+        """很窄時「切譜」收進「更多」；還沒切的合併譜最該做的就是切，留著的是它"""
+        window = self.window_with_combined()
+        pane = window.findChild(ScorePane)
+
+        def shown() -> list:
+            """看譜上方的按鈕，由左到右"""
+            self.app.processEvents()
+            buttons = [each for each in pane._top.findChildren(QAbstractButton) if each.isVisible()]
+            return [each.text() for each in sorted(buttons, key=lambda each: each.x())]
+        self.assertEqual(shown(), ["切譜", "更多", "收起譜"])
+        pane.setFixedWidth(self.button(pane, "切譜").width() + self.button(pane, "收起譜").width() + 60)
+        self.assertEqual(shown(), ["切譜", "收起譜"])
+        self.press_page(self.cutting(window), 3)
+        self.accept(window, 2)
+        self.click_words(window, SHEET, "高笙")
+        self.assertEqual(shown(), ["更多", "收起譜"])
+        self.click(pane, "更多")
+        self.pick_from_menu("切譜")
+        self.assertTrue(window._catalog.is_cutting)
 
     def test_the_combined_pdfs_fit_on_the_sheet(self):
         for language in ("zh_TW", "en"):

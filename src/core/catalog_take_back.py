@@ -13,16 +13,17 @@
     entries = thrown_entries(thrown, after, now)
     rows, skipped = brought_back(thrown[-1], after)
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Place
 from core.catalog_constants import REGISTER, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_cuts import combined_labels
 from core.catalog_models import is_true
 from core.catalog_owners import owners_of
 from core.catalog_rows import Row, Rows
-from core.catalog_scores import score_place
+from core.catalog_scores import score_place, without_scores
 from core.catalog_steps import RowChange, Spot, Step
 from core.catalog_thrown import Thrown, without_expired
 from core.catalog_undo import Reverted, reverted, step_between
@@ -46,7 +47,7 @@ class ThrownEntry:
         mark: 拿回來時用的編號
         at: 什麼時候不見的
         sheet: 是什麼：曲目、版本、樂章或分譜（一個聲部或它的一份譜）
-        name: 叫什麼：曲名、版本的名稱、樂章或聲部；總譜與沒有名稱的版本是空字串
+        name: 叫什麼：曲名、版本的名稱、樂章或聲部；總譜與沒有名稱的版本是空字串，合併譜有好幾份時是分得出哪一份的字
         title: 在哪一首，是樂章的寫到那個樂章；曲目自己的是空字串
         piece_id: 哪一首
         movement_id: 哪個樂章；整首的是空字串
@@ -55,6 +56,7 @@ class ThrownEntry:
         is_replaced: 那個聲部現在有別的譜，要先看過再換回來
         was_replaced: 那時是換成別的，不是刪掉
         scores: 連同哪幾份譜；只有一份譜的是那一份
+        is_combined: 是還沒切的合併譜；切好了、從樂器表拿掉的也是
     """
     mark: str
     at: datetime
@@ -68,6 +70,12 @@ class ThrownEntry:
     is_replaced: bool = False
     was_replaced: bool = False
     scores: Tuple[OldScore, ...] = ()
+    is_combined: bool = False
+
+    @property
+    def is_only_score(self) -> bool:
+        """就是一份譜：內容沒有了就沒有東西可以拿回來。聲部的譜沒有了，聲部還是拿得回來"""
+        return self.is_score or self.is_combined
 
 
 # --- 記下 ---
@@ -75,7 +83,8 @@ class ThrownEntry:
 def thrown_steps(step: Step, before: Rows, after: Rows) -> List[Tuple[Place, Step]]:
     """這一次改動換掉、刪掉了哪幾件：（是哪一列，要記的那一步）
 
-    刪掉整首時只有那一首，不是每個聲部一件；兩個聲部對調、搬到別處的譜還在譜庫裡，不算。
+    刪掉整首時只有那一首，不是每個聲部一件；兩個聲部對調、搬到別處的譜還在譜庫裡，不算。要記的那一步連同跟著刪掉改的（演出記著的
+    曲名）；同時還換了別的聲部的，例如收下切好的譜，只記刪掉的那幾列，拿回合併譜時切出來的才不會跟著不見。
 
     Args:
         step: 改了什麼
@@ -94,7 +103,10 @@ def thrown_steps(step: Step, before: Rows, after: Rows) -> List[Tuple[Place, Ste
     things = {place: found for place, found in tops.items() if place[0] in _THINGS}
     scores = _lost_scores(step, before, after)
     found = [((SHEET_PARTS, change.row_id), Step(step.spot, (change,))) for change in scores]
-    if len(things) == 1 and not found:
+    is_only_deleting = not any(
+        change.sheet == SHEET_PARTS and change.after is not None and change.before != change.after for change in step.changes
+    )
+    if len(things) == 1 and is_only_deleting:
         return [(next(iter(things)), step)]
     return [(place, _only(before, removed)) for place, removed in things.items()] + found
 
@@ -171,7 +183,24 @@ def thrown_entries(thrown: Sequence[Thrown], rows: Rows, now: datetime) -> Tuple
         now: 現在幾點，帶時區
     """
     entries = [_entry(each, rows) for each in reversed(without_expired(thrown, now))]  # 同一秒的也是後記的在前
-    return tuple(sorted((entry for entry in entries if entry), key=lambda entry: entry.at, reverse=True))
+    return tuple(sorted(_told_apart([entry for entry in entries if entry], rows), key=lambda entry: entry.at, reverse=True))
+
+
+def _told_apart(entries: Sequence[ThrownEntry], rows: Rows) -> List[ThrownEntry]:
+    """合併譜的名稱由匯入時的檔名換成分得出是哪一份的字；同一處只有一份時不必寫
+
+    Args:
+        entries: 要列的；合併譜的 name 是檔名
+        rows: 現在的內容
+    """
+    names: Dict[Tuple[str, str], Dict[str, str]] = {}  # 曲目與樂章 → 哪一件 → 檔名
+    for entry in entries:
+        if entry.is_combined:
+            names.setdefault((entry.piece_id, entry.movement_id), {})[entry.mark] = entry.name
+    labels: Dict[str, str] = {}
+    for (piece_id, _movement_id), found in names.items():
+        labels.update(zip(found, combined_labels(rows[SHEET_PIECES][piece_id]["title"].strip(), list(found.values()))))
+    return [replace(entry, name=labels[entry.mark]) if entry.is_combined else entry for entry in entries]
 
 
 def _entry(thrown: Thrown, rows: Rows) -> Optional[ThrownEntry]:
@@ -206,9 +235,11 @@ def _entry(thrown: Thrown, rows: Rows) -> Optional[ThrownEntry]:
     movement = rows[SHEET_MOVEMENTS].get(row["movement_id"])
     if movement is not None:
         title = movement_title(title, movement_numeral(movement["movement_number"]), movement["name"].strip())
-    name = "" if is_true(row["is_score"]) else row["instrument_name"].strip()
+    is_combined = is_true(row["is_combined"])
+    name = row["notes"] if is_combined else "" if is_true(row["is_score"]) else row["instrument_name"].strip()
     return ThrownEntry(
         thrown.mark, thrown.date, SHEET_PARTS, name, title, piece_id, row["movement_id"], thrown.row_id, scores=scores,
+        is_combined=is_combined,
     )
 
 
@@ -222,7 +253,7 @@ def brought_back(thrown: Thrown, rows: Rows, lost: Sequence[OldScore] = ()) -> R
     Args:
         thrown: 要拿回來的
         rows: 現在的內容
-        lost: 這台電腦與 Drive 都沒有了的譜：那幾個聲部回來時是缺譜
+        lost: 這台電腦與 Drive 都沒有了的譜：那幾個聲部回來時是缺譜，合併譜不回來
     """
     score = thrown.score
     if score is not None:
@@ -235,13 +266,12 @@ def brought_back(thrown: Thrown, rows: Rows, lost: Sequence[OldScore] = ()) -> R
         return Reverted(_with(rows, {thrown.row_id: {**part, **cells}}), 0)
     found, skipped = reverted(thrown.step, rows)
     gone = {each.md5 or each.file_id for each in lost}
-    blank = dict.fromkeys(REGISTER, "")
-    emptied = {
-        change.row_id: {**found[SHEET_PARTS][change.row_id], **blank} for change in thrown.step.changes
+    emptied = [
+        change.row_id for change in thrown.step.changes
         if gone and change.sheet == SHEET_PARTS and change.after is None and change.row_id in found[SHEET_PARTS]
         and (change.before["md5"] or change.before["drive_file_id"]) in gone
-    }
-    return Reverted(_with(found, emptied), skipped)
+    ]
+    return Reverted(without_scores(found, emptied), skipped)
 
 
 def _with(rows: Rows, parts: Mapping[str, Row]) -> Rows:

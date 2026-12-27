@@ -35,11 +35,11 @@ class Tool:
     Attributes:
         button: 按鈕
         fits: 看樂器表的這一列時有沒有它
-        can_wait: 太窄放不下時先收起來：它做的事在「更多」裡也有
+        can_wait: 看這一列時，太窄放不下就先收起來：它做的事在「更多」裡，或在樂器表那一列上也有
     """
     button: PushButton
     fits: Callable[[VoiceEntry], bool] = lambda _voice: True
-    can_wait: bool = False
+    can_wait: Callable[[VoiceEntry], bool] = lambda _voice: False
 
 
 class _Old(NamedTuple):
@@ -74,7 +74,8 @@ class ScorePane(QWidget):
         self._showing: Optional[Tuple[str, str]] = None  # 現在看的：分譜的編號與檔案
         self._name, self._pages = ShortText("", "strong"), Text("", "muted")
         self._name.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)  # 頁數緊接在名稱後面
-        self._cut = PushButton(phrase("cut.start"), self._start_cut, icon_name="cut")
+        self._cut_words = phrase("cut.start")  # 切到一半的寫「接著切」
+        self._cut = PushButton(self._cut_words, self._start_cut, icon_name="cut")
         self._cut.pressed.connect(self._remember_pressed)
         self._pressed_on = ""  # 按下「切譜」時看的是樂器表的哪一列
         self._tools: List[Tool] = []
@@ -99,7 +100,7 @@ class ScorePane(QWidget):
         whole.addWidget(self._old_bar)
         whole.addWidget(self._body, 1)
         self.setLayout(whole)
-        self.add_tool(Tool(self._cut, lambda _voice: self._is_here))
+        self.add_tool(Tool(self._cut, lambda _voice: self._is_here, lambda voice: not voice.is_combined))
         self._cut.setFocusPolicy(Qt.StrongFocus)  # 按了就離開這一頁：正在改的名稱先收下
 
     def add_tool(self, tool: "Tool"):
@@ -138,7 +139,8 @@ class ScorePane(QWidget):
         path = "" if voice.missing else self._path_of(voice.md5)
         self._is_here = bool(path)
         self._cut.set_kind("main" if voice.is_combined else "plain")  # 還沒切的合併譜，切譜就是這時該做的事
-        self._cut.set_words(phrase("cut.resume" if path and self._is_started(voice.part_id) else "cut.start"))
+        self._cut_words = phrase("cut.resume" if path and self._is_started(voice.part_id) else "cut.start")
+        self._cut.set_words(self._cut_words)
         self._fit()
         if self._old is not None:
             return
@@ -224,6 +226,11 @@ class ScorePane(QWidget):
         """按下「切譜」了；放開之前這一列在別處刪掉，看的會換成別列"""
         self._pressed_on = self._voice.part_id
 
+    @property
+    def waiting_cut(self) -> Optional[Words]:
+        """這個寬度放不下「切譜」、收進「更多」時，那一項寫什麼；看得到或這一列沒有它時為 None"""
+        return self._cut_words if self._is_here and self._old is None and self._cut.isHidden() else None
+
     def _start_cut(self):
         """放開「切譜」：看的還是按下時的那一列才算"""
         if self._pressed_on == self._voice.part_id:
@@ -254,7 +261,7 @@ class ScorePane(QWidget):
         left -= sum(button.full_width() + look.GAP for button in buttons)
         for button in buttons:
             button.show_icon(roomy and left >= 0)
-        spare = [tool.button for tool in self._tools if tool.can_wait and tool.button in buttons]
+        spare = [tool.button for tool in self._tools if tool.button in buttons and tool.can_wait(self._voice)]
         while spare and sum(button.sizeHint().width() + look.GAP for button in buttons) > self.width() - 2 * look.PAD - look.GAP:
             buttons.remove(spare[0])
             spare.pop(0).hide()

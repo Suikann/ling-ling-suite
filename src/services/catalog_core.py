@@ -1013,7 +1013,7 @@ class CatalogCore(ScoreActions):
     # --- 傳到 Drive 的 ---
 
     def _fill(self, change: Callable[[CatalogState], CatalogState], turn: Turn) -> None:
-        """寫下泠靈自己填的（檔案 ID、檔名、資料夾）與傳到哪裡了；看得到的都沒有變，不必通知
+        """寫下泠靈自己填的（檔案 ID、檔名、資料夾）與傳到哪裡了；看得到的多半沒有變，那時不必通知。Drive 與這台電腦都沒有了的變成缺譜
 
         Args:
             change: 吃現在的內容、交出新的（core/catalog_unsent_scores.py）
@@ -1029,9 +1029,16 @@ class CatalogCore(ScoreActions):
                 return
             known, before = state.known_on_drive, self._state.known_on_drive
             self._just_put.update(part_id for part_id in known if known[part_id] != before.get(part_id))
+            is_seen = [part["md5"] for part in self._state.rows[SHEET_PARTS].values()] != [
+                part["md5"] for part in state.rows[SHEET_PARTS].values()
+            ]
             self._store.save(state)
             self._state = state
+            if is_seen:
+                self._view = CatalogView(state, self._view)
             self._look_over(touched=True)
+        if is_seen:
+            self._tell()
 
     def _take_content(self, file_id: str, md5: str, turn: Turn) -> None:
         """Drive 上的檔換了內容，新的已經抄下來：分譜記的內容跟著換，算 Google 那邊的改動"""

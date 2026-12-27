@@ -19,11 +19,11 @@
 """
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Dict, Iterable, List, Mapping, Optional, Set, Tuple
+from typing import Iterable, List, Optional, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS
-from core.catalog_rows import Row, Rows
-from core.catalog_scores import ScorePlace, same_scores, score_place
+from core.catalog_rows import Rows
+from core.catalog_scores import ScorePlace, same_scores, score_place, without_scores
 from core.catalog_state import CatalogState
 from core.catalog_thrown import KEPT_DAYS
 
@@ -170,7 +170,7 @@ def with_seen(state: CatalogState, task: BinTask) -> CatalogState:
 
 
 def with_lost_file(state: CatalogState, task: BinTask, is_here: bool) -> CatalogState:
-    """登記的檔 Drive 上已經沒有了：拿掉登記，這台電腦有內容的另外傳一個；沒有的，那個聲部就是缺譜
+    """登記的檔 Drive 上已經沒有了：拿掉登記，這台電腦有內容的另外傳一個；沒有的，那個聲部就是缺譜（without_scores）
 
     Args:
         state: 現在的內容
@@ -179,22 +179,24 @@ def with_lost_file(state: CatalogState, task: BinTask, is_here: bool) -> Catalog
     """
     rows, known = state.rows, dict(state.known_on_drive)
     uploads = {part_id: "" if file_id == task.key else file_id for part_id, file_id in state.uploads.items()}
-    changed: Dict[str, Row] = {}
-    for part_id, part in rows[SHEET_PARTS].items():
-        if part["drive_file_id"] == task.key:
-            changed[part_id] = {**part, "drive_file_id": "", "file_name": "", **({} if is_here else {"md5": ""})}
-            known.pop(part_id, None)
-            uploads.pop(part_id, None)
-            if is_here:
-                uploads[part_id] = ""
-    sheets: Dict[str, Mapping[str, Row]] = {SHEET_PARTS: {**rows[SHEET_PARTS], **changed}} if changed else {}
+    owners = [part_id for part_id, part in rows[SHEET_PARTS].items() if part["drive_file_id"] == task.key]
+    for part_id in owners:
+        known.pop(part_id, None)
+        uploads.pop(part_id, None)
+        if is_here:
+            uploads[part_id] = ""
+    if is_here:
+        parts = {part_id: {**rows[SHEET_PARTS][part_id], "drive_file_id": "", "file_name": ""} for part_id in owners}
+        rows = {**rows, SHEET_PARTS: {**rows[SHEET_PARTS], **parts}}
+    else:
+        rows = without_scores(rows, owners)
     if task.is_folder:
-        sheets[SHEET_EDITIONS] = {
+        rows = {**rows, SHEET_EDITIONS: {
             edition_id: {**row, "drive_folder_id": ""} if row["drive_folder_id"] == task.file_id else row
             for edition_id, row in rows[SHEET_EDITIONS].items()
-        }
+        }}
     return replace(
-        state, rows={**rows, **sheets}, uploads=uploads, known_on_drive=known,
+        state, rows=rows, uploads=uploads, known_on_drive=known,
         drive_bin={key: at for key, at in state.drive_bin.items() if key != task.key},
     )
 

@@ -8,9 +8,10 @@
 """
 from dataclasses import dataclass
 from operator import eq, itemgetter
-from typing import Dict, List, Mapping, NamedTuple, Sequence, Tuple
+from typing import Collection, Dict, List, Mapping, NamedTuple, Sequence, Tuple
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import REGISTER, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_models import is_true
 from core.catalog_rows import Rows
 from core.catalog_state import CatalogState
 from core.movement_names import movement_numeral, movement_title
@@ -29,13 +30,15 @@ class ScorePlace:
         movement_id: 哪個樂章；整首的是空字串
         part_id: 樂器表的哪一列
         title: 曲名；是樂章的寫到那個樂章：「四季 Ⅱ 夏」
-        voice: 聲部名稱；總譜是空字串
+        voice: 聲部名稱；總譜與合併譜是空字串
+        is_combined: 是還沒切的合併譜
     """
     piece_id: str
     movement_id: str
     part_id: str
     title: str
     voice: str
+    is_combined: bool = False
 
 
 @dataclass(frozen=True)
@@ -66,7 +69,22 @@ def score_place(rows: Rows, part_id: str) -> ScorePlace:
     movement = rows[SHEET_MOVEMENTS].get(part["movement_id"])
     if title and movement is not None:
         title = movement_title(title, movement_numeral(movement["movement_number"]), movement["name"].strip())
-    return ScorePlace(piece_id, part["movement_id"], part_id, title, part["instrument_name"].strip())
+    return ScorePlace(
+        piece_id, part["movement_id"], part_id, title, part["instrument_name"].strip(), is_true(part["is_combined"]),
+    )
+
+
+def without_scores(rows: Rows, part_ids: Collection[str]) -> Rows:
+    """這幾列的譜沒有了：聲部留著，變成缺譜；還沒切的合併譜只有一份譜，整列拿掉"""
+    if not part_ids:
+        return rows
+    blank, parts = dict.fromkeys(REGISTER, ""), {}
+    for part_id, part in rows[SHEET_PARTS].items():
+        if part_id not in part_ids:
+            parts[part_id] = part
+        elif not is_true(part["is_combined"]):
+            parts[part_id] = {**part, **blank}
+    return {**rows, SHEET_PARTS: parts}
 
 
 def wanted_scores(state: CatalogState, before: Sequence[WantedScore] = ()) -> List[WantedScore]:
@@ -92,7 +110,7 @@ def wanted_scores(state: CatalogState, before: Sequence[WantedScore] = ()) -> Li
         md5, voice, score = part["md5"].strip(), part["instrument_name"].strip(), known.get(part_id)
         wanted = (file_id, md5, piece_id, spot[1], title, voice)
         if score is None or wanted != (score.file_id, score.md5, *_shown(score.place)):
-            score = WantedScore(file_id, md5, ScorePlace(piece_id, spot[1], part_id, title, voice))
+            score = WantedScore(file_id, md5, ScorePlace(piece_id, spot[1], part_id, title, voice, is_true(part["is_combined"])))
         found.append((number, score))
     return [score for _number, score in sorted(found, key=itemgetter(0))]
 

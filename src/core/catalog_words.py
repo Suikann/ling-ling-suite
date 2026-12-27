@@ -144,7 +144,9 @@ class CatalogWords:
         return ""
 
     def voice(self, part: Row) -> Words:
-        """分譜的一列是哪個聲部；總譜寫「總譜」"""
+        """分譜的一列是哪個聲部；總譜寫「總譜」，還沒切的合併譜寫「合併譜」"""
+        if is_true(part.get("is_combined", "")):
+            return phrase("library.combined")
         return phrase("library.score") if is_true(part.get("is_score", "")) else part.get("instrument_name", "").strip() or _OTHER
 
     def place(self, part: Row) -> str:

@@ -66,7 +66,10 @@ MENTIONS = {
     ],
     "thrown": [lambda state, md5: replace(state, thrown=(thrown(md5, NOW - timedelta(days=KEPT_DAYS - 1)),))],
     # 切過的合併譜：之後改切法、從切出來的哪一份再切都要它
-    "cuts": [lambda state, md5: replace(state, cuts=(cut_of(md5, "", NOW - timedelta(days=CUT_DAYS - 1)),))],
+    "cuts": [
+        lambda state, md5: replace(state, cuts=(cut_of(md5, "", NOW - timedelta(days=CUT_DAYS - 1)),)),
+        lambda state, md5: replace(state, cuts=(cut_of("", md5, NOW - timedelta(days=CUT_DAYS - 1)),)),
+    ],
     "conflicts": [lambda state, md5: replace(state, conflicts=(
         Conflict(SHEET_PARTS, ("aaaaaaaaaaaaaaaa",), ("md5",), (), {SHEET_PARTS: {"aaaaaaaaaaaaaaaa": part(md5)}}),
     ))],

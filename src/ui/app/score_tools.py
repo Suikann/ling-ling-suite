@@ -70,8 +70,11 @@ class ScoreTools(QObject):
         self._voices, self._editor, self._work = voices, editor, work
         self._fill = PushButton(phrase("score.fill"), lambda: self._open(self._fill, self._swapping()), icon_name="plus")
         self._more = PushButton(phrase("score.more"), lambda: self._open(self._more, self._entries()), icon_name="more")
-        pane.add_tool(Tool(self._fill, lambda voice: not voice.has_score, can_wait=True))
-        pane.add_tool(Tool(self._more, lambda voice: bool(voice.has_score or voice.number or core.old_scores(voice.part_id))))
+        pane.add_tool(Tool(self._fill, lambda voice: not voice.has_score, lambda _voice: True))
+        pane.add_tool(Tool(
+            self._more, lambda voice: bool(voice.has_score or voice.number or core.old_scores(voice.part_id)),
+            lambda voice: voice.is_combined,  # 只有刪除，樂器表那一列上也有
+        ))
         pane.restoring.connect(self._restore)
         self._came_back.connect(lambda finish: finish())
 
@@ -85,6 +88,11 @@ class ScoreTools(QObject):
     def _entries(self) -> List[MenuEntry]:
         """「更多」：有的才列出來"""
         voice, entries = self._pane.voice, []
+        if voice.is_combined:  # 切好就不在了：沒有聲部，也不跟別份換
+            return [(phrase("library.combined.remove"), lambda: self._is_still(voice) and self._editor.remove(voice.part_id))]
+        cutting = self._pane.waiting_cut
+        if cutting is not None:
+            entries.append((cutting, lambda: self._is_still(voice) and self._pane.cutting.emit(voice)))
         if voice.has_score:
             entries.append((phrase("score.replace"), self._swapping()))
         elif not self._fill.isVisible():
@@ -137,10 +145,10 @@ class ScoreTools(QObject):
         return same
 
     def _rows_now(self) -> List[VoiceEntry]:
-        """打開的那一處現在的總譜與每個聲部；那一首已經不在時是空的"""
+        """打開的那一處現在的總譜、合併譜與每個聲部；那一首已經不在時是空的"""
         opened = self._voices.piece
         piece = self._core.view.piece(*place_of(opened)) if opened is not None else None
-        return [piece.score, *piece.voices] if piece is not None else []
+        return [piece.score, *piece.combined, *piece.voices] if piece is not None else []
 
     def _choose(self, voice: VoiceEntry, place: Tuple[str, str]):
         """「選另一個檔案…」：選檔的時候人看著的是打開選單時的那一列
