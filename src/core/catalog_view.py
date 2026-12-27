@@ -282,6 +282,10 @@ class CatalogView:
             number_text(first.number, len(view.voices)) if first else SCORE_NUMBER, tuple(self._composers),
         )
 
+    def edition_of(self, part_id: str) -> str:
+        """分譜的一列在哪個版本；已經不在時是空字串"""
+        return self._rows[SHEET_PARTS].get(part_id, {}).get("edition_id", "")
+
     @cached_property
     def example_naming(self) -> FileNaming:
         """寫檔名的例子用的：第一首有樂器表的第一個聲部；譜庫還沒有時是一首大家都知道的"""

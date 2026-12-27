@@ -293,6 +293,22 @@ class TestOnTheSheet(GoogleCoreTestCase):
         self.assertEqual((self.value(InfoField.YEAR), self.unread_years()), ("1990", []))
 
 
+class TestInOneEdition(InfoTestCase):
+    """打開哪個版本就改哪個版本的樂器表"""
+
+    def test_voices_presets_and_scores_go_into_the_edition_that_is_open(self):
+        self.core._change(lambda edits: add_places(edits, self.wind))
+        first, second = (each.id for each in self.core.view.piece(self.wind).all_editions)
+        movement = self.core.view.piece(self.wind, "", second).movement.id
+        self.core.put_score(self.wind, movement, "", os.path.join(self.folder("總譜", "a.pdf"), "a.pdf"), second)
+        self.core.use_preset(self.wind, "", ("梆笛", "二胡", "琵琶"), second)
+        self.assertEqual([self.core.view.piece(self.wind, movement, each).score.missing for each in (first, second)], [True, False])
+        self.assertEqual([len(self.core.view.piece(self.wind, "", each).voices) for each in (first, second)], [2, 3])
+        self.assertEqual(self.core.undo().spot, Spot(piece_id=self.wind, edition_id=second))
+        with self.assertRaises(NotThere):
+            self.core.add_voice(self.wind, movement, "二胡", edition_id="0" * 16)
+
+
 class TestMenus(InfoTestCase):
     """選單"""
 

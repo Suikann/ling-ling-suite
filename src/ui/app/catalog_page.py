@@ -188,7 +188,8 @@ class CatalogPage(QWidget):
 
     def open_score(self, place: ScorePlace):
         """打開一份譜所在的那一首，選到它"""
-        self.open_piece(place.piece_id, place.movement_id)
+        self._show_opened()
+        self.open_piece(place.piece_id, place.movement_id, self._core.view.edition_of(place.part_id))
         self._voices.pick(place.part_id)
 
     def open_info(self, field: Optional[InfoField] = None):
@@ -219,7 +220,8 @@ class CatalogPage(QWidget):
 
     def look_at_old(self, entry: ThrownEntry):
         """到那個聲部看它以前的一份，看過才換回去"""
-        self.open_piece(entry.piece_id, entry.movement_id)
+        self._show_opened()
+        self.open_piece(entry.piece_id, entry.movement_id, self._core.view.edition_of(entry.part_id))
         self._voices.pick(entry.part_id)
         self._pieces.reveal()
         self._tools.look_at(entry)

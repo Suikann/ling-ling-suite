@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication
 
 from core.catalog_constants import SHEET_PIECES
 from core.catalog_rows import numbered_records
+from core.catalog_scores import ScorePlace
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.locale import set_locale
 from core.piece_info import InfoField
@@ -278,6 +279,17 @@ class TestPlaces(InfoWindowTestCase):
         self.assertEqual([voice.name for voice in self.core.view.piece(piece.id, movement, first.id).voices], ["梆笛"])
         self.window.undo()
         self.assertEqual(self.menu("版本").value(), second.id)
+
+    def test_a_score_is_shown_in_its_own_edition_even_from_the_info_page(self):
+        self.core._change(lambda edits: add_places(edits, self.core.view.pieces[1].id))
+        piece = self.core.view.pieces[1]
+        second = self.core.view.piece(piece.id).all_editions[1].id
+        voice = self.core.view.piece(piece.id, piece.movements[1].id, second).voices[0]
+        self.click(self.window, "曲目資訊")
+        self.window._catalog.open_score(ScorePlace(piece.id, piece.movements[1].id, voice.part_id, piece.title, voice.name))
+        QTest.qWait(1)
+        self.assertEqual((self.menu("樂章").value(), self.menu("版本").value()), (piece.movements[1].id, second))
+        self.assertTrue(self.menu("版本").isVisible())
 
     def test_what_changes_while_the_list_is_open_waits(self):
         menu = self.menu("樂章")
