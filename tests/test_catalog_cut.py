@@ -30,7 +30,7 @@ from core.piece_info import InfoField
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.file_service import FileService
-from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase
+from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, read_as_one
 from tests.failing_writes import Crash, CrashingWrites, FailingWrites
 from tests.stocked_catalog import Stocked, StockedMovement, stock
 from tests.synthetic_pdfs import file_digest, numbered_pdf, shared_pdf
@@ -89,7 +89,7 @@ class TestWhichOneIsCombined(CoreTestCase):
         os.makedirs(folder)
         for file, count in pages.items():
             numbered_pdf(os.path.join(folder, file + ".pdf"), "K", pages=count)
-        self.draft = self.open().read_scores([folder])
+        self.draft = read_as_one(self.open(), [folder])
         return {file.name[:-len(".pdf")]: file.kind for file in self.draft.files}
 
     def test_one_or_two_long_ones_without_an_instrument_are_combined(self):
@@ -131,7 +131,7 @@ class TestWhichOneIsCombined(CoreTestCase):
     def test_the_combined_pdf_can_be_added_after_the_score(self):
         self.kinds("g", 望春風總譜=3)
         path = numbered_pdf(os.path.join(self.outside, "望春風分譜.pdf"), "K", pages=20)
-        self.draft.add(self.open().read_scores([path]))
+        self.draft.add(read_as_one(self.open(), [path]))
         self.assertEqual([file.kind for file in self.draft.files], [FileKind.SCORE, FileKind.COMBINED])
 
 
@@ -225,7 +225,7 @@ class TestOtherScores(CutCase):
         os.makedirs(folder)
         for number, voice in enumerate(voices, start=1):
             numbered_pdf(os.path.join(folder, f"{number:02}-春江花月夜-{voice}.pdf"), "O")
-        chosen = core.read_scores([folder]).chosen() if voices else PieceImport("春江花月夜", "", "", ())
+        chosen = read_as_one(core, [folder]).chosen() if voices else PieceImport("春江花月夜", "", "", ())
         piece_id = core.import_piece(replace(chosen, combined=tuple(
             numbered_pdf(os.path.join(folder, f"{letter}.pdf"), letter, pages=pages) for letter, pages in combined.items()
         )))

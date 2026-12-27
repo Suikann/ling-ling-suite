@@ -18,12 +18,12 @@
 from dataclasses import dataclass
 from enum import Enum
 from itertools import zip_longest
-from typing import Callable, Collection, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Collection, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_constants import (
     SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
 )
-from core.catalog_display import composer_name, edition_names, indistinct_piece, text_key
+from core.catalog_display import composer_name, edition_names, text_key
 from core.catalog_edits import SheetEdits
 from core.catalog_models import Composer, Edition, Movement, Part, Piece, sort_order_key
 from core.catalog_register import active_edition
@@ -41,6 +41,7 @@ class Way(Enum):
     """跟譜庫裡同名的那一首是什麼關係"""
     FILL = "fill"          # 就是它，它還沒有譜：直接放進去
     REPLACE = "replace"    # 就是它，換成修正過的
+    KEEP = "keep"          # 就是它，留著它的譜，它缺的才補上；兩台都加了同一首時才問（core/catalog_twins.py）
     EDITION = "edition"    # 就是它，另一個版本
     NAMESAKE = "namesake"  # 不是，只是同名
 
@@ -52,7 +53,7 @@ class Answer:
     Attributes:
         way: 是什麼關係
         piece_id: 就是哪一首；NAMESAKE 時為空字串
-        edition_id: FILL、REPLACE 放進哪個版本；那一首還沒有版本時為空字串
+        edition_id: FILL、REPLACE、KEEP 放進哪個版本；那一首還沒有版本時為空字串
         name: EDITION 時這一份叫什麼
         old_name: EDITION 時原本那一份叫什麼；原本就有名稱時為空字串
     """
@@ -67,18 +68,22 @@ class Answer:
 class Choice:
     """人選到哪裡了；還沒選的是 None
 
+    選過的那一首以編號認：別處改了它的曲名也還是它。之後改寫作曲家而變成別首的，選的先不算，改回來又算；版本的名稱一直留著。
+
     Attributes:
         piece_id: 就是哪一首；都不是時為空字串
         way: 是什麼關係
         edition_id: 換掉哪個版本的
         name: 這一份叫什麼
         old_name: 原本那一份叫什麼
+        composer: 選的時候作曲家寫什麼
     """
     piece_id: Optional[str] = None
     way: Optional[Way] = None
     edition_id: str = ""
     name: str = ""
     old_name: str = ""
+    composer: str = ""
 
 
 @dataclass(frozen=True)
@@ -90,11 +95,13 @@ class Wanted:
         composer: 作曲家
         arranger: 編曲者
         itself: 它已經在譜庫裡時的編號（core/catalog_twins.py），不跟自己比；還沒放進來時為空字串
+        form: 體裁：《春天》組曲跟譜庫的「春天組曲」是同名的
     """
     title: str
     composer: str = ""
     arranger: str = ""
     itself: str = ""
+    form: str = ""
 
 
 @dataclass(frozen=True)
@@ -139,12 +146,14 @@ class Asks(Enum):
     NOTHING = "nothing"
     WHICH = "which"  # 是哪一首的
     WAY = "way"      # 是什麼關係
+    GONE = "gone"    # 選過的那一首不在了，也沒有別首同名的：要不要當成新的一首
 
 
 class Lacks(Enum):
     """選了，但還缺什麼才能放"""
     NOTHING = "nothing"
     CHOICE = "choice"          # 還沒選
+    GONE = "gone"              # 選過的那一首不在了，要再選
     NAME = "name"              # 版本要有名稱
     SAME_NAME = "same_name"    # 跟別的版本同名
     WHOSE = "whose"            # 作曲家或編曲者至少一個
@@ -198,17 +207,31 @@ def edition_label(edition: Edition) -> str:
     return edition.edition_label.strip() or edition.publisher.strip()
 
 
-def namesakes(find: Find, title: str) -> List[Namesake]:
+def title_keys(title: str, form: str) -> FrozenSet[str]:
+    """曲名比對用的寫法；有體裁的，連著寫的也是。有一個一樣就是同名；沒有曲名的是空的"""
+    return frozenset(filter(None, (text_key(title), text_key(title.strip() + form.strip())))) if title.strip() else frozenset()
+
+
+def namesakes(find: Find, title: str, form: str = "") -> List[Namesake]:
     """譜庫裡同名的每一首，照譜庫的先後
 
     Args:
         find: 從哪裡取列
         title: 曲名；空白時沒有同名的
+        form: 體裁
     """
-    key = text_key(title)
-    pieces = [as_model(row, Piece) for row in find(SHEET_PIECES, "", ()) if key and key in _titles(row)]
-    if not pieces:
-        return []
+    keys = title_keys(title, form)
+    pieces = [as_model(row, Piece) for row in find(SHEET_PIECES, "", ()) if keys & title_keys(row["title"], row["form"])]
+    return _whole(find, pieces)
+
+
+def namesake_of(find: Find, piece_id: str) -> Optional[Namesake]:
+    """譜庫裡的這一首，不管叫什麼；已經不在時為 None"""
+    return next(iter(_whole(find, [as_model(row, Piece) for row in find(SHEET_PIECES, "id", (piece_id,))])), None)
+
+
+def _whole(find: Find, pieces: Sequence[Piece]) -> List[Namesake]:
+    """這幾首連同它們的版本、樂章與分譜"""
     ids = {piece.id for piece in pieces}
     composers = [as_model(row, Composer) for row in find(SHEET_COMPOSERS, "id", {piece.composer_id for piece in pieces})]
     editions = [as_model(row, Edition) for row in find(SHEET_EDITIONS, "piece_id", ids)]
@@ -228,34 +251,56 @@ def namesakes(find: Find, title: str) -> List[Namesake]:
     return [whole(piece) for piece in pieces]
 
 
+def is_same_piece(find: Find, wanted: Wanted, distinction: str = "") -> bool:
+    """跟譜庫裡的一首分不出來：曲名（連同體裁）、作曲家、編曲者與區別都相同"""
+    composer, others = text_key(wanted.composer), (text_key(wanted.arranger), text_key(distinction))
+    return any(
+        each.piece.id != wanted.itself and others == (text_key(each.piece.arranger), text_key(each.piece.distinction))
+        and (composer in each.composers if each.composers else not composer)
+        for each in namesakes(find, wanted.title, wanted.form)
+    )
+
+
 def question(find: Find, wanted: Wanted, choice: Choice = Choice()) -> Question:
     """要問什麼、答了沒有
 
     Args:
         find: 從哪裡取列
         wanted: 要放進來的是哪一首
-        choice: 人選到哪裡了；選的那一首已經不在時當成還沒選
+        choice: 人選到哪裡了；選的那一首已經不在時 lacks 是 GONE，要再選一次
     """
     found = _possible([
-        each for each in namesakes(find, wanted.title) if each.piece.id != wanted.itself
+        each for each in namesakes(find, wanted.title, wanted.form) if each.piece.id != wanted.itself
     ], text_key(wanted.composer))
-    chosen = next((each for each in found if each.piece.id == choice.piece_id), None)
-    if not found:
-        return Question(Asks.NOTHING)
-    if len(found) > 1 and chosen is None:
+    picked = next((each for each in found if each.piece.id == choice.piece_id), None) or (
+        namesake_of(find, choice.piece_id) if choice.piece_id else None)
+    if picked is not None and not _is_still(picked, wanted, choice):
+        picked, choice = None, Choice()
+    is_gone = bool(choice.piece_id) and picked is None
+    if not found and picked is None:
+        return Question(Asks.GONE, lacks=Lacks.GONE) if is_gone else Question(Asks.NOTHING)
+    if len(found) > 1 and picked is None:
         if choice.piece_id != "":
-            return Question(Asks.WHICH, tuple(found), lacks=Lacks.CHOICE)
+            return Question(Asks.WHICH, tuple(found), lacks=Lacks.GONE if is_gone else Lacks.CHOICE)
         return Question(Asks.WHICH, tuple(found), *_as_namesake(find, wanted))
-    one = chosen or found[0]
-    if not one.has_scores:
+    one = picked or found[0]
+    if is_gone:
+        return Question(Asks.WAY, (one,), lacks=Lacks.GONE)
+    if not one.has_scores and choice.way is not Way.NAMESAKE:
         return Question(Asks.NOTHING, (one,), Answer(Way.FILL, one.piece.id, one.active))
-    if choice.way is Way.REPLACE and choice.edition_id in {each.id for each in one.editions}:
-        return Question(Asks.WAY, (one,), Answer(Way.REPLACE, one.piece.id, choice.edition_id))
+    if choice.way in (Way.REPLACE, Way.KEEP) and choice.edition_id in {each.id for each in one.editions}:
+        return Question(Asks.WAY, (one,), Answer(choice.way, one.piece.id, choice.edition_id))
     if choice.way is Way.EDITION:
         return Question(Asks.WAY, (one,), *_as_edition(one, choice))
     if choice.way is Way.NAMESAKE:
         return Question(Asks.WAY, (one,), *_as_namesake(find, wanted))
     return Question(Asks.WAY, (one,), lacks=Lacks.CHOICE)
+
+
+def _is_still(picked: Namesake, wanted: Wanted, choice: Choice) -> bool:
+    """選過的還算數：作曲家跟選的時候寫的一樣，或寫的就是那一首的；那一首沒有寫的，寫誰都還是它"""
+    composer = text_key(wanted.composer)
+    return composer == text_key(choice.composer) or not picked.composers or composer in picked.composers
 
 
 def alike_titles(find: Find, title: str) -> List[str]:
@@ -273,12 +318,6 @@ def alike_titles(find: Find, title: str) -> List[str]:
         if len(other) >= _SHORTEST_ALIKE and (key in other or other in key):
             found.append(row["title"].strip())
     return list(dict.fromkeys(found))
-
-
-def _titles(piece: Row) -> Tuple[str, ...]:
-    """曲目的一列的曲名，比對用的寫法；有體裁的，連著寫的也是"""
-    title, form = piece["title"].strip(), piece["form"].strip()
-    return (text_key(title), text_key(title + form)) if form else (text_key(title),)
 
 
 def _possible(found: Sequence[Namesake], composer: str) -> List[Namesake]:
@@ -314,8 +353,6 @@ def _as_namesake(find: Find, wanted: Wanted) -> Tuple[Optional[Answer], Lacks]:
     """當成只是同名：作曲家或編曲者要寫一個，而且跟譜庫裡的每一首都分得出來"""
     if not wanted.composer.strip() and not wanted.arranger.strip():
         return None, Lacks.WHOSE
-    pieces = [as_model(row, Piece) for row in find(SHEET_PIECES, "", ())]
-    composers = [as_model(row, Composer) for row in find(SHEET_COMPOSERS, "", ())]
-    if indistinct_piece(wanted.title, wanted.composer, wanted.arranger, "", pieces, composers, wanted.itself):
+    if is_same_piece(find, wanted):
         return None, Lacks.SAME_PIECE
     return Answer(Way.NAMESAKE), Lacks.NOTHING

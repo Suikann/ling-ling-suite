@@ -18,7 +18,7 @@ from services.catalogs import Catalogs
 from services.file_service import FileService
 from services.google_auth_service import LoginFailed, LoginFailure, LoginReason
 from services.preferences_service import PreferencesService
-from tests.catalog_core_case import score_folder
+from tests.catalog_core_case import read_as_one, score_folder
 from tests.failing_writes import FailingWrites
 from tests.fake_account import FakeAccount
 from tests.manual_jobs import ManualJobs
@@ -71,7 +71,7 @@ class CatalogsTestCase(unittest.TestCase):
         """匯入一首到現在用的譜庫"""
         folder = score_folder(os.path.join(self.folder, "使用者的檔案"), title, f"01-{title}-梆笛.pdf")
         core = self.catalogs.core
-        core.import_piece(core.read_scores([folder]).chosen())
+        core.import_piece(read_as_one(core, [folder]).chosen())
 
 
 class TestSignIn(CatalogsTestCase):

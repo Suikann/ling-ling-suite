@@ -23,6 +23,7 @@ from core.locale import set_locale, t
 from core.voice_edits import NotThere
 from services.pdf_service import OpenedPdf, PageCutter
 from tests.app_window_case import AppWindowTestCase
+from tests.catalog_core_case import read_as_one
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.synthetic_pdfs import HeadedPage, encrypted_pdf, headed_pdf, numbered_pdf
 from ui.app.cut_sheet import CutSheet
@@ -43,7 +44,7 @@ class CutWindowCase(AppWindowTestCase):
         os.makedirs(folder, exist_ok=True)
         path = path or numbered_pdf(os.path.join(folder, f"{title}-分譜.pdf"), "P", pages=pages)
         core = self.open_core()
-        self.piece = core.import_piece(core.read_scores([path]).chosen())
+        self.piece = core.import_piece(read_as_one(core, [path]).chosen())
         core.use_preset(self.piece, "", voices)
         window = self.open_window()
         self.activate(window)
@@ -306,7 +307,7 @@ class TestOtherScores(CutWindowCase):
         numbered_pdf(os.path.join(folder, "望春風-管樂分譜.pdf"), "W", pages=6)
         numbered_pdf(os.path.join(folder, "望春風-弦樂分譜.pdf"), "X", pages=4)
         core = self.open_core()
-        self.piece = core.import_piece(core.read_scores([folder]).chosen())
+        self.piece = core.import_piece(read_as_one(core, [folder]).chosen())
         core.use_preset(self.piece, "", ("梆笛", "高笙", "高胡", "二胡"))
         window = self.open_window()
         self.activate(window)

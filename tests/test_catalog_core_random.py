@@ -34,7 +34,7 @@ from core.catalog_drive_names import DriveNames
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_namesakes import Choice, Wanted, Way
 from core.catalog_owners import OWNED_SHEETS, owners_of
-from core.catalog_rows import Rows
+from core.catalog_rows import Rows, numbered_records
 from core.catalog_status import StatusKind
 from core.catalog_take_back import ThrownEntry
 from core.constants import LOCALE_ZH_TW
@@ -49,7 +49,7 @@ from services.catalog_sending import QUIET_SECONDS
 from services.catalog_service import CatalogService
 from services.google_link import Remote
 from services.score_actions import ScoreNotHere
-from tests.catalog_core_case import GoogleCoreTestCase, add_places, score_folder
+from tests.catalog_core_case import GoogleCoreTestCase, add_places, read_as_one, score_folder
 from tests.failing_writes import Crash, CrashingWrites
 from tests.fake_google_catalog import ROOT
 from tests.random_cuts import RandomCuts
@@ -133,7 +133,7 @@ class Computer:
         """匯入一首；有的再加上第二個版本與兩個樂章"""
         title = f"{self.name}第{step}首"
         folder = score_folder(self._case.outside, title, f"01-{title}-梆笛.pdf", f"02-{title}-二胡.pdf")
-        chosen = self.core.read_scores([folder]).chosen()
+        chosen = read_as_one(self.core, [folder]).chosen()
         if self._chance.random() < 0.7:
             whole = numbered_pdf(os.path.join(folder, "全.pdf"), f"{len(self._parts)} {step}", pages=4)
             chosen = replace(chosen, combined=(whole,))
@@ -243,28 +243,66 @@ class Computer:
             self._parts.update(each.row_id for each in changes if each.sheet == SHEET_PARTS)
 
     def add_the_same(self, step: int) -> None:
-        """加一首兩台都會加的；這台已經有同名的就不加"""
+        """加一首兩台都會加的，多半把各欄都填了；這台已經有同名的就不加。會改到同一處時，有時兩台放的檔也一樣，或還沒有譜"""
         title = f"兩台都有{self._chance.randint(1, 3)}"
-        if not self.core.view.is_taken(Wanted(title)):
-            folder = score_folder(self._case.outside, f"{self.name}{step}同", f"{title}-琵琶.pdf", f"{title}-二胡.pdf")
-            changes = self._do(lambda: self.core.import_piece(self.core.read_scores([folder]).chosen()))
+        if self.core.view.is_taken(Wanted(title)):
+            return
+        kind = self._chance.random() if self.shares else 1
+        if kind < 0.2:
+            self._do(lambda: self.core.create_piece(title))
+        else:
+            folder = os.path.join(self._case.outside, f"{title}同一份")
+            if kind > 0.5 or not os.path.isdir(folder):
+                name = f"{title}同一份" if kind <= 0.5 else f"{self.name}{step}同"
+                folder = score_folder(self._case.outside, name, f"{title}-琵琶.pdf", f"{title}-二胡.pdf")
+            changes = self._do(lambda: self.core.import_piece(read_as_one(self.core, [folder]).chosen()))
             self._parts.update(each.row_id for each in changes if each.sheet == SHEET_PARTS)
+        if self._chance.random() < 0.7:
+            self._do(lambda: self.core._change(lambda edits: self._fill_in(edits, title)))
+
+    def _fill_in(self, edits, title: str) -> None:
+        """剛加的那一首各欄都填上值；兩台有時填得一樣"""
+        piece_id = next(entry.id for entry in reversed(self.core.view.pieces) if entry.title == title)
+        editions = [row["id"] for row in self.rows[SHEET_EDITIONS].values() if row["piece_id"] == piece_id]
+        for sheet, keys, is_mine in (
+            (SHEET_PIECES, ("notes", "genre", "opus", "instrumentation"), lambda row: row["id"] == piece_id),
+            (SHEET_EDITIONS, ("publisher", "notes", "year", "not_for_loan"), lambda row: row["id"] in editions),
+            (SHEET_PARTS, ("notes", "headcount_min"), lambda row: row["edition_id"] in editions),
+        ):
+            for number, row in numbered_records(edits.tables[sheet], sheet):
+                for key in keys if is_mine(row) else ():
+                    edits.set(sheet, number, key, self._chance.choice({
+                        "not_for_loan": ("", "TRUE"), "headcount_min": ("", "1", "2"),
+                    }.get(key, ("", "兩台一樣", f"{self.name}寫的{self._chance.randint(1, 9)}"))))
+        edits.add(SHEET_DURATIONS, {"piece_id": piece_id, "seconds": self._chance.choice(("300", "310"))})
 
     def settle_twin(self, step: int) -> None:
         """別台也加了同名的，說是哪一種；各做各的時候只說只是同名，才不會動到別台加的"""
         if self.core.twins:
             twin = self._chance.choice(self.core.twins)
-            one = self.core.view.question(Wanted(twin.title, itself=twin.piece_id)).pieces[0]
+            one = self.core.view.question(twin.wanted(twin.composer, twin.arranger)).pieces[0]
             choices = [Choice(way=Way.NAMESAKE)]
             if self.shares:
                 choices += [
                     Choice(one.piece.id, Way.REPLACE, one.active), Choice(one.piece.id, Way.EDITION, "", f"{step}版", f"{step}舊版"),
+                    Choice(one.piece.id, Way.KEEP, one.active),
                 ]
             arranger = f"{self.name}{step}"
-            answer = self.core.view.question(Wanted(twin.title, "", arranger, twin.piece_id), self._chance.choice(choices)).answer
+            answer = self.core.view.question(twin.wanted("", arranger), self._chance.choice(choices)).answer
             if answer is not None and (self.shares or answer.way is Way.NAMESAKE):
-                changes = self._do(lambda: self.core.settle_twin(twin.piece_id, answer, arranger=arranger))
+                found = self.core.twin_differences(twin.piece_id, answer)
+                picks = {each.place: self._chance.random() < 0.5 for each in found}
+                mine, filled = self.rows[SHEET_PIECES][twin.piece_id], []
+                changes = self._do(lambda: filled.append(self.core.settle_twin(twin.piece_id, answer, arranger=arranger, picks=picks)))
                 self._parts.update(each.row_id for each in changes if each.sheet == SHEET_PARTS)
+                self._check_nothing_lost(mine, filled[0].piece_id, {each.keys[0] for each in found if not picks[each.place]})
+
+    def _check_nothing_lost(self, mine: Mapping[str, str], piece_id: str, given_up: Set[str]) -> None:
+        """自己那一首填過的都在放好的那一首，除非選了用別台的"""
+        now = self.rows[SHEET_PIECES][piece_id]
+        for key in ("notes", "genre", "opus", "instrumentation"):
+            if mine[key].strip() and key not in given_up:
+                self._case.assertEqual(now[key], mine[key], f"合成一首之後少了 {key}")
 
     def create_piece(self, step: int) -> None:
         """先建一首還沒有譜的"""
@@ -635,7 +673,36 @@ class Round(GoogleCoreTestCase):
                 write(change)
             sheets.write_cells = write_after_the_other
             return self.connect(sheets)
-        return self.opened(name, files, Remote(connect, self.jobs))
+        core = self.opened(name, files, Remote(connect, self.jobs))
+        join = core._join_plain_twins
+        core._join_plain_twins = lambda: self.join_plain_twins(core, join)
+        return core
+
+    def join_plain_twins(self, core: CatalogCore, join: Callable[[], None]) -> None:
+        """不必問就併成一首的（兩台放的檔一樣，或還沒有譜）：自己那一首填過的，都要在留著的那一首"""
+        before = core._state.rows
+        join()
+        after = core._state.rows
+        gone = {sheet: [row for row_id, row in before[sheet].items() if row_id not in after[sheet]] for sheet in CORE_SHEETS}
+        pieces = {row["id"]: core.joined_into(row["id"]) for row in gone[SHEET_PIECES]}
+        editions = {row["id"]: pieces[row["piece_id"]] for row in gone[SHEET_EDITIONS]}
+        for sheet, keys in (
+            (SHEET_PIECES, ("notes", "genre", "opus", "instrumentation")), (SHEET_EDITIONS, ("publisher", "notes", "year", "not_for_loan")),
+            (SHEET_PARTS, ("notes", "headcount_min", "md5")),
+        ):
+            for row in gone[sheet]:
+                target = pieces[row["id"]] if sheet == SHEET_PIECES else editions[row["id" if sheet == SHEET_EDITIONS else "edition_id"]]
+                kept = {each["id"] for each in after[SHEET_EDITIONS].values() if each["piece_id"] == target}
+                there = [
+                    each for each in after[sheet].values()
+                    if target in (each["id"], each.get("piece_id")) or each.get("edition_id") in kept
+                ]
+                for key in keys:
+                    self.assertTrue(not row[key] or row[key] in {each[key] for each in there}, f"併成一首之後少了 {sheet} {key}")
+        self.live.note([
+            Changed(sheet, row_id, before[sheet].get(row_id), after[sheet].get(row_id)) for sheet in CORE_SHEETS
+            for row_id in dict.fromkeys((*before[sheet], *after[sheet])) if before[sheet].get(row_id) != after[sheet].get(row_id)
+        ], is_new=False)
 
     def setUp(self):
         super().setUp()

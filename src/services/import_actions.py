@@ -14,13 +14,15 @@
     core.create_piece("彝族舞曲", "王惠然")                              # 還沒有譜的
 """
 from dataclasses import replace
-from typing import TYPE_CHECKING, Collection, Dict, List, Sequence, Tuple
+from typing import TYPE_CHECKING, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from core.catalog_import import PieceImport, Placed, create_piece, place_import
-from core.catalog_namesakes import Answer, Way
+from core.catalog_import import PieceExists, PieceImport, Placed, create_piece, place_import
+from core.catalog_namesakes import Answer, Way, in_rows
 from core.catalog_steps import Spot
-from core.catalog_twins import Twin, open_twins, settle_twin
+from core.catalog_twins import Difference, DifferencePlace, Twin, Undecided, differences, open_twins, plain_answer, settle_twin
 from core.import_draft import ImportDraft
+from core.score_edits import OnHuaXia
+from core.voice_edits import NotThere
 from services.import_reader import ImportReader, ReadScores
 from services.local_catalog import Importing
 
@@ -43,10 +45,6 @@ class ImportActions:
             OSError: 有資料夾讀不到，或選的檔已經不在
         """
         return self.reader.read_all(paths)
-
-    def read_scores(self: "CatalogCore", paths: Sequence[str]) -> ImportDraft:
-        """同 read_batches，但全部當成同一首"""
-        return self.reader.read_together(paths)[0]
 
     def keep_unpacked(self: "CatalogCore", drafts: Collection[ImportDraft]) -> None:
         """刪掉已經用不到的解開的壓縮檔
@@ -123,7 +121,18 @@ class ImportActions:
         """這台電腦加的、別台也加了同名的，還沒說是哪一種"""
         return tuple(open_twins(self._state.twins, self._state.rows))
 
-    def settle_twin(self: "CatalogCore", piece_id: str, answer: Answer, composer: str = "", arranger: str = "") -> Placed:
+    def twin_differences(self: "CatalogCore", piece_id: str, answer: Answer) -> Tuple[Difference, ...]:
+        """照選的放成同一首時，兩邊都填了而不同的，要人選留哪一個（settle_twin 的 picks）；什麼都不改
+
+        Raises:
+            NotThere, PieceExists: 同 settle_twin
+        """
+        return differences(self._scratch(self._state), piece_id, answer)
+
+    def settle_twin(
+        self: "CatalogCore", piece_id: str, answer: Answer, composer: str = "", arranger: str = "",
+        picks: Optional[Mapping[DifferencePlace, bool]] = None,
+    ) -> Placed:
         """說好是哪一種：就是同一首的，把自己的那一首放進另一首；只是同名的，寫上作曲家或編曲者（core/catalog_twins.py）
 
         Args:
@@ -131,16 +140,43 @@ class ImportActions:
             answer: 是什麼關係
             composer: 只是同名時的作曲家
             arranger: 只是同名時的編曲者
+            picks: 兩邊不同的各用不用自己的（twin_differences）
 
         Raises:
             NotThere: 自己的那一首、選的那一首或版本已經不在
             PieceExists: 照選的放會分不出來
+            Undecided: 有兩邊不同的沒有選
             CatalogReadOnly: 這次不能改譜庫
             OSError: 寫不進這台電腦
         """
         return self._change(
-            lambda edits: settle_twin(edits, piece_id, answer, composer, arranger),
+            lambda edits: settle_twin(edits, piece_id, answer, composer, arranger, picks),
             lambda placed: Spot(piece_id=placed.piece_id, movement_id=next(iter(placed.movement_ids), "")),
             lambda state: replace(state, twins={mine: other for mine, other in state.twins.items() if mine != piece_id})
             if answer.way is Way.NAMESAKE else state,  # 就是同一首的，自己那一首不在就不問了；復原之後再問
         )
+
+    def joined_into(self: "CatalogCore", piece_id: str) -> str:
+        """不必問、已經併進別台加的那一首的，現在是哪一首；沒有併過的為空字串。只記到關掉為止"""
+        return self._joined_twins.get(piece_id, "")
+
+    def _join_plain_twins(self: "CatalogCore") -> None:
+        """別台也加了同一首、不必問就知道怎麼放的（core/catalog_twins.py 的 plain_answer），直接併成一首；_lock 拿著時呼叫
+
+        不算人做的一步：復原不會又變成兩首。
+
+        Raises:
+            OSError: 寫不進這台電腦，維持原本的樣子
+        """
+        for piece_id, other in self._state.twins.items():
+            answer = plain_answer(in_rows(self._state.rows), piece_id, other)
+            if answer is None:
+                continue
+            batch = self._scratch(self._state)
+            try:
+                placed = settle_twin(batch, piece_id, answer)
+            except (Undecided, PieceExists, NotThere, OnHuaXia):
+                continue  # 有要人選的，留著問
+            twins = {mine: each for mine, each in self._state.twins.items() if mine != piece_id}
+            self._keep_changed(replace(self._changed_by(self._state, batch), twins=twins))
+            self._joined_twins[piece_id] = placed.piece_id

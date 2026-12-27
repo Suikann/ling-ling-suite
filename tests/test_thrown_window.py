@@ -26,7 +26,7 @@ from ui.app.thrown_card import ThrownCard
 from ui.app.voice_list import VoiceList
 from ui.app.window import Place
 from tests.app_window_case import AppWindowTestCase
-from tests.catalog_core_case import add_places, score_folder
+from tests.catalog_core_case import add_places, read_as_one, score_folder
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.synthetic_pdfs import file_digest, numbered_pdf
 
@@ -138,7 +138,7 @@ class ThrownWindowTestCase(ThrownTestCase):
         for number, name in enumerate(names):
             numbered_pdf(os.path.join(folder, name), f"score {number}", pages=3)
         core = self.open_core()
-        self.piece_id = core.import_piece(core.read_scores([folder]).chosen())
+        self.piece_id = core.import_piece(read_as_one(core, [folder]).chosen())
         core.stop()
         self.window = self.open_window()
         self.core = self.catalogs.core

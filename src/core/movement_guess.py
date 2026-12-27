@@ -68,6 +68,11 @@ def movement_from(words: str) -> MovementName:
     return _recognized(words)[1]
 
 
+def listed_movement(number: str, name: str) -> MovementName:
+    """樂章工作表的一列（樂章編號、名稱）是哪個樂章"""
+    return movement_from(f"{number} {name}".strip())
+
+
 def are_movements(names: Sequence[str]) -> bool:
     """一起放的這幾個資料夾，從名稱就看得出是同一套的樂章：同一種寫法、沒有兩個一樣，中間可以夾著序曲、尾聲
 

@@ -14,7 +14,7 @@ from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QAbstractItemDelegate, QGridLayout, QWidget
 from core.catalog_import import Changes, PieceImport, changes_of, movement_of
-from core.catalog_namesakes import Asks, Lacks, Namesake, Question
+from core.catalog_namesakes import Asks, Namesake, Question
 from core.catalog_view import CatalogView
 from core.constants import CompressionProblem
 from core.import_draft import DraftFile, FileKind, ImportBatch, ImportDraft
@@ -22,7 +22,7 @@ from core.locale import phrase, t, written
 from core.movement_guess import MovementName
 from ui.app import look
 from ui.app.parts import Field, PushButton, ShortText, Switch, Text, Words, band, beside, column, open_menu, panel, row
-from ui.app.question_box import QuestionBox, namesake_words
+from ui.app.question_box import QuestionBox, lacking_words, namesake_words, options_of
 from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, badge, button, width_of
 
 _KINDS = {
@@ -244,8 +244,11 @@ class ImportPage(QWidget):
         self._files.changing.connect(self._open_kinds)
         self._files.renamed.connect(self._rename)
         self._cancel = PushButton(phrase("import.cancel"), self.cancelled.emit)
-        self._accept_all = PushButton("", self._order_all)
-        self._accept = PushButton(phrase("import.accept"), self._order, "main")
+        self._accept_all = PushButton("", lambda: self._order(self._everything_like))
+        self._accept = PushButton(phrase("import.accept"), lambda: self._order(self._one), "main")
+        self._pressed: Optional[ImportOrder] = None
+        self._accept_all.pressed.connect(lambda: self._remember_pressed(self._everything_like))
+        self._accept.pressed.connect(lambda: self._remember_pressed(self._one))
         self._arrange()
 
     @property
@@ -398,7 +401,7 @@ class ImportPage(QWidget):
             """換成修正過的會換掉什麼"""
             return changes_of(one, edition_id, [each.chosen() for each in together])
         full_title = one_place_title(asked.pieces[0], draft.chosen()) if asked.asks is Asks.WAY and not self._batch.is_suite else ""
-        self._question.show_question(asked, draft.about, full_title, changes, told)
+        self._question.show_question(asked, draft.about, options_of(asked, full_title, changes), told)
 
     def _show_place(self):
         """第幾首、是不是同一套；只有一首時不寫"""
@@ -415,13 +418,12 @@ class ImportPage(QWidget):
 
     def _warnings(self, view: CatalogView, together: Sequence[ImportDraft]) -> Words:
         """要注意的；參數同 _show_question"""
-        draft, lacks = self._draft, self._asked.lacks
+        draft = self._draft
         others = [each for each in together if each is not draft]
         doubts = sum(each.doubts for each in others)
         is_taken = draft.is_blank and view.is_taken(draft.wanted)
         return beside(
-            phrase("import.same_edition") if lacks is Lacks.SAME_NAME else "",
-            phrase("import.same_piece", title=draft.title.strip()) if lacks is Lacks.SAME_PIECE or is_taken else "",
+            phrase("import.same_piece", title=draft.title.strip()) if is_taken else lacking_words(self._asked, draft.title.strip()),
             phrase("import.same_movement") if self._batch.repeats_a_movement else "",
             phrase("import.others_empty") if draft.ready and not all(each.ready for each in others) else "",
             phrase("import.broken", count=draft.broken) if draft.broken else "",
@@ -429,20 +431,29 @@ class ImportPage(QWidget):
             phrase("import.others_doubts", count=doubts) if doubts else "",
         )
 
-    def _order(self):
-        """按了「匯入譜庫」：這一首，或整套"""
+    def _one(self) -> ImportOrder:
+        """「匯入譜庫」要放的：這一首，或整套"""
         draft, batch, answer = self._draft, self._batch, self._asked.answer
         if draft.is_blank:
-            self.accepted.emit(ImportOrder((draft,)))
-        elif batch.is_suite:
-            self.accepted.emit(ImportOrder(tuple(batch.drafts), (tuple(batch.chosen(answer)),)))
-        else:
-            self.accepted.emit(ImportOrder((draft,), ((draft.chosen(answer),),)))
+            return ImportOrder((draft,))
+        if batch.is_suite:
+            return ImportOrder(tuple(batch.drafts), (tuple(batch.chosen(answer)),))
+        return ImportOrder((draft,), ((draft.chosen(answer),),))
 
-    def _order_all(self):
-        """按了「都這樣放」：照同樣的選法放得進去的全部；其他的留著"""
+    def _everything_like(self) -> ImportOrder:
+        """「都這樣放」要放的：照同樣的選法放得進去的全部；其他的留著"""
         found = list(self._batch.all_like(self._draft.about.choice, self._view().question))
-        self.accepted.emit(ImportOrder(tuple(draft for draft, _answer in found), tuple((draft.chosen(answer),) for draft, answer in found)))
+        return ImportOrder(tuple(draft for draft, _answer in found), tuple((draft.chosen(answer),) for draft, answer in found))
+
+    def _remember_pressed(self, order: Callable[[], ImportOrder]):
+        """按下按鈕的時候要放的是什麼"""
+        self._pressed = order()
+
+    def _order(self, order: Callable[[], ImportOrder]):
+        """放開按鈕：交出要放的；按著的時候背後變了，已經不是看到的那樣，就不做"""
+        now = order()
+        if now == self._pressed:
+            self.accepted.emit(now)
 
     def _open_kinds(self, file: DraftFile, place: QPoint):
         """「更改」的選單：改聲部名稱，或其實是別的"""

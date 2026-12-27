@@ -15,7 +15,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -26,6 +26,7 @@ from core.catalog_state import CatalogState, unpacked
 from core.catalog_status import CatalogStatus, StatusKind
 from core.catalog_view import PieceView
 from core.constants import LOCALE_ZH_TW
+from core.import_draft import ImportDraft
 from services.catalog_core import CatalogCore
 from services.google_link import Remote
 from services.catalog_service import CatalogService
@@ -58,6 +59,11 @@ def score_folder(parent: str, name: str, *files: str) -> str:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(file)
     return folder
+
+
+def read_as_one(core: CatalogCore, paths: Sequence[str]) -> ImportDraft:
+    """把這些檔與資料夾讀成要匯入的一首，不管放在幾個資料夾裡"""
+    return core.reader.read_together(paths)[0]
 
 
 def add_places(edits, piece_id: str) -> None:
@@ -97,7 +103,7 @@ class CoreTestCase(unittest.TestCase):
 
     def import_into(self, core: CatalogCore, *paths: str) -> str:
         """照泠靈猜的匯入，回傳曲目的編號"""
-        return core.import_piece(core.read_scores(paths).chosen())
+        return core.import_piece(read_as_one(core, paths).chosen())
 
     def imported(self, core: CatalogCore, *paths: str) -> PieceView:
         """照泠靈猜的匯入，回傳打開的那一首"""

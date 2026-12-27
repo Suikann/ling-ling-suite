@@ -17,6 +17,7 @@ from core.catalog_import import PieceImport, VoiceImport
 from core.import_draft import FileKind
 from core.locale import get_locale, t
 from core.movement_guess import movement_from
+from core.piece_info import InfoField
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.test_library_window import LibraryTestCase
 from ui.app.import_page import ImportPage
@@ -237,15 +238,52 @@ class TestNamesakes(ImportCase):
         self.assertFalse(self.can_import(window))
 
     def test_what_was_picked_is_gone_by_the_time_it_is_imported(self):
-        """選好之後那一首在別處刪掉了：不必再問，照新的一首放"""
+        """選好之後那一首在別處刪掉了：停下來說，再選一次才放，不會自己變成匯入新的一首"""
         piece_id = self.stock("望春風", "鄧雨賢", "梆笛")
         window = self.opened(self.folder("新的", "望春風-梆笛.pdf"))
         self.pick(window, "換成修正過的譜")
         self.catalogs.core.remove_piece(piece_id)
-        self.wait_for(lambda: self.can_import(window) and "作曲家未填" not in self.words_on(window), "重新看過")
-        self.assertTrue(self.can_import(window))
+        self.said(window, "譜庫的「望春風」剛剛變了，再選一次")
+        self.assertFalse(self.can_import(window))
+        self.assertEqual(self.options(window), [(False, "當成新的一首", "選過的那一首已經不在譜庫")])
+        self.pick(window, "當成新的一首")
         self.accept(window)
         self.assertEqual(self.rows_of(window, "曲目"), [["望春風", "作曲家未填", "缺 1"]])
+
+    def test_what_was_picked_is_renamed_elsewhere(self):
+        """選好之後別處改了它的曲名：還是那一首，寫出新的名稱"""
+        piece_id = self.stock("望春風", "鄧雨賢", "梆笛")
+        window = self.opened(self.folder("新的", "望春風-梆笛.pdf"))
+        self.pick(window, "換成修正過的譜")
+        self.catalogs.core.set_info(piece_id, "", "", InfoField.TITLE, "望春風（新編）")
+        self.wait_for(lambda: "新編" in str(self.options(window)), "寫出新的名稱")
+        self.assertEqual(self.options(window)[0][:2], (True, "就是鄧雨賢的「望春風（新編）」，換成修正過的譜"))
+        self.accept(window)
+        self.assertEqual(self.rows_of(window, "曲目"), [["望春風（新編）", "鄧雨賢"]])
+
+    def test_the_answer_changes_while_the_button_is_being_pressed(self):
+        """按下「匯入譜庫」之後先建的那一首不見了：放開不會匯入成新的一首"""
+        piece_id = self.open_core().create_piece("望春風", "鄧雨賢")
+        window = self.opened(self.folder("新的", "望春風-梆笛.pdf"))
+        self.assertIn("會放進先建好的鄧雨賢的「望春風」", self.words_on(window))
+        button = self.button(window, "匯入譜庫")
+        QTest.mousePress(button, Qt.LeftButton)
+        self.catalogs.core.remove_piece(piece_id)
+        self.wait_for(lambda: "會放進" not in str(self.words_on(window)), "重新看過")
+        QTest.mouseRelease(button, Qt.LeftButton)
+        QTest.qWait(50)
+        self.assertEqual(len(self.catalogs.core.view.pieces), 0)
+        self.assertTrue(self.can_import(window))
+
+    def test_the_new_edition_is_opened(self):
+        """匯入成另一個版本之後，打開的是新的那一個，不是使用中的"""
+        self.stock("望春風", "鄧雨賢", "梆笛")
+        window = self.opened(self.folder("新的", "望春風-琵琶.pdf"))
+        self.pick(window, "另一個版本")
+        self.fill(window, "這份叫什麼", "社團打的")
+        self.fill(window, "原本那份叫什麼", "手抄譜")
+        self.accept(window)
+        self.assertEqual([row[1] for row in self.rows_of(window, "樂器表") if row[0].isdigit()], ["琵琶"])
 
     def test_the_keyboard_can_answer(self):
         self.stock("望春風", "鄧雨賢", "梆笛")

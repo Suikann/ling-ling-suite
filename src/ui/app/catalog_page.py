@@ -15,17 +15,17 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
 from core.catalog_cuts import CutDraft
 from core.catalog_import import PieceExists, Placed
-from core.catalog_namesakes import Answer, Way
+from core.catalog_namesakes import Way
 from core.catalog_scores import ScorePlace
 from core.catalog_status import CatalogStatus
 from core.catalog_steps import Area, Spot
 from core.catalog_take_back import ThrownEntry
 from core.catalog_trouble import TroubleKind
-from core.catalog_twins import Twin
+from core.catalog_twins import Undecided
 from core.catalog_view import VoiceEntry
 from core.constants import CLOSE_WAIT_SECONDS, PDF_EXTENSION
 from core.disk_words import why_not_stored
-from core.import_draft import About, ImportBatch, ImportDraft
+from core.import_draft import ImportBatch, ImportDraft
 from core.locale import Phrase, phrase
 from core.movement_guess import MovementName
 from core.piece_info import InfoField
@@ -50,7 +50,7 @@ from ui.app.score_tools import ScoreTools
 from ui.app.seen import Sight
 from ui.app.sheet_editor import SheetEditor
 from ui.app.status_panel import about
-from ui.app.twin_page import TwinPage
+from ui.app.twin_page import Settled, TwinPage
 from ui.app.voice_list import VoiceList
 from ui.app.voice_rows import voice_words
 from ui.background_task import BackgroundTask
@@ -178,8 +178,10 @@ class CatalogPage(QWidget):
         """照現在的譜庫重寫每一欄；打開的那一首不在了就打開曲名筆畫最少的那一首"""
         view = self._core.view
         if self._piece is None or view.piece(self._piece.piece_id) is None:
+            joined = self._core.joined_into(self._piece.piece_id) if self._piece else ""  # 併進別台加的那一首了
             first = next(iter(PieceSearch(view.pieces).found()), None)
-            self._piece, self._edition = PieceKey(first.piece.id) if first else None, ""
+            found = joined if view.piece(joined) else first.piece.id if first else ""
+            self._piece, self._edition = PieceKey(found) if found else None, ""
             if self._on_info_page():
                 self._show_opened()  # 正在看的那一首不見了：不在別首的資訊頁上，免得改到別首
         self._write_piece()
@@ -542,18 +544,19 @@ class CatalogPage(QWidget):
         self._tell_twin()
         self._voices.focus_list()
 
-    def _settle_twin(self, twin: Twin, answer: Answer, said: About):
+    def _settle_twin(self, settled: Settled):
         """按了「好」：照選的放好，打開放好的那一首"""
+        twin, answer, said, picks = settled
         try:
-            placed = self._core.settle_twin(twin.piece_id, answer, said.composer, said.arranger)
-        except (PieceExists, NotThere):  # 按下去之前別處又改了
+            placed = self._core.settle_twin(twin.piece_id, answer, said.composer, said.arranger, picks)
+        except (PieceExists, NotThere, Undecided):  # 按下去之前別處又改了
             self._window.say(phrase("import.changed", title=twin.title))
             self.refresh()
             return
         except (CatalogReadOnly, OSError) as error:
             self._window.set_notice(_FAILED, Notice(self._failure(error), urgent=True))
             return
-        self.open_piece(placed.piece_id, next(iter(placed.movement_ids), ""))
+        self.open_piece(placed.piece_id, next(iter(placed.movement_ids), ""), placed.edition_id)
         self._voices.focus_list()
         is_namesake = answer.way is Way.NAMESAKE
         self._window.say(phrase("twin.done.namesake", title=twin.title) if is_namesake else phrase("twin.done"), undoable=True)

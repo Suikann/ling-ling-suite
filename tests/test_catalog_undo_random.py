@@ -136,7 +136,7 @@ class Turn:
     def settle_twin(self) -> None:
         """別台也加了同名的一首，照隨便選的放好；另一首還沒有譜時直接放進去"""
         with self.core.one_step():
-            twin = self.core._change(lambda edits: edits.add(SHEET_PIECES, {"title": self.piece.title}))
+            twin = self.core._change(lambda edits: edits.add(SHEET_PIECES, {"title": self.piece.title, "notes": "兩台都寫了"}))
             edition = self.core._change(lambda edits: edits.add(SHEET_EDITIONS, {"piece_id": twin}))
             part = {"edition_id": edition, "instrument_name": self.chance.choice(VOICES), "sort_order": "1", "headcount_min": "3"}
             self.core._change(lambda edits: edits.add(SHEET_PARTS, part))
@@ -146,8 +146,11 @@ class Turn:
             one = self.chance.choice([each for each in pieces if each.piece.id != twin])
             asked = self.core.view.question(wanted, self.chance.choice((
                 Choice(one.piece.id, Way.REPLACE, one.active), Choice(one.piece.id, Way.EDITION, "", f"{self.number} 版", f"{self.number} 舊版"),
+                Choice(one.piece.id, Way.KEEP, one.active),
             )))
-            self.core.settle_twin(twin, asked.answer or Answer(Way.NAMESAKE), arranger=f"編曲 {self.number}")
+            answer = asked.answer or Answer(Way.NAMESAKE)
+            picks = {each.place: self.chance.random() < 0.5 for each in self.core.twin_differences(twin, answer)}
+            self.core.settle_twin(twin, answer, arranger=f"編曲 {self.number}", picks=picks)
 
     def remove_one_of(self, sheet: str, remove) -> None:
         """刪掉這一首的一個版本或樂章；只有一個版本時不刪"""

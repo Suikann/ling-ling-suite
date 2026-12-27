@@ -202,6 +202,7 @@ class CatalogCore(ImportActions, ScoreActions):
         self._archives = Archives(files, unpacked_folder(os.path.dirname(folder)))
         self._lock = threading.Lock()
         self._turns, self._together = 0, _Together()
+        self._joined_twins: Dict[str, str] = {}  # 不必問、已經併掉的：自己的那一首 → 另一首
         self._unfinished_steps: Dict[str, _Unfinished] = {}  # 還在做的那幾步，以 Step.mark 認
         self._listeners: List[Callable[[], None]] = []
         self._status_listeners: List[Callable[[], None]] = []
@@ -817,10 +818,20 @@ class CatalogCore(ImportActions, ScoreActions):
         """
         def edited(state: CatalogState) -> Tuple[CatalogState, T]:
             """plan 改好的內容"""
-            batch = CatalogBatch(state.tables(), set(), state.locale, _random_id)
+            batch = self._scratch(state)
             result = plan(batch)
-            return state.with_tables({sheet: batch.result(sheet) for sheet in CORE_SHEETS}), result
+            return self._changed_by(state, batch), result
         return self._apply(edited, spot, noted, seen)
+
+    @staticmethod
+    def _scratch(state: CatalogState) -> CatalogBatch:
+        """放改動的地方，還沒套用"""
+        return CatalogBatch(state.tables(), set(), state.locale, _random_id)
+
+    @staticmethod
+    def _changed_by(state: CatalogState, batch: CatalogBatch) -> CatalogState:
+        """套用放進 _scratch 的改動"""
+        return state.with_tables({sheet: batch.result(sheet) for sheet in CORE_SHEETS})
 
     def _apply(
         self, change: Callable[[CatalogState], Tuple[CatalogState, T]], spot: Callable[[T], Spot],
@@ -1208,7 +1219,9 @@ class CatalogCore(ImportActions, ScoreActions):
         state = with_merged(state, both.rows, both.base, self._has_score, self._device)
         state = replace(state, sent={}, conflicts=both.conflicts, tabs=tabs)
         state = replace(state, twins=with_new_twins(state.twins, self._state.rows, self._base_rows, state.rows))
-        return self._keep_read(with_others_change(self._state, state, self._base_rows), both.base)
+        changed = self._keep_read(with_others_change(self._state, state, self._base_rows), both.base)
+        self._join_plain_twins()
+        return changed
 
     # --- 傳到 Drive 的 ---
 

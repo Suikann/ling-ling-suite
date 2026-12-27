@@ -13,25 +13,32 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
 from core.locale import t
-from tests.catalog_core_case import score_folder
+from core.piece_info import InfoField
+from tests.catalog_core_case import read_as_one, score_folder
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.test_elsewhere_window import ElsewhereWindowTestCase
 from ui.app.window import Place
 
 TITLE = "陽關三疊"
+DIFFER = "兩邊寫的不一樣，留哪一個"
 QUESTION, NOTICE = "譜庫已經有同名的", f"別台電腦也加了「{TITLE}」，現在有兩首"
 
 
 class TestTwins(ElsewhereWindowTestCase):
     """這台與那台都加了「陽關三疊」"""
 
-    def meet(self):
-        """兩台各加一首，那台先送出，這台才讀到"""
+    def meet(self, **notes: str):
+        """兩台各加一首，那台先送出，這台才讀到
+
+        Args:
+            notes: other 是那台寫的備註，core 是這台寫的
+        """
         self.start()
         self.other = self.other_computer()
         for core, name in ((self.other, "那台的"), (self.core, "這台的")):
             folder = score_folder(self.outside, name, f"{TITLE}-琵琶.pdf", *([f"{TITLE}-古箏.pdf"] if core is self.core else []))
-            core.import_piece(core.read_scores([folder]).chosen())
+            piece_id = core.import_piece(read_as_one(core, [folder]).chosen())
+            core.set_info(piece_id, "", "", InfoField.NOTES, notes.get("core" if core is self.core else "other", ""))
         self.other.send_now()
         self.jobs.advance(1)
         self.pass_time()
@@ -50,9 +57,10 @@ class TestTwins(ElsewhereWindowTestCase):
         self.assertIn("兩首同名的", self.words_on(window))
         self.assertFalse(self.button(window, "好").isEnabled())
         self.assertEqual([row[0] for row in self.rows_of(window, QUESTION)], [
-            f"就是沒寫作曲家的「{TITLE}」，換成修正過的譜", f"就是沒寫作曲家的「{TITLE}」，另一個版本", "不是，只是同名",
+            "用這台電腦的譜", "用別台的譜", "兩個版本都留", "不是同一首",
         ])
-        self.click_words(window, QUESTION, f"就是沒寫作曲家的「{TITLE}」，換成修正過的譜")
+        self.assertEqual([row[1] for row in self.rows_of(window, QUESTION)][:2], ["這台有 2 份，換 1 份，多 1 份", "別台有 1 份，這台多的 1 份也放進去"])
+        self.click_words(window, QUESTION, "用這台電腦的譜")
         self.click(window, "好")
         self.assertIn("放在一起了", self.words_on(window))
         self.assertNotIn(NOTICE, self.words_on(window))
@@ -61,6 +69,40 @@ class TestTwins(ElsewhereWindowTestCase):
         self.other.start()
         self.pass_time()
         self.assertEqual([entry.title for entry in self.other.view.pieces].count(TITLE), 1)
+
+    def test_what_differs_is_chosen_one_by_one(self):
+        """兩邊都寫了備註而不同：選了留哪一個才能按「好」；選成不是同一首就不必選"""
+        window = self.meet(core="下半年要演", other="張老師給的")
+        self.click(window, "選是哪一種")
+        self.assertNotIn("兩邊寫的不一樣，留哪一個", self.words_on(window))
+        self.click_words(window, QUESTION, "用這台電腦的譜")
+        self.assertFalse(self.button(window, "好").isEnabled())
+        self.assertEqual(self.rows_of(window, DIFFER), [["下半年要演", "備註，這台寫的"], ["張老師給的", "備註，別台寫的"]])
+        for way, is_asked in (("不是同一首", False), ("用別台的譜", True)):
+            self.click_words(window, QUESTION, way)
+            self.assertEqual("兩邊寫的不一樣，留哪一個" in self.words_on(window), is_asked, way)
+        self.click_words(window, DIFFER, "下半年要演")
+        self.click(window, "好")
+        self.assertIn("放在一起了", self.words_on(window))
+        piece = next(entry for entry in self.core.view.pieces if entry.title == TITLE)
+        self.assertEqual(self.core._state.rows["曲目"][piece.id]["notes"], "下半年要演")
+
+    def test_the_very_same_files_are_joined_without_asking(self):
+        """兩台放的檔完全一樣：不問；這台正打開的那一首換成併好的"""
+        self.start()
+        self.other = self.other_computer()
+        folder = score_folder(self.outside, "一樣的", f"{TITLE}-琵琶.pdf")
+        for core in (self.other, self.core):
+            mine = core.import_piece(read_as_one(core, [folder]).chosen())
+        self.app.processEvents()
+        self.click_words(self.window, "曲目", TITLE)
+        self.other.send_now()
+        self.jobs.advance(1)
+        self.pass_time()
+        self.assertNotIn(NOTICE, self.words_on(self.window))
+        self.assertEqual(len(self.same_titles()), 1)
+        self.assertIsNone(self.core.view.piece(mine))
+        self.assertIn(TITLE, self.words_on(self.window))
 
     def test_cancelling_leaves_it_for_later(self):
         window = self.meet()
@@ -84,14 +126,14 @@ class TestTwins(ElsewhereWindowTestCase):
         self.assertNotIn(NOTICE, self.words_on(window))
 
     def test_the_page_is_tidy_and_the_keyboard_reaches_it(self):
-        window = self.meet()
+        window = self.meet(core="下半年要演", other="張老師給的，第三頁缺一角，要跟市立國樂團借原稿來對過才能用" * 2)
         for language in ("zh_TW", "en"):
             window.go(Place.SETTINGS)
             if language == "en":
                 self.choose(window, "介面語言", language)
             self.click(window, t("twin.look"))
             question = self.drawn_list(window, t("import.question"))
-            for row in range(3):
+            for row in range(4):
                 rect = question.visualItemRect(question.item(row))
                 QTest.mouseClick(question.viewport(), Qt.LeftButton, pos=QPoint(60, rect.top() + 12))
                 with self.subTest(language=language, row=row):

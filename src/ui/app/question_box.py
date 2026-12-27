@@ -5,13 +5,16 @@
 要問什麼、答了沒有由譜庫決定（core/catalog_namesakes.py 的 Question），這裡只寫出來、把人選的記在那一首（About.choice）。
 沒有預設。不必問的時候寫一句：會放進先建好的那一首，或譜庫有曲名差一點的。
 """
-from dataclasses import dataclass
-from typing import Callable, List, NamedTuple, Optional, Sequence, Tuple
-from PySide6.QtCore import QRectF, Signal
+from dataclasses import dataclass, replace
+from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Tuple
+from PySide6.QtCore import QRectF, QSize, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QWidget
-from core.catalog_import import Changes
-from core.catalog_namesakes import Asks, Choice, Namesake, Question, Way, edition_label
+from core.catalog_import import Changes, changes_of
+from core.catalog_models import Edition
+from core.catalog_namesakes import Asks, Choice, Lacks, Namesake, Question, Way, edition_label
+from core.catalog_twins import Twin
+from core.catalog_voices import has_file
 from core.import_draft import About
 from core.locale import Phrase, phrase, t, written
 from ui.app import look
@@ -32,9 +35,16 @@ class OptionKey(NamedTuple):
     edition_id: str = ""
 
 
+class Option(NamedTuple):
+    """一個選項：哪一個，叫什麼，說明"""
+    key: OptionKey
+    title: Words
+    about: Words
+
+
 @dataclass(frozen=True)
-class _Option:
-    """一個選項：叫什麼、說明、選了沒有、底下有沒有要打的字"""
+class _Drawn:
+    """畫的一個選項：叫什麼、說明、選了沒有、底下有沒有要打的字"""
     title: Words
     about: Words
     is_chosen: bool = False
@@ -47,11 +57,11 @@ class _OptionPainter(RowPainter):
     pad = look.PAD - look.INSET  # 圓圈貼齊對齊線，底色往外多一點
     marks_chosen = False
 
-    def height(self, data: _Option) -> int:
+    def height(self, data: _Drawn) -> int:
         """兩行字，加上要打字的那一排"""
         return look.TWO_LINE_ROW + (look.CONTROL_HEIGHT + look.GAP if data.has_fields else 0)
 
-    def texts(self, data: _Option, box: QRectF, _state: RowState) -> List[Drawn]:
+    def texts(self, data: _Drawn, box: QRectF, _state: RowState) -> List[Drawn]:
         """圓圈，右邊上下兩行"""
         left, top = box.left() + look.INSET, box.top()
         circle = QRectF(left, top + (look.TWO_LINE_ROW - look.OPTION) / 2, look.OPTION, look.OPTION)
@@ -69,37 +79,77 @@ class _OptionPainter(RowPainter):
         return QRectF(left, box.top() + look.TWO_LINE_ROW, box.right() - look.INSET - left, look.CONTROL_HEIGHT)
 
 
-class _Options(DrawnList):
-    """全部的選項，不捲動；要打的字放在選到的那一列裡"""
+class OptionList(DrawnList):
+    """全部的選項，放不下時自己捲；要打的字放在選到的那一列裡"""
 
-    def __init__(self):
-        """按一下，或鍵盤走到按空白鍵、Enter 就選"""
-        super().__init__(phrase("import.question"), _OptionPainter)
-        self._fields: Optional[QWidget] = None
-
-    def show_options(self, lines: Sequence[Line], chosen: Optional[OptionKey], fields: Optional[QWidget]):
-        """換上選項；高度剛好放得下全部
+    def __init__(self, name: Words):
+        """按一下，或鍵盤走到按空白鍵、Enter 就選
 
         Args:
-            lines: 每一個，data 是 _Option
+            name: 這份清單叫什麼（給螢幕閱讀器）
+        """
+        super().__init__(name, _OptionPainter)
+        self._height = 0
+        self._fields: Optional[QWidget] = None
+        self.verticalScrollBar().valueChanged.connect(self.place_fields)
+
+    def show_options(self, lines: Sequence[Line], chosen: Optional[OptionKey], fields: Optional[QWidget]):
+        """換上選項；視窗夠高時剛好放得下全部，不夠時留得下選到的那一個
+
+        Args:
+            lines: 每一個（option_line）
             chosen: 選了哪一個；還沒選時為 None
             fields: 放在選到的那一列裡、要打的字；沒有時為 None
         """
         self._fields = fields
         self.fill(lines, chosen)
-        self.setFixedHeight(sum(self._painter.height(line.data) for line in lines))
+        heights = [self._painter.height(line.data) for line in lines]
+        self._height = sum(heights)
+        self.setMinimumHeight(max(heights, default=0))
+        self.setMaximumHeight(self._height)
+        self.updateGeometry()
         self.place_fields()
+
+    def sizeHint(self) -> QSize:
+        """放得下全部"""
+        return QSize(super().sizeHint().width(), self._height)
 
     def resizeEvent(self, event):
         """寬度變了，欄位跟著"""
         super().resizeEvent(event)
         self.place_fields()
 
-    def place_fields(self):
+    def place_fields(self, _scrolled: int = 0):
         """把要打的字放進選到的那一列"""
         row = next((row for row in range(self.count()) if self.line(row).data.has_fields), None)
         if self._fields is not None and row is not None:
             self._fields.setGeometry(self._painter.fields_box(self.box(self.visualItemRect(self.item(row)))).toRect())
+
+
+def option_line(key: Any, title: Words, about: Words, is_chosen: bool, has_fields: bool = False) -> Line:
+    """清單上的一個選項
+
+    Args:
+        key: 認得出是哪一個
+        title: 叫什麼
+        about: 說明
+        is_chosen: 選了沒有
+        has_fields: 底下有沒有要打的字
+    """
+    return Line(key, _Drawn(title, about, is_chosen, has_fields), title)
+
+
+def lacking_words(asked: Question, title: str) -> Words:
+    """選了還不能放的原因；沒有要說的為空字串
+
+    Args:
+        asked: 要問什麼
+        title: 要放進來的曲名
+    """
+    return {
+        Lacks.SAME_NAME: phrase("import.same_edition"), Lacks.SAME_PIECE: phrase("import.same_piece", title=title),
+        Lacks.GONE: phrase("import.changed", title=title),
+    }.get(asked.lacks, "")
 
 
 class QuestionBox(QWidget):
@@ -113,7 +163,7 @@ class QuestionBox(QWidget):
         super().__init__()
         self._about, self._keys = About(""), ()
         self._pieces: Tuple[Namesake, ...] = ()
-        self._told, self._options = ShortText("", "muted"), _Options()
+        self._told, self._options = ShortText("", "muted"), OptionList(phrase("import.question"))
         self._options.picked.connect(self._pick)
         self._name = Field(phrase("import.edition.new"), lambda _words: self._name_editions(), phrase("import.edition.new"))
         self._old_name = Field(phrase("import.edition.old"), lambda _words: self._name_editions(), phrase("import.edition.old"))
@@ -133,16 +183,13 @@ class QuestionBox(QWidget):
         """按 Tab 依序走到的"""
         return self._options, self._name, self._old_name, self._composer, self._arranger
 
-    def show_question(
-        self, asked: Question, about: About, full_title: str, changes: Callable[[Namesake, str], Changes], told: Words = "",
-    ):
+    def show_question(self, asked: Question, about: About, options: Sequence[Option], told: Words = ""):
         """照現在要問的重寫；打到一半的字與鍵盤走到哪裡都留著
 
         Args:
             asked: 要問什麼
             about: 正在放哪一首，選了什麼記在這裡
-            full_title: 選項裡怎麼叫它；空字串時照譜庫的曲名
-            changes: 換成修正過的會換掉什麼：（哪一首，哪個版本）
+            options: 每一個選項怎麼寫（options_of、twin_options_of）
             told: 不必問時說的一句
         """
         self._about, self._pieces = about, asked.pieces
@@ -156,8 +203,7 @@ class QuestionBox(QWidget):
                 field.setText(words)
         self._old_name.setVisible(unnamed)
         lines = [
-            Line(each, _Option(title, words, each == key, each == key and fields is not None), title)
-            for each, title, words in _options_of(asked, full_title, changes)
+            option_line(each, title, words, each == key, each == key and fields is not None) for each, title, words in options
         ]
         self._options.show_options(lines, key, fields)
         for each in (self._names, self._whose):
@@ -169,31 +215,22 @@ class QuestionBox(QWidget):
 
     def _pick(self, key: OptionKey):
         """選了一個：記下來，游標到要打的第一格"""
-        about, before = self._about, self._about.choice
-        if key.way is None and key.piece_id:
-            one = next(each for each in self._pieces if each.piece.id == key.piece_id)
-            about.composer = one.composer or about.composer
-            about.choice = Choice(piece_id=key.piece_id)
-        elif key.way is Way.NAMESAKE:
-            if before.piece_id:  # 作曲家是選了哪一首才填上的，不是這一首的
-                about.composer = ""
-            about.choice = Choice(piece_id="", way=Way.NAMESAKE)
-        else:
-            about.choice = Choice(before.piece_id, key.way, key.edition_id, before.name, before.old_name)
+        about, one = self._about, next((each for each in self._pieces if each.piece.id == key.piece_id), None)
+        about.pick(Choice(key.piece_id, key.way, key.edition_id), one.composer if one and key.way is None else "")
         self.chosen.emit()
         first = {Way.EDITION: self._name, Way.NAMESAKE: self._arranger if about.composer else self._composer}.get(key.way)
-        if first is not None:
+        if first is not None and first.isVisibleTo(self):
             first.setFocus()
 
     def _name_editions(self):
         """打了版本的名稱"""
-        choice = self._about.choice
-        self._about.choice = Choice(choice.piece_id, choice.way, choice.edition_id, self._name.text(), self._old_name.text())
+        self._about.choice = replace(self._about.choice, name=self._name.text(), old_name=self._old_name.text())
         self.typed.emit()
 
     def _say_whose(self):
         """打了作曲家或編曲者"""
-        self._about.composer, self._about.arranger = self._composer.text(), self._arranger.text()
+        self._about.write_composer(self._composer.text())
+        self._about.arranger = self._arranger.text()
         self.typed.emit()
 
     def _pair(self, *fields: Field) -> QWidget:
@@ -220,39 +257,87 @@ def namesake_words(one: Namesake, title: str = "") -> Phrase:
 
 
 def _chosen_key(asked: Question, choice: Choice) -> Optional[OptionKey]:
-    """選了哪一個選項；還沒選時為 None"""
-    if asked.asks is Asks.WHICH:
-        return OptionKey(Way.NAMESAKE) if choice.piece_id == "" else None
-    if asked.asks is not Asks.WAY or choice.way is None or choice.way is Way.FILL:
+    """選了哪一個選項；還沒選、選過的不算數了時為 None"""
+    if asked.asks is Asks.GONE or asked.lacks in (Lacks.CHOICE, Lacks.GONE) or choice.way is None:
         return None
-    one = asked.pieces[0]
-    if choice.way is Way.REPLACE:
-        return OptionKey(choice.way, one.piece.id, choice.edition_id) if asked.answer else None
-    return OptionKey(choice.way, one.piece.id if choice.way is Way.EDITION else "")
+    if choice.way is Way.NAMESAKE:
+        return OptionKey(choice.way)
+    return OptionKey(choice.way, asked.pieces[0].piece.id, "" if choice.way in (Way.EDITION, Way.FILL) else choice.edition_id)
 
 
-def _options_of(asked: Question, full_title: str, changes: Callable[[Namesake, str], Changes]) -> List[Tuple[OptionKey, Words, Words]]:
-    """每一個選項：（哪一個，叫什麼，說明）；參數同 show_question"""
-    if asked.asks is Asks.NOTHING:
-        return []
-    if asked.asks is Asks.WHICH:
-        return [
-            *((OptionKey(None, each.piece.id), namesake_words(each), phrase("import.which.known")) for each in asked.pieces),
-            (OptionKey(Way.NAMESAKE), phrase("import.which.none"), phrase("import.which.none.about")),
-        ]
+def options_of(asked: Question, full_title: str, changes: Callable[[Namesake, str], Changes]) -> List[Option]:
+    """匯入時的每一個選項
+
+    Args:
+        asked: 要問什麼
+        full_title: 選項裡怎麼叫它；空字串時照譜庫的曲名
+        changes: 換成修正過的會換掉什麼：（哪一首，哪個版本）
+    """
+    if asked.asks is not Asks.WAY:
+        return _which_of(asked)
     one = asked.pieces[0]
-    whose, several = namesake_words(one, full_title), len(one.editions) > 1
-    replacing = [(
+    whose = namesake_words(one, full_title)
+    replacing = [Option(
         OptionKey(Way.REPLACE, one.piece.id, edition.id),
-        phrase("import.way.replace.edition", piece=whose, edition=edition_label(edition) or phrase("import.edition.nth", number=number))
-        if several else phrase("import.way.replace", piece=whose),
+        phrase("import.way.replace.edition", piece=whose, edition=_edition_words(edition, number))
+        if len(one.editions) > 1 else phrase("import.way.replace", piece=whose),
         _changes_words(changes(one, edition.id)),
     ) for number, edition in enumerate(one.editions, start=1)]
     return [
         *replacing,
-        (OptionKey(Way.EDITION, one.piece.id), phrase("import.way.edition", piece=whose), phrase("import.way.edition.about")),
-        (OptionKey(Way.NAMESAKE), phrase("import.way.namesake"), phrase("import.way.namesake.about")),
+        Option(OptionKey(Way.EDITION, one.piece.id), phrase("import.way.edition", piece=whose), phrase("import.way.edition.about")),
+        Option(OptionKey(Way.NAMESAKE), phrase("import.way.namesake"), phrase("import.way.namesake.about")),
     ]
+
+
+def twin_options_of(asked: Question, twin: Twin) -> List[Option]:
+    """兩台都加了同一首時的每一個選項：各有幾份、用哪一邊的會怎樣；自己的還沒有譜時只問是不是同一首
+
+    Args:
+        asked: 要問什麼
+        twin: 自己的那一首
+    """
+    if asked.asks in (Asks.WHICH, Asks.GONE):
+        return _which_of(asked)
+    other = asked.pieces[0]
+    differs = Option(OptionKey(Way.NAMESAKE), phrase("twin.way.namesake"), phrase("import.way.namesake.about"))
+    if asked.asks is Asks.NOTHING:  # 別台的還沒有譜
+        return [Option(OptionKey(Way.FILL, other.piece.id), phrase("twin.way.same"), phrase("twin.count.mine", count=twin.scores)), differs]
+    theirs = {edition.id: sum(has_file(part) for part in other.parts if part.edition_id == edition.id) for edition in other.editions}
+    added = changes_of(other, other.active, twin.suite)
+    more, about = added.added + added.more_combined, phrase("twin.count.theirs", count=theirs[other.active])
+    keeping = Option(
+        OptionKey(Way.KEEP, other.piece.id, other.active), phrase("twin.way.theirs" if twin.scores else "twin.way.same"),
+        phrase("import.changes.and", left=about, right=phrase("twin.count.more", count=more)) if more else about,
+    )
+    if not twin.scores:
+        return [keeping, differs]
+    replacing = [Option(
+        OptionKey(Way.REPLACE, other.piece.id, edition.id),
+        phrase("twin.way.mine.edition", edition=_edition_words(edition, number)) if len(other.editions) > 1 else phrase("twin.way.mine"),
+        phrase("import.changes.and", left=phrase("twin.count.mine", count=twin.scores), right=_changes_words(changes_of(other, edition.id, twin.suite))),
+    ) for number, edition in enumerate(other.editions, start=1)]
+    return [
+        *replacing, keeping,
+        Option(OptionKey(Way.EDITION, other.piece.id), phrase("twin.way.both"), phrase("import.way.edition.about")), differs,
+    ]
+
+
+def _which_of(asked: Question) -> List[Option]:
+    """是哪一首的；不必問時是空的，選過的不在了、也沒有別首時只有「當成新的一首」"""
+    if asked.asks is Asks.NOTHING:
+        return []
+    if asked.asks is Asks.GONE:
+        return [Option(OptionKey(None), phrase("import.gone.new"), phrase("import.gone.new.about"))]
+    return [
+        *(Option(OptionKey(None, each.piece.id), namesake_words(each), phrase("import.which.known")) for each in asked.pieces),
+        Option(OptionKey(Way.NAMESAKE), phrase("import.which.none"), phrase("import.which.none.about")),
+    ]
+
+
+def _edition_words(edition: Edition, number: int) -> Words:
+    """一個版本叫什麼；沒有名稱的寫第幾個"""
+    return edition_label(edition) or phrase("import.edition.nth", number=number)
 
 
 def _changes_words(changes: Changes) -> Words:

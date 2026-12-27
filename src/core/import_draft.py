@@ -102,10 +102,13 @@ class DraftFile:
 class About:
     """是哪一首；同一套的樂章共用一份
 
+    選了「只是同名」才打的作曲家與編曲者只屬於那個選項，改選別的就收起來，不會寫進譜庫原本那一首；選回來還在。選了是哪一首而自動
+    填上的作曲家也只屬於那個選擇，改了曲名就換回人自己打的。
+
     Attributes:
         title: 曲名
-        composer: 作曲家；不知道時為空字串
-        arranger: 編曲者；只在跟譜庫裡的同名時問
+        composer: 作曲家，照畫面上現在寫的；不知道時為空字串
+        arranger: 編曲者；只在先建曲目、跟譜庫裡的同名時問
         form: 體裁（組曲、套曲）；從資料夾名稱認出來的
         choice: 跟譜庫裡同名的是什麼關係，人選到哪裡了
     """
@@ -114,6 +117,49 @@ class About:
     arranger: str = ""
     form: str = ""
     choice: Choice = Choice()
+    _own: Optional[Tuple[str, str]] = None     # 還沒選的時候的作曲家與編曲者；沒選過時是 None
+    _signed: Optional[Tuple[str, str]] = None  # 選了「只是同名」打的
+    _filled: str = ""                          # 說了是哪一位的那一首，自動填上的作曲家
+
+    @property
+    def is_namesake(self) -> bool:
+        """選了只是同名"""
+        return self.choice.way is Way.NAMESAKE
+
+    def pick(self, choice: Choice, composer: str = "") -> None:
+        """選了一個
+
+        Args:
+            choice: 選了什麼；打過的版本名稱留著，不必給
+            composer: 說的是哪一位的那一首時（還沒說是什麼關係），那一位；沒寫的是空字串
+        """
+        written = self.composer, self.arranger
+        if self._own is None:
+            self._own = written
+        if self.is_namesake:
+            self._signed = written
+        if choice.way in (None, Way.NAMESAKE):
+            self._filled = composer
+        if choice.way is Way.NAMESAKE:
+            self.composer, self.arranger = self._signed or self._own
+        else:
+            self.composer, self.arranger = self._filled or self._own[0], ""
+        old = self.choice
+        self.choice = replace(choice, name=old.name, old_name=old.old_name, composer=self.composer)
+
+    def write_composer(self, words: str) -> None:
+        """人改寫了作曲家；選的還算不算數看是不是同一首（core/catalog_namesakes.py）"""
+        self.composer = words
+        if self._own is not None and not self.is_namesake:
+            self._own, self._filled = (words, self._own[1]), ""
+
+    def rename(self, title: str) -> None:
+        """人改了曲名：是別首了，跟哪一首同名要重新選，從資料夾認出來的體裁、選了才填上的作曲家也不算了；人打的留著"""
+        if self._own is not None:  # 編曲者那一格跟著選項收起來了
+            self.composer, self.arranger = self.composer if self.is_namesake else self._own[0], ""
+        self.title, self.form, self.choice = title, "", Choice()
+        self._own = self._signed = None
+        self._filled = ""
 
 
 class ImportDraft:
@@ -165,9 +211,9 @@ class ImportDraft:
 
     @title.setter
     def title(self, words: str):
-        """改曲名；跟哪一首同名要重新選，從資料夾認出來的體裁也不算了"""
+        """改曲名（About.rename）"""
         if words != self.about.title:
-            self.about.title, self.about.form, self.about.choice = words, "", Choice()
+            self.about.rename(words)
 
     @property
     def composer(self) -> str:
@@ -176,11 +222,8 @@ class ImportDraft:
 
     @composer.setter
     def composer(self, words: str):
-        """改作曲家；選了「就是哪一首」的要重新選，選了「只是同名」的正是要改它，留著"""
-        if words != self.about.composer:
-            self.about.composer = words
-            if self.about.choice.way is not Way.NAMESAKE:
-                self.about.choice = Choice()
+        """改作曲家（About.write_composer）"""
+        self.about.write_composer(words)
 
     @property
     def is_blank(self) -> bool:
@@ -190,7 +233,7 @@ class ImportDraft:
     @property
     def wanted(self) -> Wanted:
         """要放進來的是哪一首，跟譜庫裡的比"""
-        return Wanted(self.title, self.composer, self.about.arranger)
+        return Wanted(self.title, self.composer, self.about.arranger, form=self.about.form)
 
     @property
     def full_title(self) -> str:

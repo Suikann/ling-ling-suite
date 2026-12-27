@@ -34,7 +34,7 @@ from core.models import Headcount
 from core.piece_info import InfoField
 from core.preset_sheets import PRESET_SHEETS
 from services.catalog_core import CatalogCore
-from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, add_places
+from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, add_places, read_as_one
 from tests.failing_writes import FailingWrites
 from tests.random_rounds import time_limit
 from tests.synthetic_pdfs import numbered_pdf
@@ -91,7 +91,7 @@ def _twin_of(edits, piece_id: str) -> str:
 # folder 建一個放著譜的資料夾
 CHANGES = {
     "import_piece": lambda core, piece, empty, folder: core.import_piece(
-        core.read_scores([folder("秦兵馬俑", "00-秦兵馬俑-總譜.pdf", "01-秦兵馬俑-梆笛.pdf", "02-秦兵馬俑-高胡.pdf")]).chosen()),
+        read_as_one(core, [folder("秦兵馬俑", "00-秦兵馬俑-總譜.pdf", "01-秦兵馬俑-梆笛.pdf", "02-秦兵馬俑-高胡.pdf")]).chosen()),
     "import_pieces": lambda core, piece, empty, folder: core.import_pieces([core.read_batches([folder(
         "十二月組曲", "二月/梆笛.pdf", "正月/梆笛.pdf", "正月/總譜.pdf", "十二月-總譜.pdf")]).batches[0].chosen()]),
     "import_pieces 換成修正過的": lambda core, piece, empty, folder: import_again(
@@ -166,7 +166,7 @@ class EveryChange:
 
     def started_with_pieces(self, core: CatalogCore):
         """匯入兩首：有樂器表、也有一份合併譜的「春江花月夜」，與只有總譜的「空的」"""
-        chosen = core.read_scores([self.folder(
+        chosen = read_as_one(core, [self.folder(
             "春江花月夜", "00-春江花月夜-總譜.pdf", "01-春江花月夜-曲笛.pdf", "02-春江花月夜-琵琶.pdf", "03-春江花月夜-二胡I.pdf",
             "04-春江花月夜-二胡II.pdf", "05-春江花月夜-大提琴.pdf", "06-春江花月夜-低音提琴.pdf",
         )]).chosen()
@@ -209,9 +209,9 @@ class TestEveryChange(EveryChange, CoreTestCase):
         """CatalogCore 每個公開的方法，不是在 CHANGES，就是在下面這份不改譜庫內容的名單"""
         untouching = {
             "score_path", "subscribe", "subscribe_status", "start", "look", "look_if_due", "watch", "send_now", "fetch_first", "stop",
-            "call_it", "read_scores", "read_batches", "keep_unpacked", "undo", "redo", "one_step", "retype", "mark_seen",
+            "call_it", "read_batches", "keep_unpacked", "undo", "redo", "one_step", "retype", "mark_seen",
             "choose",  # 要別台先改過才有得選，復原與重做在 tests/test_catalog_core_elsewhere.py
-            "old_scores", "bring_scores", "pages_of", "thrown_entry", "take_relinked", "now",
+            "old_scores", "bring_scores", "pages_of", "thrown_entry", "take_relinked", "now", "twin_differences", "joined_into",
         }
         methods = {name for name, _method in inspect.getmembers(CatalogCore, callable) if not name.startswith("_")}
         self.assertEqual(methods - untouching, {name.split()[0] for name in CHANGES})

@@ -18,7 +18,7 @@ from core.locale import LOCALE_ZH_TW
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.file_service import FileService
-from tests.catalog_core_case import GoogleCoreTestCase
+from tests.catalog_core_case import GoogleCoreTestCase, read_as_one
 from tests.synthetic_pdfs import numbered_pdf
 from tests.test_catalog_cut import CutCase
 
@@ -150,7 +150,7 @@ class TestTakingBack(BothCase):
         self.assertEqual((self.shown_pages(), self.core.view.piece(self.piece.id).combined), (AS_CUT, ()))
 
     def test_two_combined_pdfs_are_told_apart(self):
-        chosen = self.core.read_scores([self.folder("月夜", "00-月夜-總譜.pdf")]).chosen()
+        chosen = read_as_one(self.core, [self.folder("月夜", "00-月夜-總譜.pdf")]).chosen()
         paths = tuple(self.new_score(words, pages=3) for words in ("woodwinds", "strings"))
         piece_id = self.core.import_piece(replace(chosen, combined=paths))
         for row in self.core.view.piece(piece_id).combined:

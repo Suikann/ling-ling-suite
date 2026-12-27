@@ -19,7 +19,7 @@ from core.constants import LOCALE_ZH_TW
 from core.import_draft import FileKind
 from core.catalog_trouble import TroubleKind
 from services.catalog_core import CatalogReadOnly
-from tests.catalog_core_case import CoreTestCase, score_folder
+from tests.catalog_core_case import CoreTestCase, read_as_one, score_folder
 from tests.failing_writes import Crash, CrashingWrites, FailingWrites, FullDisk
 from tests.stocked_catalog import Stocked, StockedMovement, stock
 from tests.synthetic_pdfs import encrypted_pdf, file_digest
@@ -60,8 +60,8 @@ class TestImport(CoreTestCase):
     def test_a_folder_and_its_files_picked_one_by_one_are_read_the_same(self):
         folder = self.folder("望春風", "00-望春風-總譜.pdf", "01-望春風-梆笛.pdf", "筆記.txt")
         core = self.open()
-        whole = core.read_scores([folder])
-        picked = core.read_scores([os.path.join(folder, name) for name in os.listdir(folder)])
+        whole = read_as_one(core, [folder])
+        picked = read_as_one(core, [os.path.join(folder, name) for name in os.listdir(folder)])
         self.assertEqual(whole.chosen(), picked.chosen())
         self.assertEqual((whole.skipped, picked.skipped), (1, 1))
 
@@ -69,10 +69,10 @@ class TestImport(CoreTestCase):
         folder = self.folder(
             "望春風", "望春風-梆笛.PDF", "望春風-高胡.pdf", "望春風.sib", "封面.jpg", ".DS_Store", "._望春風-梆笛.pdf", "Thumbs.db",
         )
-        draft = self.open().read_scores([folder])
+        draft = read_as_one(self.open(), [folder])
         self.assertEqual([file.name for file in draft.files], ["望春風-梆笛.PDF", "望春風-高胡.pdf"])
         self.assertEqual(draft.skipped, 2)
-        nothing = self.open().read_scores([self.folder("別的", "封面.jpg")])
+        nothing = read_as_one(self.open(), [self.folder("別的", "封面.jpg")])
         self.assertEqual((nothing.files, nothing.skipped, nothing.ready), ([], 1, False))
 
     def test_scores_in_folders_inside_belong_to_the_same_piece(self):
@@ -83,7 +83,7 @@ class TestImport(CoreTestCase):
 
     def test_a_folder_that_cannot_be_read_is_an_error(self):
         with self.assertRaises(OSError):
-            self.open().read_scores([os.path.join(self.outside, "沒有這個")]).chosen()
+            read_as_one(self.open(), [os.path.join(self.outside, "沒有這個")]).chosen()
 
     def test_parts_follow_the_numbers_in_the_file_names(self):
         folder = self.folder("望春風", "1-高胡.pdf", "2-梆笛.pdf", "10-揚琴.pdf")
@@ -116,7 +116,7 @@ class TestImport(CoreTestCase):
     def test_everything_guessed_wrong_can_be_changed(self):
         folder = self.folder("0312", "望春風-總譜.pdf", "望春風-總譜 修正.pdf", "望春風-高笙.pdf", "望春風-練習.pdf")
         core = self.open()
-        draft = core.read_scores([folder])
+        draft = read_as_one(core, [folder])
         by_name = {file.name: file for file in draft.files}
         self.assertEqual(draft.score, by_name["望春風-總譜.pdf"])
         draft.set_kind(by_name["望春風-總譜 修正.pdf"], FileKind.SCORE)
@@ -130,7 +130,7 @@ class TestImport(CoreTestCase):
 
     def test_a_part_whose_voice_is_unknown_is_imported_with_what_is_left_of_its_name(self):
         core = self.open()
-        draft = core.read_scores([self.folder("望春風", "01.pdf", "02.pdf", "03 梆笛.pdf")])
+        draft = read_as_one(core, [self.folder("望春風", "01.pdf", "02.pdf", "03 梆笛.pdf")])
         self.assertEqual([(file.voice, file.certain) for file in draft.parts], [("01", False), ("02", False), ("梆笛", True)])
         self.assertEqual((draft.unsure, draft.ready), (2, True))
         draft.rename(draft.parts[0], "曲笛")
@@ -139,7 +139,7 @@ class TestImport(CoreTestCase):
         self.assertEqual([voice.name for voice in core.view.piece(piece_id).voices], ["曲笛", "02", "梆笛"])
 
     def test_a_score_that_is_a_part_after_all_still_has_a_name(self):
-        draft = self.open().read_scores([self.folder("望春風", "望春風-總譜.pdf", "望春風-梆笛.pdf")])
+        draft = read_as_one(self.open(), [self.folder("望春風", "望春風-總譜.pdf", "望春風-梆笛.pdf")])
         score = draft.score
         draft.set_kind(score, FileKind.PART)
         self.assertEqual((score.voice, draft.unsure, draft.score, draft.ready), ("總譜", 1, None, True))
@@ -149,7 +149,7 @@ class TestImport(CoreTestCase):
     def test_the_same_voice_twice_is_pointed_out_and_both_are_kept(self):
         folder = self.folder("望春風", "1 二胡 I.pdf", "2 二胡1.pdf", "3 中胡.pdf")
         core = self.open()
-        draft = core.read_scores([folder])
+        draft = read_as_one(core, [folder])
         self.assertEqual([file.name for file in draft.repeated], ["1 二胡 I.pdf", "2 二胡1.pdf"])
         piece_id = core.import_piece(draft.chosen())
         piece = core.view.piece(piece_id)
@@ -166,7 +166,7 @@ class TestImport(CoreTestCase):
         self.broken(folder, "00-望春風-總譜.pdf", "02-望春風-高胡.pdf", "03-望春風.pdf")
         encrypted_pdf(os.path.join(folder, "04-望春風-中胡.pdf"), 72)
         core = self.open()
-        draft = core.read_scores([folder])
+        draft = read_as_one(core, [folder])
         self.assertEqual([(file.name, file.kind) for file in draft.files], [
             ("00-望春風-總譜.pdf", FileKind.SCORE), ("01-望春風-梆笛.pdf", FileKind.PART), ("02-望春風-高胡.pdf", FileKind.PART),
             ("04-望春風-中胡.pdf", FileKind.PART), ("03-望春風.pdf", FileKind.SKIP),
@@ -184,17 +184,17 @@ class TestImport(CoreTestCase):
     def test_nothing_can_be_imported_when_no_file_can_be_opened(self):
         folder = self.folder("望春風")
         self.broken(folder, "望春風-梆笛.pdf")
-        self.assertFalse(self.open().read_scores([folder]).ready)
+        self.assertFalse(read_as_one(self.open(), [folder]).ready)
 
     def test_files_added_later_join_the_same_piece(self):
         core = self.open()
         folder = self.folder("望春風", "望春風-梆笛.pdf", "望春風-高笙.pdf", "望春風-二胡.pdf")
-        draft = core.read_scores([folder])
+        draft = read_as_one(core, [folder])
         by_name = {file.name: file for file in draft.files}
         draft.title, draft.composer = "望春風（新編）", "鄧雨賢"
         draft.rename(by_name["望春風-高笙.pdf"], "高音笙")
         draft.set_kind(by_name["望春風-二胡.pdf"], FileKind.SKIP)
-        added = draft.add(core.read_scores([folder, self.folder("總譜", "總譜.pdf", "望春風-中胡.pdf", "封面.jpg")]))
+        added = draft.add(read_as_one(core, [folder, self.folder("總譜", "總譜.pdf", "望春風-中胡.pdf", "封面.jpg")]))
         self.assertEqual((added, draft.skipped), (2, 1))
         self.assertEqual((draft.title, draft.composer), ("望春風（新編）", "鄧雨賢"))
         self.assertEqual([(file.kind, file.voice) for file in draft.files], [
@@ -203,9 +203,9 @@ class TestImport(CoreTestCase):
 
     def test_a_second_score_does_not_replace_the_first(self):
         core = self.open()
-        draft = core.read_scores([self.folder("望春風", "望春風-總譜.pdf", "望春風-梆笛.pdf")])
+        draft = read_as_one(core, [self.folder("望春風", "望春風-總譜.pdf", "望春風-梆笛.pdf")])
         first = draft.score
-        draft.add(core.read_scores([self.folder("別處", "望春風-總譜修正.pdf")]))
+        draft.add(read_as_one(core, [self.folder("別處", "望春風-總譜修正.pdf")]))
         self.assertIs(draft.score, first)
         self.assertEqual([file.voice for file in draft.parts], ["梆笛", "總譜修正"])
 
@@ -213,10 +213,10 @@ class TestImport(CoreTestCase):
         core = self.open()
         folder = self.folder("望春風", "望春風-梆笛.pdf")
         self.broken(folder, "望春風-總譜.pdf", "望春風-高胡.pdf", "望春風-中胡.pdf")
-        draft = core.read_scores([folder])
+        draft = read_as_one(core, [folder])
         draft.rename(next(file for file in draft.files if file.voice == "中胡"), "二胡")
         score_folder(self.outside, "望春風", "望春風-中胡.pdf")  # 同一個位置換成好的
-        draft.add(core.read_scores([
+        draft.add(read_as_one(core, [
             os.path.join(folder, "望春風-中胡.pdf"), self.folder("重新匯出", "望春風-總譜.pdf", "望春風-高胡.pdf"),
         ]))
         self.assertEqual([(file.kind, file.voice, file.file.defect) for file in draft.files if file.kind is not FileKind.SKIP], [
@@ -226,7 +226,7 @@ class TestImport(CoreTestCase):
     @unittest.skipIf(os.path.normcase("A") == "a" or sys.platform == "darwin", "這個平台的檔名不分大小寫")
     def test_names_that_differ_only_in_case_are_different_files(self):
         folder = self.folder("Spring", "Flute.pdf", "flute.pdf")
-        self.assertEqual(len(self.open().read_scores([folder, os.path.join(folder, "flute.pdf")]).files), 2)
+        self.assertEqual(len(read_as_one(self.open(), [folder, os.path.join(folder, "flute.pdf")]).files), 2)
 
     def test_the_files_picked_are_not_touched(self):
         folder = self.folder("望春風", "00-望春風-總譜.pdf", "01-望春風-梆笛.pdf")
@@ -319,7 +319,7 @@ class TestSameTitle(CoreTestCase):
     def test_a_piece_that_might_be_the_same_is_refused(self):
         core = self.open()
         folder = self.folder("四季", "四季-梆笛.pdf")
-        draft = core.read_scores([folder])
+        draft = read_as_one(core, [folder])
         draft.composer = "盧亮輝"
         core.import_piece(draft.chosen())
         for composer in ("", "盧亮輝", " 盧亮輝"):
@@ -335,7 +335,7 @@ class TestSameTitle(CoreTestCase):
     def test_pieces_by_the_same_composer_share_one_composer(self):
         core = self.open()
         for title in ("四季", "宮商角徵羽"):
-            draft = core.read_scores([self.folder(title, f"{title}-梆笛.pdf")])
+            draft = read_as_one(core, [self.folder(title, f"{title}-梆笛.pdf")])
             draft.composer = "盧亮輝"
             core.import_piece(draft.chosen())
         with open(os.path.join(self.catalog, "catalog.json"), encoding="utf-8") as f:
@@ -446,7 +446,7 @@ class TestSaving(CoreTestCase):
     def test_when_a_file_is_gone_nothing_is_imported(self):
         folder = self.folder("望春風", "00-望春風-總譜.pdf", "01-望春風-梆笛.pdf")
         core = self.open()
-        draft = core.read_scores([folder])
+        draft = read_as_one(core, [folder])
         os.remove(os.path.join(folder, "01-望春風-梆笛.pdf"))
         with self.assertRaises(OSError):
             core.import_piece(draft.chosen())

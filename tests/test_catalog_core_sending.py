@@ -22,7 +22,7 @@ from core.catalog_status import StatusKind, Why
 from services.catalog_sending import LONGEST_SECONDS, QUIET_SECONDS
 from services.file_service import FileService
 from services.local_catalog import LocalCatalog
-from tests.catalog_core_case import GoogleCoreTestCase, score_folder
+from tests.catalog_core_case import GoogleCoreTestCase, read_as_one, score_folder
 from tests.failing_writes import Crash, CrashingWrites, FailingWrites
 from tests.stocked_catalog import Stocked, StockedMovement, stock
 from tests.synthetic_pdfs import numbered_pdf
@@ -86,7 +86,7 @@ class TestImportReachesGoogle(SendingTestCase):
     def test_the_folder_and_the_names_say_who_wrote_it_and_number_every_voice(self):
         core = self.started()
         folder = self.folder("將進酒", "01-將進酒-梆笛.pdf", "02-將進酒-高胡.pdf", "03-將進酒-二胡.pdf")
-        chosen = core.read_scores([folder]).chosen()
+        chosen = read_as_one(core, [folder]).chosen()
         voices = tuple(replace(voice, path="") if voice.name == "高胡" else voice for voice in chosen.voices)
         core.import_piece(replace(chosen, composer="王甫建", voices=voices))
         self.jobs.advance(30)
@@ -503,7 +503,7 @@ class TestTwoComputers(SendingTestCase):
 
     def test_a_composer_both_added_offline_is_only_there_once(self):
         for core, title in ((self.here, "將進酒"), (self.there, "月兒高")):
-            chosen = core.read_scores([self.folder(title, f"{title}-梆笛.pdf")]).chosen()
+            chosen = read_as_one(core, [self.folder(title, f"{title}-梆笛.pdf")]).chosen()
             core.import_piece(replace(chosen, composer="王甫建"))
         self.jobs.advance(60)
         self.here.look()

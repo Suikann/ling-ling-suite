@@ -13,8 +13,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from core.catalog_constants import SHEET_EDITIONS, SHEET_PIECES
 from core.catalog_import import PieceExists, PieceImport, VoiceImport, changes_of
 from core.catalog_namesakes import Answer, Asks, Choice, Lacks, Wanted, Way
-from core.import_draft import ImportBatch
+from core.import_draft import About, ImportBatch
 from core.models import Headcount
+from core.piece_info import InfoField
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase
@@ -92,18 +93,86 @@ class TestWhatIsAsked(NamesakeCase):
         batch.drafts[0].title, batch.drafts[0].movement = "四季", "春"
         asked = self.asked(batch)
         self.assertEqual((asked.asks, [each.composer for each in asked.pieces], asked.answer), (Asks.WHICH, ["盧亮輝", "彭修文"], None))
-        batch.drafts[0].about.choice = Choice(piece_id=asked.pieces[1].piece.id)
+        batch.drafts[0].about.pick(Choice(piece_id=asked.pieces[1].piece.id), "彭修文")
         asked = self.asked(batch)
         self.assertEqual((asked.asks, [each.composer for each in asked.pieces], asked.answer), (Asks.WAY, ["彭修文"], None))
         batch.drafts[0].composer = "盧亮輝"
-        self.assertEqual(batch.drafts[0].about.choice, Choice(), "作曲家改了，選的不算")
-        self.assertEqual([each.composer for each in self.asked(batch).pieces], ["盧亮輝"], "寫了作曲家就知道是哪一位的")
+        self.assertEqual([each.composer for each in self.asked(batch).pieces], ["盧亮輝"], "寫了作曲家就知道是哪一位的，選過的不算")
         batch.drafts[0].composer = ""
         batch.drafts[0].about.choice = Choice(piece_id="")
         self.assertEqual((self.asked(batch).asks, self.asked(batch).lacks), (Asks.WHICH, Lacks.WHOSE))
         batch.drafts[0].composer = "維瓦第"
         batch.drafts[0].about.choice = Choice(piece_id="", way=Way.NAMESAKE)
         self.assertEqual(self.asked(batch).answer.way, Way.NAMESAKE)
+
+    def test_a_choice_is_kept_while_it_is_still_the_same_piece(self):
+        """先選再填作曲家：打完是那一位就還算數，版本的名稱一直留著；變成別首的不算"""
+        for composer in ("鄧雨賢", "別人"):
+            self.core.import_piece(replace(self.batch(composer, "望春風-梆笛.pdf").drafts[0].chosen(), composer=composer))
+        batch = self.batch("新的", "望春風-梆笛.pdf")
+        about, first = batch.drafts[0].about, self.asked(batch).pieces[0].piece.id
+        about.pick(Choice(piece_id=first), "鄧雨賢")
+        about.pick(Choice(first, Way.EDITION))
+        about.choice = replace(about.choice, name="社團打的", old_name="手抄譜")
+        for typed, is_kept in (("鄧", False), ("鄧雨", False), ("鄧雨賢", True), ("別人", False), ("鄧雨賢", True)):
+            batch.drafts[0].composer = typed
+            with self.subTest(typed=typed):
+                self.assertEqual(self.asked(batch).answer is not None, is_kept)
+                self.assertEqual((about.choice.name, about.choice.old_name), ("社團打的", "手抄譜"))
+
+    def test_what_was_typed_for_another_choice_is_not_written(self):
+        """選了「只是同名」打過編曲者與作曲家，反悔選「換成修正過的」：都不寫進譜庫原本那一首"""
+        first = self.core.import_piece(self.batch("舊的", "望春風-梆笛.pdf").drafts[0].chosen())
+        batch = self.batch("新的", "望春風-梆笛.pdf")
+        about = batch.drafts[0].about
+        about.pick(Choice("", Way.NAMESAKE))
+        about.write_composer("別人")
+        about.arranger = "關迺忠"
+        about.pick(Choice(first, Way.REPLACE, self.core.view.piece(first).edition_id))
+        self.assertEqual((about.composer, about.arranger), ("", ""), "看不到的格收起來")
+        self.put(batch)
+        row, = self.core._state.rows[SHEET_PIECES].values()
+        self.assertEqual((row["composer_id"], row["arranger"]), ("", ""))
+        about.pick(Choice("", Way.NAMESAKE))
+        self.assertEqual((about.composer, about.arranger), ("別人", "關迺忠"), "選回來還在")
+
+    def test_a_composer_filled_in_by_choosing_goes_away_with_the_title(self):
+        about = About("四季")
+        about.pick(Choice("p2"), "彭修文")
+        self.assertEqual(about.composer, "彭修文")
+        about.rename("春天")
+        self.assertEqual((about.composer, about.choice), ("", Choice()))
+        about.write_composer("盧亮輝")
+        about.pick(Choice("p3"), "別人")
+        about.rename("夏天")
+        self.assertEqual(about.composer, "盧亮輝", "人自己打的留著")
+
+    def test_a_chosen_piece_is_known_by_its_number(self):
+        """選好之後別處改了它的曲名：還是它；刪掉了就要再選一次，不會變成匯入新的一首"""
+        first = self.core.import_piece(self.batch("舊的", "望春風-梆笛.pdf").drafts[0].chosen())
+        batch = self.batch("新的", "望春風-梆笛.pdf")
+        batch.drafts[0].about.pick(Choice(first, Way.REPLACE, self.core.view.piece(first).edition_id))
+        self.core.set_info(first, "", "", InfoField.TITLE, "望春風（新編）")
+        asked = self.asked(batch)
+        self.assertEqual((asked.asks, asked.pieces[0].piece.title, asked.answer.piece_id), (Asks.WAY, "望春風（新編）", first))
+        self.assertEqual(self.put(batch).piece_id, first)
+        self.core.remove_piece(first)
+        asked = self.asked(batch)
+        self.assertEqual((asked.asks, asked.lacks, asked.answer), (Asks.GONE, Lacks.GONE, None))
+        batch.drafts[0].about.pick(Choice(""))
+        self.assertEqual((self.asked(batch).asks, self.asked(batch).answer), (Asks.NOTHING, None), "說了當成新的一首")
+
+    def test_the_form_belongs_to_the_title(self):
+        """「春天組曲」與《春天》組曲是同一首，兩邊怎麼寫都要問"""
+        whole = self.core.import_piece(replace(self.batch("甲", "春天組曲-梆笛.pdf").drafts[0].chosen(), title="春天組曲"))
+        for title, form in (("春天", "組曲"), ("春天組曲", "")):
+            asked = self.core.view.question(Wanted(title, form=form))
+            self.assertEqual((asked.asks, [each.piece.id for each in asked.pieces]), (Asks.WAY, [whole]))
+        self.assertIs(self.core.view.question(Wanted("春天")).asks, Asks.NOTHING)
+        suite = self.batch("春天組曲", "Ⅰ 杜鵑花開/梆笛.pdf", "Ⅱ 採茶/梆笛.pdf")
+        self.put(suite, Choice(whole, Way.EDITION, "", "整套的", "合起來的"))
+        row, = self.core._state.rows[SHEET_PIECES].values()
+        self.assertEqual((row["title"], row["form"]), ("春天組曲", ""), "已經連著寫了，體裁不再補一次")
 
     def test_a_suite_written_with_its_form_is_the_same_piece(self):
         """「春天組曲」就是《春天》組曲"""
@@ -240,12 +309,12 @@ class TestReplacing(NamesakeCase):
 
     def test_the_piece_is_gone(self):
         batch = self.batch("新的", "望春風-梆笛.pdf")
-        batch.drafts[0].about.choice = Choice(way=Way.REPLACE, edition_id=self.edition)
+        batch.drafts[0].about.pick(Choice(self.piece_id, Way.REPLACE, self.edition))
         answer = self.asked(batch).answer
         self.core.remove_piece(self.piece_id)
         with self.assertRaises(NotThere):
             self.core.import_pieces([batch.chosen(answer)])
-        self.assertEqual((self.asked(batch).asks, self.asked(batch).answer), (Asks.NOTHING, None), "沒有同名的了")
+        self.assertEqual((self.asked(batch).asks, self.asked(batch).answer), (Asks.GONE, None), "要再選一次")
 
 
 class TestAnotherEditionOrPiece(NamesakeCase):
