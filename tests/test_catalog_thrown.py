@@ -506,7 +506,7 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
         other, part_id = self.not_registered_yet()
         file_id = self.file_of(part_id)
         other.drop_score(part_id)
-        for change in (other.start, other.undo, self.core.look, other.look):
+        for change in (other.start, self.core.look, other.undo, self.core.look, other.look):
             change()
             self.jobs.advance(60)
         self.settled()
