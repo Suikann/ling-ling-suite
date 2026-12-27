@@ -20,16 +20,19 @@ from datetime import datetime
 from typing import Callable, Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Place
-from core.catalog_constants import REGISTER, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import (
+    REGISTER, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
+)
 from core.catalog_cuts import combined_labels
 from core.catalog_left_out import THINGS, left_out_of, reachable
-from core.catalog_models import is_true
+from core.catalog_models import Concert, is_true
 from core.catalog_owners import owners_of
-from core.catalog_rows import Row, Rows
+from core.catalog_rows import Row, Rows, model_of
 from core.catalog_scores import score_place, without_scores
 from core.catalog_steps import RowChange, Spot, Step
 from core.catalog_thrown import Thrown
 from core.catalog_undo import Reverted, reverted, step_between
+from core.concerts import is_placed
 from core.movement_names import movement_numeral, movement_title
 
 # _same 裡，不是一份譜、是整列的
@@ -301,7 +304,9 @@ def _entry(thrown: Thrown, rows: Rows, several: Collection[str]) -> Optional[Thr
             edition=_edition_label(rows, now["edition_id"], several),
         ) if place.piece_id else None
     row = change.before
-    if now is not None or any(row_id not in rows[sheet] for sheet, row_id in owners_of(thrown.sheet, row)):
+    if now is not None and not _is_made_again(thrown, now, rows):
+        return None
+    if any(row_id not in rows[sheet] for sheet, row_id in owners_of(thrown.sheet, row)):
         return None
     scores = tuple(
         OldScore(each.before["md5"], each.before["drive_file_id"]) for each in thrown.step.changes
@@ -326,6 +331,14 @@ def _entry(thrown: Thrown, rows: Rows, several: Collection[str]) -> Optional[Thr
     return ThrownEntry(
         thrown.mark, thrown.date, SHEET_PARTS, name, title, piece_id, row["movement_id"], thrown.row_id, scores=scores,
         is_combined=is_combined, edition=_edition_label(rows, row["edition_id"], several),
+    )
+
+
+def _is_made_again(thrown: Thrown, now: Row, rows: Rows) -> bool:
+    """刪掉的那一場又有了，不是拿回來的：舊版泠靈加了同一天、同一個場地的一筆，算出來的編號一樣；原本的曲目單一首都不在"""
+    program = [change.row_id for change in thrown.step.changes if change.sheet == SHEET_PERFORMANCES and change.after is None]
+    return thrown.sheet == SHEET_CONCERTS and bool(program) and is_placed(model_of(now, Concert)) and not any(
+        row_id in rows[SHEET_PERFORMANCES] for row_id in program
     )
 
 

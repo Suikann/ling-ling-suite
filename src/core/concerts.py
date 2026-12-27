@@ -18,8 +18,8 @@ import itertools
 from typing import Collection, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from core.catalog_constants import (
-    PERFORMANCE_STATUS_LABELS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
-    PerformanceStatus,
+    PERFORMANCE_STATUS_LABELS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS,
+    SHEET_PERFORMANCES, SHEET_PIECES, PerformanceStatus,
 )
 from core.catalog_display import text_key
 from core.catalog_edits import SheetEdits
@@ -36,8 +36,8 @@ from core.stage_headcounts import chosen_headcounts
 from core.typed_date import day_of
 from core.voice_edits import NotThere
 
-# 還沒填的那一場（is_unfilled）編號最多算到第幾個：前面的後來取了名稱才會往後算，平常是第一個
-_UNFILLED_TRIES = 10
+# 由日期與場地算出來的編號（is_placed）最多認到第幾個：前面的後來改了日期才會往後算，平常是第一個
+_TRIES = 10
 
 
 class Pick(NamedTuple):
@@ -156,10 +156,13 @@ def is_unfilled(concert: Concert) -> bool:
 
     人開的、後來才清空日期的不是：先清掉再打新的日期，那一場的每一首還在一起。
     """
-    place = ("", text_key(concert.venue))
-    return not (concert.name.strip() or concert.date.strip()) and concert.id in {
-        _made_id(*place, *again) for again in itertools.islice(_tries(), _UNFILLED_TRIES)
-    }
+    return not (concert.name.strip() or concert.date.strip()) and is_placed(concert)
+
+
+def is_placed(concert: Concert) -> bool:
+    """這一場是由日期與場地算出編號的（placed_id），不是人開的；之後日期或場地改過的算不出來"""
+    place = when_and_where(concert.date, concert.venue)
+    return concert.id in {_made_id(*place, *again) for again in itertools.islice(_tries(), _TRIES)}
 
 
 # --- 曲目單 ---
@@ -507,7 +510,7 @@ def _delete_performances(edits: SheetEdits, found: _Rows) -> None:
     if kept:
         concerts = {each.id: each for each in read_models(edits.tables.get(SHEET_CONCERTS, []), SHEET_CONCERTS, Concert)}
         names = (concerts.get(each.concert_id, Concert(date=each.performance_date)) for each in kept)
-        raise OnHuaXia(list(dict.fromkeys(each.name.strip() or each.date.strip() for each in names)))
+        raise OnHuaXia(list(dict.fromkeys(each.name.strip() or each.date.strip() for each in names)), is_program=True)
     gone = {each.id for _row, each in found}
     for row, _performance in found:
         edits.delete(SHEET_PERFORMANCES, row)

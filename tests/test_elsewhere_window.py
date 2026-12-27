@@ -836,6 +836,22 @@ class TestNotUnderstood(ElsewhereWindowTestCase):
 class TestDeletedRows(ElsewhereWindowTestCase):
     """在試算表上刪掉一列、一整張"""
 
+    def test_one_on_a_program_still_on_huaxia_says_to_recall_it_first(self):
+        self.start()
+        piece = next(entry.id for entry in self.core.view.pieces if entry.title == "望春風")
+        self.core.add_to_program(self.core.add_concert("夏季公演", "2027-07-17"), [(piece, "")])
+        self.core._change(lambda edits: [
+            edits.set(SHEET_PERFORMANCES, number, "huaxia_piece_id", "77")
+            for number, row in numbered_records(edits.tables[SHEET_PERFORMANCES], SHEET_PERFORMANCES) if row["performance_date"] == ""
+        ])
+        self.pass_time()
+        self.remove_row("望春風", SHEET_PERFORMANCES_PAGE, "夏季公演")
+        self.pass_time()
+        self.press("看改了什麼")
+        self.press("從譜庫移除")
+        self.see("還有譜在華夏上，先收回")
+        self.assertEqual(len(self.core.view.concerts.played(piece)), 2)
+
     def test_a_deleted_row_is_put_back_or_removed(self):
         self.start()
         self.remove_row("望春風")

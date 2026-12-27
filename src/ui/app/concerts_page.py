@@ -30,6 +30,7 @@ from ui.app.doing import Done, do
 from ui.app.kept_field import DateField, KeptField
 from ui.app.parts import MenuEntry, PushButton, Text, band, column, open_menu, panel, row
 from ui.app.pick_page import PickPage
+from ui.app.piece_menu import on_huaxia_words
 from ui.app.program_rows import ProgramKey, ProgramRows
 from ui.app.stage_pane import StagePane
 
@@ -236,8 +237,8 @@ class ConcertsPage(QWidget):
         """改一次；沒做成時說原因，畫面回到現在的樣子"""
         try:
             is_done = do(self._window, change, done, gone) is Done.DONE
-        except OnHuaXia:
-            self._window.say(phrase("concerts.on_huaxia"))
+        except OnHuaXia as error:
+            self._window.say(on_huaxia_words(error))
             is_done = False
         if not is_done:
             self.refresh()

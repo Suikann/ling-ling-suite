@@ -90,6 +90,8 @@ class PieceMenu(QObject):
 
 
 def on_huaxia_words(error: OnHuaXia) -> Phrase:
-    """譜還在華夏上、不能刪：是哪一場；沒有名稱也沒有日期的就不說是哪一場"""
+    """譜還在華夏上、不能刪：是哪一場；沒有名稱也沒有日期的就不說是哪一場。刪的是那一場、曲目單的一首時說先收回"""
+    if error.is_program:
+        return phrase("concerts.on_huaxia")
     names = [name for name in error.concerts if name]
     return phrase("piece.on_huaxia", concert=names[0]) if names else phrase("piece.on_huaxia.unnamed")

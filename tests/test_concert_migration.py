@@ -133,6 +133,22 @@ class TestTwoComputers(GoogleCoreTestCase):
             place = chr(ord("A") + SHEET_HEADERS[SHEET_PERFORMANCES].index(column))
             self.sheets.set_cell(SHEET_PERFORMANCES, f"{place}{number}", value)
 
+    def test_one_deleted_and_made_again_by_an_older_version_can_still_be_taken_back(self):
+        """舊版加了同一天、同一個場地的一筆，那一場的編號算出來一樣；原本的曲目單照樣拿得回來"""
+        here = self.started("這台")
+        school = next(entry.id for entry in here.view.concerts.entries if entry.venue == "校內")
+        here.remove_concert(school)
+        self.jobs.advance(60)
+        self.sheets.type_row(SHEET_PERFORMANCES, ["90000011", "b0000003", "", "2026-12-12", "校內", "", "", "planned", "", ""])
+        self.sheets.touch()
+        here.look()
+        self.jobs.advance(60)
+        self.assertEqual([row.id for row in here.view.concerts.concert(school).rows], ["90000011"])
+        entry, = here.thrown
+        here.take_back(entry.mark)
+        self.assertEqual({row.id for row in here.view.concerts.concert(school).rows}, {"90000011", "9000000a", "9000000b"})
+        self.assertEqual(here.thrown, ())
+
     def test_what_an_older_version_changes_comes_in(self):
         """舊版一列一筆：那一場的每一列都改了就是那一場改了，只改一列的移到別場；兩台新的各收一次也一樣"""
         here, there = self.started("這台"), self.started("那台")

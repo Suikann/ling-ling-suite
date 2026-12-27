@@ -171,6 +171,7 @@ class TestConcerts(ConcertCase):
             self.core.remove_from_program(self.rows(concert_id))
         self.assertTrue(self.core.view.concerts.concert(concert_id).is_on_huaxia)
 
+
 class TestProgram(ConcertCase):
     """曲目單"""
 
