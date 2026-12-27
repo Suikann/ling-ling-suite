@@ -105,9 +105,20 @@ def still_open(conflicts: Iterable[Conflict], rows: Rows, base: Rows) -> Tuple[C
         base: 上次同步時的樣子
     """
     return tuple(
-        conflict for conflict in conflicts
+        _without_agreed(conflict, rows) for conflict in conflicts
         if _is_open(conflict, rows) and (conflict.is_wiped or conflict.is_asked_again or not is_same_at(conflict, rows, base))
     )
+
+
+def _without_agreed(conflict: Conflict, rows: Rows) -> Conflict:
+    """整張換過的好幾列裡，兩邊已經一樣的不必再選：這台電腦後來刪掉了那一首，跟著它的版本才不會一直留在 Google 上"""
+    if not conflict.is_wiped:
+        return conflict
+    left = tuple(
+        row_id for row_id in conflict.row_ids
+        if (row_id in rows[conflict.sheet]) != (conflict.their_row((conflict.sheet, row_id)) is not None)
+    )
+    return conflict if left == conflict.row_ids else replace(conflict, row_ids=left)
 
 
 def as_first_seen(found: Iterable[Conflict], known: Iterable[Conflict]) -> Tuple[Conflict, ...]:

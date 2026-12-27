@@ -573,6 +573,8 @@ class Round(GoogleCoreTestCase):
         rows, there = self.rows_on_page(), {row["id"] for row in self.rows_of(SHEET_DURATIONS)}
         if rows and all(there >= each.rows[SHEET_DURATIONS].keys() for each in self.computers):
             number = self.chance.choice(list(rows))
+            over = self.on_page(number, "時長")  # 那一列可能換過編號，打在上面的看文字認
+            self.nonsense = {row_id: text for row_id, text in self.nonsense.items() if text != over}
             self.sheets.set_cell(SHEET_OVERVIEW, self.sheets.cell_of(SHEET_OVERVIEW, "時長", number), f"很久{step}")
             self.nonsense[rows[number]] = f"很久{step}"
             self.touch()

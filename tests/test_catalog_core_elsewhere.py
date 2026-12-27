@@ -8,7 +8,9 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES
+from core.catalog_constants import (
+    SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+)
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_status import StatusKind
 from core.locale import Phrase, set_locale
@@ -765,6 +767,22 @@ class TestAWholeSheetGone(ElsewhereTestCase):
                 self.jobs.advance(60)
                 self.assertEqual({row["id"] for row in self.rows_of(SHEET_PERFORMANCES)}, set(before))
                 self.assertEqual(self.here.status.kind, StatusKind.COMPLETE)
+
+    def test_a_piece_deleted_while_it_asks_again_is_gone_with_everything_under_it(self):
+        spring = self.piece("望春風")
+        self.wipe(SHEET_EDITIONS)
+        self.look()
+        self.here.choose(self.here.elsewhere.to_choose[0], 0)
+        self.jobs.advance(60)
+        self.here.undo()
+        (before, _buttons), = self.asked()
+        whole = self.whole_piece(self.here, spring)
+        self.remove(self.here, *((sheet, row["id"]) for sheet, row in reversed(whole)))
+        self.jobs.advance(60)
+        for sheet, row in whole:
+            self.assertNotIn(row["id"], [each["id"] for each in self.rows_of(sheet)], sheet)
+        (after, _buttons), = self.asked()
+        self.assertEqual((before, after), ("一次少了 5 個版本", "一次少了 4 個版本"))
 
     def test_another_computer_that_puts_it_back_first_does_not_take_back_what_this_one_sent(self):
         there, spring, moon = self.started("那台"), self.piece("望春風"), self.piece("花好月圓")
