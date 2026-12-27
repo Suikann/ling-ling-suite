@@ -47,12 +47,14 @@ class _Voice(NamedTuple):
         is_absent: 標了這份裡沒有，不帶到它
         is_replacing: 收下會換掉它現在的譜，不是這一份切出來的
         is_scored: 沒有帶到它，是因為本來就有別處來的譜，不是人標的
+        is_left: 切好之後換過譜，收下時留著，分到的頁不放進去
     """
     voice: CutVoice
     pages: Tuple[int, ...]
     is_absent: bool
     is_replacing: bool = False
     is_scored: bool = False
+    is_left: bool = False
 
     @property
     def range(self) -> str:
@@ -63,9 +65,12 @@ class _Voice(NamedTuple):
 
     @property
     def result(self) -> str:
-        """收下之後它的譜：「3–4」，會換掉現在的寫「換成 3–4」；沒有分到的是空字串；不帶到的寫原因，「已有譜」或人標的「這份裡沒有」"""
+        """收下之後它的譜：「3–4」，會換掉現在的寫「換成 3–4」，之後換過、不放進去的寫「留著現在的譜」；沒有分到的是空字串；不帶到的
+        寫原因，「已有譜」或人標的「這份裡沒有」"""
         if self.is_absent:
             return t("cut.has_score" if self.is_scored else "cut.absent")
+        if self.is_left:
+            return t("cut.left_alone")
         return t("cut.replacing", pages=self.range) if self.is_replacing else self.range
 
 
@@ -83,7 +88,7 @@ class _VoicePainter(RowPainter):
         middle, is_score = box.center().y(), not data.voice.number
         right = self._right(data, box, state)
         left = box.left() + look.INSET - 2 + look.BADGE_ROOM
-        color = "on_selected" if state.chosen else "text" if data.pages else "muted"
+        color = "on_selected" if state.chosen else "text" if data.pages and not data.is_left else "muted"
         name = QRectF(left, box.top(), (right.box.left() if right else box.right() - look.INSET) - look.GAP - left, box.height())
         return [
             badge(t("library.score.badge") if is_score else str(data.voice.number), box.left() + look.INSET - 2, middle),
@@ -210,6 +215,7 @@ class CutPage(QWidget):
         self._first: Optional[CutDraft] = None          # 打開時的樣子：沒有改就不必記
         self._was_started = self._is_kept = False       # 打開時就是改到一半的；這次記下過
         self._is_busy, self._replaced = False, 0        # 收下會換掉幾份別處來的譜
+        self._left = 0                                  # 分到了頁，收下時留著換過的譜的有幾份
         self._voices: List[CutVoice] = []
         self._current = 0                               # 正在切的那一份的第一頁
         self._past: List[Tuple[CutDraft, int]] = []     # 復原用：改之前的切法，與那時正在切的
@@ -508,18 +514,20 @@ class CutPage(QWidget):
             self._current = max(each.start for each in segments if each.start <= self._current)
         self.sheet.show_segments(segments, {each.start: self._label(each, voices) for each in segments}, self._current, held)
         given, cutting = {each.voice: each.pages for each in segments if each.voice}, self._draft.cutting
-        replaced = self._core.cuts.replaced(self._draft, self._ids())
+        replaced, left = (each(self._draft, self._ids()) for each in (self._core.cuts.replaced, self._core.cuts.left_alone))
         listed = [
             _Voice(
                 voice, given.get(voice.part_id, ()), voice.part_id in cutting.absent, voice.part_id in replaced,
-                voice.has_score and voice.part_id in cutting.scored,
+                voice.has_score and voice.part_id in cutting.scored, voice.part_id in left,
             ) for voice in self._voices
         ]
         if SCORE_VOICE in given:  # 總譜多半另有一份：切給它的才列出來
-            listed.insert(0, _Voice(CutVoice(SCORE_VOICE, 0, ""), given[SCORE_VOICE], False, SCORE_VOICE in replaced))
+            listed.insert(0, _Voice(
+                CutVoice(SCORE_VOICE, 0, ""), given[SCORE_VOICE], False, SCORE_VOICE in replaced, is_left=SCORE_VOICE in left,
+            ))
         chosen = next((each.voice for each in segments if each.start == self._current and each.voice), None)
         self.voices.fill([Line(each.voice.part_id, each, lambda each=each: self._spoken(each)) for each in listed], chosen)
-        self._replaced = len(replaced)
+        self._replaced, self._left = len(replaced), len(left)
         self._write_accept()
 
     @staticmethod
@@ -539,8 +547,8 @@ class CutPage(QWidget):
         return CardLabel("–", phrase("cut.choose"), "warn")
 
     def _write_accept(self):
-        """「切好 18 份」，會換掉別處來的譜時寫出幾份；一份都沒有、正在切時按不下去"""
-        count = len(self._draft.cutting.kept(self._ids())) if self._draft else 0
+        """「切好 18 份」，留著換過的譜的不算，會換掉別處來的譜時寫出幾份；一份都沒有、正在切時按不下去"""
+        count = len(self._draft.cutting.kept(self._ids())) - self._left if self._draft else 0
         words = phrase("cut.accept", count=count)
         if self._replaced and count:
             words = phrase("cut.accept.replacing", count=count, replaced=self._replaced)

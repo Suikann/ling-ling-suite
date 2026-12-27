@@ -489,7 +489,7 @@ class CatalogCore:
             draft: 切法（cuts 的 open）
 
         Returns:
-            切好幾份
+            切好幾份；留著換過的譜的不算
 
         Raises:
             NotThere: 要切的，或指定的聲部已經不在
@@ -502,6 +502,7 @@ class CatalogCore:
         voices, new = [voice.part_id for voice in self._cuts.voices(draft)], []
         if not draft.cutting.kept(voices):
             raise ValueError("nothing to keep")
+        count = len(draft.cutting.kept(voices)) - len(self._cuts.left_alone(draft, voices))
         try:
             files = self._cuts.cut_files(draft, voices, new)
             self._change(
@@ -518,7 +519,7 @@ class CatalogCore:
             self._discard_unused(new)
             raise
         self._cuts.drop(draft)
-        return len(draft.cutting.kept(voices))
+        return count
 
     # --- 樂器表 ---
     # 每一個都丟得出 NotThere（曲目或聲部已經不在）、CatalogReadOnly 與 OSError（寫不進這台電腦）

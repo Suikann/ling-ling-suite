@@ -22,8 +22,8 @@ from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Set
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS
 from core.catalog_cuts import (
-    CutDraft, CutVoice, NewVoice, Origin, cut_voices, first_cutting, new_pages, origin_of, replaced_voices,
-    still_kept,
+    CutDraft, CutVoice, NewVoice, Origin, cut_voices, first_cutting, left_alone, new_pages, origin_of,
+    replaced_voices, still_kept,
 )
 from core.catalog_state import CatalogState
 from core.cutting import Cutting
@@ -124,6 +124,13 @@ class CutDesk:
         """
         try:
             return replaced_voices(self._state().rows, draft, voices, self._origin(draft.part_id).applied)
+        except NotThere:
+            return set()
+
+    def left_alone(self, draft: CutDraft, voices: Sequence[str]) -> Set[str]:
+        """收下時留著現在的譜、這次的頁不放進去的聲部：切好之後換過譜的。參數同 replaced"""
+        try:
+            return left_alone(self._state().rows, draft, voices, self._origin(draft.part_id).applied)
         except NotThere:
             return set()
 

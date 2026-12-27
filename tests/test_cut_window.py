@@ -98,6 +98,21 @@ class CutWindowCase(AppWindowTestCase):
                     found[voice.name] = " ".join(page.get_text().split()[-1] for page in doc)
         return found
 
+    def voice(self, name: str) -> str:
+        """樂器表上這個聲部的編號"""
+        return next(each.part_id for each in self.catalogs.core.view.piece(self.piece).voices if each.name == name)
+
+    def put_score(self, voice: str, path: str):
+        """別處替這個聲部放了一份譜"""
+        core, part_id = self.catalogs.core, self.voice(voice)
+        md5 = core._store.keep(path).md5
+
+        def plan(edits):
+            """那一列的內容"""
+            number = next(n for n, row in enumerate(edits.tables[SHEET_PARTS], start=1) if row and row[0] == part_id)
+            edits.set(SHEET_PARTS, number, "md5", md5)
+        core._change(plan)
+
     def accept(self, window: AppWindow, count: int):
         """按「切好 N 份」，等它做完"""
         self.click(window, f"切好 {count} 份")
@@ -345,6 +360,29 @@ class TestOtherScores(CutWindowCase):
         set_locale("en")
         QApplication.sendEvent(window, TestKeyboard.language_change())
         self.assertEqual([row[2] for row in self.rows_of(window, t("library.sheet"))], ["Not here", "Has a score", "Not here", "1–4"])
+
+    def test_a_score_changed_since_is_seen_to_stay(self):
+        """高笙切好之後換過譜：再切時留著換過的，左邊看得出 3–4 沒有放進去，份數也不算它"""
+        window = self.window_with_combined()
+        sheet = self.cutting(window)
+        for page in (3, 5):
+            self.press_page(sheet, page)
+        self.accept(window, 3)
+        window._toast.hide()
+        self.put_score("高笙", numbered_pdf(os.path.join(self.outside, "改過.pdf"), "N"))
+        self.app.processEvents()
+        self.click_words(window, SHEET, "梆笛")
+        sheet = self.cutting(window)
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "留著現在的譜", "古箏": "5–8"})
+        self.assertTrue(self.button(window, "切好 2 份").isEnabled())
+        self.press_page(sheet, 4)  # 頁不一樣了，就會換掉
+        self.assertEqual(self.given(window)["高笙"], "換成 3")
+        self.press_page(sheet, 4)
+        self.press_page(sheet, 7)
+        self.accept(window, 3)
+        self.assertEqual({name: pages for name, pages in self.contents().items() if pages}, {
+            "梆笛": "1 2", "高笙": "1", "古箏": "5 6", "高胡": "7 8",
+        })
 
     def mark(self, window: AppWindow, voice: str):
         """鍵盤走到那個聲部按 Delete：標成這份裡沒有，或拿掉記號"""
@@ -704,10 +742,6 @@ class TestChangedMeanwhile(CutWindowCase):
         thread.join()
         QTest.qWait(30)
 
-    def voice(self, name: str) -> str:
-        """樂器表上這個聲部的編號"""
-        return next(each.part_id for each in self.catalogs.core.view.piece(self.piece).voices if each.name == name)
-
     def row_place(self, window: AppWindow, voice: str, words: str = ""):
         """左邊這個聲部的那一列（或列上的這幾個字）在清單的哪裡"""
         drawn = self.drawn_list(window, SHEET)
@@ -793,20 +827,10 @@ class TestChangedMeanwhile(CutWindowCase):
         """按下時寫「切好 2 份」，放開之前高笙在別處有了譜：變成會換掉一份，這一下不算"""
         window = self.window_with_combined()
         self.press_page(self.cutting(window), 3)
-        button, core = self.button(window, "切好 2 份"), self.catalogs.core
+        button = self.button(window, "切好 2 份")
         path = numbered_pdf(os.path.join(self.outside, "別處來的.pdf"), "O")
-
-        def put_score():
-            """別處替高笙放了一份"""
-            md5 = core._store.keep(path).md5
-
-            def plan(edits):
-                """那一列的內容"""
-                number = next(n for n, row in enumerate(edits.tables[SHEET_PARTS], start=1) if row and row[0] == self.voice("高笙"))
-                edits.set(SHEET_PARTS, number, "md5", md5)
-            core._change(plan)
         QTest.mousePress(button, Qt.LeftButton)
-        self.change(put_score)
+        self.change(lambda: self.put_score("高笙", path))
         self.assertEqual(button.text(), "切好 2 份，換掉 1 份")
         QTest.mouseRelease(button, Qt.LeftButton)
         QTest.qWait(50)

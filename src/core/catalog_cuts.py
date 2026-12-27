@@ -290,6 +290,15 @@ def replaced_voices(rows: Rows, draft: CutDraft, voices: Sequence[str], applied:
     }
 
 
+def left_alone(rows: Rows, draft: CutDraft, voices: Sequence[str], applied: Optional[Cut]) -> Set[str]:
+    """收下時留著現在的譜的聲部：頁跟上次切給它的一樣，之後換過譜，這次的頁不放進去。參數同 replaced_voices"""
+    if applied is None:
+        return set()
+    now = _contents(rows, applied.edition_id, applied.movement_id)
+    same = set(draft.cutting.kept(voices)) - set(new_pages(rows, draft, voices, applied))
+    return {voice for voice in same if now.get(voice) != applied.results.get(voice)}
+
+
 def take_cut(
     edits: SheetEdits, draft: CutDraft, voices: Sequence[str], contents: Mapping[str, str], applied: Optional[Cut],
 ) -> None:

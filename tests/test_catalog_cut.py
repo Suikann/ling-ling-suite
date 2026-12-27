@@ -516,7 +516,8 @@ class TestCuttingAgain(CutCase):
         corrected = self.core._store.keep(numbered_pdf(os.path.join(self.outside, "改過.pdf"), "corrected")).md5
         self.set_score("高笙", corrected)
         draft = self.core.cuts.open(self.row("高胡").part_id, 8)
-        self.core.take_cut(replace(draft, cutting=draft.cutting.toggled(5).toggled(6)))
+        # 高笙那幾頁沒有放進去，不算在切好的份數裡
+        self.assertEqual(self.core.take_cut(replace(draft, cutting=draft.cutting.toggled(5).toggled(6))), 3)
         self.assertEqual(self.row("高笙").md5, corrected)
 
     def set_score(self, name: str, md5: str):
