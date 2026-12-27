@@ -315,7 +315,7 @@ class TestEditingInPlace(SheetTestCase):
         self.assertTrue(drawn.viewport().rect().contains(self.place_of(window, "二胡 6")))
 
     def test_undo_below_never_undoes_something_else(self):
-        """下方那句話說刪除了聲部，人接著在改名稱，再按它的「復原」：打的名稱留著，也不會復原到改名"""
+        """下方那句話說刪除了聲部，人接著在改名稱，再按它的「復原」：聲部放回來，打的名稱也留著，自己算一步"""
         window = self.opened("梆笛", "高胡", "二胡")
         self.click_words(window, "樂器表", "高胡")
         QTest.keyClick(self.drawn_list(window, "樂器表"), Qt.Key_Delete)
@@ -325,10 +325,9 @@ class TestEditingInPlace(SheetTestCase):
         self.editor(window).completer().popup().hide()
         QTest.mouseClick(button, Qt.LeftButton)
         self.settle()
-        self.assertEqual(self.sheet(window), "吹管 梆笛｜拉弦 中胡")
-        self.assertFalse(window.findChild(Toast).isVisible())
+        self.assertEqual((self.sheet(window), self.told(window)), ("吹管 梆笛｜拉弦 高胡 中胡", "復原了"))
         self.click(window, "復原")
-        self.assertEqual(self.sheet(window), "吹管 梆笛｜拉弦 二胡")
+        self.assertEqual(self.sheet(window), "吹管 梆笛｜拉弦 高胡 二胡")
 
     def test_undo_while_typing_does_not_lose_the_words(self):
         window = self.opened("梆笛", "高胡")

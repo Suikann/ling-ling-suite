@@ -247,13 +247,16 @@ class AppWindow(QMainWindow):
             self.say(phrase("window.undo.wait" if core.is_in_step and go == core.undo else none))
             return
         self._told_at = core.turns
+        editor = QApplication.focusWidget()
+        if isinstance(editor, QLineEdit) and editor.property("inline"):
+            editor.clearFocus()  # 正在清單的一列上改名稱：先收好、算下一步，清單才寫得出復原了什麼
         self._show_place(done.spot)
         words, button, other = told
         if done.is_changed:
             left = phrase("window.undo.left", count=done.skipped) if done.skipped else ""
             if core.turns == self._told_at:
                 self._toast.say(beside(phrase(words), left), phrase(button), partial(self._undo_told, other, self._told_at))
-            else:  # 換到別首時，打到一半的存成了新的一步：已經不能重做
+            else:  # 打到一半的存成了新的一步：已經不能重做
                 self._toast.say(beside(phrase(words), left))
         else:
             self._toast.say(phrase("window.undo.overtaken"))
