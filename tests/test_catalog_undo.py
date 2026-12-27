@@ -36,6 +36,7 @@ from core.models import Headcount
 from core.old_library import OldLibrary
 from core.piece_info import InfoField
 from core.preset_sheets import PRESET_SHEETS
+from core.score_turns import TURN_LEFT, TURN_RIGHT
 from services.catalog_core import CatalogCore
 from services.old_library import Found
 from services.watch import Watch
@@ -158,6 +159,9 @@ CHANGES = {
         suite(core).id, "", next(voice for voice in suite(core).voices if voice.missing).part_id, new_score(folder)),
     "swap_scores": lambda core, piece, empty, folder: core.swap_scores(piece.voices[0].part_id, piece.voices[3].part_id),
     "swap_scores 給缺的": lambda core, piece, empty, folder: core.swap_scores(*(voice.part_id for voice in suite(core).voices[:2])),
+    "use_compressed": lambda core, piece, empty, folder: compressed(core, piece.voices[5], folder),
+    "rotating": lambda core, piece, empty, folder: turned(core, piece.voices[2], (TURN_LEFT, TURN_LEFT)),
+    "rotating 合併譜": lambda core, piece, empty, folder: turned(core, piece.combined[0], (TURN_RIGHT,)),
     "drop_score": lambda core, piece, empty, folder: core.drop_score(piece.voices[4].part_id),
     "remove_piece": lambda core, piece, empty, folder: core.remove_piece(suite(core).id),
     "remove_edition": lambda core, piece, empty, folder: core.remove_edition(rows_of(core, SHEET_EDITIONS, suite(core).id)[1]),
@@ -176,6 +180,27 @@ CHANGES = {
         concert(core).rows[0].id, piece.voices[0].part_id, None),
     "take_back": lambda core, piece, empty, folder: core.take_back(next(each.mark for each in core.thrown if each.name == "板胡")),
 }
+
+
+def with_score(core: CatalogCore, row):
+    """樂器表的這一列現在的樣子；前一件事已經把它刪掉、拿掉譜時換一個還有譜的聲部"""
+    piece = next(core.view.piece(entry.id) for entry in core.view.pieces if entry.title in ("春江花月夜", "春江"))
+    rows = [each for each in (*piece.combined, *piece.voices) if each.has_score]
+    return next((each for each in rows if each.part_id == row.part_id), rows[-1])
+
+
+def turned(core: CatalogCore, row, angles) -> None:
+    """轉一份的第一頁，一下一下按，再存好"""
+    row = with_score(core, row)
+    for angle in angles:
+        core.rotating.turn(row.part_id, row.md5, [0], angle)
+    core.rotating.save()
+
+
+def compressed(core: CatalogCore, row, folder) -> None:
+    """換成壓縮過的一份"""
+    row = with_score(core, row)
+    core.use_compressed(row.part_id, row.md5, new_score(folder))
 
 
 def new_score(folder) -> str:
@@ -259,6 +284,7 @@ class TestEveryChange(EveryChange, CoreTestCase):
             "take_joined", "read_old",
         }
         methods = {name for name, _method in inspect.getmembers(CatalogCore, callable) if not name.startswith("_")}
+        methods.add("rotating")  # 旋轉的工作檯，存好才改譜庫
         self.assertEqual(methods - untouching, {name.split()[0] for name in CHANGES})
 
     def test_undone_and_redone_it_is_exactly_the_same(self):

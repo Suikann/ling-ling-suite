@@ -9,6 +9,7 @@
 
 加了新的操作：在 ACTIONS 加一行。兩台電腦的亂數測試在 tests/test_catalog_undo.py 的 TestAtRandom。
 """
+import hashlib
 import json
 import os
 import random
@@ -31,7 +32,9 @@ from core.movement_guess import movement_from
 from core.piece_edits import BadInfo
 from core.piece_info import InfoField
 from core.preset_sheets import PRESET_SHEETS
+from core.score_turns import TURN_LEFT, TURN_RIGHT
 from services.catalog_core import CatalogCore
+from services.pdf_service import turned_pdf
 from tests.catalog_core_case import CoreTestCase, add_places
 from tests.failing_writes import FailingWrites
 from tests.random_cuts import RandomCuts
@@ -80,6 +83,29 @@ class Turn:
         number = self.chance.randint(1, 8)
         path = os.path.join(self.outside, f"{number}.pdf")
         return path if os.path.exists(path) else numbered_pdf(path, os.path.basename(path), pages=1 + number % 3)
+
+    def press(self) -> None:
+        """隨便轉一份的幾頁，按一兩下，還沒存；沒有譜時不做"""
+        rows = [row for row in (self.piece.score, *self.piece.combined, *self.piece.voices) if row.has_score]
+        if rows:
+            row = self.chance.choice(rows)
+            pages = range(self.core.pages_of(row.md5))
+            for _time in range(self.chance.randint(1, 3)):
+                picked = pages if self.chance.random() < 0.3 else [self.chance.choice(pages)]
+                self.core.rotating.turn(row.part_id, row.md5, picked, self.chance.choice((TURN_LEFT, TURN_RIGHT)))
+
+    def rotate(self) -> None:
+        """轉一份，存好"""
+        self.core.rotating.save()
+        self.press()
+        self.core.rotating.save()
+
+    def compress(self) -> None:
+        """換成壓縮過的；轉到一半的先存好才壓縮，缺譜的沒有東西可以壓縮"""
+        self.core.rotating.save()
+        voice = next(each for each in self.core.view.piece(self.piece.id).voices if each.part_id == self.voice.part_id)
+        if voice.has_score:
+            self.core.use_compressed(voice.part_id, voice.md5, self.any_score())
 
     def set_info(self) -> None:
         """改曲目資訊的一欄；改不行的不算"""
@@ -225,6 +251,8 @@ ACTIONS = {
     "put_score": lambda turn: turn.core.put_score(
         turn.piece.id, "", turn.chance.choice((turn.piece.score, turn.voice)).part_id, turn.any_score()),
     "swap_scores": lambda turn: turn.core.swap_scores(turn.voice.part_id, turn.chance.choice(turn.piece.voices).part_id),
+    "rotating": lambda turn: turn.rotate(),
+    "use_compressed": lambda turn: turn.compress(),
     "drop_score": lambda turn: turn.core.drop_score(turn.voice.part_id),
     "remove_piece": lambda turn: turn.core.remove_piece(turn.piece.id),
     "remove_edition": lambda turn: turn.remove_one_of(SHEET_EDITIONS, turn.core.remove_edition),
@@ -272,7 +300,7 @@ class Round(CoreTestCase):
         core = self.open(self.files)
         past, here = [self.stored()], 0  # 每一步之後的樣子，現在在第幾個
         for _step in range(STEPS):
-            roll = chance.random()
+            roll, waiting, turned = chance.random(), core.rotating.waiting, self.turned(core)
             if roll < 0.5:
                 if chance.random() < 0.3:
                     with core.one_step():
@@ -280,11 +308,16 @@ class Round(CoreTestCase):
                             self.do_something(core, chance)
                 else:
                     self.do_something(core, chance)
-                if self.stored() != past[here]:
-                    past, here = [*past[:here + 1], self.stored()], here + 1
+                saved = waiting and not core.rotating.waiting
+                now = [self.stored()] if self.stored() != (turned if saved else past[here]) else []
+                new = [*([turned] if saved and turned != past[here] else []), *now]
+                if new:
+                    past, here = [*past[:here + 1], *new], here + len(new)
                     self.assertFalse(core.can_redo)
             elif roll < 0.92:
                 is_undo = roll < 0.75
+                if self.travel_presses(core, is_undo):
+                    continue
                 done, there = core.undo() if is_undo else core.redo(), here + (-1 if is_undo else 1)
                 if not 0 <= there < len(past):
                     self.assertIsNone(done)
@@ -293,12 +326,50 @@ class Round(CoreTestCase):
                 self.assertIsNotNone(done)
                 self.assertEqual((done.skipped, done.is_changed, self.stored()), (0, True, past[here]))
             else:
-                core = self.open(self.files)
+                core = self.open(self.files)  # 轉到一半的，打開時存好
+                if turned != past[here]:
+                    past, here = [*past[:here + 1], turned], here + 1
+                self.assertEqual((self.stored(), core.rotating.waiting), (past[here], ""))
             self.cuts.check(core)
+            if chance.random() < 0.15 and core.view.pieces and not core.rotating.waiting:
+                Turn(core, chance, self.made, self.outside, self.combined, self.cuts).press()
+        core.rotating.save()
+        if self.stored() != past[here]:
+            past, here = [*past[:here + 1], self.stored()], here + 1
         while here:
             here -= 1
             self.assertEqual((core.undo().skipped, self.stored()), (0, past[here]))
         self.assertFalse(core.can_undo)
+
+    def turned(self, core: CatalogCore) -> dict:
+        """轉到一半的現在存好的話，存著的會是什麼樣子；沒有轉到一半的時就是現在的"""
+        rows, part_id = self.stored(), core.rotating.waiting
+        for row in rows.get(SHEET_PARTS, ()):
+            if part_id and row["id"] == part_id:
+                with open(core.score_path(row["md5"]), "rb") as f:
+                    row["md5"] = hashlib.md5(turned_pdf(f.read(), core.rotating.angles(part_id))).hexdigest()
+        return rows
+
+    def travel_presses(self, core: CatalogCore, is_undo: bool) -> bool:
+        """最近做的是還沒存的旋轉時，復原或重做一下，核對只動了它
+
+        Returns:
+            是；不是時什麼都沒做
+        """
+        desk, before = core.rotating, self.stored()
+        if is_undo and desk.can_undo or not is_undo and desk.can_redo:
+            done = core.undo() if is_undo else core.redo()
+            self.assertEqual((done.skipped, done.is_changed, self.stored()), (0, True, before))
+            back, angles = (core.redo, core.undo) if is_undo else (core.undo, core.redo), desk.angles(done.spot.part_id)
+            back[0]()
+            back[1]()
+            self.assertEqual(desk.angles(done.spot.part_id), angles)
+            return True
+        if not is_undo and desk.can_undo:
+            self.assertFalse(core.can_redo)
+            self.assertIsNone(core.redo())
+            return True
+        return False
 
     def do_something(self, core: CatalogCore, chance: random.Random):
         """隨便改一次；偶爾寫不進去，那一次就當沒有做"""

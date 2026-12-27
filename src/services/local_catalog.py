@@ -6,6 +6,7 @@
     base-<n>.json           上次同步時的樣子，catalog.json 的 base 指到現在用的那一個；沒接 Google 的沒有
     files/<前兩碼>/<md5>.pdf  譜檔，檔名就是內容的 MD5；寫好就不再改，換一份譜是換一個檔名
     cutting.json            切到一半、還沒收下的切法（core/catalog_cuts.py 的 CutDraft）
+  rotating.json           轉到一半、還沒存成一份新譜的（core/score_turns.py 的 TurnDraft）
     incoming/               抄到一半的，與正在匯入哪一首（importing.json）；打開譜庫時清掉
 
 譜檔與 base 先放好，才寫提到它的 catalog.json：中途當掉時多出來的只是沒有人提到的檔，不會有提到了卻不在的。
@@ -33,6 +34,7 @@ from core.catalog_state import CatalogState, NewerCatalog, Writer, as_json, ment
 from core.catalog_trouble import Trouble, TroubleKind
 from core.constants import PDF_EXTENSION
 from core.filename import numbered
+from core.score_turns import TurnDraft, packed_turns, unpacked_turns
 from services.file_service import FileService
 
 _CONTENT = "catalog.json"
@@ -42,6 +44,7 @@ _FILES = "files"
 _INCOMING = "incoming"
 _IMPORTING = "importing.json"
 _CUTTING = "cutting.json"
+_ROTATING = "rotating.json"
 _BASE_PREFIX, _BASE_SUFFIX = "base-", ".json"
 
 
@@ -73,6 +76,7 @@ class OpenedLocal:
         base: 上次同步時的樣子；還沒讀過，或那個檔讀不出來時為 None
         drafts: 切到一半的切法
         can_clean: 知道譜庫用到哪些譜檔，可以清沒有用到的；還沒有 catalog.json、讀不懂，或還留著讀不懂的那一份時不行
+        turns: 轉到一半、還沒存的；沒有時為 None
     """
     state: CatalogState
     trouble: Optional[Trouble] = None
@@ -80,6 +84,7 @@ class OpenedLocal:
     base: Optional[Rows] = None
     drafts: Tuple[CutDraft, ...] = ()
     can_clean: bool = False
+    turns: Optional[TurnDraft] = None
 
 
 class LocalCatalog:
@@ -95,6 +100,7 @@ class LocalCatalog:
         self._folder = folder
         self._content = os.path.join(folder, _CONTENT)
         self._cutting = os.path.join(folder, _CUTTING)
+        self._rotating = os.path.join(folder, _ROTATING)
         self._scores = os.path.join(folder, _FILES)
         self._incoming = os.path.join(folder, _INCOMING)
         self._importing = os.path.join(self._incoming, _IMPORTING)
@@ -116,6 +122,7 @@ class LocalCatalog:
         self._writer.text(state)  # 先寫過一次，打開之後第一次改動也快
         return OpenedLocal(
             state, trouble, importing, None if base is None else shared(base, state.rows), self._read_drafts(), can_clean,
+            self._read_turns(),
         )
 
     def save(self, state: CatalogState) -> None:
@@ -158,6 +165,23 @@ class LocalCatalog:
             return tuple(unpacked_draft(each) for each in self._files.read_json(self._cutting))
         except (OSError, ValueError, TypeError):
             return ()
+
+    def save_turns(self, draft: Optional[TurnDraft]) -> None:
+        """記下轉到一半的，None 是沒有了；寫不進去也不擋著，關掉之前存好就不需要它"""
+        try:
+            if packed_turns(draft) is not None:
+                self._files.write_text_atomic(self._rotating, json.dumps(packed_turns(draft)))
+            elif self._files.file_exists(self._rotating):
+                self._files.remove_file(self._rotating)
+        except OSError:
+            pass
+
+    def _read_turns(self) -> Optional[TurnDraft]:
+        """轉到一半、還沒存的；沒有，或讀不懂時為 None"""
+        try:
+            return unpacked_turns(self._files.read_json(self._rotating))
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
 
     def begin_import(self, importing: Importing) -> None:
         """記下開始匯入哪幾首；匯入完（end_import）之前關掉或當掉，下次打開時交出來

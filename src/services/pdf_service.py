@@ -2,7 +2,7 @@
 """
 PDF 工具服務
 
-提供 PDF 的頁數查詢、頁面擷取（分割模組用來寫出分譜）、分段旋轉、縮圖與比較畫面的頁面算繪、看譜的一頁一頁畫（OpenedPdf），
+提供 PDF 的頁數查詢、頁面擷取（分割模組用來寫出分譜）、分段旋轉、譜庫裡轉幾頁（turned_pdf）、縮圖與比較畫面的頁面算繪、看譜的一頁一頁畫（OpenedPdf），
 以及壓縮服務用的 PDF 內容讀寫：能否開啟、無損壓縮、降解析度與壓縮檢查。
 
 PyMuPDF 不能在多個執行緒同時使用，MuPDF 的警告（壓縮檢查會讀它）也是全程式共用一份，
@@ -14,7 +14,7 @@ import math
 import os
 import re
 import threading
-from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from PyPDF2 import PdfReader, PdfWriter
 
@@ -748,3 +748,28 @@ def rotate_pdf_sections(
     with open(output_path, "wb") as f:
         writer.write(f)
     return output_path
+
+
+@_exclusive
+def turned_pdf(content: bytes, angles: Mapping[int, int]) -> bytes:
+    """轉幾頁，其他的都不動：註記、圖層、書籤、裁切框與每一頁的大小跟原本一樣；一樣的轉法每次內容都一樣
+
+    Args:
+        content: PDF 的內容
+        angles: 哪一頁（從 0 開始）再轉幾度，順時針；不列的不轉
+
+    Returns:
+        新的 PDF 的內容
+
+    Raises:
+        DefectivePdf: 打不開、轉不了，或沒有那一頁
+    """
+    import pymupdf
+    try:
+        with pymupdf.open(stream=content, filetype="pdf") as doc:
+            for number, angle in angles.items():
+                page = doc[number]
+                page.set_rotation((page.rotation + angle) % 360)
+            return doc.tobytes(garbage=0, no_new_id=True, encryption=pymupdf.PDF_ENCRYPT_KEEP)
+    except Exception as e:
+        raise _defective(e) from e

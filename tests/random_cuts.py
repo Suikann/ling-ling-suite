@@ -42,6 +42,7 @@ class RandomCuts:
             core: 譜庫
             part_id: 哪一列
         """
+        core.rotating.save()  # 打開切譜之前，看譜那一欄先存好轉到一半的
         path, pages = core.cuts.source_path(part_id), []
         if path:
             pages = written_on(path)

@@ -61,6 +61,24 @@ def put_score(edits: SheetEdits, piece_id: str, movement_id: str, part_id: str, 
     return part_id
 
 
+def replace_score(edits: SheetEdits, part_id: str, source: str, md5: str) -> None:
+    """把一份譜換成從它做出來的：轉好的、壓縮過的
+
+    Args:
+        edits: 這次改動
+        part_id: 哪個聲部，或總譜、合併譜那一列
+        source: 從哪一份內容做的
+        md5: 做好的內容
+
+    Raises:
+        NotThere: 已經不在，或這段時間換過了
+    """
+    row, part = part_row(edits, part_id)
+    if not source or part.md5 != source:
+        raise NotThere(part_id)
+    edits.set(SHEET_PARTS, row, "md5", md5)
+
+
 def swap_scores(edits: SheetEdits, part_id: str, other_id: str) -> None:
     """兩個聲部的譜對調；其中一個缺譜時，是把譜給它
 

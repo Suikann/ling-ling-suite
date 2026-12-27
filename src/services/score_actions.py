@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-譜庫核心的換譜、刪除與找回：CatalogCore 的一部分，分開放才看得完
+譜庫核心的換譜（連同換成壓縮過的）、刪除與找回：CatalogCore 的一部分，分開放才看得完
 
 規則在 core/score_edits.py（改什麼）與 core/catalog_take_back.py（記下什麼、怎麼拿回來）；Drive 的垃圾桶由
 services/catalog_trash.py 在背後跟上。
@@ -24,12 +24,13 @@ from core.catalog_steps import Area, Spot
 from core.catalog_take_back import OldScore, ThrownEntry, brought_back, found_thrown, thrown_entries
 from core.import_draft import ScoreFile
 from core.locale import phrase
-from core.score_edits import drop_score, put_score, remove_edition, remove_movement, remove_piece, swap_scores
+from core.score_edits import drop_score, put_score, remove_edition, remove_movement, remove_piece, replace_score, swap_scores
 from core.voice_edits import NotThere
 from services.catalog_trash import fetched_content
 from services.google_link import Halt, Turn
 from services.import_reader import probed
 from services.jobs import Lane
+from services.local_catalog import Kept
 
 if TYPE_CHECKING:
     from services.catalog_core import CatalogCore
@@ -106,6 +107,36 @@ class ScoreActions:
             except Exception:
                 self._discard_unused([kept.md5] if kept.is_new else [])
                 raise
+
+    def use_compressed(self: "CatalogCore", part_id: str, source: str, path: str) -> None:
+        """把一份譜換成壓縮過的；原本的在以前的譜
+
+        Args:
+            part_id: 分譜的編號
+            source: 壓縮的是哪一份內容（MD5）
+            path: 壓好的檔；抄進來，不搬走
+
+        Raises:
+            NotThere: 那一份已經不在，或這段時間換過了；譜維持現在的樣子
+        """
+        self._check_writable()
+        with self._holding():
+            self._replace_content(part_id, source, self._store.keep(path))
+
+    def _replace_content(self: "CatalogCore", part_id: str, source: str, kept: Kept) -> None:
+        """換成從現在這一份做出來的（轉好的、壓縮過的），內容已經在這台電腦上；_holding 裡呼叫
+
+        Args:
+            part_id: 分譜的編號
+            source: 從哪一份內容做的
+            kept: 做好的內容；沒換成時，這次才放進來的刪掉
+        """
+        try:
+            self._change(lambda edits: replace_score(edits, part_id, source, kept.md5), lambda _done: self._spot_of(part_id))
+        except Exception:
+            self._discard_unused([kept.md5] if kept.is_new else [])
+            raise
+        self._cuts.follow(source, kept.md5)
 
     def swap_scores(self: "CatalogCore", part_id: str, other_id: str) -> None:
         """兩個聲部的譜對調；其中一個缺譜時是把譜給它

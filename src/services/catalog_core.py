@@ -11,7 +11,7 @@
       做到哪裡是 status，變了呼叫 subscribe_status 的函式。點到的那首以 fetch_first 先抄
 
 畫面只透過它讀寫，不碰檔案、試算表與 Drive。每個操作都是一個 plan：看著現在的內容，把改動放進 SheetEdits，
-經 _change 一次套用、一次寫下，所以只會整個做完或整個沒做。從 Google 讀到的跟這台電腦改了的合在一起
+經 _change 一次套用、一次寫下，所以只會整個做完或整個沒做。旋轉是連續的，先由 rotating 記著，停手才存成一次改動。從 Google 讀到的跟這台電腦改了的合在一起
 （core/catalog_merge.py）。可以在背景執行緒呼叫。
 
 使用範例：
@@ -25,6 +25,7 @@
     core.start()
     core.status.unsent
 """
+import hashlib
 import os
 import threading
 import uuid
@@ -103,7 +104,8 @@ from services.cut_desk import CutDesk
 from services.file_service import FileService
 from services.google_link import GoogleLink, Remote, Turn
 from services.import_actions import ImportActions
-from services.local_catalog import LocalCatalog
+from services.local_catalog import Kept, LocalCatalog
+from services.rotate_desk import CannotTurn, RotateDesk
 from services.score_actions import ScoreActions
 
 T = TypeVar("T")
@@ -224,6 +226,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         self._state = opened.state
         self._base = opened.base
         self._cuts = CutDesk(self._store, lambda: self._state, self._now, _random_id, opened.drafts)
+        self._rotating = RotateDesk(self._store, self._content_of, self._put_turned, self._tell_turned, opened.turns)
+        self._turned_in = ""             # 最近按的旋轉在哪一段「算一步」裡（Step.mark）；不在時為空字串
         self._trouble = opened.trouble
         self._elsewhere: Optional[Tuple[CatalogState, FromPages, Elsewhere]] = None  # 算好的，內容換了再算
         self._pages = FromPages()        # 最近一次從給人看的頁收進時沒有收的
@@ -272,6 +276,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         self._unfinished = () if is_done else importing.titles
         with self._lock:
             self._clean_up()
+        self._save_turned()
 
     # --- 讀 ---
 
@@ -325,6 +330,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         not_renamed = self._renames.not_renamed
         unsent = self._unsent - {(SHEET_PARTS, each.place.part_id) for each in failed}
         unsent |= {(SHEET_PIECES, piece_id) for piece_id in self._renames.waiting}
+        unsent |= {(SHEET_PARTS, self._rotating.waiting)} if self._rotating.waiting else set()  # 轉了還沒存的，存好就送
         failed = (*failed, *not_renamed)
         trouble, to_choose = self._sending.trouble, len(self.elsewhere.to_choose)
         troubles = tuple(dict.fromkeys((*status.troubles, *((trouble,) if trouble else ()))))
@@ -380,6 +386,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
 
     def send_now(self) -> None:
         """不等停手，現在就把還沒送的送出去；要關閉、等它傳完時用"""
+        self._save_turned()
         if self._sending is not None:
             self._sending.hurry()
 
@@ -467,6 +474,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             OSError: 寫不進這台電腦，維持原本的樣子
         """
         self._check_writable()
+        self._save_turned(is_leaving=True)
         spot = Spot(Area.ELSEWHERE)
         with self._lock:
             rows, skipped = self._reverted(Step(spot, item.changes))
@@ -502,6 +510,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
     def _answer(self, conflict: Conflict, use_theirs: bool) -> bool:
         """選好兩邊改到同一格的一處；已經不必選的不做"""
         self._check_writable()
+        self._save_turned(is_leaving=True)
         with self._lock:
             state = self._state
             if conflict not in state.conflicts:
@@ -556,6 +565,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             ValueError: 一份都沒有留下
         """
         self._check_writable()
+        self._save_turned()
         source = self._state.rows[SHEET_PARTS].get(draft.part_id, {})
         draft = replace(draft, movement_id=source.get("movement_id", draft.movement_id))  # 切到一半時整首改成了樂章
         voices, new = [voice.part_id for voice in self._cuts.voices(draft)], []
@@ -587,6 +597,59 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
                 raise
         self._cuts.drop(draft)
         return count
+
+    # --- 旋轉 ---
+
+    @property
+    def rotating(self) -> RotateDesk:
+        """旋轉的工作檯：按一下轉幾頁，停手或離開那一份時存成一份新的譜"""
+        return self._rotating
+
+    def _content_of(self, part_id: str) -> str:
+        """一份分譜現在的內容（MD5）；不在、沒有譜時為空字串"""
+        return self._state.rows[SHEET_PARTS].get(part_id, {}).get("md5", "")
+
+    def _put_turned(self, part_id: str, source: str, turned: bytes) -> None:
+        """換成轉好的，自己是一步；按的時候在一段「算一步」裡的算那一步，不是存的時候剛好在做的那一段
+
+        Args:
+            part_id: 分譜的編號
+            source: 從哪一份內容轉來的
+            turned: 轉好的內容
+
+        Raises:
+            NotThere: 那一份已經不在，或換過了
+            OSError: 寫不進這台電腦
+        """
+        md5 = hashlib.md5(turned).hexdigest()
+        mark, self._together.mark = self._together.mark, self._turned_in
+        try:
+            with self._holding():
+                is_new = not self._has_score(md5)
+                self._store.put(md5, turned)
+                self._replace_content(part_id, source, Kept(md5, is_new))
+        finally:
+            self._together.mark = mark
+
+    def _save_turned(self, is_leaving: bool = False) -> None:
+        """轉到一半的先存好，接下來改的、收進來的才在它後面；轉不了、寫不進去時原本的不動
+
+        Args:
+            is_leaving: 接著要改別的了：沒有要存的時候，復原掉的那幾下也不能再重做
+        """
+        if is_leaving or self._rotating.waiting:
+            try:
+                self._rotating.save()
+            except (CannotTurn, OSError):
+                pass
+
+    def _tell_turned(self) -> None:
+        """按了一下旋轉，或復原了一下：畫面重畫，剛剛說的「復原」已經不是最近的一件了"""
+        self._turned_in = self._together.mark
+        with self._lock:
+            self._turns += 1
+        self._tell()
+        self._tell_status()
 
     # --- 樂器表 ---
     # 每一個都丟得出 NotThere（曲目或聲部已經不在）、CatalogReadOnly 與 OSError（寫不進這台電腦）
@@ -694,7 +757,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
     @property
     def can_undo(self) -> bool:
         """有沒有可以復原的；最近的那一步還在做（one_step）時要等它做完"""
-        return bool(self._state.steps) and not self.is_in_step and not self._read_only
+        return self._rotating.can_undo or bool(self._state.steps) and not self.is_in_step and not self._read_only
 
     @property
     def is_in_step(self) -> bool:
@@ -705,7 +768,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
     @property
     def can_redo(self) -> bool:
         """有沒有可以重做的"""
-        return bool(self._state.undone) and not self._read_only
+        return self._rotating.can_redo or bool(self._state.undone) and not self._rotating.can_undo and not self._read_only
 
     @property
     def turns(self) -> int:
@@ -713,7 +776,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         return self._turns
 
     def undo(self) -> Optional[Travelled]:
-        """改回上一步；送到 Google 過的也再送一次。之後被別台電腦改過的那幾格不動
+        """改回上一步；送到 Google 過的也再送一次。之後被別台電腦改過的那幾格不動。旋轉還沒存的，一次拿掉一下
 
         Returns:
             改在哪裡、有幾處沒有動；沒有可以復原的時為 None
@@ -722,11 +785,18 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             CatalogReadOnly: 這次不能改譜庫
             OSError: 寫不進這台電腦，維持原本的樣子
         """
+        turned = self._rotating.undo()
+        if turned:
+            return Travelled(self._spot_of(turned))
+        self._save_turned(is_leaving=True)  # 復原到更早的一步了，剛剛拿掉的那幾下不能再重做，先後才不會亂
         return self._travel(is_undo=True)
 
     def redo(self) -> Optional[Travelled]:
         """把剛剛復原的那一步再做一次；回傳與例外同 undo"""
-        return self._travel(is_undo=False)
+        turned = self._rotating.redo()
+        if turned:
+            return Travelled(self._spot_of(turned))
+        return None if self._rotating.can_undo else self._travel(is_undo=False)  # 又轉了別的，之前復原的不能重做了
 
     @contextmanager
     def one_step(self) -> Iterator[None]:
@@ -739,12 +809,15 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         if self._together.mark:
             yield  # 已經在另一段裡面，跟著它算
             return
+        self._save_turned()  # 這之前按的不算這一步
         mark = self._together.mark = _random_id()
         self._unfinished_steps[mark] = _Unfinished()
         try:
             yield
+            if self._turned_in == mark:
+                self._save_turned()
         finally:
-            self._together.mark = ""
+            self._together.mark = self._turned_in = ""
             del self._unfinished_steps[mark]
             self._tell_status()
 
@@ -860,8 +933,12 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         self, change: Callable[[CatalogState], Tuple[CatalogState, T]], spot: Callable[[T], Spot],
         noted: Callable[[CatalogState], CatalogState] = lambda state: state, seen: Optional[CatalogView] = None,
     ) -> T:
-        """_change 的內裡：直接交出改好的內容（只換列）與回傳值，不經 SheetEdits"""
+        """_change 的內裡：直接交出改好的內容（只換列）與回傳值，不經 SheetEdits。轉到一半的先存好，它是前一步"""
         self._check_writable()
+        try:
+            self._rotating.save()  # 寫不進去時這次也不改：先後才不會亂
+        except CannotTurn:
+            pass
         with self._lock:
             state, result = change(self._state)
             if state == self._state:
@@ -1021,6 +1098,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         Raises:
             OSError: 寫不進這台電腦，維持原本的樣子
         """
+        self._save_turned()  # 別台也換了這一份時要問人，不是蓋掉轉到一半的
         there = rows_of(whole.tables)
         on_drive = seen_contents(there, {file_id: file.md5 for file_id, file in whole.files.items()})
         with self._lock:
@@ -1308,6 +1386,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
 
     def _take_content(self, file_id: str, md5: str, turn: Turn) -> None:
         """Drive 上的檔換了內容，新的已經抄下來：分譜記的內容跟著換，算 Google 那邊的改動"""
+        self._save_turned()
         with self._lock:
             if not turn.is_current:
                 return

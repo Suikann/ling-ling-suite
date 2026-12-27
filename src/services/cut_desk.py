@@ -175,6 +175,19 @@ class CutDesk:
             self._drafts = [*(each for each in self._drafts if not each.is_of(draft)), draft]
             self._store.save_drafts(self._drafts)
 
+    def follow(self, before: str, after: str) -> None:
+        """同一份轉過了，內容換成 after：切到一半的接著切；復原之後，原本的那一個也還在
+
+        Args:
+            before: 轉之前的內容（MD5）
+            after: 轉好的內容
+        """
+        with self._lock:
+            moved = [replace(draft, source=after) for draft in self._drafts if draft.source == before]
+            if moved:
+                self._drafts = [*(each for each in self._drafts if not any(each.is_of(draft) for draft in moved)), *moved]
+                self._store.save_drafts(self._drafts)
+
     def drop(self, draft: CutDraft) -> None:
         """取消，或已經收下"""
         with self._lock:

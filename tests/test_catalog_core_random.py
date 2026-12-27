@@ -15,6 +15,7 @@
 
 加一種做法：在 Computer 加一個方法，列進 Computer.ACTIONS。
 """
+import hashlib
 import itertools
 import os
 import random
@@ -50,18 +51,20 @@ from core.movement_names import movement_numeral, movement_place
 from core.old_library import OldLibrary
 from core.piece_edits import BadInfo
 from core.piece_info import InfoField
+from core.score_turns import TURN_LEFT, TURN_RIGHT
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore, Choosing
 from services.catalog_sending import QUIET_SECONDS
 from services.catalog_service import CatalogService
 from services.google_link import Remote
 from services.old_library import Found
+from services.pdf_service import turned_pdf
 from services.score_actions import ScoreNotHere
 from services.watch import Watch
 from tests.catalog_core_case import GoogleCoreTestCase, add_places, read_as_one, score_folder
 from tests.failing_writes import Crash, CrashingWrites
 from tests.fake_google_catalog import ROOT
-from tests.random_cuts import RandomCuts
+from tests.random_cuts import RandomCuts, written_on
 from tests.random_rounds import Stuck, run_rounds, time_limit
 from tests.synthetic_pdfs import numbered_pdf
 
@@ -91,7 +94,7 @@ class Computer:
     ACTIONS = {
         "edit": 4, "add_piece": 1, "replace_score": 2, "add_voice": 1, "move_voice": 1, "remove_voice": 1, "remove_piece": 1,
         "remove_edition": 1, "remove_movement": 1, "swap_scores": 1, "drop_score": 1, "fill_missing": 1, "take_cut": 2, "take_back": 3,
-        "import_again": 2, "move_in": 1, "add_the_same": 1, "settle_twin": 2, "create_piece": 1,
+        "import_again": 2, "move_in": 1, "add_the_same": 1, "settle_twin": 2, "create_piece": 1, "rotate": 2, "compress": 1,
         "several": 2, "undo": 4, "redo": 2, "change_mind": 1, "reopen": 1, "crash": 1, "look": 1, "set_info": 3, "set_format": 1,
         "add_movements": 1, "renumber": 3, "whole_or_movement": 2,
         "add_concert": 1, "set_concert": 1, "remove_concert": 0.5, "add_to_program": 2, "move_in_program": 1,
@@ -116,6 +119,7 @@ class Computer:
         self.expected: Dict[Tuple[str, str, str], str] = {}  # 人在這一台寫的最後一次
         self.removed: Set[Tuple[str, str]] = set()
         self._concerts: Set[str] = set()  # 這一台開的那幾場
+        self._turning: Optional[Tuple[str, str, str]] = None  # 轉到一半的：哪一份、原本的內容、存好會是什麼
 
     @property
     def rows(self) -> Rows:
@@ -395,6 +399,32 @@ class Computer:
             part_id = self._chance.choice(self.scores)
             path = numbered_pdf(os.path.join(self._case.outside, f"{step}.pdf"), f"{self.name} {step}")
             self._do(lambda: self._case.replace_score(self.core, part_id, path))
+
+    def rotate(self, _step: int) -> None:
+        """轉一份，按幾下；一半的時候還沒存就去做別的"""
+        def press():
+            """按一兩下"""
+            for _time in range(self._chance.randint(1, 2)):
+                self.core.rotating.turn(part_id, self.rows[SHEET_PARTS][part_id]["md5"], [0], self._chance.choice((TURN_LEFT, TURN_RIGHT)))
+            if self._chance.random() < 0.5:
+                self.core.rotating.save()
+        here = [each for each in self.scores if self._is_real(self.rows[SHEET_PARTS][each]["md5"])]
+        if here:
+            part_id = self._chance.choice(here)
+            self._do(press, is_new=False)
+
+    def compress(self, step: int) -> None:
+        """一份換成壓縮過的"""
+        self._do(self.core.rotating.save, is_new=False)
+        if self.scores:
+            part_id = self._chance.choice(self.scores)
+            path = numbered_pdf(os.path.join(self._case.outside, f"small{step}.pdf"), f"{self.name} small {step}")
+            self._do(lambda: self.core.use_compressed(part_id, self.rows[SHEET_PARTS][part_id]["md5"], path))
+
+    def _is_real(self, md5: str) -> bool:
+        """在這台電腦上，也真的是 PDF；假的 Google 上本來就有的那幾份不是"""
+        path = self.core.score_path(md5)
+        return bool(path) and bool(written_on(path))
 
     def swap_scores(self, _step: int) -> None:
         """自己的兩份分譜對調，其中一份可能缺譜；還沒抄下來的不能對調"""
@@ -708,6 +738,7 @@ class Computer:
     def check(self, when: str) -> None:
         """人在這一台做過的都還在，刪掉的沒有回來；兩台會改到同一處的，別台可能看過了才又改掉，不這樣看"""
         self._cuts.check(self.core)
+        self._follow_turning()
         if self.shares:
             return
         rows = self.rows
@@ -717,6 +748,24 @@ class Computer:
             self._case.assertEqual(now[key], value, f"{when}：{self.name}的 {sheet} {row_id} {key}")
         for sheet, row_id in self.removed:
             self._case.assertNotIn(row_id, rows[sheet], f"{when}：{self.name}刪掉的又回來了 {sheet}")
+
+    def _follow_turning(self) -> None:
+        """轉到一半的在背後存好了（收進別台的、重開）：跟人自己存好一樣記下；再看現在轉到一半的是哪一份"""
+        waiting = self.core.rotating.waiting
+        if self._turning is not None and waiting != self._turning[0]:
+            part_id, source, turned = self._turning
+            row = self.rows[SHEET_PARTS].get(part_id)
+            is_back = row is not None and row["md5"] == source  # 按過的都復原掉了，沒有存
+            if row is not None and not is_back:
+                self._case.live.note([Changed(SHEET_PARTS, part_id, {**row, "md5": source}, {**row, "md5": turned})], is_new=False)
+            if not is_back and self.expected.get((SHEET_PARTS, part_id, "md5")) == source:
+                self.expected[(SHEET_PARTS, part_id, "md5")] = turned
+        self._turning = None
+        if waiting:
+            md5 = self.rows[SHEET_PARTS][waiting]["md5"]
+            with open(self.core.score_path(md5), "rb") as f:
+                turned = hashlib.md5(turned_pdf(f.read(), self.core.rotating.angles(waiting))).hexdigest()
+            self._turning = waiting, md5, turned
 
     def _piece_of(self, part_id: str) -> str:
         """一份分譜是哪一首的"""
@@ -762,6 +811,7 @@ class Computer:
             })
         if crash is not None:
             raise crash
+        self._follow_turning()  # 插隊的一次做好幾件，還沒核對就又去做別的
         return changes
 
 
