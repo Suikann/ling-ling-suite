@@ -5,6 +5,7 @@
 import hashlib
 import json
 import os
+import shutil
 import sys
 import unittest
 from dataclasses import replace
@@ -24,7 +25,7 @@ from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.file_service import FileService
 from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase
-from tests.failing_writes import FailingWrites
+from tests.failing_writes import Crash, CrashingWrites, FailingWrites
 from tests.synthetic_pdfs import file_digest, numbered_pdf, shared_pdf
 
 VOICES = ("梆笛", "高笙", "柳琴", "高胡", "二胡")
@@ -240,6 +241,34 @@ class TestOneStep(CutCase):
         self.assertEqual(self.everything_stored(), before)
         self.assertEqual(core.cuts.open(draft.part_id, 8), draft)
         self.assertEqual(core.take_cut(draft), 3)
+
+
+    def test_a_crash_at_any_moment_leaves_all_of_it_or_none(self):
+        core = self.open()
+        piece = self.with_combined(core)
+        before, draft = self.pages(core, piece.id), self.cut(core, piece.combined[0].part_id, 2, 4)
+        core.cuts.keep(draft)
+        kept = os.path.join(self.temporary, "留著")
+        shutil.copytree(self.catalog, kept)
+        after, crashes = {**before, "梆笛": "1", "高笙": "2 3", "柳琴": "4 5 6 7 8"}, 0
+        for step in range(1, 100):
+            shutil.rmtree(self.catalog)
+            shutil.copytree(kept, self.catalog)
+            files = CrashingWrites(step)
+            try:
+                self.open(files).take_cut(draft)
+            except Crash:
+                crashes += 1
+            again = self.open()
+            with self.subTest(step=step):
+                if again.view.piece(piece.id).combined:
+                    self.assertEqual(self.pages(again, piece.id), before)
+                    self.assertEqual(again.cuts.open(draft.part_id, 8), draft)
+                else:
+                    self.assertEqual(self.pages(again, piece.id), after)
+            if not files.crashed:
+                break
+        self.assertGreater(crashes, 5)
 
 
 class TestHalfDone(CutCase):

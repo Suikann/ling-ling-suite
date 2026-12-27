@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QContextMenuEvent, QFont, QImage, QPainter, QPainterPath, QPen, QTransform
+from PySide6.QtGui import QColor, QContextMenuEvent, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QTransform
 from PySide6.QtWidgets import QAbstractScrollArea, QFrame
 
 from core.cutting import Segment
@@ -148,6 +148,11 @@ class CutSheet(QAbstractScrollArea):
     def trash_box(self, page: int) -> QRectF:
         """一頁的垃圾桶在畫面的哪裡（點）"""
         return self._on_screen(self._trash(self._boxes[page]))
+
+    def name_lines(self, start: int) -> List[str]:
+        """一份的名稱寫成哪幾行；放不下的最後一行有刪節號"""
+        room = self._px(look.CUT_NAME - look.CUT_PAD - look.CUT_PAGE_GAP - look.CUT_BADGE - look.GAP - 1 - look.ICON)
+        return self._lines(QFontMetrics(self._font(look.CUT_NAME_SIZE, QFont.DemiBold)), written(self._labels[start].name), room)
 
     def is_drawn(self) -> bool:
         """看得到的每一頁都畫好了，或畫不出來"""
@@ -323,9 +328,8 @@ class CutSheet(QAbstractScrollArea):
         painter.setFont(self._font(look.CUT_NAME_SIZE, QFont.DemiBold))
         painter.setPen(QColor(getattr(colors, ground)))
         left, arrow = badge.right() + px(look.GAP + 1), px(look.ICON)
-        room = QRect(left, area.top(), area.right() - left - arrow, area.height())
-        words, line = self._lines(painter, written(label.name), room.width()), painter.fontMetrics().height()
-        first = QRect(room.left(), badge.top(), room.width(), badge.height())
+        words, line = self.name_lines(segment.start), painter.fontMetrics().height()
+        first = QRect(left, badge.top(), area.right() - left - arrow, badge.height())
         for number, text in enumerate(words):
             painter.drawText(first.translated(0, number * line), Qt.AlignLeft | Qt.AlignVCenter, text)
         end = painter.fontMetrics().horizontalAdvance(words[-1])
@@ -335,14 +339,14 @@ class CutSheet(QAbstractScrollArea):
         painter.setPen(QColor(colors.muted))
         painter.setFont(self._font(look.CAPTION_SIZE))
         painter.drawText(
-            QRect(left, below.bottom(), room.width() + arrow, painter.fontMetrics().height()), Qt.AlignLeft | Qt.AlignVCenter,
+            QRect(left, below.bottom(), first.width() + arrow, painter.fontMetrics().height()), Qt.AlignLeft | Qt.AlignVCenter,
             t("cut.pages", count=len(segment.pages)),
         )
 
     @staticmethod
-    def _lines(painter: QPainter, words: str, room: int) -> List[str]:
+    def _lines(metrics: QFontMetrics, words: str, room: int) -> List[str]:
         """名稱分成幾行；放不下的最後一行截短，全文在樂器表與選單裡看得到"""
-        metrics, lines = painter.fontMetrics(), []
+        lines: List[str] = []
         while words and len(lines) < _NAME_LINES - 1 and metrics.horizontalAdvance(words) > room:
             fits = next((end for end in range(len(words), 1, -1) if metrics.horizontalAdvance(words[:end]) <= room), 1)
             space = words.rfind(" ", 1, fits + 1)

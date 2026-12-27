@@ -11,10 +11,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import pymupdf
 from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QMenu
 
 from core.locale import set_locale
+from services.pdf_service import OpenedPdf
 from tests.app_window_case import AppWindowTestCase
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.synthetic_pdfs import HeadedPage, encrypted_pdf, headed_pdf, numbered_pdf
@@ -290,6 +292,21 @@ class TestStrips(CutWindowCase):
             self.assertGreaterEqual(len([each for each in dark[page] if each > 0.7]), 3, dark[page])
         self.assertEqual(dark[3], [])
 
+    def test_what_is_on_screen_is_exactly_what_was_drawn(self):
+        """一個像素對一個像素，不經縮放；四周的線與角落的頁碼不比"""
+        path = headed_pdf(os.path.join(self.outside, "望春風-分譜.pdf"), HeadedPage(0.2), HeadedPage(0.3), HeadedPage(0.25))
+        window = self.window_with_combined(path=path)
+        sheet = self.cutting(window)
+        self.wait_for(sheet.is_drawn, "畫好")
+        image, score = sheet.viewport().grab().toImage().convertToFormat(QImage.Format_RGB888), OpenedPdf(path)
+        self.addCleanup(score.close)
+        for page in range(2):
+            box = sheet.page_box(page)
+            left, top, wide, tall = (round(each * image.devicePixelRatio()) for each in (box.left(), box.top(), box.width(), box.height()))
+            drawn = score.draw_head(page, wide, tall)
+            expected = QImage(drawn.pixels, wide, tall, 3 * wide, QImage.Format_RGB888)
+            self.assertEqual(image.copy(left + 8, top + 8, wide - 60, tall - 40), expected.copy(8, 8, wide - 60, tall - 40))
+
     def test_the_whole_pages_stay_at_the_same_page(self):
         window = self.window_with_combined(pages=30)
         sheet = self.cutting(window)
@@ -445,6 +462,18 @@ class TestLooks(CutWindowCase):
                 set_locale(language)
                 QApplication.sendEvent(window, TestKeyboard.language_change())
                 self.assertEqual(layout_problems(window.centralWidget()), [])
+
+    def test_the_names_on_the_cards_are_written_in_full(self):
+        window = self.window_with_combined(voices=("揚琴（線譜）", "低音加鍵嗩吶"))
+        sheet = self.cutting(window)
+        for page in (3, 4, 5):
+            self.press_page(sheet, page)
+        self.name(sheet, 4, "不要")
+        for language in ("zh_TW", "en"):
+            set_locale(language)
+            lines = [sheet.name_lines(start) for start in (0, 2, 3, 4)]
+            with self.subTest(language=language):
+                self.assertEqual([line for name in lines for line in name if "…" in line], [])
 
     def test_a_hundred_pages_answer_at_once(self):
         window = self.window_with_combined(pages=100, voices=tuple(f"第{number}部" for number in range(1, 31)))
