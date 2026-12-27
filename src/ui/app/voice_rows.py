@@ -426,7 +426,7 @@ class VoiceRows(DrawnList):
             pressed = self._pressed
             if pressed and not self._carried and pressed.zone != "trash" and self.voice(pressed.key):
                 far = (event.position() - pressed.place).manhattanLength() >= QApplication.startDragDistance()
-                if far and self.line(self._row_at(pressed.place)).key == pressed.key:
+                if far and self._is_at(pressed.key, pressed.place):
                     self._pick_up(pressed.key)
                     self.viewport().setCursor(Qt.ClosedHandCursor)
                     self._scroller.start()

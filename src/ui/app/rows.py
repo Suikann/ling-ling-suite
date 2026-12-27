@@ -387,9 +387,8 @@ class DrawnList(QListWidget):
         """在按下的那一列放開才算點了它；按著的時候清單重寫過，同一個地方可能已經是別列"""
         pressed, self._pressed = self._pressed, None
         super().mouseReleaseEvent(event)
-        row = self._row_at(event.position())
-        if pressed and event.button() == Qt.LeftButton and row >= 0 and self.line(row).key == pressed.key:
-            self.click(row, event.position())
+        if pressed and event.button() == Qt.LeftButton and self._is_at(pressed.key, event.position()):
+            self.click(self._row_at(event.position()), event.position())
 
     def _remember_press(self, event) -> Optional[Press]:
         """記住滑鼠左鍵按在哪裡；按的是別的鍵，或那裡沒有列時為 None"""
@@ -399,6 +398,11 @@ class DrawnList(QListWidget):
             key = self.line(row).key
             self._pressed = Press(key, place, self._zone_at(row, place), key == self._chosen)
         return self._pressed
+
+    def _is_at(self, key: Any, place: QPointF) -> bool:
+        """清單的這裡現在是這一列"""
+        row = self._row_at(place)
+        return row >= 0 and self.line(row).key == key
 
     def _row_at(self, place: QPointF) -> int:
         """清單的這裡是第幾列；沒有時為 -1"""

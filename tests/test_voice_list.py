@@ -573,6 +573,15 @@ class TestLettingGo(SheetTestCase):
         self.assertEqual(self.sheet(window), "吹管 曲笛｜彈撥 琵琶 柳琴｜拉弦 高胡｜低音 大提琴")
         self.assertEqual(self.told(window), "")
 
+    def test_the_last_voice_moved_up_and_nothing_is_there_any_more(self):
+        window = self.opened("梆笛", "琵琶", "高胡")
+        place = self.place_of(window, "高胡")
+        for let_go in (place - QPoint(0, 60), None):
+            with self.subTest(let_go=let_go):
+                self.held(window, place, lambda: self.catalogs.core.remove_voice(self.part("琵琶")), let_go)
+                self.assertEqual(self.sheet(window), "吹管 梆笛｜拉弦 高胡")
+                self.click(window, "復原")
+
     def test_dragging_goes_on_when_the_same_voice_is_still_there(self):
         window = self.opened("梆笛", "曲笛", "新笛", "高胡")
         below = self.drawn_list(window, "樂器表").visualItemRect(self.drawn_list(window, "樂器表").item(4)).bottomLeft()
