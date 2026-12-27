@@ -282,7 +282,7 @@ def _told_apart(entries: Sequence[ThrownEntry], rows: Rows) -> List[ThrownEntry]
 def _edition_label(rows: Rows, edition_id: str, several: Collection[str]) -> str:
     """一個聲部在哪個版本，那一首有好幾個版本時（several）才寫：同名的聲部才分得出來"""
     edition = rows[SHEET_EDITIONS][edition_id]
-    return edition["edition_label"].strip() if edition["piece_id"] in several else ""
+    return (edition["edition_label"].strip() or edition["publisher"].strip()) if edition["piece_id"] in several else ""
 
 
 def _entry(thrown: Thrown, rows: Rows, several: Collection[str]) -> Optional[ThrownEntry]:

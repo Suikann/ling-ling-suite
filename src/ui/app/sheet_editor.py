@@ -8,6 +8,7 @@
 from typing import Any, Callable, TYPE_CHECKING
 from PySide6.QtCore import QObject, QPoint
 from core.catalog_view import VoiceEntry
+from core.disk_words import why_not_stored
 from core.locale import phrase
 from core.preset_sheets import PresetSheet
 from core.sections import section_label
@@ -74,7 +75,7 @@ class SheetEditor(QObject):
             self._window.say(phrase(gone))
         except OSError as error:
             is_stored = False
-            self._window.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=str(error)), urgent=True))
+            self._window.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=why_not_stored(error)), urgent=True))
         else:
             self._window.set_notice(NOT_STORED, None)
             done(result)

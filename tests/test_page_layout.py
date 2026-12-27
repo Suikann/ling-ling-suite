@@ -86,6 +86,20 @@ class TestLayoutProblems(unittest.TestCase):
         self.assert_found(self.show(self.drawn(("望春風", 0, 200, False), ("缺 1", 10, 60, False))), "疊在一起")
         self.assert_found(self.show(self.drawn(("望春風", -20, 200, False))), "超出這一列")
 
+    def test_buttons_drawn_in_a_list_are_as_wide_as_each_other(self):
+        class _Buttons(_Texts):
+            """每一列右邊一顆按鈕：（字，多寬）"""
+
+            def texts(self, data, box, _state) -> list:
+                """右緣對齊"""
+                words, width = data
+                return [Drawn(words, QRectF(box.right() - width, box.top(), width, box.height()), ground="button")]
+        for widths, is_even in (((90, 90), True), ((90, 70), False)):
+            drawn = DrawnList("刪掉的", _Buttons)
+            drawn.fill([Line(number, ("拿回來", width), "一列") for number, width in enumerate(widths)])
+            page = self.show(drawn)
+            self.assertEqual(layout_problems(page), []) if is_even else self.assert_found(page, "的按鈕不一樣寬")
+
     def test_a_tidy_page_has_no_problems(self):
         card = Card("介面")
         card.add_line("介面語言", Choice("介面語言", ((1, "繁體中文"), (2, "English")), 1))

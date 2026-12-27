@@ -142,7 +142,7 @@ class ScorePane(QWidget):
         if self._old is not None and is_other:
             self._close_old()
         if is_other:
-            self._is_lit = False  # 拖著的是要給剛剛那一份的
+            self.light(False)  # 拖著的是要給剛剛那一份的
         if self._voice is not None and voice.part_id != self._voice.part_id:
             self.left.emit()
         self._voice = voice
@@ -189,13 +189,17 @@ class ScorePane(QWidget):
         return self.covers(place) and self._voice is not None and not self._voice.has_score and self._old is None
 
     def covers(self, place: QPoint) -> bool:
-        """螢幕上這個地方在看譜的那一塊裡，不管看的是什麼"""
-        return self._body.isVisible() and self._body.rect().contains(self._body.mapFromGlobal(place))
+        """螢幕上這個地方在這一欄裡，不管看的是什麼"""
+        return self.isVisible() and self.rect().contains(self.mapFromGlobal(place))
 
     def light(self, lit: bool):
-        """拖著一份 PDF 經過：放下就補上的那一塊變色"""
+        """拖著一份 PDF 經過：放下就補上，整欄都收，所以整欄變色"""
         if lit != self._is_lit:
             self._is_lit = lit
+            for part, ground in ((self._top, "base"), (self._reason, "canvas")):
+                part.setProperty("ground", "lit" if lit else ground)
+                part.style().unpolish(part)
+                part.style().polish(part)
             if self._voice is not None and not self._voice.has_score and self._old is None:
                 self._show_nothing()
 
@@ -277,6 +281,10 @@ class ScorePane(QWidget):
         super().resizeEvent(event)
         self._fit()
 
+    def refit(self):
+        """這一列能做的變了，例如以前的譜滿 30 天了：重新看有哪幾顆按鈕"""
+        self._fit()
+
     def _fit(self):
         """這個寬度寫得下什麼：按鈕都要在，剩下的依序是頁數、選聲部組的（樂器表的右鍵選單裡也有）與它前面那句話"""
         roomy, now = self.width() >= look.VIEW_ROOM, self._old is None
@@ -294,7 +302,8 @@ class ScorePane(QWidget):
         for button in buttons:
             button.show_icon(roomy and left >= 0)
         spare = [tool.button for tool in self._tools if tool.button in buttons and tool.can_wait(self._voice)]
-        while spare and sum(button.sizeHint().width() + look.GAP for button in buttons) > self.width() - 2 * look.PAD - look.GAP:
+        room = self.width() - 2 * look.PAD - look.GAP - min(self._name.sizeHint().width(), look.NAME_ROOM)
+        while spare and sum(button.sizeHint().width() + look.GAP for button in buttons) > room:
             buttons.remove(spare[0])
             spare.pop(0).hide()
         is_ungrouped = now and self._voice is not None and bool(self._voice.number) and not self._voice.section

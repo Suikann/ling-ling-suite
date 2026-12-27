@@ -21,6 +21,7 @@ from core.catalog_take_back import ThrownEntry
 from core.catalog_trouble import TroubleKind
 from core.catalog_view import VoiceEntry
 from core.constants import CLOSE_WAIT_SECONDS, PDF_EXTENSION
+from core.disk_words import why_not_stored
 from core.import_draft import ImportDraft
 from core.locale import Phrase, phrase
 from core.piece_info import InfoField
@@ -28,7 +29,7 @@ from core.piece_search import PieceSearch
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.page_drawer import PageDrawer
-from services.score_actions import Fetched, UnreadableScore
+from services.score_actions import Fetched
 from ui.app import look
 from ui.app.cut_page import CutPage
 from ui.app.file_picker import FilePicker
@@ -40,7 +41,7 @@ from ui.app.parts import Page, PushButton, Text, beside, column
 from ui.app.piece_list import PieceKey, PieceList
 from ui.app.piece_menu import PieceMenu
 from ui.app.score_pane import ScorePane
-from ui.app.score_tools import ScoreTools, unreadable_words
+from ui.app.score_tools import ScoreTools
 from ui.app.seen import Sight
 from ui.app.sheet_editor import SheetEditor
 from ui.app.status_panel import about
@@ -174,6 +175,7 @@ class CatalogPage(QWidget):
         self._list_pieces()
         self._show_busy()
         self._cut.refresh()
+        self._tools.refresh()
 
     def open_piece(self, piece_id: str, movement_id: str = "", edition_id: str = ""):
         """打開一首；正在匯入頁時離開它，改到一半的留在清單上。在曲目資訊頁時換成那一首的資訊
@@ -231,12 +233,19 @@ class CatalogPage(QWidget):
         return self._info.save()
 
     def look_at_old(self, entry: ThrownEntry):
-        """到那個聲部看它以前的一份，看過才換回去"""
+        """到那個聲部看它以前的一份，看過才換回去；看譜收著時打開"""
+        if self._score.is_old:
+            self._score.leave_old()
+        if self._score.isHidden():
+            self._fold(False)
         self._show_opened()
         self.open_piece(entry.piece_id, entry.movement_id, self._core.view.edition_of(entry.part_id))
         self._voices.pick(entry.part_id)
         self._pieces.reveal()
-        self._tools.look_at(entry)
+        if self._voices.voice().part_id == entry.part_id:
+            self._tools.look_at(entry)
+        else:
+            self._window.say(phrase("thrown.gone"))  # 不看成選到的那一個的
 
     def bring(self, entry: ThrownEntry, done: Callable[[Fetched], Any]):
         """讓一件換掉或刪掉的內容都在這台電腦上（ScoreTools.bring）"""
@@ -505,7 +514,8 @@ class CatalogPage(QWidget):
         def failed(_message: str):
             """沒切好：要切的或分到頁的聲部不在了，或檔案、磁碟的問題"""
             error = task.error
-            settle(None if isinstance(error, NotThere) else Notice(phrase("cut.failed", title=title, error=str(error)), urgent=True))
+            why = why_not_stored(error) if isinstance(error, OSError) else str(error)
+            settle(None if isinstance(error, NotThere) else Notice(phrase("cut.failed", title=title, error=why), urgent=True))
             self._cut.set_busy(False)
             if self.is_cutting:
                 self._cut.refresh()
@@ -518,19 +528,20 @@ class CatalogPage(QWidget):
 
     # --- 背景的事 ---
 
-    def _work_on_score(self, work: Callable[[], Any], done: Callable[[Any], Any]) -> bool:
+    def _work_on_score(self, work: Callable[[], Any], done: Callable[[Any], Any], failed: Callable[[Exception], Any]) -> bool:
         """在背景換一份譜；正在讀別的檔時回傳 False，什麼都不做"""
         if not self.can_import():
             return False
-        self._work(work, done)
+        self._work(work, done, failed)
         return True
 
-    def _work(self, work: Callable[[], Any], done: Callable[[Any], Any]):
+    def _work(self, work: Callable[[], Any], done: Callable[[Any], Any], failed: Optional[Callable[[Exception], Any]] = None):
         """在背景做一件事，一次一件；沒做成時在上方說原因，做成了就收走
 
         Args:
             work: 要做的事
             done: 做成之後以它的回傳值呼叫
+            failed: 沒做成時以原因呼叫；省略時是匯入的，由這裡說
         """
         task = self._task = BackgroundTask(lambda _should_cancel, _report: work(), self)
 
@@ -544,7 +555,8 @@ class CatalogPage(QWidget):
             self._task = self._importing = None
             task.deleteLater()
             self._window.set_notice(_CLOSING, None)
-            self._window.set_notice(_FAILED, notice)
+            if failed is None:
+                self._window.set_notice(_FAILED, notice)
             self._show_busy()
             return closing is _Closing.WHEN_DONE
 
@@ -554,20 +566,23 @@ class CatalogPage(QWidget):
             done(result)
             if close:
                 self._window.close_when_sent()
+
+        def stopped(_message: str):
+            """沒做成"""
+            error = task.error
+            settle(Notice(self._failure(error), urgent=True) if failed is None else None)
+            if failed is not None:
+                failed(error)
         task.finished.connect(finished)
-        task.failed.connect(lambda _message: settle(Notice(self._failure(task.error), urgent=True)))
+        task.failed.connect(stopped)
         task.start()
         self._show_busy()
 
     def _failure(self, error: Exception) -> Phrase:
-        """沒做成的原因"""
+        """沒匯入的原因"""
         if isinstance(error, PieceExists):
             return phrase("import.exists", title=str(error))
-        if isinstance(error, UnreadableScore):
-            return unreadable_words(error)
-        if isinstance(error, NotThere):
-            return phrase("library.voice.gone")
-        return phrase("import.failed", error=str(error))
+        return phrase("import.failed", error=why_not_stored(error) if isinstance(error, OSError) else str(error))
 
     def _show_busy(self):
         """「匯入」與匯入頁現在按得下去什麼"""

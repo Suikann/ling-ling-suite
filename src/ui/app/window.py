@@ -27,6 +27,7 @@ from core.catalog_status import StatusKind, Why
 from core.catalog_steps import Area, Spot
 from core.catalog_take_back import ThrownEntry
 from core.import_draft import ImportDraft
+from core.disk_words import why_not_stored
 from core.locale import phrase, set_locale, t
 from core.piece_info import InfoField
 from services.catalog_core import Travelled
@@ -241,7 +242,7 @@ class AppWindow(QMainWindow):
         try:
             done = go() if core.can_undo or core.can_redo else None
         except OSError as error:
-            self.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=str(error)), urgent=True))
+            self.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=why_not_stored(error)), urgent=True))
             return
         self.set_notice(NOT_STORED, None)
         if done is None:

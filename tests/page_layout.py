@@ -153,7 +153,7 @@ def _measure(page: QWidget) -> List[str]:
     blocks = [_Block(widget, _box(widget, page)) for widget in leaves]
     return [
         *_cut_off(blocks), *_spilling([*leaves, *_painted(page)], page), *_overlapping(blocks), *_uneven_buttons(blocks),
-        *_ragged(page), *_inside_lists(blocks),
+        *_ragged(page), *_inside_lists(blocks), *_uneven_in_lists(blocks),
     ]
 
 
@@ -273,6 +273,19 @@ def _inside_lists(blocks: Sequence[_Block]) -> Iterator[str]:
             for one, other in itertools.combinations(texts, 2):
                 if _written(one, widget).intersects(_written(other, widget)):
                     yield f"{_name(widget)}第 {row + 1} 列的「{one.words}」和「{other.words}」疊在一起"
+
+
+def _uneven_in_lists(blocks: Sequence[_Block]) -> Iterator[str]:
+    """自己畫的清單，每一列右邊的按鈕上下相疊，不一樣寬的"""
+    for widget, _place in blocks:
+        widths = {}
+        for row in range(widget.count()) if isinstance(widget, DrawnList) else ():
+            for text in widget.texts_in(row):
+                if text.ground in ("button", "button_hover"):
+                    widths.setdefault(round(text.box.right()), {})[round(text.box.width())] = text.words
+        for found in widths.values():
+            if len(found) > 1:
+                yield f"{_name(widget)}的按鈕不一樣寬：" + "、".join(f"「{words}」{width}" for width, words in sorted(found.items()))
 
 
 def _written(text, widget: DrawnList) -> QRectF:

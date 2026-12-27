@@ -102,6 +102,7 @@ class ScoreView(QAbstractScrollArea):
         self._name, self._drawer = name, drawer
         self._path, self._skip_cover = "", False  # 看的是哪個檔，是不是總譜；沒有時是空字串
         self._kept: Optional[Tuple[int, int]] = None  # 換來比的還沒打開時，打開了要捲到哪裡
+        self._short: Optional[Tuple[Tuple[int, int], Tuple[int, int]]] = None  # 這一份比較短，捲不到：（本來在哪裡，停在哪裡）
         self._known: Dict[str, _Known] = {}
         self._pictures = Pictures(_KEPT_BYTES)
         self._pages: List[QRect] = []   # 每一頁在整份裡的位置（像素）
@@ -150,11 +151,11 @@ class ScoreView(QAbstractScrollArea):
             path: PDF 檔案路徑
         """
         self._pictures.forget_failures(path)
-        kept = self._kept or (self.horizontalScrollBar().value(), self.verticalScrollBar().value())
+        kept = self._kept or self._aim()
         self._path, self._untouched, self._drag, self._hold = path, False, None, None
         self._lay_out()
         if self._opened:
-            self._scroll_to(*kept)
+            self._aim_at(kept)
             self._kept = None
             self.opened.emit(len(self._pages))
         else:
@@ -172,7 +173,7 @@ class ScoreView(QAbstractScrollArea):
             path: 哪個檔；沒有時為空字串
             skip_cover: 同 show_score
         """
-        self._path, self._skip_cover, self._kept = path, skip_cover, None
+        self._path, self._skip_cover, self._kept, self._short = path, skip_cover, None, None
         self._untouched, self._drag, self._hold = True, None, None
         self._lay_out()
         self._to_start()
@@ -199,7 +200,7 @@ class ScoreView(QAbstractScrollArea):
             if job.path == self._path:
                 self._lay_out()
                 if self._kept:
-                    self._scroll_to(*self._kept)
+                    self._aim_at(self._kept)
                     self._kept = None
                 self._ask()
                 self.opened.emit(len(self._pages))
@@ -325,6 +326,19 @@ class ScoreView(QAbstractScrollArea):
                 round((page.top() + place.down * page.height()) / ratio - at.y()),
             )
 
+    def _scrolled(self) -> Tuple[int, int]:
+        """捲到哪裡"""
+        return self.horizontalScrollBar().value(), self.verticalScrollBar().value()
+
+    def _aim(self) -> Tuple[int, int]:
+        """人在看的地方：這一份比較短、停在它的最後面，之後沒有捲過的，是換過來之前的那裡"""
+        return self._short[0] if self._short and self._short[1] == self._scrolled() else self._scrolled()
+
+    def _aim_at(self, place: Tuple[int, int]):
+        """捲到這裡；捲不到的記著，換回去時才回得來"""
+        self._scroll_to(*place)
+        self._short = (place, self._scrolled()) if self._scrolled() != place else None
+
     def _scroll_to(self, across: int, down: int):
         """程式捲到這裡，不算人捲的"""
         before, self._scrolling = self._scrolling, True
@@ -444,9 +458,11 @@ class ScoreView(QAbstractScrollArea):
     def resizeEvent(self, event):
         """譜的大小跟著變，還是看著原本的地方；沒捲過的停在開頭"""
         super().resizeEvent(event)
-        place = self._place_at(QPointF(event.oldSize().width() / 2, 0))
+        place, aim = self._place_at(QPointF(event.oldSize().width() / 2, 0)), self._aim() if self._short else None
         self._lay_out()
         self._bring(place, QPointF(event.size().width() / 2, 0))
+        if aim is not None and event.oldSize().width() == event.size().width():
+            self._aim_at(aim)  # 上面那一條出現、收起來，只有高度變了
         if self._untouched:
             self._to_start()
         corner = QPoint(self.width() - look.PAD, self.height() - look.PAD)

@@ -11,21 +11,26 @@
     spot = tools.spot_at(place)
 """
 import os
+from datetime import datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Callable, List, Optional, Tuple
 
 from PySide6.QtCore import QObject, QPoint, Signal
 
+from core.catalog_constants import KEPT_DAYS
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_take_back import ThrownEntry
 from core.catalog_view import VoiceEntry
+from core.day_and_time import day_and_time
 from core.disk_words import why_not_stored
 from core.locale import Phrase, phrase, written
+from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.score_actions import Fetched, ScoreNotHere, UnreadableScore
 from ui.app import look
 from ui.app.file_picker import FilePicker
 from ui.app.landing import DropSpot
+from ui.app.messages import Notice
 from ui.app.parts import MenuEntry, PushButton, Words, beside, open_menu
 from ui.app.score_pane import ScorePane, Tool
 from ui.app.seen import Seen, Sight
@@ -37,9 +42,19 @@ if TYPE_CHECKING:
     from ui.app.window import AppWindow
 
 
-def exact_time(entry: ThrownEntry) -> str:
-    """什麼時候換掉或刪掉的，照這台電腦的時區：「12/27 01:56」"""
-    return entry.at.astimezone().strftime("%m/%d %H:%M")
+# 上方提示的鍵：譜沒有放上去
+NOT_PUT = "score.not_put"
+
+
+def exact_time(entry: ThrownEntry, now: datetime) -> Phrase:
+    """什麼時候換掉或刪掉的：「今天 14:02」「12/27 01:56」"""
+    return day_and_time(entry.at.isoformat(), now)
+
+
+def gone_words(entry: ThrownEntry, now: datetime) -> Phrase:
+    """清單上的一件拿不回來了：滿了，或別處已經拿回來、換掉了"""
+    is_expired = now - entry.at >= timedelta(days=KEPT_DAYS)
+    return phrase("thrown.expired", days=KEPT_DAYS) if is_expired else phrase("thrown.gone")
 
 
 def failure_words(fetched: Fetched, name: Words) -> Optional[Phrase]:
@@ -65,7 +80,7 @@ class ScoreTools(QObject):
 
     def __init__(
         self, core: CatalogCore, window: "AppWindow", picker: FilePicker, pane: ScorePane, voices: VoiceList, editor: SheetEditor,
-        sight: Sight, work: Callable[[Callable[[], Any], Callable[[Any], Any]], bool],
+        sight: Sight, work: Callable[[Callable[[], Any], Callable[[Any], Any], Callable[[Exception], Any]], bool],
     ):
         """
         Args:
@@ -76,7 +91,7 @@ class ScoreTools(QObject):
             voices: 樂器表那一欄
             editor: 改樂器表的；刪聲部跟它同一個
             sight: 記下人看到的是哪幾列
-            work: 在背景做一件事，做成了在主執行緒收下結果；正在做別的時回傳 False，什麼都不做
+            work: 在背景做一件事，在主執行緒收下結果，或沒做成的原因；正在做別的時回傳 False，什麼都不做
         """
         super().__init__(pane)
         self._core, self._window, self._picker, self._pane = core, window, picker, pane
@@ -88,6 +103,7 @@ class ScoreTools(QObject):
             self._more, lambda voice: bool(voice.has_score or voice.number or core.old_scores(voice.part_id)),
             lambda voice: voice.is_combined,  # 只有刪除，樂器表那一列上也有
         ))
+        self._not_put: Optional[Seen] = None  # 上方說著沒放成的是哪一份；那一份換過、不在了就收走
         self._wanted = ""  # 人要看哪一份以前的譜（ThrownEntry.mark），還沒要到；去看別的就不要了
         pane.restoring.connect(self._restore)
         pane.left.connect(self._forget)
@@ -103,7 +119,12 @@ class ScoreTools(QObject):
             entries: 有哪幾項；收到打開時人看到的
         """
         seen = self._pane.seen()
-        open_menu(button, QPoint(0, button.height() + look.MENU_GAP), entries(seen), seen)
+        found = entries(seen)
+        if found:
+            open_menu(button, QPoint(0, button.height() + look.MENU_GAP), found, seen)
+        else:  # 只有以前的譜，剛剛滿了
+            self._window.say(phrase("thrown.expired", days=KEPT_DAYS))
+            self._pane.refit()
 
     def _entries(self, seen: Seen) -> List[MenuEntry]:
         """「更多」：有的才列出來"""
@@ -127,7 +148,7 @@ class ScoreTools(QObject):
         if voice.number:
             removing = phrase("library.voice.remove.with_score" if voice.has_score else "library.voice.remove")
             entries.append((removing, lambda: self._editor.remove(voice.part_id)))
-        return entries if entries[-1] is not None else entries[:-1]
+        return entries if not entries or entries[-1] is not None else entries[:-1]
 
     def _swapping(self, seen: Seen) -> List[MenuEntry]:
         """換譜的兩種情況：檔案錯了，或放到別的聲部去了；對調的那一份也要還是選單上寫的"""
@@ -146,7 +167,7 @@ class ScoreTools(QObject):
 
     def _old_words(self, entry: ThrownEntry, pages: bool) -> Any:
         """「12/27 01:56 換掉的　1 頁」"""
-        words = phrase("score.old" if entry.was_replaced else "score.old.deleted", when=exact_time(entry))
+        words = phrase("score.old" if entry.was_replaced else "score.old.deleted", when=exact_time(entry, self._core.now()))
         count = self._core.pages_of(entry.scores[0].md5) if pages else 0
         return beside(words, phrase("score.pages", count=count)) if count else words
 
@@ -183,12 +204,34 @@ class ScoreTools(QObject):
             voice: 哪一列
             place: 哪一首、哪個樂章、哪個版本
         """
-        words = phrase("score.replaced" if voice.has_score else "score.filled", name=written(voice_words(voice)))
-        started = self._work(
-            lambda: self._core.put_score(*place[:2], voice.part_id, path, place[2]), lambda _part_id: self._window.say(words, undoable=True),
-        )
-        if not started:
+        name, seen = written(voice_words(voice)), self._sight.of_rows(self._voices.piece, voice)
+
+        def done(_part_id: str):
+            """放好了"""
+            self._tell_not_put(None)
+            self._window.say(phrase("score.replaced" if voice.has_score else "score.filled", name=name), undoable=True)
+
+        def failed(error: Exception):
+            """沒放成，原本的不動"""
+            if isinstance(error, NotThere):
+                self._window.say(phrase("library.voice.gone"))
+            elif isinstance(error, UnreadableScore):
+                self._tell_not_put(seen, unreadable_words(error))
+            else:
+                why = why_not_stored(error) if isinstance(error, OSError) else str(error)
+                self._tell_not_put(seen, phrase("score.put.failed", name=name, error=why))
+        if not self._work(lambda: self._core.put_score(*place[:2], voice.part_id, path, place[2]), done, failed):
             self._window.say(phrase("score.put.wait"))
+
+    def _tell_not_put(self, seen: Optional[Seen], words: Words = ""):
+        """在上方說哪一份沒放成；None 是收走"""
+        self._not_put = seen
+        self._window.set_notice(NOT_PUT, Notice(words, urgent=True) if seen is not None else None)
+
+    def refresh(self):
+        """譜庫改了：上方說沒放成的那一份已經換過、刪掉了就收走"""
+        if self._not_put is not None and not self._not_put.is_still():
+            self._tell_not_put(None)
 
     def _swap(self, voice: VoiceEntry, other: VoiceEntry):
         """跟別的聲部對調"""
@@ -247,8 +290,11 @@ class ScoreTools(QObject):
 
     def _restore(self, entry: ThrownEntry):
         """看過了，按了「換回以前的」"""
-        words = phrase("score.old.restored", when=entry.at.astimezone().strftime("%m/%d"), name=written(voice_words(self._pane.voice)))
+        words = phrase("score.old.restored", name=written(voice_words(self._pane.voice)))
         self._pane.leave_old()
+        if self._core.thrown_entry(entry.mark) is None:
+            self._window.say(gone_words(entry, self._core.now()))
+            return
         self._editor.do(lambda: self._core.take_back(entry.mark), lambda _done: self._window.say(words, undoable=True))
 
 

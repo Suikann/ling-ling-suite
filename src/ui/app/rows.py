@@ -160,7 +160,12 @@ def pill(words: str, right: float, middle: float, base: QFont) -> Drawn:
     )
 
 
-def button(words: str, right: float, middle: float, base: QFont, lit: bool) -> Drawn:
+def button_width(words: str, base: QFont) -> float:
+    """清單上的一顆按鈕要多寬"""
+    return width_of(words, base) + 2 * look.BUTTON_PAD
+
+
+def button(words: str, right: float, middle: float, base: QFont, lit: bool, width: float = 0) -> Drawn:
     """清單上的一顆按鈕：跟一般的按鈕一樣大，上下疊著才對得齊
 
     Args:
@@ -169,8 +174,9 @@ def button(words: str, right: float, middle: float, base: QFont, lit: bool) -> D
         middle: 上下的中間在哪裡
         base: 清單的字型
         lit: 這一列亮著；底色深一點，才看得出是按鈕
+        width: 多寬；每一列的字不同時給最寬的那一種（button_width），省略時照字
     """
-    width = width_of(words, base) + 2 * look.BUTTON_PAD
+    width = width or button_width(words, base)
     return Drawn(
         words, QRectF(right - width, middle - look.CONTROL_HEIGHT / 2, width, look.CONTROL_HEIGHT), align=Qt.AlignHCenter,
         ground="button_hover" if lit else "button", radius=look.CONTROL_RADIUS,

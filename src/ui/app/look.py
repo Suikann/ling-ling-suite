@@ -10,7 +10,7 @@
 
 樣式表認的屬性：
     ground  底色：rail、list（整欄的清單）、side（底下有一條線的一排）、base、canvas、notice、urgent、card、toast、
-            landing（檔案拖進來時蓋上的）、plate（它中間那句話的底）、missing（缺譜的位置，虛線框；拖著譜經過時 missing_lit）、
+            landing（檔案拖進來時蓋上的）、plate（它中間那句話的底）、missing（缺譜的位置，虛線框；拖著譜經過時 missing_lit，那一欄的其他地方 lit）、
             zoom（看譜右下角的放大縮小）、panel（浮出來的小面板）、suggestions（打字時的建議）
     role    文字：title、strong、muted、caption、warn
     kind    按鈕：plain、main、danger、rail、toast、zoom
@@ -255,6 +255,7 @@ def stylesheet(c: Colors) -> str:
 
     [ground="landing"] {{ background: {c.landing}; border: 2px dashed {c.accent}; border-radius: {LANDING_RADIUS}px; }}
     [ground="plate"] {{ background: {c.base}; border-radius: {CARD_RADIUS}px; }}
+    [ground="lit"] {{ background: {c.landing}; }}
     [ground="missing"] {{ border: 2px dashed {c.muted}; border-radius: {MISSING_RADIUS}px; }}
     [ground="missing_lit"] {{ background: {c.landing}; border: 2px dashed {c.accent}; border-radius: {MISSING_RADIUS}px; }}
     [ground="zoom"] {{ background: {c.button}; border-radius: {ZOOM_RADIUS}px; }}

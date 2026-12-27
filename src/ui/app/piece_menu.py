@@ -56,13 +56,13 @@ class PieceMenu(QObject):
             open_menu(self.button, QPoint(0, self.button.height() + look.MENU_GAP), entries, self._seen())
 
     def _entries(self) -> List[MenuEntry]:
-        """只有一份時就是「刪除這首」；有好幾個樂章或版本時，先寫只刪掉打開的那一個"""
+        """只有一份時就是「刪除這首」；有好幾個樂章或版本時，先寫只刪掉打開的那一個。一個樂章每個版本都有，刪的是全部，要寫出來"""
         piece = self._opened()
         entries: List[MenuEntry] = []
         if piece.movement is not None:
-            name = movement_title("", piece.movement.number, piece.movement.name)
-            entries.append((phrase("piece.delete.only", name=name), lambda: self._delete(
-                self._core.remove_movement, piece.movement.id, phrase("piece.deleted", title=piece.full_title),
+            name, ways = movement_title("", piece.movement.number, piece.movement.name), ".everywhere" if piece.editions > 1 else ""
+            entries.append((phrase(f"piece.delete.only{ways}", name=name), lambda: self._delete(
+                self._core.remove_movement, piece.movement.id, phrase(f"piece.deleted{ways}", title=piece.full_title),
             )))
         if piece.editions > 1:
             words = phrase("piece.delete.edition", name=piece.edition) if piece.edition else phrase("piece.delete.edition.unnamed")
