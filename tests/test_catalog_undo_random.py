@@ -29,7 +29,7 @@ from core.preset_sheets import PRESET_SHEETS
 from services.catalog_core import CatalogCore
 from tests.catalog_core_case import CoreTestCase
 from tests.failing_writes import FailingWrites
-from tests.random_cuts import cut_somehow
+from tests.random_cuts import RandomCuts
 from tests.synthetic_pdfs import numbered_pdf
 
 # 跑幾輪（第 0 輪起），一輪幾步
@@ -44,15 +44,16 @@ HEADCOUNTS = (Headcount(), Headcount(2), Headcount(1, 3), Headcount(2, None, Tru
 class Turn:
     """做一次隨便什麼：哪一個譜庫、哪一首、哪一列都由亂數挑"""
 
-    def __init__(self, core: CatalogCore, chance: random.Random, number: int, combined: Sequence[str]):
+    def __init__(self, core: CatalogCore, chance: random.Random, number: int, combined: Sequence[str], cuts: RandomCuts):
         """
         Args:
             core: 譜庫
             chance: 亂數
             number: 這一輪的第幾件，新的曲名用
             combined: 匯入時可以一起放進去的合併譜
+            cuts: 亂切用的
         """
-        self.core, self.chance, self.number, self.combined = core, chance, number, combined
+        self.core, self.chance, self.number, self.combined, self.cuts = core, chance, number, combined, cuts
         pieces = core.view.pieces
         self.piece = core.view.piece(chance.choice(pieces).id) if pieces else None
         self.voice = chance.choice(self.piece.voices) if self.piece and self.piece.voices else None
@@ -83,7 +84,7 @@ ACTIONS = {
     "put_back": lambda turn: turn.core.put_back(TakenItem("", turn.piece.id, "", "", changes=(RowChange(
         SHEET_PARTS, turn.voice.part_id, {"instrument_name": turn.chance.choice(VOICES)}, {"instrument_name": turn.voice.name},
     ),))),
-    "take_cut": lambda turn: cut_somehow(turn.core, turn.chance, turn.chance.choice(
+    "take_cut": lambda turn: turn.cuts.cut_somehow(turn.core, turn.chance.choice(
         [row.part_id for row in (*turn.piece.combined, *turn.piece.combined, *turn.piece.voices)])),
 }
 _NEEDS_NO_VOICE = ("import_piece", "add_voice", "use_preset")
@@ -107,6 +108,7 @@ class Round(CoreTestCase):
         self.combined = [
             numbered_pdf(os.path.join(self.outside, f"{pages}.pdf"), f"ALL{pages}", pages=pages) for pages in (5, 3)
         ]
+        self.cuts = RandomCuts(chance)
         core = self.open(self.files)
         past, here = [self.stored()], 0  # 每一步之後的樣子，現在在第幾個
         for _step in range(STEPS):
@@ -132,6 +134,7 @@ class Round(CoreTestCase):
                 self.assertEqual((done.skipped, done.is_changed, self.stored()), (0, True, past[here]))
             else:
                 core = self.open(self.files)
+            self.cuts.check(core)
         while here:
             here -= 1
             self.assertEqual((core.undo().skipped, self.stored()), (0, past[here]))
@@ -140,7 +143,7 @@ class Round(CoreTestCase):
     def do_something(self, core: CatalogCore, chance: random.Random):
         """隨便改一次；偶爾寫不進去，那一次就當沒有做"""
         self.made += 1
-        turn = Turn(core, chance, self.made, self.combined)
+        turn = Turn(core, chance, self.made, self.combined, self.cuts)
         names = [name for name in ACTIONS if turn.voice or turn.piece and name in _NEEDS_NO_VOICE] or ["import_piece"]
         if chance.random() < 0.08:
             self.files.block(os.path.join(self.catalog, "catalog.json"))

@@ -41,7 +41,7 @@ from services.catalog_service import CatalogService
 from services.google_link import Remote
 from tests.catalog_core_case import GoogleCoreTestCase, score_folder
 from tests.failing_writes import Crash, CrashingWrites
-from tests.random_cuts import cut_somehow
+from tests.random_cuts import RandomCuts
 from tests.synthetic_pdfs import numbered_pdf
 
 # 跑幾輪（第 0 輪起），一輪幾步
@@ -79,6 +79,7 @@ class Computer:
         """
         self.shares = shares
         self._case, self.name, self._columns, self._chance = case, name, columns, case.chance
+        self._cuts = RandomCuts(case.chance)
         self.core = case.started(name)
         self._pieces = [entry.id for entry in self.core.view.pieces]
         self._parts = {part_id for number, part_id in enumerate(self.rows[SHEET_PARTS]) if is_mine(number)}
@@ -153,11 +154,11 @@ class Computer:
 
     def take_cut(self, _step: int) -> None:
         """切一份合併譜，或自己的一個聲部的譜；各做各的時候只動自己匯入的，切出來的才不會落到別台的聲部"""
-        parts = [part_id for part_id in self.scores if self._shares or self._piece_of(part_id) not in self._pieces]
+        parts = [part_id for part_id in self.scores if self.shares or self._piece_of(part_id) not in self._pieces]
         if parts:
             combined = [part_id for part_id in parts if self.rows[SHEET_PARTS][part_id]["is_combined"]]
             part_id = self._chance.choice(combined or parts)
-            changes = self._do(lambda: cut_somehow(self.core, self._chance, part_id))
+            changes = self._do(lambda: self._cuts.cut_somehow(self.core, part_id))
             self._parts.update(each.row_id for each in changes if each.sheet == SHEET_PARTS)
 
     def several(self, step: int) -> None:
@@ -250,6 +251,7 @@ class Computer:
 
     def check(self, when: str) -> None:
         """人在這一台做過的都還在，刪掉的沒有回來；兩台會改到同一處的，別台可能看過了才又改掉，不這樣看"""
+        self._cuts.check(self.core)
         if self.shares:
             return
         rows = self.rows

@@ -13,10 +13,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_merge import merged
+from core.catalog_models import DriveFile
 from core.catalog_scores import SeenContent
 from core.catalog_state import CatalogState
 from core.catalog_unsent import acknowledged, outgoing, settled, unsent_places, written
-from core.catalog_unsent_scores import without_ours
+from core.catalog_unsent_scores import wanted_uploads, with_changes, with_merged, with_uploaded, without_ours
 from tests.test_catalog_merge import content
 
 
@@ -124,6 +125,60 @@ class TestOnDrive(unittest.TestCase):
         seen = {"t1": SeenContent("f1", "原本的", "新的"), "t2": SeenContent("f2", "原本的", "別人換的")}
         found = without_ours(seen, state, content(), frozenset())
         self.assertEqual((found["t1"].drive, found["t2"].drive), ("原本的", "別人換的"))
+
+
+class TestScoreTakenOff(unittest.TestCase):
+    """聲部留著、只拿掉譜（再切時這次不是它的）：原本的檔可能已經在 Drive 上，放回來時要接得上"""
+
+    def state(self, uploads=None, known=None, **part: str) -> CatalogState:
+        """「梆笛」一列，這幾格有填；版本 e1 也在"""
+        rows = {
+            **content(p1={"title": "望春風"}),
+            SHEET_EDITIONS: content(SHEET_EDITIONS, e1={"piece_id": "p1"})[SHEET_EDITIONS],
+            SHEET_PARTS: content(SHEET_PARTS, t1={"edition_id": "e1", "instrument_name": "梆笛", **part})[SHEET_PARTS],
+        }
+        return CatalogState("zh_TW", rows, uploads=uploads or {}, known_on_drive=known or {})
+
+    def changed(self, before: CatalogState, **part: str) -> CatalogState:
+        """人改成這樣之後"""
+        return with_changes(before, self.state(**part).rows, None, lambda _md5: True)
+
+    def test_the_file_it_had_is_remembered_and_found_again(self):
+        off = self.changed(self.state(drive_file_id="f1", file_name="甲.pdf", md5="m1"))
+        self.assertEqual((off.uploads, off.known_on_drive), ({"t1": "f1"}, {"t1": ["m1"]}))
+        back = self.changed(off, md5="m1")
+        upload, = wanted_uploads(back, None)
+        self.assertEqual((upload.file_id, upload.md5), ("f1", "m1"))
+
+    def test_another_content_replaces_the_one_in_that_file(self):
+        """檔裡是拿掉之前的內容：認得出是這台電腦放的，換得掉"""
+        upload, = wanted_uploads(self.changed(self.changed(self.state(drive_file_id="f1", md5="m1")), md5="m2"), None)
+        self.assertEqual((upload.file_id, upload.replaces), ("f1", ("m1",)))
+
+    def test_a_file_not_known_to_have_arrived_is_remembered_too(self):
+        """跟 Drive 要過 ID、還沒收到傳好了的回應"""
+        off = self.changed(self.state({"t1": "f1"}, md5="m1"))
+        self.assertEqual((off.uploads, off.known_on_drive), ({"t1": "f1"}, {"t1": ["m1"]}))
+
+    def test_without_a_file_there_is_nothing_to_remember(self):
+        self.assertEqual(self.changed(self.state({"t1": ""}, md5="m1")).uploads, {})
+
+    def test_nothing_is_sent_while_it_has_no_score(self):
+        self.assertEqual(wanted_uploads(self.changed(self.state(drive_file_id="f1", md5="m1")), None), [])
+
+    def test_a_score_that_arrives_after_it_was_taken_off_is_not_put_back(self):
+        sending = self.state({"t1": "f1"}, md5="m1")
+        upload, = wanted_uploads(sending, None)
+        arrived = with_uploaded(self.changed(sending), upload, DriveFile("f1", "甲.pdf", md5="m1"))
+        self.assertEqual(arrived.rows[SHEET_PARTS]["t1"]["drive_file_id"], "")
+        self.assertEqual((arrived.uploads, arrived.known_on_drive), ({"t1": "f1"}, {"t1": ["m1"]}))
+
+    def test_a_score_taken_off_on_the_other_computer_is_found_again_too(self):
+        before = self.state(drive_file_id="f1", md5="m1")
+        off = with_merged(before, self.state().rows, self.state().rows, lambda _md5: False)
+        self.assertEqual(off.uploads, {"t1": "f1"})
+        back = with_merged(off, self.state(md5="m1").rows, self.state(md5="m1").rows, lambda _md5: False)
+        self.assertEqual([upload.file_id for upload in wanted_uploads(back, None)], ["f1"])
 
 
 class TestTwoComputersAtRandom(unittest.TestCase):
