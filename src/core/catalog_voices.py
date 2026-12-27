@@ -30,10 +30,10 @@ def has_file(part: Optional[Part]) -> bool:
 
 
 def named_parts(parts: Sequence[Tuple[int, Part]]) -> List[Tuple[int, Part]]:
-    """一處有名稱的聲部列（連同列號），重名的都在：依排序欄排，略過總譜列與沒有名稱的列"""
+    """一處有名稱的聲部列（連同列號），重名的都在：依排序欄排，略過總譜、合併譜與沒有名稱的列"""
     return [
         (row, part) for row, part in sorted(parts, key=lambda pair: sort_order_key(pair[1].sort_order))
-        if not is_true(part.is_score) and part.instrument_name.strip()
+        if not (is_true(part.is_score) or is_true(part.is_combined)) and part.instrument_name.strip()
     ]
 
 
@@ -84,7 +84,7 @@ def next_sort_order(parts: Sequence[Tuple[int, Part]]) -> str:
     Args:
         parts: 那處的分譜列連同列號（parts_at），含這次已經新增的
     """
-    orders = [part.sort_order.strip() for _, part in parts if not is_true(part.is_score)]
+    orders = [part.sort_order.strip() for _, part in parts if not (is_true(part.is_score) or is_true(part.is_combined))]
     if not all(order.isdigit() for order in orders):
         return ""
     return str(max(map(int, orders), default=0) + 1)
@@ -122,12 +122,14 @@ class PlaceParts:
         voices: 認得的聲部，依樂器表的順序
         score: 總譜列；沒有時為 None
         named: 有名稱的聲部列，重名的都在，依樂器表的順序
+        combined: 還沒切的合併譜
     """
     movement_id: str
     movement: Optional[Movement]
     voices: Tuple[Part, ...]
     score: Optional[Part]
     named: Tuple[Part, ...]
+    combined: Tuple[Part, ...] = ()
 
     @property
     def is_listed(self) -> bool:
@@ -172,6 +174,7 @@ class EditionVoices:
             PlaceParts(
                 movement_id, self._movements.get(movement_id), tuple(part for _, part in voice_parts(rows)),
                 score[1] if (score := score_part(rows)) else None, tuple(part for _, part in named_parts(rows)),
+                tuple(part for _, part in rows if is_true(part.is_combined) and has_file(part)),
             )
             for movement_id, rows in self._places.get(edition_id, {}).items()
         ]

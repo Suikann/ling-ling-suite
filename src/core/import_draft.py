@@ -2,7 +2,7 @@
 """
 要匯入的一首，還沒放進譜庫之前：泠靈猜的，加上人改過的
 
-每份檔是總譜、一個聲部的分譜，或不要；總譜最多一份。檔名有編號的照編號排，沒有的照總譜的順序，改了聲部名稱跟著重排。
+每份檔是總譜、一個聲部的分譜、還沒切的合併譜，或不要；總譜最多一份。頁數多又只有一兩份、看不出是哪種樂器的先當合併譜。檔名有編號的照編號排，沒有的照總譜的順序，改了聲部名稱跟著重排。
 打不開的檔放不進去，但它的聲部留在樂器表上，標缺。之後再放進來的檔以 add 併進同一首，人改過的都留著。
 
 使用範例：
@@ -12,7 +12,7 @@
     if draft.ready: core.import_piece(draft.chosen())
 """
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import List, Optional, Sequence
 
@@ -20,15 +20,20 @@ from core.catalog_import import PieceImport, VoiceImport
 from core.constants import CompressionProblem
 from core.import_guess import FileGuess, Number, guess
 from core.paths import exact_path_key
-from core.score_order import orchestra_of, placement
+from core.score_order import names_an_instrument, orchestra_of, placement
 from core.voice_names import duplicate_rows, same_voice
 
 
 class FileKind(Enum):
     """一份檔是什麼"""
     SCORE = "score"
+    COMBINED = "combined"  # 還沒切的合併譜
     PART = "part"
     SKIP = "skip"  # 不要
+
+
+# 合併譜最多幾份、一份分譜不太會超過幾頁
+_MOST_COMBINED, _LONG_PART = 2, 8
 
 
 @dataclass(frozen=True)
@@ -93,20 +98,21 @@ class ImportDraft:
             skipped: 不是 PDF 而略過的有幾個
         """
         found = guess([os.path.basename(file.path) for file in files], folder)
+        few = sum(not each.is_score for each in found.files) <= _MOST_COMBINED
         return cls(found.title, [
-            DraftFile(file, _kind_of(file, each.is_score, each.certain), each.voice, each.certain, each.number)
+            DraftFile(file, _kind_of(file, each, few), each.voice, each.certain, each.number)
             for file, each in zip(files, found.files)
         ], skipped)
 
     @property
     def files(self) -> List[DraftFile]:
-        """全部的檔，依匯入後的先後：總譜、分譜、不要的"""
+        """全部的檔，依匯入後的先後：總譜、合併譜、分譜、不要的"""
         orchestra = orchestra_of(file.voice for file in self._files if file.kind is FileKind.PART)
 
         def place(file: DraftFile):
             """排序鍵：有編號的照編號，在沒有編號的前面"""
             order = (0, *file.number, 0) if file.number else (1, *placement(file.voice, orchestra))
-            return (FileKind.SCORE, FileKind.PART, FileKind.SKIP).index(file.kind), order
+            return list(FileKind).index(file.kind), order
         return sorted(self._files, key=place)
 
     @property
@@ -123,6 +129,11 @@ class ImportDraft:
     def parts(self) -> List[DraftFile]:
         """分譜，依樂器表的順序"""
         return [file for file in self.files if file.kind is FileKind.PART]
+
+    @property
+    def combined(self) -> List[DraftFile]:
+        """還沒切的合併譜"""
+        return [file for file in self.files if file.kind is FileKind.COMBINED]
 
     @property
     def unsure(self) -> int:
@@ -148,7 +159,7 @@ class ImportDraft:
         )
 
     def set_kind(self, file: DraftFile, kind: FileKind) -> None:
-        """改成是總譜、分譜或不要；原本另有總譜時，那份改成不要"""
+        """改成是總譜、分譜、合併譜或不要；原本另有總譜時，那份改成不要"""
         old = self.score
         if kind is FileKind.SCORE and old is not None and old is not file:
             old.kind = FileKind.SKIP
@@ -182,24 +193,26 @@ class ImportDraft:
             known.file = each.file
         # 連同原本的一起猜：只有一兩份時看不出哪一段是曲名
         found = guess([file.name for file in (*self._files, *new)], "").files[len(self._files):]
+        few = sum(file.kind in (FileKind.PART, FileKind.COMBINED) for file in (*self._files, *new)) <= _MOST_COMBINED
         for each, again in zip(new, found):
-            self._join(each, again)
+            self._join(each, again, few)
         self.skipped += other.skipped
         return len(new) + repaired
 
-    def _join(self, file: DraftFile, again: FileGuess):
+    def _join(self, file: DraftFile, again: FileGuess, few: bool):
         """放進一份新的檔
 
         Args:
             file: 它自己那一批猜的
             again: 連同原本的檔一起猜的
+            few: 總譜以外只有一兩份
         """
-        wanted_as_score = file.kind is FileKind.SCORE and not self.has_score
+        again = replace(again, is_score=file.kind is FileKind.SCORE and not self.has_score)
         file.voice, file.certain, file.number = again.voice, again.certain, again.number
-        file.kind = _kind_of(file.file, wanted_as_score, again.certain)
+        file.kind = _kind_of(file.file, again, few)
         if file.file.defect is None:
             for old in self._files:
-                same = old.kind is file.kind and (file.kind is FileKind.SCORE or same_voice(old.voice, file.voice))
+                same = old.kind is file.kind and (file.kind is not FileKind.PART or same_voice(old.voice, file.voice))
                 if old.file.defect and same:
                     old.kind = FileKind.SKIP
         self._files.append(file)
@@ -211,12 +224,20 @@ class ImportDraft:
             return file.file.path if file is not None and file.file.defect is None else ""
         return PieceImport(
             self.title.strip(), self.composer.strip(), path(self.score),
-            tuple(VoiceImport(file.voice, path(file)) for file in self.parts),
+            tuple(VoiceImport(file.voice, path(file)) for file in self.parts), tuple(filter(None, map(path, self.combined))),
         )
 
 
-def _kind_of(file: ScoreFile, is_score: bool, certain: bool) -> FileKind:
-    """剛讀進來的檔先當成什麼：打不開的，看得出是總譜或哪個聲部才留著"""
-    if is_score:
+def _kind_of(file: ScoreFile, found: FileGuess, few: bool) -> FileKind:
+    """剛讀進來的檔先當成什麼：打不開的，看得出是總譜或哪個聲部才留著
+
+    Args:
+        file: 哪一份
+        found: 從檔名猜的
+        few: 總譜以外只有一兩份：頁數多、看不出是哪種樂器的才像合併譜
+    """
+    if found.is_score:
         return FileKind.SCORE
-    return FileKind.PART if certain or not file.defect else FileKind.SKIP
+    if few and (file.pages > 1 and found.is_set or file.pages > _LONG_PART and not names_an_instrument(found.voice)):
+        return FileKind.COMBINED
+    return FileKind.PART if found.certain or not file.defect else FileKind.SKIP

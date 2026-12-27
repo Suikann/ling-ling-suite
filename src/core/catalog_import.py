@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Mapping, Optional, Sequence, Tuple
 
 from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_cuts import add_combined
 from core.catalog_display import composer_named, text_key
 from core.catalog_edits import SheetEdits
 from core.catalog_models import Composer, Piece
@@ -44,16 +45,18 @@ class PieceImport:
         composer: 作曲家；不知道時為空字串
         score: 總譜在使用者電腦上的位置；沒有時為空字串
         voices: 聲部，依樂器表的順序
+        combined: 還沒切的合併譜
     """
     title: str
     composer: str
     score: str
     voices: Tuple[VoiceImport, ...]
+    combined: Tuple[str, ...] = ()
 
     @property
     def paths(self) -> Tuple[str, ...]:
         """要抄進譜庫的檔"""
-        return tuple(path for path in (self.score, *(voice.path for voice in self.voices)) if path)
+        return tuple(path for path in (self.score, *self.combined, *(voice.path for voice in self.voices)) if path)
 
 
 def namesake(title: str, composer: str, pieces: Sequence[Piece], composers: Sequence[Composer]) -> Optional[Piece]:
@@ -77,7 +80,7 @@ def namesake(title: str, composer: str, pieces: Sequence[Piece], composers: Sequ
 
 
 def add_import(edits: SheetEdits, chosen: PieceImport, contents: Mapping[str, str]) -> str:
-    """新增一首曲目、它的版本、總譜與聲部
+    """新增一首曲目、它的版本、總譜、合併譜與聲部
 
     Args:
         edits: 這次改動
@@ -103,6 +106,8 @@ def add_import(edits: SheetEdits, chosen: PieceImport, contents: Mapping[str, st
     )
     if chosen.score:
         add_score(edits, edition_id, "", md5=contents[chosen.score])
+    for path in chosen.combined:
+        add_combined(edits, edition_id, "", contents[path])
     for number, voice in enumerate(chosen.voices, start=1):
         edits.add(SHEET_PARTS, {
             "edition_id": edition_id, "instrument_name": voice.name.strip(), "sort_order": str(number),

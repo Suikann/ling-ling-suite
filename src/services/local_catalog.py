@@ -5,6 +5,7 @@
     catalog.json            整份內容（core/catalog_state.py），先寫暫名再換上去
     base-<n>.json           上次同步時的樣子，catalog.json 的 base 指到現在用的那一個；沒接 Google 的沒有
     files/<前兩碼>/<md5>.pdf  譜檔，檔名就是內容的 MD5；寫好就不再改，換一份譜是換一個檔名
+    cutting.json            切到一半、還沒收下的切法（core/catalog_cuts.py 的 CutDraft）
     incoming/               抄到一半的，與正在匯入哪一首（importing.json）；打開譜庫時清掉
 
 譜檔與 base 先放好，才寫提到它的 catalog.json：中途當掉時多出來的只是沒有人提到的檔，不會有提到了卻不在的。
@@ -23,8 +24,9 @@ import os
 import re
 import uuid
 from dataclasses import dataclass, replace
-from typing import Iterator, NamedTuple, Optional, Set, Tuple
+from typing import Iterator, NamedTuple, Optional, Sequence, Set, Tuple
 
+from core.catalog_cuts import CutDraft, packed_draft, unpacked_draft
 from core.catalog_rows import Rows
 from core.catalog_state import CatalogState, NewerCatalog, packed, unpacked
 from core.catalog_trouble import Trouble, TroubleKind
@@ -38,6 +40,7 @@ _SET_ASIDE = "catalog-unreadable.json"
 _FILES = "files"
 _INCOMING = "incoming"
 _IMPORTING = "importing.json"
+_CUTTING = "cutting.json"
 _BASE_PREFIX, _BASE_SUFFIX = "base-", ".json"
 # 內容的 MD5。它來自試算表，人改得到：不是這個樣子的不當成檔名，才不會指到這個資料夾外面
 _MD5 = re.compile(r"[0-9a-f]{32}")
@@ -64,11 +67,13 @@ class OpenedLocal:
         trouble: 出了什麼事；沒事時為 None
         importing: 上次關掉或當掉時正在匯入的；沒有時為 None
         base: 上次同步時的樣子；還沒讀過，或那個檔讀不出來時為 None
+        drafts: 切到一半的切法
     """
     state: CatalogState
     trouble: Optional[Trouble] = None
     importing: Optional[Importing] = None
     base: Optional[Rows] = None
+    drafts: Tuple[CutDraft, ...] = ()
 
 
 class LocalCatalog:
@@ -83,6 +88,7 @@ class LocalCatalog:
         self._files = files
         self._folder = folder
         self._content = os.path.join(folder, _CONTENT)
+        self._cutting = os.path.join(folder, _CUTTING)
         self._scores = os.path.join(folder, _FILES)
         self._incoming = os.path.join(folder, _INCOMING)
         self._importing = os.path.join(self._incoming, _IMPORTING)
@@ -100,7 +106,7 @@ class LocalCatalog:
         self._files.discard_directory(self._incoming)
         self._files.remove_atomic_residue(self._content)
         self._remove_old_bases(state.base)
-        return OpenedLocal(state, trouble, importing, self._read_base(state.base))
+        return OpenedLocal(state, trouble, importing, self._read_base(state.base), self._read_drafts())
 
     def save(self, state: CatalogState) -> None:
         """寫下整份內容：磁碟上只會是完整的舊版或新版
@@ -131,6 +137,20 @@ class LocalCatalog:
         self.save(saved)
         self._remove_old_bases(saved.base)
         return saved
+
+    def save_drafts(self, drafts: Sequence[CutDraft]) -> None:
+        """記下切到一半的切法；寫不進去也不擋著切譜，關掉之後才會不見"""
+        try:
+            self._files.write_text_atomic(self._cutting, json.dumps([packed_draft(draft) for draft in drafts], ensure_ascii=False))
+        except OSError:
+            pass
+
+    def _read_drafts(self) -> Tuple[CutDraft, ...]:
+        """切到一半的切法；沒有，或讀不懂時是空的"""
+        try:
+            return tuple(unpacked_draft(each) for each in self._files.read_json(self._cutting))
+        except (OSError, ValueError, TypeError):
+            return ()
 
     def begin_import(self, importing: Importing) -> None:
         """記下開始匯入哪一首；匯入完（end_import）之前關掉或當掉，下次打開時交出來

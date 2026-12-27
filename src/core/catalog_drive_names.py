@@ -54,7 +54,8 @@ def drive_names(state: CatalogState, wanted: Sequence[str]) -> Dict[str, str]:
         is_score = is_true(part["is_score"])
         found[part_id] = file_name_of(
             DRIVE_NAME_FORMAT, SCORE_NUMBER if is_score else numbers.get(part_id, ""), _title(state.rows, part),
-            t_in(state.locale, "library.score") if is_score else part["instrument_name"].strip(),
+            t_in(state.locale, "library.score") if is_score else t_in(state.locale, "library.combined")
+            if is_true(part["is_combined"]) else part["instrument_name"].strip(),
         )
     return found
 

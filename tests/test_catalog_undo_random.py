@@ -14,6 +14,7 @@ import os
 import random
 import sys
 import unittest
+from typing import Sequence
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -28,6 +29,8 @@ from core.preset_sheets import PRESET_SHEETS
 from services.catalog_core import CatalogCore
 from tests.catalog_core_case import CoreTestCase
 from tests.failing_writes import FailingWrites
+from tests.random_cuts import cut_somehow
+from tests.synthetic_pdfs import numbered_pdf
 
 # 跑幾輪（第 0 輪起），一輪幾步
 ROUNDS, STEPS = 25, 60
@@ -41,14 +44,15 @@ HEADCOUNTS = (Headcount(), Headcount(2), Headcount(1, 3), Headcount(2, None, Tru
 class Turn:
     """做一次隨便什麼：哪一個譜庫、哪一首、哪一列都由亂數挑"""
 
-    def __init__(self, core: CatalogCore, chance: random.Random, number: int):
+    def __init__(self, core: CatalogCore, chance: random.Random, number: int, combined: Sequence[str]):
         """
         Args:
             core: 譜庫
             chance: 亂數
             number: 這一輪的第幾件，新的曲名用
+            combined: 匯入時可以一起放進去的合併譜
         """
-        self.core, self.chance, self.number = core, chance, number
+        self.core, self.chance, self.number, self.combined = core, chance, number, combined
         pieces = core.view.pieces
         self.piece = core.view.piece(chance.choice(pieces).id) if pieces else None
         self.voice = chance.choice(self.piece.voices) if self.piece and self.piece.voices else None
@@ -67,6 +71,7 @@ ACTIONS = {
     "import_piece": lambda turn: turn.core.import_piece(PieceImport(
         f"第 {turn.number} 首", turn.chance.choice(("", "顧冠仁", "盧亮輝")), "",
         tuple(VoiceImport(turn.chance.choice(VOICES), "") for _voice in range(turn.chance.randint(0, 6))),
+        tuple(path for path in turn.combined if turn.chance.random() < 0.5),
     )),
     "add_voice": lambda turn: turn.core.add_voice(turn.piece.id, "", turn.chance.choice(VOICES), turn.any_voice()),
     "use_preset": lambda turn: turn.core.use_preset(turn.piece.id, "", turn.chance.choice(PRESET_SHEETS).voices),
@@ -78,6 +83,8 @@ ACTIONS = {
     "put_back": lambda turn: turn.core.put_back(TakenItem("", turn.piece.id, "", "", changes=(RowChange(
         SHEET_PARTS, turn.voice.part_id, {"instrument_name": turn.chance.choice(VOICES)}, {"instrument_name": turn.voice.name},
     ),))),
+    "take_cut": lambda turn: cut_somehow(turn.core, turn.chance, turn.chance.choice(
+        [row.part_id for row in (*turn.piece.combined, *turn.piece.combined, *turn.piece.voices)])),
 }
 _NEEDS_NO_VOICE = ("import_piece", "add_voice", "use_preset")
 
@@ -97,6 +104,9 @@ class Round(CoreTestCase):
             seed: 這一輪的編號
         """
         chance, self.files, self.made = random.Random(seed), FailingWrites(), 0
+        self.combined = [
+            numbered_pdf(os.path.join(self.outside, f"{pages}.pdf"), f"ALL{pages}", pages=pages) for pages in (5, 3)
+        ]
         core = self.open(self.files)
         past, here = [self.stored()], 0  # 每一步之後的樣子，現在在第幾個
         for _step in range(STEPS):
@@ -130,7 +140,7 @@ class Round(CoreTestCase):
     def do_something(self, core: CatalogCore, chance: random.Random):
         """隨便改一次；偶爾寫不進去，那一次就當沒有做"""
         self.made += 1
-        turn = Turn(core, chance, self.made)
+        turn = Turn(core, chance, self.made, self.combined)
         names = [name for name in ACTIONS if turn.voice or turn.piece and name in _NEEDS_NO_VOICE] or ["import_piece"]
         if chance.random() < 0.08:
             self.files.block(os.path.join(self.catalog, "catalog.json"))

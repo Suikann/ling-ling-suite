@@ -24,6 +24,8 @@
 | `core/catalog_unsent_scores.py`、`catalog_drive_names.py` | 要傳哪幾份、怎麼放、傳到哪裡了；放在哪裡、叫什麼 | 同上 | 同上 |
 | `core/catalog_undo.py`、`catalog_steps.py` | 復原與重做：比出一步、改回去；一步存成什麼樣子 | 同上 | 改的人那一條 |
 | `core/catalog_owners.py` | 一列屬於哪一列、用到哪一列；上面幾個都照它 | 不必 | 哪一條都行 |
+| `services/cut_desk.py` | 切譜的工作檯（`CatalogCore.cuts`）：從哪一份切、切到一半的切法、切出檔案 | 沒有：讀核心現在的內容 | 主執行緒；`cut_files` 在收下的那一條 |
+| `core/catalog_cuts.py`、`cutting.py` | 切譜：收下時改哪幾列、切過的留多久；切法與名稱怎麼往下帶 | 收下時由核心拿著 `_lock` 呼叫 | 改的人那一條 |
 | `core/voice_edits.py`、`shared_sections.py`、`score_order.py`、`preset_sheets.py` | 改樂器表的規則、聲部組、總譜的先後、預設的編制 | 由核心拿著 `_lock` 時呼叫 | 改的人那一條 |
 
 `Lane.CATALOG` 一次一件，所以讀與送不會同時；`Lane.SCORES` 一次三件，抄與傳混著排。
@@ -88,6 +90,7 @@
 <本機資料目錄>/catalogs/<譜庫>/
   catalog.json             整份內容
   base-<n>.json            上次同步時的樣子；沒接 Google 的沒有
+  cutting.json             切到一半、還沒收下的切法
   files/<前兩碼>/<md5>.pdf  譜檔，檔名就是內容的 MD5
   incoming/                抄到一半的，與正在匯入哪一首（importing.json）；打開譜庫時清掉
 ```
@@ -262,6 +265,21 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 畫面是 `ui/app/import_page.py`（改 `ImportDraft`）與 `ui/app/catalog_page.py`（讀檔、抄檔在背景做，做完打開那一首；改到一半去看別首的留在曲目清單最前面；匯入到一半要關視窗時先問）。譜庫那一頁的三欄各在自己的檔：`piece_list.py`、`voice_list.py`（每一列在 `voice_rows.py`）、`score_pane.py`。
 
 看譜那一欄照樂器表選到的那一列：`missing` 的寫缺譜；不缺而 `score_path` 是空字串的寫「這台電腦上還沒有」，之後譜檔放進來、核心通知一次就換成譜；其他的交給 `ScoreView` 打開，打不開時寫原因。同一列、同一個檔再通知一次時留在原本捲到的地方。
+
+頁數多又只有一兩份、看不出是哪種樂器的先當合併譜（`FileKind.COMBINED`），檔名說它是分譜的不看頁數。
+
+## 切譜
+
+還沒切的合併譜是分譜工作表的一列，只標 `is_combined`，沒有聲部名稱也不是總譜：不算聲部、不算缺，跟其他譜一樣上傳（檔名「曲名-合併譜」），`view.piece` 的 `combined` 交出來。
+
+切法（`core/cutting.py` 的 `Cutting`）記在哪幾頁切開、人指定的聲部、不要的頁、這份裡沒有的聲部；改了交出另一份。名稱由 `segments` 照樂器表往下帶：從上一份的聲部接著往下找，跳過用過的與標了沒有的，到底再從頭找，人指定過的不動；整份都不要的（封面）不佔名稱。第一次打開時，還有聲部缺譜的話，已經有譜的先標成不在這份裡，不會帶到它、換掉它的譜；從一個聲部自己的譜切時一律這樣。
+
+- 在樂器表的一列上切是切哪一份由 `origin_of` 決定：合併譜是它自己；切出來的是當時的合併譜，接著改當時的切法；後來換過檔的、過了 30 天的從它自己切起。樂器表之後改過順序的，照當時的名稱打開（`pinned`）
+- 改到一半的（`CutDraft`）存在 `cutting.json`，離開那一頁、關掉再開都還在，取消或收下才拿掉；同一份合併譜只有一個。要切的已經不在了（別台切好了）就不算數（`is_valid`），下次打開時拿掉。切譜時新增的聲部也在裡面，收下才放進樂器表
+- 收下（`CatalogCore.take_cut`）在背景做：先切出檔案（`services/pdf_service.py` 的 `cut_out`）放進這台電腦，再一次改好：每個聲部換上自己的譜，上次切給它、這次不是它的變成缺譜，合併譜那一列刪掉。算一步，復原整個改回去
+- 再切時，頁跟上次一樣的那幾份不動：不重切、不重傳，切完又轉過、換過的也留著
+- 切過的記在 `CatalogState.cuts`，只在這台電腦、不送到 Google，留 30 天（`CUT_DAYS`），打開時與下次切的時候拿掉過期的。合併譜的檔靠它算在 `CatalogState.scores` 裡；過期之後就不算，復原還拿得回來的除外
+- 各頁共用一份資源的合併譜，切一頁原本仍是整份大小，`cut_out` 拿掉用不到的，畫出來逐點相同才用
 
 ## 樂器表的順序與聲部組
 

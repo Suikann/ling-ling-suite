@@ -41,7 +41,7 @@ class NotThere(Exception):
 
 # --- 每一種改動 ---
 
-def add_voice(edits: SheetEdits, piece_id: str, movement_id: str, name: str, beside: str = "") -> str:
+def add_voice(edits: SheetEdits, piece_id: str, movement_id: str, name: str, beside: str = "", part_id: str = "") -> str:
     """新增一個聲部，還沒有譜
 
     Args:
@@ -50,6 +50,7 @@ def add_voice(edits: SheetEdits, piece_id: str, movement_id: str, name: str, bes
         movement_id: 哪個樂章；整首的樂器表為空字串
         name: 聲部名稱
         beside: 接在哪個聲部後面（分譜的編號）；不同組時接在同一組的最後
+        part_id: 先抽好的編號；省略時新抽一個
 
     Returns:
         分譜的編號
@@ -59,7 +60,9 @@ def add_voice(edits: SheetEdits, piece_id: str, movement_id: str, name: str, bes
         ValueError: 名稱空白
     """
     name, edition_id = _named(name), _edition(edits, piece_id, movement_id)
-    part_id = edits.add(SHEET_PARTS, {"edition_id": edition_id, "movement_id": movement_id, "instrument_name": name})
+    part_id = edits.add(SHEET_PARTS, {
+        "id": part_id, "edition_id": edition_id, "movement_id": movement_id, "instrument_name": name,
+    })
     edits.show_changes()
     _Sheet(edits, edition_id, movement_id).gather({part_id}, beside)
     return part_id

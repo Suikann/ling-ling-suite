@@ -36,6 +36,7 @@ from typing import Callable, Dict, Iterator, List, Mapping, Optional, Sequence, 
 from core.catalog_answers import again_open, answered, with_reopened, without_answered
 from core.catalog_conflicts import Conflict, still_open
 from core.catalog_constants import CHANGED_ON_SHEET, NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_PARTS, STAMPS
+from core.catalog_cuts import CutDraft, cut_made, still_kept, take_cut
 from core.catalog_decisions import Decision, Picked, Retyped
 from core.catalog_edits import SheetEdits
 from core.catalog_elsewhere import Elsewhere, FromPages, TakenItem, ToChoose, Unread, removal_of
@@ -66,6 +67,7 @@ from services.catalog_mirror import CatalogMirror
 from services.catalog_sending import CatalogSending
 from services.catalog_uploads import ScoreUploads
 from services.catalog_writer import ByCore, CatalogBatch
+from services.cut_desk import CutDesk
 from services.file_service import FileService
 from services.google_link import GoogleLink, Remote, Turn
 from services.import_reader import read_scores
@@ -165,8 +167,9 @@ class CatalogCore:
         self._listeners: List[Callable[[], None]] = []
         self._status_listeners: List[Callable[[], None]] = []
         opened = self._store.open(locale)
-        self._state = opened.state
+        self._state = replace(opened.state, cuts=still_kept(opened.state.cuts, self._now()))
         self._base = opened.base
+        self._cuts = CutDesk(self._store, lambda: self._state, self._now, _random_id, opened.drafts)
         self._trouble = opened.trouble
         self._elsewhere: Optional[Tuple[CatalogState, FromPages, Elsewhere]] = None  # 算好的，內容換了再算
         self._pages = FromPages()        # 最近一次從給人看的頁收進時沒有收的，與人選好了還沒送的
@@ -189,7 +192,7 @@ class CatalogCore:
             for member in (self._mirror, self._sending, self._uploads):
                 self._link.join(member)
             uploads = {**opened.state.uploads, **unmarked_parts(opened.state, opened.base, self._has_score)}
-            self._state = replace(opened.state, uploads=still_wanted(
+            self._state = replace(self._state, uploads=still_wanted(
                 uploads, opened.state.rows, opened.base, opened.state.known_on_drive,
             ))
             self._look_over()
@@ -470,6 +473,51 @@ class CatalogCore:
         self.send_now()
         self._tell_status()
 
+    # --- 切譜 ---
+
+    @property
+    def cuts(self) -> CutDesk:
+        """切譜的工作檯：從哪一份切、切法改到哪裡"""
+        return self._cuts
+
+    def take_cut(self, draft: CutDraft) -> int:
+        """收下切好的：每個聲部各有自己的譜，合併譜從譜庫拿掉；切法與合併譜在這台電腦上留 30 天
+
+        切過的再切時，頁沒有變的那幾份不動，也不重傳；上次切給它、這次不是它的聲部變成缺譜。沒做成時譜庫與切法都維持原本的樣子。
+
+        Args:
+            draft: 切法（cuts 的 open）
+
+        Returns:
+            切好幾份
+
+        Raises:
+            NotThere: 要切的，或指定的聲部已經不在
+            CatalogReadOnly: 這次不能改譜庫
+            OSError: 合併譜讀不到，或寫不進這台電腦
+            DefectivePdf: 合併譜打不開
+            ValueError: 一份都沒有留下
+        """
+        self._check_writable()
+        voices, new = [voice.part_id for voice in self._cuts.voices(draft)], []
+        if not draft.cutting.kept(voices):
+            raise ValueError("nothing to keep")
+        try:
+            files = self._cuts.cut_files(draft, voices, new)
+            self._change(
+                lambda edits: take_cut(edits, draft, voices, files.contents, files.earlier),
+                lambda _done: Spot(piece_id=draft.piece_id, movement_id=draft.movement_id, part_id=draft.part_id),
+                lambda state: replace(state, cuts=(
+                    *still_kept(state.cuts, self._now()),
+                    cut_made(state.rows, draft, files.edition_id, voices, self._now().isoformat(timespec="seconds")),
+                )),
+            )
+        except Exception:
+            self._discard_unused(new)
+            raise
+        self._cuts.drop(draft)
+        return len(draft.cutting.kept(voices))
+
     # --- 樂器表 ---
     # 每一個都丟得出 NotThere（曲目或聲部已經不在）、CatalogReadOnly 與 OSError（寫不進這台電腦）
 
@@ -640,12 +688,16 @@ class CatalogCore:
         if self._read_only:
             raise CatalogReadOnly(self._trouble.path)
 
-    def _change(self, plan: Callable[[SheetEdits], T], spot: Callable[[T], Spot] = lambda _result: Spot()) -> T:
+    def _change(
+        self, plan: Callable[[SheetEdits], T], spot: Callable[[T], Spot] = lambda _result: Spot(),
+        noted: Callable[[CatalogState], CatalogState] = lambda state: state,
+    ) -> T:
         """套用一次改動並寫下；全部的改動都經這裡，自己比出改了什麼，記成可以復原的一步。改完跟原本一樣時不寫也不通知
 
         Args:
             plan: 看著現在的內容放進改動；丟出例外就什麼都不改
             spot: 以 plan 的回傳值說改在哪裡，復原時帶人回去
+            noted: 改好之後另外記下只留在這台電腦的（切法），跟著一起寫下；不算改動，復原時不動
 
         Returns:
             plan 的回傳值
@@ -658,7 +710,7 @@ class CatalogCore:
             if state == self._state:
                 self._look_over()  # 壞掉的譜換成同一份好的，內容一樣，也要再傳
                 return result
-            self._keep_step(state, step_between(self._state.rows, state.rows, spot(result)))
+            self._keep_step(noted(state), step_between(self._state.rows, state.rows, spot(result)))
         self._tell()
         self._tell_status()
         return result
@@ -698,6 +750,7 @@ class CatalogCore:
         return replace(
             with_changes(self._state, rows, base, self._has_score), steps=state.steps, undone=state.undone,
             conflicts=still_open(state.conflicts, rows, base if base is not None else CatalogState.empty(state.locale).rows),
+            cuts=state.cuts,
         )
 
     @property

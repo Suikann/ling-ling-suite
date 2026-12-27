@@ -76,13 +76,14 @@ class VoiceEntry:
 
     Attributes:
         part_id: 分譜的編號；還沒有總譜那一列時為空字串
-        number: 序號，從 1 起算；總譜是 0
-        name: 聲部名稱；總譜是空字串
+        number: 序號，從 1 起算；總譜與合併譜是 0
+        name: 聲部名稱；總譜與合併譜是空字串
         section: 聲部組；認不得的樂器（未設定）與總譜是空字串
         md5: 譜的內容，以 CatalogCore.score_path 找到這台電腦上的檔
         missing: 缺譜
         headcount: 樂譜要求幾個人
         repeated: 跟另一列重名
+        is_combined: 是還沒切的合併譜
     """
     part_id: str
     number: int
@@ -92,6 +93,7 @@ class VoiceEntry:
     missing: bool
     headcount: Headcount = Headcount()
     repeated: bool = False
+    is_combined: bool = False
 
 
 @dataclass(frozen=True)
@@ -106,6 +108,7 @@ class PieceView:
         voices: 樂器表，依總譜的順序；重名的也在
         movement: 打開的是哪個樂章；整首時為 None
         sections: 這種樂團有哪幾個聲部組，依總譜的順序
+        combined: 還沒切的合併譜
     """
     id: str
     title: str
@@ -114,6 +117,7 @@ class PieceView:
     voices: Tuple[VoiceEntry, ...]
     movement: Optional[MovementEntry] = None
     sections: Tuple[str, ...] = ()
+    combined: Tuple[VoiceEntry, ...] = ()
 
     @property
     def full_title(self) -> str:
@@ -175,6 +179,7 @@ class CatalogView:
                 ) for number, part in enumerate(place.named, start=1)
             ),
             movements.get(place.movement_id), section_names(orchestra),
+            tuple(replace(_voice(part, 0, "", missing=False), is_combined=True) for part in place.combined),
         )
 
     def suggested_voices(self, piece: PieceView) -> List[str]:

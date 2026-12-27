@@ -148,6 +148,7 @@ class Part:
     headcount_open_ended: str = ""
     is_score: str = ""
     md5: str = ""
+    is_combined: str = ""
 
 
 @dataclass(frozen=True)

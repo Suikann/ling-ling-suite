@@ -12,8 +12,11 @@ import random
 import sys
 import threading
 import unittest
+from dataclasses import replace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+import pymupdf
 
 from core.catalog_constants import (
     NUMBERED_SHEETS, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
@@ -24,13 +27,37 @@ from core.catalog_errors import CatalogErrorKind
 from core.catalog_rows import numbered_records
 from core.catalog_state import unpacked
 from core.catalog_steps import STEPS_KEPT, RowChange, Spot
+from core.cutting import SCORE_VOICE
 from core.models import Headcount
 from core.preset_sheets import PRESET_SHEETS
 from services.catalog_core import CatalogCore
 from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase
 from tests.failing_writes import FailingWrites
+from tests.synthetic_pdfs import numbered_pdf
 
-# 「春江花月夜」樂器表的先後：0 曲笛、1 琵琶、2 二胡 I、3 二胡 II、4 大提琴、5 低音提琴；「空的」只有總譜。folder 建一個放著譜的資料夾
+
+def cut(core: CatalogCore, row, *voices: str) -> None:
+    """從一列切：第 1 頁給第一個聲部，第 2 頁起給第二個……；前一件事已經把那一列切掉、刪掉時換一列還有譜的"""
+    piece = next(core.view.piece(entry.id) for entry in core.view.pieces if entry.title == "春江花月夜")
+    part_id = next(each.part_id for each in (row, *piece.combined, *piece.voices) if core.cuts.source_path(each.part_id))
+    voices = [voice for voice in voices if voice in {SCORE_VOICE, *(each.part_id for each in piece.voices)}]
+    with pymupdf.open(core.cuts.source_path(part_id)) as doc:
+        draft = core.cuts.open(part_id, doc.page_count)
+    cutting = draft.cutting
+    for page, voice in enumerate(voices[:cutting.page_count]):
+        cutting = (cutting.toggled(page) if page and page not in cutting.starts else cutting).with_voice(page, voice)
+    core.take_cut(replace(draft, cutting=cutting))
+
+
+def cut_twice(core: CatalogCore, piece, empty, folder) -> None:
+    """切好之後改切法，算兩步裡的最後一步"""
+    with core.one_step():
+        cut(core, piece.combined[0], piece.voices[0].part_id, piece.voices[1].part_id, piece.voices[2].part_id)
+        cut(core, piece.voices[1], piece.voices[0].part_id, piece.voices[4].part_id, SCORE_VOICE)
+
+
+# 「春江花月夜」樂器表的先後：0 曲笛、1 琵琶、2 二胡 I、3 二胡 II、4 大提琴、5 低音提琴，另有一份 4 頁的合併譜；「空的」只有總譜。
+# folder 建一個放著譜的資料夾
 CHANGES = {
     "import_piece": lambda core, piece, empty, folder: core.import_piece(
         core.read_scores([folder("秦兵馬俑", "00-秦兵馬俑-總譜.pdf", "01-秦兵馬俑-梆笛.pdf", "02-秦兵馬俑-高胡.pdf")]).chosen()),
@@ -45,6 +72,10 @@ CHANGES = {
     "put_back": lambda core, piece, empty, folder: core.put_back(TakenItem("", piece.id, "", "", changes=(RowChange(
         SHEET_PARTS, piece.voices[2].part_id, {"instrument_name": "柳琴"}, {"instrument_name": piece.voices[2].name},
     ),))),
+    "take_cut": lambda core, piece, empty, folder: cut(
+        core, piece.combined[0], piece.voices[1].part_id, piece.voices[3].part_id),
+    "take_cut 從一個聲部": lambda core, piece, empty, folder: cut(core, piece.voices[4], piece.voices[0].part_id),
+    "take_cut 再切一次": cut_twice,
 }
 
 
@@ -52,11 +83,14 @@ class EveryChange:
     """每一種改動都從同樣的兩首開始"""
 
     def started_with_pieces(self, core: CatalogCore):
-        """匯入兩首：有樂器表的「春江花月夜」，與只有總譜的「空的」"""
-        piece = self.imported(core, self.folder(
+        """匯入兩首：有樂器表、也有一份合併譜的「春江花月夜」，與只有總譜的「空的」"""
+        chosen = core.read_scores([self.folder(
             "春江花月夜", "00-春江花月夜-總譜.pdf", "01-春江花月夜-曲笛.pdf", "02-春江花月夜-琵琶.pdf", "03-春江花月夜-二胡I.pdf",
             "04-春江花月夜-二胡II.pdf", "05-春江花月夜-大提琴.pdf", "06-春江花月夜-低音提琴.pdf",
-        ))
+        )]).chosen()
+        combined = numbered_pdf(os.path.join(self.outside, "合併譜.pdf"), "ALL", pages=4)
+        piece_id = core.import_piece(replace(chosen, combined=(combined,)))
+        piece = core.view.piece(piece_id)
         return piece, self.imported(core, self.folder("空的", "空的-總譜.pdf"))
 
     def stored(self, folder: str) -> dict:

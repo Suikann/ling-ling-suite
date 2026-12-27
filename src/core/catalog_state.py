@@ -20,6 +20,7 @@ from typing import Any, Collection, Dict, FrozenSet, Iterable, List, Mapping, Se
 
 from core.catalog_conflicts import Conflict, NewerConflict, packed_conflict, unpacked_conflict
 from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS, SHEET_PARTS
+from core.catalog_cuts import CUT_KEYS, Cut, packed_cut, unpacked_cut
 from core.catalog_decisions import PageSpot
 from core.catalog_headers import header_row
 from core.catalog_numbering import is_numbered
@@ -27,13 +28,14 @@ from core.catalog_rows import Rows, read_records
 from core.catalog_steps import NewerStep, Step, packed_step, unpacked_step
 from core.catalog_take_in_report import DiscardedCell
 from core.catalog_taken import Taken
+from core.cutting import CUTTING_KEYS
 
 # 存成檔案的格式。多一欄、一張工作表或一個鍵時不必改：舊版不認得就不打開（_check_known）；原本就有的東西改了意思才加一
 FORMAT = 1
 _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY = "format", "locale", "rows", "name", "base"
 _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY, _CONFLICTS_KEY = "uploads", "folders", "sent", "known_on_drive", "conflicts"
-_STEPS_KEY, _UNDONE_KEY = "steps", "undone"
 _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY = "taken", "seen", "tabs", "discarded"
+_STEPS_KEY, _UNDONE_KEY, _CUTS_KEY = "steps", "undone", "cuts"
 # known_on_drive 以前叫 put，只有還沒發行的版本寫過，不讀
 
 
@@ -63,6 +65,7 @@ class CatalogState:
         seen: 人說看過了、還沒選或還沒改的是哪幾處（core/catalog_elsewhere.py 的 key），上方不再提示
         tabs: 上次同步時每張工作表的 ID；換了就是整張刪掉重建過（core/catalog_lost.py）
         discarded: 人在試算表上打在已經刪掉的那一筆上、沒有地方收的；頁上也沒有了，留到人看過
+        cuts: 在這台電腦切過的，依先後；過期的（core/catalog_cuts.py 的 CUT_DAYS）打開時與下次切的時候拿掉
     """
     locale: str
     rows: Rows
@@ -79,6 +82,7 @@ class CatalogState:
     seen: FrozenSet[str] = frozenset()
     tabs: Mapping[str, str] = field(default_factory=dict)
     discarded: Tuple[DiscardedCell, ...] = ()
+    cuts: Tuple[Cut, ...] = ()
 
     @classmethod
     def empty(cls, locale: str) -> "CatalogState":
@@ -99,12 +103,13 @@ class CatalogState:
         return replace(self, rows=rows_of(tables))
 
     def scores(self) -> Set[str]:
-        """用到的譜檔（內容的 MD5），連同復原、重做與「改回去」拿得回來的；不在裡面的才能刪"""
+        """用到的譜檔（內容的 MD5），連同復原、重做與「改回去」拿得回來的，與再改切法要用的合併譜；不在裡面的才能刪"""
         sides = [
             side for step in (*self.steps, *self.undone, *self.taken) for change in step.changes if change.sheet == SHEET_PARTS
             for side in (change.before, change.after) if side
         ]
-        return {row.get("md5", "") for row in (*self.rows[SHEET_PARTS].values(), *sides)} - {""}
+        contents = {row.get("md5", "") for row in (*self.rows[SHEET_PARTS].values(), *sides)}
+        return contents.union(cut.source for cut in self.cuts) - {""}
 
 
 def rows_of(tables: Mapping[str, Sequence[Sequence[str]]]) -> Rows:
@@ -129,6 +134,7 @@ def packed(state: CatalogState) -> Dict[str, Any]:
         # 別台電腦改的只記到關掉為止，不然會一直長
         _TAKEN_KEY: packed_step(state.taken.on_sheet), _SEEN_KEY: sorted(state.seen), _TABS_KEY: state.tabs,
         _DISCARDED_KEY: [[asdict(each.spot), each.typed, each.old] for each in state.discarded],
+        _CUTS_KEY: [packed_cut(cut) for cut in state.cuts],
         _ROWS_KEY: _packed_rows(state.rows),
     }
 
@@ -154,7 +160,7 @@ def unpacked(data: Any) -> CatalogState:
         raise NewerCatalog(f"format {data[_FORMAT_KEY]}")
     _check_known(data, (
         _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY, _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY,
-        _CONFLICTS_KEY, _STEPS_KEY, _UNDONE_KEY, _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY,
+        _CONFLICTS_KEY, _STEPS_KEY, _UNDONE_KEY, _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY, _CUTS_KEY,
     ))
     locale, stored = data.get(_LOCALE_KEY), data.get(_ROWS_KEY)
     name, base = data.get(_NAME_KEY, ""), data.get(_BASE_KEY, "")
@@ -176,6 +182,7 @@ def unpacked(data: Any) -> CatalogState:
         _unpacked_conflicts(data.get(_CONFLICTS_KEY, [])), _steps(data, _STEPS_KEY), _steps(data, _UNDONE_KEY),
         Taken(*_steps({_TAKEN_KEY: [data[_TAKEN_KEY]] if _TAKEN_KEY in data else []}, _TAKEN_KEY)), _seen(data), _texts(data, _TABS_KEY),
         _discarded(data),
+        _unpacked_cuts(data.get(_CUTS_KEY, [])),
     )
 
 
@@ -210,6 +217,16 @@ def _steps(data: Mapping[str, Any], key: str) -> Tuple[Step, ...]:
         return tuple(unpacked_step(each) for each in found)
     except NewerStep as error:
         raise NewerCatalog(str(error)) from error
+
+
+def _unpacked_cuts(stored: Any) -> Tuple[Cut, ...]:
+    """切過的每一次"""
+    if not isinstance(stored, list) or not all(isinstance(each, dict) for each in stored):
+        raise ValueError("unreadable cuts")
+    for each in stored:
+        _check_known(each, CUT_KEYS)
+        _check_known(each["cutting"] if isinstance(each.get("cutting"), dict) else (), CUTTING_KEYS)
+    return tuple(unpacked_cut(each) for each in stored)
 
 
 def _unpacked_conflicts(stored: Any) -> Tuple[Conflict, ...]:

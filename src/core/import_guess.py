@@ -30,9 +30,9 @@ _SCORE = re.compile("|".join(
     for word in sorted((*SCORE_KEYWORDS, "全譜", "fs"), key=len, reverse=True)
 ), re.IGNORECASE)
 # 只說「這是分譜」、不是名稱的字
-_PARTS = re.compile(r"分譜|(?<![a-z])parts?(?![a-z])", re.IGNORECASE)
+_PARTS = re.compile(r"分譜|合併譜|(?<![a-z])parts?(?![a-z])", re.IGNORECASE)
 # 混在曲名裡、說明是什麼譜的字；full、conductor 單獨出現時可能就是曲名
-_KINDS = re.compile(r"總譜|全譜|指揮譜|分譜|(?<![a-z])(?:full[\s_-]*)?(?:scores?|parts?)(?![a-z])", re.IGNORECASE)
+_KINDS = re.compile(r"總譜|全譜|指揮譜|分譜|合併譜|(?<![a-z])(?:full[\s_-]*)?(?:scores?|parts?)(?![a-z])", re.IGNORECASE)
 _SEPARATORS = " \t\u3000-－–—_.、，,:：;；·~～"
 _OPENING = "（([【〔「"
 # 整個被一對括號或引號包著
@@ -58,11 +58,13 @@ class FileGuess:
         voice: 聲部名稱；看不出來的與總譜是檔名剩下的字，不會是空的
         certain: voice 是檔名寫的聲部名稱，不是剩下的字
         number: 檔名開頭的編號（第幾，之幾）；沒有編號時為 None
+        is_set: 檔名說它是分譜，看不出是哪一種樂器：一份裡可能連著好幾份
     """
     is_score: bool
     voice: str
     certain: bool
     number: Optional[Number]
+    is_set: bool = False
 
 
 @dataclass(frozen=True)
@@ -99,7 +101,8 @@ def guess(names: Sequence[str], folder: str) -> Guess:
     for index, number in enumerate(numbers):
         voice, inner = named.get(index, ("", None))
         left_over = _left_over(whole[index], stems[index], cuts[index])
-        files.append(FileGuess(index == score, voice or left_over, bool(voice), number or inner))
+        is_set = index != score and bool(_PARTS.search(whole[index])) and not names_an_instrument(voice or left_over)
+        files.append(FileGuess(index == score, voice or left_over, bool(voice), number or inner, is_set))
     return Guess(title or _folder_title(folder), tuple(files))
 
 
