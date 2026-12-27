@@ -9,8 +9,10 @@
     - 資料夾記在 CatalogState.named；登記的檔名本來就不是照規則取的（舊的泠靈放的）也記在這裡，以現在該叫什麼當成對好了，之後有變才改
 
 只在這台電腦的改動已經寫進試算表之後才改，兩台電腦照的是同一份，不會你改過來我改回去；接連改好幾次也只改一次。兩邊改到同一格、會影響
-名稱的，選好之前兩台各照各的，那一首先不改。人在 Drive 上自己改過
-的名稱不動：Drive 上現在叫的不是泠靈取過的（ours）就留著。要改之前先把新的名稱記進 renaming，回應沒收到、關掉之後才認得出是自己改的。
+名稱的，選好之前兩台算出來的不同，那一首先不改。
+
+人在 Drive 上自己改過的名稱不動：Drive 上現在叫的不是泠靈取過的（ours）就留著。要改之前先把新的名稱記進 renaming，回應沒收到、關掉之後才
+認得出是自己改的。
 
 整首改成一個樂章（或改回來）時，譜要搬進那個樂章的子資料夾：換了樂章的分譜由 with_moved 記進 renaming，看過、搬好才拿掉。其他時候
 只改名、不搬，人放到別處的不動。
@@ -21,7 +23,7 @@
     for task in rename_tasks(state, base, names):
         task.names                     # 哪幾個要叫什麼：((piece_key("p1"), "春天（顧冠仁）"), …)
     state = with_names_tried(state, {file_key("t1"): "01-春天-梆笛.pdf"})
-    state = with_looked(state, wanted, {file_key("t1"): "01-春天-梆笛.pdf"})
+    state = with_looked(state, wanted, {file_key("t1"): "01-春天-梆笛.pdf"}, {"Drive 檔的 ID": file_key("t1")})
 """
 from dataclasses import dataclass, replace
 from typing import Dict, List, Mapping, Optional, Set, Tuple
