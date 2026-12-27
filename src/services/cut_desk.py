@@ -116,13 +116,16 @@ class CutDesk:
         return cut_voices(CatalogBatch(state.tables(), set(), state.locale, self._new_id), state.rows, draft)
 
     def replaced(self, draft: CutDraft, voices: Sequence[str]) -> Set[str]:
-        """收下時會換掉別處來的譜的聲部
+        """收下時會換掉別處來的譜的聲部；要切的剛在別處沒了時是空的，畫面馬上會知道
 
         Args:
             draft: 切法
             voices: 樂器表的聲部，依順序，連同新增的
         """
-        return replaced_voices(self._state().rows, draft, voices, self._origin(draft.part_id).applied)
+        try:
+            return replaced_voices(self._state().rows, draft, voices, self._origin(draft.part_id).applied)
+        except NotThere:
+            return set()
 
     def with_new_voice(self, draft: CutDraft, name: str, beside: str) -> CutDraft:
         """多一個聲部，收下時才放進樂器表

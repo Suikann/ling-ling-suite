@@ -170,6 +170,7 @@ class CutPage(QWidget):
         self._core, self._drawer = core, drawer
         self._part_id, self._path = "", ""
         self._name: Words = ""
+        self.title = ""                                 # 切的是哪一首
         self._draft: Optional[CutDraft] = None
         self._first: Optional[CutDraft] = None          # 打開時的樣子：沒有改就不必記
         self._was_started = self._is_kept = False       # 打開時就是改到一半的；這次記下過
@@ -215,6 +216,7 @@ class CutPage(QWidget):
         self._draft = self._first = None
         self._was_started, self._is_kept = self._core.cuts.is_started(part_id), False
         self._past, self._later, self._name = [], [], name
+        self.title = title
         self._title.set_words(title)
         self._source.set_words(name)
         self._whole.setChecked(False)
@@ -375,8 +377,12 @@ class CutPage(QWidget):
         here = next(each for each in self._segments() if each.start == self._current)
         above = [each.voice for each in self._segments() if each.start < here.start and each.voice in self._ids()]
         beside_it = above[-1] if above else self._ids()[-1] if self._voices else ""
-        draft = self._core.cuts.with_new_voice(self._draft, name, beside_it)
-        self._voices = self._core.cuts.voices(draft)
+        try:
+            draft = self._core.cuts.with_new_voice(self._draft, name, beside_it)
+            self._voices = self._core.cuts.voices(draft)
+        except NotThere:  # 剛在別處沒了，還沒收到通知
+            self.vanished.emit()
+            return
         self._change(self._draft.cutting.with_voice(self._current, draft.added[-1].part_id), added=draft.added)
 
     # --- 復原 ---
@@ -398,10 +404,13 @@ class CutPage(QWidget):
         """從一邊拿出一步，現在的放進另一邊"""
         if not steps or self._is_busy:
             return False
+        draft, current = steps.pop()
+        draft = self._core.cuts.current(draft)  # 那之後別處可能改了樂器表
+        if draft is None:
+            self.vanished.emit()
+            return True
         others.append((self._draft, self._current))
-        draft, self._current = steps.pop()
-        self._draft = self._core.cuts.current(draft) or draft  # 那之後別處可能改了樂器表
-        self._voices = self._core.cuts.voices(self._draft)
+        self._draft, self._current, self._voices = draft, current, self._core.cuts.voices(draft)
         self._write()
         self._keeping.start()
         self.changed.emit()
@@ -415,9 +424,16 @@ class CutPage(QWidget):
         draft, self._draft = self._draft, None
         if draft is not None:
             self._core.cuts.drop(draft)
-            if self._core.cuts.open(draft.part_id, draft.cutting.page_count).cutting == draft.cutting and not draft.added:
+            if not draft.added and self._is_untouched(draft):
                 draft = None
         self.cancelled.emit(draft)
+
+    def _is_untouched(self, draft: CutDraft) -> bool:
+        """再打開一次就是這個樣子，沒有東西好拿回來"""
+        try:
+            return self._core.cuts.open(draft.part_id, draft.cutting.page_count).cutting == draft.cutting
+        except NotThere:
+            return True
 
     def _take(self):
         """「切好」：還有沒選聲部的，捲過去說一聲，不收下"""

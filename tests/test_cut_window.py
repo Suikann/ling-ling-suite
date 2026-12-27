@@ -573,6 +573,40 @@ class TestLeaving(CutWindowCase):
             self.pick_from_menu("二胡")
         self.assertFalse(window._catalog.is_cutting)
 
+    def test_whatever_is_pressed_just_after_the_pdf_is_gone_does_not_break(self):
+        """在別處沒了，通知還沒到的那一下"""
+        def press(way: str, window: AppWindow):
+            """按一樣"""
+            sheet = window.findChild(CutSheet)
+            if way == "切開":
+                QTest.mouseClick(sheet.viewport(), Qt.LeftButton, pos=sheet.page_box(1).center().toPoint())
+            elif way == "新增聲部":
+                self.adder(window).setText("嗩吶")
+                QTest.keyClick(self.adder(window), Qt.Key_Return)
+            elif way == "走過去":
+                QTest.keyClick(sheet, Qt.Key_End)
+            else:
+                QTest.mouseClick(self.button(window, way), Qt.LeftButton)
+        for way in ("切開", "新增聲部", "走過去", "復原", "取消", "切好 2 份"):
+            with self.subTest(way=way):
+                self.setUp()
+                window = self.window_with_combined()
+                self.press_page(self.cutting(window), 3)
+                caught = []
+                elsewhere = threading.Thread(target=self.take_everything_back)
+                elsewhere.start()
+                elsewhere.join()  # 在背後做的，通知排著，畫面還不知道
+                with mock.patch.object(sys, "excepthook", lambda *error: caught.append(error)):
+                    press(way, window)
+                    self.wait_for(lambda: not window._catalog.is_cutting, "離開切譜")
+                self.assertEqual(caught, [])
+
+    def take_everything_back(self):
+        """一路復原到這一首不在"""
+        core = self.catalogs.core
+        while core.view.piece(self.piece) is not None:
+            core.undo()
+
     def test_looking_without_changing_is_not_half_done(self):
         window = self.window_with_combined()
         self.cutting(window)

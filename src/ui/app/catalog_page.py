@@ -377,8 +377,7 @@ class CatalogPage(QWidget):
 
     def _take_cut(self, draft: CutDraft):
         """按了「切好」：在背後切出檔案、改譜庫，做完選到第一份；人已經去看別的時不拉回來，沒切好照樣說"""
-        self._cutting_title = self._core.view.piece(draft.piece_id, draft.movement_id).full_title
-        title = self._cutting_title
+        title = self._cutting_title = self._cut.title
         task = self._cutting = BackgroundTask(lambda _should_cancel, _report: self._core.take_cut(draft), self)
         self._cut.set_busy(True)
 
