@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-兩台電腦亂做一通：改、匯入、換譜、刪、改回去、關掉、當掉，請求隨時失敗或沒收到回應。做過的一件都不能不見，刪掉的不能回來
+兩台電腦亂做一通：改、匯入、換譜、刪、改回去、關掉、當掉，請求隨時失敗或沒收到回應
+
+    - 各做各的：兩台不改同一處。做過的一件都不能不見，刪掉的不能回來，最後兩台跟 Google 一模一樣
+    - 改到同一處：沒有看過別台的就改掉的，兩邊的都要說得出來；跟 Google 不同的就是要人選的那幾處，沒有上面的列不能留在譜庫
 
 每一輪的先後由編號決定，失敗的那一輪以同一個編號重來。平常只跑 ROUNDS 輪；改了送出、上傳或合併的規則之後在本機多跑一些：
 
@@ -10,22 +13,22 @@
 """
 import os
 import random
-import shutil
 import sys
 import traceback
 import unittest
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.catalog_constants import NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_conflicts import undecided
+from core.catalog_constants import NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES, STAMPS
 from core.catalog_errors import CatalogErrorKind
-from core.catalog_merge import STAMPS
-from core.catalog_rows import numbered_records
-from core.catalog_state import Rows
+from core.catalog_rows import Rows, numbered_records
 from core.catalog_status import StatusKind
+from core.catalog_trees import above
 from tests.catalog_core_case import GoogleCoreTestCase, score_folder
 from tests.failing_writes import Crash, CrashingWrites
 from tests.synthetic_pdfs import numbered_pdf
@@ -54,14 +57,16 @@ class Computer:
         "look": 1,
     }
 
-    def __init__(self, case: "Round", name: str, columns: Sequence[str], is_mine: Callable[[int], bool]):
+    def __init__(self, case: "Round", name: str, columns: Sequence[str], is_mine: Callable[[int], bool], shares: bool = False):
         """
         Args:
             case: 這一輪
             name: 哪一台
             columns: 只在這一台改曲目的哪幾欄，才不會兩台改到同一格
             is_mine: 原本就在譜庫裡的分譜，第幾份只在這一台換譜與刪除
+            shares: 兩台會改到同一處：每一首都刪得掉
         """
+        self._shares = shares
         self._case, self.name, self._columns, self._chance = case, name, columns, case.chance
         self.core = case.started(name)
         self._pieces = [entry.id for entry in self.core.view.pieces]
@@ -78,15 +83,16 @@ class Computer:
     @property
     def scores(self) -> List[str]:
         """只在這一台動的分譜裡，現在有譜的"""
-        parts = self.rows[SHEET_PARTS]
-        return sorted(part_id for part_id in self._parts if parts.get(part_id, {}).get("md5"))
+        return [part_id for part_id, row in self.rows[SHEET_PARTS].items() if part_id in self._parts and row["md5"]]
 
     # --- 人做的 ---
 
     def edit(self, step: int) -> None:
         """改一首的一格"""
-        piece, key = self._chance.choice(self._pieces), self._chance.choice(self._columns)
-        self._do(lambda: self._case.edit(self.core, SHEET_PIECES, piece, **{key: f"{self.name}{step}"}))
+        pieces, key = [piece for piece in self.rows[SHEET_PIECES] if piece in self._pieces], self._chance.choice(self._columns)
+        if pieces:
+            piece = self._chance.choice(pieces)
+            self._do(lambda: self._case.edit(self.core, SHEET_PIECES, piece, **{key: f"{self.name}{step}"}))
 
     def add_piece(self, step: int) -> None:
         """匯入一首"""
@@ -109,15 +115,11 @@ class Computer:
     def remove_piece(self, _step: int) -> None:
         """刪自己匯入的一整首"""
         rows = self.rows
-        pieces = sorted(piece_id for piece_id in rows[SHEET_PIECES] if piece_id not in self._pieces and any(
-            rows[SHEET_EDITIONS][rows[SHEET_PARTS][part_id]["edition_id"]]["piece_id"] == piece_id
-            for part_id in self._parts if part_id in rows[SHEET_PARTS]
-        ))
+        mine = {rows[SHEET_EDITIONS][rows[SHEET_PARTS][part_id]["edition_id"]]["piece_id"] for part_id in self.scores}
+        pieces = [piece_id for piece_id in rows[SHEET_PIECES] if self._shares or piece_id in mine and piece_id not in self._pieces]
         if pieces:
-            piece = self._chance.choice(pieces)
-            editions = [row_id for row_id, row in rows[SHEET_EDITIONS].items() if row["piece_id"] == piece]
-            parts = [row_id for row_id, row in rows[SHEET_PARTS].items() if row["edition_id"] in editions]
-            self._remove(*((SHEET_PARTS, part) for part in parts), *((SHEET_EDITIONS, each) for each in editions), (SHEET_PIECES, piece))
+            whole = self._case.whole_piece(self.core, self._chance.choice(pieces))
+            self._remove(*((sheet, row["id"]) for sheet, row in reversed(whole)))
 
     def undo(self, _step: int) -> None:
         """改回上一次做的之前：刪掉的以原本的編號放回去，那之後又改過的格子不動；泠靈填的不改回去"""
@@ -138,17 +140,13 @@ class Computer:
         """改到一半、抄到一半或送到一半當掉；兩台都重開，排著的背景工作都不做了"""
         self.core.stop()
         self.core = self._case.computer(self.name, CrashingWrites(self._chance.randint(1, 12)))
-        cell = SHEET_PIECES, self._chance.choice(self._pieces), self._chance.choice(self._columns)
-        value = f"{self.name}{step}"
         try:
             self.core.start()
             self._case.jobs.advance(5)
-            self._do(lambda: self._case.edit(self.core, *cell[:2], **{cell[2]: value}))
+            self.edit(step)
             self._case.jobs.advance(5)
         except Crash:
             pass
-        if self.rows[SHEET_PIECES][cell[1]][cell[2]] == value:
-            self.expected[cell] = value  # 寫下了才當掉
         self._case.power_off()
 
     # --- 記著與核對 ---
@@ -160,7 +158,9 @@ class Computer:
         self.core.start()
 
     def check(self, when: str) -> None:
-        """人在這一台做過的都還在，刪掉的沒有回來"""
+        """人在這一台做過的都還在，刪掉的沒有回來；兩台會改到同一處的，別台可能看過了才又改掉，不這樣看"""
+        if self._shares:
+            return
         rows = self.rows
         for (sheet, row_id, key), value in self.expected.items():
             now = rows[sheet].get(row_id)
@@ -170,15 +170,19 @@ class Computer:
             self._case.assertNotIn(row_id, rows[sheet], f"{when}：{self.name}刪掉的又回來了 {sheet}")
 
     def _do(self, action: Callable[[], object], keep: bool = True) -> List[Changed]:
-        """做一件事，記下改了什麼；keep 是之後改得回去"""
-        before = self.rows
-        action()
+        """做一件事，記下改了什麼，做到一半當掉的也記；keep 是之後改得回去"""
+        before, crash = self.rows, None
+        try:
+            action()
+        except Crash as error:
+            crash = error
         after = self.rows
         changes = [
             Changed(sheet, row_id, before[sheet].get(row_id), after[sheet].get(row_id))
             for sheet in NUMBERED_SHEETS for row_id in dict.fromkeys((*before[sheet], *after[sheet]))
             if before[sheet].get(row_id) != after[sheet].get(row_id)
         ]
+        self._case.live.note(changes, is_new=keep)
         for change in changes:
             row = change.sheet, change.row_id
             if change.after is None:
@@ -192,6 +196,8 @@ class Computer:
             })
         if keep and changes:
             self._done.append(changes)
+        if crash is not None:
+            raise crash
         return changes
 
     def _remove(self, *targets: Tuple[str, str]) -> None:
@@ -199,15 +205,16 @@ class Computer:
         self._do(lambda: self._case.remove(self.core, *targets))
 
     def _put_back(self, edits, changes: Sequence[Changed]) -> None:
-        """把 changes 改回去"""
+        """把 changes 改回去；別台把上面的整首刪掉了的，沒有地方放，不放回去"""
         rows = self.rows
+        there = {(sheet, row_id) for sheet, found in rows.items() for row_id in found} | {each[:2] for each in changes}
         for sheet, row_id, before, after in changes:
             number, now = _numbers(edits, sheet).get(row_id), rows[sheet].get(row_id)
             if before is None:
                 if number is not None:
                     edits.delete(sheet, number)
             elif after is None:
-                if number is None:
+                if number is None and all(each in there for each in above(sheet, before)):
                     edits.add(sheet, before)
             elif now is not None:
                 for key in before:
@@ -220,6 +227,31 @@ def _numbers(edits, sheet: str) -> Dict[str, int]:
     return {record["id"]: number for number, record in numbered_records(edits.tables[sheet], sheet)}
 
 
+class Live:
+    """每一格現在該說得出來的值：沒有人看過它才改掉、也沒有連同它刪掉的"""
+
+    def __init__(self):
+        """還沒有人改"""
+        self.values: Dict[Tuple[str, str, str], Set[str]] = {}
+
+    def note(self, changes: Sequence[Changed], is_new: bool) -> None:
+        """一台電腦改了這些
+
+        Args:
+            changes: 改之前是那一台看到的
+            is_new: 人打的新的值；改回去的是別人可能早就看過、改掉了的
+        """
+        for sheet, row_id, before, after in changes:
+            for key in (before or after or {}).keys() - FILLED:
+                old, new = (row[key] if row is not None else None for row in (before, after))
+                if old == new:
+                    continue
+                cell = self.values.setdefault((sheet, row_id, key), set())
+                cell.discard(old)
+                if is_new and before is not None and new:
+                    cell.add(new)
+
+
 class Round(GoogleCoreTestCase):
     """一輪：兩台電腦同一個譜庫"""
 
@@ -230,11 +262,47 @@ class Round(GoogleCoreTestCase):
             seed: 第幾輪：每一步做什麼由它決定
             steps: 做幾步
         """
-        self.chance = random.Random(seed)
+        self.chance, self.live = random.Random(seed), Live()
         self.computers = [
             Computer(self, "甲", ("notes", "genre"), lambda number: number % 2 == 0),
             Computer(self, "乙", ("opus", "instrumentation"), lambda number: number % 2 == 1),
         ]
+        self.do(steps)
+        for each in self.computers:
+            each.check("等了兩分鐘")
+            self.check_what_it_says(each)
+        self.sync()
+        for each in self.computers:
+            each.check("都送完了")
+            self.check_the_same(each)
+        self.check_drive()
+
+    def go_over_each_other(self, seed: int, steps: int = STEPS) -> None:
+        """同上，兩台改同樣的幾格、換同一份譜、刪掉別台正在改的；沒有人選，最後看兩邊的是不是都還在
+
+        Args:
+            seed: 第幾輪
+            steps: 做幾步
+        """
+        self.chance, self.live = random.Random(seed), Live()
+        self.computers = [Computer(self, name, ("notes", "genre"), lambda _number: True, shares=True) for name in ("甲", "乙")]
+        self.do(steps)
+        self.sync()
+        google = {sheet: {row["id"]: row for row in self.rows_of(sheet)} for sheet in NUMBERED_SHEETS}
+        for row in google[SHEET_PARTS].values():  # 譜的內容以 Drive 上的為準，不看試算表怎麼寫
+            if row["drive_file_id"]:
+                row["md5"] = self.google.drive.file(row["drive_file_id"]).md5
+        self.check_nothing_is_loose(google, "Google")
+        for each in self.computers:
+            self.check_nothing_is_loose(each.rows, each.name)
+            self.check_what_is_asked(each, google)
+        everywhere = [google, *(each.rows for each in self.computers)]
+        for (sheet, row_id, key), values in self.live.values.items():
+            found = {rows[sheet][row_id][key] for rows in everywhere if row_id in rows[sheet]}
+            self.assertLessEqual(values, found, f"無聲不見了 {sheet} {row_id} {key}")
+
+    def do(self, steps: int) -> None:
+        """亂做 steps 步，每一步之後都核對，最後等兩分鐘"""
         around = {"step": 3, "wait": 3, "lose_request": 2, "type": 1}
         names, often = zip(*{**Computer.ACTIONS, **around}.items())
         for step in range(steps):
@@ -244,17 +312,13 @@ class Round(GoogleCoreTestCase):
                 each.check(f"第 {step} 步 {computer.name} {name}")
         self.google.stop_failing()
         self.jobs.advance(120)
-        for each in self.computers:
-            each.check("等了兩分鐘")
-            self.check_what_it_says(each)
-        for _again in range(2):  # 第二次看得到另一台後來送的
+
+    def sync(self) -> None:
+        """兩台都再讀一次、送完；第二次看得到另一台後來送的"""
+        for _again in range(2):
             for each in self.computers:
                 each.core.start()
             self.jobs.advance(120)
-        for each in self.computers:
-            each.check("都送完了")
-            self.check_the_same(each)
-        self.check_drive()
 
     # --- 背後與別處發生的 ---
 
@@ -306,7 +370,7 @@ class Round(GoogleCoreTestCase):
     def check_the_same(self, computer: Computer) -> None:
         """這台電腦的跟 Google 上的一模一樣，狀態也這麼說"""
         status = computer.core.status
-        self.assertEqual((status.kind, status.unsent, status.conflicts, status.lacking), (StatusKind.COMPLETE, 0, 0, ()), computer.name)
+        self.assertEqual((status.kind, status.unsent, status.conflicts), (StatusKind.COMPLETE, 0, 0), f"{computer.name} {status}")
         rows = computer.rows
         for sheet in NUMBERED_SHEETS:
             there, here = {row["id"]: row for row in self.rows_of(sheet)}, {row_id: dict(row) for row_id, row in rows[sheet].items()}
@@ -318,6 +382,31 @@ class Round(GoogleCoreTestCase):
             self.assertIn(row["edition_id"], rows[SHEET_EDITIONS], f"沒有版本的分譜 {part_id}")
             if row["md5"]:
                 self.assertEqual(self.google.drive.file(row["drive_file_id"]).md5, row["md5"], f"{computer.name}的 {part_id} 在 Drive 上")
+
+    def check_nothing_is_loose(self, rows: Rows, where: str) -> None:
+        """每個版本都有曲目，每份分譜都有版本"""
+        for row_id, row in rows[SHEET_EDITIONS].items():
+            self.assertIn(row["piece_id"], rows[SHEET_PIECES], f"{where}：版本 {row_id} 沒有曲目")
+        for row_id, row in rows[SHEET_PARTS].items():
+            self.assertIn(row["edition_id"], rows[SHEET_EDITIONS], f"{where}：分譜 {row_id} 沒有版本")
+
+    def check_what_is_asked(self, computer: Computer, google: Rows) -> None:
+        """跟 Google 上不同的，都是要人選的；狀態也這麼說"""
+        state, status = self.kept(computer.core), computer.core.status
+        self.assertEqual(
+            (status.kind, status.unsent, status.conflicts),
+            (StatusKind.UNDECIDED if state.conflicts else StatusKind.COMPLETE, 0, len(state.conflicts)), f"{computer.name} {status}",
+        )
+        asked = undecided(state.conflicts)
+        for sheet, rows in state.rows.items():
+            for row_id in {*rows, *google[sheet]}:
+                here, there = rows.get(row_id), google[sheet].get(row_id)
+                if (sheet, row_id, "") in asked:
+                    self.assertTrue(here is None or there is None, f"{computer.name} {sheet} {row_id} 沒有不同卻要人選")
+                    continue
+                self.assertTrue(here and there, f"{computer.name} {sheet} {row_id} 只有一邊有，也沒有問")
+                strange = {key for key in here if here[key] != there[key] and (sheet, row_id, key) not in asked} - {*STAMPS}
+                self.assertEqual(strange, set(), f"{computer.name} {sheet} {row_id} 跟 Google 不同，也沒有問")
 
     def check_drive(self) -> None:
         """Drive 上沒有重複的"""
@@ -333,16 +422,21 @@ class TestAtRandom(unittest.TestCase):
             with self.subTest(seed=seed):
                 self.assertEqual(played(seed), "")
 
+    def test_what_both_changed_is_asked_about(self):
+        for seed in range(ROUNDS):
+            with self.subTest(seed=seed):
+                self.assertEqual(played(seed, "go_over_each_other"), "")
 
-def played(seed: int) -> str:
+
+def played(seed: int, how: str = "go") -> str:
     """做一輪，回傳哪裡不對；都對時是空字串"""
-    case = Round("go")
+    case = Round(how)
     try:
         case.setUp()
-        case.go(seed)
+        getattr(case, how)(seed)
     except Exception as error:
         place = traceback.extract_tb(error.__traceback__)[-1] if not isinstance(error, AssertionError) else ""
-        return f"第 {seed} 輪 {type(error).__name__} {error} {place}"
+        return f"{how} 第 {seed} 輪 {type(error).__name__} {error} {place}"
     finally:
         case.doCleanups()
     return ""
@@ -351,7 +445,6 @@ def played(seed: int) -> str:
 if __name__ == "__main__":
     first, last = (int(each) for each in sys.argv[1:3])
     with ProcessPoolExecutor() as pool:
-        wrong = [each for each in pool.map(played, range(first, last), chunksize=8) if each]
-    for each in wrong:
-        print(each)
-    print(f"壞掉 {len(wrong)} / {last - first}")
+        for how in ("go", "go_over_each_other"):
+            wrong = [each for each in pool.map(partial(played, how=how), range(first, last), chunksize=8) if each]
+            print(*wrong, f"{how} 壞掉 {len(wrong)} / {last - first}", sep="\n")

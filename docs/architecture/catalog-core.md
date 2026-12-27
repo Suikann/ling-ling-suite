@@ -25,7 +25,7 @@
 
 `core/catalog_state.py` 的 `CatalogState`：工作表 → 編號 → 欄位鍵 → 文字，就是譜庫目錄裡程式用的工作表（`NUMBERED_SHEETS`），保留列的先後，值全是文字。以 `tables()` 換成工作表的列之後，吃列的規則（`CatalogContent`、`EditionVoices`、`add_editions`、`composer_named` 等）直接能用，不另寫一套；跟 Google 上那份比對時也是同一個形狀。社團設定還不在裡面：它是「鍵、值」兩欄，沒有 `id`，要放進來得另外決定以什麼當編號。
 
-- `name` 是 Google 上的譜庫叫什麼，沒網路時設定頁也寫得出來；`base` 是上次同步時的樣子存在哪個檔；`uploads`、`folders`、`put_on_drive`、`sent` 見下面的送到 Google
+- `name` 是 Google 上的譜庫叫什麼，沒網路時設定頁也寫得出來；`base` 是上次同步時的樣子存在哪個檔；`uploads`、`folders`、`known_on_drive`、`sent` 見下面的送到 Google，`conflicts` 見兩邊改的合在一起
 - 編號在這台電腦抽，16 碼十六進位：離線時沒有別台的編號可以對照。直接寫試算表的舊流程抽 8 碼，兩種都認（`core/catalog_numbering.py` 的 `looks_generated`）
 - 一份譜是分譜那一列的 `md5`（內容的 MD5，跟 Drive 的 `md5Checksum` 同一種寫法）。換一份譜就是換一個值，譜檔不必搬。有 `md5` 而沒有 `drive_file_id` 的是還沒上傳，不是缺譜；一列有沒有譜只看 `core/catalog_voices.py` 的 `has_file`
 - `drive_file_id`、`file_name`、`drive_folder_id` 由上傳填（`CatalogCore._fill`，不通知、不算人改的），人的操作不寫。`changed_at`、`changed_by` 由 `_change` 填：這一列什麼時候（帶時區）、在哪一台改的。登記 Drive 檔的三欄（檔案 ID、檔名、`md5`）一律以 `core/catalog_register.py` 的 `file_cells` 一起寫
@@ -100,9 +100,13 @@
 **譜檔**：`services/catalog_uploads.py` 的 `ScoreUploads`，同時三份，跟抄譜同一條。放哪裡、叫什麼在 `core/catalog_files.py`（ADR 0006）：一首一個資料夾（`CatalogService.place_edition`，跟新建版本同一個規則），有樂章的一個樂章一個子資料夾，檔名是「序號-曲名-聲部」，缺譜的序號照佔。
 
 - 要傳哪幾份記在 `uploads`：分譜 → 要放在哪個 Drive 檔。人放了新的內容時由 `_change` 記下，內容到了 Drive、登記好才拿掉。別台電腦還沒傳上來的看起來也是「有內容、沒有 Drive 檔」，沒有這份紀錄會各傳一份
-- 先跟 Drive 要好 ID、記進 `uploads` 與 `folders`，才建資料夾與傳檔；以同一個 ID 再傳一次時 Drive 回已經存在，不會多出一份。資料夾被人在 Drive 上刪掉時重建一個
-- 登記過的檔換內容是同一個檔的新版本，連結不變。先傳到 Drive、再寫進試算表，所以試算表上的內容指紋在 Drive 上一定找得到；還沒傳好之前那一格先不寫（`_held`）。換之前先把內容記進 `put_on_drive`，試算表也寫好了才拿掉：回應沒收到又換了一次、聲部刪掉了，都認得出 Drive 上的是自己放的；裡面有別的內容時一定要傳，馬上又改回原本的也一樣。Drive 上已經不是原本的內容時不蓋掉（`Why.CHANGED`），重新讀過之後算兩邊改到同一格
-- 這台電腦上的檔壞了（跟 MD5 對不上、讀不到）列成 `Why.BROKEN`，再傳也沒有用；Google 沒有照平常回應的試三次。傳不上去的在 `status.lacking`，`is_upload` 是 True
+- 先跟 Drive 要好 ID、記進 `uploads` 與 `folders`，才建資料夾與傳檔；以同一個 ID 再傳一次時 Drive 回已經存在，不會多出一份。刪掉的分譜在 `uploads` 裡留著，放回來時接得上
+- 放進去之前先看版本的資料夾在不在：在垃圾桶裡的拿回來（`CatalogService.revive`，上層的資料夾被丟掉時拿回那一個），不然放進去的 30 天後跟著清掉；刪掉了、拿不回來的重建一個
+- 登記過的檔換內容是同一個檔的新版本，連結不變。先傳到 Drive、再寫進試算表，所以試算表上的內容指紋在 Drive 上一定找得到；還沒傳好之前那一格先不寫（`held_parts`）
+- 登記的檔裡可能是哪些內容記在 `known_on_drive`：換之前的與這台電腦放過的，試算表也寫好了才拿掉。回應沒收到又換了一次、聲部刪掉了，都認得出 Drive 上的不是別處換的；裡面有別的內容時一定要傳，馬上又改回原本的也一樣
+- 登記的檔要怎麼放由 `core/catalog_files.py` 的 `putting` 決定：在垃圾桶裡的先拿回來；已經刪掉、拿不回來的拿掉登記，另外傳一個；是別處換的內容時不蓋掉（`Why.CHANGED`），重新讀過之後算兩邊改到同一格
+- 登記的檔換成別台另外傳的那一個時，這台電腦換上去的內容不在那裡面，再傳一次
+- 這台電腦上的檔壞了（跟 MD5 對不上、讀不到）列成 `Why.BROKEN`，再傳也沒有用，換成同一份好的就會再傳；Google 沒有照平常回應的試三次。傳不上去的在 `status.not_sent`，跟抄不下來的（`status.lacking`）分開
 
 兩台真的同時換同一份時，都看過 Drive 上還是原本的才傳，先傳的會被後傳的換掉。先寫進試算表的那一台算數，另一台比試算表時列成兩邊改到同一格；被換掉的那份在 Drive 上是舊版本，也還在換它的那台電腦上。
 
@@ -129,7 +133,9 @@
 
 ### 兩邊改的合在一起
 
-`core/catalog_merge.py` 的 `merged`，一格一格比上次同步時的樣子（base）、這台電腦的與剛讀到的：這台電腦沒改過的照 Google 的；只有這台電腦改過的留著；兩邊改成不同的先留這台電腦的，base 那一格不往前，下次照樣比得出來，是哪幾格在 `conflicts`。**還沒送到 Google 的改動就是內容跟 base 的差，不另外記**（`core/catalog_unsent.py`）。Drive 上的 MD5 先填進讀到的內容再比，所以不算這台電腦的改動。
+讀進整份與送出之前都經 `core/catalog_reconcile.py` 的 `reconciled`：認出上次送的（`acknowledged`）、併掉兩台都加了的作曲家，再三方比對；收進了哪幾列、原本是什麼由 `taken_in` 說。看了 Google 上的才決定能不能合的判斷也放在這裡。
+
+`core/catalog_merge.py` 的 `merged` 一格一格比上次同步時的樣子（base）、這台電腦的與剛讀到的：這台電腦沒改過的照 Google 的；只有這台電腦改過的留著；兩邊改成不同的先留這台電腦的，base 那一格不往前，下次照樣比得出來。**還沒送到 Google 的改動就是內容跟 base 的差，不另外記**（`core/catalog_unsent.py`）。Drive 上的 MD5 先填進讀到的內容再比，所以不算這台電腦的改動。
 
 一格通常是一欄，切法不同的：
 
@@ -137,7 +143,11 @@
 - 登記的檔的三欄一起算，比的是內容（`md5`）。檔案 ID、檔名與版本的 `drive_folder_id` 是泠靈填的，兩邊都填了照 Google 的，不必問人
 - 一處樂器表的順序整份算一格，樂章、一場的曲目單與樂器對照也是：兩邊各加一列時兩列都在，兩邊都重排、排得又不一樣才算改到同一格
 - 改動時間與在哪裡改的不比：這台電腦的人改了、還沒送到的用自己的，其他照 Google
-- 這台電腦新增、還沒送出去的作曲家，Google 上已經有同名的就換成那一位（`with_shared_composers`）
+- 這台電腦新增、還沒送出去的作曲家，Google 上已經有同名的就換成那一位（`with_shared_composers`）；這台電腦正把那一位改成別的名稱時不算同名。一邊刪掉的作曲家，另一邊剛有曲目用他時放回去
+
+**一邊刪掉整首、另一邊改了裡面的**（`core/catalog_trees.py`）：改過或新加的那一列，連同它上面、底下被刪掉的整個算一處。這台電腦的照這台電腦的（刪了就看不到，改了就整首都在），Google 上的一列都不動，沒有版本的分譜不會留在 Google 上。誰在誰底下列在 `_ABOVE`；演出與外借是紀錄，不算在曲目底下。
+
+**要人選的**在 `CatalogState.conflicts`，跟內容一起存，離線重開之後還說得出來。每一處（`core/catalog_conflicts.py` 的 `Conflict`）有哪張工作表、哪幾列、哪幾欄、跟著一起留的其他列，與 Google 上的那幾列（連同什麼時候、在哪裡改的）。人又把它改成跟 Google 上的一樣、或把刪掉的放回去時就不算了，重新比一次。只剩這種時 `status.kind` 是 `UNDECIDED`。
 
 base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦有的留著（`without_base`）。
 

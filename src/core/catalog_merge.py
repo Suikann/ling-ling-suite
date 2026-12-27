@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-Google 上的譜庫跟這台電腦的這一份合在一起：兩邊各改了什麼，以上次讀到的比出來（ADR 0009）
+Google 上的譜庫跟這台電腦的這一份合在一起：兩邊各改了什麼，以上次同步時的樣子比出來（ADR 0009）
 
-三份一格一格比：上次讀到的（base）、這台電腦的（local）、Google 上現在的（remote）。
+三份一格一格比：上次同步時的樣子（base）、這台電腦的（local）、Google 上現在的（remote）。
 
     - 這台電腦沒改過：照 Google 的，別台新增的進來，別台刪掉的拿掉
     - 只有這台電腦改過：留著，還沒送到 Google 的改動就是它跟 base 的差
-    - 兩邊改成不同的：先留這台電腦的，base 那一格不往前，下次照樣比得出來；是哪幾格在 conflicts
+    - 兩邊改成不同的：先留這台電腦的，base 那一格不往前，下次照樣比得出來；是哪幾格在 conflicts（core/catalog_conflicts.py）
+    - 一邊刪了整列、另一邊改過它或底下的：上下都被刪掉的一起留，算一處（core/catalog_trees.py）
 
 一格通常是一欄，切法不同的：
 
@@ -27,26 +28,18 @@ Google 上的譜庫跟這台電腦的這一份合在一起：兩邊各改了什�
 from dataclasses import dataclass
 from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
+from core.catalog_conflicts import Conflict
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS,
-    SHEET_PERFORMANCES, SHEET_PIECES,
+    FILLED_COLUMNS, NUMBERED_SHEETS, REGISTER, SHEET_CONCERT_HEADCOUNTS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS,
+    SHEET_PERFORMANCES, STAMPS,
 )
-from core.catalog_display import composer_named
-from core.catalog_models import Composer, sort_order_key
-from core.catalog_state import Rows
+from core.catalog_models import sort_order_key
+from core.catalog_rows import Row, Rows
+from core.catalog_trees import kept_trees
 
-# 這一列什麼時候、在哪裡改的
-STAMPS = ("changed_at", "changed_by")
-# 登記的檔：Drive 檔案 ID、檔名與內容
-REGISTER = ("drive_file_id", "file_name", "md5")
 _HEADCOUNT = ("headcount_min", "headcount_max", "headcount_open_ended")
 # 要一起換的欄；沒列的一欄一格
 _TOGETHER: Mapping[str, Sequence[Tuple[str, ...]]] = {SHEET_PARTS: (_HEADCOUNT,), SHEET_CONCERT_HEADCOUNTS: (_HEADCOUNT,)}
-# 泠靈自己填的欄；登記的檔另外比
-_FILLED: Mapping[str, Tuple[str, ...]] = {SHEET_EDITIONS: ("drive_folder_id",)}
-
-Row = Mapping[str, str]
-
 
 class _Order(NamedTuple):
     """順序整份算一格的工作表：哪幾欄一樣的排在一起，順序寫在哪一欄"""
@@ -61,26 +54,12 @@ _ORDERED: Mapping[str, _Order] = {
 
 
 @dataclass(frozen=True)
-class Conflict:
-    """兩邊改成不同的一格
-
-    Attributes:
-        sheet: 哪張工作表
-        row_ids: 哪一列；順序整份算一格時是那一處的每一列
-        keys: 哪幾欄；一邊刪了整列、另一邊改過時是空的
-    """
-    sheet: str
-    row_ids: Tuple[str, ...]
-    keys: Tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
 class Merged:
     """合好的結果
 
     Attributes:
         rows: 這台電腦接下來的內容
-        base: 下次比的時候，當成上次讀到的
+        base: 下次比的時候，當成上次同步時的樣子
         conflicts: 兩邊改到同一格的；rows 裡先留這台電腦的
     """
     rows: Rows
@@ -89,19 +68,18 @@ class Merged:
 
 
 def merged(base: Rows, local: Rows, remote: Rows) -> Merged:
-    """把三份合起來；每一份都要有同樣的工作表
+    """把三份合起來；每一份都要有 NUMBERED_SHEETS 的每一張
 
     Args:
-        base: 上次讀到的 Google 上的內容
+        base: 上次同步時的樣子
         local: 這台電腦現在的內容
         remote: 剛讀到的 Google 上的內容
     """
     rows: Dict[str, Dict[str, Row]] = {}
     next_base: Dict[str, Dict[str, Row]] = {}
     conflicts: List[Conflict] = []
-    for sheet in local:
+    for sheet, rules in _RULES.items():
         rows[sheet], next_base[sheet] = {}, {}
-        rules = _Rules(sheet)
         for row_id in dict.fromkeys((*remote[sheet], *local[sheet])):
             old, mine, theirs = (each[sheet].get(row_id) for each in (base, local, remote))
             kept, seen, unsettled = rules.merged(old, mine, theirs)
@@ -110,54 +88,33 @@ def merged(base: Rows, local: Rows, remote: Rows) -> Merged:
             if seen is not None:
                 next_base[sheet][row_id] = seen
             conflicts += (Conflict(sheet, (row_id,), keys) for keys in unsettled)
-        if sheet in _ORDERED:
-            conflicts += _settle_order(
-                sheet, *(each[sheet] for each in (base, local, remote)), rows[sheet], next_base[sheet],
-            )
-    return Merged(rows, next_base, tuple(conflicts))
+    for kept, deleted in ((local, remote), (remote, local)):
+        for (sheet, row_id), *along in kept_trees(base, kept, deleted, _is_changed):
+            conflicts.append(Conflict(sheet, (row_id,), along=tuple(along)))
+            for name, each in conflicts[-1].places:
+                _set_row(rows[name], each, local[name].get(each))
+                _set_row(next_base[name], each, base[name].get(each))
+    for sheet in _ORDERED:
+        conflicts += _settle_order(sheet, *(each[sheet] for each in (base, local, remote)), rows[sheet], next_base[sheet])
+    return Merged(rows, next_base, tuple(conflict.seen_in(remote) for conflict in conflicts))
+
+
+def _set_row(rows: Dict[str, Row], row_id: str, row: Optional[Row]) -> None:
+    """換成 row；None 是沒有這一列"""
+    rows.pop(row_id, None)
+    if row is not None:
+        rows[row_id] = row
+
+
+def _is_changed(sheet: str, old: Row, row: Row) -> bool:
+    """人改過這一列沒有"""
+    return _RULES[sheet].is_changed(old, row)
 
 
 def without_base(local: Rows, remote: Rows) -> Rows:
-    """不知道上次讀到什麼時（紀錄壞了）當成 base 的：兩邊都有的列照 Google 的，只有這台電腦有的當成還沒送出去的"""
+    """不知道上次同步時的樣子（紀錄壞了）時當成 base 的：兩邊都有的列照 Google 的，只有這台電腦有的當成還沒送出去的"""
     return {
         sheet: {row_id: row for row_id, row in rows.items() if row_id in remote[sheet]} for sheet, rows in local.items()
-    }
-
-
-def with_shared_composers(base: Rows, local: Rows, remote: Rows) -> Rows:
-    """這台電腦新增、還沒送出去的作曲家，Google 上已經有同名的就換成那一位：兩台都離線時會各加一個
-
-    Args:
-        base: 上次讀到的 Google 上的內容
-        local: 這台電腦現在的內容
-        remote: 剛讀到的 Google 上的內容
-
-    Returns:
-        換好的這台電腦的內容；沒有要換的時就是 local
-    """
-    sent = {*base[SHEET_COMPOSERS], *remote[SHEET_COMPOSERS]}
-    new = [row for row_id, row in local[SHEET_COMPOSERS].items() if row_id not in sent]
-    if not new:
-        return local
-    known = [Composer(row_id, row["name"], row["name_short"]) for row_id, row in remote[SHEET_COMPOSERS].items()]
-    same: Dict[str, str] = {}
-    for row in new:
-        found = composer_named(row["name"], known)
-        # 還填了別的（簡稱、年代）的留著，不默默丟掉
-        if found and not any(value for key, value in row.items() if key not in ("id", "name", *STAMPS)):
-            same[row["id"]] = found.id
-    if not same:
-        return local
-    return {
-        **local,
-        SHEET_COMPOSERS: {
-            **{row_id: row for row_id, row in local[SHEET_COMPOSERS].items() if row_id not in same},
-            **{row_id: remote[SHEET_COMPOSERS][row_id] for row_id in same.values()},
-        },
-        SHEET_PIECES: {
-            row_id: {**row, "composer_id": same[row["composer_id"]]} if row["composer_id"] in same else row
-            for row_id, row in local[SHEET_PIECES].items()
-        },
     }
 
 
@@ -169,8 +126,9 @@ class _Rules:
         Args:
             sheet: 哪張工作表
         """
-        together, filled = _TOGETHER.get(sheet, ()), _FILLED.get(sheet, ())
         self._register = REGISTER if sheet == SHEET_PARTS else ()
+        together = _TOGETHER.get(sheet, ())
+        filled = tuple(key for key in FILLED_COLUMNS[sheet] if key not in (*self._register, *STAMPS))
         self._order = _ORDERED[sheet].key if sheet in _ORDERED else ""
         apart = {*(key for keys in together for key in keys), *filled, *self._register, *STAMPS, self._order}
         # 人改的，一起換的幾欄一組
@@ -183,16 +141,12 @@ class _Rules:
     ) -> Tuple[Optional[Row], Optional[Row], List[Tuple[str, ...]]]:
         """一列合起來：（這台電腦接下來的，下次的 base，改到同一格的各是哪幾欄）；沒有那一列時為 None
 
-        整列只有一邊有時：另一邊沒動過的跟著增減，動過的留這台電腦的，base 不往前。
+        整列只有一邊有時：另一邊沒動過的跟著增減；動過的留不留要看它上下的列，由 kept_trees 決定。
         """
         if mine == old or mine == theirs:
             return theirs, theirs, []
         if theirs is None or mine is None:
-            if old is None:
-                return mine, None, []
-            if not self._is_touched(old, theirs or mine):
-                return (None, None, []) if theirs is None else (None, theirs, [])
-            return mine, old, [()]
+            return (mine if old is None else None), theirs, []
         if old is None:
             # 不知道上次的樣子而兩邊都有：填了的都留著，填得不同的當成兩邊都改了
             old = dict.fromkeys(theirs, "")
@@ -214,7 +168,7 @@ class _Rules:
         self._stamp(old, mine, theirs, kept)
         return kept, seen, unsettled
 
-    def _is_touched(self, old: Row, row: Row) -> bool:
+    def is_changed(self, old: Row, row: Row) -> bool:
         """人改過這一列沒有；泠靈填的、順序與什麼時候改的不算"""
         content = ("md5",) if self._register else ()
         return any(old.get(key, "") != row.get(key, "") for keys in (*self._cells, content) for key in keys)
@@ -251,6 +205,9 @@ class _Rules:
             kept.update({key: mine.get(key, "") for key in STAMPS})
 
 
+_RULES = {sheet: _Rules(sheet) for sheet in NUMBERED_SHEETS}
+
+
 # --- 順序 ---
 
 def _settle_order(
@@ -263,7 +220,7 @@ def _settle_order(
 
     Args:
         sheet: 哪張工作表
-        base: 上次讀到的
+        base: 上次同步時的樣子
         local: 這台電腦的
         remote: Google 上的
         rows: 合好的，順序以外的欄已經對了
@@ -291,7 +248,9 @@ def _settle_order(
         if moved(row_id, remote) and (row_id not in local or local[row_id][key] != remote[row_id][key]):
             there.add(place)
     conflicts = []
-    for place in here & there:
+    for place in places:  # 照列的先後，每次跑都一樣
+        if place not in here or place not in there:
+            continue
         members = places[place]
         before, mine, theirs = (_ordered(members, side, key) for side in (base, local, remote))
         order = _joined(before, mine, theirs)

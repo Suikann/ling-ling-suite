@@ -11,7 +11,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from core.catalog_constants import (
     NUMBERED_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_PARTS, SHEET_PIECES,
 )
-from core.catalog_merge import merged, with_shared_composers, without_base
+from core.catalog_merge import merged, without_base
+from core.catalog_reconcile import reconciled, taken_in, with_shared_composers
+from core.catalog_unsent import outgoing, written
 
 
 def content(sheet: str = SHEET_PIECES, **rows: dict) -> dict:
@@ -98,6 +100,89 @@ class TestMerged(unittest.TestCase):
             (SHEET_PIECES, ("p1",), ("title",)), (SHEET_PIECES, ("p2",), ()),
         ])
         self.assertEqual(merged(content(), content(p1={"title": "夏"}), content()).conflicts, ())
+
+
+def whole(**sheets: dict) -> dict:
+    """一份內容：工作表（pieces、editions、parts、composers）→ 編號 → 有填的欄"""
+    names = {"pieces": SHEET_PIECES, "editions": SHEET_EDITIONS, "parts": SHEET_PARTS, "composers": SHEET_COMPOSERS}
+    found = content()
+    for name, rows in sheets.items():
+        found[names[name]] = content(names[name], **rows)[names[name]]
+    return found
+
+
+class TestDeletedAsAWhole(unittest.TestCase):
+    """一邊刪掉整首，另一邊改了或加了裡面的東西"""
+
+    SONG = {
+        "pieces": {"p1": {"title": "望春風"}, "p2": {"title": "將軍令"}},
+        "editions": {"e1": {"piece_id": "p1"}, "e2": {"piece_id": "p2"}},
+        "parts": {
+            "t1": {"edition_id": "e1", "instrument_name": "梆笛"}, "t2": {"edition_id": "e1", "instrument_name": "二胡"},
+            "t9": {"edition_id": "e2", "instrument_name": "嗩吶"},
+        },
+    }
+    PLACES = {(SHEET_PIECES, "p1"), (SHEET_EDITIONS, "e1"), (SHEET_PARTS, "t1"), (SHEET_PARTS, "t2")}
+
+    def changed(self, **sheets: dict) -> dict:
+        """原本的，加上這幾列；None 是刪掉"""
+        return whole(**{name: {
+            row_id: {**self.SONG[name].get(row_id, {}), **row}
+            for row_id, row in {**self.SONG[name], **sheets.get(name, {})}.items() if row is not None
+        } for name in self.SONG})
+
+    def deleted(self, **sheets: dict) -> dict:
+        """整首刪掉"""
+        gone = {"pieces": {"p1": None}, "editions": {"e1": None}, "parts": {"t1": None, "t2": None}}
+        return self.changed(**{name: {**rows, **sheets.get(name, {})} for name, rows in gone.items()})
+
+    def ids(self, rows: dict) -> set:
+        """有哪幾列"""
+        return {(sheet, row_id) for sheet, found in rows.items() for row_id in found}
+
+    def assert_kept_whole(self, both, there: dict, more: set = frozenset()):
+        """算成一處，整首都還說得出來；送出去也不動 Google 上的"""
+        conflict, = both.conflicts
+        self.assertEqual((conflict.sheet, conflict.row_ids, set(conflict.places)), (SHEET_PIECES, ("p1",), self.PLACES | more))
+        self.assertTrue(outgoing(both, there).is_empty)
+        again = merged(both.base, both.rows, there)
+        self.assertEqual((again.rows, again.base, again.conflicts), (both.rows, both.base, both.conflicts))
+
+    def test_deleted_there_and_changed_here(self):
+        for name, change, more in (
+            ("改曲目", {"pieces": {"p1": {"notes": "這裡改的"}}}, set()), ("改一個聲部", {"parts": {"t2": {"notes": "這裡改的"}}}, set()),
+            ("加一個聲部", {"parts": {"t3": {"edition_id": "e1"}}}, {(SHEET_PARTS, "t3")}),
+        ):
+            with self.subTest(name):
+                old, here, there = whole(**self.SONG), self.changed(**change), self.deleted()
+                both = merged(old, here, there)
+                self.assertEqual(self.ids(both.rows), self.ids(here), "整首都留著")
+                self.assert_kept_whole(both, there, more)
+                self.assertEqual(both.conflicts[0].theirs, {})
+                kept = merged(there, both.rows, there)  # 選「留著這個」：base 換成 Google 上的
+                self.assertEqual(self.ids(written(there, outgoing(kept, there))), self.ids(here), "整首都救得回來")
+
+    def test_deleted_here_and_changed_there(self):
+        for name, change, more in (
+            ("改曲目", {"pieces": {"p1": {"notes": "那邊改的"}}}, set()), ("換一份譜", {"parts": {"t1": {"md5": "新的"}}}, set()),
+            ("加一個聲部", {"parts": {"t3": {"edition_id": "e1"}}}, {(SHEET_PARTS, "t3")}),
+        ):
+            with self.subTest(name):
+                old, here, there = whole(**self.SONG), self.deleted(), self.changed(**change)
+                both = merged(old, here, there)
+                self.assertEqual(self.ids(both.rows), self.ids(here), "沒有版本的聲部不進來")
+                self.assert_kept_whole(both, there, more)
+                self.assertEqual(self.ids(both.conflicts[0].theirs), self.PLACES | more, "Google 上的整首都記著")
+
+    def test_what_has_nothing_to_do_with_it_is_deleted(self):
+        old = whole(**self.SONG)
+        here = self.changed(parts={"t1": {"notes": "這裡改的"}})
+        both = merged(old, here, self.changed(parts={"t2": None, "t9": None}))
+        self.assertEqual((set(both.rows[SHEET_PARTS]), both.conflicts), ({"t1"}, ()))
+        both = merged(old, here, self.changed(parts={"t1": None, "t2": None}))
+        self.assertEqual([conflict.places for conflict in both.conflicts], [((SHEET_PARTS, "t1"),)])
+        self.assertEqual(set(both.rows[SHEET_PARTS]), {"t1", "t9"})
+        self.assertEqual(merged(old, old, self.deleted()).conflicts, ())
 
 
 class TestFilledByLingLing(unittest.TestCase):
@@ -196,6 +281,44 @@ class TestSharedComposers(unittest.TestCase):
         rows = with_shared_composers(content(), here, content(SHEET_COMPOSERS, c9={"name": "鄧雨賢", "name_short": "鄧"}))
         self.assertEqual(list(rows[SHEET_COMPOSERS]), ["c2", "c9"])
         self.assertEqual([row["composer_id"] for row in rows[SHEET_PIECES].values()], ["c9", "c2"])
+
+    def test_renaming_one_and_adding_another_under_the_old_name_keeps_both(self):
+        old = whole(composers={"c1": {"name": "王建民"}}, pieces={"p1": {"composer_id": "c1"}})
+        here = whole(
+            composers={"c1": {"name": "王建民（二胡）", "era": "1956"}, "c2": {"name": "王建民"}},
+            pieces={"p1": {"composer_id": "c1"}, "p2": {"composer_id": "c2"}},
+        )
+        both = reconciled(here, {}, old, old).both
+        self.assertEqual([(row["name"], row["era"]) for row in both.rows[SHEET_COMPOSERS].values()], [("王建民（二胡）", "1956"), ("王建民", "")])
+        self.assertEqual([row["composer_id"] for row in both.rows[SHEET_PIECES].values()], ["c1", "c2"])
+
+    def test_one_renamed_there_is_not_the_same_any_more(self):
+        old = whole(composers={"c1": {"name": "王建民"}})
+        here = whole(composers={"c1": {"name": "王建民"}, "c2": {"name": "王建民"}}, pieces={"p2": {"composer_id": "c2"}})
+        there = whole(composers={"c1": {"name": "王建民（二胡）"}})
+        both = reconciled(here, {}, old, there).both
+        self.assertEqual([row["name"] for row in both.rows[SHEET_COMPOSERS].values()], ["王建民（二胡）", "王建民"])
+
+    def test_one_deleted_while_a_new_piece_was_added_stays(self):
+        old = whole(composers={"c1": {"name": "鄧雨賢"}})
+        added, deleted = whole(composers={"c1": {"name": "鄧雨賢"}}, pieces={"p1": {"composer_id": "c1"}}), whole()
+        for here, there in ((added, deleted), (deleted, added)):
+            both = reconciled(here, {}, old, there).both
+            google = written(there, outgoing(both, there))
+            self.assertEqual((list(both.rows[SHEET_COMPOSERS]), list(google[SHEET_COMPOSERS]), both.conflicts), (["c1"], ["c1"], ()))
+
+
+class TestTakenIn(unittest.TestCase):
+    """收進了什麼"""
+
+    def test_it_says_which_rows_and_what_was_there_before(self):
+        old = content(p1={"title": "一"}, p2={"title": "二"}, p3={"title": "三"}, p4={"title": "四"})
+        here = content(p1={"title": "一", "notes": "這裡"}, p2={"title": "二"}, p3={"title": "三"}, p4={"title": "四"})
+        there = content(p1={"title": "壹"}, p2={"title": "二"}, p4={"title": "四", "changed_by": "別台"}, p5={"title": "五"})
+        found = {each.row_id: each for each in taken_in(here, reconciled(here, {}, old, there).both.rows)}
+        self.assertEqual(found.keys(), {"p1", "p3", "p5"})
+        self.assertEqual((found["p1"].before["title"], found["p1"].after["title"], found["p1"].after["notes"]), ("一", "壹", "這裡"))
+        self.assertEqual((found["p3"].after, found["p5"].before), (None, None))
 
 
 if __name__ == "__main__":

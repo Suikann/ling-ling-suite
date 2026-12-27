@@ -7,7 +7,7 @@
 使用範例：
     status = CatalogStatus(StatusKind.DOWNLOADING, remaining=12)
     if status.kind is StatusKind.INCOMPLETE:
-        [(each.place.title, each.place.voice, each.why) for each in status.lacking]
+        [(each.place.title, each.place.voice, each.why) for each in (*status.not_sent, *status.lacking)]
 """
 from dataclasses import dataclass
 from enum import Enum
@@ -30,6 +30,7 @@ class StatusKind(Enum):
     DOWNLOADING = "downloading"  # 正在把譜抄到這台電腦
     INCOMPLETE = "incomplete"    # 有幾份沒傳上去或沒抄下來，其他的都好了
     NOT_UPDATED = "not_updated"  # 譜都在，Google 上的譜庫目錄有地方寫不進去或停了
+    UNDECIDED = "undecided"      # 其他的都好了，剩下兩台電腦改到同一格、要人選的
     COMPLETE = "complete"        # 改的都在 Google 上，每一份譜也都在這台電腦
 
 
@@ -54,10 +55,9 @@ LASTING = frozenset({Why.GONE, Why.NEWER, Why.BROKEN})
 
 @dataclass(frozen=True)
 class LackingScore:
-    """沒抄下來、或沒傳上去（is_upload）的一份譜：在譜庫的哪裡，與原因"""
+    """沒抄下來、或沒傳上去的一份譜：在譜庫的哪裡，與原因"""
     place: ScorePlace
     why: Why
-    is_upload: bool = False
 
 
 @dataclass(frozen=True)
@@ -67,7 +67,8 @@ class CatalogStatus:
     Attributes:
         kind: 哪一種
         remaining: 還有幾份譜沒抄到這台電腦，不算抄不下來的
-        lacking: 傳不上去的，接著抄不下來的
+        lacking: 抄不下來的
+        not_sent: 傳不上去的
         why: 讀不到譜庫目錄（UNREADABLE）的原因；其他時候為 None
         troubles: 譜庫目錄哪裡有問題：少了什麼、哪一頁停了、為什麼寫不進去
         never_read: 還沒讀到過這個譜庫：不能說成譜庫是空的，也不能說譜都在這台電腦上
@@ -77,6 +78,7 @@ class CatalogStatus:
     kind: StatusKind
     remaining: int = 0
     lacking: Tuple[LackingScore, ...] = ()
+    not_sent: Tuple[LackingScore, ...] = ()
     why: Optional[Why] = None
     troubles: Tuple[SheetTrouble, ...] = ()
     never_read: bool = False
@@ -91,7 +93,7 @@ class CatalogStatus:
     @property
     def failed_uploads(self) -> int:
         """傳不上去、再試一次可能傳得上去的有幾份；壞掉的檔不算"""
-        return sum(each.is_upload and each.why not in LASTING for each in self.lacking)
+        return sum(each.why not in LASTING for each in self.not_sent)
 
     @property
     def can_retry(self) -> bool:
@@ -100,4 +102,4 @@ class CatalogStatus:
             return self.why not in LASTING
         if self.kind in (StatusKind.NOT_UPDATED, StatusKind.FULL):
             return True
-        return self.kind is StatusKind.INCOMPLETE and any(each.why not in LASTING for each in self.lacking)
+        return self.kind is StatusKind.INCOMPLETE and any(each.why not in LASTING for each in (*self.not_sent, *self.lacking))

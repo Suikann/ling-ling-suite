@@ -11,12 +11,16 @@ core/catalog_models.py 的資料模型，標題列與空列略過。沒有自己
     for row, part in numbered_models(rows, SHEET_PARTS, Part): ...   # row 是從 1 起算的列號
 """
 from dataclasses import fields
-from typing import Dict, List, Sequence, Tuple, Type, TypeVar
+from typing import Dict, List, Mapping, Sequence, Tuple, Type, TypeVar
 
 from core.catalog_constants import SHEET_HEADERS
 from core.catalog_numbering import has_content, row_ids
 
 T = TypeVar("T")
+
+# 一列：欄位鍵 → 文字；一份內容（core/catalog_state.py）：工作表 → 編號 → 那一列
+Row = Mapping[str, str]
+Rows = Mapping[str, Mapping[str, Row]]
 
 
 def numbered_records(rows: Sequence[Sequence[str]], sheet: str) -> List[Tuple[int, Dict[str, str]]]:

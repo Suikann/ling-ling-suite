@@ -10,9 +10,9 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_PARTS, SHEET_PIECES
-from core.catalog_errors import CatalogErrorKind
-from core.catalog_status import StatusKind
+from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_errors import CatalogError, CatalogErrorKind
+from core.catalog_status import StatusKind, Why
 from services.catalog_core import CatalogCore
 from services.catalog_sending import QUIET_SECONDS
 from tests.catalog_core_case import GoogleCoreTestCase
@@ -54,7 +54,7 @@ class SafetyTestCase(GoogleCoreTestCase):
     def assert_sent(self, core: CatalogCore):
         """都傳好了，沒有要人選的"""
         status = core.status
-        self.assertEqual((status.kind, status.unsent, status.conflicts, status.lacking), (StatusKind.COMPLETE, 0, 0, ()))
+        self.assertEqual((status.kind, status.unsent, status.conflicts), (StatusKind.COMPLETE, 0, 0), status)
 
 
 class TestReplacedAndPutBack(SafetyTestCase):
@@ -264,6 +264,227 @@ class TestTwoAtOnce(SafetyTestCase):
         self.assertEqual((first.status.conflicts, second.status.conflicts), (1, 0))
         there = self.there(SHEET_PARTS, part["id"])["md5"]
         self.assertEqual({there, self.row(first, SHEET_PARTS, part["id"])["md5"]}, contents, "兩份都還說得出來")
+
+
+class TestAskedAbout(SafetyTestCase):
+    """兩台改到同一處，等人選的時候"""
+
+    def test_a_score_both_replaced_is_not_said_to_be_uploading(self):
+        first, second = self.started("甲"), self.started("乙")
+        part = self.part(first)
+        second.stop()
+        theirs, mine = self.new_score(first, part, "甲的"), self.new_score(second, part, "乙的")
+        self.jobs.advance(60)
+        second.start()
+        self.jobs.advance(60)
+        status = second.status
+        self.assertEqual((status.kind, status.unsent, status.conflicts), (StatusKind.UNDECIDED, 0, 1))
+        self.assertFalse(status.will_send or status.can_retry)
+        requests = self.google.requests
+        self.jobs.advance(3600)
+        self.assertEqual(self.google.requests, requests)
+        self.assertEqual(self.google.drive.file(part["drive_file_id"]).md5, theirs)
+        conflict, = self.kept(second).conflicts
+        row = conflict.theirs[SHEET_PARTS][part["id"]]
+        self.assertEqual((row["md5"], row["changed_by"], row["changed_at"] != ""), (theirs, "甲", True))
+        self.assertEqual(self.row(second, SHEET_PARTS, part["id"])["md5"], mine)
+
+    def test_it_is_still_said_after_closing_without_a_network(self):
+        first, second = self.started("甲"), self.started("乙")
+        piece = first.view.pieces[0].id
+        second.stop()
+        self.edit(first, SHEET_PIECES, piece, notes="甲改的")
+        self.edit(second, SHEET_PIECES, piece, notes="乙改的")
+        self.jobs.advance(60)
+        self.assertEqual(second.status.conflicts, 0, "還沒連上，看不出來")
+        second.start()
+        self.jobs.advance(60)
+        second.stop()
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=1000)
+        second = self.computer("乙")
+        second.start()
+        self.jobs.advance(60)
+        status = second.status
+        self.assertEqual((status.kind, status.unsent, status.conflicts), (StatusKind.OFFLINE, 0, 1), "不能說連上就自動傳")
+
+    def test_changing_it_to_what_the_other_has_settles_it(self):
+        first, second = self.started("甲"), self.started("乙")
+        piece = first.view.pieces[0].id
+        self.edit(first, SHEET_PIECES, piece, notes="甲改的", genre="合奏曲")
+        self.edit(second, SHEET_PIECES, piece, notes="乙改的")
+        self.jobs.advance(60)
+        self.assertEqual(second.status.conflicts, 1)
+        self.edit(second, SHEET_PIECES, piece, notes="又改了")
+        self.jobs.advance(60)
+        self.assertEqual((second.status.conflicts, self.there(SHEET_PIECES, piece)["notes"]), (1, "甲改的"))
+        self.edit(second, SHEET_PIECES, piece, notes="甲改的")
+        self.jobs.advance(60)
+        self.assert_sent(second)
+
+    def test_a_piece_deleted_on_one_and_changed_on_the_other_stays_whole_on_both(self):
+        first, second = self.started("甲"), self.started("乙")
+        piece, part = self.piece(first), self.part(first)
+        whole, shown = self.whole_piece(first, piece), self.shown(second)
+        second.stop()
+        new = self.new_score(second, part, "乙的")
+        self.remove(first, *((sheet, row["id"]) for sheet, row in reversed(whole)))
+        self.jobs.advance(60)
+        self.assertIsNone(self.there(SHEET_PIECES, piece))
+        second.start()
+        self.jobs.advance(60)
+        self.assertEqual((second.status.kind, second.status.conflicts), (StatusKind.UNDECIDED, 1))
+        self.assertEqual([row[:3] for row in self.shown(second)], [row[:3] for row in shown])
+        self.assertEqual(self.part(second)["md5"], new)
+        self.assertEqual([row for row in self.rows_of(SHEET_PARTS) if row["edition_id"] == part["edition_id"]], [], "沒有版本的不留在 Google 上")
+
+    def test_changing_one_that_was_deleted_offline_is_seen_when_it_is_put_back(self):
+        first, second = self.started("甲"), self.started("乙")
+        piece = self.piece(first)
+        whole = self.whole_piece(first, piece)
+        first.stop()
+        self.remove(first, *((sheet, row["id"]) for sheet, row in reversed(whole)))
+        self.edit(second, SHEET_PIECES, piece, notes="乙改的")
+        self.jobs.advance(60)
+        first.start()
+        self.jobs.advance(60)
+        self.assertEqual((first.status.kind, first.status.conflicts), (StatusKind.UNDECIDED, 1))
+        self.assertEqual(len([row for row in self.rows_of(SHEET_PARTS) if row["edition_id"] == whole[1][1]["id"]]), len(whole) - 2)
+        self.put_back(first, *whole)
+        self.jobs.advance(60)
+        self.assertEqual(self.row(first, SHEET_PIECES, piece)["notes"], "乙改的")
+        self.assert_sent(first)
+
+
+class TestThrownAwayOnDrive(SafetyTestCase):
+    """有人在 Drive 上把檔案或資料夾丟進垃圾桶、刪掉"""
+
+    def song(self, core: CatalogCore) -> dict:
+        """匯入一首、都傳好了，回傳它的版本"""
+        piece = self.import_into(core, self.folder("將進酒", "01-將進酒-梆笛.pdf", "02-將進酒-二胡.pdf"))
+        self.jobs.advance(60)
+        return next(row for row in self.kept(core).rows[SHEET_EDITIONS].values() if row["piece_id"] == piece)
+
+    def add_voice(self, core: CatalogCore, edition: dict) -> str:
+        """加一個有譜的聲部，回傳它的編號；放進來的操作之後才有"""
+        md5 = core._store.keep(numbered_pdf(os.path.join(self.outside, "高胡.pdf"), "高胡")).md5
+        return core._change(lambda edits: edits.add(SHEET_PARTS, {
+            "edition_id": edition["id"], "instrument_name": "高胡", "sort_order": "3", "md5": md5,
+        }))
+
+    def assert_safe(self, core: CatalogCore):
+        """每一份都傳好了，都不在垃圾桶裡，也都在自己的資料夾"""
+        self.assert_sent(core)
+        for row in self.kept(core).rows[SHEET_PARTS].values():
+            if row["md5"]:
+                file = self.google.drive.file(row["drive_file_id"])
+                self.assertEqual((file.md5, file.trashed), (row["md5"], False), row["instrument_name"])
+
+    def test_a_folder_in_the_trash_is_taken_out_before_anything_goes_in(self):
+        for where in ("版本", "樂譜"):
+            with self.subTest(where):
+                core = self.started()
+                edition = self.song(core)
+                folder = self.google.drive.file(edition["drive_folder_id"])
+                self.google.drive.trash(folder.id if where == "版本" else folder.parents[0])
+                part = self.add_voice(core, edition)
+                self.jobs.advance(60)
+                self.assert_safe(core)
+                self.assertEqual(self.drive_path(self.there(SHEET_PARTS, part)["drive_file_id"]), "樂譜/將進酒/03-將進酒-高胡.pdf")
+                core.stop()
+                self.doCleanups()
+                self.setUp()
+
+    def test_a_folder_thrown_away_while_it_is_going_up(self):
+        core = self.started()
+        edition = self.song(core)
+        self.add_voice(core, edition)
+        upload = self.google.drive.upload
+
+        def slow(*given):
+            """看過資料夾還在、正要傳的時候被丟掉"""
+            del self.google.drive.upload
+            self.google.drive.trash(edition["drive_folder_id"])
+            return upload(*given)
+        self.google.drive.upload = slow
+        self.jobs.advance(60)
+        self.assert_safe(core)
+
+    def test_a_folder_that_cannot_be_taken_out_is_made_again(self):
+        core = self.started()
+        edition = self.song(core)
+        self.google.drive.trash(edition["drive_folder_id"])
+        self.google.drive.take_out_of_trash = failing(CatalogErrorKind.NO_PERMISSION)
+        part = self.add_voice(core, edition)
+        self.jobs.advance(60)
+        self.assert_sent(core)
+        file = self.google.drive.file(self.there(SHEET_PARTS, part)["drive_file_id"])
+        self.assertEqual((file.trashed, file.parents[0] != edition["drive_folder_id"]), (False, True))
+
+    def test_a_replaced_score_whose_file_was_thrown_away(self):
+        for name, throw, is_same in (
+            ("拿得回來", lambda file_id: self.google.drive.trash(file_id), True),
+            ("刪掉了", lambda file_id: self.google.drive.delete_forever(file_id), False),
+        ):
+            with self.subTest(name):
+                core = self.started()
+                part = self.part(core)
+                throw(part["drive_file_id"])
+                self.new_score(core, part, "新的")
+                self.jobs.advance(60)
+                self.assert_safe(core)
+                self.assertEqual(self.part(core)["drive_file_id"] == part["drive_file_id"], is_same, "拿得回來的連結不變")
+                self.assertEqual(self.part(self.started("別台")), self.part(core))
+                core.stop()
+                self.doCleanups()
+                self.setUp()
+
+    def test_a_file_that_cannot_be_taken_out_is_sent_as_a_new_one(self):
+        core = self.started()
+        part = self.part(core)
+        self.google.drive.trash(part["drive_file_id"])
+        self.google.drive.take_out_of_trash = failing(CatalogErrorKind.NO_PERMISSION)
+        self.new_score(core, part, "新的")
+        self.jobs.advance(60)
+        self.assert_safe(core)
+
+    def test_a_deleted_score_put_back_after_its_file_went_to_the_trash(self):
+        for name, throw in (
+            ("垃圾桶", lambda file_id: self.google.drive.trash(file_id)), ("刪掉了", lambda file_id: self.google.drive.delete_forever(file_id)),
+        ):
+            with self.subTest(name):
+                core = self.started()
+                part = self.part(core)
+                self.remove(core, (SHEET_PARTS, part["id"]))
+                self.jobs.advance(60)
+                throw(part["drive_file_id"])
+                self.put_back(core, (SHEET_PARTS, part))
+                self.jobs.advance(60)
+                self.assert_safe(core)
+                self.assertEqual(self.part(core)["md5"], part["md5"])
+                core.stop()
+                self.doCleanups()
+                self.setUp()
+
+    def test_a_broken_file_put_in_again_goes_up_without_reopening(self):
+        core = self.started()
+        path = numbered_pdf(os.path.join(self.outside, "新的.pdf"), "新的")
+        part = self.part(core)
+        md5 = self.replace_score(core, part["id"], path)
+        with open(core.score_path(md5), "wb") as f:
+            f.write(b"broken")
+        self.jobs.advance(60)
+        self.assertEqual([each.why for each in core.status.not_sent], [Why.BROKEN])
+        self.replace_score(core, part["id"], path)
+        self.jobs.advance(60)
+        self.assert_safe(core)
+
+
+def failing(kind: CatalogErrorKind):
+    """一個一律失敗的請求"""
+    def request(*_given):
+        """失敗"""
+        raise CatalogError(kind, "fake")
+    return request
 
 
 if __name__ == "__main__":

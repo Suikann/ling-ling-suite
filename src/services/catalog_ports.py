@@ -340,6 +340,15 @@ class DrivePort(Protocol):
             CatalogError: 丟不進去，檔案還在原處
         """
 
+    def take_out_of_trash(self, file_id: str) -> None:
+        """從 Drive 垃圾桶拿回來（files.update，trashed 設為 false），回到原本的資料夾，連結不變
+
+        只拿得回自己被丟掉的：上層的資料夾也在垃圾桶裡時，要先拿回資料夾。資料夾拿回來，跟著它進垃圾桶的都回來。
+
+        Raises:
+            CatalogError: 拿不回來；已經清掉的為找不到，只有擁有者能拿的為沒有權限
+        """
+
     def download(self, file_id: str) -> bytes:
         """下載一個檔案目前的內容（files.get，alt=media）
 

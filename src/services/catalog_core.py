@@ -31,17 +31,22 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
 
-from core.catalog_constants import NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_PARTS
+from core.catalog_conflicts import still_open
+from core.catalog_constants import NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_PARTS, STAMPS
 from core.catalog_edits import SheetEdits
 from core.catalog_import import PieceImport, add_import
-from core.catalog_files import ScoreUpload, folder_keys, marked, still_put, still_wanted, unmarked_parts, wanted_uploads
-from core.catalog_merge import STAMPS, Conflict, Merged, merged, with_shared_composers, without_base
+from core.catalog_files import (
+    ScoreUpload, folder_keys, held_parts, still_known, still_wanted, unmarked_parts, wanted_uploads, with_changes, with_merged,
+)
+from core.catalog_merge import Merged, without_base
 from core.catalog_models import DriveFile, WholeCatalog
+from core.catalog_reconcile import Reconciled, reconciled
 from core.catalog_scores import SeenContent, as_on_drive, seen_contents, wanted_scores, with_contents
-from core.catalog_state import CatalogState, Rows, rows_of
+from core.catalog_rows import Rows
+from core.catalog_state import CatalogState, rows_of
 from core.catalog_status import CatalogStatus, StatusKind, Why
 from core.catalog_trouble import Trouble, TroubleKind
-from core.catalog_unsent import Outgoing, acknowledged, outgoing, settled, unsent_places
+from core.catalog_unsent import Outgoing, outgoing, settled, unsent_places
 from core.catalog_view import CatalogView
 from core.import_draft import ImportDraft
 from services.catalog_mirror import CatalogMirror
@@ -72,11 +77,10 @@ def _local_now() -> datetime:
 
 @dataclass(frozen=True)
 class _Step:
-    """送一次：送的那一份內容、跟 Google 上的合好的、要寫哪幾格，與合的時候的 base"""
-    before: Rows
-    both: Merged
+    """送一次：跟 Google 上的合好的、要寫哪幾格，與寫之前 Google 上的"""
+    found: Reconciled
     out: Outgoing
-    base: Rows
+    remote: Rows
 
 
 def _listen(listeners: List[Callable[[], None]], listener: Callable[[], None]) -> Callable[[], None]:
@@ -117,7 +121,7 @@ class CatalogCore:
         self._state = opened.state
         self._base = opened.base
         self._trouble = opened.trouble
-        self._conflicts: Tuple[Conflict, ...] = ()
+        self._to_compare = False         # 要人選的那一處人又改了：要重新跟 Google 上的比一次
         self._on_drive: Mapping[str, SeenContent] = {}   # 登記的每一份譜，試算表寫的內容與 Drive 上真的是什麼
         self._just_put: Set[str] = set()  # 這次讀譜庫目錄以來，這台電腦換過內容的分譜
         self._unsent: Set[Tuple[str, str]] = set()
@@ -137,7 +141,7 @@ class CatalogCore:
                 self._link.join(member)
             uploads = {**opened.state.uploads, **unmarked_parts(opened.state, opened.base)}
             self._state = replace(opened.state, uploads=still_wanted(
-                uploads, opened.state.rows, opened.base, opened.state.put_on_drive,
+                uploads, opened.state.rows, opened.base, opened.state.known_on_drive,
             ))
             self._look_over()
         self._view = CatalogView(opened.state)
@@ -192,9 +196,9 @@ class CatalogCore:
 
     def _google_status(self) -> CatalogStatus:
         """讀與抄的那一邊說的，加上還沒送的：沒傳上去的先說，再來是正在傳、正在抄"""
-        status, failed = self._mirror.status, self._uploads.lacking
+        status, failed = self._mirror.status, self._uploads.not_sent
         unsent = self._unsent - {(SHEET_PARTS, each.place.part_id) for each in failed}
-        trouble = self._sending.trouble
+        trouble, conflicts = self._sending.trouble, self._state.conflicts
         troubles = tuple(dict.fromkeys((*status.troubles, *((trouble,) if trouble else ()))))
         kind = status.kind
         if kind in (StatusKind.DOWNLOADING, StatusKind.INCOMPLETE, StatusKind.NOT_UPDATED, StatusKind.COMPLETE):
@@ -202,11 +206,13 @@ class CatalogCore:
                 kind = StatusKind.INCOMPLETE
             elif unsent and not self._sending.is_stuck:
                 kind = StatusKind.UPLOADING
-            elif kind is StatusKind.COMPLETE and (troubles or self._conflicts or unsent):
+            elif kind is StatusKind.COMPLETE and (troubles or unsent):
                 kind = StatusKind.NOT_UPDATED
+            elif kind is StatusKind.COMPLETE and conflicts:
+                kind = StatusKind.UNDECIDED
         return replace(
-            status, kind=kind, lacking=(*failed, *status.lacking), troubles=troubles, never_read=not self._state.base,
-            unsent=len(unsent), conflicts=len(self._conflicts),
+            status, kind=kind, not_sent=failed, troubles=troubles, never_read=not self._state.base,
+            unsent=len(unsent), conflicts=len(conflicts),
         )
 
     def subscribe_status(self, listener: Callable[[], None]) -> Callable[[], None]:
@@ -331,10 +337,12 @@ class CatalogCore:
             result = plan(batch)
             state = self._state.with_tables({sheet: batch.result(sheet) for sheet in NUMBERED_SHEETS})
             if state == self._state:
+                self._look_over()  # 壞掉的譜換成同一份好的，內容一樣，也要再傳
                 return result
             state = self._signed(state)
             view = CatalogView(state)
             self._store.save(state)
+            self._to_compare = self._to_compare or len(state.conflicts) < len(self._state.conflicts)
             self._state, self._view = state, view
             self._look_over(touched=True)
         self._tell()
@@ -351,8 +359,7 @@ class CatalogCore:
                 row_id: row if row == before.get(row_id) or STAMPS[0] not in row else {**row, **stamp}
                 for row_id, row in found.items()
             }
-        uploads = marked(state.uploads, self._state.rows, rows)
-        return replace(state, rows=rows, uploads=still_wanted(uploads, rows, self._base, state.put_on_drive))
+        return replace(with_changes(self._state, rows, self._base, self._has_score), conflicts=still_open(state.conflicts, rows))
 
     def _look_over(self, touched: bool = False) -> None:
         """內容換了：要抄的、要傳的與還有幾處沒送跟著換；_lock 拿著時呼叫，兩邊同時改時才不會留下舊的那一份
@@ -364,16 +371,15 @@ class CatalogCore:
             return
         state, base = self._state, self._base if self._base is not None else CatalogState.empty(self._state.locale).rows
         self._mirror.want(wanted_scores(state))
-        sheet = unsent_places(base, state.rows, self._conflicts, self._held(), state.sent)
-        undecided = {row_id for conflict in self._conflicts if conflict.sheet == SHEET_PARTS for row_id in conflict.row_ids}
-        self._unsent = sheet | {(SHEET_PARTS, part_id) for part_id in state.uploads if part_id not in undecided}
-        self._sending.expect(bool(sheet), touched)
-        self._uploads.want(wanted_uploads(state, self._base, self._conflicts))
+        sheet = unsent_places(base, state.rows, state.conflicts, held_parts(state), state.sent)
+        uploads = wanted_uploads(state, self._base)
+        self._unsent = sheet | {(SHEET_PARTS, each.place.part_id) for each in uploads}
+        self._sending.expect(bool(sheet) or self._to_compare, touched)
+        self._uploads.want(uploads)
 
-    def _held(self) -> Set[str]:
-        """登記的檔先不寫進試算表的分譜：檔已經在 Drive 上，內容還沒換好"""
-        parts = self._state.rows[SHEET_PARTS]
-        return {part_id for part_id in self._state.uploads if part_id in parts and parts[part_id]["drive_file_id"]}
+    def _has_score(self, md5: str) -> bool:
+        """這份內容在不在這台電腦上"""
+        return self._store.score_path(md5) != ""
 
     def _tell(self) -> None:
         """內容換了"""
@@ -420,10 +426,9 @@ class CatalogCore:
             self._on_drive = on_drive = self._without_ours(on_drive)
             remote = as_on_drive(there, on_drive)
             base = self._base if self._base is not None else without_base(self._state.rows, remote)
-            base = acknowledged(base, self._state.sent, remote)
-            both = merged(base, with_shared_composers(base, self._state.rows, remote), remote)
-            state = replace(self._state, locale=whole.locale, name=self._state.name or whole.name, sent={})
-            changed = self._keep_merged(state, both)
+            found = reconciled(self._state.rows, self._state.sent, base, remote)
+            state = replace(self._state, locale=whole.locale, name=self._state.name or whole.name)
+            changed = self._keep_merged(state, found.both)
         if changed:
             self._tell()
 
@@ -436,7 +441,7 @@ class CatalogCore:
 
         def as_written(part_id: str, seen: SeenContent) -> SeenContent:
             """一份：是這台電腦放的就換成試算表上的；舊的泠靈沒有寫內容指紋的，是上次同步時的"""
-            if part_id not in base or not (part_id in self._just_put or seen.drive in self._state.put_on_drive.get(part_id, ())):
+            if part_id not in base or not (part_id in self._just_put or seen.drive in self._state.known_on_drive.get(part_id, ())):
                 return seen
             return seen._replace(drive=seen.sheet or base[part_id]["md5"])
         return {part_id: as_written(part_id, seen) for part_id, seen in on_drive.items()}
@@ -455,7 +460,8 @@ class CatalogCore:
         """
         with self._lock:
             if not is_current():
-                return _Step(self._state.rows, Merged(self._state.rows, remote), Outgoing(), remote)
+                rows = self._state.rows
+                return _Step(Reconciled(Merged(rows, remote), rows, remote), Outgoing(), remote)
             # 讀過之後才寫上去的內容指紋是對的，不必再換成那時 Drive 上的
             parts = remote[SHEET_PARTS]
             self._on_drive = {
@@ -463,17 +469,14 @@ class CatalogCore:
                 if part_id not in parts or parts[part_id]["md5"] == seen.sheet
             }
             remote = as_on_drive(remote, self._on_drive)
-            base = acknowledged(self._base, self._state.sent, remote)
-            rows = with_shared_composers(base, self._state.rows, remote)
-            both = merged(base, rows, remote)
-            out = outgoing(both, remote, self._held())
-            state = replace(self._state, rows=rows, sent=out.sent)
-            if base != self._base:
-                self._state, self._base = self._store.save_read(state, base), base
-            elif state != self._state:
-                self._store.save(state)
-                self._state = state
-            return _Step(self._state.rows, both, out, base)
+            found = reconciled(self._state.rows, self._state.sent, self._base, remote)
+            # 合好之後登記的檔可能換成別台傳的那一個了：這台電腦的內容還沒放進去的，先不說它就在裡面
+            held = held_parts(with_merged(self._state, found.both.rows, found.both.base))
+            out = outgoing(found.both, remote, held)
+            changed = self._keep_read(replace(self._state, rows=found.rows, sent=out.sent), found.base)
+        if changed:
+            self._tell()
+        return _Step(found, out, remote)
 
     def _sent(self, step: _Step, is_current: Callable[[], bool]) -> None:
         """寫進去了：base 往前，讀到的別處改的收進來；送的時候人又改的留著，下次再送
@@ -488,8 +491,8 @@ class CatalogCore:
         with self._lock:
             if not is_current():
                 return
-            done = settled(step.before, self._state.rows, step.both, step.out, step.base)
-            changed = self._keep_merged(replace(self._state, sent={}), done)
+            done = settled(step.found.rows, self._state.rows, step.found.both, step.out, step.found.base, step.remote)
+            changed = self._keep_merged(self._state, done)
         if changed:
             self._tell()
 
@@ -503,10 +506,8 @@ class CatalogCore:
         Returns:
             內容有沒有變
         """
-        self._conflicts = both.conflicts
-        uploads = still_wanted(state.uploads, both.rows, both.base, state.put_on_drive)
-        put = still_put(state.put_on_drive, both.rows, both.base, uploads)
-        state = replace(state, rows=both.rows, uploads=uploads, put_on_drive=put)
+        self._to_compare = False
+        state = replace(with_merged(state, both.rows, both.base), sent={}, conflicts=both.conflicts)
         return self._keep_read(state, both.base)
 
     # --- 傳到 Drive 的 ---
@@ -550,14 +551,27 @@ class CatalogCore:
                 }}
                 self._fill(replace(self._state, rows=rows))
 
+    def _let_go(self, upload: ScoreUpload, is_current: Callable[[], bool]) -> None:
+        """分譜登記的檔不能用了：拿掉登記，之後當成新的另外傳一個"""
+        part_id = upload.place.part_id
+        with self._lock:
+            parts = self._state.rows[SHEET_PARTS]
+            if is_current() and parts.get(part_id, {}).get("drive_file_id") == upload.file_id:
+                row = {**parts[part_id], "drive_file_id": "", "file_name": ""}
+                known = {key: contents for key, contents in self._state.known_on_drive.items() if key != part_id}
+                self._fill(replace(
+                    self._state, rows={**self._state.rows, SHEET_PARTS: {**parts, part_id: row}},
+                    uploads={**self._state.uploads, part_id: ""}, known_on_drive=known,
+                ))
+
     def _putting(self, upload: ScoreUpload, is_current: Callable[[], bool]) -> None:
         """要換掉登記過的檔的內容了：先記下放的是什麼"""
         part_id = upload.place.part_id
         with self._lock:
             if is_current():
                 self._just_put.add(part_id)
-                contents = dict.fromkeys((*self._state.put_on_drive.get(part_id, ()), upload.md5))
-                self._fill(replace(self._state, put_on_drive={**self._state.put_on_drive, part_id: list(contents)}))
+                contents = dict.fromkeys((*self._state.known_on_drive.get(part_id, ()), upload.md5))
+                self._fill(replace(self._state, known_on_drive={**self._state.known_on_drive, part_id: list(contents)}))
 
     def _uploaded(self, upload: ScoreUpload, file: DriveFile, is_current: Callable[[], bool]) -> None:
         """一份的內容到了 Drive：登記在分譜上；傳的時候人又換了內容的，之後再以同一個檔傳一次"""
@@ -573,11 +587,10 @@ class CatalogCore:
             elif part_id in uploads:
                 uploads[part_id] = file.id
             rows = {**self._state.rows, SHEET_PARTS: {**parts, part_id: row}}
-            put = dict(self._state.put_on_drive)
-            if part_id in put:
-                self._just_put.add(part_id)
-                put[part_id] = [upload.md5]  # Drive 上確定是這一份了
-            self._fill(replace(self._state, rows=rows, uploads=uploads, put_on_drive=still_put(put, rows, self._base, uploads)))
+            self._just_put.add(part_id)
+            known = {**self._state.known_on_drive, part_id: [upload.md5]}  # Drive 上確定是這一份了
+            known = still_known(known, rows, self._base, uploads)
+            self._fill(replace(self._state, rows=rows, uploads=uploads, known_on_drive=known))
 
     def _take_content(self, file_id: str, md5: str, is_current: Callable[[], bool]) -> None:
         """Drive 上的檔換了內容，新的已經抄下來：分譜記的內容跟著換，算 Google 那邊的改動"""
@@ -604,7 +617,11 @@ class CatalogCore:
             return False
         is_same = state.rows == self._state.rows
         view = self._view if is_same and state.locale == self._state.locale else CatalogView(state)
-        self._state, self._base, self._view = self._store.save_read(state, base), base, view
+        if state.base and base == self._base:
+            self._store.save(state)
+        else:
+            state = self._store.save_read(state, base)
+        self._state, self._base, self._view = state, base, view
         self._look_over()
         return not is_same
 
@@ -674,6 +691,10 @@ class _Keeper:
     def folder_gone(self, edition_id: str, folder_id: str, is_current: Callable[[], bool]) -> None:
         """版本登記的資料夾被人刪掉了"""
         self._core._folder_gone(edition_id, folder_id, is_current)
+
+    def let_go(self, upload: ScoreUpload, is_current: Callable[[], bool]) -> None:
+        """登記的檔不能用了"""
+        self._core._let_go(upload, is_current)
 
     def putting(self, upload: ScoreUpload, is_current: Callable[[], bool]) -> None:
         """要換掉登記過的檔的內容了"""

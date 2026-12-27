@@ -712,12 +712,20 @@ class _DriveItem:
     mime_type: str
     parents: List[str]
     revisions: List[Tuple[str, bytes]] = field(default_factory=list)
-    trashed: bool = False
+    # 人（或泠靈）把它丟進垃圾桶了；上層資料夾被丟掉的看 trashed
+    thrown_away: bool = False
     # 什麼時候改過（RFC 3339）
     modified: str = "2026-12-01T00:00:00.000Z"
     kept: set = field(default_factory=set)
     # 別人分享給這個帳號的（在「與我共用」裡）
     shared: bool = False
+    # Drive 上全部的檔案與資料夾，看上層資料夾用
+    others: Mapping[str, "_DriveItem"] = field(default_factory=dict, repr=False)
+
+    @property
+    def trashed(self) -> bool:
+        """在垃圾桶裡：自己或上層的資料夾被丟掉了（files 的 trashed 兩種都算）"""
+        return self.thrown_away or any(self.others[parent].trashed for parent in self.parents if parent in self.others)
 
     @property
     def content(self) -> bytes:
@@ -788,8 +796,8 @@ class FakeDrive:
         return item_id
 
     def trash(self, file_id: str) -> None:
-        """把檔案丟進垃圾桶"""
-        self._items[file_id].trashed = True
+        """把檔案或資料夾丟進垃圾桶；資料夾裡面的也跟著在垃圾桶裡"""
+        self._items[file_id].thrown_away = True
 
     def change_at(self, file_id: str, modified: str) -> None:
         """檔案上次是在什麼時候改的（RFC 3339）"""
@@ -979,7 +987,14 @@ class FakeDrive:
 
         def handle():
             """標成在垃圾桶裡"""
-            self._item(file_id).trashed = True
+            self._item(file_id).thrown_away = True
+        self._google.request(handle)
+
+    def take_out_of_trash(self, file_id: str) -> None:
+        """從垃圾桶拿回來；上層的資料夾還在垃圾桶裡時，它也還在"""
+        def handle():
+            """不再是被丟掉的"""
+            self._item(file_id).thrown_away = False
         self._google.request(handle)
 
     def download(self, file_id: str) -> bytes:
@@ -1055,7 +1070,7 @@ class FakeDrive:
         """加一個項目（檔案有第一個版本），回傳 ID；沒給 ID 時自己編一個"""
         item_id = item_id or next(self._ids)
         revisions = [] if mime_type == DRIVE_FOLDER_MIME else [(next(self._revision_ids), content)]
-        self._items[item_id] = _DriveItem(item_id, name, mime_type, [_real_id(parent)], revisions)
+        self._items[item_id] = _DriveItem(item_id, name, mime_type, [_real_id(parent)], revisions, others=self._items)
         return item_id
 
 

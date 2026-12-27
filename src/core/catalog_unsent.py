@@ -14,16 +14,14 @@
 """
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import AbstractSet, Dict, FrozenSet, Iterable, Mapping, Sequence, Set, Tuple
+from typing import AbstractSet, Dict, FrozenSet, Mapping, Sequence, Set
 
+from core.catalog_conflicts import Conflict, Place, undecided
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
+    REGISTER, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
-from core.catalog_merge import REGISTER, STAMPS, Conflict, Merged, Row, merged
-from core.catalog_state import Rows
-
-# 一處：哪張工作表的哪一列；曲目、版本、樂章與時長都算在那首曲目
-Place = Tuple[str, str]
+from core.catalog_merge import Merged, merged
+from core.catalog_rows import Row, Rows
 
 
 @dataclass(frozen=True)
@@ -67,7 +65,7 @@ def outgoing(both: Merged, remote: Rows, held: AbstractSet[str] = frozenset()) -
     cells: Dict[str, Dict[str, Row]] = {}
     added: Dict[str, Dict[str, Row]] = {}
     removed: Dict[str, FrozenSet[str]] = {}
-    unsettled = _unsettled(both.conflicts)
+    unsettled = undecided(both.conflicts)
     for sheet, rows in both.rows.items():
         theirs = remote[sheet]
         for row_id, row in rows.items():
@@ -129,7 +127,7 @@ def acknowledged(base: Rows, sent: Rows, remote: Rows) -> Rows:
     return result
 
 
-def settled(before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows) -> Merged:
+def settled(before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows, remote: Rows) -> Merged:
     """寫進去之後，這台電腦接下來的內容與 base
 
     送的時候人又改的留著：只有那一格 base 往前，下次再送；那一格 Google 上同時也改過的，算兩邊改到同一格。
@@ -140,28 +138,34 @@ def settled(before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows) ->
         both: before 跟 Google 上的合好的
         out: 寫進去的
         base: 合的時候的 base
+        remote: 寫之前 Google 上的
     """
     next_base = written(both.base, out)
     if now is before:
         return Merged(both.rows, next_base, both.conflicts)
     again = merged(before, now, both.rows)
+    there = written(remote, out)
     kept: Dict[str, Dict[str, Row]] = {}
     for conflict in again.conflicts:
-        rows = kept.setdefault(conflict.sheet, dict(next_base[conflict.sheet]))
-        for row_id in conflict.row_ids:
-            old = base[conflict.sheet].get(row_id)
-            if not conflict.keys and old is not None:
-                rows[row_id] = old
-            elif conflict.keys and old is not None and row_id in rows:
+        for sheet, row_id in conflict.places:
+            rows, old = kept.setdefault(sheet, dict(next_base[sheet])), base[sheet].get(row_id)
+            if conflict.keys and old is not None and row_id in rows:
                 rows[row_id] = {**rows[row_id], **{key: old.get(key, "") for key in conflict.keys}}
-    conflicts = dict.fromkeys((*both.conflicts, *again.conflicts))
-    return Merged(again.rows, {**next_base, **kept}, tuple(conflicts))
+            elif not conflict.keys and old is not None:
+                rows[row_id] = old
+            elif not conflict.keys:
+                rows.pop(row_id, None)  # 送的時候才從 Google 收進來的，還沒選好之前下次照樣算新的
+    conflicts = {
+        (conflict.places, conflict.keys): conflict
+        for conflict in (*both.conflicts, *(each.seen_in(there) for each in again.conflicts))
+    }
+    return Merged(again.rows, {**next_base, **kept}, tuple(conflicts.values()))
 
 
 def unsent_places(
     base: Rows, rows: Rows, conflicts: Sequence[Conflict] = (), held: AbstractSet[str] = frozenset(), sent: Rows = MappingProxyType({}),
 ) -> Set[Place]:
-    """還沒寫進 Google 上的譜庫目錄的有哪幾處；要人選的不算
+    """還沒寫進 Google 上的譜庫目錄的有哪幾處：曲目、版本、樂章與時長都算在那首曲目；要人選的不算
 
     Args:
         base: 上次同步時的樣子
@@ -170,7 +174,7 @@ def unsent_places(
         held: 先不寫登記的檔的分譜（outgoing）
         sent: 送出去了、還不知道有沒有寫進去的：人已經改回原樣的也算，Google 上可能是改回去之前的
     """
-    unsettled = _unsettled(conflicts) | {(SHEET_PARTS, row_id, key) for row_id in held for key in REGISTER}
+    unsettled = undecided(conflicts) | {(SHEET_PARTS, row_id, key) for row_id in held for key in REGISTER}
     new_composers: Set[Place] = set()
     places: Set[Place] = set()
     for sheet, now in rows.items():
@@ -199,9 +203,3 @@ def _place(sheet: str, row_id: str, row: Row, rows: Rows) -> Place:
         return SHEET_PIECES, row["piece_id"] or rows[SHEET_EDITIONS].get(row["edition_id"], {}).get("piece_id", "")
     return sheet, row_id
 
-
-def _unsettled(conflicts: Iterable[Conflict]) -> Set[Tuple[str, str, str]]:
-    """兩邊改到同一格的：（工作表，編號，欄）；整列的欄是空字串"""
-    return {
-        (conflict.sheet, row_id, key) for conflict in conflicts for row_id in conflict.row_ids for key in conflict.keys or ("",)
-    }

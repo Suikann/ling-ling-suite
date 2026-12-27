@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from typing import Dict, List, Mapping, NamedTuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
-from core.catalog_state import CatalogState, Rows
+from core.catalog_rows import Rows
+from core.catalog_state import CatalogState
 from core.movement_names import movement_numeral, movement_title
 
 

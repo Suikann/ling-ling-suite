@@ -33,7 +33,7 @@ class TestSending(unittest.TestCase):
         self.assertEqual((out.cells, list(out.added[SHEET_PIECES]), out.removed), (
             {SHEET_PIECES: {"p1": {"notes": "這裡"}}}, ["p9"], {SHEET_PIECES: {"p3"}},
         ))
-        done = settled(here, here, both, out, old)
+        done = settled(here, here, both, out, old, there)
         self.assertEqual(pieces(written(there, out)), {"p1": {"title": "壹", "notes": "這裡"}, "p2": {"title": "二"}, "p9": {"title": "新的"}})
         self.assertEqual((pieces(done.rows), unsent_places(done.base, done.rows)), (pieces(written(there, out)), set()))
 
@@ -67,7 +67,7 @@ class TestChangedWhileSending(unittest.TestCase):
     def after(self, old: dict, sent: dict, there: dict, now: dict):
         """送出 sent 之後，這台電腦已經是 now"""
         both = merged(old, sent, there)
-        return settled(sent, now, both, outgoing(both, there), old)
+        return settled(sent, now, both, outgoing(both, there), old, there)
 
     def test_what_was_typed_meanwhile_stays_and_goes_next_time(self):
         done = self.after(content(p1={"title": "春"}), content(p1={"title": "夏"}), content(p1={"title": "春"}), content(p1={"title": "秋"}))
@@ -142,13 +142,13 @@ class TestTwoComputersAtRandom(unittest.TestCase):
             both = merged(base, before, google)
             self.assertEqual(both.conflicts, ())
             out = outgoing(both, google)
-            google = written(google, out)
+            there, google = google, written(google, out)
             if not quiet and chance.random() < 0.4:
                 change(number)
             if not answers:
                 each.update(base=base, sent=out.sent)
                 return
-            done = settled(before, each["rows"], both, out, base)
+            done = settled(before, each["rows"], both, out, base, there)
             self.assertEqual(done.conflicts, ())
             each.update(base=done.base, rows=done.rows, sent={})
         for _step in range(12):
@@ -207,13 +207,13 @@ class TestTwoComputersAtRandom(unittest.TestCase):
             for row_id in out.removed.get(SHEET_PARTS, ()):
                 theirs, seen = google[SHEET_PARTS][row_id], base[SHEET_PARTS][row_id]
                 self.assertEqual({**theirs, "sort_order": ""}, {**seen, "sort_order": ""})
-            google = written(google, out)
+            there, google = google, written(google, out)
             if chance.random() < 0.3:
                 change(each)
             if not answers:
                 each.update(base=base, sent=out.sent)
                 return
-            done = settled(before, each["rows"], both, out, base)
+            done = settled(before, each["rows"], both, out, base, there)
             if each["rows"] is before:
                 self.assertEqual(unsent_places(done.base, done.rows, done.conflicts), set())
             each.update(base=done.base, rows=done.rows, sent={})

@@ -16,20 +16,20 @@
     unpacked(packed(state)) == state
 """
 from dataclasses import dataclass, field, replace
-from typing import Any, Collection, Dict, Iterable, List, Mapping, Sequence, Set
+from typing import Any, Collection, Dict, Iterable, List, Mapping, Sequence, Set, Tuple
 
+from core.catalog_conflicts import Conflict
 from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS, SHEET_PARTS
 from core.catalog_headers import header_row
 from core.catalog_numbering import is_numbered
-from core.catalog_rows import read_records
-
-# 工作表 → 編號 → 欄位鍵 → 文字
-Rows = Mapping[str, Mapping[str, Mapping[str, str]]]
+from core.catalog_rows import Rows, read_records
 
 # 存成檔案的格式。多一欄、一張工作表或一個鍵時不必改：舊版不認得就不打開（_check_known）；原本就有的東西改了意思才加一
 FORMAT = 1
 _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY = "format", "locale", "rows", "name", "base"
-_UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _PUT_KEY = "uploads", "folders", "sent", "put_on_drive"
+_UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY, _CONFLICTS_KEY = "uploads", "folders", "sent", "known_on_drive", "conflicts"
+# known_on_drive 以前叫 put，只有還沒發行的版本寫過，不讀
+_CONFLICT_KEYS = ("sheet", "row_ids", "keys", "along", "theirs")
 
 
 class NewerCatalog(Exception):
@@ -48,7 +48,9 @@ class CatalogState:
         uploads: 這台電腦放的、內容還沒到 Drive 的分譜 → 要放在哪個 Drive 檔；還沒要到 ID 的是空字串（core/catalog_files.py）
         folders: 要建的資料夾 → 預先要到的 Drive ID；建好就拿掉（「樂譜」的留著，下次要建時用）
         sent: 上次送出去、還不知道有沒有寫進去的（core/catalog_unsent.py 的 Outgoing.sent）；只有那幾欄
-        put_on_drive: 換內容的分譜 → 這台電腦放到那個 Drive 檔、試算表還沒寫的內容；Drive 上是它們時不是別處換的
+        known_on_drive: 換過內容、試算表還沒寫的分譜 → 登記的那個 Drive 檔裡可能是哪些內容：換之前的，與這台電腦放過的；
+            Drive 上是別的時，就是別處也換過
+        conflicts: 兩邊改到同一格、要人選的；上次跟 Google 上的合在一起時比出來的
     """
     locale: str
     rows: Rows
@@ -57,7 +59,8 @@ class CatalogState:
     uploads: Mapping[str, str] = field(default_factory=dict)
     folders: Mapping[str, str] = field(default_factory=dict)
     sent: Rows = field(default_factory=dict)
-    put_on_drive: Mapping[str, Sequence[str]] = field(default_factory=dict)
+    known_on_drive: Mapping[str, Sequence[str]] = field(default_factory=dict)
+    conflicts: Tuple[Conflict, ...] = ()
 
     @classmethod
     def empty(cls, locale: str) -> "CatalogState":
@@ -98,11 +101,19 @@ def packed(state: CatalogState) -> Dict[str, Any]:
     """換成可以存成 JSON 的樣子；空白的欄不寫，檔案小很多"""
     return {
         _FORMAT_KEY: FORMAT, _LOCALE_KEY: state.locale, _NAME_KEY: state.name, _BASE_KEY: state.base,
-        _UPLOADS_KEY: state.uploads, _FOLDERS_KEY: state.folders, _SENT_KEY: state.sent, _PUT_KEY: state.put_on_drive,
-        _ROWS_KEY: {
-            sheet: {row_id: {key: value for key, value in row.items() if value} for row_id, row in rows.items()}
-            for sheet, rows in state.rows.items()
-        },
+        _UPLOADS_KEY: state.uploads, _FOLDERS_KEY: state.folders, _SENT_KEY: state.sent, _KNOWN_KEY: state.known_on_drive,
+        _CONFLICTS_KEY: [dict(zip(_CONFLICT_KEYS, (
+            each.sheet, each.row_ids, each.keys, each.along, _packed_rows(each.theirs),
+        ))) for each in state.conflicts],
+        _ROWS_KEY: _packed_rows(state.rows),
+    }
+
+
+def _packed_rows(rows: Rows) -> Rows:
+    """空白的欄不寫"""
+    return {
+        sheet: {row_id: {key: value for key, value in row.items() if value} for row_id, row in found.items()}
+        for sheet, found in rows.items()
     }
 
 
@@ -118,7 +129,8 @@ def unpacked(data: Any) -> CatalogState:
     if data[_FORMAT_KEY] > FORMAT:
         raise NewerCatalog(f"format {data[_FORMAT_KEY]}")
     _check_known(data, (
-        _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY, _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _PUT_KEY,
+        _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY, _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY,
+        _CONFLICTS_KEY,
     ))
     locale, stored = data.get(_LOCALE_KEY), data.get(_ROWS_KEY)
     name, base = data.get(_NAME_KEY, ""), data.get(_BASE_KEY, "")
@@ -132,10 +144,31 @@ def unpacked(data: Any) -> CatalogState:
     _check_known(sent, NUMBERED_SHEETS)
     for sheet, partial in sent.items():
         _check_rows(sheet, partial)
-    put = data.get(_PUT_KEY, {})
+    put = data.get(_KNOWN_KEY, {})
     if not isinstance(put, dict) or not all(isinstance(contents, list) for contents in put.values()):
-        raise ValueError("unreadable put_on_drive")
-    return CatalogState(locale, rows, name, base, _texts(data, _UPLOADS_KEY), _texts(data, _FOLDERS_KEY), sent, put)
+        raise ValueError("unreadable known_on_drive")
+    return CatalogState(
+        locale, rows, name, base, _texts(data, _UPLOADS_KEY), _texts(data, _FOLDERS_KEY), sent, put,
+        _unpacked_conflicts(data.get(_CONFLICTS_KEY, [])),
+    )
+
+
+def _unpacked_conflicts(stored: Any) -> Tuple[Conflict, ...]:
+    """要人選的每一處"""
+    found = []
+    for each in stored if isinstance(stored, list) else [None]:
+        if not isinstance(each, dict):
+            raise ValueError("unreadable conflicts")
+        _check_known(each, _CONFLICT_KEYS)
+        try:
+            sheet, row_ids, keys, along, theirs = (each[key] for key in _CONFLICT_KEYS)
+            _check_known((sheet, *theirs), NUMBERED_SHEETS)
+            _check_known(keys, SHEET_HEADERS[sheet])
+            rows = {name: _unpacked_rows(name, rows) for name, rows in theirs.items()}
+            found.append(Conflict(sheet, tuple(row_ids), tuple(keys), tuple((name, row_id) for name, row_id in along), rows))
+        except (KeyError, TypeError) as error:
+            raise ValueError("unreadable conflicts") from error
+    return tuple(found)
 
 
 def _texts(data: Mapping[str, Any], key: str) -> Dict[str, str]:

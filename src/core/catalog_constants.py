@@ -67,7 +67,8 @@ SHEET_LOANS_PAGE = "外借"
 SHEET_INSTRUMENTS_PAGE = "樂器"
 
 # 這一列什麼時候、在哪一台電腦改的，每張人會改的工作表最後都有；只由程式填
-_CHANGED = ["changed_at", "changed_by"]
+STAMPS = ("changed_at", "changed_by")
+_CHANGED = [*STAMPS]
 _CHANGED_ZH = {"changed_at": "改動時間", "changed_by": "在哪裡改的"}
 
 # 新增的欄只加在後面，既有的譜庫打開時補上欄名（services/catalog_writer.py 的 _open_layout）
@@ -160,6 +161,17 @@ NUMBERED_SHEETS = (
     SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_DURATIONS,
     SHEET_SECTIONS, SHEET_CONCERTS, SHEET_CONCERT_HEADCOUNTS, SHEET_LOANS, SHEET_INSTRUMENTS,
 )
+
+# 登記的檔：Drive 檔案 ID、檔名與內容（MD5），一律一起寫（core/catalog_register.py 的 file_cells）
+REGISTER = ("drive_file_id", "file_name", "md5")
+
+# 泠靈自己填的欄：人的操作不寫，改回去時也不動它。加這種欄時登記在這裡；內容指紋（md5）是人放的譜，不算
+FILLED_COLUMNS = {
+    sheet: (
+        *{SHEET_EDITIONS: ("drive_folder_id",), SHEET_PARTS: REGISTER[:2]}.get(sheet, ()),
+        *(column for column in SHEET_HEADERS[sheet] if column in STAMPS),
+    ) for sheet in NUMBERED_SHEETS
+}
 
 # 頁面紀錄開始記程式用的工作表有哪些欄之前，每張有幾欄；是舊的譜庫的樣子，不隨 SHEET_HEADERS 改。不在這裡的那時還沒有
 COLUMNS_BEFORE_LAYOUTS = {

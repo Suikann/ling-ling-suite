@@ -25,7 +25,8 @@ import uuid
 from dataclasses import dataclass, replace
 from typing import Iterator, NamedTuple, Optional, Set, Tuple
 
-from core.catalog_state import CatalogState, NewerCatalog, Rows, packed, unpacked
+from core.catalog_rows import Rows
+from core.catalog_state import CatalogState, NewerCatalog, packed, unpacked
 from core.catalog_trouble import Trouble, TroubleKind
 from core.constants import PDF_EXTENSION
 from core.filename import numbered

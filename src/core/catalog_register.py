@@ -14,7 +14,7 @@
 """
 from typing import Dict, Mapping, Optional, Sequence, Set, Tuple
 
-from core.catalog_constants import CATALOG_TRUE, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import CATALOG_TRUE, REGISTER, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_edits import SheetEdits
 from core.catalog_models import DriveFile, Edition, Part, Piece
 from core.catalog_rows import numbered_models, read_models
@@ -47,9 +47,7 @@ def add_editions(
 
 def file_cells(file: Optional[DriveFile]) -> Dict[str, str]:
     """分譜列登記一份檔的三欄：Drive 檔案 ID、檔名與內容，要一起寫，內容才不會指著上一份檔；沒有登記檔時三欄都是空白"""
-    return {"drive_file_id": file.id, "file_name": file.name, "md5": file.md5} if file else {
-        "drive_file_id": "", "file_name": "", "md5": "",
-    }
+    return dict(zip(REGISTER, (file.id, file.name, file.md5) if file else ("", "", "")))
 
 
 def register_file(edits: SheetEdits, target: Tuple[int, Part], file: Optional[DriveFile]) -> str:

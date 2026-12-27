@@ -123,7 +123,7 @@ class CatalogMirror:
                 kind = StatusKind.INCOMPLETE
             else:
                 kind = StatusKind.NOT_UPDATED if self._troubles else StatusKind.COMPLETE
-            return CatalogStatus(kind, remaining, lacking, self._unread, tuple(self._troubles))
+            return CatalogStatus(kind, remaining, lacking, why=self._unread, troubles=tuple(self._troubles))
 
     @property
     def is_read(self) -> bool:

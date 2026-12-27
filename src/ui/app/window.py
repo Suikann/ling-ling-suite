@@ -205,9 +205,9 @@ class AppWindow(QMainWindow):
         if not self._sending_again or status.kind in (StatusKind.READING, StatusKind.UPLOADING):
             return
         self._sending_again = False
-        if not status.unsent and not any(each.is_upload for each in status.lacking):
+        if not (status.unsent or status.not_sent or status.conflicts):
             self.say(phrase("status.sent"))
-        elif status.lacking and all(each.why is Why.BROKEN for each in status.lacking if each.is_upload):
+        elif status.not_sent and all(each.why is Why.BROKEN for each in status.not_sent):
             self.say(phrase("status.only_broken"))
 
     def _show_waiting(self):

@@ -13,9 +13,10 @@ from dataclasses import replace
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_columns import SheetTroubleKind
-from core.catalog_constants import NUMBERED_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import (
+    NUMBERED_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, STAMPS,
+)
 from core.catalog_errors import CatalogError, CatalogErrorKind
-from core.catalog_merge import STAMPS
 from core.catalog_state import CatalogState, packed, unpacked
 from core.catalog_status import StatusKind, Why
 from services.catalog_sending import LONGEST_SECONDS, QUIET_SECONDS
@@ -253,7 +254,7 @@ class TestOffline(SendingTestCase):
         self.import_into(core, self.spring_wind())
         path = os.path.join(self.temporary, "這台", "catalogs", "google", "catalog.json")
         old = packed(core._state)
-        for key in ("uploads", "folders", "sent", "put_on_drive"):
+        for key in ("uploads", "folders", "sent", "known_on_drive"):
             del old[key]
         core._files.write_json_atomic(path, old)
         again = self.started()
@@ -472,7 +473,7 @@ class TestTwoComputers(SendingTestCase):
         self.jobs.advance(30)
         self.assertEqual(self.row_of(SHEET_PIECES, id=self.piece)["notes"], "甲改的")
         self.assertEqual((self.notes(self.there), self.there.status.conflicts, self.there.status.unsent), ("乙改的", 1, 0))
-        self.assertIs(self.there.status.kind, StatusKind.NOT_UPDATED)
+        self.assertEqual((self.there.status.kind, self.there.status.can_retry), (StatusKind.UNDECIDED, False))
         self.assertEqual((self.notes(self.here), self.notes(self.here, "genre")), ("甲改的", "合奏曲"))
         requests = self.google.sheets_requests
         self.jobs.advance(3600)
@@ -632,7 +633,7 @@ class TestScores(SendingTestCase):
         md5 = self.replace_score(self.core, part.part_id, numbered_pdf(os.path.join(self.outside, "新.pdf"), "new"))
         self.jobs.advance(60)
         self.assertEqual(self.google.drive.content(file_id), b"%PDF-1.4 theirs")
-        self.assertEqual([(each.why, each.is_upload) for each in self.core.status.lacking], [(Why.CHANGED, True)])
+        self.assertEqual([each.why for each in self.core.status.not_sent], [Why.CHANGED])
         self.core.start()
         self.jobs.advance(60)
         self.assertEqual((self.google.drive.content(file_id), self.core.status.conflicts), (b"%PDF-1.4 theirs", 1))
@@ -669,14 +670,14 @@ class TestScores(SendingTestCase):
         self.jobs.advance(60)
         status = self.core.status
         self.assertEqual((status.kind, status.unsent), (StatusKind.INCOMPLETE, 0))
-        self.assertEqual([(each.place.title, each.place.voice, each.why) for each in status.lacking], [
+        self.assertEqual([(each.place.title, each.place.voice, each.why) for each in status.not_sent], [
             ("將進酒", "梆笛", Why.BROKEN), ("將進酒", "二胡", Why.NO_ANSWER),
         ])
         self.assertTrue(status.can_retry)
         del self.google.drive.upload
         self.core.start()
         self.jobs.advance(60)
-        self.assertEqual([each.why for each in self.core.status.lacking], [Why.BROKEN])
+        self.assertEqual([each.why for each in self.core.status.not_sent], [Why.BROKEN])
         self.assertFalse(self.core.status.can_retry)
         self.assertEqual(len(self.drive_files()), 3)
 
@@ -699,7 +700,7 @@ class TestScores(SendingTestCase):
         self.google.drive.fail_upload(1, CatalogErrorKind.NO_SPACE)
         self.import_into(self.core, self.spring_wind())
         self.jobs.advance(60)
-        self.assertEqual([each.why for each in self.core.status.lacking], [Why.NO_SPACE])
+        self.assertEqual([each.why for each in self.core.status.not_sent], [Why.NO_SPACE])
         self.assertTrue(self.core.status.can_retry)
 
     def test_a_catalog_that_lost_a_column_meanwhile_is_not_written(self):

@@ -149,6 +149,8 @@ DEFAULT_RATE_LIMIT_RETRIES = 5
 DEFAULT_FIRST_WAIT_SECONDS = 1.0
 # 找還沒登記的資料夾裡有沒有版本資料夾時，一次查詢最多列幾個資料夾的內容（查詢字串不要太長）
 _PARENTS_PER_QUERY = 40
+# 從垃圾桶拿回來時，一層一層各被丟掉過的最多拿幾次
+_NESTED_TRASH = 5
 # 找譜庫時達到用量上限：上限每分鐘重新計算，等一分鐘再接著找；一直不行時最多等幾次
 _QUOTA_SECONDS = 60
 _QUOTA_WAITS = 5
@@ -3614,6 +3616,35 @@ class CatalogService:
             if error.kind is CatalogErrorKind.NOT_FOUND:
                 return None
             raise
+
+    def revive(self, file_id: str) -> Optional[DriveFile]:
+        """Drive 上一個檔或資料夾，在垃圾桶裡的先拿回來（不在時一次請求）；回到原本的地方，連結不變
+
+        上層的資料夾被丟掉的，拿回來的是那個資料夾：裡面的也都一起回來。
+
+        Returns:
+            不在垃圾桶裡的；已經清掉、這個帳號看不到或拿不回來時為 None
+
+        Raises:
+            CatalogError: 連不上這類的原因
+        """
+        for _attempt in range(_NESTED_TRASH):
+            file = self._visible_file(file_id)
+            if file is None or not file.trashed:
+                return file
+            thrown = file
+            while thrown.parents:
+                parent = self._visible_file(thrown.parents[0])
+                if parent is None or not parent.trashed:
+                    break
+                thrown = parent
+            try:
+                self._call(lambda: self._drive.take_out_of_trash(thrown.id))
+            except CatalogError as error:
+                if error.kind in (CatalogErrorKind.NOT_FOUND, CatalogErrorKind.NO_PERMISSION):
+                    return None
+                raise
+        return None
 
     def _live_file(self, file_id: str) -> Optional[DriveFile]:
         """Drive 上還在（不在垃圾桶）的檔；已經沒有或在垃圾桶裡時為 None"""

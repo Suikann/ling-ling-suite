@@ -755,6 +755,13 @@ class TestDriveWriteRequests(unittest.TestCase):
         self.assertIn("/files/f1", http.request_sequence[0][0])
         self.assertEqual(http.request_sequence[0][1], "PATCH")
 
+    def test_takes_a_file_out_of_the_trash_in_one_update(self):
+        http = HttpMockSequence([ok(self.FILE)])
+        GoogleDrive(http=http).take_out_of_trash("f1")
+        self.assertEqual(sent_body(http, 0), {"trashed": False})
+        self.assertIn("/files/f1", http.request_sequence[0][0])
+        self.assertEqual(http.request_sequence[0][1], "PATCH")
+
 
 class TestDriveUploads(unittest.TestCase):
     """存入用的 Drive 請求：預先要 ID、以指定 ID 上傳、換內容連同改名與搬移；大檔用 resumable 上傳"""

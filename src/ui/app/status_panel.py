@@ -29,13 +29,14 @@ _FACES: Dict[StatusKind, Tuple[str, Phrase, bool]] = {
     StatusKind.DOWNLOADING: ("cloud_down", phrase("status.downloading"), False),
     StatusKind.INCOMPLETE: ("cloud_off", phrase("status.incomplete"), True),
     StatusKind.NOT_UPDATED: ("cloud_off", phrase("status.not_updated"), True),
+    StatusKind.UNDECIDED: ("cloud_ok", phrase("status.undecided"), True),
     StatusKind.COMPLETE: ("cloud_ok", phrase("status.complete"), False),
 }
 # 有幾份沒傳上去的，比沒下載下來的先說
 _NOT_SENT = ("cloud_off", phrase("status.not_sent"), True)
 # 一份譜沒傳上去的原因
 _WHY_NOT_SENT = {
-    Why.GONE: phrase("status.why.gone"), Why.NO_PERMISSION: phrase("status.why.not_allowed"),
+    Why.NO_PERMISSION: phrase("status.why.not_allowed"),
     Why.NO_ANSWER: phrase("status.why.no_answer"), Why.BROKEN: phrase("status.why.broken"),
     Why.NO_SPACE: phrase("status.why.no_space"), Why.NO_FOLDER: phrase("status.why.no_folder"),
     Why.CHANGED: phrase("status.why.changed"),
@@ -83,9 +84,8 @@ def about(status: CatalogStatus, on_google: bool = True) -> Phrase:
     if status.kind is StatusKind.OFFLINE and status.remaining:
         return phrase("status.offline.remaining", count=status.remaining)
     if status.kind is StatusKind.INCOMPLETE:
-        failed = _not_sent(status)
-        if failed:
-            return phrase("status.not_sent.about", count=failed)
+        if status.not_sent:
+            return phrase("status.not_sent.about", count=len(status.not_sent))
         return phrase("status.incomplete.about", count=len(status.lacking))
     return {
         StatusKind.EXPIRED: phrase("status.expired.about"), StatusKind.UNCHOSEN: phrase("status.unchosen.about"),
@@ -93,13 +93,9 @@ def about(status: CatalogStatus, on_google: bool = True) -> Phrase:
         StatusKind.READING: phrase("status.reading.about"),
         StatusKind.UPLOADING: phrase("status.uploading.about", count=status.unsent),
         StatusKind.DOWNLOADING: phrase("status.downloading.about", count=status.remaining),
+        StatusKind.UNDECIDED: phrase("status.conflicts", count=status.conflicts),
         StatusKind.NOT_UPDATED: phrase("status.not_updated.about"), StatusKind.COMPLETE: phrase("status.complete.about"),
     }[status.kind]
-
-
-def _not_sent(status: CatalogStatus) -> int:
-    """有幾份沒傳上去"""
-    return sum(each.is_upload for each in status.lacking)
 
 
 def _notes(status: CatalogStatus) -> List[Phrase]:
@@ -107,9 +103,9 @@ def _notes(status: CatalogStatus) -> List[Phrase]:
     notes = [_trouble(each) for each in status.troubles]
     if status.unsent and status.kind in (StatusKind.FULL, StatusKind.UNREADABLE, StatusKind.NOT_UPDATED):
         notes.append(phrase("status.unsent", count=status.unsent))
-    if status.kind is StatusKind.INCOMPLETE and 0 < _not_sent(status) < len(status.lacking):
-        notes.append(phrase("status.incomplete.about", count=len(status.lacking) - _not_sent(status)))
-    if status.conflicts:
+    if status.kind is StatusKind.INCOMPLETE and status.not_sent and status.lacking:
+        notes.append(phrase("status.incomplete.about", count=len(status.lacking)))
+    if status.conflicts and status.kind is not StatusKind.UNDECIDED:
         notes.append(phrase("status.conflicts", count=status.conflicts))
     if status.kind is StatusKind.UNREADABLE and status.why is not Why.NOT_STORED and not status.never_read:
         notes.append(phrase("status.unreadable.kept"))
@@ -147,7 +143,7 @@ class StatusButton(RailButton):
     def refresh(self):
         """照現在的狀態重寫"""
         status = self._catalogs.status
-        is_not_sent = status.kind is StatusKind.INCOMPLETE and _not_sent(status)
+        is_not_sent = status.kind is StatusKind.INCOMPLETE and status.not_sent
         icon_name, words, urgent = _NOT_SENT if is_not_sent else _FACES[status.kind]
         self.show_as(icon_name, words, urgent)
 
@@ -173,7 +169,7 @@ class StatusPanel(QWidget):
         self._catalogs, self._sign_in, self._choose, self._look_at = catalogs, sign_in, choose, look_at
         self._send_again = send_again
         self._button: Optional[QWidget] = None
-        self._listed: Tuple[LackingScore, ...] = ()
+        self._listed: Tuple[Tuple[LackingScore, Phrase], ...] = ()  # 列出來的，與原因怎麼寫
         self._voices: List[Text] = []  # 列出來的每一份是哪個聲部，曲名長時不縮它
         self._words = _wrapped(Text(""))
         self._notes, self._note_list = QWidget(), column(look.NOTE_GAP)
@@ -209,8 +205,11 @@ class StatusPanel(QWidget):
         for note in notes:
             self._note_list.addWidget(_wrapped(Text(note, "muted")))
         self._notes.setVisible(bool(notes))
-        if status.lacking != self._listed or not status.lacking:
-            self._list_lacking(status.lacking)
+        lacking = (
+            *((each, _WHY_NOT_SENT[each.why]) for each in status.not_sent), *((each, _WHY[each.why]) for each in status.lacking),
+        )
+        if lacking != self._listed or not lacking:
+            self._list_lacking(lacking)
         words, self._action = self._offer(status)
         self._act.set_words(words)
         self._acts.setVisible(words != "")
@@ -238,20 +237,18 @@ class StatusPanel(QWidget):
         self.close()
         self._action()
 
-    def _list_lacking(self, lacking: Tuple[LackingScore, ...]):
+    def _list_lacking(self, lacking: Tuple[Tuple[LackingScore, Phrase], ...]):
         """列出沒傳上去、沒抄下來的：哪一首哪一份、原因與「看這份」"""
         self._listed, self._voices = lacking, []
         clear(self._list)
-        for each in lacking[:_LISTED]:
-            self._list.addWidget(self._line(each))
+        for each, why in lacking[:_LISTED]:
+            self._list.addWidget(self._line(each.place, why))
         self._lines.setVisible(bool(lacking))
         self._more.setVisible(len(lacking) > _LISTED)
         self._more.set_words(phrase("status.more", count=len(lacking) - _LISTED))
 
-    def _line(self, lacking: LackingScore) -> QWidget:
+    def _line(self, place: ScorePlace, why: Phrase) -> QWidget:
         """一份：曲名與聲部，底下是原因，右邊是「看這份」"""
-        place = lacking.place
-
         def look_at():
             """收起來，到譜庫看這一份"""
             self.close()
@@ -263,7 +260,7 @@ class StatusPanel(QWidget):
         which.setSpacing(look.GAP)
         words = column(look.NOTE_GAP)
         words.addLayout(which)
-        words.addWidget(Text((_WHY_NOT_SENT if lacking.is_upload else _WHY)[lacking.why], "muted"))
+        words.addWidget(Text(why, "muted"))
         look_button = PushButton(phrase("status.look"), look_at)
         look_button.setEnabled(bool(place.piece_id))
         both, line = QWidget(), QWidget()

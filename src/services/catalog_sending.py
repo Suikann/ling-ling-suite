@@ -19,8 +19,7 @@ from core.catalog_columns import SheetTrouble, SheetTroubleKind
 from core.catalog_constants import NUMBERED_SHEETS
 from core.catalog_errors import CatalogErrorKind, as_catalog_error
 from core.catalog_numbering import is_numbered
-from core.catalog_rows import numbered_records
-from core.catalog_state import Rows
+from core.catalog_rows import Rows, numbered_records
 from core.catalog_unsent import Outgoing
 from core.locale import phrase
 from services.catalog_writer import CatalogBatch

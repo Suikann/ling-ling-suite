@@ -408,6 +408,10 @@ class GoogleDrive(_Gateway):
         """丟進垃圾桶（files.update）"""
         self._execute(self._api.files().update(fileId=file_id, body={"trashed": True}, fields="id"))
 
+    def take_out_of_trash(self, file_id: str) -> None:
+        """從垃圾桶拿回來（files.update）"""
+        self._execute(self._api.files().update(fileId=file_id, body={"trashed": False}, fields="id"))
+
     def download(self, file_id: str) -> bytes:
         """下載內容（files.get，alt=media），回傳原始位元組"""
         return self._send(self._api.files().get_media(fileId=file_id)) or b""

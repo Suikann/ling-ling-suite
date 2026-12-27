@@ -449,8 +449,8 @@ class TestLayout(GoogleWindowTestCase):
         place = ScorePlace("b0000002", "", "a0000001", "望春風", "高胡")
         far = ScorePlace("b0000002", "", "a0000001", "幻想曲《很長的曲名》與一個更長的副標題，第二樂章慢板", "Contrabass Clarinet")
         scores = [LackingScore(where, why) for why in (Why.GONE, Why.NO_PERMISSION, Why.DAMAGED, Why.NO_ANSWER) for where in (place, far)]
-        unsent = [LackingScore(where, why, is_upload=True) for why in (
-            Why.GONE, Why.NO_PERMISSION, Why.NO_ANSWER, Why.BROKEN, Why.NO_SPACE, Why.NO_FOLDER, Why.CHANGED,
+        unsent = [LackingScore(where, why) for why in (
+            Why.NO_PERMISSION, Why.NO_ANSWER, Why.BROKEN, Why.NO_SPACE, Why.NO_FOLDER, Why.CHANGED,
         ) for where in (place, far)]
         sheets = [SheetTrouble(kind, "編制與分譜", "作曲家編號", found, "C") for kind in SheetTroubleKind for found in ("", "K")]
         return [
@@ -459,8 +459,8 @@ class TestLayout(GoogleWindowTestCase):
             CatalogStatus(StatusKind.OFFLINE, 1200), CatalogStatus(StatusKind.DOWNLOADING, 1200),
             *(CatalogStatus(StatusKind.INCOMPLETE, lacking=(score,)) for score in scores),
             CatalogStatus(StatusKind.INCOMPLETE, lacking=tuple(scores)),
-            *(CatalogStatus(StatusKind.INCOMPLETE, lacking=(score,)) for score in unsent),
-            CatalogStatus(StatusKind.INCOMPLETE, lacking=(*unsent[:3], *scores), unsent=12),
+            *(CatalogStatus(StatusKind.INCOMPLETE, not_sent=(score,)) for score in unsent),
+            CatalogStatus(StatusKind.INCOMPLETE, lacking=tuple(scores), not_sent=tuple(unsent[:3]), unsent=12),
             *(CatalogStatus(kind, 1200, unsent=1200, conflicts=conflicts) for kind in StatusKind for conflicts in (0, 12)),
             *(CatalogStatus(StatusKind.NOT_UPDATED, troubles=(trouble,)) for trouble in sheets),
             CatalogStatus(StatusKind.UNREADABLE, why=Why.LACKING, troubles=tuple(sheets[:4])),
