@@ -17,7 +17,7 @@ from core.catalog_owners import OWNED_SHEETS, RECORDS, owners_of
 from core.catalog_rows import Row, Rows
 
 
-def _homes(sheet: str, row: Row) -> List[Place]:
+def homes_of(sheet: str, row: Row) -> List[Place]:
     """一列屬於的裡，少了就沒有地方放的；分譜的樂章不在了，還放得進整首（without_gone_movements）"""
     return owners_of(sheet, row)[:1] if sheet == SHEET_PARTS else owners_of(sheet, row)
 
@@ -33,7 +33,7 @@ def loose_rows(rows: Rows, others: Rows) -> Set[Place]:
     for sheet in OWNED_SHEETS:  # 上層的在前
         loose |= {
             (sheet, row_id) for row_id, row in rows[sheet].items() if row_id not in others[sheet] and any(
-                owner in loose or owner[1] not in rows[owner[0]] and owner[1] not in others[owner[0]] for owner in _homes(sheet, row)
+                owner in loose or owner[1] not in rows[owner[0]] and owner[1] not in others[owner[0]] for owner in homes_of(sheet, row)
             )
         }
     return loose
@@ -53,7 +53,7 @@ def drop_left_behind(rows: Mapping[str, Dict[str, Row]], before: Rows) -> None:
     if not gone:
         return
     for sheet in (each for each in OWNED_SHEETS if each not in RECORDS):  # 上層的在前
-        for row_id in [row_id for row_id, row in rows[sheet].items() if gone.intersection(_homes(sheet, row))]:
+        for row_id in [row_id for row_id, row in rows[sheet].items() if gone.intersection(homes_of(sheet, row))]:
             del rows[sheet][row_id]
             gone.add((sheet, row_id))
 
@@ -71,7 +71,7 @@ def with_a_place(conflicts: Iterable[Conflict], rows: Rows) -> Tuple[Conflict, .
         place = conflict.sheet, conflict.row_ids[0]
         theirs = conflict.their_row(place)
         return place[1] not in rows[place[0]] and theirs is not None and any(
-            conflict.their_row(owner) is None and owner[1] not in rows[owner[0]] for owner in _homes(place[0], theirs)
+            conflict.their_row(owner) is None and owner[1] not in rows[owner[0]] for owner in homes_of(place[0], theirs)
         )
     return tuple(conflict for conflict in conflicts if conflict.is_wiped or conflict.keys or not is_loose(conflict))
 

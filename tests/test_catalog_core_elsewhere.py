@@ -1200,6 +1200,22 @@ class TestHowItIsListed(ElsewhereTestCase):
             self.look(core)
             self.assertEqual([voice.now for voice in core.view.concerts.stage(row).voices], [Headcount(0), Headcount(5)])
 
+    def test_keeping_a_piece_of_a_concert_deleted_since_brings_the_concert_back(self):
+        there = self.started("那台")
+        piece = next(piece.id for piece in self.here.view.pieces if piece.title == "望春風")
+        concert, row = (lambda played: (played.concert.id, played.performance_id))(self.here.view.concerts.played(piece)[0])
+        there.set_credits(row, soloist="高胡獨奏")
+        self.jobs.advance(30)
+        self.here.remove_from_program([row])
+        self.jobs.advance(30)
+        item, = self.here.elsewhere.to_choose
+        self.here.remove_concert(concert)
+        self.here.choose(item, 1)
+        self.jobs.advance(30)
+        self.look(there)
+        for core in (self.here, there):
+            self.assertEqual([each.soloist for each in core.view.concerts.concert(concert).rows], ["高胡獨奏"])
+
     def test_a_performance_typed_in_the_spreadsheet(self):
         number = next(n for n, row in enumerate(self.sheets.rows(SHEET_PERFORMANCES_PAGE), start=1) if "望春風" in "".join(row))
         self.sheets.set_cell(SHEET_PERFORMANCES_PAGE, self.sheets.cell_of(SHEET_PERFORMANCES_PAGE, "場地", number), "中山堂")

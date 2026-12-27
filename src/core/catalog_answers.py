@@ -23,6 +23,7 @@ from core.catalog_merge import merged, ordering
 from core.catalog_owners import OWNED_SHEETS, owner_columns, owners_of
 from core.catalog_rows import Row, Rows
 from core.catalog_steps import Answer
+from core.catalog_trees import homes_of
 
 
 class Chosen(NamedTuple):
@@ -88,19 +89,26 @@ def _with_theirs(conflict: Conflict, rows: Rows, shared: Set[Place]) -> Rows:
 
 
 def _with_owners(rows: Rows, base: Rows, places: Sequence[Place]) -> Rows:
-    """放回來的列，它屬於的那一列在這之後被這台電腦刪掉了，也一起放回來：留著版本，裡面的聲部還在原本的樂章裡
+    """放回來的列，它屬於的那一列在這之後被這台電腦刪掉了，也一起放回來：留著版本，裡面的聲部還在原本的樂章裡；留著曲目單的一首，
+    那一場也要在
 
     Args:
         rows: 放回來之後的內容
         base: 上次同步時的樣子；刪掉的那一列從這裡拿
-        places: 放回來的列
+        places: 放回來的列；哪裡都沒有地方放了的（homes_of）拿掉，不留下看不到的。樂章哪裡都沒有了的分譜照樣在，算整首的
     """
     result, waiting = dict(rows), list(places)
     while waiting:
         sheet, row_id = waiting.pop()
         row = result[sheet].get(row_id)  # 選了拿掉它屬於的那一列的，也一起拿掉了
-        for name, owner_id in owners_of(sheet, row) if row is not None else ():
-            if owner_id not in result[name] and owner_id in base[name]:
+        if row is None:
+            continue
+        missing = [(name, owner_id) for name, owner_id in owners_of(sheet, row) if owner_id not in result[name]]
+        if any(owner_id not in base[name] for name, owner_id in missing if (name, owner_id) in homes_of(sheet, row)):
+            result[sheet] = {each: found for each, found in result[sheet].items() if each != row_id}
+            continue
+        for name, owner_id in missing:
+            if owner_id in base[name]:
                 result[name] = {**result[name], owner_id: base[name][owner_id]}
                 waiting.append((name, owner_id))
     return result
