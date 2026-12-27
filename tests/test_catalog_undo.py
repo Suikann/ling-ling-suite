@@ -588,6 +588,22 @@ class TestOtherComputers(EveryChange, GoogleCoreTestCase):
         self.assertEqual(self.mine.undo().skipped, 0)
         self.assertEqual(self.names(self.mine), ["曲笛", "琵琶", "二胡I", "二胡II", "中胡", "大提琴", "低音提琴"])
 
+    def test_neighbours_deleted_on_both_come_back_where_they_were(self):
+        """一台刪掉「曲笛」，另一台接著刪掉它旁邊的「琵琶」，兩台先後復原：順序跟原本一樣，也不必問人"""
+        flute, lute = (voice.part_id for voice in self.piece.voices[:2])
+        for first, second in ((flute, lute), (lute, flute)):
+            for mine_first in (True, False):
+                with self.subTest(first=first == flute, mine_first=mine_first):
+                    self.theirs.remove_voice(first)
+                    self.synced()
+                    self.mine.remove_voice(second)
+                    self.synced()
+                    for core in (self.mine, self.theirs) if mine_first else (self.theirs, self.mine):
+                        core.undo()
+                        self.synced()
+                    self.assertEqual(self.names(self.mine), self.names_at_first)
+                    self.assertEqual([core.elsewhere.to_choose for core in (self.mine, self.theirs)], [(), ()])
+
     def test_both_add_a_voice_and_the_answer_never_comes(self):
         """兩台同時各加一個聲部：送的時候順便重排了別台剛加的，沒收到回應也不能把它當成自己刪掉的"""
         for lost in range(1, 6):

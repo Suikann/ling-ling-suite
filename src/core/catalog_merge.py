@@ -264,7 +264,8 @@ def _settle_order(
             continue
         members = places[place]
         before, mine, theirs = (_ordered(members, side, key) for side in (base, local, remote))
-        order = _joined(before, mine, theirs)
+        numbers = {row_id: sort_order_key((local.get(row_id) or remote[row_id])[key]) for row_id in members}
+        order = _joined(before, mine, theirs, numbers)
         if order is None:
             shared = tuple(row_id for row_id in members if row_id in remote)
             for row_id in shared:
@@ -285,18 +286,31 @@ def _ordered(members: Sequence[str], side: Mapping[str, Row], key: str) -> List[
     return sorted((row_id for row_id in side if row_id in present), key=lambda row_id: sort_order_key(side[row_id][key]))
 
 
-def _joined(before: Sequence[str], mine: Sequence[str], theirs: Sequence[str]) -> Optional[List[str]]:
-    """兩邊的順序合成一個：照重排過的那一邊，另一邊新增的插在它原本前一列的後面；兩邊重排得不一樣時為 None"""
+def _joined(
+    before: Sequence[str], mine: Sequence[str], theirs: Sequence[str], numbers: Mapping[str, Tuple],
+) -> Optional[List[str]]:
+    """兩邊的順序合成一個：照重排過的那一邊，另一邊新增的插在它原本前一列的後面；兩邊重排得不一樣時為 None
+
+    同一個地方兩邊都加了的，數字小的在前：一台刪掉「曲笛」、另一台刪掉它旁邊的「琵琶」，各自復原之後，兩個還是原本的先後。
+
+    Args:
+        before: 上次同步時的先後
+        mine: 這台電腦的
+        theirs: Google 上的
+        numbers: 每一列排序欄的數字（sort_order_key）
+    """
     common = set(before) & set(mine) & set(theirs)
     was, here, there = ([row_id for row_id in order if row_id in common] for order in (before, mine, theirs))
     if here != was and there != was and here != there:
         return None
     order, other = (list(mine), theirs) if here != was else (list(theirs), mine)
-    place = 0
+    place, known = 0, set(other)
     for row_id in other:
         if row_id in order:
             place = order.index(row_id) + 1
         else:
+            while place < len(order) and order[place] not in known and numbers[order[place]] < numbers[row_id]:
+                place += 1
             order.insert(place, row_id)
             place += 1
     return order
