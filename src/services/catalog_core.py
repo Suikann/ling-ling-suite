@@ -84,6 +84,7 @@ from core.catalog_view import CatalogView
 from core.club_settings import set_file_format
 from core.models import Headcount
 from core.movement_folder_steps import with_kept_folders, with_left_over
+from core.old_library import Known
 from core.piece_edits import set_info
 from core.piece_info import InfoField
 from core.score_edits import remove_row
@@ -211,6 +212,7 @@ class CatalogCore(ImportActions, ScoreActions):
         self._archives = Archives(files, unpacked_folder(os.path.dirname(folder)))
         self._lock = threading.Lock()
         self._turns, self._together = 0, _Together()
+        self._known_of: Optional[Tuple[CatalogState, Known]] = None  # 上次算 known 時的內容
         self._joined_twins: Dict[str, str] = {}  # 不必問、已經併掉的：自己的那一首 → 另一首
         self._joined_untold: List[str] = []  # 併到哪幾首，還沒跟人說
         self._unfinished_steps: Dict[str, _Unfinished] = {}  # 還在做的那幾步，以 Step.mark 認
@@ -916,7 +918,7 @@ class CatalogCore(ImportActions, ScoreActions):
             conflicts=with_a_place(
                 still_open(state.conflicts, rows, base if base is not None else CatalogState.empty(state.locale).rows), rows,
             ),
-            cuts=state.cuts, twins=state.twins,
+            cuts=state.cuts, twins=state.twins, passed=state.passed,
         ))
 
     @property

@@ -183,8 +183,8 @@ def place_import(edits: SheetEdits, several: Sequence[PieceImport], contents: Ma
         放到哪裡了
 
     Raises:
-        PieceExists: 譜庫已經有同名的一首，還沒問；或照選的放會分不出來
-        NotThere: 選的那一首、那個版本已經不在
+        PieceExists: 譜庫已經有同名的一首，還沒問；或照選的放會分不出來。丟出例外時什麼都還沒改，可以接著放別首
+        NotThere: 選的那一首、那個版本已經不在；同上
     """
     edits.show_changes()
     first = several[0]
@@ -299,13 +299,16 @@ def _target(edits: SheetEdits, chosen: PieceImport) -> Tuple[str, str]:
         raise NotThere(answer.piece_id)
     if answer.way is Way.FILL and found.has_scores:
         raise PieceExists(chosen.title)  # 選好之後別台放了譜
+    is_there = answer.edition_id in {each.id for each in found.editions}
+    if answer.way is Way.EDITION:
+        _check_edition(found, answer)
+    elif not is_there and (answer.way is not Way.FILL or found.editions):
+        raise NotThere(answer.edition_id)
     _fill_in(edits, found, chosen)
     if answer.way is Way.EDITION:
         return found.piece.id, _new_edition(edits, found, answer)
-    if answer.edition_id in {each.id for each in found.editions}:
+    if is_there:
         return found.piece.id, answer.edition_id
-    if answer.way is not Way.FILL or found.editions:
-        raise NotThere(answer.edition_id)
     edition_id = edits.new_id(SHEET_EDITIONS)
     add_editions(edits, [{"id": edition_id, "piece_id": found.piece.id}])
     return found.piece.id, edition_id
@@ -372,8 +375,8 @@ def _fill_in(edits: SheetEdits, found: Namesake, chosen: PieceImport) -> None:
             edits.set(SHEET_PIECES, row, column, value)
 
 
-def _new_edition(edits: SheetEdits, found: Namesake, answer: Answer) -> str:
-    """加一個版本，原本的那一個補上名稱；使用中的仍是原本的
+def _check_edition(found: Namesake, answer: Answer) -> None:
+    """看能不能照選的名稱再加一個版本
 
     Raises:
         PieceExists: 選好之後別台加了同名的版本，或原本的又沒有名稱了
@@ -381,6 +384,10 @@ def _new_edition(edits: SheetEdits, found: Namesake, answer: Answer) -> str:
     labels = [text_key(edition_label(each)) for each in found.editions if each != found.unnamed]
     if text_key(answer.name) in labels or found.unnamed and not answer.old_name:
         raise PieceExists(found.piece.title.strip())
+
+
+def _new_edition(edits: SheetEdits, found: Namesake, answer: Answer) -> str:
+    """加一個版本，原本的那一個補上名稱；使用中的仍是原本的。先以 _check_edition 看過"""
     if found.unnamed:
         records = numbered_records(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS)
         row = next(row for row, record in records if record["id"] == found.unnamed.id)

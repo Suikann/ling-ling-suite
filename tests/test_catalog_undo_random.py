@@ -133,6 +133,20 @@ class Turn:
             return  # 還沒選，畫面上按不下去
         self.core.import_pieces([[replace(each, answer=asked.answer) for each in suite]])
 
+    def import_each(self) -> None:
+        """搬舊的譜庫：一次好幾首，有的同名、有的是整套、有的讀不到、有的選好的版本已經不在；放得進去的算一步"""
+        suites = []
+        for number in range(self.chance.randint(1, 4)):
+            kind, title = self.chance.random(), f"搬 {self.number}-{self.chance.choice((number, 0))}"
+            suite = self.any_import(title, ("春", "夏") if kind < 0.2 else ("",))
+            if kind > 0.8:
+                suite[-1] = replace(suite[-1], voices=(*suite[-1].voices, VoiceImport("笛", os.path.join(self.outside, "不在.pdf"))))
+            elif kind > 0.6 and self.piece:
+                way = self.chance.choice((Way.REPLACE, Way.FILL, Way.EDITION))
+                suite = [replace(each, title=self.piece.title, answer=Answer(way, self.piece.id, "gone")) for each in suite]
+            suites.append(suite)
+        self.core.import_each(suites, passed=("0" * 32,))
+
     def settle_twin(self) -> None:
         """別台也加了同名的一首，照隨便選的放好；另一首還沒有譜時直接放進去"""
         with self.core.one_step():
@@ -167,6 +181,7 @@ class Turn:
 ACTIONS = {
     "import_piece": lambda turn: turn.import_piece(),
     "import_pieces": lambda turn: turn.import_pieces(),
+    "import_each": lambda turn: turn.import_each(),
     "settle_twin": lambda turn: turn.settle_twin(),
     "create_piece": lambda turn: turn.core.create_piece(f"第 {turn.number} 首", turn.chance.choice(("", "顧冠仁"))),
     "add_voice": lambda turn: turn.core.add_voice(turn.piece.id, "", turn.chance.choice(VOICES), turn.any_voice()),
@@ -193,7 +208,7 @@ ACTIONS = {
     "take_back": lambda turn: turn.core.take_back(turn.chance.choice(turn.core.thrown).mark) if turn.core.thrown else None,
 }
 _NEEDS_NO_VOICE = (
-    "import_piece", "import_pieces", "settle_twin", "create_piece", "add_voice", "use_preset", "remove_piece", "remove_edition",
+    "import_piece", "import_pieces", "import_each", "settle_twin", "create_piece", "add_voice", "use_preset", "remove_piece", "remove_edition",
     "remove_movement", "take_back", "set_file_format", "set_info",
 )
 

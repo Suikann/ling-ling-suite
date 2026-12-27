@@ -19,6 +19,7 @@
 | `services/catalog_renames.py`、`movement_folders.py` | Drive 上的資料夾與檔名跟著改；樂章的子資料夾是哪一個、沒有就建 | 連線的 `lock` | `Lane.SCORES` |
 | `services/score_queue.py` | 抄譜、傳譜與垃圾桶共用的一份一份做 | 連線的 `lock` | `Lane.SCORES` |
 | `services/import_actions.py`、`import_reader.py`、`archives.py` | `CatalogCore` 的匯入；讀使用者選的、解開壓縮檔 | 核心的 `_lock`，只在寫進譜庫那一下 | 匯入的那一條 |
+| `services/old_library.py`、`core/old_library.py` | 搬舊的譜庫：讀一整個資料夾；每一首在清單的哪一段、為什麼 | 不經核心的 `_lock`；`OldLibrary` 只有一條執行緒可以用 | 讀的在背景，清單在主執行緒 |
 | `core/catalog_import.py`、`catalog_namesakes.py`、`catalog_twins.py` | 匯入要改哪幾列；跟譜庫裡同名的要不要問、問什麼；別台也加了同一首的 | 改的時候由核心拿著 `_lock` 呼叫；問的時候不必 | 改的人那一條；問的在主執行緒 |
 | `services/score_actions.py` | `CatalogCore` 的換譜、刪除與找回 | 核心的 `_lock` | 改的人那一條；向 Google 要以前的譜在 `Lane.SCORES` |
 | `services/local_catalog.py` | 這台電腦上的檔 | 沒有：`catalog.json` 只在拿著核心的 `_lock` 時寫，譜檔先寫暫名再換上去 | 呼叫的那一條 |
@@ -383,6 +384,19 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
    - 另一個版本：每個版本都要有名稱，使用中的仍是原本的，樂章共用
    - 樂章對得上名稱或編號的就是那一個（「春」就是「Ⅰ 春之晨」），沒有的新增；原本照編號排的插在該在的地方
 6. 還沒有譜的先以 `create_piece` 建。匯入或取消之後以 `keep_unpacked` 刪掉用不到的解開的檔
+
+### 搬舊的譜庫
+
+一次看很多首，每一首怎麼猜、跟譜庫同名的怎麼問都跟上面同一套；多出來的在 `core/old_library.py`。
+
+1. `core.read_old(資料夾)` 交出 `OldReading`；`read(watch, tell)` 先找有哪幾首（`Found`），再一首一首打開、算內容的 MD5，讀好一首交出一首（`OldPiece`）。同一層的好幾個資料夾一首一首讀，只有認成一整套的算一首。舊的資料夾只讀不寫
+2. 讀不到的一層、用不了的壓縮檔、連到別處的資料夾（不跟著進去，才不會繞圈）、太深的交出 `Unread`，接著讀別的。整個資料夾不見了丟出 `FolderGone`，讀好的都還在
+3. 壓縮檔先只看名稱（`Archives.look`），讀到那一首才解開（`unpack_these`），第一首不必等全部解開。`OldReading.close` 之前 `keep_unpacked` 都不動它們；已經刪掉的，匯入時再解開
+4. `OldLibrary.verdicts(view, known)` 說每一首在哪一段：可以直接放的（先勾好）、要看一下的（`Reason`，一首只說最前面的一個）、已經在譜庫裡的。還沒打開來看的也知道曲名，資料夾裡的同名從第一首就看得出來
+5. **放過了沒有看內容**（`CatalogCore.known`）：每一份都在譜庫裡就是放過了，不看放在哪裡、叫什麼。換掉了、切開了的也算，刪掉的不算，要能再放一次。人說不要的檔記在 `CatalogState.passed`（只留在這台電腦），不會讓整首又冒出來。只有幾份在譜庫裡的要人看，才不會換一個曲名再放一次
+6. `import_each(suites, passed=…)`：同 `import_pieces`，但一首放不進去（檔讀不到、譜庫剛好多了同名的）不擋其他的，回傳每一首放到哪裡或為什麼沒放；放得進去的算一步。`place_import` 丟出例外時什麼都還沒改，才能接著放下一首
+
+先勾好的一次就放進去，所以寧可多看一首：混著新舊版本的、檔名寫著不只一首的、直接放在很多資料夾旁邊的、不像聲部名稱的都要看。聲部名稱泠靈的表上沒有，但譜庫裡有過或不只一首用到的不算認不出。
 
 ### 兩台都離線加了同一首
 

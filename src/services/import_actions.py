@@ -14,17 +14,21 @@
     core.create_piece("彝族舞曲", "王惠然")                              # 還沒有譜的
 """
 from dataclasses import replace
-from typing import TYPE_CHECKING, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Collection, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
+from core.catalog_edits import SheetEdits
 from core.catalog_import import PieceExists, PieceImport, Placed, create_piece, place_import
 from core.catalog_namesakes import Answer, Way, in_rows
 from core.catalog_steps import Spot
 from core.catalog_twins import Difference, DifferencePlace, Twin, Undecided, differences, open_twins, plain_answer, settle_twin
+from core.disk_words import is_full
 from core.import_draft import ImportDraft
+from core.old_library import Known, known_contents
 from core.score_edits import OnHuaXia
 from core.voice_edits import NotThere
 from services.import_reader import ImportReader, ReadScores
 from services.local_catalog import Importing
+from services.old_library import OldReading
 from services.watch import Watch
 
 if TYPE_CHECKING:
@@ -60,12 +64,24 @@ class ImportActions:
         """
         self._archives.keep_only([file.file.path for draft in drafts for file in draft.files])
 
+    def read_old(self: "CatalogCore", folder: str) -> OldReading:
+        """開始讀一整個舊的譜庫；讀的人不用了要 close，之後 keep_unpacked 才清得掉解開的壓縮檔"""
+        return OldReading(self._files, self._archives, folder)
+
+    @property
+    def known(self: "CatalogCore") -> Known:
+        """譜庫裡有過哪些內容，看得出一個檔是不是放過了；譜庫沒有變時是同一份"""
+        state = self._state
+        if self._known_of is None or self._known_of[0] is not state:
+            self._known_of = state, known_contents(state)
+        return self._known_of[1]
+
     def import_piece(self: "CatalogCore", chosen: PieceImport) -> str:
         """把一首連同譜放進譜庫，回傳曲目的編號；其他同 import_pieces"""
         return self.import_pieces([[chosen]])[0].piece_id
 
     def import_pieces(
-        self: "CatalogCore", suites: Sequence[Sequence[PieceImport]], watch: Watch = Watch(),
+        self: "CatalogCore", suites: Sequence[Sequence[PieceImport]], watch: Watch = Watch(), passed: Collection[str] = (),
     ) -> Tuple[Placed, ...]:
         """把好幾首連同譜放進譜庫，算一步；使用者的檔只讀
 
@@ -75,6 +91,7 @@ class ImportActions:
         Args:
             suites: 每一首要放什麼；同一套的樂章在同一個裡面
             watch: 抄到第幾份，人要不要停；停的時候一首都沒放
+            passed: 搬舊的譜庫時，人說不要的檔的內容（OldPiece.left_out）
 
         Returns:
             各放到哪裡了
@@ -86,30 +103,80 @@ class ImportActions:
             OSError: 有檔讀不到，或寫不進這台電腦
             Stopped: 人說要停
         """
+        return self._import(suites, watch, passed, takes_what_it_can=False)
+
+    def import_each(
+        self: "CatalogCore", suites: Sequence[Sequence[PieceImport]], watch: Watch = Watch(), passed: Collection[str] = (),
+    ) -> Tuple[Union[Placed, Exception], ...]:
+        """同 import_pieces，但一首放不進去不擋其他的；放得進去的算一步
+
+        Returns:
+            各放到哪裡了；沒有放的是為什麼：讀不到（OSError）、選好之後譜庫又變了（PieceExists、NotThere）
+
+        Raises:
+            CatalogReadOnly, Stopped: 同 import_pieces
+            OSError: 寫不進這台電腦，一首都沒放
+        """
+        return self._import(suites, watch, passed, takes_what_it_can=True)
+
+    def _import(
+        self: "CatalogCore", suites: Sequence[Sequence[PieceImport]], watch: Watch, passed: Collection[str], takes_what_it_can: bool,
+    ) -> Tuple[Union[Placed, Exception], ...]:
+        """import_pieces 與 import_each 的內裡；takes_what_it_can 是放不進去的跳過"""
         self._check_writable()
         titles = tuple(suite[0].title for suite in suites)
-        paths = list(dict.fromkeys(path for suite in suites for each in suite for path in each.paths))
+        wanted = [list(dict.fromkeys(path for each in suite for path in each.paths)) for suite in suites]
+        places = {path: place for place, path in enumerate(dict.fromkeys(path for paths in wanted for path in paths), start=1)}
         contents: Dict[str, str] = {}
         new: List[str] = []
-        with self._holding():
-            try:
-                self._store.begin_import(Importing(titles))
-                for place, path in enumerate(paths, start=1):
-                    watch.tell(place, len(paths))
+        failed: Dict[int, Exception] = {}
+
+        def keep(paths: Sequence[str]) -> None:
+            """把一首的每一份抄進來"""
+            for path in paths:
+                watch.tell(places[path], len(places))
+                if path not in contents:
+                    self._archives.unpack_these([path])
                     contents[path], is_new = self._store.keep(path)
                     if is_new:
                         new.append(contents[path])
+
+        def place(edits: SheetEdits) -> Tuple[Union[Placed, Exception], ...]:
+            """放進每一首；丟出例外的那一首什麼都還沒改（place_import）"""
+            found: List[Union[Placed, Exception]] = []
+            for number, suite in enumerate(suites):
+                try:
+                    found.append(failed.get(number) or place_import(edits, suite, contents))
+                except (PieceExists, NotThere) as error:
+                    if not takes_what_it_can:
+                        raise
+                    found.append(error)
+            return tuple(found)
+
+        def spot(found: Sequence[Union[Placed, Exception]]) -> Spot:
+            """第一首放在哪裡"""
+            first = next((each for each in found if isinstance(each, Placed)), None)
+            return Spot(piece_id=first.piece_id, movement_id=first.movement_ids[0]) if first else Spot()
+        with self._holding():
+            try:
+                self._store.begin_import(Importing(titles))
+                for number, paths in enumerate(wanted):
+                    try:
+                        keep(paths)
+                    except OSError as error:
+                        if not takes_what_it_can or is_full(error):
+                            raise
+                        failed[number] = error
                 self._store.begin_import(Importing(titles, tuple(contents.values())))
-                placed = self._change(
-                    lambda edits: tuple(place_import(edits, suite, contents) for suite in suites),
-                    lambda placed: Spot(piece_id=placed[0].piece_id, movement_id=placed[0].movement_ids[0]),
-                )
+                found = self._change(place, spot, lambda state: replace(state, passed=state.passed | frozenset(passed)))
             except Exception:
                 self._discard_unused(new)
                 self._store.end_import()
                 raise
+            if any(isinstance(each, Exception) for each in found):
+                self._discard_unused(new)
         self._store.end_import()
-        return placed
+        return found
 
     def create_piece(self: "CatalogCore", title: str, composer: str = "", arranger: str = "") -> str:
         """先建一首還沒有譜的，回傳曲目的編號；之後匯入同名的會直接放進去

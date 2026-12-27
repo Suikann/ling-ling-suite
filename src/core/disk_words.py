@@ -14,6 +14,11 @@ from core.locale import Phrase, phrase
 _FULL = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
 
 
+def is_full(error: OSError) -> bool:
+    """這台電腦放不下了"""
+    return error.errno in _FULL
+
+
 def why_not_stored(error: OSError) -> Union[str, Phrase]:
     """為什麼寫不進去"""
-    return phrase("disk.full") if error.errno in _FULL else str(error)
+    return phrase("disk.full") if is_full(error) else str(error)

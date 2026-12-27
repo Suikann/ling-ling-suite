@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import time
+from enum import Enum
 from typing import Any, BinaryIO, List, Tuple
 
 from core.constants import (
@@ -18,6 +19,14 @@ from core.constants import (
 
 # 算 MD5、SHA-256 時一次讀多少位元組
 _DIGEST_CHUNK_SIZE = 1024 * 1024
+
+
+class EntryKind(Enum):
+    """目錄裡的一項是什麼"""
+    FOLDER = "folder"
+    LINKED_FOLDER = "linked_folder"  # 連到別的目錄，可能繞回自己
+    FILE = "file"
+    OTHER = "other"                  # 連到的已經不在，或讀了可能一直等的（管線、裝置）
 
 
 class FileService:
@@ -412,6 +421,27 @@ class FileService:
             """有一層讀不到時不默默略過"""
             raise error
         return [os.path.join(folder, name) for folder, _inside, names in os.walk(directory, onerror=give_up) for name in names]
+
+    def list_level(self, directory: str) -> List[Tuple[str, EntryKind]]:
+        """一個目錄裡直接有什麼：（完整路徑，是什麼），照名稱；不往下一層找
+
+        Args:
+            directory: 目錄路徑
+
+        Raises:
+            OSError: 讀不到
+        """
+        def kind_of(entry: os.DirEntry) -> EntryKind:
+            """一項是什麼；指到目錄的連結（連同 Windows 的 junction）另外算，才不會繞圈"""
+            try:
+                if entry.is_dir():
+                    is_link = entry.is_symlink() or getattr(entry, "is_junction", lambda: False)()
+                    return EntryKind.LINKED_FOLDER if is_link else EntryKind.FOLDER
+                return EntryKind.FILE if entry.is_file() else EntryKind.OTHER
+            except OSError:
+                return EntryKind.OTHER
+        with os.scandir(directory) as entries:
+            return sorted((entry.path, kind_of(entry)) for entry in entries)
 
     def has_subdirectories(self, directory: str) -> bool:
         """檢查目錄是否包含子目錄

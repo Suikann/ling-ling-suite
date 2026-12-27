@@ -32,8 +32,14 @@ _SECTION = re.compile(rf"""(?:{"|".join(
 )})(?:樂器?)?(?:組|聲?部)?""")
 # 只說裡面是哪一種檔的
 _KINDS_OF_FILE = ("pdf", "pdf檔", "pdf檔案", "樂譜")
-# 系統自己放在資料夾裡的檔，不是使用者的，不算略過；macOS 壓縮時另外放一份的資料夾也是
-_BY_SYSTEM = ("thumbs.db", "desktop.ini", "__macosx")
+# 系統自己放在資料夾裡的檔，不是使用者的，不算略過；macOS 壓縮時另外放一份的資料夾、Windows 磁碟的資源回收筒也是
+_BY_SYSTEM = ("thumbs.db", "desktop.ini", "__macosx", "$recycle.bin", "system volume information")
+
+
+def name_order(name: str) -> List[Tuple[bool, int, str]]:
+    """資料夾名稱的排序鍵：數字與其他的字分開比，數字照大小、在前，「2」在「10」前面"""
+    parts = [words for words in re.split(r"(\d+)", name) if words]
+    return [(False, int(words), "") if words.isdecimal() else (True, 0, name_key(words)) for words in parts]
 
 
 def is_by_system(levels: Sequence[str]) -> bool:
@@ -53,10 +59,12 @@ class FoundFile:
         path: 在這台電腦的哪裡
         folders: 放在哪一層層資料夾裡，從使用者放進來的那一個算起；散的檔是空的
         origin: 使用者看得到的來源，認得出是不是同一份；壓縮檔裡的跟 path 不同，省略時就是 path
+        within: 同 folders，分成一首一首之後還是從頭算起；folder_batches 填
     """
     path: str
     folders: Tuple[str, ...] = ()
     origin: str = ""
+    within: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -106,12 +114,8 @@ class _Folder:
 
     @property
     def in_order(self) -> List["_Folder"]:
-        """底下的資料夾，照名稱；名稱裡的數字照大小，「2」在「10」前面"""
-        def key(folder: "_Folder") -> List[Tuple[bool, int, str]]:
-            """排序鍵：數字與其他的字分開比，數字在前"""
-            parts = [words for words in re.split(r"(\d+)", folder.name) if words]
-            return [(False, int(words), "") if words.isdecimal() else (True, 0, name_key(words)) for words in parts]
-        return sorted(self.folders.values(), key=key)
+        """底下的資料夾，照名稱（name_order）"""
+        return sorted(self.folders.values(), key=lambda folder: name_order(folder.name))
 
     def everything(self) -> Iterator[FoundFile]:
         """裡面全部的檔，連同每一層底下的"""
@@ -137,7 +141,7 @@ def folder_batches(files: Sequence[FoundFile], above: str) -> List[FolderBatch]:
                 folder = folder.folders.setdefault(title, _Folder(title))
             if title != name:
                 merged.append(name)
-        folder.files.append(replace(file, folders=tuple(merged)))
+        folder.files.append(replace(file, folders=tuple(merged), within=file.folders))
     whole = () if _suite_in(top) or not top.files else (FolderBatch(top.title, (FolderGroup(top.title, tuple(top.files)),)),)
     return [*whole, *_batches_under(top)]
 

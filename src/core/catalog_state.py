@@ -40,7 +40,7 @@ FORMAT = 1
 _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY = "format", "locale", "rows", "name", "base"
 _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY, _CONFLICTS_KEY = "uploads", "folders", "sent", "known_on_drive", "conflicts"
 _STEPS_KEY, _UNDONE_KEY, _THROWN_KEY, _BIN_KEY, _CUTS_KEY = "steps", "undone", "thrown", "drive_bin", "cuts"
-_NAMED_KEY, _RENAMING_KEY, _TWINS_KEY = "named", "renaming", "twins"
+_NAMED_KEY, _RENAMING_KEY, _TWINS_KEY, _PASSED_KEY = "named", "renaming", "twins", "passed"
 _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY, _WAITING_KEY = "taken", "seen", "tabs", "discarded", "waiting"
 _CLEANED_KEY = "cleaned"
 _AGES_KEY = "ages"
@@ -83,6 +83,7 @@ class CatalogState:
         ages: 那時候，會過期的每一件不見之後算過了幾秒；時鐘錯的不算
         waiting: 給人看的頁上判斷不了的，人選好了、重打了，還沒送到 Google 的（core/catalog_decisions.py）
         twins: 別台也離線加了同名的：這台電腦加的那一首 → 另一首（core/catalog_twins.py）
+        passed: 搬舊的譜庫時人說不要的檔的內容（core/old_library.py），再選同一個資料夾時才認得出那一首放過了
     """
     locale: str
     rows: Rows
@@ -108,6 +109,7 @@ class CatalogState:
     ages: Mapping[str, int] = field(default_factory=dict)
     waiting: Tuple[Decision, ...] = ()
     twins: Mapping[str, str] = field(default_factory=dict)
+    passed: FrozenSet[str] = frozenset()
 
     @classmethod
     def empty(cls, locale: str) -> "CatalogState":
@@ -192,7 +194,7 @@ def _packed_rest(state: CatalogState) -> Dict[str, Any]:
         _DISCARDED_KEY: [[asdict(each.spot), each.typed, each.old] for each in state.discarded],
         _CUTS_KEY: [packed_cut(cut) for cut in state.cuts], _CLEANED_KEY: state.cleaned,
         _AGES_KEY: state.ages,
-        _WAITING_KEY: [packed_decision(each) for each in state.waiting],
+        _WAITING_KEY: [packed_decision(each) for each in state.waiting], _PASSED_KEY: sorted(state.passed),
     }
 
 
@@ -267,7 +269,7 @@ def unpacked(data: Any) -> CatalogState:
     _check_known(data, (
         _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY, _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY,
         _CONFLICTS_KEY, _STEPS_KEY, _UNDONE_KEY, _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY, _CUTS_KEY, _THROWN_KEY, _BIN_KEY,
-        _NAMED_KEY, _RENAMING_KEY, _CLEANED_KEY, _AGES_KEY, _WAITING_KEY, _TWINS_KEY,
+        _NAMED_KEY, _RENAMING_KEY, _CLEANED_KEY, _AGES_KEY, _WAITING_KEY, _TWINS_KEY, _PASSED_KEY,
     ))
     locale, stored = data.get(_LOCALE_KEY), data.get(_ROWS_KEY)
     name, base = data.get(_NAME_KEY, ""), data.get(_BASE_KEY, "")
@@ -285,10 +287,11 @@ def unpacked(data: Any) -> CatalogState:
         locale, rows, name, base, _texts(data, _UPLOADS_KEY), _texts(data, _FOLDERS_KEY), sent, _lists(data, _KNOWN_KEY),
         _unpacked_conflicts(data.get(_CONFLICTS_KEY, [])), _listed(data, _STEPS_KEY, unpacked_step),
         _listed(data, _UNDONE_KEY, unpacked_step),
-        Taken(*_listed({_TAKEN_KEY: [data[_TAKEN_KEY]] if _TAKEN_KEY in data else []}, _TAKEN_KEY, unpacked_step)), _seen(data),
+        Taken(*_listed({_TAKEN_KEY: [data[_TAKEN_KEY]] if _TAKEN_KEY in data else []}, _TAKEN_KEY, unpacked_step)), _keys(data, _SEEN_KEY),
         _texts(data, _TABS_KEY), _discarded(data), _unpacked_cuts(data.get(_CUTS_KEY, [])),
         _listed(data, _THROWN_KEY, unpacked_thrown), _texts(data, _BIN_KEY), _texts(data, _NAMED_KEY), _lists(data, _RENAMING_KEY),
         _time(data, _CLEANED_KEY), _ages(data), _listed(data, _WAITING_KEY, unpacked_decision), _texts(data, _TWINS_KEY),
+        _keys(data, _PASSED_KEY),
     )
 
 
@@ -306,11 +309,11 @@ def with_discarded(state: CatalogState, cells: Sequence[DiscardedCell]) -> Catal
     return replace(state, discarded=(*state.discarded, *new)) if new else state
 
 
-def _seen(data: Mapping[str, Any]) -> FrozenSet[str]:
-    """人看過的是哪幾處"""
-    found = data.get(_SEEN_KEY, [])
-    if not isinstance(found, list) or not all(isinstance(key, str) for key in found):
-        raise ValueError("unreadable seen")
+def _keys(data: Mapping[str, Any], key: str) -> FrozenSet[str]:
+    """人看過的是哪幾處，或說過不要的是哪些內容"""
+    found = data.get(key, [])
+    if not isinstance(found, list) or not all(isinstance(each, str) for each in found):
+        raise ValueError(f"unreadable {key}")
     return frozenset(found)
 
 

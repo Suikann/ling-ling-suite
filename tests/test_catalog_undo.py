@@ -30,10 +30,14 @@ from core.catalog_state import unpacked
 from core.catalog_steps import STEPS_KEPT, RowChange, Spot, Step
 from core.catalog_undo import joined
 from core.cutting import SCORE_VOICE
+from core.import_draft import FileKind
 from core.models import Headcount
+from core.old_library import OldLibrary
 from core.piece_info import InfoField
 from core.preset_sheets import PRESET_SHEETS
 from services.catalog_core import CatalogCore
+from services.old_library import Found
+from services.watch import Watch
 from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, add_places, read_as_one
 from tests.failing_writes import FailingWrites
 from tests.random_rounds import time_limit
@@ -65,6 +69,21 @@ def import_again(core: CatalogCore, folder, title: str, choice: Choice, *files: 
     batch, = core.read_batches([folder(f"新的{title}", *files)]).batches
     batch.drafts[0].title = title
     core.import_pieces([batch.chosen(core.view.question(batch.drafts[0].wanted, choice).answer)])
+
+
+def move_in(core: CatalogCore, folder) -> None:
+    """搬一個舊的譜庫進來：一首有說不要的檔、一首是一套，還有一首讀不到"""
+    old = folder("舊譜庫", "十五的月亮/梆笛.pdf", "十五的月亮/二胡.pdf", "江南組曲/第一樂章/總譜.pdf", "江南組曲/第二樂章/梆笛.pdf")
+    library = OldLibrary()
+    reading = core.read_old(old)
+    reading.read(Watch(), lambda step: library.plan(step.plans) if isinstance(step, Found) else library.add(step))
+    reading.close()
+    library.pieces[0].batch.drafts[0].files[0].kind = FileKind.SKIP
+    chosen = library.verdicts(core.view, core.known)
+    gone = PieceImport("讀不到的", "", os.path.join(old, "沒有這一份.pdf"), ())
+    core.import_each(
+        [[gone], *(suite for each in chosen for suite in each.suites)], passed=[md5 for each in chosen for md5 in each.piece.left_out],
+    )
 
 
 def settle_twin(core: CatalogCore, way: Way) -> None:
@@ -102,6 +121,7 @@ CHANGES = {
     "import_pieces 另一個版本": lambda core, piece, empty, folder: import_again(
         core, folder, "春江花月夜", Choice(way=Way.EDITION, name="社團打的", old_name="手抄譜"), "總譜.pdf", "琵琶.pdf"),
     "import_pieces 先建好的": lambda core, piece, empty, folder: import_again(core, folder, "十面埋伏", Choice(), "總譜.pdf", "琵琶.pdf"),
+    "import_each": lambda core, piece, empty, folder: move_in(core, folder),
     "settle_twin": lambda core, piece, empty, folder: settle_twin(core, Way.REPLACE),
     "settle_twin 另一個版本": lambda core, piece, empty, folder: settle_twin(core, Way.EDITION),
     "settle_twin 只是同名": lambda core, piece, empty, folder: settle_twin(core, Way.NAMESAKE),
@@ -212,7 +232,7 @@ class TestEveryChange(EveryChange, CoreTestCase):
             "call_it", "read_batches", "keep_unpacked", "undo", "redo", "one_step", "retype", "mark_seen",
             "choose",  # 要別台先改過才有得選，復原與重做在 tests/test_catalog_core_elsewhere.py
             "old_scores", "bring_scores", "pages_of", "thrown_entry", "take_relinked", "now", "twin_differences", "joined_into",
-            "take_joined",
+            "take_joined", "read_old",
         }
         methods = {name for name, _method in inspect.getmembers(CatalogCore, callable) if not name.startswith("_")}
         self.assertEqual(methods - untouching, {name.split()[0] for name in CHANGES})

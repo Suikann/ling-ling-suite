@@ -26,6 +26,7 @@ from core.catalog_display import text_key
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_namesakes import Answer, Asks, Choice, Question, Wanted, Way
 from core.constants import CompressionProblem
+from core.import_folders import FolderBatch, FoundFile
 from core.import_guess import FileGuess, Number, guess, split_form
 from core.movement_guess import MovementName, movement_from
 from core.paths import exact_path_key
@@ -55,12 +56,14 @@ class ScoreFile:
         defect: 打不開的原因（ENCRYPTED 是要密碼，其他是壞掉）；打得開時為 None
         folders: 放在這一首的哪一層層子資料夾裡；直接放著的是空的
         origin: 使用者看得到的來源；從壓縮檔解開的跟 path 不同，省略時就是 path
+        content: 內容的 MD5，搬舊的譜庫時才算；沒有算、讀不到的是空字串
     """
     path: str
     pages: int
     defect: Optional[CompressionProblem] = None
     folders: Tuple[str, ...] = ()
     origin: str = ""
+    content: str = ""
 
     @property
     def key(self) -> str:
@@ -393,6 +396,19 @@ class ImportBatch:
         whole, form = split_form(title)
         self._whole, self.is_suite = About(whole, form=form), False
         self.set_suite(is_suite)
+
+    @classmethod
+    def read(cls, batch: FolderBatch, look: Callable[[FoundFile], ScoreFile]) -> "ImportBatch":
+        """放在同一層的幾首，猜好每一首
+
+        Args:
+            batch: 哪幾首
+            look: 看一份有幾頁、打不打得開
+        """
+        return cls.guessed(batch.title, [
+            (ImportDraft.guessed([look(file) for file in group.files], group.title, group.scores), group.movement)
+            for group in batch.groups
+        ], batch.are_movements)
 
     @classmethod
     def guessed(cls, title: str, drafts: Sequence[Tuple[ImportDraft, MovementName]], are_movements: bool) -> "ImportBatch":

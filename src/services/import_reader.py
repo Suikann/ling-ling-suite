@@ -20,7 +20,7 @@ from itertools import count
 from typing import Callable, Dict, List, Sequence, Tuple
 
 from core.constants import ARCHIVE_EXTENSION, PDF_EXTENSION
-from core.import_draft import ImportBatch, ImportDraft, ScoreFile
+from core.import_draft import ImportBatch, ScoreFile
 from core.import_folders import FolderBatch, FoundFile, folder_batches, is_by_system
 from core.paths import exact_path_key, name_key
 from services.archives import ArchiveProblem, Archives, UnusableArchive
@@ -102,10 +102,7 @@ class ImportReader:
             """一份有幾頁、打不打得開，連同放在這一首的哪個子資料夾"""
             tell()
             return replace(probed(file.path), folders=file.folders, origin=file.origin)
-        return ImportBatch.guessed(batch.title, [
-            (ImportDraft.guessed([looked_at(file) for file in group.files], group.title, group.scores), group.movement)
-            for group in batch.groups
-        ], batch.are_movements)
+        return ImportBatch.read(batch, looked_at)
 
     def read_all(self, paths: Sequence[str], watch: Watch = Watch()) -> ReadScores:
         """找出有哪些首，每一首都讀好；參數與例外同 find"""

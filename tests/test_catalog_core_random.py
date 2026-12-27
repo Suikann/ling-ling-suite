@@ -44,6 +44,7 @@ from core.constants import LOCALE_ZH_TW
 from core.drive_name_keys import file_key, movement_key, piece_key
 from core.movement_folders import MovementFolder, live_folders, movement_folders
 from core.movement_names import movement_numeral, movement_place
+from core.old_library import OldLibrary
 from core.piece_edits import BadInfo
 from core.piece_info import InfoField
 from core.voice_edits import NotThere
@@ -51,7 +52,9 @@ from services.catalog_core import CatalogCore, Choosing
 from services.catalog_sending import QUIET_SECONDS
 from services.catalog_service import CatalogService
 from services.google_link import Remote
+from services.old_library import Found
 from services.score_actions import ScoreNotHere
+from services.watch import Watch
 from tests.catalog_core_case import GoogleCoreTestCase, add_places, read_as_one, score_folder
 from tests.failing_writes import Crash, CrashingWrites
 from tests.fake_google_catalog import ROOT
@@ -84,7 +87,7 @@ class Computer:
     ACTIONS = {
         "edit": 4, "add_piece": 1, "replace_score": 2, "add_voice": 1, "move_voice": 1, "remove_voice": 1, "remove_piece": 1,
         "remove_edition": 1, "remove_movement": 1, "swap_scores": 1, "drop_score": 1, "fill_missing": 1, "take_cut": 2, "take_back": 3,
-        "import_again": 2, "add_the_same": 1, "settle_twin": 2, "create_piece": 1,
+        "import_again": 2, "move_in": 1, "add_the_same": 1, "settle_twin": 2, "create_piece": 1,
         "several": 2, "undo": 4, "redo": 2, "change_mind": 1, "reopen": 1, "crash": 1, "look": 1, "set_info": 3, "set_format": 1,
         "add_movements": 1, "renumber": 3, "whole_or_movement": 2,
     }
@@ -275,6 +278,23 @@ class Computer:
         if answer is not None:
             changes = self._do(lambda: self.core.import_pieces([batch.chosen(answer)]))
             self._parts.update(each.row_id for each in changes if each.sheet == SHEET_PARTS)
+
+    def move_in(self, step: int) -> None:
+        """搬一個舊的譜庫進來：好幾首一次放，有的後來讀不到；兩台會改到同一處時，有一首跟別台搬的同名"""
+        same = f"兩台都有{self._chance.randint(1, 3)}" if self.shares else f"{self.name}{step}乙"
+        folder = score_folder(
+            self._case.outside, f"{self.name}舊{step}", f"{self.name}{step}甲/總譜.pdf", f"{self.name}{step}甲/梆笛.pdf", f"{same}/二胡.pdf",
+            f"{self.name}{step}組曲/第一樂章/梆笛.pdf", f"{self.name}{step}組曲/第二樂章/梆笛.pdf",
+        )
+        library, reading = OldLibrary(), self.core.read_old(folder)
+        reading.read(Watch(), lambda found: library.plan(found.plans) if isinstance(found, Found) else library.add(found))
+        reading.close()
+        chosen = library.chosen(library.verdicts(self.core.view, self.core.known))
+        if self._chance.random() < 0.4:
+            os.remove(os.path.join(folder, f"{self.name}{step}甲", "梆笛.pdf"))
+        suites = [suite for each in chosen for suite in each.suites]
+        changes = self._do(lambda: self.core.import_each(suites))
+        self._parts.update(each.row_id for each in changes if each.sheet == SHEET_PARTS)
 
     def add_the_same(self, step: int) -> None:
         """加一首兩台都會加的，多半把各欄都填了；這台已經有同名的就不加。會改到同一處時，有時兩台放的檔也一樣，或還沒有譜"""
