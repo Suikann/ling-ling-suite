@@ -15,7 +15,7 @@
     uploads.want(wanted_uploads(state, base))
 """
 from functools import partial
-from typing import Callable, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, Hashable, List, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS
 from core.catalog_drive_bin import own_folders, with_emptied
@@ -72,6 +72,7 @@ class ScoreUploads:
         self._scores = ""                    # 「樂譜」，這一輪看過了才有
         self._folders: Set[str] = set()      # 這一輪看過、放得進去的資料夾：版本的，與樂章的子資料夾
         self._library = LibraryFiles()
+        self._overtaken: Dict[Hashable, Tuple[str, ...]] = {}  # 別處也換過、不蓋掉的，那時認得哪些內容；人選好了就不一樣
         self._leaving: Set[str] = set()      # 登記的檔不能動、正要另外傳一個的分譜
         self._relinked: List[ScorePlace] = []  # 另外傳好了、連結換了的，還沒跟人說
 
@@ -116,12 +117,14 @@ class ScoreUploads:
         self._queue.go_on()
 
     def want(self, uploads: Sequence[ScoreUpload]) -> None:
-        """換成現在還沒傳的全部；內容改了就呼叫，先後要跟改的先後一樣。壞掉的檔換成同一份好的，就可以傳了"""
+        """換成現在還沒傳的全部；內容改了就呼叫，先後要跟改的先後一樣。壞掉的檔換成同一份好的、別處也換過的由人選好了，就可以傳了"""
         with self._lock:
             self._wanted = tuple(uploads)
             failed = self._queue.failed
             for each in self._wanted:
-                if failed.get(each.key) is Why.BROKEN and self._store.read_score(each.md5) is not None:
+                why = failed.get(each.key)
+                is_mended = why is Why.BROKEN and self._store.read_score(each.md5) is not None
+                if is_mended or why is Why.CHANGED and self._overtaken.get(each.key) != each.replaces:
                     del failed[each.key]
         self.go_on()
 
@@ -306,6 +309,8 @@ class ScoreUploads:
             with self._lock:
                 self._leaving.add(upload.place.part_id)
         if way is Putting.CHANGED:
+            with self._lock:
+                self._overtaken[upload.key] = upload.replaces
             raise Refused(Why.CHANGED)
         if way is Putting.NEW_FILE:
             self._keeper.change(partial(without_file, upload=upload), turn)

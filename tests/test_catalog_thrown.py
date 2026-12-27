@@ -633,6 +633,28 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
         self.assertEqual((self.row_of(SHEET_PARTS, id=voice.part_id)["md5"], self.google.drive.file(file_id).md5), (voice.md5, voice.md5))
         self.assertIn(new, [score.md5 for entry in self.core.old_scores(voice.part_id) for score in entry.scores])
 
+    def test_choosing_ones_own_after_both_replaced_it_goes_on_by_itself(self):
+        """兩台都換了同一份，後傳的那台停在「別處也換過」；選「用這台的」之後自己接著傳，不必按「再試一次」"""
+        other, voice = self.started("乙"), self.piece.voices[0]
+        self.jobs.advance(60)
+        contents = {}
+        for name, core in (("甲", self.core), ("乙", other)):
+            core.put_score(self.piece.id, "", voice.part_id, self.new_score(name))
+            contents[name] = core.view.piece(self.piece.id).voices[0].md5
+        self.jobs.advance(60)
+        for core in (self.core, other):
+            core.look()
+        self.jobs.advance(60)
+        late, mine = next((core, contents[name]) for name, core in (("甲", self.core), ("乙", other)) if core.elsewhere.to_choose)
+        late.choose(late.elsewhere.to_choose[0], 0)
+        self.jobs.advance(60)
+        self.settled(late)
+        self.assertEqual(self.google.drive.file(self.file_of(voice.part_id)).md5, mine)
+        for core in (self.core, other):
+            core.look()
+            self.settled(core)
+            self.assertEqual(core.view.piece(self.piece.id).voices[0].md5, mine)
+
     def test_when_both_upload_the_same_one_again_the_spare_is_thrown_away(self):
         """Drive 上清掉了、兩台都有內容，同時拿回來：各傳了一個檔，試算表只登記一個，沒登記的由傳它的那一台丟"""
         other, voice = self.started("乙"), self.piece.voices[0]
