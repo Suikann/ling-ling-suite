@@ -133,8 +133,9 @@ class CatalogState:
         """提到的譜檔（內容的 MD5），不管記在哪裡：樂器表、復原與重做、換掉與刪掉的、還沒傳完的、要人選的…不在裡面的才能刪
 
         從存下來的整份文字找，之後多記一種東西也不會漏掉。收進了什麼只存一部分（taken），還沒關掉時「改回去」用得到，另外加上。
+        說過不要的（passed）本來就沒有放進來，不算。
         """
-        return mentioned_scores("".join((as_json(packed(self)), *(as_json(packed_step(step)) for step in self.taken))))
+        return mentioned_scores("".join((as_json(packed(replace(self, passed=frozenset()))), *(as_json(packed_step(step)) for step in self.taken))))
 
 
 def mentioned_scores(text: str) -> Set[str]:

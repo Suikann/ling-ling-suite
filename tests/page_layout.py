@@ -78,6 +78,8 @@ def layout_problems(page: QWidget, widths: Iterable[int] = WIDTHS) -> List[str]:
         問題的清單，每一項寫出寬度、哪一個元件、怎麼了；沒有問題時是空的
     """
     widths = list(widths)
+    for area in page.findChildren(QScrollArea):
+        area.verticalScrollBar().setValue(0)  # 用鍵盤走過一輪會捲下去；捲到標題列後面的不是疊在一起
     found = _at_each_width(page, widths)
     with wider_letters(page.window()):
         found += [f"{problem}（寬字型）" for problem in _at_each_width(page, widths)]
