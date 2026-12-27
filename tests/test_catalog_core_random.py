@@ -623,14 +623,14 @@ class Computer:
         done = []
         # 選過又復原的，那幾列可能已經放回 Google 上了：這時選照 Google 的，是人要拿掉它們
         follows = isinstance(item.source, Conflict) and item.source.is_wiped and number == 1 and not item.source.is_asked_again
-        self._do(lambda: done.append(self.core.choose(item, number)), is_new=False, follows=follows)
+        changes = self._do(lambda: done.append(self.core.choose(item, number)), is_new=False, follows=follows)
         if isinstance(item.source, Conflict):
             if number == 0:
                 self._case.live.reject(item.source)
                 if item.source.is_wiped:
                     self._case.brought_back.update(self._with_what_is_under(item.source))
             elif item.source.is_wiped:
-                self._case.live.forget_rows(item.source.row_ids)
+                self._case.live.forget_rows((*item.source.row_ids, *(each.row_id for each in changes if each.after is None)))
         elif item.is_between and item.source.spot.page == SHEET_OVERVIEW:
             self._case.live.forget(self._case.piece_of_row(item.source.spot.row_id))
         elif item.is_between:
