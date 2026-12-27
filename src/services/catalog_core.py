@@ -69,7 +69,7 @@ from core.catalog_trouble import Trouble, TroubleKind
 from core.catalog_undo import joined, reverted, step_between, with_merged_composers, with_places
 from core.catalog_unsent import Outgoing, acknowledged, outgoing, settled, unsent_places, written
 from core.catalog_unsent_scores import (
-    held_parts, still_wanted, unmarked_parts, wanted_uploads, with_changes, with_merged, without_ours,
+    held_parts, still_wanted, unmarked_parts, wanted_uploads, with_changes, with_kept_scores, with_merged, without_ours,
 )
 from core.catalog_view import CatalogView
 from core.club_settings import set_file_format
@@ -530,7 +530,8 @@ class CatalogCore(ScoreActions):
             )
             conflicts = tuple(each for each in state.conflicts if each != conflict)
             self._to_compare = True
-            self._keep_step(replace(state, rows=rows, conflicts=conflicts), step, base)
+            state = replace(state, rows=rows, conflicts=conflicts)
+            self._keep_step(state if use_theirs else with_kept_scores(state, conflict, self._has_score), step, base)
         self._tell()
         self._tell_status()
         return True
@@ -912,6 +913,7 @@ class CatalogCore(ScoreActions):
     def _signed(self, state: CatalogState, base: Optional[Rows]) -> CatalogState:
         """人改了之後的內容：改過的列記下什麼時候、在哪台電腦改的，新放的譜記下要傳；base 是上次同步時的樣子"""
         stamp = dict(zip(STAMPS, (self._now().isoformat(timespec="seconds"), self._device)))
+        marked = replace(self._state, uploads=state.uploads, known_on_drive=state.known_on_drive)
         rows: Dict[str, Mapping[str, Mapping[str, str]]] = {}
         for sheet, found in state.rows.items():
             before = self._state.rows[sheet]
@@ -920,7 +922,7 @@ class CatalogCore(ScoreActions):
                 for row_id, row in found.items()
             }
         return with_own_change(self._state, replace(
-            with_changes(self._state, rows, base, self._has_score), steps=state.steps, undone=state.undone, thrown=state.thrown,
+            with_changes(marked, rows, base, self._has_score), steps=state.steps, undone=state.undone, thrown=state.thrown,
             conflicts=with_a_place(
                 still_open(state.conflicts, rows, base if base is not None else CatalogState.empty(state.locale).rows), rows,
             ),

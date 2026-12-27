@@ -21,6 +21,7 @@ from core.score_edits import OnHuaXia
 from services.catalog_core import Choosing
 from services.google_link import Remote
 from tests.catalog_core_case import GoogleCoreTestCase
+from tests.synthetic_pdfs import numbered_pdf
 
 # 移除時，譜的檔會怎樣
 TRASHED = "Drive 上的檔進垃圾桶，留 30 天"
@@ -1151,6 +1152,29 @@ class TestAWholeSheetGone(ElsewhereTestCase):
             rows = self.kept(core).rows[SHEET_PIECES]
             self.assertEqual((rows[spring]["genre"], rows[moon]["notes"]), ("這台送過的", "那台還沒送的"))
             self.assert_same_as_google(core)
+
+    def test_keeping_this_computers_score_after_the_other_put_its_own_back_sends_it(self):
+        """整張分譜不見的時候那台換過譜、先放回去了：這台沒有換過，選「留著這個」也要把這台的傳上去"""
+        there, spring = self.started("那台"), self.piece("望春風")
+        part = next(row for row in self.here.view.piece(spring).voices if row.name == "梆笛")
+        kept = part.md5
+        self.wipe(SHEET_PARTS)
+        self.look()
+        other = self.replace_score(there, part.part_id, numbered_pdf(os.path.join(self.outside, "那台的.pdf"), "那台的"))
+        self.look(there)
+        there.choose(there.elsewhere.to_choose[0], 0)
+        self.jobs.advance(60)
+        self.look()
+        item = next(each for each in self.here.elsewhere.to_choose if said(each.what) == "梆笛的譜")
+        self.assertEqual([said(side.value) for side in item.options], ["這台電腦放的譜", "別處放的譜"])
+        self.here.choose(item, 0)
+        self.jobs.advance(120)
+        file_id = self.row_of(SHEET_PARTS, id=part.part_id)["drive_file_id"]
+        self.assertEqual((self.google.drive.file(file_id).md5, self.here_row(SHEET_PARTS, part.part_id)["md5"]), (kept, kept))
+        self.look(there)
+        self.assertEqual(self.here_row(SHEET_PARTS, part.part_id, there)["md5"], kept)
+        self.assertNotEqual(kept, other)
+        self.assert_same_as_google(self.here)
 
     def test_what_one_computer_puts_back_comes_back_whole_after_the_other_followed_google(self):
         """那台先選了照 Google 的，版本底下的聲部都從 Google 上刪了；這台選放回去，聲部與譜也要跟著回來，不是只剩空的版本"""

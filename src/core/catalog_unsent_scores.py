@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from enum import Enum, auto
 from typing import AbstractSet, Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from core.catalog_conflicts import undecided_rows
+from core.catalog_conflicts import Conflict, undecided_rows
 from core.catalog_constants import REGISTER, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, STAMPS
 from core.catalog_drive_names import drive_names
 from core.catalog_models import DriveFile
@@ -154,6 +154,26 @@ def with_changes(
         if contents and (old is None or old["drive_file_id"] != uploads[part_id]):
             known[part_id] = list(dict.fromkeys((*known.get(part_id, ()), *contents)))  # 換過、還沒傳就刪掉的，檔裡是前一個內容
     return replace(state, rows=rows, uploads=still_wanted(uploads, rows, base, known), known_on_drive=known)
+
+
+def with_kept_scores(state: CatalogState, conflict: Conflict, is_here: Callable[[str], bool]) -> CatalogState:
+    """兩邊的譜不同，人選了留著這台電腦的：Drive 上那個檔裡是別處放的，這台的要傳上去。這台沒有換過、只是跟別處放回去的不同時，
+    還沒記下要傳
+
+    Args:
+        state: 選好之後的
+        conflict: 選的那一處
+        is_here: 同 with_changes
+    """
+    uploads, known = dict(state.uploads), dict(state.known_on_drive)
+    for sheet, part_id in conflict.places:
+        part, theirs = state.rows[sheet].get(part_id), conflict.their_row((sheet, part_id))
+        if sheet != SHEET_PARTS or part is None or theirs is None or part_id in uploads:
+            continue
+        if part["md5"] and part["md5"] != theirs["md5"] and is_here(part["md5"]):
+            uploads[part_id] = part["drive_file_id"]
+            known[part_id] = list(dict.fromkeys((*known.get(part_id, ()), theirs["md5"])))
+    return replace(state, uploads=uploads, known_on_drive=known)
 
 
 def with_merged(
