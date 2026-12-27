@@ -35,8 +35,9 @@ class ElsewhereWindowTestCase(GoogleWindowTestCase):
     """登入好、選好譜庫的視窗；另一台電腦連著同一個譜庫，時間由同一個時鐘撥"""
 
     def start(self) -> AppWindow:
-        """打開，原本就有的那一格看不懂的先看過"""
+        """打開，原本就有的那一格看不懂的先看過；視窗是作用中的，按過的按鈕才真的有焦點，不看當下哪個視窗搶到"""
         self.window = self.signed_in_window()
+        self.activate(self.window)
         self.core.mark_seen()
         self.app.processEvents()
         return self.window
@@ -172,6 +173,12 @@ class ElsewhereWindowTestCase(GoogleWindowTestCase):
         QTest.keyClick(self.window.windowHandle(), key)
         QTest.qWait(1)
 
+    def look_aside(self) -> None:
+        """滑鼠與焦點都離開清單，做好、留在原地的那幾列收走"""
+        self.window._elsewhere._done.setFocus()
+        QTest.mouseMove(self.window.windowHandle(), QPoint(20, 400))
+        QTest.qWait(20)
+
     def look_now(self) -> None:
         """背後馬上看別處有沒有改，時鐘沒有走"""
         self.core.look()
@@ -215,6 +222,8 @@ class TestFromTheNotice(ElsewhereWindowTestCase):
         self.assertTrue(self.button(self.window, "譜庫").isChecked())
         self.press("改回去")
         self.see("「望春風」的難度改回去了", "別處沒有改什麼" if self.core.elsewhere.is_empty else "看不懂，沒有收進來")
+        self.assertTrue(self.button_beside("改回去了", "難度　空白 → 中等"), "還看著的時候留在原地")
+        self.look_aside()
         self.not_see("難度　空白 → 中等")
         self.press("復原", 0)
         self.see("難度　空白 → 中等")
@@ -443,9 +452,7 @@ class TestNothingUnseenIsChosen(ElsewhereWindowTestCase):
         self.pass_time(1)
         self.hit(place)
         self.assertEqual(len(self.core.elsewhere.to_choose), 2)
-        self.window._elsewhere._done.setFocus()
-        QTest.mouseMove(self.window.windowHandle(), QPoint(20, 400))
-        QTest.qWait(20)
+        self.look_aside()
         self.assertFalse(self.button_there(self.window, "已經變了"))
         self.not_see(f"那台打的{first}")
 
@@ -684,6 +691,7 @@ class TestDeletedRows(ElsewhereWindowTestCase):
         self.assertIn("望春風", [entry.title for entry in self.core.view.pieces])
         self.press("放回")
         self.pass_time(5)
+        self.look_aside()
         self.not_see("試算表的「曲目總覽」少了這一列")
         self.assertTrue(self.number("望春風"))
 
