@@ -348,6 +348,7 @@ class TestOtherComputers(EveryChange, GoogleCoreTestCase):
         self.piece, self.empty = self.started_with_pieces(self.mine)
         self.jobs.advance(60)
         self.theirs = self.started("別台")
+        self.names_at_first = self.names(self.mine)
 
     def synced(self):
         """兩台都送完、看過"""
@@ -397,6 +398,20 @@ class TestOtherComputers(EveryChange, GoogleCoreTestCase):
         self.synced()
         self.assertEqual(self.mine.undo().skipped, 0)
         self.assertEqual(self.names(self.mine), ["曲笛", "琵琶", "二胡I", "二胡II", "中胡", "大提琴", "低音提琴"])
+
+    def test_both_add_a_voice_and_the_answer_never_comes(self):
+        """兩台同時各加一個聲部：送的時候順便重排了別台剛加的，沒收到回應也不能把它當成自己刪掉的"""
+        for lost in range(1, 6):
+            with self.subTest(lost=lost):
+                self.setUp()
+                self.theirs.add_voice(self.piece.id, "", "中胡", self.piece.voices[3].part_id)
+                self.jobs.advance(30)
+                self.mine.add_voice(self.piece.id, "", "板胡", self.piece.voices[3].part_id)
+                self.google.fail_at(self.google.requests + lost, CatalogErrorKind.OFFLINE, applied=True)
+                self.jobs.advance(60)
+                self.synced()
+                self.assertEqual((self.mine.status.conflicts, self.theirs.status.conflicts), (0, 0))
+                self.assertEqual(sorted(self.names(self.mine)), sorted((*self.names_at_first, "中胡", "板胡")))
 
     def test_a_voice_removed_elsewhere_does_not_come_back_by_undoing_its_name(self):
         self.mine.rename_voice(self.piece.voices[0].part_id, "梆笛")

@@ -120,8 +120,10 @@ def acknowledged(base: Rows, sent: Rows, remote: Rows) -> Rows:
                     known.pop(row_id, None)  # 刪好了：這台電腦又放回去的，才看得出要再送
                 continue
             if old is None:
-                # 編號是這台電腦抽的：有這一列就是寫進去了，跟送的時候不一樣的是別人之後改的
-                known[row_id] = {**dict.fromkeys(there, ""), **row}
+                # 編號是這台電腦抽的：有這一列就是寫進去了，跟送的時候不一樣的是別人之後改的。
+                # 送的不是整列的是別台剛加、這台只重排過順序的，這台電腦還沒有它，當成還沒看過
+                if row.get("id"):
+                    known[row_id] = {**dict.fromkeys(there, ""), **row}
             else:
                 known[row_id] = {**old, **{key: value for key, value in row.items() if there.get(key, "") == value}}
         result[sheet] = known
