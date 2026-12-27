@@ -15,7 +15,7 @@ missing_text）：每個版本、每個樂章，沒有譜的聲部與總譜各�
 from collections import Counter
 from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 from core.catalog_constants import (
     SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
