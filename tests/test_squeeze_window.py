@@ -26,7 +26,7 @@ from ui.app.score_pane import ScorePane
 from ui.app.score_view import ScoreView
 from ui.app.voice_list import VoiceList
 from ui.app.window import Place
-from tests.catalog_core_case import score_folder
+from tests.catalog_core_case import read_as_one, score_folder
 from tests.failing_writes import FailingWrites
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.synthetic_pdfs import file_digest, numbered_pdf, scanned_pdf
@@ -103,7 +103,7 @@ class SqueezingCase(ThrownTestCase):
         os.replace(self.big[1] + ".new", self.big[1])
         combined = scanned_pdf(os.path.join(self.outside, "合併譜.pdf"), 300, pages=4, jpeg=True)
         core = self.open_core()
-        self.piece_id = core.import_piece(replace(core.read_scores([folder]).chosen(), combined=(combined,)))
+        self.piece_id = core.import_piece(replace(read_as_one(core, [folder]).chosen(), combined=(combined,)))
         core.stop()
         self.files = FailingWrites()
         self.squeezer = self.make_squeezer(os.path.join(self.outside, "..", "temp"))

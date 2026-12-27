@@ -19,7 +19,7 @@ from core.score_turns import TURN_LEFT, TURN_RIGHT
 from core.voice_edits import NotThere
 from services.pdf_service import turned_pdf
 from services.rotate_desk import CannotTurn
-from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase
+from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, read_as_one
 from tests.failing_writes import FailingWrites
 from tests.synthetic_pdfs import file_digest, numbered_pdf
 
@@ -336,7 +336,7 @@ class TestCutting(CoreTestCase):
         folder = self.folder("望春風", "01-望春風-梆笛.pdf", "02-望春風-二胡.pdf")
         combined = numbered_pdf(os.path.join(self.outside, "合併譜.pdf"), "ALL", pages=4)
         self.core = core = self.open()
-        self.piece_id = core.import_piece(replace(core.read_scores([folder]).chosen(), combined=(combined,)))
+        self.piece_id = core.import_piece(replace(read_as_one(core, [folder]).chosen(), combined=(combined,)))
         piece = core.view.piece(self.piece_id)
         self.combined, self.voices = piece.combined[0], piece.voices
 

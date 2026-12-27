@@ -22,7 +22,7 @@ from ui.app.turn_sheet import TurnSheet
 from ui.app.turning import SAVE_AFTER_SECONDS
 from ui.app.voice_list import VoiceList
 from ui.app.window import Place
-from tests.catalog_core_case import score_folder
+from tests.catalog_core_case import read_as_one, score_folder
 from tests.failing_writes import FailingWrites
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.synthetic_pdfs import MarkedPage, marked_pdf, numbered_pdf
@@ -44,7 +44,7 @@ class TurningCase(ThrownTestCase):
             )
         combined = numbered_pdf(os.path.join(self.outside, "合併譜.pdf"), "ALL", pages=4)
         core = self.open_core()
-        self.piece_id = core.import_piece(replace(core.read_scores([folder]).chosen(), combined=(combined,)))
+        self.piece_id = core.import_piece(replace(read_as_one(core, [folder]).chosen(), combined=(combined,)))
         core.drop_score(core.view.piece(self.piece_id).voices[1].part_id)
         core.stop()
         self.files = FailingWrites()
