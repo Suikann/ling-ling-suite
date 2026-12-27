@@ -215,8 +215,10 @@ class CatalogPage(QWidget):
         self._about.setFocus()
 
     def _change_place(self, movement_id: str, edition_id: str):
-        """在曲名下面換了樂章或版本；換版本時留在同一個樂章，那個版本沒有的照 CatalogView.piece"""
+        """在曲名下面換了樂章或版本；換版本時留在同一個樂章。選單開著時背後刪掉了的，說一聲，不悄悄打開別的"""
         self.open_piece(self._piece.piece_id, movement_id, edition_id)
+        if (self._piece.movement_id, self._edition) != (movement_id, edition_id):
+            self._window.say(phrase("thrown.gone"))
 
     def look_at_old(self, entry: ThrownEntry):
         """到那個聲部看它以前的一份，看過才換回去"""

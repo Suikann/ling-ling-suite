@@ -75,6 +75,7 @@ class DriveNames:
     """每一首在 Drive 上該叫什麼；內容沒有變的曲目沿用算過的，不重算"""
 
     def __init__(self):
+        """還沒算過任何一首"""
         # 曲目 → 算過的（用到的，名稱），留最近兩份：這台電腦的與上次同步時的輪流問
         self._known: Dict[str, List[Tuple[_PieceRows, Mapping[str, str]]]] = {}
 

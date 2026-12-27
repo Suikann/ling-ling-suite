@@ -14,7 +14,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from core.catalog_constants import SHEET_PIECES
+from core.catalog_constants import SHEET_MOVEMENTS, SHEET_PIECES
 from core.catalog_rows import numbered_records
 from core.catalog_scores import ScorePlace
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
@@ -302,6 +302,23 @@ class TestPlaces(InfoWindowTestCase):
         menu.hidePopup()
         QTest.qWait(10)
         self.assertFalse(menu.isVisible())
+
+    def test_choosing_one_that_is_gone_is_told(self):
+        menu, piece = self.menu("樂章"), self.core.view.pieces[0]
+        self.core._change(lambda edits: edits.add(
+            SHEET_MOVEMENTS, {"piece_id": piece.id, "movement_number": "Ⅴ", "name": "尾聲", "sort_order": "9"},
+        ))
+        QTest.qWait(1)
+        menu.showPopup()
+        QTest.qWait(1)
+        self.core.remove_movement(piece.movements[1].id)
+        QTest.qWait(1)
+        box = menu.view().visualRect(menu.model().index(1, 0))
+        QTest.mouseMove(menu.view().viewport(), box.center())
+        QTest.mouseClick(menu.view().viewport(), Qt.LeftButton, pos=box.center())
+        QTest.qWait(300)
+        self.assertIn("已經不在這裡了", self.words_on(self.window))
+        self.assertEqual([menu.itemText(index) for index in range(menu.count())][0], "Ⅰ 杜鵑花開")
 
 
 class TestFileFormat(InfoWindowTestCase):
