@@ -11,9 +11,9 @@
     format_problem("{曲名}")                                                              # FormatProblem.SAME_NAMES
 """
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional, Set, Tuple
 
 from core.constants import LOCALE_EN, PDF_EXTENSION
 from core.naming import file_name_of, variables_in
@@ -56,22 +56,28 @@ class FormatProblem(Enum):
 
 
 def name_file(template: str, naming: FileNaming) -> str:
-    """一份譜的檔名，結尾有 .pdf
+    """一份譜的檔名，結尾有 .pdf。沒有序號的（還沒切的合併譜），格式裡又沒有聲部時，聲部寫在序號的地方：才有名稱、好幾份才分得開
 
     Args:
         template: 檔名格式；結尾有沒有 .pdf 都可以
         naming: 那份譜的值
     """
     bare = re.sub(rf"{re.escape(PDF_EXTENSION)}\s*$", "", template, flags=re.IGNORECASE)
+    if not naming.number and "voice" not in _fields_in(template):
+        naming = replace(naming, number=naming.voice)
     return file_name_of(bare, {name: getattr(naming, field) for name, field in _FIELDS.items()})
+
+
+def _fields_in(template: str) -> Set[str]:
+    """格式用到 FileNaming 的哪幾欄"""
+    return {_FIELDS[name] for name in variables_in(template) if name in _FIELDS}
 
 
 def format_problem(template: str) -> Optional[FormatProblem]:
     """格式為什麼不能用；可以用時為 None"""
-    names = variables_in(template)
-    if any(name not in _FIELDS for name in names):
+    if any(name not in _FIELDS for name in variables_in(template)):
         return FormatProblem.UNKNOWN_PART
-    return None if _TELLS_APART & {_FIELDS[name] for name in names} else FormatProblem.SAME_NAMES
+    return None if _TELLS_APART & _fields_in(template) else FormatProblem.SAME_NAMES
 
 
 def format_in(template: str, locale: str) -> str:

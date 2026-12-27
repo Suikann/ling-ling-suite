@@ -32,6 +32,16 @@ class TestNameFile(unittest.TestCase):
     def test_what_a_file_cannot_be_called_is_replaced(self):
         self.assertEqual(name_file(DEFAULT_FORMAT, FileNaming(number="01", title="a/b", voice="c:d")), "01-a_b-c_d.pdf")
 
+    def test_what_has_no_number_is_told_apart_by_its_voice(self):
+        """還沒切的合併譜沒有序號：格式裡只有序號時一樣要有名稱，兩份不同名"""
+        first, second = (FileNaming(title="春天", voice=f"合併譜 {number}", composer="顧冠仁") for number in (1, 2))
+        for template in ("{序號}", "{序號}-{曲名}", "[{Number}] {Title}", "{作曲家}-{序號}", "{聲部}", DEFAULT_FORMAT, "{序號}.pdf"):
+            with self.subTest(template=template):
+                names = [name_file(template, each) for each in (first, second)]
+                self.assertEqual(["合併譜 1" in names[0], "合併譜 2" in names[1]], [True, True])
+        self.assertEqual(name_file("{序號}-{曲名}", first), "合併譜 1-春天.pdf")
+        self.assertEqual(name_file(DEFAULT_FORMAT, first), "春天-合併譜 1.pdf")
+
     def test_a_typed_extension_is_not_doubled(self):
         self.assertEqual(name_file("{序號}-{聲部}.pdf", _GREEN), "01-梆笛 曲笛.pdf")
 
