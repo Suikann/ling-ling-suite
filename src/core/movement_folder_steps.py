@@ -13,6 +13,7 @@ services/movement_folders.py 與 services/catalog_renames.py。
 from dataclasses import replace
 from typing import Collection, Dict, List, Mapping
 
+from core.catalog_conflicts import undecided_rows
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_rows import Row, Rows
 from core.catalog_state import CatalogState
@@ -68,13 +69,16 @@ def with_settled(state: CatalogState, edition_id: str, movement_ids: Collection[
 def with_kept_folders(before: CatalogState, state: CatalogState) -> CatalogState:
     """跟 Google 上的合好之後：樂章還在、資料夾也沒換，記著的子資料夾卻不見了的留著。那一列是別台拿更早的放回來的，不留著就會再建一個
 
+    別台刪了那個樂章、留不留還沒選好的不算：別台會整理掉它的資料夾，留著就會放回來又拿掉，一直改試算表。
+
     Args:
         before: 合之前的
         state: 合好的
     """
-    old_editions, movements = before.rows[SHEET_EDITIONS], state.rows[SHEET_MOVEMENTS]
+    old_editions = before.rows[SHEET_EDITIONS]
     if old_editions is state.rows[SHEET_EDITIONS]:
         return state
+    movements = state.rows[SHEET_MOVEMENTS].keys() - undecided_rows(state.conflicts, SHEET_MOVEMENTS, "")
     for edition_id, edition in state.rows[SHEET_EDITIONS].items():
         old = old_editions.get(edition_id)
         if old is None or old is edition or not old[COLUMN] or old[COLUMN] == edition[COLUMN]:

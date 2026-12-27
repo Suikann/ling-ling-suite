@@ -129,9 +129,14 @@ class TestAfterMerging(unittest.TestCase):
 
     def test_an_older_row_put_back_does_not_forget_the_folder(self):
         before = self.state(cell(m1="A", m2="B"), ("m1", "m2"))
-        self.assertEqual(self.cell_of(with_kept_folders(before, self.state("", ("m1",)))), cell(m1="A"))
-        self.assertEqual(self.cell_of(with_kept_folders(before, self.state(cell(m1="C"), ("m1",)))), cell(m1="C"))
-        self.assertEqual(self.cell_of(with_kept_folders(before, self.state("", ("m1",), home="other"))), "")
+        asked = (Conflict(SHEET_MOVEMENTS, ("m1",)),)
+        for name, state, expected in (
+            ("樂章還在的", self.state("", ("m1",)), cell(m1="A")), ("已經換了", self.state(cell(m1="C"), ("m1",)), cell(m1="C")),
+            ("版本換了資料夾", self.state("", ("m1",), home="other"), ""),
+            ("別台刪了、還沒選", replace(self.state("", ("m1",)), conflicts=asked), ""),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(self.cell_of(with_kept_folders(before, state)), expected)
 
     def test_a_folder_nobody_uses_is_looked_at_again_once_it_is_emptied(self):
         state = replace(self.state(cell(m1="A")), drive_bin={f"{FOLDER}old": "2026-12-11T19:32:17+08:00"})
