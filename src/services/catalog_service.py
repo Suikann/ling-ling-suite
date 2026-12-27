@@ -2117,12 +2117,13 @@ class CatalogService:
         """
         return self._children(folder_id, _IS_FOLDER)
 
-    def contents_of(self, folder_ids: Iterable[str], *conditions: str) -> Dict[str, List[DriveFile]]:
-        """幾個 Drive 資料夾裡各有什麼（不含垃圾桶裡的），每 _PARENTS_PER_QUERY 個資料夾一次查詢；沒有給資料夾時不問
+    def contents_of(self, folder_ids: Iterable[str], *conditions: str, with_trashed: bool = False) -> Dict[str, List[DriveFile]]:
+        """幾個 Drive 資料夾裡各有什麼，每 _PARENTS_PER_QUERY 個資料夾一次查詢；沒有給資料夾時不問
 
         Args:
             folder_ids: 哪幾個資料夾
             conditions: 另外要符合的查詢條件
+            with_trashed: 連同在垃圾桶裡、原本放在這裡的
 
         Raises:
             CatalogError: 讀不到
@@ -2131,7 +2132,7 @@ class CatalogService:
         found: Dict[str, List[DriveFile]] = {folder_id: [] for folder_id in wanted}
         for start in range(0, len(wanted), _PARENTS_PER_QUERY):
             listed = " or ".join(f"{drive_literal(each)} in parents" for each in wanted[start:start + _PARENTS_PER_QUERY])
-            for file in self._list_files(" and ".join((f"({listed})", *conditions, "trashed = false"))):
+            for file in self._list_files(" and ".join((f"({listed})", *conditions, *(() if with_trashed else ("trashed = false",))))):
                 for parent in file.parents:
                     if parent in found:
                         found[parent].append(file)

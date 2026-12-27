@@ -25,6 +25,8 @@ from core.catalog_rows import Row, Rows
 
 COLUMN = "movement_folders"
 _UNSETTLED = "?"
+# told_apart 的 owners 裡，泠靈放過、已經從譜庫刪掉，不知道是哪個樂章的檔
+DROPPED = "?"
 
 
 class MovementFolder(NamedTuple):
@@ -148,32 +150,34 @@ def told_apart(
 ) -> Dict[str, MovementFolder]:
     """沒有記的樂章，各是哪一個子資料夾。分不清的不在裡面，不會動到別的樂章的、人建的
 
-    看裡面放著誰的譜，不只看名稱：同一個名稱可能是改名之前的別的樂章，也可能是人自己建的。空的一律不認。
+    看裡面放著誰的譜，不只看名稱：同一個名稱可能是改名之前的別的樂章，也可能是人自己建的。空的一律不認；唯一的一份剛刪掉、在垃圾桶裡的，不算空的。
 
         - 名稱是泠靈取過的，裡面有這個樂章的譜；好幾個都是時，譜多的算數，其他的記著要搬過來
-        - 樂章已經改回整首的：名稱是泠靈取過的，裡面的譜都算整首的了
+        - 樂章已經改回整首的、譜都刪掉了的：名稱是泠靈取過的，裡面的譜都算整首的、或都是刪掉的
         - 別台剛改過名稱、這台還不知道的：這個樂章在子資料夾裡的譜全部在這一個，裡面也沒有別的東西。泠靈取的名稱的那一個還在、是空的時，
           是人把譜搬走了，不算
 
     Args:
         movements: 還沒記是哪個資料夾的樂章 → 泠靈替它取過的名稱；剛成為樂章的不要給，它還沒有資料夾
         known: 已經記著的資料夾
-        owners: 登記的 Drive 檔 → 在哪個樂章，整首的是空字串（movements_of）
+        owners: 登記的、這台電腦記得刪掉過的 Drive 檔 → 在哪個樂章；整首的是空字串，不知道的是 DROPPED
         folders: 版本的資料夾裡的子資料夾；名稱照 movements 的寫法
-        inside: 每個子資料夾裡有什麼
+        inside: 每個子資料夾裡有什麼，連同垃圾桶裡的
     """
     left = {each.id: each.name for each in folders if each.id not in known}
-    holds = {folder_id: [owners.get(file.id) for file in inside.get(folder_id, ())] for folder_id in left}
+    holds = {
+        folder_id: [owners.get(file.id) for file in inside.get(folder_id, ()) if not file.trashed or file.id in owners] for folder_id in left
+    }
     found: Dict[str, MovementFolder] = {}
     for movement_id, names in movements.items():
         mine = [folder_id for folder_id in left if movement_id in holds[folder_id]]
         named = [folder_id for folder_id, name in left.items() if name in names]
         ours = sorted(set(named) & set(mine), key=lambda folder_id: (-holds[folder_id].count(movement_id), folder_id))
-        whole = [folder_id for folder_id in named if set(holds[folder_id]) == {""}]
+        nobodys = [folder_id for folder_id in named if holds[folder_id] and set(holds[folder_id]) <= {"", DROPPED}]
         if ours:
             found[movement_id] = MovementFolder(ours[0], len(ours) > 1, tuple(ours[1:]))
-        elif len(whole) == 1 and not mine:
-            found[movement_id] = MovementFolder(whole[0])
+        elif len(nobodys) == 1 and not mine:
+            found[movement_id] = MovementFolder(nobodys[0])
         elif len(mine) == 1 and set(holds[mine[0]]) == {movement_id} and all(holds[folder_id] for folder_id in named):
             found[movement_id] = MovementFolder(mine[0])
         else:

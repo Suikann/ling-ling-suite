@@ -30,13 +30,14 @@ from core.catalog_unsent_scores import (
 )
 from core.drive_name_keys import file_key
 from core.locale import phrase
+from core.movement_folder_steps import with_old_folder
 from services.catalog_folder_service import EditionFolderIds
 from services.catalog_service import CatalogService
 from services.google_link import GoogleLink, Turn
 from services.jobs import Lane
 from services.library_files import LibraryFiles, edition_folders
 from services.local_catalog import LocalCatalog
-from services.movement_folders import UploadKeeper, placed_folder, tell_apart
+from services.movement_folders import UploadKeeper, is_old_folder, placed_folder, tell_apart
 from services.score_queue import Refused, ScoreQueue
 
 _WHY = {
@@ -352,6 +353,7 @@ class ScoreUploads:
             if file.md5 not in (upload.md5, *upload.replaces):
                 self._keeper.change(partial(without_file, upload=upload), turn)
                 raise Refused(Why.NO_ANSWER)  # 放回來的那一列原本的檔，別台又換過了：不蓋掉，另外傳一個
+            self._tell_old_folder(turn, service, upload, file, folder_id)
             before, (name, folder_id) = file.parents, self._kept_by_people(upload, file, folder_id)
             if file.md5 != upload.md5:
                 file = service.update_file(file, content, name, folder_id)
@@ -364,6 +366,16 @@ class ScoreUploads:
                 raise
             raise _FolderGone() from error
         return file
+
+    def _tell_old_folder(self, turn: Turn, service: CatalogService, upload: ScoreUpload, file: DriveFile, folder_id: str) -> None:
+        """拿掉又放回來的那個檔，在以前的版本建的、沒有記的子資料夾裡：記下它，才不當成人搬去的地方"""
+        state, parent = self._keeper.state, next(iter(file.parents), "")
+        if not upload.movement_id or not parent or parent in {folder_id, *own_folders(state)}:
+            return
+        folder = service.drive_file(parent)
+        edition_id, movement_id = upload.edition_id, upload.movement_id
+        if folder is not None and is_old_folder(state, edition_id, movement_id, folder):
+            self._keeper.change(partial(with_old_folder, edition_id=edition_id, movement_id=movement_id, folder_id=parent), turn)
 
     def _kept_by_people(self, upload: ScoreUpload, file: DriveFile, folder_id: str) -> Tuple[str, str]:
         """Drive 上已經有的那個檔該叫什麼、放在哪裡。登記過、拿掉又放回來的，人這段時間取的名稱、搬去的地方照人的；從來沒有登記過的，是上次

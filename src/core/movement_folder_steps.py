@@ -46,6 +46,16 @@ def with_told_apart(state: CatalogState, edition_id: str, found: Mapping[str, Mo
     return with_left_over(_with(state, edition_id, changes))
 
 
+def with_old_folder(state: CatalogState, edition_id: str, movement_id: str, folder_id: str) -> CatalogState:
+    """這一個也是這個樂章的（以前的版本建的）：還沒有記時就是它；已經有了的，裡面的之後搬過去"""
+    known = movement_folders(state.rows[SHEET_EDITIONS].get(edition_id, {})).get(movement_id, MovementFolder(""))
+    if folder_id in (known.folder_id, *known.others):
+        return state
+    if not known.folder_id:
+        return with_movement_folder(state, edition_id, movement_id, known._replace(folder_id=folder_id))
+    return with_movement_folder(state, edition_id, movement_id, MovementFolder(known.folder_id, True, (*known.others, folder_id)))
+
+
 def without_movement_folders(state: CatalogState, edition_id: str, movement_ids: Collection[str]) -> CatalogState:
     """一個版本裡，這幾個樂章的不再記著"""
     return _with(state, edition_id, dict.fromkeys(movement_ids, MovementFolder("")))

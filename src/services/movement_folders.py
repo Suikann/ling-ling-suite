@@ -13,7 +13,8 @@ from dataclasses import replace
 from functools import partial
 from typing import Callable, Dict, Iterable, List, Mapping, Protocol, Tuple
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS
+from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
+from core.catalog_drive_bin import FOLDER
 from core.catalog_drive_names import movement_folder
 from core.catalog_models import DriveFile
 from core.catalog_renames import ours, plain_folder, with_names_tried, with_new_folders
@@ -21,7 +22,7 @@ from core.catalog_state import CatalogState
 from core.catalog_unsent_scores import with_ids
 from core.drive_name_keys import movement_key
 from core.movement_folder_steps import with_movement_folder, with_told_apart
-from core.movement_folders import MovementFolder, movement_folders, movements_of, told_apart
+from core.movement_folders import DROPPED, MovementFolder, movement_folders, movements_of, told_apart
 from services.catalog_service import CatalogService
 from services.google_link import Turn
 
@@ -54,18 +55,31 @@ def tell_apart(turn: Turn, service: CatalogService, keeper: UploadKeeper, editio
         return
     listed = service.contents_of(homes.values())
     folders = {edition_id: [each for each in listed[home] if each.is_folder] for edition_id, home in homes.items()}
-    inside = service.contents_of(each.id for found in folders.values() for each in found)
+    inside = service.contents_of((each.id for found in folders.values() for each in found), with_trashed=True)
     for edition_id, names in unknown.items():
         recorded = movement_folders(state.rows[SHEET_EDITIONS][edition_id]).values()
         known = {folder_id for each in recorded for folder_id in (each.folder_id, *each.others)}
         plain = [DriveFile(each.id, plain_folder(movement_key(edition_id, ""), each.name)) for each in folders[edition_id]]
-        found = told_apart(names, known, movements_of(state.rows, edition_id), plain, inside)
+        found = told_apart(names, known, _owners(state, edition_id), plain, inside)
         if found:
             keeper.change(partial(with_told_apart, edition_id=edition_id, found=found), turn)
 
 
+def _owners(state: CatalogState, edition_id: str) -> Dict[str, str]:
+    """一個版本登記的 Drive 檔，與這台電腦記得刪掉過的 → 在哪個樂章；不知道的是 DROPPED"""
+    parts, thrown = state.rows[SHEET_PARTS], (key for key in state.drive_bin if not key.startswith(FOLDER))
+    return {
+        **dict.fromkeys(thrown, DROPPED),
+        **{
+            file_id: parts[part_id]["movement_id"] for part_id, file_id in state.uploads.items()
+            if file_id and parts.get(part_id, {}).get("edition_id") == edition_id
+        },
+        **movements_of(state.rows, edition_id),
+    }
+
+
 def _unknown(state: CatalogState, edition_id: str) -> Dict[str, List[str]]:
-    """一個版本裡，還沒記是哪個資料夾的樂章 → 泠靈替它取過的名稱，上次對好時的在最前面"""
+    """一個版本裡，還沒記是哪個資料夾的樂章 → 泠靈替它取過的名稱"""
     edition = state.rows[SHEET_EDITIONS][edition_id]
     known, found = movement_folders(edition), {}
     live = [row for row in state.rows[SHEET_MOVEMENTS].values() if row["piece_id"] == edition["piece_id"]]
@@ -73,10 +87,23 @@ def _unknown(state: CatalogState, edition_id: str) -> Dict[str, List[str]]:
     for movement_id in dict.fromkeys((*(row["id"] for row in live), *known)):
         if movement_id in known and (known[movement_id].folder_id or movement_id in movements):
             continue  # 記著的，與剛成為樂章、還沒有資料夾的
-        key, row = movement_key(edition_id, movement_id), movements.get(movement_id)
-        names = (state.named.get(key, ""), *sorted(ours(state, key)), movement_folder(row) if row is not None else "")
-        found[movement_id] = list(dict.fromkeys(plain_folder(key, name) for name in names if name))
+        found[movement_id] = _names(state, edition_id, movement_id)
     return {movement_id: names for movement_id, names in found.items() if names}
+
+
+def _names(state: CatalogState, edition_id: str, movement_id: str) -> List[str]:
+    """泠靈替一個樂章的子資料夾取過的名稱，連同現在該叫的"""
+    key, row = movement_key(edition_id, movement_id), state.rows[SHEET_MOVEMENTS].get(movement_id)
+    names = (state.named.get(key, ""), *sorted(ours(state, key)), movement_folder(row) if row is not None else "")
+    return list(dict.fromkeys(plain_folder(key, name) for name in names if name))
+
+
+def is_old_folder(state: CatalogState, edition_id: str, movement_id: str, folder: DriveFile) -> bool:
+    """放著這個樂章的譜、沒有記的一個資料夾，是不是以前的版本替它建的：在版本的資料夾裡，名稱是泠靈取過的。例如裡面唯一的一份丟掉了，那時
+    認不出來，之後那一份又拿回來。是的話以 with_old_folder 記下"""
+    home = state.rows[SHEET_EDITIONS].get(edition_id, {}).get("drive_folder_id")
+    return bool(movement_id and home) and home in folder.parents \
+        and plain_folder(movement_key(edition_id, ""), folder.name) in _names(state, edition_id, movement_id)
 
 
 def placed_folder(turn: Turn, service: CatalogService, keeper: UploadKeeper, edition_id: str, movement_id: str) -> str:

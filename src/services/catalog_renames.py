@@ -23,13 +23,13 @@ from core.catalog_state import CatalogState
 from core.catalog_status import LackingScore, Why
 from core.drive_name_keys import Kind, NameKey, place_key, settle_key
 from core.locale import phrase
-from core.movement_folder_steps import with_settled
+from core.movement_folder_steps import with_old_folder, with_settled
 from core.movement_folders import movement_folders, movements_of
 from services.catalog_service import CatalogService
 from services.empty_folders import is_empty
 from services.google_link import GoogleLink, Turn
 from services.library_files import LibraryFiles, edition_folders
-from services.movement_folders import UploadKeeper, placed_folder, tell_apart
+from services.movement_folders import UploadKeeper, is_old_folder, placed_folder, tell_apart
 from services.score_queue import ScoreQueue
 
 
@@ -244,9 +244,19 @@ class DriveRenames:
                 if targets[movement_id] and targets[movement_id] != folder_id:
                     is_refused |= not self._moved(service, file, targets[movement_id])
         elsewhere = wanted - {file.id for listed in (inside, *inside_own.values()) for file in listed}
-        if is_refused or any(_is_trashed(service.drive_file(file_id)) for file_id in sorted(elsewhere)):
+        found = [file for file_id in sorted(elsewhere) if (file := service.drive_file(file_id)) is not None]
+        if is_refused or any(map(_is_trashed, found)):
             for name in mine:
                 self._put(off=name, is_refused=is_refused, turn=turn)
+            return
+        by_id = {each.id: each for each in inside if each.is_folder}
+        kept_before = {
+            (places[file.id], parent) for file in found for parent in file.parents
+            if parent in by_id and is_old_folder(state, edition_id, places[file.id], by_id[parent])
+        }
+        if kept_before:  # 記下之後，下一次連裡面的一起搬
+            for movement_id, folder_id in sorted(kept_before):
+                self._keeper.change(partial(with_old_folder, edition_id=edition_id, movement_id=movement_id, folder_id=folder_id), turn)
             return
         in_use = {folder_id for folder_id in old if not self._is_thrown_away(service, folder_id)}
         kept = [each for each in unsettled if each in folders and {folders[each].folder_id, *folders[each].others} & in_use]

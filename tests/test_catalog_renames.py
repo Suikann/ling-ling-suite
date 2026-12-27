@@ -261,6 +261,45 @@ class TestWhichFolder(RenamesTestCase):
         self.finish()
         self.assert_in_place()
 
+    def drop_the_only_score(self) -> tuple:
+        """以前的版本建的一個樂章，唯一的一份刪掉了，資料夾還沒認過。回傳樂章、那個聲部的分譜、它的資料夾"""
+        movement, _second = self.with_movements("1", "2")
+        self.forget_folders()
+        part = next(row for row in self.rows(SHEET_PARTS) if row["movement_id"] == movement and row["instrument_name"] == "梆笛")
+        folder = self.google.drive.file(part["drive_file_id"]).parents[0]
+        self.core.drop_score(part["id"])
+        self.finish()
+        self.assertFalse(self.google.drive.children(folder))
+        return movement, part["id"], folder
+
+    def test_the_computer_that_dropped_the_only_score_still_knows_the_folder(self):
+        movement, _part, folder = self.drop_the_only_score()
+        for voice in ("二胡", "梆笛"):
+            self.put_score(movement, voice)
+            self.finish()
+            self.assert_in_place()
+        self.assertEqual((self.folders_ever_made(), self.google.drive.is_trashed(folder)), (2, False))
+
+    def test_a_score_taken_back_after_another_computer_made_a_folder(self):
+        """後來才打開的那一台不記得刪過，分不清空的是不是人建的，另外建一個；拿回來的、再放一份的都放進同一個，原本的丟掉"""
+        for name in ("拿回來", "再放一份"):
+            with self.subTest(name=name):
+                self.setUp()
+                movement, part, folder = self.drop_the_only_score()
+                other = self.started(f"後來才打開的{name}")
+                self.put_score(movement, "二胡", other)
+                self.jobs.advance(60)
+                self.agree(self.core, other)
+                self.assertEqual(self.folders_ever_made(), 3)
+                if name == "拿回來":
+                    self.core.take_back(next(entry for entry in self.core.thrown if entry.part_id == part).mark)
+                else:
+                    self.put_score(movement, "梆笛")
+                self.jobs.advance(60)
+                self.agree(self.core, other)
+                self.assert_in_place()
+                self.assertTrue(self.google.drive.is_trashed(folder))
+
     @property
     def home(self) -> str:
         """這個版本在 Drive 上的資料夾"""

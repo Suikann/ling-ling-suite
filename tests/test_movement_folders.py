@@ -19,7 +19,7 @@ from core.catalog_trees import without_gone_movements
 from core.constants import LOCALE_ZH_TW
 from core.drive_name_keys import movement_key
 from core.movement_folder_steps import with_kept_folders, with_left_over, with_told_apart
-from core.movement_folders import COLUMN, MovementFolder, as_cell, merged_cell, movement_folders, told_apart, without_drive_folder
+from core.movement_folders import COLUMN, DROPPED, MovementFolder, as_cell, merged_cell, movement_folders, told_apart, without_drive_folder
 
 
 def cell(**folders: str) -> str:
@@ -87,12 +87,16 @@ class TestToldApart(unittest.TestCase):
 
     def told(self, movements: dict, folders: dict, scores: dict, known: tuple = ()) -> dict:
         """movements 是樂章 → 取過的名稱；folders 是資料夾的 ID → 名稱；scores 是資料夾 → 裡面的譜各在哪個樂章，整首的是空字串，沒有登記的是
-        None。交出的是樂章 → 資料夾，後面寫著另外的那一個"""
+        None，後面接「 丟掉」的在垃圾桶裡。交出的是樂章 → 資料夾，後面寫著另外的那一個"""
         files = {f"{folder}-{place}": movement for folder, listed in scores.items() for place, movement in enumerate(listed)}
         found = told_apart(
-            movements, known, {file_id: movement for file_id, movement in files.items() if movement is not None},
+            movements, known,
+            {file_id: movement.removesuffix(" 丟掉") for file_id, movement in files.items() if movement not in (None, " 丟掉")},
             [DriveFile(folder_id, name) for folder_id, name in folders.items()],
-            {folder_id: [DriveFile(file_id, "") for file_id in files if file_id.startswith(f"{folder_id}-")] for folder_id in folders},
+            {folder_id: [
+                DriveFile(file_id, "", trashed=(movement or "").endswith(" 丟掉")) for file_id, movement in files.items()
+                if file_id.startswith(f"{folder_id}-")
+            ] for folder_id in folders},
         )
         return json.loads(as_cell(found) or "{}")
 
@@ -132,6 +136,15 @@ class TestToldApart(unittest.TestCase):
         self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ"}, {"x": ["", ""]}), {"a": "x"})
         self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ"}, {"x": ["", None]}), {})
         self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ", "y": "Ⅰ"}, {"x": [""], "y": [""]}), {})
+
+    def test_a_folder_whose_scores_were_all_dropped(self):
+        """這台電腦記得刪掉過的還認得，不記得的跟空的一樣"""
+        for name, inside, expected in (
+            ("知道是哪個樂章的", ["a 丟掉"], {"a": "x"}), ("聲部也刪掉了", [f"{DROPPED} 丟掉"], {"a": "x"}), ("不記得", [" 丟掉"], {}),
+            ("別的樂章的", ["b 丟掉"], {}), ("還有人放的", [f"{DROPPED} 丟掉", None], {}),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ"}, {"x": inside}), expected)
 
     def test_what_is_known_already_is_left_out(self):
         self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ"}, {"x": ["a"]}, known=("x",)), {})
