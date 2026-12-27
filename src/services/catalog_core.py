@@ -68,9 +68,10 @@ from core.catalog_trees import with_a_place, without_gone_movements
 from core.catalog_trouble import Trouble, TroubleKind
 from core.catalog_undo import joined, reverted, step_between, with_merged_composers, with_places
 from core.catalog_unread import Cell, changed_since
-from core.catalog_unsent import Outgoing, acknowledged, outgoing, settled, unsent_places, written
+from core.catalog_unsent import Outgoing, acknowledged, outgoing, settled, unsent_places, with_fingerprints, written
 from core.catalog_unsent_scores import (
-    held_parts, still_wanted, unmarked_parts, wanted_uploads, with_changes, with_kept_scores, with_merged, without_ours,
+    held_parts, outdated_fingerprints, still_wanted, unmarked_parts, wanted_uploads, with_changes, with_kept_scores, with_merged,
+    without_ours,
 )
 from core.catalog_view import CatalogView
 from core.club_settings import set_file_format
@@ -214,6 +215,8 @@ class CatalogCore(ScoreActions):
         self._follow_pages = False       # 剛把不見的放回去，頁要再送一次才跟上
         self._to_compare = False         # 要人選的那一處人又改了：要重新跟 Google 上的比一次
         self._on_drive: Mapping[str, SeenContent] = {}   # 登記的每一份譜，試算表寫的內容與 Drive 上真的是什麼
+        self._differing: Dict[str, SeenContent] = {}     # 其中兩邊不同的；舊版泠靈沒有寫的不算
+        self._put: Dict[str, str] = {}    # 打開之後這台電腦放上 Drive 的：分譜的編號 → 內容
         self._just_put: Set[str] = set()  # 這次讀譜庫目錄以來，這台電腦換過內容的分譜
         self._unsent: Set[Tuple[str, str]] = set()
         self._wanted: Optional[_Wanted] = None    # 這台電腦該有的譜；還沒算過時為 None
@@ -958,7 +961,7 @@ class CatalogCore(ScoreActions):
         ])
         self._left_pages = self._left_pages and not touched
         waits = bool(state.waiting) and not self._left_pages
-        has_unsent = bool(sheet or self._to_compare or self._follow_pages or waits) and not self._is_held
+        has_unsent = bool(sheet or self._to_compare or self._follow_pages or waits or self._outdated()) and not self._is_held
         self._sending.expect(has_unsent, touched)
         self._uploads.want([each for each in uploads if each.file_id not in unseen])
         self._trash.want(tasks)
@@ -1025,7 +1028,8 @@ class CatalogCore(ScoreActions):
         with self._lock:
             if not turn.is_current:
                 return
-            self._on_drive = on_drive = without_ours(on_drive, self._state, self._base_rows, self._just_put)
+            on_drive = without_ours(on_drive, self._state, self._base_rows, self._just_put)
+            self._see_drive(on_drive)
             remote = as_on_drive(there, on_drive)
             base = self._base if self._base is not None else without_base(self._state.rows, remote)
             found = self._reconciled(base, remote, Tabs(self._state.tabs, whole.sheet_ids, whole.listed))
@@ -1042,6 +1046,15 @@ class CatalogCore(ScoreActions):
         """這台電腦的跟 Google 上的合起來；tabs 是每張工作表的 ID 與頁上列著誰"""
         state = self._state
         return reconciled(state.rows, state.sent, base, remote, state.conflicts, tabs, self._device)
+
+    def _see_drive(self, on_drive: Mapping[str, SeenContent]) -> None:
+        """登記的每一份譜兩邊各是什麼內容；_lock 拿著時呼叫"""
+        self._on_drive = on_drive
+        self._differing = {part_id: seen for part_id, seen in on_drive.items() if seen.sheet and seen.sheet != seen.drive}
+
+    def _outdated(self) -> Dict[str, str]:
+        """試算表上要由這台電腦改正的內容指紋：分譜的編號 → Drive 上真的內容"""
+        return outdated_fingerprints(self._differing, self._state, self._put)
 
     def _see_pages(self, report: Optional[TakeInReport]) -> None:
         """從給人看的頁收進了一次，換上沒有收的；這次沒有動頁、不知道的（None）照舊。_lock 拿著時呼叫"""
@@ -1153,17 +1166,18 @@ class CatalogCore(ScoreActions):
                 return _Delivery(Reconciled(Merged(rows, remote), rows, remote, remote), Outgoing(), tabs)
             # 讀過之後才寫上去的內容指紋是對的，不必再換成那時 Drive 上的
             parts = remote[SHEET_PARTS]
-            self._on_drive = {
+            self._see_drive({
                 part_id: seen for part_id, seen in self._on_drive.items()
                 if part_id not in parts or parts[part_id]["md5"] == seen.sheet
-            }
+            })
+            self._differing = {part_id: seen for part_id, seen in self._differing.items() if part_id in parts}
             remote = as_on_drive(remote, self._on_drive)
             found = self._reconciled(self._base, remote, Tabs(self._state.tabs, tabs, _listed(tables)))
             if found.is_held:
                 return _Delivery(found, Outgoing(), tabs)
             # 合好之後登記的檔可能換成別台傳的那一個了：這台電腦的內容還沒放進去的，先不說它就在裡面
             held = held_parts(with_merged(self._state, found.both.rows, found.both.base, self._has_score, self._device))
-            out = outgoing(found.both, found.remote, held)
+            out = with_fingerprints(outgoing(found.both, found.remote, held), found.both.rows, self._outdated())
             state = replace(self._with_composers_of(found), rows=found.rows, sent=out.sent)
             changed = self._keep_read(with_overwritten(state, remote, written(remote, out)), found.base)
         if changed:
@@ -1194,6 +1208,11 @@ class CatalogCore(ScoreActions):
             if found.is_held:
                 changed = self._keep_merged(state, found, found.both, step.tabs)
             else:
+                told = step.out.cells.get(SHEET_PARTS, {})
+                self._see_drive({
+                    part_id: seen._replace(sheet=seen.drive) if told.get(part_id, {}).get("md5") == seen.drive else seen
+                    for part_id, seen in self._on_drive.items()
+                })
                 done = settled(found.rows, state.rows, found.both, step.out, found.base, found.remote)
                 state = replace(state, taken=with_taken(state.taken, state.rows, done.rows, found.base, found.remote))
                 changed = self._keep_merged(state, found, done, step.tabs)
@@ -1250,7 +1269,9 @@ class CatalogCore(ScoreActions):
             if not turn.is_current or state == self._state:
                 return
             known, before = state.known_on_drive, self._state.known_on_drive
-            self._just_put.update(part_id for part_id in known if known[part_id] != before.get(part_id))
+            changed = {part_id: contents for part_id, contents in known.items() if contents != before.get(part_id)}
+            self._just_put.update(changed)
+            self._put.update({part_id: contents[0] for part_id, contents in changed.items() if len(contents) == 1})  # 傳好了的
             self._given.update(given_names(self._state, state))
             is_seen = [part["md5"] for part in self._state.rows[SHEET_PARTS].values()] != [
                 part["md5"] for part in state.rows[SHEET_PARTS].values()
@@ -1269,9 +1290,9 @@ class CatalogCore(ScoreActions):
             if not turn.is_current:
                 return
             contents = {file_id: md5}
-            self._on_drive = {
+            self._see_drive({
                 part_id: seen._replace(drive=md5) if seen.file_id == file_id else seen for part_id, seen in self._on_drive.items()
-            }
+            })
             state = replace(self._state, rows=with_contents(self._state.rows, contents))
             changed = self._keep_read(state, with_contents(self._base_rows, contents))
         if changed:

@@ -235,6 +235,63 @@ class TestNoAnswer(SafetyTestCase):
                         break
                 self.assertGreater(number, 4)
 
+    def on_both_sides(self, part_id: str, *cores) -> list:
+        """一份分譜的內容：試算表寫的、Drive 上真的，與每台電腦的"""
+        row = self.row_of(SHEET_PARTS, id=part_id)
+        return [row["md5"], self.google.drive.file(row["drive_file_id"]).md5, *(self.row(core, SHEET_PARTS, part_id)["md5"] for core in cores)]
+
+    def other_put_a_score(self) -> tuple:
+        """兩台都一樣之後，那台換了一份：Drive 上是新的，試算表還沒寫。（這台，那台，分譜的編號，原本的 PDF，新的內容）"""
+        here, there = self.started("這台"), self.started("那台")
+        part_id = next(voice.part_id for voice in here.view.piece(self.piece(here)).voices if voice.name == "梆笛")
+        before = numbered_pdf(os.path.join(self.outside, "原本的.pdf"), "原本的")
+        self.replace_score(here, part_id, before)
+        for core in (here, there):
+            core.start()
+            self.jobs.advance(60)
+        new = self.replace_score(there, part_id, numbered_pdf(os.path.join(self.outside, "那台換的.pdf"), "那台換的"))
+        while self.on_both_sides(part_id)[1] != new:
+            self.jobs.step() if self.jobs.busy else self.jobs.advance(0.2)
+        self.assertNotEqual(self.on_both_sides(part_id)[0], new, "試算表還沒寫")
+        return here, there, part_id, before, new
+
+    def test_a_fingerprint_written_after_the_file_was_changed_back_is_put_right(self):
+        """這台看到那台換的、放回原本的；那台斷過線，之後才把它的內容寫進試算表：Drive 上是這台放的，試算表也要跟上"""
+        here, there, part_id, before, _new = self.other_put_a_score()
+        there.stop()
+        here.start()
+        self.jobs.advance(1)
+        old = self.replace_score(here, part_id, before)
+        self.jobs.advance(60)
+        for core in (there, here, there):
+            core.start()
+            self.jobs.advance(120)
+        self.assertEqual(self.on_both_sides(part_id, here, there), [old] * 4)
+
+    def test_it_does_not_keep_asking_while_this_computer_has_another_content(self):
+        """試算表寫的不是 Drive 上的，這台又換成別的、等人選：還不知道要寫哪一個，不會一直送請求"""
+        here, there, part_id, _before, new = self.other_put_a_score()
+        there.stop()
+        here.stop()
+        self.replace_score(here, part_id, numbered_pdf(os.path.join(self.outside, "這台換的.pdf"), "這台換的"))
+        here.start()
+        self.jobs.advance(300)
+        self.assertEqual((here.status.kind, here.status.to_choose), (StatusKind.UNDECIDED, 1))
+        requests = self.google.requests
+        self.jobs.advance(600)
+        self.assertEqual(self.google.requests, requests)
+        here.choose(here.elsewhere.to_choose[0], 1)
+        self.jobs.advance(300)
+        self.assertEqual(self.on_both_sides(part_id, here), [new] * 3)
+
+    def test_what_the_other_computer_is_about_to_write_is_left_to_it(self):
+        """那台傳好了、正要寫試算表，這台剛好讀到：不搶著寫，才留得下是那台什麼時候換的"""
+        here, there, part_id, _before, new = self.other_put_a_score()
+        here.start()
+        self.jobs.advance(120)
+        self.assertEqual(self.on_both_sides(part_id, here, there), [new] * 4)
+        self.assertEqual(self.row_of(SHEET_PARTS, id=part_id)["changed_by"], "那台")
+
     def test_an_import_taken_back_is_gone_from_google(self):
         core = self.started()
         piece = self.import_into(core, self.folder("將進酒", "01-將進酒-梆笛.pdf"))

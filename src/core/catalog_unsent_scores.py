@@ -27,6 +27,7 @@ from core.catalog_renames import ours
 from core.catalog_rows import Row, Rows
 from core.catalog_scores import ScorePlace, SeenContent, score_place
 from core.catalog_state import CatalogState
+from core.catalog_steps import Spot
 from core.drive_name_keys import file_key, piece_key
 from core.movement_folders import movement_folders
 
@@ -370,6 +371,29 @@ def without_ours(
         written = content.sheet or base[SHEET_PARTS].get(part_id, {}).get("md5", "")
         return content._replace(drive=written) if known and written else content
     return {part_id: as_written(part_id, content) for part_id, content in seen.items()}
+
+
+def outdated_fingerprints(seen: Mapping[str, SeenContent], state: CatalogState, put: Mapping[str, str]) -> Dict[str, str]:
+    """試算表寫的內容指紋是舊的、要由這台電腦改正的：分譜的編號 → Drive 上真的內容
+
+    這台電腦把試算表寫的那份換成了 Drive 上現在的這一份，之後別台又把舊的寫回去：整張分譜不見、放回去的是舊的，或它換的那份被換掉之後才寫
+    進去。別台換的由那一台改：兩台同時換的，試算表寫的是另一台放的那一份，改掉就說不出兩邊各是什麼了；剛傳好的也正要自己寫。
+
+    Args:
+        seen: 登記的每一份，兩邊不同的（seen_contents、without_ours）
+        state: 這台電腦的譜庫
+        put: 打開之後這台電腦放上 Drive 的：分譜的編號 → 內容；復原放回去的沒有記在換掉的那一串裡
+    """
+    replaced = {
+        (each.row_id, each.score["md5"], each.change.after.get("md5", "")) for each in state.thrown
+        if each.score is not None and each.step.spot != Spot()  # 從別台收進來的沒有寫是在哪裡改的
+    } if seen else ()
+    parts = state.rows[SHEET_PARTS]
+    return {
+        part_id: content.drive for part_id, content in seen.items()
+        if part_id in parts and parts[part_id]["md5"] == content.drive
+        and (put.get(part_id) == content.drive or (part_id, content.sheet, content.drive) in replaced)
+    }
 
 
 # --- 傳到哪裡了 ---

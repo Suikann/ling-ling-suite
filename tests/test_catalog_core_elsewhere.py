@@ -1240,6 +1240,34 @@ class TestAWholeSheetGone(ElsewhereTestCase):
         self.assertNotEqual(kept, other)
         self.assert_same_as_google(self.here)
 
+    def fingerprints(self, part_id: str, *cores) -> list:
+        """一份分譜的內容：試算表寫的、Drive 上真的，與每台電腦的"""
+        row = self.row_of(SHEET_PARTS, id=part_id)
+        return [row["md5"], self.google.drive.file(row["drive_file_id"]).md5, *(self.here_row(SHEET_PARTS, part_id, core)["md5"] for core in cores)]
+
+    def test_the_sheet_says_what_is_on_drive_after_an_older_row_was_put_back(self):
+        """那台換了譜、送完了，這台還沒讀到，分譜就整張不見；這台放回去的是舊的那一列：Drive 上是新的，試算表也要跟上"""
+        there = self.started("那台")
+        part_id = next(row for row in self.here.view.piece(self.piece("望春風")).voices if row.name == "梆笛").part_id
+        self.replace_score(self.here, part_id, numbered_pdf(os.path.join(self.outside, "這台的.pdf"), "這台的"))
+        self.jobs.advance(60)
+        self.look(there)
+        self.here.stop()
+        new = self.replace_score(there, part_id, numbered_pdf(os.path.join(self.outside, "那台的.pdf"), "那台的"))
+        self.jobs.advance(60)
+        self.assertEqual(self.fingerprints(part_id, there), [new] * 3)
+        self.wipe(SHEET_PARTS)
+        self.here.start()
+        self.jobs.advance(10)
+        self.here.choose(self.here.elsewhere.to_choose[0], 0)
+        for core in (self.here, there, self.here):  # 換掉它的那一台讀到了就改正，另一台再讀到
+            self.look(core)
+            self.jobs.advance(120)
+        self.assertEqual(self.fingerprints(part_id, self.here, there), [new] * 4)
+        requests = self.google.requests
+        self.jobs.advance(600)
+        self.assertEqual(self.google.requests, requests, "跟上了就不再送")
+
     def test_what_one_computer_puts_back_comes_back_whole_after_the_other_followed_google(self):
         """那台先選了照 Google 的，版本底下的聲部都從 Google 上刪了；這台選放回去，聲部與譜也要跟著回來，不是只剩空的版本"""
         there, before = self.started("那台"), self.kept(self.here).rows

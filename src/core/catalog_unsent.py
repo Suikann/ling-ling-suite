@@ -12,7 +12,7 @@
     done = settled(local, 現在的內容, both, out, base)     # 送的時候人又改的留著，下次再送
     len(unsent_places(done.base, done.rows, done.conflicts))
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import AbstractSet, Dict, FrozenSet, Mapping, Sequence, Set
 
@@ -93,6 +93,21 @@ def outgoing(both: Merged, remote: Rows, held: AbstractSet[str] = frozenset()) -
         if gone:
             removed[sheet] = gone
     return Outgoing(cells, added, removed)
+
+
+def with_fingerprints(out: Outgoing, rows: Rows, contents: Mapping[str, str]) -> Outgoing:
+    """連同要改正的內容指紋（core/catalog_unsent_scores.py 的 outdated_fingerprints）
+
+    Args:
+        out: 原本要寫的
+        rows: 合好的內容；這時又換成別的內容的不寫
+        contents: 分譜的編號 → Drive 上真的內容
+    """
+    parts, cells = rows[SHEET_PARTS], dict(out.cells.get(SHEET_PARTS, {}))
+    for part_id, md5 in contents.items():
+        if part_id in parts and parts[part_id]["md5"] == md5:
+            cells[part_id] = {**cells.get(part_id, {}), "md5": md5}
+    return replace(out, cells={**out.cells, SHEET_PARTS: cells}) if cells else out
 
 
 def written(rows: Rows, out: Outgoing) -> Rows:
