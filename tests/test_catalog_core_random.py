@@ -1348,11 +1348,16 @@ class Round(GoogleCoreTestCase):
         self.touch()
 
     def type_instrument(self, step: int) -> None:
-        """在「樂器」那一頁改一種的英文"""
+        """在「樂器」那一頁改一種的英文，或打不能用的：別種樂器的寫法、沒有這個聲部組、空白的全名"""
         header, *rows = self.sheets.rows(SHEET_INSTRUMENTS_PAGE) or [[]]
         numbers = [number for number, row in enumerate(rows, start=2) if len(row) > 1 and row[1]]
         if numbers:
             number = self.chance.choice(numbers)
+            if self.chance.random() < 0.4:
+                name, text = self.chance.choice((("譜上也會寫成", "革胡"), ("國樂團聲部組", "不知道"), ("樂器", "")))
+                self.sheets.set_cell(SHEET_INSTRUMENTS_PAGE, self.sheets.cell_of(SHEET_INSTRUMENTS_PAGE, name, number), text)
+                self.touch()
+                return
             row, place = rows[number - 2], header.index("英文")
             cell = self.live.values.setdefault((SHEET_INSTRUMENTS, row[1], "name_en"), set())
             cell.discard(row[place] if place < len(row) else "")
