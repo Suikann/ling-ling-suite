@@ -38,7 +38,7 @@ jobs:
       - name: Run tests before build
         run: |
           pip install pytest pytest-xdist
-          python -m pytest tests/ -v --tb=short -n auto
+          python -m pytest tests/ -v --tb=short -n 4
 
       # 寫到 repo 根目錄，由 LingLingSuite.spec 收進資源目錄的根層
       - name: Write Google client secret
@@ -113,7 +113,7 @@ jobs:
       - name: Run tests before build
         run: |
           pip install pytest pytest-xdist
-          python -m pytest tests/ -v --tb=short -n auto
+          python -m pytest tests/ -v --tb=short -n 4
 
       # 寫到 repo 根目錄，由 LingLingSuite.spec 收進資源目錄的根層
       - name: Write Google client secret

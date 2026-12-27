@@ -8,6 +8,7 @@ import ast
 import os
 import sys
 import unittest
+from unittest import mock
 
 SRC_DIR = os.path.join(os.path.dirname(__file__), '..', 'src')
 sys.path.insert(0, SRC_DIR)
@@ -113,16 +114,21 @@ class TestTrashName(unittest.TestCase):
         self.assertEqual(t("file.deleted"), f"Moved to the {trash_name()}")
 
     def test_no_interface_string_shows_a_placeholder_or_the_other_platform_name(self):
-        """系統回收處只用這個平台的稱呼；Google Drive 自己的垃圾桶（「Drive 垃圾桶」）在每個平台都叫垃圾桶，不算"""
-        for locale_code in get_available_locales():
-            set_locale(locale_code)
-            other = trash_name("posix" if os.name == "nt" else "nt")
-            drive_trash = f"drive {trash_name('posix')}".lower()
-            for key in get_keys(locale_code):
-                with self.subTest(locale=locale_code, key=key):
-                    text = t(key).lower()
-                    self.assertNotIn("{trash}", text)
-                    self.assertNotIn(other.lower(), text.replace(drive_trash, ""))
+        """系統回收處只用這個平台的稱呼；Google Drive 自己的垃圾桶（「Drive 垃圾桶」）在每個平台都叫垃圾桶，不算
+
+        兩個平台在哪一台電腦上都查：只有另一個平台會錯的，也看得到。
+        """
+        for platform, elsewhere in (("nt", "posix"), ("posix", "nt")):
+            for locale_code in get_available_locales():
+                set_locale(locale_code)
+                here, other = trash_name(platform), trash_name(elsewhere)
+                drive_trash = f"drive {trash_name('posix')}".lower()
+                with mock.patch("core.locale.trash_name", lambda here=here: here):
+                    for key in get_keys(locale_code):
+                        with self.subTest(platform=platform, locale=locale_code, key=key):
+                            text = t(key).lower()
+                            self.assertNotIn("{trash}", text)
+                            self.assertNotIn(other.lower(), text.replace(drive_trash, ""))
 
 
 if __name__ == "__main__":

@@ -48,7 +48,7 @@ jobs:
           python -c "from services.move_history import MoveHistory, MoveResult, RenameVerdict"
 
       - name: Run tests
-        run: python -m pytest tests/ -v --tb=short -n auto -o faulthandler_timeout=120 --cov=src --cov-report=term-missing
+        run: python -m pytest tests/ -v --tb=short -n 4 -o faulthandler_timeout=120 --cov=src --cov-report=term-missing
 
       - name: Syntax check all Python files
         run: python -m py_compile src/main.py
