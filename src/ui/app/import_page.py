@@ -9,7 +9,7 @@
 """
 from dataclasses import dataclass
 from typing import Any, Callable, List, Optional, Sequence, Tuple
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QAbstractItemDelegate, QGridLayout, QWidget
 from core.catalog_import import PieceImport, movement_of
@@ -503,23 +503,44 @@ class ImportPage(QWidget):
         count.setStretchFactor(self._warning, 1)
         self._several, several = QWidget(), row(self._place, self._suite, self._leave_out, None)
         self._several.setLayout(several)
-        self._below = row(margin=look.PAD)  # 標題列放不下時，第幾首換到這裡
         body = column()
-        body.addLayout(self._below)
         body.addLayout(fields)
         body.addWidget(self._question)
         body.addLayout(count)
         body.addWidget(self._files, 1)
         whole = column()
-        self._band = band(self._name, self._several, None, self._cancel, self._accept_all, self._accept)
-        whole.addWidget(self._band)
+        whole.addWidget(self._arrange_head())
         whole.addWidget(panel("canvas", body), 1)
         self.setLayout(whole)
+
+    def _arrange_head(self) -> QWidget:
+        """標題列與它的下一排：第幾首在哪一排都放在同一個元件裡，標題列的底色墊在後面
+
+        兩排各是一個元件的話，換排就是換上層元件，Qt 會先把它藏起來、之後才再打開：那之前排不到它，鍵盤也離開了它。
+        """
+        self._top = row(self._name, self._several, None, self._cancel, self._accept_all, self._accept, margin=look.PAD)
+        self._below = row(margin=look.PAD)  # 標題列放不下時，第幾首換到這裡
+        ground, lines = band(), QGridLayout()
+        lines.setContentsMargins(0, 0, 0, 0)
+        lines.setSpacing(0)
+        lines.addLayout(self._top, 0, 0)
+        lines.addWidget(ground, 0, 0)
+        lines.addLayout(self._below, 1, 0)
+        self._head = panel("canvas", lines)
+        ground.lower()
+        return self._head
 
     def resizeEvent(self, event):
         """標題列放不下第幾首時，換到下一排"""
         super().resizeEvent(event)
         self._fit()
+
+    def event(self, event) -> bool:
+        """裡面的字變長變短（換語言、換字型）時重新看放不放得下"""
+        handled = super().event(event)
+        if event.type() == QEvent.LayoutRequest:
+            self._fit()
+        return handled
 
     def _fit(self):
         """第幾首放在標題列還是下一排"""
@@ -527,10 +548,12 @@ class ImportPage(QWidget):
         needed = sum(each.sizeHint().width() + look.GAP for each in (self._name, self._several, *buttons)) + 2 * look.PAD
         is_wide = needed <= self.width() or not self._batch.can_be_suite  # 只有一首時不寫
         if is_wide and self._below.count():
-            self._band.layout().insertWidget(1, self._several)
+            self._top.insertWidget(1, self._several)
         elif not is_wide and not self._below.count():
             self._below.addWidget(self._several)
         self._below.setContentsMargins(look.PAD, 0 if is_wide else look.PAD, look.PAD, 0)
+        for each in (self._head, self):
+            each.layout().activate()  # 馬上排好，不等下一輪：拖著視窗邊時才不會疊在一起
 
     def _order_tabs(self):
         """按 Tab 由上往下走，最後才是標題列的按鈕；要等這一頁放進主視窗才排得動，之前排的 Qt 不認"""

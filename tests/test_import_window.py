@@ -13,7 +13,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QTest
 
 from core.catalog_import import PieceImport, VoiceImport
@@ -24,7 +24,7 @@ from core.piece_info import InfoField
 from services import import_reader
 from services.file_service import FileService
 from tests.failing_writes import SlowCopies
-from tests.page_layout import layout_problems, out_of_keyboard_reach
+from tests.page_layout import WIDTHS, layout_problems, out_of_keyboard_reach, problems_now, wider_letters
 from tests.test_library_window import LibraryTestCase
 from ui.app.import_page import ImportPage
 from ui.app.window import Place
@@ -685,6 +685,122 @@ class TestLayout(ImportCase):
         for window, language, page in self.each_page():
             with self.subTest(language=language, page=page):
                 self.assertEqual(out_of_keyboard_reach(window), [])
+
+
+class TestPlaceBreaks(ImportCase):
+    """「第幾個樂章」與它的開關在標題列放不下時換到下一排：量的是剛好換排的那一點，不靠哪一種字型的字剛好多長"""
+
+    # 字拉寬到百分之幾
+    STRETCHES = (100, 115, 130)
+    # 小螢幕上視窗可以比 900 窄：字窄的電腦也量得到換排的那一點
+    SMALL, WIDEST = QRect(0, 0, 700, 700), WIDTHS[-1]
+
+    def opened_at_seasons(self):
+        """在小螢幕上拖進四個樂章，停在第一個"""
+        window = self.open_window(self.SMALL)
+        self.drop(window, self.seasons())
+        self.wait_for_import_page(window)
+        return window
+
+    def speak(self, window, language: str):
+        """到設定換介面語言，再回到匯入頁；視窗大小不變"""
+        if get_locale() != language:
+            window.go(Place.SETTINGS)
+            self.choose(window, t("settings.language"), language)
+            window.go(Place.CATALOG)
+
+    def is_below(self, window) -> bool:
+        """「第幾個樂章」在標題列的下一排"""
+        switch, cancel = (self.button(window, t(key)) for key in ("import.suite", "import.cancel"))
+        return switch.mapTo(window, QPoint(0, 0)).y() > cancel.mapTo(window, QPoint(0, cancel.height())).y()
+
+    def pull(self, window, *widths: int):
+        """拉著視窗的邊經過這些寬度，中間來不及做別的"""
+        for width in widths:
+            window.resize(width, window.height())
+
+    def seen_now(self, window) -> tuple:
+        """這一刻畫出來的匯入頁：（問題，「第幾個樂章」在不在下一排）"""
+        return problems_now(window.findChild(ImportPage)), self.is_below(window)
+
+    def break_of(self, window) -> int:
+        """換到下一排的最寬的寬度，再寬 1 就在標題列；拉得到的寬度裡沒有這一點時是 0"""
+        def is_below_at(width: int) -> bool:
+            """這個寬度排好之後"""
+            self.pull(window, width)
+            QTest.qWait(1)
+            self.app.processEvents()
+            return self.is_below(window)
+        narrow, wide = window.minimumWidth(), self.WIDEST
+        if not is_below_at(narrow) or is_below_at(wide):
+            return 0
+        while wide - narrow > 1:
+            middle = (narrow + wide) // 2
+            narrow, wide = (middle, wide) if is_below_at(middle) else (narrow, middle)
+        return narrow
+
+    def each_break(self, window):
+        """每種語言、整套與各自一首、每一種字寬：剛好換排的那一點"""
+        for language in ("zh_TW", "en"):
+            self.speak(window, language)
+            for page in ("整套", "各自一首"):
+                found = 0
+                for stretch in self.STRETCHES:
+                    with wider_letters(window, stretch):
+                        width = self.break_of(window)
+                        if width:
+                            found += 1
+                            yield width, {"language": language, "page": page, "stretch": stretch}
+                self.assertGreater(found, 0, f"{language}、{page}：沒有一種字寬量得到換排的那一點")
+                self.click(window, t("import.suite"))
+
+    def test_it_is_in_place_however_the_window_got_there(self):
+        window = self.opened_at_seasons()
+        for width, about in self.each_break(window):
+            for path in (
+                (self.WIDEST, width), (width + 1, width), (window.minimumWidth(), width + 1), (width, width + 1),
+                (width, width + 1, width), (width + 1, width, width + 1),
+            ):
+                with self.subTest(path=path, **about):
+                    self.pull(window, path[0])
+                    QTest.qWait(1)
+                    self.pull(window, *path[1:])
+                    self.assertEqual(self.seen_now(window), ([], path[-1] == width))
+
+    def test_it_is_in_place_after_the_letters_change(self):
+        window = self.opened_at_seasons()
+        for width, about in self.each_break(window):
+            with self.subTest(width=width, **about):
+                self.pull(window, width + 1)
+                with wider_letters(window, about["stretch"] + 15):
+                    self.app.processEvents()
+                    self.assertEqual(self.seen_now(window), ([], True), "字變寬")
+                self.app.processEvents()
+                self.assertEqual(self.seen_now(window), ([], False), "字變回來")
+
+    def test_it_is_in_place_after_the_language_changes(self):
+        window = self.opened_at_seasons()
+        self.speak(window, "en")
+        width = self.break_of(window)
+        self.assertGreater(width, 0)
+        self.pull(window, width)
+        for language, is_below in (("zh_TW", False), ("en", True), ("zh_TW", False)):
+            with self.subTest(language=language):
+                self.speak(window, language)
+                self.app.processEvents()
+                self.assertEqual(self.seen_now(window), ([], is_below))
+
+    def test_the_keyboard_stays_on_the_switch(self):
+        window = self.opened_at_seasons()
+        self.speak(window, "en")
+        width = self.break_of(window)
+        self.assertGreater(width, 0)
+        for there in (width, width + 1, width):
+            switch = self.button(window, t("import.suite"))
+            switch.setFocus(Qt.TabFocusReason)
+            self.pull(window, there)
+            QTest.qWait(1)
+            self.assertEqual((self.app.focusWidget(), self.is_below(window)), (switch, there == width))
 
 
 if __name__ == "__main__":

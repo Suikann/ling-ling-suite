@@ -82,11 +82,16 @@ def layout_problems(page: QWidget, widths: Iterable[int] = WIDTHS) -> List[str]:
 
 
 @contextmanager
-def wider_letters(window: QWidget) -> Iterator[None]:
-    """在這裡面，主視窗的字拉寬到 115%：剛好塞滿的，在字比較寬的電腦上會截掉"""
+def wider_letters(window: QWidget, percent: int = _WIDER) -> Iterator[None]:
+    """在這裡面，主視窗的字拉寬：剛好塞滿的，在字比較寬的電腦上會截掉
+
+    Args:
+        window: 主視窗
+        percent: 拉寬到百分之幾
+    """
     normal, dressed = QApplication.font(), window.styleSheet()
     wide = QFont(normal)
-    wide.setStretch(_WIDER)
+    wide.setStretch(percent)
     try:
         QApplication.setFont(wide)
         window.setStyleSheet(f"{dressed} ")  # 樣式表要重套一次，元件才換上拉寬的字；內容一樣時 Qt 不重套，所以多一格空白
@@ -105,7 +110,7 @@ def _at_each_width(page: QWidget, widths: Iterable[int]) -> List[str]:
         QApplication.processEvents()
         if window.width() != width:
             found.append(f"{width}：視窗縮不到這麼窄，停在 {window.width()}")
-        found += [f"{width}：{problem}" for problem in _measure(page)]
+        found += [f"{width}：{problem}" for problem in problems_now(page)]
     return found
 
 
@@ -149,8 +154,12 @@ def out_of_keyboard_reach(window: QWidget) -> List[str]:
     return [_name(widget) for widget in wanted if widget not in reached]
 
 
-def _measure(page: QWidget) -> List[str]:
-    """現在這個寬度下的問題"""
+def problems_now(page: QWidget) -> List[str]:
+    """這一刻畫出來會有的問題；不拉寬度，也不等 Qt 處理還沒送到的事件
+
+    Args:
+        page: 同 layout_problems；可以只給視窗的一部分
+    """
     leaves = list(_leaves(page))
     blocks = [_Block(widget, _box(widget, page)) for widget in leaves]
     return [
