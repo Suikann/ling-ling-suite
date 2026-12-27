@@ -5,7 +5,8 @@
 切法改到一半的留在這台電腦（services/local_catalog.py 的 cutting.json），離開那一頁、關掉再開都接著改；取消或收下才拿掉。
 收下是改譜庫，由 services/catalog_core.py 的 take_cut 做，這裡只替它切出檔案。規則在 core/catalog_cuts.py 與 core/cutting.py。
 
-由譜庫核心建一個（CatalogCore.cuts），畫面經它讀；都在主執行緒呼叫，只有 cut_files 在背景。
+由譜庫核心建一個（CatalogCore.cuts），畫面在主執行緒經它讀、記下切法。收下在背景做，那時 current、voices、cut_files 與 drop 在背景
+那一條；改到一半的那幾份由一把鎖管，兩邊同時記也不會少一份。
 
 使用範例：
     path = core.cuts.source_path(part_id)                 # 要切的那一份；頁數由畫面問
@@ -14,13 +15,15 @@
     core.take_cut(core.cuts.open(part_id, 31))            # 在背景
 """
 import hashlib
+import threading
 from dataclasses import replace
 from datetime import datetime
-from typing import Callable, Dict, List, NamedTuple, Optional, Sequence
+from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Set
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS
 from core.catalog_cuts import (
-    Cut, CutDraft, CutVoice, NewVoice, Origin, cut_voices, first_cutting, new_pages, origin_of, still_kept,
+    Cut, CutDraft, CutVoice, NewVoice, Origin, cut_voices, first_cutting, new_pages, origin_of, replaced_voices,
+    still_kept,
 )
 from core.catalog_state import CatalogState
 from core.cutting import Cutting
@@ -35,11 +38,11 @@ class CutFiles(NamedTuple):
 
     Attributes:
         contents: 要換內容的聲部 → 內容（MD5）
-        earlier: 上次切這一份的；沒切過時為 None
+        applied: 樂器表上現在是哪一次切出來的（core/catalog_cuts.py 的 Origin.applied）
         edition_id: 哪個版本
     """
     contents: Dict[str, str]
-    earlier: Optional[Cut]
+    applied: Optional[Cut]
     edition_id: str
 
 
@@ -59,7 +62,8 @@ class CutDesk:
             drafts: 上次關掉時改到一半的；要切的已經不在的不留
         """
         self._store, self._state, self._now, self._new_id = store, state, now, new_id
-        self._drafts: List[CutDraft] = [draft for draft in drafts if self.is_valid(draft)]
+        self._lock = threading.Lock()
+        self._drafts: List[CutDraft] = [draft for draft in map(self.current, drafts) if draft is not None]
 
     def source_path(self, part_id: str) -> str:
         """在樂器表的這一列上切譜是切哪一份，在這台電腦的哪裡；已經不在、沒有譜，或這台電腦上還沒有時為空字串"""
@@ -89,9 +93,11 @@ class CutDesk:
         draft = self._whole(part_id, origin.source, page_count)
         started = self._started(draft)
         if started is not None and started.cutting.page_count == page_count:
-            return replace(started, part_id=part_id)
-        voices = [voice.part_id for voice in self.voices(draft)]
-        return replace(draft, cutting=first_cutting(self._state().rows, origin, part_id, voices, page_count))
+            started = replace(started, part_id=part_id)
+            return started.on_sheet(self._ids(started))
+        voices = self._ids(draft)
+        cutting = first_cutting(self._state().rows, origin, part_id, voices, page_count)
+        return replace(draft, cutting=cutting, voices=tuple(voices))
 
     def voices(self, draft: CutDraft) -> List[CutVoice]:
         """切譜時的樂器表，依順序，連同這次新增、還沒收下的
@@ -102,6 +108,15 @@ class CutDesk:
         state = self._state()
         return cut_voices(CatalogBatch(state.tables(), set(), state.locale, self._new_id), state.rows, draft)
 
+    def replaced(self, draft: CutDraft, voices: Sequence[str]) -> Set[str]:
+        """收下時會換掉別處來的譜的聲部
+
+        Args:
+            draft: 切法
+            voices: 樂器表的聲部，依順序，連同新增的
+        """
+        return replaced_voices(self._state().rows, draft, voices, self._origin(draft.part_id).applied)
+
     def with_new_voice(self, draft: CutDraft, name: str, beside: str) -> CutDraft:
         """多一個聲部，收下時才放進樂器表
 
@@ -110,24 +125,44 @@ class CutDesk:
             name: 聲部名稱
             beside: 接在哪個聲部後面；最後面為空字串
         """
-        return replace(draft, added=(*draft.added, NewVoice(self._new_id(), name.strip(), beside)))
+        draft = replace(draft, added=(*draft.added, NewVoice(self._new_id(), name.strip(), beside)))
+        return replace(draft, voices=tuple(self._ids(draft)))
 
-    def is_valid(self, draft: CutDraft) -> bool:
-        """要切的還是那一份：沒有被別處切掉、換掉或刪掉"""
+    def current(self, draft: CutDraft) -> Optional[CutDraft]:
+        """譜庫改了之後，這個切法現在的樣子；要切的那一份已經被別處切掉、換掉或刪掉時為 None
+
+        打開的那個聲部不在了、換了譜，同一次切出來的別份還在時，算是從那一份打開的。樂器表改了的，名稱照人看過的（on_sheet）。
+        """
+        rows = self._state().rows[SHEET_PARTS]
+        mine = [draft.part_id, *(voice for voice in draft.voices if voice != draft.part_id and voice in rows)]
+        part_id = next((each for each in mine if self._is_from(each, draft.source)), None)
+        if part_id is None:
+            return None
+        draft = replace(draft, part_id=part_id)
+        return draft.on_sheet(self._ids(draft))
+
+    def _is_from(self, part_id: str, source: str) -> bool:
+        """在這一列上切譜，切的是不是這一份"""
         try:
-            return self._origin(draft.part_id).source == draft.source
+            return self._origin(part_id).source == source
         except NotThere:
             return False
 
+    def _ids(self, draft: CutDraft) -> List[str]:
+        """樂器表的聲部，依順序，連同新增的"""
+        return [voice.part_id for voice in self.voices(draft)]
+
     def keep(self, draft: CutDraft) -> None:
         """記下改到哪裡；寫不進這台電腦時只留到關掉為止"""
-        self._drafts = [*(each for each in self._drafts if not each.is_of(draft)), draft]
-        self._store.save_drafts(self._drafts)
+        with self._lock:
+            self._drafts = [*(each for each in self._drafts if not each.is_of(draft)), draft]
+            self._store.save_drafts(self._drafts)
 
     def drop(self, draft: CutDraft) -> None:
         """取消，或已經收下"""
-        self._drafts = [each for each in self._drafts if not each.is_of(draft)]
-        self._store.save_drafts(self._drafts)
+        with self._lock:
+            self._drafts = [each for each in self._drafts if not each.is_of(draft)]
+            self._store.save_drafts(self._drafts)
 
     def cut_files(self, draft: CutDraft, voices: Sequence[str], new: List[str]) -> CutFiles:
         """切出要換內容的那幾份，放進這台電腦；跟上次一樣的不切
@@ -146,7 +181,7 @@ class CutDesk:
         if origin.source != draft.source:
             raise NotThere(draft.part_id)
         contents: Dict[str, str] = {}
-        wanted = new_pages(rows, draft, voices, origin.earlier)
+        wanted = new_pages(rows, draft, voices, origin.applied)
         whole = self._store.read_score(draft.source) if wanted else b""
         if whole is None:
             raise FileNotFoundError(draft.source)
@@ -157,7 +192,7 @@ class CutDesk:
             if not self._store.score_path(contents[voice]):
                 self._store.put(contents[voice], content)
                 new.append(contents[voice])
-        return CutFiles(contents, origin.earlier, rows[SHEET_PARTS][draft.part_id]["edition_id"])
+        return CutFiles(contents, origin.applied, rows[SHEET_PARTS][draft.part_id]["edition_id"])
 
     def _origin(self, part_id: str) -> Origin:
         """在這一列上切譜是切哪一份；合併譜過期、已經不在這台電腦上的不算"""

@@ -113,8 +113,11 @@ class TestNames(unittest.TestCase):
         cutting = cut_at(3, 1, 2).with_voice(0, SCORE_VOICE)
         self.assertEqual(voices_of(cutting), [SCORE_VOICE, "梆笛", "曲笛"])
 
-    def test_a_chosen_voice_no_longer_on_the_sheet_is_let_go(self):
-        self.assertEqual(voices_of(cut_at(2, 1).with_voice(1, "嗩吶")), ["梆笛", "曲笛"])
+    def test_a_chosen_voice_no_longer_on_the_sheet_is_asked_for_again(self):
+        """不另外帶一個名稱上去：人不會發現那幾頁換了人"""
+        cutting = cut_at(3, 1, 2).with_voice(1, "嗩吶")
+        self.assertEqual(voices_of(cutting), ["梆笛", "", "曲笛"])
+        self.assertEqual(cutting.nameless(SHEET).start, 1)
 
     def test_every_name_can_be_pinned_down_for_another_sheet(self):
         cutting = cut_at(3, 1, 2).with_voice(1, "高胡")

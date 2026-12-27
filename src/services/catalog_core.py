@@ -505,11 +505,13 @@ class CatalogCore:
         try:
             files = self._cuts.cut_files(draft, voices, new)
             self._change(
-                lambda edits: take_cut(edits, draft, voices, files.contents, files.earlier),
+                lambda edits: take_cut(edits, draft, voices, files.contents, files.applied),
                 lambda _done: Spot(piece_id=draft.piece_id, movement_id=draft.movement_id, part_id=draft.part_id),
                 lambda state: replace(state, cuts=(
                     *still_kept(state.cuts, self._now()),
-                    cut_made(state.rows, draft, files.edition_id, voices, self._now().isoformat(timespec="seconds")),
+                    cut_made(
+                        draft, files.edition_id, voices, files.contents, files.applied, self._now().isoformat(timespec="seconds"),
+                    ),
                 )),
             )
         except Exception:

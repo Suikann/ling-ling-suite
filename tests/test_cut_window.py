@@ -418,6 +418,12 @@ class TestLeaving(CutWindowCase):
         core.rename_voice(core.view.piece(self.piece).voices[0].part_id, "曲笛")
         self.app.processEvents()
         self.assertEqual(self.given(window), {"曲笛": "1–2", "高笙": "3–8"})
+        added = core.add_voice(self.piece, "", "新笛", core.view.piece(self.piece).voices[0].part_id)
+        self.app.processEvents()
+        self.assertEqual(self.given(window), {"曲笛": "1–2", "高笙": "3–8"})  # 不會移一格
+        core.remove_voice(added)
+        core.undo()
+        core.undo()
         core.undo()
         while core.view.piece(self.piece) is not None:
             core.undo()

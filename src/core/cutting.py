@@ -13,7 +13,7 @@
     [(each.start, each.pages, each.voice) for each in cutting.segments(["t1", "t2", …])]
 """
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict, FrozenSet, Mapping, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, FrozenSet, Mapping, Optional, Sequence, Tuple
 
 # 切出來的這一份是總譜；樂器表上的聲部以分譜的編號認
 SCORE_VOICE = "score"
@@ -49,7 +49,7 @@ class Cutting:
         page_count: 合併譜有幾頁
         starts: 每一份的第一頁；第 0 頁一定在
         dropped: 不要的頁
-        chosen: 人指定的：一份的第一頁 → 聲部；空字串是這一份不要
+        chosen: 人指定的：一份的第一頁 → 聲部；空字串是這一份不要。已經不在樂器表上的要重新選，不另外帶名稱上去
         absent: 這份合併譜裡沒有的聲部
     """
     page_count: int
@@ -59,7 +59,7 @@ class Cutting:
     absent: FrozenSet[str] = frozenset()
 
     @classmethod
-    def whole(cls, page_count: int, absent: Sequence[str] = ()) -> "Cutting":
+    def whole(cls, page_count: int, absent: Collection[str] = ()) -> "Cutting":
         """還沒切的一整份
 
         Args:
@@ -93,28 +93,30 @@ class Cutting:
         kept = {start: each for start, each in self.chosen.items() if each != voice}
         return replace(self, absent=self.absent ^ {voice}, chosen=kept)
 
+    def with_absents(self, voices: Collection[str]) -> "Cutting":
+        """這幾個聲部也先當成不在這份裡；人指定過的不算"""
+        return replace(self, absent=self.absent | (set(voices) - set(self.chosen.values())))
+
     def segments(self, voices: Sequence[str]) -> Tuple[Segment, ...]:
         """每一份是哪幾頁、哪個聲部
 
         Args:
             voices: 樂器表的聲部，依順序
         """
-        chosen = {
-            start: voice for start, voice in self.chosen.items() if not voice or voice == SCORE_VOICE or voice in voices
-        }
-        used, last, found = set(chosen.values()) | self.absent, -1, []
+        gone = {start for start, voice in self.chosen.items() if voice not in ("", SCORE_VOICE, *voices)}
+        used, last, found = set(self.chosen.values()) | self.absent, -1, []
         starts = sorted(self.starts)
         for start, end in zip(starts, (*starts[1:], self.page_count)):
             pages = tuple(page for page in range(start, end) if page not in self.dropped)
-            if start in chosen:
-                voice = chosen[start]
+            if start in self.chosen:
+                voice = "" if start in gone else self.chosen[start]
             else:
                 below = (*voices[last + 1:], *voices[:last + 1]) if pages else ()
                 voice = next((each for each in below if each not in used), "")
                 used.add(voice)
             if voice in voices:
                 last = voices.index(voice)
-            found.append(Segment(start, pages, voice, start in chosen))
+            found.append(Segment(start, pages, voice, start in self.chosen and start not in gone))
         return tuple(found)
 
     def nameless(self, voices: Sequence[str]) -> Optional[Segment]:
@@ -126,9 +128,13 @@ class Cutting:
         return {each.voice: each.pages for each in self.segments(voices) if each.voice and each.pages}
 
     def pinned(self, voices: Sequence[str]) -> "Cutting":
-        """每一份都當成人指定的：樂器表之後改了順序，打開來還是當時的名稱"""
+        """每一份都當成人指定的：樂器表之後改了，打開來還是當時的名稱
+
+        Args:
+            voices: 當時的樂器表
+        """
         return replace(self, chosen={
-            each.start: each.voice for each in self.segments(voices) if each.voice or each.is_chosen
+            **self.chosen, **{each.start: each.voice for each in self.segments(voices) if each.voice or each.is_chosen},
         })
 
 

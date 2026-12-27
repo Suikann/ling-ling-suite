@@ -275,13 +275,16 @@ class CutPage(QWidget):
         self.sheet.show_score("", ())
 
     def refresh(self):
-        """譜庫改了：樂器表跟著換；要切的已經不在了就說一聲"""
+        """譜庫改了：樂器表跟著換，每一份還是人看過的名稱；要切的已經不在了就說一聲"""
         if self._draft is None or self._is_busy:
             return
-        if not self._core.cuts.is_valid(self._draft):
+        draft = self._core.cuts.current(self._draft)
+        if draft is None:
             self.vanished.emit()
             return
-        self._voices = self._core.cuts.voices(self._draft)
+        if self._draft == self._first:
+            self._first = draft  # 是別處改的，不是人改的
+        self._draft, self._voices = draft, self._core.cuts.voices(draft)
         self._write()
 
     def set_busy(self, busy: bool):
@@ -312,7 +315,9 @@ class CutPage(QWidget):
         """
         self._past.append((self._draft, self._current))
         self._later.clear()
-        self._draft = replace(self._draft, cutting=cutting, added=self._draft.added if added is None else added)
+        self._draft = replace(
+            self._draft, cutting=cutting, added=self._draft.added if added is None else added, voices=tuple(self._ids()),
+        )
         self._current = self._current if current is None else current
         self._write(held)
         self._keeping.start()
@@ -369,7 +374,8 @@ class CutPage(QWidget):
         if not steps or self._is_busy:
             return False
         others.append((self._draft, self._current))
-        self._draft, self._current = steps.pop()
+        draft, self._current = steps.pop()
+        self._draft = self._core.cuts.current(draft) or draft  # 那之後別處可能改了樂器表
         self._voices = self._core.cuts.voices(self._draft)
         self._write()
         self._keeping.start()

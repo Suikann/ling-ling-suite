@@ -10,15 +10,15 @@ Cut：合併譜的內容、切法、每個聲部得到的內容，只在這台�
 
 使用範例：
     origin = origin_of(state.rows, state.cuts, part_id)          # 從哪一份切：內容與上次的切法
-    draft = opened_draft(state.rows, origin, voices, page_count)
+    cutting = first_cutting(state.rows, origin, part_id, voices, page_count)
     voices = [voice.part_id for voice in cut_voices(edits, state.rows, draft)]    # 連同切譜時新增的
-    take_cut(edits, draft, voices, {"t14": "9e10…"}, origin.earlier)
+    take_cut(edits, draft, voices, {"t14": "9e10…"}, origin.applied)
 """
 from dataclasses import dataclass, fields, replace
 from datetime import datetime, timedelta
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
-from core.catalog_constants import CATALOG_TRUE, SHEET_HEADERS, SHEET_PARTS
+from core.catalog_constants import CATALOG_TRUE, SHEET_HEADERS, SHEET_PARTS, STAMPS
 from core.catalog_edits import SheetEdits
 from core.catalog_models import Part, is_true
 from core.catalog_register import add_score, file_cells
@@ -44,7 +44,7 @@ class Cut:
         at: 什麼時候收下的（ISO 8601，帶時區）
         cutting: 切法
         voices: 收下時樂器表的聲部，依順序；之後改過順序的，照當時的名稱打開
-        results: 聲部 → 切出來的內容
+        results: 聲部 → 切出來的內容；不是聲部現在的譜，之後可能換過
     """
     source: str
     edition_id: str
@@ -79,6 +79,7 @@ class CutDraft:
         source: 切的是哪一份內容（MD5）
         cutting: 切法
         added: 切譜時新增的聲部，依新增的先後
+        voices: 上次改的時候樂器表的聲部，依順序，連同新增的；別處改了樂器表時，照它釘住人看過的名稱
     """
     piece_id: str
     movement_id: str
@@ -86,6 +87,14 @@ class CutDraft:
     source: str
     cutting: Cutting
     added: Tuple[NewVoice, ...] = ()
+    voices: Tuple[str, ...] = ()
+
+    def on_sheet(self, voices: Sequence[str]) -> "CutDraft":
+        """樂器表現在是 voices：跟上次改的時候不同時，每一份都還是人看過的名稱"""
+        now = tuple(voices)
+        if now == self.voices:
+            return self
+        return replace(self, cutting=self.cutting.pinned(self.voices) if self.voices else self.cutting, voices=now)
 
     def is_of(self, other: "CutDraft") -> bool:
         """切的是同一份"""
@@ -110,10 +119,19 @@ class Origin(NamedTuple):
 
     Attributes:
         source: 內容（MD5）
-        earlier: 上次切它的；沒切過時為 None
+        last: 上次切它的；沒切過時為 None
+        is_applied: 上次切出來的現在還在用。合併譜還在樂器表上時不是：還沒切，或切了又復原，每一份都要切出來
+        is_half: 放進來之後，別份合併譜切好過：有譜的聲部多半是那一份的，不是要整套換掉
     """
     source: str
-    earlier: Optional[Cut]
+    last: Optional[Cut] = None
+    is_applied: bool = False
+    is_half: bool = False
+
+    @property
+    def applied(self) -> Optional[Cut]:
+        """樂器表上現在是它切出來的；沒有時為 None"""
+        return self.last if self.is_applied else None
 
 
 CUT_KEYS = tuple(each.name for each in fields(Cut))
@@ -141,16 +159,26 @@ def origin_of(rows: Rows, cuts: Sequence[Cut], part_id: str) -> Origin:
     if row is None or not row["md5"]:
         raise NotThere(part_id)
     voice, here = voice_of(row), [cut for cut in cuts if _place(row) == (cut.edition_id, cut.movement_id)]
-    if not voice:
-        return Origin(row["md5"], next((cut for cut in reversed(here) if cut.source == row["md5"]), None))
     now = _contents(rows, *_place(row))
+    if not voice:
+        last = next((cut for cut in reversed(here) if cut.source == row["md5"]), None)
+        others = [cut for cut in here if cut.source != row["md5"] and any(now.get(each) == md5 for each, md5 in cut.results.items())]
+        return Origin(row["md5"], last, is_half=any(_is_since(cut, row) for cut in others))
     # 重切過的有好幾筆，有幾份沒有變：最像現在這個樣子的那一筆，一樣像時是比較後面的
     found = max(
         ((sum(now.get(each) == md5 for each, md5 in cut.results.items()), number, cut)
          for number, cut in enumerate(here) if cut.results.get(voice) == row["md5"]),
         key=lambda pair: pair[:2], default=None,
     )
-    return Origin(found[2].source, found[2]) if found else Origin(row["md5"], None)
+    return Origin(found[2].source, found[2], is_applied=True) if found else Origin(row["md5"])
+
+
+def _is_since(cut: Cut, row: Row) -> bool:
+    """這一列放進來之後才切的；時間讀不懂時當成是"""
+    try:
+        return datetime.fromisoformat(cut.at) >= datetime.fromisoformat(row[STAMPS[0]])
+    except (ValueError, TypeError):
+        return True
 
 
 def _place(row: Row) -> Tuple[str, str]:
@@ -164,9 +192,9 @@ def _contents(rows: Rows, edition_id: str, movement_id: str) -> Dict[str, str]:
 
 
 def first_cutting(rows: Rows, origin: Origin, part_id: str, voices: Sequence[str], page_count: int) -> Cutting:
-    """打開切譜時的切法：切過的照上次；沒切過的是一整份，已經有譜的聲部先當成不在這份裡，不會帶到它、換掉它的譜
+    """打開切譜時的切法：切過的照上次，沒切過的是一整份。別處來的譜（不是這一份切出來的）先當成不在這份裡，不會帶到它、換掉它
 
-    合併譜切的多半是整套：每個聲部都有譜時是要整套換掉，一個都不先標。
+    只有一種時候不先標：每個聲部都有譜，之後才放進來一份沒切過的合併譜，是要整套換掉。
 
     Args:
         rows: 譜庫的內容
@@ -175,15 +203,17 @@ def first_cutting(rows: Rows, origin: Origin, part_id: str, voices: Sequence[str
         voices: 樂器表現在的聲部，依順序
         page_count: 那一份有幾頁
     """
-    earlier = origin.earlier
-    if earlier is not None and earlier.cutting.page_count == page_count:
-        return earlier.cutting if tuple(voices) == earlier.voices else earlier.cutting.pinned(earlier.voices)
-    row = rows[SHEET_PARTS][part_id]
+    row, given = rows[SHEET_PARTS][part_id], origin.applied.results if origin.applied else {}
     voice, now = voice_of(row), _contents(rows, *_place(row))
-    filled = [each for each in voices if now.get(each) and each != voice]
+    others = {each for each in voices if now.get(each) and now[each] not in (given.get(each), origin.source)}
+    last = origin.last
+    if last is not None and last.cutting.page_count == page_count:
+        cutting = last.cutting if tuple(voices) == last.voices else last.cutting.pinned(last.voices)
+        return cutting.with_absents(others - set(cutting.kept(voices)))
     if not voice:
-        return Cutting.whole(page_count, filled if len(filled) < len(voices) else ())
-    return Cutting.whole(page_count, filled).with_voice(0, voice)
+        is_whole_set = len(others) == len(voices) and not origin.is_half
+        return Cutting.whole(page_count, () if is_whole_set else others)
+    return Cutting.whole(page_count, others).with_voice(0, voice)
 
 
 def cut_voices(edits: SheetEdits, rows: Rows, draft: CutDraft) -> List[CutVoice]:
@@ -218,24 +248,40 @@ def _add_voices(edits: SheetEdits, draft: CutDraft) -> None:
 
 # --- 收下 ---
 
-def new_pages(rows: Rows, draft: CutDraft, voices: Sequence[str], earlier: Optional[Cut]) -> Dict[str, Tuple[int, ...]]:
-    """收下時要切出新檔的聲部與它的頁；跟上次一樣的那幾份不動，之後轉過、壓縮過的也留著
+def new_pages(rows: Rows, draft: CutDraft, voices: Sequence[str], applied: Optional[Cut]) -> Dict[str, Tuple[int, ...]]:
+    """收下時要切出新檔的聲部與它的頁；跟樂器表上現在這次切的一樣的那幾份不動，之後轉過、壓縮過的也留著
 
     Args:
         rows: 譜庫的內容
         draft: 切法
         voices: 樂器表的聲部，依順序，連同新增的
-        earlier: 上次切它的；沒切過時為 None
+        applied: 樂器表上現在是哪一次切出來的（Origin.applied）；都不是時為 None
     """
-    before = earlier.cutting.kept(earlier.voices) if earlier else {}
-    now = _contents(rows, earlier.edition_id, earlier.movement_id) if earlier else {}
+    before = applied.cutting.kept(applied.voices) if applied else {}
+    now = _contents(rows, applied.edition_id, applied.movement_id) if applied else {}
     return {
         voice: pages for voice, pages in draft.cutting.kept(voices).items() if before.get(voice) != pages or not now.get(voice)
     }
 
 
+def replaced_voices(rows: Rows, draft: CutDraft, voices: Sequence[str], applied: Optional[Cut]) -> Set[str]:
+    """收下時會換掉別處來的譜的聲部：現在有譜，不是這一份切出來的
+
+    Args:
+        rows: 譜庫的內容
+        draft: 切法
+        voices: 同 new_pages
+        applied: 同 new_pages
+    """
+    given, now = applied.results if applied else {}, _contents(rows, *_place(rows[SHEET_PARTS][draft.part_id]))
+    return {
+        voice for voice in new_pages(rows, draft, voices, applied)
+        if now.get(voice) and now[voice] not in (given.get(voice), draft.source)
+    }
+
+
 def take_cut(
-    edits: SheetEdits, draft: CutDraft, voices: Sequence[str], contents: Mapping[str, str], earlier: Optional[Cut],
+    edits: SheetEdits, draft: CutDraft, voices: Sequence[str], contents: Mapping[str, str], applied: Optional[Cut],
 ) -> None:
     """收下切好的：放上每個聲部的譜，上次切給它、這次不是它的拿掉，合併譜那一列刪掉
 
@@ -244,7 +290,7 @@ def take_cut(
         draft: 切法
         voices: 樂器表的聲部，依順序，連同新增的
         contents: 要換內容的聲部 → 內容（MD5）
-        earlier: 上次切它的；沒切過時為 None
+        applied: 同 new_pages
 
     Raises:
         NotThere: 有聲部已經不在
@@ -263,7 +309,7 @@ def take_cut(
             add_score(edits, *_place(source), md5=md5)
         else:
             raise NotThere(voice)
-    given = earlier.results if earlier else {voice_of(source): draft.source}
+    given = applied.results if applied else {voice_of(source): draft.source}
     for voice, md5 in given.items():
         number = here.get(voice)
         if voice and voice not in kept and number and rows[number]["md5"] == md5:
@@ -282,19 +328,22 @@ def _rows(edits: SheetEdits) -> Iterator[Tuple[int, Dict[str, str]]]:
             yield number, dict(zip(names, row))
 
 
-def cut_made(rows: Rows, draft: CutDraft, edition_id: str, voices: Sequence[str], at: str) -> Cut:
+def cut_made(
+    draft: CutDraft, edition_id: str, voices: Sequence[str], contents: Mapping[str, str], applied: Optional[Cut], at: str,
+) -> Cut:
     """收下之後記的那一筆
 
     Args:
-        rows: 收下之後譜庫的內容
         draft: 切法
         edition_id: 哪個版本
         voices: 樂器表的聲部，依順序
+        contents: 這次切出來的：聲部 → 內容
+        applied: 同 new_pages；沒有重切的那幾份是它切出來的，不管那個聲部之後換過沒有
         at: 現在（ISO 8601，帶時區）
     """
-    now = _contents(rows, edition_id, draft.movement_id)
-    results = {voice: now[voice] for voice in draft.cutting.kept(voices) if now.get(voice)}
-    return Cut(draft.source, edition_id, draft.movement_id, at, draft.cutting, tuple(voices), results)
+    results = {**(applied.results if applied else {}), **contents}
+    kept = {voice: results[voice] for voice in draft.cutting.kept(voices)}
+    return Cut(draft.source, edition_id, draft.movement_id, at, draft.cutting, tuple(voices), kept)
 
 
 def add_combined(edits: SheetEdits, edition_id: str, movement_id: str, md5: str) -> str:
@@ -341,7 +390,10 @@ def unpacked_cut(data: Any) -> Cut:
 
 def packed_draft(draft: CutDraft) -> Dict[str, Any]:
     """換成可以存成 JSON 的樣子"""
-    return {**vars(draft), "cutting": packed_cutting(draft.cutting), "added": [list(each) for each in draft.added]}
+    return {
+        **vars(draft), "cutting": packed_cutting(draft.cutting), "added": [list(each) for each in draft.added],
+        "voices": list(draft.voices),
+    }
 
 
 def unpacked_draft(data: Any) -> CutDraft:
@@ -352,11 +404,14 @@ def unpacked_draft(data: Any) -> CutDraft:
     """
     try:
         draft = CutDraft(**data)
-        draft = replace(draft, cutting=unpacked_cutting(draft.cutting), added=tuple(NewVoice(*each) for each in draft.added))
+        draft = replace(
+            draft, cutting=unpacked_cutting(draft.cutting), added=tuple(NewVoice(*each) for each in draft.added),
+            voices=tuple(draft.voices),
+        )
     except (TypeError, ValueError) as error:
         raise ValueError(f"unreadable draft: {error}") from error
     added = (text for each in draft.added for text in each)
-    _check_texts((draft.piece_id, draft.movement_id, draft.part_id, draft.source, *added))
+    _check_texts((draft.piece_id, draft.movement_id, draft.part_id, draft.source, *draft.voices, *added))
     return draft
 
 

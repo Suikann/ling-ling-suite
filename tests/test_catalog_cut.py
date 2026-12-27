@@ -18,6 +18,7 @@ import pymupdf
 from core.catalog_constants import SHEET_PARTS
 from core.catalog_cuts import CUT_DAYS, add_combined
 from core.catalog_errors import CatalogErrorKind
+from core.catalog_import import PieceImport
 from core.catalog_status import StatusKind
 from core.catalog_trouble import TroubleKind
 from core.cutting import SCORE_VOICE
@@ -50,6 +51,10 @@ class CutCase(CoreTestCase):
         core.use_preset(piece_id, "", voices)
         return core.view.piece(piece_id)
 
+    def open_at(self, when: datetime) -> CatalogCore:
+        """那一刻打開"""
+        return CatalogCore(self.catalog, FileService(), LOCALE_ZH_TW, now=lambda: when)
+
     def cut(self, core: CatalogCore, part_id: str, *starts: int, pages: int = 8, **chosen: str):
         """從一列打開切法，在這幾頁（從 1 起算）切開；chosen 是 p5="高胡" 這種指定"""
         draft = core.cuts.open(part_id, pages)
@@ -59,7 +64,7 @@ class CutCase(CoreTestCase):
             cutting = cutting.toggled(page - 1)
         for page, name in chosen.items():
             cutting = cutting.with_voice(int(page[1:]) - 1, names.get(name, name))
-        return replace(draft, cutting=cutting)
+        return replace(draft, cutting=cutting, voices=tuple(names.values()))
 
     def pages(self, core: CatalogCore, piece_id: str) -> dict:
         """每個聲部的譜寫著哪幾頁；缺譜的是空字串，總譜是「總譜」"""
@@ -170,14 +175,6 @@ class TestTakingTheCut(CutCase):
         voices = [voice.part_id for voice in core.cuts.voices(draft)]
         self.assertEqual([each.voice for each in draft.cutting.segments(voices)], [core.view.piece(piece_id).voices[2].part_id])
 
-    def test_a_whole_new_set_starts_from_the_first_voice(self):
-        core = self.open()
-        piece = self.with_combined(core)
-        core.take_cut(self.cut(core, piece.combined[0].part_id, 2, 3, 4, 5))
-        core.undo()  # 合併譜回來；聲部都有譜之後再放一份合併譜由換譜那張做，這裡直接看規則
-        draft = self.cut(core, piece.combined[0].part_id)
-        self.assertEqual(draft.cutting.absent, frozenset())
-
     def test_a_big_shared_pdf_gives_scores_of_a_sensible_size(self):
         core = self.open()
         folder = os.path.join(self.outside, "共用")
@@ -188,6 +185,111 @@ class TestTakingTheCut(CutCase):
         core.take_cut(self.cut(core, core.view.piece(piece_id).combined[0].part_id, 3, 5, 7, 9, pages=10))
         sizes = [os.path.getsize(core.score_path(voice.md5)) for voice in core.view.piece(piece_id).voices]
         self.assertLess(sum(sizes), os.path.getsize(path) * 1.3)
+
+
+class TestOtherScores(CutCase):
+    """已經有譜的聲部：不會默默換掉，要換的也一定換得到"""
+
+    def with_parts(self, core: CatalogCore, *voices: str, **combined: int):
+        """一首有這幾個聲部、都有自己的譜（寫著「O 1」），另有幾份合併譜（內容的字母=頁數）；回傳打開的那一首"""
+        folder = os.path.join(self.outside, "春江花月夜")
+        os.makedirs(folder)
+        for number, voice in enumerate(voices, start=1):
+            numbered_pdf(os.path.join(folder, f"{number:02}-春江花月夜-{voice}.pdf"), "O")
+        chosen = core.read_scores([folder]).chosen() if voices else PieceImport("春江花月夜", "", "", ())
+        piece_id = core.import_piece(replace(chosen, combined=tuple(
+            numbered_pdf(os.path.join(folder, f"{letter}.pdf"), letter, pages=pages) for letter, pages in combined.items()
+        )))
+        return core.view.piece(piece_id)
+
+    def scores(self, core: CatalogCore, piece_id: str) -> dict:
+        """每個聲部的譜寫著什麼：「W1 W2」"""
+        found = {}
+        for voice in core.view.piece(piece_id).voices:
+            found[voice.name] = ""
+            if voice.md5:
+                with pymupdf.open(core.score_path(voice.md5)) as doc:
+                    found[voice.name] = " ".join("".join(page.get_text().split()) for page in doc)
+        return found
+
+    def replaced(self, core: CatalogCore, draft) -> set:
+        """收下時會換掉哪幾個聲部別處來的譜"""
+        return core.cuts.replaced(draft, [voice.part_id for voice in core.cuts.voices(draft)])
+
+    def carried(self, core: CatalogCore, draft) -> list:
+        """每一份帶到哪個聲部"""
+        names = {voice.part_id: voice.name for voice in core.cuts.voices(draft)}
+        return [names.get(each.voice, each.voice) for each in draft.cutting.segments(list(names))]
+
+    def test_undone_and_cut_once_more_everyone_gets_their_pages(self):
+        """高胡本來有譜，切的時候換成合併譜裡的；復原之後照上次再切，不能只剩原本那一份"""
+        for others in ((), ("梆笛", "高笙", "二胡")):  # 其他聲部缺譜；整套本來都有譜
+            with self.subTest(others=others):
+                self.setUp()
+                core = self.open()
+                piece = self.with_parts(core, "高胡", *others, P=6)
+                for voice in {"梆笛", "高笙", "二胡"} - set(others):
+                    core.add_voice(piece.id, "", voice)
+                combined, = piece.combined
+                core.take_cut(self.cut(core, combined.part_id, 3, 5, pages=6, p1="高笙", p3="高胡", p5="二胡"))
+                first = self.scores(core, piece.id)
+                self.assertEqual((first["高笙"], first["高胡"], first["二胡"]), ("P1 P2", "P3 P4", "P5 P6"))
+                core.undo()
+                self.assertEqual(self.scores(core, piece.id)["高胡"], "O1")
+                core.take_cut(core.cuts.open(combined.part_id, 6))
+                self.assertEqual(self.scores(core, piece.id), first)
+
+    def test_cutting_the_first_of_two_again_leaves_what_came_from_the_second(self):
+        core = self.open()
+        piece = self.with_parts(core, W=6, X=4)
+        core.use_preset(piece.id, "", ("梆笛", "高笙", "高胡", "二胡"))
+        first, second = piece.combined
+        core.take_cut(self.cut(core, first.part_id, 4, pages=6))
+        core.take_cut(self.cut(core, second.part_id, 2, pages=4))
+        before = self.scores(core, piece.id)
+        self.assertEqual(before, {"梆笛": "W1 W2 W3", "高笙": "W4 W5 W6", "高胡": "X1", "二胡": "X2 X3 X4"})
+        draft = core.cuts.open(core.view.piece(piece.id).voices[0].part_id, 6)
+        draft = replace(draft, cutting=draft.cutting.toggled(4))
+        self.assertEqual(self.carried(core, draft), ["梆笛", "高笙", ""])
+        self.assertEqual(self.replaced(core, draft), set())
+        core.take_cut(draft)
+        self.assertEqual(self.scores(core, piece.id), {**before, "高笙": "W4"})
+
+    def test_when_the_first_fills_the_sheet_the_second_does_not_start_over(self):
+        core = self.open()
+        piece = self.with_parts(core, W=4, X=4)
+        core.use_preset(piece.id, "", ("梆笛", "高笙"))
+        first, second = piece.combined
+        core.take_cut(self.cut(core, first.part_id, 3, pages=4))
+        draft = self.cut(core, second.part_id, 2, pages=4)
+        self.assertEqual(self.carried(core, draft), ["", ""])
+
+    def test_a_combined_pdf_put_in_later_is_a_whole_new_set(self):
+        core = self.open_at(datetime(2026, 3, 1, tzinfo=timezone.utc))
+        piece = self.with_parts(core, W=4)
+        core.use_preset(piece.id, "", ("梆笛", "高笙"))
+        core.take_cut(self.cut(core, piece.combined[0].part_id, 3, pages=4))
+        core = self.open_at(datetime(2026, 3, 9, tzinfo=timezone.utc))
+        part = core.view.piece(piece.id).voices[0].part_id
+        md5 = core._store.keep(numbered_pdf(os.path.join(self.outside, "修正.pdf"), "N", pages=4)).md5
+        edition_id = core._state.rows[SHEET_PARTS][part]["edition_id"]
+        core._change(lambda edits: add_combined(edits, edition_id, "", md5))
+        draft = self.cut(core, core.view.piece(piece.id).combined[0].part_id, 2, pages=4)
+        self.assertEqual(self.carried(core, draft), ["梆笛", "高笙"])
+        self.assertEqual(self.replaced(core, draft), {voice.part_id for voice in core.view.piece(piece.id).voices})
+
+    def test_it_says_which_scores_it_would_replace(self):
+        core = self.open()
+        piece = self.with_parts(core, "高胡", P=6)
+        core.add_voice(piece.id, "", "梆笛")
+        voices = {voice.name: voice.part_id for voice in core.view.piece(piece.id).voices}
+        draft = self.cut(core, piece.combined[0].part_id, 3, pages=6)
+        self.assertEqual((self.carried(core, draft), self.replaced(core, draft)), (["梆笛", ""], set()))
+        chosen = replace(draft, cutting=draft.cutting.with_voice(2, voices["高胡"]))
+        self.assertEqual(self.replaced(core, chosen), {voices["高胡"]})
+        core.take_cut(chosen)  # 換過之後就是切出來的，再切不算換掉別的
+        again = core.cuts.open(voices["梆笛"], 6)
+        self.assertEqual(self.replaced(core, replace(again, cutting=again.cutting.toggled(2).toggled(3))), set())
 
 
 def core_pages(core: CatalogCore, md5: str) -> int:
@@ -287,6 +389,20 @@ class TestHalfDone(CutCase):
             self.assertTrue(again.cuts.is_started(draft.part_id))
             self.assertEqual(again.cuts.open(draft.part_id, 8), draft)
 
+    def test_the_names_stay_when_the_sheet_changes_meanwhile(self):
+        """人看過的對應不會因為別處加了、刪了、搬了聲部就移一格；刪掉的那一個要重新選"""
+        core = self.open()
+        piece = self.with_combined(core)
+        draft = self.cut(core, piece.combined[0].part_id, 2, 3, 4)
+        core.cuts.keep(draft)
+        core.add_voice(piece.id, "", "曲笛", piece.voices[0].part_id)
+        core.move_voice(piece.voices[2].part_id, "", "彈撥")
+        core.remove_voice(piece.voices[1].part_id)
+        for again in (core, self.open()):
+            for now in (again.cuts.current(draft), again.cuts.open(draft.part_id, 8)):
+                voices = {voice.part_id: voice.name for voice in again.cuts.voices(now)}
+                self.assertEqual([voices.get(each.voice, "") for each in now.cutting.segments(list(voices))], ["梆笛", "", "柳琴", "高胡"])
+
     def test_two_pieces_can_be_half_done_at_once(self):
         core = self.open()
         first = self.with_combined(core)
@@ -298,17 +414,36 @@ class TestHalfDone(CutCase):
         core = self.open()
         self.assertEqual([core.cuts.open(draft.part_id, draft.cutting.page_count) for draft in drafts], drafts)
 
-    def test_it_is_dropped_when_the_pdf_is_no_longer_there(self):
+    def test_it_goes_on_from_the_scores_when_the_pdf_was_cut_meanwhile(self):
+        """切到一半，那份合併譜又經重做切好了：切法還在，從切出來的接著改"""
+        core = self.open()
+        piece = self.with_combined(core)
+        core.take_cut(self.cut(core, piece.combined[0].part_id, 3))
+        core.undo()
+        draft = self.cut(core, piece.combined[0].part_id)
+        draft = replace(draft, cutting=draft.cutting.toggled(4))
+        core.cuts.keep(draft)
+        core.redo()
+        now = core.cuts.current(draft)
+        self.assertEqual((now.part_id, now.cutting), (piece.voices[0].part_id, draft.cutting))
+        self.assertEqual(core.take_cut(now), 3)
+        self.assertEqual({name: pages for name, pages in self.pages(core, piece.id).items() if pages}, {
+            "總譜": "1 2", "梆笛": "1 2", "高笙": "3 4", "柳琴": "5 6 7 8",
+        })
+
+    def test_it_is_dropped_when_what_it_cuts_is_no_longer_there(self):
         core = self.open()
         piece = self.with_combined(core)
         draft = self.cut(core, piece.combined[0].part_id, 2)
         core.cuts.keep(draft)
-        core.take_cut(self.cut(core, piece.combined[0].part_id, 3))
-        self.assertFalse(core.cuts.is_valid(draft))
+        while core.view.piece(piece.id) is not None:
+            core.undo()
+        self.assertIsNone(core.cuts.current(draft))
         with self.assertRaises(NotThere):
             core.take_cut(draft)
-        core.cuts.keep(draft)
-        self.assertFalse(self.open().cuts.is_started(piece.voices[0].part_id))
+        again = self.open()
+        again.redo()
+        self.assertFalse(again.cuts.is_started(piece.combined[0].part_id))
 
     def test_an_unreadable_file_of_drafts_does_not_stop_anything(self):
         core = self.open()
@@ -383,6 +518,26 @@ class TestCuttingAgain(CutCase):
         self.assertEqual(self.row("二胡").md5, corrected)
         own = self.core.cuts.open(self.row("二胡").part_id, 2)
         self.assertEqual((own.source, own.cutting.chosen), (corrected, {0: self.row("二胡").part_id}))
+
+    def test_a_voice_replaced_since_is_never_cleared_however_often_it_is_cut_again(self):
+        """二胡換過譜之後，切別的地方兩次：換過的那一份不能被當成切出來的"""
+        corrected = self.core._store.keep(numbered_pdf(os.path.join(self.outside, "改過.pdf"), "corrected", pages=2)).md5
+        self.set_score("二胡", corrected)
+        draft = self.core.cuts.open(self.row("高胡").part_id, 8)
+        self.core.take_cut(replace(draft, cutting=draft.cutting.toggled(2)))
+        draft = self.core.cuts.open(self.row("高胡").part_id, 8)
+        self.core.take_cut(replace(draft, cutting=draft.cutting.with_voice(5, "")))
+        self.assertEqual(self.row("二胡").md5, corrected)
+
+    def test_half_done_from_a_voice_that_is_deleted_goes_on_from_the_others(self):
+        draft = self.core.cuts.open(self.row("高胡").part_id, 8)
+        draft = replace(draft, cutting=draft.cutting.toggled(2))
+        self.core.cuts.keep(draft)
+        self.core.remove_voice(draft.part_id)
+        for core in (self.core, self.open()):
+            now = core.cuts.current(draft)
+            self.assertEqual((now.source, now.cutting.starts), (draft.source, draft.cutting.starts))
+            self.assertTrue(core.cuts.is_started(self.row("梆笛").part_id))
 
     def test_undoing_the_second_cut_brings_back_the_first_one(self):
         draft = self.core.cuts.open(self.row("高胡").part_id, 8)
@@ -483,10 +638,6 @@ class TestStored(CutCase):
 class TestThirtyDays(CutCase):
     """切法與合併譜只留 30 天"""
 
-    def open_at(self, when: datetime) -> CatalogCore:
-        """那一刻打開"""
-        return CatalogCore(self.catalog, FileService(), LOCALE_ZH_TW, now=lambda: when)
-
     def test_it_can_be_opened_for_thirty_days_and_then_starts_from_the_score_itself(self):
         start = datetime(2026, 3, 1, 9, 30, tzinfo=timezone(timedelta(hours=8)))
         core = self.open_at(start)
@@ -557,6 +708,21 @@ class TestOnGoogle(GoogleCoreTestCase, CutCase):
                 self.assertEqual(sorted(names), sorted(set(names)))
                 self.assertEqual(core.status.unsent, 0)
                 self.assertEqual(self.pages(self.started("乙"), piece.id), {"總譜": "1 2", "梆笛": "1 2", "高笙": "3 4 5 6 7 8"})
+
+    def test_a_voice_it_no_longer_goes_to_is_missing_on_google_too(self):
+        core = self.started("甲")
+        piece = self.with_combined(core, voices=("梆笛", "高笙"))
+        core.take_cut(self.cut(core, piece.combined[0].part_id, 3))
+        self.jobs.advance(120)
+        voice = piece.voices[1].part_id
+        self.assertNotEqual(self.row_of(SHEET_PARTS, id=voice)["drive_file_id"], "")
+        draft = core.cuts.open(voice, 8)
+        core.take_cut(replace(draft, cutting=draft.cutting.with_voice(2, "")))
+        self.assertTrue(core.view.piece(piece.id).voices[1].missing)  # 馬上就是，不等送到 Google
+        self.jobs.advance(120)
+        row = self.row_of(SHEET_PARTS, id=voice)
+        self.assertEqual((row["drive_file_id"], row["file_name"], row["md5"]), ("", "", ""))
+        self.assertTrue(self.started("乙").view.piece(piece.id).voices[1].missing)
 
     def test_cutting_again_sends_only_what_changed(self):
         core = self.started("甲")
