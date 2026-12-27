@@ -470,6 +470,34 @@ class TestNothingUnseenIsChosen(ElsewhereWindowTestCase):
         self.see("四季")
         self.not_see("空白 → 中等")
 
+    def test_what_came_in_while_it_was_held_down_is_not_seen(self):
+        """按著「看過了」的時候又收進一處，放開之後那一處還沒看過；滑鼠與空白鍵都是"""
+        for by_mouse in (True, False):
+            with self.subTest(by_mouse=by_mouse):
+                self.doCleanups()
+                self.setUp()
+                self.start()
+                self.type("望春風", "難度", "中等")
+                self.go_elsewhere()
+                handle, place = self.window.windowHandle(), self.place_of(self.window._elsewhere._done)
+                self.window._elsewhere._done.setFocus()
+                if by_mouse:
+                    QTest.mousePress(handle, Qt.LeftButton, Qt.NoModifier, place)
+                else:
+                    QTest.keyPress(handle, Qt.Key_Space)
+                self.type("四季", "難度", "簡單")
+                self.look_now()
+                QTest.qWait(1)
+                if by_mouse:
+                    QTest.mouseRelease(handle, Qt.LeftButton, Qt.NoModifier, place)
+                else:
+                    QTest.keyRelease(handle, Qt.Key_Space)
+                QTest.qWait(1)
+                self.see("有人在 Google 試算表上改了 1 處")
+                self.press("看改了什麼")
+                self.see("四季")
+                self.not_see("空白 → 中等")
+
 
 class TestNothingMovesAway(ElsewhereWindowTestCase):
     """做一項、背後收進別的，都只動有變的那幾列"""

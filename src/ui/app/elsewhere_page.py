@@ -72,9 +72,11 @@ class ElsewherePage(Page):
         """
         self._done = PushButton(phrase("elsewhere.seen"), self._finish, kind="main")
         super().__init__(phrase("elsewhere.title"), self._done)
+        self._done.pressed.connect(self._remember_shown)
         self._catalogs, self._window = catalogs, window
         self._core = catalogs.core
         self._shown = Elsewhere()                         # 畫著的是哪一刻的
+        self._pressed_on = self._shown                    # 按下「看過了」時畫著的
         self._unfolded: set = set()                       # 拆開來看的（TakenItem.key）
         self._drafts: Dict[Tuple[str, str], str] = {}     # 打到一半的：（哪一列，哪一個欄位）→ 字
         self._is_doing = False                            # 正在做人按的那一件：做完才照新的換
@@ -304,9 +306,13 @@ class ElsewherePage(Page):
 
     # --- 做完之後 ---
 
+    def _remember_shown(self):
+        """按下「看過了」了；放開之前又收進的，人還沒看到"""
+        self._pressed_on = self._shown
+
     def _finish(self):
-        """看過了；按下去的那一刻又收進的，人還沒看到，不算"""
-        self._core.mark_seen(self._shown)
+        """看過了：按下去的時候畫著的那些"""
+        self._core.mark_seen(self._pressed_on)
         self.left.emit()
 
     def _do(
