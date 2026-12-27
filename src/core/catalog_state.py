@@ -16,13 +16,13 @@
     unpacked(packed(state)) == state
 """
 import json
-import re
 from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime
 from operator import is_
 from typing import Any, Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Sequence, Set, Tuple, TypeVar
 
 from core.catalog_conflicts import Conflict, NewerConflict, packed_conflict, unpacked_conflict
-from core.catalog_constants import CORE_SHEETS, SHEET_HEADERS
+from core.catalog_constants import CORE_SHEETS, MD5, SHEET_HEADERS
 from core.catalog_cuts import CUT_KEYS, Cut, packed_cut, unpacked_cut
 from core.catalog_decisions import PageSpot
 from core.catalog_headers import header_row
@@ -34,7 +34,6 @@ from core.catalog_thrown import Thrown, packed_thrown, unpacked_thrown
 from core.cutting import CUTTING_KEYS
 
 S = TypeVar("S")
-_MD5 = re.compile(r"[0-9a-f]{32}")
 
 # 存成檔案的格式。多一欄、一張工作表或一個鍵時不必改：舊版不認得就不打開（_check_known）；原本就有的東西改了意思才加一
 FORMAT = 1
@@ -43,6 +42,7 @@ _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY, _CONFLICTS_KEY = "uploads", "
 _STEPS_KEY, _UNDONE_KEY, _THROWN_KEY, _BIN_KEY, _CUTS_KEY = "steps", "undone", "thrown", "drive_bin", "cuts"
 _NAMED_KEY, _RENAMING_KEY = "named", "renaming"
 _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY = "taken", "seen", "tabs", "discarded"
+_CLEANED_KEY = "cleaned"
 # known_on_drive 以前叫 put，只有還沒發行的版本寫過，不讀
 
 
@@ -77,6 +77,7 @@ class CatalogState:
         drive_bin: 要丟進 Drive 垃圾桶的檔與資料夾 → 什麼時候丟的；還沒丟、要看一下的是空字串（core/catalog_drive_bin.py）
         named: 資料夾與檔上次對好時該叫什麼（core/catalog_renames.py）；檔名跟登記的一樣的不記
         renaming: 要取的名稱，還不知道 Drive 上改成了沒有
+        cleaned: 上次清掉滿 30 天的那時候是幾點（core/catalog_expiry.py）；還沒清過時是空字串
     """
     locale: str
     rows: Rows
@@ -98,6 +99,7 @@ class CatalogState:
     drive_bin: Mapping[str, str] = field(default_factory=dict)
     named: Mapping[str, str] = field(default_factory=dict)
     renaming: Mapping[str, Sequence[str]] = field(default_factory=dict)
+    cleaned: str = ""
 
     @classmethod
     def empty(cls, locale: str) -> "CatalogState":
@@ -127,7 +129,7 @@ class CatalogState:
 
 def mentioned_scores(text: str) -> Set[str]:
     """一段文字裡像是 MD5 的"""
-    return set(_MD5.findall(text))
+    return set(MD5.findall(text))
 
 
 def rows_of(tables: Mapping[str, Sequence[Sequence[str]]]) -> Rows:
@@ -180,7 +182,7 @@ def _packed_rest(state: CatalogState) -> Dict[str, Any]:
         # 別台電腦改的只記到關掉為止，不然會一直長
         _TAKEN_KEY: packed_step(state.taken.on_sheet), _SEEN_KEY: sorted(state.seen), _TABS_KEY: state.tabs,
         _DISCARDED_KEY: [[asdict(each.spot), each.typed, each.old] for each in state.discarded],
-        _CUTS_KEY: [packed_cut(cut) for cut in state.cuts],
+        _CUTS_KEY: [packed_cut(cut) for cut in state.cuts], _CLEANED_KEY: state.cleaned,
     }
 
 
@@ -255,7 +257,7 @@ def unpacked(data: Any) -> CatalogState:
     _check_known(data, (
         _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY, _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY,
         _CONFLICTS_KEY, _STEPS_KEY, _UNDONE_KEY, _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY, _CUTS_KEY, _THROWN_KEY, _BIN_KEY,
-        _NAMED_KEY, _RENAMING_KEY,
+        _NAMED_KEY, _RENAMING_KEY, _CLEANED_KEY,
     ))
     locale, stored = data.get(_LOCALE_KEY), data.get(_ROWS_KEY)
     name, base = data.get(_NAME_KEY, ""), data.get(_BASE_KEY, "")
@@ -276,6 +278,7 @@ def unpacked(data: Any) -> CatalogState:
         Taken(*_listed({_TAKEN_KEY: [data[_TAKEN_KEY]] if _TAKEN_KEY in data else []}, _TAKEN_KEY, unpacked_step)), _seen(data),
         _texts(data, _TABS_KEY), _discarded(data), _unpacked_cuts(data.get(_CUTS_KEY, [])),
         _listed(data, _THROWN_KEY, unpacked_thrown), _texts(data, _BIN_KEY), _texts(data, _NAMED_KEY), _lists(data, _RENAMING_KEY),
+        _time(data, _CLEANED_KEY),
     )
 
 
@@ -330,6 +333,14 @@ def _unpacked_conflicts(stored: Any) -> Tuple[Conflict, ...]:
         return tuple(unpacked_conflict(each) for each in stored)
     except NewerConflict as error:
         raise NewerCatalog(str(error)) from error
+
+
+def _time(data: Mapping[str, Any], key: str) -> str:
+    """什麼時候（ISO 8601，帶時區）；沒有寫的是空字串"""
+    found = data.get(key, "")
+    if found and datetime.fromisoformat(found).tzinfo is None:
+        raise ValueError(f"unreadable {key}")
+    return found
 
 
 def _lists(data: Mapping[str, Any], key: str) -> Dict[str, List[str]]:

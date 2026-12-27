@@ -12,8 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_PARTS
-from core.catalog_cuts import CUT_DAYS
+from core.catalog_constants import KEPT_DAYS, SHEET_PARTS
 from core.catalog_status import StatusKind
 from core.locale import LOCALE_ZH_TW
 from core.voice_edits import NotThere
@@ -225,7 +224,7 @@ class TestKeptFiles(BothCase):
         """切的那一份、換掉了的切出來的一份：切過的、復原、重做、刪掉的，只要有一個提到就留著；都沒有了才清"""
         places = ("cuts", "steps", "undone", "thrown")
         for left in (*places, None):
-            for day, is_kept in ((CUT_DAYS - 1, left is not None), (CUT_DAYS, left in ("steps", "undone"))):
+            for day, is_kept in ((KEPT_DAYS - 1, left is not None), (KEPT_DAYS, left in ("steps", "undone"))):
                 with self.subTest(left=left, day=day):
                     self.setUp()
                     self.start(self.open_on(0))
@@ -240,12 +239,14 @@ class TestKeptFiles(BothCase):
                         ))
                     self.without(*(place for place in places if place != left))
                     self.open_on(day)
+                    self.open_on(day + 1)  # 隔天再清一次才拿掉
                     self.assertEqual(self.here(self.combined.md5, cut), [is_kept] * 2)
 
     def test_after_thirty_days_undoing_still_brings_everything_back(self):
         self.start(self.open_on(0))
         self.cut_up()
-        self.open_on(CUT_DAYS * 2)
+        self.open_on(KEPT_DAYS * 2)
+        self.open_on(KEPT_DAYS * 2 + 1)
         self.assertEqual((self.core._state.cuts, self.core.thrown), ((), ()))
         self.core.undo()
         combined, = self.core.view.piece(self.piece.id).combined
@@ -256,8 +257,9 @@ class TestKeptFiles(BothCase):
     def test_a_catalog_open_for_weeks_forgets_the_cut_too(self):
         day = self.open_for_weeks()
         self.cut_up()
-        day[0] = CUT_DAYS
-        self.core.add_voice(self.piece.id, "", "中胡")
+        for number, name in enumerate(("中胡", "高胡")):
+            day[0] = KEPT_DAYS + number
+            self.core.add_voice(self.piece.id, "", name)
         self.assertEqual(self.core._state.cuts, ())
 
     def test_nothing_is_cleaned_while_a_cut_is_being_taken(self):

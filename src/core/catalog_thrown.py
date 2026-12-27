@@ -13,11 +13,10 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, Optional, Sequence, Tuple
 
 from core.catalog_conflicts import Place
+from core.catalog_constants import KEPT_DAYS
 from core.catalog_rows import Row
 from core.catalog_steps import RowChange, Step, packed_step, unpacked_step
 
-# 留幾天，跟 Google 雲端硬碟的垃圾桶與舊版本一樣
-KEPT_DAYS = 30
 _KEYS = ("mark", "at", "sheet", "row_id", "step")
 
 

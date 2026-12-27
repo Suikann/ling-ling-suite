@@ -21,12 +21,12 @@
 import hashlib
 import json
 import os
-import re
 import uuid
 from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Iterator, NamedTuple, Optional, Sequence, Set, Tuple
 
+from core.catalog_constants import MD5
 from core.catalog_cuts import CutDraft, packed_draft, unpacked_draft
 from core.catalog_rows import Rows, shared
 from core.catalog_state import CatalogState, NewerCatalog, Writer, as_json, mentioned_scores, packed, unpacked
@@ -43,8 +43,6 @@ _INCOMING = "incoming"
 _IMPORTING = "importing.json"
 _CUTTING = "cutting.json"
 _BASE_PREFIX, _BASE_SUFFIX = "base-", ".json"
-# 內容的 MD5。它來自試算表，人改得到：不是這個樣子的不當成檔名，才不會指到這個資料夾外面
-_MD5 = re.compile(r"[0-9a-f]{32}")
 
 
 class Importing(NamedTuple):
@@ -255,8 +253,8 @@ class LocalCatalog:
             pass
 
     def score_path(self, md5: str) -> str:
-        """這份內容的譜檔在哪裡；不在這台電腦上，或不是 MD5 時為空字串"""
-        if not _MD5.fullmatch(md5):
+        """這份內容的譜檔在哪裡；不在這台電腦上，或不是 MD5 時為空字串：它來自試算表，人改得到，不能指到這個資料夾外面"""
+        if not MD5.fullmatch(md5):
             return ""
         path = self._place_of(md5)
         return path if self._files.file_exists(path) else ""
@@ -274,7 +272,7 @@ class LocalCatalog:
         Raises:
             ValueError: 不是 MD5
         """
-        if not _MD5.fullmatch(md5):
+        if not MD5.fullmatch(md5):
             raise ValueError(f"not an MD5: {md5!r}")
         return os.path.join(self._scores, md5[:2], md5 + PDF_EXTENSION)
 

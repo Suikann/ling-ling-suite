@@ -18,8 +18,8 @@ from dataclasses import dataclass
 from typing import Callable, Collection, Dict, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import (
-    SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE,
-    SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+    KEPT_DAYS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS,
+    SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
 from core.catalog_durations import PieceDurations, keep_durations
 from core.catalog_edits import SheetEdits
@@ -147,7 +147,7 @@ def _overview_note(content: CatalogContent, row_id: str, missing: Collection[str
             )
     elif by_core and performances:
         note.append(phrase("decide.remove.performances_stay", count=len(performances)))
-    return (*note, phrase("decide.remove.drive_trash" if by_core else "decide.remove.drive_kept"))
+    return (*note, phrase("decide.remove.drive_trash", days=KEPT_DAYS) if by_core else phrase("decide.remove.drive_kept"))
 
 
 def _counted(counts: Mapping[str, int]) -> Tuple[Phrase, ...]:

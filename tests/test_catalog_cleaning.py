@@ -15,12 +15,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_conflicts import Conflict
-from core.catalog_constants import SHEET_HEADERS, SHEET_PARTS
-from core.catalog_cuts import CUT_DAYS, Cut
+from core.catalog_constants import KEPT_DAYS, SHEET_HEADERS, SHEET_PARTS
+from core.catalog_cuts import Cut
 from core.catalog_state import FORMAT, CatalogState, packed, unpacked
-from core.catalog_steps import RowChange, Spot, Step
+from core.catalog_steps import STEPS_KEPT, RowChange, Spot, Step
 from core.catalog_taken import Taken
-from core.catalog_thrown import KEPT_DAYS, Thrown
+from core.catalog_thrown import Thrown
 from core.catalog_trouble import TroubleKind
 from core.cutting import Cutting
 from core.locale import LOCALE_ZH_TW
@@ -30,6 +30,7 @@ from services.local_catalog import LocalCatalog
 from tests.catalog_core_case import CoreTestCase
 from tests.failing_writes import CrashingWrites, Crash, FailingWrites
 from tests.synthetic_pdfs import file_digest, numbered_pdf
+from tests.test_catalog_thrown import ThrownCase
 
 NOW = datetime(2026, 12, 27, 9, 0, tzinfo=timezone(timedelta(hours=8)))
 
@@ -67,8 +68,8 @@ MENTIONS = {
     "thrown": [lambda state, md5: replace(state, thrown=(thrown(md5, NOW - timedelta(days=KEPT_DAYS - 1)),))],
     # 切過的合併譜：之後改切法、從切出來的哪一份再切都要它
     "cuts": [
-        lambda state, md5: replace(state, cuts=(cut_of(md5, "", NOW - timedelta(days=CUT_DAYS - 1)),)),
-        lambda state, md5: replace(state, cuts=(cut_of("", md5, NOW - timedelta(days=CUT_DAYS - 1)),)),
+        lambda state, md5: replace(state, cuts=(cut_of(md5, "", NOW - timedelta(days=KEPT_DAYS - 1)),)),
+        lambda state, md5: replace(state, cuts=(cut_of("", md5, NOW - timedelta(days=KEPT_DAYS - 1)),)),
     ],
     "conflicts": [lambda state, md5: replace(state, conflicts=(
         Conflict(SHEET_PARTS, ("aaaaaaaaaaaaaaaa",), ("md5",), (), {SHEET_PARTS: {"aaaaaaaaaaaaaaaa": part(md5)}}),
@@ -82,7 +83,9 @@ MENTIONS = {
     "known_on_drive": [lambda state, md5: replace(state, known_on_drive={"aaaaaaaaaaaaaaaa": [md5]})],
 }
 # 裡面不會有譜檔的
-OTHERS = {"locale", "name", "base", "uploads", "folders", "drive_bin", "seen", "tabs", "discarded", "named", "renaming"}
+OTHERS = {
+    "cleaned", "locale", "name", "base", "uploads", "folders", "drive_bin", "seen", "tabs", "discarded", "named", "renaming",
+}
 
 
 class TestCleaning(CoreTestCase):
@@ -212,6 +215,8 @@ class TestCleaning(CoreTestCase):
                 old = self.kept("old")
                 self.store.save(replace(CatalogState.empty(LOCALE_ZH_TW), thrown=(thrown(old, NOW),)))
                 self.opened(NOW + timedelta(days=days))
+                self.assertTrue(self.is_here(old), "時鐘可能錯了：隔天再清一次才拿掉")
+                self.opened(NOW + timedelta(days=days + 1))
                 self.assertEqual(self.is_here(old), is_here)
 
     def test_a_catalog_open_for_weeks_is_cleaned_too(self):
@@ -223,12 +228,15 @@ class TestCleaning(CoreTestCase):
         self.import_into(core, self.folder("望春風", "01-望春風-梆笛.pdf"))
         self.assertTrue(self.is_here(old), "正在匯入時不清")
         core.add_voice(core.view.pieces[0].id, "", "二胡")
+        now[0] += timedelta(days=1)
+        core.add_voice(core.view.pieces[0].id, "", "中胡")
         self.assertFalse(self.is_here(old))
 
     def test_nothing_is_cleaned_when_the_catalog_cannot_be_written(self):
         old = self.kept("old")
         self.store.save(replace(CatalogState.empty(LOCALE_ZH_TW), thrown=(thrown(old, NOW),)))
-        self.opened(NOW + timedelta(days=KEPT_DAYS), FailingWrites(os.path.join(self.catalog, "catalog.json")))
+        self.opened(NOW + timedelta(days=KEPT_DAYS))
+        self.opened(NOW + timedelta(days=KEPT_DAYS + 1), FailingWrites(os.path.join(self.catalog, "catalog.json")))
         self.assertTrue(self.is_here(old))
 
     def test_the_user_files_are_never_touched(self):
@@ -243,8 +251,129 @@ class TestCleaning(CoreTestCase):
         core.put_score(piece.id, "", piece.voices[0].part_id, paths[-1])
         core.drop_score(piece.score.part_id)
         core.remove_piece(piece.id)
-        self.opened(NOW + timedelta(days=KEPT_DAYS * 2))
+        for days in (0, 1):
+            self.opened(NOW + timedelta(days=KEPT_DAYS * 2 + days))
         self.assertEqual([(file_digest(path), os.stat(path).st_mtime_ns) for path in paths], before)
+
+
+class ClockCase(ThrownCase, CoreTestCase):
+    """調得動時鐘的譜庫：「將進酒」"""
+
+    def setUp(self):
+        super().setUp()
+        self.now = [NOW]
+        self.core = self.opened()
+        self.piece = self.piece_in(self.core)
+        self.md5 = self.piece.voices[0].md5
+
+    def opened(self) -> CatalogCore:
+        """關掉再開"""
+        return CatalogCore(self.catalog, FileService(), LOCALE_ZH_TW, now=lambda: self.now[0])
+
+
+class TestGoneAgain(ClockCase):
+    """復原、重做又不見了的：30 天從這一次重新算"""
+
+    def assert_kept_for_thirty_days(self, name: str):
+        """從現在起 30 天都列得出來、拿得回來"""
+        self.assertEqual([entry.name for entry in self.core.thrown], [name])
+        gone = self.now[0]
+        for days in (1, KEPT_DAYS - 1):
+            self.now[0] = gone + timedelta(days=days)
+            self.core = self.opened()
+            self.assertEqual([entry.name for entry in self.core.thrown], [name], days)
+        self.now[0] = gone + timedelta(days=KEPT_DAYS)
+        self.assertEqual(self.core.thrown, ())
+
+    def test_redoing_a_deletion_later(self):
+        for days in (KEPT_DAYS - 1, KEPT_DAYS + 5):
+            with self.subTest(days=days):
+                self.setUp()
+                self.core.remove_voice(self.piece.voices[0].part_id)
+                self.core.undo()
+                self.now[0] += timedelta(days=days)
+                self.core = self.opened()
+                self.core.redo()
+                self.assert_kept_for_thirty_days("梆笛")
+
+    def test_undoing_the_taking_back(self):
+        """刪掉、29 天後拿回來，過幾天、過很久又復原"""
+        for days in (3, KEPT_DAYS + 5):
+            with self.subTest(days=days):
+                self.setUp()
+                self.core.remove_piece(self.piece.id)
+                self.now[0] += timedelta(days=KEPT_DAYS - 1)
+                self.core.take_back(self.core.thrown[0].mark)
+                for _time in range(2):
+                    self.now[0] += timedelta(days=days / 2)
+                    self.core = self.opened()
+                self.core.undo()
+                self.assert_kept_for_thirty_days("將進酒")
+
+    def test_undoing_an_import_or_a_new_score_is_not_deleting(self):
+        self.core.put_score(self.piece.id, "", self.piece.voices[0].part_id, self.new_score())
+        while self.core.can_undo:
+            self.core.undo()
+        self.assertEqual((self.core.view.pieces, self.core.thrown), ((), ()))
+        while self.core.can_redo:
+            self.core.redo()
+        self.assertEqual([(entry.name, entry.is_replaced) for entry in self.core.thrown], [("梆笛", True)])
+
+
+class TestWrongClock(ClockCase):
+    """電腦的時鐘錯了一陣子：剛刪的不能清掉"""
+
+    def remove_and_forget_steps(self):
+        """刪掉一個聲部的譜，再做到復原的紀錄裡也沒有它：只剩「刪掉的」提到"""
+        self.core.drop_score(self.piece.voices[0].part_id)
+        for number in range(STEPS_KEPT + 1):
+            self.core.rename_voice(self.piece.voices[1].part_id, f"聲部 {number % 7}")
+
+    def assert_still_there(self):
+        """列得出來，拿得回來，內容也在"""
+        self.core = self.opened()
+        self.core.take_back(self.core.thrown[0].mark)
+        self.assertTrue(self.core.score_path(self.md5))
+        self.assertEqual(self.core.view.piece(self.piece.id).voices[0].md5, self.md5)
+
+    def test_a_year_ahead_for_a_while(self):
+        """快了一年時打開過、改過東西，調回來"""
+        self.remove_and_forget_steps()
+        self.now[0] = NOW + timedelta(days=365)
+        for number in range(3):
+            self.core = self.opened()
+            self.core.add_voice(self.piece.id, "", f"加的{number}")
+            self.now[0] += timedelta(minutes=5)
+        self.now[0] = NOW + timedelta(minutes=30)
+        self.assert_still_there()
+
+    def test_a_year_behind_when_deleting(self):
+        """慢了一年時刪的，調回來之後那一次不清：內容還在，還復原得回來"""
+        self.now[0] = NOW - timedelta(days=365)
+        self.core = self.opened()
+        self.core.drop_score(self.piece.voices[0].part_id)
+        self.now[0] = NOW
+        self.core = self.opened()
+        self.assertTrue(self.core.score_path(self.md5))
+        self.core.undo()
+        self.assertEqual(self.core.view.piece(self.piece.id).voices[0].md5, self.md5)
+
+    def test_going_back_again_still_cleans_later(self):
+        """調回來之後照樣清得掉，不會一直留著"""
+        self.remove_and_forget_steps()
+        self.now[0] = NOW + timedelta(days=365)
+        self.opened()
+        for days in (1, KEPT_DAYS, KEPT_DAYS + 1):
+            self.now[0] = NOW + timedelta(days=days)
+            self.core = self.opened()
+            self.assertEqual(bool(self.core.score_path(self.md5)), days <= KEPT_DAYS, days)
+
+    def test_someone_who_opens_it_every_two_weeks_is_cleaned_too(self):
+        self.remove_and_forget_steps()
+        for days, is_here in ((14, True), (28, True), (42, True), (56, False)):
+            self.now[0] = NOW + timedelta(days=days)
+            self.core = self.opened()
+            self.assertEqual(bool(self.core.score_path(self.md5)), is_here, days)
 
 
 if __name__ == "__main__":

@@ -21,11 +21,10 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Iterable, List, Optional, Set, Tuple
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
+from core.catalog_constants import KEPT_DAYS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_rows import Rows
 from core.catalog_scores import ScorePlace, same_scores, score_place, without_scores
 from core.catalog_state import CatalogState
-from core.catalog_thrown import KEPT_DAYS
 from core.drive_name_keys import Kind, NameKey
 from core.movement_folders import COLUMN, live_folders, movement_folders, without_drive_folder
 

@@ -14,7 +14,7 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QWidget
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_PIECES
+from core.catalog_constants import KEPT_DAYS, SHEET_EDITIONS, SHEET_PIECES
 from core.catalog_take_back import OldScore, ThrownEntry
 from core.locale import phrase, written
 from core.voice_edits import NotThere
@@ -105,7 +105,7 @@ class _ThrownList(DrawnList):
 
     def __init__(self):
         """還沒有東西"""
-        super().__init__(phrase("thrown.title"), _ThrownPainter)
+        super().__init__(phrase("thrown.title", days=KEPT_DAYS), _ThrownPainter)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # 有幾列就多高，捲的是整頁
 
     def press(self, row: int):
@@ -140,7 +140,7 @@ class ThrownCard(Card):
             window: 主視窗；要跟人說的話經它的 say
             bring: 讓一件的內容都在這台電腦上，再在主執行緒呼叫（ui/app/score_tools.py）
         """
-        super().__init__(phrase("thrown.title"))
+        super().__init__(phrase("thrown.title", days=KEPT_DAYS))
         self._core, self._window, self._bring = core, window, bring
         self._entries: Tuple[ThrownEntry, ...] = ()
         self._is_all = False  # 按過「再看 N 個」

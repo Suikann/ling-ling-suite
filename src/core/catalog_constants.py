@@ -4,7 +4,13 @@
 
 定義譜庫系統使用的常數、狀態列舉與試算表結構。
 """
+import re
 from enum import Enum
+
+# 譜檔的內容：MD5，三十二碼小寫的十六進位
+MD5 = re.compile(r"[0-9a-f]{32}")
+# 換掉、刪掉、切過的留幾天，跟 Google 雲端硬碟的垃圾桶與舊版本一樣
+KEPT_DAYS = 30
 
 
 class PerformanceStatus(str, Enum):

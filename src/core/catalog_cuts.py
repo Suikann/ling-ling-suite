@@ -3,7 +3,7 @@
 切譜：從哪一份切、切成了什麼、收下時改譜庫的哪幾列
 
 一份合併譜是分譜工作表的一列，只標 is_combined，沒有聲部名稱，跟其他譜一樣上傳；收下切好的之後那一列就拿掉。切過的留下一筆
-Cut：合併譜的內容、切法、每個聲部得到的內容，只在這台電腦、留 30 天（CUT_DAYS）。之後在切出來的任何一份上再切，就接著改當時的
+Cut：合併譜的內容、切法、每個聲部得到的內容，只在這台電腦、留 30 天（KEPT_DAYS）。之後在切出來的任何一份上再切，就接著改當時的
 切法；那一份後來換成別的檔的，從它自己切起。
 
 改到一半、還沒收下的是 CutDraft，不在譜庫的內容裡，另外存（services/local_catalog.py）。切法怎麼往下帶在 core/cutting.py。
@@ -19,7 +19,7 @@ from dataclasses import dataclass, fields, replace
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
-from core.catalog_constants import CATALOG_TRUE, SHEET_HEADERS, SHEET_PARTS, STAMPS
+from core.catalog_constants import CATALOG_TRUE, KEPT_DAYS, SHEET_HEADERS, SHEET_PARTS, STAMPS
 from core.catalog_edits import SheetEdits
 from core.catalog_models import Part, is_true
 from core.catalog_register import add_score, file_cells
@@ -28,8 +28,6 @@ from core.catalog_voices import named_parts
 from core.cutting import SCORE_VOICE, Cutting, packed_cutting, unpacked_cutting
 from core.voice_edits import NotThere, add_voice
 
-# 切法與合併譜在切的那台電腦上留幾天
-CUT_DAYS = 30
 # 曲名與後面的字中間的
 _AROUND = " \u3000-－_—～~.、，"
 # 看得出樂器表順序、有沒有譜的幾欄
@@ -437,11 +435,11 @@ def moved_cuts(cuts: Sequence[Cut], before: Rows, after: Rows) -> Tuple[Cut, ...
 # --- 留多久 ---
 
 def still_kept(cuts: Iterable[Cut], now: datetime) -> Tuple[Cut, ...]:
-    """還沒過期的；時間讀不懂的當成過期"""
+    """還沒過期的（KEPT_DAYS）；時間讀不懂的當成過期"""
     def is_kept(cut: Cut) -> bool:
-        """收下到現在不到 30 天"""
+        """收下到 now 還沒過期"""
         try:
-            return now - datetime.fromisoformat(cut.at) < timedelta(days=CUT_DAYS)
+            return now - datetime.fromisoformat(cut.at) < timedelta(days=KEPT_DAYS)
         except (ValueError, TypeError):
             return False
     return tuple(cut for cut in cuts if is_kept(cut))

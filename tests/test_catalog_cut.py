@@ -15,8 +15,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import pymupdf
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
-from core.catalog_cuts import CUT_DAYS, add_combined
+from core.catalog_constants import KEPT_DAYS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
+from core.catalog_cuts import add_combined
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_import import PieceImport
 from core.catalog_rows import numbered_records
@@ -789,8 +789,8 @@ class TestThirtyDays(CutCase):
         combined, = piece.combined
         core.take_cut(self.cut(core, combined.part_id, 2, 4))
         voice = piece.voices[1].part_id
-        self.assertEqual(self.open_at(start + timedelta(days=CUT_DAYS, seconds=-1)).cuts.open(voice, 8).source, combined.md5)
-        late = self.open_at(start + timedelta(days=CUT_DAYS))
+        self.assertEqual(self.open_at(start + timedelta(days=KEPT_DAYS, seconds=-1)).cuts.open(voice, 8).source, combined.md5)
+        late = self.open_at(start + timedelta(days=KEPT_DAYS))
         self.assertEqual(late.cuts.open(voice, 2).source, late.view.piece(piece.id).voices[1].md5)
 
     def test_only_until_then_the_combined_pdf_counts_as_used(self):
@@ -798,8 +798,9 @@ class TestThirtyDays(CutCase):
         core = self.open_at(start)
         piece = self.with_combined(core)
         core.take_cut(self.cut(core, piece.combined[0].part_id, 2, 4))
-        for days, used in ((0, True), (CUT_DAYS - 1, True), (CUT_DAYS, False)):
-            state = self.open_at(start + timedelta(days=days))._state
+        for days, used in ((0, True), (KEPT_DAYS - 1, True), (KEPT_DAYS, False)):
+            self.open_at(start + timedelta(days=days))
+            state = self.open_at(start + timedelta(days=days + 1))._state  # 隔天再清一次才拿掉
             with self.subTest(days=days):
                 self.assertEqual(piece.combined[0].md5 in replace(state, steps=(), undone=()).scores(), used)
 

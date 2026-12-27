@@ -14,14 +14,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_constants import (
-    SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES,
-    SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+    KEPT_DAYS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS,
+    SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
 from core.catalog_drive_bin import with_overwritten
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_state import CatalogState
 from core.catalog_status import StatusKind
-from core.catalog_thrown import KEPT_DAYS
 from core.constants import LOCALE_ZH_TW
 from core.models import Headcount
 from core.score_edits import OnHuaXia
@@ -652,6 +651,8 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
         self.assertEqual(self.listed(self.core), [("梆笛", "將進酒", False)])
         self.jobs.advance(timedelta(days=1).total_seconds())
         self.assertEqual(self.core.thrown, ())
+        self.computer("甲")
+        self.jobs.advance(timedelta(days=1).total_seconds())  # 隔天再清一次才拿掉
         self.core = self.computer("甲")
         state = self.kept(self.core)
         self.assertEqual((state.thrown, state.drive_bin), ((), {}))

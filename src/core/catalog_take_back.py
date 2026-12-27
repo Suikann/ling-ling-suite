@@ -3,7 +3,8 @@
 換掉與刪掉的，留 30 天：記下什麼、哪些還看得到、怎麼拿回來
 
 人改的與別台電腦改的都記，30 天從這台電腦看到它不見的那天算。記的是那一次改動（core/catalog_steps.py 的 Step），拿回來就是把
-它改回去，跟復原同一套規則，所以回到原本的樂章、聲部與順序，之後別的改動留著。只有復原與重做不另外記：復原掉的匯入不算刪掉。
+它改回去，跟復原同一套規則，所以回到原本的樂章、聲部與順序，之後別的改動留著。重做的跟做的時候一樣記，30 天重新算；復原的只記以前就換掉、
+刪掉過的（拿回來又復原），復原掉的匯入不算刪掉。
 
 記著的不一定還不見：復原、換回來之後又在譜庫裡的不列出來（thrown_entries），再重做就又看得到。主人不在的也不列，例如聲部刪掉
 之後整首也刪了，要先把那一首拿回來。拿回來時主人不在、沒放回去的那幾列等主人回來（core/catalog_left_out.py）。
@@ -15,7 +16,7 @@
 """
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Callable, Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Place
 from core.catalog_constants import REGISTER, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
@@ -29,6 +30,9 @@ from core.catalog_steps import RowChange, Spot, Step
 from core.catalog_thrown import Thrown, without_expired
 from core.catalog_undo import Reverted, reverted, step_between
 from core.movement_names import movement_numeral, movement_title
+
+# _same 裡，不是一份譜、是整列的
+_WHOLE = "whole"
 
 
 class OldScore(NamedTuple):
@@ -157,6 +161,7 @@ def gone_between(before: Rows, after: Rows) -> Step:
 
 def with_new(
     thrown: Sequence[Thrown], step: Step, before: Rows, after: Rows, now: datetime, new_mark: Callable[[], str],
+    only: Optional[Collection[Tuple[str, str, str]]] = None,
 ) -> Tuple[Thrown, ...]:
     """加上這一次改動換掉、刪掉的；同一件以前也記過的只留新的
 
@@ -167,10 +172,12 @@ def with_new(
         after: 改之後的內容
         now: 現在幾點，帶時區
         new_mark: 抽一個編號
+        only: 只記這幾件（once_thrown）；省略時都記
     """
     found = tuple(
         Thrown(new_mark(), now.isoformat(timespec="seconds"), *place, each) for place, each in thrown_steps(step, before, after)
     )
+    found = tuple(each for each in found if only is None or _same(each) in only)
     if not found:
         return tuple(thrown)
     old = {_same(each): each for each in thrown}
@@ -183,9 +190,25 @@ def with_new(
     return (*(each for each in thrown if _same(each) not in again), *found)
 
 
+def once_thrown(thrown: Sequence[Thrown], steps: Sequence[Step]) -> Set[Tuple[str, str, str]]:
+    """以前換掉、刪掉過的是哪幾件：拿回來之後又復原，它就又不見了，要重新記；復原掉的匯入、放上的譜以前沒有不見過，不記
+
+    Args:
+        thrown: 記著的
+        steps: 做過、還沒復原的每一步：記著的可能滿 30 天拿掉了，那一步還在
+    """
+    found = {_same(each) for each in thrown}
+    for change in (change for step in steps for change in step.changes if change.before is not None):
+        if change.after is None:
+            found.add((change.sheet, change.row_id, _WHOLE))
+        elif change.before.get("md5") and change.before["md5"] != change.after.get("md5"):
+            found.add((change.sheet, change.row_id, change.before["md5"]))
+    return found
+
+
 def _same(thrown: Thrown) -> Tuple[str, str, str]:
     """是不是同一件：同一列，換掉的譜還要是同一個內容"""
-    return thrown.sheet, thrown.row_id, thrown.score["md5"] if thrown.score is not None else "whole"
+    return thrown.sheet, thrown.row_id, thrown.score["md5"] if thrown.score is not None else _WHOLE
 
 
 # --- 列出來 ---

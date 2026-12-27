@@ -31,20 +31,21 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from types import MappingProxyType
-from typing import Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, TypeVar
+from typing import Callable, Collection, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, TypeVar
 
 from core.catalog_answers import again_open, answered, with_reopened, without_answered
 from core.catalog_conflicts import Conflict, still_open
 from core.catalog_constants import CHANGED_ON_SHEET, CORE_SHEETS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES, STAMPS
-from core.catalog_cuts import CutDraft, cut_made, moved_cuts, still_kept, take_cut
+from core.catalog_cuts import CutDraft, cut_made, moved_cuts, take_cut
 from core.catalog_decisions import Decision, Picked, Retyped
 from core.catalog_drive_bin import (
-    bin_tasks, unseen_files, with_others_change, with_overwritten, with_own_change, without_old,
+    bin_tasks, unseen_files, with_others_change, with_overwritten, with_own_change,
 )
 from core.catalog_drive_names import DriveNames
 from core.catalog_edits import SheetEdits
 from core.catalog_elsewhere import Elsewhere, FromPages, TakenItem, ToChoose, Unread, removal_of
 from core.catalog_elsewhere import found as found_elsewhere
+from core.catalog_expiry import CLEAN_EVERY, with_expired_gone
 from core.catalog_import import PieceImport, add_import
 from core.catalog_merge import Merged, typed_over, without_base
 from core.catalog_models import WholeCatalog
@@ -57,10 +58,9 @@ from core.catalog_rows import Rows
 from core.catalog_state import CatalogState, rows_of, with_discarded
 from core.catalog_status import CatalogStatus, StatusKind, Why
 from core.catalog_steps import STEPS_KEPT, Answer, Area, Spot, Step
-from core.catalog_take_back import gone_between, with_new
+from core.catalog_take_back import gone_between, once_thrown, with_new
 from core.catalog_take_in_report import TakeInReport
 from core.catalog_taken import Taken, with_taken
-from core.catalog_thrown import without_expired
 from core.catalog_trees import without_gone_movements
 from core.catalog_trouble import Trouble, TroubleKind
 from core.catalog_undo import joined, reverted, step_between, with_merged_composers, with_places
@@ -91,9 +91,6 @@ from services.local_catalog import Importing, LocalCatalog
 from services.score_actions import ScoreActions
 
 T = TypeVar("T")
-
-# 多久看一次有沒有滿 30 天的、用不到的譜檔
-_CLEAN_EVERY = timedelta(days=1)
 
 
 class CatalogReadOnly(Exception):
@@ -563,7 +560,7 @@ class CatalogCore(ScoreActions):
                         edition_id=self._told_edition(files.edition_id),
                     ),
                     lambda state: replace(state, cuts=(
-                        *still_kept(state.cuts, self._now()),
+                        *state.cuts,
                         cut_made(
                             draft, files.edition_id, voices, files.contents, files.origin, self._now().isoformat(timespec="seconds"),
                         ),
@@ -787,6 +784,8 @@ class CatalogCore(ScoreActions):
             state = replace(self._state, rows=rows, conflicts=conflicts, steps=steps, undone=undone)
             if state == self._state:
                 return None
+            gone = step_between(self._state.rows, rows, Spot())
+            state = self._with_thrown(state, gone, once_thrown(state.thrown, steps) if is_undo else None)
             self._keep_changed(state)
         self._tell()
         self._tell_status()
@@ -848,9 +847,9 @@ class CatalogCore(ScoreActions):
         self._tell_status()
         return result
 
-    def _with_thrown(self, state: CatalogState, step: Step) -> CatalogState:
-        """要換成 state 了：這一次換掉、刪掉的記進去，留 30 天；復原與重做的不另外記"""
-        return replace(state, thrown=with_new(state.thrown, step, self._state.rows, state.rows, self._now(), _random_id))
+    def _with_thrown(self, state: CatalogState, step: Step, only: Optional[Collection[Tuple[str, str, str]]] = None) -> CatalogState:
+        """要換成 state 了：這一次換掉、刪掉的記進去，從現在留 30 天；復原的只記以前就不見過的（only，見 once_thrown）"""
+        return replace(state, thrown=with_new(state.thrown, step, self._state.rows, state.rows, self._now(), _random_id, only))
 
     def _keep_changed(self, state: CatalogState, base: Optional[Rows] = None) -> None:
         """寫下人改了之後的內容，_lock 拿著時呼叫
@@ -1178,17 +1177,15 @@ class CatalogCore(ScoreActions):
         return not is_same
 
     def _clean_up(self) -> None:
-        """一天一次：滿 30 天的不再記著，沒有任何地方提到的譜檔清掉；_lock 拿著時呼叫
+        """一天一次：滿 30 天的不再記著（core/catalog_expiry.py），沒有任何地方提到的譜檔清掉；_lock 拿著時呼叫
 
         不清比清錯好：有譜正在抄進來、寫不進這台電腦、不確定用到哪些時都不清，下次再說。
         """
         now = self._now()
-        if not self._can_clean or self._held or self._cleaned is not None and now - self._cleaned < _CLEAN_EVERY:
+        if not self._can_clean or self._held or self._cleaned is not None and now - self._cleaned < CLEAN_EVERY:
             return
         self._cleaned = now
-        state = without_old(replace(
-            self._state, thrown=without_expired(self._state.thrown, now), cuts=still_kept(self._state.cuts, now),
-        ), now)
+        state = with_expired_gone(self._state, now)
         try:
             if state != self._state:
                 self._store.save(state)
