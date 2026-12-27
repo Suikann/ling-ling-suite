@@ -76,9 +76,9 @@ class _Zones(NamedTuple):
     people: QRectF
 
 
-def place_of(piece: PieceView) -> Tuple[str, str]:
-    """打開的是哪一首、哪個樂章的樂器表；整首的樂章是空字串"""
-    return piece.id, piece.movement.id if piece.movement else ""
+def place_of(piece: PieceView) -> Tuple[str, str, str]:
+    """打開的是哪一首、哪個樂章、哪個版本的樂器表；整首的樂章是空字串"""
+    return piece.id, piece.movement.id if piece.movement else "", piece.edition_id
 
 
 def section_words(section: str) -> Words:

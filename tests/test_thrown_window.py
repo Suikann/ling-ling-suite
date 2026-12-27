@@ -500,12 +500,14 @@ class TestSettings(ThrownWindowTestCase):
 
 
 class TestPieces(ThrownWindowTestCase):
-    """曲名那一排的「更多」：刪除曲目"""
+    """曲目資訊最下面的「刪除這首」"""
 
-    def entries(self) -> list:
-        """打開它的選單"""
-        self.click(self.voices, "更多")
-        return [action.text() for action in QApplication.activePopupWidget().actions()]
+    def delete(self) -> list:
+        """到曲目資訊按「刪除這首」，回傳打開的選單有哪些；只有一份時沒有選單"""
+        self.window._catalog.open_info()
+        self.click(self.window, "刪除這首")
+        menu = QApplication.activePopupWidget()
+        return [action.text() for action in menu.actions()] if menu is not None else []
 
     def titles(self) -> list:
         """譜庫有哪幾首"""
@@ -513,8 +515,7 @@ class TestPieces(ThrownWindowTestCase):
 
     def test_a_piece_is_deleted_and_taken_back(self):
         self.do_something("薰風")
-        self.assertEqual(self.entries(), ["刪除這首"])
-        self.pick_from_menu("刪除這首")
+        self.assertEqual(self.delete(), [])
         self.assertEqual((self.titles(), self.said()), (["薰風"], "刪除了「將進酒」"))
         self.window.go(Place.SETTINGS)
         self.click_words(self.window, TestSettings.TITLE, "將進酒", "拿回來")
@@ -523,11 +524,11 @@ class TestPieces(ThrownWindowTestCase):
     def test_with_several_movements_or_editions_it_says_which(self):
         self.core._change(lambda edits: add_places(edits, self.piece_id))
         self.app.processEvents()
-        self.assertEqual(self.entries(), ["只刪除這個版本", "刪除整首"])
+        self.assertEqual(self.delete(), ["只刪除這個版本", "刪除整首"])
         self.close_menus()
         movement = self.core.view.pieces[0].movements[0]
         self.window._catalog.open_piece(self.piece_id, movement.id)
-        self.assertEqual(self.entries(), ["只刪除 Ⅰ 水鄉綠野", "只刪除這個版本", "刪除整首"])
+        self.assertEqual(self.delete(), ["只刪除 Ⅰ 水鄉綠野", "只刪除這個版本", "刪除整首"])
         self.pick_from_menu("只刪除 Ⅰ 水鄉綠野")
         self.assertEqual((self.titles(), self.said()), (["將進酒"], "刪除了「將進酒 Ⅰ 水鄉綠野」"))
         self.assertEqual([each.name for each in self.core.view.pieces[0].movements], ["春雨"])
@@ -538,8 +539,7 @@ class TestPieces(ThrownWindowTestCase):
             "piece_id": self.piece_id, "edition_id": edition, "performance_date": "2026/12/20", "huaxia_piece_id": "9f2c",
         }))
         self.app.processEvents()
-        self.entries()
-        self.pick_from_menu("刪除這首")
+        self.assertEqual(self.delete(), [])
         self.assertEqual((self.titles(), self.said()), (["將進酒"], "「2026/12/20」用到這首，先從那場拿掉"))
 
 

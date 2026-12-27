@@ -1,17 +1,15 @@
 # -*- coding: utf-8 -*-
 """
-曲名那一排的「更多」：刪除這首，有好幾個樂章或版本時分開寫刪的是哪些
-
-「曲目資訊」那一頁做好之後，刪除搬到它的最下面。
+曲目資訊最下面的「刪除這首」：只有一份時按了就刪；有好幾個樂章或版本時打開選單，分開寫刪的是哪些
 
 使用範例：
     menu = PieceMenu(core, window, lambda: voices.piece)
-    voices = VoiceList(…, menu.button)
+    info = InfoPage(core, window, menu.button)
     menu.editor = SheetEditor(…)
 """
-from typing import TYPE_CHECKING, Any, Callable, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, List, Optional, Tuple
 
-from PySide6.QtCore import QObject, QPoint, Qt
+from PySide6.QtCore import QObject, QPoint
 
 from core.catalog_view import PieceView
 from core.locale import Phrase, phrase
@@ -39,12 +37,28 @@ class PieceMenu(QObject):
         super().__init__()
         self._core, self._window, self._opened = core, window, opened
         self.editor: Optional["SheetEditor"] = None  # 改的時候說原因的，跟樂器表同一個；建好之後才有
-        self.button = PushButton(phrase("piece.more"), self._open)
-        self.button.setFocusPolicy(Qt.TabFocus)
+        self._seen: Optional[Tuple[str, str, str]] = None  # 按下去時看到的是哪一首、哪個樂章、哪個版本
+        self.button = PushButton(phrase("piece.delete"), self._open, icon_name="trash")
+        self.button.pressed.connect(self._remember)
+
+    def _place(self) -> Tuple[str, str, str]:
+        """打開的是哪一首、哪個樂章、哪個版本"""
+        piece = self._opened()
+        return piece.id, piece.movement.id if piece.movement else "", piece.edition_id
+
+    def _remember(self):
+        """按下去了"""
+        self._seen = self._place()
 
     def _open(self):
-        """打開選單"""
-        open_menu(self.button, QPoint(0, self.button.height() + look.MENU_GAP), self._entries())
+        """放開了：只有一份時就刪，好幾份時打開選單；按著的時候背後換成別首了就什麼都不做"""
+        if self._seen != self._place():
+            return
+        entries = self._entries()
+        if len(entries) == 1:
+            entries[0][1]()
+        else:
+            open_menu(self.button, QPoint(0, self.button.height() + look.MENU_GAP), entries)
 
     def _entries(self) -> List[MenuEntry]:
         """只有一份時就是「刪除這首」；有好幾個樂章或版本時，先寫只刪掉打開的那一個"""

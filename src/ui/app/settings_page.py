@@ -8,6 +8,7 @@ from PySide6.QtCore import Signal
 from core.constants import AppearanceMode
 from core.locale import get_locale, language_names, phrase
 from ui.app.account_card import AccountCard
+from ui.app.naming_card import NamingCard
 from ui.app.parts import Card, Choice, Page
 from ui.app.thrown_card import ThrownCard
 
@@ -18,11 +19,12 @@ class SettingsPage(Page):
     language_chosen = Signal(object)    # 語言代碼
     appearance_chosen = Signal(object)  # AppearanceMode
 
-    def __init__(self, mode: AppearanceMode, account: AccountCard, thrown: ThrownCard):
+    def __init__(self, mode: AppearanceMode, account: AccountCard, naming: NamingCard, thrown: ThrownCard):
         """
         Args:
             mode: 現在的外觀
             account: 「帳號」那張卡片
+            naming: 「寫法」那張卡片
             thrown: 「刪掉和換掉的」那張卡片
         """
         super().__init__(phrase("window.settings"))
@@ -40,4 +42,5 @@ class SettingsPage(Page):
         interface.add_line(language_name, language)
         interface.add_line(appearance_name, appearance)
         self.add(interface)
+        self.add(naming)
         self.add(thrown)

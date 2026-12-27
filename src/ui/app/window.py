@@ -44,6 +44,7 @@ from ui.app.leaving import Leaving
 from ui.app.libraries_page import LibrariesPage
 from ui.app.messages import Notice, NoticeBar, Toast
 from ui.app.parts import Page, RailButton, Text, Words, beside, column, panel
+from ui.app.naming_card import NamingCard
 from ui.app.settings_page import SettingsPage
 from ui.app.sheet_editor import NOT_STORED
 from ui.app.sign_in import SignIn
@@ -119,7 +120,8 @@ class AppWindow(QMainWindow):
         performances.add(Text(phrase("window.performances.empty"), "muted"))
         self._thrown = ThrownCard(lambda: catalogs.core, self, lambda entry, done: self._catalog.bring(entry, done))
         self._thrown.looking.connect(self._look_at_old)
-        settings = SettingsPage(self._mode, self._account, self._thrown)
+        self._naming = NamingCard(lambda: catalogs.core, self)
+        settings = SettingsPage(self._mode, self._account, self._naming, self._thrown)
         settings.language_chosen.connect(self._choose_language)
         settings.appearance_chosen.connect(self._choose_mode)
         self._pages = {Place.CATALOG: self._catalog, Place.PERFORMANCES: performances, Place.SETTINGS: settings}
@@ -262,13 +264,13 @@ class AppWindow(QMainWindow):
             self._open_elsewhere()
             return
         self.go({Area.PERFORMANCES: Place.PERFORMANCES, Area.SETTINGS: Place.SETTINGS}.get(spot.area, Place.CATALOG))
-        if spot.area is Area.CATALOG:
+        if spot.area in (Area.CATALOG, Area.INFO):
             self._catalog.come_back(spot)
 
     def _press_keys(self, travel: Callable[[], Any]):
-        """按了快捷鍵；正在欄位裡打字時是那個欄位自己的事"""
+        """按了快捷鍵；正在欄位裡打字時是那個欄位自己的事，改了就存的欄位（曲目資訊）沒有打到一半的才讓出來"""
         field = QApplication.focusWidget()
-        if not isinstance(field, QLineEdit) or not (field.text() or field.property("inline")):
+        if not isinstance(field, QLineEdit) or not (field.text() or field.property("inline")) or field.property("saves"):
             travel()
 
     def _refresh_undo(self):
@@ -287,7 +289,7 @@ class AppWindow(QMainWindow):
 
     def _show_status(self):
         """譜庫的狀態變了：每一處照現在的重寫"""
-        for each in (self._status, self._panel, self._account, self._libraries, self._thrown):
+        for each in (self._status, self._panel, self._account, self._libraries, self._naming, self._thrown):
             each.refresh()
         self._refresh_undo()
         self._catalog.show_status(self._catalogs.status)
@@ -441,6 +443,7 @@ class AppWindow(QMainWindow):
 
         要等背後的事停下來，先藏起來才等，不讓人看著一個不動的視窗。
         """
+        self._naming.save()
         if not self._catalog.may_close() or not self._leaving.may_close():
             event.ignore()
             return

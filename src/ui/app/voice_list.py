@@ -13,6 +13,7 @@ from core.locale import phrase, written
 from core.preset_sheets import PRESET_SHEETS, PresetSheet
 from ui.app import look
 from ui.app.parts import Field, PushButton, ShortText, band, beside, column, open_menu, panel, row, suggest_voices
+from ui.app.place_menus import PlaceMenus
 from ui.app.voice_rows import SCORE, VoiceRows, place_of
 
 
@@ -87,6 +88,8 @@ class VoiceList(QWidget):
         adder.setContentsMargins(look.PAD, look.GAP, look.PAD, look.PAD)
         inside = column()
         inside.addWidget(band(names, *buttons, ground="base"))
+        self.places = PlaceMenus()
+        inside.addWidget(self.places)
         inside.addWidget(self.rows, 1)
         inside.addLayout(presets)
         inside.addLayout(adder)
@@ -103,7 +106,8 @@ class VoiceList(QWidget):
             kept = piece.voices[max(0, min(self._number, len(piece.voices)) - 1)].part_id if piece.voices else SCORE
         self._piece = piece
         self._number = voices[kept].number if kept in voices else 0
-        self._title.set_words(piece.full_title)
+        self._title.set_words(piece.title if len(piece.places) > 1 else piece.full_title)
+        self.places.show_piece(piece)
         self._summary.show_piece(piece)
         self._presets.setVisible(not piece.voices)
         self.rows.show_piece(piece, kept)

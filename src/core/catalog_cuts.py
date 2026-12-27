@@ -254,9 +254,10 @@ def cut_voices(edits: SheetEdits, rows: Rows, draft: CutDraft) -> List[CutVoice]
 
 
 def _add_voices(edits: SheetEdits, draft: CutDraft) -> None:
-    """把切譜時新增的聲部放進樂器表"""
+    """把切譜時新增的聲部放進合併譜那個版本的樂器表"""
+    edition_id = next((row["edition_id"] for _number, row in _rows(edits) if row["id"] == draft.part_id), "")
     for each in draft.added:
-        add_voice(edits, draft.piece_id, draft.movement_id, each.name, each.beside, each.part_id)
+        add_voice(edits, draft.piece_id, draft.movement_id, each.name, each.beside, each.part_id, edition_id)
     edits.show_changes()
 
 

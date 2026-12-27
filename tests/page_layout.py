@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.app import look
-from ui.app.parts import Card, ShortText, Switch
+from ui.app.parts import Card, Choice, ShortText, Switch
 from ui.app.rows import DrawnList
 
 WIDTHS = range(900, 1401, 20)
@@ -205,9 +205,9 @@ def _name(widget: QWidget) -> str:
 
 
 def _cut_off(blocks: Sequence[_Block]) -> Iterator[str]:
-    """字放不下的；ShortText 本來就會截短，不算"""
+    """字放不下的；ShortText 與縮得窄的選單本來就會截短，不算"""
     for widget, _place in blocks:
-        if isinstance(widget, ShortText):
+        if isinstance(widget, ShortText) or isinstance(widget, Choice) and widget.shrinks:
             continue
         if isinstance(widget, QComboBox):
             option = QStyleOptionComboBox()

@@ -75,8 +75,11 @@ class SheetEditor(QObject):
 
     def _add(self, name: str):
         """新增一個聲部，接在選到的那一列後面，換它選到"""
-        place, beside = place_of(self._voices.piece), self._voices.voice()
-        self.do(lambda: self._core.add_voice(*place, name, beside.part_id if beside.number else ""), self._voices.pick)
+        (piece_id, movement_id, edition_id), beside = place_of(self._voices.piece), self._voices.voice()
+        self.do(
+            lambda: self._core.add_voice(piece_id, movement_id, name, beside.part_id if beside.number else "", edition_id),
+            self._voices.pick,
+        )
 
     def remove(self, part_id: str):
         """刪掉一個聲部，連同它的譜；或還沒切的合併譜"""
@@ -125,9 +128,9 @@ class SheetEditor(QObject):
 
     def _use_preset(self, preset: PresetSheet):
         """放上預設的一套"""
-        place = place_of(self._voices.piece)
+        piece_id, movement_id, edition_id = place_of(self._voices.piece)
         self.do(
-            lambda: self._core.use_preset(*place, preset.voices),
+            lambda: self._core.use_preset(piece_id, movement_id, preset.voices, edition_id),
             lambda count: count and self._window.say(phrase("library.preset.used", count=count), undoable=True),
         )
 

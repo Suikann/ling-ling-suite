@@ -150,12 +150,12 @@ class ScoreTools(QObject):
         piece = self._core.view.piece(*place_of(opened)) if opened is not None else None
         return [piece.score, *piece.combined, *piece.voices] if piece is not None else []
 
-    def _choose(self, voice: VoiceEntry, place: Tuple[str, str]):
+    def _choose(self, voice: VoiceEntry, place: Tuple[str, str, str]):
         """「選另一個檔案…」：選檔的時候人看著的是打開選單時的那一列
 
         Args:
             voice: 哪一列
-            place: 哪一首、哪個樂章
+            place: 哪一首、哪個樂章、哪個版本
         """
         path = self._picker.score(self._window)
         if path and self._is_still(voice):
@@ -169,11 +169,11 @@ class ScoreTools(QObject):
         """
         self._put(path, self._pane.voice, place_of(self._voices.piece))
 
-    def _put(self, path: str, voice: VoiceEntry, place: Tuple[str, str]):
+    def _put(self, path: str, voice: VoiceEntry, place: Tuple[str, str, str]):
         """在背景抄進來放上；引數同 _choose，path 是使用者的檔"""
         words = phrase("score.replaced" if voice.has_score else "score.filled", name=written(voice_words(voice)))
         started = self._work(
-            lambda: self._core.put_score(*place, voice.part_id, path), lambda _part_id: self._window.say(words, undoable=True),
+            lambda: self._core.put_score(*place[:2], voice.part_id, path, place[2]), lambda _part_id: self._window.say(words, undoable=True),
         )
         if not started:
             self._window.say(phrase("score.put.wait"))

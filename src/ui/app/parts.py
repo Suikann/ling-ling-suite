@@ -14,11 +14,11 @@ QPushButton、QLineEdit、QMenu，這樣每個元件都：
     page.add(Text(phrase("google.signed_in.done"), "muted"))
 """
 from typing import Any, Callable, List, Optional, Sequence, Tuple, Union
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QAbstractButton, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QPushButton,
-    QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
+    QScrollArea, QSizePolicy, QStyle, QStyleOptionComboBox, QStylePainter, QToolButton, QVBoxLayout, QWidget,
 )
 from core.locale import Phrase, phrase, written
 from ui.app import look
@@ -229,23 +229,27 @@ class Choice(_Pressable, QComboBox):
 
     chosen = Signal(object)  # 人選了另一個時送出它的值；set_value 換的不送
 
-    def __init__(self, name: Words, options: Sequence[Tuple[Any, Words]], value: Any, quiet: bool = False):
+    def __init__(
+        self, name: Words, options: Sequence[Tuple[Any, Words]], value: Any, quiet: bool = False, shrinks: bool = False,
+    ):
         """
         Args:
             name: 這一欄叫什麼（給螢幕閱讀器）
             options: 依顯示順序列出（值，顯示的字）
             value: 一開始選的值
             quiet: 沒有底色，只有字與箭頭。字貼齊對齊線，滑過的底往左多 INSET，所以放的時候往左移 INSET
+            shrinks: 寬度由放的地方給，字太長時截短；打開的清單照樣放得下
         """
         super().__init__()
         self._name, self._options, self._value = name, tuple(options), value
+        self.shrinks, self._waiting = shrinks, None  # 清單開著時換的，等它收起來
         self.setProperty("quiet", quiet)
         for _value, words in self._options:
             self.addItem(written(words))
         self.set_value(value)
         self.setAccessibleName(written(name))
         self.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        self.setMinimumWidth(0 if quiet else look.CHOICE_WIDTH)
+        self.setMinimumWidth(0 if quiet or shrinks else look.CHOICE_WIDTH)
         self.setCursor(Qt.PointingHandCursor)
         self.activated.connect(self._choose)
 
@@ -256,15 +260,21 @@ class Choice(_Pressable, QComboBox):
     def set_value(self, value: Any):
         """換成某個值，不算人選的"""
         self._value = value
+        if self.shrinks:
+            self.setToolTip(written(dict(self._options)[value]))
         self.setCurrentIndex([option for option, _words in self._options].index(value))
 
     def offer(self, options: Sequence[Tuple[Any, Words]], value: Any):
-        """換一組可以選的，選到其中一個值，不算人選的
+        """換一組可以選的，選到其中一個值，不算人選的。清單正開著時等它收起來才換，人按的才是看到的那一項
 
         Args:
             options: 依顯示順序列出（值，顯示的字）
             value: 選到哪一個
         """
+        if self.view().isVisible():
+            self._waiting = options, value
+            return
+        self._waiting = None
         if self._options != tuple(options):
             self._options = tuple(options)
             self.clear()
@@ -284,26 +294,53 @@ class Choice(_Pressable, QComboBox):
         """放得下最長的那一項"""
         return super().sizeHint() + _SPARE
 
+    def _text_box(self) -> QRect:
+        """字寫在哪裡"""
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        return self.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxEditField, self)
+
     def minimumSizeHint(self) -> QSize:
-        """同 sizeHint：字不截短"""
-        return super().minimumSizeHint() + _SPARE
+        """同 sizeHint：字不截短；縮得窄的沒有下限"""
+        return QSize(0, super().minimumSizeHint().height()) if self.shrinks else super().minimumSizeHint() + _SPARE
 
     def wheelEvent(self, event):
         """滾輪留給整頁捲動，經過時不會改到值"""
         event.ignore()
 
     def paintEvent(self, event):
-        """右邊畫一個向下的箭頭（樣式表的箭頭只收檔案，不能跟著外觀換顏色）"""
-        super().paintEvent(event)
+        """右邊畫一個向下的箭頭（樣式表的箭頭只收檔案，不能跟著外觀換顏色）；縮得窄的字自己畫，放不下時截短"""
+        if self.shrinks:
+            option = QStyleOptionComboBox()
+            self.initStyleOption(option)
+            option.currentText = self.fontMetrics().elidedText(self.currentText(), Qt.ElideRight, self._text_box().width())
+            painter = QStylePainter(self)
+            painter.drawComplexControl(QStyle.CC_ComboBox, option)
+            painter.drawControl(QStyle.CE_ComboBoxLabel, option)
+        else:
+            super().paintEvent(event)
         arrow = pixmap("down", look.ICON, look.colors().muted, self.devicePixelRatioF())
         QPainter(self).drawPixmap(self.width() - look.ICON - look.INSET, (self.height() - look.ICON) // 2, arrow)
 
     def showPopup(self):
-        """沒有底色的，打開的選單左緣貼齊對齊線"""
+        """沒有底色的，打開的選單左緣貼齊對齊線；縮得窄的，打開的清單放得下每一項"""
+        if self.shrinks:
+            widest = max(self.fontMetrics().horizontalAdvance(self.itemText(index)) for index in range(self.count()))
+            self.view().setMinimumWidth(max(widest + 4 * look.INSET, look.CHOICE_LIST_WIDTH))
         super().showPopup()
         if self.property("quiet"):
             opened = self.view().window()
             opened.move(opened.x() + look.INSET, opened.y())
+
+    def hidePopup(self):
+        """收起來之後才換上等著的；Qt 先收清單、再說選了哪一項，所以等到下一輪"""
+        super().hidePopup()
+        QTimer.singleShot(0, self, self._offer_waiting)
+
+    def _offer_waiting(self):
+        """清單開著時換的"""
+        if self._waiting is not None:
+            self.offer(*self._waiting)
 
     def _press(self):
         """按 Enter 打開選單"""
@@ -384,6 +421,12 @@ class Field(QLineEdit):
         self.textEdited.connect(typed)
         self._write()
 
+    def set_hint(self, hint: Words):
+        """換空著時的提示"""
+        if hint != self._hint:
+            self._hint = hint
+            self._write()
+
     def event(self, event) -> bool:
         """空的欄位沒有自己的可以復原、重做時，那個快捷鍵讓給譜庫的復原：連著新增聲部時欄位一直有焦點"""
         if event.type() == QEvent.ShortcutOverride and not self.text() and not self.property("inline"):
@@ -409,6 +452,61 @@ class Field(QLineEdit):
         """照現在的語言寫名稱與提示"""
         self.setAccessibleName(written(self._name))
         self.setPlaceholderText(written(self._hint))
+
+
+class PickField(Field):
+    """選一個，或自己打的欄位：右邊的箭頭或下鍵打開選單"""
+
+    picked = Signal()  # 從選單選了一個，已經填進去
+
+    def __init__(self, name: Words, typed: Callable[[str], Any], options: Callable[[], Sequence[str]], hint: Words = ""):
+        """
+        Args:
+            name: 這一欄叫什麼
+            typed: 同 Field
+            options: 有哪些可以選；每次打開時問
+            hint: 空著時的提示
+        """
+        super().__init__(name, typed, hint)
+        self._options = options
+        self.owner: Any = None  # 這一欄是誰的；選單開著時換了，選了不算
+        self.setTextMargins(0, 0, look.ICON + look.GAP, 0)
+
+    def mousePressEvent(self, event):
+        """按在箭頭上打開選單"""
+        if event.button() == Qt.LeftButton and event.position().x() >= self._arrow().left():
+            self._open()
+        else:
+            super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        """下鍵打開選單"""
+        if event.key() == Qt.Key_Down:
+            self._open()
+        else:
+            super().keyPressEvent(event)
+
+    def paintEvent(self, event):
+        """右邊畫一個向下的箭頭"""
+        super().paintEvent(event)
+        QPainter(self).drawPixmap(self._arrow().topLeft(), pixmap("down", look.ICON, look.colors().muted, self.devicePixelRatioF()))
+
+    def _arrow(self) -> QRect:
+        """箭頭在哪裡"""
+        return QRect(self.width() - look.ICON - look.INSET, (self.height() - look.ICON) // 2, look.ICON, look.ICON)
+
+    def _open(self):
+        """打開選單"""
+        owner = self.owner
+        open_menu(self, QPoint(0, self.height() + look.MENU_GAP), [
+            (option, lambda option=option: self._pick(option, owner)) for option in self._options()
+        ])
+
+    def _pick(self, option: str, owner: Any):
+        """選了一個"""
+        if owner == self.owner:
+            self.setText(option)
+            self.picked.emit()
 
 
 class SearchField(Field):
@@ -586,7 +684,7 @@ class Card(QFrame):
     def __init__(self, title: Words):
         """
         Args:
-            title: 標題
+            title: 標題；空字串是沒有標題
         """
         super().__init__()
         self.setProperty("ground", "card")
@@ -598,7 +696,8 @@ class Card(QFrame):
         self._lines.setContentsMargins(look.PAD, 0, look.PAD, 0)
         self._count = 0
         self._inside = column(look.SECTION_GAP, (0, look.PAD, 0, look.PAD))
-        self.add(Text(title, "strong"))
+        if title:
+            self.add(Text(title, "strong"))
         self.setLayout(self._inside)
 
     def add_line(self, name: Words, control: QWidget, button: Optional[QWidget] = None):

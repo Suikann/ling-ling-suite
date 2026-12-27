@@ -43,6 +43,9 @@ NAME_ROOM = 120
 SECTION_GAP = 12
 # 欄位上面的小標離欄位多遠
 CAPTION_GAP = 6
+# 一欄一欄填的一頁：小標那一列多高；曲目資訊的預覽，名稱與內容之間
+LABEL_HEIGHT = 24
+PREVIEW_GAP = 18
 # 按鈕與欄位的高度（含邊框），以及按鈕左右的留白（含邊框）
 CONTROL_HEIGHT = 32
 BUTTON_PAD = 14
@@ -71,6 +74,8 @@ FOCUS_WIDTH = 2
 # 卡片裡項目名稱那一欄、選單，至少多寬
 NAME_WIDTH = 120
 CHOICE_WIDTH = 130
+# 縮得比字窄的選單，打開時至少多寬
+CHOICE_LIST_WIDTH = 230
 # 浮出來的小面板：左右的留白、外框、最窄與最寬多少；列出來的一份譜，聲部名稱最多留多寬
 PANEL_PAD = 16
 PANEL_EDGE = 1

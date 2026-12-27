@@ -16,13 +16,14 @@ from core.catalog_cuts import CutDraft
 from core.catalog_import import PieceExists, PieceImport
 from core.catalog_scores import ScorePlace
 from core.catalog_status import CatalogStatus
-from core.catalog_steps import Spot
+from core.catalog_steps import Area, Spot
 from core.catalog_take_back import ThrownEntry
 from core.catalog_trouble import TroubleKind
 from core.catalog_view import VoiceEntry
 from core.constants import CLOSE_WAIT_SECONDS, PDF_EXTENSION
 from core.import_draft import ImportDraft
 from core.locale import Phrase, phrase
+from core.piece_info import InfoField
 from core.piece_search import PieceSearch
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
@@ -32,6 +33,7 @@ from ui.app import look
 from ui.app.cut_page import CutPage
 from ui.app.file_picker import FilePicker
 from ui.app.import_page import ImportPage
+from ui.app.info_page import InfoPage
 from ui.app.landing import DropSpot
 from ui.app.messages import Notice
 from ui.app.parts import Page, PushButton, Text, beside, column
@@ -102,6 +104,7 @@ class CatalogPage(QWidget):
         super().__init__()
         self._core, self._window, self._picker = core, window, picker
         self._piece: Optional[PieceKey] = None             # 打開的是哪一首、哪個樂章
+        self._edition = ""                                 # 哪個版本；還沒選過的是使用中的
         self._task: Optional[BackgroundTask] = None
         self._cutting: Optional[BackgroundTask] = None     # 正在收下切好的
         self._cutting_title = ""                           # 收下的是哪一首
@@ -115,9 +118,12 @@ class CatalogPage(QWidget):
         self._unfold.setFocusPolicy(Qt.TabFocus)  # 同「收起譜」
         self._unfold.hide()
         menu = self._piece_menu = PieceMenu(core, window, lambda: self._voices.piece)
+        about_piece = self._about = PushButton(phrase("info.title"), self.open_info, icon_name="info")
+        about_piece.setFocusPolicy(Qt.TabFocus)
         self._voices = VoiceList(
-            lambda: core.view.suggested_voices(self._voices.piece), core.cuts.is_started, menu.button, self._unfold,
+            lambda: core.view.suggested_voices(self._voices.piece), core.cuts.is_started, about_piece, self._unfold,
         )
+        self._voices.places.chosen.connect(self._change_place)
         self._score = ScorePane(core.score_path, drawer, lambda: self._fold(True), core.cuts.is_started)
         self._score.cutting.connect(self._open_cut)
         self._cut = CutPage(core, drawer)
@@ -128,6 +134,10 @@ class CatalogPage(QWidget):
         self._cut.changed.connect(self.cut_changed)
         self._voices.picked.connect(lambda _voice: self._show_score())
         menu.editor = SheetEditor(core, window, self._voices, self._score)
+        self._info = InfoPage(core, window, menu.button)
+        self._info.editor = menu.editor
+        self._info.done.connect(self._leave_info)
+        self._info.moved.connect(lambda movement_id: self.open_piece(self._piece.piece_id, movement_id, self._edition))
         self._tools = ScoreTools(core, window, picker, self._score, self._voices, menu.editor, self._work_on_score)
         self._import = ImportPage(lambda title, composer: core.view.has(title, composer))
         self._import.accepted.connect(self._import_piece)
@@ -151,7 +161,9 @@ class CatalogPage(QWidget):
         view = self._core.view
         if self._piece is None or view.piece(self._piece.piece_id) is None:
             first = next(iter(PieceSearch(view.pieces).found()), None)
-            self._piece = PieceKey(first.piece.id) if first else None
+            self._piece, self._edition = PieceKey(first.piece.id) if first else None, ""
+            if self._on_info_page():
+                self._show_opened()  # 正在看的那一首不見了：不在別首的資訊頁上，免得改到別首
         self._write_piece()
         if not self._on_import_page():
             self._show_piece()
@@ -159,15 +171,16 @@ class CatalogPage(QWidget):
         self._show_busy()
         self._cut.refresh()
 
-    def open_piece(self, piece_id: str, movement_id: str = ""):
-        """打開一首；正在匯入頁時離開它，改到一半的留在清單上
+    def open_piece(self, piece_id: str, movement_id: str = "", edition_id: str = ""):
+        """打開一首；正在匯入頁時離開它，改到一半的留在清單上。在曲目資訊頁時換成那一首的資訊
 
         Args:
             piece_id: 曲目的編號
             movement_id: 打開哪個樂章；省略時照 CatalogView.piece
+            edition_id: 打開哪個版本；省略時是使用中的
         """
         self.leave_cut()
-        self._piece = PieceKey(piece_id, movement_id)
+        self._piece, self._edition = PieceKey(piece_id, movement_id), edition_id
         self._write_piece()
         self._show_piece()
         self._pieces.show_open(self._piece)
@@ -177,6 +190,32 @@ class CatalogPage(QWidget):
         """打開一份譜所在的那一首，選到它"""
         self.open_piece(place.piece_id, place.movement_id)
         self._voices.pick(place.part_id)
+
+    def open_info(self, field: Optional[InfoField] = None):
+        """打開這一首的曲目資訊
+
+        Args:
+            field: 焦點放到哪一欄；省略時不放在欄位上，免得一打字就改到
+        """
+        if self._piece is None:
+            return
+        self._right.setCurrentWidget(self._info_page)
+        self._write_piece()
+        self._list_pieces()
+        self._show_busy()
+        if field is not None:
+            self._info.pick(field)
+        else:
+            self._info.focus_done()
+
+    def _leave_info(self):
+        """按了「完成」：回到樂器表與看譜"""
+        self._show_opened()
+        self._about.setFocus()
+
+    def _change_place(self, movement_id: str, edition_id: str):
+        """在曲名下面換了樂章或版本；換版本時留在同一個樂章，那個版本沒有的照 CatalogView.piece"""
+        self.open_piece(self._piece.piece_id, movement_id, edition_id)
 
     def look_at_old(self, entry: ThrownEntry):
         """到那個聲部看它以前的一份，看過才換回去"""
@@ -208,11 +247,15 @@ class CatalogPage(QWidget):
             spot: 改在哪裡
         """
         self.leave_cut()
-        if self._core.view.piece(spot.piece_id) is not None:
-            self.open_piece(spot.piece_id, spot.movement_id)
-            self._voices.pick(spot.part_id)
-        else:
+        if self._core.view.piece(spot.piece_id) is None:
             self._show_piece()
+        elif spot.area is Area.INFO:
+            self.open_piece(spot.piece_id, spot.movement_id, spot.edition_id)
+            self.open_info()
+        else:
+            self._show_opened()
+            self.open_piece(spot.piece_id, spot.movement_id, spot.edition_id)
+            self._voices.pick(spot.part_id)
         self._list_pieces()
         self._pieces.reveal()
 
@@ -232,7 +275,7 @@ class CatalogPage(QWidget):
         if isinstance(key, ImportDraft):
             self._open_draft(key)
         elif not key.movement_id and self._piece and key.piece_id == self._piece.piece_id:
-            self.open_piece(*self._piece)
+            self.open_piece(*self._piece, self._edition)
         else:
             self.open_piece(*key)
 
@@ -243,12 +286,14 @@ class CatalogPage(QWidget):
 
     def _write_piece(self):
         """把打開的那一首寫上樂器表與看譜，記下打開的是哪個樂章；它的譜還沒抄下來的先抄"""
-        piece = self._core.view.piece(*self._piece) if self._piece else None
+        piece = self._core.view.piece(*self._piece, self._edition) if self._piece else None
         if piece is not None:
-            self._piece = PieceKey(piece.id, piece.movement.id if piece.movement else "")
+            self._piece, self._edition = PieceKey(piece.id, piece.movement.id if piece.movement else ""), piece.edition_id
             self._core.fetch_first(piece.id)
             self._voices.show_piece(piece)
             self._show_score()
+            if self._on_info_page():
+                self._info.show_piece(self._core.view, *self._piece, self._edition)
 
     def _show_score(self):
         """看譜換成樂器表選到的那一列"""
@@ -256,8 +301,17 @@ class CatalogPage(QWidget):
             self._score.show_voice(self._voices.voice(), self._voices.piece.sections)
 
     def _show_piece(self):
-        """右邊換成打開的那一首；譜庫是空的時候說一聲"""
+        """右邊換成打開的那一首，在曲目資訊頁時留著；譜庫是空的時候說一聲"""
+        if not (self._piece and self._on_info_page()):
+            self._show_opened()
+
+    def _show_opened(self):
+        """右邊換成打開的那一首的樂器表與看譜；譜庫是空的時候說一聲"""
         self._right.setCurrentWidget(self._opened if self._piece else self._empty_page)
+
+    def _on_info_page(self) -> bool:
+        """右邊是曲目資訊"""
+        return self._right.currentWidget() is self._info_page
 
     # --- 匯入 ---
 
@@ -521,7 +575,8 @@ class CatalogPage(QWidget):
         return self._drafts
 
     def may_close(self) -> bool:
-        """視窗現在能不能關：正在匯入時先留著，寫出來讓人選；再按一次關閉就直接關。系統要關機時不擋"""
+        """視窗現在能不能關：正在匯入時先留著，寫出來讓人選；再按一次關閉就直接關。系統要關機時不擋。打到一半的先存好"""
+        self._info.save()
         if self._importing is None or self._closing is not _Closing.NO or QGuiApplication.instance().isSavingSession():
             return True
         self._closing = _Closing.ASKED
@@ -596,8 +651,9 @@ class CatalogPage(QWidget):
         self._opened.setLayout(sides)
         self._right = QStackedWidget()
         self._importing_page = self._pieces.beside(self._import, "list")
+        self._info_page = self._pieces.beside(self._info, "list")
         self._empty_page = self._pieces.beside(self._empty, "list")
-        for page in (self._empty_page, self._opened, self._importing_page):
+        for page in (self._empty_page, self._opened, self._importing_page, self._info_page):
             self._right.addWidget(page)
         browsing, both = _Browsing(self._pieces.fit), QHBoxLayout()
         both.setContentsMargins(0, 0, 0, 0)
