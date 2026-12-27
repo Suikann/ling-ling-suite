@@ -6,11 +6,11 @@
 沒有預設。不必問的時候寫一句：會放進先建好的那一首，或譜庫有曲名差一點的。
 """
 from dataclasses import dataclass, replace
-from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, List, NamedTuple, Optional, Sequence, Tuple
 from PySide6.QtCore import QRectF, QSize, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QWidget
-from core.catalog_import import Changes, changes_of
+from core.catalog_import import Changes, PieceImport, changes_of
 from core.catalog_models import Edition
 from core.catalog_namesakes import Asks, Choice, Lacks, Namesake, Question, Way, edition_label
 from core.catalog_twins import Twin
@@ -21,8 +21,7 @@ from ui.app import look
 from ui.app.parts import Field, ShortText, Words, column, row
 from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState
 
-# 圓圈與後面的字隔多遠；兩行字離列的上下緣多遠
-_ASIDE = 12
+# 兩行字離列的上下緣多遠
 _EDGE = 6
 # 留著原本的譜的，最多寫幾個聲部的名稱，再多就寫幾份
 _MOST_NAMES = 3
@@ -65,7 +64,7 @@ class _OptionPainter(RowPainter):
         """圓圈，右邊上下兩行"""
         left, top = box.left() + look.INSET, box.top()
         circle = QRectF(left, top + (look.TWO_LINE_ROW - look.OPTION) / 2, look.OPTION, look.OPTION)
-        words = QRectF(circle.right() + _ASIDE, top + _EDGE, box.right() - look.INSET - circle.right() - _ASIDE, 22)
+        words = QRectF(left + look.BADGE_ROOM, top + _EDGE, box.right() - look.INSET - left - look.BADGE_ROOM, 22)  # 跟下面檔案清單的字對齊
         below = QRectF(words.left(), top + look.TWO_LINE_ROW - _EDGE - 20, words.width(), 20)
         color, icon, state = ("accent_text", "option_on", t("import.option.on")) if data.is_chosen else ("muted", "option", "")
         return [
@@ -75,7 +74,7 @@ class _OptionPainter(RowPainter):
 
     def fields_box(self, box: QRectF) -> QRectF:
         """要打的字在這一列的哪裡：對齊選項的字"""
-        left = box.left() + look.INSET + look.OPTION + _ASIDE
+        left = box.left() + look.INSET + look.BADGE_ROOM
         return QRectF(left, box.top() + look.TWO_LINE_ROW, box.right() - look.INSET - left, look.CONTROL_HEIGHT)
 
 
@@ -103,6 +102,8 @@ class OptionList(DrawnList):
         """
         self._fields = fields
         self.fill(lines, chosen)
+        if self.hasFocus() and lines and self.currentRow() < 0:
+            self.setCurrentRow(0)  # 選了是哪一位的之後換成別的選項：鍵盤停在第一個，外框才看得到
         heights = [self._painter.height(line.data) for line in lines]
         self._height = sum(heights)
         self.setMinimumHeight(max(heights, default=0))
@@ -265,13 +266,13 @@ def _chosen_key(asked: Question, choice: Choice) -> Optional[OptionKey]:
     return OptionKey(choice.way, asked.pieces[0].piece.id, "" if choice.way in (Way.EDITION, Way.FILL) else choice.edition_id)
 
 
-def options_of(asked: Question, full_title: str, changes: Callable[[Namesake, str], Changes]) -> List[Option]:
+def options_of(asked: Question, full_title: str, suite: Sequence[PieceImport]) -> List[Option]:
     """匯入時的每一個選項
 
     Args:
         asked: 要問什麼
         full_title: 選項裡怎麼叫它；空字串時照譜庫的曲名
-        changes: 換成修正過的會換掉什麼：（哪一首，哪個版本）
+        suite: 要放什麼；同一套時是每個樂章
     """
     if asked.asks is not Asks.WAY:
         return _which_of(asked)
@@ -281,7 +282,7 @@ def options_of(asked: Question, full_title: str, changes: Callable[[Namesake, st
         OptionKey(Way.REPLACE, one.piece.id, edition.id),
         phrase("import.way.replace.edition", piece=whose, edition=_edition_words(edition, number))
         if len(one.editions) > 1 else phrase("import.way.replace", piece=whose),
-        _changes_words(changes(one, edition.id)),
+        _changes_words(changes_of(one, edition.id, suite)),
     ) for number, edition in enumerate(one.editions, start=1)]
     return [
         *replacing,

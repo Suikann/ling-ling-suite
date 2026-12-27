@@ -12,7 +12,7 @@ from typing import Any, Callable, List, Optional, Sequence, Tuple
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QAbstractItemDelegate, QGridLayout, QWidget
-from core.catalog_import import Changes, PieceImport, changes_of, movement_of
+from core.catalog_import import PieceImport, movement_of
 from core.catalog_namesakes import Asks, Namesake, Question
 from core.catalog_view import CatalogView
 from core.constants import CompressionProblem
@@ -405,11 +405,8 @@ class ImportPage(QWidget):
             told = phrase("import.alike.same", piece=namesake_words(alike[0].piece)) if alike[0].is_same_title else phrase(
                 "import.alike", title=alike[0].piece.piece.title.strip())
 
-        def changes(one: Namesake, edition_id: str) -> Changes:
-            """換成修正過的會換掉什麼"""
-            return changes_of(one, edition_id, [each.chosen() for each in together])
         full_title = one_place_title(asked.pieces[0], draft.chosen()) if asked.asks is Asks.WAY and not self._batch.is_suite else ""
-        self._question.show_question(asked, draft.about, options_of(asked, full_title, changes), told)
+        self._question.show_question(asked, draft.about, options_of(asked, full_title, [each.chosen() for each in together]), told)
 
     def _show_place(self):
         """第幾首、是不是同一套；只有一首時不寫"""

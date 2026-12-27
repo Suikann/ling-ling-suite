@@ -309,6 +309,35 @@ class TestNamesakes(ImportCase):
         self.accept(window)
         self.assertEqual([row[1] for row in self.rows_of(window, "樂器表") if row[0].isdigit()], ["琵琶"])
 
+    def test_the_keyboard_outline_stays_after_answering(self):
+        """用鍵盤說了是哪一位的，換成別的選項之後外框還在"""
+        for composer in ("盧亮輝", "彭修文"):
+            self.stock("四季", composer, "梆笛")
+        window = self.opened(self.folder("四季", "四季-梆笛.pdf"))
+        options = self.drawn_list(window, QUESTION)
+        self.field(window, "樂章").setFocus()
+        self.press(window, Qt.Key_Tab, Qt.Key_Down, Qt.Key_Space)
+        self.assertIn("就是彭修文的", self.options(window)[0][1])
+        self.assertEqual((self.app.focusWidget(), options.outlined_row()), (options, 0))
+
+    def test_every_option_can_be_reached_in_a_short_window(self):
+        """版本很多、視窗很矮：選項自己捲，檔案的清單也還看得到"""
+        piece_id = self.stock("望春風", "鄧雨賢", "梆笛")
+        for number in range(8):
+            self.open_core()._change(lambda edits: edits.add("版本", {"piece_id": piece_id, "edition_label": f"第 {number} 版"}))
+        window = self.opened(self.folder("新的", "望春風-梆笛.pdf"))
+        window.resize(900, 640)
+        QTest.qWait(50)
+        options = self.drawn_list(window, QUESTION)
+        bottom = options.mapTo(window, options.rect().bottomLeft()).y()
+        self.assertLess(bottom, 600)
+        options.setFocus()
+        self.press(window, Qt.Key_End, Qt.Key_Space)
+        self.assertEqual([option[1] for option in self.options(window) if option[0]], ["不是，只是同名"])
+        self.assertTrue(options.viewport().rect().contains(options.visualItemRect(options.item(options.count() - 1)).topLeft()))
+        composer = self.field(window, "作曲家")
+        self.assertTrue(options.viewport().rect().contains(composer.geometry()), "要打的字也看得到")
+
     def test_the_keyboard_can_answer(self):
         self.stock("望春風", "鄧雨賢", "梆笛")
         window = self.opened(self.folder("新的", "望春風-梆笛.pdf"))
