@@ -78,7 +78,7 @@ def with_others_change(before: CatalogState, after: CatalogState, base: Rows) ->
 
 
 def with_overwritten(state: CatalogState, there: Rows, written: Rows) -> CatalogState:
-    """要寫進試算表了：寫下去之後就沒有登記的檔，寫好了要丟
+    """要寫進試算表了：寫下去之後就沒有登記的檔，寫好了要丟。丟過的也再看一次：別台登記它的時候可能從垃圾桶拿回來了
 
     Args:
         state: 這台電腦的譜庫
@@ -86,7 +86,7 @@ def with_overwritten(state: CatalogState, there: Rows, written: Rows) -> Catalog
         written: 寫之後的
     """
     lost = _registered(there) - _registered(written) - _used(state)
-    return _with_bin(state, {key for key in lost if key not in state.drive_bin})
+    return _with_bin(state, lost)
 
 
 def _with_bin(state: CatalogState, keys: Iterable[str]) -> CatalogState:

@@ -7,18 +7,22 @@
 import os
 import sys
 import unittest
+from dataclasses import replace
 from datetime import timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_constants import (
-    SHEET_CONCERTS, SHEET_EDITIONS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES,
+    SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES,
     SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
+from core.catalog_drive_bin import with_overwritten
 from core.catalog_errors import CatalogErrorKind
+from core.catalog_state import CatalogState
 from core.catalog_status import StatusKind
 from core.catalog_thrown import KEPT_DAYS
+from core.constants import LOCALE_ZH_TW
 from core.models import Headcount
 from core.score_edits import OnHuaXia
 from core.voice_edits import NotThere
@@ -652,6 +656,18 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
         state = self.kept(self.core)
         self.assertEqual((state.thrown, state.drive_bin), ((), {}))
         self.assertTrue(self.core.score_path(self.piece.voices[0].md5), "還復原得回來的留著")
+
+
+class TestWrittenOver(unittest.TestCase):
+    """寫進試算表時蓋掉了別台剛登記的檔"""
+
+    def test_one_thrown_away_before_is_looked_at_again(self):
+        """這台丟過，別台放回來又拿出垃圾桶：這台寫下去之後沒有人要了，要再丟一次"""
+        state = replace(CatalogState.empty(LOCALE_ZH_TW), drive_bin={"f1": "2026-12-11T19:32:17+08:00"})
+        part = {**dict.fromkeys(SHEET_HEADERS[SHEET_PARTS], ""), "id": "t1", "drive_file_id": "f1"}
+        there = {**state.rows, SHEET_PARTS: {"t1": part}}
+        self.assertEqual(with_overwritten(state, there, state.rows).drive_bin, {"f1": ""})
+        self.assertEqual(with_overwritten(state, state.rows, state.rows).drive_bin, state.drive_bin)
 
 
 if __name__ == "__main__":
