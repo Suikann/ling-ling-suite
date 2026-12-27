@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PARTS_PAGE
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_status import StatusKind, Why
+from core.piece_info import InfoField
 from tests.catalog_core_case import GoogleCoreTestCase, add_places
 from tests.test_catalog_thrown import ThrownCase
 
@@ -197,6 +198,33 @@ class TestFolderMovedOut(OwnFilesCase):
                         folder = self.google.drive.file(self.file_of(self.part)).parents[0]
                         self.assertTrue(self.is_in_library(self.home()) and self.is_in_library(folder))
                         self.assertEqual((moved in (self.home(), folder), self.google.drive.file(folder).parents), (False, (self.home(),)))
+
+    def test_moved_out_just_before_a_score_is_put_where_it_belongs(self):
+        """傳好了、沒收到回應，接著整首成為樂章，那一份要搬進樂章的資料夾；看過那個資料夾之後人才搬走：另外建一個"""
+        piece = self.imported(self.core, self.folder("陽關三疊", "01-陽關三疊-梆笛.pdf"))
+        drive = self.google.drive
+        drive.fail_upload(drive._uploads + 1, CatalogErrorKind.OFFLINE, applied=True)
+        while self.core.status.kind is not StatusKind.OFFLINE:
+            self.assertTrue(self.jobs.one_more())
+        self.core.set_info(piece.id, "", piece.edition_id, InfoField.NUMBER, "1")
+        upload, moved = drive.upload, []
+
+        def upload_then_move_away(file_id, name, folder_id, content):
+            """Drive 說已經有了，這時人把樂章的資料夾搬走"""
+            try:
+                return upload(file_id, name, folder_id, content)
+            finally:
+                if not moved:
+                    moved.append(folder_id)
+                    drive.move(folder_id, drive.add_folder("我的譜"))
+                    self.theirs = self.outside_library()
+        drive.upload = upload_then_move_away
+        self.settle()
+        self.assert_theirs_unchanged(self.theirs)
+        voice, = self.core.view.piece(piece.id).voices
+        file = drive.file(self.file_of(voice.part_id))
+        self.assertEqual((file.md5, self.is_in_library(file.id)), (voice.md5, True))
+        self.assertNotIn(file.parents[0], (self.row_of(SHEET_EDITIONS, id=piece.edition_id)["drive_folder_id"], *moved))
 
     def test_taking_back_a_piece_whose_folder_was_moved_out(self):
         """刪掉整首之前就被人搬走的：拿回來時照舊登記，人的那些不動"""

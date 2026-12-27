@@ -45,10 +45,12 @@ class Acts:
         wrong: 不該動卻動了的，沒有先問就動的
         starts: 每一次動手之前，緊接著的那幾個問是從第幾個請求開始的
         late: 問過之後、動手之前的空檔裡才被人搬走的：擋不住，動到的是哪幾個
+        meanwhile: 第幾個請求之前，人做什麼；跟 FakeGoogle.before_request 不同的是，剛好落在空檔裡時會記進 late
     """
     wrong: List[str] = field(default_factory=list)
     starts: List[int] = field(default_factory=list)
     late: Set[str] = field(default_factory=set)
+    meanwhile: Dict[int, Callable[[], None]] = field(default_factory=dict)
 
 
 class GuardedDrive:
@@ -67,7 +69,11 @@ class GuardedDrive:
 
     def sheets(self, sheets) -> "WatchedSheets":
         """同一條連線的試算表：每次讀寫都算隔開"""
-        return WatchedSheets(sheets, self.forget)
+        return WatchedSheets(sheets, lambda: (self._let_people_act(), self.forget()))
+
+    def _let_people_act(self) -> None:
+        """要送下一個請求了：輪到人做的先做"""
+        self._acts.meanwhile.pop(self._google.requests + 1, lambda: None)()
 
     def __getattr__(self, name: str):
         """關口的每個方法：讀的記下看到什麼，動的先核對"""
@@ -80,6 +86,7 @@ class GuardedDrive:
 
     def _read(self, real, /, *args, **values):
         """問一次，記下在哪裡"""
+        self._let_people_act()
         self._start = self._start or self._google.requests + 1
         try:
             found = real(*args, **values)
@@ -92,6 +99,7 @@ class GuardedDrive:
 
     def _act(self, name: str, real, /, *args, **values):
         """要動了：核對之後照做，問過的就不再算數"""
+        self._let_people_act()
         given = inspect.signature(getattr(FakeDrive, name)).bind(self._drive, *args, **values).arguments
         targets = [given["file_id"], given.get("add_parent", "")] if name in ACTS else [given["parent"]] if name in PUTS else []
         self._acts.starts.append(self._start or self._google.requests + 1)
