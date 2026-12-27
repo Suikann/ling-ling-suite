@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_conflicts import Conflict, undecided, undecided_rows
 from core.catalog_constants import (
-    CORE_SHEETS, NUMBERED_SHEETS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, STAMPS,
+    CORE_SHEETS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
 from core.catalog_drive_names import DriveNames
 from core.catalog_errors import CatalogErrorKind
@@ -297,10 +297,20 @@ class Computer:
                 self._parts.update(each.row_id for each in changes if each.sheet == SHEET_PARTS)
                 self._check_nothing_lost(mine, filled[0].piece_id, {each.keys[0] for each in found if not picks[each.place]})
 
-    def forget_joined(self, rows: Set[Tuple[str, str]]) -> None:
-        """自己加的一首不必問就併進別台的那一首了：這幾列跟刪掉的一樣，不能回來"""
-        self.removed |= rows
-        self.expected = {cell: value for cell, value in self.expected.items() if cell[:2] not in rows}
+    def note_joined(self, changes: Sequence[Changed], is_mine: bool) -> None:
+        """加了同一首的不必問就併成一首了：併掉的那一首跟刪掉的一樣，不能回來；留著的那一首補上的格不再是原本寫的
+
+        Args:
+            changes: 併的時候改了什麼
+            is_mine: 併掉的是這一台加的
+        """
+        gone = {(change.sheet, change.row_id) for change in changes if change.after is None}
+        filled = {
+            (change.sheet, change.row_id, key) for change in changes if change.before and change.after
+            for key, value in change.after.items() if change.before[key] != value
+        }
+        self.removed |= gone if is_mine else set()
+        self.expected = {cell: value for cell, value in self.expected.items() if cell[:2] not in gone and cell not in filled}
 
     def _check_nothing_lost(self, mine: Mapping[str, str], piece_id: str, given_up: Set[str]) -> None:
         """自己那一首填過的都在放好的那一首，除非選了用別台的"""
@@ -710,13 +720,13 @@ class Round(GoogleCoreTestCase):
                 ]
                 for key in keys:
                     self.assertTrue(not row[key] or row[key] in {each[key] for each in there}, f"併成一首之後少了 {sheet} {key}")
-        for computer in getattr(self, "computers", ()):
-            if computer.name == name:
-                computer.forget_joined({(sheet, row["id"]) for sheet, rows in gone.items() if sheet in NUMBERED_SHEETS for row in rows})
-        self.live.note([
+        changes = [
             Changed(sheet, row_id, before[sheet].get(row_id), after[sheet].get(row_id)) for sheet in CORE_SHEETS
             for row_id in dict.fromkeys((*before[sheet], *after[sheet])) if before[sheet].get(row_id) != after[sheet].get(row_id)
-        ], is_new=False)
+        ]
+        for computer in getattr(self, "computers", ()):
+            computer.note_joined(changes, is_mine=computer.name == name)
+        self.live.note(changes, is_new=False)
 
     def setUp(self):
         super().setUp()
