@@ -436,11 +436,16 @@ def _undecided(change: UndecidedChange, rows: Rows, words: CatalogWords) -> ToCh
     is_missing = change.kind is UndecidedKind.MISSING
     return ToChoose(
         item_key(spot.page, spot.title, spot.record, spot.key, change.kind.value, change.basis, change.comparison),
-        item_key(spot.page, spot.title, spot.record, spot.key, change.kind.value), spot.piece_id, title,
+        item_key(_place(spot), change.kind.value), spot.piece_id, title,
         " ".join(text for text in (record, spot.column) if text), options, change, clash,
         phrase("elsewhere.row_deleted", page=spot.page) if is_missing else change.reason,
         _in_library(change) if change.kind is UndecidedKind.ROWS_DIFFER and not any(each.is_in_use for each in options) else None,
     )
+
+
+def _place(spot: PageSpot) -> Tuple[str, ...]:
+    """認得出是頁上的同一處，曲目改了名稱也認得；人新增、還沒登記的列編號是暫時的，照填的曲名認"""
+    return spot.cell if spot.piece_id else (spot.page, spot.title, spot.record, spot.key)
 
 
 def _in_library(change: UndecidedChange) -> Words:
@@ -534,7 +539,7 @@ def _unread(cell: UnreadCell) -> Unread:
     record = written_day(spot.record) if spot.page == SHEET_PERFORMANCES_PAGE else spot.record
     where = (spot.page, spot.title, spot.record, spot.key)
     return Unread(
-        item_key(*where, cell.typed), item_key(*where), spot.piece_id, spot.title, of(record, spot.column), cell.typed, cell.kept,
+        item_key(*where, cell.typed), item_key(_place(spot)), spot.piece_id, spot.title, of(record, spot.column), cell.typed, cell.kept,
         cell.hint, cell,
     )
 

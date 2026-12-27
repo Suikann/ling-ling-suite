@@ -558,6 +558,11 @@ class TestNothingMovesAway(ElsewhereWindowTestCase):
         self.pass_time()
         self.assertEqual(typed(), expected, "那一格在試算表上又換了，整列重畫")
         self.assertNotEqual({each for each in self.window._elsewhere.findChildren(Field) if each.isVisible()}, before)
+        for title in ("望春風", "四季"):
+            self.type(title, "曲名", f"{title}（新編）")
+        self.pass_time()
+        self.see("望春風（新編）", "四季（新編）")
+        self.assertEqual(typed(), expected, "曲目改了名稱")
 
     def test_the_focus_stays_after_enter_and_escape(self):
         """每一列都試：焦點跳到下一列的話，接著按空白鍵動到的是別首"""
