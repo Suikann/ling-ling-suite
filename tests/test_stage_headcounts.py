@@ -1,0 +1,102 @@
+# -*- coding: utf-8 -*-
+"""
+這場人數（core/stage_headcounts.py）：沿用、改了、不用，與試算表上怎麼寫
+"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+from core.constants import LOCALE_EN, LOCALE_ZH_TW
+from core.models import Headcount
+from core.stage_headcounts import StageVoice, headcounts_text, needed, read_headcounts
+
+
+def voice(part_id: str, name: str, written=Headcount(1), chosen=None, movement: str = "") -> StageVoice:
+    """一個聲部"""
+    return StageVoice(part_id, name, written, chosen, movement)
+
+
+class TestOneVoice(unittest.TestCase):
+    """一個聲部這場幾個人：四種分得出來"""
+
+    def test_not_set_uses_what_the_score_asks_for(self):
+        plain = voice("t1", "二胡 I", Headcount(6, 8))
+        self.assertEqual((plain.now, plain.is_changed, plain.is_unused), (Headcount(6, 8), False, False))
+        unknown = voice("t1", "二胡 I", Headcount())
+        self.assertEqual((unknown.now, unknown.is_changed, unknown.is_unused), (Headcount(), False, False))
+
+    def test_zero_is_not_used_this_time(self):
+        unused = voice("t1", "梆笛", Headcount(2), Headcount(0))
+        self.assertEqual((unused.now, unused.is_changed, unused.is_unused), (Headcount(0), True, True))
+
+    def test_maybe_nobody_is_not_the_same_as_unused(self):
+        optional = voice("t1", "梆笛", Headcount(2), Headcount(0, 1))
+        self.assertEqual((optional.is_changed, optional.is_unused), (True, False))
+
+    def test_set_to_what_the_score_now_asks_for_is_not_a_change(self):
+        self.assertFalse(voice("t1", "梆笛", Headcount(2), Headcount(2)).is_changed)
+
+    def test_people_needed_leaves_out_the_unused(self):
+        voices = [voice("a", "梆笛", Headcount(2), Headcount(0)), voice("b", "二胡", Headcount(6), Headcount(8)),
+                  voice("c", "琵琶", Headcount(2)), voice("d", "鑼", Headcount())]
+        self.assertEqual(needed(voices).text(), "10")
+        self.assertEqual(needed([*voices, voice("e", "合唱", Headcount(4), None)]).text(), "14")
+
+
+class TestOnTheSheet(unittest.TestCase):
+    """試算表上寫的這場人數"""
+
+    def setUp(self):
+        self.voices = [
+            voice("t1", "梆笛"), voice("t2", "新笛 I、II", Headcount(2)), voice("t3", "二胡 I", Headcount(6)),
+            voice("t4", "二胡 II", Headcount(6)), voice("t5", "二胡", Headcount(3)), voice("t6", "笛 1"), voice("t7", "笛", Headcount(2)),
+        ]
+
+    def reads(self, text: str):
+        """看懂成（分譜，這場人數的寫法）"""
+        return {part_id: count.stored_text() for part_id, count in read_headcounts(text, self.voices).items()}
+
+    def test_only_what_differs_is_written(self):
+        voices = [voice("t1", "梆笛", Headcount(2), Headcount(0)), voice("t3", "二胡 I", Headcount(6), Headcount(8)),
+                  voice("t4", "二胡 II", Headcount(6), Headcount(6)), voice("t5", "琵琶", Headcount(2))]
+        self.assertEqual(headcounts_text(voices, LOCALE_ZH_TW), "梆笛 不用、二胡 I 8")
+        self.assertEqual(headcounts_text(voices, LOCALE_EN), "梆笛 none, 二胡 I 8")
+        self.assertEqual(headcounts_text(voices[2:], LOCALE_ZH_TW), "")
+
+    def test_the_written_way_reads_back(self):
+        self.assertEqual(self.reads("梆笛 不用、二胡 I 8"), {"t1": "0", "t3": "8"})
+        self.assertEqual(self.reads("新笛 I、II 3、二胡 II 6-8、二胡 2↑"), {"t2": "3", "t4": "6-8", "t5": "2↑"})
+
+    def test_other_ways_of_typing_it(self):
+        for text in ("梆笛不用，二胡I 8", "梆笛 0,二胡 Ⅰ：8", "梆笛 none; 二胡 i 8 ", "梆笛＝不用\n二胡 I ８"):
+            with self.subTest(text=text):
+                self.assertEqual(self.reads(text), {"t1": "0", "t3": "8"})
+
+    def test_a_name_ending_in_a_number_is_told_from_the_count(self):
+        self.assertEqual(self.reads("笛 1 8"), {"t6": "8"})
+        self.assertEqual(self.reads("笛 1"), {"t7": "1"})
+        self.assertEqual(self.reads("笛 1、笛 1 2"), {"t7": "1", "t6": "2"})
+
+    def test_the_same_as_the_score_is_not_set(self):
+        self.assertEqual(self.reads("二胡 I 6、梆笛 2"), {"t1": "2"})
+        self.assertEqual(self.reads(""), {})
+
+    def test_what_is_not_understood_is_refused_whole(self):
+        for text in ("梆笛 很多", "嗩吶 2", "梆笛", "二胡 I 8 人左右", "梆笛 8-6", "梆笛 不用、梆笛 3"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                self.reads(text)
+
+    def test_a_piece_played_whole_says_which_movement(self):
+        voices = [voice("a", "梆笛", Headcount(1), Headcount(0), "Ⅰ"), voice("b", "梆笛", Headcount(1), None, "Ⅱ"),
+                  voice("c", "二胡", Headcount(6), Headcount(8), "Ⅰ"), voice("d", "二胡", Headcount(6), Headcount(8), "Ⅱ"),
+                  voice("e", "鑼", Headcount(1), Headcount(2), "Ⅱ")]
+        text = headcounts_text(voices, LOCALE_ZH_TW)
+        self.assertEqual(text, "Ⅰ 梆笛 不用、二胡 8、鑼 2")
+        self.assertEqual({key: count.stored_text() for key, count in read_headcounts(text, voices).items()},
+                         {"a": "0", "c": "8", "d": "8", "e": "2"})
+
+
+if __name__ == "__main__":
+    unittest.main()
