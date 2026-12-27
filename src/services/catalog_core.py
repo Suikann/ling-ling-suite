@@ -572,7 +572,9 @@ class CatalogCore(ScoreActions):
         """新增一個聲部，回傳分譜的編號；接在 beside 後面，不同聲部組時接在同一組的最後（core/voice_edits.py）。省略版本時是使用中的"""
         return self._change(
             lambda edits: add_voice(edits, piece_id, movement_id, name, beside, edition_id=edition_id),
-            lambda part_id: Spot(piece_id=piece_id, movement_id=movement_id, part_id=part_id, edition_id=self._told_edition(edition_id)),
+            lambda part_id: Spot(
+                piece_id=piece_id, movement_id=movement_id, part_id=part_id, edition_id=self._told_edition(edition_id),
+            ),
         )
 
     def rename_voice(self, part_id: str, name: str) -> None:

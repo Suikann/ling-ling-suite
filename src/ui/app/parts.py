@@ -242,7 +242,8 @@ class Choice(_Pressable, QComboBox):
         """
         super().__init__()
         self._name, self._options, self._value = name, tuple(options), value
-        self.shrinks, self._waiting = shrinks, None  # 清單開著時換的，等它收起來
+        self.shrinks, self._closed = shrinks, ""
+        self._waiting: Optional[tuple] = None  # 清單開著時換的，等它收起來
         self.setProperty("quiet", quiet)
         for _value, words in self._options:
             self.addItem(written(words))
@@ -264,17 +265,18 @@ class Choice(_Pressable, QComboBox):
             self.setToolTip(written(dict(self._options)[value]))
         self.setCurrentIndex([option for option, _words in self._options].index(value))
 
-    def offer(self, options: Sequence[Tuple[Any, Words]], value: Any):
+    def offer(self, options: Sequence[Tuple[Any, Words]], value: Any, closed: Words = ""):
         """換一組可以選的，選到其中一個值，不算人選的。清單正開著時等它收起來才換，人按的才是看到的那一項
 
         Args:
             options: 依顯示順序列出（值，顯示的字）
             value: 選到哪一個
+            closed: 收著時寫什麼（只給 shrinks 的）；省略時跟選到的那一項一樣
         """
         if self.view().isVisible():
-            self._waiting = options, value
+            self._waiting = options, value, closed
             return
-        self._waiting = None
+        self._waiting, self._closed = None, closed
         if self._options != tuple(options):
             self._options = tuple(options)
             self.clear()
@@ -313,7 +315,8 @@ class Choice(_Pressable, QComboBox):
         if self.shrinks:
             option = QStyleOptionComboBox()
             self.initStyleOption(option)
-            option.currentText = self.fontMetrics().elidedText(self.currentText(), Qt.ElideRight, self._text_box().width())
+            words = written(self._closed) or self.currentText()
+            option.currentText = self.fontMetrics().elidedText(words, Qt.ElideRight, self._text_box().width())
             painter = QStylePainter(self)
             painter.drawComplexControl(QStyle.CC_ComboBox, option)
             painter.drawControl(QStyle.CE_ComboBoxLabel, option)

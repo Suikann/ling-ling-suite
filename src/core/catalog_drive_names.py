@@ -140,7 +140,9 @@ def _grouped(rows: Rows, locale: str, template: str, wanted: Optional[Collection
     editions: Dict[str, List[Row]] = {}
     movements: Dict[str, List[Row]] = {}
     parts: Dict[str, List[Row]] = {}
-    for found, sheet, column in ((editions, SHEET_EDITIONS, "piece_id"), (movements, SHEET_MOVEMENTS, "piece_id"), (parts, SHEET_PARTS, "edition_id")):
+    for found, sheet, column in (
+        (editions, SHEET_EDITIONS, "piece_id"), (movements, SHEET_MOVEMENTS, "piece_id"), (parts, SHEET_PARTS, "edition_id"),
+    ):
         for row in rows[sheet].values():
             found.setdefault(row[column], []).append(row)
     pieces = rows[SHEET_PIECES]

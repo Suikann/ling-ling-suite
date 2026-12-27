@@ -130,9 +130,14 @@ class DriveRenames:
         self, service: CatalogService, state: CatalogState, task: RenameTask, files: Mapping[str, str],
     ) -> Dict[str, Optional[_Named]]:
         """每一個在 Drive 上現在叫什麼；不在了、在垃圾桶裡、找不到的是 None"""
-        editions = {row["id"]: row["drive_folder_id"] for row in state.rows[SHEET_EDITIONS].values() if row["piece_id"] == task.piece_id}
+        editions = {
+            row["id"]: row["drive_folder_id"] for row in state.rows[SHEET_EDITIONS].values() if row["piece_id"] == task.piece_id
+        }
         found: Dict[str, Optional[_Named]] = {}
-        folders = [(key, *key.split("/", 1)) for key, _name in task.names if key not in files.values() and not key.startswith("place/")]
+        folders = [
+            (key, kind, row_id) for key, (kind, row_id) in ((key, key.split("/", 1)) for key, _name in task.names)
+            if kind in ("piece", "edition", "movement")
+        ]
         in_movements = [(key, *row_id.split("/", 1)) for key, kind, row_id in folders if kind == "movement"]
         parts = state.rows[SHEET_PARTS]
         inside = service.contents_of(dict.fromkeys(editions[edition_id] for edition_id in (
@@ -164,13 +169,14 @@ class DriveRenames:
         home = state.rows[SHEET_EDITIONS].get(edition_id, {}).get("drive_folder_id", "")
         inside = service.contents_of([home] if home else []).get(home, [])
         folders = {each.id: each for each in inside if each.is_folder}
-        listed = {each.id: each for found in service.contents_of(folders).values() for each in found} | {each.id: each for each in inside}
+        listed = {each.id: each for found in (*service.contents_of(folders).values(), inside) for each in found}
         parts, left = state.rows[SHEET_PARTS], set()
         for part_id, name in moves.items():
             file = listed.get(parts[part_id]["drive_file_id"])
             if file is None:
                 continue
-            target = self._subfolder(turn, service, state, home, movement_key(edition_id, parts[part_id]["movement_id"]), name) if name else home
+            key = movement_key(edition_id, parts[part_id]["movement_id"])
+            target = self._subfolder(turn, service, state, home, key, name) if name else home
             service.place_file(file, file.name, target)
             left.update(parent for parent in file.parents if parent in folders and parent != target)
         for folder_id in left:

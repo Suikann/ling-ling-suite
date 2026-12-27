@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_OVERVIEW
+from core.catalog_constants import SHEET_COMPOSERS, SHEET_OVERVIEW
 from core.catalog_steps import Area, Spot
 from core.piece_edits import BadInfo, InfoProblem
 from core.piece_info import FIELD_ON_OVERVIEW, GENRES, InfoField
@@ -94,7 +94,7 @@ class TestWhatIsShared(InfoTestCase):
 
     def test_the_composer_is_the_one_already_there(self):
         self.set(InfoField.COMPOSER, "鄧雨賢")
-        self.assertEqual(self.core.view.composer_names.count("鄧雨賢"), 1)
+        self.assertEqual([row["name"] for row in self.core._state.rows[SHEET_COMPOSERS].values()].count("鄧雨賢"), 1)
         self.set(InfoField.COMPOSER, "")
         self.assertEqual((self.value(InfoField.COMPOSER), self.core.view.pieces[0].composer), ("", ""))
 

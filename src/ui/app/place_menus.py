@@ -2,7 +2,7 @@
 """
 曲名下面的兩個選單：換樂章、換版本，寫著各缺幾份；只有一個的不出現，都沒有時整排不佔位置
 """
-from typing import Optional
+from typing import Optional, Union
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QHBoxLayout, QWidget
@@ -40,9 +40,16 @@ class PlaceMenus(QWidget):
         self._piece = piece
         has_movements, has_editions = len(piece.places) > 1, len(piece.all_editions) > 1
         if has_movements:
-            self._movements.offer([(each.id, _movement_words(each)) for each in piece.places], _movement_of(piece))
+            opened = next((each for each in piece.places if each.id == _movement_of(piece)), piece.places[0])
+            self._movements.offer(
+                [(each.id, _with_missing(_movement_name(each), each)) for each in piece.places], opened.id, _movement_name(opened),
+            )
         if has_editions:
-            self._editions.offer([(each.id, _edition_words(each)) for each in piece.all_editions], piece.edition_id)
+            edition = next(each for each in piece.all_editions if each.id == piece.edition_id)
+            self._editions.offer(
+                [(each.id, _with_missing(_edition_name(each), each)) for each in piece.all_editions], edition.id,
+                _edition_name(edition),
+            )
         self._movements.setVisible(has_movements)
         self._editions.setVisible(has_editions)
         self.setVisible(has_movements or has_editions)
@@ -53,12 +60,16 @@ def _movement_of(piece: PieceView) -> str:
     return piece.movement.id if piece.movement else ""
 
 
-def _movement_words(entry: MovementEntry) -> Words:
-    """「Ⅰ 杜鵑花開　缺 1」；整首也有自己的樂器表時那一項寫「整首」"""
-    name = movement_title("", entry.number, entry.name) or phrase("library.whole" if not entry.id else "library.movement.unnamed")
+def _movement_name(entry: MovementEntry) -> Words:
+    """「Ⅰ 杜鵑花開」；整首也有自己的樂器表時那一項寫「整首」"""
+    return movement_title("", entry.number, entry.name) or phrase("library.whole" if not entry.id else "library.movement.unnamed")
+
+
+def _edition_name(entry: EditionEntry) -> Words:
+    """「社團製譜」"""
+    return entry.name or phrase("library.edition.unnamed")
+
+
+def _with_missing(name: Words, entry: Union[MovementEntry, EditionEntry]) -> Words:
+    """選單裡的一項：「Ⅰ 杜鵑花開　缺 1」；收著時只寫名稱，缺幾份在曲名下面"""
     return beside(name, phrase("library.missing", count=entry.missing) if entry.missing else "")
-
-
-def _edition_words(entry: EditionEntry) -> Words:
-    """「社團製譜　缺 1」"""
-    return beside(entry.name or phrase("library.edition.unnamed"), phrase("library.missing", count=entry.missing) if entry.missing else "")

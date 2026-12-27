@@ -272,7 +272,8 @@ class CatalogView:
                 InfoField.TITLE: view.title, InfoField.FORM: piece.form.strip(),
                 InfoField.NUMBER: movement.number if movement else "", InfoField.MOVEMENT: movement.name if movement else "",
                 InfoField.COMPOSER: self._entries[piece_id].composer_full or view.composer, InfoField.ARRANGER: piece.arranger.strip(),
-                InfoField.GENRE: piece.genre.strip(), InfoField.LEVEL: piece.difficulty_level.strip(), InfoField.NOTES: piece.notes.strip(),
+                InfoField.GENRE: piece.genre.strip(), InfoField.LEVEL: piece.difficulty_level.strip(),
+                InfoField.NOTES: piece.notes.strip(),
                 InfoField.DURATION: "" if summed == minutes_text(seconds) else minutes_text(seconds),
                 InfoField.EDITION: edition.edition_label.strip(), InfoField.PUBLISHER: edition.publisher.strip(),
                 InfoField.YEAR: edition.year.strip(),
@@ -290,7 +291,8 @@ class CatalogView:
                 number, name = (piece.movement.number, piece.movement.name) if piece.movement else ("", "")
                 voice = piece.voices[0]
                 return FileNaming(
-                    number_text(voice.number, len(piece.voices)), title_in_file(piece.title, number, name), number, voice.name, piece.composer,
+                    number_text(voice.number, len(piece.voices)), title_in_file(piece.title, number, name), number, voice.name,
+                    piece.composer,
                 )
         return FileNaming("01", "望春風", "", "梆笛", "鄧雨賢")
 
@@ -303,11 +305,6 @@ class CatalogView:
     def genres(self) -> Tuple[str, ...]:
         """曲種的選單：四個常用的，與譜庫用過的"""
         return tuple(suggested_genres(row["genre"] for row in self._rows[SHEET_PIECES].values()))
-
-    @cached_property
-    def composer_names(self) -> Tuple[str, ...]:
-        """譜庫裡的作曲家，用得多的在前"""
-        return tuple(ranked_by_usage(piece.composer_full for piece in self.pieces if piece.composer_full))
 
     @cached_property
     def _durations(self) -> Dict[str, List[Duration]]:

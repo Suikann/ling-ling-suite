@@ -130,7 +130,10 @@ def _check_distinct(edits: SheetEdits, piece_id: str, composers: Sequence[Compos
     """改完之後曲名、作曲家、編曲與區別跟另一首都一樣時不行"""
     pieces = read_models(edits.tables[SHEET_PIECES], SHEET_PIECES, Piece)
     piece = next(each for each in pieces if each.id == piece_id)
-    now = {InfoField.TITLE: piece.title, InfoField.COMPOSER: composer_name(piece, composers), InfoField.ARRANGER: piece.arranger, field: text}
+    now = {
+        InfoField.TITLE: piece.title, InfoField.COMPOSER: composer_name(piece, composers), InfoField.ARRANGER: piece.arranger,
+        field: text,
+    }
     if indistinct_piece(*(now[each] for each in _TELLS_APART), piece.distinction, pieces, composers, exclude_id=piece_id):
         raise BadInfo(InfoProblem.SAME_PIECE)
 

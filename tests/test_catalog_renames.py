@@ -295,6 +295,29 @@ class TestHowManyRequests(RenamesTestCase):
         self.finish()
         self.assertLessEqual(self.google.drive_requests - start, 12)
 
+    def test_the_whole_library_takes_one_request_a_file_and_a_few_a_piece(self):
+        """一份一個請求，每首另外看幾個；聲部多的那首不會多看"""
+        big = self.import_into(self.core, self.folder("大曲", *(f"{number:02}-大曲-二胡{number}.pdf" for number in range(1, 31))))
+        self.finish()
+        files, start = self.core.view.files_on_drive, self.google.drive_requests
+        self.core.set_file_format("{聲部} {序號}")
+        for _time in range(10):
+            self.jobs.advance(60)
+        self.finish()
+        self.assertLessEqual(self.google.drive_requests - start, files + 4 * len(self.core.view.pieces) + 20)
+        self.assertTrue(self.core.view.piece(big))
+
+    def test_closed_half_way_through_the_library_it_goes_on(self):
+        self.core.set_file_format("{聲部} {序號}")
+        while not any(path.endswith("梆笛 01.pdf") for path in self.names()):
+            self.jobs.advance(1) if not self.jobs.busy else self.jobs.step()
+        self.core.stop()
+        self.jobs.advance(1)
+        self.core = self.started()
+        self.finish()
+        self.assertEqual(self.names(), ["樂譜/春天/二胡 02.pdf", "樂譜/春天/梆笛 01.pdf", "樂譜/春天/總譜 00.pdf"])
+        self.assertEqual(self.core.view.file_format, "{聲部} {序號}")
+
     def test_what_does_not_change_a_name_asks_drive_nothing_more(self):
         self.edit(self.core, SHEET_PIECES, self.piece, notes="先送一次")
         self.finish()
