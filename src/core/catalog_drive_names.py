@@ -50,9 +50,9 @@ class DriveNames:
     def __init__(self):
         """還沒算過任何一首"""
         # 曲目 → 算過的（用到的，名稱），留最近兩份：這台電腦的與上次同步時的輪流問
-        self._known: Dict[str, List[Tuple[_PieceRows, Mapping[str, str]]]] = {}
+        self._known: Dict[str, List[Tuple[_PieceRows, Mapping[NameKey, str]]]] = {}
 
-    def of(self, rows: Rows, locale: str) -> Dict[str, Mapping[str, str]]:
+    def of(self, rows: Rows, locale: str) -> Dict[str, Mapping[NameKey, str]]:
         """曲目的編號 → 它的資料夾與每一份譜的名稱：以 piece_key、edition_key、movement_key、file_key 認
 
         只有一個版本時版本的資料夾就是曲目資料夾，不另外列。檔名格式不能用時不列譜：不知道要叫什麼就不動。
@@ -92,7 +92,7 @@ def drive_names(state: CatalogState, wanted: Sequence[str]) -> Dict[str, str]:
     return {part_id: names.get(file_key(part_id)) or _lone_name(parts[part_id], template, state.locale) for part_id in wanted}
 
 
-def piece_names(rows: Rows, locale: str, piece_id: str) -> Mapping[str, str]:
+def piece_names(rows: Rows, locale: str, piece_id: str) -> Mapping[NameKey, str]:
     """一首的資料夾與每一份譜現在該叫什麼，同 DriveNames.of；已經不在的是空的"""
     used = _grouped(rows, locale, file_format(rows), (piece_id,)).get(piece_id)
     return _names(used) if used is not None else {}
@@ -123,7 +123,7 @@ def _grouped(rows: Rows, locale: str, template: str, wanted: Optional[Collection
     }
 
 
-def _names(used: _PieceRows) -> Mapping[str, str]:
+def _names(used: _PieceRows) -> Mapping[NameKey, str]:
     """一首的資料夾與每一份譜的名稱"""
     composers = [as_model(used.composer, Composer)] if used.composer else []
     names = {piece_key(used.piece["id"]): piece_folder_name(as_model(used.piece, Piece), composers, used.locale)}
@@ -135,7 +135,7 @@ def _names(used: _PieceRows) -> Mapping[str, str]:
     return names if format_problem(used.template) else {**names, **_file_names(used)}
 
 
-def _file_names(used: _PieceRows) -> Dict[str, str]:
+def _file_names(used: _PieceRows) -> Dict[NameKey, str]:
     """一首每一份譜的檔名"""
     title = used.piece["title"].strip()
     composer = composer_label(as_model(used.composer, Composer)) if used.composer else ""

@@ -14,7 +14,7 @@
 人在 Drive 上自己改過的名稱不動：Drive 上現在叫的不是泠靈取過的（ours）就留著。要改之前先把新的名稱記進 renaming，回應沒收到、關掉之後才
 認得出是自己改的。
 
-整首改成一個樂章（或改回來）時，譜要搬進那個樂章的子資料夾：換了樂章的分譜由 with_moved 記進 renaming，看過、搬好才拿掉；同時記在試算表上
+整首改成一個樂章（或改回來）時，譜要搬進那個樂章的子資料夾：換了樂章的分譜由 with_unsure_places 記進 renaming，看過、搬好才拿掉；同時記在試算表上
 （core/movement_folders.py），這台做到一半關掉，別台看得出來、接著搬。其他時候只改名、不搬，人放到別處的不動。
 
 照著做的是 services/catalog_renames.py。
@@ -271,7 +271,7 @@ def with_known_names(
 
 
 def with_moved(before: CatalogState, state: CatalogState) -> CatalogState:
-    """人改了之後換了樂章的分譜：檔要搬到那個樂章的子資料夾；正在傳的可能傳到原本那裡，登記好了一樣要看
+    """人在這台電腦改了之後換了樂章的分譜：記在試算表上，哪一台都接得下去（core/movement_folder_steps.py 的 with_unsettled）
 
     Args:
         before: 改之前的
@@ -280,7 +280,7 @@ def with_moved(before: CatalogState, state: CatalogState) -> CatalogState:
     parts, state = moved_parts(before.rows, state.rows), with_left_over(state)
     if not parts:
         return state
-    tried: Dict[str, Sequence[str]] = {place_key(part["id"]): [] for part, _old in parts}
+    tried: Dict[str, Sequence[str]] = {}
     movements, old_movements = state.rows[SHEET_MOVEMENTS], before.rows[SHEET_MOVEMENTS]
     for part, old in parts:  # 樂章不在了，以前的版本又沒有記是哪個資料夾的，要記得叫什麼才找得到
         gone = old_movements.get(old["movement_id"]) if old["movement_id"] not in movements else None
@@ -290,22 +290,29 @@ def with_moved(before: CatalogState, state: CatalogState) -> CatalogState:
     return with_unsettled(before.rows, replace(state, renaming={**state.renaming, **tried}))
 
 
-def with_returned(before: CatalogState, state: CatalogState) -> CatalogState:
-    """刪掉、拿掉過又登記回來的檔：不在的那段時間，那一首可能改成了樂章或改回整首，沒有跟著搬，要看一下
+def with_unsure_places(before: CatalogState, state: CatalogState) -> CatalogState:
+    """說不準在不在對的資料夾、要看一下的分譜，不管是人改的還是別台改的
+
+        - 換了樂章的：這台正在傳、還沒寫進試算表的，別的電腦搬的時候看不到它
+        - 刪掉、拿掉過又登記回來的，與換成登記另一個檔的：不在的那段時間，那一首可能改成了樂章或改回整首，沒有跟著搬
 
     Args:
         before: 之前的內容，記得沒有登記的檔（uploads）
         state: 現在的
     """
-    if not before.uploads or before.rows[SHEET_PARTS] is state.rows[SHEET_PARTS]:
+    if before.rows[SHEET_PARTS] is state.rows[SHEET_PARTS]:
         return state
     old_parts, parts = before.rows[SHEET_PARTS], state.rows[SHEET_PARTS]
-    back = {
-        place_key(part_id): [] for part_id, file_id in before.uploads.items()
-        if file_id and parts.get(part_id, {}).get("drive_file_id") == file_id
-        and old_parts.get(part_id, {}).get("drive_file_id") != file_id
-    }
-    return replace(state, renaming={**state.renaming, **back}) if back else state
+    returned = []
+    for part_id, part in parts.items():
+        old = old_parts.get(part_id)
+        if part is old or not part["drive_file_id"]:
+            continue
+        was = old["drive_file_id"] if old is not None else ""
+        if was != part["drive_file_id"] and (was or before.uploads.get(part_id) == part["drive_file_id"]):
+            returned.append(part_id)
+    unsure = {place_key(part_id): [] for part_id in (*(part["id"] for part, _old in moved_parts(before.rows, state.rows)), *returned)}
+    return replace(state, renaming={**state.renaming, **unsure}) if unsure else state
 
 
 def without_moved_home(before: CatalogState, state: CatalogState) -> CatalogState:

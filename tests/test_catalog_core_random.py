@@ -49,6 +49,7 @@ from services.google_link import Remote
 from services.score_actions import ScoreNotHere
 from tests.catalog_core_case import GoogleCoreTestCase, add_places, score_folder
 from tests.failing_writes import Crash, CrashingWrites
+from tests.fake_google_catalog import ROOT
 from tests.random_cuts import RandomCuts
 from tests.random_rounds import Stuck, run_rounds, time_limit
 from tests.synthetic_pdfs import numbered_pdf
@@ -725,7 +726,10 @@ class Round(GoogleCoreTestCase):
             return
         file_id, home = self.chance.choice(parts)
         if self.chance.random() < 0.5:
-            made = drive.add_folder(f"人建的{step}", home)
+            is_theirs = self.chance.random() < 0.3  # 譜庫外面的，名稱也不改
+            made = drive.add_folder(f"人建的{step}", ROOT if is_theirs else home)
+            if is_theirs:
+                self.called[file_id] = drive.file(file_id).name
             drive.move(file_id, made)
             self.placed[file_id] = made
             self.made.append(made)

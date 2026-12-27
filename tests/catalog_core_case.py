@@ -253,9 +253,9 @@ class GoogleCoreTestCase(CoreTestCase):
         self.assertEqual(stray, [], "刪掉的不在垃圾桶裡")
 
     def drive_path(self, file_id: str) -> str:
-        """Drive 上一個檔在哪裡，從根資料夾底下算起：「樂譜/望春風/01-望春風-梆笛.pdf」"""
+        """Drive 上一個檔在哪裡，從根資料夾底下算起：「樂譜/望春風/01-望春風-梆笛.pdf」；不在譜庫裡的從最上層算起"""
         names, file = [], self.google.drive.file(file_id)
-        while file.id != self.released.root:
+        while file.id != self.released.root and file.parents:
             names.append(file.name)
             file = self.google.drive.file(file.parents[0])
         return "/".join(reversed(names))

@@ -298,7 +298,7 @@ class TestStatus(GoogleWindowTestCase):
         self.google.drive.fail_renames = CatalogErrorKind.NO_PERMISSION
         core.set_info(piece, "", core.view.piece(piece).edition_id, InfoField.TITLE, "雨夜花")
         self.jobs.advance(60)
-        panel = self.open_panel(window, "名稱沒改到")
+        panel = self.open_panel(window, "名稱沒改")
         words = self.words_on(panel)
         for expected in ("譜都傳到 Google 了，有 1 首在那裡的名稱沒改到", "雨夜花", "梆笛", "Google 上的名稱沒改到"):
             self.assertIn(expected, words)

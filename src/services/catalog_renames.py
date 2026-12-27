@@ -12,7 +12,7 @@ Drive 上的資料夾與檔名跟著譜庫改（ADR 0006）
     renames.want(rename_tasks(state, base, names))
 """
 from functools import partial
-from typing import Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_drive_bin import FOLDER
@@ -27,6 +27,7 @@ from core.movement_folder_steps import with_settled
 from core.movement_folders import movement_folders, movements_of
 from services.catalog_service import CatalogService
 from services.google_link import GoogleLink, Turn
+from services.library_files import LibraryFiles, edition_folders
 from services.movement_folders import UploadKeeper, placed_folder, tell_apart
 from services.score_queue import ScoreQueue
 
@@ -47,6 +48,7 @@ class DriveRenames:
         self._wanted: Sequence[RenameTask] = ()
         self._queue = ScoreQueue(link, phrase("catalog.action.rename"), {}, self._ready, self._do, changed)
         self._scores: Optional[str] = None  # 「樂譜」；這一輪還沒看過時為 None
+        self._library = LibraryFiles()
         self._put_off: Dict[Tuple[NameKey, str], bool] = {}  # 這一輪不再試的（哪一個，該叫什麼）→ 是不是不讓改；其他是在垃圾桶裡的
 
     @property
@@ -73,6 +75,7 @@ class DriveRenames:
         """新的一輪：改不了的再試；拿著 lock 時呼叫"""
         self._queue.begin()
         self._scores = None
+        self._library = LibraryFiles()
         self._put_off.clear()
 
     def resume(self) -> None:
@@ -119,13 +122,14 @@ class DriveRenames:
             tell_apart(turn, service, self._keeper, _with_movements(self._keeper.state, task))
             state = self._keeper.state
             files = files_of(state, task)
-            found = self._found(service, state, task, files)
+            found, library, editions = self._found(service, state, task, files), self._library, edition_folders(state.rows)
             seen: Dict[NameKey, Optional[str]] = {}
             todo = {}
             for key, each in found.items():
                 if each is not None and each.trashed:
                     self._put(off=(key, wanted[key]), is_refused=False, turn=turn)
-                elif each is not None and each.name != wanted[key] and plain_folder(key, each.name) in ours(state, key):
+                elif each is not None and each.name != wanted[key] and plain_folder(key, each.name) in ours(state, key) \
+                        and library.holds(service, each, editions):
                     todo[key] = each
                 else:
                     seen[key] = each and each.name
@@ -174,6 +178,7 @@ class DriveRenames:
             *(key.row_id for key in named if key.kind is Kind.MOVEMENT), *(parts[key.row_id]["edition_id"] for key in files.values()),
         ) if homes.get(edition_id)))
         listed = {each.id: each for found in inside.values() for each in found}
+        self._library.note(listed.values())
         found = self._scores_in(service, files, listed)
         for key in named:
             if key.kind is Kind.PIECE:
@@ -192,8 +197,8 @@ class DriveRenames:
     ) -> None:
         """一個版本裡，換了樂章的譜搬到對的子資料夾；樂章已經不在了、搬空的子資料夾丟掉。都做好了才不再記著
 
-        只從版本的資料夾與泠靈自己的子資料夾搬出來：人放到別處的檔、人建的資料夾不動。版本的資料夾在垃圾桶裡時先不做；有一份 Drive 不讓搬時
-        其他的照搬，記號留著，再試一次時接著做。
+        只從版本的資料夾與泠靈自己的子資料夾搬出來：人放到別處的檔、人建的資料夾不動。版本的資料夾是人自己的（不在譜庫裡）時都不搬。版本的資料夾在垃圾桶裡時先不做；有一份在垃圾桶裡、
+        Drive 不讓搬時，其他的照搬，記號留著，拿回來了、再試一次時接著做。
 
         Args:
             turn: 哪一輪
@@ -215,15 +220,18 @@ class DriveRenames:
             *((settle_key(edition_id, movement_id), "") for movement_id in unsettled),
             *((place_key(part_id), movement_id) for part_id, movement_id in task.moves.items() if part_id in moved_parts),
         ]
-        if not inside and home and (folder := service.drive_file(home)) is not None and folder.trashed:
+        if not inside and home and _is_trashed(service.drive_file(home)):
             for name in mine:
                 self._put(off=name, is_refused=False, turn=turn)
             return
         inside_own = service.contents_of(each.id for each in inside if each.is_folder and each.id in known | left)
         gone = {folders[each].folder_id for each in unsettled if each in folders and each not in state.rows[SHEET_MOVEMENTS]}
         old = (gone | left) & inside_own.keys()
+        if home and not self._library.holds_folder(service, home, edition_folders(state.rows)):
+            inside, inside_own, old = [], {}, set()
         moved = {moved_parts[part_id]["drive_file_id"] for part_id in moved_parts}
         targets, is_refused = {"": home}, False
+        wanted = {file_id for file_id, movement_id in places.items() if file_id in moved or movement_id in unsettled}
         for folder_id, listed in ((home, inside), *inside_own.items()):
             for file in listed:
                 movement_id = places.get(file.id)
@@ -233,9 +241,10 @@ class DriveRenames:
                     targets[movement_id] = placed_folder(turn, service, self._keeper, edition_id, movement_id)
                 if targets[movement_id] and targets[movement_id] != folder_id:
                     is_refused |= not self._moved(service, file, targets[movement_id])
-        if is_refused:
+        elsewhere = wanted - {file.id for listed in (inside, *inside_own.values()) for file in listed}
+        if is_refused or any(_is_trashed(service.drive_file(file_id)) for file_id in sorted(elsewhere)):
             for name in mine:
-                self._put(off=name, is_refused=True, turn=turn)
+                self._put(off=name, is_refused=is_refused, turn=turn)
             return
         for folder_id in old:
             self._throw_away_empty(service, folder_id)
@@ -277,6 +286,11 @@ class DriveRenames:
         if self._scores is None:
             self._scores = service.known_scores_folder()
         return service.piece_folder(editions, self._scores, taken)
+
+
+def _is_trashed(file: Optional[DriveFile]) -> bool:
+    """在垃圾桶裡，之後可能拿回來"""
+    return file is not None and file.trashed
 
 
 def _with_movements(state: CatalogState, task: RenameTask) -> Iterable[str]:

@@ -90,7 +90,7 @@ _STRINGS: Dict[str, Dict[str, str]] = {
         "status.complete.about": "譜庫都傳到 Google 了",
         "status.incomplete": "沒下載完",
         "status.incomplete.about": "{count} 份沒下載下來",
-        "status.not_renamed": "名稱沒改到",
+        "status.not_renamed": "名稱沒改",
         "status.not_renamed.about": "譜都傳到 Google 了，有 {count} 首在那裡的名稱沒改到",
         "status.not_renamed.also": "{count} 首在 Google 上的名稱沒改到",
         "status.not_sent": "沒傳完",

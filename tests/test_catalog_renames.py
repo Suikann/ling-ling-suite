@@ -245,6 +245,35 @@ class TestFoldersPeopleMade(RenamesTestCase):
         self.assertEqual(self.google.drive.file(mine).parents, (made,))
         self.assertFalse(self.google.drive.is_trashed(made))
 
+    def test_a_file_moved_out_of_the_library_is_theirs(self):
+        """搬到譜庫外面的：改曲名、改成樂章都不動它"""
+        mine, other = (next(file for file, path in self.paths().items() if voice in path) for voice in ("梆笛", "二胡"))
+        for place in (self.google.drive.add_folder("我的譜"), self.google.drive.add_folder("雜項的", self.released.root)):
+            self.google.drive.move(mine, place)
+            name = self.google.drive.file(mine).name
+            self.edit(self.core, SHEET_PIECES, self.piece, title=f"四季{place}")
+            self.finish()
+            self.assertEqual(self.google.drive.file(mine).name, name)
+            self.assertIn(f"四季{place}", self.google.drive.file(other).name)
+        self.core.set_info(self.piece, "", self.edition, InfoField.MOVEMENT, "水鄉綠野")
+        self.finish()
+        self.assertEqual((self.google.drive.file(mine).name, self.google.drive.file(mine).parents), (name, (place,)))
+
+    def test_a_folder_of_theirs_registered_as_the_edition_is_left_alone(self):
+        """人在試算表上貼了自己資料夾的連結：裡面的檔、資料夾的名稱都是人的"""
+        made = self.google.drive.add_folder("我的春天")
+        files = {file_id: self.google.drive.file(file_id).name for file_id in self.paths()}
+        for file_id in files:
+            self.google.drive.move(file_id, made)
+        self.edit(self.core, SHEET_EDITIONS, self.edition, drive_folder_id=made)
+        self.edit(self.core, SHEET_PIECES, self.piece, title="四季")
+        self.finish()
+        self.core.set_info(self.piece, "", self.edition, InfoField.MOVEMENT, "水鄉綠野")
+        self.finish()
+        self.assertEqual({file_id: self.google.drive.file(file_id).name for file_id in files}, files)
+        self.assertEqual({self.google.drive.file(file_id).parents for file_id in files}, {(made,)})
+        self.assertEqual(self.google.drive.file(made).name, "我的春天")
+
     def test_a_folder_of_the_same_name_with_other_things_in_it_is_not_used(self):
         folder = next(row["drive_folder_id"] for row in self.rows(SHEET_EDITIONS) if row["piece_id"] == self.piece)
         made = self.google.drive.add_folder("水鄉綠野", folder)

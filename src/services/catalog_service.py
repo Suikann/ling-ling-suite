@@ -2410,6 +2410,11 @@ class CatalogService:
             renames.error = error
         return renames
 
+    @property
+    def root_folder_id(self) -> str:
+        """譜庫根資料夾的 Drive ID；不知道時是空字串"""
+        return self._root_folder_id
+
     def known_scores_folder(self) -> str:
         """社團設定記著的「樂譜」的 Drive ID，不看它還在不在；沒有記時是空字串
 
