@@ -5,7 +5,7 @@
 import os
 import sys
 import unittest
-from unittest import mock
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -556,7 +556,7 @@ class TestHeadcounts(ConcertsWindowCase):
         window = self.open_page(self.TWO[0])
         core, rows = self.catalogs.core, window._concerts._stage.rows
         key = rows.cell_keys()[1]
-        with mock.patch.object(rows, "setFocus", side_effect=lambda *_reason: core.remove_voice(key.part_id)):
+        with patch.object(rows, "setFocus", side_effect=lambda *_reason: core.remove_voice(key.part_id)):
             rows.edit_cell(key)
         self.assertFalse(rows.is_editing())
         self.assertEqual([row[0] for row in self.people(window)], ["梆笛", "二胡 II", "大鑼"])
@@ -741,6 +741,27 @@ class TestAnotherComputer(ElsewhereWindowTestCase):
         self.app.processEvents()
         self.assertEqual([row.conductor for row in self.core.view.concerts.concert(self.concert).rows], ["", ""])
 
+    def test_what_both_typed_in_the_same_cell_is_chosen_by_a_person(self):
+        """打字的時候那台改了同一格：打好的不默默蓋掉它；沒有要改（Esc）就換上現在的"""
+        for key, column, theirs, ours in (("concerts.venue", "venue", "音樂廳", "實驗劇場"), ("concerts.conductor", "conductor", "那台指揮", "這台指揮")):
+            change = {
+                "venue": lambda there, words: there.set_concert(self.concert, venue=words),
+                "conductor": lambda there, words: there.set_credits(self.rows[0], conductor=words),
+            }[column]
+            field = next(each for each in self.window.findChildren(QLineEdit) if each.accessibleName() == t(key) and each.isVisible())
+            for leave, shown, left in ((Qt.Key_Escape, theirs, 0), (Qt.Key_Return, ours, 1)):
+                with self.subTest(field=key, leave=leave):
+                    field.setFocus()
+                    field.selectAll()
+                    self.type_words(field, ours)
+                    self.meanwhile(lambda there: (there.look(), self.pass_time(60), change(there, theirs + "一" * left)))
+                    self.assertEqual(field.text(), ours)
+                    QTest.keyClick(field, leave)
+                    QTest.qWait(1)
+                    self.assertEqual(field.text(), shown)
+                    self.assertEqual(len(self.core.elsewhere.to_choose), left)
+            self.core.choose(self.core.elsewhere.to_choose[0], 0)
+
     def test_a_piece_deleted_while_picking_is_no_longer_picked(self):
         self.click(self.window, "加曲目")
         piece = next(piece for piece in self.core.view.pieces if piece.movements)
@@ -771,6 +792,42 @@ class TestSavingFields(ConcertsWindowCase, SavingFieldCase):
             ("獨奏", "二胡獨奏", lambda: core.view.concerts.stage(row).row.soloist),
         ):
             self.check_saving_field(window, name, words, stored, spot, lambda: window.open_performance(row))
+
+    def test_what_cannot_be_stored_is_never_lost_by_going_elsewhere(self):
+        """寫不進這台電腦：換頁、挑曲目都留在這裡；換到別場、別首的回到原本那一個，字還在欄位裡"""
+        window = self.open_page(
+            ("臺北場", "2027-07-17", "", ("望春風", "春天")), ("高雄場", "2027-08-02", "", ("神遊浯州醉金城",)),
+        )
+        core = self.catalogs.core
+        self.click_words(window, "場次清單", "臺北場")
+        self.activate(window)
+        ways = (
+            ("換到別首", lambda: self.click_words(window, "曲目單", "Ⅲ 苗嶺春早")),
+            ("換到別場", lambda: self.click_words(window, "場次清單", "高雄場")),
+            ("加曲目", lambda: self.click(window, "加曲目")), ("換頁", lambda: self.click(window, "譜庫")),
+        )
+        for key, words in (("concerts.name", "夏季公演"), ("concerts.date", "2027/12/01"), ("concerts.conductor", "客席指揮")):
+            for name, leave in ways if key == "concerts.conductor" else ways[1:]:
+                with self.subTest(field=key, name=name), patch.object(core._store, "save", side_effect=OSError("disk full")):
+                    field = self.field(window, key)
+                    field.setFocus()
+                    field.selectAll()
+                    self.type_words(field, words)
+                    leave()
+                    QTest.qWait(5)
+                    self.assertEqual((field.isVisible(), field.text(), field.hasFocus()), (True, words, True))
+                    self.assertEqual(self.field(window, "concerts.name").text(), words if key == "concerts.name" else "臺北場")
+                    self.assertIn("沒有存到這台電腦", self.told(window))
+                    QTest.keyClick(field, Qt.Key_Escape)
+        self.type_words(field, "客席指揮")
+        with patch.object(core._store, "save", side_effect=OSError("disk full")):
+            self.assertFalse(window.close())
+            self.assertIn(t("window.typed.closing"), self.told(window))
+        QTest.keyClick(field, Qt.Key_Return)
+        QTest.qWait(1)
+        concert = next(entry.id for entry in core.view.concerts.entries if entry.name == "臺北場")
+        self.assertEqual(core.view.concerts.concert(concert).items[0].conductor, "客席指揮")
+        self.assertNotIn(t("window.typed.closing"), self.told(window))
 
 
 class TestLettingGo(ConcertsWindowCase):

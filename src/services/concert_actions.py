@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Optional, Sequence, Tuple
 
 from core.catalog_constants import SHEET_PERFORMANCES
 from core.catalog_steps import Area, Spot
+from core.catalog_view import CatalogView
 from core.concerts import (
     Pick, add_concert, add_to_program, move_in_program, remove_concert, remove_from_program, set_concert,
     set_credits, set_stage_headcount,
@@ -38,9 +39,9 @@ class ConcertActions:
         """開一場演出，回傳場次的編號；名稱可以先空著，date 是「年-月-日」"""
         return self._change(lambda edits: add_concert(edits, name, date, venue), _concert)
 
-    def set_concert(self: "CatalogCore", concert_id: str, **values: str) -> None:
-        """改一場的名稱（name）、日期（date，「年-月-日」）或場地（venue）"""
-        self._change(lambda edits: set_concert(edits, concert_id, **values), lambda _done: _concert(concert_id))
+    def set_concert(self: "CatalogCore", concert_id: str, seen: Optional[CatalogView] = None, **values: str) -> None:
+        """改一場的名稱（name）、日期（date，「年-月-日」）或場地（venue）；seen 同 set_info：打字的時候別處改了同一格的，列成要人選的"""
+        self._change(lambda edits: set_concert(edits, concert_id, **values), lambda _done: _concert(concert_id), seen=seen)
 
     def remove_concert(self: "CatalogCore", concert_id: str) -> None:
         """刪掉一場，30 天內拿得回來；譜還在華夏上時丟出 OnHuaXia"""
@@ -65,9 +66,11 @@ class ConcertActions:
             lambda edits: remove_from_program(edits, performance_ids), lambda _done: self._at_performance(performance_ids[0]),
         )
 
-    def set_credits(self: "CatalogCore", performance_id: str, **values: str) -> None:
-        """改指揮（conductor）或獨奏（soloist）；同一套連著演的樂章一起改"""
-        self._change(lambda edits: set_credits(edits, performance_id, **values), lambda _done: self._at_performance(performance_id))
+    def set_credits(self: "CatalogCore", performance_id: str, seen: Optional[CatalogView] = None, **values: str) -> None:
+        """改指揮（conductor）或獨奏（soloist）；同一套連著演的樂章一起改。seen 同 set_concert"""
+        self._change(
+            lambda edits: set_credits(edits, performance_id, **values), lambda _done: self._at_performance(performance_id), seen=seen,
+        )
 
     def set_stage_headcount(
         self: "CatalogCore", performance_id: str, part_id: str, headcount: Optional[Headcount],

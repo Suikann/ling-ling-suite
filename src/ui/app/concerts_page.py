@@ -18,6 +18,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
 
 from core.catalog_steps import Spot
+from core.catalog_view import CatalogView
 from core.concert_view import ConcertView
 from core.concerts import Pick
 from core.locale import phrase, t
@@ -26,7 +27,7 @@ from services.catalog_core import CatalogCore
 from ui.app import look
 from ui.app.concert_list import ConcertList, concert_words
 from ui.app.doing import Done, do
-from ui.app.kept_field import DateField, KeptField
+from ui.app.kept_field import DateField, KeptField, Typed
 from ui.app.parts import MenuEntry, PushButton, Text, Words, band, column, open_menu, panel, row
 from ui.app.pick_page import PickPage
 from ui.app.piece_menu import on_huaxia_words
@@ -85,6 +86,9 @@ class ConcertsPage(QWidget):
         self._add_button = PushButton(phrase("concerts.pick.open"), self._start_picking, icon_name="plus")
         self._copy = PushButton(phrase("concerts.copy"), self._copy_program, icon_name="copy")
         self._stage = StagePane(self._open_piece, self._set_credit)
+        self._fields = self._name, self._date, self._venue, self._stage.conductor, self._stage.soloist  # 改了就存的
+        for field in self._fields:
+            field.stuck.connect(partial(self._bring_back, field))
         self._stage.rows.counted.connect(self._set_headcount)
         self._stage.rows.misread.connect(lambda words: window.say(phrase("library.people.misread", words=words)))
         self._pick = PickPage()
@@ -215,9 +219,10 @@ class ConcertsPage(QWidget):
             return
         entry, is_past = concert.entry, concert.is_past(self._core.today)
         self._opened_name = concert_words(entry)
-        self._name.show_value(entry.id, entry.name)
-        self._date.show_date(entry.id, entry.date)
-        self._venue.show_value(entry.id, entry.venue)
+        view = self._core.view
+        self._name.show_value(entry.id, entry.name, view)
+        self._date.show_date(entry.id, entry.date, view)
+        self._venue.show_value(entry.id, entry.venue, view)
         self._weekday.set_words(phrase(f"concerts.weekday.{entry.day.weekday()}") if entry.day else "")
         self._chosen = self._nearest(concert)
         self._program.show_program(concert, self._chosen, is_past)
@@ -250,7 +255,7 @@ class ConcertsPage(QWidget):
             stages = list(filter(None, map(views.stage, rows_in(concert, self._chosen))))
             if not stages:
                 return  # 剛被別台拿掉，馬上會再重寫一次
-            self._stage.show_stages(stages, is_past)
+            self._stage.show_stages(stages, is_past, self._core.view)
             self._right.setCurrentWidget(self._stage)
 
     # --- 改這一場 ---
@@ -277,9 +282,9 @@ class ConcertsPage(QWidget):
             self._name.setFocus()
         self._do(lambda: self._core.add_concert(date=day.isoformat()), opened)
 
-    def _set_concert(self, column: str, concert_id: str, value: str) -> bool:
+    def _set_concert(self, column: str, concert_id: str, value: str, seen: CatalogView) -> bool:
         """改名稱（name）、日期（date）或場地（venue）；日期改好了，剛才說看不懂的那句話收走。寫不進這台電腦時回傳 False"""
-        result = self._do(lambda: self._core.set_concert(concert_id, **{column: value}))
+        result = self._do(lambda: self._core.set_concert(concert_id, seen, **{column: value}))
         if result is Done.DONE and column == "date":
             self._window.unsay(self._misread)
         return result is not Done.NOT_STORED
@@ -345,7 +350,7 @@ class ConcertsPage(QWidget):
     def _start_picking(self):
         """「加曲目」；已經在挑時勾好的不動"""
         concert = None if self._is_picking else self._still_there()
-        if concert is None:
+        if concert is None or not self.may_leave():
             return
         self._is_picking, pieces = True, self._core.view.pieces
         self._add_button.setEnabled(False)
@@ -375,10 +380,10 @@ class ConcertsPage(QWidget):
 
     # --- 這一首 ---
 
-    def _set_credit(self, row_id: str, column: str, words: str) -> bool:
+    def _set_credit(self, column: str, row_id: str, words: str, seen: CatalogView) -> bool:
         """改指揮或獨奏；寫不進這台電腦時回傳 False"""
         return self._do(
-            lambda: self._core.set_credits(row_id, **{column: words}), gone="concerts.row.gone",
+            lambda: self._core.set_credits(row_id, seen, **{column: words}), gone="concerts.row.gone",
         ) is not Done.NOT_STORED
 
     def _set_headcount(self, row_id: str, part_id: str, headcount):
@@ -402,7 +407,25 @@ class ConcertsPage(QWidget):
 
     def save_typed(self) -> bool:
         """欄位裡打到一半的先存好；寫不進這台電腦時回傳 False"""
-        return all([each.commit() for each in (self._name, self._date, self._venue, self._stage)])
+        return all([each.commit() for each in self._fields])
+
+    def may_leave(self) -> bool:
+        """要換到別頁、從譜庫挑了：打到一半的先存好。寫不進這台電腦的還在欄位裡，焦點放回去，回傳 False；原因已經在上方說了"""
+        self.save_typed()
+        left = next((each for each in self._fields if each.is_changed), None)
+        if left is not None:
+            left.setFocus()
+        return left is None
+
+    def _bring_back(self, field: KeptField, typed: Typed):
+        """換到別場、別首之後才存，寫不進這台電腦：回到原本那一個，打的字放回欄位裡"""
+        views = self._core.view.concerts
+        stage = views.stage(typed.owner) if field in (self._stage.conductor, self._stage.soloist) else None
+        if stage is not None:
+            self._go_to(stage.concert_id, ProgramKey(typed.owner, len(stage.item.rows) > 1))
+        elif views.concert(typed.owner) is not None:
+            self.open_concert(typed.owner)
+        field.type_again(typed)
 
     # --- 版面 ---
 

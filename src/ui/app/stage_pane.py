@@ -4,14 +4,16 @@
 
 使用範例：
     pane = StagePane(open_piece, set_credit)
-    pane.show_stages([view.concerts.stage(row_id)], is_past=False)
+    pane.show_stages([view.concerts.stage(row_id)], is_past=False, view=view)
     pane.rows.counted.connect(core.set_stage_headcount)
 """
+from functools import partial
 from typing import Any, Callable, Optional, Sequence, Tuple
 
 from PySide6.QtCore import QEvent, QTimer
 from PySide6.QtWidgets import QGridLayout, QWidget
 
+from core.catalog_view import CatalogView
 from core.concert_view import StageView
 from core.locale import phrase
 from core.stage_headcounts import needed
@@ -24,11 +26,11 @@ from ui.app.stage_rows import StageColumns, StageRows, headcount_words
 class StagePane(QWidget):
     """一首在這場"""
 
-    def __init__(self, open_piece: Callable[[], Any], credit: Callable[[str, str, str], bool]):
+    def __init__(self, open_piece: Callable[[], Any], credit: Callable[[str, str, str, CatalogView], bool]):
         """
         Args:
             open_piece: 「開這首的譜」做什麼
-            credit: 改指揮或獨奏：演出紀錄的編號，conductor 或 soloist，改成什麼；寫不進這台電腦時回傳 False
+            credit: 改指揮或獨奏：conductor 或 soloist、演出紀錄的編號、改成什麼、開始打字時看到的譜庫；寫不進這台電腦時回傳 False
         """
         super().__init__()
         self._stages: Sequence[StageView] = ()
@@ -37,12 +39,8 @@ class StagePane(QWidget):
         self._is_past = False
         self._title = ShortText("", "title")
         self.open_button = PushButton(phrase("concerts.open_piece"), open_piece, icon_name="catalog")
-        self.conductor = KeptField(
-            phrase("concerts.conductor"), lambda row_id, words: credit(row_id, "conductor", words), phrase("concerts.conductor"),
-        )
-        self.soloist = KeptField(
-            phrase("concerts.soloist"), lambda row_id, words: credit(row_id, "soloist", words), phrase("concerts.soloist"),
-        )
+        self.conductor = KeptField(phrase("concerts.conductor"), partial(credit, "conductor"), phrase("concerts.conductor"))
+        self.soloist = KeptField(phrase("concerts.soloist"), partial(credit, "soloist"), phrase("concerts.soloist"))
         self._people = Text("", "muted")
         self._why = Text("", "muted")
         self._columns, self.rows = StageColumns(), StageRows()
@@ -66,12 +64,13 @@ class StagePane(QWidget):
         whole.addWidget(panel("canvas", inside))
         self.setLayout(whole)
 
-    def show_stages(self, stages: Sequence[StageView], is_past: bool):
+    def show_stages(self, stages: Sequence[StageView], is_past: bool, view: CatalogView):
         """寫上選到的那一首，或那一項的每個樂章
 
         Args:
             stages: 每一列；至少一列
             is_past: 這一場已經演過
+            view: 現在的譜庫，見 KeptField.show_value
         """
         if [each.row.id for each in stages] != [each.row.id for each in self._stages]:
             self._assigned = None
@@ -82,7 +81,7 @@ class StagePane(QWidget):
         for field, words in ((self.conductor, item.conductor), (self.soloist, item.soloist)):
             if set(item.ids) & set(self._item) and owner != self._item[0]:
                 field.hand_to(owner)  # 還是這一項，只是第一個樂章被別台拿掉、換了先後
-            field.show_value(owner, words)
+            field.show_value(owner, words, view)
         self._item = item.ids
         self.open_button.setEnabled(not first.row.is_gone)
         has_voices = any(stage.voices for stage in stages)

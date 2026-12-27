@@ -311,6 +311,8 @@ class AppWindow(QMainWindow):
         page = self._stack.currentWidget()
         if page is self._pages[Place.CATALOG]:
             return self._catalog.may_leave_info()
+        if page is self._concerts:
+            return self._concerts.may_leave()
         return page is not self._pages[Place.SETTINGS] or self._naming.may_leave()
 
     def _save_typed(self) -> bool:

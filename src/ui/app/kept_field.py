@@ -4,15 +4,16 @@
 
 欄位記得現在寫的是誰的值（owner）：打到一半時換到別場、復原帶人到別處，打的字算在原本那一個上，不會寫到別場去。
 
-打好直接去點一份清單時，等那一下按完才收：收了清單可能重排（改日期），按到的就不是按下時看到的那一列。
+打好直接去點一份清單時，等那一下按完才收：收了清單可能重排（改日期），按到的就不是按下時看到的那一列。寫不進這台電腦時打的字留著；
+已經換到別場的由 stuck 交回去（ConcertsPage 回到原本那一場，放回欄位裡）。
 
 使用範例：
-    name = KeptField(phrase("concerts.name"), lambda concert_id, words: save_name(concert_id, words))   # 存成了沒有
-    name.show_value(concert_id, "夏季公演")
+    name = KeptField(phrase("concerts.name"), lambda concert_id, words, seen: save_name(concert_id, words, seen))   # 存成了沒有
+    name.show_value(concert_id, "夏季公演", core.view)
 """
 from datetime import date
 from functools import partial
-from typing import Any, Callable, Collection, List
+from typing import Any, Callable, Collection, List, NamedTuple
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QPainter
@@ -27,14 +28,24 @@ from ui.app.parts import Field, Words
 from ui.app.rows import DrawnList
 
 
+class Typed(NamedTuple):
+    """打好的一格：誰的（編號）、打了什麼、要存成什麼、開始打字時看到的譜庫"""
+    owner: Any
+    words: str
+    value: str
+    seen: Any
+
+
 class KeptField(Field):
     """改了就存的欄位（Field 的 saves），另外記得寫的是誰的、去點清單時等一下才收"""
 
-    def __init__(self, name: Words, save: Callable[[Any, str], bool], hint: Words = "", icon_name: str = ""):
+    stuck = Signal(object)  # 換成別人的之後才存，寫不進這台電腦：打好的那一格（Typed）
+
+    def __init__(self, name: Words, save: Callable[[Any, str, Any], bool], hint: Words = "", icon_name: str = ""):
         """
         Args:
             name: 這一欄叫什麼
-            save: 收下了：誰的、打了什麼（去掉前後空白）；寫不進這台電腦時回傳 False，打的字留著可以再試
+            save: 收下了：誰的、打了什麼（去掉前後空白）、開始打字時看到的譜庫；寫不進這台電腦時回傳 False，打的字留著可以再試
             hint: 空著時的提示
             icon_name: 左邊的圖示；不要時為空字串
         """
@@ -49,21 +60,21 @@ class KeptField(Field):
         if icon_name:
             self.setTextMargins(look.ICON + look.GAP, 0, 0, 0)
 
-    def show_value(self, owner: Any, words: str):
-        """寫上現在的值；人正在打同一個的時候不動，換成別人的之前先收好打到一半的
+    def show_value(self, owner: Any, words: str, seen: Any = None):
+        """寫上現在的值；人打了還沒存的是同一個時先不動，換成別人的之前先收好打到一半的
 
         Args:
             owner: 誰的（編號）
             words: 值
+            seen: 現在的譜庫，存的時候交給 save：打字的時候別處改了同一格才看得出來
         """
-        is_busy = self.is_typing or self._is_held or self._is_choosing or self._is_saving
-        if owner == self._owner and self.is_changed and is_busy:
-            self.kept = words
+        if owner == self._owner and self.is_changed:
+            self.wait(words, seen)
             return
         if owner != self._owner and not self._is_saving:
             self._collect()
         self._owner = owner
-        self.keep(words)
+        self.keep(words, seen)
 
     def hand_to(self, owner: Any):
         """同一個東西換了編號（一項的第一個樂章被別台拿掉）：打到一半的跟著過去，不收"""
@@ -79,27 +90,49 @@ class KeptField(Field):
         """收下打的，算在現在的 owner 上"""
         words = self.text().strip()
         if self._owner is None or words == self.kept:
-            self.keep(self.kept)
+            self._show_now()
             return True
         return self._take(words)
 
+    def _show_now(self):
+        """不存打的，或已經存好了：寫上現在的"""
+        self.keep(*(self._behind or (self.kept, self.seen)))
+
     def _take(self, words: str) -> bool:
         """打的要存成什麼"""
-        return self._put(self._owner, words)
+        return self._put(words)
 
-    def _put(self, owner: Any, value: str) -> bool:
+    def _put(self, value: str) -> bool:
+        """把打的存成 value"""
+        return self._store(Typed(self._owner, self.text(), value, self.seen))
+
+    def _store(self, typed: Typed) -> bool:
         """存；正去點一份清單時等那一下按完，那一下可能先換到別首、別場去了"""
         if self._is_held:
-            self._later.append(partial(self._put, owner, value))
+            self._later.append(partial(self._store, typed))
             return True
         self._is_saving = True
         try:
-            is_stored = self._save(owner, value)
+            is_stored = self._save(typed.owner, typed.value, typed.seen)
         finally:
             self._is_saving = False
-        if is_stored and owner == self._owner:
-            self.keep(self.kept)  # 存好之後畫面已經重寫過，kept 是存成的樣子
+        if not is_stored:
+            QTimer.singleShot(0, self, partial(self._tell_stuck, typed))
+        elif typed.owner == self._owner:
+            self._show_now()  # 存好的時候畫面重寫過一次，現在的就是存成的樣子
         return is_stored
+
+    def _tell_stuck(self, typed: Typed):
+        """沒有存成：還是同一個的字還在欄位裡，已經換成別人的交回去"""
+        if typed.owner != self._owner:
+            self.stuck.emit(typed)
+
+    def type_again(self, typed: Typed):
+        """把沒存成的放回來，接著打；現在寫的不是它的時不做"""
+        if typed.owner == self._owner:
+            self.setText(typed.words)
+            self.seen = typed.seen
+            self.setFocus()
 
     def _typed(self, _words: str):
         """打了一個字"""
@@ -141,11 +174,11 @@ class DateField(KeptField):
 
     misread = Signal(str)  # 打的看不懂，欄位已經改回原本的
 
-    def __init__(self, name: Words, save: Callable[[Any, str], bool], today: Callable[[], date], busy: Callable[[], Collection[date]]):
+    def __init__(self, name: Words, save: Callable[[Any, str, Any], bool], today: Callable[[], date], busy: Callable[[], Collection[date]]):
         """
         Args:
             name: 這一欄叫什麼
-            save: 收下了：誰的、「年-月-日」，清空的是空字串；同 KeptField
+            save: 收下了：誰的、「年-月-日」（清空的是空字串）、開始打字時看到的譜庫；同 KeptField
             today: 今天
             busy: 有演出的日子，日曆上標一點
         """
@@ -154,14 +187,15 @@ class DateField(KeptField):
         self._pressed: Any = None  # 按在左邊的圖示上時，那時是誰的
         self.setMouseTracking(True)
 
-    def show_date(self, owner: Any, stored: str):
+    def show_date(self, owner: Any, stored: str, seen: Any = None):
         """寫上存著的日期
 
         Args:
             owner: 誰的（編號）
             stored: 「年-月-日」；舊的演出紀錄寫了別的字時照原樣
+            seen: 同 show_value
         """
-        self.show_value(owner, day_text(stored))
+        self.show_value(owner, day_text(stored), seen)
         self._stored = stored
 
     def _typed(self, words: str):
@@ -172,17 +206,17 @@ class DateField(KeptField):
         self._length = len(words)
 
     def _take(self, words: str) -> bool:
-        """看懂打的；看不懂的、只是換一種寫法的，改回原本的"""
+        """看懂打的；看不懂的、只是換一種寫法的，寫上現在的"""
         try:
             day = typed_date(words, self._today())
         except ValueError:
-            self.keep(day_text(self._stored))
+            self._show_now()
             self.misread.emit(words)
             return True
-        if day is not None and day == day_of(self._stored):
-            self.keep(day_text(self._stored))
+        if day is not None and day in (day_of(self.kept), day_of(self._stored)):
+            self._show_now()
             return True
-        return self._put(self._owner, day.isoformat() if day else "")
+        return self._put(day.isoformat() if day else "")
 
     def open_calendar(self):
         """打開日曆，從現在的那一天看起；打到一半的字不先說看不懂，挑好就換成挑的，沒挑就留著接著打"""
