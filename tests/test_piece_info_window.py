@@ -280,6 +280,51 @@ class TestTheOneOnScreen(InfoWindowTestCase):
         QTest.qWait(1)
         self.assertEqual(self.notes_of(), ["定弦低半音", ""])
 
+    def test_what_cannot_be_stored_keeps_the_page_open(self):
+        """寫不進這台電腦：換到別首、按「完成」、換頁都留在這裡，字還在；關視窗時先說，再按一次就關"""
+        field = self.field("備註")
+        field.setFocus()
+        self.type_words(field, "定弦低半音")
+        with patch.object(self.core._store, "save", side_effect=OSError("disk full")):
+            for name, leave in (
+                ("換到別首", lambda: self.pick_piece("望春風")), ("完成", lambda: self.click(self.window, "完成")),
+                ("換頁", lambda: self.click(self.window, "演出")), ("別處改的", self.window._open_elsewhere),
+                ("看一份譜", lambda: self.window._catalog.open_score(ScorePlace(self.wind, "", "", "望春風", ""))),
+            ):
+                with self.subTest(name=name):
+                    leave()
+                    QTest.qWait(1)
+                    self.assertTrue(field.isVisible())
+                    self.assertEqual((field.text(), self.field("曲名").text(), field.hasFocus()), ("定弦低半音", "春天", True))
+                    self.assertTrue(self.button(self.window, "譜庫").isChecked())
+            self.assertFalse(self.window.close())
+            self.assertIn(t("window.typed.closing"), self.words_on(self.window))
+        QTest.keyClick(field, Qt.Key_Return)
+        QTest.qWait(1)
+        self.assertEqual(self.notes_of(), ["定弦低半音", ""])
+        self.assertNotIn(t("window.typed.closing"), self.words_on(self.window))
+        self.type_words(field, "，慢")
+        with patch.object(self.core._store, "save", side_effect=OSError("disk full")):
+            self.assertFalse(self.window.close())
+            self.assertTrue(self.window.close())
+
+    def test_without_a_change_the_field_shows_what_the_other_computer_wrote(self):
+        """打到一半時別處改了這一欄，按 Esc 或刪回原本的再離開：換上現在的"""
+        field = self.field("備註")
+        for name, leave in (
+            ("Esc", lambda: QTest.keyClick(field, Qt.Key_Escape)),
+            ("刪回原本的", lambda: (field.selectAll(), QTest.keyClick(field, Qt.Key_Delete), QTest.keyClick(field, Qt.Key_Tab))),
+        ):
+            with self.subTest(name=name):
+                self.write("備註", "")
+                field.setFocus()
+                self.type_words(field, "定弦")
+                self.elsewhere("春天", notes=f"別台寫的{name}")
+                turns = self.core.turns
+                leave()
+                QTest.qWait(1)
+                self.assertEqual((field.text(), self.core.turns), (f"別台寫的{name}", turns))
+
     def test_a_long_one_shows_its_beginning_and_all_of_it_when_pointed_at(self):
         words = "定弦低半音，" * 30
         self.write("備註", words)
@@ -543,6 +588,18 @@ class TestFileFormat(InfoWindowTestCase):
         with patch.object(QApplication, "focusWidget", return_value=None):
             self.window._naming.refresh()
         self.assertEqual(field.text(), "譜{序號}-{曲名}-{聲部}")
+
+    def test_what_cannot_be_stored_keeps_the_settings_open(self):
+        field = self.field("檔名")
+        field.setFocus()
+        field.selectAll()
+        self.type_words(field, "{聲部}")
+        with patch.object(self.core._store, "save", side_effect=OSError("disk full")):
+            self.click(self.window, "譜庫")
+            self.assertTrue(field.isVisible())
+            self.assertFalse(self.window.close())
+        self.click(self.window, "譜庫")
+        self.assertEqual((self.core.view.file_format, field.isVisible()), ("{聲部}", False))
 
     def test_one_that_cannot_be_used_goes_back(self):
         self.write("檔名", "{曲名}")

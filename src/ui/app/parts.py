@@ -505,11 +505,13 @@ class Field(QLineEdit):
         """
         super().__init__()
         self._name, self._hint, self._typed, self.saves = name, hint, typed, saves
-        self.kept = ""  # 存好的，或畫面剛寫上的
+        self.kept = ""  # 存好的，或畫面剛寫上的：人開始打字時看到的
+        self.seen: Any = None  # 寫上 kept 的那一刻是什麼（譜庫的 view）
+        self._behind: Optional[Tuple[str, Any]] = None  # 打字的時候背後換成了什麼
         self.setAcceptDrops(False)  # 拖進視窗的檔案交給主視窗，不當成文字貼進來
         self.textEdited.connect(typed)
         if saves is not None:
-            self.returnPressed.connect(saves)
+            self.returnPressed.connect(self._submit)
             self.textChanged.connect(self._tell_all)
         self._write()
 
@@ -526,24 +528,34 @@ class Field(QLineEdit):
         """打了還沒存"""
         return self.text() != self.kept
 
-    @property
-    def is_typing(self) -> bool:
-        """正在這一欄打字，還沒存；換到別的程式看一下也算"""
-        return self.is_changed and self.window().focusWidget() is self
+    def keep(self, text: str, seen: Any = None):
+        """寫上存好的；之前打的不能再以這一欄自己的復原退回去
 
-    def keep(self, text: str):
-        """寫上存好的；之前打的不能再以這一欄自己的復原退回去"""
-        self.kept = text
+        Args:
+            text: 寫什麼
+            seen: 那一刻的譜庫，存的時候交給譜庫核心：打字的時候別處改了同一格才看得出來
+        """
+        self.kept, self.seen, self._behind = text, seen, None
         if self.is_changed or self.isUndoAvailable() or self.isRedoAvailable():
             self.setText(text)
         if self.window().focusWidget() is not self:
             self.home(False)
 
+    def wait(self, text: str, seen: Any):
+        """人正在打字的時候背後換了：先記著，沒有要改了（Esc、刪回原本的）才換上現在的"""
+        self._behind = text, seen
+
+    def _submit(self):
+        """離開、按了 Enter：存；沒有改的換上現在的"""
+        if not self.is_changed and self._behind is not None:
+            self.keep(*self._behind)
+        self.saves()
+
     def focusOutEvent(self, event):
         """離開就存；換到別的程式、打開選單不算離開"""
         super().focusOutEvent(event)
         if self.saves is not None and event.reason() not in (Qt.ActiveWindowFocusReason, Qt.PopupFocusReason):
-            self.saves()
+            self._submit()
 
     def resizeEvent(self, event):
         """寬度變了，放不放得下也變了"""
@@ -572,7 +584,7 @@ class Field(QLineEdit):
     def keyPressEvent(self, event):
         """Enter 到這裡為止，不讓外面的清單再當成按了那一列；Esc 回到存好的"""
         if event.key() == Qt.Key_Escape and self.saves is not None and self.is_changed:
-            self.keep(self.kept)
+            self.keep(*(self._behind or (self.kept, self.seen)))
             self._typed(self.kept)
             event.accept()
             return

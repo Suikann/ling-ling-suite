@@ -15,7 +15,7 @@ from enum import Enum
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QMainWindow, QStackedWidget, QWidget
 from core.constants import (
     APPEARANCE_MODE_KEY, DEFAULT_PREFERENCES, LANGUAGE_KEY, PIECE_LIST_FOLDED_KEY, WINDOW_MAXIMIZED_KEY, WINDOW_SIZE_KEY,
@@ -59,7 +59,7 @@ _MINIMUM_SIZE = QSize(900, 600)
 # 關閉時，正在抄的那幾份最多等幾秒；抄到一半的下次重抄，不必等很久
 _LAST_JOBS_SECONDS = 3
 # 上方提示的鍵：登入過期、等人在瀏覽器登入、別處改了什麼
-_EXPIRED, _WAITING, _ELSEWHERE = "google.expired", "google.waiting", "elsewhere"
+_EXPIRED, _WAITING, _ELSEWHERE, _TYPED = "google.expired", "google.waiting", "elsewhere", "typed"
 # 登入過期排在別處改了什麼的前面
 _EXPIRED_RANK = 10
 
@@ -139,6 +139,7 @@ class AppWindow(QMainWindow):
         self._toast, self._told_at = Toast(self), 0
         self._toast.gone.connect(self._tell_aside, Qt.QueuedConnection)  # 收起來的當下可能正要說下一句
         self._final_at: Optional[int] = None  # 剛做了不能復原的事時，那時改過幾次（CatalogCore.turns）
+        self._place, self._is_dropping = Place.CATALOG, False  # 在哪一個地方；打的字存不成，還是要關
         for keys, travel in (("Ctrl+Z", self.undo), ("Ctrl+Shift+Z", self.redo), ("Ctrl+Y", self.redo)):
             QShortcut(QKeySequence(keys), self, partial(self._press_keys, travel))
         self._outline = FocusOutline(self)
@@ -165,18 +166,23 @@ class AppWindow(QMainWindow):
             self._catalog.leave_cut()
         self.go(place)
 
-    def _show_page(self, page: QWidget, place: Place):
-        """換到一頁
+    def _show_page(self, page: QWidget, place: Place) -> bool:
+        """換到一頁；打到一半的字寫不進這台電腦時留在原本那一頁，回傳 False
 
         Args:
             page: 哪一頁
             place: 它算在哪一個地方，最左欄亮它
         """
+        may_leave = page is self._stack.currentWidget() or self._may_leave_fields()
+        if not may_leave:
+            page, place = self._stack.currentWidget(), self._place
+        self._place = place
         self._stack.setCurrentWidget(page)
         for each, button in self._place_buttons.items():
             button.setChecked(each is place)
         self._show_waiting()
         self._show_elsewhere()
+        return may_leave
 
     def say(self, words: Words, undoable: bool = False, undo: Optional[Callable[[], Any]] = None, final: bool = False):
         """在下方說一句做完了什麼，過一下自己消失
@@ -200,6 +206,9 @@ class AppWindow(QMainWindow):
             notice: 要放的；None 是解決了，收走
         """
         self._notices.set_notice(key, notice)
+        if key == NOT_STORED and notice is None:  # 又寫得進去了：打的字存好了，關視窗不必再問
+            self._is_dropping = False
+            self._notices.set_notice(_TYPED, None)
 
     def retell(self, key: str, words: Words):
         """只換上方一條提示的字，例如做到第幾份了"""
@@ -263,20 +272,27 @@ class AppWindow(QMainWindow):
         if done is None:
             self.say(phrase("window.undo.wait" if core.is_in_step and go == core.undo else none))
             return
-        self._told_at = core.turns
-        editor = QApplication.focusWidget()
+        turns, editor = core.turns, QApplication.focusWidget()
         if isinstance(editor, QLineEdit) and editor.property("inline"):
             editor.clearFocus()  # 正在清單的一列上改名稱：先收好、算下一步，清單才寫得出復原了什麼
         self._show_place(done.spot)
+        self._told_at = core.turns
         words, button, other = told
         if done.is_changed:
             left = phrase("window.undo.left", count=done.skipped) if done.skipped else ""
-            if core.turns == self._told_at:
-                self._toast.say(beside(phrase(words), left), phrase(button), partial(self._undo_told, other, self._told_at))
+            if core.turns == turns:
+                self._toast.say(beside(phrase(words), left), phrase(button), partial(self._undo_told, other, turns))
             else:  # 打到一半的存成了新的一步：已經不能重做
                 self._toast.say(beside(phrase(words), left))
         else:
             self._toast.say(phrase("window.undo.overtaken"))
+
+    def _may_leave_fields(self) -> bool:
+        """要換頁、關視窗了：正在看的這一頁打到一半的先存好；寫不進這台電腦的還在欄位裡，回傳 False，原因已經在上方說了"""
+        page = self._stack.currentWidget()
+        if page is self._pages[Place.CATALOG]:
+            return self._catalog.may_leave_info()
+        return page is not self._pages[Place.SETTINGS] or self._naming.may_leave()
 
     def _save_typed(self) -> bool:
         """欄位裡打到一半的先存好，自己算一步：不然換到別首時才存，下方那句話說的就不是最後一步了。沒存成的已經說了，回傳 False"""
@@ -412,8 +428,8 @@ class AppWindow(QMainWindow):
 
     def _open_elsewhere(self):
         """到「別處改的」"""
-        self._show_page(self._elsewhere, Place.CATALOG)
-        self._elsewhere.open()
+        if self._show_page(self._elsewhere, Place.CATALOG):
+            self._elsewhere.open()
 
     def _open_status(self):
         """按了最左欄的狀態"""
@@ -421,8 +437,8 @@ class AppWindow(QMainWindow):
 
     def _choose_library(self):
         """到「換一個譜庫」"""
-        self._show_page(self._libraries, Place.CATALOG)
-        self._libraries.open()
+        if self._show_page(self._libraries, Place.CATALOG):
+            self._libraries.open()
 
     def _go_on_signed_in(self):
         """登入好了：還沒選譜庫的接著選"""
@@ -504,13 +520,30 @@ class AppWindow(QMainWindow):
         super().resizeEvent(event)
         self._toast.center()
 
+    def _may_drop_typed(self) -> bool:
+        """關視窗時打到一半的先存好；寫不進這台電腦的先留著，寫出來讓人選，再按一次關閉就直接關。系統要關機時不擋"""
+        if self._may_leave_fields():
+            self.set_notice(_TYPED, None)
+            self._is_dropping = False
+            return True
+        if self._is_dropping or QGuiApplication.instance().isSavingSession():
+            return True
+
+        def stay():
+            """按了「先不理」：不關了，下次要關再說一次"""
+            self._is_dropping = False
+        self._is_dropping = True
+        self.set_notice(_TYPED, Notice(
+            phrase("window.typed.closing"), ((phrase("window.leaving.now"), self.close),), urgent=True, dismissed=stay,
+        ))
+        return False
+
     def closeEvent(self, event):
         """匯入到一半、還沒傳完時先留著讓人選；關的時候記住視窗大小，最大化時記放大前的，還原時才回得去。記不住不擋關閉
 
         要等背後的事停下來，先藏起來才等，不讓人看著一個不動的視窗。
         """
-        self._naming.save()
-        if not self._catalog.may_close() or not self._leaving.may_close():
+        if not self._may_drop_typed() or not self._catalog.may_close() or not self._leaving.may_close():
             event.ignore()
             return
         maximized = self.isMaximized()

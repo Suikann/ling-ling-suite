@@ -94,6 +94,8 @@ class SavingFieldCase(AppWindowTestCase):
         self._press_toast(window, "window.undo")
         self.assertEqual(done(), 0)
         self.assertIn(words, (stored(), field.text()))
+        has_redo = any(each.text() == t("window.redo") and each.isVisible() for each in window._toast.findChildren(PushButton))
+        self.assertEqual(has_redo and window._toast.isVisible(), core.can_redo, "附著的「重做」要真的有作用")
         self._show()
         QTest.qWait(1)
         if stored() == words:

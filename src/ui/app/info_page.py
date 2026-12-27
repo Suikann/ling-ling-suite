@@ -39,7 +39,7 @@ _Place = Tuple[str, str, str]  # 曲目、樂章、版本
 
 
 class _Typing:
-    """一欄寫的是哪一首的，與寫上時的譜庫：人開始打字時看到的"""
+    """一欄寫的是哪一首的"""
 
     def __init__(self, field: Field):
         """
@@ -48,16 +48,16 @@ class _Typing:
         """
         self.field = field
         self.place: Optional[_Place] = None
-        self.seen: Optional[CatalogView] = None
 
     def show(self, view: CatalogView, place: _Place, text: str) -> None:
-        """寫上 place 的這一欄；正在打那一首的這一欄時留著，不蓋掉"""
-        if self.place == place and self.field.is_typing:
+        """寫上 place 的這一欄；正在打那一首的這一欄、寫不進這台電腦還沒存成的留著，不蓋掉"""
+        if self.place == place and self.field.is_changed:
+            self.field.wait(text, view)
             return
-        self.place, self.seen = place, view
+        self.place = place
         if isinstance(self.field, PickField):
             self.field.owner = place
-        self.field.keep(text)
+        self.field.keep(text, view)
 
 
 class InfoPage(Page):
@@ -149,10 +149,18 @@ class InfoPage(Page):
         """把打到一半的都存好：要換到別首、離開這一頁、復原之前。都存好了才回傳 True，沒存成的已經說了"""
         return all([self._save(name) for name in self._fields])
 
+    def may_leave(self) -> bool:
+        """要換到別首、別頁了：打到一半的先存好。寫不進這台電腦的還在欄位裡，焦點放回去，回傳 False；原因已經在上方說了"""
+        self.save()
+        left = next((typing.field for typing in self._fields.values() if typing.field.is_changed), None)
+        if left is not None:
+            left.setFocus()
+        return left is None
+
     def _leave(self):
         """按了「完成」"""
-        self.save()
-        self.done.emit()
+        if self.may_leave():
+            self.done.emit()
 
     def _left(self, name: InfoField):
         """離開一欄、按了 Enter：存好；離開了的看得到開頭"""
@@ -167,7 +175,7 @@ class InfoPage(Page):
         field = typing.field
         if typing.place is None or not field.is_changed:
             return True
-        place, words, original, seen = typing.place, field.text(), field.kept, typing.seen
+        place, words, original, seen = typing.place, field.text(), field.kept, field.seen
         field.kept = words  # 存的時候畫面會重寫一次，不能再算成還沒存
 
         def saved(movement_id: str):
@@ -192,8 +200,7 @@ class InfoPage(Page):
         now = view.info(*place)
         found = now if now is not None and (now.piece_id, now.movement_id, now.edition_id) == place else None
         if typing.place == place:
-            typing.seen = view
-            typing.field.keep((found or before).values[name] if found or before else typing.field.kept)
+            typing.field.keep((found or before).values[name] if found or before else typing.field.kept, view)
         self._preview()
 
     @staticmethod

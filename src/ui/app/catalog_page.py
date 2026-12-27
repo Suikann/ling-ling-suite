@@ -208,6 +208,11 @@ class CatalogPage(QWidget):
             movement_id: 打開哪個樂章；省略時照 CatalogView.piece
             edition_id: 打開哪個版本；省略時是使用中的
         """
+        info = self._core.view.info(piece_id, movement_id, edition_id)
+        stays = info is not None and (info.piece_id, info.movement_id, info.edition_id) == self._info.place
+        if not stays and not self.may_leave_info():
+            self._pieces.show_open(self._piece)
+            return
         self.leave_cut()
         self._piece, self._edition = PieceKey(piece_id, movement_id), edition_id
         self._write_piece()
@@ -218,6 +223,8 @@ class CatalogPage(QWidget):
 
     def open_score(self, place: ScorePlace):
         """打開一份譜所在的那一首，選到它"""
+        if not self.may_leave_info():
+            return
         self._show_opened()
         self.open_piece(place.piece_id, place.movement_id, self._core.view.edition_of(place.part_id))
         self._voices.pick(place.part_id)
@@ -252,12 +259,18 @@ class CatalogPage(QWidget):
         if not has_movement or all(each.id != edition_id for each in piece.all_editions):
             self._window.say(phrase("thrown.gone"))
 
+    def may_leave_info(self) -> bool:
+        """在曲目資訊、要到別的地方了：打到一半的先存好；寫不進這台電腦的還在欄位裡，留在那裡，回傳 False"""
+        return not self._on_info_page() or self._info.may_leave()
+
     def save_typed(self) -> bool:
         """曲目資訊裡打到一半的先存好；沒存成的已經說了，回傳 False"""
         return self._info.save()
 
     def look_at_old(self, entry: ThrownEntry):
         """到那個聲部看它以前的一份，看過才換回去；看譜收著時打開"""
+        if not self.may_leave_info():
+            return
         if self._score.is_old:
             self._score.leave_old()
         if self._score.isHidden():
@@ -480,6 +493,9 @@ class CatalogPage(QWidget):
             draft: 看哪一首
             is_after_work: 上一首放好了接著看的，不是人按的：人正在別的地方打字時不搶走游標
         """
+        if not self.may_leave_info():
+            self._list_pieces()
+            return
         self.leave_cut()
         if not self._on_import_page() or self._import.draft is not draft:
             focused = QApplication.focusWidget()

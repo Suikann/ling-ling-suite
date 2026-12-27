@@ -9,7 +9,6 @@ from typing import Callable, Optional, Sequence, TYPE_CHECKING
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import QApplication, QGridLayout, QWidget
 
-from core.catalog_view import CatalogView
 from core.club_settings import BadFormat
 from core.file_name_format import FORMAT_PARTS, format_in, format_problem, name_file
 from core.locale import get_locale, phrase
@@ -35,7 +34,6 @@ class NamingCard(Card):
         super().__init__(phrase("settings.naming"))
         self._core, self._window = core, window
         self._owner: Optional[CatalogCore] = None  # 寫的是哪一個譜庫的
-        self._seen: Optional[CatalogView] = None  # 寫上時的譜庫：人開始打字時看到的
         name = phrase("settings.naming.file")
         self._field = Field(name, lambda _words: self._preview(), saves=self._left)
         self._parts = [PushButton("", lambda place=place: self._insert(place)) for place in range(len(FORMAT_PARTS))]
@@ -64,9 +62,12 @@ class NamingCard(Card):
         core = self._core()
         for button, name in zip(self._parts, self._names()):
             button.set_words(name)
-        if not (self._owner is core and self._field.is_changed and self._is_here(self.window().focusWidget())):
-            self._owner, self._seen = core, core.view
-            self._field.keep(format_in(core.view.file_format, get_locale()))
+        now = format_in(core.view.file_format, get_locale())
+        if self._owner is core and self._field.is_changed:
+            self._field.wait(now, core.view)
+        else:
+            self._owner = core
+            self._field.keep(now, core.view)
         self._field.setEnabled(not (core.trouble is not None and core.trouble.read_only))
         self._preview()
 
@@ -81,11 +82,11 @@ class NamingCard(Card):
         words, core, field = self._field.text().strip(), self._owner, self._field
         if core is not self._core() or words == field.kept:
             return True
-        before, field.kept = field.kept, field.text()
+        before, seen, field.kept = field.kept, field.seen, field.text()
         try:
-            core.set_file_format(words, self._seen)
+            core.set_file_format(words, seen)
         except (BadFormat, CatalogReadOnly) as error:
-            field.keep(before)
+            field.keep(before, seen)
             if isinstance(error, BadFormat):
                 self._window.say(phrase(f"settings.naming.problem.{error.problem.value}"))
         except OSError as error:
@@ -99,6 +100,14 @@ class NamingCard(Card):
             return True
         self.refresh()
         return False
+
+    def may_leave(self) -> bool:
+        """同 InfoPage.may_leave"""
+        self.save()
+        if self._field.is_changed and self._owner is self._core():
+            self._field.setFocus()
+            return False
+        return True
 
     @staticmethod
     def _names() -> Sequence[str]:
