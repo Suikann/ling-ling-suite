@@ -14,14 +14,16 @@
     add_to_program(edits, concert_id, [Pick("p1"), Pick("p2", "m4")])
 """
 import hashlib
+import itertools
 from typing import Collection, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from core.catalog_constants import (
-    SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
+    PERFORMANCE_STATUS_LABELS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
     PerformanceStatus,
 )
 from core.catalog_display import text_key
 from core.catalog_edits import SheetEdits
+from core.catalog_headers import in_language
 from core.catalog_models import (
     Concert, ConcertHeadcount, Edition, Movement, Part, Performance, Piece, edition_played, sort_order_key,
 )
@@ -33,6 +35,9 @@ from core.program import Played, items_of, moved_order
 from core.stage_headcounts import chosen_headcounts
 from core.typed_date import day_of
 from core.voice_edits import NotThere
+
+# 還沒填的那一場（is_unfilled）編號最多算到第幾個：前面的後來取了名稱才會往後算，平常是第一個
+_UNFILLED_TRIES = 10
 
 
 class Pick(NamedTuple):
@@ -83,22 +88,22 @@ class SeveralConcerts(Exception):
     """分不出是哪一場
 
     Attributes:
-        names: 可能的每一場叫什麼，沒有取名的是空字串
+        concerts: 可能的每一場
     """
 
-    def __init__(self, names: Sequence[str]):
+    def __init__(self, concerts: Sequence[Concert]):
         """
         Args:
-            names: 可能的每一場叫什麼
+            concerts: 可能的每一場
         """
-        super().__init__(", ".join(names))
-        self.names = tuple(names)
+        super().__init__(", ".join(each.name for each in concerts))
+        self.concerts = tuple(concerts)
 
 
 def find_concert(edits: SheetEdits, name: str, date: str, venue: str, besides: str = "") -> str:
     """試算表上寫的是哪一場（編號）；一場都對不上時為空字串
 
-    沒寫的欄不比；日期沒寫、有寫名稱時照名稱找，三欄都沒寫的是那一場沒有日期、場地也沒寫的。
+    沒寫的欄不比；日期沒寫、有寫名稱時照名稱找。名稱與日期都沒寫的只是還沒填，在 is_unfilled 的那一場。
 
     Args:
         edits: 這次改動
@@ -111,20 +116,50 @@ def find_concert(edits: SheetEdits, name: str, date: str, venue: str, besides: s
         SeveralConcerts: 對得上兩場以上，都不是每一欄剛好一樣
     """
     day, place = when_and_where(date, venue)
-    found = [concert for concert in read_models(edits.tables.get(SHEET_CONCERTS, []), SHEET_CONCERTS, Concert)
-             if concert.id != besides and (when_and_where(concert.date, "")[0] == day or not day and name.strip())]
+    concerts = [each for each in read_models(edits.tables.get(SHEET_CONCERTS, []), SHEET_CONCERTS, Concert) if each.id != besides]
+    if not (day or name.strip()):
+        return next((each.id for each in concerts if is_unfilled(each) and text_key(each.venue) == place), "")
+    found = [each for each in concerts if when_and_where(each.date, "")[0] == day or not day]
     exact = [
         each for each in found if when_and_where(each.date, each.venue) == (day, place) and text_key(each.name) == text_key(name)
     ]
-    if exact or not (day or name.strip()):
-        return exact[0].id if exact else ""
+    if exact:
+        return exact[0].id
     close = [
         each for each in found
         if (not place or text_key(each.venue) == place) and (not name.strip() or text_key(each.name) == text_key(name))
     ]
     if len(close) > 1:
-        raise SeveralConcerts([each.name.strip() for each in close])
+        raise SeveralConcerts(close)
     return close[0].id if close else ""
+
+
+def add_typed_concert(edits: SheetEdits, name: str, date: str, venue: str, performances: Sequence[Performance] = ()) -> str:
+    """試算表上寫的那一場還沒有，新開一場，回傳編號；名稱與日期都沒寫的是 is_unfilled 的那一場
+
+    Args:
+        edits: 這次改動
+        name: 演出名稱
+        date: 日期
+        venue: 場地
+        performances: 移過來的那幾列；原本標了已取消的寫進備註
+    """
+    known = {"name": name.strip(), "date": date.strip(), "venue": venue.strip(), "notes": _cancelled_note(edits, performances)}
+    if name.strip() or date.strip():
+        return edits.add(SHEET_CONCERTS, known)
+    used = {each.id for each in read_models(edits.tables.get(SHEET_CONCERTS, []), SHEET_CONCERTS, Concert)}
+    return edits.add(SHEET_CONCERTS, {"id": _placed_id(("", text_key(venue)), used), **known})
+
+
+def is_unfilled(concert: Concert) -> bool:
+    """只是還沒填的列放在一起，不是同一場演出：沒有名稱也沒有日期，編號是照沒有日期算出來的
+
+    人開的、後來才清空日期的不是：先清掉再打新的日期，那一場的每一首還在一起。
+    """
+    place = ("", text_key(concert.venue))
+    return not (concert.name.strip() or concert.date.strip()) and concert.id in {
+        _made_id(*place, *again) for again in itertools.islice(_tries(), _UNFILLED_TRIES)
+    }
 
 
 # --- 曲目單 ---
@@ -309,6 +344,7 @@ def place_in_concerts(edits: SheetEdits) -> None:
     """還沒有場次的演出紀錄，日期與場地都一樣的併成一場，名稱留空；一列都不少，原本寫的日期與場地留在那一列
 
     同一天、同一個場地已經有一場時放進那一場。新的一場的編號由日期與場地算出來，所以中斷了重做、兩台電腦各做一次都是同一場。
+    場次沒有狀態，原本標了已取消的寫進它的備註，不會看起來像演過。
     """
     unplaced = [
         (row, each) for row, each in numbered_models(edits.tables.get(SHEET_PERFORMANCES, []), SHEET_PERFORMANCES, Performance)
@@ -319,18 +355,40 @@ def place_in_concerts(edits: SheetEdits) -> None:
     concerts = read_models(edits.tables.get(SHEET_CONCERTS, []), SHEET_CONCERTS, Concert)
     known: Dict[Tuple[str, str], str] = {}
     for concert in concerts:
-        known.setdefault(when_and_where(concert.date, concert.venue), concert.id)
+        if concert.date.strip() or is_unfilled(concert):
+            known.setdefault(when_and_where(concert.date, concert.venue), concert.id)
     used = {concert.id for concert in concerts}
-    for row, performance in unplaced:
-        place = when_and_where(performance.performance_date, performance.venue)
+    placed: Dict[Tuple[str, str], List[Tuple[int, Performance]]] = {}
+    for pair in unplaced:
+        placed.setdefault(when_and_where(pair[1].performance_date, pair[1].venue), []).append(pair)
+    for place, listed in placed.items():
         if place not in known:
-            made = next(each for each in (_made_id(*place, *again) for again in _tries()) if each not in used)
-            used.add(made)
-            day = day_of(performance.performance_date)
+            first, day = listed[0][1], day_of(listed[0][1].performance_date)
             known[place] = edits.add(SHEET_CONCERTS, {
-                "id": made, "date": day.isoformat() if day else performance.performance_date.strip(), "venue": performance.venue.strip(),
+                "id": _placed_id(place, used), "date": day.isoformat() if day else first.performance_date.strip(),
+                "venue": first.venue.strip(), "notes": _cancelled_note(edits, [each for _row, each in listed]),
             })
-        edits.set(SHEET_PERFORMANCES, row, "concert_id", known[place])
+            used.add(known[place])
+        for row, _performance in listed:
+            edits.set(SHEET_PERFORMANCES, row, "concert_id", known[place])
+
+
+def _cancelled_note(edits: SheetEdits, performances: Sequence[Performance]) -> str:
+    """原本標了已取消的，場次的備註寫什麼：「已取消」，只有幾首的寫「已取消：望春風」；都沒有時為空字串"""
+    cancelled = [each for each in performances if each.status.strip() == PerformanceStatus.CANCELLED.value]
+    if not cancelled:
+        return ""
+    words = in_language(PERFORMANCE_STATUS_LABELS[PerformanceStatus.CANCELLED], edits.locale)
+    if len(cancelled) == len(performances):
+        return words
+    titles = {each.id: each.title.strip() for each in read_models(edits.tables[SHEET_PIECES], SHEET_PIECES, Piece)}
+    names = dict.fromkeys(filter(None, (titles.get(each.piece_id, each.piece_title.strip()) for each in cancelled)))
+    return in_language(("：", ": "), edits.locale).join((words, in_language(("、", ", "), edits.locale).join(names))) if names else words
+
+
+def _placed_id(place: Tuple[str, str], used: Collection[str]) -> str:
+    """由日期與場地（when_and_where）算出來的編號；已經有別場在用時再算一個"""
+    return next(each for each in (_made_id(*place, *again) for again in _tries()) if each not in used)
 
 
 def when_and_where(date: str, venue: str) -> Tuple[str, str]:

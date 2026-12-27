@@ -43,6 +43,7 @@ class ConcertEntry:
         day: 是哪一天；沒有日期或看不懂時為 None
         venue: 場地
         keep: 這場不收回
+        notes: 備註；原本的演出紀錄標了已取消的寫在這裡
     """
     id: str
     name: str
@@ -50,6 +51,7 @@ class ConcertEntry:
     day: Optional[date]
     venue: str
     keep: bool = False
+    notes: str = ""
 
 
 @dataclass(frozen=True)
@@ -271,4 +273,5 @@ def _entry(concert: Concert) -> ConcertEntry:
     """場次的一列在清單上的樣子"""
     return ConcertEntry(
         concert.id, concert.name.strip(), concert.date.strip(), day_of(concert.date), concert.venue.strip(), is_true(concert.keep),
+        concert.notes.strip(),
     )

@@ -15,10 +15,10 @@ core/stage_headcounts.py，改的規則跟泠靈裡同一份（core/concerts.py�
 """
 import unicodedata
 from dataclasses import dataclass
-from typing import Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Collection, Dict, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_CONCERTS, SHEET_PERFORMANCES, PerformanceStatus
-from core.catalog_decisions import UndecidedKind
+from core.catalog_decisions import Choice, Typed, UndecidedKind
 from core.catalog_display import movements_named, says_whole
 from core.catalog_models import Concert, Performance, sort_order_key
 from core.catalog_pages import CatalogContent, LinkedText
@@ -26,12 +26,13 @@ from core.catalog_performances import parse_performance_date, parse_performance_
 from core.catalog_rows import numbered_models, read_models
 from core.catalog_take_in_report import AddedKind
 from core.catalog_take_in_titles import Titles
-from core.catalog_take_in_turn import EditedCell, Groups, NewRow, Turn, pick_one, required_text
+from core.catalog_take_in_turn import EditedCell, Groups, NewRow, Turn, required_text
 from core.concerts import (
-    SeveralConcerts, add_concert, find_concert, items_together, place_in_concerts, put_stage_headcounts, set_concert, settle_program,
+    SeveralConcerts, add_concert, add_typed_concert, find_concert, is_unfilled, items_together, place_in_concerts, put_stage_headcounts, set_concert, settle_program,
 )
 from core.locale import phrase, t
 from core.stage_headcounts import read_headcounts
+from core.typed_date import day_text
 
 # 欄的鍵 → 那一場（場次工作表）的欄
 _CONCERT_FIELDS = {"concert": "name", "date": "date", "venue": "venue"}
@@ -114,11 +115,6 @@ class _Before:
         self.performances, self.items = _performances(turn), items_together(turn.edits)
         self.concerts = {each.id: each for each in read_models(turn.edits.tables.get(SHEET_CONCERTS, []), SHEET_CONCERTS, Concert)}
 
-    def is_unfilled(self, concert_id: str) -> bool:
-        """沒有名稱也沒有日期：只是還沒填的列放在一起"""
-        concert = self.concerts.get(concert_id, Concert())
-        return not (concert.name.strip() or concert.date.strip())
-
     def is_later(self, performance: Performance) -> bool:
         """在同一場往後移了"""
         before = self.performances.get(performance.id)
@@ -129,8 +125,9 @@ class _Before:
     def owner_of(self, edit: EditedCell) -> str:
         """這一格是誰的：那一場、曲目單的那一項（以它的第一列認），或那一列自己"""
         performance = self.performances[edit.row.id]
-        if edit.column.key in _CONCERT_FIELDS and not self.is_unfilled(performance.concert_id):
-            return performance.concert_id
+        concert = self.concerts.get(performance.concert_id)
+        if edit.column.key in _CONCERT_FIELDS and concert is not None and not is_unfilled(concert):
+            return concert.id
         if edit.column.key in _ITEM_FIELDS:
             return self.items[performance.id][0]
         return performance.id
@@ -164,10 +161,11 @@ def _take_plain(turn: Turn, there: _Before, groups: Groups) -> Set[str]:
             concert_id = find_concert(turn.edits, **words, besides=concert.id)
         except SeveralConcerts:
             concert_id = ""  # 分不出是哪一場的自己一場，不猜
-        if not concert_id and [each.id for each in _performances(turn).values() if each.concert_id == concert.id] == [row_id]:
-            set_concert(turn.edits, concert.id, **words)
-        else:
-            turn.edits.set(SHEET_PERFORMANCES, rows[row_id], "concert_id", concert_id or add_concert(turn.edits, **words))
+        turn.edits.set(
+            SHEET_PERFORMANCES, rows[row_id], "concert_id", concert_id or add_typed_concert(
+                turn.edits, **words, performances=[there.performances[row_id]],
+            ),
+        )
         turn.edits.show_changes()
     _drop_emptied(turn, {there.performances[row_id].concert_id for row_id in leaving})
     return moved | set(leaving)
@@ -208,9 +206,25 @@ def _take_movements(turn: Turn, groups: Groups) -> None:
         if movement_id is None:
             turn.refuse(edit, t("take_in.no_movement"))
             del groups[key]
+        elif movement_id != performance.movement_id and performance.huaxia_piece_id.strip():
+            _recall_first(turn, edit, ("movement",))
+            del groups[key]
         else:
             turn.edits.set(SHEET_PERFORMANCES, row, "movement_id", movement_id)
     turn.edits.show_changes()
+
+
+def _recall_first(turn: Turn, edit: EditedCell, undone: Sequence[str]) -> None:
+    """譜還在華夏上的一列在頁上換成別首、別的樂章：先不收，華夏上的那一份不能變成另一首的。收回之後照頁上的收，或改回原本的
+
+    Args:
+        turn: 這次收進
+        edit: 改了的那一格
+        undone: 改回原本的時要改回的欄
+    """
+    turn.undecide(lambda content: turn.unplaced(
+        edit.shown, edit.row, content, UndecidedKind.ON_HUAXIA, edit.column.key, phrase("decide.why.on_huaxia"), (), undone,
+    ))
 
 
 def _movement_of(turn: Turn, piece_id: str, text: str) -> Optional[str]:
@@ -279,7 +293,11 @@ def _placed_performances(turn: Turn, titles: Titles, edits: Sequence[EditedCell]
         if "label" in typed or piece_id != performance.piece_id:
             label = first.shown.cells["label"]
             edition_id = titles.edition(first.shown, piece_id, "" if label.formula else label.text, first.row)
-        if edition_id is not None:
+        if edition_id is None:
+            continue
+        if piece_id != performance.piece_id and performance.huaxia_piece_id.strip():
+            _recall_first(turn, typed["piece"], ("piece", "label"))
+        else:
             placed[row_id] = _Placed(piece_id, edition_id, tuple(typed.values()))
     return placed
 
@@ -328,17 +346,22 @@ def _concert_of(turn: Turn, row: NewRow) -> Optional[str]:
     name, venue = str(row.values["concert"]), str(row.values["venue"])
     if "date" not in row.values:
         return add_concert(turn.edits, name, "", venue)
+    date = str(row.values["date"])
     try:
-        concert_id = find_concert(turn.edits, name, str(row.values["date"]), venue) or add_concert(
-            turn.edits, name, str(row.values["date"]), venue,
-        )
+        concert_id = find_concert(turn.edits, name, date, venue) or add_typed_concert(turn.edits, name, date, venue)
     except SeveralConcerts as error:
-        names: List[str] = [each for each in error.names if each and error.names.count(each) == 1]
-        reason, count = phrase("decide.why.concert_many", count=len(error.names)), len(names)
-        turn.undecide(lambda content: turn.unplaced(
-            row.shown, None, content, UndecidedKind.CONCERT, "concert", reason,
-            pick_one(row.shown.id, "concert", phrase("decide.this_concert"), phrase("decide.field.concert"), tuple(names)) if count else [],
-        ))
+        choices = [_joining(row.shown.id, each) for each in error.concerts]
+        reason = phrase("decide.why.concert_many", count=len(choices))
+        turn.undecide(lambda content: turn.unplaced(row.shown, None, content, UndecidedKind.CONCERT, "concert", reason, choices))
         return None
     turn.edits.show_changes()
     return concert_id
+
+
+def _joining(row_id: str, concert: Concert) -> Choice:
+    """選這一場：頁上那一列的名稱、日期與場地補打成它的；同名的看日期與場地分得出來"""
+    words = {"concert": concert.name.strip(), "date": day_text(concert.date), "venue": concert.venue.strip()}
+    return Choice(
+        phrase("decide.this_concert", concert="　".join(filter(None, (words["date"], words["concert"], words["venue"])))),
+        tuple(Typed(row_id, key, LinkedText(text)) for key, text in words.items()),
+    )

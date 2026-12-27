@@ -314,8 +314,57 @@ class TestConcerts(PerformancesTestCase):
         self.perform(日期="2026/5/20", 曲名="花好月圓")
         change = self.only()
         self.assertEqual(change.kind, UndecidedKind.CONCERT)
-        self.assertEqual(self.settle(pick(change, "排進這一場", 演出名稱="夜場")), [])
+        self.assertEqual([each.text.text for each in change.choices], [
+            "排進 2026/05/20　日場　中山堂", "排進 2026/05/20　夜場　中山堂", "不要這一列",
+        ])
+        self.assertEqual(self.settle(pick(change, "排進 2026/05/20　夜場　中山堂")), [])
         self.assertEqual(self.stored()[-1]["concert_id"], "c9")
+
+    def test_two_concerts_of_the_same_name_are_told_apart_by_the_day(self):
+        self.write("s1", 演出名稱="春季公演")
+        self.write("s2", 演出名稱="春季公演")
+        self.open()
+        self.perform(演出名稱="春季公演", 曲名="花好月圓", 備註="安可")
+        change = self.only()
+        first, second, _drop = [each.text.text for each in change.choices]
+        self.assertTrue(first != second and "春季公演" in first and "春季公演" in second, (first, second))
+        wanted = next(each for each in (first, second) if "2026/05/20" in each)
+        self.assertEqual(self.settle(pick(change, wanted)), [])
+        self.assertEqual((self.stored()[-1]["concert_id"], self.stored()[-1]["notes"]), (self.kept("s1")["concert_id"], "安可"))
+
+    def test_a_concert_without_a_name_keeps_together_when_its_date_is_cleared_first(self):
+        """人先清掉日期、過一會兒才打新的"""
+        for typed in ("", "2026/6/1"):
+            self.write("s3", 日期=typed)
+            self.open()
+            self.assertEqual({self.kept(row)["concert_id"] for row in ("s1", "s3", "s4", "s5")}, {self.kept("s1")["concert_id"]})
+        self.assertEqual({self.performance(row)["日期"] for row in ("s1", "s3", "s4", "s5")}, {"2026-06-01"})
+        self.write("s3", 日期="")
+        self.open()
+        self.perform(曲名="花好月圓")  # 還沒填的一列不會跑進清掉日期的那一場
+        self.open()
+        self.assertNotEqual(self.stored()[-1]["concert_id"], self.kept("s1")["concert_id"])
+
+    def test_one_still_on_huaxia_is_not_turned_into_another_piece(self):
+        """收回之後就照頁上打的收"""
+        for column, typed, key, before, after in (("曲名", "花好月圓", "piece_id", "p2", "p1"), ("樂章", "Ⅲ", "movement_id", "m1", "m3")):
+            with self.subTest(column=column):
+                self.setUp()
+                self.send("s3", "h1")
+                self.write("s3", **{column: typed}, **({"版本": ""} if column == "曲名" else {}))
+                change = self.only()
+                self.assertEqual((change.kind, change.reason.text), (UndecidedKind.ON_HUAXIA, "先收回才能換成別首。"))
+                self.assertEqual(self.kept("s3")[key], before)
+                self.send("s3", "")
+                self.assertEqual(self.listed(), [])
+                self.assertEqual(self.kept("s3")[key], after)
+
+    def send(self, row_id: str, piece: str) -> None:
+        """譜在華夏上對到這一首；空字串是收回了"""
+        rows = self.google.sheets.rows(SHEET_PERFORMANCES)
+        number = next(n for n, row in enumerate(rows, start=1) if row[0] == row_id)
+        column = SHEET_HEADERS[SHEET_PERFORMANCES].index("huaxia_piece_id")
+        self.google.sheets.set_cell(SHEET_PERFORMANCES, f"{chr(ord('A') + column)}{number}", piece)
 
     def test_a_concert_whose_row_is_gone_can_be_filled_in_again(self):
         place = self.kept("s2")["concert_id"]

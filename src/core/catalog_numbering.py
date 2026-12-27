@@ -17,13 +17,17 @@ services/catalog_opening.py 補上新的。編號重複時前面那一列是原�
 import re
 from typing import Dict, List, Mapping, Sequence
 
-from core.catalog_constants import NUMBERED_SHEETS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_PARTS
+from core.catalog_constants import (
+    NUMBERED_SHEETS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PERFORMANCES,
+)
 from core.catalog_errors import CatalogError, CatalogErrorKind
 
 # 只屬於一筆的欄：複製的列跟原本那列相同時清空
 _OWN_REFERENCES: Dict[str, Sequence[str]] = {
     SHEET_EDITIONS: ("drive_folder_id", "source_folder_id", "movement_folders"),
     SHEET_PARTS: ("drive_file_id", "file_name", "md5"),
+    SHEET_PERFORMANCES: ("huaxia_piece_id", "huaxia_parts", "published"),
+    SHEET_CONCERTS: ("huaxia_folder_id", "huaxia_event_ids"),
 }
 
 # 泠靈抽的編號：譜庫核心抽的是 16 碼十六進位（services/catalog_core.py；離線時沒有別台的可以對照，要長到不會撞），

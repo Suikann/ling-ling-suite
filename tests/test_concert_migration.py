@@ -55,6 +55,15 @@ class TestPuttingRowsIntoConcerts(ReleasedCatalogCase):
             ("", "六月初", ""): ["9000000d"], ("", "", ""): ["9000000e", "9000000f"], ("", "2026-06-01", "實驗劇場"): typed,
         })
 
+    def test_a_cancelled_one_says_so_in_its_notes(self):
+        """場次沒有狀態；不寫的話日期一過就像演過了"""
+        self.sheets.type_row(SHEET_PERFORMANCES, ["90000010", "b0000001", "", "2020-01-01", "校內", "", "", "cancelled", "", ""])
+        self.open()
+        notes = {(row["日期"], row["場地"]): row["備註"] for row in self.records(SHEET_CONCERTS)}
+        self.assertEqual({place: words for place, words in notes.items() if words}, {
+            ("2020-01-01", "校內"): "已取消", ("", ""): "已取消：望春風",
+        })
+
     def test_not_one_row_and_not_one_cell_is_lost(self):
         self.open()
         header, *rows = self.before[SHEET_PERFORMANCES]

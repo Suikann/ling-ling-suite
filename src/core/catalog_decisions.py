@@ -73,6 +73,7 @@ class UndecidedKind(Enum):
     VOICE = "voice"                  # 新增或改名的聲部，那一處已經有了
     FILE = "file"                    # 分譜連結讀不到，或不是 PDF
     CONCERT = "concert"              # 新增的演出對得上兩場以上
+    ON_HUAXIA = "on_huaxia"          # 譜還在華夏上的一列換成別首、別的樂章
     MISSING = "missing"              # 少了一列
     EMPTIED = "emptied"              # 整列的內容都清掉了
     ORIGINAL = "original"            # 複製一列來改，兩列都改過，分不出哪一列是原本那筆
@@ -82,6 +83,7 @@ class UndecidedKind(Enum):
 KIND_TITLES: Dict[UndecidedKind, str] = {
     UndecidedKind.INDISTINCT: "decide.kind.indistinct",
     UndecidedKind.CONCERT: "decide.kind.concert",
+    UndecidedKind.ON_HUAXIA: "decide.kind.on_huaxia",
     UndecidedKind.EDITION_NAME: "decide.kind.edition_name",
     UndecidedKind.UNNAMED_EDITION: "decide.kind.edition_name",
     UndecidedKind.UNKNOWN_PIECE: "decide.kind.unknown_piece",
