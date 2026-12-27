@@ -6,7 +6,6 @@
 """
 import os
 import sys
-import threading
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -344,8 +343,6 @@ class TestClosing(LibraryTestCase):
         super().setUp()
         self.files = SlowCopies()
         self.addCleanup(self.files.release)
-        self.addCleanup(setattr, threading, "excepthook", threading.excepthook)
-        threading.excepthook = lambda _ended: None  # 扮演程式結束時停下的執行緒，不是沒接住的錯誤
 
     def closing(self) -> QWidget:
         """匯入到一半，按了關閉"""
