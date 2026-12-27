@@ -406,7 +406,9 @@ class Computer:
         名稱裡不寫「第」：check_drive 以它認出匯入的那幾首"""
         name, field = self._chance.choice(self._instruments), self._chance.choice(list(InstrumentField))
         text = {
-            InstrumentField.NAME: self._chance.choice((name, f"{self.name}{step}琴")), InstrumentField.ENGLISH: f"{self.name}{step}E",
+            # 各做各的時候不取同一個名稱：那要人選
+            InstrumentField.NAME: self._chance.choice((name, f"{self.name}{step}琴", *(("胡琴", "琴王") if self.shares else ()))),
+            InstrumentField.ENGLISH: f"{self.name}{step}E",
             InstrumentField.ALIASES: f"{self.name}{step}種寫法" + (f"、{name}" if not self.shares or self._chance.random() < 0.7 else ""),
         }[field]
         try:
@@ -548,12 +550,16 @@ class Computer:
         }
 
     def add_voice(self, _step: int) -> None:
-        """在一份自己的分譜旁邊新增一個還沒有譜的聲部"""
+        """在一份自己的分譜旁邊新增一個還沒有譜的聲部；常常打畫面上寫的那個名稱，別台可能正好把它改掉或復原"""
         if self.scores:
             part = self.rows[SHEET_PARTS][self._chance.choice(self.scores)]
             piece_id = self.rows[SHEET_EDITIONS][part["edition_id"]]["piece_id"]
+            book, name = self.core.view.book, self._chance.choice(("中胡", *self._instruments))
+            typed = f"{book.writer(())(name)} {self._chance.randint(1, 9)}"
             try:
-                self._do(lambda: self.core.add_voice(piece_id, part["movement_id"], "中胡", part["id"]))
+                changes = self._do(lambda: self.core.add_voice(piece_id, part["movement_id"], typed, part["id"]))
+                kinds = {change.row_id: book.instrument_of(name) for change in changes if change.sheet == SHEET_PARTS and change.before is None}
+                self._case.kinds.update(kinds)
             except NotThere:  # 別台刪了那個樂章、還沒選好留不留
                 self._case.assertNotIn(part["movement_id"], self.rows[SHEET_MOVEMENTS])
 
@@ -698,7 +704,7 @@ class Computer:
             elif item.source.is_wiped:
                 self._case.live.forget_rows((*item.source.row_ids, *(each.row_id for each in changes if each.after is None)))
         elif item.is_between and item.source.spot.page == SHEET_INSTRUMENTS_PAGE:
-            self._case.live.values.pop((SHEET_INSTRUMENTS, item.source.spot.row_id, "name_en"), None)
+            self._case.live.values.pop((SHEET_INSTRUMENTS, item.source.spot.row_id, _PAGE_COLUMNS[item.source.spot.key]), None)
         elif item.is_between and item.source.spot.page == SHEET_OVERVIEW:
             self._case.live.forget(self._case.piece_of_row(item.source.spot.row_id))
         elif item.is_between:
@@ -777,6 +783,7 @@ class Computer:
         """人在這一台做過的都還在，刪掉的沒有回來；兩台會改到同一處的，別台可能看過了才又改掉，不這樣看"""
         self._cuts.check(self.core)
         self.follow_turning()
+        self._check_instruments(when)
         if self.shares:
             return
         rows = self.rows
@@ -809,6 +816,16 @@ class Computer:
             with open(self.core.score_path(md5), "rb") as f:
                 turned = hashlib.md5(turned_pdf(f.read(), self.core.rotating.angles(waiting))).hexdigest()
             self._turning = waiting, md5, turned
+
+    def _check_instruments(self, when: str) -> None:
+        """改名稱、復原、兩台取了一樣的名稱，都不會把一個聲部變成另一種樂器；寫出來的兩種分得開"""
+        book, rows = self.core.view.book, self.rows
+        for part_id, kind in self._case.kinds.items():
+            if part_id in rows[SHEET_PARTS]:
+                now = book.instrument_of(rows[SHEET_PARTS][part_id]["instrument_name"])
+                self._case.assertEqual(now, kind, f"{when}：{self.name}的一個聲部變成另一種樂器 {part_id}")
+        names = [entry.name for entry in book.listed(row["instrument_name"] for row in rows[SHEET_PARTS].values())]
+        self._case.assertEqual(len(set(names)), len(names), f"{when}：{self.name}有兩種樂器寫得一樣 {sorted(names)}")
 
     def _piece_of(self, part_id: str) -> str:
         """一份分譜是哪一首的"""
@@ -863,6 +880,12 @@ class Computer:
 def _row_of(entry: ThrownEntry) -> str:
     """刪掉的那一列"""
     return entry.part_id or entry.movement_id or entry.piece_id or entry.concert_id
+
+
+# 「樂器」那一頁的欄 → 樂器對照的欄
+_PAGE_COLUMNS = {
+    "name": "name_zh", "english": "name_en", "aliases": "aliases", "chinese": "section_chinese", "western": "section_western",
+}
 
 
 class Live:
@@ -996,6 +1019,7 @@ class Round(GoogleCoreTestCase):
         self.theirs: Dict[str, tuple] = {}  # 人上次動過 Drive 之後，譜庫外面有什麼
         self.moved_out: Dict[str, str] = {}  # 人整個搬到譜庫外面的 → 原本在哪裡
         self.stirred: Set[str] = set()      # 人搬過、丟過的，連同裡面的
+        self.kinds: Dict[str, str] = {}     # 後來加的聲部 → 加的時候是哪種樂器
         self.said: Set[str] = set()         # 打在已經刪掉的那一筆上，泠靈說過沒有收的
         self.from_before: List[str] = []    # 以前的版本建的那一首
         self.old_folders: Set[str] = set()  # 兩台都還沒打開時就在的資料夾
@@ -1349,7 +1373,7 @@ class Round(GoogleCoreTestCase):
         self.touch()
 
     def type_instrument(self, step: int) -> None:
-        """在「樂器」那一頁改一種的英文，或打不能用的：別種樂器的寫法、沒有這個聲部組、空白的全名"""
+        """在「樂器」那一頁一次改一種的好幾格，或打不能用的：別種樂器的寫法、沒有這個聲部組、空白的全名"""
         header, *rows = self.sheets.rows(SHEET_INSTRUMENTS_PAGE) or [[]]
         numbers = [number for number, row in enumerate(rows, start=2) if len(row) > 1 and row[1]]
         if numbers:
@@ -1359,11 +1383,15 @@ class Round(GoogleCoreTestCase):
                 self.sheets.set_cell(SHEET_INSTRUMENTS_PAGE, self.sheets.cell_of(SHEET_INSTRUMENTS_PAGE, name, number), text)
                 self.touch()
                 return
-            row, place = rows[number - 2], header.index("英文")
-            cell = self.live.values.setdefault((SHEET_INSTRUMENTS, row[1], "name_en"), set())
-            cell.discard(row[place] if place < len(row) else "")
-            cell.add(f"頁{step}E")
-            self.sheets.set_cell(SHEET_INSTRUMENTS_PAGE, self.sheets.cell_of(SHEET_INSTRUMENTS_PAGE, "英文", number), f"頁{step}E")
+            row = rows[number - 2]
+            texts = {"樂器": f"頁{step}琴", "英文": f"頁{step}E", "譜上也會寫成": f"頁{step}種寫法", "國樂團聲部組": self.chance.choice(("彈撥", "拉弦"))}
+            for name in self.chance.sample(sorted(texts), self.chance.randint(1, len(texts))):
+                place = header.index(name)
+                if name in ("樂器", "英文"):  # 別的寫法連同存的名稱一起寫、聲部組常常一樣，不逐字看
+                    cell = self.live.values.setdefault((SHEET_INSTRUMENTS, row[1], "name_zh" if name == "樂器" else "name_en"), set())
+                    cell.discard(row[place] if place < len(row) else "")
+                    cell.add(texts[name])
+                self.sheets.set_cell(SHEET_INSTRUMENTS_PAGE, self.sheets.cell_of(SHEET_INSTRUMENTS_PAGE, name, number), texts[name])
             self.touch()
 
     def type_nonsense(self, step: int) -> None:
