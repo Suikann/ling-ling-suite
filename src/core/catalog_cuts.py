@@ -201,8 +201,12 @@ def cut_voices(edits: SheetEdits, rows: Rows, draft: CutDraft) -> List[CutVoice]
     if source is None:
         raise NotThere(draft.part_id)
     _add_voices(edits, draft)
-    here = [(number, Part(**{key: row[key] for key in _VOICE_KEYS})) for number, row in _rows(edits) if _place(row) == _place(source)]
-    return [CutVoice(part.id, place, part.instrument_name.strip()) for place, (_row, part) in enumerate(named_parts(here), start=1)]
+    here = [
+        (number, Part(**{key: row[key] for key in _VOICE_KEYS})) for number, row in _rows(edits) if _place(row) == _place(source)
+    ]
+    return [
+        CutVoice(part.id, place, part.instrument_name.strip()) for place, (_row, part) in enumerate(named_parts(here), start=1)
+    ]
 
 
 def _add_voices(edits: SheetEdits, draft: CutDraft) -> None:
@@ -351,7 +355,8 @@ def unpacked_draft(data: Any) -> CutDraft:
         draft = replace(draft, cutting=unpacked_cutting(draft.cutting), added=tuple(NewVoice(*each) for each in draft.added))
     except (TypeError, ValueError) as error:
         raise ValueError(f"unreadable draft: {error}") from error
-    _check_texts((draft.piece_id, draft.movement_id, draft.part_id, draft.source, *(text for each in draft.added for text in each)))
+    added = (text for each in draft.added for text in each)
+    _check_texts((draft.piece_id, draft.movement_id, draft.part_id, draft.source, *added))
     return draft
 
 

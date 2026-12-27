@@ -84,7 +84,8 @@ def first_staff(gray: bytes, wide: int) -> Optional[int]:
     limit = sample[len(sample) // 2] * _DARKER
     black = bytes(value < limit for value in range(256))
     rows = [gray[start:start + wide].translate(black) for start in range(0, len(gray), wide)]
-    tops = sorted(top for band in _BANDS if (top := _staff_in(rows, int(wide * band), int(wide * _BAND_WIDTH), wide)) is not None)
+    found = (_staff_in(rows, int(wide * band), int(wide * _BAND_WIDTH), wide) for band in _BANDS)
+    tops = sorted(top for top in found if top is not None)
     # 譜歪的時候各段看到的高度差一點；差很多的是別行
     near = wide * _WIDEST_GAP * 2
     return next((top for place, top in enumerate(tops) if sum(other - top <= near for other in tops[place:]) >= _BANDS_SEEN), None)

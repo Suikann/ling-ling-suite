@@ -119,6 +119,15 @@ SHADOW_SPREAD, SHADOW_DROP = 8, 3
 # 右下角的放大縮小：按鈕的寬（比例那顆固定，數字變長兩邊也不動）、四周與之間留多少、圓角
 ZOOM_WIDTH, ZOOM_VALUE_WIDTH = 35, 56
 ZOOM_PAD, ZOOM_GAP, ZOOM_RADIUS = 4, 2, 9
+# 切譜：左邊樂器表多寬；一份一張卡片，最寬多寬、離左右與上面多遠、之間隔多少、裡面留多少、圓角、最少多高
+CUT_SIDE = 264
+CUT_CARD, CUT_EDGE, CUT_TOP, CUT_BETWEEN, CUT_PAD, CUT_RADIUS, CUT_SHORTEST = 1040, 24, 20, 16, 14, 10, 84
+# 卡片左邊寫名稱的那一塊多寬、名稱的字級、編號方塊多大
+CUT_NAME, CUT_NAME_SIZE, CUT_BADGE = 172, 16, 24
+# 頁與頁隔多少、圓角；看整頁時一頁大約多寬、高是寬的幾倍
+CUT_PAGE_GAP, CUT_PAGE_RADIUS, CUT_PAGE_WIDTH, CUT_PAGE_TALL = 8, 5, 210, 1.414
+# 滑過一頁時：剪線上的小標籤多高、圓角；右上角的垃圾桶多大、離邊多遠
+CUT_TAG, CUT_TAG_RADIUS, CUT_TRASH = 26, 4, 30
 # 一塊地方空著時，正中間寫為什麼的那一塊：放得下時多寬、至少多高；缺譜時虛線框的圓角
 EMPTY_WIDTH, EMPTY_HEIGHT = 300, 140
 MISSING_RADIUS = 5

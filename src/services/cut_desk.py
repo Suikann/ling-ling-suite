@@ -19,7 +19,9 @@ from datetime import datetime
 from typing import Callable, Dict, List, NamedTuple, Optional, Sequence
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS
-from core.catalog_cuts import Cut, CutDraft, CutVoice, NewVoice, Origin, cut_voices, first_cutting, new_pages, origin_of, still_kept
+from core.catalog_cuts import (
+    Cut, CutDraft, CutVoice, NewVoice, Origin, cut_voices, first_cutting, new_pages, origin_of, still_kept,
+)
 from core.catalog_state import CatalogState
 from core.cutting import Cutting
 from core.voice_edits import NotThere

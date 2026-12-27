@@ -162,8 +162,8 @@ class TestTakingTheCut(CutCase):
         self.assertEqual([each.part_id for each in core.view.piece(piece_id).combined], [second.part_id])
         # 已經有譜的先當成不在這份裡，不會帶到它、換掉它的譜
         draft = core.cuts.open(second.part_id, core_pages(core, second.md5))
-        self.assertEqual([each.voice for each in draft.cutting.segments([voice.part_id for voice in core.cuts.voices(draft)])],
-                         [core.view.piece(piece_id).voices[2].part_id])
+        voices = [voice.part_id for voice in core.cuts.voices(draft)]
+        self.assertEqual([each.voice for each in draft.cutting.segments(voices)], [core.view.piece(piece_id).voices[2].part_id])
 
     def test_a_whole_new_set_starts_from_the_first_voice(self):
         core = self.open()

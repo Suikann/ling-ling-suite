@@ -20,6 +20,7 @@ import sys
 import traceback
 import unittest
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from functools import partial
 from types import MappingProxyType
 from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
@@ -107,9 +108,11 @@ class Computer:
         """匯入一首"""
         title = f"{self.name}第{step}首"
         folder = score_folder(self._case.outside, title, f"01-{title}-梆笛.pdf", f"02-{title}-二胡.pdf")
+        chosen = self.core.read_scores([folder]).chosen()
         if self._chance.random() < 0.7:
-            numbered_pdf(os.path.join(folder, f"{title}-分譜.pdf"), f"{self.name}{step} ALL".encode("ascii", "ignore").decode(), pages=4)
-        self._parts.update(each.row_id for each in self._do(lambda: self._case.import_into(self.core, folder)) if each.sheet == SHEET_PARTS)
+            whole = numbered_pdf(os.path.join(folder, "全.pdf"), f"{len(self._parts)} {step}", pages=4)
+            chosen = replace(chosen, combined=(whole,))
+        self._parts.update(each.row_id for each in self._do(lambda: self.core.import_piece(chosen)) if each.sheet == SHEET_PARTS)
 
     def replace_score(self, step: int) -> None:
         """換一份譜"""

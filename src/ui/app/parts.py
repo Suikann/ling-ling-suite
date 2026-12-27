@@ -123,8 +123,8 @@ class PushButton(_Worded, _Pressable, QPushButton):
         super().__init__()
         self._icon_name, self._icon_shown, self._tip = icon_name, bool(icon_name), tip
         self.setIconSize(QSize(look.ICON, look.ICON))
-        self._draw_icon()
         self.setProperty("kind", kind)
+        self._draw_icon()
         self.setCursor(Qt.PointingHandCursor)
         self.set_words(words)
         self.clicked.connect(lambda: action())
@@ -134,6 +134,14 @@ class PushButton(_Worded, _Pressable, QPushButton):
         super().set_words(words)
         self.setToolTip(written(self._tip))
         self.setAccessibleName("" if self.text() else self.toolTip())
+
+    def set_kind(self, kind: str):
+        """換成另一種按鈕，例如變成這時最該做的那顆（main）；圖示跟著換顏色"""
+        if kind != self.property("kind"):
+            self.setProperty("kind", kind)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self._draw_icon()
 
     def full_width(self) -> int:
         """連圖示要多寬，不管現在有沒有寫出圖示"""
@@ -154,7 +162,8 @@ class PushButton(_Worded, _Pressable, QPushButton):
 
     def _draw_icon(self):
         """照現在的顏色畫圖示；沒有圖示時什麼都不放"""
-        self.setIcon(icon(self._icon_name, look.ICON) if self._icon_shown else QIcon())
+        on_accent = self.property("kind") == "main"
+        self.setIcon(icon(self._icon_name, look.ICON, on_accent=on_accent) if self._icon_shown else QIcon())
 
 
 class RailButton(_Worded, _Pressable, QToolButton):

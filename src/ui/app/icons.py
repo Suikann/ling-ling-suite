@@ -40,6 +40,8 @@ _SHAPES = {
     "trash": '<path d="M5 7h14M10 4h4M7 7l1 13h8l1-13"/>',
     "back": '<path d="M14.5 6L8.5 12l6 6"/>',
     "open": '<path d="M9.5 6L15.5 12l-6 6"/>',
+    "cut": '<circle cx="6.5" cy="7" r="2.5"/><circle cx="6.5" cy="17" r="2.5"/><path d="M8.6 8.5L20 17M8.6 15.5L20 7"/>',
+    "join": '<path d="M8 5v5a4 4 0 0 0 8 0V5M12 14v6"/>',
     "panel": '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M14 5v14"/>',
 }
 # 螢幕縮放 100%、125%、150%、200% 各畫一張，Qt 挑剛好的那張，不拿別的大小縮放
@@ -68,17 +70,19 @@ def pixmap(name: str, size: int, color: str, ratio: float) -> QPixmap:
     return drawn
 
 
-def icon(name: str, size: int, urgent: bool = False) -> QIcon:
+def icon(name: str, size: int, urgent: bool = False, on_accent: bool = False) -> QIcon:
     """按鈕用的圖示：平常、選到（checked）與按不下去時各一種顏色
 
     Args:
         name: _SHAPES 的名稱
         size: 邊長
         urgent: 出了事，平常也用警示的顏色
+        on_accent: 放在強調的底上，平常也用那個底上的顏色
     """
     colors, made = look.colors(), QIcon()
+    plain = colors.warn if urgent else colors.on_accent if on_accent else colors.text
     for ratio in _RATIOS:
-        made.addPixmap(pixmap(name, size, colors.warn if urgent else colors.text, ratio), QIcon.Normal, QIcon.Off)
+        made.addPixmap(pixmap(name, size, plain, ratio), QIcon.Normal, QIcon.Off)
         made.addPixmap(pixmap(name, size, colors.on_accent, ratio), QIcon.Normal, QIcon.On)
         made.addPixmap(pixmap(name, size, colors.muted, ratio), QIcon.Disabled)
     return made

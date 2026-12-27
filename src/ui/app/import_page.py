@@ -17,7 +17,8 @@ from ui.app.parts import Field, PushButton, ShortText, Text, Words, band, beside
 from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, badge, button, width_of
 
 _KINDS = {
-    FileKind.SCORE: phrase("library.score"), FileKind.PART: phrase("import.kind.part"), FileKind.SKIP: phrase("import.kind.skip"),
+    FileKind.SCORE: phrase("library.score"), FileKind.COMBINED: phrase("library.combined"),
+    FileKind.PART: phrase("import.kind.part"), FileKind.SKIP: phrase("import.kind.skip"),
 }
 # 可以直接改的聲部名稱，欄位最寬多少；說明與後面的警示隔多遠
 _NAME_WIDTH = 240
@@ -80,7 +81,9 @@ class _FilePainter(RowPainter):
         """上面是什麼，下面檔名、頁數與要注意的"""
         file, name, change = data.file, self.name_box(box), self.change_box(box)
         left, right = name.left() + look.INLINE_PAD, change.left() - look.GAP
-        mark = {FileKind.SCORE: t("library.score.badge"), FileKind.SKIP: "–"}.get(file.kind, str(data.number))
+        mark = {
+            FileKind.SCORE: t("library.score.badge"), FileKind.COMBINED: t("library.combined.badge"), FileKind.SKIP: "–",
+        }.get(file.kind, str(data.number))
         texts = [badge(mark, box.left() + look.INSET, box.center().y())]
         is_part = file.kind is FileKind.PART
         faded = file.kind is FileKind.SKIP or file.file.defect
@@ -269,6 +272,7 @@ class ImportPage(QWidget):
         self._count.set_words(beside(
             phrase("import.parts", count=len(parts)) if parts else "",
             phrase("library.score") if draft.has_score else phrase("import.no_score"),
+            phrase("import.combined") if draft.combined else "",
         ))
         rows = [_FileRow(file, parts.index(file) + 1 if file in parts else 0, file in repeated) for file in draft.files]
         self._files.fill([Line(row.file, row, row.title) for row in rows])
@@ -296,7 +300,7 @@ class ImportPage(QWidget):
         open_menu(self._files, place, entries)
 
     def _set_kind(self, file: DraftFile, kind: FileKind):
-        """改成總譜、分譜或不要；分譜看不出聲部時接著打"""
+        """改成總譜、分譜、合併譜或不要；分譜看不出聲部時接著打"""
         self._draft.set_kind(file, kind)
         self._refresh()
         self._files.go_to(file)

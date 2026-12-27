@@ -57,10 +57,11 @@ class VoiceList(QWidget):
     adding = Signal(str)             # 打了一個聲部名稱，按了 Enter
     preset_chosen = Signal(object)   # 選了一套預設的：PresetSheet
 
-    def __init__(self, candidates: Callable[[], Sequence[str]], *buttons: QWidget):
+    def __init__(self, candidates: Callable[[], Sequence[str]], is_started: Callable[[str], bool], *buttons: QWidget):
         """
         Args:
             candidates: 打聲部名稱時的建議
+            is_started: 這一份合併譜（分譜的編號）切到一半
             buttons: 曲名右邊的按鈕，由左到右
         """
         super().__init__()
@@ -75,7 +76,7 @@ class VoiceList(QWidget):
         lines.addStretch(1)
         names.setLayout(lines)
         names.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.rows = VoiceRows(candidates)
+        self.rows = VoiceRows(candidates, is_started)
         self.rows.picked.connect(self._pick)
         self._presets = PushButton(phrase("library.preset"), self._open_presets)
         self._adder = Field(phrase("library.voice.add"), lambda _words: None, phrase("library.voice.add.hint"))
@@ -96,9 +97,10 @@ class VoiceList(QWidget):
     def show_piece(self, piece: PieceView):
         """寫上這一首；還是這一首時留在原本那一列，那一列不在了就到接著的一列；換一首、換一個樂章時到總譜"""
         is_same = self._piece is not None and place_of(self._piece) == place_of(piece)
-        voices, kept = {voice.part_id: voice for voice in piece.voices}, self.rows.chosen() if is_same else SCORE
+        voices = {voice.part_id: voice for voice in (*piece.combined, *piece.voices)}
+        kept = self.rows.chosen() if is_same else SCORE
         if kept != SCORE and kept not in voices:
-            kept = piece.voices[min(self._number, len(piece.voices)) - 1].part_id if piece.voices else SCORE
+            kept = piece.voices[max(0, min(self._number, len(piece.voices)) - 1)].part_id if piece.voices else SCORE
         self._piece = piece
         self._number = voices[kept].number if kept in voices else 0
         self._title.set_words(piece.full_title)
@@ -113,7 +115,7 @@ class VoiceList(QWidget):
     def pick(self, part_id: str):
         """選到分譜的這一列，跟人點的一樣；沒有這一列時不動"""
         self.rows.settle()
-        if self.rows.voice(part_id) is not None:
+        if self.rows.row_there(part_id) is not None:
             self.rows.reveal(part_id)
             self._pick(part_id)
 
@@ -126,7 +128,7 @@ class VoiceList(QWidget):
         """選到的那一列；還沒有打開哪一首時為 None"""
         if self._piece is None:
             return None
-        return self.rows.voice(self.rows.chosen()) or self._piece.score
+        return self.rows.row_there(self.rows.chosen()) or self._piece.score
 
     def _pick(self, _key: object):
         """換了一列"""

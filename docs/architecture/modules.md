@@ -95,12 +95,13 @@
 | 新視窗（#155，`ui/app/`）的外觀：顏色、對齊線、字級、按鈕種類與尺寸 | `ui/app/look.py`；現在用哪一組顏色全程式一份，`dress` 換上、`colors()` 讀。圖示在 `ui/app/icons.py`，照現在的顏色上色。規則見 [CODING_STANDARDS.md](../../CODING_STANDARDS.md) 的「介面」 |
 | 新視窗的文字、按鈕、欄位、選單、開關、卡片、標題列與一整頁 | `ui/app/parts.py`：換語言、換外觀與 Enter 都由元件自己處理，按鈕放不下時以 `show_icon` 只留字；幾件事寫成一行用 `beside`，在一個地方打開選單用 `open_menu`（可以有下一層），一塊地方沒有東西可看時以 `EmptyPlace` 寫怎麼了、為什麼 |
 | 新視窗自己畫的清單：選到、滑過、鍵盤走到哪裡，每一列的字 | `ui/app/rows.py` 的 `DrawnList` 與 `RowPainter`；編號方塊是 `badge`，「缺」這種標記是 `pill`，列上的按鈕是 `button`，圖示是 `Drawn.icon`。按下與放開之間清單可能重寫，記按在哪裡用 `Press`（認 key，不記第幾列）。內容留在 Python，不替每一列建 Qt 的物件，不要改回 `QListWidget`；亂做一通的在 `tests/test_voice_list_random.py` |
-| 新視窗左邊的清單那一欄：收起、打開、每一欄多寬 | `ui/app/side_list.py` 的 `SideList`：曲目清單（`ui/app/piece_list.py`）用它，演出的場次清單也用它；那一頁在 `resizeEvent` 呼叫 `fit`，緊鄰清單的以 `beside` 包起來 |
+| 新視窗左邊的清單那一欄：收起、打開、每一欄多寬 | `ui/app/side_list.py` 的 `SideList`：曲目清單（`ui/app/piece_list.py`）用它，演出的場次清單也用它；放著清單與它右邊的那一塊在 `resizeEvent` 呼叫 `fit`，緊鄰清單的以 `beside` 包起來 |
 | 檔案拖進新視窗 | `ui/app/landing.py` 的 `Landing`，由主視窗建立，整個視窗都接、一律當成複製；其他元件不接（`Field` 關掉了，`tests/test_library_window.py` 會查） |
 | 新視窗開系統的選檔視窗 | `ui/app/file_picker.py` 的 `FilePicker`；測試注入替身 |
 | 新視窗的鍵盤外框：什麼時候畫、畫在哪裡 | `ui/app/focus_outline.py` 的 `FocusOutline`，由主視窗建立；長相在 `look.py` 的 `tabbed` |
 | 新視窗跟人說話：上方需要人決定、沒做成的事，下方做完的一句話 | `ui/app/window.py` 的 `AppWindow.set_notice`、`say`（實作在 `ui/app/messages.py`）；改得回來的給 `undoable=True`，附「復原」，又改了別的就收起來 |
-| 復原與重做的入口、帶人回到改的地方（新視窗） | `ui/app/window.py` 的 `AppWindow.undo`、`redo`：最左欄的按鈕、快捷鍵與下方那句話都經它；到哪一頁照 `Spot.area`，那一頁再以 `come_back(spot)` 打開改的地方。欄位裡有字時快捷鍵是欄位自己的（`parts.Field`） |
+| 復原與重做的入口、帶人回到改的地方（新視窗） | `ui/app/window.py` 的 `AppWindow.undo`、`redo`：最左欄的按鈕、快捷鍵與下方那句話都經它；正在切譜時前兩個是切法的上一下（`CutPage.undo`），不動譜庫；到哪一頁照 `Spot.area`，那一頁再以 `come_back(spot)` 打開改的地方。欄位裡有字時快捷鍵是欄位自己的（`parts.Field`） |
+| 切譜那一頁：左邊每個聲部分到哪幾頁、標「這份裡沒有」，右邊每一頁切開、接回、丟掉、選聲部 | `ui/app/cut_page.py` 的 `CutPage`（改切法、這一頁自己的復原）與 `ui/app/cut_sheet.py` 的 `CutSheet`（排每一頁、畫、人做了什麼以訊號交出去）；打開、離開與收下由 `ui/app/catalog_page.py` 管 |
 | 在樂器表上改：點、拖、鍵盤、右鍵選單 | 看得到什麼、人做了什麼在 `ui/app/voice_rows.py` 的 `VoiceRows`，由訊號交出去；改譜庫、說話的是 `ui/app/sheet_editor.py` 的 `SheetEditor` |
 | 打聲部名稱時的建議（新視窗） | `ui/app/parts.py` 的 `suggest_voices`，候選是 `CatalogView.suggested_voices`；怎麼比對仍是 `core/voice_suggestions.py` |
 | 系統的深淺色：現在是哪一種、切換時通知、讓標題列跟著選的外觀 | `ui/app/system_appearance.py` 的 `SystemAppearance`；測試注入替身 |

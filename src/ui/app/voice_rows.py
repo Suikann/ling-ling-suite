@@ -87,8 +87,8 @@ def section_words(section: str) -> Words:
 
 
 def voice_words(voice: VoiceEntry) -> Words:
-    """這一列叫什麼：聲部名稱，總譜寫「總譜」"""
-    return voice.name if voice.number else phrase("library.score")
+    """這一列叫什麼：聲部名稱，總譜寫「總譜」，還沒切的寫「合併譜」"""
+    return voice.name if voice.number else phrase("library.combined" if voice.is_combined else "library.score")
 
 
 def people_words(headcount: Headcount) -> str:
@@ -118,6 +118,8 @@ class _VoicePainter(RowPainter):
         """編號、名稱、「重名」與「缺」、垃圾桶、人數"""
         if isinstance(data, _Heading):
             return self._heading(data, box)
+        if data.is_combined:
+            return self._combined(data, box, state)
         zones, middle = self.zones(box), box.center().y()
         is_voice = bool(data.number)
         texts = [badge(str(data.number) if is_voice else t("library.score.badge"), box.left() + look.INSET - 2, middle)]
@@ -137,6 +139,19 @@ class _VoicePainter(RowPainter):
                 people, zones.people, "muted", look.CAPTION_SIZE, align=Qt.AlignRight, pad=_PEOPLE_PAD, **field,
             ))
         return texts
+
+    def _combined(self, data: VoiceEntry, box: QRectF, state: RowState) -> List[Drawn]:
+        """還沒切的合併譜：右邊寫切到哪裡了"""
+        words = t("library.combined.started" if self.parent().is_started(data.part_id) else "library.combined.uncut")
+        across = width_of(words, self.font(), look.CAPTION_SIZE) + 1
+        left = box.left() + look.INSET - 2
+        right = QRectF(box.right() - look.INSET - across, box.top(), across, box.height())
+        name = QRectF(left + look.BADGE_ROOM, box.top(), right.left() - look.GAP - left - look.BADGE_ROOM, box.height())
+        return [
+            badge(t("library.combined.badge"), left, box.center().y()),
+            Drawn(written(voice_words(data)), name, "on_selected" if state.chosen else "text", weight=QFont.Medium, short=True),
+            Drawn(words, right, "muted", look.CAPTION_SIZE),
+        ]
 
     def _heading(self, data: _Heading, box: QRectF) -> List[Drawn]:
         """收合的箭頭與「吹管　5」"""
@@ -259,13 +274,14 @@ class VoiceRows(DrawnList):
     menu_wanted = Signal(str, QPoint)     # 開選單：分譜的編號，在清單的哪裡
     vanished = Signal()                   # 人要改的那個聲部已經被別台刪掉，沒有做
 
-    def __init__(self, candidates: Callable[[], Sequence[str]]):
+    def __init__(self, candidates: Callable[[], Sequence[str]], is_started: Callable[[str], bool]):
         """
         Args:
             candidates: 打聲部名稱時的建議
+            is_started: 這一份合併譜（分譜的編號）切到一半
         """
         super().__init__(phrase("library.sheet"), _VoicePainter, follow=True)
-        self.candidates = candidates
+        self.candidates, self.is_started = candidates, is_started
         self.editing = Cell.NAME
         self.people_width = float(_PEOPLE_WIDTH)
         self._piece: Optional[PieceView] = None
@@ -294,7 +310,7 @@ class VoiceRows(DrawnList):
         """
         is_same = self._piece is not None and place_of(self._piece) == place_of(piece)
         self._piece = piece
-        self._is_astray = is_same and (self._is_astray or self.chosen() != SCORE and self.voice(self.chosen()) is None)
+        self._is_astray = is_same and (self._is_astray or self.chosen() != SCORE and self.row_there(self.chosen()) is None)
         if is_same and self._is_busy():
             self._waiting = chosen
         else:
@@ -310,7 +326,9 @@ class VoiceRows(DrawnList):
         self._waiting, self._called = None, ""
         piece = self._piece
         self._measure()
-        lines = [Line(SCORE, piece.score, phrase("library.score"))]
+        lines = [Line(SCORE, piece.score, phrase("library.score")), *(
+            Line(each.part_id, each, phrase("library.combined")) for each in piece.combined
+        )]
         above, times = None, Counter()  # 選到的收起來時，它在哪個標題底下；每一組出現過幾段
         for section, voices in itertools.groupby(piece.voices, key=lambda voice: voice.section):
             voices, is_folded = list(voices), section in self._folded
@@ -349,6 +367,11 @@ class VoiceRows(DrawnList):
         """分譜的編號是這個的聲部；總譜與不在的是 None"""
         return next((voice for voice in self._piece.voices if voice.part_id == part_id), None) if self._piece else None
 
+    def row_there(self, part_id: Any) -> Optional[VoiceEntry]:
+        """選得到的這一列：聲部，或還沒切的合併譜；總譜與不在的是 None"""
+        combined = self._piece.combined if self._piece else ()
+        return self.voice(part_id) or next((each for each in combined if each.part_id == part_id), None)
+
     def is_meant(self) -> bool:
         """選到的是不是人選的那一個：原本的被別台刪掉、自己移到下一個時，第一次問不是，並說一聲（vanished）；看過了就算"""
         is_astray, self._is_astray = self._is_astray, False
@@ -374,7 +397,7 @@ class VoiceRows(DrawnList):
         if voice is not None and voice.section in self._folded:
             self._folded.discard(voice.section)
             self._write(part_id)
-        self.choose(part_id if voice is not None else SCORE)
+        self.choose(part_id if self.row_there(part_id) is not None else SCORE)
 
     def _toggle(self, section: str):
         """收起或打開一段；人從哪裡按的，就留在那裡"""
@@ -411,7 +434,7 @@ class VoiceRows(DrawnList):
             return
         before = self.chosen()
         wanted = (self._called, before, self._waiting)
-        chosen = next((key for key in wanted if key == SCORE or self.voice(key) is not None), SCORE)
+        chosen = next((key for key in wanted if key == SCORE or self.row_there(key) is not None), SCORE)
         self._write(chosen)
         self.reveal(chosen)  # 改了名稱可能移到別的地方去了
         if chosen != before:

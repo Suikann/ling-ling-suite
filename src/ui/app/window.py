@@ -93,7 +93,7 @@ class AppWindow(QMainWindow):
             Place.SETTINGS: phrase("window.settings"),
         }
         self._place_buttons = {
-            place: RailButton(place.value, name, partial(self.go, place), checkable=True) for place, name in names.items()
+            place: RailButton(place.value, name, partial(self._press_place, place), checkable=True) for place, name in names.items()
         }
         self._catalogs, self._picker = catalogs, picker or FilePicker()
         self._sign_in = SignIn(catalogs, self.set_notice, self)
@@ -143,6 +143,13 @@ class AppWindow(QMainWindow):
     def go(self, place: Place):
         """換到一個地方，最左欄跟著亮"""
         self._show_page(self._pages[place], place)
+        self._refresh_undo()
+
+    def _press_place(self, place: Place):
+        """按了最左欄的一個地方；已經在譜庫、正在切譜時是離開切譜，改到一半的留著"""
+        if place is Place.CATALOG and self._is_cutting():
+            self._catalog.leave_cut()
+        self.go(place)
 
     def _show_page(self, page: QWidget, place: Place):
         """換到一頁
@@ -165,7 +172,7 @@ class AppWindow(QMainWindow):
             undoable: 剛做的這件事改得回來（經 CatalogCore 改的），附「復原」；又改了別的就收起來
         """
         self._told_at = self._catalogs.core.turns
-        self._toast.say(words, phrase("window.undo"), partial(self._undo_told, self.undo)) if undoable else self._toast.say(words)
+        self._toast.say(words, phrase("window.undo"), partial(self._undo_told, self._undo_catalog)) if undoable else self._toast.say(words)
 
     def set_notice(self, key: str, notice: Optional[Notice]):
         """在上方放一件需要人決定、或沒做成的事；同一個 key 只有一條
@@ -179,12 +186,30 @@ class AppWindow(QMainWindow):
     # --- 復原與重做 ---
 
     def undo(self):
-        """改回上一個改動，到改的那個地方；每一頁共用一串"""
-        self._travel(self._catalogs.core.undo, ("window.undone", "window.redo", self.redo), "window.undo.none")
+        """改回上一個改動，到改的那個地方；每一頁共用一串。正在切譜時是切法的上一下，還沒收下的不在那一串裡"""
+        if not self._is_cutting():
+            self._undo_catalog()
+        elif not self._catalog.cut.undo():
+            self.say(phrase("window.undo.none"))
 
     def redo(self):
-        """把剛剛復原的再做一次"""
-        self._travel(self._catalogs.core.redo, ("window.redone", "window.undo", self.undo), "window.redo.none")
+        """把剛剛復原的再做一次；正在切譜時同上"""
+        if not self._is_cutting():
+            self._redo_catalog()
+        elif not self._catalog.cut.redo():
+            self.say(phrase("window.redo.none"))
+
+    def _is_cutting(self) -> bool:
+        """現在這一頁是切譜"""
+        return self._stack.currentWidget() is self._catalog and self._catalog.is_cutting
+
+    def _undo_catalog(self):
+        """改回譜庫的上一個改動"""
+        self._travel(self._catalogs.core.undo, ("window.undone", "window.redo", self._redo_catalog), "window.undo.none")
+
+    def _redo_catalog(self):
+        """把譜庫剛剛復原的再做一次"""
+        self._travel(self._catalogs.core.redo, ("window.redone", "window.undo", self._undo_catalog), "window.redo.none")
 
     def _travel(self, go: Callable[[], Optional[Travelled]], told: Tuple[str, str, Callable[[], Any]], none: str):
         """復原或重做一步，帶人到改的那個地方，在下方說一句
@@ -240,7 +265,7 @@ class AppWindow(QMainWindow):
     def _refresh_undo(self):
         """最左欄的「復原」按不按得下去；下方那句話附著的按鈕過時了就收起來"""
         core = self._catalogs.core
-        self._undo_button.setEnabled(core.can_undo)
+        self._undo_button.setEnabled(self._catalog.cut.can_undo if self._is_cutting() else core.can_undo)
         if core.turns != self._told_at:
             self._toast.outdate()
 
@@ -360,6 +385,7 @@ class AppWindow(QMainWindow):
         """
         folded = self._preferences.get(PIECE_LIST_FOLDED_KEY) is True
         page = CatalogPage(self._catalogs.core, self, self._picker, self._drawer, folded, drafts)
+        page.cut_changed.connect(self._refresh_undo)
         page.folded.connect(lambda folded: self._remember({PIECE_LIST_FOLDED_KEY: folded}))
         return page
 

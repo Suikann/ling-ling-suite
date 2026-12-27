@@ -27,20 +27,27 @@ class ScorePane(QWidget):
     """看譜那一欄"""
 
     grouped = Signal(str, str)  # 人替還沒分組的樂器選了聲部組：分譜的編號，聲部組
+    cutting = Signal(object)    # 按了「切譜」：樂器表的這一列（VoiceEntry）
 
-    def __init__(self, path_of: Callable[[str], str], drawer: PageDrawer, fold: Callable[[], Any]):
+    def __init__(
+        self, path_of: Callable[[str], str], drawer: PageDrawer, fold: Callable[[], Any],
+        is_started: Callable[[str], bool] = lambda _part_id: False,
+    ):
         """
         Args:
             path_of: 一份譜（md5）在這台電腦的哪裡；不在時是空字串
             drawer: 畫譜的行程
             fold: 按「收起譜」時做什麼
+            is_started: 這一列（分譜的編號）的切法改到一半
         """
         super().__init__()
-        self._path_of = path_of
+        self._path_of, self._is_started = path_of, is_started
         self._voice: Optional[VoiceEntry] = None
         self._showing: Optional[Tuple[str, str]] = None  # 現在看的：分譜的編號與檔案
         self._name, self._pages = ShortText("", "strong"), Text("", "muted")
         self._name.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)  # 頁數緊接在名稱後面
+        self._cut = PushButton(phrase("cut.start"), lambda: self.cutting.emit(self._voice), icon_name="cut")
+        self._cut.hide()
         self._fold = PushButton(phrase("score.hide"), fold, icon_name="panel")
         self._fold.setFocusPolicy(Qt.TabFocus)  # 滑鼠點了不搶，樂器表的上下鍵照樣能用
         self._ungrouped = Text(phrase("score.ungrouped"), "muted")
@@ -55,7 +62,7 @@ class ScorePane(QWidget):
         self._body.addWidget(self._reason)
         whole = column()
         whole.addWidget(band(
-            self._name, self._pages, self._ungrouped, self._group, None, self._fold, ground="base",
+            self._name, self._pages, self._ungrouped, self._group, None, self._cut, self._fold, ground="base",
         ))
         whole.addWidget(self._body, 1)
         self.setLayout(whole)
@@ -72,15 +79,18 @@ class ScorePane(QWidget):
         self._group.offer([(_UNSET, phrase("library.section.unset")), *(
             (section, section_label(section)) for section in sections
         )], _UNSET)
-        self._fit()
         path = "" if voice.missing else self._path_of(voice.md5)
+        self._cut.setVisible(bool(path))
+        self._cut.set_kind("main" if voice.is_combined else "plain")  # 還沒切的合併譜，切譜就是這時該做的事
+        self._cut.set_words(phrase("cut.resume" if path and self._is_started(voice.part_id) else "cut.start"))
+        self._fit()
         if path and self._showing == (voice.part_id, path):
             return
         self._showing = (voice.part_id, path) if path else None
         self._pages.set_words("")
         if path:
             self._body.setCurrentIndex(0)
-            self._view.show_score(path, skip_cover=not voice.number)
+            self._view.show_score(path, skip_cover=not voice.number and not voice.is_combined)
         else:
             self._view.clear()
             self._tell(self._about("score.missing" if voice.missing else "score.not_here"), framed=voice.missing)
@@ -101,6 +111,7 @@ class ScorePane(QWidget):
         self._pages.setVisible(roomy)
         self._ungrouped.setVisible(roomy and is_ungrouped)
         self._group.setVisible(roomy and is_ungrouped)
+        self._cut.show_icon(roomy)
         self._fold.show_icon(roomy)
 
     def _tell_unreadable(self, why: Union[PdfDefect, Stopped]):
@@ -115,7 +126,8 @@ class ScorePane(QWidget):
 
     def _about(self, key: str) -> Phrase:
         """說現在這一份怎麼了；總譜沒有聲部名稱，另有一句"""
-        return phrase(key, name=self._voice.name) if self._voice.number else phrase(f"{key}.score")
+        is_score = not self._voice.number and not self._voice.is_combined
+        return phrase(f"{key}.score") if is_score else phrase(key, name=voice_words(self._voice))
 
     def _tell(self, title: Words, reason: Words = "", framed: bool = False):
         """譜的位置改寫一句話

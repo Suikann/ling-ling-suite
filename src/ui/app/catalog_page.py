@@ -12,27 +12,32 @@ from typing import Any, Callable, List, Optional, Sequence, TYPE_CHECKING, Union
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
+from core.catalog_cuts import CutDraft
 from core.catalog_import import PieceExists, PieceImport
 from core.catalog_scores import ScorePlace
 from core.catalog_status import CatalogStatus
 from core.catalog_steps import Spot
 from core.catalog_trouble import TroubleKind
+from core.catalog_view import VoiceEntry
 from core.constants import CLOSE_WAIT_SECONDS
 from core.import_draft import ImportDraft
 from core.locale import Phrase, phrase
 from core.piece_search import PieceSearch
+from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.page_drawer import PageDrawer
 from ui.app import look
+from ui.app.cut_page import CutPage
 from ui.app.file_picker import FilePicker
 from ui.app.import_page import ImportPage
 from ui.app.messages import Notice
-from ui.app.parts import Page, PushButton, Text, beside
+from ui.app.parts import Page, PushButton, Text, beside, column
 from ui.app.piece_list import PieceKey, PieceList
 from ui.app.score_pane import ScorePane
 from ui.app.sheet_editor import SheetEditor
 from ui.app.status_panel import about
 from ui.app.voice_list import VoiceList
+from ui.app.voice_rows import voice_words
 from ui.background_task import BackgroundTask
 
 if TYPE_CHECKING:
@@ -41,6 +46,8 @@ if TYPE_CHECKING:
 # 上方提示的鍵：沒匯入的原因、匯入到一半要關視窗
 _FAILED = "import.failed"
 _CLOSING = "import.closing"
+# 沒切好的原因
+_NOT_CUT = "cut.failed"
 
 
 class _Closing(Enum):
@@ -50,10 +57,28 @@ class _Closing(Enum):
     WHEN_DONE = "when_done"  # 選了做完再關
 
 
+class _Browsing(QWidget):
+    """曲目清單與它右邊的；切譜時換掉的那一整塊"""
+
+    def __init__(self, fit: Callable[[], Any]):
+        """
+        Args:
+            fit: 寬度變了，重算每一欄多寬
+        """
+        super().__init__()
+        self._fit = fit
+
+    def resizeEvent(self, event):
+        """重算每一欄多寬"""
+        super().resizeEvent(event)
+        self._fit()
+
+
 class CatalogPage(QWidget):
     """譜庫"""
 
     folded = Signal(bool)  # 人收起（True）或打開（False）曲目清單
+    cut_changed = Signal()  # 打開、離開了切譜，或改了切法：可不可以復原可能不一樣了
     _changed = Signal()  # 譜庫改了；譜庫核心在做這件事的執行緒通知，經它回到主執行緒
 
     def __init__(
@@ -73,6 +98,7 @@ class CatalogPage(QWidget):
         self._core, self._window, self._picker = core, window, picker
         self._piece: Optional[PieceKey] = None             # 打開的是哪一首、哪個樂章
         self._task: Optional[BackgroundTask] = None
+        self._cutting: Optional[BackgroundTask] = None     # 正在收下切好的
         self._drafts: List[ImportDraft] = list(drafts)     # 改到一半、還沒匯入的，依放進來的先後
         self._importing: Optional[ImportDraft] = None      # 正在放進譜庫的那一首
         self._closing = _Closing.NO
@@ -82,8 +108,15 @@ class CatalogPage(QWidget):
         self._unfold = PushButton(phrase("score.show"), lambda: self._fold(False), icon_name="panel")
         self._unfold.setFocusPolicy(Qt.TabFocus)  # 同「收起譜」
         self._unfold.hide()
-        self._voices = VoiceList(lambda: core.view.suggested_voices(self._voices.piece), self._unfold)
-        self._score = ScorePane(core.score_path, drawer, lambda: self._fold(True))
+        self._voices = VoiceList(lambda: core.view.suggested_voices(self._voices.piece), core.cuts.is_started, self._unfold)
+        self._score = ScorePane(core.score_path, drawer, lambda: self._fold(True), core.cuts.is_started)
+        self._score.cutting.connect(self._open_cut)
+        self._cut = CutPage(core, drawer)
+        self._cut.accepted.connect(self._take_cut)
+        self._cut.cancelled.connect(self._cancel_cut)
+        self._cut.vanished.connect(self._lose_cut)
+        self._cut.told.connect(window.say)
+        self._cut.changed.connect(self.cut_changed)
         self._voices.picked.connect(lambda _voice: self._show_score())
         SheetEditor(core, window, self._voices, self._score)
         self._import = ImportPage(lambda title, composer: core.view.has(title, composer))
@@ -114,6 +147,7 @@ class CatalogPage(QWidget):
             self._show_piece()
         self._list_pieces()
         self._show_busy()
+        self._cut.refresh()
 
     def open_piece(self, piece_id: str, movement_id: str = ""):
         """打開一首；正在匯入頁時離開它，改到一半的留在清單上
@@ -122,6 +156,7 @@ class CatalogPage(QWidget):
             piece_id: 曲目的編號
             movement_id: 打開哪個樂章；省略時照 CatalogView.piece
         """
+        self.leave_cut()
         self._piece = PieceKey(piece_id, movement_id)
         self._write_piece()
         self._show_piece()
@@ -139,6 +174,7 @@ class CatalogPage(QWidget):
         Args:
             spot: 改在哪裡
         """
+        self.leave_cut()
         if self._core.view.piece(spot.piece_id) is not None:
             self.open_piece(spot.piece_id, spot.movement_id)
             self._voices.pick(spot.part_id)
@@ -239,6 +275,7 @@ class CatalogPage(QWidget):
 
     def _open_draft(self, draft: ImportDraft):
         """打開匯入頁；已經在改這一首時留在原本的地方"""
+        self.leave_cut()
         if not self._on_import_page() or self._import.draft is not draft:
             self._import.show_draft(draft)
             self._right.setCurrentWidget(self._importing_page)
@@ -267,6 +304,9 @@ class CatalogPage(QWidget):
             self._drafts.remove(draft)
             if self._on_import_page() and self._import.draft is draft:
                 self.open_piece(piece_id)
+                combined = self._voices.piece.combined
+                if combined:  # 還沒切的，接著就是切它
+                    self._voices.pick(combined[0].part_id)
                 self._list_pieces()
                 self._pieces.reveal()
                 self._voices.focus_list()
@@ -274,6 +314,78 @@ class CatalogPage(QWidget):
                 self._list_pieces()
             self._window.say(phrase("import.done", title=chosen.title), undoable=True)
         self._work(lambda: self._core.import_piece(chosen), done)
+
+    # --- 切譜 ---
+
+    @property
+    def is_cutting(self) -> bool:
+        """正在切譜那一頁"""
+        return self._all.currentWidget() is self._cut
+
+    @property
+    def cut(self) -> CutPage:
+        """切譜那一頁"""
+        return self._cut
+
+    def _open_cut(self, voice: VoiceEntry):
+        """按了「切譜」：整頁換成切譜；正在收下前一次切好的時先不打開"""
+        if self._read_only() or self._cutting is not None:
+            return
+        own = self._core.cuts.source_path(voice.part_id) == self._core.score_path(voice.md5)
+        name = voice_words(voice) if own else phrase("library.combined")
+        self._all.setCurrentWidget(self._cut)
+        self._cut.open(voice.part_id, self._voices.piece.full_title, name)
+        self.cut_changed.emit()
+
+    def leave_cut(self):
+        """離開切譜，回到樂器表與看譜；改到一半的記著，再按「切譜」接著改"""
+        if self.is_cutting:
+            self._cut.leave()
+            self._all.setCurrentIndex(0)
+            self._write_piece()
+            self.cut_changed.emit()
+
+    def _cancel_cut(self):
+        """按了「取消」：焦點放回樂器表，鍵盤才接得下去"""
+        self.leave_cut()
+        self._voices.focus_list()
+
+    def _lose_cut(self):
+        """要切的已經不在了，例如別台電腦切好了"""
+        self.leave_cut()
+        self._window.say(phrase("cut.gone"))
+
+    def _take_cut(self, draft: CutDraft):
+        """按了「切好」：在背後切出檔案、改譜庫，做完選到第一份；人已經去看別的時不拉回來"""
+        task = self._cutting = BackgroundTask(lambda _should_cancel, _report: self._core.take_cut(draft), self)
+        self._cut.set_busy(True)
+
+        def settle(notice: Optional[Notice]):
+            """做完了；沒做成的在上方說原因，切法都還在"""
+            self._cutting = None
+            task.deleteLater()
+            self._window.set_notice(_NOT_CUT, notice)
+
+        def finished(count: int):
+            """切好了"""
+            settle(None)
+            if self.is_cutting:
+                first = next(iter(draft.cutting.kept([voice.part_id for voice in self._cut.voices_there()])))
+                self.open_piece(draft.piece_id, draft.movement_id)
+                self._voices.pick(first)
+                self._voices.focus_list()
+            self._cut.set_busy(False)
+            self._window.say(phrase("cut.done", count=count), undoable=True)
+
+        def failed(_message: str):
+            """沒切好：要切的不在了，或檔案、磁碟的問題"""
+            error = task.error
+            settle(None if isinstance(error, NotThere) else Notice(phrase("cut.failed", error=str(error)), urgent=True))
+            self._cut.set_busy(False)
+            self._cut.refresh()
+        task.finished.connect(finished)
+        task.failed.connect(failed)
+        task.start()
 
     # --- 背景的事 ---
 
@@ -326,8 +438,8 @@ class CatalogPage(QWidget):
     # --- 換譜庫、關閉視窗 ---
 
     def may_switch(self) -> bool:
-        """現在能不能換另一個譜庫：正在讀檔或匯入時先不換"""
-        return self._task is None
+        """現在能不能換另一個譜庫：正在讀檔、匯入或切譜時先不換"""
+        return self._task is None and self._cutting is None
 
     def leave(self) -> List[ImportDraft]:
         """要換成另一個譜庫的頁了：不再聽原本的譜庫，交出還沒匯入的"""
@@ -353,8 +465,15 @@ class CatalogPage(QWidget):
         ))
 
     def stop(self):
-        """視窗關了：讀到一半的等它停下；匯入到一半的是人選了不等，下次打開會說哪一首沒放進來"""
+        """視窗關了：讀到一半的等它停下；匯入到一半的是人選了不等，下次打開會說哪一首沒放進來
+
+        切到一半的記下來，下次接著改；正在收下的等它做完，等不到時切法也還在。
+        """
         self._stop_listening()
+        self.leave_cut()
+        if self._cutting is not None:
+            self._cutting.wait(CLOSE_WAIT_SECONDS)
+            self._cutting.abandon()
         if self._task is not None:
             if self._importing is None:
                 self._task.wait(CLOSE_WAIT_SECONDS)
@@ -406,14 +525,15 @@ class CatalogPage(QWidget):
         self._empty_page = self._pieces.beside(self._empty, "list")
         for page in (self._empty_page, self._opened, self._importing_page):
             self._right.addWidget(page)
-        whole = QHBoxLayout()
-        whole.setContentsMargins(0, 0, 0, 0)
-        whole.setSpacing(0)
-        whole.addWidget(self._pieces)
-        whole.addWidget(self._right, 1)
+        browsing, both = _Browsing(self._pieces.fit), QHBoxLayout()
+        both.setContentsMargins(0, 0, 0, 0)
+        both.setSpacing(0)
+        both.addWidget(self._pieces)
+        both.addWidget(self._right, 1)
+        browsing.setLayout(both)
+        self._all = QStackedWidget()  # 切譜時只留切譜
+        self._all.addWidget(browsing)
+        self._all.addWidget(self._cut)
+        whole = column()
+        whole.addWidget(self._all)
         self.setLayout(whole)
-
-    def resizeEvent(self, event):
-        """重算每一欄多寬"""
-        super().resizeEvent(event)
-        self._pieces.fit()
