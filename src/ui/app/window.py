@@ -315,7 +315,7 @@ class AppWindow(QMainWindow):
 
     def _save_typed(self) -> bool:
         """欄位裡打到一半的先存好，自己算一步：不然換到別首時才存，下方那句話說的就不是最後一步了。沒存成的已經說了，回傳 False"""
-        return self._catalog.save_typed() and self._naming.save()
+        return self._catalog.save_typed() and self._concerts.save_typed() and self._naming.save()
 
     def _undo_told(self, travel: Callable[..., Any], turns: int):
         """按了下方那句話附的按鈕：只動它說的那件事。之後又改了別的，那一步已經不在最上面，說一聲、不動
@@ -564,10 +564,10 @@ class AppWindow(QMainWindow):
         page.piece_wanted.connect(self._open_piece)
         return page
 
-    def _open_piece(self, piece_id: str, movement_id: str):
+    def _open_piece(self, piece_id: str, movement_id: str, edition_id: str):
         """到譜庫看這一首"""
         self.go(Place.CATALOG)
-        self._catalog.open_piece(piece_id, movement_id)
+        self._catalog.open_piece(piece_id, movement_id, edition_id)
 
     def open_performance(self, performance_id: str):
         """到一場演出的那一首；已經不在那一場時說一聲

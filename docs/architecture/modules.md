@@ -124,8 +124,8 @@
 | 復原與重做的入口、帶人回到改的地方（新視窗） | `ui/app/window.py` 的 `AppWindow.undo`、`redo`：最左欄的按鈕、快捷鍵與下方那句話都經它；正在切譜時前兩個是切法的上一下（`CutPage.undo`），不動譜庫；到哪一頁照 `Spot.area`，那一頁再以 `come_back(spot)` 打開改的地方。欄位裡有字時快捷鍵是欄位自己的（`parts.Field`）；改了就存的欄位打到一半的，先存好、自己算一步 |
 | 切譜那一頁：左邊每個聲部分到哪幾頁、標「這份裡沒有」，右邊每一頁切開、接回、丟掉、選聲部 | `ui/app/cut_page.py` 的 `CutPage`（改切法、這一頁自己的復原）與 `ui/app/cut_sheet.py` 的 `CutSheet`（排每一頁、畫、人做了什麼以訊號交出去）；打開、離開與收下由 `ui/app/catalog_page.py` 管 |
 | 演出那一頁（新視窗）：哪一場、哪一首打開了，人做的事交給譜庫核心 | `ui/app/concerts_page.py` 的 `ConcertsPage`；場次清單 `concert_list.py`、曲目單 `program_rows.py`、這一首的指揮與人數 `stage_pane.py` 與 `stage_rows.py`、從譜庫挑 `pick_page.py`。從別頁到一場的那一首是 `AppWindow.open_performance`，已經排了幾人由 `StagePane.show_assigned` 寫上 |
-| 離開欄位或按 Enter 才收、打到一半換到別處時算在原本那一個上的欄位（去點一份清單時等那一下按完才收）；日期與日曆（新視窗） | `ui/app/kept_field.py` 的 `KeptField`、`DateField`，日曆是 `month_panel.py` |
-| 經譜庫核心改一次，沒做成時說原因（新視窗） | `ui/app/doing.py` 的 `do` |
+| 改了就存、打到一半換到別場別首時算在原本那一個上的欄位（去點一份清單時等那一下按完才收）；日期與日曆（新視窗） | `ui/app/kept_field.py` 的 `KeptField`、`DateField`：就是給了 `saves` 的 `Field`，多記得寫的是誰的；日曆是 `month_panel.py` |
+| 經譜庫核心改一次，沒做成時說原因（新視窗） | `ui/app/doing.py` 的 `do`，回傳改好了、要改的不在了，還是寫不進這台電腦（可以再試） |
 | 在樂器表上改：點、拖、鍵盤、右鍵選單 | 看得到什麼、人做了什麼在 `ui/app/voice_rows.py` 的 `VoiceRows`，由訊號交出去；改譜庫、說話的是 `ui/app/sheet_editor.py` 的 `SheetEditor` |
 | 打聲部名稱時的建議（新視窗） | `ui/app/parts.py` 的 `suggest_voices`，候選是 `CatalogView.suggested_voices`；怎麼比對仍是 `core/voice_suggestions.py` |
 | 系統的深淺色：現在是哪一種、切換時通知、讓標題列跟著選的外觀 | `ui/app/system_appearance.py` 的 `SystemAppearance`；測試注入替身 |

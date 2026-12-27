@@ -23,7 +23,7 @@ from core.catalog_display import composer_name
 from core.catalog_models import (
     Composer, Concert, ConcertHeadcount, Edition, Movement, Part, Performance, Piece, edition_played, is_true, sort_order_key,
 )
-from core.catalog_rows import Rows, model_of, models_of
+from core.catalog_rows import Rows, as_model, models_of
 from core.catalog_voices import EditionVoices
 from core.concerts import Pick
 from core.models import Headcount
@@ -186,7 +186,7 @@ class ConcertsView:
             composers: 作曲家
         """
         self._rows, self._composers = rows, composers
-        found = [_entry(model_of(row, Concert)) for row in rows[SHEET_CONCERTS].values()]
+        found = [_entry(as_model(row, Concert)) for row in rows[SHEET_CONCERTS].values()]
         dated = sorted((entry for entry in found if entry.day), key=lambda entry: entry.day, reverse=True)
         # 新的在上；沒有日期的在最後
         self.entries: Tuple[ConcertEntry, ...] = (*dated, *(entry for entry in found if not entry.day))
@@ -247,9 +247,9 @@ class ConcertsView:
     def _row(self, performance: Performance) -> ProgramRow:
         """演出紀錄的一列在曲目單上的樣子"""
         piece_row = self._rows[SHEET_PIECES].get(performance.piece_id)
-        piece = model_of(piece_row, Piece) if piece_row else Piece(title=performance.piece_title)
+        piece = as_model(piece_row, Piece) if piece_row else Piece(title=performance.piece_title)
         movement_row = self._rows[SHEET_MOVEMENTS].get(performance.movement_id)
-        movement = model_of(movement_row, Movement) if movement_row else Movement(name=performance.movement_title)
+        movement = as_model(movement_row, Movement) if movement_row else Movement(name=performance.movement_title)
         edition = edition_played(performance.edition_id, piece, self._editions.get(piece.id, ())) if piece_row else None
         return ProgramRow(
             performance.piece_id, edition.id if edition else performance.edition_id, performance.movement_id, piece.title.strip(),

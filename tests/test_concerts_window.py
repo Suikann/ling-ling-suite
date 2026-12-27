@@ -16,10 +16,12 @@ from PySide6.QtWidgets import QApplication, QLineEdit
 
 from core.catalog_constants import SHEET_PERFORMANCES
 from core.catalog_rows import numbered_records
+from core.catalog_steps import Area, Spot
 from core.locale import get_locale, t
 from core.models import Headcount
 from tests.app_window_case import AppWindowTestCase
 from tests.page_layout import layout_problems, out_of_keyboard_reach
+from tests.saving_fields import SavingFieldCase
 from tests.test_elsewhere_window import ElsewhereWindowTestCase
 from tests.stocked_catalog import Stocked, StockedMovement, stock
 from ui.app.month_panel import MonthPanel
@@ -329,7 +331,7 @@ class TestProgram(ConcertsWindowCase):
         ])
         self.drag(window, "Ⅳ 水鄉綠野", "《神遊浯州醉金城》")
         self.assertEqual(self.program(window), [
-            "《神遊浯州醉金城》", "《春天》組曲 Ⅳ", "《望春風》", "《春天》組曲 Ⅰ、Ⅲ", "Ⅰ 杜鵑花開", "Ⅲ 苗嶺春早",
+            "《神遊浯州醉金城》", "春天 Ⅳ 水鄉綠野", "《望春風》", "《春天》組曲 Ⅰ、Ⅲ", "Ⅰ 杜鵑花開", "Ⅲ 苗嶺春早",
         ])
         window.undo()
         window.undo()
@@ -384,7 +386,7 @@ class TestProgram(ConcertsWindowCase):
         self.click(window, "加曲目")
         self.click_words(window, "譜庫的曲目", "春天")
         self.click(window, "加入 1 首")
-        self.assertIn("《春天》組曲 Ⅲ", self.program(window))
+        self.assertIn("春天 Ⅲ 苗嶺春早", self.program(window))
 
     def test_enter_after_the_name_of_a_movement_picks_that_movement(self):
         window = self.open_page(("夏季公演", "2027-07-17", "中山堂", ()))
@@ -392,7 +394,7 @@ class TestProgram(ConcertsWindowCase):
         self.type_words(self.field(window, "library.find"), "苗嶺")
         QTest.keyClick(self.field(window, "library.find"), Qt.Key_Return)
         self.click(window, "加入 1 首")
-        self.assertEqual(self.program(window), ["《春天》組曲 Ⅲ"])
+        self.assertEqual(self.program(window), ["春天 Ⅲ 苗嶺春早"])
 
     def test_what_was_ticked_stays_and_the_chosen_piece_leads_back(self):
         """挑到一半「加曲目」按不下去；點曲目單上本來就選著的那一首，也回到那一首"""
@@ -424,7 +426,8 @@ class TestProgram(ConcertsWindowCase):
         window = self.open_page(self.CONCERT)
         self.click_words(window, "曲目單", "Ⅲ 苗嶺春早")
         self.click(window, "開這首的譜")
-        self.assertIn("春天 Ⅲ 苗嶺春早", self.words_on(window))
+        self.assertIn("春天", self.words_on(window))
+        self.assertIn("Ⅲ 苗嶺春早", self.words_on(window))
         self.assertTrue(window._catalog.isVisible())
 
     def test_what_changes_behind_while_the_mouse_is_down_is_never_the_wrong_row(self):
@@ -727,6 +730,29 @@ class TestAnotherComputer(ElsewhereWindowTestCase):
         self.assertFalse(self.button(self.window, "加入").isEnabled())
 
 
+class TestSavingFields(ConcertsWindowCase, SavingFieldCase):
+    """名稱、日期、場地、指揮與獨奏跟其他改了就存的欄位一樣"""
+
+    def test_each_saves_like_the_others(self):
+        window = self.open_page(("夏季公演", "2027-07-17", "中山堂", ("望春風",)))
+        core = self.catalogs.core
+        concert = core.view.concerts.entries[0].id
+        row = core.view.concerts.concert(concert).rows[0].id
+        core.set_credits(row, conductor="社團指揮", soloist="高胡獨奏")
+        self.app.processEvents()
+
+        def entry():
+            """現在的那一場"""
+            return core.view.concerts.concert(concert).entry
+        spot = Spot(Area.PERFORMANCES, concert_id=concert, performance_id=row)
+        for name, words, stored in (
+            ("演出名稱", "冬季公演", lambda: entry().name), ("日期", "2027/12/01", lambda: entry().date.replace("-", "/")),
+            ("場地", "音樂廳", lambda: entry().venue), ("指揮", "客席指揮", lambda: core.view.concerts.stage(row).row.conductor),
+            ("獨奏", "二胡獨奏", lambda: core.view.concerts.stage(row).row.soloist),
+        ):
+            self.check_saving_field(window, name, words, stored, spot, lambda: window.open_performance(row))
+
+
 class TestLettingGo(ConcertsWindowCase):
     """按下到放開之間清單重寫、改到一半別處也在改：做的是人看到的那一件"""
 
@@ -742,8 +768,8 @@ class TestLettingGo(ConcertsWindowCase):
         core.set_credits(rows[1], conductor="乙指揮")
         core.remove_from_program([rows[2], rows[3]])
         self.app.processEvents()
-        self.assertEqual(self.program(window), ["《春天》組曲 Ⅰ", "《春天》組曲 Ⅲ", "《神遊浯州醉金城》"])
-        self.click_words(window, "曲目單", "《春天》組曲 Ⅲ")
+        self.assertEqual(self.program(window), ["春天 Ⅰ 杜鵑花開", "春天 Ⅲ 苗嶺春早", "《神遊浯州醉金城》"])
+        self.click_words(window, "曲目單", "春天 Ⅲ 苗嶺春早")
         self.activate(window)
         conductor = self.field(window, "concerts.conductor")
         conductor.setFocus()

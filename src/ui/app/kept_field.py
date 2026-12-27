@@ -7,8 +7,7 @@
 打好直接去點一份清單時，等那一下按完才收：收了清單可能重排（改日期），按到的就不是按下時看到的那一列。
 
 使用範例：
-    name = KeptField(phrase("concerts.name"))
-    name.changed.connect(lambda concert_id, words: core.set_concert(concert_id, name=words))
+    name = KeptField(phrase("concerts.name"), lambda concert_id, words: save_name(concert_id, words))   # 存成了沒有
     name.show_value(concert_id, "夏季公演")
 """
 from datetime import date
@@ -29,27 +28,26 @@ from ui.app.rows import DrawnList
 
 
 class KeptField(Field):
-    """離開或按 Enter 才收的欄位"""
+    """改了就存的欄位（Field 的 saves），另外記得寫的是誰的、去點清單時等一下才收"""
 
-    changed = Signal(object, str)  # 誰的，打了什麼（去掉前後空白）
-
-    def __init__(self, name: Words, hint: Words = "", icon_name: str = ""):
+    def __init__(self, name: Words, save: Callable[[Any, str], bool], hint: Words = "", icon_name: str = ""):
         """
         Args:
             name: 這一欄叫什麼
+            save: 收下了：誰的、打了什麼（去掉前後空白）；寫不進這台電腦時回傳 False，打的字留著可以再試
             hint: 空著時的提示
             icon_name: 左邊的圖示；不要時為空字串
         """
-        super().__init__(name, self._typed, hint)
+        super().__init__(name, self._typed, hint, saves=self._finish)
         self._owner: Any = None
-        self._shown = ""  # 沒有人改時寫什麼
+        self._save = save
         self._icon_name = icon_name
         self._is_held = False      # 正去點一份清單，那一下按完才收
-        self._later: List[Callable[[], Any]] = []  # 按完才說的
         self._is_choosing = False  # 正打開日曆挑：打到一半的還不算打好
+        self._is_saving = False    # 正在存：這時畫面會跟著重寫
+        self._later: List[Callable[[], bool]] = []  # 按完才做的
         if icon_name:
             self.setTextMargins(look.ICON + look.GAP, 0, 0, 0)
-        self.editingFinished.connect(self._finish)
 
     def show_value(self, owner: Any, words: str):
         """寫上現在的值；人正在打同一個的時候不動，換成別人的之前先收好打到一半的
@@ -58,43 +56,50 @@ class KeptField(Field):
             owner: 誰的（編號）
             words: 值
         """
-        if owner != self._owner:
-            self._collect()
-        elif (self.hasFocus() or self._is_held or self._is_choosing) and self.text() != self._shown:
-            self._shown = words
+        is_busy = self.is_typing or self._is_held or self._is_choosing or self._is_saving
+        if owner == self._owner and self.is_changed and is_busy:
+            self.kept = words
             return
-        self._owner, self._shown = owner, words
-        if self.text() != words:
-            self.setText(words)
-        self.setCursorPosition(0 if not self.hasFocus() else len(words))
+        if owner != self._owner and not self._is_saving:
+            self._collect()
+        self._owner = owner
+        self.keep(words)
 
     def hand_to(self, owner: Any):
         """同一個東西換了編號（一項的第一個樂章被別台拿掉）：打到一半的跟著過去，不收"""
         self._owner = owner
 
-    def commit(self):
-        """現在就收好打的；沒有改就沒有事"""
+    def commit(self) -> bool:
+        """現在就收好打的；沒有改就沒有事。寫不進這台電腦時回傳 False"""
         self._is_held = False
         later, self._later = self._later, []
-        for tell in later:
-            tell()
-        self._collect()
+        return all([tell() for tell in later] + [self._collect()])
 
-    def _collect(self):
+    def _collect(self) -> bool:
         """收下打的，算在現在的 owner 上"""
-        words, owner = self.text().strip(), self._owner
-        if owner is None or words == self._shown:
-            return
-        self._shown = words
-        self._take(owner, words)
+        words = self.text().strip()
+        if self._owner is None or words == self.kept:
+            self.keep(self.kept)
+            return True
+        return self._take(words)
 
-    def _take(self, owner: Any, words: str):
-        """收下了：說改成什麼"""
-        self._tell(partial(self.changed.emit, owner, words))
+    def _take(self, words: str) -> bool:
+        """打的要存成什麼"""
+        return self._put(self._owner, words)
 
-    def _tell(self, tell: Callable[[], Any]):
-        """說改了什麼；正去點一份清單時等那一下按完，那一下可能先換到別首、別場去了"""
-        self._later.append(tell) if self._is_held else tell()
+    def _put(self, owner: Any, value: str) -> bool:
+        """存；正去點一份清單時等那一下按完，那一下可能先換到別首、別場去了"""
+        if self._is_held:
+            self._later.append(partial(self._put, owner, value))
+            return True
+        self._is_saving = True
+        try:
+            is_stored = self._save(owner, value)
+        finally:
+            self._is_saving = False
+        if is_stored and owner == self._owner:
+            self.keep(self.kept)  # 存好之後畫面已經重寫過，kept 是存成的樣子
+        return is_stored
 
     def _typed(self, _words: str):
         """打了一個字"""
@@ -115,19 +120,8 @@ class KeptField(Field):
         """等那一下按完（只有等的時候才裝）；換到別的視窗時也不等了"""
         if event.type() in (QEvent.MouseButtonRelease, QEvent.WindowDeactivate):
             QApplication.instance().removeEventFilter(self)
-            QTimer.singleShot(0, self, self._let_go)
+            QTimer.singleShot(0, self, self.commit)
         return False
-
-    def _let_go(self):
-        """那一下按完了：收好打的"""
-        self.commit()
-
-    def keyPressEvent(self, event):
-        """Esc 改回原本的"""
-        if event.key() == Qt.Key_Escape and self.text() != self._shown:
-            self.setText(self._shown)
-        else:
-            super().keyPressEvent(event)
 
     def icon_box(self) -> QRect:
         """左邊的圖示在哪裡"""
@@ -145,17 +139,17 @@ class KeptField(Field):
 class DateField(KeptField):
     """日期：打字，或點左邊的圖示、按下鍵開日曆"""
 
-    chosen = Signal(object, str)  # 誰的，「年-月-日」；清空的是空字串
-    misread = Signal(str)         # 打的看不懂，欄位已經改回原本的
+    misread = Signal(str)  # 打的看不懂，欄位已經改回原本的
 
-    def __init__(self, name: Words, today: Callable[[], date], busy: Callable[[], Collection[date]]):
+    def __init__(self, name: Words, save: Callable[[Any, str], bool], today: Callable[[], date], busy: Callable[[], Collection[date]]):
         """
         Args:
             name: 這一欄叫什麼
+            save: 收下了：誰的、「年-月-日」，清空的是空字串；同 KeptField
             today: 今天
             busy: 有演出的日子，日曆上標一點
         """
-        super().__init__(name, phrase("concerts.date.hint"), "performances")
+        super().__init__(name, save, phrase("concerts.date.hint"), "performances")
         self._today, self._busy, self._stored, self._length = today, busy, "", 0
         self._pressed: Any = None  # 按在左邊的圖示上時，那時是誰的
         self.setMouseTracking(True)
@@ -177,26 +171,18 @@ class DateField(KeptField):
             self.setText(words)
         self._length = len(words)
 
-    def _take(self, owner: Any, words: str):
-        """看懂打的；看不懂就改回原本的"""
+    def _take(self, words: str) -> bool:
+        """看懂打的；看不懂的、只是換一種寫法的，改回原本的"""
         try:
             day = typed_date(words, self._today())
         except ValueError:
-            self._put_back()
-            self._tell(partial(self.misread.emit, words))
-            return
-        stored = day.isoformat() if day else ""
+            self.keep(day_text(self._stored))
+            self.misread.emit(words)
+            return True
         if day is not None and day == day_of(self._stored):
-            self._put_back()  # 只是換一種寫法
-            return
-        self._shown = day_text(stored)
-        self.setText(self._shown)
-        self._tell(partial(self.chosen.emit, owner, stored))
-
-    def _put_back(self):
-        """改回原本的"""
-        self._shown = day_text(self._stored)
-        self.setText(self._shown)
+            self.keep(day_text(self._stored))
+            return True
+        return self._put(self._owner, day.isoformat() if day else "")
 
     def open_calendar(self):
         """打開日曆，從現在的那一天看起；打到一半的字不先說看不懂，挑好就換成挑的，沒挑就留著接著打"""
@@ -207,16 +193,13 @@ class DateField(KeptField):
             """點了一天；日曆開著時換到別場的不算"""
             if owner != self._owner:
                 return
-            is_same = new == day_of(self._stored)
-            self._shown = day_text(new.isoformat())
-            self.setText(self._shown)
-            if not is_same:
-                self.chosen.emit(owner, new.isoformat())
+            self.setText(day_text(new.isoformat()))
+            self._collect()
 
         def closed():
             """日曆關了；焦點已經在別處的，打到一半的照平常收"""
             self._is_choosing = False
-            if not self.hasFocus():
+            if self.window().focusWidget() is not self:
                 self.commit()
         panel = MonthPanel(self, day, self._today(), self._busy())
         panel.picked.connect(picked)

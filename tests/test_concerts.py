@@ -156,7 +156,7 @@ class TestConcerts(ConcertCase):
         for remove, gone in ((self.core.remove_piece, self.breeze), (self.core.remove_movement, third), (self.core.remove_voice, voice)):
             remove(gone)
         self.core.take_back(next(each.mark for each in self.core.thrown if each.concert_id == concert_id))
-        self.assertEqual(self.program(concert_id), ["《望春風》", "《春天》組曲 3 苗嶺春早", "《將軍令》"])
+        self.assertEqual(self.program(concert_id), ["《望春風》", "春天 3 苗嶺春早", "《將軍令》"])
         for mark in [each.mark for each in self.core.thrown]:
             self.core.take_back(mark)
         self.assertEqual([(self.program(concert_id), [self.counts(row) for row in (breeze, movement, general)])], before)
@@ -189,7 +189,7 @@ class TestProgram(ConcertCase):
         self.core.move_in_program([one, three, four], "")
         self.assertEqual(self.program(concert_id), ["《春天》組曲 Ⅰ、Ⅲ、Ⅳ", "《望春風》", "《將軍令》"])
         self.core.move_in_program([three], general)
-        self.assertEqual(self.program(concert_id), ["《春天》組曲 Ⅰ、Ⅳ", "《望春風》", "《將軍令》", "《春天》組曲 Ⅲ"])
+        self.assertEqual(self.program(concert_id), ["《春天》組曲 Ⅰ、Ⅳ", "《望春風》", "《將軍令》", "春天 Ⅲ 苗嶺春早"])
         self.core.move_in_program([three], four)
         self.assertEqual(self.program(concert_id), ["《春天》組曲 Ⅰ、Ⅳ、Ⅲ", "《望春風》", "《將軍令》"])
         for _time in range(3):
@@ -227,7 +227,7 @@ class TestProgram(ConcertCase):
         before = self.credits(concert_id)
         self.core.move_in_program([breeze], four)
         self.assertEqual(self.credits(concert_id), [
-            ("《春天》組曲 Ⅰ、Ⅲ", "甲指揮", ""), ("《春天》組曲 Ⅳ", "乙指揮", "高胡獨奏"), ("《望春風》", "", ""),
+            ("《春天》組曲 Ⅰ、Ⅲ", "甲指揮", ""), ("春天 Ⅳ 水鄉綠野", "乙指揮", "高胡獨奏"), ("《望春風》", "", ""),
         ])
         self.core.move_in_program([breeze], three)
         self.assertEqual(self.credits(concert_id), before)
@@ -274,7 +274,7 @@ class TestProgram(ConcertCase):
             Pick(self.spring, first, conductor="甲指揮"), Pick(self.spring, third, conductor="甲指揮"),
             Pick(self.spring, fourth, conductor="乙指揮", soloist="高胡獨奏"),
         ])
-        self.assertEqual(self.credits(there), [("《春天》組曲 Ⅰ、Ⅲ", "甲指揮", ""), ("《春天》組曲 Ⅳ", "乙指揮", "高胡獨奏")])
+        self.assertEqual(self.credits(there), [("《春天》組曲 Ⅰ、Ⅲ", "甲指揮", ""), ("春天 Ⅳ 水鄉綠野", "乙指揮", "高胡獨奏")])
 
     def test_taking_one_off_leaves_the_library_alone(self):
         concert_id = self.a_concert(self.breeze, self.general)

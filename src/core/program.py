@@ -14,6 +14,8 @@
 from dataclasses import dataclass
 from typing import List, Sequence, Tuple, TypeVar
 
+from core.movement_names import program_line
+
 
 @dataclass(frozen=True)
 class Played:
@@ -79,11 +81,10 @@ def soloist_of(item: Sequence[Played]) -> str:
 
 
 def item_text(item: Sequence[Played]) -> str:
-    """節目單上寫的一項：「《春天》組曲 Ⅰ、Ⅲ、Ⅳ」；沒有編號的樂章寫名稱，曲名自己有書名號的不再加"""
+    """節目單上寫的一項：「《春天》組曲 Ⅰ、Ⅲ、Ⅳ」，只演一個樂章時「春天 Ⅳ 水鄉綠野」；沒有曲名時為空字串"""
     first = item[0]
-    title = first.title if "《" in first.title or not first.title else f"《{first.title}》"
-    movements = "、".join(words for words in (each.number or each.movement for each in item) if words)
-    return " ".join(words for words in (f"{title}{first.form}", movements) if words)
+    movements = [(each.number, each.movement) for each in item if each.number or each.movement]
+    return program_line(first.title, first.form, movements) if first.title else ""
 
 
 def program_text(items: Sequence[Sequence[Played]]) -> str:

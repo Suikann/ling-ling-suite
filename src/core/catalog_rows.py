@@ -115,11 +115,6 @@ def core_records(rows: Sequence[Sequence[str]], sheet: str) -> Dict[str, Tuple[i
             continue
         found.setdefault(row_id, (number, record))
     return found
-def model_of(row: Row, model_class: Type[T]) -> T:
-    """譜庫內容的一列換成資料模型（只取模型有的欄）"""
-    return model_class(**{each.name: row[each.name] for each in fields(model_class) if each.name in row})
-
-
 def models_of(rows: Iterable[Row], model_class: Type[T]) -> List[T]:
     """譜庫內容的每一列換成資料模型"""
-    return [model_of(row, model_class) for row in rows]
+    return [as_model(row, model_class) for row in rows]

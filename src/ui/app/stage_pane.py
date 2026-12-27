@@ -3,13 +3,13 @@
 演出右邊那一欄：曲目單選到的一首（或一項）在這場的指揮、獨奏與每個聲部幾個人
 
 使用範例：
-    pane = StagePane(open_piece)
+    pane = StagePane(open_piece, set_credit)
     pane.show_stages([view.concerts.stage(row_id)], is_past=False)
     pane.rows.counted.connect(core.set_stage_headcount)
 """
 from typing import Any, Callable, Optional, Sequence, Tuple
 
-from PySide6.QtCore import QEvent, QTimer, Signal
+from PySide6.QtCore import QEvent, QTimer
 from PySide6.QtWidgets import QGridLayout, QWidget
 
 from core.concert_view import StageView
@@ -24,12 +24,11 @@ from ui.app.stage_rows import StageColumns, StageRows, headcount_words
 class StagePane(QWidget):
     """一首在這場"""
 
-    credited = Signal(str, str, str)  # 演出紀錄的編號，conductor 或 soloist，改成什麼
-
-    def __init__(self, open_piece: Callable[[], Any]):
+    def __init__(self, open_piece: Callable[[], Any], credit: Callable[[str, str, str], bool]):
         """
         Args:
             open_piece: 「開這首的譜」做什麼
+            credit: 改指揮或獨奏：演出紀錄的編號，conductor 或 soloist，改成什麼；寫不進這台電腦時回傳 False
         """
         super().__init__()
         self._stages: Sequence[StageView] = ()
@@ -38,10 +37,12 @@ class StagePane(QWidget):
         self._is_past = False
         self._title = ShortText("", "title")
         self._open = PushButton(phrase("concerts.open_piece"), open_piece, icon_name="catalog")
-        self.conductor = KeptField(phrase("concerts.conductor"), phrase("concerts.conductor"))
-        self.soloist = KeptField(phrase("concerts.soloist"), phrase("concerts.soloist"))
-        self.conductor.changed.connect(lambda row_id, words: self.credited.emit(row_id, "conductor", words))
-        self.soloist.changed.connect(lambda row_id, words: self.credited.emit(row_id, "soloist", words))
+        self.conductor = KeptField(
+            phrase("concerts.conductor"), lambda row_id, words: credit(row_id, "conductor", words), phrase("concerts.conductor"),
+        )
+        self.soloist = KeptField(
+            phrase("concerts.soloist"), lambda row_id, words: credit(row_id, "soloist", words), phrase("concerts.soloist"),
+        )
         self._people = Text("", "muted")
         self._why = Text("", "muted")
         self._columns, self.rows = StageColumns(), StageRows()
@@ -91,10 +92,9 @@ class StagePane(QWidget):
         self.rows.show_voices(stages)
         self._write_people()
 
-    def commit(self):
-        """收好指揮與獨奏打到一半的"""
-        self.conductor.commit()
-        self.soloist.commit()
+    def commit(self) -> bool:
+        """收好指揮與獨奏打到一半的；寫不進這台電腦時回傳 False"""
+        return all([self.conductor.commit(), self.soloist.commit()])
 
     def show_assigned(self, count: Optional[int]):
         """已經排了幾個人；還不知道時為 None

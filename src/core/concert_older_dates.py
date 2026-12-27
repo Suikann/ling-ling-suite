@@ -14,7 +14,7 @@ from typing import Dict, List, Mapping
 
 from core.catalog_constants import SHEET_CONCERTS, SHEET_HEADERS, SHEET_PERFORMANCES
 from core.catalog_models import Concert
-from core.catalog_rows import Row, Rows, model_of
+from core.catalog_rows import Row, Rows, as_model
 from core.concerts import is_unfilled, placed_id, when_and_where
 from core.typed_date import day_of
 
@@ -48,13 +48,13 @@ def with_older_dates(base: Rows, remote: Rows, rows: Rows) -> Rows:
     for concert_id, listed in typed.items():
         program = [row_id for row_id, row in rows[SHEET_PERFORMANCES].items() if row["concert_id"] == concert_id]
         places = [listed.get(row_id) for row_id in program]
-        if all(place == places[0] for place in places) and not is_unfilled(model_of(concerts[concert_id], Concert)):
+        if all(place == places[0] for place in places) and not is_unfilled(as_model(concerts[concert_id], Concert)):
             concerts[concert_id] = {**concerts[concert_id], **places[0]}
             continue
         for row_id, changed in listed.items():
             there = _concert_at(concerts, {**concerts[concert_id], **changed})
             performances[row_id] = {**performances[row_id], "concert_id": there}
-        if is_unfilled(model_of(concerts[concert_id], Concert)) and all(performances[each]["concert_id"] != concert_id for each in program):
+        if is_unfilled(as_model(concerts[concert_id], Concert)) and all(performances[each]["concert_id"] != concert_id for each in program):
             del concerts[concert_id]
     return {**rows, SHEET_CONCERTS: concerts, SHEET_PERFORMANCES: performances}
 
@@ -70,7 +70,7 @@ def _concert_at(concerts: Dict[str, Row], wanted: Mapping[str, str]) -> str:
     place = when_and_where(wanted["date"], wanted["venue"])
     found: List[str] = [
         row_id for row_id, row in concerts.items() if when_and_where(row["date"], row["venue"]) == place
-        and (row["date"].strip() or is_unfilled(model_of(row, Concert)))
+        and (row["date"].strip() or is_unfilled(as_model(row, Concert)))
     ]
     if found:
         return found[0]

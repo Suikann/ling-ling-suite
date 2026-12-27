@@ -44,7 +44,7 @@ class ConcertsPage(QWidget):
     """演出"""
 
     folded = Signal(bool)          # 人收起（True）或打開（False）場次清單
-    piece_wanted = Signal(str, str)  # 「開這首的譜」：曲目與樂章的編號
+    piece_wanted = Signal(str, str, str)  # 「開這首的譜」：曲目、樂章與版本的編號
     _changed = Signal()            # 譜庫改了；譜庫核心在做這件事的執行緒通知，經它回到主執行緒
 
     def __init__(self, core: CatalogCore, window: "AppWindow", folded: bool):
@@ -67,14 +67,13 @@ class ConcertsPage(QWidget):
         self._concerts = ConcertList(self._create, folded)
         self._concerts.opened.connect(self.open_concert)
         self._concerts.folded.connect(self.folded)
-        self._name = KeptField(phrase("concerts.name"), phrase("concerts.name"))
+        self._name = KeptField(phrase("concerts.name"), partial(self._set_concert, "name"), phrase("concerts.name"))
         self._name.setProperty("role", "title")
-        self._date = DateField(phrase("concerts.date"), lambda: core.today, lambda: core.view.concerts.days)
+        self._date = DateField(
+            phrase("concerts.date"), partial(self._set_concert, "date"), lambda: core.today, lambda: core.view.concerts.days,
+        )
         self._weekday = Text("", "muted")
-        self._venue = KeptField(phrase("concerts.venue"), phrase("concerts.venue"), "venue")
-        self._name.changed.connect(lambda concert_id, words: self._set_concert(concert_id, name=words))
-        self._venue.changed.connect(lambda concert_id, words: self._set_concert(concert_id, venue=words))
-        self._date.chosen.connect(lambda concert_id, stored: self._set_concert(concert_id, date=stored))
+        self._venue = KeptField(phrase("concerts.venue"), partial(self._set_concert, "venue"), phrase("concerts.venue"), "venue")
         self._date.misread.connect(self._say_misread)
         self._more = PushButton(phrase("concerts.more"), self._open_more, icon_name="down")
         self._program = ProgramRows()
@@ -84,8 +83,7 @@ class ConcertsPage(QWidget):
         self._program.vanished.connect(lambda: window.say(phrase("concerts.row.gone")))
         self._add_button = PushButton(phrase("concerts.pick.open"), self._start_picking, icon_name="plus")
         self._copy = PushButton(phrase("concerts.copy"), self._copy_program, icon_name="copy")
-        self._stage = StagePane(self._open_piece)
-        self._stage.credited.connect(self._set_credit)
+        self._stage = StagePane(self._open_piece, self._set_credit)
         self._stage.rows.counted.connect(self._set_headcount)
         self._stage.rows.misread.connect(lambda words: window.say(phrase("library.people.misread", words=words)))
         self._pick = PickPage()
@@ -246,16 +244,16 @@ class ConcertsPage(QWidget):
 
     # --- 改這一場 ---
 
-    def _do(self, change: Callable[[], Any], done: Callable[[Any], Any] = lambda _result: None, gone: str = "concerts.gone") -> bool:
+    def _do(self, change: Callable[[], Any], done: Callable[[Any], Any] = lambda _result: None, gone: str = "concerts.gone") -> Done:
         """改一次；沒做成時說原因，畫面回到現在的樣子"""
         try:
-            is_done = do(self._window, change, done, gone) is Done.DONE
+            result = do(self._window, change, done, gone)
         except OnHuaXia as error:
             self._window.say(on_huaxia_words(error))
-            is_done = False
-        if not is_done:
+            result = Done.GONE
+        if result is not Done.DONE:
             self.refresh()
-        return is_done
+        return result
 
     def _create(self):
         """「新演出」：日期先填一個月後，焦點到名稱"""
@@ -268,10 +266,12 @@ class ConcertsPage(QWidget):
             self._name.setFocus()
         self._do(lambda: self._core.add_concert(date=day.isoformat()), opened)
 
-    def _set_concert(self, concert_id: str, **values: str):
-        """改名稱、日期或場地；日期改好了，剛才說看不懂的那句話收走"""
-        if self._do(lambda: self._core.set_concert(concert_id, **values)) and "date" in values:
+    def _set_concert(self, column: str, concert_id: str, value: str) -> bool:
+        """改名稱（name）、日期（date）或場地（venue）；日期改好了，剛才說看不懂的那句話收走。寫不進這台電腦時回傳 False"""
+        result = self._do(lambda: self._core.set_concert(concert_id, **{column: value}))
+        if result is Done.DONE and column == "date":
             self._window.unsay(self._misread)
+        return result is not Done.NOT_STORED
 
     def _say_misread(self, words: str):
         """打的日期看不懂"""
@@ -364,9 +364,11 @@ class ConcertsPage(QWidget):
 
     # --- 這一首 ---
 
-    def _set_credit(self, row_id: str, column: str, words: str):
-        """改指揮或獨奏"""
-        self._do(lambda: self._core.set_credits(row_id, **{column: words}), gone="concerts.row.gone")
+    def _set_credit(self, row_id: str, column: str, words: str) -> bool:
+        """改指揮或獨奏；寫不進這台電腦時回傳 False"""
+        return self._do(
+            lambda: self._core.set_credits(row_id, **{column: words}), gone="concerts.row.gone",
+        ) is not Done.NOT_STORED
 
     def _set_headcount(self, row_id: str, part_id: str, headcount):
         """改這場人數；那一首還在的話，不在的是聲部"""
@@ -378,15 +380,18 @@ class ConcertsPage(QWidget):
         concert = self._still_there()
         stage = self._core.view.concerts.stage(rows_in(concert, self._chosen)[0]) if concert and self._chosen else None
         if stage is not None:
-            self.piece_wanted.emit(stage.row.piece_id, stage.row.movement_id)
+            self.piece_wanted.emit(stage.row.piece_id, stage.row.movement_id, stage.row.edition_id)
 
     # --- 換譜庫、關閉視窗 ---
 
     def leave(self):
         """收好欄位裡打到一半的，不再聽原本的譜庫"""
-        for each in (self._name, self._date, self._venue, self._stage):
-            each.commit()
+        self.save_typed()
         self._stop_listening()
+
+    def save_typed(self) -> bool:
+        """欄位裡打到一半的先存好；寫不進這台電腦時回傳 False"""
+        return all([each.commit() for each in (self._name, self._date, self._venue, self._stage)])
 
     # --- 版面 ---
 

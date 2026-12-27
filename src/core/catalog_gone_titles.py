@@ -14,7 +14,7 @@ from typing import Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
 from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES
 from core.catalog_display import movement_text, piece_text
 from core.catalog_models import Composer, Movement, Piece
-from core.catalog_rows import Row, Rows, model_of, models_of
+from core.catalog_rows import Row, Rows, as_model, models_of
 from core.catalog_thrown import Thrown
 
 
@@ -45,10 +45,10 @@ def with_gone_titles(rows: Rows, earlier: Iterable[Mapping[str, Mapping[str, Row
         piece = find(SHEET_PIECES, piece_id)
         found = {}
         if piece is not None and not row["piece_title"].strip() and (sheet == SHEET_LOANS or piece_id not in rows[SHEET_PIECES]):
-            found["piece_title"] = piece_text(model_of(piece, Piece), pieces, composers, locale)
+            found["piece_title"] = piece_text(as_model(piece, Piece), pieces, composers, locale)
         movement = find(SHEET_MOVEMENTS, row["movement_id"]) if sheet == SHEET_PERFORMANCES else None
         if movement is not None and not row["movement_title"].strip() and row["movement_id"] not in rows[SHEET_MOVEMENTS]:
-            found["movement_title"] = movement_text(model_of(movement, Movement))
+            found["movement_title"] = movement_text(as_model(movement, Movement))
         return found
     pieces = models_of(rows[SHEET_PIECES].values(), Piece)
     composers = models_of(rows[SHEET_COMPOSERS].values(), Composer)

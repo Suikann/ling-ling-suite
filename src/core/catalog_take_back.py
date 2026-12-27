@@ -27,7 +27,7 @@ from core.catalog_cuts import combined_labels
 from core.catalog_left_out import THINGS, left_out_of, reachable
 from core.catalog_models import Concert, is_true
 from core.catalog_owners import owners_of
-from core.catalog_rows import Row, Rows, model_of
+from core.catalog_rows import Row, Rows, as_model
 from core.catalog_scores import score_place, without_scores
 from core.catalog_steps import RowChange, Spot, Step
 from core.catalog_thrown import Thrown
@@ -337,7 +337,7 @@ def _entry(thrown: Thrown, rows: Rows, several: Collection[str]) -> Optional[Thr
 def _is_made_again(thrown: Thrown, now: Row, rows: Rows) -> bool:
     """刪掉的那一場又有了，不是拿回來的：舊版泠靈加了同一天、同一個場地的一筆，算出來的編號一樣；原本的曲目單一首都不在"""
     program = [change.row_id for change in thrown.step.changes if change.sheet == SHEET_PERFORMANCES and change.after is None]
-    return thrown.sheet == SHEET_CONCERTS and bool(program) and is_placed(model_of(now, Concert)) and not any(
+    return thrown.sheet == SHEET_CONCERTS and bool(program) and is_placed(as_model(now, Concert)) and not any(
         row_id in rows[SHEET_PERFORMANCES] for row_id in program
     )
 
