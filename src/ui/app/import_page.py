@@ -360,9 +360,9 @@ class ImportPage(QWidget):
         """寫上第幾首、要問的、要注意的，與能不能匯入；不動檔案的清單，名稱改到一半也不受影響"""
         draft, batch, view = self._draft, self._batch, self._view()
         together = batch.drafts if batch.is_suite else [draft]
-        # 正在放進去時不問：已經寫進譜庫、還沒換頁的那一下會看到自己
-        self._asked = Question(Asks.NOTHING) if self._importing else view.question(draft.wanted, draft.about.choice)
-        self._show_question(view, together)
+        if not self._importing:  # 正在放進去時留著選好的樣子：已經寫進譜庫、還沒換頁的那一下再問會看到自己
+            self._asked = view.question(draft.wanted, draft.about.choice)
+            self._show_question(view, together)
         self._show_place()
         self._warning.set_words(self._warnings(view, together))
         can_do = not self._blocked and not self._importing
@@ -399,7 +399,7 @@ class ImportPage(QWidget):
         if draft.is_blank:
             asked = Question(Asks.NOTHING)
         told: Words = ""
-        alike = view.alike_pieces(draft.wanted) if asked.asks is Asks.NOTHING and not asked.pieces and not self._importing else ()
+        alike = view.alike_pieces(draft.wanted) if asked.asks is Asks.NOTHING and not asked.pieces else ()
         if asked.asks is Asks.NOTHING and asked.pieces:
             told = phrase("import.fills", piece=namesake_words(asked.pieces[0]))
         elif alike:

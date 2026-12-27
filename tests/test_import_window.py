@@ -333,6 +333,7 @@ class TestNamesakes(ImportCase):
                 self.click(window, "匯入譜庫")
                 self.assertTrue(self.files.waiting.wait(30))
                 self.assertFalse(self.can_import(window, "匯入中"))
+                self.assertEqual([option[1] for option in self.options(window) if option[0]], [f"就是鄧雨賢的「望春風」，{way}"], "選的還看得到")
                 self.click(window, "匯入中")
                 self.files.release()
                 self.said(window, "匯入了「望春風」")

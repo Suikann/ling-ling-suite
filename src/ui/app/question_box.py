@@ -258,7 +258,7 @@ def namesake_words(one: Namesake, title: str = "") -> Phrase:
 
 
 def _chosen_key(asked: Question, choice: Choice) -> Optional[OptionKey]:
-    """選了哪一個選項；還沒選、選過的不算數了、正在放進去而不問了時為 None"""
+    """選了哪一個選項；還沒選、選過的不算數了、不問了時為 None"""
     if not asked.pieces or asked.asks is Asks.GONE or asked.lacks in (Lacks.CHOICE, Lacks.GONE) or choice.way is None:
         return None
     if choice.way is Way.NAMESAKE:
