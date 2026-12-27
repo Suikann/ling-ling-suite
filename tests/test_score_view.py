@@ -29,12 +29,14 @@ from core.catalog_import import PieceImport, VoiceImport
 from core.locale import get_locale, t
 from services.page_drawer import DrawJob, MusicJob, OpenJob
 from tests.app_window_case import AppWindowTestCase
-from tests.page_layout import layout_problems, out_of_keyboard_reach
+from tests.page_layout import WIDTHS, layout_problems, out_of_keyboard_reach, wider_letters
 from tests.scaled_window import PAGE_TOP, SCROLLED, grab_window, hold_window, on_screen
 from tests.synthetic_pdfs import (
     A4, MarkedPage, dotted_pdf, encrypted_pdf, framed_pdf, heavy_scan_pdf, marked_pdf,
 )
 from ui.app import look
+from ui.app.parts import PushButton
+from ui.app.score_pane import ScorePane
 from ui.app.score_view import ScoreView
 from ui.app.window import Place
 
@@ -791,6 +793,39 @@ class TestScorePaneLayout(ScoreTestCase):
         window.resize(1300, 700)
         self.assertIn("1 頁", self.words_on(window))
         self.assertFalse(self.button(window, "收起譜").icon().isNull())
+
+    def test_what_fits_is_looked_at_again_when_the_letters_change(self):
+        """寬度不變、字變寬又變回來：那一排寫得下什麼，跟重新拉到這個寬度一樣"""
+        window = self.window_with(self.pdf("總譜.pdf", MarkedPage(RED)), {"口白": self.pdf("口白.pdf", MarkedPage(BLUE))})
+        window.resize(1400, 700)
+        self.click_words(window, "樂器表", "口白")
+        self.wait_for(lambda: "1 頁" in self.words_on(window), "頁數")
+
+        def shown() -> list:
+            """那一欄看得到的字，與按鈕有沒有圖示"""
+            pane = window.findChild(ScorePane)
+            return self.words_on(pane) + [(each.text(), each.icon().isNull()) for each in pane.findChildren(PushButton) if each.isVisible()]
+
+        def shown_after_pulling(width: int) -> list:
+            """重新拉到這個寬度"""
+            for there in (width + 1, width):
+                window.resize(there, 700)
+                self.app.processEvents()
+            return shown()
+        for language in ("zh_TW", "en"):
+            window.go(Place.SETTINGS)
+            self.choose(window, "介面語言" if get_locale() == "zh_TW" else "Language", language)
+            window.go(Place.CATALOG)
+            different = 0
+            for width in WIDTHS[::2]:
+                with self.subTest(language=language, width=width):
+                    normal = shown_after_pulling(width)
+                    with wider_letters(window, 130):
+                        wide = shown()
+                        self.assertEqual(wide, shown_after_pulling(width), "字變寬")
+                    self.assertEqual(shown(), normal, "字變回來")
+                    different += wide != normal
+            self.assertGreater(different, 0, "沒有一種寬度量得到放不下的")
 
     def test_every_state_is_tidy_and_within_reach_of_the_keyboard(self):
         """看著一份、缺譜、不在這台電腦上、打不開、收起來：中英文各一次"""

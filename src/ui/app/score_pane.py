@@ -9,7 +9,7 @@
 """
 from dataclasses import dataclass
 from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Tuple, Union
-from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtWidgets import QApplication, QSizePolicy, QStackedWidget, QWidget
 from core.catalog_take_back import ThrownEntry
 from core.catalog_view import VoiceEntry
@@ -281,6 +281,13 @@ class ScorePane(QWidget):
         super().resizeEvent(event)
         self._fit()
 
+    def event(self, event) -> bool:
+        """上面那一排的字變長變短（換語言、換字型）時重新看放得下什麼"""
+        handled = super().event(event)
+        if event.type() == QEvent.LayoutRequest:
+            self._fit()
+        return handled
+
     def refit(self):
         """這一列能做的變了，例如以前的譜滿 30 天了：重新看有哪幾顆按鈕"""
         self._fit()
@@ -288,12 +295,8 @@ class ScorePane(QWidget):
     def _fit(self):
         """這個寬度寫得下什麼：按鈕都要在，名稱看得到開頭，剩下的依序是頁數、選聲部組的（樂器表的右鍵選單裡也有）與它前面那句話"""
         roomy, now = self.width() >= look.VIEW_ROOM, self._old is None
-        buttons = [self._fold] if now else []
-        for tool in self._tools:
-            shown = now and self._voice is not None and tool.fits(self._voice)
-            tool.button.setVisible(shown)
-            buttons += [tool.button] if shown else []
-        self._fold.setVisible(now)
+        tools = [tool for tool in self._tools if now and self._voice is not None and tool.fits(self._voice)]
+        buttons = [*([self._fold] if now else []), *(tool.button for tool in tools)]
         self._old_bar.set_narrow(not roomy)
         for each in (self._name, self._pages, self._group, self._ungrouped, *buttons):
             each.ensurePolished()  # 還沒出現過的不知道自己的字級與內距
@@ -301,18 +304,20 @@ class ScorePane(QWidget):
         left -= sum(button.full_width() + look.GAP for button in buttons)
         for button in buttons:
             button.show_icon(roomy and left >= 0)
-        spare = [tool.button for tool in self._tools if tool.button in buttons and tool.can_wait(self._voice)]
+        spare = [tool.button for tool in tools if tool.can_wait(self._voice)]
         room = self.width() - 2 * look.PAD - look.GAP - min(self._name.sizeHint().width(), look.NAME_ROOM)
         while spare and sum(button.sizeHint().width() + look.GAP for button in buttons) > room:
-            buttons.remove(spare[0])
-            spare.pop(0).hide()
+            buttons.remove(spare.pop(0))
+        for button in (self._fold, *(tool.button for tool in self._tools)):
+            button.setVisible(button in buttons)  # 看定了才一次開關：先開再關，這一排會一直以為又變了
         is_ungrouped = now and self._voice is not None and bool(self._voice.number) and not self._voice.section
         for each, wanted in ((self._pages, now), (self._group, is_ungrouped), (self._ungrouped, is_ungrouped)):
             needed = max(each.sizeHint().width(), each.minimumSizeHint().width(), each.minimumWidth()) + 2 * look.GAP
             shown = wanted and roomy and left >= needed
             each.setVisible(shown)
             left -= needed if shown else 0
-        self._top.layout().activate()  # 馬上排好，不等下一輪：拖著視窗邊時才不會疊在一起
+        for each in (self._top, self._old_bar, self):
+            each.layout().activate()  # 馬上排好，不等下一輪：拖著視窗邊時才不會疊在一起
 
     def _tell_pages(self, count: int):
         """打開了，寫上有幾頁"""
