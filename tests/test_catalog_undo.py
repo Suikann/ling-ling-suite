@@ -16,7 +16,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    NUMBERED_SHEETS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
+    NUMBERED_SHEETS, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
 )
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_elsewhere import TakenItem
@@ -286,6 +286,50 @@ class TestOneStep(EveryChange, CoreTestCase):
         self.core.undo()
         self.assertEqual((self.core.view.pieces, self.core.can_undo), ((), False))
 
+    def test_putting_everything_back_leaves_what_can_be_redone(self):
+        """加了又刪、等於沒改：剛剛復原的還是可以重做；最後真的改了什麼才不行"""
+        piece = self.piece("望春風", "梆笛")
+        first = self.parts(piece)[0]
+        self.core.set_headcount(first, Headcount(2))
+        self.core.undo()
+        with self.core.one_step():
+            self.core.remove_voice(self.core.add_voice(piece, "", "二胡"))
+            self.assertTrue(self.core.can_redo)
+            self.core.remove_voice(self.core.add_voice(piece, "", "高胡"))
+        self.core.redo()
+        self.assertEqual(self.heads(piece), [2])
+        self.core.undo()
+        with self.core.one_step():
+            self.core.remove_voice(self.core.add_voice(piece, "", "二胡"))
+            self.core.rename_voice(first, "曲笛")
+        self.assertFalse(self.core.can_redo)
+
+    def test_what_someone_else_does_meanwhile_still_ends_what_can_be_redone(self):
+        """背後加了又刪的時候，人在畫面上改了別的：剛剛復原的不能重做了；人自己復原的那一件可以"""
+        for undone in (False, True):
+            with self.subTest(undone=undone):
+                self.setUp()
+                piece = self.piece("望春風", "梆笛")
+                first = self.parts(piece)[0]
+                self.core.set_headcount(first, Headcount(2))
+                self.core.undo()
+
+                def by_hand():
+                    """人改了名稱，也許馬上復原"""
+                    self.core.rename_voice(first, "曲笛")
+                    if undone:
+                        self.core.undo()
+                with self.core.one_step():
+                    added = self.core.add_voice(piece, "", "二胡")
+                    thread = threading.Thread(target=by_hand)
+                    thread.start()
+                    thread.join(10)
+                    self.core.remove_voice(added)
+                self.assertEqual(self.core.can_redo, undone)
+                self.core.redo()
+                voice = self.core.view.piece(piece).voices[0]
+                self.assertEqual((voice.name, voice.headcount), ("曲笛", Headcount()))
+
     def test_neighbours_removed_together_come_back_in_order(self):
         """排序欄空白的舊資料照工作表的先後排"""
         for removed in ((1, 2), (2, 1), (0, 1, 2), (3, 1, 2)):
@@ -439,6 +483,22 @@ class TestOtherComputers(EveryChange, GoogleCoreTestCase):
         self.assertEqual({entry[0] for entry in self.shown(self.mine)} & {"春天組曲", "夏天組曲"}, set())
         self.mine.redo()
         self.assertEqual([entry[1] for entry in self.shown(self.mine) if entry[0] == "春天組曲"], ["顧冠仁"])
+
+    def test_what_can_be_redone_follows_a_composer_found_to_be_shared_meanwhile(self):
+        """加了又刪的那一步做到一半時，作曲家跟別台的併成一位：放回去的重做認得併好的那一位"""
+        self.mine.import_piece(PieceImport("春天組曲", "顧冠仁", "", ()))
+        self.mine.import_piece(PieceImport("秋天組曲", "顧冠仁", "", ()))
+        self.mine.undo()
+        self.theirs.import_piece(PieceImport("夏天組曲", "顧冠仁", "", ()))
+        self.theirs.send_now()
+        with self.mine.one_step():
+            added = self.mine.add_voice(self.empty.id, "", "二胡")
+            self.synced()
+            self.mine.remove_voice(added)
+        self.assertEqual(self.mine.redo().skipped, 0)
+        self.assertEqual([entry[1] for entry in self.shown(self.mine) if entry[0] == "秋天組曲"], ["顧冠仁"])
+        self.synced()
+        self.assertEqual([row["name"] for row in self.rows_of(SHEET_COMPOSERS)].count("顧冠仁"), 1)
 
     def test_a_composer_gone_meanwhile_is_told(self):
         """重做回來的曲目用到的作曲家別台已經拿掉：不留下找不到人的編號，也不默默變空白"""

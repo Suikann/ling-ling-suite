@@ -100,7 +100,7 @@ class Round(CoreTestCase):
         core = self.open(self.files)
         past, here = [self.stored()], 0  # 每一步之後的樣子，現在在第幾個
         for _step in range(STEPS):
-            roll, turns = chance.random(), core.turns
+            roll = chance.random()
             if roll < 0.5:
                 if chance.random() < 0.3:
                     with core.one_step():
@@ -111,8 +111,6 @@ class Round(CoreTestCase):
                 if self.stored() != past[here]:
                     past, here = [*past[:here + 1], self.stored()], here + 1
                     self.assertFalse(core.can_redo)
-                elif core.turns != turns:  # 改了又改回去：不是一步，但原本可以重做的沒有了
-                    past = past[:here + 1]
             elif roll < 0.92:
                 is_undo = roll < 0.75
                 done, there = core.undo() if is_undo else core.redo(), here + (-1 if is_undo else 1)

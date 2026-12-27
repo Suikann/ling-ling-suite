@@ -107,6 +107,18 @@ class _Together(threading.local):
     mark = ""
 
 
+@dataclass
+class _Unfinished:
+    """還在做的一步（one_step）清掉了哪些可以重做的；做到最後等於沒有改時放回去
+
+    Attributes:
+        undone: 清掉的
+        turns: 這一步上次改完時是第幾次（CatalogCore.turns）；之後別的執行緒也改過的話，清掉的就不放回去
+    """
+    undone: Tuple[Step, ...] = ()
+    turns: int = -1
+
+
 @dataclass(frozen=True)
 class _Delivery:
     """送一次：跟 Google 上的合好的、要寫哪幾格，與寫之前 Google 上的"""
@@ -149,7 +161,7 @@ class CatalogCore:
         self._store = LocalCatalog(folder, files)
         self._lock = threading.Lock()
         self._turns, self._together = 0, _Together()
-        self._unfinished_steps: Set[str] = set()  # 還在做的那幾步（Step.mark）
+        self._unfinished_steps: Dict[str, _Unfinished] = {}  # 還在做的那幾步，以 Step.mark 認
         self._listeners: List[Callable[[], None]] = []
         self._status_listeners: List[Callable[[], None]] = []
         opened = self._store.open(locale)
@@ -414,7 +426,7 @@ class CatalogCore:
             step = step_between(self._state.rows, rows, spot)
             if step.is_empty:
                 return Travelled(spot, skipped, is_changed=False)
-            self._keep_changed(replace(self._state, rows=rows, steps=self._with_step(step), undone=()))
+            self._keep_step(replace(self._state, rows=rows), step)
         self._tell()
         self._tell_status()
         return Travelled(spot, skipped)
@@ -444,7 +456,7 @@ class CatalogCore:
             )
             conflicts = tuple(each for each in state.conflicts if each != conflict)
             self._to_compare = True
-            self._keep_changed(replace(state, rows=rows, conflicts=conflicts, steps=self._with_step(step), undone=()), base)
+            self._keep_step(replace(state, rows=rows, conflicts=conflicts), step, base)
         self._tell()
         self._tell_status()
         return True
@@ -554,22 +566,42 @@ class CatalogCore:
             yield  # 已經在另一段裡面，跟著它算
             return
         mark = self._together.mark = _random_id()
-        self._unfinished_steps.add(mark)
+        self._unfinished_steps[mark] = _Unfinished()
         try:
             yield
         finally:
             self._together.mark = ""
-            self._unfinished_steps.discard(mark)
+            del self._unfinished_steps[mark]
             self._tell_status()
 
-    def _with_step(self, step: Step) -> Tuple[Step, ...]:
-        """記下剛做的一步；在「算一步」的那一段裡時，併進那一段的那一步"""
-        steps, mark = self._state.steps, self._together.mark
+    def _keep_step(self, state: CatalogState, step: Step, base: Optional[Rows] = None) -> None:
+        """寫下人做的一步，記成可以復原的；又改了別的，剛剛復原的就不能重做了。_lock 拿著時呼叫
+
+        在「算一步」的那一段裡時，併進那一段的那一步。併完等於沒有改的不算一步，這一段清掉的重做也放回去，除非別的執行緒
+        這段時間也改過。
+
+        Args:
+            state: 改了之後的，steps 與 undone 由這裡換
+            step: 這一步
+            base: 同 _keep_changed
+
+        Raises:
+            OSError: 寫不進這台電腦，維持原本的樣子
+        """
+        steps, undone, mark = self._state.steps, (), self._together.mark
+        unfinished = self._unfinished_steps.get(mark)
+        if unfinished and unfinished.turns != self._turns:
+            unfinished.undone = self._state.undone
         place = next((place for place, each in enumerate(steps) if mark and each.mark == mark), None)
         if place is None:
-            return (*steps, replace(step, mark=mark))[-STEPS_KEPT:]
-        both = joined(steps[place], step)
-        return (*steps[:place], *(() if both.is_empty else (both,)), *steps[place + 1:])
+            steps = (*steps, replace(step, mark=mark))[-STEPS_KEPT:]
+        else:
+            both = joined(steps[place], step)
+            undone = unfinished.undone if both.is_empty else ()
+            steps = (*steps[:place], *(() if both.is_empty else (both,)), *steps[place + 1:])
+        self._keep_changed(replace(state, steps=steps, undone=undone), base)
+        if unfinished:
+            unfinished.turns = self._turns
 
     def _travel(self, is_undo: bool) -> Optional[Travelled]:
         """復原或重做一步：這一步從一邊拿出來，真的改掉了什麼放進另一邊；早就跟改之前一樣的跳過"""
@@ -626,8 +658,7 @@ class CatalogCore:
             if state == self._state:
                 self._look_over()  # 壞掉的譜換成同一份好的，內容一樣，也要再傳
                 return result
-            step = step_between(self._state.rows, state.rows, spot(result))
-            self._keep_changed(replace(state, steps=self._with_step(step), undone=()))
+            self._keep_step(state, step_between(self._state.rows, state.rows, spot(result)))
         self._tell()
         self._tell_status()
         return result
@@ -762,6 +793,8 @@ class CatalogCore:
 
     def _with_composers_of(self, found: Reconciled) -> CatalogState:
         """兩台各加的作曲家合的時候併成一位，復原與重做記的也跟著換"""
+        for unfinished in tuple(self._unfinished_steps.values()):
+            unfinished.undone = with_merged_composers(unfinished.undone, self._state.rows, found.rows)
         steps, undone = (with_merged_composers(each, self._state.rows, found.rows) for each in (self._state.steps, self._state.undone))
         return replace(self._state, steps=steps, undone=undone)
 
