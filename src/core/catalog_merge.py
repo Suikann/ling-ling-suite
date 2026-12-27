@@ -111,6 +111,38 @@ def merged(base: Rows, local: Rows, remote: Rows) -> Merged:
     return Merged(rows, next_base, tuple(conflict.seen_in(remote) for conflict in conflicts))
 
 
+def typed_over(before: Rows, after: Rows, base: Rows, seen: Rows) -> Tuple[Rows, Tuple[Conflict, ...]]:
+    """人打字的時候別處把同一格改掉了，打好的還沒存就收進來了：跟平常兩邊改到同一格一樣，兩邊的都留著讓人選，不默默蓋掉
+
+    Args:
+        before: 存之前的內容，別處改的已經在裡面
+        after: 存了打好的之後
+        base: 上次同步時的樣子
+        seen: 人開始打字時看到的內容；以它當成上次的樣子來比
+
+    Returns:
+        (下次的 base：那幾格換成人看到的，改到同一格的)；沒有這種時 base 照原樣
+    """
+    result, conflicts = dict(base), []
+    for sheet, rows in after.items():
+        order = ordering(sheet)
+        skipped = {*FILLED_COLUMNS[sheet], *((order.key,) if order else ()), SHEET_HEADERS[sheet][0]}
+        for row_id, row in rows.items() if rows is not before[sheet] else ():
+            old, there, at_start = (side[sheet].get(row_id) for side in (before, base, seen))
+            if old is None or there is None or row == old:
+                continue
+            for keys in dict.fromkeys(cell_of(sheet, key) for key in row if row[key] != old[key] and key not in skipped):
+                start = [at_start[key] if at_start is not None else "" for key in keys]
+                if [old[key] for key in keys] not in (start, [row[key] for key in keys]) and all(old[key] == there[key] for key in keys):
+                    known = result[sheet] = {**result[sheet]}
+                    if at_start is None:
+                        known.pop(row_id, None)
+                    else:
+                        known[row_id] = {**known[row_id], **dict(zip(keys, start))}
+                    conflicts.append(Conflict(sheet, (row_id,), keys).seen_in(base))
+    return result if conflicts else base, tuple(conflicts)
+
+
 def _set_row(rows: Dict[str, Row], row_id: str, row: Optional[Row]) -> None:
     """換成 row；None 是沒有這一列"""
     rows.pop(row_id, None)

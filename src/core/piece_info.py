@@ -20,7 +20,13 @@ from core.catalog_display import composer_label, composer_named, text_key
 from core.catalog_models import Composer
 from core.file_name_format import DEFAULT_FORMAT, FileNaming, format_problem, name_file
 from core.models import format_duration, parse_duration
-from core.movement_names import is_movement_numeral, movement_numeral, movement_title, program_line
+from core.movement_names import in_number_order, is_movement_numeral, movement_numeral, movement_title, program_line
+
+# 時長寫了單位的：幾分幾秒（秒的單位可以不寫）、只有分（可以有小數）、只有秒；秒不到 60
+_MINUTE, _SECOND = "(?:分鐘?|['′’])", "(?:秒鐘?|[\"″”]|''|′′|’’)"
+_MINUTES_SECONDS = re.compile(
+    rf"(?P<minutes>[0-9]+){_MINUTE}(?P<seconds>[0-5]?[0-9]){_SECOND}?|(?P<only>[0-5]?[0-9]){_SECOND}|(?P<whole>[0-9]+(?:\.[0-9]+)?){_MINUTE}"
+)
 
 # 選單列出來的曲種；其他的自己打
 GENRES = ("國樂合奏", "協奏曲", "絲竹", "獨奏與重奏")
@@ -104,12 +110,15 @@ class PieceInfo:
         if number and not is_movement_numeral(number):
             number = self.values.get(InfoField.NUMBER, "")
         name = now[InfoField.MOVEMENT]
+        if not number and not name and len(self.movements) > 1 and self.movement_id:  # 有好幾個樂章的不能都清空
+            number, name = (self.values.get(each, "") for each in (InfoField.NUMBER, InfoField.MOVEMENT))
         others = [
             (number, name) if movement_id == self.movement_id else (numeral, called)
             for movement_id, numeral, called in self.movements
         ]
-        if not self.movement_id and (number or name):
+        if not self.movement_id:
             others.append((number, name))
+        others = in_number_order([each for each in others if any(each)], lambda each: each[0])
         composer = composer_named(now[InfoField.COMPOSER], self.composers) if now[InfoField.COMPOSER] else None
         template = DEFAULT_FORMAT if format_problem(self.file_format) else self.file_format
         return Preview(
@@ -141,12 +150,18 @@ def minutes_text(seconds: Optional[int]) -> str:
 
 
 def typed_duration(text: str) -> Optional[int]:
-    """人打的時長換成秒：12.5、12:30；空白是 None
+    """人打的時長換成秒：12.5、12:30、12 分 30 秒、12'30"、1 分鐘 30、45 秒；空白是 None
 
     Raises:
-        ValueError: 看不懂
+        ValueError: 看不懂，或太長
     """
-    return parse_duration(text.replace("分鐘", "").replace("分", ""))
+    plain = re.sub(r"\s", "", unicodedata.normalize("NFKC", text))
+    found = _MINUTES_SECONDS.fullmatch(plain) if plain else None
+    if found is None:
+        return parse_duration(plain)
+    if found["whole"]:
+        return parse_duration(found["whole"])
+    return parse_duration(f"{found['minutes'] or 0}:{int(found['seconds'] or found['only']):02}")
 
 
 def typed_year(text: str) -> str:

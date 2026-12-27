@@ -46,7 +46,7 @@ from core.catalog_edits import SheetEdits
 from core.catalog_elsewhere import Elsewhere, FromPages, TakenItem, ToChoose, Unread, removal_of
 from core.catalog_elsewhere import found as found_elsewhere
 from core.catalog_import import PieceImport, add_import
-from core.catalog_merge import Merged, without_base
+from core.catalog_merge import Merged, typed_over, without_base
 from core.catalog_models import WholeCatalog
 from core.catalog_reconcile import Reconciled, Tabs, reconciled
 from core.catalog_renames import given_names, rename_tasks, with_known_names, with_moved, without_moved_home
@@ -615,7 +615,9 @@ class CatalogCore(ScoreActions):
 
     # --- 曲目資訊 ---
 
-    def set_info(self, piece_id: str, movement_id: str, edition_id: str, field: InfoField, text: str) -> str:
+    def set_info(
+        self, piece_id: str, movement_id: str, edition_id: str, field: InfoField, text: str, seen: Optional[CatalogView] = None,
+    ) -> str:
         """改曲目資訊的一欄（core/piece_edits.py）：整套共用的每個樂章都改，版本的只改那個版本
 
         Args:
@@ -624,6 +626,7 @@ class CatalogCore(ScoreActions):
             edition_id: 打開的是哪個版本
             field: 哪一欄
             text: 人打的字
+            seen: 人開始打字時看到的 view；打字的時候別處改了同一格的，列成要人選的。省略時直接換掉
 
         Returns:
             改完之後是哪個樂章：填了第幾樂章才成為樂章的是新的編號
@@ -636,7 +639,7 @@ class CatalogCore(ScoreActions):
         """
         return self._change(
             lambda edits: set_info(edits, piece_id, movement_id, edition_id, field, text),
-            lambda place: Spot(Area.INFO, piece_id, place, edition_id=self._told_edition(edition_id)),
+            lambda place: Spot(Area.INFO, piece_id, place, edition_id=self._told_edition(edition_id)), seen=seen,
         )
 
     def _told_edition(self, edition_id: str) -> str:
@@ -647,15 +650,19 @@ class CatalogCore(ScoreActions):
 
     # --- 整個譜庫一套的設定 ---
 
-    def set_file_format(self, template: str) -> None:
+    def set_file_format(self, template: str, seen: Optional[CatalogView] = None) -> None:
         """改檔名格式（core/file_name_format.py），整個譜庫一起換；Drive 上的檔名之後跟著改
+
+        Args:
+            template: 新的格式
+            seen: 同 set_info
 
         Raises:
             BadFormat: 這個格式不能用
             CatalogReadOnly: 這次不能改譜庫
             OSError: 寫不進這台電腦，維持原本的樣子
         """
-        self._change(lambda edits: set_file_format(edits, template), lambda _done: Spot(Area.SETTINGS))
+        self._change(lambda edits: set_file_format(edits, template), lambda _done: Spot(Area.SETTINGS), seen=seen)
 
     def _spot_of(self, part_id: str) -> Spot:
         """樂器表的一列在哪裡"""
@@ -796,7 +803,7 @@ class CatalogCore(ScoreActions):
 
     def _change(
         self, plan: Callable[[SheetEdits], T], spot: Callable[[T], Spot] = lambda _result: Spot(),
-        noted: Callable[[CatalogState], CatalogState] = lambda state: state,
+        noted: Callable[[CatalogState], CatalogState] = lambda state: state, seen: Optional[CatalogView] = None,
     ) -> T:
         """套用一次改動並寫下；全部的改動都經這裡，自己比出改了什麼，記成可以復原的一步。改完跟原本一樣時不寫也不通知
 
@@ -804,6 +811,7 @@ class CatalogCore(ScoreActions):
             plan: 看著現在的內容放進改動；丟出例外就什麼都不改
             spot: 以 plan 的回傳值說改在哪裡，復原時帶人回去
             noted: 改好之後另外記下只留在這台電腦的（切法），跟著一起寫下；不算改動，復原時不動
+            seen: 人開始打字時看到的 view；之後別處把同一格改掉了的，兩邊的都留著讓人選（core/catalog_merge.py 的 typed_over）
 
         Returns:
             plan 的回傳值
@@ -813,11 +821,11 @@ class CatalogCore(ScoreActions):
             batch = CatalogBatch(state.tables(), set(), state.locale, _random_id)
             result = plan(batch)
             return state.with_tables({sheet: batch.result(sheet) for sheet in CORE_SHEETS}), result
-        return self._apply(edited, spot, noted)
+        return self._apply(edited, spot, noted, seen)
 
     def _apply(
         self, change: Callable[[CatalogState], Tuple[CatalogState, T]], spot: Callable[[T], Spot],
-        noted: Callable[[CatalogState], CatalogState] = lambda state: state,
+        noted: Callable[[CatalogState], CatalogState] = lambda state: state, seen: Optional[CatalogView] = None,
     ) -> T:
         """_change 的內裡：直接交出改好的內容（只換列）與回傳值，不經 SheetEdits"""
         self._check_writable()
@@ -826,7 +834,12 @@ class CatalogCore(ScoreActions):
             if state == self._state:
                 self._look_over()  # 壞掉的譜換成同一份好的，內容一樣，也要再傳
                 return result
-            self._keep_step(noted(state), step_between(self._state.rows, state.rows, spot(result)))
+            base = None
+            if seen is not None and self._base is not None:
+                base, conflicts = typed_over(self._state.rows, state.rows, self._base, seen.rows)
+                state = replace(state, conflicts=(*state.conflicts, *conflicts))
+                base = base if conflicts else None
+            self._keep_step(noted(state), step_between(self._state.rows, state.rows, spot(result)), base)
             self._clean_up()
         self._tell()
         self._tell_status()
@@ -1137,6 +1150,7 @@ class CatalogCore(ScoreActions):
         Returns:
             有沒有變
         """
+        state = without_moved_home(self._state, with_left_over(state))
         state = with_known_names(self._state, self._base_rows, state, base, self._names, self._given)
         state = replace(state, cuts=moved_cuts(state.cuts, self._state.rows, state.rows))
         if state == self._state and base == self._base:
@@ -1150,7 +1164,6 @@ class CatalogCore(ScoreActions):
             self._store.save(state)
         else:
             state = self._store.save_read(state, base)
-        state = without_moved_home(self._state, with_left_over(state))
         self._state, self._base, self._view = state, base, view
         self._look_over()
         return not is_same

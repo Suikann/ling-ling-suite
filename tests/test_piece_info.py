@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_COMPOSERS, SHEET_OVERVIEW
+from core.catalog_constants import SHEET_COMPOSERS, SHEET_OVERVIEW, SHEET_PIECES
 from core.catalog_steps import Area, Spot
 from core.piece_edits import BadInfo, InfoProblem
 from core.piece_info import FIELD_ON_OVERVIEW, GENRES, InfoField
@@ -75,7 +75,7 @@ class TestWhatIsShared(InfoTestCase):
                 self.assertEqual([self.value(field, movement) for movement in range(3)], [*others, expected])
 
     def test_every_way_of_writing_the_number(self):
-        for text in ("6", "VI", "Ⅵ", "六", "第六樂章"):
+        for text in ("6", "VI", "Ⅵ", "六", "第六樂章", "06", "6.", "VI.", "６"):
             with self.subTest(text=text):
                 self.set(InfoField.NUMBER, "4")
                 self.set(InfoField.NUMBER, text)
@@ -105,10 +105,19 @@ class TestWhatIsShared(InfoTestCase):
         self.assertEqual(info.values[InfoField.DURATION], "3")
 
     def test_the_time_is_shown_as_minutes(self):
-        for typed, shown in (("12", "12"), ("12.5", "12.5"), ("12:30", "12.5"), ("8:20", "8:20"), ("12 分", "12"), ("", "")):
+        for typed, shown in (
+            ("12", "12"), ("12.5", "12.5"), ("12:30", "12.5"), ("8:20", "8:20"), ("12 分", "12"), ("", ""), ("4分05", "4:05"),
+            ("1分鐘30", "1.5"), ("5分30秒", "5.5"), ("4'05\"", "4:05"), ("4′05″", "4:05"), ("45秒", "0:45"), ("１２分３０秒", "12.5"),
+        ):
             with self.subTest(typed=typed):
                 self.set(InfoField.DURATION, typed)
                 self.assertEqual(self.value(InfoField.DURATION), shown)
+
+
+    def test_a_time_that_cannot_be_read_is_not_kept_as_something_else(self):
+        for typed in ("4分75", "5分半", "1小時", "4.5分30秒", "半", "4'05'30"):
+            with self.subTest(typed=typed):
+                self.assertIs(self.refused(InfoField.DURATION, typed), InfoProblem.DURATION)
 
 
 class TestMovements(InfoTestCase):
@@ -125,6 +134,18 @@ class TestMovements(InfoTestCase):
         piece = self.core.view.piece(self.wind)
         self.assertEqual((piece.movement, [voice.part_id for voice in piece.voices]), (None, voices))
         self.assertEqual(self.value(InfoField.DURATION, piece=self.wind), "6")
+
+    def test_becoming_the_whole_piece_again_throws_nothing_away(self):
+        movement = self.set(InfoField.MOVEMENT, "序", piece=self.wind)
+        self.core.set_info(self.wind, movement, "", InfoField.MOVEMENT, "")
+        self.assertEqual(self.core.thrown, ())
+
+    def test_a_blank_edition_field_of_a_piece_without_editions_is_no_change(self):
+        piece = self.core._change(lambda edits: edits.add(SHEET_PIECES, {"title": "先建的"}))
+        turns = self.core.turns
+        for field in (InfoField.PUBLISHER, InfoField.YEAR, InfoField.EDITION):
+            self.core.set_info(piece, "", "", field, " ")
+        self.assertEqual((self.core.turns, self.core.view.piece(piece).all_editions), (turns, ()))
 
     def test_they_go_in_the_order_of_their_numbers(self):
         self.set(InfoField.NUMBER, "2", 2)
@@ -171,6 +192,19 @@ class TestRefused(InfoTestCase):
         self.assertIs(self.refused(InfoField.EDITION, "", piece=self.wind, edition=second.id), InfoProblem.NO_EDITION_NAME)
         self.set(InfoField.EDITION, "總譜縮排版", piece=self.wind, edition=first.id)
         self.assertEqual([each.name for each in self.core.view.piece(self.wind).all_editions], ["總譜縮排版", "手抄譜"])
+
+    def test_an_edition_without_a_name_goes_by_its_publisher(self):
+        """清單、Drive 上的資料夾都照出版社叫：改了、清空了之後也要分得出來"""
+        self.core._change(lambda edits: add_places(edits, self.wind))
+        first, second = (each.id for each in self.core.view.piece(self.wind).all_editions)
+        self.set(InfoField.PUBLISHER, "學藝", piece=self.wind, edition=first)
+        self.set(InfoField.PUBLISHER, "香港中樂團", piece=self.wind, edition=second)
+        self.set(InfoField.EDITION, "", piece=self.wind, edition=second)
+        self.assertEqual([each.name for each in self.core.view.piece(self.wind).all_editions], ["學藝", "香港中樂團"])
+        self.assertIs(self.refused(InfoField.PUBLISHER, "學藝", piece=self.wind, edition=second), InfoProblem.SAME_EDITION_NAME)
+        self.assertIs(self.refused(InfoField.PUBLISHER, "", piece=self.wind, edition=second), InfoProblem.NO_EDITION_NAME)
+        self.set(InfoField.EDITION, "縮排版", piece=self.wind, edition=second)
+        self.set(InfoField.PUBLISHER, "學藝", piece=self.wind, edition=second)
 
     def test_the_only_edition_needs_no_name(self):
         self.set(InfoField.EDITION, "總譜", piece=self.wind)
@@ -225,6 +259,23 @@ class TestPreview(InfoTestCase):
         self.assertEqual(self.previewed(self.core, self.wind), ("《望春風》", "望春風", "01-望春風-梆笛.pdf"))
         self.assertEqual(self.previewed(self.core, self.wind, number="1", movement="序"), ("望春風 Ⅰ 序", "望春風 Ⅰ 序", "01-序-梆笛.pdf"))
 
+    def test_they_are_listed_in_the_order_they_will_have(self):
+        place = self.spring, self.movements[2]
+        self.assertEqual(self.previewed(self.core, *place, number="2")[0], "《春天》 Ⅰ、Ⅱ、Ⅲ")
+        self.set(InfoField.NUMBER, "2")
+        self.assertEqual(self.previewed(self.core, *place)[0], "《春天》 Ⅰ、Ⅱ、Ⅲ")
+
+    def test_a_movement_cannot_be_left_with_nothing(self):
+        """編號清空、也沒有名稱的不收：照原本的寫"""
+        self.set(InfoField.MOVEMENT, "")
+        self.assertEqual(self.previewed(self.core, self.spring, self.movements[2], number=""), (
+            "《春天》 Ⅰ、Ⅲ、Ⅳ", "春天 Ⅳ", "01-春天 Ⅳ-梆笛 曲笛.pdf",
+        ))
+
+    def test_the_only_movement_left_with_nothing_is_the_whole_piece(self):
+        movement = self.set(InfoField.NUMBER, "1", piece=self.wind)
+        self.assertEqual(self.previewed(self.core, self.wind, movement, number=""), ("《望春風》", "望春風", "01-望春風-梆笛.pdf"))
+
     def test_what_cannot_be_read_yet_stays(self):
         self.assertEqual(self.previewed(self.core, self.spring, self.movements[2], title="", number="尾")[1], "春天 Ⅳ 水鄉綠野")
 
@@ -243,6 +294,91 @@ class TestPreview(InfoTestCase):
         self.set(InfoField.TITLE, "江南")
         piece = self.core.view.piece(*place)
         self.assertEqual(shown[1:], (piece.full_title, drive_names(self.core._state, [piece.voices[0].part_id])[piece.voices[0].part_id]))
+
+
+class TestTypedMeanwhile(GoogleCoreTestCase):
+    """人在一欄打字的時候，別處把同一欄改掉了、已經收進來"""
+
+    def setUp(self):
+        super().setUp()
+        self.core, self.other = self.started(), self.started("另一台")
+        self.piece = next(entry.id for entry in self.core.view.pieces if entry.title == "望春風")
+
+    def typed(self, field: InfoField, before: str, theirs: str, mine: str, core: CatalogCore = None) -> str:
+        """先都是 before；人開始打字，另一台改成 theirs，收進來之後才存 mine。回傳這台現在寫什麼"""
+        for text, core in ((before, self.core), (theirs, self.other)):
+            seen = self.core.view
+            core.set_info(self.piece, "", core.view.piece(self.piece).edition_id, field, text)
+            self.sync()
+        self.assertEqual(self.value(self.core, field), theirs)
+        self.core.set_info(self.piece, "", self.core.view.piece(self.piece).edition_id, field, mine, seen)
+        self.sync()
+        return self.value(self.core, field)
+
+    def sync(self) -> None:
+        """兩台都送完、讀過"""
+        for core in (self.core, self.other, self.core):
+            core.look()
+            self.jobs.advance(60)
+
+    def value(self, core: CatalogCore, field: InfoField) -> str:
+        """一台電腦上那一欄寫什麼"""
+        return core.view.info(self.piece).values[field]
+
+    def test_it_is_asked_instead_of_written_over(self):
+        for field, before, theirs, mine in (
+            (InfoField.TITLE, "四季", "春光", "雨夜花"), (InfoField.NOTES, "一", "別台寫的", "這台寫的"), (InfoField.LEVEL, "", "難", "中"),
+            (InfoField.COMPOSER, "顧冠仁", "彭修文", "劉天華"), (InfoField.PUBLISHER, "", "學藝", "香港中樂團"), (InfoField.DURATION, "5", "6", "7"),
+        ):
+            for option in (0, 1):
+                with self.subTest(field=field, option=option):
+                    self.assertEqual(self.typed(field, before, theirs, mine), mine)
+                    self.assertEqual(self.value(self.other, field), theirs)
+                    asked, = self.core.elsewhere.to_choose
+                    self.assertTrue(self.core.choose(asked, option))
+                    self.sync()
+                    values = {self.value(core, field) for core in (self.core, self.other)}
+                    self.assertEqual(len(values), 1)
+                    self.assertIn(values.pop(), (mine, theirs))
+                    self.assertEqual((self.core.elsewhere.to_choose, self.core.status.unsent), ((), 0))
+
+    def test_both_values_come_out_of_the_choice(self):
+        found = set()
+        for option in (0, 1):
+            self.typed(InfoField.NOTES, "一", "別台寫的", "這台寫的")
+            self.core.choose(self.core.elsewhere.to_choose[0], option)
+            self.sync()
+            found.add(self.value(self.other, InfoField.NOTES))
+        self.assertEqual(found, {"別台寫的", "這台寫的"})
+
+    def test_the_same_words_need_no_choice(self):
+        self.assertEqual(self.typed(InfoField.NOTES, "一", "一樣", "一樣"), "一樣")
+        self.assertEqual((self.core.elsewhere.to_choose, self.core.status.unsent), ((), 0))
+
+    def test_another_field_changed_meanwhile_is_no_question(self):
+        seen = self.core.view
+        self.other.set_info(self.piece, "", self.other.view.piece(self.piece).edition_id, InfoField.LEVEL, "難")
+        self.sync()
+        self.core.set_info(self.piece, "", self.core.view.piece(self.piece).edition_id, InfoField.NOTES, "這台寫的", seen)
+        self.sync()
+        self.assertEqual((self.value(self.other, InfoField.NOTES), self.value(self.other, InfoField.LEVEL)), ("這台寫的", "難"))
+        self.assertEqual(self.core.elsewhere.to_choose, ())
+
+    def test_undoing_it_leaves_what_the_other_wrote(self):
+        self.typed(InfoField.NOTES, "一", "別台寫的", "這台寫的")
+        self.core.undo()
+        self.sync()
+        self.assertEqual([self.value(core, InfoField.NOTES) for core in (self.core, self.other)], ["別台寫的"] * 2)
+        self.assertEqual((self.core.elsewhere.to_choose, self.core.status.unsent), ((), 0))
+
+    def test_a_piece_the_other_made_a_movement_of_gets_no_second_one(self):
+        seen = self.core.view
+        self.other.set_info(self.piece, "", self.other.view.piece(self.piece).edition_id, InfoField.MOVEMENT, "序")
+        self.sync()
+        self.core.set_info(self.piece, "", self.core.view.piece(self.piece).edition_id, InfoField.NUMBER, "2", seen)
+        self.sync()
+        for core in (self.core, self.other):
+            self.assertEqual([(each.number, each.name) for each in core.view.piece(self.piece).places], [("Ⅱ", "序")])
 
 
 class TestOnTheSheet(GoogleCoreTestCase):

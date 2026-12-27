@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.movement_names import movement_numeral, movement_title, movement_words, program_line
+from core.movement_names import in_number_order, movement_numeral, movement_title, movement_words, program_line
 
 
 class TestMovementNames(unittest.TestCase):
@@ -20,8 +20,18 @@ class TestMovementNames(unittest.TestCase):
                 self.assertEqual(movement_numeral(words), "Ⅳ")
         self.assertEqual([movement_numeral(words) for words in ("1", "十", "12", "第十一樂章")], ["Ⅰ", "Ⅹ", "Ⅻ", "Ⅺ"])
 
+    def test_after_the_twelfth_it_is_written_in_digits(self):
+        for words in ("13", "１３", "XIII", "十三", "第十三樂章", "13.", "013"):
+            with self.subTest(words=words):
+                self.assertEqual(movement_numeral(words), "13")
+        self.assertEqual([movement_numeral(words) for words in ("二十", "二十一", "XXIV", "04", "4.", "IV.")], ["20", "21", "24", "Ⅳ", "Ⅳ", "Ⅳ"])
+
+    def test_the_order_of_their_numbers(self):
+        self.assertEqual(in_number_order(["Ⅲ", "13", "Ⅰ"], str), ["Ⅰ", "Ⅲ", "13"])
+        self.assertEqual(in_number_order(["Ⅲ", "", "Ⅰ"], str), ["Ⅲ", "", "Ⅰ"])
+
     def test_what_is_not_a_number_stays_as_written(self):
-        for words in ("", "尾聲", "13", "0"):
+        for words in ("", "尾聲", "0", "Mix", "十面埋伏", "VIX", "一二"):
             self.assertEqual(movement_numeral(words), words)
 
     def test_the_piece_comes_first(self):

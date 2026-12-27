@@ -21,7 +21,7 @@ from core.catalog_edits import SheetEdits
 from core.catalog_models import Composer, Duration, Edition, Movement, Piece, sort_order_key
 from core.catalog_register import active_edition
 from core.catalog_rows import numbered_models, numbered_records, read_models
-from core.movement_names import movement_numeral, movement_place
+from core.movement_names import in_number_order, movement_numeral, movement_place
 from core.piece_info import InfoField, typed_duration, typed_year
 from core.voice_edits import NotThere, edition_to_edit
 
@@ -141,18 +141,21 @@ def _check_distinct(edits: SheetEdits, piece_id: str, composers: Sequence[Compos
 # --- 版本的 ---
 
 def _set_edition(edits: SheetEdits, piece_id: str, edition_id: str, field: InfoField, text: str) -> None:
-    """改版本那一列的一欄；有兩個以上版本時不能沒有名稱，也不能同名"""
+    """改版本那一列的一欄；有兩個以上版本時不能沒有名稱，也不能同名。沒有填名稱的叫出版社的名字（edition_folder_name）"""
     if not edition_id:  # 只有曲目、還沒有版本的
         _find(edits, SHEET_PIECES, piece_id)
+        if not text:
+            return
         edition_id = edition_to_edit(edits, piece_id, "")
         edits.show_changes()
     row, record = _find(edits, SHEET_EDITIONS, edition_id)
-    if field is InfoField.EDITION:
+    called = _edition_name({**record, _EDITION_COLUMNS[field]: text})
+    if called != _edition_name(record):
         names = {
-            each.id: each.edition_label for each in read_models(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)
-            if each.piece_id == piece_id
+            each["id"]: _edition_name(each) for _row, each in numbered_records(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS)
+            if each["piece_id"] == piece_id
         }
-        checked = edition_names({**names, edition_id: text}, (edition_id,))
+        checked = edition_names({**names, edition_id: called}, (edition_id,))
         if not checked.ok:
             raise BadInfo(InfoProblem.NO_EDITION_NAME if checked.missing else InfoProblem.SAME_EDITION_NAME)
     if field is InfoField.YEAR:
@@ -164,6 +167,11 @@ def _set_edition(edits: SheetEdits, piece_id: str, edition_id: str, field: InfoF
         edits.set(SHEET_EDITIONS, row, _EDITION_COLUMNS[field], text)
 
 
+def _edition_name(record: Mapping[str, str]) -> str:
+    """一個版本叫什麼：版本名稱，沒有就出版社；都沒有時是空字串"""
+    return record["edition_label"].strip() or record["publisher"].strip()
+
+
 # --- 樂章的 ---
 
 def _set_movement(edits: SheetEdits, piece_id: str, movement_id: str, field: InfoField, text: str) -> str:
@@ -173,6 +181,10 @@ def _set_movement(edits: SheetEdits, piece_id: str, movement_id: str, field: Inf
         (row, movement) for row, movement in numbered_models(edits.tables[SHEET_MOVEMENTS], SHEET_MOVEMENTS, Movement)
         if movement.piece_id == piece_id
     ]
+    if not movement_id and movements and not _whole_parts(edits, piece_id):  # 打字的時候別處已經改成樂章了
+        if len(movements) > 1:
+            raise NotThere(piece_id)
+        movement_id = movements[0][1].id
     row, record = _find(edits, SHEET_MOVEMENTS, movement_id) if movement_id else (0, {"movement_number": "", "name": ""})
     number, name = movement_numeral(record["movement_number"]), record["name"].strip()
     if field is InfoField.NUMBER:
@@ -250,17 +262,14 @@ def _whole_parts(edits: SheetEdits, piece_id: str) -> bool:
 
 
 def _put_in_order(edits: SheetEdits, movements: List[Tuple[int, Movement]]) -> None:
-    """每個樂章都有編號時照編號排；有沒寫編號的，不知道要插在哪裡，先後不動
+    """寫下先後（in_number_order）
 
     Args:
         edits: 這次改動
         movements: 每個樂章的列號與改好的內容
     """
     before = sorted(movements, key=lambda pair: sort_order_key(pair[1].sort_order))
-    places = {each.id: movement_place(movement_numeral(each.movement_number)) for _row, each in movements}
-    if None in places.values():
-        return
-    after = sorted(before, key=lambda pair: places[pair[1].id])
+    after = in_number_order(before, lambda pair: movement_numeral(pair[1].movement_number))
     if after != before:
         for order, (row, each) in enumerate(after, start=1):
             if each.sort_order.strip() != str(order):

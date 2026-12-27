@@ -100,7 +100,7 @@ def thrown_steps(step: Step, before: Rows, after: Rows) -> List[Tuple[Place, Ste
     tops: Dict[Place, Set[Place]] = {}
     for place in gone:
         tops.setdefault(top(place), set()).add(place)
-    things = {place: found for place, found in tops.items() if place[0] in _THINGS}
+    things = {place: found for place, found in tops.items() if place[0] in _THINGS and not _is_emptied(place, step)}
     scores = _lost_scores(step, before, after)
     found = [((SHEET_PARTS, change.row_id), Step(step.spot, (change,))) for change in scores]
     is_only_deleting = not any(
@@ -109,6 +109,14 @@ def thrown_steps(step: Step, before: Rows, after: Rows) -> List[Tuple[Place, Ste
     if len(things) == 1 and is_only_deleting:
         return [(next(iter(things)), step)]
     return [(place, _only(before, removed)) for place, removed in things.items()] + found
+
+
+def _is_emptied(place: Place, step: Step) -> bool:
+    """唯一的樂章改回整首：樂章那一列不在了，樂器表與譜都還在，沒有刪掉什麼"""
+    return place[0] == SHEET_MOVEMENTS and any(
+        change.sheet == SHEET_PARTS and change.before is not None and change.after is not None
+        and change.before.get("movement_id") == place[1] != change.after.get("movement_id") for change in step.changes
+    )
 
 
 def _only(before: Rows, removed: Set[Place]) -> Step:

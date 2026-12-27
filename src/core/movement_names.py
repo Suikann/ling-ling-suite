@@ -11,21 +11,35 @@
 """
 import re
 import unicodedata
-from typing import Optional, Sequence, Tuple
+from typing import Callable, Optional, Sequence, Tuple, TypeVar
+
+T = TypeVar("T")
 
 _NUMERALS = "ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ"
-_HAN_NUMBERS = ("一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二")
-# 每一種寫法 → 編號：4、IV（Ⅳ 正規化之後也是）、四
-_NUMBERS = {
-    words: numeral for place, numeral in enumerate(_NUMERALS)
-    for words in (str(place + 1), unicodedata.normalize("NFKC", numeral), _HAN_NUMBERS[place])
-}
+_HAN = "一二三四五六七八九"
+_ROMAN_TENS = {"": 0, "X": 1, "XX": 2, "XXX": 3}
+_ROMAN_ONES = {words: place for place, words in enumerate(("", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"))}
 
 
 def movement_numeral(words: str) -> str:
-    """樂章的編號：4、IV、Ⅳ、四、第四樂章都寫成「Ⅳ」；認不得的（十二以後、不是數字的）照原樣"""
-    plain = re.sub(r"第|樂章|\s", "", unicodedata.normalize("NFKC", words)).upper()
-    return _NUMBERS.get(plain, words.strip())
+    """樂章的編號：4、04、4.、IV、Ⅳ、四、第四樂章都寫成「Ⅳ」；十三以後沒有一個字的寫法，寫「13」；不是數字的照原樣"""
+    plain = re.sub(r"第|樂章|\s", "", unicodedata.normalize("NFKC", words)).upper().rstrip(".。、,:)")
+    place = _number(plain)
+    if place is None:
+        return words.strip()
+    return _NUMERALS[place - 1] if place <= len(_NUMERALS) else str(place)
+
+
+def _number(plain: str) -> Optional[int]:
+    """寫成阿拉伯數字、國字（到九十九）或羅馬數字（到三十九）的一個數，從 1 起算；不是時為 None"""
+    if re.fullmatch(r"[0-9]{1,3}", plain):
+        return int(plain) or None
+    han = re.fullmatch(rf"(?:([{_HAN}]?)(十))?([{_HAN}]?)", plain)
+    if plain and han is not None:
+        tens = _HAN.index(han[1]) + 1 if han[1] else 1 if han[2] else 0
+        return tens * 10 + (_HAN.index(han[3]) + 1 if han[3] else 0)
+    roman = re.fullmatch(r"(X{0,3})(IX|IV|V?I{0,3})", plain)
+    return _ROMAN_TENS[roman[1]] * 10 + _ROMAN_ONES[roman[2]] if plain and roman is not None else None
 
 
 def movement_place(number: str) -> Optional[int]:
@@ -33,6 +47,19 @@ def movement_place(number: str) -> Optional[int]:
     if number and number in _NUMERALS:
         return _NUMERALS.index(number) + 1
     return int(number) if number.isdecimal() else None
+
+
+def in_number_order(movements: Sequence[T], number: Callable[[T], str]) -> Sequence[T]:
+    """樂章的先後：每個都有編號時照編號；有沒寫編號的，不知道要插在哪裡，先後不動
+
+    Args:
+        movements: 原本的先後
+        number: 一個樂章的編號（movement_numeral）
+    """
+    places = [movement_place(number(each)) for each in movements]
+    if None in places:
+        return list(movements)
+    return [each for _place, _index, each in sorted(zip(places, range(len(places)), movements), key=lambda found: found[:2])]
 
 
 def is_movement_numeral(number: str) -> bool:
