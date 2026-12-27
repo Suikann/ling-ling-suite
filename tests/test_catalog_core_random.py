@@ -738,7 +738,7 @@ class Computer:
     def check(self, when: str) -> None:
         """人在這一台做過的都還在，刪掉的沒有回來；兩台會改到同一處的，別台可能看過了才又改掉，不這樣看"""
         self._cuts.check(self.core)
-        self._follow_turning()
+        self.follow_turning()
         if self.shares:
             return
         rows = self.rows
@@ -749,7 +749,7 @@ class Computer:
         for sheet, row_id in self.removed:
             self._case.assertNotIn(row_id, rows[sheet], f"{when}：{self.name}刪掉的又回來了 {sheet}")
 
-    def _follow_turning(self) -> None:
+    def follow_turning(self) -> None:
         """轉到一半的在背後存好了（收進別台的、重開）：跟人自己存好一樣記下；再看現在轉到一半的是哪一份"""
         waiting = self.core.rotating.waiting
         if self._turning is not None and waiting != self._turning[0]:
@@ -780,6 +780,7 @@ class Computer:
             is_new: 人打的新的值，不是改回去的
             follows: 整張不見的選了照 Google 的：底下的跟著拿掉，不是人一個一個刪的
         """
+        self.follow_turning()  # 開始一次做好幾件之前先存好的
         before, crash = self.rows, None
         unread = {each.typed for each in self.core.elsewhere.unread}
         try:
@@ -811,7 +812,7 @@ class Computer:
             })
         if crash is not None:
             raise crash
-        self._follow_turning()  # 插隊的一次做好幾件，還沒核對就又去做別的
+        self.follow_turning()  # 插隊的一次做好幾件，還沒核對就又去做別的
         return changes
 
 
@@ -1140,6 +1141,8 @@ class Round(GoogleCoreTestCase):
                 each.core.start()
             self.jobs.advance(120)
             self.hear()
+            for each in self.computers:
+                each.follow_turning()  # 同步時才存好的
         requests = self.google.requests
         self.jobs.advance(3600)
         self.assertEqual(self.google.requests, requests, "沒有事了還一直送請求")
