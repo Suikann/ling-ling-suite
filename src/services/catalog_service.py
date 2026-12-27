@@ -153,8 +153,6 @@ DEFAULT_FIRST_WAIT_SECONDS = 1.0
 _PARENTS_PER_QUERY = 40
 # 寫的時候別台電腦先寫了（CatalogErrorKind.OUTRUN）：重讀再寫之前各等幾秒，都不行才算沒寫成
 _OUTRUN_WAITS = (0, 1, 2, 4, 8)
-# 從垃圾桶拿回來時，一層一層各被丟掉過的最多拿幾次
-_NESTED_TRASH = 5
 # 找譜庫時達到用量上限：上限每分鐘重新計算，等一分鐘再接著找；一直不行時最多等幾次
 _QUOTA_SECONDS = 60
 _QUOTA_WAITS = 5
@@ -847,6 +845,7 @@ class CatalogService:
         self._guards_writes = guards_writes
         self._writer = self._writer_of(sheets)
         self._root_folder_id = root_folder_id
+        self._is_in_one_go = False
         self._folder_todos = FolderTodos(
             self._writer, self._follow, self._take_in_scores,
             lambda scores, *edition: self._place_edition_folder(scores, self._root_folder_id, *edition),
@@ -1022,7 +1021,7 @@ class CatalogService:
         whole, locale, sheet_ids, listed = self._numbered_tables(filled)
         registered = {part.drive_file_id.strip() for part in read_models(whole[SHEET_PARTS], SHEET_PARTS, Part)} - {""}
         files = self.files_now(registered, one_by_one=0)
-        root = self._visible_file(self._root_folder_id) if self._root_folder_id else None
+        root = self.visible_file(self._root_folder_id) if self._root_folder_id else None
         troubles = [_page_trouble(page) for page in opened.stopped]
         if opened.error is not None:
             read_only = opened.error.kind is CatalogErrorKind.NO_PERMISSION
@@ -1046,7 +1045,7 @@ class CatalogService:
         pdfs = self._list_files(f"mimeType = {drive_literal(DRIVE_PDF_MIME)} and trashed = false") if is_many else []
         files = {pdf.id: pdf for pdf in pdfs if pdf.id in file_ids}
         for file_id in sorted(set(file_ids) - set(files)):
-            file = self._visible_file(file_id)
+            file = self.visible_file(file_id)
             if file is not None:
                 files[file_id] = file
         return files
@@ -1110,7 +1109,7 @@ class CatalogService:
             sheet: with_room(read.get(sheet, []), room_for_columns(sheet, read.get(sheet, []))) for sheet in CORE_SHEETS
         }, locale, titles, listed_on_pages(read.get(SHEET_PAGE_RECORD, []))
 
-    def _visible_file(self, file_id: str) -> Optional[DriveFile]:
+    def visible_file(self, file_id: str) -> Optional[DriveFile]:
         """同 drive_file，這個帳號看不到的也是 None"""
         try:
             return self.drive_file(file_id)
@@ -1180,7 +1179,7 @@ class CatalogService:
             return None
         parent = sheet.parents[0] if sheet.parents else ""
         if parent and parent != my_drive and parent not in names:
-            folder = self._visible_file(parent)
+            folder = self.visible_file(parent)
             names[parent] = folder.name if folder else ""
         return FoundCatalog(sheet.id, parent, names.get(parent) or sheet.name, pieces, sheet.modified, sheet.name)
 
@@ -2008,6 +2007,14 @@ class CatalogService:
         """
         self._call(lambda: self._drive.move_to_trash(file_id))
 
+    def take_out_of_trash(self, file_id: str) -> None:
+        """把 Drive 上的檔或資料夾從垃圾桶拿回來（一次請求）；跟著上層的資料夾在垃圾桶裡的還會在，見 LibraryFiles.revive
+
+        Raises:
+            CatalogError: 拿不回來
+        """
+        self._call(lambda: self._drive.take_out_of_trash(file_id))
+
     def old_content(self, file_id: str, md5: str) -> Optional[bytes]:
         """Drive 上一個檔的舊版本裡，內容是 md5 的那一個；沒有、已經被 Drive 清掉時為 None（兩次請求）
 
@@ -2472,12 +2479,17 @@ class CatalogService:
             return False
         scores = self.known_scores_folder()
         library, editions = LibraryFiles(scores), {*follow.taken, *follow.folder_ids}
-        library.note(folders)
         above = self._folder_above(folders, scores, follow.taken) if follow.piece else None
-        for folder in [above] if above is not None else folders:
-            if folder.name in follow.old and folder.name != follow.new and library.holds_folder(self, folder.id, editions):
+
+        def rename(folder: DriveFile) -> bool:
+            """還叫泠靈取的名稱就改"""
+            is_ours = folder.name in follow.old and folder.name != follow.new and not folder.trashed
+            if is_ours:
                 self.rename_file(folder.id, follow.new)
-                renamed = True
+            return is_ours
+        for folder in [above] if above is not None else folders:
+            if folder.name in follow.old and folder.name != follow.new:
+                renamed = bool(library.act(self, folder.id, editions, rename)) or renamed
         return renamed
 
     def create_library(self, pending: PendingLibrary) -> FoundCatalog:
@@ -2847,18 +2859,24 @@ class CatalogService:
         """
         piece_name = piece_folder_name(piece, composers, locale)
         others = [e for e in editions if e.piece_id == piece.id and (not edition.id or e.id != edition.id)]
-        if not others:
-            parent_id, name = scores, piece_name
-        else:
-            taken = {e.drive_folder_id for e in editions if e.drive_folder_id}
-            parent_id = self._piece_folder(others, scores, root_folder_id, piece_name, ids, locale, taken)
-            name = edition_folder_name(edition, locale)
         if not ids.edition:
             ids.edition = self.drive_ids(1)[0]
-        return self.create_folder(name, parent_id, ids.edition).id
+        if not others:
+            return self.create_folder(piece_name, scores, ids.edition).id
+        taken = {e.drive_folder_id for e in editions if e.drive_folder_id}
+        library, name = LibraryFiles(scores, root_folder_id), edition_folder_name(edition, locale)
+        for _attempt in range(2):
+            home = self._piece_folder(others, scores, library, piece_name, ids, locale, taken)
+            made = library.act(
+                self, home, taken, lambda folder: None if folder.trashed else self.create_folder(name, folder.id, ids.edition),
+            )
+            if made is not None:
+                return made.id
+            ids.piece = ""  # 剛剛，或上次建好、沒收到回應之後，被人搬走或丟掉了：另外建一個
+        raise CatalogError(CatalogErrorKind.NOT_FOUND, "the piece folder is gone")
 
     def _piece_folder(
-        self, others: Sequence[Edition], scores: str, root_folder_id: str, piece_name: str,
+        self, others: Sequence[Edition], scores: str, library: LibraryFiles, piece_name: str,
         ids: EditionFolderIds, locale: str, taken: Set[str],
     ) -> str:
         """有兩個以上版本的曲目的曲目資料夾，回傳 ID
@@ -2868,20 +2886,16 @@ class CatalogService:
         別的版本還不在曲目資料夾裡的資料夾（只有一個版本時的曲目資料夾，或舊版放在根資料夾的）改名成它的版本名稱、
         搬進曲目資料夾（一個請求）；已經在裡面的不動，名稱也不改。人在試算表上貼的自己的資料夾（services/library_files.py）不看也不動。
         """
-        library = LibraryFiles(scores, root_folder_id)
         folders: Dict[str, Tuple[DriveFile, Edition]] = {}
         for other in others:
             if other.drive_folder_id and other.drive_folder_id not in folders:
                 folder = self._live_file(other.drive_folder_id)
-                if folder is None or folder.id in (scores, root_folder_id):
-                    continue
-                library.note((folder,))
-                if library.holds_folder(self, folder.id, taken):
+                if folder is not None and folder.id != scores and library.holds(self, folder, taken):
                     folders[folder.id] = (folder, other)
         parents: Dict[str, DriveFile] = {}
         for folder, _ in folders.values():
             for parent in folder.parents:
-                if parent not in parents and parent not in (scores, root_folder_id):
+                if parent not in parents and parent != scores:
                     found = self._live_file(parent)
                     if found is not None:
                         parents[parent] = found
@@ -2890,11 +2904,17 @@ class CatalogService:
             piece_folder = self._create_piece_folder(piece_name, scores, ids)
         for folder, other in folders.values():
             if folder.id != piece_folder and folder.parents != (piece_folder,):
-                self._call(lambda: self._drive.rename_or_move(
-                    folder.id, name=edition_folder_name(other, locale), add_parent=piece_folder,
-                    remove_parents=[p for p in folder.parents if p != piece_folder],
-                ))
+                self._move_into(library, folder.id, piece_folder, edition_folder_name(other, locale), taken)
         return piece_folder
+
+    def _move_into(self, library: LibraryFiles, folder_id: str, home: str, name: str, taken: Set[str]) -> None:
+        """把版本的資料夾改名、搬進曲目資料夾（一個請求）；剛剛才被人搬出譜庫的、曲目資料夾被搬走的不動"""
+        def move(folder: DriveFile) -> None:
+            """兩邊都還在譜庫裡才搬"""
+            piece = library.file(self, home)
+            if piece is not None and not piece.trashed and library.holds(self, piece, taken):
+                self.place_file(folder, name, home)
+        library.act(self, folder_id, taken, move)
 
     def _create_piece_folder(self, name: str, scores: str, ids: EditionFolderIds) -> str:
         """在「樂譜」裡以預先要到的 ID（ids.piece，沒有時先要一個）建曲目資料夾，回傳 ID；重送時取已建好的那個
@@ -3723,35 +3743,6 @@ class CatalogService:
                 return None
             raise
 
-    def revive(self, file_id: str) -> Optional[DriveFile]:
-        """Drive 上一個檔或資料夾，在垃圾桶裡的先拿回來（不在時一次請求）；回到原本的地方，連結不變
-
-        上層的資料夾被丟掉的，拿回來的是那個資料夾：裡面的也都一起回來。
-
-        Returns:
-            不在垃圾桶裡的；已經清掉、這個帳號看不到或拿不回來時為 None
-
-        Raises:
-            CatalogError: 連不上這類的原因
-        """
-        for _attempt in range(_NESTED_TRASH):
-            file = self._visible_file(file_id)
-            if file is None or not file.trashed:
-                return file
-            thrown = file
-            while thrown.parents:
-                parent = self._visible_file(thrown.parents[0])
-                if parent is None or not parent.trashed:
-                    break
-                thrown = parent
-            try:
-                self._call(lambda: self._drive.take_out_of_trash(thrown.id))
-            except CatalogError as error:
-                if error.kind in (CatalogErrorKind.NOT_FOUND, CatalogErrorKind.NO_PERMISSION):
-                    return None
-                raise
-        return None
-
     def _live_file(self, file_id: str) -> Optional[DriveFile]:
         """Drive 上還在（不在垃圾桶）的檔；已經沒有或在垃圾桶裡時為 None"""
         file = self.drive_file(file_id)
@@ -3768,9 +3759,27 @@ class CatalogService:
             if not token:
                 return files
 
+    def in_one_go(self, act: Callable[[], T]) -> T:
+        """先問再動手的幾個請求當成一個：中間達到用量上限時不在那裡等，等過之後從頭問起，不拿等之前問到的動手（LibraryFiles.act）
+
+        Args:
+            act: 問了就動手；可能呼叫好幾次
+        """
+        if self._is_in_one_go:
+            return act()
+
+        def once() -> T:
+            """做一次，中間不等"""
+            self._is_in_one_go = True
+            try:
+                return act()
+            finally:
+                self._is_in_one_go = False
+        return self._call(once)
+
     def _call(self, request: Callable[[], T]) -> T:
         """送出一次關口呼叫（寫入是連同之前的讀取）；遇到 429 依指數退避等一下再送，寫的時候別台先寫了的馬上從讀取重來，再不行才等，
-        超過重試次數就丟出最後一次的錯誤"""
+        超過重試次數就丟出最後一次的錯誤。在 in_one_go 裡的不等，由它從頭來"""
         waits = {
             CatalogErrorKind.RATE_LIMITED: [self._first_wait * 2 ** attempt for attempt in range(self._rate_limit_retries)],
             CatalogErrorKind.OUTRUN: list(_OUTRUN_WAITS),
@@ -3779,7 +3788,7 @@ class CatalogService:
             try:
                 return request()
             except CatalogError as error:
-                if not waits.get(error.kind):
+                if self._is_in_one_go or not waits.get(error.kind):
                     raise
                 self._sleep(waits[error.kind].pop(0))
 

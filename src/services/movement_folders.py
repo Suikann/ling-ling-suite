@@ -7,7 +7,7 @@
 
 使用範例：
     tell_apart(turn, service, keeper, ["e1"])                    # 以前的版本沒有記的，照裡面的譜與名稱認一次
-    folder_id = placed_folder(turn, service, keeper, "e1", "m1")
+    folder_id = placed_folder(turn, service, keeper, library, "e1", "m1")
 """
 from dataclasses import replace
 from functools import partial
@@ -26,6 +26,7 @@ from core.movement_folders import DROPPED, MovementFolder, movement_folders, mov
 from core.movement_names import movement_words
 from services.catalog_service import CatalogService
 from services.google_link import Turn
+from services.library_files import LibraryFiles, edition_folders
 
 
 class UploadKeeper(Protocol):
@@ -113,14 +114,17 @@ def is_old_folder(state: CatalogState, edition_id: str, movement_id: str, folder
         and plain_folder(movement_key(edition_id, ""), folder.name) in _names(state, edition_id, movement_id)
 
 
-def placed_folder(turn: Turn, service: CatalogService, keeper: UploadKeeper, edition_id: str, movement_id: str) -> str:
-    """一個樂章的子資料夾，放得進去；在垃圾桶裡的拿回來，沒有、拿不回來的建一個，記下。版本或樂章已經不在、版本還沒有資料夾時是空字串
+def placed_folder(
+    turn: Turn, service: CatalogService, keeper: UploadKeeper, library: LibraryFiles, edition_id: str, movement_id: str,
+) -> str:
+    """一個樂章的子資料夾，放得進去；在垃圾桶裡的拿回來，沒有、拿不回來、被人搬出譜庫的建一個，記下。版本或樂章已經不在、版本還沒有
+    放得進去的資料夾時是空字串
 
     Raises:
         CatalogError: 建不起來
     """
     edition, known = _registered(keeper.state, edition_id, movement_id)
-    if known.folder_id and service.revive(known.folder_id) is not None:
+    if known.folder_id and library.revive(service, known.folder_id, edition_folders(keeper.state.rows)) is not None:
         return known.folder_id
     if known.folder_id:
         keeper.change(partial(_without_folder, edition_id=edition_id, movement_id=movement_id, folder_id=known.folder_id), turn)
@@ -137,7 +141,12 @@ def placed_folder(turn: Turn, service: CatalogService, keeper: UploadKeeper, edi
         return ""
     name = movement_folder(row)
     keeper.change(partial(with_names_tried, names={key: name}), turn)
-    folder = service.create_folder(name, edition["drive_folder_id"], state.folders[key])
+    folder = library.act(
+        service, edition["drive_folder_id"], edition_folders(state.rows),
+        lambda home: None if home.trashed else service.create_folder(name, home.id, state.folders[key]),
+    )
+    if folder is None:
+        return ""
     keeper.change(partial(_with_made, edition_id=edition_id, movement_id=movement_id, folder_id=folder.id), turn)
     if folder.name == name:
         keeper.change(partial(with_new_folders, names={key: name}), turn)

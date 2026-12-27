@@ -107,6 +107,7 @@ class AppWindowTestCase(unittest.TestCase):
         os.makedirs(self.outside)
         self.system, self.picker, self.files = FakeSystem(), FakePicker(), FileService()
         self.account = FakeAccount(folder)
+        self.addCleanup(self.account.assert_nothing_of_theirs_was_touched)
         self.addCleanup(self.account.browser.finish)
         self.jobs = ManualJobs()
 

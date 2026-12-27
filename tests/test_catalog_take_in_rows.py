@@ -411,12 +411,11 @@ class TestFailures(NewRowsTestCase):
 
     def test_a_catalog_that_has_no_scores_folder_yet(self):
         def prepare() -> None:
-            """「樂譜」丟進垃圾桶了，各版本的資料夾在別處"""
+            """「樂譜」丟進垃圾桶了，各版本的資料夾跟舊的泠靈一樣直接放在根資料夾"""
             self.add_rows()
             self.others = []
-            other = self.google.drive.add_folder("舊的", self.root)
             for folder in (self.moon_folder, self.village_folder):
-                self.google.drive._items[folder].parents = [other]
+                self.google.drive.move(folder, self.root)
             self.google.drive.trash(self.scores)
             self.reopened()
         reached = self.fail_every_step(prepare, lambda: self.catalog.open_with(lambda: None))

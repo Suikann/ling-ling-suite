@@ -13,6 +13,7 @@
     trash.want(bin_tasks(state, base))
 """
 import hashlib
+from dataclasses import replace
 from datetime import datetime
 from functools import partial
 from typing import Callable, FrozenSet, List, Optional, Sequence, Set, Tuple
@@ -118,13 +119,16 @@ class DriveTrash:
     def _throw_away(self, service: CatalogService, task: BinTask) -> Callable:
         """丟進垃圾桶；已經不在的、人自己的、不是這個帳號的都算丟好，不會一直試"""
         done = partial(with_thrown_away, task=task, at=self._now().isoformat(timespec="seconds"))
+
+        def throw(file: DriveFile) -> DriveFile:
+            """還沒丟的丟掉；資料夾裡還有東西的留著"""
+            if not file.trashed and (not task.is_folder or is_empty(service, self._keeper.state, file.id)):
+                service.trash_file(file.id)
+                return replace(file, trashed=True)
+            return file
         try:
-            file = service.drive_file(task.file_id)
-            if file is not None and self._is_ours(service, file) and (
-                not task.is_folder or is_empty(service, self._keeper.state, task.file_id)
-            ):
-                if not file.trashed:
-                    service.trash_file(task.file_id)
+            file = self._library.act(service, task.file_id, self._editions(self._keeper.state), throw)
+            if file is not None and file.trashed:
                 self._throw_away_empty(service, next(iter(file.parents), ""))
         except CatalogError as error:
             if error.kind not in (CatalogErrorKind.NOT_FOUND, CatalogErrorKind.NO_PERMISSION):
@@ -135,34 +139,26 @@ class DriveTrash:
         """裡面的都丟了，泠靈建的那一層也丟：曲目資料夾，與看的時候還不是空的樂章的子資料夾、版本的資料夾（裡面最後一份由別台丟的，由那一台
         丟）。還在用的不丟，人取名的、人放了東西的留著"""
         state = self._keeper.state
-        if not folder_id or folder_id == service.root_folder_id or folder_id in folders_in_use(state):
+        if not folder_id or folder_id in (service.root_folder_id, self._library.scores(service)) or folder_id in folders_in_use(state):
             return
-        folder = service.drive_file(folder_id)
-        is_made = folder is not None and not folder.trashed and is_made_here(state, folder)
-        if is_made and self._is_ours(service, folder) and folder_id != service.known_scores_folder() \
-                and is_empty(service, state, folder_id):
-            service.trash_file(folder_id)
+
+        def throw(folder: DriveFile) -> None:
+            """是泠靈建的、空的就丟掉"""
+            if not folder.trashed and is_made_here(state, folder) and is_empty(service, state, folder.id):
+                service.trash_file(folder.id)
+        self._library.act(service, folder_id, self._editions(state), throw)
 
     def _bring_back(self, service: CatalogService, task: BinTask) -> Callable:
         """在垃圾桶裡的拿回來；拿不回來的另外傳一個，內容不在這台電腦上時先試著抄下來"""
-        try:
-            file = service.drive_file(task.file_id)
-        except CatalogError as error:
-            if error.kind is not CatalogErrorKind.NO_PERMISSION:
-                raise
-            file = None
+        file = service.visible_file(task.file_id)
         if file is not None and file.trashed:
-            file = service.revive(task.file_id) if self._is_ours(service, file) else None
+            file = self._library.revive(service, task.file_id, self._editions(self._keeper.state))
         if file is not None:
             return partial(with_seen, task=task)
         md5 = next(
             (part["md5"] for part in self._keeper.state.rows[SHEET_PARTS].values() if part["drive_file_id"] == task.key), "",
         )
         return partial(with_lost_file, task=task, is_here=bool(md5) and self._has(service, task.file_id, md5))
-
-    def _is_ours(self, service: CatalogService, file: DriveFile) -> bool:
-        """在譜庫裡"""
-        return self._library.holds(service, file, self._editions(self._keeper.state))
 
     @staticmethod
     def _editions(state: CatalogState) -> FrozenSet[str]:

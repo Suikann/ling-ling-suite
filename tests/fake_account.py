@@ -20,6 +20,7 @@ from services.catalogs import GoogleSignIn
 from services.google_auth_service import GoogleAuthService, LoginReason
 from services.preferences_service import PreferencesService
 from services.secure_storage import SecureStorage
+from tests.drive_guard import Acts, GuardedDrive
 from tests.fake_browser import CallbackBrowser
 from tests.fake_google import FakeTokenEndpoint, write_client_secrets
 from tests.fake_google_catalog import FakeGoogle, FakeSheets
@@ -40,6 +41,7 @@ class FakeAccount:
         self.endpoint = FakeTokenEndpoint()
         self.endpoint.grant("access-2")
         self._folder = folder
+        self.acts = Acts()  # 泠靈動過 Drive 的每一次（tests/drive_guard.py）
 
     def sign_in_with(self, preferences: PreferencesService) -> GoogleSignIn:
         """打開程式時的那一份登入；再呼叫一次就是關掉再開"""
@@ -55,4 +57,13 @@ class FakeAccount:
             offline = auth.status().reason is LoginReason.UNREACHABLE
             raise CatalogError(CatalogErrorKind.OFFLINE if offline else CatalogErrorKind.SIGN_IN, "no Google credentials")
         sheets = self.google.sheets.opened(spreadsheet_id) if spreadsheet_id else FakeSheets(self.google)
-        return CatalogService(sheets.connected(), self.google.drive, sleep, root_folder_id=root_folder_id, guards_writes=True)
+        drive = GuardedDrive(self.google, root_folder_id, self.acts) if root_folder_id else None  # 沒有的是正在找、正在開新的譜庫
+        return CatalogService(
+            drive.sheets(sheets.connected()) if drive else sheets.connected(), drive or self.google.drive, sleep,
+            root_folder_id=root_folder_id, guards_writes=True,
+        )
+
+    def assert_nothing_of_theirs_was_touched(self) -> None:
+        """每次動 Drive 之前都問過現在在哪裡，人自己的都沒有動"""
+        if self.acts.wrong:
+            raise AssertionError(list(dict.fromkeys(self.acts.wrong)))

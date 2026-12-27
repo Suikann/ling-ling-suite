@@ -15,7 +15,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -31,6 +31,7 @@ from services.catalog_core import CatalogCore
 from services.google_link import Remote
 from services.catalog_service import CatalogService
 from services.file_service import FileService
+from tests.drive_guard import Acts, GuardedDrive
 from tests.fake_google_catalog import ROOT, ConnectedSheets, FakeGoogle
 from tests.manual_jobs import ManualJobs
 from tests.released_catalog import add_released_catalog
@@ -139,14 +140,21 @@ class GoogleCoreTestCase(CoreTestCase):
         self.released = add_released_catalog(self.google)
         self.sheets = self.google.spreadsheets[self.released.spreadsheet]
         self.jobs = ManualJobs()
+        self.acts = Acts()  # 泠靈動過 Drive 的每一次
+        self.addCleanup(self.assert_nothing_of_theirs_was_touched)
         self._folders: Dict[CatalogCore, str] = {}  # 哪個譜庫核心 → 它在那台電腦上的資料夾
 
     def connect(self, sheets: Optional[ConnectedSheets] = None) -> CatalogService:
         """這台電腦接上那個譜庫；一個背景工作一個。sheets 是要用的試算表關口，省略時是平常的"""
+        drive = GuardedDrive(self.google, self.released.root, self.acts)
         return CatalogService(
-            sheets or self.sheets.connected(), self.google.drive, sleep=self.jobs.sleep, root_folder_id=self.released.root,
+            drive.sheets(sheets or self.sheets.connected()), drive, sleep=self.jobs.sleep, root_folder_id=self.released.root,
             guards_writes=True,
         )
+
+    def assert_nothing_of_theirs_was_touched(self) -> None:
+        """每次動 Drive 之前都問過現在在哪裡，人自己的都沒有動；每個測試最後都看一次"""
+        self.assertEqual(list(dict.fromkeys(self.acts.wrong)), [])
 
     def computer(self, name: str = "這台", files: Optional[FileService] = None) -> CatalogCore:
         """一台電腦打開那個譜庫，還沒開始讀；同一台再呼叫一次就是關掉再開
@@ -250,11 +258,12 @@ class GoogleCoreTestCase(CoreTestCase):
         for page in PAGES:
             self.assertGreaterEqual(self.sheets.table_end(page.title), len(self.sheets.rows(page.title)), page.title)
 
-    def assert_trash_is_right(self) -> None:
-        """Drive 上的譜：登記在譜庫目錄的都不在垃圾桶裡，泠靈傳上去、沒有登記的都在；人搬到譜庫外面的是人自己的，不丟"""
+    def assert_trash_is_right(self, stirred: Collection[str] = ()) -> None:
+        """Drive 上的譜：登記在譜庫目錄的都不在垃圾桶裡，泠靈傳上去、沒有登記的都在；人搬到譜庫外面的是人自己的，不丟。stirred 是人直接在
+        Drive 上丟掉、搬來搬去過的，不看"""
         registered = {row["drive_file_id"] for row in self.rows_of(SHEET_PARTS)} - {""}
-        files = {file.id: file for file in self.google.drive.everything() if file.md5}
-        self.assertEqual([file_id for file_id in sorted(registered) if files[file_id].trashed], [], "登記的在垃圾桶裡")
+        files = {file.id: file for file in self.google.drive.everything() if file.md5 and file.id not in stirred}
+        self.assertEqual([file_id for file_id in sorted(registered & files.keys()) if files[file_id].trashed], [], "登記的在垃圾桶裡")
         stray = [
             file.name for file in files.values()
             if file.id not in registered and file.id.startswith("gen-") and not file.trashed
@@ -271,6 +280,30 @@ class GoogleCoreTestCase(CoreTestCase):
                 break
             file = self.google.drive.file(file.parents[0])
         return "/".join(reversed(names))
+
+    def is_in_library(self, item_id: str) -> bool:
+        """Drive 上的一個檔或資料夾在「樂譜」底下"""
+        items = self.google.drive._items
+        while item_id in items:
+            if items[item_id].name == "樂譜" and items[item_id].parents == [self.released.root]:
+                return True
+            item_id = next(iter(items[item_id].parents), "")
+        return False
+
+    def outside_library(self) -> Dict[str, tuple]:
+        """不在「樂譜」底下的每一個（人自己的）：名稱、在哪裡、內容、在不在垃圾桶、是不是直接丟掉的"""
+        drive = self.google.drive
+        return {
+            each.id: (each.name, each.parents, each.md5, each.trashed, drive.was_thrown(each.id))
+            for each in drive.everything() if not self.is_in_library(each.id)
+        }
+
+    def assert_theirs_unchanged(self, before: Mapping[str, tuple]) -> None:
+        """人自己的都沒有變，也沒有多出東西；before 是人搬完那時候的 outside_library"""
+        now = self.outside_library()
+        for item_id, was in before.items():
+            self.assertEqual(now.get(item_id, "進了譜庫"), was)
+        self.assertEqual([now[each] for each in now.keys() - before.keys() if now[each][0] != "樂譜"], [], "放了東西進去")
 
     def everything(self, core: CatalogCore) -> dict:
         """每一首每一份譜在這台電腦上的內容：（曲名，版本以外看得到的聲部）→ 內容；缺譜的不列，還沒抄下來的是 None"""

@@ -771,17 +771,21 @@ class Round(GoogleCoreTestCase):
         self.called: Dict[str, str] = {}    # 人在 Drive 上自己取的名稱
         self.brought_back: Dict[Tuple[str, str], Mapping[str, str]] = {}  # 整張不見、有人選了放回去的每一列；之後有人不要的不算
         self.deleted: Set[Tuple[str, str]] = set()       # 有人刪過的每一列
+        self.theirs: Dict[str, tuple] = {}  # 人上次動過 Drive 之後，譜庫外面有什麼
+        self.moved_out: Dict[str, str] = {}  # 人整個搬到譜庫外面的 → 原本在哪裡
+        self.stirred: Set[str] = set()      # 人搬過、丟過的，連同裡面的
         self.said: Set[str] = set()         # 打在已經刪掉的那一筆上，泠靈說過沒有收的
         self.from_before: List[str] = []    # 以前的版本建的那一首
         self.old_folders: Set[str] = set()  # 兩台都還沒打開時就在的資料夾
         self.taken_off: Set[str] = set()    # 從譜庫拿掉過的檔
 
-    def go(self, seed: int, steps: int = STEPS) -> None:
+    def go(self, seed: int, steps: int = STEPS, around: Mapping[str, float] = MappingProxyType({})) -> None:
         """亂做 steps 步，每一步之後都核對，再等到都送完
 
         Args:
             seed: 第幾輪：每一步做什麼由它決定
             steps: 做幾步
+            around: 背後與別處發生的（do）
         """
         self.chance, self.live = random.Random(seed), Live()
         self.cuts, self.is_cutting_in, self.cut_ins = 0, True, itertools.count(1000)  # 兩台都打開之前不插隊
@@ -790,13 +794,19 @@ class Round(GoogleCoreTestCase):
             Computer(self, "甲", ("notes", "genre"), lambda number: number % 2 == 0),
             Computer(self, "乙", ("opus", "instrumentation"), lambda number: number % 2 == 1),
         ]
-        self.do(steps)
+        self.do(steps, around)
         self.sync()
         for each in self.computers:
             each.check("都送完了")
             self.check_the_same(each)
+        if self.theirs:
+            self.assert_theirs_unchanged(self.theirs)
         self.check_drive()
-        self.assert_trash_is_right()
+        self.assert_trash_is_right(self.stirred)
+
+    def go_moving_out(self, seed: int, steps: int = STEPS) -> None:
+        """有人一直在 Drive 上把譜與資料夾搬走、丟掉、搬回來；人自己的一個都沒有動，譜庫照樣送得完"""
+        self.go(seed, steps, {"step": 3, "wait": 3, "lose_request": 1, "cut_in": 1, "move_out": 3})
 
     def go_cutting_in(self, seed: int, steps: int = STEPS) -> None:
         """同 go，每次寫入之前有一半的時候被另一台插隊"""
@@ -931,6 +941,10 @@ class Round(GoogleCoreTestCase):
             computer, (name,) = self.chance.choice(self.computers), self.chance.choices(names, often)
             getattr(self if name in around else computer, name)(step)
             self.hear()
+            if name in ("on_drive", "move_out"):
+                self.theirs = self.outside_library()
+            if self.theirs:
+                self.assert_theirs_unchanged(self.theirs)
             for each in self.computers:
                 each.check(f"第 {step} 步 {computer.name} {name}")
                 self.check_what_it_says(each)
@@ -971,6 +985,40 @@ class Round(GoogleCoreTestCase):
     def type(self, step: int) -> None:
         """人在試算表上改一首的難度"""
         self.sheets.set_cell(SHEET_PIECES, self.sheets.cell_of(SHEET_PIECES, "難度", self.chance.randint(2, 5)), str(step))
+
+    def move_out(self, step: int) -> None:
+        """有人把一份譜、一個樂章、版本或整首的資料夾搬到譜庫外面，有時候接著丟掉；或把以前搬走的搬回來、直接丟掉譜庫裡的"""
+        drive, chance = self.google.drive, self.chance
+        inside = sorted(
+            (each for each in drive.everything() if self.is_in_library(each.id) and not each.trashed and each.name != "樂譜"),
+            key=lambda each: each.id,
+        )
+        picked = [each for each in inside if each.is_folder == (chance.random() < 0.6)] or inside
+        back = [item_id for item_id, home in self.moved_out.items() if self.is_in_library(home) and not self.is_in_library(item_id)]
+        what = chance.random()
+        if back and what < 0.2:
+            item_id = chance.choice(back)
+            drive.move(item_id, self.moved_out[item_id])
+        elif picked:
+            item = chance.choice(picked)
+            self.stirred |= {item.id, *(each.id for each in inside if self.is_under(each.id, item.id))}
+            if what < 0.4:
+                drive.trash(item.id)
+            else:
+                self.moved_out[item.id] = item.parents[0]
+                misc = next(each.id for each in drive.everything() if each.name == "雜項")
+                drive.move(item.id, misc if chance.random() < 0.3 else drive.add_folder(f"我的{step}"))
+                if chance.random() < 0.4:
+                    drive.trash(item.id)
+
+    def is_under(self, item_id: str, folder_id: str) -> bool:
+        """在一個資料夾底下，不管隔幾層"""
+        items = self.google.drive._items
+        while item_id in items:
+            item_id = next(iter(items[item_id].parents), "")
+            if item_id == folder_id:
+                return True
+        return False
 
     def on_drive(self, step: int) -> None:
         """有人直接在 Drive 上建資料夾、把一份譜搬進去，或自己取檔名、資料夾名稱"""
@@ -1187,7 +1235,8 @@ class Round(GoogleCoreTestCase):
         rows = computer.rows
         self.check_nothing_is_loose(rows, computer.name)
         self.check_the_page()
-        self.check_names(computer)
+        if not self.stirred:
+            self.check_names(computer)
         if not self.has_wiped:  # 整張工作表不見的那段時間，Google 上本來就有找不到主人的列
             self.check_nothing_is_loose(rows, computer.name)
         for part_id, row in rows[SHEET_PARTS].items():
@@ -1298,6 +1347,11 @@ class TestAtRandom(unittest.TestCase):
             with self.subTest(seed=seed):
                 self.assertEqual(played(seed, "go_cutting_in"), "")
 
+    def test_what_people_move_out_of_the_library_is_never_touched(self):
+        for seed in range(ROUNDS):
+            with self.subTest(seed=seed):
+                self.assertEqual(played(seed, "go_moving_out"), "")
+
     def test_what_both_changed_is_asked_about(self):
         for seed in range(ROUNDS):
             with self.subTest(seed=seed):
@@ -1325,4 +1379,4 @@ def played(seed: int, how: str = "go") -> str:
 
 
 if __name__ == "__main__":
-    run_rounds(played, ("go", "go_cutting_in", "go_over_each_other", "go_on_the_sheet"))
+    run_rounds(played, ("go", "go_moving_out", "go_cutting_in", "go_over_each_other", "go_on_the_sheet"))

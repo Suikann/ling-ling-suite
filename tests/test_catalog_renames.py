@@ -1115,18 +1115,21 @@ class TestHowManyRequests(RenamesTestCase):
             self.edit(self.core, SHEET_PIECES, self.piece, title=title)
             self.jobs.advance(1)
         self.finish()
-        self.assertLessEqual(self.google.drive_requests - start, 12)
+        self.assertLessEqual(self.google.drive_requests - start, 15)
 
-    def test_the_whole_library_takes_one_request_a_file_and_a_few_a_piece(self):
-        """一份一個請求，每首另外看幾個；聲部多的那首不會多看"""
+    def test_the_whole_library_takes_a_few_requests_a_file_and_a_few_a_piece(self):
+        """一份改名一個請求，改之前問它與上面每一層資料夾現在在哪裡；每首另外看幾個，聲部多的那首不會多看"""
         big = self.import_into(self.core, self.folder("大曲", *(f"{number:02}-大曲-二胡{number}.pdf" for number in range(1, 31))))
         self.finish()
-        files, start = self.core.view.files_on_drive, self.google.drive_requests
+        paths, start = [
+            self.drive_path(row["drive_file_id"]) for row in self.rows_of(SHEET_PARTS) if row["drive_file_id"]
+        ], self.google.drive_requests
         self.core.set_file_format("{聲部} {序號}")
         for _time in range(10):
             self.jobs.advance(60)
         self.finish()
-        self.assertLessEqual(self.google.drive_requests - start, files + 4 * len(self.core.view.pieces) + 20)
+        moved = sum(1 + path.count("/") for path in paths)  # 「樂譜/四季/01….pdf」：改名、問它、問「四季」
+        self.assertLessEqual(self.google.drive_requests - start, moved + 4 * len(self.core.view.pieces) + 20)
         self.assertTrue(self.core.view.piece(big))
 
     def test_closed_half_way_through_the_library_it_goes_on(self):

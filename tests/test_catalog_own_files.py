@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PARTS_PAGE
-from core.catalog_status import StatusKind
+from core.catalog_status import StatusKind, Why
 from tests.catalog_core_case import GoogleCoreTestCase, add_places
 from tests.test_catalog_thrown import ThrownCase
 
@@ -43,6 +43,12 @@ class OwnFilesCase(ThrownCase, GoogleCoreTestCase):
         self.google.drive.move(file_id, self.google.drive.add_folder("我的譜"))
         return file_id
 
+    def moved_to_root(self) -> str:
+        """泠靈傳的檔被人搬到根資料夾，散著放"""
+        file_id = self.file_of()
+        self.google.drive.move(file_id, self.released.root)
+        return file_id
+
     def pasted(self) -> str:
         """人在試算表上貼了自己資料夾裡的檔"""
         with open(self.new_score("bowing"), "rb") as f:
@@ -66,7 +72,7 @@ class TestTheirs(OwnFilesCase):
     """人自己的檔"""
 
     def test_deleting_and_taking_back_only_changes_what_is_registered(self):
-        for name in ("moved_out", "pasted"):
+        for name in ("moved_out", "moved_to_root", "pasted"):
             for action, target in (
                 ("drop_score", lambda: self.voice.part_id), ("remove_voice", lambda: self.voice.part_id),
                 ("remove_piece", lambda: self.piece.id),
@@ -84,7 +90,7 @@ class TestTheirs(OwnFilesCase):
                     self.assertEqual((self.google.drive.file(file_id), self.file_of()), (before, file_id))
 
     def test_replacing_uploads_another_file_and_says_so(self):
-        for name in ("moved_out", "pasted"):
+        for name in ("moved_out", "moved_to_root", "pasted"):
             with self.subTest(name=name):
                 self.doCleanups()
                 self.setUp()
@@ -139,6 +145,92 @@ class TestTheirs(OwnFilesCase):
         self.core.remove_piece(self.piece.id)
         self.settle()
         self.assertEqual([file_id for file_id in (made, *files) if self.google.drive.is_trashed(file_id)], [])
+
+
+class TestFolderMovedOut(OwnFilesCase):
+    """版本、樂章的資料夾被人搬出譜庫：跟被刪掉一樣，要放新的譜時在譜庫裡重建一個、改登記新的"""
+
+    def setUp(self):
+        super().setUp()
+        self.core._change(lambda edits: add_places(edits, self.piece.id))
+        self.settle()
+        self.edition = self.piece.edition_id
+        self.part, self.movement = next(
+            (row["id"], row["movement_id"]) for row in self.rows_of(SHEET_PARTS) if row["edition_id"] == self.edition and row["movement_id"]
+        )
+
+    def home(self) -> str:
+        """版本登記的資料夾"""
+        return self.row_of(SHEET_EDITIONS, id=self.edition)["drive_folder_id"]
+
+    def taken_away(self, folder_id: str, is_thrown: bool, reopens: bool) -> None:
+        """人把資料夾搬走；reopens 時泠靈那時沒有開著"""
+        if reopens:
+            self.core.stop()
+        self.google.drive.move(folder_id, self.google.drive.add_folder("我的譜"))
+        if is_thrown:
+            self.google.drive.trash(folder_id)
+        self.theirs = self.outside_library()
+        if reopens:
+            self.core = self.started("甲")
+
+    def test_what_is_put_afterwards_goes_to_a_new_folder(self):
+        for is_movement in (False, True):
+            for is_thrown in (False, True):
+                for reopens in (False, True):
+                    with self.subTest(is_movement=is_movement, is_thrown=is_thrown, reopens=reopens):
+                        self.doCleanups()
+                        self.setUp()
+                        moved = self.google.drive.file(self.file_of(self.part)).parents[0] if is_movement else self.home()
+                        before = {row["id"]: row["drive_file_id"] for row in self.rows_of(SHEET_PARTS)}
+                        self.taken_away(moved, is_thrown, reopens)
+                        self.core.put_score(self.piece.id, self.movement, self.part, self.new_score())
+                        if not is_movement:
+                            self.core.put_score(self.piece.id, "", self.voice.part_id, self.new_score("another"))
+                        self.settle()
+                        self.assert_theirs_unchanged(self.theirs)
+                        put = {self.part} if is_movement else {self.part, self.voice.part_id}
+                        after = {row["id"]: row["drive_file_id"] for row in self.rows_of(SHEET_PARTS)}
+                        self.assertEqual({part_id for part_id in after if after[part_id] != before[part_id]}, put, "其他的照舊登記")
+                        folder = self.google.drive.file(self.file_of(self.part)).parents[0]
+                        self.assertTrue(self.is_in_library(self.home()) and self.is_in_library(folder))
+                        self.assertEqual((moved in (self.home(), folder), self.google.drive.file(folder).parents), (False, (self.home(),)))
+
+    def test_taking_back_a_piece_whose_folder_was_moved_out(self):
+        """刪掉整首之前就被人搬走的：拿回來時照舊登記，人的那些不動"""
+        self.taken_away(self.google.drive.file(self.home()).parents[0], False, True)
+        self.core.remove_piece(self.piece.id)
+        self.settle()
+        self.core.take_back(self.core.thrown[0].mark)
+        self.settle()
+        self.assert_theirs_unchanged(self.theirs)
+
+
+class TestTheWholeLibraryInTheTrash(OwnFilesCase):
+    """整個譜庫的根資料夾在垃圾桶裡"""
+
+    def test_what_is_outside_the_library_is_not_taken_out(self):
+        """根資料夾自己被丟掉的拿回來；裝著它的、人自己的資料夾被丟掉的，不替人拿出來，登記的照舊，人拿回來之後接著做"""
+        for is_theirs in (False, True):
+            with self.subTest(is_theirs=is_theirs):
+                self.doCleanups()
+                self.setUp()
+                holding = self.google.drive.add_folder("國樂社")
+                self.google.drive.move(self.released.root, holding)
+                thrown = holding if is_theirs else self.released.root
+                self.google.drive.trash(thrown)
+                file_id, before = self.file_of(), len(self.google.drive.everything())
+                self.core.put_score(self.piece.id, "", self.voice.part_id, self.new_score())
+                self.jobs.advance(60)
+                self.assertEqual(self.google.drive.was_thrown(thrown), is_theirs)
+                if is_theirs:
+                    self.assertEqual([each.why for each in self.core.status.not_sent], [Why.NO_FOLDER])
+                    self.google.drive._items[holding].thrown_away = False
+                    self.core.start()
+                self.settle()
+                self.assertEqual((self.file_of(), self.google.drive.is_trashed(file_id)), (file_id, False))
+                self.assertEqual(self.google.drive.file(file_id).md5, self.core.view.piece(self.piece.id).voices[0].md5)
+                self.assertEqual(len(self.google.drive.everything()), before)
 
 
 class TestOurs(OwnFilesCase):

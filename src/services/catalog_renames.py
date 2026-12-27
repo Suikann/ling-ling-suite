@@ -11,8 +11,9 @@ Drive 上的資料夾與檔名跟著譜庫改（ADR 0006）
     link.join(renames)
     renames.want(rename_tasks(state, base, names))
 """
+from dataclasses import replace
 from functools import partial
-from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_drive_bin import FOLDER
@@ -123,14 +124,13 @@ class DriveRenames:
             tell_apart(turn, service, self._keeper, _with_movements(self._keeper.state, task))
             state = self._keeper.state
             files = files_of(state, task)
-            found, library, editions = self._found(service, state, task, files), self._library, edition_folders(state.rows)
+            found = self._found(service, state, task, files)
             seen: Dict[NameKey, Optional[str]] = {}
             todo = {}
             for key, each in found.items():
                 if each is not None and each.trashed:
                     self._put(off=(key, wanted[key]), is_refused=False, turn=turn)
-                elif each is not None and each.name != wanted[key] and plain_folder(key, each.name) in ours(state, key) \
-                        and library.holds(service, each, editions):
+                elif each is not None and each.name != wanted[key] and plain_folder(key, each.name) in ours(state, key):
                     todo[key] = each
                 else:
                     seen[key] = each and each.name
@@ -154,9 +154,16 @@ class DriveRenames:
     def _rename(
         self, turn: Turn, service: CatalogService, key: NameKey, file: DriveFile, name: str, seen: Dict[NameKey, Optional[str]],
     ) -> None:
-        """改一個的名稱，記進 seen；剛剛才被人刪掉的不改，Drive 不讓改的留著說出來，其他的照改"""
+        """改一個的名稱，記進 seen；人自己的、剛剛才被人改了名稱或刪掉的不改，Drive 不讓改的留著說出來，其他的照改"""
+        def rename() -> Optional[DriveFile]:
+            """還是剛剛看到的那個名稱就改，回傳改好的樣子"""
+            now = self._library.file(service, file.id)
+            if now is None or now.trashed or now.name != file.name or not self._library.holds(service, now, self._editions()):
+                return now
+            service.rename_file(now.id, name)
+            return replace(now, name=name)
         try:
-            service.rename_file(file.id, name)
+            found = service.in_one_go(rename)
         except CatalogError as error:
             if error.kind is CatalogErrorKind.NO_PERMISSION:
                 self._put(off=(key, name), is_refused=True, turn=turn)
@@ -165,7 +172,14 @@ class DriveRenames:
             else:
                 raise
         else:
-            seen[key] = name
+            if found is not None and found.trashed:
+                self._put(off=(key, name), is_refused=False, turn=turn)
+            else:
+                seen[key] = found and found.name
+
+    def _editions(self) -> FrozenSet[str]:
+        """版本登記的資料夾"""
+        return edition_folders(self._keeper.state.rows)
 
     def _found(
         self, service: CatalogService, state: CatalogState, task: RenameTask, files: Mapping[str, NameKey],
@@ -179,7 +193,6 @@ class DriveRenames:
             *(key.row_id for key in named if key.kind is Kind.MOVEMENT), *(parts[key.row_id]["edition_id"] for key in files.values()),
         ) if homes.get(edition_id)))
         listed = {each.id: each for found in inside.values() for each in found}
-        self._library.note(listed.values())
         found = self._scores_in(service, files, listed)
         for key in named:
             if key.kind is Kind.PIECE:
@@ -229,7 +242,8 @@ class DriveRenames:
         inside_own = service.contents_of(each.id for each in inside if each.is_folder and each.id in known | left)
         gone = {folders[each].folder_id for each in unsettled if each in folders and each not in state.rows[SHEET_MOVEMENTS]}
         old = (gone | left) & inside_own.keys()
-        if home and not self._library.holds_folder(service, home, edition_folders(state.rows)):
+        edition_folder = self._library.file(service, home) if home else None
+        if edition_folder is None or not self._library.holds(service, edition_folder, self._editions()):
             inside, inside_own, old = [], {}, set()
         moved = {moved_parts[part_id]["drive_file_id"] for part_id in moved_parts}
         targets, is_refused = {"": home}, False
@@ -240,9 +254,9 @@ class DriveRenames:
                 if movement_id is None or not (file.id in moved or movement_id in unsettled or folder_id in old):
                     continue
                 if movement_id not in targets:
-                    targets[movement_id] = placed_folder(turn, service, self._keeper, edition_id, movement_id)
+                    targets[movement_id] = placed_folder(turn, service, self._keeper, self._library, edition_id, movement_id)
                 if targets[movement_id] and targets[movement_id] != folder_id:
-                    is_refused |= not self._moved(service, file, targets[movement_id])
+                    is_refused |= not self._moved(service, file, folder_id, targets[movement_id])
         elsewhere = wanted - {file.id for listed in (inside, *inside_own.values()) for file in listed}
         found = [file for file_id in sorted(elsewhere) if (file := service.drive_file(file_id)) is not None]
         if is_refused or any(map(_is_trashed, found)):
@@ -266,11 +280,18 @@ class DriveRenames:
         seen.update((key, "") for key, _name in mine if key.kind is Kind.PLACE or key.movement_id in done)
         self._keeper.change(partial(with_settled, edition_id=edition_id, movement_ids=done, places=places), turn)
 
-    @staticmethod
-    def _moved(service: CatalogService, file: DriveFile, folder_id: str) -> bool:
-        """搬進一個資料夾；Drive 不讓搬時為 False。剛剛才被人刪掉的不必搬"""
+    def _moved(self, service: CatalogService, file: DriveFile, before: str, folder_id: str) -> bool:
+        """從 before 搬進一個資料夾；Drive 不讓搬時為 False。剛剛才被人刪掉、搬到別處的不必搬"""
+        def move(now: DriveFile) -> None:
+            """還在原本的地方，要搬去的也還放得進去才搬"""
+            if before not in now.parents or now.trashed:
+                return
+            target = self._library.file(service, folder_id)
+            if target is None or target.trashed or not self._library.holds(service, target, self._editions()):
+                raise CatalogError(CatalogErrorKind.OTHER, "the movement folder was moved away")  # 這一首再看一次，另外建一個
+            service.place_file(now, now.name, folder_id)
         try:
-            service.place_file(file, file.name, folder_id)
+            self._library.act(service, file.id, self._editions(), move)
         except CatalogError as error:
             if error.kind not in (CatalogErrorKind.NO_PERMISSION, CatalogErrorKind.NOT_FOUND):
                 raise
@@ -278,14 +299,15 @@ class DriveRenames:
         return True
 
     def _is_thrown_away(self, service: CatalogService, folder_id: str) -> bool:
-        """沒有人用了的子資料夾：空的丟掉，裡面還有東西就留著，人建的空資料夾也算；回傳是不是不在了"""
-        folder = service.drive_file(folder_id)
-        if folder is None or folder.trashed:
+        """沒有人用了的子資料夾：空的丟掉，裡面還有東西就留著，人建的空資料夾也算；回傳是不是不在了，被人搬走的也算"""
+        def throw(folder: DriveFile) -> bool:
+            """空的就丟"""
+            if not folder.trashed and not is_empty(service, self._keeper.state, folder.id):
+                return False
+            if not folder.trashed:
+                service.trash_file(folder.id)
             return True
-        if not is_empty(service, self._keeper.state, folder_id):
-            return False
-        service.trash_file(folder_id)
-        return True
+        return self._library.act(service, folder_id, self._editions(), throw) is not False
 
     @staticmethod
     def _scores_in(

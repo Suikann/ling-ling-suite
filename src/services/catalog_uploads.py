@@ -15,7 +15,7 @@
     uploads.want(wanted_uploads(state, base))
 """
 from functools import partial
-from typing import Callable, Dict, Hashable, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, FrozenSet, Hashable, Iterable, List, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS
 from core.catalog_drive_bin import own_folders, with_emptied
@@ -44,6 +44,8 @@ _WHY = {
     CatalogErrorKind.NOT_FOUND: Why.NO_FOLDER, CatalogErrorKind.NO_PERMISSION: Why.NO_PERMISSION,
     CatalogErrorKind.NO_SPACE: Why.NO_SPACE,
 }
+# 換內容時最多看幾次：在垃圾桶裡的拿回來、內容從 Drive 拿好之後都要再看一次
+_LOOKS = 5
 # 「樂譜」要用的 ID 在 CatalogState.folders 的鍵；版本的是 core/catalog_unsent_scores.py 的 folder_keys
 _SCORES = "scores"
 
@@ -68,7 +70,7 @@ class ScoreUploads:
         self._store, self._link, self._keeper, self._changed = store, link, keeper, changed
         self._lock = link.lock
         self._wanted: Sequence[ScoreUpload] = ()
-        self._queue = ScoreQueue(link, phrase("catalog.action.upload"), _WHY, self._ready, self._upload, changed)
+        self._queue = ScoreQueue(link, phrase("catalog.action.upload"), _WHY, self._ready, self._upload, self._did_one)
         self._is_preparing = False
         self._scores = ""                    # 「樂譜」，這一輪看過了才有
         self._folders: Set[str] = set()      # 這一輪看過、放得進去的資料夾：版本的，與樂章的子資料夾
@@ -116,6 +118,11 @@ class ScoreUploads:
                 self._is_preparing = True
                 self._link.run(Lane.SCORES, self._prepare)
         self._queue.go_on()
+
+    def _did_one(self) -> None:
+        """傳完一份，不管成不成：放不進去的資料夾要再準備一次"""
+        self.go_on()
+        self._changed()
 
     def want(self, uploads: Sequence[ScoreUpload]) -> None:
         """換成現在還沒傳的全部；內容改了就呼叫，先後要跟改的先後一樣。壞掉的檔換成同一份好的、別處也換過的由人選好了，就可以傳了"""
@@ -176,7 +183,7 @@ class ScoreUploads:
         self._changed()
 
     def _check_folders(self, turn: Turn, service: CatalogService, todo: Sequence[ScoreUpload]) -> List[ScoreUpload]:
-        """新的要放進去的版本資料夾還在不在：在垃圾桶裡的拿回來，不然放進去的 30 天後跟著清掉；拿不回來的不再記著，另外建
+        """新的要放進去的版本資料夾還在不在：在垃圾桶裡的拿回來，不然放進去的 30 天後跟著清掉；拿不回來的、被人搬出譜庫的不再記著，另外建
 
         Returns:
             看過之後 todo 的每一份現在的樣子
@@ -185,7 +192,7 @@ class ScoreUploads:
         for folder_id, edition_id in folders.items():
             if folder_id in self._folders:
                 continue
-            if service.revive(folder_id) is None:
+            if self._library.revive(service, folder_id, self._editions()) is None:
                 self._keeper.change(partial(without_folder, edition_id=edition_id, folder_id=folder_id), turn)
             else:
                 self._keep_folder(turn, folder_id)
@@ -224,6 +231,7 @@ class ScoreUploads:
         if state.rows[SHEET_EDITIONS].get(edition_id, {"drive_folder_id": "gone"})["drive_folder_id"]:
             return  # 已經不在譜庫，或別台電腦建好了
         self._scores = self._scores or service.scores_home(state.folders[_SCORES])
+        self._library = LibraryFiles(self._scores)  # 「樂譜」可能剛剛才建
         own, piece = (state.folders[key] for key in folder_keys(edition_id))
         names = folder_names(piece_names(state.rows, state.locale, state.rows[SHEET_EDITIONS][edition_id]["piece_id"]))
         self._keeper.change(partial(with_names_tried, names=names), turn)
@@ -243,9 +251,11 @@ class ScoreUploads:
         ]
         tell_apart(turn, service, self._keeper, dict.fromkeys(each.edition_id for each in wanted))
         for edition_id, movement_id in dict.fromkeys((each.edition_id, each.movement_id) for each in wanted):
-            folder_id = placed_folder(turn, service, self._keeper, edition_id, movement_id)
+            folder_id = placed_folder(turn, service, self._keeper, self._library, edition_id, movement_id)
             if folder_id:
                 self._keep_folder(turn, folder_id)
+            else:  # 版本的資料夾這時不能放了：再看一次
+                self._forget_folders(each.folder_id for each in wanted if each.edition_id == edition_id)
 
     # --- 傳 ---
 
@@ -256,7 +266,7 @@ class ScoreUploads:
         try:
             file = self._put(turn, upload, folder_id)
         except _FolderGone as error:
-            self._forget_folder(upload, folder_id)
+            self._forget_folders((upload.folder_id, folder_id))
             raise Refused(Why.NO_FOLDER) from error
         if file is not None:
             self._keeper.change(partial(with_uploaded, upload=upload, file=file), turn)
@@ -299,73 +309,112 @@ class ScoreUploads:
 
     def _replace(self, turn: Turn, service: CatalogService, upload: ScoreUpload) -> Optional[DriveFile]:
         """換掉登記過的檔的內容；怎麼放由 core/catalog_unsent_scores.py 的 putting 決定，人自己的檔不動、另外傳一個"""
-        file = service.drive_file(upload.file_id)
-        way = putting(upload, file)
-        if way in (Putting.TAKE_OUT, Putting.REPLACE) and not self._is_ours(service, file):
-            way = Putting.NEW_FILE
-        if way is Putting.TAKE_OUT:
-            file = service.revive(upload.file_id)
-            way = putting(upload, file)
-        if way is Putting.NEW_FILE and file is not None:
-            with self._lock:
-                self._leaving.add(upload.place.part_id)
+        content = self._store.read_score(upload.md5)
+        for _attempt in range(_LOOKS):
+            way, file = service.in_one_go(partial(self._replace_now, turn, service, upload, content))
+            if way is Putting.REPLACE:
+                content = self._content(service, upload)
+            elif way is Putting.TAKE_OUT:
+                file = self._library.revive(service, upload.file_id, self._editions())
+                way = Putting.TAKE_OUT if file is not None else Putting.NEW_FILE
+            if way not in (Putting.REPLACE, Putting.TAKE_OUT):
+                break
+        else:
+            raise Refused(Why.NO_ANSWER)  # 一直有人在動它
         if way is Putting.CHANGED:
             with self._lock:
                 self._overtaken[upload.key] = upload.replaces
             raise Refused(Why.CHANGED)
         if way is Putting.NEW_FILE:
+            if file is not None:
+                with self._lock:
+                    self._leaving.add(upload.place.part_id)
             self._keeper.change(partial(without_file, upload=upload), turn)
             return None
-        if way is Putting.DONE:
-            return file
-        content = self._content(service, upload)
-        self._keeper.change(partial(with_attempt, upload=upload), turn)
-        return service.update_file(file, content, file.name, next(iter(file.parents), ""))
+        return file
 
-    def _is_ours(self, service: CatalogService, file: DriveFile) -> bool:
-        """這個檔在譜庫裡；不在的是人自己的，不拿出垃圾桶、不改內容、不搬"""
-        return self._library.holds(service, file, edition_folders(self._keeper.state.rows))
+    def _replace_now(
+        self, turn: Turn, service: CatalogService, upload: ScoreUpload, content: Optional[bytes],
+    ) -> Tuple[Putting, Optional[DriveFile]]:
+        """看登記的檔現在怎樣，該換內容、內容也在手上時馬上換
+
+        Returns:
+            （還要做什麼，檔現在的樣子）；換好了是 DONE，還要先拿到內容的是 REPLACE，要先從垃圾桶拿回來的是 TAKE_OUT
+        """
+        file = self._library.file(service, upload.file_id)
+        way = putting(upload, file)
+        if way in (Putting.TAKE_OUT, Putting.REPLACE) and not self._library.holds(service, file, self._editions()):
+            return Putting.NEW_FILE, file
+        if way is not Putting.REPLACE or content is None:
+            return way, file
+        self._keeper.change(partial(with_attempt, upload=upload), turn)
+        return Putting.DONE, service.update_file(file, content, file.name, next(iter(file.parents), ""))
+
+    def _editions(self) -> FrozenSet[str]:
+        """版本登記的資料夾"""
+        return edition_folders(self._keeper.state.rows)
 
     def _add(self, turn: Turn, service: CatalogService, upload: ScoreUpload, folder_id: str) -> Optional[DriveFile]:
-        """傳一個新的檔；同一個 ID 上次已經傳了的，放對地方、換成現在的內容。那是刪掉的譜原本登記的、人自己的檔時不動它：內容一樣就登記
-        回去，不一樣的回傳 None，之後另外傳一個"""
+        """傳一個新的檔；同一個 ID 上次已經傳了的，放對地方、換成現在的內容（_settle）"""
         try:
             content = self._content(service, upload)
         except Refused:
-            file = service.drive_file(upload.file_id)  # 刪掉又放回來的，內容不在這台電腦上，可是檔還在 Drive
-            if file is not None and file.trashed:
-                file = service.revive(upload.file_id) if self._is_ours(service, file) else None
-            if file is None or file.md5 != upload.md5:
+            file = self._library.revive(service, upload.file_id, self._editions()) or service.drive_file(upload.file_id)
+            if file is None or file.trashed or file.md5 != upload.md5:
                 raise
-            return file
+            return file  # 刪掉又放回來的，內容不在這台電腦上，可是檔還在 Drive
+
+        def put(folder: DriveFile) -> Optional[DriveFile]:
+            """資料夾還放得進去就傳"""
+            return None if folder.trashed else service.upload_file(upload.file_id, upload.name, folder.id, content)
         try:
-            file = service.upload_file(upload.file_id, upload.name, folder_id, content)
-            if (file.trashed or folder_id not in file.parents) and not self._is_ours(service, file):
-                if not file.trashed and file.md5 == upload.md5:
-                    return file
-                self._keeper.change(partial(without_file, upload=upload), turn)
-                return None
-            if file.trashed:  # 它或資料夾被丟掉了，拿得回來就好；不行就換一個檔、重看資料夾
-                file = service.revive(upload.file_id)
+            file = self._library.act(service, folder_id, self._editions(), put)
             if file is None:
-                self._keeper.change(partial(without_file, upload=upload), turn)
                 raise _FolderGone()
-            if file.md5 not in (upload.md5, *upload.replaces):
-                self._keeper.change(partial(without_file, upload=upload), turn)
-                raise Refused(Why.NO_ANSWER)  # 放回來的那一列原本的檔，別台又換過了：不蓋掉，另外傳一個
-            self._tell_old_folder(turn, service, upload, file, folder_id)
-            before, (name, folder_id) = file.parents, self._kept_by_people(upload, file, folder_id)
-            if file.md5 != upload.md5:
-                file = service.update_file(file, content, name, folder_id)
-            else:  # 都已經是了時不送請求
-                file = service.place_file(file, name, folder_id)
-            if folder_id not in before:
-                self._keeper.change(partial(with_emptied, folder_ids=before), turn)
+            is_placed = not file.trashed and file.parents == (folder_id,) and file.name == upload.name and file.md5 == upload.md5
+            return file if is_placed else self._settle(turn, service, upload, folder_id, content)
         except CatalogError as error:
             if error.kind is not CatalogErrorKind.NOT_FOUND:
                 raise
             raise _FolderGone() from error
-        return file
+
+    def _settle(
+        self, turn: Turn, service: CatalogService, upload: ScoreUpload, folder_id: str, content: bytes,
+    ) -> Optional[DriveFile]:
+        """要傳的那個 ID 已經有檔了：放對地方、換成現在的內容。那是刪掉的譜原本登記的、人自己的檔時不動它：內容一樣就登記回去，不一樣的
+        回傳 None，之後另外傳一個"""
+        file = self._library.revive(service, upload.file_id, self._editions())
+        if file is None:
+            file = service.drive_file(upload.file_id)
+            if file is not None and not file.trashed and file.md5 == upload.md5:
+                return file
+            self._keeper.change(partial(without_file, upload=upload), turn)
+            return None
+        self._tell_old_folder(turn, service, upload, file, folder_id)
+        before = file.parents
+
+        def settle(now: DriveFile) -> DriveFile:
+            """還是認得的內容才動"""
+            if now.trashed or now.md5 not in (upload.md5, *upload.replaces):
+                raise Refused(Why.NO_ANSWER)
+            name, home = self._kept_by_people(upload, now, folder_id)
+            if home not in now.parents:
+                target = self._library.file(service, home)
+                if target is None or target.trashed or not self._library.holds(service, target, self._editions()):
+                    raise _FolderGone()
+            if now.md5 != upload.md5:
+                return service.update_file(now, content, name, home)
+            return service.place_file(now, name, home)  # 都已經是了時不送請求
+        try:
+            placed = self._library.act(service, upload.file_id, self._editions(), settle)
+        except Refused:  # 放回來的那一列原本的檔，別台又換過了：不蓋掉，另外傳一個
+            self._keeper.change(partial(without_file, upload=upload), turn)
+            raise
+        if placed is None:
+            raise Refused(Why.NO_ANSWER)  # 剛剛才被人搬走：再看一次
+        if placed.parents != before:
+            self._keeper.change(partial(with_emptied, folder_ids=before), turn)
+        return placed
 
     def _tell_old_folder(self, turn: Turn, service: CatalogService, upload: ScoreUpload, file: DriveFile, folder_id: str) -> None:
         """拿掉又放回來的那個檔，在以前的版本建的、沒有記的子資料夾裡：記下它，才不當成人搬去的地方"""
@@ -393,7 +442,7 @@ class ScoreUploads:
         is_in_ours = bool({folder_id, *own_folders(state)} & set(file.parents))
         return upload.name if file.name in names else file.name, folder_id if is_in_ours else next(iter(file.parents), folder_id)
 
-    def _forget_folder(self, upload: ScoreUpload, folder_id: str) -> None:
+    def _forget_folders(self, folder_ids: Iterable[str]) -> None:
         """放不進去的資料夾：不再當成在，下次準備時看它還在不在、拿回來或重建"""
         with self._lock:
-            self._folders -= {upload.folder_id, folder_id}
+            self._folders.difference_update(folder_ids)

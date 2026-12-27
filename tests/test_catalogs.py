@@ -32,6 +32,7 @@ class CatalogsTestCase(unittest.TestCase):
         self.folder = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.folder, True)
         self.account = FakeAccount(self.folder)
+        self.addCleanup(self.account.assert_nothing_of_theirs_was_touched)
         self.addCleanup(self.account.browser.finish)
         self.google = self.account.google
         self.released = add_released_catalog(self.google)
