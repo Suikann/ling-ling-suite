@@ -51,7 +51,7 @@ class _ConcertPainter(RowPainter):
         name = QRectF(inside.left(), inside.top(), inside.width(), 21)
         below = QRectF(inside.left(), inside.bottom() - 19, inside.width(), 19)
         color = "on_selected" if state.chosen and data.name else "text" if data.name else "muted"
-        about = written(beside(str(data.day.year) if data.day else data.date, data.venue, data.notes))
+        about = written(beside(str(data.day.year) if data.day else data.date, data.venue, " ".join(data.notes.split())))
         return [
             *([Drawn(month, QRectF(day.left(), day.top() + 3, day.width(), 14), "muted", look.DAY_MONTH_SIZE, align=Qt.AlignHCenter)]
               if month else []),

@@ -124,6 +124,12 @@ class TestOpeningOne(ConcertsWindowCase):
         self.assertEqual(self.concerts(window), [["1月", "10", "夏季公演 臺北場", "2027　中山堂"]])
         self.assertIn("這場還沒有曲目", self.words_on(window))
 
+    def test_a_cancelled_one_says_so_in_the_list(self):
+        """原本的演出紀錄標了已取消的，寫在場次的備註"""
+        window = self.open_page(("夏季公演", "2020-07-17", "中山堂", ()))
+        self.catalogs.core.set_concert(self.catalogs.core.view.concerts.entries[0].id, notes="已取消\n颱風")
+        self.assertEqual(self.concerts(window), [["7月", "17", "夏季公演", "2020　中山堂　已取消 颱風"]])
+
     def test_the_date_can_be_typed_every_way(self):
         window = self.open_page(("夏季公演", "2027-07-17", "中山堂", ()))
         for typed, shown in (("20270729", "2027/07/29"), ("116/7/30", "2027/07/30"), ("7/29", "2027/07/29"), ("2026 5 20", "2026/05/20")):
