@@ -183,8 +183,11 @@ class TestNamesakes(ImportCase):
         self.fill(window, "曲名", "望春風")
         self.assertIn("譜庫已經有一樣的「望春風」", self.words_on(window))
         self.assertFalse(self.can_import(window, "建立"))
-        self.fill(window, "作曲", "別人")
-        self.assertTrue(self.can_import(window, "建立"))
+        for name, words in (("作曲", "別人"), ("編曲者", "關迺忠")):
+            self.fill(window, name, words)
+            self.assertTrue(self.can_import(window, "建立"))
+            self.fill(window, name, "")
+            self.assertFalse(self.can_import(window, "建立"))
         self.click(window, "取消")
         self.assertEqual(len(self.rows_of(window, "曲目")), 1)
 

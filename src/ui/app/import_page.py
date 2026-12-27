@@ -235,6 +235,7 @@ class ImportPage(QWidget):
         self._movement = Field(
             phrase("import.field.movement"), lambda words: self._write("movement", words), phrase("import.field.movement.hint"),
         )
+        self._arranger = Field(phrase("import.arranger"), self._write_arranger)  # 先建曲目時才有，在樂章的位置
         self._question = QuestionBox()
         self._question.chosen.connect(self._show_about)
         self._question.typed.connect(self._show_about)
@@ -295,7 +296,9 @@ class ImportPage(QWidget):
             blocked: 正在做別的事（讀檔，或匯入另一首）：可以改，但還不能匯入
         """
         self._importing, self._blocked = importing, blocked
-        for part in (self._title, self._composer, self._movement, self._suite, self._question, self._files, self._cancel):
+        for part in (
+            self._title, self._composer, self._movement, self._arranger, self._suite, self._question, self._files, self._cancel,
+        ):
             part.setEnabled(not importing)
         self._judge()
 
@@ -305,6 +308,11 @@ class ImportPage(QWidget):
         self._judge()
         if field != "composer":
             self.retitled.emit()
+
+    def _write_arranger(self, words: str):
+        """先建曲目時，人打了編曲者"""
+        self._draft.about.arranger = words
+        self._judge()
 
     def _take_as_suite(self, on: bool):
         """人說是同一套的樂章，或各自一首"""
@@ -316,7 +324,10 @@ class ImportPage(QWidget):
     def _show_about(self):
         """寫上曲名、作曲與樂章；正在打的那一格本來就一樣，不動它"""
         draft = self._draft
-        for field, words in ((self._title, draft.title), (self._composer, draft.composer), (self._movement, draft.movement)):
+        for field, words in (
+            (self._title, draft.title), (self._composer, draft.composer), (self._movement, draft.movement),
+            (self._arranger, draft.about.arranger),
+        ):
             if field.text() != words:
                 field.setText(words)
         self._judge()
@@ -351,7 +362,7 @@ class ImportPage(QWidget):
         self._accept.setEnabled(is_ready and can_do)
         self._accept.set_words(phrase(
             "import.accepting" if self._importing else "import.blank.accept" if draft.is_blank
-            else "import.accept.suite" if batch.is_suite else "import.accept",
+            else "import.accept.suite" if batch.is_suite else "import.accept.one" if len(batch.drafts) > 1 else "import.accept",
         ))
         count = len(batch.drafts)
         self._accept_all.setVisible(count > 1 and not batch.is_suite)
@@ -397,8 +408,10 @@ class ImportPage(QWidget):
         self._place.set_words(phrase("import.place.suite" if is_suite else "import.place", place=place, count=len(drafts)))
         self._several.setVisible(self._batch.can_be_suite)
         self._suite.setChecked(is_suite)
-        self._movement.setVisible(not self._draft.is_blank)
-        self._movement_name.setVisible(not self._draft.is_blank)
+        for part in (self._movement, self._movement_name):
+            part.setVisible(not self._draft.is_blank)
+        for part in (self._arranger, self._arranger_name):
+            part.setVisible(self._draft.is_blank)
 
     def _warnings(self, view: CatalogView, together: Sequence[ImportDraft]) -> Words:
         """要注意的；參數同 _show_question"""
@@ -468,6 +481,9 @@ class ImportPage(QWidget):
             fields.addWidget(words, 0, place)
             fields.addWidget(field, 1, place)
             fields.setColumnStretch(place, share)
+        self._arranger_name = Text(phrase("import.arranger"), "caption")
+        fields.addWidget(self._arranger_name, 0, 2)
+        fields.addWidget(self._arranger, 1, 2)
         count = row(self._count, self._warning, margin=look.PAD)
         count.setContentsMargins(look.PAD, look.PAD, look.PAD, 4)
         count.setSpacing(_ASIDE)
@@ -496,7 +512,7 @@ class ImportPage(QWidget):
         """第幾首放在標題列還是下一排"""
         buttons = [each for each in (self._cancel, self._accept_all, self._accept) if each.isVisibleTo(self)]
         needed = sum(each.sizeHint().width() + look.GAP for each in (self._name, self._several, *buttons)) + 2 * look.PAD
-        is_wide = needed <= self.width()
+        is_wide = needed <= self.width() or not self._batch.can_be_suite  # 只有一首時不寫
         if is_wide and self._below.count():
             self._band.layout().insertWidget(1, self._several)
         elif not is_wide and not self._below.count():
@@ -506,7 +522,7 @@ class ImportPage(QWidget):
     def _order_tabs(self):
         """按 Tab 由上往下走，最後才是標題列的按鈕；要等這一頁放進主視窗才排得動，之前排的 Qt 不認"""
         order = (
-            self._suite, self._title, self._composer, self._movement, *self._question.tab_order, self._files, self._cancel,
+            self._suite, self._title, self._composer, self._movement, self._arranger, *self._question.tab_order, self._files, self._cancel,
             self._accept_all, self._accept,
         )
         for before, after in zip(order, order[1:]):
