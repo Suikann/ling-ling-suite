@@ -822,10 +822,15 @@ class CatalogCore(ScoreActions):
         state = self._state
         if self._wanted is None or not same_scores(self._wanted.rows, state.rows):
             self._wanted = _Wanted(state.rows, wanted_scores(state, self._wanted.scores if self._wanted else ()))
-        self._mirror.want(self._wanted.scores)
         sheet = unsent_places(self._base_rows, state.rows, state.conflicts, held_parts(state), state.sent)
         uploads, tasks, unseen = wanted_uploads(state, self._base), bin_tasks(state, self._base), unseen_files(state)
         self._unsent = sheet | {(SHEET_PARTS, each.place.part_id) for each in (*uploads, *tasks) if each.place is not None}
+        # 要傳的內容不在這台電腦上時（別台放的，還沒抄下來就換掉又改回去），由傳的那一邊從舊版本拿回來；Drive 上現在的是這台電腦
+        # 剛放的，去抄會當成別處換的
+        fetching = {each.place.part_id for each in uploads if each.md5 not in self._store.here}
+        self._mirror.want(self._wanted.scores if not fetching else [
+            score for score in self._wanted.scores if score.place.part_id not in fetching
+        ])
         has_unsent = bool(sheet or self._to_compare or self._pages.waiting) and not self._is_held
         self._sending.expect(has_unsent, touched)
         self._uploads.want([each for each in uploads if each.file_id not in unseen])

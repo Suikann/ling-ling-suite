@@ -298,6 +298,21 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
         self.settled()
         self.assertEqual((self.file_of(voice.part_id), len(self.google.drive.revisions(file_id))), (file_id, 3))
 
+    def test_undoing_a_replacement_before_the_old_one_was_downloaded(self):
+        """別台放的、還沒抄下來就換掉，傳上去了又復原：回到原本那一份，不會把自己剛傳的當成別處換的"""
+        other = self.started("乙")
+        voice = self.piece.voices[0]
+        file_id, old = self.file_of(voice.part_id), voice.md5
+        os.remove(other.score_path(old))
+        other._store.here.discard(old)
+        other.put_score(self.piece.id, "", voice.part_id, self.new_score())
+        self.settled(other)
+        other.undo()
+        self.settled(other)
+        self.assertEqual(other.view.piece(self.piece.id).voices[0].md5, old)
+        self.assertEqual(self.google.drive.file(file_id).md5, old)
+        self.assertTrue(other.score_path(old))
+
     def test_deleted_ones_go_to_the_trash_and_come_back_with_the_same_link(self):
         part_id = self.piece.voices[1].part_id
         links = {voice.part_id: self.file_of(voice.part_id) for voice in self.piece.voices}
