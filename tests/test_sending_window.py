@@ -303,7 +303,7 @@ class TestLayout(SendingWindowTestCase):
         for language in ("zh_TW", "en"):
             with self.subTest(language=language):
                 self.window._choose_language(language)
-                self.wait_for(lambda: not self.window._toast.isVisible(), "下方那句話收走")
+                self.window._toast.hide()  # 匯入之後那句話附「復原」，要 5 秒才自己收走；這裡量的是上方的提示
                 self.window.go(Place.SETTINGS)
                 self.assertEqual(layout_problems(self.window.centralWidget()), [])
                 self.assertEqual(out_of_keyboard_reach(self.window), [])
