@@ -148,7 +148,7 @@ def _take_plain(turn: Turn, there: _Before, groups: Groups) -> Set[str]:
             moved |= {owner} if key == "order" else set()
     turn.edits.show_changes()
     for row_id, typed in leaving.items():
-        concert = there.concerts[there.performances[row_id].concert_id]
+        concert = there.concerts.get(there.performances[row_id].concert_id, Concert())  # 場次的那一列可能被人刪掉了
         words = {"name": "", "date": "", "venue": concert.venue, **typed}
         try:
             concert_id = find_concert(turn.edits, **words, besides=concert.id)

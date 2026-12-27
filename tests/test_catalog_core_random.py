@@ -1404,7 +1404,7 @@ class Round(GoogleCoreTestCase):
         """刪掉整張程式用的工作表，舊版泠靈打開時補了一張空白的；還沒有電腦讀過的列救不回來，有這種列時不做。常常剛好有人在頁上打了字"""
         if self.chance.random() < 0.7:
             self.type_on_page(step)
-        sheet = self.chance.choice((SHEET_PIECES, SHEET_EDITIONS, SHEET_PARTS, SHEET_DURATIONS))
+        sheet = self.chance.choice((SHEET_PIECES, SHEET_EDITIONS, SHEET_PARTS, SHEET_DURATIONS, SHEET_CONCERTS))
         if {row["id"] for row in self.rows_of(sheet)} - {row_id for each in self.computers for row_id in each.rows[sheet]}:
             return
         here = [each.rows[sheet] for each in self.computers]

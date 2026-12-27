@@ -299,6 +299,15 @@ class TestConcerts(PerformancesTestCase):
         self.assertEqual(self.settle(pick(change, "排進這一場", 演出名稱="夜場")), [])
         self.assertEqual(self.stored()[-1]["concert_id"], "c9")
 
+    def test_a_concert_whose_row_is_gone_can_be_filled_in_again(self):
+        place = self.kept("s2")["concert_id"]
+        number = next(n for n, row in enumerate(self.google.sheets.rows(SHEET_CONCERTS), start=1) if row[0] == place)
+        self.google.sheets.remove_row(SHEET_CONCERTS, number)
+        self.write("s2", 日期="2027-01-10", 場地="校內")
+        self.open()
+        self.assertEqual((self.kept("s2")["performance_date"], self.kept("s2")["venue"]), ("2027-01-10", "校內"))
+        self.assertEqual((self.performance("s2")["日期"], self.reports[-1].failed), ("2027-01-10", ()))
+
     def test_rows_not_filled_in_yet_do_not_move_together(self):
         self.perform(曲名="花好月圓")
         self.perform(曲名="山村組曲", 版本="甲版")
