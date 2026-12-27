@@ -19,9 +19,7 @@ import random
 import sys
 import traceback
 import unittest
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
-from functools import partial
 from types import MappingProxyType
 from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
@@ -45,6 +43,7 @@ from services.score_actions import ScoreNotHere
 from tests.catalog_core_case import GoogleCoreTestCase, add_places, score_folder
 from tests.failing_writes import Crash, CrashingWrites
 from tests.random_cuts import RandomCuts
+from tests.random_rounds import Stuck, run_rounds, time_limit
 from tests.synthetic_pdfs import numbered_pdf
 
 # 跑幾輪（第 0 輪起），一輪幾步
@@ -854,9 +853,10 @@ def played(seed: int, how: str = "go") -> str:
     """做一輪，回傳哪裡不對；都對時是空字串"""
     case = Round(how)
     try:
-        case.setUp()
-        getattr(case, how)(seed)
-    except Exception as error:
+        with time_limit(f"{how} 第 {seed} 輪"):
+            case.setUp()
+            getattr(case, how)(seed)
+    except (Exception, Stuck) as error:
         place = traceback.extract_tb(error.__traceback__)[-1] if not isinstance(error, AssertionError) else ""
         return f"{how} 第 {seed} 輪 {type(error).__name__} {error} {place}"
     finally:
@@ -865,8 +865,4 @@ def played(seed: int, how: str = "go") -> str:
 
 
 if __name__ == "__main__":
-    first, last = (int(each) for each in sys.argv[1:3])
-    with ProcessPoolExecutor() as pool:
-        for how in sys.argv[3:] or ("go", "go_cutting_in", "go_over_each_other", "go_on_the_sheet"):
-            wrong = [each for each in pool.map(partial(played, how=how), range(first, last), chunksize=8) if each]
-            print(*wrong, f"{how} 壞掉 {len(wrong)} / {last - first}", sep="\n")
+    run_rounds(played, ("go", "go_cutting_in", "go_over_each_other", "go_on_the_sheet"))

@@ -30,6 +30,7 @@ from services.catalog_core import CatalogCore
 from tests.catalog_core_case import CoreTestCase, add_places
 from tests.failing_writes import FailingWrites
 from tests.random_cuts import RandomCuts
+from tests.random_rounds import Stuck, run_rounds, time_limit
 from tests.synthetic_pdfs import numbered_pdf
 
 # 跑幾輪（第 0 輪起），一輪幾步
@@ -207,9 +208,19 @@ def play(seed: int) -> None:
     case = Round()
     case.setUp()
     try:
-        case.go(seed)
+        with time_limit(f"第 {seed} 輪"):
+            case.go(seed)
     finally:
         case.doCleanups()
+
+
+def played(seed: int, _how: str) -> str:
+    """做一輪，回傳哪裡不對；都對時是空字串"""
+    try:
+        play(seed)
+    except (Exception, Stuck) as error:
+        return f"第 {seed} 輪 {type(error).__name__}：{str(error)[:1500]}"
+    return ""
 
 
 class TestAtRandom(unittest.TestCase):
@@ -227,10 +238,4 @@ class TestAtRandom(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    first, last = (int(each) for each in sys.argv[1:3]) if len(sys.argv) > 2 else (0, ROUNDS)
-    for number in range(first, last):
-        try:
-            play(number)
-        except AssertionError as error:
-            print(f"第 {number} 輪：{str(error)[:1500]}")
-    print(f"跑了 {last - first} 輪")
+    run_rounds(played, ("undo",))

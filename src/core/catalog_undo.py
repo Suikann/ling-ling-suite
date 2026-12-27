@@ -14,7 +14,7 @@
     done.rows == before
 """
 from dataclasses import replace
-from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Collection, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Place
 from core.catalog_constants import SHEET_COMPOSERS, SHEET_PIECES, STAMPS
@@ -37,21 +37,25 @@ class Reverted(NamedTuple):
 
 # --- 比出一步 ---
 
-def step_between(before: Rows, after: Rows, spot: Spot) -> Step:
+def step_between(before: Rows, after: Rows, spot: Spot, back: Collection[Place] = ()) -> Step:
     """before 到 after 改了什麼
 
     Args:
         before: 改之前的內容
         after: 改之後的內容
         spot: 改在哪裡
+        back: 哪幾列可能換了位置；其他兩邊都有的列只比內容，不比先後
     """
     changes: List[RowChange] = []
     for sheet, now in after.items():
         old, found = before[sheet], []
+        placed = [row_id for name, row_id in back if name == sheet and row_id in old and row_id in now]
+        moved = _rows_above(old) if _is_reordered(old, now, placed) else {}
         above: Dict[bool, Dict[str, str]] = {}  # 刪掉的看原本的先後，新增的看現在的；用到才算
         for row_id in dict.fromkeys((*old, *now)):
             was, row = old.get(row_id), now.get(row_id)
-            if row is was or row == was:
+            is_moved = row_id in moved and row_id in placed
+            if (row is was or row == was) and not is_moved:
                 continue
             if was is None or row is None:
                 is_gone = row is None
@@ -60,8 +64,9 @@ def step_between(before: Rows, after: Rows, spot: Spot) -> Step:
                 found.append(RowChange(sheet, row_id, was, row, above[is_gone][row_id]))
                 continue
             keys = [key for key in row if row[key] != was.get(key, "") and key not in STAMPS]
-            if keys:
-                found.append(RowChange(sheet, row_id, *({key: side.get(key, "") for key in keys} for side in (was, row))))
+            if keys or is_moved:
+                sides = ({key: side.get(key, "") for key in keys} for side in (was, row))
+                found.append(RowChange(sheet, row_id, *sides, moved[row_id] if is_moved else "", is_moved))
         changes += [*found, *_neighbours(sheet, found, old, now)]
     return Step(spot, tuple(changes))
 
@@ -88,15 +93,14 @@ def _neighbours(sheet: str, found: Sequence[RowChange], old: Mapping[str, Row], 
 
 
 def joined(first: Step, second: Step) -> Step:
-    """兩步當成一步；改在哪裡、認它用的編號都照前面那一步"""
+    """兩步當成一步；改在哪裡、認它用的編號都照前面那一步。刪掉的列原本接在哪一列後面是大概的，要準的再經 with_places"""
     changes = {(change.sheet, change.row_id): change for change in first.changes}
     # 前面那一步刪掉的列原本接在誰後面 → 刪掉的那一列；後面那一步的「接在誰後面」是刪掉它之後看的，要換回原本的
     gone = {(change.sheet, change.follows): change.row_id for change in first.changes if change.after is None}
-    # 前面那一步加的列兩步一起復原時也不在了，要換成它前面的那一列
-    added = {(change.sheet, change.row_id): change.follows for change in first.changes if change.before is None}
-    moved = {**added, **gone}
     for change in second.changes:
-        while change.after is None and (above := moved.get((change.sheet, change.follows))) is not None:
+        passed: Set[str] = set()  # 刪了又放回來過的，一列接一列可能繞回原地：走過的不再走
+        while change.after is None and (above := gone.get((change.sheet, change.follows))) is not None and above not in passed:
+            passed.add(above)
             change = change._replace(follows=above)
         key = change.sheet, change.row_id
         early = changes.get(key)
@@ -107,9 +111,58 @@ def joined(first: Step, second: Step) -> Step:
         after = None if change.after is None else {**(early.after or {}), **change.after}
         if before is None and after is None:
             del changes[key]
-        else:
-            changes[key] = RowChange(*key, before, after, early.follows if early.is_whole else change.follows)
+            continue
+        is_back = early.after is None and change.before is None
+        changes[key] = RowChange(
+            *key, before, after, early.follows if early.is_whole or early.moved else change.follows,
+            before is not None and after is not None and (is_back or early.moved),
+        )
     return replace(first, changes=tuple(changes.values()), answers=(*first.answers, *second.answers))
+
+
+def with_places(step: Step, start: Rows, now: Rows) -> Step:
+    """一次做好幾件併成的一步：刪掉的、刪了又放回來的列原本接在哪一列後面，照這一步開始時的先後查
+
+    一段一段推回去的話，中間先加又刪掉的列不在記錄裡，就接不上了。放回來的還在原本的地方時不算換了位置。
+
+    Args:
+        step: 併好的（joined）
+        start: 這一步開始時的內容
+        now: 做完之後的內容；start 有、現在沒有、這一步也沒有刪的，是這段時間別處刪掉的，接在它上面那一列後面
+    """
+    changes: List[RowChange] = []
+    for sheet in dict.fromkeys(change.sheet for change in step.changes):
+        listed = [change for change in step.changes if change.sheet == sheet]
+        gone = {change.row_id for change in listed if change.after is None}
+        back = [change.row_id for change in listed if change.moved]
+        above = _nearest_above(start[sheet], {*now[sheet], *gone}) if gone or back else {}
+        is_moved = _is_reordered(start[sheet], now[sheet], back)
+        for change in listed:
+            if change.after is None or change.moved and is_moved:
+                change = change._replace(follows=above.get(change.row_id, change.follows))
+            elif change.moved and change.before == change.after:
+                continue  # 放回原本的地方，跟沒動過一樣
+            elif change.moved:
+                change = change._replace(follows="", moved=False)
+            changes.append(change)
+    return replace(step, changes=tuple(changes))
+
+
+def _nearest_above(rows: Iterable[str], among: Collection[str]) -> Dict[str, str]:
+    """每一列上面最近的、在 among 裡的那一列；沒有時為空字串"""
+    found, above = {}, ""
+    for row_id in rows:
+        found[row_id] = above
+        above = row_id if row_id in among else above
+    return found
+
+
+def _is_reordered(before: Mapping[str, Row], after: Mapping[str, Row], back: Collection[str]) -> bool:
+    """放回來的這幾列（back）有沒有換了位置的：只看兩邊都有的列，接在後面的那一列不同"""
+    if not back:
+        return False
+    early, late = _nearest_above(before, after), _nearest_above(after, before)
+    return any(early[row_id] != late[row_id] for row_id in back if row_id in early and row_id in late)
 
 
 def with_merged_composers(steps: Sequence[Step], before: Rows, after: Rows) -> Tuple[Step, ...]:
@@ -252,7 +305,7 @@ def _keep_now(side: Dict[str, Row], row_id: str, row: Optional[Row], keys: Seque
 def _placed(
     changes: Sequence[RowChange], rows: Mapping[str, Row], now: Mapping[str, Row], side: Mapping[str, Row],
 ) -> Dict[str, Row]:
-    """一張工作表換上改回去的列；拿回來的放回原本接著的那一列後面
+    """一張工作表換上改回去的列；拿回來的、換了位置的放回原本接著的那一列後面
 
     Args:
         changes: 這一步在這張工作表改的
@@ -261,7 +314,9 @@ def _placed(
         side: 看過的改回去之後；沒有的是拿掉了
     """
     result = {row_id: side.get(row_id, row) for row_id, row in rows.items() if row_id not in now or row_id in side}
-    back = [change for change in changes if change.row_id in side and change.row_id not in rows]
+    back = [change for change in changes if change.row_id in side and (change.moved or change.row_id not in rows)]
+    for change in back:
+        result.pop(change.row_id, None)  # 換了位置的也重新放
     if not back:
         return result
     order = list(result)

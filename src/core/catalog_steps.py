@@ -54,13 +54,15 @@ class RowChange(NamedTuple):
         row_id: 哪一列
         before: 改之前：改到的那幾欄；原本沒有這一列時為 None，刪掉的是整列
         after: 改之後：同上；新增的是整列，刪掉的為 None。跟 before 一樣的沒有改，只是記下當時排在哪裡
-        follows: 新增與刪掉的列原本接在哪一列後面；在最前面時為空字串
+        follows: 新增、刪掉與換了位置的列原本接在哪一列後面；在最前面時為空字串
+        moved: 刪掉又放回來、放到別的地方去了：改回去時要放回 follows 後面
     """
     sheet: str
     row_id: str
     before: Optional[Row]
     after: Optional[Row]
     follows: str = ""
+    moved: bool = False
 
     @property
     def is_whole(self) -> bool:
@@ -97,7 +99,9 @@ class Step:
     @property
     def is_empty(self) -> bool:
         """沒有改到東西，也沒有選"""
-        return not self.answers and all(change.before == change.after for change in self.changes)
+        return not self.answers and all(
+            change.before == change.after and not change.moved for change in self.changes
+        )
 
 
 class NewerStep(Exception):
@@ -112,7 +116,7 @@ def packed_step(step: Step) -> Dict[str, Any]:
             change.sheet, change.row_id, *(
                 side if side is None or not change.is_whole else {key: value for key, value in side.items() if value}
                 for side in (change.before, change.after)
-            ), change.follows,
+            ), change.follows, *((True,) if change.moved else ()),
         ] for change in step.changes],
         **({"answers": [[packed_conflict(each) for each in answer] for answer in step.answers]} if step.answers else {}),
     }
@@ -144,7 +148,7 @@ def _unpacked_change(change: RowChange) -> RowChange:
     """核對一列的形狀，整列的補回空白的欄"""
     sides = [side for side in (change.before, change.after) if side is not None]
     texts = [change.sheet, change.row_id, change.follows, *(text for side in sides for text in (*side.keys(), *side.values()))]
-    if not all(isinstance(text, str) for text in texts):
+    if not all(isinstance(text, str) for text in texts) or not isinstance(change.moved, bool):
         raise ValueError("unreadable change")
     if change.sheet not in NUMBERED_SHEETS or any(set(side) - set(SHEET_HEADERS[change.sheet]) for side in sides):
         raise NewerStep(f"unknown column in {change.sheet}")

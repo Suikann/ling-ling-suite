@@ -26,13 +26,15 @@ from core.catalog_elsewhere import TakenItem
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_rows import numbered_records
 from core.catalog_state import unpacked
-from core.catalog_steps import STEPS_KEPT, RowChange, Spot
+from core.catalog_steps import STEPS_KEPT, RowChange, Spot, Step
+from core.catalog_undo import joined
 from core.cutting import SCORE_VOICE
 from core.models import Headcount
 from core.preset_sheets import PRESET_SHEETS
 from services.catalog_core import CatalogCore
 from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, add_places
 from tests.failing_writes import FailingWrites
+from tests.random_rounds import time_limit
 from tests.synthetic_pdfs import numbered_pdf
 
 
@@ -404,6 +406,58 @@ class TestOneStep(EveryChange, CoreTestCase):
                 self.core.redo()
                 voice = self.core.view.piece(piece).voices[0]
                 self.assertEqual((voice.name, voice.headcount), ("曲笛", Headcount()))
+
+    def test_rows_come_back_where_they_were_whatever_was_done_in_between(self):
+        """一次做好幾件：刪掉、拿回來、整首刪掉又拿回來，中間還有先加又刪掉的；復原與重做的每一列連同先後都一模一樣"""
+        def take_back(name: str):
+            """把刪掉的一個拿回來"""
+            self.core.take_back(next(entry.mark for entry in self.core.thrown if entry.name == name))
+        ways = {
+            "拿回來時前一列也不在了": lambda first, second: (
+                remove(first, 1), remove(first, 0), take_back("曲笛"), take_back("梆笛"),
+            ),
+            "加了又刪掉的擋在中間": lambda first, second: (
+                take_back("望春風"), remove(first, 1), remove(first, 1), remove(second, 0),
+            ),
+            "刪掉再拿回來兩次": lambda first, second: (
+                remove(first, 2), self.core.remove_piece(first), take_back("望春風"), take_back("二胡"), remove(first, 0),
+            ),
+            "都放回原處": lambda first, second: (remove(first, 1), take_back("曲笛")),
+        }
+
+        def remove(piece_id: str, place: int):
+            """刪掉現在的第幾個聲部"""
+            self.core.remove_voice(self.parts(piece_id)[place])
+        for name, act in ways.items():
+            with self.subTest(name=name):
+                self.setUp()
+                first, second = self.piece("望春風", "梆笛", "曲笛", "二胡", "中胡"), self.piece("將進酒", "琵琶", "高胡")
+                if name.startswith("加了"):
+                    self.core.remove_piece(first)
+                before = self.stored(self.catalog)
+                with self.core.one_step():
+                    act(first, second)
+                after = self.stored(self.catalog)
+                self.assertEqual(after == before, name == "都放回原處")
+                if after == before:
+                    continue
+                for _time in range(2):
+                    self.core = self.open()
+                    self.assertTrue(self.core.undo().is_changed)
+                    self.assertEqual(self.stored(self.catalog), before)
+                    self.core = self.open()
+                    self.assertTrue(self.core.redo().is_changed)
+                    self.assertEqual(self.stored(self.catalog), after)
+
+    def test_steps_that_follow_each_other_in_a_circle_can_still_be_joined(self):
+        """刪掉、放回來、再刪掉之後，記著的「接在誰後面」可能繞一圈：不能一直找下去"""
+        def gone(row_id: str, follows: str) -> RowChange:
+            """刪掉的一個聲部"""
+            return RowChange(SHEET_PARTS, row_id, {"id": row_id}, None, follows)
+        first = Step(Spot(), (gone("a", "b"), gone("b", "a")))
+        with time_limit("繞一圈", 10):
+            both = joined(first, Step(Spot(), (gone("c", "a"),)))
+        self.assertEqual({change.row_id for change in both.changes}, {"a", "b", "c"})
 
     def test_neighbours_removed_together_come_back_in_order(self):
         """排序欄空白的舊資料照工作表的先後排"""

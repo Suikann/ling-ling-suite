@@ -11,7 +11,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, STAMPS
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_status import StatusKind, Why
 from services.catalog_core import CatalogCore
@@ -196,6 +196,44 @@ class TestNoAnswer(SafetyTestCase):
         self.jobs.advance(60)
         self.assertEqual((self.there(SHEET_PIECES, piece)["notes"], self.row(core, SHEET_PIECES, piece)["notes"]), (before, before))
         self.assert_sent(core)
+
+    def test_undone_while_a_write_that_worked_is_being_tried_again(self):
+        """寫進去了，回應卻是斷線、出錯或達到用量上限；等著再試的時候人按了復原，在之後的每一個請求之前各試一次。復原要有效"""
+        def rows(core) -> list:
+            """曲目與分譜的每一列，照編號排（先後由 Google 那一邊決定），不含什麼時候、在哪裡改的"""
+            found = self.kept(core).rows
+            return sorted((
+                {key: value for key, value in row.items() if key not in STAMPS}
+                for sheet in (SHEET_PIECES, SHEET_PARTS) for row in found[sheet].values()
+            ), key=lambda row: row["id"])
+        for kind in (CatalogErrorKind.OFFLINE, CatalogErrorKind.OTHER, CatalogErrorKind.RATE_LIMITED):
+            for name in ("改一格", "刪一個聲部", "換一份譜"):
+                for number in itertools.count(1):
+                    with self.subTest(kind=kind, name=name, number=number):
+                        self.doCleanups()
+                        self.setUp()
+                        core, undone = self.started(), []
+                        piece = core.view.piece(core.view.pieces[0].id)
+                        voice, before = next(each for each in piece.voices if each.has_score), rows(core)
+                        if name == "改一格":
+                            self.edit(core, SHEET_PIECES, piece.id, notes="打錯")
+                        elif name == "刪一個聲部":
+                            core.remove_voice(voice.part_id)
+                        else:
+                            self.replace_score(core, voice.part_id, numbered_pdf(os.path.join(self.outside, "new.pdf"), "new"))
+                        self.sheets.fail_write(1, kind, applied=True)
+                        self.google.before_request(self.google.requests + number, lambda: undone.append(core.undo()))
+                        self.jobs.advance(120)
+                        if undone:
+                            status = core.status
+                            self.assertEqual((status.kind, status.unsent, status.to_choose), (StatusKind.COMPLETE, 0, 0))
+                            self.assertEqual(rows(core), before)
+                            core.start()  # 還沒送就復原的，什麼時候改的等再讀一次才照 Google 的
+                            self.jobs.advance(60)
+                            self.assert_same_as_google(core)
+                    if not undone:
+                        break
+                self.assertGreater(number, 4)
 
     def test_an_import_taken_back_is_gone_from_google(self):
         core = self.started()
