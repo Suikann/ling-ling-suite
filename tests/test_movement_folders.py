@@ -60,13 +60,13 @@ class TestMerged(unittest.TestCase):
 class TestToldApart(unittest.TestCase):
     """以前的版本沒有記：照名稱認一次"""
 
-    def told(self, movements: dict, folders: dict, scores: dict = None, known: tuple = ()) -> dict:
+    def told(self, movements: dict, folders: dict, scores: dict = None, known: tuple = (), new: tuple = ()) -> dict:
         """movements 是樂章 → 取過的名稱；folders 是資料夾的 ID → 名稱；scores 是資料夾 → 裡面的譜各在哪個樂章"""
         files = {(folder, place): movement for folder, listed in (scores or {}).items() for place, movement in enumerate(listed)}
         return told_apart(
-            movements, known, {f"{folder}-{place}": movement for (folder, place), movement in files.items()},
+            movements, known, {f"{folder}-{place}": movement for (folder, place), movement in files.items() if movement},
             [DriveFile(folder_id, name) for folder_id, name in folders.items()],
-            {folder_id: [DriveFile(f"{folder}-{place}", "") for folder, place in files if folder == folder_id] for folder_id in folders},
+            {folder_id: [DriveFile(f"{folder}-{place}", "") for folder, place in files if folder == folder_id] for folder_id in folders}, new,
         )
 
     def test_by_the_name_it_had(self):
@@ -89,6 +89,12 @@ class TestToldApart(unittest.TestCase):
 
     def test_the_same_name_twice_cannot_be_told(self):
         self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ", "y": "Ⅰ"}), {})
+
+    def test_a_new_movement_takes_only_an_empty_folder_of_that_name(self):
+        """人自己建的、放了東西的同名資料夾不用"""
+        for new, expected in (((), {"a": "x"}), (("a",), {})):
+            self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ"}, {"x": [None]}, new=new), expected)
+        self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ"}, new=("a",)), {"a": "x"})
 
     def test_what_is_known_already_is_left_out(self):
         self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ"}, known=("x",)), {})

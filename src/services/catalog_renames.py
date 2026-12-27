@@ -192,7 +192,8 @@ class DriveRenames:
     ) -> None:
         """一個版本裡，換了樂章的譜搬到對的子資料夾；樂章已經不在了、搬空的子資料夾丟掉。都做好了才不再記著
 
-        只從版本的資料夾與泠靈自己的子資料夾搬出來：人放到別處的檔、人建的資料夾不動。
+        只從版本的資料夾與泠靈自己的子資料夾搬出來：人放到別處的檔、人建的資料夾不動。版本的資料夾在垃圾桶裡時先不做；有一份 Drive 不讓搬時
+        其他的照搬，記號留著，再試一次時接著做。
 
         Args:
             turn: 哪一輪
@@ -205,13 +206,24 @@ class DriveRenames:
         edition = state.rows[SHEET_EDITIONS][edition_id]
         home, folders = edition["drive_folder_id"], movement_folders(edition)
         unsettled, places = task.unsettled.get(edition_id, []), movements_of(state.rows, edition_id)
-        own = {each.folder_id for each in folders.values()} | {key[len(FOLDER):] for key in state.drive_bin if key.startswith(FOLDER)}
-        inside = service.contents_of([home] if home else []).get(home, [])
-        inside_own = service.contents_of(each.id for each in inside if each.is_folder and each.id in own)
-        old = {folders[each].folder_id for each in unsettled if each in folders and each not in state.rows[SHEET_MOVEMENTS]} - {""}
         parts = state.rows[SHEET_PARTS]
-        moved = {parts[part_id]["drive_file_id"] for part_id in task.moves if parts[part_id]["edition_id"] == edition_id}
-        targets = {"": home}
+        moved_parts = {part_id: parts[part_id] for part_id in task.moves if parts.get(part_id, {}).get("edition_id") == edition_id}
+        known = {each.folder_id for each in folders.values()} - {""}
+        left = {key[len(FOLDER):] for key in state.drive_bin if key.startswith(FOLDER)} - known  # 例如兩台各建了一個，沒有算數的那一個
+        inside = service.contents_of([home] if home else []).get(home, [])
+        mine = [
+            *((settle_key(edition_id, movement_id), "") for movement_id in unsettled),
+            *((place_key(part_id), movement_id) for part_id, movement_id in task.moves.items() if part_id in moved_parts),
+        ]
+        if not inside and home and (folder := service.drive_file(home)) is not None and folder.trashed:
+            for name in mine:
+                self._put(off=name, is_refused=False, turn=turn)
+            return
+        inside_own = service.contents_of(each.id for each in inside if each.is_folder and each.id in known | left)
+        gone = {folders[each].folder_id for each in unsettled if each in folders and each not in state.rows[SHEET_MOVEMENTS]}
+        old = (gone | left) & inside_own.keys()
+        moved = {moved_parts[part_id]["drive_file_id"] for part_id in moved_parts}
+        targets, is_refused = {"": home}, False
         for folder_id, listed in ((home, inside), *inside_own.items()):
             for file in listed:
                 movement_id = places.get(file.id)
@@ -220,12 +232,26 @@ class DriveRenames:
                 if movement_id not in targets:
                     targets[movement_id] = placed_folder(turn, service, self._keeper, edition_id, movement_id)
                 if targets[movement_id] and targets[movement_id] != folder_id:
-                    service.place_file(file, file.name, targets[movement_id])
+                    is_refused |= not self._moved(service, file, targets[movement_id])
+        if is_refused:
+            for name in mine:
+                self._put(off=name, is_refused=True, turn=turn)
+            return
         for folder_id in old:
             self._throw_away_empty(service, folder_id)
-        seen.update((place_key(part_id), "") for part_id in task.moves if parts[part_id]["edition_id"] == edition_id)
-        seen.update((settle_key(edition_id, movement_id), "") for movement_id in unsettled)
+        seen.update((key, "") for key, _name in mine)
         self._keeper.change(partial(with_settled, edition_id=edition_id, movement_ids=unsettled, places=places), turn)
+
+    @staticmethod
+    def _moved(service: CatalogService, file: DriveFile, folder_id: str) -> bool:
+        """搬進一個資料夾；Drive 不讓搬時為 False。剛剛才被人刪掉的不必搬"""
+        try:
+            service.place_file(file, file.name, folder_id)
+        except CatalogError as error:
+            if error.kind not in (CatalogErrorKind.NO_PERMISSION, CatalogErrorKind.NOT_FOUND):
+                raise
+            return error.kind is CatalogErrorKind.NOT_FOUND
+        return True
 
     @staticmethod
     def _throw_away_empty(service: CatalogService, folder_id: str) -> None:

@@ -858,6 +858,10 @@ class FakeDrive:
         """檔案是否在垃圾桶裡"""
         return self._items[file_id].trashed
 
+    def was_thrown(self, file_id: str) -> bool:
+        """有人直接丟掉它；跟著上層的資料夾在垃圾桶裡的不算"""
+        return self._items[file_id].thrown_away
+
     def file(self, file_id: str) -> DriveFile:
         """檔案目前的樣子"""
         return self._items[file_id].as_file()

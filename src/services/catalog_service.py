@@ -79,10 +79,11 @@ from typing import Callable, Collection, Dict, Iterable, List, Mapping, Optional
 
 from core.catalog_columns import SheetTrouble, SheetTroubleKind, room_for_columns, with_room
 from core.catalog_constants import (
-    CLUB_SETTING_MISC_FOLDER, CLUB_SETTING_PUBLISHING_PLATFORM, CLUB_SETTING_SCORES_FOLDER, CORE_SHEETS, DEPOSIT_PENDING,
-    DRIVE_FOLDER_MIME, DRIVE_PDF_MIME, DRIVE_ROOT_ALIAS, DRIVE_SPREADSHEET_MIME, NUMBERED_SHEETS, PUBLISHING_PLATFORM_NAMES, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_DURATIONS,
-    SHEET_DEPOSIT_LOG, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MENU, SHEET_MOVEMENTS, SHEET_PAGE_RECORD,
-    SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_PUBLISH_LOG, SHEET_SECTIONS, PublishingPlatform,
+    CLUB_SETTING_MISC_FOLDER, CLUB_SETTING_PUBLISHING_PLATFORM, CLUB_SETTING_SCORES_FOLDER, CORE_SHEETS,
+    DEPOSIT_PENDING, DRIVE_FOLDER_MIME, DRIVE_PDF_MIME, DRIVE_ROOT_ALIAS, DRIVE_SPREADSHEET_MIME, NUMBERED_SHEETS,
+    PUBLISHING_PLATFORM_NAMES, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_DEPOSIT_LOG, SHEET_EDITIONS,
+    SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MENU, SHEET_MOVEMENTS, SHEET_PAGE_RECORD, SHEET_PARTS,
+    SHEET_PERFORMANCES, SHEET_PIECES, SHEET_PUBLISH_LOG, SHEET_SECTIONS, PublishingPlatform,
 )
 from core.bulk_register import (
     BulkFile, BulkPlan, BulkResult, BulkSong, FileRole, alike_pieces, bulk_named_editions, folders_above, mark_twins,
@@ -2804,21 +2805,6 @@ class CatalogService:
             locale, ids,
         )
 
-    def place_subfolder(
-        self, folder_id: str, name: str, reserved_id: str, is_same: Callable[[str], bool] = lambda _name: False,
-    ) -> DriveFile:
-        """資料夾裡叫這個名稱的子資料夾（不分大小寫）；沒有時是以前叫別的名稱的那一個，也沒有才以預先要到的 reserved_id 建立
-
-        Args:
-            folder_id: 在哪個資料夾裡
-            name: 現在該叫什麼
-            reserved_id: 要建時用的 ID
-            is_same: 這個名稱是不是同一個資料夾以前的
-        """
-        key, folders = folder_key((name,)), self.subfolders(folder_id)
-        found = next((each for each in folders if folder_key((each.name,)) == key), None)
-        return found or next((each for each in folders if is_same(each.name)), None) or self.create_folder(name, folder_id, reserved_id)
-
     def _place_edition_folder(
         self, scores: str, root_folder_id: str, piece: Piece, edition: Edition, editions: Sequence[Edition],
         composers: Sequence[Composer], locale: str, ids: EditionFolderIds,
@@ -3133,7 +3119,7 @@ class CatalogService:
         known = _used_voice_names(part_rows)
         sources = {e.source_folder_id: e for e in editions if e.source_folder_id}
         songs = []
-        for subfolder in self._children(folder.id, f"mimeType = {drive_literal(DRIVE_FOLDER_MIME)}"):
+        for subfolder in self._children(folder.id, _IS_FOLDER):
             folders, files = self._drive_tree(subfolder.id)
             pdfs = sorted(
                 ((path, file) for path, file in files if file.mime_type == DRIVE_PDF_MIME),

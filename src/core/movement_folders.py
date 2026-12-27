@@ -134,7 +134,7 @@ def movements_of(rows: Rows, edition_id: str) -> Dict[str, str]:
 
 def told_apart(
     movements: Mapping[str, Sequence[str]], known: Collection[str], owners: Mapping[str, str], folders: Sequence[DriveFile],
-    inside: Mapping[str, Sequence[DriveFile]],
+    inside: Mapping[str, Sequence[DriveFile]], new: Collection[str] = (),
 ) -> Dict[str, str]:
     """以前的版本沒有記的樂章，各是哪一個子資料夾；樂章 → 資料夾的 ID。分不清的不在裡面，不會動到別的樂章的、人建的
 
@@ -147,6 +147,7 @@ def told_apart(
         owners: 登記的 Drive 檔 → 在哪個樂章（movements_of）
         folders: 版本的資料夾裡的子資料夾；名稱照 movements 的寫法
         inside: 每個子資料夾裡有什麼
+        new: 剛成為樂章的：同名而裡面有東西的是人建的，不用；空的可能是別台剛建好、還沒記下就關了
     """
     left = {each.id: each.name for each in folders if each.id not in known}
     holds = {folder_id: [owners[file.id] for file in inside.get(folder_id, ()) if file.id in owners] for folder_id in left}
@@ -159,7 +160,10 @@ def told_apart(
     for only_settled in (True, False):
         for movement_id, names in movements.items():
             wanted = names[:1] if only_settled else names
-            free = [folder_id for folder_id, name in left.items() if name in wanted and not holds[folder_id]]
+            free = [
+                folder_id for folder_id, name in left.items()
+                if name in wanted and not holds[folder_id] and not (movement_id in new and inside.get(folder_id))
+            ]
             if movement_id not in found and len(free) == 1:
                 found[movement_id] = free[0]
                 del left[free[0]]

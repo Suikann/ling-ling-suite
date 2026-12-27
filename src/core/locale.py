@@ -2649,7 +2649,7 @@ _STRINGS: Dict[str, Dict[str, str]] = {
         "info.field.publisher": "Publisher",
         "info.field.year": "Year",
         "info.hint.form": "e.g. Suite",
-        "info.hint.number": "Blank if none",
+        "info.hint.number": "e.g. 4",
         "info.hint.movement": "Blank if none",
         "info.hint.arranger": "Blank for original works",
         "info.hint.genre": "Pick one or type your own",

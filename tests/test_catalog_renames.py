@@ -245,6 +245,33 @@ class TestFoldersPeopleMade(RenamesTestCase):
         self.assertEqual(self.google.drive.file(mine).parents, (made,))
         self.assertFalse(self.google.drive.is_trashed(made))
 
+    def test_a_folder_of_the_same_name_with_other_things_in_it_is_not_used(self):
+        folder = next(row["drive_folder_id"] for row in self.rows(SHEET_EDITIONS) if row["piece_id"] == self.piece)
+        made = self.google.drive.add_folder("水鄉綠野", folder)
+        self.google.drive.add_file("指法.pdf", made, b"%PDF-1.4 mine")
+        movement = self.core.set_info(self.piece, "", self.edition, InfoField.MOVEMENT, "水鄉綠野")
+        self.finish()
+        self.assertEqual([file.name for file in self.google.drive.children(made)], ["指法.pdf"])
+        self.assertEqual(self.names()[1], "樂譜/春天/水鄉綠野/01-水鄉綠野-梆笛.pdf")
+        self.core.set_info(self.piece, movement, self.edition, InfoField.MOVEMENT, "")
+        self.finish()
+        self.assertFalse(self.google.drive.is_trashed(made))
+        self.assertEqual(self.names()[1], "樂譜/春天/01-春天-梆笛.pdf")
+
+    def test_one_that_may_not_be_moved_does_not_hold_up_the_others(self):
+        mine = next(file_id for file_id, path in self.paths().items() if "梆笛" in path)
+        self.google.drive.locked.add(mine)
+        self.core.set_info(self.piece, "", self.edition, InfoField.MOVEMENT, "水鄉綠野")
+        for _time in range(3):
+            self.jobs.advance(60)
+        self.assertEqual(sum("/水鄉綠野/" in path for path in self.names()), 2)
+        self.assertEqual({each.why for each in self.core.status.not_sent}, {Why.NOT_RENAMED})
+        self.assertEqual(self.core.status.unsent, 0)
+        self.google.drive.locked.clear()
+        self.core.start()
+        self.finish()
+        self.assert_in_place()
+
     def test_a_movement_folder_somebody_put_a_file_in_is_kept(self):
         movement = self.core.set_info(self.piece, "", self.edition, InfoField.MOVEMENT, "水鄉綠野")
         self.finish()
@@ -526,9 +553,13 @@ class TestInterrupted(RenamesTestCase):
     def test_changed_again_when_the_answer_never_came(self):
         """改好了一份、沒收到回應就關掉，再開又改成別的：認得出那個名稱是自己取的"""
         self.edit(self.core, SHEET_PIECES, self.piece, title="四季")
-        names = self.power_off_after(next(file_id for file_id, path in self.paths().items() if "梆笛" in path))
+        names = self.power_off_after(next(file_id for file_id, path in self.paths().items() if "梆笛" in path), opens=False)
         self.assertIn("樂譜/春天/01-四季-梆笛.pdf", names)  # 資料夾還沒改
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=1000)
+        self.core = self.started()
         self.edit(self.core, SHEET_PIECES, self.piece, title="春光")
+        self.google.stop_failing()
+        self.jobs.advance(600)
         self.finish()
         self.assert_in_place()
         self.assertEqual(self.names()[1], "樂譜/春光/01-春光-梆笛.pdf")
@@ -579,6 +610,27 @@ class TestMovedHalfWay(RenamesTestCase):
         core = core or self.core
         places = core.view.piece(self.piece).places
         return core.set_info(self.piece, places[0].id if places else "", self.edition, InfoField.MOVEMENT, name)
+
+    def test_a_voice_taken_back_after_the_piece_became_a_movement(self):
+        """刪掉的那段時間整首改成了一個樂章：別台放回來的那一份也要搬過去"""
+        other = self.started("另一台")
+        part = self.core.view.piece(self.piece).voices[0].part_id
+        row = next(line for line in self.sheets.rows(SHEET_PARTS) if line and line[0] == part)
+        self.core.remove_voice(part)
+        self.jobs.advance(60)
+        movement = self.become("水鄉綠野")
+        self.jobs.advance(60)
+        row[self.sheets.rows(SHEET_PARTS)[0].index("樂章編號")] = movement
+        self.sheets.append_by_another_computer(SHEET_PARTS, row)
+        self.sheets.touch()
+        for core in (self.core, other, self.core):
+            core.look()
+            self.jobs.advance(60)
+        self.google.drive.take_out_of_trash(row[self.sheets.rows(SHEET_PARTS)[0].index("Drive 檔案 ID")])
+        self.core.start()
+        self.jobs.advance(60)
+        self.finish()
+        self.assert_in_place()
 
     def test_every_request_fails_once(self):
         """每一個請求各失敗一次：沒生效與回應沒收到，做到一半關掉再開"""
@@ -735,6 +787,16 @@ class TestInTheBin(RenamesTestCase):
         self.assertFalse(self.google.drive.is_trashed(folder))
         self.assert_in_place()
         self.assertEqual(self.names()[1], "樂譜/四季/01-四季-梆笛.pdf")
+
+    def test_a_piece_made_a_movement_of_while_its_folder_is_thrown_away(self):
+        folder = next(row["drive_folder_id"] for row in self.rows(SHEET_EDITIONS) if row["piece_id"] == self.piece)
+        self.google.drive.trash(folder)
+        movement = self.core.set_info(self.piece, "", self.edition, InfoField.MOVEMENT, "水鄉綠野")
+        self.finish()
+        self.core.add_voice(self.piece, movement, "琵琶")
+        self.put_score(movement, "琵琶")
+        self.finish()
+        self.assert_in_place()
 
     def test_taken_out_on_drive_and_opened_again(self):
         folder = next(row["drive_folder_id"] for row in self.rows(SHEET_EDITIONS) if row["piece_id"] == self.piece)

@@ -290,6 +290,24 @@ def with_moved(before: CatalogState, state: CatalogState) -> CatalogState:
     return with_unsettled(before.rows, replace(state, renaming={**state.renaming, **tried}))
 
 
+def with_returned(before: CatalogState, state: CatalogState) -> CatalogState:
+    """刪掉、拿掉過又登記回來的檔：不在的那段時間，那一首可能改成了樂章或改回整首，沒有跟著搬，要看一下
+
+    Args:
+        before: 之前的內容，記得沒有登記的檔（uploads）
+        state: 現在的
+    """
+    if not before.uploads or before.rows[SHEET_PARTS] is state.rows[SHEET_PARTS]:
+        return state
+    old_parts, parts = before.rows[SHEET_PARTS], state.rows[SHEET_PARTS]
+    back = {
+        place_key(part_id): [] for part_id, file_id in before.uploads.items()
+        if file_id and parts.get(part_id, {}).get("drive_file_id") == file_id
+        and old_parts.get(part_id, {}).get("drive_file_id") != file_id
+    }
+    return replace(state, renaming={**state.renaming, **back}) if back else state
+
+
 def without_moved_home(before: CatalogState, state: CatalogState) -> CatalogState:
     """版本換成別的資料夾了（人在頁上貼了另一個、原本的不見了）：記著的樂章的子資料夾在原本那個裡面，不再算數"""
     old, now = before.rows[SHEET_EDITIONS], state.rows[SHEET_EDITIONS]

@@ -38,7 +38,7 @@ from core.catalog_take_back import ThrownEntry
 from core.constants import LOCALE_ZH_TW
 from core.drive_name_keys import file_key, movement_key, piece_key
 from core.movement_folders import MovementFolder, live_folders, movement_folders
-from core.movement_names import movement_place
+from core.movement_names import movement_numeral, movement_place
 from core.piece_edits import BadInfo
 from core.piece_info import InfoField
 from core.voice_edits import NotThere
@@ -163,7 +163,8 @@ class Computer:
         if not pieces:
             return
         piece = self.core.view.piece(self._chance.choice(pieces))
-        first = 1 + max((movement_place(each.number) or 0 for each in piece.places), default=0)
+        numbers = [row["movement_number"] for row in self.rows[SHEET_MOVEMENTS].values() if row["piece_id"] == piece.id]
+        first = 1 + max((movement_place(movement_numeral(number)) or 0 for number in numbers), default=0)
         score = next((voice.md5 for voice in piece.voices if voice.md5), "")
 
         def plan(edits):
@@ -193,7 +194,7 @@ class Computer:
         for movement_id, number in turns:
             try:
                 self._do(lambda: self.core.set_info(piece.id, movement_id, piece.edition_id, InfoField.NUMBER, number))
-            except BadInfo:
+            except (BadInfo, NotThere):  # 等的時候別台刪掉了
                 return
             if self._chance.random() < 0.3:
                 self._case.jobs.advance(self._chance.choice((0.5, 3)))
@@ -460,6 +461,7 @@ class Computer:
             if before[sheet].get(row_id) != after[sheet].get(row_id)
         ]
         self._case.live.note(changes, is_new=is_new)
+        self._case.forget_what_is_dropped(changes)
         self._case.note_what_goes_along(changes)
         for change in changes:
             row = change.sheet, change.row_id
@@ -551,6 +553,8 @@ class Round(GoogleCoreTestCase):
         self.nonsense: Dict[str, str] = {}  # 頁上哪一列 → 人打在時長那一格、看不懂的
         self.has_wiped = False
         self.placed: Dict[str, str] = {}    # 人在 Drive 上搬到自己資料夾的檔 → 那個資料夾
+        self.made: List[str] = []           # 人在 Drive 上建的資料夾
+        self.dropped: Set[str] = set()      # 其中後來在泠靈裡拿掉過的
         self.called: Dict[str, str] = {}    # 人在 Drive 上自己取的名稱
         self.said: Set[str] = set()         # 打在已經刪掉的那一筆上，泠靈說過沒有收的
 
@@ -724,11 +728,19 @@ class Round(GoogleCoreTestCase):
             made = drive.add_folder(f"人建的{step}", home)
             drive.move(file_id, made)
             self.placed[file_id] = made
+            self.made.append(made)
         else:
             folder_id = drive.file(file_id).parents[0]
             renamed = folder_id if folder_id != home and self.chance.random() < 0.5 else file_id
             drive.call(renamed, f"人取的{step}")
             self.called[renamed] = f"人取的{step}"
+
+    def forget_what_is_dropped(self, changes: Sequence[Changed]) -> None:
+        """人在泠靈裡把自己搬走、取過名稱的那一份拿掉了：拿回來的還在那裡，再放上來的照泠靈的放，兩種都對"""
+        for sheet, _row_id, before, after in changes:
+            file_id = before["drive_file_id"] if sheet == SHEET_PARTS and before is not None else ""
+            if file_id in {*self.placed, *self.called} and file_id != (after or {}).get("drive_file_id"):
+                self.dropped.add(file_id)
 
     def cut_in(self, _step: int) -> None:
         """下一次有一台要寫進試算表之前，另一台插隊"""
@@ -910,7 +922,7 @@ class Round(GoogleCoreTestCase):
         names, places = DriveNames().of(rows, LOCALE_ZH_TW), {}
         for part_id, row in rows[SHEET_PARTS].items():
             file_id = row["drive_file_id"]
-            if not file_id:
+            if not file_id or file_id in self.dropped:
                 continue
             edition, file = rows[SHEET_EDITIONS][row["edition_id"]], drive.file(file_id)
             wanted, where = names[edition["piece_id"]], f"{computer.name} {part_id} 在 {self.drive_path(file_id)}"
@@ -930,16 +942,18 @@ class Round(GoogleCoreTestCase):
             if not row["movement_id"]:
                 self.assertEqual(folder, edition["drive_folder_id"], where)
                 continue
-            self.assertEqual(movement_folders(edition)[row["movement_id"]], MovementFolder(folder), where)
+            # 刪掉又拿回來的樂章還沒記是哪個資料夾，下次用到時再認
+            known = movement_folders(edition).get(row["movement_id"], MovementFolder(folder))
+            self.assertEqual(known, MovementFolder(folder), where)
             self.assertEqual(drive.file(folder).name, self.called.get(folder, wanted[movement_key(*spot)]), where)
         self.assertEqual(len(set(places.values())), len(places), f"{computer.name}：兩個樂章的放在同一個資料夾")
-        for folder in self.placed.values():
-            self.assertFalse(drive.is_trashed(folder), "人建的資料夾丟掉了")
+        for folder in self.made:
+            self.assertFalse(drive.was_thrown(folder), "人建的資料夾丟掉了")
         homes, live = {edition["drive_folder_id"] for edition in rows[SHEET_EDITIONS].values()} - {""}, live_folders(rows)
         left = [
             self.drive_path(each.id) for each in drive.everything()
             if each.is_folder and not drive.is_trashed(each.id) and set(each.parents) & homes and each.id not in homes | live
-            and not each.id.startswith("released-") and each.id not in self.placed.values() and not drive.children(each.id)
+            and not each.id.startswith("released-") and each.id not in self.made and not drive.children(each.id)
         ]
         self.assertEqual(left, [], "樂章已經不在了的空資料夾留著")
 
@@ -977,8 +991,10 @@ class Round(GoogleCoreTestCase):
         self.assertEqual(shown, {(row["title"], row["notes"]) for row in self.rows_of(SHEET_PIECES) if row["title"]})
 
     def check_drive(self) -> None:
-        """Drive 上沒有重複的"""
-        names = sorted(file.name for file in self.google.drive.everything() if "第" in file.name and file.md5 and not file.trashed)
+        """Drive 上沒有重複的：同一個資料夾裡沒有同名的譜"""
+        names = sorted(
+            (file.parents[0], file.name) for file in self.google.drive.everything() if "第" in file.name and file.md5 and not file.trashed
+        )
         self.assertEqual(names, sorted(set(names)))
 
 

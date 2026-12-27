@@ -49,7 +49,7 @@ from core.catalog_import import PieceImport, add_import
 from core.catalog_merge import Merged, typed_over, without_base
 from core.catalog_models import WholeCatalog
 from core.catalog_reconcile import Reconciled, Tabs, reconciled
-from core.catalog_renames import given_names, rename_tasks, with_known_names, with_moved, without_moved_home
+from core.catalog_renames import given_names, rename_tasks, with_known_names, with_moved, with_returned, without_moved_home
 from core.catalog_scores import SeenContent, WantedScore, as_on_drive, same_scores, seen_contents, wanted_scores, with_contents
 from core.catalog_rows import Rows
 from core.catalog_state import CatalogState, rows_of, with_discarded
@@ -860,7 +860,7 @@ class CatalogCore(ScoreActions):
             OSError: 寫不進這台電腦，維持原本的樣子
         """
         base = self._base if base is None else base
-        state = with_moved(self._state, self._signed(state, base))
+        state = with_returned(self._state, with_moved(self._state, self._signed(state, base)))
         state = replace(state, cuts=moved_cuts(state.cuts, self._state.rows, state.rows))
         view = CatalogView(state, self._view)
         if base is self._base:
@@ -1150,7 +1150,7 @@ class CatalogCore(ScoreActions):
         Returns:
             有沒有變
         """
-        state = without_moved_home(self._state, with_left_over(state))
+        state = with_returned(self._state, without_moved_home(self._state, with_left_over(state)))
         state = with_known_names(self._state, self._base_rows, state, base, self._names, self._given)
         state = replace(state, cuts=moved_cuts(state.cuts, self._state.rows, state.rows))
         if state == self._state and base == self._base:
