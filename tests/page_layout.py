@@ -107,6 +107,23 @@ def _at_each_width(page: QWidget, widths: Iterable[int]) -> List[str]:
     return found
 
 
+def panel_problems(panel: QWidget) -> List[str]:
+    """小面板哪裡不對：截掉的字、太寬、底下多出空白；它自己一個視窗，不隨主視窗變寬"""
+    labels = [label for label in panel.findChildren(QLabel) if label.isVisible()]
+    wrong = [
+        f"截掉：{label.text()}" for label in labels if not isinstance(label, ShortText) and (
+            label.heightForWidth(label.width()) > label.height() if label.wordWrap() else label.sizeHint().width() > label.width()
+        )
+    ]
+    if panel.width() > look.PANEL_WIDTH:
+        wrong.append(f"太寬：{panel.width()}")
+    shown = [each for each in (*labels, *panel.findChildren(QAbstractButton)) if each.isVisible()]
+    bottom = max(each.mapTo(panel, QPoint(0, each.height())).y() for each in shown)
+    if abs(panel.height() - bottom - look.PAD - look.PANEL_EDGE) > 1:
+        wrong.append(f"底下留 {panel.height() - bottom}")
+    return wrong
+
+
 def out_of_keyboard_reach(window: QWidget) -> List[str]:
     """一直按 Tab 都到不了的按鈕、選單與欄位
 
@@ -222,15 +239,16 @@ def _painted(page: QWidget) -> List[QWidget]:
 def _spilling(widgets: Iterable[QWidget], page: QWidget) -> Iterator[str]:
     """超出外面那一塊、因此看不到一部分的；可以捲動的方向不算"""
     for widget in widgets:
-        inside, outer = widget, widget.parentWidget()
+        inside, outer, part = widget, widget.parentWidget(), widget
         while inside is not page and outer is not None:
-            place, scrolling = _box(widget, outer), isinstance(outer.parentWidget(), QAbstractScrollArea)
+            place, scrolling = _box(part, outer), isinstance(outer.parentWidget(), QAbstractScrollArea)
             beyond = max(-place.left(), place.left() + place.width() - outer.width())
             if not scrolling:
                 beyond = max(beyond, -place.top(), place.top() + place.height() - outer.height())
             if beyond > 0:
                 yield f"{_name(widget)}超出 {beyond}"
                 break
+            part = outer if scrolling else part  # 捲到看不見的地方不算超出，再外面看的是捲動的那一塊
             inside, outer = outer, outer.parentWidget()
 
 

@@ -174,6 +174,16 @@ class TestTwoComputers(ElsewhereTestCase):
         self.assertEqual(self.row_of(SHEET_PIECES, id=self.id)["notes"], "那台的備註")
         self.assertEqual((self.here.status.kind, self.here.status.to_choose), (StatusKind.UNDECIDED, 1))
 
+    def test_who_and_when_stay_those_of_the_cell_when_another_cell_changes_later(self):
+        self.both_change(notes="備註")
+        first = self.here.elsewhere.to_choose[0]
+        self.here.mark_seen()
+        self.jobs.advance(600)
+        self.type("望春風", "難度", "中等")
+        self.look()
+        self.assertEqual(self.here.elsewhere.to_choose[0].options, first.options)
+        self.assertEqual(self.here.elsewhere.new_to_choose, (), "同一處不再說一次")
+
     def test_whichever_is_chosen_is_the_same_everywhere(self):
         for option, kept in ((0, "這台的備註"), (1, "那台的備註")):
             with self.subTest(kept=kept):
@@ -407,7 +417,7 @@ class TestRowsOnThePages(ElsewhereTestCase):
     def asked(self) -> list:
         """要選的每一處：曲名、哪一格、怎麼了、有哪些選擇"""
         return [
-            (said(each.title), said(each.what), said(each.why), [said(side.value) for side in each.options])
+            (said(each.title), said(each.what), said(each.why), [said(side.button) for side in each.options])
             for each in self.here.elsewhere.to_choose
         ]
 
@@ -420,7 +430,7 @@ class TestRowsOnThePages(ElsewhereTestCase):
         piece = self.piece("望春風")
         self.remove_row("望春風")
         self.look()
-        self.assertEqual(self.asked(), [("望春風", "這一列", "試算表的「曲目總覽」少了這一列", ["放回", "從譜庫移除"])])
+        self.assertEqual(self.asked(), [("望春風", "", "試算表的「曲目總覽」少了這一列", ["放回", "從譜庫移除"])])
         self.assertIsNotNone(self.here.view.piece(piece))
         self.assertTrue(self.row_of(SHEET_PIECES, title="望春風"))
         self.assertEqual((self.here.status.kind, self.here.status.to_choose), (StatusKind.UNDECIDED, 1))
@@ -480,6 +490,19 @@ class TestRowsOnThePages(ElsewhereTestCase):
         self.assertNotIn("月兒高", [entry.title for entry in self.here.view.pieces])
         self.assertEqual([row for row in self.rows_of(SHEET_PIECES) if row["title"] == "月兒高"], [])
         self.assertEqual((self.taken(), self.here.status.kind), ([], StatusKind.COMPLETE))
+
+
+    def test_two_rows_of_one_piece_typed_differently_show_both_values(self):
+        self.type("花好月圓", "難度", "中等", SHEET_OVERVIEW, "人民音樂版")
+        self.type("花好月圓", "難度", "困難", SHEET_OVERVIEW, "社團製譜")
+        self.look()
+        item = self.here.elsewhere.to_choose[0]
+        self.assertEqual((said(item.title), item.what), ("花好月圓", "難度"))
+        self.assertEqual([(said(side.who), said(side.value)) for side in item.options], [("人民音樂版", "中等"), ("社團製譜", "困難")])
+        self.here.choose(item, 1)
+        self.jobs.advance(5)
+        self.assertEqual(self.taken(), [("花好月圓", "難度", "3", "困難")])
+        self.assertEqual(self.shown_on_page("花好月圓", "難度", SHEET_OVERVIEW, "人民音樂版"), "困難")
 
 
 class TestNotUnderstood(ElsewhereTestCase):

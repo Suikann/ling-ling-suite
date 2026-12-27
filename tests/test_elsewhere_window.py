@@ -18,7 +18,7 @@ from core.catalog_errors import CatalogErrorKind
 from core.catalog_rows import numbered_records
 from services.catalog_core import CatalogCore
 from services.google_link import Remote
-from tests.page_layout import layout_problems, out_of_keyboard_reach
+from tests.page_layout import layout_problems, out_of_keyboard_reach, panel_problems, wider_letters
 from tests.test_google_window import GoogleWindowTestCase
 from ui.app.parts import Field, PushButton
 from ui.app.status_panel import StatusPanel
@@ -252,13 +252,13 @@ class TestDeletedRows(ElsewhereWindowTestCase):
         self.pass_time()
         self.see("別處改的有 1 處要選")
         self.press("看改了什麼")
-        self.see("要選一個", "望春風", "試算表的「曲目總覽」少了這一列", "放回", "從譜庫移除", "Drive")
-        self.press("選這個", 1)
+        self.see("要選一個", "望春風", "試算表的「曲目總覽」少了這一列", "Drive")
+        self.press("從譜庫移除")
         self.see("「望春風」從譜庫移除了")
         self.assertNotIn("望春風", [entry.title for entry in self.core.view.pieces])
         self.press("復原")
         self.assertIn("望春風", [entry.title for entry in self.core.view.pieces])
-        self.press("選這個", 0)
+        self.press("放回")
         self.pass_time(5)
         self.not_see("試算表的「曲目總覽」少了這一列")
         self.assertTrue(self.number("望春風"))
@@ -282,7 +282,7 @@ class TestDeletedRows(ElsewhereWindowTestCase):
         self.press("看改了什麼")
         self.google.fail_next(CatalogErrorKind.OFFLINE, times=500)
         self.pass_time()
-        self.press("選這個", 0)
+        self.press("放回")
         self.see("選好了，連上 Google 就照做")
         self.google.stop_failing()
         self.pass_time(60)
@@ -308,6 +308,8 @@ class TestComingBack(ElsewhereWindowTestCase):
 
 class Scenes(ElsewhereWindowTestCase):
     """每一種樣子：版面量測與截圖共用"""
+
+    __test__ = False
 
     def runTest(self):
         """不是測試，由 TestLayout 與截圖的腳本一個一個用"""
@@ -416,7 +418,8 @@ class TestLayout(unittest.TestCase):
     def test_it_is_tidy_at_every_width(self):
         for name, language, window in self.each_scene():
             with self.subTest(name=name, language=language):
-                self.assertEqual(layout_problems(window.centralWidget()), [])
+                # 上方的提示只量它自己：底下是譜庫那一頁，按鈕本來就不跟它對齊
+                self.assertEqual(layout_problems(window._notices if name == "scene_notice" else window.centralWidget()), [])
 
     def test_the_keyboard_reaches_everything_that_can_be_pressed(self):
         for name, language, window in self.each_scene():
@@ -427,10 +430,18 @@ class TestLayout(unittest.TestCase):
         for name, language, window in self.each_scene():
             with self.subTest(name=name, language=language):
                 panel = window.findChild(StatusPanel)
-                panel.open_beside(window._status)
-                QApplication.processEvents()
-                self.assertEqual(layout_problems(panel, widths=(panel.window().width(),)), [])
-                panel.close()
+                self.assertEqual(self.measured(window, panel), [])
+                with wider_letters(window):
+                    self.assertEqual(self.measured(window, panel), [])
+
+    @staticmethod
+    def measured(window: AppWindow, panel: StatusPanel) -> list:
+        """打開最左欄狀態的小面板，量它"""
+        panel.open_beside(window._status)
+        found = panel_problems(panel)
+        QApplication.processEvents()
+        panel.close()
+        return found
 
 
 if __name__ == "__main__":

@@ -560,9 +560,14 @@ class _Scroll(QScrollArea):
         self.setWidget(body)
 
     def resizeEvent(self, event):
-        """只比上限寬一點點時放滿，右緣才不會跟上面那排差一點點"""
+        """只比上限寬一點點時放滿，右緣才不會跟上面那排差一點點；放滿而有捲軸時，捲軸佔掉的從右邊的空白扣"""
         room = self.viewport().width()
-        self.widget().setMaximumWidth(room if room <= look.CONTENT_WIDTH + 2 * look.PAD else look.CONTENT_WIDTH)
+        is_full = room <= look.CONTENT_WIDTH + 2 * look.PAD
+        self.widget().setMaximumWidth(room if is_full else look.CONTENT_WIDTH)
+        margins = self.widget().layout().contentsMargins()
+        margins.setRight(max(look.PAD - (self.width() - room), 0) if is_full else look.PAD)
+        self.widget().layout().setContentsMargins(margins)
+        self.widget().layout().activate()
         super().resizeEvent(event)
 
 

@@ -78,12 +78,12 @@ def is_same_at(conflict: Conflict, one: Rows, other: Rows) -> bool:
         if first is None or second is None:
             if first is not second:
                 return False
-        elif any(first.get(key, "") != second.get(key, "") for key in conflict.keys or _typed_keys(sheet)):
+        elif any(first.get(key, "") != second.get(key, "") for key in conflict.keys or typed_keys(sheet)):
             return False
     return True
 
 
-def _typed_keys(sheet: str) -> List[str]:
+def typed_keys(sheet: str) -> List[str]:
     """人改得到的欄"""
     return [key for key in SHEET_HEADERS[sheet] if key not in FILLED_COLUMNS[sheet]]
 
@@ -103,6 +103,29 @@ def still_open(conflicts: Iterable[Conflict], rows: Rows, base: Rows) -> Tuple[C
         conflict for conflict in conflicts
         if _is_open(conflict, rows) and (conflict.is_wiped or conflict.is_asked_again or not is_same_at(conflict, rows, base))
     )
+
+
+def as_first_seen(found: Iterable[Conflict], known: Iterable[Conflict]) -> Tuple[Conflict, ...]:
+    """又比出來同一處、Google 上的值也一樣的，照第一次看到的記：改動時間是整列一個，別處之後改了別的格，不是這一格改的時候
+
+    Args:
+        found: 這次比出來的
+        known: 記著的
+    """
+    before = {(conflict.places, conflict.keys): conflict for conflict in known if not conflict.is_wiped}
+
+    def seen(conflict: Conflict) -> Conflict:
+        """一處"""
+        old = before.get((conflict.places, conflict.keys))
+        if old is None or not is_same_at(conflict, *({**_blank(), **each.theirs} for each in (old, conflict))):
+            return conflict
+        return replace(old, is_asked_again=False)
+    return tuple(seen(conflict) for conflict in found)
+
+
+def _blank() -> Rows:
+    """每一張工作表都沒有列"""
+    return {sheet: {} for sheet in NUMBERED_SHEETS}
 
 
 def asked_again(conflicts: Iterable[Conflict], before: Rows, both: Rows, found: Iterable[Conflict]) -> Tuple[Conflict, ...]:

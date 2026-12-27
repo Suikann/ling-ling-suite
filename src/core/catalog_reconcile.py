@@ -13,7 +13,7 @@
 from dataclasses import dataclass, replace
 from typing import Dict, Mapping, NamedTuple, Sequence
 
-from core.catalog_conflicts import Conflict, asked_again
+from core.catalog_conflicts import Conflict, as_first_seen, asked_again
 from core.catalog_constants import SHEET_COMPOSERS, SHEET_PIECES, STAMPS
 from core.catalog_display import composer_named
 from core.catalog_lost import wiped_sheets, with_put_back
@@ -66,8 +66,9 @@ def reconciled(
     base = with_put_back(base, rows, remote, *tabs, conflicts)
     rows = with_shared_composers(base, rows, remote)
     both = _with_used_composers(merged(base, rows, remote), base, rows, remote)
-    again = asked_again(conflicts, rows, both.rows, both.conflicts)
-    return Reconciled(replace(both, conflicts=(*both.conflicts, *again)) if again else both, rows, base)
+    found = as_first_seen(both.conflicts, conflicts)
+    again = asked_again(conflicts, rows, both.rows, found)
+    return Reconciled(replace(both, conflicts=(*found, *again)), rows, base)
 
 
 def with_shared_composers(base: Rows, local: Rows, remote: Rows) -> Rows:

@@ -20,7 +20,7 @@ import hashlib
 from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
-from core.catalog_conflicts import Conflict, Place
+from core.catalog_conflicts import Conflict, Place, typed_keys
 from core.catalog_constants import (
     CHANGED_ON_SHEET, NUMBERED_SHEETS, REGISTER, SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS,
     SHEET_EDITIONS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES,
@@ -101,7 +101,6 @@ class Option:
         value: 它是什麼，或選了會怎樣
         notes: 選了會連帶做的事
         fields: 選了要填的
-        is_danger: 會從譜庫拿掉東西
         told: 選好之後在下方說的；馬上做得好、復原得回來的才有
     """
     button: Phrase
@@ -110,7 +109,6 @@ class Option:
     value: Words = ""
     notes: Tuple[Phrase, ...] = ()
     fields: Tuple[ChoiceField, ...] = ()
-    is_danger: bool = False
     told: Optional[Phrase] = None
 
 
@@ -273,9 +271,11 @@ _UNITS = {
 
 def _between(conflict: Conflict, rows: Rows, words: CatalogWords, device: str) -> ToChoose:
     """兩邊改得不一樣的一處：這台電腦的在前，現在用的就是它"""
-    key = _key(conflict.sheet, conflict.row_ids, conflict.keys, conflict.is_wiped, [
-        (place, sorted((conflict.their_row(place) or {}).items())) for place in conflict.places if not conflict.is_wiped
-    ])
+    theirs_at = [
+        (place, [(key, (conflict.their_row(place) or {}).get(key)) for key in conflict.keys or typed_keys(place[0])])
+        for place in conflict.places if not conflict.is_wiped
+    ]
+    key = _key(conflict.sheet, conflict.row_ids, conflict.keys, conflict.is_wiped, theirs_at)
     if conflict.is_wiped:
         unit = _UNITS.get(conflict.sheet, "rows")
         return ToChoose(
@@ -285,7 +285,7 @@ def _between(conflict: Conflict, rows: Rows, words: CatalogWords, device: str) -
                     told=phrase("elsewhere.said.sent_again"),
                 ),
                 Option(
-                    phrase("elsewhere.wiped.follow"), value=phrase("elsewhere.wiped.follow.about"), is_danger=True,
+                    phrase("elsewhere.wiped.follow"), value=phrase("elsewhere.wiped.follow.about"),
                     told=phrase("elsewhere.said.followed"),
                 ),
             ), conflict, is_between=False,
@@ -345,17 +345,40 @@ def _short_name(sheet: str, row: Row, words: CatalogWords) -> Words:
 def _undecided(change: UndecidedChange) -> ToChoose:
     """給人看的頁上判斷不了的一處"""
     spot, title = change.spot, change.spot.title or phrase("elsewhere.untitled")
-    removed = phrase("elsewhere.said.removed", title=title)
+    is_missing = change.kind is UndecidedKind.MISSING
     return ToChoose(
         _key(spot.page, spot.title, spot.record, spot.key, change.kind.value, change.basis), spot.piece_id, title,
-        " ".join(text for text in (spot.record, spot.column) if text) or phrase("elsewhere.row"),
-        tuple(Option(
-            phrase("elsewhere.pick"), value=choice.text, notes=choice.note, fields=choice.fields, is_danger=choice.danger,
-            told=removed if removal_of(change, number) is not None else None,
-        ) for number, choice in enumerate(change.choices)),
-        change, is_between=change.kind in (UndecidedKind.BOTH_CHANGED, UndecidedKind.ROWS_DIFFER),
-        why=phrase("elsewhere.row_deleted", page=spot.page) if change.kind is UndecidedKind.MISSING else change.reason,
+        " ".join(text for text in (spot.record, spot.column) if text),
+        tuple(_page_option(change, number, title) for number in range(len(change.choices))), change,
+        is_between=change.kind in _DIFFERENT, why=phrase("elsewhere.row_deleted", page=spot.page) if is_missing else change.reason,
     )
+
+
+# 同一格填了不同的值的種類：一邊一行寫出來
+_DIFFERENT = (UndecidedKind.BOTH_CHANGED, UndecidedKind.ROWS_DIFFER)
+
+
+def _page_option(change: UndecidedChange, number: int, title: Words) -> Option:
+    """判斷不了的一處的一個選擇"""
+    choice, comparison = change.choices[number], change.comparison
+    if change.kind in _DIFFERENT and len(comparison.rows) == 1:
+        # 原本的寫在最前面，沒有選擇對到它；其他的跟選擇一樣多、先後也一樣
+        skipped = len(comparison.heads) - len(change.choices)
+        value = comparison.rows[0][1][skipped + number]
+        return Option(phrase("elsewhere.pick"), comparison.heads[skipped + number], value=value or BLANK)
+    if removal_of(change, number) is not None:
+        return Option(choice.text, value=_side_by_side(choice.note), told=phrase("elsewhere.said.removed", title=title))
+    if choice.puts_back:
+        return Option(choice.text, value=phrase("elsewhere.put_back_row"))
+    return Option(phrase("elsewhere.pick"), value=choice.text, notes=choice.note, fields=choice.fields)
+
+
+def _side_by_side(notes: Sequence[Phrase]) -> Words:
+    """幾句寫成一行"""
+    line: Words = notes[0] if notes else ""
+    for note in notes[1:]:
+        line = phrase("elsewhere.beside", first=line, second=note)
+    return line
 
 
 def _is_there(change: UndecidedChange, rows: Rows) -> bool:

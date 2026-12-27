@@ -10,7 +10,7 @@
 from datetime import datetime
 from typing import Any, Callable, List, Optional, Sequence, Tuple
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QLayout, QWidget
 from core.catalog_decisions import ChoiceField
 from core.catalog_elsewhere import Elsewhere, Option, TakenItem, ToChoose, Unread
 from core.catalog_status import CatalogStatus, StatusKind
@@ -46,6 +46,35 @@ def notice(elsewhere: Elsewhere, see: Callable[[], Any]) -> Optional[Notice]:
     else:
         words = phrase("elsewhere.notice.sheet", count=taken) if taken else phrase("elsewhere.notice.unread", count=unread)
     return Notice(words, ((phrase("elsewhere.see"), see),), urgent=bool(asked or unread), rank=20)
+
+
+class _Lines(QWidget):
+    """一張卡片裡的每一行，靠右的按鈕一樣寬；換語言、換字型之後重新排成一樣寬"""
+
+    def __init__(self, layout: QLayout):
+        """
+        Args:
+            layout: 排好的每一行
+        """
+        super().__init__()
+        self.setLayout(layout)
+        self._even()
+
+    def event(self, event) -> bool:
+        """按鈕的字長變了"""
+        handled = super().event(event)
+        if event.type() in (QEvent.LanguageChange, QEvent.StyleChange, QEvent.LayoutRequest):
+            self._even()
+        return handled
+
+    def _even(self):
+        """照最寬的那一顆"""
+        buttons = self.findChildren(PushButton)
+        for button in buttons:
+            button.ensurePolished()
+        widest = max((button.sizeHint().width() for button in buttons), default=0)
+        for button in buttons:
+            button.setMinimumWidth(max(widest, look.LINE_BUTTON_WIDTH))
 
 
 class ElsewherePage(Page):
@@ -87,7 +116,10 @@ class ElsewherePage(Page):
         place = self._focused_button()
         clear(self._sections)
         between = all(each.is_between for each in elsewhere.to_choose)
-        self._list(phrase("elsewhere.card.between" if between else "elsewhere.card.choose"), elsewhere.to_choose, self._question)
+        self._list(
+            phrase("elsewhere.card.between" if between else "elsewhere.card.choose"), elsewhere.to_choose, self._question,
+            look.SECTION_GAP,
+        )
         self._list(phrase("elsewhere.card.unread"), elsewhere.unread, self._unread)
         self._list(phrase("elsewhere.card.stopped"), stopped, lambda each: [_wrapped(Text(sheet_trouble(each)))])
         self._list(phrase("elsewhere.card.sheet"), elsewhere.on_sheet, self._taken)
@@ -104,47 +136,37 @@ class ElsewherePage(Page):
 
     # --- 畫 ---
 
-    def _list(self, title: Phrase, items: Sequence[Any], lines: Callable[[Any], List[QWidget]]):
+    def _list(
+        self, title: Phrase, items: Sequence[Any], lines: Callable[[Any], List[QWidget]], gap: int = look.LIBRARY_GAP,
+    ):
         """一張卡片，一項幾行；沒有的不放
 
         Args:
             title: 卡片的標題
             items: 每一項
             lines: 一項畫成哪幾行
+            gap: 兩項之間空多少
         """
         if not items:
             return
-        card, listed = Card(title), column(look.SECTION_GAP)
+        card, listed = Card(title), column(gap)
         for item in items:
             one = column(look.LIBRARY_GAP)
             for line in lines(item):
                 one.addWidget(line)
             listed.addLayout(one)
-        body = QWidget()
-        body.setLayout(listed)
-        card.add(body)
+        card.add(_Lines(listed))
         self._sections.addWidget(card)
-        self._even(body)
-
-    @staticmethod
-    def _even(body: QWidget):
-        """一張卡片裡靠右的按鈕一樣寬"""
-        buttons = body.findChildren(PushButton)
-        for button in buttons:
-            button.ensurePolished()
-        widest = max((button.sizeHint().width() for button in buttons), default=0)
-        for button in buttons:
-            button.setMinimumWidth(max(widest, look.LINE_BUTTON_WIDTH))
 
     def _question(self, item: ToChoose) -> List[QWidget]:
         """要選的一處：曲名與哪一格，底下一邊一行"""
-        lines = [_line(ShortText(item.title, "strong"), ShortText(item.what, "strong"), None)]
+        lines = [_line(ShortText(item.title, "strong"), *([ShortText(item.what, "strong")] if item.what else []), None)]
         if item.why is not None:
             lines.append(_wrapped(Text(item.why, "muted")))
         for number, option in enumerate(item.options):
             lines.append(self._option(item, number, option))
             if option.notes:
-                lines.append(_wrapped(Text(phrase("elsewhere.names", names=option.notes), "muted")))
+                lines.append(_wrapped(Text(beside(*option.notes), "muted")))
         return lines
 
     def _option(self, item: ToChoose, number: int, option: Option) -> QWidget:
@@ -152,7 +174,6 @@ class ElsewherePage(Page):
         fields = [(field, self._field(field)) for field in option.fields]
         button = PushButton(
             option.button, lambda: self._choose(item, number, {field.key: _typed(widget) for field, widget in fields}),
-            kind="danger" if option.is_danger else "plain",
         )
 
         def look_whether_filled(_value: Any = None):
@@ -167,9 +188,9 @@ class ElsewherePage(Page):
             who = ShortText(self._who_when(option), "muted")
             who.setFixedWidth(look.WHO_WIDTH)
             items = [who, *items]
-            if number == 0:
+            if number == 0 and option.told is not None:
                 items.append(Text(phrase("elsewhere.in_use"), "muted"))
-        return _line(*items, None, button)
+        return _line(*items, *(() if fields else (None,)), button)
 
     def _who_when(self, option: Option) -> Words:
         """「這台電腦，今天 14:02」；不知道什麼時候的只寫誰"""
@@ -182,7 +203,7 @@ class ElsewherePage(Page):
         if field.options:
             return Choice(field.label, [("", field.hint), *((each, each) for each in field.options)], "")
         typed = Field(field.label, lambda _text: None, field.hint)
-        typed.setFixedWidth(look.NEW_NAME_WIDTH)
+        typed.setMinimumWidth(look.NEW_NAME_WIDTH)
         return typed
 
     def _unread(self, item: Unread) -> List[QWidget]:
@@ -192,7 +213,7 @@ class ElsewherePage(Page):
         words = ShortText(phrase("elsewhere.typed", what=item.what, typed=item.typed))
         field = Field(item.what, lambda _text: None, item.hint)
         field.setText(item.typed)
-        field.setMaximumWidth(look.NEW_NAME_WIDTH)
+        field.setFixedWidth(look.NEW_NAME_WIDTH)
         field.hide()
         fix = PushButton(phrase("elsewhere.fix"), lambda: self._fix(item, words, field, fix))
         field.returnPressed.connect(lambda: self._fix(item, words, field, fix))
@@ -201,8 +222,8 @@ class ElsewherePage(Page):
         hints = beside(phrase("elsewhere.kept", kept=item.kept) if item.kept else "", item.hint)
         return [*lines, _wrapped(Text(hints, "muted"))] if hints else lines
 
-    def _taken(self, item: TakenItem) -> List[QWidget]:
-        """收進來的一項：哪一首、改了什麼、原本與現在的；併成一項的可以分開看"""
+    def _taken(self, item: TakenItem, role: str = "strong") -> List[QWidget]:
+        """收進來的一項：哪一首、改了什麼、原本與現在的；併成一項的可以分開看，拆開來的曲名不加粗"""
         def turn():
             """分開看，或收起來"""
             self._unfolded ^= {item.key}
@@ -211,10 +232,10 @@ class ElsewherePage(Page):
         is_open = item.key in self._unfolded
         parts = [PushButton(phrase("elsewhere.fold" if is_open else "elsewhere.unfold"), turn)] if item.parts else []
         lines = [_line(
-            ShortText(item.title, "strong"), ShortText(_what_changed(item)), None, *parts,
+            ShortText(item.title, role), ShortText(_what_changed(item)), None, *parts,
             PushButton(phrase("elsewhere.put_back"), lambda: self._put_back(item)),
         )]
-        return [*lines, *(line for each in item.parts for line in self._taken(each))] if is_open else lines
+        return [*lines, *(line for each in item.parts for line in self._taken(each, role=""))] if is_open else lines
 
     # --- 人按的 ---
 
@@ -237,11 +258,11 @@ class ElsewherePage(Page):
         left = phrase("window.undo.left", count=done.skipped) if done.skipped else ""
         self._window.say(beside(phrase("elsewhere.said.put_back", title=item.title), left), undoable=True)
 
-    def _fix(self, item: Unread, words: QWidget, field: Field, button: PushButton):
+    def _fix(self, item: Unread, words: ShortText, field: Field, button: PushButton):
         """按了「去改」：換成打字的欄位；打好了交出去"""
         if self._fixing is None:
             self._fixing = field
-            words.hide()
+            words.set_words(item.what)
             field.show()
             button.set_words(phrase("elsewhere.fixed"))
             field.setFocus()

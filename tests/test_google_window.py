@@ -11,9 +11,9 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QWidget
 
 from core.catalog_columns import SheetTrouble, SheetTroubleKind
 from core.catalog_errors import CatalogErrorKind
@@ -21,9 +21,8 @@ from core.catalog_scores import ScorePlace
 from core.catalog_status import CatalogStatus, LackingScore, StatusKind, Why
 from tests.app_window_case import AppWindowTestCase
 from tests.catalog_core_case import score_folder
-from tests.page_layout import layout_problems, out_of_keyboard_reach, wider_letters
+from tests.page_layout import layout_problems, out_of_keyboard_reach, panel_problems, wider_letters
 from tests.released_catalog import add_released_catalog
-from ui.app import look
 from ui.app.parts import ShortText
 from ui.app.status_panel import StatusPanel
 from ui.app.window import AppWindow, Place
@@ -439,9 +438,9 @@ class TestLayout(GoogleWindowTestCase):
                 type(self.catalogs), "status", new_callable=mock.PropertyMock, return_value=status,
             ):
                 panel.open_beside(window._status)
-                self.assertEqual(self.crooked(panel), [])
+                self.assertEqual(panel_problems(panel), [])
                 self.app.processEvents()
-                self.assertEqual(self.crooked(panel), [])
+                self.assertEqual(panel_problems(panel), [])
                 panel.close()
 
     def every_status(self) -> list:
@@ -465,22 +464,6 @@ class TestLayout(GoogleWindowTestCase):
             *(CatalogStatus(StatusKind.NOT_UPDATED, troubles=(trouble,)) for trouble in sheets),
             CatalogStatus(StatusKind.UNREADABLE, why=Why.LACKING, troubles=tuple(sheets[:4])),
         ]
-
-    def crooked(self, panel: StatusPanel) -> list:
-        """小面板哪裡不對：截掉的字、太寬、底下多出空白；它自己一個視窗，不隨主視窗變寬"""
-        labels = [label for label in panel.findChildren(QLabel) if label.isVisible()]
-        wrong = [
-            f"截掉：{label.text()}" for label in labels if not isinstance(label, ShortText) and (
-                label.heightForWidth(label.width()) > label.height() if label.wordWrap() else label.sizeHint().width() > label.width()
-            )
-        ]
-        if panel.width() > look.PANEL_WIDTH:
-            wrong.append(f"太寬：{panel.width()}")
-        shown = [each for each in (*labels, *panel.findChildren(QAbstractButton)) if each.isVisible()]
-        bottom = max(each.mapTo(panel, QPoint(0, each.height())).y() for each in shown)
-        if abs(panel.height() - bottom - look.PAD - look.PANEL_EDGE) > 1:
-            wrong.append(f"底下留 {panel.height() - bottom}")
-        return wrong
 
     def test_a_long_title_is_cut_before_the_name_of_the_voice(self):
         window = self.signed_in_window()
