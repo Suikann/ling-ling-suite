@@ -19,17 +19,17 @@ DrawnList 是清單本身：哪一列選到了、滑過、鍵盤走到哪裡、�
 """
 from dataclasses import dataclass
 from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Type, Union
-from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import (
+    QAbstractListModel, QEvent, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal,
+)
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFrame, QListWidget, QListWidgetItem, QStyle, QStyledItemDelegate, QToolTip,
+    QAbstractItemView, QFrame, QListView, QStyle, QStyledItemDelegate, QToolTip,
 )
 from core.locale import written
 from ui.app import look
 from ui.app.icons import pixmap
 from ui.app.parts import SearchField, Words
-
-_LINE = Qt.UserRole + 1
 
 
 @dataclass(frozen=True)
@@ -203,11 +203,11 @@ class RowPainter(QStyledItemDelegate):
 
     def sizeHint(self, option, index) -> QSize:
         """列高；寬度跟著清單"""
-        return QSize(0, self.height(index.data(_LINE).data))
+        return QSize(0, self.height(self.parent().line(index.row()).data))
 
     def paint(self, painter: QPainter, option, index):
         """底色、每一段字，鍵盤走到時加外框"""
-        view, line = self.parent(), index.data(_LINE)
+        view, line = self.parent(), self.parent().line(index.row())
         box, state = view.box(option.rect), view.state_of(index.row(), bool(option.state & QStyle.State_MouseOver))
         ground = box.intersected(QRectF(view.viewport().rect()))  # 有捲軸時停在捲軸前面，右邊的圓角才完整
         painter.save()
@@ -244,8 +244,55 @@ class Press(NamedTuple):
     was_chosen: bool
 
 
-class DrawnList(QListWidget):
-    """自己畫每一列的清單"""
+class _Lines(QAbstractListModel):
+    """DrawnList 的每一列，給 Qt 問的
+
+    內容只留在 Python 這邊，不替每一列建 QListWidgetItem：清單常常整份重寫，那種物件由 Qt 與 Python 一起管，整份刪掉時
+    當掉過一次。
+    """
+
+    def __init__(self, view: "DrawnList"):
+        """
+        Args:
+            view: 哪一份清單
+        """
+        super().__init__(view)
+        self.lines: List[Line] = []
+        self._names: List[str] = []
+
+    def replace(self, lines: Sequence[Line]) -> None:
+        """整份換成 lines"""
+        self.beginResetModel()
+        self.lines, self._names = list(lines), [line.spoken for line in lines]
+        self.endResetModel()
+
+    def rename(self) -> None:
+        """換了介面語言：叫法變了的那幾列通知 Qt；沒變的不通知，免得那一列正在打的字被換回原本的"""
+        before, self._names = self._names, [line.spoken for line in self.lines]
+        for row, (old, new) in enumerate(zip(before, self._names)):
+            if old != new:
+                self.dataChanged.emit(self.index(row), self.index(row), [Qt.AccessibleTextRole])
+
+    def rowCount(self, parent=QModelIndex()) -> int:
+        """幾列"""
+        return 0 if parent.isValid() else len(self.lines)
+
+    def data(self, index: QModelIndex, role: int = Qt.DisplayRole) -> Optional[str]:
+        """只有給螢幕閱讀器的名稱；畫的由 RowPainter 直接拿 Line"""
+        return self._names[index.row()] if role == Qt.AccessibleTextRole and index.isValid() else None
+
+    def flags(self, index: QModelIndex) -> Qt.ItemFlag:
+        """走不走得到：標題走不到，除非 reachable"""
+        line = self.lines[index.row()] if index.isValid() else None
+        is_reachable = line is not None and (line.reachable or not line.heading)
+        return Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable if is_reachable else Qt.NoItemFlags
+
+
+class DrawnList(QListView):
+    """自己畫每一列的清單
+
+    count 到 editItem 的名稱照 QListWidget 的；一列的「項目」是它在清單的位置（QModelIndex），重寫清單之後就不算數，不要留著。
+    """
 
     picked = Signal(object)  # 人選了一列：它的 key；choose 選的不送
 
@@ -259,7 +306,8 @@ class DrawnList(QListWidget):
         super().__init__()
         self._name, self._follow, self._chosen, self._filling = name, follow, None, False
         self._pressed: Optional[Press] = None
-        self._painter = painter(self)
+        self._lines, self._painter = _Lines(self), painter(self)
+        self.setModel(self._lines)
         self.setItemDelegate(self._painter)
         self.setAccessibleName(written(name))
         self.setFrameShape(QFrame.NoFrame)
@@ -268,7 +316,49 @@ class DrawnList(QListWidget):
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.currentItemChanged.connect(self._moved)
+        self.selectionModel().currentChanged.connect(self._moved)
+
+    # --- 每一列 ---
+
+    def count(self) -> int:
+        """有幾列"""
+        return len(self._lines.lines)
+
+    def item(self, row: int) -> Optional[QModelIndex]:
+        """第幾列的項目；沒有那一列時為 None"""
+        return self._lines.index(row) if 0 <= row < self.count() else None
+
+    def row(self, item: QModelIndex) -> int:
+        """項目在第幾列"""
+        return item.row()
+
+    def itemAt(self, place: QPoint) -> Optional[QModelIndex]:
+        """清單的這裡是哪一項；沒有時為 None"""
+        return self.item(self.indexAt(place).row())
+
+    def visualItemRect(self, item: Optional[QModelIndex]) -> QRect:
+        """一項在清單的哪裡；None 是空的範圍"""
+        return self.visualRect(item) if item else QRect()
+
+    def scrollToItem(self, item: QModelIndex) -> None:
+        """捲到看得到這一項"""
+        self.scrollTo(item)
+
+    def editItem(self, item: QModelIndex) -> None:
+        """在原地打開欄位改這一項（RowPainter 的 createEditor）"""
+        self.edit(item)
+
+    def currentRow(self) -> int:
+        """鍵盤走到第幾列；沒有時為 -1"""
+        return self.currentIndex().row()
+
+    def currentItem(self) -> Optional[QModelIndex]:
+        """鍵盤走到的那一項；沒有時為 None"""
+        return self.item(self.currentRow())
+
+    def setCurrentRow(self, row: int) -> None:
+        """鍵盤走到第幾列；-1 是哪一列都不在"""
+        self.selectionModel().setCurrentIndex(self._lines.index(row), QItemSelectionModel.NoUpdate)
 
     # --- 內容 ---
 
@@ -281,14 +371,8 @@ class DrawnList(QListWidget):
         """
         place, current = self.verticalScrollBar().value(), self.current_key()
         self._filling = True
-        self.clear()
-        for line in lines:
-            item = QListWidgetItem()
-            item.setData(_LINE, line)
-            item.setData(Qt.AccessibleTextRole, line.spoken)
-            is_reachable = line.reachable or not line.heading
-            item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable if is_reachable else Qt.NoItemFlags)
-            self.addItem(item)
+        self.selectionModel().clear()  # 正在改的那一格先照打好的交出去，換掉之後就找不到是哪一列了
+        self._lines.replace(lines)
         self._chosen = chosen
         self.setCurrentRow(self._row_of(chosen if self._follow or self._row_of(current) < 0 else current))
         self._filling = False
@@ -314,12 +398,13 @@ class DrawnList(QListWidget):
 
     def current_key(self) -> Any:
         """鍵盤走到的那一列的 key；沒有時為 None"""
-        item = self.currentItem()
-        return item.data(_LINE).key if item else None
+        return self.line(self.currentRow()).key if self.currentItem() else None
 
     def line(self, row: int) -> Line:
-        """第幾列"""
-        return self.item(row).data(_LINE)
+        """第幾列的內容"""
+        if row < 0:
+            raise IndexError(row)  # Python 的 -1 是最後一列，這裡是沒有
+        return self._lines.lines[row]
 
     def _row_of(self, key: Any) -> int:
         """這個 key 在第幾列；沒有時為 -1"""
@@ -426,8 +511,7 @@ class DrawnList(QListWidget):
         super().changeEvent(event)
         if event.type() == QEvent.LanguageChange:
             self.setAccessibleName(written(self._name))
-            for row in range(self.count()):
-                self.item(row).setData(Qt.AccessibleTextRole, self.line(row).spoken)
+            self._lines.rename()
         self.viewport().update()
 
     def event(self, event) -> bool:
@@ -437,10 +521,10 @@ class DrawnList(QListWidget):
             self.viewport().update()
         return handled
 
-    def _moved(self, item: Optional[QListWidgetItem], _before: Optional[QListWidgetItem]):
+    def _moved(self, item: QModelIndex, _before: QModelIndex):
         """鍵盤或滑鼠走到另一列"""
-        if self._follow and not self._filling and item:
-            self.pick(self.row(item))
+        if self._follow and not self._filling and item.isValid():
+            self.pick(item.row())
 
 
 def search_in(field: SearchField, drawn: DrawnList, write: Callable[[], Any]) -> None:
