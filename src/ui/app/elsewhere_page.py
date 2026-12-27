@@ -18,6 +18,7 @@ from core.day_and_time import day_and_time
 from core.locale import Phrase, phrase
 from core.score_edits import OnHuaXia
 from core.voice_edits import NotThere
+from services.catalog_core import Choosing
 from services.catalogs import Catalogs
 from ui.app import look
 from ui.app.messages import Notice
@@ -41,7 +42,7 @@ def notice(elsewhere: Elsewhere, see: Callable[[], Any]) -> Optional[Notice]:
         return None
     asked, unread, taken = len(elsewhere.new_to_choose), len(elsewhere.new_unread), elsewhere.changed_on_sheet
     if asked == 1 and elsewhere.new_to_choose[0].is_between:
-        words = phrase("elsewhere.notice.computers")
+        words = phrase(f"elsewhere.notice.{elsewhere.new_to_choose[0].clash.value}")
     elif asked:
         words = phrase("elsewhere.notice.choose", count=asked)
     elif taken and unread:
@@ -191,7 +192,7 @@ class ElsewherePage(Page):
             who = ShortText(self._who_when(option), "muted")
             who.setFixedWidth(look.WHO_WIDTH)
             items = [who, *items]
-            if number == 0 and option.told is not None:
+            if option.is_in_use:
                 items.append(Text(phrase("elsewhere.in_use"), "muted"))
         return _line(*items, *(() if fields else (None,)), button)
 
@@ -244,10 +245,10 @@ class ElsewherePage(Page):
 
     def _choose(self, item: ToChoose, number: int, values: dict):
         """選好一處"""
-        undoable = self._try(lambda: self._catalogs.core.choose(item, number, values))
-        if undoable:
+        done = self._try(lambda: self._catalogs.core.choose(item, number, values))
+        if done is Choosing.DONE:
             self._window.say(item.options[number].told, undoable=True)
-        elif undoable is not None:
+        elif done is Choosing.WAITING:
             self._say_waiting("elsewhere.said.picked")
 
     def _put_back(self, item: TakenItem):
@@ -259,7 +260,7 @@ class ElsewherePage(Page):
             self._window.say(phrase("elsewhere.said.not_put_back"))
             return
         left = phrase("window.undo.left", count=done.skipped) if done.skipped else ""
-        self._window.say(beside(phrase("elsewhere.said.put_back", title=item.title), left), undoable=True)
+        self._window.say(beside(item.back, left), undoable=True)
 
     def _fix(self, item: Unread, words: ShortText, field: Field, button: PushButton):
         """按了「去改」：換成打字的欄位；打好了交出去"""

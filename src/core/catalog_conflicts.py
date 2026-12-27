@@ -34,6 +34,7 @@ class Conflict:
         theirs: Google 上的那幾列（連同 changed_at、changed_by）；Google 上已經刪掉的不在裡面
         is_wiped: 整張工作表換過、或一次少掉很多列（core/catalog_lost.py）
         is_asked_again: 選過又復原的：Google 上可能已經是這台電腦的，比不出來，留著等人再選
+        is_mixed: Google 上那一列還有別的格也變了：什麼時候、在哪裡改的整列只記最後一次，說不準是不是這一格的
     """
     sheet: str
     row_ids: Tuple[str, ...]
@@ -42,6 +43,7 @@ class Conflict:
     theirs: Rows = field(default_factory=dict, hash=False)
     is_wiped: bool = False
     is_asked_again: bool = False
+    is_mixed: bool = False
 
     @property
     def holds(self) -> bool:
@@ -175,7 +177,7 @@ def undecided_rows(conflicts: Iterable[Conflict], sheet: str, key: str) -> Set[s
 # --- 存成檔案 ---
 
 _KEYS = ("sheet", "row_ids", "keys", "along", "theirs")
-_WIPED, _AGAIN = "wiped", "again"
+_WIPED, _AGAIN, _MIXED = "wiped", "again", "mixed"
 
 
 class NewerConflict(Exception):
@@ -188,8 +190,9 @@ def packed_conflict(conflict: Conflict) -> Dict[str, Any]:
         sheet: {row_id: {key: value for key, value in row.items() if value} for row_id, row in rows.items()}
         for sheet, rows in conflict.theirs.items()
     }
-    marks = {name: True for name, is_set in ((_WIPED, conflict.is_wiped), (_AGAIN, conflict.is_asked_again)) if is_set}
-    return {**dict(zip(_KEYS, (conflict.sheet, conflict.row_ids, conflict.keys, conflict.along, theirs))), **marks}
+    marks = {_WIPED: conflict.is_wiped, _AGAIN: conflict.is_asked_again, _MIXED: conflict.is_mixed}
+    packed = dict(zip(_KEYS, (conflict.sheet, conflict.row_ids, conflict.keys, conflict.along, theirs)))
+    return {**packed, **{name: True for name, is_set in marks.items() if is_set}}
 
 
 def unpacked_conflict(data: Any) -> Conflict:
@@ -203,7 +206,7 @@ def unpacked_conflict(data: Any) -> Conflict:
         raise ValueError("unreadable conflict")
     try:
         sheet, row_ids, keys, along, theirs = (data[key] for key in _KEYS)
-        strange = {*data} - {*_KEYS, _WIPED, _AGAIN} | {sheet, *theirs} - {*CORE_SHEETS}
+        strange = {*data} - {*_KEYS, _WIPED, _AGAIN, _MIXED} | {sheet, *theirs} - {*CORE_SHEETS}
         strange |= {*keys} - {*SHEET_HEADERS.get(sheet, ())} | {
             key for name, rows in theirs.items() for row in rows.values() for key in row if key not in SHEET_HEADERS.get(name, ())
         }
@@ -215,7 +218,7 @@ def unpacked_conflict(data: Any) -> Conflict:
         }
         return Conflict(
             sheet, tuple(row_ids), tuple(keys), tuple((name, row_id) for name, row_id in along), rows,
-            bool(data.get(_WIPED)), bool(data.get(_AGAIN)),
+            bool(data.get(_WIPED)), bool(data.get(_AGAIN)), bool(data.get(_MIXED)),
         )
     except (KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"unreadable conflict: {error}") from error

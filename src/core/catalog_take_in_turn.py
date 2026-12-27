@@ -23,7 +23,7 @@ from typing import Callable, Collection, Dict, Iterable, List, Mapping, Optional
 
 from core.catalog_constants import CATALOG_TRUE, DRIVE_FOLDER_MIME, DRIVE_PDF_MIME, SHEET_INSTRUMENTATION_LOG
 from core.catalog_decisions import (
-    Choice, ChoiceField, Comparison, Dropped, Original, PageSpot, Picked, PutBack, Removed, Settled, Typed,
+    Choice, ChoiceField, Comparison, Dropped, Original, PageSpot, Pick, Picked, PutBack, Removed, Settled, Typed,
     UndecidedChange, UndecidedKind,
 )
 from core.catalog_display import link_edition_text
@@ -144,14 +144,14 @@ class TakeIn:
             except Exception as error:
                 self.failed.append(FailedPage.of(page, error))
 
-    def report(self, stale: Sequence[Picked] = ()) -> TakeInReport:
+    def report(self, stale: Sequence[Pick] = ()) -> TakeInReport:
         """要讓人看到的；stale 是人選了、沒有照做的"""
         places = {change.place for change in self.undecided}
         return TakeInReport(
             tuple(self.taken), tuple(self.added), tuple(self.unread), tuple(self.undecided), tuple(self.blocked),
             tuple(self.restored), tuple({page.page: page for page in self.failed}.values()),
             tuple(self.discarded),
-            sum(decision.change.place in places for decision in stale),
+            sum(isinstance(decision, Picked) and decision.change.place in places for decision in stale),
         )
 
 

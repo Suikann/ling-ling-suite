@@ -8,29 +8,34 @@ Elsewhere 是某一刻的全部，由譜庫核心交出來（CatalogCore.elsewhe
     - 給人看的頁上判斷不了的、看不懂的：最近一次讀或送時收進的結果（FromPages），不存；字還在頁上，下次讀又會列出來
     - 已經收進來的：CatalogState.taken，收進來之後又改過的格子不列；怎麼列成一項一項見 core/catalog_taken_items.py
 
+每一處有兩個記號：place 是哪一格，裡面的值換了也一樣，畫面以它認得是同一列；key 連同兩邊的值，人看過的記它，又改了才再說。
+
 使用範例：
-    elsewhere = found(state, FromPages(), device="9f2c61d0")
+    elsewhere = found(state, base, FromPages(), device="9f2c61d0")
     [(each.title, each.what, [side.value for side in each.options]) for each in elsewhere.to_choose]
     elsewhere.is_new        # 要不要在上方提示
 """
 from dataclasses import dataclass, field
-from typing import FrozenSet, Mapping, Optional, Sequence, Tuple, Union
+from enum import Enum
+from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
 from core.catalog_conflicts import Conflict, typed_keys
 from core.catalog_constants import (
-    CHANGED_ON_SHEET, NUMBERED_SHEETS, REGISTER, SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES,
-    SHEET_PERFORMANCES_PAGE, SHEET_PIECES, STAMPS,
+    CHANGED_ON_SHEET, CORE_SHEETS, NUMBERED_SHEETS, REGISTER, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS,
+    SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES, STAMPS,
 )
-from core.catalog_decisions import (
-    ChoiceField, Decision, PageSpot, Picked, Removed, Retyped, UndecidedChange, UndecidedKind,
-)
+from core.catalog_decisions import ChoiceField, Decision, PageSpot, Removed, UndecidedChange, UndecidedKind, answers
 from core.catalog_merge import ordering
-from core.catalog_models import sort_order_key
+from core.catalog_models import is_true, sort_order_key
+from core.catalog_removal import belongings
 from core.catalog_rows import Row, Rows
 from core.catalog_state import CatalogState
+from core.catalog_steps import Area, RowChange, Spot, Step
 from core.catalog_take_in_report import DiscardedCell, TakeInReport, UnreadCell
+from core.catalog_taken import Taken
 from core.catalog_taken_items import TakenItem, item_key, taken_items
-from core.catalog_words import BLANK, UNITS, CatalogWords, Words, field_words, names_listed, of
+from core.catalog_words import BLANK, NAMED, UNITS, CatalogWords, Words, field_words, has_score, names_listed, of, orders_apart
+from core.day_and_time import written_day
 from core.locale import Phrase, phrase
 
 
@@ -44,31 +49,26 @@ class FromPages:
     Attributes:
         undecided: 判斷不了、等人選的
         unread: 看不懂的
-        waiting: 人選好、重打了的，還沒送到 Google
     """
     undecided: Tuple[UndecidedChange, ...] = ()
     unread: Tuple[UnreadCell, ...] = ()
-    waiting: Tuple[Decision, ...] = ()
 
-    def after(self, report: TakeInReport, done: Sequence[Decision] = ()) -> "FromPages":
-        """又讀或送了一次
-
-        Args:
-            report: 這次收進的結果
-            done: 這次一起送去的
-        """
-        return FromPages(
-            report.undecided, report.unread, tuple(each for each in self.waiting if each not in done),
-        )
-
-    def is_waiting(self, each: Union[UndecidedChange, UnreadCell]) -> bool:
-        """人已經選好、重打過，等著送的"""
-        if isinstance(each, UndecidedChange):
-            return any(isinstance(one, Picked) and one.change.situation == each.situation for one in self.waiting)
-        return any(isinstance(one, Retyped) and one.spot.cell == each.spot.cell and one.typed == each.typed for one in self.waiting)
+    @classmethod
+    def of(cls, report: TakeInReport) -> "FromPages":
+        """一次收進的結果裡的"""
+        return cls(report.undecided, report.unread)
 
 
 # --- 列出來的樣子 ---
+
+
+class Clash(Enum):
+    """要選的是怎麼來的；上方提示照它說（字串鍵 elsewhere.notice.<值>）"""
+    COMPUTERS = "computers"    # 兩台電腦改到同一格
+    SHEET = "sheet_too"        # 在試算表上，與這台電腦上，改到同一格
+    SOMEWHERE = "somewhere"    # 分不出是在哪裡改的，跟這台電腦改到同一格
+    ROWS = "rows"              # 試算表上該一樣的幾列填得不同
+    NONE = "choose"            # 不是改到同一格：少了一列、對不上這一種
 
 
 @dataclass(frozen=True)
@@ -82,7 +82,8 @@ class Option:
         value: 它是什麼，或選了會怎樣
         notes: 選了會連帶做的事
         fields: 選了要填的
-        told: 選好之後在下方說的；馬上做得好、復原得回來的才有
+        told: 選好之後在下方說的
+        is_in_use: 譜庫現在用的就是它
     """
     button: Phrase
     who: Optional[Phrase] = None
@@ -90,7 +91,8 @@ class Option:
     value: Words = ""
     notes: Tuple[Phrase, ...] = ()
     fields: Tuple[ChoiceField, ...] = ()
-    told: Optional[Phrase] = None
+    told: Words = ""
+    is_in_use: bool = False
 
 
 @dataclass(frozen=True)
@@ -98,23 +100,32 @@ class ToChoose:
     """要人選的一處
 
     Attributes:
-        key: 認得出是同一處
+        key: 認得出是同一處、兩邊的值也沒有變
+        place: 認得出是同一處
         piece_id: 哪一首；不屬於哪一首的是空字串
         title: 曲名
         what: 哪一格、怎麼了
-        options: 有哪些可以選；第一個是現在用的
+        options: 有哪些可以選
         source: 從哪裡來的，選的時候原樣交回去
-        is_between: 兩邊改得不一樣的；其他是在試算表上少了一列這一種
+        clash: 怎麼來的
         why: 為什麼要選；看得出來的為 None
+        now: 譜庫現在用的；是其中一個選擇（Option.is_in_use），或沒有什麼好寫的時為 None
     """
     key: str
+    place: str
     piece_id: str
     title: Words
     what: Words
     options: Tuple[Option, ...]
     source: Union[Conflict, UndecidedChange]
-    is_between: bool = True
+    clash: Clash = Clash.NONE
     why: Optional[Phrase] = None
+    now: Optional[Words] = None
+
+    @property
+    def is_between(self) -> bool:
+        """同一格有幾個不同的值；其他是在試算表上少了一列這一種"""
+        return self.clash is not Clash.NONE
 
 
 @dataclass(frozen=True)
@@ -122,23 +133,25 @@ class Unread:
     """看不懂、沒有收進來的一格
 
     Attributes:
-        key: 認得出是同一處
+        key: 認得出是同一處、打的字也沒有變
+        place: 認得出是同一處
         piece_id: 哪一首；人新增、還沒收的列是空字串
         title: 曲名
         what: 哪一格
         typed: 打了什麼
         kept: 譜庫現在的；空白的是空字串
         hint: 該怎麼寫；沒有的是空字串
-        source: 從哪裡來的；已經沒有地方改的為 None
+        source: 從哪裡來的；已經沒有地方改的為 None。同一格每讀一次會是另一份，比是不是一樣時不看
     """
     key: str
+    place: str
     piece_id: str
     title: Words
     what: Words
     typed: str
     kept: str
     hint: str
-    source: Optional[UnreadCell]
+    source: Optional[UnreadCell] = field(compare=False)
 
 
 @dataclass(frozen=True)
@@ -150,13 +163,19 @@ class Elsewhere:
         unread: 看不懂、沒有收進來的
         on_sheet: 在 Google 試算表上改的，已經收進來
         on_computer: 別台電腦改的，已經收進來
+        undone: 剛把「改回去」復原掉、上面沒有列的：現在又是別處改的那樣
         seen: 人看過的（key）
+        taken: 列出來的收進來的，照著記的是什麼；按「看過了」時只拿掉它們（CatalogCore.mark_seen）
+        discarded: 同上，打在已經刪掉的那一筆上的
     """
     to_choose: Tuple[ToChoose, ...] = ()
     unread: Tuple[Unread, ...] = ()
     on_sheet: Tuple[TakenItem, ...] = ()
     on_computer: Tuple[TakenItem, ...] = ()
-    seen: FrozenSet[str] = field(default_factory=frozenset)
+    undone: Tuple[TakenItem, ...] = ()
+    seen: FrozenSet[str] = frozenset()
+    taken: Taken = Taken()
+    discarded: Tuple[DiscardedCell, ...] = ()
 
     @property
     def new_to_choose(self) -> Tuple[ToChoose, ...]:
@@ -169,9 +188,19 @@ class Elsewhere:
         return tuple(each for each in self.unread if each.key not in self.seen)
 
     @property
+    def new_undone(self) -> Tuple[TakenItem, ...]:
+        """剛復原的裡，人還沒看過的"""
+        return tuple(each for each in self.undone if each.key not in self.seen)
+
+    @property
+    def news(self) -> Tuple[str, ...]:
+        """人還沒看過、要在上方提示的是哪幾處；別台電腦改的不用提示"""
+        return tuple(each.key for each in (*self.new_to_choose, *self.new_unread, *self.on_sheet))
+
+    @property
     def is_new(self) -> bool:
-        """有人還沒看過的，要在上方提示；別台電腦改的不用提示"""
-        return bool(self.new_to_choose or self.new_unread or self.on_sheet)
+        """有要在上方提示的"""
+        return bool(self.news)
 
     @property
     def is_empty(self) -> bool:
@@ -185,80 +214,108 @@ class Elsewhere:
 
     @property
     def keys(self) -> FrozenSet[str]:
-        """按「看過了」時要記下的：還留在頁上的每一處"""
-        return frozenset(each.key for each in (*self.to_choose, *self.unread) if not isinstance(each, Unread) or each.source)
+        """按「看過了」時要記下的：之後還會列出來的每一處"""
+        return frozenset(
+            each.key for each in (*self.to_choose, *self.unread, *self.undone) if not isinstance(each, Unread) or each.source
+        )
 
 
-def found(state: CatalogState, pages: FromPages, device: str) -> Elsewhere:
+def found(state: CatalogState, base: Rows, pages: FromPages, device: str) -> Elsewhere:
     """現在別處改的全部
 
     Args:
         state: 這台電腦的譜庫
+        base: 上次同步時的樣子；不知道的是空的
         pages: 從給人看的頁來的
         device: 這台電腦的代號
     """
     words = CatalogWords(state.rows, (
         (sheet, row_id, row) for conflict in state.conflicts for sheet, rows in conflict.theirs.items() for row_id, row in rows.items()
     ))
+    to_choose = (
+        *(_between(each, state.rows, base, words, device) for each in state.conflicts),
+        *(
+            _undecided(each, state.rows, words) for each in pages.undecided
+            if not is_answered(each, state.waiting) and _is_there(each, state.rows)
+        ),
+    )
+    on_sheet, on_computer = (taken_items(each, state.rows) for each in state.taken)
     return Elsewhere(
+        to_choose,
         (
-            *(_between(each, state.rows, words, device) for each in state.conflicts),
-            *(_undecided(each) for each in pages.undecided if not pages.is_waiting(each) and _is_there(each, state.rows)),
+            *(_unread(each) for each in pages.unread if not is_answered(each, state.waiting)),
+            *(_discarded(each) for each in state.discarded),
         ),
-        (
-            *(_unread(each) for each in pages.unread if not pages.is_waiting(each)), *(_discarded(each) for each in state.discarded),
-        ),
-        taken_items(state.taken.on_sheet, state.rows), taken_items(state.taken.on_computer, state.rows), state.seen,
+        on_sheet, on_computer, _just_undone(state, to_choose, (*on_sheet, *on_computer)), state.seen, state.taken, state.discarded,
     )
 
 
-# --- 要選的 ---
+def is_answered(each: Union[UndecidedChange, UnreadCell], waiting: Sequence[Decision]) -> bool:
+    """人已經選好、重打過，等著送的"""
+    return any(answers(decision, each) for decision in waiting)
 
-def _between(conflict: Conflict, rows: Rows, words: CatalogWords, device: str) -> ToChoose:
+
+def _just_undone(state: CatalogState, asked: Sequence[ToChoose], listed: Sequence[TakenItem]) -> Tuple[TakenItem, ...]:
+    """最近復原的是「改回去」時，現在又是別處改的那樣的每一項；上面已經列著的、又問一次的不算
+
+    Args:
+        state: 這台電腦的譜庫
+        asked: 要選的
+        listed: 收進來的，已經列著的
+    """
+    step = state.undone[-1] if state.undone else None
+    if step is None or step.spot.area is not Area.ELSEWHERE or step.answers:
+        return ()
+    asked_rows = {each.source.spot.row_id for each in asked if isinstance(each.source, UndecidedChange)}
+    if any(change.row_id in asked_rows for change in step.changes):
+        return ()
+    keys = {each.key for item in listed for each in (item, *item.parts)}
+    return tuple(each for each in taken_items(step, state.rows) if not keys & {each.key, *(part.key for part in each.parts)})
+
+
+# --- 兩邊改到同一格的 ---
+
+
+def _between(conflict: Conflict, rows: Rows, base: Rows, words: CatalogWords, device: str) -> ToChoose:
     """兩邊改得不一樣的一處：這台電腦的在前，現在用的就是它"""
+    if conflict.is_wiped:
+        return _wiped(conflict, rows, words)
+    sheet, row_id = conflict.sheet, conflict.row_ids[0]
     theirs_at = [
         (place, [(key, (conflict.their_row(place) or {}).get(key)) for key in conflict.keys or typed_keys(place[0])])
-        for place in conflict.places if not conflict.is_wiped
+        for place in conflict.places
     ]
-    key = item_key(conflict.sheet, conflict.row_ids, conflict.keys, conflict.is_wiped, theirs_at)
-    if conflict.is_wiped:
-        unit = UNITS.get(conflict.sheet, "rows")
-        return ToChoose(
-            key, "", phrase("elsewhere.wiped"), phrase(f"elsewhere.wiped.{unit}", count=len(conflict.row_ids)), (
-                Option(
-                    phrase("elsewhere.wiped.put_back"), value=phrase("elsewhere.wiped.put_back.about"),
-                    told=phrase("elsewhere.said.sent_again"),
-                ),
-                Option(
-                    phrase("elsewhere.wiped.follow"), value=phrase("elsewhere.wiped.follow.about"),
-                    told=phrase("elsewhere.said.followed"),
-                ),
-            ), conflict, is_between=False,
-        )
-    sheet, row_id = conflict.sheet, conflict.row_ids[0]
     mine, theirs = rows[sheet].get(row_id), conflict.their_row((sheet, row_id))
-    row = mine or theirs or {}
-    order = ordering(sheet)
+    row, order = mine or theirs or {}, ordering(sheet)
+    notes: Tuple[Tuple[Phrase, ...], Tuple[Phrase, ...]] = ((), ())
     if order is not None and conflict.keys == (order.key,):
-        name = words.place(row) if sheet == SHEET_PARTS else ""
-        both = (rows[sheet], conflict.theirs.get(sheet, {}))
-        sides = [_in_order(conflict.row_ids, sheet, side, order.key, words) for side in both]
-        what = of(name, field_words(sheet, order.key))
+        sides = _two_orders(conflict, rows, order.key, words)
+        what = of(words.place(row) if sheet == SHEET_PARTS else "", field_words(sheet, order.key))
     elif conflict.keys:
         sides = [words.value(sheet, side or {}, conflict.keys) for side in (mine, theirs)]
-        what = of(words.which(sheet, row), field_words(sheet, conflict.keys[0]))
+        what = words.cell_name(sheet, row, conflict.keys[0])
         if conflict.keys == REGISTER and mine and theirs and mine["md5"] and theirs["md5"]:
             sides = [phrase("elsewhere.my_score"), phrase("elsewhere.their_score")]
     else:
-        sides = [phrase("elsewhere.is_kept") if side is not None else phrase("elsewhere.is_deleted") for side in (mine, theirs)]
-        what = phrase("elsewhere.whole_piece_changed") if sheet == SHEET_PIECES else words.which(sheet, row)
-    stamps, title = [_latest(conflict, side) for side in (rows, conflict.theirs)], words.title_of(sheet, row)
-    return ToChoose(key, words.piece_of(sheet, row), title, what, (
-        Option(phrase("elsewhere.keep"), phrase("elsewhere.here"), stamps[0][0], sides[0], told=phrase("elsewhere.said.kept", title=title)),
-        Option(
-            phrase("elsewhere.use"), _who(stamps[1][1], device), stamps[1][0], sides[1], told=phrase("elsewhere.said.used", title=title),
-        ),
-    ), conflict)
+        sides = [_what_is_left(conflict, side, base) for side in (rows, conflict.theirs)]
+        notes = _what_follows(conflict, rows)
+        what = phrase("elsewhere.whole_piece") if sheet == SHEET_PIECES else words.which(sheet, row)
+    (here_at, _), (there_at, changed_by) = (_latest(conflict, side) for side in (rows, conflict.theirs))
+    title, who = words.title_of(sheet, row), _who(conflict, changed_by, device)
+    clash = {_SHEET: Clash.SHEET, _OTHER_COMPUTER: Clash.COMPUTERS}.get(who, Clash.SOMEWHERE)
+    return ToChoose(
+        item_key(sheet, conflict.row_ids, conflict.keys, theirs_at), item_key(sheet, row_id, conflict.keys), words.piece_of(sheet, row),
+        title, what, (
+            Option(
+                phrase("elsewhere.keep"), phrase("elsewhere.here"), here_at, sides[0], notes[0],
+                told=phrase("elsewhere.said.kept", title=title), is_in_use=True,
+            ),
+            Option(phrase("elsewhere.use"), who, there_at, sides[1], notes[1], told=phrase("elsewhere.said.used", title=title)),
+        ), conflict, clash if conflict.keys else Clash.NONE,
+    )
+
+
+_SHEET, _OTHER_COMPUTER = phrase("elsewhere.on_sheet"), phrase("elsewhere.other_computer")
 
 
 def _latest(conflict: Conflict, rows: Rows) -> Tuple[str, str]:
@@ -267,56 +324,189 @@ def _latest(conflict: Conflict, rows: Rows) -> Tuple[str, str]:
     return max(((row.get(STAMPS[0], ""), row.get(STAMPS[1], "")) for row in found_rows), default=("", ""))
 
 
-def _who(changed_by: str, device: str) -> Phrase:
-    """在哪裡改的"""
+def _who(conflict: Conflict, changed_by: str, device: str) -> Phrase:
+    """在哪裡改的；記的是整列最後一次，那一列還有別的格也變了時，說不準這一格是不是在試算表上改的"""
     if changed_by == CHANGED_ON_SHEET:
-        return phrase("elsewhere.on_sheet")
-    return phrase("elsewhere.here_too") if changed_by and changed_by == device else phrase("elsewhere.other_computer")
+        return phrase("elsewhere.somewhere") if conflict.is_mixed else _SHEET
+    return phrase("elsewhere.here") if changed_by and changed_by == device else _OTHER_COMPUTER
 
 
-def _in_order(row_ids: Sequence[str], sheet: str, side: Mapping[str, Row], key: str, words: CatalogWords) -> Words:
-    """這幾列照這一邊的先後寫成一排名稱"""
-    present = sorted((row_id for row_id in row_ids if row_id in side), key=lambda row_id: sort_order_key(side[row_id][key]))
-    return names_listed([words.short_name(sheet, side[row_id]) for row_id in present], limit=0)
+def _two_orders(conflict: Conflict, rows: Rows, key: str, words: CatalogWords) -> List[Words]:
+    """兩邊的先後，各寫成一排名稱，只寫有差的那一段"""
+    sheet = conflict.sheet
+    sides = [
+        (side, sorted((row_id for row_id in conflict.row_ids if row_id in side), key=lambda row_id: sort_order_key(side[row_id][key])))
+        for side in (rows[sheet], conflict.theirs.get(sheet, {}))
+    ]
+    return orders_apart(*([(row_id, words.short_name(sheet, side[row_id])) for row_id in order] for side, order in sides))
 
 
-def _undecided(change: UndecidedChange) -> ToChoose:
-    """給人看的頁上判斷不了的一處"""
-    spot, title = change.spot, change.spot.title or phrase("elsewhere.untitled")
-    is_missing = change.kind is UndecidedKind.MISSING
-    return ToChoose(
-        item_key(spot.page, spot.title, spot.record, spot.key, change.kind.value, change.basis), spot.piece_id, title,
-        " ".join(text for text in (spot.record, spot.column) if text),
-        tuple(_page_option(change, number, title) for number in range(len(change.choices))), change,
-        is_between=change.kind in _DIFFERENT, why=phrase("elsewhere.row_deleted", page=spot.page) if is_missing else change.reason,
+def _what_is_left(conflict: Conflict, side: Rows, base: Rows) -> Words:
+    """一邊刪掉了整首（整個版本、整個聲部）、另一邊改過：這一邊是刪掉了，還是還在、改了什麼"""
+    if conflict.row_ids[0] not in side.get(conflict.sheet, {}):
+        return phrase("elsewhere.is_deleted")
+    rows = {sheet: dict(side.get(sheet, {})) for sheet in CORE_SHEETS}
+    changes = []
+    for sheet, row_id in conflict.places:
+        old, now = base[sheet].get(row_id), rows[sheet].get(row_id)
+        if now is None or old == now:
+            continue
+        keys = [key for key in typed_keys(sheet) if old is not None and old[key] != now[key]]
+        if old is None:
+            changes.append(RowChange(sheet, row_id, None, now))
+        elif keys:
+            changes.append(RowChange(sheet, row_id, {key: old[key] for key in keys}, {key: now[key] for key in keys}))
+    if not changes or conflict.row_ids[0] not in base[conflict.sheet]:  # 選過又復原的，上次同步時的樣子已經換過
+        return phrase("elsewhere.is_kept")
+    items = taken_items(Step(Spot(Area.ELSEWHERE), tuple(changes)), rows)
+    listed = tuple(
+        phrase("elsewhere.changed_to", field=item.what, after=item.after) if item.after is not None else
+        item.what if isinstance(item.what, Phrase) else phrase("elsewhere.text", text=item.what) for item in items[:NAMED]
+    )
+    return phrase("elsewhere.kept_with" if len(items) <= NAMED else "elsewhere.kept_with_more", changes=listed)
+
+
+def _what_follows(conflict: Conflict, rows: Rows) -> Tuple[Tuple[Phrase, ...], Tuple[Phrase, ...]]:
+    """一邊刪掉了、另一邊改過時，選了這台電腦的、別處的各會怎樣"""
+    is_here = conflict.row_ids[0] in rows[conflict.sheet]
+    kept = rows if is_here else conflict.theirs
+    items = _counted(
+        [(sheet, row) for sheet, row_id in conflict.places if (row := kept.get(sheet, {}).get(row_id)) is not None], skips_first=True,
+    )
+    if is_here:
+        return (phrase("elsewhere.whole.stays"),), (_with(items, "elsewhere.whole.goes"),)
+    return (_with(items, "elsewhere.whole.goes_there"),), (_with(items, "elsewhere.whole.comes"),)
+
+
+def _counted(rows: Sequence[Tuple[str, Row]], skips_first: bool = False) -> Tuple[Phrase, ...]:
+    """這幾列裡有幾個什麼，只算人看得到的；沒有的不寫，只有一個版本的不寫版本
+
+    Args:
+        rows: 每一列（工作表，列）
+        skips_first: 第一列就是在說的那一個，只算跟著它的；它的譜照算
+    """
+    counts: Dict[str, int] = {}
+    for sheet, row in rows[1:] if skips_first else rows:
+        unit = _COUNTED.get(sheet)
+        if unit is not None and not (sheet == SHEET_PARTS and is_true(row.get("is_score", ""))):
+            counts[unit] = counts.get(unit, 0) + 1
+    counts["scores"] = sum(sheet == SHEET_PARTS and has_score(row) for sheet, row in rows)
+    units = ("editions", "movements", "voices", "scores", "performances")
+    return tuple(
+        phrase(f"elsewhere.count.{unit}", count=counts[unit]) for unit in units if counts.get(unit, 0) > (unit == "editions")
     )
 
 
-# 同一格填了不同的值的種類：一邊一行寫出來
-_DIFFERENT = (UndecidedKind.BOTH_CHANGED, UndecidedKind.ROWS_DIFFER)
+# 算有幾個什麼時看哪幾張工作表
+_COUNTED = {sheet: UNITS[sheet] for sheet in (SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES)}
 
 
-def _page_option(change: UndecidedChange, number: int, title: Words) -> Option:
+def _with(items: Sequence[Phrase], key: str) -> Phrase:
+    """「這台電腦的也拿掉，連同 2 個聲部、3 份譜」；沒有東西跟著時只寫前半"""
+    return phrase(f"{key}.with", items=tuple(items)) if items else phrase(key)
+
+
+def _wiped(conflict: Conflict, rows: Rows, words: CatalogWords) -> ToChoose:
+    """整張工作表換過、一次少掉很多列的"""
+    sheet, unit = conflict.sheet, UNITS.get(conflict.sheet, "rows")
+    lost = [(row_id, rows[sheet][row_id]) for row_id in conflict.row_ids if row_id in rows[sheet]]
+    titles = {words.piece_of(sheet, row) or row_id: words.title_of(sheet, row) for row_id, row in lost}  # 一首少了幾個聲部只寫一次
+    names = names_listed(list(titles.values()), more="elsewhere.names_first")
+    return ToChoose(
+        item_key(sheet, conflict.row_ids, "wiped"), item_key(sheet, "wiped"), "", phrase("elsewhere.wiped"),
+        phrase(f"elsewhere.wiped.{unit}", count=len(conflict.row_ids)), (
+            Option(
+                phrase("elsewhere.wiped.put_back"), value=phrase("elsewhere.wiped.put_back.about"),
+                told=phrase("elsewhere.said.sent_again"),
+            ),
+            Option(phrase("elsewhere.wiped.follow"), value=phrase("elsewhere.whole.goes"), told=phrase("elsewhere.said.followed")),
+        ), conflict, why=phrase("elsewhere.wiped.why", names=names),
+    )
+
+
+# --- 給人看的頁上判斷不了的 ---
+
+
+def _undecided(change: UndecidedChange, rows: Rows, words: CatalogWords) -> ToChoose:
+    """給人看的頁上判斷不了的一處"""
+    spot, title = change.spot, change.spot.title or phrase("elsewhere.untitled")
+    record = written_day(spot.record) if spot.page == SHEET_PERFORMANCES_PAGE else spot.record
+    options = tuple(_page_option(change, number, title, rows, words) for number in range(len(change.choices)))
+    clash = {UndecidedKind.BOTH_CHANGED: Clash.SHEET, UndecidedKind.ROWS_DIFFER: Clash.ROWS}.get(change.kind, Clash.NONE)
+    is_missing = change.kind is UndecidedKind.MISSING
+    return ToChoose(
+        item_key(spot.page, spot.title, spot.record, spot.key, change.kind.value, change.basis, change.comparison),
+        item_key(spot.page, spot.title, spot.record, spot.key, change.kind.value), spot.piece_id, title,
+        " ".join(text for text in (record, spot.column) if text), options, change, clash,
+        phrase("elsewhere.row_deleted", page=spot.page) if is_missing else change.reason,
+        _in_library(change) if change.kind is UndecidedKind.ROWS_DIFFER and not any(each.is_in_use for each in options) else None,
+    )
+
+
+def _in_library(change: UndecidedChange) -> Words:
+    """幾列填得不同的那一格，譜庫現在是什麼；寫在比較的最前面，沒有選擇對到它"""
+    return _shown(change, change.comparison.rows[0][1][0])
+
+
+def _shown(change: UndecidedChange, text: str) -> Words:
+    """頁上的一個值；日期跟別處同一種寫法，空的寫空白"""
+    return (written_day(text) if change.spot.key == "date" else text) or BLANK
+
+
+def _page_option(change: UndecidedChange, number: int, title: Words, rows: Rows, words: CatalogWords) -> Option:
     """判斷不了的一處的一個選擇"""
     choice, comparison = change.choices[number], change.comparison
-    if change.kind in _DIFFERENT and len(comparison.rows) == 1:
+    settled = phrase("elsewhere.said.settled", title=title)
+    if change.kind in (UndecidedKind.BOTH_CHANGED, UndecidedKind.ROWS_DIFFER) and len(comparison.rows) == 1:
         # 原本的寫在最前面，沒有選擇對到它；其他的跟選擇一樣多、先後也一樣
-        skipped = len(comparison.heads) - len(change.choices)
-        value = comparison.rows[0][1][skipped + number]
-        return Option(phrase("elsewhere.pick"), comparison.heads[skipped + number], value=value or BLANK)
+        texts, skipped = comparison.rows[0][1], len(comparison.heads) - len(change.choices)
+        text = texts[skipped + number]
+        is_both = change.kind is UndecidedKind.BOTH_CHANGED  # 最後一個選擇是譜庫的
+        return Option(
+            phrase("elsewhere.pick"), comparison.heads[skipped + number], value=_shown(change, text), told=settled,
+            is_in_use=number == len(change.choices) - 1 if is_both else bool(skipped) and text == texts[0],
+        )
     if removal_of(change, number) is not None:
-        return Option(choice.text, value=_side_by_side(choice.note), told=phrase("elsewhere.said.removed", title=title))
+        value, notes, told = _removal(change.spot, title, rows, words)
+        return Option(choice.text, value=value, notes=notes, told=told)
     if choice.puts_back:
-        return Option(choice.text, value=phrase("elsewhere.put_back_row"))
-    return Option(phrase("elsewhere.pick"), value=choice.text, notes=choice.note, fields=choice.fields)
+        return Option(choice.text, value=phrase("elsewhere.put_back_row"), told=phrase("elsewhere.said.put_back_row", title=title))
+    return Option(phrase("elsewhere.pick"), value=choice.text, notes=choice.note, fields=choice.fields, told=settled)
 
 
-def _side_by_side(notes: Sequence[Phrase]) -> Words:
-    """幾句寫成一行"""
-    line: Words = notes[0] if notes else ""
-    for note in notes[1:]:
-        line = phrase("elsewhere.beside", first=line, second=note)
-    return line
+def _removal(spot: PageSpot, title: Words, rows: Rows, words: CatalogWords) -> Tuple[Words, Tuple[Phrase, ...], Words]:
+    """從譜庫移除頁上的一列（core/score_edits.py 的 remove_row）：會拿掉什麼，另外要知道的，做好之後說什麼"""
+    drive = phrase("elsewhere.remove.drive")
+    if spot.page == SHEET_PARTS_PAGE:
+        part = rows[SHEET_PARTS][spot.row_id]
+        told = phrase("elsewhere.said.removed_voice", title=title, name=words.name(SHEET_PARTS, part))
+        if has_score(part):
+            return phrase("elsewhere.remove.voice"), (drive,), told
+        return phrase("elsewhere.remove.voice_only"), (), told
+    if spot.page == SHEET_PERFORMANCES_PAGE:
+        name = words.name(SHEET_PERFORMANCES, rows[SHEET_PERFORMANCES][spot.row_id])
+        return phrase("elsewhere.remove.performance"), (), phrase("elsewhere.said.removed_performance", title=title, name=name)
+    edition = rows[SHEET_EDITIONS].get(spot.row_id)
+    piece_id = edition["piece_id"] if edition else spot.row_id
+    others = [row for row in rows[SHEET_EDITIONS].values() if row["piece_id"] == piece_id and row["id"] != spot.row_id]
+    if edition is None or not others:
+        doomed = belongings({sheet: list(found.values()) for sheet, found in rows.items()}, piece_id)
+        performed = len(doomed.pop(SHEET_PERFORMANCES, ()))  # 演出是紀錄，留著
+        items = _counted([(sheet, rows[sheet][row_id]) for sheet, ids in doomed.items() for row_id in ids])
+        notes = (
+            *((phrase("elsewhere.remove.piece_performances_stay", count=performed),) if performed else ()),
+            *((drive,) if any(has_score(rows[SHEET_PARTS][row_id]) for row_id in doomed[SHEET_PARTS]) else ()),
+        )
+        return _with(items, "elsewhere.remove.piece"), notes, phrase("elsewhere.said.removed", title=title)
+    parts = [row for row in rows[SHEET_PARTS].values() if row["edition_id"] == spot.row_id]
+    performed = sum(row["edition_id"] == spot.row_id for row in rows[SHEET_PERFORMANCES].values())
+    notes = (
+        *((phrase("elsewhere.remove.performances_stay", count=performed),) if performed else ()),
+        *((drive,) if any(has_score(row) for row in parts) else ()),
+    )
+    name = words.name(SHEET_EDITIONS, edition)
+    told = phrase("elsewhere.said.removed_edition", title=title, name=name or phrase("elsewhere.an_edition"))
+    return _with(_counted([(SHEET_PARTS, row) for row in parts]), "elsewhere.remove.edition"), notes, told
 
 
 def _is_there(change: UndecidedChange, rows: Rows) -> bool:
@@ -341,12 +531,15 @@ def removal_of(change: UndecidedChange, choice: int) -> Optional[PageSpot]:
 def _unread(cell: UnreadCell) -> Unread:
     """看不懂的一格"""
     spot = cell.spot
-    what = of(spot.record, spot.column)
-    key = item_key(spot.page, spot.title, spot.record, spot.key, cell.typed)
-    return Unread(key, spot.piece_id, spot.title, what, cell.typed, cell.kept, cell.hint, cell)
+    record = written_day(spot.record) if spot.page == SHEET_PERFORMANCES_PAGE else spot.record
+    where = (spot.page, spot.title, spot.record, spot.key)
+    return Unread(
+        item_key(*where, cell.typed), item_key(*where), spot.piece_id, spot.title, of(record, spot.column), cell.typed, cell.kept,
+        cell.hint, cell,
+    )
 
 
 def _discarded(cell: DiscardedCell) -> Unread:
     """那一筆已經不在譜庫、沒有地方收的一格"""
-    spot = cell.spot
-    return Unread(item_key("gone", spot.cell, cell.typed), "", spot.title, of(spot.record, spot.column), cell.typed, "", "", None)
+    spot, key = cell.spot, item_key("gone", cell.spot.cell, cell.typed)
+    return Unread(key, key, "", spot.title, of(spot.record, spot.column), cell.typed, "", "", None)

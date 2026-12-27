@@ -141,7 +141,7 @@ class TestFromTheNotice(ElsewhereWindowTestCase):
         self.not_see("有人在 Google 試算表上改了 1 處")
         self.assertTrue(self.button(self.window, "譜庫").isChecked())
         self.press("改回去")
-        self.see("「望春風」改回去了", "別處沒有改什麼" if self.core.elsewhere.is_empty else "看不懂，沒有收進來")
+        self.see("「望春風」的難度改回去了", "別處沒有改什麼" if self.core.elsewhere.is_empty else "看不懂，沒有收進來")
         self.not_see("難度　空白 → 中等")
         self.press("復原", 0)
         self.see("難度　空白 → 中等")

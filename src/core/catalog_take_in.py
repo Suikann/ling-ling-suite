@@ -24,7 +24,7 @@ from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 from core.catalog_constants import (
     SHEET_INSTRUMENTS_PAGE, SHEET_LOANS_PAGE, SHEET_OVERVIEW, SHEET_PARTS_PAGE, SHEET_PERFORMANCES_PAGE,
 )
-from core.catalog_decisions import Dropped, Original, Picked, PutBack, Removed, Settled, Typed, UndecidedChange, matched
+from core.catalog_decisions import Dropped, Original, Pick, PutBack, Removed, Settled, Typed, UndecidedChange, matched
 from core.catalog_edits import SheetEdits
 from core.catalog_models import DriveFile
 from core.catalog_page_compare import PageReading
@@ -55,8 +55,8 @@ def take_in_page(
 
 
 def settle_decisions(
-    readings: Mapping[str, PageReading], edits: SheetEdits, undecided: Iterable[UndecidedChange], decisions: Sequence[Picked],
-) -> List[Picked]:
+    readings: Mapping[str, PageReading], edits: SheetEdits, undecided: Iterable[UndecidedChange], decisions: Sequence[Pick],
+) -> List[Pick]:
     """照人選的改讀到的頁（像是人本來就在頁上這樣改的）與譜庫，之後照平常收進；移除的先做，空出來的曲名才用得了
 
     Args:

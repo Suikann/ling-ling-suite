@@ -8,6 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from core.catalog_answers import answered
 from core.catalog_constants import (
     CORE_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
@@ -204,6 +205,17 @@ class TestDeletedAsAWhole(unittest.TestCase):
         self.assertEqual([conflict.places for conflict in both.conflicts], [((SHEET_PARTS, "t1"),)])
         self.assertEqual(set(both.rows[SHEET_PARTS]), {"t1", "t9"})
         self.assertEqual(merged(old, old, self.deleted()).conflicts, ())
+
+
+    def test_a_voice_whose_edition_is_gone_on_both_sides_is_not_brought_back(self):
+        """版本整張不見、選了照 Google 的，同時別台改了其中一個聲部：拿回那個聲部也沒有地方放"""
+        voice = {"edition_id": "e1", "instrument_name": "梆笛"}
+        remote = whole(parts={"t1": {**voice, "headcount_min": "2"}})
+        both = merged(whole(parts={"t1": voice}), whole(), remote)
+        conflict, = both.conflicts
+        chosen = answered(conflict, use_theirs=True, rows=both.rows, base=both.base)
+        self.assertEqual(chosen.rows[SHEET_PARTS], {})
+        self.assertEqual(outgoing(merged(chosen.base, chosen.rows, remote), remote).removed, {SHEET_PARTS: frozenset({"t1"})})
 
 
 class TestFilledByLingLing(unittest.TestCase):

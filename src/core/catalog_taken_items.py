@@ -15,15 +15,17 @@ from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from core.catalog_conflicts import Place
 from core.catalog_constants import (
-    REGISTER, SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS,
-    SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
+    REGISTER, SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS,
+    SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
 )
 from core.catalog_merge import cell_of, ordering
 from core.catalog_models import sort_order_key
 from core.catalog_rows import Row, Rows
 from core.catalog_steps import RowChange, Step
 from core.catalog_taken import still_there
-from core.catalog_words import BLANK, UNITS, CatalogWords, Words, field_words, is_known_field, names_listed, of
+from core.catalog_words import (
+    BLANK, UNITS, CatalogWords, Words, field_words, is_known_field, is_name, names_listed, of, orders_apart,
+)
 from core.locale import Phrase, phrase
 
 # 同一種改動有這麼多項就併成一項
@@ -33,6 +35,8 @@ _SOLE_VALUES = {
     SHEET_DURATIONS: ("seconds",), SHEET_SECTIONS: ("section",),
     SHEET_CONCERT_HEADCOUNTS: cell_of(SHEET_CONCERT_HEADCOUNTS, "headcount_min"),
 }
+# 不屬於哪一首、底下也沒有東西的工作表
+_LOOSE = (SHEET_COMPOSERS, SHEET_INSTRUMENTS)
 
 
 @dataclass(frozen=True)
@@ -48,6 +52,7 @@ class TakenItem:
         after: 改成什麼；同上，併成一項而每一個都不同時也是 None
         changes: 改到的列，改回去時用
         parts: 併成一項的，拆開來的每一項
+        back: 改回去之後在下方說的
     """
     key: str
     piece_id: str
@@ -57,6 +62,7 @@ class TakenItem:
     after: Optional[Words] = None
     changes: Tuple[RowChange, ...] = ()
     parts: Tuple["TakenItem", ...] = ()
+    back: Phrase = phrase("elsewhere.done.put_back")
 
 
 def item_key(*parts: object) -> str:
@@ -107,8 +113,11 @@ def _of_piece(piece_id: str, changes: Sequence[RowChange], words: CatalogWords) 
     whole = next((change for change in changes if change.sheet == SHEET_PIECES and change.is_whole), None)
     title = words.title(piece_id) if piece_id else ""
     if whole is not None:
-        kind = "elsewhere.piece_added" if whole.before is None else "elsewhere.piece_deleted"
-        return [_Entry(TakenItem(item_key(kind, piece_id), piece_id, title, phrase(kind), changes=tuple(changes)), (kind,))]
+        kind = "piece_added" if whole.before is None else "piece_deleted"
+        return [_Entry(TakenItem(
+            item_key(kind, piece_id), piece_id, title, phrase(f"elsewhere.{kind}"), changes=tuple(changes),
+            back=phrase(f"elsewhere.said.back.{kind}", title=title),
+        ), (kind,))]
     entries: List[_Entry] = []
     groups: Dict[Tuple[str, str, str], List[RowChange]] = {}
     covered = _covered(changes, words)
@@ -119,7 +128,8 @@ def _of_piece(piece_id: str, changes: Sequence[RowChange], words: CatalogWords) 
         elif change.is_whole and change.sheet in _SOLE_VALUES:
             entries.append(_sole_value(piece_id, change, row, words))
         elif change.is_whole:
-            place = str(words.place(row)) if change.sheet == SHEET_PARTS else change.row_id
+            # 不屬於哪一首的樂器與作曲家併成一項；其他的底下還有東西，各自一項
+            place = str(words.place(row)) if change.sheet == SHEET_PARTS else "" if change.sheet in _LOOSE else change.row_id
             groups.setdefault((change.sheet, place, "added" if change.before is None else "deleted"), []).append(change)
         else:
             entries += _cells(piece_id, change, row, words)
@@ -131,10 +141,25 @@ def _sole_value(piece_id: str, change: RowChange, row: Row, words: CatalogWords)
     """一列就是一個值的工作表，加一列、刪一列寫成那一格原本是空白、改成空白"""
     keys = _SOLE_VALUES[change.sheet]
     before, after = (words.value(change.sheet, side, keys) if side else BLANK for side in (change.before, change.after))
-    what = of(words.which(change.sheet, row), field_words(change.sheet, keys[0]))
+    title, what = words.title_of(change.sheet, row), words.cell_name(change.sheet, row, keys[0])
     return _Entry(TakenItem(
-        item_key(change.sheet, change.row_id, keys), piece_id, words.title_of(change.sheet, row), what, before, after, (change,),
-    ), (change.sheet, keys[0]))
+        item_key(change.sheet, change.row_id, keys), piece_id, title, what, before, after, (change,), back=_cell_back(title, what),
+    ), (change.sheet, keys[0], *_cleared(after)))
+
+
+def _cleared(after: Words) -> Tuple[str, ...]:
+    """變成空白的自己算一種，併起來時不跟改成別的混在一起"""
+    return ("blank",) if after == BLANK else ()
+
+
+def _cell_back(title: Words, what: Words) -> Phrase:
+    """一格改回去之後說的：「「四季」的難度改回去了」「「望春風」梆笛的人數改回去了」"""
+    return phrase("elsewhere.said.back.owned" if _is_owned(what) else "elsewhere.said.back.cell", title=title, what=what)
+
+
+def _is_owned(what: Words) -> bool:
+    """「梆笛的人數」這種寫出是誰的"""
+    return isinstance(what, Phrase) and what.key == "elsewhere.of"
 
 
 def _covered(changes: Sequence[RowChange], words: CatalogWords) -> Dict[Place, Tuple[str, str, str]]:
@@ -156,14 +181,15 @@ def _grouped(piece_id: str, group: Tuple[str, str, str], changes: Sequence[RowCh
     """同一處新增、刪掉的幾列：「新增了聲部 梆笛、曲笛」"""
     sheet, place, how = group
     listed = [words.row(change.sheet, change.row_id) for change in changes if change.sheet == sheet]
-    names = [words.short_name(sheet, row) if sheet == SHEET_PARTS else words.name(sheet, row) for row in listed]
     unit = UNITS.get(sheet, "rows")
-    named = names_listed([name for name in names if name])
+    names = [name for name in (words.named(sheet, row) for row in listed) if name]
+    named = names_listed(names, count=len(listed))
     what = phrase(f"elsewhere.{how}.{unit}", names=named) if named else phrase(f"elsewhere.{how}.{unit}.unnamed")
     if sheet == SHEET_PARTS and place:
         what = phrase("elsewhere.beside", first=place, second=what)
     title = words.title(piece_id) if piece_id else phrase("elsewhere.no_piece")
-    return _Entry(TakenItem(item_key(group, piece_id), piece_id, title, what, changes=tuple(changes)), (how, sheet))
+    back = phrase("elsewhere.said.back.added" if how == "added" else "elsewhere.said.back.deleted", title=title)
+    return _Entry(TakenItem(item_key(group, piece_id), piece_id, title, what, changes=tuple(changes), back=back), (how, sheet))
 
 
 def _cells(piece_id: str, change: RowChange, row: Row, words: CatalogWords) -> List[_Entry]:
@@ -182,17 +208,20 @@ def _cells(piece_id: str, change: RowChange, row: Row, words: CatalogWords) -> L
         before, after = (words.value(change.sheet, {**row, **side}, keys) for side in (part.before, part.after))
         if keys == REGISTER and before == after:
             before, after = None, None
+        title, what = words.title_of(change.sheet, row), words.cell_name(change.sheet, row, key)
+        back = _cell_back(title, what)
         if before is None:
             what = phrase("elsewhere.score_replaced", voice=words.which(change.sheet, row))
-        else:
-            what = of(words.which(change.sheet, row), field_words(change.sheet, key))
+        elif is_name(change.sheet, key):
+            back = phrase("elsewhere.said.back.name", title=title, name=before)
         entries.append(_Entry(TakenItem(
-            item_key(change.sheet, change.row_id, keys), piece_id, words.title_of(change.sheet, row), what, before, after, (part,),
-        ), (change.sheet, key)))
+            item_key(change.sheet, change.row_id, keys), piece_id, title, what, before, after, (part,), back=back,
+        ), (change.sheet, key, *_cleared(after))))
     if unknown:  # 演出在平台上的編號這種，人看不懂、也不是人打的
+        title, what = words.title_of(change.sheet, row), of(words.which(change.sheet, row), phrase("elsewhere.field.other"))
         entries.append(_Entry(TakenItem(
-            item_key(change.sheet, change.row_id, "other"), piece_id, words.title_of(change.sheet, row),
-            of(words.which(change.sheet, row), phrase("elsewhere.field.other")), changes=(_only(change, unknown),),
+            item_key(change.sheet, change.row_id, "other"), piece_id, title, what, changes=(_only(change, unknown),),
+            back=_cell_back(title, what),
         ), (change.sheet, "other")))
     return entries
 
@@ -223,11 +252,14 @@ def _orders(piece_id: str, changes: Sequence[RowChange], words: CatalogWords, ha
         if before == after:
             continue
         first = words.row(sheet, listed[0].row_id)
-        names = [names_listed([words.short_name(sheet, words.row(sheet, row_id)) for row_id in side], limit=0) for side in (before, after)]
+        names = orders_apart(*(
+            [(row_id, words.short_name(sheet, words.row(sheet, row_id))) for row_id in side] for side in (before, after)
+        ))
         what = of(words.place(first) if sheet == SHEET_PARTS else "", field_words(sheet, key))
         title = words.title(piece_id) if piece_id else words.title_of(sheet, first)
         entries.append(_Entry(TakenItem(
             item_key(sheet, owner, "order"), piece_id, title, what, *names, tuple(_only(change, (key,)) for change in listed),
+            back=_cell_back(title, what),
         ), (sheet, "order")))
     return entries
 
@@ -239,32 +271,68 @@ def _folded(entries: Sequence[_Entry]) -> Tuple[TakenItem, ...]:
         in_piece.setdefault((entry.item.piece_id, *entry.kind), []).append(entry)
     found: List[_Entry] = []
     for listed in in_piece.values():
-        found += [_Entry(_fold([entry.item for entry in listed], listed[0].item.title, "elsewhere.places"), listed[0].kind)] if (
-            len(listed) >= FOLD and listed[0].item.piece_id
-        ) else listed
+        is_folded = len(listed) >= FOLD and listed[0].item.piece_id
+        found += [_Entry(_fold([entry.item for entry in listed], listed[0].kind, in_piece=True), listed[0].kind)] if is_folded else listed
     kinds: Dict[Tuple[str, ...], List[_Entry]] = {}
     for entry in found:
         kinds.setdefault(entry.kind if not entry.item.parts else (*entry.kind, entry.item.piece_id), []).append(entry)
     result: List[TakenItem] = []
     for listed in kinds.values():
         items = [entry.item for entry in listed]
-        result += [_fold(items, phrase("elsewhere.pieces", count=len(items)), "")] if len(items) >= FOLD else items
+        result += [_fold(items, listed[0].kind, in_piece=False)] if len(items) >= FOLD else items
     return tuple(result)
 
 
-def _fold(items: Sequence[TakenItem], title: Words, places: str) -> TakenItem:
-    """幾項併成一項：都改成同一個的寫出來，不同的只寫是哪一格"""
-    first = items[0]
-    fields = {item.what for item in items}
-    ends = {item.after for item in items}
-    starts = {item.before for item in items}
-    field_of = first.what.values[-1][1] if isinstance(first.what, Phrase) and first.what.key == "elsewhere.of" else None
-    what = first.what if len(fields) == 1 else field_of or phrase("elsewhere.several")
-    if places:
-        what = phrase(places, count=len(items), field=what)
-    same = len(ends) == 1 and first.after is not None
-    before = first.before if same and len(starts) == 1 else phrase("elsewhere.various") if same else None
+def _fold(items: Sequence[TakenItem], kind: Tuple[str, ...], in_piece: bool) -> TakenItem:
+    """幾項併成一項：寫出前幾個是哪裡；都改成同一個的寫出來，不同的只寫是哪一格
+
+    Args:
+        items: 每一項
+        kind: 哪一種；同一種的少一項、多一項之後還是同一個鍵，拆開來看的才不會收起來
+        in_piece: 同一首裡的幾處；不是的話是好幾首的同一格
+    """
+    first, fields, count = items[0], {item.what for item in items}, len(items)
+    owners, field = _apart(items)
+    if in_piece:
+        some = phrase("elsewhere.some_places", count=count)
+        title, what = first.title, of(names_listed(owners, more="elsewhere.places") if owners else some, field)
+        back = _cell_back(title, of(some, field))
+    else:
+        title = names_listed(list(dict.fromkeys(item.title for item in items)), more="elsewhere.names_first")
+        what, back = _many(kind, first.what if len(fields) == 1 else field, count)
+    is_same = len({item.after for item in items}) == 1 and first.after is not None
+    before = None
+    if is_same:
+        before = first.before if len({item.before for item in items}) == 1 else phrase("elsewhere.various")
     return TakenItem(
-        item_key("folded", [item.key for item in items]), first.piece_id if places else "", title, what, before, first.after if same else None,
-        tuple(change for item in items for change in item.changes), tuple(items),
+        item_key("folded", first.piece_id if in_piece else "", kind), first.piece_id if in_piece else "", title, what, before,
+        first.after if is_same else None, tuple(change for item in items for change in item.changes), tuple(items), back,
     )
+
+
+def _many(kind: Tuple[str, ...], field: Words, count: int) -> Tuple[Phrase, Phrase]:
+    """好幾首的同一種併成一項時，寫改了什麼與改回去之後說什麼
+
+    Args:
+        kind: 哪一種
+        field: 都是哪一欄
+        count: 幾首
+    """
+    how = kind[0]
+    if how in ("piece_added", "piece_deleted"):
+        what = phrase(f"elsewhere.{how}.many", count=count)
+    elif how in ("added", "deleted"):
+        what = phrase("elsewhere.pieces_did", count=count, what=phrase(f"elsewhere.{how}.{UNITS.get(kind[1], 'rows')}.unnamed"))
+    else:
+        how, what = "cell", of(phrase("elsewhere.some_pieces", count=count), field)
+    return what, phrase(f"elsewhere.said.back.many.{how}", count=count, what=field)
+
+
+def _apart(items: Sequence[TakenItem]) -> Tuple[List[Words], Words]:
+    """幾項各是誰的、都是哪一欄：「梆笛的人數」「曲笛的人數」是梆笛、曲笛，與人數；分不出來的是空的與「好幾格」"""
+    if len({item.what for item in items}) == 1 and not _is_owned(items[0].what):
+        return [], items[0].what
+    if not all(_is_owned(item.what) for item in items):
+        return [], phrase("elsewhere.several")
+    owners, fields = zip(*((dict(item.what.values)["owner"], dict(item.what.values)["field"]) for item in items))
+    return (list(owners), fields[0]) if len(set(fields)) == 1 else ([], phrase("elsewhere.several"))

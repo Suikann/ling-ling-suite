@@ -9,15 +9,21 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+    SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES,
+    SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
+from core.catalog_elsewhere import Clash
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_status import StatusKind
-from core.locale import Phrase, set_locale, written
+from core.locale import Phrase, set_locale
 from core.models import Headcount
 from core.score_edits import OnHuaXia
+from services.catalog_core import Choosing
 from services.google_link import Remote
 from tests.catalog_core_case import GoogleCoreTestCase
+
+# 移除時，譜的檔會怎樣
+TRASHED = "Drive 上的檔進垃圾桶，留 30 天"
 
 
 def said(words) -> str:
@@ -127,6 +133,54 @@ class TestTakenIn(ElsewhereTestCase):
         self.assertEqual(self.taken(self.computer()), [])
 
 
+    def test_what_came_in_after_it_was_shown_is_not_seen(self):
+        self.type("望春風", "難度", "中等")
+        self.look()
+        shown = self.here.elsewhere
+        self.type("望春風", "曲種", "獨奏曲")
+        self.type("四季", "時長", "很久很久")
+        self.look()
+        self.here.mark_seen(shown)
+        self.assertEqual(self.taken(), [("望春風", "曲種", "空白", "獨奏曲")])
+        self.assertEqual([each.typed for each in self.here.elsewhere.new_unread], ["很久很久"])
+        self.assertTrue(self.here.elsewhere.is_new)
+
+    def test_what_is_said_after_changing_back_names_the_cell(self):
+        self.type("四季", "難度", "中等")
+        self.type("望春風", "人數", "2-3", SHEET_PARTS_PAGE, "梆笛")
+        self.sheets.type_cells(SHEET_OVERVIEW, 曲名="月兒高", 作曲家="佚名")
+        self.touch()
+        self.look()
+        self.assertEqual({said(each.back) for each in self.here.elsewhere.on_sheet}, {
+            "「四季」的難度改回去了", "「望春風」梆笛的人數改回去了", "「月兒高」拿掉了",
+        })
+
+    def test_undoing_a_change_back_after_it_was_seen_shows_what_is_back(self):
+        self.type("望春風", "難度", "中等")
+        self.look()
+        self.here.put_back(self.here.elsewhere.on_sheet[0])
+        self.assertEqual(self.here.elsewhere.new_undone, ())
+        self.here.mark_seen()
+        self.here.undo()
+        self.assertEqual(self.taken(), [])
+        self.assertEqual([self.line(each) for each in self.here.elsewhere.new_undone], [("望春風", "難度", "空白", "中等")])
+        self.assertFalse(self.here.elsewhere.is_new, "自己剛復原的不必在上方提示")
+        for _time in range(3):
+            self.here.mark_seen()
+            self.assertEqual(self.here.elsewhere.new_undone, ())
+        self.here.redo()
+        self.here.undo()
+        self.edit(self.here, SHEET_PIECES, self.piece("望春風"), notes="又改了別的")
+        self.assertEqual(self.here.elsewhere.undone, ())
+
+    def test_undoing_while_it_is_still_listed_does_not_list_it_twice(self):
+        self.type("望春風", "難度", "中等")
+        self.look()
+        self.here.put_back(self.here.elsewhere.on_sheet[0])
+        self.here.undo()
+        self.assertEqual((len(self.taken()), self.here.elsewhere.undone), (1, ()))
+
+
 class TestTwoComputers(ElsewhereTestCase):
     """兩台電腦改到同一格"""
 
@@ -191,7 +245,7 @@ class TestTwoComputers(ElsewhereTestCase):
         for option, kept in ((0, "這台的備註"), (1, "那台的備註")):
             with self.subTest(kept=kept):
                 self.both_change(notes="備註")
-                self.assertTrue(self.here.choose(self.here.elsewhere.to_choose[0], option))
+                self.assertIs(self.here.choose(self.here.elsewhere.to_choose[0], option), Choosing.DONE)
                 self.assertEqual(self.asked(), [])
                 self.assertEqual(self.here_row(SHEET_PIECES, self.id)["notes"], kept)
                 self.jobs.advance(30)
@@ -202,6 +256,58 @@ class TestTwoComputers(ElsewhereTestCase):
                 self.edit(self.here, SHEET_PIECES, self.id, notes="")
                 self.jobs.advance(30)
                 self.look(self.there)
+
+    def test_the_library_says_which_side_is_in_use_and_where_the_clash_comes_from(self):
+        self.both_change(notes="備註")
+        item = self.here.elsewhere.to_choose[0]
+        self.assertEqual(([side.is_in_use for side in item.options], item.clash), ([True, False], Clash.COMPUTERS))
+        self.here.choose(item, 1)
+        self.jobs.advance(30)
+        self.here.stop()
+        self.type("望春風", "難度", "中等")
+        self.look(self.there)
+        self.edit(self.here, SHEET_PIECES, self.id, difficulty_level="困難")
+        self.here.start()
+        self.jobs.advance(30)
+        item = self.here.elsewhere.to_choose[0]
+        self.assertEqual((item.clash, said(item.options[1].who)), (Clash.SHEET, "Google 試算表"))
+
+    def test_when_the_row_was_changed_in_the_spreadsheet_too_it_does_not_guess_who(self):
+        self.here.stop()
+        self.edit(self.there, SHEET_PIECES, self.id, genre="那台的")
+        self.jobs.advance(30)
+        self.type("望春風", "難度", "頁上的")
+        self.look(self.there)
+        self.edit(self.here, SHEET_PIECES, self.id, genre="這台的")
+        self.here.start()
+        self.jobs.advance(30)
+        self.assertEqual([sides[1][:2] for _title, _what, sides in self.asked()], [("別處", "那台的")])
+        self.assertIs(self.here.elsewhere.to_choose[0].clash, Clash.SOMEWHERE)
+        self.here.stop()
+        again = self.started()
+        self.assertEqual(said(again.elsewhere.to_choose[0].options[1].who), "別處")
+
+    def test_the_place_stays_the_same_when_the_other_side_changes_again(self):
+        self.both_change(notes="備註")
+        first = self.here.elsewhere.to_choose[0]
+        self.edit(self.there, SHEET_PIECES, self.id, notes="那台又改了")
+        self.jobs.advance(30)
+        self.look()
+        second = self.here.elsewhere.to_choose[0]
+        self.assertEqual(first.place, second.place)
+        self.assertNotEqual(first.key, second.key)
+
+    def test_a_piece_deleted_here_and_changed_there_says_what_changed_and_what_choosing_does(self):
+        self.edit(self.there, SHEET_PIECES, self.id, notes="那台打的", genre="獨奏曲")
+        self.jobs.advance(30)
+        self.remove(self.here, *((sheet, row["id"]) for sheet, row in reversed(self.whole_piece(self.here, self.id))))
+        self.jobs.advance(30)
+        self.assertEqual([[side[1] for side in sides] for _title, _what, sides in self.asked()], [
+            ["刪掉了", "還在，曲種改成「獨奏曲」、備註改成「那台打的」"],
+        ])
+        self.assertEqual([[said(note) for note in side.notes] for side in self.here.elsewhere.to_choose[0].options], [
+            ["Google 上的也拿掉，連同 2 個聲部、3 份譜"], ["拿回這台電腦，連同 2 個聲部、3 份譜"],
+        ])
 
     def test_undoing_a_choice_asks_again_even_after_it_was_sent(self):
         for option in (0, 1):
@@ -261,7 +367,10 @@ class TestTwoComputers(ElsewhereTestCase):
         self.edit(self.here, SHEET_PIECES, self.id, notes="這台打的")
         self.jobs.advance(30)
         self.assertEqual([(title, what, [side[1] for side in sides]) for title, what, sides in self.asked()], [
-            ("望春風", "整首", ["還在", "刪掉了"]),
+            ("望春風", "整首", ["還在，備註改成「這台打的」", "刪掉了"]),
+        ])
+        self.assertEqual([[said(note) for note in side.notes] for side in self.here.elsewhere.to_choose[0].options], [
+            ["留著，也傳到 Google"], ["這台電腦的也拿掉，連同 2 個聲部、3 份譜"],
         ])
         voices = len(self.here.view.piece(self.id).voices)
         self.here.choose(self.here.elsewhere.to_choose[0], 1)
@@ -466,7 +575,9 @@ class TestRowsOnThePages(ElsewhereTestCase):
         piece = self.piece("望春風")
         self.remove_row("望春風")
         self.look()
-        self.assertTrue(self.here.choose(self.here.elsewhere.to_choose[0], 1))
+        item = self.here.elsewhere.to_choose[0]
+        self.assertIs(self.here.choose(item, 1), Choosing.DONE)
+        self.assertIs(self.here.choose(item, 1), Choosing.GONE, "已經移除了，拿著舊的那一處再選不會又做一次")
         self.assertIsNone(self.here.view.piece(piece))
         self.assertEqual(self.asked(), [])
         self.jobs.advance(30)
@@ -488,11 +599,8 @@ class TestRowsOnThePages(ElsewhereTestCase):
         self.remove_row("望春風")
         self.look()
         item = self.here.elsewhere.to_choose[0]
-        told = written(item.options[1].value)
-        self.assertIn("演出的紀錄留著", told)
-        self.assertIn("垃圾桶", told)
-        self.assertNotIn("Drive 上的檔不動", told)
-        self.assertTrue(self.here.choose(item, 1))
+        self.assertEqual([said(note) for note in item.options[1].notes], ["2 筆演出紀錄留著", TRASHED])
+        self.assertIs(self.here.choose(item, 1), Choosing.DONE)
         self.jobs.advance(60)
         self.assertEqual(self.row_of(SHEET_PERFORMANCES, id=performance)["piece_title"], "望春風")
         self.assertTrue(files)
@@ -511,6 +619,82 @@ class TestRowsOnThePages(ElsewhereTestCase):
             self.here.choose(self.here.elsewhere.to_choose[0], 1)
         self.assertIsNotNone(self.here.view.piece(piece))
         self.assertEqual(len(self.asked()), 1, "還在等人選")
+    def removal(self) -> tuple:
+        """第一處要選的，「從譜庫移除」會怎樣、另外要知道的，做好之後說什麼"""
+        option = self.here.elsewhere.to_choose[0].options[1]
+        return said(option.value), [said(note) for note in option.notes], said(option.told)
+
+    def test_before_removing_it_says_what_goes_and_afterwards_what_went(self):
+        for title, page, texts, expected in (
+            ("望春風", SHEET_OVERVIEW, (), (
+                "拿掉整首，連同 2 個聲部、3 份譜", ["1 筆演出紀錄留著", TRASHED], "「望春風」從譜庫移除了",
+            )),
+            ("花好月圓", SHEET_OVERVIEW, ("人民音樂版",), (
+                "只拿掉這個版本，連同 4 個聲部、4 份譜", ["用過這個版本的 1 筆演出紀錄留著", TRASHED],
+                "「花好月圓」的「人民音樂版」從譜庫移除了",
+            )),
+            ("望春風", SHEET_PARTS_PAGE, ("梆笛",), (
+                "只拿掉這個聲部，連同它的譜", [TRASHED], "「望春風」的梆笛從譜庫移除了",
+            )),
+            ("望春風", SHEET_PERFORMANCES_PAGE, (), ("只拿掉這一筆演出紀錄", [], "「望春風」在 2026/6/1 的演出紀錄移除了")),
+        ):
+            with self.subTest(title=title, page=page):
+                self.remove_row(title, page, *texts)
+                self.look()
+                self.assertEqual(self.removal(), expected)
+                self.assertEqual(said(self.here.elsewhere.to_choose[0].options[0].value), "放回試算表，譜庫不變")
+                self.here.choose(self.here.elsewhere.to_choose[0], 0)
+                self.jobs.advance(30)
+                self.assertEqual(self.asked(), [])
+
+    def test_a_voice_without_a_score_says_so(self):
+        self.here.add_voice(self.piece("望春風"), "", "高音笙")
+        self.jobs.advance(30)
+        self.remove_row("望春風", SHEET_PARTS_PAGE, "高音笙")
+        self.look()
+        self.assertEqual(self.removal(), ("只拿掉這個聲部，它沒有譜", [], "「望春風」的高音笙從譜庫移除了"))
+
+    def test_what_was_chosen_offline_is_done_even_after_closing(self):
+        self.remove_row("望春風")
+        self.type("四季", "時長", "十來分鐘")
+        self.look()
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=9999)
+        self.assertIs(self.here.choose(self.here.elsewhere.to_choose[0], 0), Choosing.WAITING)
+        self.here.retype(next(each for each in self.here.elsewhere.unread if each.title == "四季"), "10:00")
+        self.jobs.advance(60)
+        self.assertEqual(self.here.status.unsent, 2)
+        self.here.stop()
+        self.here = self.computer()
+        self.assertEqual(self.here.status.unsent, 2, "還沒連上就看得出來有沒送的")
+        self.google.stop_failing()
+        self.here.start()
+        self.jobs.advance(60)
+        self.assertTrue(self.number("望春風"))
+        self.assertEqual(self.shown_on_page("四季", "時長"), "10:00")
+        self.assertEqual((self.asked(), self.here.status.kind, self.here.status.unsent), ([], StatusKind.COMPLETE, 0))
+
+    def test_a_choice_that_cannot_be_stored_is_not_made(self):
+        self.remove_row("望春風")
+        self.look()
+        self.here._store.save = lambda _state: (_ for _ in ()).throw(OSError("full"))
+        with self.assertRaises(OSError):
+            self.here.choose(self.here.elsewhere.to_choose[0], 0)
+        self.assertEqual((len(self.asked()), self.here.status.unsent), (1, 0))
+
+    def test_what_changed_before_it_was_sent_is_asked_again(self):
+        self.type("花好月圓", "難度", "中等", SHEET_OVERVIEW, "人民音樂版")
+        self.type("花好月圓", "難度", "困難", SHEET_OVERVIEW, "社團製譜")
+        self.look()
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=9999)
+        self.here.choose(self.here.elsewhere.to_choose[0], 1)
+        self.here.stop()
+        self.google.stop_failing()
+        self.type("花好月圓", "難度", "簡單", SHEET_OVERVIEW, "社團製譜")
+        self.here = self.started()
+        self.jobs.advance(60)
+        item, = self.here.elsewhere.to_choose
+        self.assertEqual([said(side.value) for side in item.options], ["中等", "簡單"])
+        self.assertEqual((self.here.status.kind, self.here.status.unsent), (StatusKind.UNDECIDED, 0))
 
     def test_a_voice_with_a_score_is_asked_about_too_uploaded_or_not(self):
         piece = self.import_into(self.here, self.folder("月兒高", "01-月兒高-柳琴.pdf", "02-月兒高-古箏.pdf"))
@@ -550,6 +734,8 @@ class TestRowsOnThePages(ElsewhereTestCase):
         item = self.here.elsewhere.to_choose[0]
         self.assertEqual((said(item.title), item.what), ("花好月圓", "難度"))
         self.assertEqual([(said(side.who), said(side.value)) for side in item.options], [("人民音樂版", "中等"), ("社團製譜", "困難")])
+        self.assertEqual((said(item.now), [side.is_in_use for side in item.options]), ("3", [False, False]))
+        self.assertIs(item.clash, Clash.ROWS)
         self.here.choose(item, 1)
         self.jobs.advance(5)
         self.assertEqual(self.taken(), [("花好月圓", "難度", "3", "困難")])
@@ -700,7 +886,8 @@ class TestHowItIsListed(ElsewhereTestCase):
         first, _second, third = self.voices(self.there)[:3]
         self.there.move_voice(third.part_id, "", first.section)
         after = [row.name for row in self.voices(self.there)]
-        self.assertEqual(self.listed(), [("月兒高", "樂器表的順序", "、".join(before), "、".join(after))])
+        self.assertEqual(self.listed(), [("月兒高", "樂器表的順序", "梆笛、曲笛、新笛、柳琴、…", "新笛、梆笛、曲笛、柳琴、…")])
+        self.assertEqual((before[:4], after[:4]), (["梆笛", "曲笛", "新笛", "柳琴"], ["新笛", "梆笛", "曲笛", "柳琴"]))
         self.put_back_everything()
         self.assertEqual([row.name for row in self.voices()], before)
 
@@ -709,12 +896,12 @@ class TestHowItIsListed(ElsewhereTestCase):
         self.there.set_headcount(first.part_id, Headcount(2, 4))
         self.there.rename_voice(first.part_id, "高音梆笛")
         self.assertEqual(sorted(self.listed()), [
-            ("月兒高", "高音梆笛的人數", "空白", "2-4"), ("月兒高", "高音梆笛的聲部", "梆笛", "高音梆笛"),
+            ("月兒高", "聲部改名", "梆笛", "高音梆笛"), ("月兒高", "高音梆笛的人數", "空白", "2-4"),
         ])
         for number, row in enumerate(self.voices(self.there)):
             self.there.set_headcount(row.part_id, Headcount(number + 1))
         lines = dict((line[1], line[2:]) for line in self.listed())
-        self.assertEqual(lines["8 處的人數"], ("", ""))
+        self.assertEqual(lines["高音梆笛、曲笛、新笛等 8 處的人數"], ("", ""))
         item = next(each for each in self.here.elsewhere.on_computer if each.parts)
         self.assertEqual([self.line(each)[1:] for each in item.parts][:2], [("高音梆笛的人數", "空白", "1"), ("曲笛的人數", "空白", "2")])
         self.here.put_back(item.parts[1])
@@ -727,7 +914,7 @@ class TestHowItIsListed(ElsewhereTestCase):
             self.type(title, "難度", "中等")
         self.type("花好月圓", "難度", "中等", SHEET_OVERVIEW, "人民音樂版")
         self.look()
-        self.assertEqual(self.taken(), [("5 首", "難度", "不一樣的", "中等")])
+        self.assertEqual(self.taken(), [("花好月圓、望春風、四季等", "5 首的難度", "各不相同", "中等")])
         item = self.here.elsewhere.on_sheet[0]
         self.assertEqual({said(each.title) for each in item.parts}, {*titles, "花好月圓"})
         self.assertEqual(self.here.elsewhere.changed_on_sheet, 5)
@@ -737,7 +924,46 @@ class TestHowItIsListed(ElsewhereTestCase):
         rows = {row["title"]: row["difficulty_level"] for row in self.rows_of(SHEET_PIECES)}
         self.assertEqual({title: rows[title] for title in before}, before)
         self.here.undo()
-        self.assertEqual(self.taken(), [("5 首", "難度", "不一樣的", "中等")])
+        self.assertEqual(self.taken(), [("花好月圓、望春風、四季等", "5 首的難度", "各不相同", "中等")])
+
+    def test_the_same_cell_cleared_is_not_mixed_with_changed(self):
+        titles = [f"民歌{number:02}" for number in range(11)]
+        for title in titles:
+            self.sheets.type_cells(SHEET_OVERVIEW, 曲名=title, 備註="借給學弟妹前先問老師")
+        self.touch()
+        self.look()
+        self.here.mark_seen()
+        for number, title in enumerate(titles):
+            self.type(title, "備註", "" if number < 6 else f"第 {number} 冊")
+        self.look()
+        self.assertEqual(self.taken(), [
+            ("民歌00、民歌01、民歌02等", "6 首的備註", "借給學弟妹前先問老師", "空白"),
+            ("民歌06、民歌07、民歌08等", "5 首的備註", "", ""),
+        ])
+        first = self.here.elsewhere.on_sheet[0]
+        self.here.put_back(first.parts[0])
+        self.assertEqual([each.key for each in self.here.elsewhere.on_sheet][0], first.key, "少一項之後還是同一項，拆開來看的不會收起來")
+        self.assertEqual(said(self.here.elsewhere.on_sheet[0].back), "5 首的備註改回去了")
+
+    def test_many_pieces_and_many_instruments_added_are_one_line_each(self):
+        for number in range(6):
+            self.import_into(self.there, self.folder(f"民歌{number}", f"01-民歌{number}-梆笛.pdf"))
+        for number in range(5):
+            self.there.add_voice(self.piece(f"民歌{number}", self.there), "", "高音笙")
+        self.jobs.advance(60)
+        self.look()
+        self.here.mark_seen()
+        for number in range(6):
+            piece = self.piece(f"民歌{number}", self.there)
+            self.there.add_voice(piece, "", "中音笙")
+        for name in ("梆笛", "高音笙", "中音笙", "柳琴"):
+            self.there.set_section(next(
+                row.part_id for title in ("月兒高", "民歌0") for row in self.there.view.piece(self.piece(title, self.there)).voices
+                if row.name == name
+            ), "打擊")
+        lines = [line[:2] for line in self.listed()]
+        self.assertIn(("民歌0、民歌1、民歌2等", "6 首新增了聲部"), lines)
+        self.assertIn(("譜庫", "新增了 梆笛、高音笙、中音笙等 4 個"), lines)
 
     def test_a_performance_typed_in_the_spreadsheet(self):
         number = next(n for n, row in enumerate(self.sheets.rows(SHEET_PERFORMANCES_PAGE), start=1) if "望春風" in "".join(row))
@@ -792,6 +1018,77 @@ class TestAWholeSheetGone(ElsewhereTestCase):
                 self.assertEqual({row["id"] for row in self.rows_of(SHEET_PERFORMANCES)}, set(before))
                 self.assertEqual((self.asked(), self.here.status.kind), ([], StatusKind.COMPLETE))
                 self.assertEqual(self.row_of(SHEET_PIECES, title="望春風")["notes"], "" if reads else "還沒看就送")
+
+    def on_pages(self) -> dict:
+        """給人看的每一頁現在的全部內容"""
+        pages = (SHEET_OVERVIEW, SHEET_PARTS_PAGE, SHEET_PERFORMANCES_PAGE)
+        return {page: [list(map(str, row)) for row in self.sheets.rows(page)] for page in pages}
+
+    def type_everywhere(self) -> dict:
+        """人在每一頁都打了字、加了一首，泠靈還沒收"""
+        typed = {SHEET_OVERVIEW: "總覽打的字", SHEET_PARTS_PAGE: "聲部打的字", SHEET_PERFORMANCES_PAGE: "演出打的字"}
+        for page, text in typed.items():
+            self.type("望春風", "備註", text, page, *(("梆笛",) if page == SHEET_PARTS_PAGE else ()))
+        self.sheets.type_cells(SHEET_OVERVIEW, 曲名="頁上新加的一首", 備註="新的")
+        return typed
+
+    def test_the_pages_are_left_alone_until_chosen_and_what_was_typed_is_taken_in_afterwards(self):
+        for sheet in (SHEET_PIECES, SHEET_EDITIONS, SHEET_PARTS, SHEET_PERFORMANCES):
+            for reads in (True, False):
+                with self.subTest(sheet=sheet, reads=reads):
+                    self.doCleanups()  # 每一種都從頭來
+                    self.setUp()
+                    typed = self.type_everywhere()
+                    before = self.on_pages()
+                    self.wipe(sheet)
+                    if not reads:
+                        self.edit(self.here, SHEET_PIECES, self.piece("四季"), genre="還沒看就送")
+                    self.look()
+                    self.assertEqual(self.on_pages(), before)
+                    self.edit(self.here, SHEET_PIECES, self.piece("四季"), opus="等人選的時候改的")
+                    self.jobs.advance(600)
+                    self.assertEqual(self.on_pages(), before)
+                    self.here.choose(self.here.elsewhere.to_choose[0], 0)
+                    self.jobs.advance(60)
+                    self.assertEqual((self.asked(), self.here.status.kind), ([], StatusKind.COMPLETE))
+                    for page, text in typed.items():
+                        self.assertIn(text, str(self.on_pages()[page]))
+                    rows = self.kept(self.here).rows
+                    self.assertEqual(rows[SHEET_PIECES][self.piece("望春風")]["notes"], "總覽打的字")
+                    self.assertIn("演出打的字", [row["notes"] for row in rows[SHEET_PERFORMANCES].values()])
+                    self.assertIn("聲部打的字", [row["notes"] for row in rows[SHEET_PARTS].values()])
+                    self.assertIn("頁上新加的一首", [entry.title for entry in self.here.view.pieces])
+                    self.jobs.advance(660)
+                    self.look()  # 新加的那首的資料夾，是送完之後才建的
+                    self.assert_same_as_google(self.here)
+                    requests = self.google.requests
+                    self.jobs.advance(3600)
+                    self.assertEqual(self.google.requests, requests)
+
+    def test_the_pages_list_everything_again_even_when_an_older_version_emptied_them(self):
+        """舊版泠靈照不見之後的樣子重寫過頁：放回去的那一次先不動頁，接著那一次除了頁沒有別的要寫，也要寫"""
+        shown = self.sheets.rows(SHEET_OVERVIEW)
+        self.wipe(SHEET_EDITIONS)
+        for page in (SHEET_OVERVIEW, SHEET_PAGE_RECORD):
+            for number in range(len(self.sheets.rows(page)), 1, -1):
+                self.sheets.remove_row(page, number)
+        self.look()
+        self.here.choose(next(each for each in self.here.elsewhere.to_choose if "版本" in said(each.what)), 0)
+        self.jobs.advance(30)
+        self.assertEqual({row[1] for row in self.sheets.rows(SHEET_OVERVIEW)}, {row[1] for row in shown})
+
+    def test_asking_again_leaves_the_pages_alone_too_and_does_not_keep_sending(self):
+        self.wipe(SHEET_PIECES)
+        self.look()
+        before = self.on_pages()
+        self.here.choose(self.here.elsewhere.to_choose[0], 0)
+        self.here.undo()
+        self.edit(self.here, SHEET_COMPOSERS, next(iter(self.kept(self.here).rows[SHEET_COMPOSERS])), nationality="臺灣")
+        self.jobs.advance(60)
+        self.assertEqual((len(self.asked()), self.on_pages()), (1, before))
+        requests = self.google.requests
+        self.jobs.advance(3600)
+        self.assertEqual(self.google.requests, requests)
 
     def test_putting_it_back_can_be_undone_before_and_after_it_was_sent(self):
         for wait in (0, 60):
@@ -893,6 +1190,50 @@ class TestAWholeSheetGone(ElsewhereTestCase):
         self.look()
         self.assertEqual(self.asked(), [])
         self.assertIsNone(self.here.view.piece(piece))
+
+    def imported_there(self, count: int):
+        """那台匯入 count 首，這台也收進來了；交出那台與每一首的編號"""
+        there = self.started("那台")
+        for number in range(count):
+            self.import_into(there, self.folder(f"民歌{number:02}", f"01-民歌{number:02}-梆笛.pdf"))
+        self.jobs.advance(120)
+        self.look()
+        self.here.mark_seen()
+        return there, [entry.id for entry in there.view.pieces if entry.title.startswith("民歌")]
+
+    def test_many_pieces_another_computer_deleted_on_purpose_are_not_asked_about(self):
+        there, pieces = self.imported_there(24)
+        for piece in pieces[:22]:
+            self.remove(there, *((sheet, row["id"]) for sheet, row in reversed(self.whole_piece(there, piece))))
+        self.jobs.advance(60)
+        self.look()
+        self.assertEqual(self.asked(), [])
+        self.assertEqual(sum(entry.title.startswith("民歌") for entry in self.here.view.pieces), 2)
+        item, = self.here.elsewhere.on_computer
+        self.assertEqual(self.line(item)[:2], ("民歌00、民歌01、民歌02等", "刪掉了 22 首"))
+
+    def test_many_rows_someone_deleted_in_a_hidden_sheet_are_asked_about_with_their_names(self):
+        _there, pieces = self.imported_there(24)
+        doomed = set(pieces[:22])
+        before = self.sheets._tabs[SHEET_PIECES]
+        self.sheets._tabs[SHEET_PIECES] = [row for row in before if not row or str(row[0]) not in doomed]
+        self.touch()
+        self.look()
+        self.assertEqual([what for what, _buttons in self.asked()], ["一次少了 22 首曲目"])
+        self.assertEqual(
+            said(self.here.elsewhere.to_choose[0].why),
+            "民歌00、民歌01、民歌02等。可能是別台電腦刪的，也可能是有人在試算表上刪的",
+        )
+
+    def test_an_older_version_restored_in_the_spreadsheet_is_asked_about(self):
+        old = {sheet: [list(row) for row in rows] for sheet, rows in self.sheets._tabs.items()}
+        self.edit(self.here, SHEET_PIECES, self.piece("四季"), notes="之後改的")
+        self.jobs.advance(30)
+        self.imported_there(24)
+        self.sheets._tabs.update(old)
+        self.touch()
+        self.look()
+        self.assertEqual([what for what, _buttons in self.asked()][:1], ["一次少了 24 首曲目"])
 
 
 if __name__ == "__main__":

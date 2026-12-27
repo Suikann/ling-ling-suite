@@ -44,7 +44,7 @@ from core.catalog_constants import (
     FILLED_COLUMNS, NUMBERED_SHEETS, SHEET_CLUB_SETTINGS, SHEET_DURATIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MENU,
     SHEET_PAGE_RECORD, SHEET_PERFORMANCES, SHEET_PIECES,
 )
-from core.catalog_decisions import Decision, Picked, Retyped
+from core.catalog_decisions import Decision, Pick, Retyped
 from core.catalog_errors import CatalogError
 from core.catalog_folder_todo import (
     FolderRename, NewFolder, pending_folders, pending_renames, record_folders, record_renames,
@@ -89,6 +89,7 @@ class Written(Generic[T]):
         folders: 新版本還沒建立的資料夾，含之前沒建好的；同樣記在頁面紀錄工作表裡，建好後要刪掉
         tables: 有 renames 或 folders 時，寫入之後的各工作表（找資料夾與取名用）
         locale: 譜庫目錄的欄位語言
+        left_pages: 這次給人看的頁沒有寫也沒有收（ByCore.leaves_pages），report 說不出什麼
     """
     value: T
     report: TakeInReport = TakeInReport()
@@ -96,6 +97,7 @@ class Written(Generic[T]):
     folders: Tuple[NewFolder, ...] = ()
     tables: Mapping[str, List[List[str]]] = field(default_factory=dict)
     locale: str = LOCALE_EN
+    left_pages: bool = False
 
 
 @dataclass(frozen=True)
@@ -105,9 +107,13 @@ class ByCore:
     Attributes:
         stamp: 收進的每一列另外要寫的欄與值（什麼時候、在哪裡改的）
         noting: 送出之前以收進的結果呼叫：寫進去了、回應卻沒收到時，頁上已經沒有的字只有這時說得出來；重來時會再呼叫一次
+        leaves_pages: 看著讀到的各工作表與它們的 ID，說這次給人看的頁要不要先原樣放著（core/catalog_lost.py）
+        follows_pages: 上一次原樣放著，這次沒有別的改動時頁也照譜庫現在的內容更新
     """
     stamp: Mapping[str, str]
     noting: Callable[[TakeInReport], None] = lambda _report: None
+    leaves_pages: Callable[[Mapping[str, List[List[str]]], Mapping[str, str]], bool] = lambda _tables, _sheet_ids: False
+    follows_pages: bool = False
 
 
 class CatalogBatch:
@@ -361,7 +367,7 @@ class _PageUpdates:
         # 收進之後、plan 之前的譜庫內容；有看不懂的格子時才有，看得出這次寫入有沒有改掉它
         self._before_plan: Optional[CatalogContent] = None
         # 人選了、寫入前又變了而沒有照做的
-        self.stale: List[Picked] = []
+        self.stale: List[Pick] = []
         self.marks: List[CellMark] = []
         self.cells: List[CellWrite] = []
         self.inserts: List[RowInsert] = []
@@ -392,7 +398,7 @@ class _PageUpdates:
             by_core: 由譜庫核心收進（core/catalog_take_in_turn.py 的 TakeIn）
         """
         self._took_in, self._by_core = True, by_core
-        picked = [each for each in decisions if isinstance(each, Picked)]
+        picked = [each for each in decisions if not isinstance(each, Retyped)]
         if picked:
             undecided = self._take_pages(batch.trial(), look_up, asks).undecided
             self.stale = settle_decisions(self._readings, batch, undecided, picked)
@@ -671,6 +677,9 @@ class CatalogWriter:
             result = plan(batch) if open_pages else None
             if tidy is not None or pages is not None and take_in:
                 batch.show_changes()
+            left_pages = pages is not None and by_core is not None and by_core.leaves_pages(batch.tables, batch.sheet_ids)
+            if left_pages:
+                pages = None
             if pages is not None and take_in:
                 before = batch.tables
                 pages.take_in(
@@ -680,13 +689,14 @@ class CatalogWriter:
                     _stamp_changed(batch, before, by_core.stamp)
             if not open_pages:
                 result = plan(batch)
-            if pages is not None and (open_pages or decisions or batch.changed or pages.found.changes_page):
+            follows = by_core is not None and by_core.follows_pages
+            if pages is not None and (open_pages or decisions or follows or batch.changed or pages.found.changes_page):
                 pages.plan(batch)
             if by_core is not None and pages is not None:
                 by_core.noting(pages.found.report(pages.stale))
             self._send(batch, pages)
             if pages is None:
-                return Written(result)
+                return Written(result, left_pages=left_pages)
             records = batch.result(SHEET_PAGE_RECORD)
             renames, folders = pending_renames(records), pending_folders(records)
             return Written(

@@ -45,8 +45,15 @@ def answered(conflict: Conflict, use_theirs: bool, rows: Rows, base: Rows) -> Ch
     if order is not None and conflict.keys == (order.key,):
         return Chosen(_in_their_order(conflict, order.key, rows), new_base)
     new_rows = _with_theirs(conflict, rows)
+    if conflict.keys:
+        return Chosen(new_rows, new_base)
     gone = {place for place in conflict.places if conflict.their_row(place) is None}
-    return Chosen(_without_orphans(new_rows, gone) if gone and not conflict.keys else new_rows, new_base)
+    # Google 上的那一列屬於的，兩邊都已經沒有了（版本整張不見、選了照 Google 的）：拿回來也看不到，不拿
+    gone |= {
+        owner for sheet, row_id in conflict.places if (row := conflict.their_row((sheet, row_id))) is not None
+        for owner in owners_of(sheet, row) if owner[1] not in new_rows[owner[0]]
+    }
+    return Chosen(_without_orphans(new_rows, gone) if gone else new_rows, new_base)
 
 
 def _with_theirs(conflict: Conflict, rows: Rows) -> Rows:

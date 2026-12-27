@@ -6,17 +6,17 @@
 先問人。
 
 使用範例：
-    found = reconciled(state.rows, state.sent, base, remote, state.conflicts, Tabs(state.tabs, batch.sheet_ids))
+    found = reconciled(state.rows, state.sent, base, remote, state.conflicts, Tabs(state.tabs, batch.sheet_ids, listed))
     found.both.rows, found.both.base, found.both.conflicts
     found.is_held                             # 沒有合併，要先問人
 """
 from dataclasses import dataclass, replace
-from typing import Dict, Mapping, NamedTuple, Sequence
+from typing import Dict, Sequence
 
 from core.catalog_conflicts import Conflict, as_first_seen, asked_again
 from core.catalog_constants import SHEET_COMPOSERS, SHEET_PIECES, STAMPS
 from core.catalog_display import composer_named
-from core.catalog_lost import wiped_sheets, with_put_back
+from core.catalog_lost import Tabs, wiped_sheets, with_put_back
 from core.catalog_merge import Merged, merged
 from core.catalog_models import Composer
 from core.catalog_rows import Rows
@@ -39,12 +39,6 @@ class Reconciled:
     is_held: bool = False
 
 
-class Tabs(NamedTuple):
-    """每張工作表的 ID，上次的與現在的；不知道的不在裡面"""
-    before: Mapping[str, str] = {}
-    now: Mapping[str, str] = {}
-
-
 def reconciled(
     rows: Rows, sent: Rows, base: Rows, remote: Rows, conflicts: Sequence[Conflict] = (), tabs: Tabs = Tabs(),
 ) -> Reconciled:
@@ -56,14 +50,14 @@ def reconciled(
         base: 上次同步時的樣子
         remote: 剛讀到的 Google 上的內容
         conflicts: 記著要人選的；選過又復原的這次比不出來，照樣留著
-        tabs: 每張工作表的 ID
+        tabs: 每張工作表的 ID 與頁上列著誰
     """
     base, rows = acknowledged(base, sent, remote), taken_back(rows, base, sent, remote)
-    wiped = wiped_sheets(base, rows, remote, *tabs)
+    wiped = wiped_sheets(base, rows, remote, tabs)
     if wiped:
         kept = tuple(conflict for conflict in conflicts if not conflict.holds)
         return Reconciled(Merged(rows, base, (*wiped, *kept)), rows, base, is_held=True)
-    base = with_put_back(base, rows, remote, *tabs, conflicts)
+    base = with_put_back(base, rows, remote, tabs, conflicts)
     rows = with_shared_composers(base, rows, remote)
     both = _with_used_composers(merged(base, rows, remote), base, rows, remote)
     found = as_first_seen(both.conflicts, conflicts)

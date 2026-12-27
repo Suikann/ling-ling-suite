@@ -19,9 +19,10 @@
     [choice.text.text for choice in change.choices]       # ["放回", "從譜庫移除"]
     catalog.settle([Picked(change, 0)])                 # 選了放回
 """
-from dataclasses import dataclass, field, replace
+import hashlib
+from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
-from typing import Dict, Iterable, List, Mapping, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Mapping, Sequence, Tuple, Union
 
 from core.catalog_page_compare import is_added_row
 from core.catalog_pages import LinkedText, drive_id_of
@@ -227,6 +228,13 @@ class UndecidedChange:
         return spot, self.kind, self.reason, self.choices, self.comparison, self.basis
 
     @property
+    def mark(self) -> str:
+        """situation 的短記號：存得下來，關掉再開也認得出是不是同一回事"""
+        spot, kind, reason, choices, *others = self.situation
+        told = (spot, kind.value, reason, [replace(choice, steps=()) for choice in choices], *others)
+        return hashlib.md5(repr(told).encode("utf-8")).hexdigest()
+
+    @property
     def place(self) -> Tuple[str, str]:
         """哪一頁的哪一筆，怎麼了不算；新增的列以填的曲名與哪一筆認"""
         spot = self.spot
@@ -249,6 +257,25 @@ class Picked:
     choice: int
     values: Tuple[Tuple[str, str], ...] = ()
 
+    @property
+    def mark(self) -> str:
+        """是哪一處"""
+        return self.change.mark
+
+
+@dataclass(frozen=True)
+class Answered:
+    """同 Picked，只記得是哪一處：跟著譜庫一起存，關掉再開還照做
+
+    Attributes:
+        mark: 是哪一處（UndecidedChange.mark）
+        choice: 選了第幾個（從 0 起算）
+        values: 填的：（欄位的鍵，字）
+    """
+    mark: str
+    choice: int
+    values: Tuple[Tuple[str, str], ...] = ()
+
 
 @dataclass(frozen=True)
 class Retyped:
@@ -265,12 +292,25 @@ class Retyped:
 
 
 # 人選的與重打的，跟著下一次寫入一起做（services/catalog_writer.py）
-Decision = Union[Picked, Retyped]
+Pick = Union[Picked, Answered]
+Decision = Union[Pick, Retyped]
+
+
+def answers(decision: Decision, each: Any) -> bool:
+    """人選的、重打的，是不是這一處
+
+    Args:
+        decision: 人選的或重打的
+        each: 判斷不了的一處（UndecidedChange），或看不懂的一格（core/catalog_take_in_report.py 的 UnreadCell）
+    """
+    if isinstance(each, UndecidedChange):
+        return not isinstance(decision, Retyped) and decision.mark == each.mark
+    return isinstance(decision, Retyped) and decision.spot.cell == each.spot.cell and decision.typed == each.typed
 
 
 def matched(
-    undecided: Iterable[UndecidedChange], decisions: Sequence[Picked],
-) -> Tuple[List[Tuple[UndecidedChange, Picked]], List[Picked]]:
+    undecided: Iterable[UndecidedChange], decisions: Sequence[Pick],
+) -> Tuple[List[Tuple[UndecidedChange, Pick]], List[Pick]]:
     """重新比對出來的 undecided 裡，跟選的時候相同的照選的做；列號以重新讀到的為準
 
     Args:
@@ -283,8 +323,31 @@ def matched(
     waiting = list(decisions)
     chosen = []
     for change in undecided:
-        decision = next((each for each in waiting if each.change.situation == change.situation), None)
+        mark = change.mark
+        decision = next((each for each in waiting if each.mark == mark), None)
         if decision is not None:
             waiting.remove(decision)
             chosen.append((change, decision))
     return chosen, waiting
+
+
+# --- 存成檔案 ---
+
+
+def packed_decision(decision: Union[Answered, Retyped]) -> Dict[str, Any]:
+    """換成可以存成 JSON 的樣子"""
+    return asdict(decision)
+
+
+def unpacked_decision(data: Any) -> Union[Answered, Retyped]:
+    """packed_decision 的反方向
+
+    Raises:
+        ValueError: 內容壞了
+    """
+    try:
+        if "mark" in data:
+            return Answered(data["mark"], data["choice"], tuple((key, text) for key, text in data["values"]))
+        return Retyped(PageSpot(**data["spot"]), data["typed"], data["text"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"unreadable decision: {error}") from error

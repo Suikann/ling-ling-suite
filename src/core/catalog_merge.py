@@ -99,7 +99,7 @@ def merged(base: Rows, local: Rows, remote: Rows) -> Merged:
                 rows[sheet][row_id] = kept
             if seen is not None:
                 next_base[sheet][row_id] = seen
-            conflicts += (Conflict(sheet, (row_id,), keys) for keys in unsettled)
+            conflicts += (Conflict(sheet, (row_id,), keys, is_mixed=rules.is_changed_besides(old, theirs, keys)) for keys in unsettled)
     for kept, deleted in ((local, remote), (remote, local)):
         for (sheet, row_id), *along in kept_trees(base, kept, deleted, _is_changed):
             conflicts.append(Conflict(sheet, (row_id,), along=tuple(along)))
@@ -218,6 +218,11 @@ class _Rules:
         """人改過這一列沒有；泠靈填的、順序與什麼時候改的不算"""
         content = ("md5",) if self._register else ()
         return any(old.get(key, "") != row.get(key, "") for keys in (*self._cells, content) for key in keys)
+
+    def is_changed_besides(self, old: Optional[Row], theirs: Row, keys: Sequence[str]) -> bool:
+        """Google 上這一列，除了 keys 這一格，別的格也變了；不知道上次是什麼樣子時說不準，算沒有"""
+        cells = (*self._cells, *((self._register,) if self._register else ()))
+        return old is not None and any(old.get(key, "") != theirs.get(key, "") for each in cells if each != tuple(keys) for key in each)
 
     @staticmethod
     def _register_merged(old: Row, mine: Row, theirs: Row, kept: Dict[str, str], seen: Dict[str, str]) -> List[Tuple[str, ...]]:

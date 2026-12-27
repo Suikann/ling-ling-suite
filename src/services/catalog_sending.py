@@ -13,7 +13,7 @@
     sending.expect(True, touched=True)     # 這台電腦又改了，還有沒送的
     sending.hurry()                        # 不等停手，馬上送（要關閉時）
 """
-from typing import Callable, Mapping, Optional, Protocol, Sequence, Set
+from typing import Callable, List, Mapping, Optional, Protocol, Sequence, Set
 
 from core.catalog_columns import SheetTrouble, SheetTroubleKind
 from core.catalog_constants import CORE_SHEETS
@@ -50,12 +50,13 @@ class SendingKeeper(Protocol):
     def look_at_files(self, service: CatalogService, turn: Turn) -> None:
         """要送了：先看這次要拿掉登記的、要寫上新內容指紋的檔現在是什麼內容，別處剛換過、還沒看到的才不會跟著丟掉、寫錯"""
 
-    def next_step(self, remote: Rows, tabs: Mapping[str, str], turn: Turn) -> SendingStep:
-        """照 Google 上現在的內容比出要寫哪幾格，先記在這台電腦；達到用量上限時會再呼叫一次。tabs 是每張工作表的 ID。
-        寫不進這台電腦時丟出 OSError"""
+    def next_step(self, remote: Rows, tables: Mapping[str, List[List[str]]], tabs: Mapping[str, str], turn: Turn) -> SendingStep:
+        """照 Google 上現在的內容比出要寫哪幾格，先記在這台電腦；達到用量上限時會再呼叫一次。tables 是讀到的各工作表，
+        tabs 是它們的 ID。寫不進這台電腦時丟出 OSError"""
 
-    def sent(self, step: SendingStep, report: TakeInReport, decisions: Sequence[Decision], turn: Turn) -> None:
-        """寫進去了，連同讀到的別處改的、從頁上收進了什麼收下；decisions 是一起送去的。寫不進這台電腦時丟出 OSError"""
+    def sent(self, step: SendingStep, report: Optional[TakeInReport], decisions: Sequence[Decision], turn: Turn) -> None:
+        """寫進去了，連同讀到的別處改的、從頁上收進了什麼收下（這次沒有動頁時為 None）；decisions 是一起送去的。
+        寫不進這台電腦時丟出 OSError"""
 
     def by_core(self) -> ByCore:
         """從頁上收進時另外要的：什麼時候、在試算表上改的，與送出之前先記下的"""
@@ -197,7 +198,7 @@ class CatalogSending:
             found = core_records(batch.tables.get(sheet, []), sheet)
             numbers[sheet] = {row_id: number for row_id, (number, _record) in found.items()}
             remote[sheet] = {row_id: record for row_id, (_number, record) in found.items()}
-        step = self._keeper.next_step(remote, batch.sheet_ids, turn)
+        step = self._keeper.next_step(remote, batch.tables, batch.sheet_ids, turn)
         for sheet, rows in step.out.cells.items():
             for row_id, cells in rows.items():
                 for key, value in cells.items():

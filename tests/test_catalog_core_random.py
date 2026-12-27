@@ -399,6 +399,20 @@ class Computer:
             self._case.retyped(item, text)
             self.core.retype(item, text)
 
+    def answer_offline(self, step: int) -> None:
+        """沒有網路的時候選一處、重打一格，關掉再開：選好、還沒送的都還在，連上才照做"""
+        self._case.google.fail_next(CatalogErrorKind.OFFLINE, times=9999)
+        self.choose(step)
+        self.retype(step)
+        self._case.jobs.advance(5)
+        unsent = self.core.status.unsent
+        self.core.stop()
+        self.core = self._case.computer(self.name)
+        self.check("離線選好之後重開")
+        self._case.assertEqual(self.core.status.unsent, unsent, f"{self.name}離線選好的不見了")
+        self._case.google.stop_failing()
+        self.core.start()
+
     def seen(self, _step: int) -> None:
         """看過了"""
         self.core.mark_seen()
@@ -631,7 +645,7 @@ class Round(GoogleCoreTestCase):
         self.do(steps, {
             "step": 4, "wait": 4, "lose_request": 1, "type_on_page": 4, "type_nonsense": 1, "add_row": 1, "remove_row": 1, "wipe": 0.3,
             "cut_in": 1, "on_drive": 1,
-        }, {"choose": 4, "put_back": 2, "retype": 1, "seen": 1, "look": 3})
+        }, {"choose": 4, "put_back": 2, "retype": 1, "answer_offline": 1, "seen": 1, "look": 3})
         self.settle()
         for each in self.computers:
             self.check_the_same(each)
@@ -870,13 +884,13 @@ class Round(GoogleCoreTestCase):
             self.live.values.get((SHEET_PIECES, piece_id, "difficulty_level"), set()).discard(typed)
         self.nonsense.pop(row_id, None)
 
-    def wipe(self, _step: int) -> None:
-        """刪掉整張程式用的工作表，舊版泠靈打開時補了一張空白的；還沒有電腦讀過的列救不回來，有這種列時不做"""
+    def wipe(self, step: int) -> None:
+        """刪掉整張程式用的工作表，舊版泠靈打開時補了一張空白的；還沒有電腦讀過的列救不回來，有這種列時不做。常常剛好有人在頁上打了字"""
+        if self.chance.random() < 0.7:
+            self.type_on_page(step)
         sheet = self.chance.choice((SHEET_PIECES, SHEET_EDITIONS, SHEET_PARTS, SHEET_DURATIONS))
         if {row["id"] for row in self.rows_of(sheet)} - {row_id for each in self.computers for row_id in each.rows[sheet]}:
             return
-        for number, row_id in self.rows_on_page().items():
-            self._lose(number, row_id)
         here = [each.rows[sheet] for each in self.computers]
         for row in self.rows_of(sheet):  # 只有 Google 上有、還沒有電腦讀過的，是刪掉工作表的人弄丟的
             for key, value in row.items():

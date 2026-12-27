@@ -75,7 +75,7 @@ import uuid
 from collections import deque
 from dataclasses import replace
 from types import MappingProxyType
-from typing import Callable, Collection, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union
+from typing import Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union
 
 from core.catalog_columns import SheetTrouble, SheetTroubleKind, room_for_columns, with_room
 from core.catalog_constants import (
@@ -102,6 +102,7 @@ from core.catalog_reorganize import (
 )
 from core.catalog_list import last_performed
 from core.catalog_removal import PIECE_SHEETS, belongings
+from core.catalog_lost import listed_on_pages
 from core.catalog_headers import catalog_header_locale, header_row, localized_sheets, tables_locale
 from core.constants import CATALOG_ROOT_FOLDER_ID_KEY, DEFAULT_ORCHESTRA_TYPE, LOCALE_EN, OrchestraType
 from core.locale import t_in
@@ -947,9 +948,10 @@ class CatalogService:
             if not planned:
                 raise
             return OpenedCatalog(None, error)
+        report = written.report
         return OpenedCatalog(
-            None, None, self._follow_take_in(written, written.report), written.report.undecided,
-            (*written.report.blocked, *written.report.failed), written.report,
+            None, None, self._follow_take_in(written, report), report.undecided, (*report.blocked, *report.failed),
+            None if written.left_pages else report,
         )
 
     def open_with(self, read: Callable[[], T]) -> OpenedCatalog[T]:
@@ -1016,7 +1018,7 @@ class CatalogService:
         opened = self._open(check, by_core)
         if opened.error is not None and opened.error.kind in (CatalogErrorKind.NEWER, CatalogErrorKind.LACKING):
             raise opened.error
-        whole, locale, sheet_ids = self._numbered_tables(filled)
+        whole, locale, sheet_ids, listed = self._numbered_tables(filled)
         registered = {part.drive_file_id.strip() for part in read_models(whole[SHEET_PARTS], SHEET_PARTS, Part)} - {""}
         files = self.files_now(registered, one_by_one=0)
         root = self._visible_file(self._root_folder_id) if self._root_folder_id else None
@@ -1026,7 +1028,7 @@ class CatalogService:
             troubles.append(SheetTrouble(SheetTroubleKind.READ_ONLY if read_only else SheetTroubleKind.UNWRITTEN))
         return WholeCatalog(
             locale, whole, files, root.name if root else "", opened.error is None and opened.folder_error is None,
-            opened.error or opened.folder_error, tuple(troubles), opened.report, sheet_ids,
+            opened.error or opened.folder_error, tuple(troubles), opened.report, sheet_ids, listed,
         )
 
     def files_now(self, file_ids: Collection[str], one_by_one: int = 4) -> Dict[str, DriveFile]:
@@ -1051,7 +1053,7 @@ class CatalogService:
     def send(
         self, plan: Callable[[CatalogBatch], T], filled: Mapping[str, Collection[str]] = MappingProxyType({}),
         by_core: Optional[ByCore] = None, decisions: Sequence[Decision] = (),
-    ) -> Tuple[T, TakeInReport]:
+    ) -> Tuple[T, Optional[TakeInReport]]:
         """把這台電腦改的送出去：讀出 NUMBERED_SHEETS 全部的列，整理、收進人在頁上改的，執行 plan，以一個請求寫入（讀兩次、寫一次）
 
         先核對每張工作表的欄都在自己的位置，跟 read_whole 一樣；給人看的頁一起更新。
@@ -1063,7 +1065,7 @@ class CatalogService:
             decisions: 判斷不了的改動人選的、看不懂的格子人重打的；跟這次讀到的不是同一回事的不照做，重新列出
 
         Returns:
-            plan 的回傳值，與從頁上收進了什麼（連同看不懂的與判斷不了的）
+            plan 的回傳值，與從頁上收進了什麼（連同看不懂的與判斷不了的）；這次沒有動給人看的頁時為 None
 
         Raises:
             LackingColumns: 少了工作表或欄，什麼都不寫
@@ -1078,11 +1080,11 @@ class CatalogService:
             by_core=by_core,
         )
         self._follow_take_in(written, written.report.only_new())
-        return written.value, written.report
+        return written.value, None if written.left_pages else written.report
 
     def _numbered_tables(
         self, filled: Mapping[str, Collection[str]],
-    ) -> Tuple[Dict[str, List[List[str]]], str, Dict[str, str]]:
+    ) -> Tuple[Dict[str, List[List[str]]], str, Dict[str, str], FrozenSet[str]]:
         """讀出 CORE_SHEETS 每一張全部的列，欄都在自己的位置；還沒有的工作表是空的
 
         整理與讀取之間也可能有人改，所以再核對一次；補欄沒有寫進去時，人自己加的欄先移到右邊，才不會讀成後來加的欄。
@@ -1091,7 +1093,7 @@ class CatalogService:
             filled: 同 read_whole
 
         Returns:
-            工作表 → 列（含標題列），譜庫目錄的語言，與工作表 → Google 給它的 ID
+            工作表 → 列（含標題列），譜庫目錄的語言，工作表 → Google 給它的 ID，與頁面紀錄列著的編號
 
         Raises:
             LackingColumns: 少了工作表或欄
@@ -1105,7 +1107,7 @@ class CatalogService:
         check_columns(read, filled, locale)
         return {
             sheet: with_room(read.get(sheet, []), room_for_columns(sheet, read.get(sheet, []))) for sheet in CORE_SHEETS
-        }, locale, titles
+        }, locale, titles, listed_on_pages(read.get(SHEET_PAGE_RECORD, []))
 
     def _visible_file(self, file_id: str) -> Optional[DriveFile]:
         """同 drive_file，這個帳號看不到的也是 None"""

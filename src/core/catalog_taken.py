@@ -12,6 +12,7 @@
     taken = with_taken(state.taken, state.rows, both.rows, base, remote)
     still_there(taken.on_sheet, both.rows).changes      # 還是收進來的那個樣子的
 """
+from dataclasses import replace
 from typing import Dict, List, NamedTuple, Optional
 
 from core.catalog_constants import CHANGED_ON_SHEET, FILLED_COLUMNS, REGISTER, SHEET_CLUB_SETTINGS, SHEET_PARTS, STAMPS
@@ -63,6 +64,35 @@ def with_taken(taken: Taken, before: Rows, after: Rows, base: Rows, remote: Rows
         step = Step(Spot(Area.ELSEWHERE), tuple(changes))
         steps.append(known if step.is_empty else joined(known, step))
     return Taken(*steps)
+
+
+def without_seen(taken: Taken, seen: Taken) -> Taken:
+    """人看過了 seen 那些之後還沒看過的：看的時候又收進的留著，沒有新的時是空的
+
+    Args:
+        taken: 現在記著的
+        seen: 人看到的那一刻記著的
+    """
+    steps = []
+    for now, then in zip(taken, seen):
+        known = {(change.sheet, change.row_id): change for change in then.changes}
+        left = [_besides(change, known.get((change.sheet, change.row_id))) for change in now.changes]
+        # 排在旁邊、沒有改到的只是用來說先後：有新的重排過時才要
+        has_new = any(change is not None and change.before != change.after for change in left)
+        steps.append(replace(now, changes=tuple(change for change in left if change is not None)) if has_new else _NOTHING)
+    return Taken(*steps)
+
+
+def _besides(change: RowChange, known: Optional[RowChange]) -> Optional[RowChange]:
+    """一列的改動，去掉人看過的那幾格；都看過了時為 None"""
+    if known is None or change.before == change.after:
+        return change
+    if change.is_whole or known.is_whole:
+        return None if change == known else change
+    keys = [key for key in change.after if change.after[key] != known.after.get(key)]
+    return change._replace(**{
+        name: {key: side[key] for key in keys} for name, side in (("before", change.before), ("after", change.after))
+    }) if keys else None
 
 
 def _is_on_sheet(old: Optional[Row], row: Optional[Row]) -> bool:

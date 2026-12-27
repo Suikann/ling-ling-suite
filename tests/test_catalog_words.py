@@ -13,8 +13,9 @@ from core.catalog_constants import (
     CLUB_SETTING_FILE_NAMES, CORE_SHEETS, FILLED_COLUMNS, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_CONCERTS, SHEET_DURATIONS,
     SHEET_EDITIONS, SHEET_HEADERS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
-from core.catalog_words import UNITS, CatalogWords, field_words, is_known_field
-from core.day_and_time import day_and_time
+from core.catalog_elsewhere import Clash
+from core.catalog_words import UNITS, CatalogWords, field_words, is_known_field, orders_apart
+from core.day_and_time import day_and_time, written_day
 from core.locale import Phrase, get_keys, get_locale, set_locale
 
 # 人看不懂、也不是人打的：編號與平台用的，列出來時寫「其他資料」
@@ -70,6 +71,21 @@ class TestWords(unittest.TestCase):
             for locale in ("zh_TW", "en"):
                 self.assertLessEqual({key for key in keys if unit != "pieces" or "wiped" in key}, get_keys(locale))
 
+    def test_every_sentence_put_together_from_parts_is_there(self):
+        """以 f-string 組出的鍵，tests/test_locale.py 掃不到"""
+        keys = {
+            *(f"elsewhere.notice.{clash.value}" for clash in Clash),
+            *(f"elsewhere.count.{unit}" for unit in ("editions", "movements", "voices", "scores", "performances")),
+            *(f"elsewhere.{key}{end}" for key in ("remove.piece", "remove.edition", "whole.goes", "whole.goes_there", "whole.comes")
+              for end in ("", ".with")),
+            *(f"elsewhere.renamed.{unit}" for unit in ("voices", "movements", "editions")),
+            *(f"elsewhere.{kind}{end}" for kind in ("piece_added", "piece_deleted") for end in ("", ".many")),
+            *(f"elsewhere.said.back.{how}" for how in ("cell", "owned", "name", "added", "deleted", "piece_added", "piece_deleted")),
+            *(f"elsewhere.said.back.many.{how}" for how in ("cell", "added", "deleted", "piece_added", "piece_deleted")),
+        }
+        for locale in ("zh_TW", "en"):
+            self.assertLessEqual(keys, get_keys(locale))
+
     def test_values_are_written_for_people(self):
         for sheet, row, keys, expected in (
             (SHEET_PIECES, self.piece, ("composer_id",), "盧亮輝"), (SHEET_PIECES, self.piece, ("active_edition_id",), "唯一的版本"),
@@ -117,6 +133,27 @@ class TestDayAndTime(unittest.TestCase):
         ):
             self.assertEqual(day_and_time(at, now).text, expected)
         self.assertIsNone(day_and_time("", now))
+
+    def test_a_day_is_always_written_the_same_way(self):
+        for typed, expected in (("2026-06-01", "2026/6/1"), ("2026/06/01", "2026/6/1"), ("2026/12/11", "2026/12/11"), ("六月初", "六月初"), ("", "")):
+            self.assertEqual(written_day(typed), expected)
+
+
+class TestOrdersApart(unittest.TestCase):
+    """兩個先後差在哪裡"""
+
+    def test_what_is_the_same_on_both_sides_is_left_out(self):
+        self.addCleanup(set_locale, get_locale())
+        set_locale("zh_TW")
+        for first, second, expected in (
+            ("甲乙丙丁戊己", "乙甲丙丁戊己", ("甲、乙、丙、…", "乙、甲、丙、…")),
+            ("甲乙丙丁戊己", "乙丙丁戊己甲", ("甲、乙、…", "…、己、甲")),
+            ("甲乙丙丁戊己庚", "甲乙丙丁戊庚己", ("…、戊、己、庚", "…、戊、庚、己")),
+            ("甲乙丙", "丙甲乙", ("甲、乙、丙", "丙、甲、乙")),
+        ):
+            with self.subTest(first=first, second=second):
+                sides = orders_apart(*([(name, name) for name in side] for side in (first, second)))
+                self.assertEqual(tuple(side.text for side in sides), expected)
 
 
 if __name__ == "__main__":

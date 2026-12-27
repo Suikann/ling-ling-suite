@@ -14,7 +14,8 @@
     field_words(SHEET_PARTS, "headcount_min").text          # 人數
     words.value(SHEET_PARTS, row, ("headcount_min", ...))   # 2-4
 """
-from typing import Callable, Dict, Iterable, Mapping, Sequence, Tuple, Union
+from difflib import SequenceMatcher
+from typing import Callable, Dict, Iterable, List, Mapping, Sequence, Tuple, Union
 
 from core.catalog_constants import (
     CLUB_SETTING_FILE_NAMES, CLUB_SETTING_KEY, CLUB_SETTING_VALUE, PERFORMANCE_STATUS_LABELS, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS,
@@ -22,8 +23,9 @@ from core.catalog_constants import (
     SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
 )
 from core.catalog_models import Part, is_true
-from core.catalog_voices import part_headcount
+from core.catalog_voices import has_file, part_headcount
 from core.catalog_rows import Row, Rows
+from core.day_and_time import written_day
 from core.locale import Phrase, phrase
 from core.models import format_duration
 from core.movement_names import movement_numeral
@@ -40,6 +42,10 @@ NAMED = 3
 
 BLANK = phrase("elsewhere.blank")
 _OTHER = phrase("elsewhere.field.other")
+_A_CONCERT = phrase("elsewhere.a_concert")
+_GAP = phrase("elsewhere.text", text="…")
+# 兩個先後裡，中間連著這麼多個一樣的才省略：只寫頭尾
+_SAME_RUN = 4
 
 _NOTES = {"notes": "notes"}
 _HEADCOUNT = dict.fromkeys(("headcount_min", "headcount_max", "headcount_open_ended"), "headcount")
@@ -91,6 +97,17 @@ def field_words(sheet: str, key: str) -> Phrase:
     return phrase(f"elsewhere.field.{name}") if name else _OTHER
 
 
+# 一列自己的名稱寫在哪一欄 → 改了它時寫「聲部改名」，不寫「高笛的聲部」（字串鍵 elsewhere.renamed.<它>）
+_NAMES: Mapping[Tuple[str, str], str] = {
+    (SHEET_PARTS, "instrument_name"): "voices", (SHEET_MOVEMENTS, "name"): "movements", (SHEET_EDITIONS, "edition_label"): "editions",
+}
+
+
+def is_name(sheet: str, key: str) -> bool:
+    """這一欄是那一列自己的名稱"""
+    return (sheet, key) in _NAMES
+
+
 def is_known_field(sheet: str, key: str) -> bool:
     """人看得懂這一欄"""
     return key in _FIELDS.get(sheet, {})
@@ -101,15 +118,43 @@ def of(owner: Words, field_name: Words) -> Words:
     return phrase("elsewhere.of", owner=owner, field=field_name) if owner else field_name
 
 
-def names_listed(names: Sequence[Words], limit: int = NAMED) -> Words:
-    """幾個名稱以頓號隔開；limit 個以上的寫「等 N 個」，0 是全部寫"""
-    if not names:
-        return ""
-    shown = names if not limit or len(names) <= limit else names[:limit]
+def names_listed(names: Sequence[Words], limit: int = NAMED, count: int = 0, more: str = "elsewhere.names_more") -> Words:
+    """幾個名稱以頓號隔開，沒有寫完的寫「等 N 個」
+
+    Args:
+        names: 每一個的名稱
+        limit: 最多寫幾個；0 是全部寫
+        count: 一共有幾個，names 只是前幾個時給；省略時就是 names 的個數
+        more: 沒有寫完時怎麼寫（字串鍵，{names} 與 {count}）
+    """
+    shown, count = names[:limit] if limit else names, count or len(names)
     joined = tuple(name if isinstance(name, Phrase) else phrase("elsewhere.text", text=name) for name in shown)
-    if len(shown) == len(names):
-        return phrase("elsewhere.names", names=joined)
-    return phrase("elsewhere.names_more", names=joined, count=len(names))
+    if not joined:
+        return ""
+    return phrase("elsewhere.names", names=joined) if len(shown) >= count else phrase(more, names=joined, count=count)
+
+
+def orders_apart(first: Sequence[Tuple[str, Words]], second: Sequence[Tuple[str, Words]]) -> List[Words]:
+    """兩個先後各寫成一排名稱：中間連著好幾個都一樣的省略成「…」，看得出差在哪裡
+
+    Args:
+        first: 一邊的先後，每一個是（編號，名稱）
+        second: 另一邊的
+    """
+    ids = [[row_id for row_id, _name in side] for side in (first, second)]
+    lines: List[List[Words]] = [[], []]
+    for kind, *spans in SequenceMatcher(None, *ids, autojunk=False).get_opcodes():
+        for line, side, start, end in zip(lines, (first, second), spans[::2], spans[1::2]):
+            names = [name for _row_id, name in side[start:end]]
+            if kind == "equal" and _SAME_RUN <= len(names) < len(side):
+                names = [*(names[:1] if start else []), _GAP, *(names[-1:] if end < len(side) else [])]
+            line += names
+    return [names_listed(line, limit=0) for line in lines]
+
+
+def has_score(part: Row) -> bool:
+    """分譜的一列有沒有譜，不管傳上去了沒有"""
+    return has_file(Part(md5=part.get("md5", ""), drive_file_id=part.get("drive_file_id", "")))
 
 
 class CatalogWords:
@@ -149,7 +194,7 @@ class CatalogWords:
         if sheet == SHEET_COMPOSERS:
             return row.get("name", "").strip() or _OTHER
         if sheet == SHEET_CONCERTS:
-            return row.get("name", "").strip() or _day(row.get("date", "")) or phrase("elsewhere.a_concert")
+            return row.get("name", "").strip() or written_day(row.get("date", "")) or _A_CONCERT
         if sheet == SHEET_INSTRUMENTS:
             return row.get("name_zh", "").strip() or row.get("name_en", "").strip() or _OTHER
         if sheet == SHEET_SECTIONS:
@@ -167,13 +212,13 @@ class CatalogWords:
             return self.movement(row.get("movement_id", ""))
         if sheet == SHEET_PERFORMANCES:
             concert = self.row(SHEET_CONCERTS, row.get("concert_id", ""))
-            day = _day(row.get("performance_date", "") or concert.get("date", ""))
-            return concert.get("name", "").strip() or day or phrase("elsewhere.a_concert")
+            day = written_day(row.get("performance_date", "") or concert.get("date", ""))
+            return concert.get("name", "").strip() or day or _A_CONCERT
         if sheet == SHEET_CONCERT_HEADCOUNTS:
             part = self.row(SHEET_PARTS, row.get("part_id", ""))
             return self.voice(part) if part else ""
         if sheet == SHEET_LOANS:
-            return row.get("borrower", "").strip() or _day(row.get("date", "")) or _OTHER
+            return row.get("borrower", "").strip() or written_day(row.get("date", "")) or _OTHER
         return ""
 
     def title_of(self, sheet: str, row: Row) -> Words:
@@ -184,6 +229,18 @@ class CatalogWords:
     def which(self, sheet: str, row: Row) -> Words:
         """欄名前面要不要寫是哪一列：曲名已經寫了的不再寫"""
         return self.name(sheet, row) if self.piece_of(sheet, row) and sheet != SHEET_PIECES else ""
+
+    def cell_name(self, sheet: str, row: Row, key: str) -> Words:
+        """一格叫什麼：「難度」「梆笛的人數」；改的是那一列自己的名稱時寫「聲部改名」"""
+        renamed = _NAMES.get((sheet, key))
+        if renamed is not None:
+            return of(self.place(row) if sheet == SHEET_PARTS else "", phrase(f"elsewhere.renamed.{renamed}"))
+        return of(self.which(sheet, row), field_words(sheet, key))
+
+    def named(self, sheet: str, row: Row) -> Words:
+        """新增、刪掉的一列叫什麼：聲部不連同樂章；沒有名稱的是空字串"""
+        name = self.voice(row) if sheet == SHEET_PARTS else self.name(sheet, row)
+        return "" if name in (_OTHER, _A_CONCERT) else name
 
     def short_name(self, sheet: str, row: Row) -> Words:
         """排成一排時每一列的名稱：聲部不連同樂章，演出寫曲名"""
@@ -250,11 +307,6 @@ class CatalogWords:
         return self._edition(row.get("active_edition_id", "")) or (phrase("elsewhere.only_edition") if row.get("active_edition_id") else "")
 
 
-def _day(text: str) -> str:
-    """日期寫成 2026/12/11；不是這種寫法的照原樣"""
-    return text.strip().replace("-", "/")
-
-
 def _yes(key: str) -> Callable[[CatalogWords, Row], Words]:
     """是非欄"""
     return lambda _words, row: phrase("elsewhere.yes") if is_true(row.get(key, "")) else phrase("elsewhere.no")
@@ -262,7 +314,7 @@ def _yes(key: str) -> Callable[[CatalogWords, Row], Words]:
 
 def _score(_words: CatalogWords, row: Row) -> Words:
     """有沒有譜"""
-    return phrase("elsewhere.has_score") if row.get("md5") or row.get("drive_file_id") else phrase("elsewhere.no_score")
+    return phrase("elsewhere.has_score") if has_score(row) else phrase("elsewhere.no_score")
 
 
 def _seconds(_words: CatalogWords, row: Row) -> Words:
@@ -294,5 +346,5 @@ _VALUES: Mapping[Tuple[str, str], Callable[[CatalogWords, Row], Words]] = {
     ("", "part_id"): lambda words, row: words.voice(words.row(SHEET_PARTS, row.get("part_id", ""))),
     **{("", key): _headcount for key in _HEADCOUNT},
     **{(SHEET_PARTS, key): _score for key in ("md5", "drive_file_id", "file_name")},
-    **{("", key): (lambda key: lambda _words, row: _day(row.get(key, "")))(key) for key in ("date", "performance_date")},
+    **{("", key): (lambda key: lambda _words, row: written_day(row.get(key, "")))(key) for key in ("date", "performance_date")},
 }

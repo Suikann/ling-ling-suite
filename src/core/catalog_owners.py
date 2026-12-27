@@ -34,6 +34,8 @@ _USES: Mapping[str, _Columns] = {
     SHEET_CONCERT_HEADCOUNTS: (("part_id", SHEET_PARTS),),
     SHEET_LOANS: (("edition_id", SHEET_EDITIONS),),
 }
+# 紀錄：用到的刪掉了照樣留著，指著已經沒有的是平常的事
+RECORDS = frozenset({SHEET_PERFORMANCES, SHEET_CONCERT_HEADCOUNTS, SHEET_LOANS})
 # 有主人的工作表，上層的在前
 OWNED_SHEETS: Tuple[str, ...] = tuple(_OWNERS)
 
