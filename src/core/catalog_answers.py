@@ -95,9 +95,9 @@ def _with_owners(rows: Rows, base: Rows, places: Sequence[Place]) -> Rows:
     Args:
         rows: 放回來之後的內容
         base: 上次同步時的樣子；刪掉的那一列從這裡拿
-        places: 放回來的列；哪裡都沒有地方放了的（homes_of）拿掉，不留下看不到的。樂章哪裡都沒有了的分譜照樣在，算整首的
+        places: 放回來的列；哪裡都沒有地方放了的（homes_of），連同屬於它的拿掉，不留下看不到的。樂章哪裡都沒有了的分譜照樣在，算整首的
     """
-    result, waiting = dict(rows), list(places)
+    result, waiting, lost = dict(rows), list(places), set()
     while waiting:
         sheet, row_id = waiting.pop()
         row = result[sheet].get(row_id)  # 選了拿掉它屬於的那一列的，也一起拿掉了
@@ -106,12 +106,13 @@ def _with_owners(rows: Rows, base: Rows, places: Sequence[Place]) -> Rows:
         missing = [(name, owner_id) for name, owner_id in owners_of(sheet, row) if owner_id not in result[name]]
         if any(owner_id not in base[name] for name, owner_id in missing if (name, owner_id) in homes_of(sheet, row)):
             result[sheet] = {each: found for each, found in result[sheet].items() if each != row_id}
+            lost.add((sheet, row_id))
             continue
         for name, owner_id in missing:
             if owner_id in base[name]:
                 result[name] = {**result[name], owner_id: base[name][owner_id]}
                 waiting.append((name, owner_id))
-    return result
+    return _without_orphans(result, lost) if lost else result
 
 
 def _in_their_order(conflict: Conflict, key: str, rows: Rows) -> Rows:

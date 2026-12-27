@@ -313,6 +313,25 @@ class TestDeletedAsAWhole(unittest.TestCase):
         self.assertEqual(outgoing(found.both, found.remote).removed, {SHEET_PARTS: frozenset({"t1"})})
 
 
+class TestChosenAfterTheOwnerIsGone(unittest.TestCase):
+    """還沒選之前，它屬於的那一列又被刪掉了：選了 Google 上的，不留下找不到主人的列"""
+
+    THEIRS = whole(
+        editions={"e1": {"piece_id": "p1"}}, parts={"t1": {"edition_id": "e1"}, "t2": {"edition_id": "e1"}},
+    )
+    ASKED = Conflict(SHEET_EDITIONS, ("e1",), along=((SHEET_PARTS, "t1"), (SHEET_PARTS, "t2"))).seen_in(THEIRS)
+
+    def test_the_owner_known_from_the_last_sync_comes_back_too(self):
+        base = whole(pieces={"p1": {"title": "望春風"}}, editions={"e1": {"piece_id": "p1"}})
+        rows = answered(self.ASKED, True, whole(), base).rows
+        self.assertEqual({sheet: set(found) for sheet, found in rows.items() if found},
+                         {SHEET_PIECES: {"p1"}, SHEET_EDITIONS: {"e1"}, SHEET_PARTS: {"t1", "t2"}})
+
+    def test_when_the_owner_is_nowhere_nothing_is_left_behind(self):
+        rows = answered(self.ASKED, True, whole(), whole()).rows
+        self.assertEqual({sheet for sheet, found in rows.items() if found}, set())
+
+
 class TestFilledByLingLing(unittest.TestCase):
     """泠靈自己填的欄不算誰改的"""
 
