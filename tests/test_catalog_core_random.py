@@ -322,7 +322,10 @@ class Computer:
         if self.scores:
             part = self.rows[SHEET_PARTS][self._chance.choice(self.scores)]
             piece_id = self.rows[SHEET_EDITIONS][part["edition_id"]]["piece_id"]
-            self._do(lambda: self.core.add_voice(piece_id, part["movement_id"], "中胡", part["id"]))
+            try:
+                self._do(lambda: self.core.add_voice(piece_id, part["movement_id"], "中胡", part["id"]))
+            except NotThere:  # 別台刪了那個樂章、還沒選好留不留
+                self._case.assertNotIn(part["movement_id"], self.rows[SHEET_MOVEMENTS])
 
     def move_voice(self, _step: int) -> None:
         """把自己的一個聲部移到最前面；兩台都改同一首的順序算改到同一格，各做各的時候只動自己匯入的"""
@@ -970,7 +973,10 @@ class Round(GoogleCoreTestCase):
         self.assertEqual(left, [], "樂章已經不在了的空資料夾留著")
 
     def check_nothing_is_loose(self, rows: Rows, where: str) -> None:
-        """每個版本都有曲目，每份分譜都有版本"""
+        """每個版本都有曲目，每份分譜都有版本，在的樂章也都還在（還沒選好留不留的不算）"""
+        asked = {row_id for each in self.computers for row_id in undecided_rows(self.kept(each.core).conflicts, SHEET_MOVEMENTS, "")}
+        for row_id, row in rows[SHEET_PARTS].items():
+            self.assertIn(row["movement_id"], {"", *asked, *rows[SHEET_MOVEMENTS]}, f"{where}：分譜 {row_id} 的樂章不在了")
         for row_id, row in rows[SHEET_EDITIONS].items():
             self.assertIn(row["piece_id"], rows[SHEET_PIECES], f"{where}：版本 {row_id} 沒有曲目")
         for row_id, row in rows[SHEET_PARTS].items():

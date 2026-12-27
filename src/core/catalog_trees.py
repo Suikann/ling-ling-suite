@@ -9,9 +9,10 @@
     for tree in kept_trees(base, kept=local, deleted=remote, is_changed=…):     # 別處刪了、這台電腦改過的
         tree[0]      # 最上面的那一列，例如 (SHEET_PIECES, "p1")
 """
-from typing import Callable, Dict, List, Mapping, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Mapping, Set, Tuple
 
-from core.catalog_conflicts import Place
+from core.catalog_conflicts import Conflict, Place, undecided_rows
+from core.catalog_constants import SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_owners import owners_of
 from core.catalog_rows import Row, Rows
 
@@ -74,3 +75,20 @@ def kept_trees(
         if place in found:
             trees.setdefault(top(place), []).append(place)
     return [(first, *(place for place in places if place != first)) for first, places in trees.items()]
+
+
+def without_gone_movements(rows: Rows, conflicts: Iterable[Conflict]) -> Rows:
+    """樂章已經不在、分譜還指著它的算整首的，不然哪一處都列不出來：一台把樂章改回整首的時候，另一台放回了裡面的一個聲部。
+    那個樂章留不留還沒選好的先不動
+
+    Args:
+        rows: 譜庫的內容
+        conflicts: 要人選的
+    """
+    movements = rows[SHEET_MOVEMENTS]
+    lost = {part_id: row for part_id, row in rows[SHEET_PARTS].items() if row["movement_id"] and row["movement_id"] not in movements}
+    if not lost:
+        return rows
+    undecided = undecided_rows(conflicts, SHEET_MOVEMENTS, "")
+    whole = {part_id: {**row, "movement_id": ""} for part_id, row in lost.items() if row["movement_id"] not in undecided}
+    return {**rows, SHEET_PARTS: {**rows[SHEET_PARTS], **whole}} if whole else rows

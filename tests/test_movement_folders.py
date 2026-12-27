@@ -5,10 +5,18 @@
 import os
 import sys
 import unittest
+from dataclasses import replace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from core.catalog_conflicts import Conflict
+from core.catalog_constants import CORE_SHEETS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS
+from core.catalog_drive_bin import FOLDER, with_emptied
 from core.catalog_models import DriveFile
+from core.catalog_state import CatalogState
+from core.catalog_trees import without_gone_movements
+from core.constants import LOCALE_ZH_TW
+from core.movement_folder_steps import with_kept_folders
 from core.movement_folders import COLUMN, MovementFolder, as_cell, merged_cell, movement_folders, told_apart
 
 
@@ -98,6 +106,44 @@ class TestToldApart(unittest.TestCase):
 
     def test_what_is_known_already_is_left_out(self):
         self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ"}, known=("x",)), {})
+
+
+class TestAfterMerging(unittest.TestCase):
+    """跟 Google 上的合好之後"""
+
+    @staticmethod
+    def state(cells: str = "", movements: tuple = ("m1",), home: str = "home", **part: str) -> CatalogState:
+        """一首一個版本，資料夾是 home；樂章是 movements；一份分譜"""
+        blank = {sheet: dict.fromkeys(SHEET_HEADERS[sheet], "") for sheet in CORE_SHEETS}
+        rows = {
+            **CatalogState.empty(LOCALE_ZH_TW).rows,
+            SHEET_EDITIONS: {"e1": {**blank[SHEET_EDITIONS], "id": "e1", "piece_id": "p1", "drive_folder_id": home, COLUMN: cells}},
+            SHEET_MOVEMENTS: {each: {**blank[SHEET_MOVEMENTS], "id": each, "piece_id": "p1"} for each in movements},
+            SHEET_PARTS: {"t1": {**blank[SHEET_PARTS], "id": "t1", "edition_id": "e1", "movement_id": "m1", **part}},
+        }
+        return CatalogState(LOCALE_ZH_TW, rows)
+
+    def cell_of(self, state: CatalogState) -> str:
+        """那個版本記著的"""
+        return state.rows[SHEET_EDITIONS]["e1"][COLUMN]
+
+    def test_an_older_row_put_back_does_not_forget_the_folder(self):
+        before = self.state(cell(m1="A", m2="B"), ("m1", "m2"))
+        self.assertEqual(self.cell_of(with_kept_folders(before, self.state("", ("m1",)))), cell(m1="A"))
+        self.assertEqual(self.cell_of(with_kept_folders(before, self.state(cell(m1="C"), ("m1",)))), cell(m1="C"))
+        self.assertEqual(self.cell_of(with_kept_folders(before, self.state("", ("m1",), home="other"))), "")
+
+    def test_a_folder_nobody_uses_is_looked_at_again_once_it_is_emptied(self):
+        state = replace(self.state(cell(m1="A")), drive_bin={f"{FOLDER}old": "2026-12-11T19:32:17+08:00"})
+        self.assertEqual(with_emptied(state, ("old", "A", "home", "人建的")).drive_bin, {f"{FOLDER}old": ""})
+
+    def test_a_part_of_a_movement_that_is_gone_belongs_to_the_whole_piece(self):
+        gone = self.state(movements=())
+        self.assertEqual(without_gone_movements(gone.rows, ())[SHEET_PARTS]["t1"]["movement_id"], "")
+        asked = (Conflict(SHEET_MOVEMENTS, ("m1",)),)
+        self.assertIs(without_gone_movements(gone.rows, asked), gone.rows, "留不留還沒選")
+        there = self.state()
+        self.assertIs(without_gone_movements(there.rows, ()), there.rows)
 
 
 if __name__ == "__main__":

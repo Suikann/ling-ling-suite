@@ -90,6 +90,12 @@ def with_overwritten(state: CatalogState, there: Rows, written: Rows) -> Catalog
     return _with_bin(state, lost)
 
 
+def with_emptied(state: CatalogState, folder_ids: Iterable[str]) -> CatalogState:
+    """譜從這幾個資料夾搬走了：已經沒有人用的泠靈的資料夾再看一次，空的丟掉；還在用的、人建的不動"""
+    unused = own_folders(state) & set(folder_ids)
+    return _with_bin(state, {FOLDER + folder_id for folder_id in sorted(unused)} - _registered(state.rows))
+
+
 def _with_bin(state: CatalogState, keys: Iterable[str]) -> CatalogState:
     """這幾個要看一下"""
     found = dict.fromkeys(keys, "")

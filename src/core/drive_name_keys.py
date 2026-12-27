@@ -9,6 +9,7 @@ Drive 上的哪一個檔或資料夾：名稱以什麼認（core/catalog_drive_n
     NameKey("movement/e1/m1").movement_id      # "m1"
 """
 from enum import Enum
+from functools import cached_property
 
 
 class Kind(str, Enum):
@@ -22,19 +23,22 @@ class Kind(str, Enum):
 
 
 class NameKey(str):
-    """Drive 上哪一個檔或資料夾的名稱：「哪一種/編號」，樂章的是「movement/版本/樂章」。就是文字，存得進 catalog.json"""
+    """Drive 上哪一個檔或資料夾的名稱：「哪一種/編號」，樂章的是「movement/版本/樂章」。就是文字，存得進 catalog.json。
 
-    @property
+    拆開的記著：每改一格都要看過整個譜庫的名稱。
+    """
+
+    @cached_property
     def kind(self) -> Kind:
         """哪一種"""
         return Kind(self.split("/", 1)[0])
 
-    @property
+    @cached_property
     def row_id(self) -> str:
         """哪一列：曲目、分譜，或版本（樂章的也是版本）"""
         return self.split("/", 2)[1] if self.kind in (Kind.MOVEMENT, Kind.SETTLE) else self.split("/", 1)[1]
 
-    @property
+    @cached_property
     def movement_id(self) -> str:
         """樂章的是哪個樂章；其他的是空字串"""
         return self.split("/", 2)[2] if self.kind in (Kind.MOVEMENT, Kind.SETTLE) else ""

@@ -633,6 +633,26 @@ class TestInterrupted(RenamesTestCase):
         self.assert_in_place()
         self.assertEqual(self.names()[1], "樂譜/春光/01-春光-梆笛.pdf")
 
+    def test_a_folder_made_without_an_answer_before_the_title_changed(self):
+        """建好了資料夾、沒收到回應，接著改了曲名、刪掉又復原：登記好之後跟著現在的曲名"""
+        self.piece = self.import_into(self.core, self.folder("山歌", "01-山歌-梆笛.pdf"))
+        made = self.google.drive.create_folder
+
+        def lost(*args, **kwargs):
+            """建好了，回應沒收到"""
+            made(*args, **kwargs)
+            self.google.drive.create_folder = made
+            raise CatalogError(CatalogErrorKind.OFFLINE, "lost")
+        self.google.drive.create_folder = lost
+        while self.google.drive.create_folder is lost:
+            self.assertTrue(self.jobs.one_more())
+        self.core.set_info(self.piece, "", "", InfoField.TITLE, "水鄉")
+        self.core.remove_piece(self.piece)
+        self.core.undo()
+        self.jobs.advance(120)
+        self.finish()
+        self.assertEqual(self.names(), ["樂譜/水鄉/01-水鄉-梆笛.pdf"])
+
     def test_what_cannot_be_renamed_is_told_and_does_not_keep_the_window_open(self):
         self.google.drive.fail_renames = CatalogErrorKind.NO_PERMISSION
         self.edit(self.core, SHEET_PIECES, self.piece, title="四季")

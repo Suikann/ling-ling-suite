@@ -18,7 +18,7 @@ from functools import partial
 from typing import Callable, List, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS
-from core.catalog_drive_bin import own_folders
+from core.catalog_drive_bin import own_folders, with_emptied
 from core.catalog_drive_names import piece_names
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
@@ -314,9 +314,13 @@ class ScoreUploads:
             if file.md5 not in (upload.md5, *upload.replaces):
                 self._keeper.change(partial(without_file, upload=upload), turn)
                 raise Refused(Why.NO_ANSWER)  # 放回來的那一列原本的檔，別台又換過了：不蓋掉，另外傳一個
-            name, folder_id = self._kept_by_people(upload, file, folder_id)
-            if file.md5 != upload.md5 or folder_id not in file.parents:
+            before, (name, folder_id) = file.parents, self._kept_by_people(upload, file, folder_id)
+            if file.md5 != upload.md5:
                 file = service.update_file(file, content, name, folder_id)
+            else:  # 都已經是了時不送請求
+                file = service.place_file(file, name, folder_id)
+            if folder_id not in before:
+                self._keeper.change(partial(with_emptied, folder_ids=before), turn)
         except CatalogError as error:
             if error.kind is not CatalogErrorKind.NOT_FOUND:
                 raise

@@ -175,8 +175,9 @@ def _in_the_bin(state: CatalogState) -> Set[str]:
 def _is_stale(state: CatalogState, base: Rows, key: NameKey, name: str) -> bool:
     """跟上次對好時的不同，或改過、不知道成不成"""
     if key.kind is not Kind.FILE:
-        known = state.named.get(key)
-        return key in state.renaming or known not in (None, name)
+        is_changed = key in state.renaming or state.named.get(key, name) != name
+        # 還沒建好、不知道建了沒有的，取過的名稱留著，登記好了再看
+        return is_changed and key not in state.folders and _has_folder(state.rows, key)
     row_id = key.row_id
     part = state.rows[SHEET_PARTS][row_id]
     if key not in state.renaming and (part["file_name"] == name or state.named.get(key) == name):

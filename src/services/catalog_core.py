@@ -61,6 +61,7 @@ from core.catalog_take_back import gone_between, with_new
 from core.catalog_take_in_report import TakeInReport
 from core.catalog_taken import Taken, with_taken
 from core.catalog_thrown import without_expired
+from core.catalog_trees import without_gone_movements
 from core.catalog_trouble import Trouble, TroubleKind
 from core.catalog_undo import joined, reverted, step_between, with_merged_composers, with_places
 from core.catalog_unsent import Outgoing, outgoing, settled, unsent_places, written
@@ -71,7 +72,7 @@ from core.catalog_view import CatalogView
 from core.club_settings import set_file_format
 from core.import_draft import ImportDraft
 from core.models import Headcount
-from core.movement_folder_steps import with_left_over
+from core.movement_folder_steps import with_kept_folders, with_left_over
 from core.piece_edits import set_info
 from core.piece_info import InfoField
 from core.score_edits import remove_row
@@ -862,6 +863,7 @@ class CatalogCore(ScoreActions):
             OSError: 寫不進這台電腦，維持原本的樣子
         """
         base = self._base if base is None else base
+        state = replace(state, rows=without_gone_movements(state.rows, state.conflicts))
         state = with_unsure_places(self._state, with_moved(self._state, self._signed(state, base)))
         state = with_lost_names(self._state, state)
         state = replace(state, cuts=moved_cuts(state.cuts, self._state.rows, state.rows))
@@ -1154,7 +1156,9 @@ class CatalogCore(ScoreActions):
         Returns:
             有沒有變
         """
-        state = with_unsure_places(self._state, without_moved_home(self._state, with_left_over(state)))
+        state = replace(state, rows=without_gone_movements(state.rows, state.conflicts))
+        state = without_moved_home(self._state, with_left_over(with_kept_folders(self._state, state)))
+        state = with_unsure_places(self._state, state)
         state = with_lost_names(self._state, state)
         state = with_known_names(self._state, self._base_rows, state, base, self._names, self._given)
         state = replace(state, cuts=moved_cuts(state.cuts, self._state.rows, state.rows))

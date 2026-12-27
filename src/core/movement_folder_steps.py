@@ -65,6 +65,30 @@ def with_settled(state: CatalogState, edition_id: str, movement_ids: Collection[
     })
 
 
+def with_kept_folders(before: CatalogState, state: CatalogState) -> CatalogState:
+    """跟 Google 上的合好之後：樂章還在、資料夾也沒換，記著的子資料夾卻不見了的留著。那一列是別台拿更早的放回來的，不留著就會再建一個
+
+    Args:
+        before: 合之前的
+        state: 合好的
+    """
+    old_editions, movements = before.rows[SHEET_EDITIONS], state.rows[SHEET_MOVEMENTS]
+    if old_editions is state.rows[SHEET_EDITIONS]:
+        return state
+    for edition_id, edition in state.rows[SHEET_EDITIONS].items():
+        old = old_editions.get(edition_id)
+        if old is None or old is edition or not old[COLUMN] or old[COLUMN] == edition[COLUMN]:
+            continue
+        known = movement_folders(edition)
+        lost = {
+            movement_id: each for movement_id, each in movement_folders(old).items()
+            if movement_id in movements and movement_id not in known and each.folder_id
+        }
+        if lost and old["drive_folder_id"] == edition["drive_folder_id"]:
+            state = _with(state, edition_id, lost)
+    return state
+
+
 def with_left_over(state: CatalogState) -> CatalogState:
     """正要建子資料夾的時候樂章不在了：可能已經建好、只是沒收到回應，記著那一個，之後丟掉"""
     movements, left = state.rows[SHEET_MOVEMENTS], {}
