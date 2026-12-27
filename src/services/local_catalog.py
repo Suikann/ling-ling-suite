@@ -29,7 +29,7 @@ from typing import Iterator, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_cuts import CutDraft, packed_draft, unpacked_draft
 from core.catalog_rows import Rows, shared
-from core.catalog_state import CatalogState, NewerCatalog, Writer, as_json, packed, unpacked
+from core.catalog_state import CatalogState, NewerCatalog, Writer, as_json, mentioned_scores, packed, unpacked
 from core.catalog_trouble import Trouble, TroubleKind
 from core.constants import PDF_EXTENSION
 from core.filename import numbered
@@ -69,12 +69,14 @@ class OpenedLocal:
         importing: 上次關掉或當掉時正在匯入的；沒有時為 None
         base: 上次同步時的樣子；還沒讀過，或那個檔讀不出來時為 None
         drafts: 切到一半的切法
+        can_clean: 知道譜庫用到哪些譜檔，可以清沒有用到的；還沒有 catalog.json、讀不懂，或還留著讀不懂的那一份時不行
     """
     state: CatalogState
     trouble: Optional[Trouble] = None
     importing: Optional[Importing] = None
     base: Optional[Rows] = None
     drafts: Tuple[CutDraft, ...] = ()
+    can_clean: bool = False
 
 
 class LocalCatalog:
@@ -107,9 +109,11 @@ class LocalCatalog:
         self._files.discard_directory(self._incoming)
         self._files.remove_atomic_residue(self._content)
         self._remove_old_bases(state.base)
-        base = self._read_base(state.base)
+        base, can_clean = self._read_base(state.base), trouble is None and self._is_understood()
         self._writer.text(state)  # 先寫過一次，打開之後第一次改動也快
-        return OpenedLocal(state, trouble, importing, None if base is None else shared(base, state.rows), self._read_drafts())
+        return OpenedLocal(
+            state, trouble, importing, None if base is None else shared(base, state.rows), self._read_drafts(), can_clean,
+        )
 
     def save(self, state: CatalogState) -> None:
         """寫下整份內容：磁碟上只會是完整的舊版或新版
@@ -229,6 +233,19 @@ class LocalCatalog:
         names = (os.path.splitext(os.path.basename(path)) for path in paths)
         return {md5 for md5, extension in names if extension == PDF_EXTENSION}
 
+    def clean(self, state: CatalogState, base: Optional[Rows]) -> None:
+        """清掉沒有任何地方提到的譜檔：匯入到一半當掉留下的、換掉與刪掉滿 30 天的。只在 OpenedLocal.can_clean 時呼叫
+
+        Args:
+            state: 剛寫下的內容；裡面任何地方提到的都留著，不管是哪一種
+            base: 上次同步時的樣子，提到的也留著；記著有、卻讀不出來時一個都不清
+        """
+        if state.base and base is None:
+            return
+        used = state.scores() | mentioned_scores(as_json(packed(CatalogState(state.locale, base or {}))))
+        for md5 in self.here - used:
+            self.discard(md5)
+
     def discard(self, md5: str) -> None:
         """刪掉一份譜檔；沒有任何地方用到它時才能呼叫，刪不掉就留著"""
         try:
@@ -301,6 +318,14 @@ class LocalCatalog:
             return Importing(*map(str, self._files.read_json(self._importing)))
         except (OSError, ValueError, TypeError):
             return None
+
+    def _is_understood(self) -> bool:
+        """讀得到 catalog.json，也沒有以前讀不懂、改名留著的：那一份救回來時，它提到的譜也要在"""
+        try:
+            names = {os.path.basename(path) for path in self._files.list_entries(self._folder)}
+        except OSError:
+            return False
+        return _CONTENT in names and not any(name.startswith(os.path.splitext(_SET_ASIDE)[0]) for name in names)
 
     def _set_aside(self, error: str) -> Trouble:
         """讀不懂的內容改名留著，之後才能寫新的；改不了名時不能寫"""

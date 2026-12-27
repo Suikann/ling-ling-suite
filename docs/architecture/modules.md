@@ -85,6 +85,8 @@
 | 一種樂器在這個社團歸哪個聲部組（新視窗） | `core/shared_sections.py` 的 `SharedSections`（讀）與 `put_section`（寫）：人選過的優先，沒有才用內建的；畫面拿 `VoiceEntry.section` |
 | 改樂器表：新增、改名、改人數、刪除、換位置、換聲部組、放上預設的（新視窗） | `core/voice_edits.py`，經 `CatalogCore` 的同名方法；預設的五套是 `core/preset_sheets.py`；人打的人數以 `typed_headcount` 讀 |
 | 譜庫目錄裡一列屬於哪一列、用到哪一列 | `core/catalog_owners.py` 的 `owner_of`、`owners_of`、`uses_of`；復原、還有幾處沒送與移除曲目都照它，加指著別張工作表的欄要登記 |
+| 換譜、對調、刪譜、刪曲目與版本與樂章，30 天內找回來（新視窗） | `CatalogCore` 的 `put_score`、`swap_scores`、`drop_score`、`remove_piece`、`remove_edition`、`remove_movement` 與 `thrown`、`old_scores`、`bring_scores`、`take_back`（在 `services/score_actions.py`）；規則在 `core/score_edits.py` 與 `core/catalog_take_back.py`，換掉與刪掉的由核心自己記，操作不必記。Drive 的垃圾桶只由 `services/catalog_trash.py` 動，該丟哪些由 `core/catalog_drive_bin.py` 說。清這台電腦的譜檔只在 `LocalCatalog.clean`（見 [catalog-core.md](catalog-core.md) 的換掉與刪掉的）。舊視窗仍經 `CatalogService` |
+| 看譜上方的按鈕（新視窗） | `ui/app/score_pane.py` 的 `ScorePane.add_tool`：按鈕、什麼時候有、窄的時候能不能先收起來；看以前的譜時由它一起收起來。換譜、以前的譜與刪除在 `ui/app/score_tools.py`，曲名那一排的在 `ui/app/piece_menu.py` |
 | 復原與重做：每一種改動怎麼記、怎麼改回去（新視窗） | `CatalogCore._change` 自己比出來，操作不寫反向；規則在 `core/catalog_undo.py`，存的形狀在 `core/catalog_steps.py`（見 [catalog-core.md](catalog-core.md) 的復原與重做）；每一種改動都復原得回來由 `tests/test_catalog_undo.py` 的 `CHANGES` 測，亂做一通的在 `tests/test_catalog_undo_random.py` 的 `ACTIONS`。舊視窗的搬移仍是 `services/move_history.py` |
 | 別處改的：要人選的、看不懂的、收進來的列哪幾項，選了、改回去怎麼做（新視窗） | `CatalogCore.elsewhere` 與 `choose`、`retype`、`put_back`；列哪幾項在 `core/catalog_elsewhere.py`，選好之後換成什麼在 `core/catalog_answers.py`，收進了什麼在 `core/catalog_taken.py`（見 [catalog-core.md](catalog-core.md) 的別處改的） |
 | 譜庫的一列、一格寫成人看得懂的：在哪一首、叫什麼、哪一欄、什麼值（新視窗） | `core/catalog_words.py` 的 `CatalogWords`、`field_words`；加一欄給人改的要登記在 `_FIELDS` |
@@ -97,7 +99,7 @@
 | 新視窗的文字、按鈕、欄位、選單、開關、卡片、標題列與一整頁 | `ui/app/parts.py`：換語言、換外觀與 Enter 都由元件自己處理，按鈕放不下時以 `show_icon` 只留字；幾件事寫成一行用 `beside`，在一個地方打開選單用 `open_menu`（可以有下一層），一塊地方沒有東西可看時以 `EmptyPlace` 寫怎麼了、為什麼 |
 | 新視窗自己畫的清單：選到、滑過、鍵盤走到哪裡，每一列的字 | `ui/app/rows.py` 的 `DrawnList` 與 `RowPainter`；編號方塊是 `badge`，「缺」這種標記是 `pill`，列上的按鈕是 `button`，圖示是 `Drawn.icon`。按下與放開之間清單可能重寫，記按在哪裡用 `Press`（認 key，不記第幾列）。內容留在 Python，不替每一列建 Qt 的物件，不要改回 `QListWidget`；亂做一通的在 `tests/test_voice_list_random.py` |
 | 新視窗左邊的清單那一欄：收起、打開、每一欄多寬 | `ui/app/side_list.py` 的 `SideList`：曲目清單（`ui/app/piece_list.py`）用它，演出的場次清單也用它；放著清單與它右邊的那一塊在 `resizeEvent` 呼叫 `fit`，緊鄰清單的以 `beside` 包起來 |
-| 檔案拖進新視窗 | `ui/app/landing.py` 的 `Landing`，由主視窗建立，整個視窗都接、一律當成複製；其他元件不接（`Field` 關掉了，`tests/test_library_window.py` 會查） |
+| 檔案拖進新視窗 | `ui/app/landing.py` 的 `Landing`，由主視窗建立，整個視窗都接、一律當成複製；一個地方另外有用的（缺譜的看譜區放下就補上）由 `CatalogPage.spot_at` 交出 `DropSpot`，只有它變色；其他元件不接（`Field` 關掉了，`tests/test_library_window.py` 會查） |
 | 新視窗開系統的選檔視窗 | `ui/app/file_picker.py` 的 `FilePicker`；測試注入替身 |
 | 新視窗的鍵盤外框：什麼時候畫、畫在哪裡 | `ui/app/focus_outline.py` 的 `FocusOutline`，由主視窗建立；長相在 `look.py` 的 `tabbed` |
 | 新視窗跟人說話：上方需要人決定、沒做成的事，下方做完的一句話 | `ui/app/window.py` 的 `AppWindow.set_notice`、`say`（實作在 `ui/app/messages.py`）；改得回來的給 `undoable=True`，附「復原」，又改了別的就收起來 |
@@ -118,7 +120,7 @@
 - 共用 fixture：
   - `tests/path_spellings.py`：同一路徑的不同寫法（大小寫、相對路徑、多餘分隔符），測路徑比對
   - `tests/failing_writes.py`：寫到（原子寫入或附加）指定檔案就失敗的 `FailingWrites`，做到第幾步就當掉、把寫到一半的留在磁碟上的 `CrashingWrites`，放到這麼大就滿了的 `FullDisk`，與抄檔時停住的 `SlowCopies`，都是 `FileService`，注入給要測寫入失敗的服務
-  - `tests/catalog_core_case.py`：譜庫核心的 `CoreTestCase`（臨時資料夾裡的譜庫，`open` 再呼叫一次就是關掉再開）、接著假 Google 的 `GoogleCoreTestCase`（`computer` 是一台電腦，不同名稱就是另一台）與放著合成譜的資料夾 `score_folder`；情況多的、當掉的在 `tests/test_catalog_core.py`、每一種請求失敗在 `tests/test_catalog_core_google.py`、做到一半換譜庫與重新登入等指定先後的在 `tests/test_catalog_core_turns.py`、少了工作表或欄的在 `tests/test_catalog_core_columns.py`、送到 Google 的（每一個請求失敗、每一步當掉、兩台電腦）在 `tests/test_catalog_core_sending.py`、曾經無聲弄丟過資料的每一種在 `tests/test_catalog_core_safety.py`、兩台電腦亂做很多輪的在 `tests/test_catalog_core_random.py`（改了送出、上傳或合併的規則後在本機多跑幾千輪，用法在檔頭）測，主視窗只走完整的一輪
+  - `tests/catalog_core_case.py`：譜庫核心的 `CoreTestCase`（臨時資料夾裡的譜庫，`open` 再呼叫一次就是關掉再開）、接著假 Google 的 `GoogleCoreTestCase`（`computer` 是一台電腦，不同名稱就是另一台）與放著合成譜的資料夾 `score_folder`；情況多的、當掉的在 `tests/test_catalog_core.py`、每一種請求失敗在 `tests/test_catalog_core_google.py`、做到一半換譜庫與重新登入等指定先後的在 `tests/test_catalog_core_turns.py`、少了工作表或欄的在 `tests/test_catalog_core_columns.py`、送到 Google 的（每一個請求失敗、每一步當掉、兩台電腦）在 `tests/test_catalog_core_sending.py`、曾經無聲弄丟過資料的每一種在 `tests/test_catalog_core_safety.py`、換掉與刪掉再找回來的在 `tests/test_catalog_thrown.py`、清譜檔的在 `tests/test_catalog_cleaning.py`、兩台電腦亂做很多輪的在 `tests/test_catalog_core_random.py`（改了送出、上傳或合併的規則後在本機多跑幾千輪，用法在檔頭）測，主視窗只走完整的一輪
   - `tests/manual_jobs.py`：`ManualJobs`，時鐘與背景工作的替身：`step` 做下一件、`finish` 排著的都做完、`advance` 過幾秒
   - `tests/fake_account.py`：`FakeAccount`，一個譜庫帳號：真的登入服務配替身的權杖端點、安全儲存與瀏覽器，登入之後接的是假 Google
   - `tests/other_instance.py`：以子行程扮演另一個持有單一實例鎖的程式

@@ -59,7 +59,7 @@ def add_voice(edits: SheetEdits, piece_id: str, movement_id: str, name: str, bes
         NotThere: 曲目或樂章已經不在
         ValueError: 名稱空白
     """
-    name, edition_id = _named(name), _edition(edits, piece_id, movement_id)
+    name, edition_id = _named(name), edition_to_edit(edits, piece_id, movement_id)
     part_id = edits.add(SHEET_PARTS, {
         "id": part_id, "edition_id": edition_id, "movement_id": movement_id, "instrument_name": name,
     })
@@ -75,12 +75,12 @@ def rename_voice(edits: SheetEdits, part_id: str, name: str) -> None:
         NotThere: 聲部已經不在
         ValueError: 名稱空白
     """
-    name, (row, part) = _named(name), _part(edits, part_id)
+    name, (row, part) = _named(name), part_row(edits, part_id)
     before = _Sheet(edits, part.edition_id, part.movement_id).section_of(part)
     edits.set(SHEET_PARTS, row, "instrument_name", name)
     edits.show_changes()
     sheet = _Sheet(edits, part.edition_id, part.movement_id)
-    if sheet.section_of(_part(edits, part_id)[1]) != before:
+    if sheet.section_of(part_row(edits, part_id)[1]) != before:
         sheet.settle({part_id})
 
 
@@ -90,7 +90,7 @@ def set_headcount(edits: SheetEdits, part_id: str, headcount: Headcount) -> None
     Raises:
         NotThere: 聲部已經不在
     """
-    row, _part_there = _part(edits, part_id)
+    row, _part_there = part_row(edits, part_id)
     for column, value in headcount_cells(headcount).items():
         edits.set(SHEET_PARTS, row, column, value)
 
@@ -101,7 +101,7 @@ def remove_voice(edits: SheetEdits, part_id: str) -> None:
     Raises:
         NotThere: 聲部已經不在
     """
-    edits.delete(SHEET_PARTS, _part(edits, part_id)[0])
+    edits.delete(SHEET_PARTS, part_row(edits, part_id)[0])
 
 
 def move_voice(edits: SheetEdits, part_id: str, follows: str, section: str) -> int:
@@ -119,7 +119,7 @@ def move_voice(edits: SheetEdits, part_id: str, follows: str, section: str) -> i
     Raises:
         NotThere: 聲部已經不在
     """
-    _row, part = _part(edits, part_id)
+    _row, part = part_row(edits, part_id)
     sheet = _Sheet(edits, part.edition_id, part.movement_id)
     now = sheet.section_of(part)
     if not may_go_to(now, section):
@@ -145,7 +145,7 @@ def set_section(edits: SheetEdits, part_id: str, section: str) -> int:
     Raises:
         NotThere: 聲部已經不在
     """
-    _row, part = _part(edits, part_id)
+    _row, part = part_row(edits, part_id)
     sheet = _Sheet(edits, part.edition_id, part.movement_id)
     if section == sheet.section_of(part):
         return 0
@@ -170,7 +170,7 @@ def use_preset(edits: SheetEdits, piece_id: str, movement_id: str, voices: Seque
     Raises:
         NotThere: 曲目或樂章已經不在
     """
-    edition_id = _edition(edits, piece_id, movement_id)
+    edition_id = edition_to_edit(edits, piece_id, movement_id)
     if _Sheet(edits, edition_id, movement_id).parts:
         return 0
     for number, voice in enumerate(voices, start=1):
@@ -205,7 +205,7 @@ class _Sheet:
             movement_id: 哪個樂章；整首的為空字串
         """
         self._edits = edits
-        self.parts: Rows = named_parts(_parts(edits, edition_id=edition_id, movement_id=movement_id))
+        self.parts: Rows = named_parts(parts_where(edits, edition_id=edition_id, movement_id=movement_id))
         self.orchestra: OrchestraType = orchestra_of(part.instrument_name for _row, part in self.parts)
         self._shared = SharedSections(edits.tables)
 
@@ -297,7 +297,7 @@ def _named(name: str) -> str:
     return name.strip()
 
 
-def _parts(edits: SheetEdits, **wanted: str) -> Rows:
+def parts_where(edits: SheetEdits, **wanted: str) -> Rows:
     """這幾欄是這些值的分譜列連同列號；整個譜庫的分譜有幾千列，只換成要的那幾列"""
     names = SHEET_HEADERS[SHEET_PARTS]
     cells, kept = [(names.index(key), value) for key, value in wanted.items()], {field.name for field in fields(Part)}
@@ -308,15 +308,15 @@ def _parts(edits: SheetEdits, **wanted: str) -> Rows:
     ]
 
 
-def _part(edits: SheetEdits, part_id: str) -> Tuple[int, Part]:
+def part_row(edits: SheetEdits, part_id: str) -> Tuple[int, Part]:
     """分譜現在的列與列號"""
-    found = _parts(edits, id=part_id)
+    found = parts_where(edits, id=part_id)
     if not found:
         raise NotThere(part_id)
     return found[0]
 
 
-def _edition(edits: SheetEdits, piece_id: str, movement_id: str) -> str:
+def edition_to_edit(edits: SheetEdits, piece_id: str, movement_id: str) -> str:
     """曲目使用中的版本；一個版本都沒有時新增"""
     piece = next((each for each in read_models(edits.tables[SHEET_PIECES], SHEET_PIECES, Piece) if each.id == piece_id), None)
     movements = {each.id for each in read_models(edits.tables[SHEET_MOVEMENTS], SHEET_MOVEMENTS, Movement)}

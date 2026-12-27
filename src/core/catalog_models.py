@@ -230,6 +230,11 @@ class Performance:
     concert_id: str = ""
     movement_id: str = ""
     soloist: str = ""
+    # 曲目、樂章已經從譜庫刪掉時，那時叫什麼
+    piece_title: str = ""
+    movement_title: str = ""
+    # 這一場在 HuaXia 的曲目；沒有發過、已經收回的空白
+    huaxia_piece_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -248,6 +253,8 @@ class Loan:
     borrower: str = ""
     items: str = ""
     notes: str = ""
+    # 版本已經從譜庫刪掉時，曲目那時叫什麼
+    piece_title: str = ""
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,529 @@
+# -*- coding: utf-8 -*-
+"""
+換譜、刪除，30 天內找得回來：這台電腦、Drive 的垃圾桶與別台電腦
+
+復原與重做在 tests/test_catalog_undo.py 與兩支亂做一通的測試，清譜檔在 tests/test_catalog_cleaning.py。
+"""
+import os
+import sys
+import unittest
+from datetime import timedelta
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from core.catalog_constants import (
+    SHEET_CONCERTS, SHEET_EDITIONS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE,
+    SHEET_PIECES,
+)
+from core.catalog_errors import CatalogErrorKind
+from core.catalog_rows import numbered_records
+from core.catalog_status import StatusKind
+from core.catalog_thrown import KEPT_DAYS
+from core.models import Headcount
+from core.score_edits import OnHuaXia
+from core.voice_edits import NotThere
+from services.score_actions import Fetched, ScoreNotHere
+from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, add_places
+from tests.synthetic_pdfs import numbered_pdf
+
+VOICES = ("梆笛", "曲笛", "二胡", "高胡")
+
+
+class ThrownCase:
+    """匯入「將進酒」：總譜與四個聲部"""
+
+    def piece_in(self, core):
+        """匯入，回傳打開的那一首"""
+        return self.imported(core, self.folder(
+            "將進酒", "00-將進酒-總譜.pdf", *(f"0{number}-將進酒-{voice}.pdf" for number, voice in enumerate(VOICES, start=1)),
+        ))
+
+    def new_score(self, name: str = "new") -> str:
+        """使用者電腦上的另一份譜"""
+        path = os.path.join(self.outside, f"{name}.pdf")
+        return path if os.path.exists(path) else numbered_pdf(path, name)
+
+    def names(self, core, piece_id: str) -> list:
+        """樂器表：聲部，缺譜的後面寫「缺」"""
+        return [voice.name + ("（缺）" if voice.missing else "") for voice in core.view.piece(piece_id).voices]
+
+    def listed(self, core) -> list:
+        """「刪掉和換掉的」：（是什麼，在哪一首，是不是要先看過才換回來）"""
+        return [(entry.name, entry.title, entry.is_replaced) for entry in core.thrown]
+
+
+class TestHere(ThrownCase, CoreTestCase):
+    """不接 Google"""
+
+    def setUp(self):
+        super().setUp()
+        self.core = self.open()
+        self.piece = self.piece_in(self.core)
+
+    def voice(self, number: int):
+        """樂器表現在的第幾個"""
+        return self.core.view.piece(self.piece.id).voices[number]
+
+    def test_a_replaced_score_is_kept_and_can_be_put_back(self):
+        voice, old = self.voice(2), self.content(self.core, self.voice(2))
+        self.core.put_score(self.piece.id, "", voice.part_id, self.new_score())
+        self.assertNotEqual(self.content(self.core, self.voice(2)), old)
+        self.assertEqual(self.listed(self.core), [("二胡", "將進酒", True)])
+        self.core = self.open()
+        entry, = self.core.old_scores(voice.part_id)
+        new = self.content(self.core, self.voice(2))
+        self.core.take_back(entry.mark)
+        self.assertEqual(self.content(self.core, self.voice(2)), old)
+        entry, = self.core.old_scores(voice.part_id)  # 換下來的那份也找得回來
+        self.core.take_back(entry.mark)
+        self.assertEqual(self.content(self.core, self.voice(2)), new)
+
+    def test_a_missing_score_is_filled_in(self):
+        part_id = self.core.add_voice(self.piece.id, "", "中胡")
+        self.core.put_score(self.piece.id, "", part_id, self.new_score())
+        self.assertEqual(self.names(self.core, self.piece.id), [*VOICES, "中胡"])
+        self.assertEqual(self.core.thrown, ())
+
+    def test_the_first_full_score_is_filled_in(self):
+        piece = self.imported(self.core, self.folder("望春風", "01-望春風-梆笛.pdf"))
+        self.assertTrue(piece.score.missing)
+        part_id = self.core.put_score(piece.id, "", piece.score.part_id, self.new_score())
+        now = self.core.view.piece(piece.id)
+        self.assertEqual((now.score.part_id, now.score.missing, now.missing), (part_id, False, 0))
+
+    def test_deleting_a_score_keeps_the_voice(self):
+        voice, old = self.voice(1), self.content(self.core, self.voice(1))
+        self.core.drop_score(voice.part_id)
+        self.assertEqual(self.names(self.core, self.piece.id), ["梆笛", "曲笛（缺）", "二胡", "高胡"])
+        self.assertEqual(self.listed(self.core), [("曲笛", "將進酒", False)])
+        self.core.take_back(self.core.thrown[0].mark)
+        self.assertEqual((self.names(self.core, self.piece.id), self.content(self.core, self.voice(1))), ([*VOICES], old))
+        self.assertEqual(self.core.thrown, ())
+
+    def test_deleting_a_voice_takes_its_score_along(self):
+        voice, old = self.voice(1), self.content(self.core, self.voice(1))
+        self.core.set_headcount(voice.part_id, Headcount(2))
+        self.core.remove_voice(voice.part_id)
+        self.assertEqual(self.names(self.core, self.piece.id), ["梆笛", "二胡", "高胡"])
+        # 之後又改了別的：拿回來時留著，還是回到原本的位置
+        self.core.rename_voice(self.voice(1).part_id, "中胡")
+        self.core.add_voice(self.piece.id, "", "琵琶")
+        self.core.take_back(self.core.thrown[0].mark)
+        self.assertEqual(self.names(self.core, self.piece.id), ["梆笛", "曲笛", "琵琶（缺）", "中胡", "高胡"])
+        self.assertEqual((self.voice(1).headcount, self.content(self.core, self.voice(1))), (Headcount(2), old))
+
+    def test_two_scores_change_places(self):
+        first, second = (self.content(self.core, self.voice(number)) for number in (0, 3))
+        self.core.swap_scores(self.voice(0).part_id, self.voice(3).part_id)
+        self.assertEqual([self.content(self.core, self.voice(number)) for number in (0, 3)], [second, first])
+        self.assertEqual(self.core.thrown, (), "兩份都還在譜庫裡")
+        self.core.drop_score(self.voice(3).part_id)
+        self.core.swap_scores(self.voice(3).part_id, self.voice(0).part_id)
+        self.assertEqual(self.names(self.core, self.piece.id), ["梆笛（缺）", "曲笛", "二胡", "高胡"])
+        self.assertEqual(self.content(self.core, self.voice(3)), second)
+
+    def test_a_whole_piece_comes_back_where_it_was(self):
+        before, last = self.shown(self.core), self.imported(self.core, self.folder("望春風", "01-望春風-梆笛.pdf"))
+        self.core.remove_piece(self.piece.id)
+        self.assertEqual(self.listed(self.core), [("將進酒", "", False)])
+        self.core.take_back(self.core.thrown[0].mark)
+        self.assertEqual([piece.title for piece in self.core.view.pieces], ["將進酒", "望春風"])
+        self.assertEqual(self.shown(self.core)[:1], before)
+        self.assertIsNotNone(self.core.view.piece(last.id))
+
+    def test_one_movement_or_one_edition(self):
+        self.core._change(lambda edits: add_places(edits, self.piece.id))
+        rows = self.core._state.rows
+        before = self.places()
+        movement, edition = list(rows[SHEET_MOVEMENTS])[1], list(rows[SHEET_EDITIONS])[0]
+        for remove, row_id, name in ((self.core.remove_movement, movement, "Ⅱ 春雨"), (self.core.remove_edition, edition, "")):
+            with self.subTest(name=name):
+                remove(row_id)
+                self.assertEqual([piece.title for piece in self.core.view.pieces], ["將進酒"])
+                self.assertEqual(self.listed(self.core)[0], (name, "將進酒", False))
+                self.core.take_back(self.core.thrown[0].mark)
+                self.assertEqual((self.places(), self.core.thrown), (before, ()))
+
+    def places(self) -> list:
+        """譜庫裡全部的分譜、版本與樂章，依先後，不含什麼時候改的"""
+        return [
+            {key: value for key, value in row.items() if not key.startswith("changed")}
+            for sheet in (SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS) for row in self.core._state.rows[sheet].values()
+        ]
+
+    def test_the_only_edition_is_not_deleted_alone(self):
+        with self.assertRaises(ValueError):
+            self.core.remove_edition(list(self.core._state.rows[SHEET_EDITIONS])[0])
+
+    def test_a_voice_whose_piece_is_gone_waits_for_the_piece(self):
+        self.core.remove_voice(self.voice(0).part_id)
+        self.core.remove_piece(self.piece.id)
+        self.assertEqual(self.listed(self.core), [("將進酒", "", False)])
+        self.core.take_back(self.core.thrown[0].mark)
+        self.assertEqual(self.listed(self.core), [("梆笛", "將進酒", False)])
+        self.core.take_back(self.core.thrown[0].mark)
+        self.assertEqual(self.names(self.core, self.piece.id), [*VOICES])
+
+    def test_the_same_one_is_listed_once(self):
+        voice = self.voice(0)
+        for name in ("a", "b", "a", "b"):
+            self.core.put_score(self.piece.id, "", voice.part_id, self.new_score(name))
+        self.assertEqual(len(self.core.old_scores(voice.part_id)), 2)  # 原本的與 a
+
+    def test_undoing_an_import_is_not_deleting(self):
+        self.core.undo()
+        self.assertEqual((self.core.view.pieces, self.core.thrown), ((), ()))
+
+    def test_it_can_be_taken_back_only_once(self):
+        self.core.drop_score(self.voice(0).part_id)
+        mark = self.core.thrown[0].mark
+        self.core.take_back(mark)
+        with self.assertRaises(NotThere):
+            self.core.take_back(mark)
+
+    def test_lost_scores_come_back_as_missing(self):
+        """不接 Google 時，譜檔被人刪掉了就是沒有了"""
+        self.core.remove_piece(self.piece.id)
+        entry, found = self.core.thrown[0], []
+        os.remove(self.core.score_path(self.piece.voices[1].md5))
+        self.core.bring_scores(entry.scores, found.append)
+        self.assertEqual([each.md5 for each in found[0].lost], [self.piece.voices[1].md5])
+        self.core.take_back(entry.mark, found[0].lost)
+        self.assertEqual(self.names(self.core, self.piece.id), ["梆笛", "曲笛（缺）", "二胡", "高胡"])
+
+
+class TestRecords(ThrownCase, GoogleCoreTestCase):
+    """刪掉用過的曲目：演出與外借的紀錄留著"""
+
+    def setUp(self):
+        super().setUp()
+        self.core = self.started()
+        self.piece = self.piece_in(self.core)
+        self.edition = next(
+            row_id for row_id, row in self.core._state.rows[SHEET_EDITIONS].items() if row["piece_id"] == self.piece.id
+        )
+
+    def performed(self, **values: str) -> str:
+        """這一首演過一次"""
+        def plan(edits):
+            """加一場、加一筆演出與一筆外借"""
+            concert = edits.add(SHEET_CONCERTS, {"name": "春季公演", "date": "2026/03/14"})
+            edits.add(SHEET_LOANS, {"edition_id": self.edition, "date": "2026/04/01", "borrower": "友團"})
+            return edits.add(SHEET_PERFORMANCES, {
+                "piece_id": self.piece.id, "edition_id": self.edition, "concert_id": concert, "performance_date": "2026/03/14", **values,
+            })
+        return self.core._change(plan)
+
+    def page(self) -> list:
+        """給人看的演出頁上，這一場的曲名"""
+        self.jobs.advance(60)
+        with_dates = [row for row in self.sheets.rows(SHEET_PERFORMANCES_PAGE) if "2026/03/14" in row]
+        return [text for row in with_dates for text in row if "將進酒" in text]
+
+    def test_the_performance_keeps_the_title(self):
+        performance = self.performed()
+        before = self.page()
+        self.assertEqual(len(before), 1)
+        self.core.remove_piece(self.piece.id)
+        rows = self.kept(self.core).rows
+        self.assertEqual(rows[SHEET_PERFORMANCES][performance]["piece_title"], "將進酒")
+        self.assertEqual([row["piece_title"] for row in rows[SHEET_LOANS].values()], ["將進酒"])
+        self.assertEqual(self.page(), before)
+        self.core.take_back(self.core.thrown[0].mark)
+        rows = self.kept(self.core).rows
+        self.assertEqual((rows[SHEET_PERFORMANCES][performance]["piece_title"], self.page()), ("", before))
+
+    def test_a_piece_still_on_huaxia_is_not_deleted(self):
+        performance = self.performed(huaxia_piece_id="9f2c61d0-0000-4000-8000-000000000000")
+        self.core._change(lambda edits: add_places(edits, self.piece.id))
+        rows = self.core._state.rows
+        movement = next(row_id for row_id, row in rows[SHEET_MOVEMENTS].items() if row["piece_id"] == self.piece.id)
+        for remove, row_id in (
+            (self.core.remove_piece, self.piece.id), (self.core.remove_edition, self.edition), (self.core.remove_movement, movement),
+        ):
+            with self.subTest(remove=remove.__name__), self.assertRaises(OnHuaXia) as raised:
+                remove(row_id)
+            self.assertEqual(raised.exception.concerts, ["春季公演"])
+        self.edit(self.core, SHEET_PERFORMANCES, performance, huaxia_piece_id="")  # 收回了
+        self.core.remove_piece(self.piece.id)
+
+
+class TestOnDrive(ThrownCase, GoogleCoreTestCase):
+    """Drive 上：換譜是同一個檔的新版本，刪掉的進垃圾桶，拿回來的從垃圾桶拿回來"""
+
+    def setUp(self):
+        super().setUp()
+        self.core = self.started("甲")
+        self.piece = self.piece_in(self.core)
+        self.jobs.advance(60)
+
+    def file_of(self, part_id: str) -> str:
+        """試算表上這個分譜登記的 Drive 檔"""
+        return self.row_of(SHEET_PARTS, id=part_id)["drive_file_id"]
+
+    def settled(self, core=None) -> None:
+        """做完，兩邊一樣，垃圾桶也對"""
+        core = core or self.core
+        self.jobs.advance(60)
+        self.assertEqual((core.status.kind, core.status.unsent), (StatusKind.COMPLETE, 0), core.status)
+        self.assert_same_as_google(core)
+        self.assert_trash_is_right()
+
+    def test_a_replaced_score_is_a_new_version_of_the_same_file(self):
+        voice = self.piece.voices[0]
+        file_id = self.file_of(voice.part_id)
+        path = self.new_score()
+        self.core.put_score(self.piece.id, "", voice.part_id, path)
+        self.settled()
+        self.assertEqual(self.file_of(voice.part_id), file_id)
+        self.assertEqual(len(self.google.drive.revisions(file_id)), 2)
+        with open(path, "rb") as f:
+            self.assertEqual(self.google.drive.content(file_id), f.read())
+        self.core.take_back(self.core.old_scores(voice.part_id)[0].mark)
+        self.settled()
+        self.assertEqual((self.file_of(voice.part_id), len(self.google.drive.revisions(file_id))), (file_id, 3))
+
+    def test_deleted_ones_go_to_the_trash_and_come_back_with_the_same_link(self):
+        part_id = self.piece.voices[1].part_id
+        links = {voice.part_id: self.file_of(voice.part_id) for voice in self.piece.voices}
+        for name, remove in (
+            ("譜", lambda: self.core.drop_score(part_id)), ("聲部", lambda: self.core.remove_voice(part_id)),
+            ("曲目", lambda: self.core.remove_piece(self.piece.id)),
+        ):
+            with self.subTest(name=name):
+                remove()
+                self.settled()
+                self.assertTrue(self.google.drive.is_trashed(links[part_id]))
+                self.core.take_back(self.core.thrown[0].mark)
+                self.settled()
+                self.assertEqual({voice.part_id: self.file_of(voice.part_id) for voice in self.piece.voices}, links)
+                self.assertFalse(self.google.drive.is_trashed(links[part_id]))
+
+    def test_the_folder_of_a_deleted_piece_goes_too_unless_people_put_something_there(self):
+        for has_others in (False, True):
+            with self.subTest(has_others=has_others):
+                self.setUp()
+                edition = next(row for row in self.rows_of(SHEET_EDITIONS) if row["piece_id"] == self.piece.id)
+                folder = edition["drive_folder_id"]
+                if has_others:
+                    self.google.drive.add_file("弓法.pdf", folder, b"%PDF-")
+                self.core.remove_piece(self.piece.id)
+                self.settled()
+                self.assertEqual(self.google.drive.is_trashed(folder), not has_others)
+                self.core.take_back(self.core.thrown[0].mark)
+                self.settled()
+                self.assertFalse(self.google.drive.is_trashed(folder))
+
+    def test_what_another_computer_deleted_can_be_taken_back_here(self):
+        other, voice = self.started("乙"), self.piece.voices[2]
+        links, before = self.file_of(voice.part_id), self.shown(self.core)
+        self.core.remove_voice(voice.part_id)
+        self.settled()
+        other.look()
+        self.jobs.advance(60)
+        self.assertEqual(self.listed(other), [("二胡", "將進酒", False)])
+        other.take_back(other.thrown[0].mark)
+        self.settled(other)
+        self.core.look()
+        self.settled()
+        self.assertEqual((self.file_of(voice.part_id), self.shown(self.core), self.core.thrown), (links, before, ()))
+
+    def test_what_another_computer_replaced_can_be_seen_here(self):
+        other, voice = self.started("乙"), self.piece.voices[2]
+        old = self.content(self.core, voice)
+        self.core.put_score(self.piece.id, "", voice.part_id, self.new_score())
+        self.settled()
+        other.look()
+        self.jobs.advance(60)
+        entry, = other.old_scores(voice.part_id)
+        other.take_back(entry.mark)
+        self.settled(other)
+        self.assertEqual(self.google.drive.content(self.file_of(voice.part_id)), old)
+
+    def taken_back(self, core, mark: str):
+        """向 Google 要，再拿回來；回傳要的結果"""
+        found = []
+        core.bring_scores(next(entry for entry in core.thrown if entry.mark == mark).scores, found.append)
+        self.jobs.advance(1)
+        core.take_back(mark, found[0].lost)
+        return found[0]
+
+    def without_scores(self, name: str):
+        """一台還沒抄下譜的電腦：讀到譜庫目錄之後就斷線"""
+        core = self.computer(name)
+        core.start()
+        self.jobs.step()
+        core.stop()
+        for folder, _folders, files in os.walk(os.path.join(self._folders[core], "files")):
+            for file in files:
+                os.remove(os.path.join(folder, file))
+        return self.computer(name)
+
+    def test_a_score_not_on_this_computer_is_asked_from_drive(self):
+        part_id = self.piece.voices[0].part_id
+        for name, throw in (
+            ("垃圾桶", lambda: self.core.drop_score(part_id)),
+            ("舊版本", lambda: self.core.put_score(self.piece.id, "", part_id, self.new_score())),
+        ):
+            with self.subTest(name=name):
+                other = self.without_scores(name)
+                content = self.content(self.core, self.core.view.piece(self.piece.id).voices[0])
+                throw()
+                self.settled()
+                other.start()
+                self.jobs.advance(60)
+                entry = other.thrown[0]
+                self.assertEqual(other.score_path(entry.scores[0].md5), "")
+                self.assertEqual(self.taken_back(other, entry.mark), Fetched())
+                self.settled(other)
+                self.assertEqual(self.content(other, other.view.piece(self.piece.id).voices[0]), content)
+                other.stop()
+                self.core.look()
+                self.settled()
+
+    def test_it_says_when_drive_no_longer_has_it_either(self):
+        other = self.without_scores("乙")
+        voice = self.piece.voices[0]
+        file_id = self.file_of(voice.part_id)
+        self.core.remove_voice(voice.part_id)
+        self.settled()
+        self.google.drive.delete_forever(file_id)  # 有人清空了垃圾桶
+        other.start()
+        self.jobs.advance(60)
+        fetched = self.taken_back(other, other.thrown[0].mark)
+        self.assertEqual([each.file_id for each in fetched.lost], [file_id])
+        self.assertEqual(self.names(other, self.piece.id), ["梆笛（缺）", "曲笛", "二胡", "高胡"])
+        self.settled(other)
+
+    def test_without_a_connection_it_says_so_instead_of_giving_up(self):
+        other = self.without_scores("乙")
+        self.core.drop_score(self.piece.voices[0].part_id)
+        self.settled()
+        other.start()
+        self.jobs.advance(60)
+        found, entry = [], other.thrown[0]
+        self.google.fail_at(self.google.requests + 1, CatalogErrorKind.OFFLINE)
+        other.bring_scores(entry.scores, found.append)
+        self.jobs.step()
+        other.bring_scores(entry.scores, found.append)  # 已經知道斷線了
+        self.assertEqual([each.failed for each in found], [CatalogErrorKind.OFFLINE] * 2)
+
+    def test_signed_out_it_says_to_sign_in(self):
+        other = self.without_scores("乙")
+        self.core.drop_score(self.piece.voices[0].part_id)
+        self.settled()
+        other.start()
+        self.jobs.advance(60)
+        found, entry = [], other.thrown[0]
+        other.stop()
+        other = self.computer("乙")  # 重開之後還沒登入
+        other.bring_scores(entry.scores, found.append)
+        self.assertEqual([each.failed for each in found], [CatalogErrorKind.SIGN_IN])
+
+    def test_the_trash_was_emptied_but_this_computer_still_has_it(self):
+        voice = self.piece.voices[3]
+        old, content = self.file_of(voice.part_id), self.content(self.core, voice)
+        self.core.remove_voice(voice.part_id)
+        self.settled()
+        self.google.drive.delete_forever(old)
+        self.core.take_back(self.core.thrown[0].mark)
+        self.settled()
+        self.assertNotEqual(self.file_of(voice.part_id), old)
+        self.assertEqual(self.google.drive.content(self.file_of(voice.part_id)), content)
+
+    def test_people_and_other_computers_touch_the_trash_too(self):
+        """刪的時候已經有人丟了、清掉了；丟了之後有人又拿出來了"""
+        voice = self.piece.voices[0]
+        file_id = self.file_of(voice.part_id)
+        for name, touch in (
+            ("丟了", lambda: self.google.drive.trash(file_id)), ("拿出來了", lambda: None),
+            ("清掉了", lambda: self.google.drive.delete_forever(file_id)),
+        ):
+            with self.subTest(name=name):
+                touch()
+                self.core.drop_score(voice.part_id)
+                self.jobs.advance(60)
+                self.assertEqual(self.core.status.unsent, 0)
+                if name == "拿出來了":
+                    self.google.drive.take_out_of_trash(file_id)
+                    self.jobs.advance(60)
+                self.core.take_back(self.core.thrown[0].mark)
+                self.settled()
+
+    def test_put_back_elsewhere_just_before_it_is_thrown_away(self):
+        """甲刪掉，試算表寫好了、還沒丟檔案就斷線；乙先拿了回來"""
+        other, voice = self.started("乙"), self.piece.voices[0]
+        file_id = self.file_of(voice.part_id)
+        self.google.drive.fail_trash(1, CatalogErrorKind.OFFLINE)
+        self.core.remove_voice(voice.part_id)
+        self.jobs.advance(4)
+        self.assertFalse(self.google.drive.is_trashed(file_id))
+        self.core.stop()
+        other.look()
+        self.jobs.advance(60)
+        other.take_back(other.thrown[0].mark)
+        self.settled(other)
+        self.core = self.computer("甲")
+        self.google.drive.move_to_trash(file_id)  # 甲的那個請求晚了一步才到
+        self.core.start()
+        self.settled()
+        self.assertEqual(self.file_of(voice.part_id), file_id)
+
+    def test_files_that_cannot_be_thrown_away_do_not_stop_the_rest(self):
+        self.google.drive.fail_trash(1, CatalogErrorKind.NO_PERMISSION)
+        self.core.remove_piece(self.piece.id)
+        self.jobs.advance(60)
+        self.assertEqual((self.core.status.kind, self.core.status.not_sent), (StatusKind.COMPLETE, ()))
+
+    def test_every_request_fails_once(self):
+        """刪掉再拿回來，每一個請求輪流失敗：沒生效、回應沒收到各一次"""
+        for action in (self.throw_away, self.bring_back):
+            for applied in (False, True):
+                for number in range(1, 200):
+                    with self.subTest(action=action.__name__, applied=applied, number=number):
+                        self.doCleanups()
+                        self.setUp()
+                        if action == self.bring_back:
+                            self.throw_away()
+                            self.settled()
+                        first = self.google.requests
+                        self.google.fail_at(first + number, CatalogErrorKind.OFFLINE, applied=applied)
+                        action()
+                        self.settled()
+                        reached = self.google.requests >= first + number
+                        self.google.stop_failing()
+                    if not reached:
+                        break
+                self.assertGreater(number, 5)
+
+    def throw_away(self) -> None:
+        """刪掉一首、換掉別首的一份"""
+        self.core.remove_piece(self.piece.id)
+
+    def bring_back(self) -> None:
+        """拿回來"""
+        self.core.take_back(self.core.thrown[0].mark)
+
+    def test_a_score_not_downloaded_yet_cannot_change_places(self):
+        other = self.without_scores("乙")
+        rows = other._state.rows[SHEET_PARTS]
+        first, second = [part_id for part_id, row in rows.items() if row["md5"]][:2]
+        with self.assertRaises(ScoreNotHere):
+            other.swap_scores(first, second)
+
+    def test_after_thirty_days_it_is_gone(self):
+        self.core.remove_voice(self.piece.voices[0].part_id)
+        self.settled()
+        self.jobs.advance(timedelta(days=KEPT_DAYS - 1).total_seconds())
+        self.assertEqual(self.listed(self.core), [("梆笛", "將進酒", False)])
+        self.jobs.advance(timedelta(days=1).total_seconds())
+        self.assertEqual(self.core.thrown, ())
+        self.core = self.computer("甲")
+        state = self.kept(self.core)
+        self.assertEqual((state.thrown, state.drive_bin), ((), {}))
+        self.assertTrue(self.core.score_path(self.piece.voices[0].md5), "還復原得回來的留著")
+
+
+if __name__ == "__main__":
+    unittest.main()

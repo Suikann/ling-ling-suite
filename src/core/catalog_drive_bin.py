@@ -1,0 +1,201 @@
+# -*- coding: utf-8 -*-
+"""
+哪幾個 Drive 檔該在垃圾桶裡、哪幾個要拿回來
+
+記在 CatalogState 的 drive_bin：檔（資料夾前面加 FOLDER）→ 什麼時候丟的，還沒看過的是空字串。同一個檔該丟還是該拿回來不必另外記，
+看它現在有沒有人登記：人刪掉又馬上復原、丟到一半又拿回來，最後都照譜庫的樣子。
+
+誰丟：在哪一台電腦刪的由那一台丟，等試算表上也刪掉了才丟。別台刪掉的，只有這台電腦傳上去、試算表還不知道的那個檔才由這台丟。
+丟過的檔後來又登記了（別台電腦拿回來的，這台剛好晚一步才丟），也由這裡拿回來。
+
+這裡的函式都不改東西：吃一份 CatalogState，交出另一份，由譜庫核心一次寫下。
+
+使用範例：
+    state = with_own_change(before, state)
+    for task in bin_tasks(state, base):
+        task.file_id, task.is_wanted
+    state = with_thrown_away(state, task.key, "2026-12-27T01:56:00+08:00")
+"""
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from typing import Dict, Iterable, List, Mapping, Optional, Set, Tuple
+
+from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS
+from core.catalog_rows import Row, Rows
+from core.catalog_scores import ScorePlace, same_scores, score_place
+from core.catalog_state import CatalogState
+from core.catalog_thrown import KEPT_DAYS
+
+# 版本的資料夾在 drive_bin 的鍵前面加這個，後面是它的 Drive ID
+FOLDER = "folder/"
+
+
+@dataclass(frozen=True)
+class BinTask:
+    """要看一下的一個檔或資料夾
+
+    Attributes:
+        key: 它在 drive_bin 的鍵
+        is_wanted: 譜庫還要它：在垃圾桶裡的拿回來；不要的丟進垃圾桶
+        place: 是哪一份譜；丟掉的與資料夾是 None
+    """
+    key: str
+    is_wanted: bool
+    place: Optional[ScorePlace] = None
+
+    @property
+    def is_folder(self) -> bool:
+        """是版本的資料夾"""
+        return self.key.startswith(FOLDER)
+
+    @property
+    def file_id(self) -> str:
+        """Drive 上的 ID"""
+        return self.key[len(FOLDER):] if self.is_folder else self.key
+
+
+# --- 記下要丟、要拿回來的 ---
+
+def with_own_change(before: CatalogState, after: CatalogState) -> CatalogState:
+    """人在這台電腦改了（連同復原與重做）：不再登記的檔要丟，又登記的要看它是不是在垃圾桶裡"""
+    lost, back = _differences(before, after)
+    return _with_bin(after, {*lost, *back})
+
+
+def with_others_change(before: CatalogState, after: CatalogState, base: Rows) -> CatalogState:
+    """跟 Google 上的合好了：這台電腦傳上去、試算表從來不知道的檔，沒有人要了就由這台電腦丟；丟過的又有人登記了就拿回來
+
+    Args:
+        before: 合之前的
+        after: 合好的
+        base: 合之前上次同步時的樣子
+    """
+    lost, back = _differences(before, after)
+    known = _registered(base)
+    return _with_bin(after, {*(key for key in lost if key not in known), *(key for key in back if key in after.drive_bin)})
+
+
+def _with_bin(state: CatalogState, keys: Iterable[str]) -> CatalogState:
+    """這幾個要看一下"""
+    found = dict.fromkeys(keys, "")
+    return replace(state, drive_bin={**state.drive_bin, **found}) if found else state
+
+
+def _differences(before: CatalogState, after: CatalogState) -> Tuple[Set[str], Set[str]]:
+    """不再有人要的，與新登記的"""
+    if before.uploads == after.uploads and same_scores(before.rows, after.rows):
+        return set(), set()  # 改人數這種的很常見，不必整份看
+    return _used(before) - _used(after), _registered(after.rows) - _registered(before.rows)
+
+
+def _registered(rows: Rows) -> Set[str]:
+    """登記在分譜與版本上的"""
+    return {
+        *(part["drive_file_id"] for part in rows[SHEET_PARTS].values() if part["drive_file_id"]),
+        *(FOLDER + edition["drive_folder_id"] for edition in rows[SHEET_EDITIONS].values() if edition["drive_folder_id"]),
+    }
+
+
+def _used(state: CatalogState) -> Set[str]:
+    """登記的，與正要傳上去的：回應沒收到時，檔可能已經在 Drive 上了"""
+    return _registered(state.rows) | {
+        file_id for part_id, file_id in state.uploads.items() if file_id and _has_content(state.rows, part_id)
+    }
+
+
+def _has_content(rows: Rows, part_id: str) -> bool:
+    """分譜還在，而且有譜；沒有的，uploads 只是記得它原本的檔，放回來時才接得上"""
+    return bool(rows[SHEET_PARTS].get(part_id, {}).get("md5"))
+
+
+# --- 要做什麼 ---
+
+def bin_tasks(state: CatalogState, base: Optional[Rows]) -> List[BinTask]:
+    """要丟、要拿回來的，檔在資料夾前面：資料夾要等裡面的都丟了才看得出是不是空的
+
+    試算表上還登記著的先不丟：還沒送出去，或跟別台電腦改到同一處、還沒選。
+
+    Args:
+        state: 這台電腦的譜庫
+        base: 上次同步時的樣子
+    """
+    if not any(at == "" for at in state.drive_bin.values()):
+        return []
+    used = _used(state)
+    held = _registered(base) if base is not None else set()
+    for conflict in state.conflicts:
+        held |= _registered({SHEET_PARTS: {}, SHEET_EDITIONS: {}, **conflict.theirs})
+    parts = {part["drive_file_id"]: part_id for part_id, part in state.rows[SHEET_PARTS].items() if part["drive_file_id"]}
+    tasks = [
+        BinTask(key, key in used, score_place(state.rows, parts[key]) if key in parts else None)
+        for key, at in state.drive_bin.items() if at == "" and (key in used or key not in held)
+    ]
+    files = [task for task in tasks if not task.is_folder]
+    waits = any(at == "" and not key.startswith(FOLDER) for key, at in state.drive_bin.items())
+    return files + [task for task in tasks if task.is_folder and (task.is_wanted or not waits)]
+
+
+def unseen_files(state: CatalogState) -> Set[str]:
+    """還沒看過在不在垃圾桶裡的檔：看過之後才能把譜傳上去"""
+    return {key for key, at in state.drive_bin.items() if at == ""}
+
+
+# --- 做到哪裡了 ---
+
+def with_thrown_away(state: CatalogState, task: BinTask, at: str) -> CatalogState:
+    """丟進垃圾桶了，或本來就不在；丟的時候人又拿回來了的，還要再看一次"""
+    if task.key not in state.drive_bin or task.key in _used(state):
+        return state
+    return replace(state, drive_bin={**state.drive_bin, task.key: at})
+
+
+def with_seen(state: CatalogState, task: BinTask) -> CatalogState:
+    """看過了，已經不在垃圾桶裡：不必再記著；看的時候人又刪掉了的，還要丟"""
+    if task.key not in state.drive_bin or task.key not in _used(state):
+        return state
+    return replace(state, drive_bin={key: at for key, at in state.drive_bin.items() if key != task.key})
+
+
+def with_lost_file(state: CatalogState, task: BinTask, is_here: bool) -> CatalogState:
+    """登記的檔 Drive 上已經沒有了：拿掉登記，這台電腦有內容的另外傳一個；沒有的，那個聲部就是缺譜
+
+    Args:
+        state: 現在的內容
+        task: 看的是哪一個
+        is_here: 內容在這台電腦上
+    """
+    rows, known = state.rows, dict(state.known_on_drive)
+    uploads = {part_id: "" if file_id == task.key else file_id for part_id, file_id in state.uploads.items()}
+    changed: Dict[str, Row] = {}
+    for part_id, part in rows[SHEET_PARTS].items():
+        if part["drive_file_id"] == task.key:
+            changed[part_id] = {**part, "drive_file_id": "", "file_name": "", **({} if is_here else {"md5": ""})}
+            known.pop(part_id, None)
+            uploads.pop(part_id, None)
+            if is_here:
+                uploads[part_id] = ""
+    sheets: Dict[str, Mapping[str, Row]] = {SHEET_PARTS: {**rows[SHEET_PARTS], **changed}} if changed else {}
+    if task.is_folder:
+        sheets[SHEET_EDITIONS] = {
+            edition_id: {**row, "drive_folder_id": ""} if row["drive_folder_id"] == task.file_id else row
+            for edition_id, row in rows[SHEET_EDITIONS].items()
+        }
+    return replace(
+        state, rows={**rows, **sheets}, uploads=uploads, known_on_drive=known,
+        drive_bin={key: at for key, at in state.drive_bin.items() if key != task.key},
+    )
+
+
+def without_old(state: CatalogState, now: datetime) -> CatalogState:
+    """丟了 30 天的不再記著，沒有譜了的分譜原本是哪個檔也是：Google 已經清掉了"""
+    old = {
+        key for key, at in state.drive_bin.items() if at and now - datetime.fromisoformat(at) >= timedelta(days=KEPT_DAYS)
+    }
+    if not old:
+        return state
+    return replace(
+        state, drive_bin={key: at for key, at in state.drive_bin.items() if key not in old},
+        uploads={
+            part_id: file_id for part_id, file_id in state.uploads.items() if file_id not in old or _has_content(state.rows, part_id)
+        },
+    )

@@ -1269,6 +1269,16 @@ class CatalogService:
             pdfs=[f for f in children if f.mime_type == DRIVE_PDF_MIME],
         )
 
+    def has_contents(self, folder_id: str) -> bool:
+        """Drive 上的一個資料夾裡有沒有東西；只有空的子資料夾時算沒有，垃圾桶裡的不算
+
+        Raises:
+            CatalogError: 讀不到
+        """
+        return any(
+            each.mime_type != DRIVE_FOLDER_MIME or self.has_contents(each.id) for each in self._children(folder_id)
+        )
+
     def piece_detail(self, piece_id: str) -> Optional[PieceDetail]:
         """讀一首曲目的完整資訊（作曲家、版本、樂章、分譜、演出紀錄、整首的時長），兩次請求
 

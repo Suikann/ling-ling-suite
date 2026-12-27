@@ -19,7 +19,7 @@ from typing import Sequence
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.catalog_constants import SHEET_PARTS
+from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_elsewhere import TakenItem
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_state import unpacked
@@ -27,7 +27,7 @@ from core.catalog_steps import RowChange
 from core.models import Headcount
 from core.preset_sheets import PRESET_SHEETS
 from services.catalog_core import CatalogCore
-from tests.catalog_core_case import CoreTestCase
+from tests.catalog_core_case import CoreTestCase, add_places
 from tests.failing_writes import FailingWrites
 from tests.random_cuts import RandomCuts
 from tests.synthetic_pdfs import numbered_pdf
@@ -44,16 +44,17 @@ HEADCOUNTS = (Headcount(), Headcount(2), Headcount(1, 3), Headcount(2, None, Tru
 class Turn:
     """做一次隨便什麼：哪一個譜庫、哪一首、哪一列都由亂數挑"""
 
-    def __init__(self, core: CatalogCore, chance: random.Random, number: int, combined: Sequence[str], cuts: RandomCuts):
+    def __init__(self, core: CatalogCore, chance: random.Random, number: int, outside: str, combined: Sequence[str], cuts: RandomCuts):
         """
         Args:
             core: 譜庫
             chance: 亂數
             number: 這一輪的第幾件，新的曲名用
+            outside: 使用者放譜的資料夾
             combined: 匯入時可以一起放進去的合併譜
             cuts: 亂切用的
         """
-        self.core, self.chance, self.number, self.combined, self.cuts = core, chance, number, combined, cuts
+        self.core, self.chance, self.number, self.outside, self.combined, self.cuts = core, chance, number, outside, combined, cuts
         pieces = core.view.pieces
         self.piece = core.view.piece(chance.choice(pieces).id) if pieces else None
         self.voice = chance.choice(self.piece.voices) if self.piece and self.piece.voices else None
@@ -62,6 +63,36 @@ class Turn:
         """這一首的哪一個聲部，或哪個都不是"""
         return self.chance.choice(("", *(voice.part_id for voice in self.piece.voices)))
 
+    def any_score(self) -> str:
+        """使用者電腦上的一份譜；只有幾種內容，常常跟別的聲部一樣，偶爾就是合併譜那一份"""
+        if self.chance.random() < 0.1:
+            return self.chance.choice(self.combined)
+        number = self.chance.randint(1, 8)
+        path = os.path.join(self.outside, f"{number}.pdf")
+        return path if os.path.exists(path) else numbered_pdf(path, os.path.basename(path), pages=1 + number % 3)
+
+    def import_piece(self) -> None:
+        """匯入一首；有的再加上第二個版本與兩個樂章，復原時算一步"""
+        voices = tuple(
+            VoiceImport(self.chance.choice(VOICES), self.any_score() if self.chance.random() < 0.5 else "")
+            for _voice in range(self.chance.randint(0, 6))
+        )
+        with self.core.one_step():
+            piece_id = self.core.import_piece(
+                PieceImport(
+                    f"第 {self.number} 首", self.chance.choice(("", "顧冠仁", "盧亮輝")), "", voices,
+                    tuple(path for path in self.combined if self.chance.random() < 0.5),
+                ),
+            )
+            if self.chance.random() < 0.4:
+                self.core._change(lambda edits: add_places(edits, piece_id))
+
+    def remove_one_of(self, sheet: str, remove) -> None:
+        """刪掉這一首的一個版本或樂章；只有一個版本時不刪"""
+        found = [row_id for row_id, row in self.core._state.rows[sheet].items() if row["piece_id"] == self.piece.id]
+        if len(found) > (sheet == SHEET_EDITIONS):
+            remove(self.chance.choice(found))
+
     def any_section(self) -> str:
         """這種樂團的哪個聲部組，或未設定"""
         return self.chance.choice(("", *self.piece.sections, self.voice.section))
@@ -69,11 +100,7 @@ class Turn:
 
 # 每一種改動；沒有曲目、沒有聲部時改成匯入、新增
 ACTIONS = {
-    "import_piece": lambda turn: turn.core.import_piece(PieceImport(
-        f"第 {turn.number} 首", turn.chance.choice(("", "顧冠仁", "盧亮輝")), "",
-        tuple(VoiceImport(turn.chance.choice(VOICES), "") for _voice in range(turn.chance.randint(0, 6))),
-        tuple(path for path in turn.combined if turn.chance.random() < 0.5),
-    )),
+    "import_piece": lambda turn: turn.import_piece(),
     "add_voice": lambda turn: turn.core.add_voice(turn.piece.id, "", turn.chance.choice(VOICES), turn.any_voice()),
     "use_preset": lambda turn: turn.core.use_preset(turn.piece.id, "", turn.chance.choice(PRESET_SHEETS).voices),
     "rename_voice": lambda turn: turn.core.rename_voice(turn.voice.part_id, turn.chance.choice(VOICES)),
@@ -86,8 +113,16 @@ ACTIONS = {
     ),))),
     "take_cut": lambda turn: turn.cuts.cut_somehow(turn.core, turn.chance.choice(
         [row.part_id for row in (*turn.piece.combined, *turn.piece.combined, *turn.piece.voices)])),
+    "put_score": lambda turn: turn.core.put_score(
+        turn.piece.id, "", turn.chance.choice((turn.piece.score, turn.voice)).part_id, turn.any_score()),
+    "swap_scores": lambda turn: turn.core.swap_scores(turn.voice.part_id, turn.chance.choice(turn.piece.voices).part_id),
+    "drop_score": lambda turn: turn.core.drop_score(turn.voice.part_id),
+    "remove_piece": lambda turn: turn.core.remove_piece(turn.piece.id),
+    "remove_edition": lambda turn: turn.remove_one_of(SHEET_EDITIONS, turn.core.remove_edition),
+    "remove_movement": lambda turn: turn.remove_one_of(SHEET_MOVEMENTS, turn.core.remove_movement),
+    "take_back": lambda turn: turn.core.take_back(turn.chance.choice(turn.core.thrown).mark) if turn.core.thrown else None,
 }
-_NEEDS_NO_VOICE = ("import_piece", "add_voice", "use_preset")
+_NEEDS_NO_VOICE = ("import_piece", "add_voice", "use_preset", "remove_piece", "remove_edition", "remove_movement", "take_back")
 
 
 class Round(CoreTestCase):
@@ -106,7 +141,7 @@ class Round(CoreTestCase):
         """
         chance, self.files, self.made = random.Random(seed), FailingWrites(), 0
         self.combined = [
-            numbered_pdf(os.path.join(self.outside, f"{pages}.pdf"), f"ALL{pages}", pages=pages) for pages in (5, 3)
+            numbered_pdf(os.path.join(self.outside, f"合併譜{pages}.pdf"), f"ALL{pages}", pages=pages) for pages in (5, 3)
         ]
         self.cuts = RandomCuts(chance)
         core = self.open(self.files)
@@ -143,7 +178,7 @@ class Round(CoreTestCase):
     def do_something(self, core: CatalogCore, chance: random.Random):
         """隨便改一次；偶爾寫不進去，那一次就當沒有做"""
         self.made += 1
-        turn = Turn(core, chance, self.made, self.combined, self.cuts)
+        turn = Turn(core, chance, self.made, self.outside, self.combined, self.cuts)
         names = [name for name in ACTIONS if turn.voice or turn.piece and name in _NEEDS_NO_VOICE] or ["import_piece"]
         if chance.random() < 0.08:
             self.files.block(os.path.join(self.catalog, "catalog.json"))

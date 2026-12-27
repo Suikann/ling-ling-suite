@@ -336,7 +336,7 @@ def _file_link(part: Optional[Part], text: str) -> LinkedText:
 
 
 def _performances_rows(content: CatalogContent) -> List[PageRow]:
-    """演出的每一列：依日期與節目序，沒有日期的在最後；曲目已經不在曲目工作表的，曲名空白"""
+    """演出的每一列：依日期與節目序，沒有日期的在最後；曲目已經不在曲目工作表的，照刪掉時記的寫，沒有記的空白"""
     statuses, translated = (
         {status.value: in_language(names, locale) for status, names in PERFORMANCE_STATUS_LABELS.items()}
         for locale in (content.locale, content.other_locale)
@@ -348,18 +348,18 @@ def _performances_rows(content: CatalogContent) -> List[PageRow]:
     ))
     return [
         PageRow(performance.id, performance.piece_id, {key: LinkedText(value.strip()) for key, value in {
-            "date": performance.performance_date, "piece": content.piece_texts.get(performance.piece_id, ""),
+            "date": performance.performance_date, "piece": content.piece_texts.get(performance.piece_id, performance.piece_title),
             "label": content.edition_labels.get(performance.edition_id, ""), "venue": performance.venue,
             "conductor": performance.conductor, "ensemble": performance.ensemble,
             # 不認得的狀態照原樣
             "status": statuses.get(performance.status.strip(), performance.status),
             "order": performance.program_order, "notes": performance.notes,
             "concert": content.concert_names.get(performance.concert_id, ""),
-            "movement": movements.get(performance.movement_id, ""), "soloist": performance.soloist,
+            "movement": movements.get(performance.movement_id, performance.movement_title), "soloist": performance.soloist,
             # 只寫跟樂譜不同的；這場人數做好之前都是空白
             "headcount": "",
         }.items()}, {
-            "piece": LinkedText(content.translated_texts.get(performance.piece_id, "")),
+            "piece": LinkedText(content.translated_texts.get(performance.piece_id, performance.piece_title)),
             "status": LinkedText(translated.get(performance.status.strip(), performance.status.strip())),
         })
         for performance in ordered
@@ -367,14 +367,14 @@ def _performances_rows(content: CatalogContent) -> List[PageRow]:
 
 
 def _loans_rows(content: CatalogContent) -> List[PageRow]:
-    """外借的每一列：借出一次一列，依記下的先後；版本已經不在的，曲名空白"""
+    """外借的每一列：借出一次一列，依記下的先後；版本已經不在的，曲名照刪掉時記的寫，沒有記的空白"""
     pieces = {edition.id: piece_id for piece_id, editions in content.editions_of.items() for edition in editions}
     return [
         PageRow(loan.id, pieces.get(loan.edition_id, ""), {key: LinkedText(value.strip()) for key, value in {
-            "date": loan.date, "piece": content.piece_texts.get(pieces.get(loan.edition_id, ""), ""),
+            "date": loan.date, "piece": content.piece_texts.get(pieces.get(loan.edition_id, ""), loan.piece_title),
             "label": content.edition_labels.get(loan.edition_id, ""), "borrower": loan.borrower, "items": loan.items,
             "notes": loan.notes,
-        }.items()}, {"piece": LinkedText(content.translated_texts.get(pieces.get(loan.edition_id, ""), ""))})
+        }.items()}, {"piece": LinkedText(content.translated_texts.get(pieces.get(loan.edition_id, ""), loan.piece_title))})
         for loan in content.loans
     ]
 

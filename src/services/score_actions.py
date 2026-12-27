@@ -1,0 +1,220 @@
+# -*- coding: utf-8 -*-
+"""
+譜庫核心的換譜、刪除與找回：CatalogCore 的一部分，分開放才看得完
+
+規則在 core/score_edits.py（改什麼）與 core/catalog_take_back.py（記下什麼、怎麼拿回來）；Drive 的垃圾桶由
+services/catalog_trash.py 在背後跟上。
+
+使用範例：
+    core.put_score(piece.id, "", voice.part_id, "/home/me/二胡.pdf")
+    core.drop_score(voice.part_id)
+    entry = core.thrown[0]
+    core.bring_scores(entry.scores, lambda fetched: core.take_back(entry.mark, fetched.lost))
+"""
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Tuple
+
+from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
+from core.catalog_errors import CatalogErrorKind, as_catalog_error
+from core.catalog_state import CatalogState
+from core.catalog_steps import Spot
+from core.catalog_take_back import OldScore, ThrownEntry, taken_back, thrown_entries
+from core.import_draft import ScoreFile
+from core.locale import phrase
+from core.score_edits import drop_score, put_score, remove_edition, remove_movement, remove_piece, swap_scores
+from core.voice_edits import NotThere
+from services.catalog_trash import fetched_content
+from services.google_link import Halt, Turn
+from services.import_reader import probed
+from services.jobs import Lane
+
+if TYPE_CHECKING:
+    from services.catalog_core import CatalogCore
+
+
+class UnreadableScore(Exception):
+    """這份 PDF 打不開，不放進譜庫
+
+    Attributes:
+        file: 是哪一份、為什麼
+    """
+
+    def __init__(self, file: ScoreFile):
+        """
+        Args:
+            file: 打不開的檔
+        """
+        super().__init__(file.path)
+        self.file = file
+
+
+class ScoreNotHere(Exception):
+    """這份譜還沒抄到這台電腦上，不能對調"""
+
+
+@dataclass(frozen=True)
+class Fetched:
+    """向 Google 要以前的譜的結果
+
+    Attributes:
+        lost: 這台電腦與 Google 上都沒有了的
+        failed: 要到一半沒做成的原因（連不上、要重新登入…）；這時哪幾份沒有了還不知道
+    """
+    lost: Tuple[OldScore, ...] = ()
+    failed: Optional[CatalogErrorKind] = None
+
+
+class ScoreActions:
+    """譜庫核心的換譜、刪除與找回；丟得出 NotThere（已經不在）、CatalogReadOnly 與 OSError（寫不進這台電腦）"""
+
+    def put_score(self: "CatalogCore", piece_id: str, movement_id: str, part_id: str, path: str) -> str:
+        """放上一份譜，或換掉原本的；使用者的檔只讀
+
+        Args:
+            piece_id: 哪一首
+            movement_id: 哪個樂章；整首的為空字串
+            part_id: 哪個聲部或總譜那一列；還沒有總譜那一列時為空字串，放上的是總譜
+            path: 使用者的檔
+
+        Returns:
+            分譜的編號
+
+        Raises:
+            UnreadableScore: 打不開；原本的譜不動
+        """
+        self._check_writable()
+        file = probed(path)
+        if file.defect is not None:
+            raise UnreadableScore(file)
+        with self._holding():
+            kept = self._store.keep(path)
+            try:
+                return self._change(
+                    lambda edits: put_score(edits, piece_id, movement_id, part_id, kept.md5),
+                    lambda placed: Spot(piece_id=piece_id, movement_id=movement_id, part_id=placed),
+                )
+            except Exception:
+                self._discard_unused([kept.md5] if kept.is_new else [])
+                raise
+
+    def swap_scores(self: "CatalogCore", part_id: str, other_id: str) -> None:
+        """兩個聲部的譜對調；其中一個缺譜時是把譜給它
+
+        Raises:
+            ScoreNotHere: 有一份還沒抄到這台電腦上，換過去之後就沒有內容可以傳
+        """
+        def plan(edits) -> None:
+            """兩份都在才對調"""
+            parts = [self._state.rows[SHEET_PARTS].get(each, {}) for each in (part_id, other_id)]
+            if any(part.get("md5") and not self._has_score(part["md5"]) for part in parts):
+                raise ScoreNotHere(part_id)
+            swap_scores(edits, part_id, other_id)
+        self._change(plan, lambda _done: self._spot_of(part_id))
+
+    def drop_score(self: "CatalogCore", part_id: str) -> None:
+        """刪掉一份譜，聲部留著，變成缺譜"""
+        self._change(lambda edits: drop_score(edits, part_id), lambda _done: self._spot_of(part_id))
+
+    def remove_piece(self: "CatalogCore", piece_id: str) -> None:
+        """刪掉一首；演出與外借的紀錄留著。譜還在華夏上時丟出 OnHuaXia（core/score_edits.py），下面兩個也是"""
+        self._change(lambda edits: remove_piece(edits, piece_id), lambda _done: Spot(piece_id=piece_id))
+
+    def remove_edition(self: "CatalogCore", edition_id: str) -> None:
+        """刪掉其中一個版本"""
+        self._change(
+            lambda edits: remove_edition(edits, edition_id),
+            lambda _done: Spot(piece_id=self._state.rows[SHEET_EDITIONS][edition_id]["piece_id"]),
+        )
+
+    def remove_movement(self: "CatalogCore", movement_id: str) -> None:
+        """刪掉其中一個樂章"""
+        self._change(
+            lambda edits: remove_movement(edits, movement_id),
+            lambda _done: Spot(piece_id=self._state.rows[SHEET_MOVEMENTS][movement_id]["piece_id"], movement_id=movement_id),
+        )
+
+    # --- 找回 ---
+
+    @property
+    def thrown(self: "CatalogCore") -> Tuple[ThrownEntry, ...]:
+        """30 天內換掉與刪掉、還拿得回來的，新的在前"""
+        state = self._state
+        return thrown_entries(state.thrown, state.rows, self._now())
+
+    def old_scores(self: "CatalogCore", part_id: str) -> Tuple[ThrownEntry, ...]:
+        """一個聲部以前的譜，新的在前"""
+        return tuple(entry for entry in self.thrown if entry.is_score and entry.part_id == part_id)
+
+    def pages_of(self: "CatalogCore", md5: str) -> int:
+        """一份譜有幾頁；不在這台電腦上、打不開時是 0"""
+        if md5 not in self._page_counts:
+            path = self._store.score_path(md5)
+            if not path:
+                return 0
+            self._page_counts[md5] = probed(path).pages
+        return self._page_counts[md5]
+
+    def take_back(self: "CatalogCore", mark: str, lost: Sequence[OldScore] = ()) -> ThrownEntry:
+        """拿回來，放回原本的地方；換掉的是換回去，現在那份留 30 天
+
+        Args:
+            mark: 哪一件（ThrownEntry.mark）
+            lost: bring_scores 說已經沒有了的：那幾個聲部回來時是缺譜
+
+        Returns:
+            拿回來的是什麼
+
+        Raises:
+            NotThere: 已經拿回來了、過期了，或放不回去
+        """
+        entry = next((each for each in self.thrown if each.mark == mark), None)
+        if entry is None:
+            raise NotThere(mark)
+
+        def back(state: CatalogState) -> Tuple[CatalogState, ThrownEntry]:
+            """改回去之後的內容"""
+            thrown = next((each for each in state.thrown if each.mark == mark), None)
+            rows = taken_back(thrown, state.rows, lost).rows if thrown else state.rows
+            if not thrown or thrown.score is None and thrown.row_id not in rows[thrown.sheet]:
+                raise NotThere(mark)
+            return replace(state, rows=rows), entry
+        return self._apply(back, lambda _done: Spot(
+            piece_id=entry.piece_id, movement_id=entry.movement_id, part_id=entry.part_id,
+        ))
+
+    def bring_scores(self: "CatalogCore", scores: Sequence[OldScore], done: Callable[[Fetched], None]) -> None:
+        """看以前的譜或拿回來之前，先讓內容都在這台電腦上：都在時馬上呼叫 done，不然在背後向 Google 要，要完在背後呼叫
+
+        Args:
+            scores: 哪幾份（ThrownEntry.scores）
+            done: 收下結果；換了譜庫、重新登入時不會呼叫
+        """
+        wanted = [each for each in scores if each.md5 and not self._has_score(each.md5)]
+        if not wanted:
+            done(Fetched())
+        elif self._link is None:
+            done(Fetched(tuple(wanted)))
+        elif not self._link.can_work:
+            turn = self._link.turn  # 沒登入時還沒開始，登入過期時停著
+            signed_in = turn.is_current and turn.halted is not Halt.SIGN_IN
+            done(Fetched(failed=CatalogErrorKind.OFFLINE if signed_in else CatalogErrorKind.SIGN_IN))
+        else:
+            self._link.run(Lane.SCORES, lambda turn: done(self._bring(turn, wanted)))
+
+    def _bring(self: "CatalogCore", turn: Turn, wanted: Sequence[OldScore]) -> Fetched:
+        """一份一份向 Google 要"""
+        lost: List[OldScore] = []
+        try:
+            for each in wanted:
+                with turn.service() as service:
+                    content = fetched_content(service, each.file_id, each.md5)
+                if content is None:
+                    lost.append(each)
+                else:
+                    self._store.put(each.md5, content)
+        except Exception as error:
+            turn.note(error, phrase("catalog.action.fetch_score"))
+            turn.halts(error)
+            return Fetched(failed=as_catalog_error(error).kind)
+        turn.worked()
+        return Fetched(tuple(lost))

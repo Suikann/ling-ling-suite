@@ -87,6 +87,11 @@ class ScoreUploads:
                 LackingScore(each.place, self._queue.failed[each.key]) for each in self._wanted if each.key in self._queue.failed
             )
 
+    @property
+    def running_files(self) -> Set[str]:
+        """正在傳的是哪幾個 Drive 檔"""
+        return {each.file_id for each in self._queue.running}
+
     # --- 開始、接著做（services/google_link.py 的 Member）---
 
     def begin(self) -> None:

@@ -29,7 +29,7 @@ import threading
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, TypeVar
 
@@ -38,6 +38,7 @@ from core.catalog_conflicts import Conflict, still_open
 from core.catalog_constants import CHANGED_ON_SHEET, NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_PARTS, STAMPS
 from core.catalog_cuts import CutDraft, cut_made, still_kept, take_cut
 from core.catalog_decisions import Decision, Picked, Retyped
+from core.catalog_drive_bin import bin_tasks, unseen_files, with_others_change, with_own_change, without_old
 from core.catalog_edits import SheetEdits
 from core.catalog_elsewhere import Elsewhere, FromPages, TakenItem, ToChoose, Unread, removal_of
 from core.catalog_elsewhere import found as found_elsewhere
@@ -51,8 +52,10 @@ from core.catalog_rows import Rows
 from core.catalog_state import CatalogState, rows_of, with_discarded
 from core.catalog_status import CatalogStatus, StatusKind, Why
 from core.catalog_steps import STEPS_KEPT, Answer, Area, Spot, Step
+from core.catalog_take_back import with_new
 from core.catalog_take_in_report import TakeInReport
 from core.catalog_taken import Taken, with_taken
+from core.catalog_thrown import without_expired
 from core.catalog_trouble import Trouble, TroubleKind
 from core.catalog_undo import joined, reverted, step_between, with_merged_composers
 from core.catalog_unsent import Outgoing, outgoing, settled, unsent_places
@@ -65,6 +68,7 @@ from core.models import Headcount
 from core.voice_edits import NotThere, add_voice, move_voice, remove_voice, rename_voice, set_headcount, set_section, use_preset
 from services.catalog_mirror import CatalogMirror
 from services.catalog_sending import CatalogSending
+from services.catalog_trash import DriveTrash
 from services.catalog_uploads import ScoreUploads
 from services.catalog_writer import ByCore, CatalogBatch
 from services.cut_desk import CutDesk
@@ -72,8 +76,12 @@ from services.file_service import FileService
 from services.google_link import GoogleLink, Remote, Turn
 from services.import_reader import read_scores
 from services.local_catalog import Importing, LocalCatalog
+from services.score_actions import ScoreActions
 
 T = TypeVar("T")
+
+# 多久看一次有沒有滿 30 天的、用不到的譜檔
+_CLEAN_EVERY = timedelta(days=1)
 
 
 class CatalogReadOnly(Exception):
@@ -147,8 +155,8 @@ def _listen(listeners: List[Callable[[], None]], listener: Callable[[], None]) -
     return stop
 
 
-class CatalogCore:
-    """一個譜庫"""
+class CatalogCore(ScoreActions):
+    """一個譜庫；換譜、刪除與找回在 services/score_actions.py"""
 
     def __init__(
         self, folder: str, files: FileService, locale: str, remote: Optional[Remote] = None, device: str = "",
@@ -173,7 +181,7 @@ class CatalogCore:
         self._listeners: List[Callable[[], None]] = []
         self._status_listeners: List[Callable[[], None]] = []
         opened = self._store.open(locale)
-        self._state = replace(opened.state, cuts=still_kept(opened.state.cuts, self._now()))
+        self._state = opened.state
         self._base = opened.base
         self._cuts = CutDesk(self._store, lambda: self._state, self._now, _random_id, opened.drafts)
         self._trouble = opened.trouble
@@ -188,6 +196,9 @@ class CatalogCore:
         self._mirror: Optional[CatalogMirror] = None
         self._sending: Optional[CatalogSending] = None
         self._uploads: Optional[ScoreUploads] = None
+        self._trash: Optional[DriveTrash] = None
+        self._page_counts: Dict[str, int] = {}  # 看過的譜有幾頁
+        self._held = 0                   # 正在抄譜進來、還沒寫進譜庫的有幾件：這時不清譜檔
         if remote is not None and not self._read_only:
             self._link = GoogleLink(remote, self._tell_status)
             keeper = _Keeper(self)
@@ -195,17 +206,21 @@ class CatalogCore:
             self._sending = CatalogSending(
                 self._link, remote.jobs, keeper, self._mirror.read_again, self._mirror.note_sent, self._tell_status,
             )
-            self._uploads = ScoreUploads(self._store, self._link, keeper, self._tell_status)
-            for member in (self._mirror, self._sending, self._uploads):
+            self._uploads = ScoreUploads(self._store, self._link, keeper, self._after_upload)
+            self._trash = DriveTrash(self._store, self._link, keeper, self._now, self._uploading, self._tell_status)
+            for member in (self._mirror, self._sending, self._uploads, self._trash):
                 self._link.join(member)
             uploads = {**opened.state.uploads, **unmarked_parts(opened.state, opened.base, self._has_score)}
-            self._state = replace(self._state, uploads=still_wanted(
+            self._state = replace(opened.state, uploads=still_wanted(
                 uploads, opened.state.rows, opened.base, opened.state.known_on_drive,
             ))
             self._look_over()
-        self._view = CatalogView(opened.state)
+        self._can_clean, self._cleaned = opened.can_clean, None  # 清得了譜檔；上次什麼時候清的
+        self._view = CatalogView(self._state)
         importing = opened.importing
         self._unfinished = importing.title if importing and not self._view.has(*importing) else ""
+        with self._lock:
+            self._clean_up()
 
     # --- 讀 ---
 
@@ -255,7 +270,7 @@ class CatalogCore:
 
     def _google_status(self) -> CatalogStatus:
         """讀與抄的那一邊說的，加上還沒送的：沒傳上去的先說，再來是正在傳、正在抄"""
-        status, failed = self._mirror.status, self._uploads.not_sent
+        status, failed = self._mirror.status, (*self._uploads.not_sent, *self._trash.not_back)
         unsent = self._unsent - {(SHEET_PARTS, each.place.part_id) for each in failed}
         trouble, to_choose = self._sending.trouble, len(self.elsewhere.to_choose)
         troubles = tuple(dict.fromkeys((*status.troubles, *((trouble,) if trouble else ()))))
@@ -367,17 +382,18 @@ class CatalogCore:
         self._check_writable()
         contents: Dict[str, str] = {}
         new: List[str] = []
-        try:
-            self._store.begin_import(Importing(chosen.title, chosen.composer))
-            for path in dict.fromkeys(chosen.paths):
-                contents[path], is_new = self._store.keep(path)
-                if is_new:
-                    new.append(contents[path])
-            piece_id = self._change(lambda edits: add_import(edits, chosen, contents), lambda piece_id: Spot(piece_id=piece_id))
-        except Exception:
-            self._discard_unused(new)
-            self._store.end_import()
-            raise
+        with self._holding():
+            try:
+                self._store.begin_import(Importing(chosen.title, chosen.composer))
+                for path in dict.fromkeys(chosen.paths):
+                    contents[path], is_new = self._store.keep(path)
+                    if is_new:
+                        new.append(contents[path])
+                piece_id = self._change(lambda edits: add_import(edits, chosen, contents), lambda piece_id: Spot(piece_id=piece_id))
+            except Exception:
+                self._discard_unused(new)
+                self._store.end_import()
+                raise
         self._store.end_import()
         return piece_id
 
@@ -514,21 +530,22 @@ class CatalogCore:
         if not draft.cutting.kept(voices):
             raise ValueError("nothing to keep")
         count = len(draft.cutting.kept(voices)) - len(self._cuts.left_alone(draft, voices))
-        try:
-            files = self._cuts.cut_files(draft, voices, new)
-            self._change(
-                lambda edits: take_cut(edits, draft, voices, files.contents, files.origin.applied),
-                lambda _done: Spot(piece_id=draft.piece_id, movement_id=draft.movement_id, part_id=draft.part_id),
-                lambda state: replace(state, cuts=(
-                    *still_kept(state.cuts, self._now()),
-                    cut_made(
-                        draft, files.edition_id, voices, files.contents, files.origin, self._now().isoformat(timespec="seconds"),
-                    ),
-                )),
-            )
-        except Exception:
-            self._discard_unused(new)
-            raise
+        with self._holding():
+            try:
+                files = self._cuts.cut_files(draft, voices, new)
+                self._change(
+                    lambda edits: take_cut(edits, draft, voices, files.contents, files.origin.applied),
+                    lambda _done: Spot(piece_id=draft.piece_id, movement_id=draft.movement_id, part_id=draft.part_id),
+                    lambda state: replace(state, cuts=(
+                        *still_kept(state.cuts, self._now()),
+                        cut_made(
+                            draft, files.edition_id, voices, files.contents, files.origin, self._now().isoformat(timespec="seconds"),
+                        ),
+                    )),
+                )
+            except Exception:
+                self._discard_unused(new)
+                raise
         self._cuts.drop(draft)
         return count
 
@@ -637,7 +654,7 @@ class CatalogCore:
             self._tell_status()
 
     def _keep_step(self, state: CatalogState, step: Step, base: Optional[Rows] = None) -> None:
-        """寫下人做的一步，記成可以復原的；又改了別的，剛剛復原的就不能重做了。_lock 拿著時呼叫
+        """寫下人做的一步，記成可以復原的，換掉與刪掉的也記下；又改了別的，剛剛復原的就不能重做了。_lock 拿著時呼叫
 
         在「算一步」的那一段裡時，併進那一段的那一步。併完等於沒有改的不算一步，這一段清掉的重做也放回去，除非別的執行緒
         這段時間也改過。
@@ -661,7 +678,7 @@ class CatalogCore:
             both = joined(steps[place], step)
             undone = unfinished.undone if both.is_empty else ()
             steps = (*steps[:place], *(() if both.is_empty else (both,)), *steps[place + 1:])
-        self._keep_changed(replace(state, steps=steps, undone=undone), base)
+        self._keep_changed(replace(self._with_thrown(state, step), steps=steps, undone=undone), base)
         if unfinished:
             unfinished.turns = self._turns
 
@@ -716,18 +733,33 @@ class CatalogCore:
         Returns:
             plan 的回傳值
         """
+        def edited(state: CatalogState) -> Tuple[CatalogState, T]:
+            """plan 改好的內容"""
+            batch = CatalogBatch(state.tables(), set(), state.locale, _random_id)
+            result = plan(batch)
+            return state.with_tables({sheet: batch.result(sheet) for sheet in NUMBERED_SHEETS}), result
+        return self._apply(edited, spot, noted)
+
+    def _apply(
+        self, change: Callable[[CatalogState], Tuple[CatalogState, T]], spot: Callable[[T], Spot],
+        noted: Callable[[CatalogState], CatalogState] = lambda state: state,
+    ) -> T:
+        """_change 的內裡：直接交出改好的內容（只換列）與回傳值，不經 SheetEdits；換掉、刪掉的也在這裡記下"""
         self._check_writable()
         with self._lock:
-            batch = CatalogBatch(self._state.tables(), set(), self._state.locale, _random_id)
-            result = plan(batch)
-            state = self._state.with_tables({sheet: batch.result(sheet) for sheet in NUMBERED_SHEETS})
+            state, result = change(self._state)
             if state == self._state:
                 self._look_over()  # 壞掉的譜換成同一份好的，內容一樣，也要再傳
                 return result
             self._keep_step(noted(state), step_between(self._state.rows, state.rows, spot(result)))
+            self._clean_up()
         self._tell()
         self._tell_status()
         return result
+
+    def _with_thrown(self, state: CatalogState, step: Step) -> CatalogState:
+        """要換成 state 了：這一次換掉、刪掉的記進去，留 30 天；復原與重做的不另外記"""
+        return replace(state, thrown=with_new(state.thrown, step, self._state.rows, state.rows, self._now(), _random_id))
 
     def _keep_changed(self, state: CatalogState, base: Optional[Rows] = None) -> None:
         """寫下人改了之後的內容，_lock 拿著時呼叫
@@ -761,11 +793,11 @@ class CatalogCore:
                 row_id: before[row_id] if row == before.get(row_id) else {**row, **stamp} if STAMPS[0] in row else row
                 for row_id, row in found.items()
             }
-        return replace(
-            with_changes(self._state, rows, base, self._has_score), steps=state.steps, undone=state.undone,
+        return with_own_change(self._state, replace(
+            with_changes(self._state, rows, base, self._has_score), steps=state.steps, undone=state.undone, thrown=state.thrown,
             conflicts=still_open(state.conflicts, rows, base if base is not None else CatalogState.empty(state.locale).rows),
             cuts=state.cuts,
-        )
+        ))
 
     @property
     def _base_rows(self) -> Rows:
@@ -785,11 +817,21 @@ class CatalogCore:
             self._wanted = _Wanted(state.rows, wanted_scores(state, self._wanted.scores if self._wanted else ()))
         self._mirror.want(self._wanted.scores)
         sheet = unsent_places(self._base_rows, state.rows, state.conflicts, held_parts(state), state.sent)
-        uploads = wanted_uploads(state, self._base)
-        self._unsent = sheet | {(SHEET_PARTS, each.place.part_id) for each in uploads}
+        uploads, tasks, unseen = wanted_uploads(state, self._base), bin_tasks(state, self._base), unseen_files(state)
+        self._unsent = sheet | {(SHEET_PARTS, each.place.part_id) for each in (*uploads, *tasks) if each.place is not None}
         has_unsent = bool(sheet or self._to_compare or self._pages.waiting) and not self._is_held
         self._sending.expect(has_unsent, touched)
-        self._uploads.want(uploads)
+        self._uploads.want([each for each in uploads if each.file_id not in unseen])
+        self._trash.want(tasks)
+
+    def _uploading(self) -> Set[str]:
+        """正在傳的是哪幾個 Drive 檔"""
+        return self._uploads.running_files
+
+    def _after_upload(self) -> None:
+        """一份傳完了，不管成不成：等它傳完才能丟的，現在可以丟了"""
+        self._trash.go_on()
+        self._tell_status()
 
     @property
     def _is_held(self) -> bool:
@@ -852,6 +894,7 @@ class CatalogCore:
             if self._base is not None and state.base and not found.is_held:  # 第一次讀到的、不知道原本是什麼的，不算收進了什麼
                 state = replace(state, taken=with_taken(state.taken, found.rows, found.both.rows, found.base, remote))
             changed = self._keep_merged(state, found, found.both, whole.sheet_ids)
+            self._clean_up()
         if changed:
             self._tell()
 
@@ -957,7 +1000,7 @@ class CatalogCore:
             return self._keep_read(replace(self._state, conflicts=found.both.conflicts), self._base_rows)
         tabs = {**state.tabs, **{sheet: tab for sheet, tab in tabs.items() if tab and sheet in NUMBERED_SHEETS}}
         state = replace(with_merged(state, both.rows, both.base, self._has_score), sent={}, conflicts=both.conflicts, tabs=tabs)
-        return self._keep_read(state, both.base)
+        return self._keep_read(with_others_change(self._state, state, self._base_rows), both.base)
 
     # --- 傳到 Drive 的 ---
 
@@ -1005,6 +1048,8 @@ class CatalogCore:
             self._look_over()
             return False
         is_same = state.rows == self._state.rows
+        if not is_same:
+            state = self._with_thrown(state, step_between(self._state.rows, state.rows, Spot()))
         view = self._view if is_same and state.locale == self._state.locale else CatalogView(state, self._view)
         if state.base and base == self._base:
             self._store.save(state)
@@ -1013,6 +1058,37 @@ class CatalogCore:
         self._state, self._base, self._view = state, base, view
         self._look_over()
         return not is_same
+
+    def _clean_up(self) -> None:
+        """一天一次：滿 30 天的不再記著，沒有任何地方提到的譜檔清掉；_lock 拿著時呼叫
+
+        不清比清錯好：有譜正在抄進來、寫不進這台電腦、不確定用到哪些時都不清，下次再說。
+        """
+        now = self._now()
+        if not self._can_clean or self._held or self._cleaned is not None and now - self._cleaned < _CLEAN_EVERY:
+            return
+        self._cleaned = now
+        state = without_old(replace(
+            self._state, thrown=without_expired(self._state.thrown, now), cuts=still_kept(self._state.cuts, now),
+        ), now)
+        try:
+            if state != self._state:
+                self._store.save(state)
+                self._state = state
+        except OSError:
+            return
+        self._store.clean(state, self._base)
+
+    @contextmanager
+    def _holding(self) -> Iterator[None]:
+        """這一段裡抄進來的譜還沒有任何地方提到，先不清譜檔"""
+        with self._lock:
+            self._held += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._held -= 1
 
     def _discard_unused(self, scores: Sequence[str]) -> None:
         """刪掉沒有用到的譜檔

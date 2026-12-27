@@ -92,9 +92,12 @@ def joined(first: Step, second: Step) -> Step:
     changes = {(change.sheet, change.row_id): change for change in first.changes}
     # 前面那一步刪掉的列原本接在誰後面 → 刪掉的那一列；後面那一步的「接在誰後面」是刪掉它之後看的，要換回原本的
     gone = {(change.sheet, change.follows): change.row_id for change in first.changes if change.after is None}
+    # 前面那一步加的列兩步一起復原時也不在了，要換成它前面的那一列
+    added = {(change.sheet, change.row_id): change.follows for change in first.changes if change.before is None}
+    moved = {**added, **gone}
     for change in second.changes:
-        while change.after is None and (change.sheet, change.follows) in gone:
-            change = change._replace(follows=gone[(change.sheet, change.follows)])
+        while change.after is None and (above := moved.get((change.sheet, change.follows))) is not None:
+            change = change._replace(follows=above)
         key = change.sheet, change.row_id
         early = changes.get(key)
         if early is None:

@@ -45,12 +45,12 @@ def read_scores(files: FileService, paths: Sequence[str]) -> ImportDraft:
     scores = {exact_path_key(path): path for path in found if name_key(path).endswith(PDF_EXTENSION)}
     ordered = sorted(scores.values(), key=lambda path: name_key(os.path.splitext(os.path.basename(path))[0]))
     return ImportDraft.guessed(
-        [_probed(path) for path in ordered], _folder_name(paths, files),
+        [probed(path) for path in ordered], _folder_name(paths, files),
         sum(not name_key(path).endswith(PDF_EXTENSION) for path in found),
     )
 
 
-def _probed(path: str) -> ScoreFile:
+def probed(path: str) -> ScoreFile:
     """一份 PDF 有幾頁、打不打得開"""
     probe = probe_pdf(path)
     return ScoreFile(path, probe.page_count, probe.defect.problem if probe.defect else None)

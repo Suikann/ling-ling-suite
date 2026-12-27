@@ -31,7 +31,7 @@ from core.cutting import SCORE_VOICE
 from core.models import Headcount
 from core.preset_sheets import PRESET_SHEETS
 from services.catalog_core import CatalogCore
-from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase
+from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, add_places
 from tests.failing_writes import FailingWrites
 from tests.synthetic_pdfs import numbered_pdf
 
@@ -75,7 +75,33 @@ CHANGES = {
     "take_cut": lambda core, piece, empty, folder: cut(
         core, piece.combined[0], piece.voices[1].part_id, piece.voices[3].part_id),
     "take_cut 再切一次": cut_twice,
+    "put_score": lambda core, piece, empty, folder: core.put_score(piece.id, "", piece.voices[0].part_id, new_score(folder)),
+    "put_score 補上缺的": lambda core, piece, empty, folder: core.put_score(
+        suite(core).id, "", next(voice for voice in suite(core).voices if voice.missing).part_id, new_score(folder)),
+    "swap_scores": lambda core, piece, empty, folder: core.swap_scores(piece.voices[0].part_id, piece.voices[3].part_id),
+    "swap_scores 給缺的": lambda core, piece, empty, folder: core.swap_scores(*(voice.part_id for voice in suite(core).voices[:2])),
+    "drop_score": lambda core, piece, empty, folder: core.drop_score(piece.voices[4].part_id),
+    "remove_piece": lambda core, piece, empty, folder: core.remove_piece(suite(core).id),
+    "remove_edition": lambda core, piece, empty, folder: core.remove_edition(rows_of(core, SHEET_EDITIONS, suite(core).id)[1]),
+    "remove_movement": lambda core, piece, empty, folder: core.remove_movement(rows_of(core, SHEET_MOVEMENTS, suite(core).id)[0]),
+    # 開始之前刪掉的「板胡」
+    "take_back": lambda core, piece, empty, folder: core.take_back(next(each.mark for each in core.thrown if each.name == "板胡")),
 }
+
+
+def new_score(folder) -> str:
+    """使用者電腦上另一份譜"""
+    return os.path.join(folder("新的譜", "新的.pdf"), "新的.pdf")
+
+
+def suite(core: CatalogCore):
+    """有兩個版本、兩個樂章的「春天」：整首的樂器表是梆笛（有譜）與高胡（缺譜）"""
+    return next(core.view.piece(entry.id) for entry in core.view.pieces if entry.title == "春天")
+
+
+def rows_of(core: CatalogCore, sheet: str, piece_id: str) -> list:
+    """一首的版本或樂章的編號"""
+    return [row_id for row_id, row in core._state.rows[sheet].items() if row["piece_id"] == piece_id]
 
 
 class EveryChange:
@@ -91,6 +117,17 @@ class EveryChange:
         piece_id = core.import_piece(replace(chosen, combined=(combined,)))
         piece = core.view.piece(piece_id)
         return piece, self.imported(core, self.folder("空的", "空的-總譜.pdf"))
+
+    def started_with_everything(self, core: CatalogCore):
+        """同上，再加一首有兩個版本、兩個樂章的「春天」（suite），它的「板胡」剛刪掉"""
+        found = self.started_with_pieces(core)
+        score = os.path.join(self.folder("春天", "01-春天-梆笛.pdf", "02-春天-板胡.pdf"), "%s")
+        suite_id = core.import_piece(PieceImport("春天", "", "", (
+            VoiceImport("梆笛", score % "01-春天-梆笛.pdf"), VoiceImport("高胡", ""), VoiceImport("板胡", score % "02-春天-板胡.pdf"),
+        )))
+        core._change(lambda edits: add_places(edits, suite_id))
+        core.remove_voice(core.view.piece(suite_id).voices[2].part_id)
+        return found
 
     def stored(self, folder: str) -> dict:
         """存在這台電腦上的每一列，依先後；什麼時候、在哪裡改的不比"""
@@ -113,6 +150,7 @@ class TestEveryChange(EveryChange, CoreTestCase):
             "score_path", "subscribe", "subscribe_status", "start", "look", "look_if_due", "watch", "send_now", "fetch_first", "stop",
             "call_it", "read_scores", "undo", "redo", "one_step", "retype", "mark_seen",
             "choose",  # 要別台先改過才有得選，復原與重做在 tests/test_catalog_core_elsewhere.py
+            "old_scores", "bring_scores", "pages_of",
         }
         methods = {name for name, _method in inspect.getmembers(CatalogCore, callable) if not name.startswith("_")}
         self.assertEqual(methods - untouching, {name.split()[0] for name in CHANGES})
@@ -122,7 +160,7 @@ class TestEveryChange(EveryChange, CoreTestCase):
             with self.subTest(name=name):
                 self.setUp()
                 core = self.open()
-                piece, empty = self.started_with_pieces(core)
+                piece, empty = self.started_with_everything(core)
                 before, seen = self.stored(self.catalog), self.shown(core)
                 change(core, piece, empty, self.folder)
                 after, seen_after = self.stored(self.catalog), self.shown(core)
@@ -137,11 +175,14 @@ class TestEveryChange(EveryChange, CoreTestCase):
                 self.assertFalse(core.can_redo)
 
     def test_any_two_changes_can_be_one_step(self):
+        needs_suite = {name for name, change in CHANGES.items() if "suite" in change.__code__.co_names or name == "take_back"}
         for names in itertools.permutations(CHANGES, 2):
+            if names[0] == "remove_piece" and names[1] in needs_suite:
+                continue  # 「春天」刪掉了
             with self.subTest(names=names):
                 self.setUp()
                 core = self.open()
-                piece, empty = self.started_with_pieces(core)
+                piece, empty = self.started_with_everything(core)
                 before = self.stored(self.catalog)
                 with core.one_step():
                     for name in names:
@@ -161,7 +202,7 @@ class TestSending(EveryChange, GoogleCoreTestCase):
             with self.subTest(name=name):
                 self.setUp()
                 core = self.started()
-                piece, empty = self.started_with_pieces(core)
+                piece, empty = self.started_with_everything(core)
                 self.jobs.advance(60)
                 before = self.on_google()
                 change(core, piece, empty, self.folder)
@@ -173,6 +214,7 @@ class TestSending(EveryChange, GoogleCoreTestCase):
                     self.jobs.advance(60)
                     self.assertEqual(core.status.unsent, 0)
                     self.assertEqual(self.on_google(), expected)
+                    self.assert_trash_is_right()
                 self.assertEqual(len(self.google.drive.everything()), uploads)
                 self.assertEqual(self.shown(self.started("另一台")), self.shown(core))
 
@@ -394,7 +436,7 @@ class TestOneStep(EveryChange, CoreTestCase):
                     found.append(self.piece("望春風", "梆笛"))
                     finished.set()
                     renamed.wait(10)
-                    found.append(self.piece("四季", "二胡"))
+                    found.append(self.piece("春天", "二胡"))
             except Exception as error:  # 執行緒裡的錯要在外面看得到
                 wrong.append(error)
         before = self.piece("春江花月夜", "琵琶")
@@ -414,9 +456,9 @@ class TestOneStep(EveryChange, CoreTestCase):
         thread.join(10)
         self.assertEqual((wrong, told[-1]), ([], True))
         titles = lambda: [entry.title for entry in self.core.view.pieces]
-        self.assertEqual(titles(), ["春江花月夜", "望春風", "四季"])
+        self.assertEqual(titles(), ["春江花月夜", "望春風", "春天"])
         self.core.undo()
-        self.assertEqual((titles(), self.core.view.piece(found[0]).voices[0].name), (["春江花月夜", "望春風", "四季"], "梆笛"))
+        self.assertEqual((titles(), self.core.view.piece(found[0]).voices[0].name), (["春江花月夜", "望春風", "春天"], "梆笛"))
         self.assertEqual(self.core.undo().skipped, 0)
         self.assertEqual((titles(), self.core.view.pieces[0].id), (["春江花月夜"], before))
 

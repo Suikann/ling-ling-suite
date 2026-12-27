@@ -83,6 +83,9 @@ def outgoing(both: Merged, remote: Rows, held: AbstractSet[str] = frozenset()) -
                 key: value for key, value in row.items()
                 if value != there.get(key, "") and key not in skipped and (sheet, row_id, key) not in unsettled
             }
+            if sheet == SHEET_PARTS and "drive_file_id" in changed:
+                # 換了檔就三欄一起寫：舊版泠靈沒有寫內容指紋，there 的是照 Drive 填的，只寫換掉的檔時別台會以為沒有內容
+                changed.update({key: row[key] for key in REGISTER})
             if any(key not in STAMPS for key in changed):
                 cells.setdefault(sheet, {})[row_id] = changed
         gone = frozenset(row_id for row_id in theirs if row_id not in rows and (sheet, row_id, "") not in unsettled)

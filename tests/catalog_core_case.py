@@ -59,6 +59,19 @@ def score_folder(parent: str, name: str, *files: str) -> str:
     return folder
 
 
+def add_places(edits, piece_id: str) -> None:
+    """替一首加上第二個版本與兩個樂章，各有自己的樂器表"""
+    editions = [row for row in read_records(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS) if row["piece_id"] == piece_id]
+    contents = [row["md5"] for row in read_records(edits.tables[SHEET_PARTS], SHEET_PARTS) if row["edition_id"] == editions[0]["id"]]
+    editions = [editions[0]["id"], edits.add(SHEET_EDITIONS, {"piece_id": piece_id, "edition_label": "手抄譜"})]
+    for number, name in enumerate(("水鄉綠野", "春雨"), start=1):
+        movement = edits.add(SHEET_MOVEMENTS, {"piece_id": piece_id, "movement_number": str(number), "name": name, "sort_order": str(number)})
+        for edition in editions:
+            edits.add(SHEET_PARTS, {
+                "edition_id": edition, "movement_id": movement, "instrument_name": "梆笛", "sort_order": "1", "md5": next(iter(contents), ""),
+            })
+
+
 class CoreTestCase(unittest.TestCase):
     """一個空的譜庫，在臨時資料夾裡"""
 
@@ -166,7 +179,7 @@ class GoogleCoreTestCase(CoreTestCase):
         core._change(plan)
 
     def remove(self, core: CatalogCore, *targets: Tuple[str, str]) -> None:
-        """在一台電腦上刪掉幾列（工作表，編號）；同上，刪除的操作之後才有"""
+        """在一台電腦上刪掉任意幾列（工作表，編號），不經刪聲部、刪曲目的操作"""
         def plan(edits):
             """找到那幾列"""
             for sheet, row_id in targets:
@@ -175,7 +188,7 @@ class GoogleCoreTestCase(CoreTestCase):
         core._change(plan)
 
     def put_back(self, core: CatalogCore, *rows: Tuple[str, Mapping[str, str]]) -> None:
-        """在一台電腦上把刪掉的幾列（工作表，那一列）以原本的編號放回去；同上，復原之後才有"""
+        """在一台電腦上把刪掉的幾列（工作表，那一列）以原本的編號放回去，不經復原"""
         def plan(edits):
             """照原樣加回去"""
             for sheet, row in rows:
@@ -194,10 +207,10 @@ class GoogleCoreTestCase(CoreTestCase):
         ]
 
     def replace_score(self, core: CatalogCore, part_id: str, path: str) -> str:
-        """在一台電腦上換一份譜，回傳新的內容（MD5）；同上，換譜的操作之後才有"""
-        md5 = core._store.keep(path).md5
-        self.edit(core, SHEET_PARTS, part_id, md5=md5)
-        return md5
+        """在一台電腦上換一份譜，回傳新的內容（MD5）"""
+        spot = core._spot_of(part_id)
+        core.put_score(spot.piece_id, spot.movement_id, part_id, path)
+        return self.kept(core).rows[SHEET_PARTS][part_id]["md5"]
 
     def row_of(self, sheet: str, **values: str) -> dict:
         """Google 上的譜庫目錄裡，這幾格是這些值的那一列"""
@@ -217,6 +230,17 @@ class GoogleCoreTestCase(CoreTestCase):
                 if sheet == SHEET_PARTS and row["drive_file_id"].startswith("released-"):
                     row["md5"] = ""  # 舊的泠靈沒有寫內容指紋，以 Drive 的為準
             self.assertEqual(here, there, sheet)
+
+    def assert_trash_is_right(self) -> None:
+        """Drive 上的譜：登記在譜庫目錄的都不在垃圾桶裡，泠靈傳上去、沒有登記的都在"""
+        registered = {row["drive_file_id"] for row in self.rows_of(SHEET_PARTS)} - {""}
+        files = {file.id: file for file in self.google.drive.everything() if file.md5}
+        self.assertEqual([file_id for file_id in sorted(registered) if files[file_id].trashed], [], "登記的在垃圾桶裡")
+        stray = [
+            file.name for file in files.values()
+            if file.id not in registered and file.id.startswith("gen-") and not file.trashed
+        ]
+        self.assertEqual(stray, [], "刪掉的不在垃圾桶裡")
 
     def drive_path(self, file_id: str) -> str:
         """Drive 上一個檔在哪裡，從根資料夾底下算起：「樂譜/望春風/01-望春風-梆笛.pdf」"""

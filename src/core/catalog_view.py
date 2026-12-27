@@ -89,6 +89,7 @@ class VoiceEntry:
         headcount: 樂譜要求幾個人
         repeated: 跟另一列重名
         is_combined: 是還沒切的合併譜
+        has_score: 有譜；還沒有樂器表的曲目沒有總譜時不算缺，也沒有譜
     """
     part_id: str
     number: int
@@ -99,6 +100,7 @@ class VoiceEntry:
     headcount: Headcount = Headcount()
     repeated: bool = False
     is_combined: bool = False
+    has_score: bool = True
 
 
 @dataclass(frozen=True)
@@ -114,6 +116,9 @@ class PieceView:
         movement: 打開的是哪個樂章；整首時為 None
         sections: 這種樂團有哪幾個聲部組，依總譜的順序
         combined: 還沒切的合併譜
+        edition_id: 打開的是哪個版本；一個版本都沒有時是空字串
+        edition: 那個版本叫什麼；沒有名稱時是空字串
+        editions: 有幾個版本
     """
     id: str
     title: str
@@ -123,6 +128,9 @@ class PieceView:
     movement: Optional[MovementEntry] = None
     sections: Tuple[str, ...] = ()
     combined: Tuple[VoiceEntry, ...] = ()
+    edition_id: str = ""
+    edition: str = ""
+    editions: int = 1
 
     @property
     def full_title(self) -> str:
@@ -205,6 +213,7 @@ class CatalogView:
                 replace(_voice(part, 0, "", missing=False), name=label, is_combined=True)
                 for part, label in zip(place.combined, combined_labels(piece.title.strip(), [part.notes for part in place.combined]))
             ),
+            edition.id, edition.edition_label.strip(), len(found.editions),
         )
 
     def suggested_voices(self, piece: PieceView) -> List[str]:
@@ -277,4 +286,7 @@ def _voices(found: _PieceRows) -> EditionVoices:
 
 def _voice(part: Part, number: int, section: str, missing: bool) -> VoiceEntry:
     """分譜的一列換成樂器表的一列"""
-    return VoiceEntry(part.id, number, part.instrument_name.strip(), section, part.md5.strip(), missing, part_headcount(part))
+    return VoiceEntry(
+        part.id, number, part.instrument_name.strip(), section, part.md5.strip(), missing, part_headcount(part),
+        has_score=has_file(part),
+    )

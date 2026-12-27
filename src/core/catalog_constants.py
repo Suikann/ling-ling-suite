@@ -111,6 +111,8 @@ SHEET_HEADERS = {
         # 哪一場（場次的編號）、哪個樂章（整首的空白）、獨奏、這一場在 HuaXia 的曲目、聲部對到 HuaXia 的哪個聲部（JSON）、
         # 上次發譜時的內容（JSON，比對有沒有更動用）
         "concert_id", "movement_id", "soloist", "huaxia_piece_id", "huaxia_parts", "published", *_CHANGED,
+        # 曲目、樂章從譜庫刪掉時叫什麼（還在的空白）：演出是紀錄，刪掉之後照這個寫
+        "piece_title", "movement_title",
     ],
     SHEET_CLUB_SETTINGS: ["鍵", "值"],
     SHEET_DURATIONS: [
@@ -151,7 +153,8 @@ SHEET_HEADERS = {
     SHEET_CONCERT_HEADCOUNTS: [
         "id", "performance_id", "part_id", "headcount_min", "headcount_max", "headcount_open_ended", *_CHANGED,
     ],
-    SHEET_LOANS: ["id", "edition_id", "date", "borrower", "items", "notes", *_CHANGED],
+    # piece_title：版本或曲目從譜庫刪掉時曲目叫什麼（還在的空白）
+    SHEET_LOANS: ["id", "edition_id", "date", "borrower", "items", "notes", *_CHANGED, "piece_title"],
     SHEET_INSTRUMENTS: [
         "id", "name_zh", "name_en", "aliases", "section_chinese", "section_western", "sort_order", *_CHANGED,
     ],
@@ -216,6 +219,7 @@ SHEET_HEADER_NAMES_ZH = {
         "venue": "場地", "conductor": "指揮", "ensemble": "演出團體", "status": "狀態",
         "program_order": "節目序", "notes": "備註", "concert_id": "場次編號", "movement_id": "樂章編號", "soloist": "獨奏",
         "huaxia_piece_id": "HuaXia 曲目編號", "huaxia_parts": "HuaXia 聲部配對", "published": "上次發的內容", **_CHANGED_ZH,
+        "piece_title": "刪掉的曲名", "movement_title": "刪掉的樂章",
     },
     SHEET_DURATIONS: {
         "id": "編號", "edition_id": "版本編號", "movement_id": "樂章編號", "seconds": "秒數", "piece_id": "曲目編號",
@@ -254,6 +258,7 @@ SHEET_HEADER_NAMES_ZH = {
     },
     SHEET_LOANS: {
         "id": "編號", "edition_id": "版本編號", "date": "日期", "borrower": "借給誰", "items": "給了什麼", "notes": "備註", **_CHANGED_ZH,
+        "piece_title": "刪掉的曲名",
     },
     SHEET_INSTRUMENTS: {
         "id": "編號", "name_zh": "中文全名", "name_en": "英文全名", "aliases": "譜上也會寫成", "section_chinese": "國樂團聲部組",

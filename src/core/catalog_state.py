@@ -16,9 +16,10 @@
     unpacked(packed(state)) == state
 """
 import json
+import re
 from dataclasses import asdict, dataclass, field, replace
 from operator import is_
-from typing import Any, Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Sequence, Set, Tuple
+from typing import Any, Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Sequence, Set, Tuple, TypeVar
 
 from core.catalog_conflicts import Conflict, NewerConflict, packed_conflict, unpacked_conflict
 from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS, SHEET_PARTS
@@ -30,14 +31,18 @@ from core.catalog_rows import Row, Rows, read_records
 from core.catalog_steps import NewerStep, Step, packed_step, unpacked_step
 from core.catalog_take_in_report import DiscardedCell
 from core.catalog_taken import Taken
+from core.catalog_thrown import Thrown, packed_thrown, unpacked_thrown
 from core.cutting import CUTTING_KEYS
+
+S = TypeVar("S")
+_MD5 = re.compile(r"[0-9a-f]{32}")
 
 # 存成檔案的格式。多一欄、一張工作表或一個鍵時不必改：舊版不認得就不打開（_check_known）；原本就有的東西改了意思才加一
 FORMAT = 1
 _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY = "format", "locale", "rows", "name", "base"
 _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY, _CONFLICTS_KEY = "uploads", "folders", "sent", "known_on_drive", "conflicts"
+_STEPS_KEY, _UNDONE_KEY, _THROWN_KEY, _BIN_KEY, _CUTS_KEY = "steps", "undone", "thrown", "drive_bin", "cuts"
 _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY = "taken", "seen", "tabs", "discarded"
-_STEPS_KEY, _UNDONE_KEY, _CUTS_KEY = "steps", "undone", "cuts"
 # known_on_drive 以前叫 put，只有還沒發行的版本寫過，不讀
 
 
@@ -59,7 +64,7 @@ class CatalogState:
         folders: 要建的資料夾 → 預先要到的 Drive ID；建好就拿掉（「樂譜」的留著，下次要建時用）
         sent: 上次送出去、還不知道有沒有寫進去的（core/catalog_unsent.py 的 Outgoing.sent）；只有那幾欄
         known_on_drive: 換過內容、試算表還沒寫的分譜 → 登記的那個 Drive 檔裡可能是哪些內容：換之前的，與這台電腦放過的；
-            Drive 上是別的時，就是別處也換過
+            Drive 上是別的時，就是別處也換過。分譜不再登記、試算表還登記著的檔另外以那個檔記著
         conflicts: 兩邊改到同一格、要人選的；上次跟 Google 上的合在一起時比出來的
         steps: 改過的每一步，最近的在最後（core/catalog_undo.py）
         undone: 復原掉、還可以重做的每一步，最近復原的在最後；又改了別的就清掉
@@ -67,7 +72,9 @@ class CatalogState:
         seen: 人說看過了、還沒選或還沒改的是哪幾處（core/catalog_elsewhere.py 的 key），上方不再提示
         tabs: 上次同步時每張工作表的 ID；換了就是整張刪掉重建過（core/catalog_lost.py）
         discarded: 人在試算表上打在已經刪掉的那一筆上、沒有地方收的；頁上也沒有了，留到人看過
-        cuts: 在這台電腦切過的，依先後；過期的（core/catalog_cuts.py 的 CUT_DAYS）打開時與下次切的時候拿掉
+        cuts: 在這台電腦切過的，依先後，留 30 天（core/catalog_cuts.py）
+        thrown: 換掉與刪掉的，留 30 天（core/catalog_take_back.py）
+        drive_bin: 要丟進 Drive 垃圾桶的檔與資料夾 → 什麼時候丟的；還沒丟、要看一下的是空字串（core/catalog_drive_bin.py）
     """
     locale: str
     rows: Rows
@@ -85,6 +92,8 @@ class CatalogState:
     tabs: Mapping[str, str] = field(default_factory=dict)
     discarded: Tuple[DiscardedCell, ...] = ()
     cuts: Tuple[Cut, ...] = ()
+    thrown: Tuple[Thrown, ...] = ()
+    drive_bin: Mapping[str, str] = field(default_factory=dict)
 
     @classmethod
     def empty(cls, locale: str) -> "CatalogState":
@@ -105,13 +114,16 @@ class CatalogState:
         return replace(self, rows={sheet: _reread(sheet, tables[sheet], self.rows[sheet]) for sheet in NUMBERED_SHEETS})
 
     def scores(self) -> Set[str]:
-        """用到的譜檔（內容的 MD5），連同復原、重做與「改回去」拿得回來的，與再改切法要用的合併譜；不在裡面的才能刪"""
-        sides = [
-            side for step in (*self.steps, *self.undone, *self.taken) for change in step.changes if change.sheet == SHEET_PARTS
-            for side in (change.before, change.after) if side
-        ]
-        contents = {row.get("md5", "") for row in (*self.rows[SHEET_PARTS].values(), *sides)}
-        return contents.union(cut.source for cut in self.cuts) - {""}
+        """提到的譜檔（內容的 MD5），不管記在哪裡：樂器表、復原與重做、換掉與刪掉的、還沒傳完的、要人選的…不在裡面的才能刪
+
+        從存下來的整份文字找，之後多記一種東西也不會漏掉。收進了什麼只存一部分（taken），還沒關掉時「改回去」用得到，另外加上。
+        """
+        return mentioned_scores("".join((as_json(packed(self)), *(as_json(packed_step(step)) for step in self.taken))))
+
+
+def mentioned_scores(text: str) -> Set[str]:
+    """一段文字裡像是 MD5 的"""
+    return set(_MD5.findall(text))
 
 
 def rows_of(tables: Mapping[str, Sequence[Sequence[str]]]) -> Rows:
@@ -149,7 +161,7 @@ def packed(state: CatalogState) -> Dict[str, Any]:
     return {
         **_packed_rest(state),
         _STEPS_KEY: [packed_step(step) for step in state.steps], _UNDONE_KEY: [packed_step(step) for step in state.undone],
-        _ROWS_KEY: _packed_rows(state.rows),
+        _THROWN_KEY: [packed_thrown(each) for each in state.thrown], _ROWS_KEY: _packed_rows(state.rows),
     }
 
 
@@ -158,6 +170,7 @@ def _packed_rest(state: CatalogState) -> Dict[str, Any]:
     return {
         _FORMAT_KEY: FORMAT, _LOCALE_KEY: state.locale, _NAME_KEY: state.name, _BASE_KEY: state.base,
         _UPLOADS_KEY: state.uploads, _FOLDERS_KEY: state.folders, _SENT_KEY: state.sent, _KNOWN_KEY: state.known_on_drive,
+        _BIN_KEY: state.drive_bin,
         _CONFLICTS_KEY: [packed_conflict(each) for each in state.conflicts],
         # 別台電腦改的只記到關掉為止，不然會一直長
         _TAKEN_KEY: packed_step(state.taken.on_sheet), _SEEN_KEY: sorted(state.seen), _TABS_KEY: state.tabs,
@@ -192,8 +205,10 @@ class Writer:
             found = now[id(each)] = known.get(id(each)) or (each, text(each))
             return found[1]
         parts = [f"{as_json(key)}:{as_json(value)}" for key, value in _packed_rest(state).items()]
-        for key, steps in ((_STEPS_KEY, state.steps), (_UNDONE_KEY, state.undone)):
-            parts.append(f"{as_json(key)}:[{','.join([written(step, _step_text) for step in steps])}]")
+        for key, listed, text in (
+            (_STEPS_KEY, state.steps, _step_text), (_UNDONE_KEY, state.undone, _step_text), (_THROWN_KEY, state.thrown, _thrown_text),
+        ):
+            parts.append(f"{as_json(key)}:[{','.join([written(each, text) for each in listed])}]")
         sheets = [
             f"{as_json(sheet)}:{{{','.join([written(row, _row_text) for row in rows.values()])}}}" for sheet, rows in state.rows.items()
         ]
@@ -204,6 +219,11 @@ class Writer:
 def _step_text(step: Step) -> str:
     """一步寫成 JSON"""
     return as_json(packed_step(step))
+
+
+def _thrown_text(thrown: Thrown) -> str:
+    """換掉或刪掉的一件寫成 JSON"""
+    return as_json(packed_thrown(thrown))
 
 
 def _row_text(row: Row) -> str:
@@ -229,7 +249,7 @@ def unpacked(data: Any) -> CatalogState:
         raise NewerCatalog(f"format {data[_FORMAT_KEY]}")
     _check_known(data, (
         _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY, _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY,
-        _CONFLICTS_KEY, _STEPS_KEY, _UNDONE_KEY, _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY, _CUTS_KEY,
+        _CONFLICTS_KEY, _STEPS_KEY, _UNDONE_KEY, _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY, _CUTS_KEY, _THROWN_KEY, _BIN_KEY,
     ))
     locale, stored = data.get(_LOCALE_KEY), data.get(_ROWS_KEY)
     name, base = data.get(_NAME_KEY, ""), data.get(_BASE_KEY, "")
@@ -248,10 +268,11 @@ def unpacked(data: Any) -> CatalogState:
         raise ValueError("unreadable known_on_drive")
     return CatalogState(
         locale, rows, name, base, _texts(data, _UPLOADS_KEY), _texts(data, _FOLDERS_KEY), sent, put,
-        _unpacked_conflicts(data.get(_CONFLICTS_KEY, [])), _steps(data, _STEPS_KEY), _steps(data, _UNDONE_KEY),
-        Taken(*_steps({_TAKEN_KEY: [data[_TAKEN_KEY]] if _TAKEN_KEY in data else []}, _TAKEN_KEY)), _seen(data), _texts(data, _TABS_KEY),
-        _discarded(data),
-        _unpacked_cuts(data.get(_CUTS_KEY, [])),
+        _unpacked_conflicts(data.get(_CONFLICTS_KEY, [])), _listed(data, _STEPS_KEY, unpacked_step),
+        _listed(data, _UNDONE_KEY, unpacked_step),
+        Taken(*_listed({_TAKEN_KEY: [data[_TAKEN_KEY]] if _TAKEN_KEY in data else []}, _TAKEN_KEY, unpacked_step)), _seen(data),
+        _texts(data, _TABS_KEY), _discarded(data), _unpacked_cuts(data.get(_CUTS_KEY, [])),
+        _listed(data, _THROWN_KEY, unpacked_thrown), _texts(data, _BIN_KEY),
     )
 
 
@@ -277,13 +298,13 @@ def _seen(data: Mapping[str, Any]) -> FrozenSet[str]:
     return frozenset(found)
 
 
-def _steps(data: Mapping[str, Any], key: str) -> Tuple[Step, ...]:
-    """復原或重做的每一步；沒有寫的是空的"""
+def _listed(data: Mapping[str, Any], key: str, unpack: Callable[[Any], S]) -> Tuple[S, ...]:
+    """復原、重做的每一步，或換掉與刪掉的每一件；沒有寫的是空的"""
     found = data.get(key, [])
     if not isinstance(found, list):
         raise ValueError(f"unreadable {key}")
     try:
-        return tuple(unpacked_step(each) for each in found)
+        return tuple(unpack(each) for each in found)
     except NewerStep as error:
         raise NewerCatalog(str(error)) from error
 

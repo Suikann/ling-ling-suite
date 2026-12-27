@@ -75,7 +75,7 @@ def _remove_overview_row(edits: SheetEdits, row_id: str) -> None:
     piece_id = next((edition.piece_id for edition in editions if edition.id == row_id), row_id)
     others = [edition for edition in editions if edition.piece_id == piece_id and edition.id != row_id]
     if others and piece_id != row_id:
-        _remove_edition(edits, row_id, piece_id, others)
+        remove_edition(edits, row_id)
         return
     records = {sheet: numbered_records(edits.tables.get(sheet, []), sheet) for sheet in PIECE_SHEETS}
     doomed = belongings({sheet: [record for _, record in rows] for sheet, rows in records.items()}, piece_id)
@@ -85,18 +85,18 @@ def _remove_overview_row(edits: SheetEdits, row_id: str) -> None:
                 edits.delete(sheet, row)
 
 
-def _remove_edition(edits: SheetEdits, edition_id: str, piece_id: str, others: List[Edition]) -> None:
+def remove_edition(edits: SheetEdits, edition_id: str) -> None:
     """曲目的其中一個版本與它的分譜；曲目的時長、演出與其他版本留著
 
     Args:
         edits: 這次寫入
-        edition_id: 要移除的版本
-        piece_id: 它的曲目
-        others: 曲目其他的版本
+        edition_id: 要移除的版本；曲目還有別的版本
     """
     pieces = numbered_models(edits.tables[SHEET_PIECES], SHEET_PIECES, Piece)
     movements = read_models(edits.tables.get(SHEET_MOVEMENTS, []), SHEET_MOVEMENTS, Movement)
     editions = read_models(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)
+    piece_id = next(edition.piece_id for edition in editions if edition.id == edition_id)
+    others = [edition for edition in editions if edition.piece_id == piece_id and edition.id != edition_id]
     # 舊版泠靈寫的時長只記著版本，幾個版本的值也可能不同：先認到曲目，版本不在了才不會跟著變
     durations = PieceDurations(
         numbered_models(edits.tables.get(SHEET_DURATIONS, []), SHEET_DURATIONS, Duration), [piece for _, piece in pieces],

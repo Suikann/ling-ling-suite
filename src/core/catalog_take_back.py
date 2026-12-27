@@ -1,0 +1,239 @@
+# -*- coding: utf-8 -*-
+"""
+換掉與刪掉的，留 30 天：記下什麼、哪些還看得到、怎麼拿回來
+
+人改的與別台電腦改的都記，30 天從這台電腦看到它不見的那天算。記的是那一次改動（core/catalog_steps.py 的 Step），拿回來就是把
+它改回去，跟復原同一套規則，所以回到原本的樂章、聲部與順序，之後別的改動留著。只有復原與重做不另外記：復原掉的匯入不算刪掉。
+
+記著的不一定還不見：復原、換回來之後又在譜庫裡的不列出來（thrown_entries），再重做就又看得到。主人不在的也不列，例如聲部刪掉
+之後整首也刪了，要先把那一首拿回來。
+
+使用範例：
+    thrown = with_new(thrown, step, before, after, now, new_id)
+    entries = thrown_entries(thrown, after, now)
+    rows, skipped = taken_back(thrown[-1], after)
+"""
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+
+from core.catalog_conflicts import Place
+from core.catalog_constants import REGISTER, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_models import is_true
+from core.catalog_owners import owners_of
+from core.catalog_rows import Row, Rows
+from core.catalog_scores import score_place
+from core.catalog_steps import RowChange, Spot, Step
+from core.catalog_thrown import Thrown, without_expired
+from core.catalog_undo import Reverted, reverted, step_between
+from core.movement_names import movement_numeral, movement_title
+
+# 刪掉了會列出來的
+_THINGS = (SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS)
+
+
+class OldScore(NamedTuple):
+    """一份不在譜庫裡的譜：內容，與在哪個 Drive 檔裡找得到"""
+    md5: str
+    file_id: str
+
+
+@dataclass(frozen=True)
+class ThrownEntry:
+    """「刪掉和換掉的」的一列
+
+    Attributes:
+        mark: 拿回來時用的編號
+        at: 什麼時候不見的
+        sheet: 是什麼：曲目、版本、樂章或分譜（一個聲部或它的一份譜）
+        name: 叫什麼：曲名、版本的名稱、樂章或聲部；總譜與沒有名稱的版本是空字串
+        title: 在哪一首，是樂章的寫到那個樂章；曲目自己的是空字串
+        piece_id: 哪一首
+        movement_id: 哪個樂章；整首的是空字串
+        part_id: 哪個聲部；不是聲部的是空字串
+        is_score: 只是一份譜，聲部還在
+        is_replaced: 那個聲部現在有別的譜，要先看過再換回來
+        was_replaced: 那時是換成別的，不是刪掉
+        scores: 連同哪幾份譜；只有一份譜的是那一份
+    """
+    mark: str
+    at: datetime
+    sheet: str
+    name: str
+    title: str
+    piece_id: str
+    movement_id: str = ""
+    part_id: str = ""
+    is_score: bool = False
+    is_replaced: bool = False
+    was_replaced: bool = False
+    scores: Tuple[OldScore, ...] = ()
+
+
+# --- 記下 ---
+
+def thrown_steps(step: Step, before: Rows, after: Rows) -> List[Tuple[Place, Step]]:
+    """這一次改動換掉、刪掉了哪幾件：（是哪一列，要記的那一步）
+
+    刪掉整首時只有那一首，不是每個聲部一件；兩個聲部對調、搬到別處的譜還在譜庫裡，不算。
+
+    Args:
+        step: 改了什麼
+        before: 改之前的內容
+        after: 改之後的內容
+    """
+    gone = {(change.sheet, change.row_id): change.before for change in step.changes if change.after is None}
+
+    def top(place: Place) -> Place:
+        """跟著哪一列一起刪掉的；上面沒有刪掉的時是它自己"""
+        owner = next((owner for owner in owners_of(place[0], gone[place]) if owner in gone), None)
+        return top(owner) if owner else place
+    tops: Dict[Place, Set[Place]] = {}
+    for place in gone:
+        tops.setdefault(top(place), set()).add(place)
+    things = {place: found for place, found in tops.items() if place[0] in _THINGS}
+    scores = _lost_scores(step, before, after)
+    found = [((SHEET_PARTS, change.row_id), Step(step.spot, (change,))) for change in scores]
+    if len(things) == 1 and not found:
+        return [(next(iter(things)), step)]
+    return [(place, _only(before, removed)) for place, removed in things.items()] + found
+
+
+def _only(before: Rows, removed: Set[Place]) -> Step:
+    """只刪掉這幾列的一步"""
+    sheets = {sheet for sheet, _row_id in removed}
+    after = {**before, **{
+        sheet: {row_id: row for row_id, row in before[sheet].items() if (sheet, row_id) not in removed} for sheet in sheets
+    }}
+    return step_between(before, after, Spot())
+
+
+def _lost_scores(step: Step, before: Rows, after: Rows) -> List[RowChange]:
+    """聲部還在、譜不在譜庫裡了的，登記的三欄改了什麼"""
+    changed = [change.row_id for change in step.changes if change.sheet == SHEET_PARTS and change.after is not None]
+    placed = {after[SHEET_PARTS][row_id]["md5"] for row_id in changed}
+    found = []
+    for row_id in changed:
+        old, now = before[SHEET_PARTS].get(row_id), after[SHEET_PARTS][row_id]
+        if old is None:
+            continue
+        is_lost = old["md5"] not in (*placed, "") or not old["md5"] and old["drive_file_id"] and not (now["md5"] or now["drive_file_id"])
+        if is_lost:
+            found.append(RowChange(SHEET_PARTS, row_id, *({key: side[key] for key in REGISTER} for side in (old, now))))
+    return found
+
+
+def with_new(
+    thrown: Sequence[Thrown], step: Step, before: Rows, after: Rows, now: datetime, new_mark: Callable[[], str],
+) -> Tuple[Thrown, ...]:
+    """加上這一次改動換掉、刪掉的；同一件以前也記過的只留新的
+
+    Args:
+        thrown: 原本記著的
+        step: 這一次改了什麼
+        before: 改之前的內容
+        after: 改之後的內容
+        now: 現在幾點，帶時區
+        new_mark: 抽一個編號
+    """
+    found = tuple(
+        Thrown(new_mark(), now.isoformat(timespec="seconds"), *place, each) for place, each in thrown_steps(step, before, after)
+    )
+    if not found:
+        return tuple(thrown)
+    again = {_same(each) for each in found}
+    return (*(each for each in thrown if _same(each) not in again), *found)
+
+
+def _same(thrown: Thrown) -> Tuple[str, str, str]:
+    """是不是同一件：同一列，換掉的譜還要是同一個內容"""
+    return thrown.sheet, thrown.row_id, thrown.score["md5"] if thrown.score is not None else "whole"
+
+
+# --- 列出來 ---
+
+def thrown_entries(thrown: Sequence[Thrown], rows: Rows, now: datetime) -> Tuple[ThrownEntry, ...]:
+    """還拿得回來的，新的在前；又在譜庫裡的、主人不在的與滿 30 天的不列
+
+    Args:
+        thrown: 記著的
+        rows: 現在的內容
+        now: 現在幾點，帶時區
+    """
+    entries = [_entry(each, rows) for each in without_expired(thrown, now)]
+    return tuple(sorted((entry for entry in entries if entry), key=lambda entry: entry.at, reverse=True))
+
+
+def _entry(thrown: Thrown, rows: Rows) -> Optional[ThrownEntry]:
+    """一件列出來的樣子；不列的是 None"""
+    now, change = rows[thrown.sheet].get(thrown.row_id), thrown.change
+    if thrown.score is not None:
+        score = thrown.score
+        key = "md5" if score["md5"] else "drive_file_id"  # 不知道內容是什麼的，看是不是同一個檔
+        if now is None or score[key] == now[key]:
+            return None
+        place = score_place(rows, thrown.row_id)
+        return ThrownEntry(
+            thrown.mark, thrown.date, SHEET_PARTS, place.voice, place.title, place.piece_id, place.movement_id, thrown.row_id,
+            True, bool(now["md5"] or now["drive_file_id"]), any(change.after.values()), (OldScore(score["md5"], score["drive_file_id"]),),
+        ) if place.piece_id else None
+    row = change.before
+    if now is not None or any(row_id not in rows[sheet] for sheet, row_id in owners_of(thrown.sheet, row)):
+        return None
+    scores = tuple(
+        OldScore(each.before["md5"], each.before["drive_file_id"]) for each in thrown.step.changes
+        if each.sheet == SHEET_PARTS and each.after is None and (each.before["md5"] or each.before["drive_file_id"])
+    )
+    piece_id = thrown.row_id if thrown.sheet == SHEET_PIECES else row.get("piece_id") or rows[SHEET_EDITIONS][row["edition_id"]]["piece_id"]
+    title = row["title"].strip() if thrown.sheet == SHEET_PIECES else rows[SHEET_PIECES][piece_id]["title"].strip()
+    if thrown.sheet == SHEET_PIECES:
+        return ThrownEntry(thrown.mark, thrown.date, SHEET_PIECES, title, "", piece_id, scores=scores)
+    if thrown.sheet == SHEET_EDITIONS:
+        return ThrownEntry(thrown.mark, thrown.date, SHEET_EDITIONS, row["edition_label"].strip(), title, piece_id, scores=scores)
+    if thrown.sheet == SHEET_MOVEMENTS:
+        name = movement_title("", movement_numeral(row["movement_number"]), row["name"].strip())
+        return ThrownEntry(thrown.mark, thrown.date, SHEET_MOVEMENTS, name, title, piece_id, thrown.row_id, scores=scores)
+    movement = rows[SHEET_MOVEMENTS].get(row["movement_id"])
+    if movement is not None:
+        title = movement_title(title, movement_numeral(movement["movement_number"]), movement["name"].strip())
+    name = "" if is_true(row["is_score"]) else row["instrument_name"].strip()
+    return ThrownEntry(
+        thrown.mark, thrown.date, SHEET_PARTS, name, title, piece_id, row["movement_id"], thrown.row_id, scores=scores,
+    )
+
+
+# --- 拿回來 ---
+
+def taken_back(thrown: Thrown, rows: Rows, lost: Sequence[OldScore] = ()) -> Reverted:
+    """拿回來之後的內容，與有幾處之後改過、沒有動
+
+    一份譜放回那個聲部：現在有別的譜時只換內容，登記的檔不動；沒有時連同原本登記的檔，連結才不會變。
+
+    Args:
+        thrown: 要拿回來的
+        rows: 現在的內容
+        lost: 這台電腦與 Drive 都沒有了的譜：那幾個聲部回來時是缺譜
+    """
+    score = thrown.score
+    if score is not None:
+        part = rows[SHEET_PARTS].get(thrown.row_id)
+        if part is None:
+            return Reverted(rows, 1)
+        used = {each["drive_file_id"] for each in rows[SHEET_PARTS].values()}
+        whole = not (part["md5"] or part["drive_file_id"]) and score["drive_file_id"] not in used
+        cells = score if whole else {"md5": score["md5"]}
+        return Reverted(_with(rows, {thrown.row_id: {**part, **cells}}), 0)
+    found, skipped = reverted(thrown.step, rows)
+    gone = {each.md5 or each.file_id for each in lost}
+    blank = dict.fromkeys(REGISTER, "")
+    emptied = {
+        change.row_id: {**found[SHEET_PARTS][change.row_id], **blank} for change in thrown.step.changes
+        if gone and change.sheet == SHEET_PARTS and change.after is None and change.row_id in found[SHEET_PARTS]
+        and (change.before["md5"] or change.before["drive_file_id"]) in gone
+    }
+    return Reverted(_with(found, emptied), skipped)
+
+
+def _with(rows: Rows, parts: Mapping[str, Row]) -> Rows:
+    """換掉幾列分譜"""
+    return {**rows, SHEET_PARTS: {**rows[SHEET_PARTS], **parts}} if parts else rows

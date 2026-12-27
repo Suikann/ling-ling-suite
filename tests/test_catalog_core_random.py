@@ -35,10 +35,13 @@ from core.catalog_constants import (
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_rows import Rows
 from core.catalog_status import StatusKind
+from core.catalog_take_back import ThrownEntry
+from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.catalog_sending import QUIET_SECONDS
 from services.catalog_service import CatalogService
 from services.google_link import Remote
+from services.score_actions import ScoreNotHere
 from tests.catalog_core_case import GoogleCoreTestCase, score_folder
 from tests.failing_writes import Crash, CrashingWrites
 from tests.random_cuts import NEW_VOICES, RandomCuts
@@ -46,8 +49,8 @@ from tests.synthetic_pdfs import numbered_pdf
 
 # 跑幾輪（第 0 輪起），一輪幾步
 ROUNDS, STEPS = 8, 45
-# 泠靈自己填的，與整份一起算的順序：不是人寫的
-FILLED = frozenset({*STAMPS, "drive_file_id", "file_name", "drive_folder_id", "sort_order"})
+# 泠靈自己填的（刪掉的曲目那時叫什麼也是），與整份一起算的順序：不是人寫的
+FILLED = frozenset({*STAMPS, "drive_file_id", "file_name", "drive_folder_id", "sort_order", "piece_title", "movement_title"})
 FAILURES = (CatalogErrorKind.OFFLINE, CatalogErrorKind.OTHER, CatalogErrorKind.RATE_LIMITED)
 
 
@@ -65,7 +68,8 @@ class Computer:
     # 做法 → 多常做；沒有寫在這裡的（背後往下做、過一會兒、請求失敗）由 Round 做
     ACTIONS = {
         "edit": 4, "add_piece": 1, "replace_score": 2, "add_voice": 1, "move_voice": 1, "remove_voice": 1, "remove_piece": 1,
-        "take_cut": 2, "several": 2, "undo": 4, "redo": 2, "change_mind": 1, "reopen": 1, "crash": 1, "look": 1,
+        "swap_scores": 1, "drop_score": 1, "fill_missing": 1, "take_cut": 2, "take_back": 3, "several": 2, "undo": 4, "redo": 2,
+        "change_mind": 1, "reopen": 1, "crash": 1, "look": 1,
     }
 
     def __init__(self, case: "Round", name: str, columns: Sequence[str], is_mine: Callable[[int], bool], shares: bool = False):
@@ -94,7 +98,13 @@ class Computer:
     @property
     def scores(self) -> List[str]:
         """只在這一台動的分譜裡，現在有譜的"""
-        return [part_id for part_id, row in self.rows[SHEET_PARTS].items() if part_id in self._parts and row["md5"]]
+        rows = self.rows[SHEET_PARTS]
+        return [part_id for part_id in self._mine if rows[part_id]["md5"]]
+
+    @property
+    def _mine(self) -> List[str]:
+        """只在這一台動的分譜"""
+        return [part_id for part_id in self.rows[SHEET_PARTS] if part_id in self._parts]
 
     # --- 人做的 ---
 
@@ -122,10 +132,57 @@ class Computer:
             path = numbered_pdf(os.path.join(self._case.outside, f"{step}.pdf"), f"{self.name} {step}")
             self._do(lambda: self._case.replace_score(self.core, part_id, path))
 
-    def remove_voice(self, _step: int) -> None:
-        """刪一個聲部"""
+    def swap_scores(self, _step: int) -> None:
+        """自己的兩份分譜對調，其中一份可能缺譜；還沒抄下來的不能對調"""
+        if len(self._mine) > 1:
+            pair = self._chance.sample(self._mine, 2)
+            try:
+                self._do(lambda: self.core.swap_scores(*pair), is_new=False)
+            except ScoreNotHere:
+                pass
+
+    def drop_score(self, _step: int) -> None:
+        """刪掉一份譜，聲部留著"""
         if self.scores:
-            self._remove((SHEET_PARTS, self._chance.choice(self.scores)))
+            part_id = self._chance.choice(self.scores)
+            self._do(lambda: self.core.drop_score(part_id))
+
+    def fill_missing(self, step: int) -> None:
+        """補上一份缺的"""
+        missing = [part_id for part_id in self._mine if part_id not in self.scores]
+        if missing:
+            path = numbered_pdf(os.path.join(self._case.outside, f"{step}.pdf"), f"{self.name} {step}")
+            part_id = self._chance.choice(missing)
+            self._do(lambda: self._case.replace_score(self.core, part_id, path))
+
+    def take_back(self, _step: int) -> None:
+        """把刪掉的、換掉的拿回來一件；各做各的時候只拿自己動過的"""
+        entries = [
+            entry for entry in self.core.thrown
+            if self.shares or (entry.part_id in self._parts if entry.is_score else (entry.sheet, _row_of(entry)) in self.removed)
+        ]
+        if entries:
+            entry, results = self._chance.choice(entries), []
+            self.core.bring_scores(entry.scores, results.append)
+            for _time in range(50):
+                if results or not self._case.jobs.busy:
+                    break
+                self._case.jobs.step()
+            if results and results[0].failed is None:
+                self._do(lambda: self._take_back(entry.mark, results[0].lost), is_new=False)
+
+    def _take_back(self, mark: str, lost) -> None:
+        """拿回來；等的時候別台電腦已經拿回來了的不算"""
+        try:
+            self.core.take_back(mark, lost)
+        except NotThere:
+            pass
+
+    def remove_voice(self, _step: int) -> None:
+        """刪一個聲部，連同它的譜"""
+        if self.scores:
+            part_id = self._chance.choice(self.scores)
+            self._do(lambda: self.core.remove_voice(part_id))
 
     def remove_piece(self, _step: int) -> None:
         """刪自己匯入的一整首"""
@@ -133,8 +190,8 @@ class Computer:
         mine = {rows[SHEET_EDITIONS][rows[SHEET_PARTS][part_id]["edition_id"]]["piece_id"] for part_id in self.scores}
         pieces = [piece_id for piece_id in rows[SHEET_PIECES] if self.shares or piece_id in mine and piece_id not in self._pieces]
         if pieces:
-            whole = self._case.whole_piece(self.core, self._chance.choice(pieces))
-            self._remove(*((sheet, row["id"]) for sheet, row in reversed(whole)))
+            piece_id = self._chance.choice(pieces)
+            self._do(lambda: self.core.remove_piece(piece_id))
 
     def add_voice(self, _step: int) -> None:
         """在一份自己的分譜旁邊新增一個還沒有譜的聲部"""
@@ -165,9 +222,9 @@ class Computer:
         """一次做好幾件，復原時算一步"""
         with self.core.one_step():
             for _time in range(self._chance.randint(2, 4)):
-                getattr(self, self._chance.choice(
-                    ("edit", "replace_score", "add_voice", "remove_voice", "remove_piece", "take_cut")
-                ))(step)
+                getattr(self, self._chance.choice((
+                    "edit", "replace_score", "add_voice", "remove_voice", "remove_piece", "take_cut", "drop_score", "swap_scores",
+                )))(step)
 
     def undo(self, _step: int) -> None:
         """復原一步"""
@@ -297,9 +354,10 @@ class Computer:
             raise crash
         return changes
 
-    def _remove(self, *targets: Tuple[str, str]) -> None:
-        """刪掉這幾列（工作表，編號）"""
-        self._do(lambda: self._case.remove(self.core, *targets))
+
+def _row_of(entry: ThrownEntry) -> str:
+    """刪掉的那一列"""
+    return entry.part_id or entry.movement_id or entry.piece_id
 
 
 class Live:
@@ -391,6 +449,7 @@ class Round(GoogleCoreTestCase):
             each.check("都送完了")
             self.check_the_same(each)
         self.check_drive()
+        self.assert_trash_is_right()
 
     def go_cutting_in(self, seed: int, steps: int = STEPS) -> None:
         """同 go，每次寫入之前有一半的時候被另一台插隊"""
@@ -727,11 +786,8 @@ class Round(GoogleCoreTestCase):
         self.assertEqual(shown, {(row["title"], row["notes"]) for row in self.rows_of(SHEET_PIECES) if row["title"]})
 
     def check_drive(self) -> None:
-        """Drive 上沒有重複的。切譜時新增的聲部與總譜不看：復原之後再切是另外一列，原本那一份還留在 Drive 上"""
-        by_cutting = tuple(f"-{voice}.pdf" for voice in (*NEW_VOICES, "總譜"))
-        names = sorted(
-            file.name for file in self.google.drive.everything() if "第" in file.name and file.md5 and not file.name.endswith(by_cutting)
-        )
+        """Drive 上沒有重複的"""
+        names = sorted(file.name for file in self.google.drive.everything() if "第" in file.name and file.md5 and not file.trashed)
         self.assertEqual(names, sorted(set(names)))
 
 
