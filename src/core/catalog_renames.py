@@ -8,7 +8,8 @@
     - 一份譜是分譜登記的檔名（file_name），傳上去、改好名稱時寫的
     - 資料夾記在 CatalogState.named；登記的檔名本來就不是照規則取的（舊的泠靈放的）也記在這裡，以現在該叫什麼當成對好了，之後有變才改
 
-只在這台電腦的改動已經寫進試算表之後才改，兩台電腦照的是同一份，不會你改過來我改回去；接連改好幾次也只改一次。人在 Drive 上自己改過
+只在這台電腦的改動已經寫進試算表之後才改，兩台電腦照的是同一份，不會你改過來我改回去；接連改好幾次也只改一次。兩邊改到同一格、會影響
+名稱的，選好之前兩台各照各的，那一首先不改。人在 Drive 上自己改過
 的名稱不動：Drive 上現在叫的不是泠靈取過的（ours）就留著。要改之前先把新的名稱記進 renaming，回應沒收到、關掉之後才認得出是自己改的。
 
 整首改成一個樂章（或改回來）時，譜要搬進那個樂章的子資料夾：換了樂章的分譜由 with_moved 記進 renaming，看過、搬好才拿掉。其他時候
@@ -25,7 +26,10 @@
 from dataclasses import dataclass, replace
 from typing import Dict, List, Mapping, Optional, Set, Tuple
 
-from core.catalog_constants import CHANGED_ON_SHEET, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES, STAMPS
+from core.catalog_constants import (
+    CHANGED_ON_SHEET, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES, STAMPS,
+)
+from core.catalog_drive_bin import FOLDER
 from core.catalog_drive_names import DriveNames, drive_subfolder, file_key, place_key
 from core.catalog_rows import Row, Rows
 from core.catalog_scores import ScorePlace
@@ -34,6 +38,13 @@ from core.movement_names import movement_words
 
 # 鍵的開頭（core/catalog_drive_names.py）
 _FILE, _PIECE, _EDITION, _MOVEMENT, _PLACE = "file", "piece", "edition", "movement", "place"
+
+
+# 改了會影響名稱的欄：曲目、作曲家、版本、樂章與分譜的
+_NAMED_BY = frozenset({
+    "title", "composer_id", "arranger", "distinction", "name", "name_short", "edition_label", "publisher", "movement_number",
+    "instrument_name", "sort_order", "movement_id", "is_score", "值",
+})
 
 
 @dataclass(frozen=True)
@@ -80,8 +91,13 @@ def rename_tasks(state: CatalogState, base: Optional[Rows], names: DriveNames) -
     """
     if base is None:
         return []
-    there, tasks, moves = names.of(base, state.locale), [], _moves(state, base)
+    there, tasks, moves, waiting = names.of(base, state.locale), [], _moves(state, base), _undecided_pieces(state, base)
+    if waiting is None:
+        return []
+    waiting |= _in_the_bin(state)
     for piece_id, wanted in names.of(state.rows, state.locale).items():
+        if piece_id in waiting:
+            continue
         settled = there.get(piece_id, {})
         found = (*(
             (key, name) for key, name in wanted.items() if _is_stale(state, base, key, name) and settled.get(key) == name
@@ -89,6 +105,42 @@ def rename_tasks(state: CatalogState, base: Optional[Rows], names: DriveNames) -
         if found:
             tasks.append(RenameTask(piece_id, state.rows[SHEET_PIECES][piece_id]["title"].strip(), found))
     return tasks
+
+
+def _undecided_pieces(state: CatalogState, base: Rows) -> Optional[Set[str]]:
+    """還沒選好、選了名稱可能會變的是哪幾首；整個譜庫都要等（檔名格式）時為 None"""
+    found: Set[str] = set()
+    for conflict in state.conflicts:
+        if conflict.keys and not set(conflict.keys) & _NAMED_BY:
+            continue
+        for sheet, row_id in conflict.places:
+            row: Dict[str, str] = {}
+            for side in (conflict.their_row((sheet, row_id)), base[sheet].get(row_id), state.rows[sheet].get(row_id)):
+                row.update(side or {})
+            if sheet == SHEET_CLUB_SETTINGS:
+                return None
+            if sheet == SHEET_PIECES:
+                found.add(row_id)
+            elif sheet == SHEET_COMPOSERS:
+                found.update(piece_id for piece_id, piece in state.rows[SHEET_PIECES].items() if piece["composer_id"] == row_id)
+            elif sheet in (SHEET_EDITIONS, SHEET_MOVEMENTS):
+                found.add(row.get("piece_id", ""))
+            elif sheet == SHEET_PARTS:
+                edition_id = row.get("edition_id", "")
+                editions = [side[SHEET_EDITIONS].get(edition_id) for side in (base, state.rows)]
+                editions.append(conflict.their_row((SHEET_EDITIONS, edition_id)))
+                found.update(edition["piece_id"] for edition in editions if edition)
+    return found
+
+
+def _in_the_bin(state: CatalogState) -> Set[str]:
+    """有檔或資料夾要從垃圾桶拿回來、還沒看過的是哪幾首：在垃圾桶裡的不改名，拿回來才改（core/catalog_drive_bin.py）"""
+    pending = {key.removeprefix(FOLDER) for key, at in state.drive_bin.items() if not at}
+    if not pending:
+        return set()
+    editions = state.rows[SHEET_EDITIONS]
+    inside = {part["edition_id"] for part in state.rows[SHEET_PARTS].values() if part["drive_file_id"] in pending}
+    return {row["piece_id"] for row_id, row in editions.items() if row_id in inside or row["drive_folder_id"] in pending}
 
 
 def _is_stale(state: CatalogState, base: Rows, key: str, name: str) -> bool:

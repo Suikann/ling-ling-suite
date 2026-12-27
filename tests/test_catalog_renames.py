@@ -311,6 +311,42 @@ class TestInterrupted(RenamesTestCase):
         self.assertEqual(self.names()[1], "樂譜/四季/01-四季-梆笛.pdf")
 
 
+class TestUndecided(RenamesTestCase):
+    """還沒選好、還在垃圾桶裡的先等"""
+
+    def test_while_the_order_is_undecided_nobody_renames_back_and_forth(self):
+        other = self.started("另一台")
+        flute, erhu = (voice.part_id for voice in self.core.view.piece(self.piece).voices)
+        for core, name in ((self.core, "曲笛"), (other, "新笛")):
+            core.rename_voice(flute, name)
+        self.jobs.advance(60)
+        for _time in range(3):
+            for core in (self.core, other):
+                core.start()
+            self.jobs.advance(60)
+        requests = self.google.requests
+        self.jobs.advance(1800)
+        self.assertEqual(self.google.requests, requests)
+        waiting = next(core for core in (self.core, other) if core.elsewhere.to_choose)
+        waiting.choose(waiting.elsewhere.to_choose[0], 0)
+        for _time in range(2):
+            self.jobs.advance(60)
+            for core in (self.core, other):
+                core.look()
+        self.jobs.advance(60)
+        name = self.core.view.piece(self.piece).voices[0].name
+        self.assertEqual((name, self.names()[1]), (other.view.piece(self.piece).voices[0].name, f"樂譜/春天/01-春天-{name}.pdf"))
+
+    def test_a_piece_taken_back_after_the_format_changed_gets_the_new_names(self):
+        self.core.remove_piece(self.piece)
+        self.finish()
+        self.core.set_file_format("{聲部} {序號}")
+        self.finish()
+        self.core.take_back(self.core.thrown[0].mark)
+        self.finish()
+        self.assertEqual(self.names(), ["樂譜/春天/二胡 02.pdf", "樂譜/春天/梆笛 01.pdf", "樂譜/春天/總譜 00.pdf"])
+
+
 class TestHowManyRequests(RenamesTestCase):
     """請求數"""
 

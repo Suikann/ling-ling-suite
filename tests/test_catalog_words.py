@@ -10,8 +10,8 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    FILLED_COLUMNS, CORE_SHEETS, SHEET_COMPOSERS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_LOANS,
-    SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
+    CLUB_SETTING_FILE_NAMES, CORE_SHEETS, FILLED_COLUMNS, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_CONCERTS, SHEET_DURATIONS,
+    SHEET_EDITIONS, SHEET_HEADERS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
 from core.catalog_elsewhere import UNITS
 from core.catalog_words import CatalogWords, field_words, is_known_field
@@ -21,7 +21,7 @@ from core.locale import Phrase, get_keys, get_locale, set_locale
 # 人看不懂、也不是人打的：編號與平台用的，列出來時寫「其他資料」
 INTERNAL = {
     "id", "piece_id", "source_folder_id", "huaxia_piece_id", "huaxia_parts", "published", "huaxia_folder_id", "huaxia_event_ids",
-    "performance_id", "is_score", "is_combined", "orchestra_type", "edition_id", "movement_id",
+    "performance_id", "鍵", "is_score", "is_combined", "orchestra_type", "edition_id", "movement_id",
 }
 
 
@@ -82,6 +82,11 @@ class TestWords(unittest.TestCase):
         ):
             with self.subTest(sheet=sheet, keys=keys):
                 self.assertEqual(self.written(self.words.value(sheet, row, keys)), expected)
+
+    def test_a_setting_says_which_one_it_is(self):
+        row = {"鍵": CLUB_SETTING_FILE_NAMES, "值": "{序號}-{聲部}"}
+        self.assertEqual(self.written(self.words.name(SHEET_CLUB_SETTINGS, row)), "檔名格式")
+        self.assertEqual(self.written(self.words.value(SHEET_CLUB_SETTINGS, row, ("值",))), "{序號}-{聲部}")
 
     def test_a_row_says_which_one_it_is(self):
         for sheet, row, expected in (
