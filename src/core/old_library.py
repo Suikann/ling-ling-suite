@@ -124,7 +124,7 @@ class Plan:
         place: 放在哪一層層資料夾裡，從選的那一個算起
         beside: 資料夾裡還有別首（ROUND），或放在別首的資料夾裡（INSIDE）
         other: beside 說的那一首
-        voices: 檔名寫的聲部，不分第幾部（_instrument_of）
+        voices: 每個樂章的檔名寫的聲部，不分第幾部（_instrument_of）
     """
     key: str
     batch: FolderBatch
@@ -132,7 +132,7 @@ class Plan:
     place: Tuple[str, ...]
     beside: Optional[Reason] = None
     other: str = ""
-    voices: FrozenSet[str] = frozenset()
+    voices: Tuple[FrozenSet[str], ...] = ()
 
 
 def planned(batches: Sequence[FolderBatch]) -> List[Plan]:
@@ -150,7 +150,7 @@ def planned(batches: Sequence[FolderBatch]) -> List[Plan]:
             drafts = rough.drafts if rough.is_suite else [draft]
             plans.append(Plan(
                 one.groups[0].files[0].origin or one.groups[0].files[0].path, one, draft.wanted, _common(within),
-                voices=frozenset(_instrument_of(file.voice) for each in drafts for file in each.parts if file.certain),
+                voices=tuple(frozenset(_instrument_of(file.voice) for file in each.parts if file.certain) for each in drafts),
             ))
     plans.sort(key=lambda plan: [name_order(name) for name in plan.place])
     direct = {plan.place: plan for plan in plans if any(file.within == plan.place for group in plan.batch.groups for file in group.files)}
@@ -297,8 +297,8 @@ class OldLibrary:
     def plan(self, plans: Sequence[Plan]) -> None:
         """知道有哪幾首了，還沒打開來看"""
         self.plans: Tuple[Plan, ...] = tuple(plans)
-        voices = Counter(voice for plan in self.plans for voice in plan.voices)
-        self._common_voices = {voice for voice, count in voices.items() if count > 1}  # 不只一首用到的
+        voices = Counter(voice for plan in self.plans for voices in plan.voices for voice in voices)
+        self._common_voices = {voice for voice, count in voices.items() if count > 1}  # 不只一首、不只一個樂章用到的
 
     def add(self, piece: OldPiece) -> None:
         """讀好了一首"""
@@ -452,7 +452,7 @@ class OldLibrary:
         return (Reason.TITLES, len(others), "") if len(others) > 1 else None
 
     def _is_strange(self, voice: str, known: Known) -> bool:
-        """檔名寫了，但不像聲部的名稱：「0312」「scan001」；或不是認得的樂器、譜庫裡沒有，也只有這一首用到"""
+        """檔名寫了，但不像聲部的名稱：「0312」「scan001」；或不是認得的樂器、譜庫裡沒有，也只有這一處用到"""
         instrument = _instrument_of(voice)
         if _NOT_A_NAME.fullmatch(voice):
             return True

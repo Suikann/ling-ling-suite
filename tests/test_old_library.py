@@ -154,9 +154,12 @@ class TestSections(OldCase):
 
     def test_an_instrument_lingling_does_not_know_but_the_club_uses(self):
         """泠靈的表上沒有的樂器：好幾首都用到的，或譜庫裡有過的，就是聲部，不必每一首都看；只有一首有的才看"""
-        library = self.read(self.old("月夜/方響.pdf", "月夜/二胡.pdf", "山歌/方響.pdf", "山歌/二胡.pdf", "漁歌/石磬.pdf", "漁歌/二胡.pdf"))
+        library = self.read(self.old(
+            "月夜/方響.pdf", "月夜/二胡.pdf", "山歌/方響.pdf", "山歌/二胡.pdf", "漁歌/石磬.pdf", "漁歌/二胡.pdf",
+            "湖畔組曲/第一樂章/編磬.pdf", "湖畔組曲/第一樂章/二胡.pdf", "湖畔組曲/第二樂章/編磬.pdf", "湖畔組曲/第二樂章/二胡.pdf",
+        ))
         self.assertEqual({title: reason for title, _section, reason in self.listed(library)}, {
-            "月夜": None, "山歌": None, "漁歌": Reason.UNSURE,
+            "月夜": None, "山歌": None, "漁歌": Reason.UNSURE, "湖畔組曲": None,
         })
         self.core.import_piece(PieceImport("雅樂", "", "", (VoiceImport("石磬", ""),)))
         self.assertEqual({reason for _title, _section, reason in self.listed(library)}, {None})
