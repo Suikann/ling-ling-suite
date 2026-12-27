@@ -114,9 +114,10 @@ class CutWindowCase(AppWindowTestCase):
         core._change(plan)
 
     def accept(self, window: AppWindow, count: int):
-        """按「切好 N 份」，等它做完"""
+        """按「切好 N 份」，等它做完：上一次切好的那句話可能還在，所以也要等切譜那一頁收起來"""
         self.click(window, f"切好 {count} 份")
-        self.wait_for(lambda: f"切好 {count} 份" in self.words_on(window), "切好")
+        sheet = window.findChild(CutSheet)
+        self.wait_for(lambda: not sheet.isVisible() and f"切好 {count} 份" in self.words_on(window), "切好")
 
 
 class TestImporting(AppWindowTestCase):
