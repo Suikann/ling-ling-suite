@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QWidget
 
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_steps import Spot
+from core.constants import LOCALE_EN
 from core.locale import get_locale, t
 from core.models import Headcount
 from services.catalog_core import Travelled
@@ -1232,6 +1233,26 @@ class TestLayout(SheetTestCase):
             QTest.keyClick(drawn, Qt.Key_Right)
             self.click_words(window, t("library.pieces"), "空的")
             yield window, language, "空的"
+
+    def test_long_names_keep_their_numbers(self):
+        """英文名稱長，放不下時截前面的字：分得出第一部與第二部"""
+        names = ("加鍵高音嗩吶 I", "加鍵高音嗩吶 II", "加鍵高音嗩吶 I、II", "二胡 I")
+        self.piece("望春風", *names)
+        window = self.open_window()
+        self.catalogs.core.set_voice_language(LOCALE_EN)
+        window.resize(900, 700)
+        self.app.processEvents()
+        drawn = self.drawn_list(window, "樂器表")
+        shown = []
+        for row in range(drawn.count()):
+            if not drawn.line(row).heading:
+                box = drawn.box(drawn.visualItemRect(drawn.item(row)))
+                shown.append(next(
+                    text.shown(drawn.font()) for text in drawn._painter.texts(drawn.line(row).data, box, RowState()) if text.short
+                ))
+        self.assertEqual(len(set(shown)), len(shown), shown)
+        self.assertEqual([(words[:5], words.split("…")[-1]) for words in shown[1:4]], [("Keyed", " I"), ("Keyed", " II"), ("Keyed", " I, II")])
+        self.assertEqual(shown[4], "Erhu I")
 
     def test_marks_do_not_move_and_names_are_whole_at_every_width(self):
         """滑過、選到時標記留在原處；放不下時名稱優先，分得出 I 與 II"""

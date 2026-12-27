@@ -134,7 +134,7 @@
 | 改了就存、打到一半換到別場別首時算在原本那一個上的欄位（去點一份清單時等那一下按完才收）；日期與日曆（新視窗） | `ui/app/kept_field.py` 的 `KeptField`、`DateField`：就是給了 `saves` 的 `Field`，多記得寫的是誰的；日曆是 `month_panel.py` |
 | 經譜庫核心改一次，沒做成時說原因（新視窗） | `ui/app/doing.py` 的 `do`，回傳改好了、要改的不在了，還是寫不進這台電腦（可以再試） |
 | 在樂器表上改：點、拖、鍵盤、右鍵選單 | 看得到什麼、人做了什麼在 `ui/app/voice_rows.py` 的 `VoiceRows`，由訊號交出去；改譜庫、說話的是 `ui/app/sheet_editor.py` 的 `SheetEditor` |
-| 打聲部名稱時的建議（新視窗） | `ui/app/parts.py` 的 `suggest_voices`，候選是 `CatalogView.suggested_voices`；怎麼比對仍是 `core/voice_suggestions.py` |
+| 打聲部名稱時的建議（新視窗） | `ui/app/parts.py` 的 `suggest_voices`，候選是 `CatalogView.suggested_voices`，打縮寫、英文也列得出來（`InstrumentBook.ways_of`）；怎麼比對仍是 `core/voice_suggestions.py` |
 | 系統的深淺色：現在是哪一種、切換時通知、讓標題列跟著選的外觀 | `ui/app/system_appearance.py` 的 `SystemAppearance`；測試注入替身 |
 | 先帶著一句介面文字，顯示時才照當下的介面語言寫 | `core/locale.py` 的 `Phrase`、`phrase`；混著字串時以 `written` 寫出 |
 

@@ -12,7 +12,7 @@
     from ui.voice_completer import attach_voice_completer
     attach_voice_completer(line_edit, lambda: candidates.for_group(project, group))
 """
-from typing import Callable, List
+from typing import Callable, Iterable, List
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QStandardItem, QStandardItemModel
@@ -25,12 +25,15 @@ from core.voice_suggestions import suggest
 _NAME_ROLE = Qt.UserRole + 1
 
 
-def attach_voice_completer(edit: QLineEdit, candidates: Callable[[], List[str]]) -> QCompleter:
+def attach_voice_completer(
+    edit: QLineEdit, candidates: Callable[[], List[str]], ways: Callable[[str], Iterable[str]] = lambda _name: (),
+) -> QCompleter:
     """替 edit 掛上聲部名稱的自動完成
 
     Args:
         edit: 輸入聲部名稱的欄位
         candidates: 取得目前候選的函式（依使用次數排序），每打一個字呼叫一次
+        ways: 一個候選另外還會寫成什麼，打那些寫法也列得出它（core/voice_suggestions.py 的 suggest）
 
     Returns:
         掛上的自動完成
@@ -44,7 +47,7 @@ def attach_voice_completer(edit: QLineEdit, candidates: Callable[[], List[str]])
     def relist(text: str) -> None:
         """依輸入的文字重列候選；沒有候選時收起選單"""
         model.clear()
-        for suggestion in suggest(text, candidates()):
+        for suggestion in suggest(text, candidates(), ways):
             label = t("voice.suggestion.same_voice", name=suggestion.name) if suggestion.same_voice else suggestion.name
             item = QStandardItem(label)
             item.setData(suggestion.name, _NAME_ROLE)

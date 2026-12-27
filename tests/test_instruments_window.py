@@ -12,7 +12,7 @@ from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QScrollArea
 
-from core.catalog_constants import SHEET_SECTIONS
+from core.catalog_constants import SHEET_PARTS, SHEET_SECTIONS
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_steps import Area, Spot
 from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
@@ -314,7 +314,7 @@ class TestManyInstruments(InstrumentWindowTestCase):
     def test_the_first_ones_are_there_at_once(self):
         """打開設定不等全部擺好：先有看得到的"""
         window = InstrumentWindowTestCase.opened(self)
-        self.assertGreaterEqual(len(self.fields(window)), 20)
+        self.assertTrue(20 <= len(self.fields(window)) < len(KNOWN_INSTRUMENTS))
 
 
 class TestLanguage(InstrumentWindowTestCase):
@@ -334,6 +334,29 @@ class TestLanguage(InstrumentWindowTestCase):
         self.assertEqual(self.names("月夜"), ["新笛 I、II", "二胡", "低音提琴"])
         self.choose(window, "介面語言", LOCALE_EN)
         self.assertEqual(self.names("月夜"), ["新笛 I、II", "二胡", "低音提琴"])
+
+    def test_how_many_files_are_renamed_is_said_before(self):
+        """換語言之前就看得到 Drive 上有幾份譜會改名；沒有英文名稱的不算"""
+        window = self.opened()
+
+        def on_drive(edits):
+            """望春風的每一份都在 Drive 上"""
+            for number in range(2, 11):
+                edits.set(SHEET_PARTS, number, "drive_file_id", f"f{number}")
+        self.core._change(on_drive)
+        QTest.qWait(1)
+        self.assertIn("換了之後，Google 雲端硬碟上的 8 份譜會一起改名", self.words_on(window))
+        self.type_in_naming(window, "{序號}-{曲名}")
+        self.assertFalse([words for words in self.words_on(window) if "換了之後" in words])
+
+    def type_in_naming(self, window, words: str):
+        """改檔名格式"""
+        field = next(each for each in window.findChildren(Field) if each.accessibleName() == "檔名")
+        field.setFocus()
+        field.selectAll()
+        self.type_words(field, words)
+        QTest.keyClick(field, Qt.Key_Return)
+        QTest.qWait(1)
 
     def test_undoing_it_shows_the_language_from_before(self):
         window = self.opened()

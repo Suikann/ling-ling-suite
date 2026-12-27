@@ -18,7 +18,7 @@ import itertools
 from collections import Counter
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QContextMenuEvent, QFont
 from core.catalog_view import CatalogView, PieceView, VoiceEntry
@@ -26,6 +26,7 @@ from core.locale import phrase, t, written
 from core.models import Headcount
 from core.sections import section_label
 from core.voice_edits import may_go_to, typed_headcount
+from core.voice_spelling import split_numbers
 from ui.app import look
 from ui.app.edited_rows import REMOVES, EditedPainter, EditedRows, Gap, Understood
 from ui.app.parts import Field, Words, beside, suggest_voices
@@ -129,7 +130,11 @@ class _VoicePainter(EditedPainter):
             name.setRight(marks[-1].box.left() - _MARK_GAP)
         color = "muted" if data.missing else "on_selected" if state.chosen else "text"
         field = {"ground": "field", "radius": look.INLINE_FIELD_RADIUS} if is_voice and state.chosen else {}
-        texts.append(Drawn(written(voice_words(data)), name, color, weight=QFont.Medium, short=True, pad=look.INLINE_PAD, **field))
+        words = written(voice_words(data))
+        texts.append(Drawn(
+            words, name, color, weight=QFont.Medium, short=True, pad=look.INLINE_PAD, **field,
+            kept=words[len(split_numbers(words).words):],  # 第一部與第二部窄的時候也要分得出來
+        ))
         texts += reversed(marks)
         if is_voice and (state.chosen or state.lit):
             texts.append(Drawn(t("library.voice.remove"), zones.trash, "muted", icon="trash"))
@@ -208,7 +213,7 @@ class _VoicePainter(EditedPainter):
         is_name = rows.editing is Cell.NAME
         editor = Field(phrase("library.voice.name" if is_name else "library.voice.people"), lambda _words: None)
         if is_name:
-            suggest_voices(editor, rows.candidates)
+            suggest_voices(editor, rows.candidates, rows.ways)
             editor.returnPressed.connect(lambda: self.finish(editor))  # 建議打開著時，Enter 不經過 eventFilter
         else:
             editor.setValidator(Understood(editor, typed_headcount))
@@ -233,14 +238,15 @@ class VoiceRows(EditedRows):
     moved = Signal(str, str, str)         # 換位置：分譜的編號，移到哪個聲部後面（最前面是空字串），哪個聲部組
     menu_wanted = Signal(str, QPoint)     # 開選單：分譜的編號，在清單的哪裡
 
-    def __init__(self, candidates: Callable[[], Sequence[str]], is_started: Callable[[str], bool]):
+    def __init__(self, candidates: Callable[[], Sequence[str]], ways: Callable[[str], Iterable[str]], is_started: Callable[[str], bool]):
         """
         Args:
             candidates: 打聲部名稱時的建議
+            ways: 一個建議另外還會寫成什麼
             is_started: 這一份合併譜（分譜的編號）切到一半
         """
         super().__init__(phrase("library.sheet"), _VoicePainter, SCORE)
-        self.candidates, self.is_started = candidates, is_started
+        self.candidates, self.ways, self.is_started = candidates, ways, is_started
         self.editing = Cell.NAME
         self.people_width = float(_PEOPLE_WIDTH)
         self._piece: Optional[PieceView] = None

@@ -78,6 +78,7 @@ class Drawn:
         weight: 粗細
         align: 在 box 裡靠哪邊
         short: 放不下時截短，停在上面看得到全文；不是時一定要放得下
+        kept: 截短時留著的結尾，前面的字先讓：聲部的編號「 II」；words 以它結尾
         ground: 字底下鋪的顏色的用途；不鋪時為空字串
         radius: 鋪的圓角
         pad: 字離 box 左右多遠
@@ -96,6 +97,7 @@ class Drawn:
     pad: int = 0
     icon: str = ""
     icon_size: int = look.ICON
+    kept: str = ""
 
     def font(self, base: QFont) -> QFont:
         """照清單的字型，換成這段的字級與粗細"""
@@ -112,6 +114,15 @@ class Drawn:
         """字比範圍寬"""
         return not self.icon and QFontMetricsF(self.font(base)).horizontalAdvance(self.words) > self.room().width() + 0.5
 
+    def shown(self, base: QFont) -> str:
+        """畫出來的字：放不下時截短，留著 kept"""
+        if not self.short or not self.is_cut(base):
+            return self.words
+        metrics, room = QFontMetricsF(self.font(base)), self.room().width()
+        kept = self.kept if metrics.horizontalAdvance(f"…{self.kept}") < room else ""
+        head = self.words.removesuffix(kept) + ("…" if kept else "")  # 前面只差一點點放得下時也要看得出截短了
+        return metrics.elidedText(head, Qt.ElideRight, room + 0.5 - metrics.horizontalAdvance(kept)) + kept
+
     def draw(self, painter: QPainter, base: QFont) -> None:
         """畫出來；放不下時截短"""
         if self.ground:
@@ -127,8 +138,7 @@ class Drawn:
         font, room = self.font(base), self.room()
         painter.setFont(font)
         painter.setPen(QColor(getattr(look.colors(), self.color)))
-        shown = QFontMetricsF(font).elidedText(self.words, Qt.ElideRight, room.width() + 0.5) if self.short else self.words
-        painter.drawText(room, self.align | Qt.AlignVCenter, shown)
+        painter.drawText(room, self.align | Qt.AlignVCenter, self.shown(base))
 
 
 def width_of(words: str, base: QFont, size: int = look.BODY_SIZE, weight: QFont.Weight = QFont.Normal) -> float:

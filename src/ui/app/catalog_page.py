@@ -153,7 +153,8 @@ class CatalogPage(QWidget):
         about_piece = self._about = PushButton(phrase("info.title"), self.open_info, icon_name="info")
         about_piece.setFocusPolicy(Qt.TabFocus)
         self._voices = VoiceList(
-            lambda: core.view.suggested_voices(self._voices.piece), core.cuts.is_started, sight, about_piece, self._unfold,
+            lambda: core.view.suggested_voices(self._voices.piece), lambda name: core.view.book.ways_of(name),
+            core.cuts.is_started, sight, about_piece, self._unfold,
         )
         self._voices.places.chosen.connect(self._change_place)
         self._score = ScorePane(

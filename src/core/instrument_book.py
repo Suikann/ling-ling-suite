@@ -214,6 +214,14 @@ class InstrumentBook:
         """社團自己加的一種，全名就是 name；還沒有寫在樂器對照上"""
         return _entry_of({"id": self.id_for(name), "stored_name": name})
 
+    def ways_of(self, voice: str) -> Tuple[str, ...]:
+        """一個聲部另外還會寫成什麼，連同編號：「高音嗩吶 II」是「高嗩 II」「s.suona II」「Soprano Suona II」；打字時的建議以它們比"""
+        read = self._read(voice)
+        if read is None:
+            return ()
+        entry = read.entry
+        return tuple(read.written(way) for way in dict.fromkeys((entry.name, entry.english, *entry.aliases)) if way)
+
     def is_numbered(self, words: str) -> bool:
         """結尾是編號，或看起來是編號：不能當一種樂器的寫法，編號會不見。「萬一」不是"""
         found = split_numbers(words)
@@ -375,13 +383,14 @@ class InstrumentBook:
 class VoiceWords:
     """一份譜庫裡，分譜的每一列是哪個聲部、怎麼寫"""
 
-    def __init__(self, rows: Rows, locale: str):
+    def __init__(self, rows: Rows, locale: str, language: str = ""):
         """
         Args:
             rows: 譜庫的內容（core/catalog_state.py）
             locale: 譜庫目錄的欄位語言
+            language: 寫哪種語言（介面語言的代碼）；空字串時照譜庫選的
         """
-        self._book, self._parts = book_of(rows, locale), rows[SHEET_PARTS]
+        self._book, self._parts = book_of(rows, locale, language), rows[SHEET_PARTS]
 
     def of(self, part: Row) -> str:
         """分譜的一列寫成什麼，照譜庫選的語言；總譜與沒有名稱的是空字串"""
@@ -402,14 +411,15 @@ class VoiceWords:
         return {row["edition_id"] for row in self._parts.values() if row["instrument_name"] in traditional} if traditional else set()
 
 
-def book_of(rows: Rows, locale: str) -> InstrumentBook:
+def book_of(rows: Rows, locale: str, language: str = "") -> InstrumentBook:
     """譜庫現在的樂器對照；內容一樣時是同一份
 
     Args:
         rows: 譜庫的內容（core/catalog_state.py）
         locale: 譜庫目錄的欄位語言：沒有選過聲部名稱的語言時照它
+        language: 寫哪種語言（介面語言的代碼）；空字串時照譜庫選的
     """
-    return shared_book(rows[SHEET_INSTRUMENTS].values(), rows[SHEET_SECTIONS].values(), voice_language(rows, locale))
+    return shared_book(rows[SHEET_INSTRUMENTS].values(), rows[SHEET_SECTIONS].values(), language or voice_language(rows, locale))
 
 
 def book_in_tables(tables: Mapping[str, Sequence[Sequence[str]]], locale: str) -> InstrumentBook:

@@ -19,7 +19,7 @@
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
-from typing import Iterable, List, Optional, TYPE_CHECKING
+from typing import Callable, Iterable, List, Optional, TYPE_CHECKING
 
 from core.constants import INSTRUMENT_PRESETS
 from core.voice_names import same_voice
@@ -44,11 +44,16 @@ def ranked_by_usage(names: Iterable[str]) -> List[str]:
     return [name for name, _count in counts.most_common()]
 
 
-def suggest(typed: str, candidates: Iterable[str]) -> List[VoiceSuggestion]:
+def suggest(typed: str, candidates: Iterable[str], ways: Callable[[str], Iterable[str]] = lambda _name: ()) -> List[VoiceSuggestion]:
     """輸入 typed 時要列出的候選，依 candidates 的順序
 
     列出包含輸入文字（不分大小寫與全半形）的候選，以及與輸入同一聲部的候選（標 same_voice）；
     與輸入寫法完全相同的不列。沒有輸入時沒有候選。
+
+    Args:
+        typed: 輸入的文字
+        candidates: 候選
+        ways: 一個候選另外還會寫成什麼（高音嗩吶是高嗩、s.suona、Soprano Suona），也拿來比；列出來的還是候選本身
     """
     text = typed.strip()
     if not text:
@@ -58,9 +63,10 @@ def suggest(typed: str, candidates: Iterable[str]) -> List[VoiceSuggestion]:
     for name in candidates:
         if name == text:
             continue
-        if same_voice(text, name):
+        written = (name, *ways(name))
+        if any(same_voice(text, way) for way in written):
             result.append(VoiceSuggestion(name, same_voice=True))
-        elif needle in _folded(name):
+        elif any(needle in _folded(way) for way in written):
             result.append(VoiceSuggestion(name))
     return result
 

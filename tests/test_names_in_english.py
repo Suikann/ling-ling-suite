@@ -1,0 +1,177 @@
+# -*- coding: utf-8 -*-
+"""
+聲部名稱選英文時，每一個寫聲部名稱的地方都要跟著換：走過每一頁、試算表與 Drive 上的檔名，看不到有英文名稱的樂器的中文全名
+
+新的畫面、匯出或頁漏了經 InstrumentBook.writer（VoiceWords），在這裡擋下：新的一頁加進 test_every_page 走一遍；直接讀分譜的
+instrument_name 的新模組，看過寫給人看的都經它們，再加進 READERS。
+"""
+import os
+import re
+import sys
+import unittest
+from typing import Iterator, List
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+sys.path.insert(0, SRC)
+
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QLabel, QLineEdit, QWidget
+
+from core.catalog_constants import SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE
+from core.catalog_import import PieceImport, VoiceImport
+from core.catalog_scores import score_place
+from core.constants import LOCALE_EN
+from core.instrument_table import KNOWN_INSTRUMENTS
+from core.models import Headcount
+from tests.catalog_core_case import read_as_one
+from tests.synthetic_pdfs import numbered_pdf
+from tests.test_elsewhere_window import ElsewhereWindowTestCase
+from ui.app.instrument_card import InstrumentCard
+from ui.app.rows import DrawnList
+from ui.app.window import Place
+
+VOICES = ("梆笛", "高音嗩吶 I", "加鍵高音嗩吶", "中音嗩吶", "傳統中音嗩吶", "琵琶", "二胡 I", "二胡 II", "低音提琴")
+# 有英文名稱的中文全名
+CHINESE = [known.name for known in KNOWN_INSTRUMENTS if known.english]
+# 讀分譜存的名稱（instrument_name）的模組。存的一直是中文全名，寫給人看的要經 writer 或 VoiceWords
+READERS = {
+    "core/bulk_register.py", "core/catalog_constants.py", "core/catalog_cuts.py", "core/catalog_drive_names.py", "core/catalog_import.py",
+    "core/catalog_pages.py", "core/catalog_removal.py", "core/catalog_renames.py", "core/catalog_scores.py",
+    "core/catalog_steps.py", "core/catalog_take_in_voices.py", "core/catalog_twins.py", "core/catalog_view.py", "core/catalog_voices.py",
+    "core/catalog_words.py",
+    "core/instrument_book.py", "core/instrument_edits.py", "core/instrument_groups.py", "core/old_library.py", "core/stage_headcounts.py",
+    "core/voice_edits.py", "services/catalog_service.py",
+}
+
+
+class TestEnglishEverywhere(ElsewhereWindowTestCase):
+    """聲部名稱選了英文，介面還是中文"""
+
+    def setUp(self):
+        super().setUp()
+        self.start()
+        self.other = self.other_computer()
+        files = [numbered_pdf(self.path("匯入", f"春江-{number}-{voice}.pdf"), "P") for number, voice in enumerate(VOICES, start=1)]
+        self.opened = self.core.import_piece(read_as_one(self.core, files).chosen())
+        self.combined = self.core.import_piece(
+            read_as_one(self.core, [numbered_pdf(self.path("合併", "月夜-分譜.pdf"), "P", pages=6)]).chosen(),
+        )
+        self.core.use_preset(self.combined, "", VOICES)
+        self.core.set_voice_language(LOCALE_EN)
+        self.pass_time(200)
+
+    def path(self, folder: str, name: str) -> str:
+        """使用者的電腦上的一個檔"""
+        os.makedirs(os.path.join(self.outside, folder), exist_ok=True)
+        return os.path.join(self.outside, folder, name)
+
+    def written(self, page: QWidget) -> Iterator[str]:
+        """看得到的每一段字，連同停留時的提示；「樂器」那張卡片本來就列中文全名，不看"""
+        def is_shown(widget: QWidget) -> bool:
+            """看得到，而且不在「樂器」那張卡片裡"""
+            return widget.isVisible() and not any(card.isAncestorOf(widget) for card in page.findChildren(InstrumentCard))
+        yield from self.words_on(page) if not page.findChildren(InstrumentCard) else ()
+        for widget in filter(is_shown, page.findChildren(QWidget)):
+            yield widget.toolTip()
+            if isinstance(widget, (QLabel, QLineEdit)):
+                yield widget.text()
+            if isinstance(widget, DrawnList):
+                for row in range(widget.count()):
+                    yield from (text.words for text in widget.texts_in(row))
+
+    def assert_english(self, words, where: str) -> List[str]:
+        """沒有有英文名稱的中文全名；交出看到的每一段字"""
+        found = [each for each in words if each]
+        self.assertEqual([each for each in found if any(name in each for name in CHINESE)], [], where)
+        return found
+
+    def look_at(self, where: str, *expected: str) -> None:
+        """現在這一頁：沒有中文全名，而且真的寫了 expected（不是還沒打開）"""
+        QTest.qWait(20)
+        words = " ".join(self.assert_english(self.written(self.window), where))
+        for each in expected:
+            self.assertIn(each, words, where)
+
+    def test_every_page(self):
+        window, core = self.window, self.core
+        self.activate(window)
+        window._catalog.open_piece(self.opened)
+        self.look_at("樂器表", "Bangdi", "Keyed Alto Suona", "Traditional Alto Suona", "Double Bass")
+        voices = core.view.piece(self.opened).voices
+        window._catalog._voices.pick(voices[1].part_id)
+        self.look_at("看譜上方", "Soprano Suona I")
+        self.click(window, "曲目資訊")
+        self.look_at("曲目資訊與檔名的例子", ".pdf")
+        self.click(window, "完成")
+        window.go(Place.SETTINGS)
+        self.look_at("設定的檔名例子", "Qudi.pdf")
+        window.go(Place.CATALOG)
+        window._catalog.open_piece(self.combined)
+        self.click_words(window, "樂器表", "合併譜")
+        self.click(window, "切譜")
+        self.wait_for(lambda: window._catalog.is_cutting and "Pipa" in " ".join(self.written(window)), "切譜")
+        self.look_at("切譜", "Pipa")
+        window._catalog._cut._draft = None
+        window._catalog.leave_cut()
+
+    def test_what_is_told(self):
+        """狀態那一塊、最近刪除、別處改的"""
+        core, other = self.core, self.other
+        other.look()
+        self.pass_time(200)
+        ids = {voice.name: voice.part_id for voice in core.view.piece(self.opened).voices}
+        other.set_headcount(ids["Pipa"], Headcount(3))
+        other.remove_voice(ids["Erhu II"])
+        other.set_headcount(ids["Bangdi"], Headcount(4))
+        self.jobs.connected = True
+        core.set_headcount(ids["Bangdi"], Headcount(5))
+        other.add_voice(self.opened, "", "大阮")
+        self.pass_time(70)
+        core.look()
+        self.pass_time(200)
+        core.remove_voice(ids["Double Bass"])
+        self.window._open_elsewhere()
+        self.look_at("別處改的", "Pipa", "Erhu II", "Daruan")
+        self.window.go(Place.SETTINGS)
+        self.look_at("刪掉和換掉的", "Double Bass")
+        rows, locale = core._state.rows, core._state.locale
+        self.assert_english([score_place(rows, locale, part_id).voice for part_id in rows[SHEET_PARTS]], "狀態那一塊與下載的先後")
+
+    def test_what_is_being_imported(self):
+        window = self.window
+        window._catalog.take([numbered_pdf(self.path("另一首", f"四季-{voice}.pdf"), "P") for voice in ("b.di", "高嗩 1", "中嗩", "口白")])
+        self.wait_for(lambda: window._catalog._on_import_page(), "匯入頁")
+        self.look_at("匯入頁", "Bangdi", "Soprano Suona I", "口白")
+
+    def test_on_google(self):
+        """給人看的頁與 Drive 上的檔名；曲目不在了、版本還在的也是"""
+        self.assert_english((cell for page in (SHEET_PARTS_PAGE, SHEET_OVERVIEW) for row in self.sheets.rows(page) for cell in row if cell), "試算表")
+        named = [row["file_name"] for row in self.core._state.rows[SHEET_PARTS].values()]
+        self.assertIn("02-春江-Soprano Suona I.pdf", named)
+        names = [each for each in named if "春江" in each or "月夜" in each]
+        self.assert_english(names, "檔名")
+        self.assertEqual({self.google.drive.file(row["drive_file_id"]).name for row in self.core._state.rows[SHEET_PARTS].values()
+                          if row["file_name"] in names}, set(names))
+
+
+class TestNobodyWritesWhatIsStored(unittest.TestCase):
+    """新的模組直接讀存著的名稱時，要有人看過"""
+
+    def test_who_reads_it(self):
+        found = set()
+        for folder, _folders, files in os.walk(SRC):
+            for name in files:
+                path = os.path.join(folder, name)
+                if not name.endswith(".py") or "ui" in os.path.relpath(path, SRC).split(os.sep)[:1] and "app" not in path.split(os.sep):
+                    continue  # 舊視窗寫它自己存的
+                with open(path, encoding="utf-8") as f:
+                    if re.search(r"[\"'.]instrument_name\b", f.read()):
+                        found.add(os.path.relpath(path, SRC).replace(os.sep, "/"))
+        self.assertEqual(found - READERS, set(), "寫給人看的要經 InstrumentBook.writer 或 VoiceWords；看過之後加進 READERS")
+        self.assertEqual(READERS - found, set(), "已經不讀了，從 READERS 拿掉")
+
+
+if __name__ == "__main__":
+    unittest.main()

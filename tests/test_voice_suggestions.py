@@ -37,6 +37,15 @@ class TestSuggest(unittest.TestCase):
     def test_the_same_voice_written_differently_is_marked(self):
         self.assertEqual(suggest("二胡1", self.CANDIDATES), [VoiceSuggestion("二胡 I", same_voice=True)])
 
+    def test_other_ways_of_writing_it_find_it_too(self):
+        """打縮寫、英文也列得出全名；選了填進去的還是全名"""
+        ways = {"高音嗩吶 I": ("高嗩 I", "s.suona I", "Soprano Suona I"), "梆笛": ("b.di", "Bangdi")}
+        names = ["梆笛", "高音嗩吶 I", "口白"]
+        for typed, found in (("高嗩", ["高音嗩吶 I"]), ("b.d", ["梆笛"]), ("SUONA", ["高音嗩吶 I"]), ("口", ["口白"]), ("柳", [])):
+            with self.subTest(typed=typed):
+                self.assertEqual([each.name for each in suggest(typed, names, lambda name: ways.get(name, ()))], found)
+        self.assertEqual(suggest("高嗩1", names, lambda name: ways.get(name, ())), [VoiceSuggestion("高音嗩吶 I", same_voice=True)])
+
     def test_matching_ignores_case_and_full_width(self):
         self.assertEqual(suggest("ｆｌｕ", self.CANDIDATES), [VoiceSuggestion("Flute 1")])
 

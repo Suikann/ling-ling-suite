@@ -33,9 +33,9 @@ from core.catalog_state import CatalogState
 from core.catalog_voices import EditionVoices, PlaceParts, has_file, part_headcount
 from core.club_settings import file_format
 from core.concert_view import ConcertsView
-from core.constants import SCORE_NUMBER
-from core.file_name_format import FileNaming
-from core.instrument_book import book_of
+from core.constants import LOCALE_EN, LOCALE_ZH_TW, SCORE_NUMBER
+from core.file_name_format import FileNaming, format_in
+from core.instrument_book import VoiceWords, book_of
 from core.instrument_groups import InstrumentGroup, instrument_groups
 from core.locale import t_in
 from core.models import Headcount
@@ -330,6 +330,15 @@ class CatalogView:
     def files_on_drive(self) -> int:
         """有幾份譜在 Google 雲端硬碟上"""
         return sum(bool(row["drive_file_id"]) for row in self._rows[SHEET_PARTS].values())
+
+    @cached_property
+    def files_in_another_language(self) -> int:
+        """聲部名稱換成另一種語言時，Google 雲端硬碟上有幾份譜跟著改名；檔名格式沒有聲部時是 0"""
+        if "{聲部}" not in format_in(self.file_format, LOCALE_ZH_TW):
+            return 0
+        other = next(language for language in (LOCALE_ZH_TW, LOCALE_EN) if language != self.book.language)
+        now, then = (VoiceWords(self._rows, self._locale, language) for language in ("", other))
+        return sum(bool(row["drive_file_id"]) and now.of(row) != then.of(row) for row in self._rows[SHEET_PARTS].values())
 
     @cached_property
     def genres(self) -> Tuple[str, ...]:

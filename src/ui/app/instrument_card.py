@@ -14,7 +14,7 @@
     card.bring(instrument_id)        # 捲到那一列
 """
 from functools import partial
-from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtWidgets import QGridLayout, QScrollArea, QSizePolicy, QWidget
@@ -40,7 +40,7 @@ _FIELDS = {InstrumentField.NAME: "name", InstrumentField.ENGLISH: "english", Ins
 # 超過這麼多種才要找
 _FIND_FROM = 30
 # 一次擺幾列
-_AT_ONCE = 24
+_AT_ONCE = 20
 
 
 class InstrumentCard(Card):
@@ -74,7 +74,7 @@ class InstrumentCard(Card):
         self._grid.setColumnMinimumWidth(0, look.NAME_WIDTH)
         self._grid.setColumnStretch(1, 2)
         self._grid.setColumnStretch(2, 3)
-        body = QWidget()
+        self._body = body = QWidget()
         body.setLayout(self._grid)
         for each in (self._find, self._notes, self._empty, body):
             self.add(each)
@@ -263,9 +263,11 @@ class InstrumentCard(Card):
         wanted, room = self._wanted(), 0 if only_there else _AT_ONCE
         entries = {(group.orchestra, entry.id): (entry, group) for group in self._groups for entry in group.entries}
         lacking = [key for _head, rows in wanted for key in rows if key not in self._rows]
+        self._grid.setEnabled(False)  # 擺好之前不排：顯示一個元件 Qt 就把整張重排一次，一百多列要好幾秒
         for key in lacking[:room]:
             self._rows[key] = _InstrumentRow(self, self._owner, key[0])
             self._rows[key].show(*entries[key], self._owner.view)
+            self._put_in(self._rows[key].widgets)
         shape = tuple(
             (head, there) for head, rows in wanted if (there := tuple(key for key in rows if key in self._rows))
         )
@@ -273,8 +275,16 @@ class InstrumentCard(Card):
             self._forget([], [head for head in self._heads if head not in {head for head, _rows in shape}])
             self._shape = shape
             self._arrange()
+        self._grid.setEnabled(True)
+        self._body.updateGeometry()
         if len(lacking) > room:
             self._rest.start(0)
+
+    def _put_in(self, widgets: Iterable[QWidget]):
+        """排進格線之前先顯示；排進去才顯示的，要等格線又開始排"""
+        for widget in widgets:
+            widget.setParent(self._body)
+            widget.show()
 
     def _arrange(self):
         """照先後擺好，鍵盤也照這個先後走"""
@@ -310,6 +320,7 @@ class InstrumentCard(Card):
             self._heads[key] = [Text(section_words(key[1]), "strong"), *(
                 Text(phrase(f"instruments.column.{name}"), "caption") for name in ("english", "aliases", "section")
             )]
+            self._put_in(self._heads[key])
             self._heads[key][0].setFocusPolicy(Qt.ClickFocus)  # 鍵盤不停在這裡，但焦點放得上去，排在先後裡
         return self._heads[key]
 

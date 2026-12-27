@@ -49,7 +49,10 @@ class NamingCard(Card):
         )
         self._language.chosen.connect(self._choose_language)
         lines.addWidget(Text(voices), 0, 0)
-        lines.addWidget(self._language, 0, 1, Qt.AlignLeft)
+        self._renames = ShortText("", "muted")
+        language = row(self._language, self._renames)
+        language.setStretchFactor(self._renames, 1)
+        lines.addLayout(language, 0, 1)
         lines.addWidget(Text(name), 1, 0)
         lines.addWidget(self._field, 1, 1)
         told = column(look.NOTE_GAP)
@@ -75,6 +78,8 @@ class NamingCard(Card):
             self._owner = core
             self._field.keep(now, core.view)
         self._language.set_value(core.view.book.language)
+        count = core.view.files_in_another_language
+        self._renames.set_words(phrase("settings.naming.voices.renames", count=count) if count else "")
         for each in (self._language, self._field):
             each.setEnabled(not (core.trouble is not None and core.trouble.read_only))
         self._preview()

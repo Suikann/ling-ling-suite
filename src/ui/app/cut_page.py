@@ -237,7 +237,7 @@ class CutPage(QWidget):
         self.voices.vanished.connect(lambda: self.told.emit(phrase("library.voice.gone")))
         self._adder = Field(phrase("cut.add"), lambda _words: None, phrase("library.voice.add"))
         self._adder.returnPressed.connect(self._add)
-        suggest_voices(self._adder, lambda: core.view.voice_names)
+        suggest_voices(self._adder, lambda: core.view.voice_names, lambda name: core.view.book.ways_of(name))
         self._reason = EmptyPlace()
         self._keeping = QTimer(self)
         self._keeping.setSingleShot(True)

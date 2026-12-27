@@ -14,7 +14,7 @@ QPushButton、QLineEdit、QMenu，這樣每個元件都：
     page.add(Text(phrase("google.signed_in.done"), "muted"))
 """
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Iterable, List, Optional, Sequence, Tuple, Union
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
@@ -735,12 +735,13 @@ class SearchField(Field):
             super().keyPressEvent(event)
 
 
-def suggest_voices(field: Field, candidates: Callable[[], Sequence[str]]) -> None:
+def suggest_voices(field: Field, candidates: Callable[[], Sequence[str]], ways: Callable[[str], Iterable[str]]) -> None:
     """打聲部名稱的欄位，邊打邊列出建議；選了才填進去
 
     Args:
         field: 欄位
         candidates: 有哪些可以建議，先列的在前；每打一個字問一次
+        ways: 一個建議另外還會寫成什麼（InstrumentBook.ways_of），打那些寫法也列得出它
     """
     dressed = []
 
@@ -751,7 +752,7 @@ def suggest_voices(field: Field, candidates: Callable[[], Sequence[str]]) -> Non
             popup.setStyleSheet(look.stylesheet(look.colors()))
             popup.ensurePolished()  # Qt 打開之前就量每一項多高
         return list(candidates())
-    popup = attach_voice_completer(field, listed).popup()
+    popup = attach_voice_completer(field, listed, ways).popup()
     popup.setProperty("ground", "suggestions")
 
 

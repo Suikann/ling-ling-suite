@@ -183,6 +183,10 @@ class TestTheTable(unittest.TestCase):
                 self.assertEqual(renamed.writer([])(f"{name} II"), "新的名稱 II")
                 self.assertEqual(renamed.entry_of(name).aliases[-1], name)
 
+    def test_other_ways_of_writing_a_part(self):
+        self.assertEqual(BOOK.ways_of("高嗩 2"), ("高音嗩吶 II", "Soprano Suona II", "高嗩 II", "s.suona II"))
+        self.assertEqual(BOOK.ways_of("口白"), ())
+
     def test_an_instrument_of_their_own(self):
         book = InstrumentBook([row("口白", name_en="Narrator", section_chinese="打擊")], language=LOCALE_EN)
         self.assertEqual(book.full("narrator 2"), "口白 II")

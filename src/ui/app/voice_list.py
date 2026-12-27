@@ -5,7 +5,7 @@
 最上面是曲名、換樂章與版本的選單（ui/app/place_menus.py）、作曲家、幾個聲部、缺幾份；中間是每一列（ui/app/voice_rows.py）；最下面打字按 Enter 就加一個聲部，還沒有
 樂器表時上面多一顆「用預設的」。人做了什麼由訊號交出去，改的是 ui/app/sheet_editor.py。
 """
-from typing import Callable, Optional, Sequence
+from typing import Callable, Iterable, Optional, Sequence
 from PySide6.QtCore import QPoint, Signal
 from PySide6.QtWidgets import QSizePolicy, QWidget
 from core.catalog_view import PieceView, VoiceEntry
@@ -60,11 +60,13 @@ class VoiceList(QWidget):
     preset_chosen = Signal(object)   # 選了一套預設的：PresetSheet
 
     def __init__(
-        self, candidates: Callable[[], Sequence[str]], is_started: Callable[[str], bool], sight: Sight, *buttons: QWidget,
+        self, candidates: Callable[[], Sequence[str]], ways: Callable[[str], Iterable[str]], is_started: Callable[[str], bool],
+        sight: Sight, *buttons: QWidget,
     ):
         """
         Args:
             candidates: 打聲部名稱時的建議
+            ways: 一個建議另外還會寫成什麼
             is_started: 這一份合併譜（分譜的編號）切到一半
             sight: 記下人看到的是哪一首
             buttons: 曲名右邊的按鈕，由左到右
@@ -82,13 +84,13 @@ class VoiceList(QWidget):
         lines.addStretch(1)
         names.setLayout(lines)
         names.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.rows = VoiceRows(candidates, is_started)
+        self.rows = VoiceRows(candidates, ways, is_started)
         self.rows.picked.connect(self._pick)
         self._presets = PushButton(phrase("library.preset"), self._open_presets)
         self._presets.watch(lambda: self._sight.of_piece(lambda: self._piece))
         self._adder = Field(phrase("library.voice.add"), lambda _words: None, phrase("library.voice.add.hint"))
         self._adder.returnPressed.connect(self._add)
-        suggest_voices(self._adder, candidates)
+        suggest_voices(self._adder, candidates, ways)
         presets, adder = row(self._presets, None, margin=look.PAD), row(self._adder, margin=look.PAD)
         presets.setContentsMargins(look.PAD, look.GAP, look.PAD, 0)
         adder.setContentsMargins(look.PAD, look.GAP, look.PAD, look.PAD)
