@@ -215,10 +215,10 @@ def _breaks_at(stem: str, end: int) -> bool:
 def _clean(words: str) -> str:
     """整理成曲名：去掉「總譜」「分譜」這些字、說明有什麼譜的括號、前後的分隔符號，與包著整個曲名的括號"""
     words = _KINDS.sub("", _ABOUT_SCORES.sub("", words))
-    return _unwrapped(words.lstrip(_SEPARATORS).rstrip(_SEPARATORS + _OPENING))
+    return unwrapped(words.lstrip(_SEPARATORS).rstrip(_SEPARATORS + _OPENING))
 
 
-def _unwrapped(words: str) -> str:
+def unwrapped(words: str) -> str:
     """去掉包著整段字的一對括號或引號：「《望春風》」是望春風，「幻想曲《秦・兵馬俑》」照原樣"""
     match = _WRAPPED.fullmatch(words)
     return next(inner for inner in match.groups() if inner).strip() if match else words
@@ -254,7 +254,7 @@ def _left_over(whole: str, stem: str, cut: int) -> str:
 
 def _voices(rests: Sequence[str]) -> List[Tuple[str, Optional[Number]]]:
     """每份分譜的（聲部名稱，曲名後面的編號）：去掉共同的結尾（曲名寫在後面時）與「分譜」這些字"""
-    found = [_split_number(_unwrapped(rest)) for rest in rests]
+    found = [_split_number(unwrapped(rest)) for rest in rests]
     words = [rest for rest, _number in found]
     if len(words) > 1:
         shared = len(os.path.commonprefix([word[::-1] for word in words]))
@@ -262,7 +262,7 @@ def _voices(rests: Sequence[str]) -> List[Tuple[str, Optional[Number]]]:
         cut = max(cuts, key=lambda cut: (sum(_looks_named(word[:len(word) - cut]) for word in words), cut))
         words = [word[:len(word) - cut] for word in words]
     return [
-        (_unwrapped(_PARTS.sub("", word).strip(_SEPARATORS)), number) for word, (_rest, number) in zip(words, found)
+        (unwrapped(_PARTS.sub("", word).strip(_SEPARATORS)), number) for word, (_rest, number) in zip(words, found)
     ]
 
 
@@ -280,7 +280,7 @@ def _looks_named(words: str) -> bool:
 
 def _without_parts(words: str) -> str:
     """拿掉結尾的「分譜」與包著的括號：「梆笛分譜」「（梆笛分譜）」「（梆笛）分譜」就是梆笛；只寫著「分譜」的照原樣"""
-    return _unwrapped(_PARTS_AFTER.sub("", _unwrapped(words.strip(_SEPARATORS)))) or words
+    return unwrapped(_PARTS_AFTER.sub("", unwrapped(words.strip(_SEPARATORS)))) or words
 
 
 def _is_exactly_named(words: str) -> bool:

@@ -30,7 +30,9 @@ class TestMovementFrom(unittest.TestCase):
             ("樂章一", "Ⅰ", "", 1), ("樂章十二 尾聲", "Ⅻ", "尾聲", 12), ("第一\u4e50章 春", "Ⅰ", "春", 1), ("\u4e50章二", "Ⅱ", "", 2),
             ("\u5bab", "Ⅰ", "\u5bab", 1), ("征", "Ⅳ", "征", 4), ("(一)春", "Ⅰ", "春", 1), ("（二）夏之夜", "Ⅱ", "夏之夜", 2),
             ("(四)水鄉綠野", "Ⅳ", "水鄉綠野", 4), ("1.春", "Ⅰ", "春", 1), ("01 第一樂章 春", "Ⅰ", "春", 1), ("3 春", "Ⅲ", "春", 3),
-            ("四季 第一樂章", "Ⅰ", "四季", 1),
+            ("四季 第一樂章", "Ⅰ", "四季", 1), ("四季第二樂章", "Ⅱ", "四季", 2), ("《四季》第三樂章 秋", "Ⅲ", "四季 秋", 3),
+            ("四季（第一樂章）", "Ⅰ", "四季", 1), ("貝多芬第五交響曲第二樂章", "Ⅱ", "貝多芬第五交響曲", 2), ("（第一樂章）", "Ⅰ", "", 1), ("（四）", "Ⅳ", "", 4),
+            ("四季（一）", "", "四季（一）", None), ("四季 一", "", "四季 一", None), ("Removement 2", "", "Removement 2", None),
         ):
             with self.subTest(words):
                 self.assertEqual(movement_from(words), MovementName(number, name, place))
@@ -59,15 +61,24 @@ class TestSuites(unittest.TestCase):
                 self.assertEqual((found.title, found.movements), ("四季", tuple(map(movement_from, names))))
 
     def test_the_title_in_front_is_taken_off(self):
-        """每個資料夾都連著曲名：去掉再認，先後才對"""
-        for names, above in (
-            (("四季-春", "四季-夏", "四季-冬"), "下載"), (("四季-春", "四季-夏"), "四季"), (("四季 第一樂章", "四季 第二樂章"), "下載"),
-            (("四季 第三樂章",), "下載"), (("四季_正月", "四季_二月"), "四季"), (("四季 I", "四季 II"), "四季"),
+        """每個資料夾都連著曲名：去掉再認，先後才對；中間沒有斷開、加了書名號或括號的也是"""
+        for names, above, places in (
+            (("四季-春", "四季-夏", "四季-冬"), "下載", [1, 2, 4]), (("四季-春", "四季-夏"), "四季", [1, 2]),
+            (("四季 第一樂章", "四季 第二樂章"), "下載", [1, 2]), (("四季 第三樂章",), "下載", [3]), (("四季第三樂章",), "下載", [3]),
+            (("四季_正月", "四季_二月"), "四季", [1, 2]), (("四季 I", "四季 II"), "四季", [1, 2]),
+            (("四季第二樂章", "四季第三樂章", "四季第一樂章"), "四季", [2, 3, 1]), (("四季第一樂章", "四季第二樂章"), "下載", [1, 2]),
+            (("《四季》第一樂章", "《四季》第二樂章"), "四季", [1, 2]), (("《四季》第一樂章", "《四季》第二樂章"), "下載", [1, 2]),
+            (("四季(第一樂章)", "四季(第二樂章)"), "四季", [1, 2]), (("四季（第一樂章）", "四季（第二樂章）"), "下載", [1, 2]),
+            (("四季（一）", "四季（三）", "四季（二）"), "四季", [1, 3, 2]), (("四季（一）", "四季（二）"), "下載", [1, 2]),
+            (("《四季》（一）", "《四季》（二）"), "下載", [1, 2]), (("四季 一", "四季 二", "四季 三"), "四季", [1, 2, 3]),
+            (("四季 一", "四季 二"), "下載", [1, 2]), (("四季一", "四季二"), "四季", [1, 2]), (("四季春", "四季夏"), "四季", [1, 2]),
+            (("01 四季 第一樂章", "02 四季 第二樂章"), "下載", [1, 2]),
         ):
-            with self.subTest(names):
+            with self.subTest(names, above=above):
                 found = suite_of(names, above)
-                self.assertEqual(found.title, "四季")
-                self.assertTrue(all(movement.place and "四季" not in movement.text for movement in found.movements), found)
+                self.assertIsNotNone(found)
+                self.assertEqual((found.title, [movement.place for movement in found.movements]), ("四季", places))
+                self.assertTrue(all("四季" not in movement.text for movement in found.movements), found)
         self.assertEqual([each.text for each in suite_of(("四季-春之晨（一）", "四季-夏"), "").movements], ["Ⅰ 春之晨（一）", "Ⅱ 夏"], "留下原本的寫法")
 
     def test_separate_pieces(self):
@@ -75,7 +86,8 @@ class TestSuites(unittest.TestCase):
         for names in (
             ("春江花月夜", "秋湖月夜"), ("春", "望春風"), ("春",), ("三月",), ("01 望春風", "02 花好月圓"), ("望春風", "月兒高"),
             ("第一樂章", "第一樂章 舊的"), ("序曲",), (), ("I Got Rhythm",), ("V. Monti Csardas",), ("I Got Rhythm", "V. Monti Csardas"),
-            ("2 春", "1 夏"), ("總譜 春江", "總譜 秋湖"),
+            ("2 春", "1 夏"), ("總譜 春江", "總譜 秋湖"), ("望春風 1", "望春風 2"), ("望春風", "望春風 (2)"), ("望春風（一）", "月兒高（二）"),
+            ("音樂會 二", "音樂會 三"), ("一", "二"), ("音樂會春江", "音樂會秋湖"),
         ):
             with self.subTest(names):
                 self.assertIsNone(suite_of(names, "音樂會"))

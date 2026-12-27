@@ -106,6 +106,11 @@ class TestFolderBatches(unittest.TestCase):
         ), [("四季", True, [
             ("四季", "", ["四季-總譜.pdf"]), ("四季-春", "Ⅰ 春", ["梆笛.pdf"]), ("四季-夏", "Ⅱ 夏", ["梆笛.pdf", "四季-夏-總譜.pdf"]),
         ])])
+        self.assertEqual(split(
+            "四季/四季第二樂章/梆笛.pdf", "四季/四季第一樂章/梆笛.pdf", "四季/四季第二樂章-總譜.pdf", "四季/四季總譜.pdf",
+        ), [("四季", True, [
+            ("四季", "", ["四季總譜.pdf"]), ("四季第一樂章", "Ⅰ", ["梆笛.pdf"]), ("四季第二樂章", "Ⅱ", ["梆笛.pdf", "四季第二樂章-總譜.pdf"]),
+        ])])
 
     def test_folders_are_in_order(self):
         """照名稱，數字照大小"""

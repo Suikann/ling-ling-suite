@@ -3,10 +3,11 @@
 從資料夾名稱或人打的字認出是第幾樂章、叫什麼，與一起放的幾個資料夾是不是同一套的樂章
 
 認得第幾樂章（第三樂章、樂章三、III、Ⅲ）、幾月（正月、三月、冬月、臘月）、春夏秋冬與宮商角徵羽，簡體也認得。編號怎麼寫照
-core/movement_names.py。前面連著曲名的（「四季-春」）去掉曲名再認。
+core/movement_names.py。前面連著曲名的（「四季-春」「《四季》第一樂章」「四季（一）」）去掉曲名再認。
 
 只寫著數字的（「02 花好月圓」）多半是節目單上的先後，不當成樂章，數字跟季節、月份對得上的（「1.春」）才算；人說是的時候編號仍然認得
-出來。字母寫的羅馬數字可能是曲名的一部分（「I Got Rhythm」），從一開始連著的好幾個才算。
+出來。字母寫的羅馬數字可能是曲名的一部分（「I Got Rhythm」），曲名後面只寫國字的（「四季 一」）可能是別的意思，從一開始連著的好幾個
+才算；曲名後面寫阿拉伯數字的不算，那多半是同一首放了兩次（「望春風 (2)」）。
 
 使用範例：
     from core.movement_guess import movement_from, suite_of
@@ -22,6 +23,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from core.catalog_display import text_key
+from core.import_guess import unwrapped
 from core.movement_names import is_movement_numeral, movement_numeral, movement_title
 
 _GAP = r"[\s.．。、,，:：;；·~～_)）\-－–—]"
@@ -31,11 +33,12 @@ _ROMAN = r"[IVX]{1,7}(?![A-Za-z])"
 _SIMPLIFIED = str.maketrans({"\u4e50": "樂", "\u5bab": "宮", "\u814a": "臘"})
 # 第三樂章、第 3 樂章、樂章三、Movement III、Mvt. 2
 _ONE = (
-    rf"(?:第\s*(\d{{1,2}}|{_HAN}|{_ROMAN})\s*樂?章|(?:樂章|(?:movement|mov|mvt)\.?)\s*(\d{{1,2}}(?!\w)|{_ROMAN}(?!\w)|{_HAN}(?=$|{_GAP})))"
+    rf"(?:第\s*(\d{{1,2}}|{_HAN}|{_ROMAN})\s*樂?章|(?:樂章|(?<![a-z])(?:movement|mov|mvt)\.?)\s*(\d{{1,2}}(?!\w)|{_ROMAN}(?!\w)|{_HAN}(?=$|{_GAP})))"
 )
 _NUMBERED = re.compile(rf"{_ONE}{_GAP}*(.*)", re.IGNORECASE | re.DOTALL)
-# 前面還有字的：四季 第一樂章
-_NUMBERED_AFTER = re.compile(rf"(.*?){_GAP}+{_ONE}{_GAP}*(.*)", re.IGNORECASE | re.DOTALL)
+_OPENING = r"[(\[【〔]"
+# 前面還有字的：四季 第一樂章、四季第一樂章、四季(第一樂章)
+_NUMBERED_AFTER = re.compile(rf"(.+?){_GAP}*{_OPENING}?{_ONE}{_GAP}*(.*)", re.IGNORECASE | re.DOTALL)
 # IV. 水鄉綠野；Ⅳ水鄉綠野的羅馬數字是一個字，後面不必斷開
 _LEADING_ROMAN = re.compile(rf"({_ROMAN})(?:{_GAP}+(.*)|)$", re.DOTALL)
 _LEADING_SIGN = re.compile(rf"([Ⅰ-Ⅻ]){_GAP}*(.*)$", re.DOTALL)
@@ -99,17 +102,24 @@ class Suite:
 def suite_of(names: Sequence[str], above: str) -> Optional[Suite]:
     """一起放的這幾個資料夾，從名稱就看得出是同一套的樂章：同一種寫法、沒有兩個一樣，中間可以夾著序曲、尾聲。不是時為 None
 
-    每個都連著曲名的（「四季-春」「四季 第一樂章」）先去掉：上一層寫的曲名，或它們共同的開頭。
+    每個都連著曲名的（「四季-春」「四季第一樂章」）先去掉：上一層寫的曲名，或它們共同的開頭；曲名前面還有節目單的先後（「01 四季-春」）時
+    一起去掉。
 
     Args:
         names: 資料夾名稱
         above: 上一層的名稱
     """
-    for title in (*dict.fromkeys(filter(None, (above, _shared_start(names), _before_number(names)))), ""):
-        cut = [without_title(name, title) for name in names]
-        if (not title or cut != list(names)) and _are_movements(cut):
-            return Suite(title or above, tuple(movement_from(name) for name in cut), not any(map(is_by_time, cut)))
-    return None
+    for these in (list(names), [_without_number(name) for name in names]):
+        for title in dict.fromkeys(filter(None, (above, _shared_start(these), _before_number(these)))):
+            cut = [without_title(name, title) for name in these]
+            if cut != these and _are_movements(cut, is_titled=True):
+                return _suite(unwrapped(title), cut)
+    return _suite(above, names) if _are_movements(names) else None
+
+
+def _suite(title: str, names: Sequence[str]) -> Suite:
+    """這幾個名稱（已經沒有曲名）的一套"""
+    return Suite(title, tuple(movement_from(name) for name in names), not any(map(is_by_time, names)))
 
 
 def is_by_time(name: str) -> bool:
@@ -118,8 +128,9 @@ def is_by_time(name: str) -> bool:
 
 
 def without_title(words: str, title: str) -> str:
-    """去掉開頭連著的曲名：「四季-春」是「春」；沒有連著、去掉之後沒有字的照原樣"""
-    start = re.match(rf"{re.escape(_plain(title))}{_GAP}+", _plain(words)) if title.strip() else None
+    """去掉開頭連著的曲名：「四季-春」「四季春」「《四季》春」是「春」；沒有連著、去掉之後沒有字的照原樣"""
+    title = re.escape(unwrapped(_plain(title)))
+    start = re.match(rf"(?:{title}|[《「]{title}[》」]){_GAP}*", _plain(words)) if title else None
     rest = _plain(words)[start.end():] if start else ""
     # 換過寫法的只拿來比，留下原本寫的字
     return next((words[place:].strip() for place in range(len(words)) if _plain(words[place:]) == rest), words) if rest else words
@@ -128,7 +139,7 @@ def without_title(words: str, title: str) -> str:
 def _shared_start(names: Sequence[str]) -> str:
     """好幾個名稱共同的開頭，切在斷得開的地方；沒有時為空字串"""
     shared = os.path.commonprefix([_plain(name) for name in names]) if len(names) > 1 else ""
-    start = re.match(rf"(.*[^\s]){_GAP}", shared, re.DOTALL)
+    start = re.match(rf"(.*[^\s])(?:{_GAP}|{_OPENING})", shared, re.DOTALL)
     return re.sub(rf"{_GAP}+$", "", start[1]) if start else ""
 
 
@@ -138,13 +149,19 @@ def _before_number(names: Sequence[str]) -> str:
     return found.pop() if len(found) == 1 else ""
 
 
-def _are_movements(names: Sequence[str]) -> bool:
-    """suite_of 的內裡，名稱裡已經沒有曲名"""
+def _without_number(name: str) -> str:
+    """去掉開頭的編號：「01 四季-春」是「四季-春」；沒有的照原樣"""
+    match = _LEADING_NUMBER.match(name.strip())
+    return match[2] if match else name
+
+
+def _are_movements(names: Sequence[str], is_titled: bool = False) -> bool:
+    """suite_of 的內裡，名稱裡已經沒有曲名；is_titled 是原本連著曲名"""
     found = [_recognized(name) for name in names if _plain(name) not in (*_FIRST, *_LAST)]
     kinds, places = {kind for kind, _movement in found}, [movement.place for _kind, movement in found]
     if None in places or len(set(places)) < len(places):
         return False
-    if kinds == {"letters"}:
+    if kinds == {"letters"} or is_titled and kinds == {"counted"}:
         return len(found) > 1 and sorted(places) == list(range(1, len(places) + 1))
     return bool(kinds) and kinds <= {"numbered", "letters"} or len(kinds) == 1 and len(found) > 1 and kinds <= {"month", "season", "tone"}
 
@@ -197,8 +214,12 @@ def _same_place(a: MovementName, b: MovementName) -> bool:
 
 
 def _recognized(words: str) -> Tuple[str, MovementName]:
-    """（是哪一種寫法，認出來的樂章）；認不出來的寫法是空字串"""
+    """（是哪一種寫法，認出來的樂章）；認不出來的、只寫著阿拉伯數字的寫法是空字串"""
     written = unicodedata.normalize("NFC", words).strip()
+    inner = written if written[:1] in "《「" else unwrapped(written)  # 書名號裡的是曲名
+    if inner != written:
+        kind, movement = _recognized(inner)
+        return (kind, movement) if movement.place else ("", MovementName("", written))
     plain = _plain(words)
     sign = _LEADING_SIGN.match(written)
     if sign:
@@ -209,6 +230,14 @@ def _recognized(words: str) -> Tuple[str, MovementName]:
     match = _LEADING_ROMAN.match(plain)
     if match and _place(match[1]):
         return "letters", _numbered(match[1], match[2] or "")
+    match = _LEADING_NUMBER.match(plain)
+    if match and _place(match[1]):
+        kind, movement = _recognized(match[2])
+        is_agreed = kind and movement.place == _place(match[1])  # 「1.春」「01 第一樂章」：兩個說的一樣
+        return (kind, movement) if is_agreed else ("", _numbered(match[1], match[2]))
+    match = _NUMBERED_AFTER.match(plain)
+    if match:
+        return "numbered", _numbered(match[2] or match[3], " ".join(filter(None, (unwrapped(match[1].strip()), match[4].strip()))))
     match = _MONTH.match(plain)
     if match:
         place = _NAMED_MONTHS.get(match[1]) or _place(match[1])
@@ -218,15 +247,9 @@ def _recognized(words: str) -> Tuple[str, MovementName]:
         if match:
             place = cycle.index(match[1]) + 1
             return kind, _named(place if place <= len(_TONES) - 1 else _TONES.index("徵") + 1, written)
-    match = _LEADING_NUMBER.match(plain)
-    if match and _place(match[1]):
-        kind, movement = _recognized(match[2])
-        is_agreed = kind and movement.place == _place(match[1])  # 「1.春」「01 第一樂章」：兩個說的一樣
-        return (kind, movement) if is_agreed else ("", _numbered(match[1], match[2]))
-    match = _NUMBERED_AFTER.match(plain)
-    if match:
-        return "numbered", _numbered(match[2] or match[3], " ".join(filter(None, (match[1].strip(), match[4].strip()))))
-    return "", _numbered(plain, "") if _ONLY_NUMBER.fullmatch(plain) and _place(plain) else MovementName("", written)
+    if _ONLY_NUMBER.fullmatch(plain) and _place(plain):
+        return "" if plain.isdecimal() else "counted", _numbered(plain, "")
+    return "", MovementName("", written)
 
 
 def _plain(words: str) -> str:
