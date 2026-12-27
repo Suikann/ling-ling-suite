@@ -374,6 +374,14 @@ class Turn:
         """頁上一列的頁面紀錄；沒有時為 None"""
         return self._reading.record_of(row_id)
 
+    def refuse(self, edit: EditedCell, hint: str = "") -> None:
+        """人改過的一格後來才知道看不懂（要對著那一首的樂章、聲部看）；hint 同 unreadable"""
+        record, key = self.record_of(edit.shown.id), edit.column.key
+        self.unreadable(
+            self.spot(edit.row, edit.shown.id, edit.column), edit.shown.cells[key], edit.row.cells[key].displayed, edit.column,
+            new=record is None or key not in record.marked, hint=hint,
+        )
+
     def unreadable(
         self, spot: PageSpot, cell: LinkedText, kept: str, column: PageColumn, new: bool, hint: str = "",
     ) -> None:
@@ -382,9 +390,17 @@ class Turn:
             spot, cell.displayed, kept, hint or _how_to_write(column, self.content.locale), cell.formula, new,
         ))
 
-    def agreed(self, edits: Iterable[EditedCell], owner_of: Callable[[EditedCell], str]) -> Groups:
+    def agreed(
+        self, edits: Iterable[EditedCell], owner_of: Callable[[EditedCell], str], is_one: bool = False,
+    ) -> Groups:
         """同一筆的同一欄（在幾列都有）合成一個改動：（哪一筆，欄的鍵）→ 改了它的每一格，值都相同；
-        譜庫也改過，或幾列改成不同的值時判斷不了"""
+        譜庫也改過，或幾列改成不同的值時判斷不了
+
+        Args:
+            edits: 改了的格子
+            owner_of: 這一格是哪一筆的（編號）
+            is_one: 問人時照樣寫出是哪一筆：每一列寫的都是同一筆（同一場演出的日期）
+        """
         groups: Groups = {}
         for edit in edits:
             groups.setdefault((owner_of(edit), edit.column.key), []).append(edit)
@@ -394,7 +410,7 @@ class Turn:
             if clash or any(edit.value != group[0].value for edit in group):
                 self.ask_which_value(
                     UndecidedKind.BOTH_CHANGED if clash else UndecidedKind.ROWS_DIFFER, group[0].column,
-                    [(edit.row, edit.shown.cells[edit.column.key]) for edit in group], shared=key[0] != group[0].row.id,
+                    [(edit.row, edit.shown.cells[edit.column.key]) for edit in group], shared=key[0] != group[0].row.id, is_one=is_one,
                 )
             else:
                 agreed[key] = group
@@ -402,6 +418,7 @@ class Turn:
 
     def ask_which_value(
         self, kind: UndecidedKind, column: PageColumn, typed: Sequence[Tuple[PageRow, LinkedText]], shared: bool,
+        is_one: bool = False,
     ) -> None:
         """同一欄有幾個不同的值，等人選用哪一個
 
@@ -410,6 +427,7 @@ class Turn:
             column: 哪一欄
             typed: 填了的每一列與填的內容
             shared: 這一欄是幾列共用的（例如曲目的欄，各版本的列都有）
+            is_one: 見 agreed；幾列以曲名分
         """
         last = self.record_of(typed[0][0].id)
 
@@ -423,12 +441,15 @@ class Turn:
             differing: Dict[str, Tuple[PageRow, LinkedText]] = {}
             for row, cell in rows:
                 differing.setdefault(cell_identity(column, cell), (row, cell))
+            spots = [self.spot(row, row.id, content=content) for row, _ in differing.values()]
+            records = [each.record for each in spots]
+            if is_one:
+                records = [each.title for each in spots]  # 同一場的幾首，日期都一樣
+            told = [bool(record) and (not is_one or records.count(record) == 1) for record in records]
             names = [
                 phrase("decide.side.page") if len(differing) == 1 else
-                phrase("decide.text", text=record) if record else phrase("take_in.row", number=index)
-                for index, record in enumerate(
-                    (self.spot(row, row.id, content=content).record for row, _ in differing.values()), start=1,
-                )
+                phrase("decide.text", text=record) if is_told else phrase("take_in.row", number=index)
+                for index, (record, is_told) in enumerate(zip(records, told), start=1)
             ]
             sides = [
                 *([(phrase("decide.side.original"), original)] if original is not None else []),
@@ -450,7 +471,7 @@ class Turn:
                 ))
             spot = self.spot(rows[0][0], rows[0][0].id, column, content)
             return UndecidedChange(
-                replace(spot, record="") if shared else spot, kind,
+                replace(spot, record="") if shared and not is_one else spot, kind,
                 phrase("decide.why.rows_differ") if not both else
                 phrase("decide.why.both_changed") if original is not None else phrase("decide.why.not_the_same"),
                 tuple(choices),

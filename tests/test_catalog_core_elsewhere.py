@@ -1185,8 +1185,7 @@ class TestHowItIsListed(ElsewhereTestCase):
         self.sheets.touch()
         self.look()
         (title, what, _before, after), = self.taken()
-        self.assertEqual((title, after), ("望春風", "中山堂"))
-        self.assertTrue(what.endswith("的場地"), what)
+        self.assertEqual((title, what, after), ("2026/06/01", "場地", "中山堂"))
 
     def test_changed_again_later_is_left_alone(self):
         self.edit(self.there, SHEET_PIECES, self.moon, genre="合奏曲", notes="那台打的")

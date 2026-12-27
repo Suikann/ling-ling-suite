@@ -72,6 +72,7 @@ class UndecidedKind(Enum):
     MOVEMENT = "movement"            # 新增的列寫的樂章對不到，或版本分樂章卻沒寫
     VOICE = "voice"                  # 新增或改名的聲部，那一處已經有了
     FILE = "file"                    # 分譜連結讀不到，或不是 PDF
+    CONCERT = "concert"              # 新增的演出對得上兩場以上
     MISSING = "missing"              # 少了一列
     EMPTIED = "emptied"              # 整列的內容都清掉了
     ORIGINAL = "original"            # 複製一列來改，兩列都改過，分不出哪一列是原本那筆
@@ -80,6 +81,7 @@ class UndecidedKind(Enum):
 # 種類 → 名稱（字串鍵）
 KIND_TITLES: Dict[UndecidedKind, str] = {
     UndecidedKind.INDISTINCT: "decide.kind.indistinct",
+    UndecidedKind.CONCERT: "decide.kind.concert",
     UndecidedKind.EDITION_NAME: "decide.kind.edition_name",
     UndecidedKind.UNNAMED_EDITION: "decide.kind.edition_name",
     UndecidedKind.UNKNOWN_PIECE: "decide.kind.unknown_piece",

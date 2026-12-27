@@ -3,7 +3,7 @@
 改演出的規則：開一場、改名稱日期場地、排曲目單、指揮與獨奏、這場人數、刪掉一場
 
 一場演出是場次工作表的一列；它演的每一首（或一個樂章）是演出紀錄的一列，以 concert_id 指到它，先後寫在 program_order。
-這場人數工作表只有跟樂譜不同的。每一列原本的日期與場地是還沒有場次時寫的，有了場次就看場次的（dated）。
+這場人數工作表只有跟樂譜不同的。每一列原本的日期與場地是還沒有場次時寫的，有了場次就看場次的（core/catalog_performances.py 的 dated）。
 
 每個規則看著 SheetEdits 裡現在的內容放進改動，寫進這台電腦與收進試算表的共用一份（docs/architecture/catalog-core.md）。
 同一套連著演的樂章是一項（core/program.py），指揮與獨奏一項各一個：每一列都寫，換了先後而連成一項時跟著原本就在那裡的。
@@ -13,8 +13,7 @@
     add_to_program(edits, concert_id, [("p1", ""), ("p2", "m4")])
 """
 import hashlib
-from dataclasses import replace
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Collection, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_constants import (
     SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
@@ -27,8 +26,8 @@ from core.catalog_register import active_edition
 from core.catalog_rows import numbered_models, read_models
 from core.catalog_voices import headcount_cells, part_headcount
 from core.models import Headcount
+from core.on_huaxia import OnHuaXia
 from core.program import Played, items_of, moved_order
-from core.score_edits import OnHuaXia
 from core.typed_date import day_of
 from core.voice_edits import NotThere
 
@@ -37,16 +36,6 @@ Pick = Tuple[str, str]
 
 
 # --- 一場 ---
-
-def dated(performances: Iterable[Performance], concerts: Iterable[Concert]) -> List[Performance]:
-    """演出紀錄，日期與場地換成場次的；還沒有場次的照它自己的"""
-    known = {concert.id: concert for concert in concerts}
-    return [
-        replace(each, performance_date=known[each.concert_id].date, venue=known[each.concert_id].venue)
-        if each.concert_id in known else each
-        for each in performances
-    ]
-
 
 def add_concert(edits: SheetEdits, name: str = "", date: str = "", venue: str = "") -> str:
     """開一場，回傳場次的編號；名稱可以先空著
@@ -81,6 +70,54 @@ def remove_concert(edits: SheetEdits, concert_id: str) -> None:
     row, _concert = _concert_at(edits, concert_id)
     _delete_performances(edits, _program(edits, concert_id))
     edits.delete(SHEET_CONCERTS, row)
+
+
+class SeveralConcerts(Exception):
+    """分不出是哪一場
+
+    Attributes:
+        names: 可能的每一場叫什麼，沒有取名的是空字串
+    """
+
+    def __init__(self, names: Sequence[str]):
+        """
+        Args:
+            names: 可能的每一場叫什麼
+        """
+        super().__init__(", ".join(names))
+        self.names = tuple(names)
+
+
+def find_concert(edits: SheetEdits, name: str, date: str, venue: str, besides: str = "") -> str:
+    """試算表上寫的是哪一場（編號）；一場都對不上時為空字串
+
+    沒寫的欄不比；日期沒寫、有寫名稱時照名稱找，三欄都沒寫的是那一場沒有日期、場地也沒寫的。
+
+    Args:
+        edits: 這次改動
+        name: 演出名稱
+        date: 日期
+        venue: 場地
+        besides: 不算這一場
+
+    Raises:
+        SeveralConcerts: 對得上兩場以上，都不是每一欄剛好一樣
+    """
+    day, place = when_and_where(date, venue)
+    found = [concert for concert in read_models(edits.tables.get(SHEET_CONCERTS, []), SHEET_CONCERTS, Concert)
+             if concert.id != besides and (when_and_where(concert.date, "")[0] == day or not day and name.strip())]
+    exact = [
+        each for each in found if when_and_where(each.date, each.venue) == (day, place) and text_key(each.name) == text_key(name)
+    ]
+    if exact or not (day or name.strip()):
+        return exact[0].id if exact else ""
+    close = [
+        each for each in found
+        if (not place or text_key(each.venue) == place) and (not name.strip() or text_key(each.name) == text_key(name))
+    ]
+    if len(close) > 1:
+        raise SeveralConcerts([each.name.strip() for each in close])
+    return close[0].id if close else ""
 
 
 # --- 曲目單 ---
@@ -131,6 +168,20 @@ def move_in_program(edits: SheetEdits, performance_ids: Sequence[str], follows: 
         raise NotThere(follows)
     _put_order(edits, concert_id, moved_order(order, performance_ids, follows))
     _share_credits(edits, concert_id, [each for each in order if each not in performance_ids])
+
+
+def settle_program(edits: SheetEdits, concert_id: str, moved: Collection[str]) -> None:
+    """人在試算表上改過一場的節目序或加了曲目之後，排成一個先後：序一樣的，改過的在前；沒寫的在最後
+
+    Args:
+        edits: 這次改動
+        concert_id: 哪一場
+        moved: 改過的與新增的那幾列；連成一項時指揮與獨奏跟著原本就在那裡的
+    """
+    program = _program(edits, concert_id)
+    order = sorted(program, key=lambda pair: (*sort_order_key(pair[1].program_order), pair[1].id not in moved))
+    _put_order(edits, concert_id, [each.id for _row, each in order])
+    _share_credits(edits, concert_id, [each.id for _row, each in program if each.id not in moved])
 
 
 def remove_from_program(edits: SheetEdits, performance_ids: Sequence[str]) -> None:
@@ -190,22 +241,41 @@ def set_stage_headcount(edits: SheetEdits, performance_id: str, part_id: str, he
     part = next((each for each in read_models(edits.tables[SHEET_PARTS], SHEET_PARTS, Part) if each.id == part_id), None)
     if part is None:
         raise NotThere(part_id)
-    chosen = None if headcount in (None, Headcount(), part_headcount(part)) else headcount
-    rows = [
-        row for row, each in numbered_models(edits.tables[SHEET_CONCERT_HEADCOUNTS], SHEET_CONCERT_HEADCOUNTS, ConcertHeadcount)
-        if (each.performance_id, each.part_id) == (performance_id, part_id)
-    ]
-    if chosen is not None and not rows:
-        # 編號由哪一首、哪個聲部算出來：兩台電腦同時設同一個聲部時是同一列，才看得出改到同一格
-        edits.add(SHEET_CONCERT_HEADCOUNTS, {
-            "id": _made_id(performance_id, part_id), "performance_id": performance_id, "part_id": part_id, **headcount_cells(chosen),
-        })
-    for row in rows:
-        if chosen is None:
+    others = {each: count for each, count in _stage_headcounts(edits, performance_id).items() if each != part_id}
+    is_same = headcount in (None, Headcount(), part_headcount(part))
+    put_stage_headcounts(edits, performance_id, others if is_same else {**others, part_id: headcount})
+
+
+def put_stage_headcounts(edits: SheetEdits, performance_id: str, chosen: Mapping[str, Headcount]) -> None:
+    """一首在一場的這場人數整份換成 chosen（分譜的編號 → 幾個人）；不在裡面的沿用樂譜的"""
+    there = {
+        each.part_id: (row, each) for row, each in numbered_models(
+            edits.tables.get(SHEET_CONCERT_HEADCOUNTS, []), SHEET_CONCERT_HEADCOUNTS, ConcertHeadcount,
+        ) if each.performance_id == performance_id
+    }
+    for part_id, (row, _each) in there.items():
+        if part_id not in chosen:
             edits.delete(SHEET_CONCERT_HEADCOUNTS, row)
-        else:
-            for column, value in headcount_cells(chosen).items():
+    for part_id, count in chosen.items():
+        if part_id not in there:
+            # 編號由哪一首、哪個聲部算出來：兩台電腦同時設同一個聲部時是同一列，才看得出改到同一格
+            edits.add(SHEET_CONCERT_HEADCOUNTS, {
+                "id": _made_id(performance_id, part_id), "performance_id": performance_id, "part_id": part_id, **headcount_cells(count),
+            })
+            continue
+        row, each = there[part_id]
+        for column, value in headcount_cells(count).items():
+            if getattr(each, column) != value:
                 edits.set(SHEET_CONCERT_HEADCOUNTS, row, column, value)
+
+
+def _stage_headcounts(edits: SheetEdits, performance_id: str) -> Dict[str, Headcount]:
+    """一首在一場的這場人數：分譜的編號 → 幾個人"""
+    return {
+        each.part_id: part_headcount(each)
+        for each in read_models(edits.tables.get(SHEET_CONCERT_HEADCOUNTS, []), SHEET_CONCERT_HEADCOUNTS, ConcertHeadcount)
+        if each.performance_id == performance_id
+    }
 
 
 # --- 原有的演出紀錄併成場次 ---

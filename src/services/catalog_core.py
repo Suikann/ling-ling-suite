@@ -97,7 +97,7 @@ from services.catalog_service import CatalogService
 from services.catalog_trash import DriveTrash
 from services.catalog_uploads import ScoreUploads
 from services.catalog_writer import ByCore, CatalogBatch
-from services.concert_actions import ConcertActions, with_concerts
+from services.concert_actions import ConcertActions
 from services.cut_desk import CutDesk
 from services.file_service import FileService
 from services.google_link import GoogleLink, Remote, Turn
@@ -220,7 +220,6 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         self._listeners: List[Callable[[], None]] = []
         self._status_listeners: List[Callable[[], None]] = []
         opened = self._store.open(locale)
-        opened = replace(opened, state=with_concerts(opened.state, _random_id))
         self._state = opened.state
         self._base = opened.base
         self._cuts = CutDesk(self._store, lambda: self._state, self._now, _random_id, opened.drafts)

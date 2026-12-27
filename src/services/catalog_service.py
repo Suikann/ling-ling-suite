@@ -74,6 +74,7 @@ import time
 import uuid
 from collections import deque
 from dataclasses import replace
+from datetime import date
 from types import MappingProxyType
 from typing import Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union
 
@@ -81,7 +82,7 @@ from core.catalog_columns import SheetTrouble, SheetTroubleKind, room_for_column
 from core.catalog_constants import (
     CLUB_SETTING_MISC_FOLDER, CLUB_SETTING_PUBLISHING_PLATFORM, CLUB_SETTING_SCORES_FOLDER, CORE_SHEETS,
     DEPOSIT_PENDING, DRIVE_FOLDER_MIME, DRIVE_PDF_MIME, DRIVE_ROOT_ALIAS, DRIVE_SPREADSHEET_MIME, NUMBERED_SHEETS,
-    PUBLISHING_PLATFORM_NAMES, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_DEPOSIT_LOG, SHEET_EDITIONS,
+    PUBLISHING_PLATFORM_NAMES, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_DEPOSIT_LOG, SHEET_EDITIONS,
     SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MENU, SHEET_MOVEMENTS, SHEET_PAGE_RECORD, SHEET_PARTS,
     SHEET_PERFORMANCES, SHEET_PIECES, SHEET_PUBLISH_LOG, SHEET_SECTIONS, PublishingPlatform,
 )
@@ -109,13 +110,14 @@ from core.locale import t_in
 from core.voice_suggestions import ranked_by_usage
 from core.catalog_numbering import is_numbered, require_numbered
 from core.catalog_models import (
-    CatalogOverview, CatalogPlace, Composer, DepositLogEntry, DriveFile, DriveRevision, Duration, Edition, EditionFields,
+    CatalogOverview, CatalogPlace, Composer, Concert, DepositLogEntry, DriveFile, DriveRevision, Duration, Edition, EditionFields,
     EditionFiles, EditionPage, FolderContents, FolderPdf, FoundCatalog, InstrumentationLogEntry, LinkTargets, ListedVoice,
     Movement, OpenedCatalog, Part, Performance, Piece, PieceDetail, PieceListing, Registration, SectionMapEntry, WholeCatalog,
     active_edition, is_true,
 )
 from core.catalog_revert import RevertRow, revert_rows
 from core.catalog_pages import CORE_SOURCES
+from core.catalog_performances import dated
 from core.catalog_register import add_editions, add_score, file_cells, register_file
 from core.catalog_folder_todo import pending_folders
 from core.catalog_take_in_report import BlockedPage, FailedPage, TakeInReport
@@ -244,6 +246,11 @@ def _relocation(file: DriveFile, folder_id: str) -> Tuple[str, List[str]]:
 def _used_voice_names(part_rows: List[List[str]]) -> List[str]:
     """分譜工作表用過的聲部名稱，依使用次數排序（給自動完成）"""
     return ranked_by_usage(part.instrument_name for part in read_models(part_rows, SHEET_PARTS, Part))
+
+
+def _performances(rows: Sequence[Sequence[str]], concert_rows: Sequence[Sequence[str]]) -> List[Performance]:
+    """演出紀錄，日期與場地是那一場的"""
+    return dated(read_models(rows, SHEET_PERFORMANCES, Performance), read_models(concert_rows, SHEET_CONCERTS, Concert))
 
 
 def _piece_listings(
@@ -845,6 +852,7 @@ class CatalogService:
         self._first_wait = first_wait
         self._new_id = new_id
         self._guards_writes = guards_writes
+        self._today: Optional[Callable[[], date]] = None
         self._writer = self._writer_of(sheets)
         self._root_folder_id = root_folder_id
         self._is_in_one_go = False
@@ -858,7 +866,14 @@ class CatalogService:
 
     def _writer_of(self, sheets: SheetsPort) -> CatalogWriter:
         """寫進 sheets 那份試算表的出口"""
-        return CatalogWriter(sheets, self._call, self._new_id, self._pasted_file, self.drive_ids, self._guards_writes)
+        return CatalogWriter(
+            sheets, self._call, self._new_id, self._pasted_file, self.drive_ids, self._guards_writes, lambda: self._today and self._today(),
+        )
+
+    def count_past_concerts(self, today: Callable[[], date]) -> "CatalogService":
+        """「上次演出」改照日期：過了 today 的就是演過。新視窗用；舊視窗照演出的狀態"""
+        self._today = today
+        return self
 
     # --- 收進 ---
 
@@ -1226,10 +1241,10 @@ class CatalogService:
             raise CatalogError(CatalogErrorKind.NOT_FOUND, f"{CATALOG_ROOT_FOLDER_ID_KEY} is empty")
         settings, tables, _ = self._club_settings_with(
             SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS,
-            optional=(SHEET_PERFORMANCES, SHEET_SECTIONS, SHEET_DURATIONS),
+            optional=(SHEET_PERFORMANCES, SHEET_SECTIONS, SHEET_DURATIONS, SHEET_CONCERTS),
         )
         (piece_rows, composer_rows, edition_rows, movement_rows, part_rows, performance_rows, section_rows,
-         duration_rows) = tables
+         duration_rows, concert_rows) = tables
         self._misc_folder_id = settings.get(CLUB_SETTING_MISC_FOLDER, "")
         pieces = read_models(piece_rows, SHEET_PIECES, Piece)
         composers = read_models(composer_rows, SHEET_COMPOSERS, Composer)
@@ -1238,7 +1253,7 @@ class CatalogService:
         movements = read_models(movement_rows, SHEET_MOVEMENTS, Movement)
         listings = _piece_listings(
             pieces, composers, editions, movements,
-            numbered_models(part_rows, SHEET_PARTS, Part), read_models(performance_rows, SHEET_PERFORMANCES, Performance),
+            numbered_models(part_rows, SHEET_PARTS, Part), _performances(performance_rows, concert_rows),
             _club_sections(read_records(section_rows, SHEET_SECTIONS), orchestra_type), orchestra_type,
             PieceDurations(numbered_models(duration_rows, SHEET_DURATIONS, Duration), pieces, editions, movements),
         )
@@ -1301,9 +1316,9 @@ class CatalogService:
         """
         _, tables, _ = self._club_settings_with(
             SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES,
-            optional=(SHEET_DURATIONS,),
+            optional=(SHEET_DURATIONS, SHEET_CONCERTS),
         )
-        piece_rows, composer_rows, edition_rows, movement_rows, part_rows, performance_rows, duration_rows = tables
+        piece_rows, composer_rows, edition_rows, movement_rows, part_rows, performance_rows, duration_rows, concert_rows = tables
         piece = next((p for p in read_models(piece_rows, SHEET_PIECES, Piece) if p.id == piece_id), None)
         if piece is None:
             return None
@@ -1322,9 +1337,7 @@ class CatalogService:
             editions=editions,
             movements=movements,
             parts=[p for p in read_models(part_rows, SHEET_PARTS, Part) if p.edition_id in edition_ids],
-            performances=[
-                p for p in read_models(performance_rows, SHEET_PERFORMANCES, Performance) if p.piece_id == piece_id
-            ],
+            performances=[p for p in _performances(performance_rows, concert_rows) if p.piece_id == piece_id],
             duration_seconds=durations.whole(piece_id),
         )
 

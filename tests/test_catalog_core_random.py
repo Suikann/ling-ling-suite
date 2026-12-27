@@ -30,7 +30,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_conflicts import Conflict, undecided, undecided_rows
 from core.catalog_constants import (
-    CORE_SHEETS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, STAMPS,
+    CORE_SHEETS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW,
+    SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES, STAMPS,
 )
 from core.catalog_drive_names import DriveNames
 from core.catalog_errors import CatalogErrorKind
@@ -40,8 +41,10 @@ from core.catalog_rows import Rows, numbered_records
 from core.catalog_shared_scores import shared_scores
 from core.catalog_status import StatusKind
 from core.catalog_take_back import ThrownEntry
+from core.concert_view import ConcertView, ProgramRow
 from core.constants import LOCALE_ZH_TW
 from core.drive_name_keys import file_key, movement_key, piece_key
+from core.models import Headcount
 from core.movement_folders import MovementFolder, live_folders, movement_folders
 from core.movement_names import movement_numeral, movement_place
 from core.old_library import OldLibrary
@@ -66,7 +69,8 @@ from tests.synthetic_pdfs import numbered_pdf
 ROUNDS, STEPS = 8, 45
 # 泠靈自己填的（刪掉的曲目那時叫什麼、刪掉使用中的版本之後換成哪一個也是），與整份一起算的順序：不是人寫的
 FILLED = frozenset({
-    *STAMPS, "drive_file_id", "file_name", "drive_folder_id", "movement_folders", "sort_order", "piece_title", "movement_title",
+    *STAMPS, "drive_file_id", "file_name", "drive_folder_id", "movement_folders", "sort_order", "program_order", "piece_title",
+    "movement_title",
     "active_edition_id",
 })
 FAILURES = (CatalogErrorKind.OFFLINE, CatalogErrorKind.OTHER, CatalogErrorKind.RATE_LIMITED)
@@ -90,6 +94,8 @@ class Computer:
         "import_again": 2, "move_in": 1, "add_the_same": 1, "settle_twin": 2, "create_piece": 1,
         "several": 2, "undo": 4, "redo": 2, "change_mind": 1, "reopen": 1, "crash": 1, "look": 1, "set_info": 3, "set_format": 1,
         "add_movements": 1, "renumber": 3, "whole_or_movement": 2,
+        "add_concert": 1, "set_concert": 1, "remove_concert": 0.5, "add_to_program": 2, "move_in_program": 1,
+        "remove_from_program": 0.5, "set_credits": 1, "set_stage_headcount": 2,
     }
 
     def __init__(self, case: "Round", name: str, columns: Sequence[str], is_mine: Callable[[int], bool], shares: bool = False):
@@ -109,6 +115,7 @@ class Computer:
         self._parts = {part_id for number, part_id in enumerate(self.rows[SHEET_PARTS]) if is_mine(number)}
         self.expected: Dict[Tuple[str, str, str], str] = {}  # 人在這一台寫的最後一次
         self.removed: Set[Tuple[str, str]] = set()
+        self._concerts: Set[str] = set()  # 這一台開的那幾場
 
     @property
     def rows(self) -> Rows:
@@ -506,12 +513,88 @@ class Computer:
             changes = self._do(lambda: self._cuts.cut_somehow(self.core, part_id))
             self._parts.update(each.row_id for each in changes if each.sheet == SHEET_PARTS)
 
+    # 演出：各做各的時候只動自己開的那幾場，用到的曲目哪一台的都有
+
+    def _concert(self) -> Optional[ConcertView]:
+        """隨便一場"""
+        views = self.core.view.concerts
+        mine = [entry.id for entry in views.entries if self.shares or entry.id in self._concerts]
+        return views.concert(self._chance.choice(mine)) if mine else None
+
+    def _played(self) -> Optional[ProgramRow]:
+        """隨便一場的隨便一列"""
+        concert = self._concert()
+        return self._chance.choice(concert.rows) if concert and concert.rows else None
+
+    def add_concert(self, step: int) -> None:
+        """開一場"""
+        name = self._chance.choice(("", f"{self.name}第{step}場"))
+        changes = self._do(lambda: self.core.add_concert(name, "2027-07-17", self._chance.choice(("中山堂", "音樂廳"))))
+        self._concerts.update(each.row_id for each in changes if each.sheet == SHEET_CONCERTS)
+
+    def set_concert(self, step: int) -> None:
+        """改一場的名稱、日期或場地"""
+        concert, (key, value) = self._concert(), self._chance.choice((
+            ("name", f"{self.name}改名{step}"), ("date", f"2027-08-{step % 28 + 1:02d}"), ("venue", f"{self.name}場地{step}"),
+        ))
+        if concert:
+            self._do(lambda: self.core.set_concert(concert.entry.id, **{key: value}))
+
+    def remove_concert(self, _step: int) -> None:
+        """刪掉一場"""
+        concert = self._concert()
+        if concert:
+            self._do(lambda: self.core.remove_concert(concert.entry.id))
+
+    def add_to_program(self, _step: int) -> None:
+        """排進一首，或它的幾個樂章"""
+        concert, pieces = self._concert(), self.core.view.pieces
+        if concert and pieces:
+            piece = self._chance.choice(pieces)
+            picks = [(piece.id, each.id) for each in piece.movements] or [(piece.id, "")]
+            self._do(lambda: self.core.add_to_program(concert.entry.id, picks))
+
+    def _block(self, played: ProgramRow) -> Tuple[ConcertView, Sequence[str]]:
+        """一列在哪一場，與要一起移、一起拿掉的：一整項或單一列"""
+        concert = self.core.view.concerts.concert(self.core.view.concerts.stage(played.id).concert_id)
+        return concert, concert.item_of(played.id).ids if self._chance.random() < 0.5 else (played.id,)
+
+    def move_in_program(self, _step: int) -> None:
+        """換先後"""
+        played = self._played()
+        if played:
+            concert, block = self._block(played)
+            follows = self._chance.choice(("", *(row.id for row in concert.rows if row.id not in block)))
+            self._do(lambda: self.core.move_in_program(block, follows))
+
+    def remove_from_program(self, _step: int) -> None:
+        """從這場拿掉"""
+        played = self._played()
+        if played:
+            block = self._block(played)[1]
+            self._do(lambda: self.core.remove_from_program(block))
+
+    def set_credits(self, step: int) -> None:
+        """改指揮或獨奏"""
+        played = self._played()
+        if played:
+            self._do(lambda: self.core.set_credits(played.id, **{self._chance.choice(("conductor", "soloist")): f"{self.name}{step}"}))
+
+    def set_stage_headcount(self, step: int) -> None:
+        """改這場人數，或回到沿用樂譜的"""
+        played = self._played()
+        voices = self.core.view.concerts.stage(played.id).voices if played else ()
+        if voices:
+            part_id, count = self._chance.choice(voices).part_id, self._chance.choice((None, Headcount(0), Headcount(step % 9 + 1)))
+            self._do(lambda: self.core.set_stage_headcount(played.id, part_id, count))
+
     def several(self, step: int) -> None:
         """一次做好幾件，復原時算一步"""
         with self.core.one_step():
             for _time in range(self._chance.randint(2, 4)):
                 getattr(self, self._chance.choice((
                     "edit", "replace_score", "add_voice", "remove_voice", "remove_piece", "take_cut", "drop_score", "swap_scores",
+                    "add_concert", "remove_concert", "add_to_program", "move_in_program", "set_credits", "set_stage_headcount",
                 )))(step)
 
     def undo(self, _step: int) -> None:
@@ -548,8 +631,10 @@ class Computer:
                     self._case.brought_back.update(self._with_what_is_under(item.source))
             elif item.source.is_wiped:
                 self._case.live.forget_rows(item.source.row_ids)
-        elif item.is_between:
+        elif item.is_between and item.source.spot.page == SHEET_OVERVIEW:
             self._case.live.forget(self._case.piece_of_row(item.source.spot.row_id))
+        elif item.is_between:
+            self._case.live.forget_rows(self._case.concert_of_row(item.source.spot.row_id))
         return done[0]
 
     def _with_what_is_under(self, conflict: Conflict) -> Dict[Tuple[str, str], Mapping[str, str]]:
@@ -682,7 +767,7 @@ class Computer:
 
 def _row_of(entry: ThrownEntry) -> str:
     """刪掉的那一列"""
-    return entry.part_id or entry.movement_id or entry.piece_id
+    return entry.part_id or entry.movement_id or entry.piece_id or entry.concert_id
 
 
 class Live:
@@ -902,7 +987,7 @@ class Round(GoogleCoreTestCase):
         self.computers = [Computer(self, name, ("notes", "genre"), lambda _number: True, shares=True) for name in ("甲", "乙")]
         self.do(steps, {
             "step": 4, "wait": 4, "lose_request": 1, "type_on_page": 4, "type_nonsense": 1, "add_row": 1, "remove_row": 1, "wipe": 0.3,
-            "cut_in": 1, "on_drive": 1,
+            "cut_in": 1, "on_drive": 1, "type_on_concert": 3, "type_concert_nonsense": 1, "add_concert_row": 1, "remove_concert_row": 0.5,
         }, {"choose": 4, "put_back": 2, "retype": 1, "answer_offline": 1, "seen": 1, "look": 3})
         self.settle()
         for each in self.computers:
@@ -917,6 +1002,7 @@ class Round(GoogleCoreTestCase):
             has_place = all(owner_id in rows[name] for name, owner_id in owners_of(sheet, row))
             if has_place and (sheet, row_id) not in self.deleted:
                 self.assertIn(row_id, rows[sheet], f"選了放回去的不見了 {sheet}")
+        self.check_the_concert_page()
         page = {row[1]: row for row in self.sheets.rows(SHEET_OVERVIEW)[1:] if len(row) > 1}
         for row_id, text in self.nonsense.items():
             if row_id in page and text not in self.said:
@@ -1139,10 +1225,10 @@ class Round(GoogleCoreTestCase):
         everywhere = [self.rows_of(SHEET_EDITIONS), *(each.rows[SHEET_EDITIONS].values() for each in self.computers)]
         return next((row["piece_id"] for rows in everywhere for row in rows if row["id"] == row_id), row_id)
 
-    def on_page(self, number: int, column: str) -> str:
-        """曲目總覽的一格現在寫什麼"""
-        name = self.sheets.cell_of(SHEET_OVERVIEW, column, number)
-        row = self.sheets.rows(SHEET_OVERVIEW)[number - 1]
+    def on_page(self, number: int, column: str, page: str = SHEET_OVERVIEW) -> str:
+        """頁上的一格現在寫什麼"""
+        name = self.sheets.cell_of(page, column, number)
+        row = self.sheets.rows(page)[number - 1]
         index = ord(name[0]) - ord("A")
         return str(row[index]) if index < len(row) else ""
 
@@ -1215,6 +1301,96 @@ class Round(GoogleCoreTestCase):
             self._lose(number, rows[number])
             self.sheets.remove_row(SHEET_OVERVIEW, number)
             self.touch()
+
+    # 演出頁：場地是那一場的（在哪一列改都是改那一場），備註是那一列的，這兩欄打的不能無聲不見
+
+    def concert_rows(self) -> Dict[int, str]:
+        """演出頁上泠靈寫過的每一列：第幾列 → 編號"""
+        known = {row["id"] for row in self.rows_of(SHEET_PERFORMANCES)}
+        rows = enumerate(self.sheets.rows(SHEET_PERFORMANCES_PAGE), start=1)
+        return {number: row[1] for number, row in rows if len(row) > 1 and row[1] in known}
+
+    def concert_of_row(self, row_id: str) -> List[str]:
+        """演出頁的一列與它是哪一場"""
+        everywhere = [{row["id"]: row for row in self.rows_of(SHEET_PERFORMANCES)}, *(each.rows[SHEET_PERFORMANCES] for each in self.computers)]
+        return [row_id, *{rows[row_id]["concert_id"] for rows in everywhere if row_id in rows}]
+
+    def _type_cell(self, number: int, column: str, text: str) -> None:
+        """在演出頁打一格"""
+        self.sheets.set_cell(SHEET_PERFORMANCES_PAGE, self.sheets.cell_of(SHEET_PERFORMANCES_PAGE, column, number), text)
+        self.touch()
+
+    def type_on_concert(self, step: int) -> None:
+        """在演出頁改一格"""
+        rows = self.concert_rows()
+        if not rows:
+            return
+        number, column = self.chance.choice(list(rows)), self.chance.choice(
+            ("備註", "備註", "場地", "指揮", "獨奏", "節目序", "日期", "演出名稱", "樂章", "這場人數"),
+        )
+        if column == "備註":
+            cell = self.live.values.setdefault((SHEET_PERFORMANCES, rows[number], "notes"), set())
+            cell.discard(self.on_page(number, column, SHEET_PERFORMANCES_PAGE))
+            cell.add(f"註{step}")
+        self._saw(rows[number], column)
+        self._type_cell(number, column, {
+            "節目序": str(step % 7), "日期": f"2027/9/{step % 28 + 1}", "樂章": "", "這場人數": "", "備註": f"註{step}",
+        }.get(column, f"表{step}"))
+
+    def _saw(self, row_id: str, column: str) -> None:
+        """在演出頁改一格的人看過原本寫什麼：那一場的、那一項的、那一首的這場人數，換掉了不算無聲不見"""
+        _row, *concerts = self.concert_of_row(row_id)
+        everywhere = [{row["id"]: row for row in self.rows_of(SHEET_PERFORMANCES)}, *(each.rows[SHEET_PERFORMANCES] for each in self.computers)]
+        program = {each for rows in everywhere for each, row in rows.items() if row["concert_id"] in concerts}
+        counts = {
+            each for one in self.computers for each, row in one.rows[SHEET_CONCERT_HEADCOUNTS].items() if row["performance_id"] == row_id
+        }
+        key = {"日期": "date", "場地": "venue", "演出名稱": "name", "指揮": "conductor", "獨奏": "soloist", "樂章": "movement_id"}.get(column)
+        places = concerts if key in ("date", "venue", "name") else [row_id] if key == "movement_id" else program
+        self.live.values = {
+            (sheet, each, name): values for (sheet, each, name), values in self.live.values.items()
+            if not (name == key and each in places or column in ("樂章", "這場人數") and each in counts)
+        }
+
+    def type_concert_nonsense(self, step: int) -> None:
+        """在演出頁打看不懂的；哪天打對了就換掉，只看兩台都不因此停下來"""
+        rows = self.concert_rows()
+        if rows:
+            column = self.chance.choice(("這場人數", "日期", "節目序", "樂章", "曲名"))
+            self._type_cell(self.chance.choice(list(rows)), column, f"看不懂{step}")
+
+    def add_concert_row(self, step: int) -> None:
+        """在演出頁加一列"""
+        titles = [row["title"] for row in self.rows_of(SHEET_PIECES)]
+        if titles:
+            self.sheets.type_cells(
+                SHEET_PERFORMANCES_PAGE, 日期=self.chance.choice(("2027-07-17", "")), 曲名=self.chance.choice(titles),
+                場地=self.chance.choice(("中山堂", "")), 備註=f"加{step}",
+            )
+            self.touch()
+
+    def remove_concert_row(self, _step: int) -> None:
+        """在演出頁刪掉一列：譜庫裡的還在，還沒收進的字跟著不見"""
+        rows = self.concert_rows()
+        if rows:
+            number = self.chance.choice(list(rows))
+            typed = self.on_page(number, "備註", SHEET_PERFORMANCES_PAGE)
+            if typed != next(row["notes"] for row in self.rows_of(SHEET_PERFORMANCES) if row["id"] == rows[number]):
+                self.live.values.get((SHEET_PERFORMANCES, rows[number], "notes"), set()).discard(typed)
+            self.sheets.remove_row(SHEET_PERFORMANCES_PAGE, number)
+            self.touch()
+
+    def check_the_concert_page(self) -> None:
+        """演出頁每一列的演出名稱、場地與指揮都跟譜庫一樣；打著看不懂的那一列只看這三欄"""
+        concerts = {row["id"]: row for row in self.rows_of(SHEET_CONCERTS)}
+        wanted = {
+            row["id"]: (concerts[row["concert_id"]]["name"], concerts[row["concert_id"]]["venue"], row["conductor"])
+            for row in self.rows_of(SHEET_PERFORMANCES)
+        }
+        self.assertEqual({
+            row_id: tuple(self.on_page(number, column, SHEET_PERFORMANCES_PAGE) for column in ("演出名稱", "場地", "指揮"))
+            for number, row_id in self.concert_rows().items()
+        }, wanted)
 
     def _lose(self, number: int, row_id: str) -> None:
         """那一列還沒有收進程式用的工作表的字，跟著列不見是人自己做的"""
@@ -1339,6 +1515,10 @@ class Round(GoogleCoreTestCase):
             self.assertIn(row["piece_id"], rows[SHEET_PIECES], f"{where}：版本 {row_id} 沒有曲目")
         for row_id, row in rows[SHEET_PARTS].items():
             self.assertIn(row["edition_id"], rows[SHEET_EDITIONS], f"{where}：分譜 {row_id} 沒有版本")
+        for row_id, row in rows[SHEET_PERFORMANCES].items():
+            self.assertIn(row["concert_id"], rows[SHEET_CONCERTS], f"{where}：曲目單的 {row_id} 沒有哪一場")
+        for row_id, row in rows[SHEET_CONCERT_HEADCOUNTS].items():
+            self.assertIn(row["performance_id"], rows[SHEET_PERFORMANCES], f"{where}：這場人數 {row_id} 沒有曲目單的哪一列")
 
     def check_what_is_asked(self, computer: Computer, google: Rows) -> None:
         """跟 Google 上不同的，都是要人選的；狀態也這麼說"""

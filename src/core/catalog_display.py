@@ -33,7 +33,9 @@ from dataclasses import dataclass
 from typing import Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_models import Composer, Edition, EditionFields, Movement, Piece
+from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.locale import get_locale, t, t_in
+from core.movement_names import movement_numeral, movement_words
 
 # edition_names 裡要新建、還沒有 ID 的那個版本
 NEW_EDITION = ""
@@ -232,6 +234,28 @@ def place_text(piece_title: str, edition_label: str, movement_id: str, movement_
 def movement_text(movement: Movement) -> str:
     """樂章的顯示文字：編號與名稱，都沒有時是樂章 ID"""
     return " ".join(part for part in (movement.movement_number.strip(), movement.name.strip()) if part) or movement.id
+
+
+def movements_named(text: str, movements: Sequence[Movement]) -> List[str]:
+    """人寫的是哪幾個樂章（編號）：先看頁上的寫法，再看名稱，再看編號（4、IV、Ⅳ、第四樂章都認）；對不到時是空的"""
+    if not text_key(text):
+        return []
+
+    def numbered(words: str) -> str:
+        """編號換成同一種寫法"""
+        return text_key(movement_words(words))
+    return next((found for found in (
+        [movement.id for movement in movements if written(text) == written(name(movement))]
+        for name, written in (
+            (movement_text, text_key), (lambda movement: movement.name, text_key), (movement_text, numbered),
+            (lambda movement: movement.movement_number, numbered), (lambda movement: movement.movement_number, movement_numeral),
+        )
+    ) if found), [])
+
+
+def says_whole(text: str) -> bool:
+    """人寫的是「整首」"""
+    return text_key(text) in {text_key(t_in(each, "catalog.link.whole")) for each in (LOCALE_ZH_TW, LOCALE_EN)}
 
 
 @dataclass(frozen=True)

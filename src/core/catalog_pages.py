@@ -28,11 +28,12 @@ core/catalog_removal.py 的 REMOVALS 加上從譜庫移除一列怎麼做。
 """
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_constants import (
-    PERFORMANCE_STATUS_LABELS, SHEET_COMPOSERS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS,
-    SHEET_INSTRUMENTS_PAGE, SHEET_LOANS, SHEET_LOANS_PAGE, SHEET_MENU, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS,
+    PERFORMANCE_STATUS_LABELS, SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS,
+    SHEET_INSTRUMENTS, SHEET_INSTRUMENTS_PAGE, SHEET_LOANS, SHEET_LOANS_PAGE, SHEET_MENU, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS,
     SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
 from core.catalog_display import movement_text, piece_texts
@@ -40,20 +41,25 @@ from core.catalog_durations import PieceDurations
 from core.catalog_headers import in_language, other_language
 from core.catalog_list import edition_instrumentation, last_performed
 from core.catalog_models import (
-    Composer, Concert, Duration, Edition, Instrument, Loan, Movement, Part, Performance, Piece, is_true, sort_order_key,
+    Composer, Concert, ConcertHeadcount, Duration, Edition, Instrument, Loan, Movement, Part, Performance, Piece, is_true, sort_order_key,
 )
 from core.catalog_numbering import is_numbered
+from core.catalog_performances import dated
+from core.catalog_register import active_edition
 from core.catalog_rows import numbered_models, read_models
 from core.catalog_voices import EditionVoices, PlaceParts, part_headcount
 from core.locale import t_in
-from core.models import format_duration
+from core.models import Headcount, format_duration
+from core.stage_headcounts import StageVoice, headcounts_text, stage_voices
 
 # 編號欄的鍵：每一頁都有，藏在主要那一欄後面
 ID_COLUMN = "id"
 
 # 頁的內容從哪些工作表算出來：寫入會動到其中任一張時，頁跟著更新。CORE_SOURCES 一定要有，其餘的舊的譜庫目錄可能還沒有
 CORE_SOURCES = (SHEET_PIECES, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS)
-PAGE_SOURCES = CORE_SOURCES + (SHEET_PERFORMANCES, SHEET_DURATIONS, SHEET_CONCERTS, SHEET_LOANS, SHEET_INSTRUMENTS)
+PAGE_SOURCES = CORE_SOURCES + (
+    SHEET_PERFORMANCES, SHEET_DURATIONS, SHEET_CONCERTS, SHEET_CONCERT_HEADCOUNTS, SHEET_LOANS, SHEET_INSTRUMENTS,
+)
 
 _FOLDER_URL = "https://drive.google.com/drive/folders/{}"
 _FILE_URL = "https://drive.google.com/file/d/{}/view"
@@ -142,17 +148,19 @@ class PageRow:
 class CatalogContent:
     """算出各頁要的譜庫內容：程式用的工作表讀成資料模型，連同編制、時長與上次演出"""
 
-    def __init__(self, tables: Mapping[str, Sequence[Sequence[str]]], locale: str):
+    def __init__(self, tables: Mapping[str, Sequence[Sequence[str]]], locale: str, today: Optional[date] = None):
         """
         Args:
             tables: PAGE_SOURCES 各工作表的列（含標題列）；還沒建立的不在裡面
             locale: 譜庫目錄的欄位語言
+            today: 今天，看得出哪幾場演過了；省略時照演出的狀態（last_performed）
         """
         def models(sheet: str, model_class):
             """一張工作表的資料模型"""
             return read_models(tables.get(sheet, []), sheet, model_class)
         self.locale = locale
         self.pieces: List[Piece] = [piece for piece in models(SHEET_PIECES, Piece) if is_numbered(piece.id)]
+        self._known_pieces = {piece.id: piece for piece in self.pieces}
         self.composers: Dict[str, Composer] = {composer.id: composer for composer in models(SHEET_COMPOSERS, Composer)}
         # 曲目編號 → 顯示文字：曲名選單的內容，其他頁的曲名也照它寫，同名的才分得出來
         self.piece_texts = piece_texts(self.pieces, list(self.composers.values()), locale)
@@ -168,15 +176,32 @@ class CatalogContent:
                 self.editions_of.setdefault(edition.piece_id, []).append(edition)
         self.voices = EditionVoices(numbered_models(tables.get(SHEET_PARTS, []), SHEET_PARTS, Part), self.movements)
         self.edition_labels = {edition.id: edition.edition_label.strip() for edition in editions}
-        self.performances = [record for record in models(SHEET_PERFORMANCES, Performance) if is_numbered(record.id)]
-        self.last_performed = last_performed(models(SHEET_PERFORMANCES, Performance))
-        # 場次的編號 → 演出名稱
-        self.concert_names = {concert.id: concert.name.strip() for concert in models(SHEET_CONCERTS, Concert)}
+        self.concerts: Dict[str, Concert] = {concert.id: concert for concert in models(SHEET_CONCERTS, Concert)}
+        # 日期與場地是那一場的
+        performances = dated(models(SHEET_PERFORMANCES, Performance), self.concerts.values())
+        self.performances = [record for record in performances if is_numbered(record.id)]
+        self.last_performed = last_performed(performances, today)
+        # 演出紀錄的編號 → 分譜的編號 → 這場幾個人
+        self.stage_headcounts: Dict[str, Dict[str, Headcount]] = {}
+        for each in models(SHEET_CONCERT_HEADCOUNTS, ConcertHeadcount):
+            self.stage_headcounts.setdefault(each.performance_id, {})[each.part_id] = part_headcount(each)
         self.loans = [loan for loan in models(SHEET_LOANS, Loan) if is_numbered(loan.id)]
         self.instruments = [instrument for instrument in models(SHEET_INSTRUMENTS, Instrument) if is_numbered(instrument.id)]
         self.durations = PieceDurations(
             numbered_models(tables.get(SHEET_DURATIONS, []), SHEET_DURATIONS, Duration), self.pieces, editions, self.movements,
         )
+
+    def edition_of(self, performance: Performance) -> str:
+        """一筆演出演的是哪個版本（編號）；它的版本已經不在時是使用中的版本，沒有版本時為空字串"""
+        editions = self.editions_of.get(performance.piece_id, [])
+        piece = self._known_pieces.get(performance.piece_id, Piece())
+        edition = next((each for each in editions if each.id == performance.edition_id), None) or active_edition(piece, editions)
+        return edition.id if edition else ""
+
+    def stage_voices(self, performance: Performance) -> Tuple[StageVoice, ...]:
+        """一筆演出有哪些聲部、這場各幾個人"""
+        chosen = self.stage_headcounts.get(performance.id, {})
+        return stage_voices(self.voices, self.edition_of(performance), performance.movement_id, chosen)
 
 
 @dataclass(frozen=True)
@@ -346,6 +371,11 @@ def _performances_rows(content: CatalogContent) -> List[PageRow]:
         not performance.performance_date.strip(), performance.performance_date.strip(),
         sort_order_key(performance.program_order),
     ))
+    names = {concert.id: concert.name for concert in content.concerts.values()}
+
+    def headcounts(performance: Performance, locale: str) -> str:
+        """這場人數，只寫跟樂譜不同的"""
+        return headcounts_text(content.stage_voices(performance), locale) if performance.id in content.stage_headcounts else ""
     return [
         PageRow(performance.id, performance.piece_id, {key: LinkedText(value.strip()) for key, value in {
             "date": performance.performance_date, "piece": content.piece_texts.get(performance.piece_id, performance.piece_title),
@@ -354,13 +384,13 @@ def _performances_rows(content: CatalogContent) -> List[PageRow]:
             # 不認得的狀態照原樣
             "status": statuses.get(performance.status.strip(), performance.status),
             "order": performance.program_order, "notes": performance.notes,
-            "concert": content.concert_names.get(performance.concert_id, ""),
+            "concert": names.get(performance.concert_id, ""),
             "movement": movements.get(performance.movement_id, performance.movement_title), "soloist": performance.soloist,
-            # 只寫跟樂譜不同的；這場人數做好之前都是空白
-            "headcount": "",
+            "headcount": headcounts(performance, content.locale),
         }.items()}, {
             "piece": LinkedText(content.translated_texts.get(performance.piece_id, performance.piece_title)),
             "status": LinkedText(translated.get(performance.status.strip(), performance.status.strip())),
+            "headcount": LinkedText(headcounts(performance, content.other_locale)),
         })
         for performance in ordered
     ]
@@ -477,15 +507,16 @@ PERFORMANCES_PAGE = Page(SHEET_PERFORMANCES_PAGE, (
     PageColumn("venue", ("場地", "Venue"), 130),
     PageColumn("conductor", ("指揮", "Conductor"), 110),
     PageColumn("soloist", ("獨奏", "Soloist"), 110),
-    PageColumn("ensemble", ("演出團體", "Ensemble"), 120),
-    PageColumn("status", ("狀態", "Status"), 120, centered=True, choices=tuple(PERFORMANCE_STATUS_LABELS.values())),
-    PageColumn("order", ("節目序", "Program Order"), 100, centered=True),
+    PageColumn("order", ("節目序", "Program Order"), 100, ("寫數字，依先後", "A number, in playing order"), centered=True),
     PageColumn(
         "headcount", ("這場人數", "Players This Time"), 170,
         ("只寫跟樂譜不同的，例如：梆笛 不用、二胡 I 8", "Only what differs from the score, e.g. Bangdi none, Erhu I 8"),
     ),
     PageColumn("notes", ("備註", "Notes"), 200),
-), _performances_rows, ("date", "piece", "label"), "piece", _performance_record, by_piece=False)
+), _performances_rows, ("date", "piece", "label"), "piece", _performance_record, by_piece=False, retired=(
+    PageColumn("ensemble", ("演出團體", "Ensemble"), 120),
+    PageColumn("status", ("狀態", "Status"), 120, centered=True, choices=tuple(PERFORMANCE_STATUS_LABELS.values())),
+))
 
 LOANS_PAGE = Page(SHEET_LOANS_PAGE, (
     PageColumn("date", ("日期", "Date"), 110, _DATE_NOTE, centered=True),

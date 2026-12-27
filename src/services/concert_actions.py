@@ -12,32 +12,18 @@
 """
 from dataclasses import replace
 from datetime import date
-from typing import TYPE_CHECKING, Callable, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Optional, Sequence, Tuple
 
-from core.catalog_constants import CORE_SHEETS, SHEET_PERFORMANCES
-from core.catalog_state import CatalogState
+from core.catalog_constants import SHEET_PERFORMANCES
 from core.catalog_steps import Area, Spot
 from core.concerts import (
-    Pick, add_concert, add_to_program, move_in_program, place_in_concerts, remove_concert, remove_from_program, set_concert,
+    Pick, add_concert, add_to_program, move_in_program, remove_concert, remove_from_program, set_concert,
     set_credits, set_stage_headcount,
 )
 from core.models import Headcount
-from services.catalog_writer import CatalogBatch
 
 if TYPE_CHECKING:
     from services.catalog_core import CatalogCore
-
-
-def with_concerts(state: CatalogState, new_id: Callable[[], str]) -> CatalogState:
-    """還沒有場次的演出紀錄併成場次之後的內容；都有場次時是原本那一份
-
-    讀 Google 上的譜庫時會先併好（services/catalog_opening.py）；這裡是還連不上時，這台電腦上還沒有場次的那一份。
-    """
-    if all(row["concert_id"].strip() for row in state.rows[SHEET_PERFORMANCES].values()):
-        return state
-    batch = CatalogBatch(state.tables(), set(), state.locale, new_id)
-    place_in_concerts(batch)
-    return state.with_tables({sheet: batch.result(sheet) for sheet in CORE_SHEETS})
 
 
 class ConcertActions:

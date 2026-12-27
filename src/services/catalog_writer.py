@@ -36,6 +36,7 @@ plan 可以在好幾張工作表改格子、清空列、刪列與新增列，缺
 """
 import threading
 from dataclasses import dataclass, field, replace
+from datetime import date
 from types import MappingProxyType
 from typing import Callable, Dict, Generic, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
 
@@ -445,13 +446,13 @@ class _PageUpdates:
             found.list_undecided(CatalogContent(batch.tables, batch.locale))
         return found
 
-    def plan(self, batch: CatalogBatch) -> None:
-        """以 batch 改完之後的譜庫內容算出每一頁的改動，頁面紀錄的改動放進 batch"""
+    def plan(self, batch: CatalogBatch, today: Optional[date] = None) -> None:
+        """以 batch 改完之後的譜庫內容算出每一頁的改動，頁面紀錄的改動放進 batch；today 同 CatalogWriter"""
         tables = {sheet: batch.result(sheet) for sheet in PAGE_SOURCES}
         # 欄名混用兩種語言的舊譜庫也要每次都算出同一種，所以只看曲目工作表
         header = next(iter(tables[SHEET_PIECES]), [])
         locale = header_locale(SHEET_PIECES, header) or batch.locale
-        content = CatalogContent(tables, locale)
+        content = CatalogContent(tables, locale, today)
         layout_rows = {row[0]: row[3] for _, row in self._record_rows(batch) if row[1] == LAYOUTS_PAGE}
         for index, page in enumerate(PAGES):
             layout = self._layouts.get(page.title)
@@ -639,6 +640,7 @@ class CatalogWriter:
     def __init__(
         self, sheets: SheetsPort, call: Callable[[Callable[[], object]], object], new_id: Callable[[], str],
         look_up: Callable[[str], Optional[DriveFile]], drive_ids: Callable[[int], List[str]], guarded: bool = False,
+        today: Callable[[], Optional[date]] = lambda: None,
     ):
         """
         Args:
@@ -649,7 +651,9 @@ class CatalogWriter:
                 連不上 Drive 時丟出 CatalogError
             drive_ids: 向 Drive 預先要幾個檔案 ID（收進新版本、要建資料夾時才要）；要不到時丟出 CatalogError
             guarded: 每次寫入都帶寫入記號（SheetWrite.guarded）；讀內容之前先列出工作表，記號才不會比內容新
+            today: 今天，曲目總覽的「上次演出」照日期算（core/catalog_list.py 的 last_performed）；None 時照狀態
         """
+        self._today = today
         self._sheets, self._guarded = sheets, guarded
         self._call = call
         self._new_id = new_id
@@ -708,7 +712,7 @@ class CatalogWriter:
                 result = plan(batch)
             follows = by_core is not None and by_core.follows_pages
             if pages is not None and (open_pages or decisions or follows or batch.changed or pages.found.changes_page):
-                pages.plan(batch)
+                pages.plan(batch, self._today())
             if by_core is not None and pages is not None:
                 by_core.noting(pages.found.report(pages.stale))
             self._send(batch, pages)

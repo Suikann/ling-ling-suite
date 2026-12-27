@@ -14,7 +14,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from core.catalog_constants import CATALOG_TRUE, SHEET_EDITIONS, SHEET_PARTS
 from core.catalog_decisions import Choice, ChoiceField, Typed, UndecidedChange, UndecidedKind
-from core.catalog_display import movement_text, text_key
+from core.catalog_display import movement_text, movements_named, says_whole, text_key
 from core.catalog_models import DriveFile, Edition, Part, sort_order_key
 from core.catalog_numbering import is_numbered
 from core.catalog_pages import CatalogContent, LinkedText, PageColumn, PageRow, is_score_row, score_row_id
@@ -28,7 +28,6 @@ from core.catalog_voices import headcount_cells, next_sort_order, part_headcount
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.locale import Phrase, phrase, t, t_in
 from core.models import Headcount
-from core.movement_names import movement_words
 from core.voice_names import same_voice
 
 # 說明一列是哪一筆的欄：在這一頁改不了，改了哪一列是哪一筆就變了
@@ -292,11 +291,6 @@ def _ask_about_new_voice(
     turn.undecide(lambda content: turn.unplaced(row.shown, None, content, kind, key, reason, choices))
 
 
-def _numbered(words: str) -> str:
-    """樂章的寫法，編號換成同一種"""
-    return text_key(movement_words(words))
-
-
 def _movement_of(turn: Turn, row: NewRow, edition: Edition) -> Optional[str]:
     """新增的一列寫的是哪個樂章（編號；整首為空字串）；對不到或對到兩個以上時為 None，等人選
 
@@ -313,17 +307,11 @@ def _movement_of(turn: Turn, row: NewRow, edition: Edition) -> Optional[str]:
         place.movement_id for place in content.voices.places(edition.id)
         if place.voices and (place.movement or not place.movement_id)
     }
-    if key in {text_key(t_in(each, "catalog.link.whole")) for each in (LOCALE_ZH_TW, LOCALE_EN)}:
+    if says_whole(typed):
         return ""
     if not key and ("" in voiced or not voiced):
         return ""
-    found = next((matches for matches in (
-        [movement.id for movement in movements if key and written(typed) == written(name(movement))]
-        for name, written in (
-            (movement_text, text_key), (lambda movement: movement.name, text_key), (movement_text, _numbered),
-            (lambda movement: movement.movement_number, _numbered),
-        )
-    ) if matches), [])
+    found = movements_named(typed, movements)
     if len(found) == 1:
         return found[0]
     reason = phrase("decide.why.movement_unsaid") if not key else (

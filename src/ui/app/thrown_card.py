@@ -15,10 +15,11 @@ from PySide6.QtCore import QEvent, QModelIndex, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QScrollArea, QWidget
 
-from core.catalog_constants import KEPT_DAYS, SHEET_EDITIONS, SHEET_PIECES
+from core.catalog_constants import KEPT_DAYS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_PIECES
 from core.catalog_take_back import OldScore, ThrownEntry
 from core.disk_words import why_not_stored
 from core.locale import Phrase, phrase, written
+from core.typed_date import day_text
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.score_actions import Fetched
@@ -37,7 +38,9 @@ _FIRST = 6
 
 
 def _what(entry: ThrownEntry) -> Words:
-    """是什麼：曲名、樂章、版本、聲部，那個聲部的譜，或還沒切的合併譜"""
+    """是什麼：曲名、樂章、版本、聲部、那個聲部的譜、還沒切的合併譜，或演出名稱"""
+    if entry.sheet == SHEET_CONCERTS:
+        return entry.name or phrase("concerts.unnamed")
     if entry.sheet == SHEET_EDITIONS:
         return phrase("thrown.edition", name=entry.name) if entry.name else phrase("thrown.edition.unnamed")
     if entry.is_combined:
@@ -59,7 +62,9 @@ class _ThrownRow:
 
     @property
     def where(self) -> Words:
-        """在哪一首，有好幾個版本時連同哪個版本；曲目自己的寫「曲目」"""
+        """在哪一首，有好幾個版本時連同哪個版本；曲目自己的寫「曲目」，演出的寫哪一天"""
+        if self.entry.sheet == SHEET_CONCERTS:
+            return phrase("thrown.concert.on", date=day_text(self.entry.title)) if self.entry.title else phrase("thrown.concert")
         return phrase("thrown.piece") if self.entry.sheet == SHEET_PIECES else beside(self.entry.title, self.entry.edition)
 
     @property
@@ -265,5 +270,6 @@ class ThrownCard(Card):
         else:
             self._window.set_notice(NOT_STORED, None)
             name = written(_what(entry))
-            words = phrase("thrown.back.in", title=entry.title, name=name) if entry.title else phrase("thrown.back", name=name)
+            is_inside = entry.title and entry.sheet != SHEET_CONCERTS
+            words = phrase("thrown.back.in", title=entry.title, name=name) if is_inside else phrase("thrown.back", name=name)
             self._window.say(beside(words, phrase("thrown.back.lacking", count=len(lost)) if lost else ""), undoable=True)

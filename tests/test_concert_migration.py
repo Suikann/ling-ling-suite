@@ -1,0 +1,121 @@
+# -*- coding: utf-8 -*-
+"""
+既有的演出紀錄（一列一首、沒有場次）併成場次：現有版本建的譜庫，一列都不少，中斷可以重做，兩台電腦同時做也不重複
+"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+from core.catalog_constants import SHEET_CONCERTS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE
+from core.catalog_errors import CatalogError, CatalogErrorKind
+from services.catalog_core import CatalogCore
+from tests.catalog_core_case import GoogleCoreTestCase
+from tests.test_catalog_layout_upgrade import ReleasedCatalogCase
+
+# 既有的譜庫再多幾筆：編號、曲目、日期、場地、節目序、狀態
+_MORE = (
+    ("9000000a", "b0000001", "2026-12-12", "校內", "2", "performed"), ("9000000b", "b0000002", "2026/12/12", " 校內 ", "1", "performed"),
+    ("9000000c", "b0000003", "2026-12-12", "大安森林公園", "", "planned"), ("9000000d", "b0000001", "六月初", "", "", "planned"),
+    ("9000000e", "b0000001", "", "", "", "planned"), ("9000000f", "b0000002", "", "", "", "cancelled"),
+)
+
+
+def add_more(sheets) -> None:
+    """現有版本的泠靈寫的演出紀錄：只有原本的十欄"""
+    for row_id, piece_id, date, venue, order, status in _MORE:
+        sheets.type_row(SHEET_PERFORMANCES, [row_id, piece_id, "", date, venue, "周指揮", "國樂社", status, order, "備註"])
+
+
+class TestPuttingRowsIntoConcerts(ReleasedCatalogCase):
+    """打開一次就併好"""
+
+    def setUp(self):
+        super().setUp()
+        add_more(self.sheets)
+        self.before[SHEET_PERFORMANCES] = self.sheets.rows(SHEET_PERFORMANCES)
+
+    def concerts(self) -> dict:
+        """每一場的（名稱、日期、場地）→ 演的是哪幾筆"""
+        named = {row["編號"]: (row["名稱"], row["日期"], row["場地"]) for row in self.records(SHEET_CONCERTS)}
+        found = {}
+        for row in self.records(SHEET_PERFORMANCES):
+            found.setdefault(named[row["場次編號"]], []).append(row["編號"])
+        self.assertEqual(len(named), len(found))
+        return found
+
+    def test_the_same_day_and_place_is_one_concert_without_a_name(self):
+        self.assertIsNone(self.open().error)
+        found = self.concerts()
+        typed, = (rows for place, rows in found.items() if place[2] == "實驗劇場")  # 人在頁上加、這次才收進的那一筆
+        self.assertEqual(found, {
+            ("", "2001-01-01", "中山堂"): ["90000001"], ("", "2027-05-20", "大安森林公園"): ["90000002"],
+            ("", "2026-12-12", "校內"): ["9000000a", "9000000b"], ("", "2026-12-12", "大安森林公園"): ["9000000c"],
+            ("", "六月初", ""): ["9000000d"], ("", "", ""): ["9000000e", "9000000f"], ("", "2026-06-01", "實驗劇場"): typed,
+        })
+
+    def test_not_one_row_and_not_one_cell_is_lost(self):
+        self.open()
+        header, *rows = self.before[SHEET_PERFORMANCES]
+        after = {row["編號"]: row for row in self.records(SHEET_PERFORMANCES)}
+        self.assertEqual(set(row[0] for row in rows) - set(after), set())
+        for row in rows:
+            kept = {name: value for name, value in zip(header, row) if row[0] != "90000002" or name not in ("狀態", "演出團體")}
+            self.assertEqual({name: after[row[0]][name] for name in kept}, kept)
+        page = {row["編號"]: row for row in self.records(SHEET_PERFORMANCES_PAGE)}
+        self.assertEqual(set(page), set(after))
+        self.assertEqual((page["9000000b"]["日期"], page["9000000d"]["日期"], page["9000000a"]["備註"]), ("2026-12-12", "六月初", "備註"))
+
+    def test_opening_again_changes_nothing(self):
+        self.open()
+        writes = len(self.sheets.writes)
+        self.open()
+        self.assertEqual(len(self.sheets.writes), writes)
+
+    def test_interrupted_anywhere_it_ends_up_the_same(self):
+        self.open()
+        done, requests = self.concerts(), self.google.requests
+        for step in range(1, requests + 1):
+            for applied in (False, True):
+                with self.subTest(step=step, applied=applied):
+                    self.setUp()
+                    self.google.fail_at(step, CatalogErrorKind.OFFLINE, applied=applied)
+                    try:
+                        self.open()
+                    except CatalogError:
+                        pass  # 關掉再開
+                    self.google.stop_failing()
+                    self.open()
+                    found = self.concerts()
+                    self.assertEqual(sorted((place, len(rows)) for place, rows in found.items()),
+                                     sorted((place, len(rows)) for place, rows in done.items()))
+
+
+class TestTwoComputers(GoogleCoreTestCase):
+    """新視窗：兩台電腦"""
+
+    def setUp(self):
+        super().setUp()
+        add_more(self.sheets)
+
+    def concerts(self, core: CatalogCore) -> list:
+        """場次清單：（日期、場地、幾項）"""
+        views = core.view.concerts
+        return [(entry.date, entry.venue, len(views.concert(entry.id).items)) for entry in views.entries]
+
+    def test_both_opening_it_at_once_make_the_same_concerts(self):
+        here, there = self.computer("這台"), self.computer("那台")
+        here.start()
+        there.start()
+        self.jobs.finish()
+        self.assertEqual(self.concerts(here), self.concerts(there))
+        self.assertEqual(self.concerts(here), [
+            ("2027-05-20", "大安森林公園", 1), ("2026-12-12", "校內", 2), ("2026-12-12", "大安森林公園", 1), ("2026-06-01", "實驗劇場", 1),
+            ("2001-01-01", "中山堂", 1), ("六月初", "", 1), ("", "", 2),
+        ])
+        self.assertEqual(len(self.sheets.rows(SHEET_CONCERTS)), 1 + 7)
+
+
+if __name__ == "__main__":
+    unittest.main()

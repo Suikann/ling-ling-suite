@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core.catalog_constants import (
-    SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_DEPOSIT_LOG, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MENU, SHEET_MOVEMENTS,
+    SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_CONCERTS, SHEET_DEPOSIT_LOG, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MENU, SHEET_MOVEMENTS,
     SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
     SHEET_PUBLISH_LOG, SHEET_SECTIONS,
 )
@@ -25,14 +25,14 @@ from core.models import Headcount, Project
 from core.publish_log import PublishAction, PublishRecord
 from services.catalog_ports import SheetWrite
 from services.catalog_service import PendingRegistration
-from test_catalog_overview_page import OverviewPageTestCase
+from test_catalog_overview_page import OverviewPageTestCase, with_concerts
 from test_catalog_link import records
 from test_catalog_service import add_row
 
 # 兩頁的欄，依看到的順序（#175 的定案；編號藏在主要那一欄後面）
 PARTS_COLUMNS = ["曲名", "編號", "版本", "樂章", "聲部", "人數", "分譜", "備註"]
 PERFORMANCES_COLUMNS = [
-    "日期", "編號", "演出名稱", "曲名", "版本", "樂章", "場地", "指揮", "獨奏", "演出團體", "狀態", "節目序", "這場人數", "備註",
+    "日期", "編號", "演出名稱", "曲名", "版本", "樂章", "場地", "指揮", "獨奏", "節目序", "這場人數", "備註",
 ]
 # 看得到的工作表，依先後（案卷 #156）；其餘 SHEET_HEADERS 的工作表都是程式用的
 VISIBLE = ["曲目總覽", "演出", "外借", "樂器", "編制與分譜", "社團設定", "聲部組對照"]
@@ -133,7 +133,7 @@ class TestPerformancesPage(OtherPagesTestCase):
         self.catalog.open_with(lambda: None).error
         self.assertEqual(self.google.sheets.tabs()[1], SHEET_PERFORMANCES_PAGE)
         self.assertEqual(self.performances(*PERFORMANCES_COLUMNS), [
-            ("2026-12-11", "s1", "", "展覽會之畫", "乙出版社版", "", "藝文中心", "周指揮", "", "聯合樂團", "已演出", "2", "", "安可"),
+            ("2026-12-11", "s1", "", "展覽會之畫", "乙出版社版", "", "藝文中心", "周指揮", "", "2", "", "安可"),
         ])
 
     def test_rows_go_by_date_and_programme_order_and_those_without_a_date_last(self):
@@ -144,19 +144,6 @@ class TestPerformancesPage(OtherPagesTestCase):
         self.catalog.open_with(lambda: None).error
         self.assertEqual([row for row, in self.performances("編號")], ["s4", "s3", "s2", "s1"])
 
-    def test_the_status_is_written_in_the_language_of_the_catalog(self):
-        for number, status in enumerate(["planned", "rehearsing", "performed", "cancelled", "改期", ""], start=1):
-            self.perform(f"s{number}", "p1", "2026-12-11", str(number), status)
-        self.catalog.open_with(lambda: None).error
-        self.assertEqual([row for row, in self.performances("狀態")], ["已規劃", "排練中", "已演出", "已取消", "改期", ""])
-        self.assertEqual(self.google.sheets.choices(SHEET_PERFORMANCES_PAGE, "狀態"), ["已規劃", "排練中", "已演出", "已取消"])
-        self.catalog.set_header_locale("en")
-        rows, status = self.google.sheets.rows(SHEET_PERFORMANCES_PAGE), PERFORMANCES_COLUMNS.index("狀態")
-        self.assertEqual([row[status] if len(row) > status else "" for row in rows],
-                         ["Status", "Planned", "Rehearsing", "Performed", "Cancelled", "改期", ""])
-        self.assertEqual(self.google.sheets.choices(SHEET_PERFORMANCES_PAGE, "Status"),
-                         ["Planned", "Rehearsing", "Performed", "Cancelled"])
-
     def test_a_new_performance_goes_last_even_when_its_piece_was_played_before(self):
         self.perform("s1", "p1", "2026-06-06", "1")
         self.perform("s2", "p2", "2026-06-06", "2")
@@ -164,8 +151,8 @@ class TestPerformancesPage(OtherPagesTestCase):
         self.catalog.add_rows(self.catalog.new_rows(SHEET_PERFORMANCES, [
             {"piece_id": "p1", "performance_date": "2026-12-11", "status": "planned"},
         ]))
-        self.assertEqual(self.performances("日期", "曲名", "狀態"), [
-            ("2026-06-06", "展覽會之畫", "已演出"), ("2026-06-06", "春日序曲", "已演出"), ("2026-12-11", "展覽會之畫", "已規劃"),
+        self.assertEqual(self.performances("日期", "曲名"), [
+            ("2026-06-06", "展覽會之畫"), ("2026-06-06", "春日序曲"), ("2026-12-11", "展覽會之畫"),
         ])
 
 
@@ -304,9 +291,9 @@ class TestUpdatedWithEveryWrite(OtherPagesTestCase):
 
     def test_changing_and_deleting_a_performance(self):
         sent = self.written(
-            SHEET_PERFORMANCES_PAGE, lambda: self.catalog.update_record(SHEET_PERFORMANCES, "s1", {"status": "cancelled"}),
+            SHEET_PERFORMANCES_PAGE, lambda: self.catalog.update_record(SHEET_PERFORMANCES, "s1", {"conductor": "李指揮"}),
         )
-        self.assertEqual((sent, self.performances("狀態")), ([f"'{SHEET_PERFORMANCES_PAGE}'!K2"], [("已取消",)]))
+        self.assertEqual((sent, self.performances("指揮")), ([f"'{SHEET_PERFORMANCES_PAGE}'!H2"], [("李指揮",)]))
         self.catalog.delete_record(SHEET_PERFORMANCES, "s1")
         self.assertEqual(self.performances("日期"), [])
 
@@ -375,7 +362,7 @@ class TestLayout(OtherPagesTestCase):
         before = {title: self.google.sheets.rows(title) for title in self.google.sheets.tabs()}
         self.assertIsNone(self.catalog.open_with(lambda: None).error)
         self.assert_laid_out()
-        self.assertEqual({title: self.google.sheets.rows(title) for title in before}, before)
+        self.assertEqual({title: self.google.sheets.rows(title) for title in before}, with_concerts(self.google, before))
         self.assertEqual(len(self.google.sheets.writes), 2)
 
     def test_no_column_name_is_cut_inside_a_word_in_either_language(self):
@@ -467,14 +454,14 @@ class TestLayout(OtherPagesTestCase):
     def test_a_column_named_the_old_way_gets_its_new_name_and_what_was_typed_there_is_taken_in(self):
         self.catalog.open_with(lambda: None)
         self.google.sheets.set_cell(
-            SHEET_PERFORMANCES_PAGE, self.google.sheets.cell_of(SHEET_PERFORMANCES_PAGE, "演出團體", 2), "聯合樂團",
+            SHEET_PERFORMANCES_PAGE, self.google.sheets.cell_of(SHEET_PERFORMANCES_PAGE, "獨奏", 2), "二胡獨奏",
         )
         self.google.sheets.set_cell(
-            SHEET_PERFORMANCES_PAGE, self.google.sheets.cell_of(SHEET_PERFORMANCES_PAGE, "演出團體", 1), "團體",
+            SHEET_PERFORMANCES_PAGE, self.google.sheets.cell_of(SHEET_PERFORMANCES_PAGE, "獨奏", 1), "獨奏者",
         )
         self.assertIsNone(self.catalog.open_with(lambda: None).error)
         self.assertEqual(self.google.sheets.rows(SHEET_PERFORMANCES_PAGE)[0], PERFORMANCES_COLUMNS)
-        self.assertEqual(records(self.google, SHEET_PERFORMANCES)[0]["ensemble"], "聯合樂團")
+        self.assertEqual(records(self.google, SHEET_PERFORMANCES)[0]["soloist"], "二胡獨奏")
 
     def test_a_renamed_page_gets_its_name_back_and_nothing_typed_on_it_is_lost(self):
         self.catalog.open_with(lambda: None)
@@ -486,7 +473,7 @@ class TestLayout(OtherPagesTestCase):
         self.assertIsNone(self.catalog.open_with(lambda: None).error)
         self.assertEqual(self.google.sheets.visible_tabs(), VISIBLE)
         self.assertNotIn("演出紀錄（115）", self.google.sheets.tabs())
-        self.assertEqual(records(self.google, SHEET_PERFORMANCES)[0]["venue"], "藝文中心")
+        self.assertEqual(records(self.google, SHEET_CONCERTS)[0]["venue"], "藝文中心")
         writes = len(self.google.sheets.writes)
         self.catalog.open_with(lambda: None)
         self.assertEqual(len(self.google.sheets.writes), writes)
@@ -505,7 +492,7 @@ class TestLayout(OtherPagesTestCase):
         self.google.sheets.write_cells(SheetWrite([], [(SHEET_PERFORMANCES, [["s2", "p1", "", "2027-06-05", "", "", "", "planned"]])]))
         self.assertIsNone(self.catalog.open_with(lambda: None).error)
         self.assertEqual(self.parts("聲部", "人數")[1], ("曲笛", "3"))
-        self.assertEqual(self.performances("日期", "狀態"), [("2026-12-11", "已演出"), ("2027-06-05", "已規劃")])
+        self.assertEqual(self.performances("日期", "曲名"), [("2026-12-11", "花好月圓"), ("2027-06-05", "花好月圓")])
 
 
 if __name__ == '__main__':

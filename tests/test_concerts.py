@@ -119,6 +119,21 @@ class TestConcerts(ConcertCase):
         self.assertEqual(self.program(gone), ["《望春風》", "《將軍令》"])
         self.assertEqual(self.counts(self.rows(gone)[0]), before)
 
+    def test_a_deleted_one_can_be_taken_back_within_thirty_days(self):
+        gone = self.a_concert(self.breeze, self.general)
+        self.core.set_credits(self.rows(gone)[0], conductor="客席指揮")
+        self.core.remove_from_program(self.rows(gone)[1:])
+        self.assertEqual(self.core.thrown, ())  # 從曲目單拿掉一首不算刪掉東西
+        self.core.remove_concert(gone)
+        self.core.set_headcount(self.core.view.piece(self.breeze).voices[0].part_id, Headcount(3))
+        core = self.core = self.open()
+        entry, = core.thrown
+        self.assertEqual((entry.name, entry.title, entry.concert_id), ("夏季公演 臺北場", "2027-07-17", gone))
+        core.take_back(entry.mark)
+        self.assertEqual((self.program(gone), core.thrown), (["《望春風》"], ()))
+        self.assertEqual(core.view.concerts.concert(gone).items[0].conductor, "客席指揮")
+        self.assertEqual(core.undo().spot.concert_id, gone)
+
     def test_one_with_scores_on_huaxia_stays(self):
         concert_id = self.a_concert(self.breeze)
         self.edited(self.rows(concert_id)[0], huaxia_piece_id="77")

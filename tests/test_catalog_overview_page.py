@@ -12,8 +12,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MENU, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS,
-    SHEET_PERFORMANCES, SHEET_PIECES,
+    SHEET_COMPOSERS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MENU, SHEET_MOVEMENTS, SHEET_OVERVIEW,
+    SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile, EditionFields
@@ -80,6 +80,17 @@ class OverviewPageTestCase(CatalogTestCase):
         return [row[name] for row in self.page()]
 
 
+def with_concerts(google, before: dict) -> dict:
+    """打開之後該有的：每一筆演出紀錄只多了是哪一場，場次多了那幾場，其他一格都不變"""
+    concerts = google.sheets.rows(SHEET_CONCERTS)
+    column = SHEET_HEADERS[SHEET_PERFORMANCES].index("concert_id")
+    header, *rows = before[SHEET_PERFORMANCES]
+    ids = {(row[2], row[3] if len(row) > 3 else ""): row[0] for row in concerts[1:]}
+    padded = [row + [""] * (column + 1 - len(row)) for row in rows]
+    placed = [[*row[:column], ids[(row[3], row[4])], *row[column + 1:]] for row in padded]
+    return {**before, SHEET_PERFORMANCES: [header, *placed], SHEET_CONCERTS: concerts}
+
+
 class TestAddedOnOpen(OverviewPageTestCase):
     """既有的譜庫第一次打開時補上曲目總覽"""
 
@@ -98,7 +109,7 @@ class TestAddedOnOpen(OverviewPageTestCase):
         before = {title: self.google.sheets.rows(title) for title in self.google.sheets.tabs()}
         self.catalog.open_with(lambda: None).error
         after = {title: self.google.sheets.rows(title) for title in self.google.sheets.tabs()}
-        self.assertEqual({title: after[title] for title in before}, before)
+        self.assertEqual({title: after[title] for title in before}, with_concerts(self.google, before))
         self.assertEqual(set(after) - set(before), {*(page.title for page in PAGES), SHEET_PAGE_RECORD, SHEET_MENU})
         self.assertTrue(self.google.sheets.is_hidden(SHEET_PAGE_RECORD))
 

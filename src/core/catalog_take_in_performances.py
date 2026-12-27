@@ -2,32 +2,46 @@
 """
 收進演出：既有的列改過的格子，與新增的列登記成演出
 
-日期與狀態怎麼讀在 core/catalog_performances.py，曲名與版本是哪一首、哪個版本在 core/catalog_take_in_titles.py。
+頁上一列是一場的一首（或一個樂章），對到兩張工作表：演出名稱、日期、場地是那一場的，在它的哪一列改都是改那一場；指揮與獨奏是
+曲目單那一項的，同一套連著演的樂章一起改；其他是那一列自己的。幾列改成不同的由人選。沒有名稱也沒有日期的那一場只是還沒填的列
+放在一起，在那裡改日期與名稱只移走改的那一列。
+
+日期怎麼讀在 core/catalog_performances.py，曲名與版本是哪一首、哪個版本在 core/catalog_take_in_titles.py，這場人數怎麼讀在
+core/stage_headcounts.py，改的規則跟泠靈裡同一份（core/concerts.py）。
 
 使用範例：
     from core.catalog_take_in_performances import take_performances
     take_performances(turn)
 """
+import unicodedata
 from dataclasses import dataclass
-from typing import Dict, Optional, Sequence, Tuple
+from typing import Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from core.catalog_constants import SHEET_PERFORMANCES, PerformanceStatus
+from core.catalog_constants import SHEET_CONCERTS, SHEET_PERFORMANCES, PerformanceStatus
 from core.catalog_decisions import UndecidedKind
-from core.catalog_models import Performance
-from core.catalog_pages import CatalogContent
+from core.catalog_display import movements_named, says_whole
+from core.catalog_models import Concert, Performance
+from core.catalog_pages import CatalogContent, LinkedText
 from core.catalog_performances import parse_performance_date, parse_performance_status
-from core.catalog_rows import numbered_models
+from core.catalog_rows import numbered_models, read_models
 from core.catalog_take_in_report import AddedKind
 from core.catalog_take_in_titles import Titles
-from core.catalog_take_in_turn import EditedCell, NewRow, Turn, required_text
+from core.catalog_take_in_turn import EditedCell, Groups, NewRow, Turn, pick_one, required_text
+from core.concerts import (
+    SeveralConcerts, add_concert, find_concert, item_with, place_in_concerts, put_stage_headcounts, set_concert, set_credits,
+    settle_program,
+)
+from core.locale import phrase, t
+from core.stage_headcounts import read_headcounts
 
-# 欄的鍵 → 演出紀錄工作表的欄；曲名與版本要先對到曲目，另外處理
-_PERFORMANCE_FIELDS = {
-    "date": "performance_date", "venue": "venue", "conductor": "conductor", "ensemble": "ensemble", "status": "status",
-    "order": "program_order", "notes": "notes", "soloist": "soloist",
-}
-# 還沒有收法的欄：人打的字原樣留在頁上，有了收法之後照樣收得到
-_LEFT_AS_TYPED = ("concert", "movement", "headcount")
+# 欄的鍵 → 那一場（場次工作表）的欄
+_CONCERT_FIELDS = {"concert": "name", "date": "date", "venue": "venue"}
+# 欄的鍵 → 曲目單那一項的欄
+_ITEM_FIELDS = {"conductor": "conductor", "soloist": "soloist"}
+# 欄的鍵 → 演出紀錄那一列自己的欄
+_ROW_FIELDS = {"ensemble": "ensemble", "status": "status", "order": "program_order", "notes": "notes"}
+# 曲名與版本要先對到曲目
+_TITLE_FIELDS = ("piece", "label")
 
 
 @dataclass(frozen=True)
@@ -40,37 +54,189 @@ class _Placed:
 
 def take_performances(turn: Turn) -> None:
     """收進演出；曲目總覽先收，同一次新增的曲目這裡就對得到"""
+    place_in_concerts(turn.edits)  # 不是打開譜庫時沒有先整理
+    turn.edits.show_changes()
     readers = {
         "piece": required_text, "date": lambda cell: parse_performance_date(cell.text),
-        "status": lambda cell: parse_performance_status(cell.text),
+        "status": lambda cell: parse_performance_status(cell.text), "order": _order,
     }
-    titles = Titles(turn)
-    cells = [edit for edit in turn.edited(readers) if edit.column.key not in _LEFT_AS_TYPED]
-    groups = turn.agreed([edit for edit in cells if edit.column.key in _PERFORMANCE_FIELDS], lambda edit: edit.row.id)
-    placed = _placed_performances(turn, titles, [edit for edit in cells if edit.column.key not in _PERFORMANCE_FIELDS])
-    for row, performance in numbered_models(turn.edits.tables.get(SHEET_PERFORMANCES, []), SHEET_PERFORMANCES, Performance):
-        values = {
-            column: str(groups[(performance.id, key)][0].value) for key, column in _PERFORMANCE_FIELDS.items()
-            if (performance.id, key) in groups
-        }
-        if performance.id in placed:
-            values.update(piece_id=placed[performance.id].piece_id, edition_id=placed[performance.id].edition_id)
-        for column, value in values.items():
-            if value != getattr(performance, column):
-                turn.edits.set(SHEET_PERFORMANCES, row, column, value)
+    titles, there = Titles(turn), _Before(turn)
+    cells = turn.edited(readers)
+    groups = turn.agreed([edit for edit in cells if edit.column.key not in _TITLE_FIELDS], there.owner_of, is_one=True)
+    placed = _placed_performances(turn, titles, [edit for edit in cells if edit.column.key in _TITLE_FIELDS])
+    touched = _take_plain(turn, there, groups)
+    _take_titles(turn, placed)
+    _take_movements(turn, groups)
+    other_voices = {*placed, *(row_id for row_id, key in groups if key == "movement")}
+    _take_headcounts(turn, groups, other_voices)
     registered = _register_performances(turn, titles, turn.added(readers, ("piece",)))
+    touched |= {*other_voices, *registered}
+    after = _performances(turn)
+    for concert_id in dict.fromkeys(after[row_id].concert_id for row_id in touched):
+        settle_program(turn.edits, concert_id, touched)
     turn.edits.show_changes()
     turn.ask_about_missing()
-    after = CatalogContent(turn.edits.tables, turn.edits.locale)
+    content = CatalogContent(turn.edits.tables, turn.edits.locale)
     for group in (*groups.values(), *([edit] for each in placed.values() for edit in each.edits)):
-        turn.accept(group, after, {})
-    for performance_id, row in registered.items():
+        turn.accept(group, content, {})
+    for performance_id, (row, ignored) in registered.items():
         # 沒填的狀態存成已規劃，不算人填的
         typed = {key for key, cell in row.shown.cells.items() if cell.displayed}
-        turn.accept_added(
-            row, performance_id, AddedKind.PERFORMANCE, after, typed - {"piece"},
-            left=dict.fromkeys(typed.intersection(_LEFT_AS_TYPED), UndecidedKind.BOTH_CHANGED),
-        )
+        turn.accept_added(row, performance_id, AddedKind.PERFORMANCE, content, typed - {"piece"}, ignored=ignored)
+
+
+def _order(cell: LinkedText) -> str:
+    """節目序：數字，或沒寫
+
+    Raises:
+        ValueError: 不是數字
+    """
+    text = unicodedata.normalize("NFKC", cell.text).strip()
+    if text and not text.isdecimal():
+        raise ValueError(f"not a number: {cell.text}")
+    return text
+
+
+def _performances(turn: Turn) -> Dict[str, Performance]:
+    """現在的每一筆演出紀錄"""
+    return {each.id: each for each in read_models(turn.edits.tables.get(SHEET_PERFORMANCES, []), SHEET_PERFORMANCES, Performance)}
+
+
+class _Before:
+    """收進之前：哪一列屬於哪一場、跟哪幾列合成一項"""
+
+    def __init__(self, turn: Turn):
+        """
+        Args:
+            turn: 這次收進；每一筆演出紀錄都有場次了
+        """
+        self.performances, self._turn = _performances(turn), turn
+        self.concerts = {each.id: each for each in read_models(turn.edits.tables.get(SHEET_CONCERTS, []), SHEET_CONCERTS, Concert)}
+
+    def is_unfilled(self, concert_id: str) -> bool:
+        """沒有名稱也沒有日期：只是還沒填的列放在一起"""
+        concert = self.concerts.get(concert_id, Concert())
+        return not (concert.name.strip() or concert.date.strip())
+
+    def owner_of(self, edit: EditedCell) -> str:
+        """這一格是誰的：那一場、曲目單的那一項（以它的第一列認），或那一列自己"""
+        performance = self.performances[edit.row.id]
+        if edit.column.key in _CONCERT_FIELDS and not self.is_unfilled(performance.concert_id):
+            return performance.concert_id
+        if edit.column.key in _ITEM_FIELDS:
+            return item_with(self._turn.edits, performance.id)[0][1].id
+        return performance.id
+
+
+def _take_plain(turn: Turn, there: _Before, groups: Groups) -> Set[str]:
+    """收進那一場的、那一項的與那一列自己的欄；回傳換了先後或換到別場的列"""
+    rows = {each.id: row for row, each in numbered_models(
+        turn.edits.tables.get(SHEET_PERFORMANCES, []), SHEET_PERFORMANCES, Performance,
+    )}
+    moved: Set[str] = set()
+    leaving: Dict[str, Dict[str, str]] = {}  # 還沒填的那一堆裡改了的列 → 改了的欄
+    for (owner, key), group in groups.items():
+        value = str(group[0].value)
+        if key in _CONCERT_FIELDS and owner in there.concerts:
+            set_concert(turn.edits, owner, **{_CONCERT_FIELDS[key]: value})
+        elif key in _CONCERT_FIELDS:
+            leaving.setdefault(owner, {})[_CONCERT_FIELDS[key]] = value
+        elif key in _ITEM_FIELDS:
+            set_credits(turn.edits, owner, **{_ITEM_FIELDS[key]: value})
+        elif key in _ROW_FIELDS and value != getattr(there.performances[owner], _ROW_FIELDS[key]):
+            turn.edits.set(SHEET_PERFORMANCES, rows[owner], _ROW_FIELDS[key], value)
+            moved |= {owner} if key == "order" else set()
+    turn.edits.show_changes()
+    for row_id, typed in leaving.items():
+        concert = there.concerts[there.performances[row_id].concert_id]
+        words = {"name": "", "date": "", "venue": concert.venue, **typed}
+        try:
+            concert_id = find_concert(turn.edits, **words, besides=concert.id)
+        except SeveralConcerts:
+            concert_id = ""  # 分不出是哪一場的自己一場，不猜
+        if not concert_id and [each.id for each in _performances(turn).values() if each.concert_id == concert.id] == [row_id]:
+            set_concert(turn.edits, concert.id, **words)
+        else:
+            turn.edits.set(SHEET_PERFORMANCES, rows[row_id], "concert_id", concert_id or add_concert(turn.edits, **words))
+        turn.edits.show_changes()
+    _drop_emptied(turn, {there.performances[row_id].concert_id for row_id in leaving})
+    return moved | set(leaving)
+
+
+def _drop_emptied(turn: Turn, concerts: Collection[str]) -> None:
+    """還沒填的那一堆都移走之後，那一場不留"""
+    used = {each.concert_id for each in _performances(turn).values()}
+    for row, concert in numbered_models(turn.edits.tables.get(SHEET_CONCERTS, []), SHEET_CONCERTS, Concert):
+        if concert.id in concerts and concert.id not in used:
+            turn.edits.delete(SHEET_CONCERTS, row)
+    turn.edits.show_changes()
+
+
+def _take_titles(turn: Turn, placed: Mapping[str, _Placed]) -> None:
+    """換成哪一首、哪個版本；換了曲目而樂章不是它的，變成整首"""
+    movements = {movement.id: movement.piece_id for movement in turn.content.movements}
+    for row, performance in numbered_models(turn.edits.tables.get(SHEET_PERFORMANCES, []), SHEET_PERFORMANCES, Performance):
+        if performance.id not in placed:
+            continue
+        piece_id = placed[performance.id].piece_id
+        for column, value in (("piece_id", piece_id), ("edition_id", placed[performance.id].edition_id)):
+            if value != getattr(performance, column):
+                turn.edits.set(SHEET_PERFORMANCES, row, column, value)
+        if performance.movement_id and movements.get(performance.movement_id) != piece_id:
+            turn.edits.set(SHEET_PERFORMANCES, row, "movement_id", "")
+    turn.edits.show_changes()
+
+
+def _take_movements(turn: Turn, groups: Groups) -> None:
+    """換成哪個樂章；對不到的當成看不懂，從 groups 拿掉"""
+    rows = {each.id: (row, each) for row, each in numbered_models(
+        turn.edits.tables.get(SHEET_PERFORMANCES, []), SHEET_PERFORMANCES, Performance,
+    )}
+    for key in [key for key in groups if key[1] == "movement"]:
+        (edit,), (row, performance) = groups[key], rows[key[0]]
+        movement_id = _movement_of(turn, performance.piece_id, str(edit.value))
+        if movement_id is None:
+            turn.refuse(edit, t("take_in.no_movement"))
+            del groups[key]
+        else:
+            turn.edits.set(SHEET_PERFORMANCES, row, "movement_id", movement_id)
+    turn.edits.show_changes()
+
+
+def _movement_of(turn: Turn, piece_id: str, text: str) -> Optional[str]:
+    """人寫的是這一首的哪個樂章；沒寫或寫「整首」時為空字串，對不到或對到兩個以上時為 None"""
+    if not text.strip() or says_whole(text):
+        return ""
+    found = movements_named(text, [each for each in turn.content.movements if each.piece_id == piece_id])
+    return found[0] if len(found) == 1 else None
+
+
+def _take_headcounts(turn: Turn, groups: Groups, other_voices: Collection[str]) -> None:
+    """收進這場人數；看不懂的從 groups 拿掉。換了曲目、版本或樂章的，原本那幾個聲部的不留
+
+    Args:
+        turn: 這次收進
+        groups: 改了的
+        other_voices: 換了曲目、版本或樂章的列
+    """
+    typed = {row_id: group[0] for (row_id, key), group in groups.items() if key == "headcount"}
+    if not typed and not other_voices:
+        return
+    content = CatalogContent(turn.edits.tables, turn.edits.locale)
+    for performance in content.performances:
+        voices = content.stage_voices(performance)
+        if performance.id in typed:
+            try:
+                put_stage_headcounts(turn.edits, performance.id, read_headcounts(str(typed[performance.id].value), voices))
+            except ValueError:
+                turn.refuse(typed[performance.id])
+                del groups[(performance.id, "headcount")]
+            else:
+                continue
+        if performance.id in other_voices:
+            kept = {voice.part_id: voice.chosen for voice in voices if voice.chosen is not None}
+            put_stage_headcounts(turn.edits, performance.id, kept)
+    turn.edits.show_changes()
 
 
 def _placed_performances(turn: Turn, titles: Titles, edits: Sequence[EditedCell]) -> Dict[str, _Placed]:
@@ -108,10 +274,13 @@ def _placed_performances(turn: Turn, titles: Titles, edits: Sequence[EditedCell]
     return placed
 
 
-def _register_performances(turn: Turn, titles: Titles, rows: Sequence[NewRow]) -> Dict[str, NewRow]:
-    """把人新增的列登記成演出，交回登記好的編號 → 哪一列；曲名或版本對不上的整列不收，等人選
+def _register_performances(turn: Turn, titles: Titles, rows: Sequence[NewRow]) -> Dict[str, Tuple[NewRow, Dict[str, str]]]:
+    """把人新增的列登記成演出；曲名、版本或哪一場對不上的整列不收，等人選
 
     狀態沒填（或看不懂）的是已規劃。
+
+    Returns:
+        登記好的編號 → 哪一列，與它看不懂的欄 → 原因
     """
     registered = {}
     for row in rows:
@@ -119,9 +288,47 @@ def _register_performances(turn: Turn, titles: Titles, rows: Sequence[NewRow]) -
         edition_id = titles.edition(row.shown, piece_id, str(row.values.get("label", ""))) if piece_id is not None else None
         if piece_id is None or edition_id is None:
             continue
-        values = {column: str(row.values.get(key, "")) for key, column in _PERFORMANCE_FIELDS.items()}
+        concert_id = _concert_of(turn, row)
+        if concert_id is None:
+            continue
+        movement_id, ignored = _movement_of(turn, piece_id, str(row.values["movement"])), {}
+        if movement_id is None:
+            movement_id, ignored["movement"] = "", t("take_in.no_movement")
+        values = {column: str(row.values.get(key, "")) for key, column in (*_ITEM_FIELDS.items(), *_ROW_FIELDS.items())}
         performance_id = turn.edits.add(SHEET_PERFORMANCES, {
             **values, "status": values["status"] or PerformanceStatus.PLANNED.value, "piece_id": piece_id, "edition_id": edition_id,
+            "concert_id": concert_id, "movement_id": movement_id,
         })
-        registered[performance_id] = row
+        turn.edits.show_changes()
+        if str(row.values["headcount"]).strip():
+            content = CatalogContent(turn.edits.tables, turn.edits.locale)
+            performance = next(each for each in content.performances if each.id == performance_id)
+            try:
+                chosen = read_headcounts(str(row.values["headcount"]), content.stage_voices(performance))
+                put_stage_headcounts(turn.edits, performance_id, chosen)
+            except ValueError:
+                ignored["headcount"] = ""
+        registered[performance_id] = (row, ignored)
+    turn.edits.show_changes()
     return registered
+
+
+def _concert_of(turn: Turn, row: NewRow) -> Optional[str]:
+    """新增的一列是哪一場（編號）；分不出是哪一場時為 None，等人選。日期看不懂的自己一場，改好日期時才不會動到別場"""
+    name, venue = str(row.values["concert"]), str(row.values["venue"])
+    if "date" not in row.values:
+        return add_concert(turn.edits, name, "", venue)
+    try:
+        concert_id = find_concert(turn.edits, name, str(row.values["date"]), venue) or add_concert(
+            turn.edits, name, str(row.values["date"]), venue,
+        )
+    except SeveralConcerts as error:
+        names: List[str] = [each for each in error.names if each and error.names.count(each) == 1]
+        reason, count = phrase("decide.why.concert_many", count=len(error.names)), len(names)
+        turn.undecide(lambda content: turn.unplaced(
+            row.shown, None, content, UndecidedKind.CONCERT, "concert", reason,
+            pick_one(row.shown.id, "concert", phrase("decide.this_concert"), phrase("decide.field.concert"), tuple(names)) if count else [],
+        ))
+        return None
+    turn.edits.show_changes()
+    return concert_id

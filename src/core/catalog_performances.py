@@ -15,10 +15,13 @@
 """
 import re
 import unicodedata
+from dataclasses import replace
 from datetime import date
+from typing import Iterable, List
 
 from core.catalog_constants import PERFORMANCE_STATUS_LABELS, PerformanceStatus
 from core.catalog_display import text_key
+from core.catalog_models import Concert, Performance
 
 # 民國元年的前一年
 _ROC_ERA = 1911
@@ -40,6 +43,16 @@ _STATUS_NAMES = {
     **{text_key(name): status for status, names in PERFORMANCE_STATUS_LABELS.items() for name in (*names, status.value)},
     **_OTHER_STATUS_NAMES,
 }
+
+
+def dated(performances: Iterable[Performance], concerts: Iterable[Concert]) -> List[Performance]:
+    """演出紀錄，日期與場地換成場次的；還沒有場次的照它自己的"""
+    known = {concert.id: concert for concert in concerts}
+    return [
+        replace(each, performance_date=known[each.concert_id].date, venue=known[each.concert_id].venue)
+        if each.concert_id in known else each
+        for each in performances
+    ]
 
 
 def parse_performance_date(text: str) -> str:

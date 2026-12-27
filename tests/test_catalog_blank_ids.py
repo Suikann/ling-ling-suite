@@ -79,7 +79,7 @@ class TestBlankIds(BlankIdTestCase):
                 blank, filled = self.google.sheets.rows(sheet)[1:]
                 self.assertEqual("".join(blank).strip(), "")
                 self.assertTrue(filled[0])
-                self.assertEqual({k: v for k, v in self.records(sheet)[1].items() if k != "id"}, values)
+                self.assertEqual({k: v for k, v in self.records(sheet)[1].items() if k not in ("id", "concert_id")}, values)
 
     def test_logs_only_the_program_writes_are_left_alone(self):
         add_row(self.google, SHEET_INSTRUMENTATION_LOG, voice="琵琶")

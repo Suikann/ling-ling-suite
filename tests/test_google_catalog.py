@@ -12,6 +12,7 @@ import socket
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from urllib.parse import parse_qs, urlparse
 
 import httplib2
@@ -55,6 +56,11 @@ def http_error(status: int, message: str = "error", reason: str = "", rpc_reason
     if rpc_reason:
         error["details"] = [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": rpc_reason}]
     return HttpError(response, json.dumps({"error": error}).encode(), uri="https://www.googleapis.com/x")
+
+# 有固定選項的一欄：演出頁還沒有拿掉狀態的樣子
+WITH_STATUS = replace(PERFORMANCES_PAGE, columns=(
+    *PERFORMANCES_PAGE.columns[:-1], *PERFORMANCES_PAGE.retired, PERFORMANCES_PAGE.columns[-1],
+))
 
 
 class TestErrorKinds(unittest.TestCase):
@@ -234,11 +240,11 @@ class TestNewPageRequests(unittest.TestCase):
         })
 
     def test_the_piece_menu_comes_from_the_hidden_sheet_and_the_status_is_a_fixed_drop_down(self):
-        sent = self.requests([["2026-12-11", "s1", "花好月圓"]], PERFORMANCES_PAGE)
+        sent = self.requests([["2026-12-11", "s1", "花好月圓"]], WITH_STATUS)
         columns = self.of_kind(sent, "addTable")[0]["table"]["columnProperties"]
         self.assertEqual([column["columnName"] for column in columns if "columnType" in column], ["狀態"])
-        self.assertEqual(columns[10], {
-            "columnIndex": 10, "columnName": "狀態", "columnType": "DROPDOWN", "dataValidationRule": {"condition": {
+        self.assertEqual(columns[12], {
+            "columnIndex": 12, "columnName": "狀態", "columnType": "DROPDOWN", "dataValidationRule": {"condition": {
                 "type": "ONE_OF_LIST",
                 "values": [{"userEnteredValue": status} for status in ("已規劃", "排練中", "已演出", "已取消")],
             }},
@@ -451,12 +457,12 @@ class TestSheetsRequests(unittest.TestCase):
         http = HttpMockSequence([
             ok({"sheets": [{"properties": {"sheetId": 5, "title": "演出"}, "tables": [{"tableId": "t-5", "range": {}}]}]}), ok({}),
         ])
-        GoogleSheets("sheet-1", http=http).write_cells(SheetWrite([], menus=[PageMenus(PERFORMANCES_PAGE, PERFORMANCES_PAGE.header("en"))]))
+        GoogleSheets("sheet-1", http=http).write_cells(SheetWrite([], menus=[PageMenus(WITH_STATUS, WITH_STATUS.header("en"))]))
         table, menu = sent_body(http, 1)["requests"]
         self.assertEqual((table["updateTable"]["table"]["tableId"], table["updateTable"]["fields"]), ("t-5", "columnProperties"))
         columns = table["updateTable"]["table"]["columnProperties"]
         self.assertEqual((len(columns), columns[0]), (14, {"columnIndex": 0, "columnName": "Date"}))
-        self.assertEqual(columns[10]["dataValidationRule"]["condition"]["values"][0], {"userEnteredValue": "Planned"})
+        self.assertEqual(columns[12]["dataValidationRule"]["condition"]["values"][0], {"userEnteredValue": "Planned"})
         self.assertEqual(menu["setDataValidation"]["range"]["startColumnIndex"], 3)
 
     def test_reads_links_with_the_text_in_one_spreadsheets_get(self):
@@ -695,7 +701,7 @@ class TestSheetsRequests(unittest.TestCase):
         page, internal = [request["appendCells"] for request in sent_body(http, 1)["requests"]]
         # 表格往下長時 Google 把上一列的底色一起帶下來；fields 有底色而格子沒寫就是清掉，整列每一欄都要
         self.assertEqual(page["fields"], "userEnteredValue,userEnteredFormat.backgroundColor")
-        self.assertEqual(page["rows"], [{"values": [{"userEnteredValue": {"stringValue": "2026-12-11"}}, *[{}] * 13]}])
+        self.assertEqual(page["rows"], [{"values": [{"userEnteredValue": {"stringValue": "2026-12-11"}}, *[{}] * 11]}])
         self.assertEqual((internal["fields"], len(internal["rows"][0]["values"])), ("userEnteredValue", 1))
 
     def test_page_rows_are_inserted_deleted_and_added_to_the_table_with_their_links(self):

@@ -12,7 +12,7 @@
     swap_scores(edits, "t3", "t4")
     remove_piece(edits, "p1")
 """
-from typing import Callable, Collection, Dict, List, Mapping, Set
+from typing import Callable, Collection, Dict, Mapping, Set
 
 from core.catalog_constants import (
     REGISTER, SHEET_COMPOSERS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS,
@@ -28,23 +28,8 @@ from core.catalog_removal import REMOVALS
 from core.catalog_removal import remove_edition as remove_one_edition
 from core.catalog_rows import numbered_records, read_models, read_records
 from core.catalog_voices import has_file, score_part
+from core.on_huaxia import OnHuaXia
 from core.voice_edits import NotThere, edition_to_edit, part_row, parts_where, remove_voice
-
-
-class OnHuaXia(Exception):
-    """譜還在華夏上，不能刪
-
-    Attributes:
-        concerts: 用在哪幾場：演出名稱，沒有名稱的是日期
-    """
-
-    def __init__(self, concerts: List[str]):
-        """
-        Args:
-            concerts: 用在哪幾場
-        """
-        super().__init__(", ".join(concerts))
-        self.concerts = concerts
 
 
 # --- 一份譜 ---

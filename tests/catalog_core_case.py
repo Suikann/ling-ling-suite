@@ -150,7 +150,7 @@ class GoogleCoreTestCase(CoreTestCase):
         return CatalogService(
             drive.sheets(sheets or self.sheets.connected()), drive, sleep=self.jobs.sleep, root_folder_id=self.released.root,
             guards_writes=True,
-        )
+        ).count_past_concerts(lambda: self.jobs.now().date())
 
     def assert_nothing_of_theirs_was_touched(self) -> None:
         """每次動 Drive 之前都問過現在在哪裡，人自己的都沒有動；每個測試最後都看一次"""

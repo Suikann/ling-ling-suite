@@ -60,6 +60,12 @@ def day_of(stored: str) -> Optional[date]:
         return None
 
 
+def day_text(stored: str) -> str:
+    """譜庫裡存著的日期在畫面上的寫法：2027/07/17；不是日期的照原樣"""
+    day = day_of(stored)
+    return f"{day:%Y/%m/%d}" if day else stored.strip()
+
+
 def slashed(typed: str) -> str:
     """打字途中補上斜線：20270729、2027 7 29、1160729、0729 都不必自己打；有別的字時照原樣"""
     words = re.sub(_SEPARATORS, "/", unicodedata.normalize("NFKC", typed)).lstrip("/")

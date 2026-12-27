@@ -28,7 +28,7 @@ OVERVIEW_COLUMNS = [
     "樂譜", "上次演出", "備註", "版本備註",
 ]
 PERFORMANCE_COLUMNS = [
-    "日期", "編號", "演出名稱", "曲名", "版本", "樂章", "場地", "指揮", "獨奏", "演出團體", "狀態", "節目序", "這場人數", "備註",
+    "日期", "編號", "演出名稱", "曲名", "版本", "樂章", "場地", "指揮", "獨奏", "節目序", "這場人數", "備註",
 ]
 
 
@@ -93,7 +93,8 @@ class TestReleasedCatalog(ReleasedCatalogCase):
         self.open()
         pieces = {row["曲名"]: row for row in self.records(SHEET_PIECES)}
         self.assertEqual((pieces["四季"]["難度"], pieces["將軍令"]["備註"]), ("4", "還沒拿到譜"))
-        performances = {row["場地"]: row for row in self.records(SHEET_PERFORMANCES)}
+        concerts = {row["編號"]: row["場地"] for row in self.records(SHEET_CONCERTS)}
+        performances = {concerts[row["場次編號"]]: row for row in self.records(SHEET_PERFORMANCES)}
         self.assertEqual((performances["大安森林公園"]["狀態"], performances["大安森林公園"]["演出團體"]), ("rehearsing", "校友團"))
         self.assertEqual(performances["實驗劇場"]["指揮"], "李老師")
         overview = {row["編號"]: row for row in self.records(SHEET_OVERVIEW)}
@@ -281,7 +282,7 @@ class TestPeopleOnTheNewColumns(ReleasedCatalogCase):
         self.assertEqual([row["演出名稱"] for row in self.records(SHEET_PERFORMANCES_PAGE)], ["歲末音樂會", "", "", "夏夜"])
         self.assertEqual(self.sheets.rows(SHEET_LOANS_PAGE)[1], ["2026-03-01", "", "望春風", "", "校友團", "整套"])
         self.assertEqual(self.sheets.rows(SHEET_INSTRUMENTS_PAGE)[1], ["梆笛", "", "Bangdi"])
-        self.assertEqual(len(self.sheets.rows(SHEET_CONCERTS)), 1)
+        self.assertEqual([row["名稱"] for row in self.records(SHEET_CONCERTS)], ["歲末音樂會", "", "", "夏夜"])
 
 
 def row(*texts: str) -> list:

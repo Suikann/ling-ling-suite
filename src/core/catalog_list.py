@@ -14,13 +14,15 @@
     cell = instrumentation_text(listing)           # 「曲笛×2、琵琶、二胡 I×6-8」
     tip = instrumentation_by_section(listing)      # 「吹管｜曲笛×2\\n彈撥｜琵琶\\n拉弦｜二胡 I×6-8」
 """
-from typing import Dict, Iterable, List, Sequence, Tuple
+from datetime import date
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from core.catalog_constants import PerformanceStatus
 from core.catalog_models import Performance, Piece, PieceListing
 from core.locale import get_locale, t, t_in
 from core.models import Headcount
 from core.sections import section_label
+from core.typed_date import day_of
 
 
 def voice_text(name: str, headcount: Headcount, locale: str) -> str:
@@ -70,11 +72,17 @@ def listing_matches(listing: PieceListing, query: str) -> bool:
     return any(wanted in text.casefold() for text in fields)
 
 
-def last_performed(performances: Iterable[Performance]) -> Dict[str, str]:
-    """每首曲目上次演出的日期（曲目 ID → 日期）：狀態為已演出、有日期的演出紀錄裡最晚的；沒有演出過的不在裡面"""
+def last_performed(performances: Iterable[Performance], today: Optional[date] = None) -> Dict[str, str]:
+    """每首曲目上次演出的日期（曲目 ID → 日期），最晚的那一場；沒有演出過的不在裡面
+
+    Args:
+        performances: 演出紀錄，日期已經是那一場的（core/catalog_performances.py 的 dated）
+        today: 今天，日期過了就是演過；省略時只看狀態是已演出的（舊的視窗）。狀態是取消的不算
+    """
     dates: Dict[str, str] = {}
     for performance in performances:
-        date = performance.performance_date.strip()
-        if performance.status.strip() == PerformanceStatus.PERFORMED.value and date:
-            dates[performance.piece_id] = max(dates.get(performance.piece_id, ""), date)
+        written, status, day = performance.performance_date.strip(), performance.status.strip(), day_of(performance.performance_date)
+        is_past = today is not None and day is not None and day < today and status != PerformanceStatus.CANCELLED.value
+        if written and (is_past or status == PerformanceStatus.PERFORMED.value):
+            dates[performance.piece_id] = max(dates.get(performance.piece_id, ""), written)
     return dates

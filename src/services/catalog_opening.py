@@ -3,7 +3,8 @@
 打開譜庫時先做的整理
 
 打開譜庫視窗、連線對話框或連著譜庫的專案時，讀取之前先把人直接在工作表上加的列整理成程式認得的樣子：
-編號留空或跟前面的列重複的補上新編號，作曲家編號欄填的是名稱的換成編號。由譜庫服務的 open_with 經寫入出口
+編號留空或跟前面的列重複的補上新編號，作曲家編號欄填的是名稱的換成編號；還沒有場次的演出紀錄（舊版泠靈寫的）依日期與
+場地併成場次。由譜庫服務的 open_with 經寫入出口
 （services/catalog_writer.py）執行，全部改動在同一個請求裡，沒有要整理的就不寫。
 收進與更新給人看的頁由寫入出口接在 tidy 之後，看到的是整理好的內容。
 
@@ -23,6 +24,7 @@ from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import Composer
 from core.catalog_numbering import copied_references, has_content, looks_generated, own_ids
 from core.catalog_rows import read_models
+from core.concerts import place_in_concerts
 from services.catalog_writer import CatalogBatch
 
 
@@ -53,6 +55,8 @@ def check_columns(tables: Mapping[str, Sequence[Sequence[str]]], filled: Mapping
 def tidy(batch: CatalogBatch) -> None:
     """把 batch 讀到的各工作表整理好，改動放進 batch"""
     _link_composers(batch, number_rows(batch, NUMBERED_SHEETS))
+    batch.show_changes()
+    place_in_concerts(batch)
 
 
 def number_rows(batch: CatalogBatch, sheets: Sequence[str]) -> Dict[str, List[List[str]]]:

@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import Callable, Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Place
-from core.catalog_constants import REGISTER, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import REGISTER, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_cuts import combined_labels
 from core.catalog_left_out import THINGS, left_out_of, reachable
 from core.catalog_models import is_true
@@ -49,10 +49,11 @@ class ThrownEntry:
     Attributes:
         mark: 拿回來時用的編號
         at: 什麼時候不見的
-        sheet: 是什麼：曲目、版本、樂章或分譜（一個聲部或它的一份譜）
-        name: 叫什麼：曲名、版本的名稱、樂章或聲部；總譜與沒有名稱的版本是空字串，合併譜有好幾份時是分得出哪一份的字
-        title: 在哪一首，是樂章的寫到那個樂章；曲目自己的是空字串
-        piece_id: 哪一首
+        sheet: 是什麼：曲目、版本、樂章、分譜（一個聲部或它的一份譜）或場次（一場演出）
+        name: 叫什麼：曲名、版本的名稱、樂章、聲部或演出名稱；總譜、沒有名稱的版本與還沒取名的演出是空字串，合併譜有好幾份時是
+            分得出哪一份的字
+        title: 在哪一首，是樂章的寫到那個樂章；曲目自己的是空字串；演出的是存著的日期
+        piece_id: 哪一首；演出的是空字串
         movement_id: 哪個樂章；整首的是空字串
         part_id: 哪個聲部；不是聲部的是空字串
         is_score: 只是一份譜，聲部還在
@@ -61,6 +62,7 @@ class ThrownEntry:
         scores: 連同哪幾份譜；只有一份譜的是那一份
         is_combined: 是還沒切的合併譜；切好了、從樂器表拿掉的也是
         edition: 聲部在哪個版本；那一首只有一個版本、那個版本沒有名稱時是空字串
+        concert_id: 哪一場；不是演出的是空字串
     """
     mark: str
     at: datetime
@@ -76,6 +78,7 @@ class ThrownEntry:
     scores: Tuple[OldScore, ...] = ()
     is_combined: bool = False
     edition: str = ""
+    concert_id: str = ""
 
     @property
     def is_only_score(self) -> bool:
@@ -304,6 +307,8 @@ def _entry(thrown: Thrown, rows: Rows, several: Collection[str]) -> Optional[Thr
         OldScore(each.before["md5"], each.before["drive_file_id"]) for each in thrown.step.changes
         if each.sheet == SHEET_PARTS and each.after is None and (each.before["md5"] or each.before["drive_file_id"])
     )
+    if thrown.sheet == SHEET_CONCERTS:
+        return ThrownEntry(thrown.mark, thrown.date, SHEET_CONCERTS, row["name"].strip(), row["date"].strip(), "", concert_id=thrown.row_id)
     piece_id = thrown.row_id if thrown.sheet == SHEET_PIECES else row.get("piece_id") or rows[SHEET_EDITIONS][row["edition_id"]]["piece_id"]
     title = row["title"].strip() if thrown.sheet == SHEET_PIECES else rows[SHEET_PIECES][piece_id]["title"].strip()
     if thrown.sheet == SHEET_PIECES:

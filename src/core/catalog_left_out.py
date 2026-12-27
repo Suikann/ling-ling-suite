@@ -21,14 +21,14 @@ from dataclasses import dataclass, replace
 from typing import Dict, List, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Place
-from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import SHEET_CONCERTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_owners import owners_of
 from core.catalog_rows import Rows
 from core.catalog_steps import RowChange
 from core.catalog_thrown import Thrown
 
 # 刪掉了會列出來的
-THINGS = (SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS)
+THINGS = (SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_CONCERTS)
 
 
 @dataclass

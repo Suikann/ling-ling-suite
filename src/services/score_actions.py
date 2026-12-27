@@ -19,7 +19,7 @@ from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_errors import CatalogErrorKind, as_catalog_error
 from core.catalog_scores import ScorePlace
 from core.catalog_state import CatalogState
-from core.catalog_steps import Spot
+from core.catalog_steps import Area, Spot
 from core.catalog_take_back import OldScore, ThrownEntry, brought_back, found_thrown, thrown_entries
 from core.import_draft import ScoreFile
 from core.locale import phrase
@@ -199,9 +199,10 @@ class ScoreActions:
             if not thrown or thrown.score is None and thrown.row_id not in rows[thrown.sheet]:
                 raise NotThere(mark)
             return replace(state, rows=rows), entry
-        return self._apply(back, lambda _done: Spot(
+        spot = Spot(Area.PERFORMANCES, concert_id=entry.concert_id) if entry.concert_id else Spot(
             piece_id=entry.piece_id, movement_id=entry.movement_id, part_id=entry.part_id,
-        ))
+        )
+        return self._apply(back, lambda _done: spot)
 
     def bring_scores(self: "CatalogCore", scores: Sequence[OldScore], done: Callable[[Fetched], None]) -> None:
         """看以前的譜或拿回來之前，先讓內容都在這台電腦上：都在時馬上呼叫 done，不然在背後向 Google 要，要完在背後呼叫

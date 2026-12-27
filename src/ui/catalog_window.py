@@ -1870,6 +1870,9 @@ class CatalogWindow(QMainWindow):
         })
         if "performance_date" in values:
             values["performance_date"] = stored_performance_date(values["performance_date"])
+        if {"performance_date", "venue"} & set(values):
+            # 換了日期或場地就是另一場：下次打開譜庫時再依日期與場地併成場次（core/concerts.py）
+            values = {"performance_date": original.performance_date, "venue": original.venue, **values, "concert_id": ""}
         self._write(
             t("catalog.save"), lambda catalog: catalog.update_record(SHEET_PERFORMANCES, original.id, values),
             lambda _result: self._show_piece_detail(piece_id), piece_title=self._piece_title(piece_id),

@@ -58,7 +58,7 @@ class SendingTestCase(GoogleCoreTestCase):
             if row["md5"] and row["drive_file_id"]:
                 self.assertEqual(self.google.drive.file(row["drive_file_id"]).md5, row["md5"])
         hidden = {
-            "id", "piece_id", "edition_id", "active_edition_id", "composer_id", "drive_file_id", "drive_folder_id", "movement_folders", "md5",
+            "id", "piece_id", "edition_id", "active_edition_id", "composer_id", "concert_id", "drive_file_id", "drive_folder_id", "movement_folders", "md5",
             *STAMPS,
         }
         return {sheet: sorted(

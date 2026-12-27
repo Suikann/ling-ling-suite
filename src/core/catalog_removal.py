@@ -29,6 +29,7 @@ from core.catalog_pages import CatalogContent, LinkedText, PageRow, is_score_row
 from core.catalog_rows import numbered_models, numbered_records, read_models
 from core.catalog_sync import spreadsheet_voice_records
 from core.catalog_voices import has_file
+from core.concerts import remove_from_program
 from core.locale import Phrase, phrase
 
 # 跟著曲目一起移除的工作表
@@ -183,10 +184,8 @@ def _voice_kept(content: CatalogContent, row: PageRow, by_core: bool) -> Optiona
 
 
 def _remove_performance(edits: SheetEdits, row_id: str) -> None:
-    """演出的一列：那一筆演出紀錄"""
-    for row, record in numbered_records(edits.tables.get(SHEET_PERFORMANCES, []), SHEET_PERFORMANCES):
-        if record["id"] == row_id:
-            edits.delete(SHEET_PERFORMANCES, row)
+    """演出的一列：那一場的那一首，連同它的這場人數；那一場還在。譜還在華夏上時丟出 OnHuaXia"""
+    remove_from_program(edits, [row_id])
 
 
 # 頁的名稱 → 頁上的一列怎麼從譜庫移除

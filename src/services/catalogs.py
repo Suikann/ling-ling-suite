@@ -342,9 +342,11 @@ class Catalogs:
     def _open_core(self) -> CatalogCore:
         """照偏好打開選了的那一個；沒有選的是只在這台電腦的"""
         spreadsheet_id, root = self.spreadsheet_id, self._preferences.get(CATALOG_ROOT_FOLDER_ID_KEY) or ""
-        remote = Remote(
-            lambda: self._google.open(spreadsheet_id, root, self._jobs.sleep), self._jobs, self._log, spreadsheet_id,
-        )
+
+        def connect() -> CatalogService:
+            """接上 Google 的譜庫"""
+            return self._google.open(spreadsheet_id, root, self._jobs.sleep).count_past_concerts(lambda: self._jobs.now().date())
+        remote = Remote(connect, self._jobs, self._log, spreadsheet_id)
         core = CatalogCore(
             os.path.join(self._folder, spreadsheet_id or LOCAL_ONLY_CATALOG), self._files, self._locale,
             remote if spreadsheet_id else None, self._device, self._jobs.now,
