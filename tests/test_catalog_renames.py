@@ -281,6 +281,18 @@ class TestWhichFolder(RenamesTestCase):
             self.finish()
             self.assert_in_place()
 
+    def test_the_folder_taken_back_with_its_only_score_gets_the_new_name(self):
+        """丟掉的那段時間改了編號：資料夾跟著譜拿回來，還叫以前的，認得它也要改得了名稱"""
+        movement, part, folder = self.drop_the_only_score()
+        self.renumber((movement, "5"))
+        self.finish()
+        self.core.take_back(next(entry for entry in self.core.thrown if entry.part_id == part).mark)
+        self.finish()
+        self.renumber((movement, "6"))
+        self.finish()
+        self.assert_in_place()
+        self.assertEqual((self.google.drive.file(folder).name, self.folders_ever_made()), ("Ⅵ", 2))
+
     def test_a_score_taken_back_after_another_computer_made_a_folder(self):
         """後來才打開的那一台不記得刪過，分不清空的是不是人建的，另外建一個；拿回來的、再放一份的都放進同一個，原本的丟掉"""
         for name in ("拿回來", "再放一份"):

@@ -23,6 +23,7 @@ from core.catalog_unsent_scores import with_ids
 from core.drive_name_keys import movement_key
 from core.movement_folder_steps import with_movement_folder, with_told_apart
 from core.movement_folders import DROPPED, MovementFolder, movement_folders, movements_of, told_apart
+from core.movement_names import movement_words
 from services.catalog_service import CatalogService
 from services.google_link import Turn
 
@@ -62,6 +63,13 @@ def tell_apart(turn: Turn, service: CatalogService, keeper: UploadKeeper, editio
         found = told_apart(names, known, _owners(state, edition_id), folders[edition_id], inside)
         if found:
             keeper.change(partial(with_told_apart, edition_id=edition_id, found=found), turn)
+        called = {each.id: each.name for each in folders[edition_id]}
+        given = {  # 沒有取過、照裡面的譜認出來的：也是泠靈取的名稱，之後才改得了
+            movement_key(edition_id, movement_id): called[each.folder_id] for movement_id, each in found.items()
+            if movement_words(called[each.folder_id]) not in names[movement_id]
+        }
+        if given:
+            keeper.change(partial(with_names_tried, names=given), turn)
 
 
 def _owners(state: CatalogState, edition_id: str) -> Dict[str, str]:
