@@ -282,6 +282,7 @@ class TestEveryChange(EveryChange, CoreTestCase):
             "choose",  # 要別台先改過才有得選，復原與重做在 tests/test_catalog_core_elsewhere.py
             "old_scores", "bring_scores", "pages_of", "thrown_entry", "take_relinked", "now", "twin_differences", "joined_into",
             "take_joined", "read_old",
+            "size_of", "is_current",
         }
         methods = {name for name, _method in inspect.getmembers(CatalogCore, callable) if not name.startswith("_")}
         methods.add("rotating")  # 旋轉的工作檯，存好才改譜庫

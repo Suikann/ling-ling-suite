@@ -473,12 +473,12 @@ class TestAboveTheScore(CutWindowCase):
         self.app.processEvents()
         return [row[1:] for row in self.rows_of(window, "刪掉和換掉的，留 30 天")]
 
-    def test_a_combined_pdf_can_only_be_deleted(self):
-        """沒有聲部可以留著，也不跟別份換"""
+    def test_a_combined_pdf_can_only_be_turned_or_deleted(self):
+        """沒有聲部可以留著，也不跟別份換；歪的先轉好再切"""
         window = self.window_with_combined()
         self.click(window.findChild(ScorePane), "更多")
         menu = QApplication.activePopupWidget()
-        self.assertEqual([action.text() for action in menu.actions()], ["刪除合併譜"])
+        self.assertEqual([action.text() for action in menu.actions()], ["旋轉", "", "刪除合併譜"])
         self.pick_from_menu("刪除合併譜")
         self.assertIn("刪除了合併譜", self.words_on(window))
         self.assertEqual(self.catalogs.core.view.piece(self.piece).combined, ())

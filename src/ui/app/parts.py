@@ -156,7 +156,9 @@ class ShortText(Text):
 class PushButton(_Worded, _Pressable, QPushButton):
     """有字的按鈕"""
 
-    def __init__(self, words: Words, action: Callable[[], Any], kind: str = "plain", icon_name: str = "", tip: Words = ""):
+    def __init__(
+        self, words: Words, action: Callable[[], Any], kind: str = "plain", icon_name: str = "", tip: Words = "", spoken: Words = "",
+    ):
         """
         Args:
             words: 按鈕上的字；放大縮小的加減號是空字串，只有圖示
@@ -164,9 +166,10 @@ class PushButton(_Worded, _Pressable, QPushButton):
             kind: 樣式表的 kind：plain、main（這一頁最主要的那顆）、danger（會刪掉東西）、toast、zoom
             icon_name: 字左邊的圖示（icons 的名稱）；沒有時為空字串
             tip: 停在上面時寫什麼；只有圖示時也是它的名稱（給螢幕閱讀器）。字說得清楚時為空字串
+            spoken: 螢幕閱讀器唸的名稱：好幾顆寫著一樣的字、看位置才分得出來時給；省略時唸上面的字
         """
         super().__init__()
-        self._icon_name, self._icon_shown, self._tip = icon_name, bool(icon_name), tip
+        self._icon_name, self._icon_shown, self._tip, self._spoken = icon_name, bool(icon_name), tip, spoken
         self.setIconSize(QSize(look.ICON, look.ICON))
         self.setProperty("kind", kind)
         self._watch: Optional[Callable[[], "Seen"]] = None
@@ -210,7 +213,7 @@ class PushButton(_Worded, _Pressable, QPushButton):
         """換上這段文字；提示照介面語言重寫"""
         super().set_words(words)
         self.setToolTip(written(self._tip))
-        self.setAccessibleName("" if self.text() else self.toolTip())
+        self.setAccessibleName(written(self._spoken) or ("" if self.text() else self.toolTip()))
 
     def set_kind(self, kind: str):
         """換成另一種按鈕，例如變成這時最該做的那顆（main）；圖示跟著換顏色"""

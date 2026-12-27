@@ -251,6 +251,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         self._fresh_files: Set[str] = set()  # 這台電腦剛傳好、試算表還不知道的 Drive 檔：別台動不到，不必再看
         self._given: Dict[str, str] = {}  # 打開之後這台電腦在 Drive 上取過的檔名（core/catalog_renames.py 的 with_known_names）
         self._page_counts: Dict[str, int] = {}  # 看過的譜有幾頁
+        self._sizes: Dict[str, int] = {}        # 看過的譜多大
         self._held = 0                   # 正在抄譜進來、還沒寫進譜庫的有幾件：這時不清譜檔
         if remote is not None and not self._read_only:
             self._link = GoogleLink(remote, self._tell_status)

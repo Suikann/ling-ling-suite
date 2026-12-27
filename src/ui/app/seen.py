@@ -70,13 +70,13 @@ class Sight:
         """
         def now() -> Any:
             """譜庫現在的"""
-            return tuple(_facts(self._row_now(piece, row)) for row in rows), also()
+            return tuple(self._facts(self._row_now(piece, row)) for row in rows), also()
 
         def changed(found: Any):
             """說是不在了，還是換過了"""
             gone = "library.voice.gone" if any(row.number for row in rows) else "thrown.gone"
             self._say(phrase(gone if None in found[0] else "score.changed"))
-        return Seen((tuple(_facts(row) for row in rows), also()), now, changed)
+        return Seen((tuple(self._facts(row) for row in rows), also()), now, changed)
 
     def of_row_there(self, piece: PieceView, row: VoiceEntry) -> Seen:
         """樂器表的一列，只看還在不在：改名稱、改人數、移動的是這一列，別處改了它的名稱、換了譜也照樣做"""
@@ -126,17 +126,16 @@ class Sight:
             return now.score
         return next((each for each in (*now.combined, *now.voices) if each.part_id == row.part_id), None)
 
+    def _facts(self, row: Optional[VoiceEntry]) -> Optional[Tuple[Any, ...]]:
+        """看得出一列有沒有換過的；不在時為 None。轉到一半的剛好存好，內容換了、看起來一樣，不算換過"""
+        return (row.name, self._core.rotating.look(row.part_id, row.md5), row.has_score) if row is not None else None
+
     def _piece_facts(self, piece: Optional[PieceView]) -> Optional[Tuple[Any, ...]]:
         """看得出一首有沒有改過的；不在時為 None"""
         if piece is None:
             return None
         movements = next((each.movements for each in self._core.view.pieces if each.id == piece.id), ())
         return piece.title, movements, place_of(piece), piece.edition_id, piece.edition, piece.editions, bool(piece.voices)
-
-
-def _facts(row: Optional[VoiceEntry]) -> Optional[Tuple[Any, ...]]:
-    """看得出一列有沒有換過的；不在時為 None"""
-    return (row.name, row.md5, row.has_score) if row is not None else None
 
 
 def _piece_words(found: Optional[Tuple[Any, ...]]) -> Phrase:

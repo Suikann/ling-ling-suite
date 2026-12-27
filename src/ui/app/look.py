@@ -13,7 +13,7 @@
             landing（檔案拖進來時蓋上的）、plate（它中間那句話的底）、missing（缺譜的位置，虛線框；拖著譜經過時 missing_lit，那一欄的其他地方 lit）、
             zoom（看譜右下角的放大縮小）、panel（浮出來的小面板）、suggestions（打字時的建議）
     role    文字：title、strong、muted、caption、warn
-    kind    按鈕：plain、main、danger、rail、toast、zoom、done（按過、做好了，只剩字）
+    kind    按鈕：plain、main、danger、lit（它做的事正開著）、rail、toast、zoom、done（按過、做好了，只剩字）
     quiet   選單：沒有底色，只有字與箭頭
     urgent  最左欄的按鈕：出了事，用警示的顏色
     tabbed  用鍵盤移到這裡，畫外框（focus_outline 設）
@@ -171,6 +171,8 @@ CUT_CARD, CUT_EDGE, CUT_TOP, CUT_BETWEEN, CUT_PAD, CUT_RADIUS, CUT_SHORTEST = 10
 CUT_NAME, CUT_NAME_SIZE, CUT_BADGE = 172, 16, 24
 # 頁與頁隔多少、圓角；看整頁時一頁大約多寬、高是寬的幾倍
 CUT_PAGE_GAP, CUT_PAGE_RADIUS, CUT_PAGE_WIDTH, CUT_PAGE_TALL = 8, 5, 210, 1.414
+# 旋轉：一頁多寬、之間隔多少、紙最高是寬的幾倍
+TURN_WIDTH, TURN_GAP, TURN_TALL = 230, 18, 1.42
 # 滑過一頁時：剪線上的小標籤多高、圓角；右上角的垃圾桶多大、離邊多遠
 CUT_TAG, CUT_TAG_RADIUS, CUT_TRASH = 26, 4, 30
 # 一塊地方空著時，正中間寫為什麼的那一塊：放得下時多寬、至少多高；缺譜時虛線框的圓角
@@ -312,6 +314,7 @@ def stylesheet(c: Colors) -> str:
     QPushButton[kind="main"] {{ background: {c.accent}; color: {c.on_accent}; border-color: {c.accent}; font-weight: 600; }}
     QPushButton[kind="main"]:hover {{ background: {c.accent_hover}; border-color: {c.accent_hover}; }}
     QPushButton[kind="main"]:disabled {{ background: {c.field}; color: {c.muted}; border-color: {c.field}; }}
+    QPushButton[kind="lit"] {{ background: {c.selected}; color: {c.on_selected}; border-color: {c.selected}; font-weight: 600; }}
     QPushButton[kind="danger"] {{ background: {c.danger}; color: {c.on_danger}; border-color: {c.danger}; font-weight: 600; }}
     QPushButton[kind="danger"]:disabled {{ background: {c.field}; color: {c.muted}; border-color: {c.field}; }}
     QPushButton[kind="done"], QPushButton[kind="done"]:hover, QPushButton[kind="done"]:pressed {{ background: transparent;

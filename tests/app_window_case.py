@@ -114,6 +114,7 @@ class AppWindowTestCase(unittest.TestCase):
         self.addCleanup(self.account.assert_nothing_of_theirs_was_touched)
         self.addCleanup(self.account.browser.finish)
         self.jobs = ManualJobs()
+        self.squeezer = None  # 壓縮用別的上限時換掉；打開主視窗時交給它
 
     def open_window(self, area: QRect = DESKTOP) -> AppWindow:
         """像啟動程式那樣讀偏好、打開這台電腦上的譜庫與主視窗；用的譜庫是 self.catalogs，背景工作在
@@ -129,7 +130,7 @@ class AppWindowTestCase(unittest.TestCase):
             os.path.dirname(self.catalog), self.files, preferences, get_locale(), self.account.sign_in_with(preferences),
             self.jobs,
         )
-        window = AppWindow(preferences, self.catalogs, self.system, self.picker)
+        window = AppWindow(preferences, self.catalogs, self.system, self.picker, self.squeezer)
         self.addCleanup(window.deleteLater)
         self.addCleanup(lambda: window.close() or window.close())  # 還沒傳完的，再按一次就關
         window.open_centered(area)

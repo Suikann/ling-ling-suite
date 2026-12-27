@@ -13,6 +13,7 @@ from typing import Dict, NamedTuple, Optional, Sequence
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
 
 from core.constants import PDF_EXTENSION, CompressionLevel, CompressionProblem, CompressionStatus
+from core.disk_words import size_text
 from core.locale import t
 from services.compression_output_service import BatchProgress, CompressionBatch, CompressionOutputService
 from services.compression_service import CompressionResult
@@ -70,11 +71,6 @@ def problem_text(result: CompressionResult) -> str:
     """壓縮失敗或無法壓縮的原因，帶上補充說明"""
     text = t(_PROBLEM_KEYS[result.problem])
     return f"{text}（{result.detail}）" if result.detail else text
-
-
-def size_text(size: int) -> str:
-    """檔案大小的顯示文字（MB，與大小上限同一種單位）"""
-    return f"{size / 1000 / 1000:.1f} MB"
 
 
 def ask_files(parent: QWidget, output: CompressionOutputService, file_service: FileService) -> Optional[CompressionBatch]:

@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """
-看譜上方的「放入譜」與「更多」：換成別的譜、跟別的聲部對調、以前的譜、刪除
+看譜上方的「放入譜」、「更多」與「太大，壓縮」：旋轉、換成別的譜、跟別的聲部對調、以前的譜、刪除、壓縮
 
 接起看譜那一欄（ui/app/score_pane.py）與譜庫核心。換一份譜要抄檔，在背景做；看以前的譜而這台電腦上沒有時，先向 Google 要。
-換掉的要先看過才換回去，在設定裡找回時也一樣（look_at）。
+換掉的要先看過才換回去，在設定裡找回時也一樣（look_at）。旋轉在 ui/app/turning.py，壓縮在 ui/app/squeezing.py。
 
 使用範例：
-    tools = ScoreTools(core, window, picker, pane, voices, editor, sight, page.work)
+    tools = ScoreTools(core, window, picker, pane, voices, editor, sight, page.work, drawer, squeezer)
     tools.look_at(entry)
     spot = tools.spot_at(place)
 """
@@ -26,7 +26,9 @@ from core.disk_words import why_not_stored
 from core.locale import Phrase, phrase, written
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
+from services.page_drawer import PageDrawer
 from services.score_actions import Fetched, ScoreNotHere, UnreadableScore
+from services.squeezer import Squeezer
 from ui.app import look
 from ui.app.file_picker import FilePicker
 from ui.app.landing import DropSpot
@@ -35,6 +37,8 @@ from ui.app.parts import MenuEntry, PushButton, Words, beside, open_menu
 from ui.app.score_pane import ScorePane, Tool
 from ui.app.seen import Seen, Sight
 from ui.app.sheet_editor import SheetEditor
+from ui.app.squeezing import Squeezing
+from ui.app.turning import Turning
 from ui.app.voice_list import VoiceList
 from ui.app.voice_rows import place_of, voice_words
 
@@ -81,6 +85,7 @@ class ScoreTools(QObject):
     def __init__(
         self, core: CatalogCore, window: "AppWindow", picker: FilePicker, pane: ScorePane, voices: VoiceList, editor: SheetEditor,
         sight: Sight, work: Callable[[Callable[[], Any], Callable[[Any], Any], Callable[[Exception], Any]], bool],
+        drawer: PageDrawer, squeezer: Squeezer,
     ):
         """
         Args:
@@ -92,6 +97,8 @@ class ScoreTools(QObject):
             editor: 改樂器表的；刪聲部跟它同一個
             sight: 記下人看到的是哪幾列
             work: 在背景做一件事，在主執行緒收下結果，或沒做成的原因；正在做別的時回傳 False，什麼都不做
+            drawer: 畫譜的行程，旋轉時排每一頁用
+            squeezer: 在背後壓縮的
         """
         super().__init__(pane)
         self._core, self._window, self._picker, self._pane = core, window, picker, pane
@@ -103,6 +110,8 @@ class ScoreTools(QObject):
             self._more, lambda voice: bool(voice.has_score or voice.number or core.old_scores(voice.part_id)),
             lambda voice: voice.is_combined,  # 只有刪除，樂器表那一列上也有
         ))
+        self._turning = Turning(core, window, pane, drawer, lambda lit: self._more.set_kind("lit" if lit else "plain"))
+        self._squeezing = Squeezing(core, window, pane, squeezer, work)
         self._not_put: Optional[Seen] = None  # 上方說著沒放成的是哪一份；那一份換過、不在了就收走
         self._wanted = ""  # 人要看哪一份以前的譜（ThrownEntry.mark），還沒要到；去看別的就不要了
         pane.restoring.connect(self._restore)
@@ -129,11 +138,17 @@ class ScoreTools(QObject):
     def _entries(self, seen: Seen) -> List[MenuEntry]:
         """「更多」：有的才列出來"""
         voice, entries = self._pane.voice, []
-        if voice.is_combined:  # 切好就不在了：沒有聲部，也不跟別份換
-            return [(phrase("library.combined.remove"), lambda: self._editor.remove(voice.part_id))]
+        if voice.is_combined:  # 切好就不在了：沒有聲部，也不跟別份換；歪的先轉好再切
+            can_turn = self._core.score_path(voice.md5) and not self._turning.is_on
+            turning = [(phrase("turn.menu"), self._turning.start), None] if can_turn else []
+            return [*turning, (phrase("library.combined.remove"), lambda: self._editor.remove(voice.part_id))]
+        if self._squeezing.is_waiting:
+            entries.append((phrase("squeeze.start"), self._squeezing.start))
         cutting = self._pane.waiting_cut
         if cutting is not None:
-            entries.append((cutting, lambda: self._pane.cutting.emit(voice)))
+            entries.append((cutting, self._pane.start_cut))
+        if self._core.score_path(voice.md5) and not self._turning.is_on:
+            entries.append((phrase("turn.menu"), self._turning.start))
         if voice.has_score:
             entries.append((phrase("score.replace"), self._swapping(seen)))
         elif not self._fill.isVisible():
@@ -228,8 +243,19 @@ class ScoreTools(QObject):
         self._not_put = seen
         self._window.set_notice(NOT_PUT, Notice(words, urgent=True) if seen is not None else None)
 
+    def save_turned(self):
+        """轉到一半的先存好：要離開、要關閉了"""
+        self._turning.save()
+
+    def stop(self):
+        """不看這個譜庫了：轉到一半的存好，正在壓縮的停下來"""
+        self._turning.save()
+        self._squeezing.stop()
+
     def refresh(self):
-        """譜庫改了：上方說沒放成的那一份已經換過、刪掉了就收走"""
+        """譜庫改了：上方說沒放成的那一份已經換過、刪掉了就收走；正在壓縮的換過了就不壓了"""
+        self._turning.refresh()
+        self._squeezing.refresh()
         if self._not_put is not None and not self._not_put.is_still():
             self._tell_not_put(None)
 

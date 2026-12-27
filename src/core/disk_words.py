@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-寫不進這台電腦時跟人說的原因：磁碟滿了說得出來，其他照系統的說法
+跟人說磁碟上的事：寫不進這台電腦的原因（磁碟滿了說得出來，其他照系統的說法）、檔案多大
 
 使用範例：
     phrase("library.not_stored", error=why_not_stored(error))
+    size_text(24_100_000)     # "24.1 MB"
 """
 import errno
 from typing import Union
@@ -22,3 +23,13 @@ def is_full(error: OSError) -> bool:
 def why_not_stored(error: OSError) -> Union[str, Phrase]:
     """為什麼寫不進去"""
     return phrase("disk.full") if is_full(error) else str(error)
+
+
+def size_text(size: int) -> str:
+    """檔案大小（MB，與大小上限同一種單位）"""
+    return f"{size / 1000 / 1000:.1f} MB"
+
+
+def limit_text(size: int) -> str:
+    """大小上限：「20 MB」，整數的不寫小數"""
+    return f"{size / 1000 / 1000:g} MB"

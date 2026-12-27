@@ -207,6 +207,19 @@ class ScoreActions:
             self._page_counts[md5] = probed(path).pages
         return self._page_counts[md5]
 
+    def size_of(self: "CatalogCore", md5: str) -> int:
+        """一份譜多大（位元組）；不在這台電腦上時是 0"""
+        if md5 not in self._sizes:
+            path = self._store.score_path(md5)
+            if not path:
+                return 0
+            self._sizes[md5] = self._files.file_size(path)
+        return self._sizes[md5]
+
+    def is_current(self: "CatalogCore", part_id: str, md5: str) -> bool:
+        """這份分譜還在，內容也還是這一份"""
+        return bool(md5) and self._content_of(part_id) == md5
+
     def take_back(self: "CatalogCore", mark: str, lost: Sequence[OldScore] = ()) -> ThrownEntry:
         """拿回來，放回原本的地方；換掉的是換回去，現在那份留 30 天
 

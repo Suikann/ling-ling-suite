@@ -455,7 +455,7 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 - 轉過的合併譜，切到一半的切法跟著到新的那一份（`CutDesk.follow`）
 - 轉的是 PDF 每一頁的方向（`services/pdf_service.py` 的 `turned_pdf`），其他的一個位元組都不重做：註記、圖層、書籤、裁切框都在，掃描檔不會變糊，一樣的轉法內容也一樣
 
-換成壓縮過的是 `CatalogCore.use_compressed`，壓縮本身不經過譜庫核心。
+換成壓縮過的是 `CatalogCore.use_compressed`，壓縮本身不經過譜庫核心：`services/squeezer.py` 在另一個行程壓，壓好的放在暫存資料夾，畫面（`ui/app/squeezing.py`）以分譜的編號記著壓的是哪一份內容。譜庫一改就核對還是不是那一份（`is_current`），換過、復原、刪掉了就停下來、說一聲；決定用的時候 `use_compressed` 再核對一次。
 
 ## 曲目資訊
 

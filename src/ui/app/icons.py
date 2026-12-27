@@ -9,6 +9,8 @@
     from ui.app.icons import icon, pixmap
     button.setIcon(icon("undo", look.RAIL_ICON))
 """
+from functools import lru_cache
+
 from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
@@ -53,6 +55,8 @@ _SHAPES = {
     "option_on": '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1.8" stroke-width="4.5"/>',
     "box": '<rect x="3.5" y="3.5" width="17" height="17" rx="4.5"/>',
     "tick": '<path d="M7 12.4l3.3 3.3L17 9"/>',
+    "turn_left": '<path d="M5 12a7 7 0 1 0 2.2-5.1"/><path d="M4.5 3.5v4h4"/>',
+    "turn_right": '<path d="M19 12a7 7 0 1 1-2.2-5.1"/><path d="M19.5 3.5v4h-4"/>',
     "panel": '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M14 5v14"/>',
 }
 # 螢幕縮放 100%、125%、150%、200% 各畫一張，Qt 挑剛好的那張，不拿別的大小縮放
@@ -90,10 +94,25 @@ def icon(name: str, size: int, urgent: bool = False, on_accent: bool = False) ->
         urgent: 出了事，平常也用警示的顏色
         on_accent: 放在強調的底上，平常也用那個底上的顏色
     """
-    colors, made = look.colors(), QIcon()
+    colors = look.colors()
     plain = colors.warn if urgent else colors.on_accent if on_accent else colors.text
+    return _drawn(name, size, plain, colors.on_accent, colors.muted)
+
+
+@lru_cache(maxsize=256)
+def _drawn(name: str, size: int, plain: str, checked: str, disabled: str) -> QIcon:
+    """畫好的留著：旋轉時一頁兩顆按鈕，一百頁的總譜每顆都重畫要半秒
+
+    Args:
+        name: _SHAPES 的名稱
+        size: 邊長
+        plain: 平常的顏色
+        checked: 選到時的顏色
+        disabled: 按不下去時的顏色
+    """
+    made = QIcon()
     for ratio in _RATIOS:
         made.addPixmap(pixmap(name, size, plain, ratio), QIcon.Normal, QIcon.Off)
-        made.addPixmap(pixmap(name, size, colors.on_accent, ratio), QIcon.Normal, QIcon.On)
-        made.addPixmap(pixmap(name, size, colors.muted, ratio), QIcon.Disabled)
+        made.addPixmap(pixmap(name, size, checked, ratio), QIcon.Normal, QIcon.On)
+        made.addPixmap(pixmap(name, size, disabled, ratio), QIcon.Disabled)
     return made

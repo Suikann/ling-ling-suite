@@ -34,6 +34,7 @@ from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.import_reader import ReadScores, RefusedArchive
 from services.page_drawer import PageDrawer
+from services.squeezer import Squeezer
 from services.score_actions import Fetched
 from services.watch import Stopped, Watch
 from ui.app import look
@@ -115,7 +116,7 @@ class CatalogPage(QWidget):
     _changed = Signal()  # 譜庫改了；譜庫核心在做這件事的執行緒通知，經它回到主執行緒
 
     def __init__(
-        self, core: CatalogCore, window: "AppWindow", picker: FilePicker, drawer: PageDrawer, folded: bool,
+        self, core: CatalogCore, window: "AppWindow", picker: FilePicker, drawer: PageDrawer, squeezer: Squeezer, folded: bool,
         batches: Sequence[ImportBatch] = (),
     ):
         """
@@ -124,6 +125,7 @@ class CatalogPage(QWidget):
             window: 主視窗；要跟人說的話經它的 say 與 set_notice
             picker: 系統的選檔視窗
             drawer: 畫譜的行程
+            squeezer: 在背後壓縮的
             folded: 曲目清單一開始是不是收著
             batches: 換譜庫之前改到一半、還沒匯入的，接著改
         """
@@ -170,7 +172,7 @@ class CatalogPage(QWidget):
         self._info = InfoPage(core, window, editor, self._piece_menu.button)
         self._info.done.connect(self._leave_info)
         self._info.moved.connect(lambda movement_id: self.open_piece(self._piece.piece_id, movement_id, self._edition))
-        self._tools = ScoreTools(core, window, picker, self._score, self._voices, editor, sight, self._work_on_score)
+        self._tools = ScoreTools(core, window, picker, self._score, self._voices, editor, sight, self._work_on_score, drawer, squeezer)
         self._import = ImportPage(lambda: core.view)
         self._import.accepted.connect(self._import_order)
         self._import.cancelled.connect(self._cancel_draft)
@@ -919,6 +921,7 @@ class CatalogPage(QWidget):
     def may_close(self) -> bool:
         """視窗現在能不能關：正在匯入時先留著，寫出來讓人選；再按一次關閉就直接關。系統要關機時不擋。打到一半的先存好"""
         self._info.save()
+        self._tools.save_turned()
         if not self._importing or self._closing is not _Closing.NO or QGuiApplication.instance().isSavingSession():
             return True
         self._closing = _Closing.ASKED
@@ -949,6 +952,7 @@ class CatalogPage(QWidget):
 
         切到一半的記下來，下次接著改；正在收下的等它做完，等不到時切法也還在。
         """
+        self._tools.stop()
         self._stop_listening()
         self.leave_cut()
         if self._cutting is not None:

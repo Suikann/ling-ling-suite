@@ -36,6 +36,7 @@ from core.piece_info import InfoField
 from services.catalog_core import Travelled
 from services.catalogs import Catalogs
 from services.page_drawer import PageDrawer
+from services.squeezer import Squeezer
 from services.preferences_service import PreferencesService
 from ui.app import look
 from ui.app.account_card import AccountCard
@@ -83,7 +84,7 @@ class AppWindow(QMainWindow):
 
     def __init__(
         self, preferences: PreferencesService, catalogs: Catalogs, system: Optional[SystemAppearance] = None,
-        picker: Optional[FilePicker] = None,
+        picker: Optional[FilePicker] = None, squeezer: Optional[Squeezer] = None,
     ):
         """
         Args:
@@ -91,6 +92,7 @@ class AppWindow(QMainWindow):
             catalogs: 這台電腦上的譜庫；打開之後由這裡 start，關閉時由這裡 close
             system: 系統的深淺色
             picker: 系統的選檔視窗
+            squeezer: 在背後壓縮譜的；省略時照華夏的上限
         """
         super().__init__()
         self._preferences = preferences
@@ -115,7 +117,7 @@ class AppWindow(QMainWindow):
         self._leaving, self._sending_again = Leaving(catalogs, self.set_notice, self.close), False
         self._undo_button = RailButton("undo", phrase("window.undo"), self.undo)
         self._notices = NoticeBar()
-        self._drawer = PageDrawer()
+        self._drawer, self._squeezer = PageDrawer(), squeezer or Squeezer()
         self._catalog, self._concerts = self._catalog_page(), self._concerts_page()
         self._libraries = LibrariesPage(catalogs, self._sign_in)
         self._libraries.opened.connect(self._use_library)
@@ -551,7 +553,7 @@ class AppWindow(QMainWindow):
             batches: 換譜庫之前改到一半、還沒匯入的
         """
         folded = self._preferences.get(PIECE_LIST_FOLDED_KEY) is True
-        page = CatalogPage(self._catalogs.core, self, self._picker, self._drawer, folded, batches)
+        page = CatalogPage(self._catalogs.core, self, self._picker, self._drawer, self._squeezer, folded, batches)
         page.wanted.connect(partial(self.go, Place.CATALOG))
         page.cut_changed.connect(self._refresh_undo)
         page.moved_back.connect(self._come_back_to_old)
@@ -656,6 +658,7 @@ class AppWindow(QMainWindow):
         self._concerts.leave()
         self._catalog.stop()
         self._drawer.close()
+        self._squeezer.close()
         self._remember({WINDOW_SIZE_KEY: [size.width(), size.height()], WINDOW_MAXIMIZED_KEY: maximized})
         self._outline.stop()
         super().closeEvent(event)

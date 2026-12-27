@@ -8,7 +8,7 @@
 import multiprocessing
 
 if __name__ == "__main__":
-    # 打包版裡，畫譜的行程（services/page_drawer.py）也是從這個檔跑起來：在這裡接手、做完就結束，不往下載入畫面
+    # 打包版裡，畫譜與壓縮的行程（services/page_drawer.py、squeezer.py）也是從這個檔跑起來：在這裡接手、做完就結束，不往下載入畫面
     multiprocessing.freeze_support()
 
 import sys
@@ -122,6 +122,7 @@ def launch(
         from services.catalogs import Catalogs, GoogleSignIn
         from services.google_auth_service import GoogleAuthService
         from services.jobs import BackgroundJobs
+        from services.squeezer import Squeezer
         from services.this_computer import this_computer
         from ui.app.window import AppWindow
         auth = GoogleAuthService(FileService(), preferences=prefs)
@@ -129,7 +130,7 @@ def launch(
         window = AppWindow(prefs, Catalogs(
             catalogs_dir, FileService(), prefs, get_locale(), GoogleSignIn(auth), BackgroundJobs(), log,
             this_computer(device_path, FileService()),
-        ))
+        ), squeezer=Squeezer(FileService(), temp_dir))
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         window.open_centered(screen.availableGeometry())
         return window

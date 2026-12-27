@@ -64,6 +64,7 @@
 | 新視窗畫一頁譜 | `services/page_drawer.py` 的 `PageDrawer`，由主視窗建一個、關閉時收掉：在另一個行程畫，各個畫面以 `want` 交出要哪幾頁、多寬、哪一塊。PyMuPDF 畫圖時不放開 Python 的全域鎖，放在背景執行緒畫，主執行緒照樣停住；量到的數字在模組 docstring。那個行程以 `OpenedPdf`（`services/pdf_service.py`）畫，加深、認出封面與找頁首（`HeadJob`：第一行五線譜與它上面的聲部名稱，切譜用）的規則在 `core/score_page.py`；檔案打不開（`PdfDefect`）與畫譜的行程跑不起來（`Stopped`）是兩回事，畫面分開寫 |
 | 新視窗的切譜：切法、名稱往下帶、切出檔案、收下 | 切法與往下帶是 `core/cutting.py` 的 `Cutting`；從哪一份切、切到一半的切法經 `CatalogCore.cuts`（`services/cut_desk.py` 的 `CutDesk`），收下是 `CatalogCore.take_cut`；切出幾頁用 `services/pdf_service.py` 的 `PageCutter`。見 [catalog-core.md](catalog-core.md) 的〈切譜〉。舊視窗的分割仍是 `SplitService` 與 `extract_pages` |
 | 新視窗看一份譜：排每一頁、捲動、放大縮小、清楚度 | `ui/app/score_view.py` 的 `ScoreView`：給 PDF 的路徑就能看，不管是譜庫的哪一份；沒有譜時寫什麼由用它的畫面決定（譜庫那一欄是 `ui/app/score_pane.py`） |
+| 新視窗的壓縮：在背後壓、進度、停下來、丟掉壓好的 | `services/squeezer.py` 的 `Squeezer`：壓縮與檢查照樣是 `CompressionService`，在另一個行程跑，看譜與畫面才不會頓；一次一份，其他排隊。大小上限是它的 `size_limit`，省略時就是 `COMPRESS_SIZE_LIMIT`；譜多大問 `CatalogCore.size_of`，換成壓縮過的是 `CatalogCore.use_compressed` |
 | 新視窗的旋轉：按過的、存成一份新的譜 | 經 `CatalogCore.rotating`（`services/rotate_desk.py` 的 `RotateDesk`）；轉好一份 PDF 用 `services/pdf_service.py` 的 `turned_pdf`（舊視窗的旋轉與分割仍用 `rotate_pdf_sections`，它會丟掉書籤與圖層）。見 [catalog-core.md](catalog-core.md) 的〈旋轉與壓縮〉 |
 | 新視窗把畫好的頁貼上畫面：換格式、一個像素對一個像素、留著畫過的 | `ui/app/drawn_pages.py` 的 `on_screen`、`in_pixels`、`Pictures`，看譜與切譜共用 |
 | 壓縮的比較畫面：逐份對照原檔與壓縮後、決定留下或不要、開啟壓縮檔 | `ui/compression_compare.py` 的 `CompressionCompareDialog`：只接（顯示名稱，壓縮結果），由 `kept()` 交回要交出的結果；獨立壓縮由 `MainWindow._deliver_compressed` 開啟，發譜預覽「檔案」步的「比較」以單一份開啟（不要這份就是不發這份） |
@@ -123,6 +124,7 @@
 | 新視窗的鍵盤外框：什麼時候畫、畫在哪裡 | `ui/app/focus_outline.py` 的 `FocusOutline`，由主視窗建立；長相在 `look.py` 的 `tabbed` |
 | 新視窗跟人說話：上方需要人決定、沒做成的事，下方做完的一句話 | `ui/app/window.py` 的 `AppWindow.set_notice`、`say`（實作在 `ui/app/messages.py`）；改得回來的給 `undoable=True`，附「復原」，又改了別的就收起來 |
 | 復原與重做的入口、帶人回到改的地方（新視窗） | `ui/app/window.py` 的 `AppWindow.undo`、`redo`：最左欄的按鈕、快捷鍵與下方那句話都經它；正在切譜時前兩個是切法的上一下（`CutPage.undo`），不動譜庫；到哪一頁照 `Spot.area`，那一頁再以 `come_back(spot)` 打開改的地方。欄位裡有字時快捷鍵是欄位自己的（`parts.Field`）；改了就存的欄位打到一半的，先存好、自己算一步 |
+| 看譜那一欄正在做一件事（旋轉、壓縮）：上面多一條、收起哪些按鈕、譜的位置換成別的、焦點放哪裡 | `ui/app/score_pane.py` 的 `Mode`，以 `ScorePane.enter`、`leave_mode` 開始與結束；切換著比較兩份的那一條是 `ui/app/compare_bar.py` 的 `CompareBar`，看以前的譜與壓縮共用。旋轉在 `ui/app/turning.py`（每一頁排在一起的是 `turn_sheet.py`），壓縮在 `ui/app/squeezing.py` |
 | 切譜那一頁：左邊每個聲部分到哪幾頁、標「這份裡沒有」，右邊每一頁切開、接回、丟掉、選聲部 | `ui/app/cut_page.py` 的 `CutPage`（改切法、這一頁自己的復原）與 `ui/app/cut_sheet.py` 的 `CutSheet`（排每一頁、畫、人做了什麼以訊號交出去）；打開、離開與收下由 `ui/app/catalog_page.py` 管 |
 | 演出那一頁（新視窗）：哪一場、哪一首打開了，人做的事交給譜庫核心 | `ui/app/concerts_page.py` 的 `ConcertsPage`；場次清單 `concert_list.py`、曲目單 `program_rows.py`、這一首的指揮與人數 `stage_pane.py` 與 `stage_rows.py`、從譜庫挑 `pick_page.py`。從別頁到一場的那一首是 `AppWindow.open_performance`，已經排了幾人由 `StagePane.show_assigned` 寫上 |
 | 改了就存、打到一半換到別場別首時算在原本那一個上的欄位（去點一份清單時等那一下按完才收）；日期與日曆（新視窗） | `ui/app/kept_field.py` 的 `KeptField`、`DateField`：就是給了 `saves` 的 `Field`，多記得寫的是誰的；日曆是 `month_panel.py` |

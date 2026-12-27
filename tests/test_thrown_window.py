@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QAbstractButton, QApplication, QFrame, QLabel, QSc
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS, SHEET_PERFORMANCES
 from core.locale import get_locale
-from ui.app.old_score import OldScoreBar
+from ui.app.compare_bar import CompareBar
 from ui.app.score_pane import ScorePane
 from ui.app.score_view import ScoreView
 from ui.app.thrown_card import ThrownCard
@@ -150,13 +150,13 @@ class TestReplacing(ThrownWindowTestCase):
 
     def test_the_menu_lists_only_what_can_be_done(self):
         self.look_at("二胡")
-        self.assertEqual(self.open_menu(), ["換成別的譜", "", "刪除這份譜", "刪除聲部和它的譜"])
+        self.assertEqual(self.open_menu(), ["旋轉", "換成別的譜", "", "刪除這份譜", "刪除聲部和它的譜"])
         self.close_menus()
         self.click_words(self.window, "樂器表", "總譜")
-        self.assertEqual(self.open_menu(), ["換成別的譜", "", "刪除這份譜"])
+        self.assertEqual(self.open_menu(), ["旋轉", "換成別的譜", "", "刪除這份譜"])
         self.close_menus()
         self.replace("二胡")
-        self.assertEqual(self.open_menu(), ["換成別的譜", "以前的譜", "", "刪除這份譜", "刪除聲部和它的譜"])
+        self.assertEqual(self.open_menu(), ["旋轉", "換成別的譜", "以前的譜", "", "刪除這份譜", "刪除聲部和它的譜"])
         self.close_menus()
         old, = self.open_menu("以前的譜")
         self.assertRegex(old, r"^今天 \d\d:\d\d 換掉的　3 頁$")
@@ -968,7 +968,7 @@ class TestLayout(ThrownWindowTestCase):
         self.assertTrue(all(right <= left + 1 for (_l, right), (left, _r) in zip(texts, texts[1:])), texts)
         self.assertLessEqual(texts[-1][1], drawn.viewport().width())
         self.assertIsNotNone(self.window.findChild(ThrownCard))
-        self.assertIsNotNone(self.window.findChild(OldScoreBar))
+        self.assertIsNotNone(self.window.findChild(CompareBar))
 
 
 if __name__ == "__main__":
