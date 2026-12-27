@@ -288,7 +288,8 @@ class ConcertsPage(QWidget):
         self._do(lambda: self._core.move_in_program(row_ids, follows), gone="concerts.row.gone")
 
     def _remove(self, row_ids: List[str]):
-        """從這場拿掉"""
+        """從這場拿掉；剛打的指揮先收好，復原時才拿得回來"""
+        self._stage.commit()
         rows = self._core.view.concerts
         stage = rows.stage(row_ids[0])
         name = "" if stage is None else stage.item.text if len(row_ids) > 1 else stage.row.full_title
@@ -347,8 +348,8 @@ class ConcertsPage(QWidget):
 
     def leave(self):
         """收好欄位裡打到一半的，不再聽原本的譜庫"""
-        for field in (self._name, self._date, self._venue, self._stage.conductor, self._stage.soloist):
-            field.commit()
+        for each in (self._name, self._date, self._venue, self._stage):
+            each.commit()
         self._stop_listening()
 
     # --- 版面 ---

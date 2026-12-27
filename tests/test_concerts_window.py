@@ -546,6 +546,75 @@ class TestAnotherComputer(ElsewhereWindowTestCase):
         self.assertFalse(self.button(self.window, "加入").isEnabled())
 
 
+class TestLettingGo(ConcertsWindowCase):
+    """按下到放開之間清單重寫、改到一半別處也在改：做的是人看到的那一件"""
+
+    THREE = (("臺北場", "2027-07-17", "", ("望春風",)), ("高雄場", "2027-08-02", "", ()), ("花蓮場", "2027-09-10", "", ()))
+
+    def test_the_concert_clicked_after_typing_a_date_is_the_one_that_opens(self):
+        """日期打好直接點另一場：那一場要等這一下按完才會移走"""
+        window = self.open_page(*self.THREE)
+        self.click_words(window, "場次清單", "臺北場")
+        date = self.field(window, "concerts.date")
+        date.setFocus()
+        date.selectAll()
+        self.type_words(date, "2027/12/1")
+        concerts = self.drawn_list(window, "場次清單")
+        self.hold(concerts, self.place_in(concerts, "花蓮場"))
+        self.assertEqual(self.field(window, "concerts.name").text(), "花蓮場")
+        self.assertEqual([row[2] for row in self.concerts(window)], ["臺北場", "花蓮場", "高雄場"])
+        self.assertEqual({entry.name: entry.date for entry in self.catalogs.core.view.concerts.entries}["臺北場"], "2027-12-01")
+
+    def test_a_count_opened_and_left_alone_never_takes_back_what_another_changed(self):
+        window = self.open_page(self.THREE[0])
+        core = self.catalogs.core
+        row = core.view.concerts.concert(core.view.concerts.entries[0].id).rows[0]
+        voices = core.view.piece(row.piece_id).voices
+        self.click_words(window, "這場人數", "二胡 I")
+        core.set_stage_headcount(row.id, voices[1].part_id, Headcount(8))
+        QTest.qWait(1)
+        self.click_words(window, "這場人數", "梆笛")
+        QTest.keyClick(self.app.focusWidget(), Qt.Key_Escape)
+        QTest.qWait(1)
+        self.assertEqual(self.people(window)[1], ("二胡 I", "6", "8"))
+
+    def test_the_program_emptied_while_one_is_carried_is_empty_once_let_go(self):
+        window = self.open_page(("夏季公演", "2027-07-17", "", ("望春風", "神遊浯州醉金城")))
+        core, program = self.catalogs.core, self.drawn_list(window, "曲目單")
+        ids = [row.id for row in core.view.concerts.concert(core.view.concerts.entries[0].id).rows]
+        place = self.place_in(program, "《望春風》")
+        QTest.mousePress(program.viewport(), Qt.LeftButton, pos=place)
+        self.drag_to(program, place + QPoint(0, 40))
+        core.remove_from_program(ids)
+        QTest.qWait(1)
+        QTest.mouseRelease(program.viewport(), Qt.LeftButton, pos=place + QPoint(0, 40))
+        QTest.qWait(1)
+        self.assertEqual(program.count(), 0)
+        self.assertIn("這場還沒有曲目", self.words_on(window))
+
+    def test_escape_puts_back_what_the_mouse_carries(self):
+        window = self.open_page(("夏季公演", "2027-07-17", "", ("望春風", "神遊浯州醉金城")))
+        program = self.drawn_list(window, "曲目單")
+        place = self.place_in(program, "《望春風》")
+        QTest.mousePress(program.viewport(), Qt.LeftButton, pos=place)
+        self.drag_to(program, place + QPoint(0, 70))
+        QTest.keyClick(program, Qt.Key_Escape)
+        self.drag_to(program, place + QPoint(0, 75))
+        QTest.mouseRelease(program.viewport(), Qt.LeftButton, pos=place + QPoint(0, 75))
+        QTest.qWait(1)
+        self.assertEqual(self.program(window), ["《望春風》", "《神遊浯州醉金城》"])
+
+    def test_the_calendar_never_opens_for_a_concert_that_came_up(self):
+        window = self.open_page(*self.THREE[1:])
+        core, date = self.catalogs.core, self.field(window, "concerts.date")
+        opened = next(entry for entry in core.view.concerts.entries if entry.name == self.field(window, "concerts.name").text())
+        QTest.mousePress(date, Qt.LeftButton, pos=date.icon_box().center())
+        core.remove_concert(opened.id)
+        QTest.qWait(1)
+        QTest.mouseRelease(date, Qt.LeftButton, pos=date.icon_box().center())
+        self.assertIsNone(QApplication.activePopupWidget())
+
+
 class TestLayout(ConcertsWindowCase):
     """各種寬度下對齊、不截字、不重疊；鍵盤碰得到每一個能按的"""
 

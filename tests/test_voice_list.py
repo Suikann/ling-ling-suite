@@ -185,6 +185,23 @@ class TestEditingInPlace(SheetTestCase):
         QTest.keyClick(QApplication.focusWidget(), Qt.Key_Y, CONTROL)
         self.assertEqual(self.sheet(window), "吹管 梆笛｜拉弦 二胡 I")
 
+    def test_a_cell_opened_and_left_alone_never_takes_back_what_another_changed(self):
+        window = self.opened("梆笛", "高胡")
+        core = self.catalogs.core
+        part = next(voice.part_id for voice in core.view.piece(core.view.pieces[0].id).voices if voice.name == "高胡")
+        for cell, change, shown in (
+            ("高胡", lambda: core.rename_voice(part, "二胡"), "二胡"), ("人數", lambda: core.set_headcount(part, Headcount(2)), "2 人"),
+        ):
+            with self.subTest(cell=cell):
+                self.click_words(window, "樂器表", "高胡" if cell == "高胡" else "二胡")
+                self.click_words(window, "樂器表", "高胡" if cell == "高胡" else "二胡", cell)
+                self.editor(window)
+                change()
+                self.settle()
+                self.click_words(window, "樂器表", "梆笛")
+                self.settle()
+                self.assertIn(shown, [words for row in self.rows_of(window, "樂器表") for words in row])
+
     def test_escape_and_an_empty_name_change_nothing(self):
         window = self.opened("梆笛")
         turns = self.catalogs.core.turns
@@ -583,8 +600,8 @@ class TestLettingGo(SheetTestCase):
         """這個聲部的垃圾桶在哪裡；沒有選到的那一列也算得出來"""
         return QPoint(self.place_of(window, "刪除聲部").x(), self.place_of(window, voice).y())
 
-    def test_the_trash_never_takes_the_voice_that_came_up_to_it(self):
-        """曲笛改成中胡還沒收，就去按高胡的垃圾桶：收好之後中胡到了那裡，不能刪掉它"""
+    def test_what_was_clicked_right_after_typing_is_what_was_seen(self):
+        """曲笛改成中胡還沒收，就去點高胡、按它的垃圾桶：收好之後中胡會到那裡，做的還是高胡的"""
         window = self.opened("梆笛", "曲笛", "琵琶", "高胡", "大提琴")
         self.click_words(window, "樂器表", "曲笛")
         trash = self.trash_of(window, "高胡")
@@ -593,8 +610,22 @@ class TestLettingGo(SheetTestCase):
         self.type_words(self.editor(window), "中胡")
         self.editor(window).completer().popup().hide()
         self.held(window, trash)
-        self.assertEqual(self.sheet(window), "吹管 梆笛｜彈撥 琵琶｜拉弦 高胡 中胡｜低音 大提琴")
-        self.assertEqual(self.told(window), "")
+        self.assertEqual(self.sheet(window), "吹管 梆笛｜彈撥 琵琶｜拉弦 中胡｜低音 大提琴")
+        self.assertEqual(self.told(window), "刪除了聲部「高胡」和它的譜")
+        self.click_words(window, "樂器表", "琵琶")
+        place = self.place_of(window, "中胡")
+        self.click_words(window, "樂器表", "琵琶")
+        self.editor(window).selectAll()
+        self.type_words(self.editor(window), "二胡 I")
+        self.editor(window).completer().popup().hide()
+        self.held(window, place)
+        self.assertEqual((self.sheet(window), self.chosen(window)), ("吹管 梆笛｜拉弦 二胡 I 中胡｜低音 大提琴", "中胡"))
+
+    def test_the_trash_never_takes_the_voice_that_came_up_to_it(self):
+        window = self.opened("梆笛", "曲笛", "琵琶", "高胡", "大提琴")
+        self.click_words(window, "樂器表", "高胡")
+        self.held(window, self.trash_of(window, "高胡"), lambda: self.catalogs.core.rename_voice(self.part("曲笛"), "中胡"))
+        self.assertEqual((self.sheet(window), self.told(window)), ("吹管 梆笛｜彈撥 琵琶｜拉弦 高胡 中胡｜低音 大提琴", ""))
 
     def test_the_trash_works_when_the_same_voice_is_still_there(self):
         window = self.opened("梆笛", "琵琶", "高胡")

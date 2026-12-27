@@ -3,7 +3,8 @@
 人可以直接在上面改的清單：在原地把一格變成欄位，拿起一列換位置
 
 樂器表（ui/app/voice_rows.py）、曲目單與這場人數（ui/app/program_rows.py、stage_rows.py）都是它。改到一半、拿著一列時背後可能
-換了內容（別台電腦改的、復原），清單先不重寫，做完才換上：不然放下的地方、打的字都不對。每一列以 key 認，不記第幾列。
+換了內容（別台電腦改的、復原），清單先不重寫，做完才換上：不然放下的地方、打的字都不對。改好一格直接去點別列時，也等那一下
+按完才換上，按到的才是按下時看到的那一列。每一列以 key 認，不記第幾列。
 
 子類別寫的：
 
@@ -67,15 +68,17 @@ class EditedPainter(RowPainter):
 
     def setEditorData(self, editor: Field, index):
         """填上現在的，全選"""
-        editor.setText(self.cell_words(self.parent().line(index.row()).data))
+        words = self.cell_words(self.parent().line(index.row()).data)
+        editor.setProperty("before", words)
+        editor.setText(words)
         editor.selectAll()
 
     def setModelData(self, editor: Field, _model, index):
-        """收好或點別處：交出打的；清單要換成別的時也走這裡，看不懂的不收"""
-        if editor.hasAcceptableInput():
-            self.parent().hand_over(self.parent().line(index.row()).key, editor.text())
-        else:
+        """收好或點別處：交出打的；清單要換成別的時也走這裡，看不懂的不收。跟打開時一樣的不交：改到一半時別台可能改過這一格"""
+        if not editor.hasAcceptableInput():
             self.parent().misread.emit(editor.text())
+        elif editor.text() != editor.property("before"):
+            self.parent().hand_over(self.parent().line(index.row()).key, editor.text())
 
     def updateEditorGeometry(self, editor: Field, option, _index):
         """欄位就在那一格的位置"""
@@ -125,7 +128,8 @@ class EditedRows(DrawnList):
         self.editing: Any = None                               # 現在改的是哪一格
         self._home = home
         self._is_astray = False                                # 見 is_meant
-        self._waiting: Any = None                              # 改到一半時背後換了內容，做完要重寫；選到的不在了就到這一列
+        self._is_waiting = False                               # 改到一半時背後換了內容，做完要重寫
+        self._waiting: Any = None                              # 那時選到的不在了就到這一列；清單空了是 None
         self._called: Any = ""                                 # 同樣改到一半時有人要帶到這一列（復原），做完再去
         self._next: Optional[Tuple[Any, Any]] = None           # 收好這一格之後接著改哪一格
         self._carried, self._gaps, self._gap = "", [], 0       # 拿起來的那一列、放得下的地方、現在在第幾個
@@ -184,12 +188,12 @@ class EditedRows(DrawnList):
 
     def wait(self, chosen: Any):
         """做完之後再重寫；選到的不在了就到 chosen"""
-        self._waiting = chosen
+        self._is_waiting, self._waiting = True, chosen
 
     def start_over(self):
         """要重寫了：拿著的不算了，記的地方是重寫之前的"""
         self._let_go()
-        self._waiting, self._called = None, ""
+        self._is_waiting, self._waiting, self._called = False, None, ""
 
     def call(self, key: Any) -> bool:
         """帶人到這一列；做到一半時先記著，做完再去，回傳 False"""
@@ -205,7 +209,7 @@ class EditedRows(DrawnList):
 
     def _catch_up(self):
         """改到一半時背後換過內容的，現在換上：有人要帶到哪一列就到那裡；沒有時留在人點的那一列，它不在了才到接著的一列"""
-        if self._waiting is None and not self._called:
+        if not self._is_waiting and not self._called:
             return
         before = self.chosen()
         wanted = [key for key in (self._called, before, self._waiting) if key]
@@ -264,8 +268,8 @@ class EditedRows(DrawnList):
         QTimer.singleShot(0, self, self._close_edit)
 
     def _close_edit(self):
-        """一格收起來了：背後換過內容的現在換上，要接著改的打開；一收好就去拖別列的，放下才換"""
-        if self.is_busy():
+        """一格收起來了：背後換過內容的現在換上，要接著改的打開；一收好就去點、去拖別列的，放開才換"""
+        if self.is_busy() or self._pressed is not None:
             return
         self._catch_up()
         if self._next is not None:
@@ -315,6 +319,12 @@ class EditedRows(DrawnList):
         self._put_down()
         return True
 
+    def mouseReleaseEvent(self, event):
+        """放開了：這一下做完，才換上按著的時候等著的"""
+        super().mouseReleaseEvent(event)
+        if self._is_waiting:
+            self._close_edit()
+
     def carry_key(self, event, key: Any) -> bool:
         """按著 Alt 上下換位置；拿著的時候只認上下與 Esc（放回原處）
 
@@ -327,6 +337,7 @@ class EditedRows(DrawnList):
         """
         is_moving = event.modifiers() & Qt.AltModifier and event.key() in (Qt.Key_Up, Qt.Key_Down)
         if self._carried and event.key() == Qt.Key_Escape:
+            self._pressed = None  # 滑鼠還按著，再移動不能又拿起來
             self._drop_carried()
         elif key is not None and is_moving:
             if not self._carried:

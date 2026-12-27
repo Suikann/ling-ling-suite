@@ -4,6 +4,8 @@
 
 欄位記得現在寫的是誰的值（owner）：打到一半時換到別場、復原帶人到別處，打的字算在原本那一個上，不會寫到別場去。
 
+打好直接去點一份清單時，等那一下按完才收：收了清單可能重排（改日期），按到的就不是按下時看到的那一列。
+
 使用範例：
     name = KeptField(phrase("concerts.name"))
     name.changed.connect(lambda concert_id, words: core.set_concert(concert_id, name=words))
@@ -12,8 +14,9 @@
 from datetime import date
 from typing import Any, Callable, Collection
 
-from PySide6.QtCore import QPoint, QRect, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QPainter
+from PySide6.QtWidgets import QApplication
 
 from core.locale import phrase
 from core.typed_date import day_of, day_text, slashed, typed_date
@@ -21,6 +24,7 @@ from ui.app import look
 from ui.app.icons import pixmap
 from ui.app.month_panel import MonthPanel
 from ui.app.parts import Field, Words
+from ui.app.rows import DrawnList
 
 
 class KeptField(Field):
@@ -39,9 +43,10 @@ class KeptField(Field):
         self._owner: Any = None
         self._shown = ""  # 沒有人改時寫什麼
         self._icon_name = icon_name
+        self._is_held = False  # 正去點一份清單，那一下按完才收
         if icon_name:
             self.setTextMargins(look.ICON + look.GAP, 0, 0, 0)
-        self.editingFinished.connect(self.commit)
+        self.editingFinished.connect(self._finish)
 
     def show_value(self, owner: Any, words: str):
         """寫上現在的值；人正在打同一個的時候不動，換成別人的之前先收好打到一半的
@@ -52,7 +57,7 @@ class KeptField(Field):
         """
         if owner != self._owner:
             self.commit()
-        elif self.hasFocus() and self.text() != self._shown:
+        elif (self.hasFocus() or self._is_held) and self.text() != self._shown:
             self._shown = words
             return
         self._owner, self._shown = owner, words
@@ -70,6 +75,30 @@ class KeptField(Field):
 
     def _typed(self, _words: str):
         """打了一個字"""
+
+    def _finish(self):
+        """按了 Enter，或離開了欄位"""
+        if not self._is_held:
+            self.commit()
+
+    def focusOutEvent(self, event):
+        """離開欄位；用滑鼠去點一份清單的，那一下按完才收"""
+        if event.reason() == Qt.MouseFocusReason and isinstance(QApplication.focusWidget(), DrawnList):
+            self._is_held = True
+            QApplication.instance().installEventFilter(self)
+        super().focusOutEvent(event)
+
+    def eventFilter(self, _watched, event) -> bool:
+        """等那一下按完（只有等的時候才裝）；換到別的視窗時也不等了"""
+        if event.type() in (QEvent.MouseButtonRelease, QEvent.WindowDeactivate):
+            QApplication.instance().removeEventFilter(self)
+            QTimer.singleShot(0, self, self._let_go)
+        return False
+
+    def _let_go(self):
+        """那一下按完了：收好打的"""
+        self._is_held = False
+        self.commit()
 
     def keyPressEvent(self, event):
         """Esc 改回原本的"""
@@ -106,7 +135,7 @@ class DateField(KeptField):
         """
         super().__init__(name, phrase("concerts.date.hint"), "performances")
         self._today, self._busy, self._stored, self._length = today, busy, "", 0
-        self._is_pressed = False  # 按在左邊的圖示上
+        self._pressed: Any = None  # 按在左邊的圖示上時，那時是誰的
         self.setMouseTracking(True)
         self.changed.connect(self._read)
 
@@ -162,15 +191,17 @@ class DateField(KeptField):
 
     def mousePressEvent(self, event):
         """按在圖示上：放開時開日曆"""
-        self._is_pressed = event.button() == Qt.LeftButton and event.position().x() < self.icon_box().right() + look.GAP / 2
-        if not self._is_pressed:
+        is_icon = event.button() == Qt.LeftButton and event.position().x() < self.icon_box().right() + look.GAP / 2
+        self._pressed = self._owner if is_icon else None
+        if not is_icon:
             super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
-        """在圖示上放開"""
-        if self._is_pressed:
-            self._is_pressed = False
-            self.open_calendar()
+        """在圖示上放開；按著的時候換到別場的不開"""
+        if self._pressed is not None:
+            pressed, self._pressed = self._pressed, None
+            if pressed == self._owner:
+                self.open_calendar()
         else:
             super().mouseReleaseEvent(event)
 

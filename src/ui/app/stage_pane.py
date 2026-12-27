@@ -87,6 +87,11 @@ class StagePane(QWidget):
         self.rows.show_voices(stages)
         self._write_people()
 
+    def commit(self):
+        """收好指揮與獨奏打到一半的"""
+        self.conductor.commit()
+        self.soloist.commit()
+
     def show_assigned(self, count: Optional[int]):
         """已經排了幾個人；還不知道時為 None
 

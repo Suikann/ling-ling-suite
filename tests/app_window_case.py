@@ -278,11 +278,7 @@ class AppWindowTestCase(unittest.TestCase):
         meanwhile()
         QTest.qWait(1)
         if let_go is not None:
-            there = QPointF(viewport.mapToGlobal(let_go))  # 按著移動時 QTest 送不出按著的鍵
-            self.app.sendEvent(
-                viewport, QMouseEvent(QEvent.MouseMove, QPointF(let_go), there, Qt.NoButton, Qt.LeftButton, Qt.NoModifier),
-            )
-            self.app.processEvents()
+            self.drag_to(drawn, let_go)
         QTest.mouseRelease(viewport, Qt.LeftButton, pos=let_go or place)
         QTest.qWait(1)
 
@@ -298,6 +294,14 @@ class AppWindowTestCase(unittest.TestCase):
         QTest.qWait(1)
         QTest.mouseRelease(button, Qt.LeftButton)
         QTest.qWait(1)
+
+    def drag_to(self, drawn: DrawnList, place: QPoint):
+        """左鍵按著移到清單的這裡；QTest 送不出按著的鍵"""
+        there = QPointF(drawn.viewport().mapToGlobal(place))
+        self.app.sendEvent(
+            drawn.viewport(), QMouseEvent(QEvent.MouseMove, QPointF(place), there, Qt.NoButton, Qt.LeftButton, Qt.NoModifier),
+        )
+        self.app.processEvents()
 
     def click_again(self, drawn: DrawnList, place: QPoint):
         """連按兩下的第二下；第一下由測試先點，中間可以換掉清單的內容"""

@@ -114,7 +114,7 @@
 | 新視窗的文字、按鈕、欄位、選單、開關、卡片、標題列與一整頁 | `ui/app/parts.py`：換語言、換外觀與 Enter 都由元件自己處理，按鈕放不下時以 `show_icon` 只留字；幾件事寫成一行用 `beside`，在一個地方打開選單用 `open_menu`（可以有下一層），一塊地方沒有東西可看時以 `EmptyPlace` 寫怎麼了、為什麼；改了就存的欄位給 `Field` 的 `saves`，什麼時候算離開、Esc、Ctrl+Z 是誰的都由它處理 |
 | 新視窗核對「還是人看到的那一份嗎」：按下、打開選單、拖進來到真的要做之間，背後換了內容就說一聲、不做 | `ui/app/seen.py`：`Sight.of_rows`（樂器表的幾列，連同名稱與譜）、`of_row_there`（只看那一列還在不在）、`of_piece`（打開的那一首）記下人看到的，得到一個 `Seen`，交給 `PushButton.watch`、`open_menu` 的 `seen` 或 `DropSpot.seen`，由它們核對；選了才做的動作不必自己再看。中間又等了人的（選檔），等到之後以 `Seen.only` 包一次。自己畫的清單按下時說好做什麼用 `DrawnList._promise` |
 | 新視窗自己畫的清單：選到、滑過、鍵盤走到哪裡，每一列的字 | `ui/app/rows.py` 的 `DrawnList` 與 `RowPainter`；編號方塊是 `badge`，「缺」這種標記是 `pill`，列上的按鈕是 `button`（每一列的字不同時給同一個 `width`，版面量測會查），圖示是 `Drawn.icon`。按下與放開之間清單可能重寫，記按在哪裡用 `Press`（認 key，不記第幾列；`promise` 是那一塊說好會做什麼，放開時不一樣了就不算）。內容留在 Python，不替每一列建 Qt 的物件，不要改回 `QListWidget`；亂做一通的在 `tests/test_voice_list_random.py` |
-| 新視窗的清單上直接改：在原地把一格變成欄位、拿起一列換位置，做到一半時背後換了內容做完才換上 | `ui/app/edited_rows.py` 的 `EditedRows` 與 `EditedPainter`：樂器表、曲目單、這場人數都是它；一列只要點的用 `ui/app/rows.py` 的 `DrawnList` |
+| 新視窗的清單上直接改：在原地把一格變成欄位、拿起一列換位置，做到一半時背後換了內容做完才換上，跟打開時一樣的那一格不交出去 | `ui/app/edited_rows.py` 的 `EditedRows` 與 `EditedPainter`：樂器表、曲目單、這場人數都是它；一列只要點的用 `ui/app/rows.py` 的 `DrawnList` |
 | 新視窗左邊的清單那一欄：收起、打開、每一欄多寬 | `ui/app/side_list.py` 的 `SideList`：曲目清單（`ui/app/piece_list.py`）用它，演出的場次清單也用它；放著清單與它右邊的那一塊在 `resizeEvent` 呼叫 `fit`，緊鄰清單的以 `beside` 包起來 |
 | 檔案拖進新視窗 | `ui/app/landing.py` 的 `Landing`，由主視窗建立，整個視窗都接、一律當成複製；一個地方另外有用的（缺譜的看譜區放下就補上）由 `CatalogPage.spot_at` 交出 `DropSpot`，只有它變色，停在上面時背後換了內容，放下還是照拖進來時看到的；其他元件不接（`Field` 關掉了，`tests/test_library_window.py` 會查） |
 | 新視窗開系統的選檔視窗 | `ui/app/file_picker.py` 的 `FilePicker`；測試注入替身 |
@@ -123,7 +123,7 @@
 | 復原與重做的入口、帶人回到改的地方（新視窗） | `ui/app/window.py` 的 `AppWindow.undo`、`redo`：最左欄的按鈕、快捷鍵與下方那句話都經它；正在切譜時前兩個是切法的上一下（`CutPage.undo`），不動譜庫；到哪一頁照 `Spot.area`，那一頁再以 `come_back(spot)` 打開改的地方。欄位裡有字時快捷鍵是欄位自己的（`parts.Field`）；改了就存的欄位打到一半的，先存好、自己算一步 |
 | 切譜那一頁：左邊每個聲部分到哪幾頁、標「這份裡沒有」，右邊每一頁切開、接回、丟掉、選聲部 | `ui/app/cut_page.py` 的 `CutPage`（改切法、這一頁自己的復原）與 `ui/app/cut_sheet.py` 的 `CutSheet`（排每一頁、畫、人做了什麼以訊號交出去）；打開、離開與收下由 `ui/app/catalog_page.py` 管 |
 | 演出那一頁（新視窗）：哪一場、哪一首打開了，人做的事交給譜庫核心 | `ui/app/concerts_page.py` 的 `ConcertsPage`；場次清單 `concert_list.py`、曲目單 `program_rows.py`、這一首的指揮與人數 `stage_pane.py` 與 `stage_rows.py`、從譜庫挑 `pick_page.py`。從別頁到一場的那一首是 `AppWindow.open_performance`，已經排了幾人由 `StagePane.show_assigned` 寫上 |
-| 離開欄位或按 Enter 才收、打到一半換到別處時算在原本那一個上的欄位；日期與日曆（新視窗） | `ui/app/kept_field.py` 的 `KeptField`、`DateField`，日曆是 `month_panel.py` |
+| 離開欄位或按 Enter 才收、打到一半換到別處時算在原本那一個上的欄位（去點一份清單時等那一下按完才收）；日期與日曆（新視窗） | `ui/app/kept_field.py` 的 `KeptField`、`DateField`，日曆是 `month_panel.py` |
 | 經譜庫核心改一次，沒做成時說原因（新視窗） | `ui/app/doing.py` 的 `do` |
 | 在樂器表上改：點、拖、鍵盤、右鍵選單 | 看得到什麼、人做了什麼在 `ui/app/voice_rows.py` 的 `VoiceRows`，由訊號交出去；改譜庫、說話的是 `ui/app/sheet_editor.py` 的 `SheetEditor` |
 | 打聲部名稱時的建議（新視窗） | `ui/app/parts.py` 的 `suggest_voices`，候選是 `CatalogView.suggested_voices`；怎麼比對仍是 `core/voice_suggestions.py` |
