@@ -20,22 +20,22 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Set, Tuple
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QContextMenuEvent, QFont, QValidator
+from PySide6.QtGui import QContextMenuEvent, QFont
 from core.catalog_view import PieceView, VoiceEntry
 from core.locale import phrase, t, written
 from core.models import Headcount
 from core.sections import section_label
 from core.voice_edits import may_go_to, typed_headcount
 from ui.app import look
-from ui.app.edited_rows import EditedPainter, EditedRows, Gap
+from ui.app.edited_rows import REMOVES, EditedPainter, EditedRows, Gap, Understood
 from ui.app.parts import Field, Words, beside, suggest_voices
 from ui.app.rows import Drawn, Line, Press, RowState, badge, pill, width_of
 
 # 總譜那一列認它用的；聲部認分譜的編號，聲部組的標題認（_SECTION，哪一組，這一組的第幾段）：同一組可能分成兩段
 SCORE = "score"
 _SECTION = "section"
-# 垃圾桶的邊長、人數那一格的高與至少多寬，標記之間
-_TRASH, _PEOPLE_HEIGHT, _PEOPLE_WIDTH, _MARK_GAP = 26, 24, 50, 4
+# 人數那一格的高與至少多寬，標記之間
+_PEOPLE_HEIGHT, _PEOPLE_WIDTH, _MARK_GAP = 24, 50, 4
 # 人數那一格的右緣離底色的右緣、裡面的字離那一格
 _PEOPLE_EDGE, _PEOPLE_PAD = 6, 4
 
@@ -102,7 +102,7 @@ class _VoicePainter(EditedPainter):
         """一列的名稱、垃圾桶與人數在哪裡；每一列的人數一樣寬，上下才對得齊"""
         middle, width = box.center().y(), self.parent().people_width
         people = QRectF(box.right() - _PEOPLE_EDGE - width, middle - _PEOPLE_HEIGHT / 2, width, _PEOPLE_HEIGHT)
-        trash = QRectF(people.left() - 2 - _TRASH, middle - _TRASH / 2, _TRASH, _TRASH)
+        trash = QRectF(people.left() - 2 - look.TRASH, middle - look.TRASH / 2, look.TRASH, look.TRASH)
         left = box.left() + look.INSET - 2 + look.BADGE_ROOM - look.INLINE_PAD
         height = look.INLINE_FIELD_HEIGHT
         return _Zones(QRectF(left, middle - height / 2, trash.left() - _MARK_GAP - left, height), trash, people)
@@ -205,7 +205,7 @@ class _VoicePainter(EditedPainter):
             suggest_voices(editor, rows.candidates)
             editor.returnPressed.connect(lambda: self.finish(editor))  # 建議打開著時，Enter 不經過 eventFilter
         else:
-            editor.setValidator(_PeopleValidator(editor))
+            editor.setValidator(Understood(editor, typed_headcount))
         return editor
 
     def cell_words(self, data: VoiceEntry) -> str:
@@ -215,19 +215,7 @@ class _VoicePainter(EditedPainter):
     def cell_box(self, box: QRectF) -> QRectF:
         """名稱或人數那一格；沒填人數的從右邊往左放寬，看得到打了什麼"""
         zones = self.zones(box)
-        return zones.name if self.parent().editing is Cell.NAME else zones.people.adjusted(-_TRASH, 0, 0, 0)
-
-
-class _PeopleValidator(QValidator):
-    """看得懂的人數才收；打到一半的不擋"""
-
-    def validate(self, words: str, place: int):
-        """看不看得懂"""
-        try:
-            typed_headcount(words)
-        except ValueError:
-            return QValidator.Intermediate, words, place
-        return QValidator.Acceptable, words, place
+        return zones.name if self.parent().editing is Cell.NAME else zones.people.adjusted(-look.TRASH, 0, 0, 0)
 
 
 class VoiceRows(EditedRows):
@@ -251,7 +239,6 @@ class VoiceRows(EditedRows):
         self.people_width = float(_PEOPLE_WIDTH)
         self._piece: Optional[PieceView] = None
         self._folded: Set[str] = set()
-        self._is_refused = False                               # 按著不放的那個鍵剛剛沒有做（is_meant）
         self._clicking: Optional[Press] = None                 # 正在放開的這一下，是從哪裡按的
         self._asked: Any = None                                # 右鍵按在哪一列；選單開了就不留
 
@@ -447,17 +434,14 @@ class VoiceRows(EditedRows):
     def keyPressEvent(self, event):
         """F2 改名稱、Delete 刪掉、左右收合、按著 Alt 上下換位置；拿著的時候只認上下與 Esc（放回原處）"""
         row, key = self.currentRow(), event.key()
-        voice, is_moving = self.voice(self.current_key()), event.modifiers() & Qt.AltModifier and key in (Qt.Key_Up, Qt.Key_Down)
-        there = self.row_there(self.current_key())
-        if there and not self.is_carrying() and (is_moving or key in (Qt.Key_F2, Qt.Key_Delete, Qt.Key_Backspace)):
-            self._is_refused = event.isAutoRepeat() and self._is_refused or not self.is_meant()
-            if self._is_refused:
-                return
+        voice, there = self.voice(self.current_key()), self.row_there(self.current_key())
+        if there and self.refuses(event, Qt.Key_F2):
+            return
         if self.carry_key(event, voice.part_id if voice else None):
             return
         if voice and key == Qt.Key_F2:
             self.edit_cell(voice.part_id, Cell.NAME)
-        elif there and key in (Qt.Key_Delete, Qt.Key_Backspace):
+        elif there and key in REMOVES:
             if not event.isAutoRepeat():  # 按著不放只刪一個
                 self.removing.emit(there.part_id)
         elif voice and key == Qt.Key_Left:

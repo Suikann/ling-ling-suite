@@ -58,6 +58,12 @@ class TestSlashes(unittest.TestCase):
     def test_digits_alone_are_enough(self):
         self.assertEqual(typing("20270729"), "2027/07/29")
         self.assertEqual(typing("2027 7 29"), "2027/07/29")
+
+    def test_the_slash_it_added_gives_way_to_the_word_for_year(self):
+        for words in ("2027年7月29日", "116年7月29日", "民國116年7月29日"):
+            with self.subTest(words=words):
+                self.assertEqual(typing(words), words)
+                self.assertEqual(typed_date(typing(words), TODAY), date(2027, 7, 29))
         self.assertEqual(typing("2027729"), "2027/07/29")
         self.assertEqual(typing("0729"), "07/29")
         self.assertEqual(typing("1160729"), "116/07/29")

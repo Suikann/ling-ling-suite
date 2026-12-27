@@ -95,6 +95,8 @@ TITLE_LEAST = 180
 VALUE_LEAST = 200
 # 內容放得很寬時的上限（含左右的邊距）
 CONTENT_WIDTH = 820
+# 元件不限寬：Qt 的 QWIDGETSIZE_MAX，PySide6 沒有這個名字
+NO_LIMIT = 16777215
 # 譜庫的三欄：清單、樂器表的寬度；看譜分不到 VIEW_ROOM 時前兩欄用窄的
 LIST_WIDTH, LIST_NARROW = 256, 236
 SHEET_WIDTH, SHEET_NARROW = 304, 260
@@ -143,15 +145,15 @@ DAY_CELL = 38
 # 一項裡面的樂章往右縮多少；指揮與獨奏的欄位多寬
 MOVEMENT_INDENT = 34
 CREDIT_WIDTH = 150
-# 指揮、獨奏與要幾個人寫得下一排，至少要多寬
-CREDITS_ROOM = 660
-# 從譜庫挑曲目時，找東西的欄位最寬多少
-PICK_SEARCH_WIDTH = 220
+# 從譜庫挑曲目時，找東西的欄位多寬；標題那一排至少要多寬才放得下它
+PICK_SEARCH_WIDTH, PICK_ROOM = 220, 660
 # 這場人數：列高、譜上人數與這場人數兩欄多寬、之間多遠；聲部名稱最多用到多寬，數字才跟在旁邊
 STAGE_ROW = 38
 WRITTEN_WIDTH, STAGE_WIDTH, STAGE_GAP = 70, 76, 14
 STAGE_NAME_WIDTH = 200
 STAGE_FIELD_HEIGHT = 30
+# 清單上的垃圾桶：邊長
+TRASH = 26
 # 檔案拖進來時蓋上的框，圓角多大
 LANDING_RADIUS = 12
 # 看譜：紙離左右與上緣多遠、最寬多少、頁與頁之間，紙下面的影子散多開、往下偏多少

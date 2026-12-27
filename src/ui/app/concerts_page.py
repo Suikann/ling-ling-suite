@@ -11,14 +11,13 @@
 """
 from datetime import timedelta
 from functools import partial
-from typing import Any, Callable, FrozenSet, List, Optional, Sequence, TYPE_CHECKING
+from typing import Any, Callable, List, Optional, TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
 
 from core.catalog_steps import Spot
-from core.catalog_view import PieceEntry
 from core.concert_view import ConcertView
 from core.concerts import Pick
 from core.locale import phrase, t
@@ -28,10 +27,10 @@ from ui.app import look
 from ui.app.concert_list import ConcertList, concert_words
 from ui.app.doing import Done, do
 from ui.app.kept_field import DateField, KeptField
-from ui.app.parts import MenuEntry, PushButton, Text, band, column, open_menu, panel, row
+from ui.app.parts import MenuEntry, PushButton, Text, Words, band, column, open_menu, panel, row
 from ui.app.pick_page import PickPage
 from ui.app.piece_menu import on_huaxia_words
-from ui.app.program_rows import ProgramKey, ProgramRows
+from ui.app.program_rows import ProgramKey, ProgramRows, key_in, rows_in
 from ui.app.stage_pane import StagePane
 
 if TYPE_CHECKING:
@@ -59,9 +58,12 @@ class ConcertsPage(QWidget):
         self._core, self._window = core, window
         self._turns = core.turns                   # 上次重寫時是第幾次改
         self._concert_id = ""                      # 打開的是哪一場；還沒有演出時為空字串
+        self._opened_name: Words = ""              # 它叫什麼；被別台刪掉之後照樣說得出來
+        self._order: List[str] = []                # 上次重寫時每一場的先後（編號）
         self._chosen: Optional[ProgramKey] = None  # 曲目單選到哪一列
         self._place = 0                            # 它是曲目單的第幾列，不在了就到這裡
         self._is_picking = False                   # 右邊是從譜庫挑
+        self._misread: Words = ""                  # 最近一次說日期看不懂的那句話
         self._concerts = ConcertList(self._create, folded)
         self._concerts.opened.connect(self.open_concert)
         self._concerts.folded.connect(self.folded)
@@ -73,7 +75,7 @@ class ConcertsPage(QWidget):
         self._name.changed.connect(lambda concert_id, words: self._set_concert(concert_id, name=words))
         self._venue.changed.connect(lambda concert_id, words: self._set_concert(concert_id, venue=words))
         self._date.chosen.connect(lambda concert_id, stored: self._set_concert(concert_id, date=stored))
-        self._date.misread.connect(lambda words: window.say(phrase("concerts.date.misread", words=words)))
+        self._date.misread.connect(self._say_misread)
         self._more = PushButton(phrase("concerts.more"), self._open_more, icon_name="down")
         self._program = ProgramRows()
         self._program.picked.connect(self._choose)
@@ -97,17 +99,24 @@ class ConcertsPage(QWidget):
     # --- 打開哪一場、哪一首 ---
 
     def refresh(self):
-        """照現在的譜庫重寫每一欄；打開的那一場不在了就到清單的第一場，被別台電腦刪掉的說一聲"""
+        """照現在的譜庫重寫每一欄；打開的那一場不在了就到清單的第一場，人在這一頁時說是哪一場被別台電腦刪掉了"""
         views, turns = self._core.view.concerts, self._core.turns
         is_own, self._turns = turns != self._turns, turns  # 這台電腦改的、復原的
         shown = self._concert_id, self._chosen
+        order = [entry.id for entry in views.entries]
+        is_moved = self._concert_id in order and self._concert_id in self._order and (
+            order.index(self._concert_id) != self._order.index(self._concert_id)
+        )
+        self._order = order
         if views.concert(self._concert_id) is None:
-            if self._concert_id and not is_own:
-                self._window.say(phrase("concerts.gone"))
+            if self._concert_id and not is_own and self.isVisible() and not self._window.is_offering:
+                self._window.say(phrase("concerts.gone.named", name=self._opened_name))
             self._concert_id = views.entries[0].id if views.entries else ""
             self._chosen, self._is_picking = None, False
         self._concerts.show_concerts(views.entries, self._concert_id)
         self._write()
+        if is_own and is_moved:
+            self._concerts.show_open(self._concert_id)  # 改了日期移到別處去了，還看得到它
         if is_own:
             self._program.settle()
         elif shown != (self._concert_id, self._chosen):
@@ -160,9 +169,10 @@ class ConcertsPage(QWidget):
             self._program.reveal(self._chosen)
 
     def showEvent(self, event):
-        """到這一頁：焦點原本在別頁裡面的，換到曲目單"""
+        """到這一頁：焦點原本在別頁裡面的，換到曲目單；視窗縮到最小再還原（spontaneous）的不換"""
         super().showEvent(event)
-        QTimer.singleShot(0, self, self._leave_fields)
+        if not event.spontaneous():
+            QTimer.singleShot(0, self, self._leave_fields)
 
     def _leave_fields(self):
         """焦點在這一頁的，到曲目單"""
@@ -184,7 +194,8 @@ class ConcertsPage(QWidget):
         self._whole.setCurrentWidget(self._opened if concert else self._nothing)
         if concert is None:
             return
-        entry, is_past = concert.entry, self._is_past(concert)
+        entry, is_past = concert.entry, concert.is_past(self._core.today)
+        self._opened_name = concert_words(entry)
         self._name.show_value(entry.id, entry.name)
         self._date.show_date(entry.id, entry.date)
         self._venue.show_value(entry.id, entry.venue)
@@ -203,33 +214,23 @@ class ConcertsPage(QWidget):
             place = min(self._place, len(concert.rows) - 1) if key else 0
             row_id = concert.rows[place].id
             key = ProgramKey(row_id, concert.item_of(row_id).ids[0] == row_id)
-        item = concert.item_of(key.performance_id)
-        if key.is_item:
-            key = ProgramKey(item.rows[0].id, len(item.rows) > 1)
+        key = key_in(concert, key)
         self._place = [each.id for each in concert.rows].index(key.performance_id)
         return key
 
     def _write_right(self, concert: ConcertView, is_past: bool):
         """右邊：從譜庫挑、選到的那一首，或還沒有曲目"""
         views = self._core.view.concerts
+        self._add_button.setEnabled(not self._is_picking)
         if self._is_picking:
-            self._pick.show_pieces(self._core.view.pieces, _picks_in(concert, self._core.view.pieces))
+            self._pick.show_pieces(self._core.view.pieces, concert.picked(self._core.view.pieces))
             self._right.setCurrentWidget(self._pick)
         elif self._chosen is None:
             self._right.setCurrentWidget(self._no_program)
         else:
-            stages = [views.stage(row_id) for row_id in self._program_ids(concert)]
+            stages = [views.stage(row_id) for row_id in rows_in(concert, self._chosen)]
             self._stage.show_stages(stages, is_past)
             self._right.setCurrentWidget(self._stage)
-
-    def _program_ids(self, concert: ConcertView) -> List[str]:
-        """選到的是哪幾列：一整項的每個樂章，或單一列"""
-        item = concert.item_of(self._chosen.performance_id)
-        return list(item.ids) if self._chosen.is_item else [self._chosen.performance_id]
-
-    def _is_past(self, concert: ConcertView) -> bool:
-        """這一場已經演過"""
-        return concert.entry.day is not None and concert.entry.day < self._core.today
 
     # --- 改這一場 ---
 
@@ -256,8 +257,14 @@ class ConcertsPage(QWidget):
         self._do(lambda: self._core.add_concert(date=day.isoformat()), opened)
 
     def _set_concert(self, concert_id: str, **values: str):
-        """改名稱、日期或場地"""
-        self._do(lambda: self._core.set_concert(concert_id, **values))
+        """改名稱、日期或場地；日期改好了，剛才說看不懂的那句話收走"""
+        if self._do(lambda: self._core.set_concert(concert_id, **values)) and "date" in values:
+            self._window.unsay(self._misread)
+
+    def _say_misread(self, words: str):
+        """打的日期看不懂"""
+        self._misread = phrase("concerts.date.misread", words=words)
+        self._window.say(self._misread)
 
     def _open_more(self):
         """「更多」"""
@@ -282,7 +289,7 @@ class ConcertsPage(QWidget):
         self._chosen, self._is_picking = key, False
         concert = self._concert()
         self._chosen = self._nearest(concert)
-        self._write_right(concert, self._is_past(concert))
+        self._write_right(concert, concert.is_past(self._core.today))
 
     def _move(self, row_ids: List[str], follows: str):
         """換先後"""
@@ -307,10 +314,13 @@ class ConcertsPage(QWidget):
         self._window.say(phrase("concerts.copied", count=len(concert.items)))
 
     def _start_picking(self):
-        """「加曲目」"""
+        """「加曲目」；已經在挑時勾好的不動"""
+        if self._is_picking:
+            return
         self._is_picking, pieces = True, self._core.view.pieces
+        self._add_button.setEnabled(False)
         self._right.setCurrentWidget(self._pick)
-        self._pick.start(pieces, _picks_in(self._concert(), pieces))
+        self._pick.start(pieces, self._concert().picked(pieces))
 
     def _stop_picking(self):
         """不挑了，回到原本那一首"""
@@ -340,12 +350,13 @@ class ConcertsPage(QWidget):
         self._do(lambda: self._core.set_credits(row_id, **{column: words}), gone="concerts.row.gone")
 
     def _set_headcount(self, row_id: str, part_id: str, headcount):
-        """改這場人數"""
-        self._do(lambda: self._core.set_stage_headcount(row_id, part_id, headcount), gone="concerts.row.gone")
+        """改這場人數；那一首還在的話，不在的是聲部"""
+        gone = "library.voice.gone" if self._core.view.concerts.stage(row_id) else "concerts.row.gone"
+        self._do(lambda: self._core.set_stage_headcount(row_id, part_id, headcount), gone=gone)
 
     def _open_piece(self):
         """「開這首的譜」：到譜庫那一首、那個樂章"""
-        stage = self._core.view.concerts.stage(self._program_ids(self._concert())[0])
+        stage = self._core.view.concerts.stage(rows_in(self._concert(), self._chosen)[0])
         self.piece_wanted.emit(stage.row.piece_id, stage.row.movement_id)
 
     # --- 換譜庫、關閉視窗 ---
@@ -444,14 +455,3 @@ class ConcertsPage(QWidget):
         room = self._program_side.width() - 2 * look.PAD - look.GAP
         for button in buttons:
             button.show_icon(sum(each.full_width() for each in buttons) <= room)
-
-
-def _picks_in(concert: ConcertView, pieces: Sequence[PieceEntry]) -> FrozenSet[Pick]:
-    """已經在這場的；整首演的，它的每個樂章也算
-
-    Args:
-        concert: 哪一場
-        pieces: 譜庫的每一首
-    """
-    rows = {Pick(each.piece_id, each.movement_id) for each in concert.rows}
-    return frozenset(rows | {Pick(piece.id, each.id) for piece in pieces if Pick(piece.id) in rows for each in piece.movements})

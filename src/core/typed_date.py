@@ -19,6 +19,8 @@ from core.catalog_performances import parse_performance_date
 
 _SEPARATORS = r"[\s\-.。．／、/]+"
 _NO_YEAR = tuple(re.compile(pattern) for pattern in (r"(\d{1,2})/(\d{1,2})", r"(\d\d)(\d\d)", r"(\d{1,2})月(\d{1,2})日?"))
+# 自己補的斜線後面又打了「年」：2027/年
+_SLASHED_YEAR = re.compile(r"^(\d{3,4})/年")
 _ROC_TOGETHER = re.compile(r"(1\d\d)(\d\d)(\d\d)")
 # 2 月 29 日最多要往後找幾年
 _YEARS_AHEAD = 8
@@ -60,6 +62,11 @@ def day_of(stored: str) -> Optional[date]:
         return None
 
 
+def has_passed(day: Optional[date], today: date) -> bool:
+    """那一天過了，就是演過；沒有日期、看不懂的不算"""
+    return day is not None and day < today
+
+
 def day_text(stored: str) -> str:
     """譜庫裡存著的日期在畫面上的寫法：2027/07/17；不是日期的照原樣"""
     day = day_of(stored)
@@ -67,7 +74,9 @@ def day_text(stored: str) -> str:
 
 
 def slashed(typed: str) -> str:
-    """打字途中補上斜線：20270729、2027 7 29、1160729、0729 都不必自己打；有別的字時照原樣"""
+    """打字途中補上斜線：20270729、2027 7 29、1160729、0729 都不必自己打；接著打「年」時收回，有別的字時照原樣"""
+    if _SLASHED_YEAR.match(typed):
+        return _SLASHED_YEAR.sub(r"\1年", typed)
     words = re.sub(_SEPARATORS, "/", unicodedata.normalize("NFKC", typed)).lstrip("/")
     if re.search(r"[^0-9/]", words):
         return typed

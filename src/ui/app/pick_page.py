@@ -23,7 +23,7 @@ from core.movement_names import movement_title
 from core.piece_search import PieceSearch
 from ui.app import look
 from ui.app.parts import PushButton, SearchField, ShortText, Text, beside, column, panel, row
-from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, check_box, check_words, search_in, width_of
+from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, check_box, check_words, search_in, two_lines, width_of
 
 
 class PickKey(NamedTuple):
@@ -97,8 +97,7 @@ class _PickPainter(RowPainter):
         color, weight = "muted" if data.is_taken else "text", QFont.Normal if data.movement else QFont.Medium
         if data.movement:
             return [*texts, Drawn(data.words, QRectF(left, box.top(), right - left, box.height()), color, weight=weight, short=True)]
-        title = QRectF(left, box.top() + 6, right - left, 21)
-        below = QRectF(left, box.bottom() - 24, right - left, 18)
+        title, below = two_lines(left, right, box)
         return [
             *texts, Drawn(data.words, title, color, weight=weight, short=True),
             Drawn(data.about, below, "muted", look.CAPTION_SIZE, short=True),
@@ -136,7 +135,8 @@ class PickPage(QWidget):
         self._none = Text("", "muted")
         self.rows = _PickRows()
         self.rows.picked.connect(self._toggle)
-        search_in(self.words, self.rows, self._write)
+        self._best: Optional[PickKey] = None  # 打的字最像哪一列；靠樂章找到的是那個樂章
+        search_in(self.words, self.rows, self._write, self._best_row)
         inside = column()
         self._first = row(ShortText(phrase("concerts.pick"), "title"), None, self._cancel, self._accept, margin=look.PAD)
         self._second = row(margin=look.PAD)  # 放不下時找東西的欄位到下一排
@@ -153,11 +153,11 @@ class PickPage(QWidget):
     def resizeEvent(self, event):
         """找東西的欄位跟標題同一排，放不下就到下一排"""
         super().resizeEvent(event)
-        is_wide = self.width() >= look.CREDITS_ROOM
+        is_wide = self.width() >= look.PICK_ROOM
         home = self._first if is_wide else self._second
         if home.indexOf(self.words) < 0:
             home.insertWidget(1 if is_wide else 0, self.words)
-            self.words.setMaximumWidth(look.PICK_SEARCH_WIDTH if is_wide else look.CONTENT_WIDTH)
+            self.words.setMaximumWidth(look.PICK_SEARCH_WIDTH if is_wide else look.NO_LIMIT)
             self._second.setContentsMargins(look.PAD, 0, look.PAD, 0 if is_wide else look.GAP)
 
     def start(self, pieces: Sequence[PieceEntry], taken: FrozenSet[Pick]):
@@ -185,6 +185,7 @@ class PickPage(QWidget):
     def _write(self):
         """照打的字重寫每一列；已經整首都在這場的排到最後"""
         found = PieceSearch(self._pieces).found(self.words.text().strip())
+        self._best = PickKey(found[0].piece.id, found[0].movement.id) if found and found[0].movement else None
         pieces: Dict[str, PieceEntry] = {each.piece.id: each.piece for each in found}
         order = sorted(pieces.values(), key=lambda piece: all(pick in self._taken for pick in _picks_of(piece)))
         lines = []
@@ -204,6 +205,10 @@ class PickPage(QWidget):
         count = len(self._picked)
         self._accept.set_words(phrase("concerts.pick.accept.count", count=count) if count else phrase("concerts.pick.accept"))
         self._accept.setEnabled(bool(count))
+
+    def _best_row(self) -> int:
+        """按 Enter 勾第幾列：靠樂章名稱找到的是那個樂章，其他的是最上面那一列"""
+        return max(0, next((row for row in range(self.rows.count()) if self.rows.line(row).key == self._best), 0))
 
     def _toggle(self, key: PickKey):
         """勾或不勾一列；勾的是有樂章的那一首時，全部的樂章一起，只勾了一部分時是全勾"""

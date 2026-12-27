@@ -31,6 +31,9 @@ from ui.app import look
 from ui.app.icons import pixmap
 from ui.app.parts import SearchField, Words
 
+# 兩行字離列的上下緣，上面、下面那一行各多高
+_LINE_EDGE, _NAME_LINE, _BELOW_LINE = 6, 21, 18
+
 
 @dataclass(frozen=True)
 class Line:
@@ -181,6 +184,20 @@ def check_box(is_checked: Optional[bool], left: float, middle: float) -> Drawn:
     return Drawn(
         words, box, "on_accent", ground="accent", radius=look.CHECK_RADIUS, icon="minus" if is_checked is None else "tick",
         icon_size=look.CHECK,
+    )
+
+
+def two_lines(left: float, right: float, box: QRectF) -> Tuple[QRectF, QRectF]:
+    """兩行字的一列（look.TWO_LINE_ROW）：上面那一行的名稱、下面那一行的說明各在哪裡
+
+    Args:
+        left: 字的左緣
+        right: 字最多到哪裡
+        box: 這一列
+    """
+    return (
+        QRectF(left, box.top() + _LINE_EDGE, right - left, _NAME_LINE),
+        QRectF(left, box.bottom() - _LINE_EDGE - _BELOW_LINE, right - left, _BELOW_LINE),
     )
 
 
@@ -584,7 +601,7 @@ class DrawnList(QListView):
             self.pick(item.row())
 
 
-def search_in(field: SearchField, drawn: DrawnList, write: Callable[[], Any]) -> None:
+def search_in(field: SearchField, drawn: DrawnList, write: Callable[[], Any], best: Callable[[], int] = lambda: 0) -> None:
     """把找東西的欄位接上底下的清單
 
     打一個字就重寫清單，最像的在最上面；清掉就捲回選到的那一列。按 Enter 等於按最上面那一列，按下鍵走進清單：
@@ -594,6 +611,7 @@ def search_in(field: SearchField, drawn: DrawnList, write: Callable[[], Any]) ->
         field: 找東西的欄位
         drawn: 底下的清單
         write: 照 field 的文字以 drawn.fill 重寫每一列，最像的在最上面
+        best: 按 Enter 等於按第幾列；省略時是最上面那一列
     """
     def typed(words: str):
         """打了一個字，或清掉"""
@@ -606,7 +624,7 @@ def search_in(field: SearchField, drawn: DrawnList, write: Callable[[], Any]) ->
     def enter():
         """按了 Enter"""
         if field.text().strip() and drawn.count():
-            drawn.press(0)
+            drawn.press(best())
 
     def go_down():
         """按了下鍵"""

@@ -14,7 +14,7 @@ CatalogView.concerts 交出來的；跟其他檢視一樣不會變，譜庫改�
 from dataclasses import dataclass
 from datetime import date
 from functools import cached_property
-from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_constants import (
     SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
@@ -25,11 +25,15 @@ from core.catalog_models import (
 )
 from core.catalog_rows import Rows, model_of, models_of
 from core.catalog_voices import EditionVoices
+from core.concerts import Pick
 from core.models import Headcount
 from core.movement_names import movement_numeral, movement_title
 from core.program import Played, conductor_of, item_text, items_of, program_text, soloist_of
-from core.stage_headcounts import StageVoice, chosen_headcounts, needed, stage_voices
-from core.typed_date import day_of
+from core.stage_headcounts import StageVoice, chosen_headcounts, stage_voices
+from core.typed_date import day_of, has_passed
+
+if TYPE_CHECKING:
+    from core.catalog_view import PieceEntry
 
 
 @dataclass(frozen=True)
@@ -131,6 +135,19 @@ class ConcertView:
         """給做海報的人的文字，一項一行"""
         return program_text([item.rows for item in self.items])
 
+    def is_past(self, today: date) -> bool:
+        """已經演過了"""
+        return has_passed(self.entry.day, today)
+
+    def picked(self, pieces: Iterable["PieceEntry"]) -> FrozenSet[Pick]:
+        """已經排進這場的；整首演的，它的每個樂章也算
+
+        Args:
+            pieces: 譜庫的每一首（CatalogView.pieces）
+        """
+        rows = {Pick(each.piece_id, each.movement_id) for each in self.rows}
+        return frozenset(rows | {Pick(piece.id, each.id) for piece in pieces if Pick(piece.id) in rows for each in piece.movements})
+
     def item_of(self, performance_id: str) -> Optional[ProgramItem]:
         """一列在哪一項；已經不在這場時為 None"""
         return next((item for item in self.items if performance_id in item.ids), None)
@@ -150,11 +167,6 @@ class StageView:
     row: ProgramRow
     item: ProgramItem
     voices: Tuple[StageVoice, ...]
-
-    @property
-    def needed(self) -> Headcount:
-        """這場總共要幾個人"""
-        return needed(self.voices)
 
 
 @dataclass(frozen=True)

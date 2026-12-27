@@ -43,7 +43,8 @@ class KeptField(Field):
         self._owner: Any = None
         self._shown = ""  # 沒有人改時寫什麼
         self._icon_name = icon_name
-        self._is_held = False  # 正去點一份清單，那一下按完才收
+        self._is_held = False      # 正去點一份清單，那一下按完才收
+        self._is_choosing = False  # 正打開日曆挑：打到一半的還不算打好
         if icon_name:
             self.setTextMargins(look.ICON + look.GAP, 0, 0, 0)
         self.editingFinished.connect(self._finish)
@@ -65,6 +66,10 @@ class KeptField(Field):
             self.setText(words)
         self.setCursorPosition(0 if not self.hasFocus() else len(words))
 
+    def hand_to(self, owner: Any):
+        """同一個東西換了編號（一項的第一個樂章被別台拿掉）：打到一半的跟著過去，不收"""
+        self._owner = owner
+
     def commit(self):
         """收好打的；沒有改就沒有事"""
         words, owner = self.text().strip(), self._owner
@@ -78,7 +83,7 @@ class KeptField(Field):
 
     def _finish(self):
         """按了 Enter，或離開了欄位"""
-        if not self._is_held:
+        if not self._is_held and not self._is_choosing:
             self.commit()
 
     def focusOutEvent(self, event):
@@ -178,15 +183,28 @@ class DateField(KeptField):
         self.setText(self._shown)
 
     def open_calendar(self):
-        """打開日曆，從現在的那一天看起"""
+        """打開日曆，從現在的那一天看起；打到一半的字不先說看不懂，挑好就換成挑的，沒挑就留著接著打"""
         owner, day = self._owner, day_of(self._stored)
+        self._is_choosing = True
 
         def picked(new: date):
             """點了一天；日曆開著時換到別場的不算"""
-            if owner == self._owner and new != day_of(self._stored):
+            if owner != self._owner:
+                return
+            is_same = new == day_of(self._stored)
+            self._shown = day_text(new.isoformat())
+            self.setText(self._shown)
+            if not is_same:
                 self.chosen.emit(owner, new.isoformat())
+
+        def closed():
+            """日曆關了；焦點已經在別處的，打到一半的照平常收"""
+            self._is_choosing = False
+            if not self.hasFocus():
+                self.commit()
         panel = MonthPanel(self, day, self._today(), self._busy())
         panel.picked.connect(picked)
+        panel.destroyed.connect(lambda: QTimer.singleShot(0, self, closed))
         panel.open_at(self.mapToGlobal(QPoint(0, self.height() + look.MENU_GAP)))
 
     def mousePressEvent(self, event):

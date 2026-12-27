@@ -7,9 +7,9 @@
     pane.show_stages([view.concerts.stage(row_id)], is_past=False)
     pane.rows.counted.connect(core.set_stage_headcount)
 """
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence, Tuple
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QEvent, QTimer, Signal
 from PySide6.QtWidgets import QGridLayout, QWidget
 
 from core.concert_view import StageView
@@ -33,6 +33,7 @@ class StagePane(QWidget):
         """
         super().__init__()
         self._stages: Sequence[StageView] = ()
+        self._item: Tuple[str, ...] = ()  # 寫著的那一項是哪幾列
         self._assigned: Optional[int] = None
         self._is_past = False
         self._title = ShortText("", "title")
@@ -50,7 +51,7 @@ class StagePane(QWidget):
         self._credits.setHorizontalSpacing(look.GAP)
         self._credits.setVerticalSpacing(look.GAP)
         self._below = row(None, margin=look.PAD)  # 放不下時幾個人寫在底下
-        inside = column()
+        inside = self._inside = column()
         top = band(self._title, self._open, ground="canvas")
         top.layout().setStretch(0, 1)
         inside.addWidget(top)
@@ -77,8 +78,11 @@ class StagePane(QWidget):
         first, item = stages[0], stages[0].item
         self._title.set_words((first.row.full_title if len(stages) == 1 else item.text) or phrase("concerts.piece.gone"))
         owner = item.rows[0].id  # 一項一個：認第一個樂章
-        self.conductor.show_value(owner, item.conductor)
-        self.soloist.show_value(owner, item.soloist)
+        for field, words in ((self.conductor, item.conductor), (self.soloist, item.soloist)):
+            if set(item.ids) & set(self._item) and owner != self._item[0]:
+                field.hand_to(owner)  # 還是這一項，只是第一個樂章被別台拿掉、換了先後
+            field.show_value(owner, words)
+        self._item = item.ids
         self._open.setEnabled(not first.row.is_gone)
         has_voices = any(stage.voices for stage in stages)
         self._why.set_words("" if has_voices else phrase("concerts.piece.deleted" if first.row.is_gone else "concerts.no_voices"))
@@ -103,7 +107,7 @@ class StagePane(QWidget):
 
     def _write_people(self):
         """「已排 18／37 人」；還沒發過的寫還沒排人"""
-        count = headcount_words(needed([voice for stage in self._stages for voice in stage.voices]))
+        count = headcount_words(needed(stage.voices for stage in self._stages))
         is_sent = any(stage.row.is_sent for stage in self._stages)
         words: Words = ""
         if self._assigned is not None:
@@ -115,15 +119,31 @@ class StagePane(QWidget):
         else:
             words = phrase("concerts.unassigned", count=count) if count else phrase("concerts.unassigned.only")
         self._people.set_words(words)
+        self._fit()
 
     def resizeEvent(self, event):
-        """寬的時候指揮、獨奏與幾個人寫成一排，放不下就一排一個"""
+        """寬度變了，重新看放不放得下"""
         super().resizeEvent(event)
         self._open.show_icon(self.width() >= look.VIEW_ROOM)
-        is_wide = self.width() >= look.CREDITS_ROOM
+        self._fit()
+
+    def changeEvent(self, event):
+        """換語言、換字型之後字長變了"""
+        super().changeEvent(event)
+        if event.type() in (QEvent.LanguageChange, QEvent.FontChange):
+            QTimer.singleShot(0, self, self._fit)
+
+    def _fit(self):
+        """指揮、獨奏與幾個人放得下就寫成一排，放不下就一排一個"""
+        words = [each.sizeHint().width() for each in (*self._names, self._people)]
+        # 兩個欄位、五塊之間，最後空一塊把幾個人推到右邊
+        needs = sum(words) + 2 * look.CREDIT_WIDTH + 5 * look.GAP + 2 * look.PAD
+        is_wide = self.width() >= needs
         if is_wide is not self._is_wide:
             self._is_wide = is_wide
             self._lay_credits()
+            self._inside.invalidate()  # 正在換大小的時候換了位置，Qt 不會自己再排一次
+            self._inside.activate()
 
     def _lay_credits(self):
         """排指揮、獨奏與幾個人"""
@@ -135,7 +155,7 @@ class StagePane(QWidget):
             line, left = (0, 2 * place) if self._is_wide else (place, 0)
             self._credits.addWidget(name, line, left)
             self._credits.addWidget(field, line, left + 1)
-            field.setMaximumWidth(look.CREDIT_WIDTH if self._is_wide else look.CONTENT_WIDTH)
+            field.setMaximumWidth(look.CREDIT_WIDTH if self._is_wide else look.NO_LIMIT)
         if self._is_wide:
             self._credits.addWidget(self._people, 0, 5)
         else:

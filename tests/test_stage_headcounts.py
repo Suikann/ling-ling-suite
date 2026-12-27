@@ -5,6 +5,7 @@
 import os
 import sys
 import unittest
+from dataclasses import replace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -41,8 +42,16 @@ class TestOneVoice(unittest.TestCase):
     def test_people_needed_leaves_out_the_unused(self):
         voices = [voice("a", "梆笛", Headcount(2), Headcount(0)), voice("b", "二胡", Headcount(6), Headcount(8)),
                   voice("c", "琵琶", Headcount(2)), voice("d", "鑼", Headcount())]
-        self.assertEqual(needed(voices).text(), "10")
-        self.assertEqual(needed([*voices, voice("e", "合唱", Headcount(4), None)]).text(), "14")
+        self.assertEqual(needed([voices]).text(), "10")
+        self.assertEqual(needed([[*voices, voice("e", "合唱", Headcount(4), None)]]).text(), "14")
+
+    def test_the_same_people_play_every_movement(self):
+        """每個聲部取各樂章最多的；同一個樂章裡同名的是不同的人"""
+        first = [voice("a", "梆笛", Headcount(2)), voice("b", "二胡", Headcount(6), Headcount(0))]
+        second = [voice("c", "梆笛", Headcount(1)), voice("d", "二胡", Headcount(4)), voice("e", "二胡", Headcount(3))]
+        self.assertEqual(needed([first, second]).text(), "9")
+        whole = [replace(each, movement="Ⅰ") for each in first] + [replace(each, movement="Ⅱ") for each in second]
+        self.assertEqual(needed([whole]).text(), "9")
 
 
 class TestOnTheSheet(unittest.TestCase):

@@ -312,7 +312,6 @@ class TestStageHeadcounts(ConcertCase):
         self.assertEqual(self.counts(here), [("梆笛", "0", True), ("二胡 I", "8", True), ("大鑼", "", False)])
         self.assertEqual(self.counts(there), [("梆笛", "2", False), ("二胡 I", "6", False), ("大鑼", "", False)])
         self.assertEqual([voice.headcount.text() for voice in self.core.view.piece(self.breeze).voices], ["2", "6", ""])
-        self.assertEqual(self.core.view.concerts.stage(here).needed.text(), "8")
         self.core.set_headcount(erhu.part_id, Headcount(4))
         self.assertEqual((self.counts(here)[1], self.counts(there)[1]), (("二胡 I", "8", True), ("二胡 I", "4", False)))
 

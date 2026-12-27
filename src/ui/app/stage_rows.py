@@ -15,14 +15,14 @@ from dataclasses import dataclass
 from typing import Any, List, NamedTuple, Optional, Sequence
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QFont, QValidator
+from PySide6.QtGui import QFont
 
 from core.concert_view import StageView
 from core.locale import phrase, t, written
 from core.models import Headcount
 from core.stage_headcounts import StageVoice, typed_stage_headcount
 from ui.app import look
-from ui.app.edited_rows import EditedPainter, EditedRows
+from ui.app.edited_rows import EditedPainter, EditedRows, Understood
 from ui.app.parts import Field, beside
 from ui.app.rows import Drawn, DrawnList, Line, RowState, badge, pill, width_of
 
@@ -110,7 +110,7 @@ class _StagePainter(EditedPainter):
         """改這場人數的欄位"""
         editor = Field(phrase("concerts.column.stage"), lambda _words: None)
         editor.setAlignment(Qt.AlignHCenter)
-        editor.setValidator(_StageValidator(editor))
+        editor.setValidator(Understood(editor, typed_stage_headcount))
         return editor
 
     def cell_words(self, data: StageVoice) -> str:
@@ -120,18 +120,6 @@ class _StagePainter(EditedPainter):
     def cell_box(self, box: QRectF) -> QRectF:
         """這場人數那一格"""
         return self.zones(box).stage
-
-
-class _StageValidator(QValidator):
-    """看得懂的才收；打到一半的不擋"""
-
-    def validate(self, words: str, place: int):
-        """看不看得懂"""
-        try:
-            typed_stage_headcount(words)
-        except ValueError:
-            return QValidator.Intermediate, words, place
-        return QValidator.Acceptable, words, place
 
 
 class StageColumns(DrawnList):

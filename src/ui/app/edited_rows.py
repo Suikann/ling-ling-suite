@@ -19,10 +19,10 @@
     else:
         self.write(chosen)
 """
-from typing import Any, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, Type
+from typing import Any, Callable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, Type
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPen, QValidator
 from PySide6.QtWidgets import QAbstractItemDelegate, QApplication, QWidget
 
 from ui.app import look
@@ -33,11 +33,36 @@ from ui.app.rows import DrawnList, Press, RowPainter
 _SCROLL_EDGE, _SCROLL_STEP, _SCROLL_EVERY = 24, 12, 30
 
 
+# 刪掉選到的那一列的鍵
+REMOVES = (Qt.Key_Delete, Qt.Key_Backspace)
+
+
 class Gap(NamedTuple):
     """兩列之間：放在哪一列（key，最前面是空字串）後面，線畫在第幾列底下，算在哪一段（沒有分段的是空字串）"""
     follows: str
     row: int
     section: str = ""
+
+
+class Understood(QValidator):
+    """看得懂的才收；打到一半的不擋"""
+
+    def __init__(self, parent: Field, read: Callable[[str], Any]):
+        """
+        Args:
+            parent: 哪個欄位
+            read: 看懂打的字；看不懂時丟出 ValueError
+        """
+        super().__init__(parent)
+        self._read = read
+
+    def validate(self, words: str, place: int):
+        """看不看得懂"""
+        try:
+            self._read(words)
+        except ValueError:
+            return QValidator.Intermediate, words, place
+        return QValidator.Acceptable, words, place
 
 
 class EditedPainter(RowPainter):
@@ -128,6 +153,7 @@ class EditedRows(DrawnList):
         self.editing: Any = None                               # 現在改的是哪一格
         self._home = home
         self._is_astray = False                                # 見 is_meant
+        self._is_refused = False                               # 按著不放的那個鍵剛剛沒有做（refuses）
         self._is_waiting = False                               # 改到一半時背後換了內容，做完要重寫
         self._waiting: Any = None                              # 那時選到的不在了就到這一列；清單空了是 None
         self._called: Any = ""                                 # 同樣改到一半時有人要帶到這一列（復原），做完再去
@@ -236,6 +262,14 @@ class EditedRows(DrawnList):
         if is_astray:
             self.vanished.emit()
         return not is_astray
+
+    def refuses(self, event, *keys: Qt.Key) -> bool:
+        """刪掉、按著 Alt 換位置，與 keys 這幾個鍵：選到的剛被別台刪掉、自己移到下一列時不做；按著不放的接著也不做"""
+        is_moving = event.modifiers() & Qt.AltModifier and event.key() in (Qt.Key_Up, Qt.Key_Down)
+        if self.is_carrying() or not (is_moving or event.key() in (*REMOVES, *keys)):
+            return False
+        self._is_refused = event.isAutoRepeat() and self._is_refused or not self.is_meant()
+        return self._is_refused
 
     def settle(self):
         """選到的那一列是這台電腦做了什麼才不見的，或已經說過了：接著的那一列就算人選的"""

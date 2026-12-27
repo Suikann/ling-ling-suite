@@ -208,6 +208,15 @@ class AppWindow(QMainWindow):
         action = undo or (partial(self._undo_told, self._undo_catalog, self._told_at) if undoable else None)
         self._toast.say(words, phrase("window.undo"), action) if action else self._toast.say(words)
 
+    def unsay(self, words: Words):
+        """下方說的還是這一句的話收走：說的那件事已經解決了"""
+        self._toast.unsay(words)
+
+    @property
+    def is_offering(self) -> bool:
+        """下方那句話附著「復原」這種按鈕；別人做的事不蓋掉它"""
+        return self._toast.is_offering
+
     def set_notice(self, key: str, notice: Optional[Notice]):
         """在上方放一件需要人決定、或沒做成的事；同一個 key 只有一條
 

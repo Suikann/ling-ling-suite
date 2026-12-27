@@ -21,20 +21,29 @@ from PySide6.QtGui import QFont
 from core.concert_view import ConcertView, ProgramItem, ProgramRow
 from core.locale import phrase, t, written
 from ui.app import look
-from ui.app.edited_rows import EditedRows, Gap
+from ui.app.edited_rows import REMOVES, EditedRows, Gap
 from ui.app.parts import beside
-from ui.app.rows import Drawn, Line, RowPainter, RowState, badge, width_of
-
-# 垃圾桶的邊長
-_TRASH = 26
-# 兩行字離列的上下緣
-_EDGE = 6
+from ui.app.rows import Drawn, Line, RowPainter, RowState, badge, two_lines, width_of
 
 
 class ProgramKey(NamedTuple):
     """清單的一列：演出紀錄的編號；一整項（好幾個樂章）的那一列是它的第一個樂章的，is_item 是 True"""
     performance_id: str
     is_item: bool = False
+
+
+def key_in(concert: ConcertView, key: Optional[ProgramKey]) -> Optional[ProgramKey]:
+    """這一列現在是哪一列：一項拆開、連起來之後，一整項的那一列認的樂章可能不一樣了；已經不在時為 None"""
+    item = concert.item_of(key.performance_id) if key is not None else None
+    if item is None:
+        return None
+    return ProgramKey(item.rows[0].id, True) if key.is_item and len(item.rows) > 1 else ProgramKey(key.performance_id)
+
+
+def rows_in(concert: ConcertView, key: ProgramKey) -> List[str]:
+    """這一列是哪幾筆演出紀錄：一整項的每個樂章，或單一列"""
+    item = concert.item_of(key.performance_id)
+    return list(item.ids) if key.is_item and item else [key.performance_id]
 
 
 @dataclass(frozen=True)
@@ -88,7 +97,7 @@ class _ProgramPainter(RowPainter):
         """垃圾桶在哪裡：發了沒有的左邊"""
         state = width_of(data.state, self.font(), look.CAPTION_SIZE) + look.GAP if data.state else 0
         right = box.right() - look.INSET - state
-        return QRectF(right - _TRASH, box.center().y() - _TRASH / 2, _TRASH, _TRASH)
+        return QRectF(right - look.TRASH, box.center().y() - look.TRASH / 2, look.TRASH, look.TRASH)
 
     def texts(self, data: _Row, box: QRectF, state: RowState) -> List[Drawn]:
         """編號、寫什麼、指揮與獨奏、垃圾桶、發了沒有"""
@@ -107,8 +116,7 @@ class _ProgramPainter(RowPainter):
         if data.is_movement:
             texts.append(Drawn(data.words, QRectF(left, box.top(), right - left, box.height()), color, short=True))
             return texts
-        title = QRectF(left, box.top() + _EDGE, right - left, 21)
-        below = QRectF(left, box.bottom() - _EDGE - 18, right - left, 18)
+        title, below = two_lines(left, right, box)
         return [
             badge(str(data.item.number), box.left() + look.INSET, box.center().y()),
             Drawn(data.words, title, color, weight=QFont.Medium, short=True),
@@ -127,8 +135,7 @@ class ProgramRows(EditedRows):
         super().__init__(phrase("concerts.program"), _ProgramPainter)
         self._concert: Optional[ConcertView] = None
         self._is_past = False
-        self._clicked = ""        # 正在放開的這一下，是在哪一塊按的
-        self._is_refused = False  # 按著不放的那個鍵剛剛沒有做（is_meant）
+        self._clicked = ""  # 正在放開的這一下，是在哪一塊按的
 
     # --- 內容 ---
 
@@ -162,22 +169,16 @@ class ProgramRows(EditedRows):
         self.fill(lines, self.nearest(chosen))
 
     def nearest(self, key: Optional[ProgramKey]) -> Optional[ProgramKey]:
-        """這一列現在是哪一列：一項拆開、連起來之後，一整項的那一列可能不一樣了；已經不在時為 None"""
-        if key is None or self._concert is None:
-            return None
-        item = self._concert.item_of(key.performance_id)
-        if item is None:
-            return None
-        return ProgramKey(item.rows[0].id, True) if key.is_item and len(item.rows) > 1 else ProgramKey(key.performance_id)
+        """這一列現在是哪一列（key_in）"""
+        return key_in(self._concert, key) if self._concert is not None else None
 
     def is_there(self, key: Any) -> bool:
         """這一列還在"""
         return key is not None and self.nearest(key) == key
 
     def ids_of(self, key: ProgramKey) -> List[str]:
-        """這一列是哪幾筆演出紀錄：一整項的每個樂章，或單一列"""
-        item = self._concert.item_of(key.performance_id)
-        return list(item.ids) if key.is_item and item else [key.performance_id]
+        """這一列是哪幾筆演出紀錄（rows_in）"""
+        return rows_in(self._concert, key)
 
     # --- 換先後 ---
 
@@ -244,17 +245,20 @@ class ProgramRows(EditedRows):
         else:
             self.pick(row)
 
+    def pick(self, row: int):
+        """選這一列；本來就選著的也送：右邊可能是從譜庫挑，點它就是回到那一首"""
+        if self.line(row).key == self.chosen():
+            self.settle()
+            self.picked.emit(self.chosen())
+        else:
+            super().pick(row)
+
     def keyPressEvent(self, event):
         """Delete 拿掉，按著 Alt 上下換位置；選到的剛被別台拿掉、移到下一列時不做，說一聲"""
-        key, code = self.current_key(), event.key()
-        is_moving = event.modifiers() & Qt.AltModifier and code in (Qt.Key_Up, Qt.Key_Down)
-        if key is not None and not self.is_carrying() and (is_moving or code in (Qt.Key_Delete, Qt.Key_Backspace)):
-            self._is_refused = event.isAutoRepeat() and self._is_refused or not self.is_meant()
-            if self._is_refused:
-                return
-        if self.carry_key(event, key):
+        key = self.current_key()
+        if key is not None and self.refuses(event) or self.carry_key(event, key):
             return
-        if key is not None and code in (Qt.Key_Delete, Qt.Key_Backspace):
+        if key is not None and event.key() in REMOVES:
             if not event.isAutoRepeat():
                 self.removing.emit(self.ids_of(key))
         else:

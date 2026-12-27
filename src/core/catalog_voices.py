@@ -201,11 +201,11 @@ class EditionVoices:
             for _, part in voice_parts(rows):
                 key = voice_key(part.instrument_name)
                 name, count = merged.get(key, (part.instrument_name, Headcount()))
-                merged[key] = (name, _larger(count, part_headcount(part)))
+                merged[key] = (name, larger(count, part_headcount(part)))
         return list(merged.values())
 
 
-def _larger(a: Headcount, b: Headcount) -> Headcount:
+def larger(a: Headcount, b: Headcount) -> Headcount:
     """兩個樂章同一聲部的人數合在一起：最少、最多各取大的，其中一個是「以上」就是「以上」"""
     def most(x: Optional[int], y: Optional[int]) -> Optional[int]:
         """兩個可能留空的數取大的（都留空時留空）"""

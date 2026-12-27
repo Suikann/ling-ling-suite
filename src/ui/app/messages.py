@@ -132,6 +132,7 @@ class Toast(QFrame):
         self.setProperty("ground", "toast")
         self._action: Optional[Callable[[], Any]] = None
         self._held: Optional[Callable[[], Any]] = None  # 按下按鈕的那一刻，這句話附的是什麼
+        self._said: Words = ""
         self._words = ShortText("")
         self._button = PushButton("", self._press, kind="toast")
         self._button.setFocusPolicy(Qt.TabFocus)  # 按它不算離開正在打字的欄位
@@ -152,7 +153,7 @@ class Toast(QFrame):
             button: 附的按鈕叫什麼：「復原」或「重做」
             action: 按了做什麼；不附按鈕時是 None
         """
-        self._action = action
+        self._action, self._said = action, words
         self._words.set_words(words)
         self._button.set_words(button)
         self._button.setVisible(action is not None)
@@ -160,6 +161,16 @@ class Toast(QFrame):
         self.show()
         self.raise_()
         self._timer.start(_UNDOABLE if action else _TOLD)
+
+    @property
+    def is_offering(self) -> bool:
+        """正說著一句，附著按鈕"""
+        return self.isVisible() and self._action is not None
+
+    def unsay(self, words: Words):
+        """說的還是這一句時收起來"""
+        if words and self._said == words:
+            self.hide()
 
     def outdate(self):
         """又改了別的：附著的按鈕指的已經不是這句話說的那件事，收起來"""

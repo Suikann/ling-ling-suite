@@ -22,7 +22,7 @@ from core.catalog_models import Performance, Piece, PieceListing
 from core.locale import get_locale, t, t_in
 from core.models import Headcount
 from core.sections import section_label
-from core.typed_date import day_of
+from core.typed_date import day_of, has_passed
 
 
 def voice_text(name: str, headcount: Headcount, locale: str) -> str:
@@ -82,7 +82,7 @@ def last_performed(performances: Iterable[Performance], today: Optional[date] = 
     dates: Dict[str, str] = {}
     for performance in performances:
         written, status, day = performance.performance_date.strip(), performance.status.strip(), day_of(performance.performance_date)
-        is_past = today is not None and day is not None and day < today and status != PerformanceStatus.CANCELLED.value
+        is_past = today is not None and has_passed(day, today) and status != PerformanceStatus.CANCELLED.value
         if written and (is_past or status == PerformanceStatus.PERFORMED.value):
             dates[performance.piece_id] = max(dates.get(performance.piece_id, ""), written)
     return dates

@@ -16,12 +16,13 @@
 """
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_headers import in_language
 from core.catalog_models import ConcertHeadcount
-from core.catalog_voices import EditionVoices, asked_headcount, has_file, part_headcount
+from core.catalog_voices import EditionVoices, asked_headcount, has_file, larger, part_headcount
 from core.models import Headcount, sum_headcounts
 from core.movement_names import movement_numeral
 
@@ -107,9 +108,22 @@ def stage_voices(
     )
 
 
-def needed(voices: Sequence[StageVoice]) -> Headcount:
-    """這場總共要幾個人；不用的與沒填人數的不算"""
-    return sum_headcounts(voice.now for voice in voices)
+def needed(stages: Iterable[Sequence[StageVoice]]) -> Headcount:
+    """一首（或一項的每個樂章）這場總共要幾個人；不用的與沒填人數的不算
+
+    同一批人演各樂章，所以每個聲部取各樂章最多的，再加起來；同一個樂章裡同名的是不同的人。
+
+    Args:
+        stages: 每個樂章的聲部；整首演、只有各樂章有樂器表的也一樣，看 StageVoice.movement
+    """
+    most: Dict[Tuple[str, int], Headcount] = {}
+    for stage in stages:
+        met = Counter()
+        for voice in stage:
+            met[(voice.movement, voice.name)] += 1
+            key = voice.name, met[(voice.movement, voice.name)]
+            most[key] = larger(most.get(key, Headcount()), voice.now)
+    return sum_headcounts(most.values())
 
 
 def typed_stage_headcount(text: str) -> Optional[Headcount]:
