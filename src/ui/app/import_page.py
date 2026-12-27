@@ -1,19 +1,27 @@
 # -*- coding: utf-8 -*-
 """
-匯入頁：泠靈猜的曲名、哪份是總譜、每份分譜是哪個聲部，猜錯的在這裡改
+匯入頁：泠靈猜的曲名、哪份是總譜、每份分譜是哪個聲部，猜錯的在這裡改；譜庫已有同名的在這裡選怎麼放
 
-改的都在 ImportDraft（core/import_draft.py）上，按「匯入譜庫」才交出去；抄檔、寫進譜庫與留著改到一半的都由譜庫那一頁做。
+一次看一首。一起放進來好幾首時寫第幾首，可以說是不是同一套的樂章：是的話曲名、作曲家與怎麼放整套共用，一次匯入整套；
+不是的話一首一首匯入，或照同樣的選法一起放。沒有檔的一首（先建曲目）只有曲名與作曲家。
+
+改的都在 ImportBatch 與 ImportDraft（core/import_draft.py）上，按「匯入譜庫」才交出去；抄檔、寫進譜庫與留著改到一半的都由譜庫那一頁做。
 """
 from dataclasses import dataclass
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Sequence, Tuple
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QAbstractItemDelegate, QGridLayout, QWidget
+from core.catalog_import import Changes, PieceImport, changes_of, movement_of
+from core.catalog_namesakes import Asks, Lacks, Namesake, Question
+from core.catalog_view import CatalogView
 from core.constants import CompressionProblem
-from core.import_draft import DraftFile, FileKind, ImportDraft
+from core.import_draft import DraftFile, FileKind, ImportBatch, ImportDraft
 from core.locale import phrase, t, written
+from core.movement_guess import MovementName
 from ui.app import look
-from ui.app.parts import Field, PushButton, ShortText, Text, Words, band, beside, column, open_menu, panel, row
+from ui.app.parts import Field, PushButton, ShortText, Switch, Text, Words, band, beside, column, open_menu, panel, row
+from ui.app.question_box import QuestionBox, namesake_words
 from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, badge, button, width_of
 
 _KINDS = {
@@ -91,7 +99,7 @@ class _FilePainter(RowPainter):
         lit = {"ground": "field", "radius": look.INLINE_FIELD_RADIUS} if is_part and state.lit else {}
         texts.append(Drawn(written(data.title), name, color, weight=QFont.Medium, short=True, pad=look.INLINE_PAD, **lit))
         below = QRectF(left, box.bottom() - _EDGE - 20, right - left, 20)
-        words = written(beside(file.name, phrase("import.pages", count=file.file.pages) if file.file.pages else ""))
+        words = written(beside(file.shown, phrase("import.pages", count=file.file.pages) if file.file.pages else ""))
         if data.warning:
             warning = written(data.warning)
             width = width_of(warning, self.font(), look.CAPTION_SIZE)
@@ -189,29 +197,53 @@ class _FileList(DrawnList):
         self.changing.emit(self.line(row).key, self._zones(row)[0].bottomLeft().toPoint())
 
 
+@dataclass(frozen=True)
+class ImportOrder:
+    """按了「匯入譜庫」：要放什麼
+
+    Attributes:
+        drafts: 放的是哪幾首
+        suites: 每一首的內容；同一套的樂章在同一個裡面（CatalogCore.import_pieces）。先建曲目時是空的
+    """
+    drafts: Tuple[ImportDraft, ...]
+    suites: Tuple[Tuple[PieceImport, ...], ...] = ()
+
+
 class ImportPage(QWidget):
     """匯入頁"""
 
-    accepted = Signal(object)  # 按了「匯入譜庫」：PieceImport
+    accepted = Signal(object)  # 按了「匯入譜庫」：ImportOrder
     cancelled = Signal()
-    retitled = Signal()        # 人改了曲名
+    retitled = Signal()        # 人改了曲名、樂章，或是不是同一套
 
-    def __init__(self, known: Callable[[str, str], bool]):
+    def __init__(self, view: Callable[[], CatalogView]):
         """
         Args:
-            known: （曲名，作曲家）譜庫是不是已經有
+            view: 現在的譜庫，看有沒有同名的
         """
         super().__init__()
-        self._known, self._draft = known, ImportDraft("", ())
+        self._view, self._draft = view, ImportDraft("", ())
+        self._batch = ImportBatch("", [self._draft], [MovementName()], False)
+        self._asked = Question(Asks.NOTHING)
         self._importing = self._blocked = False
+        self._name = Text(phrase("import.title"), "title")
+        self._place = Text("", "muted")
+        self._suite = Switch(phrase("import.suite"), self._take_as_suite)
         self._title = Field(phrase("import.field.title"), lambda words: self._write("title", words))
         self._composer = Field(phrase("import.field.composer"), lambda words: self._write("composer", words))
+        self._movement = Field(
+            phrase("import.field.movement"), lambda words: self._write("movement", words), phrase("import.field.movement.hint"),
+        )
+        self._question = QuestionBox()
+        self._question.chosen.connect(self._show_about)
+        self._question.typed.connect(self._show_about)
         self._count, self._warning = Text("", "muted"), ShortText("", "warn")
         self._files = _FileList()
         self._files.changing.connect(self._open_kinds)
         self._files.renamed.connect(self._rename)
         self._cancel = PushButton(phrase("import.cancel"), self.cancelled.emit)
-        self._accept = PushButton(phrase("import.accept"), lambda: self.accepted.emit(self._draft.chosen()), "main")
+        self._accept_all = PushButton("", self._order_all)
+        self._accept = PushButton(phrase("import.accept"), self._order, "main")
         self._arrange()
 
     @property
@@ -219,13 +251,22 @@ class ImportPage(QWidget):
         """正在改的那一首"""
         return self._draft
 
-    def show_draft(self, draft: ImportDraft):
-        """換上要匯入的一首，游標停在曲名"""
+    @property
+    def batch(self) -> ImportBatch:
+        """正在改的那一首跟哪幾首一起放進來"""
+        return self._batch
+
+    def show_draft(self, batch: ImportBatch, draft: ImportDraft):
+        """換上要匯入的一首，游標停在曲名
+
+        Args:
+            batch: 跟它一起放進來的
+            draft: 看哪一首
+        """
         self._files.finish_renaming()
-        self._draft = draft
-        self._title.setText(draft.title)
-        self._composer.setText(draft.composer)
+        self._batch, self._draft = batch, draft
         self._files.fill([])
+        self._show_about()
         self._refresh()
         self._files.scrollToTop()
         self._order_tabs()
@@ -246,30 +287,44 @@ class ImportPage(QWidget):
         return added
 
     def set_state(self, importing: bool, blocked: bool):
-        """現在能改什麼
+        """現在能改什麼；譜庫改了之後也由這裡重新看有沒有同名的
 
         Args:
             importing: 正在把這一首放進譜庫：什麼都不能改
             blocked: 正在做別的事（讀檔，或匯入另一首）：可以改，但還不能匯入
         """
         self._importing, self._blocked = importing, blocked
-        for part in (self._title, self._composer, self._files, self._cancel):
+        for part in (self._title, self._composer, self._movement, self._suite, self._question, self._files, self._cancel):
             part.setEnabled(not importing)
-        self._accept.set_words(phrase("import.accepting" if importing else "import.accept"))
         self._judge()
 
     def _write(self, field: str, words: str):
-        """人改了曲名或作曲"""
+        """人改了曲名、作曲或樂章"""
         setattr(self._draft, field, words)
-        self._refresh()
-        if field == "title":
+        self._judge()
+        if field != "composer":
             self.retitled.emit()
+
+    def _take_as_suite(self, on: bool):
+        """人說是同一套的樂章，或各自一首"""
+        if on != self._batch.is_suite:
+            self._batch.set_suite(on)
+            self._show_about()
+            self.retitled.emit()
+
+    def _show_about(self):
+        """寫上曲名、作曲與樂章；正在打的那一格本來就一樣，不動它"""
+        draft = self._draft
+        for field, words in ((self._title, draft.title), (self._composer, draft.composer), (self._movement, draft.movement)):
+            if field.text() != words:
+                field.setText(words)
+        self._judge()
 
     def _refresh(self):
         """照 ImportDraft 寫上每一份檔與幾份，再看能不能匯入"""
         draft = self._draft
         parts, repeated = draft.parts, draft.repeated
-        self._count.set_words(beside(
+        self._count.set_words(phrase("import.blank.about") if draft.is_blank else beside(
             phrase("import.parts", count=len(parts)) if parts else "",
             phrase("library.score") if draft.has_score else phrase("import.no_score"),
             phrase("import.combined") if draft.combined else "",
@@ -279,15 +334,100 @@ class ImportPage(QWidget):
         self._judge()
 
     def _judge(self):
-        """寫上要注意的，與能不能匯入；不動清單，名稱改到一半也不受影響"""
-        draft = self._draft
-        known = bool(draft.title.strip()) and not self._importing and self._known(draft.title, draft.composer)
-        self._warning.set_words(beside(
+        """寫上第幾首、要問的、要注意的，與能不能匯入；不動檔案的清單，名稱改到一半也不受影響"""
+        draft, batch, view = self._draft, self._batch, self._view()
+        together = batch.drafts if batch.is_suite else [draft]
+        # 正在放進去時不問：已經寫進譜庫、還沒換頁的那一下會看到自己
+        self._asked = Question(Asks.NOTHING) if self._importing else view.question(draft.wanted, draft.about.choice)
+        self._show_question(view, together)
+        self._show_place()
+        self._warning.set_words(self._warnings(view, together))
+        can_do = not self._blocked and not self._importing
+        if draft.is_blank:
+            is_ready = bool(draft.title.strip()) and not view.is_taken(draft.wanted)
+        else:
+            is_ready = (batch.ready if batch.is_suite else draft.ready) and self._is_answered
+        self._accept.setEnabled(is_ready and can_do)
+        self._accept.set_words(phrase(
+            "import.accepting" if self._importing else "import.blank.accept" if draft.is_blank
+            else "import.accept.suite" if batch.is_suite else "import.accept",
+        ))
+        count = len(batch.drafts)
+        self._accept_all.setVisible(count > 1 and not batch.is_suite)
+        if self._accept_all.isVisibleTo(self):
+            self._accept_all.set_words(phrase("import.accept.all", count=count))
+            self._accept_all.setEnabled(is_ready and can_do and len(batch.all_like(draft.about.choice, view.question)) > 1)
+        self._fit()
+
+    @property
+    def _is_answered(self) -> bool:
+        """不必問，或選好了"""
+        return self._asked.answer is not None or self._asked.asks is Asks.NOTHING
+
+    def _show_question(self, view: CatalogView, together: Sequence[ImportDraft]):
+        """寫上要問的；不必問時說會放進先建好的，或譜庫有曲名差一點的
+
+        Args:
+            view: 現在的譜庫
+            together: 一起放的：整套，或只有這一首
+        """
+        draft, asked = self._draft, self._asked
+        if draft.is_blank:
+            asked = Question(Asks.NOTHING)
+        told: Words = ""
+        alike = view.alike_titles(draft.title) if asked.asks is Asks.NOTHING and not asked.pieces and not self._importing else ()
+        if asked.asks is Asks.NOTHING and asked.pieces:
+            told = phrase("import.fills", piece=namesake_words(asked.pieces[0]))
+        elif alike:
+            told = phrase("import.alike", title=alike[0])
+
+        def changes(one: Namesake, edition_id: str) -> Changes:
+            """換成修正過的會換掉什麼"""
+            return changes_of(one, edition_id, [each.chosen() for each in together])
+        full_title = one_place_title(asked.pieces[0], draft.chosen()) if asked.asks is Asks.WAY and not self._batch.is_suite else ""
+        self._question.show_question(asked, draft.about, full_title, changes, told)
+
+    def _show_place(self):
+        """第幾首、是不是同一套；只有一首時不寫"""
+        drafts, is_suite = self._batch.drafts, self._batch.is_suite
+        place = drafts.index(self._draft) + 1 if self._draft in drafts else 1
+        self._name.set_words(phrase("import.blank.title" if self._draft.is_blank else "import.title"))
+        self._place.set_words(phrase("import.place.suite" if is_suite else "import.place", place=place, count=len(drafts)))
+        self._several.setVisible(self._batch.can_be_suite)
+        self._suite.setChecked(is_suite)
+        self._movement.setVisible(not self._draft.is_blank)
+        self._movement_name.setVisible(not self._draft.is_blank)
+
+    def _warnings(self, view: CatalogView, together: Sequence[ImportDraft]) -> Words:
+        """要注意的；參數同 _show_question"""
+        draft, lacks = self._draft, self._asked.lacks
+        others = [each for each in together if each is not draft]
+        doubts = sum(each.doubts for each in others)
+        is_taken = draft.is_blank and view.is_taken(draft.wanted)
+        return beside(
+            phrase("import.same_edition") if lacks is Lacks.SAME_NAME else "",
+            phrase("import.same_piece", title=draft.title.strip()) if lacks is Lacks.SAME_PIECE or is_taken else "",
+            phrase("import.same_movement") if self._batch.repeats_a_movement else "",
+            phrase("import.others_empty") if draft.ready and not all(each.ready for each in others) else "",
             phrase("import.broken", count=draft.broken) if draft.broken else "",
             phrase("import.unsure_count", count=draft.unsure) if draft.unsure else "",
-            phrase("import.exists", title=draft.title.strip()) if known else "",
-        ))
-        self._accept.setEnabled(draft.ready and not known and not self._blocked and not self._importing)
+            phrase("import.others_doubts", count=doubts) if doubts else "",
+        )
+
+    def _order(self):
+        """按了「匯入譜庫」：這一首，或整套"""
+        draft, batch, answer = self._draft, self._batch, self._asked.answer
+        if draft.is_blank:
+            self.accepted.emit(ImportOrder((draft,)))
+        elif batch.is_suite:
+            self.accepted.emit(ImportOrder(tuple(batch.drafts), (tuple(batch.chosen(answer)),)))
+        else:
+            self.accepted.emit(ImportOrder((draft,), ((draft.chosen(answer),),)))
+
+    def _order_all(self):
+        """按了「都這樣放」：照同樣的選法放得進去的全部；其他的留著"""
+        found = self._batch.all_like(self._draft.about.choice, self._view().question)
+        self.accepted.emit(ImportOrder(tuple(draft for draft, _answer in found), tuple((draft.chosen(answer),) for draft, answer in found)))
 
     def _open_kinds(self, file: DraftFile, place: QPoint):
         """「更改」的選單：改聲部名稱，或其實是別的"""
@@ -313,32 +453,65 @@ class ImportPage(QWidget):
         QTimer.singleShot(0, self, lambda: (self._refresh(), self._files.go_to(file)))
 
     def _arrange(self):
-        """標題列，兩個欄位，幾份，清單"""
+        """標題列，第幾首，三個欄位，要問的，幾份，清單"""
         fields = QGridLayout()
         fields.setContentsMargins(look.PAD, look.PAD, look.PAD, look.CAPTION_GAP)
         fields.setHorizontalSpacing(look.SECTION_GAP)
         fields.setVerticalSpacing(look.CAPTION_GAP)
+        self._movement_name = Text(phrase("import.field.movement"), "caption")
         for place, (words, field, share) in enumerate((
-            ("import.field.title", self._title, 5), ("import.field.composer", self._composer, 3),
+            (Text(phrase("import.field.title"), "caption"), self._title, 5),
+            (Text(phrase("import.field.composer"), "caption"), self._composer, 3), (self._movement_name, self._movement, 3),
         )):
-            fields.addWidget(Text(phrase(words), "caption"), 0, place)
+            fields.addWidget(words, 0, place)
             fields.addWidget(field, 1, place)
             fields.setColumnStretch(place, share)
         count = row(self._count, self._warning, margin=look.PAD)
         count.setContentsMargins(look.PAD, look.PAD, look.PAD, 4)
         count.setSpacing(_ASIDE)
         count.setStretchFactor(self._warning, 1)
+        self._several, several = QWidget(), row(self._place, self._suite, None)
+        self._several.setLayout(several)
+        self._below = row(margin=look.PAD)  # 標題列放不下時，第幾首換到這裡
         body = column()
+        body.addLayout(self._below)
         body.addLayout(fields)
+        body.addWidget(self._question)
         body.addLayout(count)
         body.addWidget(self._files, 1)
         whole = column()
-        whole.addWidget(band(Text(phrase("import.title"), "title"), None, self._cancel, self._accept))
+        self._band = band(self._name, self._several, None, self._cancel, self._accept_all, self._accept)
+        whole.addWidget(self._band)
         whole.addWidget(panel("canvas", body), 1)
         self.setLayout(whole)
 
+    def resizeEvent(self, event):
+        """標題列放不下第幾首時，換到下一排"""
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        """第幾首放在標題列還是下一排"""
+        buttons = [each for each in (self._cancel, self._accept_all, self._accept) if each.isVisibleTo(self)]
+        needed = sum(each.sizeHint().width() + look.GAP for each in (self._name, self._several, *buttons)) + 2 * look.PAD
+        is_wide = needed <= self.width()
+        if is_wide and self._below.count():
+            self._band.layout().insertWidget(1, self._several)
+        elif not is_wide and not self._below.count():
+            self._below.addWidget(self._several)
+        self._below.setContentsMargins(look.PAD, 0 if is_wide else look.PAD, look.PAD, 0)
+
     def _order_tabs(self):
-        """按 Tab 由曲名往下走，最後才是標題列的按鈕；要等這一頁放進主視窗才排得動，之前排的 Qt 不認"""
-        order = (self._title, self._composer, self._files, self._cancel, self._accept)
+        """按 Tab 由上往下走，最後才是標題列的按鈕；要等這一頁放進主視窗才排得動，之前排的 Qt 不認"""
+        order = (
+            self._suite, self._title, self._composer, self._movement, *self._question.tab_order, self._files, self._cancel,
+            self._accept_all, self._accept,
+        )
         for before, after in zip(order, order[1:]):
             self.setTabOrder(before, after)
+
+
+def one_place_title(one: Namesake, chosen: PieceImport) -> str:
+    """選項裡怎麼叫譜庫的那一首：放進哪個樂章的，寫到那個樂章；譜庫還沒有那個樂章時是空字串，只寫曲名"""
+    movement = movement_of(one, chosen.movement) if chosen.movement else None
+    return " ".join(filter(None, (one.piece.title.strip(), movement.text))) if movement else ""

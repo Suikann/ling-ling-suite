@@ -78,6 +78,7 @@ class Drawn:
         radius: 鋪的圓角
         pad: 字離 box 左右多遠
         icon: 改畫這個圖示（ui/app/icons.py）在 box 的正中間，words 是它叫什麼；畫字時為空字串
+        icon_size: 圖示多大
     """
     words: str
     box: QRectF
@@ -90,6 +91,7 @@ class Drawn:
     radius: int = 0
     pad: int = 0
     icon: str = ""
+    icon_size: int = look.ICON
 
     def font(self, base: QFont) -> QFont:
         """照清單的字型，換成這段的字級與粗細"""
@@ -113,10 +115,10 @@ class Drawn:
             painter.setBrush(QColor(getattr(look.colors(), self.ground)))
             painter.drawRoundedRect(self.box, self.radius, self.radius)
         if self.icon:
-            place = QRectF(0, 0, look.ICON, look.ICON)
+            place = QRectF(0, 0, self.icon_size, self.icon_size)
             place.moveCenter(self.box.center())
             color = getattr(look.colors(), self.color)
-            painter.drawPixmap(place.topLeft(), pixmap(self.icon, look.ICON, color, painter.device().devicePixelRatioF()))
+            painter.drawPixmap(place.topLeft(), pixmap(self.icon, self.icon_size, color, painter.device().devicePixelRatioF()))
             return
         font, room = self.font(base), self.room()
         painter.setFont(font)
@@ -188,6 +190,7 @@ class RowPainter(QStyledItemDelegate):
 
     radius = look.CARD_RADIUS  # 選到與滑過的底，圓角多大
     pad = look.PAD             # 選到與滑過的底，離清單左右多遠
+    marks_chosen = True        # 選到的那一列要不要鋪底；選到只是打字打在那裡的不必
 
     def height(self, data: Any) -> int:
         """這一列多高"""
@@ -218,9 +221,10 @@ class RowPainter(QStyledItemDelegate):
         ground = box.intersected(QRectF(view.viewport().rect()))  # 有捲軸時停在捲軸前面，右邊的圓角才完整
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
-        if (state.chosen or state.lit) and not line.heading:
+        is_chosen = state.chosen and self.marks_chosen
+        if (is_chosen or state.lit) and not line.heading:
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(look.colors().selected if state.chosen else look.colors().hover))
+            painter.setBrush(QColor(look.colors().selected if is_chosen else look.colors().hover))
             painter.drawRoundedRect(ground, self.radius, self.radius)
         for text in self.texts(line.data, box, state):
             text.draw(painter, view.font())

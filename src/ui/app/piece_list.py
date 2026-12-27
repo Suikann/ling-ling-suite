@@ -34,8 +34,9 @@ class PieceKey(NamedTuple):
 
 @dataclass(frozen=True)
 class _Waiting:
-    """還沒匯入的一首：曲名"""
+    """還沒匯入的一首：曲名（連同樂章），有幾份要人看一下"""
     title: Words
+    doubts: int = 0
 
 
 class _PiecePainter(RowPainter):
@@ -53,13 +54,11 @@ class _PiecePainter(RowPainter):
         color = "on_selected" if state.chosen else "text"
         texts = [Drawn(written(data.title), title, color, weight=QFont.Medium, short=True)]
         if isinstance(data, _Waiting):
-            return [*texts, Drawn(t("import.waiting"), below, "accent_text", look.CAPTION_SIZE)]
+            if data.doubts:
+                texts.append(self._corner(t("import.waiting.doubts", count=data.doubts), below))
+            return [*texts, Drawn(t("import.waiting"), below, "accent_text", look.CAPTION_SIZE, short=True)]
         if data.missing:
-            words = t("library.missing", count=data.missing)
-            width = width_of(words, self.font(), look.CAPTION_SIZE)
-            corner = QRectF(below.right() - width, below.top(), width, below.height())
-            texts.append(Drawn(words, corner, "warn", look.CAPTION_SIZE, align=Qt.AlignRight))
-            below.setRight(below.right() - width - look.GAP)
+            texts.append(self._corner(t("library.missing", count=data.missing), below))
         about = data.piece.composer or t("library.no_composer")
         movements = len(data.piece.movements) if not data.movement else 0
         if movements > 1:
@@ -67,20 +66,37 @@ class _PiecePainter(RowPainter):
             about = longer if width_of(longer, self.font(), look.CAPTION_SIZE) <= below.width() else about
         return [*texts, Drawn(about, below, "muted", look.CAPTION_SIZE, short=True)]
 
+    def _corner(self, words: str, below: QRectF) -> Drawn:
+        """第二行右邊要注意的；左邊能用的範圍跟著縮
+
+        Args:
+            words: 寫什麼
+            below: 第二行的範圍，右邊縮到剩下的
+        """
+        width = width_of(words, self.font(), look.CAPTION_SIZE)
+        corner = QRectF(below.right() - width, below.top(), width, below.height())
+        below.setRight(below.right() - width - look.GAP)
+        return Drawn(words, corner, "warn", look.CAPTION_SIZE, align=Qt.AlignRight)
+
 
 class PieceList(SideList):
     """曲目清單那一欄"""
 
     opened = Signal(object)  # 人點了一首：PieceKey，還沒匯入的是它的 ImportDraft
 
-    def __init__(self, choose_files: Callable[[], Any], choose_folder: Callable[[], Any], folded: bool = False):
+    def __init__(
+        self, choose_files: Callable[[], Any], choose_folder: Callable[[], Any], add_blank: Callable[[], Any], folded: bool = False,
+    ):
         """
         Args:
             choose_files: 「匯入」選單的「選檔案…」做什麼
             choose_folder: 「選資料夾…」做什麼
+            add_blank: 「還沒有譜，先建曲目」做什麼
             folded: 一開始是不是收著（SideList）
         """
-        self._sources = ((phrase("import.files"), choose_files), (phrase("import.folder"), choose_folder))
+        self._sources = (
+            (phrase("import.files"), choose_files), (phrase("import.folder"), choose_folder), None, (phrase("import.blank"), add_blank),
+        )
         self._view: Optional[CatalogView] = None
         self._pieces, self._waiting = PieceSearch(()), ()
         self._opened: Union[PieceKey, ImportDraft, None] = None
@@ -163,10 +179,12 @@ class PieceList(SideList):
     def _waiting_lines(self, words: str) -> List[Line]:
         """還沒匯入的每一列，照放進來的先後；有打字時只列對得上的"""
         drafts = {str(place): draft for place, draft in enumerate(self._waiting)}
-        search = PieceSearch([PieceEntry(place, draft.title, draft.composer, 0) for place, draft in drafts.items()])
+        search = PieceSearch([PieceEntry(place, draft.full_title, draft.composer, 0) for place, draft in drafts.items()])
         fitting = {found.piece.id for found in search.found(words)}
-        titles = {place: draft.title.strip() or phrase("import.untitled") for place, draft in drafts.items()}
-        return [Line(drafts[place], _Waiting(title), title) for place, title in titles.items() if place in fitting]
+        titles = {place: draft.full_title or phrase("import.untitled") for place, draft in drafts.items()}
+        return [
+            Line(drafts[place], _Waiting(title, drafts[place].doubts), title) for place, title in titles.items() if place in fitting
+        ]
 
     def _chosen_among(self, lines: Sequence[Line]) -> Union[PieceKey, ImportDraft, None]:
         """這些列裡哪一列亮著（key）：打開的那個樂章，沒有它時是它所屬的那一首"""

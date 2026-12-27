@@ -24,6 +24,7 @@ from core.catalog_constants import (
 from core.catalog_cuts import combined_labels
 from core.catalog_display import composer_name
 from core.catalog_durations import PieceDurations
+from core.catalog_import import is_taken
 from core.catalog_models import Composer, Duration, Edition, Movement, Part, Piece, sort_order_key
 from core.catalog_namesakes import Choice, Question, Wanted, alike_titles, in_rows, question
 from core.catalog_register import active_edition
@@ -342,6 +343,10 @@ class CatalogView:
     def question(self, wanted: Wanted, choice: Choice = Choice()) -> Question:
         """要匯入的這一首跟譜庫裡的同名時要問什麼、答了沒有（core/catalog_namesakes.py）"""
         return question(in_rows(self._rows), wanted, choice)
+
+    def is_taken(self, wanted: Wanted) -> bool:
+        """先建曲目時，譜庫已經有同名、分不出來的（core/catalog_import.py）"""
+        return is_taken(in_rows(self._rows), wanted)
 
     def alike_titles(self, title: str) -> List[str]:
         """譜庫裡曲名差一點的，只拿來提示"""

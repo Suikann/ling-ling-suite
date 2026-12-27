@@ -21,7 +21,7 @@ from core.catalog_cuts import add_combined
 from core.catalog_display import composer_named, indistinct_piece, text_key
 from core.catalog_edits import SheetEdits
 from core.catalog_models import Composer, Movement, Part, Piece, is_true, sort_order_key
-from core.catalog_namesakes import Answer, Asks, Namesake, Wanted, Way, edition_label, in_edits, namesakes, question
+from core.catalog_namesakes import Answer, Asks, Find, Namesake, Wanted, Way, edition_label, in_edits, namesakes, question
 from core.catalog_register import add_editions, add_score
 from core.catalog_rows import numbered_records, read_models
 from core.catalog_voices import has_file, headcount_cells, named_parts, part_headcount, score_part
@@ -156,12 +156,16 @@ def create_piece(edits: SheetEdits, title: str, composer: str, arranger: str) ->
     """先建一首還沒有譜的，回傳曲目的編號
 
     Raises:
-        PieceExists: 跟譜庫裡同名的一首分不出來；兩邊只要有一邊沒寫作曲家，也算分不出來
+        PieceExists: 跟譜庫裡同名的一首分不出來（is_taken）
     """
-    chosen = PieceImport(title, composer, "", (), arranger=arranger)
-    if not all(_is_other(chosen, each) for each in namesakes(in_edits(edits), title)):
+    if is_taken(in_edits(edits), Wanted(title, composer, arranger)):
         raise PieceExists(title.strip())
-    return _new_piece(edits, chosen)[0]
+    return _new_piece(edits, PieceImport(title, composer, "", (), arranger=arranger))[0]
+
+
+def is_taken(find: Find, wanted: Wanted) -> bool:
+    """譜庫已有同名、分不出來的：兩邊只要有一邊沒寫作曲家，也算分不出來"""
+    return not all(_is_other(wanted, each) for each in namesakes(find, wanted.title))
 
 
 def changes_of(namesake: Namesake, edition_id: str, several: Sequence[PieceImport]) -> Changes:
@@ -191,6 +195,13 @@ def changes_of(namesake: Namesake, edition_id: str, several: Sequence[PieceImpor
             has_old_score = score is not None and has_file(score[1]) and score[1].id not in going
             kept += [*([""] if has_old_score else []), *(part.instrument_name.strip() for part in staying)]
     return Changes(replaced, added, tuple(kept), any(each.combined for each in several))
+
+
+def movement_of(namesake: Namesake, movement: MovementName) -> Optional[MovementName]:
+    """要放的樂章是譜庫裡的哪一個；還沒有時為 None"""
+    known = [_named(each) for each in namesake.movements]
+    place, = matching_movements([movement], known)
+    return None if place is None else known[place]
 
 
 # --- 放到哪一首、哪個版本 ---
@@ -225,17 +236,18 @@ def _unasked(edits: SheetEdits, chosen: PieceImport) -> Optional[Answer]:
     Raises:
         PieceExists: 要問人
     """
-    asked = question(in_edits(edits), Wanted(chosen.title, chosen.composer, chosen.arranger))
+    wanted = Wanted(chosen.title, chosen.composer, chosen.arranger)
+    asked = question(in_edits(edits), wanted)
     if asked.asks is Asks.NOTHING:
         return asked.answer
-    if all(_is_other(chosen, each) for each in asked.pieces):
+    if all(_is_other(wanted, each) for each in asked.pieces):
         return None
     raise PieceExists(chosen.title.strip())
 
 
-def _is_other(chosen: PieceImport, namesake: Namesake) -> bool:
+def _is_other(wanted: Wanted, namesake: Namesake) -> bool:
     """寫明了是別首：兩邊都寫了作曲家而且不同，或編曲者不同"""
-    composer, arranger = text_key(chosen.composer), text_key(chosen.arranger)
+    composer, arranger = text_key(wanted.composer), text_key(wanted.arranger)
     return bool(composer and namesake.composers and composer not in namesake.composers) or bool(
         arranger and arranger != text_key(namesake.piece.arranger)
     )

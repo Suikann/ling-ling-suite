@@ -363,7 +363,7 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
    - 樂章對得上名稱或編號的就是那一個（「春」就是「Ⅰ 春之晨」），沒有的新增；原本照編號排的插在該在的地方
 6. 還沒有譜的先以 `create_piece` 建。匯入或取消之後以 `keep_unpacked` 刪掉用不到的解開的檔
 
-畫面是 `ui/app/import_page.py`（改 `ImportDraft`）與 `ui/app/catalog_page.py`（讀檔、抄檔在背景做，做完打開那一首；改到一半去看別首的留在曲目清單最前面；匯入到一半要關視窗時先問）。譜庫那一頁的三欄各在自己的檔：`piece_list.py`、`voice_list.py`（每一列在 `voice_rows.py`）、`score_pane.py`。
+畫面是 `ui/app/import_page.py`（一次看一首，改 `ImportBatch` 與 `ImportDraft`；要問的一組單選在 `question_box.py`）與 `ui/app/catalog_page.py`（讀檔、抄檔在背景做，做完看一起放進來的下一首，都放好了就打開它；改到一半去看別首的留在曲目清單最前面，一個樂章一列；匯入到一半要關視窗時先問）。同一套的樂章一起放好、一起取消。各自一首的可以照同樣的選法一起放（`ImportBatch.all_like`），要另外取名、寫作曲家或選是哪一首的留著。先建曲目也在這一頁，是沒有檔的 `ImportDraft`（`is_blank`）。譜庫那一頁的三欄各在自己的檔：`piece_list.py`、`voice_list.py`（每一列在 `voice_rows.py`）、`score_pane.py`。
 
 看譜那一欄照樂器表選到的那一列：`missing` 的寫缺譜；不缺而 `score_path` 是空字串的寫「這台電腦上還沒有」，之後譜檔放進來、核心通知一次就換成譜；其他的交給 `ScoreView` 打開，打不開時寫原因。同一列、同一個檔再通知一次時留在原本捲到的地方。缺譜的可以拖一份 PDF 進來補上（`CatalogPage.spot_at`），放上與換掉在背景做（`ui/app/score_tools.py`）。看以前的譜時（`show_old`）同一列再通知也不換掉，那一列的內容變了或換了一列才回到現在的。
 

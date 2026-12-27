@@ -1,0 +1,381 @@
+# -*- coding: utf-8 -*-
+"""
+主視窗的匯入頁，匯入的其他情況：譜庫已有同名的、整套樂章、好幾首、壓縮檔、先建還沒有譜的曲目
+"""
+import os
+import shutil
+import sys
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
+
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
+
+from core.catalog_import import PieceImport, VoiceImport
+from core.locale import get_locale, t
+from core.movement_guess import movement_from
+from tests.page_layout import layout_problems, out_of_keyboard_reach
+from tests.test_library_window import LibraryTestCase
+from ui.app.window import Place
+
+QUESTION = "譜庫已經有同名的"
+SEASONS = ("春", "夏", "秋", "冬")
+
+
+class ImportCase(LibraryTestCase):
+    """譜庫裡先有幾首，再拖進新的"""
+
+    def stock(self, title: str, composer: str, *voices: str, movements=("",)) -> str:
+        """譜庫裡先有一首，每個聲部都有譜，回傳曲目的編號"""
+        def path(movement: str, voice: str) -> str:
+            """使用者電腦上的一份，內容都不同"""
+            name = f"{title}{composer}{movement}{voice}"
+            return os.path.join(self.folder(f"原本的{name}", f"{name}.pdf"), f"{name}.pdf")
+        placed, = self.open_core().import_pieces([[PieceImport(
+            title, composer, path(movement, "總譜"), tuple(VoiceImport(voice, path(movement, voice)) for voice in voices),
+            movement=movement_from(movement) if movement else None,
+        ) for movement in movements]])
+        return placed.piece_id
+
+    def opened(self, *paths: str):
+        """打開視窗，拖進這些，等匯入頁"""
+        window = self.open_window()
+        self.drop(window, *paths)
+        self.wait_for_import_page(window)
+        return window
+
+    def options(self, window) -> list:
+        """問的每一個選項：（選了沒有，叫什麼，說明）"""
+        drawn = self.drawn_list(window, QUESTION)
+        return [
+            (drawn.line(row).key == drawn.chosen(), *words) for row, words in enumerate(self.rows_of(window, QUESTION))
+        ]
+
+    def fill(self, window, name: str, words: str):
+        """把一格換成這些字；空字串是清掉"""
+        field = self.field(window, name)
+        field.setFocus()
+        field.selectAll()
+        QTest.keyClick(field, Qt.Key_Delete)
+        self.type_words(field, words)
+
+    def pick(self, window, words: str):
+        """選一個叫這個（連同前後的字）的選項"""
+        name = next(option[1] for option in self.options(window) if words in option[1])
+        self.click_words(window, QUESTION, name)
+
+    def press(self, window, *keys):
+        """依序按鍵盤"""
+        for key in keys:
+            QTest.keyClick(self.app.focusWidget() or window, key)
+
+    def can_import(self, window, words: str = "匯入譜庫") -> bool:
+        """「匯入譜庫」按不按得下去"""
+        return self.button(window, words).isEnabled()
+
+    def said(self, window, words: str):
+        """等下方說這句"""
+        self.wait_for(lambda: words in self.words_on(window), f"說「{words}」")
+
+    def seasons(self, folder: str = "四季") -> str:
+        """四個樂章的資料夾，每個一份總譜一份梆笛"""
+        return self.folder(folder, *(f"{season}/{name}.pdf" for season in SEASONS for name in ("總譜", "梆笛")))
+
+
+class TestNamesakes(ImportCase):
+    """譜庫已有同名的"""
+
+    def test_nothing_is_picked_and_it_cannot_be_imported_before_picking(self):
+        self.stock("望春風", "鄧雨賢", "梆笛", "二胡")
+        window = self.opened(self.folder("新的", "望春風-梆笛.pdf", "望春風-琵琶.pdf"))
+        self.assertEqual(self.options(window), [
+            (False, "就是鄧雨賢的「望春風」，換成修正過的譜", "換 1 份，多 1 份，總譜、二胡留著原本的譜"),
+            (False, "就是鄧雨賢的「望春風」，另一個版本", "兩份都留著，各有名字"), (False, "不是，只是同名", "作曲家或編曲不同"),
+        ])
+        self.assertFalse(self.can_import(window))
+        self.pick(window, "換成修正過的譜")
+        self.assertEqual([option[0] for option in self.options(window)], [True, False, False])
+        self.accept(window)
+        self.assertEqual(self.rows_of(window, "曲目"), [["望春風", "鄧雨賢"]])
+        self.assertEqual([row[1] for row in self.rows_of(window, "樂器表") if row[0].isdigit()], ["梆笛", "琵琶", "二胡"])
+        self.assertEqual([entry.name for entry in self.catalogs.core.thrown], ["梆笛"], "舊的在以前的譜")
+        self.catalogs.core.undo()
+        self.wait_for(lambda: "琵琶" not in str(self.rows_of(window, "樂器表")), "復原")
+        self.assertEqual([row[1] for row in self.rows_of(window, "樂器表") if row[0].isdigit()], ["梆笛", "二胡"])
+
+    def test_another_edition_needs_both_names(self):
+        self.stock("望春風", "鄧雨賢", "梆笛")
+        window = self.opened(self.folder("新的", "望春風-梆笛.pdf"))
+        self.pick(window, "另一個版本")
+        self.assertFalse(self.can_import(window))
+        self.fill(window, "這份叫什麼", "社團打的")
+        self.assertFalse(self.can_import(window))
+        self.fill(window, "原本那份叫什麼", "社團打的")
+        self.assertIn("跟別的版本同名", self.words_on(window))
+        self.assertFalse(self.can_import(window))
+        self.fill(window, "原本那份叫什麼", "手抄譜")
+        self.accept(window)
+        core = self.catalogs.core
+        self.assertEqual(core.view.piece(core.view.pieces[0].id).editions, 2)
+        self.assertEqual({row["edition_label"] for row in core._state.rows["版本"].values()}, {"手抄譜", "社團打的"})
+
+    def test_only_the_same_title_needs_a_composer_or_an_arranger(self):
+        self.stock("望春風", "鄧雨賢", "梆笛")
+        window = self.opened(self.folder("新的", "望春風-梆笛.pdf"))
+        self.pick(window, "不是，只是同名")
+        self.assertFalse(self.can_import(window))
+        self.fill(window, "作曲家", "鄧雨賢")
+        self.assertEqual(self.field(window, "作曲").text(), "鄧雨賢", "上面那一格是同一件事")
+        self.assertIn("譜庫已經有一樣的「望春風」", self.words_on(window))
+        self.fill(window, "編曲者", "關迺忠")
+        self.accept(window)
+        self.assertEqual(self.rows_of(window, "曲目"), [["望春風", "鄧雨賢"], ["望春風", "鄧雨賢", "缺 1"]])
+
+    def test_two_composers_which_one_is_asked_first(self):
+        """盧亮輝與彭修文的《四季》"""
+        for composer in ("盧亮輝", "彭修文"):
+            self.stock("四季", composer, "梆笛", movements=("春之晨", "夏之夜") if composer == "彭修文" else ("",))
+        spring = os.path.join(self.seasons(), "春")
+        window = self.opened(spring)
+        self.fill(window, "曲名", "四季")
+        self.fill(window, "樂章", "春")
+        self.assertEqual(self.options(window), [
+            (False, "盧亮輝的「四季」", "譜庫已經有"), (False, "彭修文的「四季」", "譜庫已經有"), (False, "都不是", "同名的另一首"),
+        ])
+        self.assertFalse(self.can_import(window))
+        self.pick(window, "彭修文的")
+        self.assertEqual(self.field(window, "作曲").text(), "彭修文")
+        self.assertEqual(self.options(window)[0], (False, "就是彭修文的「四季 Ⅰ 春之晨」，換成修正過的譜", "換 2 份"))
+        self.assertFalse(self.can_import(window))
+        self.fill(window, "作曲", "")
+        self.assertEqual(len(self.options(window)), 3, "清掉作曲家就回到問哪一位的")
+        self.assertEqual(self.options(window)[2][1], "都不是")
+        self.pick(window, "彭修文的")
+        self.pick(window, "換成修正過的譜")
+        self.accept(window)
+        self.assertEqual(len(self.rows_of(window, "曲目")), 2)
+
+    def test_one_added_before_its_scores_is_filled_without_asking(self):
+        window = self.open_window()
+        self.click(window, "匯入")
+        self.pick_from_menu("還沒有譜，先建曲目")
+        self.assertIn("先建曲目", self.words_on(window))
+        self.assertFalse(self.can_import(window, "建立"))
+        self.fill(window, "曲名", "彝族舞曲")
+        self.fill(window, "作曲", "王惠然")
+        self.click(window, "建立")
+        self.said(window, "建好了「彝族舞曲」")
+        self.assertEqual(self.rows_of(window, "曲目"), [["彝族舞曲", "王惠然"]])
+        self.drop(window, self.folder("彝族舞曲", "彝族舞曲-琵琶.pdf", "彝族舞曲-總譜.pdf"))
+        self.wait_for_import_page(window)
+        self.assertIn("會放進先建好的王惠然的「彝族舞曲」", self.words_on(window))
+        self.accept(window)
+        self.assertEqual(self.rows_of(window, "曲目"), [["彝族舞曲", "王惠然"]])
+        self.assertEqual(self.rows_of(window, "樂器表")[-1][:2], ["1", "琵琶"])
+
+    def test_one_already_there_cannot_be_added_again(self):
+        self.stock("望春風", "鄧雨賢", "梆笛")
+        window = self.open_window()
+        self.click(window, "匯入")
+        self.pick_from_menu("還沒有譜，先建曲目")
+        self.fill(window, "曲名", "望春風")
+        self.assertIn("譜庫已經有一樣的「望春風」", self.words_on(window))
+        self.assertFalse(self.can_import(window, "建立"))
+        self.fill(window, "作曲", "別人")
+        self.assertTrue(self.can_import(window, "建立"))
+        self.click(window, "取消")
+        self.assertEqual(len(self.rows_of(window, "曲目")), 1)
+
+    def test_a_similar_title_is_only_mentioned(self):
+        self.stock("漁舟唱晚", "", "高胡")
+        window = self.opened(self.folder("漁舟唱晚新編", "漁舟唱晚新編-高胡.pdf"))
+        self.assertEqual(self.field(window, "曲名").text(), "漁舟唱晚新編")
+        self.assertIn("譜庫有「漁舟唱晚」，曲名不同，會是另一首", self.words_on(window))
+        self.accept(window)
+        self.assertEqual([row[0] for row in self.rows_of(window, "曲目")], ["漁舟唱晚", "漁舟唱晚新編"])
+
+    def test_the_option_changes_while_it_is_being_pressed(self):
+        """按下去之後譜庫的版本變了，同一個地方已經是別的選項：放開不算"""
+        piece_id = self.stock("望春風", "鄧雨賢", "梆笛")
+        window = self.opened(self.folder("新的", "望春風-梆笛.pdf"))
+        core, options = self.catalogs.core, self.drawn_list(window, QUESTION)
+
+        def another_edition():
+            """別處加了一個版本，「另一個版本」往下移了一列"""
+            core._change(lambda edits: edits.add("版本", {"piece_id": piece_id, "edition_label": "甲"}))
+        self.hold(options, self.place_in(options, "就是鄧雨賢的「望春風」，另一個版本"), another_edition)
+        self.assertEqual([option[0] for option in self.options(window)], [False] * 4)
+        self.assertFalse(self.can_import(window))
+
+    def test_what_was_picked_is_gone_by_the_time_it_is_imported(self):
+        """選好之後那一首在別處刪掉了：不必再問，照新的一首放"""
+        piece_id = self.stock("望春風", "鄧雨賢", "梆笛")
+        window = self.opened(self.folder("新的", "望春風-梆笛.pdf"))
+        self.pick(window, "換成修正過的譜")
+        self.catalogs.core.remove_piece(piece_id)
+        self.wait_for(lambda: self.can_import(window) and "作曲家未填" not in self.words_on(window), "重新看過")
+        self.assertTrue(self.can_import(window))
+        self.accept(window)
+        self.assertEqual(self.rows_of(window, "曲目"), [["望春風", "作曲家未填", "缺 1"]])
+
+    def test_the_keyboard_can_answer(self):
+        self.stock("望春風", "鄧雨賢", "梆笛")
+        window = self.opened(self.folder("新的", "望春風-梆笛.pdf"))
+        self.press(window, Qt.Key_Tab, Qt.Key_Tab, Qt.Key_Tab, Qt.Key_Down, Qt.Key_Space)
+        self.assertEqual([option[0] for option in self.options(window)], [False, True, False])
+        self.assertIs(self.app.focusWidget(), self.field(window, "這份叫什麼"), "選了就接著打名稱")
+
+
+class TestSuites(ImportCase):
+    """整套樂章，與一次好幾首"""
+
+    def test_a_whole_suite_goes_in_at_once_and_comes_out_at_once(self):
+        window = self.opened(self.seasons())
+        self.assertIn("第 1 個樂章，共 4 個", self.words_on(window))
+        self.assertTrue(self.button(window, "是同一首的樂章").isChecked())
+        self.assertEqual([row[0] for row in self.rows_of(window, "曲目")], ["四季 Ⅰ 春", "四季 Ⅱ 夏", "四季 Ⅲ 秋", "四季 Ⅳ 冬"])
+        self.assertEqual(self.field(window, "樂章").text(), "Ⅰ 春")
+        self.fill(window, "作曲", "盧亮輝")
+        self.click_words(window, "曲目", "四季 Ⅲ 秋")
+        self.assertIn("第 3 個樂章，共 4 個", self.words_on(window))
+        self.assertEqual(self.field(window, "作曲").text(), "盧亮輝", "作曲家填一次整套都填")
+        self.click(window, "匯入整套")
+        self.said(window, "匯入了「四季」的 4 個樂章")
+        self.assertEqual(self.rows_of(window, "曲目"), [["四季", "盧亮輝　4 個樂章"]])
+        self.catalogs.core.undo()
+        self.wait_for(lambda: not self.rows_of(window, "曲目"), "一次全部拿掉")
+
+    def test_one_answer_for_every_movement(self):
+        self.stock("四季", "彭修文", "梆笛", movements=("春之晨", "夏之夜", "秋之歌"))
+        window = self.opened(self.seasons())
+        self.assertEqual(self.options(window)[0], (False, "就是彭修文的「四季」，換成修正過的譜", "換 6 份，多 2 份"))
+        self.assertFalse(self.can_import(window, "匯入整套"))
+        self.click_words(window, "曲目", "四季 Ⅱ 夏")
+        self.pick(window, "換成修正過的譜")
+        self.click(window, "匯入整套")
+        self.said(window, "匯入了「四季」的 4 個樂章")
+        self.assertEqual(self.rows_of(window, "曲目"), [["四季", "彭修文　4 個樂章"]])
+
+    def test_a_movement_to_look_at_is_marked(self):
+        """別的樂章有看不出聲部的，不必一個一個點開來找"""
+        folder = self.folder("四季", "春/梆笛.pdf", "春/二胡.pdf", "夏/01.pdf", "夏/梆笛.pdf", "夏/二胡.pdf")
+        window = self.opened(folder)
+        self.assertIn("其他樂章有 1 份要看一下", self.words_on(window))
+        self.assertEqual(self.rows_of(window, "曲目")[1], ["四季 Ⅱ 夏", "還沒匯入", "1 份要看"])
+
+    def test_not_a_suite_after_all(self):
+        """關掉「是同一首的樂章」：各自一首，一首一首匯入，放好一首接著看下一首"""
+        window = self.opened(self.seasons())
+        self.click(window, "是同一首的樂章")
+        self.assertEqual([row[0] for row in self.rows_of(window, "曲目")], list(SEASONS))
+        self.assertIn("第 1 首，共 4 首", self.words_on(window))
+        self.click(window, "匯入譜庫")
+        self.said(window, "匯入了「春」")
+        self.assertEqual((self.field(window, "曲名").text(), self.rows_of(window, "曲目")[-1]), ("夏", ["春", "作曲家未填"]))
+        self.click(window, "取消")
+        self.assertEqual(self.field(window, "曲名").text(), "秋")
+        self.click(window, "2 首都這樣放")
+        self.said(window, "匯入了 2 首")
+        self.assertEqual(len(self.rows_of(window, "曲目")), 3)
+
+    def test_several_pieces_leave_the_ones_that_need_an_answer(self):
+        """好幾首一起放：要另外選的留在匯入頁"""
+        self.stock("月兒高", "", "琵琶")
+        window = self.opened(self.folder("音樂會", "1 望春風/望春風-梆笛.pdf", "2 月兒高/月兒高-琵琶.pdf", "3 將軍令/將軍令-嗩吶.pdf"))
+        self.assertFalse([each for each in self.words_on(window) if each.startswith("就是")])
+        self.click(window, "3 首都這樣放")
+        self.said(window, "匯入了 2 首")
+        self.assertEqual(self.field(window, "曲名").text(), "月兒高")
+        self.assertEqual(self.options(window)[0][1], "就是沒寫作曲家的「月兒高」，換成修正過的譜")
+
+    def test_cancelling_a_suite_cancels_all_of_it(self):
+        window = self.opened(self.seasons())
+        self.click(window, "取消")
+        self.assertEqual(self.rows_of(window, "曲目"), [])
+
+    def test_score_and_parts_in_their_own_folders(self):
+        """認得出總譜，看得出在哪個子資料夾"""
+        window = self.opened(self.folder("下載", "總譜/春江花月夜.pdf", "分譜/梆笛.pdf"))
+        self.assertEqual(self.field(window, "曲名").text(), "春江花月夜")
+        self.assertEqual([row[:3] for row in self.rows_of(window, "譜")], [
+            ["總", "總譜", "總譜/春江花月夜.pdf　1 頁"], ["1", "梆笛", "分譜/梆笛.pdf　1 頁"],
+        ])
+
+
+class TestArchives(ImportCase):
+    """壓縮檔"""
+
+    def test_it_is_read_like_a_folder_and_leaves_nothing_behind(self):
+        path = shutil.make_archive(os.path.join(self.outside, "四季"), "zip", os.path.dirname(self.seasons("壓/四季")), "四季")
+        window = self.opened(path)
+        self.assertEqual([row[0] for row in self.rows_of(window, "曲目")], ["四季 Ⅰ 春", "四季 Ⅱ 夏", "四季 Ⅲ 秋", "四季 Ⅳ 冬"])
+        self.click(window, "匯入整套")
+        self.said(window, "匯入了「四季」的 4 個樂章")
+        unpacked = [name for folder, _inside, names in os.walk(os.path.dirname(self.outside)) if "unpacked" in folder for name in names]
+        self.assertEqual(unpacked, [])
+        self.assertTrue(os.path.isfile(path))
+
+    def test_the_one_that_cannot_be_used_is_named(self):
+        bad = os.path.join(self.outside, "秋.zip")
+        with open(bad, "wb") as f:
+            f.write(b"PK")
+        window = self.opened(bad, self.folder("望春風", "望春風-梆笛.pdf"))
+        self.assertIn("「秋.zip」壞掉了，沒有讀進來", self.words_on(window))
+        self.assertEqual(self.field(window, "曲名").text(), "望春風")
+        self.click(window, "取消")
+        self.assertNotIn("「秋.zip」壞掉了，沒有讀進來", self.words_on(window))
+        self.drop(window, bad)
+        self.said(window, "「秋.zip」壞掉了，沒有讀進來")
+
+
+class TestLayout(ImportCase):
+    """各種寬度下對齊、不截字、不重疊；鍵盤碰得到每一個能按的"""
+
+    def each_page(self):
+        """每種語言，匯入頁的每一種樣子"""
+        long = "神遊浯州醉金城"
+        self.stock(long, "名字很長的作曲家、另一位名字也很長的作曲家與編曲者", "梆笛", "竹笛Ⅰ兼口笛與簫、壎，第二樂章起換新笛", "二胡", "琵琶", "高胡")
+        for composer in ("盧亮輝", "彭修文"):
+            self.stock("四季", composer, "梆笛", movements=SEASONS)
+        window = self.open_window()
+        for language in ("zh_TW", "en"):
+            window.go(Place.SETTINGS)
+            self.choose(window, "介面語言" if get_locale() == "zh_TW" else "Language", language)
+            window.go(Place.CATALOG)
+            self.drop(window, self.folder("新的", "總譜/一份.pdf", "分譜/梆笛.pdf", "分譜/中胡.pdf"))
+            self.wait_for(lambda: t("import.field.composer") in self.words_on(window), "匯入頁")
+            self.fill(window, t("import.field.title"), long)
+            question = self.drawn_list(window, t("import.question"))
+            yield window, language, "要問的"
+            for row, page in ((1, "另一個版本"), (2, "只是同名")):
+                rect = question.visualItemRect(question.item(row))
+                QTest.mouseClick(question.viewport(), Qt.LeftButton, pos=QPoint(60, rect.top() + 12))
+                yield window, language, page
+            self.click(window, t("import.cancel"))
+            self.drop(window, self.seasons())
+            self.wait_for(lambda: t("import.place.suite", place=1, count=4) in self.words_on(window), "整套")
+            yield window, language, "是哪一位的"
+            self.click(window, t("import.suite"))
+            yield window, language, "各自一首"
+            self.click(window, t("import.suite"))
+            self.click(window, t("import.cancel"))
+            self.click(window, t("import.title"))
+            self.pick_from_menu(t("import.blank"))
+            yield window, language, "先建曲目"
+            self.click(window, t("import.cancel"))
+
+    def test_every_page_is_tidy_at_every_width(self):
+        for window, language, page in self.each_page():
+            with self.subTest(language=language, page=page):
+                self.assertEqual(layout_problems(window.centralWidget()), [])
+
+    def test_the_keyboard_reaches_everything_that_can_be_pressed(self):
+        for window, language, page in self.each_page():
+            with self.subTest(language=language, page=page):
+                self.assertEqual(out_of_keyboard_reach(window), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

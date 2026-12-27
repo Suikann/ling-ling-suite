@@ -4,7 +4,7 @@
 """
 from typing import List
 from PySide6.QtWidgets import QFileDialog, QWidget
-from core.constants import PDF_EXTENSION
+from core.constants import ARCHIVE_EXTENSION, PDF_EXTENSION
 from core.locale import t
 
 
@@ -12,7 +12,7 @@ class FilePicker:
     """系統的選檔視窗"""
 
     def scores(self, parent: QWidget) -> List[str]:
-        """選幾份譜
+        """選幾份譜或壓縮檔
 
         Args:
             parent: 主視窗
@@ -20,7 +20,8 @@ class FilePicker:
         Returns:
             選到的檔；按取消時是空的
         """
-        return QFileDialog.getOpenFileNames(parent, t("import.title"), "", f"{t('import.filter')} (*{PDF_EXTENSION})")[0]
+        kinds = f"{t('import.filter')} (*{PDF_EXTENSION} *{ARCHIVE_EXTENSION})"
+        return QFileDialog.getOpenFileNames(parent, t("import.title"), "", kinds)[0]
 
     def score(self, parent: QWidget) -> str:
         """選一份譜；按取消時是空字串"""

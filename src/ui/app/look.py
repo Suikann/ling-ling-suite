@@ -122,6 +122,10 @@ PILL_PAD = 9
 INLINE_FIELD_HEIGHT = 26
 INLINE_FIELD_RADIUS = 6
 INLINE_PAD = 8
+# 單選的圓圈：直徑，與它在圖示裡的邊長（四周留白）；選了之後並排的兩個欄位，各最多多寬
+OPTION = 18
+OPTION_ICON = 24
+PAIRED_FIELD = 200
 # 檔案拖進來時蓋上的框，圓角多大
 LANDING_RADIUS = 12
 # 看譜：紙離左右與上緣多遠、最寬多少、頁與頁之間，紙下面的影子散多開、往下偏多少

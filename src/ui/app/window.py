@@ -26,8 +26,8 @@ from core.catalog_scores import ScorePlace
 from core.catalog_status import StatusKind, Why
 from core.catalog_steps import Area, Spot
 from core.catalog_take_back import ThrownEntry
-from core.import_draft import ImportDraft
 from core.disk_words import why_not_stored
+from core.import_draft import ImportBatch
 from core.locale import phrase, set_locale, t
 from core.piece_info import InfoField
 from services.catalog_core import Travelled
@@ -432,9 +432,9 @@ class AppWindow(QMainWindow):
         if not self._catalog.may_switch():
             self.say(phrase("google.busy"))
             return
-        old, drafts = self._catalog, self._catalog.leave()
+        old, batches = self._catalog, self._catalog.leave()
         error = self._catalogs.use(found)
-        self._catalog = self._pages[Place.CATALOG] = self._catalog_page(drafts)
+        self._catalog = self._pages[Place.CATALOG] = self._catalog_page(batches)
         self._stack.insertWidget(0, self._catalog)
         self._stack.removeWidget(old)
         old.deleteLater()
@@ -443,14 +443,14 @@ class AppWindow(QMainWindow):
         self._tell_saved(error)
         self.say(phrase("google.created" if is_new else "google.opened", name=found.name))
 
-    def _catalog_page(self, drafts: Sequence[ImportDraft] = ()) -> CatalogPage:
+    def _catalog_page(self, batches: Sequence[ImportBatch] = ()) -> CatalogPage:
         """現在用的譜庫的那一頁
 
         Args:
-            drafts: 換譜庫之前改到一半、還沒匯入的
+            batches: 換譜庫之前改到一半、還沒匯入的
         """
         folded = self._preferences.get(PIECE_LIST_FOLDED_KEY) is True
-        page = CatalogPage(self._catalogs.core, self, self._picker, self._drawer, folded, drafts)
+        page = CatalogPage(self._catalogs.core, self, self._picker, self._drawer, folded, batches)
         page.cut_changed.connect(self._refresh_undo)
         page.folded.connect(lambda folded: self._remember({PIECE_LIST_FOLDED_KEY: folded}))
         return page

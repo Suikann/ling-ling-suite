@@ -20,10 +20,11 @@
 import os
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Collection, List, Optional, Sequence, Tuple
+from typing import Callable, Collection, List, Optional, Sequence, Tuple
 
+from core.catalog_display import text_key
 from core.catalog_import import PieceImport, VoiceImport
-from core.catalog_namesakes import Answer, Choice, Wanted, Way
+from core.catalog_namesakes import Answer, Asks, Choice, Question, Wanted, Way
 from core.constants import CompressionProblem
 from core.import_guess import FileGuess, Number, guess
 from core.movement_guess import MovementName, movement_from
@@ -182,6 +183,11 @@ class ImportDraft:
                 self.about.choice = Choice()
 
     @property
+    def is_blank(self) -> bool:
+        """一份檔都沒有：先建曲目，之後才有譜"""
+        return not self._files
+
+    @property
     def wanted(self) -> Wanted:
         """要放進來的是哪一首，跟譜庫裡的比"""
         return Wanted(self.title, self.composer, self.about.arranger)
@@ -221,6 +227,14 @@ class ImportDraft:
     def combined(self) -> List[DraftFile]:
         """還沒切的合併譜"""
         return [file for file in self.files if file.kind is FileKind.COMBINED]
+
+    @property
+    def doubts(self) -> int:
+        """幾份要人看一下：看不出聲部的，與打不開而還沒說不要的"""
+        return sum(
+            file.kind is not FileKind.SKIP and (file.file.defect is not None or file.kind is FileKind.PART and not file.certain)
+            for file in self._files
+        )
 
     @property
     def unsure(self) -> int:
@@ -384,6 +398,28 @@ class ImportBatch:
     def remove(self, draft: ImportDraft) -> None:
         """不匯入這一首，或它匯入好了"""
         self.drafts.remove(draft)
+
+    def all_like(self, choice: Choice, ask: Callable[[Wanted, Choice], Question]) -> List[Tuple[ImportDraft, Optional[Answer]]]:
+        """各自一首時，哪幾首可以照同樣的選法一起放；要另外取名、寫作曲家或選是哪一首的不在裡面，留著一首一首看
+
+        Args:
+            choice: 正在看的那一首選了什麼
+            ask: 問譜庫（CatalogView.question）
+
+        Returns:
+            每一首，與它怎麼放（沒有同名的是 None）
+        """
+        found, titles = [], set()
+        for draft in self.drafts:
+            asked = ask(draft.wanted, draft.about.choice)
+            one = asked.pieces[0] if len(asked.pieces) == 1 else None
+            if asked.asks is Asks.WAY and asked.answer is None and choice.way is Way.REPLACE and len(one.editions) == 1:
+                asked = ask(draft.wanted, Choice(way=Way.REPLACE, edition_id=one.editions[0].id))
+            is_decided = asked.answer is not None or asked.asks is Asks.NOTHING
+            if draft.ready and is_decided and text_key(draft.title) not in titles:  # 曲名一樣的，第二首要等第一首放好再問
+                found.append((draft, asked.answer))
+                titles.add(text_key(draft.title))
+        return found
 
     def chosen(self, answer: Optional[Answer] = None) -> List[PieceImport]:
         """整套要放什麼（ImportDraft.chosen）"""

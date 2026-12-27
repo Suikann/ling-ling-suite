@@ -44,6 +44,8 @@ _SHAPES = {
     "open": '<path d="M9.5 6L15.5 12l-6 6"/>',
     "cut": '<circle cx="6.5" cy="7" r="2.5"/><circle cx="6.5" cy="17" r="2.5"/><path d="M8.6 8.5L20 17M8.6 15.5L20 7"/>',
     "join": '<path d="M8 5v5a4 4 0 0 0 8 0V5M12 14v6"/>',
+    "option": '<circle cx="12" cy="12" r="9"/>',
+    "option_on": '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1.8" stroke-width="4.5"/>',
     "panel": '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M14 5v14"/>',
 }
 # 螢幕縮放 100%、125%、150%、200% 各畫一張，Qt 挑剛好的那張，不拿別的大小縮放

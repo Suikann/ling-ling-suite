@@ -152,7 +152,7 @@ class TestImport(LibraryTestCase):
         self.type_words(self.field(window, "曲名"), "（新編）")
         self.press(window, Qt.Key_Tab)
         self.type_words(self.field(window, "作曲"), "鄧雨賢")
-        self.press(window, Qt.Key_Tab, Qt.Key_Down, Qt.Key_F2)
+        self.press(window, Qt.Key_Tab, Qt.Key_Tab, Qt.Key_Down, Qt.Key_F2)
         self.rename_to(window, "高音笙")
         self.press(window, Qt.Key_Down, Qt.Key_Return)
         actions = [action.text() for action in QApplication.activePopupWidget().actions()]
@@ -245,18 +245,6 @@ class TestImport(LibraryTestCase):
         self.pick_from_menu("不要")
         self.accept(window)
         self.assertEqual(self.rows_of(window, "樂器表")[2:], [["1", "二胡 I", "重名"], ["2", "二胡1", "重名"], ["3", "中胡", "缺"]])
-
-    def test_a_piece_already_in_the_catalog_cannot_be_imported_again(self):
-        self.open_core().import_piece(PieceImport("四季", "盧亮輝", "", (VoiceImport("梆笛", ""),)))
-        window = self.open_window()
-        self.drop(window, self.folder("四季", "四季-梆笛.pdf"))
-        self.wait_for_import_page(window)
-        self.assertIn("譜庫已經有「四季」", self.words_on(window))
-        self.assertFalse(self.button(window, "匯入譜庫").isEnabled())
-        self.type_words(self.field(window, "作曲"), "彭修文")
-        self.assertNotIn("譜庫已經有「四季」", self.words_on(window))
-        self.accept(window)
-        self.assertEqual(self.rows_of(window, "曲目"), [["四季", "彭修文", "缺 1"], ["四季", "盧亮輝", "缺 2"]])
 
     def test_cancelling_leaves_the_catalog_as_it_was(self):
         window = self.open_window()
