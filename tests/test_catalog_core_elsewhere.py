@@ -549,6 +549,20 @@ class TestNotUnderstood(ElsewhereTestCase):
         self.assertEqual(self.taken(), [("望春風", "時長", "空白", "10:30")])
         self.assertEqual((self.unread(), self.here.status.kind), ([], StatusKind.COMPLETE))
 
+    def test_it_works_on_every_page(self):
+        for page, column, texts, typed, text, shown in (
+            (SHEET_PARTS_PAGE, "人數", ("梆笛",), "兩三個", "2-3", "2-3"), (SHEET_PERFORMANCES_PAGE, "日期", (), "下個月", "2026-12-11", "2026"),
+        ):
+            with self.subTest(page=page):
+                self.type("望春風", column, typed, page, *texts)
+                self.look()
+                item = next(each for each in self.here.elsewhere.new_unread if each.typed == typed)
+                self.here.retype(item, text)
+                self.jobs.advance(30)
+                self.assertNotIn(typed, [each.typed for each in self.here.elsewhere.unread])
+                self.assertIn(shown, self.shown_on_page("望春風", column, page, *texts))
+                self.assertEqual(self.here.status.kind, StatusKind.COMPLETE)
+
     def test_typing_something_else_not_understood_is_listed_again(self):
         self.type("望春風", "時長", "十來分鐘")
         self.look()
