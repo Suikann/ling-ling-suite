@@ -170,7 +170,7 @@ def thrown_entries(thrown: Sequence[Thrown], rows: Rows, now: datetime) -> Tuple
         rows: 現在的內容
         now: 現在幾點，帶時區
     """
-    entries = [_entry(each, rows) for each in without_expired(thrown, now)]
+    entries = [_entry(each, rows) for each in reversed(without_expired(thrown, now))]  # 同一秒的也是後記的在前
     return tuple(sorted((entry for entry in entries if entry), key=lambda entry: entry.at, reverse=True))
 
 

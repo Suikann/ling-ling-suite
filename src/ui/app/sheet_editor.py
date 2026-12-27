@@ -52,17 +52,20 @@ class SheetEditor(QObject):
         voices.preset_chosen.connect(self._use_preset)
         score.grouped.connect(self._group)
 
-    def do(self, change: Callable[[], Any], done: Callable[[Any], Any] = lambda _result: None):
+    def do(
+        self, change: Callable[[], Any], done: Callable[[Any], Any] = lambda _result: None, gone: str = "library.voice.gone",
+    ):
         """改一次；沒做成時說原因，樂器表維持原本的樣子
 
         Args:
             change: 經譜庫核心改什麼
             done: 改好之後，以 change 的回傳值呼叫
+            gone: 要改的已經不在時說什麼（字串鍵）
         """
         try:
             result = change()
         except NotThere:
-            self._window.say(phrase("library.voice.gone"))
+            self._window.say(phrase(gone))
         except OSError as error:
             self._window.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=str(error)), urgent=True))
         else:

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Callable, List, Optional
 from PySide6.QtCore import QObject, QPoint, Qt
 
 from core.catalog_view import PieceView
-from core.locale import Phrase, phrase, written
+from core.locale import Phrase, phrase
 from core.movement_names import movement_title
 from core.score_edits import OnHuaXia
 from services.catalog_core import CatalogCore
@@ -75,6 +75,12 @@ class PieceMenu(QObject):
             words: 刪好了說什麼
         """
         try:
-            self.editor.do(lambda: remove(row_id), lambda _done: self._window.say(words, undoable=True))
+            self.editor.do(lambda: remove(row_id), lambda _done: self._window.say(words, undoable=True), "thrown.gone")
         except OnHuaXia as error:
-            self._window.say(phrase("piece.on_huaxia", concert=written(error.concerts[0])))
+            self._window.say(on_huaxia_words(error))
+
+
+def on_huaxia_words(error: OnHuaXia) -> Phrase:
+    """譜還在華夏上、不能刪：是哪一場；沒有名稱也沒有日期的就不說是哪一場"""
+    names = [name for name in error.concerts if name]
+    return phrase("piece.on_huaxia", concert=names[0]) if names else phrase("piece.on_huaxia.unnamed")

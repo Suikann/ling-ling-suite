@@ -207,6 +207,101 @@ class TestReplacing(ThrownWindowTestCase):
         self.assertEqual((self.missing(), self.said()), ([], "補上了「琵琶」"))
 
 
+class TestChangedMeanwhile(ThrownWindowTestCase):
+    """人看著、按著的時候背後換了內容：換了就不做，不會動到沒有看到的那一份"""
+
+    def elsewhere(self, voice: str = "二胡") -> str:
+        """背後把一個聲部的譜換成另一份，回傳新的內容"""
+        part_id = next(each.part_id for each in self.core.view.piece(self.piece_id).voices if each.name == voice)
+        self.core.put_score(self.piece_id, "", part_id, self.new_score(f"elsewhere{self.core.turns}"))
+        QTest.qWait(50)
+        return self.score_of(voice)
+
+    def test_a_menu_opened_before_the_change_does_nothing(self):
+        for name, path in (("刪除這份譜", ()), ("刪除聲部和它的譜", ()), ("梆笛", ("換成別的譜", "跟別的聲部對調"))):
+            with self.subTest(name=name):
+                self.look_at("二胡")
+                first = self.score_of("梆笛")
+                self.open_menu(*path)
+                now = self.elsewhere()
+                self.pick_from_menu(name)
+                self.close_menus()
+                self.assertEqual((self.score_of("二胡"), self.score_of("梆笛")), (now, first))
+                self.assertEqual(self.said(), "這份剛剛換過了，沒有動它")
+
+    def test_the_voice_that_was_open_when_choosing_a_file_is_the_one_replaced(self):
+        """選檔的視窗開著時，背後換了那一份就不換；人看著的換成別的聲部也不會換錯"""
+        self.look_at("二胡")
+        others = {voice: self.score_of(voice) for voice in ("梆笛", "高笙", "琵琶")}
+        now = []
+
+        def choose(_parent):
+            """選檔的時候背後換了"""
+            now.append(self.elsewhere())
+            self.click_words(self.window, "樂器表", "梆笛")
+            return self.new_score()
+        self.picker.score = choose
+        self.pick("選另一個檔案…", "換成別的譜")
+        self.assertEqual(self.score_of("二胡"), now[0])
+        self.assertEqual({voice: self.score_of(voice) for voice in others}, others)
+
+    def button_of(self, name: str) -> QPoint:
+        """設定的清單上，一列的「拿回來」在哪裡"""
+        drawn = self.drawn_list(self.window, TestSettings.TITLE)
+        row = next(row for row in range(drawn.count()) if any(text.words == name for text in drawn.texts_in(row)))
+        return next(text.box.center().toPoint() for text in drawn.texts_in(row) if text.words == "拿回來")
+
+    def remove(self, *voices: str):
+        """刪掉幾個聲部"""
+        for name in voices:
+            self.core.remove_voice(next(each.part_id for each in self.core.view.piece(self.piece_id).voices if each.name == name))
+
+    def names(self) -> list:
+        """樂器表現在有哪幾個"""
+        return [voice.name for voice in self.core.view.piece(self.piece_id).voices]
+
+    def test_a_list_that_moved_between_press_and_release_takes_nothing_back(self):
+        self.remove("梆笛", "高笙")
+        self.window.go(Place.SETTINGS)
+        QTest.qWait(50)
+        drawn, place = self.drawn_list(self.window, TestSettings.TITLE), self.button_of("高笙")
+        QTest.mousePress(drawn.viewport(), Qt.LeftButton, pos=place)
+        self.remove("琵琶")  # 新的在最上面，按著的那一列往下移
+        QTest.qWait(50)
+        QTest.mouseRelease(drawn.viewport(), Qt.LeftButton, pos=place)
+        QTest.qWait(50)
+        self.assertEqual(self.names(), ["二胡"])
+
+    def test_pressing_twice_takes_back_only_the_one_that_was_there(self):
+        self.remove("梆笛", "高笙", "琵琶")
+        self.window.go(Place.SETTINGS)
+        QTest.qWait(50)
+        drawn, place = self.drawn_list(self.window, TestSettings.TITLE), self.button_of("琵琶")
+        QTest.mousePress(drawn.viewport(), Qt.LeftButton, pos=place)
+        QTest.mouseRelease(drawn.viewport(), Qt.LeftButton, pos=place)
+        QTest.qWait(20)
+        QTest.mouseDClick(drawn.viewport(), Qt.LeftButton, pos=place)
+        QTest.mouseRelease(drawn.viewport(), Qt.LeftButton, pos=place)
+        QTest.qWait(50)
+        self.assertEqual(self.names(), ["琵琶", "二胡"])
+
+    def test_what_is_on_the_settings_page_stays_put_when_something_new_arrives(self):
+        self.remove("梆笛", "高笙")
+        self.window.go(Place.SETTINGS)
+        QTest.qWait(50)
+        drawn = self.drawn_list(self.window, TestSettings.TITLE)
+        self.activate(self.window)
+        drawn.setFocus(Qt.TabFocusReason)
+        QTest.keyClick(drawn, Qt.Key_Down)
+        before = drawn.current_key()
+        self.remove("琵琶")
+        QTest.qWait(50)
+        self.assertEqual((drawn.current_key(), drawn.hasFocus()), (before, True))
+        QTest.keyClick(drawn, Qt.Key_Return)
+        QTest.qWait(50)
+        self.assertEqual(self.names(), ["梆笛", "二胡"])
+
+
 class TestDropping(ThrownWindowTestCase):
     """拖一份 PDF 到缺譜的看譜區"""
 
@@ -374,7 +469,7 @@ class TestSettings(ThrownWindowTestCase):
             ["高笙", "將進酒", "拿回來"], ["琵琶的譜", "將進酒", "拿回來"], ["二胡的譜", "將進酒", "換回…"],
         ])
         self.click_words(self.window, self.TITLE, "琵琶的譜", "拿回來")
-        self.assertEqual((self.missing(), self.said()), ([], "「琵琶的譜」拿回來了"))
+        self.assertEqual((self.missing(), self.said()), ([], "「將進酒」的琵琶的譜拿回來了"))
         self.click_words(self.window, self.TITLE, "高笙", "拿回來")
         self.assertEqual([voice.name for voice in self.core.view.piece(self.piece_id).voices], [*VOICES])
         now = self.score_of("二胡")

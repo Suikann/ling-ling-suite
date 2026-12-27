@@ -11,7 +11,7 @@ REMOVALS 是每一頁一個做法（頁的名稱 → Removal）：頁上少了�
 
 使用範例：
     from core.catalog_removal import REMOVALS
-    note = REMOVALS[SHEET_OVERVIEW].note(content, row_id, missing)      # 「一起移除：14 個聲部、2 場演出。」…
+    note = REMOVALS[SHEET_OVERVIEW].note(content, row_id, missing, False)      # 「一起移除：14 個聲部、2 場演出。」…
     REMOVALS[SHEET_OVERVIEW].remove(edits, row_id)                      # 只改 edits，Drive 不動
 """
 from dataclasses import dataclass
@@ -29,7 +29,6 @@ from core.catalog_pages import CatalogContent, LinkedText, PageRow, is_score_row
 from core.catalog_rows import numbered_models, numbered_records, read_models
 from core.catalog_sync import spreadsheet_voice_records
 from core.catalog_voices import has_file
-from core.voice_edits import remove_voice
 from core.locale import Phrase, phrase
 
 # 跟著曲目一起移除的工作表
@@ -41,11 +40,11 @@ class Removal:
     """一頁上的一列怎麼從譜庫移除
 
     Attributes:
-        note: （譜庫內容，那一列的編號，頁上少了的每一列的編號）→ 選之前告訴人的：連同什麼一起移除
+        note: （譜庫內容，那一列的編號，頁上少了的每一列的編號，是不是由譜庫核心收進）→ 選之前告訴人的：連同什麼一起移除
         remove: （這次寫入，那一列的編號）→ 改掉譜庫的資料；已經不在時不動
         kept: （譜庫內容，頁上應該有的那一列，是不是由譜庫核心收進）→ 不能移除、要直接放回的原因；可以由人選時為 None
     """
-    note: Callable[[CatalogContent, str, Collection[str]], Tuple[Phrase, ...]]
+    note: Callable[[CatalogContent, str, Collection[str], bool], Tuple[Phrase, ...]]
     remove: Callable[[SheetEdits, str], None]
     kept: Callable[[CatalogContent, PageRow, bool], Optional[Phrase]] = lambda content, row, by_core: None
 
@@ -115,8 +114,11 @@ def remove_edition(edits: SheetEdits, edition_id: str) -> None:
                 edits.delete(sheet, row)
 
 
-def _overview_note(content: CatalogContent, row_id: str, missing: Collection[str]) -> Tuple[Phrase, ...]:
-    """移除曲目總覽的一列會連同什麼：聲部、譜的登記，移除曲目時還有樂章與演出；還有別的版本時演出留著"""
+def _overview_note(content: CatalogContent, row_id: str, missing: Collection[str], by_core: bool) -> Tuple[Phrase, ...]:
+    """移除曲目總覽的一列會連同什麼：聲部、譜的登記，移除曲目時還有樂章與演出；還有別的版本時演出留著
+
+    新視窗（by_core）做的是刪除曲目（core/score_edits.py）：演出是紀錄，都留著，Drive 上的檔進垃圾桶。
+    """
     piece_id = next((
         edition.piece_id for editions in content.editions_of.values() for edition in editions if edition.id == row_id
     ), row_id)
@@ -129,7 +131,7 @@ def _overview_note(content: CatalogContent, row_id: str, missing: Collection[str
     performances = [record for record in content.performances if record.piece_id == piece_id]
     with_piece = _counted({
         "decide.remove.movements": sum(movement.piece_id == piece_id for movement in content.movements),
-        "decide.remove.performances": len(performances),
+        "decide.remove.performances": 0 if by_core else len(performances),
     })
     last = len(editions) < 2
     items = registered + with_piece if last else registered
@@ -143,7 +145,9 @@ def _overview_note(content: CatalogContent, row_id: str, missing: Collection[str
                 phrase("decide.remove.every_edition_with", items=with_piece) if with_piece else
                 phrase("decide.remove.every_edition"),
             )
-    return (*note, phrase("decide.remove.drive_kept"))
+    elif by_core and performances:
+        note.append(phrase("decide.remove.performances_stay", count=len(performances)))
+    return (*note, phrase("decide.remove.drive_trash" if by_core else "decide.remove.drive_kept"))
 
 
 def _counted(counts: Mapping[str, int]) -> Tuple[Phrase, ...]:
@@ -189,23 +193,6 @@ def _remove_performance(edits: SheetEdits, row_id: str) -> None:
 REMOVALS: Dict[str, Removal] = {
     SHEET_OVERVIEW: Removal(_overview_note, _remove_overview_row),
     # 沒有東西跟著一個聲部、一場演出
-    SHEET_PARTS_PAGE: Removal(lambda content, row_id, missing: (), _remove_voice, _voice_kept),
-    SHEET_PERFORMANCES_PAGE: Removal(lambda content, row_id, missing: (), _remove_performance),
+    SHEET_PARTS_PAGE: Removal(lambda content, row_id, missing, by_core: (), _remove_voice, _voice_kept),
+    SHEET_PERFORMANCES_PAGE: Removal(lambda content, row_id, missing, by_core: (), _remove_performance),
 }
-
-
-def remove_row(edits: SheetEdits, page: str, row_id: str) -> None:
-    """在這台電腦上從譜庫移除頁上的一列；聲部連同它的譜，之後都復原得回來
-
-    Args:
-        edits: 這次改動
-        page: 哪一頁
-        row_id: 那一列的編號
-
-    Raises:
-        NotThere: 聲部已經不在
-    """
-    if page == SHEET_PARTS_PAGE:
-        remove_voice(edits, row_id)
-    else:
-        REMOVALS[page].remove(edits, row_id)

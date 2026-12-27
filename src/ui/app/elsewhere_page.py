@@ -15,10 +15,13 @@ from core.catalog_elsewhere import Elsewhere, Option, TakenItem, ToChoose, Unrea
 from core.catalog_status import CatalogStatus, StatusKind
 from core.day_and_time import day_and_time
 from core.locale import Phrase, phrase
+from core.score_edits import OnHuaXia
+from core.voice_edits import NotThere
 from services.catalogs import Catalogs
 from ui.app import look
 from ui.app.messages import Notice
 from ui.app.parts import Card, Choice, Field, Page, PushButton, ShortText, Text, Words, beside, clear, column, row
+from ui.app.piece_menu import on_huaxia_words
 from ui.app.sheet_editor import NOT_STORED
 from ui.app.status_panel import sheet_trouble
 
@@ -291,9 +294,15 @@ class ElsewherePage(Page):
         self.left.emit()
 
     def _try(self, action: Callable[[], Any]) -> Any:
-        """做一件會改譜庫的事；寫不進這台電腦時在上方說，回傳 None"""
+        """做一件會改譜庫的事；寫不進這台電腦時在上方說，譜還在華夏上、別台已經刪掉時在下方說，回傳 None"""
         try:
             done = action()
+        except OnHuaXia as error:
+            self._window.say(on_huaxia_words(error))
+            return None
+        except NotThere:
+            self._window.say(phrase("thrown.gone"))
+            return None
         except OSError as error:
             self._window.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=str(error)), urgent=True))
             return None

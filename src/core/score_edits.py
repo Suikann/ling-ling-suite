@@ -15,8 +15,8 @@
 from typing import Callable, Collection, Dict, List, Mapping, Set
 
 from core.catalog_constants import (
-    REGISTER, SHEET_COMPOSERS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES,
-    SHEET_PIECES,
+    REGISTER, SHEET_COMPOSERS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS,
+    SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PIECES,
 )
 from core.catalog_conflicts import Place
 from core.catalog_display import movement_text, piece_texts
@@ -24,10 +24,11 @@ from core.catalog_edits import SheetEdits
 from core.catalog_models import Composer, Movement, Piece
 from core.catalog_owners import OWNED_SHEETS, owners_of
 from core.catalog_register import add_score
+from core.catalog_removal import REMOVALS
 from core.catalog_removal import remove_edition as remove_one_edition
 from core.catalog_rows import numbered_records, read_models, read_records
 from core.catalog_voices import has_file, score_part
-from core.voice_edits import NotThere, edition_to_edit, part_row, parts_where
+from core.voice_edits import NotThere, edition_to_edit, part_row, parts_where, remove_voice
 
 
 class OnHuaXia(Exception):
@@ -143,6 +144,31 @@ def remove_movement(edits: SheetEdits, movement_id: str) -> None:
     _check_not_on_huaxia(edits, lambda each: each["piece_id"] == piece_id and each["movement_id"] in ("", movement_id))
     _keep_titles(edits, piece_id, (), {movement_id})
     _delete_with_belongings(edits, (SHEET_MOVEMENTS, movement_id))
+
+
+def remove_row(edits: SheetEdits, page: str, row_id: str) -> None:
+    """人在試算表上刪掉頁上的一列、選了「從譜庫移除」：跟在譜庫裡刪掉它一樣，之後都復原得回來
+
+    Args:
+        edits: 這次改動
+        page: 哪一頁
+        row_id: 那一列的編號
+
+    Raises:
+        NotThere: 已經不在
+        OnHuaXia: 譜還在華夏上
+    """
+    if page == SHEET_PARTS_PAGE:
+        remove_voice(edits, row_id)
+    elif page != SHEET_OVERVIEW:
+        REMOVALS[page].remove(edits, row_id)
+    else:
+        editions = {record["id"]: record["piece_id"] for record in read_records(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS)}
+        piece_id = editions.get(row_id, row_id)  # 還沒有版本的曲目，那一列的編號是曲目的
+        if row_id in editions and list(editions.values()).count(piece_id) > 1:
+            remove_edition(edits, row_id)
+        else:
+            remove_piece(edits, piece_id)
 
 
 def _check_there(edits: SheetEdits, sheet: str, row_id: str) -> Dict[str, str]:

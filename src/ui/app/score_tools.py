@@ -12,7 +12,7 @@
 """
 import os
 from functools import partial
-from typing import TYPE_CHECKING, Any, Callable, List
+from typing import TYPE_CHECKING, Any, Callable, List, Tuple
 
 from PySide6.QtCore import QObject, QPoint, Signal
 
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from ui.app.window import AppWindow
 
 
-def day_and_time(entry: ThrownEntry) -> str:
+def exact_time(entry: ThrownEntry) -> str:
     """什麼時候換掉或刪掉的，照這台電腦的時區：「12/27 01:56」"""
     return entry.at.astimezone().strftime("%m/%d %H:%M")
 
@@ -95,10 +95,10 @@ class ScoreTools(QObject):
         if entries:
             entries.append(None)
         if voice.has_score:
-            entries.append((phrase("score.drop"), self._drop))
+            entries.append((phrase("score.drop"), lambda: self._drop(voice)))
         if voice.number:
             removing = phrase("library.voice.remove.with_score" if voice.has_score else "library.voice.remove")
-            entries.append((removing, lambda: self._editor.remove(voice.part_id)))
+            entries.append((removing, lambda: self._is_still(voice) and self._editor.remove(voice.part_id)))
         return entries if entries[-1] is not None else entries[:-1]
 
     def _swapping(self) -> List[MenuEntry]:
@@ -108,7 +108,7 @@ class ScoreTools(QObject):
             each for each in (piece.score, *piece.voices)
             if each.part_id and each.part_id != voice.part_id and (each.has_score or voice.has_score)
         ] if voice.part_id else []
-        entries: List[MenuEntry] = [(phrase("score.choose.menu"), self._choose)]
+        entries: List[MenuEntry] = [(phrase("score.choose.menu"), lambda: self._choose(voice, place_of(piece)))]
         if others:
             entries.append((phrase("score.swap"), [(
                 voice_words(each) if each.has_score else phrase("score.swap.missing", name=written(voice_words(each))),
@@ -118,17 +118,40 @@ class ScoreTools(QObject):
 
     def _old_words(self, entry: ThrownEntry, pages: bool) -> Any:
         """「12/27 01:56 換掉的　1 頁」"""
-        words = phrase("score.old" if entry.was_replaced else "score.old.deleted", when=day_and_time(entry))
+        words = phrase("score.old" if entry.was_replaced else "score.old.deleted", when=exact_time(entry))
         count = self._core.pages_of(entry.scores[0].md5) if pages else 0
         return beside(words, phrase("score.pages", count=count)) if count else words
 
     # --- 放上與換掉 ---
 
-    def _choose(self):
-        """「選另一個檔案…」"""
+    def _is_still(self, *voices: VoiceEntry) -> bool:
+        """打開選單、選檔的時候背後可能換了內容：這幾列跟人看到的還一樣才做，不一樣就說一聲"""
+        now = {voice.part_id: voice for voice in self._rows_now()}
+        same = all(
+            (each := now.get(voice.part_id)) is not None and (each.name, each.md5, each.has_score) == (
+                voice.name, voice.md5, voice.has_score,
+            ) for voice in voices
+        )
+        if not same:
+            self._window.say(phrase("score.changed"))
+        return same
+
+    def _rows_now(self) -> List[VoiceEntry]:
+        """打開的那一處現在的總譜與每個聲部；那一首已經不在時是空的"""
+        opened = self._voices.piece
+        piece = self._core.view.piece(*place_of(opened)) if opened is not None else None
+        return [piece.score, *piece.voices] if piece is not None else []
+
+    def _choose(self, voice: VoiceEntry, place: Tuple[str, str]):
+        """「選另一個檔案…」：選檔的時候人看著的是打開選單時的那一列
+
+        Args:
+            voice: 哪一列
+            place: 哪一首、哪個樂章
+        """
         path = self._picker.score(self._window)
-        if path:
-            self.put(path)
+        if path and self._is_still(voice):
+            self._put(path, voice, place)
 
     def put(self, path: str):
         """看著的這一列放上一份譜，或換掉原本的
@@ -136,7 +159,10 @@ class ScoreTools(QObject):
         Args:
             path: 使用者的檔
         """
-        voice, place = self._pane.voice, place_of(self._voices.piece)
+        self._put(path, self._pane.voice, place_of(self._voices.piece))
+
+    def _put(self, path: str, voice: VoiceEntry, place: Tuple[str, str]):
+        """在背景抄進來放上；引數同 _choose，path 是使用者的檔"""
         words = phrase("score.replaced" if voice.has_score else "score.filled", name=written(voice_words(voice)))
         started = self._work(
             lambda: self._core.put_score(*place, voice.part_id, path), lambda _part_id: self._window.say(words, undoable=True),
@@ -146,6 +172,8 @@ class ScoreTools(QObject):
 
     def _swap(self, voice: VoiceEntry, other: VoiceEntry):
         """跟別的聲部對調"""
+        if not self._is_still(voice, other):
+            return
         words = phrase("score.swapped", name=written(voice_words(voice)), other=written(voice_words(other)))
         try:
             self._editor.do(
@@ -154,9 +182,10 @@ class ScoreTools(QObject):
         except ScoreNotHere:
             self._window.say(phrase("score.swap.not_here"))
 
-    def _drop(self):
+    def _drop(self, voice: VoiceEntry):
         """刪掉這份譜，聲部留著"""
-        voice = self._pane.voice
+        if not self._is_still(voice):
+            return
         words = phrase("score.dropped", name=voice.name) if voice.number else phrase("score.dropped.score")
         self._editor.do(lambda: self._core.drop_score(voice.part_id), lambda _done: self._window.say(words, undoable=True))
 

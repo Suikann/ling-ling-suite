@@ -170,6 +170,11 @@ class TestHere(ThrownCase, CoreTestCase):
             self.core.put_score(self.piece.id, "", voice.part_id, self.new_score(name))
         self.assertEqual(len(self.core.old_scores(voice.part_id)), 2)  # 原本的與 a
 
+    def test_the_newest_is_first_even_within_a_second(self):
+        for number in range(3):
+            self.core.drop_score(self.voice(number).part_id)
+        self.assertEqual([name for name, _title, _is_replaced in self.listed(self.core)], ["二胡", "曲笛", "梆笛"])
+
     def test_undoing_an_import_is_not_deleting(self):
         self.core.undo()
         self.assertEqual((self.core.view.pieces, self.core.thrown), ((), ()))

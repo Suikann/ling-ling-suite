@@ -8,7 +8,7 @@
     card.refresh()
 """
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, List, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, List, Sequence, Set, Tuple
 
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QFont
@@ -22,9 +22,9 @@ from services.catalog_core import CatalogCore
 from services.score_actions import Fetched
 from ui.app import look
 from ui.app.messages import Notice
-from ui.app.parts import Card, PushButton, Text, Words, row
+from ui.app.parts import Card, PushButton, Text, Words, beside, row
 from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, button, width_of
-from ui.app.score_tools import day_and_time, failure_words
+from ui.app.score_tools import exact_time, failure_words
 from ui.app.sheet_editor import NOT_STORED
 
 if TYPE_CHECKING:
@@ -61,7 +61,7 @@ class _ThrownRow:
 
     def spoken(self) -> str:
         """給螢幕閱讀器"""
-        return " ".join(map(written, (day_and_time(self.entry), _what(self.entry), self.where, self.action)))
+        return " ".join(map(written, (exact_time(self.entry), _what(self.entry), self.where, self.action)))
 
 
 class _ThrownPainter(RowPainter):
@@ -80,13 +80,13 @@ class _ThrownPainter(RowPainter):
     def texts(self, data: _ThrownRow, box: QRectF, state: RowState) -> List[Drawn]:
         """由左到右；放不下時在哪裡先縮，再來是什麼"""
         pressed, left = self.action(data, box, state.lit), box.left() + look.INSET
-        day = width_of(day_and_time(data.entry), self.font(), look.SMALL_SIZE) + look.GAP
+        day = width_of(exact_time(data.entry), self.font(), look.SMALL_SIZE) + look.GAP
         when = QRectF(left, box.top(), max(day, _WHEN_WIDTH), box.height())
         room = pressed.box.left() - look.GAP - when.right()
         what, where = written(_what(data.entry)), written(data.where)
         wide = min(width_of(what, self.font(), weight=QFont.Medium) + 1, room)
         texts = [
-            Drawn(day_and_time(data.entry), when, "muted", look.SMALL_SIZE),
+            Drawn(exact_time(data.entry), when, "muted", look.SMALL_SIZE),
             Drawn(what, QRectF(when.right(), box.top(), wide, box.height()), weight=QFont.Medium, short=True), pressed,
         ]
         rest = room - wide - look.ROW_GAP
@@ -116,6 +116,10 @@ class _ThrownList(DrawnList):
         if self.itemDelegate().action(data, self.box(self.visualItemRect(self.item(row)))).box.contains(place):
             self.pressed.emit(data.entry)
 
+    def mouseDoubleClickEvent(self, event):
+        """連按兩下只算一次：按了第一下，那一列可能已經拿回來、下面的往上移，第二下會按到別的"""
+        event.accept()
+
     def show_entries(self, entries: Sequence[ThrownEntry]):
         """換成這幾件"""
         self.fill([Line(entry.mark, _ThrownRow(entry), _ThrownRow(entry).spoken) for entry in entries])
@@ -138,6 +142,7 @@ class ThrownCard(Card):
         self._core, self._window, self._bring = core, window, bring
         self._entries: Tuple[ThrownEntry, ...] = ()
         self._is_all = False  # 按過「再看 N 個」
+        self._asking: Set[str] = set()  # 正在向 Google 要的（ThrownEntry.mark），再按一次不算
         self._list, self._none = _ThrownList(), Text(phrase("thrown.none"), "muted")
         self._list.pressed.connect(self._press)
         self._rest = PushButton("", self._show_all)
@@ -180,11 +185,13 @@ class ThrownCard(Card):
         """「拿回來」，或去看換掉的那一份"""
         if entry.is_replaced:
             self.looking.emit(entry)
-        else:
+        elif entry.mark not in self._asking:
+            self._asking.add(entry.mark)
             self._bring(entry, lambda fetched: self._take_back(entry, fetched))
 
     def _take_back(self, entry: ThrownEntry, fetched: Fetched):
         """內容要到了：拿回來；都沒有了的講明"""
+        self._asking.discard(entry.mark)
         if fetched.failed is not None:
             self._window.say(failure_words(fetched.failed))
             return
@@ -200,5 +207,6 @@ class ThrownCard(Card):
             self._window.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=str(error)), urgent=True))
         else:
             self._window.set_notice(NOT_STORED, None)
-            words = phrase("thrown.back", name=written(_what(entry)))
-            self._window.say(phrase("thrown.back.lacking", name=written(_what(entry)), count=len(lost)) if lost else words, undoable=True)
+            name = written(_what(entry))
+            words = phrase("thrown.back.in", title=entry.title, name=name) if entry.title else phrase("thrown.back", name=name)
+            self._window.say(beside(words, phrase("thrown.back.lacking", count=len(lost)) if lost else ""), undoable=True)

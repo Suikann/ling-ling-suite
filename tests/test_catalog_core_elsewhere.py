@@ -13,8 +13,9 @@ from core.catalog_constants import (
 )
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_status import StatusKind
-from core.locale import Phrase, set_locale
+from core.locale import Phrase, set_locale, written
 from core.models import Headcount
+from core.score_edits import OnHuaXia
 from services.google_link import Remote
 from tests.catalog_core_case import GoogleCoreTestCase
 
@@ -476,6 +477,40 @@ class TestRowsOnThePages(ElsewhereTestCase):
         self.assertTrue(self.number("望春風"))
         self.assertEqual((self.asked(), self.here.status.kind), ([], StatusKind.COMPLETE))
         self.assert_same_as_google(self.here)
+
+    def test_removing_it_keeps_the_performances_and_throws_its_files_away(self):
+        """跟「刪除這首」一樣：演出是紀錄，留著並記下曲名；Drive 上的檔進垃圾桶"""
+        piece = self.piece("望春風")
+        edition = next(row["id"] for row in self.rows_of(SHEET_EDITIONS) if row["piece_id"] == piece)
+        files = {row["drive_file_id"] for row in self.rows_of(SHEET_PARTS) if row["edition_id"] == edition} - {""}
+        performance = self.here._change(lambda edits: edits.add(SHEET_PERFORMANCES, {"piece_id": piece, "edition_id": edition}))
+        self.jobs.advance(30)
+        self.remove_row("望春風")
+        self.look()
+        item = self.here.elsewhere.to_choose[0]
+        told = written(item.options[1].value)
+        self.assertIn("演出的紀錄留著", told)
+        self.assertIn("垃圾桶", told)
+        self.assertNotIn("Drive 上的檔不動", told)
+        self.assertTrue(self.here.choose(item, 1))
+        self.jobs.advance(60)
+        self.assertEqual(self.row_of(SHEET_PERFORMANCES, id=performance)["piece_title"], "望春風")
+        self.assertTrue(files)
+        self.assertTrue(all(self.google.drive.is_trashed(file_id) for file_id in files))
+        self.assertEqual([entry.name for entry in self.here.thrown], ["望春風"])
+
+    def test_one_still_on_huaxia_is_not_removed(self):
+        piece = self.piece("望春風")
+        self.here._change(lambda edits: edits.add(SHEET_PERFORMANCES, {
+            "piece_id": piece, "performance_date": "2026/12/20", "huaxia_piece_id": "9f2c",
+        }))
+        self.jobs.advance(30)
+        self.remove_row("望春風")
+        self.look()
+        with self.assertRaises(OnHuaXia):
+            self.here.choose(self.here.elsewhere.to_choose[0], 1)
+        self.assertIsNotNone(self.here.view.piece(piece))
+        self.assertEqual(len(self.asked()), 1, "還在等人選")
 
     def test_a_voice_with_a_score_is_asked_about_too_uploaded_or_not(self):
         piece = self.import_into(self.here, self.folder("月兒高", "01-月兒高-柳琴.pdf", "02-月兒高-古箏.pdf"))

@@ -320,7 +320,7 @@ class Turn:
                     Choice(phrase("decide.put_back"), (*(restored if emptied else ()), PutBack(now.id))),
                     Choice(
                         phrase("decide.remove"), (Removed(now.id),),
-                        note=REMOVALS[self.page.title].note(content, now.id, self._gone), danger=True,
+                        note=REMOVALS[self.page.title].note(content, now.id, self._gone, self.found.by_core), danger=True,
                     ),
                 ),
                 basis=tuple(now.cells[column.key].displayed for column in self.page.columns if column.key in now.cells),

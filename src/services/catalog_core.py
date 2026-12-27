@@ -48,7 +48,6 @@ from core.catalog_import import PieceImport, add_import
 from core.catalog_merge import Merged, without_base
 from core.catalog_models import WholeCatalog
 from core.catalog_reconcile import Reconciled, Tabs, reconciled
-from core.catalog_removal import remove_row
 from core.catalog_scores import SeenContent, WantedScore, as_on_drive, same_scores, seen_contents, wanted_scores, with_contents
 from core.catalog_rows import Rows
 from core.catalog_state import CatalogState, rows_of, with_discarded
@@ -67,6 +66,7 @@ from core.catalog_unsent_scores import (
 from core.catalog_view import CatalogView
 from core.import_draft import ImportDraft
 from core.models import Headcount
+from core.score_edits import remove_row
 from core.voice_edits import NotThere, add_voice, move_voice, remove_voice, rename_voice, set_headcount, set_section, use_preset
 from services.catalog_mirror import CatalogMirror
 from services.catalog_sending import CatalogSending
