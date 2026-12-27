@@ -288,10 +288,11 @@ class EditedRows(DrawnList):
 
     def edit_cell(self, key: Any, cell: Any = None):
         """打開一格來改；那一列不在時不做"""
+        if not self.is_busy():
+            self.setFocus()  # 別的欄位打到一半的先收好：收了清單可能重寫
         self.reveal(key)
-        if self.is_there(key) and not self.is_busy():
+        if self.is_there(key) and not self.is_busy() and self.current_key() == key:
             self.editing = cell
-            self.setFocus()
             self.editItem(self.currentItem())
 
     def edit_next(self, step: int):

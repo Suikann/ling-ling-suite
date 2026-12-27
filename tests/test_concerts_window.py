@@ -5,6 +5,7 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -546,6 +547,16 @@ class TestHeadcounts(ConcertsWindowCase):
         QTest.keyClick(self.app.focusWidget(), Qt.Key_Escape)
         QTest.qWait(1)
         self.assertEqual(self.people(window), [("梆笛", "2", "不用"), ("二胡 II", "6", "9"), ("大鑼", "2", "2")])
+
+    def test_a_voice_gone_the_moment_it_is_opened_is_not_opened(self):
+        """點下去時別的欄位先收好，清單跟著重寫，那個聲部剛好不在了"""
+        window = self.open_page(self.TWO[0])
+        core, rows = self.catalogs.core, window._concerts._stage.rows
+        key = rows.cell_keys()[1]
+        with mock.patch.object(rows, "setFocus", side_effect=lambda *_reason: core.remove_voice(key.part_id)):
+            rows.edit_cell(key)
+        self.assertFalse(rows.is_editing())
+        self.assertEqual([row[0] for row in self.people(window)], ["梆笛", "二胡 II", "大鑼"])
 
     def test_an_item_needs_the_most_of_each_voice(self):
         """同一批人演各樂章：每個聲部取各樂章最多的"""
