@@ -15,7 +15,7 @@ REMOVALS 是每一頁一個做法（頁的名稱 → Removal）：頁上少了�
     REMOVALS[SHEET_OVERVIEW].remove(edits, row_id)                      # 只改 edits，Drive 不動
 """
 from dataclasses import dataclass
-from typing import Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Callable, Collection, Dict, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import (
     SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE,

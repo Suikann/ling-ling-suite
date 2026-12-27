@@ -52,7 +52,7 @@ from core.catalog_rows import Rows
 from core.catalog_state import CatalogState, rows_of, with_discarded
 from core.catalog_status import CatalogStatus, StatusKind, Why
 from core.catalog_steps import STEPS_KEPT, Answer, Area, Spot, Step
-from core.catalog_take_back import with_new
+from core.catalog_take_back import gone_between, with_new
 from core.catalog_take_in_report import TakeInReport
 from core.catalog_taken import Taken, with_taken
 from core.catalog_thrown import without_expired
@@ -1049,7 +1049,7 @@ class CatalogCore(ScoreActions):
             return False
         is_same = state.rows == self._state.rows
         if not is_same:
-            state = self._with_thrown(state, step_between(self._state.rows, state.rows, Spot()))
+            state = self._with_thrown(state, gone_between(self._state.rows, state.rows))
         view = self._view if is_same and state.locale == self._state.locale else CatalogView(state, self._view)
         if state.base and base == self._base:
             self._store.save(state)

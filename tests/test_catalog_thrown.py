@@ -17,7 +17,6 @@ from core.catalog_constants import (
     SHEET_PIECES,
 )
 from core.catalog_errors import CatalogErrorKind
-from core.catalog_rows import numbered_records
 from core.catalog_status import StatusKind
 from core.catalog_thrown import KEPT_DAYS
 from core.models import Headcount

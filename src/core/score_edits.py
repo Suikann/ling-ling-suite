@@ -21,7 +21,7 @@ from core.catalog_constants import (
 from core.catalog_conflicts import Place
 from core.catalog_display import movement_text, piece_texts
 from core.catalog_edits import SheetEdits
-from core.catalog_models import Composer, Movement, Part, Piece
+from core.catalog_models import Composer, Movement, Piece
 from core.catalog_owners import OWNED_SHEETS, owners_of
 from core.catalog_register import add_score
 from core.catalog_removal import remove_edition as remove_one_edition

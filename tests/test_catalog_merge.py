@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    NUMBERED_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
+    NUMBERED_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
 from core.catalog_merge import merged, without_base
 from core.catalog_reconcile import reconciled, with_shared_composers
@@ -104,8 +104,11 @@ class TestMerged(unittest.TestCase):
 
 
 def whole(**sheets: dict) -> dict:
-    """一份內容：工作表（pieces、editions、parts、composers）→ 編號 → 有填的欄"""
-    names = {"pieces": SHEET_PIECES, "editions": SHEET_EDITIONS, "parts": SHEET_PARTS, "composers": SHEET_COMPOSERS}
+    """一份內容：工作表（pieces、editions、movements、parts、composers）→ 編號 → 有填的欄"""
+    names = {
+        "pieces": SHEET_PIECES, "editions": SHEET_EDITIONS, "movements": SHEET_MOVEMENTS, "parts": SHEET_PARTS,
+        "composers": SHEET_COMPOSERS,
+    }
     found = content()
     for name, rows in sheets.items():
         found[names[name]] = content(names[name], **rows)[names[name]]
@@ -174,6 +177,23 @@ class TestDeletedAsAWhole(unittest.TestCase):
                 self.assertEqual(self.ids(both.rows), self.ids(here), "沒有版本的聲部不進來")
                 self.assert_kept_whole(both, there, more)
                 self.assertEqual(self.ids(both.conflicts[0].theirs), self.PLACES | more, "Google 上的整首都記著")
+
+    def test_a_part_goes_with_its_deleted_edition_even_when_its_movement_stays(self):
+        """分譜屬於版本，也屬於樂章：那邊刪了一個版本與一個樂章，這裡改了那個樂章在別的版本的分譜"""
+        parts = {
+            "t1": {"edition_id": "e1", "movement_id": "m1"}, "t2": {"edition_id": "e2", "movement_id": "m1"},
+        }
+        old = whole(
+            pieces={"p1": {"title": "春天"}}, editions={"e1": {"piece_id": "p1"}, "e2": {"piece_id": "p1"}},
+            movements={"m1": {"piece_id": "p1", "name": "水鄉綠野"}}, parts=parts,
+        )
+        here = {**old, SHEET_PARTS: whole(parts={**parts, "t2": {**parts["t2"], "notes": "這裡改的"}})[SHEET_PARTS]}
+        there = whole(pieces={"p1": {"title": "春天"}}, editions={"e2": {"piece_id": "p1"}})
+        for both in (merged(old, here, there), merged(old, there, here)):
+            conflict, = both.conflicts
+            self.assertEqual(set(conflict.places), {(SHEET_MOVEMENTS, "m1"), (SHEET_PARTS, "t2")})
+        both = merged(old, here, there)
+        self.assertEqual((set(both.rows[SHEET_EDITIONS]), set(both.rows[SHEET_PARTS])), ({"e2"}, {"t2"}), "沒有版本的分譜不留")
 
     def test_what_has_nothing_to_do_with_it_is_deleted(self):
         old = whole(**self.SONG)

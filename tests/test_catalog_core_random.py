@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_conflicts import Conflict, undecided, undecided_rows
 from core.catalog_constants import (
-    NUMBERED_SHEETS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, STAMPS,
+    NUMBERED_SHEETS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_rows import Rows
@@ -42,15 +42,17 @@ from services.catalog_sending import QUIET_SECONDS
 from services.catalog_service import CatalogService
 from services.google_link import Remote
 from services.score_actions import ScoreNotHere
-from tests.catalog_core_case import GoogleCoreTestCase, score_folder
+from tests.catalog_core_case import GoogleCoreTestCase, add_places, score_folder
 from tests.failing_writes import Crash, CrashingWrites
-from tests.random_cuts import NEW_VOICES, RandomCuts
+from tests.random_cuts import RandomCuts
 from tests.synthetic_pdfs import numbered_pdf
 
 # 跑幾輪（第 0 輪起），一輪幾步
 ROUNDS, STEPS = 8, 45
-# 泠靈自己填的（刪掉的曲目那時叫什麼也是），與整份一起算的順序：不是人寫的
-FILLED = frozenset({*STAMPS, "drive_file_id", "file_name", "drive_folder_id", "sort_order", "piece_title", "movement_title"})
+# 泠靈自己填的（刪掉的曲目那時叫什麼、刪掉使用中的版本之後換成哪一個也是），與整份一起算的順序：不是人寫的
+FILLED = frozenset({
+    *STAMPS, "drive_file_id", "file_name", "drive_folder_id", "sort_order", "piece_title", "movement_title", "active_edition_id",
+})
 FAILURES = (CatalogErrorKind.OFFLINE, CatalogErrorKind.OTHER, CatalogErrorKind.RATE_LIMITED)
 
 
@@ -68,8 +70,8 @@ class Computer:
     # 做法 → 多常做；沒有寫在這裡的（背後往下做、過一會兒、請求失敗）由 Round 做
     ACTIONS = {
         "edit": 4, "add_piece": 1, "replace_score": 2, "add_voice": 1, "move_voice": 1, "remove_voice": 1, "remove_piece": 1,
-        "swap_scores": 1, "drop_score": 1, "fill_missing": 1, "take_cut": 2, "take_back": 3, "several": 2, "undo": 4, "redo": 2,
-        "change_mind": 1, "reopen": 1, "crash": 1, "look": 1,
+        "remove_edition": 1, "remove_movement": 1, "swap_scores": 1, "drop_score": 1, "fill_missing": 1, "take_cut": 2, "take_back": 3,
+        "several": 2, "undo": 4, "redo": 2, "change_mind": 1, "reopen": 1, "crash": 1, "look": 1,
     }
 
     def __init__(self, case: "Round", name: str, columns: Sequence[str], is_mine: Callable[[int], bool], shares: bool = False):
@@ -116,14 +118,18 @@ class Computer:
             self._do(lambda: self._case.edit(self.core, SHEET_PIECES, piece, **{key: f"{self.name}{step}"}))
 
     def add_piece(self, step: int) -> None:
-        """匯入一首"""
+        """匯入一首；有的再加上第二個版本與兩個樂章"""
         title = f"{self.name}第{step}首"
         folder = score_folder(self._case.outside, title, f"01-{title}-梆笛.pdf", f"02-{title}-二胡.pdf")
         chosen = self.core.read_scores([folder]).chosen()
         if self._chance.random() < 0.7:
             whole = numbered_pdf(os.path.join(folder, "全.pdf"), f"{len(self._parts)} {step}", pages=4)
             chosen = replace(chosen, combined=(whole,))
-        self._parts.update(each.row_id for each in self._do(lambda: self.core.import_piece(chosen)) if each.sheet == SHEET_PARTS)
+        changes = self._do(lambda: self.core.import_piece(chosen))
+        if self._chance.random() < 0.5:
+            piece_id = next(each.row_id for each in changes if each.sheet == SHEET_PIECES)
+            changes += self._do(lambda: self.core._change(lambda edits: add_places(edits, piece_id)))
+        self._parts.update(each.row_id for each in changes if each.sheet == SHEET_PARTS)
 
     def replace_score(self, step: int) -> None:
         """換一份譜"""
@@ -192,6 +198,34 @@ class Computer:
         if pieces:
             piece_id = self._chance.choice(pieces)
             self._do(lambda: self.core.remove_piece(piece_id))
+
+    def remove_edition(self, _step: int) -> None:
+        """刪掉一首的其中一個版本；只有一個版本的不刪"""
+        editions = self._whole_ones(SHEET_EDITIONS)
+        pieces = [row["piece_id"] for row in self.rows[SHEET_EDITIONS].values()]
+        editions = [row_id for row_id in editions if pieces.count(self.rows[SHEET_EDITIONS][row_id]["piece_id"]) > 1]
+        if editions:
+            edition_id = self._chance.choice(editions)
+            self._do(lambda: self.core.remove_edition(edition_id))
+
+    def remove_movement(self, _step: int) -> None:
+        """刪掉一個樂章"""
+        movements = self._whole_ones(SHEET_MOVEMENTS)
+        if movements:
+            movement_id = self._chance.choice(movements)
+            self._do(lambda: self.core.remove_movement(movement_id))
+
+    def _whole_ones(self, sheet: str) -> List[str]:
+        """版本或樂章裡，整首都只在這一台動的；兩台會改到同一處時是全部"""
+        return [row_id for row_id, row in self.rows[sheet].items() if self.shares or row["piece_id"] in self._own_pieces]
+
+    @property
+    def _own_pieces(self) -> Set[str]:
+        """這一台匯入的那幾首"""
+        return {
+            row["piece_id"] for row in self.rows[SHEET_EDITIONS].values() if row["piece_id"] not in self._pieces
+            and any(part["edition_id"] == row["id"] and part_id in self._parts for part_id, part in self.rows[SHEET_PARTS].items())
+        }
 
     def add_voice(self, _step: int) -> None:
         """在一份自己的分譜旁邊新增一個還沒有譜的聲部"""

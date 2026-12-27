@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractButton, QApplication, QFrame, QLabel, QMenu
+from PySide6.QtWidgets import QAbstractButton, QApplication, QFrame, QLabel
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_PERFORMANCES
 from core.locale import get_locale

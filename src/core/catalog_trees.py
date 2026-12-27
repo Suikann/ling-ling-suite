@@ -57,9 +57,14 @@ def kept_trees(
     if not found:
         return []
     candidates, size = {**gone, **new}, 0
+
+    def follows(place: Place, row: Row) -> bool:
+        """跟著上面的一起留著；另一個主人也刪掉了、沒有要留的，照刪（分譜屬於版本，也屬於樂章）"""
+        owners = owners_of(place[0], row)
+        return any(each in found for each in owners) and all(each in found or each not in gone for each in owners)
     while size != len(found):  # 最多三層：曲目、版本、分譜
         size = len(found)
-        found |= {place for place, row in candidates.items() if any(each in found for each in owners_of(place[0], row))}
+        found |= {place for place, row in candidates.items() if follows(place, row)}
 
     def top(place: Place) -> Place:
         """這一處最上面的那一列"""

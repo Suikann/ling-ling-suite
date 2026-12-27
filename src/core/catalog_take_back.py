@@ -111,7 +111,8 @@ def _only(before: Rows, removed: Set[Place]) -> Step:
 def _lost_scores(step: Step, before: Rows, after: Rows) -> List[RowChange]:
     """聲部還在、譜不在譜庫裡了的，登記的三欄改了什麼"""
     changed = [change.row_id for change in step.changes if change.sheet == SHEET_PARTS and change.after is not None]
-    placed = {after[SHEET_PARTS][row_id]["md5"] for row_id in changed}
+    parts = before[SHEET_PARTS]
+    placed = {row["md5"] for row_id, row in after[SHEET_PARTS].items() if parts.get(row_id) is not row and parts.get(row_id) != row}
     found = []
     for row_id in changed:
         old, now = before[SHEET_PARTS].get(row_id), after[SHEET_PARTS][row_id]
@@ -121,6 +122,15 @@ def _lost_scores(step: Step, before: Rows, after: Rows) -> List[RowChange]:
         if is_lost:
             found.append(RowChange(SHEET_PARTS, row_id, *({key: side[key] for key in REGISTER} for side in (old, now))))
     return found
+
+
+def gone_between(before: Rows, after: Rows) -> Step:
+    """從 Google 讀到的跟原本的差在哪裡，不連同新增的列：第一次讀進整個譜庫時有幾千列，都不必看"""
+    kept = {
+        sheet: rows if rows is before[sheet] else {row_id: row for row_id, row in rows.items() if row_id in before[sheet]}
+        for sheet, rows in after.items()
+    }
+    return step_between(before, kept, Spot())
 
 
 def with_new(

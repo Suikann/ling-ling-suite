@@ -22,7 +22,7 @@ from operator import is_
 from typing import Any, Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Sequence, Set, Tuple, TypeVar
 
 from core.catalog_conflicts import Conflict, NewerConflict, packed_conflict, unpacked_conflict
-from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS, SHEET_PARTS
+from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS
 from core.catalog_cuts import CUT_KEYS, Cut, packed_cut, unpacked_cut
 from core.catalog_decisions import PageSpot
 from core.catalog_headers import header_row
