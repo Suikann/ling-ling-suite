@@ -25,6 +25,7 @@ from core.constants import LOCALE_ZH_TW
 from core.models import Headcount
 from core.score_edits import OnHuaXia
 from core.voice_edits import NotThere
+from core.piece_info import InfoField
 from services.score_actions import Fetched, ScoreNotHere
 from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, add_places
 from tests.synthetic_pdfs import numbered_pdf
@@ -153,6 +154,19 @@ class TestHere(ThrownCase, CoreTestCase):
             {key: value for key, value in row.items() if not key.startswith("changed")}
             for sheet in (SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS) for row in self.core._state.rows[sheet].values()
         ]
+
+    def test_taking_back_leaves_what_was_made_in_the_same_step(self):
+        """一次做好幾件：刪了一首、加了一首、改了另一首，復原又重做；拿回刪掉的，另外兩件不跟著改回去"""
+        other = self.imported(self.core, self.folder("春天", "01-春天-梆笛.pdf"))
+        with self.core.one_step():
+            self.core.remove_piece(self.piece.id)
+            made = self.core.create_piece("望春風")  # 還沒有譜
+            self.core.set_info(other.id, "", other.edition_id, InfoField.TITLE, "春天組曲")
+        self.core.undo()
+        self.core.redo()
+        self.core.take_back(next(entry.mark for entry in self.core.thrown if entry.piece_id == self.piece.id))
+        self.assertEqual({entry.title for entry in self.core.view.pieces}, {self.piece.title, "望春風", "春天組曲"})
+        self.assertIsNotNone(self.core.view.piece(made))
 
     def test_the_only_edition_is_not_deleted_alone(self):
         with self.assertRaises(ValueError):

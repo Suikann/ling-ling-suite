@@ -21,7 +21,7 @@ from typing import Callable, Collection, Dict, List, Mapping, NamedTuple, Option
 
 from core.catalog_conflicts import Place
 from core.catalog_constants import (
-    REGISTER, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
+    GONE_TITLES, REGISTER, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
 from core.catalog_cuts import combined_labels
 from core.catalog_left_out import THINGS, left_out_of, reachable
@@ -118,8 +118,27 @@ def thrown_steps(step: Step, before: Rows, after: Rows) -> List[Tuple[Place, Ste
         change.sheet == SHEET_PARTS and change.after is not None and change.before != change.after for change in step.changes
     )
     if len(things) == 1 and is_only_deleting:
-        return [(next(iter(things)), step)]
+        return [(next(iter(things)), _along(step))]
     return [(place, _only(before, removed)) for place, removed in things.items()] + found
+
+
+def _along(step: Step) -> Step:
+    """一步裡只留刪掉的與跟著刪掉改的：指到刪掉那一列的（使用中的版本、演出用的版本）、演出與外借記下的曲名，與記下當時排在哪裡的
+
+    一次做好幾件、復原又重做的是同一步，裡面另外新增、改的不是跟著刪掉的，拿回來時不能跟著改回去。
+    """
+    gone = {change.row_id for change in step.changes if change.after is None}
+
+    def kept(change: RowChange) -> Optional[RowChange]:
+        """這一列留下哪幾欄；都不是跟著刪掉改的時為 None"""
+        if change.after is None or change.before == change.after:
+            return change
+        titles = GONE_TITLES.get(change.sheet, ())
+        keys = [key for key, value in (change.before or {}).items() if value in gone or key in titles]
+        if not keys:
+            return None
+        return change._replace(before={key: change.before[key] for key in keys}, after={key: change.after[key] for key in keys})
+    return replace(step, changes=tuple(change for change in map(kept, step.changes) if change is not None))
 
 
 def _is_emptied(place: Place, step: Step) -> bool:
