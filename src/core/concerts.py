@@ -41,10 +41,12 @@ _TRIES = 10
 
 
 class Pick(NamedTuple):
-    """排進曲目單的一首：曲目、樂章（整首為空字串）、版本（使用中的為空字串）的編號"""
+    """排進曲目單的一首：曲目、樂章（整首為空字串）、版本（使用中的為空字串）的編號；從別場複製的連同指揮與獨奏"""
     piece_id: str
     movement_id: str = ""
     edition_id: str = ""
+    conductor: str = ""
+    soloist: str = ""
 
 
 # --- 一場 ---
@@ -192,14 +194,14 @@ def add_to_program(edits: SheetEdits, concert_id: str, picks: Sequence[Pick]) ->
     editions = models_where(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition, "piece_id", wanted)
     order = [each.id for _row, each in _program(edits, concert_id)]
     added = []
-    for piece_id, movement_id, edition_id in picks:
+    for piece_id, movement_id, edition_id, conductor, soloist in picks:
         if piece_id not in pieces or movement_id and (piece_id, movement_id) not in movements:
             added.append("")
             continue
         edition = edition_played(edition_id, pieces[piece_id], [each for _row, each in editions if each.piece_id == piece_id])
         added.append(edits.add(SHEET_PERFORMANCES, {
             "concert_id": concert_id, "piece_id": piece_id, "movement_id": movement_id, "edition_id": edition.id if edition else "",
-            "status": PerformanceStatus.PLANNED.value,
+            "status": PerformanceStatus.PLANNED.value, "conductor": conductor.strip(), "soloist": soloist.strip(),
         }))
     edits.show_changes()
     _put_order(edits, concert_id, [*order, *filter(None, added)])

@@ -864,8 +864,10 @@ class TestMoving(SheetTestCase):
         window = self.opened("梆笛", "曲笛", "高胡")
         self.drag(window, "梆笛", "高胡", let_go=False)
         drawn = self.drawn_list(window, "樂器表")
+        end = drawn.visualItemRect(drawn.item(drawn.count() - 1)).bottomLeft() + QPoint(100, 0)
         QTest.keyClick(drawn, Qt.Key_Escape)
-        self.mouse(drawn, QEvent.MouseButtonRelease, QPoint(100, 10), Qt.NoButton)
+        self.mouse(drawn, QEvent.MouseMove, end, Qt.LeftButton)  # 滑鼠還按著，再移動不會又拿起來
+        self.mouse(drawn, QEvent.MouseButtonRelease, end, Qt.NoButton)
         self.assertEqual(self.sheet(window), "吹管 梆笛 曲笛｜拉弦 高胡")
 
     def test_letting_go_outside_the_list_puts_it_back(self):

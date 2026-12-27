@@ -266,6 +266,16 @@ class TestProgram(ConcertCase):
         self.assertEqual([row.edition_id for row in rows], ["other", active])
         self.assertNotIn(active, ("other", ""))
 
+    def test_copied_with_its_conductors_two_items_stay_two(self):
+        """同一套連著的兩項，指揮不同：一起加進別場照樣是兩項"""
+        first, third, fourth = self.movements()
+        there = self.a_concert()
+        self.core.add_to_program(there, [
+            Pick(self.spring, first, conductor="甲指揮"), Pick(self.spring, third, conductor="甲指揮"),
+            Pick(self.spring, fourth, conductor="乙指揮", soloist="高胡獨奏"),
+        ])
+        self.assertEqual(self.credits(there), [("《春天》組曲 Ⅰ、Ⅲ", "甲指揮", ""), ("《春天》組曲 Ⅳ", "乙指揮", "高胡獨奏")])
+
     def test_taking_one_off_leaves_the_library_alone(self):
         concert_id = self.a_concert(self.breeze, self.general)
         before = self.shown(self.core)
