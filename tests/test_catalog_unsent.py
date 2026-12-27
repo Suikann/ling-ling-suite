@@ -124,6 +124,11 @@ class TestNoAnswer(unittest.TestCase):
         both = merged(acknowledged(old, out.sent, there), here, there)
         self.assertEqual((pieces(both.rows), both.conflicts), ({"p9": {"title": "那邊改的"}}, ()))
 
+    def test_an_edition_named_and_then_deleted_on_both_sides_is_still_counted(self):
+        """補上版本名稱、沒收到回應，那個版本兩邊都刪掉了：只剩送過的那一欄，不知道是哪一首的"""
+        sent = {SHEET_EDITIONS: {"e1": {"edition_label": "手抄譜"}}}
+        self.assertEqual(len(unsent_places(content(), content(), sent=sent)), 1)
+
 
 class TestOnDrive(unittest.TestCase):
     """讀到 Drive 上的內容是這台電腦剛換上去的"""
