@@ -387,7 +387,7 @@ class TestOtherComputers(EveryChange, GoogleCoreTestCase):
         self.mine.undo()
         done = self.mine.undo()
         self.assertFalse(done.is_changed)
-        self.assertGreater(done.skipped, 0)
+        self.assertEqual(done.skipped, 1)  # 整首算一處
         self.assertEqual(self.shown(self.mine), [entry for entry in seen if entry[0] != "空的"])
 
     def test_a_voice_added_elsewhere_stays_where_it_was_put(self):

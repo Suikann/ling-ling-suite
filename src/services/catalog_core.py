@@ -100,7 +100,7 @@ class _Together(threading.local):
 
 
 @dataclass(frozen=True)
-class _Step:
+class _Delivery:
     """送一次：跟 Google 上的合好的、要寫哪幾格，與寫之前 Google 上的"""
     found: Reconciled
     out: Outgoing
@@ -618,7 +618,7 @@ class CatalogCore:
 
     # --- 送到 Google 的 ---
 
-    def _next_step(self, remote: Rows, turn: Turn) -> _Step:
+    def _next_step(self, remote: Rows, turn: Turn) -> _Delivery:
         """照 Google 上現在的內容比出要寫哪幾格；寫之前先記下要寫什麼，回應沒收到時才認得出是自己寫的
 
         Args:
@@ -631,7 +631,7 @@ class CatalogCore:
         with self._lock:
             if not turn.is_current:
                 rows = self._state.rows
-                return _Step(Reconciled(Merged(rows, remote), rows, remote), Outgoing(), remote)
+                return _Delivery(Reconciled(Merged(rows, remote), rows, remote), Outgoing(), remote)
             # 讀過之後才寫上去的內容指紋是對的，不必再換成那時 Drive 上的
             parts = remote[SHEET_PARTS]
             self._on_drive = {
@@ -646,9 +646,9 @@ class CatalogCore:
             changed = self._keep_read(replace(self._with_composers_of(found), rows=found.rows, sent=out.sent), found.base)
         if changed:
             self._tell()
-        return _Step(found, out, remote)
+        return _Delivery(found, out, remote)
 
-    def _sent(self, step: _Step, turn: Turn) -> None:
+    def _sent(self, step: _Delivery, turn: Turn) -> None:
         """寫進去了：base 往前，讀到的別處改的收進來；送的時候人又改的留著，下次再送
 
         Args:
@@ -777,11 +777,11 @@ class _Keeper:
         """一份檔換了內容"""
         self._core._take_content(file_id, md5, turn)
 
-    def next_step(self, remote: Rows, turn: Turn) -> _Step:
+    def next_step(self, remote: Rows, turn: Turn) -> _Delivery:
         """比出要寫哪幾格"""
         return self._core._next_step(remote, turn)
 
-    def sent(self, step: _Step, turn: Turn) -> None:
+    def sent(self, step: _Delivery, turn: Turn) -> None:
         """寫進去了"""
         self._core._sent(step, turn)
 
