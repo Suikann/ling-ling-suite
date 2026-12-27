@@ -87,6 +87,15 @@ class SideList(QWidget):
             self._neighbor = wrapped, widths
         return wrapped
 
+    def set_neighbor(self, page: QWidget, widths: Tuple[int, int]):
+        """緊鄰清單、寬度跟著清單變的那一欄；打開清單的按鈕不在它上面時用（演出的曲目單，上面還有一塊名稱與日期）
+
+        Args:
+            page: 那一欄
+            widths: 多寬、放不下時多寬
+        """
+        self._neighbor = page, widths
+
     def fit(self):
         """照視窗多寬決定清單在不在、每一欄多寬；放著它的那一頁大小變了就呼叫"""
         roomy = self.window().width() >= look.ROOMY
@@ -156,9 +165,11 @@ class SideList(QWidget):
         elif self._search:
             self._second.addWidget(self._search)
             order.append(self._search)
-        if not (self._search and roomy):
+        if not roomy:
             self._first.addStretch(1)
         self._first.addWidget(self._action)
+        if roomy and not self._search:
+            self._first.addStretch(1)
         self._second.setContentsMargins(look.PAD, 0, look.PAD, look.GAP if self._second.count() else 0)
         self._fold.setVisible(not roomy)
         return order

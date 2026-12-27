@@ -35,6 +35,11 @@ _SHAPES = {
     ),
     "info": '<circle cx="12" cy="12" r="8"/><path d="M12 11v5M12 8v.2"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
+    "venue": '<path d="M12 21s6.5-6 6.5-11a6.5 6.5 0 0 0-13 0c0 5 6.5 11 6.5 11z"/><circle cx="12" cy="10" r="2.3"/>',
+    "copy": (
+        '<rect x="8" y="8" width="12" height="12" rx="2.5"/>'
+        '<path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8"/>'
+    ),
     "minus": '<path d="M6 12h12"/>',
     "down": '<path d="M7 10l5 5 5-5"/>',
     "right": '<path d="M10 7l5 5-5 5"/>',

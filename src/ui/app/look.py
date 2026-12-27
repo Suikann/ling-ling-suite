@@ -131,6 +131,27 @@ CHECK = 18
 CHECK_RADIUS = 5
 CHECK_ICON = 24
 CHECK_ROOM = 30
+# 演出的曲目單那一欄多寬、放不下時多寬；上面演出名稱那一塊的高，名稱與日期的欄位多寬
+PROGRAM_WIDTH, PROGRAM_NARROW = 320, 260
+CONCERT_TOP = 100
+CONCERT_NAME_WIDTH, DATE_WIDTH = 440, 150
+# 場次清單的列高，日期方塊的寬、高、圓角與裡面月份、日子的字級；日曆的一格
+CONCERT_ROW = 58
+DAY_BOX_WIDTH, DAY_BOX_HEIGHT, DAY_BOX_RADIUS = 38, 40, 9
+DAY_MONTH_SIZE, DAY_SIZE = 10, 16
+DAY_CELL = 38
+# 一項裡面的樂章往右縮多少；指揮與獨奏的欄位多寬
+MOVEMENT_INDENT = 34
+CREDIT_WIDTH = 150
+# 指揮、獨奏與要幾個人寫得下一排，至少要多寬
+CREDITS_ROOM = 660
+# 從譜庫挑曲目時，找東西的欄位最寬多少
+PICK_SEARCH_WIDTH = 220
+# 這場人數：列高、譜上人數與這場人數兩欄多寬、之間多遠；聲部名稱最多用到多寬，數字才跟在旁邊
+STAGE_ROW = 38
+WRITTEN_WIDTH, STAGE_WIDTH, STAGE_GAP = 70, 76, 14
+STAGE_NAME_WIDTH = 200
+STAGE_FIELD_HEIGHT = 30
 # 檔案拖進來時蓋上的框，圓角多大
 LANDING_RADIUS = 12
 # 看譜：紙離左右與上緣多遠、最寬多少、頁與頁之間，紙下面的影子散多開、往下偏多少
@@ -324,6 +345,7 @@ def stylesheet(c: Colors) -> str:
         padding: 0 {INSET - 1}px; min-height: {CONTROL_HEIGHT - 2}px; max-height: {CONTROL_HEIGHT - 2}px;
         placeholder-text-color: {c.muted}; selection-background-color: {c.accent}; selection-color: {c.on_accent}; }}
     QLineEdit:focus {{ border-color: {c.accent_text}; }}
+    QLineEdit[role="title"] {{ font-size: {TITLE_SIZE}px; font-weight: 600; }}
     QLineEdit[inline="true"] {{ background: {c.base}; border-color: {c.accent_text}; border-radius: {INLINE_FIELD_RADIUS}px;
         padding: 0 {INLINE_PAD - 1}px; min-height: 0; }}
 

@@ -29,7 +29,7 @@ from ui.app.kept_cards import WHILE_OPEN, CardRow, KeptCards, RowCard
 from ui.app.messages import Notice
 from ui.app.parts import Choice, Field, Page, PushButton, ShortText, Text, Words, beside, column, row
 from ui.app.piece_menu import on_huaxia_words
-from ui.app.sheet_editor import NOT_STORED
+from ui.app.doing import NOT_STORED
 from ui.app.status_panel import sheet_trouble
 
 # 連不上時，按了要等連上才做的：說一聲

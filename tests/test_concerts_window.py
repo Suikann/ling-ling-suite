@@ -1,0 +1,506 @@
+# -*- coding: utf-8 -*-
+"""
+演出那一頁：從主視窗以滑鼠、鍵盤與打字操作
+"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QKeyEvent, QMouseEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QLineEdit
+
+from core.catalog_constants import SHEET_PERFORMANCES
+from core.catalog_rows import numbered_records
+from core.locale import get_locale, t
+from core.models import Headcount
+from tests.app_window_case import AppWindowTestCase
+from tests.page_layout import layout_problems, out_of_keyboard_reach
+from tests.stocked_catalog import Stocked, StockedMovement, stock
+from ui.app.month_panel import MonthPanel
+from ui.app.parts import PushButton
+from ui.app.window import Place
+
+LIBRARY = (
+    Stocked("春天", "顧冠仁", movements=(
+        StockedMovement("1", "杜鵑花開", ("梆笛", "高胡")), StockedMovement("3", "苗嶺春早", ("梆笛", "高胡")),
+        StockedMovement("4", "水鄉綠野", ("高胡",)),
+    ), form="組曲"),
+    Stocked("望春風", "鄧雨賢", ("梆笛", "二胡 I", "二胡 II", "大鑼"), lacking=("大鑼",)),
+    Stocked("神遊浯州醉金城", "", ("高笛", "中笛")),
+)
+
+
+class ConcertsWindowCase(AppWindowTestCase):
+    """譜庫有三首，停在演出那一頁；今天是 2026-12-11"""
+
+    def setUp(self):
+        super().setUp()
+        stock(self.catalog, *LIBRARY)
+
+    def open_page(self, *concerts, width: int = 1400):
+        """打開主視窗的演出那一頁
+
+        Args:
+            concerts: 先開好的每一場：（名稱、日期、場地、排哪幾首的曲名）；分樂章的排全部的樂章
+            width: 視窗多寬
+        """
+        window = self.open_window()
+        window.resize(width, 880)
+        core = self.catalogs.core
+        pieces = {piece.title: piece for piece in core.view.pieces}
+        for voice in core.view.piece(pieces["望春風"].id).voices:
+            core.set_headcount(voice.part_id, Headcount(6 if "二胡" in voice.name else 2))
+        for name, date, venue, titles in concerts:
+            concert_id = core.add_concert(name, date, venue)
+            picks = [
+                pick for title in titles
+                for pick in [(pieces[title].id, each.id) for each in pieces[title].movements] or [(pieces[title].id, "")]
+            ]
+            if picks:
+                core.add_to_program(concert_id, picks)
+        window.go(Place.PERFORMANCES)
+        self.app.processEvents()
+        return window
+
+    def field(self, window, key: str) -> QLineEdit:
+        """看得到的一個欄位（字串的鍵）"""
+        return next(each for each in window.findChildren(QLineEdit) if each.accessibleName() == t(key) and each.isVisible())
+
+    def fill(self, window, key: str, words: str):
+        """在欄位裡換成這幾個字，按 Enter"""
+        field = self.field(window, key)
+        field.setFocus()
+        field.selectAll()
+        for letter in words:
+            self.type_words(field, letter)
+        QTest.keyClick(field, Qt.Key_Return)
+        self.app.processEvents()
+
+    def concerts(self, window) -> list:
+        """場次清單每一列的字，日期方塊的在前"""
+        return [[words for words in row if words] for row in self.rows_of(window, t("concerts.list"))]
+
+    def program(self, window) -> list:
+        """曲目單每一列寫什麼，不含編號與發了沒有"""
+        rows = self.rows_of(window, t("concerts.program"))
+        return [next(words for words in row if not words.isdecimal()) for row in rows]
+
+    def people(self, window) -> list:
+        """這場人數每一列的（聲部、譜上、這場）"""
+        return [tuple(words for words in row[1:] if words != t("library.lacking")) for row in self.rows_of(window, t("concerts.column.stage"))]
+
+    def told(self, window) -> str:
+        """下方那句話"""
+        return " ".join(self.words_on(window))
+
+
+class TestOpeningOne(ConcertsWindowCase):
+    """開一場"""
+
+    def test_a_new_one_starts_with_its_name(self):
+        window = self.open_page()
+        self.assertIn("還沒有演出", self.words_on(window))
+        QTest.mouseClick([each for each in window.findChildren(PushButton) if each.isVisible() and each.text() == "新演出"][0], Qt.LeftButton)
+        self.app.processEvents()
+        self.assertEqual(self.concerts(window), [["1月", "10", "還沒取名", "2027"]])
+        self.assertIs(self.app.focusWidget(), self.field(window, "concerts.name"))
+        self.type_words(self.app.focusWidget(), "夏季公演 臺北場")
+        QTest.keyClick(self.app.focusWidget(), Qt.Key_Return)
+        self.fill(window, "concerts.venue", "中山堂")
+        self.assertEqual(self.concerts(window), [["1月", "10", "夏季公演 臺北場", "2027　中山堂"]])
+        self.assertIn("這場還沒有曲目", self.words_on(window))
+
+    def test_the_date_can_be_typed_every_way(self):
+        window = self.open_page(("夏季公演", "2027-07-17", "中山堂", ()))
+        for typed, shown in (("20270729", "2027/07/29"), ("116/7/30", "2027/07/30"), ("7/29", "2027/07/29"), ("2026 5 20", "2026/05/20")):
+            with self.subTest(typed=typed):
+                self.fill(window, "concerts.date", typed)
+                self.assertEqual(self.field(window, "concerts.date").text(), shown)
+                entry = self.catalogs.core.view.concerts.entries[0]
+                self.assertEqual(entry.date, shown.replace("/", "-"))
+        self.assertIn("週三", self.words_on(window))
+
+    def test_a_date_that_cannot_be_read_is_said_and_the_old_one_stays(self):
+        window = self.open_page(("夏季公演", "2027-07-17", "中山堂", ()))
+        self.fill(window, "concerts.date", "六月初")
+        self.assertIn("日期看不懂：六月初", self.told(window))
+        self.assertEqual(self.field(window, "concerts.date").text(), "2027/07/17")
+        self.assertEqual(self.catalogs.core.view.concerts.entries[0].date, "2027-07-17")
+
+    def test_the_date_can_be_picked_from_a_calendar(self):
+        window = self.open_page(("夏季公演", "2027-07-17", "中山堂", ()))
+        QTest.keyClick(self.field(window, "concerts.date"), Qt.Key_Down)
+        panel = QApplication.activePopupWidget()
+        self.assertIsInstance(panel, MonthPanel)
+        self.assertEqual(panel.title(), "2027 年 7月")
+        day = next(day for day in panel.days() if (day.month, day.day) == (7, 24))
+        QTest.mouseClick(panel, Qt.LeftButton, pos=panel.box_of(day).center().toPoint())
+        self.app.processEvents()
+        self.assertEqual(self.field(window, "concerts.date").text(), "2027/07/24")
+        QTest.keyClick(self.field(window, "concerts.date"), Qt.Key_Down)
+        panel = QApplication.activePopupWidget()
+        for key in (Qt.Key_PageDown, Qt.Key_Right, Qt.Key_Down, Qt.Key_Return):
+            QTest.keyClick(panel, key)
+        self.app.processEvents()
+        self.assertEqual(self.catalogs.core.view.concerts.entries[0].date, "2027-09-01")
+
+    def test_what_is_half_typed_belongs_to_the_concert_it_was_typed_in(self):
+        window = self.open_page(("臺北場", "2027-07-17", "中山堂", ()), ("高雄場", "2027-07-24", "音樂廳", ()))
+        self.click_words(window, "場次清單", "臺北場")
+        field = self.field(window, "concerts.venue")
+        field.setFocus()
+        field.selectAll()
+        self.type_words(field, "大安森林公園")
+        self.click_words(window, "場次清單", "高雄場")
+        self.assertEqual({entry.name: entry.venue for entry in self.catalogs.core.view.concerts.entries},
+                         {"臺北場": "大安森林公園", "高雄場": "音樂廳"})
+        self.assertEqual(self.field(window, "concerts.venue").text(), "音樂廳")
+
+    def test_what_another_computer_changes_does_not_wipe_what_is_being_typed(self):
+        window = self.open_page(("臺北場", "2027-07-17", "中山堂", ()))
+        concert_id, field = self.catalogs.core.view.concerts.entries[0].id, self.field(window, "concerts.name")
+        field.setFocus()
+        field.end(False)
+        self.type_words(field, "（加演）")
+        self.catalogs.core.set_concert(concert_id, venue="音樂廳")
+        self.app.processEvents()
+        self.assertEqual((field.text(), self.field(window, "concerts.venue").text()), ("臺北場（加演）", "音樂廳"))
+
+    def test_deleting_one_can_be_undone_and_taken_back_from_settings(self):
+        window = self.open_page(("臺北場", "2027-07-17", "中山堂", ("望春風",)), ("高雄場", "2027-07-24", "音樂廳", ()))
+        self.click_words(window, "場次清單", "臺北場")
+        self.click(window, "更多")
+        self.pick_from_menu("刪除這場")
+        self.assertIn("刪除了「臺北場」", self.told(window))
+        self.assertEqual([row[2] for row in self.concerts(window)], ["高雄場"])
+        window.undo()
+        self.assertEqual((self.field(window, "concerts.name").text(), self.program(window)), ("臺北場", ["《望春風》"]))
+        self.click(window, "更多")
+        self.pick_from_menu("刪除這場")
+        window.go(Place.SETTINGS)
+        self.app.processEvents()
+        row = self.rows_of(window, t("thrown.title"))[0]
+        self.assertEqual(row[1:], ["臺北場", "2027/07/17 的演出", "拿回來"])
+        self.click_words(window, t("thrown.title"), "臺北場", "拿回來")
+        window.go(Place.PERFORMANCES)
+        self.assertEqual([row[2] for row in self.concerts(window)], ["高雄場", "臺北場"])
+
+    def test_one_with_scores_on_huaxia_says_to_recall_first(self):
+        window = self.open_page(("臺北場", "2027-07-17", "中山堂", ("望春風",)))
+        core = self.catalogs.core
+
+        def sent(edits):
+            """發譜會寫的那一欄"""
+            row, _record = numbered_records(edits.tables[SHEET_PERFORMANCES], SHEET_PERFORMANCES)[0]
+            edits.set(SHEET_PERFORMANCES, row, "huaxia_piece_id", "77")
+        core._change(sent)
+        self.app.processEvents()
+        self.assertIn("已發", self.rows_of(window, "曲目單")[0])
+        self.click(window, "更多")
+        self.pick_from_menu("刪除這場（先收回才能刪）")
+        self.assertIn("還有譜在華夏上，先收回", self.told(window))
+        self.click_words(window, "曲目單", "《望春風》", "從這場拿掉")
+        self.assertEqual(self.program(window), ["《望春風》"])
+
+
+class TestProgram(ConcertsWindowCase):
+    """曲目單"""
+
+    CONCERT = ("夏季公演", "2027-07-17", "中山堂", ("神遊浯州醉金城", "春天", "望春風"))
+
+    def drag(self, window, words: str, onto: str):
+        """把寫著 words 的那一列拖到 onto 那一列的下緣"""
+        drawn = self.drawn_list(window, "曲目單")
+        there = next(row for row in range(drawn.count()) if any(text.words == onto for text in drawn.texts_in(row)))
+        box = drawn.visualItemRect(drawn.item(there))
+        self.hold(drawn, self.place_in(drawn, words), let_go=QPoint(box.center().x(), box.bottom()))
+
+    def test_movements_played_together_are_one_item(self):
+        window = self.open_page(self.CONCERT)
+        self.assertEqual(self.program(window), [
+            "《神遊浯州醉金城》", "《春天》組曲 Ⅰ、Ⅲ、Ⅳ", "Ⅰ 杜鵑花開", "Ⅲ 苗嶺春早", "Ⅳ 水鄉綠野", "《望春風》",
+        ])
+
+    def test_dragging_an_item_takes_its_movements_and_a_movement_goes_alone(self):
+        window = self.open_page(self.CONCERT)
+        self.drag(window, "《春天》組曲 Ⅰ、Ⅲ、Ⅳ", "《望春風》")
+        self.assertEqual(self.program(window), [
+            "《神遊浯州醉金城》", "《望春風》", "《春天》組曲 Ⅰ、Ⅲ、Ⅳ", "Ⅰ 杜鵑花開", "Ⅲ 苗嶺春早", "Ⅳ 水鄉綠野",
+        ])
+        self.drag(window, "Ⅳ 水鄉綠野", "《神遊浯州醉金城》")
+        self.assertEqual(self.program(window), [
+            "《神遊浯州醉金城》", "《春天》組曲 Ⅳ", "《望春風》", "《春天》組曲 Ⅰ、Ⅲ", "Ⅰ 杜鵑花開", "Ⅲ 苗嶺春早",
+        ])
+        window.undo()
+        window.undo()
+        self.assertEqual(self.program(window)[1:3], ["《春天》組曲 Ⅰ、Ⅲ、Ⅳ", "Ⅰ 杜鵑花開"])
+
+    def test_the_keyboard_moves_and_removes_too(self):
+        window = self.open_page(self.CONCERT)
+        drawn = self.drawn_list(window, "曲目單")
+        drawn.setFocus()
+        QTest.keyClick(drawn, Qt.Key_Down)
+        for _time in range(2):
+            QTest.keyClick(drawn, Qt.Key_Down, Qt.AltModifier)
+        self.app.sendEvent(drawn, QKeyEvent(QEvent.KeyRelease, Qt.Key_Alt, Qt.NoModifier))
+        self.app.processEvents()
+        self.assertEqual(self.program(window)[:3], ["《神遊浯州醉金城》", "《望春風》", "《春天》組曲 Ⅰ、Ⅲ、Ⅳ"])
+        QTest.keyClick(drawn, Qt.Key_Delete)
+        self.app.processEvents()
+        self.assertEqual(self.program(window), ["《神遊浯州醉金城》", "《望春風》"])
+        self.assertIn("這場拿掉了「《春天》組曲 Ⅰ、Ⅲ、Ⅳ」", self.told(window))
+        window.undo()
+        self.assertEqual(len(self.program(window)), 6)
+
+    def test_conductor_and_soloist_belong_to_the_item(self):
+        window = self.open_page(self.CONCERT)
+        self.click_words(window, "曲目單", "Ⅲ 苗嶺春早")
+        self.assertIn("春天 Ⅲ 苗嶺春早", self.words_on(window))
+        self.fill(window, "concerts.conductor", "客席指揮")
+        self.fill(window, "concerts.soloist", "高胡獨奏")
+        self.assertIn("客席指揮　高胡獨奏", self.rows_of(window, "曲目單")[1])
+        self.click_words(window, "曲目單", "Ⅰ 杜鵑花開")
+        self.assertEqual(self.field(window, "concerts.conductor").text(), "客席指揮")
+        self.click_words(window, "曲目單", "《望春風》")
+        self.assertEqual(self.field(window, "concerts.conductor").text(), "")
+        self.assertIn("指揮未填", self.rows_of(window, "曲目單")[5])
+
+    def test_pieces_are_picked_from_the_library_and_may_be_some_movements(self):
+        window = self.open_page(("夏季公演", "2027-07-17", "中山堂", ("望春風",)))
+        self.click(window, "加曲目")
+        field = self.field(window, "library.find")
+        self.assertIs(self.app.focusWidget(), field)
+        rows = self.rows_of(window, "譜庫的曲目")
+        self.assertEqual(rows[-1][-2:] if rows[-1][-1] != "已在這場" else rows[-1][-1:], ["已在這場"])
+        self.type_words(field, "顧 春天")
+        self.click_words(window, "譜庫的曲目", "Ⅰ 杜鵑花開")
+        self.click_words(window, "譜庫的曲目", "Ⅳ 水鄉綠野")
+        field.clear()
+        self.type_words(field, "金城")
+        QTest.keyClick(field, Qt.Key_Return)
+        self.click(window, "加入 3 首")
+        self.assertEqual(self.program(window)[0], "《望春風》")
+        self.assertEqual(set(self.program(window)[1:]), {"《神遊浯州醉金城》", "《春天》組曲 Ⅰ、Ⅳ", "Ⅰ 杜鵑花開", "Ⅳ 水鄉綠野"})
+        self.click(window, "加曲目")
+        self.click_words(window, "譜庫的曲目", "春天")
+        self.click(window, "加入 1 首")
+        self.assertIn("《春天》組曲 Ⅲ", self.program(window))
+
+    def test_the_program_is_copied_as_text(self):
+        window = self.open_page(self.CONCERT)
+        self.click(window, "複製曲目單")
+        self.assertEqual(QApplication.clipboard().text(), "《神遊浯州醉金城》\n顧冠仁：《春天》組曲 Ⅰ、Ⅲ、Ⅳ\n鄧雨賢：《望春風》")
+        self.assertIn("複製了 3 項", self.told(window))
+
+    def test_the_piece_opens_in_the_library_at_that_movement(self):
+        window = self.open_page(self.CONCERT)
+        self.click_words(window, "曲目單", "Ⅲ 苗嶺春早")
+        self.click(window, "開這首的譜")
+        self.assertIn("春天 Ⅲ 苗嶺春早", self.words_on(window))
+        self.assertTrue(window._catalog.isVisible())
+
+    def test_what_changes_behind_while_the_mouse_is_down_is_never_the_wrong_row(self):
+        window = self.open_page(self.CONCERT)
+        core, drawn = self.catalogs.core, self.drawn_list(window, "曲目單")
+        first = core.view.concerts.concert(core.view.concerts.entries[0].id).rows[0].id
+
+        def take_first_off():
+            """另一台電腦拿掉第一首，底下的往上移"""
+            core.remove_from_program([first])
+        place = self.place_in(drawn, "《神遊浯州醉金城》")
+        self.click_words(window, "曲目單", "《神遊浯州醉金城》")
+        trash = self.place_in(drawn, "從這場拿掉")
+        self.hold(drawn, trash, meanwhile=take_first_off)
+        self.assertEqual(self.program(window), ["《春天》組曲 Ⅰ、Ⅲ、Ⅳ", "Ⅰ 杜鵑花開", "Ⅲ 苗嶺春早", "Ⅳ 水鄉綠野", "《望春風》"])
+        trash = self.place_in(drawn, "從這場拿掉")
+        self.hold(drawn, trash)
+        self.click_again(drawn, trash)
+        self.assertEqual(self.program(window), ["《望春風》"])
+        self.assertGreater(place.y(), 0)
+
+    def test_a_row_being_carried_waits_for_what_changed_behind(self):
+        window = self.open_page(self.CONCERT)
+        core, drawn = self.catalogs.core, self.drawn_list(window, "曲目單")
+        rows = core.view.concerts.concert(core.view.concerts.entries[0].id).rows
+        target = drawn.visualItemRect(drawn.item(0)).topLeft() + QPoint(60, 0)
+        viewport = drawn.viewport()
+        QTest.mousePress(viewport, Qt.LeftButton, pos=self.place_in(drawn, "《望春風》"))
+        self.move_held(drawn, target)
+        core.remove_from_program([rows[0].id])
+        self.app.processEvents()
+        self.assertEqual(drawn.count(), 6)
+        QTest.mouseRelease(viewport, Qt.LeftButton, pos=target)
+        QTest.qWait(1)
+        self.assertEqual(self.program(window), ["《望春風》", "《春天》組曲 Ⅰ、Ⅲ、Ⅳ", "Ⅰ 杜鵑花開", "Ⅲ 苗嶺春早", "Ⅳ 水鄉綠野"])
+
+    def move_held(self, drawn, place: QPoint):
+        """按著左鍵移到這裡"""
+        there = QPointF(drawn.viewport().mapToGlobal(place))
+        self.app.sendEvent(drawn.viewport(), QMouseEvent(QEvent.MouseMove, QPointF(place), there, Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+        self.app.processEvents()
+
+
+class TestHeadcounts(ConcertsWindowCase):
+    """這場人數"""
+
+    TWO = (("臺北場", "2027-07-17", "中山堂", ("望春風",)), ("高雄場", "2027-07-24", "音樂廳", ("望春風",)))
+
+    def test_each_concert_has_its_own_and_the_library_keeps_its_own(self):
+        window = self.open_page(*self.TWO)
+        self.click_words(window, "場次清單", "臺北場")
+        self.assertIn("還沒排人，要 16 人", self.words_on(window))
+        self.click_words(window, "這場人數", "梆笛")
+        editor = self.app.focusWidget()
+        self.assertIsInstance(editor, QLineEdit)
+        for keys in ("0", "8", "6-8"):
+            QTest.keyClicks(self.app.focusWidget(), keys)
+            QTest.keyClick(self.app.focusWidget(), Qt.Key_Return)
+            QTest.qWait(1)
+        QTest.keyClick(self.app.focusWidget(), Qt.Key_Escape)
+        QTest.qWait(1)
+        self.assertEqual(self.people(window), [("梆笛", "2", "不用"), ("二胡 I", "6", "8"), ("二胡 II", "6", "6-8"), ("大鑼", "2", "2")])
+        self.assertIn("還沒排人，要 16–18 人", self.words_on(window))
+        self.click_words(window, "場次清單", "高雄場")
+        self.assertEqual(self.people(window)[0], ("梆笛", "2", "2"))
+        piece = next(piece for piece in self.catalogs.core.view.pieces if piece.title == "望春風")
+        self.assertEqual([voice.headcount.text() for voice in self.catalogs.core.view.piece(piece.id).voices], ["2", "6", "6", "2"])
+
+    def test_emptied_it_follows_the_score_again_and_nonsense_is_not_taken(self):
+        window = self.open_page(self.TWO[0])
+        self.click_words(window, "這場人數", "二胡 I")
+        QTest.keyClicks(self.app.focusWidget(), "8")
+        QTest.keyClick(self.app.focusWidget(), Qt.Key_Up)
+        QTest.qWait(1)
+        self.assertEqual(self.people(window)[1], ("二胡 I", "6", "8"))
+        QTest.keyClicks(self.app.focusWidget(), "8-6")
+        QTest.keyClick(self.app.focusWidget(), Qt.Key_Return)
+        self.app.processEvents()
+        self.assertIn("8-6", self.told(window))
+        QTest.keyClick(self.app.focusWidget(), Qt.Key_Escape)
+        QTest.qWait(1)
+        self.assertEqual(self.people(window)[0], ("梆笛", "2", "2"))
+        self.click_words(window, "這場人數", "二胡 I")
+        self.app.focusWidget().selectAll()
+        QTest.keyClick(self.app.focusWidget(), Qt.Key_Delete)
+        QTest.keyClick(self.app.focusWidget(), Qt.Key_Return)
+        QTest.qWait(1)
+        self.assertEqual(self.people(window)[1], ("二胡 I", "6", "6"))
+
+    def test_undo_comes_back_to_that_piece_in_that_concert(self):
+        window = self.open_page(*self.TWO)
+        self.click_words(window, "場次清單", "臺北場")
+        self.click_words(window, "這場人數", "梆笛")
+        QTest.keyClicks(self.app.focusWidget(), "0")
+        QTest.keyClick(self.app.focusWidget(), Qt.Key_Return)
+        QTest.qWait(1)
+        QTest.keyClick(self.app.focusWidget(), Qt.Key_Escape)
+        QTest.qWait(1)
+        window.go(Place.CATALOG)
+        window.undo()
+        self.assertEqual((self.field(window, "concerts.name").text(), self.people(window)[0]), ("臺北場", ("梆笛", "2", "2")))
+        window.redo()
+        self.assertEqual(self.people(window)[0], ("梆笛", "2", "不用"))
+
+    def test_typing_goes_on_while_something_else_changes_behind(self):
+        window = self.open_page(self.TWO[0])
+        core = self.catalogs.core
+        row = core.view.concerts.concert(core.view.concerts.entries[0].id).rows[0]
+        voices = core.view.piece(row.piece_id).voices
+        self.click_words(window, "這場人數", "二胡 II")
+        editor = self.app.focusWidget()
+        QTest.keyClicks(editor, "9")
+        core.set_stage_headcount(row.id, voices[0].part_id, Headcount(0))
+        core.remove_voice(voices[1].part_id)
+        self.app.processEvents()
+        self.assertIs(self.app.focusWidget(), editor)
+        self.assertEqual(editor.text(), "9")
+        QTest.keyClick(editor, Qt.Key_Return)
+        QTest.qWait(1)
+        QTest.keyClick(self.app.focusWidget(), Qt.Key_Escape)
+        QTest.qWait(1)
+        self.assertEqual(self.people(window), [("梆笛", "2", "不用"), ("二胡 II", "6", "9"), ("大鑼", "2", "2")])
+
+    def test_an_item_shows_the_voices_of_every_movement(self):
+        window = self.open_page(("夏季公演", "2027-07-17", "中山堂", ("春天",)))
+        self.assertIn("《春天》組曲 Ⅰ、Ⅲ、Ⅳ", self.words_on(window))
+        rows = [row[0] if len(row) == 1 else row[1] for row in self.rows_of(window, "這場人數")]
+        self.assertEqual(rows, ["Ⅰ 杜鵑花開", "梆笛", "高胡", "Ⅲ 苗嶺春早", "梆笛", "高胡", "Ⅳ 水鄉綠野", "高胡"])
+
+
+class TestGoingThere(ConcertsWindowCase):
+    """從別處到一場的那一首"""
+
+    def test_a_piece_leads_to_the_concert_it_was_in(self):
+        window = self.open_page(("臺北場", "2027-07-17", "中山堂", ("神遊浯州醉金城", "望春風")), ("高雄場", "2027-07-24", "音樂廳", ()))
+        window.go(Place.CATALOG)
+        piece = next(piece for piece in self.catalogs.core.view.pieces if piece.title == "望春風")
+        played, = self.catalogs.core.view.concerts.played(piece.id)
+        window.open_performance(played.performance_id)
+        self.app.processEvents()
+        self.assertEqual(self.field(window, "concerts.name").text(), "臺北場")
+        self.assertIn("望春風", self.words_on(window))
+        self.catalogs.core.remove_from_program([played.performance_id])
+        window.open_performance(played.performance_id)
+        self.assertIn("這首已經不在這場了", self.told(window))
+
+
+class TestLayout(ConcertsWindowCase):
+    """各種寬度下對齊、不截字、不重疊；鍵盤碰得到每一個能按的"""
+
+    def each_page(self):
+        """每種語言：有曲目單的一場、從譜庫挑、空的一場、沒有名稱的、還沒有演出"""
+        concerts = (
+            ("夏季公演 臺北場", "2027-07-17", "中山堂", ("神遊浯州醉金城", "春天", "望春風")), ("", "2026-05-20", "校內", ("望春風",)),
+            ("空的", "六月初", "", ()),
+        )
+        for language in ("zh_TW", "en"):
+            stock(self.catalog, *LIBRARY)
+            window = self.open_window()
+            window.go(Place.SETTINGS)
+            self.choose(window, "介面語言" if get_locale() == "zh_TW" else "Language", language)
+            window.go(Place.PERFORMANCES)
+            yield window, language, "還沒有演出"
+            window.close()
+            window = self.open_page(*concerts)
+            core = self.catalogs.core
+            first = core.view.concerts.concert(core.view.concerts.entries[0].id)
+            core.set_credits(first.rows[-1].id, conductor="客席指揮", soloist="二胡獨奏")
+            core.set_stage_headcount(first.rows[-1].id, core.view.concerts.stage(first.rows[-1].id).voices[0].part_id, Headcount(0))
+            self.app.processEvents()
+            yield window, language, "一整項"
+            self.click_words(window, t("concerts.program"), "《望春風》")
+            yield window, language, "一首"
+            self.click(window, t("concerts.pick.open"))
+            self.click_words(window, t("concerts.pick.list"), "Ⅰ 杜鵑花開")
+            yield window, language, "從譜庫挑"
+            self.click(window, t("concerts.pick.cancel"))
+            window.resize(1000, 700)
+            self.app.processEvents()
+            self.click(window, t("window.list.fold"))
+            yield window, language, "收著"
+            window.resize(1000, 700)
+            self.app.processEvents()
+            self.click(window, t("concerts.list"))
+            for name in (t("concerts.unnamed"), "空的"):
+                self.click_words(window, t("concerts.list"), name)
+                yield window, language, name
+
+    def test_every_page_is_tidy_at_every_width(self):
+        for window, language, page in self.each_page():
+            with self.subTest(language=language, page=page):
+                self.assertEqual(layout_problems(window.centralWidget()), [])
+
+    def test_the_keyboard_reaches_everything_that_can_be_pressed(self):
+        for window, language, page in self.each_page():
+            for width in (1000, 1400):
+                window.resize(width, 700)
+                with self.subTest(language=language, page=page, width=width):
+                    self.assertEqual(out_of_keyboard_reach(window), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

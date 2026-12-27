@@ -18,7 +18,8 @@ from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QMainWindow, QStackedWidget, QWidget
 from core.constants import (
-    APPEARANCE_MODE_KEY, DEFAULT_PREFERENCES, LANGUAGE_KEY, PIECE_LIST_FOLDED_KEY, WINDOW_MAXIMIZED_KEY, WINDOW_SIZE_KEY,
+    APPEARANCE_MODE_KEY, CONCERT_LIST_FOLDED_KEY, DEFAULT_PREFERENCES, LANGUAGE_KEY, PIECE_LIST_FOLDED_KEY, WINDOW_MAXIMIZED_KEY,
+    WINDOW_SIZE_KEY,
     AppearanceMode,
 )
 from core.catalog_import import Placed
@@ -39,6 +40,7 @@ from services.preferences_service import PreferencesService
 from ui.app import look
 from ui.app.account_card import AccountCard
 from ui.app.catalog_page import CatalogPage
+from ui.app.concerts_page import ConcertsPage
 from ui.app.elsewhere_page import ElsewherePage
 from ui.app.elsewhere_page import notice as elsewhere_notice
 from ui.app.file_picker import FilePicker
@@ -47,11 +49,11 @@ from ui.app.landing import Landing
 from ui.app.leaving import Leaving
 from ui.app.libraries_page import LibrariesPage
 from ui.app.messages import Notice, NoticeBar, Toast
-from ui.app.parts import Field, Page, RailButton, Text, Words, beside, column, panel
 from ui.app.naming_card import NamingCard
 from ui.app.old_library_page import OldLibraryPage
+from ui.app.parts import Field, RailButton, Words, beside, column, panel
 from ui.app.settings_page import SettingsPage
-from ui.app.sheet_editor import NOT_STORED
+from ui.app.doing import NOT_STORED
 from ui.app.sign_in import SignIn
 from ui.app.status_panel import StatusButton, StatusPanel
 from ui.app.system_appearance import SystemAppearance
@@ -114,7 +116,7 @@ class AppWindow(QMainWindow):
         self._undo_button = RailButton("undo", phrase("window.undo"), self.undo)
         self._notices = NoticeBar()
         self._drawer = PageDrawer()
-        self._catalog = self._catalog_page()
+        self._catalog, self._concerts = self._catalog_page(), self._concerts_page()
         self._libraries = LibrariesPage(catalogs, self._sign_in)
         self._libraries.opened.connect(self._use_library)
         self._libraries.cancelled.connect(partial(self.go, Place.SETTINGS))
@@ -126,8 +128,6 @@ class AppWindow(QMainWindow):
         self._old.looking.connect(self._look_into)
         self._told_elsewhere: Tuple = ()  # 上方提示的是哪幾處，或人先不理的是哪幾處
         self._account = AccountCard(catalogs, self._sign_in, self._choose_library)
-        performances = Page(names[Place.PERFORMANCES])
-        performances.add(Text(phrase("window.performances.empty"), "muted"))
         self._thrown = ThrownCard(lambda: catalogs.core, self, lambda entry, done: self._catalog.bring(entry, done))
         self._thrown.looking.connect(self._look_at_old)
         self._naming = NamingCard(lambda: catalogs.core, self)
@@ -136,7 +136,7 @@ class AppWindow(QMainWindow):
         settings.appearance_chosen.connect(self._choose_mode)
         settings.moving_in.connect(self._move_in)
         self._old.opened_changed.connect(lambda: settings.set_moving(self._old.is_open))
-        self._pages = {Place.CATALOG: self._catalog, Place.PERFORMANCES: performances, Place.SETTINGS: settings}
+        self._pages = {Place.CATALOG: self._catalog, Place.PERFORMANCES: self._concerts, Place.SETTINGS: settings}
         self._stack = QStackedWidget()
         for page in (*self._pages.values(), self._libraries, self._elsewhere, self._old):
             self._stack.addWidget(page)
@@ -331,6 +331,8 @@ class AppWindow(QMainWindow):
         self.go({Area.PERFORMANCES: Place.PERFORMANCES, Area.SETTINGS: Place.SETTINGS}.get(spot.area, Place.CATALOG))
         if spot.area in (Area.CATALOG, Area.INFO):
             self._catalog.come_back(spot)
+        elif spot.area is Area.PERFORMANCES:
+            self._concerts.come_back(spot)
 
     def _press_keys(self, travel: Callable[[], Any]):
         """按了快捷鍵；正在欄位裡打字時是那個欄位自己的事，改了就存的欄位（Field 的 saves）沒有自己可以復原的才讓出來"""
@@ -516,12 +518,15 @@ class AppWindow(QMainWindow):
         if not self._catalog.may_switch():
             self.say(phrase("google.busy"))
             return
-        old, batches = self._catalog, self._catalog.leave()
+        old, batches, old_concerts = self._catalog, self._catalog.leave(), self._concerts
+        old_concerts.leave()
         error = self._catalogs.use(found)
         self._catalog = self._pages[Place.CATALOG] = self._catalog_page(batches)
-        self._stack.insertWidget(0, self._catalog)
-        self._stack.removeWidget(old)
-        old.deleteLater()
+        self._concerts = self._pages[Place.PERFORMANCES] = self._concerts_page()
+        for page, before in ((self._concerts, old_concerts), (self._catalog, old)):
+            self._stack.insertWidget(0, page)
+            self._stack.removeWidget(before)
+            before.deleteLater()
         self._old.change_catalog()
         self.go(Place.CATALOG)
         self._show_status()
@@ -542,6 +547,29 @@ class AppWindow(QMainWindow):
         page.can_import_changed.connect(lambda: self._old.refresh())
         page.folded.connect(lambda folded: self._remember({PIECE_LIST_FOLDED_KEY: folded}))
         return page
+
+    def _concerts_page(self) -> ConcertsPage:
+        """現在用的譜庫的演出那一頁"""
+        page = ConcertsPage(self._catalogs.core, self, self._preferences.get(CONCERT_LIST_FOLDED_KEY) is True)
+        page.folded.connect(lambda folded: self._remember({CONCERT_LIST_FOLDED_KEY: folded}))
+        page.piece_wanted.connect(self._open_piece)
+        return page
+
+    def _open_piece(self, piece_id: str, movement_id: str):
+        """到譜庫看這一首"""
+        self.go(Place.CATALOG)
+        self._catalog.open_piece(piece_id, movement_id)
+
+    def open_performance(self, performance_id: str):
+        """到一場演出的那一首；已經不在那一場時說一聲
+
+        Args:
+            performance_id: 演出紀錄的編號（CatalogView.concerts 的 played 交出來的）
+        """
+        if self._concerts.open_performance(performance_id):
+            self.go(Place.PERFORMANCES)
+        else:
+            self.say(phrase("concerts.row.gone"))
 
     def _look_at(self, place: ScorePlace):
         """到譜庫看這一份"""
@@ -614,6 +642,7 @@ class AppWindow(QMainWindow):
         self._sign_in.stop()
         self._libraries.stop()
         self._old.stop()
+        self._concerts.leave()
         self._catalog.stop()
         self._drawer.close()
         self._remember({WINDOW_SIZE_KEY: [size.width(), size.height()], WINDOW_MAXIMIZED_KEY: maximized})

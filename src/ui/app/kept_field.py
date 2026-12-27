@@ -1,0 +1,188 @@
+# -*- coding: utf-8 -*-
+"""
+一欄一個值的欄位：離開欄位或按 Enter 才收，Esc 改回原本的；日期的另外能點日曆
+
+欄位記得現在寫的是誰的值（owner）：打到一半時換到別場、復原帶人到別處，打的字算在原本那一個上，不會寫到別場去。
+
+使用範例：
+    name = KeptField(phrase("concerts.name"))
+    name.changed.connect(lambda concert_id, words: core.set_concert(concert_id, name=words))
+    name.show_value(concert_id, "夏季公演")
+"""
+from datetime import date
+from typing import Any, Callable, Collection
+
+from PySide6.QtCore import QPoint, QRect, Qt, Signal
+from PySide6.QtGui import QPainter
+
+from core.locale import phrase
+from core.typed_date import day_of, day_text, slashed, typed_date
+from ui.app import look
+from ui.app.icons import pixmap
+from ui.app.month_panel import MonthPanel
+from ui.app.parts import Field, Words
+
+
+class KeptField(Field):
+    """離開或按 Enter 才收的欄位"""
+
+    changed = Signal(object, str)  # 誰的，打了什麼（去掉前後空白）
+
+    def __init__(self, name: Words, hint: Words = "", icon_name: str = ""):
+        """
+        Args:
+            name: 這一欄叫什麼
+            hint: 空著時的提示
+            icon_name: 左邊的圖示；不要時為空字串
+        """
+        super().__init__(name, self._typed, hint)
+        self._owner: Any = None
+        self._shown = ""  # 沒有人改時寫什麼
+        self._icon_name = icon_name
+        if icon_name:
+            self.setTextMargins(look.ICON + look.GAP, 0, 0, 0)
+        self.editingFinished.connect(self.commit)
+
+    def show_value(self, owner: Any, words: str):
+        """寫上現在的值；人正在打同一個的時候不動，換成別人的之前先收好打到一半的
+
+        Args:
+            owner: 誰的（編號）
+            words: 值
+        """
+        if owner != self._owner:
+            self.commit()
+        elif self.hasFocus() and self.text() != self._shown:
+            self._shown = words
+            return
+        self._owner, self._shown = owner, words
+        if self.text() != words:
+            self.setText(words)
+        self.setCursorPosition(0 if not self.hasFocus() else len(words))
+
+    def commit(self):
+        """收好打的；沒有改就沒有事"""
+        words, owner = self.text().strip(), self._owner
+        if owner is None or words == self._shown:
+            return
+        self._shown = words
+        self.changed.emit(owner, words)
+
+    def _typed(self, _words: str):
+        """打了一個字"""
+
+    def keyPressEvent(self, event):
+        """Esc 改回原本的"""
+        if event.key() == Qt.Key_Escape and self.text() != self._shown:
+            self.setText(self._shown)
+        else:
+            super().keyPressEvent(event)
+
+    def icon_box(self) -> QRect:
+        """左邊的圖示在哪裡"""
+        return QRect(look.INSET, (self.height() - look.ICON) // 2, look.ICON, look.ICON)
+
+    def paintEvent(self, event):
+        """欄位，左邊加上圖示"""
+        super().paintEvent(event)
+        if self._icon_name:
+            painter = QPainter(self)
+            painter.drawPixmap(self.icon_box(), pixmap(self._icon_name, look.ICON, look.colors().muted, self.devicePixelRatioF()))
+            painter.end()
+
+
+class DateField(KeptField):
+    """日期：打字，或點左邊的圖示、按下鍵開日曆"""
+
+    chosen = Signal(object, str)  # 誰的，「年-月-日」；清空的是空字串
+    misread = Signal(str)         # 打的看不懂，欄位已經改回原本的
+
+    def __init__(self, name: Words, today: Callable[[], date], busy: Callable[[], Collection[date]]):
+        """
+        Args:
+            name: 這一欄叫什麼
+            today: 今天
+            busy: 有演出的日子，日曆上標一點
+        """
+        super().__init__(name, phrase("concerts.date.hint"), "performances")
+        self._today, self._busy, self._stored, self._length = today, busy, "", 0
+        self._is_pressed = False  # 按在左邊的圖示上
+        self.setMouseTracking(True)
+        self.changed.connect(self._read)
+
+    def show_date(self, owner: Any, stored: str):
+        """寫上存著的日期
+
+        Args:
+            owner: 誰的（編號）
+            stored: 「年-月-日」；舊的演出紀錄寫了別的字時照原樣
+        """
+        self.show_value(owner, day_text(stored))
+        self._stored = stored
+
+    def _typed(self, words: str):
+        """往後打才補斜線；刪字或在中間改的時候不插手"""
+        if len(words) > self._length and self.cursorPosition() == len(words):
+            words = slashed(words)
+            self.setText(words)
+        self._length = len(words)
+
+    def _read(self, owner: Any, words: str):
+        """看懂打的；看不懂就改回原本的"""
+        try:
+            day = typed_date(words, self._today())
+        except ValueError:
+            self._put_back()
+            self.misread.emit(words)
+            return
+        stored = day.isoformat() if day else ""
+        if day is not None and day == day_of(self._stored):
+            self._put_back()  # 只是換一種寫法
+            return
+        self._shown = day_text(stored)
+        self.setText(self._shown)
+        self.chosen.emit(owner, stored)
+
+    def _put_back(self):
+        """改回原本的"""
+        self._shown = day_text(self._stored)
+        self.setText(self._shown)
+
+    def open_calendar(self):
+        """打開日曆，從現在的那一天看起"""
+        owner, day = self._owner, day_of(self._stored)
+
+        def picked(new: date):
+            """點了一天；日曆開著時換到別場的不算"""
+            if owner == self._owner and new != day_of(self._stored):
+                self.chosen.emit(owner, new.isoformat())
+        panel = MonthPanel(self, day, self._today(), self._busy())
+        panel.picked.connect(picked)
+        panel.open_at(self.mapToGlobal(QPoint(0, self.height() + look.MENU_GAP)))
+
+    def mousePressEvent(self, event):
+        """按在圖示上：放開時開日曆"""
+        self._is_pressed = event.button() == Qt.LeftButton and event.position().x() < self.icon_box().right() + look.GAP / 2
+        if not self._is_pressed:
+            super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        """在圖示上放開"""
+        if self._is_pressed:
+            self._is_pressed = False
+            self.open_calendar()
+        else:
+            super().mouseReleaseEvent(event)
+
+    def mouseMoveEvent(self, event):
+        """圖示上是手指，字上是打字的"""
+        is_icon = event.position().x() < self.icon_box().right() + look.GAP / 2
+        self.setCursor(Qt.PointingHandCursor if is_icon else Qt.IBeamCursor)
+        super().mouseMoveEvent(event)
+
+    def keyPressEvent(self, event):
+        """下鍵開日曆"""
+        if event.key() == Qt.Key_Down:
+            self.open_calendar()
+        else:
+            super().keyPressEvent(event)

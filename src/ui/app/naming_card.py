@@ -16,7 +16,7 @@ from services.catalog_core import CatalogCore, CatalogReadOnly
 from ui.app import look
 from ui.app.messages import Notice
 from ui.app.parts import Card, Field, PushButton, ShortText, Text, column, row
-from ui.app.sheet_editor import NOT_STORED
+from ui.app.doing import NOT_STORED
 
 if TYPE_CHECKING:
     from ui.app.window import AppWindow

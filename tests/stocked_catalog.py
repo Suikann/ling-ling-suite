@@ -40,13 +40,14 @@ class StockedMovement:
 
 @dataclass(frozen=True)
 class Stocked:
-    """一首：有 movements 時聲部寫在各樂章；composer_short 是作曲家的簡稱"""
+    """一首：有 movements 時聲部寫在各樂章；composer_short 是作曲家的簡稱，form 是體裁（組曲）"""
     title: str
     composer: str = ""
     voices: Tuple[str, ...] = ()
     lacking: Tuple[str, ...] = ()
     movements: Tuple[StockedMovement, ...] = ()
     composer_short: str = ""
+    form: str = ""
 
 
 def stock(folder: str, *pieces: Stocked) -> None:
@@ -64,7 +65,7 @@ def stock(folder: str, *pieces: Stocked) -> None:
             composers[piece.composer] = batch.add(SHEET_COMPOSERS, {"name": piece.composer, "name_short": piece.composer_short})
         piece_id, edition_id = batch.new_id(SHEET_PIECES), batch.new_id(SHEET_EDITIONS)
         add_editions(batch, [{"id": edition_id, "piece_id": piece_id}], [
-            {"id": piece_id, "title": piece.title, "composer_id": composers.get(piece.composer, "")},
+            {"id": piece_id, "title": piece.title, "composer_id": composers.get(piece.composer, ""), "form": piece.form},
         ])
         for order, movement in enumerate(piece.movements, start=1):
             movement_id = batch.add(SHEET_MOVEMENTS, {

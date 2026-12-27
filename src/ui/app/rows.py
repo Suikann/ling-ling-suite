@@ -18,7 +18,7 @@ DrawnList 是清單本身：哪一列選到了、滑過、鍵盤走到哪裡、�
     pieces.picked.connect(open_piece)     # 送出那一列的 key
 """
 from dataclasses import dataclass
-from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Type, Union
+from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Tuple, Type, Union
 from PySide6.QtCore import (
     QAbstractListModel, QEvent, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal,
 )
@@ -26,7 +26,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QFrame, QListView, QStyle, QStyledItemDelegate, QToolTip,
 )
-from core.locale import written
+from core.locale import phrase, written
 from ui.app import look
 from ui.app.icons import pixmap
 from ui.app.parts import SearchField, Words
@@ -162,6 +162,28 @@ def pill(words: str, right: float, middle: float, base: QFont) -> Drawn:
     )
 
 
+def check_words(is_checked: Optional[bool]) -> Words:
+    """勾選的方塊現在怎麼樣，給螢幕閱讀器；None 是底下的只勾了一部分"""
+    return phrase("window.check.partly" if is_checked is None else "window.check.on" if is_checked else "window.check.off")
+
+
+def check_box(is_checked: Optional[bool], left: float, middle: float) -> Drawn:
+    """勾選的方塊：勾了是實心的，沒勾是空框，底下的只勾了一部分是一條橫線；名稱從方塊左緣往右 look.CHECK_ROOM 開始寫
+
+    Args:
+        is_checked: 勾了沒有；None 是底下的只勾了一部分
+        left: 左緣
+        middle: 上下的中間在哪裡
+    """
+    box, words = QRectF(left, middle - look.CHECK / 2, look.CHECK, look.CHECK), written(check_words(is_checked))
+    if is_checked is False:
+        return Drawn(words, box, "muted", icon="box", icon_size=look.CHECK_ICON)
+    return Drawn(
+        words, box, "on_accent", ground="accent", radius=look.CHECK_RADIUS, icon="minus" if is_checked is None else "tick",
+        icon_size=look.CHECK,
+    )
+
+
 def button_width(words: str, base: QFont) -> float:
     """清單上的一顆按鈕要多寬"""
     return width_of(words, base) + 2 * look.BUTTON_PAD
@@ -206,6 +228,14 @@ class RowPainter(QStyledItemDelegate):
         """
         raise NotImplementedError
 
+    def tiles(self, _data: Any, _box: QRectF) -> List[Tuple[QRectF, str, int]]:
+        """底下鋪的方塊，上面有好幾段字（日期方塊）；只有一段字的寫在那段字的 ground
+
+        Returns:
+            每一塊：在哪裡、顏色的用途（look.Colors 的欄位）、圓角
+        """
+        return []
+
     def font(self) -> QFont:
         """清單的字型，量字寬用"""
         return self.parent().font()
@@ -226,6 +256,10 @@ class RowPainter(QStyledItemDelegate):
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(look.colors().selected if is_chosen else look.colors().hover))
             painter.drawRoundedRect(ground, self.radius, self.radius)
+        painter.setPen(Qt.NoPen)
+        for place, color, radius in self.tiles(line.data, box):
+            painter.setBrush(QColor(getattr(look.colors(), color)))
+            painter.drawRoundedRect(place, radius, radius)
         for text in self.texts(line.data, box, state):
             text.draw(painter, view.font())
         if view.outlined_row() == index.row():

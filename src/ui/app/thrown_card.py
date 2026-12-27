@@ -24,11 +24,11 @@ from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.score_actions import Fetched
 from ui.app import look
+from ui.app.doing import NOT_STORED
 from ui.app.messages import Notice
 from ui.app.parts import Card, PushButton, Text, Words, beside, row
 from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, button, button_width, width_of
 from ui.app.score_tools import exact_time, failure_words, gone_words
-from ui.app.sheet_editor import NOT_STORED
 
 if TYPE_CHECKING:
     from ui.app.window import AppWindow

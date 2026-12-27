@@ -9,14 +9,13 @@ from functools import partial
 from typing import Any, Callable, TYPE_CHECKING
 from PySide6.QtCore import QObject, QPoint
 from core.catalog_view import VoiceEntry
-from core.disk_words import why_not_stored
 from core.locale import phrase
 from core.preset_sheets import PresetSheet
 from core.sections import section_label
-from core.voice_edits import NotThere, typed_headcount
+from core.voice_edits import typed_headcount
 from core.voice_names import bare_instrument_name
 from services.catalog_core import CatalogCore
-from ui.app.messages import Notice
+from ui.app.doing import Done, do
 from ui.app.parts import MenuEntry, Words, open_menu
 from ui.app.score_pane import ScorePane
 from ui.app.seen import Sight
@@ -25,9 +24,6 @@ from ui.app.voice_rows import Cell, place_of
 
 if TYPE_CHECKING:
     from ui.app.window import AppWindow
-
-# 上方提示的鍵：改的沒有寫進這台電腦
-NOT_STORED = "library.not_stored"
 
 
 class SheetEditor(QObject):
@@ -69,19 +65,9 @@ class SheetEditor(QObject):
         Returns:
             寫得進這台電腦；寫不進去的可以再試
         """
-        is_stored = True
-        try:
-            result = change()
-        except NotThere:
-            self._window.say(phrase(gone))
-        except OSError as error:
-            is_stored = False
-            self._window.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=why_not_stored(error)), urgent=True))
-        else:
-            self._window.set_notice(NOT_STORED, None)
-            done(result)
+        result = do(self._window, change, done, gone)
         self._voices.rows.settle()
-        return is_stored
+        return result is not Done.NOT_STORED
 
     def _add(self, name: str):
         """新增一個聲部，接在選到的那一列後面，換它選到"""

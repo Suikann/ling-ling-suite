@@ -99,6 +99,18 @@ def needed(voices: Sequence[StageVoice]) -> Headcount:
     return sum_headcounts(voice.now for voice in voices)
 
 
+def typed_stage_headcount(text: str) -> Optional[Headcount]:
+    """人在一格裡打的這場人數：「3」「6-8」「2↑」，0 或「不用」是這場不用；空著是沿用樂譜的，為 None
+
+    Raises:
+        ValueError: 看不懂
+    """
+    words = unicodedata.normalize("NFKC", text).strip().casefold()
+    if words in UNUSED:
+        return Headcount(0)
+    return Headcount.parse(words) if words else None
+
+
 def headcounts_text(voices: Sequence[StageVoice], locale: str) -> str:
     """頁上寫的這場人數，只寫跟樂譜不同的；locale 是譜庫目錄的語言"""
     same_name: Dict[str, List[StageVoice]] = {}

@@ -1,0 +1,430 @@
+# -*- coding: utf-8 -*-
+"""
+演出那一頁：左邊場次，中間曲目單，右邊選到的那一首在這場的聲部與人數
+
+各欄在自己的檔：ui/app/concert_list.py、program_rows.py、stage_pane.py，從譜庫挑曲目是 pick_page.py。這裡管哪一場、哪一首打開了，
+把人做的事交給譜庫核心，再說做了什麼。當場看得到結果的（名稱、日期、換先後、人數、指揮與獨奏）不說話，靠「復原」改回去。
+
+使用範例：
+    page = ConcertsPage(core, window, folded=False)
+    page.open_performance(row_id)       # 到那一場的那一首
+"""
+from datetime import timedelta
+from functools import partial
+from typing import Any, Callable, FrozenSet, List, Optional, Sequence, TYPE_CHECKING
+
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QHBoxLayout, QStackedWidget, QWidget
+
+from core.catalog_steps import Spot
+from core.catalog_view import PieceEntry
+from core.concert_view import ConcertView
+from core.concerts import Pick
+from core.locale import phrase, t
+from core.on_huaxia import OnHuaXia
+from services.catalog_core import CatalogCore
+from ui.app import look
+from ui.app.concert_list import ConcertList, concert_words
+from ui.app.doing import Done, do
+from ui.app.kept_field import DateField, KeptField
+from ui.app.parts import MenuEntry, PushButton, Text, band, column, open_menu, panel, row
+from ui.app.pick_page import PickPage
+from ui.app.program_rows import ProgramKey, ProgramRows
+from ui.app.stage_pane import StagePane
+
+if TYPE_CHECKING:
+    from ui.app.window import AppWindow
+
+# 新演出的日期先填今天加幾天
+_DAYS_AHEAD = 30
+
+
+class ConcertsPage(QWidget):
+    """演出"""
+
+    folded = Signal(bool)          # 人收起（True）或打開（False）場次清單
+    piece_wanted = Signal(str, str)  # 「開這首的譜」：曲目與樂章的編號
+    _changed = Signal()            # 譜庫改了；譜庫核心在做這件事的執行緒通知，經它回到主執行緒
+
+    def __init__(self, core: CatalogCore, window: "AppWindow", folded: bool):
+        """
+        Args:
+            core: 譜庫核心
+            window: 主視窗；要跟人說的話經它的 say 與 set_notice
+            folded: 場次清單一開始是不是收著
+        """
+        super().__init__()
+        self._core, self._window = core, window
+        self._concert_id = ""                      # 打開的是哪一場；還沒有演出時為空字串
+        self._chosen: Optional[ProgramKey] = None  # 曲目單選到哪一列
+        self._place = 0                            # 它是曲目單的第幾列，不在了就到這裡
+        self._is_picking = False                   # 右邊是從譜庫挑
+        self._concerts = ConcertList(self._create, folded)
+        self._concerts.opened.connect(self.open_concert)
+        self._concerts.folded.connect(self.folded)
+        self._name = KeptField(phrase("concerts.name"), phrase("concerts.name"))
+        self._name.setProperty("role", "title")
+        self._date = DateField(phrase("concerts.date"), lambda: core.today, lambda: core.view.concerts.days)
+        self._weekday = Text("", "muted")
+        self._venue = KeptField(phrase("concerts.venue"), phrase("concerts.venue"), "venue")
+        self._name.changed.connect(lambda concert_id, words: self._set_concert(concert_id, name=words))
+        self._venue.changed.connect(lambda concert_id, words: self._set_concert(concert_id, venue=words))
+        self._date.chosen.connect(lambda concert_id, stored: self._set_concert(concert_id, date=stored))
+        self._date.misread.connect(lambda words: window.say(phrase("concerts.date.misread", words=words)))
+        self._more = PushButton(phrase("concerts.more"), self._open_more, icon_name="down")
+        self._program = ProgramRows()
+        self._program.picked.connect(self._choose)
+        self._program.moved.connect(self._move)
+        self._program.removing.connect(self._remove)
+        self._add_button = PushButton(phrase("concerts.pick.open"), self._start_picking, icon_name="plus")
+        self._copy = PushButton(phrase("concerts.copy"), self._copy_program, icon_name="copy")
+        self._stage = StagePane(self._open_piece)
+        self._stage.credited.connect(self._set_credit)
+        self._stage.rows.counted.connect(self._set_headcount)
+        self._stage.rows.misread.connect(lambda words: window.say(phrase("library.people.misread", words=words)))
+        self._pick = PickPage()
+        self._pick.accepted.connect(self._add)
+        self._pick.cancelled.connect(self._stop_picking)
+        self._arrange()
+        self._changed.connect(self.refresh)
+        self._stop_listening = core.subscribe(self._changed.emit)
+        self.refresh()
+
+    # --- 打開哪一場、哪一首 ---
+
+    def refresh(self):
+        """照現在的譜庫重寫每一欄；打開的那一場不在了就到清單的第一場"""
+        views = self._core.view.concerts
+        if views.concert(self._concert_id) is None:
+            self._concert_id = views.entries[0].id if views.entries else ""
+            self._chosen, self._is_picking = None, False
+        self._concerts.show_concerts(views.entries, self._concert_id)
+        self._write()
+
+    def open_concert(self, concert_id: str):
+        """打開一場，選到它的第一首"""
+        if concert_id != self._concert_id:
+            self._concert_id, self._chosen, self._is_picking = concert_id, None, False
+        self._concerts.show_open(concert_id)
+        self._write()
+
+    def open_performance(self, performance_id: str) -> bool:
+        """到一場的那一首（曲目資訊的「到這場」用）
+
+        Args:
+            performance_id: 演出紀錄的編號（CatalogView.concerts 的 played 交出來的）
+
+        Returns:
+            還在；已經被拿掉時留在原本的地方
+        """
+        stage = self._core.view.concerts.stage(performance_id)
+        if stage is None:
+            return False
+        self._go_to(stage.concert_id, ProgramKey(performance_id))
+        return True
+
+    def come_back(self, spot: Spot):
+        """復原之後到改的那一場、那一首、那個聲部；那一場已經不在時留在現在這一場
+
+        Args:
+            spot: 改在哪裡
+        """
+        if self._core.view.concerts.concert(spot.concert_id) is None:
+            return
+        self._go_to(spot.concert_id, ProgramKey(spot.performance_id) if spot.performance_id else None)
+        if spot.part_id:
+            self._stage.rows.reveal((spot.performance_id, spot.part_id))
+
+    def _go_to(self, concert_id: str, key: Optional[ProgramKey]):
+        """打開一場、選到一列，捲到看得到"""
+        is_other = concert_id != self._concert_id
+        self._concert_id, self._is_picking = concert_id, False
+        if key is not None or is_other:
+            self._chosen = key
+        self._concerts.show_open(concert_id)
+        self._write()
+        if self._chosen is not None:
+            self._program.reveal(self._chosen)
+
+    def focus_program(self):
+        """焦點放在曲目單，不放在名稱上，免得一打字就改到"""
+        (self._program if self._program.count() else self._concerts.rows).setFocus()
+
+    def _concert(self) -> Optional[ConcertView]:
+        """打開的那一場"""
+        return self._core.view.concerts.concert(self._concert_id) if self._concert_id else None
+
+    def _write(self):
+        """重寫打開的那一場：名稱、日期、場地、曲目單與右邊"""
+        concert = self._concert()
+        self._whole.setCurrentWidget(self._opened if concert else self._nothing)
+        if concert is None:
+            return
+        entry, is_past = concert.entry, self._is_past(concert)
+        self._name.show_value(entry.id, entry.name)
+        self._date.show_date(entry.id, entry.date)
+        self._venue.show_value(entry.id, entry.venue)
+        self._weekday.set_words(phrase(f"concerts.weekday.{entry.day.weekday()}") if entry.day else "")
+        self._chosen = self._nearest(concert)
+        self._program.show_program(concert, self._chosen, is_past)
+        self._copy.setEnabled(bool(concert.items))
+        self._write_right(concert, is_past)
+
+    def _nearest(self, concert: ConcertView) -> Optional[ProgramKey]:
+        """選到的那一列現在是哪一列；拿掉了就到接著的一列，還沒選過的是第一列"""
+        key, items = self._chosen, concert.items
+        if not items:
+            return None
+        if key is None or concert.item_of(key.performance_id) is None:
+            place = min(self._place, len(concert.rows) - 1) if key else 0
+            row_id = concert.rows[place].id
+            key = ProgramKey(row_id, concert.item_of(row_id).ids[0] == row_id)
+        item = concert.item_of(key.performance_id)
+        if key.is_item:
+            key = ProgramKey(item.rows[0].id, len(item.rows) > 1)
+        self._place = [each.id for each in concert.rows].index(key.performance_id)
+        return key
+
+    def _write_right(self, concert: ConcertView, is_past: bool):
+        """右邊：從譜庫挑、選到的那一首，或還沒有曲目"""
+        views = self._core.view.concerts
+        if self._is_picking:
+            self._pick.show_pieces(self._core.view.pieces, _picks_in(concert, self._core.view.pieces))
+            self._right.setCurrentWidget(self._pick)
+        elif self._chosen is None:
+            self._right.setCurrentWidget(self._no_program)
+        else:
+            stages = [views.stage(row_id) for row_id in self._program_ids(concert)]
+            self._stage.show_stages(stages, is_past)
+            self._right.setCurrentWidget(self._stage)
+
+    def _program_ids(self, concert: ConcertView) -> List[str]:
+        """選到的是哪幾列：一整項的每個樂章，或單一列"""
+        item = concert.item_of(self._chosen.performance_id)
+        return list(item.ids) if self._chosen.is_item else [self._chosen.performance_id]
+
+    def _is_past(self, concert: ConcertView) -> bool:
+        """這一場已經演過"""
+        return concert.entry.day is not None and concert.entry.day < self._core.today
+
+    # --- 改這一場 ---
+
+    def _do(self, change: Callable[[], Any], done: Callable[[Any], Any] = lambda _result: None, gone: str = "concerts.gone") -> bool:
+        """改一次；沒做成時說原因，畫面回到現在的樣子"""
+        try:
+            is_done = do(self._window, change, done, gone) is Done.DONE
+        except OnHuaXia:
+            self._window.say(phrase("concerts.on_huaxia"))
+            is_done = False
+        if not is_done:
+            self.refresh()
+        return is_done
+
+    def _create(self):
+        """「新演出」：日期先填一個月後，焦點到名稱"""
+        day = self._core.today + timedelta(days=_DAYS_AHEAD)
+
+        def opened(concert_id: str):
+            """開好了"""
+            self.refresh()
+            self.open_concert(concert_id)
+            self._name.setFocus()
+        self._do(lambda: self._core.add_concert(date=day.isoformat()), opened)
+
+    def _set_concert(self, concert_id: str, **values: str):
+        """改名稱、日期或場地"""
+        self._do(lambda: self._core.set_concert(concert_id, **values))
+
+    def _open_more(self):
+        """「更多」"""
+        concert = self._concert()
+        words = "concerts.delete.not_yet" if concert.is_on_huaxia else "concerts.delete"
+        entries: List[MenuEntry] = [(phrase(words), partial(self._delete, concert.entry.id))]
+        open_menu(self._more, QPoint(0, self._more.height() + look.MENU_GAP), entries)
+
+    def _delete(self, concert_id: str):
+        """刪除這場；選單開著時已經換到別場的，刪的還是按下「更多」時的那一場"""
+        concert = self._core.view.concerts.concert(concert_id)
+        name = concert_words(concert.entry) if concert else ""
+        self._do(
+            lambda: self._core.remove_concert(concert_id),
+            lambda _done: self._window.say(phrase("concerts.deleted", name=name), undoable=True),
+        )
+
+    # --- 曲目單 ---
+
+    def _choose(self, key: ProgramKey):
+        """選了曲目單的一列"""
+        self._chosen, self._is_picking = key, False
+        concert = self._concert()
+        self._chosen = self._nearest(concert)
+        self._write_right(concert, self._is_past(concert))
+
+    def _move(self, row_ids: List[str], follows: str):
+        """換先後"""
+        self._do(lambda: self._core.move_in_program(row_ids, follows), gone="concerts.row.gone")
+
+    def _remove(self, row_ids: List[str]):
+        """從這場拿掉"""
+        rows = self._core.view.concerts
+        stage = rows.stage(row_ids[0])
+        name = "" if stage is None else stage.item.text if len(row_ids) > 1 else stage.row.full_title
+        self._do(
+            lambda: self._core.remove_from_program(row_ids),
+            lambda _done: self._window.say(phrase("concerts.taken_off", name=name or t("concerts.piece.gone")), undoable=True),
+            "concerts.row.gone",
+        )
+
+    def _copy_program(self):
+        """「複製曲目單」：一項一行，貼給做海報的人"""
+        concert = self._concert()
+        QGuiApplication.clipboard().setText(concert.program_text)
+        self._window.say(phrase("concerts.copied", count=len(concert.items)))
+
+    def _start_picking(self):
+        """「加曲目」"""
+        self._is_picking, pieces = True, self._core.view.pieces
+        self._right.setCurrentWidget(self._pick)
+        self._pick.start(pieces, _picks_in(self._concert(), pieces))
+
+    def _stop_picking(self):
+        """不挑了，回到原本那一首"""
+        self._is_picking = False
+        self._write()
+        self.focus_program()
+
+    def _add(self, picks: List[Pick]):
+        """加入挑好的，選到加進來的第一首"""
+        concert_id = self._concert_id
+
+        def added(row_ids):
+            """加好了；加進來的可能跟最後一項連成一項"""
+            self._is_picking = False
+            self.refresh()
+            self._go_to(concert_id, ProgramKey(row_ids[0]))
+            self.focus_program()
+        self._do(lambda: self._core.add_to_program(concert_id, picks), added, "concerts.piece.missing")
+
+    # --- 這一首 ---
+
+    def _set_credit(self, row_id: str, column: str, words: str):
+        """改指揮或獨奏"""
+        self._do(lambda: self._core.set_credits(row_id, **{column: words}), gone="concerts.row.gone")
+
+    def _set_headcount(self, row_id: str, part_id: str, headcount):
+        """改這場人數"""
+        self._do(lambda: self._core.set_stage_headcount(row_id, part_id, headcount), gone="concerts.row.gone")
+
+    def _open_piece(self):
+        """「開這首的譜」：到譜庫那一首、那個樂章"""
+        stage = self._core.view.concerts.stage(self._program_ids(self._concert())[0])
+        self.piece_wanted.emit(stage.row.piece_id, stage.row.movement_id)
+
+    # --- 換譜庫、關閉視窗 ---
+
+    def leave(self):
+        """收好欄位裡打到一半的，不再聽原本的譜庫"""
+        for field in (self._name, self._date, self._venue, self._stage.conductor, self._stage.soloist):
+            field.commit()
+        self._stop_listening()
+
+    # --- 版面 ---
+
+    def _arrange(self):
+        """場次清單在左；右邊上面是名稱與日期，底下是曲目單與選到的那一首；還沒有演出時說一聲"""
+        self._program_side = QWidget()
+        program = column()
+        program.addSpacing(look.GAP)
+        program.addWidget(self._program, 1)
+        buttons = row(self._add_button, None, self._copy, margin=look.PAD)
+        buttons.setContentsMargins(look.PAD, look.GAP, look.PAD, look.PAD)
+        program.addLayout(buttons)
+        whole_program = column()
+        whole_program.addWidget(panel("base", program))
+        self._program_side.setLayout(whole_program)
+        self._no_program = self._empty("concerts.no_program", PushButton(phrase("concerts.pick.from_library"), self._start_picking, "main"))
+        self._right = QStackedWidget()
+        for page in (self._stage, self._pick, self._no_program):
+            self._right.addWidget(page)
+        sides = QHBoxLayout()
+        sides.setContentsMargins(0, 0, 0, 0)
+        sides.setSpacing(0)
+        sides.addWidget(self._program_side)
+        sides.addWidget(self._right, 1)
+        inside = column()
+        inside.addWidget(self._top())
+        inside.addLayout(sides, 1)
+        self._opened = QWidget()
+        self._opened.setLayout(inside)
+        self._nothing = self._empty("window.performances.empty", PushButton(phrase("concerts.new.first"), self._create, "main", icon_name="plus"))
+        self._whole = QStackedWidget()
+        self._whole.addWidget(self._opened)
+        self._whole.addWidget(self._nothing)
+        self._concerts.set_neighbor(self._program_side, (look.PROGRAM_WIDTH, look.PROGRAM_NARROW))
+        everything = QHBoxLayout()
+        everything.setContentsMargins(0, 0, 0, 0)
+        everything.setSpacing(0)
+        everything.addWidget(self._concerts)
+        everything.addWidget(self._concerts.beside(self._whole, "list"), 1)
+        self.setLayout(everything)
+
+    def _top(self) -> QWidget:
+        """上面那一塊：名稱，底下是日期、星期幾與場地；左右都跟名稱對齊。右邊是「更多」"""
+        self._date.setFixedWidth(look.DATE_WIDTH)
+        fields = column(look.GAP)
+        fields.addWidget(self._name)
+        fields.addLayout(row(self._date, self._weekday, self._venue))
+        kept = QWidget()
+        kept.setLayout(fields)
+        kept.setMaximumWidth(look.CONCERT_NAME_WIDTH)
+        line = row(margin=look.PAD)
+        line.setContentsMargins(look.PAD, 0, look.PAD, 0)
+        line.addWidget(kept, 100)  # 先給它，到最寬為止
+        line.addStretch(1)
+        line.addWidget(self._more, 0, Qt.AlignTop)
+        above = (look.TOP - look.CONTROL_HEIGHT) // 2
+        inside = column(0, (0, above, 0, above))
+        inside.addLayout(line)
+        frame = panel("side", inside)
+        frame.setFixedHeight(look.CONCERT_TOP)
+        return frame
+
+    @staticmethod
+    def _empty(words: str, button: PushButton) -> QWidget:
+        """還沒有東西的一塊：說一句，底下一顆按鈕，靠左"""
+        inside = column()
+        inside.addWidget(band(Text(phrase(words), "title"), None, ground="canvas"))
+        inside.addLayout(row(button, None, margin=look.PAD))
+        inside.addStretch(1)
+        return panel("canvas", inside)
+
+    def resizeEvent(self, event):
+        """重算每一欄多寬"""
+        super().resizeEvent(event)
+        self._concerts.fit()
+        self._fit_buttons()
+
+    def changeEvent(self, event):
+        """換語言之後按鈕的字長短不同"""
+        super().changeEvent(event)
+        if event.type() == QEvent.LanguageChange:
+            QTimer.singleShot(0, self, self._fit_buttons)
+
+    def _fit_buttons(self):
+        """曲目單底下的兩顆按鈕放不下時只留字"""
+        buttons = (self._add_button, self._copy)
+        room = self._program_side.width() - 2 * look.PAD - look.GAP
+        for button in buttons:
+            button.show_icon(sum(each.full_width() for each in buttons) <= room)
+
+
+def _picks_in(concert: ConcertView, pieces: Sequence[PieceEntry]) -> FrozenSet[Pick]:
+    """已經在這場的；整首演的，它的每個樂章也算
+
+    Args:
+        concert: 哪一場
+        pieces: 譜庫的每一首
+    """
+    rows = {(each.piece_id, each.movement_id) for each in concert.rows}
+    return frozenset(rows | {(piece.id, each.id) for piece in pieces if (piece.id, "") in rows for each in piece.movements})

@@ -42,6 +42,7 @@ class Gap(NamedTuple):
 class EditedPainter(RowPainter):
     """畫每一列，並把一格變成欄位"""
 
+    opened: Optional[Field] = None  # 最近打開的欄位
     # 按哪個鍵收好這一格之後，接著改下一個（1）、上一個（-1）；0 是不接著改
     moves: Mapping[Qt.Key, int] = {Qt.Key_Return: 0, Qt.Key_Enter: 0, Qt.Key_Tab: 1, Qt.Key_Backtab: -1}
 
@@ -59,7 +60,7 @@ class EditedPainter(RowPainter):
 
     def createEditor(self, parent: QWidget, _option, _index) -> Field:
         """欄位；看不懂的按 Enter 不會收"""
-        editor = self.field()
+        editor = self.opened = self.field()
         editor.setProperty("inline", True)
         editor.setParent(parent)
         return editor
@@ -205,7 +206,7 @@ class EditedRows(DrawnList):
         if self._waiting is None and not self._called:
             return
         before = self.chosen()
-        wanted = (self._called, before, self._waiting)
+        wanted = [key for key in (self._called, before, self._waiting) if key]
         chosen = next((key for key in wanted if key == self._home or self.is_there(key)), self._home)
         self.write(chosen)
         self.reveal(chosen)  # 改了之後可能移到別的地方去了

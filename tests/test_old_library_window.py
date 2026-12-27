@@ -417,7 +417,7 @@ class TestWhatWasSeenIsWhatHappens(OldLibraryCase):
         QTest.keyClick(drawn, Qt.Key_Home)
         QTest.keyClick(drawn, Qt.Key_Down)
         QTest.keyClick(drawn, Qt.Key_Space)
-        self.assertEqual(sorted(self.checks(window).values()), ["勾了幾首", "勾著", "沒有勾"])
+        self.assertEqual(sorted(self.checks(window).values()), ["勾了一部分", "勾著", "沒有勾"])
         QTest.keyClick(drawn, Qt.Key_Home)
         QTest.keyClick(drawn, Qt.Key_Space)
         self.assertEqual(set(self.checks(window).values()), {"勾著"})

@@ -17,7 +17,7 @@ from core.voice_edits import NotThere
 from services.old_library import Unread
 from ui.app import look
 from ui.app.parts import Words, beside
-from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, button, width_of
+from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, button, check_box, check_words, width_of
 
 # 全選那一列的鍵；按的是哪一塊
 ALL = "all"
@@ -51,10 +51,14 @@ class _Row:
     is_faded: bool = False
     section: Optional[Section] = None
 
+    @property
+    def ticked(self) -> Optional[bool]:
+        """勾選盒怎麼畫（ui/app/rows.py 的 check_box）：只勾了幾首時是 None"""
+        return None if self.is_partly else self.check
+
     def spoken(self) -> str:
         """給螢幕閱讀器的"""
-        state = "" if self.check is None else phrase(
-            "old.partly" if self.is_partly else "old.checked" if self.check else "old.unchecked")
+        state = "" if self.check is None else check_words(self.ticked)
         return written(beside(self.title, state, self.about, self.warning))
 
 
@@ -78,7 +82,7 @@ class _OldPainter(RowPainter):
     def texts(self, data: _Row, box: QRectF, state: RowState) -> List[Drawn]:
         """左邊勾選盒，中間曲名與有幾份，右邊按鈕"""
         left, right = box.left() + look.INSET, box.right() - look.INSET
-        texts = [] if data.check is None else [_check_box(data, left, box.center().y())]
+        texts = [] if data.check is None else [check_box(data.ticked, left, box.center().y())]
         indent = 0 if data.is_heading and data.check is None else look.CHECK_ROOM
         place = QRectF(left + indent, box.top(), right - left - indent, box.height())
         if data.is_heading:
@@ -97,15 +101,6 @@ class _OldPainter(RowPainter):
             below.setWidth(max(used - _ASIDE, 0))
             about = about if used else ""
         return [*texts, Drawn(about, below, "muted", look.CAPTION_SIZE, short=True)] if about else texts
-
-
-def _check_box(data: _Row, left: float, middle: float) -> Drawn:
-    """勾選盒：勾了是實心的，沒勾是空框，只勾了幾首是一條橫線"""
-    box = QRectF(left, middle - look.CHECK / 2, look.CHECK, look.CHECK)
-    if not data.check and not data.is_partly:
-        return Drawn(t("old.unchecked"), box, "muted", icon="box", icon_size=look.CHECK_ICON)
-    words, icon = ("old.partly", "minus") if data.is_partly else ("old.checked", "tick")
-    return Drawn(t(words), box, "on_accent", ground="accent", radius=look.CHECK_RADIUS, icon=icon, icon_size=look.CHECK)
 
 
 class OldList(DrawnList):
