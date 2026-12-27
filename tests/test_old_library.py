@@ -189,6 +189,21 @@ class TestSections(OldCase):
         self.assertEqual(found["漁歌"], (None, ""))
         self.assertEqual(found["雜"][0], Reason.TITLES)
 
+    def test_the_same_file_twice_needs_no_one(self):
+        """資料夾旁邊還放著它的壓縮檔、又下載了一次的：內容一模一樣，只放一份，不必看；內容一樣但是不同聲部的都留著"""
+        folder = self.old("月夜/總譜.pdf", "月夜/二胡.pdf", "月夜/梆笛.pdf")
+        place = os.path.join(folder, "月夜")
+        with zipfile.ZipFile(os.path.join(folder, "月夜.zip"), "w") as archive:
+            for name in ("總譜.pdf", "二胡.pdf", "梆笛.pdf"):
+                archive.write(os.path.join(place, name), f"月夜/{name}")
+        shutil.copy(os.path.join(place, "二胡.pdf"), os.path.join(place, "二胡 (1).pdf"))
+        shutil.copy(os.path.join(place, "二胡.pdf"), os.path.join(place, "高胡.pdf"))
+        library = self.read(folder)
+        self.assertEqual(self.listed(library), [("月夜", READY, None), ("月夜", LOOK, Reason.COPY)])
+        placed, = self.take(library)
+        self.assertEqual({section for _title, section, _reason in self.listed(library)}, {PLACED})
+        self.assertEqual([voice.name for voice in self.core.view.piece(placed.piece_id).voices], ["梆笛", "高胡", "二胡"])
+
     def test_loose_scores_beside_other_pieces_are_looked_at(self):
         """直接放在最上面、跟很多資料夾在一起的那幾份，多半不是同一首；別首照樣勾好。放在一首裡面的「舊版」也要看"""
         library = self.read(self.old(

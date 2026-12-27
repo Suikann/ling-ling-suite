@@ -67,9 +67,9 @@ class Reason(Enum):
     SAME_TITLE = "same_title"      # 譜庫已經有同名的
     SEVERAL = "several"            # 譜庫同名的不只一首
     GONE = "gone"                  # 選過的那一首已經不在譜庫裡
+    COPY = "copy"                  # 檔案跟資料夾裡的另一首一樣：那一首放好，這一首就算在譜庫裡
     SAME_HERE = "same_here"        # 這個資料夾裡還有別首同名
     PARTLY = "partly"              # 有幾份已經在譜庫裡，其他的沒有
-    COPY = "copy"                  # 檔案跟資料夾裡的另一首一樣
     BROKEN = "broken"              # 有打不開的
     SAME_VOICE = "same_voice"      # 有兩份是同一個聲部
     VERSIONS = "versions"          # 看起來是同一個聲部的不同版本
@@ -156,14 +156,17 @@ def planned(batches: Sequence[FolderBatch]) -> List[Plan]:
     direct = {plan.place: plan for plan in plans if any(file.within == plan.place for group in plan.batch.groups for file in group.files)}
 
     def beside(plan: Plan) -> Tuple[Optional[Reason], str]:
-        """跟哪一首的檔放在同一個資料夾裡"""
+        """跟哪一首的檔放在同一個資料夾裡；同名的另外說（SAME_HERE、COPY）"""
         if direct.get(plan.place) is plan:
-            under = [each for each in plans if len(each.place) > len(plan.place) and each.place[:len(plan.place)] == plan.place]
+            under = [
+                each for each in plans if len(each.place) > len(plan.place) and each.place[:len(plan.place)] == plan.place
+                and each.wanted.title != plan.wanted.title
+            ]
             if under:
                 return Reason.ROUND, under[0].wanted.title
         for level in range(len(plan.place) - 1, 1, -1):
             above = direct.get(plan.place[:level])
-            if above is not None and sum(each.place[:level] == above.place for each in plans) <= _MOST_INSIDE + 1:
+            if above is not None and above.wanted.title != plan.wanted.title and sum(each.place[:level] == above.place for each in plans) <= _MOST_INSIDE + 1:
                 return Reason.INSIDE, above.wanted.title
         return None, ""
     return [Plan(plan.key, plan.batch, plan.wanted, plan.place, *beside(plan), plan.voices) for plan in plans]
@@ -190,6 +193,8 @@ class OldPiece:
         self.failure: Optional[Exception] = None
         self.is_seen = False
         self._aside: Tuple[ImportDraft, ...] = ()  # 人說不要的樂章
+        for draft in self.drafts:
+            _leave_out_copies(draft)
         self._readable = {id(draft): {file.file.content for file in draft.files if file.file.content} for draft in self.drafts}
 
     @property
@@ -344,7 +349,7 @@ class OldLibrary:
         for each in self._named():
             for key in title_keys(each.wanted.title, each.wanted.form):
                 named.setdefault(key, []).append(each)
-        seen: Dict[str, List[OldPiece]] = {}  # 內容 → 前面哪幾首有
+        copies = self._copies(placed)
         found = []
         for piece in self.pieces:
             wanted = piece.wanted
@@ -358,14 +363,33 @@ class OldLibrary:
             answered = [self._ask(view, draft) for draft in (batch.drafts[:1] if batch.is_suite else batch.drafts)]
             asked = next((each for each, _alike in answered if each.answer is None and each.asks is not Asks.NOTHING), answered[0][0])
             answers, alike = tuple(each.answer for each, _alike in answered), answered[0][1]
-            reason = self._reason(piece, asked, [other for other in same if other.key not in placed], place, known, titles, seen)
-            for content in piece.contents:
-                seen.setdefault(content, []).append(piece)
+            same = [other for other in same if other.key not in placed and copies.get(other.key) is not piece]
+            reason = self._reason(piece, asked, same, place, known, titles, copies.get(piece.key))
             if reason is None:
                 found.append(Verdict(piece, Section.READY, place=place, alike=alike, answers=answers))
             else:
                 found.append(Verdict(piece, Section.LOOK, *reason, place, alike, answers))
         return found
+
+    def _copies(self, placed: Collection[str]) -> Dict[str, OldPiece]:
+        """檔案都在前面某一首裡的：哪一首 → 前面的那一首；備份、旁邊還放著的壓縮檔都是
+
+        Args:
+            placed: 已經在譜庫裡的，不必比
+        """
+        copies: Dict[str, OldPiece] = {}
+        seen: Dict[str, List[OldPiece]] = {}  # 內容 → 前面哪幾首有
+        for piece in self.pieces:
+            if piece.key in placed:
+                continue
+            contents = piece.contents
+            first = next((each for each in seen.get(next(iter(contents), ""), ()) if contents <= each.contents), None)
+            if first is not None:
+                copies[piece.key] = first
+                continue
+            for content in contents:
+                seen.setdefault(content, []).append(piece)
+        return copies
 
     def _named(self) -> List["_Named"]:
         """資料夾裡的每一首叫什麼、放在哪裡，連同還沒打開來看的：清單才不會讀到後面又變"""
@@ -385,7 +409,7 @@ class OldLibrary:
 
     def _reason(
         self, piece: OldPiece, asked: Question, same: Sequence["_Named"], place: str, known: Known, titles: Mapping[str, str],
-        seen: Mapping[str, Sequence[OldPiece]],
+        first: Optional[OldPiece],
     ) -> Optional[_Why]:
         """為什麼要看一下：（原因，幾份，哪一首、哪個聲部）；可以直接放時為 None
 
@@ -396,22 +420,21 @@ class OldLibrary:
             place: 它放在哪個資料夾，寫到分得出來的那一層
             known: 譜庫裡有過哪些內容
             titles: 曲目的編號 → 曲名
-            seen: 內容 → 前面哪幾首有
+            first: 檔案都在前面的這一首裡；沒有時為 None
         """
         if isinstance(piece.failure, OSError):
             return Reason.NOT_PLACED, 0, ""
         if asked.answer is None and asked.asks is not Asks.NOTHING:
             gone = asked.lacks is Lacks.GONE
             return (Reason.GONE if gone else Reason.SEVERAL if asked.asks is Asks.WHICH else Reason.SAME_TITLE), len(asked.pieces), ""
+        contents = piece.contents
+        if first is not None:
+            return Reason.COPY, len(contents), first.title
         if same:
             return Reason.SAME_HERE, len(same) + 1, place
-        contents = piece.contents
         kept = [known.contents[content] for content in contents if content in known.contents]
         if len(kept) > 1 or kept and len(contents) <= _FEW:
             return Reason.PARTLY, len(kept), titles.get(Counter(kept).most_common(1)[0][0], "")
-        copy = next((other for other in seen.get(next(iter(contents), ""), ()) if contents <= other.contents), None)
-        if copy is not None:
-            return Reason.COPY, len(contents), copy.title
         own = self._why_itself(piece, known)
         if own is not None:
             return own
@@ -509,15 +532,31 @@ def _titles_in(files: Sequence[DraftFile]) -> Dict[str, str]:
     return titles
 
 
+def _without_version(voice: str) -> str:
+    """拿掉聲部名稱後面說哪一版的：「二胡（新）」是二胡"""
+    name = voice.strip()
+    while (shorter := _VERSION.sub("", name).strip()) and shorter != name:
+        name = shorter
+    return name
+
+
+def _leave_out_copies(draft: ImportDraft) -> None:
+    """同一個聲部有兩份、內容一模一樣的（資料夾旁邊還放著它的壓縮檔、「二胡 (1)」），只留一份，不必問人"""
+    kept = {(draft.score.file.content, "")} if draft.score is not None else set()
+    for file in draft.parts:
+        what = file.file.content, "" if holds_score(file.voice) else voice_key(_without_version(file.voice))
+        if file.file.content and what in kept:
+            file.kind = FileKind.SKIP
+        kept.add(what)
+
+
 def _with_versions(draft: ImportDraft) -> Optional[str]:
     """哪個聲部看起來有不同的版本：「二胡」與「二胡（新）」；沒有時為 None。「揚琴（線譜）」與「揚琴（簡譜）」是兩個聲部"""
     if draft.score is not None and any(holds_score(file.voice) for file in draft.parts):
         return draft.score.voice
     groups: Dict[str, List[Tuple[str, str]]] = {}
     for file in draft.parts:
-        name = file.voice.strip()
-        while (shorter := _VERSION.sub("", name).strip()) and shorter != name:
-            name = shorter
+        name = _without_version(file.voice)
         groups.setdefault(voice_key(name), []).append((name, file.voice.strip()[len(name):]))
     return next((
         group[0][0] for group in groups.values()
