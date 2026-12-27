@@ -727,7 +727,6 @@ class TestRowsOnThePages(ElsewhereTestCase):
         self.assertEqual([row for row in self.rows_of(SHEET_PIECES) if row["title"] == "月兒高"], [])
         self.assertEqual((self.taken(), self.here.status.kind), ([], StatusKind.COMPLETE))
 
-
     def test_two_rows_of_one_piece_typed_differently_show_both_values(self):
         self.type("花好月圓", "難度", "中等", SHEET_OVERVIEW, "人民音樂版")
         self.type("花好月圓", "難度", "困難", SHEET_OVERVIEW, "社團製譜")
@@ -741,6 +740,17 @@ class TestRowsOnThePages(ElsewhereTestCase):
         self.jobs.advance(5)
         self.assertEqual(self.taken(), [("花好月圓", "難度", "3", "困難")])
         self.assertEqual(self.shown_on_page("花好月圓", "難度", SHEET_OVERVIEW, "人民音樂版"), "困難")
+
+    def test_a_cell_changed_on_the_page_and_in_the_library_says_which_one_is_in_use(self):
+        """舊版泠靈改了譜庫、頁還沒跟上，有人又在頁上改了同一格"""
+        number = next(number for number, row in enumerate(self.sheets.rows(SHEET_PIECES), start=1) if "花好月圓" in row)
+        self.sheets.set_cell(SHEET_PIECES, self.sheets.cell_of(SHEET_PIECES, "難度", number), "困難")
+        self.type("花好月圓", "難度", "中等", SHEET_OVERVIEW, "人民音樂版")
+        self.look()
+        item = self.here.elsewhere.to_choose[0]
+        self.assertEqual([(said(side.value), side.is_in_use) for side in item.options], [("中等", False), ("困難", True)])
+        self.assertEqual((item.now, item.clash), (None, Clash.SHEET))
+        self.assertEqual(self.here_row(SHEET_PIECES, item.piece_id)["difficulty_level"], "困難")
 
 
 class TestNotUnderstood(ElsewhereTestCase):
