@@ -12,6 +12,7 @@ services/catalog_trash.py 在背後跟上。
     core.bring_scores(entry.scores, lambda fetched: core.take_back(entry.mark, fetched.lost))
 """
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
@@ -59,9 +60,11 @@ class Fetched:
     Attributes:
         lost: 這台電腦與 Google 上都沒有了的
         failed: 要到一半沒做成的原因（連不上、要重新登入…）；這時哪幾份沒有了還不知道
+        not_stored: 要到了，寫不進這台電腦的原因（例如磁碟滿了）；寫得進去時為 None
     """
     lost: Tuple[OldScore, ...] = ()
     failed: Optional[CatalogErrorKind] = None
+    not_stored: Optional[OSError] = None
 
 
 class ScoreActions:
@@ -146,6 +149,14 @@ class ScoreActions:
         state = self._state
         return thrown_entries(state.thrown, state.rows, self._now())
 
+    def thrown_entry(self: "CatalogCore", mark: str) -> Optional[ThrownEntry]:
+        """這一件現在的樣子；已經拿回來了、過期了或放不回去時為 None"""
+        return next((each for each in self.thrown if each.mark == mark), None)
+
+    def now(self: "CatalogCore") -> datetime:
+        """現在幾點，帶時區"""
+        return self._now()
+
     def old_scores(self: "CatalogCore", part_id: str) -> Tuple[ThrownEntry, ...]:
         """一個聲部以前的譜，新的在前"""
         return tuple(entry for entry in self.thrown if entry.is_score and entry.part_id == part_id)
@@ -172,7 +183,7 @@ class ScoreActions:
         Raises:
             NotThere: 已經拿回來了、過期了、放不回去，或只有一份譜而它已經沒有了
         """
-        entry = next((each for each in self.thrown if each.mark == mark), None)
+        entry = self.thrown_entry(mark)
         if entry is None or entry.is_only_score and lost:
             raise NotThere(mark)
 
@@ -207,16 +218,22 @@ class ScoreActions:
             self._link.run(Lane.SCORES, lambda turn: done(self._bring(turn, wanted)))
 
     def _bring(self: "CatalogCore", turn: Turn, wanted: Sequence[OldScore]) -> Fetched:
-        """一份一份向 Google 要"""
+        """一份一份向 Google 要；排隊的時候已經抄下來的不再要"""
         lost: List[OldScore] = []
         try:
             for each in wanted:
+                if self._has_score(each.md5):
+                    continue
                 with turn.service() as service:
                     content = fetched_content(service, each.file_id, each.md5)
                 if content is None:
                     lost.append(each)
-                else:
+                    continue
+                try:
                     self._store.put(each.md5, content)
+                except OSError as error:  # 是這台電腦的事，連線照常
+                    turn.worked()
+                    return Fetched(not_stored=error)
         except Exception as error:
             turn.note(error, phrase("catalog.action.fetch_score"))
             turn.halts(error)

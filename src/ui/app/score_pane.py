@@ -10,7 +10,7 @@
 from dataclasses import dataclass
 from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Tuple, Union
 from PySide6.QtCore import QPoint, Qt, Signal
-from PySide6.QtWidgets import QSizePolicy, QStackedWidget, QWidget
+from PySide6.QtWidgets import QApplication, QSizePolicy, QStackedWidget, QWidget
 from core.catalog_take_back import ThrownEntry
 from core.catalog_view import VoiceEntry
 from core.constants import CompressionProblem
@@ -55,6 +55,7 @@ class ScorePane(QWidget):
     grouped = Signal(str, str)  # 人替還沒分組的樂器選了聲部組：分譜的編號，聲部組
     cutting = Signal(object)    # 按了「切譜」：樂器表的這一列（VoiceEntry）
     restoring = Signal(object)  # 看過以前的譜，按了「換回以前的」：ThrownEntry
+    left = Signal()             # 人去看別的了：換了一列、換了一份以前的、不看以前的了，或看不到這一欄了
 
     def __init__(
         self, path_of: Callable[[str], str], drawer: PageDrawer, fold: Callable[[], Any], is_started: Callable[[str], bool],
@@ -73,6 +74,7 @@ class ScorePane(QWidget):
         self._voice: Optional[VoiceEntry] = None
         self._is_here = False                            # 這一列有譜，也在這台電腦上
         self._is_lit = False                             # 拖著一份 PDF 經過，放下就補上
+        self._present = ""                               # 這一列現在的譜在這台電腦的哪裡；還沒有時是空字串
         self._showing: Optional[Tuple[str, str]] = None  # 現在看的：分譜的編號與檔案
         self._name, self._pages = ShortText("", "strong"), Text("", "muted")
         self._name.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)  # 頁數緊接在名稱後面
@@ -141,18 +143,21 @@ class ScorePane(QWidget):
             self._close_old()
         if is_other:
             self._is_lit = False  # 拖著的是要給剛剛那一份的
+        if self._voice is not None and voice.part_id != self._voice.part_id:
+            self.left.emit()
         self._voice = voice
         self._name.set_words(voice_words(voice))
         self._group.offer([(_UNSET, phrase("library.section.unset")), *(
             (section, section_label(section)) for section in sections
         )], _UNSET)
-        path = "" if voice.missing else self._path_of(voice.md5)
+        path = self._present = "" if voice.missing else self._path_of(voice.md5)
         self._is_here = bool(path)
         self._cut.set_kind("main" if voice.is_combined else "plain")  # 還沒切的合併譜，切譜就是這時該做的事
         self._cut_words = phrase("cut.resume" if path and self._is_started(voice.part_id) else "cut.start")
         self._cut.set_words(self._cut_words)
         self._fit()
         if self._old is not None:
+            self._old_bar.offer_compare(bool(path))  # 剛抄下來的，現在可以切換著比了
             return
         if path and self._showing == (voice.part_id, path):
             return
@@ -196,7 +201,7 @@ class ScorePane(QWidget):
 
     # --- 看以前的譜 ---
 
-    def show_old(self, entry: ThrownEntry, words: Phrase, path: str, pages: int):
+    def show_old(self, entry: ThrownEntry, words: Phrase, path: str, pages: int, is_late: bool):
         """看以前的一份：捲動的位置不動，切換著看得出差在哪
 
         Args:
@@ -204,22 +209,30 @@ class ScorePane(QWidget):
             words: 哪一天換掉或刪掉的
             path: 它在這台電腦的哪裡
             pages: 幾頁
+            is_late: 等了一陣子才要到，人可能正在打字：焦點不動；它原本在的按鈕收起來時到「取消」，不到「換回以前的」
         """
+        focused = QApplication.focusWidget()
+        is_losing = focused is not None and self._top.isAncestorOf(focused)
         self._old = _Old(entry, path)
-        self._old_bar.show_old(words, pages, can_compare=self._showing is not None)
+        self._old_bar.show_old(words, pages, can_compare=bool(self._present))
         self._old_bar.show()
         self._fit()
         self._turn(True)
-        self._old_bar.focus_restore()
+        if not is_late:
+            self._old_bar.focus_restore()
+        elif is_losing:
+            self._old_bar.focus_cancel()
 
     def leave_old(self):
         """不看以前的了，回到現在的"""
         self._close_old()
         self._fit()
         self.focus_fold()
-        if self._showing is not None:
+        self.left.emit()
+        if self._present:
+            self._showing = (self._voice.part_id, self._present)
             self._body.setCurrentIndex(0)
-            self._view.compare(self._showing[1])
+            self._view.compare(self._present)
         else:
             self._view.clear()
             self._pages.set_words("")
@@ -230,10 +243,21 @@ class ScorePane(QWidget):
         self._old = None
         self._old_bar.hide()
 
+    @property
+    def is_old(self) -> bool:
+        """正在看以前的一份"""
+        return self._old is not None
+
+    def hideEvent(self, event):
+        """去別頁、收起來了；視窗縮到工作列不算"""
+        super().hideEvent(event)
+        if not event.spontaneous():
+            self.left.emit()
+
     def _turn(self, old: bool):
         """切換看以前的或現在的"""
         self._body.setCurrentIndex(0)
-        self._view.compare(self._old.path if old else self._showing[1])
+        self._view.compare(self._old.path if old else self._present)
 
     @property
     def waiting_cut(self) -> Optional[Words]:

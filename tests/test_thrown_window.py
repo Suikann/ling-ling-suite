@@ -30,21 +30,8 @@ from tests.synthetic_pdfs import file_digest, numbered_pdf
 VOICES = ("梆笛", "高笙", "琵琶", "二胡")
 
 
-class ThrownWindowTestCase(AppWindowTestCase):
-    """打開「將進酒」：總譜與四個聲部，每份三頁"""
-
-    def setUp(self):
-        super().setUp()
-        names = ["00-將進酒-總譜.pdf", *(f"0{number}-將進酒-{voice}.pdf" for number, voice in enumerate(VOICES, start=1))]
-        folder = score_folder(self.outside, "將進酒", *names)
-        for number, name in enumerate(names):
-            numbered_pdf(os.path.join(folder, name), f"score {number}", pages=3)
-        core = self.open_core()
-        self.piece_id = core.import_piece(core.read_scores([folder]).chosen())
-        core.stop()
-        self.window = self.open_window()
-        self.core = self.catalogs.core
-        self.pane, self.voices = self.window.findChild(ScorePane), self.window.findChild(VoiceList)
+class ThrownTestCase(AppWindowTestCase):
+    """換譜、刪除、看以前的譜：怎麼做、怎麼看；window、core、pane、voices 與 piece_id 由子類別的 setUp 準備"""
 
     # --- 做 ---
 
@@ -132,6 +119,27 @@ class ThrownWindowTestCase(AppWindowTestCase):
     def on_pane(self) -> list:
         """看譜那一欄寫的字"""
         return self.words_on(self.pane)
+
+    def showing(self) -> str:
+        """看譜那一欄看的是哪一份的內容"""
+        return os.path.splitext(os.path.basename(self.pane.findChild(ScoreView)._path))[0]
+
+
+class ThrownWindowTestCase(ThrownTestCase):
+    """打開「將進酒」：總譜與四個聲部，每份三頁"""
+
+    def setUp(self):
+        super().setUp()
+        names = ["00-將進酒-總譜.pdf", *(f"0{number}-將進酒-{voice}.pdf" for number, voice in enumerate(VOICES, start=1))]
+        folder = score_folder(self.outside, "將進酒", *names)
+        for number, name in enumerate(names):
+            numbered_pdf(os.path.join(folder, name), f"score {number}", pages=3)
+        core = self.open_core()
+        self.piece_id = core.import_piece(core.read_scores([folder]).chosen())
+        core.stop()
+        self.window = self.open_window()
+        self.core = self.catalogs.core
+        self.pane, self.voices = self.window.findChild(ScorePane), self.window.findChild(VoiceList)
 
 
 class TestReplacing(ThrownWindowTestCase):

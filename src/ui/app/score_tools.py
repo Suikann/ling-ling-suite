@@ -19,13 +19,14 @@ from PySide6.QtCore import QObject, QPoint, Signal
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_take_back import ThrownEntry
 from core.catalog_view import VoiceEntry
+from core.disk_words import why_not_stored
 from core.locale import Phrase, phrase, written
 from services.catalog_core import CatalogCore
 from services.score_actions import Fetched, ScoreNotHere, UnreadableScore
 from ui.app import look
 from ui.app.file_picker import FilePicker
 from ui.app.landing import DropSpot
-from ui.app.parts import MenuEntry, PushButton, beside, open_menu
+from ui.app.parts import MenuEntry, PushButton, Words, beside, open_menu
 from ui.app.score_pane import ScorePane, Tool
 from ui.app.seen import Seen, Sight
 from ui.app.sheet_editor import SheetEditor
@@ -41,11 +42,20 @@ def exact_time(entry: ThrownEntry) -> str:
     return entry.at.astimezone().strftime("%m/%d %H:%M")
 
 
-def failure_words(kind: CatalogErrorKind) -> Phrase:
-    """向 Google 要以前的譜沒要到，為什麼"""
+def failure_words(fetched: Fetched, name: Words) -> Optional[Phrase]:
+    """向 Google 要以前的譜沒要到，為什麼；要到了，或 Google 也沒有時為 None
+
+    Args:
+        fetched: 要的結果
+        name: 哪個聲部的
+    """
+    if fetched.not_stored is not None:
+        return phrase("score.old.not_stored", name=written(name), error=why_not_stored(fetched.not_stored))
+    if fetched.failed is None:
+        return None
     return phrase({
         CatalogErrorKind.OFFLINE: "score.old.offline", CatalogErrorKind.SIGN_IN: "score.old.sign_in",
-    }.get(kind, "score.old.failed"))
+    }.get(fetched.failed, "score.old.failed"))
 
 
 class ScoreTools(QObject):
@@ -78,7 +88,9 @@ class ScoreTools(QObject):
             self._more, lambda voice: bool(voice.has_score or voice.number or core.old_scores(voice.part_id)),
             lambda voice: voice.is_combined,  # 只有刪除，樂器表那一列上也有
         ))
+        self._wanted = ""  # 人要看哪一份以前的譜（ThrownEntry.mark），還沒要到；去看別的就不要了
         pane.restoring.connect(self._restore)
+        pane.left.connect(self._forget)
         self._came_back.connect(lambda finish: finish())
 
     # --- 選單 ---
@@ -196,21 +208,31 @@ class ScoreTools(QObject):
     # --- 以前的譜 ---
 
     def look_at(self, entry: ThrownEntry):
-        """看以前的一份；這台電腦上沒有時先向 Google 要，要到之前人去看別份了就不換過去
+        """看以前的一份；這台電腦上沒有時先向 Google 要，要到之前人去看別的了就不換過去，回來也不換
 
         Args:
             entry: 看著的那個聲部的哪一份
         """
+        self._wanted, is_late = entry.mark, False
+
         def show(fetched: Fetched):
             """有結果了"""
-            if fetched.failed is not None:
-                self._window.say(failure_words(fetched.failed))
-            elif fetched.lost:
-                self._window.say(phrase("score.old.lost"))
-            elif self._pane.voice is not None and self._pane.voice.part_id == entry.part_id:
-                md5 = entry.scores[0].md5
-                self._pane.show_old(entry, self._old_words(entry, pages=False), self._core.score_path(md5), self._core.pages_of(md5))
+            if self._wanted != entry.mark:
+                return
+            self._wanted = ""
+            trouble = failure_words(fetched, voice_words(self._pane.voice))
+            if trouble is not None or fetched.lost:
+                self._window.say(trouble or phrase("score.old.lost"))
+                return
+            md5 = entry.scores[0].md5
+            path, pages = self._core.score_path(md5), self._core.pages_of(md5)
+            self._pane.show_old(entry, self._old_words(entry, pages=False), path, pages, is_late)
         self.bring(entry, show)
+        is_late = True
+
+    def _forget(self):
+        """人去看別的了：還沒要到的那一份不看了"""
+        self._wanted = ""
 
     def bring(self, entry: ThrownEntry, done: Callable[[Fetched], Any]):
         """讓一件換掉或刪掉的內容都在這台電腦上，再在主執行緒呼叫 done

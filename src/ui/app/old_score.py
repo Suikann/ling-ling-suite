@@ -62,6 +62,10 @@ class OldScoreBar(QFrame):
         self._switch.blockSignals(True)
         self._switch.setChecked(True)
         self._switch.blockSignals(False)
+        self.offer_compare(can_compare)
+
+    def offer_compare(self, can_compare: bool):
+        """現在有沒有譜可以切換著看"""
         self._switch.setVisible(can_compare)
 
     def set_narrow(self, narrow: bool):
@@ -78,3 +82,7 @@ class OldScoreBar(QFrame):
     def focus_restore(self):
         """焦點放到「換回以前的」"""
         self._restore.setFocus()
+
+    def focus_cancel(self):
+        """焦點放到「取消」"""
+        self._cancel.setFocus()

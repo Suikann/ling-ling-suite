@@ -8,7 +8,7 @@
     card.refresh()
 """
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, List, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Sequence, Tuple
 
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QFont
@@ -144,7 +144,7 @@ class ThrownCard(Card):
         self._core, self._window, self._bring = core, window, bring
         self._entries: Tuple[ThrownEntry, ...] = ()
         self._is_all = False  # 按過「再看 N 個」
-        self._asking: Set[str] = set()  # 正在向 Google 要的（ThrownEntry.mark），再按一次不算
+        self._asking: Dict[str, object] = {}  # 正在向 Google 要的（ThrownEntry.mark）是哪一次按的；只認最後一次的結果
         self._list, self._none = _ThrownList(), Text(phrase("thrown.none"), "muted")
         self._list.pressed.connect(self._press)
         self._rest = PushButton("", self._show_all)
@@ -187,15 +187,26 @@ class ThrownCard(Card):
         """「拿回來」，或去看換掉的那一份"""
         if entry.is_replaced:
             self.looking.emit(entry)
-        elif entry.mark not in self._asking:
-            self._asking.add(entry.mark)
-            self._bring(entry, lambda fetched: self._take_back(entry, fetched))
+            return
+        core, asked = self._core(), object()
+        self._asking[entry.mark] = asked  # 要到一半重新登入時沒有結果，所以再按一次就再要一次
+
+        def came(fetched: Fetched):
+            """有結果了；換了譜庫的不算"""
+            if self._asking.get(entry.mark) is asked and self._core() is core:
+                del self._asking[entry.mark]
+                self._take_back(entry, fetched)
+        self._bring(entry, came)
 
     def _take_back(self, entry: ThrownEntry, fetched: Fetched):
-        """內容要到了：拿回來；都沒有了的講明"""
-        self._asking.discard(entry.mark)
-        if fetched.failed is not None:
-            self._window.say(failure_words(fetched.failed))
+        """內容要到了：拿回來；都沒有了的講明，等的時候那個聲部放上別的譜了的不換掉它"""
+        trouble = failure_words(fetched, _what(entry))
+        if trouble is not None:
+            self._window.say(trouble)
+            return
+        now = self._core().thrown_entry(entry.mark)
+        if now is not None and now.is_replaced:
+            self._window.say(phrase("thrown.filled", name=entry.name or phrase("library.score")))
             return
         lost: Sequence[OldScore] = fetched.lost
         if entry.is_only_score and lost:
