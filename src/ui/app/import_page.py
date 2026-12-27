@@ -313,9 +313,9 @@ class ImportPage(QWidget):
         self._judge()
 
     def _write(self, field: str, words: str):
-        """人改了曲名、作曲或樂章"""
+        """人改了曲名、作曲或樂章；改了曲名，自動填上的作曲家也跟著不算了"""
         setattr(self._draft, field, words)
-        self._judge()
+        self._show_about()
         if field != "composer":
             self.retitled.emit()
 

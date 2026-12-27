@@ -200,6 +200,21 @@ class TestNamesakes(ImportCase):
         self.accept(window)
         self.assertEqual(len(self.rows_of(window, "曲目")), 2)
 
+    def test_a_composer_that_was_filled_in_goes_away_with_the_title(self):
+        """說了是彭修文的那一首，又改成別的曲名：自動填的作曲家不算了，畫面上的那一格也是；人打的留著"""
+        for composer in ("盧亮輝", "彭修文"):
+            self.stock("四季", composer, "梆笛")
+        for typed in ("", "民間樂曲"):
+            with self.subTest(typed):
+                window = self.opened(self.folder(f"四季{typed}", "四季-梆笛.pdf"))
+                self.fill(window, "作曲", typed)
+                self.pick(window, "彭修文的")
+                self.assertEqual(self.field(window, "作曲").text(), "彭修文")
+                self.fill(window, "曲名", f"春江花月夜{typed}")
+                self.assertEqual(self.field(window, "作曲").text(), typed)
+                self.accept(window)
+                self.assertIn(typed, [each.composer for each in self.catalogs.core.view.pieces if each.title.startswith("春江花月夜")])
+
     def test_one_added_before_its_scores_is_filled_without_asking(self):
         window = self.open_window()
         self.click(window, "匯入")
