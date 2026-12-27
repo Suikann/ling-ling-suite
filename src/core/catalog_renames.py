@@ -315,6 +315,23 @@ def with_unsure_places(before: CatalogState, state: CatalogState) -> CatalogStat
     return replace(state, renaming={**state.renaming, **unsure}) if unsure else state
 
 
+def with_lost_names(before: CatalogState, state: CatalogState, was: Rows) -> CatalogState:
+    """分譜刪掉了：這台取過、還沒寫進試算表的檔名記著，之後放回來的寫的是更早的，才認得出 Drive 上的是泠靈取的
+
+    Args:
+        before: 之前的內容
+        state: 現在的
+        was: 上次同步時的樣子
+    """
+    old_parts, parts, there = before.rows[SHEET_PARTS], state.rows[SHEET_PARTS], was[SHEET_PARTS]
+    lost = {
+        file_key(part_id): list(dict.fromkeys((*state.renaming.get(file_key(part_id), ()), old["file_name"])))
+        for part_id, old in old_parts.items() if part_id not in parts
+        and old["file_name"] and old["file_name"] != there.get(part_id, {}).get("file_name", "")
+    } if old_parts is not parts else {}
+    return replace(state, renaming={**state.renaming, **lost}) if lost else state
+
+
 def without_moved_home(before: CatalogState, state: CatalogState) -> CatalogState:
     """版本換成別的資料夾了（人在頁上貼了另一個、原本的不見了）：記著的樂章的子資料夾在原本那個裡面，不再算數"""
     old, now = before.rows[SHEET_EDITIONS], state.rows[SHEET_EDITIONS]

@@ -30,7 +30,7 @@ from services.catalog_core import CatalogCore
 from services.google_link import Remote
 from services.catalog_service import CatalogService
 from services.file_service import FileService
-from tests.fake_google_catalog import ConnectedSheets, FakeGoogle
+from tests.fake_google_catalog import ROOT, ConnectedSheets, FakeGoogle
 from tests.manual_jobs import ManualJobs
 from tests.released_catalog import add_released_catalog
 from tests.synthetic_pdfs import numbered_pdf
@@ -255,8 +255,10 @@ class GoogleCoreTestCase(CoreTestCase):
     def drive_path(self, file_id: str) -> str:
         """Drive 上一個檔在哪裡，從根資料夾底下算起：「樂譜/望春風/01-望春風-梆笛.pdf」；不在譜庫裡的從最上層算起"""
         names, file = [], self.google.drive.file(file_id)
-        while file.id != self.released.root and file.parents:
+        while file.id != self.released.root:
             names.append(file.name)
+            if file.parents[0] == ROOT:
+                break
             file = self.google.drive.file(file.parents[0])
         return "/".join(reversed(names))
 

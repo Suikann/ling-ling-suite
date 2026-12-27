@@ -305,11 +305,15 @@ class TestFoldersPeopleMade(RenamesTestCase):
         movement = self.core.set_info(self.piece, "", self.edition, InfoField.MOVEMENT, "水鄉綠野")
         self.finish()
         folder = self.google.drive.file(next(iter(self.paths()))).parents[0]
-        self.google.drive.add_file("指法.pdf", folder, b"%PDF-1.4 mine")
+        put = self.google.drive.add_file("指法.pdf", folder, b"%PDF-1.4 mine")
         self.core.set_info(self.piece, movement, self.edition, InfoField.MOVEMENT, "")
         self.finish()
         self.assertFalse(self.google.drive.is_trashed(folder))
         self.assertEqual(self.names()[1], "樂譜/春天/01-春天-梆笛.pdf")
+        self.google.drive.trash(put)
+        self.core.start()
+        self.finish()
+        self.assertTrue(self.google.drive.is_trashed(folder), "人把自己的拿走了，空的就丟掉")
 
 
 class TestWhatFollows(RenamesTestCase):
@@ -430,6 +434,26 @@ class TestWhoseName(RenamesTestCase):
         self.edit(self.core, SHEET_PIECES, self.piece, title="四季")
         self.finish()
         self.assertEqual((self.paths()[mine], self.paths()[other]), ("樂譜/四季/一號笛.pdf", "樂譜/四季/02-四季-二胡.pdf"))
+
+    def test_a_name_given_before_the_voice_was_deleted_is_still_known(self):
+        """改好名稱、還沒寫進試算表就刪掉了那個聲部，又關掉再開：別台留著的那一列寫的是更早的名稱，一樣改得到"""
+        part = self.core.view.piece(self.piece).voices[0].part_id
+        mine = next(file_id for file_id, path in self.paths().items() if "梆笛" in path)
+        row = next(line for line in self.sheets.rows(SHEET_PARTS) if line and line[0] == part)
+        self.edit(self.core, SHEET_PIECES, self.piece, title="四季")
+        while "四季" not in self.google.drive.file(mine).name or not self.kept(self.core).rows[SHEET_PARTS][part]["file_name"].startswith("01-四季"):
+            self.assertTrue(self.jobs.one_more())
+        self.core.remove_voice(part)
+        self.core.stop()
+        self.core = self.started()
+        self.edit(self.core, SHEET_PIECES, self.piece, title="春光")
+        self.finish()
+        self.sheets.append_by_another_computer(SHEET_PARTS, row)
+        self.sheets.touch()
+        self.google.drive.take_out_of_trash(mine)
+        self.core.look()
+        self.finish()
+        self.assertEqual(self.names()[1], "樂譜/春光/01-春光-梆笛.pdf")
 
     def test_a_name_given_on_drive_stays_after_the_score_is_replaced(self):
         mine = next(file_id for file_id, path in self.paths().items() if "梆笛" in path)

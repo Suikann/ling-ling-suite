@@ -166,7 +166,7 @@ class Computer:
         piece = self.core.view.piece(self._chance.choice(pieces))
         numbers = [row["movement_number"] for row in self.rows[SHEET_MOVEMENTS].values() if row["piece_id"] == piece.id]
         first = 1 + max((movement_place(movement_numeral(number)) or 0 for number in numbers), default=0)
-        score = next((voice.md5 for voice in piece.voices if voice.md5), "")
+        score = next((voice.md5 for voice in piece.voices if voice.md5 and self.core.score_path(voice.md5)), "")
 
         def plan(edits):
             """兩個樂章"""
@@ -812,10 +812,18 @@ class Round(GoogleCoreTestCase):
         self.touch()
 
     def type_nonsense(self, step: int) -> None:
-        """在頁上的時長打看不懂的；時長整張不見、還沒放回去的時候不打，那一格放回去就換成原本的"""
-        rows, there = self.rows_on_page(), {row["id"] for row in self.rows_of(SHEET_DURATIONS)}
-        if rows and all(there >= each.rows[SHEET_DURATIONS].keys() for each in self.computers):
-            number = self.chance.choice(list(rows))
+        """在頁上的時長打看不懂的；有哪一台改了那一首的時長、樂章還沒送到的時候不打，送到時那一格就換成新的"""
+        rows, google = self.rows_on_page(), {sheet: self.kept_on_google(sheet) for sheet in (SHEET_DURATIONS, SHEET_MOVEMENTS)}
+        number = self.chance.choice(list(rows)) if rows else 0
+        piece_id = self.piece_of_row(rows[number]) if rows else ""
+
+        def seen(each: Rows) -> list:
+            """那一首的時長與樂章"""
+            return [
+                sorted((row["id"], row.get("seconds", ""), row.get("movement_id", "")) for row in each[sheet].values() if row["piece_id"] == piece_id)
+                for sheet in google
+            ]
+        if rows and all(seen(each.rows) == seen(google) for each in self.computers):
             over = self.on_page(number, "時長")  # 那一列可能換過編號，打在上面的看文字認
             self.nonsense = {row_id: text for row_id, text in self.nonsense.items() if text != over}
             self.sheets.set_cell(SHEET_OVERVIEW, self.sheets.cell_of(SHEET_OVERVIEW, "時長", number), f"很久{step}")

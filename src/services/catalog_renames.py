@@ -246,10 +246,13 @@ class DriveRenames:
             for name in mine:
                 self._put(off=name, is_refused=is_refused, turn=turn)
             return
-        for folder_id in old:
-            self._throw_away_empty(service, folder_id)
-        seen.update((key, "") for key, _name in mine)
-        self._keeper.change(partial(with_settled, edition_id=edition_id, movement_ids=unsettled, places=places), turn)
+        in_use = {folder_id for folder_id in old if not self._is_thrown_away(service, folder_id)}
+        kept = [each for each in unsettled if each in folders and folders[each].folder_id in in_use]
+        for movement_id in kept:  # 裡面還有東西：人放的，或別台還沒收好的；繼續記著，下次打開再看
+            self._put(off=(settle_key(edition_id, movement_id), ""), is_refused=False, turn=turn)
+        done = [each for each in unsettled if each not in kept]
+        seen.update((key, "") for key, _name in mine if key.kind is Kind.PLACE or key.movement_id in done)
+        self._keeper.change(partial(with_settled, edition_id=edition_id, movement_ids=done, places=places), turn)
 
     @staticmethod
     def _moved(service: CatalogService, file: DriveFile, folder_id: str) -> bool:
@@ -263,11 +266,15 @@ class DriveRenames:
         return True
 
     @staticmethod
-    def _throw_away_empty(service: CatalogService, folder_id: str) -> None:
-        """樂章已經不在了的子資料夾：空的丟掉，人在裡面放了別的就留著"""
+    def _is_thrown_away(service: CatalogService, folder_id: str) -> bool:
+        """樂章已經不在了的子資料夾：空的丟掉，裡面還有東西就留著；回傳是不是不在了"""
         folder = service.drive_file(folder_id)
-        if folder is not None and not folder.trashed and not service.has_contents(folder_id):
-            service.trash_file(folder_id)
+        if folder is None or folder.trashed:
+            return True
+        if service.has_contents(folder_id):
+            return False
+        service.trash_file(folder_id)
+        return True
 
     @staticmethod
     def _scores_in(

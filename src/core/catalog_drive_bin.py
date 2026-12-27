@@ -26,6 +26,7 @@ from core.catalog_rows import Rows
 from core.catalog_scores import ScorePlace, same_scores, score_place, without_scores
 from core.catalog_state import CatalogState
 from core.catalog_thrown import KEPT_DAYS
+from core.drive_name_keys import Kind, NameKey
 from core.movement_folders import live_folders, without_drive_folder
 
 # 版本的資料夾、樂章的子資料夾在 drive_bin 的鍵前面加這個，後面是它的 Drive ID
@@ -203,15 +204,17 @@ def with_lost_file(state: CatalogState, task: BinTask, is_here: bool) -> Catalog
 
 
 def without_old(state: CatalogState, now: datetime) -> CatalogState:
-    """丟了 30 天的不再記著，沒有譜了的分譜原本是哪個檔也是：Google 已經清掉了"""
+    """丟了 30 天的不再記著，沒有譜了的分譜原本是哪個檔、取過什麼名稱也是：Google 已經清掉了"""
     old = {
         key for key, at in state.drive_bin.items() if at and now - datetime.fromisoformat(at) >= timedelta(days=KEPT_DAYS)
     }
     if not old:
         return state
+    uploads = {part_id: file_id for part_id, file_id in state.uploads.items() if file_id not in old or _has_content(state.rows, part_id)}
     return replace(
-        state, drive_bin={key: at for key, at in state.drive_bin.items() if key not in old},
-        uploads={
-            part_id: file_id for part_id, file_id in state.uploads.items() if file_id not in old or _has_content(state.rows, part_id)
+        state, drive_bin={key: at for key, at in state.drive_bin.items() if key not in old}, uploads=uploads,
+        renaming={
+            key: tried for key, tried in state.renaming.items()
+            if NameKey(key).kind is not Kind.FILE or NameKey(key).row_id in {*state.rows[SHEET_PARTS], *uploads}
         },
     )
