@@ -145,10 +145,18 @@ class TestPacked(unittest.TestCase):
         cutting = cut_at(9, 2, 5).with_voice(2, "高胡").with_voice(5, "").with_dropped(3).with_absent("曲笛")
         self.assertEqual(unpacked_cutting(packed_cutting(cutting)), cutting)
 
+    def test_who_marked_a_voice_as_not_here_is_kept_and_may_be_unknown(self):
+        cutting = Cutting.whole(9, ["梆笛", "曲笛"]).with_absent("高胡").with_absent("曲笛").with_absent("曲笛")
+        self.assertEqual((cutting.absent, cutting.scored), ({"梆笛", "曲笛", "高胡"}, {"梆笛"}))
+        self.assertEqual(unpacked_cutting(packed_cutting(cutting)), cutting)
+        older = {key: value for key, value in packed_cutting(cutting).items() if key != "scored"}
+        self.assertEqual((unpacked_cutting(older).absent, unpacked_cutting(older).scored), (cutting.absent, set()))
+
     def test_what_cannot_be_read_is_refused(self):
         good = packed_cutting(cut_at(3, 1))
         for broken in (None, {}, {**good, "starts": [0, 7]}, {**good, "starts": [1]}, {**good, "chosen": {"x": "a"}},
-                       {**good, "chosen": {"2": "a"}}, {**good, "pages": "3"}, {**good, "dropped": [-1]}, {**good, "absent": [1]}):
+                       {**good, "chosen": {"2": "a"}}, {**good, "pages": "3"}, {**good, "dropped": [-1]}, {**good, "absent": [1]},
+                       {**good, "scored": [1]}):
             with self.subTest(broken=broken), self.assertRaises(ValueError):
                 unpacked_cutting(broken)
 

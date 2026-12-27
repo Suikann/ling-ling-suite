@@ -18,7 +18,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QWidget
 
 from core.catalog_constants import SHEET_PARTS
-from core.locale import set_locale
+from core.locale import set_locale, t
 from core.voice_edits import NotThere
 from services.pdf_service import OpenedPdf
 from tests.app_window_case import AppWindowTestCase
@@ -189,7 +189,7 @@ class TestCutting(CutWindowCase):
         self.point_at_row(window, "高笙")
         self.click_words(window, SHEET, "高笙", "這份裡沒有")
         self.leave_row(window)
-        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "沒有", "古箏": "3–8"})
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "這份裡沒有", "古箏": "3–8"})
         self.point_at_row(window, "高笙")
         self.click_words(window, SHEET, "高笙", "這份裡有")
         self.leave_row(window)
@@ -311,10 +311,48 @@ class TestOtherScores(CutWindowCase):
         self.click_words(window, SHEET, "高笙")
         sheet = self.cutting(window)
         self.press_page(sheet, 5)
-        self.assertEqual(self.given(window), {"梆笛": "1–3", "高笙": "4", "高胡": "沒有", "二胡": "沒有"})
+        self.assertEqual(self.given(window), {"梆笛": "1–3", "高笙": "4", "高胡": "已有譜", "二胡": "已有譜"})
         self.assertIn("選聲部", ["".join(sheet.name_lines(4))])
         self.click(window, "取消")
         self.assertEqual(self.contents(), before)
+
+    def test_a_voice_with_a_score_is_not_the_same_as_one_marked_by_hand(self):
+        """本來就有譜、泠靈先不帶到的寫「已有譜」；人標的寫「這份裡沒有」，離開再回來、關掉再開都一樣"""
+        window = self.window_with_two()
+        self.click_words(window, SHEET, "管樂分譜")
+        self.press_page(self.cutting(window), 4)
+        self.accept(window, 2)
+        self.click_words(window, SHEET, "合併譜")
+        self.cutting(window)
+        self.mark(window, "高胡")
+        expected = {"梆笛": "已有譜", "高笙": "已有譜", "高胡": "這份裡沒有", "二胡": "1–4"}
+        self.assertEqual(self.given(window), expected)
+        self.click(window, "譜庫")
+        self.click(window, "接著切")
+        self.opened(window)
+        self.assertEqual(self.given(window), expected)
+        self.mark(window, "梆笛")  # 拿掉記號再標一次，就是人標的
+        self.mark(window, "梆笛")
+        self.assertEqual(self.given(window), {**expected, "梆笛": "這份裡沒有"})
+        self.click(window, "譜庫")
+        window.close()
+        window = self.open_window()
+        self.activate(window)
+        self.click_words(window, SHEET, "合併譜")
+        self.click(window, "接著切")
+        self.opened(window)
+        self.assertEqual(self.given(window), {**expected, "梆笛": "這份裡沒有"})
+        set_locale("en")
+        QApplication.sendEvent(window, TestKeyboard.language_change())
+        self.assertEqual([row[2] for row in self.rows_of(window, t("library.sheet"))], ["Not here", "Has a score", "Not here", "1–4"])
+
+    def mark(self, window: AppWindow, voice: str):
+        """鍵盤走到那個聲部按 Delete：標成這份裡沒有，或拿掉記號"""
+        drawn = self.drawn_list(window, SHEET)
+        drawn.setFocus(Qt.TabFocusReason)
+        drawn.go_to(next(drawn.line(row).key for row in range(drawn.count()) if drawn.line(row).data.voice.name == voice))
+        QTest.keyClick(drawn, Qt.Key_Delete)
+        window.findChild(CutSheet).setFocus()
 
     def test_what_someone_wrote_in_the_notes_is_not_a_file_name(self):
         """在試算表的備註寫了「缺第 3 頁，等管理員補印」：看得出是第幾份，那句話留在備註"""
@@ -468,7 +506,7 @@ class TestKeyboard(CutWindowCase):
         for key in (Qt.Key_Down, Qt.Key_Delete, Qt.Key_Down, Qt.Key_Down, Qt.Key_Return):
             QTest.keyClick(drawn, key)
         drawn.setProperty("tabbed", False)
-        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "沒有", "高胡": "3–7"})
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "這份裡沒有", "高胡": "3–7"})
         accept = self.button(window, "切好 2 份")
         accept.setFocus(Qt.TabFocusReason)
         QTest.keyClick(accept, Qt.Key_Return)

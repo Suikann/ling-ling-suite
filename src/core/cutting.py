@@ -17,7 +17,7 @@ from typing import Any, Collection, Dict, FrozenSet, Mapping, Optional, Sequence
 
 # 切出來的這一份是總譜；樂器表上的聲部以分譜的編號認
 SCORE_VOICE = "score"
-CUTTING_KEYS = ("pages", "starts", "dropped", "chosen", "absent")
+CUTTING_KEYS = ("pages", "starts", "dropped", "chosen", "absent", "scored")
 
 
 @dataclass(frozen=True)
@@ -51,22 +51,24 @@ class Cutting:
         dropped: 不要的頁
         chosen: 人指定的：一份的第一頁 → 聲部；空字串是這一份不要。已經不在樂器表上的要重新選，不另外帶名稱上去
         absent: 這份合併譜裡沒有的聲部
+        scored: absent 裡不是人標的：本來就有別處來的譜，先不帶到
     """
     page_count: int
     starts: FrozenSet[int] = frozenset({0})
     dropped: FrozenSet[int] = frozenset()
     chosen: Mapping[int, str] = field(default_factory=dict)
     absent: FrozenSet[str] = frozenset()
+    scored: FrozenSet[str] = frozenset()
 
     @classmethod
-    def whole(cls, page_count: int, absent: Collection[str] = ()) -> "Cutting":
+    def whole(cls, page_count: int, scored: Collection[str] = ()) -> "Cutting":
         """還沒切的一整份
 
         Args:
             page_count: 有幾頁
-            absent: 看起來不在這份裡的聲部
+            scored: 本來就有別處來的譜的聲部，先當成不在這份裡
         """
-        return cls(page_count, absent=frozenset(absent))
+        return cls(page_count, absent=frozenset(scored), scored=frozenset(scored))
 
     def toggled(self, page: int) -> "Cutting":
         """從這一頁切開；已經切開的接回前一份，指定過的聲部也放掉"""
@@ -86,16 +88,17 @@ class Cutting:
             voice: 哪個聲部；空字串是這一份不要
         """
         kept = {other: each for other, each in self.chosen.items() if other != start and (each != voice or not voice)}
-        return replace(self, chosen={**kept, start: voice}, absent=self.absent - {voice})
+        return replace(self, chosen={**kept, start: voice}, absent=self.absent - {voice}, scored=self.scored - {voice})
 
     def with_absent(self, voice: str) -> "Cutting":
-        """標成這份裡沒有這個聲部，不再帶到；已經標了的拿掉記號"""
+        """人標成這份裡沒有這個聲部，不再帶到；已經標了的拿掉記號"""
         kept = {start: each for start, each in self.chosen.items() if each != voice}
-        return replace(self, absent=self.absent ^ {voice}, chosen=kept)
+        return replace(self, absent=self.absent ^ {voice}, scored=self.scored - {voice}, chosen=kept)
 
-    def with_absents(self, voices: Collection[str]) -> "Cutting":
-        """這幾個聲部也先當成不在這份裡；人指定過的不算"""
-        return replace(self, absent=self.absent | (set(voices) - set(self.chosen.values())))
+    def with_scored(self, voices: Collection[str]) -> "Cutting":
+        """這幾個聲部有別處來的譜，也先當成不在這份裡；人指定過、標過的照舊"""
+        new = set(voices) - set(self.chosen.values()) - self.absent
+        return replace(self, absent=self.absent | new, scored=self.scored | new)
 
     def segments(self, voices: Sequence[str]) -> Tuple[Segment, ...]:
         """每一份是哪幾頁、哪個聲部
@@ -147,24 +150,26 @@ def packed_cutting(cutting: Cutting) -> Dict[str, Any]:
     """換成可以存成 JSON 的樣子"""
     return dict(zip(CUTTING_KEYS, (
         cutting.page_count, sorted(cutting.starts), sorted(cutting.dropped),
-        {str(start): voice for start, voice in cutting.chosen.items()}, sorted(cutting.absent),
+        {str(start): voice for start, voice in cutting.chosen.items()}, sorted(cutting.absent), sorted(cutting.scored),
     )))
 
 
 def unpacked_cutting(data: Any) -> Cutting:
-    """packed_cutting 的反方向
+    """packed_cutting 的反方向；之前存的沒有 scored，都當成人標的
 
     Raises:
         ValueError: 內容壞了
     """
     try:
-        page_count, starts, dropped, chosen, absent = (data[key] for key in CUTTING_KEYS)
+        page_count, starts, dropped, chosen, absent, scored = (
+            data.get(key, ()) if key == "scored" else data[key] for key in CUTTING_KEYS
+        )
         cutting = Cutting(
             page_count, frozenset(starts), frozenset(dropped), {int(start): voice for start, voice in chosen.items()},
-            frozenset(absent),
+            frozenset(absent), frozenset(scored),
         )
         in_range = all(0 <= page < page_count for page in cutting.starts | cutting.dropped)
-        is_text = all(isinstance(voice, str) for voice in (*cutting.chosen.values(), *cutting.absent))
+        is_text = all(isinstance(voice, str) for voice in (*cutting.chosen.values(), *cutting.absent, *cutting.scored))
         if in_range and is_text and 0 in cutting.starts and set(cutting.chosen) <= cutting.starts:
             return cutting
     except (KeyError, TypeError, AttributeError, ValueError) as error:

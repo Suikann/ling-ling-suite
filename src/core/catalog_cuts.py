@@ -32,8 +32,8 @@ from core.voice_edits import NotThere, add_voice
 CUT_DAYS = 30
 # 曲名與後面的字中間的
 _AROUND = " \u3000-－_—～~.、，"
-# 看得出樂器表順序的幾欄
-_VOICE_KEYS = ("id", "instrument_name", "sort_order", "is_score")
+# 看得出樂器表順序、有沒有譜的幾欄
+_VOICE_KEYS = ("id", "instrument_name", "sort_order", "is_score", "md5")
 
 
 @dataclass(frozen=True)
@@ -113,10 +113,12 @@ class CutVoice(NamedTuple):
         part_id: 分譜的編號
         number: 序號，從 1 起算
         name: 聲部名稱
+        has_score: 現在有譜
     """
     part_id: str
     number: int
     name: str
+    has_score: bool = False
 
 
 class Origin(NamedTuple):
@@ -216,7 +218,7 @@ def first_cutting(rows: Rows, origin: Origin, part_id: str, voices: Sequence[str
     last = origin.last
     if last is not None and last.cutting.page_count == page_count:
         cutting = last.cutting if tuple(voices) == last.voices else last.cutting.pinned(last.voices)
-        return cutting.with_absents(others - set(cutting.kept(voices)))
+        return cutting.with_scored(others - set(cutting.kept(voices)))
     if not voice:
         is_whole_set = len(others) == len(voices) and not origin.is_half
         return Cutting.whole(page_count, () if is_whole_set else others)
@@ -242,7 +244,8 @@ def cut_voices(edits: SheetEdits, rows: Rows, draft: CutDraft) -> List[CutVoice]
         (number, Part(**{key: row[key] for key in _VOICE_KEYS})) for number, row in _rows(edits) if _place(row) == _place(source)
     ]
     return [
-        CutVoice(part.id, place, part.instrument_name.strip()) for place, (_row, part) in enumerate(named_parts(here), start=1)
+        CutVoice(part.id, place, part.instrument_name.strip(), bool(part.md5))
+        for place, (_row, part) in enumerate(named_parts(here), start=1)
     ]
 
 

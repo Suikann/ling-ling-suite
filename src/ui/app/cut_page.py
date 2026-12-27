@@ -44,13 +44,15 @@ class _Voice(NamedTuple):
     Attributes:
         voice: 哪個聲部；總譜的序號是 0
         pages: 分到哪幾頁；沒有的是空的
-        is_absent: 標了這份裡沒有
+        is_absent: 標了這份裡沒有，不帶到它
         is_replacing: 收下會換掉它現在的譜，不是這一份切出來的
+        is_scored: 沒有帶到它，是因為本來就有別處來的譜，不是人標的
     """
     voice: CutVoice
     pages: Tuple[int, ...]
     is_absent: bool
     is_replacing: bool = False
+    is_scored: bool = False
 
     @property
     def range(self) -> str:
@@ -61,9 +63,9 @@ class _Voice(NamedTuple):
 
     @property
     def result(self) -> str:
-        """收下之後它的譜：「3–4」，會換掉現在的寫「換成 3–4」；沒有分到的是空字串，標了沒有的寫「沒有」"""
+        """收下之後它的譜：「3–4」，會換掉現在的寫「換成 3–4」；沒有分到的是空字串；不帶到的寫原因，「已有譜」或人標的「這份裡沒有」"""
         if self.is_absent:
-            return t("cut.absent")
+            return t("cut.has_score" if self.is_scored else "cut.absent")
         return t("cut.replacing", pages=self.range) if self.is_replacing else self.range
 
 
@@ -89,7 +91,7 @@ class _VoicePainter(RowPainter):
         ]
 
     def _right(self, data: _Voice, box: QRectF, state: RowState) -> Optional[Drawn]:
-        """右邊：分到的頁、「沒有」，或滑過時的按鈕"""
+        """右邊：分到的頁、不帶到的原因，或滑過時的按鈕"""
         if state.lit and data.voice.number:
             words = t("cut.mark_present" if data.is_absent else "cut.mark_absent")
             across, tall = width_of(words, self.font(), look.CAPTION_SIZE) + 2 * look.PILL_PAD, look.INLINE_FIELD_HEIGHT
@@ -505,10 +507,13 @@ class CutPage(QWidget):
         if all(each.start != self._current for each in segments):
             self._current = max(each.start for each in segments if each.start <= self._current)
         self.sheet.show_segments(segments, {each.start: self._label(each, voices) for each in segments}, self._current, held)
-        given, absent = {each.voice: each.pages for each in segments if each.voice}, self._draft.cutting.absent
+        given, cutting = {each.voice: each.pages for each in segments if each.voice}, self._draft.cutting
         replaced = self._core.cuts.replaced(self._draft, self._ids())
         listed = [
-            _Voice(voice, given.get(voice.part_id, ()), voice.part_id in absent, voice.part_id in replaced) for voice in self._voices
+            _Voice(
+                voice, given.get(voice.part_id, ()), voice.part_id in cutting.absent, voice.part_id in replaced,
+                voice.has_score and voice.part_id in cutting.scored,
+            ) for voice in self._voices
         ]
         if SCORE_VOICE in given:  # 總譜多半另有一份：切給它的才列出來
             listed.insert(0, _Voice(CutVoice(SCORE_VOICE, 0, ""), given[SCORE_VOICE], False, SCORE_VOICE in replaced))
@@ -519,8 +524,8 @@ class CutPage(QWidget):
 
     @staticmethod
     def _spoken(voice: _Voice) -> str:
-        """給螢幕閱讀器的：名稱與分到的頁，或這份裡沒有"""
-        return str(written(beside(name_of(voice.voice), t("cut.mark_absent") if voice.is_absent else voice.result)))
+        """給螢幕閱讀器的：名稱與分到的頁，或不帶到的原因"""
+        return str(written(beside(name_of(voice.voice), voice.result)))
 
     @staticmethod
     def _label(segment: Segment, voices: Dict[str, CutVoice]) -> CardLabel:
