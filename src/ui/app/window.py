@@ -137,7 +137,7 @@ class AppWindow(QMainWindow):
             lambda place, paths: self._catalog.spot_at(place, paths),
         )
         self._toast, self._told_at = Toast(self), 0
-        self._toast.gone.connect(self._tell_relinked, Qt.QueuedConnection)  # 收起來的當下可能正要說下一句
+        self._toast.gone.connect(self._tell_aside, Qt.QueuedConnection)  # 收起來的當下可能正要說下一句
         self._final_at: Optional[int] = None  # 剛做了不能復原的事時，那時改過幾次（CatalogCore.turns）
         for keys, travel in (("Ctrl+Z", self.undo), ("Ctrl+Shift+Z", self.redo), ("Ctrl+Y", self.redo)):
             QShortcut(QKeySequence(keys), self, partial(self._press_keys, travel))
@@ -337,7 +337,7 @@ class AppWindow(QMainWindow):
         ) if expired else None)
         self._show_waiting()
         self._show_elsewhere()
-        self._tell_relinked()
+        self._tell_aside()
         self._elsewhere.refresh()
         self._tell_sent_again()
         self._leaving.refresh()
@@ -394,11 +394,16 @@ class AppWindow(QMainWindow):
         self._catalog.open_piece(piece_id, movement_id, edition_id)
         self._catalog.open_info(field)
 
-    def _tell_relinked(self):
-        """換了譜，登記的檔不能動、另外傳了一個的：連結換了，說一聲。下方正說著別的時等它說完，免得蓋掉「復原」"""
+    def _tell_aside(self):
+        """背後做了、要說一聲的：不必問就併成一首的，換了譜而連結換了的（登記的檔不能動，另外傳了一個）。下方正說著別的時等它說完，免得蓋掉「復原」"""
         if self._toast.isVisible():
             return
-        places = self._catalogs.core.take_relinked()
+        core = self._catalogs.core
+        joined = [piece.title for piece in map(core.view.piece, core.take_joined()) if piece is not None]
+        if joined:
+            self.say(phrase("twin.joined", title=joined[0]) if len(joined) == 1 else phrase("twin.joined.several", count=len(joined)))
+            return
+        places = core.take_relinked()
         if len(places) == 1:
             title, voice = places[0].title, places[0].voice or phrase("library.combined" if places[0].is_combined else "library.score")
             self.say(phrase("score.relinked", title=title, name=voice))

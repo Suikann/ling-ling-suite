@@ -21,6 +21,7 @@ from ui.app.window import Place
 
 TITLE = "陽關三疊"
 DIFFER = "兩邊寫的不一樣，留哪一個"
+JOINED = f"「{TITLE}」跟別台加的併成一首了"
 QUESTION, NOTICE = "譜庫已經有同名的", f"別台電腦也加了「{TITLE}」，現在有兩首"
 
 
@@ -103,6 +104,28 @@ class TestTwins(ElsewhereWindowTestCase):
         self.assertEqual(len(self.same_titles()), 1)
         self.assertIsNone(self.core.view.piece(mine))
         self.assertIn(TITLE, self.words_on(self.window))
+        self.window._toast.hide()  # 剛打開時說的那一句
+        self.wait_for(lambda: JOINED in self.words_on(self.window), "說併了哪一首")
+
+    def test_one_joined_without_asking_is_told(self):
+        """那台先建好、寫了作曲家，這台放了譜、沒寫：直接併，說是哪一首；下方正說著別的時等它說完，只說一次"""
+        self.start()
+        self.other = self.other_computer()
+        self.other.create_piece(TITLE, "黎英海")
+        self.core.import_piece(read_as_one(self.core, [score_folder(self.outside, "這台的", f"{TITLE}-琵琶.pdf")]).chosen())
+        self.window.say("正說著別的")
+        self.window._toast._timer.stop()  # 測試自己收起來
+        self.other.send_now()
+        self.jobs.advance(1)
+        self.pass_time()
+        self.assertEqual(self.same_titles(), [[TITLE, "黎英海", "缺 1"]])
+        self.assertIn("正說著別的", self.words_on(self.window))
+        self.assertNotIn(JOINED, self.words_on(self.window))
+        self.window._toast.hide()
+        self.wait_for(lambda: JOINED in self.words_on(self.window), "說併了哪一首")
+        self.window._toast.hide()
+        QTest.qWait(50)
+        self.assertNotIn(JOINED, self.words_on(self.window))
 
     def test_cancelling_leaves_it_for_later(self):
         window = self.meet()

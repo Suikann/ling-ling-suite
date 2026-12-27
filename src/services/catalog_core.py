@@ -203,6 +203,7 @@ class CatalogCore(ImportActions, ScoreActions):
         self._lock = threading.Lock()
         self._turns, self._together = 0, _Together()
         self._joined_twins: Dict[str, str] = {}  # 不必問、已經併掉的：自己的那一首 → 另一首
+        self._joined_untold: List[str] = []  # 併到哪幾首，還沒跟人說
         self._unfinished_steps: Dict[str, _Unfinished] = {}  # 還在做的那幾步，以 Step.mark 認
         self._listeners: List[Callable[[], None]] = []
         self._status_listeners: List[Callable[[], None]] = []

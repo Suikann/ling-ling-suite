@@ -172,6 +172,12 @@ class ImportActions:
         """不必問、已經併進別台加的那一首的，現在是哪一首；沒有併過的為空字串。只記到關掉為止"""
         return self._joined_twins.get(piece_id, "")
 
+    def take_joined(self: "CatalogCore") -> Tuple[str, ...]:
+        """不必問、剛併進別台加的那一首的，現在是哪幾首，跟人說一聲；拿過就不再給"""
+        with self._lock:
+            found, self._joined_untold = tuple(self._joined_untold), []
+        return found
+
     def _join_plain_twins(self: "CatalogCore") -> None:
         """別台也加了同一首、不必問就知道怎麼放的（core/catalog_twins.py 的 plain_answer），直接併成一首；_lock 拿著時呼叫
 
@@ -192,3 +198,4 @@ class ImportActions:
             twins = {mine: each for mine, each in self._state.twins.items() if mine != piece_id}
             self._keep_changed(replace(self._changed_by(self._state, batch), twins=twins))
             self._joined_twins[piece_id] = placed.piece_id
+            self._joined_untold.append(placed.piece_id)
