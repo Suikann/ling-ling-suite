@@ -6,7 +6,8 @@
 樂譜的人數裡單獨的 0 是沒填（Headcount.filled），這裡不是，所以 0 要看 is_unused，不看 filled。
 
 頁上寫「梆笛 不用、二胡 I 8」。聲部名稱自己可以有空白、數字與頓號（「新笛 I、II」），所以對著那一首的樂器表認，
-從最長的名稱認起。整首演、各樂章各有樂器表的，同一個名稱在幾個樂章不一樣時前面寫是哪個樂章：「Ⅰ 梆笛 不用」。
+從最長的名稱認起。整首演、各樂章各有樂器表的，同一個名稱在幾個樂章不一樣時前面寫是哪個樂章：「Ⅰ 梆笛 不用」；同一份樂器表有
+好幾個同名的、人數不一樣時寫是第幾個：「梆笛（2） 3」。只寫名稱的是每一個都改。
 
 使用範例：
     voices = [StageVoice("t1", "梆笛", Headcount(2), Headcount(0)), StageVoice("t2", "二胡 I", Headcount(6), Headcount(8))]
@@ -27,8 +28,10 @@ from core.movement_names import movement_numeral
 # 這場不用的聲部（中文、英文）；0 也認
 UNUSED = ("不用", "none")
 _BETWEEN = ("、", ", ")
+# 同名的寫是第幾個
+_WHICH = ("（{}）", " ({})")
 _SEPARATOR = r"\s*[、,;\n]\s*"
-_COUNT = r"[0-9]+(?:\s*[-~–—〜到至]\s*[0-9]+|\s*(?:↑|\+|以上))?"
+_COUNT = r"[0-9]+(?:\s*人)?(?:\s*[-~–—〜到至]\s*[0-9]+(?:\s*人)?|\s*(?:↑|\+|以上))?"
 _VALUE = re.compile(rf"(?:(?P<unused>{'|'.join(UNUSED)}|unused)|(?P<count>{_COUNT}))(?=\s*[、,;\n]|\s*$)")
 
 
@@ -110,7 +113,7 @@ def needed(voices: Sequence[StageVoice]) -> Headcount:
 
 
 def typed_stage_headcount(text: str) -> Optional[Headcount]:
-    """人在一格裡打的這場人數：「3」「6-8」「2↑」，0 或「不用」是這場不用；空著是沿用樂譜的，為 None
+    """人在一格裡打的這場人數：「3」「6-8」「2↑」「8 人」，0 或「不用」是這場不用；空著是沿用樂譜的，為 None
 
     Raises:
         ValueError: 看不懂
@@ -118,12 +121,13 @@ def typed_stage_headcount(text: str) -> Optional[Headcount]:
     words = unicodedata.normalize("NFKC", text).strip().casefold()
     if words in UNUSED:
         return Headcount(0)
-    return Headcount.parse(words) if words else None
+    return Headcount.parse(words.replace("人", "")) if words else None
 
 
 def headcounts_text(voices: Sequence[StageVoice], locale: str) -> str:
     """頁上寫的這場人數，只寫跟樂譜不同的；locale 是譜庫目錄的語言"""
     same_name: Dict[str, List[StageVoice]] = {}
+    which = _which(voices)
     for voice in voices:
         same_name.setdefault(voice.name, []).append(voice)
     written = []
@@ -132,10 +136,20 @@ def headcounts_text(voices: Sequence[StageVoice], locale: str) -> str:
         if len(changed) == len(group) and len({voice.now for voice in group}) == 1:
             changed = [StageVoice("", name, Headcount(), group[0].now)]
         written += (
-            " ".join(words for words in (voice.movement, name, in_language(UNUSED, locale) if voice.is_unused else voice.now.text()) if words)
-            for voice in changed
+            " ".join(words for words in (
+                voice.movement, f"{name}{in_language(_WHICH, locale).format(which[voice.part_id])}" if voice.part_id in which else name,
+                in_language(UNUSED, locale) if voice.is_unused else voice.now.text(),
+            ) if words) for voice in changed
         )
     return in_language(_BETWEEN, locale).join(written)
+
+
+def _which(voices: Sequence[StageVoice]) -> Dict[str, int]:
+    """同一份樂器表裡同名的，各是第幾個；分譜的編號 → 第幾個，沒有同名的不在裡面"""
+    same: Dict[Tuple[str, str], List[str]] = {}
+    for voice in voices:
+        same.setdefault((voice.movement, voice.name), []).append(voice.part_id)
+    return {part_id: place for listed in same.values() if len(listed) > 1 for place, part_id in enumerate(listed, start=1)}
 
 
 def read_headcounts(text: str, voices: Sequence[StageVoice]) -> Dict[str, Headcount]:
@@ -152,10 +166,12 @@ def read_headcounts(text: str, voices: Sequence[StageVoice]) -> Dict[str, Headco
         ValueError: 有一處看不懂，或同一個聲部寫了兩次；整格都不收
     """
     names: Dict[str, List[str]] = {}
+    which = _which(voices)
     for voice in voices:
-        names.setdefault(voice.name, []).append(voice.part_id)
-        if voice.movement:
-            names.setdefault(f"{voice.movement} {voice.name}", []).append(voice.part_id)
+        for name in (voice.name, *([f"{voice.name}({which[voice.part_id]})"] if voice.part_id in which else [])):
+            names.setdefault(name, []).append(voice.part_id)
+            if voice.movement:
+                names.setdefault(f"{voice.movement} {name}", []).append(voice.part_id)
     known = sorted(((_pattern(name), tuple(ids)) for name, ids in names.items()), key=lambda pair: -len(pair[0].pattern))
     found = _read(unicodedata.normalize("NFKC", text).casefold().strip(), known)
     if found is None:
@@ -190,7 +206,7 @@ def _read(
         if value is None:
             continue
         try:
-            count = Headcount(0) if value["unused"] else Headcount.parse(value["count"])
+            count = Headcount(0) if value["unused"] else Headcount.parse(value["count"].replace("人", ""))
         except ValueError:
             continue
         rest = _read(text[value.end():], known)

@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.models import Headcount
-from core.stage_headcounts import StageVoice, headcounts_text, needed, read_headcounts
+from core.stage_headcounts import StageVoice, headcounts_text, needed, read_headcounts, typed_stage_headcount
 
 
 def voice(part_id: str, name: str, written=Headcount(1), chosen=None, movement: str = "") -> StageVoice:
@@ -87,6 +87,19 @@ class TestOnTheSheet(unittest.TestCase):
         for text in ("梆笛 很多", "嗩吶 2", "梆笛", "二胡 I 8 人左右", "梆笛 8-6", "梆笛 不用、梆笛 3"):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 self.reads(text)
+
+    def test_the_word_for_people_may_be_there(self):
+        self.assertEqual(self.reads("梆笛 3人、二胡 I 8 人、二胡 II 6-8人、二胡 2 人以上"), {"t1": "3", "t3": "8", "t4": "6-8", "t5": "2↑"})
+        self.assertEqual([typed_stage_headcount(text).stored_text() for text in ("8人", "6-8 人", "２人以上")], ["8", "6-8", "2↑"])
+
+    def test_two_voices_of_the_same_name_are_told_apart(self):
+        """只改了其中一個：寫得出是哪一個，之後改那一格也只改它；只寫名稱的是兩個都改"""
+        voices = [voice("a", "笛", Headcount(2)), voice("b", "笛", Headcount(2), Headcount(3)), voice("c", "笛 1", Headcount(1))]
+        for locale, text in ((LOCALE_ZH_TW, "笛（2） 3"), (LOCALE_EN, "笛 (2) 3")):
+            self.assertEqual(headcounts_text(voices, locale), text)
+            self.assertEqual({key: count.stored_text() for key, count in read_headcounts(text, voices).items()}, {"b": "3"})
+        self.assertEqual({key: count.stored_text() for key, count in read_headcounts("笛（1）5、笛(2)不用", voices).items()}, {"a": "5", "b": "0"})
+        self.assertEqual({key: count.stored_text() for key, count in read_headcounts("笛 4", voices).items()}, {"a": "4", "b": "4"})
 
     def test_a_piece_played_whole_says_which_movement(self):
         voices = [voice("a", "梆笛", Headcount(1), Headcount(0), "Ⅰ"), voice("b", "梆笛", Headcount(1), None, "Ⅱ"),

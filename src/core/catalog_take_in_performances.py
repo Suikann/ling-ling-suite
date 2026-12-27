@@ -28,7 +28,8 @@ from core.catalog_take_in_report import AddedKind
 from core.catalog_take_in_titles import Titles
 from core.catalog_take_in_turn import EditedCell, Groups, NewRow, Turn, required_text
 from core.concerts import (
-    SeveralConcerts, add_concert, add_typed_concert, find_concert, is_unfilled, items_together, place_in_concerts, put_stage_headcounts, set_concert, settle_program,
+    SeveralConcerts, add_concert, add_typed_concert, find_concert, is_unfilled, items_together, place_in_concerts,
+    put_stage_headcounts, set_concert, settle_program,
 )
 from core.locale import phrase, t
 from core.stage_headcounts import read_headcounts
@@ -327,16 +328,17 @@ def _register_performances(turn: Turn, titles: Titles, rows: Sequence[NewRow]) -
             **values, "status": values["status"] or PerformanceStatus.PLANNED.value, "piece_id": piece_id, "edition_id": edition_id,
             "concert_id": concert_id, "movement_id": movement_id,
         })
-        turn.edits.show_changes()
-        if str(row.values["headcount"]).strip():
-            content = CatalogContent(turn.edits.tables, turn.edits.locale)
-            performance = next(each for each in content.performances if each.id == performance_id)
-            try:
-                chosen = read_headcounts(str(row.values["headcount"]), content.stage_voices(performance))
-                put_stage_headcounts(turn.edits, performance_id, chosen)
-            except ValueError:
-                ignored["headcount"] = ""
         registered[performance_id] = (row, ignored)
+    turn.edits.show_changes()
+    counted = {row_id: words for row_id, (row, _ignored) in registered.items() if (words := str(row.values["headcount"]).strip())}
+    content = CatalogContent(turn.edits.tables, turn.edits.locale) if counted else None
+    for performance in content.performances if content else ():
+        if performance.id in counted:
+            try:
+                chosen = read_headcounts(counted[performance.id], content.stage_voices(performance))
+                put_stage_headcounts(turn.edits, performance.id, chosen)
+            except ValueError:
+                registered[performance.id][1]["headcount"] = ""
     turn.edits.show_changes()
     return registered
 
