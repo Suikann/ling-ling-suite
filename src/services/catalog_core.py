@@ -25,7 +25,6 @@
     core.start()
     core.status.unsent
 """
-import hashlib
 import os
 import threading
 import uuid
@@ -610,19 +609,19 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         """一份分譜現在的內容（MD5）；不在、沒有譜時為空字串"""
         return self._state.rows[SHEET_PARTS].get(part_id, {}).get("md5", "")
 
-    def _put_turned(self, part_id: str, source: str, turned: bytes) -> None:
+    def _put_turned(self, part_id: str, source: str, md5: str, turned: bytes) -> None:
         """換成轉好的，自己是一步；按的時候在一段「算一步」裡的算那一步，不是存的時候剛好在做的那一段
 
         Args:
             part_id: 分譜的編號
             source: 從哪一份內容轉來的
+            md5: 轉好的內容的 MD5
             turned: 轉好的內容
 
         Raises:
             NotThere: 那一份已經不在，或換過了
             OSError: 寫不進這台電腦
         """
-        md5 = hashlib.md5(turned).hexdigest()
         mark, self._together.mark = self._together.mark, self._turned_in
         try:
             with self._holding():

@@ -48,14 +48,14 @@ class RotateDesk:
     """旋轉的工作檯"""
 
     def __init__(
-        self, store: LocalCatalog, content_of: Callable[[str], str], put: Callable[[str, str, bytes], None],
+        self, store: LocalCatalog, content_of: Callable[[str], str], put: Callable[[str, str, str, bytes], None],
         changed: Callable[[], None], draft: Optional[TurnDraft],
     ):
         """
         Args:
             store: 這台電腦上的檔
             content_of: 一份分譜現在的內容（MD5）；不在、沒有譜時為空字串
-            put: 把一份分譜換成轉好的：分譜的編號、從哪一份內容轉來的、轉好的內容；已經換過時丟出 NotThere
+            put: 把一份分譜換成轉好的：分譜的編號、從哪一份內容轉來的、轉好的 MD5 與內容；已經換過時丟出 NotThere
             changed: 按了、復原了一下，或丟掉了；畫面要重畫
             draft: 上次關掉或當掉時沒存到的
         """
@@ -175,8 +175,9 @@ class RotateDesk:
                 if content is None:
                     raise CannotTurn(draft.part_id)
                 turned = turned_pdf(content, angles)
-                self._remember(turned, draft.md5, angles)
-                self._put(draft.part_id, draft.md5, turned)
+                made = hashlib.md5(turned).hexdigest()
+                self._remember(made, draft.md5, angles)
+                self._put(draft.part_id, draft.md5, made, turned)
             except (CannotTurn, DefectivePdf, NotThere) as error:
                 self._keep(None)
                 self._changed()
@@ -185,9 +186,9 @@ class RotateDesk:
                 self._is_saving = False
             self._keep(None)
 
-    def _remember(self, turned: bytes, source: str, angles: Mapping[int, int]) -> None:
+    def _remember(self, made: str, source: str, angles: Mapping[int, int]) -> None:
         """記下轉好的是從哪一份轉來的；轉回以前的某一份時不記，才不會繞圈"""
-        made, before = hashlib.md5(turned).hexdigest(), source
+        before = source
         while before != made and before in self._made:
             before = self._made[before][0]
         if before != made:
