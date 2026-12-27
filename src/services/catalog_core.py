@@ -746,7 +746,7 @@ class CatalogCore(ScoreActions):
         self, change: Callable[[CatalogState], Tuple[CatalogState, T]], spot: Callable[[T], Spot],
         noted: Callable[[CatalogState], CatalogState] = lambda state: state,
     ) -> T:
-        """_change 的內裡：直接交出改好的內容（只換列）與回傳值，不經 SheetEdits；換掉、刪掉的也在這裡記下"""
+        """_change 的內裡：直接交出改好的內容（只換列）與回傳值，不經 SheetEdits"""
         self._check_writable()
         with self._lock:
             state, result = change(self._state)

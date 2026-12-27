@@ -170,10 +170,14 @@ NUMBERED_SHEETS = (
 # 登記的檔：Drive 檔案 ID、檔名與內容（MD5），一律一起寫（core/catalog_register.py 的 file_cells）
 REGISTER = ("drive_file_id", "file_name", "md5")
 
-# 泠靈自己填的欄：人的操作不寫，改回去時也不動它。加這種欄時登記在這裡；內容指紋（md5）是人放的譜，不算
+# 刪掉的曲目、樂章那時叫什麼，記在留著的演出與外借上（core/score_edits.py）
+GONE_TITLES = {SHEET_PERFORMANCES: ("piece_title", "movement_title"), SHEET_LOANS: ("piece_title",)}
+
+# 泠靈自己填的欄：人的操作不寫，改回去時也不動它；刪掉的曲名跟著刪的那一步，復原時一起清掉。加這種欄時登記在這裡；內容指紋
+# （md5）是人放的譜，不算
 FILLED_COLUMNS = {
     sheet: (
-        *{SHEET_EDITIONS: ("drive_folder_id",), SHEET_PARTS: REGISTER[:2]}.get(sheet, ()),
+        *{SHEET_EDITIONS: ("drive_folder_id",), SHEET_PARTS: REGISTER[:2], **GONE_TITLES}.get(sheet, ()),
         *(column for column in SHEET_HEADERS[sheet] if column in STAMPS),
     ) for sheet in NUMBERED_SHEETS
 }

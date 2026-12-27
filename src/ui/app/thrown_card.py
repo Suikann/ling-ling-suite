@@ -116,10 +116,6 @@ class _ThrownList(DrawnList):
         if self.itemDelegate().action(data, self.box(self.visualItemRect(self.item(row)))).box.contains(place):
             self.pressed.emit(data.entry)
 
-    def mouseDoubleClickEvent(self, event):
-        """連按兩下只算一次：按了第一下，那一列可能已經拿回來、下面的往上移，第二下會按到別的"""
-        event.accept()
-
     def show_entries(self, entries: Sequence[ThrownEntry]):
         """換成這幾件"""
         self.fill([Line(entry.mark, _ThrownRow(entry), _ThrownRow(entry).spoken) for entry in entries])

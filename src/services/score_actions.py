@@ -18,7 +18,7 @@ from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_errors import CatalogErrorKind, as_catalog_error
 from core.catalog_state import CatalogState
 from core.catalog_steps import Spot
-from core.catalog_take_back import OldScore, ThrownEntry, taken_back, thrown_entries
+from core.catalog_take_back import OldScore, ThrownEntry, brought_back, thrown_entries
 from core.import_draft import ScoreFile
 from core.locale import phrase
 from core.score_edits import drop_score, put_score, remove_edition, remove_movement, remove_piece, swap_scores
@@ -174,7 +174,7 @@ class ScoreActions:
         def back(state: CatalogState) -> Tuple[CatalogState, ThrownEntry]:
             """改回去之後的內容"""
             thrown = next((each for each in state.thrown if each.mark == mark), None)
-            rows = taken_back(thrown, state.rows, lost).rows if thrown else state.rows
+            rows = brought_back(thrown, state.rows, lost).rows if thrown else state.rows
             if not thrown or thrown.score is None and thrown.row_id not in rows[thrown.sheet]:
                 raise NotThere(mark)
             return replace(state, rows=rows), entry

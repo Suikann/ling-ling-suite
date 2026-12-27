@@ -11,7 +11,7 @@
 使用範例：
     thrown = with_new(thrown, step, before, after, now, new_id)
     entries = thrown_entries(thrown, after, now)
-    rows, skipped = taken_back(thrown[-1], after)
+    rows, skipped = brought_back(thrown[-1], after)
 """
 from dataclasses import dataclass
 from datetime import datetime
@@ -214,7 +214,7 @@ def _entry(thrown: Thrown, rows: Rows) -> Optional[ThrownEntry]:
 
 # --- 拿回來 ---
 
-def taken_back(thrown: Thrown, rows: Rows, lost: Sequence[OldScore] = ()) -> Reverted:
+def brought_back(thrown: Thrown, rows: Rows, lost: Sequence[OldScore] = ()) -> Reverted:
     """拿回來之後的內容，與有幾處之後改過、沒有動
 
     一份譜放回那個聲部：現在有別的譜時只換內容，登記的檔不動；沒有時連同原本登記的檔，連結才不會變。
