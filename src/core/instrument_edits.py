@@ -152,6 +152,7 @@ def set_words(edits: SheetEdits, voice: str, field: InstrumentField, text: str) 
     edits.show_changes()
     after = book_in(edits)
     _keep_voices(edits, before, after, entry)
+    _keep_sections(edits, after, entry)
     if field is InstrumentField.ALIASES:
         return len({
             piece for piece, voices in _voices_of_pieces(edits).items()
@@ -259,6 +260,15 @@ def _keep_voices(edits: SheetEdits, before: InstrumentBook, after: InstrumentBoo
     for number, _edition_id, _movement_id, voice, _score in _part_cells(edits):
         if voice.strip() and before.instrument_of(voice) == entry.id != after.instrument_of(voice):
             edits.set(SHEET_PARTS, number, "instrument_name", after.full(before.full(voice)))
+
+
+def _keep_sections(edits: SheetEdits, after: InstrumentBook, entry: InstrumentEntry) -> None:
+    """改的是名稱，聲部組不跟著變：原本看名稱認出來的，與併進來的那一種在舊的聲部組對照上寫著別組的，把原本的寫下"""
+    now = after.entry(entry.id)
+    _put(edits, now, {
+        column: entry.section(orchestra) for orchestra, column in SECTION_COLUMNS.items()
+        if entry.section(orchestra) and now.section(orchestra) != entry.section(orchestra)
+    })
 
 
 def _voices_of_pieces(edits: SheetEdits) -> Dict[str, List[str]]:

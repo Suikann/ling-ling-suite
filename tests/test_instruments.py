@@ -142,6 +142,19 @@ class TestOtherWays(InstrumentTestCase):
         self.assertEqual((self.names(piece), self.entry("賽洛").aliases), (["賽洛", "二胡"], ("賽羅",)))
 
 
+    def test_only_the_name_changes_not_the_section(self):
+        """聲部組是看名稱認出來的，或併進來的那一種在舊的對照上是別組：都留在原本的"""
+        piece = self.piece("望春風", "京胡", "大提琴", "賽洛")
+        self.core._change(lambda edits: edits.add(SHEET_SECTIONS, {
+            "orchestra_type": "chinese", "instrument": "賽洛", "section": "吹管",
+        }))
+        self.core.set_instrument("京胡", InstrumentField.NAME, "夜鶯")
+        self.core.set_instrument("大提琴", InstrumentField.ALIASES, "賽洛")
+        self.assertEqual([(voice.name, voice.section) for voice in self.core.view.piece(piece).voices], [
+            ("夜鶯", "拉弦"), ("大提琴", "低音"), ("大提琴", "低音"),
+        ])
+
+
 class TestLanguage(InstrumentTestCase):
     """聲部名稱寫中文或英文"""
 
