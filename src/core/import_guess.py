@@ -25,6 +25,8 @@ from core.constants import SCORE_KEYWORDS
 from core.score_order import is_instrument, names_an_instrument
 from core.voice_names import voice_key
 
+# 寫在書名號外面的體裁
+_FORMS = ("組曲", "套曲")
 # 檔名裡表示總譜的字：英文要是單獨的一個字，「beautiful」裡的 full 不算
 _SCORE = re.compile("|".join(
     re.escape(word) if not word.isascii() else rf"(?<![a-z]){re.escape(word)}(?![a-z])"
@@ -120,6 +122,12 @@ def folder_title(name: str) -> str:
     """資料夾名稱拿掉編號與「總譜」「分譜」這些字之後剩下的；只寫著那些字的是空字串：「02 望春風分譜」是望春風，「總譜」是空的"""
     title = _clean(_split_number(unicodedata.normalize("NFC", name).strip())[0])
     return title if any(char.isalnum() for char in title) else ""
+
+
+def split_form(title: str) -> Tuple[str, str]:
+    """曲名後面連著的體裁分開：「春天組曲」是（「春天」，「組曲」）；沒有連著的體裁是空字串"""
+    form = next((form for form in _FORMS if title.endswith(form) and title != form), "")
+    return title.removesuffix(form).strip(), form
 
 
 def title_in_name(name: str) -> str:

@@ -26,7 +26,7 @@ from core.catalog_display import text_key
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_namesakes import Answer, Asks, Choice, Question, Wanted, Way
 from core.constants import CompressionProblem
-from core.import_guess import FileGuess, Number, guess
+from core.import_guess import FileGuess, Number, guess, split_form
 from core.movement_guess import MovementName, movement_from
 from core.paths import exact_path_key
 from core.score_order import names_an_instrument, orchestra_of, placement
@@ -41,8 +41,6 @@ class FileKind(Enum):
     SKIP = "skip"  # 不要
 
 
-# 寫在書名號外面的體裁
-_FORMS = ("組曲", "套曲")
 # 合併譜最多幾份、一份分譜不太會超過幾頁
 _MOST_COMBINED, _LONG_PART = 2, 8
 
@@ -392,7 +390,8 @@ class ImportBatch:
         """
         self.drafts, self._movements = list(drafts), {id(draft): movement for draft, movement in zip(drafts, movements)}
         self._own = {id(draft): draft.about for draft in drafts}
-        self._whole, self.is_suite = About(*_title_and_form(title)), False
+        whole, form = split_form(title)
+        self._whole, self.is_suite = About(whole, form=form), False
         self.set_suite(is_suite)
 
     @classmethod
@@ -496,14 +495,6 @@ def more_of(draft: ImportDraft, read: Sequence[ImportBatch], is_loose: bool) -> 
     drafts = [each for batch in read for each in batch.drafts]
     is_same = len(drafts) == 1 and (is_loose or bool(draft.title.strip()) and text_key(drafts[0].title) == text_key(draft.title))
     return drafts[0] if is_same else None
-
-
-def _title_and_form(title: str) -> Tuple[str, str, str, str]:
-    """整套的資料夾名稱分成曲名與體裁，照 About 的先後：「春天組曲」是《春天》，體裁是組曲"""
-    for form in _FORMS:
-        if title.endswith(form) and title != form:
-            return title[:-len(form)].strip(), "", "", form
-    return title, "", "", ""
 
 
 def _kind_of(file: ScoreFile, found: FileGuess, few: bool) -> FileKind:

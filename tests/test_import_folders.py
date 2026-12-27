@@ -91,6 +91,40 @@ class TestFolderBatches(unittest.TestCase):
             ("下載", False, [("望春風", "", ["望春風-梆笛.pdf"]), ("月兒高", "", ["月兒高-琵琶.pdf"])]),
         ], "只放進一個月的也是")
 
+    def test_a_suite_by_season_stays_together(self):
+        """真的一套：檔名有的寫整套的曲名、有的寫樂章，或底下照聲部組、檔案種類再分一層，都還是一套"""
+        for inside in (
+            ("四季 總譜.pdf", "{}-梆笛.pdf"), ("四季{}-總譜.pdf", "{}-梆笛.pdf"), ("{}之晨 總譜.pdf", "{}-梆笛.pdf", "四季-二胡.pdf"),
+            ("PDF/梆笛.pdf", "PDF/二胡.pdf"), ("吹管組/梆笛.pdf", "拉弦組/二胡.pdf"), ("吹管樂/梆笛.pdf", "彈撥聲部/琵琶.pdf"), ("樂譜/總譜.pdf", "分譜/梆笛.pdf"),
+        ):
+            with self.subTest(inside):
+                (title, is_suite, groups), = split(*(f"四季/{season}/{name.format(season)}" for season in "春夏秋冬" for name in inside))
+                self.assertEqual((title, is_suite, [movement for _title, movement, _files in groups]), ("四季", True, ["Ⅰ 春", "Ⅱ 夏", "Ⅲ 秋", "Ⅳ 冬"]))
+                self.assertEqual({len(files) for _title, _movement, files in groups}, {len(inside)})
+        self.assertEqual(split("四季/春/四季 總譜.pdf", "四季/春/春-梆笛.pdf"), [
+            ("四季", False, [("春", "Ⅰ 春", ["四季 總譜.pdf", "春-梆笛.pdf"])]),
+        ], "只放進一個樂章的也不拆開")
+
+    def test_the_form_is_written_only_on_the_folder(self):
+        """資料夾寫「四季組曲」，檔名與樂章的資料夾只寫「四季」：還是同一套，體裁也還在"""
+        self.assertEqual(split(
+            "四季組曲/春/四季 總譜.pdf", "四季組曲/春/春-梆笛.pdf", "四季組曲/夏/夏-梆笛.pdf", "四季組曲/四季-夏-總譜.pdf",
+        ), [("四季組曲", True, [("春", "Ⅰ 春", ["四季 總譜.pdf", "春-梆笛.pdf"]), ("夏", "Ⅱ 夏", ["夏-梆笛.pdf", "四季-夏-總譜.pdf"])])])
+        (title, _is_suite, groups), = split("四季組曲/四季第二樂章/梆笛.pdf", "四季組曲/四季第一樂章/梆笛.pdf")
+        self.assertEqual((title, [movement for _title, movement, _files in groups]), ("四季組曲", ["Ⅰ", "Ⅱ"]))
+
+    def test_a_piece_named_like_the_season_is_still_its_own(self):
+        """照季節、月份分的演出譜：曲名剛好用那個字開頭的，不是那個樂章"""
+        for folder, names in (("春", ("春江花月夜", "望春風")), ("三月", ("三月街", "望春風")), ("春季", ("春天的故事", "月兒高"))):
+            with self.subTest(folder):
+                (_title, is_suite, groups), = split(*(f"2024/{folder}/{name}-梆笛.pdf" for name in names), "2024/四月/將軍令-嗩吶.pdf")
+                self.assertFalse(is_suite)
+                self.assertEqual({title for title, _movement, _files in groups}, {*names, "四月"})
+
+    def test_a_folder_that_only_says_what_kind_of_files_are_inside(self):
+        """「PDF」「樂譜」這種名稱不是曲名"""
+        self.assertEqual(split("望春風/PDF/梆笛.pdf", "望春風/總譜.pdf"), [("下載", False, [("望春風", "望春風", ["PDF/梆笛.pdf", "總譜.pdf"])])])
+
     def test_a_folder_is_one_piece_whatever_the_files_are_called(self):
         """不是照月份分的資料夾，檔名寫得不一致也是一首；寫著第幾樂章的也是"""
         self.assertEqual(split("望春風/望春風-梆笛.pdf", "望春風/春風-二胡.pdf"), [

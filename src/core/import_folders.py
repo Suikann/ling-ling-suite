@@ -3,9 +3,9 @@
 一起放進來的資料夾各是哪一首：從資料夾名稱分，不看檔案裡面（規格 #155 的〈匯入〉）
 
     - 一個有 PDF 的資料夾是一首；壓縮檔等於資料夾；散的 PDF 合成一首
-    - 名稱只有「總譜」「分譜」、聲部組或樂器的子資料夾併到上一層；「望春風總譜」與「望春風分譜」是同一首
+    - 名稱只有「總譜」「分譜」「PDF」、聲部組（「吹管」「吹管組」）或樂器的子資料夾併到上一層；「望春風總譜」與「望春風分譜」是同一首
     - 名稱看得出是樂章的子資料夾是同一套（core/movement_guess.py），上一層的名稱是整套的曲名。照季節、月份分的不是：裡面的檔名寫著不同的
-      曲名，或底下還有一層資料夾；檔名寫著不同曲名的各是一首
+      曲名，或底下還有一層資料夾；檔名寫著不同曲名的各是一首。寫的是整套的曲名、或就是這個樂章的，算同一個
 
 使用範例：
     found = [FoundFile("/u/四季/春/梆笛.pdf", ("四季", "春")), FoundFile("/u/四季/夏/梆笛.pdf", ("四季", "夏"))]
@@ -19,13 +19,19 @@ from dataclasses import dataclass, field, replace
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 from core.constants import OrchestraType
-from core.import_guess import folder_title, holds_score, says_which_scores, title_in_name
-from core.movement_guess import MovementName, Suite, is_by_time, matching_movements, movement_from, movement_order, suite_of, without_title
+from core.import_guess import folder_title, holds_score, says_which_scores, split_form, title_in_name
+from core.movement_guess import (
+    MovementName, Suite, is_by_time, is_same_time, matching_movements, movement_from, movement_order, suite_of, without_title,
+)
 from core.paths import name_key
 from core.score_order import is_instrument, section_names
 
-_SECTIONS = frozenset(name for orchestra in OrchestraType for name in section_names(orchestra))
-
+# 整個名稱就是聲部組：吹管、吹管樂、吹管組、弦樂聲部
+_SECTION = re.compile(rf"""(?:{"|".join(
+    sorted({name.removesuffix("樂") for orchestra in OrchestraType for name in section_names(orchestra)})
+)})(?:樂器?)?(?:組|聲?部)?""")
+# 只說裡面是哪一種檔的
+_KINDS_OF_FILE = ("pdf", "pdf檔", "pdf檔案", "樂譜")
 # 系統自己放在資料夾裡的檔，不是使用者的，不算略過；macOS 壓縮時另外放一份的資料夾也是
 _BY_SYSTEM = ("thumbs.db", "desktop.ini", "__macosx")
 
@@ -138,9 +144,10 @@ def folder_batches(files: Sequence[FoundFile], above: str) -> List[FolderBatch]:
 
 def _title_of(name: str) -> str:
     """這一層資料夾分出哪一首；併到上一層的是空字串"""
-    if name in _SECTIONS or is_instrument(name):
+    title = folder_title(name)
+    if _SECTION.fullmatch(title) or is_instrument(name) or name_key(title) in _KINDS_OF_FILE:
         return ""
-    return folder_title(name) if says_which_scores(name) else name
+    return title if says_which_scores(name) else name
 
 
 def _suite_in(folder: _Folder) -> Optional[Suite]:
@@ -148,17 +155,30 @@ def _suite_in(folder: _Folder) -> Optional[Suite]:
     suite = suite_of([each.name for each in folder.in_order], folder.title)
     if suite is None or suite.is_numbered:
         return suite
-    return None if any(each.folders or len(_by_title(each.files)) > 1 for each in folder.in_order) else suite
+    return None if any(each.folders or len(_by_title(each, suite.title)) > 1 for each in folder.in_order) else suite
 
 
-def _by_title(files: Sequence[FoundFile]) -> Dict[str, List[FoundFile]]:
-    """照檔名寫的曲名分開：曲名 → 哪幾份；沒有寫曲名的、寫的其實是同一個的（一個是另一個的開頭），全部在一起"""
-    titles = [title_in_name(os.path.basename(file.path)) for file in files]
+def _by_title(folder: _Folder, above: str) -> Dict[str, List[FoundFile]]:
+    """照季節、月份取名的一個資料夾，照檔名寫的曲名分開：曲名 → 哪幾份；沒有寫曲名的、寫的其實是同一個的（一個是另一個的開頭），全部在一起
+
+    Args:
+        folder: 哪一個資料夾；檔名寫的就是它（「春之晨」放在「春」裡），或整套的曲名的，都算它自己的
+        above: 上一層寫的曲名
+    """
+    whole, _form = split_form(above)
+
+    def title_of(file: FoundFile) -> str:
+        """一份檔寫的曲名；是這個資料夾自己的就是資料夾的名稱"""
+        title = title_in_name(os.path.basename(file.path))
+        is_own = title and (split_form(title)[0] == whole or is_same_time(without_title(title, whole), folder.name))
+        return folder.name if is_own else title
+    titles = [title_of(file) for file in folder.files]
     found = [title for title in dict.fromkeys(titles) if title]
-    if len(found) < 2 or any(a != b and b.startswith(a) for a in found for b in found):
-        return {"": list(files)}
+    others = [title for title in found if title != folder.name]
+    if len(found) < 2 or any(a != b and b.startswith(a) for a in others for b in others):
+        return {"": folder.files}
     groups: Dict[str, List[FoundFile]] = {title: [] for title in found}
-    for file, title in zip(files, titles):
+    for file, title in zip(folder.files, titles):
         groups[title or found[0]].append(file)
     return groups
 
@@ -172,7 +192,7 @@ def _batches_under(folder: _Folder) -> List[FolderBatch]:
         FolderGroup(title or each.title, tuple(files), movement_from(each.name) if not title else MovementName())
         for each in folder.in_order if each.files and _suite_in(each) is None
         # 「三月」裡面放著好幾首的，檔名寫的曲名各是一首
-        for title, files in (_by_title(each.files) if is_by_time(each.name) else {"": each.files}).items()
+        for title, files in (_by_title(each, folder.title) if is_by_time(each.name) else {"": each.files}).items()
     ]
     deeper = [batch for each in folder.in_order for batch in _batches_under(each)]
     return [*([FolderBatch(folder.title, tuple(pieces))] if pieces else []), *deeper]
@@ -180,10 +200,10 @@ def _batches_under(folder: _Folder) -> List[FolderBatch]:
 
 def _as_batch(folder: _Folder, suite: Suite) -> FolderBatch:
     """一套：整首的在前，樂章照先後；「總譜/春.pdf」「四季-春-總譜.pdf」這種分開放的，歸到檔名說的那個樂章"""
-    folders, movements = folder.in_order, suite.movements
+    folders, movements, (title, _form) = folder.in_order, suite.movements, split_form(suite.title)
     files, whole = [list(each.everything()) for each in folders], []
     for file in folder.files:
-        stem = without_title(folder_title(os.path.splitext(os.path.basename(file.path))[0]), suite.title)
+        stem = without_title(without_title(folder_title(os.path.splitext(os.path.basename(file.path))[0]), suite.title), title)
         place, = matching_movements([movement_from(stem)], movements)
         (whole if place is None else files[place]).append(file)
     groups = [FolderGroup(folders[place].title, tuple(files[place]), movements[place]) for place in movement_order(movements)]

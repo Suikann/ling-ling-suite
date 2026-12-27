@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from core.catalog_display import text_key
-from core.import_guess import unwrapped
+from core.import_guess import split_form, unwrapped
 from core.movement_names import is_movement_numeral, movement_numeral, movement_title
 
 _GAP = r"[\s.．。、,，:：;；·~～_)）\-－–—]"
@@ -103,17 +103,18 @@ def suite_of(names: Sequence[str], above: str) -> Optional[Suite]:
     """一起放的這幾個資料夾，從名稱就看得出是同一套的樂章：同一種寫法、沒有兩個一樣，中間可以夾著序曲、尾聲。不是時為 None
 
     每個都連著曲名的（「四季-春」「四季第一樂章」）先去掉：上一層寫的曲名，或它們共同的開頭；曲名前面還有節目單的先後（「01 四季-春」）時
-    一起去掉。
+    一起去掉。上一層連著體裁的（「四季組曲」），這些資料夾只寫「四季」也是它。
 
     Args:
         names: 資料夾名稱
         above: 上一層的名稱
     """
+    whole = split_form(above)[0]
     for these in (list(names), [_without_number(name) for name in names]):
-        for title in dict.fromkeys(filter(None, (above, _shared_start(these), _before_number(these)))):
+        for title in dict.fromkeys(filter(None, (above, whole, _shared_start(these), _before_number(these)))):
             cut = [without_title(name, title) for name in these]
             if cut != these and _are_movements(cut, is_titled=True):
-                return _suite(unwrapped(title), cut)
+                return _suite(above if unwrapped(title) == whole else unwrapped(title), cut)
     return _suite(above, names) if _are_movements(names) else None
 
 
@@ -125,6 +126,14 @@ def _suite(title: str, names: Sequence[str]) -> Suite:
 def is_by_time(name: str) -> bool:
     """名稱是季節、月份或五音的：可能是樂章，也可能只是照時間分的資料夾"""
     return _recognized(name)[0] in ("month", "season", "tone")
+
+
+def is_same_time(words: str, name: str) -> bool:
+    """words 說的就是 name 這個季節、月份或五音：「春之晨」是「春」，「春江花月夜」「三月街」是別的事"""
+    kind, movement = _recognized(words)
+    other_kind, other = _recognized(name)
+    is_glued = kind == "month" and _MONTH.sub("", _plain(words), count=1)[:1].isalnum()
+    return is_by_time(words) and (kind, movement.place) == (other_kind, other.place) and not is_glued
 
 
 def without_title(words: str, title: str) -> str:
