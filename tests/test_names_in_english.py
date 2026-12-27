@@ -15,12 +15,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
 sys.path.insert(0, SRC)
 
-from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QLineEdit, QWidget
 
 from core.catalog_constants import SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE
-from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_scores import score_place
 from core.constants import LOCALE_EN
 from core.instrument_table import KNOWN_INSTRUMENTS
@@ -40,9 +38,8 @@ READERS = {
     "core/bulk_register.py", "core/catalog_constants.py", "core/catalog_cuts.py", "core/catalog_drive_names.py", "core/catalog_import.py",
     "core/catalog_pages.py", "core/catalog_removal.py", "core/catalog_renames.py", "core/catalog_scores.py",
     "core/catalog_steps.py", "core/catalog_take_in_voices.py", "core/catalog_twins.py", "core/catalog_view.py", "core/catalog_voices.py",
-    "core/catalog_words.py",
-    "core/instrument_book.py", "core/instrument_edits.py", "core/instrument_groups.py", "core/old_library.py", "core/stage_headcounts.py",
-    "core/voice_edits.py", "services/catalog_service.py",
+    "core/catalog_words.py", "core/instrument_book.py", "core/instrument_edits.py", "core/instrument_groups.py", "core/old_library.py",
+    "core/stage_headcounts.py", "core/voice_edits.py", "services/catalog_service.py",
 }
 
 
@@ -147,7 +144,8 @@ class TestEnglishEverywhere(ElsewhereWindowTestCase):
 
     def test_on_google(self):
         """給人看的頁與 Drive 上的檔名；曲目不在了、版本還在的也是"""
-        self.assert_english((cell for page in (SHEET_PARTS_PAGE, SHEET_OVERVIEW) for row in self.sheets.rows(page) for cell in row if cell), "試算表")
+        for page in (SHEET_PARTS_PAGE, SHEET_OVERVIEW):
+            self.assert_english((cell for row in self.sheets.rows(page) for cell in row), page)
         named = [row["file_name"] for row in self.core._state.rows[SHEET_PARTS].values()]
         self.assertIn("02-春江-Soprano Suona I.pdf", named)
         names = [each for each in named if "春江" in each or "月夜" in each]

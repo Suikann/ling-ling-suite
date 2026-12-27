@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_INSTRUMENTS, SHEET_PARTS, SHEET_SECTIONS
+from core.catalog_constants import SHEET_INSTRUMENTS, SHEET_PARTS, SHEET_SECTIONS, STAMPS
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_steps import Area, Spot
 from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
@@ -131,9 +131,8 @@ class TestNames(InstrumentTestCase):
         self.piece("望春風", "二胡")
         self.set_words("二胡", InstrumentField.NAME, "南胡")
         row, = self.core._state.rows[SHEET_INSTRUMENTS].values()
-        self.assertEqual({key: value for key, value in row.items() if value and key not in ("id", "sort_order", "changed_at", "changed_by")}, {
-            "name_zh": "南胡", "stored_name": "二胡",
-        })
+        filled = {key: value for key, value in row.items() if value and key not in ("id", "sort_order", *STAMPS)}
+        self.assertEqual(filled, {"name_zh": "南胡", "stored_name": "二胡"})
         self.set_words("二胡", InstrumentField.NAME, "二胡")
         self.assertEqual(self.core._state.rows[SHEET_INSTRUMENTS][row["id"]]["name_zh"], "")
 

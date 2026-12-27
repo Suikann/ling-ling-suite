@@ -567,8 +567,8 @@ class Computer:
             typed = f"{book.writer(())(name)} {self._chance.randint(1, 9)}"
             try:
                 changes = self._do(lambda: self.core.add_voice(piece_id, part["movement_id"], typed, part["id"]))
-                kinds = {change.row_id: book.instrument_of(name) for change in changes if change.sheet == SHEET_PARTS and change.before is None}
-                self._case.kinds.update(kinds)
+                added = [change.row_id for change in changes if change.sheet == SHEET_PARTS and change.before is None]
+                self._case.kinds.update(dict.fromkeys(added, book.instrument_of(name)))
             except NotThere:  # 別台刪了那個樂章、還沒選好留不留
                 self._case.assertNotIn(part["movement_id"], self.rows[SHEET_MOVEMENTS])
 

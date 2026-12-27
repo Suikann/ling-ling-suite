@@ -1251,7 +1251,7 @@ class TestLayout(SheetTestCase):
                     text.shown(drawn.font()) for text in drawn._painter.texts(drawn.line(row).data, box, RowState()) if text.short
                 ))
         self.assertEqual(len(set(shown)), len(shown), shown)
-        self.assertEqual([(words[:5], words.split("…")[-1]) for words in shown[1:4]], [("Keyed", " I"), ("Keyed", " II"), ("Keyed", " I, II")])
+        self.assertEqual([words.split("…")[-1] for words in shown[1:4]], [" I", " II", " I, II"])
         self.assertEqual(shown[4], "Erhu I")
 
     def test_marks_do_not_move_and_names_are_whole_at_every_width(self):

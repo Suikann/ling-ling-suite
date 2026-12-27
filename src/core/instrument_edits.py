@@ -183,7 +183,8 @@ def check_ways(edits: SheetEdits, instrument_id: str, text: str) -> None:
         NoInstrument: 譜庫裡已經沒有這種樂器
     """
     book = book_in(edits)
-    refused = [error for error in _ways(edits, book, _entry(edits, book, instrument_id), text)[1] if error.problem is not NameProblem.ORIGINAL]
+    _found, problems = _ways(edits, book, _entry(edits, book, instrument_id), text)
+    refused = [error for error in problems if error.problem is not NameProblem.ORIGINAL]
     if refused:
         raise refused[0]
 

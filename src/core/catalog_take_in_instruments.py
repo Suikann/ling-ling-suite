@@ -80,7 +80,8 @@ def _write(turn: Turn, edit: EditedCell) -> bool:
         turn.unreadable(
             turn.spot(edit.row, edit.shown.id, edit.column), edit.shown.cells[edit.column.key],
             edit.row.cells[edit.column.key].displayed, edit.column,
-            new=record is None or edit.column.key not in record.marked, hint=_why(error) if isinstance(error, BadName) else t("instruments.gone", instrument=edit.row.cells["name"].text),
+            new=record is None or edit.column.key not in record.marked,
+            hint=_why(error) if isinstance(error, BadName) else t("instruments.gone", instrument=edit.row.cells["name"].text),
         )
         return False
     return True
