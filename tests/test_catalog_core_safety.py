@@ -281,8 +281,9 @@ class TestNoAnswer(SafetyTestCase):
         self.jobs.advance(600)
         self.assertEqual(self.google.requests, requests)
         here.choose(here.elsewhere.to_choose[0], 1)
+        there.start()
         self.jobs.advance(300)
-        self.assertEqual(self.on_both_sides(part_id, here), [new] * 3)
+        self.assertEqual(self.on_both_sides(part_id, here, there), [new] * 4, "那台又連上，自己寫")
 
     def test_what_the_other_computer_is_about_to_write_is_left_to_it(self):
         """那台傳好了、正要寫試算表，這台剛好讀到：不搶著寫，才留得下是那台什麼時候換的"""

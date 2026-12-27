@@ -216,7 +216,6 @@ class CatalogCore(ScoreActions):
         self._to_compare = False         # 要人選的那一處人又改了：要重新跟 Google 上的比一次
         self._on_drive: Mapping[str, SeenContent] = {}   # 登記的每一份譜，試算表寫的內容與 Drive 上真的是什麼
         self._differing: Dict[str, SeenContent] = {}     # 其中兩邊不同的；舊版泠靈沒有寫的不算
-        self._put: Dict[str, str] = {}    # 打開之後這台電腦放上 Drive 的：分譜的編號 → 內容
         self._just_put: Set[str] = set()  # 這次讀譜庫目錄以來，這台電腦換過內容的分譜
         self._unsent: Set[Tuple[str, str]] = set()
         self._wanted: Optional[_Wanted] = None    # 這台電腦該有的譜；還沒算過時為 None
@@ -1055,7 +1054,7 @@ class CatalogCore(ScoreActions):
 
     def _outdated(self) -> Dict[str, str]:
         """試算表上要由這台電腦改正的內容指紋：分譜的編號 → Drive 上真的內容"""
-        return outdated_fingerprints(self._differing, self._state, self._put)
+        return outdated_fingerprints(self._differing, self._state)
 
     def _see_pages(self, report: Optional[TakeInReport]) -> None:
         """從給人看的頁收進了一次，換上沒有收的；這次沒有動頁、不知道的（None）照舊。_lock 拿著時呼叫"""
@@ -1269,9 +1268,7 @@ class CatalogCore(ScoreActions):
             if not turn.is_current or state == self._state:
                 return
             known, before = state.known_on_drive, self._state.known_on_drive
-            changed = {part_id: contents for part_id, contents in known.items() if contents != before.get(part_id)}
-            self._just_put.update(changed)
-            self._put.update({part_id: contents[0] for part_id, contents in changed.items() if len(contents) == 1})  # 傳好了的
+            self._just_put.update(part_id for part_id in known if known[part_id] != before.get(part_id))
             self._given.update(given_names(self._state, state))
             is_seen = [part["md5"] for part in self._state.rows[SHEET_PARTS].values()] != [
                 part["md5"] for part in state.rows[SHEET_PARTS].values()
