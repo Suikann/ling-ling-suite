@@ -13,7 +13,7 @@ from typing import Callable, Collection, Dict, Iterable, List, Mapping, Set, Tup
 
 from core.catalog_conflicts import Conflict, Place, undecided_rows
 from core.catalog_constants import SHEET_MOVEMENTS, SHEET_PARTS
-from core.catalog_owners import OWNED_SHEETS, RECORDS, owners_of
+from core.catalog_owners import OWNED_SHEETS, owners_of
 from core.catalog_rows import Row, Rows
 
 
@@ -40,7 +40,7 @@ def loose_rows(rows: Rows, others: Rows) -> Set[Place]:
 
 
 def drop_left_behind(rows: Mapping[str, Dict[str, Row]], before: Rows) -> None:
-    """合好之後，屬於的那一列這次刪掉了的也拿掉，不留下沒有版本的分譜；本來就找不到的、紀錄（演出）不動。樂章不在了的分譜還放得進
+    """合好之後，屬於的那一列這次刪掉了的也拿掉，不留下沒有版本的分譜、沒有場次的曲目單；本來就找不到的不動。樂章不在了的分譜還放得進
     整首（without_gone_movements）
 
     平常刪的那一邊會一起刪。那一邊沒看過這一列後來的改動、先當成沒看到的（without_loose），Google 上只有上面那一列刪掉。
@@ -52,7 +52,7 @@ def drop_left_behind(rows: Mapping[str, Dict[str, Row]], before: Rows) -> None:
     gone = {(sheet, row_id) for sheet, found in before.items() for row_id in found if row_id not in rows[sheet]}
     if not gone:
         return
-    for sheet in (each for each in OWNED_SHEETS if each not in RECORDS):  # 上層的在前
+    for sheet in OWNED_SHEETS:  # 上層的在前
         for row_id in [row_id for row_id, row in rows[sheet].items() if gone.intersection(homes_of(sheet, row))]:
             del rows[sheet][row_id]
             gone.add((sheet, row_id))

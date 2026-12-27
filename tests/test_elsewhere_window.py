@@ -872,14 +872,17 @@ class TestDeletedRows(ElsewhereWindowTestCase):
 
     def test_a_piece_still_on_huaxia_is_not_removed_and_can_be_chosen_again(self):
         self.start()
-        self.core._change(lambda edits: edits.add(SHEET_PERFORMANCES, {
-            "piece_id": self.piece("望春風"), "performance_date": "2026/12/20", "huaxia_piece_id": "9f2c",
-        }))
+        concert = self.core.add_concert("夏季公演", "2026-12-20")
+        self.core.add_to_program(concert, [(self.piece("望春風"), "")])
+        self.core._change(lambda edits: [
+            edits.set(SHEET_PERFORMANCES, number, "huaxia_piece_id", "9f2c")
+            for number, row in numbered_records(edits.tables[SHEET_PERFORMANCES], SHEET_PERFORMANCES) if row["concert_id"] == concert
+        ])
         self.pass_time(10)
         self.remove_row("望春風")
         self.go_elsewhere()
         self.press("從譜庫移除")
-        self.see("「2026/12/20」用到這首，先從那場拿掉")
+        self.see("「夏季公演」用到這首，先從那場拿掉")
         self.assertIn("望春風", [entry.title for entry in self.core.view.pieces])
         self.press("放回")
         self.see("「望春風」放回試算表了")

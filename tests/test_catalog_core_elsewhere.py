@@ -1192,7 +1192,7 @@ class TestHowItIsListed(ElsewhereTestCase):
         self.here.set_stage_headcount(row, flute.part_id, Headcount(3))
         self.jobs.advance(30)
         item, = self.here.elsewhere.to_choose
-        self.assertEqual((said(item.title), said(item.what)), ("望春風", "2026/06/01 梆笛的這場人數"))
+        self.assertEqual((said(item.title), said(item.what)), ("望春風", "2026/6/1 梆笛的這場人數"))
         self.assertEqual([said(side.value) for side in item.options], ["3", "不用"])
         self.here.choose(item, 1)
         self.jobs.advance(30)
@@ -1210,6 +1210,9 @@ class TestHowItIsListed(ElsewhereTestCase):
         self.jobs.advance(30)
         item, = self.here.elsewhere.to_choose
         self.here.remove_concert(concert)
+        self.jobs.advance(30)
+        item, = self.here.elsewhere.to_choose  # 整場都刪掉了，換成問那一場留不留
+        self.assertEqual([said(side.value) for side in item.options], ["刪掉了", "還在，2026/6/1的獨奏改成「高胡獨奏」"])
         self.here.choose(item, 1)
         self.jobs.advance(30)
         self.look(there)
@@ -1289,7 +1292,7 @@ class TestHowItIsListed(ElsewhereTestCase):
         self.sheets.touch()
         self.look()
         (title, what, _before, after), = self.taken()
-        self.assertEqual((title, what, after), ("2026/06/01", "場地", "中山堂"))
+        self.assertEqual((title, what, after), ("2026/6/1", "場地", "中山堂"))
 
     def test_changed_again_later_is_left_alone(self):
         self.edit(self.there, SHEET_PIECES, self.moon, genre="合奏曲", notes="那台打的")

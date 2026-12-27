@@ -16,7 +16,7 @@
     chosen.rows, chosen.base
 """
 from dataclasses import replace
-from typing import Dict, NamedTuple, Sequence, Set, Tuple
+from typing import Collection, Dict, NamedTuple, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Conflict, Place, is_same_at
 from core.catalog_merge import merged, ordering
@@ -54,7 +54,7 @@ def answered(conflict: Conflict, use_theirs: bool, rows: Rows, base: Rows) -> Ch
         return Chosen(new_rows, new_base)
     if gone:
         new_rows = _without_orphans(new_rows, gone)
-    return Chosen(_with_owners(new_rows, base, [place for place in conflict.places if place not in gone]), new_base)
+    return Chosen(_with_owners(new_rows, base, [place for place in conflict.places if place not in gone], gone), new_base)
 
 
 def _shared(conflict: Conflict, rows: Rows, gone: Set[Place]) -> Set[Place]:
@@ -88,7 +88,7 @@ def _with_theirs(conflict: Conflict, rows: Rows, shared: Set[Place]) -> Rows:
     return {**rows, **result}
 
 
-def _with_owners(rows: Rows, base: Rows, places: Sequence[Place]) -> Rows:
+def _with_owners(rows: Rows, base: Rows, places: Sequence[Place], gone: Collection[Place]) -> Rows:
     """放回來的列，它屬於的那一列在這之後被這台電腦刪掉了，也一起放回來：留著版本，裡面的聲部還在原本的樂章裡；留著曲目單的一首，
     那一場也要在
 
@@ -96,6 +96,7 @@ def _with_owners(rows: Rows, base: Rows, places: Sequence[Place]) -> Rows:
         rows: 放回來之後的內容
         base: 上次同步時的樣子；刪掉的那一列從這裡拿
         places: 放回來的列；哪裡都沒有地方放了的（homes_of），連同屬於它的拿掉，不留下看不到的。樂章哪裡都沒有了的分譜照樣在，算整首的
+        gone: 選了要拿掉的，不放回來
     """
     result, waiting, lost = dict(rows), list(places), set()
     while waiting:
@@ -103,15 +104,15 @@ def _with_owners(rows: Rows, base: Rows, places: Sequence[Place]) -> Rows:
         row = result[sheet].get(row_id)  # 選了拿掉它屬於的那一列的，也一起拿掉了
         if row is None:
             continue
-        missing = [(name, owner_id) for name, owner_id in owners_of(sheet, row) if owner_id not in result[name]]
-        if any(owner_id not in base[name] for name, owner_id in missing if (name, owner_id) in homes_of(sheet, row)):
+        missing = [owner for owner in owners_of(sheet, row) if owner[1] not in result[owner[0]]]
+        back = [owner for owner in missing if owner not in gone and owner[1] in base[owner[0]]]
+        if any(owner not in back for owner in missing if owner in homes_of(sheet, row)):
             result[sheet] = {each: found for each, found in result[sheet].items() if each != row_id}
             lost.add((sheet, row_id))
             continue
-        for name, owner_id in missing:
-            if owner_id in base[name]:
-                result[name] = {**result[name], owner_id: base[name][owner_id]}
-                waiting.append((name, owner_id))
+        for name, owner_id in back:
+            result[name] = {**result[name], owner_id: base[name][owner_id]}
+        waiting += back
     return _without_orphans(result, lost) if lost else result
 
 
