@@ -5,7 +5,7 @@
 當場看得到結果的（改名、改人數、新增、換順序）不說話，靠「復原」改回去；看不出影響多大的（換聲部組、刪除、放上預設的）
 在下方說一句，附「復原」。改好之後的畫面由譜庫核心通知，那一頁重寫。
 """
-from typing import Any, Callable, List, TYPE_CHECKING
+from typing import Any, Callable, TYPE_CHECKING
 from PySide6.QtCore import QObject, QPoint
 from core.catalog_view import VoiceEntry
 from core.locale import phrase
@@ -15,7 +15,7 @@ from core.voice_edits import NotThere, typed_headcount
 from core.voice_names import bare_instrument_name
 from services.catalog_core import CatalogCore
 from ui.app.messages import Notice
-from ui.app.parts import MenuEntry, open_menu
+from ui.app.parts import MenuEntry, Words, open_menu
 from ui.app.score_pane import ScorePane
 from ui.app.voice_list import VoiceList
 from ui.app.voice_rows import Cell, place_of
@@ -117,19 +117,27 @@ class SheetEditor(QObject):
         )
 
     def _open_menu(self, part_id: str, place: QPoint):
-        """一個聲部的選單：列上能做的都在這裡，鍵盤也開得了"""
+        """一個聲部的選單：列上能做的都在這裡，鍵盤也開得了；選單開著時那個聲部被別台刪掉了，選哪一項都說一聲"""
         rows, piece, voice = self._voices.rows, self._voices.piece, self._voices.rows.voice(part_id)
-        removing = phrase("library.voice.remove" if voice.missing else "library.voice.remove.with_score")
-        sections: List[MenuEntry] = [
-            (section_label(section), lambda section=section: self._set_section(part_id, section))
-            for section in piece.sections if section != voice.section
+
+        def item(words: Words, act: Callable[..., Any], *given: Any) -> MenuEntry:
+            """一項：對這個聲部做 act"""
+            def chosen():
+                """選了它"""
+                if rows.voice(part_id) is None:
+                    self._window.say(phrase("library.voice.gone"))
+                else:
+                    act(part_id, *given)
+            return words, chosen
+        sections = [
+            item(section_label(section), self._set_section, section) for section in piece.sections if section != voice.section
         ]
         open_menu(rows, place, [
-            (phrase("library.voice.rename"), lambda: rows.edit_cell(part_id, Cell.NAME)),
-            (phrase("library.voice.recount"), lambda: rows.edit_cell(part_id, Cell.PEOPLE)),
+            item(phrase("library.voice.rename"), rows.edit_cell, Cell.NAME),
+            item(phrase("library.voice.recount"), rows.edit_cell, Cell.PEOPLE),
             (phrase("library.section.change"), sections),
-            (phrase("library.voice.up"), lambda: rows.nudge(part_id, -1)),
-            (phrase("library.voice.down"), lambda: rows.nudge(part_id, 1)),
+            item(phrase("library.voice.up"), rows.nudge, -1),
+            item(phrase("library.voice.down"), rows.nudge, 1),
             None,
-            (removing, lambda: self._remove(part_id)),
+            item(phrase("library.voice.remove" if voice.missing else "library.voice.remove.with_score"), self._remove),
         ])

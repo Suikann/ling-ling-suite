@@ -496,6 +496,26 @@ class TestRemoving(SheetTestCase):
         self.assertEqual(self.row_words(window, "高胡"), ["缺", "5 人"])
 
 
+class TestMenuLeftOpen(SheetTestCase):
+    """選單開著的時候，那個聲部被別台電腦刪掉了"""
+
+    def test_every_item_says_it_is_gone(self):
+        items = ("改名稱", "改人數", "往上移\tAlt+↑", "往下移\tAlt+↓", "刪除聲部和它的譜", None)
+        for item in items:
+            with self.subTest(item=item or "換到聲部組"):
+                self.setUp()
+                window = self.opened("梆笛", "曲笛", "琵琶")
+                self.menu(window, "曲笛")
+                core = self.catalogs.core
+                core.remove_voice(core.view.piece(core.view.pieces[0].id).voices[1].part_id)
+                self.settle()
+                turns = core.turns
+                self.pick_with_keys(item) if item else self.pick_section("拉弦")
+                self.assertEqual(self.told(window), "這個聲部已經被別台電腦刪掉了")
+                self.assertEqual((self.sheet(window), core.turns), ("吹管 梆笛｜彈撥 琵琶", turns))
+                self.assertFalse([each for each in window.findChildren(QLineEdit) if each.property("inline")])
+
+
 class TestLettingGo(SheetTestCase):
     """按下到放開之間清單重寫了：放開時還是按的那一列才算"""
 
