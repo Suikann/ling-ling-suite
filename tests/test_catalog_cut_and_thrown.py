@@ -23,8 +23,8 @@ from tests.synthetic_pdfs import numbered_pdf
 from tests.test_catalog_cut import CutCase
 
 NOW = datetime(2026, 3, 1, 9, 0, tzinfo=timezone(timedelta(hours=8)))
-# 切好之後：梆笛 1、高笙 2 3、柳琴 4 5、高胡 6 7 8，二胡缺譜
-AS_CUT = {"總譜": "1 2", "梆笛": "1", "高笙": "2 3", "柳琴": "4 5", "高胡": "6 7 8", "二胡": ""}
+# 切好之後：梆笛 1、高音笙 2 3、柳琴 4 5、高胡 6 7 8，二胡缺譜
+AS_CUT = {"總譜": "1 2", "梆笛": "1", "高音笙": "2 3", "柳琴": "4 5", "高胡": "6 7 8", "二胡": ""}
 
 
 class BothCase(CutCase):
@@ -104,17 +104,17 @@ class TestNotCutYet(BothCase):
 
     def test_the_score_from_before_the_cut_comes_back(self):
         """切之前就有譜的聲部：切好換掉了，以前的那一份還在；拿回來之後再切別的地方，不會又蓋掉"""
-        self.put("高笙", self.new_score("before"))
-        before = self.row("高笙").md5
+        self.put("高音笙", self.new_score("before"))
+        before = self.row("高音笙").md5
         draft = self.core.cuts.open(self.combined.part_id, 8)
-        self.assertEqual(draft.cutting.absent, frozenset({self.row("高笙").part_id}))
-        cutting = draft.cutting.toggled(1).with_voice(1, self.row("高笙").part_id).toggled(3)
+        self.assertEqual(draft.cutting.absent, frozenset({self.row("高音笙").part_id}))
+        cutting = draft.cutting.toggled(1).with_voice(1, self.row("高音笙").part_id).toggled(3)
         self.core.take_cut(replace(draft, cutting=cutting))
-        self.assertEqual((self.shown_pages()["高笙"], self.old("高笙").scores[0].md5), ("2 3", before))
-        self.core.take_back(self.old("高笙").mark)
-        self.assertEqual(self.row("高笙").md5, before)
+        self.assertEqual((self.shown_pages()["高音笙"], self.old("高音笙").scores[0].md5), ("2 3", before))
+        self.core.take_back(self.old("高音笙").mark)
+        self.assertEqual(self.row("高音笙").md5, before)
         self.take(self.row("梆笛").part_id, 6)
-        self.assertEqual((self.row("高笙").md5, self.shown_pages()["柳琴"]), (before, "4 5"))
+        self.assertEqual((self.row("高音笙").md5, self.shown_pages()["柳琴"]), (before, "4 5"))
 
     def test_half_done_goes_on_after_the_combined_pdf_was_deleted_and_taken_back(self):
         draft = self.cut(self.core, self.combined.part_id, 3)
@@ -170,15 +170,15 @@ class TestTakingBack(BothCase):
         self.assertEqual(self.shown_pages(), AS_CUT)
 
     def test_a_cut_score_that_was_replaced_and_is_cut_again(self):
-        self.put("高笙", self.new_score("corrected"))
-        corrected = self.row("高笙").md5
-        self.take(self.row("梆笛").part_id, 7)  # 高胡只剩一頁，後面的到二胡；高笙的頁沒有變
-        self.assertEqual((self.row("高笙").md5, self.shown_pages()["高胡"], self.shown_pages()["二胡"]), (corrected, "6", "7 8"))
-        self.take(self.row("梆笛").part_id, 3)  # 高笙的頁變了：換成切出來的，換過的那一份還找得回來
-        self.assertEqual(self.shown_pages()["高笙"], "2")
-        self.assertEqual(self.old("高笙").scores[0].md5, corrected)
-        self.core.take_back(self.old("高笙").mark)
-        self.assertEqual(self.row("高笙").md5, corrected)
+        self.put("高音笙", self.new_score("corrected"))
+        corrected = self.row("高音笙").md5
+        self.take(self.row("梆笛").part_id, 7)  # 高胡只剩一頁，後面的到二胡；高音笙的頁沒有變
+        self.assertEqual((self.row("高音笙").md5, self.shown_pages()["高胡"], self.shown_pages()["二胡"]), (corrected, "6", "7 8"))
+        self.take(self.row("梆笛").part_id, 3)  # 高音笙的頁變了：換成切出來的，換過的那一份還找得回來
+        self.assertEqual(self.shown_pages()["高音笙"], "2")
+        self.assertEqual(self.old("高音笙").scores[0].md5, corrected)
+        self.core.take_back(self.old("高音笙").mark)
+        self.assertEqual(self.row("高音笙").md5, corrected)
 
     def test_one_dropped_by_cutting_again_comes_back_and_is_not_dropped_again(self):
         """改切法之後那個聲部缺譜；拿回來的不算這一次切出來的，再切別的地方時留著"""
@@ -190,11 +190,11 @@ class TestTakingBack(BothCase):
         self.assertEqual(self.shown_pages(), self.now(柳琴="4 5 6", 二胡="7 8"))
 
     def test_scores_that_changed_places_are_cut_from_themselves(self):
-        self.core.swap_scores(self.row("高笙").part_id, self.row("高胡").part_id)
-        draft = self.core.cuts.open(self.row("高笙").part_id, 3)
-        self.assertEqual(draft.source, self.row("高笙").md5)
+        self.core.swap_scores(self.row("高音笙").part_id, self.row("高胡").part_id)
+        draft = self.core.cuts.open(self.row("高音笙").part_id, 3)
+        self.assertEqual(draft.source, self.row("高音笙").md5)
         self.take(self.row("梆笛").part_id, 7)
-        self.assertEqual((self.shown_pages()["高笙"], self.shown_pages()["二胡"]), ("6 7 8", "7 8"))
+        self.assertEqual((self.shown_pages()["高音笙"], self.shown_pages()["二胡"]), ("6 7 8", "7 8"))
 
 
 class TestKeptFiles(BothCase):
@@ -231,8 +231,8 @@ class TestKeptFiles(BothCase):
                     self.setUp()
                     self.start(self.open_on(0))
                     self.cut_up()
-                    cut = self.row("高笙").md5
-                    self.put("高笙", self.new_score("other"))
+                    cut = self.row("高音笙").md5
+                    self.put("高音笙", self.new_score("other"))
                     if left == "undone":
                         while self.core.undo() is not None:
                             pass
@@ -276,7 +276,7 @@ class TestKeptFiles(BothCase):
         self.cut_up()
         self.assertGreater(day[0], 2)
         shown = self.shown_pages()
-        self.assertEqual([shown[name] for name in ("梆笛", "高笙", "柳琴", "高胡")], ["1", "2 3", "4 5", "6 7 8"])
+        self.assertEqual([shown[name] for name in ("梆笛", "高音笙", "柳琴", "高胡")], ["1", "2 3", "4 5", "6 7 8"])
 
 
 class TestOnDrive(GoogleCoreTestCase, BothCase):

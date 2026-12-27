@@ -12,7 +12,7 @@
     drive_names(state, [part_id])[part_id]                         # "01-望春風-梆笛.pdf"
     DriveNames().of(state.rows, state.locale)["p1"]                # 曲目資料夾、版本、樂章與每一份的
 """
-from typing import Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Collection, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_cuts import combined_labels
@@ -25,6 +25,7 @@ from core.club_settings import file_format
 from core.constants import SCORE_NUMBER
 from core.drive_name_keys import NameKey, edition_key, file_key, movement_key, piece_key
 from core.file_name_format import DEFAULT_FORMAT, FileNaming, format_problem, name_file
+from core.instrument_book import InstrumentBook, VoiceWords, book_of
 from core.locale import t_in
 from core.movement_names import movement_numeral, movement_title
 from core.naming import number_text
@@ -40,6 +41,7 @@ class _PieceRows(NamedTuple):
     parts: Tuple[Row, ...]
     template: str
     locale: str
+    wording: Tuple  # 聲部名稱怎麼寫（core/instrument_book.py）
 
 
 # --- 現在該叫什麼 ---
@@ -66,7 +68,7 @@ class DriveNames:
             known = self._known.setdefault(piece_id, [])
             names = next((names for before, names in known if before == used), None)
             if names is None:
-                names = _names(used)
+                names = _names(used, book_of(rows))
                 known[:] = [(used, names), *known[:1]]
             found[piece_id] = names
         return found
@@ -87,15 +89,16 @@ def drive_names(state: CatalogState, wanted: Sequence[str]) -> Dict[str, str]:
     template = DEFAULT_FORMAT if format_problem(template) else template
     names: Dict[str, str] = {}
     for used in _grouped(state.rows, state.locale, template, pieces).values():
-        names.update(_file_names(used))
+        names.update(_file_names(used, book_of(state.rows)))
+    voices = VoiceWords(state.rows)
     # 上面的曲目已經不在的，還有版本時照樣傳：檔名沒有曲名
-    return {part_id: names.get(file_key(part_id)) or _lone_name(parts[part_id], template, state.locale) for part_id in wanted}
+    return {part_id: names.get(file_key(part_id)) or _lone_name(parts[part_id], voices.of(parts[part_id]), template, state.locale) for part_id in wanted}
 
 
 def piece_names(rows: Rows, locale: str, piece_id: str) -> Mapping[NameKey, str]:
     """一首的資料夾與每一份譜現在該叫什麼，同 DriveNames.of；已經不在的是空的"""
     used = _grouped(rows, locale, file_format(rows), (piece_id,)).get(piece_id)
-    return _names(used) if used is not None else {}
+    return _names(used, book_of(rows)) if used is not None else {}
 
 
 def movement_folder(row: Row) -> str:
@@ -113,17 +116,17 @@ def _grouped(rows: Rows, locale: str, template: str, wanted: Optional[Collection
     ):
         for row in rows[sheet].values():
             found.setdefault(row[column], []).append(row)
-    pieces = rows[SHEET_PIECES]
+    pieces, wording = rows[SHEET_PIECES], book_of(rows).wording
     return {
         piece_id: _PieceRows(
             pieces[piece_id], rows[SHEET_COMPOSERS].get(pieces[piece_id]["composer_id"]), tuple(editions.get(piece_id, ())),
             tuple(movements.get(piece_id, ())),
-            tuple(part for edition in editions.get(piece_id, ()) for part in parts.get(edition["id"], ())), template, locale,
+            tuple(part for edition in editions.get(piece_id, ()) for part in parts.get(edition["id"], ())), template, locale, wording,
         ) for piece_id in (pieces if wanted is None else wanted) if piece_id in pieces
     }
 
 
-def _names(used: _PieceRows) -> Mapping[NameKey, str]:
+def _names(used: _PieceRows, book: InstrumentBook) -> Mapping[NameKey, str]:
     """一首的資料夾與每一份譜的名稱"""
     composers = [as_model(used.composer, Composer)] if used.composer else []
     names = {piece_key(used.piece["id"]): piece_folder_name(as_model(used.piece, Piece), composers, used.locale)}
@@ -132,10 +135,10 @@ def _names(used: _PieceRows) -> Mapping[NameKey, str]:
     names.update(
         (movement_key(edition["id"], row["id"]), movement_folder(row)) for edition in used.editions for row in used.movements
     )
-    return names if format_problem(used.template) else {**names, **_file_names(used)}
+    return names if format_problem(used.template) else {**names, **_file_names(used, book)}
 
 
-def _file_names(used: _PieceRows) -> Dict[NameKey, str]:
+def _file_names(used: _PieceRows, book: InstrumentBook) -> Dict[NameKey, str]:
     """一首每一份譜的檔名"""
     title = used.piece["title"].strip()
     composer = composer_label(as_model(used.composer, Composer)) if used.composer else ""
@@ -143,10 +146,10 @@ def _file_names(used: _PieceRows) -> Dict[NameKey, str]:
     places: Dict[Tuple[str, str], List[Row]] = {}
     for part in used.parts:
         places.setdefault((part["edition_id"], part["movement_id"]), []).append(part)
-    names = {}
+    names, voices = {}, _written_voices(used.parts, book)
     for (_edition_id, movement_id), rows in places.items():
-        voices = [part.id for _row, part in named_parts([(0, as_model(row, Part)) for row in rows])]
-        numbers = {part_id: number_text(place, len(voices)) for place, part_id in enumerate(voices, start=1)}
+        named = [part.id for _row, part in named_parts([(0, as_model(row, Part)) for row in rows])]
+        numbers = {part_id: number_text(place, len(named)) for place, part_id in enumerate(named, start=1)}
         movement = movements.get(movement_id)
         numeral = movement_numeral(movement["movement_number"]) if movement else ""
         called = title_in_file(title, numeral, movement["name"].strip()) if movement else title
@@ -155,22 +158,34 @@ def _file_names(used: _PieceRows) -> Dict[NameKey, str]:
         for part in rows:
             names[file_key(part["id"])] = name_file(used.template, FileNaming(
                 SCORE_NUMBER if is_true(part["is_score"]) else numbers.get(part["id"], ""), called, numeral,
-                _voice(part, used.locale, labels.get(part["id"], "")), composer,
+                _voice(part, voices[part["id"]], used.locale, labels.get(part["id"], "")), composer,
             ))
     return names
 
 
-def _voice(part: Row, locale: str, label: str = "") -> str:
+def _written_voices(parts: Iterable[Row], book: InstrumentBook) -> Dict[str, str]:
+    """一首的每一份譜（編號）是哪個聲部、怎麼寫"""
+    editions: Dict[str, List[Row]] = {}
+    for part in parts:
+        editions.setdefault(part["edition_id"], []).append(part)
+    written = {}
+    for rows in editions.values():
+        write = book.writer([row["instrument_name"] for row in rows])
+        written.update((row["id"], write(row["instrument_name"])) for row in rows)
+    return written
+
+
+def _voice(part: Row, name: str, locale: str, label: str = "") -> str:
     """檔名上的聲部；總譜寫「總譜」，還沒切的合併譜寫「合併譜」，好幾份時接著 label 分開"""
     if is_true(part["is_combined"]):
         return f"{t_in(locale, 'library.combined')} {label}".strip()
-    return t_in(locale, "library.score") if is_true(part["is_score"]) else part["instrument_name"].strip()
+    return t_in(locale, "library.score") if is_true(part["is_score"]) else name
 
 
-def _lone_name(part: Row, template: str, locale: str) -> str:
+def _lone_name(part: Row, voice: str, template: str, locale: str) -> str:
     """曲目不在了的一份譜叫什麼"""
     number = SCORE_NUMBER if is_true(part["is_score"]) else ""
-    return name_file(template, FileNaming(number, voice=_voice(part, locale)))
+    return name_file(template, FileNaming(number, voice=_voice(part, voice, locale)))
 
 
 def given_folder_names(state: CatalogState) -> Set[str]:

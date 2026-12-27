@@ -17,11 +17,12 @@ import os
 from collections import Counter
 from dataclasses import dataclass, replace
 from itertools import count
-from typing import Callable, Dict, List, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from core.constants import ARCHIVE_EXTENSION, PDF_EXTENSION
 from core.import_draft import ImportBatch, ScoreFile
 from core.import_folders import FolderBatch, FoundFile, folder_batches, is_by_system
+from core.instrument_book import InstrumentBook
 from core.paths import exact_path_key, name_key
 from services.archives import ArchiveProblem, Archives, UnusableArchive
 from services.file_service import FileService
@@ -69,13 +70,14 @@ class ReadScores:
 class ImportReader:
     """讀進使用者選的"""
 
-    def __init__(self, files: FileService, archives: Archives):
+    def __init__(self, files: FileService, archives: Archives, book: Optional[InstrumentBook] = None):
         """
         Args:
             files: 檔案服務
             archives: 壓縮檔解到哪裡
+            book: 譜庫的樂器對照；省略時是內建的
         """
-        self._files, self._archives = files, archives
+        self._files, self._archives, self._book = files, archives, book
 
     def find(self, paths: Sequence[str], watch: Watch = Watch()) -> FoundScores:
         """找出有哪些首
@@ -102,7 +104,7 @@ class ImportReader:
             """一份有幾頁、打不打得開，連同放在這一首的哪個子資料夾"""
             tell()
             return replace(probed(file.path), folders=file.folders, origin=file.origin)
-        return ImportBatch.read(batch, looked_at)
+        return ImportBatch.read(batch, looked_at, self._book)
 
     def read_all(self, paths: Sequence[str], watch: Watch = Watch()) -> ReadScores:
         """找出有哪些首，每一首都讀好；參數與例外同 find"""

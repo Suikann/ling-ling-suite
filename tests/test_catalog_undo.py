@@ -30,8 +30,10 @@ from core.catalog_state import unpacked
 from core.catalog_steps import STEPS_KEPT, RowChange, Spot, Step
 from core.catalog_undo import joined
 from core.concert_view import ConcertView
+from core.constants import OrchestraType
 from core.cutting import SCORE_VOICE
 from core.import_draft import FileKind
+from core.instrument_edits import InstrumentField
 from core.models import Headcount
 from core.old_library import OldLibrary
 from core.piece_info import InfoField
@@ -148,6 +150,13 @@ CHANGES = {
     "set_info 版本的": lambda core, piece, empty, folder: core.set_info(
         suite(core).id, "", rows_of(core, SHEET_EDITIONS, suite(core).id)[-1], InfoField.EDITION, "新的版本名稱"),
     "set_file_format": lambda core, piece, empty, folder: core.set_file_format("{序號}-{聲部}-{曲名}"),
+    "set_voice_language": lambda core, piece, empty, folder: core.set_voice_language("en"),
+    **{f"set_instrument {name}": lambda core, piece, empty, folder, instrument=instrument, field=field, text=text: core.set_instrument(
+        instrument, field, text) for name, instrument, field, text in (
+            ("全名", "二胡", InstrumentField.NAME, "南胡"), ("英文", "二胡", InstrumentField.ENGLISH, "Er-hu"),
+            ("譜上的寫法", "琵琶", InstrumentField.ALIASES, "批把、二胡琴"),
+    )},
+    "set_instrument_section": lambda core, piece, empty, folder: core.set_instrument_section("大提琴", OrchestraType.CHINESE, "拉弦"),
     "put_back": lambda core, piece, empty, folder: core.put_back(TakenItem("", piece.id, "", "", changes=(RowChange(
         SHEET_PARTS, piece.voices[2].part_id, {"instrument_name": "柳琴"}, {"instrument_name": piece.voices[2].name},
     ),))),
@@ -178,7 +187,7 @@ CHANGES = {
         concert(core).rows[0].id, piece.voices[1].part_id, Headcount(0)),
     "set_stage_headcount 回到沿用": lambda core, piece, empty, folder: core.set_stage_headcount(
         concert(core).rows[0].id, piece.voices[0].part_id, None),
-    "take_back": lambda core, piece, empty, folder: core.take_back(next(each.mark for each in core.thrown if each.name == "板胡")),
+    "take_back": lambda core, piece, empty, folder: core.take_back(next(each.mark for each in core.thrown if each.name in ("板胡", "Banhu"))),
 }
 
 
@@ -229,8 +238,8 @@ class EveryChange:
     def started_with_pieces(self, core: CatalogCore):
         """匯入兩首：有樂器表、也有一份合併譜的「春江花月夜」，與只有總譜的「空的」"""
         chosen = read_as_one(core, [self.folder(
-            "春江花月夜", "00-春江花月夜-總譜.pdf", "01-春江花月夜-曲笛.pdf", "02-春江花月夜-琵琶.pdf", "03-春江花月夜-二胡I.pdf",
-            "04-春江花月夜-二胡II.pdf", "05-春江花月夜-大提琴.pdf", "06-春江花月夜-低音提琴.pdf",
+            "春江花月夜", "00-春江花月夜-總譜.pdf", "01-春江花月夜-曲笛.pdf", "02-春江花月夜-琵琶.pdf", "03-春江花月夜-二胡 I.pdf",
+            "04-春江花月夜-二胡 II.pdf", "05-春江花月夜-大提琴.pdf", "06-春江花月夜-低音提琴.pdf",
         )]).chosen()
         combined = numbered_pdf(os.path.join(self.outside, "合併譜.pdf"), "ALL", pages=4)
         piece_id = core.import_piece(replace(chosen, combined=(combined,)))
@@ -747,7 +756,7 @@ class TestOtherComputers(EveryChange, GoogleCoreTestCase):
         self.theirs.add_voice(self.piece.id, "", "中胡", self.piece.voices[3].part_id)
         self.synced()
         self.assertEqual(self.mine.undo().skipped, 0)
-        self.assertEqual(self.names(self.mine), ["曲笛", "琵琶", "二胡I", "二胡II", "中胡", "大提琴", "低音提琴"])
+        self.assertEqual(self.names(self.mine), ["曲笛", "琵琶", "二胡 I", "二胡 II", "中胡", "大提琴", "低音提琴"])
 
     def test_neighbours_deleted_on_both_come_back_where_they_were(self):
         """一台刪掉「曲笛」，另一台接著刪掉它旁邊的「琵琶」，兩台先後復原：順序跟原本一樣，也不必問人"""
@@ -844,7 +853,7 @@ class TestOtherComputers(EveryChange, GoogleCoreTestCase):
         self.synced()
         done = self.mine.undo()
         self.assertEqual((done.skipped, done.is_changed), (1, False))
-        self.assertEqual(self.names(self.mine), ["琵琶", "二胡I", "二胡II", "大提琴", "低音提琴"])
+        self.assertEqual(self.names(self.mine), ["琵琶", "二胡 I", "二胡 II", "大提琴", "低音提琴"])
 
     def test_an_import_whose_composer_turned_out_to_be_shared_can_still_be_taken_back(self):
         """兩台都離線匯入同一位作曲家的曲目，送出去時併成一位；那不是別台改的，復原照樣拿得掉"""

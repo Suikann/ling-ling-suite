@@ -1,0 +1,112 @@
+# -*- coding: utf-8 -*-
+"""
+聲部名稱的拆與寫：樂器的名稱、結尾的編號、後面的括號
+
+「高嗩1、2」是「高嗩」加上 1 與 2，寫成「高音嗩吶 I、II」；「揚琴（簡譜）」是「揚琴」加上括號。是哪種樂器由 core/instrument_book.py 查，
+這裡只管字怎麼拆、怎麼拼回去。編號到十寫羅馬數字，跟比對的規則（core/voice_names.py）認得的一樣；再大的照寫阿拉伯數字。
+
+使用範例：
+    split_numbers("新笛 1、2").words             # 新笛
+    numbered("新笛", (1, 2))                     # 新笛 I、II
+    numbered("Xindi", (1, 2), is_english=True)   # Xindi I, II
+"""
+import re
+import unicodedata
+from typing import List, NamedTuple, Sequence, Tuple
+
+from core.voice_names import split_number
+
+ROMAN_NUMERALS = ("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X")
+# 兩個編號之間；一個範圍「1-3」是 1、2、3
+_BETWEEN = re.compile(r"[\s、,，&+/~\-–.]+$")
+_RANGE = re.compile(r"[~\-–]")
+_AFTER = re.compile(r"[\s\-_.、()\[\]【】〔〕]+$")
+_BRACKETED = re.compile(r"[(\[【〔].*[)\]】〕]")
+# 一個人兼兩樣，或幾樣寫在一起
+_SEVERAL = re.compile(r"[兼、/&+]")
+
+
+class Numbered(NamedTuple):
+    """去掉結尾編號的名稱
+
+    Attributes:
+        words: 編號前面的字，照原本的寫法
+        numbers: 結尾的編號，依先後；沒有時是空的
+        is_glued: 有中文的編號緊接在字後面：「二胡一」是二胡的一部，「萬一」不是
+    """
+    words: str
+    numbers: Tuple[int, ...] = ()
+    is_glued: bool = False
+
+
+def split_numbers(name: str) -> Numbered:
+    """拆出結尾的編號，「新笛 1、2」有兩個；沒有編號，或整個就是編號時照原樣"""
+    folded, places = _folded(name)
+    numbers: List[int] = []
+    text, is_glued = folded, False
+    while True:
+        end = (_BETWEEN if numbers else _AFTER).sub("", text)
+        rest, number = split_number(end)
+        if number is None or numbers and end == text:
+            break
+        if numbers and _RANGE.search(text[len(end):]):
+            numbers[:0] = range(number, numbers[0]) if number < numbers[0] <= len(ROMAN_NUMERALS) else ()
+        else:
+            numbers.insert(0, number)
+        is_glued = is_glued or not end[len(rest):].isascii() and not _AFTER.search(rest)
+        text = rest
+    words = name[:places[len(_AFTER.sub("", text))]]
+    return Numbered(words, tuple(numbers), is_glued) if numbers and words.strip() else Numbered(name)
+
+
+def split_note(name: str) -> Tuple[str, str, str]:
+    """拆出括號：（前面的，括號連同裡面的，後面的）；沒有括號、括號在最前面時後兩個是空的"""
+    folded, places = _folded(name)
+    found = _BRACKETED.search(folded)
+    if found is None or not found.start():
+        return name, "", ""
+    start, end = places[found.start()], places[found.end()]
+    return name[:start].strip(), name[start:end], name[end:].strip()
+
+
+def numbered(name: str, numbers: Sequence[int], is_english: bool = False) -> str:
+    """名稱加上編號：「新笛 I、II」，英文「Xindi I, II」"""
+    written = (", " if is_english else "、").join(
+        ROMAN_NUMERALS[number - 1] if 0 < number <= len(ROMAN_NUMERALS) else str(number) for number in numbers
+    )
+    return f"{name} {written}" if written else name
+
+
+def with_note(name: str, note: str, numbers: Sequence[int], is_english: bool = False) -> str:
+    """名稱接上括號與括號後面的編號：「揚琴（簡譜）II」，英文「Yangqin (簡譜) II」"""
+    if is_english:
+        return numbered(f"{name} {note.replace('（', '(').replace('）', ')')}", numbers, is_english)
+    return name + note.replace("(", "（").replace(")", "）") + numbered("", numbers).strip()
+
+
+def with_numerals(name: str) -> str:
+    """認不得的名稱：字照原樣，編號寫羅馬數字，「排鼓2」是「排鼓 II」。英文的與看不出是不是編號的不動；兼奏的是前面那一樣的編號"""
+    before, several, after = name.partition("兼")
+    found = split_numbers(before if several else name)
+    stem, _note, rest = split_note(found.words)
+    is_whole = _is_chinese(found.words) and not rest and (not re.search(r"[（(\[【〔]", stem) or bool(_note))
+    if not found.numbers or found.is_glued or not is_whole or _SEVERAL.search(found.words):
+        return name
+    return numbered(found.words, found.numbers) + (f" 兼{after}" if several else "")
+
+
+def names_several(words: str) -> bool:
+    """寫了不只一種樂器：「竹笛兼口笛」「大鑼、小鑼」"""
+    return bool(_SEVERAL.search(words))
+
+
+def _is_chinese(words: str) -> bool:
+    """最後一個字（括號不算）是中文"""
+    letters = [char for char in words if char.isalnum()]
+    return bool(letters) and unicodedata.category(letters[-1]) == "Lo"
+
+
+def _folded(name: str) -> Tuple[str, List[int]]:
+    """（全形轉半形、不分大小寫的，其中每一個字原本在第幾個；最後多一個是結尾）"""
+    pieces = [unicodedata.normalize("NFKC", char).casefold() for char in name]
+    return "".join(pieces), [*(place for place, piece in enumerate(pieces) for _char in piece), len(name)]

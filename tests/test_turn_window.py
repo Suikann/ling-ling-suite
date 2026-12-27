@@ -31,11 +31,11 @@ from tests.synthetic_pdfs import MarkedPage, marked_pdf, numbered_pdf
 from tests.test_thrown_window import ThrownTestCase
 
 RED, BLUE, GREEN = (1, 0, 0), (0, 0, 1), (0, 0.6, 0)
-VOICES = ("梆笛", "高笙", "二胡")
+VOICES = ("梆笛", "高音笙", "二胡")
 
 
 class TurningCase(ThrownTestCase):
-    """打開「將進酒」：三個聲部各三頁，每頁最上面有一塊顏色；高笙缺譜，另有一份四頁的合併譜"""
+    """打開「將進酒」：三個聲部各三頁，每頁最上面有一塊顏色；高音笙缺譜，另有一份四頁的合併譜"""
 
     def setUp(self):
         super().setUp()
@@ -200,10 +200,10 @@ class TestTurning(TurningCase):
     def test_a_voice_without_a_score_ends_it(self):
         self.start()
         self.press(1)
-        self.click_words(self.window, "樂器表", "高笙")
+        self.click_words(self.window, "樂器表", "高音笙")
         self.app.processEvents()
         self.assertEqual(self.rotations("梆笛"), [270, 0, 0])
-        self.assertIn("缺高笙的譜", self.on_pane())
+        self.assertIn("缺高音笙的譜", self.on_pane())
         self.assertNotIn("完成", self.shown_buttons())
         self.click_words(self.window, "樂器表", "二胡")
         self.wait_until_drawn()

@@ -829,7 +829,7 @@ class TestScorePaneLayout(ScoreTestCase):
 
     def test_every_state_is_tidy_and_within_reach_of_the_keyboard(self):
         """看著一份、缺譜、不在這台電腦上、打不開、收起來：中英文各一次"""
-        name = "竹笛Ⅰ兼口笛與簫、壎，第二樂章起換新笛"
+        name = "竹笛 I 兼口笛與簫、壎，第二樂章起換新笛"
         window = self.window_with(self.pdf("總譜.pdf", *[MarkedPage(RED, 25)] * 12), {
             name: "", "揚琴": self.pdf("揚琴.pdf", MarkedPage(BLUE)), "二胡": self.pdf("二胡.pdf", MarkedPage(CYAN)),
         })

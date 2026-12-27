@@ -5,7 +5,7 @@
 一處（一個版本的整首或一個樂章）的樂器表依聲部組一段一段排。這裡的每個操作都不讓同一組多出一段：新增的、改名之後
 換了組的、換組的，接到那一組的最後。人自己拖出來的順序照人的。
 
-聲部組跟著樂器走、全社團共用（core/shared_sections.py）：換一個二胡，每一首的二胡都換；這一處的二胡一起移過去，
+聲部的名稱先換成全名才存（core/instrument_book.py）。聲部組跟著樂器走、全社團共用（core/instrument_edits.py）：換一個二胡，每一首的二胡都換；這一處的二胡一起移過去，
 別首只換聲部組，順序不動，跟那一首的總譜才對得上。
 
 使用範例：
@@ -14,18 +14,18 @@
     move_voice(edits, part_id, follows="t9", section="低音")
 """
 from dataclasses import fields
-from typing import Dict, List, Sequence, Set, Tuple
+from typing import List, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_edits import SheetEdits
-from core.catalog_models import Edition, Movement, Part, Piece, is_true
+from core.catalog_models import Edition, Movement, Part, Piece
 from core.catalog_register import active_edition, add_editions
 from core.catalog_rows import read_models
 from core.catalog_voices import headcount_cells, named_parts
 from core.constants import OrchestraType
+from core.instrument_edits import book_in, choose_section
 from core.models import Headcount
-from core.score_order import orchestra_of, section_names
-from core.shared_sections import SharedSections, put_section
+from core.score_order import section_names
 
 Rows = List[Tuple[int, Part]]  # 分譜的列號與列
 
@@ -62,7 +62,7 @@ def add_voice(
         NotThere: 曲目或樂章已經不在
         ValueError: 名稱空白
     """
-    name, edition_id = _named(name), edition_to_edit(edits, piece_id, movement_id, edition_id)
+    name, edition_id = _named(edits, name), edition_to_edit(edits, piece_id, movement_id, edition_id)
     part_id = edits.add(SHEET_PARTS, {
         "id": part_id, "edition_id": edition_id, "movement_id": movement_id, "instrument_name": name,
     })
@@ -83,8 +83,10 @@ def rename_voice(edits: SheetEdits, part_id: str, name: str) -> None:
         NotThere: 聲部已經不在
         ValueError: 名稱空白
     """
-    name, (row, part) = _named(name), part_row(edits, part_id)
+    name, (row, part) = _named(edits, name), part_row(edits, part_id)
     before = _Sheet(edits, part.edition_id, part.movement_id).section_of(part)
+    if name == book_in(edits).full(part.instrument_name):
+        return
     edits.set(SHEET_PARTS, row, "instrument_name", name)
     edits.show_changes()
     sheet = _Sheet(edits, part.edition_id, part.movement_id)
@@ -136,7 +138,7 @@ def move_voice(edits: SheetEdits, part_id: str, follows: str, section: str) -> i
         sheet.put({part_id}, follows)
         return 0
     sheet.put(sheet.same_instrument(part), follows)
-    return _choose_section(edits, sheet, part, section)
+    return choose_section(edits, part.instrument_name, sheet.orchestra, section)
 
 
 def set_section(edits: SheetEdits, part_id: str, section: str) -> int:
@@ -157,7 +159,7 @@ def set_section(edits: SheetEdits, part_id: str, section: str) -> int:
     sheet = _Sheet(edits, part.edition_id, part.movement_id)
     if section == sheet.section_of(part):
         return 0
-    pieces = _choose_section(edits, sheet, part, section)
+    pieces = choose_section(edits, part.instrument_name, sheet.orchestra, section)
     edits.show_changes()
     _Sheet(edits, part.edition_id, part.movement_id).settle(sheet.same_instrument(part))
     return pieces
@@ -182,9 +184,10 @@ def use_preset(edits: SheetEdits, piece_id: str, movement_id: str, voices: Seque
     edition_id = edition_to_edit(edits, piece_id, movement_id, edition_id)
     if _Sheet(edits, edition_id, movement_id).parts:
         return 0
+    book = book_in(edits)
     for number, voice in enumerate(voices, start=1):
         edits.add(SHEET_PARTS, {
-            "edition_id": edition_id, "movement_id": movement_id, "instrument_name": voice, "sort_order": str(number),
+            "edition_id": edition_id, "movement_id": movement_id, "instrument_name": book.full(voice), "sort_order": str(number),
         })
     return len(voices)
 
@@ -215,17 +218,17 @@ class _Sheet:
         """
         self._edits = edits
         self.parts: Rows = named_parts(parts_where(edits, edition_id=edition_id, movement_id=movement_id))
-        self.orchestra: OrchestraType = orchestra_of(part.instrument_name for _row, part in self.parts)
-        self._shared = SharedSections(edits.tables)
+        self._book = book_in(edits)
+        self.orchestra: OrchestraType = self._book.orchestra_of(part.instrument_name for _row, part in self.parts)
 
     def section_of(self, part: Part) -> str:
         """這個聲部在哪個聲部組；未設定的是空字串"""
-        return self._shared.section_of(part.instrument_name, self.orchestra)
+        return self._book.section_of(part.instrument_name, self.orchestra)
 
     def same_instrument(self, part: Part) -> Set[str]:
         """這一處跟它同一種樂器的聲部，連同它自己"""
-        same = self._shared.instrument_of(part.instrument_name)
-        return {each.id for _row, each in self.parts if self._shared.instrument_of(each.instrument_name) == same}
+        same = self._book.instrument_of(part.instrument_name)
+        return {each.id for _row, each in self.parts if self._book.instrument_of(each.instrument_name) == same}
 
     def put(self, moving: Set[str], follows: str) -> None:
         """把幾個聲部移到一個聲部後面，照原本的先後
@@ -295,15 +298,15 @@ class _Sheet:
 
 # --- 找到要改的 ---
 
-def _named(name: str) -> str:
-    """聲部名稱，去掉前後空白
+def _named(edits: SheetEdits, name: str) -> str:
+    """打的聲部名稱換成存進譜庫的寫法（core/instrument_book.py 的 full）
 
     Raises:
         ValueError: 空白
     """
     if not name.strip():
         raise ValueError("a voice needs a name")
-    return name.strip()
+    return book_in(edits).full(name)
 
 
 def parts_where(edits: SheetEdits, **wanted: str) -> Rows:
@@ -344,35 +347,3 @@ def edition_to_edit(edits: SheetEdits, piece_id: str, movement_id: str, edition_
     edition_id = edits.new_id(SHEET_EDITIONS)
     add_editions(edits, [{"id": edition_id, "piece_id": piece_id}])
     return edition_id
-
-
-def _choose_section(edits: SheetEdits, sheet: _Sheet, part: Part, section: str) -> int:
-    """換一種樂器的聲部組，說出有幾首曲目一起換：樂團類型一樣、有這種樂器的
-
-    Args:
-        edits: 這次改動
-        sheet: 從哪一處換的
-        part: 哪個聲部
-        section: 換到哪個聲部組
-    """
-    shared, places = SharedSections(edits.tables), _voices_of_places(edits)
-    same = shared.instrument_of(part.instrument_name)
-    pieces = {edition.id: edition.piece_id for edition in read_models(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)}
-    put_section(edits, part.instrument_name, sheet.orchestra, section)
-    return len({
-        pieces.get(edition_id) for (edition_id, _movement_id), voices in places.items()
-        if any(shared.instrument_of(voice) == same for voice in voices) and orchestra_of(voices) is sheet.orchestra
-    } - {None})
-
-
-def _voices_of_places(edits: SheetEdits) -> Dict[Tuple[str, str], List[str]]:
-    """每一處（版本、樂章）的聲部名稱"""
-    names = SHEET_HEADERS[SHEET_PARTS]
-    edition, movement, voice, score = (
-        names.index(key) for key in ("edition_id", "movement_id", "instrument_name", "is_score")
-    )
-    places: Dict[Tuple[str, str], List[str]] = {}
-    for row in edits.tables[SHEET_PARTS][1:]:
-        if row and row[voice].strip() and not is_true(row[score]):
-            places.setdefault((row[edition], row[movement]), []).append(row[voice])
-    return places

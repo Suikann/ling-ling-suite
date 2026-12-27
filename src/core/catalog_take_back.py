@@ -33,6 +33,7 @@ from core.catalog_steps import RowChange, Spot, Step
 from core.catalog_thrown import Thrown
 from core.catalog_undo import Reverted, reverted, step_between
 from core.concerts import is_placed
+from core.instrument_book import VoiceWords
 from core.movement_names import movement_numeral, movement_title
 
 # _same 裡，不是一份譜、是整列的
@@ -346,7 +347,7 @@ def _entry(thrown: Thrown, rows: Rows, several: Collection[str]) -> Optional[Thr
     if movement is not None:
         title = movement_title(title, movement_numeral(movement["movement_number"]), movement["name"].strip())
     is_combined = is_true(row["is_combined"])
-    name = row["notes"] if is_combined else "" if is_true(row["is_score"]) else row["instrument_name"].strip()
+    name = row["notes"] if is_combined else "" if is_true(row["is_score"]) else VoiceWords(rows).of(row)
     return ThrownEntry(
         thrown.mark, thrown.date, SHEET_PARTS, name, title, piece_id, row["movement_id"], thrown.row_id, scores=scores,
         is_combined=is_combined, edition=_edition_label(rows, row["edition_id"], several),

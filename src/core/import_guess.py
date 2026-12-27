@@ -19,7 +19,7 @@ import os
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Collection, List, Optional, Sequence, Tuple
+from typing import Callable, Collection, List, Optional, Sequence, Tuple
 
 from core.constants import SCORE_KEYWORDS
 from core.score_order import is_instrument, names_an_instrument
@@ -56,6 +56,7 @@ _ABBREVIATED = re.compile(r"(?:^|[^a-z])[a-z]{1,2}\.[a-z]", re.IGNORECASE)
 _ABOUT_SCORES = re.compile(r"[（(\[【][^（()）\[\]【】]*譜[^（()）\[\]【】]*[）)\]】]")
 
 Number = Tuple[int, int]
+Knows = Callable[[str], bool]
 
 
 @dataclass(frozen=True)
@@ -83,13 +84,14 @@ class Guess:
     files: Tuple[FileGuess, ...]
 
 
-def guess(names: Sequence[str], folder: str, scores: Collection[int] = ()) -> Guess:
+def guess(names: Sequence[str], folder: str, scores: Collection[int] = (), knows: Knows = is_instrument) -> Guess:
     """從檔名猜出曲名與每份檔是什麼
 
     Args:
         names: 檔名（不含路徑）
         folder: 檔案所在的資料夾名稱；檔名看不出曲名時用它
         scores: 哪幾份放在「總譜」資料夾裡；檔名沒有一份寫著總譜時，其中第一份就是
+        knows: 一段字整個是不是一種樂器（core/instrument_book.py 的 knows）；譜上的別的寫法由它認
 
     Returns:
         猜的結果
@@ -98,22 +100,23 @@ def guess(names: Sequence[str], folder: str, scores: Collection[int] = ()) -> Gu
     if scores and not any(_SCORE.search(name) for name in whole):
         whole[min(scores)] += _AS_SCORE
     stems, numbers = _numbered(whole)
-    cuts = _title_ends(stems)
+    cuts = _title_ends(stems, knows)
     title = _clean(next((stem[:cut] for stem, cut in zip(stems, cuts) if cut), ""))
     rests = [stem[cut:].strip(_SEPARATORS) for stem, cut in zip(stems, cuts)]
-    known = [_looks_named(rest) for rest in rests]
-    if not _is_title(title, any(known)):
+    known = [_looks_named(rest, knows) for rest in rests]
+    if not _is_title(title, any(known), knows):
         title = ""
     score = next((index for index, rest in enumerate(rests) if _SCORE.search(rest)), None)
     if score is None and title and len(rests) > 1 and rests.count("") == 1:
         score = rests.index("")  # 其他都寫著聲部，只寫曲名的那份就是總譜
     voices = [index for index in range(len(rests)) if index != score]
-    named = dict(zip(voices, _voices([rests[index] for index in voices])))
+    named = dict(zip(voices, _voices([rests[index] for index in voices], knows)))
     files = []
     for index, number in enumerate(numbers):
         voice, inner = named.get(index, ("", None))
         left_over = _left_over(whole[index], stems[index], cuts[index])
-        is_set = index != score and bool(_ALL_PARTS.search(whole[index])) and not names_an_instrument(voice or left_over)
+        is_voice = names_an_instrument(voice or left_over) or knows(voice or left_over)
+        is_set = index != score and bool(_ALL_PARTS.search(whole[index])) and not is_voice
         files.append(FileGuess(index == score, voice or left_over, bool(voice), number or inner, is_set))
     return Guess(title or _folder_title(folder), tuple(files))
 
@@ -170,44 +173,44 @@ def _split_number(words: str) -> Tuple[str, Optional[Number]]:
 # --- 曲名 ---
 
 
-def _title_ends(stems: Sequence[str]) -> List[int]:
+def _title_ends(stems: Sequence[str], knows: Knows) -> List[int]:
     """每份檔名裡曲名到第幾個字為止；沒有寫曲名的是 0
 
     有幾份只寫聲部（「總譜」「二胡」）時，看其他的共同的開頭；其他的切完要看得出樂器，不然那個開頭可能就是樂器
     （「CELLO 1」「CELLO 2」）。
     """
-    end = _title_end(stems) if stems else 0
-    others = [stem for stem in stems if not _is_exactly_named(stem)]
+    end = _title_end(stems, knows) if stems else 0
+    others = [stem for stem in stems if not _is_exactly_named(stem, knows)]
     if end or not 0 < len(others) < len(stems):
         return [end] * len(stems)
-    end = _title_end(others)
-    if not any(_looks_named(stem[end:]) for stem in others):
+    end = _title_end(others, knows)
+    if not any(_looks_named(stem[end:], knows) for stem in others):
         end = 0
-    return [0 if _is_exactly_named(stem) else end for stem in stems]
+    return [0 if _is_exactly_named(stem, knows) else end for stem in stems]
 
 
-def _title_end(stems: Sequence[str]) -> int:
+def _title_end(stems: Sequence[str], knows: Knows) -> int:
     """曲名到第幾個字為止；沒有共同的開頭時為 0"""
     if len(stems) == 1:
-        return _title_end_alone(stems[0])
+        return _title_end_alone(stems[0], knows)
     shared = len(os.path.commonprefix(list(stems)))
     ends = [end for end in range(shared + 1) if all(_breaks_at(stem, end) for stem in stems)]
     # 切完看得出最多樂器的；一樣多時取最長的
-    end = max(ends, key=lambda end: (sum(_looks_named(stem[end:]) for stem in stems), end), default=0)
+    end = max(ends, key=lambda end: (sum(_looks_named(stem[end:], knows) for stem in stems), end), default=0)
     if end:
         return end
-    return next((end for end in range(shared, 1, -1) if all(_is_exactly_named(stem[end:]) for stem in stems)), 0)
+    return next((end for end in range(shared, 1, -1) if all(_is_exactly_named(stem[end:], knows) for stem in stems)), 0)
 
 
-def _title_end_alone(stem: str) -> int:
+def _title_end_alone(stem: str, knows: Knows) -> int:
     """只有一份檔時，曲名到第幾個字為止：後面看得出是樂器或總譜的地方，看不出來時整個是曲名"""
-    if _looks_named(stem) and not any(_breaks_at(stem, end) for end in range(1, len(stem))):
+    if _looks_named(stem, knows) and not any(_breaks_at(stem, end) for end in range(1, len(stem))):
         return 0
     for end in range(1, len(stem)):
         rest = stem[end:]
-        if _is_exactly_named(rest) or _breaks_at(stem, end) and _looks_named(rest):
+        if _is_exactly_named(rest, knows) or _breaks_at(stem, end) and _looks_named(rest, knows):
             return end
-    return 0 if _looks_named(stem) else len(stem)
+    return 0 if _looks_named(stem, knows) else len(stem)
 
 
 def _breaks_at(stem: str, end: int) -> bool:
@@ -232,12 +235,12 @@ def unwrapped(words: str) -> str:
     return next(inner for inner in match.groups() if inner).strip() if match else words
 
 
-def _is_title(words: str, named_after: bool) -> bool:
+def _is_title(words: str, named_after: bool, knows: Knows) -> bool:
     """看起來是曲名：後面看得出樂器時有字就算，否則要兩個中文字或三個英文字母，而且不是樂器的名稱"""
     letters = sum(3 if ord(char) > 0x2E7F else 1 for char in words if char.isalpha())
     if named_after:
         return letters >= 3
-    return letters >= (6 if any(ord(char) > 0x2E7F for char in words) else 3) and not is_instrument(words)
+    return letters >= (6 if any(ord(char) > 0x2E7F for char in words) else 3) and not knows(words)
 
 
 def _folder_title(folder: str) -> str:
@@ -260,14 +263,14 @@ def _left_over(whole: str, stem: str, cut: int) -> str:
     return (whole[:len(whole) - len(stem)] + stem[cut:]).strip(_SEPARATORS) or whole
 
 
-def _voices(rests: Sequence[str]) -> List[Tuple[str, Optional[Number]]]:
+def _voices(rests: Sequence[str], knows: Knows) -> List[Tuple[str, Optional[Number]]]:
     """每份分譜的（聲部名稱，曲名後面的編號）：去掉共同的結尾（曲名寫在後面時）與「分譜」這些字"""
     found = [_split_number(unwrapped(rest)) for rest in rests]
     words = [rest for rest, _number in found]
     if len(words) > 1:
         shared = len(os.path.commonprefix([word[::-1] for word in words]))
         cuts = [cut for cut in range(shared + 1) if cut == 0 or all(_ends_at(word, len(word) - cut) for word in words)]
-        cut = max(cuts, key=lambda cut: (sum(_looks_named(word[:len(word) - cut]) for word in words), cut))
+        cut = max(cuts, key=lambda cut: (sum(_looks_named(word[:len(word) - cut], knows) for word in words), cut))
         words = [word[:len(word) - cut] for word in words]
     return [
         (unwrapped(_PARTS.sub("", word).strip(_SEPARATORS)), number) for word, (_rest, number) in zip(words, found)
@@ -281,9 +284,10 @@ def _ends_at(word: str, end: int) -> bool:
     return voice_key("聲部 " + word[end:].strip(_SEPARATORS))[0] != "聲部"
 
 
-def _looks_named(words: str) -> bool:
+def _looks_named(words: str, knows: Knows) -> bool:
     """看得出是總譜或哪種樂器"""
-    return bool(_SCORE.search(words)) or names_an_instrument(_split_number(_without_parts(words).strip(_SEPARATORS))[0])
+    named = _split_number(_without_parts(words).strip(_SEPARATORS))[0]
+    return bool(_SCORE.search(words)) or names_an_instrument(named) or knows(named)
 
 
 def _without_parts(words: str) -> str:
@@ -291,6 +295,6 @@ def _without_parts(words: str) -> str:
     return unwrapped(_PARTS_AFTER.sub("", unwrapped(words.strip(_SEPARATORS)))) or words
 
 
-def _is_exactly_named(words: str) -> bool:
+def _is_exactly_named(words: str, knows: Knows) -> bool:
     """整個就是總譜或一種樂器的名稱"""
-    return bool(_SCORE.fullmatch(words.strip(_SEPARATORS))) or is_instrument(_without_parts(words))
+    return bool(_SCORE.fullmatch(words.strip(_SEPARATORS))) or knows(_without_parts(words))

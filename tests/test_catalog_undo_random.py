@@ -27,6 +27,8 @@ from core.catalog_namesakes import Answer, Asks, Choice, Wanted, Way
 from core.catalog_state import unpacked
 from core.catalog_steps import RowChange
 from core.catalog_taken_items import TakenItem
+from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
+from core.instrument_edits import BadName, InstrumentField
 from core.models import Headcount
 from core.movement_guess import movement_from
 from core.piece_edits import BadInfo
@@ -45,8 +47,10 @@ from tests.synthetic_pdfs import numbered_pdf
 ROUNDS, STEPS = 25, 60
 VOICES = (
     "二胡 I", "二胡 II", "二胡", "高胡", "梆笛", "口白", "木魚", "大提琴", "小提琴", "長笛", "新笛 I、II", "新笛", "揚琴（線譜）", "揚琴",
-    "Violoncello", "擊樂 I", "擊樂 II",
+    "Violoncello", "擊樂 I", "擊樂 II", "高嗩1", "中嗩", "傳統中嗩", "賽洛 2",
 )
+# 樂器的名稱與寫法：能用的、已經有的、不能用的
+INSTRUMENT_WORDS = ("南胡", "二胡", "Er-hu", "Cello", "賽洛、CELLO", "高嗩、二胡", "口白、木魚", "", "二胡 I", "Narrator")
 FORMATS = ("{序號}-{曲名}-{聲部}", "{序號}-{聲部}", "{曲名} {樂章} {聲部}")
 HEADCOUNTS = (Headcount(), Headcount(2), Headcount(1, 3), Headcount(2, None, True), Headcount(0, 1))
 
@@ -216,6 +220,19 @@ class Turn:
             count = self.chance.choice((None, Headcount(0), *HEADCOUNTS))
             self.core.set_stage_headcount(self.played.id, self.chance.choice(voices).part_id, count)
 
+    def set_instrument(self) -> None:
+        """改一種樂器的全名、英文，或譜上的寫法；不能用的當成沒有改"""
+        field = self.chance.choice(list(InstrumentField))
+        text = self.chance.choice(INSTRUMENT_WORDS)
+        try:
+            self.core.set_instrument(self.any_instrument(), field, text)
+        except BadName:
+            pass
+
+    def any_instrument(self) -> str:
+        """設定裡列出來的一種樂器"""
+        return self.chance.choice([entry.name for group in self.core.view.instruments for entry in group.entries] or ["二胡"])
+
     def remove_one_of(self, sheet: str, remove) -> None:
         """刪掉這一首的一個版本或樂章；只有一個版本時不刪"""
         found = [row_id for row_id, row in self.core._state.rows[sheet].items() if row["piece_id"] == self.piece.id]
@@ -243,6 +260,10 @@ ACTIONS = {
     "set_section": lambda turn: turn.core.set_section(turn.voice.part_id, turn.chance.choice(turn.piece.sections)),
     "set_info": lambda turn: turn.set_info(),
     "set_file_format": lambda turn: turn.core.set_file_format(turn.chance.choice(FORMATS)),
+    "set_voice_language": lambda turn: turn.core.set_voice_language(turn.chance.choice((LOCALE_ZH_TW, LOCALE_EN))),
+    "set_instrument": lambda turn: turn.set_instrument(),
+    "set_instrument_section": lambda turn: turn.core.set_instrument_section(
+        turn.any_instrument(), turn.chance.choice(list(OrchestraType)), turn.chance.choice(("吹管", "低音", "弦樂", "其他"))),
     "put_back": lambda turn: turn.core.put_back(TakenItem("", turn.piece.id, "", "", changes=(RowChange(
         SHEET_PARTS, turn.voice.part_id, {"instrument_name": turn.chance.choice(VOICES)}, {"instrument_name": turn.voice.name},
     ),))),
@@ -274,7 +295,8 @@ _CONCERTS = (
 )
 _NEEDS_NO_VOICE = (
     *_CONCERTS, "import_piece", "import_pieces", "import_each", "settle_twin", "create_piece", "add_voice", "use_preset", "remove_piece",
-    "remove_edition", "remove_movement", "take_back", "set_file_format", "set_info",
+    "remove_edition", "remove_movement", "take_back", "set_file_format", "set_voice_language", "set_instrument", "set_instrument_section",
+    "set_info",
 )
 
 

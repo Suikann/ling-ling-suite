@@ -41,7 +41,7 @@ class ImportActions:
     @property
     def reader(self: "CatalogCore") -> ImportReader:
         """讀使用者選的檔、資料夾與壓縮檔，還沒放進譜庫"""
-        return ImportReader(self._files, self._archives)
+        return ImportReader(self._files, self._archives, self.view.book)
 
     def read_batches(self: "CatalogCore", paths: Sequence[str], watch: Watch = Watch()) -> ReadScores:
         """讀進使用者選的，分成一首一首、一套一套

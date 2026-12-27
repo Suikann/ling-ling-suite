@@ -102,6 +102,25 @@ class TestImport(CoreTestCase):
             ("拉弦", "高胡"), ("拉弦", "二胡 I"), ("拉弦", "二胡 II"), ("低音", "大提琴"), ("低音", "低音提琴"), ("", "口白"),
         ])
 
+    def test_abbreviations_in_file_names_become_full_names(self):
+        """英文、簡稱與拼音縮寫認得出是哪個聲部，寫成全名；認不得的照原樣"""
+        folder = self.folder("秋決", *(f"秋決_{name}.pdf" for name in (
+            "總譜", "b.di", "s.sheng", "高嗩1", "中嗩", "次中嗩", "箏", "erhu 2", "CELLO", "BASS", "TIMP", "打擊", "新笛1、2", "高笛", "口白",
+        )))
+        core = self.open()
+        draft = read_as_one(core, [folder])
+        self.assertEqual((draft.title, draft.unsure), ("秋決", 0))
+        piece = self.imported(core, folder)
+        self.assertEqual([voice.name for voice in piece.voices], [
+            "梆笛", "新笛 I、II", "高笛", "高音笙", "高音嗩吶 I", "中音嗩吶", "次中音嗩吶", "古箏", "定音鼓", "擊樂", "二胡 II", "大提琴", "低音提琴", "口白",
+        ])
+
+    def test_file_names_that_are_only_abbreviations(self):
+        """沒有曲名、只有縮寫的檔名：不當成曲名"""
+        core = self.open()
+        draft = read_as_one(core, [self.folder("望春風", "高嗩.pdf", "高笙.pdf", "b.di.pdf")])
+        self.assertEqual((draft.title, [file.voice for file in draft.parts]), ("望春風", ["梆笛", "高音笙", "高音嗩吶"]))
+
     def test_a_western_orchestra_has_its_own_sections(self):
         folder = self.folder("Spring", *(f"Spring - {name}.pdf" for name in (
             "Violin II", "Violin I", "Cello", "Timpani", "Horn in F 1", "Clarinet in Bb", "Flute", "Harp",
@@ -109,8 +128,8 @@ class TestImport(CoreTestCase):
         core = self.open()
         piece = self.imported(core, folder)
         self.assertEqual([(voice.section, voice.name) for voice in piece.voices], [
-            ("木管", "Flute"), ("木管", "Clarinet in Bb"), ("銅管", "Horn in F 1"), ("打擊", "Timpani"), ("鍵盤", "Harp"),
-            ("弦樂", "Violin I"), ("弦樂", "Violin II"), ("弦樂", "Cello"),
+            ("木管", "長笛"), ("木管", "單簧管"), ("銅管", "法國號 I"), ("打擊", "定音鼓"), ("鍵盤", "豎琴"),
+            ("弦樂", "小提琴 I"), ("弦樂", "小提琴 II"), ("弦樂", "大提琴"),
         ])
 
     def test_everything_guessed_wrong_can_be_changed(self):
@@ -153,7 +172,7 @@ class TestImport(CoreTestCase):
         self.assertEqual([file.name for file in draft.repeated], ["1 二胡 I.pdf", "2 二胡1.pdf"])
         piece_id = core.import_piece(draft.chosen())
         piece = core.view.piece(piece_id)
-        self.assertEqual([voice.name for voice in piece.voices], ["二胡 I", "二胡1", "中胡"])
+        self.assertEqual([voice.name for voice in piece.voices], ["二胡 I", "二胡 I", "中胡"])
 
     def broken(self, folder: str, *names: str):
         """放幾份打不開的 PDF"""
@@ -271,7 +290,7 @@ class TestMissing(CoreTestCase):
         with open(os.path.join(self.catalog, "catalog.json"), encoding="utf-8") as f:
             content = CatalogContent(unpacked(json.load(f)).tables(), LOCALE_ZH_TW)
         edition = content.editions_of[content.pieces[0].id][0]
-        self.assertEqual(missing_text(content.voices.places(edition.id), LOCALE_ZH_TW), "缺 2：二胡1、中胡")
+        self.assertEqual(missing_text(content.voices.places(edition.id), LOCALE_ZH_TW), "缺 2：二胡 I、中胡")
 
 
 class TestMovements(CoreTestCase):

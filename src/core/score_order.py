@@ -8,6 +8,8 @@
 
 國樂的樂器與先後是維護者定的（docs/notes/ui-needs.md 的〈演出、匯出與設定〉）。
 
+這裡只認表上的名稱；別的寫法、社團改過的名稱與聲部組由 core/instrument_book.py 先換好再問。
+
 使用範例：
     from core.score_order import orchestra_of, placement, section_of
     orchestra = orchestra_of(["梆笛", "揚琴（線譜）"])      # OrchestraType.CHINESE
@@ -18,6 +20,7 @@ import re
 from typing import Dict, Iterable, Mapping, Tuple
 
 from core.constants import OTHER_SECTION, OrchestraType
+from core.instrument_table import KNOWN_INSTRUMENTS
 from core.sections import detect_section
 from core.voice_names import instrument_key, voice_key
 
@@ -26,7 +29,8 @@ _SCORE_ORDER: Mapping[OrchestraType, Tuple[Tuple[str, Tuple[str, ...]], ...]] = 
     OrchestraType.CHINESE: (
         ("吹管", (
             "短笛", "梆笛", "曲笛", "新笛", "高笛", "中笛", "低笛", "笛子", "簫", "高音笙", "中音笙", "低音笙",
-            "高音嗩吶", "加鍵高音嗩吶", "中音嗩吶", "次中音嗩吶", "低音嗩吶",
+            "高音嗩吶", "加鍵高音嗩吶", "中音嗩吶", "傳統中音嗩吶", "次中音嗩吶",
+            "低音嗩吶",
         )),
         ("彈撥", ("揚琴", "柳琴", "琵琶", "中阮", "大阮", "三弦", "古箏", "箜篌", "豎琴")),
         ("打擊", ("鼓", "鑼", "鈸", "擊樂")),
@@ -45,15 +49,10 @@ _SCORE_ORDER: Mapping[OrchestraType, Tuple[Tuple[str, Tuple[str, ...]], ...]] = 
     ),
 }
 # 同一種樂器的另一個名稱裡，剛好包含表上別種樂器的：「低音大提琴」是低音提琴，不是大提琴
-_OTHER_NAMES = {"低音大提琴": "低音提琴", "低革胡": "倍革胡"}
-# 西樂樂器的英文名稱；舊的樂器表與內建的編制這樣寫
-ENGLISH_NAMES: Mapping[str, str] = {
-    "Piccolo": "短笛", "Flute": "長笛", "Oboe": "雙簧管", "English Horn": "英國管", "Clarinet": "單簧管",
-    "Bass Clarinet": "低音單簧管", "Bassoon": "低音管", "Contrabassoon": "倍低音管", "Alto Saxophone": "中音薩克斯風",
-    "Tenor Saxophone": "次中音薩克斯風", "Baritone Saxophone": "上低音薩克斯風", "Horn": "法國號", "Trumpet": "小號",
-    "Trombone": "長號", "Bass Trombone": "低音長號", "Euphonium": "上低音號", "Tuba": "低音號", "Timpani": "定音鼓",
-    "Percussion": "擊樂", "Violin": "小提琴", "Viola": "中提琴", "Violoncello": "大提琴", "Contrabass": "低音提琴",
-    "String Bass": "低音提琴",
+_OTHER_NAMES = {"低音大提琴": "低音提琴", "低革胡": "倍革胡", "低音革胡": "倍革胡"}
+# 英文全名 → 中文；檔名「Horn in F 2」這種後面還有字的也以它們認
+_ENGLISH_NAMES: Mapping[str, str] = {
+    name: known.name for known in KNOWN_INSTRUMENTS for name in (known.english, *known.other_english) if name
 }
 # 樂器的比對鍵 →（聲部組是第幾個，在組裡是第幾個）
 _PLACES: Dict[OrchestraType, Dict[str, Tuple[int, int]]] = {
@@ -61,14 +60,12 @@ _PLACES: Dict[OrchestraType, Dict[str, Tuple[int, int]]] = {
         instrument_key(name): (section, position)
         for section, (_section, listed) in enumerate(sections) for position, listed_name in enumerate(listed)
         for name in (listed_name, *(
-            other for other, same in (*_OTHER_NAMES.items(), *(ENGLISH_NAMES.items() if orchestra is OrchestraType.WESTERN else ()))
+            other for other, same in (*_OTHER_NAMES.items(), *(_ENGLISH_NAMES.items() if orchestra is OrchestraType.WESTERN else ()))
             if same == listed_name
         ))
     }
     for orchestra, sections in _SCORE_ORDER.items()
 }
-# 另一個名稱的比對鍵 → 表上那個名稱的
-_COMMON_KEYS = {instrument_key(other): instrument_key(name) for other, name in {**ENGLISH_NAMES, **_OTHER_NAMES}.items()}
 _BRACKETED = re.compile(r"[（(\[【〔].*$")
 # 只有國樂團才有的聲部組；大提琴、鼓兩種樂團都有，看不出來
 _ONLY_CHINESE = ("吹管", "彈撥", "拉弦")
@@ -83,9 +80,9 @@ def section_of(voice: str, orchestra: OrchestraType) -> str:
     return "" if detected == OTHER_SECTION else detected
 
 
-def common_key(key: str) -> str:
-    """同一種樂器的另一個名稱換成表上的：「低革胡」是倍革胡，「Flute」是長笛；其他的照原樣（都是樂器的比對鍵）"""
-    return _COMMON_KEYS.get(key, key)
+def is_listed(name: str, orchestra: OrchestraType) -> bool:
+    """這種樂團的表上有這種樂器（中文名稱）"""
+    return instrument_key(name) in _PLACES[orchestra]
 
 
 def listed_instruments() -> Tuple[str, ...]:

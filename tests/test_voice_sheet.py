@@ -201,7 +201,7 @@ class TestMoving(SheetTestCase):
         """「新笛 I、II」是新笛，「揚琴（簡譜）」是揚琴：換一個，全部一起換，樂器對照只有一列"""
         for voices, instrument in (
             (("新笛 I、II", "新笛 III", "新笛"), "新笛"), (("揚琴（線譜）", "揚琴（簡譜）", "揚琴"), "揚琴"),
-            (("口白 I、II", "口白（國語）", "口白 三"), "口白"),
+            (("口白 I、II", "口白（國語）", "口白 III"), "口白"),
         ):
             for moved in voices:
                 with self.subTest(moved=moved):
@@ -214,12 +214,12 @@ class TestMoving(SheetTestCase):
                     self.assertEqual([(row["name_zh"], row["section_chinese"]) for row in rows], [(instrument, "低音")])
 
     def test_other_ways_to_write_an_instrument_are_counted_too(self):
-        pieces = [self.piece("望春風", "大提琴", "二胡"), self.piece("四季", "賽洛 I", "二胡"), self.piece("月夜", "低革胡", "倍革胡")]
+        pieces = [self.piece("望春風", "大提琴", "二胡"), self.piece("四季", "賽洛 I", "二胡"), self.piece("月夜", "倍革胡", "二胡")]
         self.core._change(lambda edits: edits.add(SHEET_INSTRUMENTS, {"name_zh": "大提琴", "aliases": "賽洛、CELLO"}))
-        self.assertEqual(self.core.set_section(self.part(pieces[1], "賽洛 I"), "拉弦"), 2)
+        self.assertEqual(self.core.set_section(self.part(pieces[1], "大提琴 I"), "拉弦"), 2)
         self.assertEqual(self.sheet(pieces[0]), "拉弦 大提琴 二胡")
         self.core.set_section(self.part(pieces[2], "倍革胡"), "拉弦")
-        self.assertEqual(self.sheet(pieces[2]), "拉弦 低革胡 倍革胡")
+        self.assertEqual(self.sheet(pieces[2]), "拉弦 倍革胡 二胡")
         self.assertEqual(len(self.core._state.rows[SHEET_INSTRUMENTS]), 2)
 
     def test_drums_are_not_all_one_instrument(self):

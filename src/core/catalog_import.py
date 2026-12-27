@@ -28,6 +28,7 @@ from core.catalog_namesakes import (
 from core.catalog_register import add_editions, add_score
 from core.catalog_rows import numbered_records, read_models
 from core.catalog_voices import has_file, headcount_cells, named_parts, part_headcount, score_part
+from core.instrument_edits import book_in
 from core.models import Headcount
 from core.movement_guess import MovementName, listed_movement, matching_movements, movement_order
 from core.paths import name_key
@@ -486,10 +487,10 @@ def _content_of(source: ScoreSource, contents: Mapping[str, str]) -> str:
 def _put(
     edits: SheetEdits, edition_id: str, movement_id: str, chosen: PieceImport, contents: Mapping[str, str], keeps: bool,
 ) -> PlacedParts:
-    """放進一處：樂器表有的那一列換上內容，沒有的加上去；keeps 是已經有譜的不換"""
+    """放進一處：樂器表有的那一列換上內容，沒有的加上去，名稱換成全名（core/instrument_book.py）；keeps 是已經有譜的不換"""
     rows = parts_where(edits, edition_id=edition_id, movement_id=movement_id)
     numbers, pairs = {part.id: row for row, part in rows}, _paired([part for _row, part in rows], chosen)
-    has_list = bool(named_parts(rows))
+    has_list, book = bool(named_parts(rows)), book_in(edits)
 
     def put(part: Part, source: ScoreSource) -> str:
         """換上內容；缺譜的留著原本的"""
@@ -514,7 +515,7 @@ def _put(
     for number, ((voice, _part), part_id) in enumerate(zip(pairs.voices, known), start=1):
         if not part_id:
             part_id = edits.add(SHEET_PARTS, {
-                "edition_id": edition_id, "movement_id": movement_id, "instrument_name": voice.name.strip(),
+                "edition_id": edition_id, "movement_id": movement_id, "instrument_name": book.full(voice.name),
                 "sort_order": "" if has_list else str(number), "md5": _content_of(voice.path, contents), **headcount_cells(voice.headcount),
             })
             if has_list:

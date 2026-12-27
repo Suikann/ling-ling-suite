@@ -18,8 +18,7 @@ from functools import cached_property
 from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
-    SHEET_SECTIONS,
+    SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
 )
 from core.catalog_cuts import combined_labels
 from core.catalog_display import composer_name
@@ -36,14 +35,15 @@ from core.club_settings import file_format
 from core.concert_view import ConcertsView
 from core.constants import SCORE_NUMBER
 from core.file_name_format import FileNaming
+from core.instrument_book import book_of
+from core.instrument_groups import InstrumentGroup, instrument_groups
 from core.locale import t_in
 from core.models import Headcount
 from core.movement_names import movement_numeral, movement_title
 from core.naming import number_text
 from core.piece_info import InfoField, PieceInfo, minutes_text, suggested_genres, title_in_file
 from core.preset_sheets import PRESET_SHEETS
-from core.score_order import listed_instruments, orchestra_of, section_names
-from core.shared_sections import SharedSections
+from core.score_order import listed_instruments, section_names
 from core.voice_names import duplicate_rows, voice_key
 from core.voice_suggestions import ranked_by_usage
 
@@ -192,6 +192,7 @@ class CatalogView:
         """
         self.locale = state.locale  # 譜庫目錄的欄位語言
         self.number = before.number + 1 if before is not None else 0  # 打開譜庫之後的第幾份
+        self.book = book_of(state.rows)  # 樂器對照
         self.file_format = file_format(state.rows)  # 檔名格式（core/file_name_format.py）；人在試算表上打的不一定能用
         rows = self._rows = state.rows
         grouped = {
@@ -237,20 +238,21 @@ class CatalogView:
             places = [place for place in places if place.movement_id == movement_id]
         place = next(iter(places), PlaceParts(movement_id, None, (), None, ()))
         lacking = {each.movement_id: each.lacks_score + len(each.lacking) for each in voices.places(edition.id)}
-        names = [part.instrument_name for part in place.named]
-        orchestra, repeated = orchestra_of(names), set(duplicate_rows(names))
+        names = [self.book.full(part.instrument_name) for part in place.named]
+        orchestra, repeated = self.book.orchestra_of(names), set(duplicate_rows(names))
+        written = self.book.writer(part["instrument_name"] for part in found.parts if part["edition_id"] == edition.id)
         return PieceView(
             piece.id, piece.title.strip(), composer_name(piece, self._composers),
-            _voice(place.score or Part(), 0, "", missing=place.lacks_score),
+            _voice(place.score or Part(), 0, "", "", missing=place.lacks_score),
             tuple(
                 replace(
-                    _voice(part, number, self._sections.section_of(part.instrument_name, orchestra), missing=not has_file(part)),
+                    _voice(part, number, written(name), self.book.section_of(name, orchestra), missing=not has_file(part)),
                     repeated=number - 1 in repeated,
-                ) for number, part in enumerate(place.named, start=1)
+                ) for number, (part, name) in enumerate(zip(place.named, names), start=1)
             ),
             movements.get(place.movement_id), section_names(orchestra),
             tuple(
-                replace(_voice(part, 0, "", missing=False), name=label, is_combined=True)
+                replace(_voice(part, 0, label, "", missing=False), is_combined=True)
                 for part, label in zip(place.combined, combined_labels(piece.title.strip(), [part.notes for part in place.combined]))
             ),
             edition.id, edition.edition_label.strip(), len(found.editions),
@@ -317,7 +319,12 @@ class CatalogView:
                     number_text(voice.number, len(piece.voices)), title_in_file(piece.title, number, name), number, voice.name,
                     piece.composer,
                 )
-        return FileNaming("01", "望春風", "", "梆笛", "鄧雨賢")
+        return FileNaming("01", "望春風", "", self.book.writer(())("梆笛"), "鄧雨賢")
+
+    @cached_property
+    def instruments(self) -> Tuple[InstrumentGroup, ...]:
+        """設定的「樂器」：一個聲部組一段，照總譜由上往下"""
+        return instrument_groups(self._rows)
 
     @cached_property
     def files_on_drive(self) -> int:
@@ -350,13 +357,13 @@ class CatalogView:
 
     @cached_property
     def voice_names(self) -> Tuple[str, ...]:
-        """認得的聲部名稱：這個譜庫用過的，用得多的在前；再接上預設的樂器表與認得的樂器"""
+        """認得的聲部名稱，照譜庫選的語言寫：這個譜庫用過的，用得多的在前；再接上預設的樂器表與認得的樂器"""
         used = ranked_by_usage(
-            part.instrument_name for found in self._found.values() for places in _voices(found).all_places()
+            self.book.full(part.instrument_name) for found in self._found.values() for places in _voices(found).all_places()
             for part in places.named
         )
         known = (*(voice for preset in PRESET_SHEETS for voice in preset.voices), *listed_instruments())
-        return tuple(dict.fromkeys((*used, *known)))
+        return tuple(dict.fromkeys(map(self.book.writer(()), (*used, *known))))
 
     def question(self, wanted: Wanted, choice: Choice = Choice()) -> Question:
         """要匯入的這一首跟譜庫裡的同名時要問什麼、答了沒有（core/catalog_namesakes.py）"""
@@ -374,14 +381,6 @@ class CatalogView:
     def alike_pieces(self, wanted: Wanted) -> List[Alike]:
         """譜庫裡容易弄混、但不是同一首的，只拿來提示"""
         return alike_pieces(in_rows(self._rows), wanted)
-
-    @cached_property
-    def _sections(self) -> SharedSections:
-        """聲部組對照"""
-        return SharedSections({
-            sheet: [SHEET_HEADERS[sheet], *([row[key] for key in SHEET_HEADERS[sheet]] for row in self._rows[sheet].values())]
-            for sheet in (SHEET_INSTRUMENTS, SHEET_SECTIONS)
-        })
 
     def _entry(self, found: _PieceRows) -> PieceEntry:
         """一首在清單上的樣子；缺幾份是全部版本加起來"""
@@ -414,9 +413,9 @@ def _voices(found: _PieceRows) -> EditionVoices:
     return EditionVoices(list(enumerate(models_of(found.parts, Part), start=1)), models_of(found.movements, Movement))
 
 
-def _voice(part: Part, number: int, section: str, missing: bool) -> VoiceEntry:
+def _voice(part: Part, number: int, name: str, section: str, missing: bool) -> VoiceEntry:
     """分譜的一列換成樂器表的一列"""
     return VoiceEntry(
-        part.id, number, part.instrument_name.strip(), section, part.md5.strip(), missing, part_headcount(part),
+        part.id, number, name, section, part.md5.strip(), missing, part_headcount(part),
         has_score=has_file(part),
     )

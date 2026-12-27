@@ -94,11 +94,11 @@ class TestImport(LibraryTestCase):
         self.assertEqual(self.field(window, "曲名").text(), "望春風")
         self.assertEqual(self.rows_of(window, "譜"), [
             ["總", "總譜", "00-望春風-總譜.pdf　1 頁", "更改"], ["1", "梆笛", "01-望春風-梆笛.pdf　1 頁", "更改"],
-            ["2", "高笙", "02-望春風-高笙.pdf　1 頁", "更改"], ["3", "揚琴", "03-望春風-揚琴.pdf　1 頁", "更改"],
+            ["2", "高音笙", "02-望春風-高笙.pdf　1 頁", "更改"], ["3", "揚琴", "03-望春風-揚琴.pdf　1 頁", "更改"],
             ["4", "二胡", "04-望春風-二胡.pdf　1 頁", "更改"],
         ])
-        self.click_words(window, "譜", "高笙")
-        self.rename_to(window, "高音笙")
+        self.click_words(window, "譜", "高音笙")
+        self.rename_to(window, "中音笙")
         self.click_words(window, "譜", "揚琴", "更改")
         self.pick_from_menu("不要")
         self.assertIn("3 份分譜　總譜", self.words_on(window))
@@ -108,7 +108,7 @@ class TestImport(LibraryTestCase):
         self.assertTrue(self.button(window, "譜庫").isChecked())
         shown = lambda window: (self.rows_of(window, "曲目"), self.rows_of(window, "樂器表"))
         expected = [["望春風", "鄧雨賢"]], [
-            ["總", "總譜"], ["吹管　2"], ["1", "梆笛"], ["2", "高音笙"], ["拉弦　1"], ["3", "二胡"],
+            ["總", "總譜"], ["吹管　2"], ["1", "梆笛"], ["2", "中音笙"], ["拉弦　1"], ["3", "二胡"],
         ]
         self.assertEqual(shown(window), expected)
         self.assertIn("鄧雨賢　3 個聲部", self.words_on(window))
@@ -139,7 +139,7 @@ class TestImport(LibraryTestCase):
                 way(window)
                 self.wait_for_import_page(window)
                 self.assertEqual(self.field(window, "曲名").text(), "望春風")
-                self.assertEqual([row[1] for row in self.rows_of(window, "譜")], ["總譜", "梆笛", "高笙", "揚琴", "二胡"])
+                self.assertEqual([row[1] for row in self.rows_of(window, "譜")], ["總譜", "梆笛", "高音笙", "揚琴", "二胡"])
 
     def test_everything_can_be_done_with_the_keyboard(self):
         folder = self.folder("0312", "望春風-總譜.pdf", "望春風-高笙.pdf", "望春風-二胡.pdf")
@@ -152,7 +152,7 @@ class TestImport(LibraryTestCase):
         self.press(window, Qt.Key_Tab)
         self.type_words(self.field(window, "作曲"), "鄧雨賢")
         self.press(window, Qt.Key_Tab, Qt.Key_Tab, Qt.Key_Down, Qt.Key_F2)
-        self.rename_to(window, "高音笙")
+        self.rename_to(window, "中音笙")
         self.press(window, Qt.Key_Down, Qt.Key_Return)
         actions = [action.text() for action in QApplication.activePopupWidget().actions()]
         self.assertEqual(actions, ["改聲部名稱", "總譜", "合併譜", "不要"])
@@ -161,7 +161,7 @@ class TestImport(LibraryTestCase):
         self.press(window, Qt.Key_Tab, Qt.Key_Tab, Qt.Key_Return)
         self.wait_for(lambda: "作曲" not in self.words_on(window), "匯入完")
         self.assertEqual(self.rows_of(window, "曲目"), [["望春風（新編）", "鄧雨賢"]])
-        self.assertEqual(self.rows_of(window, "樂器表"), [["總", "總譜"], ["吹管　1"], ["1", "高音笙"], ["拉弦　1"], ["2", "二胡 I"]])
+        self.assertEqual(self.rows_of(window, "樂器表"), [["總", "總譜"], ["吹管　1"], ["1", "中音笙"], ["拉弦　1"], ["2", "二胡 I"]])
         self.assertTrue(self.drawn_list(window, "樂器表").hasFocus())
 
     def press(self, window: QWidget, *keys):
@@ -175,13 +175,13 @@ class TestImport(LibraryTestCase):
         window = self.open_window()
         self.drop(window, self.folder("望春風", *self.FILES))
         self.wait_for_import_page(window)
-        self.click_words(window, "譜", "高笙")
-        self.type_words(self.field(window, "聲部名稱"), "高音笙")
+        self.click_words(window, "譜", "高音笙")
+        self.type_words(self.field(window, "聲部名稱"), "中音笙")
         files = self.drawn_list(window, "譜")
         change = next(text for text in files.texts_in(4) if text.words == "更改").box.center().toPoint()
         self.hold(files, change)
         self.pick_from_menu("不要")
-        self.assertEqual([row[1] for row in self.rows_of(window, "譜")], ["總譜", "梆笛", "高音笙", "揚琴", "不要"])
+        self.assertEqual([row[1] for row in self.rows_of(window, "譜")], ["總譜", "梆笛", "中音笙", "揚琴", "不要"])
 
     def test_the_score_can_be_another_file(self):
         folder = self.folder("望春風", "望春風-總譜.pdf", "望春風-總譜修正.pdf", "望春風-二胡.pdf")
@@ -236,14 +236,14 @@ class TestImport(LibraryTestCase):
         self.drop(window, folder)
         self.wait_for_import_page(window)
         self.assertEqual(self.rows_of(window, "譜"), [
-            ["1", "二胡 I", "1 二胡 I.pdf　1 頁", "重複", "更改"], ["2", "二胡1", "2 二胡1.pdf　1 頁", "重複", "更改"],
+            ["1", "二胡 I", "1 二胡 I.pdf　1 頁", "重複", "更改"], ["2", "二胡 I", "2 二胡1.pdf　1 頁", "重複", "更改"],
             ["3", "中胡", "3 中胡.pdf", "打不開", "更改"], ["4", "高胡", "4 高胡.pdf", "有密碼，打不開", "更改"],
         ])
         self.assertIn("2 份打不開", self.words_on(window))
         self.click_words(window, "譜", "高胡", "更改")
         self.pick_from_menu("不要")
         self.accept(window)
-        self.assertEqual(self.rows_of(window, "樂器表")[2:], [["1", "二胡 I", "重名"], ["2", "二胡1", "重名"], ["3", "中胡", "缺"]])
+        self.assertEqual(self.rows_of(window, "樂器表")[2:], [["1", "二胡 I", "重名"], ["2", "二胡 I", "重名"], ["3", "中胡", "缺"]])
 
     def test_cancelling_leaves_the_catalog_as_it_was(self):
         window = self.open_window()
@@ -302,12 +302,12 @@ class TestImport(LibraryTestCase):
         self.drop(window, self.folder("0312", "望春風-高笙.pdf", "望春風-二胡.pdf"))
         self.wait_for_import_page(window)
         self.type_words(self.field(window, "作曲"), "鄧雨賢")
-        self.click_words(window, "譜", "高笙")
-        self.type_words(self.field(window, "聲部名稱"), "高音笙")  # 還沒按 Enter
+        self.click_words(window, "譜", "高音笙")
+        self.type_words(self.field(window, "聲部名稱"), "中音笙")  # 還沒按 Enter
         self.drop(window, self.folder("總譜", "望春風-總譜.pdf", "封面.jpg"))
         self.wait_for(lambda: "加進 1 份　略過 1 個不是 PDF 的檔" in self.words_on(window), "說加進 1 份")
         self.assertEqual(self.field(window, "作曲").text(), "鄧雨賢")
-        self.assertEqual([row[1] for row in self.rows_of(window, "譜")], ["總譜", "高音笙", "二胡"])
+        self.assertEqual([row[1] for row in self.rows_of(window, "譜")], ["總譜", "中音笙", "二胡"])
         self.assertEqual(self.rows_of(window, "曲目"), [["望春風", "還沒匯入"]])
         self.picker.files = [os.path.join(self.outside, "總譜", "望春風-總譜.pdf")]
         self.click(window, "匯入")

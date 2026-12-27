@@ -30,7 +30,7 @@ from tests.catalog_core_case import add_places, read_as_one, score_folder
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.synthetic_pdfs import file_digest, numbered_pdf
 
-VOICES = ("梆笛", "高笙", "琵琶", "二胡")
+VOICES = ("梆笛", "高音笙", "琵琶", "二胡")
 
 
 class ThrownTestCase(AppWindowTestCase):
@@ -195,7 +195,7 @@ class TestReplacing(ThrownWindowTestCase):
     def test_two_scores_change_places(self):
         first, second = self.score_of("梆笛"), self.score_of("二胡")
         self.look_at("二胡")
-        self.assertEqual(self.open_menu("換成別的譜", "跟別的聲部對調"), ["總譜", "梆笛", "高笙", "琵琶"])
+        self.assertEqual(self.open_menu("換成別的譜", "跟別的聲部對調"), ["總譜", "梆笛", "高音笙", "琵琶"])
         self.close_menus()
         self.pick("梆笛", "換成別的譜", "跟別的聲部對調")
         self.assertEqual((self.score_of("梆笛"), self.score_of("二胡")), (second, first))
@@ -207,12 +207,12 @@ class TestReplacing(ThrownWindowTestCase):
         self.assertEqual((self.missing(), self.said()), (["琵琶"], "刪除了「琵琶」的譜"))
         self.assertIn("缺琵琶的譜", self.on_pane())
         self.assertIn("把 PDF 拖到這裡就補上", self.on_pane())
-        self.assertEqual(self.open_menu("跟別的聲部對調", button="放入譜"), ["總譜", "梆笛", "高笙", "二胡"])
+        self.assertEqual(self.open_menu("跟別的聲部對調", button="放入譜"), ["總譜", "梆笛", "高音笙", "二胡"])
         self.close_menus()
-        self.look_at("高笙")
+        self.look_at("高音笙")
         self.pick("刪除聲部和它的譜")
-        self.assertEqual(self.said(), "刪除了聲部「高笙」和它的譜")
-        self.assertNotIn("高笙", [voice.name for voice in self.core.view.piece(self.piece_id).voices])
+        self.assertEqual(self.said(), "刪除了聲部「高音笙」和它的譜")
+        self.assertNotIn("高音笙", [voice.name for voice in self.core.view.piece(self.piece_id).voices])
 
     def test_a_missing_score_is_put_in_from_the_menu(self):
         self.look_at("琵琶")
@@ -247,7 +247,7 @@ class TestChangedMeanwhile(ThrownWindowTestCase):
     def test_the_voice_that_was_open_when_choosing_a_file_is_the_one_replaced(self):
         """選檔的視窗開著時，背後換了那一份就不換；人看著的換成別的聲部也不會換錯"""
         self.look_at("二胡")
-        others = {voice: self.score_of(voice) for voice in ("梆笛", "高笙", "琵琶")}
+        others = {voice: self.score_of(voice) for voice in ("梆笛", "高音笙", "琵琶")}
         now = []
 
         def choose(_parent):
@@ -377,10 +377,10 @@ class TestChangedMeanwhile(ThrownWindowTestCase):
         return [voice.name for voice in self.core.view.piece(self.piece_id).voices]
 
     def test_a_list_that_moved_between_press_and_release_takes_nothing_back(self):
-        self.remove("梆笛", "高笙")
+        self.remove("梆笛", "高音笙")
         self.window.go(Place.SETTINGS)
         QTest.qWait(50)
-        drawn, place = self.drawn_list(self.window, TestSettings.TITLE), self.button_of("高笙")
+        drawn, place = self.drawn_list(self.window, TestSettings.TITLE), self.button_of("高音笙")
         QTest.mousePress(drawn.viewport(), Qt.LeftButton, pos=place)
         self.remove("琵琶")  # 新的在最上面，按著的那一列往下移
         QTest.qWait(50)
@@ -389,7 +389,7 @@ class TestChangedMeanwhile(ThrownWindowTestCase):
         self.assertEqual(self.names(), ["二胡"])
 
     def test_pressing_twice_takes_back_only_the_one_that_was_there(self):
-        self.remove("梆笛", "高笙", "琵琶")
+        self.remove("梆笛", "高音笙", "琵琶")
         self.window.go(Place.SETTINGS)
         QTest.qWait(50)
         drawn, place = self.drawn_list(self.window, TestSettings.TITLE), self.button_of("琵琶")
@@ -402,7 +402,7 @@ class TestChangedMeanwhile(ThrownWindowTestCase):
         self.assertEqual(self.names(), ["琵琶", "二胡"])
 
     def test_what_is_on_the_settings_page_stays_put_when_something_new_arrives(self):
-        self.remove("梆笛", "高笙")
+        self.remove("梆笛", "高音笙")
         self.window.go(Place.SETTINGS)
         QTest.qWait(50)
         drawn = self.drawn_list(self.window, TestSettings.TITLE)
@@ -755,14 +755,14 @@ class TestSettings(ThrownWindowTestCase):
         self.replace("二胡")
         self.look_at("琵琶")
         self.pick("刪除這份譜")
-        self.look_at("高笙")
+        self.look_at("高音笙")
         self.pick("刪除聲部和它的譜")
         self.assertCountEqual(self.listed(), [
-            ["高笙", "將進酒", "拿回來"], ["琵琶的譜", "將進酒", "拿回來"], ["二胡的譜", "將進酒", "換回…"],
+            ["高音笙", "將進酒", "拿回來"], ["琵琶的譜", "將進酒", "拿回來"], ["二胡的譜", "將進酒", "換回…"],
         ])
         self.click_words(self.window, self.TITLE, "琵琶的譜", "拿回來")
         self.assertEqual((self.missing(), self.said()), ([], "「將進酒」的琵琶的譜拿回來了"))
-        self.click_words(self.window, self.TITLE, "高笙", "拿回來")
+        self.click_words(self.window, self.TITLE, "高音笙", "拿回來")
         self.assertEqual([voice.name for voice in self.core.view.piece(self.piece_id).voices], [*VOICES])
         now = self.score_of("二胡")
         self.click_words(self.window, self.TITLE, "二胡的譜", "換回…")

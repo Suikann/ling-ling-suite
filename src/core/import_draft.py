@@ -28,9 +28,10 @@ from core.catalog_namesakes import Answer, Asks, Choice, Question, Wanted, Way
 from core.constants import CompressionProblem
 from core.import_folders import FolderBatch, FoundFile
 from core.import_guess import FileGuess, Number, guess, split_form
+from core.instrument_book import InstrumentBook
 from core.movement_guess import MovementName, movement_from
 from core.paths import exact_path_key
-from core.score_order import names_an_instrument, orchestra_of, placement
+from core.score_order import names_an_instrument
 from core.voice_names import duplicate_rows, same_voice
 
 
@@ -78,7 +79,7 @@ class DraftFile:
     Attributes:
         file: 使用者電腦上的檔
         kind: 是什麼
-        voice: 聲部名稱；看不出來的先拿檔名剩下的字，不會是空的
+        voice: 聲部名稱，存進譜庫的寫法（core/instrument_book.py 的 full）；看不出來的先拿檔名剩下的字，不會是空的
         certain: voice 是檔名寫的，或人改過的；不是時要請人看一下
         number: 檔名開頭的編號；沒有時為 None
     """
@@ -172,33 +173,39 @@ class ImportDraft:
         folder: 資料夾寫的曲名
     """
 
-    def __init__(self, title: str, files: Sequence[DraftFile], folder: str = ""):
+    def __init__(self, title: str, files: Sequence[DraftFile], folder: str = "", book: Optional[InstrumentBook] = None):
         """
         Args:
             title: 曲名
             files: 每一份檔
             folder: 資料夾寫的曲名
+            book: 譜庫的樂器對照；省略時是內建的
         """
         self.about = About(title)
         self.movement = ""
         self.folder = folder
         self._files = list(files)
+        self._book = book or InstrumentBook()
 
     @classmethod
-    def guessed(cls, files: Sequence[ScoreFile], folder: str, scores: Collection[int] = ()) -> "ImportDraft":
+    def guessed(
+        cls, files: Sequence[ScoreFile], folder: str, scores: Collection[int] = (), book: Optional[InstrumentBook] = None,
+    ) -> "ImportDraft":
         """從檔名猜好的一首；打不開、又看不出是哪個聲部的檔先當成不要
 
         Args:
             files: 每一份 PDF
             folder: 它們所在的資料夾名稱
             scores: 哪幾份放在「總譜」資料夾裡
+            book: 譜庫的樂器對照；省略時是內建的
         """
-        found = guess([os.path.basename(file.path) for file in files], folder, scores)
+        book = book or InstrumentBook()
+        found = guess([os.path.basename(file.path) for file in files], folder, scores, book.knows)
         few = sum(not each.is_score for each in found.files) <= _MOST_COMBINED
         return cls(found.title, [
-            DraftFile(file, _kind_of(file, each, few), each.voice, each.certain, each.number)
+            DraftFile(file, _kind_of(file, each, few, book), _full(book, each), each.certain, each.number)
             for file, each in zip(files, found.files)
-        ], folder)
+        ], folder, book)
 
     @property
     def title(self) -> str:
@@ -244,11 +251,11 @@ class ImportDraft:
     @property
     def files(self) -> List[DraftFile]:
         """全部的檔，依匯入後的先後：總譜、合併譜、分譜、不要的"""
-        orchestra = orchestra_of(file.voice for file in self._files if file.kind is FileKind.PART)
+        orchestra = self._book.orchestra_of(file.voice for file in self._files if file.kind is FileKind.PART)
 
         def place(file: DraftFile):
             """排序鍵：有編號的照編號，在沒有編號的前面"""
-            order = (0, *file.number, 0) if file.number else (1, *placement(file.voice, orchestra))
+            order = (0, *file.number, 0) if file.number else (1, *self._book.placement(file.voice, orchestra))
             return list(FileKind).index(file.kind), order
         return sorted(self._files, key=place)
 
@@ -314,8 +321,12 @@ class ImportDraft:
         file.kind = kind
 
     def rename(self, file: DraftFile, voice: str) -> None:
-        """改這份分譜是哪個聲部"""
-        file.voice, file.certain = voice.strip(), True
+        """改這份分譜是哪個聲部；打的換成全名，編號寫羅馬數字"""
+        file.voice, file.certain = self._book.full(voice), True
+
+    def written(self, file: DraftFile) -> str:
+        """這份分譜的聲部寫成什麼，照譜庫選的語言；看不出來的照檔名剩下的字"""
+        return self._book.writer(each.voice for each in self.parts)(file.voice) if file.certain else file.voice
 
     def add(self, other: "ImportDraft") -> int:
         """把之後再放進來的檔併進這一首；原本的檔、曲名與作曲家都照人改過的
@@ -340,7 +351,7 @@ class ImportDraft:
                 known.kind = FileKind.PART if known.kind is FileKind.SKIP else known.kind
             known.file = each.file
         # 連同原本的一起猜：只有一兩份時看不出哪一段是曲名
-        found = guess([file.name for file in (*self._files, *new)], "").files[len(self._files):]
+        found = guess([file.name for file in (*self._files, *new)], "", knows=self._book.knows).files[len(self._files):]
         few = sum(file.kind in (FileKind.PART, FileKind.COMBINED) for file in (*self._files, *new)) <= _MOST_COMBINED
         for each, again in zip(new, found):
             self._join(each, again, few)
@@ -355,8 +366,8 @@ class ImportDraft:
             few: 總譜以外只有一兩份
         """
         again = replace(again, is_score=file.kind is FileKind.SCORE and not self.has_score)
-        file.voice, file.certain, file.number = again.voice, again.certain, again.number
-        file.kind = _kind_of(file.file, again, few)
+        file.voice, file.certain, file.number = _full(self._book, again), again.certain, again.number
+        file.kind = _kind_of(file.file, again, few, self._book)
         if file.file.defect is None:
             for old in self._files:
                 same = old.kind is file.kind and (file.kind is not FileKind.PART or same_voice(old.voice, file.voice))
@@ -398,15 +409,18 @@ class ImportBatch:
         self.set_suite(is_suite)
 
     @classmethod
-    def read(cls, batch: FolderBatch, look: Callable[[FoundFile], ScoreFile]) -> "ImportBatch":
+    def read(
+        cls, batch: FolderBatch, look: Callable[[FoundFile], ScoreFile], book: Optional[InstrumentBook] = None,
+    ) -> "ImportBatch":
         """放在同一層的幾首，猜好每一首
 
         Args:
             batch: 哪幾首
             look: 看一份有幾頁、打不打得開
+            book: 譜庫的樂器對照；省略時是內建的
         """
         return cls.guessed(batch.title, [
-            (ImportDraft.guessed([look(file) for file in group.files], group.title, group.scores), group.movement)
+            (ImportDraft.guessed([look(file) for file in group.files], group.title, group.scores, book), group.movement)
             for group in batch.groups
         ], batch.are_movements)
 
@@ -513,16 +527,23 @@ def more_of(draft: ImportDraft, read: Sequence[ImportBatch], is_loose: bool) -> 
     return drafts[0] if is_same else None
 
 
-def _kind_of(file: ScoreFile, found: FileGuess, few: bool) -> FileKind:
+def _full(book: InstrumentBook, found: FileGuess) -> str:
+    """檔名寫的聲部換成全名；看不出來的照原樣"""
+    return book.full(found.voice) if found.certain else found.voice
+
+
+def _kind_of(file: ScoreFile, found: FileGuess, few: bool, book: InstrumentBook) -> FileKind:
     """剛讀進來的檔先當成什麼：打不開的，看得出是總譜或哪個聲部才留著
 
     Args:
         file: 哪一份
         found: 從檔名猜的
         few: 總譜以外只有一兩份：頁數多、看不出是哪種樂器的才像合併譜
+        book: 譜庫的樂器對照
     """
     if found.is_score:
         return FileKind.SCORE
-    if few and (file.pages > 1 and found.is_set or file.pages > _LONG_PART and not names_an_instrument(found.voice)):
+    is_named = names_an_instrument(found.voice) or book.knows(found.voice)
+    if few and (file.pages > 1 and found.is_set or file.pages > _LONG_PART and not is_named):
         return FileKind.COMBINED
     return FileKind.PART if found.certain or not file.defect else FileKind.SKIP

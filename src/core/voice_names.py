@@ -48,7 +48,7 @@ def voice_key(name: str) -> VoiceKey:
     """
     text = _folded(name)
     text = _TRAILING_SEPARATORS.sub("", text)
-    stem, number = _split_number(text)
+    stem, number = split_number(text)
     return _SEPARATOR_RUN.sub("", stem), number
 
 
@@ -78,12 +78,12 @@ def instrument_name(name: str) -> str:
 def bare_instrument_key(name: str) -> str:
     """聲部是哪種樂器的比對鍵，連後面的括號與每一個結尾編號都去掉：「新笛 I、II」跟「新笛」相同，「揚琴（線譜）」跟「揚琴」相同
 
-    聲部組對照用（core/shared_sections.py）；是不是同一個聲部仍看 voice_key。
+    樂器對照用（core/instrument_book.py）；是不是同一個聲部仍看 voice_key。
     """
     text = _folded(name).replace(",", "、")
     text, number = _BRACKETED.sub("", text) or text, 0
     while number is not None:
-        text, number = _split_number(_TRAILING_SEPARATORS.sub("", text))
+        text, number = split_number(_TRAILING_SEPARATORS.sub("", text))
     return _SEPARATOR_RUN.sub("", text)
 
 
@@ -145,8 +145,17 @@ def _folded(name: str) -> str:
     return unicodedata.normalize("NFKC", name).casefold()
 
 
-def _split_number(text: str) -> Tuple[str, Optional[int]]:
-    """切出結尾的編號段；前面沒有其他內容時不算編號"""
+def words_key(name: str) -> str:
+    """整串的比對鍵：全形半形、大小寫、空白與分隔符號不分，結尾的編號不切出來；樂器的別的寫法這樣比（core/instrument_book.py）"""
+    return _SEPARATOR_RUN.sub("", _folded(name))
+
+
+def split_number(text: str) -> Tuple[str, Optional[int]]:
+    """切出結尾的編號段；前面沒有其他內容時不算編號
+
+    Args:
+        text: 已經全形轉半形、不分大小寫的，結尾沒有分隔符號
+    """
     digits = _TRAILING_DIGITS.search(text)
     if digits and digits.start() > 0:
         return text[:digits.start()], int(digits.group())

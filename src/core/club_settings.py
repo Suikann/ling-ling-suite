@@ -9,10 +9,16 @@
     set_file_format(edits, "{序號}-{聲部}")
     file_format(state.rows)                 # 寫著的，沒有寫時是預設的
 """
-from core.catalog_constants import CLUB_SETTING_FILE_NAMES, CLUB_SETTING_KEY, CLUB_SETTING_VALUE, SHEET_CLUB_SETTINGS
+from core.catalog_constants import (
+    CLUB_SETTING_FILE_NAMES, CLUB_SETTING_KEY, CLUB_SETTING_VALUE, CLUB_SETTING_VOICE_LANGUAGE, SHEET_CLUB_SETTINGS,
+)
 from core.catalog_edits import SheetEdits
 from core.catalog_rows import Rows, core_records
+from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.file_name_format import DEFAULT_FORMAT, FormatProblem, format_in, format_problem
+
+# 聲部名稱寫哪種語言：代碼 → 試算表上的寫法（譜庫目錄是中文的、英文的），兩種都認
+_LANGUAGES = {LOCALE_ZH_TW: ("中文", "Chinese"), LOCALE_EN: ("英文", "English")}
 
 
 class BadFormat(Exception):
@@ -42,6 +48,23 @@ def set_file_format(edits: SheetEdits, template: str) -> None:
     if problem is not None:
         raise BadFormat(problem)
     _put(edits, CLUB_SETTING_FILE_NAMES, format_in(template.strip(), edits.locale), format_in(DEFAULT_FORMAT, edits.locale))
+
+
+def voice_language(rows: Rows) -> str:
+    """聲部名稱寫哪種語言（介面語言的代碼）；沒有寫、看不懂時是中文"""
+    typed = rows.get(SHEET_CLUB_SETTINGS, {}).get(CLUB_SETTING_VOICE_LANGUAGE, {}).get(CLUB_SETTING_VALUE, "")
+    return next((language for language, names in _LANGUAGES.items() if typed.strip().casefold() in map(str.casefold, names)), LOCALE_ZH_TW)
+
+
+def set_voice_language(edits: SheetEdits, language: str) -> None:
+    """改聲部名稱寫哪種語言，照譜庫目錄的語言寫；跟現在一樣的不寫
+
+    Args:
+        edits: 這次改動
+        language: 介面語言的代碼
+    """
+    place = tuple(_LANGUAGES).index(edits.locale)
+    _put(edits, CLUB_SETTING_VOICE_LANGUAGE, _LANGUAGES[language][place], _LANGUAGES[LOCALE_ZH_TW][place])
 
 
 def _put(edits: SheetEdits, key: str, value: str, default: str) -> None:

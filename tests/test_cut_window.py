@@ -32,7 +32,7 @@ from ui.app.score_pane import ScorePane
 from ui.app.window import AppWindow, Place
 
 SHEET = "樂器表"
-VOICES = ("梆笛", "高笙", "古箏", "高胡", "二胡", "中胡")
+VOICES = ("梆笛", "高音笙", "古箏", "高胡", "二胡", "中胡")
 
 
 class CutWindowCase(AppWindowTestCase):
@@ -168,14 +168,14 @@ class TestCutting(CutWindowCase):
         sheet = self.cutting(window)
         for page in (2, 4, 5, 6, 8):
             self.press_page(sheet, page)
-        self.assertEqual(self.given(window), {"梆笛": "1", "高笙": "2–3", "古箏": "4", "高胡": "5", "二胡": "6–7", "中胡": "8"})
+        self.assertEqual(self.given(window), {"梆笛": "1", "高音笙": "2–3", "古箏": "4", "高胡": "5", "二胡": "6–7", "中胡": "8"})
         self.press_page(sheet, 4)  # 接回再切開，正在切的就是它
         self.press_page(sheet, 4)
         self.click_words(window, SHEET, "高胡")
-        self.assertEqual(self.given(window), {"梆笛": "1", "高笙": "2–3", "高胡": "4", "二胡": "5", "中胡": "6–7", "古箏": "8"})
+        self.assertEqual(self.given(window), {"梆笛": "1", "高音笙": "2–3", "高胡": "4", "二胡": "5", "中胡": "6–7", "古箏": "8"})
         self.accept(window, 6)
-        self.assertEqual(self.contents(), {"梆笛": "1", "高笙": "2 3", "古箏": "8", "高胡": "4", "二胡": "5", "中胡": "6 7"})
-        self.assertEqual([row[1] for row in self.rows_of(window, SHEET) if len(row) > 1][:3], ["總譜", "梆笛", "高笙"])
+        self.assertEqual(self.contents(), {"梆笛": "1", "高音笙": "2 3", "古箏": "8", "高胡": "4", "二胡": "5", "中胡": "6 7"})
+        self.assertEqual([row[1] for row in self.rows_of(window, SHEET) if len(row) > 1][:3], ["總譜", "梆笛", "高音笙"])
         self.assertEqual(self.catalogs.core.view.piece(self.piece).combined, ())
 
     def test_the_first_new_score_is_open_afterwards_and_one_press_undoes_it_all(self):
@@ -204,15 +204,15 @@ class TestCutting(CutWindowCase):
         window = self.window_with_combined()
         sheet = self.cutting(window)
         self.press_page(sheet, 3)
-        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "3–8"})
-        self.point_at_row(window, "高笙")
-        self.click_words(window, SHEET, "高笙", "這份裡沒有")
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高音笙": "3–8"})
+        self.point_at_row(window, "高音笙")
+        self.click_words(window, SHEET, "高音笙", "這份裡沒有")
         self.leave_row(window)
-        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "這份裡沒有", "古箏": "3–8"})
-        self.point_at_row(window, "高笙")
-        self.click_words(window, SHEET, "高笙", "這份裡有")
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高音笙": "這份裡沒有", "古箏": "3–8"})
+        self.point_at_row(window, "高音笙")
+        self.click_words(window, SHEET, "高音笙", "這份裡有")
         self.leave_row(window)
-        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "3–8"})
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高音笙": "3–8"})
 
     def point_at_row(self, window: AppWindow, voice: str):
         """鍵盤走到那一列，看得到右邊的按鈕"""
@@ -280,11 +280,11 @@ class TestCutting(CutWindowCase):
         self.click_words(window, SHEET, "古箏")
         self.assertEqual(self.button(window, "切譜").property("kind"), "plain")
         sheet = self.cutting(window)
-        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "3–4", "古箏": "5–8"})
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高音笙": "3–4", "古箏": "5–8"})
         self.assertEqual(self.drawn_list(window, SHEET).chosen(), self.catalogs.core.view.piece(self.piece).voices[2].part_id)
         self.press_page(sheet, 6)
         self.accept(window, 4)
-        self.assertEqual(self.contents(), {"梆笛": "1 2", "高笙": "3 4", "古箏": "5", "高胡": "6 7 8", "二胡": "", "中胡": ""})
+        self.assertEqual(self.contents(), {"梆笛": "1 2", "高音笙": "3 4", "古箏": "5", "高胡": "6 7 8", "二胡": "", "中胡": ""})
         self.assertEqual(self.catalogs.core.view.piece(self.piece).voices[0].md5, kept)
 
     def test_a_pdf_that_cannot_be_opened_says_why(self):
@@ -308,7 +308,7 @@ class TestOtherScores(CutWindowCase):
         numbered_pdf(os.path.join(folder, "望春風-弦樂分譜.pdf"), "X", pages=4)
         core = self.open_core()
         self.piece = core.import_piece(read_as_one(core, [folder]).chosen())
-        core.use_preset(self.piece, "", ("梆笛", "高笙", "高胡", "二胡"))
+        core.use_preset(self.piece, "", ("梆笛", "高音笙", "高胡", "二胡"))
         window = self.open_window()
         self.activate(window)
         return window
@@ -326,11 +326,11 @@ class TestOtherScores(CutWindowCase):
             self.press_page(sheet, page)
             self.accept(window, 2)
         before = self.contents()
-        self.assertEqual(before, {"梆笛": "1 2 3", "高笙": "4 5 6", "高胡": "1 2", "二胡": "3 4"})
-        self.click_words(window, SHEET, "高笙")
+        self.assertEqual(before, {"梆笛": "1 2 3", "高音笙": "4 5 6", "高胡": "1 2", "二胡": "3 4"})
+        self.click_words(window, SHEET, "高音笙")
         sheet = self.cutting(window)
         self.press_page(sheet, 5)
-        self.assertEqual(self.given(window), {"梆笛": "1–3", "高笙": "4", "高胡": "已有譜", "二胡": "已有譜"})
+        self.assertEqual(self.given(window), {"梆笛": "1–3", "高音笙": "4", "高胡": "已有譜", "二胡": "已有譜"})
         self.assertIn("選聲部", ["".join(sheet.name_lines(4))])
         self.click(window, "取消")
         self.assertEqual(self.contents(), before)
@@ -344,7 +344,7 @@ class TestOtherScores(CutWindowCase):
         self.click_words(window, SHEET, "合併譜")
         self.cutting(window)
         self.mark(window, "高胡")
-        expected = {"梆笛": "已有譜", "高笙": "已有譜", "高胡": "這份裡沒有", "二胡": "1–4"}
+        expected = {"梆笛": "已有譜", "高音笙": "已有譜", "高胡": "這份裡沒有", "二胡": "1–4"}
         self.assertEqual(self.given(window), expected)
         self.click(window, "譜庫")
         self.click(window, "接著切")
@@ -366,26 +366,26 @@ class TestOtherScores(CutWindowCase):
         self.assertEqual([row[2] for row in self.rows_of(window, t("library.sheet"))], ["Not here", "Has a score", "Not here", "1–4"])
 
     def test_a_score_changed_since_is_seen_to_stay(self):
-        """高笙切好之後換過譜：再切時留著換過的，左邊看得出 3–4 沒有放進去，份數也不算它"""
+        """高音笙切好之後換過譜：再切時留著換過的，左邊看得出 3–4 沒有放進去，份數也不算它"""
         window = self.window_with_combined()
         sheet = self.cutting(window)
         for page in (3, 5):
             self.press_page(sheet, page)
         self.accept(window, 3)
         window._toast.hide()
-        self.put_score("高笙", numbered_pdf(os.path.join(self.outside, "改過.pdf"), "N"))
+        self.put_score("高音笙", numbered_pdf(os.path.join(self.outside, "改過.pdf"), "N"))
         self.app.processEvents()
         self.click_words(window, SHEET, "梆笛")
         sheet = self.cutting(window)
-        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "留著現在的譜", "古箏": "5–8"})
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高音笙": "留著現在的譜", "古箏": "5–8"})
         self.assertTrue(self.button(window, "切好 2 份").isEnabled())
         self.press_page(sheet, 4)  # 頁不一樣了，就會換掉
-        self.assertEqual(self.given(window)["高笙"], "換成 3")
+        self.assertEqual(self.given(window)["高音笙"], "換成 3")
         self.press_page(sheet, 4)
         self.press_page(sheet, 7)
         self.accept(window, 3)
         self.assertEqual({name: pages for name, pages in self.contents().items() if pages}, {
-            "梆笛": "1 2", "高笙": "1", "古箏": "5 6", "高胡": "7 8",
+            "梆笛": "1 2", "高音笙": "1", "古箏": "5 6", "高胡": "7 8",
         })
 
     def mark(self, window: AppWindow, voice: str):
@@ -581,7 +581,7 @@ class TestKeyboard(CutWindowCase):
         for _page in range(5):
             QTest.keyClick(sheet, Qt.Key_Up)
         QTest.keyClick(sheet, Qt.Key_Space)
-        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "3–7"})
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高音笙": "3–7"})
         QTest.keyClick(sheet, Qt.Key_F2)
         self.pick_from_menu("二胡")
         self.assertEqual(self.given(window), {"梆笛": "1–2", "二胡": "3–7"})
@@ -594,7 +594,7 @@ class TestKeyboard(CutWindowCase):
         for key in (Qt.Key_Down, Qt.Key_Delete, Qt.Key_Down, Qt.Key_Down, Qt.Key_Return):
             QTest.keyClick(drawn, key)
         drawn.setProperty("tabbed", False)
-        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "這份裡沒有", "高胡": "3–7"})
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高音笙": "這份裡沒有", "高胡": "3–7"})
         accept = self.button(window, "切好 2 份")
         accept.setFocus(Qt.TabFocusReason)
         QTest.keyClick(accept, Qt.Key_Return)
@@ -614,7 +614,7 @@ class TestKeyboard(CutWindowCase):
         self.assertEqual(drawn.chosen(), voices["梆笛"])
         for _page in range(3):
             QTest.keyClick(sheet, Qt.Key_Down)
-        self.assertEqual(drawn.chosen(), voices["高笙"])
+        self.assertEqual(drawn.chosen(), voices["高音笙"])
         self.click_words(window, SHEET, "二胡")
         self.assertEqual(self.given(window), {"梆笛": "1–2", "二胡": "3–5", "中胡": "6–8"})
         QTest.keyClick(sheet, Qt.Key_Home)
@@ -648,12 +648,12 @@ class TestLeaving(CutWindowCase):
         self.press_page(sheet, 3)
         self.click(window, "演出")
         self.click(window, "譜庫")
-        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "3–8"})
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高音笙": "3–8"})
         self.click(window, "譜庫")  # 已經在譜庫：回到曲目與樂器表
         self.assertIn(["合", "合併譜", "切到一半"], self.rows_of(window, SHEET))
         self.click(window, "接著切")
         self.opened(window)
-        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "3–8"})
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高音笙": "3–8"})
 
     def test_closing_and_opening_again_goes_on_where_it_was(self):
         window = self.window_with_combined()
@@ -665,7 +665,7 @@ class TestLeaving(CutWindowCase):
         self.click_words(window, SHEET, "合併譜")
         self.click(window, "接著切")
         self.opened(window)
-        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "3–8"})
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高音笙": "3–8"})
 
     def test_a_cancelled_cut_can_be_taken_back(self):
         window = self.window_with_combined()
@@ -674,7 +674,7 @@ class TestLeaving(CutWindowCase):
         self.assertIn("取消了切譜", self.words_on(window))
         self.click(window._toast, "復原")
         self.opened(window)
-        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "3–8"})
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高音笙": "3–8"})
         self.click(window, "取消")
         window._toast.hide()
         self.cutting(window)
@@ -708,7 +708,7 @@ class TestLeaving(CutWindowCase):
             if error is not None:
                 self.click(window, "接著切")
                 self.opened(window)
-        self.assertEqual(self.contents()["高笙"], "3 4 5 6 7 8")
+        self.assertEqual(self.contents()["高音笙"], "3 4 5 6 7 8")
         self.assertEqual(self.button(window, "切譜").text(), "切譜")
 
     def test_what_was_deleted_while_it_is_being_taken_is_what_it_says(self):
@@ -716,7 +716,7 @@ class TestLeaving(CutWindowCase):
         voice_gone, pdf_gone = "「望春風」沒有切好：有聲部被別台電腦刪掉了", "要切的譜已經不在了"
         for is_away in (False, True):
             for delete, expected, other in (
-                (lambda: self.catalogs.core.remove_voice(self.voice("高笙")), voice_gone, pdf_gone),
+                (lambda: self.catalogs.core.remove_voice(self.voice("高音笙")), voice_gone, pdf_gone),
                 (self.take_everything_back, pdf_gone, voice_gone),
             ):
                 with self.subTest(expected=expected, is_away=is_away):
@@ -801,10 +801,10 @@ class TestLeaving(CutWindowCase):
         core = self.catalogs.core
         core.rename_voice(core.view.piece(self.piece).voices[0].part_id, "曲笛")
         self.app.processEvents()
-        self.assertEqual(self.given(window), {"曲笛": "1–2", "高笙": "3–8"})
+        self.assertEqual(self.given(window), {"曲笛": "1–2", "高音笙": "3–8"})
         added = core.add_voice(self.piece, "", "新笛", core.view.piece(self.piece).voices[0].part_id)
         self.app.processEvents()
-        self.assertEqual(self.given(window), {"曲笛": "1–2", "高笙": "3–8"})  # 不會移一格
+        self.assertEqual(self.given(window), {"曲笛": "1–2", "高音笙": "3–8"})  # 不會移一格
         core.remove_voice(added)
         core.undo()
         core.undo()
@@ -877,7 +877,7 @@ class TestChangedMeanwhile(CutWindowCase):
         sheet = self.cutting(window)
         self.press_twice(sheet.viewport(), sheet.page_box(2).center().toPoint())
         QTest.qWait(30)
-        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "3–8"})
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高音笙": "3–8"})
 
     def test_a_key_does_not_fall_on_the_next_voice(self):
         for key in (Qt.Key_Delete, Qt.Key_Return):
@@ -908,21 +908,21 @@ class TestChangedMeanwhile(CutWindowCase):
         self.assertEqual(self.given(window), {"梆笛": "1–8"})
 
     def test_what_the_button_said_is_what_is_taken(self):
-        """按下時寫「切好 2 份」，放開之前高笙在別處有了譜：變成會換掉一份，這一下不算"""
+        """按下時寫「切好 2 份」，放開之前高音笙在別處有了譜：變成會換掉一份，這一下不算"""
         window = self.window_with_combined()
         self.press_page(self.cutting(window), 3)
         button = self.button(window, "切好 2 份")
         path = numbered_pdf(os.path.join(self.outside, "別處來的.pdf"), "O")
         QTest.mousePress(button, Qt.LeftButton)
-        self.change(lambda: self.put_score("高笙", path))
+        self.change(lambda: self.put_score("高音笙", path))
         self.assertEqual(button.text(), "切好 2 份，換掉 1 份")
         QTest.mouseRelease(button, Qt.LeftButton)
         QTest.qWait(50)
         self.assertTrue(window._catalog.is_cutting)
-        self.assertEqual(self.contents()["高笙"], "1")
+        self.assertEqual(self.contents()["高音笙"], "1")
         self.click(window, "切好 2 份，換掉 1 份")
         self.wait_for(lambda: "切好 2 份" in self.words_on(window), "切好")
-        self.assertEqual(self.contents()["高笙"], "3 4 5 6 7 8")
+        self.assertEqual(self.contents()["高音笙"], "3 4 5 6 7 8")
 
     def test_the_cut_button_only_opens_what_was_shown_when_pressed(self):
         window = self.window_with_combined()
@@ -931,7 +931,7 @@ class TestChangedMeanwhile(CutWindowCase):
         self.click_words(window, SHEET, "梆笛")
         button = self.button(window, "切譜")
         QTest.mousePress(button, Qt.LeftButton)
-        self.change(lambda: self.catalogs.core.remove_voice(self.voice("梆笛")))  # 接著看的是高笙，也有譜
+        self.change(lambda: self.catalogs.core.remove_voice(self.voice("梆笛")))  # 接著看的是高音笙，也有譜
         self.assertTrue(button.isVisible())
         QTest.mouseRelease(button, Qt.LeftButton)
         QTest.qWait(30)
@@ -949,7 +949,7 @@ class TestUndoingHere(CutWindowCase):
         self.press_page(sheet, 3)
         self.name(sheet, 3, "二胡")
         self.click(window, "復原")
-        self.assertEqual(self.given(window), {"梆笛": "1–2", "高笙": "3–8"})
+        self.assertEqual(self.given(window), {"梆笛": "1–2", "高音笙": "3–8"})
         QTest.keyClick(sheet, Qt.Key_Z, Qt.ControlModifier)
         self.assertEqual(self.given(window), {"梆笛": "1–8"})
         self.assertFalse(undo.isEnabled())
@@ -1032,7 +1032,7 @@ class TestLooks(CutWindowCase):
         self.assertEqual(shown(), ["切譜", "收起譜"])
         self.press_page(self.cutting(window), 3)
         self.accept(window, 2)
-        self.click_words(window, SHEET, "高笙")
+        self.click_words(window, SHEET, "高音笙")
         self.assertEqual(shown(), ["更多", "收起譜"])
         self.click(pane, "更多")
         self.pick_from_menu("切譜")

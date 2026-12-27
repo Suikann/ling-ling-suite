@@ -14,6 +14,7 @@ from core.catalog_constants import REGISTER, SHEET_EDITIONS, SHEET_MOVEMENTS, SH
 from core.catalog_models import is_true
 from core.catalog_rows import Rows
 from core.catalog_state import CatalogState
+from core.instrument_book import VoiceWords
 from core.movement_names import movement_numeral, movement_title
 
 
@@ -70,7 +71,7 @@ def score_place(rows: Rows, part_id: str) -> ScorePlace:
     if title and movement is not None:
         title = movement_title(title, movement_numeral(movement["movement_number"]), movement["name"].strip())
     return ScorePlace(
-        piece_id, part["movement_id"], part_id, title, part["instrument_name"].strip(), is_true(part["is_combined"]),
+        piece_id, part["movement_id"], part_id, title, VoiceWords(rows).of(part), is_true(part["is_combined"]),
     )
 
 
@@ -98,6 +99,7 @@ def wanted_scores(state: CatalogState, before: Sequence[WantedScore] = ()) -> Li
     order = {piece_id: number for number, piece_id in enumerate(rows[SHEET_PIECES])}
     spots: Dict[Tuple[str, str], Tuple[str, str, int]] = {}  # （版本，樂章）→ 曲目、曲名、排在第幾首
     found: List[Tuple[int, WantedScore]] = []
+    voices = VoiceWords(rows)
     for part_id, part in rows[SHEET_PARTS].items():
         file_id = part["drive_file_id"].strip()
         if not file_id:
@@ -107,7 +109,7 @@ def wanted_scores(state: CatalogState, before: Sequence[WantedScore] = ()) -> Li
             place = score_place(rows, part_id)
             spots[spot] = place.piece_id, place.title, order.get(place.piece_id, len(order))
         piece_id, title, number = spots[spot]
-        md5, voice, score = part["md5"].strip(), part["instrument_name"].strip(), known.get(part_id)
+        md5, voice, score = part["md5"].strip(), voices.of(part), known.get(part_id)
         wanted = (file_id, md5, piece_id, spot[1], title, voice)
         if score is None or wanted != (score.file_id, score.md5, *_shown(score.place)):
             score = WantedScore(file_id, md5, ScorePlace(piece_id, spot[1], part_id, title, voice, is_true(part["is_combined"])))

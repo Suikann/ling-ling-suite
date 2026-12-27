@@ -26,6 +26,7 @@ from core.catalog_register import add_score, file_cells
 from core.catalog_rows import Row, Rows
 from core.catalog_voices import named_parts
 from core.cutting import SCORE_VOICE, Cutting, packed_cutting, unpacked_cutting
+from core.instrument_edits import book_in
 from core.voice_edits import NotThere, add_voice
 
 # 曲名與後面的字中間的
@@ -114,7 +115,7 @@ class CutVoice(NamedTuple):
     Attributes:
         part_id: 分譜的編號
         number: 序號，從 1 起算
-        name: 聲部名稱
+        name: 聲部名稱，照譜庫選的語言寫
         has_score: 現在有譜
     """
     part_id: str
@@ -246,11 +247,12 @@ def cut_voices(edits: SheetEdits, rows: Rows, draft: CutDraft) -> List[CutVoice]
     if source is None:
         raise NotThere(draft.part_id)
     _add_voices(edits, draft)
+    written = book_in(edits).writer(row["instrument_name"] for _number, row in _rows(edits) if row["edition_id"] == source["edition_id"])
     here = [
         (number, Part(**{key: row[key] for key in _VOICE_KEYS})) for number, row in _rows(edits) if _place(row) == _place(source)
     ]
     return [
-        CutVoice(part.id, place, part.instrument_name.strip(), bool(part.md5))
+        CutVoice(part.id, place, written(part.instrument_name), bool(part.md5))
         for place, (_row, part) in enumerate(named_parts(here), start=1)
     ]
 

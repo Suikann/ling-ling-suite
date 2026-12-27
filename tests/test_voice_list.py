@@ -322,14 +322,14 @@ class TestEditingInPlace(SheetTestCase):
         drawn = self.drawn_list(window, "樂器表")
         self.assertEqual(self.chosen(window), "低音提琴")
         self.assertTrue(drawn.viewport().rect().contains(self.place_of(window, "低音提琴")))
-        self.click_words(window, "樂器表", "二胡 5")
-        self.click_words(window, "樂器表", "二胡 5")
+        self.click_words(window, "樂器表", "二胡 V")
+        self.click_words(window, "樂器表", "二胡 V")
         self.type_words(self.editor(window), "梆笛")
         self.editor(window).completer().popup().hide()
-        self.click_words(window, "樂器表", "二胡 6")  # 人已經去看別列，不拉走
+        self.click_words(window, "樂器表", "二胡 VI")  # 人已經去看別列，不拉走
         self.settle()
-        self.assertEqual(self.chosen(window), "二胡 6")
-        self.assertTrue(drawn.viewport().rect().contains(self.place_of(window, "二胡 6")))
+        self.assertEqual(self.chosen(window), "二胡 VI")
+        self.assertTrue(drawn.viewport().rect().contains(self.place_of(window, "二胡 VI")))
 
     def test_undo_below_never_undoes_something_else(self):
         """下方那句話說刪除了聲部，人接著在改名稱，再按它的「復原」：聲部放回來，打的名稱也留著，自己算一步"""
@@ -430,7 +430,7 @@ class TestAdding(SheetTestCase):
         self.assertEqual(self.sheet(window), "吹管 梆笛")
 
     def test_suggestions_come_while_typing(self):
-        self.piece("春江花月夜", "加鍵中音嗩吶")
+        self.piece("春江花月夜", "中音嗩吶")
         window = self.opened("梆笛")
         self.click_words(window, "曲目", "望春風")
         self.adder(window).setFocus()
@@ -438,11 +438,11 @@ class TestAdding(SheetTestCase):
         popup = self.adder(window).completer().popup()
         self.assertTrue(popup.isVisible())
         shown = [popup.model().index(row, 0).data() for row in range(popup.model().rowCount())]
-        self.assertEqual(shown[:2], ["加鍵中音嗩吶", "中音笙"])  # 這個譜庫用過的在前面
+        self.assertEqual(shown[:2], ["中音嗩吶", "中音笙"])  # 這個譜庫用過的在前面
         self.press(self.adder(window), Qt.Key_Down)  # 停在開頭就對的第一個
-        self.assertEqual(self.adder(window).text(), "中音笙")
+        self.assertEqual(self.adder(window).text(), "中音嗩吶")
         self.press(self.adder(window), Qt.Key_Return)
-        self.assertEqual(self.sheet(window), "吹管 梆笛 中音笙")
+        self.assertEqual(self.sheet(window), "吹管 梆笛 中音嗩吶")
         self.assertEqual(self.adder(window).text(), "")
 
     def test_renaming_has_suggestions_too(self):
@@ -466,8 +466,10 @@ class TestAdding(SheetTestCase):
     def test_the_same_name_twice_is_marked(self):
         window = self.opened("二胡 I", "高胡")
         self.add(window, "二胡1")
-        self.assertEqual(self.row_words(window, "二胡 I"), ["重名"])
-        self.assertEqual(self.row_words(window, "二胡1"), ["重名", "缺", "人數"])
+        self.assertEqual(
+            [line for line in self.rows_of(window, "樂器表") if "重名" in line],
+            [["1", "二胡 I", "重名"], ["3", "二胡 I", "重名", "缺", "人數"]],
+        )
 
     def test_a_piece_without_voices_can_start_from_a_preset(self):
         window = self.opened()
@@ -903,13 +905,13 @@ class TestMoving(SheetTestCase):
         drawn = self.drawn_list(window, "樂器表")
         bar, edge = drawn.verticalScrollBar(), QPoint(100, drawn.viewport().height() - 3)
         self.assertGreater(bar.maximum(), 0)
-        self.mouse(drawn, QEvent.MouseButtonPress, self.place_of(window, "二胡 1"), Qt.LeftButton)
+        self.mouse(drawn, QEvent.MouseButtonPress, self.place_of(window, "二胡 I"), Qt.LeftButton)
         for place in (edge - QPoint(0, 40), edge):
             self.mouse(drawn, QEvent.MouseMove, place, Qt.LeftButton)
         self.wait_for(lambda: bar.value() == bar.maximum(), "捲到最下面")
         self.mouse(drawn, QEvent.MouseButtonRelease, edge, Qt.NoButton)
         self.settle()
-        self.assertTrue(self.sheet(window).endswith("二胡 40 二胡 1"))
+        self.assertTrue(self.sheet(window).endswith("二胡 40 二胡 I"))
 
     def hold_alt(self, window, *keys):
         """按著 Alt 按幾個鍵，再放開（QTest 每按一個鍵都會把 Alt 放開）"""
@@ -1208,7 +1210,7 @@ class TestLayout(SheetTestCase):
     def each_sheet(self):
         """每種語言：重名又缺譜的、人數很寬的、沒分組的、收起來的、沒有樂器表的"""
         self.files = FileService()
-        long = self.piece("望春風", "竹笛Ⅰ兼口笛與簫、壎，第二樂章起換新笛", "二胡 I", "二胡1", "口白", lacking=("二胡 I", "二胡1", "口白"))
+        long = self.piece("望春風", "竹笛 I 兼口笛與簫、壎，第二樂章起換新笛", "二胡 I", "二胡1", "口白", lacking=("二胡 I", "二胡1", "口白"))
         self.piece("空的")
         core = self.open_core()
         for voice in core.view.piece(long).voices[:2]:
@@ -1219,7 +1221,7 @@ class TestLayout(SheetTestCase):
             self.choose(window, "介面語言" if get_locale() == "zh_TW" else "Language", language)
             window.go(Place.CATALOG)
             self.click_words(window, t("library.pieces"), "望春風")
-            for voice in ("二胡1", "口白", "竹笛Ⅰ兼口笛與簫、壎，第二樂章起換新笛"):
+            for voice in ("二胡 I", "口白", "竹笛 I 兼口笛與簫、壎，第二樂章起換新笛"):
                 self.click_words(window, t("library.sheet"), voice)
                 if voice.startswith("竹笛"):
                     self.wait_for(lambda: t("score.pages", count=1) in self.words_on(window), "譜打開")
@@ -1235,7 +1237,7 @@ class TestLayout(SheetTestCase):
         """滑過、選到時標記留在原處；放不下時名稱優先，分得出 I 與 II"""
         for language in ("zh_TW", "en"):
             self.setUp()
-            names = ("二胡 I", "二胡1", "二胡 II", "二胡 III", "高音嗩吶 II")
+            names = ("二胡 I", "二胡 I", "二胡 II", "二胡 III", "高音嗩吶 II")
             self.piece("望春風", *names, lacking=names[1:])
             window = self.open_window()
             window.go(Place.SETTINGS)

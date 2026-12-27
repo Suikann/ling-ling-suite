@@ -40,15 +40,16 @@ _EDGE = 6
 
 @dataclass(frozen=True)
 class _FileRow:
-    """清單的一列：一份檔，分譜的序號（其他是 0），是不是跟別份同一個聲部"""
+    """清單的一列：一份檔，聲部寫成什麼，分譜的序號（其他是 0），是不是跟別份同一個聲部"""
     file: DraftFile
+    voice: str
     number: int
     repeated: bool
 
     @property
     def title(self) -> Words:
         """是什麼：聲部名稱，或總譜、不要"""
-        return self.file.voice if self.file.kind is FileKind.PART else _KINDS[self.file.kind]
+        return self.voice if self.file.kind is FileKind.PART else _KINDS[self.file.kind]
 
     @property
     def is_unsure(self) -> bool:
@@ -123,7 +124,7 @@ class _FilePainter(RowPainter):
 
     def setEditorData(self, editor: Field, index):
         """填上現在的名稱，全選"""
-        editor.setText(self.parent().line(index.row()).data.file.voice)
+        editor.setText(self.parent().line(index.row()).data.voice)
         editor.selectAll()
 
     def setModelData(self, editor: Field, _model, index):
@@ -362,7 +363,9 @@ class ImportPage(QWidget):
             phrase("library.score") if draft.has_score else phrase("import.no_score"),
             phrase("import.combined") if draft.combined else "",
         ))
-        rows = [_FileRow(file, parts.index(file) + 1 if file in parts else 0, file in repeated) for file in draft.files]
+        rows = [
+            _FileRow(file, draft.written(file), parts.index(file) + 1 if file in parts else 0, file in repeated) for file in draft.files
+        ]
         self._files.fill([Line(row.file, row, row.title) for row in rows])
         self._files.setFocusPolicy(Qt.StrongFocus if rows else Qt.NoFocus)  # 先建曲目時清單是空的，按 Tab 不停在那裡
         self._judge()

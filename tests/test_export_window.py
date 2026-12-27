@@ -29,8 +29,8 @@ from tests.test_turn_window import TurningCase
 from ui.app.score_pane import ScorePane
 from ui.app.window import Place
 
-VOICES = ("梆笛", "高笙", "二胡")
-NAMES = ["00-將進酒-總譜.pdf", "01-將進酒-梆笛.pdf", "02-將進酒-高笙.pdf", "03-將進酒-二胡.pdf"]
+VOICES = ("梆笛", "高音笙", "二胡")
+NAMES = ["00-將進酒-總譜.pdf", "01-將進酒-梆笛.pdf", "02-將進酒-高音笙.pdf", "03-將進酒-二胡.pdf"]
 ROWS = "要匯出的譜"
 
 
@@ -55,7 +55,7 @@ class ExportWindowCase(AppWindowTestCase):
         self.picker.export_to = self.target
         return self.window
 
-    def export_from(self, voice: str = "高笙"):
+    def export_from(self, voice: str = "高音笙"):
         """點一個聲部，按看譜上方的「匯出」"""
         self.click_words(self.window, "樂器表", voice)
         self.click(self.window.findChild(ScorePane), "匯出")
@@ -111,15 +111,15 @@ class TestOnePiece(ExportWindowCase):
 
     def test_the_part_being_viewed_is_ticked_first(self):
         self.open_it()
-        self.export_from("高笙")
+        self.export_from("高音笙")
         self.assertIn("匯出「將進酒」", self.words_on(self.window))
-        self.assertEqual(self.rows(), [["～", "全部"], *([("＋" if "高笙" in name else "－"), name] for name in NAMES)])
+        self.assertEqual(self.rows(), [["～", "全部"], *([("＋" if "高音笙" in name else "－"), name] for name in NAMES)])
         self.assertEqual((self.accept().text(), self.words_on(self.page)[1:3]), ("選資料夾，匯出 1 份", ["匯出到", "還沒選資料夾"]))
         self.assertTrue(self.window._place_buttons[Place.CATALOG].isChecked())
 
     def test_choosing_the_folder_from_the_button_exports_right_away(self):
         self.open_it()
-        self.export_from("高笙")
+        self.export_from("高音笙")
         self.click(self.window, "選資料夾，匯出 1 份")
         self.finish()
         self.assertEqual((self.there(), self.said()), ([NAMES[2]], "匯出了 1 份"))
@@ -160,8 +160,8 @@ class TestOnePiece(ExportWindowCase):
         self.core.drop_score(self.core.view.piece(self.piece_id).voices[1].part_id)
         self.app.processEvents()
         self.export_from("二胡")
-        self.assertEqual(self.rows()[3], ["高笙", "缺譜"])
-        self.click_words(self.window, ROWS, "高笙")
+        self.assertEqual(self.rows()[3], ["高音笙", "缺譜"])
+        self.click_words(self.window, ROWS, "高音笙")
         self.assertEqual(self.ticked(), [NAMES[3]])
         self.click_words(self.window, ROWS, "全部")
         self.assertEqual(self.ticked(), ["全部", NAMES[0], NAMES[1], NAMES[3]])
@@ -260,13 +260,13 @@ class TestSameNames(ExportWindowCase):
     def test_the_other_name_is_shown_before_anything_is_written(self):
         self.put_there(NAMES[2])
         self.open_it()
-        self.export_from("高笙")
+        self.export_from("高音笙")
         self.click(self.window, "選資料夾")
         self.finish()
-        self.assertEqual(self.rows()[3], ["＋", NAMES[2], "已經有同名的，會存成「02-將進酒-高笙 (2).pdf」"])
+        self.assertEqual(self.rows()[3], ["＋", NAMES[2], "已經有同名的，會存成「02-將進酒-高音笙 (2).pdf」"])
         self.click(self.window, "匯出 1 份")
         self.finish()
-        self.assertEqual(self.there(), ["02-將進酒-高笙 (2).pdf", NAMES[2]])
+        self.assertEqual(self.there(), ["02-將進酒-高音笙 (2).pdf", NAMES[2]])
         with open(os.path.join(self.target, NAMES[2]), "rb") as f:
             self.assertEqual(f.read(), b"theirs")
 
@@ -274,41 +274,41 @@ class TestSameNames(ExportWindowCase):
         """直接按「選資料夾，匯出」：有同名的先給人看，再按一次才寫"""
         self.put_there(NAMES[2])
         self.open_it()
-        self.export_from("高笙")
+        self.export_from("高音笙")
         self.click(self.window, "選資料夾，匯出 1 份")
         self.finish()
         self.assertEqual((self.there(), self.said()), ([NAMES[2]], "資料夾裡有同名的，看過會存成什麼再按一次"))
-        self.assertIn("已經有同名的，會存成「02-將進酒-高笙 (2).pdf」", self.rows()[3])
+        self.assertIn("已經有同名的，會存成「02-將進酒-高音笙 (2).pdf」", self.rows()[3])
         self.click(self.window, "匯出 1 份")
         self.finish()
-        self.assertEqual(self.there(), ["02-將進酒-高笙 (2).pdf", NAMES[2]])
+        self.assertEqual(self.there(), ["02-將進酒-高音笙 (2).pdf", NAMES[2]])
 
     def test_one_that_appears_after_looking(self):
         self.open_it()
-        self.export_from("高笙")
+        self.export_from("高音笙")
         self.click(self.window, "選資料夾")
         self.finish()
         self.put_there(NAMES[2])
         self.click(self.window, "匯出 1 份")
         self.finish()
         self.assertEqual(self.there(), [NAMES[2]])
-        self.assertIn("已經有同名的，會存成「02-將進酒-高笙 (2).pdf」", self.rows()[3])
+        self.assertIn("已經有同名的，會存成「02-將進酒-高音笙 (2).pdf」", self.rows()[3])
 
     def test_one_that_appears_while_writing(self):
         files = Meanwhile()
         self.open_it(files)
         files.happenings["every"] = lambda _temporary: self.put_there(NAMES[2])
-        self.export_from("高笙")
+        self.export_from("高音笙")
         self.click(self.window, "選資料夾，匯出 1 份")
         self.finish()
-        self.assertEqual(self.there(), ["02-將進酒-高笙 (2).pdf", NAMES[2]])
-        self.assertEqual(self.said(), "匯出了 1 份　剛剛又有同名的，存成「02-將進酒-高笙 (2).pdf」")
+        self.assertEqual(self.there(), ["02-將進酒-高音笙 (2).pdf", NAMES[2]])
+        self.assertEqual(self.said(), "匯出了 1 份　剛剛又有同名的，存成「02-將進酒-高音笙 (2).pdf」")
 
     def test_looks_again_when_the_window_comes_back(self):
         self.put_there(NAMES[2])
         self.open_it()
         self.activate(self.window)
-        self.export_from("高笙")
+        self.export_from("高音笙")
         self.click(self.window, "選資料夾")
         self.finish()
         os.remove(os.path.join(self.target, NAMES[2]))
@@ -596,7 +596,7 @@ class TestWholeConcert(ExportWindowCase):
         self.click(self.window, "選資料夾，匯出 5 份")
         self.finish()
         self.assertEqual(self.there(), [
-            "夏季公演 臺北場/將進酒/00-將進酒-總譜.pdf", "夏季公演 臺北場/將進酒/02-將進酒-高笙.pdf",
+            "夏季公演 臺北場/將進酒/00-將進酒-總譜.pdf", "夏季公演 臺北場/將進酒/02-將進酒-高音笙.pdf",
             *(f"夏季公演 臺北場/春天組曲/Ⅳ 水鄉綠野/{name}" for name in ("00-水鄉綠野-總譜.pdf", "01-水鄉綠野-梆笛.pdf", "02-水鄉綠野-高胡.pdf")),
         ])
         self.assertTrue(self.window._concerts.isVisible())
@@ -676,7 +676,7 @@ class TestLayout(ExportWindowCase):
         if get_locale() != language:
             window._choose_language(language)
         self.core.drop_score(self.core.view.piece(self.piece_id).voices[0].part_id)
-        self.put_there(f"02-{self.LONG}-高笙.pdf")
+        self.put_there(f"02-{self.LONG}-高音笙.pdf")
         window._export_piece(self.piece_id, "", self.core.view.piece(self.piece_id).score.part_id)
         self.measure()
         self.page._change_folder()

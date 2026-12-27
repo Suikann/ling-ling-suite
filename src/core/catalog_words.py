@@ -18,14 +18,15 @@ from difflib import SequenceMatcher
 from typing import Callable, Dict, Iterable, List, Mapping, Sequence, Tuple, Union
 
 from core.catalog_constants import (
-    CLUB_SETTING_FILE_NAMES, CLUB_SETTING_KEY, CLUB_SETTING_VALUE, PERFORMANCE_STATUS_LABELS, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS,
-    SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS,
-    SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
+    CLUB_SETTING_FILE_NAMES, CLUB_SETTING_KEY, CLUB_SETTING_VALUE, CLUB_SETTING_VOICE_LANGUAGE, PERFORMANCE_STATUS_LABELS,
+    SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS,
+    SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
 )
 from core.catalog_models import Part, is_true
 from core.catalog_voices import has_file, part_headcount
 from core.catalog_rows import Row, Rows
 from core.day_and_time import written_day
+from core.instrument_book import VoiceWords
 from core.locale import Phrase, phrase
 from core.models import format_duration
 from core.movement_names import movement_numeral
@@ -88,7 +89,7 @@ _FIELDS: Mapping[str, Mapping[str, str]] = {
 
 
 # 譜庫核心管的每一項設定叫什麼：字串鍵 elsewhere.setting.<它>
-SETTING_NAMES: Mapping[str, str] = {CLUB_SETTING_FILE_NAMES: "file_names"}
+SETTING_NAMES: Mapping[str, str] = {CLUB_SETTING_FILE_NAMES: "file_names", CLUB_SETTING_VOICE_LANGUAGE: "voice_language"}
 
 
 def field_words(sheet: str, key: str) -> Phrase:
@@ -167,6 +168,7 @@ class CatalogWords:
             gone: 已經不在裡面、照樣要寫出來的列：（工作表，編號，那一列）
         """
         self._rows = rows
+        self._voices = VoiceWords(rows)
         self._gone: Dict[Tuple[str, str], Row] = {(sheet, row_id): row for sheet, row_id, row in gone}
 
     def row(self, sheet: str, row_id: str) -> Row:
@@ -264,7 +266,7 @@ class CatalogWords:
         """分譜的一列是哪個聲部；總譜寫「總譜」，還沒切的合併譜寫「合併譜」"""
         if is_true(part.get("is_combined", "")):
             return phrase("library.combined")
-        return phrase("library.score") if is_true(part.get("is_score", "")) else part.get("instrument_name", "").strip() or _OTHER
+        return phrase("library.score") if is_true(part.get("is_score", "")) else self._voices.of(part) or _OTHER
 
     def place(self, part: Row) -> str:
         """分譜的一列在哪個版本、哪個樂章；只有一個時不寫"""
@@ -358,7 +360,7 @@ _VALUES: Mapping[Tuple[str, str], Callable[[CatalogWords, Row], Words]] = {
     (SHEET_EDITIONS, "not_for_loan"): _yes("not_for_loan"), (SHEET_CONCERTS, "keep"): _yes("keep"),
     (SHEET_PERFORMANCES, "piece_id"): lambda words, row: words.title(row.get("piece_id", "")),
     (SHEET_PERFORMANCES, "concert_id"): CatalogWords._concert, (SHEET_PERFORMANCES, "status"): _status,
-    (SHEET_DURATIONS, "seconds"): _seconds,
+    (SHEET_DURATIONS, "seconds"): _seconds, (SHEET_PARTS, "instrument_name"): lambda words, row: words._voices.of(row),
     ("", "edition_id"): lambda words, row: words._edition(row.get("edition_id", "")) or phrase("elsewhere.only_edition"),
     ("", "movement_id"): lambda words, row: words.movement(row.get("movement_id", "")) or phrase("elsewhere.whole_piece"),
     ("", "part_id"): lambda words, row: words.voice(words.row(SHEET_PARTS, row.get("part_id", ""))),
