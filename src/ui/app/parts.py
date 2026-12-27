@@ -448,7 +448,7 @@ MenuEntry = Optional[Tuple[Words, Union[Callable[[], Any], Sequence["MenuEntry"]
 
 
 def open_menu(owner: QWidget, place: QPoint, entries: Sequence[MenuEntry]) -> None:
-    """在一個地方打開選單，選了或點別處就收起來
+    """在一個地方打開選單，選了或點別處就收起來；開在 owner 底下而螢幕放不下時，改開在它上面，不蓋住它
 
     Args:
         owner: 從哪個元件打開；關掉後焦點回到它
@@ -458,7 +458,11 @@ def open_menu(owner: QWidget, place: QPoint, entries: Sequence[MenuEntry]) -> No
     menu = QMenu(owner)
     _fill_menu(menu, entries)
     menu.aboutToHide.connect(menu.deleteLater)
-    menu.popup(owner.mapToGlobal(place))
+    menu.ensurePolished()
+    height, corner = menu.sizeHint().height(), owner.mapToGlobal(place)
+    if place.y() >= owner.height() and corner.y() + height > owner.screen().availableGeometry().bottom():
+        corner.setY(owner.mapToGlobal(QPoint(0, owner.height() - place.y())).y() - height)
+    menu.popup(corner)
 
 
 def _fill_menu(menu: QMenu, entries: Sequence[MenuEntry]) -> None:

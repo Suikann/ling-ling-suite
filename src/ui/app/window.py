@@ -155,7 +155,7 @@ class AppWindow(QMainWindow):
             undoable: 剛做的這件事改得回來（經 CatalogCore 改的），附「復原」；又改了別的就收起來
         """
         self._told_at = self._catalogs.core.turns
-        self._toast.say(words, phrase("window.undo"), self.undo) if undoable else self._toast.say(words)
+        self._toast.say(words, phrase("window.undo"), partial(self._undo_told, self.undo)) if undoable else self._toast.say(words)
 
     def set_notice(self, key: str, notice: Optional[Notice]):
         """在上方放一件需要人決定、或沒做成的事；同一個 key 只有一條
@@ -199,9 +199,18 @@ class AppWindow(QMainWindow):
         words, button, other = told
         if done.is_changed:
             left = phrase("window.undo.left", count=done.skipped) if done.skipped else ""
-            self._toast.say(beside(phrase(words), left), phrase(button), other)
+            self._toast.say(beside(phrase(words), left), phrase(button), partial(self._undo_told, other))
         else:
             self._toast.say(phrase("window.undo.overtaken"))
+
+    def _undo_told(self, travel: Callable[[], Any]):
+        """按了下方那句話附的按鈕：只動它說的那件事；按下去時欄位裡正在打的字會先收好、多一步，那時就什麼都不做
+
+        Args:
+            travel: undo 或 redo
+        """
+        if self._catalogs.core.turns == self._told_at:
+            travel()
 
     def _show_place(self, spot: Spot):
         """到改的那個地方"""

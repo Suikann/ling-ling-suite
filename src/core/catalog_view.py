@@ -30,7 +30,7 @@ from core.movement_names import movement_numeral, movement_title
 from core.preset_sheets import PRESET_SHEETS
 from core.score_order import listed_instruments, orchestra_of, section_names
 from core.shared_sections import SharedSections
-from core.voice_names import duplicate_rows
+from core.voice_names import duplicate_rows, voice_key
 from core.voice_suggestions import ranked_by_usage
 
 
@@ -177,9 +177,14 @@ class CatalogView:
             movements.get(place.movement_id), section_names(orchestra),
         )
 
+    def suggested_voices(self, piece: PieceView) -> List[str]:
+        """在這一首打聲部名稱時的建議：同 voice_names，這一首已經有的往後排"""
+        here = {voice_key(voice.name) for voice in piece.voices}
+        return sorted(self.voice_names, key=lambda name: voice_key(name) in here)
+
     @cached_property
     def voice_names(self) -> Tuple[str, ...]:
-        """打聲部名稱時的建議：這個譜庫用過的，用得多的在前；再接上預設的樂器表與認得的樂器"""
+        """認得的聲部名稱：這個譜庫用過的，用得多的在前；再接上預設的樂器表與認得的樂器"""
         used = ranked_by_usage(
             part.instrument_name for places in self._content.voices.all_places() for part in places.named
         )

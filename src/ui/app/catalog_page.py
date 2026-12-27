@@ -82,7 +82,7 @@ class CatalogPage(QWidget):
         self._unfold = PushButton(phrase("score.show"), lambda: self._fold(False), icon_name="panel")
         self._unfold.setFocusPolicy(Qt.TabFocus)  # 同「收起譜」
         self._unfold.hide()
-        self._voices = VoiceList(lambda: core.view.voice_names, self._unfold)
+        self._voices = VoiceList(lambda: core.view.suggested_voices(self._voices.piece), self._unfold)
         self._score = ScorePane(core.score_path, drawer, lambda: self._fold(True))
         self._voices.picked.connect(lambda _voice: self._show_score())
         SheetEditor(core, window, self._voices, self._score)

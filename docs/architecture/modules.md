@@ -98,7 +98,7 @@
 | 新視窗跟人說話：上方需要人決定、沒做成的事，下方做完的一句話 | `ui/app/window.py` 的 `AppWindow.set_notice`、`say`（實作在 `ui/app/messages.py`）；改得回來的給 `undoable=True`，附「復原」，又改了別的就收起來 |
 | 復原與重做的入口、帶人回到改的地方（新視窗） | `ui/app/window.py` 的 `AppWindow.undo`、`redo`：最左欄的按鈕、快捷鍵與下方那句話都經它；到哪一頁照 `Spot.area`，那一頁再以 `come_back(spot)` 打開改的地方。欄位裡有字時快捷鍵是欄位自己的（`parts.Field`） |
 | 在樂器表上改：點、拖、鍵盤、右鍵選單 | 看得到什麼、人做了什麼在 `ui/app/voice_rows.py` 的 `VoiceRows`，由訊號交出去；改譜庫、說話的是 `ui/app/sheet_editor.py` 的 `SheetEditor` |
-| 打聲部名稱時的建議（新視窗） | `ui/app/parts.py` 的 `suggest_voices`，候選是 `CatalogView.voice_names`；怎麼比對仍是 `core/voice_suggestions.py` |
+| 打聲部名稱時的建議（新視窗） | `ui/app/parts.py` 的 `suggest_voices`，候選是 `CatalogView.suggested_voices`；怎麼比對仍是 `core/voice_suggestions.py` |
 | 系統的深淺色：現在是哪一種、切換時通知、讓標題列跟著選的外觀 | `ui/app/system_appearance.py` 的 `SystemAppearance`；測試注入替身 |
 | 先帶著一句介面文字，顯示時才照當下的介面語言寫 | `core/locale.py` 的 `Phrase`、`phrase`；混著字串時以 `written` 寫出 |
 

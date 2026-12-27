@@ -25,16 +25,16 @@ from core.catalog_view import PieceView, VoiceEntry
 from core.locale import phrase, t, written
 from core.models import Headcount
 from core.sections import section_label
-from core.voice_edits import typed_headcount
+from core.voice_edits import may_go_to, typed_headcount
 from ui.app import look
 from ui.app.parts import Field, Words, beside, suggest_voices
 from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, badge, pill, width_of
 
-# 總譜那一列認它用的；聲部認分譜的編號，聲部組的標題認（_SECTION，聲部組）
+# 總譜那一列認它用的；聲部認分譜的編號，聲部組的標題認（_SECTION，第幾段）：同一組可能分成兩段
 SCORE = "score"
 _SECTION = "section"
-# 垃圾桶的邊長、人數那一格的高與至少多寬，標記之間；放了標記之後名稱至少留多寬
-_TRASH, _PEOPLE_HEIGHT, _PEOPLE_WIDTH, _MARK_GAP, _NAME_ROOM = 26, 24, 50, 4, 28
+# 垃圾桶的邊長、人數那一格的高與至少多寬，標記之間
+_TRASH, _PEOPLE_HEIGHT, _PEOPLE_WIDTH, _MARK_GAP = 26, 24, 50, 4
 # 人數那一格的右緣離底色的右緣、裡面的字離那一格
 _PEOPLE_EDGE, _PEOPLE_PAD = 6, 4
 # 拖到離上下緣這麼近時自己捲，每次捲多少、隔多久（毫秒）
@@ -56,10 +56,11 @@ class Gap(NamedTuple):
 
 @dataclass(frozen=True)
 class _Heading:
-    """一段的標題：聲部組（未設定的是空字串）、這一段有幾個聲部、收起來沒有"""
+    """一段的標題：聲部組（未設定的是空字串）、這一段有幾個聲部、收起來沒有、第一個聲部（分譜的編號）"""
     section: str
     count: int
     is_folded: bool
+    first: str
 
     def words(self) -> str:
         """照介面語言寫：「吹管　5」"""
@@ -120,8 +121,7 @@ class _VoicePainter(RowPainter):
         texts = [badge(str(data.number) if is_voice else t("library.score.badge"), box.left() + look.INSET - 2, middle)]
         people = people_words(data.headcount) or (t("library.people.unset") if is_voice and (state.chosen or state.lit) else "")
         name = QRectF(zones.name)
-        aside = zones.trash.right() if people else zones.people.right() - _PEOPLE_PAD
-        marks = self._marks(data, name, middle, aside if not is_voice or not (state.chosen or state.lit) else name.right())
+        marks = self._marks(data, name, middle)
         if marks:
             name.setRight(marks[-1].box.left() - _MARK_GAP)
         color = "muted" if data.missing else "on_selected" if state.chosen else "text"
@@ -147,30 +147,25 @@ class _VoicePainter(RowPainter):
             Drawn(data.words(), name, "muted", look.CAPTION_SIZE, QFont.DemiBold, short=True),
         ]
 
-    def _marks(self, voice: VoiceEntry, room: QRectF, middle: float, aside: float) -> List[Drawn]:
-        """「缺」與「重名」，由右到左；名稱的位置先留夠
+    def _marks(self, voice: VoiceEntry, room: QRectF, middle: float) -> List[Drawn]:
+        """「缺」與「重名」，由右到左，固定在垃圾桶左邊，滑過與選到時不會動
 
         Args:
             voice: 哪個聲部
             room: 名稱與標記一共可以用到哪裡
             middle: 上下的中間在哪裡
-            aside: 名稱會放不下時，標記最多可以往右移到哪裡：這一列沒有垃圾桶、沒有人數時是空的
 
         Returns:
-            名稱留不到 _NAME_ROOM 時先不寫「缺」（名稱的顏色與看譜那邊都看得出來），再不行才不寫「重名」
+            名稱先寫完整，剩下的地方放得下才寫：先不寫「缺」（名稱的顏色與看譜那邊都看得出來），再不行才不寫「重名」
         """
         words = [t("library.lacking")] * voice.missing + [t("library.repeated")] * voice.repeated
-        needed = width_of(written(voice_words(voice)), self.font(), weight=QFont.Medium)
+        needed = width_of(written(voice_words(voice)), self.font(), weight=QFont.Medium) + 2 * look.INLINE_PAD
         while words:
-            for right in (room.right(), aside):
-                marks, left = [], right
-                for each in words:
-                    marks.append(pill(each, left, middle, self.font()))
-                    left = marks[-1].box.left() - _MARK_GAP
-                kept = left - room.left() - 2 * look.INLINE_PAD
-                if kept >= needed:
-                    return marks
-            if kept >= _NAME_ROOM:
+            marks, right = [], room.right()
+            for each in words:
+                marks.append(pill(each, right, middle, self.font()))
+                right = marks[-1].box.left() - _MARK_GAP
+            if right - room.left() >= needed:
                 return marks
             words.pop(0)
         return []
@@ -307,15 +302,18 @@ class VoiceRows(DrawnList):
         widest = max(width_of(words, self.font(), look.CAPTION_SIZE) for words in written_there)
         self.people_width = max(_PEOPLE_WIDTH, widest + 2 * _PEOPLE_PAD + 1)
         lines = [Line(SCORE, piece.score, phrase("library.score"))]
-        for section, voices in itertools.groupby(piece.voices, key=lambda voice: voice.section):
+        above = (_SECTION, -1)  # 選到的收起來時，它在哪個標題底下
+        for number, (section, voices) in enumerate(itertools.groupby(piece.voices, key=lambda voice: voice.section)):
             voices, is_folded = list(voices), section in self._folded
-            heading = _Heading(section, len(voices), is_folded)
-            lines.append(Line((_SECTION, section), heading, heading.words, heading=True, reachable=is_folded))
+            heading = _Heading(section, len(voices), is_folded, voices[0].part_id)
+            lines.append(Line((_SECTION, number), heading, heading.words, heading=True, reachable=is_folded))
+            if any(voice.part_id == chosen for voice in voices):
+                above = lines[-1].key
             if not is_folded:
                 lines += [Line(voice.part_id, voice, lambda voice=voice: self._spoken(voice)) for voice in voices]
         self.fill(lines, chosen)
         if self.currentRow() < 0 and self.voice(chosen):  # 選到的在收起來的那一段裡
-            self.go_to((_SECTION, self.voice(chosen).section))
+            self.go_to(above)
 
     @staticmethod
     def _spoken(voice: VoiceEntry) -> str:
@@ -371,12 +369,16 @@ class VoiceRows(DrawnList):
             self.renamed.emit(part_id, words.strip())
 
     def _catch_up(self):
-        """改到一半時背後換過內容的，現在換上；選到的那一列不在了，看譜那邊跟著到接著的一列"""
-        if self._waiting is not None:
-            chosen, before = self._waiting, self.chosen()
-            self._write(chosen)
-            if chosen != before:
-                self.picked.emit(chosen)
+        """改到一半時背後換過內容的，現在換上：人已經點了別列就留在那一列，選到的不在了才到接著的一列，看譜那邊跟著"""
+        if self._waiting is None:
+            return
+        before, chosen = self.chosen(), self._waiting
+        if before == SCORE or self.voice(before) is not None:
+            chosen = before
+        self._write(chosen)
+        self.reveal(chosen)  # 改了名稱可能移到別的地方去了
+        if chosen != before:
+            self.picked.emit(chosen)
 
     def _is_editing(self) -> bool:
         """有一格正在改"""
@@ -509,7 +511,8 @@ class VoiceRows(DrawnList):
         elif voice and key == Qt.Key_F2:
             self.edit_cell(voice.part_id, Cell.NAME)
         elif voice and key in (Qt.Key_Delete, Qt.Key_Backspace):
-            self.removing.emit(voice.part_id)
+            if not event.isAutoRepeat():  # 按著不放只刪一個
+                self.removing.emit(voice.part_id)
         elif voice and key == Qt.Key_Left:
             self._toggle(voice.section)
         elif row >= 0 and self.line(row).heading and key == Qt.Key_Right:
@@ -538,8 +541,9 @@ class VoiceRows(DrawnList):
 
     def _unfold(self, row: int):
         """打開收起來的一段，走到它的第一個聲部"""
-        self._toggle(self.line(row).data.section)
-        self.setCurrentRow(row + 1)
+        heading = self.line(row).data
+        self._toggle(heading.section)
+        self.setCurrentRow(self._row_of(heading.first))
 
     # --- 拿起來、放下 ---
 
@@ -554,8 +558,7 @@ class VoiceRows(DrawnList):
         voice, parts = self.voice(part_id), [each.part_id for each in self._piece.voices]
         place = parts.index(part_id)
         around = {part_id, parts[place - 1] if place else ""}
-        # 已經有聲部組的不能放進「未設定」
-        self._carried, self._gaps = part_id, [gap for gap in self._all_gaps() if gap.section or not voice.section]
+        self._carried, self._gaps = part_id, [gap for gap in self._all_gaps() if may_go_to(voice.section, gap.section)]
         self._homes = {
             place for place, gap in enumerate(self._gaps) if gap.section == voice.section and gap.follows in around
         }
@@ -568,6 +571,10 @@ class VoiceRows(DrawnList):
             place += step
         if 0 <= place < len(self._gaps):
             self._gap = place
+
+    def _is_away(self) -> bool:
+        """滑鼠拖到清單外面了：這時放開是不移"""
+        return self._scroller.isActive() and not QRectF(self.viewport().rect()).contains(self._pointer)
 
     def _all_gaps(self) -> List[Gap]:
         """每一處放得下的：每個標題底下、每個聲部底下；收起來的一段放在它的最後"""
@@ -607,8 +614,8 @@ class VoiceRows(DrawnList):
             self._aim()
 
     def _put_down(self):
-        """放在現在那一處；就是原處時沒有事"""
-        part_id, gap, is_home = self._carried, self._gaps[self._gap], self._gap in self._homes
+        """放在現在那一處；就是原處、或拖到清單外面時沒有事（換聲部組是全社團共用的，不能不小心）"""
+        part_id, gap, is_home = self._carried, self._gaps[self._gap], self._gap in self._homes or self._is_away()
         self._drop_carried()
         if not is_home and self.voice(part_id) is not None:
             self.moved.emit(part_id, gap.follows, gap.section)
@@ -625,7 +632,7 @@ class VoiceRows(DrawnList):
     def paintEvent(self, event):
         """每一列；拿著聲部時畫出會放在哪裡"""
         super().paintEvent(event)
-        if self._carried and self._gap not in self._homes:
+        if self._carried and self._gap not in self._homes and not self._is_away():
             painter = QPainter(self.viewport())
             painter.setRenderHint(QPainter.Antialiasing)
             painter.setPen(QPen(QColor(look.colors().accent_text), look.FOCUS_WIDTH, Qt.SolidLine, Qt.RoundCap))
