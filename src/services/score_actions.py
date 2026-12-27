@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_errors import CatalogErrorKind, as_catalog_error
+from core.catalog_gone_titles import rows_thrown, with_gone_titles
 from core.catalog_scores import ScorePlace
 from core.catalog_state import CatalogState
 from core.catalog_steps import Area, Spot
@@ -195,7 +196,9 @@ class ScoreActions:
         def back(state: CatalogState) -> Tuple[CatalogState, ThrownEntry]:
             """改回去之後的內容"""
             thrown = found_thrown(state.thrown, state.rows, mark)
-            rows = brought_back(thrown, state.rows, lost).rows if thrown else state.rows
+            rows = with_gone_titles(
+                brought_back(thrown, state.rows, lost).rows, rows_thrown(state.thrown), state.locale,
+            ) if thrown else state.rows
             if not thrown or thrown.score is None and thrown.row_id not in rows[thrown.sheet]:
                 raise NotThere(mark)
             return replace(state, rows=rows), entry

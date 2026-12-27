@@ -19,6 +19,7 @@ from core.catalog_constants import (
     CHANGED_ON_SHEET, FILLED_COLUMNS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
 from core.catalog_display import composer_named
+from core.catalog_gone_titles import with_gone_titles
 from core.catalog_lost import Tabs, wiped_sheets, with_put_back
 from core.catalog_merge import Merged, merged
 from core.catalog_models import Composer
@@ -48,7 +49,7 @@ class Reconciled:
 
 def reconciled(
     rows: Rows, sent: Rows, base: Rows, remote: Rows, conflicts: Sequence[Conflict] = (), tabs: Tabs = Tabs(), device: str = "",
-    replaced: Mapping[str, Collection[str]] = MappingProxyType({}),
+    replaced: Mapping[str, Collection[str]] = MappingProxyType({}), locale: str = "",
 ) -> Reconciled:
     """把 Google 上的跟這台電腦的合起來
 
@@ -61,6 +62,7 @@ def reconciled(
         tabs: 每張工作表的 ID 與頁上列著誰
         device: 這台電腦的代號
         replaced: 這台電腦看過、接著換掉的內容（core/catalog_unsent_scores.py 的 replaced_contents）
+        locale: 譜庫目錄的語言；省略時照介面語言
     """
     base, rows = acknowledged(base, sent, remote), taken_back(rows, base, sent, remote)
     wiped = wiped_sheets(base, rows, remote, tabs)
@@ -72,6 +74,7 @@ def reconciled(
     base, remote = without_loose(base, rows, remote, device)
     rows = with_shared_composers(base, rows, remote)
     both = _with_used_composers(merged(base, rows, remote, loose_rows(remote, rows)), base, rows, remote)
+    both = replace(both, rows=with_gone_titles(both.rows, (base, rows, remote), locale))  # 一台刪掉、另一台同時排進演出的
     found = as_first_seen(both.conflicts, conflicts)
     again = with_a_place(asked_again(conflicts, rows, both.rows, found), both.rows)
     return Reconciled(replace(both, conflicts=(*found, *again)), _with_merged_folders(rows, base, both.rows), base, remote)

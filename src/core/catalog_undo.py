@@ -19,7 +19,7 @@ from typing import Collection, Dict, Iterable, List, Mapping, NamedTuple, Option
 from core.catalog_conflicts import Place
 from core.catalog_constants import SHEET_COMPOSERS, SHEET_PIECES, STAMPS
 from core.catalog_merge import merged, ordering
-from core.catalog_owners import OWNED_SHEETS, USING_SHEETS, owner_of, owners_of, uses_of
+from core.catalog_owners import OWNED_SHEETS, RECORDS, USING_SHEETS, owner_of, owners_of, uses_of
 from core.catalog_rows import Row, Rows
 from core.catalog_steps import RowChange, Spot, Step
 
@@ -257,6 +257,8 @@ def reverted(step: Step, rows: Rows) -> Reverted:
 def _without_lost(step: Step, rows: Rows, found: Dict[str, Mapping[str, Row]], skipped: Set[Place]) -> None:
     """改回去之後指到的那一列已經不在時：主人不在的不拿回來，只是用到的留現在的值，都算沒有動；那時就不在的照原樣
 
+    拿回來的演出、這場人數與外借照樣指著：刪掉一首時本來就留著它們的（core/catalog_owners.py），曲目拿回來才接得上。
+
     Args:
         step: 改回去的這一步
         rows: 現在的內容
@@ -278,7 +280,7 @@ def _without_lost(step: Step, rows: Rows, found: Dict[str, Mapping[str, Row]], s
                 continue
             missing = {
                 column: now[column] if now else "" for column, key in uses_of(sheet, row)
-                if not is_there(key) and (now is None or now[column] != row[column])
+                if not is_there(key) and (sheet not in RECORDS if now is None else now[column] != row[column])
             }
             if missing and (sheet, row_id) not in step.loose:
                 skipped.add((sheet, row_id))

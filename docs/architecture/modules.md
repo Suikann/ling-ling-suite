@@ -85,6 +85,7 @@
 | 樂器在總譜上的先後、內建的聲部組、一份編制是國樂團還是西樂團（新視窗） | `core/score_order.py` 的 `placement`、`section_of`、`orchestra_of`；舊畫面用 `core/sections.py` |
 | 一種樂器在這個社團歸哪個聲部組（新視窗） | `core/shared_sections.py` 的 `SharedSections`（讀）與 `put_section`（寫）：人選過的優先，沒有才用內建的；畫面拿 `VoiceEntry.section` |
 | 改樂器表：新增、改名、改人數、刪除、換位置、換聲部組、放上預設的（新視窗） | `core/voice_edits.py`，經 `CatalogCore` 的同名方法；預設的五套是 `core/preset_sheets.py`；人打的人數以 `typed_headcount` 讀 |
+| 用到的曲目、樂章刪掉之後叫什麼 | `core/catalog_gone_titles.py` 的 `with_gone_titles`：合併、復原與拿回來之後補上，編號照樣留著 |
 | 譜庫目錄裡一列屬於哪一列、用到哪一列 | `core/catalog_owners.py` 的 `owner_of`、`owners_of`、`uses_of`；復原、還有幾處沒送與移除曲目都照它，加指著別張工作表的欄要登記 |
 | 改曲目資訊的一欄：曲名、作曲、樂章、時長、版本名稱…（新視窗） | `CatalogCore.set_info`；哪一欄改哪些、什麼改不行在 `core/piece_edits.py`，填了什麼與節目單、華夏、檔名的預覽在 `core/piece_info.py`（`CatalogView.info`）。樂章的編號怎麼讀、怎麼寫在 `core/movement_names.py` |
 | 譜庫的一份譜叫什麼，與檔名格式這項社團設定（新視窗） | `core/file_name_format.py` 的 `name_file`；讀寫設定在 `core/club_settings.py`（`CatalogCore.set_file_format`）。Drive 上的資料夾與每一份現在該叫什麼在 `core/catalog_drive_names.py`，跟著改在 `core/catalog_renames.py` 與 `services/catalog_renames.py`，操作不必管 |

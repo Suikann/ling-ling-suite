@@ -51,6 +51,7 @@ from core.catalog_edits import SheetEdits
 from core.catalog_elsewhere import Elsewhere, FromPages, ToChoose, Unread, removal_of
 from core.catalog_elsewhere import found as found_elsewhere
 from core.catalog_expiry import CLEAN_EVERY, with_expired_gone
+from core.catalog_gone_titles import rows_thrown, with_gone_titles
 from core.catalog_lost import Tabs, leaves_pages, listed_on_pages
 from core.catalog_merge import Merged, typed_over, without_base
 from core.catalog_models import DriveFile, WholeCatalog
@@ -73,7 +74,7 @@ from core.catalog_taken_items import TakenItem
 from core.catalog_trees import with_a_place, without_gone_movements
 from core.catalog_trouble import Trouble, TroubleKind
 from core.catalog_twins import with_new_twins
-from core.catalog_undo import joined, reverted, step_between, with_merged_composers, with_places
+from core.catalog_undo import Reverted, joined, reverted, step_between, with_merged_composers, with_places
 from core.catalog_unread import Cell, Seen, changed_since, still_listed, with_edit
 from core.catalog_unsent import Outgoing, acknowledged, outgoing, settled, unsent_places, with_fingerprints, written
 from core.catalog_unsent_scores import (
@@ -468,7 +469,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         self._check_writable()
         spot = Spot(Area.ELSEWHERE)
         with self._lock:
-            rows, skipped = reverted(Step(spot, item.changes), self._state.rows)
+            rows, skipped = self._reverted(Step(spot, item.changes))
             step = step_between(self._state.rows, rows, spot)
             if step.is_empty:
                 return Travelled(spot, skipped, is_changed=False)
@@ -778,6 +779,11 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         if unfinished:
             unfinished.turns = self._turns
 
+    def _reverted(self, step: Step) -> Reverted:
+        """現在的內容把一步改回去之後；_lock 拿著時呼叫"""
+        found = reverted(step, self._state.rows)
+        return found._replace(rows=with_gone_titles(found.rows, rows_thrown(self._state.thrown), self._state.locale))
+
     def _travel(self, is_undo: bool) -> Optional[Travelled]:
         """復原或重做一步：這一步從一邊拿出來，真的改掉了什麼放進另一邊；早就跟改之前一樣的跳過"""
         self._check_writable()
@@ -786,7 +792,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             rows, conflicts, done = self._state.rows, self._state.conflicts, None
             while steps and done is None and steps[-1].mark not in self._unfinished_steps:
                 steps, step = steps[:-1], steps[-1]
-                rows, skipped = reverted(step, self._state.rows)
+                rows, skipped = self._reverted(step)
                 answers = again_open(step.answers, rows) if is_undo else step.answers
                 moved = [(change.sheet, change.row_id) for change in step.changes if change.moved]
                 back = replace(step_between(self._state.rows, rows, step.spot, moved), answers=answers)
@@ -1043,7 +1049,9 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             self._store.save(state)
             self._state, self._view = state, CatalogView(state, self._view)
         state = self._state
-        return reconciled(state.rows, state.sent, base, remote, state.conflicts, tabs, self._device, replaced_contents(state))
+        return reconciled(
+            state.rows, state.sent, base, remote, state.conflicts, tabs, self._device, replaced_contents(state), state.locale,
+        )
 
     def _see_drive(self, on_drive: Mapping[str, SeenContent]) -> None:
         """登記的每一份譜兩邊各是什麼內容；_lock 拿著時呼叫"""

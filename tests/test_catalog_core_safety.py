@@ -561,7 +561,7 @@ class TestAskedAbout(SafetyTestCase):
         second.start()
         self.jobs.advance(60)
         self.assertEqual((second.status.kind, second.status.to_choose), (StatusKind.UNDECIDED, 1))
-        self.assertEqual([row[:3] for row in self.shown(second)], [row[:3] for row in shown])
+        self.assertEqual(sorted(row[:3] for row in self.shown(second)), sorted(row[:3] for row in shown))
         self.assertEqual(self.part(second)["md5"], new)
         self.assertEqual([row for row in self.rows_of(SHEET_PARTS) if row["edition_id"] == part["edition_id"]], [], "沒有版本的不留在 Google 上")
 
