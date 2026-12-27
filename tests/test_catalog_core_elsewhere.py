@@ -1279,6 +1279,32 @@ class TestAWholeSheetGone(ElsewhereTestCase):
                     self.jobs.advance(3600)
                     self.assertEqual(self.google.requests, requests)
 
+    def test_following_google_says_how_much_goes_from_this_computer(self):
+        """選之前寫的，就是選了照 Google 的之後真的少掉的；譜庫會變成空的也寫出來"""
+        for sheet, expected, notes in (
+            (SHEET_PIECES, "這台電腦的也拿掉：{pieces} 首、{scores} 份譜", ["譜庫會變成空的"]),
+            (SHEET_EDITIONS, "這台電腦的也拿掉：{editions} 個版本、{voices} 個聲部、{scores} 份譜", []),
+            (SHEET_PARTS, "這台電腦的也拿掉：{voices} 個聲部、{scores} 份譜", []),
+            (SHEET_PERFORMANCES, "這台電腦的也拿掉：{performances} 筆演出紀錄", []), (SHEET_COMPOSERS, "這台電腦的也拿掉", []),
+        ):
+            with self.subTest(sheet=sheet):
+                self.doCleanups()
+                self.setUp()
+                before = self.kept(self.here).rows
+                self.wipe(sheet)
+                self.look()
+                item, = self.here.elsewhere.to_choose
+                follow = item.options[1]
+                self.here.choose(item, 1)
+                after = self.kept(self.here).rows
+                gone = {name: [row for row_id, row in rows.items() if row_id not in after[name]] for name, rows in before.items()}
+                self.assertEqual(said(follow.value), expected.format(
+                    pieces=len(gone[SHEET_PIECES]), editions=len(gone[SHEET_EDITIONS]), performances=len(gone[SHEET_PERFORMANCES]),
+                    voices=sum(not row["is_score"] for row in gone[SHEET_PARTS]), scores=sum(bool(row["md5"]) for row in gone[SHEET_PARTS]),
+                ))
+                self.assertEqual([said(note) for note in follow.notes], notes)
+                self.assertEqual(not after[SHEET_PIECES], bool(notes))
+
     def test_the_pages_list_everything_again_even_when_an_older_version_emptied_them(self):
         """舊版泠靈照不見之後的樣子重寫過頁：放回去的那一次先不動頁，接著那一次除了頁沒有別的要寫，也要寫"""
         shown = self.sheets.rows(SHEET_OVERVIEW)

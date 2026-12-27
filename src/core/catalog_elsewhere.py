@@ -286,7 +286,7 @@ def _just_undone(state: CatalogState, asked: Sequence[ToChoose], listed: Sequenc
 def _between(conflict: Conflict, rows: Rows, base: Rows, words: CatalogWords, device: str) -> ToChoose:
     """兩邊改得不一樣的一處：這台電腦的在前，現在用的就是它"""
     if conflict.is_wiped:
-        return _wiped(conflict, rows, words)
+        return _wiped(conflict, rows, base, words)
     sheet, row_id = conflict.sheet, conflict.row_ids[0]
     theirs_at = [
         (place, [(key, (conflict.their_row(place) or {}).get(key)) for key in conflict.keys or typed_keys(place[0])])
@@ -433,7 +433,7 @@ def _with(items: Sequence[Phrase], key: str) -> Phrase:
     return phrase(f"{key}.with", items=tuple(items)) if items else phrase(key)
 
 
-def _wiped(conflict: Conflict, rows: Rows, words: CatalogWords) -> ToChoose:
+def _wiped(conflict: Conflict, rows: Rows, base: Rows, words: CatalogWords) -> ToChoose:
     """整張工作表換過、一次少掉很多列的"""
     sheet, unit = conflict.sheet, UNITS.get(conflict.sheet, "rows")
     lost = [(row_id, rows[sheet][row_id]) for row_id in conflict.row_ids if row_id in rows[sheet]]
@@ -446,8 +446,22 @@ def _wiped(conflict: Conflict, rows: Rows, words: CatalogWords) -> ToChoose:
                 phrase("elsewhere.wiped.put_back"), value=phrase("elsewhere.wiped.put_back.about"),
                 told=phrase("elsewhere.said.sent_again"),
             ),
-            Option(phrase("elsewhere.wiped.follow"), value=phrase("elsewhere.whole.goes"), told=phrase("elsewhere.said.followed")),
+            _follow(conflict, rows, base),
         ), conflict, why=phrase("elsewhere.wiped.why", names=names),
+    )
+
+
+def _follow(conflict: Conflict, rows: Rows, base: Rows) -> Option:
+    """照 Google 的：這台電腦的真的會少掉多少，連同屬於它們的；少了曲目的只寫幾首、幾份譜"""
+    left = answered(conflict, True, rows, base).rows
+    gone = [(sheet, rows[sheet][row_id]) for sheet in rows for row_id in rows[sheet].keys() - left[sheet].keys()]
+    pieces, items = sum(sheet == SHEET_PIECES for sheet, _row in gone), _counted(gone)
+    if pieces:
+        items = (phrase("elsewhere.some_pieces", count=pieces), *(each for each in items if each.key == "elsewhere.count.scores"))
+    return Option(
+        phrase("elsewhere.wiped.follow"), value=phrase("elsewhere.wiped.goes", items=items) if items else phrase("elsewhere.whole.goes"),
+        notes=(phrase("elsewhere.wiped.leaves_nothing"),) if pieces and not left[SHEET_PIECES] else (),
+        told=phrase("elsewhere.said.followed"),
     )
 
 
