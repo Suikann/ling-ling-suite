@@ -215,7 +215,8 @@ class DriveRenames:
         parts = state.rows[SHEET_PARTS]
         moved_parts = {part_id: parts[part_id] for part_id in task.moves if parts.get(part_id, {}).get("edition_id") == edition_id}
         known = {each.folder_id for each in folders.values()} - {""}
-        left = {key[len(FOLDER):] for key in state.drive_bin if key.startswith(FOLDER)} - known  # 例如兩台各建了一個，沒有算數的那一個
+        others = {folder_id for each in folders.values() for folder_id in each.others} - known
+        left = others | {key[len(FOLDER):] for key in state.drive_bin if key.startswith(FOLDER)} - known
         inside = service.contents_of([home] if home else []).get(home, [])
         mine = [
             *((settle_key(edition_id, movement_id), "") for movement_id in unsettled),
@@ -248,7 +249,7 @@ class DriveRenames:
                 self._put(off=name, is_refused=is_refused, turn=turn)
             return
         in_use = {folder_id for folder_id in old if not self._is_thrown_away(service, folder_id)}
-        kept = [each for each in unsettled if each in folders and folders[each].folder_id in in_use]
+        kept = [each for each in unsettled if each in folders and {folders[each].folder_id, *folders[each].others} & in_use]
         for movement_id in kept:  # 裡面還有東西：人放的，或別台還沒收好的；繼續記著，下次打開再看
             self._put(off=(settle_key(edition_id, movement_id), ""), is_refused=False, turn=turn)
         done = [each for each in unsettled if each not in kept]
@@ -267,7 +268,7 @@ class DriveRenames:
         return True
 
     def _is_thrown_away(self, service: CatalogService, folder_id: str) -> bool:
-        """樂章已經不在了的子資料夾：空的丟掉，裡面還有東西就留著；回傳是不是不在了"""
+        """沒有人用了的子資料夾：空的丟掉，裡面還有東西就留著，人建的空資料夾也算；回傳是不是不在了"""
         folder = service.drive_file(folder_id)
         if folder is None or folder.trashed:
             return True

@@ -28,19 +28,22 @@ def with_movement_folder(state: CatalogState, edition_id: str, movement_id: str,
     return _with(state, edition_id, {movement_id: folder})
 
 
-def with_told_apart(state: CatalogState, edition_id: str, found: Mapping[str, str]) -> CatalogState:
-    """照名稱認出來的（told_apart）；這段時間已經記了別的不改
+def with_told_apart(state: CatalogState, edition_id: str, found: Mapping[str, MovementFolder]) -> CatalogState:
+    """認出來的（told_apart）；這段時間已經記了別的不改
 
     Args:
         state: 現在的內容
         edition_id: 哪個版本
-        found: 樂章 → 資料夾的 ID
+        found: 樂章 → 認出來的
     """
     known = movement_folders(state.rows[SHEET_EDITIONS].get(edition_id, {}))
-    return _with(state, edition_id, {
-        movement_id: MovementFolder(folder_id, movement_id in known and known[movement_id].is_unsettled)
-        for movement_id, folder_id in found.items() if movement_id not in known or not known[movement_id].folder_id
-    })
+    changes = {}
+    for movement_id, each in found.items():
+        now = known.get(movement_id, MovementFolder(""))
+        if not now.folder_id:
+            others = tuple({*now.others, *each.others} - {each.folder_id})
+            changes[movement_id] = MovementFolder(each.folder_id, now.is_unsettled or each.is_unsettled, others)
+    return with_left_over(_with(state, edition_id, changes))
 
 
 def without_movement_folders(state: CatalogState, edition_id: str, movement_ids: Collection[str]) -> CatalogState:
@@ -94,17 +97,22 @@ def with_kept_folders(before: CatalogState, state: CatalogState) -> CatalogState
 
 
 def with_left_over(state: CatalogState) -> CatalogState:
-    """正要建子資料夾的時候樂章不在了：可能已經建好、只是沒收到回應，記著那一個，之後丟掉"""
+    """正要建子資料夾的時候樂章不在了，或已經有了（別台建的、認出來的）：可能已經建好、只是沒收到回應，記著那一個，之後丟掉"""
     movements, left = state.rows[SHEET_MOVEMENTS], {}
     for key, folder_id in state.folders.items():
-        name = NameKey(key) if key.startswith(_RESERVED) else None
-        if name is not None and name.movement_id not in movements:
-            left[name] = folder_id
-    if not left:
-        return state
-    for key, folder_id in left.items():
-        state = with_movement_folder(state, key.row_id, key.movement_id, MovementFolder(folder_id))
-    return replace(state, folders={key: folder_id for key, folder_id in state.folders.items() if key not in left})
+        if not key.startswith(_RESERVED):
+            continue
+        name = NameKey(key)
+        known = movement_folders(state.rows[SHEET_EDITIONS].get(name.row_id, {})).get(name.movement_id, MovementFolder(""))
+        if known.folder_id or name.movement_id not in movements:
+            left[name] = folder_id, known
+    for key, (folder_id, known) in left.items():
+        if not known.folder_id:
+            state = with_movement_folder(state, key.row_id, key.movement_id, known._replace(folder_id=folder_id))
+        elif known.folder_id != folder_id:
+            others = tuple({*known.others, folder_id})
+            state = with_movement_folder(state, key.row_id, key.movement_id, MovementFolder(known.folder_id, True, others))
+    return replace(state, folders={key: folder_id for key, folder_id in state.folders.items() if key not in left}) if left else state
 
 
 def _with(state: CatalogState, edition_id: str, changes: Mapping[str, MovementFolder]) -> CatalogState:
@@ -138,7 +146,8 @@ def with_unsettled(before: Rows, state: CatalogState) -> CatalogState:
         known = movement_folders(edition)
         found = changes.setdefault(edition["id"], {})
         if part["movement_id"] in movements:
-            found[part["movement_id"]] = MovementFolder(known.get(part["movement_id"], MovementFolder("")).folder_id, True)
+            now = known.get(part["movement_id"], MovementFolder(""))
+            found[part["movement_id"]] = MovementFolder(now.folder_id, True, now.others)
         if old["movement_id"] and old["movement_id"] not in movements and old["movement_id"] not in known:
             found[old["movement_id"]] = MovementFolder("", True)
     for edition_id, found in changes.items():

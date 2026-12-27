@@ -17,6 +17,7 @@ from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_status import StatusKind, Why
 from core.constants import LOCALE_ZH_TW
 from core.drive_name_keys import file_key, movement_key
+from core.movement_folders import movement_folders
 from core.piece_info import InfoField
 from services.catalog_core import CatalogCore
 from tests.catalog_core_case import GoogleCoreTestCase, add_places
@@ -84,13 +85,13 @@ class RenamesTestCase(GoogleCoreTestCase):
         self.finish()
         return movements
 
-    def put_score(self, movement: str, voice: str) -> None:
-        """一個樂章的一個聲部放上譜；整首的樂章是空字串"""
+    def put_score(self, movement: str, voice: str, core: CatalogCore = None) -> None:
+        """一個樂章的一個聲部放上譜，在 core 那一台；整首的樂章是空字串"""
         part = next(
             row["id"] for row in self.rows(SHEET_PARTS)
             if (row["edition_id"], row["movement_id"], row["instrument_name"]) == (self.edition, movement, voice)
         )
-        self.replace_score(self.core, part, os.path.join(self.folder(part, "a.pdf"), "a.pdf"))
+        self.replace_score(core or self.core, part, os.path.join(self.folder(part, "a.pdf"), "a.pdf"))
 
     def renumber(self, *numbers) -> None:
         """依序改樂章的編號：（樂章，第幾樂章）"""
@@ -205,26 +206,89 @@ class TestWhichFolder(RenamesTestCase):
         self.finish()
         self.assert_in_place()
 
-    def test_a_library_from_before_is_told_apart_by_name_once(self):
-        """以前的版本沒有記是哪個資料夾：第一次照以前的名稱認，之後照 ID"""
+    def test_a_library_from_before_is_told_apart_once(self):
+        """以前的版本沒有記是哪個資料夾：第一次照裡面的譜與以前的名稱認，之後照 ID"""
         first, second = self.with_movements("1", "2")
         self.forget_folders()
-        self.core.stop()
-        self.core = self.started()
         self.renumber((second, "3"), (first, "2"))
         self.finish()
         self.assert_in_place()
         self.assertTrue(all(row["movement_folders"] for row in self.rows(SHEET_EDITIONS) if row["piece_id"] == self.piece))
 
+    def test_two_computers_open_a_library_from_before(self):
+        """這台改了編號、Drive 上已經改名，另一台還不知道就補傳：放進同一個資料夾"""
+        first, second = self.with_movements("1", "2")
+        self.forget_folders()
+        other = self.started("另一台")
+        self.renumber((second, "3"), (first, "2"))
+        self.finish()
+        for movement in (first, second):
+            self.put_score(movement, "二胡", other)
+        self.jobs.advance(60)
+        self.agree(self.core, other)
+        self.assert_in_place()
+        self.assertEqual(self.folders_ever_made(), 2)
+
+    def test_a_movement_in_two_folders_ends_up_in_one(self):
+        """同上，資料夾裡還有人放的檔，另一台分不清而另建了一個：譜都搬進同一個，人的那一份不動"""
+        first, second = self.with_movements("1", "2")
+        self.forget_folders()
+        folder = self.google.drive.file(next(file_id for file_id, path in self.paths().items() if "/Ⅰ/" in path)).parents[0]
+        mine = self.google.drive.add_file("指法.pdf", folder, b"%PDF-1.4 mine")
+        other = self.started("另一台")
+        self.renumber((second, "3"), (first, "2"))
+        self.finish()
+        self.put_score(first, "二胡", other)
+        self.jobs.advance(60)
+        self.agree(self.core, other)
+        places = {self.google.drive.file(file_id).parents for file_id, path in self.paths().items() if "/Ⅱ/" in path}
+        self.assertEqual((len(places), sum("/Ⅱ/" in path for path in self.names())), (1, 2))
+        self.assertEqual((self.google.drive.file(mine).name, self.google.drive.file(mine).parents), ("指法.pdf", (folder,)))
+        self.google.drive.trash(mine)
+        for core in (self.core, other):
+            core.start()
+        self.agree(self.core, other)
+        self.assert_in_place()
+
+    def test_two_folders_of_the_same_name_from_before_become_one(self):
+        first, _second = self.with_movements("1", "2")
+        self.put_score(first, "二胡")
+        self.finish()
+        moved = next(file_id for file_id, path in self.paths().items() if "/Ⅰ/" in path)
+        self.google.drive.move(moved, self.google.drive.add_folder("Ⅰ", self.home))
+        self.forget_folders()
+        self.renumber((first, "4"))
+        self.finish()
+        self.assert_in_place()
+
+    @property
+    def home(self) -> str:
+        """這個版本在 Drive 上的資料夾"""
+        return next(row["drive_folder_id"] for row in self.rows(SHEET_EDITIONS) if row["id"] == self.edition)
+
+    def agree(self, *cores: CatalogCore) -> None:
+        """每一台都收進別台的、做完"""
+        for core in (*cores, *cores):
+            core.look()
+            self.jobs.advance(60)
+        for core in cores:
+            self.finish(core)
+
+    def folders_ever_made(self) -> int:
+        """這個版本的資料夾裡建過幾個子資料夾，連同丟掉的"""
+        return sum(each.is_folder and self.home in each.parents for each in self.google.drive.everything())
+
     def forget_folders(self) -> None:
-        """譜庫目錄上沒有記樂章的資料夾"""
+        """像以前的版本建的：譜庫目錄上沒有記樂章的資料夾，這台電腦是第一次打開"""
+        self.core.stop()
         lines = self.sheets.rows(SHEET_EDITIONS)
         for number, line in enumerate(lines, start=1):
             if number > 1 and any(line):
                 self.sheets.set_cell(SHEET_EDITIONS, self.sheets.cell_of(SHEET_EDITIONS, "樂章資料夾 ID", number), "")
         self.sheets.touch()
-        self.core.look()
+        self.core = self.started("第一次打開的")
         self.finish()
+        self.assertFalse(any(row["movement_folders"] for row in self.rows(SHEET_EDITIONS)))
 
 
 class TestFoldersPeopleMade(RenamesTestCase):
@@ -285,6 +349,29 @@ class TestFoldersPeopleMade(RenamesTestCase):
         self.core.set_info(self.piece, movement, self.edition, InfoField.MOVEMENT, "")
         self.finish()
         self.assertFalse(self.google.drive.is_trashed(made))
+        self.assertEqual(self.names()[1], "樂譜/春天/01-春天-梆笛.pdf")
+
+    def test_an_empty_folder_of_the_same_name_is_not_used(self):
+        """不改名也不丟：泠靈自己建的以記下的 ID 認，不看是不是空的"""
+        home = next(row["drive_folder_id"] for row in self.rows(SHEET_EDITIONS) if row["piece_id"] == self.piece)
+        made = self.google.drive.add_folder("水鄉綠野", home)
+        movement = self.core.set_info(self.piece, "", self.edition, InfoField.MOVEMENT, "水鄉綠野")
+        for name in ("水鄉綠野", "山歌", ""):
+            self.core.set_info(self.piece, movement, self.edition, InfoField.MOVEMENT, name)
+            self.finish()
+            folder = self.google.drive.file(made)
+            self.assertEqual((folder.name, folder.parents, folder.trashed), ("水鄉綠野", (home,), False))
+            self.assertEqual(self.google.drive.children(made), [])
+        self.assertEqual(self.names()[1], "樂譜/春天/01-春天-梆笛.pdf")
+
+    def test_a_movement_folder_with_an_empty_folder_of_theirs_is_kept(self):
+        movement = self.core.set_info(self.piece, "", self.edition, InfoField.MOVEMENT, "水鄉綠野")
+        self.finish()
+        folder = self.google.drive.file(next(iter(self.paths()))).parents[0]
+        made = self.google.drive.add_folder("弓法", folder)
+        self.core.set_info(self.piece, movement, self.edition, InfoField.MOVEMENT, "")
+        self.finish()
+        self.assertEqual([self.google.drive.is_trashed(each) for each in (folder, made)], [False, False])
         self.assertEqual(self.names()[1], "樂譜/春天/01-春天-梆笛.pdf")
 
     def paste_folder(self) -> str:
@@ -835,6 +922,29 @@ class TestMovedHalfWay(RenamesTestCase):
         self.become("")
         self.jobs.advance(120)
         self.finish()
+        self.assert_in_place()
+
+    def test_made_without_an_answer_while_the_other_computer_made_one_too(self):
+        """建好了資料夾、沒收到回應，別台也建了一個：照別台的，這台那一個丟掉"""
+        other = self.started("另一台")
+        movement = self.become("水鄉綠野")
+        made = self.google.drive.create_folder
+
+        def lost(*args, **kwargs):
+            """建好了，回應沒收到"""
+            made(*args, **kwargs)
+            self.google.drive.create_folder = made
+            raise CatalogError(CatalogErrorKind.OFFLINE, "lost")
+        self.google.drive.create_folder = lost
+        while self.google.drive.create_folder is lost:
+            self.assertTrue(self.jobs.one_more())
+        self.core.stop()
+        other.look()
+        self.jobs.advance(60)
+        self.assertTrue(movement_folders(self.rows_of(SHEET_EDITIONS)[-1])[movement].folder_id, "另一台建好了")
+        self.core = self.started()
+        self.finish()
+        self.assertNotIn(movement_key(self.edition, movement), self.kept(self.core).folders)
         self.assert_in_place()
 
     def test_two_folders_made_at_the_same_time_become_one(self):

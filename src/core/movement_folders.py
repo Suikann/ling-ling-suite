@@ -6,9 +6,9 @@
 寫在試算表上，別台電腦、關掉再開都認得。一格是 JSON：樂章的編號 → 資料夾的 ID。
 
 ID 後面接「?」的還沒整理好：整首剛改成一個樂章，譜可能還在版本的資料夾裡；只有「?」的是資料夾還沒有，或還不知道是哪一個。跟樂章同一次寫進試算表，
-做到一半關掉，哪一台電腦看到都接著搬。樂章已經不在了、這裡還記著的，是搬空了要丟的。
+做到一半關掉，哪一台電腦看到都接著搬。兩台各建了一個時，「?」後面寫沒有算數的那一個，哪一台都知道裡面的要搬過來。樂章已經不在了、這裡還記著的，是搬空了要丟的。
 
-以前的版本沒有記：第一次用到時照名稱認一次（told_apart），之後就照 ID。
+以前的版本沒有記：第一次用到時照裡面的譜與名稱認一次（told_apart），之後就照 ID。
 
 這裡只看工作表的列；記下、整理到哪裡在 core/movement_folder_steps.py。
 
@@ -33,13 +33,15 @@ class MovementFolder(NamedTuple):
     Attributes:
         folder_id: Drive 上的 ID；還沒有、還不知道時是空字串
         is_unsettled: 還沒整理好：譜可能還在別處，要看一下
+        others: 另一台也建了、沒有算數的：裡面的要搬過來，搬空了丟掉。只有還沒整理好的才有
     """
     folder_id: str
     is_unsettled: bool = False
+    others: Tuple[str, ...] = ()
 
 
 def movement_folders(edition: Row) -> Dict[str, MovementFolder]:
-    """一個版本裡，樂章 → 它的子資料夾；連同樂章已經不在、還沒丟的。看不懂的當成沒有記，之後照名稱再認一次"""
+    """一個版本裡，樂章 → 它的子資料夾；連同樂章已經不在、還沒丟的。看不懂的當成沒有記，之後再認一次"""
     text = edition.get(COLUMN, "")
     if not text:
         return {}
@@ -49,16 +51,20 @@ def movement_folders(edition: Row) -> Dict[str, MovementFolder]:
         return {}
     if not isinstance(read, dict):
         return {}
-    return {
-        movement_id: MovementFolder(value.removesuffix(_UNSETTLED), value.endswith(_UNSETTLED))
-        for movement_id, value in read.items() if isinstance(value, str) and value
-    }
+    return {movement_id: _read(value) for movement_id, value in read.items() if isinstance(value, str) and value}
+
+
+def _read(value: str) -> MovementFolder:
+    """一個樂章寫著的：「ID」「ID?」「ID?另一個」"""
+    folder_id, mark, others = value.partition(_UNSETTLED)
+    return MovementFolder(folder_id, mark != "", tuple(each for each in others.split(",") if each))
 
 
 def as_cell(folders: Mapping[str, MovementFolder]) -> str:
     """寫進那一格的樣子；先後固定，兩台寫的才一樣"""
     written = {
-        movement_id: each.folder_id + (_UNSETTLED if each.is_unsettled else "") for movement_id, each in sorted(folders.items())
+        movement_id: each.folder_id + (_UNSETTLED + ",".join(sorted(each.others)) if each.is_unsettled else "")
+        for movement_id, each in sorted(folders.items())
     }
     return json.dumps({key: value for key, value in written.items() if value}, ensure_ascii=False) if any(written.values()) else ""
 
@@ -86,8 +92,9 @@ def merged_cell(old: str, mine: str, theirs: str) -> str:
         elif ours is None:
             kept = other
         else:
-            differ = bool(ours.folder_id and other.folder_id and ours.folder_id != other.folder_id)
-            kept = MovementFolder(other.folder_id or ours.folder_id, ours.is_unsettled or other.is_unsettled or differ)
+            folder_id = other.folder_id or ours.folder_id
+            others = tuple({ours.folder_id, *ours.others, *other.others} - {"", folder_id})
+            kept = MovementFolder(folder_id, ours.is_unsettled or other.is_unsettled or bool(others), others)
         if kept is not None:
             found[movement_id] = kept
     return as_cell(found)
@@ -108,7 +115,10 @@ def without_drive_folder(edition: Row, folder_id: str) -> Row:
     known = movement_folders(edition)
     if all(each.folder_id != folder_id for each in known.values()):
         return edition
-    return {**edition, COLUMN: as_cell({movement_id: each for movement_id, each in known.items() if each.folder_id != folder_id})}
+    return {**edition, COLUMN: as_cell({
+        movement_id: each if each.folder_id != folder_id else MovementFolder("", bool(each.others), each.others)
+        for movement_id, each in known.items()
+    })}
 
 
 # --- 哪一份在哪個樂章 ---
@@ -130,41 +140,44 @@ def movements_of(rows: Rows, edition_id: str) -> Dict[str, str]:
     }
 
 
-# --- 照名稱認 ---
+# --- 以前的版本沒有記的 ---
 
 def told_apart(
     movements: Mapping[str, Sequence[str]], known: Collection[str], owners: Mapping[str, str], folders: Sequence[DriveFile],
-    inside: Mapping[str, Sequence[DriveFile]], new: Collection[str] = (),
-) -> Dict[str, str]:
-    """以前的版本沒有記的樂章，各是哪一個子資料夾；樂章 → 資料夾的 ID。分不清的不在裡面，不會動到別的樂章的、人建的
+    inside: Mapping[str, Sequence[DriveFile]],
+) -> Dict[str, MovementFolder]:
+    """沒有記的樂章，各是哪一個子資料夾。分不清的不在裡面，不會動到別的樂章的、人建的
 
-    名稱要是泠靈取過的；同一個名稱可能是改名之前的別的樂章，所以裡面放著這個樂章的譜的先認，再依名稱（上次對好時的在前），裡面有別的樂章的譜的
-    不認。
+    看裡面放著誰的譜，不只看名稱：同一個名稱可能是改名之前的別的樂章，也可能是人自己建的。空的一律不認。
+
+        - 名稱是泠靈取過的，裡面有這個樂章的譜；好幾個都是時，譜多的算數，其他的記著要搬過來
+        - 樂章已經改回整首的：名稱是泠靈取過的，裡面的譜都算整首的了
+        - 別台剛改過名稱、這台還不知道的：這個樂章在子資料夾裡的譜全部在這一個，裡面也沒有別的東西。泠靈取的名稱的那一個還在、是空的時，
+          是人把譜搬走了，不算
 
     Args:
-        movements: 還沒記是哪個資料夾的樂章 → 泠靈替它取過的名稱，上次對好時的在最前面
+        movements: 還沒記是哪個資料夾的樂章 → 泠靈替它取過的名稱；剛成為樂章的不要給，它還沒有資料夾
         known: 已經記著的資料夾
-        owners: 登記的 Drive 檔 → 在哪個樂章（movements_of）
+        owners: 登記的 Drive 檔 → 在哪個樂章，整首的是空字串（movements_of）
         folders: 版本的資料夾裡的子資料夾；名稱照 movements 的寫法
         inside: 每個子資料夾裡有什麼
-        new: 剛成為樂章的：同名而裡面有東西的是人建的，不用；空的可能是別台剛建好、還沒記下就關了
     """
     left = {each.id: each.name for each in folders if each.id not in known}
-    holds = {folder_id: [owners[file.id] for file in inside.get(folder_id, ()) if file.id in owners] for folder_id in left}
-    found: Dict[str, str] = {}
+    holds = {folder_id: [owners.get(file.id) for file in inside.get(folder_id, ())] for folder_id in left}
+    found: Dict[str, MovementFolder] = {}
     for movement_id, names in movements.items():
-        mine = [folder_id for folder_id, name in left.items() if name in names and movement_id in holds[folder_id]]
-        if mine:
-            found[movement_id] = max(mine, key=lambda folder_id: holds[folder_id].count(movement_id))
-            del left[found[movement_id]]
-    for only_settled in (True, False):
-        for movement_id, names in movements.items():
-            wanted = names[:1] if only_settled else names
-            free = [
-                folder_id for folder_id, name in left.items()
-                if name in wanted and not holds[folder_id] and not (movement_id in new and inside.get(folder_id))
-            ]
-            if movement_id not in found and len(free) == 1:
-                found[movement_id] = free[0]
-                del left[free[0]]
+        mine = [folder_id for folder_id in left if movement_id in holds[folder_id]]
+        named = [folder_id for folder_id, name in left.items() if name in names]
+        ours = sorted(set(named) & set(mine), key=lambda folder_id: (-holds[folder_id].count(movement_id), folder_id))
+        whole = [folder_id for folder_id in named if set(holds[folder_id]) == {""}]
+        if ours:
+            found[movement_id] = MovementFolder(ours[0], len(ours) > 1, tuple(ours[1:]))
+        elif len(whole) == 1 and not mine:
+            found[movement_id] = MovementFolder(whole[0])
+        elif len(mine) == 1 and set(holds[mine[0]]) == {movement_id} and all(holds[folder_id] for folder_id in named):
+            found[movement_id] = MovementFolder(mine[0])
+        else:
+            continue
+        for folder_id in (found[movement_id].folder_id, *found[movement_id].others):
+            del left[folder_id]
     return found

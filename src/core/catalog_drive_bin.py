@@ -153,7 +153,8 @@ def own_folders(state: CatalogState) -> Set[str]:
     editions = state.rows[SHEET_EDITIONS].values()
     return {
         *(edition["drive_folder_id"] for edition in editions if edition["drive_folder_id"]),
-        *(each.folder_id for edition in editions if edition[COLUMN] for each in movement_folders(edition).values() if each.folder_id),
+        *(folder_id for edition in editions if edition[COLUMN] for each in movement_folders(edition).values()
+          for folder_id in (each.folder_id, *each.others) if folder_id),
         *(key.removeprefix(FOLDER) for key in state.drive_bin if key.startswith(FOLDER)),
     }
 

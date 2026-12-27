@@ -57,7 +57,10 @@ class SendingTestCase(GoogleCoreTestCase):
         for row in self.rows_of(SHEET_PARTS):
             if row["md5"] and row["drive_file_id"]:
                 self.assertEqual(self.google.drive.file(row["drive_file_id"]).md5, row["md5"])
-        hidden = {"id", "piece_id", "edition_id", "active_edition_id", "composer_id", "drive_file_id", "drive_folder_id", "md5", *STAMPS}
+        hidden = {
+            "id", "piece_id", "edition_id", "active_edition_id", "composer_id", "drive_file_id", "drive_folder_id", "movement_folders", "md5",
+            *STAMPS,
+        }
         return {sheet: sorted(
             tuple((key, value) for key, value in row.items() if value and key not in hidden) for row in self.rows_of(sheet)
         ) for sheet in CORE_SHEETS}

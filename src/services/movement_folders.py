@@ -6,7 +6,7 @@
 回應沒收到、關掉再開，以同一個 ID 再建一次時 Drive 回已經存在。建好就登記在版本上，跟著寫進試算表。
 
 使用範例：
-    tell_apart(turn, service, keeper, ["e1"])                    # 以前的版本沒有記的，照名稱認一次
+    tell_apart(turn, service, keeper, ["e1"])                    # 以前的版本沒有記的，照裡面的譜與名稱認一次
     folder_id = placed_folder(turn, service, keeper, "e1", "m1")
 """
 from dataclasses import replace
@@ -38,7 +38,7 @@ class UploadKeeper(Protocol):
 
 
 def tell_apart(turn: Turn, service: CatalogService, keeper: UploadKeeper, edition_ids: Iterable[str]) -> None:
-    """這幾個版本裡，還沒記是哪個資料夾的樂章，照名稱認出來、記下；都記著的不問 Drive
+    """這幾個版本裡，還沒記是哪個資料夾的樂章，照裡面的譜與名稱認出來、記下；都記著的不問 Drive
 
     Raises:
         CatalogError: 讀不到
@@ -56,11 +56,10 @@ def tell_apart(turn: Turn, service: CatalogService, keeper: UploadKeeper, editio
     folders = {edition_id: [each for each in listed[home] if each.is_folder] for edition_id, home in homes.items()}
     inside = service.contents_of(each.id for found in folders.values() for each in found)
     for edition_id, names in unknown.items():
-        recorded = movement_folders(state.rows[SHEET_EDITIONS][edition_id])
-        known = {each.folder_id for each in recorded.values()}
-        new = {movement_id for movement_id in recorded if movement_id in state.rows[SHEET_MOVEMENTS]}
+        recorded = movement_folders(state.rows[SHEET_EDITIONS][edition_id]).values()
+        known = {folder_id for each in recorded for folder_id in (each.folder_id, *each.others)}
         plain = [DriveFile(each.id, plain_folder(movement_key(edition_id, ""), each.name)) for each in folders[edition_id]]
-        found = told_apart(names, known, movements_of(state.rows, edition_id), plain, inside, new)
+        found = told_apart(names, known, movements_of(state.rows, edition_id), plain, inside)
         if found:
             keeper.change(partial(with_told_apart, edition_id=edition_id, found=found), turn)
 
@@ -70,10 +69,11 @@ def _unknown(state: CatalogState, edition_id: str) -> Dict[str, List[str]]:
     edition = state.rows[SHEET_EDITIONS][edition_id]
     known, found = movement_folders(edition), {}
     live = [row for row in state.rows[SHEET_MOVEMENTS].values() if row["piece_id"] == edition["piece_id"]]
+    movements = state.rows[SHEET_MOVEMENTS]
     for movement_id in dict.fromkeys((*(row["id"] for row in live), *known)):
-        if movement_id in known and known[movement_id].folder_id:
-            continue
-        key, row = movement_key(edition_id, movement_id), state.rows[SHEET_MOVEMENTS].get(movement_id)
+        if movement_id in known and (known[movement_id].folder_id or movement_id in movements):
+            continue  # 記著的，與剛成為樂章、還沒有資料夾的
+        key, row = movement_key(edition_id, movement_id), movements.get(movement_id)
         names = (state.named.get(key, ""), *sorted(ours(state, key)), movement_folder(row) if row is not None else "")
         found[movement_id] = list(dict.fromkeys(plain_folder(key, name) for name in names if name))
     return {movement_id: names for movement_id, names in found.items() if names}
@@ -107,7 +107,7 @@ def placed_folder(turn: Turn, service: CatalogService, keeper: UploadKeeper, edi
     keeper.change(partial(_with_made, edition_id=edition_id, movement_id=movement_id, folder_id=folder.id), turn)
     if folder.name == name:
         keeper.change(partial(with_new_folders, names={key: name}), turn)
-    return folder.id
+    return _registered(keeper.state, edition_id, movement_id)[1].folder_id or folder.id
 
 
 def _registered(state: CatalogState, edition_id: str, movement_id: str) -> Tuple[Mapping[str, str], MovementFolder]:
@@ -124,11 +124,14 @@ def _with_reserved(state: CatalogState, edition_id: str, movement_id: str, folde
 
 
 def _with_made(state: CatalogState, edition_id: str, movement_id: str, folder_id: str) -> CatalogState:
-    """建好了：登記在版本上，要好的 ID 不必再記"""
+    """建好了：登記在版本上，要好的 ID 不必再記。這段時間收進了別台建的時照它，這一個裡面的之後搬過去"""
     key = movement_key(edition_id, movement_id)
     state = replace(state, folders={name: value for name, value in state.folders.items() if name != key})
     known = _registered(state, edition_id, movement_id)[1]
-    return with_movement_folder(state, edition_id, movement_id, MovementFolder(folder_id, known.is_unsettled))
+    now = known._replace(folder_id=folder_id)
+    if known.folder_id not in ("", folder_id):
+        now = MovementFolder(known.folder_id, True, tuple({*known.others, folder_id}))
+    return with_movement_folder(state, edition_id, movement_id, now)
 
 
 def _without_folder(state: CatalogState, edition_id: str, movement_id: str, folder_id: str) -> CatalogState:
@@ -136,4 +139,4 @@ def _without_folder(state: CatalogState, edition_id: str, movement_id: str, fold
     known = _registered(state, edition_id, movement_id)[1]
     if known.folder_id != folder_id:
         return state
-    return with_movement_folder(state, edition_id, movement_id, MovementFolder("", known.is_unsettled))
+    return with_movement_folder(state, edition_id, movement_id, known._replace(folder_id=""))

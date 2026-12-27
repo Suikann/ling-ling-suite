@@ -2,6 +2,7 @@
 """
 每個樂章的子資料夾記在哪裡、兩台都改過時怎麼合、以前的版本沒有記的怎麼認（core/movement_folders.py）
 """
+import json
 import os
 import sys
 import unittest
@@ -16,24 +17,34 @@ from core.catalog_models import DriveFile
 from core.catalog_state import CatalogState
 from core.catalog_trees import without_gone_movements
 from core.constants import LOCALE_ZH_TW
-from core.movement_folder_steps import with_kept_folders
-from core.movement_folders import COLUMN, MovementFolder, as_cell, merged_cell, movement_folders, told_apart
+from core.drive_name_keys import movement_key
+from core.movement_folder_steps import with_kept_folders, with_left_over, with_told_apart
+from core.movement_folders import COLUMN, MovementFolder, as_cell, merged_cell, movement_folders, told_apart, without_drive_folder
 
 
 def cell(**folders: str) -> str:
-    """樂章 → 資料夾的 ID，後面接「?」的還沒整理好"""
-    return as_cell({key: MovementFolder(value.rstrip("?"), value.endswith("?")) for key, value in folders.items()})
+    """樂章 → 資料夾的 ID，後面接「?」的還沒整理好，再後面是沒有算數的那一個"""
+    return as_cell(movement_folders({COLUMN: json.dumps(folders)}))
 
 
 class TestCell(unittest.TestCase):
     """記在一格裡"""
 
     def test_what_is_written_reads_back(self):
-        folders = {"m2": MovementFolder("B"), "m1": MovementFolder("A", True), "m3": MovementFolder("", True)}
+        folders = {
+            "m2": MovementFolder("B"), "m1": MovementFolder("A", True), "m3": MovementFolder("", True),
+            "m4": MovementFolder("C", True, ("D", "E")), "m5": MovementFolder("", True, ("F",)),
+        }
         self.assertEqual(movement_folders({COLUMN: as_cell(folders)}), folders)
+
+    def test_what_was_written_before_there_could_be_two_is_read(self):
+        self.assertEqual(movement_folders({COLUMN: '{"m1": "A", "m2": "B?", "m3": "?"}'}), {
+            "m1": MovementFolder("A"), "m2": MovementFolder("B", True), "m3": MovementFolder("", True),
+        })
 
     def test_the_order_does_not_matter(self):
         self.assertEqual(cell(a="1", b="2"), cell(b="2", a="1"))
+        self.assertEqual(cell(a="1?2,3"), cell(a="1?3,2"))
 
     def test_nothing_is_an_empty_cell(self):
         self.assertEqual(cell(), "")
@@ -58,27 +69,35 @@ class TestMerged(unittest.TestCase):
         self.assertEqual(merged_cell(cell(a="1?"), cell(a="1", b="2"), cell(a="1?", c="3")), cell(a="1", b="2", c="3"))
 
     def test_both_made_a_folder_and_the_scores_in_the_other_one_are_moved(self):
-        self.assertEqual(merged_cell("", cell(a="mine"), cell(a="theirs")), cell(a="theirs?"))
+        """沒有算數的那一個也寫著：哪一台都搬得了"""
+        merged = merged_cell("", cell(a="mine"), cell(a="theirs"))
+        self.assertEqual(merged, cell(a="theirs?mine"))
+        self.assertEqual(movement_folders({COLUMN: merged}), {"a": MovementFolder("theirs", True, ("mine",))})
+        self.assertEqual(merged_cell("", cell(a="third"), merged), cell(a="theirs?mine,third"))
+        self.assertEqual(merged_cell("", cell(a="theirs?other"), merged), cell(a="theirs?mine,other"))
+        self.assertEqual(merged_cell(merged, cell(a="theirs"), merged), cell(a="theirs"), "搬好了")
 
     def test_what_is_not_settled_on_either_side_stays_so(self):
         self.assertEqual(merged_cell("", cell(a="?"), cell(a="1")), cell(a="1?"))
-        self.assertEqual(merged_cell(cell(a="1"), cell(a="1?", b="2"), cell(b="3")), cell(a="1?", b="3?"))
+        self.assertEqual(merged_cell(cell(a="1"), cell(a="1?", b="2"), cell(b="3")), cell(a="1?", b="3?2"))
 
 
 class TestToldApart(unittest.TestCase):
-    """以前的版本沒有記：照名稱認一次"""
+    """以前的版本沒有記：照裡面的譜與名稱認一次"""
 
-    def told(self, movements: dict, folders: dict, scores: dict = None, known: tuple = (), new: tuple = ()) -> dict:
-        """movements 是樂章 → 取過的名稱；folders 是資料夾的 ID → 名稱；scores 是資料夾 → 裡面的譜各在哪個樂章"""
-        files = {(folder, place): movement for folder, listed in (scores or {}).items() for place, movement in enumerate(listed)}
-        return told_apart(
-            movements, known, {f"{folder}-{place}": movement for (folder, place), movement in files.items() if movement},
+    def told(self, movements: dict, folders: dict, scores: dict, known: tuple = ()) -> dict:
+        """movements 是樂章 → 取過的名稱；folders 是資料夾的 ID → 名稱；scores 是資料夾 → 裡面的譜各在哪個樂章，整首的是空字串，沒有登記的是
+        None。交出的是樂章 → 資料夾，後面寫著另外的那一個"""
+        files = {f"{folder}-{place}": movement for folder, listed in scores.items() for place, movement in enumerate(listed)}
+        found = told_apart(
+            movements, known, {file_id: movement for file_id, movement in files.items() if movement is not None},
             [DriveFile(folder_id, name) for folder_id, name in folders.items()],
-            {folder_id: [DriveFile(f"{folder}-{place}", "") for folder, place in files if folder == folder_id] for folder_id in folders}, new,
+            {folder_id: [DriveFile(file_id, "") for file_id in files if file_id.startswith(f"{folder_id}-")] for folder_id in folders},
         )
+        return json.loads(as_cell(found) or "{}")
 
-    def test_by_the_name_it_had(self):
-        self.assertEqual(self.told({"a": ["Ⅰ"], "b": ["Ⅱ"]}, {"x": "Ⅱ", "y": "Ⅰ"}), {"a": "y", "b": "x"})
+    def test_the_name_it_had_and_a_score_of_it_inside(self):
+        self.assertEqual(self.told({"a": ["Ⅰ"], "b": ["Ⅱ"]}, {"x": "Ⅱ", "y": "Ⅰ"}, {"x": ["b", None], "y": ["a"]}), {"a": "y", "b": "x"})
 
     def test_the_scores_inside_say_more_than_the_name(self):
         """編號往後挪了一個：「Ⅱ」是現在的第一個，也是以前的第二個"""
@@ -86,26 +105,36 @@ class TestToldApart(unittest.TestCase):
             self.told({"a": ["Ⅱ", "Ⅰ"], "b": ["Ⅲ", "Ⅱ"]}, {"x": "Ⅰ", "y": "Ⅱ"}, {"x": ["a"], "y": ["b", "b"]}), {"a": "x", "b": "y"},
         )
 
-    def test_the_name_it_had_last_comes_first(self):
-        self.assertEqual(self.told({"a": ["Ⅰ", "Ⅱ"], "b": ["Ⅱ", "Ⅲ"]}, {"x": "Ⅰ", "y": "Ⅱ"}), {"a": "x", "b": "y"})
-
     def test_a_folder_with_the_scores_of_another_movement_is_not_it(self):
-        self.assertEqual(self.told({"a": ["Ⅱ"], "b": ["Ⅲ"]}, {"x": "Ⅱ"}, {"x": ["b"]}), {})
+        self.assertEqual(self.told({"a": ["Ⅱ"]}, {"x": "Ⅱ"}, {"x": ["b"]}), {})
 
-    def test_a_name_nobody_gave_is_not_it_even_with_its_scores_inside(self):
-        self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "我放的"}, {"x": ["a"]}), {})
+    def test_an_empty_folder_may_be_somebody_elses(self):
+        self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ"}, {}), {})
+        self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ"}, {"x": [None]}), {})
 
-    def test_the_same_name_twice_cannot_be_told(self):
-        self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ", "y": "Ⅰ"}), {})
+    def test_renamed_by_another_computer(self):
+        """這台還不知道別台改了編號：名稱沒有取過，裡面就是這個樂章的譜"""
+        moved = {"x": "Ⅱ", "y": "Ⅲ"}
+        self.assertEqual(self.told({"a": ["Ⅰ"], "b": ["Ⅱ"]}, moved, {"x": ["a"], "y": ["b", "b"]}), {"a": "x", "b": "y"})
+        for name, folders, scores in (
+            ("還有別的東西", {"x": "Ⅱ"}, {"x": ["a", None]}), ("還有別的樂章的", {"x": "Ⅱ"}, {"x": ["a", "b"]}),
+            ("分在兩個", {"x": "Ⅱ", "y": "Ⅲ"}, {"x": ["a"], "y": ["a"]}), ("人搬走的，原本的空著", {"x": "我放的", "y": "Ⅰ"}, {"x": ["a"]}),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(self.told({"a": ["Ⅰ"]}, folders, scores), {})
 
-    def test_a_new_movement_takes_only_an_empty_folder_of_that_name(self):
-        """人自己建的、放了東西的同名資料夾不用"""
-        for new, expected in (((), {"a": "x"}), (("a",), {})):
-            self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ"}, {"x": [None]}, new=new), expected)
-        self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ"}, new=("a",)), {"a": "x"})
+    def test_the_same_name_twice_become_one(self):
+        """譜多的算數，另一個記著要搬過來"""
+        self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ", "y": "Ⅰ"}, {"x": ["a"], "y": ["a", "a"]}), {"a": "y?x"})
+
+    def test_a_movement_that_is_gone_left_the_scores_of_the_whole_piece(self):
+        """改回整首、還沒搬好：裡面的譜都算整首的了"""
+        self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ"}, {"x": ["", ""]}), {"a": "x"})
+        self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ"}, {"x": ["", None]}), {})
+        self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ", "y": "Ⅰ"}, {"x": [""], "y": [""]}), {})
 
     def test_what_is_known_already_is_left_out(self):
-        self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ"}, known=("x",)), {})
+        self.assertEqual(self.told({"a": ["Ⅰ"]}, {"x": "Ⅰ"}, {"x": ["a"]}, known=("x",)), {})
 
 
 class TestAfterMerging(unittest.TestCase):
@@ -137,6 +166,27 @@ class TestAfterMerging(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 self.assertEqual(self.cell_of(with_kept_folders(before, state)), expected)
+
+    def test_a_folder_that_was_going_to_be_made_is_not_forgotten(self):
+        """要好了 ID、可能已經建好：樂章不在了，或已經有別的資料夾時記著，之後丟掉、搬過來"""
+        for name, cells, movements, expected in (
+            ("還沒有的照樣建", "", ("m1",), ""), ("樂章不在了", "", (), cell(m1="new")), ("別台建了", cell(m1="A"), ("m1",), cell(m1="A?new")),
+            ("已經有兩個", cell(m1="A?B"), ("m1",), cell(m1="A?B,new")), ("就是這一個", cell(m1="new"), ("m1",), cell(m1="new")),
+        ):
+            with self.subTest(name=name):
+                state = with_left_over(replace(self.state(cells, movements), folders={movement_key("e1", "m1"): "new"}))
+                self.assertEqual((self.cell_of(state), len(state.folders)), (expected, 1 if name == "還沒有的照樣建" else 0))
+
+    def test_what_was_told_apart_does_not_replace_what_is_known(self):
+        found = {"m1": MovementFolder("A", True, ("B",))}
+        for cells, expected in (("", "A?B"), (cell(m1="C"), "C"), (cell(m1="?"), "A?B"), (cell(m1="?D"), "A?B,D")):
+            with self.subTest(cells=cells):
+                self.assertEqual(self.cell_of(with_told_apart(self.state(cells), "e1", found)), cell(m1=expected))
+
+    def test_the_other_folder_stays_known_when_the_first_one_is_lost(self):
+        edition = self.state(cell(m1="A?B", m2="C")).rows[SHEET_EDITIONS]["e1"]
+        self.assertEqual(without_drive_folder(edition, "A")[COLUMN], cell(m1="?B", m2="C"))
+        self.assertEqual(without_drive_folder(edition, "C")[COLUMN], cell(m1="A?B"))
 
     def test_a_folder_nobody_uses_is_looked_at_again_once_it_is_emptied(self):
         state = replace(self.state(cell(m1="A")), drive_bin={f"{FOLDER}old": "2026-12-11T19:32:17+08:00"})
