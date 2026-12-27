@@ -30,6 +30,7 @@ from core.models import Headcount
 from core.voice_edits import NotThere
 from tests.random_rounds import Stuck, time_limit
 from tests.test_concerts_window import ConcertsWindowCase
+from ui.app.program_rows import rows_in
 from ui.app.rows import DrawnList
 
 # 跑幾輪（第 0 輪起），一輪幾步
@@ -104,7 +105,7 @@ class Round(ConcertsWindowCase):
             if field is not focus:
                 self.assertEqual(field.text(), value, when)
         if self.stage.isVisible():
-            stages = [views.stage(row_id) for row_id in self.page._program_ids(concert)]
+            stages = [views.stage(row_id) for row_id in rows_in(concert, self.page._chosen)]
             self.assertEqual(self.stage.cell_keys(), [(each.row.id, voice.part_id) for each in stages for voice in each.voices], when)
 
     def keys(self) -> list:
@@ -255,7 +256,8 @@ class Round(ConcertsWindowCase):
             elif way == 3:
                 core.set_credits(row.id, conductor=chance.choice(("", "客席指揮")))
             elif way == 4:
-                core.set_concert(concert.entry.id, venue=chance.choice(("音樂廳", "校內")))
+                key, values = chance.choice((("venue", ("音樂廳", "校內")), ("date", ("2028-01-01", "2026-01-01"))))
+                core.set_concert(concert.entry.id, **{key: chance.choice(values)})
             elif way == 5 and len(entries) > 1:
                 core.remove_concert(concert.entry.id)
             elif way == 6:

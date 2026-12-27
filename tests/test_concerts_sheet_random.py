@@ -105,7 +105,9 @@ class Round(GoogleCoreTestCase):
             edits.add(SHEET_EDITIONS, {"id": edition, "piece_id": piece})
             for place, movement in enumerate(movements or ("",), start=1):
                 if movement:
-                    edits.add(SHEET_MOVEMENTS, {"id": f"{piece}{place}", "piece_id": piece, "movement_number": str(place), "sort_order": str(place)})
+                    edits.add(SHEET_MOVEMENTS, {
+                        "id": f"{piece}{place}", "piece_id": piece, "movement_number": str(place), "sort_order": str(place),
+                    })
                 for order, (voice, count) in enumerate(SCORE.items(), start=1):
                     edits.add(SHEET_PARTS, {
                         "edition_id": edition, "movement_id": f"{piece}{place}" if movement else "", "instrument_name": voice,
@@ -182,7 +184,9 @@ class Round(GoogleCoreTestCase):
         """比得起來的樣子：這一步才有的，不看編號；還沒有曲目的也算"""
         return sorted(str(replace(
             concert, id=concert.id if concert.id in entries else NEW,
-            rows=[replace(row, id=row.id if row.id in rows else NEW, counts=dict(sorted(row.counts.items()))) for row in concert.rows],
+            rows=[
+                replace(row, id=row.id if row.id in rows else NEW, counts=dict(sorted(row.counts.items()))) for row in concert.rows
+            ],
         )) for concert in concerts)
 
     def some_row(self, concerts: List[Concert]) -> Optional[Tuple[Concert, Row]]:
@@ -206,7 +210,8 @@ class Round(GoogleCoreTestCase):
         if not concerts:
             return concerts
         concert = self.chance.choice(concerts)
-        picks = [(title, self.chance.choice(PIECES[title] or ("",))) for title in self.chance.choices(list(PIECES), k=self.chance.randint(1, 3))]
+        titles = self.chance.choices(list(PIECES), k=self.chance.randint(1, 3))
+        picks = [(title, self.chance.choice(PIECES[title] or ("",))) for title in titles]
         concert.rows += [Row(NEW, *pick) for pick in picks]
         shared(concert)
         self.core.add_to_program(concert.id, [
@@ -280,7 +285,9 @@ class Round(GoogleCoreTestCase):
         found = [concert for concert in concerts if concert.rows]
         for concert in self.chance.sample(found, min(len(found), self.chance.randint(1, 3))):
             row = self.chance.choice(concert.rows)
-            column = self.chance.choice(("演出名稱", "日期", "場地", "節目序", "指揮", "獨奏", "備註", "樂章", "這場人數", "這場人數"))
+            column = self.chance.choice(
+                ("演出名稱", "日期", "場地", "節目序", "指揮", "獨奏", "備註", "樂章", "這場人數", "這場人數"),
+            )
             text = {
                 "演出名稱": f"表{step}", "日期": self.chance.choice(DAYS), "場地": f"廳{step}", "節目序": str(self.chance.randint(0, 6)),
                 "指揮": self.chance.choice((f"表{step}", "甲指揮", "")), "獨奏": f"獨{step}", "備註": f"註{step}",
