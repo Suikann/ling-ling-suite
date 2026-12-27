@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-一份一份做的背景工作：抄譜（services/catalog_mirror.py）與傳譜（services/catalog_uploads.py）共用
+一份一份做的背景工作：抄譜（services/catalog_mirror.py）、傳譜（services/catalog_uploads.py）與 Drive 的垃圾桶
+（services/catalog_trash.py）共用
 
 有哪些要做、怎麼做由各自給；這裡管同時做幾份、哪幾份正在做、沒做成的怎麼辦：
 

@@ -19,7 +19,7 @@
 """
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Iterable, List, Optional, Set, Tuple
+from typing import Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from core.catalog_constants import KEPT_DAYS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_rows import Rows
@@ -32,28 +32,59 @@ from core.movement_folders import COLUMN, live_folders, movement_folders, withou
 FOLDER = "folder/"
 
 
-@dataclass(frozen=True)
-class BinTask:
-    """要看一下的一個檔或資料夾
+class Binned(NamedTuple):
+    """drive_bin 記著的一筆；鍵的寫法與「還沒看過是空字串」只有這裡知道
 
     Attributes:
-        key: 它在 drive_bin 的鍵
-        is_wanted: 譜庫還要它：在垃圾桶裡的拿回來；不要的丟進垃圾桶
-        place: 是哪一份譜；丟掉的與資料夾是 None
+        key: 存在 drive_bin 的鍵
+        thrown_at: 什麼時候丟的；還沒看過、要去看一下的是 None
     """
     key: str
-    is_wanted: bool
-    place: Optional[ScorePlace] = None
+    thrown_at: Optional[datetime]
 
     @property
     def is_folder(self) -> bool:
-        """是版本的資料夾或樂章的子資料夾"""
+        """是版本的資料夾或樂章的子資料夾，不是一份譜"""
         return self.key.startswith(FOLDER)
 
     @property
     def file_id(self) -> str:
         """Drive 上的 ID"""
-        return self.key[len(FOLDER):] if self.is_folder else self.key
+        return self.key.removeprefix(FOLDER)
+
+
+def binned(state: CatalogState) -> List[Binned]:
+    """drive_bin 記著的每一筆"""
+    return [Binned(key, datetime.fromisoformat(at) if at else None) for key, at in state.drive_bin.items()]
+
+
+@dataclass(frozen=True)
+class BinTask:
+    """要看一下的一個檔或資料夾
+
+    Attributes:
+        item: 是哪一個
+        is_wanted: 譜庫還要它：在垃圾桶裡的拿回來；不要的丟進垃圾桶
+        place: 是哪一份譜；丟掉的與資料夾是 None
+    """
+    item: Binned
+    is_wanted: bool
+    place: Optional[ScorePlace] = None
+
+    @property
+    def key(self) -> str:
+        """它在 drive_bin 的鍵"""
+        return self.item.key
+
+    @property
+    def is_folder(self) -> bool:
+        """是版本的資料夾"""
+        return self.item.is_folder
+
+    @property
+    def file_id(self) -> str:
+        """Drive 上的 ID"""
+        return self.item.file_id
 
 
 # --- 記下要丟、要拿回來的 ---
@@ -150,7 +181,8 @@ def bin_tasks(state: CatalogState, base: Optional[Rows]) -> List[BinTask]:
         state: 這台電腦的譜庫
         base: 上次同步時的樣子
     """
-    if not any(at == "" for at in state.drive_bin.values()):
+    waiting = [item for item in binned(state) if item.thrown_at is None]
+    if not waiting:
         return []
     used = _used(state)
     held = _registered(base) if base is not None else set()
@@ -158,17 +190,28 @@ def bin_tasks(state: CatalogState, base: Optional[Rows]) -> List[BinTask]:
         held |= _registered({SHEET_PARTS: {}, SHEET_EDITIONS: {}, SHEET_MOVEMENTS: state.rows[SHEET_MOVEMENTS], **conflict.theirs})
     parts = {part["drive_file_id"]: part_id for part_id, part in state.rows[SHEET_PARTS].items() if part["drive_file_id"]}
     tasks = [
-        BinTask(key, key in used, score_place(state.rows, parts[key]) if key in parts else None)
-        for key, at in state.drive_bin.items() if at == "" and (key in used or key not in held and not state.sent)
+        BinTask(item, item.key in used, score_place(state.rows, parts[item.key]) if item.key in parts else None)
+        for item in waiting if item.key in used or item.key not in held and not state.sent
     ]
     files = [task for task in tasks if not task.is_folder]
-    waits = any(at == "" and not key.startswith(FOLDER) for key, at in state.drive_bin.items())
+    waits = any(not item.is_folder for item in waiting)
     return files + [task for task in tasks if task.is_folder and (task.is_wanted or not waits)]
 
 
 def unseen_files(state: CatalogState) -> Set[str]:
     """還沒看過在不在垃圾桶裡的檔：看過之後才能把譜傳上去"""
-    return {key for key, at in state.drive_bin.items() if at == ""}
+    return {item.key for item in binned(state) if item.thrown_at is None}
+
+
+def folders_in_use(state: CatalogState) -> Set[str]:
+    """還登記著的資料夾，與自己排著要看的：裡面的丟完了也不順便丟它"""
+    registered = {key.removeprefix(FOLDER) for key in _registered(state.rows) if key.startswith(FOLDER)}
+    return registered | {item.file_id for item in binned(state) if item.is_folder and item.thrown_at is None}
+
+
+def just_removed_folders(state: CatalogState) -> Set[str]:
+    """剛從譜庫刪掉的版本，它們的 Drive 資料夾：已經沒有登記，還是泠靈的"""
+    return {item.file_id for item in binned(state) if item.is_folder}
 
 
 # --- 做到哪裡了 ---
@@ -221,7 +264,7 @@ def with_lost_file(state: CatalogState, task: BinTask, is_here: bool) -> Catalog
 def without_old(state: CatalogState, now: datetime) -> CatalogState:
     """丟了 30 天的不再記著，沒有譜了的分譜原本是哪個檔、取過什麼名稱也是：Google 已經清掉了"""
     old = {
-        key for key, at in state.drive_bin.items() if at and now - datetime.fromisoformat(at) >= timedelta(days=KEPT_DAYS)
+        item.key for item in binned(state) if item.thrown_at is not None and now - item.thrown_at >= timedelta(days=KEPT_DAYS)
     }
     if not old:
         return state

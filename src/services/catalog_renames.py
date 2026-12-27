@@ -26,6 +26,7 @@ from core.locale import phrase
 from core.movement_folder_steps import with_settled
 from core.movement_folders import movement_folders, movements_of
 from services.catalog_service import CatalogService
+from services.empty_folders import is_empty
 from services.google_link import GoogleLink, Turn
 from services.library_files import LibraryFiles, edition_folders
 from services.movement_folders import UploadKeeper, placed_folder, tell_apart
@@ -265,13 +266,12 @@ class DriveRenames:
             return error.kind is CatalogErrorKind.NOT_FOUND
         return True
 
-    @staticmethod
-    def _is_thrown_away(service: CatalogService, folder_id: str) -> bool:
+    def _is_thrown_away(self, service: CatalogService, folder_id: str) -> bool:
         """樂章已經不在了的子資料夾：空的丟掉，裡面還有東西就留著；回傳是不是不在了"""
         folder = service.drive_file(folder_id)
         if folder is None or folder.trashed:
             return True
-        if service.has_contents(folder_id):
+        if not is_empty(service, self._keeper.state, folder_id):
             return False
         service.trash_file(folder_id)
         return True

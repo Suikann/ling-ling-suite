@@ -12,7 +12,7 @@
     drive_names(state, [part_id])[part_id]                         # "01-望春風-梆笛.pdf"
     DriveNames().of(state.rows, state.locale)["p1"]                # 曲目資料夾、版本、樂章與每一份的
 """
-from typing import Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_cuts import combined_labels
@@ -171,3 +171,16 @@ def _lone_name(part: Row, template: str, locale: str) -> str:
     """曲目不在了的一份譜叫什麼"""
     number = SCORE_NUMBER if is_true(part["is_score"]) else ""
     return name_file(template, FileNaming(number, voice=_voice(part, locale)))
+
+
+def given_folder_names(state: CatalogState) -> Set[str]:
+    """泠靈替曲目資料夾與樂章的子資料夾取的名稱，連同刪掉、30 天內還記著的那幾首；人自己取名的不在裡面"""
+    gone = [
+        (change.sheet, change.before) for each in state.thrown for change in each.step.changes
+        if change.before is not None and change.after is None
+    ]
+    rows = [(sheet, row) for sheet in (SHEET_PIECES, SHEET_MOVEMENTS) for row in state.rows[sheet].values()] + gone
+    composers = [as_model(row, Composer) for row in state.rows[SHEET_COMPOSERS].values()]
+    return {movement_folder(row) for sheet, row in rows if sheet == SHEET_MOVEMENTS} | {
+        piece_folder_name(as_model(row, Piece), composers, state.locale) for sheet, row in rows if sheet == SHEET_PIECES
+    }

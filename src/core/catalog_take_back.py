@@ -14,6 +14,7 @@
     entries = thrown_entries(thrown, after, now)
     rows, skipped = brought_back(found_thrown(thrown, after, now, entries[0].mark), after)
 """
+from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Callable, Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
@@ -59,6 +60,7 @@ class ThrownEntry:
         was_replaced: 那時是換成別的，不是刪掉
         scores: 連同哪幾份譜；只有一份譜的是那一份
         is_combined: 是還沒切的合併譜；切好了、從樂器表拿掉的也是
+        edition: 聲部在哪個版本；那一首只有一個版本、那個版本沒有名稱時是空字串
     """
     mark: str
     at: datetime
@@ -73,6 +75,7 @@ class ThrownEntry:
     was_replaced: bool = False
     scores: Tuple[OldScore, ...] = ()
     is_combined: bool = False
+    edition: str = ""
 
     @property
     def is_only_score(self) -> bool:
@@ -211,6 +214,34 @@ def _same(thrown: Thrown) -> Tuple[str, str, str]:
     return thrown.sheet, thrown.row_id, thrown.score["md5"] if thrown.score is not None else _WHOLE
 
 
+def with_returned_empty(
+    thrown: Sequence[Thrown], before: Rows, after: Rows, now: datetime, new_mark: Callable[[], str], is_here: Callable[[str], bool],
+) -> Tuple[Thrown, ...]:
+    """別台拿回來的聲部是缺譜的（那一台沒有內容，Drive 上也清掉了），這台電腦卻還有：記成那個聲部刪掉的一份譜，才拿得回來
+
+    Args:
+        thrown: 原本記著的
+        before: 合之前的內容
+        after: 合好的內容
+        now: 現在幾點，帶時區
+        new_mark: 抽一個編號
+        is_here: 這份內容（MD5）在不在這台電腦上
+    """
+    empty = {
+        row_id: row for row_id, row in after[SHEET_PARTS].items()
+        if row_id not in before[SHEET_PARTS] and not (row["md5"] or row["drive_file_id"])
+    }
+    lost = {
+        change.row_id: change.before for each in thrown if empty and each.score is None for change in each.step.changes
+        if change.sheet == SHEET_PARTS and change.after is None and change.row_id in empty
+    }
+    return (*thrown, *(
+        Thrown(new_mark(), now.isoformat(timespec="seconds"), SHEET_PARTS, row_id, Step(Spot(), (
+            RowChange(SHEET_PARTS, row_id, *({key: side[key] for key in REGISTER} for side in (old, empty[row_id]))),
+        ))) for row_id, old in lost.items() if old["md5"] and is_here(old["md5"])
+    ))
+
+
 # --- 列出來 ---
 
 def thrown_entries(thrown: Sequence[Thrown], rows: Rows, now: datetime) -> Tuple[ThrownEntry, ...]:
@@ -221,7 +252,8 @@ def thrown_entries(thrown: Sequence[Thrown], rows: Rows, now: datetime) -> Tuple
         rows: 現在的內容
         now: 現在幾點，帶時區
     """
-    entries = [_entry(each, rows) for each in reversed(reachable(without_expired(thrown, now), rows))]  # 同一秒的也是後記的在前
+    several = {piece_id for piece_id, count in Counter(row["piece_id"] for row in rows[SHEET_EDITIONS].values()).items() if count > 1}
+    entries = [_entry(each, rows, several) for each in reversed(reachable(without_expired(thrown, now), rows))]  # 同一秒的也是後記的在前
     return tuple(sorted(_told_apart([entry for entry in entries if entry], rows), key=lambda entry: entry.at, reverse=True))
 
 
@@ -247,8 +279,14 @@ def _told_apart(entries: Sequence[ThrownEntry], rows: Rows) -> List[ThrownEntry]
     return [replace(entry, name=labels[entry.mark]) if entry.is_combined else entry for entry in entries]
 
 
-def _entry(thrown: Thrown, rows: Rows) -> Optional[ThrownEntry]:
-    """一件列出來的樣子；不列的是 None"""
+def _edition_label(rows: Rows, edition_id: str, several: Collection[str]) -> str:
+    """一個聲部在哪個版本，那一首有好幾個版本時（several）才寫：同名的聲部才分得出來"""
+    edition = rows[SHEET_EDITIONS][edition_id]
+    return edition["edition_label"].strip() if edition["piece_id"] in several else ""
+
+
+def _entry(thrown: Thrown, rows: Rows, several: Collection[str]) -> Optional[ThrownEntry]:
+    """一件列出來的樣子；不列的是 None。several 是有好幾個版本的曲目"""
     now, change = rows[thrown.sheet].get(thrown.row_id), thrown.change
     if thrown.score is not None:
         score = thrown.score
@@ -259,6 +297,7 @@ def _entry(thrown: Thrown, rows: Rows) -> Optional[ThrownEntry]:
         return ThrownEntry(
             thrown.mark, thrown.date, SHEET_PARTS, place.voice, place.title, place.piece_id, place.movement_id, thrown.row_id,
             True, bool(now["md5"] or now["drive_file_id"]), any(change.after.values()), (OldScore(score["md5"], score["drive_file_id"]),),
+            edition=_edition_label(rows, now["edition_id"], several),
         ) if place.piece_id else None
     row = change.before
     if now is not None or any(row_id not in rows[sheet] for sheet, row_id in owners_of(thrown.sheet, row)):
@@ -283,7 +322,7 @@ def _entry(thrown: Thrown, rows: Rows) -> Optional[ThrownEntry]:
     name = row["notes"] if is_combined else "" if is_true(row["is_score"]) else row["instrument_name"].strip()
     return ThrownEntry(
         thrown.mark, thrown.date, SHEET_PARTS, name, title, piece_id, row["movement_id"], thrown.row_id, scores=scores,
-        is_combined=is_combined,
+        is_combined=is_combined, edition=_edition_label(rows, row["edition_id"], several),
     )
 
 

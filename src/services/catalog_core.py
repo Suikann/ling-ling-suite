@@ -58,7 +58,7 @@ from core.catalog_rows import Rows
 from core.catalog_state import CatalogState, rows_of, with_discarded
 from core.catalog_status import CatalogStatus, StatusKind, Why
 from core.catalog_steps import STEPS_KEPT, Answer, Area, Spot, Step
-from core.catalog_take_back import gone_between, once_thrown, with_new
+from core.catalog_take_back import gone_between, once_thrown, with_new, with_returned_empty
 from core.catalog_take_in_report import TakeInReport
 from core.catalog_taken import Taken, with_taken
 from core.catalog_trees import without_gone_movements
@@ -80,6 +80,7 @@ from core.voice_edits import NotThere, add_voice, move_voice, remove_voice, rena
 from services.catalog_mirror import CatalogMirror
 from services.catalog_renames import DriveRenames
 from services.catalog_sending import CatalogSending
+from services.catalog_service import CatalogService
 from services.catalog_trash import DriveTrash
 from services.catalog_uploads import ScoreUploads
 from services.catalog_writer import ByCore, CatalogBatch
@@ -1012,6 +1013,28 @@ class CatalogCore(ScoreActions):
 
     # --- 送到 Google 的 ---
 
+    def _look_at_leaving(self, service: CatalogService, turn: Turn) -> None:
+        """要拿掉登記的檔現在在 Drive 上是什麼內容：別處換過、這台電腦還沒看到的，合的時候就是兩邊改到同一份，先問人才刪
+
+        Raises:
+            CatalogError: 讀不到，這次不送
+        """
+        with self._lock:
+            now = {part["drive_file_id"] for part in self._state.rows[SHEET_PARTS].values()}
+            leaving = {
+                part_id: part for part_id, part in self._base_rows[SHEET_PARTS].items()
+                if part["drive_file_id"] and part["drive_file_id"] not in now
+            }
+        files = service.files_now({part["drive_file_id"] for part in leaving.values()}) if leaving else {}
+        with self._lock:
+            if turn.is_current:
+                on_sheet = {part_id: seen.sheet for part_id, seen in self._on_drive.items()}  # 人選過的，base 已經不是試算表上寫的
+                self._on_drive = {**self._on_drive, **without_ours({
+                    part_id: SeenContent(
+                        part["drive_file_id"], on_sheet.get(part_id, part["md5"]), files[part["drive_file_id"]].md5,
+                    ) for part_id, part in leaving.items() if part["drive_file_id"] in files
+                }, self._state, self._base_rows, frozenset())}  # 剛剛才問的，不必管讀的時候換到哪裡
+
     def _next_step(self, remote: Rows, tabs: Mapping[str, str], turn: Turn) -> _Delivery:
         """照 Google 上現在的內容比出要寫哪幾格；寫之前先記下要寫什麼，回應沒收到時才認得出是自己寫的
 
@@ -1167,6 +1190,9 @@ class CatalogCore(ScoreActions):
         is_same = state.rows == self._state.rows
         if not is_same:
             state = self._with_thrown(state, gone_between(self._state.rows, state.rows))
+            state = replace(state, thrown=with_returned_empty(
+                state.thrown, self._state.rows, state.rows, self._now(), _random_id, self._has_score,
+            ))
         view = self._view if is_same and state.locale == self._state.locale else CatalogView(state, self._view)
         if state.base and base == self._base:
             self._store.save(state)
@@ -1182,7 +1208,8 @@ class CatalogCore(ScoreActions):
         不清比清錯好：有譜正在抄進來、寫不進這台電腦、不確定用到哪些時都不清，下次再說。
         """
         now = self._now()
-        if not self._can_clean or self._held or self._cleaned is not None and now - self._cleaned < CLEAN_EVERY:
+        is_busy = self._held or self._unfinished_steps  # 一次做好幾件的還沒做完時，可以重做的暫時放在別處，最後可能放回來
+        if not self._can_clean or is_busy or self._cleaned is not None and now - self._cleaned < CLEAN_EVERY:
             return
         self._cleaned = now
         state = with_expired_gone(self._state, now)
@@ -1255,6 +1282,10 @@ class _Keeper:
     def decisions(self) -> Sequence[Decision]:
         """人選好、重打了的"""
         return self._core._pages.waiting
+
+    def look_at_leaving(self, service: CatalogService, turn: Turn) -> None:
+        """要送了，先看要拿掉登記的檔"""
+        self._core._look_at_leaving(service, turn)
 
     def next_step(self, remote: Rows, tabs: Mapping[str, str], turn: Turn) -> _Delivery:
         """比出要寫哪幾格"""

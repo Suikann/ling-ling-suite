@@ -1018,12 +1018,7 @@ class CatalogService:
             raise opened.error
         whole, locale, sheet_ids = self._numbered_tables(filled)
         registered = {part.drive_file_id.strip() for part in read_models(whole[SHEET_PARTS], SHEET_PARTS, Part)} - {""}
-        pdfs = self._list_files(f"mimeType = {drive_literal(DRIVE_PDF_MIME)} and trashed = false") if registered else []
-        files = {pdf.id: pdf for pdf in pdfs if pdf.id in registered}
-        for file_id in registered - set(files):
-            file = self._visible_file(file_id)
-            if file is not None:
-                files[file_id] = file
+        files = self.files_now(registered, one_by_one=0)
         root = self._visible_file(self._root_folder_id) if self._root_folder_id else None
         troubles = [_page_trouble(page) for page in opened.stopped]
         if opened.error is not None:
@@ -1033,6 +1028,25 @@ class CatalogService:
             locale, whole, files, root.name if root else "", opened.error is None and opened.folder_error is None,
             opened.error or opened.folder_error, tuple(troubles), opened.report, sheet_ids,
         )
+
+    def files_now(self, file_ids: Collection[str], one_by_one: int = 4) -> Dict[str, DriveFile]:
+        """幾個檔現在在 Drive 上的樣子；已經沒有、這個帳號看不到的不在裡面。多的時候整批列出來，請求數不隨幾個檔增加
+
+        Args:
+            file_ids: 檔的 ID
+            one_by_one: 這麼多個以下的一個一個問
+
+        Raises:
+            CatalogError: 讀不到
+        """
+        is_many = len(file_ids) > one_by_one
+        pdfs = self._list_files(f"mimeType = {drive_literal(DRIVE_PDF_MIME)} and trashed = false") if is_many else []
+        files = {pdf.id: pdf for pdf in pdfs if pdf.id in file_ids}
+        for file_id in sorted(set(file_ids) - set(files)):
+            file = self._visible_file(file_id)
+            if file is not None:
+                files[file_id] = file
+        return files
 
     def send(
         self, plan: Callable[[CatalogBatch], T], filled: Mapping[str, Collection[str]] = MappingProxyType({}),

@@ -172,6 +172,49 @@ class TestOurs(OwnFilesCase):
                     self.assertEqual({file_id for file_id in before if self.google.drive.is_trashed(file_id)}, before - left)
                     self.assert_trash_is_right()
 
+class TestEmptyFolders(OwnFilesCase):
+    """泠靈替樂章、曲目建的資料夾：裡面的都丟了也一起丟，拿回來時一起回來"""
+
+    def setUp(self):
+        super().setUp()
+        self.core._change(lambda edits: add_places(edits, self.piece.id))
+        self.settle()
+        self.movement = next(row["id"] for row in self.rows_of(SHEET_MOVEMENTS) if row["piece_id"] == self.piece.id)
+
+    def folders(self) -> set:
+        """這一首的資料夾，不在垃圾桶裡的"""
+        paths = {self.drive_path(each.id) for each in self.google.drive.everything() if each.is_folder and not each.trashed}
+        return {path.removeprefix("樂譜/") for path in paths if path.startswith("樂譜/將進酒")}
+
+    def test_they_go_with_what_was_in_them(self):
+        before = self.folders()
+        self.assertEqual(len([path for path in before if path.endswith("Ⅰ 水鄉綠野")]), 2)
+        self.core.remove_movement(self.movement)
+        self.settle()
+        self.assertEqual(self.folders(), {path for path in before if not path.endswith("Ⅰ 水鄉綠野")})
+        self.core.remove_piece(self.piece.id)
+        self.settle()
+        self.assertEqual(self.folders(), set())
+        for _number in range(2):
+            self.core.take_back(self.core.thrown[0].mark)
+            self.settle()
+        self.assertEqual(self.folders(), before)
+        self.assert_trash_is_right()
+
+    def test_one_people_put_something_in_or_made_stays(self):
+        """樂章的子資料夾裡有人放的檔；譜被人搬進他自己建的資料夾"""
+        first, second = [
+            row["drive_file_id"] for row in self.rows_of(SHEET_PARTS) if row["movement_id"] == self.movement
+        ]
+        holding = self.google.drive.file(first).parents[0]
+        self.google.drive.add_file("弓法.pdf", holding, b"theirs")
+        made = self.google.drive.add_folder("備份", self.google.drive.file(second).parents[0])
+        self.google.drive.move(second, made)
+        self.core.remove_movement(self.movement)
+        self.settle()
+        self.assertEqual([self.google.drive.is_trashed(each) for each in (first, second, holding, made)], [True, True, False, False])
+
+
 class TestShared(OwnFilesCase):
     """兩個聲部登記同一個 Drive 檔：舊的泠靈、或人在試算表上貼了同一個連結"""
 

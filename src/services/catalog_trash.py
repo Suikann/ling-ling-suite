@@ -5,7 +5,7 @@
 要丟哪些、要拿回來哪些由 core/catalog_drive_bin.py 說，這裡一個一個做。別的瀏覽器、別台電腦也會動垃圾桶，所以動之前先看它現在
 怎樣：要丟的已經不在了就算丟好；要拿回來的已經清掉時，這台電腦有內容就另外傳一個，沒有的那個聲部就是缺譜。
 
-版本的資料夾等裡面的譜都丟了、是空的才丟；人自己放了別的東西就留著。人自己的檔與資料夾（services/library_files.py）不丟，也不從垃圾桶拿出來。只由譜庫核心使用，跟傳譜同一條線（Lane.SCORES）。
+版本的資料夾等裡面的譜都丟了、是空的才丟；人自己放了別的東西就留著。樂章的子資料夾與曲目資料夾裡面的都丟了，也一起丟。人自己的檔與資料夾（services/library_files.py）不丟，也不從垃圾桶拿出來。只由譜庫核心使用，跟傳譜同一條線（Lane.SCORES）。
 
 使用範例：
     trash = DriveTrash(store, link, keeper, jobs.now, busy, changed)
@@ -15,19 +15,23 @@
 import hashlib
 from datetime import datetime
 from functools import partial
-from typing import Callable, List, Optional, Sequence, Set, Tuple
+from typing import Callable, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_PARTS
-from core.catalog_drive_bin import FOLDER, BinTask, with_lost_file, with_seen, with_thrown_away
+from core.catalog_drive_bin import (
+    BinTask, folders_in_use, just_removed_folders, with_lost_file, with_seen, with_thrown_away,
+)
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
+from core.catalog_state import CatalogState
 from core.catalog_status import LackingScore, Why
 from core.locale import phrase
 from services.catalog_service import CatalogService
-from services.movement_folders import UploadKeeper
+from services.empty_folders import is_empty, is_made_here
 from services.google_link import GoogleLink, Turn
 from services.library_files import LibraryFiles, edition_folders
 from services.local_catalog import LocalCatalog
+from services.movement_folders import UploadKeeper
 from services.score_queue import ScoreQueue
 
 _WHY = {CatalogErrorKind.NO_PERMISSION: Why.NO_PERMISSION}
@@ -116,13 +120,28 @@ class DriveTrash:
         done = partial(with_thrown_away, task=task, at=self._now().isoformat(timespec="seconds"))
         try:
             file = service.drive_file(task.file_id)
-            is_there = file is not None and not file.trashed
-            if is_there and self._is_ours(service, file) and not (task.is_folder and service.has_contents(task.file_id)):
-                service.trash_file(task.file_id)
+            if file is not None and self._is_ours(service, file) and (
+                not task.is_folder or is_empty(service, self._keeper.state, task.file_id)
+            ):
+                if not file.trashed:
+                    service.trash_file(task.file_id)
+                self._throw_away_empty(service, next(iter(file.parents), ""))
         except CatalogError as error:
             if error.kind not in (CatalogErrorKind.NOT_FOUND, CatalogErrorKind.NO_PERMISSION):
                 raise
         return done
+
+    def _throw_away_empty(self, service: CatalogService, folder_id: str) -> None:
+        """裡面的都丟了，泠靈建的那一層也丟：曲目資料夾，與看的時候還不是空的樂章的子資料夾、版本的資料夾（裡面最後一份由別台丟的，由那一台
+        丟）。還在用的不丟，人取名的、人放了東西的留著"""
+        state = self._keeper.state
+        if not folder_id or folder_id == service.root_folder_id or folder_id in folders_in_use(state):
+            return
+        folder = service.drive_file(folder_id)
+        is_made = folder is not None and not folder.trashed and is_made_here(state, folder)
+        if is_made and self._is_ours(service, folder) and folder_id != service.known_scores_folder() \
+                and is_empty(service, state, folder_id):
+            service.trash_file(folder_id)
 
     def _bring_back(self, service: CatalogService, task: BinTask) -> Callable:
         """在垃圾桶裡的拿回來；拿不回來的另外傳一個，內容不在這台電腦上時先試著抄下來"""
@@ -142,10 +161,13 @@ class DriveTrash:
         return partial(with_lost_file, task=task, is_here=bool(md5) and self._has(service, task.file_id, md5))
 
     def _is_ours(self, service: CatalogService, file: DriveFile) -> bool:
-        """在譜庫裡；剛從譜庫刪掉的版本，它的資料夾也算"""
-        state = self._keeper.state
-        just_removed = {key[len(FOLDER):] for key in state.drive_bin if key.startswith(FOLDER)}
-        return self._library.holds(service, file, edition_folders(state.rows) | just_removed)
+        """在譜庫裡"""
+        return self._library.holds(service, file, self._editions(self._keeper.state))
+
+    @staticmethod
+    def _editions(state: CatalogState) -> FrozenSet[str]:
+        """每個版本的資料夾，連同剛從譜庫刪掉的"""
+        return edition_folders(state.rows) | just_removed_folders(state)
 
     def _has(self, service: CatalogService, file_id: str, md5: str) -> bool:
         """這台電腦上有這份內容，或現在抄得下來"""

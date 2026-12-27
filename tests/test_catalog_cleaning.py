@@ -320,6 +320,27 @@ class TestGoneAgain(ClockCase):
         self.assertEqual([(entry.name, entry.is_replaced) for entry in self.core.thrown], [("梆笛", True)])
 
 
+class TestOneStep(ClockCase):
+    """一次做好幾件（匯入幾十首）的中間"""
+
+    def test_what_can_be_redone_afterwards_is_not_cleaned(self):
+        """復原掉一份譜，一次做好幾件、最後等於沒有改：還可以重做，內容不能在中間清掉"""
+        self.core = self.opened()  # 剛開的譜庫第一次不清
+        voice = self.core.add_voice(self.piece.id, "", "中胡")
+        self.core.put_score(self.piece.id, "", voice, self.new_score())
+        new = self.core.view.piece(self.piece.id).voices[-1].md5
+        self.core.undo()
+        with self.core.one_step():
+            self.core.rename_voice(voice, "大胡")
+            self.now[0] += timedelta(days=1, minutes=1)
+            self.core.rename_voice(voice, "低胡")  # 剛好到了一天清一次的時候
+            self.core.rename_voice(voice, "中胡")
+        self.assertTrue(self.core.can_redo)
+        self.core.redo()
+        self.assertEqual(self.core.view.piece(self.piece.id).voices[-1].md5, new)
+        self.assertTrue(self.core.score_path(new))
+
+
 class TestWrongClock(ClockCase):
     """電腦的時鐘錯了一陣子：剛刪的不能清掉"""
 

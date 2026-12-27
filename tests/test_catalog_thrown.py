@@ -591,6 +591,45 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
         self.settled(other)
         self.assertEqual((self.file_of(part_id), self.google.drive.is_trashed(file_id)), ("", True))
 
+    def test_what_another_computer_deletes_is_thrown_away_by_that_one(self):
+        """甲刪掉、試算表上也沒有了，還沒丟就關掉：乙看到了不替它丟，甲再打開才丟"""
+        other, file_id = self.started("乙"), self.file_of(self.piece.voices[0].part_id)
+        self.jobs.advance(60)
+        self.core.remove_voice(self.piece.voices[0].part_id)
+        self.core.send_now()
+        while any(row["drive_file_id"] == file_id for row in self.rows_of(SHEET_PARTS)):
+            self.jobs.step()
+        self.core.stop()
+        other.look()
+        self.jobs.advance(60)
+        self.assertEqual(self.names(other, self.piece.id), ["曲笛", "二胡", "高胡"])
+        self.assertEqual((self.google.drive.is_trashed(file_id), dict(self.kept(other).drive_bin)), (False, {}))
+        self.core = self.computer("甲")
+        self.core.start()
+        self.settled()
+        self.assertTrue(self.google.drive.is_trashed(file_id))
+
+    def test_when_both_upload_the_same_one_again_the_spare_is_thrown_away(self):
+        """Drive 上清掉了、兩台都有內容，同時拿回來：各傳了一個檔，試算表只登記一個，沒登記的由傳它的那一台丟"""
+        other, voice = self.started("乙"), self.piece.voices[0]
+        self.jobs.advance(60)
+        file_id = self.file_of(voice.part_id)
+        self.core.remove_voice(voice.part_id)
+        self.settled()
+        other.look()
+        self.jobs.advance(60)
+        self.google.drive.delete_forever(file_id)
+        for core in (self.core, other):
+            core.take_back(core.thrown[0].mark)
+        for _time in range(2):
+            self.jobs.advance(60)
+            self.core.look()
+            other.look()
+        self.settled(other)
+        self.settled()
+        spare = [file for file in self.google.drive.everything() if file.md5 == voice.md5]
+        self.assertEqual(sorted(file.trashed for file in spare), [False, True])
+
     def test_put_back_by_one_that_never_knew_the_file(self):
         """乙刪掉再復原，放回來的那一列不知道是哪個檔：知道的那一台接回去，連結不變"""
         other, part_id = self.not_registered_yet()
@@ -643,6 +682,58 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
         first, second = [part_id for part_id, row in rows.items() if row["md5"]][:2]
         with self.assertRaises(ScoreNotHere):
             other.swap_scores(first, second)
+
+    def test_what_came_back_without_its_score_is_listed_where_the_score_still_is(self):
+        """甲刪掉一份，Drive 上也清掉了；乙沒有內容，拿回來是缺譜。甲還有內容：列得出來，拿得回來，乙也就有了"""
+        for action in ("remove_voice", "remove_piece"):
+            with self.subTest(action=action):
+                self.doCleanups()
+                self.setUp()
+                other, voice = self.without_scores("乙"), self.piece.voices[0]
+                file_id = self.file_of(voice.part_id)
+                getattr(self.core, action)(self.piece.id if action == "remove_piece" else voice.part_id)
+                self.settled()
+                self.google.drive.delete_forever(file_id)
+                other.start()
+                self.jobs.advance(60)
+                self.taken_back(other, other.thrown[0].mark)
+                self.settled(other)
+                self.assertEqual((self.names(other, self.piece.id)[0], other.thrown), ("梆笛（缺）", ()))
+                self.core.look()
+                self.jobs.advance(60)
+                self.assertEqual(self.listed(self.core), [("梆笛", "將進酒", False)])
+                self.assertTrue(self.core.thrown[0].is_score)
+                self.core.take_back(self.core.thrown[0].mark)
+                self.settled()
+                other.look()
+                self.jobs.advance(60)
+                self.assertEqual(self.names(other, self.piece.id)[0], "梆笛")
+
+    def test_a_version_someone_just_put_on_drive_is_asked_about_first(self):
+        """人直接在 Drive 換了新版本，泠靈還沒看到就刪掉：跟兩台都換過一樣先問人，不把沒看過的丟掉"""
+        for action in ("drop_score", "remove_voice", "remove_piece"):
+            for use_theirs in (True, False):
+                with self.subTest(action=action, use_theirs=use_theirs):
+                    self.doCleanups()
+                    self.setUp()
+                    voice = self.piece.voices[0]
+                    file_id = self.file_of(voice.part_id)
+                    with open(self.new_score("theirs"), "rb") as f:
+                        content = f.read()
+                    self.google.drive.set_content(file_id, content)
+                    getattr(self.core, action)(self.piece.id if action == "remove_piece" else voice.part_id)
+                    self.jobs.advance(60)
+                    self.assertFalse(self.google.drive.is_trashed(file_id))
+                    asked, = self.core.elsewhere.to_choose
+                    self.core.choose(asked, 1 if use_theirs else 0)
+                    self.jobs.advance(60)
+                    self.assertEqual((self.core.status.kind, self.core.status.unsent), (StatusKind.COMPLETE, 0))
+                    self.assert_trash_is_right()
+                    self.assertEqual(self.google.drive.is_trashed(file_id), not use_theirs)
+                    self.assertEqual(self.google.drive.content(file_id), content)
+                    if use_theirs:
+                        now = next(each for each in self.core.view.piece(self.piece.id).voices if each.part_id == voice.part_id)
+                        self.assertEqual((self.file_of(voice.part_id), now.md5), (file_id, self.google.drive.file(file_id).md5))
 
     def test_after_thirty_days_it_is_gone(self):
         self.core.remove_voice(self.piece.voices[0].part_id)
