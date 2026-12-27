@@ -286,6 +286,21 @@ class TestStageHeadcounts(ConcertCase):
         self.assertEqual([(voice.movement, voice.name) for voice in self.core.view.concerts.stage(row).voices],
                          [("Ⅰ", "高胡"), ("Ⅲ", "高胡"), ("Ⅳ", "高胡")])
 
+    def test_every_change_goes_back_to_where_it_was(self):
+        concert_id = self.a_concert(self.general, self.breeze)
+        first, second = self.rows(concert_id)
+        for change, performance_id in (
+            (lambda: self.core.set_concert(concert_id, name="改名"), ""), (lambda: self.core.set_concert(concert_id, date="2027-07-18"), ""),
+            (lambda: self.core.add_to_program(concert_id, [(self.spring, "")]), None),
+            (lambda: self.core.move_in_program([second], ""), second), (lambda: self.core.set_credits(second, conductor="客席指揮"), second),
+            (lambda: self.core.remove_from_program([first]), first), (lambda: self.core.remove_concert(concert_id), ""),
+        ):
+            change()
+            for spot in (self.core.undo().spot, self.core.redo().spot, self.core.undo().spot):
+                self.assertEqual((spot.area, spot.concert_id), (Area.PERFORMANCES, concert_id))
+                self.assertEqual(spot.performance_id, spot.performance_id if performance_id is None else performance_id)
+        self.assertEqual(self.program(concert_id), ["《將軍令》", "《望春風》"])
+
     def test_undo_goes_back_to_that_piece_in_that_concert(self):
         concert_id = self.a_concert(self.general, self.breeze)
         row, erhu = self.rows(concert_id)[1], self.core.view.piece(self.breeze).voices[1].part_id

@@ -78,7 +78,7 @@ _FIELDS: Mapping[str, Mapping[str, str]] = {
     SHEET_CLUB_SETTINGS: {CLUB_SETTING_VALUE: "setting"},
     SHEET_SECTIONS: {"section": "section", "instrument": "instrument"},
     SHEET_CONCERTS: {"name": "concert", "date": "date", "venue": "venue", "keep": "keep", **_NOTES},
-    SHEET_CONCERT_HEADCOUNTS: {**_HEADCOUNT, "part_id": "voice"},
+    SHEET_CONCERT_HEADCOUNTS: {**dict.fromkeys(_HEADCOUNT, "stage_headcount"), "part_id": "voice"},
     SHEET_LOANS: {"date": "date", "borrower": "borrower", "items": "items", "edition_id": "edition", **_NOTES},
     SHEET_INSTRUMENTS: {
         "name_zh": "name_zh", "name_en": "name_en", "aliases": "aliases", "section_chinese": "section_chinese",
@@ -216,7 +216,8 @@ class CatalogWords:
             return concert.get("name", "").strip() or day or _A_CONCERT
         if sheet == SHEET_CONCERT_HEADCOUNTS:
             part = self.row(SHEET_PARTS, row.get("part_id", ""))
-            return self.voice(part) if part else ""
+            concert = self.name(SHEET_PERFORMANCES, self.row(SHEET_PERFORMANCES, row.get("performance_id", "")))
+            return self._joined(concert, self.voice(part) if part else "")
         if sheet == SHEET_LOANS:
             return row.get("borrower", "").strip() or written_day(row.get("date", "")) or _OTHER
         return ""

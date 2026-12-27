@@ -905,6 +905,8 @@ class TestNotUnderstood(ElsewhereTestCase):
     def test_it_works_on_every_page(self):
         for page, column, texts, typed, text, shown in (
             (SHEET_PARTS_PAGE, "人數", ("梆笛",), "兩三個", "2-3", "2-3"), (SHEET_PERFORMANCES_PAGE, "日期", (), "下個月", "2026-12-11", "2026"),
+            (SHEET_PERFORMANCES_PAGE, "這場人數", (), "梆笛 很多", "梆笛 不用", "梆笛 不用"),
+            (SHEET_PERFORMANCES_PAGE, "節目序", (), "壓軸", "3", "3"),
         ):
             with self.subTest(page=page):
                 self.type("望春風", column, typed, page, *texts)
@@ -1178,6 +1180,25 @@ class TestHowItIsListed(ElsewhereTestCase):
         lines = [line[:2] for line in self.listed()]
         self.assertIn(("民歌0、民歌1、民歌2等", "6 首新增了聲部"), lines)
         self.assertIn(("譜庫", "新增了 梆笛、高音笙、中音笙等 4 個"), lines)
+
+    def test_the_headcount_of_a_concert_changed_on_both_computers(self):
+        there = self.started("那台")
+        piece = next(piece.id for piece in self.here.view.pieces if piece.title == "望春風")
+        row = self.here.view.concerts.played(piece)[0].performance_id
+        flute, gaohu = self.here.view.concerts.stage(row).voices
+        there.set_stage_headcount(row, flute.part_id, Headcount(0))
+        there.set_stage_headcount(row, gaohu.part_id, Headcount(5))
+        self.jobs.advance(30)
+        self.here.set_stage_headcount(row, flute.part_id, Headcount(3))
+        self.jobs.advance(30)
+        item, = self.here.elsewhere.to_choose
+        self.assertEqual((said(item.title), said(item.what)), ("望春風", "2026/06/01 梆笛的這場人數"))
+        self.assertEqual([said(side.value) for side in item.options], ["3", "不用"])
+        self.here.choose(item, 1)
+        self.jobs.advance(30)
+        for core in (self.here, there):
+            self.look(core)
+            self.assertEqual([voice.now for voice in core.view.concerts.stage(row).voices], [Headcount(0), Headcount(5)])
 
     def test_a_performance_typed_in_the_spreadsheet(self):
         number = next(n for n, row in enumerate(self.sheets.rows(SHEET_PERFORMANCES_PAGE), start=1) if "望春風" in "".join(row))
