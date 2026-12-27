@@ -813,15 +813,21 @@ class TestNotUnderstood(ElsewhereTestCase):
         self.assertEqual(self.shown_on_page("望春風", "人數", SHEET_PARTS_PAGE, "梆笛"), "2-3")
 
     def typed_while_unsent(self, looks_first: bool) -> str:
-        """這台改了梆笛的人數還沒送，有人在頁上同一格打了看不懂的；回傳那個聲部。looks_first 是先讀過一次才送"""
+        """這台改了梆笛的人數還沒送，有人在頁上同一格打了看不懂的；回傳那個聲部。looks_first 是離線時改的，連上先讀過一次才送，
+        不然送的那一次才看到"""
         part = next(row for row in self.here.view.piece(self.piece("望春風")).voices if row.name == "梆笛")
-        self.google.fail_next(CatalogErrorKind.OFFLINE, times=9999)
+        if looks_first:
+            self.google.fail_next(CatalogErrorKind.OFFLINE, times=9999)
         self.here.set_headcount(part.part_id, Headcount(2, 3))
-        self.jobs.advance(30)
+        self.jobs.advance(30 if looks_first else 1)
         self.type("望春風", "人數", "兩三個", SHEET_PARTS_PAGE, "梆笛")
         self.google.stop_failing()
         if looks_first:
-            self.here.look()
+            self.here.start()
+            while not self.unread():
+                self.jobs.step()
+            self.assertEqual(self.unread()[0][3], "", "還沒送")
+            self.edit(self.here, SHEET_PIECES, self.piece("望春風"), opus="列出來之後改了別的")
         self.jobs.advance(60)
         return part.part_id
 
