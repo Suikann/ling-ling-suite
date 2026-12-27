@@ -29,7 +29,6 @@ from PySide6.QtWidgets import QApplication, QLineEdit
 from core.locale import set_locale, t
 from core.models import Headcount
 from core.voice_edits import NotThere
-from tests.page_layout import wider_letters
 from tests.stocked_catalog import Stocked, stock
 from tests.test_voice_list import SheetTestCase
 from ui.app.catalog_page import CatalogPage
@@ -258,10 +257,12 @@ class Round(SheetTestCase):
         self.window.findChild(CatalogPage).open_piece(self.chance.choice(self.core.view.pieces).id)
 
     def act_change_the_letters(self):
-        """換字型，馬上又換回來；中間背後改了什麼"""
-        with wider_letters(self.window):
-            self.app.processEvents()
-            self.meanwhile()
+        """換字型，馬上又換回來；中間背後改了什麼。只換這個視窗的：QApplication 的連同前面測試留下的視窗一起換，很慢"""
+        dressed = self.window.styleSheet()
+        self.window.setStyleSheet(f"{dressed} * {{ font-size: {self.chance.choice((12, 16))}px; }}")
+        self.app.processEvents()
+        self.meanwhile()
+        self.window.setStyleSheet(dressed)
 
     def act_change_the_language(self):
         """換介面語言"""
