@@ -1,0 +1,504 @@
+# -*- coding: utf-8 -*-
+"""
+主視窗：換譜、對調、刪除，看以前的譜與在設定裡找回來
+"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QAbstractButton, QApplication, QFrame, QLabel, QMenu
+
+from core.catalog_constants import SHEET_EDITIONS, SHEET_PERFORMANCES
+from core.locale import get_locale
+from ui.app.old_score import OldScoreBar
+from ui.app.score_pane import ScorePane
+from ui.app.score_view import ScoreView
+from ui.app.thrown_card import ThrownCard
+from ui.app.voice_list import VoiceList
+from ui.app.window import Place
+from tests.app_window_case import AppWindowTestCase
+from tests.catalog_core_case import add_places, score_folder
+from tests.page_layout import layout_problems, out_of_keyboard_reach
+from tests.synthetic_pdfs import file_digest, numbered_pdf
+
+VOICES = ("梆笛", "高笙", "琵琶", "二胡")
+
+
+class ThrownWindowTestCase(AppWindowTestCase):
+    """打開「將進酒」：總譜與四個聲部，每份三頁"""
+
+    def setUp(self):
+        super().setUp()
+        names = ["00-將進酒-總譜.pdf", *(f"0{number}-將進酒-{voice}.pdf" for number, voice in enumerate(VOICES, start=1))]
+        folder = score_folder(self.outside, "將進酒", *names)
+        for number, name in enumerate(names):
+            numbered_pdf(os.path.join(folder, name), f"score {number}", pages=3)
+        core = self.open_core()
+        self.piece_id = core.import_piece(core.read_scores([folder]).chosen())
+        core.stop()
+        self.window = self.open_window()
+        self.core = self.catalogs.core
+        self.pane, self.voices = self.window.findChild(ScorePane), self.window.findChild(VoiceList)
+
+    # --- 做 ---
+
+    def look_at(self, voice: str):
+        """點樂器表的一個聲部"""
+        self.click_words(self.window, "樂器表", voice)
+        self.wait_until_drawn()
+
+    def wait_until_drawn(self):
+        """看得到譜時等它畫好"""
+        view = self.pane.findChild(ScoreView)
+        if view.isVisible():
+            self.wait_for(view.is_drawn, "譜畫好")
+
+    def open_menu(self, *path: str, button: str = "更多") -> list:
+        """按看譜上方的一顆按鈕，一層一層打開到 path 那裡，交出那一層寫了什麼（分隔線是空字串）"""
+        self.click(self.pane, button)
+        menu = QApplication.activePopupWidget()
+        for words in path:
+            action = next(action for action in menu.actions() if action.text() == words)
+            menu.setActiveAction(action)
+            menu = action.menu()
+            menu.popup(QPoint(10, 10))
+            self.app.processEvents()
+        return [action.text() for action in menu.actions()]
+
+    def close_menus(self):
+        """收起打開的選單"""
+        while QApplication.activePopupWidget():
+            QApplication.activePopupWidget().close()
+            self.app.processEvents()
+
+    def pick(self, words: str, *path: str, button: str = "更多"):
+        """按看譜上方的一顆按鈕，選裡面的一項"""
+        self.open_menu(*path, button=button)
+        self.pick_from_menu(words)
+        self.close_menus()
+        self.finish()
+
+    def finish(self):
+        """背景的事做完，畫面也重寫好"""
+        page = self.window._catalog
+        self.wait_for(page.can_import, "放好譜")
+        self.app.processEvents()
+        self.wait_until_drawn()
+
+    def new_score(self, name: str = "new") -> str:
+        """使用者電腦上的另一份譜，兩頁"""
+        return numbered_pdf(os.path.join(self.outside, f"{name}.pdf"), name, pages=2)
+
+    def replace(self, voice: str, path: str = ""):
+        """把一個聲部換成另一份"""
+        self.look_at(voice)
+        self.picker.chosen_score = path or self.new_score()
+        self.pick("選另一個檔案…", "換成別的譜")
+
+    # --- 看 ---
+
+    def said(self) -> str:
+        """下方那句話"""
+        return next((label.text() for label in self.window._toast.findChildren(QLabel) if label.isVisible()), "")
+
+    def shown_buttons(self) -> list:
+        """看譜那一欄看得到的按鈕，由左到右，不含右下角的縮放"""
+        found = [
+            each for each in self.pane.findChildren(QAbstractButton)
+            if each.isVisible() and each.text() and not self.pane.findChild(ScoreView).isAncestorOf(each)
+        ]
+        return [each.text() for each in sorted(found, key=lambda each: each.mapTo(self.pane, QPoint(0, 0)).x())]
+
+    def missing(self) -> list:
+        """缺譜的聲部"""
+        piece = self.core.view.piece(self.piece_id)
+        return [voice.name for voice in piece.voices if voice.missing]
+
+    def score_of(self, voice: str) -> str:
+        """一個聲部的譜的內容"""
+        piece = self.core.view.piece(self.piece_id)
+        return next(each.md5 for each in piece.voices if each.name == voice)
+
+    def on_pane(self) -> list:
+        """看譜那一欄寫的字"""
+        return self.words_on(self.pane)
+
+
+class TestReplacing(ThrownWindowTestCase):
+    """「更多」與「放入譜」"""
+
+    def test_the_menu_lists_only_what_can_be_done(self):
+        self.look_at("二胡")
+        self.assertEqual(self.open_menu(), ["換成別的譜", "", "刪除這份譜", "刪除聲部和它的譜"])
+        self.close_menus()
+        self.click_words(self.window, "樂器表", "總譜")
+        self.assertEqual(self.open_menu(), ["換成別的譜", "", "刪除這份譜"])
+        self.close_menus()
+        self.replace("二胡")
+        self.assertEqual(self.open_menu(), ["換成別的譜", "以前的譜", "", "刪除這份譜", "刪除聲部和它的譜"])
+        self.close_menus()
+        old, = self.open_menu("以前的譜")
+        self.assertRegex(old, r"^\d\d/\d\d \d\d:\d\d 換掉的　3 頁$")
+        self.close_menus()
+        self.core.add_voice(self.piece_id, "", "中胡")
+        self.app.processEvents()
+        self.look_at("中胡")
+        self.assertEqual((self.shown_buttons(), self.open_menu()), (["放入譜", "更多", "收起譜"], ["刪除聲部"]))
+
+    def test_a_score_is_replaced_and_the_original_file_is_left_alone(self):
+        path = self.new_score()
+        os.utime(path, (1_600_000_000, 1_600_000_000))
+        before, was = (file_digest(path), os.stat(path).st_mtime_ns), self.score_of("二胡")
+        self.replace("二胡", path)
+        self.assertNotEqual(self.score_of("二胡"), was)
+        self.assertEqual(self.said(), "換了「二胡」的譜")
+        self.assertIn("2 頁", self.on_pane())
+        self.click(self.window._toast, "復原")
+        self.assertEqual(self.score_of("二胡"), was)
+        self.assertEqual((file_digest(path), os.stat(path).st_mtime_ns), before)
+
+    def test_choosing_nothing_changes_nothing(self):
+        turns = self.core.turns
+        self.look_at("二胡")
+        self.pick("選另一個檔案…", "換成別的譜")
+        self.assertEqual(self.core.turns, turns)
+
+    def test_a_file_that_cannot_be_opened_is_not_put_in(self):
+        path, was = os.path.join(self.outside, "壞的.pdf"), self.score_of("二胡")
+        with open(path, "wb") as f:
+            f.write(b"not a pdf")
+        self.replace("二胡", path)
+        self.assertEqual(self.score_of("二胡"), was)
+        self.assertIn("壞的.pdf打不開，沒有換", self.words_on(self.window))
+
+    def test_two_scores_change_places(self):
+        first, second = self.score_of("梆笛"), self.score_of("二胡")
+        self.look_at("二胡")
+        self.assertEqual(self.open_menu("換成別的譜", "跟別的聲部對調"), ["總譜", "梆笛", "高笙", "琵琶"])
+        self.close_menus()
+        self.pick("梆笛", "換成別的譜", "跟別的聲部對調")
+        self.assertEqual((self.score_of("梆笛"), self.score_of("二胡")), (second, first))
+        self.assertEqual(self.said(), "「二胡」和「梆笛」的譜對調了")
+
+    def test_deleting_the_score_and_deleting_the_voice_are_two_things(self):
+        self.look_at("琵琶")
+        self.pick("刪除這份譜")
+        self.assertEqual((self.missing(), self.said()), (["琵琶"], "刪除了「琵琶」的譜"))
+        self.assertIn("缺琵琶的譜", self.on_pane())
+        self.assertIn("把 PDF 拖到這裡就補上", self.on_pane())
+        self.assertEqual(self.open_menu("跟別的聲部對調", button="放入譜"), ["總譜", "梆笛", "高笙", "二胡"])
+        self.close_menus()
+        self.look_at("高笙")
+        self.pick("刪除聲部和它的譜")
+        self.assertEqual(self.said(), "刪除了聲部「高笙」和它的譜")
+        self.assertNotIn("高笙", [voice.name for voice in self.core.view.piece(self.piece_id).voices])
+
+    def test_a_missing_score_is_put_in_from_the_menu(self):
+        self.look_at("琵琶")
+        self.pick("刪除這份譜")
+        self.picker.chosen_score = self.new_score()
+        self.pick("選另一個檔案…", button="放入譜")
+        self.assertEqual((self.missing(), self.said()), ([], "補上了「琵琶」"))
+
+
+class TestDropping(ThrownWindowTestCase):
+    """拖一份 PDF 到缺譜的看譜區"""
+
+    def setUp(self):
+        super().setUp()
+        self.core.drop_score(next(voice.part_id for voice in self.core.view.piece(self.piece_id).voices if voice.name == "琵琶"))
+        self.app.processEvents()
+
+    def drag(self, *paths: str, over=None) -> QMimeData:
+        """拖著檔案進視窗，停在一個元件的正中間；省略時是看譜那一欄"""
+        data = QMimeData()
+        data.setUrls([QUrl.fromLocalFile(path) for path in paths])
+        over = over or self.pane
+        self.place = over.mapTo(self.window, over.rect().center())
+        for kind in (QDragEnterEvent, QDragMoveEvent):
+            QApplication.sendEvent(self.window, kind(self.place, Qt.CopyAction, data, Qt.LeftButton, Qt.NoModifier))
+        self.app.processEvents()
+        return data
+
+    def drop(self, data: QMimeData):
+        """放下"""
+        QApplication.sendEvent(self.window, QDropEvent(QPointF(self.place), Qt.CopyAction, data, Qt.LeftButton, Qt.NoModifier))
+        self.finish()
+
+    def grounds(self) -> set:
+        """看得到的幾塊是什麼底"""
+        return {each.property("ground") for each in self.window.findChildren(QFrame) if each.isVisible()} & {"landing", "missing", "missing_lit"}
+
+    def test_it_fills_in_the_missing_one(self):
+        self.look_at("琵琶")
+        self.assertEqual(self.grounds(), {"missing"})
+        data = self.drag(self.new_score())
+        self.assertEqual(self.grounds(), {"missing_lit"}, "只有那一塊變色")
+        self.drop(data)
+        self.assertEqual((self.missing(), self.said(), self.grounds()), ([], "補上了「琵琶」", set()))
+
+    def test_leaving_puts_the_colour_back(self):
+        self.look_at("琵琶")
+        self.drag(self.new_score())
+        QApplication.sendEvent(self.window, QDragLeaveEvent())
+        self.assertEqual(self.grounds(), {"missing"})
+
+    def test_everything_else_is_an_import(self):
+        text = os.path.join(self.outside, "說明.txt")
+        with open(text, "w", encoding="utf-8") as f:
+            f.write("不是譜")
+        for name, voice, paths, over in (
+            ("兩份", "琵琶", [self.new_score("a"), self.new_score("b")], None), ("那份有譜", "二胡", [self.new_score("c")], None),
+            ("放在樂器表上", "琵琶", [self.new_score("d")], self.voices), ("不是 PDF", "琵琶", [text], None),
+        ):
+            with self.subTest(name=name):
+                self.window._catalog.open_piece(self.piece_id)
+                self.look_at(voice)
+                data = self.drag(*paths, over=over)
+                self.assertIn("landing", self.grounds())
+                self.drop(data)
+                self.assertEqual(self.missing(), ["琵琶"])
+
+
+class TestOldScores(ThrownWindowTestCase):
+    """看以前的譜"""
+
+    def setUp(self):
+        super().setUp()
+        self.was = self.score_of("二胡")
+        self.replace("二胡")
+
+    def look_at_old(self):
+        """從「更多」打開以前的那一份"""
+        old, = self.open_menu("以前的譜")
+        self.pick_from_menu(old)
+        self.close_menus()
+        self.wait_until_drawn()
+
+    def showing(self) -> str:
+        """現在看的是哪個內容"""
+        return os.path.splitext(os.path.basename(self.pane.findChild(ScoreView)._path))[0]
+
+    def test_nothing_above_can_touch_the_present_one(self):
+        self.assertEqual(self.shown_buttons(), ["切譜", "更多", "收起譜"])
+        self.look_at_old()
+        self.assertEqual(self.shown_buttons(), ["看以前的", "取消", "換回以前的"])
+        self.assertTrue(any("換掉的　3 頁" in words for words in self.on_pane()))
+
+    def test_switching_keeps_the_place(self):
+        view, now = self.pane.findChild(ScoreView), self.score_of("二胡")
+        self.look_at_old()
+        view.verticalScrollBar().setValue(300)
+        seen = []
+        for _time in range(4):
+            seen.append((self.showing(), view.verticalScrollBar().value()))
+            self.click(self.pane, "看以前的")
+            self.wait_until_drawn()
+        self.assertEqual(seen, [(self.was, 300), (now, 300)] * 2)
+
+    def test_cancelling_goes_back_to_the_present_one(self):
+        now = self.score_of("二胡")
+        self.look_at_old()
+        self.click(self.pane, "取消")
+        self.assertEqual((self.showing(), self.shown_buttons()), (now, ["切譜", "更多", "收起譜"]))
+        self.assertEqual(self.score_of("二胡"), now)
+
+    def test_picking_another_voice_leaves_it(self):
+        self.look_at_old()
+        self.look_at("梆笛")
+        self.assertEqual((self.showing(), self.shown_buttons()), (self.score_of("梆笛"), ["切譜", "更多", "收起譜"]))
+
+    def test_putting_it_back(self):
+        self.look_at_old()
+        self.click(self.pane, "換回以前的")
+        self.finish()
+        self.assertEqual((self.score_of("二胡"), self.showing()), (self.was, self.was))
+        self.assertRegex(self.said(), r"^換回 \d\d/\d\d 的「二胡」$")
+        self.assertEqual(len(self.open_menu("以前的譜")), 1, "換下來的那份也找得到")
+        self.close_menus()
+        self.click(self.window._toast, "復原")
+        self.assertNotEqual(self.score_of("二胡"), self.was)
+
+    def test_the_old_one_of_a_missing_score_has_nothing_to_compare_with(self):
+        self.pick("刪除這份譜")
+        olds = self.open_menu("以前的譜")
+        self.assertEqual(len(olds), 2)
+        self.pick_from_menu(olds[0])
+        self.close_menus()
+        self.wait_until_drawn()
+        self.assertEqual(self.shown_buttons(), ["取消", "換回以前的"])
+        self.click(self.pane, "取消")
+        self.assertIn("缺二胡的譜", self.on_pane())
+
+    def test_it_says_when_nobody_has_it(self):
+        os.remove(self.core.score_path(self.was))
+        self.look_at_old()
+        self.assertEqual(self.said(), "Google 上也沒有這份譜了")
+        self.assertEqual(self.shown_buttons(), ["切譜", "更多", "收起譜"])
+
+    def test_undoing_while_looking_shows_the_present_one(self):
+        self.look_at_old()
+        self.window.undo()
+        self.app.processEvents()
+        self.assertEqual((self.showing(), self.shown_buttons()), (self.was, ["切譜", "更多", "收起譜"]))
+
+
+class TestSettings(ThrownWindowTestCase):
+    """設定的「刪掉和換掉的，留 30 天」"""
+
+    TITLE = "刪掉和換掉的，留 30 天"
+
+    def listed(self) -> list:
+        """每一列：是什麼、在哪裡、按鈕"""
+        self.window.go(Place.SETTINGS)
+        self.app.processEvents()
+        return [row[1:] for row in self.rows_of(self.window, self.TITLE)]
+
+    def test_nothing_yet(self):
+        self.window.go(Place.SETTINGS)
+        self.assertIn("沒有刪過東西", self.words_on(self.window))
+
+    def test_deleted_ones_come_back_and_replaced_ones_are_looked_at_first(self):
+        self.replace("二胡")
+        self.look_at("琵琶")
+        self.pick("刪除這份譜")
+        self.look_at("高笙")
+        self.pick("刪除聲部和它的譜")
+        self.assertCountEqual(self.listed(), [
+            ["高笙", "將進酒", "拿回來"], ["琵琶的譜", "將進酒", "拿回來"], ["二胡的譜", "將進酒", "換回…"],
+        ])
+        self.click_words(self.window, self.TITLE, "琵琶的譜", "拿回來")
+        self.assertEqual((self.missing(), self.said()), ([], "「琵琶的譜」拿回來了"))
+        self.click_words(self.window, self.TITLE, "高笙", "拿回來")
+        self.assertEqual([voice.name for voice in self.core.view.piece(self.piece_id).voices], [*VOICES])
+        now = self.score_of("二胡")
+        self.click_words(self.window, self.TITLE, "二胡的譜", "換回…")
+        self.wait_until_drawn()
+        self.assertEqual((self.score_of("二胡"), self.shown_buttons()), (now, ["看以前的", "取消", "換回以前的"]))
+        self.click(self.pane, "換回以前的")
+        self.assertNotEqual(self.score_of("二胡"), now)
+
+    def test_six_at_first(self):
+        for _time in range(2):
+            for voice in VOICES:
+                self.core.remove_voice(self.core.add_voice(self.piece_id, "", voice))
+        self.assertEqual(len(self.listed()), 6)
+        self.click(self.window, "再看 2 個")
+        self.assertEqual(len(self.listed()), 8)
+
+    def test_the_keyboard_takes_it_back(self):
+        self.look_at("琵琶")
+        self.pick("刪除這份譜")
+        self.listed()
+        drawn = self.drawn_list(self.window, self.TITLE)
+        self.activate(self.window)
+        drawn.setFocus(Qt.TabFocusReason)
+        QTest.keyClick(drawn, Qt.Key_Return)
+        self.app.processEvents()
+        self.assertEqual(self.missing(), [])
+
+
+class TestPieces(ThrownWindowTestCase):
+    """曲名那一排的「更多」：刪除曲目"""
+
+    def entries(self) -> list:
+        """打開它的選單"""
+        self.click(self.voices, "更多")
+        return [action.text() for action in QApplication.activePopupWidget().actions()]
+
+    def titles(self) -> list:
+        """譜庫有哪幾首"""
+        return [piece.title for piece in self.core.view.pieces]
+
+    def test_a_piece_is_deleted_and_taken_back(self):
+        self.do_something("薰風")
+        self.assertEqual(self.entries(), ["刪除這首"])
+        self.pick_from_menu("刪除這首")
+        self.assertEqual((self.titles(), self.said()), (["薰風"], "刪除了「將進酒」"))
+        self.window.go(Place.SETTINGS)
+        self.click_words(self.window, TestSettings.TITLE, "將進酒", "拿回來")
+        self.assertEqual((self.titles(), self.said()), (["將進酒", "薰風"], "「將進酒」拿回來了"))
+
+    def test_with_several_movements_or_editions_it_says_which(self):
+        self.core._change(lambda edits: add_places(edits, self.piece_id))
+        self.app.processEvents()
+        self.assertEqual(self.entries(), ["只刪除這個版本", "刪除整首"])
+        self.close_menus()
+        movement = self.core.view.pieces[0].movements[0]
+        self.window._catalog.open_piece(self.piece_id, movement.id)
+        self.assertEqual(self.entries(), ["只刪除 Ⅰ 水鄉綠野", "只刪除這個版本", "刪除整首"])
+        self.pick_from_menu("只刪除 Ⅰ 水鄉綠野")
+        self.assertEqual((self.titles(), self.said()), (["將進酒"], "刪除了「將進酒 Ⅰ 水鄉綠野」"))
+        self.assertEqual([each.name for each in self.core.view.pieces[0].movements], ["春雨"])
+
+    def test_one_still_on_huaxia_is_not_deleted(self):
+        edition = next(iter(self.core._state.rows[SHEET_EDITIONS]))
+        self.core._change(lambda edits: edits.add(SHEET_PERFORMANCES, {
+            "piece_id": self.piece_id, "edition_id": edition, "performance_date": "2026/12/20", "huaxia_piece_id": "9f2c",
+        }))
+        self.app.processEvents()
+        self.entries()
+        self.pick_from_menu("刪除這首")
+        self.assertEqual((self.titles(), self.said()), (["將進酒"], "「2026/12/20」用到這首，先從那場拿掉"))
+
+
+class TestLayout(ThrownWindowTestCase):
+    """對齊、不截字、不重疊；鍵盤碰得到"""
+
+    def each_place(self):
+        """每種語言：有譜的、缺譜的、看以前的、設定裡有很多件"""
+        self.replace("二胡")
+        self.core.drop_score(next(voice.part_id for voice in self.core.view.piece(self.piece_id).voices if voice.name == "琵琶"))
+        for voice in VOICES * 2:
+            self.core.remove_voice(self.core.add_voice(self.piece_id, "", voice))
+        self.app.processEvents()
+        page, second = self.window._catalog, next(
+            voice.part_id for voice in self.core.view.piece(self.piece_id).voices if voice.name == "二胡"
+        )
+        for language in ("zh_TW", "en"):
+            self.window.go(Place.SETTINGS)
+            self.choose(self.window, "介面語言" if get_locale() == "zh_TW" else "Language", language)
+            yield language, "設定"
+            self.window.go(Place.CATALOG)
+            for voice, name in (("琵琶", "缺譜的"), ("二胡", "有譜的")):
+                page._voices.pick(next(each.part_id for each in self.core.view.piece(self.piece_id).voices if each.name == voice))
+                self.wait_until_drawn()
+                yield language, name
+            page._tools.look_at(self.core.old_scores(second)[0])
+            self.wait_until_drawn()
+            yield language, "看以前的"
+            self.pane.leave_old()
+
+    def test_every_width_is_tidy(self):
+        for language, name in self.each_place():
+            with self.subTest(language=language, name=name):
+                self.assertEqual(layout_problems(self.window.centralWidget()), [])
+
+    def test_the_keyboard_reaches_everything(self):
+        for language, name in self.each_place():
+            with self.subTest(language=language, name=name):
+                self.assertEqual(out_of_keyboard_reach(self.window), [])
+
+    def test_long_names_are_cut_short_in_the_settings_list(self):
+        """清單是自己畫的，版面量測看不到裡面：窄的時候按鈕與日期都完整，名稱與曲名不互相蓋到"""
+        self.core.rename_voice(self.core.view.piece(self.piece_id).voices[0].part_id, "新笛 I、II 兼口笛與大笛（簡譜，手抄）")
+        self.core.remove_voice(self.core.view.piece(self.piece_id).voices[0].part_id)
+        self.window.resize(900, 700)
+        self.window.go(Place.SETTINGS)
+        self.app.processEvents()
+        drawn = self.drawn_list(self.window, TestSettings.TITLE)
+        texts = sorted((text.box.left(), text.box.right()) for text in drawn.texts_in(0) if not text.icon)
+        self.assertTrue(all(right <= left + 1 for (_l, right), (left, _r) in zip(texts, texts[1:])), texts)
+        self.assertLessEqual(texts[-1][1], drawn.viewport().width())
+        self.assertIsNotNone(self.window.findChild(ThrownCard))
+        self.assertIsNotNone(self.window.findChild(OldScoreBar))
+
+
+if __name__ == "__main__":
+    unittest.main()

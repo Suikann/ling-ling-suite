@@ -101,6 +101,7 @@ class ScoreView(QAbstractScrollArea):
         super().__init__()
         self._name, self._drawer = name, drawer
         self._path, self._skip_cover = "", False  # 看的是哪個檔，是不是總譜；沒有時是空字串
+        self._kept: Optional[Tuple[int, int]] = None  # 換來比的還沒打開時，打開了要捲到哪裡
         self._known: Dict[str, _Known] = {}
         self._pictures = Pictures(_KEPT_BYTES)
         self._pages: List[QRect] = []   # 每一頁在整份裡的位置（像素）
@@ -142,6 +143,24 @@ class ScoreView(QAbstractScrollArea):
         if self._opened:
             self.opened.emit(len(self._pages))
 
+    def compare(self, path: str):
+        """換成另一份來比：看的地方與大小都不動，切換幾次一眼就看得出差在哪
+
+        Args:
+            path: PDF 檔案路徑
+        """
+        self._pictures.forget_failures(path)
+        kept = self._kept or (self.horizontalScrollBar().value(), self.verticalScrollBar().value())
+        self._path, self._untouched, self._drag, self._hold = path, False, None, None
+        self._lay_out()
+        if self._opened:
+            self._scroll_to(*kept)
+            self._kept = None
+            self.opened.emit(len(self._pages))
+        else:
+            self._kept = kept  # 還沒打開，排好了再捲
+        self._ask()
+
     def clear(self):
         """不看哪一份了；之後不再有 opened 與 failed"""
         self._change("", False)
@@ -153,7 +172,7 @@ class ScoreView(QAbstractScrollArea):
             path: 哪個檔；沒有時為空字串
             skip_cover: 同 show_score
         """
-        self._path, self._skip_cover = path, skip_cover
+        self._path, self._skip_cover, self._kept = path, skip_cover, None
         self._untouched, self._drag, self._hold = True, None, None
         self._lay_out()
         self._to_start()
@@ -179,6 +198,9 @@ class ScoreView(QAbstractScrollArea):
             self._known[job.path] = _Known(answer.sizes)
             if job.path == self._path:
                 self._lay_out()
+                if self._kept:
+                    self._scroll_to(*self._kept)
+                    self._kept = None
                 self._ask()
                 self.opened.emit(len(self._pages))
         elif job.path == self._path:

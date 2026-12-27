@@ -1,0 +1,204 @@
+# -*- coding: utf-8 -*-
+"""
+設定的「刪掉和換掉的，留 30 天」：一列一件，新的在前，刪掉的按「拿回來」；換掉的按「換回…」先去看過
+
+使用範例：
+    card = ThrownCard(lambda: catalogs.core, window, tools)
+    card.looking.connect(look_at)
+    card.refresh()
+"""
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Callable, List, Sequence, Tuple
+
+from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import QWidget
+
+from core.catalog_constants import SHEET_EDITIONS, SHEET_PIECES
+from core.catalog_take_back import OldScore, ThrownEntry
+from core.locale import phrase, written
+from core.voice_edits import NotThere
+from services.catalog_core import CatalogCore
+from services.score_actions import Fetched
+from ui.app import look
+from ui.app.messages import Notice
+from ui.app.parts import Card, PushButton, Text, Words, row
+from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, button, width_of
+from ui.app.score_tools import day_and_time, failure_words
+from ui.app.sheet_editor import NOT_STORED
+
+if TYPE_CHECKING:
+    from ui.app.window import AppWindow
+
+# 先列幾件，其他的按了才列
+_FIRST = 6
+# 「12/27 01:56」那一格至少多寬
+_WHEN_WIDTH = 92
+
+
+def _what(entry: ThrownEntry) -> Words:
+    """是什麼：曲名、樂章、版本、聲部，或那個聲部的譜"""
+    if entry.sheet == SHEET_EDITIONS:
+        return phrase("thrown.edition", name=entry.name) if entry.name else phrase("thrown.edition.unnamed")
+    name = entry.name or phrase("library.score")
+    return phrase("thrown.score", name=entry.name) if entry.is_score and entry.name else name
+
+
+@dataclass(frozen=True)
+class _ThrownRow:
+    """清單的一列"""
+    entry: ThrownEntry
+
+    @property
+    def where(self) -> Words:
+        """在哪一首；曲目自己的寫「曲目」"""
+        return phrase("thrown.piece") if self.entry.sheet == SHEET_PIECES else self.entry.title
+
+    @property
+    def action(self) -> Words:
+        """右邊的按鈕"""
+        return phrase("thrown.compare" if self.entry.is_replaced else "thrown.take_back")
+
+    def spoken(self) -> str:
+        """給螢幕閱讀器"""
+        return " ".join(map(written, (day_and_time(self.entry), _what(self.entry), self.where, self.action)))
+
+
+class _ThrownPainter(RowPainter):
+    """一件：什麼時候、是什麼、在哪裡，右邊的按鈕"""
+
+    pad = look.PAD - look.INSET  # 內容自己貼齊對齊線，底色往外多一點
+
+    def height(self, _data: _ThrownRow) -> int:
+        """都是一行"""
+        return look.LINE_ROW
+
+    def action(self, data: _ThrownRow, box: QRectF, lit: bool = False) -> Drawn:
+        """右邊的按鈕，右緣貼著對齊線"""
+        return button(written(data.action), box.right() - look.INSET, box.center().y(), self.font(), lit)
+
+    def texts(self, data: _ThrownRow, box: QRectF, state: RowState) -> List[Drawn]:
+        """由左到右；放不下時在哪裡先縮，再來是什麼"""
+        pressed, left = self.action(data, box, state.lit), box.left() + look.INSET
+        day = width_of(day_and_time(data.entry), self.font(), look.SMALL_SIZE) + look.GAP
+        when = QRectF(left, box.top(), max(day, _WHEN_WIDTH), box.height())
+        room = pressed.box.left() - look.GAP - when.right()
+        what, where = written(_what(data.entry)), written(data.where)
+        wide = min(width_of(what, self.font(), weight=QFont.Medium) + 1, room)
+        texts = [
+            Drawn(day_and_time(data.entry), when, "muted", look.SMALL_SIZE),
+            Drawn(what, QRectF(when.right(), box.top(), wide, box.height()), weight=QFont.Medium, short=True), pressed,
+        ]
+        rest = room - wide - look.ROW_GAP
+        if rest > look.CONTROL_HEIGHT:
+            place = QRectF(when.right() + wide + look.ROW_GAP, box.top(), rest, box.height())
+            texts.append(Drawn(where, place, "muted", look.SMALL_SIZE, short=True))
+        return texts
+
+
+class _ThrownList(DrawnList):
+    """每一件；按那一列的按鈕，或走到那一列按 Enter"""
+
+    pressed = Signal(object)  # ThrownEntry
+
+    def __init__(self):
+        """還沒有東西"""
+        super().__init__(phrase("thrown.title"), _ThrownPainter)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # 有幾列就多高，捲的是整頁
+
+    def press(self, row: int):
+        """用鍵盤按這一列"""
+        self.pressed.emit(self.line(row).data.entry)
+
+    def click(self, row: int, place):
+        """點到按鈕才算"""
+        data = self.line(row).data
+        if self.itemDelegate().action(data, self.box(self.visualItemRect(self.item(row)))).box.contains(place):
+            self.pressed.emit(data.entry)
+
+    def show_entries(self, entries: Sequence[ThrownEntry]):
+        """換成這幾件"""
+        self.fill([Line(entry.mark, _ThrownRow(entry), _ThrownRow(entry).spoken) for entry in entries])
+        self.setFixedHeight(max(len(entries), 1) * look.LINE_ROW)
+
+
+class ThrownCard(Card):
+    """設定裡的那張卡片"""
+
+    looking = Signal(object)  # 換掉的要先去看過：ThrownEntry
+
+    def __init__(self, core: Callable[[], CatalogCore], window: "AppWindow", bring: Callable[[ThrownEntry, Callable[[Fetched], Any]], Any]):
+        """
+        Args:
+            core: 現在用的譜庫
+            window: 主視窗；要跟人說的話經它的 say
+            bring: 讓一件的內容都在這台電腦上，再在主執行緒呼叫（ui/app/score_tools.py）
+        """
+        super().__init__(phrase("thrown.title"))
+        self._core, self._window, self._bring = core, window, bring
+        self._entries: Tuple[ThrownEntry, ...] = ()
+        self._is_all = False  # 按過「再看 N 個」
+        self._list, self._none = _ThrownList(), Text(phrase("thrown.none"), "muted")
+        self._list.pressed.connect(self._press)
+        self._rest = PushButton("", self._show_all)
+        self._below = QWidget()
+        self._below.setLayout(row(self._rest, None))
+        self.add(self._none)
+        self.add_list(self._list)
+        self.add(self._below)
+
+    def refresh(self):
+        """照現在的譜庫重寫；看不到的時候不必"""
+        if self.isVisible():
+            self._write()
+
+    def showEvent(self, event):
+        """打開設定時重寫"""
+        super().showEvent(event)
+        self._write()
+
+    def _write(self):
+        """跟現在列的一樣時不動"""
+        entries = self._core().thrown
+        shown = entries if self._is_all else entries[:_FIRST]
+        if entries != self._entries or self._list.count() != len(shown):
+            self._entries = entries
+            self._list.show_entries(shown)
+        rest = len(entries) - len(shown)
+        self._none.setVisible(not entries)
+        self._list.setVisible(bool(entries))
+        self._below.setVisible(rest > 0)
+        self._rest.set_words(phrase("thrown.rest", count=rest))
+
+    def _show_all(self):
+        """「再看 N 個」"""
+        self._is_all = True
+        self._write()
+        self._list.setFocus()
+
+    def _press(self, entry: ThrownEntry):
+        """「拿回來」，或去看換掉的那一份"""
+        if entry.is_replaced:
+            self.looking.emit(entry)
+        else:
+            self._bring(entry, lambda fetched: self._take_back(entry, fetched))
+
+    def _take_back(self, entry: ThrownEntry, fetched: Fetched):
+        """內容要到了：拿回來；都沒有了的講明"""
+        if fetched.failed is not None:
+            self._window.say(failure_words(fetched.failed))
+            return
+        lost: Sequence[OldScore] = fetched.lost
+        if entry.is_score and lost:
+            self._window.say(phrase("score.old.lost"))
+            return
+        try:
+            self._core().take_back(entry.mark, lost)
+        except NotThere:
+            self._window.say(phrase("thrown.gone"))
+        except OSError as error:
+            self._window.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=str(error)), urgent=True))
+        else:
+            self._window.set_notice(NOT_STORED, None)
+            words = phrase("thrown.back", name=written(_what(entry)))
+            self._window.say(phrase("thrown.back.lacking", name=written(_what(entry)), count=len(lost)) if lost else words, undoable=True)

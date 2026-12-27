@@ -595,9 +595,10 @@ class Card(QFrame):
         self._lines.setVerticalSpacing(look.ROW_GAP)
         self._lines.setColumnMinimumWidth(0, look.NAME_WIDTH)
         self._lines.setColumnStretch(2, 1)
+        self._lines.setContentsMargins(look.PAD, 0, look.PAD, 0)
         self._count = 0
-        self._inside = column(look.SECTION_GAP, (look.PAD,) * 4)
-        self._inside.addWidget(Text(title, "strong"))
+        self._inside = column(look.SECTION_GAP, (0, look.PAD, 0, look.PAD))
+        self.add(Text(title, "strong"))
         self.setLayout(self._inside)
 
     def add_line(self, name: Words, control: QWidget, button: Optional[QWidget] = None):
@@ -618,6 +619,10 @@ class Card(QFrame):
 
     def add(self, content: QWidget):
         """加整排的一段內容"""
+        self._inside.addLayout(row(content, margin=look.PAD))
+
+    def add_list(self, content: QWidget):
+        """加一份清單：它自己內縮，選到的底色才能比內容寬一點"""
         self._inside.addWidget(content)
 
 

@@ -25,6 +25,7 @@ from core.catalog_models import FoundCatalog
 from core.catalog_scores import ScorePlace
 from core.catalog_status import StatusKind, Why
 from core.catalog_steps import Area, Spot
+from core.catalog_take_back import ThrownEntry
 from core.import_draft import ImportDraft
 from core.locale import phrase, set_locale, t
 from services.catalog_core import Travelled
@@ -48,6 +49,7 @@ from ui.app.sheet_editor import NOT_STORED
 from ui.app.sign_in import SignIn
 from ui.app.status_panel import StatusButton, StatusPanel
 from ui.app.system_appearance import SystemAppearance
+from ui.app.thrown_card import ThrownCard
 
 # 視窗最小縮到這麼小；螢幕更小時跟著螢幕
 _MINIMUM_SIZE = QSize(900, 600)
@@ -115,7 +117,9 @@ class AppWindow(QMainWindow):
         self._account = AccountCard(catalogs, self._sign_in, self._choose_library)
         performances = Page(names[Place.PERFORMANCES])
         performances.add(Text(phrase("window.performances.empty"), "muted"))
-        settings = SettingsPage(self._mode, self._account)
+        self._thrown = ThrownCard(lambda: catalogs.core, self, lambda entry, done: self._catalog.bring(entry, done))
+        self._thrown.looking.connect(self._look_at_old)
+        settings = SettingsPage(self._mode, self._account, self._thrown)
         settings.language_chosen.connect(self._choose_language)
         settings.appearance_chosen.connect(self._choose_mode)
         self._pages = {Place.CATALOG: self._catalog, Place.PERFORMANCES: performances, Place.SETTINGS: settings}
@@ -123,7 +127,10 @@ class AppWindow(QMainWindow):
         for page in (*self._pages.values(), self._libraries, self._elsewhere):
             self._stack.addWidget(page)
         self._arrange()
-        Landing(self, self._right, lambda: self._catalog.can_import(), self._take)
+        Landing(
+            self, self._right, lambda: self._catalog.can_import(), self._take,
+            lambda place, paths: self._catalog.spot_at(place, paths),
+        )
         self._toast, self._told_at = Toast(self), 0
         for keys, travel in (("Ctrl+Z", self.undo), ("Ctrl+Shift+Z", self.redo), ("Ctrl+Y", self.redo)):
             QShortcut(QKeySequence(keys), self, partial(self._press_keys, travel))
@@ -280,7 +287,7 @@ class AppWindow(QMainWindow):
 
     def _show_status(self):
         """譜庫的狀態變了：每一處照現在的重寫"""
-        for each in (self._status, self._panel, self._account, self._libraries):
+        for each in (self._status, self._panel, self._account, self._libraries, self._thrown):
             each.refresh()
         self._refresh_undo()
         self._catalog.show_status(self._catalogs.status)
@@ -395,6 +402,11 @@ class AppWindow(QMainWindow):
         """到譜庫看這一份"""
         self.go(Place.CATALOG)
         self._catalog.open_score(place)
+
+    def _look_at_old(self, entry: ThrownEntry):
+        """到譜庫看換掉的這一份，看過才換回去"""
+        self.go(Place.CATALOG)
+        self._catalog.look_at_old(entry)
 
     # --- 視窗大小與位置 ---
 

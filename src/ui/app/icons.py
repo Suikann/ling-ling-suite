@@ -38,6 +38,7 @@ _SHAPES = {
     "down": '<path d="M7 10l5 5 5-5"/>',
     "right": '<path d="M10 7l5 5-5 5"/>',
     "trash": '<path d="M5 7h14M10 4h4M7 7l1 13h8l1-13"/>',
+    "more": '<path d="M5.5 12v.1M12 12v.1M18.5 12v.1" stroke-width="3"/>',
     "back": '<path d="M14.5 6L8.5 12l6 6"/>',
     "open": '<path d="M9.5 6L15.5 12l-6 6"/>',
     "cut": '<circle cx="6.5" cy="7" r="2.5"/><circle cx="6.5" cy="17" r="2.5"/><path d="M8.6 8.5L20 17M8.6 15.5L20 7"/>',

@@ -41,10 +41,10 @@ class SheetEditor(QObject):
         super().__init__(voices)
         self._core, self._window, self._voices = core, window, voices
         rows = voices.rows
-        rows.renamed.connect(lambda part_id, name: self._do(lambda: core.rename_voice(part_id, name)))
-        rows.counted.connect(lambda part_id, words: self._do(lambda: core.set_headcount(part_id, typed_headcount(words))))
+        rows.renamed.connect(lambda part_id, name: self.do(lambda: core.rename_voice(part_id, name)))
+        rows.counted.connect(lambda part_id, words: self.do(lambda: core.set_headcount(part_id, typed_headcount(words))))
         rows.misread.connect(lambda words: window.say(phrase("library.people.misread", words=words)))
-        rows.removing.connect(self._remove)
+        rows.removing.connect(self.remove)
         rows.moved.connect(self._move)
         rows.menu_wanted.connect(self._open_menu)
         rows.vanished.connect(lambda: window.say(phrase("library.voice.gone")))
@@ -52,7 +52,7 @@ class SheetEditor(QObject):
         voices.preset_chosen.connect(self._use_preset)
         score.grouped.connect(self._group)
 
-    def _do(self, change: Callable[[], Any], done: Callable[[Any], Any] = lambda _result: None):
+    def do(self, change: Callable[[], Any], done: Callable[[Any], Any] = lambda _result: None):
         """改一次；沒做成時說原因，樂器表維持原本的樣子
 
         Args:
@@ -73,28 +73,28 @@ class SheetEditor(QObject):
     def _add(self, name: str):
         """新增一個聲部，接在選到的那一列後面，換它選到"""
         place, beside = place_of(self._voices.piece), self._voices.voice()
-        self._do(lambda: self._core.add_voice(*place, name, beside.part_id if beside.number else ""), self._voices.pick)
+        self.do(lambda: self._core.add_voice(*place, name, beside.part_id if beside.number else ""), self._voices.pick)
 
-    def _remove(self, part_id: str):
+    def remove(self, part_id: str):
         """刪掉一個聲部，連同它的譜；或還沒切的合併譜"""
         voice = self._voices.rows.row_there(part_id)
         if voice.is_combined:
             words = phrase("library.combined.removed")
         else:
             words = phrase("library.voice.removed" if voice.missing else "library.voice.removed.with_score", name=voice.name)
-        self._do(lambda: self._core.remove_voice(part_id), lambda _done: self._window.say(words, undoable=True))
+        self.do(lambda: self._core.remove_voice(part_id), lambda _done: self._window.say(words, undoable=True))
 
     def _move(self, part_id: str, follows: str, section: str):
         """換位置；過了界線時說換到哪一組"""
         voice = self._voices.rows.voice(part_id)
-        self._do(
+        self.do(
             lambda: self._core.move_voice(part_id, follows, section), lambda pieces: self._tell_section(voice, section, pieces),
         )
 
     def _set_section(self, part_id: str, section: str):
         """換聲部組"""
         voice = self._voices.rows.voice(part_id)
-        self._do(
+        self.do(
             lambda: self._core.set_section(part_id, section), lambda pieces: self._tell_section(voice, section, pieces),
         )
 
@@ -123,7 +123,7 @@ class SheetEditor(QObject):
     def _use_preset(self, preset: PresetSheet):
         """放上預設的一套"""
         place = place_of(self._voices.piece)
-        self._do(
+        self.do(
             lambda: self._core.use_preset(*place, preset.voices),
             lambda count: count and self._window.say(phrase("library.preset.used", count=count), undoable=True),
         )
@@ -142,7 +142,7 @@ class SheetEditor(QObject):
                     act(part_id, *given)
             return words, chosen
         if voice is None:  # 還沒切的合併譜
-            open_menu(rows, place, [item(phrase("library.combined.remove"), self._remove)])
+            open_menu(rows, place, [item(phrase("library.combined.remove"), self.remove)])
             return
         sections = [
             item(section_label(section), self._set_section, section) for section in piece.sections if section != voice.section
@@ -154,5 +154,5 @@ class SheetEditor(QObject):
             item(phrase("library.voice.up"), rows.nudge, -1),
             item(phrase("library.voice.down"), rows.nudge, 1),
             None,
-            item(phrase("library.voice.remove" if voice.missing else "library.voice.remove.with_score"), self._remove),
+            item(phrase("library.voice.remove" if voice.missing else "library.voice.remove.with_score"), self.remove),
         ])

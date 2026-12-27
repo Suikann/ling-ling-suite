@@ -10,7 +10,7 @@
 
 樣式表認的屬性：
     ground  底色：rail、list（整欄的清單）、side（底下有一條線的一排）、base、canvas、notice、urgent、card、toast、
-            landing（檔案拖進來時蓋上的）、plate（它中間那句話的底）、missing（缺譜的位置，虛線框）、
+            landing（檔案拖進來時蓋上的）、plate（它中間那句話的底）、missing（缺譜的位置，虛線框；拖著譜經過時 missing_lit）、
             zoom（看譜右下角的放大縮小）、panel（浮出來的小面板）、suggestions（打字時的建議）
     role    文字：title、strong、muted、caption、warn
     kind    按鈕：plain、main、danger、rail、toast、zoom
@@ -36,6 +36,10 @@ GAP = 8
 TOP = 60
 # 一列控制項之間、一段與下一段之間
 ROW_GAP = 10
+# 選單離打開它的按鈕多遠
+MENU_GAP = 4
+# 看譜上方那一排，聲部名稱至少留多寬
+NAME_ROOM = 120
 SECTION_GAP = 12
 # 欄位上面的小標離欄位多遠
 CAPTION_GAP = 6
@@ -99,6 +103,7 @@ PIECE_ROW = 50
 VOICE_ROW = 36
 HEADING_ROW = 32
 TWO_LINE_ROW = 54
+LINE_ROW = 40
 # 清單上的編號方塊：邊長、圓角，與它後面的名稱離方塊左緣多遠
 BADGE = 22
 BADGE_RADIUS = 7
@@ -246,6 +251,7 @@ def stylesheet(c: Colors) -> str:
     [ground="landing"] {{ background: {c.landing}; border: 2px dashed {c.accent}; border-radius: {LANDING_RADIUS}px; }}
     [ground="plate"] {{ background: {c.base}; border-radius: {CARD_RADIUS}px; }}
     [ground="missing"] {{ border: 2px dashed {c.muted}; border-radius: {MISSING_RADIUS}px; }}
+    [ground="missing_lit"] {{ background: {c.landing}; border: 2px dashed {c.accent}; border-radius: {MISSING_RADIUS}px; }}
     [ground="zoom"] {{ background: {c.button}; border-radius: {ZOOM_RADIUS}px; }}
     [ground="panel"] {{ background: {c.base}; border: 1px solid {c.button}; border-radius: {CARD_RADIUS}px; }}
 

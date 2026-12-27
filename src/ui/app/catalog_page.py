@@ -9,7 +9,7 @@
 """
 from enum import Enum
 from typing import Any, Callable, List, Optional, Sequence, TYPE_CHECKING, Tuple, Union
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
 from core.catalog_cuts import CutDraft
@@ -17,23 +17,28 @@ from core.catalog_import import PieceExists, PieceImport
 from core.catalog_scores import ScorePlace
 from core.catalog_status import CatalogStatus
 from core.catalog_steps import Spot
+from core.catalog_take_back import ThrownEntry
 from core.catalog_trouble import TroubleKind
 from core.catalog_view import VoiceEntry
-from core.constants import CLOSE_WAIT_SECONDS
+from core.constants import CLOSE_WAIT_SECONDS, PDF_EXTENSION
 from core.import_draft import ImportDraft
 from core.locale import Phrase, phrase
 from core.piece_search import PieceSearch
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.page_drawer import PageDrawer
+from services.score_actions import Fetched, UnreadableScore
 from ui.app import look
 from ui.app.cut_page import CutPage
 from ui.app.file_picker import FilePicker
 from ui.app.import_page import ImportPage
+from ui.app.landing import DropSpot
 from ui.app.messages import Notice
 from ui.app.parts import Page, PushButton, Text, beside, column
 from ui.app.piece_list import PieceKey, PieceList
+from ui.app.piece_menu import PieceMenu
 from ui.app.score_pane import ScorePane
+from ui.app.score_tools import ScoreTools, unreadable_words
 from ui.app.sheet_editor import SheetEditor
 from ui.app.status_panel import about
 from ui.app.voice_list import VoiceList
@@ -109,7 +114,10 @@ class CatalogPage(QWidget):
         self._unfold = PushButton(phrase("score.show"), lambda: self._fold(False), icon_name="panel")
         self._unfold.setFocusPolicy(Qt.TabFocus)  # 同「收起譜」
         self._unfold.hide()
-        self._voices = VoiceList(lambda: core.view.suggested_voices(self._voices.piece), core.cuts.is_started, self._unfold)
+        menu = self._piece_menu = PieceMenu(core, window, lambda: self._voices.piece)
+        self._voices = VoiceList(
+            lambda: core.view.suggested_voices(self._voices.piece), core.cuts.is_started, menu.button, self._unfold,
+        )
         self._score = ScorePane(core.score_path, drawer, lambda: self._fold(True), core.cuts.is_started)
         self._score.cutting.connect(self._open_cut)
         self._cut = CutPage(core, drawer)
@@ -119,7 +127,8 @@ class CatalogPage(QWidget):
         self._cut.told.connect(window.say)
         self._cut.changed.connect(self.cut_changed)
         self._voices.picked.connect(lambda _voice: self._show_score())
-        SheetEditor(core, window, self._voices, self._score)
+        menu.editor = SheetEditor(core, window, self._voices, self._score)
+        self._tools = ScoreTools(core, window, picker, self._score, self._voices, menu.editor, self._work_on_score)
         self._import = ImportPage(lambda title, composer: core.view.has(title, composer))
         self._import.accepted.connect(self._import_piece)
         self._import.cancelled.connect(self._cancel_draft)
@@ -168,6 +177,29 @@ class CatalogPage(QWidget):
         """打開一份譜所在的那一首，選到它"""
         self.open_piece(place.piece_id, place.movement_id)
         self._voices.pick(place.part_id)
+
+    def look_at_old(self, entry: ThrownEntry):
+        """到那個聲部看它以前的一份，看過才換回去"""
+        self.open_piece(entry.piece_id, entry.movement_id)
+        self._voices.pick(entry.part_id)
+        self._pieces.reveal()
+        self._tools.look_at(entry)
+
+    def bring(self, entry: ThrownEntry, done: Callable[[Fetched], Any]):
+        """讓一件換掉或刪掉的內容都在這台電腦上（ScoreTools.bring）"""
+        self._tools.bring(entry, done)
+
+    def spot_at(self, place: QPoint, paths: Sequence[str]) -> Optional[DropSpot]:
+        """拖著一份 PDF 到缺譜的看譜區：放下就補上；其他的當成匯入，是 None
+
+        Args:
+            place: 滑鼠在螢幕的哪裡
+            paths: 拖著什麼
+        """
+        is_one = len(paths) == 1 and paths[0].lower().endswith(PDF_EXTENSION)
+        if not is_one or not self.isVisible() or self._on_import_page() or not self._score.takes_drop(place):
+            return None
+        return DropSpot(self._score.light, lambda dropped: self._tools.put(dropped[0]))
 
     def come_back(self, spot: Spot):
         """復原之後到改的那一首、那一列；那一首已經不在時留在現在這一首，匯入頁改到一半的留在清單上
@@ -420,6 +452,13 @@ class CatalogPage(QWidget):
 
     # --- 背景的事 ---
 
+    def _work_on_score(self, work: Callable[[], Any], done: Callable[[Any], Any]) -> bool:
+        """在背景換一份譜；正在讀別的檔時回傳 False，什麼都不做"""
+        if not self.can_import():
+            return False
+        self._work(work, done)
+        return True
+
     def _work(self, work: Callable[[], Any], done: Callable[[Any], Any]):
         """在背景做一件事，一次一件；沒做成時在上方說原因，做成了就收走
 
@@ -458,6 +497,10 @@ class CatalogPage(QWidget):
         """沒做成的原因"""
         if isinstance(error, PieceExists):
             return phrase("import.exists", title=str(error))
+        if isinstance(error, UnreadableScore):
+            return unreadable_words(error)
+        if isinstance(error, NotThere):
+            return phrase("library.voice.gone")
         return phrase("import.failed", error=str(error))
 
     def _show_busy(self):

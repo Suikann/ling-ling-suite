@@ -72,11 +72,15 @@ class FakePicker:
 
     def __init__(self):
         """一開始什麼都沒選"""
-        self.files, self.chosen_folder = [], ""
+        self.files, self.chosen_folder, self.chosen_score = [], "", ""
 
     def scores(self, _parent) -> list:
         """選到的檔"""
         return self.files
+
+    def score(self, _parent) -> str:
+        """選到的一份譜"""
+        return self.chosen_score
 
     def folder(self, _parent) -> str:
         """選到的資料夾"""
