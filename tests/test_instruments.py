@@ -181,7 +181,7 @@ class TestLanguage(InstrumentTestCase):
         """匯入頁先看到的，就是匯入之後的；改名稱時打哪一種語言都認"""
         self.core.set_voice_language(LOCALE_EN)
         folder = self.folder("月夜", "月夜-b.di.pdf", "月夜-中嗩.pdf", "月夜-傳統中嗩.pdf", "月夜-口白.pdf")
-        draft = self.core.read_scores([folder])
+        draft = read_as_one(self.core, [folder])
         self.assertEqual([draft.written(file) for file in draft.parts], ["Bangdi", "Keyed Alto Suona", "Traditional Alto Suona", "口白"])
         draft.rename(draft.parts[3], "Erhu 1")
         written = sorted(draft.written(file) for file in draft.parts)

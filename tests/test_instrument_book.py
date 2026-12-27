@@ -116,7 +116,10 @@ class TestTwoLanguages(unittest.TestCase):
                 self.assertEqual(BOOK.full(name), name)
 
     def test_one_way_of_writing_belongs_to_one_instrument(self):
-        ways = [BOOK.key_of(way) for known in KNOWN_INSTRUMENTS for way in (known.name, known.english, *known.aliases, *known.unlisted) if way]
+        ways = [
+            BOOK.key_of(way) for known in KNOWN_INSTRUMENTS
+            for way in (known.name, known.english, *known.aliases, *known.unlisted) if way
+        ]
         self.assertEqual(sorted(way for way in set(ways) if ways.count(way) > 1), [])
 
 

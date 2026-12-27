@@ -183,7 +183,8 @@ class CatalogContent:
                 self.editions_of.setdefault(edition.piece_id, []).append(edition)
         # 樂器對照；聲部名稱照譜庫選的語言寫
         self.book = book_in_tables(tables)
-        self.voices = EditionVoices(_written_parts(numbered_models(tables.get(SHEET_PARTS, []), SHEET_PARTS, Part), self.book), self.movements)
+        parts = _written_parts(numbered_models(tables.get(SHEET_PARTS, []), SHEET_PARTS, Part), self.book)
+        self.voices = EditionVoices(parts, self.movements)
         self.edition_labels = {edition.id: edition.edition_label.strip() for edition in editions}
         self.concerts: Dict[str, Concert] = {concert.id: concert for concert in models(SHEET_CONCERTS, Concert)}
         # 日期與場地是那一場的

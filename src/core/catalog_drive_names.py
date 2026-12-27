@@ -92,7 +92,10 @@ def drive_names(state: CatalogState, wanted: Sequence[str]) -> Dict[str, str]:
         names.update(_file_names(used, book_of(state.rows)))
     voices = VoiceWords(state.rows)
     # 上面的曲目已經不在的，還有版本時照樣傳：檔名沒有曲名
-    return {part_id: names.get(file_key(part_id)) or _lone_name(parts[part_id], voices.of(parts[part_id]), template, state.locale) for part_id in wanted}
+    return {
+        part_id: names.get(file_key(part_id)) or _lone_name(parts[part_id], voices.of(parts[part_id]), template, state.locale)
+        for part_id in wanted
+    }
 
 
 def piece_names(rows: Rows, locale: str, piece_id: str) -> Mapping[NameKey, str]:

@@ -51,7 +51,8 @@ class InstrumentWindowTestCase(AppWindowTestCase):
     def box(self, window, name: str):
         """叫這個名稱的欄位或選單"""
         found = [
-            each for kind in (Field, Choice) for each in self.card(window).findChildren(kind) if each.accessibleName() == name and not each.isHidden()
+            each for kind in (Field, Choice) for each in self.card(window).findChildren(kind)
+            if each.accessibleName() == name and not each.isHidden()
         ]
         self.assertTrue(found, f"沒有「{name}」")
         return found[0]

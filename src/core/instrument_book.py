@@ -410,5 +410,6 @@ def _digest(key: str) -> str:
 _BY_NAME = {known.name: known for known in KNOWN_INSTRUMENTS}
 _BY_ID = {_digest(words_key(known.name)): known for known in KNOWN_INSTRUMENTS}
 _BY_KEY = {
-    words_key(words): known for known in KNOWN_INSTRUMENTS for words in (known.name, known.english, *known.aliases, *known.unlisted) if words
+    words_key(words): known for known in KNOWN_INSTRUMENTS
+    for words in (known.name, known.english, *known.aliases, *known.unlisted) if words
 }

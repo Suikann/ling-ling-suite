@@ -9,7 +9,8 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    CLUB_SETTING_VOICE_LANGUAGE, SHEET_CLUB_SETTINGS, SHEET_INSTRUMENTS, SHEET_INSTRUMENTS_PAGE, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_SECTIONS,
+    CLUB_SETTING_VOICE_LANGUAGE, SHEET_CLUB_SETTINGS, SHEET_INSTRUMENTS, SHEET_INSTRUMENTS_PAGE, SHEET_PARTS, SHEET_PARTS_PAGE,
+    SHEET_SECTIONS,
 )
 from core.catalog_import import PieceImport, VoiceImport
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
