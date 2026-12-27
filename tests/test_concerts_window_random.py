@@ -28,6 +28,7 @@ from PySide6.QtWidgets import QApplication
 from core.locale import set_locale
 from core.models import Headcount
 from core.voice_edits import NotThere
+from tests.random_rounds import Stuck, time_limit
 from tests.test_concerts_window import ConcertsWindowCase
 from ui.app.rows import DrawnList
 
@@ -267,12 +268,13 @@ class Round(ConcertsWindowCase):
 
 
 def play(seed: int) -> None:
-    """做一輪；不對時丟出 AssertionError"""
+    """做一輪；不對時丟出 AssertionError，卡死時是 Stuck"""
     Round.setUpClass()
     case = Round()
     case.setUp()
     try:
-        case.go(seed)
+        with time_limit(f"第 {seed} 輪"):
+            case.go(seed)
     finally:
         case.doCleanups()
         set_locale("zh_TW")
@@ -292,6 +294,6 @@ if __name__ == "__main__":
     for number in range(first, last):
         try:
             play(number)
-        except AssertionError as error:
+        except (AssertionError, Stuck) as error:
             print(f"第 {number} 輪：{str(error)[:1500]}", flush=True)
     print(f"跑了 {last - first} 輪")
