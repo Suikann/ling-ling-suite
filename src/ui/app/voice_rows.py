@@ -18,7 +18,7 @@ import itertools
 from collections import Counter
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Set, Tuple
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QContextMenuEvent, QFont, QPainter, QPen, QValidator
 from PySide6.QtWidgets import QAbstractItemDelegate, QApplication, QWidget
@@ -57,11 +57,12 @@ class Gap(NamedTuple):
 
 @dataclass(frozen=True)
 class _Heading:
-    """一段的標題：聲部組（未設定的是空字串）、這一段有幾個聲部、收起來沒有、第一個聲部（分譜的編號）"""
+    """一段的標題：聲部組（未設定的是空字串）、這一段有幾個聲部、收起來沒有、第一個與最後一個聲部（分譜的編號）"""
     section: str
     count: int
     is_folded: bool
     first: str
+    last: str
 
     def words(self) -> str:
         """照介面語言寫：「吹管　5」"""
@@ -194,8 +195,11 @@ class _VoicePainter(RowPainter):
         editor.selectAll()
 
     def setModelData(self, editor: Field, _model, index):
-        """按 Enter 或點別處：交出打的"""
-        self.parent().hand_over(self.parent().line(index.row()).key, editor.text())
+        """按 Enter 或點別處：交出打的；清單要換成別首時也走這裡，看不懂的人數不收"""
+        if editor.hasAcceptableInput():
+            self.parent().hand_over(self.parent().line(index.row()).key, editor.text())
+        else:
+            self.parent().misread.emit(editor.text())
 
     def updateEditorGeometry(self, editor: Field, option, _index):
         """欄位就在那一格的位置；沒填人數的從右邊往左放寬，看得到打了什麼"""
@@ -275,8 +279,6 @@ class VoiceRows(DrawnList):
         self._scroller = QTimer(self)
         self._scroller.setInterval(_SCROLL_EVERY)
         self._scroller.timeout.connect(self._scroll)
-        # 等欄位真的收好才接著做；不用 QueuedConnection：送到時參數裡的欄位已經刪掉了
-        self._painter.closeEditor.connect(lambda _editor, _hint: QTimer.singleShot(0, self, self._close_edit))
 
     # --- 內容 ---
 
@@ -308,7 +310,7 @@ class VoiceRows(DrawnList):
         above, times = None, Counter()  # 選到的收起來時，它在哪個標題底下；每一組出現過幾段
         for section, voices in itertools.groupby(piece.voices, key=lambda voice: voice.section):
             voices, is_folded = list(voices), section in self._folded
-            heading = _Heading(section, len(voices), is_folded, voices[0].part_id)
+            heading = _Heading(section, len(voices), is_folded, voices[0].part_id, voices[-1].part_id)
             lines.append(Line((_SECTION, section, times[section]), heading, heading.words, heading=True, reachable=is_folded))
             times[section] += 1
             if any(voice.part_id == chosen for voice in voices):
@@ -398,6 +400,11 @@ class VoiceRows(DrawnList):
     def _is_editing(self) -> bool:
         """有一格正在改"""
         return self.state() == self.State.EditingState
+
+    def closeEditor(self, editor: QWidget, hint: QAbstractItemDelegate.EndEditHint):
+        """一格收起來了，等欄位真的收好再接著做；Qt 換到別列時也直接叫這個，不經過 RowPainter 的 closeEditor"""
+        super().closeEditor(editor, hint)
+        QTimer.singleShot(0, self, self._close_edit)
 
     def _close_edit(self):
         """一格收起來了：背後換過內容的現在換上，要接著改的打開；一收好就去拖別列的，放下才換"""
@@ -552,22 +559,21 @@ class VoiceRows(DrawnList):
     # --- 拿起來、放下 ---
 
     def nudge(self, part_id: str, step: int):
-        """往上（-1）或往下（1）移一格，跟按一下 Alt 加上下鍵一樣"""
+        """往上（-1）或往下（1）移一格，跟按一下 Alt 加上下鍵一樣；在收起來的那一組裡就打開"""
+        self.reveal(part_id)
         self._pick_up(part_id)
         self._step(step)
         self._put_down()
 
     def _pick_up(self, part_id: str):
-        """拿起一個聲部：列出放得下的地方，一開始在原處"""
+        """拿起清單上的一個聲部：列出放得下的地方，一開始在原處"""
         self._next = None
-        voice, parts = self.voice(part_id), [each.part_id for each in self._piece.voices]
-        place = parts.index(part_id)
-        around = {part_id, parts[place - 1] if place else ""}
-        self._carried, self._gaps = part_id, [gap for gap in self._all_gaps() if may_go_to(voice.section, gap.section)]
-        self._homes = {
-            place for place, gap in enumerate(self._gaps) if gap.section == voice.section and gap.follows in around
-        }
-        self._gap = next(place for place in self._homes if self._gaps[place].follows == part_id)
+        row = self._row_of(part_id)
+        section = self.line(row).data.section
+        self._carried, self._gaps = part_id, [gap for gap in self._all_gaps() if may_go_to(section, gap.section)]
+        # 它自己底下，與上一列底下：上一列是同一組的聲部，或這一段的標題
+        self._homes = {place for place, gap in enumerate(self._gaps) if gap.row in (row - 1, row)}
+        self._gap = next(place for place in self._homes if self._gaps[place].row == row)
 
     def _step(self, step: int):
         """鍵盤移一格：放下去等於沒有動的只停在原處那一個"""
@@ -582,18 +588,16 @@ class VoiceRows(DrawnList):
         return self._scroller.isActive() and not QRectF(self.viewport().rect()).contains(self._pointer)
 
     def _all_gaps(self) -> List[Gap]:
-        """每一處放得下的：每個標題底下、每個聲部底下；收起來的一段放在它的最後"""
+        """每一處放得下的：每個標題底下、每個聲部底下；收起來的一段放在它的最後
+
+        照清單上看得到的算，不照 _piece：名稱剛打好就去拖別列時，_piece 已經是新的，清單要等放下才重寫。
+        """
         gaps, last = [], ""
-        sections: Dict[int, List[VoiceEntry]] = {}
-        headings = [row for row in range(self.count()) if self.line(row).heading]
-        for row, (_section, voices) in zip(headings, itertools.groupby(self._piece.voices, key=lambda voice: voice.section)):
-            sections[row] = list(voices)
         for row in range(self.count()):
             line = self.line(row)
             if line.heading:
-                voices = sections[row]
-                gaps.append(Gap(voices[-1].part_id if line.data.is_folded else last, line.data.section, row))
-                last = voices[-1].part_id
+                gaps.append(Gap(line.data.last if line.data.is_folded else last, line.data.section, row))
+                last = line.data.last
             elif line.key != SCORE:
                 gaps.append(Gap(line.key, line.data.section, row))
         return gaps
