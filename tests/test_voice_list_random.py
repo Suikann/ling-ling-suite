@@ -63,7 +63,7 @@ class Round(SheetTestCase):
         self.activate(self.window)
         self.core, self.rows = self.catalogs.core, self.window.findChild(VoiceRows)
         self.rows.removing.connect(self.is_the_one)
-        self.rows.moved.connect(lambda part_id, _follows, _section: self.is_the_one(part_id))
+        self.rows.moved.connect(lambda voice, _follows, _section: self.is_the_one(voice.part_id))
         ways = [getattr(self, name) for name in sorted(dir(self)) if name.startswith("act_")]
         problems = []
         with mock.patch.object(sys, "excepthook", lambda _kind, error, _trace: problems.append(repr(error))):

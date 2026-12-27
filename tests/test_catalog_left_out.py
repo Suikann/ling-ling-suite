@@ -274,7 +274,7 @@ class ReachRound(Round):
         """隨便照什麼先後，把清單上的一件一件拿回來；換掉的看過那份譜就不必再換一次，不然兩份換來換去。回傳出現過的"""
         rows, thrown, seen, used = state.rows, state.thrown, _found(state.rows), set()
         while entries := [
-            entry for entry in thrown_entries(thrown, rows)
+            entry for entry in thrown_entries(thrown, rows, state.locale)
             if entry.mark not in used and not (entry.is_replaced and ("譜", entry.scores[0].md5) in seen)
         ]:
             mark = chance.choice(entries).mark
