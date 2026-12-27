@@ -100,7 +100,7 @@ class Computer:
         "add_movements": 1, "renumber": 3, "whole_or_movement": 2,
         "add_concert": 1, "set_concert": 1, "remove_concert": 0.5, "add_to_program": 2, "move_in_program": 1,
         "remove_from_program": 0.5, "set_credits": 1, "set_stage_headcount": 2,
-        "set_language": 0.5, "set_instrument": 2, "set_instrument_section": 1,
+        "set_language": 0.5, "set_instrument": 2, "set_instrument_section": 1, "same_name": 1,
     }
 
     def __init__(self, case: "Round", name: str, columns: Sequence[str], is_mine: Callable[[int], bool], shares: bool = False):
@@ -407,7 +407,7 @@ class Computer:
         name, field = self._chance.choice(self._instruments), self._chance.choice(list(InstrumentField))
         text = {
             # 各做各的時候不取同一個名稱：那要人選
-            InstrumentField.NAME: self._chance.choice((name, f"{self.name}{step}琴", *(("胡琴", "琴王") if self.shares else ()))),
+            InstrumentField.NAME: self._chance.choice((name, f"{self.name}{step}琴", *(("胡琴",) if self.shares else ()))),
             InstrumentField.ENGLISH: f"{self.name}{step}E",
             InstrumentField.ALIASES: f"{self.name}{step}種寫法" + (f"、{name}" if not self.shares or self._chance.random() < 0.7 else ""),
         }[field]
@@ -415,6 +415,15 @@ class Computer:
             self._do(lambda: self.core.set_instrument(self.core.view.book.instrument_of(name), field, text))
         except BadName:
             pass
+
+    def same_name(self, step: int) -> None:
+        """兩台還沒連上，各把一種樂器改成同一個名稱；各做各的時候不這樣做：那要人選"""
+        if self.shares:
+            for each, name in zip(self._case.computers, self._chance.sample(self._instruments, 2)):
+                try:
+                    each._do(lambda: each.core.set_instrument(each.core.view.book.instrument_of(name), InstrumentField.NAME, f"{step}胡琴"))
+                except BadName:
+                    pass
 
     def set_instrument_section(self, _step: int) -> None:
         """把一種樂器換到另一個聲部組"""
