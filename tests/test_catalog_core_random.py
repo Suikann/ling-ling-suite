@@ -30,10 +30,14 @@ from core.catalog_conflicts import Conflict, undecided, undecided_rows
 from core.catalog_constants import (
     CORE_SHEETS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
+from core.catalog_drive_names import DriveNames, file_key, movement_key, piece_key
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_rows import Rows
 from core.catalog_status import StatusKind
 from core.catalog_take_back import ThrownEntry
+from core.constants import LOCALE_ZH_TW
+from core.piece_edits import BadInfo
+from core.piece_info import InfoField
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.catalog_sending import QUIET_SECONDS
@@ -70,7 +74,7 @@ class Computer:
     ACTIONS = {
         "edit": 4, "add_piece": 1, "replace_score": 2, "add_voice": 1, "move_voice": 1, "remove_voice": 1, "remove_piece": 1,
         "remove_edition": 1, "remove_movement": 1, "swap_scores": 1, "drop_score": 1, "fill_missing": 1, "take_cut": 2, "take_back": 3,
-        "several": 2, "undo": 4, "redo": 2, "change_mind": 1, "reopen": 1, "crash": 1, "look": 1,
+        "several": 2, "undo": 4, "redo": 2, "change_mind": 1, "reopen": 1, "crash": 1, "look": 1, "set_info": 3, "set_format": 1,
     }
 
     def __init__(self, case: "Round", name: str, columns: Sequence[str], is_mine: Callable[[int], bool], shares: bool = False):
@@ -129,6 +133,30 @@ class Computer:
             piece_id = next(each.row_id for each in changes if each.sheet == SHEET_PIECES)
             changes += self._do(lambda: self.core._change(lambda edits: add_places(edits, piece_id)))
         self._parts.update(each.row_id for each in changes if each.sheet == SHEET_PARTS)
+
+    def set_info(self, step: int) -> None:
+        """改自己匯入的一首的曲目資訊，Drive 上的名稱要跟著改；兩台會改到同一處時是任何一首"""
+        pieces = [piece_id for piece_id in self.rows[SHEET_PIECES] if self.shares or piece_id in self._own_pieces]
+        if not pieces:
+            return
+        piece = self.core.view.piece(self._chance.choice(pieces))
+        place, edition = self._chance.choice(piece.places or (None,)), self._chance.choice(piece.all_editions)
+        field, text = self._chance.choice((
+            (InfoField.TITLE, f"{self.name}第{step}題"), (InfoField.TITLE, f"{self.name}第{step}題"), (InfoField.FORM, "組曲"),
+            (InfoField.COMPOSER, f"{self.name}作曲{step % 3}"), (InfoField.ARRANGER, f"{self.name}編曲{step}"),
+            (InfoField.NUMBER, str(self._chance.randint(1, 9))), (InfoField.MOVEMENT, f"{self.name}{step}段"),
+            (InfoField.EDITION, f"{self.name}{step}版"), (InfoField.DURATION, f"{step + 1}"), (InfoField.YEAR, "1985"),
+        ))
+        try:
+            self._do(lambda: self.core.set_info(piece.id, place.id if place else "", edition.id, field, text))
+        except BadInfo:
+            pass
+
+    def set_format(self, _step: int) -> None:
+        """改檔名格式，整個譜庫的檔名都換；各做各的時候只有甲改"""
+        if self.shares or self.name == "甲":
+            template = self._chance.choice(("{序號}-{曲名}-{聲部}", "{曲名} {聲部} {序號}", "{序號} {聲部} {曲名} {樂章}"))
+            self._do(lambda: self.core.set_file_format(template))
 
     def replace_score(self, step: int) -> None:
         """換一份譜"""
@@ -780,11 +808,27 @@ class Round(GoogleCoreTestCase):
         rows = computer.rows
         self.check_nothing_is_loose(rows, computer.name)
         self.check_the_page()
+        self.check_names(computer)
         if not self.has_wiped:  # 整張工作表不見的那段時間，Google 上本來就有找不到主人的列
             self.check_nothing_is_loose(rows, computer.name)
         for part_id, row in rows[SHEET_PARTS].items():
             if row["md5"]:
                 self.assertEqual(self.google.drive.file(row["drive_file_id"]).md5, row["md5"], f"{computer.name}的 {part_id} 在 Drive 上")
+
+    def check_names(self, computer: Computer) -> None:
+        """Drive 上的資料夾與檔名都是現在該叫的；原本就在的檔與資料夾是舊的泠靈取的，不看"""
+        rows = computer.rows
+        names = DriveNames().of(rows, LOCALE_ZH_TW)
+        for part_id, row in rows[SHEET_PARTS].items():
+            if not row["drive_file_id"] or row["drive_file_id"].startswith("released-"):
+                continue
+            edition = rows[SHEET_EDITIONS][row["edition_id"]]
+            wanted, path = names[edition["piece_id"]], self.drive_path(row["drive_file_id"]).split("/")
+            self.assertEqual(path[-1], wanted[file_key(part_id)], f"{computer.name} {part_id} 在 {path}")
+            if not edition["drive_folder_id"].startswith("released-"):
+                self.assertEqual(path[1], wanted[piece_key(edition["piece_id"])], f"{computer.name} {part_id} 在 {path}")
+                if row["movement_id"]:
+                    self.assertEqual(path[-2], wanted[movement_key(edition["id"], row["movement_id"])], f"{computer.name} {part_id} 在 {path}")
 
     def check_nothing_is_loose(self, rows: Rows, where: str) -> None:
         """每個版本都有曲目，每份分譜都有版本"""

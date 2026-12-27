@@ -5,6 +5,7 @@
 import os
 import sys
 import unittest
+from dataclasses import replace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -48,6 +49,12 @@ class TestFound(unittest.TestCase):
     def test_pieces_of_the_same_name_are_all_listed(self):
         self.assertEqual(self.found("四季"), ["四季／彭修文", "四季／盧亮輝"])
         self.assertEqual(self.found("四季盧"), ["四季／盧亮輝"])
+
+    def test_the_form_can_be_typed_after_the_title(self):
+        suite = replace(piece("春天", "顧冠仁"), form="組曲")
+        for words in ("春天組曲", "《春天》組曲", "組曲 春天", "春天"):
+            with self.subTest(words=words):
+                self.assertEqual([one.title for one in PieceSearch((suite, piece("春江花月夜"))).found(words)], ["春天"])
 
     def test_a_movement_is_found_by_its_name(self):
         self.assertEqual(self.found("太平山"), ["四季 Ⅱ 夏之夜——太平山下不夜城／彭修文"])

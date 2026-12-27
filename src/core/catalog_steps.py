@@ -25,6 +25,7 @@ STEPS_KEPT = 200
 class Area(str, Enum):
     """改在哪一頁；存的是值"""
     CATALOG = "catalog"
+    INFO = "info"
     PERFORMANCES = "performances"
     SETTINGS = "settings"
     ELSEWHERE = "elsewhere"
@@ -39,11 +40,13 @@ class Spot:
         piece_id: 哪一首
         movement_id: 哪個樂章
         part_id: 樂器表的哪一列
+        edition_id: 哪個版本；只有一個版本時是空字串
     """
     area: Area = Area.CATALOG
     piece_id: str = ""
     movement_id: str = ""
     part_id: str = ""
+    edition_id: str = ""
 
 
 class RowChange(NamedTuple):

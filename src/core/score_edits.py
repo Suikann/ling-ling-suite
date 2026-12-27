@@ -49,7 +49,7 @@ class OnHuaXia(Exception):
 
 # --- 一份譜 ---
 
-def put_score(edits: SheetEdits, piece_id: str, movement_id: str, part_id: str, md5: str) -> str:
+def put_score(edits: SheetEdits, piece_id: str, movement_id: str, part_id: str, md5: str, edition_id: str = "") -> str:
     """放上一份譜，或換掉原本的
 
     Args:
@@ -58,6 +58,7 @@ def put_score(edits: SheetEdits, piece_id: str, movement_id: str, part_id: str, 
         movement_id: 哪個樂章；整首的為空字串
         part_id: 哪個聲部，或總譜那一列；還沒有總譜那一列時為空字串，放上的是總譜
         md5: 新的內容
+        edition_id: 放上總譜時放在哪個版本；省略時是使用中的
 
     Returns:
         分譜的編號
@@ -66,7 +67,7 @@ def put_score(edits: SheetEdits, piece_id: str, movement_id: str, part_id: str, 
         NotThere: 曲目、樂章或聲部已經不在
     """
     if not part_id:
-        edition_id = edition_to_edit(edits, piece_id, movement_id)
+        edition_id = edition_to_edit(edits, piece_id, movement_id, edition_id)
         score = score_part(parts_where(edits, edition_id=edition_id, movement_id=movement_id))
         if score is None:
             return add_score(edits, edition_id, movement_id, md5=md5)

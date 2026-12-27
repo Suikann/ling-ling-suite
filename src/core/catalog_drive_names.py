@@ -28,6 +28,7 @@ from core.file_name_format import DEFAULT_FORMAT, FileNaming, format_problem, na
 from core.locale import t_in
 from core.movement_names import movement_numeral, movement_title
 from core.naming import number_text
+from core.piece_info import title_in_file
 
 
 class _PieceRows(NamedTuple):
@@ -61,6 +62,11 @@ def movement_key(edition_id: str, movement_id: str) -> str:
 def file_key(part_id: str) -> str:
     """一份譜"""
     return f"file/{part_id}"
+
+
+def place_key(part_id: str) -> str:
+    """一份譜放在版本資料夾裡的哪個子資料夾"""
+    return f"place/{part_id}"
 
 
 # --- 現在該叫什麼 ---
@@ -173,8 +179,7 @@ def _file_names(used: _PieceRows) -> Dict[str, str]:
         numbers = {part_id: number_text(place, len(voices)) for place, part_id in enumerate(voices, start=1)}
         movement = movements.get(movement_id)
         numeral = movement_numeral(movement["movement_number"]) if movement else ""
-        # 樂章沒有名稱時寫到第幾樂章
-        called = (movement["name"].strip() or movement_title(title, numeral, "")) if movement else title
+        called = title_in_file(title, numeral, movement["name"].strip()) if movement else title
         combined = [part for part in rows if is_true(part["is_combined"])]
         labels = dict(zip((part["id"] for part in combined), combined_labels(called, [part["notes"] for part in combined])))
         for part in rows:

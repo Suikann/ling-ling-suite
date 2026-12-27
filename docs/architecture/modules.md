@@ -85,6 +85,8 @@
 | 一種樂器在這個社團歸哪個聲部組（新視窗） | `core/shared_sections.py` 的 `SharedSections`（讀）與 `put_section`（寫）：人選過的優先，沒有才用內建的；畫面拿 `VoiceEntry.section` |
 | 改樂器表：新增、改名、改人數、刪除、換位置、換聲部組、放上預設的（新視窗） | `core/voice_edits.py`，經 `CatalogCore` 的同名方法；預設的五套是 `core/preset_sheets.py`；人打的人數以 `typed_headcount` 讀 |
 | 譜庫目錄裡一列屬於哪一列、用到哪一列 | `core/catalog_owners.py` 的 `owner_of`、`owners_of`、`uses_of`；復原、還有幾處沒送與移除曲目都照它，加指著別張工作表的欄要登記 |
+| 改曲目資訊的一欄：曲名、作曲、樂章、時長、版本名稱…（新視窗） | `CatalogCore.set_info`；哪一欄改哪些、什麼改不行在 `core/piece_edits.py`，填了什麼與節目單、華夏、檔名的預覽在 `core/piece_info.py`（`CatalogView.info`） |
+| 譜庫的一份譜叫什麼，與檔名格式這項社團設定（新視窗） | `core/file_name_format.py` 的 `name_file`；讀寫設定在 `core/club_settings.py`（`CatalogCore.set_file_format`）。Drive 上的資料夾與每一份現在該叫什麼在 `core/catalog_drive_names.py`，跟著改在 `core/catalog_renames.py` 與 `services/catalog_renames.py`，操作不必管 |
 | 換譜、對調、刪譜、刪曲目與版本與樂章，30 天內找回來（新視窗） | `CatalogCore` 的 `put_score`、`swap_scores`、`drop_score`、`remove_piece`、`remove_edition`、`remove_movement` 與 `thrown`、`old_scores`、`bring_scores`、`take_back`（在 `services/score_actions.py`）；規則在 `core/score_edits.py` 與 `core/catalog_take_back.py`，換掉與刪掉的由核心自己記，操作不必記。Drive 的垃圾桶只由 `services/catalog_trash.py` 動，該丟哪些由 `core/catalog_drive_bin.py` 說。清這台電腦的譜檔只在 `LocalCatalog.clean`（見 [catalog-core.md](catalog-core.md) 的換掉與刪掉的）。舊視窗仍經 `CatalogService` |
 | 看譜上方的按鈕（新視窗） | `ui/app/score_pane.py` 的 `ScorePane.add_tool`：按鈕、什麼時候有、窄的時候能不能先收起來；看以前的譜時由它一起收起來。換譜、以前的譜與刪除在 `ui/app/score_tools.py`，曲名那一排的在 `ui/app/piece_menu.py` |
 | 復原與重做：每一種改動怎麼記、怎麼改回去（新視窗） | `CatalogCore._change` 自己比出來，操作不寫反向；規則在 `core/catalog_undo.py`，存的形狀在 `core/catalog_steps.py`（見 [catalog-core.md](catalog-core.md) 的復原與重做）；每一種改動都復原得回來由 `tests/test_catalog_undo.py` 的 `CHANGES` 測，亂做一通的在 `tests/test_catalog_undo_random.py` 的 `ACTIONS`。舊視窗的搬移仍是 `services/move_history.py` |
@@ -93,7 +95,7 @@
 | 什麼時候改的寫「今天 14:02」 | `core/day_and_time.py` 的 `day_and_time`，現在幾點用 `Catalogs.now` |
 | 找曲目：打的字對不對得上、清單怎麼排、只看缺譜的（新視窗） | `core/piece_search.py` 的 `PieceSearch`：曲目清單用它，挑另一首、演出加曲目也用它；欄位是 `parts.SearchField`，以 `rows.search_in` 接上底下的清單（打字捲到最像的、清掉捲回選到的、Enter 與下鍵）；舊畫面用 `core/catalog_list.py` 的 `listing_matches` |
 | 曲名與人名依筆畫排 | `core/strokes.py` 的 `stroke_key`；筆畫資料是 `core/stroke_table.py`，授權要求的出處在 `about.stroke_data`，「關於」寫出來 |
-| 樂章的編號（「4」「IV」「四」都寫成「Ⅳ」）與「春天 Ⅳ 水鄉綠野」的寫法（新視窗） | `core/movement_names.py` 的 `movement_numeral`、`movement_title`；聲部名稱結尾的編號是另一回事，見 `core/voice_names.py` |
+| 樂章的編號（「4」「IV」「四」都寫成「Ⅳ」）、「春天 Ⅳ 水鄉綠野」與節目單上「《春天》組曲 Ⅰ、Ⅲ、Ⅳ」的寫法（新視窗） | `core/movement_names.py` 的 `movement_numeral`、`movement_title`、`program_line`；聲部名稱結尾的編號是另一回事，見 `core/voice_names.py` |
 | 從檔名猜曲名、總譜與聲部（新視窗的匯入） | `core/import_guess.py` 的 `guess`；舊畫面用 `core/template_engine.py` |
 | 新視窗（#155，`ui/app/`）的外觀：顏色、對齊線、字級、按鈕種類與尺寸 | `ui/app/look.py`；現在用哪一組顏色全程式一份，`dress` 換上、`colors()` 讀。圖示在 `ui/app/icons.py`，照現在的顏色上色。規則見 [CODING_STANDARDS.md](../../CODING_STANDARDS.md) 的「介面」 |
 | 新視窗的文字、按鈕、欄位、選單、開關、卡片、標題列與一整頁 | `ui/app/parts.py`：換語言、換外觀與 Enter 都由元件自己處理，按鈕放不下時以 `show_icon` 只留字；幾件事寫成一行用 `beside`，在一個地方打開選單用 `open_menu`（可以有下一層），一塊地方沒有東西可看時以 `EmptyPlace` 寫怎麼了、為什麼 |

@@ -2,8 +2,8 @@
 """
 Drive 上的資料夾與檔名跟著譜庫改（ADR 0006）
 
-哪幾首、要叫什麼由 core/catalog_renames.py 說，這裡一首一首做：先看 Drive 上現在叫什麼，泠靈取的名稱才改，人取的留著。只改名、不搬，
-ID 不變，連結不斷。一首看幾個請求、改幾個名稱就再幾個請求；改到一半停下來的，下次再看一次、改剩下的。只由譜庫核心使用，跟傳譜
+哪幾首、要叫什麼由 core/catalog_renames.py 說，這裡一首一首做：先看 Drive 上現在叫什麼，泠靈取的名稱才改，人取的留著；整首改成一個
+樂章時檔也搬進那個樂章的子資料夾。ID 不變，連結不斷。一首看幾個請求、改幾個名稱就再幾個請求；改到一半停下來的，下次再看一次、改剩下的。只由譜庫核心使用，跟傳譜
 同一條線（Lane.SCORES）。
 
 使用範例：
@@ -15,9 +15,12 @@ from functools import partial
 from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS
+from core.catalog_drive_names import movement_key, place_key
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
-from core.catalog_renames import RenameTask, files_of, ours, plain_folder, with_names_tried, with_looked
+from core.catalog_renames import (
+    RenameTask, files_of, ours, plain_folder, with_looked, with_names_tried, with_new_folders,
+)
 from core.catalog_state import CatalogState
 from core.catalog_status import LackingScore, Why
 from core.locale import phrase
@@ -105,6 +108,9 @@ class DriveRenames:
             try:
                 for key, each in todo.items():
                     seen[key] = wanted[key] if self._renamed(service, each.id, wanted[key]) else None
+                for edition_id, moves in _by_edition(state, task.moves).items():
+                    self._move(turn, service, state, edition_id, moves)
+                    seen.update((place_key(part_id), None) for part_id in moves)
             finally:
                 self._keeper.change(partial(with_looked, wanted=wanted, seen=seen, files=files), turn)
         turn.worked()
@@ -126,12 +132,12 @@ class DriveRenames:
         """每一個在 Drive 上現在叫什麼；不在了、在垃圾桶裡、找不到的是 None"""
         editions = {row["id"]: row["drive_folder_id"] for row in state.rows[SHEET_EDITIONS].values() if row["piece_id"] == task.piece_id}
         found: Dict[str, Optional[_Named]] = {}
-        folders = [(key, *key.split("/", 1)) for key, _name in task.names if key not in files.values()]
+        folders = [(key, *key.split("/", 1)) for key, _name in task.names if key not in files.values() and not key.startswith("place/")]
         in_movements = [(key, *row_id.split("/", 1)) for key, kind, row_id in folders if kind == "movement"]
         parts = state.rows[SHEET_PARTS]
         inside = service.contents_of(dict.fromkeys(editions[edition_id] for edition_id in (
             *(edition_id for _key, edition_id, _movement_id in in_movements),
-            *(parts[part_id]["edition_id"] for part_id in task.part_ids if part_id in parts),
+            *(parts[key.split("/", 1)[1]]["edition_id"] for key in files.values()),
         ) if editions.get(edition_id)))
         for key, edition_id, _movement_id in in_movements:
             found[key] = self._movement(key, dict(task.names)[key], ours(state, key), inside.get(editions.get(edition_id, ""), ()))
@@ -142,6 +148,42 @@ class DriveRenames:
             elif kind == "piece":
                 found[key] = _alive(self._piece_folder(service, state, [folder_id for folder_id in editions.values() if folder_id]))
         return found
+
+    def _move(
+        self, turn: Turn, service: CatalogService, state: CatalogState, edition_id: str, moves: Mapping[str, str],
+    ) -> None:
+        """一個版本裡換了樂章的譜搬到對的子資料夾；人放到別處的不動，搬空了的樂章子資料夾丟掉
+
+        Args:
+            turn: 哪一輪
+            service: 接好的服務
+            state: 這台電腦的譜庫
+            edition_id: 哪個版本
+            moves: 分譜 → 子資料夾叫什麼；整首的是空字串
+        """
+        home = state.rows[SHEET_EDITIONS].get(edition_id, {}).get("drive_folder_id", "")
+        inside = service.contents_of([home] if home else []).get(home, [])
+        folders = {each.id: each for each in inside if each.is_folder}
+        listed = {each.id: each for found in service.contents_of(folders).values() for each in found} | {each.id: each for each in inside}
+        parts, left = state.rows[SHEET_PARTS], set()
+        for part_id, name in moves.items():
+            file = listed.get(parts[part_id]["drive_file_id"])
+            if file is None:
+                continue
+            target = self._subfolder(turn, service, state, home, movement_key(edition_id, parts[part_id]["movement_id"]), name) if name else home
+            service.place_file(file, file.name, target)
+            left.update(parent for parent in file.parents if parent in folders and parent != target)
+        for folder_id in left:
+            if not service.has_contents(folder_id):
+                service.trash_file(folder_id)
+
+    def _subfolder(self, turn: Turn, service: CatalogService, state: CatalogState, home: str, key: str, name: str) -> str:
+        """樂章的子資料夾；還沒有時建立，記下叫什麼"""
+        self._keeper.change(partial(with_names_tried, names={key: name}), turn)
+        folder = service.place_subfolder(home, name, "", lambda called: plain_folder(key, called) in ours(state, key))
+        if folder.name == name:
+            self._keeper.change(partial(with_new_folders, names={key: name}), turn)
+        return folder.id
 
     @staticmethod
     def _movement(key: str, wanted: str, names: Set[str], inside: Sequence[DriveFile]) -> Optional[_Named]:
@@ -170,6 +212,16 @@ class DriveRenames:
         if self._scores is None:
             self._scores = service.known_scores_folder()
         return service.piece_folder(editions, self._scores, taken)
+
+
+def _by_edition(state: CatalogState, moves: Mapping[str, str]) -> Dict[str, Dict[str, str]]:
+    """要搬的分譜依版本分開；已經不在的不算"""
+    found: Dict[str, Dict[str, str]] = {}
+    for part_id, name in moves.items():
+        part = state.rows[SHEET_PARTS].get(part_id)
+        if part is not None:
+            found.setdefault(part["edition_id"], {})[part_id] = name
+    return found
 
 
 def _alive(file: Optional[DriveFile]) -> Optional[_Named]:

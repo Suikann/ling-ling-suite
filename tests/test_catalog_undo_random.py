@@ -25,6 +25,8 @@ from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_state import unpacked
 from core.catalog_steps import RowChange
 from core.models import Headcount
+from core.piece_edits import BadInfo
+from core.piece_info import InfoField
 from core.preset_sheets import PRESET_SHEETS
 from services.catalog_core import CatalogCore
 from tests.catalog_core_case import CoreTestCase, add_places
@@ -73,6 +75,21 @@ class Turn:
         path = os.path.join(self.outside, f"{number}.pdf")
         return path if os.path.exists(path) else numbered_pdf(path, os.path.basename(path), pages=1 + number % 3)
 
+    def set_info(self) -> None:
+        """改曲目資訊的一欄；改不行的不算"""
+        place = self.chance.choice(self.piece.places or (None,))
+        edition = self.chance.choice(self.piece.all_editions)
+        field = self.chance.choice(tuple(InfoField))
+        text = self.chance.choice({
+            InfoField.TITLE: ("春天", "四季", f"第 {self.number} 首"), InfoField.NUMBER: ("", "1", "二", "III", "第四樂章"),
+            InfoField.MOVEMENT: ("", "水鄉綠野", "杜鵑花開"), InfoField.COMPOSER: ("", "顧冠仁", "盧亮輝", "彭修文"),
+            InfoField.DURATION: ("", "3", "12.5", "8:20"),
+        }.get(field, ("", "甲", "乙")))
+        try:
+            self.core.set_info(self.piece.id, place.id if place else "", edition.id, field, text)
+        except BadInfo:
+            pass
+
     def import_piece(self) -> None:
         """匯入一首；有的再加上第二個版本與兩個樂章，復原時算一步"""
         voices = tuple(
@@ -110,6 +127,7 @@ ACTIONS = {
     "remove_voice": lambda turn: turn.core.remove_voice(turn.voice.part_id),
     "move_voice": lambda turn: turn.core.move_voice(turn.voice.part_id, turn.any_voice(), turn.any_section()),
     "set_section": lambda turn: turn.core.set_section(turn.voice.part_id, turn.chance.choice(turn.piece.sections)),
+    "set_info": lambda turn: turn.set_info(),
     "set_file_format": lambda turn: turn.core.set_file_format(turn.chance.choice(FORMATS)),
     "put_back": lambda turn: turn.core.put_back(TakenItem("", turn.piece.id, "", "", changes=(RowChange(
         SHEET_PARTS, turn.voice.part_id, {"instrument_name": turn.chance.choice(VOICES)}, {"instrument_name": turn.voice.name},
@@ -127,6 +145,7 @@ ACTIONS = {
 }
 _NEEDS_NO_VOICE = (
     "import_piece", "add_voice", "use_preset", "remove_piece", "remove_edition", "remove_movement", "take_back", "set_file_format",
+    "set_info",
 )
 
 

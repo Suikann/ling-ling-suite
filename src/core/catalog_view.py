@@ -13,24 +13,31 @@ missing_text）：每個版本、每個樂章，沒有譜的聲部與總譜各�
     view.piece(entry.id, entry.movements[1].id)    # 打開第二個樂章
 """
 from collections import Counter
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple, Type, TypeVar
 
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES, SHEET_SECTIONS,
+    SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
+    SHEET_SECTIONS,
 )
 from core.catalog_cuts import combined_labels
 from core.catalog_display import composer_name
+from core.catalog_durations import PieceDurations
 from core.catalog_import import namesake
-from core.catalog_models import Composer, Edition, Movement, Part, Piece, sort_order_key
+from core.catalog_models import Composer, Duration, Edition, Movement, Part, Piece, sort_order_key
 from core.catalog_register import active_edition
-from core.catalog_rows import Row
+from core.catalog_rows import Row, as_model
 from core.catalog_state import CatalogState
 from core.catalog_voices import EditionVoices, PlaceParts, has_file, part_headcount
 from core.club_settings import file_format
+from core.constants import SCORE_NUMBER
+from core.file_name_format import FileNaming
+from core.locale import t_in
 from core.models import Headcount
 from core.movement_names import movement_numeral, movement_title
+from core.naming import number_text
+from core.piece_info import InfoField, PieceInfo, minutes_text, suggested_genres, title_in_file
 from core.preset_sheets import PRESET_SHEETS
 from core.score_order import listed_instruments, orchestra_of, section_names
 from core.shared_sections import SharedSections
@@ -67,6 +74,7 @@ class PieceEntry:
         missing: 缺幾份譜：全部版本、全部樂章加起來
         composer_full: 作曲家的全名；composer 寫的是簡稱時，找得到全名才對得上
         movements: 樂章，依順序；沒有分樂章時是空的
+        form: 體裁（組曲、套曲）；沒填時為空字串
     """
     id: str
     title: str
@@ -74,6 +82,7 @@ class PieceEntry:
     missing: int
     composer_full: str = ""
     movements: Tuple[MovementEntry, ...] = ()
+    form: str = ""
 
 
 @dataclass(frozen=True)
@@ -105,6 +114,20 @@ class VoiceEntry:
 
 
 @dataclass(frozen=True)
+class EditionEntry:
+    """一個版本
+
+    Attributes:
+        id: 版本的編號
+        name: 叫什麼：版本名稱，沒有就出版社；都沒有時是空字串
+        missing: 這個版本缺幾份譜：全部樂章加起來
+    """
+    id: str
+    name: str
+    missing: int = 0
+
+
+@dataclass(frozen=True)
 class PieceView:
     """打開來看的一首，或它的一個樂章
 
@@ -120,6 +143,8 @@ class PieceView:
         edition_id: 打開的是哪個版本；一個版本都沒有時是空字串
         edition: 那個版本叫什麼；沒有名稱時是空字串
         editions: 有幾個版本
+        all_editions: 每個版本，依試算表的先後
+        places: 這個版本打得開的每一處：樂章依順序，缺幾份只算這個版本的；整首也有自己的樂器表時最前面多一個編號空白的
     """
     id: str
     title: str
@@ -132,6 +157,8 @@ class PieceView:
     edition_id: str = ""
     edition: str = ""
     editions: int = 1
+    all_editions: Tuple[EditionEntry, ...] = ()
+    places: Tuple[MovementEntry, ...] = ()
 
     @property
     def full_title(self) -> str:
@@ -162,6 +189,7 @@ class CatalogView:
             state: 譜庫的內容
             before: 改之前的那一份；沒有改到的曲目沿用它的，不重算
         """
+        self._locale = state.locale
         self.file_format = file_format(state.rows)  # 檔名格式（core/file_name_format.py）；人在試算表上打的不一定能用
         rows = self._rows = state.rows
         grouped = {
@@ -183,22 +211,25 @@ class CatalogView:
         self.pieces: Tuple[PieceEntry, ...] = tuple(entries)
         self._entries = {piece.id: piece for piece in entries}
 
-    def piece(self, piece_id: str, movement_id: str = "") -> Optional[PieceView]:
-        """打開一首使用中的版本；已經不在譜庫時為 None
+    def piece(self, piece_id: str, movement_id: str = "", edition_id: str = "") -> Optional[PieceView]:
+        """打開一首的一個版本；已經不在譜庫時為 None
 
         Args:
             piece_id: 曲目的編號
             movement_id: 打開哪個樂章；省略或已經沒有這個樂章時，整首有樂器表就是整首，否則是第一個有的樂章
+            edition_id: 打開哪個版本；省略或已經沒有這個版本時是使用中的
         """
         found = self._found.get(piece_id)
         if found is None:
             return None
-        piece, voices = _model(found.piece, Piece), _voices(found)
-        edition = active_edition(piece, _models(found.editions, Edition)) or Edition()
+        piece, voices = as_model(found.piece, Piece), _voices(found)
+        editions = _models(found.editions, Edition)
+        edition = next((each for each in editions if each.id == edition_id), None) or active_edition(piece, editions) or Edition()
         places, movements = voices.places(edition.id), {each.id: each for each in self._entries[piece_id].movements}
         if movement_id in movements:
             places = [place for place in places if place.movement_id == movement_id]
         place = next(iter(places), PlaceParts(movement_id, None, (), None, ()))
+        lacking = {each.movement_id: each.lacks_score + len(each.lacking) for each in voices.places(edition.id)}
         names = [part.instrument_name for part in place.named]
         orchestra, repeated = orchestra_of(names), set(duplicate_rows(names))
         return PieceView(
@@ -216,7 +247,76 @@ class CatalogView:
                 for part, label in zip(place.combined, combined_labels(piece.title.strip(), [part.notes for part in place.combined]))
             ),
             edition.id, edition.edition_label.strip(), len(found.editions),
+            tuple(EditionEntry(each.id, each.edition_label.strip() or each.publisher.strip(), sum(
+                at.lacks_score + len(at.lacking) for at in voices.places(each.id)
+            )) for each in editions), (
+                *((MovementEntry("", "", "", lacking[""]),) if movements and "" in lacking else ()),
+                *(replace(each, missing=lacking.get(each.id, 0)) for each in movements.values()),
+            ),
         )
+
+    def info(self, piece_id: str, movement_id: str = "", edition_id: str = "") -> Optional[PieceInfo]:
+        """一首的曲目資訊，打開的是哪個樂章、哪個版本同 piece；已經不在譜庫時為 None"""
+        view, found = self.piece(piece_id, movement_id, edition_id), self._found.get(piece_id)
+        if view is None or found is None:
+            return None
+        piece, movements = as_model(found.piece, Piece), _models(found.movements, Movement)
+        editions, movement = _models(found.editions, Edition), view.movement
+        edition = next((each for each in editions if each.id == view.edition_id), Edition())
+        durations = PieceDurations(list(enumerate(self._durations.get(piece_id, ()))), [piece], editions, movements)
+        seconds = durations.at(edition.id, movement.id) if movement else durations.whole(piece_id)
+        summed = "" if movement else minutes_text(durations.summed(piece_id))
+        first = next(iter(view.voices), None)
+        return PieceInfo(
+            piece_id, movement.id if movement else "", edition.id, {
+                InfoField.TITLE: view.title, InfoField.FORM: piece.form.strip(),
+                InfoField.NUMBER: movement.number if movement else "", InfoField.MOVEMENT: movement.name if movement else "",
+                InfoField.COMPOSER: self._entries[piece_id].composer_full or view.composer, InfoField.ARRANGER: piece.arranger.strip(),
+                InfoField.GENRE: piece.genre.strip(), InfoField.LEVEL: piece.difficulty_level.strip(), InfoField.NOTES: piece.notes.strip(),
+                InfoField.DURATION: "" if summed == minutes_text(seconds) else minutes_text(seconds),
+                InfoField.EDITION: edition.edition_label.strip(), InfoField.PUBLISHER: edition.publisher.strip(),
+                InfoField.YEAR: edition.year.strip(),
+            }, summed, tuple((each.id, each.number, each.name) for each in self._entries[piece_id].movements), self.file_format,
+            first.name if first else t_in(self._locale, "library.score"),
+            number_text(first.number, len(view.voices)) if first else SCORE_NUMBER, tuple(self._composers),
+        )
+
+    @cached_property
+    def example_naming(self) -> FileNaming:
+        """寫檔名的例子用的：第一首有樂器表的第一個聲部；譜庫還沒有時是一首大家都知道的"""
+        for entry in self.pieces:
+            piece = self.piece(entry.id)
+            if piece.voices:
+                number, name = (piece.movement.number, piece.movement.name) if piece.movement else ("", "")
+                voice = piece.voices[0]
+                return FileNaming(
+                    number_text(voice.number, len(piece.voices)), title_in_file(piece.title, number, name), number, voice.name, piece.composer,
+                )
+        return FileNaming("01", "望春風", "", "梆笛", "鄧雨賢")
+
+    @cached_property
+    def files_on_drive(self) -> int:
+        """有幾份譜在 Google 雲端硬碟上"""
+        return sum(bool(row["drive_file_id"]) for row in self._rows[SHEET_PARTS].values())
+
+    @cached_property
+    def genres(self) -> Tuple[str, ...]:
+        """曲種的選單：四個常用的，與譜庫用過的"""
+        return tuple(suggested_genres(row["genre"] for row in self._rows[SHEET_PIECES].values()))
+
+    @cached_property
+    def composer_names(self) -> Tuple[str, ...]:
+        """譜庫裡的作曲家，用得多的在前"""
+        return tuple(ranked_by_usage(piece.composer_full for piece in self.pieces if piece.composer_full))
+
+    @cached_property
+    def _durations(self) -> Dict[str, List[Duration]]:
+        """每一首的時長工作表的列"""
+        piece_of = {row_id: row["piece_id"] for row_id, row in self._rows[SHEET_EDITIONS].items()}
+        found: Dict[str, List[Duration]] = {}
+        for row in self._rows[SHEET_DURATIONS].values():
+            found.setdefault(row["piece_id"] or piece_of.get(row["edition_id"], ""), []).append(as_model(row, Duration))
+        return found
 
     def suggested_voices(self, piece: PieceView) -> List[str]:
         """在這一首打聲部名稱時的建議：同 voice_names，這一首已經有的往後排"""
@@ -252,14 +352,14 @@ class CatalogView:
         for edition in found.editions:
             for place in voices.places(edition["id"]):
                 missing[place.movement_id] += place.lacks_score + len(place.lacking)
-        piece, composer = _model(found.piece, Piece), found.composer
+        piece, composer = as_model(found.piece, Piece), found.composer
         movements = sorted(_models(found.movements, Movement), key=lambda movement: sort_order_key(movement.sort_order))
         return PieceEntry(
             piece.id, piece.title.strip(), composer_name(piece, self._composers), missing.total(),
             composer["name"].strip() if composer else "", tuple(
                 MovementEntry(each.id, movement_numeral(each.movement_number), each.name.strip(), missing[each.id])
                 for each in movements
-            ),
+            ), piece.form.strip(),
         )
 
 
@@ -271,14 +371,9 @@ def _grouped(rows: Mapping[str, Row], key: str) -> Dict[str, List[Row]]:
     return found
 
 
-def _model(row: Row, model_class: Type[T]) -> T:
-    """一列換成資料模型（只取模型有的欄）"""
-    return model_class(**{each.name: row[each.name] for each in fields(model_class) if each.name in row})
-
-
 def _models(rows: Iterable[Row], model_class: Type[T]) -> List[T]:
     """每一列換成資料模型"""
-    return [_model(row, model_class) for row in rows]
+    return [as_model(row, model_class) for row in rows]
 
 
 def _voices(found: _PieceRows) -> EditionVoices:

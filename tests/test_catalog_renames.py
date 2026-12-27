@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_status import StatusKind, Why
+from core.piece_info import InfoField
 from services.catalog_core import CatalogCore
 from tests.catalog_core_case import GoogleCoreTestCase, add_places
 
@@ -133,6 +134,19 @@ class TestWhatFollows(RenamesTestCase):
                 if row["movement_id"] == movement:
                     self.assertEqual(path[3], "Ⅳ 水鄉綠野")
                     self.assertIn("-水鄉綠野-", path[4])
+
+    def test_a_whole_piece_that_becomes_a_movement_moves_into_its_folder(self):
+        before = self.paths()
+        movement = self.core.set_info(self.piece, "", self.edition, InfoField.MOVEMENT, "水鄉綠野")
+        self.core.set_info(self.piece, movement, self.edition, InfoField.NUMBER, "4")
+        self.finish()
+        self.assertEqual(set(self.paths()), set(before))
+        self.assertEqual(self.names()[1], "樂譜/春天/Ⅳ 水鄉綠野/01-水鄉綠野-梆笛.pdf")
+        self.core.undo()
+        self.core.undo()
+        self.finish()
+        self.assertEqual(self.paths(), before)
+        self.assertEqual([file.name for file in self.google.drive.everything() if "水鄉" in file.name and not self.google.drive.is_trashed(file.id)], [])
 
     def test_a_format_that_cannot_be_used_moves_nothing(self):
         before = self.paths()

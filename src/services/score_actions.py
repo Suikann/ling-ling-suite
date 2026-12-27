@@ -67,7 +67,9 @@ class Fetched:
 class ScoreActions:
     """譜庫核心的換譜、刪除與找回；丟得出 NotThere（已經不在）、CatalogReadOnly 與 OSError（寫不進這台電腦）"""
 
-    def put_score(self: "CatalogCore", piece_id: str, movement_id: str, part_id: str, path: str) -> str:
+    def put_score(
+        self: "CatalogCore", piece_id: str, movement_id: str, part_id: str, path: str, edition_id: str = "",
+    ) -> str:
         """放上一份譜，或換掉原本的；使用者的檔只讀
 
         Args:
@@ -75,6 +77,7 @@ class ScoreActions:
             movement_id: 哪個樂章；整首的為空字串
             part_id: 哪個聲部或總譜那一列；還沒有總譜那一列時為空字串，放上的是總譜
             path: 使用者的檔
+            edition_id: 放上總譜時放在哪個版本；省略時是使用中的
 
         Returns:
             分譜的編號
@@ -90,8 +93,10 @@ class ScoreActions:
             kept = self._store.keep(path)
             try:
                 return self._change(
-                    lambda edits: put_score(edits, piece_id, movement_id, part_id, kept.md5),
-                    lambda placed: Spot(piece_id=piece_id, movement_id=movement_id, part_id=placed),
+                    lambda edits: put_score(edits, piece_id, movement_id, part_id, kept.md5, edition_id),
+                    lambda placed: Spot(
+                        piece_id=piece_id, movement_id=movement_id, part_id=placed, edition_id=self._told_edition(edition_id),
+                    ),
                 )
             except Exception:
                 self._discard_unused([kept.md5] if kept.is_new else [])

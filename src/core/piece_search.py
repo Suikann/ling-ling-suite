@@ -133,7 +133,7 @@ class _Row:
         """
         self.piece = piece
         self._place = place
-        self._title = _plain(piece.title)
+        self._title = _plain(piece.title + piece.form)  # 「春天組曲」找得到《春天》組曲
         self._fields = (self._title, _plain(piece.composer), _plain(piece.composer_full))
         # 每個樂章：要連它一起看的欄位，與整個相同才算的編號（編號欄寫的是名稱時當成欄位）
         self._movements = [

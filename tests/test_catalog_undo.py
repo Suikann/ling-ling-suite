@@ -30,6 +30,7 @@ from core.catalog_steps import STEPS_KEPT, RowChange, Spot, Step
 from core.catalog_undo import joined
 from core.cutting import SCORE_VOICE
 from core.models import Headcount
+from core.piece_info import InfoField
 from core.preset_sheets import PRESET_SHEETS
 from services.catalog_core import CatalogCore
 from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, add_places
@@ -71,6 +72,17 @@ CHANGES = {
     "move_voice 換組": lambda core, piece, empty, folder: core.move_voice(piece.voices[2].part_id, piece.voices[4].part_id, "低音"),
     "set_section": lambda core, piece, empty, folder: core.set_section(piece.voices[4].part_id, "拉弦"),
     "use_preset": lambda core, piece, empty, folder: core.use_preset(empty.id, "", PRESET_SHEETS[0].voices),
+    **{f"set_info {name}": lambda core, piece, empty, folder, field=field, text=text: core.set_info(
+        piece.id, "", piece.edition_id, field, text) for name, field, text in (
+            ("曲名", InfoField.TITLE, "春江"), ("體裁", InfoField.FORM, "組曲"), ("作曲", InfoField.COMPOSER, "彭修文"),
+            ("編曲", InfoField.ARRANGER, "秦鵬章"), ("曲種", InfoField.GENRE, "國樂合奏"), ("難度", InfoField.LEVEL, "難"),
+            ("備註", InfoField.NOTES, "定弦低半音"), ("時長", InfoField.DURATION, "12.5"), ("出版社", InfoField.PUBLISHER, "社團製譜"),
+            ("年份", InfoField.YEAR, "1985"), ("成為樂章", InfoField.NUMBER, "4"),
+    )},
+    "set_info 樂章的": lambda core, piece, empty, folder: core.set_info(
+        suite(core).id, rows_of(core, SHEET_MOVEMENTS, suite(core).id)[-1], suite(core).edition_id, InfoField.NUMBER, "1"),
+    "set_info 版本的": lambda core, piece, empty, folder: core.set_info(
+        suite(core).id, "", rows_of(core, SHEET_EDITIONS, suite(core).id)[-1], InfoField.EDITION, "新的版本名稱"),
     "set_file_format": lambda core, piece, empty, folder: core.set_file_format("{序號}-{聲部}-{曲名}"),
     "put_back": lambda core, piece, empty, folder: core.put_back(TakenItem("", piece.id, "", "", changes=(RowChange(
         SHEET_PARTS, piece.voices[2].part_id, {"instrument_name": "柳琴"}, {"instrument_name": piece.voices[2].name},

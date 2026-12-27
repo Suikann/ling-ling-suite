@@ -49,7 +49,7 @@ from core.catalog_import import PieceImport, add_import
 from core.catalog_merge import Merged, without_base
 from core.catalog_models import WholeCatalog
 from core.catalog_reconcile import Reconciled, Tabs, reconciled
-from core.catalog_renames import rename_tasks, with_known_names
+from core.catalog_renames import rename_tasks, with_known_names, with_moved
 from core.catalog_scores import SeenContent, WantedScore, as_on_drive, same_scores, seen_contents, wanted_scores, with_contents
 from core.catalog_rows import Rows
 from core.catalog_state import CatalogState, rows_of, with_discarded
@@ -69,6 +69,8 @@ from core.catalog_view import CatalogView
 from core.club_settings import set_file_format
 from core.import_draft import ImportDraft
 from core.models import Headcount
+from core.piece_edits import set_info
+from core.piece_info import InfoField
 from core.score_edits import remove_row
 from core.voice_edits import NotThere, add_voice, move_voice, remove_voice, rename_voice, set_headcount, set_section, use_preset
 from services.catalog_mirror import CatalogMirror
@@ -566,11 +568,11 @@ class CatalogCore(ScoreActions):
     # --- 樂器表 ---
     # 每一個都丟得出 NotThere（曲目或聲部已經不在）、CatalogReadOnly 與 OSError（寫不進這台電腦）
 
-    def add_voice(self, piece_id: str, movement_id: str, name: str, beside: str = "") -> str:
-        """新增一個聲部，回傳分譜的編號；接在 beside 後面，不同聲部組時接在同一組的最後（core/voice_edits.py）"""
+    def add_voice(self, piece_id: str, movement_id: str, name: str, beside: str = "", edition_id: str = "") -> str:
+        """新增一個聲部，回傳分譜的編號；接在 beside 後面，不同聲部組時接在同一組的最後（core/voice_edits.py）。省略版本時是使用中的"""
         return self._change(
-            lambda edits: add_voice(edits, piece_id, movement_id, name, beside),
-            lambda part_id: Spot(piece_id=piece_id, movement_id=movement_id, part_id=part_id),
+            lambda edits: add_voice(edits, piece_id, movement_id, name, beside, edition_id=edition_id),
+            lambda part_id: Spot(piece_id=piece_id, movement_id=movement_id, part_id=part_id, edition_id=self._told_edition(edition_id)),
         )
 
     def rename_voice(self, part_id: str, name: str) -> None:
@@ -595,12 +597,44 @@ class CatalogCore(ScoreActions):
         """把聲部的樂器換到另一個聲部組，全社團共用；回傳有幾首曲目一起換"""
         return self._change(lambda edits: set_section(edits, part_id, section), lambda _done: self._spot_of(part_id))
 
-    def use_preset(self, piece_id: str, movement_id: str, voices: Sequence[str]) -> int:
-        """還沒有樂器表時放上預設的一套（core/preset_sheets.py），回傳放上幾個聲部"""
+    def use_preset(self, piece_id: str, movement_id: str, voices: Sequence[str], edition_id: str = "") -> int:
+        """還沒有樂器表時放上預設的一套（core/preset_sheets.py），回傳放上幾個聲部；省略版本時是使用中的"""
         return self._change(
-            lambda edits: use_preset(edits, piece_id, movement_id, voices),
-            lambda _done: Spot(piece_id=piece_id, movement_id=movement_id),
+            lambda edits: use_preset(edits, piece_id, movement_id, voices, edition_id),
+            lambda _done: Spot(piece_id=piece_id, movement_id=movement_id, edition_id=self._told_edition(edition_id)),
         )
+
+    # --- 曲目資訊 ---
+
+    def set_info(self, piece_id: str, movement_id: str, edition_id: str, field: InfoField, text: str) -> str:
+        """改曲目資訊的一欄（core/piece_edits.py）：整套共用的每個樂章都改，版本的只改那個版本
+
+        Args:
+            piece_id: 哪一首
+            movement_id: 打開的是哪個樂章；沒有分樂章的是空字串
+            edition_id: 打開的是哪個版本
+            field: 哪一欄
+            text: 人打的字
+
+        Returns:
+            改完之後是哪個樂章：填了第幾樂章才成為樂章的是新的編號
+
+        Raises:
+            BadInfo: 這樣改不行，什麼都沒改
+            NotThere: 曲目、樂章或版本已經不在
+            CatalogReadOnly: 這次不能改譜庫
+            OSError: 寫不進這台電腦，維持原本的樣子
+        """
+        return self._change(
+            lambda edits: set_info(edits, piece_id, movement_id, edition_id, field, text),
+            lambda place: Spot(Area.INFO, piece_id, place, edition_id=self._told_edition(edition_id)),
+        )
+
+    def _told_edition(self, edition_id: str) -> str:
+        """說改在哪裡時的版本；那一首只有一個版本時是空字串"""
+        editions = self._state.rows[SHEET_EDITIONS]
+        piece_id = editions.get(edition_id, {}).get("piece_id")
+        return edition_id if sum(row["piece_id"] == piece_id for row in editions.values()) > 1 else ""
 
     # --- 整個譜庫一套的設定 ---
 
@@ -618,7 +652,10 @@ class CatalogCore(ScoreActions):
         """樂器表的一列在哪裡"""
         part = self._state.rows[SHEET_PARTS][part_id]
         edition = self._state.rows[SHEET_EDITIONS].get(part["edition_id"], {})
-        return Spot(piece_id=edition.get("piece_id", ""), movement_id=part["movement_id"], part_id=part_id)
+        return Spot(
+            piece_id=edition.get("piece_id", ""), movement_id=part["movement_id"], part_id=part_id,
+            edition_id=self._told_edition(part["edition_id"]),
+        )
 
     # --- 復原與重做 ---
 
@@ -801,7 +838,7 @@ class CatalogCore(ScoreActions):
             OSError: 寫不進這台電腦，維持原本的樣子
         """
         base = self._base if base is None else base
-        state = self._signed(state, base)
+        state = with_moved(self._state, self._signed(state, base))
         view = CatalogView(state, self._view)
         if base is self._base:
             self._store.save(state)

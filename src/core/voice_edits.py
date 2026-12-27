@@ -41,16 +41,19 @@ class NotThere(Exception):
 
 # --- 每一種改動 ---
 
-def add_voice(edits: SheetEdits, piece_id: str, movement_id: str, name: str, beside: str = "", part_id: str = "") -> str:
+def add_voice(
+    edits: SheetEdits, piece_id: str, movement_id: str, name: str, beside: str = "", part_id: str = "", edition_id: str = "",
+) -> str:
     """新增一個聲部，還沒有譜
 
     Args:
         edits: 這次改動
-        piece_id: 哪一首；加在使用中的版本，沒有版本時一起新增
+        piece_id: 哪一首；沒有版本時一起新增
         movement_id: 哪個樂章；整首的樂器表為空字串
         name: 聲部名稱
         beside: 接在哪個聲部後面（分譜的編號）；不同組時接在同一組的最後
         part_id: 先抽好的編號；省略時新抽一個
+        edition_id: 加在哪個版本；省略時是使用中的
 
     Returns:
         分譜的編號
@@ -59,7 +62,7 @@ def add_voice(edits: SheetEdits, piece_id: str, movement_id: str, name: str, bes
         NotThere: 曲目或樂章已經不在
         ValueError: 名稱空白
     """
-    name, edition_id = _named(name), edition_to_edit(edits, piece_id, movement_id)
+    name, edition_id = _named(name), edition_to_edit(edits, piece_id, movement_id, edition_id)
     part_id = edits.add(SHEET_PARTS, {
         "id": part_id, "edition_id": edition_id, "movement_id": movement_id, "instrument_name": name,
     })
@@ -155,7 +158,7 @@ def set_section(edits: SheetEdits, part_id: str, section: str) -> int:
     return pieces
 
 
-def use_preset(edits: SheetEdits, piece_id: str, movement_id: str, voices: Sequence[str]) -> int:
+def use_preset(edits: SheetEdits, piece_id: str, movement_id: str, voices: Sequence[str], edition_id: str = "") -> int:
     """還沒有樂器表時放上預設的一套；已經有聲部時不動
 
     Args:
@@ -163,6 +166,7 @@ def use_preset(edits: SheetEdits, piece_id: str, movement_id: str, voices: Seque
         piece_id: 哪一首
         movement_id: 哪個樂章；整首的為空字串
         voices: 要放上的聲部，依樂器表的順序
+        edition_id: 放在哪個版本；省略時是使用中的
 
     Returns:
         放上幾個聲部
@@ -170,7 +174,7 @@ def use_preset(edits: SheetEdits, piece_id: str, movement_id: str, voices: Seque
     Raises:
         NotThere: 曲目或樂章已經不在
     """
-    edition_id = edition_to_edit(edits, piece_id, movement_id)
+    edition_id = edition_to_edit(edits, piece_id, movement_id, edition_id)
     if _Sheet(edits, edition_id, movement_id).parts:
         return 0
     for number, voice in enumerate(voices, start=1):
@@ -316,16 +320,22 @@ def part_row(edits: SheetEdits, part_id: str) -> Tuple[int, Part]:
     return found[0]
 
 
-def edition_to_edit(edits: SheetEdits, piece_id: str, movement_id: str) -> str:
-    """曲目使用中的版本；一個版本都沒有時新增"""
+def edition_to_edit(edits: SheetEdits, piece_id: str, movement_id: str, edition_id: str = "") -> str:
+    """要改哪個版本：給了就是它，沒有給時是曲目使用中的；一個版本都沒有時新增
+
+    Raises:
+        NotThere: 曲目、樂章或給的版本已經不在
+    """
     piece = next((each for each in read_models(edits.tables[SHEET_PIECES], SHEET_PIECES, Piece) if each.id == piece_id), None)
     movements = {each.id for each in read_models(edits.tables[SHEET_MOVEMENTS], SHEET_MOVEMENTS, Movement)}
     if piece is None or movement_id and movement_id not in movements:
         raise NotThere(piece_id)
     editions = read_models(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)
+    if edition_id and not any(each.id == edition_id for each in editions):
+        raise NotThere(edition_id)
     edition = active_edition(piece, [each for each in editions if each.piece_id == piece_id])
     if edition is not None:
-        return edition.id
+        return edition_id or edition.id
     edition_id = edits.new_id(SHEET_EDITIONS)
     add_editions(edits, [{"id": edition_id, "piece_id": piece_id}])
     return edition_id

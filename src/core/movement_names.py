@@ -11,7 +11,7 @@
 """
 import re
 import unicodedata
-from typing import Sequence, Tuple
+from typing import Optional, Sequence, Tuple
 
 _NUMERALS = "ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ"
 _HAN_NUMBERS = ("一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二")
@@ -28,9 +28,16 @@ def movement_numeral(words: str) -> str:
     return _NUMBERS.get(plain, words.strip())
 
 
+def movement_place(number: str) -> Optional[int]:
+    """這個編號（movement_numeral）是第幾個，排先後用；不是數字時為 None"""
+    if number and number in _NUMERALS:
+        return _NUMERALS.index(number) + 1
+    return int(number) if number.isdecimal() else None
+
+
 def is_movement_numeral(number: str) -> bool:
     """這個編號是數字（Ⅰ 到 Ⅻ，或更後面寫成阿拉伯數字的），不是「尾聲」這種寫在編號欄的名稱"""
-    return number in tuple(_NUMERALS) or number.isdecimal()
+    return movement_place(number) is not None
 
 
 def movement_title(piece_title: str, number: str, name: str) -> str:
