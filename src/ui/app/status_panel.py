@@ -168,6 +168,7 @@ class StatusPanel(QWidget):
     def __init__(
         self, window: QWidget, catalogs: Catalogs, sign_in: Callable[[], Any], choose: Callable[[], Any],
         look_at: Callable[[ScorePlace], Any], send_again: Callable[[], Any], see_elsewhere: Callable[[], Any],
+        see_twins: Callable[[], Any],
     ):
         """
         Args:
@@ -178,6 +179,7 @@ class StatusPanel(QWidget):
             look_at: 到譜庫看這一份
             send_again: 沒傳上去的再傳一次
             see_elsewhere: 到「別處改的」
+            see_twins: 選兩首同名的是哪一種
         """
         super().__init__(window, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)  # 圓角外面透明，底色由裡面那一塊畫
@@ -196,7 +198,9 @@ class StatusPanel(QWidget):
         self._acts = QWidget()  # 沒有按鈕時整排藏起來，不留空白
         self._see = PushButton("", self._go_elsewhere)
         self._see_elsewhere = see_elsewhere
-        self._acts.setLayout(row(None, self._see, self._act))
+        self._twins = PushButton(phrase("twin.look"), self._go_to_twins)  # 上方的提示「先不理」之後，從這裡回得去
+        self._see_twins = see_twins
+        self._acts.setLayout(row(None, self._twins, self._see, self._act))
         self._action: Callable[[], Any] = lambda: None
         inside = column(look.ROW_GAP, (look.PANEL_PAD, look.PAD, look.PANEL_PAD, look.PAD))
         for each in (self._words, self._notes, self._lines, self._more, self._acts):
@@ -211,14 +215,16 @@ class StatusPanel(QWidget):
         self.refresh()
         self._place()
         self.show()
-        next((each for each in (self._act, self._see) if each.isVisibleTo(self)), self).setFocus()
+        next((each for each in (self._act, self._see, self._twins) if each.isVisibleTo(self)), self).setFocus()
 
     def refresh(self):
         """照現在的狀態重寫"""
         status = self._catalogs.status
         self._words.set_words(about(status, bool(self._catalogs.spreadsheet_id)))
         clear(self._note_list)
-        notes = _notes(status)
+        notes, twins = _notes(status), len(self._catalogs.core.twins)
+        if twins:
+            notes.append(phrase("twin.count", count=twins))
         for note in notes:
             self._note_list.addWidget(_wrapped(Text(note, "muted")))
         self._notes.setVisible(bool(notes))
@@ -234,7 +240,8 @@ class StatusPanel(QWidget):
         has_elsewhere = not self._catalogs.core.elsewhere.is_empty or any(each.is_page for each in status.troubles)
         self._see.set_words(phrase("elsewhere.go_choose" if status.to_choose else "elsewhere.see"))
         self._see.setVisible(has_elsewhere)
-        self._acts.setVisible(words != "" or has_elsewhere)
+        self._twins.setVisible(twins > 0)
+        self._acts.setVisible(words != "" or has_elsewhere or twins > 0)
         if self.isVisible():
             self._place()
 
@@ -263,6 +270,11 @@ class StatusPanel(QWidget):
         """收起來，到「別處改的」"""
         self.close()
         self._see_elsewhere()
+
+    def _go_to_twins(self):
+        """收起來，去選兩首同名的是哪一種"""
+        self.close()
+        self._see_twins()
 
     def _list_lacking(self, lacking: Tuple[Tuple[LackingScore, Phrase], ...]):
         """列出沒傳上去、沒抄下來的：哪一首哪一份、原因與「看這份」"""

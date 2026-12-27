@@ -19,6 +19,7 @@ from core.constants import LOCALE_ZH_TW
 from core.import_draft import FileKind
 from core.catalog_trouble import TroubleKind
 from services.catalog_core import CatalogReadOnly
+from services.watch import Progress, Stopped, Watch
 from tests.catalog_core_case import CoreTestCase, read_as_one, score_folder
 from tests.failing_writes import Crash, CrashingWrites, FailingWrites, FullDisk
 from tests.stocked_catalog import Stocked, StockedMovement, stock
@@ -63,17 +64,16 @@ class TestImport(CoreTestCase):
         whole = read_as_one(core, [folder])
         picked = read_as_one(core, [os.path.join(folder, name) for name in os.listdir(folder)])
         self.assertEqual(whole.chosen(), picked.chosen())
-        self.assertEqual((whole.skipped, picked.skipped), (1, 1))
 
     def test_what_is_not_a_pdf_is_counted(self):
         folder = self.folder(
             "望春風", "望春風-梆笛.PDF", "望春風-高胡.pdf", "望春風.sib", "封面.jpg", ".DS_Store", "._望春風-梆笛.pdf", "Thumbs.db",
         )
-        draft = read_as_one(self.open(), [folder])
-        self.assertEqual([file.name for file in draft.files], ["望春風-梆笛.PDF", "望春風-高胡.pdf"])
-        self.assertEqual(draft.skipped, 2)
-        nothing = read_as_one(self.open(), [self.folder("別的", "封面.jpg")])
-        self.assertEqual((nothing.files, nothing.skipped, nothing.ready), ([], 1, False))
+        found = self.open().read_batches([folder])
+        self.assertEqual([file.name for file in found.batches[0].drafts[0].files], ["望春風-梆笛.PDF", "望春風-高胡.pdf"])
+        self.assertEqual(found.skipped, 2)
+        nothing = self.open().read_batches([self.folder("別的", "封面.jpg")])
+        self.assertEqual((nothing.batches, nothing.skipped), ((), 1))
 
     def test_scores_in_folders_inside_belong_to_the_same_piece(self):
         folder = self.folder("望春風", "總譜/望春風總譜.pdf", "分譜/01 梆笛.pdf", "分譜/02 高胡.pdf")
@@ -195,7 +195,7 @@ class TestImport(CoreTestCase):
         draft.rename(by_name["望春風-高笙.pdf"], "高音笙")
         draft.set_kind(by_name["望春風-二胡.pdf"], FileKind.SKIP)
         added = draft.add(read_as_one(core, [folder, self.folder("總譜", "總譜.pdf", "望春風-中胡.pdf", "封面.jpg")]))
-        self.assertEqual((added, draft.skipped), (2, 1))
+        self.assertEqual(added, 2)
         self.assertEqual((draft.title, draft.composer), ("望春風（新編）", "鄧雨賢"))
         self.assertEqual([(file.kind, file.voice) for file in draft.files], [
             (FileKind.SCORE, "總譜"), (FileKind.PART, "梆笛"), (FileKind.PART, "高音笙"), (FileKind.PART, "中胡"), (FileKind.SKIP, "二胡"),
@@ -364,13 +364,13 @@ class TestSaving(CoreTestCase):
             again = self.open()
             reopened = self.shown(again)
             if not files.crashed:
-                self.assertEqual(again.unfinished, "")
+                self.assertEqual(again.unfinished, ())
                 break
             outcomes.append(len(reopened))
             with self.subTest(step=step):
                 self.assertEqual(reopened[:1], old)
-                self.assertEqual(again.unfinished, "" if len(reopened) > 1 or step < 2 else "四季")
-                self.assertEqual(self.open().unfinished, "", "說過一次就好")
+                self.assertEqual(again.unfinished, () if len(reopened) > 1 or step < 2 else ("四季",))
+                self.assertEqual(self.open().unfinished, (), "說過一次就好")
                 if len(reopened) > 1:
                     self.assertEqual([row[1:3] for row in reopened[1][3]], [("", ""), ("高胡", "拉弦")])
                     self.assertTrue(all(row[3] for row in reopened[1][3]))
@@ -379,6 +379,27 @@ class TestSaving(CoreTestCase):
         self.assertEqual(outcomes, sorted(outcomes))
         self.assertGreater(outcomes.count(1), 5)
         self.assertGreater(outcomes.count(2), 0)
+
+    def test_a_crash_while_importing_several_names_each_of_them(self):
+        """一次放好幾首時當掉：下次打開說得出是哪幾首"""
+        core = self.open(CrashingWrites(4))
+        suites = [[draft.chosen()] for title in ("四季", "月兒高", "彝族舞曲") for batch in core.read_batches(
+            [self.folder(title, f"{title}-琵琶.pdf")]).batches for draft in batch.drafts]
+        with self.assertRaises(Crash):
+            core.import_pieces(suites)
+        again = self.open()
+        self.assertEqual((again.unfinished, self.shown(again)), (("四季", "月兒高", "彝族舞曲"), []))
+
+    def test_stopping_an_import_puts_nothing_in(self):
+        core, told = self.open(), []
+        batch, = core.read_batches([self.folder("望春風", *(f"望春風-二胡 {number}.pdf" for number in range(1, 5)))]).batches
+        with self.assertRaises(Stopped):
+            core.import_pieces([batch.chosen()], Watch(lambda: len(told) == 2, told.append))
+        self.assertEqual(told, [Progress(1, 4), Progress(2, 4)])
+        self.assertEqual((self.shown(core), self.files_kept()), ([], []))
+        self.assertEqual(self.open().unfinished, ())
+        core.import_pieces([batch.chosen()])
+        self.assertEqual(len(self.shown(core)), 1, "停下來之後照樣放得進去")
 
     def test_leftovers_of_a_crash_are_cleared(self):
         folder = self.folder("望春風", "00-望春風-總譜.pdf", "01-望春風-梆笛.pdf")
@@ -416,7 +437,7 @@ class TestSaving(CoreTestCase):
                 with self.assertRaises(error):
                     core.import_piece(chosen)
                 self.assertEqual(self.files_kept(), kept)
-                self.assertEqual((self.open().unfinished, len(self.shown(self.open()))), ("", 1))
+                self.assertEqual((self.open().unfinished, len(self.shown(self.open()))), ((), 1))
 
     def test_after_the_disk_was_full_smaller_changes_still_fit(self):
         folder = self.folder("望春風", *(f"{number:02d}-望春風-二胡 {number}.pdf" for number in range(1, 11)))

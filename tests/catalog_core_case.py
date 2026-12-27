@@ -63,7 +63,10 @@ def score_folder(parent: str, name: str, *files: str) -> str:
 
 def read_as_one(core: CatalogCore, paths: Sequence[str]) -> ImportDraft:
     """把這些檔與資料夾讀成要匯入的一首，不管放在幾個資料夾裡"""
-    return core.reader.read_together(paths)[0]
+    drafts = [draft for batch in core.read_batches(paths).batches for draft in batch.drafts] or [ImportDraft("", ())]
+    for each in drafts[1:]:
+        drafts[0].add(each)
+    return drafts[0]
 
 
 def add_places(edits, piece_id: str) -> None:

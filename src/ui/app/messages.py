@@ -76,6 +76,12 @@ class NoticeBar(QWidget):
         self.setVisible(bool(self._lines))
         self._even()
 
+    def retell(self, key: str, words: Words):
+        """只換一條的字，按鈕留在原地；沒有這一條（人先不理了）時不做"""
+        line = self._lines.get(key)
+        if line is not None:
+            line.findChild(ShortText).set_words(words)
+
     def event(self, event) -> bool:
         """按鈕的字長變了（換語言、換字型），重新排成一樣寬"""
         handled = super().event(event)

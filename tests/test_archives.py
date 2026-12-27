@@ -9,12 +9,14 @@ import struct
 import sys
 import unittest
 import zipfile
+import zlib
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.constants import CompressionProblem
 from services.archives import ArchiveProblem, Archives, UnusableArchive
 from services.file_service import FileService
+from services.watch import Stopped, Watch
 from tests.catalog_core_case import CoreTestCase
 from tests.failing_writes import FailingWrites
 from tests.synthetic_pdfs import numbered_pdf
@@ -121,6 +123,35 @@ class TestUnpacking(ArchiveCase):
                 file, = self.unpack(self.archive("短.zip", name, encoding=encoding)).files
                 self.assertEqual(os.path.basename(file.path), name, "只有一個很短的檔名也讀得對")
 
+    def test_a_name_written_in_unicode_is_used(self):
+        """Info-ZIP 另外寫著 Unicode 檔名（0x7075）：照它，不猜；改過名而對不上的不算"""
+        for name, raw in (("二胡.pdf", "二胡".encode("gb18030") + b".pdf"), ("春の海.pdf", "春の海".encode("shift_jis") + b".pdf")):
+            for is_right in (True, False):
+                stand_in = b"x" * (len(raw) - 4) + b".pdf"
+                entry = zipfile.ZipInfo(stand_in.decode("ascii"))
+                value = struct.pack("<BL", 1, zlib.crc32(raw) if is_right else 1) + name.encode("utf-8")
+                entry.extra = struct.pack("<HH", 0x7075, len(value)) + value
+                path = self.archive("新的工具.zip", (entry, self.pdf("A")))
+                with open(path, "rb") as f:
+                    data = f.read().replace(stand_in, raw)
+                with open(path, "wb") as f:
+                    f.write(data)
+                file, = self.unpack(path).files
+                with self.subTest(name=name, is_right=is_right):
+                    (self.assertEqual if is_right else self.assertNotEqual)(os.path.basename(file.path), name if is_right else "春の海.pdf")
+
+    def test_what_is_being_read_is_not_thrown_away(self):
+        """正在解開的那一份還沒有人說用得到：這時取消別首，不會刪掉它；停下來的收拾乾淨"""
+        core, path = self.open(), self.archive("四季.zip", *(f"春/四季-二胡 {number}.pdf" for number in range(1, 4)))
+        batch, = core.read_batches([path], Watch(report=lambda _progress: core.keep_unpacked([]))).batches
+        self.assertEqual([file.file.defect for file in batch.drafts[0].files], [None] * 3)
+        self.assertTrue(all(os.path.isfile(file.file.path) for file in batch.drafts[0].files))
+        core.keep_unpacked(batch.drafts)
+        told = []
+        with self.assertRaises(Stopped):
+            core.read_batches([path], Watch(lambda: len(told) == 6, told.append))
+        self.assertEqual(len(os.listdir(self.unpacked)), 1, "停下來的那一次解開的都刪掉了")
+
     def test_very_long_names_fit(self):
         file, = self.unpack(self.archive("長.zip", "望" * 300 + ".pdf")).files
         self.assertLessEqual(len(os.path.basename(file.path).encode("utf-8")), 255)
@@ -140,6 +171,21 @@ class TestUnpacking(ArchiveCase):
 
 class TestUnusable(ArchiveCase):
     """用不了的"""
+
+    def test_damaged_whatever_it_was_packed_with(self):
+        """bz2、LZMA 壓的壞了：說是哪一份，其他的照讀，不會丟出別的例外"""
+        good = self.archive("月兒高.zip", "月兒高-琵琶.pdf")
+        for kind in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA, zipfile.ZIP_DEFLATED):
+            path = os.path.join(self.outside, "壞的.zip")
+            with zipfile.ZipFile(path, "w", kind) as archive:
+                archive.writestr("a.pdf", os.urandom(4000))
+            with open(path, "r+b") as f:
+                f.seek(60)
+                f.write(b"\xff" * 2000)
+            with self.subTest(kind=kind):
+                found = self.open().read_batches([path, good])
+                self.assertEqual([(each.name, each.problem) for each in found.refused], [("壞的.zip", ArchiveProblem.BROKEN)])
+                self.assertEqual([draft.title for batch in found.batches for draft in batch.drafts], ["月兒高"])
 
     def test_a_password(self):
         path = self.archive("鎖著.zip", "梆笛.pdf")

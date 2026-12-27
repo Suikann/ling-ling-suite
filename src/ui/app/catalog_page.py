@@ -12,35 +12,35 @@ from enum import Enum
 from typing import Any, Callable, List, Optional, Sequence, TYPE_CHECKING, Tuple, Union
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QStackedWidget, QWidget
 from core.catalog_cuts import CutDraft
 from core.catalog_import import PieceExists, Placed
-from core.catalog_namesakes import Way
 from core.catalog_scores import ScorePlace
 from core.catalog_status import CatalogStatus
 from core.catalog_steps import Area, Spot
 from core.catalog_take_back import ThrownEntry
 from core.catalog_trouble import TroubleKind
-from core.catalog_twins import Undecided
 from core.catalog_view import VoiceEntry
 from core.constants import CLOSE_WAIT_SECONDS, PDF_EXTENSION
 from core.disk_words import why_not_stored
-from core.import_draft import ImportBatch, ImportDraft
+from core.import_draft import ImportBatch, ImportDraft, more_of
 from core.locale import Phrase, phrase
 from core.movement_guess import MovementName
 from core.piece_info import InfoField
 from core.piece_search import PieceSearch
 from core.voice_edits import NotThere
-from services.catalog_core import CatalogCore, CatalogReadOnly
+from services.catalog_core import CatalogCore
 from services.import_reader import ReadScores, RefusedArchive
 from services.page_drawer import PageDrawer
 from services.score_actions import Fetched
+from services.watch import Stopped, Watch
 from ui.app import look
 from ui.app.cut_page import CutPage
 from ui.app.file_picker import FilePicker
 from ui.app.import_page import ImportOrder, ImportPage
 from ui.app.info_page import InfoPage
 from ui.app.landing import DropSpot
+from ui.app.long_work import LongWork
 from ui.app.messages import Notice
 from ui.app.parts import Page, PushButton, Text, beside, column
 from ui.app.piece_list import PieceKey, PieceList
@@ -50,7 +50,7 @@ from ui.app.score_tools import ScoreTools
 from ui.app.seen import Sight
 from ui.app.sheet_editor import SheetEditor
 from ui.app.status_panel import about
-from ui.app.twin_page import Settled, TwinPage
+from ui.app.twin_desk import TwinDesk
 from ui.app.voice_list import VoiceList
 from ui.app.voice_rows import voice_words
 from ui.background_task import BackgroundTask
@@ -58,14 +58,20 @@ from ui.background_task import BackgroundTask
 if TYPE_CHECKING:
     from ui.app.window import AppWindow
 
-# 上方提示的鍵：沒匯入的原因、用不了的壓縮檔、匯入到一半要關視窗
+# 上方提示的鍵：沒匯入的原因、用不了的壓縮檔、讀好了而人在做別的、匯入到一半要關視窗
 _FAILED = "import.failed"
 _REFUSED = "import.refused"
-# 別台電腦也加了同一首
-_TWIN = "library.twin"
+_READ = "import.read"
 _CLOSING = "import.closing"
 # 沒切好的原因
 _NOT_CUT = "cut.failed"
+
+
+def _unfinished_words(titles: Sequence[str]) -> Phrase:
+    """上次關閉時沒匯入完的是哪幾首"""
+    if len(titles) == 1:
+        return phrase("import.unfinished", title=titles[0])
+    return phrase("import.unfinished.several", count=len(titles), titles=tuple(phrase("import.voice.named", name=title) for title in titles))
 
 
 class _Closing(Enum):
@@ -117,10 +123,12 @@ class CatalogPage(QWidget):
         self._core, self._window, self._picker = core, window, picker
         self._piece: Optional[PieceKey] = None             # 打開的是哪一首、哪個樂章
         self._edition = ""                                 # 哪個版本；還沒選過的是使用中的
-        self._task: Optional[BackgroundTask] = None
+        self._task: Optional[LongWork] = None
         self._cutting: Optional[BackgroundTask] = None     # 正在收下切好的
         self._cutting_title = ""                           # 收下的是哪一首
         self._batches: List[ImportBatch] = list(batches)   # 改到一半、還沒匯入的，依放進來的先後
+        self._put_away: Tuple[ImportDraft, ...] = ()       # 剛剛取消的，還按得到「復原」
+        self._told_read: Tuple[ImportDraft, ...] = ()      # 上方說讀好了的
         self._importing: Tuple[ImportDraft, ...] = ()      # 正在放進譜庫的那幾首
         self._closing = _Closing.NO
         self._pieces = PieceList(self._choose_files, self._choose_folder, self._add_blank, folded)
@@ -157,18 +165,16 @@ class CatalogPage(QWidget):
         self._import = ImportPage(lambda: core.view)
         self._import.accepted.connect(self._import_order)
         self._import.cancelled.connect(self._cancel_draft)
+        self._import.left_out.connect(lambda: self._cancel([self._import.draft]))
         self._import.retitled.connect(self._list_pieces)
-        self._twin, self._told_twin = TwinPage(core), ""   # 上方提示說的是哪一首
-        self._twin.accepted.connect(self._settle_twin)
-        self._twin.cancelled.connect(self._leave_twin)
+        self._twins = TwinDesk(core, window, self._come_to, self._come_back_from_twin, self._tell_failure)
         self._empty, self._why_empty = Page(phrase("window.catalog")), Text("", "muted")
         self._empty.add(self._why_empty)
         self._arrange()
         self._changed.connect(self.refresh)
         self._stop_listening = core.subscribe(self._changed.emit)
         window.set_notice("library.trouble", Notice(self._trouble(), urgent=True) if core.trouble else None)
-        unfinished = phrase("import.unfinished", title=core.unfinished)
-        window.set_notice("import.unfinished", Notice(unfinished, urgent=True) if core.unfinished else None)
+        window.set_notice("import.unfinished", Notice(_unfinished_words(core.unfinished), urgent=True) if core.unfinished else None)
         self.refresh()
         self.show_status(core.status)
 
@@ -185,13 +191,13 @@ class CatalogPage(QWidget):
             if self._on_info_page():
                 self._show_opened()  # 正在看的那一首不見了：不在別首的資訊頁上，免得改到別首
         self._write_piece()
-        if not self._on_import_page() and not (self._on_twin_page() and self._twin.refresh()):
+        if not self._on_import_page() and not self._twins.refresh():
             self._show_piece()
         self._list_pieces()
         self._show_busy()
         self._cut.refresh()
         self._tools.refresh()
-        self._tell_twin()
+        self._twins.tell()
 
     def open_piece(self, piece_id: str, movement_id: str = "", edition_id: str = ""):
         """打開一首；正在匯入頁時離開它，改到一半的留在清單上。在曲目資訊頁時換成那一首的資訊
@@ -207,7 +213,7 @@ class CatalogPage(QWidget):
         self._show_piece()
         self._pieces.show_open(self._piece)
         self._show_busy()
-        self._tell_twin()
+        self._twins.tell()
 
     def open_score(self, place: ScorePlace):
         """打開一份譜所在的那一首，選到它"""
@@ -358,17 +364,17 @@ class CatalogPage(QWidget):
         return not self._read_only() and self._task is None
 
     def take(self, paths: List[str]):
-        """讀進選好或拖進來的檔案與資料夾：在匯入頁時併進正在改的那一首，其他時候是新的一首
+        """讀進選好或拖進來的檔案與資料夾：在匯入頁時，是正在改的那一首的就併進去（core/import_draft.py 的 more_of）；其他的另開一批
 
         Args:
             paths: 檔案與資料夾
         """
         if paths and self.can_import():
             joined = self._import.draft if self._on_import_page() and not self._import.draft.is_blank else None
-            if joined is None:
-                self._work(lambda: self._core.read_batches(paths), self._show_read)
-            else:
-                self._work(lambda: self._core.reader.read_together(paths), lambda found: self._join(joined, *found))
+            self._work(
+                lambda watch: self._core.read_batches(paths, watch), lambda found, is_free: self._show_read(found, is_free, joined),
+                "import.reading.at",
+            )
 
     @property
     def _drafts(self) -> List[ImportDraft]:
@@ -385,61 +391,104 @@ class CatalogPage(QWidget):
         self.take([folder] if folder else [])
 
     def _add_blank(self):
-        """「還沒有譜，先建曲目」"""
-        batch = ImportBatch("", [ImportDraft("", ())], [MovementName()], False)
-        self._batches.append(batch)
-        self._open_draft(batch.drafts[0])
+        """「還沒有譜，先建曲目」；已經有一列空著的就回到那一列"""
+        blank = next((draft for draft in self._drafts if draft.is_blank and not draft.title.strip()), None)
+        if blank is None:
+            blank = ImportDraft("", ())
+            self._batches.append(ImportBatch("", [blank], [MovementName()], False))
+        self._open_draft(blank)
         self._pieces.reveal()
 
-    def _show_read(self, found: ReadScores):
-        """讀好了：打開匯入頁看第一首；說出略過幾個、哪幾份壓縮檔用不了"""
+    def _show_read(self, found: ReadScores, is_free: bool, joined: Optional[ImportDraft]):
+        """讀好了：打開匯入頁看第一首；人這段時間去做別的時不換頁，在上方說。略過幾個、哪幾份壓縮檔用不了也說
+
+        Args:
+            found: 讀好的
+            is_free: 人沒有去做別的
+            joined: 放進來的時候正在改的那一首；不在匯入頁時為 None
+        """
         self._show_refused(found.refused)
+        more = more_of(joined, found.batches, found.is_loose) if joined in self._drafts else None
+        if more is not None:
+            self._join(joined, more, found.skipped, is_free)
+            return
         if not found.batches:
             if not found.refused:
                 self._window.say(phrase("import.nothing"))
             return
         self._batches += found.batches
-        self._open_draft(found.batches[0].drafts[0])
-        self._pieces.reveal()
+        first, *others = [draft for batch in found.batches for draft in batch.drafts]
+        if is_free:
+            self._open_draft(first)
+            self._pieces.reveal()
+        else:
+            self._list_pieces()
+            self._tell_read((first, *others))
         if found.skipped:
             self._window.say(phrase("import.skipped", count=found.skipped))
 
-    def _join(self, joined: ImportDraft, more: ImportDraft, found: ReadScores):
-        """讀好了：併進正在改的那一首；那一首已經不在時不做
+    def _tell_read(self, drafts: Sequence[ImportDraft]):
+        """在上方說哪幾首讀好了，按了才過去"""
+        self._told_read = tuple(drafts)
+        words = phrase("import.read", title=drafts[0].full_title) if len(drafts) == 1 else phrase("import.read.several", count=len(drafts))
+        self._window.set_notice(_READ, None)  # 上一次的先不理了，這是新的
+        self._window.set_notice(_READ, Notice(words, ((phrase("import.read.open"), self._open_read),)))
+
+    def _open_read(self):
+        """按了「去看」"""
+        draft = next((each for each in self._told_read if each in self._drafts), None)
+        if draft is not None:
+            self.wanted.emit()
+            self._open_draft(draft)
+            self._pieces.reveal()
+
+    def _check_told_read(self):
+        """讀好了的看過了一首，或都不在了：收走提示"""
+        is_seen = self._on_import_page() and self._import.draft in self._told_read
+        if self._told_read and (is_seen or not set(map(id, self._told_read)) & set(map(id, self._drafts))):
+            self._told_read = ()
+            self._window.set_notice(_READ, None)
+
+    def _join(self, joined: ImportDraft, more: ImportDraft, skipped_count: int, is_free: bool):
+        """讀好了：併進正在改的那一首；人去看別首了就不拉回來
 
         Args:
             joined: 併進哪一首
             more: 剛讀進來的
-            found: 略過幾個、哪幾份壓縮檔用不了
+            skipped_count: 略過幾個
+            is_free: 人沒有去做別的
         """
-        self._show_refused(found.refused)
-        if joined not in self._drafts:
-            return
-        self._open_draft(joined)
-        self._pieces.reveal()
-        added = self._import.add(more)
+        if is_free:
+            self._open_draft(joined)
+            self._pieces.reveal()
+        is_here = self._on_import_page() and self._import.draft is joined
+        added = self._import.add(more) if is_here else joined.add(more)
         self._list_pieces()
-        skipped = phrase("import.skipped", count=found.skipped) if found.skipped else ""
-        if more.files or not found.refused:
-            self._window.say(
-                phrase("import.nothing") if not more.files
-                else beside(phrase("import.added", count=added), skipped) if added else phrase("import.added.none"),
-            )
+        skipped = phrase("import.skipped", count=skipped_count) if skipped_count else ""
+        self._window.say(beside(phrase("import.added", count=added), skipped) if added else phrase("import.added.none"))
 
     def _show_refused(self, refused: Sequence[RefusedArchive]):
         """在上方說哪幾份壓縮檔用不了、為什麼"""
         words = beside(*(phrase(f"import.refused.{each.problem.value}", name=each.name) for each in refused))
         self._window.set_notice(_REFUSED, Notice(words, urgent=True) if refused else None)
 
-    def _open_draft(self, draft: ImportDraft):
-        """打開匯入頁；已經在改這一首時留在原本的地方"""
+    def _open_draft(self, draft: ImportDraft, is_after_work: bool = False):
+        """打開匯入頁；已經在改這一首時留在原本的地方
+
+        Args:
+            draft: 看哪一首
+            is_after_work: 上一首放好了接著看的，不是人按的：人正在別的地方打字時不搶走游標
+        """
         self.leave_cut()
         if not self._on_import_page() or self._import.draft is not draft:
-            self._import.show_draft(self._batch_of(draft), draft)
+            focused = QApplication.focusWidget()
+            is_typing = isinstance(focused, QLineEdit) and focused.isVisible() and not self._import.isAncestorOf(focused)
+            self._import.show_draft(self._batch_of(draft), draft, not is_typing or not is_after_work)
             self._right.setCurrentWidget(self._importing_page)
-            self._tell_twin()
+            self._twins.tell()
         self._list_pieces()
         self._show_busy()
+        self._check_told_read()
 
     def _batch_of(self, draft: ImportDraft) -> ImportBatch:
         """跟這一首一起放進來的"""
@@ -450,25 +499,68 @@ class CatalogPage(QWidget):
         return self._right.currentWidget() is self._importing_page
 
     def _cancel_draft(self):
-        """按了「取消」：不匯入這一首，同一套時是整套；一起放進來的還有別首時接著看，不然回到打開的那一首"""
+        """按了「取消」：不匯入這一首，同一套時是整套"""
         batch, draft = self._import.batch, self._import.draft
+        self._cancel(batch.drafts if batch.is_suite else [draft])
+
+    def _cancel(self, drafts: Sequence[ImportDraft]):
+        """不匯入這幾首，下方附「復原」；一起放進來的還有別首時接著看，不然回到打開的那一首"""
+        batch, gone = self._import.batch, tuple(drafts)
+        before, place, title = tuple(batch.drafts), self._batches.index(batch), gone[0].title.strip()
+        if len(gone) == 1 and batch.is_suite:
+            title = gone[0].full_title
         self._window.set_notice(_FAILED, None)
         self._window.set_notice(_REFUSED, None)
-        self._drop(batch.drafts if batch.is_suite else [draft])
+        self._drop(gone, gone)
         if batch.drafts:
-            self._open_draft(batch.drafts[0])
-            return
-        self._show_piece()
-        self._list_pieces()
-        self._show_busy()
-        self._voices.focus_list()  # 鍵盤才接得下去
+            self._open_draft(batch.drafts[min(before.index(gone[0]), len(batch.drafts) - 1)])
+        else:
+            self._show_piece()
+            self._list_pieces()
+            self._show_busy()
+            self._voices.focus_list()  # 鍵盤才接得下去
+        if title or not gone[0].is_blank:
+            self._window.say(
+                phrase("import.cancelled", title=title) if title else phrase("import.cancelled.untitled"),
+                undo=lambda: self._bring_back(batch, before, gone, place),
+            )
 
-    def _drop(self, drafts: Sequence[ImportDraft]):
-        """這幾首匯入好了，或不要了；為它們解開的壓縮檔也刪掉"""
+    def _bring_back(self, batch: ImportBatch, before: Sequence[ImportDraft], gone: Sequence[ImportDraft], place: int):
+        """復原「取消」：改到一半的樣子都還在
+
+        Args:
+            batch: 那一批
+            before: 取消之前的每一首
+            gone: 取消的是哪幾首
+            place: 那一批原本在第幾個
+        """
+        if gone != self._put_away:
+            return  # 解開的壓縮檔已經刪掉了
+        batch.put_back(gone, before)
+        if batch not in self._batches:
+            self._batches.insert(place, batch)
+        self._put_away = ()
+        self._open_draft(gone[0])
+        self._window.say(phrase("window.undone"))
+
+    def _drop(self, drafts: Sequence[ImportDraft], put_away: Tuple[ImportDraft, ...] = ()):
+        """這幾首匯入好了，或不要了；為它們解開的壓縮檔也刪掉
+
+        Args:
+            drafts: 哪幾首
+            put_away: 還可能要拿回來的，解開的先留著
+        """
         for draft in list(drafts):
             self._batch_of(draft).remove(draft)
         self._batches = [batch for batch in self._batches if batch.drafts]
-        self._core.keep_unpacked(self._drafts)
+        self._put_away = put_away
+        self._keep_unpacked()
+        self._check_told_read()
+
+    def _keep_unpacked(self):
+        """刪掉用不到的解開的壓縮檔；正在讀的還沒有人說用不用得到，讀完再看"""
+        if self._task is None:
+            self._core.keep_unpacked([*self._drafts, *self._put_away])
 
     def _import_order(self, order: ImportOrder):
         """按了「匯入譜庫」：抄進譜庫，做完看一起放進來的下一首，沒有時打開放好的那一首；人已經去看別首時不拉回來"""
@@ -483,7 +575,7 @@ class CatalogPage(QWidget):
             if not is_here:
                 self._list_pieces()
             elif batch.drafts:
-                self._open_draft(batch.drafts[0])
+                self._open_draft(batch.drafts[0], is_after_work=True)
             else:
                 self.open_piece(placed[0].piece_id, next(filter(None, placed[0].movement_ids), ""), placed[0].edition_id)
                 combined = self._voices.piece.combined
@@ -503,63 +595,35 @@ class CatalogPage(QWidget):
             )
         if is_blank:
             wanted = order.drafts[0].wanted
-            self._work(lambda: (Placed(self._core.create_piece(wanted.title, wanted.composer, wanted.arranger), "", ()),), done)
+            self._work(
+                lambda _watch: (Placed(self._core.create_piece(wanted.title, wanted.composer, wanted.arranger), "", ()),),
+                lambda placed, _is_free: done(placed),
+            )
         else:
-            self._work(lambda: self._core.import_pieces(order.suites), done)
+            self._work(
+                lambda watch: self._core.import_pieces(order.suites, watch), lambda placed, _is_free: done(placed), "import.importing.at",
+            )
 
-    # --- 別台電腦也加了同一首 ---
+    # --- 別台電腦也加了同一首（ui/app/twin_desk.py） ---
 
-    def _tell_twin(self):
-        """在上方說有兩首同名的，正在選的時候不說；說的還是同一首時不動它，人先不理的不再提"""
-        twin = None if self._on_twin_page() else next(iter(self._core.twins), None)
-        piece_id = twin.piece_id if twin else ""
-        if piece_id != self._told_twin:
-            self._told_twin = piece_id
-            self._window.set_notice(_TWIN, None)
-            if twin is not None:
-                self._window.set_notice(_TWIN, Notice(
-                    phrase("twin.notice", title=twin.title), ((phrase("twin.look"), self._open_twin),), urgent=True,
-                ))
+    def open_twin(self):
+        """打開來選是哪一種；沒有要選的時候不做"""
+        self._twins.open()
 
-    def _open_twin(self):
-        """按了「選是哪一種」：打開那一首來選；已經不必問時收走提示"""
-        twin = next((each for each in self._core.twins if each.piece_id == self._told_twin), None)
-        if twin is None:
-            self._tell_twin()
-            return
+    def _come_to(self, piece_id: str, movement_id: str, edition_id: str):
+        """從別頁或上方的提示打開一首"""
         self.wanted.emit()
-        self.open_piece(twin.piece_id)
-        self._right.setCurrentWidget(self._twin_page)
-        self._twin.show_twin(twin)
+        self.open_piece(piece_id, movement_id, edition_id)
         self._list_pieces()
-        self._tell_twin()
 
-    def _on_twin_page(self) -> bool:
-        """右邊是選哪一種的那一頁"""
-        return self._right.currentWidget() is self._twin_page
-
-    def _leave_twin(self):
-        """按了「取消」：提示回到上方，之後再選"""
+    def _come_back_from_twin(self):
+        """選好了，或之後再選：回到打開的那一首"""
         self._show_piece()
-        self._tell_twin()
         self._voices.focus_list()
 
-    def _settle_twin(self, settled: Settled):
-        """按了「好」：照選的放好，打開放好的那一首"""
-        twin, answer, said, picks = settled
-        try:
-            placed = self._core.settle_twin(twin.piece_id, answer, said.composer, said.arranger, picks)
-        except (PieceExists, NotThere, Undecided):  # 按下去之前別處又改了
-            self._window.say(phrase("import.changed", title=twin.title))
-            self.refresh()
-            return
-        except (CatalogReadOnly, OSError) as error:
-            self._window.set_notice(_FAILED, Notice(self._failure(error), urgent=True))
-            return
-        self.open_piece(placed.piece_id, next(iter(placed.movement_ids), ""), placed.edition_id)
-        self._voices.focus_list()
-        is_namesake = answer.way is Way.NAMESAKE
-        self._window.say(phrase("twin.done.namesake", title=twin.title) if is_namesake else phrase("twin.done"), undoable=True)
+    def _tell_failure(self, error: Exception):
+        """在上方說沒做成的原因"""
+        self._window.set_notice(_FAILED, Notice(self._failure(error), urgent=True))
 
     # --- 切譜 ---
 
@@ -670,18 +734,22 @@ class CatalogPage(QWidget):
         """在背景換一份譜；正在讀別的檔時回傳 False，什麼都不做"""
         if not self.can_import():
             return False
-        self._work(work, done, failed)
+        self._work(lambda _watch: work(), lambda result, _is_free: done(result), failed=failed)
         return True
 
-    def _work(self, work: Callable[[], Any], done: Callable[[Any], Any], failed: Optional[Callable[[Exception], Any]] = None):
+    def _work(
+        self, work: Callable[[Watch], Any], done: Callable[[Any, bool], Any], words: str = "",
+        failed: Optional[Callable[[Exception], Any]] = None,
+    ):
         """在背景做一件事，一次一件；沒做成時在上方說原因，做成了就收走
 
         Args:
             work: 要做的事
-            done: 做成之後以它的回傳值呼叫
+            done: 做成之後呼叫：（它的回傳值，人這段時間沒有去做別的）
+            words: 做得久時在上方說做到第幾份的字串鍵；省略時不說，也停不下來
             failed: 沒做成時以原因呼叫；省略時是匯入的，由這裡說
         """
-        task = self._task = BackgroundTask(lambda _should_cancel, _report: work(), self)
+        task = self._task = LongWork(work, self._window, words, self)
 
         def settle(notice: Optional[Notice]) -> bool:
             """做完了，可以做下一件
@@ -691,6 +759,7 @@ class CatalogPage(QWidget):
             """
             closing, self._closing = self._closing, _Closing.NO
             self._task, self._importing = None, ()
+            task.end()
             task.deleteLater()
             self._window.set_notice(_CLOSING, None)
             if failed is None:
@@ -701,16 +770,21 @@ class CatalogPage(QWidget):
         def finished(result: Any):
             """做成了"""
             close = settle(None)
-            done(result)
+            done(result, not task.was_busy)
+            self._keep_unpacked()
             if close:
                 self._window.close_when_sent()
 
         def stopped(_message: str):
-            """沒做成"""
+            """沒做成；人自己停下來的說一聲就好"""
             error = task.error
-            settle(Notice(self._failure(error), urgent=True) if failed is None else None)
+            is_told = failed is None and not isinstance(error, Stopped)
+            settle(Notice(self._failure(error), urgent=True) if is_told else None)
+            self._keep_unpacked()
             if failed is not None:
                 failed(error)
+            elif not is_told:
+                self._window.say(phrase("import.stopped"))
         task.finished.connect(finished)
         task.failed.connect(stopped)
         task.start()
@@ -737,7 +811,8 @@ class CatalogPage(QWidget):
     def leave(self) -> List[ImportBatch]:
         """要換成另一個譜庫的頁了：不再聽原本的譜庫，交出還沒匯入的"""
         self.stop()
-        self._window.set_notice(_TWIN, None)
+        self._twins.stop()
+        self._window.set_notice(_READ, None)
         return self._batches
 
     def may_close(self) -> bool:
@@ -819,9 +894,10 @@ class CatalogPage(QWidget):
         self._importing_page = self._pieces.beside(self._import, "list")
         self._info_page = self._pieces.beside(self._info, "list")
         self._empty_page = self._pieces.beside(self._empty, "list")
-        self._twin_page = self._pieces.beside(self._twin, "list")
-        for page in (self._empty_page, self._opened, self._importing_page, self._info_page, self._twin_page):
+        twin_page = self._pieces.beside(self._twins.page, "list")
+        for page in (self._empty_page, self._opened, self._importing_page, self._info_page, twin_page):
             self._right.addWidget(page)
+        self._twins.put_in(self._right, twin_page)
         browsing, both = _Browsing(self._pieces.fit), QHBoxLayout()
         both.setContentsMargins(0, 0, 0, 0)
         both.setSpacing(0)

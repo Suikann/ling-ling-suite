@@ -105,6 +105,7 @@ class AppWindow(QMainWindow):
         self._status = StatusButton(catalogs, self._open_status)
         self._panel = StatusPanel(
             self, catalogs, self._sign_in.start, self._choose_library, self._look_at, self._send_again, self._open_elsewhere,
+            lambda: self._catalog.open_twin(),
         )
         self._leaving, self._sending_again = Leaving(catalogs, self.set_notice, self.close), False
         self._undo_button = RailButton("undo", phrase("window.undo"), self.undo)
@@ -199,6 +200,10 @@ class AppWindow(QMainWindow):
             notice: 要放的；None 是解決了，收走
         """
         self._notices.set_notice(key, notice)
+
+    def retell(self, key: str, words: Words):
+        """只換上方一條提示的字，例如做到第幾份了"""
+        self._notices.retell(key, words)
 
     # --- 復原與重做 ---
 

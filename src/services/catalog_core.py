@@ -253,7 +253,7 @@ class CatalogCore(ImportActions, ScoreActions):
         self._view = CatalogView(self._state)
         importing, there = opened.importing, {part["md5"] for part in self._state.rows[SHEET_PARTS].values()}
         is_done = importing is None or importing.scores and there.issuperset(importing.scores)  # 寫好才當掉的
-        self._unfinished = "" if is_done else importing.title
+        self._unfinished = () if is_done else importing.titles
         with self._lock:
             self._clean_up()
 
@@ -275,7 +275,7 @@ class CatalogCore(ImportActions, ScoreActions):
         return self._trouble
 
     @property
-    def unfinished(self) -> str:
+    def unfinished(self) -> Tuple[str, ...]:
         """上次關掉或當掉時匯入到一半、沒有放進來的那一首的曲名；沒有時為空字串。只有那之後第一次打開說得出來"""
         return self._unfinished
 

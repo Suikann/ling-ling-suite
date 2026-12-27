@@ -34,10 +34,11 @@ class PieceKey(NamedTuple):
 
 @dataclass(frozen=True)
 class _Waiting:
-    """還沒匯入的一首：曲名（連同樂章），有幾份要人看一下，是不是先建曲目"""
+    """還沒匯入的一首：曲名（連同樂章），有幾份要人看一下，是不是先建曲目，是不是沒有可以放的譜"""
     title: Words
     doubts: int = 0
     is_blank: bool = False
+    is_empty: bool = False
 
 
 class _PiecePainter(RowPainter):
@@ -55,8 +56,9 @@ class _PiecePainter(RowPainter):
         color = "on_selected" if state.chosen else "text"
         texts = [Drawn(written(data.title), title, color, weight=QFont.Medium, short=True)]
         if isinstance(data, _Waiting):
-            if data.doubts:
-                texts.append(self._corner(t("import.waiting.doubts", count=data.doubts), below))
+            if data.doubts or data.is_empty:
+                words = t("import.waiting.empty") if data.is_empty else t("import.waiting.doubts", count=data.doubts)
+                texts.append(self._corner(words, below))
             return [*texts, Drawn(t("import.blank.waiting" if data.is_blank else "import.waiting"), below, "accent_text", look.CAPTION_SIZE, short=True)]
         if data.missing:
             texts.append(self._corner(t("library.missing", count=data.missing), below))
@@ -184,8 +186,8 @@ class PieceList(SideList):
         fitting = {found.piece.id for found in search.found(words)}
         titles = {place: draft.full_title or phrase("import.untitled") for place, draft in drafts.items()}
         return [
-            Line(drafts[place], _Waiting(title, drafts[place].doubts, drafts[place].is_blank), title)
-            for place, title in titles.items() if place in fitting
+            Line(drafts[place], _Waiting(title, draft.doubts, draft.is_blank, not draft.is_blank and not draft.has_scores), title)
+            for place, title in titles.items() if place in fitting for draft in [drafts[place]]
         ]
 
     def _chosen_among(self, lines: Sequence[Line]) -> Union[PieceKey, ImportDraft, None]:

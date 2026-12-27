@@ -8,7 +8,6 @@
 改的都在 ImportBatch 與 ImportDraft（core/import_draft.py）上，按「匯入譜庫」才交出去；抄檔、寫進譜庫與留著改到一半的都由譜庫那一頁做。
 """
 from dataclasses import dataclass
-from itertools import islice
 from typing import Any, Callable, List, Optional, Sequence, Tuple
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QFont
@@ -32,6 +31,8 @@ _KINDS = {
 # 可以直接改的聲部名稱，欄位最寬多少；說明與後面的警示隔多遠
 _NAME_WIDTH = 240
 _ASIDE = 12
+# 沒有可以放的譜的樂章，最多寫幾個的名稱
+_MOST_EMPTY = 2
 # 兩行字離列的上下緣多遠
 _EDGE = 6
 
@@ -215,6 +216,7 @@ class ImportPage(QWidget):
 
     accepted = Signal(object)  # 按了「匯入譜庫」：ImportOrder
     cancelled = Signal()
+    left_out = Signal()        # 人按了「不要這個樂章」
     retitled = Signal()        # 人改了曲名、樂章，或是不是同一套
 
     def __init__(self, view: Callable[[], CatalogView]):
@@ -230,6 +232,7 @@ class ImportPage(QWidget):
         self._name = Text(phrase("import.title"), "title")
         self._place = Text("", "muted")
         self._suite = Switch(phrase("import.suite"), self._take_as_suite)
+        self._leave_out = PushButton(phrase("import.leave_out"), self.left_out.emit)
         self._title = Field(phrase("import.field.title"), lambda words: self._write("title", words))
         self._composer = Field(phrase("import.field.composer"), lambda words: self._write("composer", words))
         self._movement = Field(
@@ -261,12 +264,13 @@ class ImportPage(QWidget):
         """正在改的那一首跟哪幾首一起放進來"""
         return self._batch
 
-    def show_draft(self, batch: ImportBatch, draft: ImportDraft):
+    def show_draft(self, batch: ImportBatch, draft: ImportDraft, takes_focus: bool = True):
         """換上要匯入的一首，游標停在曲名
 
         Args:
             batch: 跟它一起放進來的
             draft: 看哪一首
+            takes_focus: 人正在別的地方打字時不搶走游標
         """
         self._files.finish_renaming()
         self._batch, self._draft = batch, draft
@@ -275,7 +279,8 @@ class ImportPage(QWidget):
         self._refresh()
         self._files.scrollToTop()
         self._order_tabs()
-        self._title.setFocus()
+        if takes_focus:
+            self._title.setFocus()
 
     def add(self, more: ImportDraft) -> int:
         """把剛讀進來的檔併進正在改的這一首，改過的都留著
@@ -300,7 +305,8 @@ class ImportPage(QWidget):
         """
         self._importing, self._blocked = importing, blocked
         for part in (
-            self._title, self._composer, self._movement, self._arranger, self._suite, self._question, self._files, self._cancel,
+            self._title, self._composer, self._movement, self._arranger, self._suite, self._leave_out, self._question, self._files,
+            self._cancel,
         ):
             part.setEnabled(not importing)
         self._judge()
@@ -346,6 +352,7 @@ class ImportPage(QWidget):
         ))
         rows = [_FileRow(file, parts.index(file) + 1 if file in parts else 0, file in repeated) for file in draft.files]
         self._files.fill([Line(row.file, row, row.title) for row in rows])
+        self._files.setFocusPolicy(Qt.StrongFocus if rows else Qt.NoFocus)  # 先建曲目時清單是空的，按 Tab 不停在那裡
         self._judge()
 
     def _judge(self):
@@ -367,12 +374,12 @@ class ImportPage(QWidget):
             "import.accepting" if self._importing else "import.blank.accept" if draft.is_blank
             else "import.accept.suite" if batch.is_suite else "import.accept.one" if len(batch.drafts) > 1 else "import.accept",
         ))
-        count = len(batch.drafts)
-        self._accept_all.setVisible(count > 1 and not batch.is_suite)
+        self._accept_all.setVisible(len(batch.drafts) > 1 and not batch.is_suite)
         if self._accept_all.isVisibleTo(self):
-            self._accept_all.set_words(phrase("import.accept.all", count=count))
-            several = islice(batch.all_like(draft.about.choice, view.question), 2)  # 有兩首就夠了，不必每打一個字都全部問一次
-            self._accept_all.setEnabled(is_ready and can_do and len(list(several)) > 1)
+            going = [each for each, _answer in batch.all_like(draft.about.choice, view.question)] if is_ready and can_do else []
+            is_worth = len(going) > 1 and draft in going
+            self._accept_all.set_words(phrase("import.accept.all", count=len(going)) if is_worth else phrase("import.accept.alike"))
+            self._accept_all.setEnabled(is_worth)
         self._fit()
 
     @property
@@ -410,6 +417,7 @@ class ImportPage(QWidget):
         self._name.set_words(phrase("import.blank.title" if self._draft.is_blank else "import.title"))
         self._place.set_words(phrase("import.place.suite" if is_suite else "import.place", place=place, count=len(drafts)))
         self._several.setVisible(self._batch.can_be_suite)
+        self._leave_out.setVisible(is_suite and len(drafts) > 1)
         self._suite.setChecked(is_suite)
         for part in (self._movement, self._movement_name):
             part.setVisible(not self._draft.is_blank)
@@ -425,7 +433,7 @@ class ImportPage(QWidget):
         return beside(
             phrase("import.same_piece", title=draft.title.strip()) if is_taken else lacking_words(self._asked, draft.title.strip()),
             phrase("import.same_movement") if self._batch.repeats_a_movement else "",
-            phrase("import.others_empty") if draft.ready and not all(each.ready for each in others) else "",
+            _empty_words([each for each in together if not each.has_scores]) if len(together) > 1 else "",
             phrase("import.broken", count=draft.broken) if draft.broken else "",
             phrase("import.unsure_count", count=draft.unsure) if draft.unsure else "",
             phrase("import.others_doubts", count=doubts) if doubts else "",
@@ -499,7 +507,7 @@ class ImportPage(QWidget):
         count.setContentsMargins(look.PAD, look.PAD, look.PAD, 4)
         count.setSpacing(_ASIDE)
         count.setStretchFactor(self._warning, 1)
-        self._several, several = QWidget(), row(self._place, self._suite, None)
+        self._several, several = QWidget(), row(self._place, self._suite, self._leave_out, None)
         self._several.setLayout(several)
         self._below = row(margin=look.PAD)  # 標題列放不下時，第幾首換到這裡
         body = column()
@@ -533,11 +541,20 @@ class ImportPage(QWidget):
     def _order_tabs(self):
         """按 Tab 由上往下走，最後才是標題列的按鈕；要等這一頁放進主視窗才排得動，之前排的 Qt 不認"""
         order = (
-            self._suite, self._title, self._composer, self._movement, self._arranger, *self._question.tab_order, self._files, self._cancel,
+            self._suite, self._leave_out, self._title, self._composer, self._movement, self._arranger, *self._question.tab_order, self._files, self._cancel,
             self._accept_all, self._accept,
         )
         for before, after in zip(order, order[1:]):
             self.setTabOrder(before, after)
+
+
+def _empty_words(empty: Sequence[ImportDraft]) -> Words:
+    """哪幾個樂章沒有可以放的譜；沒有時為空字串"""
+    if not empty:
+        return ""
+    if len(empty) > _MOST_EMPTY:
+        return phrase("import.empty.several", count=len(empty))
+    return phrase("import.empty", movements=tuple(phrase("import.voice.named", name=each.place_title) for each in empty))
 
 
 def one_place_title(one: Namesake, chosen: PieceImport) -> str:

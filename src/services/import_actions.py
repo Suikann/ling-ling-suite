@@ -25,6 +25,7 @@ from core.score_edits import OnHuaXia
 from core.voice_edits import NotThere
 from services.import_reader import ImportReader, ReadScores
 from services.local_catalog import Importing
+from services.watch import Watch
 
 if TYPE_CHECKING:
     from services.catalog_core import CatalogCore
@@ -38,16 +39,21 @@ class ImportActions:
         """讀使用者選的檔、資料夾與壓縮檔，還沒放進譜庫"""
         return ImportReader(self._files, self._archives)
 
-    def read_batches(self: "CatalogCore", paths: Sequence[str]) -> ReadScores:
+    def read_batches(self: "CatalogCore", paths: Sequence[str], watch: Watch = Watch()) -> ReadScores:
         """讀進使用者選的，分成一首一首、一套一套
+
+        Args:
+            paths: 檔案、資料夾與壓縮檔
+            watch: 讀到第幾份，人要不要停
 
         Raises:
             OSError: 有資料夾讀不到，或選的檔已經不在
+            Stopped: 人說要停
         """
-        return self.reader.read_all(paths)
+        return self.reader.read_all(paths, watch)
 
     def keep_unpacked(self: "CatalogCore", drafts: Collection[ImportDraft]) -> None:
-        """刪掉已經用不到的解開的壓縮檔
+        """刪掉已經用不到的解開的壓縮檔；正在讀的不動，讀好了而還沒收下的要由呼叫的人先等收下
 
         Args:
             drafts: 還沒匯入的
@@ -58,7 +64,9 @@ class ImportActions:
         """把一首連同譜放進譜庫，回傳曲目的編號；其他同 import_pieces"""
         return self.import_pieces([[chosen]])[0].piece_id
 
-    def import_pieces(self: "CatalogCore", suites: Sequence[Sequence[PieceImport]]) -> Tuple[Placed, ...]:
+    def import_pieces(
+        self: "CatalogCore", suites: Sequence[Sequence[PieceImport]], watch: Watch = Watch(),
+    ) -> Tuple[Placed, ...]:
         """把好幾首連同譜放進譜庫，算一步；使用者的檔只讀
 
         全部放好或全部沒放：沒做成時譜庫維持原本的樣子，這次抄進來的譜檔也刪掉，不佔空間。做到一半關掉或當掉的，下次打開由
@@ -66,6 +74,7 @@ class ImportActions:
 
         Args:
             suites: 每一首要放什麼；同一套的樂章在同一個裡面
+            watch: 抄到第幾份，人要不要停；停的時候一首都沒放
 
         Returns:
             各放到哪裡了
@@ -75,19 +84,22 @@ class ImportActions:
             NotThere: 選的那一首、那個版本已經不在
             CatalogReadOnly: 這次不能改譜庫
             OSError: 有檔讀不到，或寫不進這台電腦
+            Stopped: 人說要停
         """
         self._check_writable()
-        title = suites[0][0].title
+        titles = tuple(suite[0].title for suite in suites)
+        paths = list(dict.fromkeys(path for suite in suites for each in suite for path in each.paths))
         contents: Dict[str, str] = {}
         new: List[str] = []
         with self._holding():
             try:
-                self._store.begin_import(Importing(title))
-                for path in dict.fromkeys(path for suite in suites for each in suite for path in each.paths):
+                self._store.begin_import(Importing(titles))
+                for place, path in enumerate(paths, start=1):
+                    watch.tell(place, len(paths))
                     contents[path], is_new = self._store.keep(path)
                     if is_new:
                         new.append(contents[path])
-                self._store.begin_import(Importing(title, tuple(contents.values())))
+                self._store.begin_import(Importing(titles, tuple(contents.values())))
                 placed = self._change(
                     lambda edits: tuple(place_import(edits, suite, contents) for suite in suites),
                     lambda placed: Spot(piece_id=placed[0].piece_id, movement_id=placed[0].movement_ids[0]),

@@ -5,7 +5,10 @@
 只收 zip。裡面寫的路徑只拿來看放在哪個資料夾，不當成要寫到哪裡：每一份各放進自己編號的資料夾，所以寫不到別的地方，同名的也不會
 互相蓋掉。使用者的壓縮檔只讀。連結與不是 PDF 的不解開，只算數量。
 
-檔名沒有標編碼時（Windows 舊的工具壓的），整份一起看是 UTF-8、Big5 還是 GB18030。
+檔名標了 UTF-8，或另外寫著 Unicode 檔名的（Info-ZIP 的 0x7075 欄）照它；都沒有的（Windows 舊的工具壓的）整份一起看是 UTF-8、Big5
+還是 GB18030。
+
+還有人在讀的時候（reading）解開的不會被 keep_only 刪掉：取消別首時，正在解開的那一份還沒有人說用得到。
 
 使用範例：
     archives = Archives(FileService(), "/home/me/.local/share/…/unpacked")
@@ -13,6 +16,7 @@
     [(file.path, file.folders) for file in unpacked.files]    # [("…/unpacked/3f2a…/1/梆笛.pdf", ("四季", "春"))]
     archives.keep_only([])                                    # 都匯入了
 """
+import lzma
 import os
 import re
 import stat
@@ -20,20 +24,26 @@ import struct
 import uuid
 import zipfile
 import zlib
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
-from typing import Collection, List, Sequence, Tuple
+from typing import Collection, Iterator, List, Optional, Sequence, Tuple
 
 from core.constants import ARCHIVE_MOST_BYTES, ARCHIVE_MOST_FILES, PDF_EXTENSION, RELATIVE_DIR_NAMES, UNPACKED_FOLDER
 from core.filename import sanitize_filename
 from core.import_folders import FoundFile, is_by_system
 from core.paths import is_inside, name_key
 from services.file_service import FileService
+from services.watch import Watch
 
 # 檔名沒有標編碼時是 UTF-8 以外的哪一種：編碼 → 常用字的第一個位元組、第二個位元組最小是多少。cp950 是 Big5
 _COMMON_WORDS = {"cp950": (range(0xA4, 0xC7), 0x40), "gb18030": (range(0xB0, 0xD8), 0xA1)}
 # zip 裡標著檔名是 UTF-8、內容有密碼的旗標
 _NAME_IS_UTF8, _IS_ENCRYPTED = 0x800, 0x1
+# 另外寫著 Unicode 檔名的那一欄：編號，與開頭的版本、原本檔名的 CRC-32
+_UNICODE_PATH, _PATH_HEAD = 0x7075, struct.Struct("<BL")
+# 內容壞掉時解壓縮的那些模組丟出的；bz2 丟的是 OSError，另外看（_Content）
+_DAMAGED = (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, NotImplementedError, ValueError, struct.error, RuntimeError)
 _CONTROLS = re.compile(r"[\x00-\x1f\x7f]")
 # 檔名最多幾個位元組：每種檔案系統都放得下
 _LONGEST_NAME = 240
@@ -81,6 +91,38 @@ class Unpacked:
     skipped: int
 
 
+class _Damaged(Exception):
+    """這一份的內容壞了，解不開"""
+
+
+class _Content:
+    """壓縮檔裡一份的內容；壞掉時一律丟出 _Damaged，跟讀不到、寫不下（OSError）分得開"""
+
+    def __init__(self, archive: zipfile.ZipFile, entry: zipfile.ZipInfo):
+        """
+        Args:
+            archive: 壓縮檔
+            entry: 哪一份
+        """
+        self._content = self._checked(lambda: archive.open(entry))
+
+    def read(self, size: int = -1) -> bytes:
+        """讀一段"""
+        return self._checked(lambda: self._content.read(size))
+
+    @staticmethod
+    def _checked(read):
+        """做一次，壞掉的換成 _Damaged"""
+        try:
+            return read()
+        except _DAMAGED as error:
+            raise _Damaged from error
+        except OSError as error:
+            if error.errno is None:  # bz2 的「Invalid data stream」；系統給的都有錯誤碼
+                raise _Damaged from error
+            raise
+
+
 class Archives:
     """解開的都放在一個資料夾裡，一份壓縮檔一個子資料夾"""
 
@@ -95,12 +137,33 @@ class Archives:
             most_files: 最多幾份 PDF
         """
         self._files, self._folder, self._most_bytes, self._most_files = files, folder, most_bytes, most_files
+        self._being_read: Tuple[List[str], ...] = ()  # 正在讀的每一次，各解開了哪些資料夾
 
-    def unpack(self, path: str) -> Unpacked:
+    @contextmanager
+    def reading(self) -> Iterator[List[str]]:
+        """讀的這一段時間：解開的 keep_only 不動；沒有讀完就丟出例外的，解開的都刪掉
+
+        Yields:
+            交給 unpack 記下解開了哪些
+        """
+        folders: List[str] = []
+        self._being_read = (*self._being_read, folders)
+        try:
+            yield folders
+        except BaseException:
+            for folder in folders:
+                self._files.discard_directory(folder)
+            raise
+        finally:
+            self._being_read = tuple(each for each in self._being_read if each is not folders)
+
+    def unpack(self, path: str, folders: Optional[List[str]] = None, watch: Watch = Watch()) -> Unpacked:
         """解開一份壓縮檔裡的 PDF
 
         Args:
             path: 使用者的壓縮檔；只讀
+            folders: 記下解到哪個資料夾（reading 給的）
+            watch: 人要不要停
 
         Returns:
             每一份 PDF，放在哪個資料夾裡從壓縮檔的名稱算起
@@ -108,12 +171,15 @@ class Archives:
         Raises:
             UnusableArchive: 有密碼、壞掉、裡面沒有 PDF，或太大
             OSError: 讀不到，或這台電腦寫不下
+            Stopped: 人說要停
         """
         target = os.path.join(self._folder, uuid.uuid4().hex)
+        if folders is not None:
+            folders.append(target)
         try:
             with self._files.open_to_read(path) as source, zipfile.ZipFile(source) as archive:
-                return self._unpack(archive, path, target)
-        except (zipfile.BadZipFile, NotImplementedError, EOFError, ValueError, struct.error) as error:
+                return self._unpack(archive, path, target, watch)
+        except _DAMAGED as error:
             self._files.discard_directory(target)
             raise UnusableArchive(path, ArchiveProblem.BROKEN) from error
         except BaseException:
@@ -121,18 +187,20 @@ class Archives:
             raise
 
     def keep_only(self, paths: Collection[str]) -> None:
-        """刪掉沒有人用的：裡面沒有一份在 paths 裡的
+        """刪掉沒有人用的：裡面沒有一份在 paths 裡，也不是正在讀的
 
         Args:
             paths: 還沒匯入、還用得到的檔
         """
         if not self._files.directory_exists(self._folder):
             return
-        for folder in self._files.list_entries(self._folder):
-            if not any(is_inside(path, folder) for path in paths):
+        there = self._files.list_entries(self._folder)  # 先列再看哪些正在讀：之後才開始解的不在裡面
+        being_read = {os.path.basename(folder) for folders in self._being_read for folder in folders}
+        for folder in there:
+            if os.path.basename(folder) not in being_read and not any(is_inside(path, folder) for path in paths):
                 self._files.discard_directory(folder)
 
-    def _unpack(self, archive: zipfile.ZipFile, path: str, target: str) -> Unpacked:
+    def _unpack(self, archive: zipfile.ZipFile, path: str, target: str, watch: Watch) -> Unpacked:
         """unpack 的內裡：看完每一份的名稱與大小，才開始解"""
         entries = [
             (entry, inside) for entry, inside in zip(archive.infolist(), _names(archive.infolist()))
@@ -148,11 +216,11 @@ class Archives:
         name = os.path.splitext(os.path.basename(path))[0]
         found, broken = [], 0
         for number, (entry, inside) in enumerate(scores, start=1):
+            watch.tell()
             place = os.path.join(target, str(number), _file_name(inside[-1]))
             try:
-                with archive.open(entry) as content:
-                    self._files.write_stream(place, content)
-            except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError):
+                self._files.write_stream(place, _Content(archive, entry))
+            except _Damaged:
                 broken += 1
                 self._files.write_bytes(place, b"")  # 照樣列出來，寫打不開，不無聲少一份
             # 同名的兩份來源也要分得出來
@@ -164,18 +232,34 @@ class Archives:
 
 def _names(entries: Sequence[zipfile.ZipInfo]) -> List[Tuple[str, ...]]:
     """每一份在壓縮檔裡的（資料夾…，檔名）；磁碟代號、上一層這種不是名稱的拿掉"""
-    unmarked = [_raw(entry) for entry in entries if not entry.flag_bits & _NAME_IS_UTF8]
-    encoding = _encoding_of(unmarked)
+    # filename 在 Windows 上會把 Big5 的第二個位元組當成斜線，要從原本的名稱讀
+    marked = [entry.orig_filename if entry.flag_bits & _NAME_IS_UTF8 else _unicode_path(entry) for entry in entries]
+    encoding = _encoding_of([_raw(entry) for entry, name in zip(entries, marked) if name is None])
     found = []
-    for entry in entries:
-        # filename 在 Windows 上會把 Big5 的第二個位元組當成斜線，要從原本的名稱讀
-        name = entry.orig_filename if entry.flag_bits & _NAME_IS_UTF8 else _raw(entry).decode(encoding)
+    for entry, known in zip(entries, marked):
+        name = _raw(entry).decode(encoding) if known is None else known
         levels = [level.strip() for level in _CONTROLS.sub("", name).replace("\\", "/").split("/")]
         found.append(tuple(
             level for place, level in enumerate(levels)
             if level and level not in RELATIVE_DIR_NAMES and not (place == 0 and re.fullmatch("[A-Za-z]:", level))
         ))
     return found
+
+
+def _unicode_path(entry: zipfile.ZipInfo) -> Optional[str]:
+    """另外寫著的 Unicode 檔名；沒有、壞掉，或之後改過名（CRC 對不上）時為 None"""
+    extra = entry.extra
+    while len(extra) >= 4:
+        kind, size = struct.unpack_from("<HH", extra)
+        value, extra = extra[4:4 + size], extra[4 + size:]
+        if kind == _UNICODE_PATH and len(value) > _PATH_HEAD.size:
+            version, checksum = _PATH_HEAD.unpack_from(value)
+            if version == 1 and checksum == zlib.crc32(_raw(entry)):
+                try:
+                    return value[_PATH_HEAD.size:].decode("utf-8")
+                except UnicodeDecodeError:
+                    return None
+    return None
 
 
 def _raw(entry: zipfile.ZipInfo) -> bytes:

@@ -169,32 +169,27 @@ class ImportDraft:
         about: 是哪一首
         movement: 哪個樂章，照人打的；整首時為空字串
         folder: 資料夾寫的曲名
-        skipped: 一起放進來、不是 PDF 而略過的有幾個
     """
 
-    def __init__(self, title: str, files: Sequence[DraftFile], skipped: int = 0, folder: str = ""):
+    def __init__(self, title: str, files: Sequence[DraftFile], folder: str = ""):
         """
         Args:
             title: 曲名
             files: 每一份檔
-            skipped: 一起放進來、不是 PDF 而略過的有幾個
             folder: 資料夾寫的曲名
         """
         self.about = About(title)
         self.movement = ""
-        self.folder, self.skipped = folder, skipped
+        self.folder = folder
         self._files = list(files)
 
     @classmethod
-    def guessed(
-        cls, files: Sequence[ScoreFile], folder: str, skipped: int = 0, scores: Collection[int] = (),
-    ) -> "ImportDraft":
+    def guessed(cls, files: Sequence[ScoreFile], folder: str, scores: Collection[int] = ()) -> "ImportDraft":
         """從檔名猜好的一首；打不開、又看不出是哪個聲部的檔先當成不要
 
         Args:
             files: 每一份 PDF
             folder: 它們所在的資料夾名稱
-            skipped: 不是 PDF 而略過的有幾個
             scores: 哪幾份放在「總譜」資料夾裡
         """
         found = guess([os.path.basename(file.path) for file in files], folder, scores)
@@ -202,7 +197,7 @@ class ImportDraft:
         return cls(found.title, [
             DraftFile(file, _kind_of(file, each, few), each.voice, each.certain, each.number)
             for file, each in zip(files, found.files)
-        ], skipped, folder)
+        ], folder)
 
     @property
     def title(self) -> str:
@@ -239,6 +234,11 @@ class ImportDraft:
     def full_title(self) -> str:
         """曲名，連同樂章：「四季 Ⅰ 春」"""
         return " ".join(filter(None, (self.title.strip(), movement_from(self.movement).text)))
+
+    @property
+    def place_title(self) -> str:
+        """一套裡是哪一個：樂章，沒寫時是曲名"""
+        return movement_from(self.movement).text or self.title.strip()
 
     @property
     def files(self) -> List[DraftFile]:
@@ -296,11 +296,14 @@ class ImportDraft:
         return [parts[row] for row in duplicate_rows(file.voice for file in parts)]
 
     @property
+    def has_scores(self) -> bool:
+        """有放得進去的譜"""
+        return any(file.kind is not FileKind.SKIP and file.file.defect is None for file in self._files)
+
+    @property
     def ready(self) -> bool:
         """可以匯入：有曲名，也有放得進去的譜"""
-        return bool(self.title.strip()) and any(
-            file.kind is not FileKind.SKIP and file.file.defect is None for file in self._files
-        )
+        return bool(self.title.strip()) and self.has_scores
 
     def set_kind(self, file: DraftFile, kind: FileKind) -> None:
         """改成是總譜、分譜、合併譜或不要；原本另有總譜時，那份改成不要"""
@@ -340,7 +343,6 @@ class ImportDraft:
         few = sum(file.kind in (FileKind.PART, FileKind.COMBINED) for file in (*self._files, *new)) <= _MOST_COMBINED
         for each, again in zip(new, found):
             self._join(each, again, few)
-        self.skipped += other.skipped
         return len(new) + repaired
 
     def _join(self, file: DraftFile, again: FileGuess, few: bool):
@@ -442,6 +444,15 @@ class ImportBatch:
         """不匯入這一首，或它匯入好了"""
         self.drafts.remove(draft)
 
+    def put_back(self, gone: Collection[ImportDraft], before: Sequence[ImportDraft]) -> None:
+        """拿掉的幾首放回來，照原本的先後
+
+        Args:
+            gone: 放回哪幾首
+            before: 拿掉之前的每一首
+        """
+        self.drafts = [each for each in before if each in self.drafts or each in gone]
+
     def all_like(self, choice: Choice, ask: Callable[[Wanted, Choice], Question]) -> Iterator[Tuple[ImportDraft, Optional[Answer]]]:
         """各自一首時，哪幾首可以照同樣的選法一起放；要另外取名、寫作曲家或選是哪一首的不在裡面，留著一首一首看
 
@@ -466,6 +477,19 @@ class ImportBatch:
     def chosen(self, answer: Optional[Answer] = None) -> List[PieceImport]:
         """整套要放什麼（ImportDraft.chosen）"""
         return [draft.chosen(answer) for draft in self.drafts]
+
+
+def more_of(draft: ImportDraft, read: Sequence[ImportBatch], is_loose: bool) -> Optional[ImportDraft]:
+    """正在改一首時又讀進來的，是不是那一首的：只有一首，而且是幾份散的檔，或檔名寫的是同一個曲名；不是時為 None，另開一批
+
+    Args:
+        draft: 正在改的那一首
+        read: 又讀進來的
+        is_loose: 放進來的只有幾份散的檔，不是資料夾也不是壓縮檔
+    """
+    drafts = [each for batch in read for each in batch.drafts]
+    is_same = len(drafts) == 1 and (is_loose or bool(draft.title.strip()) and text_key(drafts[0].title) == text_key(draft.title))
+    return drafts[0] if is_same else None
 
 
 def _title_and_form(title: str) -> Tuple[str, str, str, str]:

@@ -111,6 +111,16 @@ class TestTwins(ElsewhereWindowTestCase):
         self.assertNotIn("兩首同名的", self.words_on(window))
         self.assertIn(NOTICE, self.words_on(window))
 
+    def test_after_dismissing_the_notice_the_status_leads_back(self):
+        """上方的提示「先不理」之後，從最左欄的狀態那一塊回得去"""
+        window = self.meet()
+        self.click(window, "先不理")
+        self.assertNotIn(NOTICE, self.words_on(window))
+        window._open_status()
+        self.assertIn("還有 1 首同名的要選", self.words_on(window._panel))
+        self.click(window._panel, "選是哪一種")
+        self.assertIn("兩首同名的", self.words_on(window))
+
     def test_it_is_settled_elsewhere_while_choosing(self):
         """選到一半，那一首在別台刪掉了：這一頁自己收起來"""
         window = self.meet()
