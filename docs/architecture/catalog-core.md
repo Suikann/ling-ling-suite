@@ -18,6 +18,8 @@
 | `services/catalog_trash.py` | 刪掉的進 Drive 垃圾桶、拿回來的從垃圾桶拿回來 | 連線的 `lock` | `Lane.SCORES` |
 | `services/catalog_renames.py`、`movement_folders.py` | Drive 上的資料夾與檔名跟著改；樂章的子資料夾是哪一個、沒有就建 | 連線的 `lock` | `Lane.SCORES` |
 | `services/score_queue.py` | 抄譜、傳譜與垃圾桶共用的一份一份做 | 連線的 `lock` | `Lane.SCORES` |
+| `services/import_actions.py`、`import_reader.py`、`archives.py` | `CatalogCore` 的匯入；讀使用者選的、解開壓縮檔 | 核心的 `_lock`，只在寫進譜庫那一下 | 匯入的那一條 |
+| `core/catalog_import.py`、`catalog_namesakes.py` | 匯入要改哪幾列；跟譜庫裡同名的要不要問、問什麼 | 改的時候由核心拿著 `_lock` 呼叫；問的時候不必 | 改的人那一條；問的在主執行緒 |
 | `services/score_actions.py` | `CatalogCore` 的換譜、刪除與找回 | 核心的 `_lock` | 改的人那一條；向 Google 要以前的譜在 `Lane.SCORES` |
 | `services/local_catalog.py` | 這台電腦上的檔 | 沒有：`catalog.json` 只在拿著核心的 `_lock` 時寫，譜檔先寫暫名再換上去 | 呼叫的那一條 |
 | `services/catalog_writer.py` | 一個請求寫進試算表，帶寫入記號 | `_WRITING`：整個程式一次只有一個寫入，舊視窗的也算；別台的由寫入記號擋 | `Lane.CATALOG` |
@@ -339,13 +341,27 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 
 ## 匯入一首
 
-1. `read_scores(paths)`（`services/import_reader.py`）：資料夾連同每一層子資料夾、與散的 PDF，都當成同一首；問出每份的頁數與打不打得開，數出略過幾個不是 PDF 的（系統自己放的隱藏檔不算）。只讀
-2. 從檔名猜（`core/import_guess.py`）：曲名是檔名共同的開頭，沒有才用資料夾名；共同的開頭只切在斷得開、後面看得出樂器的地方。規則與例子在模組 docstring 與 `tests/test_import_guess.py`
-3. 交出 `ImportDraft`（`core/import_draft.py`），人在上面改：曲名、作曲、每份檔是總譜、哪個聲部或不要。有編號的照編號排，沒有的照總譜順序，改了名稱跟著重排
+1. `read_batches(paths)`（`services/import_reader.py` 的 `ImportReader`）：先 `find` 找出有哪幾首，再一批一批 `read` 問頁數、猜檔名。只讀，數出略過幾個不是 PDF 的（系統自己放的隱藏檔不算）
+   - 哪幾個是同一首由 `core/import_folders.py` 從資料夾名稱分：一個有 PDF 的資料夾是一首；名稱只有「總譜」「分譜」、聲部組或樂器的子資料夾併到上一層；子資料夾看得出是樂章時（`core/movement_guess.py`：第幾樂章、幾月、春夏秋冬、宮商角徵羽）是同一套，放在上一層的是整首的譜；散的 PDF 合成一首
+   - 只寫著數字的資料夾多半是節目單的先後，不當成樂章；每個資料夾的檔名都寫同一首時才先當成同一套。人在畫面上改得了（`ImportBatch.set_suite`）
+   - 壓縮檔（只收 zip）等於資料夾，由 `services/archives.py` 解到這台電腦的 `unpacked/`。裡面寫的路徑只拿來看放在哪個資料夾，每一份各放進自己編號的資料夾，所以寫不到別的地方、同名的不互相蓋掉。有密碼、壞掉、沒有 PDF、超過 2 GB 或 2000 份的不解開，放在 `refused`，其他的照樣讀。裡面有一份壞掉時照樣列出來，寫打不開
+   - `read_scores(paths)` 是全部當成同一首，加進正在改的那一首時用
+2. 從檔名猜（`core/import_guess.py`）：曲名是檔名共同的開頭，沒有才用資料夾名；共同的開頭只切在斷得開、後面看得出樂器的地方。放在「總譜」資料夾、只寫曲名的那一份是總譜。規則與例子在模組 docstring 與 `tests/test_import_guess.py`
+3. 交出一批一批的 `ImportDraft`（`core/import_draft.py`），人在上面改：曲名、作曲、樂章、每份檔是總譜、哪個聲部或不要。有編號的照編號排，沒有的照總譜順序，改了名稱跟著重排
+   - 同一套的樂章共用一份 `About`（曲名、作曲家、跟譜庫裡同名的怎麼放），改一次整套都改
    - 檔名看不出聲部的，先拿剩下的字（例如「01」）當名稱並標出來，不擋匯入
    - 打不開的檔放不進去，但看得出是總譜或哪個聲部的留在樂器表上標缺，不會無聲地少一份；看不出來的先當成不要
    - 再放進來的檔以 `add` 併進同一首，改過的都留著；原本打不開的，換成打得開的那份
-4. `import_piece(draft.chosen())`：先記下正在匯入哪一首，抄檔，再以 `core/catalog_import.py` 的 `add_import` 新增曲目、版本、總譜與聲部。譜庫已有同名、可能就是同一首的丟出 `PieceExists`
+4. 跟譜庫裡的同名時問什麼由 `view.question`（`core/catalog_namesakes.py`）決定，搬舊譜庫、把別處的併進來也照它：
+   - 已有同名而且有譜的一律問，沒有預設：換成修正過的、另一個版本、只是同名。同名的不只一首時先問是哪一首的；寫了作曲家、只對得上一首時就是問那一首
+   - 還沒有譜的（先建的）不問，直接放進去；兩邊都寫了作曲家而且不同的不算
+   - 同名是曲名一樣（「春天組曲」就是體裁寫著組曲的《春天》）。差一點的只由 `view.alike_titles` 提示
+   - `Question.answer` 有值，或沒有同名的，才可以放；`lacks` 說還缺什麼
+5. `import_pieces([batch.chosen(answer)])`（`services/import_actions.py`）：先記下正在匯入哪一首，抄檔，再以 `core/catalog_import.py` 的 `place_import` 一次改好，算一步；全部放好或全部沒放。選好之後譜庫又變了、答的已經不夠時丟出 `PieceExists`，要再問一次
+   - 換成修正過的：同一個聲部（重名的照先後）換內容，登記的 Drive 檔不動，所以連結不變、舊的在「以前的譜」；多的聲部加進它的聲部組，這次沒有的留著原本的譜。放之前以 `changes_of` 說會換幾份、多幾份、哪幾個留著。合併譜放上去之後，切好才換
+   - 另一個版本：每個版本都要有名稱，使用中的仍是原本的，樂章共用
+   - 樂章對得上名稱或編號的就是那一個（「春」就是「Ⅰ 春之晨」），沒有的新增；原本照編號排的插在該在的地方
+6. 還沒有譜的先以 `create_piece` 建。匯入或取消之後以 `keep_unpacked` 刪掉用不到的解開的檔
 
 畫面是 `ui/app/import_page.py`（改 `ImportDraft`）與 `ui/app/catalog_page.py`（讀檔、抄檔在背景做，做完打開那一首；改到一半去看別首的留在曲目清單最前面；匯入到一半要關視窗時先問）。譜庫那一頁的三欄各在自己的檔：`piece_list.py`、`voice_list.py`（每一列在 `voice_rows.py`）、`score_pane.py`。
 

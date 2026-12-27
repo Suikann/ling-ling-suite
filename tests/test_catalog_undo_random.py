@@ -14,17 +14,20 @@ import os
 import random
 import sys
 import unittest
-from typing import Sequence
+from dataclasses import replace
+from typing import List, Sequence
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_import import PieceImport, VoiceImport
+from core.catalog_namesakes import Asks, Choice, Wanted, Way
 from core.catalog_state import unpacked
 from core.catalog_steps import RowChange
 from core.catalog_taken_items import TakenItem
 from core.models import Headcount
+from core.movement_guess import movement_from
 from core.piece_edits import BadInfo
 from core.piece_info import InfoField
 from core.preset_sheets import PRESET_SHEETS
@@ -106,6 +109,30 @@ class Turn:
             if self.chance.random() < 0.4:
                 self.core._change(lambda edits: add_places(edits, piece_id))
 
+    def any_import(self, title: str, movements: Sequence[str]) -> List[PieceImport]:
+        """要放進來的一首，或同一套的幾個樂章；有的聲部缺譜，有的重名"""
+        return [PieceImport(
+            title, "", self.any_score() if self.chance.random() < 0.4 else "", tuple(
+                VoiceImport(self.chance.choice(VOICES), self.any_score() if self.chance.random() < 0.8 else "")
+                for _voice in range(self.chance.randint(1, 5))
+            ), movement=movement_from(movement) if movement else None,
+        ) for movement in movements]
+
+    def import_pieces(self) -> None:
+        """匯入譜庫已經有的一首，照隨便選的放；有時候是一整套樂章，有時候是新的一套"""
+        movements = self.chance.choice((("",), ("第一樂章",), ("春雨", "第三樂章"), ("", "水鄉綠野", "春", "夏")))
+        title = self.piece.title if self.piece and self.chance.random() < 0.8 else f"第 {self.number} 首"
+        suite = self.any_import(title, movements)
+        find, choices = self.core.view.question, [Choice(), Choice(way=Way.EDITION, name=f"{self.number} 版", old_name=f"{self.number} 舊版")]
+        choices += [Choice(way=Way.REPLACE, edition_id=edition.id) for each in find(Wanted(title)).pieces for edition in each.editions]
+        if self.chance.random() < 0.2:
+            choices = [Choice(way=Way.NAMESAKE)]
+            suite = [replace(each, arranger=f"編曲 {self.number}") for each in suite]
+        asked = find(Wanted(title, "", suite[0].arranger), self.chance.choice(choices))
+        if asked.answer is None and asked.asks is not Asks.NOTHING:
+            return  # 還沒選，畫面上按不下去
+        self.core.import_pieces([[replace(each, answer=asked.answer) for each in suite]])
+
     def remove_one_of(self, sheet: str, remove) -> None:
         """刪掉這一首的一個版本或樂章；只有一個版本時不刪"""
         found = [row_id for row_id, row in self.core._state.rows[sheet].items() if row["piece_id"] == self.piece.id]
@@ -120,6 +147,8 @@ class Turn:
 # 每一種改動；沒有曲目、沒有聲部時改成匯入、新增
 ACTIONS = {
     "import_piece": lambda turn: turn.import_piece(),
+    "import_pieces": lambda turn: turn.import_pieces(),
+    "create_piece": lambda turn: turn.core.create_piece(f"第 {turn.number} 首", turn.chance.choice(("", "顧冠仁"))),
     "add_voice": lambda turn: turn.core.add_voice(turn.piece.id, "", turn.chance.choice(VOICES), turn.any_voice()),
     "use_preset": lambda turn: turn.core.use_preset(turn.piece.id, "", turn.chance.choice(PRESET_SHEETS).voices),
     "rename_voice": lambda turn: turn.core.rename_voice(turn.voice.part_id, turn.chance.choice(VOICES)),
@@ -144,8 +173,8 @@ ACTIONS = {
     "take_back": lambda turn: turn.core.take_back(turn.chance.choice(turn.core.thrown).mark) if turn.core.thrown else None,
 }
 _NEEDS_NO_VOICE = (
-    "import_piece", "add_voice", "use_preset", "remove_piece", "remove_edition", "remove_movement", "take_back", "set_file_format",
-    "set_info",
+    "import_piece", "import_pieces", "create_piece", "add_voice", "use_preset", "remove_piece", "remove_edition", "remove_movement",
+    "take_back", "set_file_format", "set_info",
 )
 
 

@@ -24,8 +24,8 @@ from core.catalog_constants import (
 from core.catalog_cuts import combined_labels
 from core.catalog_display import composer_name
 from core.catalog_durations import PieceDurations
-from core.catalog_import import namesake
 from core.catalog_models import Composer, Duration, Edition, Movement, Part, Piece, sort_order_key
+from core.catalog_namesakes import Choice, Question, Wanted, alike_titles, in_rows, question
 from core.catalog_register import active_edition
 from core.catalog_rows import Row, Rows, as_model
 from core.catalog_state import CatalogState
@@ -339,9 +339,13 @@ class CatalogView:
         known = (*(voice for preset in PRESET_SHEETS for voice in preset.voices), *listed_instruments())
         return tuple(dict.fromkeys((*used, *known)))
 
-    def has(self, title: str, composer: str) -> bool:
-        """譜庫已經有同名、可能就是這一首的（core/catalog_import.py 的 namesake）"""
-        return namesake(title, composer, _models(self._rows[SHEET_PIECES].values(), Piece), self._composers) is not None
+    def question(self, wanted: Wanted, choice: Choice = Choice()) -> Question:
+        """要匯入的這一首跟譜庫裡的同名時要問什麼、答了沒有（core/catalog_namesakes.py）"""
+        return question(in_rows(self._rows), wanted, choice)
+
+    def alike_titles(self, title: str) -> List[str]:
+        """譜庫裡曲名差一點的，只拿來提示"""
+        return alike_titles(in_rows(self._rows), title)
 
     @cached_property
     def _sections(self) -> SharedSections:

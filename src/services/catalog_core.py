@@ -16,8 +16,8 @@
 
 使用範例：
     core = CatalogCore(os.path.join(LOCAL_CATALOGS_DIR, LOCAL_ONLY_CATALOG), FileService(), LOCALE_ZH_TW)
-    draft = core.read_scores(["/home/me/望春風"])
-    piece_id = core.import_piece(draft.chosen())
+    batch, = core.read_batches(["/home/me/望春風"]).batches
+    piece_id = core.import_piece(batch.drafts[0].chosen())
     piece = core.view.piece(piece_id)
     core.score_path(piece.voices[0].md5)
 
@@ -25,6 +25,7 @@
     core.start()
     core.status.unsent
 """
+import os
 import threading
 import uuid
 from contextlib import contextmanager
@@ -47,7 +48,6 @@ from core.catalog_edits import SheetEdits
 from core.catalog_elsewhere import Elsewhere, FromPages, ToChoose, Unread, removal_of
 from core.catalog_elsewhere import found as found_elsewhere
 from core.catalog_expiry import CLEAN_EVERY, with_expired_gone
-from core.catalog_import import PieceImport, add_import
 from core.catalog_lost import Tabs, leaves_pages, listed_on_pages
 from core.catalog_merge import Merged, typed_over, without_base
 from core.catalog_models import DriveFile, WholeCatalog
@@ -75,13 +75,13 @@ from core.catalog_unsent_scores import (
 )
 from core.catalog_view import CatalogView
 from core.club_settings import set_file_format
-from core.import_draft import ImportDraft
 from core.models import Headcount
 from core.movement_folder_steps import with_kept_folders, with_left_over
 from core.piece_edits import set_info
 from core.piece_info import InfoField
 from core.score_edits import remove_row
 from core.voice_edits import NotThere, add_voice, move_voice, remove_voice, rename_voice, set_headcount, set_section, use_preset
+from services.archives import Archives, unpacked_folder
 from services.catalog_mirror import CatalogMirror
 from services.catalog_renames import DriveRenames
 from services.catalog_sending import CatalogSending
@@ -92,8 +92,8 @@ from services.catalog_writer import ByCore, CatalogBatch
 from services.cut_desk import CutDesk
 from services.file_service import FileService
 from services.google_link import GoogleLink, Remote, Turn
-from services.import_reader import read_scores
-from services.local_catalog import Importing, LocalCatalog
+from services.import_actions import ImportActions
+from services.local_catalog import LocalCatalog
 from services.score_actions import ScoreActions
 
 T = TypeVar("T")
@@ -178,8 +178,8 @@ def _listen(listeners: List[Callable[[], None]], listener: Callable[[], None]) -
     return stop
 
 
-class CatalogCore(ScoreActions):
-    """一個譜庫；換譜、刪除與找回在 services/score_actions.py"""
+class CatalogCore(ImportActions, ScoreActions):
+    """一個譜庫；匯入在 services/import_actions.py，換譜、刪除與找回在 services/score_actions.py"""
 
     def __init__(
         self, folder: str, files: FileService, locale: str, remote: Optional[Remote] = None, device: str = "",
@@ -198,6 +198,7 @@ class CatalogCore(ScoreActions):
         self._files = files
         self._device, self._now = device, now or (remote.jobs.now if remote is not None else _local_now)
         self._store = LocalCatalog(folder, files)
+        self._archives = Archives(files, unpacked_folder(os.path.dirname(folder)))
         self._lock = threading.Lock()
         self._turns, self._together = 0, _Together()
         self._unfinished_steps: Dict[str, _Unfinished] = {}  # 還在做的那幾步，以 Step.mark 認
@@ -248,8 +249,9 @@ class CatalogCore(ScoreActions):
             self._look_over()
         self._can_clean, self._cleaned = opened.can_clean, None  # 清得了譜檔；上次什麼時候清的
         self._view = CatalogView(self._state)
-        importing = opened.importing
-        self._unfinished = importing.title if importing and not self._view.has(*importing) else ""
+        importing, there = opened.importing, {part["md5"] for part in self._state.rows[SHEET_PARTS].values()}
+        is_done = importing is None or importing.scores and there.issuperset(importing.scores)  # 寫好才當掉的
+        self._unfinished = "" if is_done else importing.title
         with self._lock:
             self._clean_up()
 
@@ -386,50 +388,6 @@ class CatalogCore(ScoreActions):
                 self._store.save(state)
             except OSError:
                 pass
-
-    # --- 匯入 ---
-
-    def read_scores(self, paths: Sequence[str]) -> ImportDraft:
-        """讀進使用者選的檔與資料夾，猜出要匯入的一首；還沒放進譜庫
-
-        Raises:
-            OSError: 有資料夾讀不到，或選的檔已經不在
-        """
-        return read_scores(self._files, paths)
-
-    def import_piece(self, chosen: PieceImport) -> str:
-        """把一首新的曲目連同譜放進譜庫；使用者的檔只讀
-
-        沒做成時譜庫維持原本的樣子，這次抄進來的譜檔也刪掉，不佔空間。做到一半關掉或當掉的，下次打開由 unfinished 說。
-
-        Args:
-            chosen: 要放什麼
-
-        Returns:
-            曲目的編號
-
-        Raises:
-            PieceExists: 譜庫已經有同名的一首
-            CatalogReadOnly: 這次不能改譜庫
-            OSError: 有檔讀不到，或寫不進這台電腦
-        """
-        self._check_writable()
-        contents: Dict[str, str] = {}
-        new: List[str] = []
-        with self._holding():
-            try:
-                self._store.begin_import(Importing(chosen.title, chosen.composer))
-                for path in dict.fromkeys(chosen.paths):
-                    contents[path], is_new = self._store.keep(path)
-                    if is_new:
-                        new.append(contents[path])
-                piece_id = self._change(lambda edits: add_import(edits, chosen, contents), lambda piece_id: Spot(piece_id=piece_id))
-            except Exception:
-                self._discard_unused(new)
-                self._store.end_import()
-                raise
-        self._store.end_import()
-        return piece_id
 
     # --- 別處改的 ---
 

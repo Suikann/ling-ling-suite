@@ -23,6 +23,11 @@ Row = Mapping[str, str]
 Rows = Mapping[str, Mapping[str, Row]]
 
 
+def as_model(row: Row, model_class: Type[T]) -> T:
+    """一列換成資料模型（只取模型有的欄）"""
+    return model_class(**{each.name: row[each.name] for each in fields(model_class) if each.name in row})
+
+
 def numbered_records(rows: Sequence[Sequence[str]], sheet: str) -> List[Tuple[int, Dict[str, str]]]:
     """把工作表讀到的列（含標題列）依程式的欄位常數轉成欄位名稱對值，連同從 1 起算的列號；標題列與空列略過
 

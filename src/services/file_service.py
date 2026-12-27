@@ -10,7 +10,7 @@ import json
 import os
 import shutil
 import time
-from typing import Any, List, Tuple
+from typing import Any, BinaryIO, List, Tuple
 
 from core.constants import (
     ATOMIC_WRITE_RETRIES, ATOMIC_WRITE_RETRY_INTERVAL, ATOMIC_WRITE_TEMP_SUFFIX, PDF_EXTENSION,
@@ -224,6 +224,28 @@ class FileService:
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
+
+    def open_to_read(self, path: str) -> BinaryIO:
+        """打開一份檔來讀，以 with 用完就關；給要跳著讀的（壓縮檔）
+
+        Raises:
+            OSError: 讀不到
+        """
+        return open(path, "rb")
+
+    def write_stream(self, path: str, source: BinaryIO) -> None:
+        """把 source 剩下的全部寫進檔案；父目錄不存在時先建立，已有檔案時覆蓋。只用於程式自己的暫存檔
+
+        Args:
+            path: 檔案路徑
+            source: 讀得到內容的
+
+        Raises:
+            OSError: 寫不進去；source 讀到一半丟出的例外照樣丟出。都可能留著寫到一半的
+        """
+        self.create_directory(os.path.dirname(path))
+        with open(path, "wb") as target:
+            shutil.copyfileobj(source, target, _DIGEST_CHUNK_SIZE)
 
     def append_text(self, path: str, text: str) -> None:
         """在文字檔結尾附加文字；檔案或父目錄不存在時先建立

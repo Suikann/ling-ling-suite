@@ -71,6 +71,11 @@ def add_voice(
     return part_id
 
 
+def place_voice(edits: SheetEdits, edition_id: str, movement_id: str, part_id: str) -> None:
+    """剛加的聲部（已經 show_changes）排進它的聲部組最後；還沒有那一組時依總譜的先後"""
+    _Sheet(edits, edition_id, movement_id).gather({part_id})
+
+
 def rename_voice(edits: SheetEdits, part_id: str, name: str) -> None:
     """改一個聲部的名稱；換了聲部組而且會多出一段時，移到那一組的最後
 

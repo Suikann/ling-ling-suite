@@ -32,6 +32,7 @@ from core.constants import (
     CATALOG_ROOT_FOLDER_ID_KEY, CATALOG_SPREADSHEET_ID_KEY, GOOGLE_ACCOUNT_EMAIL_KEY, LOCAL_ONLY_CATALOG,
 )
 from services.activity_log import ActivityLog
+from services.archives import unpacked_folder
 from services.catalog_core import CatalogCore
 from services.catalog_service import CatalogService, PendingLibrary, SeenSpreadsheets
 from services.file_service import FileService
@@ -181,6 +182,7 @@ class Catalogs:
             device: 這台電腦的代號（services/this_computer.py）
         """
         self._folder, self._files, self._preferences, self._locale = folder, files, preferences, locale
+        files.discard_directory(unpacked_folder(folder))  # 上次還沒匯入就關掉的
         self._google, self._jobs, self._log, self._device = google, jobs, log, device
         self._listeners: List[Callable[[], None]] = []
         self._seen: SeenSpreadsheets = {}  # 找譜庫時看過的試算表，再找一次時沒改過的不重看

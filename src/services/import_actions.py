@@ -1,0 +1,114 @@
+# -*- coding: utf-8 -*-
+"""
+譜庫核心的匯入：CatalogCore 的一部分，分開放才看得完
+
+讀檔與解開壓縮檔在 services/import_reader.py，跟譜庫裡同名的要不要問在 core/catalog_namesakes.py（經 CatalogView.question），
+改哪幾列在 core/catalog_import.py。
+
+使用範例：
+    read = core.read_batches(["/home/me/四季.zip"])
+    batch, = read.batches
+    asked = core.view.question(batch.drafts[0].wanted, batch.drafts[0].about.choice)
+    placed, = core.import_pieces([batch.chosen(asked.answer)])          # 整套一次放好，算一步
+    core.keep_unpacked([])                                              # 沒有還沒匯入的了
+    core.create_piece("彝族舞曲", "王惠然")                              # 還沒有譜的
+"""
+from typing import TYPE_CHECKING, Collection, Dict, List, Sequence, Tuple
+
+from core.catalog_import import PieceImport, Placed, create_piece, place_import
+from core.catalog_steps import Spot
+from core.import_draft import ImportDraft
+from services.import_reader import ImportReader, ReadScores
+from services.local_catalog import Importing
+
+if TYPE_CHECKING:
+    from services.catalog_core import CatalogCore
+
+
+class ImportActions:
+    """譜庫核心的匯入"""
+
+    @property
+    def reader(self: "CatalogCore") -> ImportReader:
+        """讀使用者選的檔、資料夾與壓縮檔，還沒放進譜庫"""
+        return ImportReader(self._files, self._archives)
+
+    def read_batches(self: "CatalogCore", paths: Sequence[str]) -> ReadScores:
+        """讀進使用者選的，分成一首一首、一套一套
+
+        Raises:
+            OSError: 有資料夾讀不到，或選的檔已經不在
+        """
+        return self.reader.read_all(paths)
+
+    def read_scores(self: "CatalogCore", paths: Sequence[str]) -> ImportDraft:
+        """同 read_batches，但全部當成同一首"""
+        return self.reader.read_together(paths)[0]
+
+    def keep_unpacked(self: "CatalogCore", drafts: Collection[ImportDraft]) -> None:
+        """刪掉已經用不到的解開的壓縮檔
+
+        Args:
+            drafts: 還沒匯入的
+        """
+        self._archives.keep_only([file.file.path for draft in drafts for file in draft.files])
+
+    def import_piece(self: "CatalogCore", chosen: PieceImport) -> str:
+        """把一首連同譜放進譜庫，回傳曲目的編號；其他同 import_pieces"""
+        return self.import_pieces([[chosen]])[0].piece_id
+
+    def import_pieces(self: "CatalogCore", suites: Sequence[Sequence[PieceImport]]) -> Tuple[Placed, ...]:
+        """把好幾首連同譜放進譜庫，算一步；使用者的檔只讀
+
+        全部放好或全部沒放：沒做成時譜庫維持原本的樣子，這次抄進來的譜檔也刪掉，不佔空間。做到一半關掉或當掉的，下次打開由
+        unfinished 說。
+
+        Args:
+            suites: 每一首要放什麼；同一套的樂章在同一個裡面
+
+        Returns:
+            各放到哪裡了
+
+        Raises:
+            PieceExists: 譜庫已經有同名的一首，還沒問，或問過之後譜庫又變了
+            NotThere: 選的那一首、那個版本已經不在
+            CatalogReadOnly: 這次不能改譜庫
+            OSError: 有檔讀不到，或寫不進這台電腦
+        """
+        self._check_writable()
+        title = suites[0][0].title
+        contents: Dict[str, str] = {}
+        new: List[str] = []
+        with self._holding():
+            try:
+                self._store.begin_import(Importing(title))
+                for path in dict.fromkeys(path for suite in suites for each in suite for path in each.paths):
+                    contents[path], is_new = self._store.keep(path)
+                    if is_new:
+                        new.append(contents[path])
+                self._store.begin_import(Importing(title, tuple(contents.values())))
+                placed = self._change(
+                    lambda edits: tuple(place_import(edits, suite, contents) for suite in suites),
+                    lambda placed: Spot(piece_id=placed[0].piece_id, movement_id=placed[0].movement_ids[0]),
+                )
+            except Exception:
+                self._discard_unused(new)
+                self._store.end_import()
+                raise
+        self._store.end_import()
+        return placed
+
+    def create_piece(self: "CatalogCore", title: str, composer: str = "", arranger: str = "") -> str:
+        """先建一首還沒有譜的，回傳曲目的編號；之後匯入同名的會直接放進去
+
+        Raises:
+            PieceExists: 譜庫已經有同名、分不出來的一首
+            ValueError: 沒有曲名
+            CatalogReadOnly: 這次不能改譜庫
+            OSError: 寫不進這台電腦
+        """
+        if not title.strip():
+            raise ValueError("a piece needs a title")
+        return self._change(
+            lambda edits: create_piece(edits, title, composer, arranger), lambda piece_id: Spot(piece_id=piece_id),
+        )

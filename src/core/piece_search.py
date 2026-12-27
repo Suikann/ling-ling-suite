@@ -17,21 +17,15 @@
     [found.title for found in search.found("太平山")]    # ["四季 Ⅱ 夏之夜——太平山下不夜城"]
     search.found(order=PieceOrder.COMPOSER, only_missing=True)
 """
-import re
-import unicodedata
 from dataclasses import dataclass
 from enum import Enum
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 from core.catalog_view import MovementEntry, PieceEntry
+from core.loose_words import loose_key, word_units
 from core.movement_names import is_movement_numeral, movement_numeral, movement_title
 from core.strokes import stroke_key
 
-# 一個一個字看的文字：漢字、注音與假名；其他的（英文、數字）連在一起的算一個
-_SINGLE = "\u2e80-\u9fff\uf900-\ufaff\U00020000-\U0003ffff"
-_UNITS = re.compile(rf"[{_SINGLE}]|[^\W_{_SINGLE}]+")
-# 比對時當成同一個字的。只放一定是同一個字的，不是全面的異體字對照；排序不經過這裡
-_SAME = str.maketrans("臺", "台")
 # 樂章編號最長寫成幾個字：第十二樂章
 _NUMBER_UNITS = 5
 
@@ -99,7 +93,7 @@ class _Typed:
         Args:
             words: 打的字
         """
-        self.units = _units(words)
+        self.units = word_units(words)
         # 樂章編號 → 打的字裡哪幾段寫的是它（從第幾個字，到第幾個字之前）；只打了編號時不算
         self._numbers: Dict[str, List[Tuple[int, int]]] = {}
         for start in range(len(self.units)):
@@ -133,12 +127,12 @@ class _Row:
         """
         self.piece = piece
         self._place = place
-        self._title = _plain(piece.title + piece.form)  # 「春天組曲」找得到《春天》組曲
-        self._fields = (self._title, _plain(piece.composer), _plain(piece.composer_full))
+        self._title = loose_key(piece.title + piece.form)  # 「春天組曲」找得到《春天》組曲
+        self._fields = (self._title, loose_key(piece.composer), loose_key(piece.composer_full))
         # 每個樂章：要連它一起看的欄位，與整個相同才算的編號（編號欄寫的是名稱時當成欄位）
         self._movements = [
-            (each, (*self._fields, _plain(each.name)), each.number) if is_movement_numeral(each.number)
-            else (each, (*self._fields, _plain(each.name), _plain(each.number)), "")
+            (each, (*self._fields, loose_key(each.name)), each.number) if is_movement_numeral(each.number)
+            else (each, (*self._fields, loose_key(each.name), loose_key(each.number)), "")
             for each in piece.movements
         ]
         title, composer = stroke_key(piece.title), stroke_key(piece.composer)
@@ -165,17 +159,6 @@ class _Row:
         for needed, each in movements:
             if needed and needed == fewest:
                 yield (needed, True, True), self, Found(self.piece, each)
-
-
-def _units(words: str) -> List[str]:
-    """去掉標點、空白與大小寫，切成一個一個字；重音符號也去掉，Ⅳ 跟 IV、臺跟台一樣"""
-    found = _UNITS.findall(unicodedata.normalize("NFKD", words).casefold().translate(_SAME))
-    return [unit for unit in found if unit.isalnum()]  # 「《」「・」也在漢字與假名的範圍裡
-
-
-def _plain(words: str) -> str:
-    """比對用的樣子：_units 接在一起"""
-    return "".join(_units(words))
 
 
 def _pieces_in(units: Sequence[str], fields: Sequence[str]) -> int:

@@ -73,6 +73,11 @@ class TestFolderBatches(unittest.TestCase):
             ("舊的", False, [("月兒高", "月兒高", ["二胡.pdf"])]),
         ])
 
+    def test_folders_are_in_order(self):
+        """照名稱，數字照大小"""
+        (_title, _suite, groups), = split(*(f"譜庫/{name}/梆笛.pdf" for name in ("10 月兒高", "2 望春風", "二泉映月", "1 將軍令")))
+        self.assertEqual([title for title, _movement, _files in groups], ["將軍令", "望春風", "月兒高", "二泉映月"])
+
 
 if __name__ == "__main__":
     unittest.main()

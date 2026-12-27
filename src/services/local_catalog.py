@@ -46,9 +46,14 @@ _BASE_PREFIX, _BASE_SUFFIX = "base-", ".json"
 
 
 class Importing(NamedTuple):
-    """正在匯入哪一首"""
+    """正在匯入哪一首
+
+    Attributes:
+        title: 曲名
+        scores: 要放進去的譜（內容的 MD5）；還在抄時是空的
+    """
     title: str
-    composer: str
+    scores: Tuple[str, ...] = ()
 
 
 class Kept(NamedTuple):
@@ -313,7 +318,8 @@ class LocalCatalog:
     def _read_importing(self) -> Optional[Importing]:
         """上次正在匯入哪一首；沒有，或記的讀不懂時為 None"""
         try:
-            return Importing(*map(str, self._files.read_json(self._importing)))
+            title, scores = self._files.read_json(self._importing)
+            return Importing(str(title), tuple(map(str, scores)))
         except (OSError, ValueError, TypeError):
             return None
 

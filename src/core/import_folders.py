@@ -13,15 +13,29 @@
     [group.movement.text for group in suite.groups]        # ["Ⅰ 春", "Ⅱ 夏"]
 """
 import os
+import re
 from dataclasses import dataclass, field, replace
 from typing import Dict, Iterator, List, Sequence, Tuple
 
 from core.constants import OrchestraType
 from core.import_guess import folder_title, holds_score, says_which_scores
 from core.movement_guess import MovementName, are_movements, matching_movements, movement_from, movement_order
+from core.paths import name_key
 from core.score_order import is_instrument, section_names
 
 _SECTIONS = frozenset(name for orchestra in OrchestraType for name in section_names(orchestra))
+
+# 系統自己放在資料夾裡的檔，不是使用者的，不算略過；macOS 壓縮時另外放一份的資料夾也是
+_BY_SYSTEM = ("thumbs.db", "desktop.ini", "__macosx")
+
+
+def is_by_system(levels: Sequence[str]) -> bool:
+    """系統自己放的：隱藏檔（.DS_Store、._望春風.pdf）、縮圖快取，與放在這種資料夾裡的
+
+    Args:
+        levels: 一層層資料夾的名稱，最後是檔名
+    """
+    return levels[-1].startswith(".") or any(name_key(level) in _BY_SYSTEM for level in levels)
 
 
 @dataclass(frozen=True)
@@ -83,6 +97,15 @@ class _Folder:
         """名稱寫的曲名"""
         return folder_title(self.name) or self.name
 
+    @property
+    def in_order(self) -> List["_Folder"]:
+        """底下的資料夾，照名稱；名稱裡的數字照大小，「2」在「10」前面"""
+        def key(folder: "_Folder") -> List[Tuple[bool, int, str]]:
+            """排序鍵：數字與其他的字分開比，數字在前"""
+            parts = [words for words in re.split(r"(\d+)", folder.name) if words]
+            return [(False, int(words), "") if words.isdecimal() else (True, 0, name_key(words)) for words in parts]
+        return sorted(self.folders.values(), key=key)
+
     def everything(self) -> Iterator[FoundFile]:
         """裡面全部的檔，連同每一層底下的"""
         yield from self.files
@@ -130,15 +153,15 @@ def _batches_under(folder: _Folder) -> List[FolderBatch]:
         return [_suite(folder)]
     pieces = tuple(
         FolderGroup(each.title, tuple(each.files), movement_from(each.name))
-        for each in folder.folders.values() if each.files and not _is_suite(each)
+        for each in folder.in_order if each.files and not _is_suite(each)
     )
-    deeper = [batch for each in folder.folders.values() for batch in _batches_under(each)]
+    deeper = [batch for each in folder.in_order for batch in _batches_under(each)]
     return [*([FolderBatch(folder.title, pieces)] if pieces else []), *deeper]
 
 
 def _suite(folder: _Folder) -> FolderBatch:
     """一套：整首的在前，樂章照先後；「總譜/春.pdf」這種分開放的，歸到檔名說的那個樂章"""
-    folders = list(folder.folders.values())
+    folders = folder.in_order
     movements = [movement_from(each.name) for each in folders]
     files, whole = [list(each.everything()) for each in folders], []
     for file in folder.files:

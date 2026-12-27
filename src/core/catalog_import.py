@@ -1,28 +1,38 @@
 # -*- coding: utf-8 -*-
 """
-把一首新的曲目放進譜庫：要放什麼（PieceImport），與它是哪幾列（add_import）
+把一首放進譜庫：要放什麼（PieceImport），與改哪幾列（place_import）
 
+跟譜庫裡同名的怎麼放照人選的（core/catalog_namesakes.py 的 Answer）：新的一首、換成修正過的、另一個版本，或直接放進先建好、還沒有譜的。
+換成修正過的只換內容，登記的 Drive 檔不動，跟換一份譜一樣（core/score_edits.py）；這次沒有的聲部留著原本的譜。一整套樂章一次放好。
 檔案先由譜庫核心抄進譜庫，這裡只看內容的 MD5。
 
 使用範例：
     chosen = PieceImport("望春風", "", "/u/00.pdf", (VoiceImport("梆笛", "/u/01.pdf"), VoiceImport("高胡", "")))
-    piece_id = add_import(edits, chosen, {"/u/00.pdf": "9e10…", "/u/01.pdf": "77d2…"})
+    placed = place_import(edits, [chosen], {"/u/00.pdf": "9e10…", "/u/01.pdf": "77d2…"})
+    suite = [replace(chosen, title="四季", movement=movement_from(name)) for name in ("春", "夏", "秋", "冬")]
+    place_import(edits, suite, contents).movement_ids
 """
 import os
 from dataclasses import dataclass
-from typing import Mapping, Optional, Sequence, Tuple
+from typing import List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_cuts import add_combined
-from core.catalog_display import composer_named, text_key
+from core.catalog_display import composer_named, indistinct_piece, text_key
 from core.catalog_edits import SheetEdits
-from core.catalog_models import Composer, Piece
+from core.catalog_models import Composer, Movement, Part, Piece, is_true, sort_order_key
+from core.catalog_namesakes import Answer, Asks, Namesake, Wanted, Way, edition_label, in_edits, namesakes, question
 from core.catalog_register import add_editions, add_score
-from core.catalog_rows import read_models
+from core.catalog_rows import numbered_records, read_models
+from core.catalog_voices import has_file, headcount_cells, named_parts, part_headcount, score_part
+from core.models import Headcount
+from core.movement_guess import MovementName, matching_movements, movement_from, movement_order
+from core.voice_edits import NotThere, parts_where, place_voice
+from core.voice_names import voice_key
 
 
 class PieceExists(Exception):
-    """譜庫已經有同名的一首，看不出是不是同一首"""
+    """譜庫已經有同名的一首，要先問人；問過之後譜庫又變了也是"""
 
 
 @dataclass(frozen=True)
@@ -32,14 +42,16 @@ class VoiceImport:
     Attributes:
         name: 聲部名稱
         path: 譜在使用者電腦上的位置；缺譜時為空字串
+        headcount: 樂譜要求幾個人；不知道時沒有填
     """
     name: str
     path: str
+    headcount: Headcount = Headcount()
 
 
 @dataclass(frozen=True)
 class PieceImport:
-    """要放進譜庫的一首
+    """要放進譜庫的一首，或一套裡的一個樂章
 
     Attributes:
         title: 曲名
@@ -47,12 +59,20 @@ class PieceImport:
         score: 總譜在使用者電腦上的位置；沒有時為空字串
         voices: 聲部，依樂器表的順序
         combined: 還沒切的合併譜
+        arranger: 編曲者；不知道時為空字串
+        form: 體裁（組曲、套曲）；不知道時為空字串
+        movement: 哪個樂章；整首時為 None
+        answer: 跟譜庫裡同名的怎麼放；沒有同名的、還沒問的是 None
     """
     title: str
     composer: str
     score: str
     voices: Tuple[VoiceImport, ...]
     combined: Tuple[str, ...] = ()
+    arranger: str = ""
+    form: str = ""
+    movement: Optional[MovementName] = None
+    answer: Optional[Answer] = None
 
     @property
     def paths(self) -> Tuple[str, ...]:
@@ -60,58 +80,328 @@ class PieceImport:
         return tuple(path for path in (self.score, *self.combined, *(voice.path for voice in self.voices)) if path)
 
 
-def namesake(title: str, composer: str, pieces: Sequence[Piece], composers: Sequence[Composer]) -> Optional[Piece]:
-    """譜庫裡同名、可能就是這一首的：兩邊都寫了作曲家而且不同的才確定不是
+@dataclass(frozen=True)
+class Placed:
+    """放到哪裡了
 
-    Args:
-        title: 要放進去的曲名
-        composer: 作曲家（全名或簡稱都認）；不知道時為空字串
-        pieces: 譜庫裡全部的曲目
-        composers: 作曲家工作表的全部作曲家
-
-    Returns:
-        第一首可能就是的；沒有時為 None
+    Attributes:
+        piece_id: 曲目
+        edition_id: 版本
+        movement_ids: 每一個 PieceImport 的樂章；整首的是空字串
     """
-    names = {each.id: {text_key(each.name), text_key(each.name_short)} - {""} for each in composers}
-    for piece in pieces:
-        theirs = names.get(piece.composer_id, set())
-        if text_key(piece.title) == text_key(title) and (not text_key(composer) or not theirs or text_key(composer) in theirs):
-            return piece
-    return None
+    piece_id: str
+    edition_id: str
+    movement_ids: Tuple[str, ...]
 
 
-def add_import(edits: SheetEdits, chosen: PieceImport, contents: Mapping[str, str]) -> str:
-    """新增一首曲目、它的版本、總譜、合併譜與聲部
+@dataclass(frozen=True)
+class Changes:
+    """換成修正過的會換掉什麼
+
+    Attributes:
+        replaced: 換幾份
+        added: 多幾份：原本沒有的聲部，或原本缺譜的
+        kept: 這次沒有、留著原本的譜的聲部；總譜是空字串
+        is_combined: 這次放的是還沒切的合併譜，切好才換
+    """
+    replaced: int = 0
+    added: int = 0
+    kept: Tuple[str, ...] = ()
+    is_combined: bool = False
+
+
+class _Pair(NamedTuple):
+    """要放的一份，與它放在樂器表的哪一列
+
+    Attributes:
+        voice: 要放的；總譜與合併譜沒有名稱
+        part: 原本的那一列；樂器表沒有時為 None
+    """
+    voice: VoiceImport
+    part: Optional[Part]
+
+
+class _Pairs(NamedTuple):
+    """一處要放的每一份"""
+    score: List[_Pair]  # 有總譜時一份，沒有時是空的
+    combined: List[_Pair]
+    voices: List[_Pair]
+
+
+def place_import(edits: SheetEdits, several: Sequence[PieceImport], contents: Mapping[str, str]) -> Placed:
+    """放進一首，或同一套的好幾個樂章
 
     Args:
         edits: 這次改動
-        chosen: 要放什麼
+        several: 要放什麼；曲名、作曲家與怎麼放以第一個的為準
         contents: 每個檔的位置 → 內容的 MD5
 
     Returns:
-        曲目的編號
+        放到哪裡了
 
     Raises:
-        PieceExists: 譜庫已經有同名的一首（namesake）
+        PieceExists: 譜庫已經有同名的一首，還沒問；或照選的放會分不出來
+        NotThere: 選的那一首、那個版本已經不在
+    """
+    edits.show_changes()
+    first = several[0]
+    piece_id, edition_id = _target(edits, first)
+    movement_ids = _movements(edits, piece_id, [each.movement for each in several])
+    for each, movement_id in zip(several, movement_ids):
+        _put(edits, edition_id, movement_id, each, contents)
+    return Placed(piece_id, edition_id, tuple(movement_ids))
+
+
+def create_piece(edits: SheetEdits, title: str, composer: str, arranger: str) -> str:
+    """先建一首還沒有譜的，回傳曲目的編號
+
+    Raises:
+        PieceExists: 跟譜庫裡同名的一首分不出來；兩邊只要有一邊沒寫作曲家，也算分不出來
+    """
+    chosen = PieceImport(title, composer, "", (), arranger=arranger)
+    if not all(_is_other(chosen, each) for each in namesakes(in_edits(edits), title)):
+        raise PieceExists(title.strip())
+    return _new_piece(edits, chosen)[0]
+
+
+def changes_of(namesake: Namesake, edition_id: str, several: Sequence[PieceImport]) -> Changes:
+    """把一個版本換成修正過的會換掉什麼
+
+    Args:
+        namesake: 譜庫裡的那一首
+        edition_id: 哪個版本
+        several: 要放什麼；同一套時是每個樂章
+    """
+    known = [_named(movement) for movement in namesake.movements]
+    places = iter(matching_movements([each.movement for each in several if each.movement], known))
+    replaced = added = 0
+    kept: List[str] = []
+    for each in several:
+        place = next(places) if each.movement else None
+        movement_id = "" if not each.movement else namesake.movements[place].id if place is not None else None
+        parts = [part for part in namesake.parts if (part.edition_id, part.movement_id) == (edition_id, movement_id)]
+        found = _paired(parts, each)
+        pairs = [pair for pair in (*found.score, *found.voices) if pair.voice.path]
+        going = {pair.part.id for pair in pairs if pair.part is not None and has_file(pair.part)}
+        replaced += len(going)
+        added += len(pairs) - len(going)
+        if pairs:
+            staying = [part for _place, part in named_parts(list(enumerate(parts))) if has_file(part) and part.id not in going]
+            score = score_part(list(enumerate(parts)))
+            has_old_score = score is not None and has_file(score[1]) and score[1].id not in going
+            kept += [*([""] if has_old_score else []), *(part.instrument_name.strip() for part in staying)]
+    return Changes(replaced, added, tuple(kept), any(each.combined for each in several))
+
+
+# --- 放到哪一首、哪個版本 ---
+
+def _target(edits: SheetEdits, chosen: PieceImport) -> Tuple[str, str]:
+    """照選的放到哪一首、哪個版本；要新增的先加好"""
+    answer = chosen.answer or _unasked(edits, chosen)
+    if answer is None or answer.way is Way.NAMESAKE:
+        return _new_piece(edits, chosen)
+    found = next((
+        each for each in namesakes(in_edits(edits), chosen.title) if each.piece.id == answer.piece_id
+    ), None)
+    if found is None:
+        raise NotThere(answer.piece_id)
+    if answer.way is Way.FILL and found.has_scores:
+        raise PieceExists(chosen.title)  # 選好之後別台放了譜
+    _fill_in(edits, found, chosen)
+    if answer.way is Way.EDITION:
+        return found.piece.id, _new_edition(edits, found, answer)
+    if answer.edition_id in {each.id for each in found.editions}:
+        return found.piece.id, answer.edition_id
+    if answer.way is Way.REPLACE or found.editions:
+        raise NotThere(answer.edition_id)
+    edition_id = edits.new_id(SHEET_EDITIONS)
+    add_editions(edits, [{"id": edition_id, "piece_id": found.piece.id}])
+    return found.piece.id, edition_id
+
+
+def _unasked(edits: SheetEdits, chosen: PieceImport) -> Optional[Answer]:
+    """沒有問過的怎麼放：先建好、還沒有譜的直接放進去；分得出來是別首的放成新的一首（None）
+
+    Raises:
+        PieceExists: 要問人
+    """
+    asked = question(in_edits(edits), Wanted(chosen.title, chosen.composer, chosen.arranger))
+    if asked.asks is Asks.NOTHING:
+        return asked.answer
+    if all(_is_other(chosen, each) for each in asked.pieces):
+        return None
+    raise PieceExists(chosen.title.strip())
+
+
+def _is_other(chosen: PieceImport, namesake: Namesake) -> bool:
+    """寫明了是別首：兩邊都寫了作曲家而且不同，或編曲者不同"""
+    composer, arranger = text_key(chosen.composer), text_key(chosen.arranger)
+    return bool(composer and namesake.composers and composer not in namesake.composers) or bool(
+        arranger and arranger != text_key(namesake.piece.arranger)
+    )
+
+
+def _new_piece(edits: SheetEdits, chosen: PieceImport) -> Tuple[str, str]:
+    """新增一首與它的版本
+
+    Raises:
+        PieceExists: 跟譜庫裡的一首分不出來
     """
     pieces = read_models(edits.tables[SHEET_PIECES], SHEET_PIECES, Piece)
     composers = read_models(edits.tables[SHEET_COMPOSERS], SHEET_COMPOSERS, Composer)
-    title, composer = chosen.title.strip(), chosen.composer.strip()
-    if namesake(title, composer, pieces, composers):
-        raise PieceExists(title)
-    known = composer_named(composer, composers)
-    composer_id = known.id if known else edits.add(SHEET_COMPOSERS, {"name": composer}) if composer else ""
+    if indistinct_piece(chosen.title, chosen.composer, chosen.arranger, "", pieces, composers):
+        raise PieceExists(chosen.title.strip())
     piece_id, edition_id = edits.new_id(SHEET_PIECES), edits.new_id(SHEET_EDITIONS)
-    add_editions(
-        edits, [{"id": edition_id, "piece_id": piece_id}], [{"id": piece_id, "title": title, "composer_id": composer_id}],
+    add_editions(edits, [{"id": edition_id, "piece_id": piece_id}], [{
+        "id": piece_id, "title": chosen.title.strip(), "composer_id": _composer_id(edits, chosen.composer),
+        "arranger": chosen.arranger.strip(), "form": chosen.form.strip(),
+    }])
+    return piece_id, edition_id
+
+
+def _composer_id(edits: SheetEdits, name: str) -> str:
+    """這位作曲家的編號；還沒有時新增，沒寫時為空字串"""
+    if not name.strip():
+        return ""
+    known = composer_named(name, read_models(edits.tables[SHEET_COMPOSERS], SHEET_COMPOSERS, Composer))
+    return known.id if known else edits.add(SHEET_COMPOSERS, {"name": name.strip()})
+
+
+def _fill_in(edits: SheetEdits, found: Namesake, chosen: PieceImport) -> None:
+    """譜庫那一首沒寫、這次知道的補上；寫了的不動"""
+    values = {
+        "composer_id": "" if found.composers else _composer_id(edits, chosen.composer),
+        "arranger": "" if found.piece.arranger.strip() else chosen.arranger.strip(),
+        "form": "" if found.piece.form.strip() else chosen.form.strip(),
+    }
+    row = next(row for row, record in numbered_records(edits.tables[SHEET_PIECES], SHEET_PIECES) if record["id"] == found.piece.id)
+    for column, value in values.items():
+        if value:
+            edits.set(SHEET_PIECES, row, column, value)
+
+
+def _new_edition(edits: SheetEdits, found: Namesake, answer: Answer) -> str:
+    """加一個版本，原本的那一個補上名稱；使用中的仍是原本的
+
+    Raises:
+        PieceExists: 選好之後別台加了同名的版本，或原本的又沒有名稱了
+    """
+    labels = [text_key(edition_label(each)) for each in found.editions if each != found.unnamed]
+    if text_key(answer.name) in labels or found.unnamed and not answer.old_name:
+        raise PieceExists(found.piece.title.strip())
+    if found.unnamed:
+        records = numbered_records(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS)
+        row = next(row for row, record in records if record["id"] == found.unnamed.id)
+        edits.set(SHEET_EDITIONS, row, "edition_label", answer.old_name)
+    edition_id = edits.new_id(SHEET_EDITIONS)
+    add_editions(edits, [{"id": edition_id, "piece_id": found.piece.id, "edition_label": answer.name}])
+    return edition_id
+
+
+# --- 樂章 ---
+
+def _movements(edits: SheetEdits, piece_id: str, wanted: Sequence[Optional[MovementName]]) -> List[str]:
+    """每一個要放的在哪個樂章，還沒有的新增；整首的是空字串"""
+    rows = sorted((
+        (row, record) for row, record in numbered_records(edits.tables[SHEET_MOVEMENTS], SHEET_MOVEMENTS)
+        if record["piece_id"] == piece_id
+    ), key=lambda found: sort_order_key(found[1]["sort_order"]))
+    known = [_named(Movement(movement_number=record["movement_number"], name=record["name"])) for _row, record in rows]
+    named = [movement for movement in wanted if movement]
+    places, new = matching_movements(named, known), []
+    ids = [record["id"] for _row, record in rows]
+    for index, movement in enumerate(named):
+        if places[index] is None:
+            places[index] = len(ids)
+            ids.append(edits.new_id(SHEET_MOVEMENTS))
+            new.append(movement)
+    order = _order_with(known, new)
+    for place, (row, record) in enumerate(rows):
+        if new and record["sort_order"] != str(order.index(place) + 1):
+            edits.set(SHEET_MOVEMENTS, row, "sort_order", str(order.index(place) + 1))
+    for place in order:
+        if place >= len(rows):
+            movement = new[place - len(rows)]
+            edits.add(SHEET_MOVEMENTS, {
+                "id": ids[place], "piece_id": piece_id, "movement_number": movement.number, "name": movement.name,
+                "sort_order": str(order.index(place) + 1),
+            })
+    found = iter(places)
+    return [ids[next(found)] if movement else "" for movement in wanted]
+
+
+def _order_with(known: Sequence[MovementName], new: Sequence[MovementName]) -> List[int]:
+    """加了新的樂章之後的先後；原本的不是照編號排的（人排過的），新的接在最後"""
+    order = movement_order([*known, *new])
+    if [place for place in order if place < len(known)] != list(range(len(known))):
+        return [*range(len(known)), *(len(known) + place for place in movement_order(new))]
+    return order
+
+
+def _named(movement: Movement) -> MovementName:
+    """譜庫裡的一個樂章"""
+    return movement_from(f"{movement.movement_number} {movement.name}".strip())
+
+
+# --- 樂器表 ---
+
+def _paired(parts: Sequence[Part], chosen: PieceImport) -> _Pairs:
+    """要放的每一份放在原本的哪一列：總譜對總譜，合併譜照先後，聲部看是不是同一個（重名的照先後，一列只對一次）
+
+    Args:
+        parts: 那一處原本的分譜列
+        chosen: 要放什麼
+    """
+    rows = list(enumerate(parts))
+    score, combined = score_part(rows), [part for part in parts if is_true(part.is_combined)]
+    left = [part for _row, part in named_parts(rows)]
+    voices = []
+    for voice in chosen.voices:
+        part = next((each for each in left if voice_key(each.instrument_name) == voice_key(voice.name)), None)
+        if part is not None:
+            left.remove(part)
+        voices.append(_Pair(voice, part))
+    return _Pairs(
+        [_Pair(VoiceImport("", chosen.score), score[1] if score else None)] if chosen.score else [],
+        [
+            _Pair(VoiceImport("", path), combined[place] if place < len(combined) else None)
+            for place, path in enumerate(chosen.combined)
+        ],
+        voices,
     )
-    if chosen.score:
-        add_score(edits, edition_id, "", md5=contents[chosen.score])
-    for path in chosen.combined:
-        add_combined(edits, edition_id, "", contents[path], os.path.basename(path))
-    for number, voice in enumerate(chosen.voices, start=1):
-        edits.add(SHEET_PARTS, {
-            "edition_id": edition_id, "instrument_name": voice.name.strip(), "sort_order": str(number),
-            "md5": contents.get(voice.path, ""),
-        })
-    return piece_id
+
+
+def _put(edits: SheetEdits, edition_id: str, movement_id: str, chosen: PieceImport, contents: Mapping[str, str]) -> None:
+    """放進一處：樂器表有的那一列換上內容，沒有的加上去"""
+    rows = parts_where(edits, edition_id=edition_id, movement_id=movement_id)
+    numbers, pairs = {part.id: row for row, part in rows}, _paired([part for _row, part in rows], chosen)
+    for voice, part in pairs.score:
+        if part is None:
+            add_score(edits, edition_id, movement_id, md5=contents[voice.path])
+        else:
+            edits.set(SHEET_PARTS, numbers[part.id], "md5", contents[voice.path])
+    for voice, part in pairs.combined:
+        name = os.path.basename(voice.path)
+        if part is None:
+            add_combined(edits, edition_id, movement_id, contents[voice.path], name)
+        else:
+            edits.set(SHEET_PARTS, numbers[part.id], "md5", contents[voice.path])
+            edits.set(SHEET_PARTS, numbers[part.id], "notes", name)
+    has_list = bool(named_parts(rows))
+    for voice, part in pairs.voices:
+        if part is None:
+            continue
+        if voice.path:
+            edits.set(SHEET_PARTS, numbers[part.id], "md5", contents[voice.path])
+        if voice.headcount.filled and not part_headcount(part).filled:
+            for column, value in headcount_cells(voice.headcount).items():
+                edits.set(SHEET_PARTS, numbers[part.id], column, value)
+    for number, (voice, part) in enumerate(pairs.voices, start=1):
+        if part is None:
+            part_id = edits.add(SHEET_PARTS, {
+                "edition_id": edition_id, "movement_id": movement_id, "instrument_name": voice.name.strip(),
+                "sort_order": "" if has_list else str(number), "md5": contents.get(voice.path, ""), **headcount_cells(voice.headcount),
+            })
+            if has_list:
+                edits.show_changes()
+                place_voice(edits, edition_id, movement_id, part_id)

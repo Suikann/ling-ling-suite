@@ -85,6 +85,8 @@ LOG_RETENTION_DAYS = 30
 # 約一百首 1 GB，所以不放會漫遊的使用者資料目錄
 LOCAL_CATALOGS_DIR = os.path.join(_get_local_data_dir(), "catalogs")
 LOCAL_ONLY_CATALOG = "local"
+# 匯入時解開的壓縮檔，在每個譜庫的上一層旁邊；匯入或取消之後刪掉，啟動時清空上次留下的
+UNPACKED_FOLDER = "unpacked"
 # 這台電腦的代號（services/this_computer.py）
 LOCAL_DEVICE_PATH = os.path.join(_get_local_data_dir(), "device.json")
 
@@ -139,6 +141,10 @@ DEFAULT_PREFERENCES = {
 # 檔名不得含有的字元（Windows 最嚴），一律換成底線；Windows 保留名（CON、NUL 等）與尾端點空白不處理，這類名字不應出現
 FILENAME_ILLEGAL_CHARS = '<>:"/\\|?*'
 PDF_EXTENSION = ".pdf"
+# 匯入收的壓縮檔：等於資料夾；裡面的 PDF 解開後最多多大、幾份，超過的不解開
+ARCHIVE_EXTENSION = ".zip"
+ARCHIVE_MOST_BYTES = 2 * 1024 ** 3
+ARCHIVE_MOST_FILES = 2000
 # 匯出樂器表的文字檔副檔名
 TEXT_EXTENSION = ".txt"
 # 不能當資料夾名稱的名字：指向目前或上一層目錄，命名結果是這些時拒絕，檔案才不會落到輸出位置外

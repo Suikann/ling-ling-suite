@@ -22,6 +22,7 @@ from core.catalog_constants import (
     CORE_SHEETS, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
 )
 from core.catalog_import import PieceImport, VoiceImport
+from core.catalog_namesakes import Choice, Way
 from core.catalog_taken_items import TakenItem
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_rows import numbered_records
@@ -59,11 +60,29 @@ def cut_twice(core: CatalogCore, piece, empty, folder) -> None:
         cut(core, piece.voices[1], piece.voices[0].part_id, piece.voices[4].part_id, SCORE_VOICE)
 
 
+def import_again(core: CatalogCore, folder, title: str, choice: Choice, *files: str) -> None:
+    """再匯入一次譜庫裡的一首，照選的放"""
+    batch, = core.read_batches([folder(f"新的{title}", *files)]).batches
+    batch.drafts[0].title = title
+    core.import_pieces([batch.chosen(core.view.question(batch.drafts[0].wanted, choice).answer)])
+
+
 # 「春江花月夜」樂器表的先後：0 曲笛、1 琵琶、2 二胡 I、3 二胡 II、4 大提琴、5 低音提琴，另有一份 4 頁的合併譜；「空的」只有總譜。
 # folder 建一個放著譜的資料夾
 CHANGES = {
     "import_piece": lambda core, piece, empty, folder: core.import_piece(
         core.read_scores([folder("秦兵馬俑", "00-秦兵馬俑-總譜.pdf", "01-秦兵馬俑-梆笛.pdf", "02-秦兵馬俑-高胡.pdf")]).chosen()),
+    "import_pieces": lambda core, piece, empty, folder: core.import_pieces([core.read_batches([folder(
+        "十二月組曲", "二月/梆笛.pdf", "正月/梆笛.pdf", "正月/總譜.pdf", "十二月-總譜.pdf")]).batches[0].chosen()]),
+    "import_pieces 換成修正過的": lambda core, piece, empty, folder: import_again(
+        core, folder, "春江花月夜", Choice(way=Way.REPLACE, edition_id=piece.edition_id), "總譜.pdf", "琵琶.pdf", "中胡.pdf"),
+    "import_pieces 整套換": lambda core, piece, empty, folder: import_again(
+        core, folder, "春天", Choice(way=Way.REPLACE, edition_id=rows_of(core, SHEET_EDITIONS, suite(core).id)[-1]),
+        "第二樂章/梆笛.pdf", "第三樂章/梆笛.pdf", "第一樂章/二胡.pdf"),
+    "import_pieces 另一個版本": lambda core, piece, empty, folder: import_again(
+        core, folder, "春江花月夜", Choice(way=Way.EDITION, name="社團打的", old_name="手抄譜"), "總譜.pdf", "琵琶.pdf"),
+    "import_pieces 先建好的": lambda core, piece, empty, folder: import_again(core, folder, "十面埋伏", Choice(), "總譜.pdf", "琵琶.pdf"),
+    "create_piece": lambda core, piece, empty, folder: core.create_piece("彝族舞曲", "王惠然"),
     "add_voice": lambda core, piece, empty, folder: core.add_voice(piece.id, "", "中胡", piece.voices[0].part_id),
     "rename_voice": lambda core, piece, empty, folder: core.rename_voice(piece.voices[0].part_id, "神秘樂器"),
     "set_headcount": lambda core, piece, empty, folder: core.set_headcount(piece.voices[1].part_id, Headcount(1, 2)),
@@ -134,8 +153,9 @@ class EveryChange:
         return piece, self.imported(core, self.folder("空的", "空的-總譜.pdf"))
 
     def started_with_everything(self, core: CatalogCore):
-        """同上，再加一首有兩個版本、兩個樂章的「春天」（suite），它的「板胡」剛刪掉"""
+        """同上，再加一首先建好、還沒有譜的「十面埋伏」，與有兩個版本、兩個樂章的「春天」（suite），它的「板胡」剛刪掉"""
         found = self.started_with_pieces(core)
+        core.use_preset(core.create_piece("十面埋伏"), "", ("琵琶", "二胡"))
         score = os.path.join(self.folder("春天", "01-春天-梆笛.pdf", "02-春天-板胡.pdf"), "%s")
         suite_id = core.import_piece(PieceImport("春天", "", "", (
             VoiceImport("梆笛", score % "01-春天-梆笛.pdf"), VoiceImport("高胡", ""), VoiceImport("板胡", score % "02-春天-板胡.pdf"),
@@ -163,7 +183,7 @@ class TestEveryChange(EveryChange, CoreTestCase):
         """CatalogCore 每個公開的方法，不是在 CHANGES，就是在下面這份不改譜庫內容的名單"""
         untouching = {
             "score_path", "subscribe", "subscribe_status", "start", "look", "look_if_due", "watch", "send_now", "fetch_first", "stop",
-            "call_it", "read_scores", "undo", "redo", "one_step", "retype", "mark_seen",
+            "call_it", "read_scores", "read_batches", "keep_unpacked", "undo", "redo", "one_step", "retype", "mark_seen",
             "choose",  # 要別台先改過才有得選，復原與重做在 tests/test_catalog_core_elsewhere.py
             "old_scores", "bring_scores", "pages_of", "thrown_entry", "take_relinked", "now",
         }
@@ -252,11 +272,16 @@ class TestSending(EveryChange, GoogleCoreTestCase):
 
     def on_google(self) -> dict:
         """Google 上的譜庫目錄現在的每一列；列的先後 Google 自己排，不比。檔名是泠靈取的，樂章的子資料夾丟掉之後再要是
-        另外建的，跟著改了沒有在 tests/test_catalog_renames.py"""
-        return {sheet: {
+        另外建的，跟著改了沒有在 tests/test_catalog_renames.py。先建好的一首放過譜之後，資料夾建了就留著，也不比"""
+        found = {sheet: {
             row_id: {key: value for key, value in _plain(row).items() if key not in ("file_name", "movement_folders")}
             for row_id, row in self.kept_on_google(sheet).items()
         } for sheet in CORE_SHEETS}
+        blank = {row_id for row_id, row in self.kept_on_google(SHEET_PIECES).items() if row["title"] == "十面埋伏"}
+        for row in found[SHEET_EDITIONS].values():
+            if row["piece_id"] in blank:
+                row.pop("drive_folder_id", None)
+        return found
 
     def scores_on_drive(self) -> int:
         """Drive 上有幾份譜，連同垃圾桶裡的"""

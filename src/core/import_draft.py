@@ -1,24 +1,32 @@
 # -*- coding: utf-8 -*-
 """
-要匯入的一首，還沒放進譜庫之前：泠靈猜的，加上人改過的
+要匯入的一首（ImportDraft），還沒放進譜庫之前：泠靈猜的，加上人改過的；一起放進來的好幾首是一批（ImportBatch）
 
 每份檔是總譜、一個聲部的分譜、還沒切的合併譜，或不要；總譜最多一份。頁數多又只有一兩份、看不出是哪種樂器的先當合併譜。檔名有編號的照編號排，沒有的照總譜的順序，改了聲部名稱跟著重排。
 打不開的檔放不進去，但它的聲部留在樂器表上，標缺。之後再放進來的檔以 add 併進同一首，人改過的都留著。
+
+一批是同一套的樂章時，曲名、作曲家與跟譜庫裡同名的怎麼放是整套共用的一份（About），改一次就都改了；各自一首時各有各的。
 
 使用範例：
     draft = ImportDraft.guessed([ScoreFile("/u/00-望春風-總譜.pdf", 15), ScoreFile("/u/01-望春風-高笙.pdf", 2)], "0312")
     draft.rename(draft.parts[0], "高音笙")
     draft.title = "望春風"
     if draft.ready: core.import_piece(draft.chosen())
+
+    batch = ImportBatch.guessed("四季", [(draft, movement_from("春")), (other, movement_from("夏"))], are_movements=True)
+    batch.drafts[0].composer = "彭修文"              # 整套都是
+    core.import_pieces([batch.chosen(answer)])
 """
 import os
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import List, Optional, Sequence
+from typing import Collection, List, Optional, Sequence, Tuple
 
 from core.catalog_import import PieceImport, VoiceImport
+from core.catalog_namesakes import Answer, Choice, Wanted, Way
 from core.constants import CompressionProblem
 from core.import_guess import FileGuess, Number, guess
+from core.movement_guess import MovementName, movement_from
 from core.paths import exact_path_key
 from core.score_order import names_an_instrument, orchestra_of, placement
 from core.voice_names import duplicate_rows, same_voice
@@ -32,6 +40,8 @@ class FileKind(Enum):
     SKIP = "skip"  # 不要
 
 
+# 寫在書名號外面的體裁
+_FORMS = ("組曲", "套曲")
 # 合併譜最多幾份、一份分譜不太會超過幾頁
 _MOST_COMBINED, _LONG_PART = 2, 8
 
@@ -44,10 +54,19 @@ class ScoreFile:
         path: 在哪裡
         pages: 頁數；打不開時為 0
         defect: 打不開的原因（ENCRYPTED 是要密碼，其他是壞掉）；打得開時為 None
+        folders: 放在這一首的哪一層層子資料夾裡；直接放著的是空的
+        origin: 使用者看得到的來源；從壓縮檔解開的跟 path 不同，省略時就是 path
     """
     path: str
     pages: int
     defect: Optional[CompressionProblem] = None
+    folders: Tuple[str, ...] = ()
+    origin: str = ""
+
+    @property
+    def key(self) -> str:
+        """同一份檔的比對鍵"""
+        return exact_path_key(self.origin or self.path)
 
 
 @dataclass(eq=False)
@@ -72,37 +91,105 @@ class DraftFile:
         """檔名"""
         return os.path.basename(self.file.path)
 
+    @property
+    def shown(self) -> str:
+        """清單上寫的：檔名，放在子資料夾裡的連同它：「總譜/春江花月夜.pdf」"""
+        return "/".join((*self.file.folders, self.name))
+
+
+@dataclass(eq=False)
+class About:
+    """是哪一首；同一套的樂章共用一份
+
+    Attributes:
+        title: 曲名
+        composer: 作曲家；不知道時為空字串
+        arranger: 編曲者；只在跟譜庫裡的同名時問
+        form: 體裁（組曲、套曲）；從資料夾名稱認出來的
+        choice: 跟譜庫裡同名的是什麼關係，人選到哪裡了
+    """
+    title: str
+    composer: str = ""
+    arranger: str = ""
+    form: str = ""
+    choice: Choice = Choice()
+
 
 class ImportDraft:
-    """要匯入的一首；title、composer 直接改，檔案經 set_kind 與 rename 改"""
+    """要匯入的一首，或一套裡的一個樂章；曲名、作曲家在 about，檔案經 set_kind 與 rename 改
 
-    def __init__(self, title: str, files: Sequence[DraftFile], skipped: int = 0):
+    Attributes:
+        about: 是哪一首
+        movement: 哪個樂章，照人打的；整首時為空字串
+        folder: 資料夾寫的曲名
+        skipped: 一起放進來、不是 PDF 而略過的有幾個
+    """
+
+    def __init__(self, title: str, files: Sequence[DraftFile], skipped: int = 0, folder: str = ""):
         """
         Args:
             title: 曲名
             files: 每一份檔
             skipped: 一起放進來、不是 PDF 而略過的有幾個
+            folder: 資料夾寫的曲名
         """
-        self.title = title
-        self.composer = ""
-        self.skipped = skipped
+        self.about = About(title)
+        self.movement = ""
+        self.folder, self.skipped = folder, skipped
         self._files = list(files)
 
     @classmethod
-    def guessed(cls, files: Sequence[ScoreFile], folder: str, skipped: int = 0) -> "ImportDraft":
+    def guessed(
+        cls, files: Sequence[ScoreFile], folder: str, skipped: int = 0, scores: Collection[int] = (),
+    ) -> "ImportDraft":
         """從檔名猜好的一首；打不開、又看不出是哪個聲部的檔先當成不要
 
         Args:
             files: 每一份 PDF
             folder: 它們所在的資料夾名稱
             skipped: 不是 PDF 而略過的有幾個
+            scores: 哪幾份放在「總譜」資料夾裡
         """
-        found = guess([os.path.basename(file.path) for file in files], folder)
+        found = guess([os.path.basename(file.path) for file in files], folder, scores)
         few = sum(not each.is_score for each in found.files) <= _MOST_COMBINED
         return cls(found.title, [
             DraftFile(file, _kind_of(file, each, few), each.voice, each.certain, each.number)
             for file, each in zip(files, found.files)
-        ], skipped)
+        ], skipped, folder)
+
+    @property
+    def title(self) -> str:
+        """曲名"""
+        return self.about.title
+
+    @title.setter
+    def title(self, words: str):
+        """改曲名；跟哪一首同名要重新選，從資料夾認出來的體裁也不算了"""
+        if words != self.about.title:
+            self.about.title, self.about.form, self.about.choice = words, "", Choice()
+
+    @property
+    def composer(self) -> str:
+        """作曲家"""
+        return self.about.composer
+
+    @composer.setter
+    def composer(self, words: str):
+        """改作曲家；選了「就是哪一首」的要重新選，選了「只是同名」的正是要改它，留著"""
+        if words != self.about.composer:
+            self.about.composer = words
+            if self.about.choice.way is not Way.NAMESAKE:
+                self.about.choice = Choice()
+
+    @property
+    def wanted(self) -> Wanted:
+        """要放進來的是哪一首，跟譜庫裡的比"""
+        return Wanted(self.title, self.composer, self.about.arranger)
+
+    @property
+    def full_title(self) -> str:
+        """曲名，連同樂章：「四季 Ⅰ 春」"""
+        return " ".join(filter(None, (self.title.strip(), movement_from(self.movement).text)))
 
     @property
     def files(self) -> List[DraftFile]:
@@ -180,10 +267,10 @@ class ImportDraft:
         Returns:
             多了幾份，連同換好了的
         """
-        here = {exact_path_key(file.file.path): file for file in self._files}
+        here = {file.file.key: file for file in self._files}
         new, repaired = [], 0
         for each in other._files:
-            known = here.get(exact_path_key(each.file.path))
+            known = here.get(each.file.key)
             if known is None:
                 new.append(each)
                 continue
@@ -217,15 +304,98 @@ class ImportDraft:
                     old.kind = FileKind.SKIP
         self._files.append(file)
 
-    def chosen(self) -> PieceImport:
-        """照現在的樣子匯入要放什麼；打不開的檔不放，它的聲部是缺譜"""
+    def chosen(self, answer: Optional[Answer] = None) -> PieceImport:
+        """照現在的樣子匯入要放什麼；打不開的檔不放，它的聲部是缺譜
+
+        Args:
+            answer: 跟譜庫裡同名的怎麼放（Question.answer）
+        """
         def path(file: Optional[DraftFile]) -> str:
             """放得進去的檔在哪裡"""
             return file.file.path if file is not None and file.file.defect is None else ""
         return PieceImport(
             self.title.strip(), self.composer.strip(), path(self.score),
             tuple(VoiceImport(file.voice, path(file)) for file in self.parts), tuple(filter(None, map(path, self.combined))),
+            self.about.arranger.strip(), self.about.form, movement_from(self.movement) if self.movement.strip() else None, answer,
         )
+
+
+class ImportBatch:
+    """一起放進來的好幾首：同一套的樂章，或各自一首；只有一首的也是一批"""
+
+    def __init__(self, title: str, drafts: Sequence[ImportDraft], movements: Sequence[MovementName], is_suite: bool):
+        """
+        Args:
+            title: 是同一套時的曲名
+            drafts: 每一首
+            movements: 資料夾寫的各是哪個樂章；看不出來時整個是樂章名稱
+            is_suite: 先當成同一套
+        """
+        self.drafts, self._movements = list(drafts), {id(draft): movement for draft, movement in zip(drafts, movements)}
+        self._own = {id(draft): draft.about for draft in drafts}
+        self._whole, self.is_suite = About(*_title_and_form(title)), False
+        self.set_suite(is_suite)
+
+    @classmethod
+    def guessed(cls, title: str, drafts: Sequence[Tuple[ImportDraft, MovementName]], are_movements: bool) -> "ImportBatch":
+        """讀進來的一批；資料夾名稱看得出是樂章，或每個資料夾的檔名都寫同一首的，先當成同一套
+
+        Args:
+            title: 上一層資料夾寫的曲名
+            drafts: 每一首，與它的資料夾寫的是哪個樂章
+            are_movements: 從資料夾名稱就看得出是同一套
+        """
+        titles = {draft.title for draft, _movement in drafts}
+        in_files = len(titles) == 1 and all(draft.title != draft.folder for draft, _movement in drafts)
+        if in_files or len(titles) == 1 and len(drafts) == 1 and not are_movements:
+            title, = titles
+        return cls(
+            title, [draft for draft, _movement in drafts], [movement for _draft, movement in drafts],
+            are_movements or in_files and len(drafts) > 1,
+        )
+
+    @property
+    def can_be_suite(self) -> bool:
+        """有好幾首，或已經當成一套：可以說是不是同一套"""
+        return len(self.drafts) > 1 or self.is_suite
+
+    @property
+    def ready(self) -> bool:
+        """每一首都有放得進去的譜，也沒有兩個同一個樂章的"""
+        return all(draft.ready for draft in self.drafts) and not self.repeats_a_movement
+
+    @property
+    def repeats_a_movement(self) -> bool:
+        """有兩個是同一個樂章的，或都沒寫樂章"""
+        movements = [movement_from(draft.movement).text for draft in self.drafts]
+        return self.is_suite and len(set(movements)) < len(movements)
+
+    def set_suite(self, on: bool) -> None:
+        """當成同一套的樂章，或各自一首；人打過的作曲家帶過去"""
+        composer = self.drafts[0].composer if self.drafts else ""
+        self.is_suite = on
+        self._whole.composer = self._whole.composer or composer
+        for draft in self.drafts:
+            folder = self._movements[id(draft)].text
+            draft.about = self._whole if on else self._own[id(draft)]
+            draft.composer = draft.composer or composer
+            draft.movement = (draft.movement or folder) if on else "" if draft.movement == folder else draft.movement
+
+    def remove(self, draft: ImportDraft) -> None:
+        """不匯入這一首，或它匯入好了"""
+        self.drafts.remove(draft)
+
+    def chosen(self, answer: Optional[Answer] = None) -> List[PieceImport]:
+        """整套要放什麼（ImportDraft.chosen）"""
+        return [draft.chosen(answer) for draft in self.drafts]
+
+
+def _title_and_form(title: str) -> Tuple[str, str, str, str]:
+    """整套的資料夾名稱分成曲名與體裁，照 About 的先後：「春天組曲」是《春天》，體裁是組曲"""
+    for form in _FORMS:
+        if title.endswith(form) and title != form:
+            return title[:-len(form)].strip(), "", "", form
+    return title, "", "", ""
 
 
 def _kind_of(file: ScoreFile, found: FileGuess, few: bool) -> FileKind:

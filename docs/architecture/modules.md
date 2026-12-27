@@ -103,6 +103,10 @@
 | 曲名與人名依筆畫排 | `core/strokes.py` 的 `stroke_key`；筆畫資料是 `core/stroke_table.py`，授權要求的出處在 `about.stroke_data`，「關於」寫出來 |
 | 樂章的編號（「4」「IV」「四」都寫成「Ⅳ」）、「春天 Ⅳ 水鄉綠野」與節目單上「《春天》組曲 Ⅰ、Ⅲ、Ⅳ」的寫法（新視窗） | `core/movement_names.py` 的 `movement_numeral`、`movement_title`、`program_line`；聲部名稱結尾的編號是另一回事，見 `core/voice_names.py` |
 | 從檔名猜曲名、總譜與聲部（新視窗的匯入） | `core/import_guess.py` 的 `guess`；舊畫面用 `core/template_engine.py` |
+| 一起放進來的資料夾各是哪一首、哪幾個是同一套的樂章；解開壓縮檔 | `core/import_folders.py` 的 `folder_batches`；`services/archives.py` 的 `Archives` |
+| 從名稱認出是第幾樂章、照樂章排先後、對到譜庫裡的哪個樂章 | `core/movement_guess.py` |
+| 要放進來的跟譜庫裡同名時要問什麼、答了沒有 | `core/catalog_namesakes.py` 的 `question`，畫面經 `CatalogView.question` |
+| 寬鬆比對文字（不看標點、空白與大小寫） | `core/loose_words.py` |
 | 新視窗（#155，`ui/app/`）的外觀：顏色、對齊線、字級、按鈕種類與尺寸 | `ui/app/look.py`；現在用哪一組顏色全程式一份，`dress` 換上、`colors()` 讀。圖示在 `ui/app/icons.py`，照現在的顏色上色。規則見 [CODING_STANDARDS.md](../../CODING_STANDARDS.md) 的「介面」 |
 | 新視窗的文字、按鈕、欄位、選單、開關、卡片、標題列與一整頁 | `ui/app/parts.py`：換語言、換外觀與 Enter 都由元件自己處理，按鈕放不下時以 `show_icon` 只留字；幾件事寫成一行用 `beside`，在一個地方打開選單用 `open_menu`（可以有下一層），一塊地方沒有東西可看時以 `EmptyPlace` 寫怎麼了、為什麼；改了就存的欄位給 `Field` 的 `saves`，什麼時候算離開、Esc、Ctrl+Z 是誰的都由它處理 |
 | 新視窗核對「還是人看到的那一份嗎」：按下、打開選單、拖進來到真的要做之間，背後換了內容就說一聲、不做 | `ui/app/seen.py`：`Sight.of_rows`（樂器表的幾列，連同名稱與譜）、`of_row_there`（只看那一列還在不在）、`of_piece`（打開的那一首）記下人看到的，得到一個 `Seen`，交給 `PushButton.watch`、`open_menu` 的 `seen` 或 `DropSpot.seen`，由它們核對；選了才做的動作不必自己再看。中間又等了人的（選檔），等到之後以 `Seen.only` 包一次。自己畫的清單按下時說好做什麼用 `DrawnList._promise` |

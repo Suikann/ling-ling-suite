@@ -12,6 +12,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_import import PieceExists, PieceImport, VoiceImport
+from core.catalog_namesakes import Asks, Wanted
 from core.catalog_pages import CatalogContent, missing_text
 from core.catalog_state import unpacked
 from core.constants import LOCALE_ZH_TW
@@ -324,11 +325,10 @@ class TestSameTitle(CoreTestCase):
         for composer in ("", "盧亮輝", " 盧亮輝"):
             with self.subTest(composer=composer):
                 draft.composer = composer
-                self.assertTrue(core.view.has(" 四季", composer))
+                self.assertIs(core.view.question(Wanted(" 四季", composer)).asks, Asks.WAY)
                 with self.assertRaises(PieceExists):
                     core.import_piece(draft.chosen())
         draft.composer = "彭修文"
-        self.assertFalse(core.view.has("四季", "彭修文"))
         core.import_piece(draft.chosen())
         self.assertEqual([(entry.title, entry.composer) for entry in self.open().view.pieces], [("四季", "盧亮輝"), ("四季", "彭修文")])
 
