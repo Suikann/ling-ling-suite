@@ -179,6 +179,16 @@ class TestHere(ThrownCase, CoreTestCase):
         self.core.undo()
         self.assertEqual((self.core.view.pieces, self.core.thrown), ((), ()))
 
+    def test_a_voice_added_beside_one_does_not_count_as_replacing_its_score(self):
+        """加在旁邊時只記下它排在哪裡，譜沒有動；之後復原放上的譜，不會列成換掉的"""
+        added = self.core.add_voice(self.piece.id, "", "中胡", self.voice(3).part_id)
+        self.core.put_score(self.piece.id, "", added, self.new_score())
+        self.core.add_voice(self.piece.id, "", "新笛", self.voice(0).part_id)
+        self.assertEqual(self.core._state.thrown, ())
+        for _step in range(2):
+            self.core.undo()
+        self.assertEqual(self.listed(self.core), [])
+
     def test_it_can_be_taken_back_only_once(self):
         self.core.drop_score(self.voice(0).part_id)
         mark = self.core.thrown[0].mark

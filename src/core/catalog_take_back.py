@@ -122,7 +122,11 @@ def _only(before: Rows, removed: Set[Place]) -> Step:
 
 def _lost_scores(step: Step, before: Rows, after: Rows) -> List[RowChange]:
     """聲部還在、譜不在譜庫裡了的，登記的三欄改了什麼"""
-    changed = [change.row_id for change in step.changes if change.sheet == SHEET_PARTS and change.after is not None]
+    # 前後一樣的沒有改，只是記下當時排在哪裡
+    changed = [
+        change.row_id for change in step.changes
+        if change.sheet == SHEET_PARTS and change.after is not None and change.before != change.after
+    ]
     parts = before[SHEET_PARTS]
     placed = {row["md5"] for row_id, row in after[SHEET_PARTS].items() if parts.get(row_id) is not row and parts.get(row_id) != row}
     found = []

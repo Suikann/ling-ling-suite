@@ -173,6 +173,32 @@ class TestScoreTakenOff(unittest.TestCase):
         self.assertEqual(arrived.rows[SHEET_PARTS]["t1"]["drive_file_id"], "")
         self.assertEqual((arrived.uploads, arrived.known_on_drive), ({"t1": "f1"}, {"t1": ["m1"]}))
 
+    def test_a_file_that_now_belongs_to_another_voice_is_not_used_again(self):
+        """譜連同登記的檔給了「曲笛」（舊版登記、不知道內容的這樣換）：「梆笛」之後放上別的，不能寫進同一個檔"""
+        def of(given: dict, taker: dict) -> dict:
+            """「梆笛」與「曲笛」各是這樣"""
+            rows = self.state(**given).rows
+            added = content(SHEET_PARTS, t2={"edition_id": "e1", "instrument_name": "曲笛", **taker})[SHEET_PARTS]
+            return {**rows, SHEET_PARTS: {**rows[SHEET_PARTS], **added}}
+
+        def changed(before: CatalogState, given: dict, taker: dict) -> CatalogState:
+            """人改成這樣之後"""
+            return with_changes(before, of(given, taker), None, lambda _md5: True)
+        score = {"drive_file_id": "f1", "md5": "m1"}
+        before = CatalogState("zh_TW", of(score, {}))
+        for name, state in (
+            ("給出去", changed(before, {}, score)), ("先刪掉再給", changed(changed(before, {}, {}), {}, score)),
+            ("一起放上別的", changed(before, {"md5": "m2"}, score)),
+        ):
+            with self.subTest(name=name):
+                self.assertNotIn("f1", state.uploads.get("t1", ""))
+                filled = changed(state, {"md5": "m2"}, score)
+                self.assertEqual([each.file_id for each in wanted_uploads(filled, None) if each.place.part_id == "t1"], [""])
+        sending = CatalogState("zh_TW", of({"drive_file_id": "f1", "md5": "m2"}, {}), uploads={"t1": "f1"})
+        upload, = wanted_uploads(sending, None)
+        arrived = with_uploaded(changed(sending, {"md5": "m3"}, {"drive_file_id": "f1", "md5": "m2"}), upload, DriveFile("f1", "甲.pdf", md5="m2"))
+        self.assertEqual(arrived.rows[SHEET_PARTS]["t1"]["drive_file_id"], "", "傳到一半時給了別人")
+
     def test_a_score_taken_off_on_the_other_computer_is_found_again_too(self):
         before = self.state(drive_file_id="f1", md5="m1")
         off = with_merged(before, self.state().rows, self.state().rows, lambda _md5: False)
