@@ -5,7 +5,8 @@
 記在 CatalogState 的 drive_bin：檔（資料夾前面加 FOLDER）→ 什麼時候丟的，還沒看過的是空字串。同一個檔該丟還是該拿回來不必另外記，
 看它現在有沒有人登記：人刪掉又馬上復原、丟到一半又拿回來，最後都照譜庫的樣子。
 
-誰丟：在哪一台電腦刪的由那一台丟，等試算表上也刪掉了才丟。別台刪掉的，只有這台電腦傳上去、試算表還不知道的那個檔才由這台丟。
+誰丟：在哪一台電腦刪的由那一台丟，等試算表上也刪掉了才丟。寫進試算表時蓋掉別台剛登記、這台還沒看過的檔也算（with_overwritten）。
+別台刪掉的，只有這台電腦傳上去、試算表還不知道的那個檔才由這台丟。
 丟過的檔後來又登記了（別台電腦拿回來的，這台剛好晚一步才丟），也由這裡拿回來。
 
 這裡的函式都不改東西：吃一份 CatalogState，交出另一份，由譜庫核心一次寫下。
@@ -75,6 +76,18 @@ def with_others_change(before: CatalogState, after: CatalogState, base: Rows) ->
     return _with_bin(after, {*(key for key in lost if key not in known), *(key for key in back if key in after.drive_bin)})
 
 
+def with_overwritten(state: CatalogState, there: Rows, written: Rows) -> CatalogState:
+    """要寫進試算表了：寫下去之後就沒有登記的檔，寫好了要丟
+
+    Args:
+        state: 這台電腦的譜庫
+        there: 寫之前 Google 上的
+        written: 寫之後的
+    """
+    lost = _registered(there) - _registered(written) - _used(state)
+    return _with_bin(state, {key for key in lost if key not in state.drive_bin})
+
+
 def _with_bin(state: CatalogState, keys: Iterable[str]) -> CatalogState:
     """這幾個要看一下"""
     found = dict.fromkeys(keys, "")
@@ -113,7 +126,7 @@ def _has_content(rows: Rows, part_id: str) -> bool:
 def bin_tasks(state: CatalogState, base: Optional[Rows]) -> List[BinTask]:
     """要丟、要拿回來的，檔在資料夾前面：資料夾要等裡面的都丟了才看得出是不是空的
 
-    試算表上還登記著的先不丟：還沒送出去，或跟別台電腦改到同一處、還沒選。
+    試算表上還登記著的先不丟：還沒送出去、不知道寫進去了沒有，或跟別台電腦改到同一處、還沒選。
 
     Args:
         state: 這台電腦的譜庫
@@ -128,7 +141,7 @@ def bin_tasks(state: CatalogState, base: Optional[Rows]) -> List[BinTask]:
     parts = {part["drive_file_id"]: part_id for part_id, part in state.rows[SHEET_PARTS].items() if part["drive_file_id"]}
     tasks = [
         BinTask(key, key in used, score_place(state.rows, parts[key]) if key in parts else None)
-        for key, at in state.drive_bin.items() if at == "" and (key in used or key not in held)
+        for key, at in state.drive_bin.items() if at == "" and (key in used or key not in held and not state.sent)
     ]
     files = [task for task in tasks if not task.is_folder]
     waits = any(at == "" and not key.startswith(FOLDER) for key, at in state.drive_bin.items())

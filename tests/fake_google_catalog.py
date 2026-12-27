@@ -882,6 +882,10 @@ class FakeDrive:
         """第 number 次上傳（upload，從 1 起算）丟出 kind 類的錯誤；applied 時照常上傳之後才丟出（回應沒收到）"""
         self._upload_failures[number] = (kind, applied)
 
+    def mend_uploads(self) -> None:
+        """排好的上傳失敗都不要了"""
+        self._upload_failures.clear()
+
     def fail_create_folder(self, number: int, kind: CatalogErrorKind, applied: bool = False) -> None:
         """第 number 次建資料夾（create_folder，從 1 起算）丟出 kind 類的錯誤；applied 時照常建好之後才丟出（回應沒收到）"""
         self._folder_failures[number] = (kind, applied)

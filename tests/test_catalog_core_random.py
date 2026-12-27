@@ -588,8 +588,8 @@ class Round(GoogleCoreTestCase):
             self.check_what_it_says(each)
 
     def sync(self) -> None:
-        """兩台都再讀一次、送完；第二次看得到另一台後來送的。之後就安靜下來，不會一直問 Google"""
-        for _again in range(2):
+        """兩台都再讀幾次、送完：看得到另一台後來送的，看到之後又接著傳的也要看得到。之後就安靜下來，不會一直問 Google"""
+        for _again in range(4):
             for each in self.computers:
                 each.core.start()
             self.jobs.advance(120)

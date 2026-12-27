@@ -38,7 +38,9 @@ from core.catalog_conflicts import Conflict, still_open
 from core.catalog_constants import CHANGED_ON_SHEET, NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_PARTS, STAMPS
 from core.catalog_cuts import CutDraft, cut_made, still_kept, take_cut
 from core.catalog_decisions import Decision, Picked, Retyped
-from core.catalog_drive_bin import bin_tasks, unseen_files, with_others_change, with_own_change, without_old
+from core.catalog_drive_bin import (
+    bin_tasks, unseen_files, with_others_change, with_overwritten, with_own_change, without_old,
+)
 from core.catalog_edits import SheetEdits
 from core.catalog_elsewhere import Elsewhere, FromPages, TakenItem, ToChoose, Unread, removal_of
 from core.catalog_elsewhere import found as found_elsewhere
@@ -58,7 +60,7 @@ from core.catalog_taken import Taken, with_taken
 from core.catalog_thrown import without_expired
 from core.catalog_trouble import Trouble, TroubleKind
 from core.catalog_undo import joined, reverted, step_between, with_merged_composers
-from core.catalog_unsent import Outgoing, outgoing, settled, unsent_places
+from core.catalog_unsent import Outgoing, outgoing, settled, unsent_places, written
 from core.catalog_unsent_scores import (
     held_parts, still_wanted, unmarked_parts, wanted_uploads, with_changes, with_merged, without_ours,
 )
@@ -940,7 +942,8 @@ class CatalogCore(ScoreActions):
             # 合好之後登記的檔可能換成別台傳的那一個了：這台電腦的內容還沒放進去的，先不說它就在裡面
             held = held_parts(with_merged(self._state, found.both.rows, found.both.base, self._has_score))
             out = outgoing(found.both, remote, held)
-            changed = self._keep_read(replace(self._with_composers_of(found), rows=found.rows, sent=out.sent), found.base)
+            state = replace(self._with_composers_of(found), rows=found.rows, sent=out.sent)
+            changed = self._keep_read(with_overwritten(state, remote, written(remote, out)), found.base)
         if changed:
             self._tell()
         return _Delivery(found, out, remote, tabs)

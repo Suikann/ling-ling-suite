@@ -469,6 +469,49 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
         self.settled()
         self.assertEqual(self.file_of(voice.part_id), file_id)
 
+    def not_registered_yet(self):
+        """甲補上一份譜，乙讀到時還沒傳好，不知道在哪個檔；乙斷線之後甲才登記
+
+        Returns:
+            乙（斷線中）、那個聲部的編號
+        """
+        part_id = self.core.add_voice(self.piece.id, "", "中胡")
+        self.settled()
+        other = self.started("乙")
+        for number in range(1, 40):  # 沒有照平常回應，試幾次就先不傳
+            self.google.drive.fail_upload(number, CatalogErrorKind.OTHER)
+        self.core.put_score(self.piece.id, "", part_id, self.new_score())
+        while not self.row_of(SHEET_PARTS, id=part_id)["md5"]:
+            self.jobs.advance(1)
+        other.look()
+        self.jobs.step()
+        other.stop()
+        self.google.drive.mend_uploads()
+        self.core.start()
+        self.assertEqual(other._state.rows[SHEET_PARTS][part_id]["drive_file_id"], "")
+        self.settled()
+        return other, part_id
+
+    def test_a_file_registered_meanwhile_is_thrown_away_by_the_one_that_deletes_it(self):
+        other, part_id = self.not_registered_yet()
+        file_id = self.file_of(part_id)
+        other.drop_score(part_id)
+        other.start()
+        self.jobs.advance(60)
+        self.settled(other)
+        self.assertEqual((self.file_of(part_id), self.google.drive.is_trashed(file_id)), ("", True))
+
+    def test_put_back_by_one_that_never_knew_the_file(self):
+        """乙刪掉再復原，放回來的那一列不知道是哪個檔：知道的那一台接回去，連結不變"""
+        other, part_id = self.not_registered_yet()
+        file_id = self.file_of(part_id)
+        other.drop_score(part_id)
+        for change in (other.start, other.undo, self.core.look, other.look):
+            change()
+            self.jobs.advance(60)
+        self.settled()
+        self.assertEqual(self.file_of(part_id), file_id)
+
     def test_files_that_cannot_be_thrown_away_do_not_stop_the_rest(self):
         self.google.drive.fail_trash(1, CatalogErrorKind.NO_PERMISSION)
         self.core.remove_piece(self.piece.id)

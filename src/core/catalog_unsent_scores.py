@@ -163,6 +163,9 @@ def with_merged(state: CatalogState, rows: Rows, base: Rows, is_here: Callable[[
             is_found = is_here(part["md5"]) or is_left and uploads.get(part_id)
             if part_id in uploads and not part["drive_file_id"] and not is_found:
                 del uploads[part_id]
+            thrown = _thrown_file(state, part_id, part["md5"]) if part["md5"] and not part["drive_file_id"] else ""
+            if thrown and part_id not in uploads and all(row["drive_file_id"] != thrown for row in rows[SHEET_PARTS].values()):
+                uploads[part_id] = thrown  # 別台放回來的那一份，這台知道原本是哪個檔：看一下，登記回去
             continue
         if not part["md5"] or old["drive_file_id"] in ("", part["drive_file_id"]):
             continue
@@ -173,6 +176,12 @@ def with_merged(state: CatalogState, rows: Rows, base: Rows, is_here: Callable[[
             known.pop(part_id, None)
     uploads = still_wanted(uploads, rows, base, known)
     return replace(state, rows=rows, uploads=uploads, known_on_drive=still_known(known, rows, base, uploads, state.drive_bin))
+
+
+def _thrown_file(state: CatalogState, part_id: str, md5: str) -> str:
+    """一個聲部換掉、刪掉過的這份內容原本在哪個 Drive 檔；不知道時是空字串"""
+    scores = (each.score for each in state.thrown if each.row_id == part_id and each.score is not None)
+    return next((score["drive_file_id"] for score in scores if score["md5"] == md5), "")
 
 
 def _remembered(state: CatalogState, after: Rows) -> Dict[str, str]:

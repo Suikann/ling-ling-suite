@@ -165,10 +165,10 @@ class ScoreActions:
             拿回來的是什麼
 
         Raises:
-            NotThere: 已經拿回來了、過期了，或放不回去
+            NotThere: 已經拿回來了、過期了、放不回去，或只有一份譜而它已經沒有了
         """
         entry = next((each for each in self.thrown if each.mark == mark), None)
-        if entry is None:
+        if entry is None or entry.is_score and lost:
             raise NotThere(mark)
 
         def back(state: CatalogState) -> Tuple[CatalogState, ThrownEntry]:
