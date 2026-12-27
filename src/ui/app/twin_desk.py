@@ -26,14 +26,14 @@ class TwinDesk(QObject):
     """別台也加了同一首的"""
 
     def __init__(
-        self, core: CatalogCore, window: "AppWindow", open_piece: Callable[[str, str, str], Any], leave: Callable[[], Any],
+        self, core: CatalogCore, window: "AppWindow", open_piece: Callable[[str, str, str], bool], leave: Callable[[], Any],
         failed: Callable[[Exception], Any],
     ):
         """
         Args:
             core: 譜庫核心
             window: 主視窗；提示經它的 set_notice
-            open_piece: 打開一首（曲目，樂章，版本）
+            open_piece: 打開一首（曲目，樂章，版本）；離不開現在那一頁時回傳 False
             leave: 離開選哪一種的那一頁，回到打開的那一首
             failed: 寫不進去時說原因
         """
@@ -88,8 +88,7 @@ class TwinDesk(QObject):
             piece_id: 自己的哪一首；省略時是第一首要選的
         """
         twin = next((each for each in self._core.twins if piece_id in ("", each.piece_id)), None)
-        if twin is not None:
-            self._open_piece(twin.piece_id, "", "")
+        if twin is not None and self._open_piece(twin.piece_id, "", ""):
             self._stack.setCurrentWidget(self._place)
             self.page.show_twin(twin)
         self.tell()

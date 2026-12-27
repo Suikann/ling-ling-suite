@@ -5,6 +5,7 @@
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
@@ -17,6 +18,7 @@ from core.piece_info import InfoField
 from tests.catalog_core_case import read_as_one, score_folder
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.test_elsewhere_window import ElsewhereWindowTestCase
+from ui.app.parts import Field
 from ui.app.window import Place
 
 TITLE = "陽關三疊"
@@ -70,6 +72,19 @@ class TestTwins(ElsewhereWindowTestCase):
         self.other.start()
         self.pass_time()
         self.assertEqual([entry.title for entry in self.other.view.pieces].count(TITLE), 1)
+
+    def test_what_was_typed_and_cannot_be_stored_stays_on_screen(self):
+        """曲目資訊打的字寫不進這台電腦時，按上方的提示也不離開"""
+        window = self.meet()
+        self.click(window, "曲目資訊")
+        field = next(each for each in window.findChildren(Field) if each.accessibleName() == "備註" and each.isVisible())
+        field.setFocus()
+        self.type_words(field, "定弦低半音")
+        with patch.object(self.core._store, "save", side_effect=OSError("disk full")):
+            self.click(window, "選是哪一種")
+            self.assertEqual((field.isVisible(), field.text()), (True, "定弦低半音"))
+        self.click(window, "選是哪一種")
+        self.assertIn("兩首同名的", self.words_on(window))
 
     def test_what_differs_is_chosen_one_by_one(self):
         """兩邊都寫了備註而不同：選了留哪一個才能按「好」；選成不是同一首就不必選"""

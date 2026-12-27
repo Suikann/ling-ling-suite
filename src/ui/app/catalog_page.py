@@ -629,11 +629,14 @@ class CatalogPage(QWidget):
         """打開來選是哪一種；沒有要選的時候不做"""
         self._twins.open()
 
-    def _come_to(self, piece_id: str, movement_id: str, edition_id: str):
-        """從別頁或上方的提示打開一首"""
+    def _come_to(self, piece_id: str, movement_id: str, edition_id: str) -> bool:
+        """從別頁或上方的提示打開一首；打的字寫不進這台電腦時留在曲目資訊，回傳 False"""
         self.wanted.emit()
+        if not self.may_leave_info():
+            return False
         self.open_piece(piece_id, movement_id, edition_id)
         self._list_pieces()
+        return True
 
     def _come_back_from_twin(self):
         """選好了，或之後再選：回到打開的那一首"""
