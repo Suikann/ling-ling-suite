@@ -386,6 +386,42 @@ class TestTwoComputers(ElsewhereTestCase):
         self.assertEqual(self.here_row(SHEET_PIECES, self.id, self.there)["notes"], "這台打的")
         self.assert_same_as_google(self.here)
 
+    def check_everywhere(self, movement_id: str, part_ids: set, has_movement: bool) -> None:
+        """都送完、都看過之後，兩台與 Google 都一樣：分譜都在，在那個樂章裡或算整首的"""
+        for _again in range(2):
+            self.jobs.advance(60)
+            self.look(self.there)
+            self.look()
+        for core in (self.here, self.there):
+            rows = self.kept(core).rows
+            self.assertEqual(movement_id in rows[SHEET_MOVEMENTS], has_movement)
+            self.assertLessEqual(part_ids, rows[SHEET_PARTS].keys(), "分譜不見了")
+            self.assertEqual({rows[SHEET_PARTS][each]["movement_id"] for each in part_ids}, {movement_id if has_movement else ""})
+            self.assertEqual((core.status.kind, core.elsewhere.to_choose), (StatusKind.COMPLETE, ()))
+            self.assert_same_as_google(core)
+
+    def test_a_movement_made_whole_again_while_a_voice_in_it_changed_there_asks_nothing(self):
+        """一台把唯一的樂章改回整首，另一台改了裡面一個聲部：聲部已經移出那個樂章，兩邊改的是不同的事，不問，兩個都留著"""
+        for here_first in (True, False):
+            with self.subTest(here_first=here_first):
+                self.doCleanups()
+                self.setUp()
+                self.here.set_info(self.id, "", self.here.view.piece(self.id).edition_id, InfoField.MOVEMENT, "水鄉綠野")
+                self.jobs.advance(30)
+                self.look(self.there)
+                movement, = self.here.view.piece(self.id).places
+                part_ids = {row["id"] for row in self.rows_of(SHEET_PARTS) if row["movement_id"] == movement.id}
+                part_id = self.there.view.piece(self.id).voices[0].part_id
+                self.there.set_headcount(part_id, Headcount(3))
+                self.here.set_info(self.id, movement.id, "", InfoField.MOVEMENT, "")
+                for core in (self.here, self.there) if here_first else (self.there, self.here):
+                    core.send_now()
+                    self.jobs.advance(30)
+                    self.assertEqual((self.asked(self.here), self.asked(self.there)), ([], []))
+                self.check_everywhere(movement.id, part_ids, has_movement=False)
+                for core in (self.here, self.there):
+                    self.assertEqual(self.here_row(SHEET_PARTS, part_id, core)["headcount_min"], "3")
+
     def test_an_order_both_changed_is_one_question_with_the_voices_in_order(self):
         titled = [f"0{number}-月兒高-{voice}.pdf" for number, voice in enumerate(("梆笛", "曲笛", "新笛"), start=1)]
         piece = self.import_into(self.here, self.folder("月兒高", *titled))

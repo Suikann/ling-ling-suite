@@ -195,6 +195,17 @@ class TestDeletedAsAWhole(unittest.TestCase):
         both = merged(old, here, there)
         self.assertEqual((set(both.rows[SHEET_EDITIONS]), set(both.rows[SHEET_PARTS])), ({"e2"}, {"t2"}), "沒有版本的分譜不留")
 
+    def test_a_part_moved_out_of_the_deleted_movement_is_no_reason_to_keep_it(self):
+        """一邊把樂章改回整首，另一邊改了裡面的分譜：不必問，兩邊改的都在"""
+        parts = {"t1": {"edition_id": "e1", "movement_id": "m1"}}
+        song = {"pieces": {"p1": {"title": "春天"}}, "editions": {"e1": {"piece_id": "p1"}}, "movements": {"m1": {"piece_id": "p1"}}}
+        old, changed = whole(**song, parts=parts), whole(**song, parts={"t1": {**parts["t1"], "notes": "改過的"}})
+        moved = whole(**{**song, "movements": {}}, parts={"t1": {"edition_id": "e1"}})
+        for here, there in ((moved, changed), (changed, moved)):
+            both = merged(old, here, there)
+            part = both.rows[SHEET_PARTS]["t1"]
+            self.assertEqual((both.conflicts, both.rows[SHEET_MOVEMENTS], part["movement_id"], part["notes"]), ((), {}, "", "改過的"))
+
     def test_what_has_nothing_to_do_with_it_is_deleted(self):
         old = whole(**self.SONG)
         here = self.changed(parts={"t1": {"notes": "這裡改的"}})

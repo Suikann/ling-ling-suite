@@ -82,7 +82,7 @@ def kept_trees(
     """deleted 那一邊刪掉的列裡，因為 kept 那一邊改過或加了東西而要一起留著的，一處一組；最上面的那一列在前
 
     kept 那一邊加在它們底下的新列也在裡面：上面的還沒選好，放不進去。兩邊都還在、因為它才要留的那一列也是：先送出去的話，下一次就
-    看不出為什麼要留了。
+    看不出為什麼要留了。deleted 那一邊已經把它移出刪掉的那一列（樂章改回整首）的不算：它不需要那個樂章，兩邊改的照平常一格一格合。
 
     Args:
         base: 上次同步時的樣子
@@ -110,13 +110,20 @@ def kept_trees(
     for place, row in gone.items():
         if is_changed(place[0], base[place[0]][place[1]], row):
             climb(place)
+
+    def still_under(sheet: str, row_id: str, row: Row) -> List[Place]:
+        """屬於的列裡，去掉 deleted 那一邊已經把它移出去的"""
+        old, there = base[sheet].get(row_id), deleted[sheet].get(row_id)
+        moved = set() if old is None or there is None else {*owners_of(sheet, old)} - {*owners_of(sheet, there)}
+        return [each for each in owners_of(sheet, row) if each not in moved]
     for sheet, rows in kept.items():
         for row_id, row in rows.items():
             place, old = (sheet, row_id), base[sheet].get(row_id)
             if place not in gone and (old is None or row != old and is_changed(sheet, old, row)):
-                for each in owners_of(sheet, row):
+                owners = still_under(sheet, row_id, row)
+                for each in owners:
                     climb(each)
-                if place not in new and found.intersection(owners_of(sheet, row)):
+                if place not in new and found.intersection(owners):
                     new[place] = row
     if not found:
         return []
