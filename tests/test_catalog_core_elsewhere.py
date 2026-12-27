@@ -24,7 +24,7 @@ from tests.catalog_core_case import GoogleCoreTestCase
 from tests.synthetic_pdfs import numbered_pdf
 
 # 移除時，譜的檔會怎樣
-TRASHED = "Drive 上的檔進垃圾桶，留 30 天"
+TRASHED = "檔案進 Drive 垃圾桶，留 30 天"
 
 
 def said(words) -> str:
