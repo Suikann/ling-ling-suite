@@ -51,7 +51,7 @@ from core.catalog_folder_todo import (
     FolderRename, NewFolder, pending_folders, pending_renames, record_folders, record_renames,
 )
 from core.catalog_headers import column_letter, header_locale, header_row, tables_locale
-from core.catalog_layout import LayoutChange, SheetState, is_internal, layout_change, renamed_pages
+from core.catalog_layout import REPLACED_SHEETS, LayoutChange, SheetState, is_internal, layout_change, renamed_pages
 from core.catalog_models import DriveFile
 from core.catalog_numbering import require_numbered
 from core.catalog_page_compare import PageChanges, PageReading, PageRecord
@@ -542,7 +542,7 @@ class _PageUpdates:
         after = [*sheets, *(SheetState(sheet, is_internal(sheet), is_internal(sheet)) for sheet in batch.created)]
         for new_page in self.new_pages:
             after.insert(new_page.index, SheetState(new_page.page.title))
-        self.layout = layout_change(after)
+        self.layout = layout_change(after, REPLACED_SHEETS if self._by_core else ())
         if SHEET_MENU in batch.created:
             for title, layout in self._layouts.items():
                 if any(column.menu and column.menu[0] == SHEET_MENU for column in layout.page.columns):

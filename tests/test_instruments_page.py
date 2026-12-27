@@ -1,0 +1,220 @@
+# -*- coding: utf-8 -*-
+"""
+「樂器」那一頁：列出譜庫用到的與改過的，在試算表上改的收得進來；聲部名稱寫英文時，試算表與 Drive 上的檔名都跟著換
+"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+from core.catalog_constants import (
+    CLUB_SETTING_VOICE_LANGUAGE, SHEET_CLUB_SETTINGS, SHEET_INSTRUMENTS, SHEET_INSTRUMENTS_PAGE, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_SECTIONS,
+)
+from core.catalog_import import PieceImport, VoiceImport
+from core.constants import LOCALE_EN, LOCALE_ZH_TW
+from core.instrument_edits import InstrumentField
+from tests.catalog_core_case import GoogleCoreTestCase
+
+COLUMNS = ["樂器", "編號", "英文", "譜上也會寫成", "國樂團聲部組", "西樂團聲部組"]
+
+
+class PageTestCase(GoogleCoreTestCase):
+    """接上 Google 的譜庫，多放進一首"""
+
+    def setUp(self):
+        super().setUp()
+        self.core = self.started()
+        self.piece = self.core.import_piece(PieceImport("夜深沉", "", "", tuple(
+            VoiceImport(voice, "") for voice in ("梆笛", "高音嗩吶 I", "二胡 I", "二胡 II", "大提琴", "口白")
+        )))
+        self.jobs.advance(60)
+
+    def page(self) -> dict:
+        """「樂器」那一頁：樂器 → 其他的欄（編號不列）"""
+        header, *rows = self.sheets.rows(SHEET_INSTRUMENTS_PAGE)
+        self.assertEqual(header, COLUMNS)
+        rows = [row + [""] * (len(COLUMNS) - len(row)) for row in rows]
+        return {row[0]: (row[2], row[3], row[4], row[5]) for row in rows}
+
+    def number(self, name: str) -> int:
+        """一種樂器在頁上第幾列"""
+        return next(number for number, row in enumerate(self.sheets.rows(SHEET_INSTRUMENTS_PAGE), start=1) if row[0] == name)
+
+    def type(self, name: str, column: str, value: str) -> None:
+        """人在頁上改一格，泠靈再看一次"""
+        self.sheets.set_cell(SHEET_INSTRUMENTS_PAGE, self.sheets.cell_of(SHEET_INSTRUMENTS_PAGE, column, self.number(name)), value)
+        self.look()
+
+    def look(self) -> None:
+        """試算表改過了，泠靈看一次、送完"""
+        self.sheets.touch()
+        self.core.look()
+        self.jobs.advance(60)
+
+    def names(self, core=None) -> list:
+        """「夜深沉」的聲部名稱"""
+        return [voice.name for voice in (core or self.core).view.piece(self.piece).voices]
+
+    def unread(self) -> list:
+        """這一頁看不懂的：哪種樂器、打的字"""
+        return [
+            (cell.title, cell.typed) for cell in self.core.elsewhere.unread if cell.source.spot.page == SHEET_INSTRUMENTS_PAGE
+        ]
+
+
+class TestTakenIn(PageTestCase):
+    """在試算表上改"""
+
+    def test_what_the_library_uses_is_listed_with_what_is_built_in(self):
+        page = self.page()
+        self.assertEqual(page["梆笛"], ("Bangdi", "b.di", "吹管", ""))
+        self.assertEqual(page["大提琴"], ("Cello", "Violoncello", "低音", "弦樂"))
+        self.assertEqual(page["口白"], ("", "", "", ""))
+        self.assertEqual(self.kept_on_google(SHEET_INSTRUMENTS), {})
+
+    def test_every_column_is_taken_in(self):
+        for name, column, value, expected in (
+            ("二胡", "英文", "Er-hu", ("Er-hu", "", "拉弦", "弦樂")), ("二胡", "譜上也會寫成", "南胡, 奚琴", ("Er-hu", "南胡、奚琴", "拉弦", "弦樂")),
+            ("二胡", "國樂團聲部組", "低音", ("Er-hu", "南胡、奚琴", "低音", "弦樂")),
+            ("二胡", "西樂團聲部組", "Woodwinds", ("Er-hu", "南胡、奚琴", "低音", "木管")),
+            ("口白", "國樂團聲部組", "其他", ("", "", "其他", "")),
+        ):
+            with self.subTest(name=name, column=column):
+                self.type(name, column, value)
+                self.assertEqual(self.page()[name], expected)
+                self.assert_same_as_google(self.core)
+        self.assertEqual([voice.section for voice in self.core.view.piece(self.piece).voices][2:], ["低音", "低音", "低音", "其他"])
+        self.assertEqual(self.unread(), [])
+
+    def test_a_new_full_name_changes_every_piece(self):
+        self.type("高音嗩吶", "樂器", "大嗩吶")
+        self.assertEqual(self.names()[1], "大嗩吶 I")
+        self.assertIn("大嗩吶 I", [cell for row in self.sheets.rows(SHEET_PARTS_PAGE) for cell in row])
+        self.assertTrue(self.page()["大嗩吶"][1].endswith("高音嗩吶"))
+        self.assertNotIn("高音嗩吶", self.page())
+        self.assertEqual(self.names(self.started("別台")), self.names())
+
+    def test_what_cannot_be_used_stays_and_is_listed(self):
+        before = self.page()
+        for name, column, value in (
+            ("二胡", "樂器", "大提琴"), ("二胡", "樂器", ""), ("二胡", "譜上也會寫成", "b.di"), ("二胡", "國樂團聲部組", "弦樂器"),
+        ):
+            with self.subTest(column=column, value=value):
+                cell = self.sheets.cell_of(SHEET_INSTRUMENTS_PAGE, column, self.number("二胡"))
+                self.type("二胡", column, value)
+                self.assertEqual(self.unread(), [("二胡", value)])
+                self.assertTrue(self.sheets.is_marked(SHEET_INSTRUMENTS_PAGE, cell))
+                self.assertEqual(self.names()[2], "二胡 I")
+                self.sheets.set_cell(SHEET_INSTRUMENTS_PAGE, cell, dict(zip(COLUMNS, ("二胡", "", *before["二胡"])))[column])
+                self.look()
+                self.assertEqual(self.unread(), [])
+
+    def test_an_instrument_added_on_the_page(self):
+        self.sheets.type_cells(SHEET_INSTRUMENTS_PAGE, 樂器="鋸琴", 英文="Musical Saw", 譜上也會寫成="saw、b.di", 國樂團聲部組="拉弦")
+        self.look()
+        self.assertEqual(self.page()["鋸琴"], ("Musical Saw", "saw、b.di", "拉弦", ""))
+        self.assertEqual(self.unread(), [("鋸琴", "saw、b.di")])
+        self.core.add_voice(self.piece, "", "Musical Saw 1")
+        self.assertIn("鋸琴 I", self.names())
+
+    def test_a_row_that_is_gone(self):
+        """還有曲目用到的放回去；沒有用到的由人選，移除的復原得回來"""
+        self.sheets.type_cells(SHEET_INSTRUMENTS_PAGE, 樂器="鋸琴")
+        self.look()
+        self.sheets.remove_row(SHEET_INSTRUMENTS_PAGE, self.number("二胡"))
+        self.look()
+        self.assertIn("二胡", self.page())
+        self.assertEqual(self.core.elsewhere.to_choose, ())
+        self.sheets.remove_row(SHEET_INSTRUMENTS_PAGE, self.number("鋸琴"))
+        self.look()
+        item, = self.core.elsewhere.to_choose
+        self.core.choose(item, len(item.options) - 1)
+        self.jobs.advance(60)
+        self.assertEqual((self.kept_on_google(SHEET_INSTRUMENTS), "鋸琴" in self.page()), ({}, False))
+        self.core.undo()
+        self.jobs.advance(60)
+        self.assertIn("鋸琴", self.page())
+
+    def test_the_old_table_moves_to_the_page_and_is_hidden(self):
+        old = [("chinese", "二胡", "低音"), ("chinese", "口白", "其他"), ("western", "Kazoo", "木管"), ("chinese", "竹笛兼口笛", "吹管")]
+        had = len(self.rows_of(SHEET_SECTIONS))
+        for number, row in enumerate(old, start=1):
+            self.sheets.type_row(SHEET_SECTIONS, [f"s{number}", *row])
+        self.look()
+        self.core = self.started("另一台")
+        self.core.set_headcount(self.core.view.piece(self.piece).voices[0].part_id, self.core.view.piece(self.piece).voices[0].headcount)
+        page = self.page()
+        self.assertEqual([page["二胡"][2], page["口白"][2], page["Kazoo"][3], page["竹笛兼口笛"][2]], ["低音", "其他", "木管", "吹管"])
+        self.assertNotIn(SHEET_SECTIONS, self.sheets.visible_tabs())
+        self.assertEqual(len(self.rows_of(SHEET_SECTIONS)), had + len(old))
+
+
+class TestLanguage(PageTestCase):
+    """聲部名稱寫英文"""
+
+    def setUp(self):
+        super().setUp()
+        for voice, name in zip(self.core.view.piece(self.piece).voices[:2], ("梆笛.pdf", "高嗩.pdf")):
+            self.core.put_score(self.piece, "", voice.part_id, os.path.join(self.folder("譜", name), name))
+        self.jobs.advance(60)
+
+    def files(self) -> list:
+        """這一首在 Drive 上的檔名"""
+        parts = {voice.part_id for voice in self.core.view.piece(self.piece).voices}
+        return [self.google.drive.file(row["drive_file_id"]).name for row in self.rows_of(SHEET_PARTS)
+                if row["id"] in parts and row["drive_file_id"]]
+
+    def voices_on_page(self) -> list:
+        """編制與分譜那一頁，這一首的聲部"""
+        ids = {voice.part_id for voice in self.core.view.piece(self.piece).voices}
+        header, *rows = self.sheets.rows(SHEET_PARTS_PAGE)
+        return [row[header.index("聲部")] for row in rows if row[header.index("編號")] in ids]
+
+    def test_the_spreadsheet_and_drive_follow_and_come_back_exactly(self):
+        chinese = self.names(), self.voices_on_page(), self.files()
+        stored = self.kept_on_google(SHEET_PARTS)
+        self.assertEqual(chinese[2], ["01-夜深沉-梆笛.pdf", "02-夜深沉-高音嗩吶 I.pdf"])
+        self.core.set_voice_language(LOCALE_EN)
+        self.jobs.advance(120)
+        english = ["Bangdi", "Soprano Suona I", "Erhu I", "Erhu II", "Cello", "口白"]
+        self.assertEqual((self.names(), self.voices_on_page()), (english, english))
+        self.assertEqual(self.files(), ["01-夜深沉-Bangdi.pdf", "02-夜深沉-Soprano Suona I.pdf"])
+        self.assertEqual(
+            {row_id: row["instrument_name"] for row_id, row in self.kept_on_google(SHEET_PARTS).items()},
+            {row_id: row["instrument_name"] for row_id, row in stored.items()},
+        )
+        self.core.set_voice_language(LOCALE_ZH_TW)
+        self.jobs.advance(120)
+        self.assertEqual((self.names(), self.voices_on_page(), self.files()), chinese)
+
+    def test_a_new_full_name_renames_the_files(self):
+        self.core.set_instrument("高音嗩吶", InstrumentField.NAME, "大嗩吶")
+        self.jobs.advance(120)
+        self.assertEqual(self.files(), ["01-夜深沉-梆笛.pdf", "02-夜深沉-大嗩吶 I.pdf"])
+        self.core.undo()
+        self.jobs.advance(120)
+        self.assertEqual(self.files(), ["01-夜深沉-梆笛.pdf", "02-夜深沉-高音嗩吶 I.pdf"])
+
+    def test_it_can_be_changed_on_the_spreadsheet(self):
+        self.core.set_voice_language(LOCALE_EN)
+        self.jobs.advance(120)
+        self.assertEqual(self.row_of(SHEET_CLUB_SETTINGS, 鍵=CLUB_SETTING_VOICE_LANGUAGE)["值"], "英文")
+        number = next(n for n, row in enumerate(self.sheets.rows(SHEET_CLUB_SETTINGS), start=1) if row[0] == CLUB_SETTING_VOICE_LANGUAGE)
+        self.sheets.set_cell(SHEET_CLUB_SETTINGS, f"B{number}", "中文")
+        self.look()
+        self.assertEqual(self.names()[0], "梆笛")
+
+    def test_english_names_typed_on_the_page_are_the_same_instruments(self):
+        self.core.set_voice_language(LOCALE_EN)
+        self.jobs.advance(120)
+        header, *rows = self.sheets.rows(SHEET_PARTS_PAGE)
+        part_id = self.core.view.piece(self.piece).voices[2].part_id
+        number = next(n for n, row in enumerate(rows, start=2) if row[header.index("編號")] == part_id)
+        self.sheets.set_cell(SHEET_PARTS_PAGE, self.sheets.cell_of(SHEET_PARTS_PAGE, "聲部", number), "gaohu 2")
+        self.look()
+        self.assertEqual((self.names()[2], self.kept_on_google(SHEET_PARTS)[part_id]["instrument_name"]), ("Gaohu II", "高胡 II"))
+
+
+if __name__ == "__main__":
+    unittest.main()

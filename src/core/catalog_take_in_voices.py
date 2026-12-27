@@ -71,7 +71,8 @@ class _VoicePlaces:
 
 
 def take_voices(turn: Turn) -> None:
-    """收進編制與分譜：既有的列只收聲部的名稱、人數、分譜與備註，樂器表的順序不從列的位置讀；都改好之後才看新增的列"""
+    """收進編制與分譜：既有的列只收聲部的名稱、人數、分譜與備註，樂器表的順序不從列的位置讀；都改好之後才看新增的列。
+    聲部名稱換成全名才存（core/instrument_book.py），兩種語言的寫法都認"""
     places = _VoicePlaces(turn)
 
     def locked(row: PageRow, column: PageColumn) -> str:
@@ -79,12 +80,13 @@ def take_voices(turn: Turn) -> None:
         if column.key in _PLACE_KEYS:
             return t("take_in.elsewhere")
         return t("take_in.score_only") if is_score_row(row.id) and column.key in _VOICE_ONLY else ""
-    groups = turn.agreed(turn.edited(_VOICE_READERS, locked), lambda edit: edit.row.id)
+    readers = {**_VOICE_READERS, "voice": lambda cell: turn.content.book.full(required_text(cell))}
+    groups = turn.agreed(turn.edited(readers, locked), lambda edit: edit.row.id)
     _check_voice_names(turn, places, groups)
     _check_files(turn, groups)
     _write_voices(turn, places, groups)
     turn.edits.show_changes()
-    registered = _register_voices(turn, places, turn.added(_VOICE_READERS, (*_PLACE_KEYS, "voice")))
+    registered = _register_voices(turn, places, turn.added(readers, (*_PLACE_KEYS, "voice")))
     turn.ask_about_missing()
     after = CatalogContent(turn.edits.tables, turn.edits.locale)
     for group in groups.values():
@@ -98,7 +100,7 @@ def _check_voice_names(turn: Turn, places: _VoicePlaces, groups: Groups) -> None
     names: Dict[Tuple[str, str], Dict[str, str]] = {}
     for row_id, place in places.place_of.items():
         if not is_score_row(row_id):
-            names.setdefault(place, {})[row_id] = places.part(row_id)[1].instrument_name
+            names.setdefault(place, {})[row_id] = turn.content.book.full(places.part(row_id)[1].instrument_name)
     for here in names.values():
         changed = {row_id: str(groups[(row_id, "voice")][0].value) for row_id in here if (row_id, "voice") in groups}
         while True:
@@ -175,7 +177,7 @@ def _write_voices(turn: Turn, places: _VoicePlaces, groups: Groups) -> None:
         if is_score_row(row_id):
             continue
         name = str(values.get("voice", part.instrument_name))
-        if name != part.instrument_name:
+        if name not in (part.instrument_name, turn.content.book.full(part.instrument_name)):
             turn.edits.set(SHEET_PARTS, row, "instrument_name", name)
             turn.log(spreadsheet_voice_records(*place, part.instrument_name, name))
         old, new = part_headcount(part), values.get("headcount", part_headcount(part))
@@ -236,7 +238,7 @@ def _register_voices(turn: Turn, places: _VoicePlaces, rows: Sequence[NewRow]) -
         name = str(row.values["voice"])
         is_score = _names_score(name)
         there = name if is_score and (place in listed or score_part(here)) else next(
-            (part.instrument_name for _, part in voice_parts(here) if same_voice(part.instrument_name, name)), "",
+            (part.instrument_name for _, part in voice_parts(here) if same_voice(turn.content.book.full(part.instrument_name), name)), "",
         )
         if there:
             _ask_about_new_voice(turn, row, UndecidedKind.VOICE, "voice", phrase("decide.why.voice_there", name=there),

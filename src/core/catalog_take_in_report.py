@@ -58,6 +58,7 @@ class AddedKind(Enum):
     VOICE = "voice"        # 新聲部
     SCORE = "score"        # 還沒有聲部的一處的總譜
     PERFORMANCE = "performance"    # 一場演出
+    INSTRUMENT = "instrument"      # 一種樂器
 
 
 @dataclass(frozen=True)

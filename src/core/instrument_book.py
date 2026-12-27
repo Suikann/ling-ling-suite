@@ -22,10 +22,10 @@ import hashlib
 import re
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from typing import Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
-from core.catalog_constants import SHEET_INSTRUMENTS, SHEET_PARTS, SHEET_SECTIONS
-from core.catalog_rows import Row, Rows
+from core.catalog_constants import SHEET_CLUB_SETTINGS, SHEET_INSTRUMENTS, SHEET_PARTS, SHEET_SECTIONS
+from core.catalog_rows import Row, Rows, core_records, row_id_of
 from core.club_settings import voice_language
 from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
 from core.instrument_table import KNOWN_INSTRUMENTS, KnownInstrument
@@ -245,7 +245,10 @@ class InstrumentBook:
     def _add(self, entry: InstrumentEntry) -> None:
         """記下一種樂器與它的每一種寫法；前面記過的寫法為準"""
         self._entries[entry.id] = entry
-        for words in (entry.name, entry.english, *entry.aliases):
+        keyed = tuple(
+            _KEYED_WORDS[language] + words for language, words in ((LOCALE_ZH_TW, entry.name), (LOCALE_EN, entry.english)) if words
+        ) if entry.known == _KEYED else ()
+        for words in (entry.name, entry.english, *entry.aliases, *keyed):
             if words_key(words):
                 self._by_key.setdefault(words_key(words), entry.id)
 
@@ -333,6 +336,17 @@ def book_of(rows: Rows) -> InstrumentBook:
         rows: 譜庫的內容（core/catalog_state.py）
     """
     return shared_book(rows[SHEET_INSTRUMENTS].values(), rows[SHEET_SECTIONS].values(), voice_language(rows))
+
+
+def book_in_tables(tables: Mapping[str, Sequence[Sequence[str]]]) -> InstrumentBook:
+    """同 book_of，內容是工作表的列（含標題列）；還沒建立的工作表可以沒有"""
+    instruments, sections, settings = (
+        [record for _number, record in core_records(tables.get(sheet, []), sheet).values()]
+        for sheet in (SHEET_INSTRUMENTS, SHEET_SECTIONS, SHEET_CLUB_SETTINGS)
+    )
+    return shared_book(
+        instruments, sections, voice_language({SHEET_CLUB_SETTINGS: {row_id_of(row): row for row in settings}}),
+    )
 
 
 def shared_book(

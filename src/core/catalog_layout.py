@@ -2,7 +2,7 @@
 """
 譜庫目錄的工作表怎麼排：給人看的在前面，程式用的隱藏起來並設編輯警告
 
-人看得到的依序是 FRONT_SHEETS：給人看的頁（core/catalog_pages.py 的 PAGES）、社團設定、聲部組對照；其餘 SHEET_HEADERS 的
+人看得到的依序是 FRONT_SHEETS：給人看的頁（core/catalog_pages.py 的 PAGES）、社團設定、聲部組對照（新視窗打開時隱藏，REPLACED_SHEETS）；其餘 SHEET_HEADERS 的
 工作表都是程式用的（is_internal）。人自己加的工作表（名稱不認得的）不動。打開譜庫時由 layout_change 看著現在的樣子算出
 要改的：舊版泠靈建的、或被人取消隱藏的程式用工作表再隱藏，先後不對時把看得到的排到最前面；都對時沒有要改的。
 頁的名稱被人改掉時以它的表格認回來（renamed_pages）。
@@ -14,13 +14,16 @@
     change.order    # ()：先後對，不必排
 """
 from dataclasses import dataclass
-from typing import Dict, Sequence, Tuple
+from typing import Collection, Dict, Sequence, Tuple
 
 from core.catalog_constants import SHEET_CLUB_SETTINGS, SHEET_HEADERS, SHEET_SECTIONS
 from core.catalog_pages import PAGES
 
 # 人看得到的工作表，依先後
 FRONT_SHEETS: Tuple[str, ...] = (*(page.title for page in PAGES), SHEET_CLUB_SETTINGS, SHEET_SECTIONS)
+
+# 新視窗用「樂器」那一頁取代的；資料留著，舊視窗與舊版泠靈還在用
+REPLACED_SHEETS: Tuple[str, ...] = (SHEET_SECTIONS,)
 
 
 @dataclass(frozen=True)
@@ -81,17 +84,19 @@ def renamed_pages(sheets: Sequence[SheetState]) -> Dict[str, str]:
     return {sheet.title: sheet.table for sheet in sheets if sheet.table in pages}
 
 
-def layout_change(sheets: Sequence[SheetState]) -> LayoutChange:
+def layout_change(sheets: Sequence[SheetState], replaced: Collection[str] = ()) -> LayoutChange:
     """看著現在的工作表算出要改的
 
     Args:
         sheets: 試算表的全部工作表，依先後；同一次寫入要建立的也算在內，照建好之後的樣子
+        replaced: 本來給人看、已經有另一頁取代的，也隱藏起來：打開的是新視窗時的 REPLACED_SHEETS
     """
     internal = [sheet for sheet in sheets if is_internal(sheet.title)]
+    left = [sheet.title for sheet in sheets if sheet.title in replaced and not sheet.hidden]
     front = [sheet.title for sheet in sheets if sheet.title in FRONT_SHEETS]
     ordered = sorted(front, key=FRONT_SHEETS.index)
     return LayoutChange(
-        tuple(sheet.title for sheet in internal if not sheet.hidden),
+        (*(sheet.title for sheet in internal if not sheet.hidden), *left),
         tuple(sheet.title for sheet in internal if not sheet.warned),
         tuple(ordered) if front != ordered else (),
     )

@@ -197,7 +197,7 @@ class TestRows(OverviewPageTestCase):
             add_row(self.google, SHEET_EDITIONS, id=edition, piece_id="p1", edition_label=edition)
             add_row(self.google, SHEET_PARTS, id=f"t-{edition}", edition_id=edition, instrument_name=voice)
         self.catalog.open_with(lambda: None).error
-        self.assertEqual(self.column("編制"), ["Flute", "Oboe"])
+        self.assertEqual(self.column("編制"), ["長笛", "雙簧管"])
 
     def test_only_the_movements_have_a_duration(self):
         add_row(self.google, SHEET_PIECES, id="p1", title="山村組曲")

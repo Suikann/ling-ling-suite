@@ -31,8 +31,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_conflicts import Conflict, undecided, undecided_rows
 from core.catalog_constants import (
-    CORE_SHEETS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW,
-    SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES, STAMPS,
+    CORE_SHEETS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_INSTRUMENTS_PAGE,
+    SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES, STAMPS,
 )
 from core.catalog_drive_names import DriveNames
 from core.catalog_errors import CatalogErrorKind
@@ -43,8 +43,9 @@ from core.catalog_shared_scores import shared_scores
 from core.catalog_status import StatusKind
 from core.catalog_take_back import ThrownEntry
 from core.concert_view import ConcertView, ProgramRow
-from core.constants import LOCALE_ZH_TW
+from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
 from core.drive_name_keys import file_key, movement_key, piece_key
+from core.instrument_edits import BadName, InstrumentField
 from core.models import Headcount
 from core.movement_folders import MovementFolder, live_folders, movement_folders
 from core.movement_names import movement_numeral, movement_place
@@ -99,6 +100,7 @@ class Computer:
         "add_movements": 1, "renumber": 3, "whole_or_movement": 2,
         "add_concert": 1, "set_concert": 1, "remove_concert": 0.5, "add_to_program": 2, "move_in_program": 1,
         "remove_from_program": 0.5, "set_credits": 1, "set_stage_headcount": 2,
+        "set_language": 0.5, "set_instrument": 2, "set_instrument_section": 1,
     }
 
     def __init__(self, case: "Round", name: str, columns: Sequence[str], is_mine: Callable[[int], bool], shares: bool = False):
@@ -393,6 +395,35 @@ class Computer:
         """先建一首還沒有譜的"""
         self._do(lambda: self.core.create_piece(f"{self.name}先建{step}"))
 
+    def set_language(self, _step: int) -> None:
+        """聲部名稱寫中文或英文，整個譜庫的檔名都換；各做各的時候只有甲改"""
+        if self.shares or self.name == "甲":
+            language = self._chance.choice((LOCALE_ZH_TW, LOCALE_EN))
+            self._do(lambda: self.core.set_voice_language(language))
+
+    def set_instrument(self, step: int) -> None:
+        """改一種樂器的全名、英文，或譜上的寫法；各做各的時候各改各的樂器，寫法裡留著原本的全名，才不會動到別人的聲部"""
+        name, field = self._chance.choice(self._instruments), self._chance.choice(list(InstrumentField))
+        text = {
+            InstrumentField.NAME: self._chance.choice((name, f"{self.name}第{step}琴")), InstrumentField.ENGLISH: f"{self.name}{step}E",
+            InstrumentField.ALIASES: f"{self.name}第{step}種寫法" + (f"、{name}" if not self.shares or self._chance.random() < 0.7 else ""),
+        }[field]
+        try:
+            self._do(lambda: self.core.set_instrument(name, field, text))
+        except BadName:
+            pass
+
+    def set_instrument_section(self, _step: int) -> None:
+        """把一種樂器換到另一個聲部組"""
+        name, section = self._chance.choice(self._instruments), self._chance.choice(("吹管", "彈撥", "打擊", "拉弦", "低音", "其他"))
+        self._do(lambda: self.core.set_instrument_section(name, OrchestraType.CHINESE, section))
+
+    @property
+    def _instruments(self) -> Sequence[str]:
+        """這一台改的樂器"""
+        mine = {"甲": ("梆笛", "二胡", "中胡"), "乙": ("琵琶", "高胡", "革胡")}
+        return ("梆笛", "二胡", "琵琶") if self.shares else mine[self.name]
+
     def replace_score(self, step: int) -> None:
         """換一份譜"""
         if self.scores:
@@ -665,6 +696,8 @@ class Computer:
                     self._case.brought_back.update(self._with_what_is_under(item.source))
             elif item.source.is_wiped:
                 self._case.live.forget_rows((*item.source.row_ids, *(each.row_id for each in changes if each.after is None)))
+        elif item.is_between and item.source.spot.page == SHEET_INSTRUMENTS_PAGE:
+            self._case.live.values.pop((SHEET_INSTRUMENTS, item.source.spot.row_id, "name_en"), None)
         elif item.is_between and item.source.spot.page == SHEET_OVERVIEW:
             self._case.live.forget(self._case.piece_of_row(item.source.spot.row_id))
         elif item.is_between:
@@ -1047,8 +1080,9 @@ class Round(GoogleCoreTestCase):
         self.build_from_before()
         self.computers = [Computer(self, name, ("notes", "genre"), lambda _number: True, shares=True) for name in ("甲", "乙")]
         self.do(steps, {
-            "step": 4, "wait": 4, "lose_request": 1, "type_on_page": 4, "type_nonsense": 1, "add_row": 1, "remove_row": 1, "wipe": 0.3,
-            "cut_in": 1, "on_drive": 1, "type_on_concert": 3, "type_concert_nonsense": 1, "add_concert_row": 1, "remove_concert_row": 0.5,
+            "step": 4, "wait": 4, "lose_request": 1, "type_on_page": 4, "type_instrument": 1, "type_nonsense": 1, "add_row": 1,
+            "remove_row": 1, "wipe": 0.3, "cut_in": 1, "on_drive": 1, "type_on_concert": 3, "type_concert_nonsense": 1,
+            "add_concert_row": 1, "remove_concert_row": 0.5,
         }, {"choose": 4, "put_back": 2, "retype": 1, "answer_offline": 1, "seen": 1, "look": 3})
         self.settle()
         for each in self.computers:
@@ -1312,6 +1346,19 @@ class Round(GoogleCoreTestCase):
         cell.add(f"難{step}")
         self.sheets.set_cell(SHEET_OVERVIEW, self.sheets.cell_of(SHEET_OVERVIEW, "難度", number), f"難{step}")
         self.touch()
+
+    def type_instrument(self, step: int) -> None:
+        """在「樂器」那一頁改一種的英文"""
+        header, *rows = self.sheets.rows(SHEET_INSTRUMENTS_PAGE) or [[]]
+        numbers = [number for number, row in enumerate(rows, start=2) if len(row) > 1 and row[1]]
+        if numbers:
+            number = self.chance.choice(numbers)
+            row, place = rows[number - 2], header.index("英文")
+            cell = self.live.values.setdefault((SHEET_INSTRUMENTS, row[1], "name_en"), set())
+            cell.discard(row[place] if place < len(row) else "")
+            cell.add(f"頁{step}E")
+            self.sheets.set_cell(SHEET_INSTRUMENTS_PAGE, self.sheets.cell_of(SHEET_INSTRUMENTS_PAGE, "英文", number), f"頁{step}E")
+            self.touch()
 
     def type_nonsense(self, step: int) -> None:
         """在頁上的時長打看不懂的；有哪一台改了那一首的時長、樂章還沒送到的時候不打，送到時那一格就換成新的"""

@@ -30,6 +30,7 @@ from core.catalog_models import DriveFile
 from core.catalog_page_compare import PageReading
 from core.catalog_pages import LinkedText, Page
 from core.catalog_removal import REMOVALS
+from core.catalog_take_in_instruments import take_instruments
 from core.catalog_take_in_overview import take_overview
 from core.catalog_take_in_performances import take_performances
 from core.catalog_take_in_turn import TakeIn, Turn
@@ -99,5 +100,5 @@ def _leave_as_typed(turn: Turn) -> None:
 # 頁的名稱 → 收這一頁的函式
 _TAKERS: Dict[str, Callable[[Turn], None]] = {
     SHEET_OVERVIEW: take_overview, SHEET_PARTS_PAGE: take_voices, SHEET_PERFORMANCES_PAGE: take_performances,
-    SHEET_LOANS_PAGE: _leave_as_typed, SHEET_INSTRUMENTS_PAGE: _leave_as_typed,
+    SHEET_LOANS_PAGE: _leave_as_typed, SHEET_INSTRUMENTS_PAGE: take_instruments,
 }

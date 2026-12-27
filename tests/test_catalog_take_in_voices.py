@@ -179,11 +179,16 @@ class TestEditedRow(VoicesTestCase):
             ("spreadsheet", "e1", "", "曲笛", "voice", "曲笛", ""), ("spreadsheet", "e1", "", "梆笛", "voice", "", "梆笛"),
         ])
 
-    def test_another_spelling_of_the_same_voice_is_written_and_logged_once(self):
+    def test_another_spelling_of_the_same_voice_is_put_back_to_the_full_name(self):
         self.type_voice("t3", "聲部", "二胡1")
         self.open()
-        self.assertEqual(self.record(SHEET_PARTS, "t3")["instrument_name"], "二胡1")
-        self.assertEqual(self.log(), [("spreadsheet", "e1", "", "二胡1", "voice", "二胡 I", "二胡1")])
+        self.assertEqual(self.record(SHEET_PARTS, "t3")["instrument_name"], "二胡 I")
+        self.assertEqual((self.voice_row("t3")["聲部"], self.log()), ("二胡 I", []))
+
+    def test_an_abbreviation_is_taken_in_as_the_full_name(self):
+        self.type_voice("t3", "聲部", "高嗩2")
+        self.open()
+        self.assertEqual((self.record(SHEET_PARTS, "t3")["instrument_name"], self.voice_row("t3")["聲部"]), ("高音嗩吶 II", "高音嗩吶 II"))
 
     def test_two_voices_can_trade_names(self):
         self.type_voice("t1", "聲部", "琵琶")

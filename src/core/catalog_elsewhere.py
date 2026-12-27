@@ -22,8 +22,8 @@ from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 from core.catalog_answers import answered
 from core.catalog_conflicts import Conflict, Place, typed_keys, undecided
 from core.catalog_constants import (
-    CHANGED_ON_SHEET, CORE_SHEETS, NUMBERED_SHEETS, REGISTER, SHEET_CLUB_SETTINGS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW,
-    SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES, STAMPS,
+    CHANGED_ON_SHEET, CORE_SHEETS, NUMBERED_SHEETS, REGISTER, SHEET_CLUB_SETTINGS, SHEET_EDITIONS, SHEET_INSTRUMENTS_PAGE, SHEET_MOVEMENTS,
+    SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES, STAMPS,
 )
 from core.catalog_decisions import ChoiceField, Decision, PageSpot, Removed, UndecidedChange, UndecidedKind, answers
 from core.catalog_merge import ordering
@@ -561,6 +561,7 @@ def _is_there(change: UndecidedChange, rows: Rows) -> bool:
         return True
     sheets = {
         SHEET_OVERVIEW: (SHEET_EDITIONS, SHEET_PIECES), SHEET_PARTS_PAGE: (SHEET_PARTS,), SHEET_PERFORMANCES_PAGE: (SHEET_PERFORMANCES,),
+        SHEET_INSTRUMENTS_PAGE: (SHEET_INSTRUMENTS, SHEET_SECTIONS),
     }
     return any(change.spot.row_id in rows[sheet] for sheet in sheets.get(change.spot.page, NUMBERED_SHEETS))
 

@@ -140,7 +140,7 @@ class TestRegister(BulkTestCase):
         # 曲名、編制、缺譜與樂譜的連結
         self.assertEqual(
             {row["曲名"]: (row["編制"], row["缺譜"]) for row in rows},
-            {"花好月圓": ("二胡I、梆笛", "齊全"), "將軍令": ("大鼓、琵琶", "缺 1：總譜")},
+            {"花好月圓": ("二胡 I、梆笛", "齊全"), "將軍令": ("大鼓、琵琶", "缺 1：總譜")},
         )
         links = {
             row["曲名"]: self.google.sheets.link(SHEET_OVERVIEW, self.google.sheets.cell_of(SHEET_OVERVIEW, "樂譜", number))

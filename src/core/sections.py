@@ -15,7 +15,7 @@
     section_for("二胡 II", {"二胡 I": "拉弦"}, OrchestraType.CHINESE)  # 拉弦
 """
 from typing import Dict, Iterable, Mapping, Optional, Sequence, Tuple
-from core.constants import ORCHESTRA_SECTIONS, OTHER_SECTION, SECTION_KEYWORDS, SECTION_NAMES_EN, OrchestraType
+from core.constants import LOCALE_EN, ORCHESTRA_SECTIONS, OTHER_SECTION, SECTION_KEYWORDS, SECTION_NAMES_EN, OrchestraType
 from core.locale import is_english
 from core.voice_names import instrument_key
 
@@ -33,6 +33,16 @@ def section_options(orchestra_type: OrchestraType) -> Tuple[str, ...]:
 def section_label(section: str) -> str:
     """聲部組在介面上的名稱：介面為英文時換成英文名稱，自訂的值原樣顯示"""
     return SECTION_NAMES_EN.get(section, section) if is_english() else section
+
+
+def section_in(section: str, locale: str) -> str:
+    """聲部組在一種語言的名稱，自訂的值原樣；試算表照譜庫目錄的語言寫"""
+    return SECTION_NAMES_EN.get(section, section) if locale == LOCALE_EN else section
+
+
+def section_from(words: str) -> str:
+    """兩種語言寫的聲部組換成存的中文名稱；都不是時照原樣"""
+    return next((name for name, english in SECTION_NAMES_EN.items() if words.casefold() in (name, english.casefold())), words)
 
 
 def detect_section(voice: str, orchestra_type: OrchestraType) -> str:

@@ -18,8 +18,8 @@ from dataclasses import dataclass
 from typing import Callable, Collection, Dict, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import (
-    KEPT_DAYS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTATION_LOG, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS,
-    SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+    KEPT_DAYS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTATION_LOG, SHEET_INSTRUMENTS_PAGE, SHEET_MOVEMENTS, SHEET_OVERVIEW,
+    SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
 from core.catalog_durations import PieceDurations, keep_durations
 from core.catalog_edits import SheetEdits
@@ -30,6 +30,7 @@ from core.catalog_rows import numbered_models, numbered_records, read_models
 from core.catalog_sync import spreadsheet_voice_records
 from core.catalog_voices import has_file
 from core.concerts import remove_from_program
+from core.instrument_edits import remove_instrument
 from core.locale import Phrase, phrase
 
 # 跟著曲目一起移除的工作表
@@ -188,10 +189,22 @@ def _remove_performance(edits: SheetEdits, row_id: str) -> None:
     remove_from_program(edits, [row_id])
 
 
+# --- 樂器 ---
+
+
+def _instrument_kept(content: CatalogContent, row: PageRow, by_core: bool) -> Optional[Phrase]:
+    """還有曲目用到的樂器不能移除：那一列是從曲目算出來的"""
+    is_used = any(
+        content.book.instrument_of(part.instrument_name) == row.id for place in content.voices.all_places() for part in place.voices
+    )
+    return phrase("take_in.restored.instrument") if is_used else None
+
+
 # 頁的名稱 → 頁上的一列怎麼從譜庫移除
 REMOVALS: Dict[str, Removal] = {
     SHEET_OVERVIEW: Removal(_overview_note, _remove_overview_row),
     # 沒有東西跟著一個聲部、一場演出
     SHEET_PARTS_PAGE: Removal(lambda content, row_id, missing, by_core: (), _remove_voice, _voice_kept),
     SHEET_PERFORMANCES_PAGE: Removal(lambda content, row_id, missing, by_core: (), _remove_performance),
+    SHEET_INSTRUMENTS_PAGE: Removal(lambda content, row_id, missing, by_core: (), remove_instrument, _instrument_kept),
 }

@@ -642,7 +642,7 @@ class Turn:
         content = content or self.content
         return PageSpot(
             self.page.title, row_id, column.key if column else "", row.piece_id,
-            content.piece_texts.get(row.piece_id, ""), record, in_language(column.names, content.locale) if column else "",
+            content.piece_texts.get(row.piece_id, "") if row.piece_id else row.cells[self.page.title_key].displayed, record, in_language(column.names, content.locale) if column else "",
         )
 
 

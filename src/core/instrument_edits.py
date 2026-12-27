@@ -13,15 +13,16 @@
     pieces = choose_section(edits, "二胡", OrchestraType.CHINESE, "低音")
 """
 import re
+from dataclasses import replace
 from enum import Enum
-from typing import Dict, List, Mapping, Optional, Set, Tuple
+from typing import Dict, Iterator, List, Mapping, Optional, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_PARTS, SHEET_SECTIONS
 from core.catalog_edits import SheetEdits
 from core.catalog_models import Edition, is_true
-from core.catalog_rows import core_records, read_models, read_records
+from core.catalog_rows import core_records, read_models
 from core.constants import OrchestraType
-from core.instrument_book import SECTION_COLUMNS, InstrumentBook, InstrumentEntry, shared_book, split_aliases
+from core.instrument_book import SECTION_COLUMNS, InstrumentBook, InstrumentEntry, book_in_tables, split_aliases
 from core.voice_spelling import split_numbers
 
 # 名稱裡不能有的：「譜上也會寫成」用來分開幾個寫法
@@ -59,11 +60,38 @@ class BadName(ValueError):
 
 
 def book_in(edits: SheetEdits) -> InstrumentBook:
-    """這次改動看到的樂器對照；已經放進來的要先 show_changes 才算。只看名稱與聲部組，不管寫哪種語言"""
-    return shared_book(
-        [record for _number, record in core_records(edits.tables[SHEET_INSTRUMENTS], SHEET_INSTRUMENTS).values()],
-        read_records(edits.tables[SHEET_SECTIONS], SHEET_SECTIONS),
-    )
+    """這次改動看到的樂器對照；已經放進來的要先 show_changes 才算"""
+    return book_in_tables(edits.tables)
+
+
+def add_instrument(edits: SheetEdits, name: str) -> str:
+    """在樂器對照加一種樂器：全名就是 name，其他的先照內建的
+
+    Returns:
+        那一列的編號
+
+    Raises:
+        BadName: 這個名稱不能用，或譜庫裡已經有這種樂器
+    """
+    book = book_in(edits)
+    entry, name = book.entry_for(name), " ".join(name.split())
+    _check(edits, book, replace(entry, id=""), name, InstrumentField.NAME)
+    edits.add(SHEET_INSTRUMENTS, {"id": entry.id, "name_zh": entry.name, "sort_order": _next_order(edits)})
+    edits.show_changes()
+    set_words(edits, entry.name, InstrumentField.NAME, name)
+    edits.show_changes()
+    return entry.id
+
+
+def remove_instrument(edits: SheetEdits, entry_id: str) -> None:
+    """從樂器對照拿掉一種樂器，連同舊的聲部組對照上的；已經不在時不動"""
+    book = book_in(edits)
+    for number, record in core_records(edits.tables[SHEET_SECTIONS], SHEET_SECTIONS).values():
+        if record["instrument"].strip() and book.instrument_of(record["instrument"]) == entry_id:
+            edits.delete(SHEET_SECTIONS, number)
+    row = core_records(edits.tables[SHEET_INSTRUMENTS], SHEET_INSTRUMENTS).get(entry_id)
+    if row:
+        edits.delete(SHEET_INSTRUMENTS, row[0])
 
 
 def choose_section(edits: SheetEdits, voice: str, orchestra: OrchestraType, section: str) -> int:
@@ -134,15 +162,19 @@ def set_words(edits: SheetEdits, voice: str, field: InstrumentField, text: str) 
 
 def voices_of_places(edits: SheetEdits) -> Dict[Place, List[str]]:
     """每一處（版本、樂章）的聲部名稱，照存的寫法；整個譜庫的分譜有幾千列，不換成資料模型"""
-    names = SHEET_HEADERS[SHEET_PARTS]
-    edition, movement, voice, score = (
-        names.index(key) for key in ("edition_id", "movement_id", "instrument_name", "is_score")
-    )
     places: Dict[Place, List[str]] = {}
-    for row in edits.tables[SHEET_PARTS][1:]:
-        if row and row[voice].strip() and not is_true(row[score]):
-            places.setdefault((row[edition], row[movement]), []).append(row[voice])
+    for _number, edition_id, movement_id, voice, score in _part_cells(edits):
+        if voice.strip() and not is_true(score):
+            places.setdefault((edition_id, movement_id), []).append(voice)
     return places
+
+
+def _part_cells(edits: SheetEdits) -> Iterator[Tuple[int, str, str, str, str]]:
+    """分譜的每一列：列號、版本、樂章、聲部、是不是總譜。讀到的列結尾的空格可能不在"""
+    names = SHEET_HEADERS[SHEET_PARTS]
+    places = [names.index(key) for key in ("edition_id", "movement_id", "instrument_name", "is_score")]
+    for number, row in enumerate(edits.tables[SHEET_PARTS][1:], start=2):
+        yield (number, *(row[place] if place < len(row) else "" for place in places))
 
 
 # --- 名稱能不能用 ---
@@ -177,18 +209,20 @@ def _joined(edits: SheetEdits, book: InstrumentBook, entry: InstrumentEntry, way
     Raises:
         BadName: 已經是內建的另一種，或只是另一種的一個寫法
     """
-    here, joined = _here(edits, book), []
-    rows = core_records(edits.tables[SHEET_INSTRUMENTS], SHEET_INSTRUMENTS)
+    here, joining = _here(edits, book), []
     for way in ways:
         owner = book.owner_of(way)
         if owner is None or owner.id == entry.id or owner.id not in here:
             continue
         if owner.known or book.key_of(owner.name) != book.key_of(way):
             raise BadName(NameProblem.TAKEN, way, owner.name)
+        joining.append(owner)
+    rows = core_records(edits.tables[SHEET_INSTRUMENTS], SHEET_INSTRUMENTS)
+    for owner in joining:
         if owner.id in rows:
             edits.delete(SHEET_INSTRUMENTS, rows[owner.id][0])
-        joined += [each for each in (owner.english, *owner.aliases) if each]
     known = {book.key_of(way) for way in ways}
+    joined = [way for owner in joining for way in (owner.english, *owner.aliases) if way]
     return [way for way in dict.fromkeys(joined) if book.key_of(way) not in known]
 
 
@@ -207,19 +241,24 @@ def _put(edits: SheetEdits, entry: InstrumentEntry, values: Mapping[str, str]) -
         for column, value in values.items():
             if record[column].strip() != value:
                 edits.set(SHEET_INSTRUMENTS, number, column, value)
-        return
-    orders = [int(record["sort_order"]) for _number, record in rows.values() if record["sort_order"].strip().isdigit()]
-    edits.add(SHEET_INSTRUMENTS, {
-        "id": entry.id, "name_zh": entry.name, "sort_order": str(max(orders, default=0) + 1), **values,
-    })
+    elif any(values.values()):  # 空著的本來就照內建的，不必為它加一列
+        edits.add(SHEET_INSTRUMENTS, {"id": entry.id, "name_zh": entry.name, "sort_order": _next_order(edits), **values})
+
+
+def _next_order(edits: SheetEdits) -> str:
+    """樂器對照的下一個排序"""
+    orders = [
+        int(record["sort_order"]) for _number, record in core_records(edits.tables[SHEET_INSTRUMENTS], SHEET_INSTRUMENTS).values()
+        if record["sort_order"].strip().isdigit()
+    ]
+    return str(max(orders, default=0) + 1)
 
 
 def _keep_voices(edits: SheetEdits, before: InstrumentBook, after: InstrumentBook, entry: InstrumentEntry) -> None:
     """拿掉了一個寫法，譜庫裡卻有聲部這樣寫的：換成全名，還是同一種樂器"""
-    voice = SHEET_HEADERS[SHEET_PARTS].index("instrument_name")
-    for number, row in enumerate(edits.tables[SHEET_PARTS][1:], start=2):
-        if row and before.instrument_of(row[voice]) == entry.id != after.instrument_of(row[voice]):
-            edits.set(SHEET_PARTS, number, "instrument_name", after.full(before.full(row[voice])))
+    for number, _edition_id, _movement_id, voice, _score in _part_cells(edits):
+        if voice.strip() and before.instrument_of(voice) == entry.id != after.instrument_of(voice):
+            edits.set(SHEET_PARTS, number, "instrument_name", after.full(before.full(voice)))
 
 
 def _voices_of_pieces(edits: SheetEdits) -> Dict[str, List[str]]:

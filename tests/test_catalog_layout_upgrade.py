@@ -10,7 +10,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    NUMBERED_SHEETS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADER_NAMES_ZH, SHEET_HEADERS, SHEET_INSTRUMENTS_PAGE,
+    NUMBERED_SHEETS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADER_NAMES_ZH, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_INSTRUMENTS_PAGE,
     SHEET_LOANS_PAGE, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE,
     SHEET_PIECES,
 )
@@ -275,13 +275,13 @@ class TestPeopleOnTheNewColumns(ReleasedCatalogCase):
         self.sheets.set_cell(SHEET_PERFORMANCES_PAGE, name, "歲末音樂會")
         self.sheets.type_cells(SHEET_PERFORMANCES_PAGE, 日期="2027-07-29", 演出名稱="夏夜", 曲名="望春風")
         self.sheets.type_row(SHEET_LOANS_PAGE, ["2026-03-01", "", "望春風", "", "校友團", "整套"])
-        self.sheets.type_row(SHEET_INSTRUMENTS_PAGE, ["梆笛", "", "Bangdi"])
+        self.sheets.type_row(SHEET_INSTRUMENTS_PAGE, ["口白", "", "Narrator"])
         for _again in range(2):
             opened = self.open()
             self.assertEqual((opened.error, opened.undecided), (None, ()))
         self.assertEqual([row["演出名稱"] for row in self.records(SHEET_PERFORMANCES_PAGE)], ["歲末音樂會", "", "", "夏夜"])
         self.assertEqual(self.sheets.rows(SHEET_LOANS_PAGE)[1], ["2026-03-01", "", "望春風", "", "校友團", "整套"])
-        self.assertEqual(self.sheets.rows(SHEET_INSTRUMENTS_PAGE)[1], ["梆笛", "", "Bangdi"])
+        self.assertEqual([row["英文全名"] for row in self.records(SHEET_INSTRUMENTS)], ["Narrator"])
         self.assertEqual([row["名稱"] for row in self.records(SHEET_CONCERTS)], ["歲末音樂會", "", "", "夏夜"])
 
 
