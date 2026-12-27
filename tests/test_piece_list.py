@@ -414,7 +414,8 @@ class TestFolding(PieceListTestCase):
         self.resize(window, 900)
         self.click_words(window, "曲目", "望春風")
         self.assertTrue(self.is_listed(window))
-        self.assertIn("鄧雨賢　缺 1", self.words_on(window))
+        about = next(words for words in self.words_on(window) if words.startswith("鄧雨賢"))
+        self.assertTrue(about.endswith("缺 1"), about)  # 字窄的時候中間還放得下幾個聲部
 
     def test_the_button_that_opens_it_is_in_the_same_place(self):
         window = self.open_window()
