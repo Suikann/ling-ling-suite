@@ -298,9 +298,7 @@ class VoiceRows(DrawnList):
         """照現在的這一首重寫每一列"""
         self._waiting = None
         piece = self._piece
-        written_there = {t("library.people.unset"), *(people_words(voice.headcount) for voice in piece.voices)}
-        widest = max(width_of(words, self.font(), look.CAPTION_SIZE) for words in written_there)
-        self.people_width = max(_PEOPLE_WIDTH, widest + 2 * _PEOPLE_PAD + 1)
+        self._measure()
         lines = [Line(SCORE, piece.score, phrase("library.score"))]
         above = (_SECTION, -1)  # 選到的收起來時，它在哪個標題底下
         for number, (section, voices) in enumerate(itertools.groupby(piece.voices, key=lambda voice: voice.section)):
@@ -315,6 +313,12 @@ class VoiceRows(DrawnList):
         if self.currentRow() < 0 and self.voice(chosen):  # 選到的在收起來的那一段裡
             self.go_to(above)
 
+    def _measure(self):
+        """人數那一格要多寬：照最寬的那一個，每一列一樣寬"""
+        written_there = {t("library.people.unset"), *(people_words(voice.headcount) for voice in self._piece.voices)}
+        widest = max(width_of(words, self.font(), look.CAPTION_SIZE) for words in written_there)
+        self.people_width = max(_PEOPLE_WIDTH, widest + 2 * _PEOPLE_PAD + 1)
+
     @staticmethod
     def _spoken(voice: VoiceEntry) -> str:
         """給螢幕閱讀器的：名稱、人數，與標了什麼"""
@@ -323,10 +327,11 @@ class VoiceRows(DrawnList):
         return written(beside(voice.name, people_words(voice.headcount), *marks))
 
     def changeEvent(self, event):
-        """換語言之後人數的寬度不一樣"""
+        """換語言、換字型之後人數的寬度不一樣；只重量、重畫，不在這裡重填每一列：Qt 還在通知每個元件"""
         super().changeEvent(event)
         if event.type() in (QEvent.LanguageChange, QEvent.FontChange) and self._piece is not None:
-            self.show_piece(self._piece, self.chosen())
+            self._measure()
+            self.viewport().update()
 
     def voice(self, part_id: Any) -> Optional[VoiceEntry]:
         """分譜的編號是這個的聲部；總譜與不在的是 None"""
