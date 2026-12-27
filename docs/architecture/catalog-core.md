@@ -21,6 +21,9 @@
 | `core/catalog_reconcile.py`、`catalog_merge.py`、`catalog_trees.py`、`catalog_conflicts.py` | 跟 Google 上的合在一起、要人選的 | 沒有，由核心拿著 `_lock` 時呼叫 | 同左 |
 | `core/catalog_unsent.py` | 要寫哪幾格、寫進去之後、還有幾處 | 同上 | 同上 |
 | `core/catalog_unsent_scores.py`、`catalog_drive_names.py` | 要傳哪幾份、怎麼放、傳到哪裡了；放在哪裡、叫什麼 | 同上 | 同上 |
+| `core/catalog_undo.py`、`catalog_steps.py` | 復原與重做：比出一步、改回去；一步存成什麼樣子 | 同上 | 改的人那一條 |
+| `core/catalog_owners.py` | 一列屬於哪一列、用到哪一列；上面幾個都照它 | 不必 | 哪一條都行 |
+| `core/voice_edits.py`、`shared_sections.py`、`score_order.py`、`preset_sheets.py` | 改樂器表的規則、聲部組、總譜的先後、預設的編制 | 由核心拿著 `_lock` 時呼叫 | 改的人那一條 |
 
 `Lane.CATALOG` 一次一件，所以讀與送不會同時；`Lane.SCORES` 一次三件，抄與傳混著排。
 
