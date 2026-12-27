@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 from PySide6.QtCore import QPointF, QPoint, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QWidget
 
 from core.catalog_import import PieceImport, VoiceImport
 from core.locale import get_locale, t
@@ -414,8 +414,19 @@ class TestFolding(PieceListTestCase):
         self.resize(window, 900)
         self.click_words(window, "曲目", "望春風")
         self.assertTrue(self.is_listed(window))
-        about = next(words for words in self.words_on(window) if words.startswith("鄧雨賢"))
-        self.assertTrue(about.endswith("缺 1"), about)  # 字窄的時候中間還放得下幾個聲部
+        self.assertEqual(self.chosen(window), ["望春風"])
+        self.assertEqual([row[1] for row in self.rows_of(window, "樂器表") if len(row) > 1], ["總譜", "梆笛", "揚琴"])
+
+    def test_how_many_voices_is_left_out_first_when_it_is_narrow(self):
+        """曲名下面那一行放不下時先不寫有幾個聲部；多寬放得下看字型，直接給它剛好的寬度"""
+        window = self.open_window()
+        self.click_words(window, "曲目", "望春風")
+        whole, brief = "鄧雨賢　2 個聲部　缺 1", "鄧雨賢　缺 1"
+        line = next(each for each in window.findChildren(QLabel) if each.text() in (whole, brief) and each.isVisible())
+        needed = line.fontMetrics().horizontalAdvance(whole)
+        for width, expected in ((needed, whole), (needed - 1, brief), (needed + 1, whole)):
+            line.resize(width, line.height())
+            self.assertEqual(line.text(), expected)
 
     def test_the_button_that_opens_it_is_in_the_same_place(self):
         window = self.open_window()
