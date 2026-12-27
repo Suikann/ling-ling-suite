@@ -397,7 +397,7 @@ class CatalogCore:
         """看不懂的一格重打，跟著下一次送出寫到試算表上再收進來；還是看不懂的會再列出來"""
         self._send_with(Retyped(item.source.spot, item.typed, text))
 
-    def put_back(self, item: TakenItem) -> Optional[Travelled]:
+    def put_back(self, item: TakenItem) -> Travelled:
         """把收進來的一項改回去，也送到 Google；之後又改過的那幾格不動
 
         Returns:
