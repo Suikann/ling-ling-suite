@@ -242,13 +242,14 @@ class GoogleCoreTestCase(CoreTestCase):
             self.assertGreaterEqual(self.sheets.table_end(page.title), len(self.sheets.rows(page.title)), page.title)
 
     def assert_trash_is_right(self) -> None:
-        """Drive 上的譜：登記在譜庫目錄的都不在垃圾桶裡，泠靈傳上去、沒有登記的都在"""
+        """Drive 上的譜：登記在譜庫目錄的都不在垃圾桶裡，泠靈傳上去、沒有登記的都在；人搬到譜庫外面的是人自己的，不丟"""
         registered = {row["drive_file_id"] for row in self.rows_of(SHEET_PARTS)} - {""}
         files = {file.id: file for file in self.google.drive.everything() if file.md5}
         self.assertEqual([file_id for file_id in sorted(registered) if files[file_id].trashed], [], "登記的在垃圾桶裡")
         stray = [
             file.name for file in files.values()
             if file.id not in registered and file.id.startswith("gen-") and not file.trashed
+            and self.drive_path(file.id).startswith("樂譜/")
         ]
         self.assertEqual(stray, [], "刪掉的不在垃圾桶裡")
 
