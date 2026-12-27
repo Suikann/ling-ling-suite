@@ -419,6 +419,39 @@ class TestAskedAbout(SafetyTestCase):
         self.assert_sent(first)
 
 
+class TestPutBackByAnother(SafetyTestCase):
+    """一台刪掉又放回去的聲部，另一台還記得它的譜在哪裡"""
+
+    def test_the_file_is_found_again_by_whoever_put_it_there(self):
+        for downloaded in (False, True):
+            with self.subTest(downloaded=downloaded):
+                first, second = self.started("甲"), self.started("乙")
+                piece = self.import_into(second, self.folder("將進酒", "01-將進酒-梆笛.pdf"))
+                self.jobs.advance(60)
+                first.start()
+                self.jobs.advance(60 if downloaded else 0)
+                whole = [(sheet, {**row, "drive_file_id": "", "file_name": ""} if sheet == SHEET_PARTS else row)
+                         for sheet, row in self.whole_piece(first, piece)] if downloaded else self.whole_piece(second, piece)
+                files = {file.id for file in self.google.drive.everything()}
+                self.remove(first, *((sheet, row["id"]) for sheet, row in reversed(whole)))
+                self.jobs.advance(60)
+                second.start()
+                self.jobs.advance(60)
+                self.put_back(first, *whole)
+                for core in (first, second, first):
+                    self.jobs.advance(60)
+                    core.start()
+                self.jobs.advance(60)
+                part = next(row for row in self.rows_of(SHEET_PARTS) if row["id"] == whole[-1][1]["id"])
+                self.assertEqual(self.google.drive.file(part["drive_file_id"]).md5, whole[-1][1]["md5"])
+                self.assertEqual({file.id for file in self.google.drive.everything()}, files, "不另外傳一份")
+                for core in (first, second):
+                    self.assert_sent(core)
+                    core.stop()
+                self.doCleanups()
+                self.setUp()
+
+
 class TestThrownAwayOnDrive(SafetyTestCase):
     """有人在 Drive 上把檔案或資料夾丟進垃圾桶、刪掉"""
 

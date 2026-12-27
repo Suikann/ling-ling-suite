@@ -264,7 +264,7 @@ class ScoreUploads:
             _FolderGone: 要放進去的資料夾不在了，或在垃圾桶裡
         """
         with turn.service() as service:
-            file = self._replace(turn, service, upload) if upload.is_registered else self._add(service, upload, folder_id)
+            file = self._replace(turn, service, upload) if upload.is_registered else self._add(turn, service, upload, folder_id)
         if file is not None and file.md5 != upload.md5:
             raise Refused(Why.NO_ANSWER)
         return file
@@ -302,11 +302,20 @@ class ScoreUploads:
         self._keeper.change(partial(with_attempt, upload=upload), turn)
         return service.update_file(file, content, file.name, next(iter(file.parents), ""))
 
-    def _add(self, service: CatalogService, upload: ScoreUpload, folder_id: str) -> DriveFile:
+    def _add(self, turn: Turn, service: CatalogService, upload: ScoreUpload, folder_id: str) -> DriveFile:
         """傳一個新的檔；同一個 ID 上次已經傳了的，放對地方、換成現在的內容"""
-        content = self._content(service, upload)
+        try:
+            content = self._content(service, upload)
+        except Refused:
+            file = service.revive(upload.file_id)  # 刪掉又放回來的，內容不在這台電腦上，可是檔還在 Drive
+            if file is None or file.md5 != upload.md5:
+                raise
+            return file
         try:
             file = service.upload_file(upload.file_id, upload.name, folder_id, content)
+            if file.md5 not in (upload.md5, *upload.replaces):
+                self._keeper.change(partial(without_file, upload=upload), turn)
+                raise Refused(Why.NO_ANSWER)  # 放回來的那一列原本的檔，別台又換過了：不蓋掉，另外傳一個
             if file.md5 != upload.md5 or folder_id not in file.parents:
                 file = service.update_file(file, content, upload.name, folder_id)
         except CatalogError as error:

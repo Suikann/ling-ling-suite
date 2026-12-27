@@ -163,7 +163,7 @@ class CatalogCore:
             self._uploads = ScoreUploads(self._store, self._link, keeper, self._tell_status)
             for member in (self._mirror, self._sending, self._uploads):
                 self._link.join(member)
-            uploads = {**opened.state.uploads, **unmarked_parts(opened.state, opened.base)}
+            uploads = {**opened.state.uploads, **unmarked_parts(opened.state, opened.base, self._has_score)}
             self._state = replace(opened.state, uploads=still_wanted(
                 uploads, opened.state.rows, opened.base, opened.state.known_on_drive,
             ))

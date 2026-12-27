@@ -107,11 +107,7 @@ def with_changes(
         base: 上次同步時的樣子；還沒讀過時為 None
         is_here: 這份內容（MD5）在不在這台電腦上。不在的是別台放的、還沒傳上去的，由那一台傳
     """
-    uploads, known = dict(state.uploads), dict(state.known_on_drive)
-    there = base[SHEET_PARTS] if base is not None else {}
-    for part_id, old in state.rows[SHEET_PARTS].items():
-        if part_id not in rows[SHEET_PARTS] and old["drive_file_id"] not in ("", there.get(part_id, {}).get("drive_file_id")):
-            uploads[part_id] = old["drive_file_id"]  # 傳好了、試算表還不知道就刪掉的：只剩這裡記著那個檔
+    uploads, known = {**state.uploads, **_files_of_deleted(state.rows, rows)}, dict(state.known_on_drive)
     for part_id, part in rows[SHEET_PARTS].items():
         old = state.rows[SHEET_PARTS].get(part_id)
         if part is old or not part["md5"] or old is not None and part["md5"] == old["md5"]:
@@ -119,8 +115,10 @@ def with_changes(
         if not part["drive_file_id"] and not is_here(part["md5"]):
             continue
         uploads[part_id] = part["drive_file_id"] or uploads.get(part_id, "")
-        # 已經在等著傳的，前一個內容沒有放進去過；剛放回來的還沒記過，檔裡就是放回來時的內容
-        if old is not None and old["drive_file_id"] and not (part_id in state.uploads and part_id in known):
+        # 登記的檔已經在等著傳的，前一個內容沒有放進去過；剛放回來的還沒記過，檔裡就是放回來時的內容。還沒登記的說不準：可能傳上去了、
+        # 只是沒收到回應
+        is_waiting = bool(old and old["drive_file_id"]) and part_id in state.uploads and part_id in known
+        if old is not None and uploads[part_id] and not is_waiting:
             known[part_id] = list(dict.fromkeys((*known.get(part_id, ()), old["md5"])))
     return replace(state, rows=rows, uploads=still_wanted(uploads, rows, base, known), known_on_drive=known)
 
@@ -137,11 +135,13 @@ def with_merged(state: CatalogState, rows: Rows, base: Rows, is_here: Callable[[
         base: 下次的 base
         is_here: 同 with_changes
     """
-    uploads, known = dict(state.uploads), dict(state.known_on_drive)
+    uploads, known = {**state.uploads, **_files_of_deleted(state.rows, rows)}, dict(state.known_on_drive)
     for part_id, part in rows[SHEET_PARTS].items():
         old, there = state.rows[SHEET_PARTS].get(part_id), base[SHEET_PARTS].get(part_id)
         if old is None or part["md5"] != old["md5"]:
-            if part_id in uploads and not part["drive_file_id"] and not is_here(part["md5"]):
+            # 刪掉又放回來的，記得原本的檔就接得上，不必有內容
+            is_found = is_here(part["md5"]) or old is None and uploads.get(part_id)
+            if part_id in uploads and not part["drive_file_id"] and not is_found:
                 del uploads[part_id]
             continue
         is_ours = part_id in known or part_id in uploads or there is None or there["md5"] != part["md5"]
@@ -150,6 +150,14 @@ def with_merged(state: CatalogState, rows: Rows, base: Rows, is_here: Callable[[
             known.pop(part_id, None)
     uploads = still_wanted(uploads, rows, base, known)
     return replace(state, rows=rows, uploads=uploads, known_on_drive=still_known(known, rows, base, uploads))
+
+
+def _files_of_deleted(before: Rows, after: Rows) -> Dict[str, str]:
+    """這次刪掉的分譜登記的檔，不管是這台還是別台刪的：放回來的那一列可能還不知道是哪一個檔，要接得上，不另外傳一份"""
+    return {
+        part_id: part["drive_file_id"] for part_id, part in before[SHEET_PARTS].items()
+        if part["drive_file_id"] and part_id not in after[SHEET_PARTS]
+    }
 
 
 def still_wanted(
@@ -200,12 +208,14 @@ def held_parts(state: CatalogState) -> Set[str]:
     return {part_id for part_id in state.uploads if part_id in parts and parts[part_id]["drive_file_id"]}
 
 
-def unmarked_parts(state: CatalogState, base: Optional[Rows]) -> Dict[str, str]:
-    """這台電腦放的、卻沒有記下要傳的：以前的版本存的譜庫沒有這份紀錄。沒送到 Google 過的列一定是這台電腦加的"""
+def unmarked_parts(state: CatalogState, base: Optional[Rows], is_here: Callable[[str], bool]) -> Dict[str, str]:
+    """這台電腦放的、卻沒有記下要傳的：以前的版本存的譜庫沒有這份紀錄。沒送到 Google 過的列是這台電腦加的，內容也在（is_here）；
+    不在的是別台還沒傳上來、這台電腦刪掉又放回來的"""
     known = base[SHEET_PARTS] if base is not None else {}
     return {
         part_id: "" for part_id, part in state.rows[SHEET_PARTS].items()
         if part["md5"] and not part["drive_file_id"] and part_id not in known and part_id not in state.uploads
+        and is_here(part["md5"])
     }
 
 
@@ -304,9 +314,9 @@ def with_uploaded(state: CatalogState, upload: ScoreUpload, file: DriveFile) -> 
 
 
 def without_file(state: CatalogState, upload: ScoreUpload) -> CatalogState:
-    """分譜登記的檔不能用了：拿掉登記，之後當成新的另外傳一個；已經換成另一個的不動"""
+    """分譜登記的檔、或要好的 ID 不能用了：拿掉登記，之後當成新的另外傳一個；已經換成另一個的不動"""
     part_id = upload.place.part_id
-    if state.rows[SHEET_PARTS].get(part_id, {}).get("drive_file_id") != upload.file_id:
+    if state.rows[SHEET_PARTS].get(part_id, {}).get("drive_file_id") not in ("", upload.file_id):
         return state
     return replace(
         _with_row(state, SHEET_PARTS, part_id, drive_file_id="", file_name=""), uploads={**state.uploads, part_id: ""},
