@@ -371,15 +371,10 @@ class Round(GoogleCoreTestCase):
         """這台電腦的跟 Google 上的一模一樣，狀態也這麼說"""
         status = computer.core.status
         self.assertEqual((status.kind, status.unsent, status.conflicts), (StatusKind.COMPLETE, 0, 0), f"{computer.name} {status}")
+        self.assert_same_as_google(computer.core)
         rows = computer.rows
-        for sheet in NUMBERED_SHEETS:
-            there, here = {row["id"]: row for row in self.rows_of(sheet)}, {row_id: dict(row) for row_id, row in rows[sheet].items()}
-            for row in (*there.values(), *here.values()):
-                if sheet == SHEET_PARTS and row["drive_file_id"].startswith("released-"):
-                    row["md5"] = ""  # 舊的泠靈沒有寫內容指紋，以 Drive 的為準
-            self.assertEqual(here, there, f"{computer.name} {sheet}")
+        self.check_nothing_is_loose(rows, computer.name)
         for part_id, row in rows[SHEET_PARTS].items():
-            self.assertIn(row["edition_id"], rows[SHEET_EDITIONS], f"沒有版本的分譜 {part_id}")
             if row["md5"]:
                 self.assertEqual(self.google.drive.file(row["drive_file_id"]).md5, row["md5"], f"{computer.name}的 {part_id} 在 Drive 上")
 

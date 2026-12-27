@@ -17,9 +17,7 @@ from core.catalog_constants import (
 )
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_status import StatusKind, Why
-from core.constants import LOCALE_ZH_TW
 from services.catalog_core import CatalogCore
-from services.file_service import FileService
 from services.google_link import RETRY_SECONDS, Remote
 from tests.catalog_core_case import GoogleCoreTestCase
 
@@ -41,10 +39,7 @@ class SheetCase(GoogleCoreTestCase):
 
     def computer(self, name: str = "這台", files=None) -> CatalogCore:
         """同 GoogleCoreTestCase，連同紀錄檔與看別處有沒有改"""
-        return CatalogCore(
-            os.path.join(self.temporary, name, "catalogs", "google"), files or FileService(), LOCALE_ZH_TW,
-            Remote(self.connect, self.jobs, self.log, self.released.spreadsheet),
-        )
+        return self.opened(name, files, Remote(self.connect, self.jobs, self.log, self.released.spreadsheet))
 
     def read(self, name: str = "這台") -> CatalogCore:
         """打開，全部讀完、抄完"""
@@ -55,7 +50,7 @@ class SheetCase(GoogleCoreTestCase):
 
     def rows(self, core: CatalogCore) -> dict:
         """這台電腦上全部的內容"""
-        return core._state.rows
+        return self.kept(core).rows
 
     def everything_on_google(self) -> dict:
         """每張工作表的每一格"""

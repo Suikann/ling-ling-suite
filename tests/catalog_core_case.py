@@ -19,7 +19,7 @@ from typing import Dict, List, Mapping, Optional, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_rows import numbered_records, read_records
 from core.catalog_state import CatalogState, unpacked
 from core.catalog_status import CatalogStatus, StatusKind
@@ -131,14 +131,21 @@ class GoogleCoreTestCase(CoreTestCase):
             name: 哪一台
             files: 檔案服務；要模擬寫不進去時給替身
         """
+        return self.opened(name, files, Remote(self.connect, self.jobs))
+
+    def opened(self, name: str, files: Optional[FileService], remote: Remote) -> CatalogCore:
+        """同 computer，Google 那一邊由 remote 決定"""
         folder = os.path.join(self.temporary, name, "catalogs", "google")
-        core = CatalogCore(folder, files or FileService(), LOCALE_ZH_TW, Remote(self.connect, self.jobs), device=name)
+        core = CatalogCore(folder, files or FileService(), LOCALE_ZH_TW, remote, device=name)
         self._folders[core] = folder
         return core
 
     def kept(self, core: CatalogCore) -> CatalogState:
-        """一台電腦存在磁碟上的整份內容：畫面看不到的欄（內容指紋、Drive 檔、什麼時候改的）從這裡看"""
-        with open(os.path.join(self._folders[core], "catalog.json"), encoding="utf-8") as f:
+        """一台電腦存在磁碟上的整份內容，還沒存過的是空的；畫面看不到的欄（內容指紋、Drive 檔、什麼時候改的）從這裡看"""
+        path = os.path.join(self._folders[core], "catalog.json")
+        if not os.path.exists(path):
+            return CatalogState.empty(LOCALE_ZH_TW)
+        with open(path, encoding="utf-8") as f:
             return unpacked(json.load(f))
 
     def started(self, name: str = "這台", files: Optional[FileService] = None) -> CatalogCore:
@@ -198,6 +205,17 @@ class GoogleCoreTestCase(CoreTestCase):
     def rows_of(self, sheet: str) -> list:
         """Google 上的譜庫目錄裡一張工作表的每一列"""
         return read_records(self.sheets.rows(sheet), sheet)
+
+    def assert_same_as_google(self, core: CatalogCore) -> None:
+        """這台電腦的內容跟 Google 上的一樣：每一列每一欄"""
+        rows = self.kept(core).rows
+        for sheet in NUMBERED_SHEETS:
+            there = {row["id"]: row for row in self.rows_of(sheet)}
+            here = {row_id: dict(row) for row_id, row in rows[sheet].items()}
+            for row in (*there.values(), *here.values()):
+                if sheet == SHEET_PARTS and row["drive_file_id"].startswith("released-"):
+                    row["md5"] = ""  # 舊的泠靈沒有寫內容指紋，以 Drive 的為準
+            self.assertEqual(here, there, sheet)
 
     def drive_path(self, file_id: str) -> str:
         """Drive 上一個檔在哪裡，從根資料夾底下算起：「樂譜/望春風/01-望春風-梆笛.pdf」"""

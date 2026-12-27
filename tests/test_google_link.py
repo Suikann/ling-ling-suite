@@ -10,7 +10,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_errors import CatalogError, CatalogErrorKind
-from services.google_link import RETRY_SECONDS, GoogleLink, Halt, Remote
+from services.google_link import RETRY_SECONDS, GoogleLink, Halt, Remote, Turn
 from services.jobs import Lane
 from tests.manual_jobs import ManualJobs
 
@@ -69,7 +69,7 @@ class TestLink(unittest.TestCase):
         self.connected.append(object())
         return self.connected[-1]
 
-    def turn(self) -> int:
+    def turn(self) -> Turn:
         """現在是哪一輪"""
         self.link.run(Lane.CATALOG, self.turns.append)
         self.jobs.finish()
@@ -80,8 +80,8 @@ class TestLink(unittest.TestCase):
         for side in sides:
             self.link.join(side)
         self.link.start()
-        self.assertTrue(self.link.halts(self.turn(), CatalogError(CatalogErrorKind.OFFLINE)))
-        self.assertEqual((self.link.halted, self.link.can_work), (Halt.OFFLINE, False))
+        self.assertTrue(self.turn().halts(CatalogError(CatalogErrorKind.OFFLINE)))
+        self.assertEqual((self.link.turn.halted, self.link.can_work), (Halt.OFFLINE, False))
         self.jobs.advance(RETRY_SECONDS[0])
         self.assertTrue(self.link.can_work)
         for side in sides:
@@ -91,10 +91,10 @@ class TestLink(unittest.TestCase):
         self.link.start()
         turn = self.turn()
         for _score in range(3):
-            self.link.halts(turn, CatalogError(CatalogErrorKind.OFFLINE))
+            turn.halts(CatalogError(CatalogErrorKind.OFFLINE))
         self.jobs.advance(RETRY_SECONDS[0])
         self.assertTrue(self.link.can_work)
-        self.link.halts(turn, CatalogError(CatalogErrorKind.OFFLINE))
+        turn.halts(CatalogError(CatalogErrorKind.OFFLINE))
         self.jobs.advance(RETRY_SECONDS[0])
         self.assertFalse(self.link.can_work)
         self.jobs.advance(RETRY_SECONDS[1] - RETRY_SECONDS[0])
@@ -106,32 +106,32 @@ class TestLink(unittest.TestCase):
         for kind in CatalogErrorKind:
             with self.subTest(kind=kind):
                 halts = kind in (CatalogErrorKind.OFFLINE, CatalogErrorKind.SIGN_IN, CatalogErrorKind.RATE_LIMITED)
-                self.assertEqual(self.link.halts(turn, CatalogError(kind)), halts)
+                self.assertEqual(turn.halts(CatalogError(kind)), halts)
         self.link.start()
-        self.assertTrue(self.link.halts(self.turn(), OSError("disk full")))
-        self.assertIs(self.link.halted, Halt.FULL)
+        self.assertTrue(self.turn().halts(OSError("disk full")))
+        self.assertIs(self.link.turn.halted, Halt.FULL)
 
     def test_a_service_is_used_again_but_never_by_two_at_once(self):
         self.link.start()
         turn = self.turn()
-        with self.link.service(turn) as first, self.link.service(turn) as second:
+        with turn.service() as first, turn.service() as second:
             self.assertIsNot(first, second)
-        with self.link.service(turn) as again:
+        with turn.service() as again:
             self.assertIn(again, (first, second))
         self.assertEqual(len(self.connected), 2)
 
     def test_two_that_look_at_the_same_moment_do_not_take_the_same_service(self):
         self.link.start()
         turn = self.turn()
-        with self.link.service(turn):
+        with turn.service():
             pass
         taken = []
 
         def borrow():
             """借一個，不還"""
-            taken.append(self.link.service(turn).__enter__())
+            taken.append(turn.service().__enter__())
         other = threading.Thread(target=borrow, daemon=True)
-        self.link._idle = RunsTheOtherWhenLooked(self.link._idle, other)  # 兩個都看到只剩一個的那一刻，只有從裡面才排得出來
+        turn._idle = RunsTheOtherWhenLooked(turn._idle, other)  # 兩個都看到只剩一個的那一刻，只有從裡面才排得出來
         borrow()
         other.join()
         self.assertEqual((len(set(map(id, taken))), len(self.connected)), (2, 2))
@@ -139,18 +139,18 @@ class TestLink(unittest.TestCase):
     def test_a_service_from_before_signing_in_again_is_not_used(self):
         self.link.start()
         old = self.turn()
-        with self.link.service(old) as before:
+        with old.service() as before:
             self.link.start()
-        with self.link.service(self.turn()) as after:
+        with self.turn().service() as after:
             self.assertIsNot(after, before)
 
     def test_a_turn_that_is_over_changes_nothing(self):
         self.link.start()
         old = self.turn()
         self.link.start()
-        self.assertTrue(self.link.halts(old, CatalogError(CatalogErrorKind.SIGN_IN)))
-        self.link.retry_later(old)
-        self.assertEqual((self.link.halted, self.link.is_current(old), self.link.can_work), (None, False, True))
+        self.assertTrue(old.halts(CatalogError(CatalogErrorKind.SIGN_IN)))
+        old.retry_later()
+        self.assertEqual((self.link.turn.halted, old.is_current, self.link.can_work), (None, False, True))
         self.link.stop()
         self.assertFalse(self.link.can_work)
         self.jobs.advance(120)

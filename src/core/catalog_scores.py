@@ -46,6 +46,11 @@ class WantedScore:
     md5: str
     place: ScorePlace
 
+    @property
+    def key(self) -> str:
+        """同一份內容只抄一次"""
+        return self.md5
+
 
 def score_place(rows: Rows, part_id: str) -> ScorePlace:
     """分譜的一列在譜庫的哪裡"""

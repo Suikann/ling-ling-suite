@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_scores import wanted_scores
 from core.catalog_status import StatusKind
+from services.google_link import Turn
 from services.jobs import Lane
 from tests.catalog_core_case import GoogleCoreTestCase
 
@@ -119,17 +120,16 @@ class TestTwoAtOnce(TurnsTestCase):
         core = self.computer()
         core.start()
         self.jobs.step()
-        link, begun = core._link, []
-        still = link.is_current
+        still, begun = Turn.is_current.fget, []
 
-        def signs_in_right_after(turn: int) -> bool:
+        def signs_in_right_after(turn: Turn) -> bool:
             """看的時候還算數，看完就不算了"""
             current = still(turn)
             if not begun:
                 begun.append(True)
                 core.start()
             return current
-        with mock.patch.object(link, "is_current", signs_in_right_after):  # 這一刻只有從裡面才排得出來
+        with mock.patch.object(Turn, "is_current", property(signs_in_right_after)):  # 這一刻只有從裡面才排得出來
             self.jobs.step()
         while self.jobs.step() is not Lane.CATALOG:
             pass

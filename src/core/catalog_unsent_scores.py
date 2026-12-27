@@ -1,34 +1,30 @@
 # -*- coding: utf-8 -*-
 """
-這台電腦的譜要放到 Drive 的哪裡、叫什麼（ADR 0006），還有哪幾份沒傳
+這台電腦放了、還沒傳到 Drive 的譜：是哪幾份、登記過的檔要怎麼放，與傳到哪裡了要記下什麼
 
-一首曲目一個資料夾，裡面的檔名是「序號-曲名-聲部」：序號是樂器表上的位置，缺譜的照佔；總譜是 00。有樂章的一個樂章一個
-子資料夾，曲名用樂章名稱。名稱照譜庫目錄的語言，不看介面語言，每台電腦取的才一樣。
+記在 CatalogState 的三欄：uploads（要傳的分譜 → 哪個 Drive 檔）、folders（要建的資料夾 → 預先要到的 ID）與 known_on_drive
+（登記的檔裡可能是哪些內容）。人放了新的內容就記下（with_changes），內容到了 Drive、登記好了才拿掉（with_uploaded）。別台電腦還沒傳
+上來的看起來也是「有內容、沒有 Drive 檔」，沒有這份紀錄就分不出來，會各傳一份。
 
-要傳的記在 CatalogState.uploads：這台電腦的人放了新的內容就記下（with_changes），內容到了 Drive、登記好了才拿掉。別台電腦還沒傳上來的
-看起來也是「有內容、沒有 Drive 檔」，沒有這份紀錄就分不出來，會各傳一份。
+這裡的函式都不改東西：吃一份 CatalogState，交出另一份，由譜庫核心一次寫下。
 
 使用範例：
     state = with_changes(state, rows, base, is_here)
     for upload in wanted_uploads(state, base):
         upload.file_id, upload.name, upload.folder_id
+    state = with_uploaded(state, upload, file)
 """
 from dataclasses import dataclass, replace
 from enum import Enum, auto
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import AbstractSet, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_conflicts import undecided_rows
-from core.catalog_constants import REGISTER, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
-from core.catalog_models import DriveFile, Movement, Part, is_true
-from core.catalog_scores import ScorePlace, score_place
-from core.catalog_rows import Rows
+from core.catalog_constants import REGISTER, SHEET_EDITIONS, SHEET_PARTS
+from core.catalog_drive_names import drive_names, drive_subfolder
+from core.catalog_models import DriveFile
+from core.catalog_rows import Row, Rows
+from core.catalog_scores import ScorePlace, SeenContent, score_place
 from core.catalog_state import CatalogState
-from core.catalog_voices import named_parts
-from core.constants import DRIVE_NAME_FORMAT, SCORE_NUMBER
-from core.deposit import movement_folder_name
-from core.locale import t_in
-from core.movement_names import movement_numeral, movement_title
-from core.naming import file_name_of, number_text
 
 
 @dataclass(frozen=True)
@@ -213,60 +209,103 @@ def wanted_uploads(state: CatalogState, base: Optional[Rows]) -> List[ScoreUploa
     """
     unsettled = undecided_rows(state.conflicts, SHEET_PARTS, "md5")
     wanted = [part_id for part_id in state.uploads if part_id not in unsettled and part_id in state.rows[SHEET_PARTS]]
-    names = _names(state, wanted)
+    names = drive_names(state, wanted)
     found = []
     for part_id in sorted(wanted, key=lambda part_id: names[part_id]):
         part = state.rows[SHEET_PARTS][part_id]
         there = base[SHEET_PARTS].get(part_id) if base is not None else None
-        movement = state.rows[SHEET_MOVEMENTS].get(part["movement_id"])
         is_registered = bool(part["drive_file_id"])
         is_known = is_registered and there is not None and there["drive_file_id"] == part["drive_file_id"]
         found.append(ScoreUpload(
             part["drive_file_id"] or state.uploads[part_id], part["md5"], names[part_id], part["edition_id"],
             state.rows[SHEET_EDITIONS][part["edition_id"]]["drive_folder_id"],
-            movement_folder_name(_movement(movement)) if movement else "", score_place(state.rows, part_id), is_registered,
+            drive_subfolder(state.rows, part), score_place(state.rows, part_id), is_registered,
             (*((there["md5"],) if is_known else ()), *state.known_on_drive.get(part_id, ())), is_known,
         ))
     return found
 
 
-def _names(state: CatalogState, wanted: Sequence[str]) -> Dict[str, str]:
-    """這幾份譜的檔名"""
-    parts = state.rows[SHEET_PARTS]
-    places: Dict[Tuple[str, str], List[Tuple[int, Part]]] = {
-        (parts[part_id]["edition_id"], parts[part_id]["movement_id"]): [] for part_id in wanted
-    }
-    for row in parts.values() if places else ():
-        place = places.get((row["edition_id"], row["movement_id"]))
-        if place is not None:
-            place.append((0, Part(
-                id=row["id"], instrument_name=row["instrument_name"], sort_order=row["sort_order"], is_score=row["is_score"],
-            )))
-    numbers = {}
-    for rows in places.values():
-        voices = named_parts(rows)
-        numbers.update({part.id: number_text(place, len(voices)) for place, (_row, part) in enumerate(voices, start=1)})
-    found = {}
-    for part_id in wanted:
-        part = parts[part_id]
-        is_score = is_true(part["is_score"])
-        found[part_id] = file_name_of(
-            DRIVE_NAME_FORMAT, SCORE_NUMBER if is_score else numbers.get(part_id, ""), _title(state.rows, part),
-            t_in(state.locale, "library.score") if is_score else part["instrument_name"].strip(),
-        )
-    return found
+def without_ours(
+    seen: Mapping[str, SeenContent], state: CatalogState, base: Rows, just_put: AbstractSet[str],
+) -> Dict[str, SeenContent]:
+    """這台電腦換過、內容已經到了 Drive、還沒寫進試算表的檔，照試算表的：照樣要寫，別台電腦才看得出換過
+
+    試算表上已經是別台寫的內容時也照試算表的，才看得出兩台都換過。
+
+    Args:
+        seen: 讀到的每一份登記的譜（core/catalog_scores.py 的 seen_contents）
+        state: 這台電腦的譜庫
+        base: 上次同步時的樣子
+        just_put: 開始讀之後，這台電腦換過內容的分譜：讀到的是換之前或之後說不準，一樣算這台電腦的
+    """
+    def as_written(part_id: str, content: SeenContent) -> SeenContent:
+        """一份；舊的泠靈沒有寫內容指紋的，是上次同步時的"""
+        known = part_id in just_put or content.drive in state.known_on_drive.get(part_id, ())
+        there = base[SHEET_PARTS].get(part_id)
+        return content._replace(drive=content.sheet or there["md5"]) if known and there else content
+    return {part_id: as_written(part_id, content) for part_id, content in seen.items()}
 
 
-def _title(rows: Rows, part: Mapping[str, str]) -> str:
-    """檔名上的曲名：有樂章時用樂章名稱，樂章沒有名稱時寫到第幾樂章"""
-    piece_id = rows[SHEET_EDITIONS].get(part["edition_id"], {}).get("piece_id", "")
-    title = rows[SHEET_PIECES].get(piece_id, {}).get("title", "").strip()
-    movement = rows[SHEET_MOVEMENTS].get(part["movement_id"])
-    if movement is None:
-        return title
-    return movement["name"].strip() or movement_title(title, movement_numeral(movement["movement_number"]), "")
+# --- 傳到哪裡了 ---
+
+def with_ids(state: CatalogState, files: Mapping[str, str], folders: Mapping[str, str]) -> CatalogState:
+    """跟 Drive 要好了 ID：分譜 → 檔，與要建的資料夾 → ID；已經有的不換"""
+    uploads = {part_id: file_id or files.get(part_id, "") for part_id, file_id in state.uploads.items()}
+    return replace(state, uploads=uploads, folders={**folders, **state.folders})
 
 
-def _movement(row: Mapping[str, str]) -> Movement:
-    """樂章的一列換成資料模型"""
-    return Movement(id=row["id"], movement_number=row["movement_number"], name=row["name"])
+def with_folder(state: CatalogState, edition_id: str, folder_id: str) -> CatalogState:
+    """版本的資料夾建好了，登記在版本上；已經有了、版本不在了的不改"""
+    edition = state.rows[SHEET_EDITIONS].get(edition_id)
+    if edition is None or edition["drive_folder_id"]:
+        return state
+    folders = {key: value for key, value in state.folders.items() if key not in folder_keys(edition_id)}
+    return replace(_with_row(state, SHEET_EDITIONS, edition_id, drive_folder_id=folder_id), folders=folders)
+
+
+def without_folder(state: CatalogState, edition_id: str, folder_id: str) -> CatalogState:
+    """版本登記的資料夾不能用了，拿掉登記；已經換成另一個的不動"""
+    if state.rows[SHEET_EDITIONS].get(edition_id, {}).get("drive_folder_id") != folder_id:
+        return state
+    return _with_row(state, SHEET_EDITIONS, edition_id, drive_folder_id="")
+
+
+def with_attempt(state: CatalogState, upload: ScoreUpload) -> CatalogState:
+    """要換掉登記過的檔的內容了：先記下，回應沒收到、又換了一次時，才認得出 Drive 上的是自己放的"""
+    part_id = upload.place.part_id
+    contents = dict.fromkeys((*state.known_on_drive.get(part_id, ()), upload.md5))
+    return replace(state, known_on_drive={**state.known_on_drive, part_id: list(contents)})
+
+
+def with_uploaded(state: CatalogState, upload: ScoreUpload, file: DriveFile) -> CatalogState:
+    """一份的內容到了 Drive：登記在分譜上；傳的時候人又換了內容的，之後再以同一個檔傳一次"""
+    part_id = upload.place.part_id
+    part = state.rows[SHEET_PARTS].get(part_id)
+    if part is None:
+        return state
+    uploads = dict(state.uploads)
+    if part["md5"] == upload.md5:
+        uploads.pop(part_id, None)
+    elif part_id in uploads:
+        uploads[part_id] = file.id
+    return replace(
+        _with_row(state, SHEET_PARTS, part_id, drive_file_id=file.id, file_name=file.name), uploads=uploads,
+        known_on_drive={**state.known_on_drive, part_id: [upload.md5]},
+    )
+
+
+def without_file(state: CatalogState, upload: ScoreUpload) -> CatalogState:
+    """分譜登記的檔不能用了：拿掉登記，之後當成新的另外傳一個；已經換成另一個的不動"""
+    part_id = upload.place.part_id
+    if state.rows[SHEET_PARTS].get(part_id, {}).get("drive_file_id") != upload.file_id:
+        return state
+    return replace(
+        _with_row(state, SHEET_PARTS, part_id, drive_file_id="", file_name=""), uploads={**state.uploads, part_id: ""},
+        known_on_drive={key: contents for key, contents in state.known_on_drive.items() if key != part_id},
+    )
+
+
+def _with_row(state: CatalogState, sheet: str, row_id: str, **cells: str) -> CatalogState:
+    """一列換掉幾格"""
+    rows: Mapping[str, Row] = state.rows[sheet]
+    return replace(state, rows={**state.rows, sheet: {**rows, row_id: {**rows[row_id], **cells}}})

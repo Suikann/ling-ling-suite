@@ -3,7 +3,7 @@
 一個譜庫在這台電腦上的資料夾：內容（catalog.json）與譜檔
 
     catalog.json            整份內容（core/catalog_state.py），先寫暫名再換上去
-    base-<n>.json           上次讀到的 Google 上的內容，catalog.json 的 base 指到現在用的那一個；沒接 Google 的沒有
+    base-<n>.json           上次同步時的樣子，catalog.json 的 base 指到現在用的那一個；沒接 Google 的沒有
     files/<前兩碼>/<md5>.pdf  譜檔，檔名就是內容的 MD5；寫好就不再改，換一份譜是換一個檔名
     incoming/               抄到一半的，與正在匯入哪一首（importing.json）；打開譜庫時清掉
 
@@ -63,7 +63,7 @@ class OpenedLocal:
         state: 內容
         trouble: 出了什麼事；沒事時為 None
         importing: 上次關掉或當掉時正在匯入的；沒有時為 None
-        base: 上次讀到的 Google 上的內容；還沒讀過，或那個檔讀不出來時為 None
+        base: 上次同步時的樣子；還沒讀過，或那個檔讀不出來時為 None
     """
     state: CatalogState
     trouble: Optional[Trouble] = None
@@ -115,7 +115,7 @@ class LocalCatalog:
 
         Args:
             state: 這台電腦接下來的內容
-            base: 上次讀到的 Google 上的內容
+            base: 上次同步時的樣子
 
         Returns:
             寫下的內容，base 指到剛寫的那個檔
@@ -251,7 +251,7 @@ class LocalCatalog:
             return empty, self._set_aside(str(e))
 
     def _read_base(self, name: str) -> Optional[Rows]:
-        """上次讀到的 Google 上的內容；沒有記在哪個檔，或讀不出來時為 None"""
+        """上次同步時的樣子；沒有記在哪個檔，或讀不出來時為 None"""
         if not name:
             return None
         try:

@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    NUMBERED_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_PARTS, SHEET_PIECES,
+    NUMBERED_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
 from core.catalog_merge import merged, without_base
 from core.catalog_reconcile import reconciled, taken_in, with_shared_composers
@@ -269,6 +269,41 @@ class TestOrder(unittest.TestCase):
         self.assertEqual([(set(each.row_ids), each.keys) for each in both.conflicts], [({"甲", "乙", "丙"}, ("sort_order",))])
         self.assertEqual(merged(both.base, both.rows, there), both)
         self.assertEqual(merged(old, here, here).conflicts, ())
+
+
+class TestProgramOrder(unittest.TestCase):
+    """一場的曲目單，順序也是整份算一格"""
+
+    def program(self, *order: str, concert: str = "c1") -> dict:
+        """這場的曲目，依先後"""
+        return content(SHEET_PERFORMANCES, **{
+            piece: {"concert_id": concert, "piece_id": piece, "program_order": str(number)} for number, piece in enumerate(order, start=1)
+        })
+
+    def order(self, rows: dict) -> list:
+        """曲目單由上到下"""
+        found = rows[SHEET_PERFORMANCES].values()
+        return [row["piece_id"] for row in sorted(found, key=lambda row: int(row["program_order"]))]
+
+    def test_one_moved_on_one_side_and_one_added_on_the_other_are_both_there(self):
+        both = merged(self.program("春", "夏", "秋"), self.program("秋", "春", "夏"), self.program("春", "夏", "秋", "冬"))
+        self.assertEqual((self.order(both.rows), both.conflicts), (["秋", "冬", "春", "夏"], ()))
+
+    def test_two_different_orders_are_asked_about_once(self):
+        there = self.program("夏", "春", "秋")
+        both = merged(self.program("春", "夏", "秋"), self.program("秋", "春", "夏"), there)
+        conflict, = both.conflicts
+        self.assertEqual((conflict.sheet, conflict.keys, set(conflict.row_ids)), (SHEET_PERFORMANCES, ("program_order",), {"春", "夏", "秋"}))
+        self.assertEqual((self.order(both.rows), self.order(conflict.theirs)), (["秋", "春", "夏"], ["夏", "春", "秋"]))
+
+    def test_another_concert_or_none_has_nothing_to_do_with_it(self):
+        old = self.program("春", "夏")
+        other = self.program("冬", concert="c2")[SHEET_PERFORMANCES]
+        loose = self.program("某", concert="")[SHEET_PERFORMANCES]
+        there = self.program("夏", "春")
+        there = {**there, SHEET_PERFORMANCES: {**there[SHEET_PERFORMANCES], **other, **loose}}
+        both = merged(old, self.program("春", "夏"), there)
+        self.assertEqual((both.rows, both.conflicts), (there, ()))
 
 
 class TestSharedComposers(unittest.TestCase):

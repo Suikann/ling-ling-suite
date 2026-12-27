@@ -62,17 +62,6 @@ class SendingTestCase(GoogleCoreTestCase):
             tuple((key, value) for key, value in row.items() if value and key not in hidden) for row in self.rows_of(sheet)
         ) for sheet in NUMBERED_SHEETS}
 
-    def assert_same_as_google(self, core):
-        """這台電腦的內容跟 Google 上的一樣：每一列每一欄"""
-        for sheet in NUMBERED_SHEETS:
-            there = {row["id"]: row for row in self.rows_of(sheet)}
-            here = {row_id: dict(row) for row_id, row in core._state.rows[sheet].items()}
-            for rows in (there, here):
-                for row in rows.values():
-                    if sheet == SHEET_PARTS and row["drive_file_id"].startswith("released-"):
-                        row["md5"] = ""  # 舊的泠靈沒有寫內容指紋，以 Drive 的為準
-            self.assertEqual(here, there, sheet)
-
 
 class TestImportReachesGoogle(SendingTestCase):
     """匯入之後什麼都不按"""
@@ -91,7 +80,7 @@ class TestImportReachesGoogle(SendingTestCase):
         ])
         edition = self.row_of(SHEET_EDITIONS, piece_id=piece_id)
         self.assertEqual(self.drive_path(edition["drive_folder_id"]), "樂譜/將進酒")
-        self.assertIn("將進酒", [row[0] for row in self.sheets.rows(SHEET_OVERVIEW)[1:]] + [row[1] for row in self.sheets.rows(SHEET_OVERVIEW)[1:]])
+        self.assertIn("將進酒", [cell for row in self.sheets.rows(SHEET_OVERVIEW)[1:] for cell in row[:2]])
         self.assert_same_as_google(core)
 
     def test_the_folder_and_the_names_say_who_wrote_it_and_number_every_voice(self):
@@ -197,7 +186,7 @@ class TestWhenItSends(SendingTestCase):
         writes = self.google.requests + 3
         self.google.before_request(writes, lambda: self.edit(self.core, SHEET_PIECES, self.piece, notes="送的時候打的"))
         self.jobs.advance(QUIET_SECONDS)
-        self.assertEqual((self.sent(), self.core._state.rows[SHEET_PIECES][self.piece]["notes"]), ("先打的", "送的時候打的"))
+        self.assertEqual((self.sent(), self.kept(self.core).rows[SHEET_PIECES][self.piece]["notes"]), ("先打的", "送的時候打的"))
         self.jobs.advance(QUIET_SECONDS)
         self.assertEqual((self.sent(), self.core.status.conflicts), ("送的時候打的", 0))
 
@@ -253,7 +242,7 @@ class TestOffline(SendingTestCase):
         core.stop()
         self.import_into(core, self.spring_wind())
         path = os.path.join(self.temporary, "這台", "catalogs", "google", "catalog.json")
-        old = packed(core._state)
+        old = packed(self.kept(core))
         for key in ("uploads", "folders", "sent", "known_on_drive"):
             del old[key]
         core._files.write_json_atomic(path, old)
@@ -424,6 +413,37 @@ class TestEveryCrash(OverAndOverTestCase):
                 break
         self.assertGreater(steps, 30)
 
+    def test_whichever_write_it_dies_in_a_replaced_score_is_the_same_everywhere(self):
+        steps = 0
+        for step in range(1, 100):
+            self.start_over()
+            core = self.started()
+            part = next(row for row in self.kept(core).rows[SHEET_PARTS].values() if row["drive_file_id"])
+            core.stop()
+            files, replaced = CrashingWrites(step), ""
+            with self.subTest(step=step):
+                crashing = self.computer(files=files)
+                try:
+                    crashing.start()
+                    self.jobs.advance(20)
+                    replaced = self.replace_score(crashing, part["id"], self.scores[0])
+                    self.jobs.advance(60)
+                except Crash:
+                    steps += 1
+                crashing.stop()
+                self.jobs.close()
+                self.jobs.closed = False
+                again = self.started()
+                here, file = self.kept(again).rows[SHEET_PARTS][part["id"]], self.google.drive.file(part["drive_file_id"])
+                self.assertIn(here["md5"], (replaced,) if replaced else (part["md5"], file.md5), "換好了才當掉的一定還在")
+                self.assertEqual((again.status.kind, again.status.unsent, again.status.conflicts), (StatusKind.COMPLETE, 0, 0))
+                self.assertEqual((file.md5, here["drive_file_id"]), (here["md5"], part["drive_file_id"]))
+                self.assertLessEqual(len(self.google.drive.revisions(file.id)), 2, "傳上去了的不重傳")
+                self.assert_same_as_google(again)
+            if not files.crashed:
+                break
+        self.assertGreater(steps, 8)
+
     def someone_else_types(self):
         """另一台電腦改了一首的備註"""
         self.sheets.set_cell(SHEET_PIECES, self.sheets.cell_of(SHEET_PIECES, "備註", 2), "別台改的")
@@ -452,7 +472,7 @@ class TestTwoComputers(SendingTestCase):
 
     def notes(self, core, key: str = "notes") -> str:
         """那首在一台電腦上的一格"""
-        return core._state.rows[SHEET_PIECES][self.piece][key]
+        return self.kept(core).rows[SHEET_PIECES][self.piece][key]
 
     def test_different_cells_of_the_same_row_both_count(self):
         self.edit(self.here, SHEET_PIECES, self.piece, notes="甲改的")
@@ -523,7 +543,7 @@ class TestTwoComputers(SendingTestCase):
         self.assertEqual(self.google.sheets_requests, requests + 3)
         row = self.row_of(SHEET_PIECES, id=piece)
         self.assertEqual((row["notes"], row["genre"]), ("人在頁上打的", "輕音樂"))
-        self.assertEqual(self.here._state.rows[SHEET_PIECES][piece]["notes"], "人在頁上打的")
+        self.assertEqual(self.kept(self.here).rows[SHEET_PIECES][piece]["notes"], "人在頁上打的")
 
     def test_a_cell_typed_in_the_sheet_and_changed_here_is_not_overwritten(self):
         number = next(n for n, row in enumerate(self.sheets.rows(SHEET_OVERVIEW), start=1) if "花好月圓" in row)
@@ -533,7 +553,7 @@ class TestTwoComputers(SendingTestCase):
         self.edit(self.here, SHEET_PIECES, piece, notes="泠靈裡打的")
         self.jobs.advance(30)
         self.assertEqual(self.here.status.conflicts, 1)
-        self.assertEqual(self.here._state.rows[SHEET_PIECES][piece]["notes"], "泠靈裡打的")
+        self.assertEqual(self.kept(self.here).rows[SHEET_PIECES][piece]["notes"], "泠靈裡打的")
         self.assertEqual(self.sheets.rows(SHEET_OVERVIEW)[number - 1][ord(cell[0]) - ord("A")], "人在頁上打的")
 
 
@@ -566,11 +586,7 @@ class TestScores(SendingTestCase):
         md5 = self.replace_score(self.core, part.part_id, numbered_pdf(os.path.join(self.outside, "新.pdf"), "new"))
         self.jobs.finish()
         self.assertEqual(self.google.drive.file(before["drive_file_id"]).md5, md5)
-        for forgotten in (False, True):
-            self.core.stop()
-            if forgotten:  # 傳上去了，還來不及記下就當掉
-                self.core._state = replace(self.core._state, uploads={part.part_id: before["drive_file_id"]})
-                self.core._store.save(self.core._state)
+        self.core.stop()
         self.core = self.started()
         self.assertEqual(self.row_of(SHEET_PARTS, id=part.part_id)["md5"], md5)
         self.assertEqual(len(self.google.drive.revisions(before["drive_file_id"])), 2)
@@ -618,7 +634,7 @@ class TestScores(SendingTestCase):
         before = self.row_of(SHEET_PARTS, id=part.part_id)
         self.replace_score(self.core, part.part_id, numbered_pdf(os.path.join(self.outside, "新.pdf"), "new"))
         self.edit(self.core, SHEET_PARTS, part.part_id, notes="換過")
-        os.remove(self.core.score_path(self.core._state.rows[SHEET_PARTS][part.part_id]["md5"]))
+        os.remove(self.core.score_path(self.kept(self.core).rows[SHEET_PARTS][part.part_id]["md5"]))
         self.jobs.advance(60)
         after = self.row_of(SHEET_PARTS, id=part.part_id)
         self.assertEqual((after["md5"], after["notes"]), (before["md5"], "換過"))
@@ -637,7 +653,7 @@ class TestScores(SendingTestCase):
         self.core.start()
         self.jobs.advance(60)
         self.assertEqual((self.google.drive.content(file_id), self.core.status.conflicts), (b"%PDF-1.4 theirs", 1))
-        self.assertEqual(self.core._state.rows[SHEET_PARTS][part.part_id]["md5"], md5)
+        self.assertEqual(self.kept(self.core).rows[SHEET_PARTS][part.part_id]["md5"], md5)
 
     def test_a_score_replaced_again_while_it_is_going_up_ends_as_the_last_one(self):
         piece = self.import_into(self.core, self.spring_wind())
@@ -688,7 +704,7 @@ class TestScores(SendingTestCase):
                 piece = self.import_into(self.core, self.folder(title, f"{title}-梆笛.pdf", f"{title}-二胡.pdf"))
                 for _step in range(step):
                     self.jobs.step()
-                edition = next(row for row in self.core._state.rows[SHEET_EDITIONS].values() if row["piece_id"] == piece)
+                edition = next(row for row in self.kept(self.core).rows[SHEET_EDITIONS].values() if row["piece_id"] == piece)
                 self.google.drive.delete_forever(edition["drive_folder_id"])
                 self.jobs.advance(60)
                 self.assertEqual((self.core.status.kind, self.core.status.unsent), (StatusKind.COMPLETE, 0), self.core.status)

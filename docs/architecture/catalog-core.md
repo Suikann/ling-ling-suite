@@ -4,13 +4,35 @@
 
 舊畫面不經過它：它們仍以專案檔加 `CatalogService` 直接讀寫 Google（見 [project.md](project.md)）。
 
+## 哪個檔管什麼
+
+規則是 `core/` 的純函式，吃內容、交出另一份；`services/` 決定什麼時候做、寫下與送出。
+
+| 檔 | 管什麼 | 拿哪個鎖 | 在哪條執行緒 |
+|---|---|---|---|
+| `services/catalog_core.py` | 內容、base 與檢視；換內容、寫下、通知 | 自己的 `_lock` | 改的人那一條，與背後的每一條 |
+| `services/google_link.py` | 第幾輪、停下來與再試、接好的服務 | 連線的 `lock` | 哪一條都行 |
+| `services/catalog_mirror.py` | 讀譜庫目錄、抄譜 | 連線的 `lock` | 讀在 `Lane.CATALOG`，抄在 `Lane.SCORES` |
+| `services/catalog_sending.py` | 把改動寫進譜庫目錄 | 連線的 `lock` | `Lane.CATALOG` |
+| `services/catalog_uploads.py` | 建資料夾、把譜傳到 Drive | 連線的 `lock` | `Lane.SCORES` |
+| `services/score_queue.py` | 抄譜與傳譜共用的一份一份做 | 連線的 `lock` | `Lane.SCORES` |
+| `services/local_catalog.py` | 這台電腦上的檔 | 沒有：`catalog.json` 只在拿著核心的 `_lock` 時寫，譜檔先寫暫名再換上去 | 呼叫的那一條 |
+| `services/catalog_writer.py` | 一個請求寫進試算表 | `_WRITING`：整個程式一次只有一個寫入，舊視窗的也算 | `Lane.CATALOG` |
+| `core/catalog_reconcile.py`、`catalog_merge.py`、`catalog_trees.py`、`catalog_conflicts.py` | 跟 Google 上的合在一起、要人選的 | 沒有，由核心拿著 `_lock` 時呼叫 | 同左 |
+| `core/catalog_unsent.py` | 要寫哪幾格、寫進去之後、還有幾處 | 同上 | 同上 |
+| `core/catalog_unsent_scores.py`、`catalog_drive_names.py` | 要傳哪幾份、怎麼放、傳到哪裡了；放在哪裡、叫什麼 | 同上 | 同上 |
+
+`Lane.CATALOG` 一次一件，所以讀與送不會同時；`Lane.SCORES` 一次三件，抄與傳混著排。
+
+`status` 由 `CatalogCore._google_status` 每次現合：先看讀與抄的那一邊（離線、讀取中、讀不到這幾種直接是它），其他時候依序是有傳不上去的（`INCOMPLETE`）、還在送（`UPLOADING`）、還在抄（`DOWNLOADING`）或有抄不下來的（`INCOMPLETE`）、送不出去或譜庫目錄有問題（`NOT_UPDATED`）、只剩要人選的（`UNDECIDED`），都沒有才是 `COMPLETE`。沒登入、登入過期與沒選譜庫由 `Catalogs.status` 蓋上去。
+
 ## 對外的樣子
 
 | 要做的事 | 入口 |
 |---|---|
 | 用的是哪一個、登入、換一個、開新的 | `services/catalogs.py` 的 `Catalogs`；啟動時由 `main.launch` 建一個，交給主視窗。`core` 是現在用的那一個，換了之後是另一個 |
 | 打開 | `CatalogCore(folder, files, locale, remote, device, now)`，由 `Catalogs` 建；`remote` 是 Google 那一邊，只在這台電腦的沒有；`device` 是這台電腦的代號（`services/this_computer.py`），改過的列記著 |
-| 從 Google 讀進來 | `start()`；之後看別處有沒有改用 `look()`。做到哪裡是 `status`（`core/catalog_status.py`），變了以 `subscribe_status` 通知。`fetch_first(piece_id)` 讓那一首的譜先抄 |
+| 從 Google 讀進來 | `start()`；之後看別處有沒有改用 `look()`。做到哪裡是 `status`（`core/catalog_status.py`），變了以 `subscribe_status` 通知，在讓它變的那一條執行緒（改的人的、背後的），畫面自己轉回主執行緒。`fetch_first(piece_id)` 讓那一首的譜先抄 |
 | 送到 Google | 不必做什麼，改了之後自己送；還有幾處是 `status.unsent`。要關閉、不等停手時用 `send_now()` |
 | 讀 | `view`：某一刻的 `CatalogView`（`core/catalog_view.py`），交出來就不會變，改了之後是另一份。`view.pieces` 是清單（連同每首的樂章），`view.piece(id, movement_id)` 是打開的一首或它的一個樂章 |
 | 一份譜在這台電腦的哪裡 | `score_path(md5)`；不在這台電腦上時為空字串。只能讀 |
@@ -28,11 +50,11 @@
 - `name` 是 Google 上的譜庫叫什麼，沒網路時設定頁也寫得出來；`base` 是上次同步時的樣子存在哪個檔；`uploads`、`folders`、`known_on_drive`、`sent` 見下面的送到 Google，`conflicts` 見兩邊改的合在一起
 - 編號在這台電腦抽，16 碼十六進位：離線時沒有別台的編號可以對照。直接寫試算表的舊流程抽 8 碼，兩種都認（`core/catalog_numbering.py` 的 `looks_generated`）
 - 一份譜是分譜那一列的 `md5`（內容的 MD5，跟 Drive 的 `md5Checksum` 同一種寫法）。換一份譜就是換一個值，譜檔不必搬。有 `md5` 而沒有 `drive_file_id` 的是還沒上傳，不是缺譜；一列有沒有譜只看 `core/catalog_voices.py` 的 `has_file`
-- `drive_file_id`、`file_name`、`drive_folder_id` 由上傳填（`CatalogCore._fill`，不通知、不算人改的），人的操作不寫。`changed_at`、`changed_by` 由 `_change` 填：這一列什麼時候（帶時區）、在哪一台改的。登記 Drive 檔的三欄（檔案 ID、檔名、`md5`）一律以 `core/catalog_register.py` 的 `file_cells` 一起寫
+- `drive_file_id`、`file_name`、`drive_folder_id` 由上傳填（`CatalogCore._fill`，不通知、不算人改的），人的操作不寫，復原時也不改回去；這種欄都列在 `core/catalog_constants.py` 的 `FILLED_COLUMNS`，加一欄要登記在那裡。`changed_at`、`changed_by` 由 `_change` 填：這一列什麼時候（帶時區）、在哪一台改的。登記 Drive 檔的三欄（`REGISTER`：檔案 ID、檔名、`md5`）在這裡分兩次寫：人放譜時寫 `md5`，傳好了才補上另外兩欄；直接寫試算表的舊流程一律以 `core/catalog_register.py` 的 `file_cells` 一起寫
 
 ## 改
 
-每個操作是一個 `plan(edits)`：看著現在的內容，把改動放進 `SheetEdits`（`core/catalog_edits.py`），經 `CatalogCore._change` 一次套用、一次寫下、通知一次；改完跟原本一樣時不寫也不通知。會換掉內容的只有 `_change`、泠靈自己填的 `_fill`，與跟 Google 上的合好之後的 `_keep_read`；換了之後都經 `_look_over`，要抄的、要傳的、還有幾處沒送才跟得上。規則寫成吃 `SheetEdits` 的函式放在 `core/`，寫進這台電腦與收進試算表的共用一份。
+每個操作是一個 `plan(edits)`：看著現在的內容，把改動放進 `SheetEdits`（`core/catalog_edits.py`），經 `CatalogCore._change` 一次套用、一次寫下、通知一次；改完跟原本一樣時不寫也不通知。會換掉內容的只有四處：`_change`、泠靈自己填的 `_fill`、跟 Google 上的合好之後（與抄到新的內容時）的 `_keep_read`，與只記名稱的 `call_it`。前三處換了之後都經 `_look_over`，要抄的、要傳的、還有幾處沒送才跟得上。規則寫成吃 `SheetEdits` 的函式放在 `core/`，寫進這台電腦與收進試算表的共用一份。
 
 加一個操作：在 `core/` 寫規則，`CatalogCore` 加一個方法呼叫 `_change`；要放譜檔的先以 `LocalCatalog.keep` 抄進來，再在 plan 裡寫 `md5`；沒做成時把這次新抄的刪掉（`_discard_unused`，譜庫有用到的留著），磁碟滿了也才還寫得進別的改動。
 
@@ -97,14 +119,14 @@
 - 送的時候人又改的留著，下次再送；那一格 Google 上同時也改過的，算兩邊改到同一格
 - 目錄這一輪讀過了才送。只能看的帳號送一次就停，等人按「再試一次」
 
-**譜檔**：`services/catalog_uploads.py` 的 `ScoreUploads`，同時三份，跟抄譜同一條。放哪裡、叫什麼在 `core/catalog_files.py`（ADR 0006）：一首一個資料夾（`CatalogService.place_edition`，跟新建版本同一個規則），有樂章的一個樂章一個子資料夾，檔名是「序號-曲名-聲部」，缺譜的序號照佔。
+**譜檔**：`services/catalog_uploads.py` 的 `ScoreUploads`，同時三份，跟抄譜同一條。放哪裡、叫什麼在 `core/catalog_drive_names.py`（ADR 0006），要傳什麼、傳到哪裡了在 `core/catalog_unsent_scores.py`：一首一個資料夾（`CatalogService.place_edition`，跟新建版本同一個規則），有樂章的一個樂章一個子資料夾，檔名是「序號-曲名-聲部」，缺譜的序號照佔。
 
 - 要傳哪幾份記在 `uploads`：分譜 → 要放在哪個 Drive 檔。人放了新的內容時由 `_change` 記下，內容到了 Drive、登記好才拿掉。別台電腦還沒傳上來的看起來也是「有內容、沒有 Drive 檔」，沒有這份紀錄會各傳一份
-- 先跟 Drive 要好 ID、記進 `uploads` 與 `folders`，才建資料夾與傳檔；以同一個 ID 再傳一次時 Drive 回已經存在，不會多出一份。刪掉的分譜在 `uploads` 裡留著，放回來時接得上
+- 先跟 Drive 要好 ID、記進 `uploads` 與 `folders`，才建版本的資料夾與傳檔；以同一個 ID 再傳一次時 Drive 回已經存在，不會多出一份。樂章子資料夾的 ID 只在記憶體：建之前先看版本的資料夾裡有沒有同名的，有就用它。刪掉的分譜在 `uploads` 裡留著，放回來時接得上
 - 放進去之前先看版本的資料夾在不在：在垃圾桶裡的拿回來（`CatalogService.revive`，上層的資料夾被丟掉時拿回那一個），不然放進去的 30 天後跟著清掉；刪掉了、拿不回來的重建一個
 - 登記過的檔換內容是同一個檔的新版本，連結不變。先傳到 Drive、再寫進試算表，所以試算表上的內容指紋在 Drive 上一定找得到；還沒傳好之前那一格先不寫（`held_parts`）
 - 登記的檔裡可能是哪些內容記在 `known_on_drive`：換之前的與這台電腦放過的，試算表也寫好了才拿掉。回應沒收到又換了一次、聲部刪掉了，都認得出 Drive 上的不是別處換的；裡面有別的內容時一定要傳，馬上又改回原本的也一樣
-- 登記的檔要怎麼放由 `core/catalog_files.py` 的 `putting` 決定：在垃圾桶裡的先拿回來；已經刪掉、拿不回來的拿掉登記，另外傳一個；是別處換的內容時不蓋掉（`Why.CHANGED`），重新讀過之後算兩邊改到同一格
+- 登記的檔要怎麼放由 `putting` 決定：在垃圾桶裡的先拿回來；已經刪掉、拿不回來的拿掉登記，另外傳一個；是別處換的內容時不蓋掉（`Why.CHANGED`），重新讀過之後算兩邊改到同一格
 - 登記的檔換成別台另外傳的那一個時，這台電腦換上去的內容不在那裡面，再傳一次
 - 這台電腦上的檔壞了（跟 MD5 對不上、讀不到）列成 `Why.BROKEN`，再傳也沒有用，換成同一份好的就會再傳；Google 沒有照平常回應的試三次。傳不上去的在 `status.not_sent`，跟抄不下來的（`status.lacking`）分開
 
@@ -116,9 +138,11 @@
 
 ### 連線與第幾輪
 
-停下來的原因、隔多久再試、接好的服務在 `services/google_link.py` 的 `GoogleLink`，讀目錄、抄譜、送目錄與傳譜共用一個：做事的以 `join` 加進來，實作 `begin`、`resume`、`go_on`，每一件事以 `run` 排、以 `service` 借接好的服務，失敗了交給 `halts`。讀完目錄時由抄譜的那一邊呼叫 `go_on`，等著送的才接著做。
+停下來的原因、隔多久再試、接好的服務在 `services/google_link.py` 的 `GoogleLink`，讀目錄、抄譜、送目錄與傳譜共用一個：做事的以 `join` 加進來，實作 `begin`、`resume`、`go_on`，每一件事以 `run` 排，做的時候拿到自己的那一輪（`Turn`）：以 `turn.service` 借接好的服務，失敗了交給 `turn.halts`，做成了呼叫 `turn.worked`。譜庫目錄這一輪讀到了記在 `turn.is_read`，要送的看 `can_send`；讀完時由讀的那一邊呼叫 `go_on`，等著送的才接著做。
 
-每 `start` 一次是新的一輪，`stop` 之後哪一輪都不算；背後的事記著自己是哪一輪排的。不算數的那一輪，還沒開始的不碰 Google，做到一半的做完不改狀態、不停住新的，也不寫下讀到的內容。`CatalogCore.stop` 等正在寫的寫完才回來，所以換到別的譜庫又馬上換回來、同一個資料夾由另一個核心打開時，舊的不會蓋掉新的。
+抄譜與傳譜一份一份做的部分共用 `services/score_queue.py` 的 `ScoreQueue`：同時做幾份、哪幾份正在做、試幾次、做不成的。讀與送目錄都在 `Lane.CATALOG`，但一個是讀一次就好、一個要等停手，沒有合成一個。
+
+每 `start` 一次是新的一輪，`stop` 之後哪一輪都不算。不算數的那一輪，還沒開始的不碰 Google，做到一半的做完不改狀態、不停住新的，也不寫下讀到的內容。`CatalogCore.stop` 等正在寫的寫完才回來，所以換到別的譜庫又馬上換回來、同一個資料夾由另一個核心打開時，舊的不會蓋掉新的。
 
 鎖的先後固定是核心的 `_lock` 在外、連線的 `lock` 在內：拿著連線的鎖時不呼叫核心。要抄哪些譜（`want`）在核心的鎖裡算好就交出去，兩份譜同時換了內容時才不會留下舊的那一份。
 
@@ -141,7 +165,7 @@
 
 - 人數的三欄一起算
 - 登記的檔的三欄一起算，比的是內容（`md5`）。檔案 ID、檔名與版本的 `drive_folder_id` 是泠靈填的，兩邊都填了照 Google 的，不必問人
-- 一處樂器表的順序整份算一格，樂章、一場的曲目單與樂器對照也是：兩邊各加一列時兩列都在，兩邊都重排、排得又不一樣才算改到同一格
+- 一處樂器表的順序整份算一格，樂章、一場的曲目單與樂器對照也是：兩邊各加一列時兩列都在，兩邊都重排、排得又不一樣才算改到同一格。這種工作表列在 `_ORDERED`，加順序欄要登記
 - 改動時間與在哪裡改的不比：這台電腦的人改了、還沒送到的用自己的，其他照 Google
 - 這台電腦新增、還沒送出去的作曲家，Google 上已經有同名的就換成那一位（`with_shared_composers`）；這台電腦正把那一位改成別的名稱時不算同名。一邊刪掉的作曲家，另一邊剛有曲目用他時放回去
 

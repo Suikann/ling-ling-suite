@@ -20,7 +20,7 @@
 
 ## 套用命名格式
 
-- `file_name_of(template, number, piece_name, voice)` 不經群組，直接替一份譜取檔名；譜庫的譜在 Drive 上的檔名由 `core/catalog_files.py` 以 `DRIVE_NAME_FORMAT` 取
+- `file_name_of(template, number, piece_name, voice)` 不經群組，直接替一份譜取檔名；譜庫的譜在 Drive 上的檔名由 `core/catalog_drive_names.py` 以 `DRIVE_NAME_FORMAT` 取
 - `name_slot(group, slot, settings, voices=None)` 把一格（`SCORE_SLOT` 為總譜，N 為第 N 份分譜）轉成 `SlotName(file_name, folders)`；`name_group` 列出整個群組，總譜在前
 - 每份分譜用它配到的聲部：第 N 份分譜對應第 N 個接分譜的聲部（`Group.part_voices`，本專案沒有、標了沒有分譜的聲部跳過，見 [project.md](project.md) 的聲部與分譜的配對）；多於這些聲部數的分譜放在 `extra_files`，不改名
 - 樂器表：明確傳入的 `voices` 優先，空的視同未傳入，每個聲部都配；否則用群組自己的樂器表（命名只讀群組的樂器表）

@@ -7,8 +7,8 @@
 已經抄好的不重抄，剩下的下次接著抄。
 
 每一件都會碰到的（連不上、要登入、達到用量上限、寫不進這台電腦）由 services/google_link.py 全部停下來，過一會兒再試；
-一份抄不下來的，先抄別的，Google 沒有照平常回應的再試幾次，還是不行就列出來，其他的不受影響。寫不進這台電腦時，手上那一份
-留著，寫得進去了才抄下一份。
+一份抄不下來的由 services/score_queue.py 排到最後再試，還是不行就列出來，其他的不受影響。寫不進這台電腦時，手上那一份留著，
+寫得進去了才抄下一份。
 
 只有 services/catalog_core.py 使用。
 
@@ -28,13 +28,11 @@ from core.catalog_models import DriveFile, WholeCatalog
 from core.catalog_scores import ScorePlace, WantedScore
 from core.catalog_status import CatalogStatus, LackingScore, SheetTrouble, StatusKind, Why
 from core.locale import phrase
-from services.catalog_service import CatalogService
-from services.google_link import GoogleLink, Halt, Remote
+from services.google_link import ATTEMPTS, GoogleLink, Halt, Remote, Turn
 from services.jobs import Lane
 from services.local_catalog import LocalCatalog
+from services.score_queue import Refused, ScoreQueue
 
-# 一份譜 Google 沒有照平常回應、或抄下來不一樣時，與打開時的整理沒做完時，一共試幾次
-_ATTEMPTS = 3
 _WHY = {
     CatalogErrorKind.NOT_FOUND: Why.GONE, CatalogErrorKind.NO_PERMISSION: Why.NO_PERMISSION, CatalogErrorKind.NEWER: Why.NEWER,
     CatalogErrorKind.LACKING: Why.LACKING,
@@ -43,7 +41,7 @@ _HALTED = {Halt.SIGN_IN: StatusKind.EXPIRED, Halt.OFFLINE: StatusKind.OFFLINE, H
 
 
 class Keeper(Protocol):
-    """收下抄來的內容的：譜庫核心。is_current 說這一輪還算不算數，不算數的不寫"""
+    """收下抄來的內容的：譜庫核心。turn 是哪一輪讀到的，不算數的不寫"""
 
     def filled_columns(self) -> Mapping[str, Set[str]]:
         """上次讀到的譜庫目錄裡，每張工作表有內容的欄；不見了就是被人刪掉的"""
@@ -51,10 +49,10 @@ class Keeper(Protocol):
     def before_read(self) -> None:
         """要讀譜庫目錄了；讀的時候這台電腦也可能在換 Drive 上的檔"""
 
-    def take_in(self, whole: WholeCatalog, is_current: Callable[[], bool]) -> None:
+    def take_in(self, whole: WholeCatalog, turn: Turn) -> None:
         """讀到了全部的內容；寫不進這台電腦時丟出 OSError"""
 
-    def take_content(self, file_id: str, md5: str, is_current: Callable[[], bool]) -> None:
+    def take_content(self, file_id: str, md5: str, turn: Turn) -> None:
         """Drive 上的檔讀目錄之後又換了內容，新的已經抄下來；寫不進這台電腦時丟出 OSError"""
 
 
@@ -83,11 +81,8 @@ class CatalogMirror:
         self._here = store.stored_scores()
         self._wanted: Dict[str, WantedScore] = {}  # 內容 → 哪一份，照要抄的先後
         self._unknown: List[ScorePlace] = []       # 登記了、Drive 上卻找不到的
-        self._failed: Dict[str, Why] = {}
-        self._attempts: Dict[str, int] = {}
         self._first = ""
-        self._running: Set[str] = set()            # 這一輪正在抄的
-        self._workers = 0                          # 這一輪排了幾份
+        self._queue = ScoreQueue(link, phrase("catalog.action.fetch_score"), _WHY, self._to_fetch, self._fetch, changed)
         self._to_read = self._is_reading = False
         self._to_look = False                      # 要看別處有沒有改；看到一半停下來的，可以再試時接著看
         self._look_halted: Optional[Halt] = None   # 看到一半停下來的原因，看完才算過去
@@ -105,12 +100,13 @@ class CatalogMirror:
         """讀到哪裡、還有幾份、哪幾份抄不下來、譜庫目錄哪裡有問題"""
         with self._lock:
             missing = [md5 for md5 in self._wanted if md5 not in self._here]
-            remaining = sum(md5 not in self._failed for md5 in missing)
+            failed = self._queue.failed
+            remaining = sum(md5 not in failed for md5 in missing)
             lacking = (
                 *(LackingScore(place, Why.GONE) for place in self._unknown),
-                *(LackingScore(self._wanted[md5].place, self._failed[md5]) for md5 in missing if md5 in self._failed),
+                *(LackingScore(self._wanted[md5].place, failed[md5]) for md5 in missing if md5 in failed),
             )
-            halted = self._link.halted or self._look_halted
+            halted = self._link.turn.halted or self._look_halted
             if halted in _HALTED:
                 kind = _HALTED[halted]
             elif self._to_read:
@@ -125,41 +121,33 @@ class CatalogMirror:
                 kind = StatusKind.NOT_UPDATED if self._troubles else StatusKind.COMPLETE
             return CatalogStatus(kind, remaining, lacking, why=self._unread, troubles=tuple(self._troubles))
 
-    @property
-    def is_read(self) -> bool:
-        """這一輪讀到譜庫目錄了：之後才知道有什麼要送"""
-        with self._lock:
-            return not self._to_read and self._unread is None
-
     # --- 開始、接著做（services/google_link.py 的 Member）---
 
     def begin(self) -> None:
         """新的一輪：重新讀譜庫目錄，抄不下來的再試；拿著 lock 時呼叫"""
-        self._failed.clear()
-        self._attempts.clear()
+        self._queue.begin()
         self._to_read, self._is_reading = True, False
         self._to_look, self._look_halted = False, None
-        self._running, self._workers = set(), 0  # 上一輪還在抄的，做完改的是它自己的那一份
         self._untidied = 0
 
     def resume(self) -> None:
         """停下來的可以再試了：目錄沒讀到的再讀；拿著 lock 時呼叫"""
-        self._to_read = self._to_read or self._read_again
+        if self._read_again:
+            self._ask_to_read()
+
+    def _ask_to_read(self) -> None:
+        """要重新讀：讀到之前先不送；拿著 lock 時呼叫"""
+        self._to_read, self._link.turn.is_read = True, False
 
     def go_on(self) -> None:
-        """還有沒做的而且做得了，就排進背景工作：先讀目錄，讀完了譜一次幾份；有寫不進這台電腦的先只試那一份"""
+        """還有沒做的而且做得了，就排進背景工作：先讀目錄，讀完了譜一次幾份"""
         with self._lock:
             only_if_changed = not self._to_read
             read = self._link.can_work and (self._to_read or self._to_look) and not self._is_reading
             self._is_reading = self._is_reading or read
-            waiting = sum(self._is_waiting(md5) for md5 in self._wanted) if self._may_fetch() else 0
-            width = 1 if self._unstored else Lane.SCORES.width
-            more = max(min(width - self._workers, waiting), 0)
-            self._workers += more
             if read:
                 self._link.run(Lane.CATALOG, lambda turn: self._read(turn, only_if_changed))
-            for _worker in range(more):
-                self._link.run(Lane.SCORES, self._fetch_next)
+        self._queue.go_on()
 
     def want(self, scores: Sequence[WantedScore]) -> None:
         """換成這台電腦該有的全部的譜，依要抄的先後；內容改了就呼叫，先後要跟改的先後一樣。同一份內容只抄一次"""
@@ -183,7 +171,7 @@ class CatalogMirror:
     def read_again(self) -> None:
         """譜庫目錄哪裡不對：重新讀一次，狀態就說得出來"""
         with self._lock:
-            self._to_read = True
+            self._ask_to_read()
         self.go_on()
 
     def look(self) -> None:
@@ -198,7 +186,7 @@ class CatalogMirror:
             self._to_look = True
         self.go_on()
 
-    def _read(self, turn: int, only_if_changed: bool) -> None:
+    def _read(self, turn: Turn, only_if_changed: bool) -> None:
         """讀一次；讀不到時照原因停下來或過一會兒再讀
 
         Args:
@@ -208,33 +196,33 @@ class CatalogMirror:
         halted = False
         try:
             self._keeper.before_read()
-            with self._link.service(turn) as service:
+            with turn.service() as service:
                 # 讀之前先記：讀的時候又有人改的，下次才看得出來
                 file = service.drive_file(self._spreadsheet_id) if self._spreadsheet_id else None
                 seen = file.modified if file else ""
                 unchanged = only_if_changed and seen != "" and seen == self._seen
                 whole = None if unchanged else service.read_whole(self._keeper.filled_columns())
             if whole is not None:
-                self._keeper.take_in(whole, lambda: self._link.is_current(turn))
+                self._keeper.take_in(whole, turn)
                 for error in _unwritten(whole):
-                    self._link.note(turn, error, phrase("catalog.action.fill_ids"))
+                    turn.note(error, phrase("catalog.action.fill_ids"))
                 self._settle(turn, None, whole, seen)
             else:
-                self._link.worked(turn)
+                turn.worked()
         except Exception as error:
-            self._link.note(turn, error, phrase("catalog.action.read"))
-            halted = self._link.halts(turn, error)
+            turn.note(error, phrase("catalog.action.read"))
+            halted = turn.halts(error)
             if not halted:
                 self._settle(turn, _WHY.get(as_catalog_error(error).kind, Why.NO_ANSWER), troubles=_troubles_of(error))
         with self._lock:
-            if self._link.is_current(turn):
+            if turn.is_current:
                 self._is_reading = False
                 self._to_look = self._to_look and halted
-                self._look_halted = self._link.halted if self._to_look else None
+                self._look_halted = turn.halted if self._to_look else None
         self._link.go_on()  # 要送的等的是讀完；狀態變了也由它說
 
     def _settle(
-        self, turn: int, unread: Optional[Why], whole: Optional[WholeCatalog] = None, seen: str = "",
+        self, turn: Turn, unread: Optional[Why], whole: Optional[WholeCatalog] = None, seen: str = "",
         troubles: Sequence[SheetTrouble] = (),
     ) -> None:
         """這次讀完了
@@ -247,17 +235,17 @@ class CatalogMirror:
             troubles: 讀不到時，譜庫目錄哪裡有問題
         """
         with self._lock:
-            if not self._link.is_current(turn):
+            if not turn.is_current:
                 return
-            self._to_read, self._unread = False, unread
+            self._to_read, self._unread, turn.is_read = False, unread, unread is None
             self._troubles = whole.troubles if whole else troubles
             self._untidied = 0 if whole is None or whole.tidied else self._untidied + 1
-            self._read_again = unread is Why.NO_ANSWER or 0 < self._untidied < _ATTEMPTS
+            self._read_again = unread is Why.NO_ANSWER or 0 < self._untidied < ATTEMPTS
             if whole is not None:
                 self._seen = seen
-                self._link.worked(turn)
+                turn.worked()
             if self._read_again:
-                self._link.retry_later(turn)
+                turn.retry_later()
 
     # --- 抄譜 ---
 
@@ -265,59 +253,31 @@ class CatalogMirror:
         """現在抄得了譜：目錄這次讀過了，不管讀到沒有"""
         return self._link.can_work and not self._to_read
 
-    def _is_waiting(self, md5: str) -> bool:
-        """這一份還沒有、沒有在抄，也不是抄不下來的"""
-        return md5 not in self._here and md5 not in self._running and md5 not in self._failed
-
-    def _next(self) -> Optional[WantedScore]:
-        """接下來抄哪一份：點到的那首的先；試過沒成的排在最後。沒有了或抄不了時為 None"""
+    def _to_fetch(self) -> List[WantedScore]:
+        """現在抄得了的：點到的那首的先。有寫不進這台電腦的先只試那一份；拿著 lock 時呼叫"""
         if not self._may_fetch():
-            return None
-        waiting = [score for md5, score in self._wanted.items() if self._is_waiting(md5)]
-        return min(
-            waiting, key=lambda score: (self._attempts.get(score.md5, 0), score.place.piece_id != self._first), default=None,
-        )
+            return []
+        if self._unstored is not None:
+            return [self._unstored.score]
+        waiting = [score for md5, score in self._wanted.items() if md5 not in self._here]
+        return sorted(waiting, key=lambda score: score.place.piece_id != self._first)
 
-    def _fetch_next(self, turn: int) -> None:
-        """抄一份，抄完再排下一份；上次寫不進這台電腦的先放好"""
+    def _fetch(self, turn: Turn, score: WantedScore) -> None:
+        """抄一份：抄下來、核對、放好。跟讀目錄時不一樣的，看 Drive 上是不是已經換了內容；上次寫不進這台電腦的只要放好"""
         with self._lock:
-            if not self._link.is_current(turn):
-                return  # 等鎖的時候重新開始了：新的一輪另外算排了幾份
             unstored = self._unstored
-            running = self._running
-            score = unstored.score if unstored else self._next()
-            if score is None or not self._may_fetch():
-                self._workers -= 1
-                return
-            running.add(score.md5)
-        try:
-            if unstored is not None:
-                self._keep(turn, unstored)
-            else:
-                self._fetch(turn, score)
-        except Exception as error:
-            self._link.note(turn, error, phrase("catalog.action.fetch_score"), score.place)
-            if not self._link.halts(turn, error):
-                self._give_up(turn, score, _WHY.get(as_catalog_error(error).kind, Why.NO_ANSWER))
-        with self._lock:
-            running.discard(score.md5)
-            if self._link.is_current(turn):
-                self._workers -= 1
-        self.go_on()
-        self._changed()
-
-    def _fetch(self, turn: int, score: WantedScore) -> None:
-        """抄一份：抄下來、核對、放好。跟讀目錄時不一樣的，看 Drive 上是不是已經換了內容"""
-        with self._link.service(turn) as service:
+        if unstored is not None:
+            self._keep(turn, unstored)
+            return
+        with turn.service() as service:
             content = service.download_file(DriveFile(score.file_id, ""))
             md5 = hashlib.md5(content).hexdigest()
             now = service.drive_file(score.file_id) if md5 != score.md5 else None
         if md5 != score.md5 and (now is None or now.md5 != md5):
-            self._give_up(turn, score, Why.DAMAGED)
-            return
+            raise Refused(Why.DAMAGED)
         self._keep(turn, _Unstored(score, md5, content))
 
-    def _keep(self, turn: int, fetched: _Unstored) -> None:
+    def _keep(self, turn: Turn, fetched: _Unstored) -> None:
         """把抄下來、核對過的放好；譜以內容取名，不是這一輪抄的也算數
 
         Raises:
@@ -327,24 +287,15 @@ class CatalogMirror:
             self._store.put(fetched.md5, fetched.content)
         except OSError:
             with self._lock:
-                if self._link.is_current(turn):
+                if turn.is_current:
                     self._unstored = fetched
             raise
         with self._lock:
             self._unstored = None if self._unstored is fetched else self._unstored
             self._here.add(fetched.md5)
-        self._link.worked(turn)
+        turn.worked()
         if fetched.md5 != fetched.score.md5:
-            self._keeper.take_content(fetched.score.file_id, fetched.md5, lambda: self._link.is_current(turn))
-
-    def _give_up(self, turn: int, score: WantedScore, why: Why) -> None:
-        """這一份沒抄成：還能再試的排到最後，試夠了或再試也沒用的列出來"""
-        with self._lock:
-            if not self._link.is_current(turn):
-                return
-            self._attempts[score.md5] = self._attempts.get(score.md5, 0) + 1
-            if why not in (Why.NO_ANSWER, Why.DAMAGED) or self._attempts[score.md5] >= _ATTEMPTS:
-                self._failed[score.md5] = why
+            self._keeper.take_content(fetched.score.file_id, fetched.md5, turn)
 
 
 def _unwritten(whole: WholeCatalog) -> List[CatalogError]:

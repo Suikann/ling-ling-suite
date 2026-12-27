@@ -8,7 +8,7 @@
 目錄讀過了才送；連不上、要登入時由 services/google_link.py 停下來，接得上了就送。只有 services/catalog_core.py 使用。
 
 使用範例：
-    sending = CatalogSending(link, jobs, core, lambda: mirror.is_read, mirror.read_again, changed)
+    sending = CatalogSending(link, jobs, core, mirror.read_again, changed)
     link.join(sending)
     sending.expect(True, touched=True)     # 這台電腦又改了，還有沒送的
     sending.hurry()                        # 不等停手，馬上送（要關閉時）
@@ -23,14 +23,12 @@ from core.catalog_rows import Rows, numbered_records
 from core.catalog_unsent import Outgoing
 from core.locale import phrase
 from services.catalog_writer import CatalogBatch
-from services.google_link import GoogleLink
+from services.google_link import ATTEMPTS, GoogleLink, Turn
 from services.jobs import Action, Jobs, Lane
 
 # 停手幾秒送一次；一直改的話最多等幾秒
 QUIET_SECONDS = 3
 LONGEST_SECONDS = 10
-# Google 沒有照平常回應時，連續幾次之後才在狀態上說寫不進去
-_ATTEMPTS = 3
 
 
 class SendingStep(Protocol):
@@ -47,10 +45,10 @@ class SendingKeeper(Protocol):
     def filled_columns(self) -> Mapping[str, Set[str]]:
         """上次讀到的譜庫目錄裡，每張工作表有內容的欄"""
 
-    def next_step(self, remote: Rows, is_current: Callable[[], bool]) -> SendingStep:
+    def next_step(self, remote: Rows, turn: Turn) -> SendingStep:
         """照 Google 上現在的內容比出要寫哪幾格，先記在這台電腦；達到用量上限時會再呼叫一次。寫不進這台電腦時丟出 OSError"""
 
-    def sent(self, step: SendingStep, is_current: Callable[[], bool]) -> None:
+    def sent(self, step: SendingStep, turn: Turn) -> None:
         """寫進去了，連同讀到的別處改的收下；寫不進這台電腦時丟出 OSError"""
 
 
@@ -58,20 +56,18 @@ class CatalogSending:
     """一個譜庫的送出；每個方法都可以在任何執行緒呼叫"""
 
     def __init__(
-        self, link: GoogleLink, jobs: Jobs, keeper: SendingKeeper, is_read: Callable[[], bool], read_again: Callable[[], None],
-        changed: Callable[[], None],
+        self, link: GoogleLink, jobs: Jobs, keeper: SendingKeeper, read_again: Callable[[], None], changed: Callable[[], None],
     ):
         """
         Args:
             link: 跟 Google 之間的連線；另外呼叫它的 join 加進去
             jobs: 時鐘
             keeper: 比出要送什麼、收下結果的
-            is_read: 譜庫目錄這一輪讀過了沒有
             read_again: 譜庫目錄哪裡不對，重新讀一次讓它說
             changed: 狀態變了
         """
         self._link, self._jobs, self._keeper = link, jobs, keeper
-        self._is_read, self._read_again, self._changed = is_read, read_again, changed
+        self._read_again, self._changed = read_again, changed
         self._lock = link.lock
         self._has_unsent = False
         self._since = None                      # 第一個還沒送的是什麼時候改的
@@ -86,7 +82,7 @@ class CatalogSending:
     def is_stuck(self) -> bool:
         """有要送的也送不出去"""
         with self._lock:
-            return self._is_read_only or self._failures >= _ATTEMPTS
+            return self._is_read_only or self._failures >= ATTEMPTS
 
     @property
     def trouble(self) -> Optional[SheetTrouble]:
@@ -110,7 +106,7 @@ class CatalogSending:
     def go_on(self) -> None:
         """有要送的、時間也到了，就排進背景工作"""
         with self._lock:
-            can_send = self._link.can_work and self._is_read() and not self._is_sending and not self._is_read_only
+            can_send = self._link.can_send and not self._is_sending and not self._is_read_only
             if not (can_send and self._is_due and self._has_unsent):
                 return
             self._wait_for_nothing()
@@ -150,30 +146,27 @@ class CatalogSending:
 
     # --- 送一次 ---
 
-    def _send(self, turn: int) -> None:
+    def _send(self, turn: Turn) -> None:
         """讀出現在的、比出要寫的、寫進去；沒做成的照原因停下來或過一會兒再送"""
-        def is_current() -> bool:
-            """這一輪還算不算數"""
-            return self._link.is_current(turn)
         try:
-            with self._link.service(turn) as service:
-                step = service.send(lambda batch: self._plan(batch, is_current), self._keeper.filled_columns())
-            self._keeper.sent(step, is_current)
-            self._link.worked(turn)
+            with turn.service() as service:
+                step = service.send(lambda batch: self._plan(batch, turn), self._keeper.filled_columns())
+            self._keeper.sent(step, turn)
+            turn.worked()
             self._settle(turn, 0)
         except Exception as error:
-            self._link.note(turn, error, phrase("catalog.action.send"))
-            if not self._link.halts(turn, error):
+            turn.note(error, phrase("catalog.action.send"))
+            if not turn.halts(error):
                 self._give_up(turn, as_catalog_error(error).kind)
         with self._lock:
-            if is_current():
+            if turn.is_current:
                 self._is_sending = False
                 # 沒送成的留到再試的時候；送的時候又改的，時間到了才送
                 self._is_due = self._is_due and self._link.can_work
         self.go_on()
         self._changed()
 
-    def _plan(self, batch: CatalogBatch, is_current: Callable[[], bool]) -> SendingStep:
+    def _plan(self, batch: CatalogBatch, turn: Turn) -> SendingStep:
         """看著 Google 上現在的列，把要寫的放進 batch"""
         numbers, remote = {}, {}
         for sheet in NUMBERED_SHEETS:
@@ -181,7 +174,7 @@ class CatalogSending:
             records = [(row, record) for row, record in found if is_numbered(record["id"])]
             numbers[sheet] = {record["id"]: row for row, record in records}
             remote[sheet] = {record["id"]: record for _row, record in records}
-        step = self._keeper.next_step(remote, is_current)
+        step = self._keeper.next_step(remote, turn)
         for sheet, rows in step.out.cells.items():
             for row_id, cells in rows.items():
                 for key, value in cells.items():
@@ -195,7 +188,7 @@ class CatalogSending:
                 batch.clear(sheet, numbers[sheet][row_id], whole=True)
         return step
 
-    def _give_up(self, turn: int, kind: CatalogErrorKind) -> None:
+    def _give_up(self, turn: Turn, kind: CatalogErrorKind) -> None:
         """不是每一件都會碰到的原因：看不懂的譜庫目錄由讀的那一邊說，不能改的停住，其他過一會兒再送"""
         if kind in (CatalogErrorKind.NEWER, CatalogErrorKind.LACKING):
             self._read_again()
@@ -203,10 +196,10 @@ class CatalogSending:
         is_read_only = kind is CatalogErrorKind.NO_PERMISSION
         self._settle(turn, self._failures + 1, is_read_only)
         if not is_read_only:
-            self._link.retry_later(turn)
+            turn.retry_later()
 
-    def _settle(self, turn: int, failures: int, is_read_only: bool = False) -> None:
+    def _settle(self, turn: Turn, failures: int, is_read_only: bool = False) -> None:
         """記下這次送得怎麼樣"""
         with self._lock:
-            if self._link.is_current(turn):
+            if turn.is_current:
                 self._failures, self._is_read_only = failures, is_read_only

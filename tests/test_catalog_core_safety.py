@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_status import StatusKind, Why
 from services.catalog_core import CatalogCore
@@ -240,6 +240,23 @@ class TestTwoAtOnce(SafetyTestCase):
         piece = self.import_into(core, self.folder("將進酒", "01-將進酒-梆笛.pdf"))
         self.jobs.advance(60)
         self.assertEqual(self.started("別台").view.piece(piece).title, "將進酒")
+
+    def test_a_composer_the_other_added_first_shows_at_once(self):
+        first, second = self.started("甲"), self.started("乙")
+        first._change(lambda edits: edits.add(SHEET_COMPOSERS, {"name": "周成龍", "name_short": "周氏"}))
+        self.jobs.advance(60)
+
+        def add_piece(edits):
+            """同一位作曲家，還不知道另一台已經加了"""
+            composer = edits.add(SHEET_COMPOSERS, {"name": "周成龍"})
+            return edits.add(SHEET_PIECES, {"title": "將進酒", "composer_id": composer})
+        piece, told = second._change(add_piece), []
+        second.subscribe(lambda: told.append([entry.composer for entry in second.view.pieces if entry.id == piece]))
+        self.google.fail_at(self.google.requests + WRITE, CatalogErrorKind.OFFLINE)
+        self.jobs.advance(QUIET_SECONDS)
+        self.assertEqual(told, [["周氏"]], "換成那一位的時候就要通知，不是等寫進去")
+        self.jobs.advance(60)
+        self.assert_sent(second)
 
     def test_the_same_score_replaced_on_both_is_asked_about(self):
         first, second = self.started("甲"), self.started("乙")
