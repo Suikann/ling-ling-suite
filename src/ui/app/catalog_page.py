@@ -564,7 +564,9 @@ class CatalogPage(QWidget):
             self._core.keep_unpacked([*self._drafts, *self._put_away])
 
     def _import_order(self, order: ImportOrder):
-        """按了「匯入譜庫」：抄進譜庫，做完看一起放進來的下一首，沒有時打開放好的那一首；人已經去看別首時不拉回來"""
+        """按了「匯入譜庫」：抄進譜庫，做完看一起放進來的下一首，沒有時打開放好的那一首；人已經去看別首時不拉回來。已經有事在做時不做"""
+        if self._task is not None:
+            return
         self._importing, batch, turns = order.drafts, self._import.batch, self._core.turns
         title, is_blank = order.drafts[0].title.strip(), order.drafts[0].is_blank
         is_suite, count = batch.is_suite, len([draft for draft in order.drafts if draft.movement.strip()])

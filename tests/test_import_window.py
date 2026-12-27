@@ -22,6 +22,7 @@ from core.locale import get_locale, t
 from core.movement_guess import movement_from
 from core.piece_info import InfoField
 from services import import_reader
+from tests.failing_writes import SlowCopies
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.test_library_window import LibraryTestCase
 from ui.app.import_page import ImportPage
@@ -299,6 +300,27 @@ class TestNamesakes(ImportCase):
         self.assertEqual(len(self.catalogs.core.view.pieces), 0)
         self.assertIn("譜庫的「望春風」剛剛變了，再選一次", self.words_on(window))
         self.assertTrue(self.can_import(window))
+
+    def test_it_is_imported_only_once(self):
+        """選好了按匯入，還沒放好時又按：按鈕寫匯入中、按不下去，只放一次"""
+        for way, names, editions in (("換成修正過的譜", (), 1), ("另一個版本", ("社團打的", "手抄譜"), 2)):
+            with self.subTest(way):
+                self.setUp()
+                self.stock("望春風", "鄧雨賢", "梆笛")
+                self.files = SlowCopies()
+                self.addCleanup(self.files.release)
+                window = self.opened(self.folder("新的", "望春風-梆笛.pdf"))
+                self.pick(window, way)
+                for field, name in zip(("這份叫什麼", "原本那份叫什麼"), names):
+                    self.fill(window, field, name)
+                core, turns = self.catalogs.core, self.catalogs.core.turns
+                self.click(window, "匯入譜庫")
+                self.assertTrue(self.files.waiting.wait(30))
+                self.assertFalse(self.can_import(window, "匯入中"))
+                self.click(window, "匯入中")
+                self.files.release()
+                self.said(window, "匯入了「望春風」")
+                self.assertEqual((core.turns, core.view.piece(core.view.pieces[0].id).editions), (turns + 1, editions))
 
     def test_the_new_edition_is_opened(self):
         """匯入成另一個版本之後，打開的是新的那一個，不是使用中的"""
