@@ -1334,8 +1334,16 @@ class Round(GoogleCoreTestCase):
             cell.add(f"註{step}")
         self._saw(rows[number], column)
         self._type_cell(number, column, {
-            "節目序": str(step % 7), "日期": f"2027/9/{step % 28 + 1}", "樂章": "", "這場人數": "", "備註": f"註{step}",
+            "節目序": str(step % 7), "日期": f"2027/9/{step % 28 + 1}", "樂章": "", "這場人數": self._counts_typed(rows[number]),
+            "備註": f"註{step}",
         }.get(column, f"表{step}"))
+
+    def _counts_typed(self, row_id: str) -> str:
+        """看得懂的這場人數：那一首的兩個聲部；有時清空。打得對不對在 tests/test_concerts_sheet_random.py 看"""
+        stage = self.computers[0].core.view.concerts.stage(row_id)
+        names = list(dict.fromkeys(voice.name for voice in stage.voices)) if stage else []
+        chosen = self.chance.sample(names, min(len(names), self.chance.randint(0, 2)))
+        return "、".join(f"{name} {self.chance.choice(('不用', '3', '6-8'))}" for name in chosen)
 
     def _saw(self, row_id: str, column: str) -> None:
         """在演出頁改一格的人看過原本寫什麼：那一場的、那一項的、那一首的這場人數，換掉了不算無聲不見"""
