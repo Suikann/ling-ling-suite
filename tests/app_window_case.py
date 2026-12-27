@@ -21,8 +21,8 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from PySide6.QtCore import QObject, QRect, Qt, Signal
-from PySide6.QtGui import QInputMethodEvent
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt, Signal
+from PySide6.QtGui import QInputMethodEvent, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QMenu, QWidget
 
@@ -246,3 +246,32 @@ class AppWindowTestCase(unittest.TestCase):
                 self.app.processEvents()
                 return
         self.fail(f"「{name}」裡沒有「{row_with}」")
+
+    def place_in(self, drawn: DrawnList, words: str) -> QPoint:
+        """一段字，或叫這個的圖示，在清單的哪裡；好幾列都有時是最上面的"""
+        return next(
+            text.box.center().toPoint() for row in range(drawn.count()) for text in drawn.texts_in(row) if text.words == words
+        )
+
+    def hold(self, drawn: DrawnList, place: QPoint, meanwhile=lambda: None, let_go: QPoint = None):
+        """在清單上按下，等背後的事做完、清單重寫，再放開；click_words 是一口氣按放，看不出按著的時候換了內容
+
+        Args:
+            drawn: 清單
+            place: 按在哪裡
+            meanwhile: 按著的時候背後發生什麼
+            let_go: 移到哪裡放開；省略時沒有移動
+        """
+        viewport = drawn.viewport()
+        QTest.mouseMove(viewport, place)
+        QTest.mousePress(viewport, Qt.LeftButton, pos=place)
+        meanwhile()
+        QTest.qWait(1)
+        if let_go is not None:
+            there = QPointF(viewport.mapToGlobal(let_go))  # 按著移動時 QTest 送不出按著的鍵
+            self.app.sendEvent(
+                viewport, QMouseEvent(QEvent.MouseMove, QPointF(let_go), there, Qt.NoButton, Qt.LeftButton, Qt.NoModifier),
+            )
+            self.app.processEvents()
+        QTest.mouseRelease(viewport, Qt.LeftButton, pos=let_go or place)
+        QTest.qWait(1)

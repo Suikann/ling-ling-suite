@@ -161,6 +161,24 @@ class TestSearch(PieceListTestCase):
         self.assertEqual(len(self.titles(window)), 5)
 
 
+class TestLettingGo(PieceListTestCase):
+    """按下到放開之間清單重寫了（別台電腦加了一首、匯入完了）：放開時還是按的那一首才打開"""
+
+    def test_another_piece_that_came_up_to_it_is_not_opened(self):
+        window = self.open_window()
+        pieces = self.drawn_list(window, "曲目")
+        self.assertEqual(self.titles(window)[:2], ["幻想曲《秦・兵馬俑》", "月兒高"])
+        self.hold(pieces, self.place_in(pieces, "月兒高"), lambda: self.do_something("一枝花"))
+        self.assertEqual(self.titles(window)[1], "幻想曲《秦・兵馬俑》")
+        self.assertEqual(self.chosen(window), ["幻想曲《秦・兵馬俑》"])
+
+    def test_the_same_piece_is_opened(self):
+        window = self.open_window()
+        pieces = self.drawn_list(window, "曲目")
+        self.hold(pieces, self.place_in(pieces, "月兒高"), lambda: self.do_something("鷓鴣飛"))
+        self.assertEqual(self.chosen(window), ["月兒高"])
+
+
 class TestSecondLine(PieceListTestCase):
     """第二行放不放得下"""
 

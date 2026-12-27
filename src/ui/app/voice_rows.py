@@ -15,6 +15,7 @@
     rows.renamed.connect(core.rename_voice)     # 分譜的編號，打的名稱
 """
 import itertools
+from collections import Counter
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
@@ -28,9 +29,9 @@ from core.sections import section_label
 from core.voice_edits import may_go_to, typed_headcount
 from ui.app import look
 from ui.app.parts import Field, Words, beside, suggest_voices
-from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, badge, pill, width_of
+from ui.app.rows import Drawn, DrawnList, Line, Press, RowPainter, RowState, badge, pill, width_of
 
-# 總譜那一列認它用的；聲部認分譜的編號，聲部組的標題認（_SECTION，第幾段）：同一組可能分成兩段
+# 總譜那一列認它用的；聲部認分譜的編號，聲部組的標題認（_SECTION，哪一組，這一組的第幾段）：同一組可能分成兩段
 SCORE = "score"
 _SECTION = "section"
 # 垃圾桶的邊長、人數那一格的高與至少多寬，標記之間
@@ -266,8 +267,7 @@ class VoiceRows(DrawnList):
         self._folded: Set[str] = set()
         self._waiting: Any = None                              # 改到一半時背後換了內容，做完要重寫，選到這一列
         self._next: Optional[Tuple[str, Cell]] = None          # 收好這一格之後接著改哪一格
-        self._was_chosen = False
-        self._pressed: Optional[Tuple[int, QPointF, bool]] = None  # 滑鼠按在第幾列、哪裡，那一列本來就選到了
+        self._clicking: Optional[Press] = None                 # 正在放開的這一下，是從哪裡按的
         self._carried, self._gaps, self._gap = "", [], 0       # 拿起來的聲部、放得下的地方、現在在第幾個
         self._homes: Set[int] = set()                          # 其中放下去等於沒有動的
         self._pointer = QPointF()
@@ -300,11 +300,12 @@ class VoiceRows(DrawnList):
         piece = self._piece
         self._measure()
         lines = [Line(SCORE, piece.score, phrase("library.score"))]
-        above = (_SECTION, -1)  # 選到的收起來時，它在哪個標題底下
-        for number, (section, voices) in enumerate(itertools.groupby(piece.voices, key=lambda voice: voice.section)):
+        above, times = None, Counter()  # 選到的收起來時，它在哪個標題底下；每一組出現過幾段
+        for section, voices in itertools.groupby(piece.voices, key=lambda voice: voice.section):
             voices, is_folded = list(voices), section in self._folded
             heading = _Heading(section, len(voices), is_folded, voices[0].part_id)
-            lines.append(Line((_SECTION, number), heading, heading.words, heading=True, reachable=is_folded))
+            lines.append(Line((_SECTION, section, times[section]), heading, heading.words, heading=True, reachable=is_folded))
+            times[section] += 1
             if any(voice.part_id == chosen for voice in voices):
                 above = lines[-1].key
             if not is_folded:
@@ -403,24 +404,21 @@ class VoiceRows(DrawnList):
     # --- 滑鼠 ---
 
     def mousePressEvent(self, event):
-        """記住按在哪裡；按垃圾桶不換選到的列"""
-        row = self._row_at(event.position())
-        self._pressed = None
-        if event.button() == Qt.LeftButton and row >= 0:
-            line = self.line(row)
-            self._pressed = row, event.position(), line.key == self.chosen()
-            if line.heading or self._zone_at(row, event.position()) == "trash":
-                self.setFocus(Qt.MouseFocusReason)
-                return
-        super().mousePressEvent(event)
+        """按標題與垃圾桶不換選到的列"""
+        pressed = self._remember_press(event)
+        if pressed and (pressed.zone == "trash" or self.line(self._row_at(pressed.place)).heading):
+            self.setFocus(Qt.MouseFocusReason)
+        else:
+            super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
         """按著移動就是拖；其他時候游標看得出哪裡按得到"""
         if event.buttons() & Qt.LeftButton:
-            if self._pressed and not self._carried and self.voice(self.line(self._pressed[0]).key):
-                far = (event.position() - self._pressed[1]).manhattanLength() >= QApplication.startDragDistance()
-                if far and self._zone_at(self._pressed[0], self._pressed[1]) != "trash":
-                    self._pick_up(self.line(self._pressed[0]).key)
+            pressed = self._pressed
+            if pressed and not self._carried and pressed.zone != "trash" and self.voice(pressed.key):
+                far = (event.position() - pressed.place).manhattanLength() >= QApplication.startDragDistance()
+                if far and self.line(self._row_at(pressed.place)).key == pressed.key:
+                    self._pick_up(pressed.key)
                     self.viewport().setCursor(Qt.ClosedHandCursor)
                     self._scroller.start()
             if self._carried:
@@ -431,30 +429,25 @@ class VoiceRows(DrawnList):
         self._point_at(event.position())
 
     def mouseReleaseEvent(self, event):
-        """放開：放下拖著的、收合一段，或刪掉聲部；其他的照清單（click）"""
-        pressed, self._pressed = self._pressed, None
+        """放下拖著的；沒有在拖的照清單（click）"""
         if self._carried:
+            self._pressed = None
             self._put_down()
             self._point_at(event.position())
             return
-        row = self._row_at(event.position())
-        if event.button() == Qt.LeftButton and pressed and pressed[0] == row:
-            line = self.line(row)
-            if line.heading:
-                self._toggle(line.data.section)
-                return
-            if self._zone_at(row, pressed[1]) == "trash":
-                if self._zone_at(row, event.position()) == "trash":
-                    self.removing.emit(line.key)
-                return
-            self._was_chosen = pressed[2]
+        self._clicking = self._pressed
         super().mouseReleaseEvent(event)
 
     def click(self, row: int, place: QPointF):
-        """點了一列：剛選起來的只是看譜，本來就選到的再點名稱或人數才是改"""
-        zone = self._zone_at(row, place)
-        if self._was_chosen and zone in ("name", "people"):
-            self.edit_cell(self.line(row).key, Cell(zone))
+        """點了一列：標題是收合，垃圾桶是刪掉；剛選起來的只是看譜，本來就選到的再點名稱或人數才是改"""
+        line, zone, pressed = self.line(row), self._zone_at(row, place), self._clicking
+        if line.heading:
+            self._toggle(line.data.section)
+        elif pressed.zone == "trash":
+            if zone == "trash":
+                self.removing.emit(line.key)
+        elif pressed.was_chosen and zone in ("name", "people"):
+            self.edit_cell(line.key, Cell(zone))
         else:
             self.pick(row)
 
@@ -469,11 +462,6 @@ class VoiceRows(DrawnList):
             self.viewport().mapFromGlobal(event.globalPos())
         )
         self.menu_wanted.emit(self.line(row).key, self.viewport().mapTo(self, place))
-
-    def _row_at(self, place: QPointF) -> int:
-        """清單的這裡是第幾列；沒有時為 -1"""
-        item = self.itemAt(place.toPoint())
-        return self.row(item) if item else -1
 
     def mouseDoubleClickEvent(self, event):
         """連按兩下等於再按一下；垃圾桶不算，刪掉之後補上來的那一列不會跟著被刪"""

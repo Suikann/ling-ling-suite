@@ -170,6 +170,19 @@ class TestImport(LibraryTestCase):
             QTest.keyClick(QApplication.activePopupWidget() or QApplication.focusWidget() or window, key)
             self.app.processEvents()
 
+    def test_pressing_change_while_a_name_is_still_being_typed(self):
+        """打到一半就去按別列的「更改」：打的收下、清單重寫，按的那一列還在原處，選單照開"""
+        window = self.open_window()
+        self.drop(window, self.folder("望春風", *self.FILES))
+        self.wait_for_import_page(window)
+        self.click_words(window, "譜", "高笙")
+        self.type_words(self.field(window, "聲部名稱"), "高音笙")
+        files = self.drawn_list(window, "譜")
+        change = next(text for text in files.texts_in(4) if text.words == "更改").box.center().toPoint()
+        self.hold(files, change)
+        self.pick_from_menu("不要")
+        self.assertEqual([row[1] for row in self.rows_of(window, "譜")], ["總譜", "梆笛", "高音笙", "揚琴", "不要"])
+
     def test_the_score_can_be_another_file(self):
         folder = self.folder("望春風", "望春風-總譜.pdf", "望春風-總譜修正.pdf", "望春風-二胡.pdf")
         window = self.open_window()

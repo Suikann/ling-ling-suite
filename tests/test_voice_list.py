@@ -124,11 +124,8 @@ class SheetTestCase(AppWindowTestCase):
         self.type_in(window, words)
 
     def place_of(self, window, words: str) -> QPoint:
-        """一段字，或叫這個的圖示，在清單的哪裡"""
-        drawn = self.drawn_list(window, "樂器表")
-        return next(
-            text.box.center().toPoint() for row in range(drawn.count()) for text in drawn.texts_in(row) if text.words == words
-        )
+        """一段字，或叫這個的圖示，在樂器表的哪裡"""
+        return self.place_in(self.drawn_list(window, "樂器表"), words)
 
     def told(self, window) -> str:
         """下方那句話；沒有時是空字串"""
@@ -497,6 +494,79 @@ class TestRemoving(SheetTestCase):
         self.pick_with_keys("改人數")
         self.type_in(window, "5人")
         self.assertEqual(self.row_words(window, "高胡"), ["缺", "5 人"])
+
+
+class TestLettingGo(SheetTestCase):
+    """按下到放開之間清單重寫了：放開時還是按的那一列才算"""
+
+    def held(self, window, place: QPoint, meanwhile=lambda: None, let_go: QPoint = None):
+        """在樂器表上按下，等清單重寫，再放開（hold）"""
+        self.hold(self.drawn_list(window, "樂器表"), place, meanwhile, let_go)
+
+    def part(self, voice: str) -> str:
+        """這個聲部的編號"""
+        view = self.catalogs.core.view
+        return next(each.part_id for each in view.piece(view.pieces[0].id).voices if each.name == voice)
+
+    def trash_of(self, window, voice: str) -> QPoint:
+        """這個聲部的垃圾桶在哪裡；沒有選到的那一列也算得出來"""
+        return QPoint(self.place_of(window, "刪除聲部").x(), self.place_of(window, voice).y())
+
+    def test_the_trash_never_takes_the_voice_that_came_up_to_it(self):
+        """曲笛改成中胡還沒收，就去按高胡的垃圾桶：收好之後中胡到了那裡，不能刪掉它"""
+        window = self.opened("梆笛", "曲笛", "琵琶", "高胡", "大提琴")
+        self.click_words(window, "樂器表", "曲笛")
+        trash = self.trash_of(window, "高胡")
+        self.click_words(window, "樂器表", "曲笛")
+        self.editor(window).selectAll()
+        self.type_words(self.editor(window), "中胡")
+        self.editor(window).completer().popup().hide()
+        self.held(window, trash)
+        self.assertEqual(self.sheet(window), "吹管 梆笛｜彈撥 琵琶｜拉弦 高胡 中胡｜低音 大提琴")
+        self.assertEqual(self.told(window), "")
+
+    def test_the_trash_works_when_the_same_voice_is_still_there(self):
+        window = self.opened("梆笛", "琵琶", "高胡")
+        self.click_words(window, "樂器表", "琵琶")
+        self.held(window, self.trash_of(window, "琵琶"), lambda: self.catalogs.core.rename_voice(self.part("高胡"), "二胡"))
+        self.assertEqual((self.sheet(window), self.told(window)), ("吹管 梆笛｜拉弦 二胡", "刪除了聲部「琵琶」和它的譜"))
+
+    def test_a_voice_is_not_a_heading_that_came_up_to_it(self):
+        window = self.opened("梆笛", "琵琶", "柳琴", "高胡")
+        place = self.place_of(window, "柳琴")
+        self.held(window, place, lambda: self.catalogs.core.remove_voice(self.part("琵琶")))
+        self.assertEqual(self.sheet(window), "吹管 梆笛｜彈撥 柳琴｜拉弦 高胡")
+
+    def test_a_heading_is_not_another_section_that_came_up_to_it(self):
+        """按著「彈撥」時上面少了一整段，拉弦到了同一個高度、也是第二段"""
+        window = self.opened("梆笛", "琵琶", "高胡", "大提琴")
+        self.click_words(window, "樂器表", "大提琴")
+        self.held(window, self.place_of(window, "彈撥　1"), lambda: self.catalogs.core.remove_voice(self.part("梆笛")))
+        self.assertEqual(self.sheet(window), "彈撥 琵琶｜拉弦 高胡｜低音 大提琴")
+        self.held(window, self.place_of(window, "彈撥　1"), lambda: self.catalogs.core.rename_voice(self.part("高胡"), "二胡"))
+        self.assertEqual(self.sheet(window), "彈撥（收）｜拉弦 二胡｜低音 大提琴")
+
+    def test_dragging_never_picks_up_another_voice(self):
+        window = self.opened("梆笛", "曲笛", "琵琶", "柳琴", "高胡", "大提琴")
+        place = self.place_of(window, "琵琶")
+        self.held(window, place, lambda: self.catalogs.core.remove_voice(self.part("梆笛")), place + QPoint(0, 90))
+        self.assertEqual(self.sheet(window), "吹管 曲笛｜彈撥 琵琶 柳琴｜拉弦 高胡｜低音 大提琴")
+        self.assertEqual(self.told(window), "")
+
+    def test_dragging_goes_on_when_the_same_voice_is_still_there(self):
+        window = self.opened("梆笛", "曲笛", "新笛", "高胡")
+        below = self.drawn_list(window, "樂器表").visualItemRect(self.drawn_list(window, "樂器表").item(4)).bottomLeft()
+        place = self.place_of(window, "梆笛")
+        self.held(
+            window, place, lambda: self.catalogs.core.rename_voice(self.part("高胡"), "二胡"), QPoint(place.x(), below.y()),
+        )
+        self.assertEqual(self.sheet(window), "吹管 曲笛 新笛 梆笛｜拉弦 二胡")
+
+    def test_a_click_is_not_lost_when_the_same_voice_is_still_there(self):
+        window = self.opened("梆笛", "琵琶", "高胡")
+        self.click_words(window, "樂器表", "琵琶")
+        self.held(window, self.place_of(window, "琵琶"), lambda: self.catalogs.core.rename_voice(self.part("高胡"), "二胡"))
+        self.assertEqual(self.editor(window).text(), "琵琶")
 
 
 class TestMoving(SheetTestCase):

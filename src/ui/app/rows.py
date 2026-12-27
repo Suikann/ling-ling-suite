@@ -18,7 +18,7 @@ DrawnList 是清單本身：哪一列選到了、滑過、鍵盤走到哪裡、�
     pieces.picked.connect(open_piece)     # 送出那一列的 key
 """
 from dataclasses import dataclass
-from typing import Any, Callable, List, Optional, Sequence, Type, Union
+from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Type, Union
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -236,6 +236,14 @@ class RowPainter(QStyledItemDelegate):
         return True
 
 
+class Press(NamedTuple):
+    """滑鼠左鍵按下去的那一刻：哪一列（key，不記第幾列：放開之前清單可能重寫）、在清單的哪裡、哪一塊，那一列本來就選到了"""
+    key: Any
+    place: QPointF
+    zone: str
+    was_chosen: bool
+
+
 class DrawnList(QListWidget):
     """自己畫每一列的清單"""
 
@@ -250,7 +258,7 @@ class DrawnList(QListWidget):
         """
         super().__init__()
         self._name, self._follow, self._chosen, self._filling = name, follow, None, False
-        self._released = QPointF()
+        self._pressed: Optional[Press] = None
         self._painter = painter(self)
         self.setItemDelegate(self._painter)
         self.setAccessibleName(written(name))
@@ -260,7 +268,6 @@ class DrawnList(QListWidget):
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.itemClicked.connect(lambda item: self.click(self.row(item), self._released))
         self.currentItemChanged.connect(self._moved)
 
     # --- 內容 ---
@@ -371,10 +378,36 @@ class DrawnList(QListWidget):
             self.viewport().update()
             self.picked.emit(key)
 
+    def mousePressEvent(self, event):
+        """記住按的是哪一列"""
+        self._remember_press(event)
+        super().mousePressEvent(event)
+
     def mouseReleaseEvent(self, event):
-        """記住放開時在哪裡，click 用"""
-        self._released = event.position()
+        """在按下的那一列放開才算點了它；按著的時候清單重寫過，同一個地方可能已經是別列"""
+        pressed, self._pressed = self._pressed, None
         super().mouseReleaseEvent(event)
+        row = self._row_at(event.position())
+        if pressed and event.button() == Qt.LeftButton and row >= 0 and self.line(row).key == pressed.key:
+            self.click(row, event.position())
+
+    def _remember_press(self, event) -> Optional[Press]:
+        """記住滑鼠左鍵按在哪裡；按的是別的鍵，或那裡沒有列時為 None"""
+        row, place = self._row_at(event.position()), event.position()
+        self._pressed = None
+        if event.button() == Qt.LeftButton and row >= 0:
+            key = self.line(row).key
+            self._pressed = Press(key, place, self._zone_at(row, place), key == self._chosen)
+        return self._pressed
+
+    def _row_at(self, place: QPointF) -> int:
+        """清單的這裡是第幾列；沒有時為 -1"""
+        item = self.itemAt(place.toPoint())
+        return self.row(item) if item else -1
+
+    def _zone_at(self, _row: int, _place: QPointF) -> str:
+        """點在這一列的哪一塊；整列都一樣時是空字串"""
+        return ""
 
     def focusInEvent(self, event):
         """還沒有走到哪一列時從第一列開始，看得出現在在哪裡"""
