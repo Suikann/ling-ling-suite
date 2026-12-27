@@ -163,7 +163,7 @@ _STRINGS: Dict[str, Dict[str, str]] = {
         "elsewhere.unfold": "分開看",
         "elsewhere.fold": "收起來",
         "elsewhere.fix": "去改",
-        "elsewhere.fixed": "改好了",
+        "elsewhere.fixed": "改好",
         "elsewhere.done.chosen": "選好了",
         "elsewhere.done.put_back": "改回去了",
         "elsewhere.done.fixed": "改好了",

@@ -3,15 +3,16 @@
 已經收進來的，照人想的一件事列一項（TakenItem）
 
 記著的（core/catalog_taken.py）是一列一列、一欄一欄；這裡寫成人想的：加一首、刪一首、同一處加了幾個聲部、重排一次各是一項，不是一列一項。
-同一種改動有 FOLD 項以上時併成一項，拆開來的在 parts。每一項帶著改到的列（changes），改回去時用。
+同一種改動有 FOLD 項以上時併成一項，拆開來的在 parts；拆開來看著的一組，少到不必併了也照樣是一項（kept_together）。每一項帶著改到的列
+（changes），改回去時用。
 
 使用範例：
     for item in taken_items(state.taken.on_sheet, state.rows):
         item.title, item.what, item.before, item.after      # 望春風　難度　空白 → 中等
 """
 import hashlib
-from dataclasses import dataclass
-from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+from dataclasses import dataclass, replace
+from typing import Collection, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from core.catalog_conflicts import Place
 from core.catalog_constants import (
@@ -53,6 +54,7 @@ class TakenItem:
         changes: 改到的列，改回去時用
         parts: 併成一項的，拆開來的每一項
         back: 改回去之後在下方說的
+        kind: 哪一種改動，同一種的併得起來
     """
     key: str
     piece_id: str
@@ -63,6 +65,7 @@ class TakenItem:
     changes: Tuple[RowChange, ...] = ()
     parts: Tuple["TakenItem", ...] = ()
     back: Phrase = phrase("elsewhere.done.put_back")
+    kind: Tuple[str, ...] = ()
 
 
 def item_key(*parts: object) -> str:
@@ -267,7 +270,7 @@ def _orders(piece_id: str, changes: Sequence[RowChange], words: CatalogWords, ha
 def _folded(entries: Sequence[_Entry]) -> Tuple[TakenItem, ...]:
     """同一種有 FOLD 項以上的併成一項：先看同一首裡的（例如每個聲部的人數），再看好幾首的"""
     in_piece: Dict[Tuple[str, ...], List[_Entry]] = {}
-    for entry in entries:
+    for entry in (each._replace(item=replace(each.item, kind=each.kind)) for each in entries):
         in_piece.setdefault((entry.item.piece_id, *entry.kind), []).append(entry)
     found: List[_Entry] = []
     for listed in in_piece.values():
@@ -283,12 +286,41 @@ def _folded(entries: Sequence[_Entry]) -> Tuple[TakenItem, ...]:
     return tuple(result)
 
 
+def kept_together(items: Sequence[TakenItem], keys: Collection[str]) -> Tuple[TakenItem, ...]:
+    """拆開來看著的一組，改回去幾項之後少到不滿 FOLD 項，照樣是同一項：人一項一項改回去時，剩下的不換樣子，寫的幾項跟著少
+
+    Args:
+        items: 收進來的每一項（taken_items）
+        keys: 拆開來看著的是哪幾項（TakenItem.key）
+    """
+    result: List[TakenItem] = []
+    groups: Dict[str, List[TakenItem]] = {}
+    for item in items:
+        key = next((each for each in (_folded_key(item.kind, item.piece_id), _folded_key(item.kind)) if each in keys), "")
+        if item.parts or not key:
+            result.append(item)
+            continue
+        if key not in groups:
+            result.append(item)  # 先占住位置，下面換成整組
+        groups.setdefault(key, []).append(item)
+    whole = {
+        listed[0].key: _fold(listed, listed[0].kind, in_piece=key == _folded_key(listed[0].kind, listed[0].piece_id))
+        for key, listed in groups.items()
+    }
+    return tuple(whole.get(item.key, item) for item in result)
+
+
+def _folded_key(kind: Tuple[str, ...], piece_id: str = "") -> str:
+    """併成一項的鍵：同一種的少一項、多一項之後還是同一個，拆開來看的才不會收起來；同一首裡的才寫是哪一首"""
+    return item_key("folded", piece_id, kind)
+
+
 def _fold(items: Sequence[TakenItem], kind: Tuple[str, ...], in_piece: bool) -> TakenItem:
     """幾項併成一項：寫出前幾個是哪裡；都改成同一個的寫出來，不同的只寫是哪一格
 
     Args:
         items: 每一項
-        kind: 哪一種；同一種的少一項、多一項之後還是同一個鍵，拆開來看的才不會收起來
+        kind: 哪一種
         in_piece: 同一首裡的幾處；不是的話是好幾首的同一格
     """
     first, fields, count = items[0], {item.what for item in items}, len(items)
@@ -304,9 +336,10 @@ def _fold(items: Sequence[TakenItem], kind: Tuple[str, ...], in_piece: bool) -> 
     before = None
     if is_same:
         before = first.before if len({item.before for item in items}) == 1 else phrase("elsewhere.various")
+    piece_id = first.piece_id if in_piece else ""
     return TakenItem(
-        item_key("folded", first.piece_id if in_piece else "", kind), first.piece_id if in_piece else "", title, what, before,
-        first.after if is_same else None, tuple(change for item in items for change in item.changes), tuple(items), back,
+        _folded_key(kind, piece_id), piece_id, title, what, before, first.after if is_same else None,
+        tuple(change for item in items for change in item.changes), tuple(items), back, kind,
     )
 
 

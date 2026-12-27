@@ -28,7 +28,7 @@ from tests.test_google_window import GoogleWindowTestCase
 from ui.app import look
 from ui.app.parts import Field, PushButton, ShortText
 from ui.app.status_panel import StatusPanel
-from ui.app.window import AppWindow
+from ui.app.window import AppWindow, Place
 
 
 class ElsewhereWindowTestCase(GoogleWindowTestCase):
@@ -387,6 +387,38 @@ class TestNothingUnseenIsChosen(ElsewhereWindowTestCase):
             self.key(key)
         self.assertEqual(len(self.core.elsewhere.on_sheet), 1)
 
+    def test_the_keyboard_goes_on_without_waiting_when_rows_only_move_up(self):
+        """做好的那一列收走，下面的往上移：焦點跟著自己那一列，沒有人沒看過的，馬上按得下去"""
+        self.start()
+        self.clash(self.other_computer(), "四季", "花好月圓", "望春風")
+        self.go_elsewhere()
+        self.window._elsewhere._done.setFocus(Qt.TabFocusReason)
+        self.key(Qt.Key_Tab)
+        for left in (2, 1, 0):
+            self.key(Qt.Key_Space)
+            self.assertEqual(len(self.core.elsewhere.to_choose), left)
+            self.key(Qt.Key_Tab)
+            QTest.qWait(20)
+
+    def test_leaving_right_after_a_choice_is_not_ignored(self):
+        """選好、焦點到「看過了」：做好的那一列收走、下面的往上移，沒有新的，按了就算；滑鼠與鍵盤都是"""
+        for by_mouse in (True, False):
+            with self.subTest(by_mouse=by_mouse):
+                self.doCleanups()
+                self.setUp()
+                self.start()
+                self.type("望春風", "難度", "中等")
+                self.clash(self.other_computer(), "四季")
+                self.go_elsewhere()
+                self.hit(self.place_of(self.button_beside("改用這個")))
+                self.look_aside()
+                self.assertFalse(self.button_there(self.window, "選好了"))
+                if by_mouse:
+                    self.hit(self.place_of(self.window._elsewhere._done))
+                else:
+                    self.key(Qt.Key_Space)
+                self.assertFalse(self.window._elsewhere.isVisible())
+
     def test_a_double_click_on_the_first_button_does_not_press_what_replaces_it(self):
         self.start()
         self.type("四季", "時長", "很久很久")
@@ -533,6 +565,82 @@ class TestNothingMovesAway(ElsewhereWindowTestCase):
         self.see("8 首的備註改回去了")
         notes = self.notes()
         self.assertEqual({notes[title] for title in ("望春風", *(f"民歌{number:02}" for number in range(1, 9)))}, {""})
+
+    def test_a_group_shown_one_by_one_stays_together_down_to_the_last(self):
+        """拆開之後一項一項改回去，少到不必併了也照樣是一組：下一列馬上按得下去、樣子不變，寫的幾首跟著少"""
+        self.start()
+        self.many(6)
+        for number in range(6):
+            self.type(f"民歌{number + 1:02}", "備註", f"第 {number + 1} 冊")
+        self.go_elsewhere()
+        self.press("分開看")
+        self.pass_time(1)
+        places = [self.place_of(self.button_beside("改回去", f"第 {number} 冊")) for number in range(1, 7)]
+        title = self.title_beside("第 6 冊")
+        for left, place in zip((5, 4, 3, 2), places):
+            self.hit(place)  # 時鐘沒有走
+            self.see(f"{left} 首的備註")
+            self.not_see(f"{left + 1} 首的備註", "已經變了")
+        self.assertIs(self.title_beside("第 6 冊"), title, "沒有重畫")
+
+    def test_a_group_that_got_small_is_listed_apart_the_next_time(self):
+        self.start()
+        self.many(6)
+        for number in range(6):
+            self.type(f"民歌{number + 1:02}", "備註", f"第 {number + 1} 冊")
+        self.go_elsewhere()
+        self.press("分開看")
+        for number in (1, 2, 3):
+            self.pass_time(1)
+            self.hit(self.place_of(self.button_beside("改回去", f"第 {number} 冊")))
+        self.see("3 首的備註")
+        self.look_aside()
+        self.window.go(Place.PERFORMANCES)
+        self.window._open_elsewhere()
+        self.app.processEvents()
+        self.not_see("3 首的備註")
+        self.see("第 4 冊", "第 5 冊", "第 6 冊")
+
+    def test_changing_back_the_last_one_finishes_the_group_too(self):
+        self.start()
+        self.many(5)
+        for number in range(5):
+            self.type(f"民歌{number + 1:02}", "備註", f"第 {number + 1} 冊")
+        self.go_elsewhere()
+        self.press("分開看")
+        self.pass_time(1)
+        for place in [self.place_of(self.button_beside("改回去", f"第 {number} 冊")) for number in range(1, 6)]:
+            self.hit(place)
+        self.assertEqual(self.core.elsewhere.on_sheet, ())
+        self.assertTrue(self.button_beside("改回去了", "1 首的備註"))
+        self.not_see("已經變了")
+
+    def title_beside(self, words: str) -> QLabel:
+        """看得到 words 的那一排最左邊的字：曲名"""
+        button = self.button_beside("改回去", words)
+        y = self.place_of(button).y()
+        labels = [
+            each for each in self.window._elsewhere.findChildren(ShortText)
+            if each.isVisible() and each.mapTo(self.window, QPoint(0, 0)).y() <= y <= each.mapTo(self.window, QPoint(0, each.height())).y()
+        ]
+        return min(labels, key=lambda each: self.place_of(each).x())
+
+    def test_what_became_of_a_row_is_written_in_one_line_with_the_others(self):
+        """併成一項的有兩顆按鈕，背後變了時寫在最右邊那一顆的位置，跟別列的「改回去了」對齊"""
+        self.start()
+        self.many(5)
+        for number in range(5):
+            self.type(f"民歌{number + 1:02}", "備註", f"第 {number + 1} 冊")
+        self.type("望春風", "難度", "中等")
+        self.go_elsewhere()
+        self.hit(self.place_of(self.button_beside("改回去", "難度")))
+        QTest.mouseMove(self.window.windowHandle(), self.place_of(self.button_beside("分開看")))
+        QTest.qWait(1)
+        for number in range(5):
+            self.type(f"民歌{number + 1:02}", "備註", "")
+        self.look_now()
+        gone, done = self.button_beside("已經變了"), self.button_beside("改回去了")
+        self.assertEqual(self.place_of(gone).x(), self.place_of(done).x())
 
     def test_the_other_rows_are_not_drawn_again_and_the_page_does_not_scroll(self):
         self.start()
@@ -696,6 +804,7 @@ class TestNotUnderstood(ElsewhereWindowTestCase):
         self.press("看改了什麼")
         self.press("去改")
         field = next(each for each in self.window.findChildren(Field) if each.isVisible())
+        self.assertTrue(self.button_beside("改好"), "還沒做的，不跟做好之後寫的「改好了」一樣")
         QTest.keyClick(field, Qt.Key_Escape)
         self.app.processEvents()
         self.see("時長打了「十來分鐘」")

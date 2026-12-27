@@ -5,7 +5,8 @@
 背後隨時會收進別的，人可能正要按、正在打字、捲到一半。每一列以自己的鍵（CardRow.key）認：同一個鍵而樣子（shown）沒變的不動，
 所以焦點、打到一半的字與捲到哪裡都跟著那一列。按錯的代價很高的一頁靠它守住：
 
-    - 剛出現、剛換了內容、剛移了位置的那一列，半秒內按了不算（連按兩下、背後剛好換了內容時，人還沒看過它）
+    - 剛出現、剛換了內容的那一列，半秒內按了不算（連按兩下、背後剛好換了內容時，人還沒看過它）；剛移了位置的，滑鼠按了不算，
+      鍵盤的焦點跟著那一列走，照樣算
     - 按過、做好的那一列（finish）留在原地寫「選好了」，別列不會補到滑鼠底下；滑鼠離開清單、焦點也到別處之後才收走
     - 人正看著（滑鼠在清單上，或焦點在那一列）而背後沒有了的，一樣留在原地，寫「已經變了」
 
@@ -26,7 +27,7 @@ from ui.app.parts import Card, Choice, Field, PushButton, Text, Words, column
 
 # 一段文字設了這個屬性的，那一列做好之後就不寫：例如選之前「現在用的」是哪一個
 WHILE_OPEN = "while_open"
-# 剛換過的一列，幾秒內按了不算
+# 剛換過、剛移了位置的一列，幾秒內按了不算
 _JUST_CHANGED = 0.5
 _PRESSES = (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick)
 _PRESS_KEYS = (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Select)
@@ -71,7 +72,8 @@ class _Row(QWidget):
         super().__init__()
         self.key, self.shown = key, None
         self.is_done = False                       # 做好了、變了，留在原地而已
-        self.changed_at: Optional[datetime] = None  # 什麼時候出現、換了內容或移了位置
+        self.changed_at: Optional[datetime] = None  # 什麼時候出現、換了內容
+        self.moved_at: Optional[datetime] = None    # 什麼時候移了位置
         self._inside: Optional[QWidget] = None
         self.setLayout(column())
 
@@ -102,10 +104,12 @@ class _Row(QWidget):
 
         Args:
             words: 寫什麼，寫在按的那一顆的位置
-            pressed: 人按的那一顆；沒有時是有焦點的，都沒有時是第一顆
+            pressed: 人按的那一顆；沒有時是有焦點的、第一顆的那一排最右邊的，跟別列寫的對齊
         """
         buttons = [each for each in self.stops() if isinstance(each, PushButton)]
-        pressed = pressed or next((each for each in buttons if each.hasFocus()), buttons[0] if buttons else None)
+        if pressed is None and buttons:
+            line = next((each for each in buttons if each.hasFocus()), buttons[0]).parentWidget()
+            pressed = [each for each in buttons if each.parentWidget() is line][-1]
         if pressed is not None and QApplication.focusWidget() in self.stops():
             pressed.setFocus()
         for each in self.stops():
@@ -204,7 +208,7 @@ class KeptCards(QWidget):
         self._now, self._changed = now, changed
         self._sections: List[_Section] = []
         self._guarded: List[PushButton] = []            # 清單外面、一樣要守的
-        self._changed_at: Optional[datetime] = None     # 上次有列出現、換了內容或移了位置
+        self._changed_at: Optional[datetime] = None     # 上次有列出現、換了內容
         self._stack, self._empty = column(look.PAD), Text(empty, "muted")
         self._stack.addWidget(self._empty)
         self.setLayout(self._stack)
@@ -214,7 +218,7 @@ class KeptCards(QWidget):
         self._leaving.timeout.connect(self._sweep)
 
     def guard(self, button: PushButton):
-        """清單外面的一顆按鈕，清單剛換過時按了也不算：例如「看過了」，剛收進來的人還沒看到"""
+        """清單外面的一顆按鈕，清單剛換過內容時按了也不算：例如「看過了」，剛收進來的人還沒看到"""
         self._guarded.append(button)
         button.installEventFilter(self)
 
@@ -290,7 +294,7 @@ class KeptCards(QWidget):
             row = known.pop(key, None) or _Row(key)
             if row.is_done or row.shown != wanted.shown:
                 row.fill(wanted)
-                self._mark(row)
+                row.changed_at = self._changed_at = self._now()
                 drawn.append(row)
             rows.append(row)
         for before, row in zip((None, *section.rows), section.rows):
@@ -328,10 +332,6 @@ class KeptCards(QWidget):
         super().hideEvent(event)
         if not event.spontaneous():
             self.drop([row.key for row in self._rows() if row.is_done])
-
-    def _mark(self, row: _Row):
-        """這一列剛換過"""
-        row.changed_at = self._changed_at = self._now()
 
     # --- 捲到哪裡、誰移了位置 ---
 
@@ -380,7 +380,7 @@ class KeptCards(QWidget):
             now = self._places()
         for row, place in now.items():
             if place != places.get(row, place):
-                self._mark(row)
+                row.moved_at = self._now()
 
     def _set_tab_order(self):
         """Tab 照畫面上的先後走：後來才出現的列，Qt 會排到最後"""
@@ -399,7 +399,9 @@ class KeptCards(QWidget):
             if watched in self._guarded:
                 return self._is_recent(self._changed_at)
             row = next((each for each in self._rows() if each.isAncestorOf(watched)), None)
-            return row is not None and (row.is_done or self._is_recent(row.changed_at))
+            return row is not None and (
+                row.is_done or self._is_recent(row.changed_at) or kind in _PRESSES and self._is_recent(row.moved_at)
+            )
         if kind == QEvent.FocusOut:
             self._leaving.start()
         return super().eventFilter(watched, event)

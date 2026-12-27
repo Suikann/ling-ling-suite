@@ -18,7 +18,7 @@ from core.catalog_columns import SheetTrouble
 from core.catalog_decisions import ChoiceField
 from core.catalog_elsewhere import Elsewhere, Option, ToChoose, Unread
 from core.catalog_status import StatusKind
-from core.catalog_taken_items import TakenItem
+from core.catalog_taken_items import FOLD, TakenItem, kept_together
 from core.day_and_time import day_and_time
 from core.locale import Phrase, phrase
 from core.score_edits import OnHuaXia
@@ -77,7 +77,8 @@ class ElsewherePage(Page):
         self._core = catalogs.core
         self._shown = Elsewhere()                         # 畫著的是哪一刻的
         self._pressed_on = self._shown                    # 按下「看過了」時畫著的
-        self._unfolded: set = set()                       # 拆開來看的（TakenItem.key）
+        self._unfolded: set = set()                       # 拆開來看的（TakenItem.key），離開之前少到不必併了也還在
+        self._wholes: Dict[str, TakenItem] = {}           # 拆開來的每一列（CardRow.key）現在是哪一項的
         self._drafts: Dict[Tuple[str, str], str] = {}     # 打到一半的：（哪一列，哪一個欄位）→ 字
         self._is_doing = False                            # 正在做人按的那一件：做完才照新的換
         self._cards = KeptCards(catalogs.now, phrase("elsewhere.done.changed"), phrase("elsewhere.empty"))
@@ -94,8 +95,11 @@ class ElsewherePage(Page):
         self._done.setFocus()
 
     def showEvent(self, event):
-        """離開的時候收進的，回來才畫"""
+        """離開的時候收進的，回來才畫；拆開來看的一組少到不必併了的，回來時各自一項"""
         super().showEvent(event)
+        if not event.spontaneous():
+            now = self._core.elsewhere
+            self._unfolded &= {each.key for each in (*now.new_undone, *now.on_sheet, *now.on_computer) if each.parts}
         self.refresh()
 
     def refresh(self):
@@ -109,6 +113,7 @@ class ElsewherePage(Page):
         elsewhere = self._shown = self._core.elsewhere
         stopped = [each for each in self._catalogs.status.troubles if each.is_page]
         between = all(each.is_between for each in elsewhere.to_choose)
+        self._wholes.clear()
         self._cards.show_cards((
             RowCard(
                 phrase("elsewhere.card.between" if between else "elsewhere.card.choose"),
@@ -206,7 +211,7 @@ class ElsewherePage(Page):
         return _with_hint(item, _line(title, words, PushButton(phrase("elsewhere.fix"), lambda: self._start_fixing(item))))
 
     def _fixing(self, item: Unread) -> QWidget:
-        """正在重打：打字的欄位與「改好了」"""
+        """正在重打：打字的欄位與「改好」"""
         draft = item.place, _TYPED
         field = Field(item.what, lambda text: self._drafts.update({draft: text}), item.hint)
         field.setText(self._drafts[draft])
@@ -256,22 +261,23 @@ class ElsewherePage(Page):
     # --- 收進來的 ---
 
     def _taken_rows(self, card: str, items: Sequence[TakenItem]) -> List[CardRow]:
-        """收進來的每一項；拆開來看的，底下接著每一項，曲名不加粗
+        """收進來的每一項；拆開來看的，底下接著每一項，曲名不加粗，改回去幾項之後少到不必併了也照樣在一起
 
         Args:
             card: 哪一張卡片：同一格在兩張卡片都有時分得開
             items: 每一項
         """
         rows = []
-        for item in items:
+        for item in kept_together(items, self._unfolded):
             is_open = item.key in self._unfolded
             rows.append(CardRow(f"{card}/{item.key}", (item, is_open), partial(self._taken, card, item, is_open)))
             for part in item.parts if is_open else ():
                 rows.append(CardRow(f"{card}/{part.key}", (part, ""), partial(self._taken, card, part, False, role="")))
+                self._wholes[rows[-1].key] = item
         return rows
 
     def _taken(self, card: str, item: TakenItem, is_open: bool, role: str = "strong") -> QWidget:
-        """收進來的一項：哪一首、改了什麼、原本與現在的；併成一項的可以分開看"""
+        """收進來的一項：哪一首、改了什麼、原本與現在的；併成一項的可以分開看，少到不必併了的收不起來"""
         def turn():
             """分開看，或收起來"""
             if is_open:
@@ -281,7 +287,7 @@ class ElsewherePage(Page):
         words: Words = item.what
         if item.before is not None and item.after is not None:
             words = beside(item.what, phrase("elsewhere.change", before=item.before, after=item.after))
-        parts = [PushButton(phrase("elsewhere.fold" if is_open else "elsewhere.unfold"), turn)] if item.parts else []
+        parts = [PushButton(phrase("elsewhere.fold" if is_open else "elsewhere.unfold"), turn)] if len(item.parts) >= FOLD else []
         put_back = PushButton(phrase("elsewhere.put_back"), lambda: self._put_back(card, item, put_back))
         return _line(_title(item.title, role), _value(words), *parts, put_back)
 
@@ -291,10 +297,12 @@ class ElsewherePage(Page):
         return [f"{card}/{part.key}" for part in item.parts]
 
     def _put_back(self, card: str, item: TakenItem, button: PushButton):
-        """收進來的改回去；併成一項的，拆開來的每一項也都做好了"""
+        """收進來的改回去；併成一項的，拆開來的每一項也都做好了，拆開來的最後一項做好了，那一整項也是"""
+        also, whole = self._parts_of(card, item), self._wholes.get(f"{card}/{item.key}")
+        if whole is not None and len(whole.parts) == 1:
+            also.append(f"{card}/{whole.key}")
         done = self._do(
-            button, phrase("elsewhere.done.put_back"), lambda: self._core.put_back(item), lambda done: done.is_changed,
-            also=self._parts_of(card, item),
+            button, phrase("elsewhere.done.put_back"), lambda: self._core.put_back(item), lambda done: done.is_changed, also=also,
         )
         if done is None:
             return
