@@ -78,6 +78,12 @@ class Sight:
             self._say(phrase(gone if None in found[0] else "score.changed"))
         return Seen((tuple(_facts(row) for row in rows), also()), now, changed)
 
+    def of_row_there(self, piece: PieceView, row: VoiceEntry) -> Seen:
+        """樂器表的一列，只看還在不在：改名稱、改人數、移動的是這一列，別處改了它的名稱、換了譜也照樣做"""
+        return Seen(True, lambda: self._row_now(piece, row) is not None, lambda _found: self._say(
+            phrase("library.voice.gone" if row.number else "thrown.gone"),
+        ))
+
     def of_piece(self, opened: Callable[[], PieceView]) -> Seen:
         """打開的那一首：打開的還是它，曲名、樂章與版本都沒變，也一樣有或沒有樂器表
 

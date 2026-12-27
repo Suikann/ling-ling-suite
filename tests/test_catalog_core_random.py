@@ -415,8 +415,8 @@ class Computer:
     def crash(self, step: int) -> None:
         """改到一半、抄到一半或送到一半當掉；兩台都重開，排著的背景工作都不做了"""
         self.core.stop()
-        self.core = self._case.computer(self.name, CrashingWrites(self._chance.randint(1, 12)))
         try:
+            self.core = self._case.computer(self.name, CrashingWrites(self._chance.randint(1, 12)))  # 打開時也會寫：清掉滿 30 天的
             self.core.start()
             self._case.jobs.advance(5)
             self.edit(step)

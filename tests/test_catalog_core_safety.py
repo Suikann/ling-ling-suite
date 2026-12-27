@@ -148,9 +148,9 @@ class TestReplacedAndPutBack(SafetyTestCase):
 class TestNoAnswer(SafetyTestCase):
     """寫進去了，回應沒收到，人又改回去"""
 
-    def lose_the_answer(self, core: CatalogCore):
-        """送一次，寫進去了但回應沒收到"""
-        self.google.fail_at(self.google.requests + WRITE, CatalogErrorKind.OFFLINE, applied=True)
+    def lose_the_answer(self, core: CatalogCore, looks: int = 0):
+        """送一次，寫進去了但回應沒收到；looks 是送之前先看了幾個檔（要拿掉登記的）"""
+        self.google.fail_at(self.google.requests + looks + WRITE, CatalogErrorKind.OFFLINE, applied=True)
         self.jobs.advance(QUIET_SECONDS)
         self.assertIs(core.status.kind, StatusKind.OFFLINE)
 
@@ -160,7 +160,7 @@ class TestNoAnswer(SafetyTestCase):
                 core = self.started()
                 part = self.part(core)
                 self.remove(core, (SHEET_PARTS, part["id"]))
-                self.lose_the_answer(core)
+                self.lose_the_answer(core, looks=1)
                 self.assertIsNone(self.there(SHEET_PARTS, part["id"]))
                 self.put_back(core, (SHEET_PARTS, part))
                 self.assertEqual(core.status.unsent, 1)

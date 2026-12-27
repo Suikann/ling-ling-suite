@@ -5,6 +5,7 @@
 當場看得到結果的（改名、改人數、新增、換順序）不說話，靠「復原」改回去；看不出影響多大的（換聲部組、刪除、放上預設的）
 在下方說一句，附「復原」。改好之後的畫面由譜庫核心通知，那一頁重寫。
 """
+from functools import partial
 from typing import Any, Callable, TYPE_CHECKING
 from PySide6.QtCore import QObject, QPoint
 from core.catalog_view import VoiceEntry
@@ -144,15 +145,16 @@ class SheetEditor(QObject):
         )
 
     def _open_menu(self, part_id: str, place: QPoint):
-        """一個聲部的選單：列上能做的都在這裡，鍵盤也開得了，合併譜只有刪除；選單開著時別台刪掉、換掉它了，選哪一項都說一聲"""
+        """一個聲部的選單：列上能做的都在這裡，鍵盤也開得了，合併譜只有刪除。選單開著時它被別台刪掉了，選哪一項都說一聲；刪除連譜一起，
+        所以譜換過了也不刪"""
         rows, piece, voice = self._voices.rows, self._voices.piece, self._voices.rows.row_there(part_id)
-        seen = self._sight.of_rows(piece, voice)
+        seen, remove = self._sight.of_row_there(piece, voice), self._sight.of_rows(piece, voice).only(partial(self.remove, part_id))
 
         def item(words: Words, act: Callable[..., Any], *given: Any) -> MenuEntry:
             """一項：對這個聲部做 act"""
             return words, lambda: act(part_id, *given)
         if voice.is_combined:
-            open_menu(rows, place, [item(phrase("library.combined.remove"), self.remove)], seen)
+            open_menu(rows, place, [(phrase("library.combined.remove"), remove)], seen)
             return
         sections = [
             item(section_label(section), self._set_section, section) for section in piece.sections if section != voice.section
@@ -164,5 +166,5 @@ class SheetEditor(QObject):
             item(phrase("library.voice.up"), rows.nudge, -1),
             item(phrase("library.voice.down"), rows.nudge, 1),
             None,
-            item(phrase("library.voice.remove" if voice.missing else "library.voice.remove.with_score"), self.remove),
+            (phrase("library.voice.remove" if voice.missing else "library.voice.remove.with_score"), remove),
         ], seen)
