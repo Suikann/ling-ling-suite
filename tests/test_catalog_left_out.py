@@ -40,12 +40,13 @@ class PlacesCase(ThrownCase):
         """加上第二個版本與兩個樂章，每一份內容都不同"""
         self.piece = self.piece_in(self.core)
         self.core._change(lambda edits: add_places(edits, self.piece.id))
-        for part_id, part in self.core._state.rows[SHEET_PARTS].items():
-            if part["movement_id"]:
-                self.core.put_score(self.piece.id, part["movement_id"], part_id, self.new_score(part_id))
         rows = self.core._state.rows
-        self.movement = next(iter(rows[SHEET_MOVEMENTS]))
-        self.edition = list(rows[SHEET_EDITIONS])[-1]
+        self.movement, *_rest = [row_id for row_id, row in rows[SHEET_MOVEMENTS].items() if row["piece_id"] == self.piece.id]
+        editions = [row_id for row_id, row in rows[SHEET_EDITIONS].items() if row["piece_id"] == self.piece.id]
+        self.edition = editions[-1]
+        for part_id, part in rows[SHEET_PARTS].items():
+            if part["movement_id"] and part["edition_id"] in editions:
+                self.core.put_score(self.piece.id, part["movement_id"], part_id, self.new_score(part_id))
         self.before = self.contents()
 
     def contents(self, core=None) -> dict:
@@ -156,7 +157,7 @@ class TestTwoComputers(PlacesCase, GoogleCoreTestCase):
         self.jobs.advance(60)
 
     def test_each_undoes_its_own(self):
-        """各自復原之後，交會的那一份不是回來了，就是兩台都列得出來"""
+        """同一首，甲刪樂章、乙刪版本，各自復原之後：交會的那一份不是回來了，就是兩台都列得出來"""
         for is_together in (False, True):
             with self.subTest(is_together=is_together):
                 self.core.remove_movement(self.movement)
