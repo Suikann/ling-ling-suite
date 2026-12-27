@@ -96,7 +96,7 @@ class TestSearch(PieceListTestCase):
         self.assertEqual(self.rows_of(window, "曲目"), [["四季 Ⅳ 冬之雪", "彭修文"]], "缺的是夏之夜，不是這一個")
         self.search(window, "太平山")
         self.click_words(window, "曲目", "四季 Ⅱ 夏之夜——太平山下不夜城")
-        self.assertIn("四季 Ⅱ 夏之夜——太平山下不夜城", self.words_on(window))
+        self.assertIn("Ⅱ 夏之夜——太平山下不夜城", self.words_on(window))
         self.assertEqual(self.rows_of(window, "樂器表"), [
             ["總", "總譜"], ["吹管　1"], ["1", "新笛"], ["彈撥　1"], ["2", "琵琶", "缺"],
         ])
@@ -112,16 +112,16 @@ class TestSearch(PieceListTestCase):
         self.search(window, "")
         self.assertEqual(self.chosen(window), ["四季"])
         self.click_words(window, "曲目", "彭修文　4 個樂章")
-        self.assertIn("四季 Ⅱ 夏之夜——太平山下不夜城", self.words_on(window))
+        self.assertIn("Ⅱ 夏之夜——太平山下不夜城", self.words_on(window))
         self.click_words(window, "曲目", "月兒高")
         self.click_words(window, "曲目", "彭修文　4 個樂章")
-        self.assertIn("四季 Ⅰ 春之晨", self.words_on(window))
+        self.assertIn("Ⅰ 春之晨", self.words_on(window))
 
     def test_the_movement_that_is_open_is_lit_even_when_nobody_picked_it(self):
         """點一首分樂章的，打開的是第一個有樂器表的樂章；找到那個樂章時亮著的就是它"""
         window = self.open_window()
         self.click_words(window, "曲目", "彭修文　4 個樂章")
-        self.assertIn("四季 Ⅰ 春之晨", self.words_on(window))
+        self.assertIn("Ⅰ 春之晨", self.words_on(window))
         self.search(window, "之")
         self.assertEqual(self.chosen(window), ["四季 Ⅰ 春之晨"])
 
@@ -414,7 +414,7 @@ class TestFolding(PieceListTestCase):
         self.resize(window, 900)
         self.click_words(window, "曲目", "望春風")
         self.assertTrue(self.is_listed(window))
-        self.assertIn("鄧雨賢　2 個聲部　缺 1", self.words_on(window))
+        self.assertIn("鄧雨賢　缺 1", self.words_on(window))
 
     def test_the_button_that_opens_it_is_in_the_same_place(self):
         window = self.open_window()

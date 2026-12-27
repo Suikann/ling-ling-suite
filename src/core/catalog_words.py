@@ -130,7 +130,8 @@ class CatalogWords:
         if sheet == SHEET_SECTIONS:
             return row.get("instrument", "").strip() or _OTHER
         if sheet == SHEET_CLUB_SETTINGS:
-            return phrase(f"elsewhere.setting.{SETTING_NAMES[row['鍵']]}") if row else _OTHER
+            name = SETTING_NAMES.get(row.get("鍵", ""))
+            return phrase(f"elsewhere.setting.{name}") if name else _OTHER
         if sheet == SHEET_EDITIONS:
             return self._edition(row.get("id", ""))
         if sheet == SHEET_MOVEMENTS:

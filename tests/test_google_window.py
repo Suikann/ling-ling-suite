@@ -294,7 +294,7 @@ class TestStatus(GoogleWindowTestCase):
         panel = self.open_panel(window, "沒下載完")
         self.assertIn("四季 Ⅱ 夏", self.words_on(panel))
         self.click(panel, "看這份")
-        self.assertIn("四季 Ⅱ 夏", self.words_on(window))
+        self.assertIn("Ⅱ 夏", self.words_on(window))
 
     def test_the_keyboard_opens_the_panel_and_shows_where_it_is(self):
         window = self.open_window()

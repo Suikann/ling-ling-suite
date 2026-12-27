@@ -179,9 +179,10 @@ class AppWindowTestCase(unittest.TestCase):
         self.app.processEvents()
 
     def words_on(self, window: QWidget) -> list:
-        """畫面上看得到的每一段文字"""
+        """畫面上看得到的每一段文字，連同收著的選單"""
         self.app.processEvents()
-        return [label.text() for label in window.findChildren(QLabel) if label.isVisible()]
+        words = [label.text() for label in window.findChildren(QLabel) if label.isVisible()]
+        return words + [choice.closed_words() for choice in window.findChildren(Choice) if choice.isVisible()]
 
     # --- 打字、等、選單、清單 ---
 

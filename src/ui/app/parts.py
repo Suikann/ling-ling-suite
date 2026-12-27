@@ -296,6 +296,10 @@ class Choice(_Pressable, QComboBox):
         """放得下最長的那一項"""
         return super().sizeHint() + _SPARE
 
+    def closed_words(self) -> str:
+        """收著時寫的，沒有截短的"""
+        return written(self._closed) or self.currentText()
+
     def _text_box(self) -> QRect:
         """字寫在哪裡"""
         option = QStyleOptionComboBox()
@@ -315,8 +319,7 @@ class Choice(_Pressable, QComboBox):
         if self.shrinks:
             option = QStyleOptionComboBox()
             self.initStyleOption(option)
-            words = written(self._closed) or self.currentText()
-            option.currentText = self.fontMetrics().elidedText(words, Qt.ElideRight, self._text_box().width())
+            option.currentText = self.fontMetrics().elidedText(self.closed_words(), Qt.ElideRight, self._text_box().width())
             painter = QStylePainter(self)
             painter.drawComplexControl(QStyle.CC_ComboBox, option)
             painter.drawControl(QStyle.CE_ComboBoxLabel, option)

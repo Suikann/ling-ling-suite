@@ -56,6 +56,11 @@ class TestSending(unittest.TestCase):
         self.assertEqual(outgoing(both, before, {"t1"}).cells, {SHEET_PARTS: {"t1": {"notes": "換過"}}})
         self.assertEqual(outgoing(both, before).cells, {SHEET_PARTS: {"t1": {"notes": "換過", "md5": "m2"}}})
 
+    def test_a_row_known_only_by_the_cells_that_were_sent_still_says_which_one_it_is(self):
+        there = {"p1": {"title": "望春風", "notes": "適合迎新", "changed_by": "別台"}}
+        known = acknowledged(content(), {SHEET_PIECES: {"p1": {"notes": "適合迎新"}}}, content(**there))
+        self.assertEqual({key: value for key, value in known[SHEET_PIECES]["p1"].items() if value}, {"id": "p1", "notes": "適合迎新"})
+
     def test_a_row_deleted_on_both_sides_after_only_part_of_it_was_sent_is_still_counted(self):
         sent = {SHEET_MOVEMENTS: {"m1": {"sort_order": "2"}}}
         self.assertEqual(len(unsent_places(content(), content(), sent=sent)), 1)

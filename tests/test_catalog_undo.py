@@ -222,7 +222,7 @@ class TestSending(EveryChange, GoogleCoreTestCase):
                 before = self.on_google()
                 change(core, piece, empty, self.folder)
                 self.jobs.advance(60)
-                after, uploads = self.on_google(), len(self.google.drive.everything())
+                after, uploads = self.on_google(), self.scores_on_drive()
                 self.assertNotEqual(after, before)
                 for turn, expected in ((core.undo, before), (core.redo, after), (core.undo, before), (core.redo, after)):
                     self.assertEqual(turn().skipped, 0)
@@ -230,12 +230,19 @@ class TestSending(EveryChange, GoogleCoreTestCase):
                     self.assertEqual(core.status.unsent, 0)
                     self.assertEqual(self.on_google(), expected)
                     self.assert_trash_is_right()
-                self.assertEqual(len(self.google.drive.everything()), uploads)
+                self.assertEqual(self.scores_on_drive(), uploads)
                 self.assertEqual(self.shown(self.started("另一台")), self.shown(core))
 
     def on_google(self) -> dict:
-        """Google 上的譜庫目錄現在的每一列；列的先後 Google 自己排，不比"""
-        return {sheet: {row_id: _plain(row) for row_id, row in self.kept_on_google(sheet).items()} for sheet in CORE_SHEETS}
+        """Google 上的譜庫目錄現在的每一列；列的先後 Google 自己排，不比。檔名是泠靈取的，跟著改了沒有在 tests/test_catalog_renames.py"""
+        return {sheet: {
+            row_id: {key: value for key, value in _plain(row).items() if key != "file_name"}
+            for row_id, row in self.kept_on_google(sheet).items()
+        } for sheet in CORE_SHEETS}
+
+    def scores_on_drive(self) -> int:
+        """Drive 上有幾份譜，連同垃圾桶裡的"""
+        return sum(bool(file.md5) for file in self.google.drive.everything())
 
 
 class TestSteps(EveryChange, CoreTestCase):

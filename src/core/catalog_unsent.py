@@ -130,7 +130,7 @@ def acknowledged(base: Rows, sent: Rows, remote: Rows) -> Rows:
                 is_ours = row.get("id") and row.get("changed_by", "") == there.get("changed_by", "")
                 ours = row if is_ours else _own_cells(sheet, row, there)
                 if ours:
-                    known[row_id] = {**dict.fromkeys(there, ""), **ours}
+                    known[row_id] = {**dict.fromkeys(there, ""), SHEET_HEADERS[sheet][0]: row_id, **ours}
             else:
                 known[row_id] = {**old, **{key: value for key, value in row.items() if there.get(key, "") == value}}
         result[sheet] = known
