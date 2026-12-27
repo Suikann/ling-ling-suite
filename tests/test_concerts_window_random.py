@@ -33,6 +33,7 @@ from tests.random_rounds import Stuck, time_limit
 from tests.test_concerts_window import ConcertsWindowCase
 from ui.app.program_rows import rows_in
 from ui.app.rows import DrawnList
+from ui.app.window import Place
 
 # 跑幾輪（第 0 輪起），一輪幾步
 ROUNDS, STEPS = 5, 60
@@ -200,6 +201,32 @@ class Round(ConcertsWindowCase):
             QTest.keyClicks(field, self.chance.choice(("20270729", "abc", "", "7/29")))
             if self.chance.random() < 0.6:
                 QTest.keyClick(field, self.chance.choice((Qt.Key_Return, Qt.Key_Escape)))
+
+    def act_disk_full(self):
+        """寫不進這台電腦時打好一欄，去點別首、別場、別頁：回得到那一欄，字還在"""
+        page = self.page
+        field = self.chance.choice((page._name, page._venue, page._date, page._stage.conductor, page._stage.soloist))
+        if not field.isVisible() or any(other.is_alive() for other in self.others):
+            return
+        page.save_typed()  # 之前打到一半的不在這裡看
+        number = self.chance.randrange(1000)
+        words = f"20{number % 50 + 31}/{number % 12 + 1:02d}/04" if field is page._date else f"stuck{number}"
+        with mock.patch.object(self.core._store, "save", side_effect=OSError("disk full")):
+            field.setFocus()
+            field.selectAll()
+            QTest.keyClicks(field, words)
+            leave = self.chance.choice((self.rows, page._concerts.rows, None))
+            if leave is None:
+                self.window.go(self.chance.choice((Place.CATALOG, Place.SETTINGS)))
+            elif leave.count():
+                item = leave.item(self.chance.randrange(leave.count()))
+                leave.scrollToItem(item)
+                QTest.mouseClick(leave.viewport(), Qt.LeftButton, pos=leave.visualItemRect(item).center())
+            for _time in range(5):  # 按完才存、存不進才回來，一件接著一件
+                QTest.qWait(1)
+            self.assertEqual((field.text(), field.isVisible()), (words, True), "存不進的字不見了")
+        field.setFocus()
+        QTest.keyClick(field, self.chance.choice((Qt.Key_Return, Qt.Key_Escape)))
 
     def act_pick(self):
         """從譜庫挑，加入或取消"""
