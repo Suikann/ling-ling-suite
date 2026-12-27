@@ -384,14 +384,14 @@ def _line(*items: QWidget, grows: Optional[QWidget] = None) -> QWidget:
 
     Args:
         items: 由左到右
-        grows: 哪一個吃剩下的；省略時是折行的那一段，都沒有時空在最後一個前面
+        grows: 哪一個吃剩下的；省略時是折行的那一段，都沒有時空在最後一個前面，只有一個時空在它後面
     """
     line, layout = QWidget(), row(*items)
     grows = grows or next((each for each in items if isinstance(each, Text) and each.wordWrap()), None)
     for each in items:
         layout.setAlignment(each, Qt.AlignTop)
     if grows is None:
-        layout.insertStretch(len(items) - 1, 1)
+        layout.insertStretch(max(len(items) - 1, 1), 1)
     else:
         layout.setStretchFactor(grows, 1)
     line.setLayout(layout)

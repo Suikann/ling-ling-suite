@@ -25,7 +25,7 @@ from services.catalog_core import CatalogCore
 from services.google_link import Remote
 from tests.page_layout import layout_problems, out_of_keyboard_reach, panel_problems, wider_letters
 from tests.test_google_window import GoogleWindowTestCase
-from ui.app.parts import Field, PushButton
+from ui.app.parts import Field, PushButton, ShortText
 from ui.app.status_panel import StatusPanel
 from ui.app.window import AppWindow
 
@@ -132,7 +132,6 @@ class ElsewhereWindowTestCase(GoogleWindowTestCase):
         self.assertGreater(len(found), number, f"沒有「{words}」")
         QTest.mouseClick(found[number], Qt.LeftButton)
         self.app.processEvents()
-
 
     # --- 滑鼠真的按在一個地方，不管那裡現在是哪一顆 ---
 
@@ -894,6 +893,14 @@ class TestLayout(unittest.TestCase):
             with self.subTest(name=name, language=language):
                 # 上方的提示只量它自己：底下是譜庫那一頁，按鈕本來就不跟它對齊
                 self.assertEqual(layout_problems(window._notices if name == "scene_notice" else window.centralWidget()), [])
+
+    def test_every_line_starts_at_the_same_place(self):
+        """曲名、哪一邊都從左邊開始；只寫曲名的那一排（少了一列的）也是"""
+        for name, language, window in self.each_scene():
+            with self.subTest(name=name, language=language):
+                page = window._elsewhere
+                first = {each.mapTo(page, QPoint(0, 0)).x(): each.text() for each in page.findChildren(ShortText) if each.isVisible()}
+                self.assertLessEqual(len(first), 1, first)
 
     def test_the_keyboard_reaches_everything_that_can_be_pressed(self):
         for name, language, window in self.each_scene():
