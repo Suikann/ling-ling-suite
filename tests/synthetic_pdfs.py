@@ -7,12 +7,12 @@
 乾淨影像沒有雜訊，無損壓縮就能壓得很小。
 
 看譜用的在最後面：marked_pdf 一頁一種顏色，看得出畫面上是哪一頁；framed_pdf 沿著紙邊有黑框，量得出紙畫在哪裡；
-heavy_scan_pdf 像真的掃描總譜那麼重。
+heavy_scan_pdf 像真的掃描總譜那麼重。切譜用的：shared_pdf 各頁共用一份資源；headed_pdf 的頁首有曲名、底線、框與五線譜。
 """
 import hashlib
 import io
 import os
-from typing import List, NamedTuple, Sequence
+from typing import List, NamedTuple, Optional, Sequence
 
 import pymupdf
 from PIL import Image, ImageDraw
@@ -235,5 +235,72 @@ def heavy_scan_pdf(path: str, pages: int = 1, dpi: int = 500, lines: int = 100) 
             page = doc.new_page(width=A4[0], height=A4[1])
             page.insert_image(page.rect, stream=_encode(scan.convert("RGB"), "JPEG"))
             page.insert_text((40, 40), f"{os.path.basename(path)} {number}".encode("ascii", "replace").decode())
+        doc.save(path)
+    return path
+
+
+def shared_pdf(path: str, pages: int) -> str:
+    """有的製譜軟體併出來的合併譜：每一頁指著同一份資源，裡面有全部的頁的影像；每頁影像不同、都壓不小"""
+    with pymupdf.open() as doc:
+        for _number in range(pages):
+            page = doc.new_page(width=200, height=280)
+            page.insert_image(page.rect, stream=_encode(Image.frombytes("L", (300, 420), os.urandom(300 * 420)), "PNG"))
+            page.clean_contents()
+        images = [page.get_images()[0] for page in doc]
+        resources = doc.get_new_xref()
+        doc.update_object(resources, "<</XObject<<" + "".join(
+            f"/Im{number} {image[0]} 0 R" for number, image in enumerate(images)
+        ) + ">>>>")
+        for number, (page, image) in enumerate(zip(doc, images)):
+            drawing, = page.get_contents()
+            doc.update_stream(drawing, doc.xref_stream(drawing).replace(f"/{image[7]}".encode(), b"/Im%d" % number))
+            doc.xref_set_key(page.xref, "Resources", f"{resources} 0 R")
+        doc.save(path, garbage=4, deflate=True)
+    return path
+
+
+class HeadedPage(NamedTuple):
+    """headed_pdf 的一頁
+
+    Attributes:
+        staff: 第一行五線譜在頁面多低的地方（高的比例）；沒有五線譜時為 None
+        is_cover: 四周有框、中間有一個方塊，像封面
+        paper: 紙多白（0 到 255）
+        skew: 掃歪幾度
+        spacing: 五線譜兩條線隔多少（頁寬的比例）
+    """
+    staff: Optional[float] = None
+    is_cover: bool = False
+    paper: int = 255
+    skew: float = 0.0
+    spacing: float = 0.008
+
+
+def headed_pdf(path: str, *pages: HeadedPage) -> str:
+    """像掃描的分譜：曲名底下有兩條寬寬的底線，底下是一行一行的五線譜，音符與連音的粗線壓在上面"""
+    wide, tall = 1240, 1754
+    with pymupdf.open() as doc:
+        for staff, is_cover, paper, skew, spacing in pages:
+            image = Image.new("L", (wide, tall), paper)
+            draw = ImageDraw.Draw(image)
+            for y in (0.09, 0.095) if staff is not None or is_cover else ():
+                draw.line((wide * 0.2, tall * y, wide * 0.8, tall * y), fill=0, width=3)
+            if is_cover:
+                for inset in (30, 40):
+                    draw.rectangle((inset, inset, wide - inset, tall - inset), outline=0, width=3)
+                draw.rectangle((wide * 0.15, tall * 0.3, wide * 0.85, tall * 0.42), outline=0, width=4)
+            top = tall * staff if staff is not None else tall
+            while top < tall * 0.93:
+                for line in range(5):
+                    draw.line((wide * 0.07, top + line * wide * spacing, wide * 0.94, top + line * wide * spacing), fill=0, width=2)
+                for note in range(24):
+                    x, y = wide * (0.12 + 0.034 * note), top + (note % 7) * wide * spacing / 2
+                    draw.ellipse((x, y, x + 12, y + 9), fill=0)
+                    draw.line((x + 12, y, x + 12, y - 30), fill=0, width=2)
+                    if note % 4 == 0:
+                        draw.rectangle((x + 12, y - 32, x + 100, y - 27), fill=0)
+                top += tall * 0.09
+            page = doc.new_page(width=A4[0], height=A4[1])
+            page.insert_image(page.rect, stream=_encode(image.rotate(skew, fillcolor=paper), "PNG"))
         doc.save(path)
     return path

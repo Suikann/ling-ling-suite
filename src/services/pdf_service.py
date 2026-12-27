@@ -14,13 +14,15 @@ import math
 import os
 import re
 import threading
-from typing import Callable, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from PyPDF2 import PdfReader, PdfWriter
 
 from core.constants import CompressionProblem
 from core.paths import same_path
-from core.score_page import COVER_PAGE_WIDTH, has_music, line_depth
+from core.score_page import (
+    COVER_PAGE_WIDTH, HEAD_PAGE_WIDTH, HEAD_SEARCH, first_staff, has_music, head_top, line_depth,
+)
 
 POINTS_PER_INCH = 72
 # 比較畫面算繪一頁的像素上限：A4 以 600 dpi 算繪約 3500 萬像素
@@ -90,6 +92,48 @@ def extract_pages(
     with open(output_path, "wb") as f:
         writer.write(f)
     return output_path
+
+
+# 切出來的一份比照頁數該有的大多少才算不合理：各頁共用一份資源時，切一頁也帶著全部的影像
+_BLOATED, _BLOATED_BYTES = 2, 65536
+# 核對內容一樣時一英寸畫幾個像素
+_CHECK_DPI = 100
+
+
+@_exclusive
+def cut_out(content: bytes, page_indices: Sequence[int]) -> bytes:
+    """從一份 PDF 切出幾頁，看起來逐點相同；同樣的切法每次都一樣
+
+    各頁共用一份資源的，切一頁還是整份大小：這時拿掉用不到的，畫出來跟原本逐點相同才用。
+
+    Args:
+        content: PDF 的內容
+        page_indices: 要哪幾頁（從 0 開始），依順序
+
+    Returns:
+        新的 PDF 的內容
+
+    Raises:
+        DefectivePdf: 打不開，或沒有那幾頁
+    """
+    import pymupdf
+    try:
+        with pymupdf.open(stream=content, filetype="pdf") as doc:
+            total = doc.page_count
+            doc.select(list(page_indices))
+            cut = doc.tobytes(garbage=4, no_new_id=True)
+            if len(cut) <= len(content) * len(page_indices) / total * _BLOATED + _BLOATED_BYTES:
+                return cut
+            for page in doc:
+                page.clean_contents()
+            smaller = doc.tobytes(garbage=4, no_new_id=True)
+        with pymupdf.open(stream=cut, filetype="pdf") as before, pymupdf.open(stream=smaller, filetype="pdf") as after:
+            is_same = all(
+                old.get_pixmap(dpi=_CHECK_DPI).samples == new.get_pixmap(dpi=_CHECK_DPI).samples for old, new in zip(before, after)
+            )
+        return smaller if is_same and len(smaller) < len(cut) else cut
+    except Exception as e:
+        raise DefectivePdf(PdfDefect(CompressionProblem.UNREADABLE, str(e))) from e
 
 
 @_exclusive
@@ -280,6 +324,7 @@ class OpenedPdf:
             raise DefectivePdf(
                 PdfDefect(CompressionProblem.ENCRYPTED) if needs_password else PdfDefect(CompressionProblem.UNREADABLE, "0 pages"),
             )
+        self._staffs: Dict[int, Optional[float]] = {}  # 看過的頁第一行五線譜在哪裡（點）
 
     @_exclusive
     def close(self) -> None:
@@ -325,6 +370,31 @@ class OpenedPdf:
         if depth > 1:
             pix.gamma_with(depth)
         return DrawnPart(pix.width, pix.height, pix.samples)
+
+    @_exclusive
+    def draw_head(self, page_index: int, wide: int, tall: int) -> DrawnPart:
+        """只畫一頁的頁首：第一行五線譜與它上面的聲部名稱（core/score_page.py 的 head_top）；頁面不夠高的下面留白
+
+        Args:
+            page_index: 頁面索引（從 0 開始）
+            wide: 畫成幾個像素寬
+            tall: 幾個像素高
+        """
+        import pymupdf
+        page = self._doc[page_index]
+        if page_index not in self._staffs:
+            zoom = HEAD_PAGE_WIDTH / page.rect.width
+            pix = page.get_pixmap(
+                matrix=pymupdf.Matrix(zoom, zoom), colorspace=pymupdf.csGRAY, alpha=False,
+                clip=pymupdf.Rect(0, 0, page.rect.width, page.rect.height * HEAD_SEARCH),
+            )
+            staff = first_staff(pix.samples, pix.width)
+            self._staffs[page_index] = None if staff is None else staff / zoom
+        scale = wide / page.rect.width
+        top = round(head_top(self._staffs[page_index], page.rect.height, tall / scale) * scale)
+        drawn = self.draw(page_index, wide, (0, top, wide, tall))
+        lacking = drawn.width * tall - drawn.width * drawn.height
+        return drawn if lacking <= 0 else DrawnPart(drawn.width, tall, drawn.pixels + b"\xff" * (3 * lacking))
 
 
 @_exclusive

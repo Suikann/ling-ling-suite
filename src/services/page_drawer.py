@@ -64,6 +64,21 @@ class DrawJob(NamedTuple):
     part: Optional[Tuple[int, int, int, int]] = None
 
 
+class HeadJob(NamedTuple):
+    """只畫一頁的頁首：第一行五線譜與它上面的聲部名稱，切譜用
+
+    Attributes:
+        path: PDF 檔案路徑
+        page: 第幾頁（從 0 起算）
+        wide: 畫成幾個像素寬
+        tall: 幾個像素高
+    """
+    path: str
+    page: int
+    wide: int
+    tall: int
+
+
 class Opened(NamedTuple):
     """打開了
 
@@ -82,7 +97,7 @@ class Stopped(NamedTuple):
     detail: str = ""
 
 
-Job = Union[OpenJob, MusicJob, DrawJob]
+Job = Union[OpenJob, MusicJob, DrawJob, HeadJob]
 Answer = Union[Opened, bool, DrawnPart, PdfDefect, Stopped]
 Listener = Callable[[Job, Answer], Any]
 
@@ -259,7 +274,11 @@ class _Desk:
             if isinstance(job, OpenJob):
                 return Opened(tuple(self._open(job.path).sizes()))
             score = self._score if self._path == job.path else self._open(job.path)
-            return score.has_music(job.page) if isinstance(job, MusicJob) else score.draw(job.page, job.wide, job.part)
+            if isinstance(job, MusicJob):
+                return score.has_music(job.page)
+            if isinstance(job, HeadJob):
+                return score.draw_head(job.page, job.wide, job.tall)
+            return score.draw(job.page, job.wide, job.part)
         except DefectivePdf as e:
             return e.defect
         except OSError as e:
