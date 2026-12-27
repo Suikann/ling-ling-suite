@@ -8,12 +8,13 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from core.catalog_constants import SHEET_OVERVIEW
 from core.catalog_steps import Area, Spot
 from core.piece_edits import BadInfo, InfoProblem
-from core.piece_info import GENRES, InfoField
+from core.piece_info import FIELD_ON_OVERVIEW, GENRES, InfoField
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
-from tests.catalog_core_case import CoreTestCase, add_places
+from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, add_places
 from tests.stocked_catalog import Stocked, StockedMovement, stock
 
 SPRING = Stocked("春天", "顧冠仁", movements=(
@@ -145,6 +146,7 @@ class TestRefused(InfoTestCase):
         for args, places, problem in (
             ((InfoField.TITLE, " "), {}, InfoProblem.NO_TITLE), ((InfoField.NUMBER, "尾聲"), {}, InfoProblem.NUMBER),
             ((InfoField.NUMBER, "0"), {}, InfoProblem.NUMBER), ((InfoField.DURATION, "很久"), {}, InfoProblem.DURATION),
+            ((InfoField.YEAR, "很久以前"), {}, InfoProblem.YEAR),
             ((InfoField.NUMBER, ""), {"movement": 1}, InfoProblem.NO_MOVEMENT_NAME),
         ):
             with self.subTest(problem=problem, args=args):
@@ -187,7 +189,7 @@ class TestUndo(InfoTestCase):
     """每一欄都復原得回來，回到同一頁"""
 
     def test_every_field_goes_back_to_the_same_page(self):
-        texts = {InfoField.DURATION: "7", InfoField.NUMBER: "9"}
+        texts = {InfoField.DURATION: "7", InfoField.NUMBER: "9", InfoField.YEAR: "民國 74 年"}
         for field in InfoField:
             with self.subTest(field=field):
                 before = self.value(field)
@@ -241,6 +243,54 @@ class TestPreview(InfoTestCase):
         self.set(InfoField.TITLE, "江南")
         piece = self.core.view.piece(*place)
         self.assertEqual(shown[1:], (piece.full_title, drive_names(self.core._state, [piece.voices[0].part_id])[piece.voices[0].part_id]))
+
+
+class TestOnTheSheet(GoogleCoreTestCase):
+    """在試算表的曲目總覽上改，泠靈收得進來；看不懂的不收"""
+
+    def setUp(self):
+        super().setUp()
+        self.core = self.started()
+        self.piece = next(entry.id for entry in self.core.view.pieces if entry.title == "望春風")
+
+    def type(self, column: str, value: str) -> None:
+        """人在那一首的一格打字，泠靈去看"""
+        number = next(number for number, row in enumerate(self.sheets.rows(SHEET_OVERVIEW), start=1) if "望春風" in row)
+        self.sheets.set_cell(SHEET_OVERVIEW, self.sheets.cell_of(SHEET_OVERVIEW, column, number), value)
+        self.sheets.touch()
+        self.core.look()
+        self.jobs.advance(60)
+
+    def value(self, field: InfoField) -> str:
+        """泠靈裡那一欄現在寫什麼"""
+        return self.core.view.info(self.piece).values[field]
+
+    def unread_years(self) -> list:
+        """年份看不懂的；那個譜庫原本就有一格看不懂的時長"""
+        return [cell for cell in self.core.elsewhere.unread if cell.source.spot.key == "year"]
+
+    def test_every_column_of_the_page_reaches_the_info_page(self):
+        for column, field, typed, shown in (
+            ("體裁", InfoField.FORM, "組曲", "組曲"), ("出版社", InfoField.PUBLISHER, "香港中樂團", "香港中樂團"), ("年份", InfoField.YEAR, "1985", "1985"),
+            ("編曲", InfoField.ARRANGER, "彭修文", "彭修文"), ("曲種", InfoField.GENRE, "絲竹", "絲竹"), ("難度", InfoField.LEVEL, "難", "難"),
+            ("時長", InfoField.DURATION, "12:30", "12.5"), ("備註", InfoField.NOTES, "定弦低半音", "定弦低半音"),
+            ("作曲家", InfoField.COMPOSER, "鄧雨賢先生", "鄧雨賢先生"), ("版本", InfoField.EDITION, "社團版", "社團版"),
+        ):
+            with self.subTest(column=column):
+                self.type(column, typed)
+                self.assertEqual(self.value(field), shown)
+        self.assertEqual(self.unread_years(), [])
+
+    def test_what_is_not_a_year_stays_on_the_page(self):
+        self.type("年份", "1985")
+        self.type("年份", "很久以前")
+        self.assertEqual(self.value(InfoField.YEAR), "1985")
+        (cell,) = self.unread_years()
+        self.assertEqual((cell.typed, cell.kept), ("很久以前", "1985"))
+        self.assertIs(FIELD_ON_OVERVIEW[cell.source.spot.key], InfoField.YEAR)
+        self.core.set_info(self.piece, "", self.core.view.piece(self.piece).edition_id, InfoField.YEAR, "1990")
+        self.jobs.advance(60)
+        self.assertEqual((self.value(InfoField.YEAR), self.unread_years()), ("1990", []))
 
 
 class TestMenus(InfoTestCase):

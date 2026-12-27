@@ -10,6 +10,8 @@ core/catalog_drive_names.py 用的那一套。
     info.values[InfoField.NUMBER]                        # "Ⅳ"
     info.preview({InfoField.FORM: "套曲"}).program       # "《春天》套曲 Ⅰ、Ⅱ、Ⅲ、Ⅳ"
 """
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Iterable, Mapping, Optional, Sequence, Tuple
@@ -39,6 +41,14 @@ class InfoField(str, Enum):
     EDITION = "edition"      # 版本的
     PUBLISHER = "publisher"  # 版本的
     YEAR = "year"            # 版本的
+
+
+# 給人看的「曲目總覽」頁的欄 → 曲目資訊的哪一欄：那一頁看不懂的一格要改時，帶人到那一欄
+FIELD_ON_OVERVIEW: Mapping[str, InfoField] = {
+    "title": InfoField.TITLE, "form": InfoField.FORM, "composer": InfoField.COMPOSER, "arranger": InfoField.ARRANGER,
+    "genre": InfoField.GENRE, "duration": InfoField.DURATION, "level": InfoField.LEVEL, "notes": InfoField.NOTES,
+    "label": InfoField.EDITION, "publisher": InfoField.PUBLISHER, "year": InfoField.YEAR,
+}
 
 
 @dataclass(frozen=True)
@@ -137,6 +147,18 @@ def typed_duration(text: str) -> Optional[int]:
         ValueError: 看不懂
     """
     return parse_duration(text.replace("分鐘", "").replace("分", ""))
+
+
+def typed_year(text: str) -> str:
+    """人打的年份，去掉前後空白；約 1985、民國 74 年都可以
+
+    Raises:
+        ValueError: 裡面沒有像年份的數字
+    """
+    text = text.strip()
+    if text and not re.search(r"[0-9]{2}", unicodedata.normalize("NFKC", text)):
+        raise ValueError(f"not a year: {text}")
+    return text
 
 
 def suggested_genres(used: Iterable[str]) -> Sequence[str]:

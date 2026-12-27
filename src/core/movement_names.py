@@ -51,6 +51,12 @@ def movement_title(piece_title: str, number: str, name: str) -> str:
     return " ".join(words for words in (piece_title, number, name) if words)
 
 
+def movement_words(written: str) -> str:
+    """人寫的「4 水鄉綠野」「第四樂章 水鄉綠野」換成「Ⅳ 水鄉綠野」，比對時寫法不同也是同一個；開頭不是編號的照原樣"""
+    number, _blank, name = written.replace("\u3000", " ").strip().partition(" ")
+    return movement_title("", movement_numeral(number), name.strip())
+
+
 def program_line(piece_title: str, form: str, movements: Sequence[Tuple[str, str]]) -> str:
     """節目單上的一項：曲名加書名號、體裁寫在外面，連著演的樂章只寫編號；只演一個樂章時寫到樂章名稱
 

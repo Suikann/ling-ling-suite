@@ -30,7 +30,7 @@ from core.catalog_drive_names import DriveNames, drive_subfolder, file_key, plac
 from core.catalog_rows import Row, Rows
 from core.catalog_scores import ScorePlace
 from core.catalog_state import CatalogState
-from core.movement_names import movement_numeral, movement_title
+from core.movement_names import movement_words
 
 # 鍵的開頭（core/catalog_drive_names.py）
 _FILE, _PIECE, _EDITION, _MOVEMENT, _PLACE = "file", "piece", "edition", "movement", "place"
@@ -128,10 +128,7 @@ def ours(state: CatalogState, key: str) -> Set[str]:
 
 def plain_folder(key: str, name: str) -> str:
     """比對資料夾名稱時的寫法：樂章的編號以前照人打的寫（「4 水鄉綠野」），跟「Ⅳ 水鄉綠野」是同一個；其他的照原樣"""
-    if not key.startswith(f"{_MOVEMENT}/"):
-        return name
-    number, _blank, rest = name.strip().partition(" ")
-    return movement_title("", movement_numeral(number), rest.strip())
+    return movement_words(name) if key.startswith(f"{_MOVEMENT}/") else name
 
 
 # --- 記下來 ---

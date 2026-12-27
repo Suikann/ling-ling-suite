@@ -36,6 +36,7 @@ from core.catalog_take_in_report import AddedKind, TakenNote
 from core.catalog_take_in_turn import EditedCell, Groups, NewRow, Turn, drive_link, relink, required_text, revert, yes_or_no
 from core.locale import Phrase, phrase
 from core.models import parse_duration
+from core.piece_info import typed_year
 
 # 欄的鍵 → 曲目工作表的欄；作曲家與時長不在曲目工作表裡，另外處理
 _PIECE_FIELDS = {
@@ -107,7 +108,7 @@ def take_overview(turn: Turn) -> None:
     composers = _Composers(turn.edits)
     readers = {
         "title": required_text, "composer": composers.read, "duration": lambda cell: parse_duration(cell.text), "folder": drive_link,
-        "not_for_loan": yes_or_no,
+        "not_for_loan": yes_or_no, "year": lambda cell: typed_year(cell.text),
     }
     cells = turn.edited(readers)
     # 填的是手動加、還沒有編號的作曲家：打開譜庫時補好編號才收

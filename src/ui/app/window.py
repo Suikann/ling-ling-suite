@@ -28,6 +28,7 @@ from core.catalog_steps import Area, Spot
 from core.catalog_take_back import ThrownEntry
 from core.import_draft import ImportDraft
 from core.locale import phrase, set_locale, t
+from core.piece_info import InfoField
 from services.catalog_core import Travelled
 from services.catalogs import Catalogs
 from services.page_drawer import PageDrawer
@@ -344,6 +345,19 @@ class AppWindow(QMainWindow):
         self.set_notice(_ELSEWHERE, None)
         if news:
             self.set_notice(_ELSEWHERE, elsewhere_notice(elsewhere, self._open_elsewhere))
+
+    def open_info(self, piece_id: str, field: InfoField, movement_id: str = "", edition_id: str = ""):
+        """到一首的曲目資訊，焦點放在要改的那一欄
+
+        Args:
+            piece_id: 哪一首
+            field: 哪一欄
+            movement_id: 哪個樂章；省略時照 CatalogView.piece
+            edition_id: 哪個版本；省略時是使用中的
+        """
+        self.go(Place.CATALOG)
+        self._catalog.open_piece(piece_id, movement_id, edition_id)
+        self._catalog.open_info(field)
 
     def _open_elsewhere(self):
         """到「別處改的」"""

@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.movement_names import movement_numeral, movement_title, program_line
+from core.movement_names import movement_numeral, movement_title, movement_words, program_line
 
 
 class TestMovementNames(unittest.TestCase):
@@ -28,6 +28,12 @@ class TestMovementNames(unittest.TestCase):
         self.assertEqual(movement_title("春天", "Ⅳ", "水鄉綠野"), "春天 Ⅳ 水鄉綠野")
         self.assertEqual(movement_title("春天", "", "水鄉綠野"), "春天 水鄉綠野")
         self.assertEqual(movement_title("春天", "Ⅳ", ""), "春天 Ⅳ")
+
+    def test_what_people_write_in_the_spreadsheet_is_the_same_movement(self):
+        for words in ("4 水鄉綠野", "IV\u3000水鄉綠野", "第四樂章 水鄉綠野", "Ⅳ 水鄉綠野"):
+            with self.subTest(words=words):
+                self.assertEqual(movement_words(words), "Ⅳ 水鄉綠野")
+        self.assertEqual((movement_words("尾聲"), movement_words("")), ("尾聲", ""))
 
     def test_the_program_puts_the_whole_suite_first(self):
         suite = [("Ⅰ", "杜鵑花開"), ("Ⅲ", "採茶對歌"), ("Ⅳ", "水鄉綠野")]

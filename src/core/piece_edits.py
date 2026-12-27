@@ -22,7 +22,7 @@ from core.catalog_models import Composer, Duration, Edition, Movement, Piece, so
 from core.catalog_register import active_edition
 from core.catalog_rows import numbered_models, numbered_records, read_models
 from core.movement_names import movement_numeral, movement_place
-from core.piece_info import InfoField, typed_duration
+from core.piece_info import InfoField, typed_duration, typed_year
 from core.voice_edits import NotThere
 
 
@@ -34,6 +34,7 @@ class InfoProblem(Enum):
     NO_MOVEMENT_NAME = "no_movement_name"  # 有好幾個樂章，編號與名稱都空著就分不出來
     SAME_MOVEMENT = "same_movement"        # 有別的樂章編號與名稱都一樣
     DURATION = "duration"                  # 看不懂時長
+    YEAR = "year"                          # 看不懂年份
     NO_EDITION_NAME = "no_edition_name"    # 有好幾個版本，要取名才分得開
     SAME_EDITION_NAME = "same_edition_name"  # 有別的版本叫這個名字
 
@@ -147,6 +148,11 @@ def _set_edition(edits: SheetEdits, piece_id: str, edition_id: str, field: InfoF
         checked = edition_names({**names, edition_id: text}, (edition_id,))
         if not checked.ok:
             raise BadInfo(InfoProblem.NO_EDITION_NAME if checked.missing else InfoProblem.SAME_EDITION_NAME)
+    if field is InfoField.YEAR:
+        try:
+            text = typed_year(text)
+        except ValueError as error:
+            raise BadInfo(InfoProblem.YEAR) from error
     if record[_EDITION_COLUMNS[field]].strip() != text:
         edits.set(SHEET_EDITIONS, row, _EDITION_COLUMNS[field], text)
 

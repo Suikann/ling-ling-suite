@@ -28,6 +28,7 @@ from core.catalog_voices import headcount_cells, next_sort_order, part_headcount
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.locale import Phrase, phrase, t, t_in
 from core.models import Headcount
+from core.movement_names import movement_words
 from core.voice_names import same_voice
 
 # 說明一列是哪一筆的欄：在這一頁改不了，改了哪一列是哪一筆就變了
@@ -291,10 +292,15 @@ def _ask_about_new_voice(
     turn.undecide(lambda content: turn.unplaced(row.shown, None, content, kind, key, reason, choices))
 
 
+def _numbered(words: str) -> str:
+    """樂章的寫法，編號換成同一種"""
+    return text_key(movement_words(words))
+
+
 def _movement_of(turn: Turn, row: NewRow, edition: Edition) -> Optional[str]:
     """新增的一列寫的是哪個樂章（編號；整首為空字串）；對不到或對到兩個以上時為 None，等人選
 
-    寫頁上的寫法、樂章名稱或編號都認。留空是整首，版本的編制只登記在各樂章時除外：不知道是漏寫還是整首，加進整首會讓
+    寫頁上的寫法、樂章名稱或編號都認，編號寫成 4、IV、四也一樣。留空是整首，版本的編制只登記在各樂章時除外：不知道是漏寫還是整首，加進整首會讓
     編制只剩這一個聲部；真的是整首時寫「整首」。
     """
     typed, content = str(row.values["movement"]), turn.content
@@ -312,8 +318,11 @@ def _movement_of(turn: Turn, row: NewRow, edition: Edition) -> Optional[str]:
     if not key and ("" in voiced or not voiced):
         return ""
     found = next((matches for matches in (
-        [movement.id for movement in movements if key and key == text_key(name(movement))]
-        for name in (movement_text, lambda movement: movement.name, lambda movement: movement.movement_number)
+        [movement.id for movement in movements if key and written(typed) == written(name(movement))]
+        for name, written in (
+            (movement_text, text_key), (lambda movement: movement.name, text_key), (movement_text, _numbered),
+            (lambda movement: movement.movement_number, _numbered),
+        )
     ) if matches), [])
     if len(found) == 1:
         return found[0]
