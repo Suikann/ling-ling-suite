@@ -44,6 +44,8 @@ _FIELD_MARGIN = 2
 _CONTROLS = (QAbstractButton, QComboBox, QLineEdit, QLabel, QAbstractItemView)
 # 再量一次時，字拉寬到百分之幾
 _WIDER = 115
+# 會截短的文字，至少看得到前幾個字
+_SEEN = 3
 
 
 class _Block(NamedTuple):
@@ -205,9 +207,15 @@ def _name(widget: QWidget) -> str:
 
 
 def _cut_off(blocks: Sequence[_Block]) -> Iterator[str]:
-    """字放不下的；ShortText 與縮得窄的選單本來就會截短，不算"""
+    """字放不下的；縮得窄的選單本來就會截短，不算；ShortText 至少看得到前幾個字才算"""
     for widget, _place in blocks:
-        if isinstance(widget, ShortText) or isinstance(widget, Choice) and widget.shrinks:
+        if isinstance(widget, ShortText):
+            metrics, words = widget.fontMetrics(), widget.text()
+            needed = min(metrics.horizontalAdvance(words), metrics.horizontalAdvance(f"{words[:_SEEN]}…"))
+            if widget.contentsRect().width() < needed:
+                yield f"{_name(widget)}看不到前 {_SEEN} 個字，只剩 {widget.width()} 寬"
+            continue
+        if isinstance(widget, Choice) and widget.shrinks:
             continue
         if isinstance(widget, QComboBox):
             option = QStyleOptionComboBox()

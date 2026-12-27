@@ -286,7 +286,7 @@ class ScorePane(QWidget):
         self._fit()
 
     def _fit(self):
-        """這個寬度寫得下什麼：按鈕都要在，剩下的依序是頁數、選聲部組的（樂器表的右鍵選單裡也有）與它前面那句話"""
+        """這個寬度寫得下什麼：按鈕都要在，名稱看得到開頭，剩下的依序是頁數、選聲部組的（樂器表的右鍵選單裡也有）與它前面那句話"""
         roomy, now = self.width() >= look.VIEW_ROOM, self._old is None
         buttons = [self._fold] if now else []
         for tool in self._tools:
@@ -308,7 +308,7 @@ class ScorePane(QWidget):
             spare.pop(0).hide()
         is_ungrouped = now and self._voice is not None and bool(self._voice.number) and not self._voice.section
         for each, wanted in ((self._pages, now), (self._group, is_ungrouped), (self._ungrouped, is_ungrouped)):
-            needed = max(each.sizeHint().width(), each.minimumSizeHint().width()) + 2 * look.GAP
+            needed = max(each.sizeHint().width(), each.minimumSizeHint().width(), each.minimumWidth()) + 2 * look.GAP
             shown = wanted and roomy and left >= needed
             each.setVisible(shown)
             left -= needed if shown else 0

@@ -2730,7 +2730,7 @@ _STRINGS: Dict[str, Dict[str, str]] = {
         "score.view": "Score",
         "score.pages": "{count} page(s)",
         "score.ungrouped": "No section yet",
-        "score.hide": "Hide Score",
+        "score.hide": "Hide",
         "score.show": "Show Score",
         "score.missing": "No part for {name}",
         "score.missing.score": "No score",

@@ -251,9 +251,16 @@ class TestLayoutProblems(unittest.TestCase):
             row(None, PushButton("匯入", nothing)), row(None, Switch("只看缺譜的曲目", lambda _on: None)),
         )), [])
 
+    def test_text_shortened_until_nothing_is_left_is_a_problem(self):
+        for width in (0, 30):
+            with self.subTest(width=width):
+                name = ShortText("神遊浯州醉金城")
+                name.setFixedWidth(width)
+                self.assert_found(self.show(name), "看不到前 3 個字")
+
     def test_text_meant_to_be_shortened_is_not_a_problem(self):
         name = ShortText("神遊浯州醉金城")
-        name.setFixedWidth(30)
+        name.setFixedWidth(90)
         self.assertEqual(layout_problems(self.show(name)), [])
 
     def test_widgets_on_top_of_each_other(self):
