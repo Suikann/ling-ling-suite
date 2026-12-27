@@ -22,7 +22,7 @@ from core.catalog_status import StatusKind, Why
 from services.catalog_sending import LONGEST_SECONDS, QUIET_SECONDS
 from services.file_service import FileService
 from services.local_catalog import LocalCatalog
-from tests.catalog_core_case import GoogleCoreTestCase, read_as_one, score_folder
+from tests.catalog_core_case import GoogleCoreTestCase, add_places, read_as_one, score_folder
 from tests.failing_writes import Crash, CrashingWrites, FailingWrites
 from tests.stocked_catalog import Stocked, StockedMovement, stock
 from tests.synthetic_pdfs import numbered_pdf
@@ -571,6 +571,26 @@ class TestScores(SendingTestCase):
         """樂器表的一列"""
         piece = next(entry.id for entry in self.core.view.pieces if entry.title == title)
         return next(row for row in self.core.view.piece(piece).voices if row.name == voice)
+
+    def test_an_edition_typed_on_the_page_has_one_folder(self):
+        """人在頁上多加一個版本，收進時就建好、登記了資料夾：接著放上譜不會再建一個"""
+        piece = self.import_into(self.core, self.folder("春天", "01-春天-梆笛.pdf"))
+        self.core._change(lambda edits: add_places(edits, piece))
+        self.jobs.advance(60)
+        self.sheets.type_cells(SHEET_OVERVIEW, 曲名="春天", 版本="頁上加的")
+        self.sheets.touch()
+        self.core.look()
+        self.jobs.advance(60)
+        for asked in self.core.elsewhere.to_choose:
+            self.core.choose(asked, 0, {field.key: "原本的" for field in asked.options[0].fields})
+            self.jobs.advance(60)
+        row = self.row_of(SHEET_EDITIONS, edition_label="頁上加的")
+        part_id = self.core.add_voice(row["piece_id"], "", "嗩吶", edition_id=row["id"])
+        self.core.put_score(row["piece_id"], "", part_id, numbered_pdf(os.path.join(self.outside, "嗩吶.pdf"), "嗩吶"))
+        self.jobs.advance(60)
+        folder, = self.google.drive.files_named("頁上加的")
+        self.assertEqual(self.google.drive.file(self.row_of(SHEET_PARTS, id=part_id)["drive_file_id"]).parents, (folder.id,))
+        self.assertEqual((folder.id, self.core.status.kind), (row["drive_folder_id"], StatusKind.COMPLETE))
 
     def test_a_replaced_score_is_a_new_version_of_the_same_file(self):
         part = self.part()

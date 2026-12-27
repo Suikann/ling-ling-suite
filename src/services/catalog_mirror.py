@@ -190,7 +190,7 @@ class CatalogMirror:
     # --- 讀譜庫目錄 ---
 
     def read_again(self) -> None:
-        """譜庫目錄哪裡不對：重新讀一次，狀態就說得出來"""
+        """譜庫目錄哪裡不對，狀態要說得出來；或送完之後泠靈又另外登記了資料夾：重新讀一次"""
         with self._lock:
             self._ask_to_read()
         self.go_on()

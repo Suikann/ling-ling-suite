@@ -83,6 +83,17 @@ def _edition_on_page(core, piece, empty, folder) -> None:
     core.look()
 
 
+def _score_in_new_edition(core, piece, empty, folder) -> None:
+    """同上，再替新的版本放上譜：這時才建它的資料夾，原本只有一個版本的要搬進曲目資料夾"""
+    before = set(core._state.rows[SHEET_EDITIONS])
+    _edition_on_page(core, piece, empty, folder)
+    folder.settle()
+    for edition_id, row in list(core._state.rows[SHEET_EDITIONS].items()):
+        if edition_id not in before:
+            part_id = core.add_voice(row["piece_id"], "", "嗩吶", edition_id=edition_id)
+            core.put_score(row["piece_id"], "", part_id, new_score(folder))
+
+
 # CatalogCore 一個方法做不到的：好幾件接著做，與人在試算表上改的。跟 CHANGES 一樣的引數；folder 另外有 settle、case
 MORE = {
     "刪譜再放別的": _dropped_then_another,
@@ -90,6 +101,7 @@ MORE = {
     "頁上改曲名": _typed("曲名", "頁上的曲名"),
     "頁上改版本": _typed("版本", "頁上的版本"),
     "頁上加一個版本": _edition_on_page,
+    "頁上加一個版本，放上譜": _score_in_new_edition,
 }
 OPERATIONS: Mapping[str, Callable] = {**CHANGES, **MORE}
 
@@ -167,13 +179,13 @@ class PeopleMove(EveryChange, GoogleCoreTestCase):
         OPERATIONS[operation](self.core, *self.given, _Folders(self))
 
     def settle(self) -> None:
-        """都送完；在頁上打的要問是哪一首、哪一個版本時，選第一個不必再填的"""
+        """都送完；在頁上打的要問原本那個版本叫什麼、是哪一首時，選第一個，要填的都填上"""
         self.jobs.advance(60)
         for _question in range(20):
             asked = self.core.elsewhere.to_choose
             if not asked:
                 return
-            self.core.choose(asked[0], next((at for at, option in enumerate(asked[0].options) if not option.fields), 0))
+            self.core.choose(asked[0], 0, {field.key: "原本的" for field in asked[0].options[0].fields})
             self.jobs.advance(60)
 
     def points(self, operation: str) -> List[int]:

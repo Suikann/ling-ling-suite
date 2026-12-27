@@ -175,6 +175,8 @@ class CatalogSending:
                 self._note_sent(turn, service)
             self._keeper.sent(step, report, decisions, turn)
             turn.worked()
+            if report is not None and report.added:  # 收進的新版本，資料夾是寫好之後才建、才登記的：馬上讀回來，不然放上譜時會再建一個
+                self._read_again()
             self._settle(turn, 0)
             is_sent = True
         except Exception as error:
