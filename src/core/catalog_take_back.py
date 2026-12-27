@@ -6,12 +6,12 @@
 它改回去，跟復原同一套規則，所以回到原本的樂章、聲部與順序，之後別的改動留著。只有復原與重做不另外記：復原掉的匯入不算刪掉。
 
 記著的不一定還不見：復原、換回來之後又在譜庫裡的不列出來（thrown_entries），再重做就又看得到。主人不在的也不列，例如聲部刪掉
-之後整首也刪了，要先把那一首拿回來。
+之後整首也刪了，要先把那一首拿回來。拿回來時主人不在、沒放回去的那幾列等主人回來（core/catalog_left_out.py）。
 
 使用範例：
     thrown = with_new(thrown, step, before, after, now, new_id)
     entries = thrown_entries(thrown, after, now)
-    rows, skipped = brought_back(thrown[-1], after)
+    rows, skipped = brought_back(found_thrown(thrown, after, now, entries[0].mark), after)
 """
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -20,6 +20,7 @@ from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence
 from core.catalog_conflicts import Place
 from core.catalog_constants import REGISTER, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_cuts import combined_labels
+from core.catalog_left_out import THINGS, left_out_of, reachable
 from core.catalog_models import is_true
 from core.catalog_owners import owners_of
 from core.catalog_rows import Row, Rows
@@ -28,9 +29,6 @@ from core.catalog_steps import RowChange, Spot, Step
 from core.catalog_thrown import Thrown, without_expired
 from core.catalog_undo import Reverted, reverted, step_between
 from core.movement_names import movement_numeral, movement_title
-
-# 刪掉了會列出來的
-_THINGS = (SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS)
 
 
 class OldScore(NamedTuple):
@@ -100,7 +98,7 @@ def thrown_steps(step: Step, before: Rows, after: Rows) -> List[Tuple[Place, Ste
     tops: Dict[Place, Set[Place]] = {}
     for place in gone:
         tops.setdefault(top(place), set()).add(place)
-    things = {place: found for place, found in tops.items() if place[0] in _THINGS and not _is_emptied(place, step)}
+    things = {place: found for place, found in tops.items() if place[0] in THINGS and not _is_emptied(place, step)}
     scores = _lost_scores(step, before, after)
     found = [((SHEET_PARTS, change.row_id), Step(step.spot, (change,))) for change in scores]
     is_only_deleting = not any(
@@ -175,6 +173,12 @@ def with_new(
     )
     if not found:
         return tuple(thrown)
+    old = {_same(each): each for each in thrown}
+    kept = without_expired(thrown, now)
+    found = tuple(
+        replace(each, step=replace(each.step, changes=(*each.step.changes, *left_out_of(old[_same(each)], kept, before))))
+        if each.score is None and any(old.get(_same(each)) is one for one in kept) else each for each in found
+    )
     again = {_same(each) for each in found}
     return (*(each for each in thrown if _same(each) not in again), *found)
 
@@ -194,8 +198,13 @@ def thrown_entries(thrown: Sequence[Thrown], rows: Rows, now: datetime) -> Tuple
         rows: 現在的內容
         now: 現在幾點，帶時區
     """
-    entries = [_entry(each, rows) for each in reversed(without_expired(thrown, now))]  # 同一秒的也是後記的在前
+    entries = [_entry(each, rows) for each in reversed(reachable(without_expired(thrown, now), rows))]  # 同一秒的也是後記的在前
     return tuple(sorted(_told_apart([entry for entry in entries if entry], rows), key=lambda entry: entry.at, reverse=True))
+
+
+def found_thrown(thrown: Sequence[Thrown], rows: Rows, now: datetime, mark: str) -> Optional[Thrown]:
+    """thrown_entries 列出來的那一件，連同等著它的那幾列；滿 30 天、已經沒有時為 None"""
+    return next((each for each in reachable(without_expired(thrown, now), rows) if each.mark == mark), None)
 
 
 def _told_apart(entries: Sequence[ThrownEntry], rows: Rows) -> List[ThrownEntry]:
