@@ -285,10 +285,12 @@ class Retyped:
         spot: 哪一格
         typed: 頁上現在寫的：之後又有人改過就不照做
         text: 重打的
+        kept: 重打的人看到譜庫現在是什麼（UnreadCell.kept）；之後譜庫又改過的，算兩邊都改
     """
     spot: PageSpot
     typed: str
     text: str
+    kept: str = ""
 
 
 # 人選的與重打的，跟著下一次寫入一起做（services/catalog_writer.py）
@@ -348,6 +350,6 @@ def unpacked_decision(data: Any) -> Union[Answered, Retyped]:
     try:
         if "mark" in data:
             return Answered(data["mark"], data["choice"], tuple((key, text) for key, text in data["values"]))
-        return Retyped(PageSpot(**data["spot"]), data["typed"], data["text"])
+        return Retyped(PageSpot(**data["spot"]), data["typed"], data["text"], data["kept"])
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError(f"unreadable decision: {error}") from error

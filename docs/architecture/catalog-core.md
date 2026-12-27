@@ -23,6 +23,7 @@
 | `services/catalog_writer.py` | 一個請求寫進試算表，帶寫入記號 | `_WRITING`：整個程式一次只有一個寫入，舊視窗的也算；別台的由寫入記號擋 | `Lane.CATALOG` |
 | `core/catalog_reconcile.py`、`catalog_merge.py`、`catalog_trees.py`、`catalog_conflicts.py`、`catalog_lost.py`、`catalog_answers.py` | 跟 Google 上的合在一起、要人選的、選好之後 | 沒有，由核心拿著 `_lock` 時呼叫 | 同左 |
 | `core/catalog_taken.py`、`catalog_taken_items.py`、`catalog_elsewhere.py`、`catalog_words.py` | 收進了什麼、照人想的一件事列一項；「別處改的」要列哪幾項、怎麼寫 | 同上 | 同左 |
+| `core/catalog_unread.py` | 頁上看不懂的那一格，列出來之後有沒有在這台電腦上改過 | 不必 | `Lane.CATALOG` |
 | `core/catalog_unsent.py` | 要寫哪幾格、寫進去之後、還有幾處 | 同上 | 同上 |
 | `core/catalog_unsent_scores.py`、`catalog_drive_names.py` | 要傳哪幾份、怎麼放、傳到哪裡了；放在哪裡、叫什麼 | 同上 | 同上 |
 | `core/catalog_renames.py`、`drive_name_keys.py` | 哪幾個名稱跟上次對好時不同、改好之後；名稱以什麼認 | 同上 | 同上 |
@@ -306,7 +307,7 @@
 - 每一處的 `place` 是哪一格，裡面的值換了也一樣，畫面以它認得是同一列；`key` 連同兩邊的值，看過的記它。現在用的是哪一個由 `Option.is_in_use`、`ToChoose.now` 說，怎麼來的（兩台電腦、試算表、分不出來、幾列填得不同）是 `ToChoose.clash`，畫面不自己推
 - 在哪裡改的（`changed_by`）整列只記最後一次：寫的是試算表、而那一列還有別的格也變了時（`Conflict.is_mixed`，合的時候記下），寫「別處」
 - 頁上的選了之後記進 `CatalogState.waiting`（`Answered`，只記得是哪一處的記號），跟著下一次送出做，離線、關掉再開也照做；做之前又變了的不照做，重新列出。只有「從譜庫移除」直接在這台電腦上刪，復原得回來（`choose` 回傳 `Choosing`）。舊視窗直接放回的有譜的聲部，這裡也由人選
-- **看不懂的**：留在試算表上，譜庫沿用原本的。在泠靈裡重打（`retype`）是寫回那一格再收進一次；直接在泠靈裡改了那一欄，頁上也換成新的。打在已經刪掉的那一筆上的，頁上接著就沒有了，所以送出之前先記進 `CatalogState.discarded`，留到人看過
+- **看不懂的**：留在試算表上，譜庫沿用原本的。在泠靈裡重打（`retype`）是寫回那一格再收進一次；列出來之後直接在泠靈裡改了那一欄，頁上也換成新的（`core/catalog_unread.py`）；改的時候還沒列出來的（離線時改的、另一台剛要送的）不蓋掉，字留在頁上、譜庫照改。重打的人看過譜庫現在的值，照重打的；有人直接在頁上改成看得懂的，算兩邊都改過，由人選。打在已經刪掉的那一筆上的，頁上接著就沒有了，所以送出之前先記進 `CatalogState.discarded`，留到人看過
 - **收進來的**：每次合好之後，這台電腦上跟原本不同的併進 `CatalogState.taken`（`core/catalog_taken.py`），在試算表上改的（`changed_by` 是「試算表」，收進時由寫入出口填）與別台電腦改的分開。同一格改了幾次，留最早的原本與最後的樣子。改回去跟復原同一套規則，也是可以復原的一步；改回去的、之後又改過的自然不列，復原了又回來。別台電腦改的只記到關掉為止，第一次讀到的不算
 - 照人想的一件事列一項：加一首、刪一首、同一處加了幾個聲部、重排一次各是一項；同一種改動 5 項以上併成一項，寫出前三個是誰，拆得開。變成空白的自己一種，不跟改成別的併在一起。併起來的鍵不看裡面有哪幾項，少一項、多一項之後還是同一項
 - **看過了**（`mark_seen(shown)`）：`shown` 是人看到的那一刻的 `elsewhere`，之後又收進的不算看過。收進來的不再列；還沒選、還沒改的留著，記下是哪幾處（`seen`），別處又改了才再提示。要不要提示只看 `Elsewhere.news`；別台電腦改的不提示

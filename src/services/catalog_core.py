@@ -61,12 +61,13 @@ from core.catalog_state import CatalogState, rows_of, with_discarded
 from core.catalog_status import CatalogStatus, StatusKind, Why
 from core.catalog_steps import STEPS_KEPT, Answer, Area, Spot, Step
 from core.catalog_take_back import gone_between, once_thrown, with_new, with_returned_empty
-from core.catalog_take_in_report import TakeInReport
+from core.catalog_take_in_report import TakeInReport, UnreadCell
 from core.catalog_taken import with_taken, without_seen
 from core.catalog_taken_items import TakenItem
 from core.catalog_trees import with_a_place, without_gone_movements
 from core.catalog_trouble import Trouble, TroubleKind
 from core.catalog_undo import joined, reverted, step_between, with_merged_composers, with_places
+from core.catalog_unread import Cell, changed_since
 from core.catalog_unsent import Outgoing, acknowledged, outgoing, settled, unsent_places, written
 from core.catalog_unsent_scores import (
     held_parts, still_wanted, unmarked_parts, wanted_uploads, with_changes, with_kept_scores, with_merged, without_ours,
@@ -208,6 +209,7 @@ class CatalogCore(ScoreActions):
         self._trouble = opened.trouble
         self._elsewhere: Optional[Tuple[CatalogState, FromPages, Elsewhere]] = None  # 算好的，內容換了再算
         self._pages = FromPages()        # 最近一次從給人看的頁收進時沒有收的
+        self._unread_since: Dict[Tuple[Cell, str], Rows] = {}  # 看不懂的（哪一格，打了什麼）→ 第一次列出來時這台電腦的內容
         self._left_pages = False         # 上一次送的時候沒有動給人看的頁：要等人選，再送也一樣
         self._follow_pages = False       # 剛把不見的放回去，頁要再送一次才跟上
         self._to_compare = False         # 要人選的那一處人又改了：要重新跟 Google 上的比一次
@@ -472,7 +474,7 @@ class CatalogCore(ScoreActions):
             CatalogReadOnly: 這次不能改譜庫
             OSError: 寫不進這台電腦，維持原本的樣子
         """
-        self._send_with(Retyped(item.source.spot, item.typed, text))
+        self._send_with(Retyped(item.source.spot, item.typed, text, item.kept))
 
     def put_back(self, item: TakenItem) -> Travelled:
         """把收進來的一項改回去，也送到 Google；之後又改過的那幾格不動
@@ -1044,7 +1046,9 @@ class CatalogCore(ScoreActions):
     def _see_pages(self, report: Optional[TakeInReport]) -> None:
         """從給人看的頁收進了一次，換上沒有收的；這次沒有動頁、不知道的（None）照舊。_lock 拿著時呼叫"""
         if report is not None:
-            self._pages = FromPages.of(report)
+            self._pages, rows = FromPages.of(report), self._state.rows
+            cells = [(each.spot.cell, each.typed) for each in self._pages.unread]
+            self._unread_since = {cell: self._unread_since.get(cell, rows) for cell in cells}
             self._left_pages = self._follow_pages = False
 
     def _leaves_pages(self, tables: Mapping[str, List[List[str]]], sheet_ids: Mapping[str, str]) -> bool:
@@ -1061,6 +1065,12 @@ class CatalogCore(ScoreActions):
                 return False  # 第一次讀
             base = acknowledged(self._base_rows, state.sent, remote)
             return leaves_pages(base, state.rows, remote, Tabs(state.tabs, sheet_ids, _listed(tables)))
+
+    def _changed_since_seen(self, cells: Sequence[UnreadCell]) -> Set[Cell]:
+        """看不懂的這幾格裡，列出來之後又在這台電腦上改過的"""
+        with self._lock:
+            listed, state = self._unread_since, self._state
+        return changed_since(cells, listed, state)
 
     def _with_composers_of(self, found: Reconciled) -> CatalogState:
         """兩台各加的作曲家合的時候併成一位，復原與重做記的也跟著換"""
@@ -1377,7 +1387,9 @@ class _Keeper:
     def by_core(self) -> ByCore:
         """從頁上收進時另外要的"""
         stamp = dict(zip(STAMPS, (self._core._now().isoformat(timespec="seconds"), CHANGED_ON_SHEET)))
-        return ByCore(stamp, self._core._note_discarded, self._core._leaves_pages, self._core._follow_pages)
+        return ByCore(
+            stamp, self._core._note_discarded, self._core._leaves_pages, self._core._follow_pages, self._core._changed_since_seen,
+        )
 
     def decisions(self) -> Sequence[Decision]:
         """人選好、重打了的"""

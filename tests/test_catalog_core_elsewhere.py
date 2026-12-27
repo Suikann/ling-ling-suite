@@ -812,6 +812,54 @@ class TestNotUnderstood(ElsewhereTestCase):
         self.assertEqual(self.unread(), [])
         self.assertEqual(self.shown_on_page("望春風", "人數", SHEET_PARTS_PAGE, "梆笛"), "2-3")
 
+    def typed_while_unsent(self, looks_first: bool) -> str:
+        """這台改了梆笛的人數還沒送，有人在頁上同一格打了看不懂的；回傳那個聲部。looks_first 是先讀過一次才送"""
+        part = next(row for row in self.here.view.piece(self.piece("望春風")).voices if row.name == "梆笛")
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=9999)
+        self.here.set_headcount(part.part_id, Headcount(2, 3))
+        self.jobs.advance(30)
+        self.type("望春風", "人數", "兩三個", SHEET_PARTS_PAGE, "梆笛")
+        self.google.stop_failing()
+        if looks_first:
+            self.here.look()
+        self.jobs.advance(60)
+        return part.part_id
+
+    def test_a_change_made_before_it_was_seen_does_not_replace_it(self):
+        """打的字留在頁上、列出來，不會無聲被蓋掉；這台改的照樣進譜庫。看到之後再改的才換掉它"""
+        for looks_first in (False, True):
+            with self.subTest(looks_first=looks_first):
+                self.doCleanups()
+                self.setUp()
+                part_id = self.typed_while_unsent(looks_first)
+                self.assertEqual(self.unread(), [("望春風", "梆笛的人數", "兩三個", "2-3")])
+                self.assertEqual(self.shown_on_page("望春風", "人數", SHEET_PARTS_PAGE, "梆笛"), "兩三個")
+                self.assertEqual(self.row_of(SHEET_PARTS, id=part_id)["headcount_max"], "3")
+                self.assertEqual(self.here.status.kind, StatusKind.COMPLETE)
+                self.edit(self.here, SHEET_PIECES, self.piece("望春風"), notes="改了別的")
+                self.jobs.advance(30)
+                self.assertEqual(self.shown_on_page("望春風", "人數", SHEET_PARTS_PAGE, "梆笛"), "兩三個", "改的是別的格")
+                self.here.set_headcount(part_id, Headcount(4))
+                self.jobs.advance(30)
+                self.assertEqual((self.unread(), self.shown_on_page("望春風", "人數", SHEET_PARTS_PAGE, "梆笛")), ([], "4"))
+
+    def test_typing_it_again_after_seeing_what_the_library_has_is_taken_in(self):
+        """列出來時寫著「現在還是 2-3」，在泠靈裡重打的就照重打的；有人直接在頁上改的沒有看過 2-3，兩邊都改過，由人選"""
+        for is_retyped in (True, False):
+            with self.subTest(is_retyped=is_retyped):
+                self.doCleanups()
+                self.setUp()
+                part_id = self.typed_while_unsent(False)
+                if is_retyped:
+                    self.here.retype(self.here.elsewhere.new_unread[0], "5")
+                else:
+                    self.type("望春風", "人數", "5", SHEET_PARTS_PAGE, "梆笛")
+                self.look()
+                self.assertEqual(self.unread(), [])
+                asked = [[said(side.value) for side in each.options] for each in self.here.elsewhere.to_choose]
+                self.assertEqual(asked, [] if is_retyped else [["5", "2-3"]])
+                self.assertEqual(self.here_row(SHEET_PARTS, part_id)["headcount_min"], "5" if is_retyped else "2")
+
 
 class TestTypedOnWhatIsGone(ElsewhereTestCase):
     """打在這台電腦已經刪掉、還沒送出去的那一筆上：頁上接著就沒有了，要說得出來"""

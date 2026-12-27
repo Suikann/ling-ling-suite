@@ -57,7 +57,7 @@ from core.catalog_page_compare import PageChanges, PageReading, PageRecord
 from core.catalog_page_layout import LAYOUTS_PAGE, PageLayout, keys_content, layout_content, page_layout
 from core.catalog_pages import CORE_SOURCES, PAGE_SOURCES, PAGES, CatalogContent, LinkedText, Page, PageRow
 from core.catalog_take_in import settle_decisions, take_in_page
-from core.catalog_take_in_report import BlockedPage, FailedPage, TakeInReport
+from core.catalog_take_in_report import BlockedPage, FailedPage, TakeInReport, UnreadCell
 from core.catalog_take_in_turn import TakeIn
 from core.constants import LOCALE_EN
 from services.catalog_ports import (
@@ -109,11 +109,13 @@ class ByCore:
         noting: 送出之前以收進的結果呼叫：寫進去了、回應卻沒收到時，頁上已經沒有的字只有這時說得出來；重來時會再呼叫一次
         leaves_pages: 看著讀到的各工作表與它們的 ID，說這次給人看的頁要不要先原樣放著（core/catalog_lost.py）
         follows_pages: 上一次原樣放著，這次沒有別的改動時頁也照譜庫現在的內容更新
+        changed_since_seen: 看不懂的這幾格裡，人看到之後又在泠靈裡改過的是哪幾格（PageSpot.cell）：頁上才換成新的
     """
     stamp: Mapping[str, str]
     noting: Callable[[TakeInReport], None] = lambda _report: None
     leaves_pages: Callable[[Mapping[str, List[List[str]]], Mapping[str, str]], bool] = lambda _tables, _sheet_ids: False
     follows_pages: bool = False
+    changed_since_seen: Callable[[Sequence[UnreadCell]], Set[Tuple[str, str, str]]] = lambda _cells: set()
 
 
 class CatalogBatch:
@@ -359,7 +361,8 @@ class _PageUpdates:
             title: PageReading(layout.page, self._grids[title], layout.records) for title, layout in self._layouts.items()
         }
         self._blocked: List[BlockedPage] = [layout.blocked for layout in layouts.values() if layout.blocked is not None]
-        self._took_in = self._by_core = False
+        self._took_in = False
+        self._by_core: Optional[ByCore] = None
         # 收進時程式出錯而退回的頁：這次不寫
         self._skipped: Set[str] = set()
         # 收進的結果；沒有收進時是空的
@@ -383,7 +386,7 @@ class _PageUpdates:
 
     def take_in(
         self, batch: CatalogBatch, look_up: Callable[[str], Optional[DriveFile]], drive_ids: Callable[[int], List[str]],
-        decisions: Sequence[Decision] = (), asks: bool = False, by_core: bool = False,
+        decisions: Sequence[Decision] = (), asks: bool = False, by_core: Optional[ByCore] = None,
     ) -> None:
         """把人在各頁上改的收進 batch，之後 batch.tables 就是收進之後的內容；要跟著改名與建立的資料夾記進頁面紀錄工作表
 
@@ -395,28 +398,36 @@ class _PageUpdates:
             drive_ids: 向 Drive 預先要幾個檔案 ID（有新版本要建資料夾時才要，一次要齊）
             decisions: 判斷不了的改動，人選的；看不懂的格子，人重打的
             asks: 判斷不了的要寫出來讓人選：每一筆都有編號了才行
-            by_core: 由譜庫核心收進（core/catalog_take_in_turn.py 的 TakeIn）
+            by_core: 由譜庫核心收進時另外要的；舊視窗的寫入是 None
         """
         self._took_in, self._by_core = True, by_core
         picked = [each for each in decisions if not isinstance(each, Retyped)]
         if picked:
             undecided = self._take_pages(batch.trial(), look_up, asks).undecided
             self.stale = settle_decisions(self._readings, batch, undecided, picked)
-        for each in decisions:
-            if isinstance(each, Retyped) and each.spot.page in self._readings:
-                self._readings[each.spot.page].type_over(each.spot.row_id, each.spot.key, each.typed, LinkedText(each.text))
+        self._type_over(batch, [each for each in decisions if isinstance(each, Retyped) and each.spot.page in self._readings])
         self.found = self._take_pages(batch, look_up, asks)
         if asks and self._sheets is None and self.found.unread:
             self._before_plan = CatalogContent(batch.tables, batch.locale)
         record_renames(batch, self.found.renames)
         record_folders(batch, self.found.folders, drive_ids)
 
+    def _type_over(self, batch: CatalogBatch, retyped: Sequence[Retyped]) -> None:
+        """看不懂的格子換成人重打的；人重打時看到的還是譜庫現在的，不算兩邊都改過"""
+        content = CatalogContent(batch.tables, batch.locale) if retyped else None
+        for each in retyped:
+            page = next(page for page in PAGES if page.title == each.spot.page)
+            now = next((row.cells[each.spot.key] for row in page.rows(content) if row.id == each.spot.row_id), None)
+            self._readings[page.title].type_over(
+                each.spot.row_id, each.spot.key, each.typed, LinkedText(each.text), now if now and now.displayed == each.kept else None,
+            )
+
     def _take_pages(self, batch: CatalogBatch, look_up: Callable[[str], Optional[DriveFile]], asks: bool) -> TakeIn:
         """把每一頁收進 batch；asks 時連同判斷不了的寫出來，其他寫入不問人，也不必寫
 
         收一頁時程式出錯（不是讀寫失敗）的，退回到收這一頁之前，記下是哪一頁：一格有問題，整個譜庫不會跟著打不開。
         """
-        found = TakeIn(blocked=self._blocked, by_core=self._by_core)
+        found = TakeIn(blocked=self._blocked, by_core=self._by_core is not None)
         self._skipped = set()
         for page in (layout.page for layout in self._layouts.values()):
             before, roll_back = found.copy(), batch.checkpoint()
@@ -498,7 +509,8 @@ class _PageUpdates:
             self._open_layout(batch, self._sheets, locale)
 
     def _drop_replaced(self, page: Page, wanted: Sequence[PageRow]) -> None:
-        """看不懂的格子，這次寫入把譜庫的那一格改了（人改在泠靈裡）：頁上換成新的，不再算看不懂的
+        """看不懂的格子，人看到之後在泠靈裡改了、這次寫入譜庫的那一格：頁上換成新的，不再算看不懂的。改的時候還沒看到的，
+        頁上留著人打的，譜庫照改
 
         改成跟上次寫進頁的一樣時不算：整張工作表不見了再放回去的，人沒有改過那一格。
         """
@@ -507,13 +519,18 @@ class _PageUpdates:
             return
         before, now = ({row.id: row for row in rows} for rows in (page.rows(self._before_plan), wanted))
         records = {row_id: self._readings[page.title].record_of(row_id) for row_id, _key in unread}
-        replaced = {
-            (row_id, key) for row_id, key in unread if row_id in before and row_id in now
+        changed = {
+            (page.title, row_id, key) for row_id, key in unread if row_id in before and row_id in now
             and now[row_id].cells[key] not in (before[row_id].cells[key], records[row_id].cells.get(key) if records[row_id] else None)
         }
-        self.found.accepted_on(page).update({(row_id, key): now[row_id].cells[key] for row_id, key in replaced})
+        if not changed:
+            return
+        cells = [cell for cell in self.found.unread if cell.spot.cell in changed]
+        replaced = changed & self._by_core.changed_since_seen(cells) if self._by_core is not None else set()
+        self.found.accepted_on(page).update({(row_id, key): now[row_id].cells[key] for _page, row_id, key in replaced})
         self.found.unread = [
-            cell for cell in self.found.unread if cell.spot.page != page.title or (cell.spot.row_id, cell.spot.key) not in replaced
+            replace(cell, kept=now[cell.spot.row_id].cells[cell.spot.key].displayed) if cell.spot.cell in changed else cell
+            for cell in self.found.unread if cell.spot.cell not in replaced
         ]
 
     def _open_layout(self, batch: CatalogBatch, sheets: Sequence[SheetState], locale: str) -> None:
@@ -683,7 +700,7 @@ class CatalogWriter:
             if pages is not None and take_in:
                 before = batch.tables
                 pages.take_in(
-                    batch, _remembered(self._look_up), self._drive_ids, decisions, open_pages or tidy is not None, by_core is not None,
+                    batch, _remembered(self._look_up), self._drive_ids, decisions, open_pages or tidy is not None, by_core,
                 )
                 if by_core is not None:
                     _stamp_changed(batch, before, by_core.stamp)

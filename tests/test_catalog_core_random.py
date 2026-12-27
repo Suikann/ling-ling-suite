@@ -487,6 +487,7 @@ class Computer:
             follows: 整張不見的選了照 Google 的：底下的跟著拿掉，不是人一個一個刪的
         """
         before, crash = self.rows, None
+        unread = {each.typed for each in self.core.elsewhere.unread}
         try:
             action()
         except Crash as error:
@@ -499,7 +500,7 @@ class Computer:
         ]
         self._case.live.note(changes, is_new=is_new)
         self._case.forget_what_is_dropped(changes)
-        self._case.note_what_goes_along(changes)
+        self._case.note_what_goes_along(changes, unread)
         for change in changes:
             row = change.sheet, change.row_id
             if change.after is None:
@@ -880,15 +881,21 @@ class Round(GoogleCoreTestCase):
         """人在泠靈裡重打了：什麼時候送到、送到時那一格是不是又改過說不準，之後不核對它"""
         self.nonsense.pop(item.source.spot.row_id, None)
 
-    def note_what_goes_along(self, changes: Sequence[Changed]) -> None:
-        """有人在泠靈裡改了時長（連同樂章的，整首是加起來的）、刪掉那一首：頁上那一格看不懂的跟著換掉、不見"""
+    def note_what_goes_along(self, changes: Sequence[Changed], unread: Set[str]) -> None:
+        """有人刪掉那一首：頁上那一格看不懂的跟著不見。列出來之後在泠靈裡改了時長的（連同樂章的，整首是加起來的），換成新的；還沒列出來就改的不能蓋掉
+
+        Args:
+            changes: 改了什麼
+            unread: 改的那一台當時列著的，看不懂的字
+        """
         changed = {
             side["piece_id"] for change in changes for side in (change.before, change.after) if side
             and (change.sheet == SHEET_DURATIONS or change.sheet == SHEET_MOVEMENTS and None in (change.before, change.after))
         }
         gone = {change.row_id for change in changes if change.sheet in (SHEET_PIECES, SHEET_EDITIONS) and change.after is None}
         self.nonsense = {
-            row_id: text for row_id, text in self.nonsense.items() if row_id not in gone and self.piece_of_row(row_id) not in changed | gone
+            row_id: text for row_id, text in self.nonsense.items()
+            if row_id not in gone and (piece_id := self.piece_of_row(row_id)) not in gone and not (piece_id in changed and text in unread)
         }
 
     def add_row(self, step: int) -> None:

@@ -337,11 +337,21 @@ class PageReading:
         else:
             self.added = [typed if row.id == row_id else row for row in self.added]
 
-    def type_over(self, row_id: str, key: str, typed: str, cell: LinkedText) -> None:
-        """頁上那一格還寫著 typed 時，替人換成 cell；又有人改過、列已經不在的不動"""
+    def type_over(self, row_id: str, key: str, typed: str, cell: LinkedText, known: Optional[LinkedText] = None) -> None:
+        """頁上那一格還寫著 typed 時，替人換成 cell；又有人改過、列已經不在的不動
+
+        Args:
+            row_id: 頁上一列（ShownRow.id）
+            key: 欄的鍵
+            typed: 換之前寫的
+            cell: 換成什麼
+            known: 換的人看過譜庫現在是這個，照他打的；沒有看過、譜庫也改過的為 None，算兩邊都改
+        """
         shown = self.rows.get(row_id) or next((row for row in self.added if row.id == row_id), None)
         if shown is not None and shown.cells[key].displayed == typed:
             self.type_in(row_id, key, cell)
+            if known is not None:
+                self.settle(row_id, key, known)
 
     def _column(self, key: str) -> int:
         """鍵是 key 的欄是第幾欄（從 0 起算）"""
