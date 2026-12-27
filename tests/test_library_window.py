@@ -17,6 +17,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QWidget
 
 from core.catalog_import import PieceImport, VoiceImport
+from core.constants import LOCALE_EN
+from core.instrument_edits import InstrumentField
 from core.locale import get_locale, t
 from services.file_service import FileService
 from tests.app_window_case import AppWindowTestCase
@@ -244,6 +246,20 @@ class TestImport(LibraryTestCase):
         self.pick_from_menu("不要")
         self.accept(window)
         self.assertEqual(self.rows_of(window, "樂器表")[2:], [["1", "二胡 I", "重名"], ["2", "二胡 I", "重名"], ["3", "中胡", "缺"]])
+
+    def test_a_name_changed_in_settings_reaches_what_is_being_imported(self):
+        """匯入頁開著時，樂器多了一個寫法、聲部名稱換了語言：馬上照新的寫，同一種樂器的標出重複；自己改過的留著"""
+        window = self.open_window()
+        self.drop(window, self.folder("望春風", "1 南胡.pdf", "2 二胡.pdf", "3 b.di.pdf"))
+        self.wait_for_import_page(window)
+        core = self.catalogs.core
+        self.assertEqual([row[1] for row in self.rows_of(window, "譜")], ["南胡", "二胡", "梆笛"])
+        core.set_instrument(core.view.book.instrument_of("二胡"), InstrumentField.ALIASES, "南胡")
+        QTest.qWait(1)
+        self.assertEqual([(row[1], "重複" in row) for row in self.rows_of(window, "譜")], [("二胡", True), ("二胡", True), ("梆笛", False)])
+        core.set_voice_language(LOCALE_EN)
+        QTest.qWait(1)
+        self.assertEqual([row[1] for row in self.rows_of(window, "譜")], ["Erhu", "Erhu", "Bangdi"])
 
     def test_cancelling_leaves_the_catalog_as_it_was(self):
         window = self.open_window()

@@ -324,6 +324,16 @@ class ImportDraft:
         """改這份分譜是哪個聲部；打的換成全名，編號寫羅馬數字"""
         file.voice, file.certain = self._book.full(voice), True
 
+    def follow(self, book: InstrumentBook) -> bool:
+        """樂器對照換了（改全名、多一個寫法、換語言）：同一種樂器的才看得出重複；回傳有沒有換"""
+        if book is self._book:
+            return False
+        self._book = book
+        for file in self._files:
+            if file.certain or book.knows(file.voice):
+                file.voice, file.certain = book.full(file.voice), True
+        return True
+
     def written(self, file: DraftFile) -> str:
         """這份分譜的聲部寫成什麼，照譜庫選的語言；看不出來的是檔名剩下的字"""
         return self._book.writer(each.voice for each in self.parts)(file.voice)

@@ -285,6 +285,10 @@ class ImportPage(QWidget):
         if takes_focus:
             self._title.setFocus()
 
+    def rewrite(self):
+        """聲部名稱照新的樂器對照重寫；打到一半的留著"""
+        self._refresh()
+
     def add(self, more: ImportDraft) -> int:
         """把剛讀進來的檔併進正在改的這一首，改過的都留著
 

@@ -418,7 +418,8 @@ class CutPage(QWidget):
             return
         self._adder.setText("")
         self._adder.completer().popup().hide()
-        known = next((voice.part_id for voice in self._voices if same_voice(voice.name, name)), "")
+        full = self._core.view.book.full  # 樂器表寫的是全名或英文，打的是哪一種寫法都要認得
+        known = next((voice.part_id for voice in self._voices if same_voice(full(voice.name), full(name))), "")
         if known:
             self._choose(self._current, known)
             return

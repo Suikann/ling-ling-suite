@@ -205,6 +205,8 @@ class CatalogPage(QWidget):
             if self._on_info_page():
                 self._show_opened()  # 正在看的那一首不見了：不在別首的資訊頁上，免得改到別首
         self._write_piece()
+        if any([draft.follow(view.book) for draft in self._drafts]):
+            self._import.rewrite()
         if not self._on_import_page() and not self._twins.refresh():
             self._show_piece()
         self._list_pieces()

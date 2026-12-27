@@ -634,6 +634,21 @@ class TestKeyboard(CutWindowCase):
         QTest.keyClick(self.adder(window), Qt.Key_Return)
         self.assertEqual(self.given(window)["嗩吶"], "1–2")
 
+    def test_adding_one_the_sheet_already_has_by_another_way_of_writing_it(self):
+        """樂器表已經有的不多加一個，不管打的是縮寫、英文還是全名，樂器表寫哪種語言"""
+        window = self.window_with_combined()
+        sheet = self.cutting(window)
+        self.press_page(sheet, 3)
+        had = len(self.rows_of(window, SHEET))
+        for language, typed, name in ((LOCALE_ZH_TW, "高笙", "高音笙"), (LOCALE_ZH_TW, "Erhu", "二胡"), (LOCALE_EN, "中胡", "Zhonghu")):
+            with self.subTest(typed=typed):
+                self.catalogs.core.set_voice_language(language)
+                QTest.qWait(1)
+                self.type_words(self.adder(window), typed)
+                QTest.keyClick(self.adder(window), Qt.Key_Return)
+                self.assertIn(name, self.given(window))
+                self.assertEqual(len(self.rows_of(window, SHEET)), had)
+
     def test_nothing_is_out_of_reach(self):
         for language in ("zh_TW", "en"):
             with self.subTest(language=language):
