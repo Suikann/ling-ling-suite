@@ -9,8 +9,8 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PARTS_PAGE,
-    SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+    SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS,
+    SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
 from core.catalog_elsewhere import Clash
 from core.catalog_errors import CatalogErrorKind
@@ -1239,6 +1239,19 @@ class TestAWholeSheetGone(ElsewhereTestCase):
         self.assertEqual(self.here_row(SHEET_PARTS, part.part_id, there)["md5"], kept)
         self.assertNotEqual(kept, other)
         self.assert_same_as_google(self.here)
+
+    def test_the_settings_gone_as_a_whole_are_asked_about_too(self):
+        """社團設定沒有編號，以鍵認：說得出少了哪一項，放得回去"""
+        self.here.set_file_format("{聲部} {序號}")
+        self.jobs.advance(30)
+        self.wipe(SHEET_CLUB_SETTINGS)
+        self.look()
+        item, = self.here.elsewhere.to_choose
+        self.assertIn("檔名格式", said(item.why))
+        self.here.choose(item, 0)
+        self.jobs.advance(60)
+        self.assertIn(["檔名格式", "{聲部} {序號}"], self.sheets.rows(SHEET_CLUB_SETTINGS))
+        self.assertEqual(self.here.status.kind, StatusKind.COMPLETE)
 
     def fingerprints(self, part_id: str, *cores) -> list:
         """一份分譜的內容：試算表寫的、Drive 上真的，與每台電腦的"""
