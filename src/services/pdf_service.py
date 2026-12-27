@@ -97,43 +97,107 @@ def extract_pages(
 # 切出來的一份比照頁數該有的大多少才算不合理：各頁共用一份資源時，切一頁也帶著全部的影像
 _BLOATED, _BLOATED_BYTES = 2, 65536
 # 核對內容一樣時一英寸畫幾個像素
-_CHECK_DPI = 100
+_CHECK_DPI = 72
 
 
-@_exclusive
-def cut_out(content: bytes, page_indices: Sequence[int]) -> bytes:
-    """從一份 PDF 切出幾頁，看起來逐點相同；同樣的切法每次都一樣
+class PageCutter:
+    """把一份 PDF 切成好幾份：每一份看起來跟原本逐點相同，同樣的切法每次都一樣
 
-    各頁共用一份資源的，切一頁還是整份大小：這時拿掉用不到的，畫出來跟原本逐點相同才用。
+    有的合併譜各頁共用一份資源，切一頁還是整份大小：這種的先把整份清一次，每一頁只留自己用到的，再從清好的切；清好的切出來
+    跟原本畫起來不同時不用它。
 
-    Args:
-        content: PDF 的內容
-        page_indices: 要哪幾頁（從 0 開始），依順序
-
-    Returns:
-        新的 PDF 的內容
-
-    Raises:
-        DefectivePdf: 打不開，或沒有那幾頁
+    使用範例：
+        cutter = PageCutter(content)
+        first, second = cutter.cut((0, 1)), cutter.cut((2, 3, 4))
     """
-    import pymupdf
-    try:
-        with pymupdf.open(stream=content, filetype="pdf") as doc:
-            total = doc.page_count
-            doc.select(list(page_indices))
-            cut = doc.tobytes(garbage=4, no_new_id=True)
-            if len(cut) <= len(content) * len(page_indices) / total * _BLOATED + _BLOATED_BYTES:
+
+    @_exclusive
+    def __init__(self, content: bytes):
+        """
+        Args:
+            content: PDF 的內容
+
+        Raises:
+            DefectivePdf: 打不開
+        """
+        import pymupdf
+        self._content, self._clean = content, b""
+        try:
+            with pymupdf.open(stream=content, filetype="pdf") as doc:
+                self._pages, self._is_shared = doc.page_count, _shares_images(doc)
+        except Exception as e:
+            raise _defective(e) from e
+
+    @_exclusive
+    def cut(self, page_indices: Sequence[int]) -> bytes:
+        """切出幾頁
+
+        Args:
+            page_indices: 要哪幾頁（從 0 開始），依順序
+
+        Returns:
+            新的 PDF 的內容
+
+        Raises:
+            DefectivePdf: 切不出來，或沒有那幾頁
+        """
+        try:
+            cut = b"" if self._is_shared else _selected(self._content, page_indices)
+            fair = len(self._content) * len(page_indices) / self._pages * _BLOATED + _BLOATED_BYTES
+            if cut and len(cut) <= fair:
                 return cut
-            for page in doc:
-                page.clean_contents()
-            smaller = doc.tobytes(garbage=4, no_new_id=True)
-        with pymupdf.open(stream=cut, filetype="pdf") as before, pymupdf.open(stream=smaller, filetype="pdf") as after:
-            is_same = all(
-                old.get_pixmap(dpi=_CHECK_DPI).samples == new.get_pixmap(dpi=_CHECK_DPI).samples for old, new in zip(before, after)
-            )
-        return smaller if is_same and len(smaller) < len(cut) else cut
-    except Exception as e:
-        raise DefectivePdf(PdfDefect(CompressionProblem.UNREADABLE, str(e))) from e
+            if not self._clean:
+                self._clean = _with_own_resources(self._content)
+            smaller = _selected(self._clean, page_indices)
+            if _looks_like(smaller, self._content, page_indices):
+                return smaller
+            return cut or _selected(self._content, page_indices)
+        except Exception as e:
+            raise _defective(e) from e
+
+
+def _defective(error: Exception) -> "DefectivePdf":
+    """打不開或切不出來的原因"""
+    return DefectivePdf(PdfDefect(CompressionProblem.UNREADABLE, str(error)))
+
+
+def _shares_images(doc) -> bool:
+    """各頁的資源裡列著別頁的影像：每一頁列的加起來，比全部的影像大得多"""
+    sizes: Dict[int, int] = {}
+    listed = 0
+    for number in range(doc.page_count):
+        for image in doc.get_page_images(number):
+            kind, length = doc.xref_get_key(image[0], "Length")
+            sizes.setdefault(image[0], int(length) if kind == "int" else len(doc.xref_stream_raw(image[0]) or b""))
+            listed += sizes[image[0]]
+    return listed > sum(sizes.values()) * _BLOATED + _BLOATED_BYTES
+
+
+def _selected(content: bytes, page_indices: Sequence[int]) -> bytes:
+    """只留幾頁"""
+    import pymupdf
+    with pymupdf.open(stream=content, filetype="pdf") as doc:
+        doc.select(list(page_indices))
+        return doc.tobytes(garbage=4, no_new_id=True)
+
+
+def _with_own_resources(content: bytes) -> bytes:
+    """每一頁的資源只留它自己用到的"""
+    import pymupdf
+    with pymupdf.open(stream=content, filetype="pdf") as doc:
+        for page in doc:
+            page.clean_contents()
+        return doc.tobytes(garbage=4, no_new_id=True)
+
+
+def _looks_like(cut: bytes, content: bytes, page_indices: Sequence[int]) -> bool:
+    """切出來的每一頁，畫起來跟原本的逐點相同"""
+    import pymupdf
+    with pymupdf.open(stream=cut, filetype="pdf") as new, pymupdf.open(stream=content, filetype="pdf") as old:
+        return all(
+            page.get_pixmap(dpi=_CHECK_DPI).samples == old[number].get_pixmap(dpi=_CHECK_DPI).samples
+            for page, number in zip(new, page_indices)
+        )
 
 
 @_exclusive

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-切譜碰 PDF 的那一段：切出幾頁（cut_out），與只看頁首時抓第一行五線譜（OpenedPdf.draw_head）
+切譜碰 PDF 的那一段：切出幾頁（PageCutter），與只看頁首時抓第一行五線譜（OpenedPdf.draw_head）
 """
 import os
 import shutil
@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import pymupdf
 
 from core.score_page import HEAD_PAGE_WIDTH, HEAD_TALL, first_staff, head_top
-from services.pdf_service import DefectivePdf, OpenedPdf, cut_out
+from services.pdf_service import DefectivePdf, OpenedPdf, PageCutter
 from tests.synthetic_pdfs import HeadedPage, headed_pdf, numbered_pdf, scanned_pdf, shared_pdf
 
 
@@ -43,25 +43,28 @@ class TestCutOut(InFolder):
     def test_the_pages_are_exactly_the_same(self):
         numbered_pdf(self.path, "A", pages=5)
         whole = drawn(self.content())
-        self.assertEqual(drawn(cut_out(self.content(), (1, 2, 4))), [whole[1], whole[2], whole[4]])
+        self.assertEqual(drawn(PageCutter(self.content()).cut((1, 2, 4))), [whole[1], whole[2], whole[4]])
 
     def test_the_same_cut_gives_the_same_bytes(self):
         scanned_pdf(self.path, 72, pages=4)
-        self.assertEqual(cut_out(self.content(), (1, 2)), cut_out(self.content(), (1, 2)))
+        self.assertEqual(PageCutter(self.content()).cut((1, 2)), PageCutter(self.content()).cut((1, 2)))
 
     def test_pages_sharing_one_set_of_images_do_not_carry_all_of_them(self):
         shared_pdf(self.path, pages=12)
         content = self.content()
-        whole, cut = drawn(content), cut_out(content, (3, 4))
+        whole, cutter = drawn(content), PageCutter(content)
+        cut = cutter.cut((3, 4))
         self.assertLess(len(cut), len(content) / 12 * 2.5)
         self.assertEqual(drawn(cut), whole[3:5])
-        self.assertEqual(cut, cut_out(content, (3, 4)))
+        others = PageCutter(content)
+        others.cut((0,))
+        self.assertEqual(cut, others.cut((3, 4)))  # 不管前面切過哪幾份
 
     def test_what_cannot_be_cut_is_said_so(self):
         numbered_pdf(self.path, "A", pages=2)
         for content, pages in ((b"%PDF-1.4 broken", (0,)), (self.content(), (5,))):
             with self.subTest(pages=pages), self.assertRaises(DefectivePdf):
-                cut_out(content, pages)
+                PageCutter(content).cut(pages)
 
 
 class TestFirstStaff(InFolder):

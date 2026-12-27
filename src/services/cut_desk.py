@@ -27,7 +27,7 @@ from core.cutting import Cutting
 from core.voice_edits import NotThere
 from services.catalog_writer import CatalogBatch
 from services.local_catalog import LocalCatalog
-from services.pdf_service import cut_out
+from services.pdf_service import PageCutter
 
 
 class CutFiles(NamedTuple):
@@ -150,8 +150,9 @@ class CutDesk:
         whole = self._store.read_score(draft.source) if wanted else b""
         if whole is None:
             raise FileNotFoundError(draft.source)
+        cutter = PageCutter(whole) if wanted else None
         for voice, pages in wanted.items():
-            content = cut_out(whole, pages)
+            content = cutter.cut(pages)
             contents[voice] = hashlib.md5(content).hexdigest()
             if not self._store.score_path(contents[voice]):
                 self._store.put(contents[voice], content)
