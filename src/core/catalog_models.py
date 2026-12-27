@@ -250,7 +250,7 @@ class Concert:
 
 @dataclass(frozen=True)
 class ConcertHeadcount:
-    """這場人數：一首在一場的一個聲部，跟樂譜不同時才有一列；最少 0 而沒有最多的是這場不用"""
+    """這場人數：一首在一場的一個聲部，跟樂譜不同時才寫；人數空白的是回到沿用樂譜的，最少 0 而沒有最多的是這場不用"""
     id: str = ""
     performance_id: str = ""
     part_id: str = ""

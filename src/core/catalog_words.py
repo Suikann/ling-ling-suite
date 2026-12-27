@@ -328,6 +328,12 @@ def _headcount(_words: CatalogWords, row: Row) -> Words:
     return part_headcount(Part(**{key: row.get(key, "") for key in _HEADCOUNT})).stored_text()
 
 
+def _stage_headcount(words: CatalogWords, row: Row) -> Words:
+    """這場幾個人；0 是這場不用"""
+    count = _headcount(words, row)
+    return phrase("concerts.unused") if count == "0" else count
+
+
 def _status(_words: CatalogWords, row: Row) -> Words:
     """演出的狀態；不認得的照原樣"""
     text = row.get("status", "").strip()
@@ -344,7 +350,7 @@ _VALUES: Mapping[Tuple[str, str], Callable[[CatalogWords, Row], Words]] = {
     ("", "edition_id"): lambda words, row: words._edition(row.get("edition_id", "")) or phrase("elsewhere.only_edition"),
     ("", "movement_id"): lambda words, row: words.movement(row.get("movement_id", "")) or phrase("elsewhere.whole_piece"),
     ("", "part_id"): lambda words, row: words.voice(words.row(SHEET_PARTS, row.get("part_id", ""))),
-    **{("", key): _headcount for key in _HEADCOUNT},
+    **{("", key): _headcount for key in _HEADCOUNT}, **{(SHEET_CONCERT_HEADCOUNTS, key): _stage_headcount for key in _HEADCOUNT},
     **{(SHEET_PARTS, key): _score for key in ("md5", "drive_file_id", "file_name")},
     **{("", key): (lambda key: lambda _words, row: written_day(row.get(key, "")))(key) for key in ("date", "performance_date")},
 }

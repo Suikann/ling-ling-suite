@@ -75,8 +75,9 @@ class PerformancesTestCase(DecisionTestCase):
         return next(record for record in self.stored() if record["id"] == row_id)
 
     def headcounts(self) -> list:
-        """這場人數工作表的每一筆：（演出紀錄, 分譜, 最少人數）"""
-        return [(each["performance_id"], each["part_id"], each["headcount_min"]) for each in records(self.google, SHEET_CONCERT_HEADCOUNTS)]
+        """這場人數工作表有寫的每一筆：（演出紀錄, 分譜, 最少人數）"""
+        rows = records(self.google, SHEET_CONCERT_HEADCOUNTS)
+        return [(each["performance_id"], each["part_id"], each["headcount_min"]) for each in rows if each["headcount_min"]]
 
     def new(self) -> dict:
         """收進的那一筆新的演出（只有一筆）"""

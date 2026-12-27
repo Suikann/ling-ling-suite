@@ -256,8 +256,9 @@ class ConcertsView:
         parts = models_of((each for each in self._rows[SHEET_PARTS].values() if each["edition_id"] == edition.id), Part)
         movements = models_of((each for each in self._rows[SHEET_MOVEMENTS].values() if each["piece_id"] == row.piece_id), Movement)
         chosen = {
-            each.part_id: part_headcount(each)
-            for each in models_of(self._rows[SHEET_CONCERT_HEADCOUNTS].values(), ConcertHeadcount) if each.performance_id == row.id
+            each.part_id: count
+            for each in models_of(self._rows[SHEET_CONCERT_HEADCOUNTS].values(), ConcertHeadcount)
+            if each.performance_id == row.id and (count := part_headcount(each)) != Headcount()
         }
         return stage_voices(EditionVoices(list(enumerate(parts, start=1)), movements), edition.id, row.movement_id, chosen)
 

@@ -247,16 +247,14 @@ def set_stage_headcount(edits: SheetEdits, performance_id: str, part_id: str, he
 
 
 def put_stage_headcounts(edits: SheetEdits, performance_id: str, chosen: Mapping[str, Headcount]) -> None:
-    """一首在一場的這場人數整份換成 chosen（分譜的編號 → 幾個人）；不在裡面的沿用樂譜的"""
+    """一首在一場的這場人數整份換成 chosen（分譜的編號 → 幾個人，每一個都有寫）；不在裡面的沿用樂譜的"""
     there = {
         each.part_id: (row, each) for row, each in numbered_models(
             edits.tables.get(SHEET_CONCERT_HEADCOUNTS, []), SHEET_CONCERT_HEADCOUNTS, ConcertHeadcount,
         ) if each.performance_id == performance_id
     }
-    for part_id, (row, _each) in there.items():
-        if part_id not in chosen:
-            edits.delete(SHEET_CONCERT_HEADCOUNTS, row)
-    for part_id, count in chosen.items():
+    # 回到沿用的留著那一列、人數空白：編號是算出來的，刪了再加會是同一列，復原時分不清先後
+    for part_id, count in {**dict.fromkeys(there, Headcount()), **chosen}.items():
         if part_id not in there:
             # 編號由哪一首、哪個聲部算出來：兩台電腦同時設同一個聲部時是同一列，才看得出改到同一格
             edits.add(SHEET_CONCERT_HEADCOUNTS, {
@@ -272,9 +270,9 @@ def put_stage_headcounts(edits: SheetEdits, performance_id: str, chosen: Mapping
 def _stage_headcounts(edits: SheetEdits, performance_id: str) -> Dict[str, Headcount]:
     """一首在一場的這場人數：分譜的編號 → 幾個人"""
     return {
-        each.part_id: part_headcount(each)
+        each.part_id: count
         for each in read_models(edits.tables.get(SHEET_CONCERT_HEADCOUNTS, []), SHEET_CONCERT_HEADCOUNTS, ConcertHeadcount)
-        if each.performance_id == performance_id
+        if each.performance_id == performance_id and (count := part_headcount(each)) != Headcount()
     }
 
 

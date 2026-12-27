@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES
+from core.catalog_constants import SHEET_CONCERT_HEADCOUNTS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES
 from core.catalog_steps import Area
 from core.models import Headcount
 from core.score_edits import OnHuaXia
@@ -260,6 +260,20 @@ class TestStageHeadcounts(ConcertCase):
             self.assertEqual(self.counts(row)[1], ("二胡 I", "6", False))
         self.core.set_headcount(erhu, Headcount(5))
         self.assertEqual(self.counts(row)[1], ("二胡 I", "5", False))
+
+    def test_changed_back_and_forth_in_one_step_it_undoes_exactly(self):
+        row = self.rows(self.a_concert(self.breeze))[0]
+        flute, erhu, _gong = (voice.part_id for voice in self.core.view.piece(self.breeze).voices)
+        for part_id in (flute, erhu):
+            self.core.set_stage_headcount(row, part_id, Headcount(7))
+        before = list(self.core._state.rows[SHEET_CONCERT_HEADCOUNTS].values())
+        with self.core.one_step():
+            for part_id, count in ((flute, None), (flute, Headcount(9)), (erhu, None), (flute, None), (erhu, Headcount(0))):
+                self.core.set_stage_headcount(row, part_id, count)
+        self.assertEqual(self.counts(row)[:2], [("梆笛", "2", False), ("二胡 I", "0", True)])
+        self.core.undo()
+        kept = [{**each, "changed_at": "", "changed_by": ""} for each in self.core._state.rows[SHEET_CONCERT_HEADCOUNTS].values()]
+        self.assertEqual(kept, [{**each, "changed_at": "", "changed_by": ""} for each in before])
 
     def test_a_voice_without_a_headcount_can_be_left_out(self):
         row = self.rows(self.a_concert(self.breeze))[0]

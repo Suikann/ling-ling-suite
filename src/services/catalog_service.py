@@ -2301,6 +2301,40 @@ class CatalogService:
                 batch.set(sheet, row, name, value)
         self._write(plan, {sheet: IDS})
 
+    def update_performance(self, performance_id: str, values: Mapping[str, str]) -> None:
+        """改一筆演出紀錄（譜庫視窗的）：換了日期或場地時，那一場只有它就改那一場，還有別首的就離開，下次打開譜庫時再併
+        （core/concerts.py 的 place_in_concerts）
+
+        Args:
+            performance_id: 演出紀錄的 ID
+            values: 要改的欄位與新值
+
+        Raises:
+            CatalogError: 同 update_record
+        """
+        require_numbered(performance_id)
+
+        def plan(batch: CatalogBatch) -> None:
+            """看著現在的那一場放進要改的格子"""
+            found = numbered_models(batch.tables[SHEET_PERFORMANCES], SHEET_PERFORMANCES, Performance)
+            row, now = next((pair for pair in found if pair[1].id == performance_id), (None, None))
+            if row is None:
+                raise CatalogError(CatalogErrorKind.GONE, f"{performance_id} is no longer in sheet {SHEET_PERFORMANCES}")
+            where = {key: values[key] for key in ("performance_date", "venue") if key in values}
+            concerts = numbered_models(batch.tables.get(SHEET_CONCERTS, []), SHEET_CONCERTS, Concert)
+            place, concert = next((pair for pair in concerts if pair[1].id == now.concert_id), (None, None))
+            changed = dict(values)
+            if where and concert is not None:
+                changed = {"performance_date": concert.date, "venue": concert.venue, **values}
+                if any(each.concert_id == concert.id and each.id != now.id for _row, each in found):
+                    changed["concert_id"] = ""
+                else:
+                    for name, value in where.items():
+                        batch.set(SHEET_CONCERTS, place, {"performance_date": "date"}.get(name, name), value)
+            for name, value in changed.items():
+                batch.set(SHEET_PERFORMANCES, row, name, value)
+        self._write(plan, {SHEET_PERFORMANCES: WHOLE}, {SHEET_CONCERTS: WHOLE})
+
     def update_piece(self, piece_id: str, values: Mapping[str, str]) -> FolderRenames:
         """改一首曲目的幾個欄位（譜庫視窗的曲目資訊）；改完會跟另一首分不出來時不寫
 

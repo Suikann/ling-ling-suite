@@ -184,7 +184,8 @@ class CatalogContent:
         # 演出紀錄的編號 → 分譜的編號 → 這場幾個人
         self.stage_headcounts: Dict[str, Dict[str, Headcount]] = {}
         for each in models(SHEET_CONCERT_HEADCOUNTS, ConcertHeadcount):
-            self.stage_headcounts.setdefault(each.performance_id, {})[each.part_id] = part_headcount(each)
+            if (count := part_headcount(each)) != Headcount():
+                self.stage_headcounts.setdefault(each.performance_id, {})[each.part_id] = count
         self.loans = [loan for loan in models(SHEET_LOANS, Loan) if is_numbered(loan.id)]
         self.instruments = [instrument for instrument in models(SHEET_INSTRUMENTS, Instrument) if is_numbered(instrument.id)]
         self.durations = PieceDurations(

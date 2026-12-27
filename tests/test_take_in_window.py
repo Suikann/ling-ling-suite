@@ -21,8 +21,8 @@ from PySide6.QtWidgets import (
 )
 
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE,
-    SHEET_PIECES,
+    SHEET_COMPOSERS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES,
+    SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_decisions import (
@@ -440,24 +440,24 @@ class TestCatalogWindow(WritesTestCase):
     def test_a_performance_typed_on_the_page_shows_on_the_open_piece_and_in_the_list(self):
         self.perform()
         self.google.sheets.type_cells(
-            SHEET_PERFORMANCES_PAGE, 日期="2026/12/24", 曲名="春江花月夜", 場地="藝文中心", 狀態="已演出",
+            SHEET_PERFORMANCES_PAGE, 日期="2026/12/24", 曲名="春江花月夜", 場地="藝文中心", 指揮="周指揮",
         )
         self.refresh()
         self.assertEqual([self.performances().item(row, 0).text() for row in range(self.performances().rowCount())],
                          ["2026-05-20", "2026-12-24"])
         self.assertEqual(self.bar_shown.message.text(), "已從譜庫目錄收進 1 場演出。")
         self.assertEqual(viewed(self.bar_shown)[1:], [
-            ["演出", "春江花月夜　2026-12-24", "演出", "", "日期 2026-12-24、場地 藝文中心、狀態 已演出"],
+            ["演出", "春江花月夜　2026-12-24", "演出", "", "日期 2026-12-24、場地 藝文中心、指揮 周指揮"],
         ])
 
     def test_saving_a_performance_sends_only_what_was_edited(self):
         self.perform().item(0, 1).setText("藝文中心")
         self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, "A2", "2026/6/6")
-        self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, self.google.sheets.cell_of(SHEET_PERFORMANCES_PAGE, "狀態", 2), "已取消")
+        self.google.sheets.set_cell(SHEET_PERFORMANCES_PAGE, self.google.sheets.cell_of(SHEET_PERFORMANCES_PAGE, "指揮", 2), "周指揮")
         CatalogService(self.google.sheets, self.google.drive).open_with(lambda: None).error
         self.save_performance()
         record = records(self.google, SHEET_PERFORMANCES)[0]
-        self.assertEqual((record["venue"], record["performance_date"], record["status"]), ("藝文中心", "2026-06-06", "cancelled"))
+        self.assertEqual((record["venue"], record["performance_date"], record["conductor"]), ("藝文中心", "2026-06-06", "周指揮"))
 
     def test_a_date_typed_in_the_form_is_stored_the_same_way_and_an_old_one_is_left_alone(self):
         table = self.perform()
@@ -466,7 +466,7 @@ class TestCatalogWindow(WritesTestCase):
             self.save_performance()
             table = self.performances()
             self.assertEqual(records(self.google, SHEET_PERFORMANCES)[0]["performance_date"], stored)
-        self.google.sheets.set_cell(SHEET_PERFORMANCES, "D2", "2026/6/6")
+        self.google.sheets.set_cell(SHEET_CONCERTS, "C2", "2026/6/6")
         self.refresh()
         self.performances().item(0, 1).setText("藝文中心")
         self.save_performance()
