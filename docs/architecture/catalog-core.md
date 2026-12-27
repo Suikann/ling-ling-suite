@@ -361,7 +361,7 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 - 給了 `seen`（人開始打字時看到的 `view`）時，打字的時候別處把同一格改掉了的不默默蓋掉：以人看到的那個值當成上次同步時的樣子（`core/catalog_merge.py` 的 `typed_over`），列成兩邊改到同一格
 - 填了什麼與預覽在 `CatalogView.info`（`core/piece_info.py`）；預覽呼叫的就是真的取名用的函式
 
-畫面是 `ui/app/info_page.py`，分成整套共用、這個樂章、這個版本三塊，離開欄位就存。改了就存的欄位給 `Field` 的 `saves`：換到別的程式不算離開，Esc 回到存好的，沒有自己的可以復原時快捷鍵讓給譜庫。按復原、重做之前打到一半的先存好（`AppWindow._save_typed`），所以下方那句話說的一定是它做的那件事。每一欄記著自己寫的是哪一首的哪個樂章、哪個版本，換到別首、背後換了內容時，打到一半的字存到原本那一首。「刪除這首」在最下面（`ui/app/piece_menu.py`），其他卡片以 `InfoPage.add_section` 加。要帶人到某一欄用 `CatalogPage.open_piece` 接 `open_info(哪一欄)`。曲名下面換樂章與版本的選單是 `ui/app/place_menus.py`；打開的是哪個版本由 `CatalogPage` 記著，改樂器表與放總譜的操作都帶著它。檔名格式在設定頁的 `ui/app/naming_card.py`。
+畫面是 `ui/app/info_page.py`，分成整套共用、這個樂章、這個版本三塊，離開欄位就存。改了就存的欄位給 `Field` 的 `saves`：換到別的程式不算離開，Esc 回到存好的，沒有自己的可以復原時快捷鍵讓給譜庫。按最左欄或快捷鍵的復原、重做之前，打到一半的先存好（`AppWindow._save_typed`），自己算一步；按下方那句話附的按鈕，只做它說的那一步（`_undo_told`），打的字留在欄位裡，之後又改了別的就說一聲、不動。每加一個這種欄位都要套 `tests/saving_fields.py` 的 `check_saving_field`。每一欄記著自己寫的是哪一首的哪個樂章、哪個版本，換到別首、背後換了內容時，打到一半的字存到原本那一首。「刪除這首」在最下面（`ui/app/piece_menu.py`），其他卡片以 `InfoPage.add_section` 加。要帶人到某一欄用 `CatalogPage.open_piece` 接 `open_info(哪一欄)`。曲名下面換樂章與版本的選單是 `ui/app/place_menus.py`；打開的是哪個版本由 `CatalogPage` 記著，改樂器表與放總譜的操作都帶著它。檔名格式在設定頁的 `ui/app/naming_card.py`。
 
 ## 樂器表的順序與聲部組
 

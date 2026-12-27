@@ -8,7 +8,7 @@
 from dataclasses import dataclass
 from itertools import zip_longest
 from typing import Any, Callable, Dict, Optional, Set, Tuple
-from PySide6.QtCore import QEvent, QTimer
+from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtWidgets import QFrame, QWidget
 from core.locale import phrase
 from ui.app import look
@@ -123,8 +123,11 @@ class Toast(QFrame):
         super().__init__(parent)
         self.setProperty("ground", "toast")
         self._action: Optional[Callable[[], Any]] = None
+        self._held: Optional[Callable[[], Any]] = None  # 按下按鈕的那一刻，這句話附的是什麼
         self._words = ShortText("")
         self._button = PushButton("", self._press, kind="toast")
+        self._button.setFocusPolicy(Qt.TabFocus)  # 按它不算離開正在打字的欄位
+        self._button.pressed.connect(self._hold)
         inside = row(self._words, self._button, margin=look.PAD)
         inside.setContentsMargins(look.PAD, look.GAP, look.PAD, look.GAP)
         self.setLayout(inside)
@@ -169,10 +172,14 @@ class Toast(QFrame):
         self.resize(min(self.sizeHint().width(), room.width() - 2 * look.PAD), self.sizeHint().height())
         self.move((room.width() - self.width()) // 2, room.height() - look.TOAST_BOTTOM - self.height())
 
+    def _hold(self):
+        """按下去了：放開之前換了一句話，做的還是人按的那一件"""
+        self._held = self._action
+
     def _press(self):
         """收起這句話，做按鈕說的那件事"""
         self.hide()
-        self._action()
+        self._held()
 
     def _leave(self):
         """時間到了收起來；人正停在上面或用鍵盤選到按鈕時多留一輪"""

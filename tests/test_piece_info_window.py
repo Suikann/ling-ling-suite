@@ -19,12 +19,13 @@ from PySide6.QtWidgets import QApplication
 from core.catalog_constants import SHEET_MOVEMENTS, SHEET_PIECES
 from core.catalog_rows import numbered_records
 from core.catalog_scores import ScorePlace
+from core.catalog_steps import Area, Spot
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.locale import set_locale, t
 from core.piece_info import InfoField
-from tests.app_window_case import AppWindowTestCase
 from tests.catalog_core_case import add_places
 from tests.page_layout import layout_problems, out_of_keyboard_reach
+from tests.saving_fields import SavingFieldCase
 from tests.stocked_catalog import Stocked, StockedMovement, stock
 from ui.app.parts import Choice, Field
 from ui.app.window import Place
@@ -35,7 +36,7 @@ SPRING = Stocked("春天", "顧冠仁", movements=(
 WIND = Stocked("望春風", "鄧雨賢", ("梆笛", "二胡"))
 
 
-class InfoWindowTestCase(AppWindowTestCase):
+class InfoWindowTestCase(SavingFieldCase):
     """「春天」兩個樂章，「望春風」沒有分樂章；打開「春天」"""
 
     def setUp(self):
@@ -200,7 +201,7 @@ class TestTheOneOnScreen(InfoWindowTestCase):
         self.assertIn(t("window.redo.none"), self.words_on(self.window))
         self.assertTrue(self.core.can_undo)
 
-    def test_the_button_beside_what_was_said_does_nothing_once_words_are_typed(self):
+    def test_the_button_beside_what_was_said_only_does_that_one_thing(self):
         self.write("體裁", "組曲")
         self.window.undo()
         QTest.qWait(1)
@@ -209,7 +210,22 @@ class TestTheOneOnScreen(InfoWindowTestCase):
         self.type_words(field, "定弦低半音")
         QTest.mouseClick(self.button(self.window._toast, "重做"), Qt.LeftButton)
         QTest.qWait(1)
-        self.assertEqual((self.core.view.info(self.spring).values[InfoField.FORM], self.notes_of()), ("", ["定弦低半音", ""]))
+        self.assertEqual((self.core.view.info(self.spring).values[InfoField.FORM], self.notes_of()), ("組曲", ["", ""]))
+        self.assertEqual((field.text(), field.hasFocus()), ("定弦低半音", True))
+
+    def test_something_else_changed_between_pressing_and_letting_go(self):
+        """按下的時候說的是哪一件，放開就只做那一件；做不到就說一聲"""
+        self.write("體裁", "組曲")
+        self.window.say("改了體裁", undoable=True)
+        button = self.button(self.window._toast, "復原")
+        QTest.mousePress(button, Qt.LeftButton)
+        self.core.set_info(self.wind, "", "", InfoField.LEVEL, "難")
+        self.window.say("改了難度", undoable=True)
+        QTest.mouseRelease(button, Qt.LeftButton)
+        QTest.qWait(1)
+        self.assertEqual(self.core.view.info(self.spring).values[InfoField.FORM], "組曲")
+        self.assertEqual(self.core.view.info(self.wind).values[InfoField.LEVEL], "難")
+        self.assertIn(t("window.undo.passed"), self.words_on(self.window))
 
     def test_words_that_are_refused_stop_the_undo(self):
         self.write("體裁", "組曲")
@@ -339,6 +355,32 @@ class TestDelete(InfoWindowTestCase):
         self.pick_from_menu("只刪除 Ⅰ 杜鵑花開")
         self.assertEqual([each.number for each in self.core.view.pieces[0].movements], ["Ⅳ"])
         self.assertEqual(self.field("第幾樂章").text(), "Ⅳ")
+
+
+class TestSavingFields(InfoWindowTestCase):
+    """改了就存的每一個欄位都一樣（tests/saving_fields.py）"""
+
+    def test_every_field_of_the_info_page(self):
+        self.click(self.window, "曲目資訊")
+        texts = {InfoField.NUMBER: "Ⅱ", InfoField.DURATION: "12.5", InfoField.YEAR: "1985"}
+        for name in InfoField:
+            place = piece, movement, edition = self.window._catalog._info.place
+
+            def show(place=place):
+                """回到這一首的曲目資訊"""
+                self.window._catalog.open_piece(*place)
+                self.window._catalog.open_info()
+            self.check_saving_field(
+                self.window, t(f"info.field.{name.value}"), texts.get(name, "新打的字"),
+                lambda name=name: self.core.view.info(piece, movement, edition).values[name], Spot(Area.INFO, *place[:2]), show,
+            )
+
+    def test_the_file_format(self):
+        self.window.go(Place.SETTINGS)
+        self.check_saving_field(
+            self.window, "檔名", "{序號} {聲部}", lambda: self.core.view.file_format, Spot(Area.SETTINGS),
+            lambda: self.window.go(Place.SETTINGS),
+        )
 
 
 class TestWhichIsShared(InfoWindowTestCase):

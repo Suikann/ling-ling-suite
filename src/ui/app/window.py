@@ -183,7 +183,7 @@ class AppWindow(QMainWindow):
             undo: 不在譜庫那一串裡、那一頁自己改得回來的，按「復原」做什麼；例如取消掉的切法
         """
         self._told_at = self._catalogs.core.turns
-        action = undo or (partial(self._undo_told, self._undo_catalog) if undoable else None)
+        action = undo or (partial(self._undo_told, self._undo_catalog, self._told_at) if undoable else None)
         self._toast.say(words, phrase("window.undo"), action) if action else self._toast.say(words)
 
     def set_notice(self, key: str, notice: Optional[Notice]):
@@ -215,23 +215,26 @@ class AppWindow(QMainWindow):
         """現在這一頁是切譜"""
         return self._stack.currentWidget() is self._catalog and self._catalog.is_cutting
 
-    def _undo_catalog(self):
-        """改回譜庫的上一個改動"""
-        self._travel(self._catalogs.core.undo, ("window.undone", "window.redo", self._redo_catalog), "window.undo.none")
+    def _undo_catalog(self, is_told: bool = False):
+        """改回譜庫的上一個改動；is_told 見 _travel"""
+        self._travel(self._catalogs.core.undo, ("window.undone", "window.redo", self._redo_catalog), "window.undo.none", is_told)
 
-    def _redo_catalog(self):
-        """把譜庫剛剛復原的再做一次"""
-        self._travel(self._catalogs.core.redo, ("window.redone", "window.undo", self._undo_catalog), "window.redo.none")
+    def _redo_catalog(self, is_told: bool = False):
+        """把譜庫剛剛復原的再做一次；is_told 見 _travel"""
+        self._travel(self._catalogs.core.redo, ("window.redone", "window.undo", self._undo_catalog), "window.redo.none", is_told)
 
-    def _travel(self, go: Callable[[], Optional[Travelled]], told: Tuple[str, str, Callable[[], Any]], none: str):
+    def _travel(
+        self, go: Callable[[], Optional[Travelled]], told: Tuple[str, str, Callable[..., Any]], none: str, is_told: bool = False,
+    ):
         """復原或重做一步，帶人到改的那個地方，在下方說一句
 
         Args:
             go: CatalogCore 的 undo 或 redo
             told: 做好了說什麼、附的按鈕叫什麼、按了做什麼
             none: 沒有可以做的時說什麼
+            is_told: 按的是下方那句話附的按鈕：只做它說的那一步，欄位裡打到一半的不先存，字留著接著打
         """
-        if not self._save_typed():
+        if not is_told and not self._save_typed():
             return
         core = self._catalogs.core
         try:
@@ -243,12 +246,15 @@ class AppWindow(QMainWindow):
         if done is None:
             self.say(phrase("window.undo.wait" if core.is_in_step and go == core.undo else none))
             return
-        self._show_place(done.spot)
         self._told_at = core.turns
+        self._show_place(done.spot)
         words, button, other = told
         if done.is_changed:
             left = phrase("window.undo.left", count=done.skipped) if done.skipped else ""
-            self._toast.say(beside(phrase(words), left), phrase(button), partial(self._undo_told, other))
+            if core.turns == self._told_at:
+                self._toast.say(beside(phrase(words), left), phrase(button), partial(self._undo_told, other, self._told_at))
+            else:  # 換到別首時，打到一半的存成了新的一步：已經不能重做
+                self._toast.say(beside(phrase(words), left))
         else:
             self._toast.say(phrase("window.undo.overtaken"))
 
@@ -256,14 +262,17 @@ class AppWindow(QMainWindow):
         """欄位裡打到一半的先存好，自己算一步：不然換到別首時才存，下方那句話說的就不是最後一步了。沒存成的已經說了，回傳 False"""
         return self._catalog.save_typed() and self._naming.save()
 
-    def _undo_told(self, travel: Callable[[], Any]):
-        """按了下方那句話附的按鈕：只動它說的那件事；按下去時欄位裡正在打的字會先收好、多一步，那時就什麼都不做
+    def _undo_told(self, travel: Callable[..., Any], turns: int):
+        """按了下方那句話附的按鈕：只動它說的那件事。之後又改了別的，那一步已經不在最上面，說一聲、不動
 
         Args:
-            travel: undo 或 redo
+            travel: _undo_catalog 或 _redo_catalog
+            turns: 說那句話的時候，譜庫改到第幾次（CatalogCore.turns）
         """
-        if self._save_typed() and self._catalogs.core.turns == self._told_at:
-            travel()
+        if self._catalogs.core.turns == turns:
+            travel(is_told=True)
+        else:
+            self.say(phrase("window.undo.passed"))
 
     def _show_place(self, spot: Spot):
         """到改的那個地方"""
