@@ -112,6 +112,7 @@ class EditedRows(DrawnList):
     """在原地改一格、拿起一列換位置；做到一半時背後換了內容，做完才換上"""
 
     misread = Signal(str)  # 打的看不懂，沒有收
+    vanished = Signal()    # 人要改的那一列已經被別台刪掉，沒有做
 
     def __init__(self, name: Words, painter: Type[RowPainter], home: Any = None):
         """
@@ -123,6 +124,7 @@ class EditedRows(DrawnList):
         super().__init__(name, painter, follow=True)
         self.editing: Any = None                               # 現在改的是哪一格
         self._home = home
+        self._is_astray = False                                # 見 is_meant
         self._waiting: Any = None                              # 改到一半時背後換了內容，做完要重寫；選到的不在了就到這一列
         self._called: Any = ""                                 # 同樣改到一半時有人要帶到這一列（復原），做完再去
         self._next: Optional[Tuple[Any, Any]] = None           # 收好這一格之後接著改哪一格
@@ -212,6 +214,33 @@ class EditedRows(DrawnList):
         self.reveal(chosen)  # 改了之後可能移到別的地方去了
         if chosen != before:
             self.picked.emit(chosen)
+
+    # --- 選到的被別台刪掉了 ---
+
+    def note_astray(self, is_same: bool):
+        """換上新的內容之前叫：選到的那一列不在了的話，接著選到的不是人選的
+
+        Args:
+            is_same: 還是同一首、同一場；換到別處時選到的重新算
+        """
+        is_gone = self.chosen() not in (None, self._home) and not self.is_there(self.chosen())
+        self._is_astray = is_same and (self._is_astray or is_gone)
+
+    def is_meant(self) -> bool:
+        """選到的是不是人選的那一列：原本的被別台刪掉、自己移到下一列時，第一次問不是，並說一聲（vanished）；看過了就算"""
+        is_astray, self._is_astray = self._is_astray, False
+        if is_astray:
+            self.vanished.emit()
+        return not is_astray
+
+    def settle(self):
+        """選到的那一列是這台電腦做了什麼才不見的，或已經說過了：接著的那一列就算人選的"""
+        self._is_astray = False
+
+    def pick(self, row: int):
+        """人選了這一列"""
+        self._is_astray = False
+        super().pick(row)
 
     # --- 在列上改 ---
 

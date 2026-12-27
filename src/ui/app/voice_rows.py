@@ -238,7 +238,6 @@ class VoiceRows(EditedRows):
     removing = Signal(str)                # 刪聲部，或還沒切的合併譜
     moved = Signal(str, str, str)         # 換位置：分譜的編號，移到哪個聲部後面（最前面是空字串），哪個聲部組
     menu_wanted = Signal(str, QPoint)     # 開選單：分譜的編號，在清單的哪裡
-    vanished = Signal()                   # 人要改的那個聲部已經被別台刪掉，沒有做
 
     def __init__(self, candidates: Callable[[], Sequence[str]], is_started: Callable[[str], bool]):
         """
@@ -252,7 +251,7 @@ class VoiceRows(EditedRows):
         self.people_width = float(_PEOPLE_WIDTH)
         self._piece: Optional[PieceView] = None
         self._folded: Set[str] = set()
-        self._is_astray = self._is_refused = False             # 見 is_meant；按著不放的那個鍵剛剛沒有做
+        self._is_refused = False                               # 按著不放的那個鍵剛剛沒有做（is_meant）
         self._clicking: Optional[Press] = None                 # 正在放開的這一下，是從哪裡按的
         self._asked: Any = None                                # 右鍵按在哪一列；選單開了就不留
 
@@ -267,7 +266,7 @@ class VoiceRows(EditedRows):
         """
         is_same = self._piece is not None and place_of(self._piece) == place_of(piece)
         self._piece = piece
-        self._is_astray = is_same and (self._is_astray or self.chosen() != SCORE and self.row_there(self.chosen()) is None)
+        self.note_astray(is_same)
         if is_same and self.is_busy():
             self.wait(chosen)
         else:
@@ -327,22 +326,6 @@ class VoiceRows(EditedRows):
     def is_there(self, key: Any) -> bool:
         """這個聲部或合併譜還在"""
         return self.row_there(key) is not None
-
-    def is_meant(self) -> bool:
-        """選到的是不是人選的那一個：原本的被別台刪掉、自己移到下一個時，第一次問不是，並說一聲（vanished）；看過了就算"""
-        is_astray, self._is_astray = self._is_astray, False
-        if is_astray:
-            self.vanished.emit()
-        return not is_astray
-
-    def settle(self):
-        """選到的那一個是這台電腦做了什麼才不見的，或已經說過了：接著的那一個就算人選的"""
-        self._is_astray = False
-
-    def pick(self, row: int):
-        """人選了這一列"""
-        self._is_astray = False
-        super().pick(row)
 
     def reveal(self, part_id: str):
         """選到這一列，它那一組收著就打開；人正拿著一列或改到一半時，做完再去"""

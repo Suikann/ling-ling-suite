@@ -56,6 +56,7 @@ class ConcertsPage(QWidget):
         """
         super().__init__()
         self._core, self._window = core, window
+        self._turns = core.turns                   # 上次重寫時是第幾次改
         self._concert_id = ""                      # 打開的是哪一場；還沒有演出時為空字串
         self._chosen: Optional[ProgramKey] = None  # 曲目單選到哪一列
         self._place = 0                            # 它是曲目單的第幾列，不在了就到這裡
@@ -77,6 +78,7 @@ class ConcertsPage(QWidget):
         self._program.picked.connect(self._choose)
         self._program.moved.connect(self._move)
         self._program.removing.connect(self._remove)
+        self._program.vanished.connect(lambda: window.say(phrase("concerts.row.gone")))
         self._add_button = PushButton(phrase("concerts.pick.open"), self._start_picking, icon_name="plus")
         self._copy = PushButton(phrase("concerts.copy"), self._copy_program, icon_name="copy")
         self._stage = StagePane(self._open_piece)
@@ -94,13 +96,22 @@ class ConcertsPage(QWidget):
     # --- 打開哪一場、哪一首 ---
 
     def refresh(self):
-        """照現在的譜庫重寫每一欄；打開的那一場不在了就到清單的第一場"""
-        views = self._core.view.concerts
+        """照現在的譜庫重寫每一欄；打開的那一場不在了就到清單的第一場，被別台電腦刪掉的說一聲"""
+        views, turns = self._core.view.concerts, self._core.turns
+        is_own, self._turns = turns != self._turns, turns  # 這台電腦改的、復原的
+        shown = self._concert_id, self._chosen
         if views.concert(self._concert_id) is None:
+            if self._concert_id and not is_own:
+                self._window.say(phrase("concerts.gone"))
             self._concert_id = views.entries[0].id if views.entries else ""
             self._chosen, self._is_picking = None, False
         self._concerts.show_concerts(views.entries, self._concert_id)
         self._write()
+        if is_own:
+            self._program.settle()
+        elif shown != (self._concert_id, self._chosen):
+            for button in self.findChildren(PushButton):
+                button.setDown(False)  # 按著的時候換成別場、別首了，放開不算
 
     def open_concert(self, concert_id: str):
         """打開一場，選到它的第一首"""

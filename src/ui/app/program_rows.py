@@ -127,7 +127,8 @@ class ProgramRows(EditedRows):
         super().__init__(phrase("concerts.program"), _ProgramPainter)
         self._concert: Optional[ConcertView] = None
         self._is_past = False
-        self._clicked = ""  # 正在放開的這一下，是在哪一塊按的
+        self._clicked = ""        # 正在放開的這一下，是在哪一塊按的
+        self._is_refused = False  # 按著不放的那個鍵剛剛沒有做（is_meant）
 
     # --- 內容 ---
 
@@ -141,6 +142,7 @@ class ProgramRows(EditedRows):
         """
         is_same = self._concert is not None and self._concert.entry.id == concert.entry.id
         self._concert, self._is_past = concert, is_past
+        self.note_astray(is_same)
         if is_same and self.is_busy():
             self.wait(chosen)
         else:
@@ -243,11 +245,16 @@ class ProgramRows(EditedRows):
             self.pick(row)
 
     def keyPressEvent(self, event):
-        """Delete 拿掉，按著 Alt 上下換位置"""
-        key = self.current_key()
+        """Delete 拿掉，按著 Alt 上下換位置；選到的剛被別台拿掉、移到下一列時不做，說一聲"""
+        key, code = self.current_key(), event.key()
+        is_moving = event.modifiers() & Qt.AltModifier and code in (Qt.Key_Up, Qt.Key_Down)
+        if key is not None and not self.is_carrying() and (is_moving or code in (Qt.Key_Delete, Qt.Key_Backspace)):
+            self._is_refused = event.isAutoRepeat() and self._is_refused or not self.is_meant()
+            if self._is_refused:
+                return
         if self.carry_key(event, key):
             return
-        if key is not None and event.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+        if key is not None and code in (Qt.Key_Delete, Qt.Key_Backspace):
             if not event.isAutoRepeat():
                 self.removing.emit(self.ids_of(key))
         else:

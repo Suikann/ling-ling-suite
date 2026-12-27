@@ -19,6 +19,7 @@ from core.locale import get_locale, t
 from core.models import Headcount
 from tests.app_window_case import AppWindowTestCase
 from tests.page_layout import layout_problems, out_of_keyboard_reach
+from tests.test_elsewhere_window import ElsewhereWindowTestCase
 from tests.stocked_catalog import Stocked, StockedMovement, stock
 from ui.app.month_panel import MonthPanel
 from ui.app.parts import PushButton
@@ -446,6 +447,83 @@ class TestGoingThere(ConcertsWindowCase):
         self.catalogs.core.remove_from_program([played.performance_id])
         window.open_performance(played.performance_id)
         self.assertIn("這首已經不在這場了", self.told(window))
+
+
+class TestAnotherComputer(ElsewhereWindowTestCase):
+    """另一台電腦同時在改同一場：按到的一定是人看到的那一個"""
+
+    def setUp(self):
+        super().setUp()
+        self.window = self.start()
+        self.window.resize(1400, 880)
+        self.window.go(Place.PERFORMANCES)
+        pieces = [piece for piece in self.core.view.pieces if not piece.movements][:3]
+        self.titles = [f"《{piece.title}》" for piece in pieces]
+        self.concert = self.core.add_concert("夏季公演", "2028-07-17", "中山堂")
+        self.rows = self.core.add_to_program(self.concert, [(piece.id, "") for piece in pieces])
+        self.pass_time(60)  # 送到 Google，那台才讀得到
+        self.there = self.other_computer()
+        self.app.processEvents()
+        self.click_words(self.window, "場次清單", "夏季公演")
+        self.drawn = self.drawn_list(self.window, "曲目單")
+
+    def program(self) -> list:
+        """曲目單每一列寫什麼"""
+        return [next(words for words in row if not words.isdecimal()) for row in self.rows_of(self.window, "曲目單")]
+
+    def meanwhile(self, change) -> None:
+        """那台改了一次，這台收到"""
+        change(self.there)
+        self.pass_time(120)
+
+    def test_a_key_after_the_chosen_one_vanished_does_nothing_to_the_next(self):
+        self.drawn.setFocus()
+        self.meanwhile(lambda there: there.remove_from_program([self.rows[0]]))
+        self.assertEqual(self.program(), self.titles[1:])
+        QTest.keyClick(self.drawn, Qt.Key_Delete)
+        self.assertEqual(self.program(), self.titles[1:])
+        self.assertIn("這首已經不在這場了", " ".join(self.words_on(self.window)))
+        QTest.keyClick(self.drawn, Qt.Key_Delete)
+        self.assertEqual(self.program(), self.titles[2:])
+
+    def test_taking_one_off_here_the_next_key_is_meant_for_the_next(self):
+        self.drawn.setFocus()
+        QTest.keyClick(self.drawn, Qt.Key_Delete)
+        QTest.keyClick(self.drawn, Qt.Key_Delete)
+        self.assertEqual(self.program(), self.titles[2:])
+
+    def test_a_button_held_down_while_the_concert_vanishes_does_nothing(self):
+        button = self.button(self.window, "加曲目")
+        QTest.mousePress(button, Qt.LeftButton)
+        self.meanwhile(lambda there: there.remove_concert(self.concert))
+        QTest.mouseRelease(button, Qt.LeftButton)
+        self.app.processEvents()
+        self.assertNotIn("加曲目", self.words_on(self.window))
+        self.assertIn("這場已經被別台電腦刪掉了", " ".join(self.words_on(self.window)))
+
+    def test_the_menu_deletes_the_concert_it_was_opened_for(self):
+        self.click(self.window, "更多")
+        self.meanwhile(lambda there: there.remove_concert(self.concert))
+        left = [entry.id for entry in self.core.view.concerts.entries]
+        self.pick_from_menu("刪除這場")
+        self.assertEqual([entry.id for entry in self.core.view.concerts.entries], left)
+
+    def test_what_is_half_typed_for_a_piece_that_vanished_goes_nowhere(self):
+        field = next(each for each in self.window.findChildren(QLineEdit) if each.accessibleName() == "指揮" and each.isVisible())
+        field.setFocus()
+        self.type_words(field, "客席指揮")
+        self.meanwhile(lambda there: there.remove_from_program([self.rows[0]]))
+        QTest.keyClick(field, Qt.Key_Return)
+        self.app.processEvents()
+        self.assertEqual([row.conductor for row in self.core.view.concerts.concert(self.concert).rows], ["", ""])
+
+    def test_a_piece_deleted_while_picking_is_no_longer_picked(self):
+        self.click(self.window, "加曲目")
+        piece = next(piece for piece in self.core.view.pieces if piece.movements)
+        self.click_words(self.window, "譜庫的曲目", piece.title)
+        self.assertTrue(self.button(self.window, f"加入 {len(piece.movements)} 首").isEnabled())
+        self.meanwhile(lambda there: there.remove_piece(piece.id))
+        self.assertFalse(self.button(self.window, "加入").isEnabled())
 
 
 class TestLayout(ConcertsWindowCase):
