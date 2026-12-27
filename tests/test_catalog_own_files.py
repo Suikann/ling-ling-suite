@@ -2,6 +2,7 @@
 """
 不在譜庫資料夾裡的 Drive 檔是人自己的：刪除、換譜、拿回來都不動它；泠靈自己的照樣丟、照樣換
 """
+import itertools
 import os
 import sys
 import unittest
@@ -10,6 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PARTS_PAGE
+from core.catalog_errors import CatalogErrorKind
 from core.catalog_status import StatusKind, Why
 from tests.catalog_core_case import GoogleCoreTestCase, add_places
 from tests.test_catalog_thrown import ThrownCase
@@ -204,6 +206,50 @@ class TestFolderMovedOut(OwnFilesCase):
         self.core.take_back(self.core.thrown[0].mark)
         self.settle()
         self.assert_theirs_unchanged(self.theirs)
+
+
+class TestWhileWaiting(OwnFilesCase):
+    """達到用量上限，等著再送的時候人搬走了：等之前問到的不算數"""
+
+    def setUp(self):
+        self.while_waiting = lambda: None
+        super().setUp()
+
+    def connect(self, sheets=None):
+        """等的時候做 while_waiting"""
+        self.jobs.sleep = lambda _seconds: self.while_waiting()
+        return super().connect(sheets)
+
+    def test_every_request_that_has_to_wait(self):
+        """刪譜、換譜、改名的每一個請求各等一次；搬走的是那一份，或整個資料夾"""
+        voice = lambda: self.piece.voices[0].part_id
+        for name, act in (
+            ("刪譜", lambda: self.core.drop_score(voice())),
+            ("換譜", lambda: self.core.put_score(self.piece.id, "", voice(), self.new_score())),
+            ("改名", lambda: self.core.rename_voice(voice(), "高笛")),
+        ):
+            for level in ("檔", "資料夾"):
+                for number in itertools.count(1):
+                    with self.subTest(name=name, level=level, number=number):
+                        self.doCleanups()
+                        self.setUp()
+                        file_id, waited = self.file_of(), []
+                        moved = file_id if level == "檔" else self.google.drive.file(file_id).parents[0]
+
+                        def move_away() -> None:
+                            """等的時候人搬走"""
+                            if not waited:
+                                self.google.drive.move(moved, self.google.drive.add_folder("我的譜"))
+                                waited.append(self.outside_library())
+                        self.while_waiting = move_away
+                        self.google.fail_at(self.google.requests + number, CatalogErrorKind.RATE_LIMITED)
+                        act()
+                        self.jobs.advance(120)
+                        if not waited:
+                            break
+                        if not self.google.drive.file(file_id).trashed or self.acts.late:  # 等之前就丟好的不算
+                            self.assert_theirs_unchanged(waited[0])
+                self.assertGreater(number, 5, (name, level))
 
 
 class TestTheWholeLibraryInTheTrash(OwnFilesCase):
