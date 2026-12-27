@@ -16,7 +16,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import pymupdf
 
 from core.catalog_constants import SHEET_PARTS
-from core.catalog_cuts import CUT_DAYS
+from core.catalog_cuts import CUT_DAYS, add_combined
+from core.catalog_errors import CatalogErrorKind
+from core.catalog_status import StatusKind
+from core.catalog_trouble import TroubleKind
 from core.cutting import SCORE_VOICE
 from core.import_draft import FileKind
 from core.locale import LOCALE_ZH_TW
@@ -26,6 +29,7 @@ from services.catalog_core import CatalogCore
 from services.file_service import FileService
 from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase
 from tests.failing_writes import Crash, CrashingWrites, FailingWrites
+from tests.stocked_catalog import Stocked, StockedMovement, stock
 from tests.synthetic_pdfs import file_digest, numbered_pdf, shared_pdf
 
 VOICES = ("梆笛", "高笙", "柳琴", "高胡", "二胡")
@@ -435,6 +439,47 @@ class TestCuttingAVoice(CutCase):
             self.core.cuts.open(missing.part_id, 1)
 
 
+class TestInOneMovement(CutCase):
+    """樂章各切各的"""
+
+    def test_a_cut_stays_in_its_own_movement(self):
+        stock(self.catalog, Stocked("春天", movements=(
+            StockedMovement("I", "杜鵑花開", ("梆笛", "高胡"), ("梆笛", "高胡")), StockedMovement("II", "水鄉綠野", ("梆笛", "高胡"), ("梆笛",)),
+        )))
+        core = self.open()
+        entry, = core.view.pieces
+        first, second = entry.movements
+        part = core.view.piece(entry.id, first.id).voices[0].part_id
+        md5 = core._store.keep(numbered_pdf(os.path.join(self.outside, "一.pdf"), "P", pages=4)).md5
+        edition_id = core._state.rows[SHEET_PARTS][part]["edition_id"]
+        core._change(lambda edits: add_combined(edits, edition_id, first.id, md5))
+        before = core.view.piece(entry.id, second.id)
+        combined, = core.view.piece(entry.id, first.id).combined
+        self.assertEqual(before.combined, ())
+        core.take_cut(self.cut(core, combined.part_id, 3, pages=4))
+        self.assertEqual([voice.missing for voice in core.view.piece(entry.id, first.id).voices], [False, False])
+        self.assertEqual(core.view.piece(entry.id, second.id), before)
+        self.assertEqual(core.undo().spot.movement_id, first.id)
+
+
+class TestStored(CutCase):
+    """存在這台電腦的樣子"""
+
+    def test_what_a_newer_version_stored_is_not_opened(self):
+        core = self.open()
+        piece = self.with_combined(core)
+        core.take_cut(self.cut(core, piece.combined[0].part_id, 2))
+        path = os.path.join(self.catalog, "catalog.json")
+        with open(path, encoding="utf-8") as f:
+            stored = json.load(f)
+        for place in (stored["cuts"][0], stored["cuts"][0]["cutting"]):
+            place["strange"] = 1
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(stored, f)
+            self.assertIs(self.open().trouble.kind, TroubleKind.NEWER)
+            del place["strange"]
+
+
 class TestThirtyDays(CutCase):
     """切法與合併譜只留 30 天"""
 
@@ -487,6 +532,31 @@ class TestOnGoogle(GoogleCoreTestCase, CutCase):
         # 切法只在切的那一台：別台從那一份自己切起
         self.assertEqual(other.cuts.open(piece.voices[0].part_id, 1).source, other.view.piece(piece.id).voices[0].md5)
         self.assert_same_as_google(core)
+
+    def test_a_score_taken_away_while_being_sent_comes_back_as_the_same_file(self):
+        """剛切好、傳到了但沒收到回應的時候又改切法，再復原：Drive 上不會多出一份"""
+        for request in range(1, 12):
+            self.setUp()
+            core = self.started("甲")
+            piece = self.with_combined(core, voices=("梆笛", "高笙"))
+            self.jobs.advance(60)
+            core.take_cut(self.cut(core, piece.combined[0].part_id, 3))
+            self.google.fail_at(self.google.requests + request, CatalogErrorKind.OFFLINE, applied=True)
+            for _time in range(30):
+                self.jobs.step() if self.jobs.busy else self.jobs.advance(1)
+                if core.status.kind is StatusKind.OFFLINE or core.status.troubles:
+                    break
+            draft = core.cuts.open(piece.voices[0].part_id, 8)
+            core.take_cut(replace(draft, cutting=draft.cutting.with_voice(2, "")))
+            core.undo()
+            self.jobs.advance(120)
+            core.start()
+            self.jobs.advance(120)
+            names = [file.name for file in self.google.drive.everything() if file.md5 and "月夜" in file.name]
+            with self.subTest(request=request):
+                self.assertEqual(sorted(names), sorted(set(names)))
+                self.assertEqual(core.status.unsent, 0)
+                self.assertEqual(self.pages(self.started("乙"), piece.id), {"總譜": "1 2", "梆笛": "1 2", "高笙": "3 4 5 6 7 8"})
 
     def test_cutting_again_sends_only_what_changed(self):
         core = self.started("甲")

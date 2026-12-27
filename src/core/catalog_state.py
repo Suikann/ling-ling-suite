@@ -53,7 +53,7 @@ class CatalogState:
         name: Google 上的譜庫叫什麼；只在這台電腦的、還不知道的是空字串
         base: 上次同步時的樣子存在哪個檔（services/local_catalog.py）；還沒讀過 Google 時是空字串
         uploads: 這台電腦放的、內容還沒到 Drive 的分譜 → 要放在哪個 Drive 檔；還沒要到 ID 的是空字串（core/catalog_unsent_scores.py）。
-            刪掉的分譜（不管哪一台刪的）→ 它原本的檔，放回來時才接得上
+            刪掉的分譜、只拿掉了譜的聲部（不管哪一台拿掉的）→ 它原本的檔，放回來時才接得上
         folders: 要建的資料夾 → 預先要到的 Drive ID；建好就拿掉（「樂譜」的留著，下次要建時用）
         sent: 上次送出去、還不知道有沒有寫進去的（core/catalog_unsent.py 的 Outgoing.sent）；只有那幾欄
         known_on_drive: 換過內容、試算表還沒寫的分譜 → 登記的那個 Drive 檔裡可能是哪些內容：換之前的，與這台電腦放過的；
