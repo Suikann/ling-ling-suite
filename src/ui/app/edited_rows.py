@@ -332,7 +332,7 @@ class EditedRows(DrawnList):
             if not self._carried:
                 self.pick_up(key)
             self._step(1 if event.key() == Qt.Key_Down else -1)
-            self.scrollToItem(self.item(self._gaps[self._gap].row))
+            self.scrollToItem(self.item(max(self._gaps[self._gap].row, 0)))
             self.viewport().update()
         else:
             return bool(self._carried)
