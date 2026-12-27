@@ -21,6 +21,7 @@ from core.catalog_constants import (
     REGISTER, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
 from core.catalog_merge import Merged, merged
+from core.catalog_owners import owner_of
 from core.catalog_rows import Row, Rows
 
 
@@ -197,9 +198,8 @@ def unsent_places(
 
 def _place(sheet: str, row_id: str, row: Row, rows: Rows) -> Place:
     """一列算哪一處：曲目的事都算在那首曲目"""
-    if sheet in (SHEET_EDITIONS, SHEET_MOVEMENTS):
-        return SHEET_PIECES, row["piece_id"]
-    if sheet == SHEET_DURATIONS:
-        return SHEET_PIECES, row["piece_id"] or rows[SHEET_EDITIONS].get(row["edition_id"], {}).get("piece_id", "")
+    if sheet in (SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_DURATIONS):
+        parent, owner_id = owner_of(sheet, row) or (SHEET_PIECES, "")
+        return SHEET_PIECES, owner_id if parent == SHEET_PIECES else rows[parent].get(owner_id, {}).get("piece_id", "")
     return sheet, row_id
 

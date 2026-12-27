@@ -26,9 +26,13 @@ from core.constants import OrchestraType
 from core.models import Headcount
 from core.score_order import orchestra_of, section_names
 from core.shared_sections import SharedSections, put_section
-from core.voice_names import instrument_key
 
 Rows = List[Tuple[int, Part]]  # 分譜的列號與列
+
+
+def may_go_to(section: str, target: str) -> bool:
+    """在 section 的聲部能不能放進 target 那一段；已經有聲部組的不能放進「未設定」（都以空字串表示未設定）"""
+    return bool(target) or not section
 
 
 class NotThere(Exception):
@@ -52,9 +56,10 @@ def add_voice(edits: SheetEdits, piece_id: str, movement_id: str, name: str, bes
 
     Raises:
         NotThere: 曲目或樂章已經不在
+        ValueError: 名稱空白
     """
-    edition_id = _edition(edits, piece_id, movement_id)
-    part_id = edits.add(SHEET_PARTS, {"edition_id": edition_id, "movement_id": movement_id, "instrument_name": name.strip()})
+    name, edition_id = _named(name), _edition(edits, piece_id, movement_id)
+    part_id = edits.add(SHEET_PARTS, {"edition_id": edition_id, "movement_id": movement_id, "instrument_name": name})
     edits.show_changes()
     _Sheet(edits, edition_id, movement_id).gather({part_id}, beside)
     return part_id
@@ -65,10 +70,11 @@ def rename_voice(edits: SheetEdits, part_id: str, name: str) -> None:
 
     Raises:
         NotThere: 聲部已經不在
+        ValueError: 名稱空白
     """
-    row, part = _part(edits, part_id)
+    name, (row, part) = _named(name), _part(edits, part_id)
     before = _Sheet(edits, part.edition_id, part.movement_id).section_of(part)
-    edits.set(SHEET_PARTS, row, "instrument_name", name.strip())
+    edits.set(SHEET_PARTS, row, "instrument_name", name)
     edits.show_changes()
     sheet = _Sheet(edits, part.edition_id, part.movement_id)
     if sheet.section_of(_part(edits, part_id)[1]) != before:
@@ -102,7 +108,7 @@ def move_voice(edits: SheetEdits, part_id: str, follows: str, section: str) -> i
         edits: 這次改動
         part_id: 移哪一個
         follows: 移到哪個聲部後面（分譜的編號）；最前面為空字串
-        section: 移到哪個聲部組；空字串是「未設定」那一段，不換組
+        section: 移到哪個聲部組；空字串是「未設定」那一段，已經有聲部組的不能放（may_go_to），不動
 
     Returns:
         換了聲部組時，有幾首曲目的這種樂器一起換（連同這一首）；沒有換組時是 0
@@ -112,7 +118,10 @@ def move_voice(edits: SheetEdits, part_id: str, follows: str, section: str) -> i
     """
     _row, part = _part(edits, part_id)
     sheet = _Sheet(edits, part.edition_id, part.movement_id)
-    if not section or section == sheet.section_of(part):
+    now = sheet.section_of(part)
+    if not may_go_to(now, section):
+        return 0
+    if section == now:
         sheet.put({part_id}, follows)
         return 0
     sheet.put(sheet.same_instrument(part), follows)
@@ -169,13 +178,13 @@ def use_preset(edits: SheetEdits, piece_id: str, movement_id: str, voices: Seque
 
 
 def typed_headcount(words: str) -> Headcount:
-    """人在樂器表打的人數：「2」「1-2」「2↑」「2 以上」，可有可無的「0-1」；後面寫了「人」也認，空白是拿掉
+    """人在樂器表打的人數：「2」「1-2」「2↑」「2 以上」，可有可無的「0-1」；寫了「人」也認（「2 人以上」），空白是拿掉
 
     Raises:
         ValueError: 看不懂；單獨的 0 也是，樂譜上沒有不要人的聲部
     """
-    headcount = Headcount.parse(words.strip().removesuffix("人"))
-    if headcount.minimum is not None and not headcount.filled:
+    headcount = Headcount.parse(words.replace("人", ""))
+    if words.strip() and not headcount.filled:
         raise ValueError(f"not a headcount: {words}")
     return headcount
 
@@ -203,8 +212,8 @@ class _Sheet:
 
     def same_instrument(self, part: Part) -> Set[str]:
         """這一處跟它同一種樂器的聲部，連同它自己"""
-        key = instrument_key(part.instrument_name)
-        return {each.id for _row, each in self.parts if instrument_key(each.instrument_name) == key}
+        same = self._shared.instrument_of(part.instrument_name)
+        return {each.id for _row, each in self.parts if self._shared.instrument_of(each.instrument_name) == same}
 
     def put(self, moving: Set[str], follows: str) -> None:
         """把幾個聲部移到一個聲部後面，照原本的先後
@@ -274,6 +283,17 @@ class _Sheet:
 
 # --- 找到要改的 ---
 
+def _named(name: str) -> str:
+    """聲部名稱，去掉前後空白
+
+    Raises:
+        ValueError: 空白
+    """
+    if not name.strip():
+        raise ValueError("a voice needs a name")
+    return name.strip()
+
+
 def _parts(edits: SheetEdits, **wanted: str) -> Rows:
     """這幾欄是這些值的分譜列連同列號；整個譜庫的分譜有幾千列，只換成要的那幾列"""
     names = SHEET_HEADERS[SHEET_PARTS]
@@ -317,12 +337,13 @@ def _choose_section(edits: SheetEdits, sheet: _Sheet, part: Part, section: str) 
         part: 哪個聲部
         section: 換到哪個聲部組
     """
-    key, places = instrument_key(part.instrument_name), _voices_of_places(edits)
+    shared, places = SharedSections(edits.tables), _voices_of_places(edits)
+    same = shared.instrument_of(part.instrument_name)
     pieces = {edition.id: edition.piece_id for edition in read_models(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)}
     put_section(edits, part.instrument_name, sheet.orchestra, section)
     return len({
         pieces.get(edition_id) for (edition_id, _movement_id), voices in places.items()
-        if any(instrument_key(voice) == key for voice in voices) and orchestra_of(voices) is sheet.orchestra
+        if any(shared.instrument_of(voice) == same for voice in voices) and orchestra_of(voices) is sheet.orchestra
     } - {None})
 
 

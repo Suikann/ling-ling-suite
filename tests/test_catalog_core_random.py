@@ -28,7 +28,7 @@ from core.catalog_constants import NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_PARTS,
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_rows import Rows, numbered_records
 from core.catalog_status import StatusKind
-from core.catalog_trees import above
+from core.catalog_owners import owners_of
 from tests.catalog_core_case import GoogleCoreTestCase, score_folder
 from tests.failing_writes import Crash, CrashingWrites
 from tests.synthetic_pdfs import numbered_pdf
@@ -214,7 +214,7 @@ class Computer:
                 if number is not None:
                     edits.delete(sheet, number)
             elif after is None:
-                if number is None and all(each in there for each in above(sheet, before)):
+                if number is None and all(each in there for each in owners_of(sheet, before)):
                     edits.add(sheet, before)
             elif now is not None:
                 for key in before:

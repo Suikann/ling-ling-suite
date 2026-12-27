@@ -24,6 +24,7 @@ from core.catalog_constants import (
 from core.catalog_durations import PieceDurations, keep_durations
 from core.catalog_edits import SheetEdits
 from core.catalog_models import Duration, Edition, Movement, Part, Piece
+from core.catalog_owners import owner_of
 from core.catalog_pages import CatalogContent, LinkedText, PageRow, is_score_row
 from core.catalog_rows import numbered_models, numbered_records, read_models
 from core.catalog_sync import spreadsheet_voice_records
@@ -55,14 +56,13 @@ def belongings(records: Mapping[str, Sequence[Mapping[str, str]]], piece_id: str
         records: PIECE_SHEETS 各工作表的紀錄；還沒建立的可以沒有
         piece_id: 曲目的編號
     """
-    editions = {r["id"] for r in records.get(SHEET_EDITIONS, ()) if r["piece_id"] == piece_id}
-    return {
-        SHEET_PIECES: {piece_id},
-        SHEET_EDITIONS: editions,
-        SHEET_MOVEMENTS: {r["id"] for r in records.get(SHEET_MOVEMENTS, ()) if r["piece_id"] == piece_id},
-        SHEET_PARTS: {r["id"] for r in records.get(SHEET_PARTS, ()) if r["edition_id"] in editions},
-        SHEET_PERFORMANCES: {r["id"] for r in records.get(SHEET_PERFORMANCES, ()) if r["piece_id"] == piece_id},
-    }
+    found = {SHEET_PIECES: {piece_id}}
+    for sheet in (SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS):
+        found[sheet] = {
+            r["id"] for r in records.get(sheet, ()) if (owner := owner_of(sheet, r)) and owner[1] in found.get(owner[0], ())
+        }
+    found[SHEET_PERFORMANCES] = {r["id"] for r in records.get(SHEET_PERFORMANCES, ()) if r["piece_id"] == piece_id}
+    return found
 
 
 # --- 曲目總覽 ---

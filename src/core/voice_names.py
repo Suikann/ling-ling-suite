@@ -30,6 +30,7 @@ _Value = TypeVar("_Value")
 _SEPARATORS = "-_.、()[]{}【】〔〕「」『』《》〈〉"
 _SEPARATOR_RUN = re.compile(f"[\\s{re.escape(_SEPARATORS)}]+")
 _TRAILING_SEPARATORS = re.compile(f"{_SEPARATOR_RUN.pattern}$")
+_BRACKETED = re.compile(r"[(\[{【〔].*$")
 _ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10}
 _CHINESE = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 _TRAILING_DIGITS = re.compile(r"[0-9]+$")
@@ -45,7 +46,7 @@ def voice_key(name: str) -> VoiceKey:
     Returns:
         （去掉結尾編號、正規化後的樂器部分，結尾編號；沒有編號時為 None）
     """
-    text = unicodedata.normalize("NFKC", name).casefold()
+    text = _folded(name)
     text = _TRAILING_SEPARATORS.sub("", text)
     stem, number = _split_number(text)
     return _SEPARATOR_RUN.sub("", stem), number
@@ -72,6 +73,25 @@ def instrument_name(name: str) -> str:
         if prefix and voice_key(prefix) == (stem, None):
             return prefix
     return name
+
+
+def bare_instrument_key(name: str) -> str:
+    """聲部是哪種樂器的比對鍵，連後面的括號與每一個結尾編號都去掉：「新笛 I、II」跟「新笛」相同，「揚琴（線譜）」跟「揚琴」相同
+
+    聲部組對照用（core/shared_sections.py）；是不是同一個聲部仍看 voice_key。
+    """
+    text = _folded(name).replace(",", "、")
+    text, number = _BRACKETED.sub("", text) or text, 0
+    while number is not None:
+        text, number = _split_number(_TRAILING_SEPARATORS.sub("", text))
+    return _SEPARATOR_RUN.sub("", text)
+
+
+def bare_instrument_name(name: str) -> str:
+    """聲部是哪種樂器，保留原本的寫法：「新笛 I、II」→「新笛」、「揚琴（線譜）」→「揚琴」"""
+    name, key = name.strip(), bare_instrument_key(name)
+    prefixes = (_TRAILING_SEPARATORS.sub("", name[:end]) for end in range(1, len(name) + 1))
+    return next((prefix for prefix in prefixes if prefix and _SEPARATOR_RUN.sub("", _folded(prefix)) == key), name)
 
 
 def same_instrument(a: str, b: str) -> bool:
@@ -118,6 +138,11 @@ def match_by_voice(pairs: Iterable[Tuple[str, _Value]], names: Iterable[str]) ->
     for name, value in pairs:
         values.setdefault(voice_key(name), value)
     return [values.get(voice_key(name)) for name in names]
+
+
+def _folded(name: str) -> str:
+    """全形轉半形、不分大小寫"""
+    return unicodedata.normalize("NFKC", name).casefold()
 
 
 def _split_number(text: str) -> Tuple[str, Optional[int]]:

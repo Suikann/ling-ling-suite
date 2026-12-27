@@ -16,30 +16,12 @@
 from dataclasses import replace
 from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
-from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_LOANS, SHEET_MOVEMENTS,
-    SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS,
-)
+from core.catalog_conflicts import Place
+from core.catalog_constants import SHEET_COMPOSERS, SHEET_PIECES, STAMPS
 from core.catalog_merge import merged, ordering
+from core.catalog_owners import OWNED_SHEETS, owner_of, owners_of, uses_of
 from core.catalog_rows import Row, Rows
 from core.catalog_steps import RowChange, Spot, Step
-
-RowKey = Tuple[str, str]  # 工作表，編號
-
-# 每張工作表的一列屬於誰（欄，工作表）：屬於的那一列不在了，它也看不到
-_OWNERS: Mapping[str, Tuple[str, str]] = {
-    SHEET_EDITIONS: ("piece_id", SHEET_PIECES), SHEET_MOVEMENTS: ("piece_id", SHEET_PIECES),
-    SHEET_PARTS: ("edition_id", SHEET_EDITIONS), SHEET_DURATIONS: ("piece_id", SHEET_PIECES),
-    SHEET_LOANS: ("edition_id", SHEET_EDITIONS), SHEET_CONCERT_HEADCOUNTS: ("performance_id", SHEET_PERFORMANCES),
-}
-# 還用到哪一列：用到的那一列不能拿掉
-_USES: Mapping[str, Tuple[Tuple[str, str], ...]] = {
-    **{sheet: (owner,) for sheet, owner in _OWNERS.items()},
-    SHEET_PIECES: (("composer_id", SHEET_COMPOSERS),),
-    SHEET_PARTS: (_OWNERS[SHEET_PARTS], ("movement_id", SHEET_MOVEMENTS)),
-    SHEET_PERFORMANCES: (("piece_id", SHEET_PIECES), ("concert_id", SHEET_CONCERTS), ("movement_id", SHEET_MOVEMENTS)),
-    SHEET_CONCERT_HEADCOUNTS: (_OWNERS[SHEET_CONCERT_HEADCOUNTS], ("part_id", SHEET_PARTS)),
-}
 
 
 class Reverted(NamedTuple):
@@ -107,9 +89,13 @@ def _neighbours(sheet: str, found: Sequence[RowChange], old: Mapping[str, Row], 
 
 
 def joined(first: Step, second: Step) -> Step:
-    """接連的兩步當成一步；改在哪裡照前面那一步"""
+    """兩步當成一步；改在哪裡、認它用的編號都照前面那一步"""
     changes = {(change.sheet, change.row_id): change for change in first.changes}
+    # 前面那一步刪掉的列原本接在誰後面 → 刪掉的那一列；後面那一步的「接在誰後面」是刪掉它之後看的，要換回原本的
+    gone = {(change.sheet, change.follows): change.row_id for change in first.changes if change.after is None}
     for change in second.changes:
+        while change.after is None and (change.sheet, change.follows) in gone:
+            change = change._replace(follows=gone[(change.sheet, change.follows)])
         key = change.sheet, change.row_id
         early = changes.get(key)
         if early is None:
@@ -121,7 +107,7 @@ def joined(first: Step, second: Step) -> Step:
             del changes[key]
         else:
             changes[key] = RowChange(*key, before, after, early.follows if early.is_whole else change.follows)
-    return Step(first.spot, tuple(changes.values()))
+    return replace(first, changes=tuple(changes.values()))
 
 
 def with_merged_composers(steps: Sequence[Step], before: Rows, after: Rows) -> Tuple[Step, ...]:
@@ -156,7 +142,7 @@ def reverted(step: Step, rows: Rows) -> Reverted:
         step: 要改回去的一步
         rows: 現在的內容
     """
-    skipped: Set[RowKey] = set()
+    skipped: Set[Place] = set()
     changes: Dict[str, List[RowChange]] = {}
     for change in step.changes:
         changes.setdefault(change.sheet, []).append(change)
@@ -181,14 +167,42 @@ def reverted(step: Step, rows: Rows) -> Reverted:
             row_id: found[sheet].get(row_id, row) for row_id, row in rows[sheet].items()
             if row_id in found[sheet] or (sheet, row_id) in kept
         }
-    for sheet, (column, parent) in _OWNERS.items():
-        lost = {
-            row_id for row_id, row in found[sheet].items() if row_id not in rows[sheet] and row[column] not in found[parent]
-        }
-        if lost:
-            found[sheet] = {row_id: row for row_id, row in found[sheet].items() if row_id not in lost}
-            skipped |= {(sheet, row_id) for row_id in lost}
+    _without_lost(rows, found, skipped)
     return Reverted(found, len(skipped))
+
+
+def _without_lost(rows: Rows, found: Dict[str, Mapping[str, Row]], skipped: Set[Place]) -> None:
+    """改回去之後指到的那一列已經不在時：主人不在的不拿回來，只是用到的留現在的值，都算沒有動
+
+    Args:
+        rows: 現在的內容
+        found: 改回去之後的內容，改在這裡
+        skipped: 沒有動的，加在這裡
+    """
+    def is_there(key: Place) -> bool:
+        """改回去之後有沒有這一列"""
+        return key[1] in found[key[0]]
+    for sheet in dict.fromkeys((*OWNED_SHEETS, *found)):  # 上層的先看：版本不拿回來，它的分譜也不拿回來
+        side, kept = found[sheet], {}
+        for row_id, row in side.items():
+            now = rows[sheet].get(row_id)
+            if row is now:
+                continue
+            if now is None and not all(is_there(owner) for owner in owners_of(sheet, row)):
+                skipped.add((sheet, row_id))
+                kept[row_id] = None
+                continue
+            missing = {
+                column: now[column] if now else "" for column, key in uses_of(sheet, row)
+                if not is_there(key) and (now is None or now[column] != row[column])
+            }
+            if missing:
+                skipped.add((sheet, row_id))
+                kept[row_id] = {**row, **missing}
+        if kept:
+            found[sheet] = {
+                row_id: kept.get(row_id, row) for row_id, row in side.items() if kept.get(row_id, row) is not None
+            }
 
 
 def _is_gone(change: RowChange, rows: Mapping[str, Row]) -> bool:
@@ -249,14 +263,17 @@ def _placed(
     if not back:
         return result
     order = list(result)
-    for change in back:
+    while back:
+        # 接著的那一列也要拿回來的，等它先回來；那一列已經不在的放最後
+        change = next((each for each in back if not each.follows or each.follows in result), back[0])
+        back.remove(change)
         above = order.index(change.follows) if change.follows in result else len(order) if change.follows else -1
         order.insert(above + 1, change.row_id)
         result[change.row_id] = side[change.row_id]
     return {row_id: result[row_id] for row_id in order}
 
 
-def _still_used(step: Step, rows: Rows, found: Rows, skipped: Set[RowKey]) -> Set[RowKey]:
+def _still_used(step: Step, rows: Rows, found: Rows, skipped: Set[Place]) -> Set[Place]:
     """新增的列改回去時不能拿掉的：別台電腦已經用到它，或改過它底下的
 
     匯入一首之後別台電腦填了它的人數，復原時整首留著，不是只剩那一個聲部，也不留下找不到曲目的列。
@@ -274,17 +291,15 @@ def _still_used(step: Step, rows: Rows, found: Rows, skipped: Set[RowKey]) -> Se
     if not removed:
         return set()
 
-    def top(key: RowKey) -> RowKey:
+    def top(key: Place) -> Place:
         """這一列屬於這一步新增的哪一列；上面沒有時是它自己"""
-        sheet, row_id = key
-        column, parent = _OWNERS.get(sheet, ("", ""))
-        owner = (parent, rows[sheet][row_id][column]) if parent else key
-        return top(owner) if owner != key and owner in removed else key
+        owner = owner_of(key[0], rows[key[0]][key[1]])
+        return top(owner) if owner in removed else key
 
-    def used_by(sheet: str, row: Row) -> Set[RowKey]:
-        """這一列用到的、要拿掉的列"""
-        return {(parent, row[column]) for column, parent in _USES.get(sheet, ()) if (parent, row[column]) in removed}
-    held = {key for sheet in _USES for row in found[sheet].values() for key in used_by(sheet, row)}
+    def used_by(sheet: str, row: Row) -> Set[Place]:
+        """這一列屬於、用到的，要拿掉的列"""
+        return {*owners_of(sheet, row), *(key for _column, key in uses_of(sheet, row))} & removed
+    held = {key for sheet, side in found.items() for row in side.values() for key in used_by(sheet, row)}
     tops = {top(key) for key in held}
     kept = {key for key in removed if top(key) in tops}
     for sheet, row_id in tuple(kept):

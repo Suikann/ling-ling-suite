@@ -12,7 +12,7 @@ from core.locale import phrase
 from core.preset_sheets import PresetSheet
 from core.sections import section_label
 from core.voice_edits import NotThere, typed_headcount
-from core.voice_names import instrument_name
+from core.voice_names import bare_instrument_name
 from services.catalog_core import CatalogCore
 from ui.app.messages import Notice
 from ui.app.parts import MenuEntry, open_menu
@@ -105,7 +105,7 @@ class SheetEditor(QObject):
         if pieces:
             key = "library.section.moved.everywhere" if pieces > 1 else "library.section.moved"
             self._window.say(phrase(
-                key, instrument=instrument_name(voice.name), section=section_label(section), count=pieces,
+                key, instrument=bare_instrument_name(voice.name), section=section_label(section), count=pieces,
             ), undoable=True)
 
     def _use_preset(self, preset: PresetSheet):

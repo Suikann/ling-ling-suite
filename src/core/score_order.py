@@ -67,6 +67,8 @@ _PLACES: Dict[OrchestraType, Dict[str, Tuple[int, int]]] = {
     }
     for orchestra, sections in _SCORE_ORDER.items()
 }
+# 另一個名稱的比對鍵 → 表上那個名稱的
+_COMMON_KEYS = {instrument_key(other): instrument_key(name) for other, name in {**ENGLISH_NAMES, **_OTHER_NAMES}.items()}
 _BRACKETED = re.compile(r"[（(\[【〔].*$")
 # 只有國樂團才有的聲部組；大提琴、鼓兩種樂團都有，看不出來
 _ONLY_CHINESE = ("吹管", "彈撥", "拉弦")
@@ -79,6 +81,11 @@ def section_of(voice: str, orchestra: OrchestraType) -> str:
         return _SCORE_ORDER[orchestra][_PLACES[orchestra][found][0]][0]
     detected = detect_section(voice, orchestra)
     return "" if detected == OTHER_SECTION else detected
+
+
+def common_key(key: str) -> str:
+    """同一種樂器的另一個名稱換成表上的：「低革胡」是倍革胡，「Flute」是長笛；其他的照原樣（都是樂器的比對鍵）"""
+    return _COMMON_KEYS.get(key, key)
 
 
 def listed_instruments() -> Tuple[str, ...]:

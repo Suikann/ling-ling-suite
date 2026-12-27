@@ -95,9 +95,8 @@ class Travelled:
 
 
 class _Together(threading.local):
-    """這個執行緒是不是在「算一步」的那一段裡（one_step），與目前併成的那一步"""
-    is_open = False
-    step: Optional[Step] = None
+    """這個執行緒在「算一步」的那一段裡時，併成的那一步以它認出來（one_step）；不在時是空字串"""
+    mark = ""
 
 
 @dataclass(frozen=True)
@@ -141,6 +140,7 @@ class CatalogCore:
         self._store = LocalCatalog(folder, files)
         self._lock = threading.Lock()
         self._turns, self._together = 0, _Together()
+        self._unfinished_steps: Set[str] = set()  # 還在做的那幾步（Step.mark）
         self._listeners: List[Callable[[], None]] = []
         self._status_listeners: List[Callable[[], None]] = []
         opened = self._store.open(locale)
@@ -383,8 +383,14 @@ class CatalogCore:
 
     @property
     def can_undo(self) -> bool:
-        """有沒有可以復原的"""
-        return bool(self._state.steps) and not self._read_only
+        """有沒有可以復原的；最近的那一步還在做（one_step）時要等它做完"""
+        return bool(self._state.steps) and not self.is_in_step and not self._read_only
+
+    @property
+    def is_in_step(self) -> bool:
+        """最近的那一步還在做，做完才能復原，不會只拿掉一半"""
+        steps = self._state.steps
+        return bool(steps) and steps[-1].mark in self._unfinished_steps
 
     @property
     def can_redo(self) -> bool:
@@ -416,16 +422,30 @@ class CatalogCore:
     def one_step(self) -> Iterator[None]:
         """這一段裡在同一個執行緒做的幾件事，復原時算一步；每一件照樣做完就寫下
 
+        那一步排在它開始的地方：這段時間別的執行緒改的（例如背後匯入時人在畫面上改）各是一步，排在它後面。
+
         例如一次匯入幾十首：with core.one_step(): …
         """
-        if self._together.is_open:
+        if self._together.mark:
             yield  # 已經在另一段裡面，跟著它算
             return
-        self._together.is_open, self._together.step = True, None
+        mark = self._together.mark = _random_id()
+        self._unfinished_steps.add(mark)
         try:
             yield
         finally:
-            self._together.is_open, self._together.step = False, None
+            self._together.mark = ""
+            self._unfinished_steps.discard(mark)
+            self._tell_status()
+
+    def _with_step(self, step: Step) -> Tuple[Step, ...]:
+        """記下剛做的一步；在「算一步」的那一段裡時，併進那一段的那一步"""
+        steps, mark = self._state.steps, self._together.mark
+        place = next((place for place, each in enumerate(steps) if mark and each.mark == mark), None)
+        if place is None:
+            return (*steps, replace(step, mark=mark))[-STEPS_KEPT:]
+        both = joined(steps[place], step)
+        return (*steps[:place], *(() if both.is_empty else (both,)), *steps[place + 1:])
 
     def _travel(self, is_undo: bool) -> Optional[Travelled]:
         """復原或重做一步：這一步從一邊拿出來，真的改掉了什麼放進另一邊；早就跟改之前一樣的跳過"""
@@ -433,7 +453,7 @@ class CatalogCore:
         with self._lock:
             steps, others = (self._state.steps, self._state.undone) if is_undo else (self._state.undone, self._state.steps)
             rows, done = self._state.rows, None
-            while steps and done is None:
+            while steps and done is None and steps[-1].mark not in self._unfinished_steps:
                 steps, step = steps[:-1], steps[-1]
                 rows, skipped = reverted(step, self._state.rows)
                 back = step_between(self._state.rows, rows, step.spot)
@@ -480,14 +500,8 @@ class CatalogCore:
             if state == self._state:
                 self._look_over()  # 壞掉的譜換成同一份好的，內容一樣，也要再傳
                 return result
-            steps, step = list(self._state.steps), step_between(self._state.rows, state.rows, spot(result))
-            if self._together.is_open:
-                before = next((each for each in steps if each is self._together.step), None)
-                if before is not None:
-                    steps.remove(before)
-                    step = joined(before, step)
-                self._together.step = step
-            self._keep_changed(replace(state, steps=(*steps, step)[-STEPS_KEPT:], undone=()))
+            step = step_between(self._state.rows, state.rows, spot(result))
+            self._keep_changed(replace(state, steps=self._with_step(step), undone=()))
         self._tell()
         self._tell_status()
         return result

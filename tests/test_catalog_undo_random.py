@@ -1,0 +1,181 @@
+# -*- coding: utf-8 -*-
+"""
+一台電腦亂改、一次做好幾件、復原、重做、關掉再開、寫不進去：每復原一步都要回到那一步之前的樣子，一列一格都一樣
+
+對照的是自己記的一串：每做一步就把存在這台電腦上的整份內容記下來。每一輪的先後由編號決定，失敗的那一輪以同一個編號重來。
+平常只跑 ROUNDS 輪；改了復原的規則之後在本機多跑一些：
+
+    python tests/test_catalog_undo_random.py 0 1000
+
+加了新的操作：在 ACTIONS 加一行。兩台電腦的亂數測試在 tests/test_catalog_undo.py 的 TestAtRandom。
+"""
+import json
+import os
+import random
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from core.catalog_import import PieceImport, VoiceImport
+from core.catalog_state import unpacked
+from core.models import Headcount
+from core.preset_sheets import PRESET_SHEETS
+from services.catalog_core import CatalogCore
+from tests.catalog_core_case import CoreTestCase
+from tests.failing_writes import FailingWrites
+
+# 跑幾輪（第 0 輪起），一輪幾步
+ROUNDS, STEPS = 25, 60
+VOICES = (
+    "二胡 I", "二胡 II", "二胡", "高胡", "梆笛", "口白", "木魚", "大提琴", "小提琴", "長笛", "新笛 I、II", "新笛", "揚琴（線譜）", "揚琴",
+    "Violoncello", "擊樂 I", "擊樂 II",
+)
+HEADCOUNTS = (Headcount(), Headcount(2), Headcount(1, 3), Headcount(2, None, True), Headcount(0, 1))
+
+
+class Turn:
+    """做一次隨便什麼：哪一個譜庫、哪一首、哪一列都由亂數挑"""
+
+    def __init__(self, core: CatalogCore, chance: random.Random, number: int):
+        """
+        Args:
+            core: 譜庫
+            chance: 亂數
+            number: 這一輪的第幾件，新的曲名用
+        """
+        self.core, self.chance, self.number = core, chance, number
+        pieces = core.view.pieces
+        self.piece = core.view.piece(chance.choice(pieces).id) if pieces else None
+        self.voice = chance.choice(self.piece.voices) if self.piece and self.piece.voices else None
+
+    def any_voice(self) -> str:
+        """這一首的哪一個聲部，或哪個都不是"""
+        return self.chance.choice(("", *(voice.part_id for voice in self.piece.voices)))
+
+    def any_section(self) -> str:
+        """這種樂團的哪個聲部組，或未設定"""
+        return self.chance.choice(("", *self.piece.sections, self.voice.section))
+
+
+# 每一種改動；沒有曲目、沒有聲部時改成匯入、新增
+ACTIONS = {
+    "import_piece": lambda turn: turn.core.import_piece(PieceImport(
+        f"第 {turn.number} 首", turn.chance.choice(("", "顧冠仁", "盧亮輝")), "",
+        tuple(VoiceImport(turn.chance.choice(VOICES), "") for _voice in range(turn.chance.randint(0, 6))),
+    )),
+    "add_voice": lambda turn: turn.core.add_voice(turn.piece.id, "", turn.chance.choice(VOICES), turn.any_voice()),
+    "use_preset": lambda turn: turn.core.use_preset(turn.piece.id, "", turn.chance.choice(PRESET_SHEETS).voices),
+    "rename_voice": lambda turn: turn.core.rename_voice(turn.voice.part_id, turn.chance.choice(VOICES)),
+    "set_headcount": lambda turn: turn.core.set_headcount(turn.voice.part_id, turn.chance.choice(HEADCOUNTS)),
+    "remove_voice": lambda turn: turn.core.remove_voice(turn.voice.part_id),
+    "move_voice": lambda turn: turn.core.move_voice(turn.voice.part_id, turn.any_voice(), turn.any_section()),
+    "set_section": lambda turn: turn.core.set_section(turn.voice.part_id, turn.chance.choice(turn.piece.sections)),
+}
+_NEEDS_NO_VOICE = ("import_piece", "add_voice", "use_preset")
+
+
+class Round(CoreTestCase):
+    """一輪"""
+
+    __test__ = False  # 由 play 一輪一輪做，不是一個測試
+
+    def runTest(self):
+        """unittest 要有這個才建得起來；真的做的是 go"""
+
+    def go(self, seed: int):
+        """亂做一輪，最後一路復原到底
+
+        Args:
+            seed: 這一輪的編號
+        """
+        chance, self.files, self.made = random.Random(seed), FailingWrites(), 0
+        core = self.open(self.files)
+        past, here = [self.stored()], 0  # 每一步之後的樣子，現在在第幾個
+        for _step in range(STEPS):
+            roll = chance.random()
+            if roll < 0.5:
+                if chance.random() < 0.3:
+                    with core.one_step():
+                        for _time in range(chance.randint(2, 5)):
+                            self.do_something(core, chance)
+                else:
+                    self.do_something(core, chance)
+                if self.stored() != past[here]:
+                    past, here = [*past[:here + 1], self.stored()], here + 1
+                    self.assertFalse(core.can_redo)
+            elif roll < 0.92:
+                is_undo = roll < 0.75
+                done, there = core.undo() if is_undo else core.redo(), here + (-1 if is_undo else 1)
+                if not 0 <= there < len(past):
+                    self.assertIsNone(done)
+                    continue
+                here = there
+                self.assertEqual((done.skipped, done.is_changed, self.stored()), (0, True, past[here]))
+            else:
+                core = self.open(self.files)
+        while here:
+            here -= 1
+            self.assertEqual((core.undo().skipped, self.stored()), (0, past[here]))
+        self.assertFalse(core.can_undo)
+
+    def do_something(self, core: CatalogCore, chance: random.Random):
+        """隨便改一次；偶爾寫不進去，那一次就當沒有做"""
+        self.made += 1
+        turn = Turn(core, chance, self.made)
+        names = [name for name in ACTIONS if turn.voice or turn.piece and name in _NEEDS_NO_VOICE] or ["import_piece"]
+        if chance.random() < 0.08:
+            self.files.block(os.path.join(self.catalog, "catalog.json"))
+        try:
+            ACTIONS[chance.choice(names)](turn)
+        except OSError:
+            pass
+        finally:
+            self.files.unblock()
+
+    def stored(self) -> dict:
+        """存在這台電腦上的每一列，依先後；什麼時候、在哪裡改的不比"""
+        path = os.path.join(self.catalog, "catalog.json")
+        if not os.path.exists(path):
+            return {}
+        with open(path, encoding="utf-8") as f:
+            rows = unpacked(json.load(f)).rows
+        return {
+            sheet: [{key: value for key, value in row.items() if key not in ("changed_at", "changed_by")} for row in found.values()]
+            for sheet, found in rows.items() if found
+        }
+
+
+def play(seed: int) -> None:
+    """做一輪；不對時丟出 AssertionError"""
+    case = Round()
+    case.setUp()
+    try:
+        case.go(seed)
+    finally:
+        case.doCleanups()
+
+
+class TestAtRandom(unittest.TestCase):
+    """平常跑的那幾輪"""
+
+    def test_undo_always_goes_back_exactly_one_step(self):
+        for seed in range(ROUNDS):
+            with self.subTest(seed=seed):
+                play(seed)
+
+    def test_every_action_is_here(self):
+        """譜庫核心的每一種改動都亂做得到；名單由 tests/test_catalog_undo.py 的 CHANGES 核對"""
+        from tests.test_catalog_undo import CHANGES
+        self.assertEqual(set(ACTIONS), {name.split()[0] for name in CHANGES})
+
+
+if __name__ == "__main__":
+    first, last = (int(each) for each in sys.argv[1:3]) if len(sys.argv) > 2 else (0, ROUNDS)
+    for number in range(first, last):
+        try:
+            play(number)
+        except AssertionError as error:
+            print(f"第 {number} 輪：{str(error)[:1500]}")
+    print(f"跑了 {last - first} 輪")

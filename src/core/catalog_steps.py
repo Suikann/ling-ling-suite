@@ -10,7 +10,7 @@
     step = Step(Spot(piece_id="p1", part_id="t2"), (change,))
     unpacked_step(packed_step(step)) == step
 """
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from enum import Enum
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
@@ -73,9 +73,11 @@ class Step:
     Attributes:
         spot: 改在哪裡
         changes: 改到的每一列
+        mark: 一次做好幾件的，做完之前以它認出要併進哪一步；不存下來，其他的是空字串
     """
     spot: Spot
     changes: Tuple[RowChange, ...]
+    mark: str = field(default="", compare=False)
 
     @property
     def is_empty(self) -> bool:
@@ -110,7 +112,7 @@ def unpacked_step(data: Any) -> Step:
     try:
         spot, changes = data["spot"], tuple(_unpacked_change(RowChange(*change)) for change in data["changes"])
         area = spot.get("area", Area.CATALOG.value)
-        if set(spot) - {field.name for field in fields(Spot)} or area not in {each.value for each in Area}:
+        if set(spot) - {each.name for each in fields(Spot)} or area not in {each.value for each in Area}:
             raise NewerStep(f"unknown spot: {spot}")
         if not all(isinstance(text, str) for text in spot.values()):
             raise ValueError("unreadable spot")
