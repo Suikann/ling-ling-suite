@@ -504,7 +504,8 @@ class TestDrawing(ScoreTestCase):
                 time.sleep(0.001)
                 longest = max(longest, time.process_time() - started)
                 self.assertLess(time.monotonic(), end + 60, "一直沒有畫出來")
-        self.assertLess(longest, self.time_to_draw(scans[0], round(self.view(window).width() * 0.9)) / 2)
+        tick = 1 / 64 if sys.platform == "win32" else 0  # Windows 的這個鐘一格約 16 毫秒，量出來的可能多一格
+        self.assertLess(longest - tick, self.time_to_draw(scans[0], round(self.view(window).width() * 0.9)) / 2)
         for _step in range(4):  # 一路按過去，畫面停在最後那一份
             QTest.keyClick(sheet, Qt.Key_Down)
         self.assertEqual(sheet.chosen(), sheet.current_key())

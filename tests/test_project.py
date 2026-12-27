@@ -234,8 +234,9 @@ class TestUnsavedIsDifferenceFromSavedContent(unittest.TestCase):
                 do()
             return (time.thread_time() - start) / 10
         with _coverage_paused():
-            taken = min(seconds(project.is_modified) for _round in range(5))
-            reading = min(seconds(lambda: json.loads(stored)) for _round in range(3))
+            # 兩樣輪流量很多次，各取最快的：平行跑的時候，忙的那一陣子兩樣都會碰到
+            rounds = [(seconds(project.is_modified), seconds(lambda: json.loads(stored))) for _round in range(12)]
+            taken, reading = min(each for each, _ in rounds), min(each for _, each in rounds)
         # 慢的或正在忙的主機連算的時間都變長：拿讀同一份內容的 JSON 當尺，它在量出 10 毫秒這個標準的電腦上要 14.3 毫秒
         self.assertLess(taken, max(0.010, reading * 0.7))
 
