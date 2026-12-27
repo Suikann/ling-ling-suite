@@ -105,6 +105,19 @@ class TestOnGoogle(GoogleCoreTestCase):
         self.assertEqual(core.view.file_format, other.view.file_format)
         self.assertEqual(self.settings()[CLUB_SETTING_FILE_NAMES], core.view.file_format)
 
+    def test_what_has_to_be_chosen_is_not_listed_a_second_time(self):
+        """打字時別台第一次設了檔名格式：要選的那一項，不再列在「在 Google 試算表上改的」；選好之後才列得出來"""
+        core, other = self.started(), self.started("另一台")
+        seen = core.view
+        other.set_file_format("{聲部}")
+        for each in (other, core):
+            each.look()
+            self.jobs.advance(60)
+        self.assertEqual(len(core.elsewhere.on_sheet), 1)
+        core.set_file_format(SHORT, seen)
+        self.jobs.advance(60)
+        self.assertEqual((len(core.elsewhere.to_choose), core.elsewhere.on_sheet), (1, ()))
+
     def test_undone_before_the_answer_came(self):
         for is_first in (True, False):
             with self.subTest(is_first=is_first):

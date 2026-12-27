@@ -790,7 +790,10 @@ class Round(GoogleCoreTestCase):
             self.check_nothing_is_loose(each.rows, each.name)
             self.check_what_is_asked(each, google)
         everywhere = [google, *(each.rows for each in self.computers)]
+        movements = {"", *(row_id for rows in everywhere for row_id in rows[SHEET_MOVEMENTS])}
         for (sheet, row_id, key), values in self.live.values.items():
+            if key == "movement_id":  # 樂章不在了的算整首的
+                values = values & movements
             found = {rows[sheet][row_id][key] for rows in everywhere if row_id in rows[sheet]}
             self.assertLessEqual(values, found, f"無聲不見了 {sheet} {row_id} {key}")
 

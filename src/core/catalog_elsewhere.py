@@ -15,14 +15,14 @@ Elsewhere 是某一刻的全部，由譜庫核心交出來（CatalogCore.elsewhe
     [(each.title, each.what, [side.value for side in each.options]) for each in elsewhere.to_choose]
     elsewhere.is_new        # 要不要在上方提示
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
-from core.catalog_conflicts import Conflict, typed_keys
+from core.catalog_conflicts import Conflict, typed_keys, undecided
 from core.catalog_constants import (
-    CHANGED_ON_SHEET, CORE_SHEETS, NUMBERED_SHEETS, REGISTER, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS,
-    SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES, STAMPS,
+    CHANGED_ON_SHEET, CORE_SHEETS, NUMBERED_SHEETS, REGISTER, SHEET_CLUB_SETTINGS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW,
+    SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES, STAMPS,
 )
 from core.catalog_decisions import ChoiceField, Decision, PageSpot, Removed, UndecidedChange, UndecidedKind, answers
 from core.catalog_merge import ordering
@@ -239,7 +239,7 @@ def found(state: CatalogState, base: Rows, pages: FromPages, device: str) -> Els
             if not is_answered(each, state.waiting) and _is_there(each, state.rows)
         ),
     )
-    on_sheet, on_computer = (taken_items(each, state.rows) for each in state.taken)
+    on_sheet, on_computer = (taken_items(_without_asked(each, state.conflicts), state.rows) for each in state.taken)
     return Elsewhere(
         to_choose,
         (
@@ -253,6 +253,12 @@ def found(state: CatalogState, base: Rows, pages: FromPages, device: str) -> Els
 def is_answered(each: Union[UndecidedChange, UnreadCell], waiting: Sequence[Decision]) -> bool:
     """人已經選好、重打過，等著送的"""
     return any(answers(decision, each) for decision in waiting)
+
+
+def _without_asked(step: Step, conflicts: Sequence[Conflict]) -> Step:
+    """整個譜庫一套的設定，那一項正要人選的不再列一次：它沒有別的欄，選的就是收進來的那個值"""
+    asked = {(sheet, row_id) for sheet, row_id, _column in undecided(conflicts) if sheet == SHEET_CLUB_SETTINGS}
+    return replace(step, changes=tuple(change for change in step.changes if (change.sheet, change.row_id) not in asked)) if asked else step
 
 
 def _just_undone(state: CatalogState, asked: Sequence[ToChoose], listed: Sequence[TakenItem]) -> Tuple[TakenItem, ...]:
