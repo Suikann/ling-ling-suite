@@ -208,6 +208,26 @@ class TestOpeningOne(ConcertsWindowCase):
         self.assertEqual(self.program(window), ["《望春風》"])
 
 
+    def test_coming_here_never_puts_typing_into_a_field(self):
+        window = self.open_page(("臺北場", "2027-07-17", "中山堂", ("望春風",)))
+        self.field(window, "concerts.name").setFocus()
+        window.go(Place.CATALOG)
+        self.drawn_list(window, t("library.pieces")).setFocus()
+        window.go(Place.PERFORMANCES)
+        self.app.processEvents()
+        self.assertIs(self.app.focusWidget(), self.drawn_list(window, "曲目單"))
+
+    def test_a_folded_list_stays_folded_next_time(self):
+        window = self.open_page(("臺北場", "2027-07-17", "中山堂", ()), width=1000)
+        self.click(window, "收起清單")
+        window.close()
+        window = self.open_window()
+        window.resize(1000, 880)
+        window.go(Place.PERFORMANCES)
+        self.app.processEvents()
+        self.assertTrue(self.button(window, "場次清單").isVisible())
+
+
 class TestProgram(ConcertsWindowCase):
     """曲目單"""
 

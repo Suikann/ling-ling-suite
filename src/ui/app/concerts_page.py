@@ -15,7 +15,7 @@ from typing import Any, Callable, FrozenSet, List, Optional, Sequence, TYPE_CHEC
 
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QHBoxLayout, QStackedWidget, QWidget
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
 
 from core.catalog_steps import Spot
 from core.catalog_view import PieceEntry
@@ -157,6 +157,17 @@ class ConcertsPage(QWidget):
         self._write()
         if self._chosen is not None:
             self._program.reveal(self._chosen)
+
+    def showEvent(self, event):
+        """到這一頁：焦點原本在別頁裡面的，換到曲目單"""
+        super().showEvent(event)
+        QTimer.singleShot(0, self, self._leave_fields)
+
+    def _leave_fields(self):
+        """焦點在這一頁的，到曲目單"""
+        focused = QApplication.focusWidget()
+        if focused is not None and self.isAncestorOf(focused):
+            self.focus_program()
 
     def focus_program(self):
         """焦點放在曲目單，不放在名稱上，免得一打字就改到"""
