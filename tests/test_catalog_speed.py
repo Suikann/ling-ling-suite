@@ -28,8 +28,9 @@ from tests.catalog_core_case import CoreTestCase
 from tests.manual_jobs import ManualJobs
 
 PIECES, VOICES = 300, 25
-# 固定的那件事在維護者的電腦閒著時約 10 毫秒，所以改一格最多是它的 5 倍
-LIMIT = 5
+# 固定的那件事在維護者的電腦閒著時約 10 毫秒，改一格平常是它的 4 倍；整份檢視都重建時是 11 倍。
+# 好幾個行程平行跑時比例會浮動到 6，所以抓在中間
+LIMIT = 8
 TIMES = 10  # 一次量十遍：Windows 的這個鐘一格約 16 毫秒
 
 
