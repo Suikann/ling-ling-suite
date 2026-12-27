@@ -79,9 +79,8 @@ from typing import Callable, Collection, Dict, List, Mapping, Optional, Sequence
 
 from core.catalog_columns import SheetTrouble, SheetTroubleKind, room_for_columns, with_room
 from core.catalog_constants import (
-    CLUB_SETTING_MISC_FOLDER, CLUB_SETTING_PUBLISHING_PLATFORM, CLUB_SETTING_SCORES_FOLDER, DEPOSIT_PENDING, DRIVE_FOLDER_MIME,
-    DRIVE_PDF_MIME, DRIVE_ROOT_ALIAS,
-    DRIVE_SPREADSHEET_MIME, NUMBERED_SHEETS, PUBLISHING_PLATFORM_NAMES, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_DURATIONS,
+    CLUB_SETTING_MISC_FOLDER, CLUB_SETTING_PUBLISHING_PLATFORM, CLUB_SETTING_SCORES_FOLDER, CORE_SHEETS, DEPOSIT_PENDING,
+    DRIVE_FOLDER_MIME, DRIVE_PDF_MIME, DRIVE_ROOT_ALIAS, DRIVE_SPREADSHEET_MIME, NUMBERED_SHEETS, PUBLISHING_PLATFORM_NAMES, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_DURATIONS,
     SHEET_DEPOSIT_LOG, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MENU, SHEET_MOVEMENTS, SHEET_PAGE_RECORD,
     SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_PUBLISH_LOG, SHEET_SECTIONS, PublishingPlatform,
 )
@@ -1065,7 +1064,7 @@ class CatalogService:
     def _numbered_tables(
         self, filled: Mapping[str, Collection[str]],
     ) -> Tuple[Dict[str, List[List[str]]], str, Dict[str, str]]:
-        """讀出 NUMBERED_SHEETS 每一張全部的列，欄都在自己的位置；還沒有的工作表是空的
+        """讀出 CORE_SHEETS 每一張全部的列，欄都在自己的位置；還沒有的工作表是空的
 
         整理與讀取之間也可能有人改，所以再核對一次；補欄沒有寫進去時，人自己加的欄先移到右邊，才不會讀成後來加的欄。
 
@@ -1080,13 +1079,13 @@ class CatalogService:
             CatalogError: 讀不到
         """
         titles = {sheet.title: sheet.sheet_id for sheet in self._call(self._sheets.sheet_states)}
-        wanted = [sheet for sheet in (*NUMBERED_SHEETS, SHEET_PAGE_RECORD, SHEET_MENU) if sheet in titles]
+        wanted = [sheet for sheet in (*CORE_SHEETS, SHEET_PAGE_RECORD, SHEET_MENU) if sheet in titles]
         values = self._call(lambda: self._sheets.read_ranges([sheet_range(sheet, WHOLE) for sheet in wanted])) if wanted else []
         read = dict(zip(wanted, values))
         locale = tables_locale(read) or LOCALE_EN
         check_columns(read, filled, locale)
         return {
-            sheet: with_room(read.get(sheet, []), room_for_columns(sheet, read.get(sheet, []))) for sheet in NUMBERED_SHEETS
+            sheet: with_room(read.get(sheet, []), room_for_columns(sheet, read.get(sheet, []))) for sheet in CORE_SHEETS
         }, locale, titles
 
     def _visible_file(self, file_id: str) -> Optional[DriveFile]:

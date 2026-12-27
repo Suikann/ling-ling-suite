@@ -39,6 +39,7 @@ VOICES = (
     "二胡 I", "二胡 II", "二胡", "高胡", "梆笛", "口白", "木魚", "大提琴", "小提琴", "長笛", "新笛 I、II", "新笛", "揚琴（線譜）", "揚琴",
     "Violoncello", "擊樂 I", "擊樂 II",
 )
+FORMATS = ("{序號}-{曲名}-{聲部}", "{序號}-{聲部}", "{曲名} {樂章} {聲部}")
 HEADCOUNTS = (Headcount(), Headcount(2), Headcount(1, 3), Headcount(2, None, True), Headcount(0, 1))
 
 
@@ -109,6 +110,7 @@ ACTIONS = {
     "remove_voice": lambda turn: turn.core.remove_voice(turn.voice.part_id),
     "move_voice": lambda turn: turn.core.move_voice(turn.voice.part_id, turn.any_voice(), turn.any_section()),
     "set_section": lambda turn: turn.core.set_section(turn.voice.part_id, turn.chance.choice(turn.piece.sections)),
+    "set_file_format": lambda turn: turn.core.set_file_format(turn.chance.choice(FORMATS)),
     "put_back": lambda turn: turn.core.put_back(TakenItem("", turn.piece.id, "", "", changes=(RowChange(
         SHEET_PARTS, turn.voice.part_id, {"instrument_name": turn.chance.choice(VOICES)}, {"instrument_name": turn.voice.name},
     ),))),
@@ -123,7 +125,9 @@ ACTIONS = {
     "remove_movement": lambda turn: turn.remove_one_of(SHEET_MOVEMENTS, turn.core.remove_movement),
     "take_back": lambda turn: turn.core.take_back(turn.chance.choice(turn.core.thrown).mark) if turn.core.thrown else None,
 }
-_NEEDS_NO_VOICE = ("import_piece", "add_voice", "use_preset", "remove_piece", "remove_edition", "remove_movement", "take_back")
+_NEEDS_NO_VOICE = (
+    "import_piece", "add_voice", "use_preset", "remove_piece", "remove_edition", "remove_movement", "take_back", "set_file_format",
+)
 
 
 class Round(CoreTestCase):

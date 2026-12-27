@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    NUMBERED_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
+    CORE_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
 from core.catalog_merge import merged, without_base
 from core.catalog_reconcile import reconciled, with_shared_composers
@@ -21,7 +21,7 @@ def content(sheet: str = SHEET_PIECES, **rows: dict) -> dict:
     """一份內容：sheet 有這幾列（編號 → 有填的欄），其他工作表都是空的"""
     return {
         name: {row_id: {**dict.fromkeys(SHEET_HEADERS[sheet], ""), "id": row_id, **row} for row_id, row in rows.items()}
-        if name == sheet else {} for name in NUMBERED_SHEETS
+        if name == sheet else {} for name in CORE_SHEETS
     }
 
 

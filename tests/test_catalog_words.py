@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    FILLED_COLUMNS, NUMBERED_SHEETS, SHEET_COMPOSERS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_LOANS,
+    FILLED_COLUMNS, CORE_SHEETS, SHEET_COMPOSERS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_LOANS,
     SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
 from core.catalog_elsewhere import UNITS
@@ -31,7 +31,7 @@ class TestWords(unittest.TestCase):
     def setUp(self):
         self.addCleanup(set_locale, get_locale())
         set_locale("zh_TW")
-        rows = {sheet: {} for sheet in NUMBERED_SHEETS}
+        rows = {sheet: {} for sheet in CORE_SHEETS}
 
         def add(sheet: str, row_id: str, **values: str) -> dict:
             """放一列"""
@@ -57,7 +57,7 @@ class TestWords(unittest.TestCase):
         return words.text if isinstance(words, Phrase) else words
 
     def test_every_column_people_change_has_a_name_in_every_language(self):
-        for sheet in NUMBERED_SHEETS:
+        for sheet in CORE_SHEETS:
             for key in SHEET_HEADERS[sheet]:
                 self.assertTrue(
                     is_known_field(sheet, key) or key in INTERNAL or key in FILLED_COLUMNS[sheet], f"{sheet} 的 {key} 沒有登記叫什麼",

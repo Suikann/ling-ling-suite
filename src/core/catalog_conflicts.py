@@ -15,7 +15,7 @@
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from core.catalog_constants import FILLED_COLUMNS, NUMBERED_SHEETS, SHEET_HEADERS
+from core.catalog_constants import CORE_SHEETS, FILLED_COLUMNS, SHEET_HEADERS
 from core.catalog_rows import Row, Rows
 
 # 哪張工作表的哪一列
@@ -141,7 +141,7 @@ def as_first_seen(found: Iterable[Conflict], known: Iterable[Conflict]) -> Tuple
 
 def _blank() -> Rows:
     """每一張工作表都沒有列"""
-    return {sheet: {} for sheet in NUMBERED_SHEETS}
+    return {sheet: {} for sheet in CORE_SHEETS}
 
 
 def asked_again(conflicts: Iterable[Conflict], before: Rows, both: Rows, found: Iterable[Conflict]) -> Tuple[Conflict, ...]:
@@ -203,7 +203,7 @@ def unpacked_conflict(data: Any) -> Conflict:
         raise ValueError("unreadable conflict")
     try:
         sheet, row_ids, keys, along, theirs = (data[key] for key in _KEYS)
-        strange = {*data} - {*_KEYS, _WIPED, _AGAIN} | {sheet, *theirs} - {*NUMBERED_SHEETS}
+        strange = {*data} - {*_KEYS, _WIPED, _AGAIN} | {sheet, *theirs} - {*CORE_SHEETS}
         strange |= {*keys} - {*SHEET_HEADERS.get(sheet, ())} | {
             key for name, rows in theirs.items() for row in rows.values() for key in row if key not in SHEET_HEADERS.get(name, ())
         }

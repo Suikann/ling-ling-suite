@@ -60,7 +60,7 @@
 
 ## 內容的形狀
 
-`core/catalog_state.py` 的 `CatalogState`：工作表 → 編號 → 欄位鍵 → 文字，就是譜庫目錄裡程式用的工作表（`NUMBERED_SHEETS`），保留列的先後，值全是文字。以 `tables()` 換成工作表的列之後，吃列的規則（`CatalogContent`、`EditionVoices`、`add_editions`、`composer_named` 等）直接能用，不另寫一套；跟 Google 上那份比對時也是同一個形狀。社團設定還不在裡面：它是「鍵、值」兩欄，沒有 `id`，要放進來得另外決定以什麼當編號。
+`core/catalog_state.py` 的 `CatalogState`：工作表 → 編號 → 欄位鍵 → 文字，就是譜庫目錄裡程式用的工作表（`CORE_SHEETS`），保留列的先後，值全是文字。以 `tables()` 換成工作表的列之後，吃列的規則（`CatalogContent`、`EditionVoices`、`add_editions`、`composer_named` 等）直接能用，不另寫一套；跟 Google 上那份比對時也是同一個形狀。社團設定是「鍵、值」兩欄，沒有 `id`：以鍵當編號，只留譜庫核心管的那幾項（`CORE_SETTINGS`，讀寫在 `core/club_settings.py`），復原、兩邊改到同一格、在試算表上改都跟其他的列一樣；其他的鍵（發譜平台、資料夾的 ID）由 `CatalogService` 直接讀寫，核心不碰。加一項設定：`CORE_SETTINGS` 加鍵，`core/club_settings.py` 加讀寫，`core/catalog_words.py` 的 `SETTING_NAMES` 加它叫什麼。它沒有記在哪裡改的，別台改的也列在「在試算表上改的」。從 Google 的列挑出核心管的是哪幾列只在 `core/catalog_rows.py` 的 `core_records`。
 
 - `name` 是 Google 上的譜庫叫什麼，沒網路時設定頁也寫得出來；`base` 是上次同步時的樣子存在哪個檔；`steps`、`undone` 是復原與重做；`thrown` 與 `drive_bin` 見換掉與刪掉的；`uploads`、`folders`、`known_on_drive`、`sent` 見下面的送到 Google，`conflicts`、`tabs` 見兩邊改的合在一起，`taken`、`seen` 見別處改的
 - 編號在這台電腦抽，16 碼十六進位：離線時沒有別台的編號可以對照。直接寫試算表的舊流程抽 8 碼，兩種都認（`core/catalog_numbering.py` 的 `looks_generated`）

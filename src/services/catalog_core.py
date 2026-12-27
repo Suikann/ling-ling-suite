@@ -35,7 +35,7 @@ from typing import Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional
 
 from core.catalog_answers import again_open, answered, with_reopened, without_answered
 from core.catalog_conflicts import Conflict, still_open
-from core.catalog_constants import CHANGED_ON_SHEET, NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_PARTS, STAMPS
+from core.catalog_constants import CHANGED_ON_SHEET, CORE_SHEETS, SHEET_EDITIONS, SHEET_PARTS, STAMPS
 from core.catalog_cuts import CutDraft, cut_made, still_kept, take_cut
 from core.catalog_decisions import Decision, Picked, Retyped
 from core.catalog_drive_bin import (
@@ -64,6 +64,7 @@ from core.catalog_unsent_scores import (
     held_parts, still_wanted, unmarked_parts, wanted_uploads, with_changes, with_merged, without_ours,
 )
 from core.catalog_view import CatalogView
+from core.club_settings import set_file_format
 from core.import_draft import ImportDraft
 from core.models import Headcount
 from core.score_edits import remove_row
@@ -592,6 +593,18 @@ class CatalogCore(ScoreActions):
             lambda _done: Spot(piece_id=piece_id, movement_id=movement_id),
         )
 
+    # --- 整個譜庫一套的設定 ---
+
+    def set_file_format(self, template: str) -> None:
+        """改檔名格式（core/file_name_format.py），整個譜庫一起換；Drive 上的檔名之後跟著改
+
+        Raises:
+            BadFormat: 這個格式不能用
+            CatalogReadOnly: 這次不能改譜庫
+            OSError: 寫不進這台電腦，維持原本的樣子
+        """
+        self._change(lambda edits: set_file_format(edits, template), lambda _done: Spot(Area.SETTINGS))
+
     def _spot_of(self, part_id: str) -> Spot:
         """樂器表的一列在哪裡"""
         part = self._state.rows[SHEET_PARTS][part_id]
@@ -744,7 +757,7 @@ class CatalogCore(ScoreActions):
             """plan 改好的內容"""
             batch = CatalogBatch(state.tables(), set(), state.locale, _random_id)
             result = plan(batch)
-            return state.with_tables({sheet: batch.result(sheet) for sheet in NUMBERED_SHEETS}), result
+            return state.with_tables({sheet: batch.result(sheet) for sheet in CORE_SHEETS}), result
         return self._apply(edited, spot, noted)
 
     def _apply(
@@ -1011,7 +1024,7 @@ class CatalogCore(ScoreActions):
         self._to_compare = False
         if found.is_held:
             return self._keep_read(replace(self._state, conflicts=found.both.conflicts), self._base_rows)
-        tabs = {**state.tabs, **{sheet: tab for sheet, tab in tabs.items() if tab and sheet in NUMBERED_SHEETS}}
+        tabs = {**state.tabs, **{sheet: tab for sheet, tab in tabs.items() if tab and sheet in CORE_SHEETS}}
         state = replace(with_merged(state, both.rows, both.base, self._has_score), sent={}, conflicts=both.conflicts, tabs=tabs)
         return self._keep_read(with_others_change(self._state, state, self._base_rows), both.base)
 

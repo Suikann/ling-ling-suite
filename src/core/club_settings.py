@@ -1,0 +1,55 @@
+# -*- coding: utf-8 -*-
+"""
+整個譜庫一套的設定（社團設定工作表裡譜庫核心管的那幾列，core/catalog_constants.py 的 CORE_SETTINGS）
+
+跟曲目一樣是譜庫核心的內容：改了留在這台電腦、送到 Google，復原得回來，別台與試算表上改的也收得進來。人可以直接在試算表上打，所以
+讀到的不一定能用。加一種設定：在 CORE_SETTINGS 加鍵，這裡加讀與寫，core/catalog_words.py 的 SETTING_NAMES 加它叫什麼。
+
+使用範例：
+    set_file_format(edits, "{序號}-{聲部}")
+    file_format(state.rows)                 # 寫著的，沒有寫時是預設的
+"""
+from core.catalog_constants import CLUB_SETTING_FILE_NAMES, SHEET_CLUB_SETTINGS, SHEET_HEADERS
+from core.catalog_edits import SheetEdits
+from core.catalog_rows import Rows, core_records
+from core.file_name_format import DEFAULT_FORMAT, FormatProblem, format_in, format_problem
+
+_KEY, _VALUE = SHEET_HEADERS[SHEET_CLUB_SETTINGS]
+
+
+class BadFormat(Exception):
+    """檔名格式不能用"""
+
+    def __init__(self, problem: FormatProblem):
+        """
+        Args:
+            problem: 為什麼
+        """
+        super().__init__(problem.value)
+        self.problem = problem
+
+
+def file_format(rows: Rows) -> str:
+    """寫著的檔名格式，不管能不能用；沒有寫時是預設的"""
+    return rows[SHEET_CLUB_SETTINGS].get(CLUB_SETTING_FILE_NAMES, {}).get(_VALUE, "").strip() or DEFAULT_FORMAT
+
+
+def set_file_format(edits: SheetEdits, template: str) -> None:
+    """改檔名格式，照譜庫目錄的語言寫；跟現在一樣的不寫
+
+    Raises:
+        BadFormat: 這個格式不能用
+    """
+    problem = format_problem(template)
+    if problem is not None:
+        raise BadFormat(problem)
+    _put(edits, CLUB_SETTING_FILE_NAMES, format_in(template.strip(), edits.locale), format_in(DEFAULT_FORMAT, edits.locale))
+
+
+def _put(edits: SheetEdits, key: str, value: str, default: str) -> None:
+    """寫下一項設定；沒有那一列、要寫的也是預設的時不必寫"""
+    number, record = core_records(edits.tables.get(SHEET_CLUB_SETTINGS, []), SHEET_CLUB_SETTINGS).get(key, (0, {}))
+    if not number and value != default:
+        edits.add(SHEET_CLUB_SETTINGS, {_KEY: key, _VALUE: value})
+    elif number and value != (record[_VALUE].strip() or default):
+        edits.set(SHEET_CLUB_SETTINGS, number, _VALUE, value)

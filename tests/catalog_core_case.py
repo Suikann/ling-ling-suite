@@ -19,9 +19,9 @@ from typing import Dict, List, Mapping, Optional, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import CORE_SHEETS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_pages import PAGES
-from core.catalog_rows import numbered_records, read_records
+from core.catalog_rows import core_records, numbered_records, read_records
 from core.catalog_state import CatalogState, unpacked
 from core.catalog_status import CatalogStatus, StatusKind
 from core.catalog_view import PieceView
@@ -221,11 +221,15 @@ class GoogleCoreTestCase(CoreTestCase):
         """Google 上的譜庫目錄裡一張工作表的每一列"""
         return read_records(self.sheets.rows(sheet), sheet)
 
+    def kept_on_google(self, sheet: str) -> Dict[str, dict]:
+        """Google 上的譜庫目錄裡，一張工作表由譜庫核心管的每一列：編號（社團設定是鍵）→ 那一列"""
+        return {row_id: record for row_id, (_number, record) in core_records(self.sheets.rows(sheet), sheet).items()}
+
     def assert_same_as_google(self, core: CatalogCore) -> None:
         """這台電腦的內容跟 Google 上的一樣：每一列每一欄"""
         rows = self.kept(core).rows
-        for sheet in NUMBERED_SHEETS:
-            there = {row["id"]: row for row in self.rows_of(sheet)}
+        for sheet in CORE_SHEETS:
+            there = self.kept_on_google(sheet)
             here = {row_id: dict(row) for row_id, row in rows[sheet].items()}
             for row in (*there.values(), *here.values()):
                 if sheet == SHEET_PARTS and row["drive_file_id"].startswith("released-"):

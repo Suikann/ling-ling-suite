@@ -17,8 +17,8 @@
 from typing import Callable, Dict, Iterable, Mapping, Sequence, Tuple, Union
 
 from core.catalog_constants import (
-    PERFORMANCE_STATUS_LABELS, SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS,
-    SHEET_INSTRUMENTS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
+    CLUB_SETTING_FILE_NAMES, PERFORMANCE_STATUS_LABELS, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS,
+    SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
 )
 from core.catalog_models import Part, is_true
 from core.catalog_voices import part_headcount
@@ -60,6 +60,7 @@ _FIELDS: Mapping[str, Mapping[str, str]] = {
         "soloist": "soloist", **_NOTES,
     },
     SHEET_DURATIONS: {"seconds": "duration"},
+    SHEET_CLUB_SETTINGS: {"值": "setting"},
     SHEET_SECTIONS: {"section": "section", "instrument": "instrument"},
     SHEET_CONCERTS: {"name": "concert", "date": "date", "venue": "venue", "keep": "keep", **_NOTES},
     SHEET_CONCERT_HEADCOUNTS: {**_HEADCOUNT, "part_id": "voice"},
@@ -69,6 +70,10 @@ _FIELDS: Mapping[str, Mapping[str, str]] = {
         "section_western": "section_western", "sort_order": "instrument_order",
     },
 }
+
+
+# 譜庫核心管的每一項設定叫什麼：字串鍵 elsewhere.setting.<它>
+SETTING_NAMES: Mapping[str, str] = {CLUB_SETTING_FILE_NAMES: "file_names"}
 
 
 def field_words(sheet: str, key: str) -> Phrase:
@@ -124,6 +129,8 @@ class CatalogWords:
             return row.get("name_zh", "").strip() or row.get("name_en", "").strip() or _OTHER
         if sheet == SHEET_SECTIONS:
             return row.get("instrument", "").strip() or _OTHER
+        if sheet == SHEET_CLUB_SETTINGS:
+            return phrase(f"elsewhere.setting.{SETTING_NAMES[row['鍵']]}") if row else _OTHER
         if sheet == SHEET_EDITIONS:
             return self._edition(row.get("id", ""))
         if sheet == SHEET_MOVEMENTS:

@@ -1,14 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-樂章寫成什麼（新視窗）：編號一律寫 Ⅰ、Ⅱ、Ⅲ，單獨指一個樂章寫「春天 Ⅳ 水鄉綠野」（GLOSSARY.md 的「樂章」）
+樂章寫成什麼（新視窗）：編號一律寫 Ⅰ、Ⅱ、Ⅲ，單獨指一個樂章寫「春天 Ⅳ 水鄉綠野」，節目單上整套在前寫「《春天》組曲 Ⅰ、Ⅲ、Ⅳ」
+（GLOSSARY.md 的「樂章」）
 
 使用範例：
-    from core.movement_names import movement_numeral, movement_title
+    from core.movement_names import movement_numeral, movement_title, program_line
     movement_numeral("第四樂章")                     # "Ⅳ"
     movement_title("春天", "Ⅳ", "水鄉綠野")          # "春天 Ⅳ 水鄉綠野"
+    program_line("春天", "組曲", [("Ⅰ", "杜鵑花開"), ("Ⅲ", "採茶對歌")])     # "《春天》組曲 Ⅰ、Ⅲ"
 """
 import re
 import unicodedata
+from typing import Sequence, Tuple
 
 _NUMERALS = "ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ"
 _HAN_NUMBERS = ("一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二")
@@ -39,3 +42,18 @@ def movement_title(piece_title: str, number: str, name: str) -> str:
         name: 樂章名稱
     """
     return " ".join(words for words in (piece_title, number, name) if words)
+
+
+def program_line(piece_title: str, form: str, movements: Sequence[Tuple[str, str]]) -> str:
+    """節目單上的一項：曲名加書名號、體裁寫在外面，連著演的樂章只寫編號；只演一個樂章時寫到樂章名稱
+
+    Args:
+        piece_title: 曲名；自己有書名號的照原樣，不再加
+        form: 體裁（組曲、套曲）；沒有時為空字串
+        movements: 要演的樂章，依順序：（編號，名稱）；沒有分樂章的是空的
+    """
+    if len(movements) == 1:
+        return movement_title(piece_title, *movements[0])
+    name = f"{piece_title if '《' in piece_title else f'《{piece_title}》'}{form}"
+    listed = "、".join(number or name for number, name in movements)
+    return f"{name} {listed}" if listed else name

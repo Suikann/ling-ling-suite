@@ -164,17 +164,13 @@ def name_slot(
     return SlotName(file_name, tuple(name for name in map(_folder_name, folders) if name))
 
 
-def file_name_of(template: str, number: str, piece_name: str, voice: str) -> str:
+def file_name_of(template: str, variables: Mapping[str, str]) -> str:
     """不經群組，直接以命名格式替一份譜取檔名；空的連同旁邊的分隔符號省略
 
     Args:
         template: 命名格式
-        number: 序號（number_text）；不在樂器表上的為空字串
-        piece_name: 曲名
-        voice: 聲部
+        variables: 每個 {…} 的名稱 → 值；不在裡面的當成空的
     """
-    values = {"number": number, "piece_name": piece_name, "voice": voice}
-    variables = {name: values.get(var.source, "") for name, var in _VARIABLES_BY_NAME.items()}
     return ensure_pdf_extension(sanitize_filename(_substitute(template, variables)))
 
 
@@ -329,7 +325,7 @@ def _variables(group: Group, number: str, voice: str) -> Dict[str, str]:
     return table
 
 
-def _substitute(template: str, variables: Dict[str, str]) -> str:
+def _substitute(template: str, variables: Mapping[str, str]) -> str:
     """把命名格式中的 {變數} 換成值；空的變數連同左邊緊鄰的一串分隔符號省略，左邊沒有東西（含左邊的都已省略）時改省略右邊那一串
 
     不是模板變數的 {…} 視同空的變數；有變數為空的條件片段 […] 整段視同一個空的變數。
@@ -355,7 +351,7 @@ def _substitute(template: str, variables: Dict[str, str]) -> str:
     return "".join(text for text, _ in parts)
 
 
-def _template_parts(template: str, variables: Dict[str, str]) -> Iterator[Tuple[str, bool]]:
+def _template_parts(template: str, variables: Mapping[str, str]) -> Iterator[Tuple[str, bool]]:
     """依序列出命名格式的字面文字與變數的值，各附上是否為字面文字
 
     不是模板變數的 {…} 的值為空字串。條件片段內的變數都有值時列出片段的內容（不含方括號），

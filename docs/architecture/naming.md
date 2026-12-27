@@ -20,7 +20,7 @@
 
 ## 套用命名格式
 
-- `file_name_of(template, number, piece_name, voice)` 不經群組，直接替一份譜取檔名；譜庫的譜在 Drive 上的檔名由 `core/catalog_drive_names.py` 以 `DRIVE_NAME_FORMAT` 取
+- `file_name_of(template, variables)` 不經群組，直接替一份譜取檔名；譜庫的譜經 `core/file_name_format.py`（下面的〈譜庫的檔名格式〉）
 - `name_slot(group, slot, settings, voices=None)` 把一格（`SCORE_SLOT` 為總譜，N 為第 N 份分譜）轉成 `SlotName(file_name, folders)`；`name_group` 列出整個群組，總譜在前
 - 每份分譜用它配到的聲部：第 N 份分譜對應第 N 個接分譜的聲部（`Group.part_voices`，本專案沒有、標了沒有分譜的聲部跳過，見 [project.md](project.md) 的聲部與分譜的配對）；多於這些聲部數的分譜放在 `extra_files`，不改名
 - 樂器表：明確傳入的 `voices` 優先，空的視同未傳入，每個聲部都配；否則用群組自己的樂器表（命名只讀群組的樂器表）
@@ -37,6 +37,14 @@
 - 不是模板變數的 `{…}` 視同空的變數（在條件片段裡也是），從檔名與資料夾名拿掉，`unknown_variables` 列出它們；`variables_in` 列出命名格式裡的全部名稱，配合 `variable_level` 找出子資料夾模板用了哪些逐檔變數
 - 每個產出都清理非法字元，檔名補 `.pdf`；任何一層資料夾清理後是 `.` 或 `..` 時拋出 `UnsafeFolderNameError`，預覽顯示阻擋警告並停用執行
 - 已重新命名（`is_renamed(project, group)`，存入譜庫與發譜只收這種群組）：總譜與每份配到聲部的分譜都在命名結果的位置（`is_named_at`）：有輸出位置時比整條路徑，沒有（就地改名）時比檔名與上層資料夾，不分大小寫；沒有要命名的檔、或命名不出來（缺聲部組、資料夾名稱不安全）時為否
+
+## 譜庫的檔名格式
+
+新視窗（規格 #155）裡，譜庫的一份譜叫什麼由整個譜庫的一套格式決定，記在社團設定的「檔名格式」，沒有寫時是 `{序號}-{曲名}-{聲部}`；跟上面的大模板、小模板無關。
+
+- `core/file_name_format.py` 的 `name_file(格式, FileNaming)` 是唯一取名的地方：Drive 上的檔名、曲目資訊的預覽與匯出都用它。可以用的是 `FORMAT_PARTS`：序號、曲名（有樂章時是樂章名稱）、樂章（寫成 Ⅳ）、聲部、作曲家；中英文的寫法與舊的 `{樂器}` 都認得，空的連同旁邊的分隔符號省略
+- 沒有序號也沒有聲部、或有認不得的 `{…}` 的格式不能用（`format_problem`）：畫面不收；人直接在試算表上打的留著，Drive 上的檔名先不動，新傳的照預設的
+- 讀寫這項設定在 `core/club_settings.py`；Drive 上的資料夾與檔名跟著改見 [catalog-core.md](catalog-core.md) 的〈名稱跟著改〉
 
 ## 檔名用語跟專案、不跟介面
 

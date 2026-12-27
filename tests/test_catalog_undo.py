@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import pymupdf
 
 from core.catalog_constants import (
-    NUMBERED_SHEETS, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
+    CORE_SHEETS, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
 )
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_elsewhere import TakenItem
@@ -71,6 +71,7 @@ CHANGES = {
     "move_voice 換組": lambda core, piece, empty, folder: core.move_voice(piece.voices[2].part_id, piece.voices[4].part_id, "低音"),
     "set_section": lambda core, piece, empty, folder: core.set_section(piece.voices[4].part_id, "拉弦"),
     "use_preset": lambda core, piece, empty, folder: core.use_preset(empty.id, "", PRESET_SHEETS[0].voices),
+    "set_file_format": lambda core, piece, empty, folder: core.set_file_format("{序號}-{聲部}-{曲名}"),
     "put_back": lambda core, piece, empty, folder: core.put_back(TakenItem("", piece.id, "", "", changes=(RowChange(
         SHEET_PARTS, piece.voices[2].part_id, {"instrument_name": "柳琴"}, {"instrument_name": piece.voices[2].name},
     ),))),
@@ -222,7 +223,7 @@ class TestSending(EveryChange, GoogleCoreTestCase):
 
     def on_google(self) -> dict:
         """Google 上的譜庫目錄現在的每一列；列的先後 Google 自己排，不比"""
-        return {sheet: {row["id"]: _plain(row) for row in self.rows_of(sheet)} for sheet in NUMBERED_SHEETS}
+        return {sheet: {row_id: _plain(row) for row_id, row in self.kept_on_google(sheet).items()} for sheet in CORE_SHEETS}
 
 
 class TestSteps(EveryChange, CoreTestCase):

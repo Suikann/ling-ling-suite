@@ -13,8 +13,8 @@ core/catalog_models.py 的資料模型，標題列與空列略過。沒有自己
 from dataclasses import fields
 from typing import Dict, List, Mapping, Sequence, Tuple, Type, TypeVar
 
-from core.catalog_constants import SHEET_HEADERS
-from core.catalog_numbering import has_content, row_ids
+from core.catalog_constants import CORE_SETTINGS, SHEET_CLUB_SETTINGS, SHEET_HEADERS
+from core.catalog_numbering import has_content, is_numbered, row_ids
 
 T = TypeVar("T")
 
@@ -53,6 +53,11 @@ def read_models(rows: Sequence[Sequence[str]], sheet: str, model_class: Type[T])
     return [model for _, model in numbered_models(rows, sheet, model_class)]
 
 
+def as_model(row: Row, model_class: Type[T]) -> T:
+    """一列換成資料模型（只取模型有的欄）"""
+    return model_class(**{each.name: row[each.name] for each in fields(model_class) if each.name in row})
+
+
 def read_records(rows: Sequence[Sequence[str]], sheet: str) -> List[Dict[str, str]]:
     """把工作表讀到的列轉成欄位名稱對值；標題列與空列略過"""
     return [record for _, record in numbered_records(rows, sheet)]
@@ -64,3 +69,27 @@ def shared(rows: Rows, others: Rows) -> Rows:
         sheet: {row_id: other if (other := others[sheet].get(row_id)) == row else row for row_id, row in found.items()}
         for sheet, found in rows.items()
     }
+
+
+def row_id_of(row: Row) -> str:
+    """譜庫核心留著的一列以什麼當編號：編號欄；社團設定的是鍵"""
+    return row["id"] if "id" in row else row[SHEET_HEADERS[SHEET_CLUB_SETTINGS][0]]
+
+
+def core_records(rows: Sequence[Sequence[str]], sheet: str) -> Dict[str, Tuple[int, Dict[str, str]]]:
+    """譜庫核心留著的每一列（CORE_SHEETS）：編號 → 從 1 起算的列號與那一列
+
+    還沒有自己編號的不在裡面。社團設定以鍵當編號，只留 CORE_SETTINGS 的；同一個鍵有好幾列時是最前面的，跟讀設定的規則一樣。
+    """
+    column = SHEET_HEADERS[sheet][0]
+    found: Dict[str, Tuple[int, Dict[str, str]]] = {}
+    for number, record in numbered_records(rows, sheet):
+        row_id = record[column]
+        if sheet == SHEET_CLUB_SETTINGS:
+            row_id = record[column] = row_id.strip()
+            if row_id not in CORE_SETTINGS:
+                continue
+        elif not is_numbered(row_id):
+            continue
+        found.setdefault(row_id, (number, record))
+    return found

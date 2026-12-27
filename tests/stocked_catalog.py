@@ -19,7 +19,7 @@ from typing import Dict, Tuple
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    NUMBERED_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
+    CORE_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
 )
 from core.catalog_register import add_editions, add_score
 from core.catalog_state import CatalogState
@@ -72,7 +72,7 @@ def stock(folder: str, *pieces: Stocked) -> None:
             })
             _add_parts(batch, edition_id, movement_id, movement.voices, movement.lacking)
         _add_parts(batch, edition_id, "", piece.voices, piece.lacking)
-    state = empty.with_tables({sheet: batch.result(sheet) for sheet in NUMBERED_SHEETS})
+    state = empty.with_tables({sheet: batch.result(sheet) for sheet in CORE_SHEETS})
     LocalCatalog(folder, FileService()).save(state)
 
 

@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.movement_names import movement_numeral, movement_title
+from core.movement_names import movement_numeral, movement_title, program_line
 
 
 class TestMovementNames(unittest.TestCase):
@@ -28,6 +28,24 @@ class TestMovementNames(unittest.TestCase):
         self.assertEqual(movement_title("春天", "Ⅳ", "水鄉綠野"), "春天 Ⅳ 水鄉綠野")
         self.assertEqual(movement_title("春天", "", "水鄉綠野"), "春天 水鄉綠野")
         self.assertEqual(movement_title("春天", "Ⅳ", ""), "春天 Ⅳ")
+
+    def test_the_program_puts_the_whole_suite_first(self):
+        suite = [("Ⅰ", "杜鵑花開"), ("Ⅲ", "採茶對歌"), ("Ⅳ", "水鄉綠野")]
+        self.assertEqual(program_line("春天", "組曲", suite), "《春天》組曲 Ⅰ、Ⅲ、Ⅳ")
+        self.assertEqual(program_line("春天", "", suite), "《春天》 Ⅰ、Ⅲ、Ⅳ")
+
+    def test_a_movement_without_a_number_is_listed_by_name(self):
+        self.assertEqual(program_line("春天", "組曲", [("Ⅰ", "杜鵑花開"), ("", "尾聲")]), "《春天》組曲 Ⅰ、尾聲")
+
+    def test_a_single_movement_is_named_in_full(self):
+        self.assertEqual(program_line("春天", "組曲", [("Ⅳ", "水鄉綠野")]), "春天 Ⅳ 水鄉綠野")
+
+    def test_a_piece_without_movements(self):
+        self.assertEqual(program_line("望春風", "", []), "《望春風》")
+        self.assertEqual(program_line("四季", "套曲", []), "《四季》套曲")
+
+    def test_a_title_that_has_its_own_marks_keeps_them(self):
+        self.assertEqual(program_line("幻想曲《秦・兵馬俑》", "", []), "幻想曲《秦・兵馬俑》")
 
 
 if __name__ == "__main__":

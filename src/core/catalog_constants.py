@@ -167,6 +167,9 @@ NUMBERED_SHEETS = (
     SHEET_SECTIONS, SHEET_CONCERTS, SHEET_CONCERT_HEADCOUNTS, SHEET_LOANS, SHEET_INSTRUMENTS,
 )
 
+# 譜庫核心整份留在這台電腦、跟 Google 上的合在一起的工作表（core/catalog_state.py）。社團設定以鍵當編號，只留 CORE_SETTINGS 的那幾列
+CORE_SHEETS = (*NUMBERED_SHEETS, SHEET_CLUB_SETTINGS)
+
 # 登記的檔：Drive 檔案 ID、檔名與內容（MD5），一律一起寫（core/catalog_register.py 的 file_cells）
 REGISTER = ("drive_file_id", "file_name", "md5")
 
@@ -179,7 +182,7 @@ FILLED_COLUMNS = {
     sheet: (
         *{SHEET_EDITIONS: ("drive_folder_id",), SHEET_PARTS: REGISTER[:2], **GONE_TITLES}.get(sheet, ()),
         *(column for column in SHEET_HEADERS[sheet] if column in STAMPS),
-    ) for sheet in NUMBERED_SHEETS
+    ) for sheet in CORE_SHEETS
 }
 
 # 頁面紀錄開始記程式用的工作表有哪些欄之前，每張有幾欄；是舊的譜庫的樣子，不隨 SHEET_HEADERS 改。不在這裡的那時還沒有
@@ -298,6 +301,11 @@ CLUB_SETTING_MISC_FOLDER = "雜項資料夾"
 # 寫進去，之後舊的泠靈看到比自己新的就不寫（CatalogErrorKind.NEWER）
 CLUB_SETTING_FORMAT = "譜庫格式"
 CATALOG_FORMAT = 1
+
+# 社團設定裡記檔名格式的鍵（core/club_settings.py）；沒有這一列時是預設的
+CLUB_SETTING_FILE_NAMES = "檔名格式"
+# 譜庫核心管的設定：人在泠靈的設定頁改，也可以直接在試算表上改。其他的鍵由 CatalogService 讀寫，核心不碰
+CORE_SETTINGS = (CLUB_SETTING_FILE_NAMES,)
 
 # Drive 的資料夾與 PDF 的 mimeType
 DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"

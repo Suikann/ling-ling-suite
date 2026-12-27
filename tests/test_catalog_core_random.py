@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_conflicts import Conflict, undecided, undecided_rows
 from core.catalog_constants import (
-    NUMBERED_SHEETS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, STAMPS,
+    CORE_SHEETS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_rows import Rows
@@ -367,7 +367,7 @@ class Computer:
         after = self.rows
         changes = [
             Changed(sheet, row_id, before[sheet].get(row_id), after[sheet].get(row_id))
-            for sheet in NUMBERED_SHEETS for row_id in dict.fromkeys((*before[sheet], *after[sheet]))
+            for sheet in CORE_SHEETS for row_id in dict.fromkeys((*before[sheet], *after[sheet]))
             if before[sheet].get(row_id) != after[sheet].get(row_id)
         ]
         self._case.live.note(changes, is_new=is_new)
@@ -501,7 +501,7 @@ class Round(GoogleCoreTestCase):
         self.computers = [Computer(self, name, ("notes", "genre"), lambda _number: True, shares=True) for name in ("甲", "乙")]
         self.do(steps)
         self.sync()
-        google = {sheet: {row["id"]: row for row in self.rows_of(sheet)} for sheet in NUMBERED_SHEETS}
+        google = {sheet: self.kept_on_google(sheet) for sheet in CORE_SHEETS}
         for row in google[SHEET_PARTS].values():  # 譜的內容以 Drive 上的為準，不看試算表怎麼寫
             if row["drive_file_id"]:
                 row["md5"] = self.google.drive.file(row["drive_file_id"]).md5
@@ -760,7 +760,7 @@ class Round(GoogleCoreTestCase):
         """狀態說都傳了，人做過的就真的都在 Google 上；兩台會改到同一處的，別台可能又改掉了，不這樣看"""
         if computer.shares or computer.core.status.kind is not StatusKind.COMPLETE:
             return
-        google = {sheet: {row["id"]: row for row in self.rows_of(sheet)} for sheet in NUMBERED_SHEETS}
+        google = {sheet: self.kept_on_google(sheet) for sheet in CORE_SHEETS}
         for (sheet, row_id, key), value in computer.expected.items():
             self.assertIn(row_id, google[sheet], f"{computer.name}說傳好了，Google 上沒有這一列 {sheet}")
             there = google[sheet][row_id][key]

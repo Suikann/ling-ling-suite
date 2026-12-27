@@ -14,7 +14,7 @@
 """
 from typing import Dict, List, NamedTuple, Optional
 
-from core.catalog_constants import CHANGED_ON_SHEET, FILLED_COLUMNS, REGISTER, SHEET_PARTS, STAMPS
+from core.catalog_constants import CHANGED_ON_SHEET, FILLED_COLUMNS, REGISTER, SHEET_CLUB_SETTINGS, SHEET_PARTS, STAMPS
 from core.catalog_rows import Row, Rows
 from core.catalog_steps import Area, RowChange, Spot, Step
 from core.catalog_undo import joined, step_between
@@ -53,7 +53,11 @@ def with_taken(taken: Taken, before: Rows, after: Rows, base: Rows, remote: Rows
             for side in sides.values():
                 side.append(change)
             continue
-        sides[_is_on_sheet(base[change.sheet].get(change.row_id), remote[change.sheet].get(change.row_id))].append(change)
+        # 社團設定沒有記在哪裡改的：別台改的也算在試算表上改的，整個譜庫的檔名跟著換，要在上方說
+        is_on_sheet = change.sheet == SHEET_CLUB_SETTINGS or _is_on_sheet(
+            base[change.sheet].get(change.row_id), remote[change.sheet].get(change.row_id),
+        )
+        sides[is_on_sheet].append(change)
     steps = []
     for known, changes in zip(taken, (sides[True], sides[False])):
         step = Step(Spot(Area.ELSEWHERE), tuple(changes))

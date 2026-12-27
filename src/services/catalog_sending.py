@@ -16,11 +16,10 @@
 from typing import Callable, Mapping, Optional, Protocol, Sequence, Set
 
 from core.catalog_columns import SheetTrouble, SheetTroubleKind
-from core.catalog_constants import NUMBERED_SHEETS
+from core.catalog_constants import CORE_SHEETS
 from core.catalog_decisions import Decision
 from core.catalog_errors import CatalogErrorKind, as_catalog_error
-from core.catalog_numbering import is_numbered
-from core.catalog_rows import Rows, numbered_records
+from core.catalog_rows import Rows, core_records
 from core.catalog_take_in_report import TakeInReport
 from core.catalog_unsent import Outgoing
 from core.locale import phrase
@@ -190,11 +189,10 @@ class CatalogSending:
     def _plan(self, batch: CatalogBatch, turn: Turn) -> SendingStep:
         """看著 Google 上現在的列，把要寫的放進 batch"""
         numbers, remote = {}, {}
-        for sheet in NUMBERED_SHEETS:
-            found = numbered_records(batch.tables.get(sheet, []), sheet)
-            records = [(row, record) for row, record in found if is_numbered(record["id"])]
-            numbers[sheet] = {record["id"]: row for row, record in records}
-            remote[sheet] = {record["id"]: record for _row, record in records}
+        for sheet in CORE_SHEETS:
+            found = core_records(batch.tables.get(sheet, []), sheet)
+            numbers[sheet] = {row_id: number for row_id, (number, _record) in found.items()}
+            remote[sheet] = {row_id: record for row_id, (_number, record) in found.items()}
         step = self._keeper.next_step(remote, batch.sheet_ids, turn)
         for sheet, rows in step.out.cells.items():
             for row_id, cells in rows.items():

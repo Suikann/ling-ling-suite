@@ -332,7 +332,7 @@ class WholeCatalog:
 
     Attributes:
         locale: 譜庫目錄的欄位語言
-        tables: 工作表（NUMBERED_SHEETS）→ 全部的列，含標題列；還沒有的是空的
+        tables: 工作表（CORE_SHEETS）→ 全部的列，含標題列；還沒有的是空的
         files: 分譜登記的 Drive 檔 → 它現在的樣子；已經不在 Drive 上、或這個帳號看不到的不在裡面
         name: 譜庫叫什麼：根資料夾的名稱；沒有設定根資料夾時為空字串
         tidied: 打開時的整理都做完了；False 時人剛加的列可能還沒有編號、不在裡面，或資料夾還沒建好，過一會兒再讀一次就有

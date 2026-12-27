@@ -2,7 +2,7 @@
 """
 這台電腦上一整份譜庫的內容，與它存成檔案的樣子
 
-內容的形狀就是譜庫目錄裡程式用的工作表（core/catalog_constants.py 的 NUMBERED_SHEETS）：工作表 → 編號 → 欄位鍵 → 文字，
+內容的形狀就是譜庫目錄裡程式用的工作表（core/catalog_constants.py 的 CORE_SHEETS）：工作表 → 編號 → 欄位鍵 → 文字，
 保留列的先後，值全是文字。吃工作表列的規則（CatalogContent、add_editions 等）以 tables 換成列就能直接用，跟 Google 上的
 那份比對時也是同一個形狀。
 
@@ -12,7 +12,7 @@
     from core.catalog_state import CatalogState, packed, unpacked
     state = CatalogState.empty(LOCALE_ZH_TW)
     batch = CatalogBatch(state.tables(), set(), state.locale, new_id)
-    state = state.with_tables({sheet: batch.result(sheet) for sheet in NUMBERED_SHEETS})
+    state = state.with_tables({sheet: batch.result(sheet) for sheet in CORE_SHEETS})
     unpacked(packed(state)) == state
 """
 import json
@@ -22,12 +22,11 @@ from operator import is_
 from typing import Any, Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Sequence, Set, Tuple, TypeVar
 
 from core.catalog_conflicts import Conflict, NewerConflict, packed_conflict, unpacked_conflict
-from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS
+from core.catalog_constants import CORE_SHEETS, SHEET_HEADERS
 from core.catalog_cuts import CUT_KEYS, Cut, packed_cut, unpacked_cut
 from core.catalog_decisions import PageSpot
 from core.catalog_headers import header_row
-from core.catalog_numbering import is_numbered
-from core.catalog_rows import Row, Rows, read_records
+from core.catalog_rows import Row, Rows, core_records, row_id_of
 from core.catalog_steps import NewerStep, Step, packed_step, unpacked_step
 from core.catalog_take_in_report import DiscardedCell
 from core.catalog_taken import Taken
@@ -56,7 +55,7 @@ class CatalogState:
 
     Attributes:
         locale: 欄位語言：給人看的頁、資料夾名稱照它，不隨介面語言變
-        rows: 每張工作表的列；NUMBERED_SHEETS 每一張都有，每一列每一欄都有
+        rows: 每張工作表的列；CORE_SHEETS 每一張都有，每一列每一欄都有
         name: Google 上的譜庫叫什麼；只在這台電腦的、還不知道的是空字串
         base: 上次同步時的樣子存在哪個檔（services/local_catalog.py）；還沒讀過 Google 時是空字串
         uploads: 這台電腦放的、內容還沒到 Drive 的分譜 → 要放在哪個 Drive 檔；還沒要到 ID 的是空字串（core/catalog_unsent_scores.py）。
@@ -98,7 +97,7 @@ class CatalogState:
     @classmethod
     def empty(cls, locale: str) -> "CatalogState":
         """還沒有東西的譜庫"""
-        return cls(locale, {sheet: {} for sheet in NUMBERED_SHEETS})
+        return cls(locale, {sheet: {} for sheet in CORE_SHEETS})
 
     def tables(self) -> Dict[str, List[List[str]]]:
         """換成工作表的列（含標題列），欄照 SHEET_HEADERS 的順序"""
@@ -106,12 +105,12 @@ class CatalogState:
             sheet: [header_row(sheet, self.locale)] + [
                 [row[key] for key in SHEET_HEADERS[sheet]] for row in self.rows[sheet].values()
             ]
-            for sheet in NUMBERED_SHEETS
+            for sheet in CORE_SHEETS
         }
 
     def with_tables(self, tables: Mapping[str, Sequence[Sequence[str]]]) -> "CatalogState":
-        """列換成 tables、其他照舊的另一份；給的是 NUMBERED_SHEETS 每一張的全部（含標題列）。沒有改到的列與工作表沿用原本那一份"""
-        return replace(self, rows={sheet: _reread(sheet, tables[sheet], self.rows[sheet]) for sheet in NUMBERED_SHEETS})
+        """列換成 tables、其他照舊的另一份；給的是 CORE_SHEETS 每一張的全部（含標題列）。沒有改到的列與工作表沿用原本那一份"""
+        return replace(self, rows={sheet: _reread(sheet, tables[sheet], self.rows[sheet]) for sheet in CORE_SHEETS})
 
     def scores(self) -> Set[str]:
         """提到的譜檔（內容的 MD5），不管記在哪裡：樂器表、復原與重做、換掉與刪掉的、還沒傳完的、要人選的…不在裡面的才能刪
@@ -130,11 +129,11 @@ def rows_of(tables: Mapping[str, Sequence[Sequence[str]]]) -> Rows:
     """工作表的列（含標題列）換成內容的形狀；還沒有自己編號的列不算，補好編號之後才有
 
     Args:
-        tables: NUMBERED_SHEETS 每一張的全部
+        tables: CORE_SHEETS 每一張的全部
     """
     return {
-        sheet: {record["id"]: record for record in read_records(tables[sheet], sheet) if is_numbered(record["id"])}
-        for sheet in NUMBERED_SHEETS
+        sheet: {row_id: record for row_id, (_number, record) in core_records(tables[sheet], sheet).items()}
+        for sheet in CORE_SHEETS
     }
 
 
@@ -149,10 +148,11 @@ def _reread(sheet: str, lines: Sequence[Sequence[str]], before: Mapping[str, Row
     found: Dict[str, Row] = {}
     for line in lines[1:]:
         row = before.get(line[0]) if line else None
-        if row is None or list(row.values()) != line:
-            row = next(iter(read_records([lines[0], line], sheet)), None)
-        if row is not None and is_numbered(row["id"]):
-            found.setdefault(row["id"], row)
+        if row is not None and list(row.values()) == line:
+            found.setdefault(line[0], row)
+            continue
+        for row_id, (_number, read) in core_records([lines[0], line], sheet).items():
+            found.setdefault(row_id, read)
     return before if len(found) == len(before) and all(map(is_, found.values(), before.values())) else found
 
 
@@ -228,7 +228,7 @@ def _thrown_text(thrown: Thrown) -> str:
 
 def _row_text(row: Row) -> str:
     """一列寫成 JSON，連同它的編號"""
-    return f"{as_json(row['id'])}:{as_json(_packed_row(row))}"
+    return f"{as_json(row_id_of(row))}:{as_json(_packed_row(row))}"
 
 
 def as_json(value: Any) -> str:
@@ -255,12 +255,12 @@ def unpacked(data: Any) -> CatalogState:
     name, base = data.get(_NAME_KEY, ""), data.get(_BASE_KEY, "")
     if not all(isinstance(text, str) for text in (locale, name, base)) or not isinstance(stored, dict):
         raise ValueError("no rows")
-    _check_known(stored, NUMBERED_SHEETS)
-    rows = {sheet: _unpacked_rows(sheet, stored.get(sheet, {})) for sheet in NUMBERED_SHEETS}
+    _check_known(stored, CORE_SHEETS)
+    rows = {sheet: _unpacked_rows(sheet, stored.get(sheet, {})) for sheet in CORE_SHEETS}
     sent = data.get(_SENT_KEY, {})
     if not isinstance(sent, dict):
         raise ValueError("unreadable sent")
-    _check_known(sent, NUMBERED_SHEETS)
+    _check_known(sent, CORE_SHEETS)
     for sheet, partial in sent.items():
         _check_rows(sheet, partial)
     put = data.get(_KNOWN_KEY, {})

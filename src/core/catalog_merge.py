@@ -30,7 +30,7 @@ from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tup
 
 from core.catalog_conflicts import Conflict
 from core.catalog_constants import (
-    FILLED_COLUMNS, NUMBERED_SHEETS, REGISTER, SHEET_CONCERT_HEADCOUNTS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS,
+    CORE_SHEETS, FILLED_COLUMNS, REGISTER, SHEET_CONCERT_HEADCOUNTS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS,
     SHEET_PERFORMANCES, STAMPS,
 )
 from core.catalog_models import sort_order_key
@@ -79,7 +79,7 @@ class Merged:
 
 
 def merged(base: Rows, local: Rows, remote: Rows) -> Merged:
-    """把三份合起來；每一份都要有 NUMBERED_SHEETS 的每一張
+    """把三份合起來；每一份都要有 CORE_SHEETS 的每一張
 
     Args:
         base: 上次同步時的樣子
@@ -216,7 +216,7 @@ class _Rules:
             kept.update({key: mine.get(key, "") for key in STAMPS})
 
 
-_RULES = {sheet: _Rules(sheet) for sheet in NUMBERED_SHEETS}
+_RULES = {sheet: _Rules(sheet) for sheet in CORE_SHEETS}
 
 
 # --- 順序 ---

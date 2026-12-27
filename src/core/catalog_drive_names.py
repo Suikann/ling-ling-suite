@@ -2,84 +2,191 @@
 """
 譜庫的譜在 Drive 上放在哪裡、叫什麼（ADR 0006）
 
-一首曲目一個資料夾，裡面的檔名是「序號-曲名-聲部」：序號是樂器表上的位置，缺譜的照佔；總譜是 00。有樂章的一個樂章一個
-子資料夾，曲名用樂章名稱。名稱照譜庫目錄的語言，不看介面語言，每台電腦取的才一樣。版本的資料夾由
-services/catalog_service.py 的 place_edition 建。
+一首曲目一個資料夾；有兩個以上版本時裡面一個版本一個子資料夾，有樂章的再一個樂章一個。裡面的檔名照社團設定的檔名格式
+（core/file_name_format.py）：序號是樂器表上的位置，缺譜的照佔；總譜是 00。有樂章時曲名用樂章名稱。名稱照譜庫目錄的語言，不看介面
+語言，每台電腦取的才一樣。
+
+這裡只說「現在該叫什麼」；跟 Drive 上的不同時怎麼改是 core/catalog_renames.py。
 
 使用範例：
-    drive_names(state, [part_id])[part_id]              # "01-望春風-梆笛.pdf"
-    drive_subfolder(state.rows, state.rows[SHEET_PARTS][part_id])
+    drive_names(state, [part_id])[part_id]                         # "01-望春風-梆笛.pdf"
+    drive_subfolder(state.rows, state.rows[SHEET_PARTS][part_id])  # "Ⅳ 水鄉綠野"
+    DriveNames().of(state.rows, state.locale)["p1"]                # 曲目資料夾、版本、樂章與每一份的
 """
-from typing import Dict, List, Mapping, Sequence, Tuple
+from typing import Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_cuts import combined_labels
-from core.catalog_models import Movement, Part, is_true
-from core.catalog_rows import Row, Rows
+from core.catalog_display import composer_label, edition_folder_name, piece_folder_name
+from core.catalog_models import Composer, Edition, Part, Piece, is_true
+from core.catalog_rows import Row, Rows, as_model
 from core.catalog_state import CatalogState
 from core.catalog_voices import named_parts
+from core.club_settings import file_format
 from core.constants import SCORE_NUMBER
-from core.deposit import movement_folder_name
+from core.file_name_format import DEFAULT_FORMAT, FileNaming, format_problem, name_file
 from core.locale import t_in
 from core.movement_names import movement_numeral, movement_title
-from core.naming import file_name_of, number_text
+from core.naming import number_text
 
-# 檔名的格式，跟匯出檔名用同一套變數（core/naming.py）
-DRIVE_NAME_FORMAT = "{序號}-{曲名}-{樂器}"
+
+class _PieceRows(NamedTuple):
+    """一首的名稱用到的每一列與設定；都沒有變時名稱也不會變"""
+    piece: Row
+    composer: Optional[Row]
+    editions: Tuple[Row, ...]
+    movements: Tuple[Row, ...]
+    parts: Tuple[Row, ...]
+    template: str
+    locale: str
+
+
+# --- 名稱以什麼認 ---
+
+def piece_key(piece_id: str) -> str:
+    """曲目資料夾"""
+    return f"piece/{piece_id}"
+
+
+def edition_key(edition_id: str) -> str:
+    """版本的子資料夾"""
+    return f"edition/{edition_id}"
+
+
+def movement_key(edition_id: str, movement_id: str) -> str:
+    """一個版本裡，樂章的子資料夾"""
+    return f"movement/{edition_id}/{movement_id}"
+
+
+def file_key(part_id: str) -> str:
+    """一份譜"""
+    return f"file/{part_id}"
+
+
+# --- 現在該叫什麼 ---
+
+class DriveNames:
+    """每一首在 Drive 上該叫什麼；內容沒有變的曲目沿用算過的，不重算"""
+
+    def __init__(self):
+        # 曲目 → 算過的（用到的，名稱），留最近兩份：這台電腦的與上次同步時的輪流問
+        self._known: Dict[str, List[Tuple[_PieceRows, Mapping[str, str]]]] = {}
+
+    def of(self, rows: Rows, locale: str) -> Dict[str, Mapping[str, str]]:
+        """曲目的編號 → 它的資料夾與每一份譜的名稱：以 piece_key、edition_key、movement_key、file_key 認
+
+        只有一個版本時版本的資料夾就是曲目資料夾，不另外列。檔名格式不能用時不列譜：不知道要叫什麼就不動。
+
+        Args:
+            rows: 譜庫的內容
+            locale: 譜庫目錄的語言
+        """
+        found = {}
+        for piece_id, used in _grouped(rows, locale, file_format(rows)).items():
+            known = self._known.setdefault(piece_id, [])
+            names = next((names for before, names in known if before == used), None)
+            if names is None:
+                names = _names(used)
+                known[:] = [(used, names), *known[:1]]
+            found[piece_id] = names
+        return found
 
 
 def drive_names(state: CatalogState, wanted: Sequence[str]) -> Dict[str, str]:
-    """這幾份譜的檔名
+    """這幾份譜的檔名；檔名格式不能用時照預設的
 
     Args:
         state: 這台電腦的譜庫
         wanted: 分譜的編號
     """
-    parts = state.rows[SHEET_PARTS]
-    places: Dict[Tuple[str, str], List[Tuple[int, Part]]] = {
-        (parts[part_id]["edition_id"], parts[part_id]["movement_id"]): [] for part_id in wanted
-    }
-    for row in parts.values() if places else ():
-        place = places.get((row["edition_id"], row["movement_id"]))
-        if place is not None:
-            place.append((0, Part(
-                id=row["id"], instrument_name=row["instrument_name"], sort_order=row["sort_order"], is_score=row["is_score"],
-                is_combined=row["is_combined"], notes=row["notes"],
-            )))
-    numbers, labels = {}, {}
-    for rows in places.values():
-        voices = named_parts(rows)
-        numbers.update({part.id: number_text(place, len(voices)) for place, (_row, part) in enumerate(voices, start=1)})
-        combined = [part for _row, part in rows if is_true(part.is_combined)]
-        if combined:
-            title = _title(state.rows, parts[combined[0].id])
-            labels.update(zip((part.id for part in combined), combined_labels(title, [part.notes for part in combined])))
-    found = {}
-    for part_id in wanted:
-        part = parts[part_id]
-        is_score = is_true(part["is_score"])
-        found[part_id] = file_name_of(
-            DRIVE_NAME_FORMAT, SCORE_NUMBER if is_score else numbers.get(part_id, ""), _title(state.rows, part),
-            t_in(state.locale, "library.score") if is_score
-            else f"{t_in(state.locale, 'library.combined')} {labels[part_id]}".strip() if is_true(part["is_combined"])
-            else part["instrument_name"].strip(),
-        )
-    return found
-
-
-def _title(rows: Rows, part: Mapping[str, str]) -> str:
-    """檔名上的曲名：有樂章時用樂章名稱，樂章沒有名稱時寫到第幾樂章"""
-    piece_id = rows[SHEET_EDITIONS].get(part["edition_id"], {}).get("piece_id", "")
-    title = rows[SHEET_PIECES].get(piece_id, {}).get("title", "").strip()
-    movement = rows[SHEET_MOVEMENTS].get(part["movement_id"])
-    if movement is None:
-        return title
-    return movement["name"].strip() or movement_title(title, movement_numeral(movement["movement_number"]), "")
+    if not wanted:
+        return {}
+    parts, editions = state.rows[SHEET_PARTS], state.rows[SHEET_EDITIONS]
+    pieces = {editions.get(parts[part_id]["edition_id"], {}).get("piece_id", "") for part_id in wanted}
+    template = file_format(state.rows)
+    template = DEFAULT_FORMAT if format_problem(template) else template
+    names: Dict[str, str] = {}
+    for used in _grouped(state.rows, state.locale, template, pieces).values():
+        names.update(_file_names(used))
+    # 上面的曲目已經不在的，還有版本時照樣傳：檔名沒有曲名
+    return {part_id: names.get(file_key(part_id)) or _lone_name(parts[part_id], template, state.locale) for part_id in wanted}
 
 
 def drive_subfolder(rows: Rows, part: Row) -> str:
     """一份譜放在版本資料夾裡的哪個子資料夾：有樂章的一個樂章一個；整首的是空字串"""
     row = rows[SHEET_MOVEMENTS].get(part["movement_id"])
-    if row is None:
-        return ""
-    return movement_folder_name(Movement(id=row["id"], movement_number=row["movement_number"], name=row["name"]))
+    return "" if row is None else movement_folder(row)
+
+
+def movement_folder(row: Row) -> str:
+    """一個樂章的子資料夾叫什麼：「Ⅳ 水鄉綠野」；編號與名稱都沒有時是它的編號"""
+    return movement_title("", movement_numeral(row["movement_number"]), row["name"].strip()) or row["id"]
+
+
+def _grouped(rows: Rows, locale: str, template: str, wanted: Optional[Collection[str]] = None) -> Dict[str, _PieceRows]:
+    """每一首的名稱用到的；wanted 是哪幾首，省略時全部"""
+    editions: Dict[str, List[Row]] = {}
+    movements: Dict[str, List[Row]] = {}
+    parts: Dict[str, List[Row]] = {}
+    for found, sheet, column in ((editions, SHEET_EDITIONS, "piece_id"), (movements, SHEET_MOVEMENTS, "piece_id"), (parts, SHEET_PARTS, "edition_id")):
+        for row in rows[sheet].values():
+            found.setdefault(row[column], []).append(row)
+    pieces = rows[SHEET_PIECES]
+    return {
+        piece_id: _PieceRows(
+            pieces[piece_id], rows[SHEET_COMPOSERS].get(pieces[piece_id]["composer_id"]), tuple(editions.get(piece_id, ())),
+            tuple(movements.get(piece_id, ())),
+            tuple(part for edition in editions.get(piece_id, ()) for part in parts.get(edition["id"], ())), template, locale,
+        ) for piece_id in (pieces if wanted is None else wanted) if piece_id in pieces
+    }
+
+
+def _names(used: _PieceRows) -> Mapping[str, str]:
+    """一首的資料夾與每一份譜的名稱"""
+    composers = [as_model(used.composer, Composer)] if used.composer else []
+    names = {piece_key(used.piece["id"]): piece_folder_name(as_model(used.piece, Piece), composers, used.locale)}
+    if len(used.editions) > 1:
+        names.update((edition_key(row["id"]), edition_folder_name(as_model(row, Edition), used.locale)) for row in used.editions)
+    names.update(
+        (movement_key(edition["id"], row["id"]), movement_folder(row)) for edition in used.editions for row in used.movements
+    )
+    return names if format_problem(used.template) else {**names, **_file_names(used)}
+
+
+def _file_names(used: _PieceRows) -> Dict[str, str]:
+    """一首每一份譜的檔名"""
+    title = used.piece["title"].strip()
+    composer = composer_label(as_model(used.composer, Composer)) if used.composer else ""
+    movements = {row["id"]: row for row in used.movements}
+    places: Dict[Tuple[str, str], List[Row]] = {}
+    for part in used.parts:
+        places.setdefault((part["edition_id"], part["movement_id"]), []).append(part)
+    names = {}
+    for (_edition_id, movement_id), rows in places.items():
+        voices = [part.id for _row, part in named_parts([(0, as_model(row, Part)) for row in rows])]
+        numbers = {part_id: number_text(place, len(voices)) for place, part_id in enumerate(voices, start=1)}
+        movement = movements.get(movement_id)
+        numeral = movement_numeral(movement["movement_number"]) if movement else ""
+        # 樂章沒有名稱時寫到第幾樂章
+        called = (movement["name"].strip() or movement_title(title, numeral, "")) if movement else title
+        combined = [part for part in rows if is_true(part["is_combined"])]
+        labels = dict(zip((part["id"] for part in combined), combined_labels(called, [part["notes"] for part in combined])))
+        for part in rows:
+            names[file_key(part["id"])] = name_file(used.template, FileNaming(
+                SCORE_NUMBER if is_true(part["is_score"]) else numbers.get(part["id"], ""), called, numeral,
+                _voice(part, used.locale, labels.get(part["id"], "")), composer,
+            ))
+    return names
+
+
+def _voice(part: Row, locale: str, label: str = "") -> str:
+    """檔名上的聲部；總譜寫「總譜」，還沒切的合併譜寫「合併譜」，好幾份時接著 label 分開"""
+    if is_true(part["is_combined"]):
+        return f"{t_in(locale, 'library.combined')} {label}".strip()
+    return t_in(locale, "library.score") if is_true(part["is_score"]) else part["instrument_name"].strip()
+
+
+def _lone_name(part: Row, template: str, locale: str) -> str:
+    """曲目不在了的一份譜叫什麼"""
+    number = SCORE_NUMBER if is_true(part["is_score"]) else ""
+    return name_file(template, FileNaming(number, voice=_voice(part, locale)))

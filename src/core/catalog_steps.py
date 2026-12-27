@@ -15,7 +15,7 @@ from enum import Enum
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
 from core.catalog_conflicts import Conflict, NewerConflict, packed_conflict, unpacked_conflict
-from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS
+from core.catalog_constants import CORE_SHEETS, SHEET_HEADERS
 from core.catalog_rows import Row
 
 # 留最近幾步
@@ -150,7 +150,7 @@ def _unpacked_change(change: RowChange) -> RowChange:
     texts = [change.sheet, change.row_id, change.follows, *(text for side in sides for text in (*side.keys(), *side.values()))]
     if not all(isinstance(text, str) for text in texts) or not isinstance(change.moved, bool):
         raise ValueError("unreadable change")
-    if change.sheet not in NUMBERED_SHEETS or any(set(side) - set(SHEET_HEADERS[change.sheet]) for side in sides):
+    if change.sheet not in CORE_SHEETS or any(set(side) - set(SHEET_HEADERS[change.sheet]) for side in sides):
         raise NewerStep(f"unknown column in {change.sheet}")
     if not change.is_whole:
         return change

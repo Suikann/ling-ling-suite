@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from core.catalog_columns import SheetTroubleKind
 from core.catalog_constants import (
-    NUMBERED_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, STAMPS,
+    CORE_SHEETS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_state import CatalogState, packed, unpacked
@@ -60,7 +60,7 @@ class SendingTestCase(GoogleCoreTestCase):
         hidden = {"id", "piece_id", "edition_id", "active_edition_id", "composer_id", "drive_file_id", "drive_folder_id", "md5", *STAMPS}
         return {sheet: sorted(
             tuple((key, value) for key, value in row.items() if value and key not in hidden) for row in self.rows_of(sheet)
-        ) for sheet in NUMBERED_SHEETS}
+        ) for sheet in CORE_SHEETS}
 
 
 class TestImportReachesGoogle(SendingTestCase):
@@ -119,8 +119,8 @@ class TestImportReachesGoogle(SendingTestCase):
         self.give_every_part_a_file(folder)
         core = self.started()
         self.assertEqual([path for path, _md5 in self.drive_files("水鄉") + self.drive_files("晨")], [
-            "樂譜/水鄉（盧亮輝）", "樂譜/水鄉（盧亮輝）/2/00-水鄉 Ⅱ-總譜.pdf", "樂譜/水鄉（盧亮輝）/2/01-水鄉 Ⅱ-二胡.pdf",
-            "樂譜/水鄉（盧亮輝）/1 晨", "樂譜/水鄉（盧亮輝）/1 晨/00-晨-總譜.pdf", "樂譜/水鄉（盧亮輝）/1 晨/01-晨-梆笛.pdf",
+            "樂譜/水鄉（盧亮輝）", "樂譜/水鄉（盧亮輝）/Ⅱ/00-水鄉 Ⅱ-總譜.pdf", "樂譜/水鄉（盧亮輝）/Ⅱ/01-水鄉 Ⅱ-二胡.pdf",
+            "樂譜/水鄉（盧亮輝）/Ⅰ 晨", "樂譜/水鄉（盧亮輝）/Ⅰ 晨/00-晨-總譜.pdf", "樂譜/水鄉（盧亮輝）/Ⅰ 晨/01-晨-梆笛.pdf",
         ])
         self.assertIs(core.status.kind, StatusKind.COMPLETE)
 

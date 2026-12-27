@@ -28,6 +28,7 @@ from core.catalog_register import active_edition
 from core.catalog_rows import Row
 from core.catalog_state import CatalogState
 from core.catalog_voices import EditionVoices, PlaceParts, has_file, part_headcount
+from core.club_settings import file_format
 from core.models import Headcount
 from core.movement_names import movement_numeral, movement_title
 from core.preset_sheets import PRESET_SHEETS
@@ -161,6 +162,7 @@ class CatalogView:
             state: 譜庫的內容
             before: 改之前的那一份；沒有改到的曲目沿用它的，不重算
         """
+        self.file_format = file_format(state.rows)  # 檔名格式（core/file_name_format.py）；人在試算表上打的不一定能用
         rows = self._rows = state.rows
         grouped = {
             sheet: _grouped(rows[sheet], key) for sheet, key in
