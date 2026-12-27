@@ -48,12 +48,16 @@ def step_between(before: Rows, after: Rows, spot: Spot) -> Step:
     changes: List[RowChange] = []
     for sheet, now in after.items():
         old, found = before[sheet], []
+        above: Dict[bool, Dict[str, str]] = {}  # 刪掉的看原本的先後，新增的看現在的；用到才算
         for row_id in dict.fromkeys((*old, *now)):
             was, row = old.get(row_id), now.get(row_id)
             if row is was or row == was:
                 continue
             if was is None or row is None:
-                found.append(RowChange(sheet, row_id, was, row, _row_above(row_id, old if row is None else now)))
+                is_gone = row is None
+                if is_gone not in above:
+                    above[is_gone] = _rows_above(old if is_gone else now)
+                found.append(RowChange(sheet, row_id, was, row, above[is_gone][row_id]))
                 continue
             keys = [key for key in row if row[key] != was.get(key, "") and key not in STAMPS]
             if keys:
@@ -62,14 +66,9 @@ def step_between(before: Rows, after: Rows, spot: Spot) -> Step:
     return Step(spot, tuple(changes))
 
 
-def _row_above(row_id: str, rows: Mapping[str, Row]) -> str:
-    """工作表上這一列的上一列；在最前面時為空字串"""
-    above = ""
-    for each in rows:
-        if each == row_id:
-            break
-        above = each
-    return above
+def _rows_above(rows: Mapping[str, Row]) -> Dict[str, str]:
+    """工作表上每一列的上一列；最前面那一列的是空字串"""
+    return dict(zip(rows, ("", *rows)))
 
 
 def _neighbours(sheet: str, found: Sequence[RowChange], old: Mapping[str, Row], now: Mapping[str, Row]) -> List[RowChange]:

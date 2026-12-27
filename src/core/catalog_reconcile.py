@@ -61,7 +61,7 @@ def reconciled(
     base = acknowledged(base, sent, remote)
     wiped = wiped_sheets(base, rows, remote, *tabs)
     if wiped:
-        kept = tuple(conflict for conflict in conflicts if not conflict.is_wiped)
+        kept = tuple(conflict for conflict in conflicts if not conflict.holds)
         return Reconciled(Merged(rows, base, (*wiped, *kept)), rows, base, is_held=True)
     base = with_put_back(base, rows, remote, *tabs, conflicts)
     rows = with_shared_composers(base, rows, remote)

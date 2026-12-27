@@ -110,7 +110,7 @@ def _blank(rows: Rows) -> Rows:
 
 def with_reopened(conflicts: Sequence[Conflict], answers: Sequence[Answer]) -> Tuple[Conflict, ...]:
     """再問一次：Google 上可能已經是這台電腦的，之後比不出來，記著是選過的"""
-    return (*conflicts, *(replace(each.conflict, is_asked_again=True, is_wiped=False) for each in answers))
+    return (*conflicts, *(replace(each.conflict, is_asked_again=True) for each in answers))
 
 
 def without_answered(conflicts: Sequence[Conflict], answers: Sequence[Answer]) -> Tuple[Conflict, ...]:

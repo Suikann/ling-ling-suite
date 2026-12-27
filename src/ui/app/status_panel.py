@@ -62,6 +62,8 @@ _UNSENT = {
     StatusKind.SIGNED_OUT: "status.signed_out.unsent", StatusKind.EXPIRED: "status.expired.unsent",
     StatusKind.OFFLINE: "status.offline.unsent",
 }
+# 還有沒傳的時候，這幾種在底下另外寫一行；整張工作表不見了、等人選的時候也不送
+_UNSENT_NOTED = (StatusKind.FULL, StatusKind.UNREADABLE, StatusKind.NOT_UPDATED, StatusKind.UNDECIDED)
 # 沒傳上去、沒抄下來的最多列幾份，其他的寫還有幾份
 _LISTED = 5
 
@@ -101,7 +103,7 @@ def about(status: CatalogStatus, on_google: bool = True) -> Phrase:
 def _notes(status: CatalogStatus) -> List[Phrase]:
     """那句話底下一行一件的：另外還有什麼沒好、譜庫目錄哪裡有問題；讀不到時，說看到的是哪一份"""
     notes = [sheet_trouble(each) for each in status.troubles]
-    if status.unsent and status.kind in (StatusKind.FULL, StatusKind.UNREADABLE, StatusKind.NOT_UPDATED):
+    if status.unsent and status.kind in _UNSENT_NOTED:
         notes.append(phrase("status.unsent", count=status.unsent))
     if status.kind is StatusKind.INCOMPLETE and status.not_sent and status.lacking:
         notes.append(phrase("status.incomplete.about", count=len(status.lacking)))

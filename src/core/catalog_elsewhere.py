@@ -263,7 +263,7 @@ def _key(*parts: object) -> str:
 # --- 要選的 ---
 
 # 整張換過的工作表，少掉的叫什麼
-_UNITS = {
+UNITS = {
     SHEET_PIECES: "pieces", SHEET_EDITIONS: "editions", SHEET_MOVEMENTS: "movements", SHEET_PARTS: "voices",
     SHEET_PERFORMANCES: "performances", SHEET_COMPOSERS: "composers", SHEET_CONCERTS: "concerts", SHEET_LOANS: "loans",
 }
@@ -277,7 +277,7 @@ def _between(conflict: Conflict, rows: Rows, words: CatalogWords, device: str) -
     ]
     key = _key(conflict.sheet, conflict.row_ids, conflict.keys, conflict.is_wiped, theirs_at)
     if conflict.is_wiped:
-        unit = _UNITS.get(conflict.sheet, "rows")
+        unit = UNITS.get(conflict.sheet, "rows")
         return ToChoose(
             key, "", phrase("elsewhere.wiped"), phrase(f"elsewhere.wiped.{unit}", count=len(conflict.row_ids)), (
                 Option(
@@ -510,7 +510,7 @@ def _grouped(piece_id: str, group: Tuple[str, str, str], changes: Sequence[RowCh
     sheet, place, how = group
     listed = [words.row(change.sheet, change.row_id) for change in changes if change.sheet == sheet]
     names = [_short_name(sheet, row, words) if sheet == SHEET_PARTS else words.name(sheet, row) for row in listed]
-    unit = _UNITS.get(sheet, "rows")
+    unit = UNITS.get(sheet, "rows")
     named = _listed([name for name in names if name])
     what = phrase(f"elsewhere.{how}.{unit}", names=named) if named else phrase(f"elsewhere.{how}.{unit}.unnamed")
     if sheet == SHEET_PARTS and place:

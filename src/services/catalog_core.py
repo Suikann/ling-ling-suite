@@ -695,7 +695,7 @@ class CatalogCore:
     @property
     def _is_held(self) -> bool:
         """Google 上有工作表整張換過、一次少掉很多列，等人選：這之前不合併也不送"""
-        return any(conflict.is_wiped for conflict in self._state.conflicts)
+        return any(conflict.holds for conflict in self._state.conflicts)
 
     def _has_score(self, md5: str) -> bool:
         """這份內容在不在這台電腦上"""

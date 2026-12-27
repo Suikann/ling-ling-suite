@@ -289,6 +289,19 @@ class TestDeletedRows(ElsewhereWindowTestCase):
         self.assertTrue(self.number("望春風"))
 
 
+class TestAPageThatStopped(ElsewhereWindowTestCase):
+    """給人看的一頁停止收進"""
+
+    def test_it_is_said_on_the_page_and_reached_from_the_panel(self):
+        self.start()
+        self.sheets.remove_column(SHEET_OVERVIEW, 3)
+        self.sheets.touch()
+        self.pass_time()
+        self.window._open_elsewhere()
+        self.app.processEvents()
+        self.see("這幾頁停止更新", "「曲目總覽」的")
+
+
 class TestComingBack(ElsewhereWindowTestCase):
     """切回視窗時看別處有沒有改"""
 

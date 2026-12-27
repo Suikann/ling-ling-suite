@@ -32,7 +32,7 @@ class Conflict:
         keys: 哪幾欄；一邊刪了整列、另一邊改過時是空的
         along: 一邊刪掉一整首、一整個版本，另一邊改過或加了裡面的東西時，跟著一起留的其他列；選的時候要一起
         theirs: Google 上的那幾列（連同 changed_at、changed_by）；Google 上已經刪掉的不在裡面
-        is_wiped: 整張工作表換過、或一次少掉很多列（core/catalog_lost.py）：選好之前整份都不合併
+        is_wiped: 整張工作表換過、或一次少掉很多列（core/catalog_lost.py）
         is_asked_again: 選過又復原的：Google 上可能已經是這台電腦的，比不出來，留著等人再選
     """
     sheet: str
@@ -42,6 +42,11 @@ class Conflict:
     theirs: Rows = field(default_factory=dict, hash=False)
     is_wiped: bool = False
     is_asked_again: bool = False
+
+    @property
+    def holds(self) -> bool:
+        """選好之前整份都不合併也不送；選過又復原的只是再問一次，不擋"""
+        return self.is_wiped and not self.is_asked_again
 
     @property
     def places(self) -> Tuple[Place, ...]:

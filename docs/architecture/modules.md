@@ -84,6 +84,9 @@
 | 改樂器表：新增、改名、改人數、刪除、換位置、換聲部組、放上預設的（新視窗） | `core/voice_edits.py`，經 `CatalogCore` 的同名方法；預設的五套是 `core/preset_sheets.py`；人打的人數以 `typed_headcount` 讀 |
 | 譜庫目錄裡一列屬於哪一列、用到哪一列 | `core/catalog_owners.py` 的 `owner_of`、`owners_of`、`uses_of`；復原、還有幾處沒送與移除曲目都照它，加指著別張工作表的欄要登記 |
 | 復原與重做：每一種改動怎麼記、怎麼改回去（新視窗） | `CatalogCore._change` 自己比出來，操作不寫反向；規則在 `core/catalog_undo.py`，存的形狀在 `core/catalog_steps.py`（見 [catalog-core.md](catalog-core.md) 的復原與重做）；每一種改動都復原得回來由 `tests/test_catalog_undo.py` 的 `CHANGES` 測，亂做一通的在 `tests/test_catalog_undo_random.py` 的 `ACTIONS`。舊視窗的搬移仍是 `services/move_history.py` |
+| 別處改的：要人選的、看不懂的、收進來的列哪幾項，選了、改回去怎麼做（新視窗） | `CatalogCore.elsewhere` 與 `choose`、`retype`、`put_back`；列哪幾項在 `core/catalog_elsewhere.py`，選好之後換成什麼在 `core/catalog_answers.py`，收進了什麼在 `core/catalog_taken.py`（見 [catalog-core.md](catalog-core.md) 的別處改的） |
+| 譜庫的一列、一格寫成人看得懂的：在哪一首、叫什麼、哪一欄、什麼值（新視窗） | `core/catalog_words.py` 的 `CatalogWords`、`field_words`；加一欄給人改的要登記在 `_FIELDS` |
+| 什麼時候改的寫「今天 14:02」 | `core/day_and_time.py` 的 `day_and_time`，現在幾點用 `Catalogs.now` |
 | 找曲目：打的字對不對得上、清單怎麼排、只看缺譜的（新視窗） | `core/piece_search.py` 的 `PieceSearch`：曲目清單用它，挑另一首、演出加曲目也用它；欄位是 `parts.SearchField`，以 `rows.search_in` 接上底下的清單（打字捲到最像的、清掉捲回選到的、Enter 與下鍵）；舊畫面用 `core/catalog_list.py` 的 `listing_matches` |
 | 曲名與人名依筆畫排 | `core/strokes.py` 的 `stroke_key`；筆畫資料是 `core/stroke_table.py`，授權要求的出處在 `about.stroke_data`，「關於」寫出來 |
 | 樂章的編號（「4」「IV」「四」都寫成「Ⅳ」）與「春天 Ⅳ 水鄉綠野」的寫法（新視窗） | `core/movement_names.py` 的 `movement_numeral`、`movement_title`；聲部名稱結尾的編號是另一回事，見 `core/voice_names.py` |

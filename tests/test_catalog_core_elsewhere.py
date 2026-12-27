@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PIECES
+from core.catalog_constants import SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_status import StatusKind
 from core.locale import Phrase, set_locale
@@ -551,6 +551,123 @@ class TestNotUnderstood(ElsewhereTestCase):
         self.assertEqual(self.shown_on_page("望春風", "人數", SHEET_PARTS_PAGE, "梆笛"), "2-3")
 
 
+class TestHowItIsListed(ElsewhereTestCase):
+    """收進來的照人想的一件事列一項，不是一列一項"""
+
+    def setUp(self):
+        super().setUp()
+        self.there = self.started("那台")
+        titled = [f"{number:02}-月兒高-{voice}.pdf" for number, voice in enumerate(
+            ("梆笛", "曲笛", "新笛", "柳琴", "琵琶", "中阮", "二胡", "中胡"), start=1,
+        )]
+        self.moon = self.import_into(self.here, self.folder("月兒高", *titled))
+        self.jobs.advance(120)
+        self.look(self.there)
+        self.there.mark_seen()
+
+    def listed(self) -> list:
+        """別台電腦改的每一項"""
+        self.jobs.advance(30)
+        self.look()
+        return [self.line(each) for each in self.here.elsewhere.on_computer]
+
+    def voices(self, core=None) -> list:
+        """月兒高的樂器表"""
+        return list((core or self.here).view.piece(self.moon).voices)
+
+    def put_back_everything(self) -> None:
+        """全部改回去，兩台跟 Google 又一樣"""
+        while self.here.elsewhere.on_computer:
+            self.assertTrue(self.here.put_back(self.here.elsewhere.on_computer[0]).is_changed)
+        self.jobs.advance(60)
+        self.look(self.there)
+        self.assertEqual(self.here.status.kind, StatusKind.COMPLETE)
+        self.assert_same_as_google(self.here)
+        self.assert_same_as_google(self.there)
+
+    def test_a_whole_piece_is_one_line_added_or_deleted(self):
+        self.import_into(self.there, self.folder("平湖秋月", "01-平湖秋月-高胡.pdf", "02-平湖秋月-揚琴.pdf"))
+        spring = self.piece("望春風")
+        self.remove(self.there, *((sheet, row["id"]) for sheet, row in reversed(self.whole_piece(self.there, spring))))
+        self.assertEqual(sorted(self.listed()), [("平湖秋月", "新增了這一首", "", ""), ("望春風", "刪掉了這一首", "", "")])
+        self.put_back_everything()
+        self.assertEqual({entry.title for entry in self.here.view.pieces} & {"平湖秋月", "望春風"}, {"望春風"})
+        self.assertTrue(all(row.md5 and self.here.score_path(row.md5) for row in self.here.view.piece(spring).voices))
+
+    def test_voices_added_and_deleted_are_one_line_each(self):
+        before, first_four = [row.name for row in self.voices()], self.voices(self.there)[:4]
+        for name in ("高音笙", "中音笙"):
+            self.there.add_voice(self.moon, "", name)
+        for row in first_four:
+            self.there.remove_voice(row.part_id)
+        self.assertEqual(sorted(self.listed()), [
+            ("月兒高", "刪掉了聲部 梆笛、曲笛、新笛等 4 個", "", ""), ("月兒高", "新增了聲部 高音笙、中音笙", "", ""),
+        ])
+        self.put_back_everything()
+        self.assertEqual([row.name for row in self.voices()], before)
+
+    def test_a_new_order_is_one_line_with_both_orders(self):
+        before = [row.name for row in self.voices()]
+        first, _second, third = self.voices(self.there)[:3]
+        self.there.move_voice(third.part_id, "", first.section)
+        after = [row.name for row in self.voices(self.there)]
+        self.assertEqual(self.listed(), [("月兒高", "樂器表的順序", "、".join(before), "、".join(after))])
+        self.put_back_everything()
+        self.assertEqual([row.name for row in self.voices()], before)
+
+    def test_one_voice_says_which_and_many_become_one_line_that_opens(self):
+        first = self.voices(self.there)[0]
+        self.there.set_headcount(first.part_id, Headcount(2, 4))
+        self.there.rename_voice(first.part_id, "高音梆笛")
+        self.assertEqual(sorted(self.listed()), [
+            ("月兒高", "高音梆笛的人數", "空白", "2-4"), ("月兒高", "高音梆笛的聲部", "梆笛", "高音梆笛"),
+        ])
+        for number, row in enumerate(self.voices(self.there)):
+            self.there.set_headcount(row.part_id, Headcount(number + 1))
+        lines = dict((line[1], line[2:]) for line in self.listed())
+        self.assertEqual(lines["8 處的人數"], ("", ""))
+        item = next(each for each in self.here.elsewhere.on_computer if each.parts)
+        self.assertEqual([self.line(each)[1:] for each in item.parts][:2], [("高音梆笛的人數", "空白", "1"), ("曲笛的人數", "空白", "2")])
+        self.here.put_back(item.parts[1])
+        self.assertEqual(self.here.view.piece(self.moon).voices[1].headcount, Headcount())
+        self.put_back_everything()
+
+    def test_the_same_cell_of_many_pieces_is_one_line(self):
+        titles = ("望春風", "四季", "將軍令", "月兒高")
+        for title in titles:
+            self.type(title, "難度", "中等")
+        self.type("花好月圓", "難度", "中等", SHEET_OVERVIEW, "人民音樂版")
+        self.look()
+        self.assertEqual(self.taken(), [("5 首", "難度", "不一樣的", "中等")])
+        item = self.here.elsewhere.on_sheet[0]
+        self.assertEqual({said(each.title) for each in item.parts}, {*titles, "花好月圓"})
+        self.assertEqual(self.here.elsewhere.changed_on_sheet, 5)
+        before = {said(each.title): said(each.before).replace("空白", "") for each in item.parts}
+        self.here.put_back(item)
+        self.jobs.advance(30)
+        rows = {row["title"]: row["difficulty_level"] for row in self.rows_of(SHEET_PIECES)}
+        self.assertEqual({title: rows[title] for title in before}, before)
+        self.here.undo()
+        self.assertEqual(self.taken(), [("5 首", "難度", "不一樣的", "中等")])
+
+    def test_a_performance_typed_in_the_spreadsheet(self):
+        number = next(n for n, row in enumerate(self.sheets.rows(SHEET_PERFORMANCES_PAGE), start=1) if "望春風" in "".join(row))
+        self.sheets.set_cell(SHEET_PERFORMANCES_PAGE, self.sheets.cell_of(SHEET_PERFORMANCES_PAGE, "場地", number), "中山堂")
+        self.sheets.touch()
+        self.look()
+        (title, what, _before, after), = self.taken()
+        self.assertEqual((title, after), ("望春風", "中山堂"))
+        self.assertTrue(what.endswith("的場地"), what)
+
+    def test_changed_again_later_is_left_alone(self):
+        self.edit(self.there, SHEET_PIECES, self.moon, genre="合奏曲", notes="那台打的")
+        self.listed()
+        item = next(each for each in self.here.elsewhere.on_computer if said(each.what) == "曲種")
+        self.edit(self.here, SHEET_PIECES, self.moon, genre="獨奏曲")
+        self.assertFalse(self.here.put_back(item).is_changed)
+        self.assertEqual([line[1] for line in self.listed()], ["備註"])
+
+
 class TestAWholeSheetGone(ElsewhereTestCase):
     """有人刪掉整張程式用的工作表，舊版泠靈打開時補了一張空白的"""
 
@@ -586,6 +703,30 @@ class TestAWholeSheetGone(ElsewhereTestCase):
                 self.assertEqual({row["id"] for row in self.rows_of(SHEET_PERFORMANCES)}, set(before))
                 self.assertEqual((self.asked(), self.here.status.kind), ([], StatusKind.COMPLETE))
                 self.assertEqual(self.row_of(SHEET_PIECES, title="望春風")["notes"], "" if reads else "還沒看就送")
+
+    def test_putting_it_back_can_be_undone_before_and_after_it_was_sent(self):
+        for wait in (0, 60):
+            with self.subTest(wait=wait):
+                before = self.kept(self.here).rows[SHEET_PERFORMANCES]
+                self.wipe(SHEET_PERFORMANCES)
+                self.look()
+                asked = self.asked()
+                self.here.choose(self.here.elsewhere.to_choose[0], 0)
+                self.jobs.advance(wait)
+                self.here.undo()
+                self.assertEqual(self.asked(), asked)
+                self.edit(self.here, SHEET_PIECES, self.piece("望春風"), notes=f"再問一次的時候打的{wait}")
+                self.jobs.advance(60)
+                self.assertEqual((self.asked(), len(self.rows_of(SHEET_PERFORMANCES))), (asked, len(before) if wait else 0))
+                self.assertEqual(self.row_of(SHEET_PIECES, title="望春風")["notes"], f"再問一次的時候打的{wait}", "別的照樣送")
+                self.here.choose(self.here.elsewhere.to_choose[0], 1)
+                self.jobs.advance(60)
+                self.assertEqual((self.rows_of(SHEET_PERFORMANCES), self.asked()), ([], []))
+                self.here.undo()
+                self.here.choose(self.here.elsewhere.to_choose[0], 0)
+                self.jobs.advance(60)
+                self.assertEqual({row["id"] for row in self.rows_of(SHEET_PERFORMANCES)}, set(before))
+                self.assertEqual(self.here.status.kind, StatusKind.COMPLETE)
 
     def test_following_google_can_be_undone(self):
         before = self.kept(self.here).rows

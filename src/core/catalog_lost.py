@@ -67,7 +67,7 @@ def with_put_back(
     Returns:
         接下來比對用的 base
     """
-    waiting = {(conflict.sheet, row_id) for conflict in conflicts if conflict.is_wiped for row_id in conflict.row_ids}
+    waiting = {(conflict.sheet, row_id) for conflict in conflicts if conflict.holds for row_id in conflict.row_ids}
     result = dict(base)
     for sheet, rows in base.items():
         is_remade = bool(tabs_before.get(sheet) and tabs_now.get(sheet)) and tabs_before[sheet] != tabs_now[sheet]
