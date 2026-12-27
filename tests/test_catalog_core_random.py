@@ -413,6 +413,7 @@ class Round(GoogleCoreTestCase):
             steps: 做幾步
         """
         self.chance, self.live = random.Random(seed), Live()
+        self.cuts, self.is_cutting_in, self.cut_ins = 0, True, itertools.count(1000)  # 兩台都打開之前不插隊
         self.computers = [Computer(self, name, ("notes", "genre"), lambda _number: True, shares=True) for name in ("甲", "乙")]
         self.do(steps, {
             "step": 4, "wait": 4, "lose_request": 1, "type_on_page": 4, "type_nonsense": 1, "add_row": 1, "remove_row": 1, "wipe": 0.3,
