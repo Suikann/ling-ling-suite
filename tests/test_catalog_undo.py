@@ -22,7 +22,7 @@ from core.catalog_constants import (
     CORE_SHEETS, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
 )
 from core.catalog_import import PieceImport, VoiceImport
-from core.catalog_elsewhere import TakenItem
+from core.catalog_taken_items import TakenItem
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_rows import numbered_records
 from core.catalog_state import unpacked

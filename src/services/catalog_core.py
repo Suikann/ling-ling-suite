@@ -43,7 +43,7 @@ from core.catalog_drive_bin import (
 )
 from core.catalog_drive_names import DriveNames
 from core.catalog_edits import SheetEdits
-from core.catalog_elsewhere import Elsewhere, FromPages, TakenItem, ToChoose, Unread, removal_of
+from core.catalog_elsewhere import Elsewhere, FromPages, ToChoose, Unread, removal_of
 from core.catalog_elsewhere import found as found_elsewhere
 from core.catalog_expiry import CLEAN_EVERY, with_expired_gone
 from core.catalog_import import PieceImport, add_import
@@ -61,6 +61,7 @@ from core.catalog_steps import STEPS_KEPT, Answer, Area, Spot, Step
 from core.catalog_take_back import gone_between, once_thrown, with_new, with_returned_empty
 from core.catalog_take_in_report import TakeInReport
 from core.catalog_taken import Taken, with_taken
+from core.catalog_taken_items import TakenItem
 from core.catalog_trees import without_gone_movements
 from core.catalog_trouble import Trouble, TroubleKind
 from core.catalog_undo import joined, reverted, step_between, with_merged_composers, with_places

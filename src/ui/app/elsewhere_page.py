@@ -11,8 +11,9 @@ from typing import Any, Callable, List, Optional, Sequence, Tuple
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import QLayout, QWidget
 from core.catalog_decisions import ChoiceField
-from core.catalog_elsewhere import Elsewhere, Option, TakenItem, ToChoose, Unread
+from core.catalog_elsewhere import Elsewhere, Option, ToChoose, Unread
 from core.catalog_status import CatalogStatus, StatusKind
+from core.catalog_taken_items import TakenItem
 from core.day_and_time import day_and_time
 from core.locale import Phrase, phrase
 from core.score_edits import OnHuaXia

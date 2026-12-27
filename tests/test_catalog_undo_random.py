@@ -20,10 +20,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
-from core.catalog_elsewhere import TakenItem
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_state import unpacked
 from core.catalog_steps import RowChange
+from core.catalog_taken_items import TakenItem
 from core.models import Headcount
 from core.piece_edits import BadInfo
 from core.piece_info import InfoField

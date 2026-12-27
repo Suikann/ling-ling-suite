@@ -11,7 +11,7 @@
     words = CatalogWords(state.rows)
     words.title(words.piece_of(SHEET_PARTS, row))           # 望春風
     words.name(SHEET_PARTS, row)                            # 梆笛
-    words.field(SHEET_PARTS, "headcount_min")               # 人數
+    field_words(SHEET_PARTS, "headcount_min").text          # 人數
     words.value(SHEET_PARTS, row, ("headcount_min", ...))   # 2-4
 """
 from typing import Callable, Dict, Iterable, Mapping, Sequence, Tuple, Union
@@ -29,6 +29,14 @@ from core.models import format_duration
 from core.movement_names import movement_numeral
 
 Words = Union[str, Phrase]
+
+# 工作表的一列叫什麼單位：少了幾個、新增了哪幾個（字串鍵的最後一段）；沒有列的是 rows
+UNITS: Mapping[str, str] = {
+    SHEET_PIECES: "pieces", SHEET_EDITIONS: "editions", SHEET_MOVEMENTS: "movements", SHEET_PARTS: "voices",
+    SHEET_PERFORMANCES: "performances", SHEET_COMPOSERS: "composers", SHEET_CONCERTS: "concerts", SHEET_LOANS: "loans",
+}
+# 一次列出幾個名稱，再多的寫「等 N 個」
+NAMED = 3
 
 BLANK = phrase("elsewhere.blank")
 _OTHER = phrase("elsewhere.field.other")
@@ -86,6 +94,22 @@ def field_words(sheet: str, key: str) -> Phrase:
 def is_known_field(sheet: str, key: str) -> bool:
     """人看得懂這一欄"""
     return key in _FIELDS.get(sheet, {})
+
+
+def of(owner: Words, field_name: Words) -> Words:
+    """「梆笛的人數」；沒有要寫是誰的時只有欄名"""
+    return phrase("elsewhere.of", owner=owner, field=field_name) if owner else field_name
+
+
+def names_listed(names: Sequence[Words], limit: int = NAMED) -> Words:
+    """幾個名稱以頓號隔開；limit 個以上的寫「等 N 個」，0 是全部寫"""
+    if not names:
+        return ""
+    shown = names if not limit or len(names) <= limit else names[:limit]
+    joined = tuple(name if isinstance(name, Phrase) else phrase("elsewhere.text", text=name) for name in shown)
+    if len(shown) == len(names):
+        return phrase("elsewhere.names", names=joined)
+    return phrase("elsewhere.names_more", names=joined, count=len(names))
 
 
 class CatalogWords:
@@ -151,6 +175,21 @@ class CatalogWords:
         if sheet == SHEET_LOANS:
             return row.get("borrower", "").strip() or _day(row.get("date", "")) or _OTHER
         return ""
+
+    def title_of(self, sheet: str, row: Row) -> Words:
+        """寫在最前面的：曲名；不屬於哪一首的寫那一列叫什麼"""
+        piece_id = self.piece_of(sheet, row)
+        return self.title(piece_id) if piece_id else self.name(sheet, row) or phrase("elsewhere.no_piece")
+
+    def which(self, sheet: str, row: Row) -> Words:
+        """欄名前面要不要寫是哪一列：曲名已經寫了的不再寫"""
+        return self.name(sheet, row) if self.piece_of(sheet, row) and sheet != SHEET_PIECES else ""
+
+    def short_name(self, sheet: str, row: Row) -> Words:
+        """排成一排時每一列的名稱：聲部不連同樂章，演出寫曲名"""
+        if sheet == SHEET_PARTS:
+            return self.voice(row)
+        return self.title(row.get("piece_id", "")) if sheet == SHEET_PERFORMANCES else self.name(sheet, row)
 
     def voice(self, part: Row) -> Words:
         """分譜的一列是哪個聲部；總譜寫「總譜」，還沒切的合併譜寫「合併譜」"""

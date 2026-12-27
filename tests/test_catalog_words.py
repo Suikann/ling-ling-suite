@@ -13,8 +13,7 @@ from core.catalog_constants import (
     CLUB_SETTING_FILE_NAMES, CORE_SHEETS, FILLED_COLUMNS, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_CONCERTS, SHEET_DURATIONS,
     SHEET_EDITIONS, SHEET_HEADERS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
-from core.catalog_elsewhere import UNITS
-from core.catalog_words import CatalogWords, field_words, is_known_field
+from core.catalog_words import UNITS, CatalogWords, field_words, is_known_field
 from core.day_and_time import day_and_time
 from core.locale import Phrase, get_keys, get_locale, set_locale
 

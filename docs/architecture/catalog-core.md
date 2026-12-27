@@ -22,7 +22,7 @@
 | `services/local_catalog.py` | 這台電腦上的檔 | 沒有：`catalog.json` 只在拿著核心的 `_lock` 時寫，譜檔先寫暫名再換上去 | 呼叫的那一條 |
 | `services/catalog_writer.py` | 一個請求寫進試算表，帶寫入記號 | `_WRITING`：整個程式一次只有一個寫入，舊視窗的也算；別台的由寫入記號擋 | `Lane.CATALOG` |
 | `core/catalog_reconcile.py`、`catalog_merge.py`、`catalog_trees.py`、`catalog_conflicts.py`、`catalog_lost.py`、`catalog_answers.py` | 跟 Google 上的合在一起、要人選的、選好之後 | 沒有，由核心拿著 `_lock` 時呼叫 | 同左 |
-| `core/catalog_taken.py`、`catalog_elsewhere.py`、`catalog_words.py` | 收進了什麼；「別處改的」要列哪幾項、怎麼寫 | 同上 | 同左 |
+| `core/catalog_taken.py`、`catalog_taken_items.py`、`catalog_elsewhere.py`、`catalog_words.py` | 收進了什麼、照人想的一件事列一項；「別處改的」要列哪幾項、怎麼寫 | 同上 | 同左 |
 | `core/catalog_unsent.py` | 要寫哪幾格、寫進去之後、還有幾處 | 同上 | 同上 |
 | `core/catalog_unsent_scores.py`、`catalog_drive_names.py` | 要傳哪幾份、怎麼放、傳到哪裡了；放在哪裡、叫什麼 | 同上 | 同上 |
 | `core/catalog_renames.py`、`drive_name_keys.py` | 哪幾個名稱跟上次對好時不同、改好之後；名稱以什麼認 | 同上 | 同上 |
