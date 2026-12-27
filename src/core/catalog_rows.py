@@ -11,7 +11,7 @@ core/catalog_models.py 的資料模型，標題列與空列略過。沒有自己
     for row, part in numbered_models(rows, SHEET_PARTS, Part): ...   # row 是從 1 起算的列號
 """
 from dataclasses import fields
-from typing import Dict, List, Mapping, Sequence, Tuple, Type, TypeVar
+from typing import Dict, Iterable, List, Mapping, Sequence, Tuple, Type, TypeVar
 
 from core.catalog_constants import CORE_SETTINGS, SHEET_CLUB_SETTINGS, SHEET_HEADERS
 from core.catalog_numbering import has_content, is_numbered, row_ids
@@ -98,3 +98,11 @@ def core_records(rows: Sequence[Sequence[str]], sheet: str) -> Dict[str, Tuple[i
             continue
         found.setdefault(row_id, (number, record))
     return found
+def model_of(row: Row, model_class: Type[T]) -> T:
+    """譜庫內容的一列換成資料模型（只取模型有的欄）"""
+    return model_class(**{each.name: row[each.name] for each in fields(model_class) if each.name in row})
+
+
+def models_of(rows: Iterable[Row], model_class: Type[T]) -> List[T]:
+    """譜庫內容的每一列換成資料模型"""
+    return [model_of(row, model_class) for row in rows]

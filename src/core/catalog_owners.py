@@ -38,6 +38,8 @@ _USES: Mapping[str, _Columns] = {
 RECORDS = frozenset({SHEET_PERFORMANCES, SHEET_CONCERT_HEADCOUNTS, SHEET_LOANS})
 # 有主人的工作表，上層的在前
 OWNED_SHEETS: Tuple[str, ...] = tuple(_OWNERS)
+# 用到別張工作表的
+USING_SHEETS: Tuple[str, ...] = tuple(_USES)
 
 
 def owners_of(sheet: str, row: Mapping[str, str]) -> List[Place]:

@@ -15,7 +15,7 @@ missing_text）：每個版本、每個樂章，沒有譜的聲部與總譜各�
 from collections import Counter
 from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple, Type, TypeVar
+from typing import Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
 from core.catalog_constants import (
     SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
@@ -28,10 +28,11 @@ from core.catalog_import import is_taken
 from core.catalog_models import Composer, Duration, Edition, Movement, Part, Piece, sort_order_key
 from core.catalog_namesakes import Alike, Choice, Question, Titles, Wanted, alike_pieces, in_rows, question
 from core.catalog_register import active_edition
-from core.catalog_rows import Row, Rows, as_model
+from core.catalog_rows import Row, Rows, as_model, models_of
 from core.catalog_state import CatalogState
 from core.catalog_voices import EditionVoices, PlaceParts, has_file, part_headcount
 from core.club_settings import file_format
+from core.concert_view import ConcertsView
 from core.constants import SCORE_NUMBER
 from core.file_name_format import FileNaming
 from core.locale import t_in
@@ -44,8 +45,6 @@ from core.score_order import listed_instruments, orchestra_of, section_names
 from core.shared_sections import SharedSections
 from core.voice_names import duplicate_rows, voice_key
 from core.voice_suggestions import ranked_by_usage
-
-T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -198,7 +197,7 @@ class CatalogView:
             sheet: _grouped(rows[sheet], key) for sheet, key in
             ((SHEET_EDITIONS, "piece_id"), (SHEET_MOVEMENTS, "piece_id"), (SHEET_PARTS, "edition_id"))
         }
-        self._composers = _models(rows[SHEET_COMPOSERS].values(), Composer)
+        self._composers = models_of(rows[SHEET_COMPOSERS].values(), Composer)
         self._found: Dict[str, _PieceRows] = {}
         entries: List[PieceEntry] = []
         for piece_id, piece in rows[SHEET_PIECES].items():
@@ -230,7 +229,7 @@ class CatalogView:
         if found is None:
             return None
         piece, voices = as_model(found.piece, Piece), _voices(found)
-        editions = _models(found.editions, Edition)
+        editions = models_of(found.editions, Edition)
         edition = next((each for each in editions if each.id == edition_id), None) or active_edition(piece, editions) or Edition()
         places, movements = voices.places(edition.id), {each.id: each for each in self._entries[piece_id].movements}
         if movement_id in movements:
@@ -267,8 +266,8 @@ class CatalogView:
         view, found = self.piece(piece_id, movement_id, edition_id), self._found.get(piece_id)
         if view is None or found is None:
             return None
-        piece, movements = as_model(found.piece, Piece), _models(found.movements, Movement)
-        editions, movement = _models(found.editions, Edition), view.movement
+        piece, movements = as_model(found.piece, Piece), models_of(found.movements, Movement)
+        editions, movement = models_of(found.editions, Edition), view.movement
         edition = next((each for each in editions if each.id == view.edition_id), Edition())
         durations = PieceDurations(list(enumerate(self._durations.get(piece_id, ()))), [piece], editions, movements)
         seconds = durations.at(edition.id, movement.id) if movement else durations.whole(piece_id)
@@ -326,6 +325,11 @@ class CatalogView:
             found.setdefault(row["piece_id"] or piece_of.get(row["edition_id"], ""), []).append(as_model(row, Duration))
         return found
 
+    @cached_property
+    def concerts(self) -> ConcertsView:
+        """演出：每一場的曲目單與這場人數"""
+        return ConcertsView(self._rows, self._composers)
+
     def suggested_voices(self, piece: PieceView) -> List[str]:
         """在這一首打聲部名稱時的建議：同 voice_names，這一首已經有的往後排"""
         here = {voice_key(voice.name) for voice in piece.voices}
@@ -374,7 +378,7 @@ class CatalogView:
             for place in voices.places(edition["id"]):
                 missing[place.movement_id] += place.lacks_score + len(place.lacking)
         piece, composer = as_model(found.piece, Piece), found.composer
-        movements = sorted(_models(found.movements, Movement), key=lambda movement: sort_order_key(movement.sort_order))
+        movements = sorted(models_of(found.movements, Movement), key=lambda movement: sort_order_key(movement.sort_order))
         return PieceEntry(
             piece.id, piece.title.strip(), composer_name(piece, self._composers), missing.total(),
             composer["name"].strip() if composer else "", tuple(
@@ -392,14 +396,9 @@ def _grouped(rows: Mapping[str, Row], key: str) -> Dict[str, List[Row]]:
     return found
 
 
-def _models(rows: Iterable[Row], model_class: Type[T]) -> List[T]:
-    """每一列換成資料模型"""
-    return [as_model(row, model_class) for row in rows]
-
-
 def _voices(found: _PieceRows) -> EditionVoices:
     """一首每個版本的樂器表"""
-    return EditionVoices(list(enumerate(_models(found.parts, Part), start=1)), _models(found.movements, Movement))
+    return EditionVoices(list(enumerate(models_of(found.parts, Part), start=1)), models_of(found.movements, Movement))
 
 
 def _voice(part: Part, number: int, section: str, missing: bool) -> VoiceEntry:

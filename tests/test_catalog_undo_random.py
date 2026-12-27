@@ -65,6 +65,9 @@ class Turn:
         pieces = core.view.pieces
         self.piece = core.view.piece(chance.choice(pieces).id) if pieces else None
         self.voice = chance.choice(self.piece.voices) if self.piece and self.piece.voices else None
+        concerts = core.view.concerts.entries
+        self.concert = core.view.concerts.concert(chance.choice(concerts).id) if concerts else None
+        self.played = chance.choice(self.concert.rows) if self.concert and self.concert.rows else None
 
     def any_voice(self) -> str:
         """這一首的哪一個聲部，或哪個都不是"""
@@ -166,6 +169,27 @@ class Turn:
             picks = {each.place: self.chance.random() < 0.5 for each in self.core.twin_differences(twin, answer)}
             self.core.settle_twin(twin, answer, arranger=f"編曲 {self.number}", picks=picks)
 
+    def any_picks(self) -> list:
+        """從譜庫隨便挑：整首，或這一首的幾個樂章"""
+        entry = next(piece for piece in self.core.view.pieces if piece.id == self.piece.id)
+        movements = [(entry.id, each.id) for each in entry.movements]
+        return self.chance.sample(movements, self.chance.randint(1, len(movements))) if movements else [(entry.id, "")]
+
+    def any_block(self) -> tuple:
+        """曲目單的一整項，或單一列"""
+        return self.concert.item_of(self.played.id).ids if self.chance.random() < 0.5 else (self.played.id,)
+
+    def any_row(self) -> str:
+        """同一場的哪一列，或最前面"""
+        return self.chance.choice(("", *(row.id for row in self.concert.rows)))
+
+    def set_stage_headcount(self) -> None:
+        """改一首在一場的一個聲部，或回到沿用樂譜的"""
+        voices = self.core.view.concerts.stage(self.played.id).voices if self.played else ()
+        if voices:
+            count = self.chance.choice((None, Headcount(0), *HEADCOUNTS))
+            self.core.set_stage_headcount(self.played.id, self.chance.choice(voices).part_id, count)
+
     def remove_one_of(self, sheet: str, remove) -> None:
         """刪掉這一首的一個版本或樂章；只有一個版本時不刪"""
         found = [row_id for row_id, row in self.core._state.rows[sheet].items() if row["piece_id"] == self.piece.id]
@@ -206,10 +230,23 @@ ACTIONS = {
     "remove_edition": lambda turn: turn.remove_one_of(SHEET_EDITIONS, turn.core.remove_edition),
     "remove_movement": lambda turn: turn.remove_one_of(SHEET_MOVEMENTS, turn.core.remove_movement),
     "take_back": lambda turn: turn.core.take_back(turn.chance.choice(turn.core.thrown).mark) if turn.core.thrown else None,
+    "add_concert": lambda turn: turn.core.add_concert(turn.chance.choice(("", f"第 {turn.number} 場")), "2027-07-17", "中山堂"),
+    "set_concert": lambda turn: turn.concert and turn.core.set_concert(turn.concert.entry.id, name=f"改名 {turn.number}", date="2027-07-18"),
+    "remove_concert": lambda turn: turn.concert and turn.core.remove_concert(turn.concert.entry.id),
+    "add_to_program": lambda turn: turn.concert and turn.core.add_to_program(turn.concert.entry.id, turn.any_picks()),
+    "move_in_program": lambda turn: turn.played and turn.core.move_in_program(turn.any_block(), turn.any_row()),
+    "remove_from_program": lambda turn: turn.played and turn.core.remove_from_program(turn.any_block()),
+    "set_credits": lambda turn: turn.played and turn.core.set_credits(
+        turn.played.id, **{turn.chance.choice(("conductor", "soloist")): turn.chance.choice(("", "客席指揮", "學生指揮"))}),
+    "set_stage_headcount": lambda turn: turn.set_stage_headcount(),
 }
+_CONCERTS = (
+    "add_concert", "set_concert", "remove_concert", "add_to_program", "move_in_program", "remove_from_program", "set_credits",
+    "set_stage_headcount",
+)
 _NEEDS_NO_VOICE = (
-    "import_piece", "import_pieces", "import_each", "settle_twin", "create_piece", "add_voice", "use_preset", "remove_piece", "remove_edition",
-    "remove_movement", "take_back", "set_file_format", "set_info",
+    *_CONCERTS, "import_piece", "import_pieces", "import_each", "settle_twin", "create_piece", "add_voice", "use_preset", "remove_piece",
+    "remove_edition", "remove_movement", "take_back", "set_file_format", "set_info",
 )
 
 

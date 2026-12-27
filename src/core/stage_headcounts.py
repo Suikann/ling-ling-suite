@@ -16,10 +16,12 @@
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_headers import in_language
+from core.catalog_voices import EditionVoices, has_file, part_headcount
 from core.models import Headcount, sum_headcounts
+from core.movement_names import movement_numeral
 
 # 這場不用的聲部（中文、英文）；0 也認
 UNUSED = ("不用", "none")
@@ -64,6 +66,32 @@ class StageVoice:
     def is_changed(self) -> bool:
         """跟樂譜要求的不同"""
         return self.chosen is not None and self.chosen != self.written
+
+
+def stage_voices(
+    voices: EditionVoices, edition_id: str, movement_id: str, chosen: Mapping[str, Headcount],
+) -> Tuple[StageVoice, ...]:
+    """一場演的一首（或一個樂章）有哪些聲部，依樂器表的順序
+
+    整首演的看整首的樂器表；只有各樂章才有樂器表時，每個樂章的都在，依樂章的先後。
+
+    Args:
+        voices: 分譜
+        edition_id: 哪個版本
+        movement_id: 哪個樂章；整首為空字串
+        chosen: 這場另外設的：分譜的編號 → 幾個人
+    """
+    places = [place for place in voices.places(edition_id) if place.named and (place.movement or not place.movement_id)]
+    if movement_id or any(not place.movement_id for place in places):
+        places = [place for place in places if place.movement_id == movement_id]
+    return tuple(
+        StageVoice(
+            part.id, part.instrument_name.strip(), part_headcount(part), chosen.get(part.id),
+            (movement_numeral(place.movement.movement_number) or place.movement.name.strip()) if len(places) > 1 else "",
+            number, not has_file(part),
+        )
+        for place in places for number, part in enumerate(place.named, start=1)
+    )
 
 
 def needed(voices: Sequence[StageVoice]) -> Headcount:

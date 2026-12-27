@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass, field, fields
 from enum import Enum
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
-from core.catalog_conflicts import Conflict, NewerConflict, packed_conflict, unpacked_conflict
+from core.catalog_conflicts import Conflict, NewerConflict, Place, packed_conflict, unpacked_conflict
 from core.catalog_constants import CORE_SHEETS, SHEET_HEADERS
 from core.catalog_rows import Row
 
@@ -41,12 +41,16 @@ class Spot:
         movement_id: 哪個樂章
         part_id: 樂器表的哪一列
         edition_id: 哪個版本；只有一個版本時是空字串
+        concert_id: 哪一場
+        performance_id: 那一場曲目單的哪一列
     """
     area: Area = Area.CATALOG
     piece_id: str = ""
     movement_id: str = ""
     part_id: str = ""
     edition_id: str = ""
+    concert_id: str = ""
+    performance_id: str = ""
 
 
 class RowChange(NamedTuple):
@@ -93,11 +97,13 @@ class Step:
         changes: 改到的每一列
         mark: 一次做好幾件的，做完之前以它認出要併進哪一步；不存下來，其他的是空字串
         answers: 選好的那幾處（core/catalog_answers.py）；留著這台電腦的那種沒有改到列
+        loose: 這一步的時候就指著一列不在的東西的列（刪掉的曲目排進過的演出）：復原與重做時照樣指著
     """
     spot: Spot
     changes: Tuple[RowChange, ...]
     mark: str = field(default="", compare=False)
     answers: Tuple[Answer, ...] = ()
+    loose: Tuple[Place, ...] = ()
 
     @property
     def is_empty(self) -> bool:
@@ -122,6 +128,7 @@ def packed_step(step: Step) -> Dict[str, Any]:
             ), change.follows, *((True,) if change.moved else ()),
         ] for change in step.changes],
         **({"answers": [[packed_conflict(each) for each in answer] for answer in step.answers]} if step.answers else {}),
+        **({"loose": [list(place) for place in step.loose]} if step.loose else {}),
     }
 
 
@@ -140,7 +147,10 @@ def unpacked_step(data: Any) -> Step:
         if not all(isinstance(text, str) for text in spot.values()):
             raise ValueError("unreadable spot")
         answers = tuple(Answer(*(unpacked_conflict(each) for each in answer)) for answer in data.get("answers", ()))
-        return Step(Spot(**{**spot, "area": Area(area)}), changes, answers=answers)
+        loose = tuple((sheet, row_id) for sheet, row_id in data.get("loose", ()))
+        if not all(sheet in CORE_SHEETS and isinstance(row_id, str) for sheet, row_id in loose):
+            raise ValueError("unreadable loose rows")
+        return Step(Spot(**{**spot, "area": Area(area)}), changes, answers=answers, loose=loose)
     except NewerConflict as error:
         raise NewerStep(str(error)) from error
     except (KeyError, TypeError, AttributeError) as error:

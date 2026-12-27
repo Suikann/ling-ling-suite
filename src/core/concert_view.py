@@ -1,0 +1,269 @@
+# -*- coding: utf-8 -*-
+"""
+演出的檢視：有哪幾場、每一場的曲目單、一首在這場的聲部與人數、一首排進過哪幾場
+
+CatalogView.concerts 交出來的；跟其他檢視一樣不會變，譜庫改了之後是另一份。一場的樣子到有人看才算，曲目清單不受它影響。
+
+使用範例：
+    view.concerts.entries[0].name                       # "夏季公演 臺北場"
+    concert = view.concerts.concert(entry.id)
+    [item.text for item in concert.items]               # ["《春天》組曲 Ⅰ、Ⅲ、Ⅳ", "《望春風》"]
+    view.concerts.stage(concert.items[0].rows[0].id)    # 這首在這場的聲部與人數
+    view.concerts.played(piece_id)                      # 這首排進過哪幾場
+"""
+from dataclasses import dataclass
+from datetime import date
+from functools import cached_property
+from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
+
+from core.catalog_constants import (
+    SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
+)
+from core.catalog_display import composer_name
+from core.catalog_models import Composer, Concert, ConcertHeadcount, Edition, Movement, Part, Performance, Piece, is_true, sort_order_key
+from core.catalog_register import active_edition
+from core.catalog_rows import Rows, model_of, models_of
+from core.catalog_voices import EditionVoices, part_headcount
+from core.models import Headcount
+from core.movement_names import movement_numeral, movement_title
+from core.program import Played, item_text, items_of, program_text
+from core.stage_headcounts import StageVoice, needed, stage_voices
+from core.typed_date import day_of
+
+
+@dataclass(frozen=True)
+class ConcertEntry:
+    """場次清單的一場
+
+    Attributes:
+        id: 場次的編號
+        name: 演出名稱；還沒取名時為空字串
+        date: 存著的日期；舊的演出紀錄可能不是「年-月-日」
+        day: 是哪一天；沒有日期或看不懂時為 None
+        venue: 場地
+        keep: 這場不收回
+    """
+    id: str
+    name: str
+    date: str
+    day: Optional[date]
+    venue: str
+    keep: bool = False
+
+
+@dataclass(frozen=True)
+class ProgramRow(Played):
+    """曲目單的一列：一首曲目，或它的一個樂章
+
+    Attributes:
+        id: 演出紀錄的編號
+        conductor: 指揮
+        soloist: 獨奏
+        is_sent: 譜在華夏上
+        is_gone: 曲目已經從譜庫刪掉，曲名是刪的時候叫什麼
+    """
+    id: str = ""
+    conductor: str = ""
+    soloist: str = ""
+    is_sent: bool = False
+    is_gone: bool = False
+
+    @property
+    def full_title(self) -> str:
+        """單獨指它時的寫法：「春天 Ⅳ 水鄉綠野」"""
+        return movement_title(self.title, self.number, self.movement)
+
+    @property
+    def movement_text(self) -> str:
+        """在一項裡面時的寫法：「Ⅳ 水鄉綠野」；整首為空字串"""
+        return movement_title("", self.number, self.movement)
+
+
+@dataclass(frozen=True)
+class ProgramItem:
+    """曲目單的一項：一首，或同一套連著演的幾個樂章"""
+    number: int
+    rows: Tuple[ProgramRow, ...]
+
+    @property
+    def ids(self) -> Tuple[str, ...]:
+        """它的每一列（演出紀錄的編號）"""
+        return tuple(row.id for row in self.rows)
+
+    @property
+    def text(self) -> str:
+        """節目單上的寫法：「《春天》組曲 Ⅰ、Ⅲ、Ⅳ」"""
+        return item_text(self.rows)
+
+    @property
+    def conductor(self) -> str:
+        """指揮，一項一個"""
+        return next((row.conductor for row in self.rows if row.conductor), "")
+
+    @property
+    def soloist(self) -> str:
+        """獨奏，一項一個"""
+        return next((row.soloist for row in self.rows if row.soloist), "")
+
+
+@dataclass(frozen=True)
+class ConcertView:
+    """打開來看的一場
+
+    Attributes:
+        entry: 名稱、日期、場地
+        items: 曲目單，一項一項
+    """
+    entry: ConcertEntry
+    items: Tuple[ProgramItem, ...]
+
+    @property
+    def rows(self) -> Tuple[ProgramRow, ...]:
+        """曲目單的每一列，依先後"""
+        return tuple(row for item in self.items for row in item.rows)
+
+    @property
+    def is_on_huaxia(self) -> bool:
+        """還有譜在華夏上，要先收回才能刪"""
+        return any(row.is_sent for row in self.rows)
+
+    @property
+    def program_text(self) -> str:
+        """給做海報的人的文字，一項一行"""
+        return program_text([item.rows for item in self.items])
+
+    def item_of(self, performance_id: str) -> Optional[ProgramItem]:
+        """一列在哪一項；已經不在這場時為 None"""
+        return next((item for item in self.items if performance_id in item.ids), None)
+
+
+@dataclass(frozen=True)
+class StageView:
+    """一首（或一個樂章）在這場
+
+    Attributes:
+        concert_id: 哪一場
+        row: 曲目單的那一列
+        item: 它在哪一項
+        voices: 聲部與人數；曲目已經不在時是空的
+    """
+    concert_id: str
+    row: ProgramRow
+    item: ProgramItem
+    voices: Tuple[StageVoice, ...]
+
+    @property
+    def needed(self) -> Headcount:
+        """這場總共要幾個人"""
+        return needed(self.voices)
+
+
+@dataclass(frozen=True)
+class PlayedAt:
+    """一首排進過的一場：哪一場，與它在曲目單的第一列（按了到那裡）"""
+    concert: ConcertEntry
+    performance_id: str
+
+
+class ConcertsView:
+    """某一刻的演出"""
+
+    def __init__(self, rows: Rows, composers: Sequence[Composer]):
+        """
+        Args:
+            rows: 譜庫的內容
+            composers: 作曲家
+        """
+        self._rows, self._composers = rows, composers
+        found = [_entry(model_of(row, Concert)) for row in rows[SHEET_CONCERTS].values()]
+        dated = sorted((entry for entry in found if entry.day), key=lambda entry: entry.day, reverse=True)
+        # 新的在上；沒有日期的在最後
+        self.entries: Tuple[ConcertEntry, ...] = (*dated, *(entry for entry in found if not entry.day))
+
+    @cached_property
+    def days(self) -> FrozenSet[date]:
+        """有演出的日子"""
+        return frozenset(entry.day for entry in self.entries if entry.day)
+
+    def concert(self, concert_id: str) -> Optional[ConcertView]:
+        """打開一場；已經不在時為 None"""
+        entry = self._known.get(concert_id)
+        if entry is None:
+            return None
+        if concert_id not in self._opened:
+            program = [self._row(each) for each in self._programs.get(concert_id, ())]
+            self._opened[concert_id] = ConcertView(
+                entry, tuple(ProgramItem(number, rows) for number, rows in enumerate(items_of(program), start=1)),
+            )
+        return self._opened[concert_id]
+
+    def stage(self, performance_id: str) -> Optional[StageView]:
+        """一首在這場的聲部與人數；已經不在時為 None"""
+        found = self._rows[SHEET_PERFORMANCES].get(performance_id)
+        concert = self.concert(found["concert_id"]) if found else None
+        item = concert.item_of(performance_id) if concert else None
+        if item is None:
+            return None
+        row = next(row for row in item.rows if row.id == performance_id)
+        return StageView(concert.entry.id, row, item, () if row.is_gone else self._voices(row))
+
+    def played(self, piece_id: str) -> Tuple[PlayedAt, ...]:
+        """一首排進過哪幾場，新的在前；一場一筆"""
+        places = {
+            entry.id: next((each.id for each in self._programs.get(entry.id, ()) if each.piece_id == piece_id), "")
+            for entry in self.entries
+        }
+        return tuple(PlayedAt(entry, places[entry.id]) for entry in self.entries if places[entry.id])
+
+    @cached_property
+    def _known(self) -> Dict[str, ConcertEntry]:
+        """場次的編號 → 那一場"""
+        return {entry.id: entry for entry in self.entries}
+
+    @cached_property
+    def _opened(self) -> Dict[str, ConcertView]:
+        """看過的場次"""
+        return {}
+
+    @cached_property
+    def _programs(self) -> Mapping[str, List[Performance]]:
+        """場次的編號 → 曲目單的每一列，依先後"""
+        found: Dict[str, List[Performance]] = {}
+        for each in models_of(self._rows[SHEET_PERFORMANCES].values(), Performance):
+            found.setdefault(each.concert_id, []).append(each)
+        return {key: sorted(each, key=lambda row: sort_order_key(row.program_order)) for key, each in found.items()}
+
+    def _row(self, performance: Performance) -> ProgramRow:
+        """演出紀錄的一列在曲目單上的樣子"""
+        piece_row = self._rows[SHEET_PIECES].get(performance.piece_id)
+        piece = model_of(piece_row, Piece) if piece_row else Piece(title=performance.piece_title)
+        movement_row = self._rows[SHEET_MOVEMENTS].get(performance.movement_id)
+        movement = model_of(movement_row, Movement) if movement_row else Movement(name=performance.movement_title)
+        return ProgramRow(
+            performance.piece_id, performance.edition_id, performance.movement_id, piece.title.strip(), piece.form.strip(),
+            composer_name(piece, self._composers), movement_numeral(movement.movement_number), movement.name.strip(),
+            performance.id, performance.conductor.strip(), performance.soloist.strip(), bool(performance.huaxia_piece_id.strip()),
+            piece_row is None,
+        )
+
+    def _voices(self, row: ProgramRow) -> Tuple[StageVoice, ...]:
+        """一首在這場的聲部；它的版本已經不在時看使用中的版本"""
+        editions = models_of((each for each in self._rows[SHEET_EDITIONS].values() if each["piece_id"] == row.piece_id), Edition)
+        piece = model_of(self._rows[SHEET_PIECES][row.piece_id], Piece)
+        edition = next((each for each in editions if each.id == row.edition_id), None) or active_edition(piece, editions)
+        if edition is None:
+            return ()
+        parts = models_of((each for each in self._rows[SHEET_PARTS].values() if each["edition_id"] == edition.id), Part)
+        movements = models_of((each for each in self._rows[SHEET_MOVEMENTS].values() if each["piece_id"] == row.piece_id), Movement)
+        chosen = {
+            each.part_id: part_headcount(each)
+            for each in models_of(self._rows[SHEET_CONCERT_HEADCOUNTS].values(), ConcertHeadcount) if each.performance_id == row.id
+        }
+        return stage_voices(EditionVoices(list(enumerate(parts, start=1)), movements), edition.id, row.movement_id, chosen)
+
+
+def _entry(concert: Concert) -> ConcertEntry:
+    """場次的一列在清單上的樣子"""
+    return ConcertEntry(
+        concert.id, concert.name.strip(), concert.date.strip(), day_of(concert.date), concert.venue.strip(), is_true(concert.keep),
+    )

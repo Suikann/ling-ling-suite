@@ -239,9 +239,24 @@ class Performance:
 
 @dataclass(frozen=True)
 class Concert:
-    """場次：一場演出"""
+    """場次：一場演出；日期存成「年-月-日」，舊的演出紀錄寫了別的字時照原樣"""
     id: str = ""
     name: str = ""
+    date: str = ""
+    venue: str = ""
+    keep: str = ""
+    notes: str = ""
+
+
+@dataclass(frozen=True)
+class ConcertHeadcount:
+    """這場人數：一首在一場的一個聲部，跟樂譜不同時才有一列；最少 0 而沒有最多的是這場不用"""
+    id: str = ""
+    performance_id: str = ""
+    part_id: str = ""
+    headcount_min: str = ""
+    headcount_max: str = ""
+    headcount_open_ended: str = ""
 
 
 @dataclass(frozen=True)

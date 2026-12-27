@@ -97,6 +97,7 @@ from services.catalog_service import CatalogService
 from services.catalog_trash import DriveTrash
 from services.catalog_uploads import ScoreUploads
 from services.catalog_writer import ByCore, CatalogBatch
+from services.concert_actions import ConcertActions, with_concerts
 from services.cut_desk import CutDesk
 from services.file_service import FileService
 from services.google_link import GoogleLink, Remote, Turn
@@ -189,8 +190,8 @@ def _listen(listeners: List[Callable[[], None]], listener: Callable[[], None]) -
     return stop
 
 
-class CatalogCore(ImportActions, ScoreActions):
-    """一個譜庫；匯入在 services/import_actions.py，換譜、刪除與找回在 services/score_actions.py"""
+class CatalogCore(ImportActions, ScoreActions, ConcertActions):
+    """一個譜庫；匯入在 services/import_actions.py，換譜、刪除與找回在 services/score_actions.py，演出在 services/concert_actions.py"""
 
     def __init__(
         self, folder: str, files: FileService, locale: str, remote: Optional[Remote] = None, device: str = "",
@@ -219,6 +220,7 @@ class CatalogCore(ImportActions, ScoreActions):
         self._listeners: List[Callable[[], None]] = []
         self._status_listeners: List[Callable[[], None]] = []
         opened = self._store.open(locale)
+        opened = replace(opened, state=with_concerts(opened.state, _random_id))
         self._state = opened.state
         self._base = opened.base
         self._cuts = CutDesk(self._store, lambda: self._state, self._now, _random_id, opened.drafts)

@@ -29,6 +29,7 @@ from core.catalog_rows import numbered_records, read_records
 from core.catalog_state import unpacked
 from core.catalog_steps import STEPS_KEPT, RowChange, Spot, Step
 from core.catalog_undo import joined
+from core.concert_view import ConcertView
 from core.cutting import SCORE_VOICE
 from core.import_draft import FileKind
 from core.models import Headcount
@@ -162,6 +163,17 @@ CHANGES = {
     "remove_edition": lambda core, piece, empty, folder: core.remove_edition(rows_of(core, SHEET_EDITIONS, suite(core).id)[1]),
     "remove_movement": lambda core, piece, empty, folder: core.remove_movement(rows_of(core, SHEET_MOVEMENTS, suite(core).id)[0]),
     # 開始之前刪掉的「板胡」
+    "add_concert": lambda core, piece, empty, folder: core.add_concert("夏季公演 高雄場", "2027-07-24", "音樂廳"),
+    "set_concert": lambda core, piece, empty, folder: core.set_concert(concert(core).entry.id, name="", date="2027-07-18"),
+    "remove_concert": lambda core, piece, empty, folder: core.remove_concert(concert(core, "校內").entry.id),
+    "add_to_program": lambda core, piece, empty, folder: core.add_to_program(concert(core).entry.id, [(empty.id, "")]),
+    "move_in_program": lambda core, piece, empty, folder: core.move_in_program(concert(core).items[-1].ids, ""),
+    "remove_from_program": lambda core, piece, empty, folder: core.remove_from_program([concert(core).rows[1].id]),
+    "set_credits": lambda core, piece, empty, folder: core.set_credits(concert(core).rows[-1].id, conductor="學生指揮", soloist="二胡獨奏"),
+    "set_stage_headcount": lambda core, piece, empty, folder: core.set_stage_headcount(
+        concert(core).rows[0].id, piece.voices[1].part_id, Headcount(0)),
+    "set_stage_headcount 回到沿用": lambda core, piece, empty, folder: core.set_stage_headcount(
+        concert(core).rows[0].id, piece.voices[0].part_id, None),
     "take_back": lambda core, piece, empty, folder: core.take_back(next(each.mark for each in core.thrown if each.name == "板胡")),
 }
 
@@ -174,6 +186,11 @@ def new_score(folder) -> str:
 def suite(core: CatalogCore):
     """有兩個版本、兩個樂章的「春天」：整首的樂器表是梆笛（有譜）與高胡（缺譜）"""
     return next(core.view.piece(entry.id) for entry in core.view.pieces if entry.title == "春天")
+
+
+def concert(core: CatalogCore, venue: str = "中山堂") -> ConcertView:
+    """「夏季公演 臺北場」：春江花月夜（曲笛 3 人），與「春天」的兩個樂章；另一場在校內，只有春江花月夜"""
+    return core.view.concerts.concert(next(each.id for each in core.view.concerts.entries if each.venue == venue))
 
 
 def rows_of(core: CatalogCore, sheet: str, piece_id: str) -> list:
@@ -208,6 +225,13 @@ class EveryChange:
         )))
         core._change(lambda edits: add_places(edits, suite_id))
         core.remove_voice(core.view.piece(suite_id).voices[2].part_id)
+        concert_id = core.add_concert("夏季公演 臺北場", "2027-07-17", "中山堂")
+        first, *_suite = core.add_to_program(
+            concert_id, [(found[0].id, ""), *((suite_id, movement_id) for movement_id in rows_of(core, SHEET_MOVEMENTS, suite_id))],
+        )
+        core.set_stage_headcount(first, found[0].voices[0].part_id, Headcount(3))
+        other, = core.add_to_program(core.add_concert("115-1 公演", "2026-12-12", "校內"), [(found[0].id, "")])
+        core.set_stage_headcount(other, found[0].voices[1].part_id, Headcount(0))
         return found
 
     def stored(self, folder: str) -> dict:

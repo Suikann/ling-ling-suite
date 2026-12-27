@@ -19,7 +19,7 @@ from typing import Collection, Dict, Iterable, List, Mapping, NamedTuple, Option
 from core.catalog_conflicts import Place
 from core.catalog_constants import SHEET_COMPOSERS, SHEET_PIECES, STAMPS
 from core.catalog_merge import merged, ordering
-from core.catalog_owners import OWNED_SHEETS, owner_of, owners_of, uses_of
+from core.catalog_owners import OWNED_SHEETS, USING_SHEETS, owner_of, owners_of, uses_of
 from core.catalog_rows import Row, Rows
 from core.catalog_steps import RowChange, Spot, Step
 
@@ -68,7 +68,27 @@ def step_between(before: Rows, after: Rows, spot: Spot, back: Collection[Place] 
                 sides = ({key: side.get(key, "") for key in keys} for side in (was, row))
                 found.append(RowChange(sheet, row_id, *sides, moved[row_id] if is_moved else "", is_moved))
         changes += [*found, *_neighbours(sheet, found, old, now)]
-    return Step(spot, tuple(changes))
+    return Step(spot, tuple(changes), loose=_loose(changes, before, after))
+
+
+def _loose(changes: Sequence[RowChange], before: Rows, after: Rows) -> Tuple[Place, ...]:
+    """這一步的時候就指著一列不在的東西的列：刪掉的曲目，演出紀錄照樣指著它。之後復原、重做時不必為它們留著或空著"""
+    found = []
+    for has, lacks, whole in (
+        (after, before, {(change.sheet, change.row_id) for change in changes if change.before is None}),
+        (before, after, {(change.sheet, change.row_id) for change in changes if change.after is None}),
+    ):
+        if not whole:
+            continue
+        found += (
+            (sheet, row_id) for sheet in USING_SHEETS for row_id, row in lacks[sheet].items()
+            if any(key in whole for _column, key in uses_of(sheet, row))
+        )
+        found += (
+            (sheet, row_id) for sheet, row_id in whole
+            if any(used not in has[parent] for _column, (parent, used) in uses_of(sheet, has[sheet][row_id]))
+        )
+    return tuple(sorted(set(found)))
 
 
 def _rows_above(rows: Mapping[str, Row]) -> Dict[str, str]:
@@ -117,7 +137,10 @@ def joined(first: Step, second: Step) -> Step:
             *key, before, after, early.follows if early.is_whole or early.moved else change.follows,
             before is not None and after is not None and (is_back or early.moved),
         )
-    return replace(first, changes=tuple(changes.values()), answers=(*first.answers, *second.answers))
+    return replace(
+        first, changes=tuple(changes.values()), answers=(*first.answers, *second.answers),
+        loose=tuple(sorted({*first.loose, *second.loose})),
+    )
 
 
 def with_places(step: Step, start: Rows, now: Rows) -> Step:
@@ -227,14 +250,15 @@ def reverted(step: Step, rows: Rows) -> Reverted:
             row_id: found[sheet].get(row_id, row) for row_id, row in rows[sheet].items()
             if row_id in found[sheet] or (sheet, row_id) in kept
         }
-    _without_lost(rows, found, skipped)
+    _without_lost(step, rows, found, skipped)
     return Reverted(found, len(skipped))
 
 
-def _without_lost(rows: Rows, found: Dict[str, Mapping[str, Row]], skipped: Set[Place]) -> None:
-    """改回去之後指到的那一列已經不在時：主人不在的不拿回來，只是用到的留現在的值，都算沒有動
+def _without_lost(step: Step, rows: Rows, found: Dict[str, Mapping[str, Row]], skipped: Set[Place]) -> None:
+    """改回去之後指到的那一列已經不在時：主人不在的不拿回來，只是用到的留現在的值，都算沒有動；那時就不在的照原樣
 
     Args:
+        step: 改回去的這一步
         rows: 現在的內容
         found: 改回去之後的內容，改在這裡
         skipped: 沒有動的，加在這裡
@@ -256,7 +280,7 @@ def _without_lost(rows: Rows, found: Dict[str, Mapping[str, Row]], skipped: Set[
                 column: now[column] if now else "" for column, key in uses_of(sheet, row)
                 if not is_there(key) and (now is None or now[column] != row[column])
             }
-            if missing:
+            if missing and (sheet, row_id) not in step.loose:
                 skipped.add((sheet, row_id))
                 kept[row_id] = {**row, **missing}
         if kept:
@@ -336,7 +360,7 @@ def _placed(
 
 
 def _still_used(step: Step, rows: Rows, found: Rows, skipped: Set[Place]) -> Set[Place]:
-    """新增的列改回去時不能拿掉的：別台電腦已經用到它，或改過它底下的
+    """新增的列改回去時不能拿掉的：別台電腦已經用到它，或改過它底下的；那時就指著它的（刪掉的曲目排進過的演出）不算
 
     匯入一首之後別台電腦填了它的人數，復原時整首留著，不是只剩那一個聲部，也不留下找不到曲目的列。
 
@@ -361,7 +385,10 @@ def _still_used(step: Step, rows: Rows, found: Rows, skipped: Set[Place]) -> Set
     def used_by(sheet: str, row: Row) -> Set[Place]:
         """這一列屬於、用到的，要拿掉的列"""
         return {*owners_of(sheet, row), *(key for _column, key in uses_of(sheet, row))} & removed
-    held = {key for sheet, side in found.items() for row in side.values() for key in used_by(sheet, row)}
+    held = {
+        key for sheet, side in found.items() for row_id, row in side.items()
+        for key in (used_by(sheet, row) if (sheet, row_id) not in step.loose else removed.intersection(owners_of(sheet, row)))
+    }
     tops = {top(key) for key in held}
     kept = {key for key in removed if top(key) in tops}
     for sheet, row_id in tuple(kept):

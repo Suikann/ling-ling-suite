@@ -16,10 +16,10 @@
     voice_row(parts_at(parts, "e1", ""), "琵琶", "t2")    # 讀到時編號是 t2 的琵琶現在的列，改了名稱也找得到
 """
 from dataclasses import dataclass
-from typing import Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 from core.catalog_constants import CATALOG_TRUE
-from core.catalog_models import Movement, Part, is_true, sort_order_key
+from core.catalog_models import ConcertHeadcount, Movement, Part, is_true, sort_order_key
 from core.models import Headcount
 from core.voice_names import VoiceKey, voice_key
 
@@ -99,8 +99,8 @@ def headcount_cells(headcount: Headcount) -> Dict[str, str]:
     }
 
 
-def part_headcount(part: Part) -> Headcount:
-    """分譜列記的人數（整理過）；最少欄的「0」是 0，空白是留空"""
+def part_headcount(part: Union[Part, ConcertHeadcount]) -> Headcount:
+    """分譜或這場人數的一列記的人數（整理過）；最少欄的「0」是 0，空白是留空"""
     return Headcount(
         _count(part.headcount_min, allow_zero=True), _count(part.headcount_max), is_true(part.headcount_open_ended),
     ).normalized()
