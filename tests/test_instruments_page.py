@@ -206,6 +206,35 @@ class TestLanguage(PageTestCase):
         self.jobs.advance(120)
         self.assertEqual(self.files(), ["01-夜深沉-梆笛.pdf", "02-夜深沉-高音嗩吶 I.pdf"])
 
+    def test_two_full_names_wait_for_someone_to_choose(self):
+        """兩台把同一種樂器改成不同的全名，要選的那一台又復原：選好之前檔名不動，不會改來改去；選好之後兩台與 Drive 都一樣"""
+        other = self.started("別台")
+        self.core.set_instrument("高音嗩吶", InstrumentField.NAME, "大嗩吶")
+        other.set_instrument("高音嗩吶", InstrumentField.NAME, "海笛")
+        self.jobs.advance(60)
+        for _time in range(3):
+            for core in (self.core, other):
+                core.look()
+                self.jobs.advance(60)
+        asked = [core for core in (self.core, other) if core.elsewhere.to_choose]
+        self.assertEqual(len(asked), 1)
+        asked[0].undo()
+        for _time in range(2):
+            for core in (self.core, other):
+                core.look()
+                self.jobs.advance(60)
+        there = {row_id: row["file_name"] for row_id, row in self.kept_on_google(SHEET_PARTS).items()}
+        for core in (self.core, other):
+            self.assertEqual({row_id: row["file_name"] for row_id, row in self.kept(core).rows[SHEET_PARTS].items()}, there)
+        item, = asked[0].elsewhere.to_choose
+        asked[0].choose(item, 0)
+        for _time in range(3):
+            for core in (self.core, other):
+                core.look()
+                self.jobs.advance(60)
+        self.assertEqual(self.names(self.core), self.names(other))
+        self.assertEqual(self.files()[1], f"02-夜深沉-{self.names()[1]}.pdf")
+
     def test_it_can_be_changed_on_the_spreadsheet(self):
         self.core.set_voice_language(LOCALE_EN)
         self.jobs.advance(120)

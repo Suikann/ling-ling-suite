@@ -29,8 +29,8 @@ from dataclasses import dataclass, replace
 from typing import Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import (
-    CHANGED_ON_SHEET, CLUB_SETTING_VALUE, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
-    STAMPS,
+    CHANGED_ON_SHEET, CLUB_SETTING_VALUE, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS,
+    SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
 from core.catalog_drive_bin import FOLDER
 from core.catalog_drive_names import DriveNames, movement_folder
@@ -42,10 +42,10 @@ from core.movement_folder_steps import unsettled_movements, with_left_over, with
 from core.movement_folders import COLUMN, live_folders, moved_parts, movement_folders
 from core.movement_names import movement_words
 
-# 改了會影響名稱的欄：曲目、作曲家、版本、樂章與分譜的
+# 改了會影響名稱的欄：曲目、作曲家、版本、樂章、分譜、社團設定與樂器對照的
 _NAMED_BY = frozenset({
     "title", "composer_id", "arranger", "distinction", "name", "name_short", "edition_label", "publisher", "movement_number",
-    "instrument_name", "sort_order", "movement_id", "is_score", CLUB_SETTING_VALUE,
+    "instrument_name", "sort_order", "movement_id", "is_score", CLUB_SETTING_VALUE, "name_zh", "name_en", "aliases",
 })
 
 
@@ -132,7 +132,7 @@ def _is_findable(state: CatalogState, edition: Row, movement_id: str) -> bool:
 
 
 def _undecided_pieces(state: CatalogState, base: Rows) -> Optional[Set[str]]:
-    """還沒選好、選了名稱可能會變的是哪幾首；整個譜庫都要等（檔名格式）時為 None"""
+    """還沒選好、選了名稱可能會變的是哪幾首；整個譜庫都要等（檔名格式、聲部名稱的語言、樂器的名稱）時為 None"""
     found: Set[str] = set()
     for conflict in state.conflicts:
         if conflict.keys and not set(conflict.keys) & _NAMED_BY:
@@ -141,7 +141,7 @@ def _undecided_pieces(state: CatalogState, base: Rows) -> Optional[Set[str]]:
             row: Dict[str, str] = {}
             for side in (conflict.their_row((sheet, row_id)), base[sheet].get(row_id), state.rows[sheet].get(row_id)):
                 row.update(side or {})
-            if sheet == SHEET_CLUB_SETTINGS:
+            if sheet in (SHEET_CLUB_SETTINGS, SHEET_INSTRUMENTS):
                 return None
             if sheet == SHEET_PIECES:
                 found.add(row_id)
