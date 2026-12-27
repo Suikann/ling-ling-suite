@@ -5,6 +5,7 @@
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -16,7 +17,7 @@ from core.catalog_constants import SHEET_PARTS, SHEET_SECTIONS
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_steps import Area, Spot
 from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
-from core.instrument_edits import InstrumentField
+from core.instrument_edits import InstrumentField, set_words
 from core.instrument_table import KNOWN_INSTRUMENTS
 from core.locale import set_locale, t
 from ui.app.instrument_card import InstrumentCard
@@ -227,6 +228,34 @@ class TestEditing(InstrumentWindowTestCase):
                 window, name, words, lambda stored=stored: stored(self.core.view.book.entry(erhu)), Spot(Area.SETTINGS),
                 lambda: window.go(Place.SETTINGS),
             )
+
+    def test_what_cannot_be_stored_keeps_the_settings_open(self):
+        """寫不進這台電腦：換頁、關視窗都留在這裡，字還在那一欄；寫得進去了就存好、換得了頁"""
+        window = self.opened()
+        self.activate(window)
+        with patch.object(self.core._store, "save", side_effect=OSError("disk full")):
+            box = self.type_in(window, "二胡的英文", "Er-hu", key=None)
+            self.click(window, "譜庫")
+            self.assertEqual((box.isVisible(), box.text(), box.hasFocus()), (True, "Er-hu", True))
+            self.assertFalse(window.close())
+        self.click(window, "譜庫")
+        self.assertEqual((self.core.view.book.entry_of("二胡").english, box.isVisible()), ("Er-hu", False))
+
+    def test_what_changed_behind_shows_once_nothing_is_typed(self):
+        """打到一半時別處改了同一欄：按 Esc、或打的不能用，換上現在的"""
+        window = self.opened()
+        erhu, box = self.core.view.book.instrument_of("二胡"), self.box(window, "二胡的全名")
+        for words, key, now in (("南", Qt.Key_Escape, "南胡"), ("大提琴", Qt.Key_Return, "胡琴")):
+            with self.subTest(words=words):
+                box.setFocus()
+                box.selectAll()
+                self.type_words(box, words)
+                self.core._change(lambda edits, now=now: set_words(edits, erhu, InstrumentField.NAME, now))
+                QTest.qWait(1)
+                self.assertEqual(box.text(), words)
+                QTest.keyClick(box, key)
+                QTest.qWait(1)
+                self.assertEqual(box.text(), now)
 
     def test_undoing_it_comes_back_to_that_row(self):
         """復原之後捲到那一種樂器；焦點不會掉進別的欄位"""

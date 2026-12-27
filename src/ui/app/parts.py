@@ -569,7 +569,7 @@ class Field(QLineEdit):
         """打了還沒存的，存下來；沒有改的不做
 
         Args:
-            change: 以打的字（去掉前後空白）改：True 是存好了；False 是寫不進這台電腦，打的字留著，可以再試；None 是不能用，回到存好的
+            change: 以打的字（去掉前後空白）改：True 是存好了；False 是寫不進這台電腦，打的字留著，可以再試；None 是不能用，回到存好的（背後換過的是現在的）
 
         Returns:
             有沒有存成；沒有改的也算
@@ -582,7 +582,7 @@ class Field(QLineEdit):
             return True
         self.kept = before
         if done is None:
-            self.keep(before, seen)
+            self.keep(*(self._behind or (before, seen)))
         return False
 
     def paintEvent(self, event):

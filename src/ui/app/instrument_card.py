@@ -133,9 +133,10 @@ class InstrumentCard(Card):
         """同 InfoPage.may_leave"""
         self.save()
         left = next((box for entry_row in self._rows.values() for box in entry_row.changed), None)
-        if left is not None:
+        if left is not None and self._owner is self._core():
             left.setFocus()
-        return left is None
+            return False
+        return True
 
     # --- 每一列用的 ---
 
