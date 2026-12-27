@@ -144,5 +144,20 @@ class TestGuess(unittest.TestCase):
                 self.assertEqual([file.number for file in guess([f"{name}.PDF" for name in names], FOLDER).files], numbers)
 
 
+class TestScoreInItsOwnFolder(unittest.TestCase):
+    """總譜單獨放在「總譜」資料夾"""
+
+    def test_named_after_the_piece(self):
+        """檔名只寫曲名的那一份是總譜，曲名從它來"""
+        found = guess(["春江花月夜.pdf", "梆笛.pdf", "二胡 I.pdf"], "下載", scores=[0])
+        self.assertEqual(found.title, "春江花月夜")
+        self.assertEqual([(file.is_score, file.voice) for file in found.files], [(True, "總譜"), (False, "梆笛"), (False, "二胡 I")])
+
+    def test_file_names_say_more(self):
+        """檔名自己寫著總譜的照檔名"""
+        found = guess(["封面.pdf", "望春風-總譜.pdf", "望春風-梆笛.pdf"], "下載", scores=[0, 1])
+        self.assertEqual([file.is_score for file in found.files], [False, True, False])
+
+
 if __name__ == "__main__":
     unittest.main()

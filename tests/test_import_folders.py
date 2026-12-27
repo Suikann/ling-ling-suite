@@ -1,0 +1,78 @@
+# -*- coding: utf-8 -*-
+"""
+一起放進來的資料夾各是哪一首的測試：總譜與分譜分開放、整套的樂章、好幾首、散的檔
+"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+from core.import_folders import FoundFile, folder_batches
+
+
+def split(*paths: str, above: str = "下載") -> list:
+    """每一批：（上一層的曲名，是不是一套，每一首的（曲名，樂章，裡面的檔））；檔寫成「併上來的資料夾/檔名」"""
+    found = [FoundFile(f"/u/{path}", tuple(path.split("/")[:-1])) for path in paths]
+    return [(batch.title, batch.are_movements, [
+        (group.title, group.movement.text, ["/".join((*file.folders, os.path.basename(file.path))) for file in group.files])
+        for group in batch.groups
+    ]) for batch in folder_batches(found, above)]
+
+
+class TestFolderBatches(unittest.TestCase):
+    """分成一首一首"""
+
+    def test_one_folder(self):
+        """一個資料夾是一首；散的檔合成一首，曲名是它們所在的資料夾"""
+        self.assertEqual(split("望春風/梆笛.pdf", "望春風/二胡.pdf"), [("下載", False, [("望春風", "望春風", ["梆笛.pdf", "二胡.pdf"])])])
+        self.assertEqual(split("梆笛.pdf", "二胡.pdf", above="02 望春風"), [("望春風", False, [("望春風", "", ["梆笛.pdf", "二胡.pdf"])])])
+
+    def test_score_and_parts_apart(self):
+        """「總譜」「分譜」、聲部組與樂器的子資料夾併到上一層；寫著曲名的也是同一首"""
+        for paths in (
+            ("春江花月夜/總譜/春江花月夜.pdf", "春江花月夜/分譜/梆笛.pdf"), ("春江花月夜/Score/a.pdf", "春江花月夜/Parts/吹管/梆笛.pdf"),
+            ("春江花月夜總譜/a.pdf", "春江花月夜分譜/梆笛.pdf"), ("春江花月夜/a.pdf", "春江花月夜/二胡/二胡 I.pdf"),
+        ):
+            batch, = folder_batches([FoundFile(f"/u/{path}", tuple(path.split("/")[:-1])) for path in paths], "下載")
+            group, = batch.groups
+            self.assertEqual((group.title, len(group.files)), ("春江花月夜", 2), paths)
+        self.assertEqual(split("總譜/春江花月夜.pdf", "分譜/梆笛.pdf", above="春江花月夜"), [
+            ("春江花月夜", False, [("春江花月夜", "", ["總譜/春江花月夜.pdf", "分譜/梆笛.pdf"])]),
+        ])
+
+    def test_which_are_in_the_score_folder(self):
+        """放在「總譜」資料夾的是哪幾份；「總譜＋分譜」說不準"""
+        for folder, scores in (("總譜", [0]), ("Full Score", [0]), ("總譜+分譜", []), ("分譜", [])):
+            batch, = folder_batches([FoundFile("/u/a.pdf", ("望春風", folder)), FoundFile("/u/b.pdf", ("望春風",))], "")
+            self.assertEqual(batch.groups[0].scores, scores, folder)
+
+    def test_a_suite(self):
+        """樂章的子資料夾是同一套，照先後；放在上一層的是整首的，除非檔名說是哪個樂章"""
+        self.assertEqual(split(
+            "四季/冬/梆笛.pdf", "四季/春/分譜/梆笛.pdf", "四季/夏/梆笛.pdf", "四季/秋/梆笛.pdf", "四季/四季-總譜.pdf", "四季/總譜/夏.pdf",
+        ), [("四季", True, [
+            ("四季", "", ["四季-總譜.pdf"]), ("春", "Ⅰ 春", ["分譜/梆笛.pdf"]), ("夏", "Ⅱ 夏", ["梆笛.pdf", "總譜/夏.pdf"]),
+            ("秋", "Ⅲ 秋", ["梆笛.pdf"]), ("冬", "Ⅳ 冬", ["梆笛.pdf"]),
+        ])])
+
+    def test_movements_dropped_without_their_folder(self):
+        """只拖樂章的資料夾：曲名是它們原本在的資料夾；只有一個時，寫著第幾樂章的才算"""
+        self.assertEqual(split("第二樂章/梆笛.pdf", above="四季"), [("四季", True, [("第二樂章", "Ⅱ", ["梆笛.pdf"])])])
+        self.assertEqual([batch[:2] for batch in split("春/梆笛.pdf", "夏/梆笛.pdf", above="四季")], [("四季", True)])
+        self.assertEqual([batch[:2] for batch in split("春/梆笛.pdf", above="四季")], [("四季", False)])
+
+    def test_several_pieces(self):
+        """同一層的各是一首，裡面的一套另成一批；更深的也找得到"""
+        self.assertEqual(split(
+            "譜庫/01 望春風/梆笛.pdf", "譜庫/02 四季/春/梆笛.pdf", "譜庫/02 四季/夏/梆笛.pdf", "譜庫/舊的/月兒高/二胡.pdf", "散的.pdf",
+        ), [
+            ("下載", False, [("下載", "", ["散的.pdf"])]),
+            ("譜庫", False, [("望春風", "Ⅰ 望春風", ["梆笛.pdf"])]),
+            ("四季", True, [("春", "Ⅰ 春", ["梆笛.pdf"]), ("夏", "Ⅱ 夏", ["梆笛.pdf"])]),
+            ("舊的", False, [("月兒高", "月兒高", ["二胡.pdf"])]),
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()

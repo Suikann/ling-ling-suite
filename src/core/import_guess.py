@@ -11,6 +11,7 @@
 使用範例：
     from core.import_guess import guess
     found = guess(["00-望春風-總譜.pdf", "01-望春風-梆笛.pdf"], "0312")
+    guess(["春江花月夜.pdf", "梆笛.pdf"], "0312", scores=[0])     # 第一份放在「總譜」資料夾裡
     found.title                                   # 望春風
     [(file.is_score, file.voice, file.number) for file in found.files]   # [(True, "總譜", (0, 0)), (False, "梆笛", (1, 0))]
 """
@@ -18,7 +19,7 @@ import os
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import List, Optional, Sequence, Tuple
+from typing import Collection, List, Optional, Sequence, Tuple
 
 from core.constants import SCORE_KEYWORDS
 from core.score_order import is_instrument, names_an_instrument
@@ -30,6 +31,8 @@ _SCORE = re.compile("|".join(
     for word in sorted((*SCORE_KEYWORDS, "全譜", "fs"), key=len, reverse=True)
 ), re.IGNORECASE)
 _SEPARATORS = " \t\u3000-－–—_.、，,:：;；·~～"
+# 放在「總譜」資料夾、檔名只寫曲名的，當成檔名也寫著總譜
+_AS_SCORE = "-總譜"
 # 只說「這是分譜」、不是名稱的字
 _PARTS = re.compile(r"分譜|合併譜|(?<![a-z])parts?(?![a-z])", re.IGNORECASE)
 # 說它是分譜、沒說只有一份的；英文單數的 part 是一份
@@ -78,17 +81,20 @@ class Guess:
     files: Tuple[FileGuess, ...]
 
 
-def guess(names: Sequence[str], folder: str) -> Guess:
+def guess(names: Sequence[str], folder: str, scores: Collection[int] = ()) -> Guess:
     """從檔名猜出曲名與每份檔是什麼
 
     Args:
         names: 檔名（不含路徑）
         folder: 檔案所在的資料夾名稱；檔名看不出曲名時用它
+        scores: 哪幾份放在「總譜」資料夾裡；檔名沒有一份寫著總譜時，其中第一份就是
 
     Returns:
         猜的結果
     """
     whole = [unicodedata.normalize("NFC", os.path.splitext(name)[0]).strip() for name in names]
+    if scores and not any(_SCORE.search(name) for name in whole):
+        whole[min(scores)] += _AS_SCORE
     stems, numbers = _numbered(whole)
     cuts = _title_ends(stems)
     title = _clean(next((stem[:cut] for stem, cut in zip(stems, cuts) if cut), ""))
@@ -108,6 +114,22 @@ def guess(names: Sequence[str], folder: str) -> Guess:
         is_set = index != score and bool(_ALL_PARTS.search(whole[index])) and not names_an_instrument(voice or left_over)
         files.append(FileGuess(index == score, voice or left_over, bool(voice), number or inner, is_set))
     return Guess(title or _folder_title(folder), tuple(files))
+
+
+def folder_title(name: str) -> str:
+    """資料夾名稱拿掉編號與「總譜」「分譜」這些字之後剩下的；只寫著那些字的是空字串：「02 望春風分譜」是望春風，「總譜」是空的"""
+    title = _clean(_split_number(unicodedata.normalize("NFC", name).strip())[0])
+    return title if any(char.isalnum() for char in title) else ""
+
+
+def says_which_scores(name: str) -> bool:
+    """資料夾名稱說了裡面是哪一種譜：「總譜」「望春風分譜」"""
+    return bool(_KINDS.search(name))
+
+
+def holds_score(name: str) -> bool:
+    """資料夾名稱說裡面是總譜，不連著分譜：「總譜」是，「總譜＋分譜」不是"""
+    return bool(_SCORE.search(name)) and not _PARTS.search(name)
 
 
 # --- 編號 ---

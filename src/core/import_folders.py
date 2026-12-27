@@ -1,0 +1,149 @@
+# -*- coding: utf-8 -*-
+"""
+一起放進來的資料夾各是哪一首：從資料夾名稱分，不看檔案裡面（規格 #155 的〈匯入〉）
+
+    - 一個有 PDF 的資料夾是一首；壓縮檔等於資料夾；散的 PDF 合成一首
+    - 名稱只有「總譜」「分譜」、聲部組或樂器的子資料夾併到上一層；「望春風總譜」與「望春風分譜」是同一首
+    - 名稱看得出是樂章的子資料夾是同一套（core/movement_guess.py），上一層的名稱是整套的曲名
+
+使用範例：
+    found = [FoundFile("/u/四季/春/梆笛.pdf", ("四季", "春")), FoundFile("/u/四季/夏/梆笛.pdf", ("四季", "夏"))]
+    suite, = folder_batches(found, "u")
+    suite.title, suite.are_movements                       # ("四季", True)
+    [group.movement.text for group in suite.groups]        # ["Ⅰ 春", "Ⅱ 夏"]
+"""
+import os
+from dataclasses import dataclass, field, replace
+from typing import Dict, Iterator, List, Sequence, Tuple
+
+from core.constants import OrchestraType
+from core.import_guess import folder_title, holds_score, says_which_scores
+from core.movement_guess import MovementName, are_movements, matching_movements, movement_from, movement_order
+from core.score_order import is_instrument, section_names
+
+_SECTIONS = frozenset(name for orchestra in OrchestraType for name in section_names(orchestra))
+
+
+@dataclass(frozen=True)
+class FoundFile:
+    """一份 PDF
+
+    Attributes:
+        path: 在這台電腦的哪裡
+        folders: 放在哪一層層資料夾裡，從使用者放進來的那一個算起；散的檔是空的
+        origin: 使用者看得到的來源，認得出是不是同一份；壓縮檔裡的跟 path 不同，省略時就是 path
+    """
+    path: str
+    folders: Tuple[str, ...] = ()
+    origin: str = ""
+
+
+@dataclass(frozen=True)
+class FolderGroup:
+    """一首，或一套裡的一個樂章
+
+    Attributes:
+        title: 資料夾寫的曲名；一套裡的樂章是當成各自一首時的曲名
+        files: 裡面的 PDF；folders 只剩這一首底下的
+        movement: 資料夾寫的是哪個樂章；看不出來時整個是樂章名稱
+    """
+    title: str
+    files: Tuple[FoundFile, ...]
+    movement: MovementName = MovementName()
+
+    @property
+    def scores(self) -> List[int]:
+        """哪幾份放在「總譜」資料夾裡"""
+        return [place for place, file in enumerate(self.files) if any(holds_score(folder) for folder in file.folders)]
+
+
+@dataclass(frozen=True)
+class FolderBatch:
+    """放在同一層的幾首
+
+    Attributes:
+        title: 上一層資料夾寫的曲名：這幾首是同一套的樂章時就是它
+        groups: 每一首；看得出是同一套時依樂章的先後
+        are_movements: 從名稱就看得出是同一套
+    """
+    title: str
+    groups: Tuple[FolderGroup, ...]
+    are_movements: bool = False
+
+
+@dataclass
+class _Folder:
+    """一層資料夾：名稱、直接放在裡面的（連同併上來的子資料夾裡的）、底下的資料夾"""
+    name: str
+    files: List[FoundFile] = field(default_factory=list)
+    folders: Dict[str, "_Folder"] = field(default_factory=dict)
+
+    @property
+    def title(self) -> str:
+        """名稱寫的曲名"""
+        return folder_title(self.name) or self.name
+
+    def everything(self) -> Iterator[FoundFile]:
+        """裡面全部的檔，連同每一層底下的"""
+        yield from self.files
+        for name, folder in self.folders.items():
+            for file in folder.everything():
+                yield replace(file, folders=(name, *file.folders))
+
+
+def folder_batches(files: Sequence[FoundFile], above: str) -> List[FolderBatch]:
+    """把一起放進來的檔分成一首一首，同一層的在一起
+
+    Args:
+        files: 每一份 PDF
+        above: 放進來的東西原本在哪個資料夾裡（名稱）；散的檔、只放進「分譜」資料夾時拿它當曲名
+    """
+    top = _Folder(above)
+    for file in files:
+        folder, merged = top, []
+        for name in file.folders:
+            title = _title_of(name)
+            if title:
+                folder = folder.folders.setdefault(title, _Folder(title))
+            if title != name:
+                merged.append(name)
+        folder.files.append(replace(file, folders=tuple(merged)))
+    whole = () if _is_suite(top) or not top.files else (FolderBatch(top.title, (FolderGroup(top.title, tuple(top.files)),)),)
+    return [*whole, *_batches_under(top)]
+
+
+def _title_of(name: str) -> str:
+    """這一層資料夾分出哪一首；併到上一層的是空字串"""
+    if name in _SECTIONS or is_instrument(name):
+        return ""
+    return folder_title(name) if says_which_scores(name) else name
+
+
+def _is_suite(folder: _Folder) -> bool:
+    """底下的資料夾是同一套的樂章"""
+    return are_movements(list(folder.folders))
+
+
+def _batches_under(folder: _Folder) -> List[FolderBatch]:
+    """一層資料夾底下的每一首；是一套時連同直接放在這一層的，那是整首的譜"""
+    if _is_suite(folder):
+        return [_suite(folder)]
+    pieces = tuple(
+        FolderGroup(each.title, tuple(each.files), movement_from(each.name))
+        for each in folder.folders.values() if each.files and not _is_suite(each)
+    )
+    deeper = [batch for each in folder.folders.values() for batch in _batches_under(each)]
+    return [*([FolderBatch(folder.title, pieces)] if pieces else []), *deeper]
+
+
+def _suite(folder: _Folder) -> FolderBatch:
+    """一套：整首的在前，樂章照先後；「總譜/春.pdf」這種分開放的，歸到檔名說的那個樂章"""
+    folders = list(folder.folders.values())
+    movements = [movement_from(each.name) for each in folders]
+    files, whole = [list(each.everything()) for each in folders], []
+    for file in folder.files:
+        stem = folder_title(os.path.splitext(os.path.basename(file.path))[0])
+        place, = matching_movements([movement_from(stem)], movements)
+        (whole if place is None else files[place]).append(file)
+    groups = [FolderGroup(folders[place].title, tuple(files[place]), movements[place]) for place in movement_order(movements)]
+    return FolderBatch(folder.title, (*([FolderGroup(folder.title, tuple(whole))] if whole else []), *groups), True)
