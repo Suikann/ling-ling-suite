@@ -5,12 +5,14 @@
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtGui import QFocusEvent, QKeySequence
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -18,7 +20,7 @@ from core.catalog_constants import SHEET_MOVEMENTS, SHEET_PIECES
 from core.catalog_rows import numbered_records
 from core.catalog_scores import ScorePlace
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
-from core.locale import set_locale
+from core.locale import set_locale, t
 from core.piece_info import InfoField
 from tests.app_window_case import AppWindowTestCase
 from tests.catalog_core_case import add_places
@@ -165,15 +167,112 @@ class TestTheOneOnScreen(InfoWindowTestCase):
         notes = [self.core.view.info(piece).values[InfoField.NOTES] for piece in (self.spring, self.wind)]
         self.assertEqual((notes, self.field("備註").text(), self.field("曲名").text()), (["定弦低半音", ""], "", "望春風"))
 
-    def test_undoing_something_on_another_piece_does_not_move_the_words(self):
+    def notes_of(self) -> list:
+        """兩首的備註"""
+        return [self.core.view.info(piece).values[InfoField.NOTES] for piece in (self.spring, self.wind)]
+
+    def test_undo_with_words_not_saved_yet_takes_those_back_first(self):
+        """打到一半按「復原」：最後做的是剛打的那幾個字，不是另一首的"""
         self.core.set_info(self.wind, "", self.core.view.piece(self.wind).edition_id, InfoField.TITLE, "雨夜花")
         field = self.field("備註")
         field.setFocus()
         self.type_words(field, "定弦低半音")
+        self.click(self.window, "復原")
+        self.assertEqual((self.title_of(self.wind), self.notes_of(), field.text()), ("雨夜花", ["", ""], ""))
+        self.click(self.window, "重做")
+        self.assertEqual(self.notes_of(), ["定弦低半音", ""])
+        self.window.undo()
         self.window.undo()
         QTest.qWait(1)
-        self.assertEqual(self.title_of(self.wind), "望春風")
-        self.assertEqual([self.core.view.info(piece).values[InfoField.NOTES] for piece in (self.spring, self.wind)], ["定弦低半音", ""])
+        self.assertEqual((self.title_of(self.wind), self.notes_of()), ("望春風", ["", ""]))
+
+    def test_redo_with_words_not_saved_yet_only_saves_them(self):
+        """又打了別的就沒有可以重做的，跟平常一樣：不會跳到另一首，也不會說重做了"""
+        self.core.set_info(self.wind, "", self.core.view.piece(self.wind).edition_id, InfoField.TITLE, "雨夜花")
+        self.core.undo()
+        field = self.field("備註")
+        field.setFocus()
+        self.type_words(field, "定弦低半音")
+        QTest.keySequence(field, QKeySequence(QKeySequence.Redo))
+        QTest.qWait(1)
+        self.assertEqual((self.title_of(self.wind), self.notes_of()), ("望春風", ["定弦低半音", ""]))
+        self.assertEqual((self.field("曲名").text(), field.text()), ("春天", "定弦低半音"))
+        self.assertIn(t("window.redo.none"), self.words_on(self.window))
+        self.assertTrue(self.core.can_undo)
+
+    def test_the_button_beside_what_was_said_does_nothing_once_words_are_typed(self):
+        self.write("體裁", "組曲")
+        self.window.undo()
+        QTest.qWait(1)
+        field = self.field("備註")
+        field.setFocus()
+        self.type_words(field, "定弦低半音")
+        QTest.mouseClick(self.button(self.window._toast, "重做"), Qt.LeftButton)
+        QTest.qWait(1)
+        self.assertEqual((self.core.view.info(self.spring).values[InfoField.FORM], self.notes_of()), ("", ["定弦低半音", ""]))
+
+    def test_words_that_are_refused_stop_the_undo(self):
+        self.write("體裁", "組曲")
+        field = self.field("時長（分鐘）")
+        field.setFocus()
+        self.type_words(field, "很久")
+        self.window.undo()
+        QTest.qWait(1)
+        self.assertEqual(self.core.view.info(self.spring).values[InfoField.FORM], "組曲")
+        self.assertIn("看不懂時長：「很久」", self.words_on(self.window))
+
+    def test_looking_at_another_program_is_not_leaving_the_field(self):
+        field = self.field("備註")
+        field.setFocus()
+        self.type_words(field, "定弦")
+        turns = self.core.turns
+        QApplication.sendEvent(field, QFocusEvent(QEvent.FocusOut, Qt.ActiveWindowFocusReason))
+        self.assertEqual((self.core.turns, field.text()), (turns, "定弦"))
+        with patch.object(Field, "hasFocus", return_value=False):  # 視窗不在作用中時 Qt 這麼說
+            self.elsewhere("春天", notes="別台寫的")
+        self.assertEqual(field.text(), "定弦")
+
+    def test_escape_puts_back_what_was_there(self):
+        self.write("備註", "定弦低半音")
+        turns, field = self.core.turns, self.field("備註")
+        field.selectAll()
+        self.type_words(field, "打錯了")
+        QTest.keyClick(field, Qt.Key_Escape)
+        self.assertEqual(field.text(), "定弦低半音")
+        QTest.keyClick(field, Qt.Key_Tab)
+        QTest.qWait(1)
+        self.assertEqual((self.core.turns, field.text()), (turns, "定弦低半音"))
+
+    def test_escape_also_puts_back_the_preview(self):
+        field = self.field("體裁")
+        field.setFocus()
+        self.type_words(field, "組曲")
+        self.assertIn("《春天》組曲 Ⅰ、Ⅳ", self.words_on(self.window))
+        QTest.keyClick(field, Qt.Key_Escape)
+        self.assertIn("《春天》 Ⅰ、Ⅳ", self.words_on(self.window))
+
+    def test_what_cannot_be_stored_stays_in_the_field(self):
+        field = self.field("備註")
+        field.setFocus()
+        self.type_words(field, "定弦低半音")
+        with patch.object(self.core, "set_info", side_effect=OSError("disk full")):
+            QTest.keyClick(field, Qt.Key_Tab)
+            QTest.qWait(1)
+        self.assertEqual((field.text(), self.notes_of()), ("定弦低半音", ["", ""]))
+        field.setFocus()
+        QTest.keyClick(field, Qt.Key_Return)
+        QTest.qWait(1)
+        self.assertEqual(self.notes_of(), ["定弦低半音", ""])
+
+    def test_a_long_one_shows_its_beginning_and_all_of_it_when_pointed_at(self):
+        words = "定弦低半音，" * 30
+        self.write("備註", words)
+        field = self.field("備註")
+        self.assertEqual(field.toolTip(), words)
+        self.assertEqual(self.field("曲名").toolTip(), "")
+        QTest.keyClick(field, Qt.Key_Tab)
+        QTest.qWait(1)
+        self.assertEqual(field.cursorPosition(), 0)
 
     def test_a_change_from_elsewhere_leaves_the_field_being_typed(self):
         field = self.field("備註")
@@ -242,6 +341,21 @@ class TestDelete(InfoWindowTestCase):
         self.assertEqual(self.field("第幾樂章").text(), "Ⅳ")
 
 
+class TestWhichIsShared(InfoWindowTestCase):
+    """看得出哪些是整套共用的、哪些是這個樂章、哪些是這個版本"""
+
+    def test_each_block_says_what_it_changes(self):
+        self.click(self.window, "曲目資訊")
+        self.assertTrue({"整套共用", "這個樂章", "版本"} <= set(self.words_on(self.window)))
+        self.pick_piece("望春風")
+        self.assertTrue({"曲目", "樂章", "版本"} <= set(self.words_on(self.window)))
+        self.assertEqual(self.field("版本名稱").placeholderText(), "只有一個就空著")
+        self.core._change(lambda edits: add_places(edits, self.core.view.pieces[1].id))
+        QTest.qWait(1)
+        self.assertTrue({"整套共用", "這個樂章", "這個版本"} <= set(self.words_on(self.window)))
+        self.assertEqual(self.field("版本名稱").placeholderText(), "空著就用出版社")
+
+
 class TestPlaces(InfoWindowTestCase):
     """曲名下面的選單"""
 
@@ -259,6 +373,21 @@ class TestPlaces(InfoWindowTestCase):
         menu = self.menu("樂章")
         self.assertEqual([menu.itemText(index) for index in range(menu.count())], ["Ⅰ 杜鵑花開", "Ⅳ 水鄉綠野　缺 1"])
         self.assertEqual(self.words_on(self.window).count("春天"), 1)
+
+    def test_an_edition_without_a_whole_sheet_opens_at_a_movement_and_says_nothing(self):
+        """整首有自己的樂器表，另一個版本只有樂章的：換過去就在第一個樂章，不是不見了"""
+        wind = self.core.view.pieces[1].id
+        self.core._change(lambda edits: add_places(edits, wind))
+        self.pick_piece("望春風")
+        first, second = self.core.view.piece(wind).all_editions
+        self.menu("版本").chosen.emit(second.id)
+        QTest.qWait(1)
+        self.assertEqual(self.window._catalog._edition, second.id)
+        self.assertNotIn(t("thrown.gone"), self.words_on(self.window))
+        self.menu("版本").chosen.emit(first.id)
+        QTest.qWait(1)
+        self.assertEqual(self.window._catalog._edition, first.id)
+        self.assertNotIn(t("thrown.gone"), self.words_on(self.window))
 
     def test_choosing_a_movement_and_an_edition(self):
         self.core._change(lambda edits: add_places(edits, self.core.view.pieces[1].id))
@@ -345,6 +474,33 @@ class TestFileFormat(InfoWindowTestCase):
         self.window.undo()
         self.assertEqual(field.text(), "{序號}-{曲名}-{聲部}")
         self.assertTrue(field.isVisible())
+
+    def test_undo_belongs_to_the_library_once_it_is_saved(self):
+        """跟曲目資訊的欄位一樣：打到一半是欄位自己的，存好了 Ctrl+Z 改回上一個"""
+        self.write("檔名", "{序號} {聲部}")
+        field = self.field("檔名")
+        self.assertTrue(field.hasFocus())
+        QTest.keySequence(field, QKeySequence(QKeySequence.Undo))
+        QTest.qWait(1)
+        self.assertEqual((self.core.view.file_format, field.text()), ("{序號}-{曲名}-{聲部}", "{序號}-{曲名}-{聲部}"))
+        self.type_words(field, "x")
+        QTest.keyClick(field, Qt.Key_Escape)
+        self.assertEqual(field.text(), "{序號}-{曲名}-{聲部}")
+
+    def test_the_cursor_stays_where_the_part_goes(self):
+        field = self.field("檔名")
+        field.setFocus()
+        field.setCursorPosition(4)
+        QTest.mouseClick(self.button(self.window, "樂章"), Qt.LeftButton)
+        self.assertEqual(field.text(), "{序號}{樂章}-{曲名}-{聲部}")
+
+    def test_looking_at_another_program_leaves_what_is_being_typed(self):
+        field = self.field("檔名")
+        field.setFocus()
+        self.type_words(field, "譜")
+        with patch.object(QApplication, "focusWidget", return_value=None):
+            self.window._naming.refresh()
+        self.assertEqual(field.text(), "譜{序號}-{曲名}-{聲部}")
 
     def test_one_that_cannot_be_used_goes_back(self):
         self.write("檔名", "{曲名}")

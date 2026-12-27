@@ -2,6 +2,7 @@
 """
 新的主視窗接 Google 上的譜庫：登入、選一個或開一個新的、譜在背後下載、離線照樣打得開；Google 與瀏覽器是替身
 """
+import itertools
 import os
 import shutil
 import sys
@@ -19,6 +20,9 @@ from core.catalog_columns import SheetTrouble, SheetTroubleKind
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_scores import ScorePlace
 from core.catalog_status import CatalogStatus, LackingScore, StatusKind, Why
+from core.constants import LOCALE_EN, LOCALE_ZH_TW
+from core.locale import set_locale
+from core.piece_info import InfoField
 from tests.app_window_case import AppWindowTestCase
 from tests.catalog_core_case import score_folder
 from tests.page_layout import layout_problems, out_of_keyboard_reach, panel_problems, wider_letters
@@ -286,6 +290,53 @@ class TestStatus(GoogleWindowTestCase):
         self.click(panel, "再試一次")
         self.finish_jobs()
         self.assertTrue(self.button_there(window, "已上傳"))
+
+    def test_names_that_could_not_be_changed_are_told_apart_from_scores_not_sent(self):
+        window = self.signed_in_window()
+        core = window._catalogs.core
+        piece = next(entry.id for entry in core.view.pieces if entry.title == "望春風")
+        self.google.drive.fail_renames = CatalogErrorKind.NO_PERMISSION
+        core.set_info(piece, "", core.view.piece(piece).edition_id, InfoField.TITLE, "雨夜花")
+        self.jobs.advance(60)
+        panel = self.open_panel(window, "名稱沒改到")
+        words = self.words_on(panel)
+        for expected in ("譜都傳到 Google 了，有 1 首在那裡的名稱沒改到", "雨夜花", "梆笛", "Google 上的名稱沒改到"):
+            self.assertIn(expected, words)
+        self.assertNotIn(True, ["份沒傳上去" in each for each in words])
+        self.google.drive.fail_renames = None
+        self.click(panel, "再試一次")
+        self.jobs.advance(60)
+        self.assertTrue(self.button_there(window, "已上傳"))
+        self.assertTrue(window.close())
+
+    def test_a_reason_nobody_wrote_words_for_does_not_stop_the_window(self):
+        window = self.signed_in_window()
+        place = ScorePlace("", "", "", "望春風", "梆笛")
+        status = CatalogStatus(StatusKind.INCOMPLETE, not_sent=(LackingScore(place, Why.GONE),), lacking=(LackingScore(place, Why.NOT_STORED),))
+        with mock.patch.object(type(window._catalogs), "status", new_callable=mock.PropertyMock, return_value=status):
+            window._show_status()
+            panel = self.open_panel(window, "沒傳完")
+            self.assertEqual(self.words_on(panel).count("沒做成，原因在紀錄檔"), 2)
+
+    def test_every_state_and_every_reason_has_words(self):
+        window = self.signed_in_window()
+        place = ScorePlace("", "", "", "望春風", "梆笛")
+        for locale in (LOCALE_ZH_TW, LOCALE_EN):
+            set_locale(locale)
+            self.addCleanup(set_locale, LOCALE_ZH_TW)
+            cases = [
+                *((StatusKind.INCOMPLETE, why, False, 0) for why in Why), *((StatusKind.UNREADABLE, why, False, 0) for why in Why),
+                *itertools.product(StatusKind, (Why.NOT_RENAMED,), (False, True), (0, 2)),
+            ]
+            for kind, why, never_read, unsent in cases:
+                failed = (LackingScore(place, why),)
+                status = CatalogStatus(kind, 0, failed, failed, why, never_read=never_read, unsent=unsent)
+                with self.subTest(status=status), mock.patch.object(
+                    type(window._catalogs), "status", new_callable=mock.PropertyMock, return_value=status,
+                ):
+                    window._show_status()
+                    window._panel.refresh()
+                    self.assertFalse([each for each in self.words_on(window) if "status." in each])
 
     def test_a_score_of_a_movement_opens_that_movement(self):
         broken = next(file.id for file in self.google.drive.everything() if file.name == "01-夏-梆笛.pdf")

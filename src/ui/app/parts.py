@@ -412,19 +412,28 @@ class Switch(_Worded, _Pressable, QAbstractButton):
 
 
 class Field(QLineEdit):
-    """打字的欄位；叫什麼寫在上面或左邊，另外給 Text"""
+    """打字的欄位；叫什麼寫在上面或左邊，另外給 Text
 
-    def __init__(self, name: Words, typed: Callable[[str], Any], hint: Words = ""):
+    改了就存的（給了 saves）：離開或按 Enter 就存，換到別的程式不算離開；Esc 回到存好的（kept）；沒有自己打的可以復原時，復原與重做的快捷鍵
+    讓給譜庫的，剛存好的才按得回來。放不下的停留時寫全部。
+    """
+
+    def __init__(self, name: Words, typed: Callable[[str], Any], hint: Words = "", saves: Optional[Callable[[], Any]] = None):
         """
         Args:
             name: 這一欄叫什麼（給螢幕閱讀器）
             typed: 人每打一個字就以整段文字呼叫；程式 setText 的不算
             hint: 空著時的提示
+            saves: 改了就存的欄位，離開與按 Enter 時呼叫；沒有改時也會
         """
         super().__init__()
-        self._name, self._hint = name, hint
+        self._name, self._hint, self._typed, self.saves = name, hint, typed, saves
+        self.kept = ""  # 存好的，或畫面剛寫上的
         self.setAcceptDrops(False)  # 拖進視窗的檔案交給主視窗，不當成文字貼進來
         self.textEdited.connect(typed)
+        if saves is not None:
+            self.returnPressed.connect(saves)
+            self.textChanged.connect(self._tell_all)
         self._write()
 
     def set_hint(self, hint: Words):
@@ -433,9 +442,50 @@ class Field(QLineEdit):
             self._hint = hint
             self._write()
 
+    # --- 改了就存 ---
+
+    @property
+    def is_changed(self) -> bool:
+        """打了還沒存"""
+        return self.text() != self.kept
+
+    @property
+    def is_typing(self) -> bool:
+        """正在這一欄打字，還沒存；換到別的程式看一下也算"""
+        return self.is_changed and self.window().focusWidget() is self
+
+    def keep(self, text: str):
+        """寫上存好的；之前打的不能再以這一欄自己的復原退回去"""
+        self.kept = text
+        if self.is_changed or self.isUndoAvailable() or self.isRedoAvailable():
+            self.setText(text)
+        if self.window().focusWidget() is not self:
+            self.home(False)
+
+    def focusOutEvent(self, event):
+        """離開就存；換到別的程式、打開選單不算離開"""
+        super().focusOutEvent(event)
+        if self.saves is not None and event.reason() not in (Qt.ActiveWindowFocusReason, Qt.PopupFocusReason):
+            self.saves()
+
+    def resizeEvent(self, event):
+        """寬度變了，放不放得下也變了"""
+        super().resizeEvent(event)
+        self._tell_all()
+
+    def _tell_all(self):
+        """放不下的，停留時寫全部"""
+        if self.saves is not None:
+            margins = self.textMargins()
+            room = self.width() - margins.left() - margins.right() - 2 * look.INSET
+            self.setToolTip(self.text() if self.fontMetrics().horizontalAdvance(self.text()) > room else "")
+
+    # --- 按鍵 ---
+
     def event(self, event) -> bool:
-        """空的欄位沒有自己的可以復原、重做時，那個快捷鍵讓給譜庫的復原：連著新增聲部時欄位一直有焦點"""
-        if event.type() == QEvent.ShortcutOverride and not self.text() and not self.property("inline"):
+        """空的欄位、改了就存的欄位沒有自己的可以復原、重做時，那個快捷鍵讓給譜庫的復原：連著新增聲部時欄位一直有焦點"""
+        gives_way = self.saves is not None or not self.text() and not self.property("inline")
+        if event.type() == QEvent.ShortcutOverride and gives_way:
             undoes, redoes = event.matches(QKeySequence.Undo), event.matches(QKeySequence.Redo)
             if undoes and not self.isUndoAvailable() or redoes and not self.isRedoAvailable():
                 event.ignore()
@@ -443,7 +493,12 @@ class Field(QLineEdit):
         return super().event(event)
 
     def keyPressEvent(self, event):
-        """Enter 到這裡為止，不讓外面的清單再當成按了那一列"""
+        """Enter 到這裡為止，不讓外面的清單再當成按了那一列；Esc 回到存好的"""
+        if event.key() == Qt.Key_Escape and self.saves is not None and self.is_changed:
+            self.keep(self.kept)
+            self._typed(self.kept)
+            event.accept()
+            return
         super().keyPressEvent(event)
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
             event.accept()
@@ -465,15 +520,19 @@ class PickField(Field):
 
     picked = Signal()  # 從選單選了一個，已經填進去
 
-    def __init__(self, name: Words, typed: Callable[[str], Any], options: Callable[[], Sequence[str]], hint: Words = ""):
+    def __init__(
+        self, name: Words, typed: Callable[[str], Any], options: Callable[[], Sequence[str]], hint: Words = "",
+        saves: Optional[Callable[[], Any]] = None,
+    ):
         """
         Args:
             name: 這一欄叫什麼
             typed: 同 Field
             options: 有哪些可以選；每次打開時問
             hint: 空著時的提示
+            saves: 同 Field
         """
-        super().__init__(name, typed, hint)
+        super().__init__(name, typed, hint, saves)
         self._options = options
         self.owner: Any = None  # 這一欄是誰的；選單開著時換了，選了不算
         self.setTextMargins(0, 0, look.ICON + look.GAP, 0)

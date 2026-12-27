@@ -92,9 +92,19 @@ class CatalogStatus:
         return self.unsent > 0 and self.kind in (StatusKind.READING, StatusKind.UPLOADING, StatusKind.INCOMPLETE)
 
     @property
+    def not_uploaded(self) -> Tuple[LackingScore, ...]:
+        """not_sent 裡內容還沒到 Google 的"""
+        return tuple(each for each in self.not_sent if each.why is not Why.NOT_RENAMED)
+
+    @property
+    def not_renamed(self) -> int:
+        """譜在 Google 上、只是資料夾或檔名沒改到的有幾首"""
+        return len({each.place.piece_id for each in self.not_sent if each.why is Why.NOT_RENAMED})
+
+    @property
     def failed_uploads(self) -> int:
-        """傳不上去、再試一次可能傳得上去的有幾份；壞掉的檔不算"""
-        return sum(each.why not in LASTING for each in self.not_sent)
+        """傳不上去、再試一次可能傳得上去的有幾份；壞掉的檔、只是名稱沒改到的不算"""
+        return sum(each.why not in LASTING for each in self.not_uploaded)
 
     @property
     def can_retry(self) -> bool:

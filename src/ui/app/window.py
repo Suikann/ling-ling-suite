@@ -44,7 +44,7 @@ from ui.app.landing import Landing
 from ui.app.leaving import Leaving
 from ui.app.libraries_page import LibrariesPage
 from ui.app.messages import Notice, NoticeBar, Toast
-from ui.app.parts import Page, RailButton, Text, Words, beside, column, panel
+from ui.app.parts import Field, Page, RailButton, Text, Words, beside, column, panel
 from ui.app.naming_card import NamingCard
 from ui.app.settings_page import SettingsPage
 from ui.app.sheet_editor import NOT_STORED
@@ -231,6 +231,8 @@ class AppWindow(QMainWindow):
             told: 做好了說什麼、附的按鈕叫什麼、按了做什麼
             none: 沒有可以做的時說什麼
         """
+        if not self._save_typed():
+            return
         core = self._catalogs.core
         try:
             done = go() if core.can_undo or core.can_redo else None
@@ -250,13 +252,17 @@ class AppWindow(QMainWindow):
         else:
             self._toast.say(phrase("window.undo.overtaken"))
 
+    def _save_typed(self) -> bool:
+        """欄位裡打到一半的先存好，自己算一步：不然換到別首時才存，下方那句話說的就不是最後一步了。沒存成的已經說了，回傳 False"""
+        return self._catalog.save_typed() and self._naming.save()
+
     def _undo_told(self, travel: Callable[[], Any]):
         """按了下方那句話附的按鈕：只動它說的那件事；按下去時欄位裡正在打的字會先收好、多一步，那時就什麼都不做
 
         Args:
             travel: undo 或 redo
         """
-        if self._catalogs.core.turns == self._told_at:
+        if self._save_typed() and self._catalogs.core.turns == self._told_at:
             travel()
 
     def _show_place(self, spot: Spot):
@@ -269,9 +275,10 @@ class AppWindow(QMainWindow):
             self._catalog.come_back(spot)
 
     def _press_keys(self, travel: Callable[[], Any]):
-        """按了快捷鍵；正在欄位裡打字時是那個欄位自己的事，改了就存的欄位（曲目資訊）沒有打到一半的才讓出來"""
+        """按了快捷鍵；正在欄位裡打字時是那個欄位自己的事，改了就存的欄位（Field 的 saves）沒有自己可以復原的才讓出來"""
         field = QApplication.focusWidget()
-        if not isinstance(field, QLineEdit) or not (field.text() or field.property("inline")) or field.property("saves"):
+        gives_way = isinstance(field, Field) and field.saves is not None
+        if gives_way or not isinstance(field, QLineEdit) or not (field.text() or field.property("inline")):
             travel()
 
     def _refresh_undo(self):

@@ -34,18 +34,22 @@ _FACES: Dict[StatusKind, Tuple[str, Phrase, bool]] = {
 }
 # 有幾份沒傳上去的，比沒下載下來的先說
 _NOT_SENT = ("cloud_off", phrase("status.not_sent"), True)
+# 譜都傳了、也都下載了，只有名稱沒改到
+_NOT_RENAMED = ("cloud_ok", phrase("status.not_renamed"), True)
 # 一份譜沒傳上去的原因
 _WHY_NOT_SENT = {
     Why.NO_PERMISSION: phrase("status.why.not_allowed"),
     Why.NO_ANSWER: phrase("status.why.no_answer"), Why.BROKEN: phrase("status.why.broken"),
     Why.NO_SPACE: phrase("status.why.no_space"), Why.NO_FOLDER: phrase("status.why.no_folder"),
-    Why.CHANGED: phrase("status.why.changed"),
+    Why.CHANGED: phrase("status.why.changed"), Why.NOT_RENAMED: phrase("status.why.not_renamed"),
 }
 # 一份譜沒抄下來的原因
 _WHY = {
     Why.GONE: phrase("status.why.gone"), Why.NO_PERMISSION: phrase("status.why.no_permission"),
     Why.DAMAGED: phrase("status.why.damaged"), Why.NO_ANSWER: phrase("status.why.no_answer"),
 }
+# 上面沒有寫到的原因：說不清楚也要列得出來，不能讓整個畫面停住
+_OTHER = phrase("status.why.other")
 # 讀不到譜庫目錄的原因
 _UNREADABLE = {
     Why.GONE: phrase("status.unreadable.gone"), Why.NO_PERMISSION: phrase("status.unreadable.no_permission"),
@@ -86,9 +90,11 @@ def about(status: CatalogStatus, on_google: bool = True) -> Phrase:
     if status.kind is StatusKind.OFFLINE and status.remaining:
         return phrase("status.offline.remaining", count=status.remaining)
     if status.kind is StatusKind.INCOMPLETE:
-        if status.not_sent:
-            return phrase("status.not_sent.about", count=len(status.not_sent))
-        return phrase("status.incomplete.about", count=len(status.lacking))
+        if status.not_uploaded:
+            return phrase("status.not_sent.about", count=len(status.not_uploaded))
+        if status.lacking:
+            return phrase("status.incomplete.about", count=len(status.lacking))
+        return phrase("status.not_renamed.also" if status.unsent else "status.not_renamed.about", count=status.not_renamed)
     return {
         StatusKind.EXPIRED: phrase("status.expired.about"), StatusKind.UNCHOSEN: phrase("status.unchosen.about"),
         StatusKind.OFFLINE: phrase("status.offline.about"), StatusKind.FULL: phrase("status.full.about"),
@@ -105,8 +111,10 @@ def _notes(status: CatalogStatus) -> List[Phrase]:
     notes = [sheet_trouble(each) for each in status.troubles]
     if status.unsent and status.kind in _UNSENT_NOTED:
         notes.append(phrase("status.unsent", count=status.unsent))
-    if status.kind is StatusKind.INCOMPLETE and status.not_sent and status.lacking:
+    if status.kind is StatusKind.INCOMPLETE and status.not_uploaded and status.lacking:
         notes.append(phrase("status.incomplete.about", count=len(status.lacking)))
+    if status.not_renamed and (status.kind is not StatusKind.INCOMPLETE or status.not_uploaded or status.lacking):
+        notes.append(phrase("status.not_renamed.also", count=status.not_renamed))
     if status.to_choose and status.kind is not StatusKind.UNDECIDED:
         notes.append(phrase("status.choose_count", count=status.to_choose))
     if status.kind is StatusKind.UNREADABLE and status.why is not Why.NOT_STORED and not status.never_read:
@@ -145,8 +153,12 @@ class StatusButton(RailButton):
     def refresh(self):
         """照現在的狀態重寫"""
         status = self._catalogs.status
-        is_not_sent = status.kind is StatusKind.INCOMPLETE and status.not_sent
-        icon_name, words, urgent = _NOT_SENT if is_not_sent else _FACES[status.kind]
+        face = _FACES[status.kind]
+        if status.kind is StatusKind.INCOMPLETE and status.not_uploaded:
+            face = _NOT_SENT
+        elif status.kind is StatusKind.INCOMPLETE and not status.lacking:
+            face = _NOT_RENAMED
+        icon_name, words, urgent = face
         self.show_as(icon_name, words, urgent)
 
 
@@ -211,7 +223,8 @@ class StatusPanel(QWidget):
             self._note_list.addWidget(_wrapped(Text(note, "muted")))
         self._notes.setVisible(bool(notes))
         lacking = (
-            *((each, _WHY_NOT_SENT[each.why]) for each in status.not_sent), *((each, _WHY[each.why]) for each in status.lacking),
+            *((each, _WHY_NOT_SENT.get(each.why, _OTHER)) for each in status.not_sent),
+            *((each, _WHY.get(each.why, _OTHER)) for each in status.lacking),
         )
         if lacking != self._listed or not lacking:
             self._list_lacking(lacking)

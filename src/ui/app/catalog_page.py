@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-譜庫那一頁：左邊曲目清單一直在；右邊是打開的那一首（樂器表與看譜），或匯入頁
+譜庫那一頁：左邊曲目清單一直在；右邊是打開的那一首（樂器表與看譜）、它的曲目資訊，或匯入頁
 
-三欄各在自己的檔：ui/app/piece_list.py、voice_list.py、score_pane.py。這裡只管哪一首打開了、每一欄多寬，與把人選的檔
-交給譜庫核心。讀寫都經 CatalogCore；會久一點的（讀檔、抄檔）在背景做，做完回到主執行緒。
+每一塊各在自己的檔：ui/app/piece_list.py、voice_list.py、score_pane.py、info_page.py。這裡只管打開的是哪一首的哪個樂章、哪個版本、每一欄多寬，
+與把人選的檔交給譜庫核心。讀寫都經 CatalogCore；會久一點的（讀檔、抄檔）在背景做，做完回到主執行緒。
 
 匯入頁改到一半去看別首時，那一首留在清單最前面，按「匯入譜庫」或「取消」才離開；關掉泠靈就不留了。
 """
@@ -216,9 +216,15 @@ class CatalogPage(QWidget):
 
     def _change_place(self, movement_id: str, edition_id: str):
         """在曲名下面換了樂章或版本；換版本時留在同一個樂章。選單開著時背後刪掉了的，說一聲，不悄悄打開別的"""
+        piece = self._core.view.piece(self._piece.piece_id, movement_id, edition_id)
         self.open_piece(self._piece.piece_id, movement_id, edition_id)
-        if (self._piece.movement_id, self._edition) != (movement_id, edition_id):
+        has_movement = piece is not None and (not movement_id or any(each.id == movement_id for each in piece.places))
+        if not has_movement or all(each.id != edition_id for each in piece.all_editions):
             self._window.say(phrase("thrown.gone"))
+
+    def save_typed(self) -> bool:
+        """曲目資訊裡打到一半的先存好；沒存成的已經說了，回傳 False"""
+        return self._info.save()
 
     def look_at_old(self, entry: ThrownEntry):
         """到那個聲部看它以前的一份，看過才換回去"""

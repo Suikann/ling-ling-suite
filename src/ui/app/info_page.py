@@ -2,16 +2,15 @@
 """
 曲目資訊那一頁：改了就存，下面直接寫出節目單、華夏與檔名會變成什麼樣子
 
-離開欄位或按 Enter 就存，沒有「儲存」。哪一欄改哪些由譜庫核心決定（core/piece_edits.py）；改不行的說為什麼，欄位回到原本的。每一欄
-記著自己寫的是哪一首的哪個樂章、哪個版本，換到別首、背後收進別的改動時，打到一半的字都存到原本那一首去，不會寫到別首；正在打的欄位
-不會被背後收進的蓋掉。
+離開欄位或按 Enter 就存，沒有「儲存」（ui/app/parts.py 的 Field）。分成三塊：整套共用的、這個樂章的、這個版本的；哪一欄改哪些由譜庫核心決定
+（core/piece_edits.py）；改不行的說為什麼，欄位回到原本的，寫不進這台電腦時打的字留著。每一欄記著自己寫的是哪一首的哪個樂章、哪個版本，換到
+別首、背後收進別的改動時，打到一半的字都存到原本那一首去，不會寫到別首；正在打的欄位不會被背後收進的蓋掉，存的時候也不蓋掉別處改的，列成要人選的。
 
 「外借」與「演出」由之後的頁面以 add_section 放在預覽下面，「刪除這首」固定在最下面。
 """
-from typing import Any, Callable, Dict, Optional, TYPE_CHECKING, Tuple
+from typing import Any, Callable, Dict, Optional, Sequence, TYPE_CHECKING, Tuple
 
-from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtGui import QKeySequence
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QWidget
 
 from core.catalog_view import CatalogView
@@ -26,13 +25,13 @@ if TYPE_CHECKING:
     from ui.app.sheet_editor import SheetEditor
     from ui.app.window import AppWindow
 
-# 兩欄一排，由上到下
-_PAIRS = (
-    (InfoField.TITLE, InfoField.FORM), (InfoField.NUMBER, InfoField.MOVEMENT), (InfoField.COMPOSER, InfoField.ARRANGER),
-    (InfoField.GENRE, InfoField.DURATION), (InfoField.LEVEL, InfoField.NOTES),
+# 三塊，每一塊由上到下一排一排；一排分成左右兩半（只有一半的佔滿），三塊的邊才對得齊，半邊裡可以再分：整套共用的、樂章的、版本的
+_SHARED = (
+    ((InfoField.TITLE,), (InfoField.FORM,)), ((InfoField.COMPOSER,), (InfoField.ARRANGER,)),
+    ((InfoField.GENRE,), (InfoField.LEVEL,)), ((InfoField.NOTES,),),
 )
-# 版本的三欄一排，寬度比 2:2:1
-_EDITION = ((InfoField.EDITION, 2), (InfoField.PUBLISHER, 2), (InfoField.YEAR, 1))
+_MOVEMENT = (((InfoField.MOVEMENT,), (InfoField.NUMBER, InfoField.DURATION)),)
+_EDITION = (((InfoField.EDITION,), (InfoField.PUBLISHER, InfoField.YEAR)),)
 _HINTED = (
     InfoField.FORM, InfoField.NUMBER, InfoField.MOVEMENT, InfoField.ARRANGER, InfoField.GENRE, InfoField.DURATION, InfoField.EDITION,
 )
@@ -40,7 +39,7 @@ _Place = Tuple[str, str, str]  # 曲目、樂章、版本
 
 
 class _Typing:
-    """一欄打到一半的字：開始打的時候是哪一首的，與原本寫什麼"""
+    """一欄寫的是哪一首的，與寫上時的譜庫：人開始打字時看到的"""
 
     def __init__(self, field: Field):
         """
@@ -49,39 +48,16 @@ class _Typing:
         """
         self.field = field
         self.place: Optional[_Place] = None
-        self.shown = ""
+        self.seen: Optional[CatalogView] = None
 
-    @property
-    def is_changed(self) -> bool:
-        """打了還沒存"""
-        return self.field.text() != self.shown
-
-    def show(self, place: _Place, text: str) -> None:
+    def show(self, view: CatalogView, place: _Place, text: str) -> None:
         """寫上 place 的這一欄；正在打那一首的這一欄時留著，不蓋掉"""
-        if self.place == place and self.is_changed and self.field.hasFocus():
+        if self.place == place and self.field.is_typing:
             return
-        self.place, self.shown = place, text
+        self.place, self.seen = place, view
         if isinstance(self.field, PickField):
             self.field.owner = place
-        if self.field.text() != text:
-            self.field.setText(text)
-
-    def restore(self) -> None:
-        """回到原本的"""
-        self.field.setText(self.shown)
-
-
-class _UndoesTheLibrary(QWidget):
-    """這一頁的欄位沒有自己打的可以復原時，復原的快捷鍵讓給譜庫的復原：改了就存，剛存好的要按得回來"""
-
-    def eventFilter(self, watched, event) -> bool:
-        """欄位先問要不要留著快捷鍵"""
-        if event.type() == QEvent.ShortcutOverride:
-            is_undo, is_redo = event.matches(QKeySequence.Undo), event.matches(QKeySequence.Redo)
-            if is_undo and not watched.isUndoAvailable() or is_redo and not watched.isRedoAvailable():
-                event.ignore()
-                return True
-        return super().eventFilter(watched, event)
+        self.field.keep(text)
 
 
 class InfoPage(Page):
@@ -103,8 +79,7 @@ class InfoPage(Page):
         done = PushButton(phrase("info.done"), self._leave, kind="main")
         super().__init__(phrase("info.title"), done)
         self._fields: Dict[InfoField, _Typing] = {}
-        self._keys = _UndoesTheLibrary(self)
-        self._keys.hide()
+        self._about = {block: Text("", "strong") for block in ("shared", "movement", "edition")}
         self.add(self._form())
         self._lines = {name: ShortText("", "strong") for name in ("program", "huaxia", "file")}
         self.add(self._preview_card())
@@ -144,10 +119,17 @@ class InfoPage(Page):
         place = info.piece_id, info.movement_id, info.edition_id
         if place != self.place:
             self.save()
-            info = self._core.view.info(*place) or info
+            view = self._core.view
+            info = view.info(*place) or info
         self._info = info
         for name, typing in self._fields.items():
-            typing.show(place, info.values[name])
+            typing.show(view, place, info.values[name])
+        has_editions = len(view.piece(piece_id).all_editions) > 1
+        has_movements = len(info.movements) > 1
+        self._about["shared"].set_words(phrase("info.about.shared" if has_movements or has_editions else "info.about.piece"))
+        self._about["movement"].set_words(phrase("info.about.this_movement" if has_movements else "library.movement"))
+        self._about["edition"].set_words(phrase("info.about.this_edition" if has_editions else "library.edition"))
+        self._fields[InfoField.EDITION].field.set_hint(phrase("info.hint.edition.several" if has_editions else "info.hint.edition"))
         duration = self._fields[InfoField.DURATION].field
         duration.set_hint(phrase("info.duration.summed", minutes=info.summed) if info.summed else phrase("info.hint.duration"))
         self._preview()
@@ -163,44 +145,55 @@ class InfoPage(Page):
         field.setFocus(Qt.OtherFocusReason)
         field.selectAll()
 
-    def save(self):
-        """把打到一半的都存好：要換到別首、離開這一頁之前"""
-        for name in self._fields:
-            self._save(name)
+    def save(self) -> bool:
+        """把打到一半的都存好：要換到別首、離開這一頁、復原之前。都存好了才回傳 True，沒存成的已經說了"""
+        return all([self._save(name) for name in self._fields])
 
     def _leave(self):
         """按了「完成」"""
         self.save()
         self.done.emit()
 
-    def _save(self, name: InfoField):
-        """存一欄；沒有改的不做。改不行的說為什麼，回到原本的"""
+    def _left(self, name: InfoField):
+        """離開一欄、按了 Enter：存好；離開了的看得到開頭"""
+        self._save(name)
+        field = self._fields[name].field
+        if self.window().focusWidget() is not field:
+            field.home(False)
+
+    def _save(self, name: InfoField) -> bool:
+        """存一欄；沒有改的不做。改不行的說為什麼，回到原本的；寫不進這台電腦的留著打的字。回傳有沒有存成"""
         typing = self._fields[name]
-        if typing.place is None or not typing.is_changed:
-            return
-        place, words = typing.place, typing.field.text()
-        typing.shown = words  # 存的時候畫面會重寫一次，不能再算成還沒存
+        field = typing.field
+        if typing.place is None or not field.is_changed:
+            return True
+        place, words, original, seen = typing.place, field.text(), field.kept, typing.seen
+        field.kept = words  # 存的時候畫面會重寫一次，不能再算成還沒存
 
         def saved(movement_id: str):
             """存好了；成為樂章的換到那個樂章"""
-            typing.field.setText(typing.field.text())  # 存好了的不是自己的復原，Ctrl+Z 交給譜庫
             if movement_id != place[1] and place == self.place:
                 self.moved.emit(movement_id)
-        before = self._core.view.info(*place)
+        before, is_refused = self._core.view.info(*place), False
         try:
-            self.editor.do(lambda: self._core.set_info(*place, name, words), saved, "thrown.gone")
+            is_stored = self.editor.do(lambda: self._core.set_info(*place, name, words, seen), saved, "thrown.gone")
         except BadInfo as error:
+            is_stored, is_refused = True, True
             self._window.say(self._refusal(error, words.strip()))
-        self._rewrite(name, place, before)
+        if is_stored:
+            self._rewrite(name, place, before)
+        elif typing.place == place:
+            field.kept = original
+        return is_stored and not is_refused
 
     def _rewrite(self, name: InfoField, place: _Place, before: Optional[PieceInfo]):
         """存過之後照譜庫寫的寫上（「第四樂章」成為「Ⅳ」）；沒有存成的回到原本的，那一首已經不在時留著原本寫的"""
-        typing, now = self._fields[name], self._core.view.info(*place)
+        typing, view = self._fields[name], self._core.view
+        now = view.info(*place)
         found = now if now is not None and (now.piece_id, now.movement_id, now.edition_id) == place else None
-        text = (found or before).values[name] if found or before else typing.shown
         if typing.place == place:
-            typing.shown = text
-            typing.restore()
+            typing.seen = view
+            typing.field.keep((found or before).values[name] if found or before else typing.field.kept)
         self._preview()
 
     @staticmethod
@@ -222,49 +215,59 @@ class InfoPage(Page):
     # --- 版面 ---
 
     def _form(self) -> QWidget:
-        """欄位：兩欄一排，版本的三欄一排"""
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(look.SECTION_GAP)
-        grid.setVerticalSpacing(look.CAPTION_GAP)
-        for pair, names in enumerate(_PAIRS):
-            for side, name in enumerate(names):
-                self._put(grid, pair * 2, side, name)
-        editions = QGridLayout()
-        editions.setHorizontalSpacing(look.SECTION_GAP)
-        editions.setVerticalSpacing(look.CAPTION_GAP)
-        for side, (name, share) in enumerate(_EDITION):
-            self._put(editions, 0, side, name)
-            editions.setColumnStretch(side, share)
-        for side in range(2):
-            grid.setColumnStretch(side, 1)
-        lines = column(look.CAPTION_GAP)
-        lines.addLayout(grid)
-        lines.addLayout(editions)
+        """欄位：整套共用的、樂章的、版本的，每一塊上面寫改的是哪一個"""
+        lines = column(look.PAD)
+        for title, block in zip(self._about.values(), (_SHARED, _MOVEMENT, _EDITION)):
+            inside = column(look.CAPTION_GAP)
+            inside.addWidget(title)
+            for names in block:
+                inside.addLayout(self._line(names))
+            lines.addLayout(inside)
         form = QWidget()
         form.setLayout(lines)
         return form
 
-    def _put(self, grid: QGridLayout, line: int, side: int, name: InfoField):
-        """放一欄：名稱在上，欄位在下"""
+    def _line(self, halves: Sequence[Sequence[InfoField]]) -> QHBoxLayout:
+        """一排：左右兩半一樣寬，每一欄名稱在上，欄位在下
+
+        Args:
+            halves: 每一半是哪幾欄
+        """
+        line = QHBoxLayout()
+        line.setSpacing(look.SECTION_GAP)
+        for names in halves:
+            half = QWidget()
+            grid = QGridLayout()
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setHorizontalSpacing(look.SECTION_GAP)
+            grid.setVerticalSpacing(look.CAPTION_GAP)
+            grid.setRowMinimumHeight(0, look.LABEL_HEIGHT)
+            for side, name in enumerate(names):
+                field = self._field(name)
+                self._fields[name] = _Typing(field)
+                label = Text(phrase(f"info.field.{name.value}"), "caption")
+                label.setBuddy(field)
+                grid.addWidget(label, 0, side)
+                grid.addWidget(field, 1, side)
+                grid.setColumnStretch(side, 1)
+            half.setLayout(grid)
+            half.setMinimumWidth(1)
+            line.addWidget(half, 1)
+        return line
+
+    def _field(self, name: InfoField) -> Field:
+        """一欄"""
         words = phrase(f"info.field.{name.value}")
         hint = phrase(f"info.hint.{name.value}") if name in _HINTED else ""
         typed: Callable[[str], Any] = lambda _words: self._preview()
+        saves = lambda: self._left(name)
         if name is InfoField.GENRE:
-            field: Field = PickField(words, typed, lambda: self._core.view.genres, hint)
-            field.picked.connect(lambda: self._save(name))
+            field: Field = PickField(words, typed, lambda: self._core.view.genres, hint, saves)
+            field.picked.connect(saves)
         else:
-            field = Field(words, typed, hint)
+            field = Field(words, typed, hint, saves)
         field.setMinimumWidth(0)
-        field.editingFinished.connect(lambda: self._save(name))
-        field.setProperty("saves", True)
-        field.installEventFilter(self._keys)
-        self._fields[name] = _Typing(field)
-        label = Text(words, "caption")
-        label.setBuddy(field)
-        grid.addWidget(label, line, side)
-        grid.addWidget(field, line + 1, side)
-        grid.setRowMinimumHeight(line, look.LABEL_HEIGHT)
+        return field
 
     def _preview_card(self) -> QWidget:
         """節目單、華夏、檔名"""

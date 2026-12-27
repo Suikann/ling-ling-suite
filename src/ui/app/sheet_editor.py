@@ -54,24 +54,30 @@ class SheetEditor(QObject):
 
     def do(
         self, change: Callable[[], Any], done: Callable[[Any], Any] = lambda _result: None, gone: str = "library.voice.gone",
-    ):
+    ) -> bool:
         """改一次；沒做成時說原因，樂器表維持原本的樣子
 
         Args:
             change: 經譜庫核心改什麼
             done: 改好之後，以 change 的回傳值呼叫
             gone: 要改的已經不在時說什麼（字串鍵）
+
+        Returns:
+            寫得進這台電腦；寫不進去的可以再試
         """
+        is_stored = True
         try:
             result = change()
         except NotThere:
             self._window.say(phrase(gone))
         except OSError as error:
+            is_stored = False
             self._window.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=str(error)), urgent=True))
         else:
             self._window.set_notice(NOT_STORED, None)
             done(result)
         self._voices.rows.settle()
+        return is_stored
 
     def _add(self, name: str):
         """新增一個聲部，接在選到的那一列後面，換它選到"""

@@ -4,14 +4,15 @@
 
 欄位底下的按鈕把一個變數插在游標的地方。按那幾顆按鈕不算離開，打到一半的格式不會先存。聲部名稱用哪種語言之後也放在這張卡片。
 """
-from typing import Callable, TYPE_CHECKING
+from typing import Callable, Optional, Sequence, TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import QApplication, QGridLayout, QWidget
 
+from core.catalog_view import CatalogView
 from core.club_settings import BadFormat
 from core.file_name_format import FORMAT_PARTS, format_in, format_problem, name_file
-from core.locale import get_locale, phrase, written
+from core.locale import get_locale, phrase
 from services.catalog_core import CatalogCore, CatalogReadOnly
 from ui.app import look
 from ui.app.messages import Notice
@@ -33,15 +34,11 @@ class NamingCard(Card):
         """
         super().__init__(phrase("settings.naming"))
         self._core, self._window = core, window
-        self._shown = ""  # 欄位原本寫什麼
-        self._owner = None  # 寫的是哪一個譜庫的
+        self._owner: Optional[CatalogCore] = None  # 寫的是哪一個譜庫的
+        self._seen: Optional[CatalogView] = None  # 寫上時的譜庫：人開始打字時看到的
         name = phrase("settings.naming.file")
-        self._field = Field(name, lambda _words: self._preview())
-        self._field.returnPressed.connect(self.save)
-        self._parts = [
-            PushButton(phrase(f"settings.naming.part.{field}"), lambda place=place: self._insert(place))
-            for place, (_zh, _en, field) in enumerate(FORMAT_PARTS)
-        ]
+        self._field = Field(name, lambda _words: self._preview(), saves=self._left)
+        self._parts = [PushButton("", lambda place=place: self._insert(place)) for place in range(len(FORMAT_PARTS))]
         self._example, self._note = ShortText("", "strong"), ShortText("", "muted")
         lines = QGridLayout()
         lines.setContentsMargins(0, 0, 0, 0)
@@ -65,11 +62,11 @@ class NamingCard(Card):
     def refresh(self):
         """照現在的譜庫重寫；打到一半的留著"""
         core = self._core()
-        format_now = format_in(core.view.file_format, get_locale())
-        is_typing = self._owner is core and self._field.text() != self._shown and self._is_here(QApplication.focusWidget())
-        self._shown, self._owner = format_now, core
-        if not is_typing and self._field.text() != format_now:
-            self._field.setText(format_now)
+        for button, name in zip(self._parts, self._names()):
+            button.set_words(name)
+        if not (self._owner is core and self._field.is_changed and self._is_here(self.window().focusWidget())):
+            self._owner, self._seen = core, core.view
+            self._field.keep(format_in(core.view.file_format, get_locale()))
         self._field.setEnabled(not (core.trouble is not None and core.trouble.read_only))
         self._preview()
 
@@ -79,36 +76,49 @@ class NamingCard(Card):
         if event.type() == QEvent.LanguageChange and self._owner is not None:
             self.refresh()
 
-    def save(self):
-        """改了就存；不能用的說為什麼，回到原本的"""
-        words, core = self._field.text().strip(), self._owner
-        if core is not self._core() or words == self._shown:
-            return
-        before, self._shown = self._shown, words
+    def save(self) -> bool:
+        """改了就存；不能用的說為什麼，回到原本的，寫不進這台電腦的留著打的字。回傳有沒有存成，沒有改的也算"""
+        words, core, field = self._field.text().strip(), self._owner, self._field
+        if core is not self._core() or words == field.kept:
+            return True
+        before, field.kept = field.kept, field.text()
         try:
-            core.set_file_format(words)
+            core.set_file_format(words, self._seen)
         except (BadFormat, CatalogReadOnly) as error:
-            self._shown = before
-            self._field.setText(before)
+            field.keep(before)
             if isinstance(error, BadFormat):
                 self._window.say(phrase(f"settings.naming.problem.{error.problem.value}"))
         except OSError as error:
-            self._shown = before
+            field.kept = before
             self._window.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=str(error)), urgent=True))
+            return False
         else:
             self._window.set_notice(NOT_STORED, None)
             self._window.say(phrase("settings.naming.saved"), undoable=True)
+            self.refresh()
+            return True
         self.refresh()
+        return False
+
+    @staticmethod
+    def _names() -> Sequence[str]:
+        """每個變數在現在的介面語言叫什麼，就是寫在格式裡的那個字"""
+        return [format_in(f"{{{zh}}}", get_locale()).strip("{}") for zh, _en, _field in FORMAT_PARTS]
 
     def _insert(self, place: int):
         """把一個變數插在游標的地方，回到欄位接著打"""
-        self._field.insert(f"{{{written(phrase(f'settings.naming.part.{FORMAT_PARTS[place][2]}'))}}}")
+        self._field.insert(f"{{{self._names()[place]}}}")
         self._field.setFocus(Qt.OtherFocusReason)
         self._preview()
 
+    def _left(self):
+        """離開欄位、按了 Enter；去按插入變數的按鈕不算離開"""
+        if QApplication.focusWidget() not in self._parts:
+            self.save()
+
     def _focus_moved(self, old: QWidget, now: QWidget):
-        """焦點離開了這一塊就存；換到別的程式不算"""
-        if now is not None and self._is_here(old) and not self._is_here(now):
+        """從插入變數的按鈕離開了這一塊也存；換到別的程式不算"""
+        if now is not None and old in self._parts and not self._is_here(now):
             self.save()
 
     def _is_here(self, widget: QWidget) -> bool:
@@ -120,11 +130,11 @@ class NamingCard(Card):
         core, words = self._core(), self._field.text()
         problem = format_problem(words)
         if problem is not None:
-            is_from_sheet = words == self._shown
+            is_from_sheet = not self._field.is_changed
             self._example.set_words(phrase(f"settings.naming.problem.{problem.value}"))
             self._note.set_words(phrase("settings.naming.unused") if is_from_sheet else "")
         else:
             self._example.set_words(phrase("settings.naming.example", name=name_file(words, core.view.example_naming)))
-            count = core.view.files_on_drive if words != self._shown else 0
+            count = core.view.files_on_drive if self._field.is_changed else 0
             self._note.set_words(phrase("settings.naming.renames", count=count) if count else "")
         self._note.setVisible(bool(self._note.text()))

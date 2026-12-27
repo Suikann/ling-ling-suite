@@ -2,7 +2,7 @@
 """
 樂器表那一欄：譜庫中間，打開的那一首有哪些聲部，在這裡就能改
 
-最上面是曲名、作曲家、幾個聲部、缺幾份；中間是每一列（ui/app/voice_rows.py）；最下面打字按 Enter 就加一個聲部，還沒有
+最上面是曲名、換樂章與版本的選單（ui/app/place_menus.py）、作曲家、幾個聲部、缺幾份；中間是每一列（ui/app/voice_rows.py）；最下面打字按 Enter 就加一個聲部，還沒有
 樂器表時上面多一顆「用預設的」。人做了什麼由訊號交出去，改的是 ui/app/sheet_editor.py。
 """
 from typing import Callable, Optional, Sequence
