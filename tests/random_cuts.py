@@ -31,9 +31,11 @@ class RandomCuts:
         """
         self._chance = chance
         self._made: Dict[Tuple[str, str], str] = {}  # （分譜，切出來的內容）→ 從哪一份切的
+        self._wrong: List[str] = []                  # 核對不對的：插隊時是在背景工作裡切的，丟出去會被當成送不出去吃掉
 
     def cut_somehow(self, core: CatalogCore, part_id: str) -> None:
-        """從樂器表的一列切：隨便切幾刀、指定幾個聲部、丟掉幾頁；有時改到一半就離開，有時取消。沒有譜可以切時什麼都不做
+        """從樂器表的一列切：隨便切幾刀、指定幾個聲部、丟掉幾頁；有時改到一半就離開，有時取消。沒有譜可以切、不在使用中的版本
+        （畫面上打不開）時什麼都不做
 
         Args:
             core: 譜庫
@@ -45,6 +47,9 @@ class RandomCuts:
         if not pages:
             return  # 假的 Google 上本來就有的那幾份不是真的 PDF
         opened = core.cuts.open(part_id, len(pages))
+        piece = piece_of(core, opened)
+        if part_id not in {row.part_id for row in (piece.score, *piece.combined, *piece.voices)}:
+            return
         # 有時照打開的樣子就收下：復原之後再切一次常常是這樣
         draft = opened if self._chance.random() < 0.2 else self._changed(core, opened, len(pages))
         voices, roll = [voice.part_id for voice in core.cuts.voices(draft)], self._chance.random()
@@ -53,7 +58,11 @@ class RandomCuts:
         elif roll < 0.25:
             core.cuts.drop(draft)
         elif draft.cutting.kept(voices):
-            self._take(core, draft, pages)
+            try:
+                self._take(core, draft, pages)
+            except AssertionError as error:
+                self._wrong.append(str(error))
+                raise
 
     def _changed(self, core: CatalogCore, draft: CutDraft, count: int) -> CutDraft:
         """隨便改幾下"""
@@ -79,7 +88,9 @@ class RandomCuts:
         voices = [voice.part_id for voice in core.cuts.voices(draft)]
         kept, path = draft.cutting.kept(voices), core.cuts.source_path(draft.part_id)
         before = scores_of(core, draft)
-        is_combined = any(row.part_id == draft.part_id for row in piece_of(core, draft).combined)
+        piece = piece_of(core, draft)
+        is_combined = any(row.part_id == draft.part_id for row in piece.combined)
+        own = SCORE_VOICE if draft.part_id == piece.score.part_id else draft.part_id
         core.take_cut(draft)
         after = scores_of(core, draft)
         for voice, numbers in kept.items():
@@ -89,14 +100,15 @@ class RandomCuts:
             assert written_on(core.score_path(after[voice])) == wanted, f"{voice} 不是分到的那幾頁：{wanted}"
             self._made[(voice, after[voice])] = path
         for voice, md5 in before.items():
-            ours = self._made.get((voice, md5)) == path or voice == draft.part_id
+            ours = self._made.get((voice, md5)) == path or voice == own
             if voice not in kept and md5:
                 gone = not is_combined and ours
                 assert after.get(voice, "") == ("" if gone else md5), f"{voice} 沒有分到，譜{'還在' if gone else '不見了'}"
         assert all(row.md5 != draft.source for row in piece_of(core, draft).combined), "合併譜切好了還在"
 
     def check(self, core: CatalogCore) -> None:
-        """切出來的那幾份，只要還是當時的內容，再切都接得上當時的合併譜"""
+        """收下時核對都對；切出來的那幾份，只要還是當時的內容，再切都接得上當時的合併譜"""
+        assert not self._wrong, self._wrong
         for entry in core.view.pieces:
             for place in [""] + [movement.id for movement in entry.movements]:
                 for row in core.view.piece(entry.id, place).voices:

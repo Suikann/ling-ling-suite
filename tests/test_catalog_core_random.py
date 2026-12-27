@@ -41,7 +41,7 @@ from services.catalog_service import CatalogService
 from services.google_link import Remote
 from tests.catalog_core_case import GoogleCoreTestCase, score_folder
 from tests.failing_writes import Crash, CrashingWrites
-from tests.random_cuts import RandomCuts
+from tests.random_cuts import NEW_VOICES, RandomCuts
 from tests.synthetic_pdfs import numbered_pdf
 
 # 跑幾輪（第 0 輪起），一輪幾步
@@ -308,13 +308,14 @@ class Live:
     def __init__(self):
         """還沒有人改"""
         self.values: Dict[Tuple[str, str, str], Set[str]] = {}
+        self._written: Set[Tuple[str, str, str, str]] = set()  # 寫過的每一個值
 
     def note(self, changes: Sequence[Changed], is_new: bool) -> None:
         """一台電腦改了這些
 
         Args:
             changes: 改之前是那一台看到的
-            is_new: 人打的新的值；改回去的是別人可能早就看過、改掉了的
+            is_new: 人打的新的值；改回去的是別人可能早就看過、改掉了的。照樣再切一次，內容跟以前的一樣，也不算新的
         """
         for sheet, row_id, before, after in changes:
             for key in (before or after or {}).keys() - FILLED:
@@ -323,8 +324,10 @@ class Live:
                     continue
                 cell = self.values.setdefault((sheet, row_id, key), set())
                 cell.discard(old)
-                if is_new and before is not None and new:
+                written = sheet, row_id, key, new
+                if is_new and before is not None and new and written not in self._written:
                     cell.add(new)
+                self._written.add(written)
 
 
     def reject(self, conflict: Conflict) -> None:
@@ -724,8 +727,11 @@ class Round(GoogleCoreTestCase):
         self.assertEqual(shown, {(row["title"], row["notes"]) for row in self.rows_of(SHEET_PIECES) if row["title"]})
 
     def check_drive(self) -> None:
-        """Drive 上沒有重複的"""
-        names = sorted(file.name for file in self.google.drive.everything() if "第" in file.name and file.md5)
+        """Drive 上沒有重複的。切譜時新增的聲部與總譜不看：復原之後再切是另外一列，原本那一份還留在 Drive 上"""
+        by_cutting = tuple(f"-{voice}.pdf" for voice in (*NEW_VOICES, "總譜"))
+        names = sorted(
+            file.name for file in self.google.drive.everything() if "第" in file.name and file.md5 and not file.name.endswith(by_cutting)
+        )
         self.assertEqual(names, sorted(set(names)))
 
 
