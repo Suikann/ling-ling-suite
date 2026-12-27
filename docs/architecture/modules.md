@@ -98,6 +98,7 @@
 | 別處改的：要人選的、看不懂的、收進來的列哪幾項，選了、改回去怎麼做（新視窗） | `CatalogCore.elsewhere` 與 `choose`、`retype`、`put_back`；列哪幾項在 `core/catalog_elsewhere.py`，收進來的怎麼列成一項一項在 `core/catalog_taken_items.py`，選好之後換成什麼在 `core/catalog_answers.py`，收進了什麼在 `core/catalog_taken.py`（見 [catalog-core.md](catalog-core.md) 的別處改的） |
 | 譜庫的一列、一格寫成人看得懂的：在哪一首、叫什麼、哪一欄、什麼值（新視窗） | `core/catalog_words.py` 的 `CatalogWords`、`field_words`；加一欄給人改的要登記在 `_FIELDS` |
 | 什麼時候改的寫「今天 14:02」、日期寫「2026/6/1」 | `core/day_and_time.py` 的 `day_and_time`、`written_day`，現在幾點用 `Catalogs.now` |
+| 一頁的清單背後隨時會換內容，每一列又有按鈕與欄位：只換有變的那幾列，焦點、打到一半的字與捲到哪裡都不動，剛換過的按了不算（新視窗） | `ui/app/kept_cards.py` 的 `KeptCards` |
 | 找曲目：打的字對不對得上、清單怎麼排、只看缺譜的（新視窗） | `core/piece_search.py` 的 `PieceSearch`：曲目清單用它，挑另一首、演出加曲目也用它；欄位是 `parts.SearchField`，以 `rows.search_in` 接上底下的清單（打字捲到最像的、清掉捲回選到的、Enter 與下鍵）；舊畫面用 `core/catalog_list.py` 的 `listing_matches` |
 | 曲名與人名依筆畫排 | `core/strokes.py` 的 `stroke_key`；筆畫資料是 `core/stroke_table.py`，授權要求的出處在 `about.stroke_data`，「關於」寫出來 |
 | 樂章的編號（「4」「IV」「四」都寫成「Ⅳ」）、「春天 Ⅳ 水鄉綠野」與節目單上「《春天》組曲 Ⅰ、Ⅲ、Ⅳ」的寫法（新視窗） | `core/movement_names.py` 的 `movement_numeral`、`movement_title`、`program_line`；聲部名稱結尾的編號是另一回事，見 `core/voice_names.py` |

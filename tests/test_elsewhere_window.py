@@ -9,13 +9,18 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QEnterEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QScrollArea, QWidget
 
-from core.catalog_constants import SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PIECES
+from core.catalog_constants import (
+    SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+)
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_rows import numbered_records
+from core.preset_sheets import PRESET_SHEETS
+from core.score_edits import remove_row
 from services.catalog_core import CatalogCore
 from services.google_link import Remote
 from tests.page_layout import layout_problems, out_of_keyboard_reach, panel_problems, wider_letters
@@ -121,11 +126,79 @@ class ElsewhereWindowTestCase(GoogleWindowTestCase):
             self.assertFalse(any(each in text for text in shown), f"還看得到「{each}」：{shown}")
 
     def press(self, words: str, number: int = 0) -> None:
-        """按寫著這幾個字的第 number 顆按鈕"""
+        """看清楚了，按寫著這幾個字的第 number 顆按鈕"""
+        self.pass_time(1)
         found = [b for b in self.window.findChildren(PushButton) if b.text() == words and b.isVisible()]
         self.assertGreater(len(found), number, f"沒有「{words}」")
         QTest.mouseClick(found[number], Qt.LeftButton)
         self.app.processEvents()
+
+
+    # --- 滑鼠真的按在一個地方，不管那裡現在是哪一顆 ---
+
+    def button_beside(self, words: str, *beside: str) -> PushButton:
+        """寫著這幾個字、同一列看得到 beside 那幾段字的按鈕"""
+        for button in self.window._elsewhere.findChildren(PushButton):
+            if button.isVisible() and button.text() == words:
+                row = self.words_in_row(button)
+                if all(any(each in text for text in row) for each in beside):
+                    return button
+        raise AssertionError(f"{beside} 那一列沒有「{words}」")
+
+    def words_in_row(self, button: PushButton) -> list:
+        """跟這顆按鈕同一排的字"""
+        y = self.place_of(button).y()
+        labels = [each for each in self.window._elsewhere.findChildren(QLabel) if each.isVisible()]
+        return [
+            each.text() for each in labels
+            if each.mapTo(self.window, QPoint(0, 0)).y() <= y <= each.mapTo(self.window, QPoint(0, each.height())).y()
+        ]
+
+    def place_of(self, widget: QWidget) -> QPoint:
+        """正中間在視窗的哪裡"""
+        return widget.mapTo(self.window, widget.rect().center())
+
+    def hit(self, place: QPoint) -> None:
+        """在視窗的這個地方按一下，中間過得了事件"""
+        handle = self.window.windowHandle()
+        QTest.mouseMove(handle, place)
+        QTest.mousePress(handle, Qt.LeftButton, Qt.NoModifier, place)
+        QTest.qWait(1)
+        QTest.mouseRelease(handle, Qt.LeftButton, Qt.NoModifier, place)
+        QTest.qWait(1)
+
+    def key(self, key: Qt.Key) -> None:
+        """按一下鍵盤"""
+        QTest.keyClick(self.window.windowHandle(), key)
+        QTest.qWait(1)
+
+    def look_now(self) -> None:
+        """背後馬上看別處有沒有改，時鐘沒有走"""
+        self.core.look()
+        self.finish_jobs()
+
+    def clash(self, there: CatalogCore, *titles: str) -> None:
+        """兩台電腦把這幾首的備註改成不同的"""
+        for title in titles:
+            self.edit(there, title, notes=f"那台打的{title}")
+        self.pass_time(10)
+        for title in titles:
+            self.edit(self.core, title, notes=f"這台打的{title}")
+        self.pass_time(10)
+
+    def notes(self) -> dict:
+        """這台電腦上每一首的備註"""
+        rows = [record for _n, record in numbered_records(self.core._state.tables()[SHEET_PIECES], SHEET_PIECES)]
+        return {row["title"]: row["notes"] for row in rows}
+
+    def go_elsewhere(self) -> None:
+        """到「別處改的」，看清楚了；滑鼠與鍵盤都在這個視窗"""
+        self.pass_time()
+        self.activate(self.window)
+        aside = QPointF(20, 400)
+        QApplication.sendEvent(self.window.windowHandle(), QEnterEvent(aside, aside, aside))  # 離螢幕的視窗不會自己說滑鼠進來了
+        self.window._open_elsewhere()
+        self.pass_time(1)
 
 
 class TestFromTheNotice(ElsewhereWindowTestCase):
@@ -201,6 +274,325 @@ class TestFromTheNotice(ElsewhereWindowTestCase):
             key=lambda each: each.mapToGlobal(each.rect().topLeft()).y(),
         )
         self.assertEqual([each.text() for each in shown], ["Google 登入過期了，改的先存在這台電腦", "有人在 Google 試算表上改了 1 處"])
+
+
+    def test_the_notice_says_where_it_was_changed(self):
+        self.start()
+        self.type("花好月圓", "難度", "中等", SHEET_OVERVIEW, "人民音樂版")
+        self.type("花好月圓", "難度", "困難", SHEET_OVERVIEW, "社團製譜")
+        self.pass_time()
+        self.see("試算表上有幾列填得不一樣，要選一個")
+        self.not_see("兩台電腦")
+        self.press("看改了什麼")
+        self.see("譜庫現在的", "3", "人民音樂版", "社團製譜")
+        self.press("選這個")
+        self.see("「花好月圓」照選的改了")
+        self.press("看過了")
+        self.edit(self.core, "望春風", difficulty_level="困難")
+        self.type("望春風", "難度", "中等")
+        self.pass_time()
+        self.see("試算表跟這台電腦改到同一格，要選一個")
+
+    def test_what_was_undone_after_it_was_seen_is_shown(self):
+        self.start()
+        self.type("望春風", "難度", "中等")
+        self.go_elsewhere()
+        self.press("改回去")
+        self.press("看過了")
+        self.not_see("別處改的")
+        self.window.undo()
+        self.app.processEvents()
+        self.see("別處改的", "剛復原的，現在又是這樣", "望春風", "難度　空白 → 中等")
+        self.press("改回去")
+        self.see("「望春風」的難度改回去了")
+
+    def test_a_put_back_row_is_said_and_undo_does_not_pretend_to_undo_it(self):
+        self.start()
+        self.edit(self.core, "四季", notes="更早打的")
+        self.remove_row("望春風")
+        self.go_elsewhere()
+        self.press("放回")
+        self.see("「望春風」放回試算表了")
+        self.window.undo()
+        self.app.processEvents()
+        self.see("剛剛做的那件事不能復原")
+        self.assertEqual(self.notes()["四季"], "更早打的")
+        self.press("復原更早的")
+        self.assertEqual(self.notes()["四季"], "")
+        self.window.redo()
+        self.window.undo()
+        self.assertEqual(self.notes()["四季"], "", "說過一次就照常")
+
+
+class TestNothingUnseenIsChosen(ElsewhereWindowTestCase):
+    """連按、背後換了內容、焦點跳動，都不會做到人沒看過的選擇"""
+
+    def test_a_double_click_on_a_choice_makes_one_choice(self):
+        self.start()
+        self.clash(self.other_computer(), "四季", "花好月圓", "望春風")
+        self.go_elsewhere()
+        first = self.core.elsewhere.to_choose[0].title
+        place = self.place_of(self.button_beside("改用這個"))
+        self.hit(place)
+        self.hit(place)
+        used = [title for title, notes in self.notes().items() if notes.startswith("那台打的")]
+        self.assertEqual((used, len(self.core.elsewhere.to_choose)), ([first], 2))
+        self.assertTrue(self.button_beside("選好了", first))
+
+    def test_a_double_click_removes_one_piece(self):
+        self.start()
+        for title in ("四季", "望春風"):
+            self.remove_row(title)
+        self.go_elsewhere()
+        before = len(self.core.view.pieces)
+        place = self.place_of(self.button_beside("從譜庫移除"))
+        for _time in range(3):
+            self.hit(place)
+        self.assertEqual((len(self.core.view.pieces), len(self.core.elsewhere.to_choose)), (before - 1, 1))
+
+    def test_even_when_nothing_says_the_pointer_is_there(self):
+        """觸控、視窗還沒到最前面時，看不出滑鼠在清單上：做好的那一列馬上收走，別列補上來，那一列也還按不得"""
+        self.start()
+        self.clash(self.other_computer(), "四季", "花好月圓", "望春風")
+        self.pass_time()
+        self.window._open_elsewhere()
+        self.pass_time(1)
+        place = self.place_of(self.button_beside("改用這個"))
+        self.hit(place)
+        self.hit(place)
+        self.assertEqual(len(self.core.elsewhere.to_choose), 2)
+
+    def test_a_double_press_changes_one_thing_back_by_mouse_and_by_keyboard(self):
+        self.start()
+        for title in ("四季", "花好月圓", "望春風"):
+            self.type(title, "備註", f"表上打的{title}")
+        self.go_elsewhere()
+        place = self.place_of(self.button_beside("改回去"))
+        self.hit(place)
+        self.hit(place)
+        self.assertEqual(len(self.core.elsewhere.on_sheet), 2)
+        self.assertTrue(self.button_beside("改回去了"))
+        self.button_beside("改回去").setFocus(Qt.TabFocusReason)
+        self.pass_time(1)
+        for key in (Qt.Key_Return, Qt.Key_Return, Qt.Key_Space):
+            self.key(key)
+        self.assertEqual(len(self.core.elsewhere.on_sheet), 1)
+
+    def test_a_double_click_on_the_first_button_does_not_press_what_replaces_it(self):
+        self.start()
+        self.type("四季", "時長", "很久很久")
+        self.go_elsewhere()
+        place = self.place_of(self.button_beside("去改", "很久很久"))
+        self.hit(place)
+        self.hit(place)
+        self.assertEqual([each.text() for each in self.fields()], ["很久很久"], "連按兩下照樣是在改")
+
+    def fields(self) -> list:
+        """看得到的欄位"""
+        return [each for each in self.window._elsewhere.findChildren(Field) if each.isVisible()]
+
+    def test_the_focus_stays_with_its_row_when_something_comes_in_above(self):
+        self.start()
+        there = self.other_computer()
+        self.type("望春風", "難度", "中等")
+        self.go_elsewhere()
+        button = self.button_beside("改回去", "難度")
+        button.setFocus(Qt.TabFocusReason)
+        self.clash(there, "四季")
+        self.see("兩邊改得不一樣，選一個")
+        self.assertIs(QApplication.focusWidget(), button)
+        self.pass_time(1)
+        self.key(Qt.Key_Space)
+        self.assertEqual((len(self.core.elsewhere.to_choose), self.core.elsewhere.on_sheet), (1, ()))
+
+    def test_what_just_came_in_or_moved_cannot_be_pressed_yet(self):
+        self.start()
+        there = self.other_computer()
+        self.type("望春風", "備註", "表上打的")
+        self.go_elsewhere()
+        place = self.place_of(self.button_beside("改回去"))
+        self.edit(there, "花好月圓", notes="那台")
+        self.pass_time(10)
+        self.edit(self.core, "花好月圓", notes="這台")
+        self.look_now()
+        self.see("兩邊改得不一樣，選一個")
+        for button in ("改用這個", "改回去"):
+            self.hit(self.place_of(self.button_beside(button)))
+        self.hit(place)
+        self.window._elsewhere._done.setFocus()
+        self.key(Qt.Key_Space)
+        self.see("別處改的")
+        self.assertEqual((len(self.core.elsewhere.to_choose), len(self.core.elsewhere.on_sheet)), (1, 1))
+        self.pass_time(1)
+        self.hit(self.place_of(self.button_beside("改用這個")))
+        self.assertEqual(self.core.elsewhere.to_choose, ())
+
+    def test_a_row_that_goes_away_behind_the_pointer_stays_until_the_pointer_leaves(self):
+        self.start()
+        there = self.other_computer()
+        self.clash(there, "四季", "花好月圓", "望春風")
+        self.go_elsewhere()
+        first, second = (each.title for each in self.core.elsewhere.to_choose[:2])
+        place = self.place_of(self.button_beside("改用這個", f"那台打的{first}"))
+        QTest.mouseMove(self.window.windowHandle(), place)
+        QTest.qWait(1)
+        self.edit(there, first, notes=f"這台打的{first}")  # 那台改成一樣的，不必選了
+        self.pass_time()
+        self.assertTrue(self.button_beside("已經變了", f"這台打的{first}"))
+        self.assertEqual([str(each.title) for each in self.core.elsewhere.to_choose][0], second)
+        self.pass_time(1)
+        self.hit(place)
+        self.assertEqual(len(self.core.elsewhere.to_choose), 2)
+        self.window._elsewhere._done.setFocus()
+        QTest.mouseMove(self.window.windowHandle(), QPoint(20, 400))
+        QTest.qWait(20)
+        self.assertFalse(self.button_there(self.window, "已經變了"))
+        self.not_see(f"那台打的{first}")
+
+    def test_what_came_in_when_leaving_is_not_seen(self):
+        self.start()
+        self.type("望春風", "難度", "中等")
+        self.go_elsewhere()
+        self.window.blockSignals(True)  # 收進了，畫面還沒收到通知
+        self.type("四季", "難度", "簡單")
+        self.look_now()
+        self.window.blockSignals(False)
+        self.press("看過了")
+        self.see("有人在 Google 試算表上改了 1 處")
+        self.press("看改了什麼")
+        self.see("四季")
+        self.not_see("空白 → 中等")
+
+
+class TestNothingMovesAway(ElsewhereWindowTestCase):
+    """做一項、背後收進別的，都只動有變的那幾列"""
+
+    def many(self, count: int) -> None:
+        """譜庫裡多了這麼多首，看過了"""
+        for number in range(count):
+            self.sheets.type_cells(SHEET_OVERVIEW, 曲名=f"民歌{number + 1:02}")
+        self.sheets.touch()
+        self.pass_time()
+        self.core.mark_seen()
+
+    def bar(self):
+        """捲軸"""
+        return self.window._elsewhere.findChild(QScrollArea).verticalScrollBar()
+
+    def test_one_more_or_one_less_does_not_close_what_is_shown_one_by_one(self):
+        self.start()
+        self.many(8)
+        for number in range(8):
+            self.type(f"民歌{number + 1:02}", "備註", f"第 {number + 1} 冊")
+        self.go_elsewhere()
+        self.press("分開看")
+        self.pass_time(1)
+        self.hit(self.place_of(self.button_beside("改回去", "民歌03", "第 3 冊")))
+        self.see("第 8 冊", "7 首的備註")
+        self.type("望春風", "備註", "又一首")
+        self.pass_time()
+        self.see("第 8 冊", "又一首", "8 首的備註")
+        self.press("收起來")
+        self.not_see("第 8 冊")
+        self.press("改回去")
+        self.see("8 首的備註改回去了")
+        notes = self.notes()
+        self.assertEqual({notes[title] for title in ("望春風", *(f"民歌{number:02}" for number in range(1, 9)))}, {""})
+
+    def test_the_other_rows_are_not_drawn_again_and_the_page_does_not_scroll(self):
+        self.start()
+        self.many(30)
+        for number in range(30):
+            self.type(f"民歌{number + 1:02}", "備註", f"第 {number + 1} 冊")
+        self.go_elsewhere()
+        self.press("分開看")
+        self.bar().setValue(400)
+        QTest.qWait(1)
+        self.pass_time(1)
+        others = [self.button_beside("改回去", f"民歌{number}") for number in (12, 16, 18)]
+        places = [self.place_of(each) for each in others]
+        self.hit(self.place_of(self.button_beside("改回去", "民歌14")))
+        self.type("望春風", "難度", "中等")
+        self.pass_time()
+        self.assertTrue(all(each.isVisible() for each in others))
+        self.assertEqual([self.place_of(each) for each in others], places)
+        QTest.mouseMove(self.window.windowHandle(), QPoint(20, 400))
+        self.clash(self.other_computer(), "四季")  # 上面多出一張卡片
+        self.see("兩邊改得不一樣，選一個")
+        self.assertEqual([self.place_of(each) for each in others][1:], places[1:])
+
+    def test_what_is_half_typed_is_still_there(self):
+        self.start()
+        self.type("四季", "樂譜", "https://drive.google.com/drive/folders/nobody-can-see-this-folder")
+        self.type("望春風", "人數", "兩三個", SHEET_PARTS_PAGE, "梆笛")
+        self.go_elsewhere()
+        link, = [each for each in self.window._elsewhere.findChildren(Field) if each.isVisible()]
+        self.type_words(link, "https://drive.google.com/drive/folders/1AbCd")
+        self.pass_time(1)
+        self.hit(self.place_of(self.button_beside("去改", "兩三個")))
+        count, = [each for each in self.window._elsewhere.findChildren(Field) if each.isVisible() and each is not link]
+        self.assertIs(QApplication.focusWidget(), count)
+        self.type_words(count, "2-")
+
+        def typed() -> set:
+            """每個欄位現在的字"""
+            return {each.text() for each in self.window._elsewhere.findChildren(Field) if each.isVisible()}
+        expected = {"https://drive.google.com/drive/folders/1AbCd", "2-"}
+        self.type("望春風", "難度", "中等")
+        self.pass_time()
+        self.see("難度　空白 → 中等")
+        self.assertEqual(typed(), expected)
+        self.assertIs(QApplication.focusWidget(), count, "背後收進別的，還在原本的欄位打字")
+        self.press("改回去")
+        self.see("「望春風」的難度改回去了", "改回去了")
+        self.assertEqual(typed(), expected, "重打的時候做別的")
+        self.click(self.window, "設定")
+        self.window._open_elsewhere()
+        self.app.processEvents()
+        self.assertEqual(typed(), expected, "換頁再回來")
+        self.press("看過了")
+        self.window._open_elsewhere()
+        self.app.processEvents()
+        self.assertEqual(typed(), expected, "看過了再回來")
+
+    def test_the_focus_stays_after_enter_and_escape(self):
+        self.start()
+        self.type("四季", "時長", "很久很久")
+        self.go_elsewhere()
+        self.button_beside("去改", "很久很久").setFocus(Qt.TabFocusReason)
+        self.key(Qt.Key_Return)
+        self.assertIsInstance(QApplication.focusWidget(), Field)
+        self.key(Qt.Key_Escape)
+        self.assertIs(QApplication.focusWidget(), self.button_beside("去改", "很久很久"))
+        self.pass_time(1)
+        self.key(Qt.Key_Return)
+        self.type_words(QApplication.focusWidget(), "還是很久")
+        self.key(Qt.Key_Return)
+        self.assertEqual(QApplication.focusWidget().text(), "改好了")
+        self.pass_time(10)
+        self.assertIs(QApplication.focusWidget(), self.button_beside("去改", "還是很久"), "還是看不懂的，在原地再改")
+
+    def test_the_keyboard_walks_in_the_order_things_are_shown(self):
+        self.start()
+        there = self.other_computer()
+        self.type("望春風", "難度", "中等")
+        self.go_elsewhere()
+        self.clash(there, "四季")
+        self.window._elsewhere._done.setFocus(Qt.TabFocusReason)
+        walked = []
+        for _step in range(3):
+            self.key(Qt.Key_Tab)
+            walked.append(QApplication.focusWidget().text())
+        self.assertEqual(walked, ["留著這個", "改用這個", "改回去"] if not self.core.elsewhere.unread else ["留著這個", "改用這個", "去改"])
+
+    def test_the_title_is_there_however_long_the_change_is(self):
+        self.start()
+        self.type("望春風", "備註", "借給學弟妹前先問老師，" * 20)
+        self.go_elsewhere()
+        row = self.words_in_row(self.button_beside("改回去"))
+        self.assertIn("望春風", row)
+        title = next(each for each in self.window._elsewhere.findChildren(QLabel) if each.isVisible() and each.text() == "望春風")
+        self.assertGreaterEqual(title.width(), title.sizeHint().width())
 
 
 class TestNotUnderstood(ElsewhereWindowTestCase):
@@ -289,6 +681,26 @@ class TestDeletedRows(ElsewhereWindowTestCase):
         self.assertTrue(self.number("望春風"))
 
 
+    def test_what_was_typed_again_offline_is_done_after_closing_and_opening(self):
+        self.start()
+        self.type("四季", "時長", "十來分鐘")
+        self.go_elsewhere()
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=9999)
+        self.pass_time()
+        self.hit(self.place_of(self.button_beside("去改", "十來分鐘")))
+        self.type_words(QApplication.focusWidget(), "10:00")
+        self.key(Qt.Key_Return)
+        self.see("改好了，連上 Google 就收進來")
+        self.pass_time(5)
+        self.window.close()
+        self.press("現在關閉")
+        self.assertFalse(self.window.isVisible())
+        self.google.stop_failing()
+        self.window = self.open_window()
+        self.pass_time(120)
+        self.assertIn("10:00", self.sheets.rows(SHEET_OVERVIEW)[self.number("四季") - 1])
+
+
 class TestAPageThatStopped(ElsewhereWindowTestCase):
     """給人看的一頁停止收進"""
 
@@ -296,10 +708,11 @@ class TestAPageThatStopped(ElsewhereWindowTestCase):
         self.start()
         self.sheets.remove_column(SHEET_OVERVIEW, 3)
         self.sheets.touch()
+        self.core.mark_seen()
         self.pass_time()
-        self.window._open_elsewhere()
-        self.app.processEvents()
-        self.see("這幾頁停止更新", "「曲目總覽」的")
+        panel = self.open_panel(self.window, "沒更新")
+        self.click(panel, "看改了什麼")
+        self.see("別處改的", "這幾頁停止更新", "「曲目總覽」的")
 
 
 class TestComingBack(ElsewhereWindowTestCase):
@@ -404,6 +817,54 @@ class Scenes(ElsewhereWindowTestCase):
         self.edit(there, "望春風", genre="獨奏曲", opus="作品 12")
         self._open()
         self.press("分開看", 0)
+
+    def scene_long(self):
+        """曲名很長、改的內容很長，與併成一項而前三首的曲名都長的"""
+        titles = [f"民族管弦樂組曲《太平山下不夜城與四季變奏的交響詩》第{number}樂章完整版本" for number in "一二三四五"]
+        for title in titles:
+            self.sheets.type_cells(SHEET_OVERVIEW, 曲名=title, 作曲家="佚名")
+        self.sheets.touch()
+        self.pass_time()
+        self.core.mark_seen()
+        for number, title in enumerate(titles):
+            self.type(title, "備註", f"第 {number + 1} 冊")
+        self.type(titles[0], "時長", "大概十分鐘左右，看當天的指揮決定要不要反覆")
+        self.type("望春風", "備註", "借給學弟妹前先問老師，" * 12)
+        self._open()
+
+    def scene_order(self):
+        """兩台都換過樂器表的順序，與一邊刪掉整首、另一邊改過"""
+        there = self.other_computer()
+        piece = self.piece("將軍令")
+        there.use_preset(piece, "", PRESET_SHEETS[0].voices)
+        self.pass_time()
+        self.core.mark_seen()
+        first, second, *_rest, before, _between, last = there.view.piece(piece).voices
+        there.move_voice(last.part_id, before.part_id, last.section)
+        self.core.move_voice(first.part_id, second.part_id, first.section)
+        self.edit(there, "望春風", notes="借給學弟妹前先問老師")
+        self.pass_time(10)
+        spring = self.piece("望春風")
+        self.core._change(lambda edits: remove_row(edits, SHEET_OVERVIEW, spring))
+        self._open()
+
+    def scene_done(self):
+        """選好一處、改回去一項，還留在原地"""
+        self.scene_choose()
+        self.activate(self.window)
+        self.press("改用這個")
+        self.press("改回去")
+
+    def scene_undone(self):
+        """看過了之後又把改回去復原，連同停止更新的一頁"""
+        self.type("望春風", "難度", "中等")
+        self._open()
+        self.press("改回去")
+        self.press("看過了")
+        self.window.undo()
+        self.sheets.remove_column(SHEET_PERFORMANCES_PAGE, 2)
+        self.sheets.touch()
+        self._open()
 
     def scene_nothing(self):
         """什麼都沒有"""

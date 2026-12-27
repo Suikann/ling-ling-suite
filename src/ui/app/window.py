@@ -137,6 +137,7 @@ class AppWindow(QMainWindow):
         )
         self._toast, self._told_at = Toast(self), 0
         self._toast.gone.connect(self._tell_relinked, Qt.QueuedConnection)  # 收起來的當下可能正要說下一句
+        self._final_at: Optional[int] = None  # 剛做了不能復原的事時，那時改過幾次（CatalogCore.turns）
         for keys, travel in (("Ctrl+Z", self.undo), ("Ctrl+Shift+Z", self.redo), ("Ctrl+Y", self.redo)):
             QShortcut(QKeySequence(keys), self, partial(self._press_keys, travel))
         self._outline = FocusOutline(self)
@@ -176,15 +177,17 @@ class AppWindow(QMainWindow):
         self._show_waiting()
         self._show_elsewhere()
 
-    def say(self, words: Words, undoable: bool = False, undo: Optional[Callable[[], Any]] = None):
+    def say(self, words: Words, undoable: bool = False, undo: Optional[Callable[[], Any]] = None, final: bool = False):
         """在下方說一句做完了什麼，過一下自己消失
 
         Args:
             words: 做了什麼
             undoable: 剛做的這件事改得回來（經 CatalogCore 改的），附「復原」；又改了別的就收起來
             undo: 不在譜庫那一串裡、那一頁自己改得回來的，按「復原」做什麼；例如取消掉的切法
+            final: 剛做的這件事不能復原：接著按「復原」時先說清楚，不直接復原更早的
         """
         self._told_at = self._catalogs.core.turns
+        self._final_at = self._told_at if final else None
         action = undo or (partial(self._undo_told, self._undo_catalog, self._told_at) if undoable else None)
         self._toast.say(words, phrase("window.undo"), action) if action else self._toast.say(words)
 
@@ -218,8 +221,15 @@ class AppWindow(QMainWindow):
         return self._stack.currentWidget() is self._catalog and self._catalog.is_cutting
 
     def _undo_catalog(self, is_told: bool = False):
-        """改回譜庫的上一個改動；is_told 見 _travel"""
-        self._travel(self._catalogs.core.undo, ("window.undone", "window.redo", self._redo_catalog), "window.undo.none", is_told)
+        """改回譜庫的上一個改動；剛做的那件事不能復原時先說，再按一次才復原更早的。is_told 見 _travel"""
+        core = self._catalogs.core
+        if self._final_at == core.turns and core.can_undo:
+            self._final_at = None
+            self._toast.say(
+                phrase("window.undo.not_this"), phrase("window.undo.earlier"), partial(self._undo_told, self._undo_catalog, core.turns),
+            )
+            return
+        self._travel(core.undo, ("window.undone", "window.redo", self._redo_catalog), "window.undo.none", is_told)
 
     def _redo_catalog(self, is_told: bool = False):
         """把譜庫剛剛復原的再做一次；is_told 見 _travel"""
@@ -358,9 +368,7 @@ class AppWindow(QMainWindow):
     def _show_elsewhere(self):
         """別處改了、人還沒看過的在上方說；人已經在那一頁時不重複。先不理的，又有別的才再說"""
         elsewhere = self._catalogs.core.elsewhere
-        news = (
-            *(each.key for each in (*elsewhere.new_to_choose, *elsewhere.new_unread)), *(each.key for each in elsewhere.on_sheet),
-        ) if self._stack.currentWidget() is not self._elsewhere else ()
+        news = elsewhere.news if self._stack.currentWidget() is not self._elsewhere else ()
         if news == self._told_elsewhere:
             return
         self._told_elsewhere = news

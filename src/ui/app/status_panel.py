@@ -231,7 +231,7 @@ class StatusPanel(QWidget):
         words, self._action = self._offer(status)
         self._act.set_words(words)
         self._act.setVisible(words != "")
-        has_elsewhere = not self._catalogs.core.elsewhere.is_empty
+        has_elsewhere = not self._catalogs.core.elsewhere.is_empty or any(each.is_page for each in status.troubles)
         self._see.set_words(phrase("elsewhere.go_choose" if status.to_choose else "elsewhere.see"))
         self._see.setVisible(has_elsewhere)
         self._acts.setVisible(words != "" or has_elsewhere)

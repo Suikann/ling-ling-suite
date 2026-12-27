@@ -13,7 +13,7 @@
             landing（檔案拖進來時蓋上的）、plate（它中間那句話的底）、missing（缺譜的位置，虛線框；拖著譜經過時 missing_lit，那一欄的其他地方 lit）、
             zoom（看譜右下角的放大縮小）、panel（浮出來的小面板）、suggestions（打字時的建議）
     role    文字：title、strong、muted、caption、warn
-    kind    按鈕：plain、main、danger、rail、toast、zoom
+    kind    按鈕：plain、main、danger、rail、toast、zoom、done（按過、做好了，只剩字）
     quiet   選單：沒有底色，只有字與箭頭
     urgent  最左欄的按鈕：出了事，用警示的顏色
     tabbed  用鍵盤移到這裡，畫外框（focus_outline 設）
@@ -90,6 +90,9 @@ NEW_NAME_WIDTH = 240
 LINE_BUTTON_WIDTH = 80
 # 「別處改的」一邊是誰、什麼時候改的有多寬，兩邊的值才對得齊
 WHO_WIDTH = 210
+# 一列前面的曲名再擠也留這麼寬，後面的內容先縮；內容折行時至少這麼寬，曲名太長才不會把它擠成一條
+TITLE_LEAST = 180
+VALUE_LEAST = 200
 # 內容放得很寬時的上限（含左右的邊距）
 CONTENT_WIDTH = 820
 # 譜庫的三欄：清單、樂器表的寬度；看譜分不到 VIEW_ROOM 時前兩欄用窄的
@@ -279,6 +282,8 @@ def stylesheet(c: Colors) -> str:
     QPushButton[kind="main"]:disabled {{ background: {c.field}; color: {c.muted}; border-color: {c.field}; }}
     QPushButton[kind="danger"] {{ background: {c.danger}; color: {c.on_danger}; border-color: {c.danger}; font-weight: 600; }}
     QPushButton[kind="danger"]:disabled {{ background: {c.field}; color: {c.muted}; border-color: {c.field}; }}
+    QPushButton[kind="done"], QPushButton[kind="done"]:hover, QPushButton[kind="done"]:pressed {{ background: transparent;
+        color: {c.muted}; border-color: transparent; padding: 0; }}
     QPushButton[kind="toast"] {{ background: {c.toast}; color: {c.toast_action}; border-color: {c.toast};
         padding: 0 {INSET - FOCUS_WIDTH}px; font-weight: 600; }}
 

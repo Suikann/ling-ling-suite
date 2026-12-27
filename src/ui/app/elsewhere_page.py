@@ -5,30 +5,37 @@
 要選的在最上面，兩邊各一行，看得出現在用的是哪個；看不懂、沒有收進來的寫出打了什麼，按「去改」就在那裡重打；已經收進來的在下面，
 改錯可以改回去。資料是譜庫核心交出來的 Elsewhere（core/catalog_elsewhere.py），這裡只照著寫、把人按的交回去。
 
-上方的提示（notice）與最左欄的狀態帶人到這一頁；人已經在這一頁時不提示。背後收進別的時照現在的重畫，正在重打的那一格做完才換。
+這一頁的選擇會移除曲目、蓋掉別人的改動，所以人沒看過的一定按不到：背後隨時收進別的，都由 KeptCards 只換有變的那幾列，
+做好的留在原地（ui/app/kept_cards.py）。打到一半的字記在 _drafts，換頁、那一列重畫都還在，選好、改好或按 Esc 才拿掉。
+
+上方的提示（notice）與最左欄的狀態帶人到這一頁；人已經在這一頁時不提示。
 """
-from typing import Any, Callable, List, Optional, Sequence, Tuple
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtWidgets import QLayout, QWidget
+from functools import partial
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtWidgets import QWidget
+from core.catalog_columns import SheetTrouble
 from core.catalog_decisions import ChoiceField
 from core.catalog_elsewhere import Elsewhere, Option, ToChoose, Unread
-from core.catalog_status import CatalogStatus, StatusKind
+from core.catalog_status import StatusKind
 from core.catalog_taken_items import TakenItem
 from core.day_and_time import day_and_time
 from core.locale import Phrase, phrase
 from core.score_edits import OnHuaXia
-from core.voice_edits import NotThere
 from services.catalog_core import Choosing
 from services.catalogs import Catalogs
 from ui.app import look
+from ui.app.kept_cards import WHILE_OPEN, CardRow, KeptCards, RowCard
 from ui.app.messages import Notice
-from ui.app.parts import Card, Choice, Field, Page, PushButton, ShortText, Text, Words, beside, clear, column, row
+from ui.app.parts import Choice, Field, Page, PushButton, ShortText, Text, Words, beside, column, row
 from ui.app.piece_menu import on_huaxia_words
 from ui.app.sheet_editor import NOT_STORED
 from ui.app.status_panel import sheet_trouble
 
 # 連不上時，按了要等連上才做的：說一聲
 _WAITING_KINDS = (StatusKind.OFFLINE, StatusKind.EXPIRED, StatusKind.SIGNED_OUT)
+# 看不懂的一格重打時，記在 _drafts 的欄位鍵
+_TYPED = "typed"
 
 
 def notice(elsewhere: Elsewhere, see: Callable[[], Any]) -> Optional[Notice]:
@@ -40,45 +47,16 @@ def notice(elsewhere: Elsewhere, see: Callable[[], Any]) -> Optional[Notice]:
     """
     if not elsewhere.is_new:
         return None
-    asked, unread, taken = len(elsewhere.new_to_choose), len(elsewhere.new_unread), elsewhere.changed_on_sheet
-    if asked == 1 and elsewhere.new_to_choose[0].is_between:
-        words = phrase(f"elsewhere.notice.{elsewhere.new_to_choose[0].clash.value}")
+    asked, unread, taken = elsewhere.new_to_choose, len(elsewhere.new_unread), elsewhere.changed_on_sheet
+    if len(asked) == 1 and asked[0].is_between:
+        words = phrase(f"elsewhere.notice.{asked[0].clash.value}")
     elif asked:
-        words = phrase("elsewhere.notice.choose", count=asked)
+        words = phrase("elsewhere.notice.choose", count=len(asked))
     elif taken and unread:
         words = phrase("elsewhere.notice.sheet_unread", count=taken + unread, unread=unread)
     else:
         words = phrase("elsewhere.notice.sheet", count=taken) if taken else phrase("elsewhere.notice.unread", count=unread)
     return Notice(words, ((phrase("elsewhere.see"), see),), urgent=bool(asked or unread), rank=20)
-
-
-class _Lines(QWidget):
-    """一張卡片裡的每一行，靠右的按鈕一樣寬；換語言、換字型之後重新排成一樣寬"""
-
-    def __init__(self, layout: QLayout):
-        """
-        Args:
-            layout: 排好的每一行
-        """
-        super().__init__()
-        self.setLayout(layout)
-        self._even()
-
-    def event(self, event) -> bool:
-        """按鈕的字長變了"""
-        handled = super().event(event)
-        if event.type() in (QEvent.LanguageChange, QEvent.StyleChange, QEvent.LayoutRequest):
-            self._even()
-        return handled
-
-    def _even(self):
-        """照最寬的那一顆"""
-        buttons = self.findChildren(PushButton)
-        for button in buttons:
-            button.ensurePolished()
-        widest = max((button.sizeHint().width() for button in buttons), default=0)
-        for button in buttons:
-            button.setMinimumWidth(max(widest, look.LINE_BUTTON_WIDTH))
 
 
 class ElsewherePage(Page):
@@ -95,165 +73,228 @@ class ElsewherePage(Page):
         self._done = PushButton(phrase("elsewhere.seen"), self._finish, kind="main")
         super().__init__(phrase("elsewhere.title"), self._done)
         self._catalogs, self._window = catalogs, window
-        self._shown: Optional[Tuple[Elsewhere, tuple]] = None
-        self._unfolded: set = set()        # 拆開來看的（TakenItem.key）
-        self._fixing: Optional[QWidget] = None  # 正在重打的那一格
-        self._sections = column(look.PAD)
-        body = QWidget()
-        body.setLayout(self._sections)
-        self.add(body)
+        self._core = catalogs.core
+        self._shown = Elsewhere()                         # 畫著的是哪一刻的
+        self._unfolded: set = set()                       # 拆開來看的（TakenItem.key）
+        self._drafts: Dict[Tuple[str, str], str] = {}     # 打到一半的：（哪一列，哪一個欄位）→ 字
+        self._is_doing = False                            # 正在做人按的那一件：做完才照新的換
+        self._cards = KeptCards(catalogs.now, phrase("elsewhere.done.changed"), phrase("elsewhere.empty"))
+        self._cards.guard(self._done)
+        self.add(self._cards)
 
     def open(self):
-        """到這一頁了"""
-        self._fixing = None
-        self._shown = None
+        """到這一頁了；上次按了「去改」而沒有打什麼的，不必還開著"""
+        for item in self._core.elsewhere.unread:
+            if self._drafts.get((item.place, _TYPED)) == item.typed:
+                self._forget(item.place)
+        self.to_top()
         self.refresh()
         self._done.setFocus()
-
-    def refresh(self):
-        """照現在的重畫；跟畫著的一樣、不在這一頁，或人正在重打一格時不動"""
-        elsewhere, status = self._catalogs.core.elsewhere, self._catalogs.status
-        stopped = tuple(each for each in status.troubles if each.is_page)
-        if not self.isVisible() or self._fixing is not None or self._shown == (elsewhere, stopped):
-            return
-        self._shown = elsewhere, stopped
-        place = self._focused_button()
-        clear(self._sections)
-        between = all(each.is_between for each in elsewhere.to_choose)
-        self._list(
-            phrase("elsewhere.card.between" if between else "elsewhere.card.choose"), elsewhere.to_choose, self._question,
-            look.SECTION_GAP,
-        )
-        self._list(phrase("elsewhere.card.unread"), elsewhere.unread, self._unread)
-        self._list(phrase("elsewhere.card.stopped"), stopped, lambda each: [_wrapped(Text(sheet_trouble(each)))])
-        self._list(phrase("elsewhere.card.sheet"), elsewhere.on_sheet, self._taken)
-        self._list(phrase("elsewhere.card.computer"), elsewhere.on_computer, self._taken)
-        if not self._sections.count():
-            self._sections.addWidget(Text(phrase("elsewhere.empty"), "muted"))
-        if place is not None:
-            QTimer.singleShot(0, lambda: self._focus_again(place))
 
     def showEvent(self, event):
         """離開的時候收進的，回來才畫"""
         super().showEvent(event)
         self.refresh()
 
-    # --- 畫 ---
-
-    def _list(
-        self, title: Phrase, items: Sequence[Any], lines: Callable[[Any], List[QWidget]], gap: int = look.LIBRARY_GAP,
-    ):
-        """一張卡片，一項幾行；沒有的不放
-
-        Args:
-            title: 卡片的標題
-            items: 每一項
-            lines: 一項畫成哪幾行
-            gap: 兩項之間空多少
-        """
-        if not items:
+    def refresh(self):
+        """照現在的換；不在這一頁時等回來再說"""
+        if not self.isVisible() or self._is_doing:
             return
-        card, listed = Card(title), column(gap)
-        for item in items:
-            one = column(look.LIBRARY_GAP)
-            for line in lines(item):
-                one.addWidget(line)
-            listed.addLayout(one)
-        card.add(_Lines(listed))
-        self._sections.addWidget(card)
+        if self._catalogs.core is not self._core:  # 換了一個譜庫
+            self._core = self._catalogs.core
+            self._unfolded.clear()
+            self._drafts.clear()
+        elsewhere = self._shown = self._core.elsewhere
+        stopped = [each for each in self._catalogs.status.troubles if each.is_page]
+        between = all(each.is_between for each in elsewhere.to_choose)
+        self._cards.show_cards((
+            RowCard(
+                phrase("elsewhere.card.between" if between else "elsewhere.card.choose"),
+                [CardRow(each.place, each, partial(self._question, each)) for each in elsewhere.to_choose], look.SECTION_GAP,
+            ),
+            RowCard(phrase("elsewhere.card.unread"), [self._unread_row(each) for each in elsewhere.unread], look.SECTION_GAP),
+            RowCard(phrase("elsewhere.card.stopped"), [CardRow(each.sheet, each, partial(_stopped, each)) for each in stopped]),
+            RowCard(phrase("elsewhere.card.undone"), self._taken_rows("undone", elsewhere.new_undone)),
+            RowCard(phrase("elsewhere.card.sheet"), self._taken_rows("sheet", elsewhere.on_sheet)),
+            RowCard(phrase("elsewhere.card.computer"), self._taken_rows("computer", elsewhere.on_computer)),
+        ))
 
-    def _question(self, item: ToChoose) -> List[QWidget]:
+    # --- 要選的 ---
+
+    def _question(self, item: ToChoose) -> QWidget:
         """要選的一處：曲名與哪一格，底下一邊一行"""
-        lines = [_line(ShortText(item.title, "strong"), *([ShortText(item.what, "strong")] if item.what else []), None)]
+        title = ShortText(item.title, "strong", look.TITLE_LEAST)
+        lines = [_line(title, *([_wrapped(item.what, "strong")] if item.what else ()))]
         if item.why is not None:
-            lines.append(_wrapped(Text(item.why, "muted")))
-        for number, option in enumerate(item.options):
-            lines.append(self._option(item, number, option))
-            if option.notes:
-                lines.append(_wrapped(Text(beside(*option.notes), "muted")))
-        return lines
+            lines.append(_wrapped(item.why, "muted"))
+        if item.now is not None:
+            lines.append(_line(_who(phrase("elsewhere.library_now")), _value(item.now)))
+        return _lines(*lines, *(self._option(item, number, option) for number, option in enumerate(item.options)))
 
     def _option(self, item: ToChoose, number: int, option: Option) -> QWidget:
         """一邊：誰、什麼時候、是什麼，與按鈕；要填的填好才按得下去"""
-        fields = [(field, self._field(field)) for field in option.fields]
-        button = PushButton(
-            option.button, lambda: self._choose(item, number, {field.key: _typed(widget) for field, widget in fields}),
-        )
+        fields = [(field, self._field(item, field)) for field in option.fields]
+        button = PushButton(option.button, lambda: self._choose(item, number, button, {
+            field.key: _written_in(widget) for field, widget in fields
+        }))
 
         def look_whether_filled(_value: Any = None):
-            """填好了才按得下去"""
-            button.setEnabled(all(field.accepts(_typed(widget)) for field, widget in fields))
+            """填好了才按得下去；打到哪裡先記著"""
+            for field, widget in fields:
+                self._drafts[(item.place, field.key)] = _written_in(widget)
+            button.setEnabled(all(field.accepts(_written_in(widget)) for field, widget in fields))
         for _field, widget in fields:
             (widget.chosen if isinstance(widget, Choice) else widget.textChanged).connect(look_whether_filled)
         look_whether_filled()
-        value = ShortText(option.value)
-        items: List[Optional[QWidget]] = [value, *(widget for _field, widget in fields)]
-        if option.who is not None:
-            who = ShortText(self._who_when(option), "muted")
-            who.setFixedWidth(look.WHO_WIDTH)
-            items = [who, *items]
-            if option.is_in_use:
-                items.append(Text(phrase("elsewhere.in_use"), "muted"))
-        return _line(*items, *(() if fields else (None,)), button)
+        value: QWidget = _value(option.value, 0 if fields else look.VALUE_LEAST)
+        told: List[QWidget] = [] if option.who is None else [_who(self._who_when(option))]
+        if option.notes:
+            value = _lines(value, *(_wrapped(each, "muted") for each in option.notes), gap=0)
+        in_use = [Text(phrase("elsewhere.in_use"), "muted").level()] if option.is_in_use else []
+        for each in in_use:
+            each.setProperty(WHILE_OPEN, True)
+        return _line(*told, value, *(widget for _field, widget in fields), *in_use, button, grows=fields[-1][1] if fields else value)
 
     def _who_when(self, option: Option) -> Words:
         """「這台電腦，今天 14:02」；不知道什麼時候的只寫誰"""
         when = day_and_time(option.at, self._catalogs.now())
         return option.who if when is None else phrase("elsewhere.who_when", who=option.who, when=when)
 
-    @staticmethod
-    def _field(field: ChoiceField) -> QWidget:
-        """選了要填的一格：從幾個裡面挑，或自己打"""
+    def _field(self, item: ToChoose, field: ChoiceField) -> QWidget:
+        """選了要填的一格：從幾個裡面挑，或自己打；打到一半的還在"""
+        draft = self._drafts.get((item.place, field.key), "")
         if field.options:
-            return Choice(field.label, [("", field.hint), *((each, each) for each in field.options)], "")
+            options = [("", field.hint), *((each, each) for each in field.options)]
+            return Choice(field.label, options, draft if draft in field.options else "")
         typed = Field(field.label, lambda _text: None, field.hint)
+        typed.setText(draft)
         typed.setMinimumWidth(look.NEW_NAME_WIDTH)
         return typed
 
-    def _unread(self, item: Unread) -> List[QWidget]:
-        """看不懂的一格：哪一首、打了什麼；按「去改」換成打字的欄位"""
-        if item.source is None:
-            return [_line(ShortText(item.title, "strong"), ShortText(phrase("elsewhere.gone", what=item.what, typed=item.typed)), None)]
-        words = ShortText(phrase("elsewhere.typed", what=item.what, typed=item.typed))
-        field = Field(item.what, lambda _text: None, item.hint)
-        field.setText(item.typed)
-        field.setFixedWidth(look.NEW_NAME_WIDTH)
-        field.hide()
-        fix = PushButton(phrase("elsewhere.fix"), lambda: self._fix(item, words, field, fix))
-        field.returnPressed.connect(lambda: self._fix(item, words, field, fix))
-        field.installEventFilter(self)
-        lines = [_line(ShortText(item.title, "strong"), words, field, None, fix)]
-        hints = beside(phrase("elsewhere.kept", kept=item.kept) if item.kept else "", item.hint)
-        return [*lines, _wrapped(Text(hints, "muted"))] if hints else lines
+    def _choose(self, item: ToChoose, number: int, button: PushButton, values: Dict[str, str]):
+        """選好一處"""
+        option = item.options[number]
+        done = self._do(
+            button, phrase("elsewhere.done.chosen"), lambda: self._core.choose(item, number, values),
+            lambda done: done is not Choosing.GONE,
+        )
+        if done is None:
+            return
+        self._forget(item.place)
+        if done is Choosing.DONE:
+            self._window.say(option.told, undoable=True)
+        elif done is Choosing.WAITING:
+            self._say_sent(option.told, "elsewhere.said.picked")
+        else:
+            self._window.say(phrase("elsewhere.said.not_put_back"))
 
-    def _taken(self, item: TakenItem, role: str = "strong") -> List[QWidget]:
-        """收進來的一項：哪一首、改了什麼、原本與現在的；併成一項的可以分開看，拆開來的曲名不加粗"""
+    # --- 看不懂的 ---
+
+    def _unread_row(self, item: Unread) -> CardRow:
+        """看不懂的一格；正在重打的是另一個樣子"""
+        is_fixing = (item.place, _TYPED) in self._drafts and item.source is not None
+        return CardRow(item.place, (item, is_fixing), partial(self._fixing if is_fixing else self._unread, item))
+
+    def _unread(self, item: Unread) -> QWidget:
+        """哪一首、打了什麼；按「去改」就在這裡重打"""
+        title = _title(item.title)
+        if item.source is None:
+            return _line(title, _value(phrase("elsewhere.gone", what=item.what, typed=item.typed)))
+        words = _value(phrase("elsewhere.typed", what=item.what, typed=item.typed))
+        return _with_hint(item, _line(title, words, PushButton(phrase("elsewhere.fix"), lambda: self._start_fixing(item))))
+
+    def _fixing(self, item: Unread) -> QWidget:
+        """正在重打：打字的欄位與「改好了」"""
+        draft = item.place, _TYPED
+        field = Field(item.what, lambda text: self._drafts.update({draft: text}), item.hint)
+        field.setText(self._drafts[draft])
+        field.setFixedWidth(look.NEW_NAME_WIDTH)
+        field.installEventFilter(self)
+        field.setProperty("fixing", item.place)
+        button = PushButton(phrase("elsewhere.fixed"), lambda: self._fix(item, field, button))
+        field.returnPressed.connect(lambda: self._fix(item, field, button))
+        return _with_hint(item, _line(_title(item.title), _value(item.what, 0), field, button))
+
+    def _start_fixing(self, item: Unread):
+        """按了「去改」：換成打字的欄位，原本打的先放著"""
+        self._drafts[(item.place, _TYPED)] = item.typed
+        self.refresh()
+        field = self._cards.focus_on(item.place, Field)
+        if field is not None:
+            field.selectAll()
+
+    def _stop_fixing(self, place: str):
+        """不改了"""
+        self._forget(place)
+        self.refresh()
+        self._cards.focus_on(place, PushButton)
+
+    def _fix(self, item: Unread, field: Field, button: PushButton):
+        """打好了，交出去；沒有改的、清成空白的當成不改了"""
+        text = field.text().strip()
+        if text in ("", item.typed):
+            self._stop_fixing(item.place)
+            return
+        done = self._do(button, phrase("elsewhere.done.fixed"), lambda: self._core.retype(item, text) or True)
+        if done is not None:
+            self._forget(item.place)
+            self._say_sent(phrase("elsewhere.said.retyped", title=item.title, what=item.what), "elsewhere.said.fixed")
+
+    def eventFilter(self, watched, event) -> bool:
+        """正在重打時按 Esc：不改了"""
+        if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape and watched.property("fixing"):
+            self._stop_fixing(watched.property("fixing"))
+            return True
+        return super().eventFilter(watched, event)
+
+    def _forget(self, place: str):
+        """這一列打到一半的不要了"""
+        for key in [key for key in self._drafts if key[0] == place]:
+            del self._drafts[key]
+
+    # --- 收進來的 ---
+
+    def _taken_rows(self, card: str, items: Sequence[TakenItem]) -> List[CardRow]:
+        """收進來的每一項；拆開來看的，底下接著每一項，曲名不加粗
+
+        Args:
+            card: 哪一張卡片：同一格在兩張卡片都有時分得開
+            items: 每一項
+        """
+        rows = []
+        for item in items:
+            is_open = item.key in self._unfolded
+            rows.append(CardRow(f"{card}/{item.key}", (item, is_open), partial(self._taken, card, item, is_open)))
+            for part in item.parts if is_open else ():
+                rows.append(CardRow(f"{card}/{part.key}", (part, ""), partial(self._taken, card, part, False, role="")))
+        return rows
+
+    def _taken(self, card: str, item: TakenItem, is_open: bool, role: str = "strong") -> QWidget:
+        """收進來的一項：哪一首、改了什麼、原本與現在的；併成一項的可以分開看"""
         def turn():
             """分開看，或收起來"""
+            if is_open:
+                self._cards.drop(self._parts_of(card, item))
             self._unfolded ^= {item.key}
-            self._shown = None
             self.refresh()
-        is_open = item.key in self._unfolded
+        words: Words = item.what
+        if item.before is not None and item.after is not None:
+            words = beside(item.what, phrase("elsewhere.change", before=item.before, after=item.after))
         parts = [PushButton(phrase("elsewhere.fold" if is_open else "elsewhere.unfold"), turn)] if item.parts else []
-        lines = [_line(
-            ShortText(item.title, role), ShortText(_what_changed(item)), None, *parts,
-            PushButton(phrase("elsewhere.put_back"), lambda: self._put_back(item)),
-        )]
-        return [*lines, *(line for each in item.parts for line in self._taken(each, role=""))] if is_open else lines
+        put_back = PushButton(phrase("elsewhere.put_back"), lambda: self._put_back(card, item, put_back))
+        return _line(_title(item.title, role), _value(words), *parts, put_back)
 
-    # --- 人按的 ---
+    @staticmethod
+    def _parts_of(card: str, item: TakenItem) -> List[str]:
+        """拆開來的每一項是哪幾列（CardRow.key）"""
+        return [f"{card}/{part.key}" for part in item.parts]
 
-    def _choose(self, item: ToChoose, number: int, values: dict):
-        """選好一處"""
-        done = self._try(lambda: self._catalogs.core.choose(item, number, values))
-        if done is Choosing.DONE:
-            self._window.say(item.options[number].told, undoable=True)
-        elif done is Choosing.WAITING:
-            self._say_waiting("elsewhere.said.picked")
-
-    def _put_back(self, item: TakenItem):
-        """收進來的改回去"""
-        done = self._try(lambda: self._catalogs.core.put_back(item))
+    def _put_back(self, card: str, item: TakenItem, button: PushButton):
+        """收進來的改回去；併成一項的，拆開來的每一項也都做好了"""
+        done = self._do(
+            button, phrase("elsewhere.done.put_back"), lambda: self._core.put_back(item), lambda done: done.is_changed,
+            also=self._parts_of(card, item),
+        )
         if done is None:
             return
         if not done.is_changed:
@@ -262,95 +303,127 @@ class ElsewherePage(Page):
         left = phrase("window.undo.left", count=done.skipped) if done.skipped else ""
         self._window.say(beside(item.back, left), undoable=True)
 
-    def _fix(self, item: Unread, words: ShortText, field: Field, button: PushButton):
-        """按了「去改」：換成打字的欄位；打好了交出去"""
-        if self._fixing is None:
-            self._fixing = field
-            words.set_words(item.what)
-            field.show()
-            button.set_words(phrase("elsewhere.fixed"))
-            field.setFocus()
-            field.selectAll()
-            return
-        if self._fixing is not field:
-            return
-        text = field.text().strip()
-        self._fixing = None
-        if text and text != item.typed and self._try(lambda: self._catalogs.core.retype(item, text) or True):
-            self._say_waiting("elsewhere.said.fixed")
-        self._shown = None
-        self.refresh()
-
-    def eventFilter(self, watched, event) -> bool:
-        """正在重打時按 Esc：不改了"""
-        if watched is self._fixing and event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
-            self._fixing, self._shown = None, None
-            self.refresh()
-            return True
-        return super().eventFilter(watched, event)
+    # --- 做完之後 ---
 
     def _finish(self):
-        """看過了"""
-        self._catalogs.core.mark_seen()
-        self._fixing = None
+        """看過了；按下去的那一刻又收進的，人還沒看到，不算"""
+        self._core.mark_seen(self._shown)
         self.left.emit()
 
-    def _try(self, action: Callable[[], Any]) -> Any:
-        """做一件會改譜庫的事；寫不進這台電腦時在上方說，譜還在華夏上、別台已經刪掉時在下方說，回傳 None"""
+    def _do(
+        self, button: PushButton, words: Phrase, action: Callable[[], Any], is_done: Callable[[Any], bool] = lambda _done: True,
+        also: Sequence[str] = (),
+    ) -> Any:
+        """做一件人按的事，做好的那一列留在原地寫上 words；寫不進這台電腦時在上方說，譜還在華夏上不能刪的在下方說，回傳 None
+
+        Args:
+            button: 按的那一顆
+            words: 做好了寫什麼
+            action: 做什麼，回傳不是 None 的結果
+            is_done: 看結果說真的做了沒有；沒有做的那一列照新的換
+            also: 跟著一起做好的其他列
+        """
+        self._is_doing = True
         try:
             done = action()
+            if is_done(done):
+                self._cards.finish(button, words, also)
+            self._window.set_notice(NOT_STORED, None)
+            return done
         except OnHuaXia as error:
             self._window.say(on_huaxia_words(error))
-            return None
-        except NotThere:
-            self._window.say(phrase("thrown.gone"))
             return None
         except OSError as error:
             self._window.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=str(error)), urgent=True))
             return None
-        self._window.set_notice(NOT_STORED, None)
-        return done
+        finally:
+            self._is_doing = False
+            self.refresh()
 
-    def _say_waiting(self, words: str):
-        """連不上 Google 時說一聲連上才做；連得上的馬上就做好，不必說"""
-        status: CatalogStatus = self._catalogs.status
-        if status.kind in _WAITING_KINDS:
-            self._window.say(phrase(words))
+    def _say_sent(self, told: Words, waiting: str):
+        """記下了、跟著送出做的，說做了什麼；連不上 Google 時說連上才做。都不能復原
 
-    # --- 焦點 ---
-
-    def _focused_button(self) -> Optional[int]:
-        """焦點在內容的第幾顆按鈕；不在按鈕上時為 None"""
-        buttons = [each for each in self.findChildren(PushButton) if each is not self._done]
-        return next((number for number, each in enumerate(buttons) if each.hasFocus()), None)
-
-    def _focus_again(self, place: int):
-        """按的那顆按鈕換掉了：焦點放到接著的那一顆，都沒有了放到「看過了」"""
-        buttons = [each for each in self.findChildren(PushButton) if each is not self._done and each.isVisibleTo(self)]
-        (buttons[min(place, len(buttons) - 1)] if buttons else self._done).setFocus()
+        Args:
+            told: 連得上時說的
+            waiting: 連不上時說的（字串鍵）
+        """
+        is_waiting = self._catalogs.status.kind in _WAITING_KINDS
+        self._window.say(phrase(waiting) if is_waiting else told, final=True)
 
 
-def _typed(widget: QWidget) -> str:
+def _written_in(widget: QWidget) -> str:
     """填了什麼"""
     return widget.value() if isinstance(widget, Choice) else widget.text()
 
 
-def _what_changed(item: TakenItem) -> Words:
-    """「難度　空白 → 中等」；整列新增、刪掉的只寫改了什麼"""
-    if item.before is None or item.after is None:
-        return item.what
-    return beside(item.what, phrase("elsewhere.change", before=item.before, after=item.after))
+def _stopped(trouble: SheetTrouble) -> QWidget:
+    """停止更新的一頁"""
+    return _wrapped(sheet_trouble(trouble))
 
 
-def _line(*items: Optional[QWidget]) -> QWidget:
-    """一排：資料那一格吃剩下的寬度"""
+def _with_hint(item: Unread, line: QWidget) -> QWidget:
+    """看不懂的一格，底下寫譜庫現在的與該怎麼寫"""
+    hints = beside(phrase("elsewhere.kept", kept=item.kept) if item.kept else "", item.hint)
+    return _lines(line, _wrapped(hints, "muted")) if hints else line
+
+
+# --- 排版 ---
+
+
+def _lines(*lines: QWidget, gap: int = look.LIBRARY_GAP) -> QWidget:
+    """同一件事的幾行"""
+    whole, stack = QWidget(), column(gap)
+    for each in lines:
+        stack.addWidget(each)
+    whole.setLayout(stack)
+    return whole
+
+
+def _line(*items: QWidget, grows: Optional[QWidget] = None) -> QWidget:
+    """一排，第一行對齊；折行的那一段吃剩下的寬度
+
+    Args:
+        items: 由左到右
+        grows: 哪一個吃剩下的；省略時是折行的那一段，都沒有時空在最後一個前面
+    """
     line, layout = QWidget(), row(*items)
+    grows = grows or next((each for each in items if isinstance(each, Text) and each.wordWrap()), None)
+    for each in items:
+        layout.setAlignment(each, Qt.AlignTop)
+    if grows is None:
+        layout.insertStretch(len(items) - 1, 1)
+    else:
+        layout.setStretchFactor(grows, 1)
     line.setLayout(layout)
-    line.setMinimumHeight(look.CONTROL_HEIGHT if any(isinstance(each, PushButton) for each in items) else 0)
     return line
 
 
-def _wrapped(text: Text) -> Text:
+def _title(words: Words, role: str = "strong") -> Text:
+    """曲名：太長時才截短，後面的內容再長也看得到"""
+    return ShortText(words, role, look.TITLE_LEAST).level()
+
+
+def _who(words: Words) -> Text:
+    """一邊是誰、什麼時候改的；兩邊一樣寬，值才對得齊"""
+    who = ShortText(words, "muted").level()
+    who.setFixedWidth(look.WHO_WIDTH)
+    return who
+
+
+def _value(words: Words, least: int = look.VALUE_LEAST) -> Text:
+    """改了什麼、是什麼：跟按鈕同一排，放不下時折成幾行，看得到全部
+
+    Args:
+        words: 文字
+        least: 再擠也留多寬；後面接著欄位的是 0，照字的寬度
+    """
+    value = _wrapped(words).level() if least else Text(words).level()
+    value.setMinimumWidth(least)
+    return value
+
+
+def _wrapped(words: Words, role: str = "") -> Text:
     """放不下時折成幾行"""
+    text = Text(words, role)
     text.setWordWrap(True)
     return text

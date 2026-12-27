@@ -13,6 +13,7 @@ QPushButton、QLineEdit、QMenu，這樣每個元件都：
     page = Page(phrase("window.settings"))
     page.add(Text(phrase("google.signed_in.done"), "muted"))
 """
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence, Tuple, Union
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPalette, QPen
@@ -87,11 +88,52 @@ class Text(_Worded, QLabel):
         super().__init__()
         self.setTextFormat(Qt.PlainText)
         self.setProperty("role", role)
+        self._is_level = False
         self.set_words(words)
+
+    def level(self) -> "Text":
+        """跟按鈕排在同一列、靠上對齊時用：第一行跟按鈕的字一樣高，折成幾行也是。回傳自己"""
+        self._is_level = True
+        self._make_level()
+        return self
+
+    def changeEvent(self, event):
+        """換字型時重新對齊"""
+        super().changeEvent(event)
+        if self._is_level and event.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self._make_level()
+
+    def _make_level(self):
+        """上下各留多少，一行字才跟按鈕一樣高"""
+        spare = max(look.CONTROL_HEIGHT - _line_height(self.font().key(), self.text().isascii()), 0)
+        self.setContentsMargins(0, spare // 2, 0, spare - spare // 2)
+
+
+@lru_cache(maxsize=64)
+def _line_height(font: str, is_ascii: bool) -> int:
+    """一行字多高；中文字常由另一個字型補上，比字型自己說的高
+
+    Args:
+        font: 字型（QFont.key）
+        is_ascii: 只有英文、數字
+    """
+    written_in = QFont()
+    written_in.fromString(font)
+    return QFontMetrics(written_in).boundingRect(QRect(0, 0, 100, 100), Qt.TextSingleLine, "x" if is_ascii else "曲").height()
 
 
 class ShortText(Text):
     """放不下時截短、停在上面看得到全文，不把旁邊的按鈕擠出去；給長度不一定的資料用"""
+
+    def __init__(self, words: Words, role: str = "", least: int = 0):
+        """
+        Args:
+            words: 文字
+            role: 同 Text
+            least: 再擠也留這麼寬，本來就比它短的留到放得下；0 是可以縮到完全沒有寬度，旁邊要有別的字說得清楚
+        """
+        self._least = least
+        super().__init__(words, role)
 
     def set_words(self, words: Words):
         """換一段文字，全文也放進提示"""
@@ -99,8 +141,8 @@ class ShortText(Text):
         self.setToolTip(self.text())
 
     def minimumSizeHint(self) -> QSize:
-        """可以縮到完全沒有寬度"""
-        return QSize(0, super().minimumSizeHint().height())
+        """最窄縮到多少"""
+        return QSize(min(self._least, self.sizeHint().width()), super().minimumSizeHint().height())
 
     def paintEvent(self, event):
         """畫放得下的那一段，後面接刪節號"""
@@ -797,9 +839,14 @@ class Card(QFrame):
         self._lines.setContentsMargins(look.PAD, 0, look.PAD, 0)
         self._count = 0
         self._inside = column(look.SECTION_GAP, (0, look.PAD, 0, look.PAD))
+        self._heading = Text(title, "strong")
         if title:
-            self.add(Text(title, "strong"))
+            self.add(self._heading)
         self.setLayout(self._inside)
+
+    def set_title(self, title: Words):
+        """換標題"""
+        self._heading.set_words(title)
 
     def add_line(self, name: Words, control: QWidget, button: Optional[QWidget] = None):
         """加一列
@@ -892,10 +939,14 @@ class Page(QWidget):
         super().__init__()
         self._contents = column(look.PAD, (look.PAD,) * 4)
         self._contents.addStretch(1)
-        whole = column()
+        whole, self._scrolled = column(), _Scroll(panel("canvas", self._contents))
         whole.addWidget(band(Text(title, "title"), None, *buttons))
-        whole.addWidget(_Scroll(panel("canvas", self._contents)), 1)
+        whole.addWidget(self._scrolled, 1)
         self.setLayout(whole)
+
+    def to_top(self):
+        """捲回最上面"""
+        self._scrolled.verticalScrollBar().setValue(0)
 
     def add(self, content: QWidget):
         """在最下面加一段內容，例如一張卡片"""
