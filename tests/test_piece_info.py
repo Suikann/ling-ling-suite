@@ -351,6 +351,29 @@ class TestTypedMeanwhile(GoogleCoreTestCase):
             found.add(self.value(self.other, InfoField.NOTES))
         self.assertEqual(found, {"別台寫的", "這台寫的"})
 
+    def test_what_this_computer_did_itself_is_no_question(self):
+        """自己存、復原，打字時又按「重做」：這一格都是自己改的，沒有兩台"""
+        edition = self.core.view.piece(self.piece).edition_id
+        self.core.set_info(self.piece, "", edition, InfoField.NOTES, "甲")
+        self.sync()
+        self.core.undo()
+        seen = self.core.view
+        self.core.redo()
+        self.core.set_info(self.piece, "", edition, InfoField.NOTES, "乙", seen)
+        self.sync()
+        self.assertEqual((self.core.elsewhere.to_choose, [self.value(each, InfoField.NOTES) for each in (self.core, self.other)]), ((), ["乙"] * 2))
+
+    def test_changed_elsewhere_and_then_here_again_while_typing(self):
+        """別處改的收進來之後，這台又自己改過同一格：打好的換掉的是自己的"""
+        edition = self.core.view.piece(self.piece).edition_id
+        seen = self.core.view
+        self.other.set_info(self.piece, "", edition, InfoField.NOTES, "別台寫的")
+        self.sync()
+        self.core.set_info(self.piece, "", edition, InfoField.NOTES, "這台又改的")
+        self.core.set_info(self.piece, "", edition, InfoField.NOTES, "打好的", seen)
+        self.sync()
+        self.assertEqual((self.core.elsewhere.to_choose, self.value(self.other, InfoField.NOTES)), ((), "打好的"))
+
     def test_the_same_words_need_no_choice(self):
         self.assertEqual(self.typed(InfoField.NOTES, "一", "一樣", "一樣"), "一樣")
         self.assertEqual((self.core.elsewhere.to_choose, self.core.status.unsent), ((), 0))

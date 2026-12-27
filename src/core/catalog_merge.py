@@ -113,36 +113,63 @@ def merged(base: Rows, local: Rows, remote: Rows, skipped: Collection[Place] = (
     return Merged(rows, next_base, tuple(conflict.seen_in(remote) for conflict in conflicts))
 
 
-def typed_over(before: Rows, after: Rows, base: Rows, seen: Rows) -> Tuple[Rows, Tuple[Conflict, ...]]:
+def typed_over(
+    before: Rows, after: Rows, base: Rows, taken_in: Sequence[Tuple[Rows, Rows]],
+) -> Tuple[Rows, Tuple[Conflict, ...]]:
     """人打字的時候別處把同一格改掉了，打好的還沒存就收進來了：跟平常兩邊改到同一格一樣，兩邊的都留著讓人選，不默默蓋掉
+
+    只看別處改的：這段時間人自己復原、重做、改過同一格的，不算別處改的。
 
     Args:
         before: 存之前的內容，別處改的已經在裡面
         after: 存了打好的之後
         base: 上次同步時的樣子
-        seen: 人開始打字時看到的內容；以它當成上次的樣子來比
+        taken_in: 人開始打字之後，每一次從 Google 收進來的：（收進來之前的內容，之後的），依先後
 
     Returns:
-        (下次的 base：那幾格換成人看到的，改到同一格的)；沒有這種時 base 照原樣
+        （下次的 base：那幾格換成別處改掉之前的，改到同一格的）；沒有這種時 base 照原樣
     """
     result, conflicts = dict(base), []
-    for sheet, rows in after.items():
+    for sheet, rows in after.items() if taken_in else ():
         order = ordering(sheet)
         skipped = {*FILLED_COLUMNS[sheet], *((order.key,) if order else ()), SHEET_HEADERS[sheet][0]}
         for row_id, row in rows.items() if rows is not before[sheet] else ():
-            old, there, at_start = (side[sheet].get(row_id) for side in (before, base, seen))
+            old, there = before[sheet].get(row_id), base[sheet].get(row_id)
             if old is None or there is None or row == old:
                 continue
             for keys in dict.fromkeys(cell_of(sheet, key) for key in row if row[key] != old[key] and key not in skipped):
-                start = [at_start[key] if at_start is not None else "" for key in keys]
-                if [old[key] for key in keys] not in (start, [row[key] for key in keys]) and all(old[key] == there[key] for key in keys):
-                    known = result[sheet] = {**result[sheet]}
-                    if at_start is None:
-                        known.pop(row_id, None)
-                    else:
-                        known[row_id] = {**known[row_id], **dict(zip(keys, start))}
-                    conflicts.append(Conflict(sheet, (row_id,), keys).seen_in(base))
+                start = _before_elsewhere(taken_in, sheet, row_id, keys, [old[key] for key in keys])
+                if start is None or start == [row[key] for key in keys] or any(old[key] != there[key] for key in keys):
+                    continue
+                known = result[sheet] = {**result[sheet]}
+                if not any(start) and all(side[sheet].get(row_id) is None for side, _now in taken_in[:1]):
+                    known.pop(row_id, None)  # 那一列也是別處加的
+                else:
+                    known[row_id] = {**known[row_id], **dict(zip(keys, start))}
+                conflicts.append(Conflict(sheet, (row_id,), keys).seen_in(base))
     return result if conflicts else base, tuple(conflicts)
+
+
+def _before_elsewhere(
+    taken_in: Sequence[Tuple[Rows, Rows]], sheet: str, row_id: str, keys: Sequence[str], now: List[str],
+) -> Optional[List[str]]:
+    """現在的值是從 Google 收進來的時，收進來之前是什麼；是人自己改成這樣的為 None
+
+    Args:
+        taken_in: 同 typed_over
+        sheet: 哪張工作表
+        row_id: 哪一列
+        keys: 哪幾欄
+        now: 現在的值
+    """
+    start = now
+    for was, came in reversed(taken_in):
+        old, new = ([row[key] for key in keys] if (row := side[sheet].get(row_id)) is not None else [""] * len(keys) for side in (was, came))
+        if old != new:
+            if new != start:
+                break  # 收進來之後，人又自己改過
+            start = old
+    return start if start != now else None
 
 
 def _set_row(rows: Dict[str, Row], row_id: str, row: Optional[Row]) -> None:

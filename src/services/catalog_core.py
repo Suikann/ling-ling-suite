@@ -28,12 +28,15 @@
 import os
 import threading
 import uuid
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import Enum
 from types import MappingProxyType
-from typing import Callable, Collection, Dict, FrozenSet, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, TypeVar
+from typing import (
+    Callable, Collection, Deque, Dict, FrozenSet, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, TypeVar,
+)
 
 from core.catalog_answers import again_open, answered, with_reopened, without_answered
 from core.catalog_conflicts import Conflict, still_open
@@ -98,6 +101,9 @@ from services.local_catalog import LocalCatalog
 from services.score_actions import ScoreActions
 
 T = TypeVar("T")
+
+# 從 Google 收進來的記最近幾次：人打字打到一半時，看得出哪一格是別處改的
+_TAKEN_IN_KEPT = 50
 
 
 class CatalogReadOnly(Exception):
@@ -230,6 +236,7 @@ class CatalogCore(ImportActions, ScoreActions):
         self._trash: Optional[DriveTrash] = None
         self._renames: Optional[DriveRenames] = None
         self._names = DriveNames()       # 每一首在 Drive 上該叫什麼
+        self._taken_in: Deque[Tuple[int, Rows, Rows]] = deque(maxlen=_TAKEN_IN_KEPT)  # 每次收進來的：第幾份 view，之前與之後
         self._given: Dict[str, str] = {}  # 打開之後這台電腦在 Drive 上取過的檔名（core/catalog_renames.py 的 with_known_names）
         self._page_counts: Dict[str, int] = {}  # 看過的譜有幾頁
         self._held = 0                   # 正在抄譜進來、還沒寫進譜庫的有幾件：這時不清譜檔
@@ -847,7 +854,8 @@ class CatalogCore(ImportActions, ScoreActions):
                 return result
             base = None
             if seen is not None and self._base is not None:
-                base, conflicts = typed_over(self._state.rows, state.rows, self._base, seen.rows)
+                taken_in = [(was, came) for number, was, came in self._taken_in if number > seen.number]
+                base, conflicts = typed_over(self._state.rows, state.rows, self._base, taken_in)
                 state = replace(state, conflicts=(*state.conflicts, *conflicts))
                 base = base if conflicts else None
             self._keep_step(noted(state), step_between(self._state.rows, state.rows, spot(result)), base)
@@ -1295,6 +1303,8 @@ class CatalogCore(ImportActions, ScoreActions):
             self._store.save(state)
         else:
             state = self._store.save_read(state, base)
+        if not is_same:
+            self._taken_in.append((view.number, self._state.rows, state.rows))
         self._state, self._base, self._view = state, base, view
         self._look_over()
         return not is_same

@@ -28,7 +28,7 @@ from core.catalog_import import is_taken
 from core.catalog_models import Composer, Duration, Edition, Movement, Part, Piece, sort_order_key
 from core.catalog_namesakes import Alike, Choice, Question, Wanted, alike_pieces, in_rows, question
 from core.catalog_register import active_edition
-from core.catalog_rows import Row, Rows, as_model
+from core.catalog_rows import Row, as_model
 from core.catalog_state import CatalogState
 from core.catalog_voices import EditionVoices, PlaceParts, has_file, part_headcount
 from core.club_settings import file_format
@@ -191,6 +191,7 @@ class CatalogView:
             before: 改之前的那一份；沒有改到的曲目沿用它的，不重算
         """
         self._locale = state.locale
+        self.number = before.number + 1 if before is not None else 0  # 打開譜庫之後的第幾份
         self.file_format = file_format(state.rows)  # 檔名格式（core/file_name_format.py）；人在試算表上打的不一定能用
         rows = self._rows = state.rows
         grouped = {
@@ -211,11 +212,6 @@ class CatalogView:
             entries.append(before._entries[piece_id] if is_same else self._entry(found))
         self.pieces: Tuple[PieceEntry, ...] = tuple(entries)
         self._entries = {piece.id: piece for piece in entries}
-
-    @property
-    def rows(self) -> Rows:
-        """那一刻的每一列；給譜庫核心比對人開始打字時看到的是什麼，畫面不用"""
-        return self._rows
 
     def piece(self, piece_id: str, movement_id: str = "", edition_id: str = "") -> Optional[PieceView]:
         """打開一首的一個版本；已經不在譜庫時為 None
