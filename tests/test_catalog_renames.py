@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import CHANGED_ON_SHEET, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_status import StatusKind, Why
 from core.piece_info import InfoField
@@ -164,6 +164,33 @@ class TestWhoseName(RenamesTestCase):
         self.edit(self.core, SHEET_PIECES, self.piece, title="四季")
         self.finish()
         self.assertEqual((self.paths()[mine], self.paths()[other]), ("樂譜/四季/一號笛.pdf", "樂譜/四季/02-四季-二胡.pdf"))
+
+    def test_a_file_pasted_on_the_sheet_keeps_its_name(self):
+        other = self.started("另一台")
+        part = self.core.view.piece(self.piece).voices[0].part_id
+        mine = self.google.drive.add_file("一號笛.pdf", self.released.root, b"%PDF-1.4 pasted")
+        row = next(number for number, line in enumerate(self.sheets.rows(SHEET_PARTS), start=1) if line and line[0] == part)
+        for column, value in (("Drive 檔案 ID", mine), ("檔名", "一號笛.pdf"), ("在哪裡改的", CHANGED_ON_SHEET)):
+            self.sheets.set_cell(SHEET_PARTS, self.sheets.cell_of(SHEET_PARTS, column, row), value)
+        self.sheets.touch()
+        for core in (self.core, other):
+            core.look()
+            self.jobs.advance(60)
+        self.assertEqual(self.google.drive.file(mine).name, "一號笛.pdf")
+
+    def test_two_computers_that_renamed_it_differently_agree_in_the_end(self):
+        """兩台先後照不同的先後改了同一份，後寫的那一台又不是最後改 Drive 的那一台"""
+        other = self.started("另一台")
+        file_id = next(file for file, path in self.paths().items() if "二胡" in path)
+        self.core.add_voice(self.piece, "", "曲笛", self.core.view.piece(self.piece).voices[0].part_id)
+        self.jobs.advance(4)
+        added = next(voice.part_id for voice in other.view.piece(self.piece).voices if voice.name == "二胡")
+        other.rename_voice(added, "中胡")
+        for _time in range(3):
+            for core in (self.core, other):
+                core.look()
+            self.jobs.advance(60)
+        self.assertEqual(self.drive_path(file_id), "樂譜/春天/03-春天-中胡.pdf")
 
     def test_a_folder_named_on_drive_stays(self):
         folder = next(row["drive_folder_id"] for row in self.rows(SHEET_EDITIONS) if row["piece_id"] == self.piece)

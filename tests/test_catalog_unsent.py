@@ -11,7 +11,7 @@ from dataclasses import replace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_merge import merged
 from core.catalog_models import DriveFile
 from core.catalog_scores import SeenContent
@@ -55,6 +55,10 @@ class TestSending(unittest.TestCase):
         both = merged(before, here, before)
         self.assertEqual(outgoing(both, before, {"t1"}).cells, {SHEET_PARTS: {"t1": {"notes": "換過"}}})
         self.assertEqual(outgoing(both, before).cells, {SHEET_PARTS: {"t1": {"notes": "換過", "md5": "m2"}}})
+
+    def test_a_row_deleted_on_both_sides_after_only_part_of_it_was_sent_is_still_counted(self):
+        sent = {SHEET_MOVEMENTS: {"m1": {"sort_order": "2"}}}
+        self.assertEqual(len(unsent_places(content(), content(), sent=sent)), 1)
 
     def test_the_places_are_counted_the_way_a_person_would(self):
         here = {

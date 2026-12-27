@@ -49,7 +49,7 @@ from core.catalog_import import PieceImport, add_import
 from core.catalog_merge import Merged, without_base
 from core.catalog_models import WholeCatalog
 from core.catalog_reconcile import Reconciled, Tabs, reconciled
-from core.catalog_renames import rename_tasks, with_known_names, with_moved
+from core.catalog_renames import given_names, rename_tasks, with_known_names, with_moved
 from core.catalog_scores import SeenContent, WantedScore, as_on_drive, same_scores, seen_contents, wanted_scores, with_contents
 from core.catalog_rows import Rows
 from core.catalog_state import CatalogState, rows_of, with_discarded
@@ -209,6 +209,7 @@ class CatalogCore(ScoreActions):
         self._trash: Optional[DriveTrash] = None
         self._renames: Optional[DriveRenames] = None
         self._names, self._to_rename = DriveNames(), set()  # 每一首在 Drive 上該叫什麼；還要改名的是哪幾首
+        self._given: Dict[str, str] = {}  # 打開之後這台電腦在 Drive 上取過的檔名（core/catalog_renames.py 的 with_known_names）
         self._page_counts: Dict[str, int] = {}  # 看過的譜有幾頁
         self._held = 0                   # 正在抄譜進來、還沒寫進譜庫的有幾件：這時不清譜檔
         if remote is not None and not self._read_only:
@@ -1078,7 +1079,7 @@ class CatalogCore(ScoreActions):
             return self._keep_read(replace(self._state, conflicts=found.both.conflicts), self._base_rows)
         tabs = {**state.tabs, **{sheet: tab for sheet, tab in tabs.items() if tab and sheet in CORE_SHEETS}}
         state = replace(with_merged(state, both.rows, both.base, self._has_score), sent={}, conflicts=both.conflicts, tabs=tabs)
-        state = with_known_names(self._state, state, both.base, self._names)
+        state = with_known_names(self._state, self._base_rows, state, both.base, self._names, self._given)
         return self._keep_read(with_others_change(self._state, state, self._base_rows), both.base)
 
     # --- 傳到 Drive 的 ---
@@ -1100,6 +1101,7 @@ class CatalogCore(ScoreActions):
                 return
             known, before = state.known_on_drive, self._state.known_on_drive
             self._just_put.update(part_id for part_id in known if known[part_id] != before.get(part_id))
+            self._given.update(given_names(self._state, state))
             is_seen = [part["md5"] for part in self._state.rows[SHEET_PARTS].values()] != [
                 part["md5"] for part in state.rows[SHEET_PARTS].values()
             ]

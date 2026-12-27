@@ -236,7 +236,8 @@ def unsent_places(
                 if sheet == SHEET_COMPOSERS and old is None:
                     new_composers.add((sheet, row_id))
                 else:
-                    places.add(_place(sheet, row_id, row or old or doubtful[row_id], rows))
+                    # 兩邊都沒有了、只剩送過幾欄的，不知道是哪一首的
+                    places.add(_place(sheet, row_id, row or old or {**dict.fromkeys(SHEET_HEADERS[sheet], ""), **doubtful[row_id]}, rows))
     return places or new_composers  # 作曲家多半是跟著曲目一起加的，不另外算
 
 

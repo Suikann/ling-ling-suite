@@ -140,7 +140,7 @@ class Computer:
         if not pieces:
             return
         piece = self.core.view.piece(self._chance.choice(pieces))
-        place, edition = self._chance.choice(piece.places or (None,)), self._chance.choice(piece.all_editions)
+        place, edition = self._chance.choice(piece.places or (None,)), self._chance.choice(piece.all_editions or (None,))
         field, text = self._chance.choice((
             (InfoField.TITLE, f"{self.name}第{step}題"), (InfoField.TITLE, f"{self.name}第{step}題"), (InfoField.FORM, "組曲"),
             (InfoField.COMPOSER, f"{self.name}作曲{step % 3}"), (InfoField.ARRANGER, f"{self.name}編曲{step}"),
@@ -148,7 +148,7 @@ class Computer:
             (InfoField.EDITION, f"{self.name}{step}版"), (InfoField.DURATION, f"{step + 1}"), (InfoField.YEAR, "1985"),
         ))
         try:
-            self._do(lambda: self.core.set_info(piece.id, place.id if place else "", edition.id, field, text))
+            self._do(lambda: self.core.set_info(piece.id, place.id if place else "", edition.id if edition else "", field, text))
         except BadInfo:
             pass
 
@@ -726,8 +726,11 @@ class Round(GoogleCoreTestCase):
         self.nonsense.pop(item.source.spot.row_id, None)
 
     def note_what_goes_along(self, changes: Sequence[Changed]) -> None:
-        """有人在泠靈裡改了時長、刪掉那一首：頁上那一格看不懂的跟著換掉、不見"""
-        changed = {(change.before or change.after)["piece_id"] for change in changes if change.sheet == SHEET_DURATIONS}
+        """有人在泠靈裡改了時長（連同樂章的，整首是加起來的）、刪掉那一首：頁上那一格看不懂的跟著換掉、不見"""
+        changed = {
+            side["piece_id"] for change in changes for side in (change.before, change.after) if side
+            and (change.sheet == SHEET_DURATIONS or change.sheet == SHEET_MOVEMENTS and None in (change.before, change.after))
+        }
         gone = {change.row_id for change in changes if change.sheet in (SHEET_PIECES, SHEET_EDITIONS) and change.after is None}
         self.nonsense = {
             row_id: text for row_id, text in self.nonsense.items() if row_id not in gone and self.piece_of_row(row_id) not in changed | gone

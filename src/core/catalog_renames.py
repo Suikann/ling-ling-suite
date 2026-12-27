@@ -25,7 +25,7 @@
 from dataclasses import dataclass, replace
 from typing import Dict, List, Mapping, Optional, Set, Tuple
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import CHANGED_ON_SHEET, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES, STAMPS
 from core.catalog_drive_names import DriveNames, drive_subfolder, file_key, place_key
 from core.catalog_rows import Row, Rows
 from core.catalog_scores import ScorePlace
@@ -133,19 +133,32 @@ def plain_folder(key: str, name: str) -> str:
 
 # --- 記下來 ---
 
-def with_known_names(before: CatalogState, state: CatalogState, base: Rows, names: DriveNames) -> CatalogState:
+def with_known_names(
+    before: CatalogState, was: Rows, state: CatalogState, base: Rows, names: DriveNames, given: Mapping[str, str],
+) -> CatalogState:
     """跟 Google 上的合好之後，第一次看到的資料夾與檔：現在的名稱就當成對好了，不去改
 
-    打開舊的譜庫時不會把每一份都改名；登記是別台剛寫的，它自己會改。
+    打開舊的譜庫時不會把每一份都改名，人在試算表上貼的檔也留著原本的名稱。別台電腦登記的不算：那台可能還沒改到就關了。
+    這台電腦改過名稱的檔，試算表上登記的檔名又成了別台寫的時，Drive 上最後是誰改的說不準，要看一下。
 
     Args:
         before: 合之前的
+        was: 合之前上次同步時的樣子
         state: 合好的
         base: 下次的 base
         names: 算過的名稱
+        given: 打開之後這台電腦取過的檔名：鍵（file_key）→ 最後一次的
     """
-    parts, old_parts = state.rows[SHEET_PARTS], before.rows[SHEET_PARTS]
+    parts, old_parts, is_first = state.rows[SHEET_PARTS], before.rows[SHEET_PARTS], not before.base
     found: Dict[str, str] = {}
+    unsure = {}
+    for part_id, part in parts.items():
+        old = old_parts.get(part_id)
+        if old is None or old is part or part["drive_file_id"] != old["drive_file_id"] or part["file_name"] == old["file_name"]:
+            continue
+        key, is_unsent = file_key(part_id), old["file_name"] != was[SHEET_PARTS].get(part_id, {}).get("file_name", "")
+        if is_unsent or given.get(key, part["file_name"]) != part["file_name"]:
+            unsure[key] = given.get(key, old["file_name"])
     for wanted in names.of(base, state.locale).values():
         for key, name in wanted.items():
             if key in state.named:
@@ -158,13 +171,15 @@ def with_known_names(before: CatalogState, state: CatalogState, base: Rows, name
             part = parts.get(row_id)
             if part is None or part is old_parts.get(row_id) or not part["drive_file_id"] or part["file_name"] == name:
                 continue
-            if row_id not in state.uploads and _registered(old_parts.get(row_id)) != _registered(part):
+            is_theirs = row_id not in state.uploads and _registered(old_parts.get(row_id)) != _registered(part)
+            if is_theirs and (is_first or part[STAMPS[1]] == CHANGED_ON_SHEET):
                 found[key] = name
+    state = with_names_tried(state, unsure) if unsure else state
     return replace(state, named={**state.named, **found}) if found else state
 
 
 def with_moved(before: CatalogState, state: CatalogState) -> CatalogState:
-    """人改了之後換了樂章的分譜：登記的檔要搬到那個樂章的子資料夾
+    """人改了之後換了樂章的分譜：檔要搬到那個樂章的子資料夾；正在傳的可能傳到原本那裡，登記好了一樣要看
 
     Args:
         before: 改之前的
@@ -173,7 +188,7 @@ def with_moved(before: CatalogState, state: CatalogState) -> CatalogState:
     old_parts = before.rows[SHEET_PARTS]
     moved = {
         place_key(part_id): [] for part_id, part in state.rows[SHEET_PARTS].items()
-        if part["drive_file_id"] and (old := old_parts.get(part_id)) is not part and old is not None
+        if part["md5"] and (old := old_parts.get(part_id)) is not part and old is not None
         and old["movement_id"] != part["movement_id"]
     }
     return replace(state, renaming={**state.renaming, **moved}) if moved else state
@@ -242,6 +257,17 @@ def with_looked(
         state, rows={**state.rows, SHEET_PARTS: parts}, named=named,
         renaming={key: tried for key, tried in state.renaming.items() if key not in seen},
     )
+
+
+def given_names(before: CatalogState, after: CatalogState) -> Dict[str, str]:
+    """這次在 Drive 上取的檔名：傳上去的、改好名稱的；以 file_key 認"""
+    old_parts, parts = before.rows[SHEET_PARTS], after.rows[SHEET_PARTS]
+    if old_parts is parts:
+        return {}
+    return {
+        file_key(part_id): part["file_name"] for part_id, part in parts.items()
+        if part is not (old := old_parts.get(part_id)) and part["file_name"] and (old is None or old["file_name"] != part["file_name"])
+    }
 
 
 def files_of(state: CatalogState, task: RenameTask) -> Dict[str, str]:

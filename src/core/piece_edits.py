@@ -23,7 +23,7 @@ from core.catalog_register import active_edition
 from core.catalog_rows import numbered_models, numbered_records, read_models
 from core.movement_names import movement_numeral, movement_place
 from core.piece_info import InfoField, typed_duration, typed_year
-from core.voice_edits import NotThere
+from core.voice_edits import NotThere, edition_to_edit
 
 
 class InfoProblem(Enum):
@@ -142,6 +142,10 @@ def _check_distinct(edits: SheetEdits, piece_id: str, composers: Sequence[Compos
 
 def _set_edition(edits: SheetEdits, piece_id: str, edition_id: str, field: InfoField, text: str) -> None:
     """改版本那一列的一欄；有兩個以上版本時不能沒有名稱，也不能同名"""
+    if not edition_id:  # 只有曲目、還沒有版本的
+        _find(edits, SHEET_PIECES, piece_id)
+        edition_id = edition_to_edit(edits, piece_id, "")
+        edits.show_changes()
     row, record = _find(edits, SHEET_EDITIONS, edition_id)
     if field is InfoField.EDITION:
         names = {
