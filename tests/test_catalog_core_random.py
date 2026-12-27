@@ -895,6 +895,7 @@ def _row_of(entry: ThrownEntry) -> str:
 _PAGE_COLUMNS = {
     "name": "name_zh", "english": "name_en", "aliases": "aliases", "chinese": "section_chinese", "western": "section_western",
 }
+_PAGE_NAMES = {"樂器": "name_zh", "英文": "name_en", "譜上也會寫成": "aliases", "國樂團聲部組": "section_chinese"}
 
 
 class Live:
@@ -1387,20 +1388,19 @@ class Round(GoogleCoreTestCase):
         numbers = [number for number, row in enumerate(rows, start=2) if len(row) > 1 and row[1]]
         if numbers:
             number = self.chance.choice(numbers)
+            row, live = [*rows[number - 2], *[""] * len(header)], self.live.values
+            texts = {"樂器": f"頁{step}琴", "英文": f"頁{step}E", "譜上也會寫成": f"頁{step}種寫法", "國樂團聲部組": self.chance.choice(("彈撥", "拉弦"))}
             if self.chance.random() < 0.4:
                 name, text = self.chance.choice((("譜上也會寫成", "革胡"), ("國樂團聲部組", "不知道"), ("樂器", "")))
+                changed = {name: text}
+            else:
+                changed = {name: texts[name] for name in self.chance.sample(sorted(texts), self.chance.randint(1, len(texts)))}
+            for name, text in changed.items():
+                shown, column = row[header.index(name)], (SHEET_INSTRUMENTS, row[1], _PAGE_NAMES[name])
+                live[column] = {value for value in live.get(column, ()) if value not in shown}  # 人看著它改掉的
+                if name in ("樂器", "英文") and text == texts[name]:  # 別的寫法連同存的名稱一起寫、聲部組常常一樣，不逐字看
+                    live[column].add(text)
                 self.sheets.set_cell(SHEET_INSTRUMENTS_PAGE, self.sheets.cell_of(SHEET_INSTRUMENTS_PAGE, name, number), text)
-                self.touch()
-                return
-            row = rows[number - 2]
-            texts = {"樂器": f"頁{step}琴", "英文": f"頁{step}E", "譜上也會寫成": f"頁{step}種寫法", "國樂團聲部組": self.chance.choice(("彈撥", "拉弦"))}
-            for name in self.chance.sample(sorted(texts), self.chance.randint(1, len(texts))):
-                place = header.index(name)
-                if name in ("樂器", "英文"):  # 別的寫法連同存的名稱一起寫、聲部組常常一樣，不逐字看
-                    cell = self.live.values.setdefault((SHEET_INSTRUMENTS, row[1], "name_zh" if name == "樂器" else "name_en"), set())
-                    cell.discard(row[place] if place < len(row) else "")
-                    cell.add(texts[name])
-                self.sheets.set_cell(SHEET_INSTRUMENTS_PAGE, self.sheets.cell_of(SHEET_INSTRUMENTS_PAGE, name, number), texts[name])
             self.touch()
 
     def type_nonsense(self, step: int) -> None:

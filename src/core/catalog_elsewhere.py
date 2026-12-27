@@ -619,7 +619,8 @@ def _unread_settings(state: CatalogState, words: CatalogWords) -> Iterator[Unrea
     typed = row[CLUB_SETTING_VALUE].strip() if row else ""
     if typed and not language_in(typed):
         yield Unread(
-            item_key(CLUB_SETTING_VOICE_LANGUAGE, typed), item_key(CLUB_SETTING_VOICE_LANGUAGE), "", phrase("elsewhere.no_piece"), words.name(SHEET_CLUB_SETTINGS, row), typed,
+            item_key(CLUB_SETTING_VOICE_LANGUAGE, typed), item_key(CLUB_SETTING_VOICE_LANGUAGE), "", phrase("elsewhere.no_piece"),
+            words.name(SHEET_CLUB_SETTINGS, row), typed,
             words.language_name, t("elsewhere.hint.language"), CLUB_SETTING_VOICE_LANGUAGE,
         )
 
