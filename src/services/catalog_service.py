@@ -146,7 +146,7 @@ DRIVE_IDS_PER_REQUEST = 1000
 # 遇到 429 時最多自動重試幾次，以及第一次等幾秒（之後每次加倍）
 DEFAULT_RATE_LIMIT_RETRIES = 5
 DEFAULT_FIRST_WAIT_SECONDS = 1.0
-# 找還沒登記的資料夾裡有沒有版本資料夾時，一次查詢最多列幾個資料夾的內容（查詢字串不要太長）
+# 一次查詢最多列幾個資料夾的內容（contents_of；查詢字串不要太長）
 _PARENTS_PER_QUERY = 40
 # 寫的時候別台電腦先寫了（CatalogErrorKind.OUTRUN）：重讀再寫之前各等幾秒，都不行才算沒寫成
 _OUTRUN_WAITS = (0, 1, 2, 4, 8)
@@ -156,8 +156,6 @@ _NESTED_TRASH = 5
 _QUOTA_SECONDS = 60
 _QUOTA_WAITS = 5
 # 建到一半的譜庫目錄的名稱（PendingCatalog）：還沒放好、沒取好名稱，不當成一個譜庫
-# 一次問幾個資料夾裡有什麼（contents_of）：查詢的長度有上限
-_FOLDERS_AT_ONCE = 20
 _DRAFT_NAME = re.compile(r".* [0-9a-f]{32}")
 
 # 看過的試算表：Drive ID →（那時是什麼時候改過的，有幾首曲目；不是譜庫目錄時為 None）
@@ -184,6 +182,10 @@ _ROOT_FOLDER_NAMES = {
     CLUB_SETTING_SCORES_FOLDER: "catalog.folder.scores",
     CLUB_SETTING_MISC_FOLDER: "catalog.folder.misc",
 }
+
+
+# Drive 查詢的條件：是資料夾
+_IS_FOLDER = f"mimeType = {drive_literal(DRIVE_FOLDER_MIME)}"
 
 
 def _random_id() -> str:
@@ -1247,16 +1249,8 @@ class CatalogService:
         candidates = [folder for folder in folders if folder.id not in edition_folders]
         if not candidates or edition_folders <= {folder.id for folder in folders}:
             return candidates
-        holding: Set[str] = set()
-        for start in range(0, len(candidates), _PARENTS_PER_QUERY):
-            parents = " or ".join(
-                f"{drive_literal(folder.id)} in parents" for folder in candidates[start:start + _PARENTS_PER_QUERY]
-            )
-            query = f"({parents}) and mimeType = {drive_literal(DRIVE_FOLDER_MIME)} and trashed = false"
-            for inner in self._list_files(query):
-                if inner.id in edition_folders:
-                    holding.update(inner.parents)
-        return [folder for folder in candidates if folder.id not in holding]
+        inside = self.contents_of((folder.id for folder in candidates), _IS_FOLDER)
+        return [folder for folder in candidates if not any(inner.id in edition_folders for inner in inside[folder.id])]
 
     def folder_contents(self, folder_id: str) -> FolderContents:
         """列出 Drive 資料夾裡的子資料夾與 PDF（各依名稱排序，不含垃圾桶裡的，也不含讀到過的「雜項」）
@@ -2103,19 +2097,23 @@ class CatalogService:
         Raises:
             CatalogError: 讀不到
         """
-        return self._children(folder_id, f"mimeType = {drive_literal(DRIVE_FOLDER_MIME)}")
+        return self._children(folder_id, _IS_FOLDER)
 
-    def contents_of(self, folder_ids: Iterable[str]) -> Dict[str, List[DriveFile]]:
-        """幾個 Drive 資料夾裡各有什麼（不含垃圾桶裡的），每 _FOLDERS_AT_ONCE 個資料夾一次查詢；沒有給資料夾時不問
+    def contents_of(self, folder_ids: Iterable[str], *conditions: str) -> Dict[str, List[DriveFile]]:
+        """幾個 Drive 資料夾裡各有什麼（不含垃圾桶裡的），每 _PARENTS_PER_QUERY 個資料夾一次查詢；沒有給資料夾時不問
+
+        Args:
+            folder_ids: 哪幾個資料夾
+            conditions: 另外要符合的查詢條件
 
         Raises:
             CatalogError: 讀不到
         """
         wanted = list(dict.fromkeys(folder_ids))
         found: Dict[str, List[DriveFile]] = {folder_id: [] for folder_id in wanted}
-        for start in range(0, len(wanted), _FOLDERS_AT_ONCE):
-            listed = " or ".join(f"{drive_literal(each)} in parents" for each in wanted[start:start + _FOLDERS_AT_ONCE])
-            for file in self._list_files(f"({listed}) and trashed = false"):
+        for start in range(0, len(wanted), _PARENTS_PER_QUERY):
+            listed = " or ".join(f"{drive_literal(each)} in parents" for each in wanted[start:start + _PARENTS_PER_QUERY])
+            for file in self._list_files(" and ".join((f"({listed})", *conditions, "trashed = false"))):
                 for parent in file.parents:
                     if parent in found:
                         found[parent].append(file)
@@ -2422,6 +2420,8 @@ class CatalogService:
     def piece_folder(self, folder_ids: Sequence[str], scores: str, taken: Collection[str]) -> Optional[DriveFile]:
         """一首的曲目資料夾：版本的資料夾所在的那一個（piece_folder_of），只有一個版本時就是版本的資料夾；認不出來時為 None
 
+        版本的資料夾都在垃圾桶裡時是其中一個，它的 trashed 說得出來。
+
         Args:
             folder_ids: 每個版本的資料夾
             scores: 「樂譜」的 Drive ID（known_scores_folder）
@@ -2430,9 +2430,12 @@ class CatalogService:
         Raises:
             CatalogError: 讀不到
         """
-        folders = [each for each in map(self._live_file, folder_ids) if each is not None]
+        known = [each for each in map(self.drive_file, folder_ids) if each is not None]
+        folders = [each for each in known if not each.trashed]
+        if not folders:
+            return known[0] if known else None
         above = self._folder_above(folders, scores, taken)
-        return above or (folders[0] if len(folder_ids) == 1 and folders else None)
+        return above or (folders[0] if len(folder_ids) == 1 else None)
 
     def _folder_above(self, folders: Sequence[DriveFile], scores: str, taken: Collection[str]) -> Optional[DriveFile]:
         """版本的資料夾所在、在「樂譜」裡的曲目資料夾；沒有時為 None"""

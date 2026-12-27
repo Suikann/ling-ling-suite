@@ -30,12 +30,15 @@ from core.catalog_conflicts import Conflict, undecided, undecided_rows
 from core.catalog_constants import (
     CORE_SHEETS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
-from core.catalog_drive_names import DriveNames, file_key, movement_key, piece_key
+from core.catalog_drive_names import DriveNames
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_rows import Rows
 from core.catalog_status import StatusKind
 from core.catalog_take_back import ThrownEntry
 from core.constants import LOCALE_ZH_TW
+from core.drive_name_keys import file_key, movement_key, piece_key
+from core.movement_folders import MovementFolder, live_folders, movement_folders
+from core.movement_names import movement_place
 from core.piece_edits import BadInfo
 from core.piece_info import InfoField
 from core.voice_edits import NotThere
@@ -54,7 +57,8 @@ from tests.synthetic_pdfs import numbered_pdf
 ROUNDS, STEPS = 8, 45
 # 泠靈自己填的（刪掉的曲目那時叫什麼、刪掉使用中的版本之後換成哪一個也是），與整份一起算的順序：不是人寫的
 FILLED = frozenset({
-    *STAMPS, "drive_file_id", "file_name", "drive_folder_id", "sort_order", "piece_title", "movement_title", "active_edition_id",
+    *STAMPS, "drive_file_id", "file_name", "drive_folder_id", "movement_folders", "sort_order", "piece_title", "movement_title",
+    "active_edition_id",
 })
 FAILURES = (CatalogErrorKind.OFFLINE, CatalogErrorKind.OTHER, CatalogErrorKind.RATE_LIMITED)
 
@@ -75,6 +79,7 @@ class Computer:
         "edit": 4, "add_piece": 1, "replace_score": 2, "add_voice": 1, "move_voice": 1, "remove_voice": 1, "remove_piece": 1,
         "remove_edition": 1, "remove_movement": 1, "swap_scores": 1, "drop_score": 1, "fill_missing": 1, "take_cut": 2, "take_back": 3,
         "several": 2, "undo": 4, "redo": 2, "change_mind": 1, "reopen": 1, "crash": 1, "look": 1, "set_info": 3, "set_format": 1,
+        "add_movements": 1, "renumber": 2, "whole_or_movement": 2,
     }
 
     def __init__(self, case: "Round", name: str, columns: Sequence[str], is_mine: Callable[[int], bool], shares: bool = False):
@@ -151,6 +156,62 @@ class Computer:
             self._do(lambda: self.core.set_info(piece.id, place.id if place else "", edition.id if edition else "", field, text))
         except BadInfo:
             pass
+
+    def add_movements(self, _step: int) -> None:
+        """自己匯入的一首多兩個只有編號的樂章，各有兩個聲部，一個有譜"""
+        pieces = sorted(self._own_pieces)
+        if not pieces:
+            return
+        piece = self.core.view.piece(self._chance.choice(pieces))
+        first = 1 + max((movement_place(each.number) or 0 for each in piece.places), default=0)
+        score = next((voice.md5 for voice in piece.voices if voice.md5), "")
+
+        def plan(edits):
+            """兩個樂章"""
+            for number in (first, first + 1):
+                movement = edits.add(SHEET_MOVEMENTS, {"piece_id": piece.id, "movement_number": str(number), "sort_order": str(number)})
+                for place, voice in enumerate(("梆笛", "二胡"), start=1):
+                    edits.add(SHEET_PARTS, {
+                        "edition_id": piece.edition_id, "movement_id": movement, "instrument_name": voice, "sort_order": str(place),
+                        "md5": score if place == 1 else "",
+                    })
+        self._parts.update(each.row_id for each in self._do(lambda: self.core._change(plan)) if each.sheet == SHEET_PARTS)
+
+    def renumber(self, _step: int) -> None:
+        """一首的樂章往後挪一個，或兩個對調：名稱都還在，卻是別的樂章的"""
+        pieces = [self.core.view.piece(piece_id) for piece_id in (self.rows[SHEET_PIECES] if self.shares else sorted(self._own_pieces))]
+        numbered = [(piece, [each for each in piece.places if movement_place(each.number)]) for piece in pieces]
+        numbered = [(piece, places) for piece, places in numbered if len(places) > 1]
+        if not numbered:
+            return
+        piece, places = self._chance.choice(numbered)
+        first, last = places[0], places[-1]
+        if self._chance.random() < 0.5:
+            turns = [(each.id, str(movement_place(each.number) + 1)) for each in reversed(places)]
+        else:
+            turns = [(first.id, "99"), (last.id, first.number), (first.id, last.number)]
+        for movement_id, number in turns:
+            try:
+                self._do(lambda: self.core.set_info(piece.id, movement_id, piece.edition_id, InfoField.NUMBER, number))
+            except BadInfo:
+                return
+            if self._chance.random() < 0.3:
+                self._case.jobs.advance(self._chance.choice((0.5, 3)))
+
+    def whole_or_movement(self, step: int) -> None:
+        """整首成為一個樂章，或唯一的樂章改回整首"""
+        pieces = [self.core.view.piece(piece_id) for piece_id in (self.rows[SHEET_PIECES] if self.shares else sorted(self._own_pieces))]
+        pieces = [piece for piece in pieces if len(piece.places) < 2 and piece.voices]
+        if not pieces:
+            return
+        piece = self._chance.choice(pieces)
+        place = piece.places[0] if piece.places else None
+        turns = [(InfoField.MOVEMENT, ""), (InfoField.NUMBER, "")] if place else [(InfoField.MOVEMENT, f"{self.name}{step}段")]
+        for field, text in turns:
+            try:
+                self._do(lambda: self.core.set_info(piece.id, place.id if place else "", piece.edition_id, field, text))
+            except (BadInfo, NotThere):
+                return
 
     def set_format(self, _step: int) -> None:
         """改檔名格式，整個譜庫的檔名都換；各做各的時候只有甲改"""
@@ -489,6 +550,8 @@ class Round(GoogleCoreTestCase):
         super().setUp()
         self.nonsense: Dict[str, str] = {}  # 頁上哪一列 → 人打在時長那一格、看不懂的
         self.has_wiped = False
+        self.placed: Dict[str, str] = {}    # 人在 Drive 上搬到自己資料夾的檔 → 那個資料夾
+        self.called: Dict[str, str] = {}    # 人在 Drive 上自己取的名稱
         self.said: Set[str] = set()         # 打在已經刪掉的那一筆上，泠靈說過沒有收的
 
     def go(self, seed: int, steps: int = STEPS) -> None:
@@ -559,7 +622,7 @@ class Round(GoogleCoreTestCase):
         self.computers = [Computer(self, name, ("notes", "genre"), lambda _number: True, shares=True) for name in ("甲", "乙")]
         self.do(steps, {
             "step": 4, "wait": 4, "lose_request": 1, "type_on_page": 4, "type_nonsense": 1, "add_row": 1, "remove_row": 1, "wipe": 0.3,
-            "cut_in": 1,
+            "cut_in": 1, "on_drive": 1,
         }, {"choose": 4, "put_back": 2, "retype": 1, "seen": 1, "look": 3})
         self.settle()
         for each in self.computers:
@@ -597,7 +660,7 @@ class Round(GoogleCoreTestCase):
             around: 背後與別處發生的 → 多常發生；省略時是沒有人在頁上改的那幾種
             more: 電腦上多做的
         """
-        around = around or {"step": 3, "wait": 3, "lose_request": 2, "type": 1, "cut_in": 1}
+        around = around or {"step": 3, "wait": 3, "lose_request": 2, "type": 1, "cut_in": 1, "on_drive": 1}
         self.is_cutting_in = False
         names, often = zip(*{**Computer.ACTIONS, **more, **around}.items())
         for step in range(steps):
@@ -644,6 +707,28 @@ class Round(GoogleCoreTestCase):
     def type(self, step: int) -> None:
         """人在試算表上改一首的難度"""
         self.sheets.set_cell(SHEET_PIECES, self.sheets.cell_of(SHEET_PIECES, "難度", self.chance.randint(2, 5)), str(step))
+
+    def on_drive(self, step: int) -> None:
+        """有人直接在 Drive 上建資料夾、把一份譜搬進去，或自己取檔名、資料夾名稱"""
+        rows = {sheet: self.kept_on_google(sheet) for sheet in (SHEET_EDITIONS, SHEET_PARTS)}
+        drive = self.google.drive
+        parts = [
+            (part["drive_file_id"], rows[SHEET_EDITIONS][part["edition_id"]]["drive_folder_id"]) for part in rows[SHEET_PARTS].values()
+            if part["drive_file_id"] and part["edition_id"] in rows[SHEET_EDITIONS] and not drive.is_trashed(part["drive_file_id"])
+        ]
+        parts = [(file_id, home) for file_id, home in parts if home and not drive.is_trashed(home) and file_id not in self.placed]
+        if not parts:
+            return
+        file_id, home = self.chance.choice(parts)
+        if self.chance.random() < 0.5:
+            made = drive.add_folder(f"人建的{step}", home)
+            drive.move(file_id, made)
+            self.placed[file_id] = made
+        else:
+            folder_id = drive.file(file_id).parents[0]
+            renamed = folder_id if folder_id != home and self.chance.random() < 0.5 else file_id
+            drive.call(renamed, f"人取的{step}")
+            self.called[renamed] = f"人取的{step}"
 
     def cut_in(self, _step: int) -> None:
         """下一次有一台要寫進試算表之前，另一台插隊"""
@@ -819,19 +904,44 @@ class Round(GoogleCoreTestCase):
                 self.assertEqual(self.google.drive.file(row["drive_file_id"]).md5, row["md5"], f"{computer.name}的 {part_id} 在 Drive 上")
 
     def check_names(self, computer: Computer) -> None:
-        """Drive 上的資料夾與檔名都是現在該叫的；原本就在的檔與資料夾是舊的泠靈取的，不看"""
-        rows = computer.rows
-        names = DriveNames().of(rows, LOCALE_ZH_TW)
+        """Drive 上的資料夾與檔名都是現在該叫的，每一份在自己的樂章的資料夾裡；人取的、人搬走的照人的。原本就在的檔與資料夾的名稱是舊的
+        泠靈取的，不看"""
+        rows, drive = computer.rows, self.google.drive
+        names, places = DriveNames().of(rows, LOCALE_ZH_TW), {}
         for part_id, row in rows[SHEET_PARTS].items():
-            if not row["drive_file_id"] or row["drive_file_id"].startswith("released-"):
+            file_id = row["drive_file_id"]
+            if not file_id:
                 continue
-            edition = rows[SHEET_EDITIONS][row["edition_id"]]
-            wanted, path = names[edition["piece_id"]], self.drive_path(row["drive_file_id"]).split("/")
-            self.assertEqual(path[-1], wanted[file_key(part_id)], f"{computer.name} {part_id} 在 {path}")
-            if not edition["drive_folder_id"].startswith("released-"):
-                self.assertEqual(path[1], wanted[piece_key(edition["piece_id"])], f"{computer.name} {part_id} 在 {path}")
-                if row["movement_id"]:
-                    self.assertEqual(path[-2], wanted[movement_key(edition["id"], row["movement_id"])], f"{computer.name} {part_id} 在 {path}")
+            edition, file = rows[SHEET_EDITIONS][row["edition_id"]], drive.file(file_id)
+            wanted, where = names[edition["piece_id"]], f"{computer.name} {part_id} 在 {self.drive_path(file_id)}"
+            if file_id in self.called:
+                self.assertEqual(file.name, self.called[file_id], where)
+            elif not file_id.startswith("released-"):
+                self.assertEqual(file.name, wanted[file_key(part_id)], where)
+            if file_id in self.placed:
+                self.assertEqual(file.parents, (self.placed[file_id],), f"{where}：人搬走的")
+                continue
+            # 看的是哪個資料夾，不是名稱：兩個樂章的名稱對調過也要放對
+            folder, spot = file.parents[0], (edition["id"], row["movement_id"])
+            self.assertEqual(places.setdefault(spot, folder), folder, f"{where}，不跟同一個樂章的在一起")
+            if edition["drive_folder_id"].startswith("released-"):
+                continue
+            self.assertEqual(self.drive_path(edition["drive_folder_id"]).split("/")[1], wanted[piece_key(edition["piece_id"])], where)
+            if not row["movement_id"]:
+                self.assertEqual(folder, edition["drive_folder_id"], where)
+                continue
+            self.assertEqual(movement_folders(edition)[row["movement_id"]], MovementFolder(folder), where)
+            self.assertEqual(drive.file(folder).name, self.called.get(folder, wanted[movement_key(*spot)]), where)
+        self.assertEqual(len(set(places.values())), len(places), f"{computer.name}：兩個樂章的放在同一個資料夾")
+        for folder in self.placed.values():
+            self.assertFalse(drive.is_trashed(folder), "人建的資料夾丟掉了")
+        homes, live = {edition["drive_folder_id"] for edition in rows[SHEET_EDITIONS].values()} - {""}, live_folders(rows)
+        left = [
+            self.drive_path(each.id) for each in drive.everything()
+            if each.is_folder and not drive.is_trashed(each.id) and set(each.parents) & homes and each.id not in homes | live
+            and not each.id.startswith("released-") and each.id not in self.placed.values() and not drive.children(each.id)
+        ]
+        self.assertEqual(left, [], "樂章已經不在了的空資料夾留著")
 
     def check_nothing_is_loose(self, rows: Rows, where: str) -> None:
         """每個版本都有曲目，每份分譜都有版本"""

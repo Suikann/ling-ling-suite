@@ -24,7 +24,7 @@ from core.catalog_models import DriveFile
 from core.catalog_status import LackingScore, Why
 from core.locale import phrase
 from services.catalog_service import CatalogService
-from services.catalog_uploads import UploadKeeper
+from services.movement_folders import UploadKeeper
 from services.google_link import GoogleLink, Turn
 from services.local_catalog import LocalCatalog
 from services.score_queue import ScoreQueue

@@ -22,7 +22,7 @@ from core.catalog_errors import CatalogError, CatalogErrorKind
 
 # 只屬於一筆的欄：複製的列跟原本那列相同時清空
 _OWN_REFERENCES: Dict[str, Sequence[str]] = {
-    SHEET_EDITIONS: ("drive_folder_id", "source_folder_id"),
+    SHEET_EDITIONS: ("drive_folder_id", "source_folder_id", "movement_folders"),
     SHEET_PARTS: ("drive_file_id", "file_name", "md5"),
 }
 

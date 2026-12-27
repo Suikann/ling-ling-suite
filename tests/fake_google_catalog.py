@@ -812,6 +812,8 @@ class FakeDrive:
         # 第幾次丟進垃圾桶要丟出的錯誤（fail_trash）與已經丟了幾次
         self._trash_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
         self.fail_renames: Optional[CatalogErrorKind] = None  # 改名一律這樣失敗
+        self.locked: set = set()  # 別人的檔，只能看：改名、搬移都不讓
+        self.when_moved: Callable[[str], None] = lambda _file_id: None  # 改好名稱、搬好一個之後先做這件事：在這時候斷電
         self._trashings = 0
         # 下載時內容壞掉的檔（corrupt_downloads）
         self._corrupt: set = set()
@@ -835,6 +837,14 @@ class FakeDrive:
         item_id = self._add(name, mime_type, parent, content)
         self._items[item_id].shared = shared
         return item_id
+
+    def move(self, file_id: str, folder_id: str) -> None:
+        """有人把檔案搬到另一個資料夾"""
+        self._items[file_id].parents = [folder_id]
+
+    def call(self, file_id: str, name: str) -> None:
+        """有人替檔案或資料夾取了名稱"""
+        self._items[file_id].name = name
 
     def trash(self, file_id: str) -> None:
         """把檔案或資料夾丟進垃圾桶；資料夾裡面的也跟著在垃圾桶裡"""
@@ -1020,10 +1030,13 @@ class FakeDrive:
             item = self._item(file_id)
             if name and self.fail_renames is not None:
                 raise CatalogError(self.fail_renames, "cannot rename")
+            if file_id in self.locked:
+                raise CatalogError(CatalogErrorKind.NO_PERMISSION, "read only")
             if add_parent and _real_id(add_parent) != ROOT:
                 self._item(add_parent)
             self._relocate(item, name, add_parent, remove_parents)
         self._google.request(handle)
+        self.when_moved(file_id)
 
     def move_to_trash(self, file_id: str) -> None:
         """把檔案丟進垃圾桶；沒有這個檔時找不到"""

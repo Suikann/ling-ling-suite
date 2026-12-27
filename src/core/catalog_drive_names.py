@@ -10,7 +10,6 @@
 
 使用範例：
     drive_names(state, [part_id])[part_id]                         # "01-望春風-梆笛.pdf"
-    drive_subfolder(state.rows, state.rows[SHEET_PARTS][part_id])  # "Ⅳ 水鄉綠野"
     DriveNames().of(state.rows, state.locale)["p1"]                # 曲目資料夾、版本、樂章與每一份的
 """
 from typing import Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
@@ -24,6 +23,7 @@ from core.catalog_state import CatalogState
 from core.catalog_voices import named_parts
 from core.club_settings import file_format
 from core.constants import SCORE_NUMBER
+from core.drive_name_keys import NameKey, edition_key, file_key, movement_key, piece_key
 from core.file_name_format import DEFAULT_FORMAT, FileNaming, format_problem, name_file
 from core.locale import t_in
 from core.movement_names import movement_numeral, movement_title
@@ -40,33 +40,6 @@ class _PieceRows(NamedTuple):
     parts: Tuple[Row, ...]
     template: str
     locale: str
-
-
-# --- 名稱以什麼認 ---
-
-def piece_key(piece_id: str) -> str:
-    """曲目資料夾"""
-    return f"piece/{piece_id}"
-
-
-def edition_key(edition_id: str) -> str:
-    """版本的子資料夾"""
-    return f"edition/{edition_id}"
-
-
-def movement_key(edition_id: str, movement_id: str) -> str:
-    """一個版本裡，樂章的子資料夾"""
-    return f"movement/{edition_id}/{movement_id}"
-
-
-def file_key(part_id: str) -> str:
-    """一份譜"""
-    return f"file/{part_id}"
-
-
-def place_key(part_id: str) -> str:
-    """一份譜放在版本資料夾裡的哪個子資料夾"""
-    return f"place/{part_id}"
 
 
 # --- 現在該叫什麼 ---
@@ -123,12 +96,6 @@ def piece_names(rows: Rows, locale: str, piece_id: str) -> Mapping[str, str]:
     """一首的資料夾與每一份譜現在該叫什麼，同 DriveNames.of；已經不在的是空的"""
     used = _grouped(rows, locale, file_format(rows), (piece_id,)).get(piece_id)
     return _names(used) if used is not None else {}
-
-
-def drive_subfolder(rows: Rows, part: Row) -> str:
-    """一份譜放在版本資料夾裡的哪個子資料夾：有樂章的一個樂章一個；整首的是空字串"""
-    row = rows[SHEET_MOVEMENTS].get(part["movement_id"])
-    return "" if row is None else movement_folder(row)
 
 
 def movement_folder(row: Row) -> str:

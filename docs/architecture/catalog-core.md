@@ -16,7 +16,7 @@
 | `services/catalog_sending.py` | 把改動寫進譜庫目錄 | 連線的 `lock` | `Lane.CATALOG` |
 | `services/catalog_uploads.py` | 建資料夾、把譜傳到 Drive | 連線的 `lock` | `Lane.SCORES` |
 | `services/catalog_trash.py` | 刪掉的進 Drive 垃圾桶、拿回來的從垃圾桶拿回來 | 連線的 `lock` | `Lane.SCORES` |
-| `services/catalog_renames.py` | Drive 上的資料夾與檔名跟著改 | 連線的 `lock` | `Lane.SCORES` |
+| `services/catalog_renames.py`、`movement_folders.py` | Drive 上的資料夾與檔名跟著改；樂章的子資料夾是哪一個、沒有就建 | 連線的 `lock` | `Lane.SCORES` |
 | `services/score_queue.py` | 抄譜、傳譜與垃圾桶共用的一份一份做 | 連線的 `lock` | `Lane.SCORES` |
 | `services/score_actions.py` | `CatalogCore` 的換譜、刪除與找回 | 核心的 `_lock` | 改的人那一條；向 Google 要以前的譜在 `Lane.SCORES` |
 | `services/local_catalog.py` | 這台電腦上的檔 | 沒有：`catalog.json` 只在拿著核心的 `_lock` 時寫，譜檔先寫暫名再換上去 | 呼叫的那一條 |
@@ -25,7 +25,8 @@
 | `core/catalog_taken.py`、`catalog_elsewhere.py`、`catalog_words.py` | 收進了什麼；「別處改的」要列哪幾項、怎麼寫 | 同上 | 同左 |
 | `core/catalog_unsent.py` | 要寫哪幾格、寫進去之後、還有幾處 | 同上 | 同上 |
 | `core/catalog_unsent_scores.py`、`catalog_drive_names.py` | 要傳哪幾份、怎麼放、傳到哪裡了；放在哪裡、叫什麼 | 同上 | 同上 |
-| `core/catalog_renames.py` | 哪幾個名稱跟上次對好時不同、改好之後 | 同上 | 同上 |
+| `core/catalog_renames.py`、`drive_name_keys.py` | 哪幾個名稱跟上次對好時不同、改好之後；名稱以什麼認 | 同上 | 同上 |
+| `core/movement_folders.py`、`movement_folder_steps.py` | 每個樂章的子資料夾是 Drive 上的哪一個；整理到哪裡了 | 同上 | 同上 |
 | `core/catalog_undo.py`、`catalog_steps.py` | 復原與重做：比出一步、改回去；一步存成什麼樣子 | 同上 | 改的人那一條 |
 | `core/score_edits.py` | 換譜、對調、刪譜、刪曲目與版本與樂章的規則 | 由核心拿著 `_lock` 時呼叫 | 改的人那一條 |
 | `core/catalog_take_back.py`、`catalog_thrown.py` | 換掉與刪掉的：記下哪幾件、列出來、拿回來；一件存成什麼樣子 | 同上 | 同上，與背後讀進來時 |
@@ -188,7 +189,7 @@
 **譜檔**：`services/catalog_uploads.py` 的 `ScoreUploads`，同時三份，跟抄譜同一條。放哪裡、叫什麼在 `core/catalog_drive_names.py`（ADR 0006），要傳什麼、傳到哪裡了在 `core/catalog_unsent_scores.py`：一首一個資料夾（`CatalogService.place_edition`，跟新建版本同一個規則），有樂章的一個樂章一個子資料夾，檔名是「序號-曲名-聲部」，缺譜的序號照佔。
 
 - 要傳哪幾份記在 `uploads`：分譜 → 要放在哪個 Drive 檔。人放了新的內容時由 `_change` 記下，內容到了 Drive、登記好才拿掉。別台電腦還沒傳上來的看起來也是「有內容、沒有 Drive 檔」，沒有這份紀錄會各傳一份。要傳的內容不在這台電腦上時（別台放的，還沒抄下來就換掉又改回去），由傳的那一邊從 Drive 的舊版本拿回來，抄譜的那一邊先不抄它：Drive 上現在的是這台電腦剛放的，去抄會當成別處換的
-- 先跟 Drive 要好 ID、記進 `uploads` 與 `folders`，才建版本的資料夾與傳檔；以同一個 ID 再傳一次時 Drive 回已經存在，不會多出一份。樂章子資料夾的 ID 只在記憶體：建之前先看版本的資料夾裡有沒有同名的，有就用它。沒有譜了的分譜（整列刪掉，或聲部留著、只拿掉譜），不管是這台還是別台做的，原本的檔記在 `uploads` 裡：放回來、放上別的時接得上同一個檔。這只是記得，不算還要那個檔，它照樣進垃圾桶；已經換成別的聲部登記的不記
+- 先跟 Drive 要好 ID、記進 `uploads` 與 `folders`，才建版本的資料夾與傳檔；以同一個 ID 再傳一次時 Drive 回已經存在，不會多出一份。沒有譜了的分譜（整列刪掉，或聲部留著、只拿掉譜），不管是這台還是別台做的，原本的檔記在 `uploads` 裡：放回來、放上別的時接得上同一個檔。這只是記得，不算還要那個檔，它照樣進垃圾桶；已經換成別的聲部登記的不記
 - 放進去之前先看版本的資料夾在不在：在垃圾桶裡的拿回來（`CatalogService.revive`，上層的資料夾被丟掉時拿回那一個），不然放進去的 30 天後跟著清掉；刪掉了、拿不回來的重建一個
 - 登記過的檔換內容是同一個檔的新版本，連結不變。先傳到 Drive、再寫進試算表，所以試算表上的內容指紋在 Drive 上一定找得到；還沒傳好之前那一格先不寫（`held_parts`）
 - 登記的檔裡可能是哪些內容記在 `known_on_drive`：換之前的與這台電腦放過的，試算表也寫好了才拿掉。回應沒收到又換了一次、聲部刪掉了，都認得出 Drive 上的不是別處換的；裡面有別的內容時一定要傳，馬上又改回原本的也一樣
@@ -213,9 +214,18 @@
 - 一首一件（`services/catalog_renames.py`）：先看 Drive 上現在叫什麼，再把不同的一個一個改。一首的看法不隨聲部數增加；要改之前先把新的名稱記進 `renaming`，回應沒收到、關掉之後才認得出是自己改的
 - 人在 Drive 上取的名稱不動：Drive 上現在叫的不是泠靈取過的就留著，之後該叫什麼又變了也一樣。打開舊的譜庫、人在試算表上貼了別的檔時，第一次看到的名稱就當成對好了，不會整批改名；那一首之後有改才跟著改
 - 兩台先後把同一份改成不同名稱時，試算表上最後寫的不一定是 Drive 上最後改的：這台電腦取過名稱的檔，登記的檔名又成了別台寫的，就再看一次
-- 只有整首改成一個樂章（或改回來）時才搬：換了樂章的分譜記一筆 `place/…`，搬進那個樂章的子資料夾、搬空的丟掉
-- 正在傳的檔等傳完才改名。試三次還是改不了的列在 `status.not_sent`（`Why.NOT_RENAMED`，一首一個），不算還沒送完
-- 還沒傳的檔與還沒建的資料夾照傳的那一刻的名稱取，之後有變一樣跟著改；樂章的子資料夾還叫以前的名稱時就用它，不另建一個
+- 正在傳的檔等傳完才改名。Drive 不讓改的跳過、其他的照改，那一份列在 `status.not_sent`（`Why.NOT_RENAMED`，說得出是哪個聲部；資料夾的只有曲名）；試三次還是不成的一首一個。都不算還沒送完，再試一次時重來
+- 在垃圾桶裡的先不改，也不算對好了：傳譜時拿回來的（`look_again`）、下次打開時已經拿回來的，才跟著現在的名稱
+- 還沒傳的檔與還沒建的資料夾照傳的那一刻的名稱取，之後有變一樣跟著改
+
+**樂章的子資料夾**以 ID 認，不以名稱：編號往後挪、兩個樂章對調時名稱都還在，卻是別的樂章的。記在版本工作表的「樂章資料夾 ID」（`core/movement_folders.py`，一格 JSON：樂章 → 資料夾），泠靈填的，別台、重開都認得；記下、整理到哪裡在 `core/movement_folder_steps.py`，在 Drive 上認與建在 `services/movement_folders.py`，傳譜與改名共用。
+
+- 要好的 ID 先記進 `folders` 再建，建好登記在版本上。兩邊各建了一個時照 Google 的（`merged_cell`），記成還沒整理好，另一個裡面的才會搬過來；要建的時候樂章不在了的也記著（`with_left_over`），之後丟掉
+- 以前的版本沒有記的，第一次用到時照名稱認一次（`told_apart`）：裡面放著這個樂章的譜的先認，再依以前的名稱；裡面有別的樂章的譜、同名的有兩個時不認
+- 只有整首改成一個樂章（或改回來）時才搬。人改的那一刻把那個樂章記成「還沒整理好」（ID 後面接「?」），跟樂章同一次寫進試算表；改回整首時留著已經不在的樂章。所以寫好就關掉、之後再也沒開的，哪一台電腦看到都接著搬（`unsettled_movements`），第一次打開的也是；搬好、丟好才拿掉記號
+- 只從版本的資料夾與泠靈自己的子資料夾搬出來，也只丟樂章已經不在、空了的那一個。人放到別處的檔、人建的資料夾不動、不丟；人在樂章的子資料夾裡放了別的檔，那個資料夾就留著
+- 傳到一半換了樂章的分譜另外記一筆 `place/…`，登記好了再搬
+- 版本換成別的資料夾、原本的不見了時，記著的子資料夾不再算數（`without_moved_home`）
 
 從給人看的頁收進曲名時，`services/catalog_folder_service.py` 也會改曲目資料夾的名稱（舊視窗還在用），改好的這裡看過就算對好了。
 

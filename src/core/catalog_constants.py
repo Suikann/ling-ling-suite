@@ -73,6 +73,9 @@ CHANGED_ON_SHEET = "試算表"
 _CHANGED = [*STAMPS]
 _CHANGED_ZH = {"changed_at": "改動時間", "changed_by": "在哪裡改的"}
 
+# 社團設定的兩欄；中英文的標題列都這樣寫
+CLUB_SETTING_KEY, CLUB_SETTING_VALUE = "鍵", "值"
+
 # 新增的欄只加在後面，既有的譜庫打開時補上欄名（services/catalog_writer.py 的 _open_layout）
 SHEET_HEADERS = {
     SHEET_COMPOSERS: [
@@ -91,6 +94,8 @@ SHEET_HEADERS = {
         "catalog_number", "year", "drive_folder_id", "notes",
         # 舊譜批次登記時複製來源的公演子資料夾（再登記同一個資料夾時接著補，不重複登記）、不可外借（是非欄）
         "source_folder_id", "not_for_loan", *_CHANGED,
+        # 每個樂章的子資料夾是 Drive 上的哪一個（JSON，core/movement_folders.py）
+        "movement_folders",
     ],
     SHEET_MOVEMENTS: [
         "id", "piece_id", "movement_number", "name",
@@ -114,7 +119,7 @@ SHEET_HEADERS = {
         # 曲目、樂章從譜庫刪掉時叫什麼（還在的空白）：演出是紀錄，刪掉之後照這個寫
         "piece_title", "movement_title",
     ],
-    SHEET_CLUB_SETTINGS: ["鍵", "值"],
+    SHEET_CLUB_SETTINGS: [CLUB_SETTING_KEY, CLUB_SETTING_VALUE],
     SHEET_DURATIONS: [
         "id", "edition_id", "movement_id", "seconds",
         # 曲目（舊的列空白，以版本找到曲目）
@@ -180,7 +185,7 @@ GONE_TITLES = {SHEET_PERFORMANCES: ("piece_title", "movement_title"), SHEET_LOAN
 # （md5）是人放的譜，不算
 FILLED_COLUMNS = {
     sheet: (
-        *{SHEET_EDITIONS: ("drive_folder_id",), SHEET_PARTS: REGISTER[:2], **GONE_TITLES}.get(sheet, ()),
+        *{SHEET_EDITIONS: ("drive_folder_id", "movement_folders"), SHEET_PARTS: REGISTER[:2], **GONE_TITLES}.get(sheet, ()),
         *(column for column in SHEET_HEADERS[sheet] if column in STAMPS),
     ) for sheet in CORE_SHEETS
 }
@@ -209,6 +214,7 @@ SHEET_HEADER_NAMES_ZH = {
         "id": "編號", "piece_id": "曲目編號", "publisher": "出版社", "edition_label": "版本標籤",
         "catalog_number": "出版目錄號", "year": "年份", "drive_folder_id": "Drive 資料夾 ID", "notes": "備註",
         "source_folder_id": "複製來源資料夾 ID", "not_for_loan": "不可外借", **_CHANGED_ZH,
+        "movement_folders": "樂章資料夾 ID",
     },
     SHEET_MOVEMENTS: {
         "id": "編號", "piece_id": "曲目編號", "movement_number": "樂章序號", "name": "樂章名稱",

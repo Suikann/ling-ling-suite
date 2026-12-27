@@ -21,13 +21,14 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Iterable, List, Optional, Set, Tuple
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS
+from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_rows import Rows
 from core.catalog_scores import ScorePlace, same_scores, score_place, without_scores
 from core.catalog_state import CatalogState
 from core.catalog_thrown import KEPT_DAYS
+from core.movement_folders import live_folders, without_drive_folder
 
-# 版本的資料夾在 drive_bin 的鍵前面加這個，後面是它的 Drive ID
+# 版本的資料夾、樂章的子資料夾在 drive_bin 的鍵前面加這個，後面是它的 Drive ID
 FOLDER = "folder/"
 
 
@@ -46,7 +47,7 @@ class BinTask:
 
     @property
     def is_folder(self) -> bool:
-        """是版本的資料夾"""
+        """是版本的資料夾或樂章的子資料夾"""
         return self.key.startswith(FOLDER)
 
     @property
@@ -102,10 +103,11 @@ def _differences(before: CatalogState, after: CatalogState) -> Tuple[Set[str], S
 
 
 def _registered(rows: Rows) -> Set[str]:
-    """登記在分譜與版本上的"""
+    """登記在分譜與版本上的，連同還在的樂章的子資料夾"""
     return {
         *(part["drive_file_id"] for part in rows[SHEET_PARTS].values() if part["drive_file_id"]),
         *(FOLDER + edition["drive_folder_id"] for edition in rows[SHEET_EDITIONS].values() if edition["drive_folder_id"]),
+        *(FOLDER + folder_id for folder_id in live_folders(rows)),
     }
 
 
@@ -137,7 +139,7 @@ def bin_tasks(state: CatalogState, base: Optional[Rows]) -> List[BinTask]:
     used = _used(state)
     held = _registered(base) if base is not None else set()
     for conflict in state.conflicts:
-        held |= _registered({SHEET_PARTS: {}, SHEET_EDITIONS: {}, **conflict.theirs})
+        held |= _registered({SHEET_PARTS: {}, SHEET_EDITIONS: {}, SHEET_MOVEMENTS: state.rows[SHEET_MOVEMENTS], **conflict.theirs})
     parts = {part["drive_file_id"]: part_id for part_id, part in state.rows[SHEET_PARTS].items() if part["drive_file_id"]}
     tasks = [
         BinTask(key, key in used, score_place(state.rows, parts[key]) if key in parts else None)
@@ -192,8 +194,7 @@ def with_lost_file(state: CatalogState, task: BinTask, is_here: bool) -> Catalog
         rows = without_scores(rows, owners)
     if task.is_folder:
         rows = {**rows, SHEET_EDITIONS: {
-            edition_id: {**row, "drive_folder_id": ""} if row["drive_folder_id"] == task.file_id else row
-            for edition_id, row in rows[SHEET_EDITIONS].items()
+            edition_id: without_drive_folder(row, task.file_id) for edition_id, row in rows[SHEET_EDITIONS].items()
         }}
     return replace(
         state, rows=rows, uploads=uploads, known_on_drive=known,

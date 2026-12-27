@@ -9,12 +9,10 @@
     set_file_format(edits, "{序號}-{聲部}")
     file_format(state.rows)                 # 寫著的，沒有寫時是預設的
 """
-from core.catalog_constants import CLUB_SETTING_FILE_NAMES, SHEET_CLUB_SETTINGS, SHEET_HEADERS
+from core.catalog_constants import CLUB_SETTING_FILE_NAMES, CLUB_SETTING_KEY, CLUB_SETTING_VALUE, SHEET_CLUB_SETTINGS
 from core.catalog_edits import SheetEdits
 from core.catalog_rows import Rows, core_records
 from core.file_name_format import DEFAULT_FORMAT, FormatProblem, format_in, format_problem
-
-_KEY, _VALUE = SHEET_HEADERS[SHEET_CLUB_SETTINGS]
 
 
 class BadFormat(Exception):
@@ -31,7 +29,7 @@ class BadFormat(Exception):
 
 def file_format(rows: Rows) -> str:
     """寫著的檔名格式，不管能不能用；沒有寫時是預設的"""
-    return rows[SHEET_CLUB_SETTINGS].get(CLUB_SETTING_FILE_NAMES, {}).get(_VALUE, "").strip() or DEFAULT_FORMAT
+    return rows[SHEET_CLUB_SETTINGS].get(CLUB_SETTING_FILE_NAMES, {}).get(CLUB_SETTING_VALUE, "").strip() or DEFAULT_FORMAT
 
 
 def set_file_format(edits: SheetEdits, template: str) -> None:
@@ -50,6 +48,6 @@ def _put(edits: SheetEdits, key: str, value: str, default: str) -> None:
     """寫下一項設定；沒有那一列、要寫的也是預設的時不必寫"""
     number, record = core_records(edits.tables.get(SHEET_CLUB_SETTINGS, []), SHEET_CLUB_SETTINGS).get(key, (0, {}))
     if not number and value != default:
-        edits.add(SHEET_CLUB_SETTINGS, {_KEY: key, _VALUE: value})
-    elif number and value != (record[_VALUE].strip() or default):
-        edits.set(SHEET_CLUB_SETTINGS, number, _VALUE, value)
+        edits.add(SHEET_CLUB_SETTINGS, {CLUB_SETTING_KEY: key, CLUB_SETTING_VALUE: value})
+    elif number and value != (record[CLUB_SETTING_VALUE].strip() or default):
+        edits.set(SHEET_CLUB_SETTINGS, number, CLUB_SETTING_VALUE, value)

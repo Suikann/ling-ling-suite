@@ -19,12 +19,15 @@ from enum import Enum, auto
 from typing import AbstractSet, Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_conflicts import undecided_rows
-from core.catalog_constants import REGISTER, SHEET_EDITIONS, SHEET_PARTS
-from core.catalog_drive_names import drive_names, drive_subfolder
+from core.catalog_constants import REGISTER, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
+from core.catalog_drive_names import drive_names
 from core.catalog_models import DriveFile
+from core.catalog_renames import ours
 from core.catalog_rows import Row, Rows
 from core.catalog_scores import ScorePlace, SeenContent, score_place
 from core.catalog_state import CatalogState
+from core.drive_name_keys import file_key, piece_key
+from core.movement_folders import movement_folders
 
 
 # 分譜不再登記的檔，在 known_on_drive 的鍵：後面接 Drive 檔的 ID
@@ -41,7 +44,8 @@ class ScoreUpload:
         name: 檔名
         edition_id: 哪個版本
         folder_id: 版本的 Drive 資料夾；還沒建時是空字串
-        movement_folder: 樂章的子資料夾叫什麼；整首的是空字串
+        movement_id: 放進哪個樂章的子資料夾；整首的是空字串
+        subfolder_id: 那個子資料夾（core/movement_folders.py）；還沒建時是空字串
         place: 在譜庫的哪裡
         is_registered: 換的是已經登記在分譜的檔，不是新的
         replaces: Drive 上原本該是哪個內容：上次同步時的，與這台電腦放過的；都不是時不是這台電腦放的
@@ -52,7 +56,8 @@ class ScoreUpload:
     name: str
     edition_id: str
     folder_id: str
-    movement_folder: str
+    movement_id: str
+    subfolder_id: str
     place: ScorePlace
     is_registered: bool = False
     replaces: Tuple[str, ...] = ()
@@ -94,7 +99,7 @@ def putting(upload: ScoreUpload, file: Optional[DriveFile]) -> Putting:
 
 def folder_keys(edition_id: str) -> Tuple[str, str]:
     """建一個版本的資料夾要用的兩個 ID 在 CatalogState.folders 的鍵：它自己的，與有好幾個版本時的曲目資料夾"""
-    return edition_id, f"piece/{edition_id}"
+    return edition_id, piece_key(edition_id)
 
 
 def with_changes(
@@ -294,12 +299,14 @@ def wanted_uploads(state: CatalogState, base: Optional[Rows]) -> List[ScoreUploa
     for part_id in sorted(wanted, key=lambda part_id: names[part_id]):
         part = state.rows[SHEET_PARTS][part_id]
         there = base[SHEET_PARTS].get(part_id) if base is not None else None
+        edition = state.rows[SHEET_EDITIONS][part["edition_id"]]
+        movement_id = part["movement_id"] if part["movement_id"] in state.rows[SHEET_MOVEMENTS] else ""
+        subfolder = movement_folders(edition).get(movement_id)
         is_registered = bool(part["drive_file_id"])
         is_known = is_registered and there is not None and there["drive_file_id"] == part["drive_file_id"]
         found.append(ScoreUpload(
             part["drive_file_id"] or state.uploads[part_id], part["md5"], names[part_id], part["edition_id"],
-            state.rows[SHEET_EDITIONS][part["edition_id"]]["drive_folder_id"],
-            drive_subfolder(state.rows, part), score_place(state.rows, part_id), is_registered,
+            edition["drive_folder_id"], movement_id, subfolder.folder_id if subfolder is not None else "", score_place(state.rows, part_id), is_registered,
             (*((there["md5"],) if is_known else ()), *state.known_on_drive.get(part_id, ())), is_known,
         ))
     return found
@@ -360,7 +367,10 @@ def with_attempt(state: CatalogState, upload: ScoreUpload) -> CatalogState:
 
 
 def with_uploaded(state: CatalogState, upload: ScoreUpload, file: DriveFile) -> CatalogState:
-    """一份的內容到了 Drive：登記在分譜上；傳的時候人又換了內容的，之後再以同一個檔傳一次。那個檔已經跟著譜給了別的聲部的不動"""
+    """一份的內容到了 Drive：登記在分譜上；傳的時候人又換了內容的，之後再以同一個檔傳一次。那個檔已經跟著譜給了別的聲部的不動
+
+    人在 Drive 上替它取的名稱不登記，寫泠靈取的那一個：登記了就會當成泠靈取的，之後改掉它。
+    """
     part_id = upload.place.part_id
     part = state.rows[SHEET_PARTS].get(part_id)
     if part is None or any(
@@ -375,8 +385,10 @@ def with_uploaded(state: CatalogState, upload: ScoreUpload, file: DriveFile) -> 
         uploads.pop(part_id, None)
     elif part_id in uploads:
         uploads[part_id] = file.id
+    is_ours = file.name in (upload.name, *ours(state, file_key(part_id)))
+    name = file.name if is_ours else part["file_name"] or upload.name
     return replace(
-        _with_row(state, SHEET_PARTS, part_id, drive_file_id=file.id, file_name=file.name), uploads=uploads,
+        _with_row(state, SHEET_PARTS, part_id, drive_file_id=file.id, file_name=name), uploads=uploads,
         known_on_drive={**state.known_on_drive, part_id: [upload.md5]},
     )
 

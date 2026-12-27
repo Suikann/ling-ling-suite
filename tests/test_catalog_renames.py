@@ -4,6 +4,7 @@
 services/catalog_renames.py），從譜庫核心改
 """
 import itertools
+import json
 import os
 import sys
 import unittest
@@ -11,11 +12,15 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import CHANGED_ON_SHEET, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES
-from core.catalog_errors import CatalogErrorKind
+from core.catalog_drive_names import DriveNames
+from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_status import StatusKind, Why
+from core.constants import LOCALE_ZH_TW
+from core.drive_name_keys import file_key, movement_key
 from core.piece_info import InfoField
 from services.catalog_core import CatalogCore
 from tests.catalog_core_case import GoogleCoreTestCase, add_places
+from tests.failing_writes import Crash
 
 FILES = ("00-春天-總譜.pdf", "01-春天-梆笛.pdf", "02-春天-二胡.pdf")
 
@@ -60,6 +65,195 @@ class RenamesTestCase(GoogleCoreTestCase):
                 self.replace_score(self.core, row["id"], os.path.join(self.folder(row["id"], "a.pdf"), "a.pdf"))
         self.finish()
         return {row["id"]: row["name"] for row in self.rows(SHEET_MOVEMENTS) if row["piece_id"] == self.piece}
+
+    def with_movements(self, *numbers: str) -> list:
+        """這個版本裡再加上只有編號的樂章，各有梆笛與二胡，只有梆笛有譜；回傳樂章的編號，依先後"""
+        def plan(edits):
+            """每個樂章兩個聲部"""
+            found = []
+            for number in numbers:
+                found.append(edits.add(SHEET_MOVEMENTS, {"piece_id": self.piece, "movement_number": number, "sort_order": number}))
+                for place, voice in enumerate(("梆笛", "二胡"), start=1):
+                    edits.add(SHEET_PARTS, {
+                        "edition_id": self.edition, "movement_id": found[-1], "instrument_name": voice, "sort_order": str(place),
+                    })
+            return found
+        movements = self.core._change(plan)
+        for movement in movements:
+            self.put_score(movement, "梆笛")
+        self.finish()
+        return movements
+
+    def put_score(self, movement: str, voice: str) -> None:
+        """一個樂章的一個聲部放上譜；整首的樂章是空字串"""
+        part = next(
+            row["id"] for row in self.rows(SHEET_PARTS)
+            if (row["edition_id"], row["movement_id"], row["instrument_name"]) == (self.edition, movement, voice)
+        )
+        self.replace_score(self.core, part, os.path.join(self.folder(part, "a.pdf"), "a.pdf"))
+
+    def renumber(self, *numbers) -> None:
+        """依序改樂章的編號：（樂章，第幾樂章）"""
+        for movement, number in numbers:
+            self.core.set_info(self.piece, movement, self.edition, InfoField.NUMBER, number)
+
+    def power_off_after(self, *file_ids: str, opens: bool = True) -> list:
+        """一在 Drive 上改好、搬好其中一個檔就斷電，之後的都沒有做、沒有記；再開
+
+        Args:
+            file_ids: 哪幾個 Drive 檔
+            opens: 要不要再開
+
+        Returns:
+            那時候 Drive 上叫什麼（names）
+        """
+        def power_off(moved: str) -> None:
+            """這台電腦停住了"""
+            if moved in file_ids:
+                self.google.drive.when_moved = lambda _file_id: None
+                self.core.stop()
+                raise Crash()
+        self.google.drive.when_moved = power_off
+        with self.assertRaises(Crash):
+            self.jobs.advance(60)
+        names = self.names()
+        if opens:
+            self.core = self.started()
+        return names
+
+    def assert_in_place(self, core: CatalogCore = None) -> None:
+        """這一首的每一份都在自己的樂章的資料夾裡、叫現在該叫的；一個樂章一個資料夾，沒有空的、多出來的"""
+        rows = self.kept(core or self.core).rows
+        names = DriveNames().of(rows, LOCALE_ZH_TW)[self.piece]
+        drive, editions = self.google.drive, {row["id"]: row for row in rows[SHEET_EDITIONS].values() if row["piece_id"] == self.piece}
+        homes, used = {row["drive_folder_id"] for row in editions.values()}, {}
+        for part in rows[SHEET_PARTS].values():
+            if part["edition_id"] not in editions or not part["drive_file_id"]:
+                continue
+            file = drive.file(part["drive_file_id"])
+            self.assertEqual(file.name, names[file_key(part["id"])])
+            place = (part["edition_id"], part["movement_id"])
+            self.assertEqual(used.setdefault(place, file.parents[0]), file.parents[0], f"{file.name} 不跟同一個樂章的在一起")
+            if part["movement_id"]:
+                self.assertEqual(drive.file(file.parents[0]).name, names[movement_key(*place)])
+            else:
+                self.assertEqual(file.parents[0], editions[place[0]]["drive_folder_id"])
+        self.assertEqual(len(set(used.values())), len(used), "兩個樂章放在同一個資料夾")
+        self.assertEqual([
+            each.name for each in drive.everything()
+            if each.is_folder and not drive.is_trashed(each.id) and homes & set(each.parents) and each.id not in used.values()
+            and each.id not in homes
+        ], [], "多出來的資料夾")
+
+
+class TestWhichFolder(RenamesTestCase):
+    """樂章的資料夾以 ID 認，不以名稱：編號往後挪、名稱對調時不會放錯"""
+
+    def test_numbers_that_move_along(self):
+        first, second = self.with_movements("1", "2")
+        folders = {path: self.google.drive.file(file_id).parents for file_id, path in self.paths().items()}
+        self.renumber((second, "3"), (first, "2"))
+        self.finish()
+        self.assert_in_place()
+        after = {path: self.google.drive.file(file_id).parents for file_id, path in self.paths().items()}
+        self.assertEqual(after["樂譜/春天/Ⅱ/01-春天 Ⅱ-梆笛.pdf"], folders["樂譜/春天/Ⅰ/01-春天 Ⅰ-梆笛.pdf"])
+
+    def test_two_that_change_places(self):
+        first, second = self.with_movements("1", "2")
+        self.core.set_info(self.piece, first, self.edition, InfoField.MOVEMENT, "暫時")
+        self.renumber((first, ""), (second, "1"), (first, "2"))
+        self.core.set_info(self.piece, first, self.edition, InfoField.MOVEMENT, "")
+        self.finish()
+        self.assert_in_place()
+
+    def test_a_score_put_in_after_the_numbers_moved(self):
+        """上一次傳的時候記著的資料夾，名稱給了別的樂章之後不能再用"""
+        first, second = self.with_movements("1", "2")
+        self.renumber((second, "3"))
+        self.finish()
+        self.renumber((first, "2"))
+        self.finish()
+        for movement in (first, second):
+            self.put_score(movement, "二胡")
+        self.finish()
+        self.assert_in_place()
+
+    def test_a_movement_twice_a_whole_piece_in_between(self):
+        for _time in range(2):
+            movement = self.core.set_info(self.piece, "", self.edition, InfoField.MOVEMENT, "水鄉綠野")
+            self.finish()
+            self.core.add_voice(self.piece, movement, f"琵琶{_time}")
+            self.put_score(movement, f"琵琶{_time}")
+            self.finish()
+            self.assert_in_place()
+            self.core.set_info(self.piece, movement, self.edition, InfoField.MOVEMENT, "")
+            self.finish()
+            self.assert_in_place()
+
+    def test_another_computer_knows_the_folder_too(self):
+        """記在譜庫目錄上：別台、重開之後都認得，不看名稱"""
+        first, second = self.with_movements("1", "2")
+        other = self.started("另一台")
+        for movement, number in ((second, "3"), (first, "2")):
+            other.set_info(self.piece, movement, self.edition, InfoField.NUMBER, number)
+        self.jobs.advance(60)
+        self.finish(other)
+        self.core.look()
+        self.finish()
+        for movement in (first, second):
+            self.put_score(movement, "二胡")
+        self.finish()
+        self.assert_in_place()
+
+    def test_a_library_from_before_is_told_apart_by_name_once(self):
+        """以前的版本沒有記是哪個資料夾：第一次照以前的名稱認，之後照 ID"""
+        first, second = self.with_movements("1", "2")
+        self.forget_folders()
+        self.core.stop()
+        self.core = self.started()
+        self.renumber((second, "3"), (first, "2"))
+        self.finish()
+        self.assert_in_place()
+        self.assertTrue(all(row["movement_folders"] for row in self.rows(SHEET_EDITIONS) if row["piece_id"] == self.piece))
+
+    def forget_folders(self) -> None:
+        """譜庫目錄上沒有記樂章的資料夾"""
+        lines = self.sheets.rows(SHEET_EDITIONS)
+        for number, line in enumerate(lines, start=1):
+            if number > 1 and any(line):
+                self.sheets.set_cell(SHEET_EDITIONS, self.sheets.cell_of(SHEET_EDITIONS, "樂章資料夾 ID", number), "")
+        self.sheets.touch()
+        self.core.look()
+        self.finish()
+
+
+class TestFoldersPeopleMade(RenamesTestCase):
+    """人自己建的資料夾、放到別處的檔不動"""
+
+    def test_what_was_put_elsewhere_stays_there(self):
+        folder = next(row["drive_folder_id"] for row in self.rows(SHEET_EDITIONS) if row["piece_id"] == self.piece)
+        mine = next(file_id for file_id, path in self.paths().items() if "梆笛" in path)
+        made = self.google.drive.add_folder("我放的", folder)
+        self.google.drive.rename_or_move(mine, add_parent=made, remove_parents=[folder])
+        movement = self.core.set_info(self.piece, "", self.edition, InfoField.MOVEMENT, "水鄉綠野")
+        self.finish()
+        self.assertEqual(self.google.drive.file(mine).parents, (made,))
+        self.assertFalse(self.google.drive.is_trashed(made))
+        self.assertIn("樂譜/春天/水鄉綠野/02-水鄉綠野-二胡.pdf", self.names())
+        self.core.set_info(self.piece, movement, self.edition, InfoField.MOVEMENT, "")
+        self.finish()
+        self.assertEqual(self.google.drive.file(mine).parents, (made,))
+        self.assertFalse(self.google.drive.is_trashed(made))
+
+    def test_a_movement_folder_somebody_put_a_file_in_is_kept(self):
+        movement = self.core.set_info(self.piece, "", self.edition, InfoField.MOVEMENT, "水鄉綠野")
+        self.finish()
+        folder = self.google.drive.file(next(iter(self.paths()))).parents[0]
+        self.google.drive.add_file("指法.pdf", folder, b"%PDF-1.4 mine")
+        self.core.set_info(self.piece, movement, self.edition, InfoField.MOVEMENT, "")
+        self.finish()
+        self.assertFalse(self.google.drive.is_trashed(folder))
+        self.assertEqual(self.names()[1], "樂譜/春天/01-春天-梆笛.pdf")
 
 
 class TestWhatFollows(RenamesTestCase):
@@ -115,6 +309,22 @@ class TestWhatFollows(RenamesTestCase):
         self.finish()
         self.assertEqual(self.names()[1], "樂譜/春天/01-春天-梆笛.pdf")
 
+    def test_every_combined_score_has_a_name_of_its_own_in_any_format(self):
+        def plan(edits):
+            """兩份還沒切的合併譜"""
+            for voices in ("梆笛 曲笛", "二胡 中胡"):
+                edits.add(SHEET_PARTS, {"edition_id": self.edition, "is_combined": "TRUE", "notes": voices, "md5": md5})
+        md5 = self.rows(SHEET_PARTS)[-1]["md5"]
+        self.core._change(plan)
+        self.finish()
+        for template in ("{序號}", "{序號}-{曲名}", "{聲部}"):
+            with self.subTest(template=template):
+                self.core.set_file_format(template)
+                self.finish()
+                self.assert_in_place()
+                self.assertEqual(len(set(self.names())), 5)
+                self.assertTrue(all(name.rsplit("/", 1)[1] != ".pdf" for name in self.names()))
+
     def test_movements_and_editions_have_folders_of_their_own(self):
         movements = self.with_places()
         movement = next(iter(movements))
@@ -165,6 +375,15 @@ class TestWhoseName(RenamesTestCase):
         self.finish()
         self.assertEqual((self.paths()[mine], self.paths()[other]), ("樂譜/四季/一號笛.pdf", "樂譜/四季/02-四季-二胡.pdf"))
 
+    def test_a_name_given_on_drive_stays_after_the_score_is_replaced(self):
+        mine = next(file_id for file_id, path in self.paths().items() if "梆笛" in path)
+        self.google.drive.call(mine, "一號笛.pdf")
+        self.put_score("", "梆笛")
+        self.finish()
+        self.edit(self.core, SHEET_PIECES, self.piece, title="四季")
+        self.finish()
+        self.assertEqual(self.paths()[mine], "樂譜/四季/一號笛.pdf")
+
     def test_a_file_pasted_on_the_sheet_keeps_its_name(self):
         other = self.started("另一台")
         part = self.core.view.piece(self.piece).voices[0].part_id
@@ -204,6 +423,30 @@ class TestWhoseName(RenamesTestCase):
         other = self.started("另一台")
         self.finish(other)
         self.assertEqual({file.id: file.name for file in self.google.drive.everything()}, files)
+
+    def test_the_first_time_this_version_opens_it_renames_nothing(self):
+        """以前的版本存的 catalog.json 沒有記過名稱：當成第一次看到"""
+        self.google.drive.rename_or_move(next(iter(self.paths())), name="00-春天-總譜（社團）.pdf")
+        lines = self.sheets.rows(SHEET_PARTS)
+        row = next(number for number, line in enumerate(lines, start=1) if "00-春天-總譜.pdf" in line)
+        self.sheets.set_cell(SHEET_PARTS, self.sheets.cell_of(SHEET_PARTS, "檔名", row), "00-春天-總譜（社團）.pdf")
+        self.sheets.touch()
+        self.core.look()
+        self.jobs.advance(60)
+        self.core.stop()
+        path = os.path.join(self._folders[self.core], "catalog.json")
+        with open(path, encoding="utf-8") as file:
+            stored = json.load(file)
+        del stored["named"], stored["renaming"]
+        with open(path, "w", encoding="utf-8") as file:
+            json.dump(stored, file, ensure_ascii=False)
+        files = {file.id: file.name for file in self.google.drive.everything()}
+        self.core = self.started()
+        self.finish()
+        self.assertEqual({file.id: file.name for file in self.google.drive.everything()}, files)
+        self.edit(self.core, SHEET_PIECES, self.piece, title="四季")
+        self.finish()
+        self.assertIn("樂譜/四季/00-四季-總譜.pdf", self.names())
 
     def test_an_older_name_follows_once_the_piece_changes(self):
         part = next(row for row in self.rows(SHEET_PARTS) if row["drive_file_id"].startswith("released-") and row["instrument_name"])
@@ -281,14 +524,13 @@ class TestInterrupted(RenamesTestCase):
                 self.assertEqual(self.names()[1], f"樂譜/{title}/01-{title}-梆笛.pdf")
 
     def test_changed_again_when_the_answer_never_came(self):
+        """改好了一份、沒收到回應就關掉，再開又改成別的：認得出那個名稱是自己取的"""
         self.edit(self.core, SHEET_PIECES, self.piece, title="四季")
-        self.google.fail_next(CatalogErrorKind.OFFLINE, times=0)
-        while not any("四季" in path for path in self.names()):
-            self.jobs.advance(1) if not self.jobs.busy else self.jobs.step()
+        names = self.power_off_after(next(file_id for file_id, path in self.paths().items() if "梆笛" in path))
+        self.assertIn("樂譜/春天/01-四季-梆笛.pdf", names)  # 資料夾還沒改
         self.edit(self.core, SHEET_PIECES, self.piece, title="春光")
-        self.core.stop()
-        self.core = self.started()
         self.finish()
+        self.assert_in_place()
         self.assertEqual(self.names()[1], "樂譜/春光/01-春光-梆笛.pdf")
 
     def test_what_cannot_be_renamed_is_told_and_does_not_keep_the_window_open(self):
@@ -296,9 +538,27 @@ class TestInterrupted(RenamesTestCase):
         self.edit(self.core, SHEET_PIECES, self.piece, title="四季")
         self.jobs.advance(60)
         status = self.core.status
-        self.assertEqual((status.unsent, [each.why for each in status.not_sent]), (0, [Why.NOT_RENAMED]))
-        self.assertEqual(status.not_sent[0].place.title, "四季")
+        self.assertEqual((status.unsent, {each.why for each in status.not_sent}), (0, {Why.NOT_RENAMED}))
+        self.assertEqual({(each.place.title, each.place.voice) for each in status.not_sent}, {("四季", ""), ("四季", "梆笛"), ("四季", "二胡")})
         self.google.drive.fail_renames = None
+        self.core.start()
+        self.finish()
+        self.assertEqual(self.names()[1], "樂譜/四季/01-四季-梆笛.pdf")
+
+    def test_one_that_may_not_be_renamed_does_not_hold_up_the_others(self):
+        mine = next(file_id for file_id, path in self.paths().items() if "梆笛" in path)
+        self.google.drive.locked.add(mine)
+        self.edit(self.core, SHEET_PIECES, self.piece, title="四季")
+        for _time in range(3):
+            self.jobs.advance(60)
+        self.assertEqual(self.names(), ["樂譜/四季/00-四季-總譜.pdf", "樂譜/四季/01-春天-梆笛.pdf", "樂譜/四季/02-四季-二胡.pdf"])
+        status = self.core.status
+        self.assertEqual([(each.why, each.place.voice) for each in status.not_sent], [(Why.NOT_RENAMED, "梆笛")])
+        self.assertEqual(status.unsent, 0)
+        requests = self.google.requests
+        self.jobs.advance(60)
+        self.assertEqual(self.google.requests, requests)
+        self.google.drive.locked.clear()
         self.core.start()
         self.finish()
         self.assertEqual(self.names()[1], "樂譜/四季/01-四季-梆笛.pdf")
@@ -309,6 +569,120 @@ class TestInterrupted(RenamesTestCase):
         self.edit(self.core, SHEET_PIECES, self.piece, title="四季")
         self.finish()
         self.assertEqual(self.names()[1], "樂譜/四季/01-四季-梆笛.pdf")
+
+
+class TestMovedHalfWay(RenamesTestCase):
+    """整首改成一個樂章、改回來，做到一半停住：不管是哪一台接著，最後都放對，樂章不在了的資料夾也丟掉"""
+
+    def become(self, name: str, core: CatalogCore = None) -> str:
+        """整首成為一個樂章，或唯一的樂章改名；空字串是改回整首。回傳樂章"""
+        core = core or self.core
+        places = core.view.piece(self.piece).places
+        return core.set_info(self.piece, places[0].id if places else "", self.edition, InfoField.MOVEMENT, name)
+
+    def test_every_request_fails_once(self):
+        """每一個請求各失敗一次：沒生效與回應沒收到，做到一半關掉再開"""
+        self.become("水鄉綠野")
+        start = self.google.requests
+        self.finish()
+        count = self.google.requests - start + 3
+        names = itertools.cycle(("", "水鄉綠野"))
+        for number, applied, reopen, _way in itertools.product(range(1, count + 1), (False, True), (False, True), range(2)):
+            name = next(names)
+            with self.subTest(number=number, applied=applied, reopen=reopen, name=name):
+                self.become(name)
+                self.google.fail_at(self.google.requests + number, CatalogErrorKind.OFFLINE, applied=applied)
+                self.jobs.advance(4)
+                if reopen:
+                    self.core.stop()
+                    self.core = self.started()
+                self.jobs.advance(120)
+                self.finish()
+                self.google.stop_failing()
+                self.assert_in_place()
+
+    def test_the_other_computer_goes_on_when_this_one_never_comes_back(self):
+        """這台寫進試算表之後就沒有再開：早就開著的、之後才第一次打開的都看得出來，接著搬"""
+        for name, after, is_new in itertools.product(("水鄉綠野", ""), ("寫好", "搬了一份", "搬了其中一份"), (False, True)):
+            with self.subTest(name=name, after=after, is_new=is_new):
+                self.become("" if name else "水鄉綠野")
+                self.finish()
+                other = None if is_new else self.started(f"另一台{name}{after}")
+                self.become(name)
+                if other is not None:
+                    other.stop()  # 看過之前的，這台搬的時候沒有開著
+                files = list(self.paths())
+                if after == "寫好":
+                    self.stop_before_moving(name)
+                else:
+                    self.power_off_after(*(files if after == "搬了一份" else files[1:2]), opens=False)
+                if other is None:
+                    other = self.started(f"另一台{name}{after}新的")
+                other.start()
+                self.jobs.advance(120)
+                self.finish(other)
+                self.core = other
+                self.assert_in_place()
+
+    def stop_before_moving(self, name: str) -> None:
+        """一寫進試算表就關掉，還沒動到 Drive"""
+        while [row["name"] for row in self.rows_of(SHEET_MOVEMENTS) if row["piece_id"] == self.piece] != ([name] if name else []):
+            self.assertTrue(self.jobs.one_more())
+        self.core.stop()
+
+    def test_both_at_once(self):
+        """兩台都看到要搬，同時搬：只有一個資料夾"""
+        other = self.started("另一台")
+        for name in ("水鄉綠野", "", "山歌"):
+            self.become(name)
+            for _time in range(200):
+                other.look()
+                if not self.jobs.one_more():
+                    break
+                if self.jobs.busy:
+                    self.jobs.step_newest()
+            for core in (self.core, other, self.core):
+                core.look()
+                self.jobs.advance(60)
+            self.finish()
+            self.finish(other)
+            self.assert_in_place()
+            self.assert_same_as_google(self.core)
+            self.assert_same_as_google(other)
+
+    def test_changed_back_while_the_folder_was_being_made(self):
+        """建好了資料夾、沒收到回應就改回整首：空的資料夾不留著"""
+        self.become("水鄉綠野")
+        made = self.google.drive.create_folder
+
+        def lost(*args, **kwargs):
+            """建好了，回應沒收到"""
+            made(*args, **kwargs)
+            self.google.drive.create_folder = made
+            raise CatalogError(CatalogErrorKind.OFFLINE, "lost")
+        self.google.drive.create_folder = lost
+        while self.google.drive.create_folder is lost:
+            self.assertTrue(self.jobs.one_more())
+        self.become("")
+        self.jobs.advance(120)
+        self.finish()
+        self.assert_in_place()
+
+    def test_two_folders_made_at_the_same_time_become_one(self):
+        """兩台各替同一個樂章建了一個：照先寫進試算表的，另一個裡面的搬過來"""
+        first, second = self.with_movements("1", "2")
+        other = self.started("另一台")
+        self.core.stop()
+        self.core = self.started()
+        for core, voice in ((self.core, "二胡"), (other, "二胡")):
+            movement = first if core is self.core else second
+            part = next(voice_.part_id for voice_ in core.view.piece(self.piece, movement).voices if voice_.name == voice)
+            self.replace_score(core, part, os.path.join(self.folder(f"{movement}{part}", "a.pdf"), "a.pdf"))
+        self.jobs.advance(120)
+        for core in (self.core, other, self.core):
+            core.look()
+            self.jobs.advance(60)
+        self.assert_in_place()
 
 
 class TestUndecided(RenamesTestCase):
@@ -347,6 +721,36 @@ class TestUndecided(RenamesTestCase):
         self.assertEqual(self.names(), ["樂譜/春天/二胡 02.pdf", "樂譜/春天/梆笛 01.pdf", "樂譜/春天/總譜 00.pdf"])
 
 
+class TestInTheBin(RenamesTestCase):
+    """人把資料夾丟進 Drive 的垃圾桶：拿回來之後跟著現在的名稱"""
+
+    def test_taken_out_by_putting_a_score_in(self):
+        folder = next(row["drive_folder_id"] for row in self.rows(SHEET_EDITIONS) if row["piece_id"] == self.piece)
+        self.google.drive.trash(folder)
+        self.edit(self.core, SHEET_PIECES, self.piece, title="四季")
+        self.finish()
+        self.core.add_voice(self.piece, "", "琵琶")
+        self.put_score("", "琵琶")
+        self.finish()
+        self.assertFalse(self.google.drive.is_trashed(folder))
+        self.assert_in_place()
+        self.assertEqual(self.names()[1], "樂譜/四季/01-四季-梆笛.pdf")
+
+    def test_taken_out_on_drive_and_opened_again(self):
+        folder = next(row["drive_folder_id"] for row in self.rows(SHEET_EDITIONS) if row["piece_id"] == self.piece)
+        self.google.drive.trash(folder)
+        self.edit(self.core, SHEET_PIECES, self.piece, title="四季")
+        self.finish()
+        requests = self.google.requests
+        self.jobs.advance(60)
+        self.assertEqual(self.google.requests, requests)
+        self.google.drive.take_out_of_trash(folder)
+        self.core.stop()
+        self.core = self.started()
+        self.finish()
+        self.assertEqual(self.names()[1], "樂譜/四季/01-四季-梆笛.pdf")
+
+
 class TestHowManyRequests(RenamesTestCase):
     """請求數"""
 
@@ -372,11 +776,8 @@ class TestHowManyRequests(RenamesTestCase):
 
     def test_closed_half_way_through_the_library_it_goes_on(self):
         self.core.set_file_format("{聲部} {序號}")
-        while not any(path.endswith("梆笛 01.pdf") for path in self.names()):
-            self.jobs.advance(1) if not self.jobs.busy else self.jobs.step()
-        self.core.stop()
-        self.jobs.advance(1)
-        self.core = self.started()
+        names = self.power_off_after(*self.paths())
+        self.assertEqual(sum("-春天-" in name for name in names), 2)
         self.finish()
         self.assertEqual(self.names(), ["樂譜/春天/二胡 02.pdf", "樂譜/春天/梆笛 01.pdf", "樂譜/春天/總譜 00.pdf"])
         self.assertEqual(self.core.view.file_format, "{聲部} {序號}")

@@ -234,9 +234,10 @@ class TestSending(EveryChange, GoogleCoreTestCase):
                 self.assertEqual(self.shown(self.started("另一台")), self.shown(core))
 
     def on_google(self) -> dict:
-        """Google 上的譜庫目錄現在的每一列；列的先後 Google 自己排，不比。檔名是泠靈取的，跟著改了沒有在 tests/test_catalog_renames.py"""
+        """Google 上的譜庫目錄現在的每一列；列的先後 Google 自己排，不比。檔名是泠靈取的，樂章的子資料夾丟掉之後再要是
+        另外建的，跟著改了沒有在 tests/test_catalog_renames.py"""
         return {sheet: {
-            row_id: {key: value for key, value in _plain(row).items() if key != "file_name"}
+            row_id: {key: value for key, value in _plain(row).items() if key not in ("file_name", "movement_folders")}
             for row_id, row in self.kept_on_google(sheet).items()
         } for sheet in CORE_SHEETS}
 

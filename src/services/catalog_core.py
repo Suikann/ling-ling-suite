@@ -49,7 +49,7 @@ from core.catalog_import import PieceImport, add_import
 from core.catalog_merge import Merged, without_base
 from core.catalog_models import WholeCatalog
 from core.catalog_reconcile import Reconciled, Tabs, reconciled
-from core.catalog_renames import given_names, rename_tasks, with_known_names, with_moved
+from core.catalog_renames import given_names, rename_tasks, with_known_names, with_moved, without_moved_home
 from core.catalog_scores import SeenContent, WantedScore, as_on_drive, same_scores, seen_contents, wanted_scores, with_contents
 from core.catalog_rows import Rows
 from core.catalog_state import CatalogState, rows_of, with_discarded
@@ -69,6 +69,7 @@ from core.catalog_view import CatalogView
 from core.club_settings import set_file_format
 from core.import_draft import ImportDraft
 from core.models import Headcount
+from core.movement_folder_steps import with_left_over
 from core.piece_edits import set_info
 from core.piece_info import InfoField
 from core.score_edits import remove_row
@@ -208,7 +209,7 @@ class CatalogCore(ScoreActions):
         self._uploads: Optional[ScoreUploads] = None
         self._trash: Optional[DriveTrash] = None
         self._renames: Optional[DriveRenames] = None
-        self._names, self._to_rename = DriveNames(), set()  # 每一首在 Drive 上該叫什麼；還要改名的是哪幾首
+        self._names = DriveNames()       # 每一首在 Drive 上該叫什麼
         self._given: Dict[str, str] = {}  # 打開之後這台電腦在 Drive 上取過的檔名（core/catalog_renames.py 的 with_known_names）
         self._page_counts: Dict[str, int] = {}  # 看過的譜有幾頁
         self._held = 0                   # 正在抄譜進來、還沒寫進譜庫的有幾件：這時不清譜檔
@@ -287,7 +288,7 @@ class CatalogCore(ScoreActions):
         status, failed = self._mirror.status, (*self._uploads.not_sent, *self._trash.not_back)
         not_renamed = self._renames.not_renamed
         unsent = self._unsent - {(SHEET_PARTS, each.place.part_id) for each in failed}
-        unsent |= {(SHEET_PIECES, piece_id) for piece_id in self._to_rename - {each.place.piece_id for each in not_renamed}}
+        unsent |= {(SHEET_PIECES, piece_id) for piece_id in self._renames.waiting}
         failed = (*failed, *not_renamed)
         trouble, to_choose = self._sending.trouble, len(self.elsewhere.to_choose)
         troubles = tuple(dict.fromkeys((*status.troubles, *((trouble,) if trouble else ()))))
@@ -903,9 +904,7 @@ class CatalogCore(ScoreActions):
         self._sending.expect(has_unsent, touched)
         self._uploads.want([each for each in uploads if each.file_id not in unseen])
         self._trash.want(tasks)
-        renames = [] if self._is_held else rename_tasks(state, self._base, self._names)
-        self._to_rename = {each.piece_id for each in renames}
-        self._renames.want(renames)
+        self._renames.want([] if self._is_held else rename_tasks(state, self._base, self._names))
 
     def _uploading(self) -> Set[str]:
         """正在傳的是哪幾個 Drive 檔"""
@@ -914,7 +913,7 @@ class CatalogCore(ScoreActions):
     def _after_upload(self) -> None:
         """一份傳完了，不管成不成：等它傳完才能丟、才能改名的，現在可以了"""
         self._trash.go_on()
-        self._renames.go_on()
+        self._renames.look_again()
         self._tell_status()
 
     @property
@@ -1151,6 +1150,7 @@ class CatalogCore(ScoreActions):
             self._store.save(state)
         else:
             state = self._store.save_read(state, base)
+        state = without_moved_home(self._state, with_left_over(state))
         self._state, self._base, self._view = state, base, view
         self._look_over()
         return not is_same

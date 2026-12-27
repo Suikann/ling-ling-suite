@@ -17,7 +17,8 @@
 from typing import Callable, Dict, Iterable, Mapping, Sequence, Tuple, Union
 
 from core.catalog_constants import (
-    CLUB_SETTING_FILE_NAMES, PERFORMANCE_STATUS_LABELS, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS,
+    CLUB_SETTING_FILE_NAMES, CLUB_SETTING_KEY, CLUB_SETTING_VALUE, PERFORMANCE_STATUS_LABELS, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS,
+    SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS,
     SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
 )
 from core.catalog_models import Part, is_true
@@ -60,7 +61,7 @@ _FIELDS: Mapping[str, Mapping[str, str]] = {
         "soloist": "soloist", **_NOTES,
     },
     SHEET_DURATIONS: {"seconds": "duration"},
-    SHEET_CLUB_SETTINGS: {"值": "setting"},
+    SHEET_CLUB_SETTINGS: {CLUB_SETTING_VALUE: "setting"},
     SHEET_SECTIONS: {"section": "section", "instrument": "instrument"},
     SHEET_CONCERTS: {"name": "concert", "date": "date", "venue": "venue", "keep": "keep", **_NOTES},
     SHEET_CONCERT_HEADCOUNTS: {**_HEADCOUNT, "part_id": "voice"},
@@ -130,7 +131,7 @@ class CatalogWords:
         if sheet == SHEET_SECTIONS:
             return row.get("instrument", "").strip() or _OTHER
         if sheet == SHEET_CLUB_SETTINGS:
-            name = SETTING_NAMES.get(row.get("鍵", ""))
+            name = SETTING_NAMES.get(row.get(CLUB_SETTING_KEY, ""))
             return phrase(f"elsewhere.setting.{name}") if name else _OTHER
         if sheet == SHEET_EDITIONS:
             return self._edition(row.get("id", ""))

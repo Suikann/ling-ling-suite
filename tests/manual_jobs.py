@@ -90,6 +90,19 @@ class ManualJobs:
         action()
         return lane
 
+    def one_more(self) -> bool:
+        """只做一件：排著的下一件；沒有時是下一個到時間的，時間跟著往前。都沒有了時回傳 False"""
+        if self._queued:
+            self.step()
+            return True
+        due = min(self._waiting, key=lambda entry: entry[0], default=None)
+        if due is None:
+            return False
+        self._waiting.remove(due)
+        self._now = max(self._now, due[0])
+        due[1]()
+        return True
+
     def finish(self) -> None:
         """排著的都做完，連同做的時候又排進來的"""
         for _number in range(_ENDLESS):

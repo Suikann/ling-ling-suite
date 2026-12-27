@@ -13,7 +13,7 @@ Google 上的譜庫跟這台電腦的這一份合在一起：兩邊各改了什�
 
     - 人數的三欄一起算
     - 登記的檔的三欄一起算，比的是內容（md5）；檔案 ID 與檔名是泠靈填的，兩邊都填了照 Google 的
-    - 版本的資料夾是泠靈填的，也是兩邊都填了照 Google 的
+    - 版本的資料夾是泠靈填的，也是兩邊都填了照 Google 的；樂章的子資料夾記在同一格，一個樂章一個樂章合（core/movement_folders.py）
     - 一處樂器表的順序整份算一格，樂章、曲目單與樂器對照也是：兩邊各加一列時兩列都在，兩邊都重排過才算改到同一格
     - 什麼時候、在哪裡改的（changed_at、changed_by）不比：這台電腦改了那一列而還沒送到的用自己的，其他照 Google
 
@@ -36,6 +36,7 @@ from core.catalog_constants import (
 from core.catalog_models import sort_order_key
 from core.catalog_rows import Row, Rows
 from core.catalog_trees import kept_trees
+from core.movement_folders import COLUMN as MOVEMENT_FOLDERS, merged_cell
 
 _HEADCOUNT = ("headcount_min", "headcount_max", "headcount_open_ended")
 # 要一起換的欄；沒列的一欄一格
@@ -172,7 +173,9 @@ class _Rules:
                 unsettled.append(keys)
         for key in self._filled:
             before, here, there = (row.get(key, "") for row in (old, mine, theirs))
-            if here != before and (there == before or not there):
+            if key == MOVEMENT_FOLDERS:
+                kept[key] = merged_cell(before, here, there)
+            elif here != before and (there == before or not there):
                 kept[key] = here
         if self._register:
             unsettled += self._register_merged(old, mine, theirs, kept, seen)

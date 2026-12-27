@@ -15,14 +15,13 @@
     uploads.want(wanted_uploads(state, base))
 """
 from functools import partial
-from typing import Callable, Dict, List, Optional, Protocol, Sequence, Set, Tuple
+from typing import Callable, List, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS
-from core.catalog_drive_names import movement_key, piece_names
+from core.catalog_drive_names import piece_names
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
-from core.catalog_renames import folder_names, ours, plain_folder, with_names_tried, with_new_folders
-from core.catalog_state import CatalogState
+from core.catalog_renames import folder_names, with_names_tried, with_new_folders
 from core.catalog_status import LackingScore, Why
 from core.catalog_unsent_scores import (
     Putting, ScoreUpload, folder_keys, putting, with_attempt, with_folder, with_ids, with_uploaded, without_file, without_folder,
@@ -33,6 +32,7 @@ from services.catalog_service import CatalogService
 from services.google_link import GoogleLink, Turn
 from services.jobs import Lane
 from services.local_catalog import LocalCatalog
+from services.movement_folders import UploadKeeper, placed_folder, tell_apart
 from services.score_queue import Refused, ScoreQueue
 
 _WHY = {
@@ -41,17 +41,6 @@ _WHY = {
 }
 # 「樂譜」要用的 ID 在 CatalogState.folders 的鍵；版本的是 core/catalog_unsent_scores.py 的 folder_keys
 _SCORES = "scores"
-
-
-class UploadKeeper(Protocol):
-    """記著要傳什麼的：譜庫核心"""
-
-    @property
-    def state(self) -> CatalogState:
-        """這台電腦現在的內容"""
-
-    def change(self, change: Callable[[CatalogState], CatalogState], turn: Turn) -> None:
-        """把現在的內容換成 change 交出來的，寫下；turn 已經不算數時什麼都不做，寫不進這台電腦時丟出 OSError"""
 
 
 class _FolderGone(Exception):
@@ -76,10 +65,8 @@ class ScoreUploads:
         self._wanted: Sequence[ScoreUpload] = ()
         self._queue = ScoreQueue(link, phrase("catalog.action.upload"), _WHY, self._ready, self._upload, changed)
         self._is_preparing = False
-        self._scores = ""                                      # 「樂譜」，這一輪看過了才有
-        self._folders: Set[str] = set()                        # 這一輪看過、放得進去的版本資料夾
-        self._subfolders: Dict[Tuple[str, str], str] = {}      # （版本的資料夾，樂章的子資料夾叫什麼）→ ID
-        self._subfolder_ids: Dict[Tuple[str, str], str] = {}   # 同上，要建時用的 ID
+        self._scores = ""                # 「樂譜」，這一輪看過了才有
+        self._folders: Set[str] = set()  # 這一輪看過、放得進去的資料夾：版本的，與樂章的子資料夾
 
     @property
     def not_sent(self) -> Tuple[LackingScore, ...]:
@@ -100,7 +87,7 @@ class ScoreUploads:
         """新的一輪：傳不上去的再試；拿著 lock 時呼叫"""
         self._queue.begin()
         self._is_preparing, self._scores = False, ""
-        self._folders, self._subfolders = set(), {}
+        self._folders = set()
 
     def resume(self) -> None:
         """停下來的可以再試了；沒傳的還在 _wanted 裡，不必做什麼"""
@@ -141,11 +128,8 @@ class ScoreUploads:
 
     def _folder_of(self, upload: ScoreUpload) -> str:
         """要放進哪個資料夾；還沒建好、還沒看過在不在時是空字串"""
-        if upload.folder_id not in self._folders:
-            return ""
-        if not upload.movement_folder:
-            return upload.folder_id
-        return self._subfolders.get((upload.folder_id, upload.movement_folder), "")
+        wanted = upload.subfolder_id if upload.movement_id else upload.folder_id
+        return wanted if {wanted, upload.folder_id} <= self._folders else ""
 
     # --- 準備：ID 與資料夾 ---
 
@@ -190,7 +174,7 @@ class ScoreUploads:
         return self._now(todo)
 
     def _keep_folder(self, turn: Turn, folder_id: str) -> None:
-        """記下這個版本資料夾放得進去"""
+        """記下這個資料夾放得進去"""
         with self._lock:
             if turn.is_current:
                 self._folders.add(folder_id)
@@ -212,12 +196,7 @@ class ScoreUploads:
                 *(key for edition_id in without_folder for key in folder_keys(edition_id)),
             )) if key not in state.folders
         ]
-        subfolders = [
-            each for each in dict.fromkeys((each.edition_id, each.movement_folder) for each in todo if each.movement_folder)
-            if each not in self._subfolder_ids
-        ]
-        ids = iter(service.drive_ids(len(files) + len(folders) + len(subfolders)))
-        self._subfolder_ids.update(zip(subfolders, ids))
+        ids = iter(service.drive_ids(len(files) + len(folders)))
         reserved = {"files": dict(zip(files, ids)), "folders": dict(zip(folders, ids))}
         self._keeper.change(partial(with_ids, **reserved), turn)
 
@@ -239,28 +218,16 @@ class ScoreUploads:
         )
 
     def _make_subfolders(self, turn: Turn, service: CatalogService, todo: Sequence[ScoreUpload]) -> None:
-        """樂章的子資料夾：已經有同名的，或還叫以前的名稱的就用它"""
-        wanted = {
-            (each.folder_id, each.movement_folder): each for each in self._now(todo)  # 版本的資料夾剛建好，要看新的
-            if not each.is_registered and each.movement_folder and each.folder_id
-        }
-        missing = {spot: each for spot, each in wanted.items() if spot not in self._subfolders}
-        if not missing:
-            return
-        keys = {spot: movement_key(each.edition_id, each.place.movement_id) for spot, each in missing.items()}
-        self._keeper.change(partial(with_names_tried, names={key: spot[1] for spot, key in keys.items()}), turn)
-        state, made = self._keeper.state, {}
-        for spot, each in missing.items():
-            key = keys[spot]
-            folder = service.place_subfolder(
-                *spot, self._subfolder_ids[(each.edition_id, each.movement_folder)],
-                lambda name, key=key: plain_folder(key, name) in ours(state, key),
-            )
-            with self._lock:
-                self._subfolders[spot] = folder.id
-            if folder.name == spot[1]:
-                made[key] = folder.name
-        self._keeper.change(partial(with_new_folders, names=made), turn)
+        """樂章的子資料夾：記著的那一個，沒有就建（services/movement_folders.py）"""
+        wanted = [
+            each for each in self._now(todo)  # 版本的資料夾剛建好，要看新的
+            if not each.is_registered and each.movement_id and each.folder_id and not self._folder_of(each)
+        ]
+        tell_apart(turn, service, self._keeper, dict.fromkeys(each.edition_id for each in wanted))
+        for edition_id, movement_id in dict.fromkeys((each.edition_id, each.movement_id) for each in wanted):
+            folder_id = placed_folder(turn, service, self._keeper, edition_id, movement_id)
+            if folder_id:
+                self._keep_folder(turn, folder_id)
 
     # --- 傳 ---
 
@@ -356,6 +323,4 @@ class ScoreUploads:
     def _forget_folder(self, upload: ScoreUpload, folder_id: str) -> None:
         """放不進去的資料夾：不再當成在，下次準備時看它還在不在、拿回來或重建"""
         with self._lock:
-            self._folders.discard(upload.folder_id)
-            self._subfolders = {spot: found for spot, found in self._subfolders.items() if found != folder_id}
-            self._subfolder_ids.pop((upload.edition_id, upload.movement_folder), None)
+            self._folders -= {upload.folder_id, folder_id}
