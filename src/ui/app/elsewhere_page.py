@@ -7,7 +7,6 @@
 
 上方的提示（notice）與最左欄的狀態帶人到這一頁；人已經在這一頁時不提示。背後收進別的時照現在的重畫，正在重打的那一格做完才換。
 """
-from datetime import datetime
 from typing import Any, Callable, List, Optional, Sequence, Tuple
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import QLayout, QWidget
