@@ -9,11 +9,15 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    CLUB_SETTING_FILE_NAMES, CLUB_SETTING_PUBLISHING_PLATFORM, CLUB_SETTING_SCORES_FOLDER, SHEET_CLUB_SETTINGS,
+    CLUB_SETTING_FILE_NAMES, CLUB_SETTING_KEY, CLUB_SETTING_PUBLISHING_PLATFORM, CLUB_SETTING_SCORES_FOLDER, CLUB_SETTING_VALUE,
+    SHEET_CLUB_SETTINGS,
 )
 from core.catalog_errors import CatalogErrorKind
+from core.catalog_state import CatalogState
 from core.catalog_steps import Area, Spot
+from core.catalog_unsent import acknowledged, taken_back
 from core.club_settings import BadFormat
+from core.constants import LOCALE_ZH_TW
 from core.file_name_format import DEFAULT_FORMAT, FormatProblem
 from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase
 
@@ -119,6 +123,14 @@ class TestOnGoogle(GoogleCoreTestCase):
                 self.jobs.advance(120)
                 self.assertEqual((core.view.file_format, core.status.to_choose, core.status.unsent), (before, 0, 0))
                 self.assertEqual(self.settings().get(CLUB_SETTING_FILE_NAMES, DEFAULT_FORMAT), before)
+
+    def test_undone_while_it_is_being_sent_the_row_goes_away(self):
+        """正在寫進去的時候復原：設定那一列要刪掉，不是留下空的一列"""
+        empty = CatalogState.empty(LOCALE_ZH_TW).rows
+        row = {CLUB_SETTING_FILE_NAMES: {CLUB_SETTING_KEY: CLUB_SETTING_FILE_NAMES, CLUB_SETTING_VALUE: SHORT}}
+        there = {**empty, SHEET_CLUB_SETTINGS: row}
+        self.assertEqual(taken_back(empty, empty, {SHEET_CLUB_SETTINGS: row}, there), empty)
+        self.assertEqual(acknowledged(empty, {SHEET_CLUB_SETTINGS: row}, there)[SHEET_CLUB_SETTINGS], row)
 
     def test_the_settings_the_core_does_not_keep_are_never_touched(self):
         self.write_setting(CLUB_SETTING_PUBLISHING_PLATFORM, "華夏國樂社")

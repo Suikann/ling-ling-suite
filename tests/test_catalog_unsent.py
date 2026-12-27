@@ -215,6 +215,12 @@ class TestScoreTakenOff(unittest.TestCase):
         back = with_merged(off, self.state(md5="m1").rows, self.state(md5="m1").rows, lambda _md5: False)
         self.assertEqual([upload.file_id for upload in wanted_uploads(back, None)], ["f1"])
 
+    def test_one_redone_to_before_it_was_registered_is_connected_again(self):
+        """放好、登記了之後復原，再重做：重做回來的是還沒登記的樣子，內容一樣，要接回那個檔"""
+        now = self.state(drive_file_id="f1", md5="m1")
+        again = with_changes(now, self.state(md5="m1").rows, now.rows, lambda _md5: True)
+        self.assertEqual([upload.file_id for upload in wanted_uploads(again, now.rows)], ["f1"])
+
     def test_a_score_replaced_before_it_went_up_is_sent_when_the_other_computer_puts_it_back(self):
         """這台放了 m1、還沒傳就換成 m2 傳上去；別台把 m1 那時的一列放回來：只有這台有 m1，由這台傳"""
         now, there = self.state(drive_file_id="f1", md5="m2"), self.state(md5="m1", changed_by="甲").rows

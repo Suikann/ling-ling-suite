@@ -131,7 +131,13 @@ def with_changes(
             known[_FILE + old["drive_file_id"]] = in_file or [old["md5"]]
     for part_id, part in rows[SHEET_PARTS].items():
         old = state.rows[SHEET_PARTS].get(part_id)
-        if part is old or not part["md5"] or old is not None and part["md5"] == old["md5"]:
+        if part is old or not part["md5"]:
+            continue
+        if old is not None and part["md5"] == old["md5"]:
+            if old["drive_file_id"] and not part["drive_file_id"] and part_id not in uploads:
+                # 重做成還沒登記的樣子，內容一樣：接回原本那個檔；它跟著譜給了別的聲部的，另外傳一份
+                is_taken = any(each["drive_file_id"] == old["drive_file_id"] for each in rows[SHEET_PARTS].values())
+                uploads[part_id] = "" if is_taken else old["drive_file_id"]
             continue
         if not part["drive_file_id"] and not is_here(part["md5"]):
             continue

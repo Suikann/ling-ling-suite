@@ -155,7 +155,7 @@ def taken_back(rows: Rows, base: Rows, sent: Rows, remote: Rows) -> Rows:
     for sheet, listed in sent.items():
         back = {
             row_id: {**remote[sheet][row_id], **dict.fromkeys(ours, "")} for row_id, row in listed.items()
-            if not row.get("id") and row_id not in rows[sheet] and row_id not in base[sheet] and row_id in remote[sheet]
+            if not row.get(SHEET_HEADERS[sheet][0]) and row_id not in rows[sheet] and row_id not in base[sheet] and row_id in remote[sheet]
             and (ours := _own_cells(sheet, row, remote[sheet][row_id]))
         }
         if back:
