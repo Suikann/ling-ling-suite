@@ -92,11 +92,6 @@ class OldLibraryPage(QWidget):
         """正在搬一個資料夾，還沒按「關閉」"""
         return bool(self._folder)
 
-    @property
-    def drafts(self) -> list:
-        """讀好、還可能要放的每一首：解開的壓縮檔要留著"""
-        return [draft for piece in self._library.pieces for draft in piece.drafts]
-
     def read(self, folder: str):
         """開始讀一個資料夾；上一個不搬了
 
@@ -128,7 +123,7 @@ class OldLibraryPage(QWidget):
     def close_folder(self):
         """按了「關閉」：不搬了，已經放進譜庫的留著"""
         self._let_go()
-        self._core.keep_unpacked(self._window.unfinished_drafts())
+        self._window.clear_unpacked()
         self.opened_changed.emit()
         self.closed.emit()
 
@@ -287,6 +282,7 @@ class OldLibraryPage(QWidget):
         """按了「看這首」"""
         piece = self._library.piece(key)
         if piece is not None:
+            piece.is_seen = True
             self.looking.emit(piece)
 
     def _order(self) -> Tuple[Any, ...]:

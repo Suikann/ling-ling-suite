@@ -28,7 +28,7 @@ from core.catalog_status import StatusKind, Why
 from core.catalog_steps import Area, Spot
 from core.catalog_take_back import ThrownEntry
 from core.disk_words import why_not_stored
-from core.import_draft import ImportBatch, ImportDraft
+from core.import_draft import ImportBatch
 from core.locale import phrase, set_locale, t
 from core.old_library import OldPiece
 from core.piece_info import InfoField
@@ -480,9 +480,9 @@ class AppWindow(QMainWindow):
         """把舊的譜庫裡勾著的一次放進去（CatalogPage.import_old）"""
         self._catalog.import_old(*given)
 
-    def unfinished_drafts(self) -> List[ImportDraft]:
-        """匯入到一半、還沒放進譜庫的（CatalogPage.kept_drafts）"""
-        return self._catalog.kept_drafts
+    def clear_unpacked(self):
+        """刪掉用不到的解開的壓縮檔（CatalogPage.clear_unpacked）"""
+        self._catalog.clear_unpacked()
 
     def _open_elsewhere(self):
         """到「別處改的」"""

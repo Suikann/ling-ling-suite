@@ -40,6 +40,8 @@ from core.voice_names import voice_key
 
 # 資料夾裡直接放著一首的檔，底下又有別的資料夾時，最多幾個還可能是同一首的（「望春風/舊版」）；再多就是放很多首的資料夾
 _MOST_INSIDE = 3
+# 一首的檔比這個多時，只有一份在譜庫裡的多半是每一首都放著的封面、說明，不算放過一部分
+_FEW = 2
 # 聲部名稱後面像是在說哪一版、不是哪個聲部的
 _VERSION_WORDS = r"新|舊|修正|修改|修訂|修|改|訂正|更正|校正|定稿|版|備份|副本|複製|複本|copy|new|old|final"
 _SAYS_VERSION = re.compile(rf"{_VERSION_WORDS}|v(?:er)?\.?\s*\d|\d", re.IGNORECASE)
@@ -77,6 +79,10 @@ class Reason(Enum):
     NO_TITLE = "no_title"          # 曲名被清掉了
     ROUND = "round"                # 資料夾裡還有別首
     INSIDE = "inside"              # 放在別首的資料夾裡
+
+
+# 為什麼要看一下：（原因，幾份，哪一首、哪個聲部）
+_Why = Tuple[Reason, int, str]
 
 
 class Known(NamedTuple):
@@ -171,6 +177,7 @@ class OldPiece:
         batch: 要放的，人在匯入頁改的就是它；放好了的、說不要的樂章不在裡面
         drafts: 讀到的每一個樂章，不管放好了沒有
         failure: 剛剛匯入時為什麼沒有放進去；沒有這回事時為 None
+        is_seen: 人單獨看過；打不開而當成不要的，看過就不再提
     """
 
     def __init__(self, plan: Plan, batch: ImportBatch):
@@ -181,6 +188,7 @@ class OldPiece:
         """
         self.plan, self.batch, self.drafts = plan, batch, tuple(batch.drafts)
         self.failure: Optional[Exception] = None
+        self.is_seen = False
         self._aside: Tuple[ImportDraft, ...] = ()  # 人說不要的樂章
         self._readable = {id(draft): {file.file.content for file in draft.files if file.file.content} for draft in self.drafts}
 
@@ -283,6 +291,7 @@ class OldLibrary:
         self.pieces: List[OldPiece] = []
         self._unchecked: Set[str] = set()
         self._checks_new = True
+        self._own: Dict[int, Tuple[tuple, Optional[_Why]]] = {}  # 哪一首（id）→ 上次只看它自己時為什麼要看一下
         self._asked: Dict[int, Tuple[CatalogView, tuple, Question, str]] = {}  # 哪一首（id）→ 上次問譜庫的
 
     def plan(self, plans: Sequence[Plan]) -> None:
@@ -331,11 +340,16 @@ class OldLibrary:
         """
         titles = {piece.id: piece.title.strip() for piece in view.pieces}
         placed = {piece.key for piece in self.pieces if piece.is_placed(known)}
-        named = self._named(placed)
+        named: Dict[str, List[_Named]] = {}  # 曲名 → 資料夾裡的哪幾首
+        for each in self._named():
+            for key in title_keys(each.wanted.title, each.wanted.form):
+                named.setdefault(key, []).append(each)
         seen: Dict[str, List[OldPiece]] = {}  # 內容 → 前面哪幾首有
         found = []
         for piece in self.pieces:
-            same = [other for other in named if other.key != piece.key and _is_same_title(piece.wanted, other.wanted)]
+            wanted = piece.wanted
+            alike_named = {each.key: each for key in title_keys(wanted.title, wanted.form) for each in named.get(key, ())}
+            same = [other for other in alike_named.values() if other.key != piece.key and not _is_told_apart(wanted, other.wanted)]
             place = _place_words(piece.plan.place, [other.place for other in same])
             if piece.key in placed:
                 found.append(Verdict(piece, Section.PLACED, place=place))
@@ -353,7 +367,7 @@ class OldLibrary:
                 found.append(Verdict(piece, Section.LOOK, *reason, place, alike, answers))
         return found
 
-    def _named(self, placed: Collection[str]) -> List["_Named"]:
+    def _named(self) -> List["_Named"]:
         """資料夾裡的每一首叫什麼、放在哪裡，連同還沒打開來看的：清單才不會讀到後面又變"""
         read = {piece.key: piece for piece in self.pieces}
         return [_Named(plan.key, read[plan.key].wanted if plan.key in read else plan.wanted, plan.place) for plan in self.plans]
@@ -363,15 +377,16 @@ class OldLibrary:
         now = draft.wanted, draft.about.choice
         before = self._asked.get(id(draft))
         if before is None or before[0] is not view or before[1] != now:
-            asked = view.question(*now)
-            alike = view.alike_pieces(now[0]) if asked.asks is Asks.NOTHING and not asked.pieces else ()
+            asked = view.question(*now) if now[1].piece_id or view.titles.has(now[0]) else Question(Asks.NOTHING)
+            is_other = asked.asks is Asks.NOTHING and not asked.pieces and view.titles.has_alike(now[0])
+            alike = view.alike_pieces(now[0]) if is_other else ()
             before = self._asked[id(draft)] = view, now, asked, alike[0].piece.piece.title.strip() if alike else ""
         return before[2], before[3]
 
     def _reason(
         self, piece: OldPiece, asked: Question, same: Sequence["_Named"], place: str, known: Known, titles: Mapping[str, str],
         seen: Mapping[str, Sequence[OldPiece]],
-    ) -> Optional[Tuple[Reason, int, str]]:
+    ) -> Optional[_Why]:
         """為什麼要看一下：（原因，幾份，哪一首、哪個聲部）；可以直接放時為 None
 
         Args:
@@ -392,13 +407,32 @@ class OldLibrary:
             return Reason.SAME_HERE, len(same) + 1, place
         contents = piece.contents
         kept = [known.contents[content] for content in contents if content in known.contents]
-        if kept:
+        if len(kept) > 1 or kept and len(contents) <= _FEW:
             return Reason.PARTLY, len(kept), titles.get(Counter(kept).most_common(1)[0][0], "")
         copy = next((other for other in seen.get(next(iter(contents), ""), ()) if contents <= other.contents), None)
         if copy is not None:
             return Reason.COPY, len(contents), copy.title
+        own = self._why_itself(piece, known)
+        if own is not None:
+            return own
+        if piece.failure is not None:  # 譜庫剛好變了；看得出是哪一種的上面說了
+            return Reason.NOT_PLACED, 0, ""
+        return (piece.plan.beside, 0, piece.plan.other) if piece.plan.beside else None
+
+    def _why_itself(self, piece: OldPiece, known: Known) -> Optional[_Why]:
+        """只看它自己的檔為什麼要看一下；看過而沒有改的不重看：一首讀好就重寫一次清單，每次都重看會頓"""
+        batch, files = piece.batch, piece.files
+        now = known.voices, piece.is_seen, piece.title, batch.is_suite, tuple(draft.movement for draft in batch.drafts), tuple(
+            (id(file), id(file.file), file.kind, file.voice, file.certain) for file in files)
+        before = self._own.get(id(piece))
+        if before is None or before[0] != now:
+            before = self._own[id(piece)] = now, self._look_itself(piece, known)
+        return before[1]
+
+    def _look_itself(self, piece: OldPiece, known: Known) -> Optional[_Why]:
+        """_why_itself 的內裡"""
         files, drafts, batch = piece.files, piece.batch.drafts, piece.batch
-        broken = sum(file.file.defect is not None for file in files)
+        broken = sum(file.file.defect is not None and not (piece.is_seen and file.kind is FileKind.SKIP) for file in files)
         if broken:
             return Reason.BROKEN, broken, ""
         repeated = next((file for draft in drafts for file in draft.repeated), None)
@@ -415,12 +449,7 @@ class OldLibrary:
         if batch.repeats_a_movement:
             return Reason.SAME_MOVEMENT, 0, ""
         others = {} if batch.is_suite else _titles_in(files)
-        if len(others) > 1:
-            return Reason.TITLES, len(others), ""
-        if piece.failure is not None:  # 譜庫剛好變了；看得出是哪一種的上面說了
-            return Reason.NOT_PLACED, 0, ""
-        return (piece.plan.beside, 0, piece.plan.other) if piece.plan.beside else None
-
+        return (Reason.TITLES, len(others), "") if len(others) > 1 else None
 
     def _is_strange(self, voice: str, known: Known) -> bool:
         """檔名寫了，但不像聲部的名稱：「0312」「scan001」；或不是認得的樂器、譜庫裡沒有，也只有這一首用到"""
@@ -451,12 +480,10 @@ def _instrument_of(voice: str) -> str:
     return voice_key(voice)[0]
 
 
-def _is_same_title(one: Wanted, other: Wanted) -> bool:
-    """同名、分不出來：兩邊都寫了而且不同的作曲家或編曲者才分得出來"""
-    if not title_keys(one.title, one.form) & title_keys(other.title, other.form):
-        return False
+def _is_told_apart(one: Wanted, other: Wanted) -> bool:
+    """同名的兩首分得出來：兩邊都寫了作曲家或編曲者，而且不同"""
     pairs = (text_key(one.composer), text_key(other.composer)), (text_key(one.arranger), text_key(other.arranger))
-    return not any(mine and theirs and mine != theirs for mine, theirs in pairs)
+    return any(mine and theirs and mine != theirs for mine, theirs in pairs)
 
 
 def _common(places: Sequence[Tuple[str, ...]]) -> Tuple[str, ...]:

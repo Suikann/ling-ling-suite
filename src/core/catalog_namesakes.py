@@ -334,6 +334,28 @@ def alike_pieces(find: Find, wanted: Wanted) -> List[Alike]:
     return sorted(found, key=lambda each: not each.is_same_title)
 
 
+class Titles:
+    """譜庫每一首的曲名：一次看很多首時先問它，不必問的就跳過，不替每一首都把整個譜庫看一遍"""
+
+    def __init__(self, find: Find):
+        """
+        Args:
+            find: 從哪裡取列
+        """
+        rows = find(SHEET_PIECES, "", ())
+        self._keys = frozenset(key for row in rows for key in title_keys(row["title"], row["form"]))
+        self._loose = frozenset(key for key in (loose_key(row["title"]) for row in rows) if len(key) >= _SHORTEST_ALIKE)
+
+    def has(self, wanted: Wanted) -> bool:
+        """有同名的（namesakes）"""
+        return bool(self._keys & title_keys(wanted.title, wanted.form))
+
+    def has_alike(self, wanted: Wanted) -> bool:
+        """有容易弄混的（alike_pieces）；連同名的都算"""
+        key = loose_key(wanted.title)
+        return len(key) >= _SHORTEST_ALIKE and any(key in other or other in key for other in self._loose)
+
+
 def _possible(found: Sequence[Namesake], composer: str) -> List[Namesake]:
     """同名的裡面可能是的
 

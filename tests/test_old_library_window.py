@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -16,8 +17,11 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
 from core.catalog_import import PieceImport, VoiceImport
+from core.import_draft import ScoreFile
 from core.locale import get_locale
 from services import old_library
+from services.catalog_core import CatalogCore
+from tests.failing_writes import SlowCopies
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.synthetic_pdfs import encrypted_pdf
 from tests.test_library_window import LibraryTestCase
@@ -287,6 +291,76 @@ class TestMovingIn(OldLibraryCase):
         self.wait_for(lambda: "讀了 0／2 首" in self.words_on(window), "開始讀")
         with mock.patch("ui.app.old_library_page.CLOSE_WAIT_SECONDS", 0.05):
             self.assertTrue(window.close())
+
+
+class TestWhileBusy(OldLibraryCase):
+    """讀很多、匯入很多的時候"""
+
+    def test_a_hundred_folders_while_the_window_still_works(self):
+        """一百個資料夾、兩千份：讀到一半就列得出來、按得到，每一下主執行緒自己都不會算很久"""
+        folder = os.path.join(self.outside, "舊譜庫")
+        voices = ("總譜", "梆笛", "曲笛", "新笛", "高音笙", "中音笙", "低音笙", "高音嗩吶", "中音嗩吶", "揚琴", "柳琴", "琵琶", "中阮", "大阮",
+                  "古箏", "高胡", "二胡", "中胡", "大提琴", "低音提琴")
+        for number in range(100):
+            place = os.path.join(folder, f"曲目{chr(0x4e00 + number * 37)}")
+            os.makedirs(place)
+            for voice in voices:
+                with open(os.path.join(place, f"{voice}.pdf"), "w", encoding="utf-8") as f:
+                    f.write(f"{number}{voice}")
+        read, half = [], threading.Event()
+        self.addCleanup(half.set)
+
+        def probed(path):
+            """讀到一半等畫面列出來，不靠哪邊剛好比較快"""
+            read.append(path)
+            if len(read) == 1000:
+                half.wait(30)
+            return ScoreFile(path, 2)
+        with mock.patch.object(old_library, "probed", probed):
+            window = self.start(folder)
+            used = []
+            while window._old._task is not None:
+                before = time.thread_time()
+                self.app.processEvents()
+                used.append(time.thread_time() - before)
+                if not half.is_set() and len(read) == 1000 and "讀了 49／100 首" in self.words_on(window):
+                    first = self.listed(window)[1][0]
+                    self.click_words(window, LIST, first)
+                    self.assertEqual(self.checks(window)[first], "沒有勾")
+                    half.set()
+                time.sleep(0.002)
+        self.assertEqual(self.listed(window)[0], ["認得出來的　100 首"])
+        self.assertTrue(half.is_set(), "讀到一半就要列得出來")
+        self.assertLess(max(used), 0.4)
+
+    def test_closing_while_importing_many(self):
+        """一次匯入好幾首到一半要關視窗：寫還有幾首，做完再關"""
+        self.files = SlowCopies()
+        self.addCleanup(self.files.release)
+        window = self.opened("月夜/二胡.pdf", "山歌/二胡.pdf")
+        self.click(window, "匯入 2 首")
+        self.assertFalse(window.close())
+        self.assertIn("還有 2 首沒匯入完", self.words_on(window))
+        self.click(window, "做完再關")
+        self.assertIn("2 首匯入完就關閉", self.words_on(window))
+        self.files.release()
+        self.wait_for(lambda: not window.isVisible(), "關閉")
+        self.assertEqual(sorted(piece.title for piece in self.open_core().view.pieces), ["山歌", "月夜"])
+
+    def test_the_catalog_is_changed_while_moving_in(self):
+        """換了另一個譜庫：同一個資料夾重新讀一次，放過了沒有看新的譜庫；單獨看到一半的不會留下兩份"""
+        window = self.opened("月夜/二胡.pdf", "山歌/二胡.pdf", "山歌/二胡 .pdf")
+        self.accept_all(window, 1)
+        self.click_words(window, LIST, "山歌", LOOK)
+        self.wait_for_import_page(window)
+        self.assertEqual(window._catalog.leave(), [])
+        other = CatalogCore(os.path.join(self.outside, "另一個譜庫"), self.files, get_locale())
+        with mock.patch.object(self.catalogs, "core", other):
+            window._old.change_catalog()
+            self.wait_read(window)
+            window._old._judge()
+            found = {each.piece.title: each.section.value for each in window._old._verdicts}
+        self.assertEqual(found, {"月夜": "ready", "山歌": "look"})
 
 
 class TestWhatWasSeenIsWhatHappens(OldLibraryCase):

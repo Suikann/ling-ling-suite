@@ -161,6 +161,20 @@ class TestSections(OldCase):
         self.core.import_piece(PieceImport("雅樂", "", "", (VoiceImport("石磬", ""),)))
         self.assertEqual({reason for _title, _section, reason in self.listed(library)}, {None})
 
+    def test_a_file_that_does_not_open_and_is_not_wanted(self):
+        """看不出是哪個聲部又打不開的先當成不要，也要讓人看到；看過之後，說不要的就不再擋"""
+        folder = self.old("破浪/梆笛.pdf", "破浪/二胡.pdf")
+        for name in ("01.pdf", "琵琶.pdf"):
+            with open(os.path.join(folder, "破浪", name), "wb") as f:
+                f.write(b"broken")
+        library = self.read(folder)
+        self.assertEqual(self.only(library).count, 2)
+        piece, = library.pieces
+        piece.is_seen = True
+        self.assertEqual(self.only(library).count, 1)
+        next(file for file in piece.files if file.voice == "琵琶").kind = FileKind.SKIP
+        self.assertEqual(self.only(library).section, READY)
+
     def test_mixed_versions_and_titles_are_looked_at(self):
         """同一個資料夾混著新舊版本、混著別首的，不先勾；線譜與簡譜是兩個聲部"""
         found = {each.piece.title: (each.reason, each.name) for each in self.verdicts(self.read(self.old(
@@ -243,6 +257,18 @@ class TestPlacedAlready(OldCase):
         numbered_pdf(os.path.join(folder, "0312", "琵琶.pdf"), "more")
         found = self.only(self.read(folder))
         self.assertEqual((found.section, found.reason, found.count, found.name), (LOOK, Reason.PARTLY, 2, "望春風"))
+
+    def test_one_shared_file_is_not_the_same_piece(self):
+        """只有一份一樣的（每一首都放著的說明頁）不算放過一部分，不必每一首都看"""
+        folder = self.old(
+            "月夜/二胡.pdf", "月夜/梆笛.pdf", "月夜/定音鼓.pdf", "山歌/高胡.pdf", "山歌/琵琶.pdf", "山歌/定音鼓.pdf",
+        )
+        shutil.copy(os.path.join(folder, "月夜", "定音鼓.pdf"), os.path.join(folder, "山歌", "定音鼓.pdf"))
+        library = self.read(folder)
+        library.check(next(piece.key for piece in library.pieces if piece.title == "山歌"), False)
+        self.take(library)
+        found = {title: section for title, section, _reason in self.listed(library)}
+        self.assertEqual(found, {"月夜": PLACED, "山歌": READY})
 
     def test_files_left_out_are_remembered(self):
         """匯入時說不要的那一份不會讓整首又冒出來；關掉再開也記得"""

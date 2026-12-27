@@ -593,13 +593,13 @@ class CatalogPage(QWidget):
             self._batch_of(draft).remove(draft)
         self._batches = [batch for batch in self._batches if batch.drafts]
         self._put_away = put_away
-        self._keep_unpacked()
+        self.clear_unpacked()
         self._check_told_read()
 
-    def _keep_unpacked(self):
+    def clear_unpacked(self):
         """刪掉用不到的解開的壓縮檔；正在讀的還沒有人說用不用得到，讀完再看"""
         if self._task is None:
-            self._core.keep_unpacked(self.kept_drafts)
+            self._core.keep_unpacked([*self._drafts, *self._put_away])
 
     def _import_order(self, order: ImportOrder):
         """按了「匯入譜庫」：抄進譜庫，做完看一起放進來的下一首，沒有時打開放好的那一首；人已經去看別首時不拉回來。已經有事在做時不做"""
@@ -681,11 +681,6 @@ class CatalogPage(QWidget):
         self._work(
             lambda watch: self._core.import_each(suites, watch, passed), lambda found, _is_free: done(found), "import.importing.at",
         )
-
-    @property
-    def kept_drafts(self) -> List[ImportDraft]:
-        """還沒匯入的，與剛取消、還拿得回來的：為它們解開的壓縮檔要留著"""
-        return [*self._drafts, *self._put_away]
 
     def _moving_with(self, batch: ImportBatch) -> Optional[OldPiece]:
         """這一批是搬舊的譜庫時單獨看的哪一首；不是時為 None"""
@@ -876,7 +871,7 @@ class CatalogPage(QWidget):
             """做成了"""
             close = settle(None)
             done(result, not task.was_busy)
-            self._keep_unpacked()
+            self.clear_unpacked()
             if close:
                 self._window.close_when_sent()
 
@@ -885,7 +880,7 @@ class CatalogPage(QWidget):
             error = task.error
             is_told = failed is None and not isinstance(error, Stopped)
             settle(Notice(self._failure(error), urgent=True) if is_told else None)
-            self._keep_unpacked()
+            self.clear_unpacked()
             if failed is not None:
                 failed(error)
             elif not is_told:
@@ -927,16 +922,25 @@ class CatalogPage(QWidget):
         if not self._importing or self._closing is not _Closing.NO or QGuiApplication.instance().isSavingSession():
             return True
         self._closing = _Closing.ASKED
-        self._window.set_notice(_CLOSING, Notice(phrase("import.closing", title=self._importing[0].title.strip()), (
+        self._window.set_notice(_CLOSING, Notice(self._closing_words("import.closing"), (
             (phrase("import.closing.wait"), self._close_when_done), (phrase("import.closing.now"), self._window.close),
         ), urgent=True))
         return False
+
+    def _closing_words(self, key: str) -> Phrase:
+        """關視窗時還沒匯入完的是哪一首；一次放好幾首時寫幾首
+
+        Args:
+            key: 只有一首時的字串鍵；好幾首的是它加上 .several
+        """
+        titles = {id(draft.about): draft.title.strip() for draft in self._importing}
+        return phrase(key, title=next(iter(titles.values()))) if len(titles) == 1 else phrase(f"{key}.several", count=len(titles))
 
     def _close_when_done(self):
         """選了「做完再關」"""
         self._closing = _Closing.WHEN_DONE
         self._window.set_notice(_CLOSING, Notice(
-            phrase("import.closing.waiting", title=self._importing[0].title.strip()),
+            self._closing_words("import.closing.waiting"),
             ((phrase("import.closing.now"), self._window.close),),
         ))
 
