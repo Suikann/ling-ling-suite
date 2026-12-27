@@ -47,9 +47,10 @@ class SheetEditor(QObject):
         rows.removing.connect(self._remove)
         rows.moved.connect(self._move)
         rows.menu_wanted.connect(self._open_menu)
+        rows.vanished.connect(lambda: window.say(phrase("library.voice.gone")))
         voices.adding.connect(self._add)
         voices.preset_chosen.connect(self._use_preset)
-        score.grouped.connect(self._set_section)
+        score.grouped.connect(self._group)
 
     def _do(self, change: Callable[[], Any], done: Callable[[Any], Any] = lambda _result: None):
         """改一次；沒做成時說原因，樂器表維持原本的樣子
@@ -67,6 +68,7 @@ class SheetEditor(QObject):
         else:
             self._window.set_notice(NOT_STORED, None)
             done(result)
+        self._voices.rows.settle()
 
     def _add(self, name: str):
         """新增一個聲部，接在選到的那一列後面，換它選到"""
@@ -92,6 +94,13 @@ class SheetEditor(QObject):
         self._do(
             lambda: self._core.set_section(part_id, section), lambda pieces: self._tell_section(voice, section, pieces),
         )
+
+    def _group(self, part_id: str, section: str):
+        """在看譜那一欄選了聲部組；人看著的那個聲部剛被別台刪掉、換成下一個時不選"""
+        if self._voices.rows.is_meant():
+            self._set_section(part_id, section)
+        else:
+            self._voices.pick(part_id)  # 選單回到還沒選
 
     def _tell_section(self, voice: VoiceEntry, section: str, pieces: int):
         """說這種樂器換到哪一組、有幾首一起換；沒有換組（pieces 是 0）時不說話

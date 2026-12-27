@@ -257,6 +257,7 @@ class VoiceRows(DrawnList):
     removing = Signal(str)                # 刪聲部
     moved = Signal(str, str, str)         # 換位置：分譜的編號，移到哪個聲部後面（最前面是空字串），哪個聲部組
     menu_wanted = Signal(str, QPoint)     # 開選單：分譜的編號，在清單的哪裡
+    vanished = Signal()                   # 人要改的那個聲部已經被別台刪掉，沒有做
 
     def __init__(self, candidates: Callable[[], Sequence[str]]):
         """
@@ -272,7 +273,9 @@ class VoiceRows(DrawnList):
         self._waiting: Any = None                              # 改到一半時背後換了內容，做完要重寫；選到的不在了就到這一列
         self._called = ""                                      # 同樣改到一半時有人要帶到這個聲部（復原），做完再去
         self._next: Optional[Tuple[str, Cell]] = None          # 收好這一格之後接著改哪一格
+        self._is_astray = self._is_refused = False             # 見 is_meant；按著不放的那個鍵剛剛沒有做
         self._clicking: Optional[Press] = None                 # 正在放開的這一下，是從哪裡按的
+        self._asked: Any = None                                # 右鍵按在哪一列；選單開了就不留
         self._carried, self._gaps, self._gap = "", [], 0       # 拿起來的聲部、放得下的地方、現在在第幾個
         self._homes: Set[int] = set()                          # 其中放下去等於沒有動的
         self._pointer = QPointF()
@@ -291,6 +294,7 @@ class VoiceRows(DrawnList):
         """
         is_same = self._piece is not None and place_of(self._piece) == place_of(piece)
         self._piece = piece
+        self._is_astray = is_same and (self._is_astray or self.chosen() != SCORE and self.voice(self.chosen()) is None)
         if is_same and self._is_busy():
             self._waiting = chosen
         else:
@@ -344,6 +348,22 @@ class VoiceRows(DrawnList):
     def voice(self, part_id: Any) -> Optional[VoiceEntry]:
         """分譜的編號是這個的聲部；總譜與不在的是 None"""
         return next((voice for voice in self._piece.voices if voice.part_id == part_id), None) if self._piece else None
+
+    def is_meant(self) -> bool:
+        """選到的是不是人選的那一個：原本的被別台刪掉、自己移到下一個時，第一次問不是，並說一聲（vanished）；看過了就算"""
+        is_astray, self._is_astray = self._is_astray, False
+        if is_astray:
+            self.vanished.emit()
+        return not is_astray
+
+    def settle(self):
+        """選到的那一個是這台電腦做了什麼才不見的，或已經說過了：接著的那一個就算人選的"""
+        self._is_astray = False
+
+    def pick(self, row: int):
+        """人選了這一列"""
+        self._is_astray = False
+        super().pick(row)
 
     def reveal(self, part_id: str):
         """選到這一列，它那一組收著就打開；人正拿著一列或改到一半時，做完再去"""
@@ -422,6 +442,7 @@ class VoiceRows(DrawnList):
     def mousePressEvent(self, event):
         """按標題與垃圾桶不換選到的列"""
         pressed = self._remember_press(event)
+        self._asked = self._last if event.button() == Qt.RightButton else None
         if pressed and (pressed.zone == "trash" or self.line(self._row_at(pressed.place)).heading):
             self.setFocus(Qt.MouseFocusReason)
         else:
@@ -468,10 +489,13 @@ class VoiceRows(DrawnList):
             self.pick(row)
 
     def contextMenuEvent(self, event: QContextMenuEvent):
-        """右鍵或鍵盤的選單鍵；鍵盤的開在那一列底下"""
+        """右鍵或鍵盤的選單鍵；鍵盤的開在那一列底下。Windows 放開右鍵才開，那裡已經不是按的那一列時不開"""
         is_keyboard = event.reason() == QContextMenuEvent.Keyboard
+        asked, self._asked = self._asked, None
         row = self.currentRow() if is_keyboard else self._row_at(QPointF(self.viewport().mapFromGlobal(event.globalPos())))
         if row < 0 or self.voice(self.line(row).key) is None:
+            return
+        if not self.is_meant() if is_keyboard else asked not in (None, self.line(row).key):
             return
         self.setCurrentRow(row)
         place = self.visualItemRect(self.item(row)).bottomLeft() + QPoint(look.PAD + look.BADGE_ROOM, 0) if is_keyboard else (
@@ -480,9 +504,9 @@ class VoiceRows(DrawnList):
         self.menu_wanted.emit(self.line(row).key, self.viewport().mapTo(self, place))
 
     def mouseDoubleClickEvent(self, event):
-        """連按兩下等於再按一下；垃圾桶不算，刪掉之後補上來的那一列不會跟著被刪"""
-        row = self._row_at(event.position())
-        if row < 0 or self._zone_at(row, event.position()) != "trash":
+        """連按兩下等於再按一下；中間換成別列的不算，垃圾桶也不算"""
+        place = event.position()
+        if self._is_at(self._last, place) and self._zone_at(self._row_at(place), place) != "trash":
             self.mousePressEvent(event)
 
     def _zone_at(self, row: int, place: QPointF) -> str:
@@ -508,10 +532,14 @@ class VoiceRows(DrawnList):
     def keyPressEvent(self, event):
         """F2 改名稱、Delete 刪掉、左右收合、按著 Alt 上下換位置；拿著的時候只認上下與 Esc（放回原處）"""
         row, key = self.currentRow(), event.key()
-        voice = self.voice(self.current_key())
+        voice, is_moving = self.voice(self.current_key()), event.modifiers() & Qt.AltModifier and key in (Qt.Key_Up, Qt.Key_Down)
+        if voice and not self._carried and (is_moving or key in (Qt.Key_F2, Qt.Key_Delete, Qt.Key_Backspace)):
+            self._is_refused = event.isAutoRepeat() and self._is_refused or not self.is_meant()
+            if self._is_refused:
+                return
         if self._carried and key == Qt.Key_Escape:
             self._drop_carried()
-        elif voice and event.modifiers() & Qt.AltModifier and key in (Qt.Key_Up, Qt.Key_Down):
+        elif voice and is_moving:
             if not self._carried:
                 self._pick_up(voice.part_id)
             self._step(1 if key == Qt.Key_Down else -1)

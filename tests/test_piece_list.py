@@ -172,6 +172,15 @@ class TestLettingGo(PieceListTestCase):
         self.assertEqual(self.titles(window)[1], "幻想曲《秦・兵馬俑》")
         self.assertEqual(self.chosen(window), ["幻想曲《秦・兵馬俑》"])
 
+    def test_the_second_of_two_clicks_does_not_open_what_came_up_in_between(self):
+        window = self.open_window()
+        pieces = self.drawn_list(window, "曲目")
+        place = self.place_in(pieces, "月兒高")
+        QTest.mouseClick(pieces.viewport(), Qt.LeftButton, pos=place)
+        self.do_something("一枝花")
+        self.click_again(pieces, place)
+        self.assertEqual(self.chosen(window), ["月兒高"])
+
     def test_the_same_piece_is_opened(self):
         window = self.open_window()
         pieces = self.drawn_list(window, "曲目")

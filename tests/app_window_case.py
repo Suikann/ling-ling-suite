@@ -275,3 +275,13 @@ class AppWindowTestCase(unittest.TestCase):
             self.app.processEvents()
         QTest.mouseRelease(viewport, Qt.LeftButton, pos=let_go or place)
         QTest.qWait(1)
+
+    def click_again(self, drawn: DrawnList, place: QPoint):
+        """連按兩下的第二下；第一下由測試先點，中間可以換掉清單的內容"""
+        viewport = drawn.viewport()
+        there = QPointF(viewport.mapToGlobal(place))
+        self.app.sendEvent(viewport, QMouseEvent(
+            QEvent.MouseButtonDblClick, QPointF(place), there, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+        ))
+        QTest.mouseRelease(viewport, Qt.LeftButton, pos=place)
+        QTest.qWait(1)

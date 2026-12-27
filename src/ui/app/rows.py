@@ -306,6 +306,7 @@ class DrawnList(QListView):
         super().__init__()
         self._name, self._follow, self._chosen, self._filling = name, follow, None, False
         self._pressed: Optional[Press] = None
+        self._last: Any = None  # 滑鼠最近一次按的是哪一列（key），左右鍵都算
         self._lines, self._painter = _Lines(self), painter(self)
         self.setModel(self._lines)
         self.setItemDelegate(self._painter)
@@ -475,13 +476,17 @@ class DrawnList(QListView):
         if pressed and event.button() == Qt.LeftButton and self._is_at(pressed.key, event.position()):
             self.click(self._row_at(event.position()), event.position())
 
+    def mouseDoubleClickEvent(self, event):
+        """連按兩下的第二下：還是剛剛按的那一列才算，中間清單可能重寫過"""
+        if self._is_at(self._last, event.position()):
+            super().mouseDoubleClickEvent(event)
+
     def _remember_press(self, event) -> Optional[Press]:
-        """記住滑鼠左鍵按在哪裡；按的是別的鍵，或那裡沒有列時為 None"""
+        """記住滑鼠按在哪一列；回傳的是左鍵的，按的是別的鍵、或那裡沒有列時為 None"""
         row, place = self._row_at(event.position()), event.position()
-        self._pressed = None
+        self._pressed, self._last = None, self.line(row).key if row >= 0 else None
         if event.button() == Qt.LeftButton and row >= 0:
-            key = self.line(row).key
-            self._pressed = Press(key, place, self._zone_at(row, place), key == self._chosen)
+            self._pressed = Press(self._last, place, self._zone_at(row, place), self._last == self._chosen)
         return self._pressed
 
     def _is_at(self, key: Any, place: QPointF) -> bool:

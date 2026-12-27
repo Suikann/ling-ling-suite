@@ -112,6 +112,7 @@ class VoiceList(QWidget):
 
     def pick(self, part_id: str):
         """選到分譜的這一列，跟人點的一樣；沒有這一列時不動"""
+        self.rows.settle()
         if self.rows.voice(part_id) is not None:
             self.rows.reveal(part_id)
             self._pick(part_id)
