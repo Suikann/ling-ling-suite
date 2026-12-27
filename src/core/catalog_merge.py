@@ -34,6 +34,7 @@ from core.catalog_constants import (
     SHEET_PERFORMANCES, STAMPS,
 )
 from core.catalog_models import sort_order_key
+from core.catalog_owners import owner_columns
 from core.catalog_rows import Row, Rows
 from core.catalog_trees import drop_left_behind, kept_trees
 from core.movement_folders import COLUMN as MOVEMENT_FOLDERS, merged_cell
@@ -103,6 +104,11 @@ def merged(base: Rows, local: Rows, remote: Rows, skipped: Collection[Place] = (
             conflicts += (Conflict(sheet, (row_id,), keys, is_mixed=rules.is_changed_besides(old, theirs, keys)) for keys in unsettled)
     for kept, deleted in ((local, remote), (remote, local)):
         for (sheet, row_id), *along in kept_trees(base, kept, deleted, _is_changed, skipped):
+            # 分譜在哪個樂章，跟著那個樂章留不留一起選
+            conflicts = [
+                each for each in conflicts
+                if (each.sheet, each.row_ids[0]) not in along or not {*each.keys} & {*owner_columns(each.sheet)}
+            ]
             conflicts.append(Conflict(sheet, (row_id,), along=tuple(along)))
             for name, each in conflicts[-1].places:
                 _set_row(rows[name], each, local[name].get(each))

@@ -222,6 +222,28 @@ class TestDeletedAsAWhole(unittest.TestCase):
             part = both.rows[SHEET_PARTS]["t1"]
             self.assertEqual((both.conflicts, both.rows[SHEET_MOVEMENTS], part["movement_id"], part["notes"]), ((), {}, "", "改過的"))
 
+    def test_a_part_put_in_different_movements_is_one_question_and_keeps_what_else_changed(self):
+        """這裡把整首改成一個樂章；那邊看到之後改成另一個樂章、刪掉這一個，也改了那一份的備註：只問那個樂章留不留，選了哪一邊，備註都在"""
+        song = {"pieces": {"p1": {"title": "春天"}}, "editions": {"e1": {"piece_id": "p1"}}}
+        first, second = {"m1": {"piece_id": "p1", "name": "這裡的"}}, {"m2": {"piece_id": "p1", "name": "那邊的"}}
+        part = {"edition_id": "e1", "md5": "原本的"}
+        here = whole(**song, movements=first, parts={"t1": {**part, "movement_id": "m1", "status": "這裡改的"}})
+        there = whole(**song, movements=second, parts={"t1": {**part, "movement_id": "m2", "notes": "那邊改的", "md5": "那邊換的"}})
+        for base in (whole(**song, movements=first, parts={"t1": part}), whole(**song, movements=first)):
+            both = merged(base, here, there)
+            conflict, *others = [each for each in both.conflicts if "md5" not in each.keys]
+            self.assertEqual((conflict.row_ids, conflict.keys, others), (("m1",), (), []))
+            for use_theirs, movement in ((False, "m1"), (True, "m2")):
+                with self.subTest(base=len(base[SHEET_PARTS]), use_theirs=use_theirs):
+                    chosen = answered(conflict, use_theirs, both.rows, both.base)
+                    again = merged(chosen.base, chosen.rows, there)
+                    self.assertEqual([each for each in again.conflicts if "md5" not in each.keys], [])
+                    now = again.rows[SHEET_PARTS]["t1"]
+                    self.assertEqual((now["movement_id"], now["notes"], now["status"]), (movement, "那邊改的", "這裡改的"))
+                    self.assertIn(movement, again.rows[SHEET_MOVEMENTS])
+                    if base[SHEET_PARTS]:
+                        self.assertEqual(now["md5"], "那邊換的")
+
     def test_what_is_taken_from_there_comes_with_what_it_belongs_to(self):
         """收下的那一列，它屬於的那一列在這之後被這台刪掉了：一起放回來。樂章兩邊都沒有了的，分譜照樣在"""
         song = {

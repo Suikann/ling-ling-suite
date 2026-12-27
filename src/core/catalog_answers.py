@@ -7,6 +7,8 @@
     - 留著這台電腦的：上次同步時的樣子換成 Google 上的，兩份的差就是要送出去的
     - 改用 Google 上的：這台電腦的也換成 Google 上的，連同它們屬於的、這台電腦後來刪掉的
 
+樂章留不留連同兩邊都還在的分譜一起問時，選的只是它在哪個樂章；它別的格照平常合，不整列換成一邊的。
+
 選過又復原的（is_asked_again），上次同步時的樣子已經是對的，不必再換。
 
 使用範例：
@@ -18,7 +20,7 @@ from typing import Dict, NamedTuple, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Conflict, Place, is_same_at
 from core.catalog_merge import merged, ordering
-from core.catalog_owners import OWNED_SHEETS, owners_of
+from core.catalog_owners import OWNED_SHEETS, owner_columns, owners_of
 from core.catalog_rows import Row, Rows
 from core.catalog_steps import Answer
 
@@ -38,28 +40,46 @@ def answered(conflict: Conflict, use_theirs: bool, rows: Rows, base: Rows) -> Ch
         rows: 這台電腦現在的內容
         base: 上次同步時的樣子
     """
-    new_base = base if conflict.is_asked_again else _with_theirs(conflict, base)
+    gone = {place for place in conflict.places if conflict.their_row(place) is None}
+    shared = _shared(conflict, rows, gone if use_theirs else set())
+    new_base = base if conflict.is_asked_again else _with_theirs(conflict, base, shared)
     if not use_theirs:
         return Chosen(rows, new_base)
     order = ordering(conflict.sheet)
     if order is not None and conflict.keys == (order.key,):
         return Chosen(_in_their_order(conflict, order.key, rows), new_base)
-    new_rows = _with_theirs(conflict, rows)
+    new_rows = _with_theirs(conflict, rows, shared)
     if conflict.keys:
         return Chosen(new_rows, new_base)
-    gone = {place for place in conflict.places if conflict.their_row(place) is None}
     if gone:
         new_rows = _without_orphans(new_rows, gone)
     return Chosen(_with_owners(new_rows, base, [place for place in conflict.places if place not in gone]), new_base)
 
 
-def _with_theirs(conflict: Conflict, rows: Rows) -> Rows:
-    """有關的那幾格（整列的是整列）換成 Google 上的"""
+def _shared(conflict: Conflict, rows: Rows, gone: Set[Place]) -> Set[Place]:
+    """一起問的整列裡，兩邊都還在、選了之後也還在的；跟著 gone 拿掉的不算"""
+    if conflict.keys:
+        return set()
+    theirs = {(sheet, row_id): conflict.their_row((sheet, row_id)) for sheet, row_id in conflict.places if row_id in rows[sheet]}
+    return {place for place, row in theirs.items() if row is not None and gone.isdisjoint(owners_of(place[0], row))}
+
+
+def _with_theirs(conflict: Conflict, rows: Rows, shared: Set[Place]) -> Rows:
+    """有關的那幾格（整列的是整列）換成 Google 上的
+
+    Args:
+        conflict: 哪一處
+        rows: 要換的那一份
+        shared: 整列的裡面兩邊都還在的：只換屬於誰，其他的格不動；rows 裡沒有它時其他的格是空白的，當成不知道
+    """
     result: Dict[str, Dict[str, Row]] = {}
     for sheet, row_id in conflict.places:
         found, theirs = result.setdefault(sheet, dict(rows[sheet])), conflict.their_row((sheet, row_id))
         if theirs is None:
             found.pop(row_id, None)
+        elif (sheet, row_id) in shared:
+            unknown = {**dict.fromkeys(theirs, ""), "id": row_id}
+            found[row_id] = {**found.get(row_id, unknown), **{key: theirs[key] for key in owner_columns(sheet)}}
         elif conflict.keys and row_id in found:
             found[row_id] = {**found[row_id], **{key: theirs[key] for key in conflict.keys}}
         elif not conflict.keys:

@@ -162,6 +162,8 @@ def with_kept_scores(state: CatalogState, conflict: Conflict, is_here: Callable[
         conflict: 選的那一處
         is_here: 同 with_changes
     """
+    if not conflict.keys:
+        return state  # 整列的裡面，兩邊都還在的分譜只是一起問在哪個樂章，譜照平常合
     uploads, known = dict(state.uploads), dict(state.known_on_drive)
     for sheet, part_id in conflict.places:
         part, theirs = state.rows[sheet].get(part_id), conflict.their_row((sheet, part_id))

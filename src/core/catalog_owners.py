@@ -51,6 +51,11 @@ def owner_of(sheet: str, row: Mapping[str, str]) -> Optional[Place]:
     return next(iter(owners_of(sheet, row)), None)
 
 
+def owner_columns(sheet: str) -> Tuple[str, ...]:
+    """這張工作表的一列屬於誰，寫在哪幾欄；沒有主人的是空的"""
+    return tuple(column for column, _parent in _OWNERS.get(sheet, ()))
+
+
 def uses_of(sheet: str, row: Mapping[str, str]) -> List[Tuple[str, Place]]:
     """一列只是用到的（欄，哪一列）；空白的不算"""
     return [(column, (parent, row[column])) for column, parent in _USES.get(sheet, ()) if row[column]]
