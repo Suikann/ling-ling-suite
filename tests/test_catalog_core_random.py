@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-兩台電腦亂做一通：改、匯入、換譜、刪、改回去、關掉、當掉，請求隨時失敗或沒收到回應
+兩台電腦亂做一通：改、匯入、換譜、刪、一次做好幾件、復原、重做、關掉、當掉，請求隨時失敗或沒收到回應
 
     - 各做各的：兩台不改同一處。做過的一件都不能不見，刪掉的不能回來，最後兩台跟 Google 一模一樣
     - 改到同一處：沒有看過別台的就改掉的，兩邊的都要說得出來；跟 Google 不同的就是要人選的那幾處，沒有上面的列不能留在譜庫
@@ -26,9 +26,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.catalog_conflicts import undecided
 from core.catalog_constants import NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES, STAMPS
 from core.catalog_errors import CatalogErrorKind
-from core.catalog_rows import Rows, numbered_records
+from core.catalog_rows import Rows
 from core.catalog_status import StatusKind
-from core.catalog_owners import owners_of
 from tests.catalog_core_case import GoogleCoreTestCase, score_folder
 from tests.failing_writes import Crash, CrashingWrites
 from tests.synthetic_pdfs import numbered_pdf
@@ -53,8 +52,8 @@ class Computer:
 
     # 做法 → 多常做；沒有寫在這裡的（背後往下做、過一會兒、請求失敗）由 Round 做
     ACTIONS = {
-        "edit": 4, "add_piece": 1, "replace_score": 2, "remove_voice": 1, "remove_piece": 1, "undo": 3, "reopen": 1, "crash": 1,
-        "look": 1,
+        "edit": 4, "add_piece": 1, "replace_score": 2, "add_voice": 1, "move_voice": 1, "remove_voice": 1, "remove_piece": 1,
+        "several": 2, "undo": 4, "redo": 2, "reopen": 1, "crash": 1, "look": 1,
     }
 
     def __init__(self, case: "Round", name: str, columns: Sequence[str], is_mine: Callable[[int], bool], shares: bool = False):
@@ -73,7 +72,6 @@ class Computer:
         self._parts = {part_id for number, part_id in enumerate(self.rows[SHEET_PARTS]) if is_mine(number)}
         self.expected: Dict[Tuple[str, str, str], str] = {}  # 人在這一台寫的最後一次
         self.removed: Set[Tuple[str, str]] = set()
-        self._done: List[List[Changed]] = []                 # 可以改回去的
 
     @property
     def rows(self) -> Rows:
@@ -121,11 +119,35 @@ class Computer:
             whole = self._case.whole_piece(self.core, self._chance.choice(pieces))
             self._remove(*((sheet, row["id"]) for sheet, row in reversed(whole)))
 
+    def add_voice(self, _step: int) -> None:
+        """在一份自己的分譜旁邊新增一個還沒有譜的聲部"""
+        if self.scores:
+            part = self.rows[SHEET_PARTS][self._chance.choice(self.scores)]
+            piece_id = self.rows[SHEET_EDITIONS][part["edition_id"]]["piece_id"]
+            self._do(lambda: self.core.add_voice(piece_id, part["movement_id"], "中胡", part["id"]))
+
+    def move_voice(self, _step: int) -> None:
+        """把自己的一個聲部移到最前面；兩台都改同一首的順序算改到同一格，各做各的時候只動自己匯入的"""
+        parts = [part_id for part_id in self.scores if self._shares or self._piece_of(part_id) not in self._pieces]
+        if parts:
+            part_id = self._chance.choice(parts)
+            voice = next((each for each in self.core.view.piece(self._piece_of(part_id)).voices if each.part_id == part_id), None)
+            if voice is not None:  # 總譜不在樂器表裡
+                self._do(lambda: self.core.move_voice(part_id, "", voice.section))
+
+    def several(self, step: int) -> None:
+        """一次做好幾件，復原時算一步"""
+        with self.core.one_step():
+            for _time in range(self._chance.randint(2, 4)):
+                getattr(self, self._chance.choice(("edit", "replace_score", "add_voice", "remove_voice", "remove_piece")))(step)
+
     def undo(self, _step: int) -> None:
-        """改回上一次做的之前：刪掉的以原本的編號放回去，那之後又改過的格子不動；泠靈填的不改回去"""
-        if self._done:
-            changes = self._done.pop()
-            self._do(lambda: self.core._change(lambda edits: self._put_back(edits, changes)), keep=False)
+        """復原一步"""
+        self._do(self.core.undo, is_new=False)
+
+    def redo(self, _step: int) -> None:
+        """重做一步"""
+        self._do(self.core.redo, is_new=False)
 
     def reopen(self, _step: int) -> None:
         """關掉再開"""
@@ -169,8 +191,13 @@ class Computer:
         for sheet, row_id in self.removed:
             self._case.assertNotIn(row_id, rows[sheet], f"{when}：{self.name}刪掉的又回來了 {sheet}")
 
-    def _do(self, action: Callable[[], object], keep: bool = True) -> List[Changed]:
-        """做一件事，記下改了什麼，做到一半當掉的也記；keep 是之後改得回去"""
+    def _piece_of(self, part_id: str) -> str:
+        """一份分譜是哪一首的"""
+        rows = self.rows
+        return rows[SHEET_EDITIONS][rows[SHEET_PARTS][part_id]["edition_id"]]["piece_id"]
+
+    def _do(self, action: Callable[[], object], is_new: bool = True) -> List[Changed]:
+        """做一件事，記下改了什麼，做到一半當掉的也記；is_new 是人打的新的值，不是改回去的"""
         before, crash = self.rows, None
         try:
             action()
@@ -182,7 +209,7 @@ class Computer:
             for sheet in NUMBERED_SHEETS for row_id in dict.fromkeys((*before[sheet], *after[sheet]))
             if before[sheet].get(row_id) != after[sheet].get(row_id)
         ]
-        self._case.live.note(changes, is_new=keep)
+        self._case.live.note(changes, is_new=is_new)
         for change in changes:
             row = change.sheet, change.row_id
             if change.after is None:
@@ -194,8 +221,6 @@ class Computer:
                 (*row, key): value for key, value in change.after.items()
                 if key not in FILLED and (change.before is None or change.before[key] != value)
             })
-        if keep and changes:
-            self._done.append(changes)
         if crash is not None:
             raise crash
         return changes
@@ -203,28 +228,6 @@ class Computer:
     def _remove(self, *targets: Tuple[str, str]) -> None:
         """刪掉這幾列（工作表，編號）"""
         self._do(lambda: self._case.remove(self.core, *targets))
-
-    def _put_back(self, edits, changes: Sequence[Changed]) -> None:
-        """把 changes 改回去；別台把上面的整首刪掉了的，沒有地方放，不放回去"""
-        rows = self.rows
-        there = {(sheet, row_id) for sheet, found in rows.items() for row_id in found} | {each[:2] for each in changes}
-        for sheet, row_id, before, after in changes:
-            number, now = _numbers(edits, sheet).get(row_id), rows[sheet].get(row_id)
-            if before is None:
-                if number is not None:
-                    edits.delete(sheet, number)
-            elif after is None:
-                if number is None and all(each in there for each in owners_of(sheet, before)):
-                    edits.add(sheet, before)
-            elif now is not None:
-                for key in before:
-                    if key not in FILLED and before[key] != after[key] and now[key] == after[key]:
-                        edits.set(sheet, number, key, before[key])
-
-
-def _numbers(edits, sheet: str) -> Dict[str, int]:
-    """一張工作表的編號 → 列號"""
-    return {record["id"]: number for number, record in numbered_records(edits.tables[sheet], sheet)}
 
 
 class Live:
