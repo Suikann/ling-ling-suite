@@ -237,7 +237,8 @@ def _movement_of(turn: Turn, piece_id: str, text: str) -> Optional[str]:
 
 
 def _take_headcounts(turn: Turn, groups: Groups, other_voices: Collection[str]) -> None:
-    """收進這場人數；看不懂的從 groups 拿掉。換了曲目、版本或樂章的，原本那幾個聲部的不留
+    """收進這場人數；看不懂的從 groups 拿掉。換了曲目、版本或樂章的，原本那幾個聲部的不留；頁上寫不出來的（聲部刪掉了、還拿得回來）
+    照樣留著
 
     Args:
         turn: 這次收進
@@ -251,8 +252,13 @@ def _take_headcounts(turn: Turn, groups: Groups, other_voices: Collection[str]) 
     for performance in content.performances:
         voices = content.stage_voices(performance)
         if performance.id in typed:
+            shown = {voice.part_id for voice in voices}
+            unseen = {} if performance.id in other_voices else {
+                part_id: count for part_id, count in content.stage_headcounts.get(performance.id, {}).items() if part_id not in shown
+            }
             try:
-                put_stage_headcounts(turn.edits, performance.id, read_headcounts(str(typed[performance.id].value), voices))
+                chosen = read_headcounts(str(typed[performance.id].value), voices)
+                put_stage_headcounts(turn.edits, performance.id, {**unseen, **chosen})
             except ValueError:
                 turn.refuse(typed[performance.id])
                 del groups[(performance.id, "headcount")]

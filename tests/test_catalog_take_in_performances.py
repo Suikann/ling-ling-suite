@@ -277,6 +277,13 @@ class TestConcerts(PerformancesTestCase):
         self.open()
         self.assertEqual(self.headcounts(), [("s1", "t2", "8")])
 
+    def test_headcounts_of_a_deleted_voice_are_still_there_when_it_comes_back(self):
+        """頁上寫不出已經刪掉的聲部，改了別的聲部也不能把它的清掉"""
+        add_row(self.google, SHEET_CONCERT_HEADCOUNTS, id="h9", performance_id="s1", part_id="刪掉的", headcount_min="3")
+        self.write("s1", 這場人數="梆笛 不用")
+        self.open()
+        self.assertEqual(self.headcounts(), [("s1", "刪掉的", "3"), ("s1", "t1", "0")])
+
     def test_headcounts_that_cannot_be_read_stay_and_turn_red(self):
         self.write("s1", 這場人數="梆笛 不用、嗩吶 2")
         self.open()
