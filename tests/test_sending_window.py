@@ -37,6 +37,7 @@ class SendingWindowTestCase(GoogleWindowTestCase):
     def setUp(self):
         super().setUp()
         self.window = self.signed_in_window()
+        self.catalogs.core.mark_seen()  # 那個譜庫本來就有一格看不懂的，上方不必再說
         self.click(self.window, "譜庫")
 
     def import_song(self, window: AppWindow = None, title: str = "將進酒"):
@@ -188,7 +189,7 @@ class TestBothChanged(SendingWindowTestCase):
         sheets.set_cell(SHEET_PIECES, sheets.cell_of(SHEET_PIECES, "備註", numbers[piece]), "別台改的")
         self.wait()
         panel = self.open_panel(self.window, "有要選的")
-        self.assertIn("有 1 處別台電腦也改了，先照這台電腦的", self.words_on(panel))
+        self.assertIn("還有 1 處要選", self.words_on(panel))
         self.assertFalse(self.button_there(panel, "再試一次"))
         panel.close()
         self.assertTrue(self.window.close(), "等也不會傳完，不用等")

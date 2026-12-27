@@ -60,17 +60,19 @@ class NoticeBar(QWidget):
         """
         if notice is None:
             self._dismissed.discard(key)
-        old = self._lines.pop(key, None)
+        old = self._lines.get(key)
         if old:
             self._stack.removeWidget(old)
             old.hide()
             old.deleteLater()
         if notice is not None and key not in self._dismissed:
-            line = self._line(key, notice)
+            line = self._lines[key] = self._line(key, notice)  # 換掉的留在原本的先後
             line.setProperty("rank", notice.rank)
-            above = [each for each in self._lines.values() if each.property("rank") <= notice.rank]
-            self._lines = dict(sorted({**self._lines, key: line}.items(), key=lambda each: each[1].property("rank")))
-            self._stack.insertWidget(len(above), line)
+            self._lines = dict(sorted(self._lines.items(), key=lambda each: each[1].property("rank")))
+            self._stack.insertWidget(list(self._lines).index(key), line)
+            line.show()
+        else:
+            self._lines.pop(key, None)
         self.setVisible(bool(self._lines))
         self._even()
 
