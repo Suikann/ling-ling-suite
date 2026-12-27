@@ -31,6 +31,7 @@ class MonthPanel(QWidget):
     """浮出來的日曆"""
 
     picked = Signal(object)  # date
+    closed = Signal()        # 關了，不管有沒有挑
 
     def __init__(self, owner: QWidget, day: Optional[date], today: date, busy: Collection[date]):
         """
@@ -62,6 +63,11 @@ class MonthPanel(QWidget):
         self.move(min(place.x(), area.right() - self.width()), min(place.y(), area.bottom() - self.height()))
         self.show()
         self.setFocus()
+
+    def closeEvent(self, event):
+        """關了：挑好、按 Esc，或點了別處"""
+        super().closeEvent(event)
+        self.closed.emit()
 
     # --- 哪裡是什麼 ---
 

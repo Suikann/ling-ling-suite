@@ -58,7 +58,7 @@ class KeptField(Field):
         """
         if owner != self._owner:
             self.commit()
-        elif (self.hasFocus() or self._is_held) and self.text() != self._shown:
+        elif (self.hasFocus() or self._is_held or self._is_choosing) and self.text() != self._shown:
             self._shown = words
             return
         self._owner, self._shown = owner, words
@@ -204,7 +204,7 @@ class DateField(KeptField):
                 self.commit()
         panel = MonthPanel(self, day, self._today(), self._busy())
         panel.picked.connect(picked)
-        panel.destroyed.connect(lambda: QTimer.singleShot(0, self, closed))
+        panel.closed.connect(lambda: QTimer.singleShot(0, self, closed))
         panel.open_at(self.mapToGlobal(QPoint(0, self.height() + look.MENU_GAP)))
 
     def mousePressEvent(self, event):

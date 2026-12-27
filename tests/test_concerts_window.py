@@ -188,6 +188,7 @@ class TestOpeningOne(ConcertsWindowCase):
         date.selectAll()
         self.type_words(date, "2027/8")
         QTest.keyClick(date, Qt.Key_Down)
+        self.catalogs.core.set_concert(self.catalogs.core.view.concerts.entries[0].id, venue="音樂廳")  # 別處改了，字還在
         QTest.keyClick(QApplication.activePopupWidget(), Qt.Key_Escape)
         QTest.qWait(1)
         self.assertEqual(date.text(), "2027/08/")
