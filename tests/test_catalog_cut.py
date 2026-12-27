@@ -462,6 +462,18 @@ class TestWhereItBelongs(CutCase):
         core._change(plan)
         self.assertEqual({core.cuts.source_path(voice) for voice in voices}, {source})
 
+    def test_a_voice_deleted_before_it_became_a_movement_and_taken_back(self):
+        """刪掉的那段時間整首改成了一個樂章：放回原本那一處，還認得當時的合併譜"""
+        core = self.open()
+        piece = self.with_combined(core)
+        core.take_cut(self.cut(core, piece.combined[0].part_id, 2, 4, 6))
+        voice = core.view.piece(piece.id).voices[0].part_id
+        source = core.cuts.source_path(voice)
+        core.remove_voice(voice)
+        core.set_info(piece.id, "", piece.edition_id, InfoField.NUMBER, "4")
+        core.take_back(core.thrown[0].mark)
+        self.assertEqual(core.cuts.source_path(voice), source)
+
     def test_half_done_when_it_became_a_movement_the_new_voice_goes_there(self):
         core = self.open()
         piece = self.with_combined(core)

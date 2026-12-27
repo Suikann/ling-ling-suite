@@ -177,6 +177,9 @@ def origin_of(rows: Rows, cuts: Sequence[Cut], part_id: str) -> Origin:
         last = next((cut for cut in reversed(here) if cut.source == row["md5"]), None)
         others = [cut for cut in here if cut.source != row["md5"] and any(now.get(each) == md5 for each, md5 in cut.results.items())]
         return Origin(row["md5"], last, is_half=any(_is_since(cut, row) for cut in others), name=_file_name(row["notes"]))
+    if voice != SCORE_VOICE and not any(cut.results.get(voice) == row["md5"] for cut in here):
+        # 刪掉的時候整首改成了樂章（或改回來），之後放回原本那一處的：切過的跟著別的聲部走了，內容一樣的就是它
+        here = [replace(cut, movement_id=row["movement_id"]) for cut in cuts if cut.edition_id == row["edition_id"]]
     # 重切過的有好幾筆，有幾份沒有變：最像現在這個樣子的那一筆，一樣像時是比較後面的
     found = max(
         ((sum(now.get(each) == md5 for each, md5 in cut.results.items()), number, cut)
