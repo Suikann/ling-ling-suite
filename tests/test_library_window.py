@@ -155,7 +155,8 @@ class TestImport(LibraryTestCase):
         self.press(window, Qt.Key_Tab, Qt.Key_Down, Qt.Key_F2)
         self.rename_to(window, "高音笙")
         self.press(window, Qt.Key_Down, Qt.Key_Return)
-        self.assertEqual([action.text() for action in QApplication.activePopupWidget().actions()], ["改聲部名稱", "總譜", "不要"])
+        actions = [action.text() for action in QApplication.activePopupWidget().actions()]
+        self.assertEqual(actions, ["改聲部名稱", "總譜", "合併譜", "不要"])
         self.press(window, Qt.Key_Down, Qt.Key_Return)
         self.rename_to(window, "二胡 I")
         self.press(window, Qt.Key_Tab, Qt.Key_Tab, Qt.Key_Return)

@@ -488,7 +488,7 @@ class TestLooks(CutWindowCase):
             self.press(sheet, sheet.page_box(page - 1).center())
             sheet.viewport().repaint()
             taken.append(time.perf_counter() - start)
-        self.assertLess(min(taken), 0.1, taken)
+        self.assertLess(min(taken), 0.25, taken)  # 平常約 15 毫秒；CI 開著 coverage 會慢好幾倍
 
 
 if __name__ == "__main__":
