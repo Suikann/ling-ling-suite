@@ -84,6 +84,12 @@ class ManualJobs:
         action()
         return lane
 
+    def step_newest(self) -> Lane:
+        """先做最後排進來的那一件：別台電腦的背景工作插在這一台做到一半的時候"""
+        lane, action = self._queued.pop()
+        action()
+        return lane
+
     def finish(self) -> None:
         """排著的都做完，連同做的時候又排進來的"""
         for _number in range(_ENDLESS):

@@ -572,6 +572,61 @@ class TestSheetsRequests(unittest.TestCase):
         sheets.write_cells(SheetWrite(rooms=[("版本", 9, 2)]))
         self.assertEqual(sent_body(http, 2)["requests"][0]["addNamedRange"]["namedRange"]["namedRangeId"], "linglinglayout1")
 
+    def guarded(self, *replies: tuple, named: tuple = ()) -> tuple:
+        """讀到這幾個具名範圍之後，帶著寫入記號改一格
+
+        Returns:
+            假的網路，與丟出的錯誤；寫成了時為 None
+        """
+        state = {"sheets": [{"properties": {"sheetId": 7, "title": "曲目"}}, {"properties": {"sheetId": 3, "title": "版本"}}]}
+        http = HttpMockSequence([ok({**state, "namedRanges": list(named)}), *replies])
+        sheets = GoogleSheets("sheet-1", http=http)
+        sheets.sheet_states()
+        try:
+            sheets.write_cells(SheetWrite([("'曲目'!A2", [["b1"]])], guarded=True))
+        except CatalogError as error:
+            return http, error
+        return http, None
+
+    def test_a_guarded_write_replaces_the_mark_it_saw_in_the_same_request(self):
+        """別台寫過時，要刪的已經不在、或下一個 ID 已經有了：整個請求不生效"""
+        named = (
+            {"namedRangeId": "linglingwrite0", "name": "lingling_write_0"}, {"namedRangeId": "linglinglayout2"},
+            {"namedRangeId": "linglingwrite7", "name": "lingling_write_7_0a1b2c3d"}, {"namedRangeId": "x", "name": "某人的"},
+        )
+        http, error = self.guarded(ok({}), named=named)
+        self.assertIsNone(error)
+        gone, mark, cell = sent_body(http, 1)["requests"]
+        self.assertEqual(gone, {"deleteNamedRange": {"namedRangeId": "linglingwrite7"}})
+        added = mark["addNamedRange"]["namedRange"]
+        self.assertEqual((added["namedRangeId"], added["range"]["sheetId"]), ("linglingwrite8", 3))
+        self.assertRegex(added["name"], r"^lingling_write_8_[0-9a-f]{8}$")
+        self.assertIn("updateCells", cell)
+
+    def test_the_first_guarded_write_leaves_a_mark_that_stays(self):
+        """第一次沒有可以刪的：兩台都當成第一次時，第 0 個只加得進去一次"""
+        http, _error = self.guarded(ok({}))
+        ids = [each["addNamedRange"]["namedRange"]["namedRangeId"] for each in sent_body(http, 1)["requests"][:2]]
+        self.assertEqual(ids, ["linglingwrite0", "linglingwrite1"])
+
+    def test_a_copied_spreadsheet_deletes_the_mark_by_the_id_it_now_has(self):
+        http, _error = self.guarded(ok({}), named=(
+            {"namedRangeId": "a1", "name": "lingling_write_0"}, {"namedRangeId": "b2", "name": "lingling_write_7_0a1b2c3d"},
+        ))
+        gone, mark, _cell = sent_body(http, 1)["requests"]
+        self.assertEqual((gone["deleteNamedRange"]["namedRangeId"], mark["addNamedRange"]["namedRange"]["namedRangeId"]), ("b2", "linglingwrite8"))
+
+    def test_a_refused_guarded_write_looks_at_the_marks_to_say_why(self):
+        """不從錯誤訊息猜：記號變了才是別台先寫了；沒有變的是 Google 不收，要看得出來，不能當成重讀就好"""
+        refused = {"status": "400"}, json.dumps({"error": {"code": 400, "message": "Invalid requests[0]: no"}})
+        seen = {"namedRangeId": "linglingwrite7", "name": "lingling_write_7_0a1b2c3d"}
+        others = {"namedRangeId": "linglingwrite8", "name": "lingling_write_8_99999999"}
+        for name, now, kind in (("別台先寫了", others, CatalogErrorKind.OUTRUN), ("Google 不收", seen, CatalogErrorKind.OTHER)):
+            with self.subTest(name):
+                http, error = self.guarded(refused, ok({"namedRanges": [now]}), named=(seen,))
+                self.assertEqual((error.kind, len(http.request_sequence)), (kind, 3))
+                self.assertIn("Invalid requests[0]", str(error))
+
     def test_a_cell_is_marked_red_or_put_back_before_rows_move(self):
         http = HttpMockSequence([ok({"sheets": [{"properties": {"sheetId": 5, "title": "曲目總覽"}}]}), ok({})])
         GoogleSheets("sheet-1", http=http).write_cells(SheetWrite(

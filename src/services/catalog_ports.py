@@ -114,6 +114,10 @@ class SheetWrite:
         columns: 要換版面的頁；欄名與新的欄的內容另外放在 cells，選單放在 menus
         rooms: （程式用的工作表名稱，插在第幾欄之前，插幾個空欄），從 0 起算；人自己加在右邊的欄往右移
         wider: （工作表名稱，最右邊加幾欄），格線不夠寬時
+        guarded: 帶寫入記號
+
+    guarded 是寫入記號：上次列出工作表（sheet_states）之後別台電腦也以它寫過時，列號可能已經不對，關口要讓整個請求失敗、丟出
+    CatalogErrorKind.OUTRUN，重讀之後再試。沒有這樣寫的（舊視窗、舊版泠靈、人在網頁上改的）看不出來。
 
     columns 與 rooms 照讀到的欄號做，讀與寫之間別台電腦先換過就不能再做一次：關口要讓整個請求失敗，重讀之後再試。
     """
@@ -130,6 +134,7 @@ class SheetWrite:
     columns: Sequence[ColumnMove] = ()
     rooms: Sequence[Tuple[str, int, int]] = ()
     wider: Sequence[Tuple[str, int]] = ()
+    guarded: bool = False
 
     @property
     def moves_columns(self) -> bool:
@@ -195,10 +200,10 @@ class SheetsPort(Protocol):
     def write_cells(self, write: SheetWrite) -> None:
         """一次寫入 write 的全部改動（一個請求，全成或全不成），先後見 SheetWrite；值一律當成純文字
 
-        只改純文字的格子時是一個 values.batchUpdate（RAW）；其餘是一個 spreadsheets.batchUpdate（services/sheet_requests.py）。
+        只改純文字的格子、不帶寫入記號時是一個 values.batchUpdate（RAW）；其餘是一個 spreadsheets.batchUpdate（services/sheet_requests.py）。
 
         Raises:
-            CatalogError: 寫入失敗，什麼都沒改；要建立的工作表或表格已有同名的也是
+            CatalogError: 寫入失敗，什麼都沒改；要建立的工作表或表格已有同名的也是。別台先寫了是 OUTRUN（write.guarded）
         """
 
     def sheet_titles(self) -> List[str]:

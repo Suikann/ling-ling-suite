@@ -750,6 +750,17 @@ class TestScores(SendingTestCase):
         self.assertEqual((self.core.status.kind, self.core.status.unsent, len(self.drive_files())), (StatusKind.COMPLETE, 0, 4))
         self.assert_same_as_google(self.core)
 
+    def test_a_catalog_that_cannot_be_written_is_asked_less_and_less(self):
+        def refuse(*_given, **_named):
+            """Google 一直沒有照平常回應"""
+            raise CatalogError(CatalogErrorKind.OTHER, "500")
+        self.sheets.write_cells = refuse
+        self.edit(self.core, SHEET_PIECES, self.core.view.pieces[0].id, notes="改了")
+        before = self.google.sheets_requests
+        self.jobs.advance(600)
+        self.assertLess(self.google.sheets_requests - before, 60, "隔 30 秒才再試，不是每停手一次就送一次")
+        self.assertEqual((self.core.status.kind, self.core.status.unsent), (StatusKind.NOT_UPDATED, 1))
+
     def test_an_account_that_may_only_look_says_so_and_stops_asking(self):
         write = self.sheets.write_cells
 

@@ -21,6 +21,7 @@ import json
 import re
 import threading
 import time
+import uuid
 from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, List, Mapping, Optional, Sequence
 
 from core.catalog_constants import DRIVE_FOLDER_MIME, DRIVE_PDF_MIME
@@ -33,8 +34,9 @@ from services.catalog_ports import SheetCell, SheetsPort, SheetWrite
 from services.catalog_service import CatalogService
 from services.google_auth_service import GoogleAuthService, LoginReason
 from services.sheet_requests import (
-    LAYOUT_MARK_ID, LAYOUT_MARK_NAME, SHEET_WARNING, PlacedCells, add_page_request, add_sheet_requests, column_requests, is_plain, layout_mark,
-    layout_requests, menu_requests, page_requests, rename_request, room_requests, wider_request, write_requests,
+    LAYOUT_MARK_ID, LAYOUT_MARK_NAME, SHEET_WARNING, PlacedCells, WriteMarks, add_page_request, add_sheet_requests, column_requests,
+    is_plain, layout_mark, layout_requests, mark_requests, menu_requests, page_requests, rename_request, room_requests, wider_request,
+    write_marks, write_requests,
 )
 
 if TYPE_CHECKING:
@@ -81,6 +83,7 @@ _LAYOUT_MARKS = (("namedRangeId", LAYOUT_MARK_ID), ("name", LAYOUT_MARK_NAME))
 
 def open_google_catalog(
     auth: GoogleAuthService, spreadsheet_id: str, root_folder_id: str = "", sleep: Callable[[float], None] = time.sleep,
+    guards_writes: bool = False,
 ) -> CatalogService:
     """以登入服務的憑證建立接 Google 的譜庫服務（會續期憑證，要在背景執行緒呼叫）
 
@@ -89,6 +92,7 @@ def open_google_catalog(
         spreadsheet_id: 譜庫目錄的 ID
         root_folder_id: 譜庫根資料夾的 Drive ID（收進新的曲目而還沒有「樂譜」時建在這裡）；不收進的地方省略
         sleep: 達到用量上限時怎麼等
+        guards_writes: 每次寫入都帶寫入記號（CatalogService）
 
     Returns:
         接上 Google 試算表與 Drive 的譜庫服務
@@ -102,10 +106,13 @@ def open_google_catalog(
     credentials = _credentials(auth)
     return CatalogService(
         GoogleSheets(spreadsheet_id, credentials), GoogleDrive(credentials), sleep, root_folder_id=root_folder_id,
+        guards_writes=guards_writes,
     )
 
 
-def open_google_drive(auth: GoogleAuthService, sleep: Callable[[float], None] = time.sleep) -> CatalogService:
+def open_google_drive(
+    auth: GoogleAuthService, sleep: Callable[[float], None] = time.sleep, guards_writes: bool = False,
+) -> CatalogService:
     """還沒有譜庫目錄時，以登入服務的憑證建立接 Google 的譜庫服務（要在背景執行緒呼叫）
 
     譜庫設定以它瀏覽 Drive 資料夾、找資料夾裡的試算表、建立新的譜庫目錄；讀寫譜庫目錄的方法都丟出找不到。
@@ -113,6 +120,7 @@ def open_google_drive(auth: GoogleAuthService, sleep: Callable[[float], None] = 
     Args:
         auth: Google 登入服務
         sleep: 達到用量上限時怎麼等
+        guards_writes: 同 open_google_catalog
 
     Returns:
         接上 Google Drive、還沒有連著譜庫目錄的譜庫服務
@@ -121,7 +129,7 @@ def open_google_drive(auth: GoogleAuthService, sleep: Callable[[float], None] = 
         CatalogError: 拿不到憑證時，連不上 Google 為斷網，其餘為要重新登入
     """
     credentials = _credentials(auth)
-    return CatalogService(GoogleSheets("", credentials), GoogleDrive(credentials), sleep)
+    return CatalogService(GoogleSheets("", credentials), GoogleDrive(credentials), sleep, guards_writes=guards_writes)
 
 
 def _credentials(auth: GoogleAuthService) -> "Credentials":
@@ -183,11 +191,14 @@ class GoogleSheets(_Gateway):
         self._tables: Dict[str, dict] = {}
         # 上次列出工作表時，這份試算表換過幾次版面（services/sheet_requests.py 的 layout_mark）
         self._layouts = 0
+        # 上次列出工作表時的寫入記號（services/sheet_requests.py 的 mark_requests）
+        self._marks = WriteMarks()
 
     def opened(self, spreadsheet_id: str) -> SheetsPort:
         """同一個登入、連著另一份試算表的通事；共用用戶端與鎖，記下的 sheetId 另外記"""
         other = copy.copy(self)
         other._spreadsheet_id, other._sheet_ids, other._table_ids, other._tables, other._layouts = spreadsheet_id, {}, {}, {}, 0
+        other._marks = WriteMarks()
         return other
 
     def _bound_id(self) -> str:
@@ -220,13 +231,13 @@ class GoogleSheets(_Gateway):
         ]
 
     def write_cells(self, write: SheetWrite) -> None:
-        """一次寫入 write 的全部改動：只改純文字的格子時是 values.batchUpdate（RAW）；其餘是一個 spreadsheets.batchUpdate
+        """一次寫入 write 的全部改動：只改純文字的格子、不帶寫入記號時是 values.batchUpdate（RAW）；其餘是一個 spreadsheets.batchUpdate
         （services/sheet_requests.py），新工作表的 sheetId 自己挑還沒用過的，後面的改動才指得到
 
         sheetId 與表格的 ID 取自之前讀到或建立的工作表；有沒見過的工作表時先讀一次。寫入失敗時忘掉記下的，
         工作表被人刪掉重建過時，重送就會讀到新的。
         """
-        if write.only_cells and all(is_plain(rows) for _, rows in write.cells):
+        if write.only_cells and not write.guarded and all(is_plain(rows) for _, rows in write.cells):
             self._execute(self._api.spreadsheets().values().batchUpdate(
                 spreadsheetId=self._bound_id(),
                 body={"valueInputOption": "RAW", "data": [{"range": r, "values": v} for r, v in write.cells]},
@@ -245,7 +256,9 @@ class GoogleSheets(_Gateway):
         unused = (number for number in itertools.count() if number not in self._sheet_ids.values())
         new_ids = dict(zip(created, unused))
         ids.update(new_ids)
-        requests: List[dict] = [rename_request(ids[title], title) for title in renames.values()]
+        token = uuid.uuid4().hex[:8]
+        requests: List[dict] = mark_requests(self._marks, token, min(self._sheet_ids.values())) if write.guarded else []
+        requests += [rename_request(ids[title], title) for title in renames.values()]
         if write.moves_columns:
             first = write.columns[0].page.title if write.columns else write.rooms[0][0]
             requests.append(layout_mark(self._layouts + 1, ids[first]))
@@ -269,8 +282,10 @@ class GoogleSheets(_Gateway):
             self._execute(self._api.spreadsheets().batchUpdate(
                 spreadsheetId=self._bound_id(), body={"requests": requests},
             ))
-        except CatalogError:
+        except CatalogError as error:
             self._sheet_ids, self._table_ids, self._tables = {}, {}, {}
+            if write.guarded and error.kind is CatalogErrorKind.OTHER and self._is_outrun(token):
+                raise CatalogError(CatalogErrorKind.OUTRUN, str(error)) from error
             raise
         self._sheet_ids = {
             **{title: sheet_id for title, sheet_id in self._sheet_ids.items() if title not in renames}, **ids,
@@ -278,12 +293,23 @@ class GoogleSheets(_Gateway):
         self._table_ids = table_ids
         self._layouts += write.moves_columns
 
+    def _is_outrun(self, token: str) -> bool:
+        """帶著寫入記號的請求沒成，是不是因為別台電腦先寫了：再看一次記號，不從 Google 的錯誤訊息猜
+
+        記號沒有變的不是（例如 Google 不收自己取的 ID）；最後那個是自己留的也不是，那是寫進去了、回應卻說出錯。
+        """
+        response = self._execute(self._api.spreadsheets().get(
+            spreadsheetId=self._bound_id(), fields="namedRanges(namedRangeId,name)",
+        ))
+        now = write_marks(response.get("namedRanges", []))
+        return now != self._marks and now.token != token
+
     def _ids_of(self, sheets: Collection[str]) -> Dict[str, int]:
         """這幾張工作表的 sheetId；有沒記下的（或一張都還沒記下）時先讀一次，試算表裡沒有的丟出 CatalogError"""
         if not self._sheet_ids or not set(sheets) <= set(self._sheet_ids):
-            layouts = self._layouts
+            layouts, marks = self._layouts, self._marks
             self.sheet_titles()
-            self._layouts = layouts  # 要寫的是照先前讀到的算的：之後有人換過版面，這次就不能成
+            self._layouts, self._marks = layouts, marks  # 要寫的是照先前讀到的算的：之後有人換過版面，這次就不能成
         missing = set(sheets) - set(self._sheet_ids)
         if missing:
             raise CatalogError(CatalogErrorKind.OTHER, f"no sheet named {sorted(missing)}")
@@ -307,6 +333,7 @@ class GoogleSheets(_Gateway):
         self._table_ids = {title: table["tableId"] for title, table in tables.items()}
         self._tables = tables
         named = response.get("namedRanges", [])
+        self._marks = write_marks(named)
         marks = ((each.get(field, ""), prefix) for each in named for field, prefix in _LAYOUT_MARKS)
         numbers = (mark.removeprefix(prefix) for mark, prefix in marks if mark.startswith(prefix))
         self._layouts = max((int(number) for number in numbers if number.isdigit()), default=0)

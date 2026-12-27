@@ -49,6 +49,7 @@ class CatalogErrorKind(Enum):
     NEWER = "newer"                  # 更新版的泠靈改過的譜庫：格式比這一版新，不寫
     LACKING = "lacking"              # 譜庫目錄少了工作表或欄（core/catalog_columns.py）：不寫，讀到的也不用
     NO_SPACE = "no_space"            # Google 雲端硬碟的空間用完了，傳不上去
+    OUTRUN = "outrun"                # 讀與寫之間別台電腦先寫了，什麼都沒寫；重讀再寫（CatalogService._call），一直被搶先才會丟出來
 
 
 class CatalogRemedy(Enum):
@@ -106,6 +107,8 @@ CATALOG_ERROR_RULES = {
         "catalog.error.lacking.title", "catalog.error.lacking.advice", CatalogRemedy.RELOAD),
     CatalogErrorKind.NO_SPACE: CatalogErrorRule(
         "catalog.error.no_space.title", "catalog.error.no_space.advice", CatalogRemedy.RETRY),
+    CatalogErrorKind.OUTRUN: CatalogErrorRule(
+        "catalog.error.outrun.title", "catalog.error.outrun.advice", CatalogRemedy.RETRY),
 }
 
 # 處理按鈕的介面字串

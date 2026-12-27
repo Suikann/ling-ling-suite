@@ -48,8 +48,8 @@ Sleep = Callable[[float], None]
 def _connect_google(auth: GoogleAuthService, spreadsheet_id: str, root_folder_id: str, sleep: Sleep) -> CatalogService:
     """以登入的憑證接 Google；參數同 GoogleSignIn.open"""
     if spreadsheet_id:
-        return open_google_catalog(auth, spreadsheet_id, root_folder_id, sleep)
-    return open_google_drive(auth, sleep)
+        return open_google_catalog(auth, spreadsheet_id, root_folder_id, sleep, guards_writes=True)
+    return open_google_drive(auth, sleep, guards_writes=True)
 
 
 class SignedIn(Enum):

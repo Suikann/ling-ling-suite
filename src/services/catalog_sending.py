@@ -125,7 +125,8 @@ class CatalogSending:
             if not has_unsent:
                 self._wait_for_nothing()
                 return
-            if self._since is not None and not touched:
+            # 正在送的時候不是人改的，由送完的那一刻決定要不要再送（_send）：在這裡排的話，寫不進去時每停手一次就又送一次
+            if not touched and (self._since is not None or self._is_sending):
                 return
             now = self._jobs.now()
             self._since = self._since or now
@@ -148,12 +149,14 @@ class CatalogSending:
 
     def _send(self, turn: Turn) -> None:
         """讀出現在的、比出要寫的、寫進去；沒做成的照原因停下來或過一會兒再送"""
+        is_sent = False
         try:
             with turn.service() as service:
                 step = service.send(lambda batch: self._plan(batch, turn), self._keeper.filled_columns())
             self._keeper.sent(step, turn)
             turn.worked()
             self._settle(turn, 0)
+            is_sent = True
         except Exception as error:
             turn.note(error, phrase("catalog.action.send"))
             if not turn.halts(error):
@@ -163,6 +166,8 @@ class CatalogSending:
                 self._is_sending = False
                 # 沒送成的留到再試的時候；送的時候又改的，時間到了才送
                 self._is_due = self._is_due and self._link.can_work
+                if is_sent and self._has_unsent:
+                    self.expect(True)  # 收進別處改的之後才看得出還有要送的
         self.go_on()
         self._changed()
 

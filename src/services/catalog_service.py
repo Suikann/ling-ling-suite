@@ -149,6 +149,8 @@ DEFAULT_RATE_LIMIT_RETRIES = 5
 DEFAULT_FIRST_WAIT_SECONDS = 1.0
 # 找還沒登記的資料夾裡有沒有版本資料夾時，一次查詢最多列幾個資料夾的內容（查詢字串不要太長）
 _PARENTS_PER_QUERY = 40
+# 寫的時候別台電腦先寫了（CatalogErrorKind.OUTRUN）：重讀再寫之前各等幾秒，都不行才算沒寫成
+_OUTRUN_WAITS = (0, 1, 2, 4, 8)
 # 從垃圾桶拿回來時，一層一層各被丟掉過的最多拿幾次
 _NESTED_TRASH = 5
 # 找譜庫時達到用量上限：上限每分鐘重新計算，等一分鐘再接著找；一直不行時最多等幾次
@@ -817,6 +819,7 @@ class CatalogService:
         first_wait: float = DEFAULT_FIRST_WAIT_SECONDS,
         new_id: Callable[[], str] = _random_id,
         root_folder_id: str = "",
+        guards_writes: bool = False,
     ):
         """
         Args:
@@ -827,6 +830,7 @@ class CatalogService:
             first_wait: 第一次重試前等幾秒，之後每次加倍
             new_id: 抽新 ID 的函式；測試傳入會撞號的替身
             root_folder_id: 譜庫根資料夾的 Drive ID：收進新的曲目、還沒有「樂譜」時建在這裡；空字串時有「樂譜」才建得了資料夾
+            guards_writes: 每次寫入試算表都帶寫入記號，讀與寫之間別台寫過就重讀再寫；新視窗用，舊視窗照舊不帶
         """
         self._sheets = sheets
         self._drive = drive
@@ -834,6 +838,7 @@ class CatalogService:
         self._rate_limit_retries = rate_limit_retries
         self._first_wait = first_wait
         self._new_id = new_id
+        self._guards_writes = guards_writes
         self._writer = self._writer_of(sheets)
         self._root_folder_id = root_folder_id
         self._folder_todos = FolderTodos(
@@ -846,7 +851,7 @@ class CatalogService:
 
     def _writer_of(self, sheets: SheetsPort) -> CatalogWriter:
         """寫進 sheets 那份試算表的出口"""
-        return CatalogWriter(sheets, self._call, self._new_id, self._pasted_file, self.drive_ids)
+        return CatalogWriter(sheets, self._call, self._new_id, self._pasted_file, self.drive_ids, self._guards_writes)
 
     # --- 收進 ---
 
@@ -3679,15 +3684,19 @@ class CatalogService:
                 return files
 
     def _call(self, request: Callable[[], T]) -> T:
-        """送出一次關口呼叫；遇到 429 依指數退避等一下再送，超過重試次數就丟出最後一次的錯誤"""
-        for attempt in range(self._rate_limit_retries + 1):
+        """送出一次關口呼叫（寫入是連同之前的讀取）；遇到 429 依指數退避等一下再送，寫的時候別台先寫了的馬上從讀取重來，再不行才等，
+        超過重試次數就丟出最後一次的錯誤"""
+        waits = {
+            CatalogErrorKind.RATE_LIMITED: [self._first_wait * 2 ** attempt for attempt in range(self._rate_limit_retries)],
+            CatalogErrorKind.OUTRUN: list(_OUTRUN_WAITS),
+        }
+        while True:
             try:
                 return request()
             except CatalogError as error:
-                if error.kind is not CatalogErrorKind.RATE_LIMITED or attempt == self._rate_limit_retries:
+                if not waits.get(error.kind):
                     raise
-                self._sleep(self._first_wait * 2 ** attempt)
-        raise AssertionError("unreachable")
+                self._sleep(waits[error.kind].pop(0))
 
 
 def _page_trouble(page: Union[BlockedPage, FailedPage]) -> SheetTrouble:

@@ -55,4 +55,4 @@ class FakeAccount:
             offline = auth.status().reason is LoginReason.UNREACHABLE
             raise CatalogError(CatalogErrorKind.OFFLINE if offline else CatalogErrorKind.SIGN_IN, "no Google credentials")
         sheets = self.google.sheets.opened(spreadsheet_id) if spreadsheet_id else FakeSheets(self.google)
-        return CatalogService(sheets, self.google.drive, sleep, root_folder_id=root_folder_id)
+        return CatalogService(sheets.connected(), self.google.drive, sleep, root_folder_id=root_folder_id, guards_writes=True)

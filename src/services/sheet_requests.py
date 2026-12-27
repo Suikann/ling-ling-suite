@@ -22,13 +22,15 @@ Google 的規矩（#175 在真的試算表上試出來的）：
   範圍寫成新的寬度（文件寫著改範圍用它）
 - 自己取的 namedRangeId 收不收：文件寫可以自己給，已經有同一個 ID 時是錯誤（.../reference/rest/v4/spreadsheets/request 的
   AddNamedRangeRequest），沒寫 ID 要長什麼樣子。整個請求裡有一項不對就全部不做（batchUpdate 的說明），所以它擋得住第二次插欄
+- 刪掉已經不在的具名範圍是不是錯誤：文件沒寫。寫入記號（mark_requests）靠它與「同一個 ID 已經有了」兩件事擋，要兩件都不算錯誤才會漏
 
 使用範例：
     from services.sheet_requests import write_requests
     requests = write_requests(cells, inserts, deletes, appends, sheet_ids, table_ids)
     requests += page_requests(sheet_id, new_page)
 """
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+import re
+from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from core.catalog_headers import column_letter
 from core.catalog_layout import LayoutChange
@@ -62,6 +64,56 @@ _HEADER_WARNING = "欄名"
 SHEET_WARNING = "程式用的工作表，請改最前面給人看的幾頁"
 # 換過幾次版面記成具名範圍，ID 與名稱都是它接著第幾次（layout_mark）；兩個都不能重複，複製出來的試算表只留著名稱
 LAYOUT_MARK_ID, LAYOUT_MARK_NAME = "linglinglayout", "lingling_layout_"
+# 寫入記號：這份試算表寫過幾次，也是具名範圍（mark_requests）。第 0 個一直留著，其他只留最後一個
+_WRITE_MARK_ID, _WRITE_MARK_NAME = "linglingwrite", "lingling_write_"
+_WRITE_MARK = re.compile(rf"(?:{_WRITE_MARK_ID}|{_WRITE_MARK_NAME})([0-9]+)(?:_([0-9a-f]+))?")
+
+
+class WriteMarks(NamedTuple):
+    """讀到的寫入記號
+
+    Attributes:
+        number: 寫過幾次；還沒有記號時是 -1，只有第 0 個時是 0
+        ids: 下一次寫入要刪掉的那幾個具名範圍的 ID
+        token: 最後那一次是哪一次寫入留的（每次寫入各抽一個）
+    """
+    number: int = -1
+    ids: Tuple[str, ...] = ()
+    token: str = ""
+
+
+def write_marks(named: Sequence[Mapping[str, str]]) -> WriteMarks:
+    """從試算表的具名範圍（namedRangeId、name）認出寫入記號；複製出來的試算表 ID 會變，只看得出名稱"""
+    found = WriteMarks()
+    for each in named:
+        match = _WRITE_MARK.fullmatch(each.get("name", "")) or _WRITE_MARK.fullmatch(each.get("namedRangeId", ""))
+        if match:
+            number = int(match.group(1))
+            found = WriteMarks(
+                max(found.number, number), (*found.ids, each.get("namedRangeId", "")) if number else found.ids,
+                match.group(2) or "" if number >= found.number else found.token,
+            )
+    return found
+
+
+def mark_requests(seen: WriteMarks, token: str, sheet_id: int) -> List[dict]:
+    """這次寫入照 seen 那時讀到的做；之後別台電腦又寫過時，裡面一定有一項不成，整個請求就都不生效
+
+    別台寫過一次：它已經用了下一個 ID，也刪掉了 seen 的那一個；寫過好幾次：下一個 ID 又空出來了，但 seen 的那一個還是不在。
+    還沒有記號的試算表沒有可以刪的，所以另外加一個一直留著的第 0 個。
+
+    Args:
+        seen: 讀內容之前看到的記號
+        token: 這次寫入抽的，之後看得出最後那個記號是不是自己留的
+        sheet_id: 記在哪張工作表上，左上角那一格
+    """
+    marks = [(f"{_WRITE_MARK_ID}{seen.number + 1 or 1}", f"{_WRITE_MARK_NAME}{seen.number + 1 or 1}_{token}")]
+    if seen.number < 0:
+        marks.insert(0, (f"{_WRITE_MARK_ID}0", f"{_WRITE_MARK_NAME}0"))
+    return [{"deleteNamedRange": {"namedRangeId": mark_id}} for mark_id in seen.ids] + [
+        {"addNamedRange": {"namedRange": {"namedRangeId": mark_id, "name": name, "range": _grid(sheet_id, 0, 1, 0, 1)}}}
+        for mark_id, name in marks
+    ]
 
 
 def is_plain(rows: Sequence[Sequence[SheetCell]]) -> bool:

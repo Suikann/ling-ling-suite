@@ -10,11 +10,12 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_status import StatusKind, Why
 from services.catalog_core import CatalogCore
 from services.catalog_sending import QUIET_SECONDS
+from services.catalog_service import CatalogService
 from tests.catalog_core_case import GoogleCoreTestCase
 from tests.synthetic_pdfs import numbered_pdf
 
@@ -268,6 +269,64 @@ class TestTwoAtOnce(SafetyTestCase):
         for core in (first, second):
             self.assert_sent(core)
             self.assertEqual(list(self.kept(core).rows[SHEET_PARTS]), [row["id"] for row in self.rows_of(SHEET_PARTS)])
+
+    def test_the_pages_are_written_on_the_right_row(self):
+        for title, changed in (("花好月圓", "四季"), ("望春風", "將軍令"), ("四季", "望春風")):
+            with self.subTest(deleted=title, changed=changed):
+                first, second = self.started("甲"), self.started("乙")
+                piece = self.piece(first, changed)
+                self.edit(first, SHEET_PIECES, piece, notes="甲改的")
+                self.remove(second, *((sheet, row["id"]) for sheet, row in reversed(self.whole_piece(second, self.piece(second, title)))))
+                self.between_reading_and_writing(first, second)
+                header, *lines = self.sheets.rows(SHEET_OVERVIEW)
+                lines = [[*line, *[""] * len(header)] for line in lines]
+                shown = {line[header.index("曲名")]: line[header.index("備註")] for line in lines}
+                self.assertEqual(shown, {row["title"]: row["notes"] for row in self.rows_of(SHEET_PIECES)})
+                self.assertEqual([name for name, notes in shown.items() if notes == "甲改的"], [changed])
+                for core in (first, second):
+                    self.assert_sent(core)
+                    core.stop()
+                self.doCleanups()
+                self.setUp()
+
+    def test_always_being_outrun_waits_longer_and_is_not_offline(self):
+        core = self.started()
+        piece = core.view.pieces[0].id
+        overtaken = []
+
+        def overtake():
+            """每一次都有別台先寫"""
+            overtaken.append(self.jobs.now())
+            self.sheets.marked += 1
+        self.sheets.before_each_write(overtake)
+        self.edit(core, SHEET_PIECES, piece, notes="一直寫不進去")
+        self.jobs.advance(QUIET_SECONDS)
+        waits = [(later - sooner).total_seconds() for sooner, later in zip(overtaken, overtaken[1:])]
+        self.assertEqual(waits, [0, 1, 2, 4, 8], "馬上重讀一次，再不行才隔久一點，有上限")
+        self.assertEqual((core.status.kind, core.status.unsent), (StatusKind.UPLOADING, 1))
+        self.jobs.advance(600)
+        self.assertLess(len(overtaken), 200)
+        self.assertEqual((core.status.kind, core.status.unsent), (StatusKind.NOT_UPDATED, 1), "不能說傳好了")
+        self.sheets._before_writes.clear()
+        self.jobs.advance(60)
+        self.assertEqual(self.there(SHEET_PIECES, piece)["notes"], "一直寫不進去")
+        self.assert_sent(core)
+
+    def test_an_older_version_writing_at_the_same_time_keeps_its_rows(self):
+        """舊版泠靈不帶寫入記號，擋不住它；程式用的工作表不刪列，它讀到的列號才還是對的"""
+        core = self.started()
+        parts = [row["id"] for row in self.rows_of(SHEET_PARTS)]
+        older = CatalogService(self.sheets, self.google.drive)
+        self.remove(core, (SHEET_PARTS, parts[0]))
+
+        def send():
+            """新版在它讀到與寫入之間送完"""
+            core.send_now()
+            self.jobs.step_newest()
+        self.google.before_request(self.google.requests + WRITE, send)
+        older.update_record(SHEET_PARTS, parts[4], {"notes": "舊版改的"})
+        self.assertEqual({row["id"]: row["notes"] for row in self.rows_of(SHEET_PARTS) if row["notes"] == "舊版改的"}, {parts[4]: "舊版改的"})
+        self.assertNotIn(parts[0], [row["id"] for row in self.rows_of(SHEET_PARTS)])
 
     def test_the_emptied_rows_are_not_taken_for_new_ones(self):
         core = self.started()

@@ -542,18 +542,19 @@ class CatalogWriter:
 
     def __init__(
         self, sheets: SheetsPort, call: Callable[[Callable[[], object]], object], new_id: Callable[[], str],
-        look_up: Callable[[str], Optional[DriveFile]], drive_ids: Callable[[int], List[str]],
+        look_up: Callable[[str], Optional[DriveFile]], drive_ids: Callable[[int], List[str]], guarded: bool = False,
     ):
         """
         Args:
             sheets: 試算表關口
-            call: 執行一次寫入，達到用量上限時等一下再整個重來（CatalogService._call）
+            call: 執行一次寫入，達到用量上限、或讀與寫之間別台先寫了時整個重來（CatalogService._call）
             new_id: 抽一個 ID 的函式（可能撞號）
             look_up: 一個 Drive ID 是哪個檔案或資料夾，譜庫帳號讀不到或在垃圾桶裡時為 None（收進人貼上的連結時才問）；
                 連不上 Drive 時丟出 CatalogError
             drive_ids: 向 Drive 預先要幾個檔案 ID（收進新版本、要建資料夾時才要）；要不到時丟出 CatalogError
+            guarded: 每次寫入都帶寫入記號（SheetWrite.guarded）；讀內容之前先列出工作表，記號才不會比內容新
         """
-        self._sheets = sheets
+        self._sheets, self._guarded = sheets, guarded
         self._call = call
         self._new_id = new_id
         self._look_up = look_up
@@ -624,7 +625,7 @@ class CatalogWriter:
         """
         wanted = {**reads, **optional}
         feeds_pages = open_pages or not set(PAGE_SOURCES).isdisjoint(wanted)
-        sheets = self._sheets.sheet_states() if optional or feeds_pages else []
+        sheets = self._sheets.sheet_states() if optional or feeds_pages or self._guarded else []
         # 頁的名稱被改掉時照現在的名稱讀，寫入時一起改回來；之後都當成已經改好了
         renames = renamed_pages(sheets) if feeds_pages else {}
         sheets = [replace(sheet, title=renames.get(sheet.title, sheet.title)) for sheet in sheets]
@@ -712,7 +713,7 @@ class CatalogWriter:
             # 程式用的一建立就隱藏
             [NewSheet(sheet, hidden=is_internal(sheet)) for sheet in batch.created], pages.inserts, pages.new_pages,
             list(pages.menus.values()), pages.layout, pages.marks, pages.renames, pages.columns,
-            rooms, self._wider(batch, rooms),
+            rooms, self._wider(batch, rooms), self._guarded,
         )
         if write.changed:
             self._sheets.write_cells(write)

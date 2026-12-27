@@ -29,7 +29,7 @@ from services.catalog_core import CatalogCore
 from services.google_link import Remote
 from services.catalog_service import CatalogService
 from services.file_service import FileService
-from tests.fake_google_catalog import FakeGoogle
+from tests.fake_google_catalog import ConnectedSheets, FakeGoogle
 from tests.manual_jobs import ManualJobs
 from tests.released_catalog import add_released_catalog
 from tests.synthetic_pdfs import numbered_pdf
@@ -118,10 +118,11 @@ class GoogleCoreTestCase(CoreTestCase):
         self.jobs = ManualJobs()
         self._folders: Dict[CatalogCore, str] = {}  # 哪個譜庫核心 → 它在那台電腦上的資料夾
 
-    def connect(self) -> CatalogService:
-        """這台電腦接上那個譜庫；一個背景工作一個"""
+    def connect(self, sheets: Optional[ConnectedSheets] = None) -> CatalogService:
+        """這台電腦接上那個譜庫；一個背景工作一個。sheets 是要用的試算表關口，省略時是平常的"""
         return CatalogService(
-            self.sheets.connected(), self.google.drive, sleep=self.jobs.sleep, root_folder_id=self.released.root,
+            sheets or self.sheets.connected(), self.google.drive, sleep=self.jobs.sleep, root_folder_id=self.released.root,
+            guards_writes=True,
         )
 
     def computer(self, name: str = "這台", files: Optional[FileService] = None) -> CatalogCore:

@@ -246,6 +246,8 @@ class FakeSheets:
         self._writes_sent = 0
         # 照讀到的欄號插欄、刪欄過幾次（services/sheet_requests.py 的 layout_mark）
         self.layouts = 0
+        # 帶著寫入記號寫過幾次（services/sheet_requests.py 的 mark_requests）
+        self.marked = 0
 
     # --- 測試直接操作（不算請求）---
 
@@ -453,7 +455,7 @@ class FakeSheets:
         """工作表有幾欄；測試直接放進更寬的內容時照內容"""
         return self._widths.get(title, max(_COLUMNS, *(len(row) for row in self._tabs[title]), 0))
 
-    def write_cells(self, write: SheetWrite, layouts: Optional[int] = None) -> None:
+    def write_cells(self, write: SheetWrite, layouts: Optional[int] = None, marked: Optional[int] = None) -> None:
         """一次建立工作表（已有同名的時失敗）、改多個範圍、插入與刪掉列（列號都以送出前的為準），再把新列接在各工作表
         最後一列有內容的列之後（有表格的填進表格的第一個空白列，沒有空白列時表格變長），並重設選單、隱藏與排列工作表，
         全成或全不成
@@ -461,6 +463,7 @@ class FakeSheets:
         Args:
             write: 要送出的改動
             layouts: 寫的這台電腦讀到時換過幾次版面（ConnectedSheets）；省略時不核對
+            marked: 同上，讀到時帶著記號寫過幾次
         """
         self._writes_sent += 1
         if self._writes_sent in self._write_failures:
@@ -474,8 +477,11 @@ class FakeSheets:
             try:
                 if write.moves_columns and layouts is not None and layouts != self.layouts:
                     raise CatalogError(CatalogErrorKind.OTHER, "A named range with the given ID already exists.")
+                if write.guarded and marked is not None and marked != self.marked:
+                    raise CatalogError(CatalogErrorKind.OUTRUN, "No named range with the given ID exists.")
                 apply()
                 self.layouts += write.moves_columns
+                self.marked += write.guarded
             except CatalogError:
                 vars(self).update(before)
                 raise
@@ -670,28 +676,36 @@ class FakeSheets:
 
 
 class ConnectedSheets:
-    """一台電腦連著一份試算表的關口：內容在 FakeSheets，自己只記上次列出工作表時換過幾次版面"""
+    """一台電腦連著一份試算表的關口：內容在 FakeSheets，自己只記上次列出工作表時換過幾次版面、帶著記號寫過幾次"""
 
     def __init__(self, sheets: FakeSheets):
         """
         Args:
             sheets: 連著哪一份
         """
-        self._sheets, self._layouts = sheets, 0
+        self._sheets, self._layouts, self._marked = sheets, 0, 0
 
     def __getattr__(self, name: str):
         """其他的都是那一份試算表的"""
         return getattr(self._sheets, name)
 
     def sheet_states(self) -> List[SheetState]:
-        """列出所有工作表，記下換過幾次版面"""
+        """列出所有工作表，記下換過幾次版面、帶著記號寫過幾次"""
         states = self._sheets.sheet_states()
-        self._layouts = self._sheets.layouts
+        self._layouts, self._marked = self._sheets.layouts, self._sheets.marked
         return states
 
+    def sheet_titles(self) -> List[str]:
+        """同 sheet_states，只要名稱"""
+        return [sheet.title for sheet in self.sheet_states()]
+
+    def opened(self, spreadsheet_id: str) -> "ConnectedSheets":
+        """同一台電腦連著另一份"""
+        return self._sheets.opened(spreadsheet_id).connected()
+
     def write_cells(self, write: SheetWrite) -> None:
-        """寫入；讀到之後別台電腦換過版面時，照舊的欄號插欄的整個失敗"""
-        self._sheets.write_cells(write, self._layouts)
+        """寫入；讀到之後別台電腦換過版面時照舊的欄號插欄的、別台寫過時帶著記號的，整個失敗"""
+        self._sheets.write_cells(write, self._layouts, self._marked)
 
 
 def _copied(value):

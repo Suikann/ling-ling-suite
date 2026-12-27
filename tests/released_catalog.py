@@ -49,7 +49,9 @@ def add_released_catalog(google: FakeGoogle, parent: str = ROOT) -> ReleasedCata
     for item in stored["drive"]:
         revisions = [(f"{item['id']}-1", item["content"].encode())] if item["content"] else []
         parents = [parent] if item["id"] == stored["root"] else item["parents"]
-        google.drive._items[item["id"]] = _DriveItem(item["id"], item["name"], item["mime_type"], parents, revisions)
+        google.drive._items[item["id"]] = _DriveItem(
+            item["id"], item["name"], item["mime_type"], parents, revisions, others=google.drive._items,
+        )
     sheets = google.spreadsheets[stored["spreadsheet"]] = FakeSheets(google, stored["spreadsheet"])
     sheets._tabs = {title: [[_cell(cell) for cell in row] for row in rows] for title, rows in stored["tabs"].items()}
     sheets._hidden, sheets._warned = set(stored["hidden"]), set(stored["warned"])
