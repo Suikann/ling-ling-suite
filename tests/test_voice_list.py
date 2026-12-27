@@ -720,6 +720,101 @@ class TestMoving(SheetTestCase):
         self.hold_alt(window, Qt.Key_Down, Qt.Key_Escape)
         self.assertEqual((self.sheet(window), self.catalogs.core.turns), ("吹管 梆笛 曲笛｜拉弦 高胡", turns))
 
+    def alt(self, window, kind, key):
+        """按著 Alt 時按下或放開一個鍵"""
+        held = Qt.NoModifier if kind == QEvent.KeyRelease and key == Qt.Key_Alt else Qt.AltModifier
+        self.app.sendEvent(self.drawn_list(window, "樂器表"), QKeyEvent(kind, key, held))
+        self.settle()
+
+    def test_other_keys_do_nothing_while_one_is_held(self):
+        """按著 Alt 拿起一個聲部，不小心按到別的鍵：清單不變，放開還是放在看到的地方"""
+        for key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_F2, Qt.Key_Delete, Qt.Key_Return, Qt.Key_Home):
+            with self.subTest(key=key):
+                self.setUp()
+                window = self.opened("梆笛", "琵琶", "高胡", "二胡")
+                self.click_words(window, "樂器表", "二胡")
+                self.alt(window, QEvent.KeyPress, Qt.Key_Up)
+                line = self.lines_drawn(self.drawn_list(window, "樂器表"))
+                self.assertGreater(line, 0)
+                self.alt(window, QEvent.KeyPress, key)
+                self.assertEqual(self.sheet(window), "吹管 梆笛｜彈撥 琵琶｜拉弦 高胡 二胡")
+                self.assertEqual(self.lines_drawn(self.drawn_list(window, "樂器表")), line)
+                self.alt(window, QEvent.KeyRelease, Qt.Key_Alt)
+                self.assertEqual(self.sheet(window), "吹管 梆笛｜彈撥 琵琶｜拉弦 二胡 高胡")
+
+    def fold_and_drag(self, window, below: str):
+        """改了梆笛的人數、收起吹管，拖著二胡到 below 底下時按復原；還沒放開
+
+        Returns:
+            放開的地方
+        """
+        self.edit(window, "梆笛", "2", "人數")
+        self.click_words(window, "樂器表", "吹管　2")
+        self.click_words(window, "樂器表", "二胡")
+        self.drag(window, "二胡", below, let_go=False)
+        drawn = self.drawn_list(window, "樂器表")
+        there = drawn.visualItemRect(drawn.item(next(
+            row for row in range(drawn.count()) if any(text.words == below for text in drawn.texts_in(row))
+        ))).bottomLeft() + QPoint(100, 0)
+        QTest.keyClick(drawn, Qt.Key_Z, CONTROL)
+        self.settle()
+        self.assertEqual(self.told(window), "復原了")
+        self.assertEqual(self.sheet(window), "吹管（收）｜彈撥 琵琶｜拉弦 高胡 二胡")  # 拿著的時候不動
+        return there
+
+    def test_undo_while_dragging_waits_and_the_voice_lands_where_it_was_shown(self):
+        """復原的是收起來的那一段：拿著的時候不打開它，放在看到的那條線，不是同一個高度的別處"""
+        window = self.opened("梆笛", "曲笛", "琵琶", "高胡", "二胡")
+        there = self.fold_and_drag(window, "琵琶")
+        drawn = self.drawn_list(window, "樂器表")
+        self.mouse(drawn, QEvent.MouseMove, there, Qt.LeftButton)
+        self.assertGreater(self.lines_drawn(drawn), 0)
+        self.mouse(drawn, QEvent.MouseButtonRelease, there, Qt.NoButton)
+        self.settle()
+        self.assertEqual((self.sheet(window), self.chosen(window)), ("吹管 梆笛 曲笛｜彈撥 琵琶 二胡｜拉弦 高胡", "二胡"))
+
+    def test_undo_while_dragging_takes_you_there_once_it_is_put_back(self):
+        window = self.opened("梆笛", "曲笛", "琵琶", "高胡", "二胡")
+        self.fold_and_drag(window, "琵琶")
+        drawn = self.drawn_list(window, "樂器表")
+        QTest.keyClick(drawn, Qt.Key_Escape)
+        self.settle()
+        self.assertEqual((self.sheet(window), self.chosen(window)), ("吹管 梆笛 曲笛｜彈撥 琵琶｜拉弦 高胡 二胡", "梆笛"))
+        self.assertIn("梆笛", self.words_on(window))  # 看譜那邊也是
+
+    def test_dragging_right_after_typing_goes_where_it_was_shown(self):
+        """名稱打到一半就去拖別的聲部：打的收下，清單等放下才重寫"""
+        window = self.opened("梆笛", "曲笛", "琵琶", "柳琴", "高胡")
+        self.click_words(window, "樂器表", "曲笛")
+        self.click_words(window, "樂器表", "曲笛")
+        self.editor(window).selectAll()
+        self.type_words(self.editor(window), "中胡")
+        self.editor(window).completer().popup().hide()
+        drawn = self.drawn_list(window, "樂器表")
+        there = drawn.visualItemRect(drawn.item(6)).bottomLeft() + QPoint(100, 0)
+        QTest.mousePress(drawn.viewport(), Qt.LeftButton, pos=self.place_of(window, "琵琶"))  # 打字的欄位收起來了
+        self.mouse(drawn, QEvent.MouseMove, there, Qt.LeftButton)
+        self.settle()
+        self.assertEqual(self.sheet(window), "吹管 梆笛 曲笛｜彈撥 琵琶 柳琴｜拉弦 高胡")
+        self.assertGreater(self.lines_drawn(drawn), 0)
+        self.mouse(drawn, QEvent.MouseButtonRelease, there, Qt.NoButton)
+        self.settle()
+        self.assertEqual(self.sheet(window), "吹管 梆笛｜彈撥 柳琴 琵琶｜拉弦 高胡 中胡")
+        self.assertEqual(self.chosen(window), "琵琶")
+
+    def test_another_piece_opened_while_dragging_lets_go(self):
+        self.piece("四季", "二胡")
+        window = self.opened("梆笛", "曲笛", "高胡")
+        self.click_words(window, "曲目", "望春風")
+        self.drag(window, "梆笛", "高胡", let_go=False)
+        other = next(entry.id for entry in self.catalogs.core.view.pieces if entry.title == "四季")
+        window.findChild(CatalogPage).open_piece(other)
+        drawn, turns = self.drawn_list(window, "樂器表"), self.catalogs.core.turns
+        self.assertEqual(self.lines_drawn(drawn), 0)
+        self.mouse(drawn, QEvent.MouseMove, QPoint(100, 60), Qt.LeftButton)
+        self.mouse(drawn, QEvent.MouseButtonRelease, QPoint(100, 60), Qt.NoButton)
+        self.assertEqual((self.sheet(window), self.catalogs.core.turns), ("拉弦 二胡", turns))
+
     def test_the_menu_moves_it_too(self):
         window = self.opened("梆笛", "曲笛", "高胡")
         self.menu(window, "梆笛")

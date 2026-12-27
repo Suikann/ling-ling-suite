@@ -265,7 +265,8 @@ class VoiceRows(DrawnList):
         self.people_width = float(_PEOPLE_WIDTH)
         self._piece: Optional[PieceView] = None
         self._folded: Set[str] = set()
-        self._waiting: Any = None                              # 改到一半時背後換了內容，做完要重寫，選到這一列
+        self._waiting: Any = None                              # 改到一半時背後換了內容，做完要重寫；選到的不在了就到這一列
+        self._called = ""                                      # 同樣改到一半時有人要帶到這個聲部（復原），做完再去
         self._next: Optional[Tuple[str, Cell]] = None          # 收好這一格之後接著改哪一格
         self._clicking: Optional[Press] = None                 # 正在放開的這一下，是從哪裡按的
         self._carried, self._gaps, self._gap = "", [], 0       # 拿起來的聲部、放得下的地方、現在在第幾個
@@ -288,15 +289,19 @@ class VoiceRows(DrawnList):
         """
         is_same = self._piece is not None and place_of(self._piece) == place_of(piece)
         self._piece = piece
-        if is_same and (self._is_editing() or self._carried):
+        if is_same and self._is_busy():
             self._waiting = chosen
-            return
-        self._drop_carried()
-        self._write(chosen)
+        else:
+            self._write(chosen)
+
+    def _is_busy(self) -> bool:
+        """人正拿著一列，或有一格正在改：做完之前清單不重寫，不然放下的地方、打的字都不對"""
+        return bool(self._carried) or self._is_editing()
 
     def _write(self, chosen: Any):
-        """照現在的這一首重寫每一列"""
-        self._waiting = None
+        """照現在的這一首重寫每一列；拿著的不算了，記的地方是重寫之前的"""
+        self._let_go()
+        self._waiting, self._called = None, ""
         piece = self._piece
         self._measure()
         lines = [Line(SCORE, piece.score, phrase("library.score"))]
@@ -339,7 +344,10 @@ class VoiceRows(DrawnList):
         return next((voice for voice in self._piece.voices if voice.part_id == part_id), None) if self._piece else None
 
     def reveal(self, part_id: str):
-        """選到這一列，它那一組收著就打開"""
+        """選到這一列，它那一組收著就打開；人正拿著一列或改到一半時，做完再去"""
+        if self._is_busy():
+            self._called = part_id
+            return
         voice = self.voice(part_id)
         if voice is not None and voice.section in self._folded:
             self._folded.discard(voice.section)
@@ -356,7 +364,7 @@ class VoiceRows(DrawnList):
     def edit_cell(self, part_id: str, cell: Cell):
         """打開一格來改；那一列不在時不做"""
         self.reveal(part_id)
-        if self.voice(part_id) is not None:
+        if self.voice(part_id) is not None and not self._is_busy():
             self.editing = cell
             self.setFocus()
             self.editItem(self.currentItem())
@@ -375,12 +383,13 @@ class VoiceRows(DrawnList):
             self.renamed.emit(part_id, words.strip())
 
     def _catch_up(self):
-        """改到一半時背後換過內容的，現在換上：人已經點了別列就留在那一列，選到的不在了才到接著的一列，看譜那邊跟著"""
-        if self._waiting is None:
+        """改到一半時背後換過內容的，現在換上，看譜那邊跟著：有人要帶到哪一列就到那裡；沒有時留在人點的那一列，
+        它不在了才到接著的一列"""
+        if self._waiting is None and not self._called:
             return
-        before, chosen = self.chosen(), self._waiting
-        if before == SCORE or self.voice(before) is not None:
-            chosen = before
+        before = self.chosen()
+        wanted = (self._called, before, self._waiting)
+        chosen = next((key for key in wanted if key == SCORE or self.voice(key) is not None), SCORE)
         self._write(chosen)
         self.reveal(chosen)  # 改了名稱可能移到別的地方去了
         if chosen != before:
@@ -391,8 +400,8 @@ class VoiceRows(DrawnList):
         return self.state() == self.State.EditingState
 
     def _close_edit(self):
-        """一格收起來了：背後換過內容的現在換上，要接著改的打開"""
-        if self._is_editing():
+        """一格收起來了：背後換過內容的現在換上，要接著改的打開；一收好就去拖別列的，放下才換"""
+        if self._is_busy():
             return
         self._catch_up()
         if self._next is not None:
@@ -490,7 +499,7 @@ class VoiceRows(DrawnList):
     # --- 鍵盤 ---
 
     def keyPressEvent(self, event):
-        """F2 改名稱、Delete 刪掉、左右收合、按著 Alt 上下換位置、Esc 放回原處"""
+        """F2 改名稱、Delete 刪掉、左右收合、按著 Alt 上下換位置；拿著的時候只認上下與 Esc（放回原處）"""
         row, key = self.currentRow(), event.key()
         voice = self.voice(self.current_key())
         if self._carried and key == Qt.Key_Escape:
@@ -501,6 +510,8 @@ class VoiceRows(DrawnList):
             self._step(1 if key == Qt.Key_Down else -1)
             self.scrollToItem(self.item(self._gaps[self._gap].row))
             self.viewport().update()
+        elif self._carried:
+            return
         elif voice and key == Qt.Key_F2:
             self.edit_cell(voice.part_id, Cell.NAME)
         elif voice and key in (Qt.Key_Delete, Qt.Key_Backspace):
@@ -548,6 +559,7 @@ class VoiceRows(DrawnList):
 
     def _pick_up(self, part_id: str):
         """拿起一個聲部：列出放得下的地方，一開始在原處"""
+        self._next = None
         voice, parts = self.voice(part_id), [each.part_id for each in self._piece.voices]
         place = parts.index(part_id)
         around = {part_id, parts[place - 1] if place else ""}
@@ -613,12 +625,16 @@ class VoiceRows(DrawnList):
         if not is_home and self.voice(part_id) is not None:
             self.moved.emit(part_id, gap.follows, gap.section)
 
-    def _drop_carried(self):
-        """不拿了；背後換過內容的現在換上"""
+    def _let_go(self):
+        """不拿了"""
         self._carried, self._gaps = "", []
         self._scroller.stop()
         self.viewport().setCursor(Qt.ArrowCursor)
         self.viewport().update()
+
+    def _drop_carried(self):
+        """不拿了；背後換過內容的現在換上"""
+        self._let_go()
         if not self._is_editing():
             self._catch_up()
 
@@ -626,9 +642,9 @@ class VoiceRows(DrawnList):
         """每一列；拿著聲部時畫出會放在哪裡"""
         super().paintEvent(event)
         if self._carried and self._gap not in self._homes and not self._is_away():
+            y = self._line_of(self._gaps[self._gap])
             painter = QPainter(self.viewport())
             painter.setRenderHint(QPainter.Antialiasing)
             painter.setPen(QPen(QColor(look.colors().accent_text), look.FOCUS_WIDTH, Qt.SolidLine, Qt.RoundCap))
-            y = self._line_of(self._gaps[self._gap])
             painter.drawLine(QPointF(look.PAD + 1, y), QPointF(self.width() - look.PAD - 1, y))
             painter.end()
