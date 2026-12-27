@@ -408,7 +408,7 @@ def combined_labels(title: str, notes: Sequence[str]) -> List[str]:
 
 
 def moved_cuts(cuts: Sequence[Cut], before: Rows, after: Rows) -> Tuple[Cut, ...]:
-    """整首改成一個樂章、改回來時，切過的跟著樂器表換到那一處
+    """整首改成一個樂章、改回來時，切過的跟著樂器表換到那一處；切出來的分到了兩處（兩台各改成一個樂章）時兩處都記著
 
     Args:
         cuts: 切過的
@@ -422,9 +422,13 @@ def moved_cuts(cuts: Sequence[Cut], before: Rows, after: Rows) -> Tuple[Cut, ...
     } if cuts else {}
     if not places:
         return tuple(cuts)
-    return tuple(
-        replace(cut, movement_id=places.get((cut.edition_id, cut.movement_id), ("", cut.movement_id))[1]) for cut in cuts
-    )
+    found: List[Cut] = []
+    for cut in cuts:
+        place = cut.edition_id, cut.movement_id
+        made = (after[SHEET_PARTS][part_id] for part_id in cut.results if part_id in after[SHEET_PARTS]) if place in places else ()
+        spots = dict.fromkeys(row["movement_id"] for row in made if row["edition_id"] == cut.edition_id)
+        found += (replace(cut, movement_id=spot) for spot in spots or (places.get(place, place)[1],))
+    return tuple(found)
 
 
 # --- 留多久 ---

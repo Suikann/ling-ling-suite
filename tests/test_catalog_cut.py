@@ -15,10 +15,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import pymupdf
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS
+from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_cuts import CUT_DAYS, add_combined
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_import import PieceImport
+from core.catalog_rows import numbered_records
 from core.catalog_status import StatusKind
 from core.catalog_trouble import TroubleKind
 from core.cutting import SCORE_VOICE
@@ -443,6 +444,23 @@ class TestWhereItBelongs(CutCase):
         self.assertEqual((draft.movement_id, len(draft.cutting.kept([voice.part_id for voice in piece.voices]))), (movement, 4))
         core.undo()
         self.assertEqual(core.cuts.source_path(first.part_id), name)
+
+    def test_voices_that_end_up_in_two_movements_can_each_be_cut_again(self):
+        """兩台各改成一個樂章，選好之後切出來的分在兩處：每一處都還認得當時的合併譜"""
+        core = self.open()
+        piece = self.with_combined(core)
+        core.take_cut(self.cut(core, piece.combined[0].part_id, 2, 4, 6))
+        voices = [voice.part_id for voice in core.view.piece(piece.id).voices if voice.md5]
+
+        def plan(edits):
+            """第一個聲部到另一個樂章去"""
+            movements = [edits.add(SHEET_MOVEMENTS, {"piece_id": piece.id, "movement_number": number}) for number in "12"]
+            for number, row in numbered_records(edits.tables[SHEET_PARTS], SHEET_PARTS):
+                if row["edition_id"] == piece.edition_id:
+                    edits.set(SHEET_PARTS, number, "movement_id", movements[row["id"] != voices[0]])
+        source = core.cuts.source_path(voices[0])
+        core._change(plan)
+        self.assertEqual({core.cuts.source_path(voice) for voice in voices}, {source})
 
     def test_half_done_when_it_became_a_movement_the_new_voice_goes_there(self):
         core = self.open()
