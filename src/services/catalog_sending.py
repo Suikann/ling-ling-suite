@@ -152,7 +152,7 @@ class CatalogSending:
         is_sent = False
         try:
             with turn.service() as service:
-                step = service.send(lambda batch: self._plan(batch, turn), self._keeper.filled_columns())
+                step, _report = service.send(lambda batch: self._plan(batch, turn), self._keeper.filled_columns())
             self._keeper.sent(step, turn)
             turn.worked()
             self._settle(turn, 0)

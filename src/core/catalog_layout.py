@@ -33,12 +33,14 @@ class SheetState:
         warned: 整張設了編輯警告（或保護）沒有
         table: 上面那個表格的名稱；沒有表格時為空字串。工作表改名時表格的名稱不變
         columns: 格線有幾欄；寫到外面會失敗，要先加欄。不知道時為 0
+        sheet_id: Google 給這張工作表的 ID：刪掉再建一張同名的，ID 不同。不知道時為空字串
     """
     title: str
     hidden: bool = False
     warned: bool = False
     table: str = ""
     columns: int = 0
+    sheet_id: str = ""
 
 
 @dataclass(frozen=True)

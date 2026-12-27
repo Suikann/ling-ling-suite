@@ -905,7 +905,9 @@ class CatalogService:
 
     # --- 打開時的整理 ---
 
-    def _open(self, check: Callable[[CatalogBatch], None] = lambda _batch: None) -> OpenedCatalog[None]:
+    def _open(
+        self, check: Callable[[CatalogBatch], None] = lambda _batch: None, stamp: Mapping[str, str] = MappingProxyType({}),
+    ) -> OpenedCatalog[None]:
         """打開譜庫時、讀取之前先整理（services/catalog_opening.py 的 tidy）：補上留空與重複的編號，作曲家的名稱換成編號，
         接著收進人在給人看的頁上改的，並在同一個請求裡補上還沒有的頁與社團設定、聲部組對照，已經有的頁照譜庫現在的內容更新，
         程式用的工作表隱藏起來
@@ -915,6 +917,7 @@ class CatalogService:
 
         Args:
             check: 整理之前看讀到的內容；丟出 CatalogError 就什麼都不寫，錯誤記在結果裡
+            stamp: 收進的每一列另外要寫的欄與值
 
         Returns:
             還沒有讀到的內容（value 為 None）的結果：讀得到、寫不進去時的錯誤（什麼都沒改），寫好了、資料夾沒建好或沒跟著改名時的
@@ -934,7 +937,7 @@ class CatalogService:
             tidy(batch)
         try:
             written = self._writer.write(
-                plan, {}, dict.fromkeys((*NUMBERED_SHEETS, SHEET_CLUB_SETTINGS), WHOLE), open_pages=True,
+                plan, {}, dict.fromkeys((*NUMBERED_SHEETS, SHEET_CLUB_SETTINGS), WHOLE), open_pages=True, stamp=stamp,
             )
         except CatalogError as error:
             if not planned:
@@ -942,7 +945,7 @@ class CatalogService:
             return OpenedCatalog(None, error)
         return OpenedCatalog(
             None, None, self._follow_take_in(written, written.report), written.report.undecided,
-            (*written.report.blocked, *written.report.failed),
+            (*written.report.blocked, *written.report.failed), written.report,
         )
 
     def open_with(self, read: Callable[[], T]) -> OpenedCatalog[T]:
@@ -986,7 +989,9 @@ class CatalogService:
 
     # --- 整個讀進這台電腦 ---
 
-    def read_whole(self, filled: Mapping[str, Collection[str]] = MappingProxyType({})) -> WholeCatalog:
+    def read_whole(
+        self, filled: Mapping[str, Collection[str]] = MappingProxyType({}), stamp: Mapping[str, str] = MappingProxyType({}),
+    ) -> WholeCatalog:
         """打開譜庫（_open：整理、收進人改的、補上缺的欄與頁），讀出全部的內容與每份登記的譜現在的 MD5
 
         先核對每張工作表的欄都在自己的位置（core/catalog_columns.py）：少了的照讀會被當成人清空了，所以什麼都不寫、也不交出內容。
@@ -995,6 +1000,7 @@ class CatalogService:
 
         Args:
             filled: 這台電腦上次讀到時，每張工作表有內容的欄；不見了就是被人刪掉的。還沒讀過時省略
+            stamp: 從頁上收進的每一列另外要寫的欄與值（什麼時候、在哪裡改的）
 
         Raises:
             LackingColumns: 少了工作表或欄，什麼都不寫
@@ -1003,10 +1009,10 @@ class CatalogService:
         def check(batch: CatalogBatch) -> None:
             """打開之前看少了什麼"""
             check_columns(batch.tables, filled, batch.locale)
-        opened = self._open(check)
+        opened = self._open(check, stamp)
         if opened.error is not None and opened.error.kind in (CatalogErrorKind.NEWER, CatalogErrorKind.LACKING):
             raise opened.error
-        whole, locale = self._numbered_tables(filled)
+        whole, locale, sheet_ids = self._numbered_tables(filled)
         registered = {part.drive_file_id.strip() for part in read_models(whole[SHEET_PARTS], SHEET_PARTS, Part)} - {""}
         pdfs = self._list_files(f"mimeType = {drive_literal(DRIVE_PDF_MIME)} and trashed = false") if registered else []
         files = {pdf.id: pdf for pdf in pdfs if pdf.id in registered}
@@ -1021,20 +1027,25 @@ class CatalogService:
             troubles.append(SheetTrouble(SheetTroubleKind.READ_ONLY if read_only else SheetTroubleKind.UNWRITTEN))
         return WholeCatalog(
             locale, whole, files, root.name if root else "", opened.error is None and opened.folder_error is None,
-            opened.error or opened.folder_error, tuple(troubles),
+            opened.error or opened.folder_error, tuple(troubles), opened.report, sheet_ids,
         )
 
-    def send(self, plan: Callable[[CatalogBatch], T], filled: Mapping[str, Collection[str]] = MappingProxyType({})) -> T:
-        """把這台電腦改的送出去：讀出 NUMBERED_SHEETS 全部的列，收進人在頁上改的，執行 plan，以一個請求寫入（讀兩次、寫一次）
+    def send(
+        self, plan: Callable[[CatalogBatch], T], filled: Mapping[str, Collection[str]] = MappingProxyType({}),
+        stamp: Mapping[str, str] = MappingProxyType({}), decisions: Sequence[Picked] = (),
+    ) -> Tuple[T, TakeInReport]:
+        """把這台電腦改的送出去：讀出 NUMBERED_SHEETS 全部的列，整理、收進人在頁上改的，執行 plan，以一個請求寫入（讀兩次、寫一次）
 
         先核對每張工作表的欄都在自己的位置，跟 read_whole 一樣；給人看的頁一起更新。
 
         Args:
             plan: 看著 batch.tables（Google 上現在的，連同剛收進的）放進改動；達到用量上限時會重新執行
             filled: 這台電腦上次讀到時，每張工作表有內容的欄
+            stamp: 從頁上收進的每一列另外要寫的欄與值
+            decisions: 判斷不了的改動人選的；跟這次讀到的不是同一回事的不照做，重新列出
 
         Returns:
-            plan 的回傳值
+            plan 的回傳值，與從頁上收進了什麼（連同看不懂的與判斷不了的）
 
         Raises:
             LackingColumns: 少了工作表或欄，什麼都不寫
@@ -1044,11 +1055,16 @@ class CatalogService:
             """格式比這一版新、少了欄的不寫"""
             check_format(batch)
             check_columns(batch.tables, filled, batch.locale)
-        written = self._writer.write(plan, {}, dict.fromkeys((*NUMBERED_SHEETS, SHEET_CLUB_SETTINGS), WHOLE), check=check)
+        written = self._writer.write(
+            plan, {}, dict.fromkeys((*NUMBERED_SHEETS, SHEET_CLUB_SETTINGS), WHOLE), decisions=decisions, check=check, tidy=tidy,
+            stamp=stamp,
+        )
         self._follow_take_in(written, written.report.only_new())
-        return written.value
+        return written.value, written.report
 
-    def _numbered_tables(self, filled: Mapping[str, Collection[str]]) -> Tuple[Dict[str, List[List[str]]], str]:
+    def _numbered_tables(
+        self, filled: Mapping[str, Collection[str]],
+    ) -> Tuple[Dict[str, List[List[str]]], str, Dict[str, str]]:
         """讀出 NUMBERED_SHEETS 每一張全部的列，欄都在自己的位置；還沒有的工作表是空的
 
         整理與讀取之間也可能有人改，所以再核對一次；補欄沒有寫進去時，人自己加的欄先移到右邊，才不會讀成後來加的欄。
@@ -1057,13 +1073,13 @@ class CatalogService:
             filled: 同 read_whole
 
         Returns:
-            工作表 → 列（含標題列），與譜庫目錄的語言
+            工作表 → 列（含標題列），譜庫目錄的語言，與工作表 → Google 給它的 ID
 
         Raises:
             LackingColumns: 少了工作表或欄
             CatalogError: 讀不到
         """
-        titles = set(self._call(self._sheets.sheet_titles))
+        titles = {sheet.title: sheet.sheet_id for sheet in self._call(self._sheets.sheet_states)}
         wanted = [sheet for sheet in (*NUMBERED_SHEETS, SHEET_PAGE_RECORD, SHEET_MENU) if sheet in titles]
         values = self._call(lambda: self._sheets.read_ranges([sheet_range(sheet, WHOLE) for sheet in wanted])) if wanted else []
         read = dict(zip(wanted, values))
@@ -1071,7 +1087,7 @@ class CatalogService:
         check_columns(read, filled, locale)
         return {
             sheet: with_room(read.get(sheet, []), room_for_columns(sheet, read.get(sheet, []))) for sheet in NUMBERED_SHEETS
-        }, locale
+        }, locale, titles
 
     def _visible_file(self, file_id: str) -> Optional[DriveFile]:
         """同 drive_file，這個帳號看不到的也是 None"""

@@ -5,7 +5,7 @@
 定義譜庫系統的核心資料結構：試算表各工作表的一列、Drive 上的檔案與資料夾內容，以及群組連線時讀到的一處編制。
 """
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Dict, Generic, List, Optional, Sequence, Tuple, TypeVar, Union
+from typing import TYPE_CHECKING, Dict, Generic, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union
 
 from core.catalog_constants import CATALOG_TRUE_VALUES, DEPOSIT_PENDING
 from core.catalog_errors import CatalogError
@@ -330,6 +330,8 @@ class WholeCatalog:
         tidied: 打開時的整理都做完了；False 時人剛加的列可能還沒有編號、不在裡面，或資料夾還沒建好，過一會兒再讀一次就有
         unwritten: 打開時的整理、收進與補上新的欄寫不進去的錯誤；寫進去了，或沒有要寫的時為 None
         troubles: 譜庫目錄哪裡有問題，讀到的照樣能用：哪一頁停了、為什麼寫不進去
+        report: 打開時從給人看的頁收進了什麼，連同看不懂的與判斷不了的；寫不進去時為 None，不知道有沒有
+        sheet_ids: 工作表 → Google 給它的 ID：刪掉再建一張同名的，ID 不同
     """
     locale: str
     tables: Dict[str, List[List[str]]]
@@ -338,6 +340,8 @@ class WholeCatalog:
     tidied: bool = True
     unwritten: Optional[CatalogError] = None
     troubles: Tuple["SheetTrouble", ...] = ()
+    report: Optional["TakeInReport"] = None
+    sheet_ids: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -415,12 +419,14 @@ class OpenedCatalog(Generic[T]):
         folder_error: 收進了、Drive 資料夾沒建好或沒跟著改名的錯誤（下次打開或寫入時接著做）；沒有失敗時為 None
         undecided: 收進時判斷不了、等人選的全部；寫不進去、不知道時為 None
         stopped: 給人看的頁裡，這次不收也不寫的：欄被移動過的（BlockedPage）、收進時出錯的（FailedPage）
+        report: 收進了什麼的全部；寫不進去、不知道時為 None
     """
     value: T
     error: Optional[CatalogError] = None
     folder_error: Optional[CatalogError] = None
     undecided: Optional[Tuple["UndecidedChange", ...]] = None
     stopped: Tuple[Union["BlockedPage", "FailedPage"], ...] = ()
+    report: Optional["TakeInReport"] = None
 
 
 @dataclass(frozen=True)

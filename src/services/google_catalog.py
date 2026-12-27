@@ -343,6 +343,7 @@ class GoogleSheets(_Gateway):
                 any(_covers_sheet(protected) for protected in sheet.get("protectedRanges", [])),
                 tables.get(sheet.get("properties", {}).get("title", ""), {}).get("name", ""),
                 sheet.get("properties", {}).get("gridProperties", {}).get("columnCount", 0),
+                str(sheet.get("properties", {}).get("sheetId", "")),
             )
             for sheet in response.get("sheets", [])
         ]

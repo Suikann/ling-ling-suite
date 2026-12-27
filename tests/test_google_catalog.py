@@ -428,7 +428,7 @@ class TestSheetsRequests(unittest.TestCase):
             {"properties": {"sheetId": 3, "title": "時長"}},
         ]})])
         self.assertEqual(GoogleSheets("sheet-1", http=http).sheet_states(), [
-            SheetState("曲目", hidden=True, warned=True), SheetState("演出"), SheetState("時長"),
+            SheetState("曲目", hidden=True, warned=True, sheet_id="1"), SheetState("演出", sheet_id="2"), SheetState("時長", sheet_id="3"),
         ])
         self.assertEqual(len(http.request_sequence), 1)
 
@@ -438,7 +438,7 @@ class TestSheetsRequests(unittest.TestCase):
             ok({"sheets": [{"properties": {"sheetId": 5, "title": "演出紀錄（115）"}, "tables": [table]}]}), ok({}), ok({}),
         ])
         sheets = GoogleSheets("sheet-1", http=http)
-        self.assertEqual(sheets.sheet_states(), [SheetState("演出紀錄（115）", table="演出")])
+        self.assertEqual(sheets.sheet_states(), [SheetState("演出紀錄（115）", table="演出", sheet_id="5")])
         sheets.write_cells(SheetWrite([], [("演出", [["2026-12-11"]])], renames={"演出紀錄（115）": "演出"}))
         rename, append = sent_body(http, 1)["requests"]
         self.assertEqual(rename, {"updateSheetProperties": {"properties": {"sheetId": 5, "title": "演出"}, "fields": "title"}})

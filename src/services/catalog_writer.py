@@ -36,11 +36,12 @@ plan 可以在好幾張工作表改格子、清空列、刪列與新增列，缺
 """
 import threading
 from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 from typing import Callable, Dict, Generic, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
 
 from core.catalog_columns import Room, room_for_columns, with_room
 from core.catalog_constants import (
-    NUMBERED_SHEETS, SHEET_CLUB_SETTINGS, SHEET_DURATIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MENU,
+    FILLED_COLUMNS, NUMBERED_SHEETS, SHEET_CLUB_SETTINGS, SHEET_DURATIONS, SHEET_HEADERS, SHEET_INSTRUMENTATION_LOG, SHEET_MENU,
     SHEET_PAGE_RECORD, SHEET_PERFORMANCES, SHEET_PIECES,
 )
 from core.catalog_decisions import Picked
@@ -106,7 +107,7 @@ class CatalogBatch:
 
     def __init__(
         self, tables: Dict[str, List[List[str]]], absent: Set[str], locale: str, new_id: Callable[[], str],
-        rooms: Optional[Mapping[str, Room]] = None,
+        rooms: Optional[Mapping[str, Room]] = None, sheet_ids: Mapping[str, str] = MappingProxyType({}),
     ):
         """
         Args:
@@ -115,9 +116,11 @@ class CatalogBatch:
             locale: 譜庫標題列的語言
             new_id: 抽一個 ID 的函式（可能撞號）
             rooms: 補上缺的欄之前要先插空欄的工作表：人自己加的欄在那裡
+            sheet_ids: 工作表 → Google 給它的 ID；沒有列出過的不在裡面
         """
         self.tables = tables
         self.locale = locale
+        self.sheet_ids = sheet_ids
         self._rooms = rooms or {}
         # 讀到的內容；tables 在 show_changes 之後連同已經放進來的改動
         self._read = tables
@@ -360,7 +363,7 @@ class _PageUpdates:
 
     def take_in(
         self, batch: CatalogBatch, look_up: Callable[[str], Optional[DriveFile]], drive_ids: Callable[[int], List[str]],
-        decisions: Sequence[Picked] = (),
+        decisions: Sequence[Picked] = (), asks: bool = False,
     ) -> None:
         """把人在各頁上改的收進 batch，之後 batch.tables 就是收進之後的內容；要跟著改名與建立的資料夾記進頁面紀錄工作表
 
@@ -371,17 +374,18 @@ class _PageUpdates:
             look_up: 一個 Drive ID 是哪個檔案或資料夾，讀不到或在垃圾桶裡時為 None
             drive_ids: 向 Drive 預先要幾個檔案 ID（有新版本要建資料夾時才要，一次要齊）
             decisions: 判斷不了的改動，人選的
+            asks: 判斷不了的要寫出來讓人選：每一筆都有編號了才行
         """
         self._took_in = True
         if decisions:
-            undecided = self._take_pages(batch.trial(), look_up).undecided
+            undecided = self._take_pages(batch.trial(), look_up, asks).undecided
             self.stale = settle_decisions(self._readings, batch, undecided, decisions)
-        self.found = self._take_pages(batch, look_up)
+        self.found = self._take_pages(batch, look_up, asks)
         record_renames(batch, self.found.renames)
         record_folders(batch, self.found.folders, drive_ids)
 
-    def _take_pages(self, batch: CatalogBatch, look_up: Callable[[str], Optional[DriveFile]]) -> TakeIn:
-        """把每一頁收進 batch；打開譜庫時連同判斷不了的寫出來，其他寫入不問人，也不必寫
+    def _take_pages(self, batch: CatalogBatch, look_up: Callable[[str], Optional[DriveFile]], asks: bool) -> TakeIn:
+        """把每一頁收進 batch；asks 時連同判斷不了的寫出來，其他寫入不問人，也不必寫
 
         收一頁時程式出錯（不是讀寫失敗）的，退回到收這一頁之前，記下是哪一頁：一格有問題，整個譜庫不會跟著打不開。
         """
@@ -399,7 +403,7 @@ class _PageUpdates:
                 found = before
                 self._skipped.add(page.title)
                 found.failed.append(FailedPage.of(page.title, error))
-        if found.waiting and self._sheets is not None:
+        if found.waiting and asks:
             found.list_undecided(CatalogContent(batch.tables, batch.locale))
         return found
 
@@ -525,6 +529,34 @@ class _PageUpdates:
             batch.delete(sheet, number)
 
 
+def _stamp_changed(batch: CatalogBatch, before: Mapping[str, List[List[str]]], stamp: Mapping[str, str]) -> None:
+    """收進改到的每一列寫上 stamp；只有泠靈填的欄（資料夾）不同的不算
+
+    Args:
+        batch: 這次寫入，剛收進
+        before: 收進之前的各工作表
+        stamp: 欄 → 值；沒有這幾欄的工作表不寫
+    """
+    batch.show_changes()
+    now = batch.tables
+    for sheet, rows in now.items():
+        old, headers = before.get(sheet, []), SHEET_HEADERS.get(sheet, ())
+        if rows is old or not set(stamp) <= set(headers):
+            continue
+        typed = [index for index, key in enumerate(headers) if key not in FILLED_COLUMNS[sheet]]
+        for number, row in enumerate(rows[1:], start=2):
+            was = old[number - 1] if number <= len(old) else []
+            if row and row != was and _cells_at(row, typed) != _cells_at(was, typed):
+                for key, value in stamp.items():
+                    batch.set(sheet, number, key, value)
+    batch.show_changes()
+
+
+def _cells_at(row: Sequence[str], indexes: Sequence[int]) -> List[str]:
+    """一列的這幾欄；結尾沒讀到的是空白"""
+    return [row[index] if index < len(row) else "" for index in indexes]
+
+
 def _remembered(look_up: Callable[[str], Optional[DriveFile]]) -> Callable[[str], Optional[DriveFile]]:
     """同一個連結在一次寫入裡只向 Drive 問一次"""
     known: Dict[str, Optional[DriveFile]] = {}
@@ -565,7 +597,8 @@ class CatalogWriter:
     def write(
         self, plan: Callable[[CatalogBatch], T], reads: Mapping[str, str], optional: Optional[Mapping[str, str]] = None,
         open_pages: bool = False, take_in: bool = True, decisions: Sequence[Picked] = (),
-        check: Callable[[CatalogBatch], None] = lambda _batch: None,
+        check: Callable[[CatalogBatch], None] = lambda _batch: None, tidy: Optional[Callable[[CatalogBatch], None]] = None,
+        stamp: Mapping[str, str] = MappingProxyType({}),
     ) -> Written[T]:
         """寫入前一刻讀 reads 與 optional，收進人在頁上改的、執行 plan，把放進 batch 的改動連同給人看的頁要改的以一個請求送出；
         沒有改動時不送
@@ -579,6 +612,8 @@ class CatalogWriter:
             take_in: 要不要先收進人在頁上改的；不收時人改的原樣留在頁上，下次再收
             decisions: 判斷不了的改動人選的；跟這次讀到的不是同一回事的不照做，重新列出
             check: 收進與 plan 之前先看讀到的內容（收進時會補上缺的欄名，之後就看不出少了什麼）；丟出例外時什麼都不寫
+            tidy: 收進之前先整理（補上編號），plan 照樣在收進之後；給了就跟打開譜庫時一樣，列出判斷不了的改動
+            stamp: 收進的每一列另外要寫的欄與值（什麼時候、在哪裡改的）；省略時不寫
 
         Returns:
             plan 的回傳值與收進的結果
@@ -590,13 +625,19 @@ class CatalogWriter:
             """讀、收進、規劃、送出各一次"""
             batch, pages = self._read(reads, optional or {}, open_pages)
             check(batch)
+            if tidy is not None:
+                tidy(batch)
             result = plan(batch) if open_pages else None
-            if pages is not None and take_in:
+            if tidy is not None or pages is not None and take_in:
                 batch.show_changes()
-                pages.take_in(batch, _remembered(self._look_up), self._drive_ids, decisions)
+            if pages is not None and take_in:
+                before = batch.tables
+                pages.take_in(batch, _remembered(self._look_up), self._drive_ids, decisions, asks=open_pages or tidy is not None)
+                if stamp:
+                    _stamp_changed(batch, before, stamp)
             if not open_pages:
                 result = plan(batch)
-            if pages is not None and (open_pages or batch.changed or pages.found.changes_page):
+            if pages is not None and (open_pages or decisions or batch.changed or pages.found.changes_page):
                 pages.plan(batch)
             self._send(batch, pages)
             if pages is None:
@@ -662,6 +703,7 @@ class CatalogWriter:
         rooms = {sheet: room for sheet, room in ((sheet, room_for_columns(sheet, tables[sheet])) for sheet in present) if room}
         batch = CatalogBatch(
             {sheet: with_room(tables[sheet], rooms.get(sheet)) for sheet in present}, absent, locale, self._new_id, rooms,
+            {sheet.title: sheet.sheet_id for sheet in sheets},
         )
         self._widths = {sheet.title: sheet.columns for sheet in sheets if sheet.columns}
         if not (shown or missing):

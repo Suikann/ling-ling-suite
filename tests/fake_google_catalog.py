@@ -248,6 +248,9 @@ class FakeSheets:
         self.layouts = 0
         # 帶著寫入記號寫過幾次（services/sheet_requests.py 的 mark_requests）
         self.marked = 0
+        # 每張工作表的 ID，第一次列出來時才給：刪掉再建一張同名的，ID 不同
+        self._sheet_ids: Dict[str, str] = {}
+        self._ids_given = 0
 
     # --- 測試直接操作（不算請求）---
 
@@ -262,6 +265,7 @@ class FakeSheets:
         self._tables.pop(title, None)
         self._table_ends.pop(title, None)
         self._widths.pop(title, None)
+        self._sheet_ids.pop(title, None)
         self._hidden.discard(title)
         self._warned.discard(title)
         self._lost_menus.discard(title)
@@ -273,7 +277,7 @@ class FakeSheets:
     def rename_tab(self, title: str, name: str) -> None:
         """人把工作表改名：內容、表格（名稱照舊）、格式與選單都跟著"""
         self._tabs = {name if tab == title else tab: rows for tab, rows in self._tabs.items()}
-        for kept in (self._pages, self._table_ends, self._tables, self._widths):
+        for kept in (self._pages, self._table_ends, self._tables, self._widths, self._sheet_ids):
             if title in kept:
                 kept[name] = kept.pop(title)
         for marked in (self._hidden, self._warned, self._lost_menus):
@@ -622,9 +626,19 @@ class FakeSheets:
     def sheet_states(self) -> List[SheetState]:
         """列出所有工作表，連同是不是隱藏的、設了編輯警告沒有、表格叫什麼"""
         return self._request(lambda: [
-            SheetState(title, title in self._hidden, title in self._warned, self._tables.get(title, ""), self._width(title))
+            SheetState(
+                title, title in self._hidden, title in self._warned, self._tables.get(title, ""), self._width(title),
+                self._sheet_id(title),
+            )
             for title in self._tabs
         ])
+
+    def _sheet_id(self, title: str) -> str:
+        """一張工作表的 ID"""
+        if title not in self._sheet_ids:
+            self._ids_given += 1
+            self._sheet_ids[title] = str(self._ids_given)
+        return self._sheet_ids[title]
 
     def create_spreadsheet(self, title: str, sheets: Mapping[str, Sequence[Sequence[str]]]) -> str:
         """建立新的試算表（放在 Drive 的根資料夾）：每張工作表有一開始的列並凍結標題列；這個關口連著的那份不受影響"""
