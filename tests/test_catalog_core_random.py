@@ -852,6 +852,8 @@ class Round(GoogleCoreTestCase):
             self.check_the_same(each)
         for (sheet, row_id, key), values in self.live.values.items():
             row = self.computers[0].rows[sheet].get(row_id)
+            if key == "movement_id":  # 樂章不在了的算整首的
+                values = values & {"", *self.computers[0].rows[SHEET_MOVEMENTS]}
             self.assertLessEqual(values - self.said, {row[key]} if row else set(), f"無聲不見了 {sheet} {row_id} {key}")
         rows = self.computers[0].rows
         for (sheet, row_id), row in self.brought_back.items():
@@ -1208,8 +1210,9 @@ class Round(GoogleCoreTestCase):
             # 看的是哪個資料夾，不是名稱：兩個樂章的名稱對調過也要放對
             folder, spot = file.parents[0], (edition["id"], row["movement_id"])
             known = movement_folders(edition).get(row["movement_id"], MovementFolder(folder))
-            if folder != known.folder_id and folder in self.old_folders and file_id in self.taken_off:
-                continue  # 拿掉的那段時間，別台分不清它在的資料夾是不是人建的，另外建了一個；名稱也換過了，沒有人認得出原本那個
+            is_unknown = file_id in self.taken_off or folder in self.called
+            if folder != known.folder_id and folder in self.old_folders and is_unknown:
+                continue  # 還沒認過以前的資料夾，人就改了它的名稱，或拿掉了裡面的譜：分不清是不是人建的，另外建了一個
             self.assertEqual(places.setdefault(spot, folder), folder, f"{where}，不跟同一個樂章的在一起")
             if edition["drive_folder_id"].startswith("released-"):
                 continue
