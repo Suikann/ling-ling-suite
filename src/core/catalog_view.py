@@ -330,7 +330,7 @@ class CatalogView:
     @cached_property
     def instruments(self) -> Tuple[InstrumentGroup, ...]:
         """設定的「樂器」：一個聲部組一段，照總譜由上往下"""
-        return instrument_groups(self._rows, self._locale)
+        return instrument_groups(self._rows, self.locale)
 
     @cached_property
     def files_on_drive(self) -> int:
@@ -343,9 +343,9 @@ class CatalogView:
         if "{聲部}" not in format_in(self.file_format, LOCALE_ZH_TW):
             return 0
         other = next(language for language in (LOCALE_ZH_TW, LOCALE_EN) if language != self.book.language)
-        now, then = (VoiceWords(self._rows, self._locale, language) for language in ("", other))
+        now, then = (VoiceWords(self._rows, self.locale, language) for language in ("", other))
         differing = [row for row in self._rows[SHEET_PARTS].values() if row["drive_file_id"] and now.of(row) != then.of(row)]
-        names = file_names_in(self._rows, self._locale, other) if differing else {}
+        names = file_names_in(self._rows, self.locale, other) if differing else {}
         return sum(names.get(file_key(row["id"]), row["file_name"]) != row["file_name"] for row in differing)
 
     @cached_property

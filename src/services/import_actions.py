@@ -23,6 +23,7 @@ from core.catalog_steps import Spot
 from core.catalog_twins import Difference, DifferencePlace, Twin, Undecided, differences, open_twins, plain_answer, settle_twin
 from core.disk_words import is_full
 from core.import_draft import ImportDraft
+from core.instrument_book import book_of
 from core.old_library import Known, known_contents
 from core.score_edits import OnHuaXia
 from core.voice_edits import NotThere
@@ -254,7 +255,7 @@ class ImportActions:
             OSError: 寫不進這台電腦，維持原本的樣子
         """
         for piece_id, other in self._state.twins.items():
-            answer = plain_answer(in_rows(self._state.rows), piece_id, other)
+            answer = plain_answer(in_rows(self._state.rows), book_of(self._state.rows, self._state.locale), piece_id, other)
             if answer is None:
                 continue
             batch = self._scratch(self._state)

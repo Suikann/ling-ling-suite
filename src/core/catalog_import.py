@@ -28,6 +28,7 @@ from core.catalog_namesakes import (
 from core.catalog_register import add_editions, add_score
 from core.catalog_rows import numbered_records, read_models
 from core.catalog_voices import has_file, headcount_cells, named_parts, part_headcount, score_part
+from core.instrument_book import InstrumentBook
 from core.instrument_edits import book_in
 from core.models import Headcount
 from core.movement_guess import MovementName, listed_movement, matching_movements, movement_order
@@ -139,7 +140,7 @@ class Changes:
     Attributes:
         replaced: 換幾份
         added: 多幾份：原本沒有的聲部，或原本缺譜的
-        kept: 這次沒有、留著原本的譜的聲部；總譜是空字串
+        kept: 這次沒有、留著原本的譜的聲部，照譜庫選的語言寫；總譜是空字串
         kept_in: 一次放好幾個樂章時，kept 在哪幾個樂章；只放一處時是空的
         combined: 換掉還沒切的合併譜裡的哪幾份（檔名）
         more_combined: 多幾份還沒切的合併譜
@@ -227,20 +228,22 @@ def is_taken(find: Find, wanted: Wanted) -> bool:
     return not all(_is_other(wanted, each) for each in namesakes(find, wanted.title, wanted.form))
 
 
-def changes_of(namesake: Namesake, edition_id: str, several: Sequence[PieceImport]) -> Changes:
+def changes_of(namesake: Namesake, edition_id: str, several: Sequence[PieceImport], book: InstrumentBook) -> Changes:
     """把一個版本換成修正過的會換掉什麼
 
     Args:
         namesake: 譜庫裡的那一首
         edition_id: 哪個版本
         several: 要放什麼；同一套時是每個樂章
+        book: 譜庫的樂器對照：同一種樂器寫法不同也是同一個聲部
     """
+    write = book.writer(part.instrument_name for part in namesake.parts if part.edition_id == edition_id)
     replaced = added = more_combined = 0
     kept: List[str] = []
     kept_in: List[str] = []
     combined: List[str] = []
     is_cut_first = False
-    for movement, parts, found in _going(namesake, edition_id, several):
+    for movement, parts, found in _going(namesake, edition_id, several, book):
         pairs = [pair for pair in (*found.score, *found.voices) if pair.voice.path]
         going = {pair.part.id for pair in pairs if pair.part is not None and has_file(pair.part)}
         replaced += len(going)
@@ -249,7 +252,7 @@ def changes_of(namesake: Namesake, edition_id: str, several: Sequence[PieceImpor
         if pairs:
             score = score_part(list(enumerate(parts)))
             has_old_score = score is not None and has_file(score[1]) and score[1].id not in going
-            old = [*([""] if has_old_score else []), *(part.instrument_name.strip() for part in named if part.id not in going)]
+            old = [*([""] if has_old_score else []), *(write(part.instrument_name) for part in named if part.id not in going)]
             kept += old
             if old and len(several) > 1:
                 kept_in.append(movement)
@@ -259,17 +262,17 @@ def changes_of(namesake: Namesake, edition_id: str, several: Sequence[PieceImpor
     return Changes(replaced, added, tuple(kept), tuple(kept_in), tuple(combined), more_combined, is_cut_first)
 
 
-def has_all(namesake: Namesake, edition_id: str, several: Sequence[PieceImport]) -> bool:
+def has_all(namesake: Namesake, edition_id: str, several: Sequence[PieceImport], book: InstrumentBook) -> bool:
     """要放的每一份譜（都已經在譜庫裡，KeptScore）這個版本都有了，內容也一樣；參數同 changes_of"""
     return all(
         pair.part is not None and pair.part.md5 == pair.voice.path.md5
-        for _movement, _parts, found in _going(namesake, edition_id, several)
+        for _movement, _parts, found in _going(namesake, edition_id, several, book)
         for pair in (*found.score, *found.combined, *found.voices) if pair.voice.path
     )
 
 
 def _going(
-    namesake: Namesake, edition_id: str, several: Sequence[PieceImport],
+    namesake: Namesake, edition_id: str, several: Sequence[PieceImport], book: InstrumentBook,
 ) -> Iterator[Tuple[str, List[Part], _Pairs]]:
     """要放的每一處：（譜庫的哪個樂章，那一處原本的分譜列，每一份放在哪一列）；譜庫還沒有那個樂章時沒有原本的"""
     known = [_named(movement) for movement in namesake.movements]
@@ -278,7 +281,7 @@ def _going(
         place = next(places) if each.movement else None
         movement_id = "" if not each.movement else namesake.movements[place].id if place is not None else None
         parts = [part for part in namesake.parts if (part.edition_id, part.movement_id) == (edition_id, movement_id)]
-        yield known[place].text if place is not None else "", parts, _paired(parts, each)
+        yield known[place].text if place is not None else "", parts, _paired(parts, each, book)
 
 
 def movement_of(namesake: Namesake, movement: MovementName) -> Optional[MovementName]:
@@ -445,22 +448,24 @@ def _named(movement: Movement) -> MovementName:
 
 # --- 樂器表 ---
 
-def _paired(parts: Sequence[Part], chosen: PieceImport) -> _Pairs:
-    """要放的每一份放在原本的哪一列：總譜對總譜，合併譜看檔名，聲部看是不是同一個（重名的照先後，一列只對一次）
+def _paired(parts: Sequence[Part], chosen: PieceImport, book: InstrumentBook) -> _Pairs:
+    """要放的每一份放在原本的哪一列：總譜對總譜，合併譜看檔名，聲部看是不是同一種樂器的同一部（重名的照先後，一列只對一次）
 
     Args:
         parts: 那一處原本的分譜列
         chosen: 要放什麼
+        book: 譜庫的樂器對照
     """
     rows = list(enumerate(parts))
     score, whole = score_part(rows), [part for part in parts if is_true(part.is_combined)]
-    left = [part for _row, part in named_parts(rows)]
+    left = [(voice_key(book.full(part.instrument_name)), part) for _row, part in named_parts(rows)]
     voices = []
     for voice in chosen.voices:
-        part = next((each for each in left if voice_key(each.instrument_name) == voice_key(voice.name)), None)
-        if part is not None:
-            left.remove(part)
-        voices.append(_Pair(voice, part))
+        key = voice_key(book.full(voice.name))
+        found = next((each for each in left if each[0] == key), None)
+        if found is not None:
+            left.remove(found)
+        voices.append(_Pair(voice, found[1] if found else None))
     combined = []
     for source in chosen.combined:
         # 不照先後對：只補下半場的那一份時，上半場的不能被換掉
@@ -489,8 +494,9 @@ def _put(
 ) -> PlacedParts:
     """放進一處：樂器表有的那一列換上內容，沒有的加上去，名稱換成全名（core/instrument_book.py）；keeps 是已經有譜的不換"""
     rows = parts_where(edits, edition_id=edition_id, movement_id=movement_id)
-    numbers, pairs = {part.id: row for row, part in rows}, _paired([part for _row, part in rows], chosen)
-    has_list, book = bool(named_parts(rows)), book_in(edits)
+    book = book_in(edits)
+    numbers, pairs = {part.id: row for row, part in rows}, _paired([part for _row, part in rows], chosen, book)
+    has_list = bool(named_parts(rows))
 
     def put(part: Part, source: ScoreSource) -> str:
         """換上內容；缺譜的留著原本的"""

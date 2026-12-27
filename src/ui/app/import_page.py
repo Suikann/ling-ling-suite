@@ -425,7 +425,9 @@ class ImportPage(QWidget):
                 "import.alike", title=alike[0].piece.piece.title.strip())
 
         full_title = one_place_title(asked.pieces[0], draft.chosen()) if asked.asks is Asks.WAY and not self._batch.is_suite else ""
-        self._question.show_question(asked, draft.about, options_of(asked, full_title, [each.chosen() for each in together]), told)
+        self._question.show_question(asked, draft.about, options_of(
+            asked, full_title, [each.chosen() for each in together], view.book,
+        ), told)
 
     def _show_place(self):
         """第幾首、是不是同一套；只有一首時不寫"""

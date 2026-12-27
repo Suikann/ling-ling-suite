@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import unittest
+from dataclasses import replace
 from typing import Iterator, List
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -19,8 +20,9 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QLineEdit, QWidget
 
 from core.catalog_constants import SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE
+from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_scores import score_place
-from core.constants import LOCALE_EN
+from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.instrument_table import KNOWN_INSTRUMENTS
 from core.models import Headcount
 from tests.catalog_core_case import read_as_one
@@ -141,6 +143,36 @@ class TestEnglishEverywhere(ElsewhereWindowTestCase):
         window._catalog.take([numbered_pdf(self.path("另一首", f"四季-{voice}.pdf"), "P") for voice in ("b.di", "高嗩 1", "中嗩", "口白")])
         self.wait_for(lambda: window._catalog._on_import_page(), "匯入頁")
         self.look_at("匯入頁", "Bangdi", "Soprano Suona I", "口白")
+        self.click(window, "取消")  # 取消之後別台換了寫法，再復原的也照現在的寫
+        self.other.look()
+        self.pass_time(70)
+        self.other.set_voice_language(LOCALE_ZH_TW)
+        self.pass_time(70)
+        self.core.look()
+        self.pass_time(70)
+        self.assertEqual(self.core.view.book.language, LOCALE_ZH_TW)
+        self.click(window._toast, "復原")
+        self.assertEqual([row[1] for row in self.rows_of(window, "譜")], ["梆笛", "高音嗩吶 I", "中音嗩吶", "口白"])
+
+    def test_what_is_asked_about_a_piece_already_there(self):
+        """譜庫已經有同名的：留著原本的譜的是哪幾個"""
+        window, voices = self.window, [voice.name for voice in self.core.view.piece(self.opened).voices]
+        window._catalog.take([numbered_pdf(self.path("再一次", f"春江-{voice}.pdf"), "P") for voice in voices[:-2]])
+        self.wait_for(lambda: window._catalog._on_import_page(), "匯入頁")
+        self.look_at("匯入時問的", "Erhu II", "Double Bass")
+
+    def test_what_is_asked_when_both_added_the_same_piece(self):
+        """兩台都加了同一首，兩邊不同的要選"""
+        window, chosen = self.window, PieceImport("陽關三疊", "", "", ())
+        for core, folder, people in ((self.other, "那台", 2), (self.core, "這台", 3)):
+            voice = VoiceImport("琵琶", numbered_pdf(self.path(folder, "a.pdf"), folder), Headcount(people))
+            core.import_piece(replace(chosen, voices=(voice,)))
+        self.other.send_now()
+        self.jobs.advance(1)
+        self.pass_time(70)
+        self.click(window, "選是哪一種")
+        self.click_words(window, "譜庫已經有同名的", "用這台電腦的譜")
+        self.look_at("兩首同名的", "Pipa")
 
     def test_on_google(self):
         """給人看的頁與 Drive 上的檔名；曲目不在了、版本還在的也是"""

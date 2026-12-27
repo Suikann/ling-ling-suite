@@ -16,6 +16,7 @@ from core.catalog_namesakes import Asks, Choice, Lacks, Namesake, Question, Way,
 from core.catalog_twins import Twin
 from core.catalog_voices import has_file
 from core.import_draft import About
+from core.instrument_book import InstrumentBook
 from core.locale import Phrase, phrase, t, written
 from ui.app import look
 from ui.app.parts import Field, ShortText, Words, column, row
@@ -266,13 +267,14 @@ def _chosen_key(asked: Question, choice: Choice) -> Optional[OptionKey]:
     return OptionKey(choice.way, asked.pieces[0].piece.id, "" if choice.way in (Way.EDITION, Way.FILL) else choice.edition_id)
 
 
-def options_of(asked: Question, full_title: str, suite: Sequence[PieceImport]) -> List[Option]:
+def options_of(asked: Question, full_title: str, suite: Sequence[PieceImport], book: InstrumentBook) -> List[Option]:
     """匯入時的每一個選項
 
     Args:
         asked: 要問什麼
         full_title: 選項裡怎麼叫它；空字串時照譜庫的曲名
         suite: 要放什麼；同一套時是每個樂章
+        book: 譜庫的樂器對照
     """
     if asked.asks is not Asks.WAY:
         return _which_of(asked)
@@ -282,7 +284,7 @@ def options_of(asked: Question, full_title: str, suite: Sequence[PieceImport]) -
         OptionKey(Way.REPLACE, one.piece.id, edition.id),
         phrase("import.way.replace.edition", piece=whose, edition=_edition_words(edition, number))
         if len(one.editions) > 1 else phrase("import.way.replace", piece=whose),
-        _changes_words(changes_of(one, edition.id, suite)),
+        _changes_words(changes_of(one, edition.id, suite, book)),
     ) for number, edition in enumerate(one.editions, start=1)]
     return [
         *replacing,
@@ -291,12 +293,13 @@ def options_of(asked: Question, full_title: str, suite: Sequence[PieceImport]) -
     ]
 
 
-def twin_options_of(asked: Question, twin: Twin) -> List[Option]:
+def twin_options_of(asked: Question, twin: Twin, book: InstrumentBook) -> List[Option]:
     """兩台都加了同一首時的每一個選項：各有幾份、用哪一邊的會怎樣；自己的還沒有譜時只問是不是同一首
 
     Args:
         asked: 要問什麼
         twin: 自己的那一首
+        book: 譜庫的樂器對照
     """
     if asked.asks in (Asks.WHICH, Asks.GONE):
         return _which_of(asked)
@@ -305,7 +308,7 @@ def twin_options_of(asked: Question, twin: Twin) -> List[Option]:
     if asked.asks is Asks.NOTHING:  # 別台的還沒有譜
         return [Option(OptionKey(Way.FILL, other.piece.id), phrase("twin.way.same"), phrase("twin.count.mine", count=twin.scores)), differs]
     theirs = {edition.id: sum(has_file(part) for part in other.parts if part.edition_id == edition.id) for edition in other.editions}
-    added = changes_of(other, other.active, twin.suite)
+    added = changes_of(other, other.active, twin.suite, book)
     more, about = added.added + added.more_combined, phrase("twin.count.theirs", count=theirs[other.active])
     keeping = Option(
         OptionKey(Way.KEEP, other.piece.id, other.active), phrase("twin.way.theirs" if twin.scores else "twin.way.same"),
@@ -316,7 +319,10 @@ def twin_options_of(asked: Question, twin: Twin) -> List[Option]:
     replacing = [Option(
         OptionKey(Way.REPLACE, other.piece.id, edition.id),
         phrase("twin.way.mine.edition", edition=_edition_words(edition, number)) if len(other.editions) > 1 else phrase("twin.way.mine"),
-        phrase("import.changes.and", left=phrase("twin.count.mine", count=twin.scores), right=_changes_words(changes_of(other, edition.id, twin.suite))),
+        phrase(
+            "import.changes.and", left=phrase("twin.count.mine", count=twin.scores),
+            right=_changes_words(changes_of(other, edition.id, twin.suite, book)),
+        ),
     ) for number, edition in enumerate(other.editions, start=1)]
     return [
         *replacing, keeping,

@@ -8,7 +8,10 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from core.catalog_constants import SHEET_HEADERS, SHEET_INSTRUMENTS
 from core.import_folders import FoundFile, folder_batches
+from core.instrument_book import InstrumentBook
+from core.score_order import is_instrument
 
 
 def split(*paths: str, above: str = "下載") -> list:
@@ -40,6 +43,16 @@ class TestFolderBatches(unittest.TestCase):
         self.assertEqual(split("總譜/春江花月夜.pdf", "分譜/梆笛.pdf", above="春江花月夜"), [
             ("春江花月夜", False, [("春江花月夜", "", ["總譜/春江花月夜.pdf", "分譜/梆笛.pdf"])]),
         ])
+
+    def test_folders_and_files_named_the_way_the_club_writes_an_instrument(self):
+        """樂器對照多了「小笛」：資料夾叫這個的也併到上一層，「三月」裡面只寫著它的檔不是另一首"""
+        paths = ("望春風/望春風-總譜.pdf", "望春風/小笛/a.pdf"), ("三月/望春風-二胡.pdf", "三月/望春風-小笛.pdf", "三月/月夜-小笛.pdf")
+        book = InstrumentBook([{**dict.fromkeys(SHEET_HEADERS[SHEET_INSTRUMENTS], ""), "id": InstrumentBook.id_for("梆笛"), "aliases": "小笛"}])
+        for knows, counts in ((is_instrument, ([1, 1], [3])), (book.knows, ([2], [2, 1]))):
+            for files, count in zip(paths, counts):
+                found = [FoundFile(f"/u/{path}", tuple(path.split("/")[:-1])) for path in files]
+                groups = [group for batch in folder_batches(found, "下載", knows) for group in batch.groups]
+                self.assertEqual([len(group.files) for group in groups], count, files)
 
     def test_which_are_in_the_score_folder(self):
         """放在「總譜」資料夾的是哪幾份；「總譜＋分譜」說不準"""

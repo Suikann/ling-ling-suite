@@ -133,9 +133,9 @@ def split_form(title: str) -> Tuple[str, str]:
     return title.removesuffix(form).strip(), form
 
 
-def title_in_name(name: str) -> str:
-    """一個檔名自己寫著的曲名：「望春風-梆笛.pdf」是望春風；後面看不出是樂器或總譜的（可能整個是聲部）為空字串"""
-    found = guess([name], "")
+def title_in_name(name: str, knows: Knows = is_instrument) -> str:
+    """一個檔名自己寫著的曲名：「望春風-梆笛.pdf」是望春風；後面看不出是樂器或總譜的（可能整個是聲部）為空字串。knows 同 guess"""
+    found = guess([name], "", knows=knows)
     file, = found.files
     return found.title if file.certain or file.is_score else ""
 

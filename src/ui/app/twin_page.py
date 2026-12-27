@@ -98,7 +98,7 @@ class TwinPage(QWidget):
         twin, about = self._twin, self._about
         self._asked = self._core.view.question(twin.wanted(about.composer, about.arranger), about.choice)
         self._told.set_words(phrase("twin.about", title=twin.title))
-        self._question.show_question(self._asked, about, twin_options_of(self._asked, twin))
+        self._question.show_question(self._asked, about, twin_options_of(self._asked, twin, self._core.view.book))
         try:
             self._differences = self._core.twin_differences(twin.piece_id, self._chosen) if self._chosen else ()
         except (NotThere, PieceExists):  # 在背後變了：馬上會重新看一次
@@ -114,7 +114,7 @@ class TwinPage(QWidget):
 
     def _show_differences(self):
         """兩邊不同的，每一處兩列：這台電腦寫的、別台寫的"""
-        words, lines = CatalogWords(self._core.view.rows), []
+        words, lines = CatalogWords(self._core.view.rows, self._core.view.locale), []
         for each in self._differences:
             name, field = words.name(each.sheet, each.theirs), field_words(each.sheet, each.keys[0])
             what = phrase("twin.differ.of", name=name, field=field) if name else field

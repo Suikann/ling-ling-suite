@@ -77,7 +77,7 @@ class ImportReader:
             archives: 壓縮檔解到哪裡
             book: 譜庫的樂器對照；省略時是內建的
         """
-        self._files, self._archives, self._book = files, archives, book
+        self._files, self._archives, self._book = files, archives, book or InstrumentBook()
 
     def find(self, paths: Sequence[str], watch: Watch = Watch()) -> FoundScores:
         """找出有哪些首
@@ -154,7 +154,7 @@ class ImportReader:
         piles: Dict[int, List[FoundFile]] = {}
         for pile, file in sorted(found.values(), key=lambda each: name_key(os.path.splitext(os.path.basename(each[1].path))[0])):
             piles.setdefault(pile, []).append(file)
-        batches = tuple(batch for pile in sorted(piles) for batch in folder_batches(piles[pile], _above(paths)))
+        batches = tuple(batch for pile in sorted(piles) for batch in folder_batches(piles[pile], _above(paths), self._book.knows))
         return FoundScores(batches, skipped, tuple(refused), not any(file.folders for _pile, file in found.values()))
 
 

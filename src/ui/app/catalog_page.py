@@ -206,8 +206,7 @@ class CatalogPage(QWidget):
             if self._on_info_page():
                 self._show_opened()  # 正在看的那一首不見了：不在別首的資訊頁上，免得改到別首
         self._write_piece()
-        if any([draft.follow(view.book) for draft in self._drafts]):
-            self._import.rewrite()
+        self._follow_book()
         if not self._on_import_page() and not self._twins.refresh():
             self._show_piece()
         self._list_pieces()
@@ -517,6 +516,7 @@ class CatalogPage(QWidget):
             self._list_pieces()
             return
         self.leave_cut()
+        self._follow_book()
         if not self._on_import_page() or self._import.draft is not draft:
             focused = QApplication.focusWidget()
             is_typing = isinstance(focused, QLineEdit) and focused.isVisible() and not self._import.isAncestorOf(focused)
@@ -529,6 +529,11 @@ class CatalogPage(QWidget):
         self._list_pieces()
         self._show_busy()
         self._check_told_read()
+
+    def _follow_book(self):
+        """還沒匯入的每一首照現在的樂器對照寫聲部名稱；讀檔的時候、取消之後換了的也是"""
+        if any([draft.follow(self._core.view.book) for draft in self._drafts]):
+            self._import.rewrite()
 
     def _batch_of(self, draft: ImportDraft) -> ImportBatch:
         """跟這一首一起放進來的"""

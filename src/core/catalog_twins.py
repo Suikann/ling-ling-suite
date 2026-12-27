@@ -34,6 +34,7 @@ from core.catalog_models import Duration, Edition, Movement, Part, Piece, is_tru
 from core.catalog_namesakes import Answer, Asks, Find, Namesake, Question, Wanted, Way, in_edits, in_rows, namesake_of, question, title_keys
 from core.catalog_rows import Row, Rows, as_model, numbered_records, read_models
 from core.catalog_voices import has_file, named_parts, part_headcount, score_part
+from core.instrument_book import InstrumentBook
 from core.movement_guess import listed_movement
 from core.score_edits import remove_piece
 from core.voice_edits import NotThere
@@ -168,11 +169,12 @@ def open_twins(twins: Mapping[str, str], rows: Rows) -> List[Twin]:
     return found
 
 
-def plain_answer(find: Find, piece_id: str, other_id: str) -> Optional[Answer]:
+def plain_answer(find: Find, book: InstrumentBook, piece_id: str, other_id: str) -> Optional[Answer]:
     """不必問就知道怎麼放的：另一首還沒有譜；自己的還沒有譜，或每一份另一首都有、內容也一樣。其他的是 None
 
     Args:
         find: 從哪裡取列
+        book: 譜庫的樂器對照
         piece_id: 自己的那一首
         other_id: 別台加的那一首
     """
@@ -184,7 +186,7 @@ def plain_answer(find: Find, piece_id: str, other_id: str) -> Optional[Answer]:
         return asked.answer
     other, suite = asked.pieces[0], _suite_of(one)
     for edition_id in (other.active, *(each.id for each in other.editions)):
-        if not one.has_scores or has_all(other, edition_id, suite):
+        if not one.has_scores or has_all(other, edition_id, suite, book):
             return Answer(Way.KEEP, other.piece.id, edition_id)
     return None
 

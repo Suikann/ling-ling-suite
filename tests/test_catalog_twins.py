@@ -13,6 +13,7 @@ from core.catalog_constants import (
 )
 from core.catalog_namesakes import Asks, Choice, Wanted, Way
 from core.catalog_twins import Undecided
+from core.instrument_edits import InstrumentField
 from core.models import Headcount
 from services.catalog_core import CatalogCore
 from tests.catalog_core_case import GoogleCoreTestCase
@@ -315,6 +316,16 @@ class TestNothingToAsk(TwinCase):
         self.second.undo()  # 復原匯入：自己那一首已經不在，不會把別台加的刪掉
         self.meet()
         self.assertEqual(self.titles(), [(TITLE, "")])
+
+    def test_the_very_same_files_heard_as_the_same_instrument(self):
+        """一台先說了「小笛」是梆笛才匯入，兩台存的寫法不同：是同一個聲部，不必問，也不會多一列"""
+        folder = self.folder("同一份", f"{TITLE}-小笛.pdf", f"{TITLE}-琵琶.pdf")
+        self.theirs = self.import_into(self.first, folder)
+        self.second.set_instrument(self.second.view.book.instrument_of("梆笛"), InstrumentField.ALIASES, "小笛")
+        self.import_into(self.second, folder)
+        self.meet()
+        self.assertEqual((self.second.twins, self.titles()), ((), [(TITLE, "")]))
+        self.assertEqual([voice.name for voice in self.first.view.piece(self.theirs).voices], ["梆笛", "琵琶"])
 
     def test_the_very_same_files_with_different_notes_are_asked_about(self):
         folder = self.folder("同一份", f"{TITLE}-琵琶.pdf")

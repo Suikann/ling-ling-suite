@@ -10,10 +10,13 @@ from typing import Optional, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PIECES
+from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_import import PieceExists, PieceImport, VoiceImport, changes_of
 from core.catalog_namesakes import Answer, Asks, Choice, Lacks, Wanted, Way
+from core.catalog_rows import numbered_records
+from core.constants import LOCALE_EN
 from core.import_draft import About, ImportBatch
+from core.instrument_edits import InstrumentField
 from core.models import Headcount
 from core.piece_info import InfoField
 from core.voice_edits import NotThere
@@ -245,7 +248,7 @@ class TestReplacing(NamesakeCase):
         before = self.core.view.piece(self.piece_id)
         batch = self.batch("新的", "望春風-二胡1.pdf", "望春風-梆笛.pdf", "望春風-琵琶.pdf")
         choice = Choice(way=Way.REPLACE, edition_id=self.edition)
-        changes = changes_of(self.asked(batch).pieces[0], self.edition, batch.chosen())
+        changes = changes_of(self.asked(batch).pieces[0], self.edition, batch.chosen(), self.core.view.book)
         self.assertEqual((changes.replaced, changes.added, changes.kept), (2, 1, ("", "二胡 II")))
         self.assertEqual(self.put(batch, choice).piece_id, self.piece_id)
         self.assertEqual(self.sheet(self.piece_id), [
@@ -258,12 +261,30 @@ class TestReplacing(NamesakeCase):
         self.core.undo()
         self.assertEqual(self.core.view.piece(self.piece_id), before)
 
+    def test_the_same_instrument_written_another_way_is_the_same_voice(self):
+        """譜庫裡是以前的寫法、檔名是社團自己加的寫法，都是同一種樂器：換掉那一列，不多出一列；留著的寫成現在選的語言"""
+        def as_before(edits):
+            """這一版之前就在譜庫裡的寫法"""
+            for row, record in numbered_records(edits.tables[SHEET_PARTS], SHEET_PARTS):
+                if record["instrument_name"] == "二胡 I":
+                    edits.set(SHEET_PARTS, row, "instrument_name", "erhu1")
+        self.core._change(as_before)
+        self.core.set_instrument(self.core.view.book.instrument_of("梆笛"), InstrumentField.ALIASES, "小笛")
+        self.core.set_voice_language(LOCALE_EN)
+        batch = self.batch("新的", "望春風-小笛.pdf", "望春風-二胡 I.pdf")
+        changes = changes_of(self.asked(batch).pieces[0], self.edition, batch.chosen(), self.core.view.book)
+        self.assertEqual((changes.replaced, changes.added, changes.kept), (2, 0, ("", "Erhu II")))
+        self.put(batch, Choice(way=Way.REPLACE, edition_id=self.edition))
+        self.assertEqual(self.sheet(self.piece_id)[1:], [
+            ("Bangdi", "新的/望春風-小笛.pdf"), ("Erhu I", "新的/望春風-二胡 I.pdf"), ("Erhu II", "舊的/望春風-二胡 II.pdf"),
+        ])
+
     def test_a_missing_score_is_added_not_replaced(self):
         """缺譜的、沒有總譜的算多的"""
         self.core.drop_score(self.core.view.piece(self.piece_id).voices[0].part_id)
         self.core.drop_score(self.core.view.piece(self.piece_id).score.part_id)
         batch = self.batch("新的", "望春風-總譜.pdf", "望春風-梆笛.pdf", "望春風-二胡 I.pdf")
-        changes = changes_of(self.asked(batch).pieces[0], self.edition, batch.chosen())
+        changes = changes_of(self.asked(batch).pieces[0], self.edition, batch.chosen(), self.core.view.book)
         self.assertEqual((changes.replaced, changes.added, changes.kept), (1, 2, ("二胡 II",)))
 
     def test_a_broken_file_does_not_take_the_old_score_away(self):
@@ -292,7 +313,7 @@ class TestReplacing(NamesakeCase):
         edition = self.core.view.piece(piece_id).edition_id
         answer = Answer(Way.REPLACE, piece_id, edition)
         new = PieceImport("春江花月夜", "", "", (), combined=self.halves("新", "下半.PDF", "附錄.pdf"), answer=answer)
-        changes = changes_of(self.core.view.question(Wanted("春江花月夜")).pieces[0], edition, [new])
+        changes = changes_of(self.core.view.question(Wanted("春江花月夜")).pieces[0], edition, [new], self.core.view.book)
         self.assertEqual((changes.combined, changes.more_combined, changes.is_cut_first), (("下半.PDF",), 1, False))
         self.core.import_piece(new)
         shown = self.core.view.piece(piece_id).combined
@@ -301,7 +322,7 @@ class TestReplacing(NamesakeCase):
     def test_a_combined_score_for_a_piece_already_cut(self):
         """已經切好的：原本的每一份都留著，切好才換"""
         batch = PieceImport("望春風", "", "", (), combined=self.halves("新", "分譜.pdf"))
-        changes = changes_of(self.core.view.question(Wanted("望春風")).pieces[0], self.edition, [batch])
+        changes = changes_of(self.core.view.question(Wanted("望春風")).pieces[0], self.edition, [batch], self.core.view.book)
         self.assertEqual((changes.replaced, changes.combined, changes.more_combined, changes.is_cut_first), (0, (), 1, True))
 
     def halves(self, folder: str, *files: str) -> Tuple[str, ...]:
@@ -404,7 +425,7 @@ class TestSuites(NamesakeCase):
         piece_id = self.put(first, composer="彭修文").piece_id
         batch = self.batch("四季", *self.SEASONS)
         edition = self.core.view.piece(piece_id).edition_id
-        changes = changes_of(self.asked(batch).pieces[0], edition, batch.chosen())
+        changes = changes_of(self.asked(batch).pieces[0], edition, batch.chosen(), self.core.view.book)
         self.assertEqual((changes.replaced, changes.added, changes.kept), (2, 3, ("琵琶",)))
         steps = len(self.core._state.steps)
         placed = self.put(batch, Choice(way=Way.REPLACE, edition_id=edition))
