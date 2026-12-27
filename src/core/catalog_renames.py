@@ -233,6 +233,7 @@ def with_known_names(
     別台電腦登記的、整首剛改成一個樂章（或改回來）還沒整理好的不算：那台可能還沒改到就關了。
     這台電腦改過名稱的檔，試算表上登記的檔名又成了別台寫的時，Drive 上最後是誰改的說不準，要看一下。分譜整張不見之後放回去的也是：放回去的
     可能是改名之前的那一列。
+    現在該叫的就是登記的檔名時，以前當成對好了的那個名稱不再算數：之後又該叫那個名稱時要真的改。
 
     Args:
         before: 合之前的
@@ -254,11 +255,14 @@ def with_known_names(
         key, is_unsent = file_key(part_id), old["file_name"] != was[SHEET_PARTS].get(part_id, {}).get("file_name", "")
         if is_remade or is_unsent or given.get(key, part["file_name"]) != part["file_name"]:
             unsure[key] = given.get(key, old["file_name"])
+    outdated: Set[NameKey] = set()
     for wanted in names.of(base, state.locale).values():
         for key, name in wanted.items():
-            if key in state.named:
-                continue
             row_id = key.row_id
+            if key in state.named:
+                if key.kind is Kind.FILE and state.named[key] != name == parts.get(row_id, {}).get("file_name"):
+                    outdated.add(key)
+                continue
             if key.kind is not Kind.FILE:
                 if _has_folder(base, key):
                     found[key] = name
@@ -270,7 +274,9 @@ def with_known_names(
             if is_first and part["edition_id"] not in unfinished or is_pasted:
                 found[key] = name
     state = with_names_tried(state, unsure) if unsure else state
-    return replace(state, named={**state.named, **found}) if found else state
+    if not found and not outdated:
+        return state
+    return replace(state, named={**{key: name for key, name in state.named.items() if key not in outdated}, **found})
 
 
 def with_moved(before: CatalogState, state: CatalogState) -> CatalogState:

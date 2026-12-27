@@ -134,10 +134,12 @@ class CoreTestCase(unittest.TestCase):
 class GoogleCoreTestCase(CoreTestCase):
     """接著假 Google 的譜庫：上面是現有版本的泠靈建的那一份（tests/released_catalog.py），背景工作由測試一步一步做"""
 
+    catalog_locale = LOCALE_ZH_TW  # 譜庫目錄的欄位語言
+
     def setUp(self):
         super().setUp()
         self.google = FakeGoogle()
-        self.released = add_released_catalog(self.google)
+        self.released = add_released_catalog(self.google, locale=self.catalog_locale)
         self.sheets = self.google.spreadsheets[self.released.spreadsheet]
         self.jobs = ManualJobs()
         self.acts = Acts()  # 泠靈動過 Drive 的每一次

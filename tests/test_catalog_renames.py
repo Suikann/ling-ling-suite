@@ -11,11 +11,11 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import CHANGED_ON_SHEET, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import CHANGED_ON_SHEET, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PIECES
 from core.catalog_drive_names import DriveNames
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_status import StatusKind, Why
-from core.constants import LOCALE_ZH_TW
+from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.drive_name_keys import file_key, movement_key
 from core.movement_folders import movement_folders
 from core.piece_info import InfoField
@@ -1255,6 +1255,67 @@ class TestAnOlderRowOfTheEdition(RenamesTestCase):
         for core in (*cores, *cores):
             core.look()
             self.jobs.advance(60)
+
+
+class TestEnglishCatalog(GoogleCoreTestCase):
+    """譜庫目錄的欄位是英文、沒有選過聲部名稱的語言：聲部寫英文，Drive 上的檔名維持原本的，那一首有改、或自己選了語言才跟著改"""
+
+    catalog_locale = LOCALE_EN
+
+    def setUp(self):
+        super().setUp()
+        self.files = self.on_drive()
+        self.core = self.started()
+
+    def on_drive(self) -> dict:
+        """Drive 上原本就在的每一個檔與資料夾 → 現在叫什麼"""
+        return {file.id: file.name for file in self.google.drive.everything() if file.id.startswith("released-")}
+
+    def renamed(self) -> list:
+        """等到全部做好；這段時間改了名的：（以前，現在），依以前的名稱"""
+        self.jobs.advance(120)
+        before, self.files = self.files, self.on_drive()
+        return sorted((before[file_id], name) for file_id, name in self.files.items() if before[file_id] != name)
+
+    def voices(self, core: CatalogCore) -> list:
+        """每一首樂器表上寫的聲部"""
+        return sorted({voice.name for entry in core.view.pieces for voice in core.view.piece(entry.id).voices})
+
+    def test_opening_it_writes_english_names_and_renames_nothing(self):
+        """第一次打開、重開、另一台打開都一樣；給人看的頁也寫英文"""
+        english = ["Bangdi", "Erhu I", "Gaohu", "Pipa", "Qudi", "Zhongruan"]
+        for core in (self.core, self.started("另一台")):
+            self.assertEqual(self.voices(core), english)
+            core.stop()
+        self.assertEqual(self.voices(self.started()), english)
+        self.assertEqual(self.renamed(), [])
+        header, *lines = self.sheets.rows(SHEET_PARTS_PAGE)
+        self.assertEqual(sorted({line[header.index("Voice")] for line in lines} - {"Score"}), english)
+
+    def test_a_piece_that_changes_follows_and_the_others_stay(self):
+        piece = next(entry.id for entry in self.core.view.pieces if entry.title == "望春風")
+        self.edit(self.core, SHEET_PIECES, piece, title="河邊春夢")
+        self.assertEqual(self.renamed(), [
+            ("00-望春風-總譜.pdf", "00-河邊春夢-Score.pdf"), ("01-望春風-梆笛.pdf", "01-河邊春夢-Bangdi.pdf"),
+            ("02-望春風-高胡.pdf", "02-河邊春夢-Gaohu.pdf"),
+        ])
+
+    def test_choosing_a_language_renames_every_score(self):
+        """選中文：本來就是中文的不必改；再選英文，每一份都換。旁邊說的份數就是真的改了的"""
+        other = self.started("另一台")
+        count = self.core.view.files_in_another_language
+        self.core.set_voice_language(LOCALE_ZH_TW)
+        self.assertEqual(self.renamed(), [("01-花好月圓-曲笛（社團）.pdf", "01-花好月圓-曲笛.pdf")])
+        self.assertEqual(count, 1)
+        other.look()
+        self.assertEqual(self.renamed(), [])
+        for core in (other, self.core):
+            count = core.view.files_in_another_language
+            core.set_voice_language(LOCALE_EN if core is other else LOCALE_ZH_TW)
+            self.assertEqual(len(self.renamed()), count)
+            self.core.look()
+            self.assertEqual(self.renamed(), [])
+        self.assertEqual(count, 8)
 
 
 class TestUndecided(RenamesTestCase):

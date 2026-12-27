@@ -22,7 +22,7 @@ from core.catalog_constants import (
 )
 from core.catalog_cuts import combined_labels
 from core.catalog_display import composer_name
-from core.catalog_drive_names import drive_names
+from core.catalog_drive_names import drive_names, file_names_in
 from core.catalog_durations import PieceDurations
 from core.catalog_import import is_taken
 from core.catalog_models import Composer, Duration, Edition, Movement, Part, Piece, sort_order_key
@@ -34,6 +34,7 @@ from core.catalog_voices import EditionVoices, PlaceParts, has_file, part_headco
 from core.club_settings import file_format
 from core.concert_view import ConcertsView
 from core.constants import LOCALE_EN, LOCALE_ZH_TW, SCORE_NUMBER
+from core.drive_name_keys import file_key
 from core.file_name_format import FileNaming, format_in
 from core.instrument_book import VoiceWords, book_of
 from core.instrument_groups import InstrumentGroup, instrument_groups
@@ -338,12 +339,14 @@ class CatalogView:
 
     @cached_property
     def files_in_another_language(self) -> int:
-        """聲部名稱換成另一種語言時，Google 雲端硬碟上有幾份譜跟著改名；檔名格式沒有聲部時是 0"""
+        """聲部名稱換成另一種語言時，Google 雲端硬碟上有幾份譜跟著改名：檔名已經是那樣的不算，檔名格式沒有聲部時是 0"""
         if "{聲部}" not in format_in(self.file_format, LOCALE_ZH_TW):
             return 0
         other = next(language for language in (LOCALE_ZH_TW, LOCALE_EN) if language != self.book.language)
         now, then = (VoiceWords(self._rows, self._locale, language) for language in ("", other))
-        return sum(bool(row["drive_file_id"]) and now.of(row) != then.of(row) for row in self._rows[SHEET_PARTS].values())
+        differing = [row for row in self._rows[SHEET_PARTS].values() if row["drive_file_id"] and now.of(row) != then.of(row)]
+        names = file_names_in(self._rows, self._locale, other) if differing else {}
+        return sum(names.get(file_key(row["id"]), row["file_name"]) != row["file_name"] for row in differing)
 
     @cached_property
     def genres(self) -> Tuple[str, ...]:

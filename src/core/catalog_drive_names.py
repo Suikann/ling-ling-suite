@@ -104,6 +104,15 @@ def piece_names(rows: Rows, locale: str, piece_id: str) -> Mapping[NameKey, str]
     return _names(used, book_of(rows, locale)) if used is not None else {}
 
 
+def file_names_in(rows: Rows, locale: str, language: str) -> Dict[NameKey, str]:
+    """聲部名稱改寫這種語言（介面語言的代碼）時，每一份譜的檔名；檔名格式不能用時是空的"""
+    template, book = file_format(rows), book_of(rows, locale, language)
+    names: Dict[NameKey, str] = {}
+    for used in _grouped(rows, locale, template).values() if format_problem(template) is None else ():
+        names.update(_file_names(used, book))
+    return names
+
+
 def movement_folder(row: Row) -> str:
     """一個樂章的子資料夾叫什麼：「Ⅳ 水鄉綠野」；編號與名稱都沒有時是它的編號"""
     return movement_title("", movement_numeral(row["movement_number"]), row["name"].strip()) or row["id"]
