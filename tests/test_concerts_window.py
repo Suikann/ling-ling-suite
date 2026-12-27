@@ -710,6 +710,28 @@ class TestLettingGo(ConcertsWindowCase):
 
     THREE = (("臺北場", "2027-07-17", "", ("望春風",)), ("高雄場", "2027-08-02", "", ()), ("花蓮場", "2027-09-10", "", ()))
 
+    def test_the_piece_dragged_after_typing_a_conductor_is_the_one_seen(self):
+        """指揮改成跟上一項同一位，兩項會連成一項、底下的列往下移：直接去拖的還是按下時看到的那一列"""
+        window = self.open_page(("夏季公演", "2027-07-17", "中山堂", ("春天", "望春風", "神遊浯州醉金城")))
+        core = self.catalogs.core
+        rows = [row.id for row in core.view.concerts.concert(core.view.concerts.entries[0].id).rows]
+        core.move_in_program([rows[3]], rows[0])
+        core.set_credits(rows[0], conductor="甲指揮")
+        core.set_credits(rows[1], conductor="乙指揮")
+        core.remove_from_program([rows[2], rows[3]])
+        self.app.processEvents()
+        self.assertEqual(self.program(window), ["《春天》組曲 Ⅰ", "《春天》組曲 Ⅲ", "《神遊浯州醉金城》"])
+        self.click_words(window, "曲目單", "《春天》組曲 Ⅲ")
+        self.activate(window)
+        conductor = self.field(window, "concerts.conductor")
+        conductor.setFocus()
+        conductor.selectAll()
+        self.type_words(conductor, "甲指揮")
+        program = self.drawn_list(window, "曲目單")
+        self.hold(program, self.place_in(program, "《神遊浯州醉金城》"), let_go=QPoint(100, 1))
+        self.assertEqual(self.program(window)[0], "《神遊浯州醉金城》")
+        self.assertIn("《春天》組曲 Ⅰ、Ⅲ", self.program(window))
+
     def test_the_concert_clicked_after_typing_a_date_is_the_one_that_opens(self):
         """日期打好直接點另一場：那一場要等這一下按完才會移走"""
         window = self.open_page(*self.THREE)

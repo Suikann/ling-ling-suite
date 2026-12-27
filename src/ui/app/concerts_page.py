@@ -188,6 +188,13 @@ class ConcertsPage(QWidget):
         """打開的那一場"""
         return self._core.view.concerts.concert(self._concert_id) if self._concert_id else None
 
+    def _still_there(self) -> Optional[ConcertView]:
+        """打開的那一場；剛被別台刪掉、畫面還沒重寫時先重寫，回傳 None，按的那一下不做"""
+        concert = self._concert()
+        if concert is None:
+            self.refresh()
+        return concert
+
     def _write(self):
         """重寫打開的那一場：名稱、日期、場地、曲目單與右邊"""
         concert = self._concert()
@@ -228,7 +235,9 @@ class ConcertsPage(QWidget):
         elif self._chosen is None:
             self._right.setCurrentWidget(self._no_program)
         else:
-            stages = [views.stage(row_id) for row_id in rows_in(concert, self._chosen)]
+            stages = list(filter(None, map(views.stage, rows_in(concert, self._chosen))))
+            if not stages:
+                return  # 剛被別台拿掉，馬上會再重寫一次
             self._stage.show_stages(stages, is_past)
             self._right.setCurrentWidget(self._stage)
 
@@ -268,7 +277,9 @@ class ConcertsPage(QWidget):
 
     def _open_more(self):
         """「更多」"""
-        concert = self._concert()
+        concert = self._still_there()
+        if concert is None:
+            return
         words = "concerts.delete.not_yet" if concert.is_on_huaxia else "concerts.delete"
         entries: List[MenuEntry] = [(phrase(words), partial(self._delete, concert.entry.id))]
         open_menu(self._more, QPoint(0, self._more.height() + look.MENU_GAP), entries)
@@ -286,8 +297,10 @@ class ConcertsPage(QWidget):
 
     def _choose(self, key: ProgramKey):
         """選了曲目單的一列"""
+        concert = self._still_there()
+        if concert is None:
+            return
         self._chosen, self._is_picking = key, False
-        concert = self._concert()
         self._chosen = self._nearest(concert)
         self._write_right(concert, concert.is_past(self._core.today))
 
@@ -309,18 +322,21 @@ class ConcertsPage(QWidget):
 
     def _copy_program(self):
         """「複製曲目單」：一項一行，貼給做海報的人"""
-        concert = self._concert()
+        concert = self._still_there()
+        if concert is None:
+            return
         QGuiApplication.clipboard().setText(concert.program_text)
         self._window.say(phrase("concerts.copied", count=len(concert.items)))
 
     def _start_picking(self):
         """「加曲目」；已經在挑時勾好的不動"""
-        if self._is_picking:
+        concert = None if self._is_picking else self._still_there()
+        if concert is None:
             return
         self._is_picking, pieces = True, self._core.view.pieces
         self._add_button.setEnabled(False)
         self._right.setCurrentWidget(self._pick)
-        self._pick.start(pieces, self._concert().picked(pieces))
+        self._pick.start(pieces, concert.picked(pieces))
 
     def _stop_picking(self):
         """不挑了，回到原本那一首"""
@@ -356,8 +372,10 @@ class ConcertsPage(QWidget):
 
     def _open_piece(self):
         """「開這首的譜」：到譜庫那一首、那個樂章"""
-        stage = self._core.view.concerts.stage(rows_in(self._concert(), self._chosen)[0])
-        self.piece_wanted.emit(stage.row.piece_id, stage.row.movement_id)
+        concert = self._still_there()
+        stage = self._core.view.concerts.stage(rows_in(concert, self._chosen)[0]) if concert and self._chosen else None
+        if stage is not None:
+            self.piece_wanted.emit(stage.row.piece_id, stage.row.movement_id)
 
     # --- 換譜庫、關閉視窗 ---
 

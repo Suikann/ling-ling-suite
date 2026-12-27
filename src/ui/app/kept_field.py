@@ -12,7 +12,8 @@
     name.show_value(concert_id, "夏季公演")
 """
 from datetime import date
-from typing import Any, Callable, Collection
+from functools import partial
+from typing import Any, Callable, Collection, List
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QPainter
@@ -44,6 +45,7 @@ class KeptField(Field):
         self._shown = ""  # 沒有人改時寫什麼
         self._icon_name = icon_name
         self._is_held = False      # 正去點一份清單，那一下按完才收
+        self._later: List[Callable[[], Any]] = []  # 按完才說的
         self._is_choosing = False  # 正打開日曆挑：打到一半的還不算打好
         if icon_name:
             self.setTextMargins(look.ICON + look.GAP, 0, 0, 0)
@@ -57,7 +59,7 @@ class KeptField(Field):
             words: 值
         """
         if owner != self._owner:
-            self.commit()
+            self._collect()
         elif (self.hasFocus() or self._is_held or self._is_choosing) and self.text() != self._shown:
             self._shown = words
             return
@@ -71,12 +73,28 @@ class KeptField(Field):
         self._owner = owner
 
     def commit(self):
-        """收好打的；沒有改就沒有事"""
+        """現在就收好打的；沒有改就沒有事"""
+        self._is_held = False
+        later, self._later = self._later, []
+        for tell in later:
+            tell()
+        self._collect()
+
+    def _collect(self):
+        """收下打的，算在現在的 owner 上"""
         words, owner = self.text().strip(), self._owner
         if owner is None or words == self._shown:
             return
         self._shown = words
-        self.changed.emit(owner, words)
+        self._take(owner, words)
+
+    def _take(self, owner: Any, words: str):
+        """收下了：說改成什麼"""
+        self._tell(partial(self.changed.emit, owner, words))
+
+    def _tell(self, tell: Callable[[], Any]):
+        """說改了什麼；正去點一份清單時等那一下按完，那一下可能先換到別首、別場去了"""
+        self._later.append(tell) if self._is_held else tell()
 
     def _typed(self, _words: str):
         """打了一個字"""
@@ -102,7 +120,6 @@ class KeptField(Field):
 
     def _let_go(self):
         """那一下按完了：收好打的"""
-        self._is_held = False
         self.commit()
 
     def keyPressEvent(self, event):
@@ -142,7 +159,6 @@ class DateField(KeptField):
         self._today, self._busy, self._stored, self._length = today, busy, "", 0
         self._pressed: Any = None  # 按在左邊的圖示上時，那時是誰的
         self.setMouseTracking(True)
-        self.changed.connect(self._read)
 
     def show_date(self, owner: Any, stored: str):
         """寫上存著的日期
@@ -161,13 +177,13 @@ class DateField(KeptField):
             self.setText(words)
         self._length = len(words)
 
-    def _read(self, owner: Any, words: str):
+    def _take(self, owner: Any, words: str):
         """看懂打的；看不懂就改回原本的"""
         try:
             day = typed_date(words, self._today())
         except ValueError:
             self._put_back()
-            self.misread.emit(words)
+            self._tell(partial(self.misread.emit, words))
             return
         stored = day.isoformat() if day else ""
         if day is not None and day == day_of(self._stored):
@@ -175,7 +191,7 @@ class DateField(KeptField):
             return
         self._shown = day_text(stored)
         self.setText(self._shown)
-        self.chosen.emit(owner, stored)
+        self._tell(partial(self.chosen.emit, owner, stored))
 
     def _put_back(self):
         """改回原本的"""

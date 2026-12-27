@@ -13,6 +13,7 @@ import os
 import random
 import sys
 import threading
+import traceback
 import unittest
 from unittest import mock
 
@@ -62,7 +63,7 @@ class Round(ConcertsWindowCase):
         self.rows.moved.connect(lambda ids, _follows: self.is_the_one(ids))
         ways = [getattr(self, name) for name in sorted(dir(self)) if name.startswith("act_")]
         problems = []
-        with mock.patch.object(sys, "excepthook", lambda _kind, error, _trace: problems.append(repr(error))):
+        with mock.patch.object(sys, "excepthook", lambda _kind, error, trace: problems.append(f"{error!r} {traceback.extract_tb(trace)[-1]}")):
             for step in range(STEPS):
                 way = self.chance.choice(ways)
                 self.window.activateWindow()
@@ -135,9 +136,8 @@ class Round(ConcertsWindowCase):
         place = self.any_place(drawn)
         self.mouse(drawn, QEvent.MouseMove, place, Qt.NoButton)
         self.mouse(drawn, QEvent.MouseButtonPress, place, Qt.LeftButton)
-        if drawn is self.rows:
-            item = drawn.itemAt(place)
-            self.held = drawn.line(drawn.row(item)).key.performance_id if item else None
+        if drawn is self.rows:  # 按下去的那一刻是哪一列；打到一半的收好之後，清單可能已經不一樣了
+            self.held = drawn._pressed.key.performance_id if drawn._pressed else None
         for _time in range(self.chance.randint(0, 2)):
             if self.chance.random() < 0.5:
                 self.act_behind()
