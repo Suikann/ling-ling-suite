@@ -1261,7 +1261,9 @@ class Round(GoogleCoreTestCase):
             for row_id in {*rows, *google[sheet]}:
                 here, there = rows.get(row_id), google[sheet].get(row_id)
                 if (sheet, row_id, "") in asked:
-                    self.assertTrue(here is None or there is None, f"{computer.name} {sheet} {row_id} 沒有不同卻要人選")
+                    # 樂章一邊刪掉了、另一邊還在的，底下的連同它一起問：刪掉的那一邊算整首的
+                    is_moved = here is not None and there is not None and here.get("movement_id") != there.get("movement_id")
+                    self.assertTrue(here is None or there is None or is_moved, f"{computer.name} {sheet} {row_id} 沒有不同卻要人選")
                     continue
                 self.assertTrue(here and there, f"{computer.name} {sheet} {row_id} 只有一邊有，也沒有問")
                 strange = {key for key in here if here[key] != there[key] and (sheet, row_id, key) not in asked} - {*STAMPS}
