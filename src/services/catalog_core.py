@@ -354,7 +354,7 @@ class CatalogCore:
         for sheet, found in state.rows.items():
             before = self._state.rows[sheet]
             rows[sheet] = {
-                row_id: row if row == before.get(row_id) or STAMPS[0] not in row else {**row, **stamp}
+                row_id: before[row_id] if row == before.get(row_id) else {**row, **stamp} if STAMPS[0] in row else row
                 for row_id, row in found.items()
             }
         return replace(with_changes(self._state, rows, self._base, self._has_score), conflicts=still_open(state.conflicts, rows))

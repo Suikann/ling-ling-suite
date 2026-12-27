@@ -47,6 +47,10 @@ class Refused(Exception):
     """這一份做不成的原因，不是 Google 說的"""
 
     def __init__(self, why: Why):
+        """
+        Args:
+            why: 原因
+        """
         super().__init__(why.value)
         self.why = why
 

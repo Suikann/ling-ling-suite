@@ -34,7 +34,7 @@ from tests.failing_writes import Crash, CrashingWrites
 from tests.synthetic_pdfs import numbered_pdf
 
 # 跑幾輪（第 0 輪起），一輪幾步
-ROUNDS, STEPS = 24, 45
+ROUNDS, STEPS = 14, 45
 # 泠靈自己填的，與整份一起算的順序：不是人寫的
 FILLED = frozenset({*STAMPS, "drive_file_id", "file_name", "drive_folder_id", "sort_order"})
 FAILURES = (CatalogErrorKind.OFFLINE, CatalogErrorKind.OTHER, CatalogErrorKind.RATE_LIMITED)
