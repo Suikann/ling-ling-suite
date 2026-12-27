@@ -784,13 +784,15 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
     def test_after_thirty_days_it_is_gone(self):
         self.core.remove_voice(self.piece.voices[0].part_id)
         self.settled()
-        self.jobs.advance(timedelta(days=KEPT_DAYS - 1).total_seconds())
-        self.assertEqual(self.listed(self.core), [("梆笛", "將進酒", False)])
-        self.jobs.advance(timedelta(days=1).total_seconds())
+        self.core.stop()
+        self.core = self.started("甲")  # 剛開的譜庫第一次不清
+        for days in (10, 10, KEPT_DAYS - 21):
+            self.jobs.advance(timedelta(days=days).total_seconds())
+            self.core.look_if_due()
+            self.assertEqual(self.listed(self.core), [("梆笛", "將進酒", False)])
+        self.jobs.advance(timedelta(days=2).total_seconds())
+        self.core.look_if_due()
         self.assertEqual(self.core.thrown, ())
-        self.computer("甲")
-        self.jobs.advance(timedelta(days=1).total_seconds())  # 隔天再清一次才拿掉
-        self.core = self.computer("甲")
         state = self.kept(self.core)
         self.assertEqual((state.thrown, state.drive_bin), ((), {}))
         self.assertTrue(self.core.score_path(self.piece.voices[0].md5), "還復原得回來的留著")

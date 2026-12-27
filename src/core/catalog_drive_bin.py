@@ -18,10 +18,10 @@
     state = with_thrown_away(state, task.key, "2026-12-27T01:56:00+08:00")
 """
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
-from typing import Iterable, List, NamedTuple, Optional, Set, Tuple
+from datetime import datetime
+from typing import Collection, Iterable, List, NamedTuple, Optional, Set, Tuple
 
-from core.catalog_constants import KEPT_DAYS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
+from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_rows import Rows
 from core.catalog_scores import ScorePlace, same_scores, score_place, without_scores
 from core.catalog_state import CatalogState
@@ -268,11 +268,13 @@ def with_lost_file(state: CatalogState, task: BinTask, is_here: bool) -> Catalog
     )
 
 
-def without_old(state: CatalogState, now: datetime) -> CatalogState:
-    """丟了 30 天的不再記著，沒有譜了的分譜原本是哪個檔、取過什麼名稱也是：Google 已經清掉了"""
-    old = {
-        item.key for item in binned(state) if item.thrown_at is not None and now - item.thrown_at >= timedelta(days=KEPT_DAYS)
-    }
+def without_old(state: CatalogState, old: Collection[str]) -> CatalogState:
+    """丟了 30 天的（core/catalog_expiry.py）不再記著，沒有譜了的分譜原本是哪個檔、取過什麼名稱也是：Google 已經清掉了
+
+    Args:
+        state: 現在的內容
+        old: 滿了的是 drive_bin 的哪幾個鍵
+    """
     if not old:
         return state
     parts = state.rows[SHEET_PARTS]

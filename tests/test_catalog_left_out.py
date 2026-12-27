@@ -217,12 +217,12 @@ class ReachRound(Round):
         """隨便照什麼先後，把清單上的一件一件拿回來；換掉的看過那份譜就不必再換一次，不然兩份換來換去。回傳出現過的"""
         rows, thrown, seen, used = state.rows, state.thrown, _found(state.rows), set()
         while entries := [
-            entry for entry in thrown_entries(thrown, rows, now)
+            entry for entry in thrown_entries(thrown, rows)
             if entry.mark not in used and not (entry.is_replaced and ("譜", entry.scores[0].md5) in seen)
         ]:
             mark = chance.choice(entries).mark
             used.add(mark)
-            after = brought_back(found_thrown(thrown, rows, now, mark), rows).rows
+            after = brought_back(found_thrown(thrown, rows, mark), rows).rows
             step = step_between(rows, after, Spot())
             thrown = with_new(thrown, step, rows, after, now, lambda: f"again{len(used)}-{chance.random()}")
             rows, seen = after, seen | _found(after)

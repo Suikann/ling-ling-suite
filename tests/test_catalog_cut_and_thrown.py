@@ -201,7 +201,9 @@ class TestKeptFiles(BothCase):
     """清譜檔時還用得到的：切的那一份、切出來的、復原還提到的"""
 
     def open_on(self, day: int) -> CatalogCore:
-        """切好之後第幾天打開"""
+        """切好之後第幾天打開；之前每十天開過一次"""
+        for before in range(10, day, 10):
+            CatalogCore(self.catalog, FileService(), LOCALE_ZH_TW, now=lambda: NOW + timedelta(days=before))
         self.core = CatalogCore(self.catalog, FileService(), LOCALE_ZH_TW, now=lambda: NOW + timedelta(days=day))
         return self.core
 
@@ -239,14 +241,12 @@ class TestKeptFiles(BothCase):
                         ))
                     self.without(*(place for place in places if place != left))
                     self.open_on(day)
-                    self.open_on(day + 1)  # 隔天再清一次才拿掉
                     self.assertEqual(self.here(self.combined.md5, cut), [is_kept] * 2)
 
     def test_after_thirty_days_undoing_still_brings_everything_back(self):
         self.start(self.open_on(0))
         self.cut_up()
         self.open_on(KEPT_DAYS * 2)
-        self.open_on(KEPT_DAYS * 2 + 1)
         self.assertEqual((self.core._state.cuts, self.core.thrown), ((), ()))
         self.core.undo()
         combined, = self.core.view.piece(self.piece.id).combined
@@ -257,8 +257,7 @@ class TestKeptFiles(BothCase):
     def test_a_catalog_open_for_weeks_forgets_the_cut_too(self):
         day = self.open_for_weeks()
         self.cut_up()
-        for number, name in enumerate(("中胡", "高胡")):
-            day[0] = KEPT_DAYS + number
+        for day[0], name in ((10, "中胡"), (20, "高胡"), (KEPT_DAYS, "大胡")):
             self.core.add_voice(self.piece.id, "", name)
         self.assertEqual(self.core._state.cuts, ())
 

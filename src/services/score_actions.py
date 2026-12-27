@@ -152,7 +152,7 @@ class ScoreActions:
     def thrown(self: "CatalogCore") -> Tuple[ThrownEntry, ...]:
         """30 天內換掉與刪掉、還拿得回來的，新的在前"""
         state = self._state
-        return thrown_entries(state.thrown, state.rows, self._now())
+        return thrown_entries(state.thrown, state.rows)
 
     def thrown_entry(self: "CatalogCore", mark: str) -> Optional[ThrownEntry]:
         """這一件現在的樣子；已經拿回來了、過期了或放不回去時為 None"""
@@ -194,7 +194,7 @@ class ScoreActions:
 
         def back(state: CatalogState) -> Tuple[CatalogState, ThrownEntry]:
             """改回去之後的內容"""
-            thrown = found_thrown(state.thrown, state.rows, self._now(), mark)
+            thrown = found_thrown(state.thrown, state.rows, mark)
             rows = brought_back(thrown, state.rows, lost).rows if thrown else state.rows
             if not thrown or thrown.score is None and thrown.row_id not in rows[thrown.sheet]:
                 raise NotThere(mark)

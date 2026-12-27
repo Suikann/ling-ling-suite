@@ -3,7 +3,7 @@
 切譜：從哪一份切、切成了什麼、收下時改譜庫的哪幾列
 
 一份合併譜是分譜工作表的一列，只標 is_combined，沒有聲部名稱，跟其他譜一樣上傳；收下切好的之後那一列就拿掉。切過的留下一筆
-Cut：合併譜的內容、切法、每個聲部得到的內容，只在這台電腦、留 30 天（KEPT_DAYS）。之後在切出來的任何一份上再切，就接著改當時的
+Cut：合併譜的內容、切法、每個聲部得到的內容，只在這台電腦、留 30 天（core/catalog_expiry.py）。之後在切出來的任何一份上再切，就接著改當時的
 切法；那一份後來換成別的檔的，從它自己切起。
 
 改到一半、還沒收下的是 CutDraft，不在譜庫的內容裡，另外存（services/local_catalog.py）。切法怎麼往下帶在 core/cutting.py。
@@ -19,7 +19,7 @@ from dataclasses import dataclass, fields, replace
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
-from core.catalog_constants import CATALOG_TRUE, KEPT_DAYS, SHEET_HEADERS, SHEET_PARTS, STAMPS
+from core.catalog_constants import CATALOG_TRUE, SHEET_HEADERS, SHEET_PARTS, STAMPS
 from core.catalog_edits import SheetEdits
 from core.catalog_models import Part, is_true
 from core.catalog_register import add_score, file_cells
@@ -430,19 +430,6 @@ def moved_cuts(cuts: Sequence[Cut], before: Rows, after: Rows) -> Tuple[Cut, ...
         spots = dict.fromkeys(row["movement_id"] for row in made if row["edition_id"] == cut.edition_id)
         found += (replace(cut, movement_id=spot) for spot in spots or (places.get(place, place)[1],))
     return tuple(found)
-
-
-# --- 留多久 ---
-
-def still_kept(cuts: Iterable[Cut], now: datetime) -> Tuple[Cut, ...]:
-    """還沒過期的（KEPT_DAYS）；時間讀不懂的當成過期"""
-    def is_kept(cut: Cut) -> bool:
-        """收下到 now 還沒過期"""
-        try:
-            return now - datetime.fromisoformat(cut.at) < timedelta(days=KEPT_DAYS)
-        except (ValueError, TypeError):
-            return False
-    return tuple(cut for cut in cuts if is_kept(cut))
 
 
 # --- 存成檔案的樣子 ---

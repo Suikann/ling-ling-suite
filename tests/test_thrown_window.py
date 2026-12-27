@@ -652,9 +652,11 @@ class TestExpired(ThrownWindowTestCase):
     """開著的時候剛好滿 30 天"""
 
     def pass_thirty_days(self):
-        """過了 31 天"""
-        real = self.core._now
-        self.core._now = lambda: real() + timedelta(days=31)
+        """過了 31 天，這段時間切回來過幾次"""
+        real, passed = self.core._now, [0]
+        self.core._now = lambda: real() + timedelta(days=passed[0])
+        for passed[0] in (0, 11, 22, 33):
+            self.core.look_if_due()
 
     def test_putting_back_one_that_is_gone_says_why(self):
         self.replace("二胡")

@@ -84,8 +84,8 @@ MENTIONS = {
 }
 # 裡面不會有譜檔的
 OTHERS = {
-    "cleaned", "locale", "name", "base", "uploads", "folders", "drive_bin", "seen", "tabs", "discarded", "named", "renaming", "waiting",
-    "twins",
+    "cleaned", "ages", "locale", "name", "base", "uploads", "folders", "drive_bin", "seen", "tabs", "discarded", "named", "renaming",
+    "waiting", "twins",
 }
 
 
@@ -215,9 +215,9 @@ class TestCleaning(CoreTestCase):
                 self.setUp()
                 old = self.kept("old")
                 self.store.save(replace(CatalogState.empty(LOCALE_ZH_TW), thrown=(thrown(old, NOW),)))
-                self.opened(NOW + timedelta(days=days))
-                self.assertTrue(self.is_here(old), "時鐘可能錯了：隔天再清一次才拿掉")
-                self.opened(NOW + timedelta(days=days + 1))
+                for day in (10, 20, days):
+                    self.assertTrue(self.is_here(old))
+                    self.opened(NOW + timedelta(days=day))
                 self.assertEqual(self.is_here(old), is_here)
 
     def test_a_catalog_open_for_weeks_is_cleaned_too(self):
@@ -225,12 +225,13 @@ class TestCleaning(CoreTestCase):
         old = self.kept("old")
         self.store.save(replace(CatalogState.empty(LOCALE_ZH_TW), thrown=(thrown(old, NOW),)))
         core = CatalogCore(self.catalog, FileService(), LOCALE_ZH_TW, now=lambda: now[0])
-        now[0] += timedelta(days=KEPT_DAYS)
+        for _week in range(4):
+            now[0] += timedelta(days=7)
+            core.look_if_due()  # 切回視窗，什麼都沒改
+        now[0] += timedelta(days=2)
         self.import_into(core, self.folder("望春風", "01-望春風-梆笛.pdf"))
         self.assertTrue(self.is_here(old), "正在匯入時不清")
         core.add_voice(core.view.pieces[0].id, "", "二胡")
-        now[0] += timedelta(days=1)
-        core.add_voice(core.view.pieces[0].id, "", "中胡")
         self.assertFalse(self.is_here(old))
 
     def test_nothing_is_cleaned_when_the_catalog_cannot_be_written(self):
@@ -279,11 +280,12 @@ class TestGoneAgain(ClockCase):
         """從現在起 30 天都列得出來、拿得回來"""
         self.assertEqual([entry.name for entry in self.core.thrown], [name])
         gone = self.now[0]
-        for days in (1, KEPT_DAYS - 1):
+        for days in (1, 14, 28, KEPT_DAYS - 1):
             self.now[0] = gone + timedelta(days=days)
             self.core = self.opened()
             self.assertEqual([entry.name for entry in self.core.thrown], [name], days)
         self.now[0] = gone + timedelta(days=KEPT_DAYS)
+        self.core = self.opened()
         self.assertEqual(self.core.thrown, ())
 
     def test_redoing_a_deletion_later(self):
@@ -352,8 +354,11 @@ class TestWrongClock(ClockCase):
             self.core.rename_voice(self.piece.voices[1].part_id, f"聲部 {number % 7}")
 
     def assert_still_there(self):
-        """列得出來，拿得回來，內容也在"""
-        self.core = self.opened()
+        """這時候與隔天打開都列得出來，內容也在，拿得回來"""
+        for days in (0, 1.1):
+            self.now[0] += timedelta(days=days)
+            self.core = self.opened()
+            self.assertEqual((len(self.core.thrown), bool(self.core.score_path(self.md5))), (1, True), days)
         self.core.take_back(self.core.thrown[0].mark)
         self.assertTrue(self.core.score_path(self.md5))
         self.assertEqual(self.core.view.piece(self.piece.id).voices[0].md5, self.md5)
@@ -369,33 +374,60 @@ class TestWrongClock(ClockCase):
         self.now[0] = NOW + timedelta(minutes=30)
         self.assert_still_there()
 
+    def test_a_year_ahead_for_days(self):
+        """快了一年，隔天以上又開了一次，改過東西，才調回來"""
+        self.remove_and_forget_steps()
+        for days in (365, 366.1, 367.5):
+            self.now[0] = NOW + timedelta(days=days)
+            self.core = self.opened()
+            self.core.add_voice(self.piece.id, "", f"加的{days}")
+        self.now[0] = NOW + timedelta(days=3)
+        self.assert_still_there()
+
     def test_a_year_behind_when_deleting(self):
-        """慢了一年時刪的，調回來之後那一次不清：內容還在，還復原得回來"""
+        """慢了一年時刪的，調回來"""
         self.now[0] = NOW - timedelta(days=365)
         self.core = self.opened()
-        self.core.drop_score(self.piece.voices[0].part_id)
+        self.remove_and_forget_steps()
         self.now[0] = NOW
-        self.core = self.opened()
-        self.assertTrue(self.core.score_path(self.md5))
-        self.core.undo()
-        self.assertEqual(self.core.view.piece(self.piece.id).voices[0].md5, self.md5)
+        self.assert_still_there()
+
+    def test_wrong_every_time_it_starts(self):
+        """主機板的電池沒電：每次開機都從很久以前開始，過一會兒才對好"""
+        self.remove_and_forget_steps()
+        for days in range(20):
+            for now in (NOW - timedelta(days=2000), NOW + timedelta(days=days)):
+                self.now[0] = now
+                self.opened()
+        self.assert_still_there()
+
+    def test_a_month_ahead_is_not_thirty_days(self):
+        self.remove_and_forget_steps()
+        self.now[0] = NOW + timedelta(days=KEPT_DAYS + 1)
+        self.opened()
+        self.now[0] = NOW
+        self.assert_still_there()
 
     def test_going_back_again_still_cleans_later(self):
         """調回來之後照樣清得掉，不會一直留著"""
         self.remove_and_forget_steps()
         self.now[0] = NOW + timedelta(days=365)
         self.opened()
-        for days in (1, KEPT_DAYS, KEPT_DAYS + 1):
+        for days in (1, 14, 28, KEPT_DAYS, KEPT_DAYS + 1):
             self.now[0] = NOW + timedelta(days=days)
             self.core = self.opened()
-            self.assertEqual(bool(self.core.score_path(self.md5)), days <= KEPT_DAYS, days)
+            self.assertEqual((bool(self.core.score_path(self.md5)), bool(self.core.thrown)), (days <= KEPT_DAYS,) * 2, days)
 
-    def test_someone_who_opens_it_every_two_weeks_is_cleaned_too(self):
-        self.remove_and_forget_steps()
-        for days, is_here in ((14, True), (28, True), (42, True), (56, False)):
-            self.now[0] = NOW + timedelta(days=days)
-            self.core = self.opened()
-            self.assertEqual(bool(self.core.score_path(self.md5)), is_here, days)
+    def test_someone_who_rarely_opens_it_is_cleaned_too(self):
+        """兩週、一個月開一次的"""
+        for every, times in ((14, 3), (KEPT_DAYS, 3)):
+            with self.subTest(every=every):
+                self.setUp()
+                self.remove_and_forget_steps()
+                for number in range(1, times + 1):
+                    self.now[0] = NOW + timedelta(days=every * number)
+                    self.core = self.opened()
+                    self.assertEqual(bool(self.core.score_path(self.md5)), number < times, number)
 
 
 if __name__ == "__main__":

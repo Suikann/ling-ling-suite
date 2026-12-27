@@ -789,7 +789,8 @@ class TestThirtyDays(CutCase):
         combined, = piece.combined
         core.take_cut(self.cut(core, combined.part_id, 2, 4))
         voice = piece.voices[1].part_id
-        self.assertEqual(self.open_at(start + timedelta(days=KEPT_DAYS, seconds=-1)).cuts.open(voice, 8).source, combined.md5)
+        for days in (10, 20, KEPT_DAYS - 1):
+            self.assertEqual(self.open_at(start + timedelta(days=days)).cuts.open(voice, 8).source, combined.md5)
         late = self.open_at(start + timedelta(days=KEPT_DAYS))
         self.assertEqual(late.cuts.open(voice, 2).source, late.view.piece(piece.id).voices[1].md5)
 
@@ -798,9 +799,8 @@ class TestThirtyDays(CutCase):
         core = self.open_at(start)
         piece = self.with_combined(core)
         core.take_cut(self.cut(core, piece.combined[0].part_id, 2, 4))
-        for days, used in ((0, True), (KEPT_DAYS - 1, True), (KEPT_DAYS, False)):
-            self.open_at(start + timedelta(days=days))
-            state = self.open_at(start + timedelta(days=days + 1))._state  # 隔天再清一次才拿掉
+        for days, used in ((0, True), (10, True), (20, True), (KEPT_DAYS - 1, True), (KEPT_DAYS, False)):
+            state = self.open_at(start + timedelta(days=days))._state
             with self.subTest(days=days):
                 self.assertEqual(piece.combined[0].md5 in replace(state, steps=(), undone=()).scores(), used)
 

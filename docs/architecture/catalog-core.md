@@ -144,7 +144,7 @@
 - `catalog.json` 整份先寫暫名再換上去（`FileService.write_text_atomic`），磁碟上只會是完整的舊版或新版
 - 譜檔寫好就不再改，一樣的內容只放一份；同一份再放進來時順便核對，原本那份壞掉就換成好的。使用者的檔只讀一次：邊抄邊算 MD5，抄進 `incoming/`，再換到正式的位置
 - 先放好譜檔與新的 `base-<n>.json`，才寫提到它的 `catalog.json`，最後才刪舊的 base。中途當掉時多出來的只是沒有人提到的譜檔，打開譜庫時清掉
-- 清譜檔（`CatalogCore._clean_up`，打開時與之後每天一次）：先拿掉滿 30 天的，寫下，再刪沒有任何地方提到的。滿不滿照上次清的那時候算（`CatalogState.cleaned`，`core/catalog_expiry.py`），所以電腦的時鐘錯了一次、往後跳的都不會把剛刪的清掉；清單列不列照現在幾點。提到的從整份 `catalog.json` 與 base 的文字裡找（`mentioned_scores`），不列舉是哪幾欄，之後多存一種東西也不會漏掉。讀不懂 `catalog.json`、還留著以前讀不懂的那一份、base 讀不出來、寫不進去、有譜正在抄進來、一次做好幾件（`one_step`）還沒做完時，一個都不清。`CatalogState` 加一欄時，在 `tests/test_catalog_cleaning.py` 說它提不提得到譜檔
+- 清譜檔（`CatalogCore._clean_up`，打開時與之後每天一次）：先拿掉滿 30 天的，寫下，再刪沒有任何地方提到的。滿不滿不拿現在的時間減，看「看到它之後經過了多久」（`CatalogState.ages`，`core/catalog_expiry.py`）：每次加上離上次過了多久，往回跳的、隔了五週以上的不加，一次最多加兩週，所以電腦的時鐘快一年、慢一年都不會早清，兩週、一個月才開一次的也清得掉。清單上列得出來的就是還記著的；一直開著沒有改東西時，切回視窗也會看。提到的從整份 `catalog.json` 與 base 的文字裡找（`mentioned_scores`），不列舉是哪幾欄，之後多存一種東西也不會漏掉。讀不懂 `catalog.json`、還留著以前讀不懂的那一份、base 讀不出來、寫不進去、有譜正在抄進來、一次做好幾件（`one_step`）還沒做完時，一個都不清。`CatalogState` 加一欄時，在 `tests/test_catalog_cleaning.py` 說它提不提得到譜檔
 - 更新版的泠靈存的不打開、也不蓋掉，這次 `view` 是空的，也不能改：`format`（`core/catalog_state.py` 的 `FORMAT`）比自己新，或有不認得的鍵、工作表、欄。所以加欄、加鍵不必改 `FORMAT`，原本就有的東西改了意思才加一；加一個鍵時 `CatalogState` 加一欄，`packed`、`unpacked` 都要寫到它；改列的 `with_tables` 會留著其他欄
 - 讀不懂的 `catalog.json` 改名成 `catalog-unreadable.json` 留著，從空的開始，寫了新的之前每次打開都說；檔案讀不到時什麼都不動，這次 `view` 是空的，也不能改
 

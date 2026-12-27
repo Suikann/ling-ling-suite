@@ -11,8 +11,8 @@
 
 使用範例：
     thrown = with_new(thrown, step, before, after, now, new_id)
-    entries = thrown_entries(thrown, after, now)
-    rows, skipped = brought_back(found_thrown(thrown, after, now, entries[0].mark), after)
+    entries = thrown_entries(thrown, after)
+    rows, skipped = brought_back(found_thrown(thrown, after, entries[0].mark), after)
 """
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -28,7 +28,7 @@ from core.catalog_owners import owners_of
 from core.catalog_rows import Row, Rows
 from core.catalog_scores import score_place, without_scores
 from core.catalog_steps import RowChange, Spot, Step
-from core.catalog_thrown import Thrown, without_expired
+from core.catalog_thrown import Thrown
 from core.catalog_undo import Reverted, reverted, step_between
 from core.movement_names import movement_numeral, movement_title
 
@@ -184,10 +184,9 @@ def with_new(
     if not found:
         return tuple(thrown)
     old = {_same(each): each for each in thrown}
-    kept = without_expired(thrown, now)
     found = tuple(
-        replace(each, step=replace(each.step, changes=(*each.step.changes, *left_out_of(old[_same(each)], kept, before))))
-        if each.score is None and any(old.get(_same(each)) is one for one in kept) else each for each in found
+        replace(each, step=replace(each.step, changes=(*each.step.changes, *left_out_of(old[_same(each)], thrown, before))))
+        if each.score is None and _same(each) in old else each for each in found
     )
     again = {_same(each) for each in found}
     return (*(each for each in thrown if _same(each) not in again), *found)
@@ -244,22 +243,21 @@ def with_returned_empty(
 
 # --- 列出來 ---
 
-def thrown_entries(thrown: Sequence[Thrown], rows: Rows, now: datetime) -> Tuple[ThrownEntry, ...]:
-    """還拿得回來的，新的在前；又在譜庫裡的、主人不在的與滿 30 天的不列
+def thrown_entries(thrown: Sequence[Thrown], rows: Rows) -> Tuple[ThrownEntry, ...]:
+    """還拿得回來的，新的在前；又在譜庫裡的、主人不在的不列。滿 30 天的已經不記著了（core/catalog_expiry.py）
 
     Args:
         thrown: 記著的
         rows: 現在的內容
-        now: 現在幾點，帶時區
     """
     several = {piece_id for piece_id, count in Counter(row["piece_id"] for row in rows[SHEET_EDITIONS].values()).items() if count > 1}
-    entries = [_entry(each, rows, several) for each in reversed(reachable(without_expired(thrown, now), rows))]  # 同一秒的也是後記的在前
+    entries = [_entry(each, rows, several) for each in reversed(reachable(thrown, rows))]  # 同一秒的也是後記的在前
     return tuple(sorted(_told_apart([entry for entry in entries if entry], rows), key=lambda entry: entry.at, reverse=True))
 
 
-def found_thrown(thrown: Sequence[Thrown], rows: Rows, now: datetime, mark: str) -> Optional[Thrown]:
+def found_thrown(thrown: Sequence[Thrown], rows: Rows, mark: str) -> Optional[Thrown]:
     """thrown_entries 列出來的那一件，連同等著它的那幾列；滿 30 天、已經沒有時為 None"""
-    return next((each for each in reachable(without_expired(thrown, now), rows) if each.mark == mark), None)
+    return next((each for each in reachable(thrown, rows) if each.mark == mark), None)
 
 
 def _told_apart(entries: Sequence[ThrownEntry], rows: Rows) -> List[ThrownEntry]:

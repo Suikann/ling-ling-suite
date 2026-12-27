@@ -359,7 +359,9 @@ class CatalogCore(ImportActions, ScoreActions):
             self._mirror.look()
 
     def look_if_due(self) -> None:
-        """切回視窗時呼叫的 look：剛看過的不再看"""
+        """切回視窗時呼叫的 look：剛看過的不再看。一直開著、沒有改東西的，也在這時候清滿 30 天的"""
+        with self._lock:
+            self._clean_up()
         if self._mirror is not None:
             self._mirror.look_if_due()
 
@@ -1314,7 +1316,7 @@ class CatalogCore(ImportActions, ScoreActions):
         return not is_same
 
     def _clean_up(self) -> None:
-        """一天一次：滿 30 天的不再記著（core/catalog_expiry.py），沒有任何地方提到的譜檔清掉；_lock 拿著時呼叫
+        """打開時與之後一天一次：滿 30 天的不再記著（core/catalog_expiry.py），沒有任何地方提到的譜檔清掉；_lock 拿著時呼叫
 
         不清比清錯好：有譜正在抄進來、寫不進這台電腦、不確定用到哪些時都不清，下次再說。
         """

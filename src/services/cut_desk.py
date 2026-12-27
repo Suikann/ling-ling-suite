@@ -23,7 +23,7 @@ from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Set
 from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS
 from core.catalog_cuts import (
     CutDraft, CutVoice, NewVoice, Origin, cut_voices, first_cutting, left_alone, new_pages, origin_of,
-    replaced_voices, still_kept,
+    replaced_voices,
 )
 from core.catalog_state import CatalogState
 from core.cutting import Cutting
@@ -214,7 +214,7 @@ class CutDesk:
     def _origin(self, part_id: str) -> Origin:
         """在這一列上切譜是切哪一份；合併譜過期、已經不在這台電腦上的不算"""
         state = self._state()
-        cuts = [cut for cut in still_kept(state.cuts, self._now()) if self._store.score_path(cut.source)]
+        cuts = [cut for cut in state.cuts if self._store.score_path(cut.source)]
         return origin_of(state.rows, cuts, part_id)
 
     def _whole(self, part_id: str, source: str, page_count: int) -> CutDraft:

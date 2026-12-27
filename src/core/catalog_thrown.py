@@ -9,11 +9,10 @@
     unpacked_thrown(packed_thrown(thrown)) == thrown
 """
 from dataclasses import dataclass
-from datetime import datetime, timedelta
-from typing import Any, Dict, Optional, Sequence, Tuple
+from datetime import datetime
+from typing import Any, Dict, Optional
 
 from core.catalog_conflicts import Place
-from core.catalog_constants import KEPT_DAYS
 from core.catalog_rows import Row
 from core.catalog_steps import RowChange, Step, packed_step, unpacked_step
 
@@ -56,11 +55,6 @@ class Thrown:
     def date(self) -> datetime:
         """什麼時候不見的"""
         return datetime.fromisoformat(self.at)
-
-
-def without_expired(thrown: Sequence[Thrown], now: datetime) -> Tuple[Thrown, ...]:
-    """拿掉滿 30 天的"""
-    return tuple(each for each in thrown if now - each.date < timedelta(days=KEPT_DAYS))
 
 
 def packed_thrown(thrown: Thrown) -> Dict[str, Any]:
