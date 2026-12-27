@@ -25,6 +25,7 @@ from services.catalog_core import CatalogCore
 from services.google_link import Remote
 from tests.page_layout import layout_problems, out_of_keyboard_reach, panel_problems, wider_letters
 from tests.test_google_window import GoogleWindowTestCase
+from ui.app import look
 from ui.app.parts import Field, PushButton, ShortText
 from ui.app.status_panel import StatusPanel
 from ui.app.window import AppWindow
@@ -607,12 +608,23 @@ class TestNothingMovesAway(ElsewhereWindowTestCase):
 
     def test_the_title_is_there_however_long_the_change_is(self):
         self.start()
-        self.type("望春風", "備註", "借給學弟妹前先問老師，" * 20)
+        long = "民族管弦樂組曲《太平山下不夜城與四季變奏的交響詩》第一樂章完整版"
+        self.sheets.type_cells(SHEET_OVERVIEW, 曲名=long)
+        self.pass_time()
+        self.core.mark_seen()
+        self.type("望春風", "備註", "借給學弟妹前先問老師，" * 12)
+        self.type(long, "備註", "借給學弟妹前先問老師，" * 12)
         self.go_elsewhere()
-        row = self.words_in_row(self.button_beside("改回去"))
-        self.assertIn("望春風", row)
-        title = next(each for each in self.window._elsewhere.findChildren(QLabel) if each.isVisible() and each.text() == "望春風")
-        self.assertGreaterEqual(title.width(), title.sizeHint().width())
+        self.window.resize(900, 700)
+        self.app.processEvents()
+        titles = {
+            title: next(
+                each for each in self.window._elsewhere.findChildren(ShortText) if each.isVisible() and each.text() == title
+                and abs(self.place_of(each).y() - self.place_of(self.button_beside("改回去", title)).y()) < each.height()
+            ) for title in ("望春風", long)
+        }
+        self.assertGreaterEqual(titles["望春風"].width(), titles["望春風"].sizeHint().width())
+        self.assertGreaterEqual(titles[long].width(), look.TITLE_LEAST)
 
 
 class TestNotUnderstood(ElsewhereWindowTestCase):
