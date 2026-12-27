@@ -140,6 +140,7 @@ from services.catalog_folder_service import EditionFolderIds, FolderFollow, Fold
 from services.catalog_ports import DrivePort, SheetsPort, sheet_range
 from services.catalog_opening import check_columns, check_format, number_rows, tidy
 from services.catalog_writer import HEADER, IDS, WHOLE, ByCore, CatalogBatch, CatalogWriter, Written
+from services.library_files import LibraryFiles
 
 T = TypeVar("T")
 
@@ -2471,15 +2472,19 @@ class CatalogService:
     def _follow(self, follow: FolderFollow) -> bool:
         """改一組資料夾的名稱：Drive 上名稱是 follow.old 其中一個的改成 follow.new；回傳有沒有改到
 
-        改曲目資料夾時，以 piece_folder_of 認版本資料夾所在的曲目資料夾，有就只改它；沒有時改版本資料夾本身。
+        改曲目資料夾時，以 piece_folder_of 認版本資料夾所在的曲目資料夾，有就只改它；沒有時改版本資料夾本身。人在試算表上貼的
+        自己的資料夾不改。
         """
         renamed = False
         folders = [f for f in (self._live_file(folder_id) for folder_id in follow.folder_ids) if f is not None]
-        if follow.piece and folders:
-            above = self._folder_above(folders, self.known_scores_folder(), follow.taken)
-            folders = [above] if above is not None else folders
-        for folder in folders:
-            if folder.name in follow.old and folder.name != follow.new:
+        if not folders:
+            return False
+        scores = self.known_scores_folder()
+        library, editions = LibraryFiles(scores), {*follow.taken, *follow.folder_ids}
+        library.note(folders)
+        above = self._folder_above(folders, scores, follow.taken) if follow.piece else None
+        for folder in [above] if above is not None else folders:
+            if folder.name in follow.old and folder.name != follow.new and library.holds_folder(self, folder.id, editions):
                 self.rename_file(folder.id, follow.new)
                 renamed = True
         return renamed
@@ -2870,13 +2875,17 @@ class CatalogService:
         別的版本的資料夾所在的資料夾就在「樂譜」裡（而且不是某個版本的資料夾）時，它就是曲目資料夾
         （core/catalog_reorganize.py 的 piece_folder_of，整理譜庫同一個認法）；都不是時在「樂譜」裡以預先要到的 ID 建立。
         別的版本還不在曲目資料夾裡的資料夾（只有一個版本時的曲目資料夾，或舊版放在根資料夾的）改名成它的版本名稱、
-        搬進曲目資料夾（一個請求）；已經在裡面的不動，名稱也不改。
+        搬進曲目資料夾（一個請求）；已經在裡面的不動，名稱也不改。人在試算表上貼的自己的資料夾（services/library_files.py）不看也不動。
         """
+        library = LibraryFiles(scores, root_folder_id)
         folders: Dict[str, Tuple[DriveFile, Edition]] = {}
         for other in others:
             if other.drive_folder_id and other.drive_folder_id not in folders:
                 folder = self._live_file(other.drive_folder_id)
-                if folder is not None and folder.id not in (scores, root_folder_id):
+                if folder is None or folder.id in (scores, root_folder_id):
+                    continue
+                library.note((folder,))
+                if library.holds_folder(self, folder.id, taken):
                     folders[folder.id] = (folder, other)
         parents: Dict[str, DriveFile] = {}
         for folder, _ in folders.values():

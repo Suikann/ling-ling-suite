@@ -287,6 +287,34 @@ class TestFoldersPeopleMade(RenamesTestCase):
         self.assertFalse(self.google.drive.is_trashed(made))
         self.assertEqual(self.names()[1], "樂譜/春天/01-春天-梆笛.pdf")
 
+    def paste_folder(self) -> str:
+        """人在試算表上貼了自己資料夾的連結，名稱剛好跟泠靈取的一樣；回傳那個資料夾"""
+        made = self.google.drive.add_folder("春天", self.google.drive.add_folder("我自己的"))
+        self.google.drive.add_file("筆記.pdf", made, b"%PDF-1.4 mine")
+        self.edit(self.core, SHEET_EDITIONS, self.edition, drive_folder_id=made)
+        self.finish()
+        return made
+
+    def test_a_folder_of_theirs_keeps_its_name_when_the_title_changes_on_the_sheet(self):
+        made = self.paste_folder()
+        number = next(number for number, row in enumerate(self.sheets.rows(SHEET_OVERVIEW), start=1) if "春天" in row)
+        self.sheets.set_cell(SHEET_OVERVIEW, self.sheets.cell_of(SHEET_OVERVIEW, "曲名", number), "四季")
+        self.sheets.touch()
+        self.core.look()
+        self.finish()
+        self.assertEqual(self.core.view.piece(self.piece).title, "四季")
+        self.assertEqual(self.google.drive.file(made).name, "春天")
+
+    def test_a_folder_of_theirs_stays_where_it_is_when_an_edition_is_added(self):
+        """第二個版本有自己的曲目資料夾，不搬人的進來"""
+        made = self.paste_folder()
+        before = self.google.drive.file(made)
+        self.with_places()
+        after = self.google.drive.file(made)
+        self.assertEqual((after.name, after.parents, after.trashed), (before.name, before.parents, False))
+        added = next(row["drive_folder_id"] for row in self.rows(SHEET_EDITIONS) if row["piece_id"] == self.piece and row["id"] != self.edition)
+        self.assertEqual(self.drive_path(added).split("/")[:2], ["樂譜", "春天"])
+
     def test_one_that_may_not_be_moved_does_not_hold_up_the_others(self):
         mine = next(file_id for file_id, path in self.paths().items() if "梆笛" in path)
         self.google.drive.locked.add(mine)
