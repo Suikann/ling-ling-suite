@@ -10,7 +10,7 @@ from typing import Optional, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_PIECES
+from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PIECES
 from core.catalog_import import PieceExists, PieceImport, VoiceImport, changes_of
 from core.catalog_namesakes import Answer, Asks, Choice, Lacks, Wanted, Way
 from core.import_draft import About, ImportBatch
@@ -19,6 +19,7 @@ from core.piece_info import InfoField
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase
+from tests.synthetic_pdfs import numbered_pdf
 
 
 class NamesakeCase(CoreTestCase):
@@ -476,6 +477,26 @@ class TestKeptValues(NamesakeCase):
 
 class TestOnDrive(GoogleCoreTestCase):
     """換成修正過的，在 Drive 上是同一個檔的新版本"""
+
+    def test_the_same_movement_added_on_two_computers_has_a_folder_each(self):
+        """兩台離線各加了一個同名的樂章：後傳的那一台照名稱找得到前一台剛建好的資料夾，不能兩個樂章放在一起"""
+        here, there = self.started("這台"), self.started("那台")
+        piece_id = next(entry.id for entry in here.view.pieces if entry.title == "望春風")
+        added = []
+        for number, core in enumerate((here, there)):
+            core._change(lambda edits: added.append(edits.add(SHEET_MOVEMENTS, {"piece_id": piece_id, "name": "春雨"})))
+            core.put_score(piece_id, added[-1], "", numbered_pdf(os.path.join(self.temporary, f"{number}.pdf"), f"S{number}"))
+        for _round in range(3):
+            here.look()
+            there.look()
+            self.jobs.advance(120)
+        folders = [
+            self.google.drive.file(row["drive_file_id"]).parents for row in self.rows_of("分譜") if row["movement_id"] in added
+        ]
+        self.assertEqual(len(folders), 2)
+        self.assertNotEqual(*folders)
+        for core in (here, there):
+            self.assert_same_as_google(core)
 
     def test_replacing_keeps_every_link(self):
         core = self.started()
