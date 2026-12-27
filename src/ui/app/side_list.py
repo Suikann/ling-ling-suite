@@ -60,8 +60,8 @@ class SideList(QWidget):
             inside.addWidget(content) if isinstance(content, QWidget) else inside.addLayout(content)
         inside.setStretch(inside.count() - 1, 1)
         self._arrange(False)
-        whole = column()
-        whole.addWidget(panel("list", inside))
+        self._panel, whole = panel("list", inside), column()
+        whole.addWidget(self._panel)
         self.setLayout(whole)
 
     def beside(self, page: QWidget, ground: str, widths: Optional[Tuple[int, int]] = None) -> QWidget:
@@ -105,6 +105,8 @@ class SideList(QWidget):
             for before, after in itertools.pairwise(self._arrange(roomy)):
                 self.setTabOrder(before, after)
         self.fit_inside(self.width() - 2 * look.PAD)
+        for each in (self._panel, self, self.parentWidget(), *([neighbor.parentWidget()] if neighbor else [])):
+            each.layout().activate()  # 馬上排好，不等下一輪：拖著視窗邊時才不會疊在一起
 
     def stretch_neighbor(self, stretched: bool):
         """緊鄰清單的那一欄要不要佔滿剩下的寬度：它右邊的收起來時要

@@ -40,7 +40,7 @@
 - 文字與底色的對比至少 4.5:1：新的搭配先加進 `look.TEXT_ON`，測試會量。狀態不只靠顏色，要有字
 - 每個能按的東西用鍵盤都按得到；外框只在用鍵盤移動時出現（`ui/app/focus_outline.py` 統一處理，元件不自己畫；`DrawnList` 走到的那一列、`Switch` 的軌道、`ScoreView` 與 `CutSheet` 例外，由元件自己畫）
 
-每一頁要有這兩個測試，中英文各一次（寫法見 `tests/test_app_window.py` 的 `TestLayout`）：`tests/page_layout.py` 的 `layout_problems`（左右邊緣一致、相疊的按鈕同寬、900 到 1400 各寬度沒有截字與重疊）與 `out_of_keyboard_reach`（鍵盤到不了的）都是空的。版面會另外把字拉寬到 115% 再量一次（問題後面寫「（寬字型）」），剛好塞滿的一排在別台電腦會截字：放不下時先讓欄位縮、按鈕只留字（`PushButton.show_icon`）或換到下一排，用詞不要短到看不懂。
+每一頁要有這兩個測試，中英文各一次（寫法見 `tests/test_app_window.py` 的 `TestLayout`）：`tests/page_layout.py` 的 `layout_problems`（左右邊緣一致、相疊的按鈕同寬、900 到 1400 各寬度沒有截字與重疊）與 `out_of_keyboard_reach`（鍵盤到不了的）都是空的。版面會另外把字拉寬到 115% 再量一次（問題後面寫「（寬字型）」），剛好塞滿的一排在別台電腦會截字：放不下時先讓欄位縮、按鈕只留字（`PushButton.show_icon`）或換到下一排，用詞不要短到看不懂。剛拉到一個寬度的那一刻也量（問題前面寫「剛拉到時」）：照寬度換了排法，就以 `layout().activate()` 馬上排好；換排只換位置，不換上層元件。
 
 ## 格式與 docstring
 

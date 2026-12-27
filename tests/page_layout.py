@@ -9,6 +9,9 @@ layout_problems 每一種寬度量兩次：先用這台電腦的字型，再把�
 不一樣，剛好塞滿的那一排換一台就截字，這樣在自己的電腦上就看得到。放不下時先讓欄位縮、按鈕只留字或換到下一排，
 用詞不要短到看不懂。
 
+剛拉到那個寬度、Qt 還沒處理其他事件時也量，問題前面寫「剛拉到時」：拖著視窗邊的人看得到那一刻。換了排法就以
+layout().activate() 馬上排好；換排只換位置，不換上層元件（換了會先藏起來，過一下才出現）。
+
 使用範例：
     from tests.page_layout import layout_problems, out_of_keyboard_reach
     self.assertEqual(layout_problems(window.centralWidget()), [])
@@ -107,6 +110,7 @@ def _at_each_width(page: QWidget, widths: Iterable[int]) -> List[str]:
     QTest.qWait(_SETTLING)
     for width in widths:
         window.resize(width, HEIGHT)
+        found += [f"{width}：剛拉到時{problem}" for problem in problems_now(page)]
         QApplication.processEvents()
         if window.width() != width:
             found.append(f"{width}：視窗縮不到這麼窄，停在 {window.width()}")
