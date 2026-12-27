@@ -233,7 +233,7 @@ def _voices(rests: Sequence[str]) -> List[Tuple[str, Optional[Number]]]:
         cut = max(cuts, key=lambda cut: (sum(_looks_named(word[:len(word) - cut]) for word in words), cut))
         words = [word[:len(word) - cut] for word in words]
     return [
-        (_PARTS.sub("", word).strip(_SEPARATORS), number) for word, (_rest, number) in zip(words, found)
+        (_unwrapped(_PARTS.sub("", word).strip(_SEPARATORS)), number) for word, (_rest, number) in zip(words, found)
     ]
 
 
@@ -250,8 +250,8 @@ def _looks_named(words: str) -> bool:
 
 
 def _without_parts(words: str) -> str:
-    """拿掉結尾的「分譜」：「梆笛分譜」就是梆笛；只寫著「分譜」的照原樣"""
-    return _PARTS_AFTER.sub("", words) or words
+    """拿掉結尾的「分譜」與包著的括號：「梆笛分譜」「（梆笛分譜）」「（梆笛）分譜」就是梆笛；只寫著「分譜」的照原樣"""
+    return _unwrapped(_PARTS_AFTER.sub("", _unwrapped(words.strip(_SEPARATORS)))) or words
 
 
 def _is_exactly_named(words: str) -> bool:

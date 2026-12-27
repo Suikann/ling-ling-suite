@@ -117,6 +117,15 @@ class TestWhichOneIsCombined(CoreTestCase):
         self.assertEqual(self.kinds("英文", **{"Dance - Cello part": 3}), {"Dance - Cello part": FileKind.PART})  # 單數的一份
         self.assertEqual(self.kinds("英文的一整套", **{"Dance - Parts": 6}), {"Dance - Parts": FileKind.COMBINED})
 
+    def test_an_instrument_in_brackets_is_one_part_too(self):
+        for name in ("望春風(梆笛分譜)", "望春風（梆笛分譜）", "望春風 (梆笛 分譜)", "望春風(梆笛)分譜", "望春風（梆笛）分譜", "01-望春風【梆笛分譜】"):
+            with self.subTest(name=name):
+                self.assertEqual(self.kinds(name, **{name: 2}), {name: FileKind.PART})
+                self.assertEqual((self.draft.title, [file.voice for file in self.draft.files]), ("望春風", ["梆笛"]))
+        for name in ("望春風(分譜)", "望春風（弦樂分譜）", "二胡協奏曲(分譜)"):
+            with self.subTest(name=name):
+                self.assertEqual(self.kinds(name, **{name: 2}), {name: FileKind.COMBINED})
+
     def test_the_combined_pdf_can_be_added_after_the_score(self):
         self.kinds("g", 望春風總譜=3)
         path = numbered_pdf(os.path.join(self.outside, "望春風分譜.pdf"), "K", pages=20)
