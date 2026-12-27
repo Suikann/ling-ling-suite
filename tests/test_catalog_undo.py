@@ -462,6 +462,64 @@ class TestOtherComputers(EveryChange, GoogleCoreTestCase):
                 self.assertEqual((self.mine.status.to_choose, self.theirs.status.to_choose), (0, 0))
                 self.assertEqual(sorted(self.names(self.mine)), sorted((*self.names_at_first, "中胡", "板胡")))
 
+    def both_choose_a_section(self) -> str:
+        """兩台同時替大提琴選組，加的是樂器對照的同一列：別台選國樂的拉弦，已經送完；這台選西樂的鍵盤，還沒送
+
+        Returns:
+            這台的那一首西樂的編號
+        """
+        self.setUp()
+        western = self.mine.import_piece(PieceImport("四重奏", "", "", (VoiceImport("小提琴", ""), VoiceImport("大提琴", ""))))
+        self.synced()
+        self.theirs.set_section(self.cello(self.theirs, self.piece.id).part_id, "拉弦")
+        self.jobs.advance(30)
+        self.mine.set_section(self.cello(self.mine, western).part_id, "鍵盤")
+        return western
+
+    def each_lost_answer(self):
+        """這台送的時候每一個請求都可能沒有回應，有的其實寫進去了：（這台的那一首西樂，是哪一種）"""
+        for lost, applied in itertools.product(range(1, 6), (True, False)):
+            western = self.both_choose_a_section()
+            self.google.fail_at(self.google.requests + lost, CatalogErrorKind.OFFLINE, applied=applied)
+            self.jobs.advance(4)
+            yield western, {"lost": lost, "applied": applied}
+
+    def assert_sections(self, western: str, expected: str):
+        """兩台都送完、看過之後：別台選的還在，西樂的是 expected，沒有要人選的"""
+        self.synced()
+        for core in (self.mine, self.theirs):
+            sections = [self.cello(core, piece_id).section for piece_id in (self.piece.id, western)]
+            self.assertEqual(sections, ["拉弦", expected])
+            self.assertEqual((core.status.unsent, core.status.to_choose), (0, 0))
+
+    def test_undoing_a_section_whose_answer_never_came_really_undoes_it(self):
+        """馬上復原：這台的收回去，別台的留著，不會看起來復原了、過一會又跑回來"""
+        for western, how in self.each_lost_answer():
+            with self.subTest(**how):
+                skipped = self.mine.undo().skipped
+                self.assert_sections(western, "鍵盤" if skipped else "弦樂")  # 送完了、看過別台的才說有幾處沒有動
+                self.mine.redo()
+                self.assert_sections(western, "鍵盤")
+
+    def test_choosing_another_section_when_the_answer_never_came_asks_nobody(self):
+        """馬上又改選別的：Google 上的是自己寫的，不當成別人改的來問"""
+        for western, how in self.each_lost_answer():
+            with self.subTest(**how):
+                self.mine.set_section(self.cello(self.mine, western).part_id, "打擊")
+                self.assert_sections(western, "打擊")
+
+    def test_undoing_a_section_while_it_is_being_sent_really_undoes_it(self):
+        for number in range(1, 4):
+            with self.subTest(number=number):
+                western = self.both_choose_a_section()
+                self.google.before_request(self.google.requests + number, self.mine.undo)
+                self.jobs.advance(4)
+                self.assert_sections(western, "弦樂")
+
+    def cello(self, core: CatalogCore, piece_id: str):
+        """一首的大提琴"""
+        return next(voice for voice in core.view.piece(piece_id).voices if voice.name == "大提琴")
+
     def test_a_voice_removed_elsewhere_does_not_come_back_by_undoing_its_name(self):
         self.mine.rename_voice(self.piece.voices[0].part_id, "梆笛")
         self.synced()

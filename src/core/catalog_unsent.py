@@ -6,7 +6,7 @@
 只另外記最後一次送出去的是什麼（sent）：回應沒收到時，之後讀到 Google 上已經是那個值，才知道是自己寫的、不是別人改的。
 
 使用範例：
-    both = merged(acknowledged(base, sent, remote), local, remote)
+    both = merged(acknowledged(base, sent, remote), taken_back(local, base, sent, remote), remote)
     out = outgoing(both, remote)
     …以一個請求寫進去…
     done = settled(local, 現在的內容, both, out, base)     # 送的時候人又改的留著，下次再送
@@ -18,9 +18,9 @@ from typing import AbstractSet, Dict, FrozenSet, Mapping, Sequence, Set
 
 from core.catalog_conflicts import Conflict, Place, undecided
 from core.catalog_constants import (
-    REGISTER, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES, STAMPS,
+    FILLED_COLUMNS, REGISTER, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
-from core.catalog_merge import Merged, merged
+from core.catalog_merge import Merged, merged, ordering
 from core.catalog_owners import owner_of
 from core.catalog_rows import Row, Rows
 
@@ -121,13 +121,49 @@ def acknowledged(base: Rows, sent: Rows, remote: Rows) -> Rows:
                 continue
             if old is None:
                 # 編號是這台電腦抽的：有這一列就是寫進去了，跟送的時候不一樣的是別人之後改的。
-                # 送的不是整列的是別台剛加、這台只重排過順序的，這台電腦還沒有它，當成還沒看過
-                if row.get("id"):
-                    known[row_id] = {**dict.fromkeys(there, ""), **row}
+                # 送的不是整列的是別台剛加、這台補了幾欄或只重排過順序的：補的那幾欄算看過，其他的當成還沒看過
+                ours = row if row.get("id") else _own_cells(sheet, row, there)
+                if ours:
+                    known[row_id] = {**dict.fromkeys(there, ""), **ours}
             else:
                 known[row_id] = {**old, **{key: value for key, value in row.items() if there.get(key, "") == value}}
         result[sheet] = known
     return result
+
+
+def taken_back(rows: Rows, base: Rows, sent: Rows, remote: Rows) -> Rows:
+    """別台剛加的那一列，這台上次補了幾欄、正在送或沒收到回應時就復原了：寫進去了的，那幾欄清掉，別台填的留著
+
+    兩台同時替同一種樂器選聲部組就是這樣：樂器對照加的是同一列。不清掉的話，復原會無聲失效。
+
+    Args:
+        rows: 這台電腦現在的
+        base: 上次同步時的樣子
+        sent: 上次送出去的（Outgoing.sent）
+        remote: Google 上現在的
+
+    Returns:
+        這台電腦接下來要拿去合的；沒有這種列時就是 rows
+    """
+    result = dict(rows)
+    for sheet, listed in sent.items():
+        back = {
+            row_id: {**remote[sheet][row_id], **dict.fromkeys(ours, "")} for row_id, row in listed.items()
+            if not row.get("id") and row_id not in rows[sheet] and row_id not in base[sheet] and row_id in remote[sheet]
+            and (ours := _own_cells(sheet, row, remote[sheet][row_id]))
+        }
+        if back:
+            result[sheet] = {**rows[sheet], **back}
+    return result if any(result[sheet] is not rows[sheet] for sheet in rows) else rows
+
+
+def _own_cells(sheet: str, row: Row, there: Row) -> Row:
+    """送出去的幾欄裡，人填的、Google 上已經是那個值的；順序與泠靈填的不算"""
+    order = ordering(sheet)
+    return {
+        key: value for key, value in row.items()
+        if value and key not in FILLED_COLUMNS[sheet] and not (order and key == order.key) and there.get(key, "") == value
+    }
 
 
 def settled(before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows, remote: Rows) -> Merged:
@@ -146,8 +182,8 @@ def settled(before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows, re
     next_base = written(both.base, out)
     if now is before:
         return Merged(both.rows, next_base, both.conflicts)
-    again = merged(before, now, both.rows)
     there = written(remote, out)
+    again = merged(before, taken_back(now, base, out.sent, there), both.rows)
     kept: Dict[str, Dict[str, Row]] = {}
     for conflict in again.conflicts:
         for sheet, row_id in conflict.places:

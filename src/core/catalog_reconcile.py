@@ -20,7 +20,7 @@ from core.catalog_lost import wiped_sheets, with_put_back
 from core.catalog_merge import Merged, merged
 from core.catalog_models import Composer
 from core.catalog_rows import Rows
-from core.catalog_unsent import acknowledged
+from core.catalog_unsent import acknowledged, taken_back
 
 
 @dataclass(frozen=True)
@@ -58,7 +58,7 @@ def reconciled(
         conflicts: 記著要人選的；選過又復原的這次比不出來，照樣留著
         tabs: 每張工作表的 ID
     """
-    base = acknowledged(base, sent, remote)
+    base, rows = acknowledged(base, sent, remote), taken_back(rows, base, sent, remote)
     wiped = wiped_sheets(base, rows, remote, *tabs)
     if wiped:
         kept = tuple(conflict for conflict in conflicts if not conflict.holds)
