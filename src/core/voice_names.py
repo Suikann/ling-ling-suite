@@ -33,6 +33,7 @@ _TRAILING_SEPARATORS = re.compile(f"{_SEPARATOR_RUN.pattern}$")
 _BRACKETED = re.compile(r"[(\[{【〔].*$")
 _ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10}
 _CHINESE = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+_SIGNS_TOGETHER = re.compile("(?<=[\u2160-\u217f])(?=[\u2160-\u217f])")
 _TRAILING_DIGITS = re.compile(r"[0-9]+$")
 _TRAILING_LETTERS = re.compile(r"[a-z]+$")
 
@@ -141,8 +142,8 @@ def match_by_voice(pairs: Iterable[Tuple[str, _Value]], names: Iterable[str]) ->
 
 
 def _folded(name: str) -> str:
-    """全形轉半形、不分大小寫"""
-    return unicodedata.normalize("NFKC", name).casefold()
+    """全形轉半形、不分大小寫；相連的兩個羅馬數字的字元（ⅠⅡ）隔開，不會變成另一個數"""
+    return unicodedata.normalize("NFKC", _SIGNS_TOGETHER.sub("、", name)).casefold()
 
 
 def words_key(name: str) -> str:

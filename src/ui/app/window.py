@@ -13,7 +13,7 @@
 """
 from enum import Enum
 from functools import partial
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TypeVar
 from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QMainWindow, QStackedWidget, QWidget
@@ -57,7 +57,6 @@ from ui.app.naming_card import NamingCard
 from ui.app.old_library_page import OldLibraryPage
 from ui.app.parts import Field, RailButton, Words, beside, column, panel
 from ui.app.settings_page import SettingsPage
-from ui.app.doing import NOT_STORED
 from ui.app.sign_in import SignIn
 from ui.app.status_panel import StatusButton, StatusPanel
 from ui.app.system_appearance import SystemAppearance
@@ -71,6 +70,10 @@ _LAST_JOBS_SECONDS = 3
 _EXPIRED, _WAITING, _ELSEWHERE, _TYPED = "google.expired", "google.waiting", "elsewhere", "typed"
 # 登入過期排在別處改了什麼的前面
 _EXPIRED_RANK = 10
+
+# 上方提示的鍵：改的沒有寫進這台電腦
+_NOT_STORED = "library.not_stored"
+T = TypeVar("T")
 
 
 class Place(Enum):
@@ -247,13 +250,27 @@ class AppWindow(QMainWindow):
             notice: 要放的；None 是解決了，收走
         """
         self._notices.set_notice(key, notice)
-        if key == NOT_STORED and notice is None:  # 又寫得進去了：打的字存好了，關視窗不必再問
+        if key == _NOT_STORED and notice is None:  # 又寫得進去了：打的字存好了，關視窗不必再問
             self._is_dropping = False
             self._notices.set_notice(_TYPED, None)
 
     def retell(self, key: str, words: Words):
         """只換上方一條提示的字，例如做到第幾份了"""
         self._notices.retell(key, words)
+
+    def store(self, action: Callable[[], T]) -> Tuple[bool, Optional[T]]:
+        """做一件會寫進這台電腦的事；寫不進去時在上方說，可以再試，下一次寫得進去就收走。其他的例外照丟
+
+        Returns:
+            （寫進去了沒有，action 的回傳值）；沒有寫進去時後面是 None
+        """
+        try:
+            result = action()
+        except OSError as error:
+            self.set_notice(_NOT_STORED, Notice(phrase("library.not_stored", error=why_not_stored(error)), urgent=True))
+            return False, None
+        self.set_notice(_NOT_STORED, None)
+        return True, result
 
     # --- 復原與重做 ---
 
@@ -304,12 +321,9 @@ class AppWindow(QMainWindow):
         if not is_told and not self._save_typed():
             return
         core = self._catalogs.core
-        try:
-            done = go() if core.can_undo or core.can_redo else None
-        except OSError as error:
-            self.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=why_not_stored(error)), urgent=True))
+        is_stored, done = self.store(lambda: go() if core.can_undo or core.can_redo else None)
+        if not is_stored:
             return
-        self.set_notice(NOT_STORED, None)
         if done is None:
             self.say(phrase("window.undo.wait" if core.is_in_step and go == core.undo else none))
             return
@@ -335,7 +349,7 @@ class AppWindow(QMainWindow):
             return self._catalog.may_leave_info()
         if page is self._concerts:
             return self._concerts.may_leave()
-        return page is not self._pages[Place.SETTINGS] or self._naming.may_leave() and self._instruments.save()
+        return page is not self._pages[Place.SETTINGS] or self._naming.may_leave() and self._instruments.may_leave()
 
     def _save_typed(self) -> bool:
         """欄位裡打到一半的先存好，自己算一步：不然換到別首時才存，下方那句話說的就不是最後一步了。沒存成的已經說了，回傳 False"""
@@ -366,6 +380,8 @@ class AppWindow(QMainWindow):
             self._catalog.come_back(spot)
         elif spot.area is Area.PERFORMANCES:
             self._concerts.come_back(spot)
+        if spot.instrument_id:
+            self._instruments.bring(spot.instrument_id, spot.orchestra)
 
     def _press_keys(self, travel: Callable[[], Any]):
         """按了快捷鍵；正在欄位裡打字時是那個欄位自己的事，改了就存的欄位（Field 的 saves）沒有自己可以復原的才讓出來"""

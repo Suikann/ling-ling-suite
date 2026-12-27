@@ -17,7 +17,8 @@ from dataclasses import replace
 from typing import Collection, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Place
-from core.catalog_constants import SHEET_COMPOSERS, SHEET_PIECES, STAMPS
+from core.catalog_conflicts import typed_keys
+from core.catalog_constants import SHEET_COMPOSERS, SHEET_INSTRUMENTS, SHEET_PIECES, STAMPS
 from core.catalog_merge import merged, ordering
 from core.catalog_owners import OWNED_SHEETS, RECORDS, USING_SHEETS, owner_of, owners_of, uses_of
 from core.catalog_rows import Row, Rows
@@ -228,7 +229,7 @@ def reverted(step: Step, rows: Rows) -> Reverted:
     skipped: Set[Place] = set()
     changes: Dict[str, List[RowChange]] = {}
     for change in step.changes:
-        changes.setdefault(change.sheet, []).append(change)
+        changes.setdefault(change.sheet, []).append(_only_own(change, rows))
     then, wanted, now = ({sheet: {} for sheet in rows} for _side_of in range(3))  # 這一步改完的、要改回去的、現在的
     for sheet, listed in changes.items():
         skipped |= {(sheet, change.row_id) for change in listed if _is_gone(change, rows[sheet]) and change.before != change.after}
@@ -252,6 +253,21 @@ def reverted(step: Step, rows: Rows) -> Reverted:
         }
     _without_lost(step, rows, found, skipped)
     return Reverted(found, len(skipped))
+
+
+def _only_own(change: RowChange, rows: Rows) -> RowChange:
+    """這一步替一種樂器在樂器對照加了一列，別台電腦之後在同一列改了別的欄：改回去的只有這一步填的那幾格，不是整列拿掉"""
+    row = rows[change.sheet].get(change.row_id)
+    is_shared = change.sheet == SHEET_INSTRUMENTS and change.before is None and row is not None and any(
+        row[key] != change.after[key] for key in typed_keys(change.sheet) if key != "sort_order"
+    )
+    return added_cells(change) if is_shared else change
+
+
+def added_cells(change: RowChange) -> RowChange:
+    """樂器對照新增的一列，當成人在那幾格填了字：空著的照內建的，那一列本來就看得到"""
+    filled = [key for key in typed_keys(change.sheet) if key not in ("id", "sort_order") and change.after[key]]
+    return change._replace(before=dict.fromkeys(filled, ""), after={key: change.after[key] for key in filled})
 
 
 def _without_lost(step: Step, rows: Rows, found: Dict[str, Mapping[str, Row]], skipped: Set[Place]) -> None:

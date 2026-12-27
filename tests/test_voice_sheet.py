@@ -211,7 +211,7 @@ class TestMoving(SheetTestCase):
                     self.assertEqual(self.core.set_section(self.part(here, moved), "低音"), 3)
                     self.assertEqual([self.opened(piece).voices[0].section for piece in pieces if piece != here], ["低音"] * 2)
                     rows = self.core._state.rows[SHEET_INSTRUMENTS].values()
-                    self.assertEqual([(row["name_zh"], row["section_chinese"]) for row in rows], [(instrument, "低音")])
+                    self.assertEqual([(row["stored_name"], row["section_chinese"]) for row in rows], [(instrument, "低音")])
 
     def test_other_ways_to_write_an_instrument_are_counted_too(self):
         pieces = [self.piece("望春風", "大提琴", "二胡"), self.piece("四季", "賽洛 I", "二胡"), self.piece("月夜", "倍革胡", "二胡")]

@@ -172,27 +172,26 @@ class InfoPage(Page):
     def _save(self, name: InfoField) -> bool:
         """存一欄；沒有改的不做。改不行的說為什麼，回到原本的；寫不進這台電腦的留著打的字。回傳有沒有存成"""
         typing = self._fields[name]
-        field = typing.field
-        if typing.place is None or not field.is_changed:
+        if typing.place is None or not typing.field.is_changed:
             return True
-        place, words, original, seen = typing.place, field.text(), field.kept, field.seen
-        field.kept = words  # 存的時候畫面會重寫一次，不能再算成還沒存
+        place, seen, before = typing.place, typing.field.seen, self._core.view.info(*typing.place)
 
         def saved(movement_id: str):
             """存好了；成為樂章的換到那個樂章"""
             if movement_id != place[1] and place == self.place:
                 self.moved.emit(movement_id)
-        before, is_refused = self._core.view.info(*place), False
-        try:
-            is_stored = self._editor.do(lambda: self._core.set_info(*place, name, words, seen), saved, "thrown.gone")
-        except BadInfo as error:
-            is_stored, is_refused = True, True
-            self._window.say(self._refusal(error, words.strip()))
-        if is_stored:
+
+        def change(words: str) -> Optional[bool]:
+            """存下打的字（Field.save_with）"""
+            try:
+                return self._editor.do(lambda: self._core.set_info(*place, name, words, seen), saved, "thrown.gone")
+            except BadInfo as error:
+                self._window.say(self._refusal(error, words))
+                return None
+        is_saved = typing.field.save_with(change)
+        if not (typing.place == place and typing.field.is_changed):  # 寫不進這台電腦的，打的字留著
             self._rewrite(name, place, before)
-        elif typing.place == place:
-            field.kept = original
-        return is_stored and not is_refused
+        return is_saved
 
     def _rewrite(self, name: InfoField, place: _Place, before: Optional[PieceInfo]):
         """存過之後照譜庫寫的寫上（「第四樂章」成為「Ⅳ」）；沒有存成的回到原本的，那一首已經不在時留著原本寫的"""

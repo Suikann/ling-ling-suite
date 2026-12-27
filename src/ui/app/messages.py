@@ -204,7 +204,9 @@ class Toast(QFrame):
         self._held = self._action
 
     def _press(self):
-        """收起這句話，做按鈕說的那件事"""
+        """收起這句話，做按鈕說的那件事；用鍵盤按的，焦點先交給主視窗，不會掉進哪個欄位、接著打的字改到它"""
+        if self._button.hasFocus():
+            self.parentWidget().setFocus()
         self.hide()
         self._held()
 

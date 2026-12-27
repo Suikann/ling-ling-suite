@@ -17,15 +17,12 @@ from PySide6.QtWidgets import QScrollArea, QWidget
 
 from core.catalog_constants import KEPT_DAYS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_PIECES
 from core.catalog_take_back import OldScore, ThrownEntry
-from core.disk_words import why_not_stored
 from core.locale import Phrase, phrase, written
 from core.typed_date import day_text
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.score_actions import Fetched
 from ui.app import look
-from ui.app.doing import NOT_STORED
-from ui.app.messages import Notice
 from ui.app.parts import Card, PushButton, Text, Words, beside, row
 from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, button, button_width, width_of
 from ui.app.score_tools import exact_time, failure_words, gone_words
@@ -261,14 +258,12 @@ class ThrownCard(Card):
             self._window.say(phrase("score.old.lost"))
             return
         try:
-            self._core().take_back(entry.mark, lost)
+            is_stored, _done = self._window.store(lambda: self._core().take_back(entry.mark, lost))
         except NotThere:
             self._window.say(gone_words(entry, self._core().now()))
             self._write()
-        except OSError as error:
-            self._window.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=why_not_stored(error)), urgent=True))
-        else:
-            self._window.set_notice(NOT_STORED, None)
+            return
+        if is_stored:
             name = written(_what(entry))
             is_inside = entry.title and entry.sheet != SHEET_CONCERTS
             words = phrase("thrown.back.in", title=entry.title, name=name) if is_inside else phrase("thrown.back", name=name)

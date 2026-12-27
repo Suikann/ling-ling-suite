@@ -413,7 +413,7 @@ class TestUpdatedWithEveryWrite(OverviewPageTestCase):
         self.catalog.set_header_locale("en")
         rows = self.google.sheets.rows(SHEET_OVERVIEW)
         self.assertEqual(rows[0][:4], ["Title", "ID", "Composer", "Arranger"])
-        self.assertEqual(rows[1][COLUMNS.index("難度"):COLUMNS.index("樂譜") + 1], ["5", "4:30", "曲笛×2, 琵琶, 中阮×2, 二胡 I×6-8", "Missing 1: 中阮", "Open folder"])
+        self.assertEqual(rows[1][COLUMNS.index("難度"):COLUMNS.index("樂譜") + 1], ["5", "4:30", "Qudi×2, Pipa, Zhongruan×2, Erhu I×6-8", "Missing 1: Zhongruan", "Open folder"])
         self.catalog.set_header_locale("zh_TW")
         self.assertEqual([(row["缺譜"], row["樂譜"], row["難度"]) for row in self.page()], [("缺 1：中阮", "開啟資料夾", "5")])
 

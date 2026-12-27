@@ -15,6 +15,7 @@ from core.catalog_constants import (
 )
 from core.catalog_elsewhere import Clash
 from core.catalog_words import UNITS, CatalogWords, field_words, is_known_field, orders_apart
+from core.constants import LOCALE_ZH_TW
 from core.day_and_time import day_and_time, written_day
 from core.locale import Phrase, get_keys, get_locale, set_locale
 
@@ -50,7 +51,7 @@ class TestWords(unittest.TestCase):
         self.performance = add(SHEET_PERFORMANCES, "f1", piece_id="p1", concert_id="k1", status="performed")
         self.loan = add(SHEET_LOANS, "l1", edition_id="e1", borrower="臺大國樂團")
         self.rows = rows
-        self.words = CatalogWords(rows)
+        self.words = CatalogWords(rows, LOCALE_ZH_TW)
 
     def written(self, words) -> str:
         """寫出來的字"""
@@ -116,7 +117,7 @@ class TestWords(unittest.TestCase):
 
     def test_the_edition_is_said_when_there_are_two(self):
         self.rows[SHEET_EDITIONS]["e2"] = {**self.edition, "id": "e2", "edition_label": "校訂版"}
-        words = CatalogWords(self.rows)
+        words = CatalogWords(self.rows, LOCALE_ZH_TW)
         self.assertEqual(self.written(words.name(SHEET_PARTS, {**self.part, "edition_id": "e2"})), "校訂版 Ⅱ 夏 梆笛")
 
 

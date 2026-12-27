@@ -182,7 +182,7 @@ class CatalogContent:
             if is_numbered(edition.id):
                 self.editions_of.setdefault(edition.piece_id, []).append(edition)
         # 樂器對照；聲部名稱照譜庫選的語言寫
-        self.book = book_in_tables(tables)
+        self.book = book_in_tables(tables, locale)
         parts = _written_parts(numbered_models(tables.get(SHEET_PARTS, []), SHEET_PARTS, Part), self.book)
         self.voices = EditionVoices(parts, self.movements)
         self.edition_labels = {edition.id: edition.edition_label.strip() for edition in editions}

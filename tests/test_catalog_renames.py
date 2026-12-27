@@ -180,11 +180,11 @@ class TestWhichFolder(RenamesTestCase):
         self.assert_in_place()
 
     def test_a_movement_twice_a_whole_piece_in_between(self):
-        for _time in range(2):
+        for voice in ("琵琶", "中阮"):
             movement = self.core.set_info(self.piece, "", self.edition, InfoField.MOVEMENT, "水鄉綠野")
             self.finish()
-            self.core.add_voice(self.piece, movement, f"琵琶{_time}")
-            self.put_score(movement, f"琵琶{_time}")
+            self.core.add_voice(self.piece, movement, voice)
+            self.put_score(movement, voice)
             self.finish()
             self.assert_in_place()
             self.core.set_info(self.piece, movement, self.edition, InfoField.MOVEMENT, "")

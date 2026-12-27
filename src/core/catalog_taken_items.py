@@ -7,7 +7,7 @@
 （changes），改回去時用。
 
 使用範例：
-    for item in taken_items(state.taken.on_sheet, state.rows):
+    for item in taken_items(state.taken.on_sheet, state.rows, state.locale):
         item.title, item.what, item.before, item.after      # 望春風　難度　空白 → 中等
 """
 import hashlib
@@ -24,6 +24,7 @@ from core.catalog_models import sort_order_key
 from core.catalog_rows import Row, Rows
 from core.catalog_steps import RowChange, Step
 from core.catalog_taken import still_there
+from core.catalog_undo import added_cells
 from core.catalog_words import (
     BLANK, UNITS, CatalogWords, Words, field_words, is_known_field, is_name, names_listed, of, orders_apart,
 )
@@ -81,17 +82,18 @@ class _Entry(NamedTuple):
     kind: Tuple[str, ...]
 
 
-def taken_items(step: Step, rows: Rows) -> Tuple[TakenItem, ...]:
+def taken_items(step: Step, rows: Rows, locale: str) -> Tuple[TakenItem, ...]:
     """收進來的，照人想的一件事一項；改回去的、之後又改過的不列
 
     Args:
         step: 記著的（core/catalog_taken.py）
         rows: 這台電腦現在的內容
+        locale: 譜庫目錄的欄位語言
     """
     changes = [change for change in still_there(step, rows).changes]
     if not changes:
         return ()
-    words = CatalogWords(rows, ((change.sheet, change.row_id, change.before) for change in changes if change.after is None))
+    words = CatalogWords(rows, locale, ((change.sheet, change.row_id, change.before) for change in changes if change.after is None))
     entries: List[_Entry] = []
     for piece_id, listed in _by_piece(changes, words).items():
         entries += _of_piece(piece_id, listed, words)
@@ -135,6 +137,8 @@ def _of_piece(piece_id: str, changes: Sequence[RowChange], words: CatalogWords) 
     groups: Dict[Tuple[str, str, str], List[RowChange]] = {}
     covered = _covered(changes, words)
     for change in changes:
+        if change.sheet == SHEET_INSTRUMENTS and change.before is None:
+            change = added_cells(change) if added_cells(change).after else change
         row = words.row(change.sheet, change.row_id)
         if (change.sheet, change.row_id) in covered:
             groups.setdefault(covered[(change.sheet, change.row_id)], []).append(change)
@@ -370,6 +374,8 @@ def _many(kind: Tuple[str, ...], field: Words, count: int) -> Tuple[Phrase, Phra
         what = phrase(f"elsewhere.{how}.many", count=count)
     elif how in ("added", "deleted"):
         what = phrase("elsewhere.pieces_did", count=count, what=phrase(f"elsewhere.{how}.{UNITS.get(kind[1], 'rows')}.unnamed"))
+    elif how == SHEET_INSTRUMENTS:
+        how, what = "instruments", of(phrase("elsewhere.some_instruments", count=count), field)
     else:
         how, what = "cell", of(phrase("elsewhere.some_pieces", count=count), field)
     return what, phrase(f"elsewhere.said.back.many.{how}", count=count, what=field)

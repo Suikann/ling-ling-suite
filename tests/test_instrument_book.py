@@ -20,7 +20,7 @@ ENGLISH = InstrumentBook(language=LOCALE_EN)
 def row(name_zh="", **cells):
     """樂器對照的一列"""
     return {"id": name_zh, "name_zh": name_zh, "name_en": "", "aliases": "", "section_chinese": "", "section_western": "",
-            "sort_order": "", **cells}
+            "sort_order": "", "stored_name": "", **cells}
 
 
 class TestFullNames(unittest.TestCase):
@@ -61,6 +61,29 @@ class TestFullNames(unittest.TestCase):
             ("x.di 1,2", "新笛 I、II"), ("新笛 1&2", "新笛 I、II"), ("新笛 1-2", "新笛 I、II"), ("新笛 I II", "新笛 I、II"),
             ("高嗩（1、2）", "高音嗩吶 I、II"), ("二胡 1、2、3", "二胡 I、II、III"),
         )
+
+    def test_two_parts_joined_by_any_mark(self):
+        self.assert_full(
+            ("新笛Ⅰ,Ⅱ", "新笛 I、II"), ("新笛 I/II", "新笛 I、II"), ("新笛 I&II", "新笛 I、II"), ("新笛 I+II", "新笛 I、II"),
+            ("新笛 I & II", "新笛 I、II"), ("新笛1/2", "新笛 I、II"), ("新笛ⅠⅡ", "新笛 I、II"), ("新笛 ⅠⅡ", "新笛 I、II"),
+            ("CELLOⅠ", "大提琴 I"), ("CelloⅡ", "大提琴 II"), ("擊樂 1-4", "擊樂 I、II、III、IV"), ("Perc. 1~3", "擊樂 I、II、III"),
+        )
+
+    def test_a_chinese_number_counts_only_after_an_instrument(self):
+        self.assert_full(
+            ("竹笛一", "竹笛 I"), ("笙一", "笙 I"), ("嗩吶二", "嗩吶 II"), ("小鼓一", "小鼓 I"), ("京胡一", "京胡 I"),
+            ("萬一", "萬一"), ("笛聲一", "笛聲一"), ("合唱一", "合唱一"), ("三弦一", "三弦 I"),
+        )
+
+    def test_numbers_that_are_not_understood_stay_as_typed(self):
+        """編號不能少，也不能變成另一個"""
+        self.assert_full(
+            ("擊樂 1-1、1-2", "擊樂 1-1、1-2"), ("擊樂 1-12", "擊樂 1-12"), ("擊樂 3~1", "擊樂 3~1"), ("擊樂1-1", "擊樂 1-1"),
+            ("擊樂 1-2-3", "擊樂 1-2-3"), ("新笛 ⅡⅠ", "新笛 ⅡⅠ"), ("擊樂 1至4", "擊樂 1至4"), ("高嗩#1", "高嗩#1"), ("高嗩1和2", "高嗩1和2"),
+            ("高嗩第1部", "高嗩第1部"), ("排鼓#1", "排鼓#1"), ("排鼓 1至4", "排鼓 1至4"), ("排鼓 1-1、1-2", "排鼓 1-1、1-2"), ("排鼓第1", "排鼓第1"),
+        )
+        self.assertEqual(ENGLISH.writer([])("擊樂 1-12"), "Percussion 1-12")
+        self.assertEqual(ENGLISH.full("Percussion 1-12"), "擊樂 1-12")
 
     def test_keys_are_told_only_where_they_are_unusual(self):
         """次中音、低音本來就只有加鍵的，中音平常不標；高音以傳統的為常態"""
@@ -137,16 +160,28 @@ class TestTheTable(unittest.TestCase):
         self.assertEqual([book.full(name) for name in ("賽洛 1", "cello 2", "大提琴")], ["大提琴 I", "大提琴 II", "大提琴"])
 
     def test_two_with_the_same_english_name_can_still_be_told_apart(self):
-        """兩台電腦同時取了一樣的英文；或改了全名、舊的名稱又成了另一種"""
+        """兩台電腦同時取了一樣的英文；或一台把竹笛改成笛子、另一台把笛子改成大笛"""
         for rows in (
             [row("口白", name_en="Voice"), row("人聲", name_en="Voice")],
-            [row("南胡", id=BOOK.owner_of("二胡").id, aliases="奚琴"), row("二胡", id="2")],
+            [
+                row("笛子", id=BOOK.id_for("竹笛"), stored_name="竹笛"),
+                row("大笛", id=BOOK.owner_of("笛子").id, stored_name="笛子", name_en="Big Di"),
+            ],
         ):
             with self.subTest(rows=[each["name_zh"] for each in rows]):
-                book, names = InstrumentBook(rows, language=LOCALE_EN), [f"{each['name_zh']} I" for each in rows]
+                book, names = InstrumentBook(rows, language=LOCALE_EN), [f"{each['stored_name'] or each['name_zh']} I" for each in rows]
                 written = [book.writer(names)(name) for name in names]
                 self.assertEqual(len(set(written)), 2)
                 self.assertEqual([book.full(words) for words in written], names)
+
+    def test_what_is_stored_does_not_follow_the_name(self):
+        """改了全名，存進譜庫的還是同一個；復原之後別台剛加的聲部才不會變成另一種"""
+        for name, stored in (("二胡", ""), ("排鼓", "排鼓")):
+            with self.subTest(name=name):
+                renamed = InstrumentBook([row("新的名稱", id=BOOK.instrument_of(name), stored_name=stored)])
+                self.assertEqual([renamed.full(words) for words in ("新的名稱 2", f"{name} 2")], [f"{name} II"] * 2)
+                self.assertEqual(renamed.writer([])(f"{name} II"), "新的名稱 II")
+                self.assertEqual(renamed.entry_of(name).aliases[-1], name)
 
     def test_an_instrument_of_their_own(self):
         book = InstrumentBook([row("口白", name_en="Narrator", section_chinese="打擊")], language=LOCALE_EN)

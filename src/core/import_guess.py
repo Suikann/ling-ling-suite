@@ -197,7 +197,7 @@ def _title_end(stems: Sequence[str], knows: Knows) -> int:
     ends = [end for end in range(shared + 1) if all(_breaks_at(stem, end) for stem in stems)]
     # 切完看得出最多樂器的；一樣多時取最長的
     end = max(ends, key=lambda end: (sum(_looks_named(stem[end:], knows) for stem in stems), end), default=0)
-    if end:
+    if end or all(_is_exactly_named(stem, knows) for stem in stems):  # 「高音笙」「高音嗩吶」共同的開頭不是曲名
         return end
     return next((end for end in range(shared, 1, -1) if all(_is_exactly_named(stem[end:], knows) for stem in stems)), 0)
 

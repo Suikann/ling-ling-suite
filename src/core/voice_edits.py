@@ -138,7 +138,7 @@ def move_voice(edits: SheetEdits, part_id: str, follows: str, section: str) -> i
         sheet.put({part_id}, follows)
         return 0
     sheet.put(sheet.same_instrument(part), follows)
-    return choose_section(edits, part.instrument_name, sheet.orchestra, section)
+    return choose_section(edits, sheet.instrument_of(part), sheet.orchestra, section)
 
 
 def set_section(edits: SheetEdits, part_id: str, section: str) -> int:
@@ -159,7 +159,7 @@ def set_section(edits: SheetEdits, part_id: str, section: str) -> int:
     sheet = _Sheet(edits, part.edition_id, part.movement_id)
     if section == sheet.section_of(part):
         return 0
-    pieces = choose_section(edits, part.instrument_name, sheet.orchestra, section)
+    pieces = choose_section(edits, sheet.instrument_of(part), sheet.orchestra, section)
     edits.show_changes()
     _Sheet(edits, part.edition_id, part.movement_id).settle(sheet.same_instrument(part))
     return pieces
@@ -227,8 +227,12 @@ class _Sheet:
 
     def same_instrument(self, part: Part) -> Set[str]:
         """這一處跟它同一種樂器的聲部，連同它自己"""
-        same = self._book.instrument_of(part.instrument_name)
-        return {each.id for _row, each in self.parts if self._book.instrument_of(each.instrument_name) == same}
+        same = self.instrument_of(part)
+        return {each.id for _row, each in self.parts if self.instrument_of(each) == same}
+
+    def instrument_of(self, part: Part) -> str:
+        """哪種樂器（樂器對照的編號）"""
+        return self._book.instrument_of(part.instrument_name)
 
     def put(self, moving: Set[str], follows: str) -> None:
         """把幾個聲部移到一個聲部後面，照原本的先後

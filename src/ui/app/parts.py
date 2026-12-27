@@ -19,7 +19,7 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QAbstractButton, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QPushButton,
-    QScrollArea, QSizePolicy, QStyle, QStyleOptionComboBox, QStylePainter, QToolButton, QVBoxLayout, QWidget,
+    QScrollArea, QSizePolicy, QStyle, QStyleOptionComboBox, QStyleOptionFrame, QStylePainter, QToolButton, QVBoxLayout, QWidget,
 )
 from core.locale import Phrase, phrase, written
 from ui.app import look
@@ -565,6 +565,45 @@ class Field(QLineEdit):
             self.keep(*self._behind)
         self.saves()
 
+    def save_with(self, change: Callable[[str], Optional[bool]]) -> bool:
+        """打了還沒存的，存下來；沒有改的不做
+
+        Args:
+            change: 以打的字（去掉前後空白）改：True 是存好了；False 是寫不進這台電腦，打的字留著，可以再試；None 是不能用，回到存好的
+
+        Returns:
+            有沒有存成；沒有改的也算
+        """
+        if not self.is_changed:
+            return True
+        before, seen, self.kept = self.kept, self.seen, self.text()  # 存的時候畫面會重寫、欄位會再離開一次，不能再算成還沒存
+        done = change(self.text().strip())
+        if done:
+            return True
+        self.kept = before
+        if done is None:
+            self.keep(before, seen)
+        return False
+
+    def paintEvent(self, event):
+        """改了就存的，沒有在打字時放不下的截短、接刪節號"""
+        room = self._room()
+        if self.saves is None or self.hasFocus() or self.fontMetrics().horizontalAdvance(self.text()) <= room.width():
+            super().paintEvent(event)
+            return
+        option = QStyleOptionFrame()
+        self.initStyleOption(option)
+        painter = QStylePainter(self)
+        painter.drawPrimitive(QStyle.PE_PanelLineEdit, option)
+        shown = self.fontMetrics().elidedText(self.text(), Qt.ElideRight, room.width())
+        painter.drawItemText(room, Qt.AlignLeft | Qt.AlignVCenter, self.palette(), self.isEnabled(), shown, QPalette.Text)
+
+    def _room(self) -> QRect:
+        """寫字的地方；左右各讓出 QLineEdit 自己留的 2"""
+        option = QStyleOptionFrame()
+        self.initStyleOption(option)
+        return self.style().subElementRect(QStyle.SE_LineEditContents, option, self).adjusted(2, 0, -2, 0)
+
     def focusOutEvent(self, event):
         """離開就存；換到別的程式、打開選單不算離開"""
         super().focusOutEvent(event)
@@ -579,9 +618,7 @@ class Field(QLineEdit):
     def _tell_all(self):
         """放不下的，停留時寫全部"""
         if self.saves is not None:
-            margins = self.textMargins()
-            room = self.width() - margins.left() - margins.right() - 2 * look.INSET
-            self.setToolTip(self.text() if self.fontMetrics().horizontalAdvance(self.text()) > room else "")
+            self.setToolTip(self.text() if self.fontMetrics().horizontalAdvance(self.text()) > self._room().width() else "")
 
     # --- 按鍵 ---
 

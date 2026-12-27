@@ -85,7 +85,7 @@ from core.catalog_unsent_scores import (
 from core.catalog_view import CatalogView
 from core.club_settings import set_file_format, set_voice_language
 from core.constants import OrchestraType
-from core.instrument_edits import InstrumentField, choose_section, set_words
+from core.instrument_edits import Changed, InstrumentField, choose_section, set_words
 from core.models import Headcount
 from core.movement_folder_steps import with_kept_folders, with_left_over
 from core.old_library import Known
@@ -824,28 +824,33 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         """
         self._change(lambda edits: set_voice_language(edits, language), lambda _done: Spot(Area.SETTINGS))
 
-    def set_instrument(self, name: str, field: InstrumentField, text: str) -> int:
+    def set_instrument(
+        self, instrument_id: str, field: InstrumentField, text: str, seen: Optional[CatalogView] = None,
+    ) -> Changed:
         """改一種樂器的全名、英文，或譜上也會寫成什麼（core/instrument_edits.py 的 set_words），全部的曲目一起換
 
         Args:
-            name: 哪種樂器
+            instrument_id: 哪種樂器（樂器對照的編號）
             field: 哪一欄
             text: 改成什麼；英文與別的寫法清空是照內建的
+            seen: 人開始打字時看到的 view（_change）
 
         Returns:
-            有幾首曲目跟著換
+            有幾首曲目的聲部名稱跟著換，與沒有收的寫法
 
         Raises:
             BadName: 這個名稱不能用
+            NoInstrument: 譜庫裡已經沒有這種樂器
             CatalogReadOnly、OSError: 同 set_file_format
         """
-        return self._change(lambda edits: set_words(edits, name, field, text), lambda _count: Spot(Area.SETTINGS))
+        spot = Spot(Area.SETTINGS, instrument_id=instrument_id)
+        return self._change(lambda edits: set_words(edits, instrument_id, field, text), lambda _done: spot, seen=seen)
 
-    def set_instrument_section(self, name: str, orchestra: OrchestraType, section: str) -> int:
+    def set_instrument_section(self, instrument_id: str, orchestra: OrchestraType, section: str) -> int:
         """把一種樂器在一種樂團換到另一個聲部組，全部的曲目一起換；每一首的先後不動
 
         Args:
-            name: 哪種樂器
+            instrument_id: 哪種樂器（樂器對照的編號）
             orchestra: 哪一種樂團
             section: 聲部組（中文名稱）
 
@@ -853,9 +858,11 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             有幾首曲目一起換
 
         Raises:
+            NoInstrument: 譜庫裡已經沒有這種樂器
             CatalogReadOnly、OSError: 同 set_file_format
         """
-        return self._change(lambda edits: choose_section(edits, name, orchestra, section), lambda _count: Spot(Area.SETTINGS))
+        spot = Spot(Area.SETTINGS, instrument_id=instrument_id, orchestra=orchestra.value)
+        return self._change(lambda edits: choose_section(edits, instrument_id, orchestra, section), lambda _count: spot)
 
     def _spot_of(self, part_id: str) -> Spot:
         """樂器表的一列在哪裡"""

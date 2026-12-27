@@ -231,7 +231,7 @@ def found(state: CatalogState, base: Rows, pages: FromPages, device: str) -> Els
         pages: 從給人看的頁來的
         device: 這台電腦的代號
     """
-    words = CatalogWords(state.rows, (
+    words = CatalogWords(state.rows, state.locale, (
         (sheet, row_id, row) for conflict in state.conflicts for sheet, rows in conflict.theirs.items() for row_id, row in rows.items()
     ))
     to_choose = (
@@ -241,7 +241,7 @@ def found(state: CatalogState, base: Rows, pages: FromPages, device: str) -> Els
             if not is_answered(each, state.waiting) and _is_there(each, state.rows)
         ),
     )
-    on_sheet, on_computer = (taken_items(_without_asked(each, state.conflicts), state.rows) for each in state.taken)
+    on_sheet, on_computer = (taken_items(_without_asked(each, state.conflicts), state.rows, state.locale) for each in state.taken)
     return Elsewhere(
         to_choose,
         (
@@ -278,7 +278,7 @@ def _just_undone(state: CatalogState, asked: Sequence[ToChoose], listed: Sequenc
     if any(change.row_id in asked_rows for change in step.changes):
         return ()
     keys = {each.key for item in listed for each in (item, *item.parts)}
-    return tuple(each for each in taken_items(step, state.rows) if not keys & {each.key, *(part.key for part in each.parts)})
+    return tuple(each for each in taken_items(step, state.rows, state.locale) if not keys & {each.key, *(part.key for part in each.parts)})
 
 
 # --- 兩邊改到同一格的 ---
@@ -299,13 +299,23 @@ def _between(conflict: Conflict, rows: Rows, base: Rows, words: CatalogWords, de
     if order is not None and conflict.keys == (order.key,):
         sides = _two_orders(conflict, rows, order.key, words)
         what = of(words.place(row) if sheet == SHEET_PARTS else "", field_words(sheet, order.key))
+    elif sheet == SHEET_INSTRUMENTS and len(conflict.row_ids) > 1:
+        # 兩種樂器改成同一個名稱：各寫它原本叫什麼
+        sides = [
+            words.value(sheet, conflict.their_row((sheet, row_id)) or {}, ("name_zh",)),
+            words.value(sheet, rows[sheet].get(conflict.row_ids[1], {}), ("name_zh",)),
+        ]
+        what = phrase("elsewhere.whose_name", name=row.get(conflict.keys[0], "").strip())
     elif conflict.keys:
         sides = [words.value(sheet, side or {}, conflict.keys) for side in (mine, theirs)]
         what = words.cell_name(sheet, row, conflict.keys[0])
         if conflict.keys == REGISTER and mine and theirs and mine["md5"] and theirs["md5"]:
             sides = [phrase("elsewhere.my_score"), phrase("elsewhere.their_score")]
     else:
-        sides = [_what_is_left(conflict, side, other, base) for side, other in ((rows, conflict.theirs), (conflict.theirs, rows))]
+        sides = [
+            _what_is_left(conflict, side, other, base, rows, words.locale)
+            for side, other in ((rows, conflict.theirs), (conflict.theirs, rows))
+        ]
         notes = _what_follows(conflict, rows, base)
         what = phrase("elsewhere.whole_piece") if sheet == SHEET_PIECES else words.which(sheet, row)
     (here_at, _), (there_at, changed_by) = (_latest(conflict, side) for side in (rows, conflict.theirs))
@@ -323,6 +333,8 @@ def _between(conflict: Conflict, rows: Rows, base: Rows, words: CatalogWords, de
     )
 
 
+# 聲部名稱怎麼寫看這幾張
+_WORDING = (SHEET_INSTRUMENTS, SHEET_SECTIONS, SHEET_CLUB_SETTINGS)
 _SHEET, _OTHER_COMPUTER = phrase("elsewhere.on_sheet"), phrase("elsewhere.other_computer")
 
 
@@ -351,7 +363,7 @@ def _two_orders(conflict: Conflict, rows: Rows, key: str, words: CatalogWords) -
     return orders_apart(*([(row_id, words.short_name(sheet, side[row_id])) for row_id in order] for side, order in sides))
 
 
-def _what_is_left(conflict: Conflict, side: Rows, other: Rows, base: Rows) -> Words:
+def _what_is_left(conflict: Conflict, side: Rows, other: Rows, base: Rows, here: Rows, locale: str) -> Words:
     """一邊刪掉了整首（整個版本、整個聲部）、另一邊改過：這一邊是刪掉了，還是還在、改了什麼
 
     Args:
@@ -359,10 +371,12 @@ def _what_is_left(conflict: Conflict, side: Rows, other: Rows, base: Rows) -> Wo
         side: 這一邊的
         other: 另一邊的；也有的那一列不是這一邊新增的
         base: 上次同步時的樣子
+        here: 這台電腦的：聲部怎麼寫照這裡的樂器對照與社團設定，Google 上的那一份只有改到的那幾列
+        locale: 譜庫目錄的欄位語言
     """
     if conflict.row_ids[0] not in side.get(conflict.sheet, {}):
         return phrase("elsewhere.is_deleted")
-    rows = {sheet: dict(side.get(sheet, {})) for sheet in CORE_SHEETS}
+    rows = {sheet: dict((here if sheet in _WORDING else side).get(sheet, {})) for sheet in CORE_SHEETS}
     changes = []
     for sheet, row_id in conflict.places:
         old, now = base[sheet].get(row_id), rows[sheet].get(row_id)
@@ -375,7 +389,7 @@ def _what_is_left(conflict: Conflict, side: Rows, other: Rows, base: Rows) -> Wo
             changes.append(RowChange(sheet, row_id, {key: old[key] for key in keys}, {key: now[key] for key in keys}))
     if not changes or conflict.row_ids[0] not in base[conflict.sheet]:  # 選過又復原的，上次同步時的樣子已經換過
         return phrase("elsewhere.is_kept")
-    items = taken_items(Step(Spot(Area.ELSEWHERE), tuple(changes)), rows)
+    items = taken_items(Step(Spot(Area.ELSEWHERE), tuple(changes)), rows, locale)
     listed = tuple(
         phrase("elsewhere.changed_to", field=item.what, after=item.after) if item.after is not None else
         item.what if isinstance(item.what, Phrase) else phrase("elsewhere.text", text=item.what) for item in items[:NAMED]
@@ -533,6 +547,8 @@ def _removal(spot: PageSpot, title: Words, rows: Rows, words: CatalogWords) -> T
     if spot.page == SHEET_PERFORMANCES_PAGE:
         name = words.name(SHEET_PERFORMANCES, rows[SHEET_PERFORMANCES][spot.row_id])
         return phrase("elsewhere.remove.performance"), (), phrase("elsewhere.said.removed_performance", title=title, name=name)
+    if spot.page == SHEET_INSTRUMENTS_PAGE:
+        return phrase("elsewhere.remove.instrument"), (), phrase("elsewhere.said.removed", title=title)
     edition = rows[SHEET_EDITIONS].get(spot.row_id)
     piece_id = edition["piece_id"] if edition else spot.row_id
     others = [row for row in rows[SHEET_EDITIONS].values() if row["piece_id"] == piece_id and row["id"] != spot.row_id]

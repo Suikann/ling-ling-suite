@@ -13,11 +13,16 @@ from core.catalog_constants import (
     SHEET_SECTIONS,
 )
 from core.catalog_import import PieceImport, VoiceImport
-from core.constants import LOCALE_EN, LOCALE_ZH_TW
+from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
+from core.instrument_book import InstrumentBook
 from core.instrument_edits import InstrumentField
+from core.locale import written
 from tests.catalog_core_case import GoogleCoreTestCase
 
 COLUMNS = ["樂器", "編號", "英文", "譜上也會寫成", "國樂團聲部組", "西樂團聲部組"]
+
+BOOK = InstrumentBook()
+ERHU, SUONA = BOOK.instrument_of("二胡"), BOOK.instrument_of("高音嗩吶")
 
 
 class PageTestCase(GoogleCoreTestCase):
@@ -96,6 +101,16 @@ class TestTakenIn(PageTestCase):
         self.assertNotIn("高音嗩吶", self.page())
         self.assertEqual(self.names(self.started("別台")), self.names())
 
+    def test_a_whole_row_changed_at_once(self):
+        """全名、譜上的寫法與聲部組一次改完才看到：都是同一種樂器的，不會改到別種"""
+        number = self.number("二胡")
+        for column, value in (("樂器", "南胡"), ("譜上也會寫成", "奚琴"), ("國樂團聲部組", "低音"), ("英文", "Nanhu")):
+            self.sheets.set_cell(SHEET_INSTRUMENTS_PAGE, self.sheets.cell_of(SHEET_INSTRUMENTS_PAGE, column, number), value)
+        self.look()
+        self.assertEqual(self.page()["南胡"], ("Nanhu", "奚琴、二胡", "低音", "弦樂"))
+        self.assertEqual((len(self.kept_on_google(SHEET_INSTRUMENTS)), self.unread(), self.names()[2]), (1, [], "南胡 I"))
+        self.assertEqual([voice.section for voice in self.core.view.piece(self.piece).voices][2:4], ["低音", "低音"])
+
     def test_what_cannot_be_used_stays_and_is_listed(self):
         before = self.page()
         for name, column, value in (
@@ -118,6 +133,17 @@ class TestTakenIn(PageTestCase):
         self.assertEqual(self.unread(), [("鋸琴", "saw、b.di")])
         self.core.add_voice(self.piece, "", "Musical Saw 1")
         self.assertIn("鋸琴 I", self.names())
+
+    def test_one_added_by_another_way_of_writing_it(self):
+        """加一列「低嗩」「Tuba」：就是內建的那一種，不是縮寫當全名；已經有的留在頁上"""
+        for typed, name, english in (("低嗩", "低音嗩吶", "Bass Suona"), ("Tuba", "低音號", "Tuba")):
+            with self.subTest(typed=typed):
+                self.sheets.type_cells(SHEET_INSTRUMENTS_PAGE, 樂器=typed)
+                self.look()
+                self.assertEqual((self.page()[name][0], typed in self.page()), (english, False))
+        self.sheets.type_cells(SHEET_INSTRUMENTS_PAGE, 樂器="erhu")
+        self.look()
+        self.assertEqual(self.unread(), [("erhu", "erhu")])
 
     def test_a_row_that_is_gone(self):
         """還有曲目用到的放回去；沒有用到的由人選，移除的復原得回來"""
@@ -160,6 +186,74 @@ class TestTakenIn(PageTestCase):
         self.assertEqual(len(self.rows_of(SHEET_SECTIONS)), had + len(old))
 
 
+class TestTwoComputers(PageTestCase):
+    """兩台電腦各改各的，之後才連上"""
+
+    def setUp(self):
+        super().setUp()
+        self.other = self.started("別台")
+
+    def both_look(self) -> None:
+        """兩台輪流看到都一樣"""
+        for _time in range(3):
+            for core in (self.core, self.other):
+                core.look()
+                self.jobs.advance(60)
+
+    def test_different_columns_come_together(self):
+        """改同一種樂器的不同欄，不必選"""
+        self.core.set_instrument(ERHU, InstrumentField.NAME, "南胡")
+        self.other.set_instrument(ERHU, InstrumentField.ALIASES, "奚琴")
+        self.other.set_instrument_section(ERHU, OrchestraType.CHINESE, "低音")
+        self.both_look()
+        for core in (self.core, self.other):
+            self.assertEqual(core.elsewhere.to_choose, ())
+            entry = core.view.book.entry(ERHU)
+            self.assertEqual((entry.name, entry.aliases, entry.section(OrchestraType.CHINESE)), ("南胡", ("奚琴", "二胡"), "低音"))
+        self.core.undo()  # 別台已經在同一列改了別的欄，改回去的只有自己的
+        self.both_look()
+        self.assertEqual([core.view.book.entry(ERHU).name for core in (self.core, self.other)], ["二胡", "二胡"])
+        self.assertEqual(self.core.view.book.entry(ERHU).section(OrchestraType.CHINESE), "低音")
+
+    def test_two_kinds_given_the_same_name(self):
+        """由人選哪一種叫它；選好之前兩種分得開，選好之後兩台一樣"""
+        gaohu = BOOK.instrument_of("高胡")
+        self.other.add_voice(self.piece, "", "高胡")
+        self.both_look()
+        for left in ("高胡", "二胡"):
+            with self.subTest(left=left):
+                self.other.set_instrument(gaohu, InstrumentField.NAME, "胡琴")
+                self.jobs.advance(60)
+                self.core.set_instrument(ERHU, InstrumentField.NAME, "胡琴")
+                self.jobs.advance(60)
+                self.both_look()
+                asked = next(core for core in (self.core, self.other) if core.elsewhere.to_choose)
+                item, = asked.elsewhere.to_choose
+                self.assertEqual(written(item.what), "哪一種樂器叫「胡琴」")
+                self.assertEqual({written(option.value) for option in item.options}, {"二胡", "高胡"})
+                self.assertEqual(len(set(self.names(asked))), 7)
+                index = next(place for place, option in enumerate(item.options) if written(option.value) != left)
+                asked.choose(item, index)
+                self.both_look()
+                for core in (self.core, self.other):
+                    self.assertEqual(core.elsewhere.to_choose, ())
+                    self.assertEqual({core.view.book.entry(each).name for each in (ERHU, gaohu)}, {"胡琴", left})
+                self.assertEqual(self.names(self.core), self.names(self.other))
+                for each, name in ((ERHU, "二胡"), (gaohu, "高胡")):
+                    self.core.set_instrument(each, InstrumentField.NAME, name)
+                self.both_look()
+
+    def test_a_voice_added_elsewhere_stays_when_the_name_comes_back(self):
+        self.core.set_instrument(ERHU, InstrumentField.NAME, "南胡")
+        self.both_look()
+        self.other.add_voice(self.piece, "", "南胡 3")
+        self.core.undo()
+        self.both_look()
+        for core in (self.core, self.other):
+            self.assertEqual([name for name in self.names(core) if "胡" in name], ["二胡 I", "二胡 II", "二胡 III"])
+            self.assertEqual({core.view.book.instrument_of(name) for name in self.names(core) if "胡" in name}, {ERHU})
+
+
 class TestLanguage(PageTestCase):
     """聲部名稱寫英文"""
 
@@ -199,7 +293,7 @@ class TestLanguage(PageTestCase):
         self.assertEqual((self.names(), self.voices_on_page(), self.files()), chinese)
 
     def test_a_new_full_name_renames_the_files(self):
-        self.core.set_instrument("高音嗩吶", InstrumentField.NAME, "大嗩吶")
+        self.core.set_instrument(SUONA, InstrumentField.NAME, "大嗩吶")
         self.jobs.advance(120)
         self.assertEqual(self.files(), ["01-夜深沉-梆笛.pdf", "02-夜深沉-大嗩吶 I.pdf"])
         self.core.undo()
@@ -209,8 +303,8 @@ class TestLanguage(PageTestCase):
     def test_two_full_names_wait_for_someone_to_choose(self):
         """兩台把同一種樂器改成不同的全名，要選的那一台又復原：選好之前檔名不動，不會改來改去；選好之後兩台與 Drive 都一樣"""
         other = self.started("別台")
-        self.core.set_instrument("高音嗩吶", InstrumentField.NAME, "大嗩吶")
-        other.set_instrument("高音嗩吶", InstrumentField.NAME, "海笛")
+        self.core.set_instrument(SUONA, InstrumentField.NAME, "大嗩吶")
+        other.set_instrument(SUONA, InstrumentField.NAME, "海笛")
         self.jobs.advance(60)
         for _time in range(3):
             for core in (self.core, other):
@@ -243,6 +337,10 @@ class TestLanguage(PageTestCase):
         self.sheets.set_cell(SHEET_CLUB_SETTINGS, f"B{number}", "中文")
         self.look()
         self.assertEqual(self.names()[0], "梆笛")
+        for typed, name in (("en", "Bangdi"), ("中文", "梆笛"), ("英語", "Bangdi")):
+            self.sheets.set_cell(SHEET_CLUB_SETTINGS, f"B{number}", typed)
+            self.look()
+            self.assertEqual(self.names()[0], name)
 
     def test_english_names_typed_on_the_page_are_the_same_instruments(self):
         self.core.set_voice_language(LOCALE_EN)

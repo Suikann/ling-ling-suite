@@ -8,23 +8,27 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QScrollArea
 
+from core.catalog_constants import SHEET_SECTIONS
 from core.catalog_import import PieceImport, VoiceImport
+from core.catalog_steps import Area, Spot
 from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
 from core.instrument_edits import InstrumentField
+from core.instrument_table import KNOWN_INSTRUMENTS
 from core.locale import set_locale, t
 from ui.app.instrument_card import InstrumentCard
 from ui.app.messages import Toast
-from ui.app.parts import Choice, Field
+from ui.app.parts import Choice, Field, PushButton
+from ui.app.settings_page import SettingsPage
 from ui.app.window import Place
-from tests.app_window_case import AppWindowTestCase
 from tests.page_layout import layout_problems, out_of_keyboard_reach
+from tests.saving_fields import SavingFieldCase
 
 
-class InstrumentWindowTestCase(AppWindowTestCase):
+class InstrumentWindowTestCase(SavingFieldCase):
     """國樂與西樂各有的譜庫，打開設定"""
 
     PIECES = {
@@ -43,6 +47,14 @@ class InstrumentWindowTestCase(AppWindowTestCase):
         window.go(Place.SETTINGS)
         QTest.qWait(1)
         return window
+
+    def wait_until(self, is_done, told: str):
+        """等到做完；電腦忙的時候多等一下"""
+        for _time in range(500):
+            if is_done():
+                return
+            QTest.qWait(10)
+        self.fail(told)
 
     def card(self, window) -> InstrumentCard:
         """「樂器」那張卡片"""
@@ -104,8 +116,10 @@ class TestList(InstrumentWindowTestCase):
         window = self.opened()
         self.assertEqual(self.listed(window), [
             "[吹管]", "梆笛", "新笛", "高音嗩吶", "加鍵高音嗩吶", "[彈撥]", "揚琴", "[打擊]", "擊樂", "[拉弦]", "二胡", "[低音]", "大提琴", "低音提琴",
-            "[未設定]", "口白", "[木管]", "長笛", "[銅管]", "法國號", "[打擊（西樂團）]", "定音鼓", "[弦樂]", "小提琴", "大提琴",
+            "[未設定]", "口白", "[木管]", "長笛", "[銅管]", "法國號", "[打擊]", "定音鼓", "[弦樂]", "小提琴", "大提琴",
         ])
+        words = self.words_on(window)
+        self.assertLess(words.index("國樂團"), words.index("西樂團"))
         self.assertEqual([self.box(window, f"高音嗩吶{what}").text() for what in ("的英文", "在譜上也會寫成")], [
             "Soprano Suona", "高嗩、s.suona",
         ])
@@ -116,10 +130,10 @@ class TestList(InstrumentWindowTestCase):
         self.addCleanup(set_locale, LOCALE_ZH_TW)
         QTest.qWait(1)
         words = self.words_on(window)
-        self.assertEqual([word for word in words if word in ("吹管", "弦樂", "未設定", "Winds", "Strings", "Percussion (Western)")], [
-            word for word in words if word in ("Winds", "Strings", "Percussion (Western)")
+        self.assertEqual([word for word in words if word in ("吹管", "弦樂", "未設定", "Winds", "Strings", "Western orchestra")], [
+            word for word in words if word in ("Winds", "Strings", "Western orchestra")
         ])
-        self.assertIn("Percussion (Western)", words)
+        self.assertIn("Western orchestra", words)
         self.assertEqual(self.box(window, "Section of 梆笛").currentText(), "Winds")
 
     def test_an_empty_library_says_so(self):
@@ -177,7 +191,7 @@ class TestEditing(InstrumentWindowTestCase):
 
     def test_a_name_that_cannot_be_used_goes_back(self):
         window = self.opened()
-        for words, told in (("大提琴", "「大提琴」已經是大提琴的寫法"), ("", "要有中文全名"), ("二胡 I", "「二胡 I」不能用")):
+        for words, told in (("大提琴", "已經有大提琴了"), ("", "要有中文全名"), ("二胡 I", "「二胡 I」不能用")):
             with self.subTest(words=words):
                 box = self.type_in(window, "二胡的全名", words)
                 self.assertTrue(self.told(window).startswith(told), self.told(window))
@@ -188,6 +202,119 @@ class TestEditing(InstrumentWindowTestCase):
         window = self.opened()
         self.type_in(window, "二胡的英文", "Er-hu")
         self.assertEqual(self.type_in(window, "二胡的英文", "").text(), "Erhu")
+
+
+    def test_what_cannot_be_used_does_not_take_the_others_with_it(self):
+        """譜上也會寫成打了好幾個：能用的留著，說哪一個不行"""
+        window = self.opened()
+        box = self.type_in(window, "二胡在譜上也會寫成", "南胡、大提琴、奚琴 1、奚琴")
+        self.assertEqual(box.text(), "南胡、奚琴")
+        for words in ("「二胡」在譜上的寫法改好了", "已經有大提琴了", "「奚琴 1」不能用"):
+            self.assertIn(words, self.told(window))
+        turns = self.core.turns
+        box = self.type_in(window, "二胡在譜上也會寫成", "南胡、奚琴、梆笛")  # 只有不能用的那一個是新的
+        self.assertEqual((box.text(), self.core.turns), ("南胡、奚琴", turns))
+        self.assertIn("已經有梆笛了", self.told(window))
+
+    def test_every_field_saves_like_the_others(self):
+        window = self.opened()
+        erhu = self.core.view.book.instrument_of("二胡")
+        for name, words, stored in (
+            ("二胡的全名", "南胡", lambda entry: entry.name), ("二胡的英文", "Er-hu", lambda entry: entry.english),
+            ("二胡在譜上也會寫成", "奚琴、胡琴", lambda entry: "、".join(entry.aliases)),
+        ):
+            self.check_saving_field(
+                window, name, words, lambda stored=stored: stored(self.core.view.book.entry(erhu)), Spot(Area.SETTINGS),
+                lambda: window.go(Place.SETTINGS),
+            )
+
+    def test_undoing_it_comes_back_to_that_row(self):
+        """復原之後捲到那一種樂器；焦點不會掉進別的欄位"""
+        window = self.opened()
+        window.resize(1000, 600)
+        self.pick(window, "二胡的聲部組", "低音")
+        self.assertTrue(self.is_seen(window, "二胡的聲部組"))
+        area = window.findChild(SettingsPage).findChild(QScrollArea)
+        area.verticalScrollBar().setValue(0)
+        self.activate(window)
+        button = next(each for each in window._toast.findChildren(PushButton) if each.text() == "復原")
+        button.setFocus()
+        QTest.keyClick(button, Qt.Key_Space)
+        QTest.qWait(20)
+        self.assertEqual(self.core.view.book.section_of("二胡", OrchestraType.CHINESE), "拉弦")
+        self.assertTrue(self.is_seen(window, "二胡的聲部組"))
+        self.assertNotIsInstance(QApplication.focusWidget(), (Field, Choice))
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Tab)
+        self.assertEqual(QApplication.focusWidget().accessibleName(), "二胡的全名")
+
+    def is_seen(self, window, name: str) -> bool:
+        """整個欄位都在看得到的範圍裡"""
+        QTest.qWait(20)
+        box, area = self.box(window, name), window.findChild(SettingsPage).findChild(QScrollArea)
+        return area.viewport().rect().contains(QRect(box.mapTo(area.viewport(), QPoint(0, 0)), box.size()))
+
+
+class TestManyInstruments(InstrumentWindowTestCase):
+    """一百多種樂器"""
+
+    PIECES = {f"第 {number} 首": tuple(known.name for known in KNOWN_INSTRUMENTS[start::3]) for number, start in enumerate(range(3), start=1)}
+
+    def opened(self):
+        """打開設定頁，等每一種都擺好"""
+        window = super().opened()
+        self.wait_until(lambda: len(self.fields(window)) == len(KNOWN_INSTRUMENTS) + self.shared, "還沒擺完")
+        return window
+
+    @property
+    def shared(self) -> int:
+        """兩種樂團各列一次的"""
+        listed = [entry.id for group in self.core.view.instruments for entry in group.entries]
+        return len(listed) - len(set(listed))
+
+    def fields(self, window) -> list:
+        """每一列的全名"""
+        return [name for name in self.listed(window) if not name.startswith("[")]
+
+    def test_finding_one(self):
+        window = self.opened()
+        find = self.box(window, "找樂器")
+        for words, found in (("笙", ["笙", "高音笙", "中音笙", "低音笙"]), ("B.SH", ["低音笙"]), ("cell", ["大提琴"]), ("沒有的", [])):
+            with self.subTest(words=words):
+                find.setFocus()
+                find.selectAll()
+                self.type_words(find, words)
+                QTest.qWait(1)
+                self.assertEqual(sorted(set(self.fields(window))), sorted(found))
+                self.assertEqual("找不到這種樂器" in self.words_on(window), not found)
+        find.setFocus()
+        find.selectAll()
+        QTest.keyClick(find, Qt.Key_Delete)
+        self.wait_until(lambda: len(self.fields(window)) == len(KNOWN_INSTRUMENTS) + self.shared, "沒有全部回來")
+
+    def test_down_goes_to_the_first_one_found(self):
+        window = self.opened()
+        self.activate(window)
+        find = self.box(window, "找樂器")
+        find.setFocus()
+        self.type_words(find, "二胡")
+        QTest.keyClick(find, Qt.Key_Down)
+        self.assertEqual(QApplication.focusWidget().accessibleName(), "二胡的全名")
+
+    def test_undoing_one_that_is_not_found_now(self):
+        """正在找別的時復原：看得到復原的那一種"""
+        window = self.opened()
+        self.pick(window, "二胡的聲部組", "低音")
+        self.type_words(self.box(window, "找樂器"), "笙")
+        QTest.qWait(1)
+        window.undo()
+        QTest.qWait(20)
+        self.assertEqual(self.box(window, "找樂器").text(), "")
+        self.assertIn("二胡", self.fields(window))
+
+    def test_the_first_ones_are_there_at_once(self):
+        """打開設定不等全部擺好：先有看得到的"""
+        window = InstrumentWindowTestCase.opened(self)
+        self.assertGreaterEqual(len(self.fields(window)), 20)
 
 
 class TestLanguage(InstrumentWindowTestCase):
@@ -222,8 +349,8 @@ class TestChangedMeanwhile(InstrumentWindowTestCase):
     def test_what_is_being_typed_stays(self):
         window = self.opened()
         box = self.type_in(window, "二胡的英文", "Er-h", key=None)
-        self.core.set_instrument("梆笛", InstrumentField.ENGLISH, "Bang-di")
-        self.core.set_instrument_section("二胡", OrchestraType.CHINESE, "低音")
+        self.core.set_instrument(self.core.view.book.instrument_of("梆笛"), InstrumentField.ENGLISH, "Bang-di")
+        self.core.set_instrument_section(self.core.view.book.instrument_of("二胡"), OrchestraType.CHINESE, "低音")
         QTest.qWait(1)
         self.assertEqual((box.text(), QApplication.focusWidget() is box, self.box(window, "梆笛的英文").text()), ("Er-h", True, "Bang-di"))
         QTest.keyClicks(box, "u")
@@ -237,8 +364,8 @@ class TestChangedMeanwhile(InstrumentWindowTestCase):
         box = self.box(window, "二胡的聲部組")
         box.showPopup()
         QTest.qWait(1)
-        self.core.set_instrument_section("梆笛", OrchestraType.CHINESE, "低音")
-        self.core.set_instrument("二胡", InstrumentField.NAME, "南胡")
+        self.core.set_instrument_section(self.core.view.book.instrument_of("梆笛"), OrchestraType.CHINESE, "低音")
+        self.core.set_instrument(self.core.view.book.instrument_of("二胡"), InstrumentField.NAME, "南胡")
         QTest.qWait(1)
         box.view().setCurrentIndex(box.model().index(box.findText("打擊"), 0))
         QTest.keyClick(box.view(), Qt.Key_Return)
@@ -256,8 +383,53 @@ class TestChangedMeanwhile(InstrumentWindowTestCase):
         self.assertNotIn("口白", self.listed(window))
 
 
+    def test_the_menu_of_one_that_is_gone(self):
+        """聲部組的選單開著時別台拿掉那種樂器：說一聲，焦點留在旁邊那一種的聲部組"""
+        window = self.opened()
+        self.activate(window)
+        box = self.box(window, "口白的聲部組")
+        box.setFocus()
+        box.showPopup()
+        QTest.qWait(1)
+        voice = next(voice for piece in self.core.view.pieces if piece.title == "望春風" for voice in self.core.view.piece(piece.id).voices if voice.name == "口白")
+        self.core.remove_voice(voice.part_id)
+        QTest.qWait(1)
+        self.assertIn("「口白」已經不在譜庫裡了", self.told(window))
+        self.assertEqual(QApplication.focusWidget().accessibleName(), "長笛的聲部組")
+
+    def test_typing_in_one_that_is_gone_does_not_go_on_in_another(self):
+        window = self.opened()
+        self.activate(window)
+        self.type_in(window, "口白的英文", "Narr", key=None)
+        self.core.remove_piece(next(entry.id for entry in self.core.view.pieces if entry.title == "望春風"))
+        QTest.qWait(1)
+        self.assertNotIsInstance(QApplication.focusWidget(), (Field, Choice))
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Tab)
+        self.assertIn("的全名", QApplication.focusWidget().accessibleName())
+
+    def test_two_rows_in_the_old_table(self):
+        """舊的聲部組對照同一種樂器寫了兩列、寫得不同：說哪一列沒有照；選過聲部組就不再說"""
+        window = self.opened()
+
+        def plan(edits):
+            """舊視窗寫的"""
+            for instrument, section in (("Erhu", "彈撥"), ("二胡", "低音")):
+                edits.add(SHEET_SECTIONS, {"orchestra_type": "chinese", "instrument": instrument, "section": section})
+        self.core._change(plan)
+        QTest.qWait(1)
+        words = "舊的聲部組對照裡，「Erhu」寫的是彈撥，沒有照它"
+        self.assertIn(words, self.words_on(window))
+        self.pick(window, "二胡的聲部組", "拉弦")
+        self.assertNotIn(words, self.words_on(window))
+
+
 class TestLayout(InstrumentWindowTestCase):
     """對齊、放得下、鍵盤走得到"""
+
+    def click_field(self, window, name: str):
+        """焦點放到這張卡片以外的欄位"""
+        self.activate(window)
+        next(each for each in window.findChildren(Field) if each.accessibleName() == name and each.isVisible()).setFocus()
 
     def test_every_width_in_both_languages(self):
         window = self.opened()
@@ -271,6 +443,12 @@ class TestLayout(InstrumentWindowTestCase):
 
     def test_the_keyboard_goes_across_then_down(self):
         window = self.opened()
+        self.click_field(window, "檔名")
+        for _press in range(20):
+            QTest.keyClick(QApplication.focusWidget(), Qt.Key_Tab)
+            if "樂器" not in (name := QApplication.focusWidget().accessibleName()) and "的全名" in name:
+                break
+        self.assertEqual(name, "梆笛的全名")  # 接在「寫法」後面
         self.pick(window, "二胡的聲部組", "吹管")  # 重新排過
         box, order = self.box(window, "加鍵高音嗩吶的全名"), []
         box.setFocus()

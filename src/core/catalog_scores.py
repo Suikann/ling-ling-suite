@@ -61,8 +61,8 @@ class WantedScore:
         return self.md5
 
 
-def score_place(rows: Rows, part_id: str) -> ScorePlace:
-    """分譜的一列在譜庫的哪裡"""
+def score_place(rows: Rows, locale: str, part_id: str) -> ScorePlace:
+    """分譜的一列在譜庫的哪裡；locale 是譜庫目錄的欄位語言"""
     pieces, part = rows[SHEET_PIECES], rows[SHEET_PARTS][part_id]
     piece_id = rows[SHEET_EDITIONS].get(part["edition_id"], {}).get("piece_id", "")
     piece_id = piece_id if piece_id in pieces else ""
@@ -71,7 +71,7 @@ def score_place(rows: Rows, part_id: str) -> ScorePlace:
     if title and movement is not None:
         title = movement_title(title, movement_numeral(movement["movement_number"]), movement["name"].strip())
     return ScorePlace(
-        piece_id, part["movement_id"], part_id, title, VoiceWords(rows).of(part), is_true(part["is_combined"]),
+        piece_id, part["movement_id"], part_id, title, VoiceWords(rows, locale).of(part), is_true(part["is_combined"]),
     )
 
 
@@ -99,14 +99,14 @@ def wanted_scores(state: CatalogState, before: Sequence[WantedScore] = ()) -> Li
     order = {piece_id: number for number, piece_id in enumerate(rows[SHEET_PIECES])}
     spots: Dict[Tuple[str, str], Tuple[str, str, int]] = {}  # （版本，樂章）→ 曲目、曲名、排在第幾首
     found: List[Tuple[int, WantedScore]] = []
-    voices = VoiceWords(rows)
+    voices = VoiceWords(rows, state.locale)
     for part_id, part in rows[SHEET_PARTS].items():
         file_id = part["drive_file_id"].strip()
         if not file_id:
             continue
         spot = part["edition_id"], part["movement_id"]
         if spot not in spots:
-            place = score_place(rows, part_id)
+            place = score_place(rows, state.locale, part_id)
             spots[spot] = place.piece_id, place.title, order.get(place.piece_id, len(order))
         piece_id, title, number = spots[spot]
         md5, voice, score = part["md5"].strip(), voices.of(part), known.get(part_id)

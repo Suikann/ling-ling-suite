@@ -19,7 +19,7 @@
 import re
 from typing import Dict, Iterable, Mapping, Tuple
 
-from core.constants import OTHER_SECTION, OrchestraType
+from core.constants import OTHER_SECTION, SECTION_KEYWORDS, OrchestraType
 from core.instrument_table import KNOWN_INSTRUMENTS
 from core.sections import detect_section
 from core.voice_names import instrument_key, voice_key
@@ -28,13 +28,13 @@ from core.voice_names import instrument_key, voice_key
 _SCORE_ORDER: Mapping[OrchestraType, Tuple[Tuple[str, Tuple[str, ...]], ...]] = {
     OrchestraType.CHINESE: (
         ("吹管", (
-            "短笛", "梆笛", "曲笛", "新笛", "高笛", "中笛", "低笛", "笛子", "簫", "高音笙", "中音笙", "低音笙",
-            "高音嗩吶", "加鍵高音嗩吶", "中音嗩吶", "傳統中音嗩吶", "次中音嗩吶",
-            "低音嗩吶",
+            "短笛", "梆笛", "曲笛", "新笛", "高笛", "中笛", "低笛", "笛子", "簫", "笙", "高音笙", "中音笙", "低音笙",
+            "嗩吶", "高音嗩吶", "加鍵高音嗩吶", "中音嗩吶", "傳統中音嗩吶", "次中音嗩吶",
+            "低音嗩吶", "管子",
         )),
         ("彈撥", ("揚琴", "柳琴", "琵琶", "中阮", "大阮", "三弦", "古箏", "箜篌", "豎琴")),
         ("打擊", ("鼓", "鑼", "鈸", "擊樂")),
-        ("拉弦", ("高胡", "二胡", "中胡", "板胡")),
+        ("拉弦", ("高胡", "二胡", "中胡", "板胡", "京胡")),
         ("低音", ("大提琴", "低音提琴", "革胡", "倍革胡")),
     ),
     OrchestraType.WESTERN: (
@@ -134,6 +134,13 @@ def names_an_instrument(words: str) -> bool:
     return any(
         name.startswith(key) if key.isascii() else name.endswith(key) for places in _PLACES.values() for key in places
     )
+
+
+def ends_with_instrument(words: str) -> bool:
+    """words 以一種樂器結尾：「竹笛」「小鼓」是，「笛聲」「萬」不是；拿來分辨緊接著的「一」是不是編號"""
+    name = instrument_key(words)
+    keywords = (keyword for sections in SECTION_KEYWORDS.values() for _section, found in sections for keyword in found)
+    return names_an_instrument(words) or any(name.endswith(keyword) for keyword in keywords if not keyword.isascii())
 
 
 def _listed(voice: str, orchestra: OrchestraType) -> str:

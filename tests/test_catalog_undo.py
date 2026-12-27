@@ -152,11 +152,12 @@ CHANGES = {
     "set_file_format": lambda core, piece, empty, folder: core.set_file_format("{序號}-{聲部}-{曲名}"),
     "set_voice_language": lambda core, piece, empty, folder: core.set_voice_language("en"),
     **{f"set_instrument {name}": lambda core, piece, empty, folder, instrument=instrument, field=field, text=text: core.set_instrument(
-        instrument, field, text) for name, instrument, field, text in (
+        core.view.book.instrument_of(instrument), field, text) for name, instrument, field, text in (
             ("全名", "二胡", InstrumentField.NAME, "南胡"), ("英文", "二胡", InstrumentField.ENGLISH, "Er-hu"),
             ("譜上的寫法", "琵琶", InstrumentField.ALIASES, "批把、二胡琴"),
     )},
-    "set_instrument_section": lambda core, piece, empty, folder: core.set_instrument_section("大提琴", OrchestraType.CHINESE, "拉弦"),
+    "set_instrument_section": lambda core, piece, empty, folder: core.set_instrument_section(
+        core.view.book.instrument_of("大提琴"), OrchestraType.CHINESE, "拉弦"),
     "put_back": lambda core, piece, empty, folder: core.put_back(TakenItem("", piece.id, "", "", changes=(RowChange(
         SHEET_PARTS, piece.voices[2].part_id, {"instrument_name": "柳琴"}, {"instrument_name": piece.voices[2].name},
     ),))),
@@ -946,7 +947,7 @@ class TestOtherComputers(EveryChange, GoogleCoreTestCase):
         for core in (self.mine, self.theirs):
             core.set_section(self.piece.voices[4].part_id, "拉弦")
         self.synced()
-        self.assertEqual([row["name_zh"] for row in self.rows_of(SHEET_INSTRUMENTS)], ["大提琴"])
+        self.assertEqual([row["stored_name"] for row in self.rows_of(SHEET_INSTRUMENTS)], ["大提琴"])
 
 
 class TestAtRandom(EveryChange, GoogleCoreTestCase):

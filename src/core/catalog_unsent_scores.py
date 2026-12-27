@@ -351,7 +351,8 @@ def wanted_uploads(state: CatalogState, base: Optional[Rows]) -> List[ScoreUploa
         is_known = is_registered and there is not None and there["drive_file_id"] == part["drive_file_id"]
         found.append(ScoreUpload(
             part["drive_file_id"] or state.uploads[part_id], part["md5"], names[part_id], part["edition_id"],
-            edition["drive_folder_id"], movement_id, subfolder.folder_id if subfolder is not None else "", score_place(state.rows, part_id), is_registered,
+            edition["drive_folder_id"], movement_id, subfolder.folder_id if subfolder is not None else "",
+            score_place(state.rows, state.locale, part_id), is_registered,
             (*((there["md5"],) if is_known else ()), *state.known_on_drive.get(part_id, ())), is_known,
             is_registered and owners[part["drive_file_id"]] > 1,
         ))

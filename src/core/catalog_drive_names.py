@@ -68,7 +68,7 @@ class DriveNames:
             known = self._known.setdefault(piece_id, [])
             names = next((names for before, names in known if before == used), None)
             if names is None:
-                names = _names(used, book_of(rows))
+                names = _names(used, book_of(rows, locale))
                 known[:] = [(used, names), *known[:1]]
             found[piece_id] = names
         return found
@@ -89,8 +89,8 @@ def drive_names(state: CatalogState, wanted: Sequence[str]) -> Dict[str, str]:
     template = DEFAULT_FORMAT if format_problem(template) else template
     names: Dict[str, str] = {}
     for used in _grouped(state.rows, state.locale, template, pieces).values():
-        names.update(_file_names(used, book_of(state.rows)))
-    voices = VoiceWords(state.rows)
+        names.update(_file_names(used, book_of(state.rows, state.locale)))
+    voices = VoiceWords(state.rows, state.locale)
     # 上面的曲目已經不在的，還有版本時照樣傳：檔名沒有曲名
     return {
         part_id: names.get(file_key(part_id)) or _lone_name(parts[part_id], voices.of(parts[part_id]), template, state.locale)
@@ -101,7 +101,7 @@ def drive_names(state: CatalogState, wanted: Sequence[str]) -> Dict[str, str]:
 def piece_names(rows: Rows, locale: str, piece_id: str) -> Mapping[NameKey, str]:
     """一首的資料夾與每一份譜現在該叫什麼，同 DriveNames.of；已經不在的是空的"""
     used = _grouped(rows, locale, file_format(rows), (piece_id,)).get(piece_id)
-    return _names(used, book_of(rows)) if used is not None else {}
+    return _names(used, book_of(rows, locale)) if used is not None else {}
 
 
 def movement_folder(row: Row) -> str:
@@ -119,7 +119,7 @@ def _grouped(rows: Rows, locale: str, template: str, wanted: Optional[Collection
     ):
         for row in rows[sheet].values():
             found.setdefault(row[column], []).append(row)
-    pieces, wording = rows[SHEET_PIECES], book_of(rows).wording
+    pieces, wording = rows[SHEET_PIECES], book_of(rows, locale).wording
     return {
         piece_id: _PieceRows(
             pieces[piece_id], rows[SHEET_COMPOSERS].get(pieces[piece_id]["composer_id"]), tuple(editions.get(piece_id, ())),

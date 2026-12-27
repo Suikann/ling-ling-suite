@@ -43,6 +43,8 @@ class Spot:
         edition_id: 哪個版本；只有一個版本時是空字串
         concert_id: 哪一場
         performance_id: 那一場曲目單的哪一列
+        instrument_id: 設定的「樂器」的哪一種
+        orchestra: 它在哪種樂團的那一段（OrchestraType 的值）；不是改聲部組時是空字串
     """
     area: Area = Area.CATALOG
     piece_id: str = ""
@@ -51,6 +53,8 @@ class Spot:
     edition_id: str = ""
     concert_id: str = ""
     performance_id: str = ""
+    instrument_id: str = ""
+    orchestra: str = ""
 
 
 class RowChange(NamedTuple):

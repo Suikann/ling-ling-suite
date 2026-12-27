@@ -168,6 +168,8 @@ SHEET_HEADERS = {
     SHEET_LOANS: ["id", "edition_id", "date", "borrower", "items", "notes", *_CHANGED, "piece_title"],
     SHEET_INSTRUMENTS: [
         "id", "name_zh", "name_en", "aliases", "section_chinese", "section_western", "sort_order", *_CHANGED,
+        # 聲部存的那個名稱，改全名也不變（core/instrument_book.py）；空著的欄照內建的
+        "stored_name",
     ],
 }
 
@@ -191,7 +193,8 @@ GONE_TITLES = {SHEET_PERFORMANCES: ("piece_title", "movement_title"), SHEET_LOAN
 # （md5）是人放的譜，不算
 FILLED_COLUMNS = {
     sheet: (
-        *{SHEET_EDITIONS: ("drive_folder_id", "movement_folders"), SHEET_PARTS: REGISTER[:2], **GONE_TITLES}.get(sheet, ()),
+        *{SHEET_EDITIONS: ("drive_folder_id", "movement_folders"), SHEET_PARTS: REGISTER[:2], SHEET_INSTRUMENTS: ("stored_name",),
+          **GONE_TITLES}.get(sheet, ()),
         *(column for column in SHEET_HEADERS[sheet] if column in STAMPS),
     ) for sheet in CORE_SHEETS
 }
@@ -281,7 +284,7 @@ SHEET_HEADER_NAMES_ZH = {
     },
     SHEET_INSTRUMENTS: {
         "id": "編號", "name_zh": "中文全名", "name_en": "英文全名", "aliases": "譜上也會寫成", "section_chinese": "國樂團聲部組",
-        "section_western": "西樂團聲部組", "sort_order": "排序", **_CHANGED_ZH,
+        "section_western": "西樂團聲部組", "sort_order": "排序", **_CHANGED_ZH, "stored_name": "聲部存的名稱",
     },
 }
 

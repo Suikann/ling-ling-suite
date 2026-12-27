@@ -87,7 +87,7 @@
 | 新視窗讀寫譜庫：曲目、樂器表、譜在這台電腦的位置、匯入、把 Google 上的抄下來、改的送到 Google | `services/catalog_core.py` 的 `CatalogCore`，畫面只經它；換掉內容只在它的 `_change`、`_travel`（復原與重做）、`_fill` 與 `_keep_read`，碰這台電腦上的譜庫資料夾只在 `services/local_catalog.py`，碰 Google 只在 `services/catalog_mirror.py`（讀與抄譜）、`services/catalog_sending.py`（寫譜庫目錄）與 `services/catalog_uploads.py`（傳譜），停下來、再試與第幾輪在 `services/google_link.py`，一份一份做的在 `services/score_queue.py`；跟 Google 上的合在一起只經 `core/catalog_reconcile.py` 的 `reconciled`（見 [catalog-core.md](catalog-core.md)）。舊畫面仍經上面的 `CatalogService` 那幾列 |
 | 分譜的一列有沒有譜、一處缺哪些 | `core/catalog_voices.py` 的 `has_file`：登記了 Drive 檔，或記著內容（`md5`，還沒上傳的）；一處缺哪些是 `PlaceParts.lacking` 與 `lacks_score`，曲目總覽與新視窗的清單都照它 |
 | 樂器在總譜上的先後、內建的聲部組、一份編制是國樂團還是西樂團（新視窗） | `core/score_order.py` 的 `placement`、`section_of`、`orchestra_of`；舊畫面用 `core/sections.py` |
-| 聲部名稱換成全名、寫成中文或英文，一種樂器在這個社團歸哪個聲部組（新視窗） | `core/instrument_book.py` 的 `InstrumentBook`：存之前 `full`，寫出來 `writer` 或 `VoiceWords`，聲部組 `section_of`，國樂團還是西樂團 `orchestra_of`；改它只經 `core/instrument_edits.py`。畫面拿 `VoiceEntry` 的 `name`、`section`，不自己拆名稱 |
+| 聲部名稱換成全名、寫成中文或英文，一種樂器在這個社團歸哪個聲部組（新視窗） | `core/instrument_book.py` 的 `InstrumentBook`：存之前 `full`，寫出來 `writer` 或 `VoiceWords`，聲部組 `section_of`，國樂團還是西樂團 `orchestra_of`；哪種樂器以 `instrument_of` 的編號認，不比名稱；改它只經 `core/instrument_edits.py`。畫面拿 `VoiceEntry` 的 `name`、`section`，不自己拆名稱 |
 | 改樂器表：新增、改名、改人數、刪除、換位置、換聲部組、放上預設的（新視窗） | `core/voice_edits.py`，經 `CatalogCore` 的同名方法；預設的五套是 `core/preset_sheets.py`；人打的人數以 `typed_headcount` 讀 |
 | 用到的曲目、樂章刪掉之後叫什麼 | `core/catalog_gone_titles.py` 的 `with_gone_titles`：合併、復原與拿回來之後補上，編號照樣留著 |
 | 譜庫目錄裡一列屬於哪一列、用到哪一列 | `core/catalog_owners.py` 的 `owner_of`、`owners_of`、`uses_of`；復原、還有幾處沒送與移除曲目都照它，加指著別張工作表的欄要登記 |

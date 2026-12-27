@@ -8,7 +8,7 @@
 加一欄給人改的：在 _FIELDS 加上它叫什麼，值要換寫法的在 _VALUES 加一個。沒有登記的寫「其他資料」。
 
 使用範例：
-    words = CatalogWords(state.rows)
+    words = CatalogWords(state.rows, state.locale)
     words.title(words.piece_of(SHEET_PARTS, row))           # 望春風
     words.name(SHEET_PARTS, row)                            # 梆笛
     field_words(SHEET_PARTS, "headcount_min").text          # 人數
@@ -26,10 +26,11 @@ from core.catalog_models import Part, is_true
 from core.catalog_voices import has_file, part_headcount
 from core.catalog_rows import Row, Rows
 from core.day_and_time import written_day
-from core.instrument_book import VoiceWords
+from core.instrument_book import SECTION_COLUMNS, VoiceWords, book_of, instrument_of_row
 from core.locale import Phrase, phrase
 from core.models import format_duration
 from core.movement_names import movement_numeral
+from core.sections import section_label
 
 Words = Union[str, Phrase]
 
@@ -49,6 +50,7 @@ _GAP = phrase("elsewhere.text", text="…")
 _SAME_RUN = 4
 
 _NOTES = {"notes": "notes"}
+_ORCHESTRAS = {column: orchestra for orchestra, column in SECTION_COLUMNS.items()}
 _HEADCOUNT = dict.fromkeys(("headcount_min", "headcount_max", "headcount_open_ended"), "headcount")
 # 工作表 → 欄 → 字串鍵 elsewhere.field.<它>
 _FIELDS: Mapping[str, Mapping[str, str]] = {
@@ -161,14 +163,15 @@ def has_score(part: Row) -> bool:
 class CatalogWords:
     """照一份譜庫的內容寫"""
 
-    def __init__(self, rows: Rows, gone: Iterable[Tuple[str, str, Row]] = ()):
+    def __init__(self, rows: Rows, locale: str, gone: Iterable[Tuple[str, str, Row]] = ()):
         """
         Args:
             rows: 譜庫的內容
+            locale: 譜庫目錄的欄位語言
             gone: 已經不在裡面、照樣要寫出來的列：（工作表，編號，那一列）
         """
-        self._rows = rows
-        self._voices = VoiceWords(rows)
+        self._rows, self.locale = rows, locale
+        self._voices, self._book = VoiceWords(rows, locale), book_of(rows, locale)
         self._gone: Dict[Tuple[str, str], Row] = {(sheet, row_id): row for sheet, row_id, row in gone}
 
     def row(self, sheet: str, row_id: str) -> Row:
@@ -209,7 +212,7 @@ class CatalogWords:
         if sheet == SHEET_CONCERTS:
             return row.get("name", "").strip() or written_day(row.get("date", "")) or _A_CONCERT
         if sheet == SHEET_INSTRUMENTS:
-            return row.get("name_zh", "").strip() or row.get("name_en", "").strip() or _OTHER
+            return (self._book.entry(row.get("id", "")) or instrument_of_row(row)).name or _OTHER
         if sheet == SHEET_SECTIONS:
             return row.get("instrument", "").strip() or _OTHER
         if sheet == SHEET_CLUB_SETTINGS:
@@ -307,6 +310,18 @@ class CatalogWords:
         write = _VALUES.get((sheet, key)) or _VALUES.get(("", key))
         return (write(self, row) if write else row.get(key, "").strip()) or BLANK
 
+    @staticmethod
+    def _instrument(key: str) -> Callable[["CatalogWords", Row], Words]:
+        """樂器對照的一欄：空著的照內建的"""
+        def write(_words: "CatalogWords", row: Row) -> Words:
+            """現在是什麼"""
+            entry = instrument_of_row(row)
+            if key in _ORCHESTRAS:
+                section = entry.section(_ORCHESTRAS[key])
+                return section_label(section) if section else phrase("library.section.unset")
+            return "、".join(entry.aliases) if key == "aliases" else entry.english if key == "name_en" else entry.name
+        return write
+
     def _composer(self, row: Row) -> Words:
         """曲目的作曲家"""
         return self.row(SHEET_COMPOSERS, row.get("composer_id", "")).get("name", "").strip()
@@ -365,6 +380,7 @@ _VALUES: Mapping[Tuple[str, str], Callable[[CatalogWords, Row], Words]] = {
     ("", "movement_id"): lambda words, row: words.movement(row.get("movement_id", "")) or phrase("elsewhere.whole_piece"),
     ("", "part_id"): lambda words, row: words.voice(words.row(SHEET_PARTS, row.get("part_id", ""))),
     **{("", key): _headcount for key in _HEADCOUNT}, **{(SHEET_CONCERT_HEADCOUNTS, key): _stage_headcount for key in _HEADCOUNT},
+    **{(SHEET_INSTRUMENTS, key): CatalogWords._instrument(key) for key in ("name_zh", "name_en", "aliases", *_ORCHESTRAS)},
     **{(SHEET_PARTS, key): _score for key in ("md5", "drive_file_id", "file_name")},
     **{("", key): (lambda key: lambda _words, row: written_day(row.get(key, "")))(key) for key in ("date", "performance_date")},
 }

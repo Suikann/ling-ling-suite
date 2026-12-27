@@ -11,8 +11,9 @@
 - 國樂器的笛、笙、嗩吶、革胡、三弦，與 Keyed／Traditional：香港中樂團《樂器音域表》
   （https://www.hkco.org，uploads/docs/682542ced6d771.pdf）
 - 簫、笛子、中音笙、板胡、箜篌、古箏、低音革胡：Wikipedia〈Chinese orchestra〉
+- 笙、嗩吶、管子、京胡：香港教育局《音樂科學與教（中國樂器）常用詞彙漢語拼音表／翻譯表》（glossary-pinyin-cim.pdf）
 - 西樂器：原本的預設編制，與香港教育局《音樂科常用英漢辭彙》（glossary-music-eng-chi-2023.pdf）。鐵琴在不同的譯名表是
-  Vibraphone 也是 Glockenspiel，不寫
+  Vibraphone 也是 Glockenspiel，鋼片琴在這一份是 Celesta 也是 Glockenspiel，都不寫
 
 使用範例：
     from core.instrument_table import KNOWN_INSTRUMENTS
@@ -62,15 +63,18 @@ KNOWN_INSTRUMENTS: Tuple[KnownInstrument, ...] = (
     _known("低笛"),
     _known("笛子", "Dizi"),
     _known("簫", "Xiao"),
+    _known("笙", "Sheng"),
     _known("高音笙", "Soprano Sheng", "高笙", "s.sheng"),
     _known("中音笙", "Alto Sheng", "中笙", "a.sheng"),
     _known("低音笙", "Bass Sheng", "低笙", "b.sheng"),
+    _known("嗩吶", "Suona"),
     _known("高音嗩吶", "Soprano Suona", "高嗩", "s.suona", others=("傳統高音嗩吶", "傳統高嗩")),
     _known("加鍵高音嗩吶", "Keyed Soprano Suona", "加鍵高嗩"),
     _known("中音嗩吶", "Alto Suona", "中嗩", "a.suona", others=("加鍵中音嗩吶", "加鍵中嗩")),
     _known("傳統中音嗩吶", "Traditional Alto Suona", "傳統中嗩"),
     _known("次中音嗩吶", "Tenor Suona", "次中嗩", others=("加鍵次中音嗩吶", "加鍵次中嗩")),
     _known("低音嗩吶", "Bass Suona", "低嗩", others=("加鍵低音嗩吶", "加鍵低嗩")),
+    _known("管子", "Guanzi", full=("Guan",), others=("管",)),
     _known("揚琴", "Yangqin", "y.qin"),
     _known("柳琴", "Liuqin", "l.qin"),
     _known("琵琶", "Pipa"),
@@ -86,6 +90,7 @@ KNOWN_INSTRUMENTS: Tuple[KnownInstrument, ...] = (
     _known("二胡", "Erhu"),
     _known("中胡", "Zhonghu", "z.hu"),
     _known("板胡", "Banhu"),
+    _known("京胡", "Jinghu"),
     _known("大提琴", "Cello", "Violoncello", full=("Violoncello",)),
     _known("低音提琴", "Double Bass", "低音大提琴", "BASS", "Contrabass", full=("Contrabass", "String Bass")),
     _known("革胡", "Gehu"),
@@ -110,7 +115,7 @@ KNOWN_INSTRUMENTS: Tuple[KnownInstrument, ...] = (
     _known("鐵琴"),
     _known("鐘琴", "Glockenspiel"),
     _known("鋼琴", "Piano"),
-    _known("鋼片琴", "Celesta"),
+    _known("鋼片琴", full=("Celesta",)),
     _known("管風琴", "Organ"),
     _known("小提琴", "Violin"),
     _known("中提琴", "Viola"),

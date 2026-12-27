@@ -192,7 +192,7 @@ class CatalogView:
         """
         self.locale = state.locale  # 譜庫目錄的欄位語言
         self.number = before.number + 1 if before is not None else 0  # 打開譜庫之後的第幾份
-        self.book = book_of(state.rows)  # 樂器對照
+        self.book = book_of(state.rows, state.locale)  # 樂器對照
         self.file_format = file_format(state.rows)  # 檔名格式（core/file_name_format.py）；人在試算表上打的不一定能用
         rows = self._rows = state.rows
         grouped = {
@@ -324,7 +324,7 @@ class CatalogView:
     @cached_property
     def instruments(self) -> Tuple[InstrumentGroup, ...]:
         """設定的「樂器」：一個聲部組一段，照總譜由上往下"""
-        return instrument_groups(self._rows)
+        return instrument_groups(self._rows, self._locale)
 
     @cached_property
     def files_on_drive(self) -> int:

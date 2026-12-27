@@ -6,11 +6,11 @@
 兩種樂團都用到的（大提琴）兩邊各列一次，因為聲部組各有一個；沒有用到的看它在哪種樂團有聲部組。
 
 使用範例：
-    for group in instrument_groups(state.rows):
+    for group in instrument_groups(state.rows, state.locale):
         group.orchestra, group.section, [entry.name for entry in group.entries]
 """
-from dataclasses import dataclass
-from typing import Dict, List, Set, Tuple
+from dataclasses import dataclass, replace
+from typing import Dict, List, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_PARTS
 from core.catalog_models import is_true
@@ -36,13 +36,14 @@ class InstrumentGroup:
     choices: Tuple[str, ...]
 
 
-def instrument_groups(rows: Rows) -> Tuple[InstrumentGroup, ...]:
+def instrument_groups(rows: Rows, locale: str) -> Tuple[InstrumentGroup, ...]:
     """設定的「樂器」的每一段
 
     Args:
         rows: 譜庫的內容（core/catalog_state.py）
+        locale: 譜庫目錄的欄位語言
     """
-    book, places = book_of(rows), _places(rows)
+    book, places = book_of(rows, locale), _places(rows)
     used: Dict[str, Set[OrchestraType]] = {}
     for voices in places:
         orchestra = book.orchestra_of(voices)
@@ -62,6 +63,24 @@ def instrument_groups(rows: Rows) -> Tuple[InstrumentGroup, ...]:
                 choices = names if section in names or not section else (*names, section)
                 groups.append(InstrumentGroup(orchestra, section, tuple(_in_order(book, entries, orchestra)), choices))
     return tuple(groups)
+
+
+def found_in(groups: Sequence[InstrumentGroup], words: str) -> Tuple[InstrumentGroup, ...]:
+    """只留找得到 words 的樂器：全名、英文、譜上也會寫成的裡面有它；空白時全部
+
+    Args:
+        groups: instrument_groups 交出的
+        words: 找什麼
+    """
+    key = InstrumentBook.key_of(words)
+    if not key:
+        return tuple(groups)
+
+    def is_found(entry: InstrumentEntry) -> bool:
+        """這一種找得到"""
+        return any(key in InstrumentBook.key_of(way) for way in (entry.name, entry.english, *entry.aliases))
+    found = (replace(group, entries=tuple(filter(is_found, group.entries))) for group in groups)
+    return tuple(group for group in found if group.entries)
 
 
 def _places(rows: Rows) -> List[List[str]]:
@@ -84,4 +103,4 @@ def _likely(entry: InstrumentEntry) -> OrchestraType:
 
 def _in_order(book: InstrumentBook, entries: List[InstrumentEntry], orchestra: OrchestraType) -> List[InstrumentEntry]:
     """一組裡照總譜的先後；總譜上沒有的照原本的先後，接在最後"""
-    return sorted(entries, key=lambda entry: book.placement(entry.name, orchestra))
+    return sorted(entries, key=lambda entry: book.placement(entry.stored, orchestra))

@@ -395,11 +395,11 @@ def _layouts_of(widget: QWidget) -> List[QLayout]:
 
 
 def _columns(layout: QLayout, page: QWidget) -> Iterator[list]:
-    """一欄的每一列：（最左邊的，最右邊的）；格線的每一直行各是一欄"""
+    """一欄的每一列：（最左邊的，最右邊的）；格線的每一直行各是一欄，跨幾行的算在它開始的那一行"""
     if isinstance(layout, QGridLayout):
+        places = sorted((*layout.getItemPosition(index)[:2], index) for index in range(layout.count()))
         for number in range(layout.columnCount()):
-            cells = [layout.itemAtPosition(line, number) for line in range(layout.rowCount())]
-            yield [_ends(cell, page) for cell in cells if cell is not None]
+            yield [_ends(layout.itemAt(index), page) for _line, column, index in places if column == number]
     else:
         yield [_ends(layout.itemAt(index), page) for index in range(layout.count())]
 

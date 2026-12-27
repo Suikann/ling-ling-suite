@@ -230,8 +230,8 @@ class Turn:
             pass
 
     def any_instrument(self) -> str:
-        """設定裡列出來的一種樂器"""
-        return self.chance.choice([entry.name for group in self.core.view.instruments for entry in group.entries] or ["二胡"])
+        """設定裡列出來的一種樂器（編號）"""
+        return self.chance.choice([entry.id for group in self.core.view.instruments for entry in group.entries] or [self.core.view.book.instrument_of("二胡")])
 
     def remove_one_of(self, sheet: str, remove) -> None:
         """刪掉這一首的一個版本或樂章；只有一個版本時不刪"""

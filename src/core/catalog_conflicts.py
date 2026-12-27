@@ -15,7 +15,7 @@
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from core.catalog_constants import CORE_SHEETS, FILLED_COLUMNS, SHEET_HEADERS
+from core.catalog_constants import CORE_SHEETS, FILLED_COLUMNS, SHEET_HEADERS, SHEET_INSTRUMENTS
 from core.catalog_rows import Row, Rows
 
 # 哪張工作表的哪一列
@@ -60,11 +60,14 @@ class Conflict:
         return self.theirs.get(place[0], {}).get(place[1])
 
     def seen_in(self, remote: Rows) -> "Conflict":
-        """同一處，theirs 換成 remote 上的"""
+        """同一處，theirs 換成 remote 上的；要選的是幾格、Google 上還沒有那一列時，那幾格是空的"""
         theirs: Dict[str, Dict[str, Row]] = {}
         for sheet, row_id in self.places:
-            if row_id in remote[sheet]:
-                theirs.setdefault(sheet, {})[row_id] = remote[sheet][row_id]
+            row = remote[sheet].get(row_id)
+            if row is None and self.keys and sheet == SHEET_INSTRUMENTS:
+                row = {**dict.fromkeys(SHEET_HEADERS[sheet], ""), "id": row_id}
+            if row is not None:
+                theirs.setdefault(sheet, {})[row_id] = row
         return replace(self, theirs=theirs)
 
 

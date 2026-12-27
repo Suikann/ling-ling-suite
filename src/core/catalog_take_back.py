@@ -11,7 +11,7 @@
 
 使用範例：
     thrown = with_new(thrown, step, before, after, now, new_id)
-    entries = thrown_entries(thrown, after)
+    entries = thrown_entries(thrown, after, state.locale)
     rows, skipped = brought_back(found_thrown(thrown, after, entries[0].mark), after)
 """
 from collections import Counter
@@ -269,15 +269,16 @@ def with_returned_empty(
 
 # --- 列出來 ---
 
-def thrown_entries(thrown: Sequence[Thrown], rows: Rows) -> Tuple[ThrownEntry, ...]:
+def thrown_entries(thrown: Sequence[Thrown], rows: Rows, locale: str) -> Tuple[ThrownEntry, ...]:
     """還拿得回來的，新的在前；又在譜庫裡的、主人不在的不列。滿 30 天的已經不記著了（core/catalog_expiry.py）
 
     Args:
         thrown: 記著的
         rows: 現在的內容
+        locale: 譜庫目錄的欄位語言
     """
     several = {piece_id for piece_id, count in Counter(row["piece_id"] for row in rows[SHEET_EDITIONS].values()).items() if count > 1}
-    entries = [_entry(each, rows, several) for each in reversed(reachable(thrown, rows))]  # 同一秒的也是後記的在前
+    entries = [_entry(each, rows, locale, several) for each in reversed(reachable(thrown, rows))]  # 同一秒的也是後記的在前
     return tuple(sorted(_told_apart([entry for entry in entries if entry], rows), key=lambda entry: entry.at, reverse=True))
 
 
@@ -309,7 +310,7 @@ def _edition_label(rows: Rows, edition_id: str, several: Collection[str]) -> str
     return (edition["edition_label"].strip() or edition["publisher"].strip()) if edition["piece_id"] in several else ""
 
 
-def _entry(thrown: Thrown, rows: Rows, several: Collection[str]) -> Optional[ThrownEntry]:
+def _entry(thrown: Thrown, rows: Rows, locale: str, several: Collection[str]) -> Optional[ThrownEntry]:
     """一件列出來的樣子；不列的是 None。several 是有好幾個版本的曲目"""
     now, change = rows[thrown.sheet].get(thrown.row_id), thrown.change
     if thrown.score is not None:
@@ -317,7 +318,7 @@ def _entry(thrown: Thrown, rows: Rows, several: Collection[str]) -> Optional[Thr
         key = "md5" if score["md5"] else "drive_file_id"  # 不知道內容是什麼的，看是不是同一個檔
         if now is None or score[key] == now[key]:
             return None
-        place = score_place(rows, thrown.row_id)
+        place = score_place(rows, locale, thrown.row_id)
         return ThrownEntry(
             thrown.mark, thrown.date, SHEET_PARTS, place.voice, place.title, place.piece_id, place.movement_id, thrown.row_id,
             True, bool(now["md5"] or now["drive_file_id"]), any(change.after.values()), (OldScore(score["md5"], score["drive_file_id"]),),
@@ -347,7 +348,7 @@ def _entry(thrown: Thrown, rows: Rows, several: Collection[str]) -> Optional[Thr
     if movement is not None:
         title = movement_title(title, movement_numeral(movement["movement_number"]), movement["name"].strip())
     is_combined = is_true(row["is_combined"])
-    name = row["notes"] if is_combined else "" if is_true(row["is_score"]) else VoiceWords(rows).of(row)
+    name = row["notes"] if is_combined else "" if is_true(row["is_score"]) else VoiceWords(rows, locale).of(row)
     return ThrownEntry(
         thrown.mark, thrown.date, SHEET_PARTS, name, title, piece_id, row["movement_id"], thrown.row_id, scores=scores,
         is_combined=is_combined, edition=_edition_label(rows, row["edition_id"], several),

@@ -303,7 +303,7 @@ class TestChangedMeanwhile(ThrownWindowTestCase):
                 self.core.drop_score(self.part_id("琵琶"))
                 self.look_at("琵琶")
                 each()
-                self.assertEqual((self.names(), self.missing()), (["梆笛", "高笙", "琵琶", "二胡"], []))
+                self.assertEqual((self.names(), self.missing()), (["梆笛", "高音笙", "琵琶", "二胡"], []))
 
     def test_holding_a_button_while_the_voice_changes_does_nothing(self):
         for words, voice in (("更多", "二胡"), ("切譜", "二胡"), ("放入譜", "琵琶")):
@@ -718,7 +718,7 @@ class TestNotStored(ThrownWindowTestCase):
         ):
             with self.subTest(name=name):
                 self.fail_to_replace()
-                self.look_at("高笙")
+                self.look_at("高音笙")
                 self.assertEqual(len(self.told()), 1, "去看別的還留著")
                 self.look_at("二胡")
                 act()

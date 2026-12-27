@@ -15,6 +15,7 @@ Google 上的譜庫跟這台電腦的這一份合在一起：兩邊各改了什�
     - 登記的檔的三欄一起算，比的是內容（md5）；檔案 ID 與檔名是泠靈填的，兩邊都填了照 Google 的
     - 版本的資料夾是泠靈填的，也是兩邊都填了照 Google 的；樂章的子資料夾記在同一格，一個樂章一個樂章合（core/movement_folders.py）
     - 一處樂器表的順序整份算一格，樂章、曲目單與樂器對照也是：兩邊各加一列時兩列都在，兩邊都重排過才算改到同一格
+    - 兩邊把兩種樂器改成同一個名稱，也算改到同一格：這台電腦的那一種叫它，或 Google 上的那一種叫它
     - 什麼時候、在哪裡改的（changed_at、changed_by）不比：這台電腦改了那一列而還沒送到的用自己的，其他照 Google
 
 列的先後照 Google，這台電腦新增的接在後面。
@@ -28,7 +29,7 @@ Google 上的譜庫跟這台電腦的這一份合在一起：兩邊各改了什�
 from dataclasses import dataclass
 from typing import Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
-from core.catalog_conflicts import Conflict, Place
+from core.catalog_conflicts import Conflict, Place, undecided
 from core.catalog_constants import (
     CORE_SHEETS, FILLED_COLUMNS, REGISTER, SHEET_CONCERT_HEADCOUNTS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS,
     SHEET_PERFORMANCES, STAMPS,
@@ -37,6 +38,7 @@ from core.catalog_models import sort_order_key
 from core.catalog_owners import owner_columns
 from core.catalog_rows import Row, Rows
 from core.catalog_trees import drop_left_behind, kept_trees
+from core.voice_names import words_key
 from core.movement_folders import COLUMN as MOVEMENT_FOLDERS, merged_cell
 
 _HEADCOUNT = ("headcount_min", "headcount_max", "headcount_open_ended")
@@ -114,6 +116,7 @@ def merged(base: Rows, local: Rows, remote: Rows, skipped: Collection[Place] = (
                 _set_row(rows[name], each, local[name].get(each))
                 _set_row(next_base[name], each, base[name].get(each))
     drop_left_behind(rows, local)
+    conflicts += _settle_same_names(base, local, remote, rows[SHEET_INSTRUMENTS], next_base[SHEET_INSTRUMENTS], conflicts)
     for sheet in _ORDERED:
         conflicts += _settle_order(sheet, *(each[sheet] for each in (base, local, remote)), rows[sheet], next_base[sheet])
     return Merged(rows, next_base, tuple(conflict.seen_in(remote) for conflict in conflicts))
@@ -294,6 +297,51 @@ class _Rules:
 
 
 _RULES = {sheet: _Rules(sheet) for sheet in CORE_SHEETS}
+
+
+# --- 樂器的名稱 ---
+
+def _settle_same_names(
+    base: Rows, local: Rows, remote: Rows, rows: Dict[str, Row], seen: Dict[str, Row], conflicts: Sequence[Conflict],
+) -> List[Conflict]:
+    """兩邊各把一種樂器改成同一個名稱的：先照這台電腦的，另一種是 Google 上改名之前的
+
+    一個名稱只能是一種樂器的（core/instrument_book.py），所以兩列一起選。
+
+    Args:
+        base: 上次同步時的樣子
+        local: 這台電腦的
+        remote: Google 上的
+        rows: 合好的樂器對照，改在這裡
+        seen: 下次的 base，改在這裡
+        conflicts: 已經比出來的
+
+    Returns:
+        兩列改成同一個名稱的
+    """
+    old, mine, theirs = (each[SHEET_INSTRUMENTS] for each in (base, local, remote))
+    unsettled = undecided(conflicts)
+    found = []
+    for key in ("name_zh", "name_en"):
+        def renamed(side: Mapping[str, Row], other: Mapping[str, Row], key: str = key) -> Dict[str, str]:
+            """只有 side 這一邊改過這一欄的：名稱的比對鍵 → 哪一列"""
+            names = {}
+            for row_id, row in side.items():
+                before, there = (each.get(row_id, {}).get(key, "") for each in (old, other))
+                if row_id in rows and row[key] and row[key] != before == there and not unsettled & {
+                    (SHEET_INSTRUMENTS, row_id, column) for column in ("", key)
+                }:
+                    names.setdefault(words_key(row[key]), row_id)
+            return names
+        here, there = renamed(mine, theirs), renamed(theirs, mine)
+        for name in here:
+            if name not in there or here[name] == there[name]:
+                continue
+            row_id = there[name]
+            before = old.get(row_id, {}).get(key, "")
+            rows[row_id], seen[row_id] = {**rows[row_id], key: before}, {**seen[row_id], key: before}
+            found.append(Conflict(SHEET_INSTRUMENTS, (here[name], row_id), (key,)))
+    return found
 
 
 # --- 順序 ---

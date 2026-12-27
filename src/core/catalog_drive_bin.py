@@ -205,7 +205,7 @@ def bin_tasks(state: CatalogState, base: Optional[Rows]) -> List[BinTask]:
         held |= _registered({SHEET_PARTS: {}, SHEET_EDITIONS: {}, SHEET_MOVEMENTS: state.rows[SHEET_MOVEMENTS], **conflict.theirs})
     parts = {part["drive_file_id"]: part_id for part_id, part in state.rows[SHEET_PARTS].items() if part["drive_file_id"]}
     tasks = [
-        BinTask(item, item.key in used, score_place(state.rows, parts[item.key]) if item.key in parts else None)
+        BinTask(item, item.key in used, score_place(state.rows, state.locale, parts[item.key]) if item.key in parts else None)
         for item in waiting if item.key in used or item.key not in held and not state.sent
     ]
     files = [task for task in tasks if not task.is_folder]

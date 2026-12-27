@@ -18,8 +18,8 @@ from typing import AbstractSet, Dict, FrozenSet, Mapping, Sequence, Set
 
 from core.catalog_conflicts import Conflict, Place, undecided
 from core.catalog_constants import (
-    FILLED_COLUMNS, REGISTER, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
-    STAMPS,
+    FILLED_COLUMNS, REGISTER, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS,
+    SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
 from core.catalog_merge import Merged, merged, ordering
 from core.catalog_owners import owner_of
@@ -77,6 +77,8 @@ def outgoing(both: Merged, remote: Rows, held: AbstractSet[str] = frozenset()) -
             if there is None:
                 # 登記的檔裡還是舊的內容：先寫成還沒上傳的，換好再登記
                 is_held = sheet == SHEET_PARTS and row_id in held
+                if sheet == SHEET_INSTRUMENTS:  # 名稱還沒選好的，先送其他的欄
+                    row = {key: "" if (sheet, row_id, key) in unsettled else value for key, value in row.items()}
                 added.setdefault(sheet, {})[row_id] = {**row, "drive_file_id": "", "file_name": ""} if is_held else row
                 continue
             skipped = REGISTER if sheet == SHEET_PARTS and row_id in held else ()
@@ -209,8 +211,8 @@ def settled(before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows, re
     for conflict in again.conflicts:
         for sheet, row_id in conflict.places:
             rows, old = kept.setdefault(sheet, dict(next_base[sheet])), base[sheet].get(row_id)
-            if conflict.keys and old is not None and row_id in rows:
-                rows[row_id] = {**rows[row_id], **{key: old.get(key, "") for key in conflict.keys}}
+            if conflict.keys and row_id in rows and (old is not None or sheet == SHEET_INSTRUMENTS):
+                rows[row_id] = {**rows[row_id], **{key: (old or {}).get(key, "") for key in conflict.keys}}
             elif not conflict.keys and old is not None:
                 rows[row_id] = old
             elif not conflict.keys:

@@ -216,7 +216,7 @@ def plain_folder(key: NameKey, name: str) -> str:
 def refused_place(state: CatalogState, key: NameKey) -> Optional[ScorePlace]:
     """改不了名的是哪一份：譜是樂器表的哪一列，資料夾是哪一首；已經不在的為 None"""
     if key.kind is Kind.FILE:
-        return score_place(state.rows, key.row_id) if key.row_id in state.rows[SHEET_PARTS] else None
+        return score_place(state.rows, state.locale, key.row_id) if key.row_id in state.rows[SHEET_PARTS] else None
     piece_id = key.row_id if key.kind is Kind.PIECE else state.rows[SHEET_EDITIONS].get(key.row_id, {}).get("piece_id", "")
     piece = state.rows[SHEET_PIECES].get(piece_id)
     return ScorePlace(piece_id, "", "", piece["title"].strip(), "") if piece is not None else None

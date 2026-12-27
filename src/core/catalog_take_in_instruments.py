@@ -14,12 +14,12 @@ from core.catalog_pages import SECTION_KEYS, CatalogContent, LinkedText
 from core.catalog_take_in_report import AddedKind
 from core.catalog_take_in_turn import EditedCell, NewRow, Turn, required_text
 from core.constants import OTHER_SECTION, OrchestraType
-from core.instrument_edits import BadName, InstrumentField, add_instrument, choose_section, set_words
+from core.instrument_edits import BadName, InstrumentField, NoInstrument, add_instrument, check_ways, choose_section, set_words
 from core.locale import t
 from core.score_order import section_names
 from core.sections import section_from
 
-# 名稱的欄 → 改哪一欄；先改全名，其他的欄才找得到是哪一種
+# 名稱的欄 → 改哪一欄
 _WORDS = {"name": InstrumentField.NAME, "english": InstrumentField.ENGLISH, "aliases": InstrumentField.ALIASES}
 _ORDER = (*_WORDS, *SECTION_KEYS)
 
@@ -54,29 +54,33 @@ def _section_reader(turn: Turn, orchestra: OrchestraType) -> Callable[[LinkedTex
     return read
 
 
-def _change(turn: Turn, name: str, key: str, value: str) -> None:
-    """改一種樂器的一欄
+def _change(turn: Turn, instrument_id: str, key: str, value: str) -> None:
+    """改一種樂器的一欄；「譜上也會寫成」裡有一個不能用就整格不收，打的字才留在頁上
 
     Raises:
         BadName: 這個名稱不能用
+        NoInstrument: 譜庫裡已經沒有這種樂器
     """
     if key in SECTION_KEYS:
-        choose_section(turn.edits, name, SECTION_KEYS[key], value)
+        choose_section(turn.edits, instrument_id, SECTION_KEYS[key], value)
+    elif key == "aliases":
+        check_ways(turn.edits, instrument_id, value)
+        set_words(turn.edits, instrument_id, _WORDS[key], value)
     else:
-        set_words(turn.edits, name, _WORDS[key], value)
+        set_words(turn.edits, instrument_id, _WORDS[key], value)
     turn.edits.show_changes()
 
 
 def _write(turn: Turn, edit: EditedCell) -> bool:
     """既有的一列改了一格；不能用的列在看不懂的裡面，交出 False"""
     try:
-        _change(turn, edit.row.cells["name"].text, edit.column.key, str(edit.value))
-    except BadName as error:
+        _change(turn, edit.row.id, edit.column.key, str(edit.value))
+    except (BadName, NoInstrument) as error:
         record = turn.record_of(edit.shown.id)
         turn.unreadable(
             turn.spot(edit.row, edit.shown.id, edit.column), edit.shown.cells[edit.column.key],
             edit.row.cells[edit.column.key].displayed, edit.column,
-            new=record is None or edit.column.key not in record.marked, hint=_why(error),
+            new=record is None or edit.column.key not in record.marked, hint=_why(error) if isinstance(error, BadName) else t("instruments.gone", instrument=edit.row.cells["name"].text),
         )
         return False
     return True
@@ -95,7 +99,7 @@ def _register(turn: Turn, row: NewRow) -> Tuple[NewRow, str, Dict[str, str]]:
         value = str(row.values.get(key, ""))
         if value:
             try:
-                _change(turn, name, key, value)
+                _change(turn, instrument_id, key, value)
             except BadName as error:
                 ignored[key] = _why(error)
     return row, instrument_id, ignored

@@ -15,8 +15,6 @@ from core.file_name_format import FORMAT_PARTS, format_in, format_problem, name_
 from core.locale import Phrase, get_locale, phrase
 from services.catalog_core import CatalogCore, CatalogReadOnly
 from ui.app import look
-from ui.app.messages import Notice
-from ui.app.doing import NOT_STORED
 from ui.app.parts import Card, Choice, Field, PushButton, ShortText, Text, column, row
 
 if TYPE_CHECKING:
@@ -89,24 +87,22 @@ class NamingCard(Card):
 
     def save(self) -> bool:
         """改了就存；不能用的說為什麼，回到原本的，寫不進這台電腦的留著打的字。回傳有沒有存成，沒有改的也算"""
-        words, core, field = self._field.text().strip(), self._owner, self._field
-        if core is not self._core() or words == field.kept:
+        if self._owner is not self._core():
             return True
-        before, seen, field.kept = field.kept, field.seen, field.text()
-        try:
-            is_done = self._change(lambda: core.set_file_format(words, seen), phrase("settings.naming.saved"))
-        except (BadFormat, CatalogReadOnly) as error:
-            field.keep(before, seen)
-            if isinstance(error, BadFormat):
-                self._window.say(phrase(f"settings.naming.problem.{error.problem.value}"))
-        else:
-            if not is_done:
-                field.kept = before
-                return False
+        is_saved = self._field.save_with(self._save)
+        if not self._field.is_changed:
             self.refresh()
-            return True
-        self.refresh()
-        return False
+        return is_saved
+
+    def _save(self, words: str) -> Optional[bool]:
+        """存檔名格式（Field.save_with）"""
+        try:
+            return self._change(lambda: self._owner.set_file_format(words, self._field.seen), phrase("settings.naming.saved"))
+        except BadFormat as error:
+            self._window.say(phrase(f"settings.naming.problem.{error.problem.value}"))
+        except CatalogReadOnly:
+            pass
+        return None
 
     def may_leave(self) -> bool:
         """同 InfoPage.may_leave"""
@@ -130,15 +126,11 @@ class NamingCard(Card):
         self.refresh()
 
     def _change(self, action: Callable[[], None], told: Phrase) -> bool:
-        """改一件事，說改好了什麼；寫不進這台電腦時在上方說，交出 False"""
-        try:
-            action()
-        except OSError as error:
-            self._window.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=str(error)), urgent=True))
-            return False
-        self._window.set_notice(NOT_STORED, None)
-        self._window.say(told, undoable=True)
-        return True
+        """改一件事，說改好了什麼；回傳寫進這台電腦了沒有"""
+        is_stored, _done = self._window.store(action)
+        if is_stored:
+            self._window.say(told, undoable=True)
+        return is_stored
 
     def _insert(self, place: int):
         """把一個變數插在游標的地方，回到欄位接著打"""

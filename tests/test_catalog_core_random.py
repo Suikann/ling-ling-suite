@@ -410,14 +410,14 @@ class Computer:
             InstrumentField.ALIASES: f"{self.name}{step}種寫法" + (f"、{name}" if not self.shares or self._chance.random() < 0.7 else ""),
         }[field]
         try:
-            self._do(lambda: self.core.set_instrument(name, field, text))
+            self._do(lambda: self.core.set_instrument(self.core.view.book.instrument_of(name), field, text))
         except BadName:
             pass
 
     def set_instrument_section(self, _step: int) -> None:
         """把一種樂器換到另一個聲部組"""
         name, section = self._chance.choice(self._instruments), self._chance.choice(("吹管", "彈撥", "打擊", "拉弦", "低音", "其他"))
-        self._do(lambda: self.core.set_instrument_section(name, OrchestraType.CHINESE, section))
+        self._do(lambda: self.core.set_instrument_section(self.core.view.book.instrument_of(name), OrchestraType.CHINESE, section))
 
     @property
     def _instruments(self) -> Sequence[str]:

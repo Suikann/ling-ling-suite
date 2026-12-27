@@ -29,7 +29,6 @@ from ui.app.kept_cards import WHILE_OPEN, CardRow, KeptCards, RowCard
 from ui.app.messages import Notice
 from ui.app.parts import Choice, Field, Page, PushButton, ShortText, Text, Words, beside, column, row
 from ui.app.piece_menu import on_huaxia_words
-from ui.app.doing import NOT_STORED
 from ui.app.status_panel import sheet_trouble
 
 # 連不上時，按了要等連上才做的：說一聲
@@ -338,16 +337,12 @@ class ElsewherePage(Page):
         """
         self._is_doing = True
         try:
-            done = action()
-            if is_done(done):
+            is_stored, done = self._window.store(action)
+            if is_stored and is_done(done):
                 self._cards.finish(button, words, also)
-            self._window.set_notice(NOT_STORED, None)
             return done
         except OnHuaXia as error:
             self._window.say(on_huaxia_words(error))
-            return None
-        except OSError as error:
-            self._window.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=str(error)), urgent=True))
             return None
         finally:
             self._is_doing = False

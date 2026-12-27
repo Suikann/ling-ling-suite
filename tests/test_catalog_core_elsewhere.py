@@ -1172,14 +1172,14 @@ class TestHowItIsListed(ElsewhereTestCase):
         for number in range(6):
             piece = self.piece(f"民歌{number}", self.there)
             self.there.add_voice(piece, "", "中音笙")
-        for name in ("梆笛", "高音笙", "中音笙", "柳琴"):
+        for name in ("梆笛", "高音笙", "中音笙", "柳琴", "琵琶"):
             self.there.set_section(next(
                 row.part_id for title in ("月兒高", "民歌0") for row in self.there.view.piece(self.piece(title, self.there)).voices
                 if row.name == name
             ), "打擊")
         lines = [line[:2] for line in self.listed()]
         self.assertIn(("民歌0、民歌1、民歌2等", "6 首新增了聲部"), lines)
-        self.assertIn(("譜庫", "新增了 梆笛、高音笙、中音笙等 4 個"), lines)
+        self.assertIn(("梆笛、高音笙、中音笙等", "5 種樂器的國樂團聲部組"), lines)
 
     def test_the_headcount_of_a_concert_changed_on_both_computers(self):
         there = self.started("那台")
