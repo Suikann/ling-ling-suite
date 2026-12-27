@@ -19,6 +19,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QMenu, QWidget
 
 from core.catalog_constants import SHEET_PARTS
+from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.locale import set_locale, t
 from core.voice_edits import NotThere
 from services.pdf_service import OpenedPdf, PageCutter
@@ -177,6 +178,17 @@ class TestCutting(CutWindowCase):
         self.assertEqual(self.contents(), {"梆笛": "1", "高音笙": "2 3", "古箏": "8", "高胡": "4", "二胡": "5", "中胡": "6 7"})
         self.assertEqual([row[1] for row in self.rows_of(window, SHEET) if len(row) > 1][:3], ["總譜", "梆笛", "高音笙"])
         self.assertEqual(self.catalogs.core.view.piece(self.piece).combined, ())
+
+    def test_voices_are_written_in_the_language_of_the_library(self):
+        """聲部名稱選了英文：切譜時也寫英文，切好的是同一個聲部"""
+        window = self.window_with_combined()
+        self.catalogs.core.set_voice_language(LOCALE_EN)
+        sheet = self.cutting(window)
+        self.press_page(sheet, 3)
+        self.assertEqual(self.given(window), {"Bangdi": "1–2", "Soprano Sheng": "3–8"})
+        self.accept(window, 2)
+        self.catalogs.core.set_voice_language(LOCALE_ZH_TW)
+        self.assertEqual({voice: pages for voice, pages in self.contents().items() if pages}, {"梆笛": "1 2", "高音笙": "3 4 5 6 7 8"})
 
     def test_the_first_new_score_is_open_afterwards_and_one_press_undoes_it_all(self):
         window = self.window_with_combined()

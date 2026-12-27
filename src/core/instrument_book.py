@@ -103,12 +103,9 @@ class InstrumentBook:
         self._from_old: Set[str] = set()                # 舊的聲部組對照有寫的
         rows = list(instruments)
         self._taken = {row["id"] for row in rows}
-        chosen, claimed = set(), set()
+        chosen = set()
         for row in rows:
-            known = self._known_of(row)
-            is_first = known is not None and known.name not in claimed
-            claimed.update([known.name] if known else ())
-            self._add(_entry_of(row, known if is_first else None, is_written=True))
+            self._add(_entry_of(row, self._known_of(row), is_written=True))
             chosen.update((row["id"], orchestra) for orchestra, column in SECTION_COLUMNS.items() if row[column].strip())
         for known in KNOWN_INSTRUMENTS:
             if words_key(known.name) not in self._by_key:  # 人改了名稱、又把它寫成別的寫法的，已經在上面
@@ -148,12 +145,16 @@ class InstrumentBook:
             read = self._read(name)
             if read is None:
                 return with_numerals(name.strip())
-            is_english = self.language == LOCALE_EN and bool(read.entry.english)
+            is_english = self.language == LOCALE_EN and self._is_told_by_english(read.entry)
             words = read.entry.english if is_english else read.entry.name
             if tells_keys and read.entry.known == _KEYED:
                 words = _KEYED_WORDS[LOCALE_EN if is_english else LOCALE_ZH_TW] + words
             return read.written(words, is_english)
         return written
+
+    def _is_told_by_english(self, entry: InstrumentEntry) -> bool:
+        """有英文名稱，而且打它就認得是這一種：兩台同時取了一樣的英文時，後面那一種照中文寫，才不會分不出來"""
+        return bool(entry.english) and self._by_key.get(words_key(entry.english)) == entry.id
 
     def knows(self, words: str) -> bool:
         """words 整個就是一種樂器，可以帶結尾編號與括號"""

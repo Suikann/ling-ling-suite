@@ -133,6 +133,18 @@ class TestTheTable(unittest.TestCase):
         book = InstrumentBook([row("大提琴", aliases="賽洛、CELLO")])
         self.assertEqual([book.full(name) for name in ("賽洛 1", "cello 2", "大提琴")], ["大提琴 I", "大提琴 II", "大提琴"])
 
+    def test_two_with_the_same_english_name_can_still_be_told_apart(self):
+        """兩台電腦同時取了一樣的英文；或改了全名、舊的名稱又成了另一種"""
+        for rows in (
+            [row("口白", name_en="Voice"), row("人聲", name_en="Voice")],
+            [row("南胡", id=BOOK.owner_of("二胡").id, aliases="奚琴"), row("二胡", id="2")],
+        ):
+            with self.subTest(rows=[each["name_zh"] for each in rows]):
+                book, names = InstrumentBook(rows, language=LOCALE_EN), [f"{each['name_zh']} I" for each in rows]
+                written = [book.writer(names)(name) for name in names]
+                self.assertEqual(len(set(written)), 2)
+                self.assertEqual([book.full(words) for words in written], names)
+
     def test_an_instrument_of_their_own(self):
         book = InstrumentBook([row("口白", name_en="Narrator", section_chinese="打擊")], language=LOCALE_EN)
         self.assertEqual(book.full("narrator 2"), "口白 II")

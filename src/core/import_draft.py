@@ -325,8 +325,8 @@ class ImportDraft:
         file.voice, file.certain = self._book.full(voice), True
 
     def written(self, file: DraftFile) -> str:
-        """這份分譜的聲部寫成什麼，照譜庫選的語言；看不出來的照檔名剩下的字"""
-        return self._book.writer(each.voice for each in self.parts)(file.voice) if file.certain else file.voice
+        """這份分譜的聲部寫成什麼，照譜庫選的語言；看不出來的是檔名剩下的字"""
+        return self._book.writer(each.voice for each in self.parts)(file.voice)
 
     def add(self, other: "ImportDraft") -> int:
         """把之後再放進來的檔併進這一首；原本的檔、曲名與作曲家都照人改過的

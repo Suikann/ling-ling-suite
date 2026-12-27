@@ -164,6 +164,18 @@ class TestLanguage(InstrumentTestCase):
         self.core.rename_voice(self.core.view.piece(piece).voices[0].part_id, "Gaohu")
         self.assertEqual((self.names(piece), self.stored()), (["Gaohu", "Erhu II"], ["高胡", "二胡 II"]))
 
+    def test_what_is_being_imported_is_written_the_same_way(self):
+        """匯入頁先看到的，就是匯入之後的；改名稱時打哪一種語言都認"""
+        self.core.set_voice_language(LOCALE_EN)
+        folder = self.folder("月夜", "月夜-b.di.pdf", "月夜-中嗩.pdf", "月夜-傳統中嗩.pdf", "月夜-口白.pdf")
+        draft = self.core.read_scores([folder])
+        self.assertEqual([draft.written(file) for file in draft.parts], ["Bangdi", "Keyed Alto Suona", "Traditional Alto Suona", "口白"])
+        draft.rename(draft.parts[3], "Erhu 1")
+        written = sorted(draft.written(file) for file in draft.parts)
+        piece = self.core.import_piece(draft.chosen())
+        self.assertEqual(sorted(self.names(piece)), written)
+        self.assertEqual(sorted(self.stored()), sorted(["梆笛", "中音嗩吶", "傳統中音嗩吶", "二胡 I"]))
+
     def test_their_own_english_name(self):
         piece = self.piece("望春風", "口白 I", "二胡")
         self.core.set_voice_language(LOCALE_EN)
