@@ -235,7 +235,7 @@ class VoiceRows(EditedRows):
     renamed = Signal(str, str)            # 改名稱：分譜的編號，打的
     counted = Signal(str, str)            # 改人數：同上，看得懂的才送
     removing = Signal(str)                # 刪聲部，或還沒切的合併譜
-    moved = Signal(str, str, str)         # 換位置：分譜的編號，移到哪個聲部後面（最前面是空字串），哪個聲部組
+    moved = Signal(object, str, str)      # 換位置：拿起來時看到的那一列（VoiceEntry），移到哪個聲部後面（最前面是空字串），哪個聲部組
     menu_wanted = Signal(str, QPoint)     # 開選單：分譜的編號，在清單的哪裡
 
     def __init__(self, candidates: Callable[[], Sequence[str]], ways: Callable[[str], Iterable[str]], is_started: Callable[[str], bool]):
@@ -253,6 +253,7 @@ class VoiceRows(EditedRows):
         self._folded: Set[str] = set()
         self._clicking: Optional[Press] = None                 # 正在放開的這一下，是從哪裡按的
         self._asked: Any = None                                # 右鍵按在哪一列；選單開了就不留
+        self._seen: Optional[VoiceEntry] = None                # 拿起來的那一列，拿起來時的樣子
 
     # --- 內容 ---
 
@@ -483,9 +484,14 @@ class VoiceRows(EditedRows):
         section = self.line(self._row_of(key)).data.section
         return [gap for gap in self._all_gaps() if may_go_to(section, gap.section)]
 
+    def pick_up(self, key: str):
+        """拿起來時記下看到的那一列：放下時清單已經換上新的了"""
+        self._seen = self.line(self._row_of(key)).data
+        super().pick_up(key)
+
     def put(self, key: str, gap: Gap):
         """換位置；放到原處不會走到這裡（換聲部組是全社團共用的，不能不小心）"""
-        self.moved.emit(key, gap.follows, gap.section)
+        self.moved.emit(self._seen, gap.follows, gap.section)
 
     def _all_gaps(self) -> List[Gap]:
         """每一處放得下的：每個標題底下、每個聲部底下；收起來的一段放在它的最後

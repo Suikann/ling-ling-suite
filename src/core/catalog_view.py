@@ -101,6 +101,7 @@ class VoiceEntry:
         repeated: 跟另一列重名
         is_combined: 是還沒切的合併譜
         has_score: 有譜；還沒有樂器表的曲目沒有總譜時不算缺，也沒有譜
+        instrument_id: 哪種樂器（樂器對照的編號）；總譜與合併譜是空字串
     """
     part_id: str
     number: int
@@ -112,6 +113,7 @@ class VoiceEntry:
     repeated: bool = False
     is_combined: bool = False
     has_score: bool = True
+    instrument_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -246,7 +248,10 @@ class CatalogView:
             _voice(place.score or Part(), 0, "", "", missing=place.lacks_score),
             tuple(
                 replace(
-                    _voice(part, number, written(name), self.book.section_of(name, orchestra), missing=not has_file(part)),
+                    replace(
+                        _voice(part, number, written(name), self.book.section_of(name, orchestra), missing=not has_file(part)),
+                        instrument_id=self.book.instrument_of(name),
+                    ),
                     repeated=number - 1 in repeated,
                 ) for number, (part, name) in enumerate(zip(place.named, names), start=1)
             ),

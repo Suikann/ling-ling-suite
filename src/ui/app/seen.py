@@ -84,6 +84,16 @@ class Sight:
             phrase("library.voice.gone" if row.number else "thrown.gone"),
         ))
 
+    def of_instrument(self, piece: PieceView, row: VoiceEntry) -> Seen:
+        """樂器表的一列，還是同一種樂器：聲部組跟著樂器、全社團共用，別處把它改成別種之後，換的會是另一種的聲部組"""
+        def now() -> Optional[str]:
+            """譜庫現在的；那一列不在時為 None"""
+            found = self._row_now(piece, row)
+            return found.instrument_id if found is not None else None
+        return Seen(row.instrument_id, now, lambda found: self._say(
+            phrase("library.voice.gone" if found is None else "library.section.other_instrument"),
+        ))
+
     def of_piece(self, opened: Callable[[], PieceView]) -> Seen:
         """打開的那一首：打開的還是它，曲名、樂章與版本都沒變，也一樣有或沒有樂器表
 

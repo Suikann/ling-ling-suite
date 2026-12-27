@@ -86,12 +86,22 @@ class SheetEditor(QObject):
             words = phrase("library.voice.removed" if voice.missing else "library.voice.removed.with_score", name=voice.name)
         self.do(lambda: self._core.remove_voice(part_id), lambda _done: self._window.say(words, undoable=True))
 
-    def _move(self, part_id: str, follows: str, section: str):
-        """換位置；過了界線時說換到哪一組"""
-        voice = self._voices.rows.voice(part_id)
-        self.do(
-            lambda: self._core.move_voice(part_id, follows, section), lambda pieces: self._tell_section(voice, section, pieces),
-        )
+    def _move(self, voice: VoiceEntry, follows: str, section: str):
+        """換位置；過了界線時說換到哪一組。拖著的時候別處把它改成別種樂器的不動：會替另一種換組
+
+        Args:
+            voice: 拿起來時看到的那一列
+            follows: 移到哪個聲部後面；最前面是空字串
+            section: 放在哪個聲部組
+        """
+        def move():
+            """還是同一種樂器；名稱照現在的說"""
+            now = self._voices.rows.voice(voice.part_id)
+            self.do(
+                lambda: self._core.move_voice(voice.part_id, follows, section),
+                lambda pieces: self._tell_section(now, section, pieces),
+            )
+        self._sight.of_instrument(self._voices.piece, voice).only(move)()
 
     def _set_section(self, part_id: str, section: str):
         """換聲部組"""
@@ -100,12 +110,16 @@ class SheetEditor(QObject):
             lambda: self._core.set_section(part_id, section), lambda pieces: self._tell_section(voice, section, pieces),
         )
 
-    def _group(self, part_id: str, section: str):
-        """在看譜那一欄選了聲部組；人看著的那個聲部剛被別台刪掉、換成下一個時不選"""
+    def _group(self, voice: VoiceEntry, section: str):
+        """在看譜那一欄選了聲部組；人看著的那個聲部剛被別台刪掉、換成下一個，或改成別種樂器時不選
+
+        Args:
+            voice: 打開選單時看到的那一列
+            section: 選了哪個聲部組
+        """
         if self._voices.rows.is_meant():
-            self._set_section(part_id, section)
-        else:
-            self._voices.pick(part_id)  # 選單回到還沒選
+            self._sight.of_instrument(self._voices.piece, voice).only(self._set_section)(voice.part_id, section)
+        self._voices.pick(self._voices.voice().part_id)  # 沒有換的，選單回到還沒選
 
     def _tell_section(self, voice: VoiceEntry, section: str, pieces: int):
         """說這種樂器換到哪一組、有幾首一起換；沒有換組（pieces 是 0）時不說話
@@ -142,9 +156,8 @@ class SheetEditor(QObject):
         if voice.is_combined:
             open_menu(rows, place, [(phrase("library.combined.remove"), remove)], seen)
             return
-        sections = [
-            item(section_label(section), self._set_section, section) for section in piece.sections if section != voice.section
-        ]
+        regroup = self._sight.of_instrument(piece, voice).only(self._set_section)
+        sections = [item(section_label(section), regroup, section) for section in piece.sections if section != voice.section]
         open_menu(rows, place, [
             item(phrase("library.voice.rename"), rows.edit_cell, Cell.NAME),
             item(phrase("library.voice.recount"), rows.edit_cell, Cell.PEOPLE),

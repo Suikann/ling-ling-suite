@@ -19,7 +19,8 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QWidget
 
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_steps import Spot
-from core.constants import LOCALE_EN
+from core.constants import LOCALE_EN, OrchestraType
+from core.instrument_edits import InstrumentField
 from core.locale import get_locale, t
 from core.models import Headcount
 from services.catalog_core import Travelled
@@ -152,6 +153,10 @@ class SheetTestCase(AppWindowTestCase):
         self.assertEqual(menu.activeAction().text(), words)
         QTest.keyClick(menu, Qt.Key_Return)
         self.settle()
+
+    def part_id(self, window, voice: str) -> str:
+        """打開的這一首的一個聲部：分譜的編號"""
+        return next(each.part_id for each in window._catalog._voices.piece.voices if each.name == voice)
 
     def pick_section(self, section: str):
         """在打開的選單選「換到聲部組」裡的一組"""
@@ -808,6 +813,44 @@ class TestChosenVoiceGone(SheetTestCase):
         self.assertEqual(self.sheet(window), "吹管 梆笛 人聲")
 
 
+    def test_a_section_is_not_set_for_what_it_has_become(self):
+        """選單開著時別處把那一列改成別種樂器：聲部組跟著樂器、全社團共用，不替另一種換組；只改了全名的還是同一種，照樣換"""
+        window = self.opened("梆笛", "琵琶", "口白", "人聲")
+        window.resize(1400, 800)
+        self.settle()
+        core = self.catalogs.core
+        self.menu(window, "琵琶")
+        core.rename_voice(self.part_id(window, "琵琶"), "三角鐵")
+        self.settle()
+        self.pick_section("拉弦")
+        self.assertEqual(self.told(window), "這個聲部剛剛改成別種樂器，沒有動它")
+        self.assertEqual(core.view.book.section_of("三角鐵", OrchestraType.CHINESE), "")
+        self.menu(window, "梆笛")
+        core.set_instrument(core.view.book.instrument_of("梆笛"), InstrumentField.NAME, "小笛")
+        self.settle()
+        self.pick_section("拉弦")
+        self.assertEqual(core.view.book.section_of("梆笛", OrchestraType.CHINESE), "拉弦")
+
+    def test_the_section_beside_the_score_is_for_what_was_seen(self):
+        """看譜那一欄的選單開著時改成別種樂器也一樣"""
+        window = self.opened("梆笛", "口白")
+        window.resize(1400, 800)
+        self.click_words(window, "樂器表", "口白")
+        self.settle()
+        core = self.catalogs.core
+        choice = next(each for each in window.findChildren(Choice) if each.accessibleName() == "聲部組" and each.isVisible())
+        choice.showPopup()
+        self.settle()
+        core.rename_voice(self.part_id(window, "口白"), "人聲")
+        self.settle()
+        choice.view().setCurrentIndex(choice.model().index(choice.findText("拉弦"), 0))
+        QTest.keyClick(choice.view(), Qt.Key_Return)
+        self.settle()
+        self.assertEqual(self.told(window), "這個聲部剛剛改成別種樂器，沒有動它")
+        self.assertEqual([core.view.book.section_of(name, OrchestraType.CHINESE) for name in ("口白", "人聲")], ["", ""])
+        self.assertEqual(choice.currentText(), "未設定")
+
+
 class TestMoving(SheetTestCase):
     """拖動與鍵盤都能換位置"""
 
@@ -844,6 +887,29 @@ class TestMoving(SheetTestCase):
         self.assertEqual(self.chosen(window), "梆笛")
         self.click(window, "復原")
         self.assertEqual(self.sheet(window), "吹管 梆笛 曲笛 新笛｜拉弦 高胡")
+
+    def test_dragging_what_has_become_another_instrument_moves_nothing(self):
+        """拖過界線會替那種樂器換組，全社團一起換：拖著的時候別處改成別種樂器就不動；改的是全名，還是同一種，照樣換"""
+        window = self.opened("梆笛", "琵琶", "二胡")
+        core = self.catalogs.core
+        for change, told, section in (
+            (lambda: core.set_instrument(core.view.book.instrument_of("琵琶"), InstrumentField.NAME, "批把"), "「批把」換到拉弦了", "拉弦"),
+            (lambda: core.rename_voice(self.part_id(window, "琵琶"), "三角鐵"), "這個聲部剛剛改成別種樂器，沒有動它", "彈撥"),
+        ):
+            with self.subTest(told=told):
+                self.drag(window, "琵琶", "二胡", let_go=False)
+                change()
+                self.settle()
+                drawn = self.drawn_list(window, "樂器表")
+                self.mouse(drawn, QEvent.MouseButtonRelease, drawn._pointer.toPoint(), Qt.NoButton)
+                self.settle()
+                self.assertEqual(self.told(window), told)
+                self.assertEqual(core.view.book.section_of("琵琶", OrchestraType.CHINESE), section)
+                self.assertEqual(core.view.book.section_of("三角鐵", OrchestraType.CHINESE), "")
+                while [voice.name for voice in window._catalog._voices.piece.voices] != ["梆笛", "琵琶", "二胡"] or \
+                        core.view.book.section_of("琵琶", OrchestraType.CHINESE) != "彈撥":
+                    core.undo()
+                    self.settle()
 
     def test_dragging_past_a_line_changes_the_section_and_says_how_many_pieces(self):
         self.piece("春江花月夜", "二胡", "琵琶")

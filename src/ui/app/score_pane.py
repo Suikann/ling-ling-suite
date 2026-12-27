@@ -26,9 +26,6 @@ from ui.app.score_view import ScoreView
 from ui.app.seen import Seen
 from ui.app.voice_rows import voice_words
 
-# 還沒分組的
-_UNSET = ""
-
 
 @dataclass(frozen=True)
 class Tool:
@@ -75,7 +72,7 @@ class _Old(NamedTuple):
 class ScorePane(QWidget):
     """看譜那一欄"""
 
-    grouped = Signal(str, str)  # 人替還沒分組的樂器選了聲部組：分譜的編號，聲部組
+    grouped = Signal(object, str)  # 人替還沒分組的樂器選了聲部組：打開選單時看到的那一列（VoiceEntry），聲部組
     cutting = Signal(object)    # 按了「切譜」：樂器表的這一列（VoiceEntry）
     restoring = Signal(object)  # 看過以前的譜，按了「換回以前的」：ThrownEntry
     showing = Signal(object, str)  # 照樂器表的這一列（VoiceEntry）重寫好了，與它的譜在這台電腦的哪裡（沒有時是空字串）
@@ -116,8 +113,8 @@ class ScorePane(QWidget):
         self._fold = PushButton(phrase("score.hide"), fold, icon_name="panel")
         self._fold.setFocusPolicy(Qt.TabFocus)  # 滑鼠點了不搶，樂器表的上下鍵照樣能用
         self._ungrouped = Text(phrase("score.ungrouped"), "muted")
-        self._group = Choice(phrase("library.section"), ((_UNSET, phrase("library.section.unset")),), _UNSET)
-        self._group.chosen.connect(lambda section: self.grouped.emit(self._voice.part_id, section))
+        self._group = Choice(phrase("library.section"), ((None, phrase("library.section.unset")),), None)
+        self._group.chosen.connect(lambda chosen: self.grouped.emit(*chosen))
         self._view = ScoreView(phrase("score.view"), drawer)
         self._view.opened.connect(self.tell_pages)
         self._view.failed.connect(self._tell_unreadable)
@@ -178,9 +175,10 @@ class ScorePane(QWidget):
             self._is_comparing = False
         self._voice = voice
         self._name.set_words(voice_words(voice))
-        self._group.offer([(_UNSET, phrase("library.section.unset")), *(
-            (section, section_label(section)) for section in sections
-        )], _UNSET)
+        # 選項記著是哪一列：選單開著時背後換了，選到的還是人看到的那一列
+        self._group.offer([(None, phrase("library.section.unset")), *(
+            ((voice, section), section_label(section)) for section in sections
+        )], None)
         path = self._present = "" if voice.missing else self._path_of(voice.md5)
         self._is_here = bool(path)
         self._cut.set_kind("main" if voice.is_combined else "plain")  # 還沒切的合併譜，切譜就是這時該做的事
