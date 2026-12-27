@@ -11,7 +11,7 @@ core/catalog_models.py 的資料模型，標題列與空列略過。沒有自己
     for row, part in numbered_models(rows, SHEET_PARTS, Part): ...   # row 是從 1 起算的列號
 """
 from dataclasses import fields
-from typing import Dict, Iterable, List, Mapping, Sequence, Tuple, Type, TypeVar
+from typing import Collection, Dict, Iterable, List, Mapping, Sequence, Tuple, Type, TypeVar
 
 from core.catalog_constants import CORE_SETTINGS, SHEET_CLUB_SETTINGS, SHEET_HEADERS
 from core.catalog_numbering import has_content, is_numbered, row_ids
@@ -50,6 +50,23 @@ def numbered_models(rows: Sequence[Sequence[str]], sheet: str, model_class: Type
     return [
         (row, model_class(**{name: value for name, value in record.items() if name in names}))
         for row, record in numbered_records(rows, sheet)
+    ]
+
+
+def models_where(
+    rows: Sequence[Sequence[str]], sheet: str, model_class: Type[T], column: str, values: Collection[str],
+) -> List[Tuple[int, T]]:
+    """numbered_models，只要 column 是 values 其中一個的列：先看那一欄再轉，一張幾百列、只找一列時不必每一列都轉"""
+    place = SHEET_HEADERS[sheet].index(column)
+    ids = row_ids(rows, sheet)
+    chosen = [
+        index for index, row in enumerate(rows) if index > 0 and has_content(row)
+        and (ids[index] if place == 0 else row[place] if place < len(row) else "") in values
+    ]
+    names = [(name, i) for i, name in enumerate(SHEET_HEADERS[sheet]) if i > 0 and name in {each.name for each in fields(model_class)}]
+    return [
+        (index + 1, model_class(id=ids[index], **{name: rows[index][i] if i < len(rows[index]) else "" for name, i in names}))
+        for index in chosen
     ]
 
 

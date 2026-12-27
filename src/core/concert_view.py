@@ -20,14 +20,15 @@ from core.catalog_constants import (
     SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
 from core.catalog_display import composer_name
-from core.catalog_models import Composer, Concert, ConcertHeadcount, Edition, Movement, Part, Performance, Piece, is_true, sort_order_key
-from core.catalog_register import active_edition
+from core.catalog_models import (
+    Composer, Concert, ConcertHeadcount, Edition, Movement, Part, Performance, Piece, edition_played, is_true, sort_order_key,
+)
 from core.catalog_rows import Rows, model_of, models_of
-from core.catalog_voices import EditionVoices, part_headcount
+from core.catalog_voices import EditionVoices
 from core.models import Headcount
 from core.movement_names import movement_numeral, movement_title
-from core.program import Played, item_text, items_of, program_text
-from core.stage_headcounts import StageVoice, needed, stage_voices
+from core.program import Played, conductor_of, item_text, items_of, program_text, soloist_of
+from core.stage_headcounts import StageVoice, chosen_headcounts, needed, stage_voices
 from core.typed_date import day_of
 
 
@@ -57,14 +58,10 @@ class ProgramRow(Played):
 
     Attributes:
         id: 演出紀錄的編號
-        conductor: 指揮
-        soloist: 獨奏
         is_sent: 譜在華夏上
         is_gone: 曲目已經從譜庫刪掉，曲名是刪的時候叫什麼
     """
     id: str = ""
-    conductor: str = ""
-    soloist: str = ""
     is_sent: bool = False
     is_gone: bool = False
 
@@ -98,12 +95,12 @@ class ProgramItem:
     @property
     def conductor(self) -> str:
         """指揮，一項一個"""
-        return next((row.conductor for row in self.rows if row.conductor), "")
+        return conductor_of(self.rows)
 
     @property
     def soloist(self) -> str:
         """獨奏，一項一個"""
-        return next((row.soloist for row in self.rows if row.soloist), "")
+        return soloist_of(self.rows)
 
 
 @dataclass(frozen=True)
@@ -239,28 +236,35 @@ class ConcertsView:
         piece = model_of(piece_row, Piece) if piece_row else Piece(title=performance.piece_title)
         movement_row = self._rows[SHEET_MOVEMENTS].get(performance.movement_id)
         movement = model_of(movement_row, Movement) if movement_row else Movement(name=performance.movement_title)
+        edition = edition_played(performance.edition_id, piece, self._editions.get(piece.id, ())) if piece_row else None
         return ProgramRow(
-            performance.piece_id, performance.edition_id, performance.movement_id, piece.title.strip(), piece.form.strip(),
-            composer_name(piece, self._composers), movement_numeral(movement.movement_number), movement.name.strip(),
-            performance.id, performance.conductor.strip(), performance.soloist.strip(), bool(performance.huaxia_piece_id.strip()),
-            piece_row is None,
+            performance.piece_id, edition.id if edition else performance.edition_id, performance.movement_id, piece.title.strip(),
+            piece.form.strip(), composer_name(piece, self._composers), movement_numeral(movement.movement_number), movement.name.strip(),
+            performance.conductor.strip(), performance.soloist.strip(), id=performance.id,
+            is_sent=bool(performance.huaxia_piece_id.strip()), is_gone=piece_row is None,
         )
 
+    @cached_property
+    def _editions(self) -> Mapping[str, List[Edition]]:
+        """曲目的編號 → 它的版本"""
+        found: Dict[str, List[Edition]] = {}
+        for each in models_of(self._rows[SHEET_EDITIONS].values(), Edition):
+            found.setdefault(each.piece_id, []).append(each)
+        return found
+
+    @cached_property
+    def _chosen(self) -> Mapping[str, Mapping[str, Headcount]]:
+        """每一場另外設的人數（chosen_headcounts）"""
+        return chosen_headcounts(models_of(self._rows[SHEET_CONCERT_HEADCOUNTS].values(), ConcertHeadcount))
+
     def _voices(self, row: ProgramRow) -> Tuple[StageVoice, ...]:
-        """一首在這場的聲部；它的版本已經不在時看使用中的版本"""
-        editions = models_of((each for each in self._rows[SHEET_EDITIONS].values() if each["piece_id"] == row.piece_id), Edition)
-        piece = model_of(self._rows[SHEET_PIECES][row.piece_id], Piece)
-        edition = next((each for each in editions if each.id == row.edition_id), None) or active_edition(piece, editions)
-        if edition is None:
+        """一首在這場的聲部"""
+        if not row.edition_id:
             return ()
-        parts = models_of((each for each in self._rows[SHEET_PARTS].values() if each["edition_id"] == edition.id), Part)
+        parts = models_of((each for each in self._rows[SHEET_PARTS].values() if each["edition_id"] == row.edition_id), Part)
         movements = models_of((each for each in self._rows[SHEET_MOVEMENTS].values() if each["piece_id"] == row.piece_id), Movement)
-        chosen = {
-            each.part_id: count
-            for each in models_of(self._rows[SHEET_CONCERT_HEADCOUNTS].values(), ConcertHeadcount)
-            if each.performance_id == row.id and (count := part_headcount(each)) != Headcount()
-        }
-        return stage_voices(EditionVoices(list(enumerate(parts, start=1)), movements), edition.id, row.movement_id, chosen)
+        voices = EditionVoices(list(enumerate(parts, start=1)), movements)
+        return stage_voices(voices, row.edition_id, row.movement_id, self._chosen.get(row.id, {}))
 
 
 def _entry(concert: Concert) -> ConcertEntry:

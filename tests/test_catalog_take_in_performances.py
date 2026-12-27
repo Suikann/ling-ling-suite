@@ -249,6 +249,24 @@ class TestConcerts(PerformancesTestCase):
         self.open()
         self.assertEqual((self.order()[0], self.is_red("s5", "節目序")), (("s5", "1"), True))
 
+    def test_moved_later_it_goes_after_the_one_that_had_the_number(self):
+        """1 到 4 的第 1 首改成 3，就要是第 3 首"""
+        for typed, order in (("3", ["s3", "s4", "s1", "s5"]), ("4", ["s3", "s4", "s5", "s1"]), ("2", ["s3", "s1", "s4", "s5"])):
+            with self.subTest(typed=typed):
+                self.setUp()
+                self.write("s1", 節目序=typed)
+                self.open()
+                self.assertEqual(self.order(), [(row, str(place)) for place, row in enumerate(order, start=1)])
+
+    def test_the_conductor_typed_on_one_item_never_changes_the_next(self):
+        """中間隔著一首時是兩項；那一首移走、連在一起了，各自的還在"""
+        for cells in ({"s1": {"節目序": "2"}}, {"s3": {"指揮": "甲指揮"}, "s5": {"指揮": "乙指揮"}}, {"s1": {"節目序": "4"}}):
+            for row, typed in cells.items():
+                self.write(row, **typed)
+            self.open()
+        self.assertEqual([row for row, _place in self.order()], ["s3", "s4", "s5", "s1"])
+        self.assertEqual([self.kept(row)["conductor"] for row in ("s3", "s4", "s5")], ["甲指揮", "乙指揮", "乙指揮"])
+
     def test_headcounts_are_taken_in_for_that_concert_only(self):
         self.write("s1", 這場人數="梆笛不用，二胡 I 8")
         self.open()

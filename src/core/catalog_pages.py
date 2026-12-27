@@ -41,16 +41,16 @@ from core.catalog_durations import PieceDurations
 from core.catalog_headers import in_language, other_language
 from core.catalog_list import edition_instrumentation, last_performed
 from core.catalog_models import (
-    Composer, Concert, ConcertHeadcount, Duration, Edition, Instrument, Loan, Movement, Part, Performance, Piece, is_true, sort_order_key,
+    Composer, Concert, ConcertHeadcount, Duration, Edition, Instrument, Loan, Movement, Part, Performance, Piece, edition_played,
+    is_true, sort_order_key,
 )
 from core.catalog_numbering import is_numbered
 from core.catalog_performances import dated
-from core.catalog_register import active_edition
 from core.catalog_rows import numbered_models, read_models
 from core.catalog_voices import EditionVoices, PlaceParts, part_headcount
 from core.locale import t_in
-from core.models import Headcount, format_duration
-from core.stage_headcounts import StageVoice, headcounts_text, stage_voices
+from core.models import format_duration
+from core.stage_headcounts import StageVoice, chosen_headcounts, headcounts_text, stage_voices
 
 # 編號欄的鍵：每一頁都有，藏在主要那一欄後面
 ID_COLUMN = "id"
@@ -182,10 +182,7 @@ class CatalogContent:
         self.performances = [record for record in performances if is_numbered(record.id)]
         self.last_performed = last_performed(performances, today)
         # 演出紀錄的編號 → 分譜的編號 → 這場幾個人
-        self.stage_headcounts: Dict[str, Dict[str, Headcount]] = {}
-        for each in models(SHEET_CONCERT_HEADCOUNTS, ConcertHeadcount):
-            if (count := part_headcount(each)) != Headcount():
-                self.stage_headcounts.setdefault(each.performance_id, {})[each.part_id] = count
+        self.stage_headcounts = chosen_headcounts(models(SHEET_CONCERT_HEADCOUNTS, ConcertHeadcount))
         self.loans = [loan for loan in models(SHEET_LOANS, Loan) if is_numbered(loan.id)]
         self.instruments = [instrument for instrument in models(SHEET_INSTRUMENTS, Instrument) if is_numbered(instrument.id)]
         self.durations = PieceDurations(
@@ -194,9 +191,8 @@ class CatalogContent:
 
     def edition_of(self, performance: Performance) -> str:
         """一筆演出演的是哪個版本（編號）；它的版本已經不在時是使用中的版本，沒有版本時為空字串"""
-        editions = self.editions_of.get(performance.piece_id, [])
         piece = self._known_pieces.get(performance.piece_id, Piece())
-        edition = next((each for each in editions if each.id == performance.edition_id), None) or active_edition(piece, editions)
+        edition = edition_played(performance.edition_id, piece, self.editions_of.get(performance.piece_id, []))
         return edition.id if edition else ""
 
     def stage_voices(self, performance: Performance) -> Tuple[StageVoice, ...]:

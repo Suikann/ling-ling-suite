@@ -5,6 +5,7 @@
 import os
 import sys
 import unittest
+from dataclasses import replace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -36,6 +37,16 @@ class TestItems(unittest.TestCase):
         self.assertEqual(len(items_of([spring("Ⅰ"), spring("Ⅱ", edition="e2")])), 2)
         self.assertEqual(len(items_of([whole("望春風"), whole("望春風")])), 2)
         self.assertEqual(len(items_of([whole("春天"), spring("Ⅰ")])), 2)
+
+    def test_two_conductors_or_soloists_are_two_items_and_a_blank_goes_with_either(self):
+        for column in ("conductor", "soloist"):
+            with self.subTest(column=column):
+                program = [replace(spring(number), **{column: name}) for number, name in (("Ⅰ", "王"), ("Ⅲ", ""), ("Ⅳ", "李"), ("Ⅴ", ""))]
+                self.assertEqual([len(item) for item in items_of(program)], [2, 2])
+
+    def test_a_movement_played_again_right_away_is_an_encore_of_its_own(self):
+        program = [spring("Ⅰ"), spring("Ⅳ"), spring("Ⅳ")]
+        self.assertEqual([len(item) for item in items_of(program)], [2, 1])
 
     def test_pieces_no_longer_in_the_library_stay_apart(self):
         gone = Played("", "", "", "")

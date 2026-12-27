@@ -8,8 +8,9 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_CONCERT_HEADCOUNTS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES
+from core.catalog_constants import SHEET_CONCERT_HEADCOUNTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES
 from core.catalog_steps import Area
+from core.concerts import Pick
 from core.models import Headcount
 from core.score_edits import OnHuaXia
 from core.voice_edits import NotThere
@@ -77,6 +78,15 @@ class ConcertCase(CoreTestCase):
         """一首在這場的（聲部、這場人數、是不是改過）"""
         return [(voice.name, voice.now.stored_text(), voice.is_changed) for voice in self.core.view.concerts.stage(performance_id).voices]
 
+    def edited(self, performance_id: str, **values: str) -> None:
+        """直接改演出紀錄的一列：發譜會寫的那幾欄還沒有畫面"""
+        def plan(edits):
+            """改那一列"""
+            row = next(row for row, record in _numbered(edits, SHEET_PERFORMANCES) if record["id"] == performance_id)
+            for column, value in values.items():
+                edits.set(SHEET_PERFORMANCES, row, column, value)
+        self.core._change(plan)
+
 
 def _numbered(edits, sheet: str) -> list:
     """一張工作表的（列號，那一列）"""
@@ -134,6 +144,23 @@ class TestConcerts(ConcertCase):
         self.assertEqual(core.view.concerts.concert(gone).items[0].conductor, "客席指揮")
         self.assertEqual(core.undo().spot.concert_id, gone)
 
+    def test_what_it_played_may_be_deleted_before_it_is_taken_back(self):
+        """場次先刪掉、曲目與樂章與聲部也刪掉了，拿回來時照樣指著它們，寫得出叫什麼；它們也拿回來就跟原本一樣"""
+        first, third, _fourth = self.movements()
+        concert_id = self.a_concert(self.breeze, (self.spring, third), self.general)
+        breeze, movement, general = self.rows(concert_id)
+        voice = self.core.view.piece(self.general).voices[1].part_id
+        self.core.set_stage_headcount(general, voice, Headcount(8))
+        before = [(self.program(concert_id), [self.counts(row) for row in (breeze, movement, general)])]
+        self.core.remove_concert(concert_id)
+        for remove, gone in ((self.core.remove_piece, self.breeze), (self.core.remove_movement, third), (self.core.remove_voice, voice)):
+            remove(gone)
+        self.core.take_back(next(each.mark for each in self.core.thrown if each.concert_id == concert_id))
+        self.assertEqual(self.program(concert_id), ["《望春風》", "《春天》組曲 3 苗嶺春早", "《將軍令》"])
+        for mark in [each.mark for each in self.core.thrown]:
+            self.core.take_back(mark)
+        self.assertEqual([(self.program(concert_id), [self.counts(row) for row in (breeze, movement, general)])], before)
+
     def test_one_with_scores_on_huaxia_stays(self):
         concert_id = self.a_concert(self.breeze)
         self.edited(self.rows(concert_id)[0], huaxia_piece_id="77")
@@ -143,16 +170,6 @@ class TestConcerts(ConcertCase):
         with self.assertRaises(OnHuaXia):
             self.core.remove_from_program(self.rows(concert_id))
         self.assertTrue(self.core.view.concerts.concert(concert_id).is_on_huaxia)
-
-    def edited(self, performance_id: str, **values: str) -> None:
-        """發譜會寫的那幾欄，還沒有畫面"""
-        def plan(edits):
-            """改那一列"""
-            row = next(row for row, record in _numbered(edits, SHEET_PERFORMANCES) if record["id"] == performance_id)
-            for column, value in values.items():
-                edits.set(SHEET_PERFORMANCES, row, column, value)
-        self.core._change(plan)
-
 
 class TestProgram(ConcertCase):
     """曲目單"""
@@ -199,6 +216,55 @@ class TestProgram(ConcertCase):
         self.core.move_in_program([added], three)
         self.assertEqual(self.core.view.concerts.stage(added).row.conductor, "客席指揮")
 
+    def test_dragging_past_never_takes_what_the_other_item_says(self):
+        """中間的一首拖走、又拖回來：前後兩項暫時連起來，各自的指揮都還在"""
+        first, third, fourth = self.movements()
+        concert_id = self.a_concert((self.spring, first), (self.spring, third), self.breeze, (self.spring, fourth))
+        one, three, breeze, four = self.rows(concert_id)
+        self.core.set_credits(one, conductor="甲指揮")
+        self.core.set_credits(four, conductor="乙指揮", soloist="高胡獨奏")
+        before = self.credits(concert_id)
+        self.core.move_in_program([breeze], four)
+        self.assertEqual(self.credits(concert_id), [
+            ("《春天》組曲 Ⅰ、Ⅲ", "甲指揮", ""), ("《春天》組曲 Ⅳ", "乙指揮", "高胡獨奏"), ("《望春風》", "", ""),
+        ])
+        self.core.move_in_program([breeze], three)
+        self.assertEqual(self.credits(concert_id), before)
+        self.core.remove_from_program([breeze])
+        self.core.set_credits(four, conductor="甲指揮")  # 改成同一位就連成一項，空白的補上
+        self.assertEqual(self.credits(concert_id), [("《春天》組曲 Ⅰ、Ⅲ、Ⅳ", "甲指揮", "高胡獨奏")])
+        self.assertEqual({row.soloist for row in self.core.view.concerts.concert(concert_id).rows}, {"高胡獨奏"})
+
+    def credits(self, concert_id: str) -> list:
+        """每一項的（寫法、指揮、獨奏）"""
+        return [(item.text, item.conductor, item.soloist) for item in self.core.view.concerts.concert(concert_id).items]
+
+    def test_a_row_without_an_edition_goes_with_the_ones_of_the_active_edition(self):
+        """試算表上加的列可以不寫版本"""
+        first, third, fourth = self.movements()
+        concert_id = self.a_concert((self.spring, first), (self.spring, third))
+        self.edited(self.rows(concert_id)[1], edition_id="")
+        self.assertEqual(self.program(concert_id), ["《春天》組曲 Ⅰ、Ⅲ"])
+        self.core.set_credits(self.rows(concert_id)[0], conductor="客席指揮")
+        self.assertEqual({row.conductor for row in self.core.view.concerts.concert(concert_id).rows}, {"客席指揮"})
+
+    def test_an_edition_can_be_chosen_and_what_is_gone_is_left_out(self):
+        """從別場複製：演的版本照原本的，已經從譜庫刪掉的說得出是哪一首"""
+        def plan(edits):
+            """多一個版本，不是使用中的"""
+            edits.add(SHEET_EDITIONS, {"id": "other", "piece_id": self.breeze, "edition_label": "社團製譜"})
+        self.core._change(plan)
+        concert_id = self.a_concert()
+        self.core.remove_piece(self.general)
+        added = self.core.add_to_program(concert_id, [
+            Pick(self.breeze, edition_id="other"), Pick(self.general), Pick(self.breeze, edition_id="不在的"),
+        ])
+        self.assertEqual([bool(each) for each in added], [True, False, True])
+        rows = self.core.view.concerts.concert(concert_id).rows
+        active = self.core.view.concerts.stage(added[2]).row.edition_id
+        self.assertEqual([row.edition_id for row in rows], ["other", active])
+        self.assertNotIn(active, ("other", ""))
+
     def test_taking_one_off_leaves_the_library_alone(self):
         concert_id = self.a_concert(self.breeze, self.general)
         before = self.shown(self.core)
@@ -212,8 +278,6 @@ class TestProgram(ConcertCase):
 
     def test_what_is_no_longer_there_is_said(self):
         concert_id = self.a_concert(self.breeze)
-        with self.assertRaises(NotThere):
-            self.core.add_to_program(concert_id, [("不在的", "")])
         with self.assertRaises(NotThere):
             self.core.add_to_program("不在的", [(self.breeze, "")])
         with self.assertRaises(NotThere):
@@ -274,6 +338,16 @@ class TestStageHeadcounts(ConcertCase):
         self.core.undo()
         kept = [{**each, "changed_at": "", "changed_by": ""} for each in self.core._state.rows[SHEET_CONCERT_HEADCOUNTS].values()]
         self.assertEqual(kept, [{**each, "changed_at": "", "changed_by": ""} for each in before])
+
+    def test_a_voice_whose_headcount_says_zero_can_be_left_out(self):
+        """樂譜人數存著單獨的 0：是沒填，不是不用"""
+        voice = self.core.view.piece(self.breeze).voices[2].part_id
+        self.core.set_headcount(voice, Headcount(0))
+        row, = self.rows(self.a_concert(self.breeze))
+        self.assertFalse(self.core.view.concerts.stage(row).voices[2].is_unused)
+        self.core.set_stage_headcount(row, voice, Headcount(0))
+        stage = self.core.view.concerts.stage(row).voices[2]
+        self.assertEqual((stage.is_unused, stage.is_changed), (True, True))
 
     def test_a_voice_without_a_headcount_can_be_left_out(self):
         row = self.rows(self.a_concert(self.breeze))[0]

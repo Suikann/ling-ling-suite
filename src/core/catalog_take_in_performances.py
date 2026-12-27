@@ -20,7 +20,7 @@ from typing import Collection, Dict, List, Mapping, Optional, Sequence, Set, Tup
 from core.catalog_constants import SHEET_CONCERTS, SHEET_PERFORMANCES, PerformanceStatus
 from core.catalog_decisions import UndecidedKind
 from core.catalog_display import movements_named, says_whole
-from core.catalog_models import Concert, Performance
+from core.catalog_models import Concert, Performance, sort_order_key
 from core.catalog_pages import CatalogContent, LinkedText
 from core.catalog_performances import parse_performance_date, parse_performance_status
 from core.catalog_rows import numbered_models, read_models
@@ -28,8 +28,7 @@ from core.catalog_take_in_report import AddedKind
 from core.catalog_take_in_titles import Titles
 from core.catalog_take_in_turn import EditedCell, Groups, NewRow, Turn, pick_one, required_text
 from core.concerts import (
-    SeveralConcerts, add_concert, find_concert, item_with, place_in_concerts, put_stage_headcounts, set_concert, set_credits,
-    settle_program,
+    SeveralConcerts, add_concert, find_concert, items_together, place_in_concerts, put_stage_headcounts, set_concert, settle_program,
 )
 from core.locale import phrase, t
 from core.stage_headcounts import read_headcounts
@@ -72,8 +71,10 @@ def take_performances(turn: Turn) -> None:
     registered = _register_performances(turn, titles, turn.added(readers, ("piece",)))
     touched |= {*other_voices, *registered}
     after = _performances(turn)
-    for concert_id in dict.fromkeys(after[row_id].concert_id for row_id in touched):
-        settle_program(turn.edits, concert_id, touched)
+    later = {row_id for row_id in touched if there.is_later(after[row_id])}
+    credited = {owner for owner, key in groups if key in _ITEM_FIELDS}
+    for concert_id in dict.fromkeys(after[row_id].concert_id for row_id in (*touched, *credited)):
+        settle_program(turn.edits, concert_id, touched, later)
     turn.edits.show_changes()
     turn.ask_about_missing()
     content = CatalogContent(turn.edits.tables, turn.edits.locale)
@@ -110,7 +111,7 @@ class _Before:
         Args:
             turn: 這次收進；每一筆演出紀錄都有場次了
         """
-        self.performances, self._turn = _performances(turn), turn
+        self.performances, self.items = _performances(turn), items_together(turn.edits)
         self.concerts = {each.id: each for each in read_models(turn.edits.tables.get(SHEET_CONCERTS, []), SHEET_CONCERTS, Concert)}
 
     def is_unfilled(self, concert_id: str) -> bool:
@@ -118,13 +119,20 @@ class _Before:
         concert = self.concerts.get(concert_id, Concert())
         return not (concert.name.strip() or concert.date.strip())
 
+    def is_later(self, performance: Performance) -> bool:
+        """在同一場往後移了"""
+        before = self.performances.get(performance.id)
+        return before is not None and before.concert_id == performance.concert_id and (
+            sort_order_key(performance.program_order) > sort_order_key(before.program_order)
+        )
+
     def owner_of(self, edit: EditedCell) -> str:
         """這一格是誰的：那一場、曲目單的那一項（以它的第一列認），或那一列自己"""
         performance = self.performances[edit.row.id]
         if edit.column.key in _CONCERT_FIELDS and not self.is_unfilled(performance.concert_id):
             return performance.concert_id
         if edit.column.key in _ITEM_FIELDS:
-            return item_with(self._turn.edits, performance.id)[0][1].id
+            return self.items[performance.id][0]
         return performance.id
 
 
@@ -142,7 +150,9 @@ def _take_plain(turn: Turn, there: _Before, groups: Groups) -> Set[str]:
         elif key in _CONCERT_FIELDS:
             leaving.setdefault(owner, {})[_CONCERT_FIELDS[key]] = value
         elif key in _ITEM_FIELDS:
-            set_credits(turn.edits, owner, **{_ITEM_FIELDS[key]: value})
+            for row_id in there.items[owner]:
+                if value.strip() != getattr(there.performances[row_id], _ITEM_FIELDS[key]):
+                    turn.edits.set(SHEET_PERFORMANCES, rows[row_id], _ITEM_FIELDS[key], value.strip())
         elif key in _ROW_FIELDS and value != getattr(there.performances[owner], _ROW_FIELDS[key]):
             turn.edits.set(SHEET_PERFORMANCES, rows[owner], _ROW_FIELDS[key], value)
             moved |= {owner} if key == "order" else set()

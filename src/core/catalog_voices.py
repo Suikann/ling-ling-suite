@@ -106,6 +106,12 @@ def part_headcount(part: Union[Part, ConcertHeadcount]) -> Headcount:
     ).normalized()
 
 
+def asked_headcount(part: Part) -> Headcount:
+    """樂譜要求一個聲部幾個人；單獨的 0 是沒填（Headcount.filled），跟空白一樣"""
+    count = part_headcount(part)
+    return count if count.filled else Headcount()
+
+
 def _count(value: str, allow_zero: bool = False) -> Optional[int]:
     """人數欄的值；空白或不是正整數時為 None（allow_zero 時 0 也算一個值）"""
     value = value.strip()

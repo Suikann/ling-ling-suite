@@ -322,12 +322,15 @@ class ConcertsPage(QWidget):
         concert_id = self._concert_id
 
         def added(row_ids):
-            """加好了；加進來的可能跟最後一項連成一項"""
+            """加好了；加進來的可能跟最後一項連成一項。剛被別台從譜庫刪掉的沒有加"""
+            first = next(filter(None, row_ids), "")
             self._is_picking = False
             self.refresh()
-            self._go_to(concert_id, ProgramKey(row_ids[0]))
+            self._go_to(concert_id, ProgramKey(first) if first else self._chosen)
             self.focus_program()
-        self._do(lambda: self._core.add_to_program(concert_id, picks), added, "concerts.piece.missing")
+            if not all(row_ids):
+                self._window.say(phrase("concerts.piece.missing"))
+        self._do(lambda: self._core.add_to_program(concert_id, picks), added)
 
     # --- 這一首 ---
 
@@ -449,5 +452,5 @@ def _picks_in(concert: ConcertView, pieces: Sequence[PieceEntry]) -> FrozenSet[P
         concert: 哪一場
         pieces: 譜庫的每一首
     """
-    rows = {(each.piece_id, each.movement_id) for each in concert.rows}
-    return frozenset(rows | {(piece.id, each.id) for piece in pieces if (piece.id, "") in rows for each in piece.movements})
+    rows = {Pick(each.piece_id, each.movement_id) for each in concert.rows}
+    return frozenset(rows | {Pick(piece.id, each.id) for piece in pieces if Pick(piece.id) in rows for each in piece.movements})

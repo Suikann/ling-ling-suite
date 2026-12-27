@@ -6,11 +6,11 @@
 
 使用範例：
     page = PickPage()
-    page.accepted.connect(lambda picks: core.add_to_program(concert_id, picks))    # (曲目, 樂章) 的編號，依曲目清單的先後
+    page.accepted.connect(lambda picks: core.add_to_program(concert_id, picks))    # Pick，依曲目清單的先後
     page.start(view.pieces, taken)
 """
 from dataclasses import dataclass
-from typing import Dict, FrozenSet, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Dict, FrozenSet, List, NamedTuple, Optional, Sequence, Set
 
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QFont
@@ -195,9 +195,9 @@ class PickPage(QWidget):
             whole = _Row(piece, None, state, not free)
             lines.append(Line(PickKey(piece.id, is_suite=bool(piece.movements)), whole, whole.spoken))
             for movement in piece.movements:
-                pick = (piece.id, movement.id)
+                pick = Pick(piece.id, movement.id)
                 each = _Row(piece, movement, pick in self._picked, pick in self._taken)
-                lines.append(Line(PickKey(*pick), each, each.spoken))
+                lines.append(Line(PickKey(piece.id, movement.id), each, each.spoken))
         self.rows.fill(lines)
         self._none.set_words(phrase("library.none_found") if self._pieces else phrase("window.catalog.empty"))
         self._none.setVisible(not lines)
@@ -210,14 +210,14 @@ class PickPage(QWidget):
         piece = next((piece for piece in self._pieces if piece.id == key.piece_id), None)
         if piece is None:
             return
-        picks = {(key.piece_id, key.movement_id)} if not key.is_suite else set(_picks_of(piece))
+        picks = {Pick(key.piece_id, key.movement_id)} if not key.is_suite else set(_picks_of(piece))
         picks -= self._taken
         self._picked = self._picked - picks if picks <= self._picked else self._picked | picks
         self._write()
 
     def _add(self):
         """按了「加入」：依曲目清單的先後，同一首依樂章的先後"""
-        order: List[Tuple[str, str]] = [pick for found in PieceSearch(self._pieces).found() for pick in _picks_of(found.piece)]
+        order = [pick for found in PieceSearch(self._pieces).found() for pick in _picks_of(found.piece)]
         picks = [pick for pick in dict.fromkeys(order) if pick in self._picked]
         if picks:
             self.accepted.emit(picks)
@@ -225,4 +225,4 @@ class PickPage(QWidget):
 
 def _picks_of(piece: PieceEntry) -> List[Pick]:
     """一首挑得到的：每個樂章，沒有分樂章的是整首"""
-    return [(piece.id, movement.id) for movement in piece.movements] or [(piece.id, "")]
+    return [Pick(piece.id, movement.id) for movement in piece.movements] or [Pick(piece.id)]

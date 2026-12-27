@@ -3,7 +3,7 @@
 曲目單：一場演出依序演什麼，節目單上怎麼寫，怎麼換先後
 
 譜庫裡一列記一首曲目，或它的一個樂章（演出紀錄工作表）。同一套連著演的樂章在曲目單上合成一項，「《春天》組曲 Ⅰ、Ⅲ、Ⅳ」；
-合成一項只看先後與是不是同一套，不另外存，所以拆開就變成兩項，連起來又是一項。
+合成一項只看先後、是不是同一套、指揮與獨奏是不是同一位，不另外存，所以拆開就變成兩項，連起來又是一項。
 
 使用範例：
     items = items_of(program)
@@ -28,6 +28,8 @@ class Played:
         composer: 作曲家；沒填時為空字串
         number: 第幾樂章（「Ⅳ」）
         movement: 樂章名稱
+        conductor: 指揮；沒填時為空字串
+        soloist: 獨奏
     """
     piece_id: str
     edition_id: str
@@ -37,24 +39,43 @@ class Played:
     composer: str = ""
     number: str = ""
     movement: str = ""
+    conductor: str = ""
+    soloist: str = ""
 
 
 T = TypeVar("T", bound=Played)
 
 
 def items_of(program: Sequence[T]) -> List[Tuple[T, ...]]:
-    """曲目單的一項一項，依先後：同一套（同一首、同一個版本）連著演的樂章是一項，其他一列一項"""
+    """曲目單的一項一項，依先後：同一套（同一首、同一個版本）連著演的樂章是一項，其他一列一項；版本空白的先換成使用中的再來"""
     items: List[List[T]] = []
     for each in program:
-        last = items[-1][-1] if items else None
-        together = last is not None and each.movement_id and last.movement_id and (
-            (last.piece_id, last.edition_id) == (each.piece_id, each.edition_id)
-        )
-        if together:
+        if items and _goes_with(items[-1], each):
             items[-1].append(each)
         else:
             items.append([each])
     return [tuple(item) for item in items]
+
+
+def _goes_with(item: Sequence[Played], each: Played) -> bool:
+    """接著的一列算不算在這一項：指揮或獨奏寫了不同的人是另一項，這一項已經有的樂章再演一次（安可）也是"""
+    first = item[0]
+    if not (first.movement_id and each.movement_id) or (first.piece_id, first.edition_id) != (each.piece_id, each.edition_id):
+        return False
+    return all(each.movement_id != other.movement_id for other in item) and all(
+        not (theirs and mine) or theirs == mine
+        for theirs, mine in ((conductor_of(item), each.conductor), (soloist_of(item), each.soloist))
+    )
+
+
+def conductor_of(item: Sequence[Played]) -> str:
+    """一項的指揮；都沒填時為空字串"""
+    return next((each.conductor for each in item if each.conductor), "")
+
+
+def soloist_of(item: Sequence[Played]) -> str:
+    """一項的獨奏；都沒填時為空字串"""
+    return next((each.soloist for each in item if each.soloist), "")
 
 
 def item_text(item: Sequence[Played]) -> str:

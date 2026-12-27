@@ -16,10 +16,11 @@
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_headers import in_language
-from core.catalog_voices import EditionVoices, has_file, part_headcount
+from core.catalog_models import ConcertHeadcount
+from core.catalog_voices import EditionVoices, asked_headcount, has_file, part_headcount
 from core.models import Headcount, sum_headcounts
 from core.movement_names import movement_numeral
 
@@ -68,6 +69,15 @@ class StageVoice:
         return self.chosen is not None and self.chosen != self.written
 
 
+def chosen_headcounts(rows: Iterable[ConcertHeadcount]) -> Dict[str, Dict[str, Headcount]]:
+    """這場另外設的人數：演出紀錄的編號 → 分譜的編號 → 幾個人；人數空白的是回到沿用，不在裡面"""
+    found: Dict[str, Dict[str, Headcount]] = {}
+    for each in rows:
+        if (count := part_headcount(each)) != Headcount():
+            found.setdefault(each.performance_id, {})[each.part_id] = count
+    return found
+
+
 def stage_voices(
     voices: EditionVoices, edition_id: str, movement_id: str, chosen: Mapping[str, Headcount],
 ) -> Tuple[StageVoice, ...]:
@@ -86,7 +96,7 @@ def stage_voices(
         places = [place for place in places if place.movement_id == movement_id]
     return tuple(
         StageVoice(
-            part.id, part.instrument_name.strip(), part_headcount(part), chosen.get(part.id),
+            part.id, part.instrument_name.strip(), asked_headcount(part), chosen.get(part.id),
             (movement_numeral(place.movement.movement_number) or place.movement.name.strip()) if len(places) > 1 else "",
             number, not has_file(part),
         )

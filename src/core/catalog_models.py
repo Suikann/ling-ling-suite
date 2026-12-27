@@ -96,6 +96,17 @@ def active_edition(piece: Piece, editions: Sequence[Edition]) -> Optional[Editio
     return next((e for e in editions if e.id == piece.active_edition_id), editions[0] if editions else None)
 
 
+def edition_played(edition_id: str, piece: Piece, editions: Sequence[Edition]) -> Optional[Edition]:
+    """一筆演出演的是哪個版本：記的那一個，沒寫或已經不在時是使用中的版本；沒有版本時為 None
+
+    Args:
+        edition_id: 演出紀錄記的版本
+        piece: 曲目
+        editions: 這首曲目的版本，依工作表的順序
+    """
+    return next((each for each in editions if each.id == edition_id), None) or active_edition(piece, editions)
+
+
 @dataclass(frozen=True)
 class EditionFields:
     """新建版本時填的欄位，也是替原本沒有名稱的版本補上的：版本名稱（寫進版本標籤欄）、出版社、年份"""
