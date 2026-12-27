@@ -26,6 +26,7 @@ from core.catalog_models import Composer
 from core.catalog_rows import Row, Rows
 from core.catalog_trees import loose_rows, with_a_place
 from core.catalog_unsent import acknowledged, taken_back
+from core.concert_older_dates import with_older_dates
 from core.movement_folders import COLUMN as MOVEMENT_FOLDERS
 
 
@@ -75,6 +76,7 @@ def reconciled(
     rows = with_shared_composers(base, rows, remote)
     both = _with_used_composers(merged(base, rows, remote, loose_rows(remote, rows)), base, rows, remote)
     both = replace(both, rows=with_gone_titles(both.rows, (base, rows, remote), locale))  # 一台刪掉、另一台同時排進演出的
+    both = replace(both, rows=with_older_dates(base, remote, both.rows))
     found = as_first_seen(both.conflicts, conflicts)
     again = with_a_place(asked_again(conflicts, rows, both.rows, found), both.rows)
     return Reconciled(replace(both, conflicts=(*found, *again)), _with_merged_folders(rows, base, both.rows), base, remote)

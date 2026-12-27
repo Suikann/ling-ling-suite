@@ -148,7 +148,7 @@ def add_typed_concert(edits: SheetEdits, name: str, date: str, venue: str, perfo
     if name.strip() or date.strip():
         return edits.add(SHEET_CONCERTS, known)
     used = {each.id for each in read_models(edits.tables.get(SHEET_CONCERTS, []), SHEET_CONCERTS, Concert)}
-    return edits.add(SHEET_CONCERTS, {"id": _placed_id(("", text_key(venue)), used), **known})
+    return edits.add(SHEET_CONCERTS, {"id": placed_id(("", text_key(venue)), used), **known})
 
 
 def is_unfilled(concert: Concert) -> bool:
@@ -365,7 +365,7 @@ def place_in_concerts(edits: SheetEdits) -> None:
         if place not in known:
             first, day = listed[0][1], day_of(listed[0][1].performance_date)
             known[place] = edits.add(SHEET_CONCERTS, {
-                "id": _placed_id(place, used), "date": day.isoformat() if day else first.performance_date.strip(),
+                "id": placed_id(place, used), "date": day.isoformat() if day else first.performance_date.strip(),
                 "venue": first.venue.strip(), "notes": _cancelled_note(edits, [each for _row, each in listed]),
             })
             used.add(known[place])
@@ -386,7 +386,7 @@ def _cancelled_note(edits: SheetEdits, performances: Sequence[Performance]) -> s
     return in_language(("：", ": "), edits.locale).join((words, in_language(("、", ", "), edits.locale).join(names))) if names else words
 
 
-def _placed_id(place: Tuple[str, str], used: Collection[str]) -> str:
+def placed_id(place: Tuple[str, str], used: Collection[str]) -> str:
     """由日期與場地（when_and_where）算出來的編號；已經有別場在用時再算一個"""
     return next(each for each in (_made_id(*place, *again) for again in _tries()) if each not in used)
 

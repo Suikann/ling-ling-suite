@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_CONCERTS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE
+from core.catalog_constants import SHEET_CONCERTS, SHEET_HEADERS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from services.catalog_core import CatalogCore
 from tests.catalog_core_case import GoogleCoreTestCase
@@ -124,6 +124,39 @@ class TestTwoComputers(GoogleCoreTestCase):
             ("2001-01-01", "中山堂", 1), ("六月初", "", 1), ("", "", 2),
         ])
         self.assertEqual(len(self.sheets.rows(SHEET_CONCERTS)), 1 + 7)
+
+    def typed_by_an_older_one(self, row_id: str, **cells: str) -> None:
+        """還沒更新的那台在演出紀錄上改了一列：只認得原本的十欄"""
+        rows = self.sheets.rows(SHEET_PERFORMANCES)
+        number = next(n for n, row in enumerate(rows, start=1) if row[0] == row_id)
+        for column, value in cells.items():
+            place = chr(ord("A") + SHEET_HEADERS[SHEET_PERFORMANCES].index(column))
+            self.sheets.set_cell(SHEET_PERFORMANCES, f"{place}{number}", value)
+
+    def test_what_an_older_version_changes_comes_in(self):
+        """舊版一列一筆：那一場的每一列都改了就是那一場改了，只改一列的移到別場；兩台新的各收一次也一樣"""
+        here, there = self.started("這台"), self.started("那台")
+        for core in (here, there):
+            core.mark_seen()
+        school = next(entry.id for entry in here.view.concerts.entries if entry.venue == "校內")
+        here.set_concert(school, name="期末公演")
+        self.jobs.advance(60)
+        for row_id in ("9000000a", "9000000b"):
+            self.typed_by_an_older_one(row_id, performance_date="2026/12/13")
+        self.typed_by_an_older_one("9000000e", performance_date="2027-03-01", venue="音樂廳")
+        self.typed_by_an_older_one("90000001", performance_date="2026-12-12", venue="大安森林公園")
+        for core in (here, there, here, there):
+            core.look()
+            self.jobs.advance(60)
+        for core in (here, there):
+            self.assertEqual(self.concerts(core), [
+                ("2027-05-20", "大安森林公園", 1), ("2027-03-01", "音樂廳", 1), ("2026-12-13", "校內", 2),
+                ("2026-12-12", "大安森林公園", 1), ("2026-12-12", "大安森林公園", 1), ("2026-06-01", "實驗劇場", 1),
+                ("六月初", "", 1), ("", "", 1),
+            ])
+            self.assertEqual(core.view.concerts.concert(school).entry.name, "期末公演")
+            self.assert_same_as_google(core)
+        self.assertEqual([entry.date for entry in here.view.concerts.entries if entry.id == school], ["2026-12-13"])
 
 
 if __name__ == "__main__":

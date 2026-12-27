@@ -15,7 +15,9 @@
 from dataclasses import replace
 from typing import Dict, List, NamedTuple, Optional
 
-from core.catalog_constants import CHANGED_ON_SHEET, FILLED_COLUMNS, REGISTER, SHEET_CLUB_SETTINGS, SHEET_PARTS, STAMPS
+from core.catalog_constants import (
+    CHANGED_ON_SHEET, FILLED_COLUMNS, REGISTER, SHEET_CLUB_SETTINGS, SHEET_PARTS, SHEET_PERFORMANCES, STAMPS,
+)
 from core.catalog_rows import Row, Rows
 from core.catalog_steps import Area, RowChange, Spot, Step
 from core.catalog_undo import joined, step_between
@@ -105,6 +107,8 @@ def _typed(change: RowChange) -> Optional[RowChange]:
     if change.is_whole:
         return change
     filled = set(FILLED_COLUMNS[change.sheet])
+    if change.sheet == SHEET_PERFORMANCES:
+        filled |= {"performance_date", "venue"}  # 舊版改的，換到那一場了（core/concert_older_dates.py），那一場另外列
     if change.sheet == SHEET_PARTS and "md5" in change.after:
         filled -= set(REGISTER)
     keys = [key for key in change.after if key not in filled]
