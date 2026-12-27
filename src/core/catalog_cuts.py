@@ -170,7 +170,7 @@ def origin_of(rows: Rows, cuts: Sequence[Cut], part_id: str) -> Origin:
     if not voice:
         last = next((cut for cut in reversed(here) if cut.source == row["md5"]), None)
         others = [cut for cut in here if cut.source != row["md5"] and any(now.get(each) == md5 for each, md5 in cut.results.items())]
-        return Origin(row["md5"], last, is_half=any(_is_since(cut, row) for cut in others), name=row["notes"])
+        return Origin(row["md5"], last, is_half=any(_is_since(cut, row) for cut in others), name=_file_name(row["notes"]))
     # 重切過的有好幾筆，有幾份沒有變：最像現在這個樣子的那一筆，一樣像時是比較後面的
     found = max(
         ((sum(now.get(each) == md5 for each, md5 in cut.results.items()), number, cut)
@@ -368,19 +368,24 @@ def add_combined(edits: SheetEdits, edition_id: str, movement_id: str, md5: str,
     })
 
 
-def combined_labels(title: str, names: Sequence[str]) -> List[str]:
+def _file_name(notes: str) -> str:
+    """合併譜那一列的備註記的檔名；人在那裡寫了別的話時是空字串"""
+    return notes.strip() if notes.strip().lower().endswith(".pdf") else ""
+
+
+def combined_labels(title: str, notes: Sequence[str]) -> List[str]:
     """一處的幾份合併譜各寫什麼才分得出來：檔名去掉曲名；看不出來的寫第幾份。只有一份時不必寫
 
     Args:
         title: 曲名
-        names: 每一份匯入時的檔名
+        notes: 每一份的備註，匯入時記著檔名
     """
-    if len(names) < 2:
-        return [""] * len(names)
-    stems = [os.path.splitext(name)[0].strip() for name in names]
+    if len(notes) < 2:
+        return [""] * len(notes)
+    stems = [os.path.splitext(_file_name(each))[0].strip() for each in notes]
     rests = [(stem[len(title):] if title and stem.startswith(title) else stem).strip(_AROUND) for stem in stems]
     is_told = len(set(rests)) == len(rests) and all(rests)
-    return rests if is_told else [str(number) for number in range(1, len(names) + 1)]
+    return rests if is_told else [str(number) for number in range(1, len(notes) + 1)]
 
 
 # --- 留多久 ---

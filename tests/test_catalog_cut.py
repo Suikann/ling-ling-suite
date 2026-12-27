@@ -712,15 +712,23 @@ class TestOnGoogle(GoogleCoreTestCase, CutCase):
         self.assert_same_as_google(core)
 
     def test_two_combined_pdfs_have_names_of_their_own_on_drive(self):
-        core = self.started("甲")
-        folder = os.path.join(self.outside, "月夜")
-        os.makedirs(folder)
-        for name, letter in (("管樂分譜", "W"), ("弦樂分譜", "X")):
-            numbered_pdf(os.path.join(folder, f"月夜-{name}.pdf"), letter, pages=3)
-        self.import_into(core, folder)
-        self.jobs.advance(60)
-        names = [self.drive_path(row["drive_file_id"]) for row in self.rows_of(SHEET_PARTS) if row["is_combined"]]
-        self.assertEqual(sorted(names), sorted(["樂譜/月夜/月夜-合併譜 弦樂分譜.pdf", "樂譜/月夜/月夜-合併譜 管樂分譜.pdf"]))
+        """以匯入時的檔名分；上傳之前人在備註寫了別的話的，不拿那句話當檔名"""
+        for words, expected in (("", ("弦樂分譜", "管樂分譜")), ("缺第 3 頁，等管理員補印", ("1", "2"))):
+            with self.subTest(words=words):
+                self.setUp()
+                core = self.started("甲")
+                folder = os.path.join(self.outside, "月夜")
+                os.makedirs(folder)
+                for name, letter in (("管樂分譜", "W"), ("弦樂分譜", "X")):
+                    numbered_pdf(os.path.join(folder, f"月夜-{name}.pdf"), letter, pages=3)
+                part_id = self.imported(core, folder).combined[0].part_id
+                if words:
+                    self.edit(core, SHEET_PARTS, part_id, notes=words)
+                self.jobs.advance(60)
+                names = [self.drive_path(row["drive_file_id"]) for row in self.rows_of(SHEET_PARTS) if row["is_combined"]]
+                self.assertEqual(sorted(names), sorted(f"樂譜/月夜/月夜-合併譜 {each}.pdf" for each in expected))
+                if words:
+                    self.assertEqual(self.row_of(SHEET_PARTS, id=part_id)["notes"], words)
 
     def test_a_score_taken_away_while_being_sent_comes_back_as_the_same_file(self):
         """剛切好、傳到了但沒收到回應的時候又改切法，再復原：Drive 上不會多出一份"""

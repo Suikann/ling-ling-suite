@@ -316,6 +316,26 @@ class TestOtherScores(CutWindowCase):
         self.click(window, "取消")
         self.assertEqual(self.contents(), before)
 
+    def test_what_someone_wrote_in_the_notes_is_not_a_file_name(self):
+        """在試算表的備註寫了「缺第 3 頁，等管理員補印」：看得出是第幾份，那句話留在備註"""
+        window = self.window_with_two()
+        core, words = self.catalogs.core, "缺第 3 頁，等管理員補印"
+        part_id = next(row.part_id for row in core.view.piece(self.piece).combined if row.name == "管樂分譜")
+
+        def plan(edits):
+            """那一列的備註"""
+            number = next(n for n, row in enumerate(edits.tables[SHEET_PARTS], start=1) if row and row[0] == part_id)
+            edits.set(SHEET_PARTS, number, "notes", words)
+        core._change(plan)
+        self.app.processEvents()
+        names = [row[1] for row in self.rows_of(window, SHEET) if row[0] == "合"]
+        self.assertEqual(sorted(names), ["1", "2"])
+        self.click_words(window, SHEET, next(row.name for row in core.view.piece(self.piece).combined if row.part_id == part_id))
+        self.cutting(window)
+        self.assertIn("合併譜　6 頁", self.words_on(window))
+        self.assertNotIn(words, "".join(self.words_on(window)))
+        self.assertEqual(core._state.rows[SHEET_PARTS][part_id]["notes"], words)
+
     def test_what_would_be_replaced_is_written_before_it_is(self):
         window = self.window_with_two()
         self.click_words(window, SHEET, "管樂分譜")

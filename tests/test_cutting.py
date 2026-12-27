@@ -132,7 +132,7 @@ class TestTellingApart(unittest.TestCase):
     def test_the_file_name_without_the_title_or_a_number(self):
         for names, expected in (
             (("望春風-分譜.pdf",), [""]), (("望春風-管樂分譜.pdf", "望春風 弦樂分譜.PDF"), ["管樂分譜", "弦樂分譜"]),
-            (("上.pdf", "下.pdf"), ["上", "下"]), (("望春風.pdf", "望春風-弦樂.pdf"), ["1", "2"]), (("", ""), ["1", "2"]),
+            (("上.pdf", "下.pdf"), ["上", "下"]), (("望春風-管樂.pdf", "缺第 3 頁，等管理員補印"), ["1", "2"]), (("望春風.pdf", "望春風-弦樂.pdf"), ["1", "2"]), (("", ""), ["1", "2"]),
         ):
             with self.subTest(names=names):
                 self.assertEqual(combined_labels("望春風", names), expected)
