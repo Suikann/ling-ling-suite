@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from core.catalog_constants import SHEET_OVERVIEW, SHEET_PIECES
 from core.catalog_decisions import Picked, UndecidedKind
 from core.catalog_rows import read_records
+from services.catalog_writer import ByCore
 from tests.catalog_core_case import GoogleCoreTestCase
 
 STAMP = {"changed_at": "2026-12-27T14:02:00+08:00", "changed_by": "試算表"}
@@ -31,7 +32,7 @@ class TestSend(GoogleCoreTestCase):
     def test_only_what_was_typed_on_the_page_is_stamped(self):
         self.sheets.set_cell(SHEET_OVERVIEW, self.sheets.cell_of(SHEET_OVERVIEW, "備註", self.number("望春風")), "人打的")
         seen = {}
-        self.service.send(lambda batch: seen.update(rows=read_records(batch.tables[SHEET_PIECES], SHEET_PIECES)), stamp=STAMP)
+        self.service.send(lambda batch: seen.update(rows=read_records(batch.tables[SHEET_PIECES], SHEET_PIECES)), by_core=ByCore(STAMP))
         stamped = [row["title"] for row in self.rows_of(SHEET_PIECES) if row["changed_by"] == "試算表"]
         self.assertEqual(stamped, ["望春風"])
         self.assertEqual([row["title"] for row in seen["rows"] if row["changed_at"] == STAMP["changed_at"]], ["望春風"])

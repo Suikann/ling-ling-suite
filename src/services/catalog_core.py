@@ -47,7 +47,7 @@ from core.catalog_reconcile import Reconciled, Tabs, reconciled
 from core.catalog_removal import remove_row
 from core.catalog_scores import SeenContent, as_on_drive, seen_contents, wanted_scores, with_contents
 from core.catalog_rows import Rows
-from core.catalog_state import CatalogState, rows_of
+from core.catalog_state import CatalogState, rows_of, with_discarded
 from core.catalog_status import CatalogStatus, StatusKind, Why
 from core.catalog_steps import STEPS_KEPT, Answer, Area, Spot, Step
 from core.catalog_take_in_report import TakeInReport
@@ -65,7 +65,7 @@ from core.voice_edits import add_voice, move_voice, remove_voice, rename_voice, 
 from services.catalog_mirror import CatalogMirror
 from services.catalog_sending import CatalogSending
 from services.catalog_uploads import ScoreUploads
-from services.catalog_writer import CatalogBatch
+from services.catalog_writer import ByCore, CatalogBatch
 from services.file_service import FileService
 from services.google_link import GoogleLink, Remote, Turn
 from services.import_reader import read_scores
@@ -422,8 +422,7 @@ class CatalogCore:
     def mark_seen(self) -> None:
         """人看過了：收進來的不再列，還沒選、還沒改的留著，不再提示；寫不進這台電腦也沒關係，下次再提示一次"""
         with self._lock:
-            state = replace(self._state, taken=Taken(), seen=self.elsewhere.keys)
-            self._pages = replace(self._pages, discarded=())
+            state = replace(self._state, taken=Taken(), seen=self.elsewhere.keys, discarded=())
             if not self._read_only and state != self._state:
                 try:
                     self._store.save(state)
@@ -827,6 +826,18 @@ class CatalogCore:
         if changed:
             self._tell()
 
+    def _note_discarded(self, report: TakeInReport) -> None:
+        """送出之前先記下：打在已經刪掉的那一筆上、頁上接著就沒有了的，人看過之前都要說得出來
+
+        Raises:
+            OSError: 寫不進這台電腦，什麼都不送
+        """
+        with self._lock:
+            state = with_discarded(self._state, report.discarded)
+            if state is not self._state:
+                self._store.save(state)
+                self._state = state
+
     def _keep_merged(self, state: CatalogState, found: Reconciled, both: Merged, tabs: Mapping[str, str]) -> bool:
         """寫下跟 Google 上的合好之後的樣子，_lock 拿著時呼叫；要先問人的只記下要問什麼
 
@@ -943,9 +954,10 @@ class _Keeper:
         """一份檔換了內容"""
         self._core._take_content(file_id, md5, turn)
 
-    def stamp(self) -> Mapping[str, str]:
-        """從頁上收進的列要寫的"""
-        return dict(zip(STAMPS, (self._core._now().isoformat(timespec="seconds"), CHANGED_ON_SHEET)))
+    def by_core(self) -> ByCore:
+        """從頁上收進時另外要的"""
+        stamp = dict(zip(STAMPS, (self._core._now().isoformat(timespec="seconds"), CHANGED_ON_SHEET)))
+        return ByCore(stamp, self._core._note_discarded)
 
     def decisions(self) -> Sequence[Decision]:
         """人選好、重打了的"""

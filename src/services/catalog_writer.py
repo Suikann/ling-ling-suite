@@ -98,6 +98,18 @@ class Written(Generic[T]):
     locale: str = LOCALE_EN
 
 
+@dataclass(frozen=True)
+class ByCore:
+    """由譜庫核心（新視窗）收進時另外要的。有譜的聲部少了一列時也由人選，不直接放回
+
+    Attributes:
+        stamp: 收進的每一列另外要寫的欄與值（什麼時候、在哪裡改的）
+        noting: 送出之前以收進的結果呼叫：寫進去了、回應卻沒收到時，頁上已經沒有的字只有這時說得出來；重來時會再呼叫一次
+    """
+    stamp: Mapping[str, str]
+    noting: Callable[[TakeInReport], None] = lambda _report: None
+
+
 class CatalogBatch:
     """一次寫入要送出的全部改動，連同寫入前一刻讀到的內容；由 CatalogWriter.write 建立後交給 plan
 
@@ -627,7 +639,7 @@ class CatalogWriter:
         self, plan: Callable[[CatalogBatch], T], reads: Mapping[str, str], optional: Optional[Mapping[str, str]] = None,
         open_pages: bool = False, take_in: bool = True, decisions: Sequence[Decision] = (),
         check: Callable[[CatalogBatch], None] = lambda _batch: None, tidy: Optional[Callable[[CatalogBatch], None]] = None,
-        stamp: Mapping[str, str] = MappingProxyType({}),
+        by_core: Optional[ByCore] = None,
     ) -> Written[T]:
         """寫入前一刻讀 reads 與 optional，收進人在頁上改的、執行 plan，把放進 batch 的改動連同給人看的頁要改的以一個請求送出；
         沒有改動時不送
@@ -642,8 +654,7 @@ class CatalogWriter:
             decisions: 判斷不了的改動人選的；跟這次讀到的不是同一回事的不照做，重新列出
             check: 收進與 plan 之前先看讀到的內容（收進時會補上缺的欄名，之後就看不出少了什麼）；丟出例外時什麼都不寫
             tidy: 收進之前先整理（補上編號），plan 照樣在收進之後；給了就跟打開譜庫時一樣，列出判斷不了的改動
-            stamp: 收進的每一列另外要寫的欄與值（什麼時候、在哪裡改的）。由譜庫核心收進的才給：有譜的聲部少了一列時也由人選，
-                省略時（舊視窗）直接放回
+            by_core: 由譜庫核心收進時另外要的；舊視窗的寫入省略
 
         Returns:
             plan 的回傳值與收進的結果
@@ -663,14 +674,16 @@ class CatalogWriter:
             if pages is not None and take_in:
                 before = batch.tables
                 pages.take_in(
-                    batch, _remembered(self._look_up), self._drive_ids, decisions, open_pages or tidy is not None, bool(stamp),
+                    batch, _remembered(self._look_up), self._drive_ids, decisions, open_pages or tidy is not None, by_core is not None,
                 )
-                if stamp:
-                    _stamp_changed(batch, before, stamp)
+                if by_core is not None:
+                    _stamp_changed(batch, before, by_core.stamp)
             if not open_pages:
                 result = plan(batch)
             if pages is not None and (open_pages or decisions or batch.changed or pages.found.changes_page):
                 pages.plan(batch)
+            if by_core is not None and pages is not None:
+                by_core.noting(pages.found.report(pages.stale))
             self._send(batch, pages)
             if pages is None:
                 return Written(result)

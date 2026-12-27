@@ -30,6 +30,7 @@ from core.catalog_scores import ScorePlace, WantedScore
 from core.catalog_status import CatalogStatus, LackingScore, SheetTrouble, StatusKind, Why
 from core.locale import phrase
 from services.catalog_service import CatalogService
+from services.catalog_writer import ByCore
 from services.google_link import ATTEMPTS, GoogleLink, Halt, Remote, Turn
 from services.jobs import Action, Lane
 from services.local_catalog import LocalCatalog
@@ -58,8 +59,8 @@ class Keeper(Protocol):
     def before_read(self) -> None:
         """要讀譜庫目錄了；讀的時候這台電腦也可能在換 Drive 上的檔"""
 
-    def stamp(self) -> Mapping[str, str]:
-        """從頁上收進的列要寫的：什麼時候、在試算表上改的"""
+    def by_core(self) -> ByCore:
+        """從頁上收進時另外要的：什麼時候、在試算表上改的，與送出之前先記下的"""
 
     def take_in(self, whole: WholeCatalog, turn: Turn) -> None:
         """讀到了全部的內容；寫不進這台電腦時丟出 OSError"""
@@ -271,7 +272,7 @@ class CatalogMirror:
                 file = service.drive_file(self._spreadsheet_id) if self._spreadsheet_id else None
                 seen = file.modified if file else ""
                 unchanged = only_if_changed and seen != "" and seen == self._seen and not self._is_unsure()
-                whole = None if unchanged else service.read_whole(self._keeper.filled_columns(), self._keeper.stamp())
+                whole = None if unchanged else service.read_whole(self._keeper.filled_columns(), self._keeper.by_core())
                 after = self._modified(service) if whole is not None else ""  # 讀的時候整理、收進也會寫
             if whole is not None:
                 self._keeper.take_in(whole, turn)

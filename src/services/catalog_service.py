@@ -138,7 +138,7 @@ from core.voice_names import instrument_key, instrument_name, voice_key
 from services.catalog_folder_service import EditionFolderIds, FolderFollow, FolderTodos, PendingRootFolder
 from services.catalog_ports import DrivePort, SheetsPort, sheet_range
 from services.catalog_opening import check_columns, check_format, number_rows, tidy
-from services.catalog_writer import HEADER, IDS, WHOLE, CatalogBatch, CatalogWriter, Written
+from services.catalog_writer import HEADER, IDS, WHOLE, ByCore, CatalogBatch, CatalogWriter, Written
 
 T = TypeVar("T")
 
@@ -906,7 +906,7 @@ class CatalogService:
     # --- 打開時的整理 ---
 
     def _open(
-        self, check: Callable[[CatalogBatch], None] = lambda _batch: None, stamp: Mapping[str, str] = MappingProxyType({}),
+        self, check: Callable[[CatalogBatch], None] = lambda _batch: None, by_core: Optional[ByCore] = None,
     ) -> OpenedCatalog[None]:
         """打開譜庫時、讀取之前先整理（services/catalog_opening.py 的 tidy）：補上留空與重複的編號，作曲家的名稱換成編號，
         接著收進人在給人看的頁上改的，並在同一個請求裡補上還沒有的頁與社團設定、聲部組對照，已經有的頁照譜庫現在的內容更新，
@@ -917,7 +917,7 @@ class CatalogService:
 
         Args:
             check: 整理之前看讀到的內容；丟出 CatalogError 就什麼都不寫，錯誤記在結果裡
-            stamp: 收進的每一列另外要寫的欄與值
+            by_core: 由譜庫核心收進時另外要的
 
         Returns:
             還沒有讀到的內容（value 為 None）的結果：讀得到、寫不進去時的錯誤（什麼都沒改），寫好了、資料夾沒建好或沒跟著改名時的
@@ -937,7 +937,7 @@ class CatalogService:
             tidy(batch)
         try:
             written = self._writer.write(
-                plan, {}, dict.fromkeys((*NUMBERED_SHEETS, SHEET_CLUB_SETTINGS), WHOLE), open_pages=True, stamp=stamp,
+                plan, {}, dict.fromkeys((*NUMBERED_SHEETS, SHEET_CLUB_SETTINGS), WHOLE), open_pages=True, by_core=by_core,
             )
         except CatalogError as error:
             if not planned:
@@ -990,7 +990,7 @@ class CatalogService:
     # --- 整個讀進這台電腦 ---
 
     def read_whole(
-        self, filled: Mapping[str, Collection[str]] = MappingProxyType({}), stamp: Mapping[str, str] = MappingProxyType({}),
+        self, filled: Mapping[str, Collection[str]] = MappingProxyType({}), by_core: Optional[ByCore] = None,
     ) -> WholeCatalog:
         """打開譜庫（_open：整理、收進人改的、補上缺的欄與頁），讀出全部的內容與每份登記的譜現在的 MD5
 
@@ -1000,7 +1000,7 @@ class CatalogService:
 
         Args:
             filled: 這台電腦上次讀到時，每張工作表有內容的欄；不見了就是被人刪掉的。還沒讀過時省略
-            stamp: 從頁上收進的每一列另外要寫的欄與值（什麼時候、在哪裡改的）
+            by_core: 由譜庫核心收進時另外要的（services/catalog_writer.py）
 
         Raises:
             LackingColumns: 少了工作表或欄，什麼都不寫
@@ -1009,7 +1009,7 @@ class CatalogService:
         def check(batch: CatalogBatch) -> None:
             """打開之前看少了什麼"""
             check_columns(batch.tables, filled, batch.locale)
-        opened = self._open(check, stamp)
+        opened = self._open(check, by_core)
         if opened.error is not None and opened.error.kind in (CatalogErrorKind.NEWER, CatalogErrorKind.LACKING):
             raise opened.error
         whole, locale, sheet_ids = self._numbered_tables(filled)
@@ -1032,7 +1032,7 @@ class CatalogService:
 
     def send(
         self, plan: Callable[[CatalogBatch], T], filled: Mapping[str, Collection[str]] = MappingProxyType({}),
-        stamp: Mapping[str, str] = MappingProxyType({}), decisions: Sequence[Decision] = (),
+        by_core: Optional[ByCore] = None, decisions: Sequence[Decision] = (),
     ) -> Tuple[T, TakeInReport]:
         """把這台電腦改的送出去：讀出 NUMBERED_SHEETS 全部的列，整理、收進人在頁上改的，執行 plan，以一個請求寫入（讀兩次、寫一次）
 
@@ -1041,7 +1041,7 @@ class CatalogService:
         Args:
             plan: 看著 batch.tables（Google 上現在的，連同剛收進的）放進改動；達到用量上限時會重新執行
             filled: 這台電腦上次讀到時，每張工作表有內容的欄
-            stamp: 從頁上收進的每一列另外要寫的欄與值
+            by_core: 由譜庫核心收進時另外要的
             decisions: 判斷不了的改動人選的、看不懂的格子人重打的；跟這次讀到的不是同一回事的不照做，重新列出
 
         Returns:
@@ -1057,7 +1057,7 @@ class CatalogService:
             check_columns(batch.tables, filled, batch.locale)
         written = self._writer.write(
             plan, {}, dict.fromkeys((*NUMBERED_SHEETS, SHEET_CLUB_SETTINGS), WHOLE), decisions=decisions, check=check, tidy=tidy,
-            stamp=stamp,
+            by_core=by_core,
         )
         self._follow_take_in(written, written.report.only_new())
         return written.value, written.report

@@ -60,12 +60,10 @@ class FromPages:
     Attributes:
         undecided: 判斷不了、等人選的
         unread: 看不懂的
-        discarded: 打在已經不在的那一筆上、沒有地方收的；頁上也沒有了，留到人看過
         waiting: 人選好、重打了的，還沒送到 Google
     """
     undecided: Tuple[UndecidedChange, ...] = ()
     unread: Tuple[UnreadCell, ...] = ()
-    discarded: Tuple[DiscardedCell, ...] = ()
     waiting: Tuple[Decision, ...] = ()
 
     def after(self, report: TakeInReport, done: Sequence[Decision] = ()) -> "FromPages":
@@ -76,8 +74,7 @@ class FromPages:
             done: 這次一起送去的
         """
         return FromPages(
-            report.undecided, report.unread, (*self.discarded, *report.discarded),
-            tuple(each for each in self.waiting if each not in done),
+            report.undecided, report.unread, tuple(each for each in self.waiting if each not in done),
         )
 
     def is_waiting(self, each: Union[UndecidedChange, UnreadCell]) -> bool:
@@ -249,7 +246,7 @@ def found(state: CatalogState, pages: FromPages, device: str) -> Elsewhere:
             *(_undecided(each) for each in pages.undecided if not pages.is_waiting(each) and _is_there(each, state.rows)),
         ),
         (
-            *(_unread(each) for each in pages.unread if not pages.is_waiting(each)), *(_discarded(each) for each in pages.discarded),
+            *(_unread(each) for each in pages.unread if not pages.is_waiting(each)), *(_discarded(each) for each in state.discarded),
         ),
         taken_items(state.taken.on_sheet, state.rows), taken_items(state.taken.on_computer, state.rows), state.seen,
     )

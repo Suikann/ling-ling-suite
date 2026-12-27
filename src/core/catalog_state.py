@@ -15,15 +15,17 @@
     state = state.with_tables({sheet: batch.result(sheet) for sheet in NUMBERED_SHEETS})
     unpacked(packed(state)) == state
 """
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Collection, Dict, FrozenSet, Iterable, List, Mapping, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Conflict, NewerConflict, packed_conflict, unpacked_conflict
 from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS, SHEET_PARTS
+from core.catalog_decisions import PageSpot
 from core.catalog_headers import header_row
 from core.catalog_numbering import is_numbered
 from core.catalog_rows import Rows, read_records
 from core.catalog_steps import NewerStep, Step, packed_step, unpacked_step
+from core.catalog_take_in_report import DiscardedCell
 from core.catalog_taken import Taken
 
 # 存成檔案的格式。多一欄、一張工作表或一個鍵時不必改：舊版不認得就不打開（_check_known）；原本就有的東西改了意思才加一
@@ -31,7 +33,7 @@ FORMAT = 1
 _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY = "format", "locale", "rows", "name", "base"
 _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY, _CONFLICTS_KEY = "uploads", "folders", "sent", "known_on_drive", "conflicts"
 _STEPS_KEY, _UNDONE_KEY = "steps", "undone"
-_TAKEN_KEY, _SEEN_KEY, _TABS_KEY = "taken", "seen", "tabs"
+_TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY = "taken", "seen", "tabs", "discarded"
 # known_on_drive 以前叫 put，只有還沒發行的版本寫過，不讀
 
 
@@ -60,6 +62,7 @@ class CatalogState:
         taken: 從 Google 收進來、人還沒看過的（core/catalog_taken.py）
         seen: 人說看過了、還沒選或還沒改的是哪幾處（core/catalog_elsewhere.py 的 key），上方不再提示
         tabs: 上次同步時每張工作表的 ID；換了就是整張刪掉重建過（core/catalog_lost.py）
+        discarded: 人在試算表上打在已經刪掉的那一筆上、沒有地方收的；頁上也沒有了，留到人看過
     """
     locale: str
     rows: Rows
@@ -75,6 +78,7 @@ class CatalogState:
     taken: Taken = Taken()
     seen: FrozenSet[str] = frozenset()
     tabs: Mapping[str, str] = field(default_factory=dict)
+    discarded: Tuple[DiscardedCell, ...] = ()
 
     @classmethod
     def empty(cls, locale: str) -> "CatalogState":
@@ -124,6 +128,7 @@ def packed(state: CatalogState) -> Dict[str, Any]:
         _STEPS_KEY: [packed_step(step) for step in state.steps], _UNDONE_KEY: [packed_step(step) for step in state.undone],
         # 別台電腦改的只記到關掉為止，不然會一直長
         _TAKEN_KEY: packed_step(state.taken.on_sheet), _SEEN_KEY: sorted(state.seen), _TABS_KEY: state.tabs,
+        _DISCARDED_KEY: [[asdict(each.spot), each.typed, each.old] for each in state.discarded],
         _ROWS_KEY: _packed_rows(state.rows),
     }
 
@@ -149,7 +154,7 @@ def unpacked(data: Any) -> CatalogState:
         raise NewerCatalog(f"format {data[_FORMAT_KEY]}")
     _check_known(data, (
         _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY, _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY,
-        _CONFLICTS_KEY, _STEPS_KEY, _UNDONE_KEY, _TAKEN_KEY, _SEEN_KEY, _TABS_KEY,
+        _CONFLICTS_KEY, _STEPS_KEY, _UNDONE_KEY, _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY,
     ))
     locale, stored = data.get(_LOCALE_KEY), data.get(_ROWS_KEY)
     name, base = data.get(_NAME_KEY, ""), data.get(_BASE_KEY, "")
@@ -170,7 +175,22 @@ def unpacked(data: Any) -> CatalogState:
         locale, rows, name, base, _texts(data, _UPLOADS_KEY), _texts(data, _FOLDERS_KEY), sent, put,
         _unpacked_conflicts(data.get(_CONFLICTS_KEY, [])), _steps(data, _STEPS_KEY), _steps(data, _UNDONE_KEY),
         Taken(*_steps({_TAKEN_KEY: [data[_TAKEN_KEY]] if _TAKEN_KEY in data else []}, _TAKEN_KEY)), _seen(data), _texts(data, _TABS_KEY),
+        _discarded(data),
     )
+
+
+def _discarded(data: Mapping[str, Any]) -> Tuple[DiscardedCell, ...]:
+    """打在已經刪掉的那一筆上的"""
+    try:
+        return tuple(DiscardedCell(PageSpot(**spot), typed, old) for spot, typed, old in data.get(_DISCARDED_KEY, []))
+    except (TypeError, ValueError) as error:
+        raise ValueError("unreadable discarded") from error
+
+
+def with_discarded(state: CatalogState, cells: Sequence[DiscardedCell]) -> CatalogState:
+    """又有幾格打在已經刪掉的那一筆上；已經記著的不重複，沒有新的時就是 state"""
+    new = tuple(each for each in cells if each not in state.discarded)
+    return replace(state, discarded=(*state.discarded, *new)) if new else state
 
 
 def _seen(data: Mapping[str, Any]) -> FrozenSet[str]:

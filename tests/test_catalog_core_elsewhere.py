@@ -341,6 +341,20 @@ class TestLookingNowAndThen(ElsewhereTestCase):
         self.jobs.advance(30)
         self.assertEqual(self.taken(), [("望春風", "難度", "空白", "中等")])
 
+    def test_a_download_that_was_cut_off_looks_again_too(self):
+        self.here.stop()
+        there = self.started("那台")
+        self.import_into(there, self.folder("月兒高", "01-月兒高-柳琴.pdf"))
+        self.jobs.advance(120)
+        there.stop()
+        self.here = self.computer()
+        self.here.start()
+        self.until(self.here, StatusKind.DOWNLOADING)
+        self.google.fail_next(CatalogErrorKind.OFFLINE)
+        self.type("望春風", "難度", "中等")
+        self.jobs.advance(5)
+        self.assertEqual(self.taken(), [("望春風", "難度", "空白", "中等")])
+
     def test_what_this_computer_sent_is_not_read_again(self):
         self.edit(self.here, SHEET_PIECES, self.piece("望春風"), notes="這台打的")
         self.jobs.advance(10)
@@ -551,6 +565,30 @@ class TestNotUnderstood(ElsewhereTestCase):
         self.assertEqual(self.shown_on_page("望春風", "人數", SHEET_PARTS_PAGE, "梆笛"), "2-3")
 
 
+class TestTypedOnWhatIsGone(ElsewhereTestCase):
+    """打在這台電腦已經刪掉、還沒送出去的那一筆上：頁上接著就沒有了，要說得出來"""
+
+    def test_it_is_said_until_it_was_seen_even_when_the_answer_was_lost(self):
+        for applied in (None, True):
+            with self.subTest(applied=applied):
+                piece = self.import_into(self.here, self.folder(f"月兒高{applied}", "01-月兒高-柳琴.pdf"))
+                title = self.here.view.piece(piece).title
+                self.jobs.advance(120)
+                self.here.mark_seen()
+                self.type(title, "時長", "很久很久")
+                self.remove(self.here, *((sheet, row["id"]) for sheet, row in reversed(self.whole_piece(self.here, piece))))
+                if applied:
+                    self.google.fail_at(self.google.requests + 3, CatalogErrorKind.OFFLINE, applied=True)
+                self.jobs.advance(60)
+                self.here.stop()
+                self.here = self.started()
+                said_gone = [(each.title, each.typed) for each in self.here.elsewhere.unread if each.source is None]
+                self.assertEqual(said_gone, [(title, "很久很久")])
+                self.assertTrue(self.here.elsewhere.is_new)
+                self.here.mark_seen()
+                self.assertFalse([each for each in self.here.elsewhere.unread if each.source is None])
+
+
 class TestHowItIsListed(ElsewhereTestCase):
     """收進來的照人想的一件事列一項，不是一列一項"""
 
@@ -727,6 +765,28 @@ class TestAWholeSheetGone(ElsewhereTestCase):
                 self.jobs.advance(60)
                 self.assertEqual({row["id"] for row in self.rows_of(SHEET_PERFORMANCES)}, set(before))
                 self.assertEqual(self.here.status.kind, StatusKind.COMPLETE)
+
+    def test_another_computer_that_puts_it_back_first_does_not_take_back_what_this_one_sent(self):
+        there, spring, moon = self.started("那台"), self.piece("望春風"), self.piece("花好月圓")
+        self.edit(self.here, SHEET_PIECES, spring, genre="這台送過的")
+        self.edit(self.here, SHEET_PIECES, moon, notes="這台送過的")
+        self.jobs.advance(10)
+        self.wipe(SHEET_PIECES)
+        self.edit(there, SHEET_PIECES, moon, notes="那台還沒送的")
+        self.look(there)
+        self.look()
+        self.assertEqual((len(self.asked()), len(there.elsewhere.to_choose)), (1, 1))
+        there.choose(there.elsewhere.to_choose[0], 0)
+        self.jobs.advance(30)
+        self.look()
+        self.assertEqual([said(each.what) for each in self.here.elsewhere.to_choose], ["備註"], "分不出哪一邊新的才問")
+        self.here.choose(self.here.elsewhere.to_choose[0], 1)
+        self.jobs.advance(30)
+        self.look(there)
+        for core in (self.here, there):
+            rows = self.kept(core).rows[SHEET_PIECES]
+            self.assertEqual((rows[spring]["genre"], rows[moon]["notes"]), ("這台送過的", "那台還沒送的"))
+            self.assert_same_as_google(core)
 
     def test_following_google_can_be_undone(self):
         before = self.kept(self.here).rows

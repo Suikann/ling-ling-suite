@@ -25,7 +25,7 @@ from core.catalog_take_in_report import TakeInReport
 from core.catalog_unsent import Outgoing
 from core.locale import phrase
 from services.catalog_service import CatalogService
-from services.catalog_writer import CatalogBatch
+from services.catalog_writer import ByCore, CatalogBatch
 from services.google_link import ATTEMPTS, GoogleLink, Turn
 from services.jobs import Action, Jobs, Lane
 
@@ -55,8 +55,8 @@ class SendingKeeper(Protocol):
     def sent(self, step: SendingStep, report: TakeInReport, decisions: Sequence[Decision], turn: Turn) -> None:
         """寫進去了，連同讀到的別處改的、從頁上收進了什麼收下；decisions 是一起送去的。寫不進這台電腦時丟出 OSError"""
 
-    def stamp(self) -> Mapping[str, str]:
-        """從頁上收進的列要寫的：什麼時候、在試算表上改的"""
+    def by_core(self) -> ByCore:
+        """從頁上收進時另外要的：什麼時候、在試算表上改的，與送出之前先記下的"""
 
     def decisions(self) -> Sequence[Decision]:
         """人選好、重打了的，跟著這一次送"""
@@ -166,7 +166,7 @@ class CatalogSending:
             with turn.service() as service:
                 decisions = self._keeper.decisions()
                 step, report = service.send(
-                    lambda batch: self._plan(batch, turn), self._keeper.filled_columns(), self._keeper.stamp(), decisions,
+                    lambda batch: self._plan(batch, turn), self._keeper.filled_columns(), self._keeper.by_core(), decisions,
                 )
                 self._note_sent(turn, service)
             self._keeper.sent(step, report, decisions, turn)

@@ -568,9 +568,9 @@ class Round(GoogleCoreTestCase):
         self.touch()
 
     def type_nonsense(self, step: int) -> None:
-        """在頁上的時長打看不懂的"""
-        rows = self.rows_on_page()
-        if rows:
+        """在頁上的時長打看不懂的；時長整張不見、還沒放回去的時候不打，那一格放回去就換成原本的"""
+        rows, there = self.rows_on_page(), {row["id"] for row in self.rows_of(SHEET_DURATIONS)}
+        if rows and all(there >= each.rows[SHEET_DURATIONS].keys() for each in self.computers):
             number = self.chance.choice(list(rows))
             self.sheets.set_cell(SHEET_OVERVIEW, self.sheets.cell_of(SHEET_OVERVIEW, "時長", number), f"很久{step}")
             self.nonsense[rows[number]] = f"很久{step}"
