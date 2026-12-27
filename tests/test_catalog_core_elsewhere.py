@@ -9,8 +9,8 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES,
-    SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+    SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PARTS_PAGE,
+    SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
 from core.catalog_elsewhere import Clash
 from core.catalog_errors import CatalogErrorKind
@@ -1263,6 +1263,43 @@ class TestAWholeSheetGone(ElsewhereTestCase):
                     for rows in (self.kept(self.here).rows[sheet], self.kept(there).rows[sheet]):
                         self.assertEqual(rows.keys(), before[sheet].keys(), sheet)
                     self.assertEqual({row["id"] for row in self.rows_of(sheet)}, set(before[sheet]), sheet)
+                for core in (self.here, there):
+                    self.assertEqual((core.status.kind, core.elsewhere.to_choose), (StatusKind.COMPLETE, ()))
+                    self.assert_same_as_google(core)
+
+    def test_a_movement_deleted_there_is_asked_about_when_the_editions_are_put_back_here(self):
+        """那台刪了一個樂章，沒看到這台改過底下的聲部；接著版本整張不見，那台照 Google 的、這台放回去：樂章要不要留由這台的人選，
+        選哪一邊都不留下沒有樂章的分譜，也不會無聲少一個聲部"""
+        for keeps in (True, False):
+            with self.subTest(keeps=keeps):
+                self.doCleanups()
+                self.setUp()
+                there = self.started("那台")
+                part_id, movement_id = next((row["id"], row["movement_id"]) for row in self.rows_of(SHEET_PARTS) if row["movement_id"])
+                there.stop()
+                self.here.set_headcount(part_id, Headcount(3))
+                self.jobs.advance(30)
+                there.remove_movement(movement_id)
+                self.wipe(SHEET_EDITIONS)
+                there.start()
+                self.jobs.advance(30)
+                there.choose(there.elsewhere.to_choose[0], 1)
+                self.jobs.advance(60)
+                self.look()
+                self.here.choose(self.here.elsewhere.to_choose[0], 0)
+                self.jobs.advance(60)
+                item, = self.here.elsewhere.to_choose
+                self.assertEqual([(said(side.who), said(side.value)) for side in item.options], [("這台電腦", "還在"), ("另一台電腦", "刪掉了")])
+                self.assertIsNotNone(self.here_row(SHEET_PARTS, part_id), "選之前還在")
+                self.here.choose(item, 0 if keeps else 1)
+                for _again in range(2):
+                    self.jobs.advance(120)
+                    self.look(there)
+                    self.look()
+                for name, rows in (("這台", self.kept(self.here).rows), ("那台", self.kept(there).rows), ("Google", {
+                    sheet: {row["id"]: row for row in self.rows_of(sheet)} for sheet in (SHEET_MOVEMENTS, SHEET_PARTS)
+                })):
+                    self.assertEqual((movement_id in rows[SHEET_MOVEMENTS], part_id in rows[SHEET_PARTS]), (keeps, keeps), name)
                 for core in (self.here, there):
                     self.assertEqual((core.status.kind, core.elsewhere.to_choose), (StatusKind.COMPLETE, ()))
                     self.assert_same_as_google(core)

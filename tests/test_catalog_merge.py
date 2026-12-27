@@ -205,6 +205,24 @@ class TestDeletedAsAWhole(unittest.TestCase):
         self.assertEqual(set(both.rows[SHEET_PARTS]), {"t1", "t9"})
         self.assertEqual(merged(old, old, self.deleted()).conflicts, ())
 
+    def test_a_part_goes_when_only_its_edition_was_deleted_there(self):
+        """那邊刪了版本，底下的分譜卻還在 Google 上：這裡的版本跟著刪時，沒有改過的分譜也一起，不留下沒有版本的。樂章刪掉了的，
+        還放得進整首，不拿掉"""
+        song = {
+            "pieces": {"p1": {"title": "四季"}}, "editions": {"e1": {"piece_id": "p1"}, "e2": {"piece_id": "p1"}},
+            "movements": {"m1": {"piece_id": "p1", "name": "春"}},
+            "parts": {"t1": {"edition_id": "e1"}, "t2": {"edition_id": "e2", "movement_id": "m1"}},
+        }
+        old, there = whole(**song), whole(**{**song, "editions": {"e2": {"piece_id": "p1"}}, "movements": {}})
+        both = merged(old, old, there)
+        self.assertEqual((both.conflicts, set(both.rows[SHEET_EDITIONS]), set(both.rows[SHEET_PARTS])), ((), {"e2"}, {"t2"}))
+        self.assertEqual(outgoing(both, there).removed, {SHEET_PARTS: frozenset({"t1"})})
+
+    def test_a_part_that_never_had_its_movement_is_left_alone(self):
+        """舊的譜庫裡本來就找不到樂章的分譜：不是這次刪的，不動它"""
+        old = whole(pieces={"p1": {"title": "四季"}}, editions={"e1": {"piece_id": "p1"}}, parts={"t1": {"edition_id": "e1", "movement_id": "m9"}})
+        self.assertEqual(set(merged(old, old, old).rows[SHEET_PARTS]), {"t1"})
+
     def test_a_voice_whose_edition_is_gone_on_both_sides_waits_until_it_is_back(self):
         """版本整張不見、選了照 Google 的，同時別台改了其中一個聲部：收進來沒有地方放，刪掉的話別台把版本放回去就少了它"""
         voice, song = {"edition_id": "e1", "instrument_name": "梆笛"}, {"p1": {"title": "望春風"}}

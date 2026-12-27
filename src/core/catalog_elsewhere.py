@@ -297,7 +297,7 @@ def _between(conflict: Conflict, rows: Rows, base: Rows, words: CatalogWords, de
         if conflict.keys == REGISTER and mine and theirs and mine["md5"] and theirs["md5"]:
             sides = [phrase("elsewhere.my_score"), phrase("elsewhere.their_score")]
     else:
-        sides = [_what_is_left(conflict, side, base) for side in (rows, conflict.theirs)]
+        sides = [_what_is_left(conflict, side, other, base) for side, other in ((rows, conflict.theirs), (conflict.theirs, rows))]
         notes = _what_follows(conflict, rows)
         what = phrase("elsewhere.whole_piece") if sheet == SHEET_PIECES else words.which(sheet, row)
     (here_at, _), (there_at, changed_by) = (_latest(conflict, side) for side in (rows, conflict.theirs))
@@ -319,7 +319,9 @@ _SHEET, _OTHER_COMPUTER = phrase("elsewhere.on_sheet"), phrase("elsewhere.other_
 
 
 def _latest(conflict: Conflict, rows: Rows) -> Tuple[str, str]:
-    """有關的那幾列最後是什麼時候、在哪裡改的；不知道的是空字串"""
+    """有關的那幾列最後是什麼時候、在哪裡改的；不知道的是空字串，刪掉的那一邊沒有記是誰刪的"""
+    if conflict.row_ids[0] not in rows.get(conflict.sheet, {}):
+        return "", ""
     found_rows = [row for sheet, row_id in conflict.places if (row := rows.get(sheet, {}).get(row_id)) is not None]
     return max(((row.get(STAMPS[0], ""), row.get(STAMPS[1], "")) for row in found_rows), default=("", ""))
 
@@ -341,15 +343,22 @@ def _two_orders(conflict: Conflict, rows: Rows, key: str, words: CatalogWords) -
     return orders_apart(*([(row_id, words.short_name(sheet, side[row_id])) for row_id in order] for side, order in sides))
 
 
-def _what_is_left(conflict: Conflict, side: Rows, base: Rows) -> Words:
-    """一邊刪掉了整首（整個版本、整個聲部）、另一邊改過：這一邊是刪掉了，還是還在、改了什麼"""
+def _what_is_left(conflict: Conflict, side: Rows, other: Rows, base: Rows) -> Words:
+    """一邊刪掉了整首（整個版本、整個聲部）、另一邊改過：這一邊是刪掉了，還是還在、改了什麼
+
+    Args:
+        conflict: 哪一處
+        side: 這一邊的
+        other: 另一邊的；也有的那一列不是這一邊新增的
+        base: 上次同步時的樣子
+    """
     if conflict.row_ids[0] not in side.get(conflict.sheet, {}):
         return phrase("elsewhere.is_deleted")
     rows = {sheet: dict(side.get(sheet, {})) for sheet in CORE_SHEETS}
     changes = []
     for sheet, row_id in conflict.places:
         old, now = base[sheet].get(row_id), rows[sheet].get(row_id)
-        if now is None or old == now:
+        if now is None or old == now or old is None and row_id in other.get(sheet, {}):
             continue
         keys = [key for key in typed_keys(sheet) if old is not None and old[key] != now[key]]
         if old is None:

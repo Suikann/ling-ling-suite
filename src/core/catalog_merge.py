@@ -35,7 +35,7 @@ from core.catalog_constants import (
 )
 from core.catalog_models import sort_order_key
 from core.catalog_rows import Row, Rows
-from core.catalog_trees import kept_trees
+from core.catalog_trees import drop_left_behind, kept_trees
 from core.movement_folders import COLUMN as MOVEMENT_FOLDERS, merged_cell
 
 _HEADCOUNT = ("headcount_min", "headcount_max", "headcount_open_ended")
@@ -107,6 +107,7 @@ def merged(base: Rows, local: Rows, remote: Rows, skipped: Collection[Place] = (
             for name, each in conflicts[-1].places:
                 _set_row(rows[name], each, local[name].get(each))
                 _set_row(next_base[name], each, base[name].get(each))
+    drop_left_behind(rows, local)
     for sheet in _ORDERED:
         conflicts += _settle_order(sheet, *(each[sheet] for each in (base, local, remote)), rows[sheet], next_base[sheet])
     return Merged(rows, next_base, tuple(conflict.seen_in(remote) for conflict in conflicts))

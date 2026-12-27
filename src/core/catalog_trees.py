@@ -9,11 +9,11 @@
     for tree in kept_trees(base, kept=local, deleted=remote, is_changed=…):     # 別處刪了、這台電腦改過的
         tree[0]      # 最上面的那一列，例如 (SHEET_PIECES, "p1")
 """
-from typing import Callable, Collection, Dict, Iterable, List, Set, Tuple
+from typing import Callable, Collection, Dict, Iterable, List, Mapping, Set, Tuple
 
 from core.catalog_conflicts import Conflict, Place, undecided_rows
 from core.catalog_constants import SHEET_MOVEMENTS, SHEET_PARTS
-from core.catalog_owners import OWNED_SHEETS, owners_of
+from core.catalog_owners import OWNED_SHEETS, RECORDS, owners_of
 from core.catalog_rows import Row, Rows
 
 
@@ -39,6 +39,25 @@ def loose_rows(rows: Rows, others: Rows) -> Set[Place]:
     return loose
 
 
+def drop_left_behind(rows: Mapping[str, Dict[str, Row]], before: Rows) -> None:
+    """合好之後，屬於的那一列這次刪掉了的也拿掉，不留下沒有版本的分譜；本來就找不到的、紀錄（演出）不動。樂章不在了的分譜還放得進
+    整首（without_gone_movements）
+
+    平常刪的那一邊會一起刪。那一邊沒看過這一列後來的改動、先當成沒看到的（without_loose），Google 上只有上面那一列刪掉。
+
+    Args:
+        rows: 合好的內容，直接改
+        before: 合之前這台電腦的
+    """
+    gone = {(sheet, row_id) for sheet, found in before.items() for row_id in found if row_id not in rows[sheet]}
+    if not gone:
+        return
+    for sheet in (each for each in OWNED_SHEETS if each not in RECORDS):  # 上層的在前
+        for row_id in [row_id for row_id, row in rows[sheet].items() if gone.intersection(_homes(sheet, row))]:
+            del rows[sheet][row_id]
+            gone.add((sheet, row_id))
+
+
 def with_a_place(conflicts: Iterable[Conflict], rows: Rows) -> Tuple[Conflict, ...]:
     """要人選的裡，還選得了的：這台電腦沒有、Google 上還在的那一列，它屬於的兩邊都已經沒有時，留著也沒有地方放，不再問。
     那一列先當成沒看到（core/catalog_reconcile.py 的 without_loose），它屬於的回來了再收
@@ -62,7 +81,8 @@ def kept_trees(
 ) -> List[Tuple[Place, ...]]:
     """deleted 那一邊刪掉的列裡，因為 kept 那一邊改過或加了東西而要一起留著的，一處一組；最上面的那一列在前
 
-    kept 那一邊加在它們底下的新列也在裡面：上面的還沒選好，放不進去。
+    kept 那一邊加在它們底下的新列也在裡面：上面的還沒選好，放不進去。兩邊都還在、因為它才要留的那一列也是：先送出去的話，下一次就
+    看不出為什麼要留了。
 
     Args:
         base: 上次同步時的樣子
@@ -96,6 +116,8 @@ def kept_trees(
             if place not in gone and (old is None or row != old and is_changed(sheet, old, row)):
                 for each in owners_of(sheet, row):
                     climb(each)
+                if place not in new and found.intersection(owners_of(sheet, row)):
+                    new[place] = row
     if not found:
         return []
     candidates, size = {**gone, **new}, 0
