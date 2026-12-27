@@ -21,7 +21,7 @@ core/score_order.py）。前面的有寫就照它，空著的照後面的。
 import hashlib
 import re
 from dataclasses import dataclass, replace
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from typing import Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_CLUB_SETTINGS, SHEET_INSTRUMENTS, SHEET_PARTS, SHEET_SECTIONS
@@ -113,6 +113,9 @@ class InstrumentBook:
         for known in KNOWN_INSTRUMENTS:
             if words_key(known.name) not in self._by_key:  # 人改了名稱、又把它寫成別的寫法的，已經在上面
                 self._add(_entry_of({"id": self.id_for(known.name)}, known))
+        for entry in self._entries.values():  # 照規則認得的排在最後：人把它寫成別種的寫法時照人的
+            known = _BY_NAME.get(entry.known)
+            self._know(entry, known.unlisted if known else ())
         self._take_old(sections, chosen)
         # 名稱怎麼寫只看這些：一樣時，寫出來的也一樣（換聲部組不算）
         self.wording = (language, tuple((each.name, each.english, each.aliases, each.known) for each in self._entries.values()))
@@ -243,12 +246,14 @@ class InstrumentBook:
         return next((_BY_KEY[key] for key in map(words_key, words) if key in _BY_KEY), None)
 
     def _add(self, entry: InstrumentEntry) -> None:
-        """記下一種樂器與它的每一種寫法；前面記過的寫法為準"""
+        """記下一種樂器與它列出來的每一種寫法"""
         self._entries[entry.id] = entry
-        keyed = tuple(
-            _KEYED_WORDS[language] + words for language, words in ((LOCALE_ZH_TW, entry.name), (LOCALE_EN, entry.english)) if words
-        ) if entry.known == _KEYED else ()
-        for words in (entry.name, entry.english, *entry.aliases, *keyed):
+        self._know(entry, (entry.name, entry.english, *entry.aliases))
+
+    def _know(self, entry: InstrumentEntry, ways: Iterable[str]) -> None:
+        """記下一種樂器的幾種寫法；前面記過的寫法為準"""
+        keyed = [_KEYED_WORDS[LOCALE_ZH_TW] + entry.name, _KEYED_WORDS[LOCALE_EN] + entry.english] if entry.known == _KEYED else []
+        for words in (*ways, *keyed):
             if words_key(words):
                 self._by_key.setdefault(words_key(words), entry.id)
 
@@ -321,12 +326,16 @@ class VoiceWords:
         if words is not None:
             return words
         if self._book.depends_on_others(name):
-            edition = part.get("edition_id")
-            return self._book.writer(
-                each["instrument_name"] for each in self._parts.values() if each["edition_id"] == edition
-            )(name)
+            return self._book.writer((_TRADITIONAL,) if part.get("edition_id") in self._told_apart else ())(name)
         words = self._book.words[name] = self._book.writer(())(name)
         return words
+
+    @cached_property
+    def _told_apart(self) -> Set[str]:
+        """有傳統中音嗩吶的版本（編號）：那裡的中音嗩吶要標出「加鍵」"""
+        names = {row["instrument_name"] for row in self._parts.values()}
+        traditional = {name for name in names if (entry := self._book.entry_of(name)) and entry.known == _TRADITIONAL}
+        return {row["edition_id"] for row in self._parts.values() if row["instrument_name"] in traditional} if traditional else set()
 
 
 def book_of(rows: Rows) -> InstrumentBook:
@@ -397,7 +406,8 @@ def _digest(key: str) -> str:
     return hashlib.md5(f"instrument:{key}".encode("utf-8")).hexdigest()[:16]
 
 
+_BY_NAME = {known.name: known for known in KNOWN_INSTRUMENTS}
 _BY_ID = {_digest(words_key(known.name)): known for known in KNOWN_INSTRUMENTS}
 _BY_KEY = {
-    words_key(words): known for known in KNOWN_INSTRUMENTS for words in (known.name, known.english, *known.aliases) if words
+    words_key(words): known for known in KNOWN_INSTRUMENTS for words in (known.name, known.english, *known.aliases, *known.unlisted) if words
 }

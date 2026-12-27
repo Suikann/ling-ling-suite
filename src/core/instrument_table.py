@@ -29,23 +29,27 @@ class KnownInstrument:
     Attributes:
         name: 中文全名
         english: 英文全名；沒有查到的是空字串
-        other_english: 另外的英文全名
-        short: 簡稱與其他的寫法
+        aliases: 譜上也會寫成什麼，列給人看
+        full_english: 另外的英文全名，也認得
+        others: 照規則就認得的寫法，不列出來，「譜上也會寫成」才看得完
     """
     name: str
     english: str = ""
-    other_english: Tuple[str, ...] = ()
-    short: Tuple[str, ...] = ()
+    aliases: Tuple[str, ...] = ()
+    full_english: Tuple[str, ...] = ()
+    others: Tuple[str, ...] = ()
 
     @property
-    def aliases(self) -> Tuple[str, ...]:
-        """譜上也會寫成什麼"""
-        return (*self.short, *self.other_english)
+    def unlisted(self) -> Tuple[str, ...]:
+        """認得、但沒有列在 aliases 的"""
+        return tuple(words for words in (*self.full_english, *self.others) if words not in self.aliases)
 
 
-def _known(name: str, english: str = "", *short: str, also: Tuple[str, ...] = ()) -> KnownInstrument:
+def _known(
+    name: str, english: str = "", *aliases: str, full: Tuple[str, ...] = (), others: Tuple[str, ...] = (),
+) -> KnownInstrument:
     """表上的一列"""
-    return KnownInstrument(name, english, also, short)
+    return KnownInstrument(name, english, aliases, full, others)
 
 
 KNOWN_INSTRUMENTS: Tuple[KnownInstrument, ...] = (
@@ -61,12 +65,12 @@ KNOWN_INSTRUMENTS: Tuple[KnownInstrument, ...] = (
     _known("高音笙", "Soprano Sheng", "高笙", "s.sheng"),
     _known("中音笙", "Alto Sheng", "中笙", "a.sheng"),
     _known("低音笙", "Bass Sheng", "低笙", "b.sheng"),
-    _known("高音嗩吶", "Soprano Suona", "高嗩", "s.suona", "傳統高音嗩吶", "傳統高嗩"),
+    _known("高音嗩吶", "Soprano Suona", "高嗩", "s.suona", others=("傳統高音嗩吶", "傳統高嗩")),
     _known("加鍵高音嗩吶", "Keyed Soprano Suona", "加鍵高嗩"),
-    _known("中音嗩吶", "Alto Suona", "中嗩", "a.suona", "加鍵中音嗩吶", "加鍵中嗩"),
+    _known("中音嗩吶", "Alto Suona", "中嗩", "a.suona", others=("加鍵中音嗩吶", "加鍵中嗩")),
     _known("傳統中音嗩吶", "Traditional Alto Suona", "傳統中嗩"),
-    _known("次中音嗩吶", "Tenor Suona", "次中嗩", "加鍵次中音嗩吶", "加鍵次中嗩"),
-    _known("低音嗩吶", "Bass Suona", "低嗩", "加鍵低音嗩吶", "加鍵低嗩"),
+    _known("次中音嗩吶", "Tenor Suona", "次中嗩", others=("加鍵次中音嗩吶", "加鍵次中嗩")),
+    _known("低音嗩吶", "Bass Suona", "低嗩", others=("加鍵低音嗩吶", "加鍵低嗩")),
     _known("揚琴", "Yangqin", "y.qin"),
     _known("柳琴", "Liuqin", "l.qin"),
     _known("琵琶", "Pipa"),
@@ -82,22 +86,22 @@ KNOWN_INSTRUMENTS: Tuple[KnownInstrument, ...] = (
     _known("二胡", "Erhu"),
     _known("中胡", "Zhonghu", "z.hu"),
     _known("板胡", "Banhu"),
-    _known("大提琴", "Cello", also=("Violoncello",)),
-    _known("低音提琴", "Double Bass", "低音大提琴", "BASS", also=("Contrabass", "String Bass")),
+    _known("大提琴", "Cello", "Violoncello", full=("Violoncello",)),
+    _known("低音提琴", "Double Bass", "低音大提琴", "BASS", "Contrabass", full=("Contrabass", "String Bass")),
     _known("革胡", "Gehu"),
-    _known("倍革胡", "Bass Gehu", "低革胡", "低音革胡"),
+    _known("倍革胡", "Bass Gehu", "低革胡", others=("低音革胡",)),
     _known("長笛", "Flute"),
     _known("雙簧管", "Oboe"),
-    _known("英國管", "English Horn", also=("Cor Anglais",)),
-    _known("單簧管", "Clarinet", "Clarinet in Bb"),
+    _known("英國管", "English Horn", full=("Cor Anglais",)),
+    _known("單簧管", "Clarinet", others=("Clarinet in Bb",)),
     _known("低音單簧管", "Bass Clarinet"),
     _known("低音管", "Bassoon"),
     _known("倍低音管", "Contrabassoon"),
     _known("中音薩克斯風", "Alto Saxophone"),
     _known("次中音薩克斯風", "Tenor Saxophone"),
     _known("上低音薩克斯風", "Baritone Saxophone"),
-    _known("法國號", "Horn", "Horn in F", also=("French Horn",)),
-    _known("小號", "Trumpet", "Trumpet in Bb"),
+    _known("法國號", "Horn", full=("French Horn",), others=("Horn in F",)),
+    _known("小號", "Trumpet", others=("Trumpet in Bb",)),
     _known("長號", "Trombone"),
     _known("低音長號", "Bass Trombone"),
     _known("上低音號", "Euphonium"),

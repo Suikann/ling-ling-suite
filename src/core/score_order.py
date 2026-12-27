@@ -52,7 +52,7 @@ _SCORE_ORDER: Mapping[OrchestraType, Tuple[Tuple[str, Tuple[str, ...]], ...]] = 
 _OTHER_NAMES = {"低音大提琴": "低音提琴", "低革胡": "倍革胡", "低音革胡": "倍革胡"}
 # 英文全名 → 中文；檔名「Horn in F 2」這種後面還有字的也以它們認
 _ENGLISH_NAMES: Mapping[str, str] = {
-    name: known.name for known in KNOWN_INSTRUMENTS for name in (known.english, *known.other_english) if name
+    name: known.name for known in KNOWN_INSTRUMENTS for name in (known.english, *known.full_english) if name
 }
 # 樂器的比對鍵 →（聲部組是第幾個，在組裡是第幾個）
 _PLACES: Dict[OrchestraType, Dict[str, Tuple[int, int]]] = {

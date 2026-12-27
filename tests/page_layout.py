@@ -26,11 +26,12 @@ from PySide6.QtGui import QFont, QFontMetricsF
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QComboBox, QFrame, QGridLayout, QLabel, QLayout,
-    QLineEdit, QScrollArea, QSplitter, QStackedWidget, QStyle, QStyleOptionComboBox, QStyleOptionFrame, QVBoxLayout, QWidget,
+    QLineEdit, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QStyle, QStyleOptionComboBox, QStyleOptionFrame, QVBoxLayout,
+    QWidget,
 )
 
 from ui.app import look
-from ui.app.parts import Card, Choice, ShortText, Switch
+from ui.app.parts import Card, Choice, Field, ShortText, Switch
 from ui.app.rows import DrawnList
 
 WIDTHS = range(900, 1401, 20)
@@ -68,7 +69,7 @@ class _Block(NamedTuple):
 
 
 def layout_problems(page: QWidget, widths: Iterable[int] = WIDTHS) -> List[str]:
-    """把視窗拉成每一種寬度，量這一頁
+    """把視窗拉成每一種寬度，從最上面量這一頁
 
     Args:
         page: 要量的一頁，已經顯示在視窗裡；給主視窗的 centralWidget 就連最左欄與上方的提示一起量
@@ -77,6 +78,8 @@ def layout_problems(page: QWidget, widths: Iterable[int] = WIDTHS) -> List[str]:
     Returns:
         問題的清單，每一項寫出寬度、哪一個元件、怎麼了；沒有問題時是空的
     """
+    for area in page.findChildren(QScrollArea):
+        area.verticalScrollBar().setValue(0)  # 捲下去的時候，捲到上面去的內容位置跟標題列重疊，其實看不到
     widths = list(widths)
     for area in page.findChildren(QScrollArea):
         area.verticalScrollBar().setValue(0)  # 用鍵盤走過一輪會捲下去；捲到標題列後面的不是疊在一起
@@ -222,7 +225,7 @@ def _name(widget: QWidget) -> str:
 
 
 def _cut_off(blocks: Sequence[_Block]) -> Iterator[str]:
-    """字放不下的；縮得窄的選單本來就會截短，不算；ShortText 至少看得到前幾個字才算"""
+    """字放不下的；縮得窄的選單，與寬度由那一欄決定的欄位本來就會截短，不算；ShortText 至少看得到前幾個字才算"""
     for widget, _place in blocks:
         if isinstance(widget, ShortText):
             metrics, words = widget.fontMetrics(), widget.text()
@@ -230,7 +233,7 @@ def _cut_off(blocks: Sequence[_Block]) -> Iterator[str]:
             if widget.contentsRect().width() < needed:
                 yield f"{_name(widget)}看不到前 {_SEEN} 個字，只剩 {widget.width()} 寬"
             continue
-        if isinstance(widget, Choice) and widget.shrinks:
+        if _is_short(widget):
             continue
         if isinstance(widget, QComboBox):
             option = QStyleOptionComboBox()
@@ -252,6 +255,13 @@ def _cut_off(blocks: Sequence[_Block]) -> Iterator[str]:
             continue
         if lacking > 0:
             yield f"{_name(widget)}的字被截掉，少 {lacking}"
+
+
+def _is_short(widget: QWidget) -> bool:
+    """本來就會截短、看得到全部的寫在哪裡"""
+    if isinstance(widget, Field):
+        return widget.sizePolicy().horizontalPolicy() is QSizePolicy.Ignored
+    return isinstance(widget, Choice) and widget.shrinks
 
 
 def _painted(page: QWidget) -> List[QWidget]:

@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-設定的「寫法」：檔名格式，整個譜庫一套；邊打邊寫出會變成什麼樣子，離開這一塊就存
+設定的「寫法」：聲部名稱寫中文或英文，與檔名格式，整個譜庫一套；語言選了就換，格式邊打邊寫出會變成什麼樣子，離開這一塊就存
 
-欄位底下的按鈕把一個變數插在游標的地方。按那幾顆按鈕不算離開，打到一半的格式不會先存。聲部名稱用哪種語言之後也放在這張卡片。
+欄位底下的按鈕把一個變數插在游標的地方。按那幾顆按鈕不算離開，打到一半的格式不會先存。
 """
 from typing import Callable, Optional, Sequence, TYPE_CHECKING
 
@@ -10,20 +10,21 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import QApplication, QGridLayout, QWidget
 
 from core.club_settings import BadFormat
+from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.file_name_format import FORMAT_PARTS, format_in, format_problem, name_file
-from core.locale import get_locale, phrase
+from core.locale import Phrase, get_locale, phrase
 from services.catalog_core import CatalogCore, CatalogReadOnly
 from ui.app import look
 from ui.app.messages import Notice
-from ui.app.parts import Card, Field, PushButton, ShortText, Text, column, row
 from ui.app.doing import NOT_STORED
+from ui.app.parts import Card, Choice, Field, PushButton, ShortText, Text, column, row
 
 if TYPE_CHECKING:
     from ui.app.window import AppWindow
 
 
 class NamingCard(Card):
-    """檔名格式"""
+    """聲部名稱的語言與檔名格式"""
 
     def __init__(self, core: Callable[[], CatalogCore], window: "AppWindow"):
         """
@@ -44,13 +45,20 @@ class NamingCard(Card):
         lines.setVerticalSpacing(look.ROW_GAP)
         lines.setColumnMinimumWidth(0, look.NAME_WIDTH)
         lines.setColumnStretch(1, 1)
-        lines.addWidget(Text(name), 0, 0)
-        lines.addWidget(self._field, 0, 1)
+        voices = phrase("settings.naming.voices")
+        self._language = Choice(
+            voices, [(language, phrase(f"settings.naming.voices.{language}")) for language in (LOCALE_ZH_TW, LOCALE_EN)], LOCALE_ZH_TW,
+        )
+        self._language.chosen.connect(self._choose_language)
+        lines.addWidget(Text(voices), 0, 0)
+        lines.addWidget(self._language, 0, 1, Qt.AlignLeft)
+        lines.addWidget(Text(name), 1, 0)
+        lines.addWidget(self._field, 1, 1)
         told = column(look.NOTE_GAP)
         told.addWidget(self._example)
         told.addWidget(self._note)
-        lines.addLayout(row(*self._parts, None), 1, 1)
-        lines.addLayout(told, 2, 1)
+        lines.addLayout(row(*self._parts, None), 2, 1)
+        lines.addLayout(told, 3, 1)
         body = QWidget()
         body.setLayout(lines)
         self.add(body)
@@ -68,7 +76,9 @@ class NamingCard(Card):
         else:
             self._owner = core
             self._field.keep(now, core.view)
-        self._field.setEnabled(not (core.trouble is not None and core.trouble.read_only))
+        self._language.set_value(core.view.book.language)
+        for each in (self._language, self._field):
+            each.setEnabled(not (core.trouble is not None and core.trouble.read_only))
         self._preview()
 
     def changeEvent(self, event):
@@ -84,18 +94,15 @@ class NamingCard(Card):
             return True
         before, seen, field.kept = field.kept, field.seen, field.text()
         try:
-            core.set_file_format(words, seen)
+            is_done = self._change(lambda: core.set_file_format(words, seen), phrase("settings.naming.saved"))
         except (BadFormat, CatalogReadOnly) as error:
             field.keep(before, seen)
             if isinstance(error, BadFormat):
                 self._window.say(phrase(f"settings.naming.problem.{error.problem.value}"))
-        except OSError as error:
-            field.kept = before
-            self._window.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=str(error)), urgent=True))
-            return False
         else:
-            self._window.set_notice(NOT_STORED, None)
-            self._window.say(phrase("settings.naming.saved"), undoable=True)
+            if not is_done:
+                field.kept = before
+                return False
             self.refresh()
             return True
         self.refresh()
@@ -113,6 +120,25 @@ class NamingCard(Card):
     def _names() -> Sequence[str]:
         """每個變數在現在的介面語言叫什麼，就是寫在格式裡的那個字"""
         return [format_in(f"{{{zh}}}", get_locale()).strip("{}") for zh, _en, _field in FORMAT_PARTS]
+
+    def _choose_language(self, language: str):
+        """聲部名稱寫哪種語言"""
+        try:
+            self._change(lambda: self._core().set_voice_language(language), phrase(f"settings.naming.voices.told.{language}"))
+        except CatalogReadOnly:
+            pass
+        self.refresh()
+
+    def _change(self, action: Callable[[], None], told: Phrase) -> bool:
+        """改一件事，說改好了什麼；寫不進這台電腦時在上方說，交出 False"""
+        try:
+            action()
+        except OSError as error:
+            self._window.set_notice(NOT_STORED, Notice(phrase("library.not_stored", error=str(error)), urgent=True))
+            return False
+        self._window.set_notice(NOT_STORED, None)
+        self._window.say(told, undoable=True)
+        return True
 
     def _insert(self, place: int):
         """把一個變數插在游標的地方，回到欄位接著打"""

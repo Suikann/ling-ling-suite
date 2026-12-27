@@ -8,6 +8,7 @@ from PySide6.QtCore import Signal
 from core.constants import AppearanceMode
 from core.locale import get_locale, language_names, phrase
 from ui.app.account_card import AccountCard
+from ui.app.instrument_card import InstrumentCard
 from ui.app.naming_card import NamingCard
 from ui.app.parts import Card, Choice, Page, PushButton
 from ui.app.thrown_card import ThrownCard
@@ -20,12 +21,15 @@ class SettingsPage(Page):
     appearance_chosen = Signal(object)  # AppearanceMode
     moving_in = Signal()                # 要搬舊的譜庫進來，或回到搬到一半的
 
-    def __init__(self, mode: AppearanceMode, account: AccountCard, naming: NamingCard, thrown: ThrownCard):
+    def __init__(
+        self, mode: AppearanceMode, account: AccountCard, naming: NamingCard, instruments: InstrumentCard, thrown: ThrownCard,
+    ):
         """
         Args:
             mode: 現在的外觀
             account: 「帳號」那張卡片
             naming: 「寫法」那張卡片
+            instruments: 「樂器」那張卡片
             thrown: 「刪掉和換掉的」那張卡片
         """
         super().__init__(phrase("window.settings"))
@@ -44,6 +48,7 @@ class SettingsPage(Page):
         interface.add_line(appearance_name, appearance)
         self.add(interface)
         self.add(naming)
+        self.add(instruments)
         self.add(thrown)
         old_name = phrase("old.title")
         self._move_in = PushButton(phrase("old.choose"), self.moving_in.emit)

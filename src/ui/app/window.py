@@ -48,6 +48,7 @@ from ui.app.elsewhere_page import notice as elsewhere_notice
 from ui.app.export_page import ExportPage
 from ui.app.file_picker import FilePicker
 from ui.app.focus_outline import FocusOutline
+from ui.app.instrument_card import InstrumentCard
 from ui.app.landing import Landing
 from ui.app.leaving import Leaving
 from ui.app.libraries_page import LibrariesPage
@@ -140,7 +141,8 @@ class AppWindow(QMainWindow):
         self._thrown = ThrownCard(lambda: catalogs.core, self, lambda entry, done: self._catalog.bring(entry, done))
         self._thrown.looking.connect(self._look_at_old)
         self._naming = NamingCard(lambda: catalogs.core, self)
-        settings = SettingsPage(self._mode, self._account, self._naming, self._thrown)
+        self._instruments = InstrumentCard(lambda: catalogs.core, self)
+        settings = SettingsPage(self._mode, self._account, self._naming, self._instruments, self._thrown)
         settings.language_chosen.connect(self._choose_language)
         settings.appearance_chosen.connect(self._choose_mode)
         settings.moving_in.connect(self._move_in)
@@ -333,11 +335,11 @@ class AppWindow(QMainWindow):
             return self._catalog.may_leave_info()
         if page is self._concerts:
             return self._concerts.may_leave()
-        return page is not self._pages[Place.SETTINGS] or self._naming.may_leave()
+        return page is not self._pages[Place.SETTINGS] or self._naming.may_leave() and self._instruments.save()
 
     def _save_typed(self) -> bool:
         """欄位裡打到一半的先存好，自己算一步：不然換到別首時才存，下方那句話說的就不是最後一步了。沒存成的已經說了，回傳 False"""
-        return self._catalog.save_typed() and self._concerts.save_typed() and self._naming.save()
+        return self._catalog.save_typed() and self._concerts.save_typed() and self._naming.save() and self._instruments.save()
 
     def _undo_told(self, travel: Callable[..., Any], turns: int):
         """按了下方那句話附的按鈕：只動它說的那件事。之後又改了別的，那一步已經不在最上面，說一聲、不動
@@ -388,7 +390,7 @@ class AppWindow(QMainWindow):
 
     def _show_status(self):
         """譜庫的狀態變了：每一處照現在的重寫"""
-        for each in (self._status, self._panel, self._account, self._libraries, self._naming, self._thrown):
+        for each in (self._status, self._panel, self._account, self._libraries, self._naming, self._instruments, self._thrown):
             each.refresh()
         self._refresh_undo()
         self._catalog.show_status(self._catalogs.status)

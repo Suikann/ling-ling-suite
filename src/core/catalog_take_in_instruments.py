@@ -103,4 +103,4 @@ def _register(turn: Turn, row: NewRow) -> Tuple[NewRow, str, Dict[str, str]]:
 
 def _why(error: BadName) -> str:
     """名稱為什麼不能用"""
-    return t(f"instrument.problem.{error.problem.value}", words=error.words, owner=error.owner)
+    return t(f"instruments.problem.{error.problem.value}", words=error.words, owner=error.owner)

@@ -339,6 +339,11 @@ class Choice(_Pressable, QComboBox):
         """現在選的值"""
         return self._value
 
+    def set_name(self, name: Words):
+        """換這一欄叫什麼（給螢幕閱讀器）"""
+        self._name = name
+        self.setAccessibleName(written(name))
+
     def set_value(self, value: Any):
         """換成某個值，不算人選的"""
         self._value = value
@@ -517,6 +522,11 @@ class Field(QLineEdit):
         if saves is not None:
             self.returnPressed.connect(self._submit)
             self.textChanged.connect(self._tell_all)
+        self._write()
+
+    def set_name(self, name: Words):
+        """換這一欄叫什麼（給螢幕閱讀器）"""
+        self._name = name
         self._write()
 
     def set_hint(self, hint: Words):
