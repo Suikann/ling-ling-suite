@@ -297,6 +297,7 @@ class TestNamesakes(ImportCase):
         QTest.mouseRelease(button, Qt.LeftButton)
         QTest.qWait(50)
         self.assertEqual(len(self.catalogs.core.view.pieces), 0)
+        self.assertIn("譜庫的「望春風」剛剛變了，再選一次", self.words_on(window))
         self.assertTrue(self.can_import(window))
 
     def test_the_new_edition_is_opened(self):

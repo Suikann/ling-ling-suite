@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_conflicts import Conflict, undecided, undecided_rows
 from core.catalog_constants import (
-    CORE_SHEETS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, STAMPS,
+    CORE_SHEETS, NUMBERED_SHEETS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
 from core.catalog_drive_names import DriveNames
 from core.catalog_errors import CatalogErrorKind
@@ -296,6 +296,11 @@ class Computer:
                 changes = self._do(lambda: filled.append(self.core.settle_twin(twin.piece_id, answer, arranger=arranger, picks=picks)))
                 self._parts.update(each.row_id for each in changes if each.sheet == SHEET_PARTS)
                 self._check_nothing_lost(mine, filled[0].piece_id, {each.keys[0] for each in found if not picks[each.place]})
+
+    def forget_joined(self, rows: Set[Tuple[str, str]]) -> None:
+        """自己加的一首不必問就併進別台的那一首了：這幾列跟刪掉的一樣，不能回來"""
+        self.removed |= rows
+        self.expected = {cell: value for cell, value in self.expected.items() if cell[:2] not in rows}
 
     def _check_nothing_lost(self, mine: Mapping[str, str], piece_id: str, given_up: Set[str]) -> None:
         """自己那一首填過的都在放好的那一首，除非選了用別台的"""
@@ -675,11 +680,17 @@ class Round(GoogleCoreTestCase):
             return self.connect(sheets)
         core = self.opened(name, files, Remote(connect, self.jobs))
         join = core._join_plain_twins
-        core._join_plain_twins = lambda: self.join_plain_twins(core, join)
+        core._join_plain_twins = lambda: self.join_plain_twins(name, core, join)
         return core
 
-    def join_plain_twins(self, core: CatalogCore, join: Callable[[], None]) -> None:
-        """不必問就併成一首的（兩台放的檔一樣，或還沒有譜）：自己那一首填過的，都要在留著的那一首"""
+    def join_plain_twins(self, name: str, core: CatalogCore, join: Callable[[], None]) -> None:
+        """不必問就併成一首的（兩台放的檔一樣，或還沒有譜）：自己那一首填過的，都要在留著的那一首
+
+        Args:
+            name: 哪一台
+            core: 它的譜庫核心
+            join: 真的去併
+        """
         before = core._state.rows
         join()
         after = core._state.rows
@@ -699,6 +710,9 @@ class Round(GoogleCoreTestCase):
                 ]
                 for key in keys:
                     self.assertTrue(not row[key] or row[key] in {each[key] for each in there}, f"併成一首之後少了 {sheet} {key}")
+        for computer in getattr(self, "computers", ()):
+            if computer.name == name:
+                computer.forget_joined({(sheet, row["id"]) for sheet, rows in gone.items() if sheet in NUMBERED_SHEETS for row in rows})
         self.live.note([
             Changed(sheet, row_id, before[sheet].get(row_id), after[sheet].get(row_id)) for sheet in CORE_SHEETS
             for row_id in dict.fromkeys((*before[sheet], *after[sheet])) if before[sheet].get(row_id) != after[sheet].get(row_id)

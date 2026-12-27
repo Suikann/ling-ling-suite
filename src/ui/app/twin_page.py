@@ -20,6 +20,7 @@ from services.catalog_core import CatalogCore
 from ui.app import look
 from ui.app.parts import PushButton, ShortText, Text, band, column, panel, row
 from ui.app.question_box import OptionList, QuestionBox, lacking_words, option_line, twin_options_of
+from ui.app.seen import Seen
 
 
 class Settled(NamedTuple):
@@ -42,6 +43,7 @@ class TwinPage(QWidget):
 
     accepted = Signal(object)  # 按了「好」：Settled
     cancelled = Signal()
+    told = Signal(object)      # 要在下方說的一句
 
     def __init__(self, core: CatalogCore):
         """
@@ -61,8 +63,9 @@ class TwinPage(QWidget):
         self._sides.picked.connect(self._take_side)
         self._cancel = PushButton(phrase("import.cancel"), self.cancelled.emit)
         self._accept = PushButton(phrase("twin.accept"), self._answer, "main")
-        self._accept.pressed.connect(self._remember_pressed)
-        self._pressed: Optional[tuple] = None
+        self._accept.watch(lambda: Seen(
+            self._state(), self._state, lambda _now: self.told.emit(phrase("import.changed", title=self._about.title)),
+        ))
         self._arrange()
 
     @property
@@ -134,15 +137,10 @@ class TwinPage(QWidget):
         """按「好」會做什麼"""
         return self._twin, self._chosen, self._about.composer, self._about.arranger, self._differences, dict(self._picks)
 
-    def _remember_pressed(self):
-        """按下「好」的時候是什麼樣子"""
-        self._pressed = self._state()
-
     def _answer(self):
-        """放開「好」；按著的時候背後變了就不做"""
-        if self._pressed == self._state():
-            picks = {each.place: self._picks[each.place] for each in self._differences}
-            self.accepted.emit(Settled(self._twin, self._chosen, self._about, picks))
+        """按了「好」"""
+        picks = {each.place: self._picks[each.place] for each in self._differences}
+        self.accepted.emit(Settled(self._twin, self._chosen, self._about, picks))
 
     def _arrange(self):
         """標題列，跟哪一首，選項，兩邊不同的；放不下時清單自己捲"""

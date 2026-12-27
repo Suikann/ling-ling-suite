@@ -43,6 +43,7 @@ class TwinDesk(QObject):
         self.page = TwinPage(core)
         self.page.accepted.connect(self._settle)
         self.page.cancelled.connect(self._cancel)
+        self.page.told.connect(window.say)
         self._place: QWidget = self.page
         self._stack: QStackedWidget = QStackedWidget()
 

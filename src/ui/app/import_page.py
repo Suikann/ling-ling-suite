@@ -23,6 +23,7 @@ from ui.app import look
 from ui.app.parts import Field, PushButton, ShortText, Switch, Text, Words, band, beside, column, open_menu, panel, row
 from ui.app.question_box import QuestionBox, lacking_words, namesake_words, options_of
 from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, badge, button, width_of
+from ui.app.seen import Seen
 
 _KINDS = {
     FileKind.SCORE: phrase("library.score"), FileKind.COMBINED: phrase("library.combined"),
@@ -217,6 +218,7 @@ class ImportPage(QWidget):
     accepted = Signal(object)  # 按了「匯入譜庫」：ImportOrder
     cancelled = Signal()
     left_out = Signal()        # 人按了「不要這個樂章」
+    told = Signal(object)      # 要在下方說的一句
     retitled = Signal()        # 人改了曲名、樂章，或是不是同一套
 
     def __init__(self, view: Callable[[], CatalogView]):
@@ -247,11 +249,10 @@ class ImportPage(QWidget):
         self._files.changing.connect(self._open_kinds)
         self._files.renamed.connect(self._rename)
         self._cancel = PushButton(phrase("import.cancel"), self.cancelled.emit)
-        self._accept_all = PushButton("", lambda: self._order(self._everything_like))
-        self._accept = PushButton(phrase("import.accept"), lambda: self._order(self._one), "main")
-        self._pressed: Optional[ImportOrder] = None
-        self._accept_all.pressed.connect(lambda: self._remember_pressed(self._everything_like))
-        self._accept.pressed.connect(lambda: self._remember_pressed(self._one))
+        self._accept_all = PushButton("", lambda: self.accepted.emit(self._everything_like()))
+        self._accept = PushButton(phrase("import.accept"), lambda: self.accepted.emit(self._one()), "main")
+        self._accept_all.watch(lambda: self._sight_of(self._everything_like))
+        self._accept.watch(lambda: self._sight_of(self._one))
         self._arrange()
 
     @property
@@ -452,15 +453,9 @@ class ImportPage(QWidget):
         found = list(self._batch.all_like(self._draft.about.choice, self._view().question))
         return ImportOrder(tuple(draft for draft, _answer in found), tuple((draft.chosen(answer),) for draft, answer in found))
 
-    def _remember_pressed(self, order: Callable[[], ImportOrder]):
-        """按下按鈕的時候要放的是什麼"""
-        self._pressed = order()
-
-    def _order(self, order: Callable[[], ImportOrder]):
-        """放開按鈕：交出要放的；按著的時候背後變了，已經不是看到的那樣，就不做"""
-        now = order()
-        if now == self._pressed:
-            self.accepted.emit(now)
+    def _sight_of(self, order: Callable[[], ImportOrder]) -> Seen:
+        """按下按鈕的時候要放的是什麼；放開時已經不是那樣（譜庫在背後變了）就說一聲，不放"""
+        return Seen(order(), order, lambda _now: self.told.emit(phrase("import.changed", title=self._draft.title.strip())))
 
     def _open_kinds(self, file: DraftFile, place: QPoint):
         """「更改」的選單：改聲部名稱，或其實是別的"""

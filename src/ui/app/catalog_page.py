@@ -167,6 +167,7 @@ class CatalogPage(QWidget):
         self._import.cancelled.connect(self._cancel_draft)
         self._import.left_out.connect(lambda: self._cancel([self._import.draft]))
         self._import.retitled.connect(self._list_pieces)
+        self._import.told.connect(window.say)
         self._twins = TwinDesk(core, window, self._come_to, self._come_back_from_twin, self._tell_failure)
         self._empty, self._why_empty = Page(phrase("window.catalog")), Text("", "muted")
         self._empty.add(self._why_empty)
