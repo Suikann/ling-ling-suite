@@ -342,6 +342,64 @@ class TestLanguage(PageTestCase):
             self.look()
             self.assertEqual(self.names()[0], name)
 
+    def test_a_language_nobody_understands_is_listed(self):
+        """「聲部名稱」打看不懂的：照原本的寫，列在看不懂的裡面，重打就好；打對了說從什麼改成什麼"""
+        self.core.set_voice_language(LOCALE_EN)
+        self.jobs.advance(120)
+        number = next(n for n, row in enumerate(self.sheets.rows(SHEET_CLUB_SETTINGS), start=1) if row[0] == CLUB_SETTING_VOICE_LANGUAGE)
+        self.sheets.set_cell(SHEET_CLUB_SETTINGS, f"B{number}", "日文")
+        self.look()
+        item = self.core.elsewhere.unread[-1]
+        self.assertEqual((written(item.what), item.typed, written(item.kept), item.hint), ("聲部名稱的語言", "日文", "中文", "寫「中文」或「英文」"))
+        self.assertEqual(self.names()[0], "梆笛")
+        self.core.retype(item, "english")
+        self.jobs.advance(120)
+        self.assertNotIn("聲部名稱的語言", [written(each.what) for each in self.core.elsewhere.unread])
+        self.assertEqual(self.names()[0], "Bangdi")
+        self.assertEqual(self.row_of(SHEET_CLUB_SETTINGS, 鍵=CLUB_SETTING_VOICE_LANGUAGE)["值"], "英文")
+
+    def test_what_was_set_elsewhere_is_told_with_its_value(self):
+        """社團設定沒有記在哪裡改的：不說是試算表上改的，寫出從什麼改成什麼"""
+        other = self.started("別台")
+        other.set_voice_language(LOCALE_EN)
+        self.jobs.advance(60)
+        self.core.look()
+        self.jobs.advance(60)
+        elsewhere = self.core.elsewhere
+        item, = elsewhere.somewhere
+        self.assertEqual((written(item.before), written(item.after)), ("中文", "英文"))
+        self.assertEqual((elsewhere.on_sheet, elsewhere.is_new, elsewhere.changed_to_tell), ((), True, 1))
+        self.assertTrue(self.core.put_back(item).is_changed)
+        self.assertEqual(self.names()[0], "梆笛")
+
+    def test_a_renamed_instrument_is_told_with_what_it_was(self):
+        """別台改了全名：寫從哪個名稱改成哪個，不是「空白」；改回去只有那一格"""
+        other = self.started("別台")
+        other.set_instrument(ERHU, InstrumentField.NAME, "南胡")
+        other.set_instrument_section(ERHU, OrchestraType.CHINESE, "低音")
+        self.jobs.advance(60)
+        self.core.look()
+        self.jobs.advance(60)
+        items = {written(item.what): item for item in self.core.elsewhere.on_computer}
+        self.assertEqual(
+            {what: (written(item.before), written(item.after)) for what, item in items.items()},
+            {"中文全名": ("二胡", "南胡"), "國樂團聲部組": ("拉弦", "低音")},
+        )
+        self.core.put_back(items["中文全名"])
+        self.assertEqual((self.names()[2], self.core.view.book.section_of("二胡", OrchestraType.CHINESE)), ("二胡 I", "低音"))
+
+    def test_the_question_is_written_in_the_language_of_the_page(self):
+        """選英文時在頁上改成已經有的聲部：要人選的那句跟頁上寫的一樣"""
+        self.core.set_voice_language(LOCALE_EN)
+        self.jobs.advance(120)
+        header, *rows = self.sheets.rows(SHEET_PARTS_PAGE)
+        part_id = self.core.view.piece(self.piece).voices[2].part_id
+        number = next(n for n, row in enumerate(rows, start=2) if row[header.index("編號")] == part_id)
+        self.sheets.set_cell(SHEET_PARTS_PAGE, self.sheets.cell_of(SHEET_PARTS_PAGE, "聲部", number), "二胡 2")
+        self.look()
+        item, = self.core.elsewhere.to_choose
+        self.assertEqual(written(item.why), "這一處已經有「Erhu II」。")
+
     def test_english_names_typed_on_the_page_are_the_same_instruments(self):
         self.core.set_voice_language(LOCALE_EN)
         self.jobs.advance(120)

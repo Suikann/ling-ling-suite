@@ -1133,7 +1133,7 @@ class TestHowItIsListed(ElsewhereTestCase):
         self.assertEqual(self.taken(), [("花好月圓、望春風、四季等", "5 首的難度", "各不相同", "中等")])
         item = self.here.elsewhere.on_sheet[0]
         self.assertEqual({said(each.title) for each in item.parts}, {*titles, "花好月圓"})
-        self.assertEqual(self.here.elsewhere.changed_on_sheet, 5)
+        self.assertEqual(self.here.elsewhere.changed_to_tell, 5)
         before = {said(each.title): said(each.before).replace("空白", "") for each in item.parts}
         self.here.put_back(item)
         self.jobs.advance(30)

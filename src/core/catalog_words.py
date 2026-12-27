@@ -25,7 +25,9 @@ from core.catalog_constants import (
 from core.catalog_models import Part, is_true
 from core.catalog_voices import has_file, part_headcount
 from core.catalog_rows import Row, Rows
+from core.club_settings import language_in
 from core.day_and_time import written_day
+from core.file_name_format import DEFAULT_FORMAT, format_in
 from core.instrument_book import SECTION_COLUMNS, VoiceWords, book_of, instrument_of_row
 from core.locale import Phrase, phrase
 from core.models import format_duration
@@ -310,6 +312,19 @@ class CatalogWords:
         write = _VALUES.get((sheet, key)) or _VALUES.get(("", key))
         return (write(self, row) if write else row.get(key, "").strip()) or BLANK
 
+    @property
+    def language_name(self) -> Words:
+        """聲部名稱現在寫哪種語言"""
+        return phrase(f"settings.naming.voices.{self._book.language}")
+
+    def _setting(self, row: Row) -> Words:
+        """社團設定的一項；沒有寫的是預設的"""
+        typed = row.get(CLUB_SETTING_VALUE, "").strip()
+        if row.get(CLUB_SETTING_KEY) == CLUB_SETTING_VOICE_LANGUAGE:
+            language = language_in(typed) if typed else self.locale
+            return phrase(f"settings.naming.voices.{language}") if language else typed
+        return typed or format_in(DEFAULT_FORMAT, self.locale)
+
     @staticmethod
     def _instrument(key: str) -> Callable[["CatalogWords", Row], Words]:
         """樂器對照的一欄：空著的照內建的"""
@@ -371,6 +386,7 @@ def _status(_words: CatalogWords, row: Row) -> Words:
 
 # 值要換寫法的：（工作表，欄），工作表空白的是哪一張都一樣
 _VALUES: Mapping[Tuple[str, str], Callable[[CatalogWords, Row], Words]] = {
+    (SHEET_CLUB_SETTINGS, CLUB_SETTING_VALUE): CatalogWords._setting,
     (SHEET_PIECES, "composer_id"): CatalogWords._composer, (SHEET_PIECES, "active_edition_id"): CatalogWords._active_edition,
     (SHEET_EDITIONS, "not_for_loan"): _yes("not_for_loan"), (SHEET_CONCERTS, "keep"): _yes("keep"),
     (SHEET_PERFORMANCES, "piece_id"): lambda words, row: words.title(row.get("piece_id", "")),

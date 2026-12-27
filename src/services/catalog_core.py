@@ -83,7 +83,7 @@ from core.catalog_unsent_scores import (
     with_merged, without_ours,
 )
 from core.catalog_view import CatalogView
-from core.club_settings import set_file_format, set_voice_language
+from core.club_settings import retype_setting, set_file_format, set_voice_language
 from core.constants import OrchestraType
 from core.instrument_edits import Changed, InstrumentField, choose_section, set_words
 from core.models import Headcount
@@ -503,12 +503,16 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         return Choosing.DONE if self.turns != turns else Choosing.GONE
 
     def retype(self, item: Unread, text: str) -> None:
-        """看不懂的一格重打，跟著下一次送出寫到試算表上再收進來，關掉再開也是；還是看不懂的會再列出來
+        """看不懂的一格重打，跟著下一次送出寫到試算表上再收進來，關掉再開也是；還是看不懂的會再列出來。社團設定的馬上改，
+        復原得回來
 
         Raises:
             CatalogReadOnly: 這次不能改譜庫
             OSError: 寫不進這台電腦，維持原本的樣子
         """
+        if isinstance(item.source, str):
+            self._change(lambda edits: retype_setting(edits, item.source, text), lambda _done: Spot(Area.ELSEWHERE))
+            return
         self._send_with(Retyped(item.source.spot, item.typed, text, item.kept))
 
     @_after_turning

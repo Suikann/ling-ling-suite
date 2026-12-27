@@ -16,7 +16,7 @@ from typing import Collection, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from core.catalog_conflicts import Place
 from core.catalog_constants import (
-    REGISTER, SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS,
+    CLUB_SETTING_KEY, CLUB_SETTING_VALUE, REGISTER, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS,
     SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
 )
 from core.catalog_merge import cell_of, ordering
@@ -35,7 +35,7 @@ FOLD = 5
 # 一列就是一個值的工作表：值在哪一欄
 _SOLE_VALUES = {
     SHEET_DURATIONS: ("seconds",), SHEET_SECTIONS: ("section",),
-    SHEET_CONCERT_HEADCOUNTS: cell_of(SHEET_CONCERT_HEADCOUNTS, "headcount_min"),
+    SHEET_CONCERT_HEADCOUNTS: cell_of(SHEET_CONCERT_HEADCOUNTS, "headcount_min"), SHEET_CLUB_SETTINGS: (CLUB_SETTING_VALUE,),
 }
 # 曲目單的先後記在演出紀錄的這一欄
 _ORDER = "program_order"
@@ -157,7 +157,11 @@ def _of_piece(piece_id: str, changes: Sequence[RowChange], words: CatalogWords) 
 def _sole_value(piece_id: str, change: RowChange, row: Row, words: CatalogWords) -> _Entry:
     """一列就是一個值的工作表，加一列、刪一列寫成那一格原本是空白、改成空白"""
     keys = _SOLE_VALUES[change.sheet]
-    before, after = (words.value(change.sheet, side, keys) if side else BLANK for side in (change.before, change.after))
+    # 社團設定沒有寫是照預設的，不是空白
+    none = {CLUB_SETTING_KEY: change.row_id, CLUB_SETTING_VALUE: ""} if change.sheet == SHEET_CLUB_SETTINGS else None
+    before, after = (
+        words.value(change.sheet, side or none, keys) if side or none else BLANK for side in (change.before, change.after)
+    )
     title, what = words.title_of(change.sheet, row), words.cell_name(change.sheet, row, keys[0])
     return _Entry(TakenItem(
         item_key(change.sheet, change.row_id, keys), piece_id, title, what, before, after, (change,), back=_cell_back(title, what),

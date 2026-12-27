@@ -46,15 +46,17 @@ def notice(elsewhere: Elsewhere, see: Callable[[], Any]) -> Optional[Notice]:
     """
     if not elsewhere.is_new:
         return None
-    asked, unread, taken = elsewhere.new_to_choose, len(elsewhere.new_unread), elsewhere.changed_on_sheet
+    asked, unread, taken = elsewhere.new_to_choose, len(elsewhere.new_unread), elsewhere.changed_to_tell
     if len(asked) == 1 and asked[0].is_between:
         words = phrase(f"elsewhere.notice.{asked[0].clash.value}")
     elif asked:
         words = phrase("elsewhere.notice.choose", count=len(asked))
     elif taken and unread:
-        words = phrase("elsewhere.notice.sheet_unread", count=taken + unread, unread=unread)
+        where = "somewhere" if elsewhere.somewhere else "sheet"
+        words = phrase(f"elsewhere.notice.{where}_unread", count=taken + unread, unread=unread)
     else:
-        words = phrase("elsewhere.notice.sheet", count=taken) if taken else phrase("elsewhere.notice.unread", count=unread)
+        where = "somewhere" if elsewhere.somewhere else "sheet"
+        words = phrase(f"elsewhere.notice.{where}", count=taken) if taken else phrase("elsewhere.notice.unread", count=unread)
     return Notice(words, ((phrase("elsewhere.see"), see),), urgent=bool(asked or unread), rank=20)
 
 
@@ -122,6 +124,7 @@ class ElsewherePage(Page):
             RowCard(phrase("elsewhere.card.stopped"), [CardRow(each.sheet, each, partial(_stopped, each)) for each in stopped]),
             RowCard(phrase("elsewhere.card.undone"), self._taken_rows("undone", elsewhere.new_undone)),
             RowCard(phrase("elsewhere.card.sheet"), self._taken_rows("sheet", elsewhere.on_sheet)),
+            RowCard(phrase("elsewhere.card.somewhere"), self._taken_rows("somewhere", elsewhere.somewhere)),
             RowCard(phrase("elsewhere.card.computer"), self._taken_rows("computer", elsewhere.on_computer)),
         ))
 
@@ -243,7 +246,11 @@ class ElsewherePage(Page):
         done = self._do(button, phrase("elsewhere.done.fixed"), lambda: self._core.retype(item, text) or True)
         if done is not None:
             self._forget(item.place)
-            self._say_sent(phrase("elsewhere.said.retyped", title=item.title, what=item.what), "elsewhere.said.fixed")
+            told = phrase("elsewhere.said.retyped", title=item.title, what=item.what)
+            if isinstance(item.source, str):  # 社團設定直接改在這台電腦上
+                self._window.say(told, undoable=True)
+            else:
+                self._say_sent(told, "elsewhere.said.fixed")
 
     def eventFilter(self, watched, event) -> bool:
         """正在重打時按 Esc：不改了"""

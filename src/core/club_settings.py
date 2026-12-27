@@ -79,6 +79,15 @@ def set_voice_language(edits: SheetEdits, language: str) -> None:
     _put(edits, CLUB_SETTING_VOICE_LANGUAGE, _LANGUAGES[language][place], _LANGUAGES[edits.locale][place])
 
 
+def retype_setting(edits: SheetEdits, key: str, text: str) -> None:
+    """看不懂的一項重打，照打的寫；還是看不懂的會再列出來"""
+    language = language_in(text) if key == CLUB_SETTING_VOICE_LANGUAGE else ""
+    if language:
+        set_voice_language(edits, language)
+    else:
+        _put(edits, key, text, "")
+
+
 def _put(edits: SheetEdits, key: str, value: str, default: str) -> None:
     """寫下一項設定；沒有那一列、要寫的也是預設的時不必寫"""
     number, record = core_records(edits.tables.get(SHEET_CLUB_SETTINGS, []), SHEET_CLUB_SETTINGS).get(key, (0, {}))

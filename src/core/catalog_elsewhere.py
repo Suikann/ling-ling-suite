@@ -17,14 +17,14 @@ Elsewhere 是某一刻的全部，由譜庫核心交出來（CatalogCore.elsewhe
 """
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
+from typing import Dict, FrozenSet, Iterator, List, Optional, Sequence, Tuple, Union
 
 from core.catalog_answers import answered
 from core.catalog_conflicts import Conflict, Place, typed_keys, undecided
 from core.catalog_constants import (
-    CHANGED_ON_SHEET, CORE_SHEETS, NUMBERED_SHEETS, REGISTER, SHEET_CLUB_SETTINGS, SHEET_EDITIONS, SHEET_INSTRUMENTS,
-    SHEET_INSTRUMENTS_PAGE, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE,
-    SHEET_PIECES, SHEET_SECTIONS, STAMPS,
+    CHANGED_ON_SHEET, CLUB_SETTING_VALUE, CLUB_SETTING_VOICE_LANGUAGE, CORE_SHEETS, NUMBERED_SHEETS, REGISTER, SHEET_CLUB_SETTINGS,
+    SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_INSTRUMENTS_PAGE, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE,
+    SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES, SHEET_SECTIONS, STAMPS,
 )
 from core.catalog_decisions import ChoiceField, Decision, PageSpot, Removed, UndecidedChange, UndecidedKind, answers
 from core.catalog_merge import ordering
@@ -37,8 +37,9 @@ from core.catalog_take_in_report import DiscardedCell, TakeInReport, UnreadCell
 from core.catalog_taken import Taken
 from core.catalog_taken_items import TakenItem, item_key, taken_items
 from core.catalog_words import BLANK, NAMED, UNITS, CatalogWords, Words, field_words, has_score, names_listed, of, orders_apart
+from core.club_settings import language_in
 from core.day_and_time import written_day
-from core.locale import Phrase, phrase
+from core.locale import Phrase, phrase, t
 
 
 # --- 給人看的頁上的 ---
@@ -143,7 +144,7 @@ class Unread:
         typed: 打了什麼
         kept: 譜庫現在的；空白的是空字串
         hint: 該怎麼寫；沒有的是空字串
-        source: 從哪裡來的；已經沒有地方改的為 None。同一格每讀一次會是另一份，比是不是一樣時不看
+        source: 從哪裡來的，社團設定的是它的鍵；已經沒有地方改的為 None。同一格每讀一次會是另一份，比是不是一樣時不看
     """
     key: str
     place: str
@@ -153,7 +154,7 @@ class Unread:
     typed: str
     kept: str
     hint: str
-    source: Optional[UnreadCell] = field(compare=False)
+    source: Union[UnreadCell, str, None] = field(compare=False)
 
 
 @dataclass(frozen=True)
@@ -169,6 +170,7 @@ class Elsewhere:
         seen: 人看過的（key）
         taken: 列出來的收進來的，照著記的是什麼；按「看過了」時只拿掉它們（CatalogCore.mark_seen）
         discarded: 同上，打在已經刪掉的那一筆上的
+        somewhere: 社團設定，已經收進來：沒有記在哪裡改的，分不出是試算表上還是別台電腦改的
     """
     to_choose: Tuple[ToChoose, ...] = ()
     unread: Tuple[Unread, ...] = ()
@@ -178,6 +180,7 @@ class Elsewhere:
     seen: FrozenSet[str] = frozenset()
     taken: Taken = Taken()
     discarded: Tuple[DiscardedCell, ...] = ()
+    somewhere: Tuple[TakenItem, ...] = ()
 
     @property
     def new_to_choose(self) -> Tuple[ToChoose, ...]:
@@ -197,7 +200,7 @@ class Elsewhere:
     @property
     def news(self) -> Tuple[str, ...]:
         """人還沒看過、要在上方提示的是哪幾處；別台電腦改的不用提示"""
-        return tuple(each.key for each in (*self.new_to_choose, *self.new_unread, *self.on_sheet))
+        return tuple(each.key for each in (*self.new_to_choose, *self.new_unread, *self.on_sheet, *self.somewhere))
 
     @property
     def is_new(self) -> bool:
@@ -207,12 +210,12 @@ class Elsewhere:
     @property
     def is_empty(self) -> bool:
         """什麼都沒有"""
-        return not (self.to_choose or self.unread or self.on_sheet or self.on_computer)
+        return not (self.to_choose or self.unread or self.on_sheet or self.on_computer or self.somewhere)
 
     @property
-    def changed_on_sheet(self) -> int:
-        """在試算表上改的有幾處，不算沒收進來的；併成一項的算拆開來的"""
-        return sum(len(each.parts) or 1 for each in self.on_sheet)
+    def changed_to_tell(self) -> int:
+        """要在上方說的有幾處：在試算表上改的與社團設定，不算沒收進來的；併成一項的算拆開來的"""
+        return sum(len(each.parts) or 1 for each in (*self.on_sheet, *self.somewhere))
 
     @property
     def keys(self) -> FrozenSet[str]:
@@ -246,10 +249,17 @@ def found(state: CatalogState, base: Rows, pages: FromPages, device: str) -> Els
         to_choose,
         (
             *(_unread(each) for each in pages.unread if not is_answered(each, state.waiting)),
-            *(_discarded(each) for each in state.discarded),
+            *(_discarded(each) for each in state.discarded), *_unread_settings(state, words),
         ),
-        on_sheet, on_computer, _just_undone(state, to_choose, (*on_sheet, *on_computer)), state.seen, state.taken, state.discarded,
+        tuple(each for each in on_sheet if not _is_setting(each)), on_computer,
+        _just_undone(state, to_choose, (*on_sheet, *on_computer)), state.seen, state.taken, state.discarded,
+        tuple(filter(_is_setting, on_sheet)),
     )
+
+
+def _is_setting(item: TakenItem) -> bool:
+    """改的是社團設定"""
+    return all(change.sheet == SHEET_CLUB_SETTINGS for change in item.changes)
 
 
 def is_answered(each: Union[UndecidedChange, UnreadCell], waiting: Sequence[Decision]) -> bool:
@@ -601,6 +611,17 @@ def _unread(cell: UnreadCell) -> Unread:
         item_key(*where, cell.typed), item_key(_place(spot)), spot.piece_id, spot.title, of(record, spot.column), cell.typed, cell.kept,
         cell.hint, cell,
     )
+
+
+def _unread_settings(state: CatalogState, words: CatalogWords) -> Iterator[Unread]:
+    """社團設定裡看不懂的：聲部名稱的語言。檔名格式不能用的在設定的「寫法」說為什麼"""
+    row = state.rows[SHEET_CLUB_SETTINGS].get(CLUB_SETTING_VOICE_LANGUAGE)
+    typed = row[CLUB_SETTING_VALUE].strip() if row else ""
+    if typed and not language_in(typed):
+        yield Unread(
+            item_key(CLUB_SETTING_VOICE_LANGUAGE, typed), item_key(CLUB_SETTING_VOICE_LANGUAGE), "", phrase("elsewhere.no_piece"), words.name(SHEET_CLUB_SETTINGS, row), typed,
+            words.language_name, t("elsewhere.hint.language"), CLUB_SETTING_VOICE_LANGUAGE,
+        )
 
 
 def _discarded(cell: DiscardedCell) -> Unread:

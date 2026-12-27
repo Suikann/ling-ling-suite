@@ -84,7 +84,7 @@ class TestOnGoogle(GoogleCoreTestCase):
         core.look()
         self.jobs.advance(60)
         self.assertEqual(core.view.file_format, SHORT)
-        (item,) = core.elsewhere.on_sheet
+        (item,) = core.elsewhere.somewhere
         self.assertIn("setting.file_names", f"{item.title}{item.what}")
         core.put_back(item)
         self.jobs.advance(60)

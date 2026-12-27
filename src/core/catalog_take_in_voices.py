@@ -114,7 +114,8 @@ def _check_voice_names(turn: Turn, places: _VoicePlaces, groups: Groups) -> None
                 break
             for row_id, there in wrong.items():
                 del changed[row_id]
-                _ask_about_voice_name(turn, groups.pop((row_id, "voice"))[0], there)
+                shown = turn.content.book.writer(here.values())(there)  # 跟頁上寫的一樣
+                _ask_about_voice_name(turn, groups.pop((row_id, "voice"))[0], shown)
 
 
 def _names_score(name: str) -> bool:
@@ -241,7 +242,8 @@ def _register_voices(turn: Turn, places: _VoicePlaces, rows: Sequence[NewRow]) -
             (part.instrument_name for _, part in voice_parts(here) if same_voice(turn.content.book.full(part.instrument_name), name)), "",
         )
         if there:
-            _ask_about_new_voice(turn, row, UndecidedKind.VOICE, "voice", phrase("decide.why.voice_there", name=there),
+            shown = turn.content.book.writer(part.instrument_name for _, part in voice_parts(here))(there)
+            _ask_about_new_voice(turn, row, UndecidedKind.VOICE, "voice", phrase("decide.why.voice_there", name=shown),
                                  [_rename_voice(row.shown.id)])
             continue
         file_id = turn.typed_link(row, "file")
