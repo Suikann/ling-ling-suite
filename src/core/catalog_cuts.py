@@ -174,7 +174,7 @@ def origin_of(rows: Rows, cuts: Sequence[Cut], part_id: str) -> Origin:
     if not voice:
         last = next((cut for cut in reversed(here) if cut.source == row["md5"]), None)
         others = [cut for cut in here if cut.source != row["md5"] and any(now.get(each) == md5 for each, md5 in cut.results.items())]
-        return Origin(row["md5"], last, is_half=any(_is_since(cut, row) for cut in others), name=_file_name(row["notes"]))
+        return Origin(row["md5"], last, is_half=any(_is_since(cut, row) for cut in others), name=noted_file_name(row["notes"]))
     if voice != SCORE_VOICE and not any(cut.results.get(voice) == row["md5"] for cut in here):
         # 刪掉的時候整首改成了樂章（或改回來），之後放回原本那一處的：切過的跟著別的聲部走了，內容一樣的就是它
         here = [replace(cut, movement_id=row["movement_id"]) for cut in cuts if cut.edition_id == row["edition_id"]]
@@ -388,7 +388,7 @@ def add_combined(edits: SheetEdits, edition_id: str, movement_id: str, md5: str,
     })
 
 
-def _file_name(notes: str) -> str:
+def noted_file_name(notes: str) -> str:
     """合併譜那一列的備註記的檔名；人在那裡寫了別的話時是空字串"""
     return notes.strip() if notes.strip().lower().endswith(".pdf") else ""
 
@@ -402,7 +402,7 @@ def combined_labels(title: str, notes: Sequence[str]) -> List[str]:
     """
     if len(notes) < 2:
         return [""] * len(notes)
-    stems = [os.path.splitext(_file_name(each))[0].strip() for each in notes]
+    stems = [os.path.splitext(noted_file_name(each))[0].strip() for each in notes]
     rests = [(stem[len(title):] if title and stem.startswith(title) else stem).strip(_AROUND) for stem in stems]
     is_told = len(set(rests)) == len(rests) and all(rests)
     return rests if is_told else [str(number) for number in range(1, len(notes) + 1)]

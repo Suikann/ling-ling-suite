@@ -13,11 +13,12 @@
     place_import(edits, suite, contents).movement_ids
 """
 import os
+import unicodedata
 from dataclasses import dataclass
-from typing import List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
 from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
-from core.catalog_cuts import add_combined
+from core.catalog_cuts import add_combined, noted_file_name
 from core.catalog_display import composer_named, indistinct_piece, text_key
 from core.catalog_edits import SheetEdits
 from core.catalog_models import Composer, Movement, Part, Piece, is_true, sort_order_key
@@ -27,6 +28,7 @@ from core.catalog_rows import numbered_records, read_models
 from core.catalog_voices import has_file, headcount_cells, named_parts, part_headcount, score_part
 from core.models import Headcount
 from core.movement_guess import MovementName, matching_movements, movement_from, movement_order
+from core.paths import name_key
 from core.voice_edits import NotThere, parts_where, place_voice
 from core.voice_names import voice_key
 
@@ -36,16 +38,32 @@ class PieceExists(Exception):
 
 
 @dataclass(frozen=True)
+class KeptScore:
+    """已經在譜庫裡的一份，不必再抄進來
+
+    Attributes:
+        md5: 內容的 MD5
+        name: 檔名；不知道時為空字串
+    """
+    md5: str
+    name: str = ""
+
+
+# 要放的一份譜：在使用者電腦上的位置，或已經在譜庫裡的；缺譜時為空字串
+ScoreSource = Union[str, KeptScore]
+
+
+@dataclass(frozen=True)
 class VoiceImport:
     """要放進樂器表的一個聲部
 
     Attributes:
         name: 聲部名稱
-        path: 譜在使用者電腦上的位置；缺譜時為空字串
+        path: 它的譜
         headcount: 樂譜要求幾個人；不知道時沒有填
     """
     name: str
-    path: str
+    path: ScoreSource
     headcount: Headcount = Headcount()
 
 
@@ -56,7 +74,7 @@ class PieceImport:
     Attributes:
         title: 曲名
         composer: 作曲家；不知道時為空字串
-        score: 總譜在使用者電腦上的位置；沒有時為空字串
+        score: 總譜；沒有時為空字串
         voices: 聲部，依樂器表的順序
         combined: 還沒切的合併譜
         arranger: 編曲者；不知道時為空字串
@@ -66,9 +84,9 @@ class PieceImport:
     """
     title: str
     composer: str
-    score: str
+    score: ScoreSource
     voices: Tuple[VoiceImport, ...]
-    combined: Tuple[str, ...] = ()
+    combined: Tuple[ScoreSource, ...] = ()
     arranger: str = ""
     form: str = ""
     movement: Optional[MovementName] = None
@@ -77,7 +95,9 @@ class PieceImport:
     @property
     def paths(self) -> Tuple[str, ...]:
         """要抄進譜庫的檔"""
-        return tuple(path for path in (self.score, *self.combined, *(voice.path for voice in self.voices)) if path)
+        return tuple(
+            each for each in (self.score, *self.combined, *(voice.path for voice in self.voices)) if each and isinstance(each, str)
+        )
 
 
 @dataclass(frozen=True)
@@ -102,12 +122,18 @@ class Changes:
         replaced: 換幾份
         added: 多幾份：原本沒有的聲部，或原本缺譜的
         kept: 這次沒有、留著原本的譜的聲部；總譜是空字串
-        is_combined: 這次放的是還沒切的合併譜，切好才換
+        kept_in: 一次放好幾個樂章時，kept 在哪幾個樂章；只放一處時是空的
+        combined: 換掉還沒切的合併譜裡的哪幾份（檔名）
+        more_combined: 多幾份還沒切的合併譜
+        is_cut_first: 原本已經切好、這次放的是合併譜：切好才換得到每個聲部
     """
     replaced: int = 0
     added: int = 0
     kept: Tuple[str, ...] = ()
-    is_combined: bool = False
+    kept_in: Tuple[str, ...] = ()
+    combined: Tuple[str, ...] = ()
+    more_combined: int = 0
+    is_cut_first: bool = False
 
 
 class _Pair(NamedTuple):
@@ -195,8 +221,11 @@ def changes_of(namesake: Namesake, edition_id: str, several: Sequence[PieceImpor
     """
     known = [_named(movement) for movement in namesake.movements]
     places = iter(matching_movements([each.movement for each in several if each.movement], known))
-    replaced = added = 0
+    replaced = added = more_combined = 0
     kept: List[str] = []
+    kept_in: List[str] = []
+    combined: List[str] = []
+    is_cut_first = False
     for each in several:
         place = next(places) if each.movement else None
         movement_id = "" if not each.movement else namesake.movements[place].id if place is not None else None
@@ -210,8 +239,14 @@ def changes_of(namesake: Namesake, edition_id: str, several: Sequence[PieceImpor
             staying = [part for _place, part in named_parts(list(enumerate(parts))) if has_file(part) and part.id not in going]
             score = score_part(list(enumerate(parts)))
             has_old_score = score is not None and has_file(score[1]) and score[1].id not in going
-            kept += [*([""] if has_old_score else []), *(part.instrument_name.strip() for part in staying)]
-    return Changes(replaced, added, tuple(kept), any(each.combined for each in several))
+            old = [*([""] if has_old_score else []), *(part.instrument_name.strip() for part in staying)]
+            kept += old
+            if old and len(several) > 1:
+                kept_in.append(known[place].text if place is not None else "")
+        combined += [_name_of(pair.voice.path) for pair in found.combined if pair.part is not None]
+        more_combined += sum(pair.part is None for pair in found.combined)
+        is_cut_first |= bool(found.combined) and any(has_file(part) for _place, part in named_parts(list(enumerate(parts))))
+    return Changes(replaced, added, tuple(kept), tuple(kept_in), tuple(combined), more_combined, is_cut_first)
 
 
 def movement_of(namesake: Namesake, movement: MovementName) -> Optional[MovementName]:
@@ -375,14 +410,14 @@ def _named(movement: Movement) -> MovementName:
 # --- 樂器表 ---
 
 def _paired(parts: Sequence[Part], chosen: PieceImport) -> _Pairs:
-    """要放的每一份放在原本的哪一列：總譜對總譜，合併譜照先後，聲部看是不是同一個（重名的照先後，一列只對一次）
+    """要放的每一份放在原本的哪一列：總譜對總譜，合併譜看檔名，聲部看是不是同一個（重名的照先後，一列只對一次）
 
     Args:
         parts: 那一處原本的分譜列
         chosen: 要放什麼
     """
     rows = list(enumerate(parts))
-    score, combined = score_part(rows), [part for part in parts if is_true(part.is_combined)]
+    score, whole = score_part(rows), [part for part in parts if is_true(part.is_combined)]
     left = [part for _row, part in named_parts(rows)]
     voices = []
     for voice in chosen.voices:
@@ -390,14 +425,27 @@ def _paired(parts: Sequence[Part], chosen: PieceImport) -> _Pairs:
         if part is not None:
             left.remove(part)
         voices.append(_Pair(voice, part))
+    combined = []
+    for source in chosen.combined:
+        # 不照先後對：只補下半場的那一份時，上半場的不能被換掉
+        key = name_key(noted_file_name(_name_of(source)))
+        part = next((each for each in whole if key and name_key(noted_file_name(each.notes)) == key), None)
+        if part is not None:
+            whole.remove(part)
+        combined.append(_Pair(VoiceImport("", source), part))
     return _Pairs(
-        [_Pair(VoiceImport("", chosen.score), score[1] if score else None)] if chosen.score else [],
-        [
-            _Pair(VoiceImport("", path), combined[place] if place < len(combined) else None)
-            for place, path in enumerate(chosen.combined)
-        ],
-        voices,
+        [_Pair(VoiceImport("", chosen.score), score[1] if score else None)] if chosen.score else [], combined, voices,
     )
+
+
+def _name_of(source: ScoreSource) -> str:
+    """一份譜的檔名"""
+    return source.name if isinstance(source, KeptScore) else unicodedata.normalize("NFC", os.path.basename(source))
+
+
+def _content_of(source: ScoreSource, contents: Mapping[str, str]) -> str:
+    """一份譜的內容（MD5）；缺譜時為空字串"""
+    return source.md5 if isinstance(source, KeptScore) else contents.get(source, "")
 
 
 def _put(edits: SheetEdits, edition_id: str, movement_id: str, chosen: PieceImport, contents: Mapping[str, str]) -> None:
@@ -406,22 +454,20 @@ def _put(edits: SheetEdits, edition_id: str, movement_id: str, chosen: PieceImpo
     numbers, pairs = {part.id: row for row, part in rows}, _paired([part for _row, part in rows], chosen)
     for voice, part in pairs.score:
         if part is None:
-            add_score(edits, edition_id, movement_id, md5=contents[voice.path])
+            add_score(edits, edition_id, movement_id, md5=_content_of(voice.path, contents))
         else:
-            edits.set(SHEET_PARTS, numbers[part.id], "md5", contents[voice.path])
+            edits.set(SHEET_PARTS, numbers[part.id], "md5", _content_of(voice.path, contents))
     for voice, part in pairs.combined:
-        name = os.path.basename(voice.path)
         if part is None:
-            add_combined(edits, edition_id, movement_id, contents[voice.path], name)
+            add_combined(edits, edition_id, movement_id, _content_of(voice.path, contents), _name_of(voice.path))
         else:
-            edits.set(SHEET_PARTS, numbers[part.id], "md5", contents[voice.path])
-            edits.set(SHEET_PARTS, numbers[part.id], "notes", name)
+            edits.set(SHEET_PARTS, numbers[part.id], "md5", _content_of(voice.path, contents))
     has_list = bool(named_parts(rows))
     for voice, part in pairs.voices:
         if part is None:
             continue
         if voice.path:
-            edits.set(SHEET_PARTS, numbers[part.id], "md5", contents[voice.path])
+            edits.set(SHEET_PARTS, numbers[part.id], "md5", _content_of(voice.path, contents))
         if voice.headcount.filled and not part_headcount(part).filled:
             for column, value in headcount_cells(voice.headcount).items():
                 edits.set(SHEET_PARTS, numbers[part.id], column, value)
@@ -429,7 +475,7 @@ def _put(edits: SheetEdits, edition_id: str, movement_id: str, chosen: PieceImpo
         if part is None:
             part_id = edits.add(SHEET_PARTS, {
                 "edition_id": edition_id, "movement_id": movement_id, "instrument_name": voice.name.strip(),
-                "sort_order": "" if has_list else str(number), "md5": contents.get(voice.path, ""), **headcount_cells(voice.headcount),
+                "sort_order": "" if has_list else str(number), "md5": _content_of(voice.path, contents), **headcount_cells(voice.headcount),
             })
             if has_list:
                 edits.show_changes()

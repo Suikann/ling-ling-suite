@@ -14,10 +14,12 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
 from core.catalog_import import PieceImport, VoiceImport
+from core.import_draft import FileKind
 from core.locale import get_locale, t
 from core.movement_guess import movement_from
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.test_library_window import LibraryTestCase
+from ui.app.import_page import ImportPage
 from ui.app.window import Place
 
 QUESTION = "譜庫已經有同名的"
@@ -71,6 +73,10 @@ class ImportCase(LibraryTestCase):
         for key in keys:
             QTest.keyClick(self.app.focusWidget() or window, key)
 
+    def _window_draft(self, window):
+        """匯入頁正在改的那一首"""
+        return window.findChild(ImportPage).draft
+
     def can_import(self, window, words: str = "匯入譜庫") -> bool:
         """「匯入譜庫」按不按得下去"""
         return self.button(window, words).isEnabled()
@@ -104,6 +110,24 @@ class TestNamesakes(ImportCase):
         self.catalogs.core.undo()
         self.wait_for(lambda: "琵琶" not in str(self.rows_of(window, "樂器表")), "復原")
         self.assertEqual([row[1] for row in self.rows_of(window, "樂器表") if row[0].isdigit()], ["梆笛", "二胡"])
+
+    def test_it_says_which_combined_score_is_replaced(self):
+        """上下兩份的合併譜，只補下半"""
+        parts = [self.folder("舊", "春江花月夜-上半.pdf", "春江花月夜-下半.pdf"), self.folder("新", "春江花月夜-下半.pdf", "附錄.pdf")]
+        paths = [os.path.join(parts[0], name) for name in ("春江花月夜-上半.pdf", "春江花月夜-下半.pdf")]
+        self.open_core().import_piece(PieceImport("春江花月夜", "", "", (), combined=tuple(paths)))
+        window = self.opened(parts[1])
+        for name in ("春江花月夜-下半.pdf", "附錄.pdf"):
+            self._window_draft(window).set_kind(next(
+                file for file in self._window_draft(window).files if file.name == name), FileKind.COMBINED)
+        self.fill(window, "曲名", "春江花月夜")
+        self.assertEqual(self.options(window)[0][2], "換掉合併譜「春江花月夜-下半.pdf」，多 1 份合併譜")
+
+    def test_what_a_suite_keeps_is_told_by_movement(self):
+        """好幾個樂章都留著二胡：不寫成「二胡、二胡」"""
+        self.stock("四季", "彭修文", "梆笛", "二胡", movements=SEASONS)
+        window = self.opened(self.folder("四季", "春/梆笛.pdf", "春/二胡.pdf", "春/總譜.pdf", "夏/梆笛.pdf", "秋/梆笛.pdf"))
+        self.assertEqual(self.options(window)[0][2], "換 5 份，Ⅱ 夏、Ⅲ 秋有 4 份留著原本的譜")
 
     def test_another_edition_needs_both_names(self):
         self.stock("望春風", "鄧雨賢", "梆笛")

@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_PIECES
 from core.catalog_import import PieceExists, PieceImport, VoiceImport, changes_of
-from core.catalog_namesakes import Asks, Choice, Lacks, Way
+from core.catalog_namesakes import Answer, Asks, Choice, Lacks, Wanted, Way
 from core.import_draft import ImportBatch
 from core.models import Headcount
 from core.voice_edits import NotThere
@@ -213,6 +213,30 @@ class TestReplacing(NamesakeCase):
             way=Way.REPLACE, edition_id=self.core.view.piece(piece.id).edition_id)).answer)
         self.core.import_piece(replace(chosen, answer=answer))
         self.assertEqual(self.sheet(piece.id), [("琵琶", "丙/琵琶.pdf"), ("琵琶", "丁/琵琶.pdf")])
+
+    def test_a_combined_score_replaces_the_one_with_the_same_name(self):
+        """分成上下兩份的合併譜，只補下半：換掉的是下半，檔名對不上的當成多的，不會換掉別份"""
+        halves = PieceImport("春江花月夜", "", "", (), combined=self.halves("舊", "上半.pdf", "下半.pdf"))
+        piece_id = self.core.import_piece(halves)
+        edition = self.core.view.piece(piece_id).edition_id
+        answer = Answer(Way.REPLACE, piece_id, edition)
+        new = PieceImport("春江花月夜", "", "", (), combined=self.halves("新", "下半.PDF", "附錄.pdf"), answer=answer)
+        changes = changes_of(self.core.view.question(Wanted("春江花月夜")).pieces[0], edition, [new])
+        self.assertEqual((changes.combined, changes.more_combined, changes.is_cut_first), (("下半.PDF",), 1, False))
+        self.core.import_piece(new)
+        shown = self.core.view.piece(piece_id).combined
+        self.assertEqual(sorted(self.source(each) for each in shown), ["新/下半.PDF", "新/附錄.pdf", "舊/上半.pdf"])
+
+    def test_a_combined_score_for_a_piece_already_cut(self):
+        """已經切好的：原本的每一份都留著，切好才換"""
+        batch = PieceImport("望春風", "", "", (), combined=self.halves("新", "分譜.pdf"))
+        changes = changes_of(self.core.view.question(Wanted("望春風")).pieces[0], self.edition, [batch])
+        self.assertEqual((changes.replaced, changes.combined, changes.more_combined, changes.is_cut_first), (0, (), 1, True))
+
+    def halves(self, folder: str, *files: str) -> Tuple[str, ...]:
+        """一個資料夾裡的幾份 PDF 各在哪裡"""
+        inside = self.folder(folder, *files)
+        return tuple(os.path.join(inside, file) for file in files)
 
     def test_the_piece_is_gone(self):
         batch = self.batch("新的", "望春風-梆笛.pdf")

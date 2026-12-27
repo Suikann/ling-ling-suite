@@ -256,15 +256,34 @@ def _options_of(asked: Question, full_title: str, changes: Callable[[Namesake, s
 
 
 def _changes_words(changes: Changes) -> Words:
-    """會換掉什麼：「換 18 份，多 1 份，曲笛留著原本的譜」"""
-    names = tuple(phrase("import.voice.named", name=name) if name else phrase("library.score") for name in changes.kept)
+    """會換掉什麼：「換 18 份，多 1 份，曲笛留著原本的譜」；還沒切的合併譜寫出換掉的是哪一份"""
+    combined = changes.combined
     line, *rest = [
-        *([phrase("import.changes.combined")] if changes.is_combined else []),
+        *([phrase("import.changes.combined.replaced", name=combined[0])] if len(combined) == 1 else []),
+        *([phrase("import.changes.combined.several", count=len(combined))] if len(combined) > 1 else []),
+        *([phrase("import.changes.combined")] if changes.is_cut_first else [
+            phrase("import.changes.combined.added", count=changes.more_combined)] if changes.more_combined else []),
         *([phrase("import.changes.replaced", count=changes.replaced)] if changes.replaced else []),
         *([phrase("import.changes.added", count=changes.added)] if changes.added else []),
-        *([phrase("import.changes.kept", names=names) if len(names) <= _MOST_NAMES else phrase(
-            "import.changes.kept.many", count=len(names))] if names else []),
+        *([_kept_words(changes)] if changes.kept else []),
     ] or [""]
     for words in rest:
         line = phrase("import.changes.and", left=line, right=words)
     return line
+
+
+def _kept_words(changes: Changes) -> Phrase:
+    """哪些留著原本的譜：「總譜、曲笛留著原本的譜」；好幾個樂章時聲部名稱會重複，寫幾份、在哪幾個樂章"""
+    count, places = len(changes.kept), [_named(name) for name in changes.kept_in]
+    if places and len(places) <= _MOST_NAMES:
+        return phrase("import.changes.kept.in", count=count, movements=tuple(places))
+    if places:
+        return phrase("import.changes.kept.movements", count=count, movements=len(places))
+    if count > _MOST_NAMES:
+        return phrase("import.changes.kept.many", count=count)
+    return phrase("import.changes.kept", names=tuple(_named(name) if name else phrase("library.score") for name in changes.kept))
+
+
+def _named(name: str) -> Phrase:
+    """譜庫裡寫的名稱，跟泠靈自己的字排在一起"""
+    return phrase("import.voice.named", name=name)
