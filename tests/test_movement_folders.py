@@ -122,7 +122,8 @@ class TestToldApart(unittest.TestCase):
         self.assertEqual(self.told({"a": ["Ⅰ"], "b": ["Ⅱ"]}, moved, {"x": ["a"], "y": ["b", "b"]}), {"a": "x", "b": "y"})
         for name, folders, scores in (
             ("還有別的東西", {"x": "Ⅱ"}, {"x": ["a", None]}), ("還有別的樂章的", {"x": "Ⅱ"}, {"x": ["a", "b"]}),
-            ("分在兩個", {"x": "Ⅱ", "y": "Ⅲ"}, {"x": ["a"], "y": ["a"]}), ("人搬走的，原本的空著", {"x": "我放的", "y": "Ⅰ"}, {"x": ["a"]}),
+            ("分在兩個", {"x": "Ⅱ", "y": "Ⅲ"}, {"x": ["a"], "y": ["a"]}), ("人搬走的", {"x": "我放的"}, {"x": ["a"]}),
+            ("人取的編號", {"x": "2 樓的譜"}, {"x": ["a"]}),
         ):
             with self.subTest(name=name):
                 self.assertEqual(self.told({"a": ["Ⅰ"]}, folders, scores), {})

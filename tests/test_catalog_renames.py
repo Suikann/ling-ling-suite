@@ -272,13 +272,14 @@ class TestWhichFolder(RenamesTestCase):
         self.assertFalse(self.google.drive.children(folder))
         return movement, part["id"], folder
 
-    def test_the_computer_that_dropped_the_only_score_still_knows_the_folder(self):
+    def test_the_only_score_dropped_and_put_in_again(self):
+        """空的資料夾跟著丟掉了；再放的都在同一個"""
         movement, _part, folder = self.drop_the_only_score()
+        self.assertTrue(self.google.drive.is_trashed(folder))
         for voice in ("二胡", "梆笛"):
             self.put_score(movement, voice)
             self.finish()
             self.assert_in_place()
-        self.assertEqual((self.folders_ever_made(), self.google.drive.is_trashed(folder)), (2, False))
 
     def test_a_score_taken_back_after_another_computer_made_a_folder(self):
         """後來才打開的那一台不記得刪過，分不清空的是不是人建的，另外建一個；拿回來的、再放一份的都放進同一個，原本的丟掉"""

@@ -59,8 +59,7 @@ def tell_apart(turn: Turn, service: CatalogService, keeper: UploadKeeper, editio
     for edition_id, names in unknown.items():
         recorded = movement_folders(state.rows[SHEET_EDITIONS][edition_id]).values()
         known = {folder_id for each in recorded for folder_id in (each.folder_id, *each.others)}
-        plain = [DriveFile(each.id, plain_folder(movement_key(edition_id, ""), each.name)) for each in folders[edition_id]]
-        found = told_apart(names, known, _owners(state, edition_id), plain, inside)
+        found = told_apart(names, known, _owners(state, edition_id), folders[edition_id], inside)
         if found:
             keeper.change(partial(with_told_apart, edition_id=edition_id, found=found), turn)
 

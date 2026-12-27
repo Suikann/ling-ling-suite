@@ -22,6 +22,7 @@ from typing import Collection, Dict, List, Mapping, NamedTuple, Sequence, Set, T
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_models import DriveFile
 from core.catalog_rows import Row, Rows
+from core.movement_names import is_written_by_us, movement_words
 
 COLUMN = "movement_folders"
 _UNSETTLED = "?"
@@ -154,14 +155,14 @@ def told_apart(
 
         - 名稱是泠靈取過的，裡面有這個樂章的譜；好幾個都是時，譜多的算數，其他的記著要搬過來
         - 樂章已經改回整首的、譜都刪掉了的：名稱是泠靈取過的，裡面的譜都算整首的、或都是刪掉的
-        - 別台剛改過名稱、這台還不知道的：這個樂章在子資料夾裡的譜全部在這一個，裡面也沒有別的東西。泠靈取的名稱的那一個還在、是空的時，
-          是人把譜搬走了，不算
+        - 別台剛改過名稱、這台還不知道的：開頭是「Ⅳ」這樣的編號，這個樂章在子資料夾裡的譜全部在這一個，裡面也沒有別的東西。其他的可能是人把
+          譜搬去的
 
     Args:
-        movements: 還沒記是哪個資料夾的樂章 → 泠靈替它取過的名稱；剛成為樂章的不要給，它還沒有資料夾
+        movements: 還沒記是哪個資料夾的樂章 → 泠靈替它取過的名稱（movement_words 的寫法）；剛成為樂章的不要給，它還沒有資料夾
         known: 已經記著的資料夾
         owners: 登記的、這台電腦記得刪掉過的 Drive 檔 → 在哪個樂章；整首的是空字串，不知道的是 DROPPED
-        folders: 版本的資料夾裡的子資料夾；名稱照 movements 的寫法
+        folders: 版本的資料夾裡的子資料夾
         inside: 每個子資料夾裡有什麼，連同垃圾桶裡的
     """
     left = {each.id: each.name for each in folders if each.id not in known}
@@ -171,14 +172,14 @@ def told_apart(
     found: Dict[str, MovementFolder] = {}
     for movement_id, names in movements.items():
         mine = [folder_id for folder_id in left if movement_id in holds[folder_id]]
-        named = [folder_id for folder_id, name in left.items() if name in names]
+        named = [folder_id for folder_id, name in left.items() if movement_words(name) in names]
         ours = sorted(set(named) & set(mine), key=lambda folder_id: (-holds[folder_id].count(movement_id), folder_id))
         nobodys = [folder_id for folder_id in named if holds[folder_id] and set(holds[folder_id]) <= {"", DROPPED}]
         if ours:
             found[movement_id] = MovementFolder(ours[0], len(ours) > 1, tuple(ours[1:]))
         elif len(nobodys) == 1 and not mine:
             found[movement_id] = MovementFolder(nobodys[0])
-        elif len(mine) == 1 and set(holds[mine[0]]) == {movement_id} and all(holds[folder_id] for folder_id in named):
+        elif len(mine) == 1 and set(holds[mine[0]]) == {movement_id} and is_written_by_us(left[mine[0]]):
             found[movement_id] = MovementFolder(mine[0])
         else:
             continue

@@ -67,6 +67,12 @@ def is_movement_numeral(number: str) -> bool:
     return movement_place(number) is not None
 
 
+def is_written_by_us(written: str) -> bool:
+    """開頭是「Ⅳ」這樣一個字的編號，自己一段：泠靈寫的才會這樣，人打的多半是「4」「IV」"""
+    number = written.partition(" ")[0]
+    return len(number) == 1 and number in _NUMERALS
+
+
 def movement_title(piece_title: str, number: str, name: str) -> str:
     """單獨指一個樂章時的寫法；編號或名稱空白的略過
 
