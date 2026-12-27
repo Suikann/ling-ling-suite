@@ -8,6 +8,7 @@
     chosen = PieceImport("望春風", "", "/u/00.pdf", (VoiceImport("梆笛", "/u/01.pdf"), VoiceImport("高胡", "")))
     piece_id = add_import(edits, chosen, {"/u/00.pdf": "9e10…", "/u/01.pdf": "77d2…"})
 """
+import os
 from dataclasses import dataclass
 from typing import Mapping, Optional, Sequence, Tuple
 
@@ -107,7 +108,7 @@ def add_import(edits: SheetEdits, chosen: PieceImport, contents: Mapping[str, st
     if chosen.score:
         add_score(edits, edition_id, "", md5=contents[chosen.score])
     for path in chosen.combined:
-        add_combined(edits, edition_id, "", contents[path])
+        add_combined(edits, edition_id, "", contents[path], os.path.basename(path))
     for number, voice in enumerate(chosen.voices, start=1):
         edits.add(SHEET_PARTS, {
             "edition_id": edition_id, "instrument_name": voice.name.strip(), "sort_order": str(number),

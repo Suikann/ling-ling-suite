@@ -29,11 +29,15 @@ _SCORE = re.compile("|".join(
     re.escape(word) if not word.isascii() else rf"(?<![a-z]){re.escape(word)}(?![a-z])"
     for word in sorted((*SCORE_KEYWORDS, "全譜", "fs"), key=len, reverse=True)
 ), re.IGNORECASE)
+_SEPARATORS = " \t\u3000-－–—_.、，,:：;；·~～"
 # 只說「這是分譜」、不是名稱的字
 _PARTS = re.compile(r"分譜|合併譜|(?<![a-z])parts?(?![a-z])", re.IGNORECASE)
+# 說它是分譜、沒說只有一份的；英文單數的 part 是一份
+_ALL_PARTS = re.compile(r"分譜|合併譜|(?<![a-z])parts(?![a-z])", re.IGNORECASE)
+# 接在聲部名稱後面的
+_PARTS_AFTER = re.compile(rf"[{re.escape(_SEPARATORS)}]*(?:分譜|(?<![a-z])parts?)[{re.escape(_SEPARATORS)}]*$", re.IGNORECASE)
 # 混在曲名裡、說明是什麼譜的字；full、conductor 單獨出現時可能就是曲名
 _KINDS = re.compile(r"總譜|全譜|指揮譜|分譜|合併譜|(?<![a-z])(?:full[\s_-]*)?(?:scores?|parts?)(?![a-z])", re.IGNORECASE)
-_SEPARATORS = " \t\u3000-－–—_.、，,:：;；·~～"
 _OPENING = "（([【〔「"
 # 整個被一對括號或引號包著
 _WRAPPED = re.compile(r"《([^《》]+)》|「([^「」]+)」|（([^（）]+)）|\(([^()]+)\)|\[([^\[\]]+)\]|【([^【】]+)】|〔([^〔〕]+)〕")
@@ -101,7 +105,7 @@ def guess(names: Sequence[str], folder: str) -> Guess:
     for index, number in enumerate(numbers):
         voice, inner = named.get(index, ("", None))
         left_over = _left_over(whole[index], stems[index], cuts[index])
-        is_set = index != score and bool(_PARTS.search(whole[index])) and not names_an_instrument(voice or left_over)
+        is_set = index != score and bool(_ALL_PARTS.search(whole[index])) and not names_an_instrument(voice or left_over)
         files.append(FileGuess(index == score, voice or left_over, bool(voice), number or inner, is_set))
     return Guess(title or _folder_title(folder), tuple(files))
 
@@ -242,9 +246,14 @@ def _ends_at(word: str, end: int) -> bool:
 
 def _looks_named(words: str) -> bool:
     """看得出是總譜或哪種樂器"""
-    return bool(_SCORE.search(words)) or names_an_instrument(_split_number(words.strip(_SEPARATORS))[0])
+    return bool(_SCORE.search(words)) or names_an_instrument(_split_number(_without_parts(words).strip(_SEPARATORS))[0])
+
+
+def _without_parts(words: str) -> str:
+    """拿掉結尾的「分譜」：「梆笛分譜」就是梆笛；只寫著「分譜」的照原樣"""
+    return _PARTS_AFTER.sub("", words) or words
 
 
 def _is_exactly_named(words: str) -> bool:
     """整個就是總譜或一種樂器的名稱"""
-    return bool(_SCORE.fullmatch(words.strip(_SEPARATORS))) or is_instrument(words)
+    return bool(_SCORE.fullmatch(words.strip(_SEPARATORS))) or is_instrument(_without_parts(words))

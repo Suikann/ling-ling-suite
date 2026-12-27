@@ -22,7 +22,7 @@ from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Set
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS
 from core.catalog_cuts import (
-    Cut, CutDraft, CutVoice, NewVoice, Origin, cut_voices, first_cutting, new_pages, origin_of, replaced_voices,
+    CutDraft, CutVoice, NewVoice, Origin, cut_voices, first_cutting, new_pages, origin_of, replaced_voices,
     still_kept,
 )
 from core.catalog_state import CatalogState
@@ -38,11 +38,11 @@ class CutFiles(NamedTuple):
 
     Attributes:
         contents: 要換內容的聲部 → 內容（MD5）
-        applied: 樂器表上現在是哪一次切出來的（core/catalog_cuts.py 的 Origin.applied）
+        origin: 從哪一份切的
         edition_id: 哪個版本
     """
     contents: Dict[str, str]
-    applied: Optional[Cut]
+    origin: Origin
     edition_id: str
 
 
@@ -69,6 +69,13 @@ class CutDesk:
         """在樂器表的這一列上切譜是切哪一份，在這台電腦的哪裡；已經不在、沒有譜，或這台電腦上還沒有時為空字串"""
         try:
             return self._store.score_path(self._origin(part_id).source)
+        except NotThere:
+            return ""
+
+    def source_name(self, part_id: str) -> str:
+        """在這一列上切譜切的那一份匯入時叫什麼；從一個聲部自己的譜切的、不知道的是空字串"""
+        try:
+            return self._origin(part_id).name
         except NotThere:
             return ""
 
@@ -192,7 +199,7 @@ class CutDesk:
             if not self._store.score_path(contents[voice]):
                 self._store.put(contents[voice], content)
                 new.append(contents[voice])
-        return CutFiles(contents, origin.applied, rows[SHEET_PARTS][draft.part_id]["edition_id"])
+        return CutFiles(contents, origin, rows[SHEET_PARTS][draft.part_id]["edition_id"])
 
     def _origin(self, part_id: str) -> Origin:
         """在這一列上切譜是切哪一份；合併譜過期、已經不在這台電腦上的不算"""

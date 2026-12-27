@@ -8,6 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from core.catalog_cuts import combined_labels
 from core.cutting import SCORE_VOICE, Cutting, packed_cutting, unpacked_cutting
 
 # 「望春風」的樂器表
@@ -123,6 +124,18 @@ class TestNames(unittest.TestCase):
         cutting = cut_at(3, 1, 2).with_voice(1, "高胡")
         pinned = cutting.pinned(SHEET)
         self.assertEqual(voices_of(pinned, tuple(reversed(SHEET))), ["梆笛", "高胡", "二胡"])
+
+
+class TestTellingApart(unittest.TestCase):
+    """好幾份合併譜各寫什麼"""
+
+    def test_the_file_name_without_the_title_or_a_number(self):
+        for names, expected in (
+            (("望春風-分譜.pdf",), [""]), (("望春風-管樂分譜.pdf", "望春風 弦樂分譜.PDF"), ["管樂分譜", "弦樂分譜"]),
+            (("上.pdf", "下.pdf"), ["上", "下"]), (("望春風.pdf", "望春風-弦樂.pdf"), ["1", "2"]), (("", ""), ["1", "2"]),
+        ):
+            with self.subTest(names=names):
+                self.assertEqual(combined_labels("望春風", names), expected)
 
 
 class TestPacked(unittest.TestCase):

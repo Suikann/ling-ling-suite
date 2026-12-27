@@ -14,6 +14,7 @@ Cut：合併譜的內容、切法、每個聲部得到的內容，只在這台�
     voices = [voice.part_id for voice in cut_voices(edits, state.rows, draft)]    # 連同切譜時新增的
     take_cut(edits, draft, voices, {"t14": "9e10…"}, origin.applied)
 """
+import os
 from dataclasses import dataclass, fields, replace
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
@@ -29,6 +30,8 @@ from core.voice_edits import NotThere, add_voice
 
 # 切法與合併譜在切的那台電腦上留幾天
 CUT_DAYS = 30
+# 曲名與後面的字中間的
+_AROUND = " \u3000-－_—～~.、，"
 # 看得出樂器表順序的幾欄
 _VOICE_KEYS = ("id", "instrument_name", "sort_order", "is_score")
 
@@ -45,6 +48,7 @@ class Cut:
         cutting: 切法
         voices: 收下時樂器表的聲部，依順序；之後改過順序的，照當時的名稱打開
         results: 聲部 → 切出來的內容；不是聲部現在的譜，之後可能換過
+        name: 合併譜匯入時的檔名；從一個聲部自己的譜切的、不知道的是空字串
     """
     source: str
     edition_id: str
@@ -53,6 +57,7 @@ class Cut:
     cutting: Cutting
     voices: Tuple[str, ...]
     results: Mapping[str, str]
+    name: str = ""
 
 
 class NewVoice(NamedTuple):
@@ -122,11 +127,13 @@ class Origin(NamedTuple):
         last: 上次切它的；沒切過時為 None
         is_applied: 上次切出來的現在還在用。合併譜還在樂器表上時不是：還沒切，或切了又復原，每一份都要切出來
         is_half: 放進來之後，別份合併譜切好過：有譜的聲部多半是那一份的，不是要整套換掉
+        name: 合併譜匯入時的檔名；從一個聲部自己的譜切的、不知道的是空字串
     """
     source: str
     last: Optional[Cut] = None
     is_applied: bool = False
     is_half: bool = False
+    name: str = ""
 
     @property
     def applied(self) -> Optional[Cut]:
@@ -163,14 +170,14 @@ def origin_of(rows: Rows, cuts: Sequence[Cut], part_id: str) -> Origin:
     if not voice:
         last = next((cut for cut in reversed(here) if cut.source == row["md5"]), None)
         others = [cut for cut in here if cut.source != row["md5"] and any(now.get(each) == md5 for each, md5 in cut.results.items())]
-        return Origin(row["md5"], last, is_half=any(_is_since(cut, row) for cut in others))
+        return Origin(row["md5"], last, is_half=any(_is_since(cut, row) for cut in others), name=row["notes"])
     # 重切過的有好幾筆，有幾份沒有變：最像現在這個樣子的那一筆，一樣像時是比較後面的
     found = max(
         ((sum(now.get(each) == md5 for each, md5 in cut.results.items()), number, cut)
          for number, cut in enumerate(here) if cut.results.get(voice) == row["md5"]),
         key=lambda pair: pair[:2], default=None,
     )
-    return Origin(found[2].source, found[2], is_applied=True) if found else Origin(row["md5"])
+    return Origin(found[2].source, found[2], is_applied=True, name=found[2].name) if found else Origin(row["md5"])
 
 
 def _is_since(cut: Cut, row: Row) -> bool:
@@ -329,7 +336,7 @@ def _rows(edits: SheetEdits) -> Iterator[Tuple[int, Dict[str, str]]]:
 
 
 def cut_made(
-    draft: CutDraft, edition_id: str, voices: Sequence[str], contents: Mapping[str, str], applied: Optional[Cut], at: str,
+    draft: CutDraft, edition_id: str, voices: Sequence[str], contents: Mapping[str, str], origin: Origin, at: str,
 ) -> Cut:
     """收下之後記的那一筆
 
@@ -338,17 +345,42 @@ def cut_made(
         edition_id: 哪個版本
         voices: 樂器表的聲部，依順序
         contents: 這次切出來的：聲部 → 內容
-        applied: 同 new_pages；沒有重切的那幾份是它切出來的，不管那個聲部之後換過沒有
+        origin: 從哪一份切的；沒有重切的那幾份是樂器表上現在那一次切出來的，不管那個聲部之後換過沒有
         at: 現在（ISO 8601，帶時區）
     """
-    results = {**(applied.results if applied else {}), **contents}
+    results = {**(origin.applied.results if origin.applied else {}), **contents}
     kept = {voice: results[voice] for voice in draft.cutting.kept(voices)}
-    return Cut(draft.source, edition_id, draft.movement_id, at, draft.cutting, tuple(voices), kept)
+    return Cut(draft.source, edition_id, draft.movement_id, at, draft.cutting, tuple(voices), kept, origin.name)
 
 
-def add_combined(edits: SheetEdits, edition_id: str, movement_id: str, md5: str) -> str:
-    """放進一份還沒切的合併譜，回傳分譜的編號"""
-    return edits.add(SHEET_PARTS, {"edition_id": edition_id, "movement_id": movement_id, "is_combined": CATALOG_TRUE, "md5": md5})
+def add_combined(edits: SheetEdits, edition_id: str, movement_id: str, md5: str, name: str = "") -> str:
+    """放進一份還沒切的合併譜，回傳分譜的編號
+
+    Args:
+        edits: 這次改動
+        edition_id: 哪個版本
+        movement_id: 哪個樂章；整首的為空字串
+        md5: 內容
+        name: 匯入時的檔名，記在備註：只用來分得出是哪一份，不記使用者放在哪裡
+    """
+    return edits.add(SHEET_PARTS, {
+        "edition_id": edition_id, "movement_id": movement_id, "is_combined": CATALOG_TRUE, "md5": md5, "notes": name,
+    })
+
+
+def combined_labels(title: str, names: Sequence[str]) -> List[str]:
+    """一處的幾份合併譜各寫什麼才分得出來：檔名去掉曲名；看不出來的寫第幾份。只有一份時不必寫
+
+    Args:
+        title: 曲名
+        names: 每一份匯入時的檔名
+    """
+    if len(names) < 2:
+        return [""] * len(names)
+    stems = [os.path.splitext(name)[0].strip() for name in names]
+    rests = [(stem[len(title):] if title and stem.startswith(title) else stem).strip(_AROUND) for stem in stems]
+    is_told = len(set(rests)) == len(rests) and all(rests)
+    return rests if is_told else [str(number) for number in range(1, len(names) + 1)]
 
 
 # --- 留多久 ---
@@ -383,7 +415,7 @@ def unpacked_cut(data: Any) -> Cut:
     except (TypeError, ValueError) as error:
         raise ValueError(f"unreadable cut: {error}") from error
     _check_texts((
-        cut.source, cut.edition_id, cut.movement_id, cut.at, *cut.voices, *cut.results, *cut.results.values(),
+        cut.source, cut.edition_id, cut.movement_id, cut.at, cut.name, *cut.voices, *cut.results, *cut.results.values(),
     ))
     return cut
 

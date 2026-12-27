@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from core.catalog_cuts import combined_labels
 from core.catalog_display import composer_name
 from core.catalog_import import namesake
 from core.catalog_models import Edition, Movement, Part, Piece, sort_order_key
@@ -77,7 +78,7 @@ class VoiceEntry:
     Attributes:
         part_id: 分譜的編號；還沒有總譜那一列時為空字串
         number: 序號，從 1 起算；總譜與合併譜是 0
-        name: 聲部名稱；總譜與合併譜是空字串
+        name: 聲部名稱；總譜是空字串，合併譜有好幾份時是分得出哪一份的字，只有一份時是空字串
         section: 聲部組；認不得的樂器（未設定）與總譜是空字串
         md5: 譜的內容，以 CatalogCore.score_path 找到這台電腦上的檔
         missing: 缺譜
@@ -179,7 +180,10 @@ class CatalogView:
                 ) for number, part in enumerate(place.named, start=1)
             ),
             movements.get(place.movement_id), section_names(orchestra),
-            tuple(replace(_voice(part, 0, "", missing=False), is_combined=True) for part in place.combined),
+            tuple(
+                replace(_voice(part, 0, "", missing=False), name=label, is_combined=True)
+                for part, label in zip(place.combined, combined_labels(piece.title.strip(), [part.notes for part in place.combined]))
+            ),
         )
 
     def suggested_voices(self, piece: PieceView) -> List[str]:

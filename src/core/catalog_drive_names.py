@@ -13,6 +13,7 @@ services/catalog_service.py 的 place_edition 建。
 from typing import Dict, List, Mapping, Sequence, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_cuts import combined_labels
 from core.catalog_models import Movement, Part, is_true
 from core.catalog_rows import Row, Rows
 from core.catalog_state import CatalogState
@@ -43,19 +44,25 @@ def drive_names(state: CatalogState, wanted: Sequence[str]) -> Dict[str, str]:
         if place is not None:
             place.append((0, Part(
                 id=row["id"], instrument_name=row["instrument_name"], sort_order=row["sort_order"], is_score=row["is_score"],
+                is_combined=row["is_combined"], notes=row["notes"],
             )))
-    numbers = {}
+    numbers, labels = {}, {}
     for rows in places.values():
         voices = named_parts(rows)
         numbers.update({part.id: number_text(place, len(voices)) for place, (_row, part) in enumerate(voices, start=1)})
+        combined = [part for _row, part in rows if is_true(part.is_combined)]
+        if combined:
+            title = _title(state.rows, parts[combined[0].id])
+            labels.update(zip((part.id for part in combined), combined_labels(title, [part.notes for part in combined])))
     found = {}
     for part_id in wanted:
         part = parts[part_id]
         is_score = is_true(part["is_score"])
         found[part_id] = file_name_of(
             DRIVE_NAME_FORMAT, SCORE_NUMBER if is_score else numbers.get(part_id, ""), _title(state.rows, part),
-            t_in(state.locale, "library.score") if is_score else t_in(state.locale, "library.combined")
-            if is_true(part["is_combined"]) else part["instrument_name"].strip(),
+            t_in(state.locale, "library.score") if is_score
+            else f"{t_in(state.locale, 'library.combined')} {labels[part_id]}".strip() if is_true(part["is_combined"])
+            else part["instrument_name"].strip(),
         )
     return found
 

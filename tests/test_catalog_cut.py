@@ -103,6 +103,20 @@ class TestWhichOneIsCombined(CoreTestCase):
         self.assertEqual(self.kinds("e", 望春風=8), {"望春風": FileKind.PART})
         self.assertEqual(set(self.kinds("f", 甲=20, 乙=20, 丙=20).values()), {FileKind.PART})
 
+    def test_an_instrument_followed_by_the_word_part_is_one_part(self):
+        """「梆笛分譜」是梆笛的分譜，不是連在一起的"""
+        for name, voice in (
+            ("望春風-梆笛分譜", "梆笛"), ("望春風-大提琴分譜", "大提琴"), ("望春風-定音鼓分譜", "定音鼓"), ("望春風-司鼓分譜", "司鼓"),
+            ("望春風-梆笛 分譜", "梆笛"), ("Dance - Violin I part", "Violin I"),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(self.kinds(name, **{name: 12}), {name: FileKind.PART})
+                self.assertEqual([file.voice for file in self.draft.files], [voice])
+                self.assertIn(self.draft.title, ("望春風", "Dance"))
+        self.assertEqual(self.kinds("連在一起", 望春風梆笛分譜=4), {"望春風梆笛分譜": FileKind.PART})
+        self.assertEqual(self.kinds("英文", **{"Dance - Cello part": 3}), {"Dance - Cello part": FileKind.PART})  # 單數的一份
+        self.assertEqual(self.kinds("英文的一整套", **{"Dance - Parts": 6}), {"Dance - Parts": FileKind.COMBINED})
+
     def test_the_combined_pdf_can_be_added_after_the_score(self):
         self.kinds("g", 望春風總譜=3)
         path = numbered_pdf(os.path.join(self.outside, "望春風分譜.pdf"), "K", pages=20)
@@ -168,7 +182,11 @@ class TestTakingTheCut(CutCase):
         piece_id = self.import_into(core, folder)
         core.use_preset(piece_id, "", ("梆笛", "高笙", "高胡"))
         first, second = core.view.piece(piece_id).combined
+        self.assertEqual((first.name, second.name), ("弦樂分譜", "管樂分譜"))
+        self.assertEqual(core.cuts.source_name(first.part_id), "二首-弦樂分譜.pdf")
         core.take_cut(self.cut(core, first.part_id, 2, pages=core_pages(core, first.md5)))
+        self.assertEqual(self.open().cuts.source_name(core.view.piece(piece_id).voices[0].part_id), "二首-弦樂分譜.pdf")
+        self.assertEqual(core.view.piece(piece_id).combined[0].name, "")  # 只剩一份，不必寫是哪一份
         self.assertEqual([each.part_id for each in core.view.piece(piece_id).combined], [second.part_id])
         # 已經有譜的先當成不在這份裡，不會帶到它、換掉它的譜
         draft = core.cuts.open(second.part_id, core_pages(core, second.md5))
@@ -683,6 +701,17 @@ class TestOnGoogle(GoogleCoreTestCase, CutCase):
         # 切法只在切的那一台：別台從那一份自己切起
         self.assertEqual(other.cuts.open(piece.voices[0].part_id, 1).source, other.view.piece(piece.id).voices[0].md5)
         self.assert_same_as_google(core)
+
+    def test_two_combined_pdfs_have_names_of_their_own_on_drive(self):
+        core = self.started("甲")
+        folder = os.path.join(self.outside, "月夜")
+        os.makedirs(folder)
+        for name, letter in (("管樂分譜", "W"), ("弦樂分譜", "X")):
+            numbered_pdf(os.path.join(folder, f"月夜-{name}.pdf"), letter, pages=3)
+        self.import_into(core, folder)
+        self.jobs.advance(60)
+        names = [self.drive_path(row["drive_file_id"]) for row in self.rows_of(SHEET_PARTS) if row["is_combined"]]
+        self.assertEqual(sorted(names), sorted(["樂譜/月夜/月夜-合併譜 弦樂分譜.pdf", "樂譜/月夜/月夜-合併譜 管樂分譜.pdf"]))
 
     def test_a_score_taken_away_while_being_sent_comes_back_as_the_same_file(self):
         """剛切好、傳到了但沒收到回應的時候又改切法，再復原：Drive 上不會多出一份"""
