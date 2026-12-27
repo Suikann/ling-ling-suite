@@ -189,9 +189,26 @@ class TestEveryChange(EveryChange, CoreTestCase):
                     self.assertEqual((self.stored(self.catalog), self.shown(core)), (after, seen_after))
                 self.assertFalse(core.can_redo)
 
-    def test_any_two_changes_can_be_one_step(self):
+    def test_any_two_changes_can_be_one_step_first_quarter(self):
+        self.check_pairs(0)
+
+    def test_any_two_changes_can_be_one_step_second_quarter(self):
+        self.check_pairs(1)
+
+    def test_any_two_changes_can_be_one_step_third_quarter(self):
+        self.check_pairs(2)
+
+    def test_any_two_changes_can_be_one_step_last_quarter(self):
+        self.check_pairs(3)
+
+    def check_pairs(self, quarter: int):
+        """任兩種改動併成一步；組合很多，分成四份讓不同的行程跑，每一組都會跑到
+
+        Args:
+            quarter: 第幾份（從 0 起算）
+        """
         needs_suite = {name for name, change in CHANGES.items() if "suite" in change.__code__.co_names or name == "take_back"}
-        for names in itertools.permutations(CHANGES, 2):
+        for names in itertools.islice(itertools.permutations(CHANGES, 2), quarter, None, 4):
             if names[0] == "remove_piece" and names[1] in needs_suite:
                 continue  # 「春天」刪掉了
             with self.subTest(names=names):
