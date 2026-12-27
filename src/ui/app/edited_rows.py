@@ -271,6 +271,10 @@ class EditedRows(DrawnList):
         self._is_refused = event.isAutoRepeat() and self._is_refused or not self.is_meant()
         return self._is_refused
 
+    def lose(self):
+        """整份換成別的，不是人換的（打開的那一場被別台刪掉）：接著選到的也不是人選的"""
+        self._is_astray = True
+
     def settle(self):
         """選到的那一列是這台電腦做了什麼才不見的，或已經說過了：接著的那一列就算人選的"""
         self._is_astray = False

@@ -70,18 +70,18 @@ class Round(ConcertsWindowCase):
                 self.app.processEvents()
                 way()
                 QTest.qWait(1)
-                self.assertEqual(problems, [], f"第 {step} 步 {way.__name__}")
+                self.assertFalse(problems, f"第 {step} 步 {way.__name__}：{problems}")
                 self.see(f"第 {step} 步 {way.__name__}")
             for other in self.others:
                 other.join()
             QTest.qWait(1)
-            self.assertEqual(problems, [])
+            self.assertFalse(problems, f"做完之後：{problems}")
 
     # --- 看 ---
 
     def is_the_one(self, ids: list):
         """拿掉、換先後的就是人按下去的那一首"""
-        self.assertIn(self.held, ids, "動到別首了")
+        self.assertIn(self.held, ids, f"動到別首了，手上拿著 {self.rows._carried}")
 
     def see(self, when: str):
         """畫得出來；手上沒有事、背後也沒有人在改時，每一塊都跟譜庫裡的一樣
@@ -173,7 +173,8 @@ class Round(ConcertsWindowCase):
         key, is_moving = self.chance.choice(KEYS), self.chance.random() < 0.4
         self.held = self.rows.current_key().performance_id if self.rows.current_key() else None
         if is_moving:
-            for _time in range(self.chance.randint(1, 3)):
+            for _time in range(self.chance.randint(1, 3)):  # 每一下連同放開 Alt：放下了，下一下可能已經是別列
+                self.held = self.rows.current_key().performance_id if self.rows.current_key() else None
                 QTest.keyClick(self.rows, self.chance.choice((Qt.Key_Up, Qt.Key_Down)), Qt.AltModifier)
             self.app.sendEvent(self.rows, QKeyEvent(QEvent.KeyRelease, Qt.Key_Alt, Qt.NoModifier))
         else:

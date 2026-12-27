@@ -645,6 +645,17 @@ class TestAnotherComputer(ElsewhereWindowTestCase):
         self.assertNotIn("加曲目", self.words_on(self.window))
         self.assertIn("「夏季公演」已經被別台電腦刪掉了", " ".join(self.words_on(self.window)))
 
+    def test_a_key_after_the_concert_vanished_does_nothing_to_the_one_that_came_up(self):
+        """打開的那一場被別台刪掉，換成另一場：手已經按下去的 Delete 不刪另一場的"""
+        self.drawn.setFocus()
+        self.meanwhile(lambda there: there.remove_concert(self.concert))
+        before = self.program()
+        self.assertTrue(before)
+        QTest.keyClick(self.drawn, Qt.Key_Delete)
+        self.assertEqual(self.program(), before)
+        QTest.keyClick(self.drawn, Qt.Key_Delete)
+        self.assertNotEqual(self.program(), before)
+
     def test_a_concert_gone_while_elsewhere_says_nothing(self):
         self.window.go(Place.CATALOG)
         self.meanwhile(lambda there: there.remove_concert(self.concert))

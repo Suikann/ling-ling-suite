@@ -108,8 +108,9 @@ class ConcertsPage(QWidget):
             order.index(self._concert_id) != self._order.index(self._concert_id)
         )
         self._order = order
+        is_lost = bool(self._concert_id) and views.concert(self._concert_id) is None and not is_own
         if views.concert(self._concert_id) is None:
-            if self._concert_id and not is_own and self.isVisible() and not self._window.is_offering:
+            if is_lost and self.isVisible() and not self._window.is_offering:
                 self._window.say(phrase("concerts.gone.named", name=self._opened_name))
             self._concert_id = views.entries[0].id if views.entries else ""
             self._chosen, self._is_picking = None, False
@@ -119,7 +120,9 @@ class ConcertsPage(QWidget):
             self._concerts.show_open(self._concert_id)  # 改了日期移到別處去了，還看得到它
         if is_own:
             self._program.settle()
-        elif shown != (self._concert_id, self._chosen):
+        elif is_lost:
+            self._program.lose()
+        if not is_own and shown != (self._concert_id, self._chosen):
             for button in self.findChildren(PushButton):
                 button.setDown(False)  # 按著的時候換成別場、別首了，放開不算
 
