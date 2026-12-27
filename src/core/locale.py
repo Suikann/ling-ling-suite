@@ -517,6 +517,7 @@ _STRINGS: Dict[str, Dict[str, str]] = {
         "cut.busy": "還在切「{title}」，好了再切",
         "cut.cancelled": "取消了切譜",
         "cut.gone": "要切的譜已經不在了",
+        "cut.voice_gone": "「{title}」沒有切好：有聲部被別台電腦刪掉了",
         "cut.unreadable": "「{name}」打不開",
         # 選單 - 檔案
         "menu.file": "檔案",
@@ -2551,6 +2552,7 @@ _STRINGS: Dict[str, Dict[str, str]] = {
         "cut.busy": "Still splitting “{title}”. Try again when it is done",
         "cut.cancelled": "Split cancelled",
         "cut.gone": "The PDF to split is no longer there",
+        "cut.voice_gone": "“{title}” was not split: another computer removed a voice",
         "cut.unreadable": "“{name}” cannot be opened",
         # 選單 - 檔案
         "menu.file": "File",

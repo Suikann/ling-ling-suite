@@ -62,7 +62,7 @@ from core.catalog_unsent_scores import (
 from core.catalog_view import CatalogView
 from core.import_draft import ImportDraft
 from core.models import Headcount
-from core.voice_edits import add_voice, move_voice, remove_voice, rename_voice, set_headcount, set_section, use_preset
+from core.voice_edits import NotThere, add_voice, move_voice, remove_voice, rename_voice, set_headcount, set_section, use_preset
 from services.catalog_mirror import CatalogMirror
 from services.catalog_sending import CatalogSending
 from services.catalog_uploads import ScoreUploads
@@ -500,6 +500,10 @@ class CatalogCore:
         """
         self._check_writable()
         voices, new = [voice.part_id for voice in self._cuts.voices(draft)], []
+        missing = draft.missing_voice(voices)  # 剛在別處刪掉，畫面還不知道：不能把它的頁給下一個聲部
+        if missing:
+            raise NotThere(missing)
+        draft = draft.on_sheet(voices)
         if not draft.cutting.kept(voices):
             raise ValueError("nothing to keep")
         count = len(draft.cutting.kept(voices)) - len(self._cuts.left_alone(draft, voices))

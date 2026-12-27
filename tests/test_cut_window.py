@@ -20,7 +20,7 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QWidget
 from core.catalog_constants import SHEET_PARTS
 from core.locale import set_locale, t
 from core.voice_edits import NotThere
-from services.pdf_service import OpenedPdf
+from services.pdf_service import OpenedPdf, PageCutter
 from tests.app_window_case import AppWindowTestCase
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.synthetic_pdfs import HeadedPage, encrypted_pdf, headed_pdf, numbered_pdf
@@ -651,13 +651,47 @@ class TestLeaving(CutWindowCase):
                 self.click(window, "接著切")
                 self.assertIn("還在切「望春風」，好了再切", self.words_on(window))
                 going.set()
-                expected = {OSError: "「望春風」沒有切好：磁碟滿了", NotThere: "要切的譜已經不在了"}.get(type(error), "切好 2 份")
+                expected = {
+                    OSError: "「望春風」沒有切好：磁碟滿了", NotThere: "「望春風」沒有切好：有聲部被別台電腦刪掉了",
+                }.get(type(error), "切好 2 份")
                 self.wait_for(lambda: expected in self.words_on(window), expected)
             if error is not None:
                 self.click(window, "接著切")
                 self.opened(window)
         self.assertEqual(self.contents()["高笙"], "3 4 5 6 7 8")
         self.assertEqual(self.button(window, "切譜").text(), "切譜")
+
+    def test_what_was_deleted_while_it_is_being_taken_is_what_it_says(self):
+        """收下途中別處刪了一個聲部：合併譜還在，不能說要切的不在了；真的不在了才這樣說"""
+        voice_gone, pdf_gone = "「望春風」沒有切好：有聲部被別台電腦刪掉了", "要切的譜已經不在了"
+        for is_away in (False, True):
+            for delete, expected, other in (
+                (lambda: self.catalogs.core.remove_voice(self.voice("高笙")), voice_gone, pdf_gone),
+                (self.take_everything_back, pdf_gone, voice_gone),
+            ):
+                with self.subTest(expected=expected, is_away=is_away):
+                    self.setUp()
+                    window = self.window_with_combined()
+                    self.press_page(self.cutting(window), 3)
+                    cutter, going = PageCutter.cut, threading.Event()
+
+                    def cut(cutter_self, pages, cutter=cutter, going=going):
+                        """切第一份之前等別處刪好"""
+                        going.wait(10)
+                        return cutter(cutter_self, pages)
+                    with mock.patch.object(PageCutter, "cut", cut):
+                        self.click(window, "切好 2 份")
+                        if is_away:
+                            self.click(window, "譜庫")
+                        delete()
+                        going.set()
+                        self.wait_for(lambda: expected in self.words_on(window), expected)
+                    self.assertNotIn(other, self.words_on(window))
+                    self.assertEqual(window._catalog.is_cutting, not is_away and expected == voice_gone)
+                    if window._catalog.is_cutting:
+                        sheet = window.findChild(CutSheet)
+                        self.assertEqual("".join(sheet.name_lines(2)), "選聲部")
+                        self.assertEqual(self.contents()["梆笛"], "")
 
     def test_a_menu_left_open_does_nothing_when_the_pdf_is_gone(self):
         window = self.window_with_combined()

@@ -376,6 +376,30 @@ class TestOneStep(CutCase):
         self.assertEqual(core.take_cut(draft), 3)
 
 
+    def test_a_voice_deleted_just_before_it_is_taken_stops_it(self):
+        """高笙剛在別處刪掉、畫面還不知道就按了切好：不能少切一份，也不能把它的頁給下一個聲部"""
+        core = self.open()
+        piece = self.with_combined(core)
+        for chosen in ({}, {"p3": "高笙"}):  # 照順序帶到的；人指定的
+            with self.subTest(chosen=chosen):
+                draft = self.cut(core, piece.combined[0].part_id, 3, 5, **chosen)
+                core.remove_voice(piece.voices[1].part_id)
+                before = self.pages(core, piece.id)
+                with self.assertRaises(NotThere):
+                    core.take_cut(draft)
+                self.assertEqual((self.pages(core, piece.id), len(core.view.piece(piece.id).combined)), (before, 1))
+                core.undo()
+
+    def test_a_voice_put_in_just_before_it_is_taken_moves_nothing(self):
+        core = self.open()
+        piece = self.with_combined(core)
+        draft = self.cut(core, piece.combined[0].part_id, 3, 5)
+        core.add_voice(piece.id, "", "新笛", piece.voices[0].part_id)
+        self.assertEqual(core.take_cut(draft), 3)
+        self.assertEqual(self.pages(core, piece.id), {
+            "總譜": "1 2", "梆笛": "1 2", "新笛": "", "高笙": "3 4", "柳琴": "5 6 7 8", "高胡": "", "二胡": "",
+        })
+
     def test_a_crash_at_any_moment_leaves_all_of_it_or_none(self):
         core = self.open()
         piece = self.with_combined(core)

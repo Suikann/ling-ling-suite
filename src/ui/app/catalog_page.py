@@ -405,14 +405,15 @@ class CatalogPage(QWidget):
             self._window.say(phrase("cut.done", count=count), undoable=self._core.turns == turns)
 
         def failed(_message: str):
-            """沒切好：要切的不在了，或檔案、磁碟的問題"""
+            """沒切好：要切的或分到頁的聲部不在了，或檔案、磁碟的問題"""
             error = task.error
             settle(None if isinstance(error, NotThere) else Notice(phrase("cut.failed", title=title, error=str(error)), urgent=True))
             self._cut.set_busy(False)
             if self.is_cutting:
                 self._cut.refresh()
-            elif isinstance(error, NotThere):
-                self._window.say(phrase("cut.gone"))
+            if isinstance(error, NotThere):
+                is_there = self._core.cuts.current(draft) is not None
+                self._window.say(phrase("cut.voice_gone", title=title) if is_there else phrase("cut.gone"))
         task.finished.connect(finished)
         task.failed.connect(failed)
         task.start()

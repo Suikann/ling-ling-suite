@@ -101,6 +101,10 @@ class CutDraft:
             return self
         return replace(self, cutting=self.cutting.pinned(self.voices) if self.voices else self.cutting, voices=now)
 
+    def missing_voice(self, voices: Sequence[str]) -> str:
+        """人看過、分到了頁，現在（voices）已經不在樂器表上的一個聲部；都還在時是空字串"""
+        return next((voice for voice in self.cutting.kept(self.voices) if voice not in (SCORE_VOICE, *voices)), "")
+
     def is_of(self, other: "CutDraft") -> bool:
         """切的是同一份"""
         return (self.piece_id, self.movement_id, self.source) == (other.piece_id, other.movement_id, other.source)
