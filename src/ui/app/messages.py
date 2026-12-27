@@ -27,10 +27,12 @@ class Notice:
         words: 出了什麼事；輕重要從字裡看得出來，不能只靠底色
         actions: 可以怎麼辦：（按鈕上的字，按了做什麼）
         urgent: 不處理會出事的，底色再醒目一點
+        dismissed: 人按了「先不理」之後做什麼
     """
     words: Words
     actions: Tuple[Tuple[Words, Callable[[], Any]], ...] = ()
     urgent: bool = False
+    dismissed: Callable[[], Any] = lambda: None
 
 
 class NoticeBar(QWidget):
@@ -89,7 +91,7 @@ class NoticeBar(QWidget):
     def _line(self, key: str, notice: Notice) -> QFrame:
         """一條：左邊是出了什麼事，右邊是可以怎麼辦與「先不理」"""
         buttons = [PushButton(words, action) for words, action in notice.actions]
-        dismiss = PushButton(phrase("window.notice.dismiss"), lambda: self._dismiss(key))
+        dismiss = PushButton(phrase("window.notice.dismiss"), lambda: self._dismiss(key, notice))
         words = ShortText(notice.words)
         layout = row(words, *buttons, dismiss, margin=look.PAD)
         layout.setStretchFactor(words, 1)
@@ -97,10 +99,11 @@ class NoticeBar(QWidget):
         line.setFixedHeight(look.NOTICE_HEIGHT)
         return line
 
-    def _dismiss(self, key: str):
+    def _dismiss(self, key: str, notice: Notice):
         """這次先不理"""
         self.set_notice(key, None)
         self._dismissed.add(key)
+        notice.dismissed()
 
 
 class Toast(QFrame):

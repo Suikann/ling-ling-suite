@@ -2,7 +2,7 @@
 """
 關視窗時還有沒傳到 Google 的：先留著，在上方說還有幾處，讓人選傳完再關或現在關
 
-改的都已經存在這台電腦，下次打開會接著傳，所以只說一次：再按一次關閉就直接關。沒有網路、沒登入時等不到傳完，只給「現在關閉」。
+改的都已經存在這台電腦，下次打開會接著傳，所以只說一次：再按一次關閉就直接關；按了「先不理」是不關了，下次關再說。沒有網路、沒登入時等不到傳完，只給「現在關閉」。
 系統要關機時不擋。
 """
 from enum import Enum, auto
@@ -39,7 +39,7 @@ class Leaving:
 
     def may_close(self) -> bool:
         """視窗現在能不能關；不能時已經在上方說了"""
-        if self._state is not _Leaving.NO or QGuiApplication.instance().isSavingSession() or not self._left():
+        if self._state is not _Leaving.NO or QGuiApplication.instance().isSavingSession() or not self._left(self._catalogs.status):
             return True
         self._state = _Leaving.ASKED
         self.refresh()
@@ -59,7 +59,8 @@ class Leaving:
         """狀態變了：剩幾處跟著改，傳完了就收走；選了傳完再關的就關"""
         if self._state is _Leaving.NO:
             return
-        left, status = self._left(), self._catalogs.status
+        status = self._catalogs.status  # 背後隨時在變，只看一次：看兩次會說還有沒傳的、又說等也沒有用
+        left = self._left(status)
         if not left:
             waited, self._state = self._state is _Leaving.WHEN_SENT, _Leaving.NO
             self._set_notice(_NOTICE, None)
@@ -68,15 +69,21 @@ class Leaving:
             return
         now = (phrase("window.leaving.now"), self._close)
         if self._state is _Leaving.WHEN_SENT and status.will_send:
-            self._set_notice(_NOTICE, Notice(phrase("window.leaving.waiting", count=left), (now,)))
+            self._set_notice(_NOTICE, Notice(
+                phrase("window.leaving.waiting", count=left), (now,), dismissed=self._stay,
+            ))
             return
         self._state = _Leaving.ASKED  # 等到一半斷線或傳不上去的，不再等著關
         wait = ((phrase("window.leaving.wait"), self.wait),) if status.will_send or status.failed_uploads else ()
-        self._set_notice(_NOTICE, Notice(phrase("window.leaving", count=left), (*wait, now), urgent=True))
+        self._set_notice(_NOTICE, Notice(
+            phrase("window.leaving", count=left), (*wait, now), urgent=True, dismissed=self._stay,
+        ))
 
-    def _left(self) -> int:
+    def _stay(self):
+        """按了「先不理」：不關了，下次要關再說一次"""
+        self._state = _Leaving.NO
+        self._set_notice(_NOTICE, None)
+
+    def _left(self, status: CatalogStatus) -> int:
         """還有幾處沒傳：只在這台電腦的譜庫沒有要傳的，壞掉的檔等也沒有用"""
-        if not self._catalogs.spreadsheet_id:
-            return 0
-        status: CatalogStatus = self._catalogs.status
-        return status.unsent + status.failed_uploads
+        return status.unsent + status.failed_uploads if self._catalogs.spreadsheet_id else 0

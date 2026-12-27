@@ -12,14 +12,23 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from PySide6.QtWidgets import QApplication, QLineEdit
 
-from core.catalog_errors import CatalogErrorKind
+from core.catalog_constants import SHEET_PIECES
+from core.catalog_errors import CatalogError, CatalogErrorKind
+from core.catalog_rows import numbered_records
+from core.catalog_status import CatalogStatus, StatusKind
 from core.locale import set_locale
 from services.catalog_sending import QUIET_SECONDS
 from tests.catalog_core_case import score_folder
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.test_catalog_core_sending import failing_upload
 from tests.test_google_window import GoogleWindowTestCase
+from ui.app.leaving import Leaving
 from ui.app.window import AppWindow, Place
+
+
+def refused(*_given, **_named):
+    """這個帳號只能看，寫不進去"""
+    raise CatalogError(CatalogErrorKind.NO_PERMISSION, "403")
 
 
 class SendingWindowTestCase(GoogleWindowTestCase):
@@ -150,6 +159,41 @@ class TestNotSent(SendingWindowTestCase):
         self.assertTrue(self.button_there(self.window, "已上傳"))
 
 
+    def test_what_was_not_downloaded_is_not_called_a_broken_file(self):
+        self.google.drive.upload = failing_upload(self.google.drive, "")
+        self.import_song()
+        self.wait()
+        del self.google.drive.upload
+        file_id = next(file.id for file in self.google.drive.everything() if file.md5)
+        self.google.drive.set_content(file_id, b"%PDF-1.4 theirs")
+        self.google.drive.corrupt_downloads(file_id)
+        sheets = self.google.spreadsheets[self.released.spreadsheet]
+        sheets.write_cells = refused
+        self.click(self.open_panel(self.window, "沒傳完"), "再傳一次")
+        self.wait()
+        self.assertFalse(self.is_there(self.window, "壞掉的那份要換一個檔"))
+        self.assertFalse(self.is_there(self.window, "都傳上去了"))
+        self.assertIn("下載下來是壞的", self.words_on(self.open_panel(self.window, "沒下載完")))
+
+
+class TestBothChanged(SendingWindowTestCase):
+    """別台電腦也改了同一格"""
+
+    def test_it_says_so_and_there_is_nothing_to_try_again(self):
+        core = self.catalogs.core
+        sheets = self.google.spreadsheets[self.released.spreadsheet]
+        numbers = {record["id"]: number for number, record in numbered_records(sheets.rows(SHEET_PIECES), SHEET_PIECES)}
+        piece = core.view.pieces[0].id
+        core._change(lambda edits: edits.set(SHEET_PIECES, numbers[piece], "notes", "這台改的"))
+        sheets.set_cell(SHEET_PIECES, sheets.cell_of(SHEET_PIECES, "備註", numbers[piece]), "別台改的")
+        self.wait()
+        panel = self.open_panel(self.window, "有要選的")
+        self.assertIn("有 1 處別台電腦也改了，先照這台電腦的", self.words_on(panel))
+        self.assertFalse(self.button_there(panel, "再試一次"))
+        panel.close()
+        self.assertTrue(self.window.close(), "等也不會傳完，不用等")
+
+
 class TestClosing(SendingWindowTestCase):
     """還沒傳完就關"""
 
@@ -192,6 +236,28 @@ class TestClosing(SendingWindowTestCase):
         self.assertFalse(self.is_there(self.window, "沒傳到 Google"))
         self.assertTrue(self.window.isVisible())
         self.assertTrue(self.window.close())
+
+    def test_choosing_to_stay_means_it_is_said_again_the_next_time(self):
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=5000)
+        self.import_song()
+        self.assertFalse(self.window.close())
+        self.click(self.window, "先不理")
+        self.wait(3600)
+        self.assertFalse(self.is_there(self.window, "沒傳到 Google"), "按過先不理的，不會自己又跳出來")
+        self.import_song(title="月兒高")
+        self.assertFalse(self.window.close())
+        self.assertTrue(self.is_there(self.window, "沒傳到 Google"))
+        self.assertTrue(self.window.close())
+
+    def test_the_last_one_arriving_while_it_is_looking_still_closes_it(self):
+        seen = [CatalogStatus(StatusKind.UPLOADING, unsent=1), CatalogStatus(StatusKind.UPLOADING, unsent=1)]
+        status = mock.PropertyMock(side_effect=lambda: seen.pop(0) if seen else CatalogStatus(StatusKind.COMPLETE))
+        catalogs, closed = mock.Mock(spreadsheet_id="x"), []
+        type(catalogs).status = status
+        leaving = Leaving(catalogs, lambda _key, _notice: None, lambda: closed.append(True))
+        leaving.wait()
+        leaving.refresh()
+        self.assertEqual(closed, [True])
 
     def test_without_a_network_there_is_nothing_to_wait_for(self):
         self.google.fail_next(CatalogErrorKind.OFFLINE, times=500)
