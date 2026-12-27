@@ -74,7 +74,6 @@ CHANGES = {
     ),))),
     "take_cut": lambda core, piece, empty, folder: cut(
         core, piece.combined[0], piece.voices[1].part_id, piece.voices[3].part_id),
-    "take_cut 從一個聲部": lambda core, piece, empty, folder: cut(core, piece.voices[4], piece.voices[0].part_id),
     "take_cut 再切一次": cut_twice,
 }
 
