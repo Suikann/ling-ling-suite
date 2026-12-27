@@ -23,8 +23,9 @@ from typing import Callable, Dict, List, Mapping, NamedTuple, Sequence, Set, Tup
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS
+from core.catalog_constants import SHEET_EDITIONS, SHEET_HEADERS, SHEET_OVERVIEW, SHEET_PARTS
 from core.catalog_status import StatusKind
+from core.movement_folders import COLUMN, MovementFolder, as_cell, movement_folders
 from services.catalog_ports import DrivePort
 from tests.catalog_core_case import GoogleCoreTestCase
 from tests.drive_guard import ACTS, OTHERS, PUTS, READS
@@ -94,9 +95,26 @@ def _score_in_new_edition(core, piece, empty, folder) -> None:
             core.put_score(row["piece_id"], "", part_id, new_score(folder))
 
 
+def _twin_movement_folders(core, piece, empty, folder) -> None:
+    """試算表上寫了：每個樂章別台也建了一個資料夾，沒有算數，裡面的要搬過來（那一個 PeopleMove.prepare 先建好了）"""
+    sheets, column = folder.case.sheets, list(SHEET_HEADERS[SHEET_EDITIONS]).index(COLUMN)
+    for number, row in enumerate(sheets.rows(SHEET_EDITIONS)[1:], start=2):
+        others = folder.case.twins.get(row[0], {})
+        if others:
+            known = movement_folders({COLUMN: row[column]})
+            cell = as_cell({key: MovementFolder(each.folder_id, True, (others[key],)) for key, each in known.items() if key in others})
+            sheets.set_cell(SHEET_EDITIONS, f"{chr(ord('A') + column)}{number}", cell)
+    sheets.touch()
+    core.look()
+
+
+TWINS = "兩台各建了樂章的資料夾，收在一起"
+
+
 # CatalogCore 一個方法做不到的：好幾件接著做，與人在試算表上改的。跟 CHANGES 一樣的引數；folder 另外有 settle、case
 MORE = {
     "刪譜再放別的": _dropped_then_another,
+    TWINS: _twin_movement_folders,
     "加聲部並放譜": _new_voices,
     "頁上改曲名": _typed("曲名", "頁上的曲名"),
     "頁上改版本": _typed("版本", "頁上的版本"),
@@ -144,8 +162,8 @@ class PeopleMove(EveryChange, GoogleCoreTestCase):
     def runTest(self):
         """只當成工具用"""
 
-    def prepare(self) -> None:
-        """打開、匯入、送完"""
+    def prepare(self, operation: str) -> None:
+        """打開、匯入、送完，再替那一件準備好它要的"""
         self.setUp()
         self.core = self.started()
         self.given = self.started_with_everything(self.core)
@@ -155,10 +173,13 @@ class PeopleMove(EveryChange, GoogleCoreTestCase):
         self.scores = next(each.id for each in drive.everything() if each.name == "樂譜")
         self.misc = next(each.id for each in drive.everything() if each.name == "雜項")
         self.theirs: Dict[str, tuple] = {}
+        self.twins: Dict[str, Dict[str, str]] = {}  # 版本 → 樂章 → 沒有算數的那一個資料夾
+        if operation == TWINS:
+            self.make_twins()
 
     def play(self, plan: Plan) -> None:
         """做一輪"""
-        self.prepare()
+        self.prepare(plan.operation)
         if plan.when == JUST_BEFORE:
             self.acts.meanwhile[self.google.requests + plan.point] = lambda: self.move_away(plan)
         else:
@@ -173,6 +194,17 @@ class PeopleMove(EveryChange, GoogleCoreTestCase):
             if self.acts.late:  # 請求的先後每次不完全一樣，剛好搬在問過之後的空檔：擋不住
                 return
             self.check(plan)
+
+    def make_twins(self) -> None:
+        """每個樂章另外有一個同名的資料夾，它的譜在那一個裡；這台電腦還不知道"""
+        drive, recorded = self.google.drive, {row["id"] for row in self.rows_of(SHEET_EDITIONS) if row[COLUMN]}
+        for row in self.rows_of(SHEET_PARTS):
+            if row["movement_id"] and row["drive_file_id"] and row["edition_id"] in recorded:
+                folder = drive.file(drive.file(row["drive_file_id"]).parents[0])
+                twins = self.twins.setdefault(row["edition_id"], {})
+                if row["movement_id"] not in twins:
+                    twins[row["movement_id"]] = drive.add_folder(folder.name, folder.parents[0])
+                drive.move(row["drive_file_id"], twins[row["movement_id"]])
 
     def operate(self, operation: str) -> None:
         """做那一件"""
@@ -190,7 +222,7 @@ class PeopleMove(EveryChange, GoogleCoreTestCase):
 
     def points(self, operation: str) -> List[int]:
         """沒有人搬時做那一件、復原、重做，每一次動手之前的那幾個問是從第幾個請求開始的，從現在起算"""
-        self.prepare()
+        self.prepare(operation)
         start, before = self.google.requests, len(self.acts.starts)
         self.operate(operation)
         for step in (lambda: None, self.core.undo, self.core.redo):
