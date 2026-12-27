@@ -21,14 +21,16 @@ from core.constants import (
     APPEARANCE_MODE_KEY, DEFAULT_PREFERENCES, LANGUAGE_KEY, PIECE_LIST_FOLDED_KEY, WINDOW_MAXIMIZED_KEY, WINDOW_SIZE_KEY,
     AppearanceMode,
 )
+from core.catalog_import import Placed
 from core.catalog_models import FoundCatalog
 from core.catalog_scores import ScorePlace
 from core.catalog_status import StatusKind, Why
 from core.catalog_steps import Area, Spot
 from core.catalog_take_back import ThrownEntry
 from core.disk_words import why_not_stored
-from core.import_draft import ImportBatch
+from core.import_draft import ImportBatch, ImportDraft
 from core.locale import phrase, set_locale, t
+from core.old_library import OldPiece
 from core.piece_info import InfoField
 from services.catalog_core import Travelled
 from services.catalogs import Catalogs
@@ -47,6 +49,7 @@ from ui.app.libraries_page import LibrariesPage
 from ui.app.messages import Notice, NoticeBar, Toast
 from ui.app.parts import Field, Page, RailButton, Text, Words, beside, column, panel
 from ui.app.naming_card import NamingCard
+from ui.app.old_library_page import OldLibraryPage
 from ui.app.settings_page import SettingsPage
 from ui.app.sheet_editor import NOT_STORED
 from ui.app.sign_in import SignIn
@@ -117,6 +120,10 @@ class AppWindow(QMainWindow):
         self._libraries.cancelled.connect(partial(self.go, Place.SETTINGS))
         self._elsewhere = ElsewherePage(catalogs, self)
         self._elsewhere.left.connect(partial(self.go, Place.CATALOG))
+        self._old = OldLibraryPage(catalogs, self)
+        self._old.closed.connect(partial(self.go, Place.CATALOG))
+        self._old.returned.connect(self._open_old)
+        self._old.looking.connect(self._look_into)
         self._told_elsewhere: Tuple = ()  # 上方提示的是哪幾處，或人先不理的是哪幾處
         self._account = AccountCard(catalogs, self._sign_in, self._choose_library)
         performances = Page(names[Place.PERFORMANCES])
@@ -127,9 +134,11 @@ class AppWindow(QMainWindow):
         settings = SettingsPage(self._mode, self._account, self._naming, self._thrown)
         settings.language_chosen.connect(self._choose_language)
         settings.appearance_chosen.connect(self._choose_mode)
+        settings.moving_in.connect(self._move_in)
+        self._old.opened_changed.connect(lambda: settings.set_moving(self._old.is_open))
         self._pages = {Place.CATALOG: self._catalog, Place.PERFORMANCES: performances, Place.SETTINGS: settings}
         self._stack = QStackedWidget()
-        for page in (*self._pages.values(), self._libraries, self._elsewhere):
+        for page in (*self._pages.values(), self._libraries, self._elsewhere, self._old):
             self._stack.addWidget(page)
         self._arrange()
         Landing(
@@ -182,6 +191,7 @@ class AppWindow(QMainWindow):
             button.setChecked(each is place)
         self._show_waiting()
         self._show_elsewhere()
+        self._old.refresh()
         return may_leave
 
     def say(self, words: Words, undoable: bool = False, undo: Optional[Callable[[], Any]] = None, final: bool = False):
@@ -315,6 +325,9 @@ class AppWindow(QMainWindow):
         if spot.area is Area.ELSEWHERE:
             self._open_elsewhere()
             return
+        if spot.area is Area.CATALOG and self._old.is_from_here(spot.piece_id):
+            self._old.refresh()
+            return
         self.go({Area.PERFORMANCES: Place.PERFORMANCES, Area.SETTINGS: Place.SETTINGS}.get(spot.area, Place.CATALOG))
         if spot.area in (Area.CATALOG, Area.INFO):
             self._catalog.come_back(spot)
@@ -355,6 +368,7 @@ class AppWindow(QMainWindow):
         self._show_elsewhere()
         self._tell_aside()
         self._elsewhere.refresh()
+        self._old.refresh()
         self._tell_sent_again()
         self._leaving.refresh()
 
@@ -426,6 +440,50 @@ class AppWindow(QMainWindow):
         elif places:
             self.say(phrase("score.relinked.several", count=len(places)))
 
+    # --- 搬舊的譜庫 ---
+
+    def _move_in(self):
+        """按了設定的「搬舊的譜庫進來」：選資料夾；搬到一半時回到那張清單"""
+        folder = "" if self._old.is_open else self._picker.old_library(self)
+        if folder:
+            self._old.read(folder)
+        if folder or self._old.is_open:
+            self._open_old()
+
+    def _open_old(self):
+        """到搬舊的譜庫的那張清單"""
+        if self._show_page(self._old, Place.CATALOG):
+            self._catalog.give_back()
+            self._old.focus_list()
+
+    def _look_into(self, piece: OldPiece):
+        """到匯入頁單獨看一首"""
+        self.go(Place.CATALOG)
+        self._catalog.look_into(piece)
+
+    def _come_back_to_old(self, piece: OldPiece, placed: Sequence[Placed]):
+        """單獨看的那一首放好了，或回去清單"""
+        self._old.remember(each.piece_id for each in placed)
+        if placed:
+            piece.failure = None
+        self._open_old()
+
+    def reason_of(self, piece: OldPiece) -> Words:
+        """搬舊的譜庫時單獨看的這一首，還為什麼要看一下（OldLibraryPage.reason_of）"""
+        return self._old.reason_of(piece)
+
+    def can_import(self) -> bool:
+        """現在能不能放譜進來：譜庫改得了，也沒有正在讀或正在匯入的"""
+        return self._catalog.can_import()
+
+    def import_old(self, *given: Any):
+        """把舊的譜庫裡勾著的一次放進去（CatalogPage.import_old）"""
+        self._catalog.import_old(*given)
+
+    def unfinished_drafts(self) -> List[ImportDraft]:
+        """匯入到一半、還沒放進譜庫的（CatalogPage.kept_drafts）"""
+        return self._catalog.kept_drafts
+
     def _open_elsewhere(self):
         """到「別處改的」"""
         if self._show_page(self._elsewhere, Place.CATALOG):
@@ -464,6 +522,7 @@ class AppWindow(QMainWindow):
         self._stack.insertWidget(0, self._catalog)
         self._stack.removeWidget(old)
         old.deleteLater()
+        self._old.change_catalog()
         self.go(Place.CATALOG)
         self._show_status()
         self._tell_saved(error)
@@ -479,6 +538,8 @@ class AppWindow(QMainWindow):
         page = CatalogPage(self._catalogs.core, self, self._picker, self._drawer, folded, batches)
         page.wanted.connect(partial(self.go, Place.CATALOG))
         page.cut_changed.connect(self._refresh_undo)
+        page.moved_back.connect(self._come_back_to_old)
+        page.can_import_changed.connect(lambda: self._old.refresh())
         page.folded.connect(lambda folded: self._remember({PIECE_LIST_FOLDED_KEY: folded}))
         return page
 
@@ -552,6 +613,7 @@ class AppWindow(QMainWindow):
         self._stop_listening()
         self._sign_in.stop()
         self._libraries.stop()
+        self._old.stop()
         self._catalog.stop()
         self._drawer.close()
         self._remember({WINDOW_SIZE_KEY: [size.width(), size.height()], WINDOW_MAXIMIZED_KEY: maximized})

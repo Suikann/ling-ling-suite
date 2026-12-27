@@ -9,12 +9,13 @@
 每一個樂章都在清單上，放好一首接著看下一首；同一套的樂章一起放好、一起取消。
 """
 from enum import Enum
+from functools import partial
 from typing import Any, Callable, List, Optional, Sequence, TYPE_CHECKING, Tuple, Union
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QStackedWidget, QWidget
 from core.catalog_cuts import CutDraft
-from core.catalog_import import PieceExists, Placed
+from core.catalog_import import PieceExists, PieceImport, Placed
 from core.catalog_scores import ScorePlace
 from core.catalog_status import CatalogStatus
 from core.catalog_steps import Area, Spot
@@ -26,6 +27,7 @@ from core.disk_words import why_not_stored
 from core.import_draft import ImportBatch, ImportDraft, more_of
 from core.locale import Phrase, phrase
 from core.movement_guess import MovementName
+from core.old_library import OldPiece
 from core.piece_info import InfoField
 from core.piece_search import PieceSearch
 from core.voice_edits import NotThere
@@ -63,6 +65,8 @@ _FAILED = "import.failed"
 _REFUSED = "import.refused"
 _READ = "import.read"
 _CLOSING = "import.closing"
+# 上次沒匯入完的，最多寫幾首的名稱
+_MOST_TITLES = 5
 # 沒切好的原因
 _NOT_CUT = "cut.failed"
 
@@ -71,6 +75,8 @@ def _unfinished_words(titles: Sequence[str]) -> Phrase:
     """上次關閉時沒匯入完的是哪幾首"""
     if len(titles) == 1:
         return phrase("import.unfinished", title=titles[0])
+    if len(titles) > _MOST_TITLES:
+        return phrase("import.unfinished.many", count=len(titles))
     return phrase("import.unfinished.several", count=len(titles), titles=tuple(phrase("import.voice.named", name=title) for title in titles))
 
 
@@ -103,6 +109,8 @@ class CatalogPage(QWidget):
 
     folded = Signal(bool)  # 人收起（True）或打開（False）曲目清單
     wanted = Signal()      # 從別頁的上方提示要到這一頁來
+    moved_back = Signal(object, object)  # 搬舊的譜庫時單獨看的那一首看完了：OldPiece，放到哪裡（Placed；沒有放時是空的）
+    can_import_changed = Signal()
     cut_changed = Signal()  # 打開、離開了切譜，或改了切法：可不可以復原可能不一樣了
     _changed = Signal()  # 譜庫改了；譜庫核心在做這件事的執行緒通知，經它回到主執行緒
 
@@ -130,6 +138,7 @@ class CatalogPage(QWidget):
         self._put_away: Tuple[ImportDraft, ...] = ()       # 剛剛取消的，還按得到「復原」
         self._told_read: Tuple[ImportDraft, ...] = ()      # 上方說讀好了的
         self._importing: Tuple[ImportDraft, ...] = ()      # 正在放進譜庫的那幾首
+        self._moving: List[OldPiece] = []                  # 搬舊的譜庫時單獨看的；放好或回去之前也在 _batches
         self._closing = _Closing.NO
         self._pieces = PieceList(self._choose_files, self._choose_folder, self._add_blank, folded)
         self._pieces.opened.connect(self._open)
@@ -500,7 +509,10 @@ class CatalogPage(QWidget):
         if not self._on_import_page() or self._import.draft is not draft:
             focused = QApplication.focusWidget()
             is_typing = isinstance(focused, QLineEdit) and focused.isVisible() and not self._import.isAncestorOf(focused)
-            self._import.show_draft(self._batch_of(draft), draft, not is_typing or not is_after_work)
+            batch = self._batch_of(draft)
+            self._import.show_draft(batch, draft, not is_typing or not is_after_work)
+            piece = self._moving_with(batch)
+            self._import.set_from_list(partial(self._window.reason_of, piece) if piece is not None else None)
             self._right.setCurrentWidget(self._importing_page)
             self._twins.tell()
         self._list_pieces()
@@ -516,8 +528,12 @@ class CatalogPage(QWidget):
         return self._right.currentWidget() is self._importing_page
 
     def _cancel_draft(self):
-        """按了「取消」：不匯入這一首，同一套時是整套"""
+        """按了「取消」：不匯入這一首，同一套時是整套；搬舊的譜庫時單獨看的，改到一半的留著、回到那張清單"""
         batch, draft = self._import.batch, self._import.draft
+        piece = self._moving_with(batch)
+        if piece is not None:
+            self._move_back(piece, ())
+            return
         self._cancel(batch.drafts if batch.is_suite else [draft])
 
     def _cancel(self, drafts: Sequence[ImportDraft]):
@@ -528,6 +544,9 @@ class CatalogPage(QWidget):
             title = gone[0].full_title
         self._window.set_notice(_FAILED, None)
         self._window.set_notice(_REFUSED, None)
+        moving = self._moving_with(batch)
+        if moving is not None:
+            moving.put_aside(gone)
         self._drop(gone, gone)
         if batch.drafts:
             self._open_draft(batch.drafts[min(before.index(gone[0]), len(batch.drafts) - 1)])
@@ -554,6 +573,9 @@ class CatalogPage(QWidget):
         if gone != self._put_away:
             return  # 解開的壓縮檔已經刪掉了
         batch.put_back(gone, before)
+        moving = self._moving_with(batch)
+        if moving is not None:
+            moving.take_back(gone)
         if batch not in self._batches:
             self._batches.insert(place, batch)
         self._put_away = ()
@@ -577,7 +599,7 @@ class CatalogPage(QWidget):
     def _keep_unpacked(self):
         """刪掉用不到的解開的壓縮檔；正在讀的還沒有人說用不用得到，讀完再看"""
         if self._task is None:
-            self._core.keep_unpacked([*self._drafts, *self._put_away])
+            self._core.keep_unpacked(self.kept_drafts)
 
     def _import_order(self, order: ImportOrder):
         """按了「匯入譜庫」：抄進譜庫，做完看一起放進來的下一首，沒有時打開放好的那一首；人已經去看別首時不拉回來。已經有事在做時不做"""
@@ -586,6 +608,8 @@ class CatalogPage(QWidget):
         self._importing, batch, turns = order.drafts, self._import.batch, self._core.turns
         title, is_blank = order.drafts[0].title.strip(), order.drafts[0].is_blank
         is_suite, count = batch.is_suite, len([draft for draft in order.drafts if draft.movement.strip()])
+        moving = self._moving_with(batch)
+        passed = moving.left_out if moving is not None else ()
 
         def done(placed: Tuple[Placed, ...]):
             """放好了"""
@@ -595,6 +619,8 @@ class CatalogPage(QWidget):
                 self._list_pieces()
             elif batch.drafts:
                 self._open_draft(batch.drafts[0], is_after_work=True)
+            elif moving is not None:
+                self._move_back(moving, placed)
             else:
                 self.open_piece(placed[0].piece_id, next(filter(None, placed[0].movement_ids), ""), placed[0].edition_id)
                 combined = self._voices.piece.combined
@@ -620,8 +646,65 @@ class CatalogPage(QWidget):
             )
         else:
             self._work(
-                lambda watch: self._core.import_pieces(order.suites, watch), lambda placed, _is_free: done(placed), "import.importing.at",
+                lambda watch: self._core.import_pieces(order.suites, watch, passed), lambda placed, _is_free: done(placed), "import.importing.at",
             )
+
+    # --- 搬舊的譜庫（ui/app/old_library_page.py） ---
+
+    def look_into(self, piece: OldPiece):
+        """單獨看搬進來的一首：跟平常匯入一首一樣改、一樣放，看完回到那張清單（moved_back）"""
+        if piece not in self._moving:
+            self._moving.append(piece)
+        if piece.batch not in self._batches:
+            self._batches.append(piece.batch)
+        self._show_piece()  # 離開匯入頁再進來，才會重新寫這一首
+        self._open_draft(piece.batch.drafts[0])
+        self._pieces.reveal()
+
+    def give_back(self):
+        """人自己回到那張清單了：單獨看的那幾首不再留在曲目清單上，改到一半的都在；正在放進去的等它做完"""
+        for piece in [each for each in self._moving if not set(self._importing) & set(each.batch.drafts)]:
+            self._take_out(piece)
+
+    def import_old(self, pieces: Sequence[OldPiece], suites: Sequence[Sequence[PieceImport]], done: Callable[[Sequence[Union[Placed, Exception]]], Any]):
+        """把舊的譜庫裡勾著的一次放進去；已經有事在做時不做
+
+        Args:
+            pieces: 哪幾首
+            suites: 要放什麼（Verdict.suites）
+            done: 做成之後以每一首放到哪裡、或為什麼沒有放呼叫（CatalogCore.import_each）
+        """
+        if not self.can_import() or not suites:
+            return
+        self._importing = tuple(draft for piece in pieces for draft in piece.batch.drafts)
+        passed = [content for piece in pieces for content in piece.left_out]
+        self._work(
+            lambda watch: self._core.import_each(suites, watch, passed), lambda found, _is_free: done(found), "import.importing.at",
+        )
+
+    @property
+    def kept_drafts(self) -> List[ImportDraft]:
+        """還沒匯入的，與剛取消、還拿得回來的：為它們解開的壓縮檔要留著"""
+        return [*self._drafts, *self._put_away]
+
+    def _moving_with(self, batch: ImportBatch) -> Optional[OldPiece]:
+        """這一批是搬舊的譜庫時單獨看的哪一首；不是時為 None"""
+        return next((piece for piece in self._moving if piece.batch is batch), None)
+
+    def _move_back(self, piece: OldPiece, placed: Sequence[Placed]):
+        """看完了，回到那張清單"""
+        self._take_out(piece)
+        self._window.set_notice(_FAILED, None)
+        self.moved_back.emit(piece, placed)
+
+    def _take_out(self, piece: OldPiece):
+        """不再留在曲目清單上"""
+        self._moving.remove(piece)
+        self._batches = [batch for batch in self._batches if batch is not piece.batch]
+        if self._on_import_page() and self._import.batch is piece.batch:
+            self._show_piece()
+        self._list_pieces()
+        self._show_busy()
 
     # --- 別台電腦也加了同一首（ui/app/twin_desk.py） ---
 
@@ -823,6 +906,7 @@ class CatalogPage(QWidget):
         reading = self._task is not None and not self._importing
         self._pieces.set_import(self.can_import(), reading)
         self._import.set_state(self._import.draft in self._importing, self._task is not None)
+        self.can_import_changed.emit()
 
     # --- 換譜庫、關閉視窗 ---
 
@@ -835,7 +919,7 @@ class CatalogPage(QWidget):
         self.stop()
         self._twins.stop()
         self._window.set_notice(_READ, None)
-        return self._batches
+        return [batch for batch in self._batches if self._moving_with(batch) is None]  # 舊的譜庫會重新讀一次
 
     def may_close(self) -> bool:
         """視窗現在能不能關：正在匯入時先留著，寫出來讓人選；再按一次關閉就直接關。系統要關機時不擋。打到一半的先存好"""

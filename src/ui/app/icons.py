@@ -46,6 +46,8 @@ _SHAPES = {
     "join": '<path d="M8 5v5a4 4 0 0 0 8 0V5M12 14v6"/>',
     "option": '<circle cx="12" cy="12" r="9"/>',
     "option_on": '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1.8" stroke-width="4.5"/>',
+    "box": '<rect x="3.5" y="3.5" width="17" height="17" rx="4.5"/>',
+    "tick": '<path d="M7 12.4l3.3 3.3L17 9"/>',
     "panel": '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M14 5v14"/>',
 }
 # 螢幕縮放 100%、125%、150%、200% 各畫一張，Qt 挑剛好的那張，不拿別的大小縮放

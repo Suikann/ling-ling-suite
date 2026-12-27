@@ -231,6 +231,7 @@ class ImportPage(QWidget):
         self._batch = ImportBatch("", [self._draft], [MovementName()], False)
         self._asked = Question(Asks.NOTHING)
         self._importing = self._blocked = False
+        self._reason: Callable[[], Words] = lambda: ""
         self._name = Text(phrase("import.title"), "title")
         self._place = Text("", "muted")
         self._suite = Switch(phrase("import.suite"), self._take_as_suite)
@@ -296,6 +297,16 @@ class ImportPage(QWidget):
         added = self._draft.add(more)
         self._refresh()
         return added
+
+    def set_from_list(self, reason: Optional[Callable[[], Words]]):
+        """這一首是不是搬舊的譜庫時單獨看的：是的話左邊那顆不是取消，是改好的留著、回到那張清單
+
+        Args:
+            reason: 現在還為什麼要看一下，這一頁自己看不出來的那幾種；不是搬進來的時為 None
+        """
+        self._reason = reason or (lambda: "")
+        self._cancel.set_words(phrase("import.cancel" if reason is None else "import.back"))
+        self._judge()
 
     def set_state(self, importing: bool, blocked: bool):
         """現在能改什麼；譜庫改了之後也由這裡重新看有沒有同名的
@@ -437,6 +448,7 @@ class ImportPage(QWidget):
             phrase("import.broken", count=draft.broken) if draft.broken else "",
             phrase("import.unsure_count", count=draft.unsure) if draft.unsure else "",
             phrase("import.others_doubts", count=doubts) if doubts else "",
+            "" if self._importing else self._reason(),
         )
 
     def _one(self) -> ImportOrder:

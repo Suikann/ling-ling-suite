@@ -1,0 +1,409 @@
+# -*- coding: utf-8 -*-
+"""
+主視窗的「搬舊的譜庫進來」：從設定選資料夾、讀到一首列一首、勾選、單獨看一首、一次匯入與復原
+"""
+import os
+import shutil
+import sys
+import threading
+import unittest
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
+
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
+
+from core.catalog_import import PieceImport, VoiceImport
+from core.locale import get_locale
+from services import old_library
+from tests.page_layout import layout_problems, out_of_keyboard_reach
+from tests.synthetic_pdfs import encrypted_pdf
+from tests.test_library_window import LibraryTestCase
+from ui.app.window import Place
+
+LIST = "舊的譜庫裡的每一首"
+CHOOSE, LOOK, BACK = "選資料夾…", "看這首", "回到清單"
+
+
+class SlowReading:
+    """讀的時候由測試放行：一次放一份"""
+
+    def __init__(self):
+        """一開始一份都不放"""
+        self._gate, self._is_open = threading.Semaphore(0), False
+        self._probed = old_library.probed
+
+    def __call__(self, path):
+        """代替 probed"""
+        if not self._is_open:
+            self._gate.acquire()
+        return self._probed(path)
+
+    def let(self, count: int):
+        """放行幾份"""
+        for _each in range(count):
+            self._gate.release()
+
+    def finish(self):
+        """不再擋"""
+        self._is_open = True
+        self.let(1000)
+
+
+class OldLibraryCase(LibraryTestCase):
+    """使用者有一個舊的譜庫"""
+
+    def old(self, *files: str) -> str:
+        """舊的譜庫，連同裡面的檔"""
+        return self.folder("舊譜庫", *files)
+
+    def start(self, folder: str, window=None):
+        """從設定選這個資料夾"""
+        window = window or self.open_window()
+        self.picker.chosen_folder = folder
+        window.go(Place.SETTINGS)
+        self.click(window, CHOOSE)
+        return window
+
+    def opened(self, *files: str):
+        """打開視窗，選舊的譜庫，等它讀完"""
+        window = self.start(self.old(*files))
+        self.wait_read(window)
+        return window
+
+    def wait_read(self, window):
+        """等讀完：不必看畫面上的字，看還有沒有在讀"""
+        self.wait_for(lambda: window._old._task is None, "讀完")
+
+    def slowly(self) -> SlowReading:
+        """讀的時候一份一份放行"""
+        slow = SlowReading()
+        patched = mock.patch.object(old_library, "probed", slow)
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.addCleanup(slow.finish)
+        return slow
+
+    def listed(self, window) -> list:
+        """清單每一列的字，不含「看這首」"""
+        return [[words for words in row if words != LOOK] for row in self.rows_of(window, LIST)]
+
+    def checks(self, window) -> dict:
+        """有勾選盒的每一列：曲名 → 勾了沒有"""
+        drawn = self.drawn_list(window, LIST)
+        found = {}
+        for row in range(drawn.count()):
+            box = next((text.words for text in drawn.texts_in(row) if text.icon), None)
+            if box is not None:
+                found[next(text.words for text in drawn.texts_in(row) if not text.icon and text.words != LOOK)] = box
+        return found
+
+    def titles(self) -> list:
+        """譜庫裡有哪幾首"""
+        return sorted(piece.title for piece in self.catalogs.core.view.pieces)
+
+    def accept_all(self, window, count: int):
+        """按「匯入 N 首」，等它放好"""
+        self.click(window, f"匯入 {count} 首")
+        self.wait_for(lambda: window._catalog._task is None, "放好")
+
+
+class TestMovingIn(OldLibraryCase):
+    """從選資料夾到放進譜庫"""
+
+    def test_three_sections_and_one_undo(self):
+        """分三段，寫出原因；匯入勾著的算一步，復原之後人還在清單上"""
+        window = self.start(self.old(
+            "月夜/總譜.pdf", "月夜/二胡.pdf", "湖畔組曲/第一樂章/梆笛.pdf", "湖畔組曲/第二樂章/梆笛.pdf",
+            "山歌/二胡.pdf", "山歌/二胡 .pdf", "月光曲/曲笛.pdf", "舊倉庫/月光曲/梆笛.pdf",
+        ))
+        self.wait_read(window)
+        self.assertEqual(self.listed(window), [
+            ["認得出來的　2 首"], ["月夜", "1 份分譜　總譜"], ["湖畔組曲", "2 個樂章　2 份分譜　沒有總譜"],
+            ["要看一下的　3 首"], ["山歌", "2 份分譜　沒有總譜", "有兩份是同一個聲部：二胡"],
+            ["月光曲", "1 份分譜　沒有總譜", "有 2 首同名的，這首在「舊譜庫/月光曲」資料夾"],
+            ["月光曲", "1 份分譜　沒有總譜", "有 2 首同名的，這首在「舊倉庫/月光曲」資料夾"],
+        ])
+        self.accept_all(window, 2)
+        self.assertEqual(self.titles(), ["月夜", "湖畔"])
+        self.assertEqual(self.listed(window)[-3:], [
+            ["已經在譜庫裡　2 首"], ["月夜", "1 份分譜　總譜"], ["湖畔組曲", "2 個樂章　2 份分譜　沒有總譜"],
+        ])
+        self.assertIn("匯入了 2 首", self.words_on(window))
+        self.assertFalse(self.button(window, "匯入").isEnabled())
+        window.undo()
+        self.assertEqual(self.titles(), [])
+        self.assertEqual(self.checks(window), {"認得出來的　2 首": "勾著", "月夜": "勾著", "湖畔組曲": "勾著"})
+
+    def test_listed_as_soon_as_read_and_the_window_still_works(self):
+        """讀到一首列一首，寫第幾首；還在讀的時候按不下匯入，但是勾選、換頁照樣能用，換到別頁也看得到讀到第幾首"""
+        slow = self.slowly()
+        window = self.start(self.old("月夜/二胡.pdf", "山歌/二胡.pdf", "漁歌/二胡.pdf"))
+        slow.let(1)
+        self.wait_for(lambda: "讀了 1／3 首" in self.words_on(window), "第一首")
+        first = self.listed(window)[1][0]
+        self.assertEqual(self.listed(window)[0], ["認得出來的　1 首"])
+        self.click_words(window, LIST, first)
+        self.assertEqual(self.checks(window)[first], "沒有勾")
+        self.assertFalse(self.button(window, "匯入").isEnabled())
+        window.go(Place.SETTINGS)
+        self.assertIn("正在讀舊的譜庫，讀了 1／3 首", self.words_on(window))
+        slow.let(1)
+        self.wait_for(lambda: "正在讀舊的譜庫，讀了 2／3 首" in self.words_on(window), "第二首")
+        slow.finish()
+        self.wait_for(lambda: "舊的譜庫讀好了，共 3 首" in self.words_on(window), "讀完")
+        self.click(window, "去看")
+        self.assertEqual(self.checks(window)[first], "沒有勾")
+        self.accept_all(window, 2)
+        self.assertNotIn(first, self.titles())
+
+    def test_stopping_and_closing_and_going_on(self):
+        """停下來，讀好的留著也放得進去；關閉之後再選同一個資料夾，放過的在最下面"""
+        slow = self.slowly()
+        folder = self.old("月夜/二胡.pdf", "山歌/二胡.pdf", "漁歌/二胡.pdf")
+        window = self.start(folder)
+        slow.let(1)
+        self.wait_for(lambda: "讀了 1／3 首" in self.words_on(window), "第一首")
+        self.click(window, "停下來")
+        self.assertIn("停下來了，還有 2 首沒有讀", self.words_on(window))
+        self.accept_all(window, 1)
+        done, = self.titles()
+        self.click(window, "關閉")
+        slow.finish()
+        self.start(folder, window)
+        self.wait_read(window)
+        self.assertEqual([self.listed(window)[0], *self.listed(window)[-2:]], [
+            ["認得出來的　2 首"], ["已經在譜庫裡　1 首"], [done, "1 份分譜　沒有總譜"],
+        ])
+
+    def test_look_at_one_and_come_back(self):
+        """按「看這首」到匯入頁改好，回到清單就變成認得出來的；放好的也回到清單，算自己的一步"""
+        window = self.opened("山歌/二胡.pdf", "山歌/二胡 .pdf", "望春風/二胡.pdf", "望春風/二胡 .pdf")
+        self.click_words(window, LIST, "山歌", LOOK)
+        self.wait_for_import_page(window)
+        self.click_words(window, "譜", "二胡", "更改")
+        self.pick_from_menu("不要")
+        self.click(window, BACK)
+        self.assertEqual(self.listed(window)[:2], [["認得出來的　1 首"], ["山歌", "1 份分譜　沒有總譜"]])
+        self.click_words(window, LIST, "望春風", LOOK)
+        self.wait_for_import_page(window)
+        self.assertEqual(self.field(window, "曲名").text(), "望春風")
+        self.click_words(window, "譜", "二胡", "更改")
+        self.pick_from_menu("不要")
+        self.click(window, "匯入譜庫")
+        self.wait_for(lambda: window._catalog._task is None, "放好")
+        self.assertEqual(self.titles(), ["望春風"])
+        self.assertEqual(self.listed(window)[-2:], [["已經在譜庫裡　1 首"], ["望春風", "1 份分譜　沒有總譜"]])
+        window.undo()
+        self.assertEqual([row[0] for row in self.listed(window)], ["認得出來的　2 首", "山歌", "望春風"])
+
+    def test_a_same_title_is_chosen_there(self):
+        """譜庫已經有同名的：單獨看時選好怎麼放，回到清單就可以跟別首一起放"""
+        path = os.path.join(self.folder("原本的", "高胡.pdf"), "高胡.pdf")
+        self.open_core().import_piece(PieceImport("望春風", "", "", (VoiceImport("高胡", path),)))
+        window = self.opened("望春風/二胡.pdf", "月夜/二胡.pdf")
+        self.assertIn(["望春風", "1 份分譜　沒有總譜", "譜庫已經有同名的"], self.listed(window))
+        self.click_words(window, LIST, "望春風", LOOK)
+        self.wait_for_import_page(window)
+        self.assertFalse(self.button(window, "匯入譜庫").isEnabled())
+        self.click_words(window, "譜庫已經有同名的", "不是，只是同名")
+        self.type_words(self.field(window, "作曲家"), "鄧雨賢")
+        self.click(window, BACK)
+        self.accept_all(window, 2)
+        self.assertEqual(self.titles(), ["月夜", "望春風", "望春風"])
+
+    def test_why_is_written_there_too(self):
+        """匯入頁上看不出來的原因，單獨看時也寫著；改好了就不寫"""
+        window = self.opened("月夜/二胡.pdf", "月夜/0312.pdf")
+        self.click_words(window, LIST, "月夜", LOOK)
+        self.wait_for_import_page(window)
+        self.assertIn("1 份認不出是什麼聲部", self.words_on(window))
+        self.click_words(window, "譜", "0312")
+        self.rename_to(window, "高胡")
+        self.assertNotIn("1 份認不出是什麼聲部", self.words_on(window))
+        self.click(window, BACK)
+        self.assertEqual(self.listed(window)[0], ["認得出來的　1 首"])
+
+    def test_leaving_the_one_being_looked_at_keeps_it(self):
+        """看到一半去別頁：改的都在曲目清單上；從設定回到清單，曲目清單上就不留了"""
+        window = self.opened("山歌/二胡.pdf", "山歌/二胡 .pdf")
+        self.click_words(window, LIST, "山歌", LOOK)
+        self.wait_for_import_page(window)
+        self.field(window, "曲名").selectAll()
+        self.type_words(self.field(window, "曲名"), "小調")
+        window.go(Place.SETTINGS)
+        self.click(window, BACK)
+        self.assertEqual(self.listed(window)[1][0], "小調")
+        window.go(Place.CATALOG)
+        self.assertNotIn("作曲", self.words_on(window))
+
+    def test_one_that_does_not_go_in_does_not_stop_the_others(self):
+        """放不進去的那一首留在清單上寫出原因，上方說是哪一首；其他的放好了"""
+        folder = self.old("月夜/二胡.pdf", "山歌/二胡.pdf")
+        window = self.start(folder)
+        self.wait_read(window)
+        os.remove(os.path.join(folder, "山歌", "二胡.pdf"))
+        self.accept_all(window, 2)
+        self.assertEqual(self.titles(), ["月夜"])
+        words = self.words_on(window)
+        self.assertIn("沒有放進譜庫：山歌", words)
+        self.assertIn("匯入了 1 首，1 首沒有放進去", words)
+        self.assertIn(["山歌", "1 份分譜　沒有總譜", "沒有放進去：檔案不在了"], self.listed(window))
+
+    def test_the_folder_goes_away(self):
+        """讀到一半拔掉：上方說不見了，讀好的還在；接回去按「再讀一次」"""
+        slow = self.slowly()
+        folder = self.old("月夜/二胡.pdf", "山歌/二胡.pdf", "漁歌/二胡.pdf")
+        window = self.start(folder)
+        self.wait_for(lambda: "讀了 0／3 首" in self.words_on(window), "開始讀")
+        os.rename(folder, folder + "拔掉了")
+        slow.finish()
+        self.wait_read(window)
+        self.assertIn("讀到一半，「舊譜庫」不見了；讀好的還在。接回去再讀一次", self.words_on(window))
+        os.rename(folder + "拔掉了", folder)
+        self.click(window, "再讀一次")
+        self.wait_read(window)
+        self.assertEqual(self.listed(window)[0], ["認得出來的　3 首"])
+
+    def test_empty_folder_and_what_was_not_read(self):
+        """沒有譜的資料夾說一聲；讀不到的自成一段"""
+        window = self.opened("說明.txt")
+        self.assertIn("這個資料夾裡沒有譜", self.words_on(window))
+        self.click(window, "關閉")
+        folder = self.old("月夜/二胡.pdf")
+        with open(os.path.join(folder, "壞掉的.zip"), "wb") as f:
+            f.write(b"broken")
+        self.start(folder, window)
+        self.wait_read(window)
+        self.assertEqual(self.listed(window)[-2:], [["沒有讀的　1 個"], ["壞掉的.zip", "舊譜庫", "壞掉了"]])
+        self.assertIn("略過 1 個不是 PDF 的檔", self.words_on(window))
+
+    def test_closing_the_window_while_reading(self):
+        """還在讀的時候關視窗：不等它讀完，也不會有東西沒人接"""
+        self.slowly()
+        window = self.start(self.old("月夜/二胡.pdf", "山歌/二胡.pdf"))
+        self.wait_for(lambda: "讀了 0／2 首" in self.words_on(window), "開始讀")
+        with mock.patch("ui.app.old_library_page.CLOSE_WAIT_SECONDS", 0.05):
+            self.assertTrue(window.close())
+
+
+class TestWhatWasSeenIsWhatHappens(OldLibraryCase):
+    """按到的一定要是人看到的那一項"""
+
+    def test_new_rows_while_pressing(self):
+        """按著「看這首」時又讀到別首、清單往下長：看的是按下去的那一首，不是移到同一個地方的別首"""
+        slow = self.slowly()
+        window = self.start(self.old("丙/二胡.pdf", "丙/二胡 .pdf", "甲/二胡.pdf", "乙/二胡.pdf"))
+        order = window._old._library
+        slow.let(2)
+        self.wait_for(lambda: self.listed(window), "第一首")
+        drawn = self.drawn_list(window, LIST)
+        title = next(row[0] for row in self.listed(window) if len(row) > 1)
+        place = self.place_in(drawn, LOOK)
+        count = drawn.count()
+
+        def more():
+            """又讀到別首"""
+            slow.finish()
+            self.wait_read(window)
+            self.assertGreater(drawn.count(), count)
+        self.hold(drawn, place, more)
+        if self.drawn_or_none(window) is None:
+            self.assertEqual(self.field(window, "曲名").text(), title)
+        self.assertEqual(len(order.pieces), 3)
+
+    def drawn_or_none(self, window):
+        """還在清單那一頁時是清單，不然是 None"""
+        return window._old._list if window._old.isVisible() else None
+
+    def test_a_row_that_moves_to_another_section_while_pressing(self):
+        """按著的時候譜庫多了同名的一首，那一列換到「要看一下的」：按著「匯入」的不放、說一聲；按著勾選盒的不算"""
+        window = self.opened("月夜/二胡.pdf", "山歌/二胡.pdf", "漁歌/二胡.pdf")
+        drawn = self.drawn_list(window, LIST)
+        path = os.path.join(self.folder("別處", "高胡.pdf"), "高胡.pdf")
+
+        def someone_adds(title):
+            """譜庫多了一首"""
+            self.catalogs.core.import_piece(PieceImport(title, "", "", (VoiceImport("高胡", path),)))
+            self.app.processEvents()
+        self.hold_button(self.button(window, "匯入 3 首"), lambda: someone_adds("月夜"))
+        self.assertIn("清單剛剛變了，看過再按一次", self.words_on(window))
+        self.hold(drawn, self.place_in(drawn, "山歌"), lambda: someone_adds("山歌"))
+        library = window._old._library
+        self.assertTrue(all(library.is_checked(piece.key) for piece in library.pieces))
+        self.assertEqual(self.titles(), ["山歌", "月夜"])
+
+    def test_checking_everything_with_the_keyboard(self):
+        """全選那一列：全勾、只勾幾首、全不勾；空白鍵勾選，Enter 是看這首"""
+        window = self.opened("月夜/二胡.pdf", "山歌/二胡.pdf")
+        drawn = self.drawn_list(window, LIST)
+        drawn.setFocus(Qt.TabFocusReason)
+        QTest.keyClick(drawn, Qt.Key_Home)
+        QTest.keyClick(drawn, Qt.Key_Down)
+        QTest.keyClick(drawn, Qt.Key_Space)
+        self.assertEqual(sorted(self.checks(window).values()), ["勾了幾首", "勾著", "沒有勾"])
+        QTest.keyClick(drawn, Qt.Key_Home)
+        QTest.keyClick(drawn, Qt.Key_Space)
+        self.assertEqual(set(self.checks(window).values()), {"勾著"})
+        QTest.keyClick(drawn, Qt.Key_Space)
+        self.assertEqual(set(self.checks(window).values()), {"沒有勾"})
+        self.assertFalse(self.button(window, "匯入").isEnabled())
+        QTest.keyClick(drawn, Qt.Key_Down)
+        QTest.keyClick(drawn, Qt.Key_Return)
+        self.wait_for_import_page(window)
+
+    def test_the_place_is_kept_when_rows_are_added_above(self):
+        """捲到下面看的時候上面又多了幾首：看著的那一列留在原地"""
+        slow = self.slowly()
+        names = [f"{number:02}" for number in range(30)]
+        files = [file for name in names for file in ((f"{name}/二胡.pdf", f"{name}/二胡 .pdf") if int(name) < 20 else (f"{name}/二胡.pdf",))]
+        window = self.start(self.old(*files))
+        slow.let(40)
+        self.wait_for(lambda: "讀了 20／30 首" in self.words_on(window), "二十首")
+        drawn = self.drawn_list(window, LIST)
+        drawn.verticalScrollBar().setValue(300)
+        top = drawn.itemAt(QPoint(5, 5))
+        key, y = drawn.line(top.row()).key, drawn.visualItemRect(top).top()
+        slow.finish()
+        self.wait_read(window)
+        row = next(row for row in range(drawn.count()) if drawn.line(row).key == key)
+        self.assertEqual(drawn.visualItemRect(drawn.item(row)).top(), y)
+
+
+class TestLayout(OldLibraryCase):
+    """版面與鍵盤，中英文各一次"""
+
+    def check(self, language: str):
+        """每一段都有、也有很長的名稱"""
+        window = self.open_window()
+        if get_locale() != language:
+            window._choose_language(language)
+        long = "神遊浯州醉金城與難忘的潑水節聯合演出版本的改編曲" * 2
+        folder = self.old(
+            "月夜/總譜.pdf", "月夜/二胡.pdf", "山歌/二胡.pdf", "山歌/二胡 .pdf", f"{long}/二胡.pdf", f"舊倉庫/{long}/梆笛.pdf", "漁歌/二胡.pdf",
+        )
+        encrypted_pdf(os.path.join(folder, "漁歌", "梆笛.pdf"), 50)
+        with open(os.path.join(folder, "壞掉的.zip"), "wb") as f:
+            f.write(b"broken")
+        path = os.path.join(self.outside, "另外")
+        shutil.copytree(os.path.join(folder, "月夜"), path)
+        self.catalogs.core.import_piece(PieceImport("以前的", "", "", (VoiceImport("二胡", os.path.join(path, "二胡.pdf")),)))
+        window._old.read(folder)
+        window._open_old()
+        self.wait_read(window)
+        self.assertEqual(layout_problems(window.centralWidget()), [])
+        self.assertEqual(out_of_keyboard_reach(window), [])
+        window.go(Place.SETTINGS)
+        self.assertEqual(layout_problems(window.centralWidget()), [])
+
+    def test_chinese(self):
+        self.check("zh_TW")
+
+    def test_english(self):
+        self.check("en")
+
+
+if __name__ == "__main__":
+    unittest.main()

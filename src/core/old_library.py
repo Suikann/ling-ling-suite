@@ -191,8 +191,9 @@ class OldPiece:
 
     @property
     def title(self) -> str:
-        """曲名，照人改過的"""
-        return (self.batch.drafts or self.drafts)[0].title.strip()
+        """曲名，照人改過的，連著體裁：「湖畔組曲」；清掉了是空字串"""
+        about = (self.batch.drafts or self.drafts)[0].about
+        return about.title.strip() + about.form if about.title.strip() else ""
 
     @property
     def wanted(self) -> Wanted:
@@ -226,6 +227,10 @@ class OldPiece:
         """人說不要這幾個樂章"""
         self._aside = tuple(draft for draft in self.drafts if draft in self._aside or draft in drafts)
 
+    def take_back(self, drafts: Collection[ImportDraft]) -> None:
+        """說了不要的又拿回來"""
+        self._aside = tuple(draft for draft in self._aside if draft not in drafts)
+
     def gather(self, known: Known) -> None:
         """從匯入頁回來、復原之後：放好了的拿掉，還沒放的（連同復原掉的）都在 batch 裡。一整套的不拆開"""
         left = [draft for draft in self.drafts if draft not in self._aside]
@@ -246,7 +251,7 @@ class Verdict:
         name: 原因說的是哪一首、哪個聲部、放在哪裡
         place: 有別首同名時放在哪個資料夾，寫到分得出來的那一層；沒有同名的是空字串
         alike: 譜庫裡曲名差一點、多半不是同一首的；沒有時為空字串
-        answer: 跟譜庫同名的怎麼放（PieceImport.answer）
+        answers: 跟譜庫同名的怎麼放（PieceImport.answer），一整套的只有一個，不是一套的每一首一個
     """
     piece: OldPiece
     section: Section
@@ -255,13 +260,15 @@ class Verdict:
     name: str = ""
     place: str = ""
     alike: str = ""
-    answer: Optional[Answer] = None
+    answers: Tuple[Optional[Answer], ...] = (None,)
 
     @property
     def suites(self) -> List[List[PieceImport]]:
         """匯入要放什麼（CatalogCore.import_each）；可以直接放的才有意義"""
         batch = self.piece.batch
-        return [batch.chosen(self.answer)] if batch.is_suite else [[draft.chosen(self.answer)] for draft in batch.drafts]
+        if batch.is_suite:
+            return [batch.chosen(self.answers[0])]
+        return [[draft.chosen(answer)] for draft, answer in zip(batch.drafts, self.answers)]
 
 
 class OldLibrary:
@@ -276,7 +283,7 @@ class OldLibrary:
         self.pieces: List[OldPiece] = []
         self._unchecked: Set[str] = set()
         self._checks_new = True
-        self._asked: Dict[OldPiece, Tuple[CatalogView, tuple, Question, str]] = {}  # 上次問譜庫的
+        self._asked: Dict[int, Tuple[CatalogView, tuple, Question, str]] = {}  # 哪一首（id）→ 上次問譜庫的
 
     def plan(self, plans: Sequence[Plan]) -> None:
         """知道有哪幾首了，還沒打開來看"""
@@ -333,14 +340,17 @@ class OldLibrary:
             if piece.key in placed:
                 found.append(Verdict(piece, Section.PLACED, place=place))
                 continue
-            asked, alike = self._ask(view, piece)
+            batch = piece.batch
+            answered = [self._ask(view, draft) for draft in (batch.drafts[:1] if batch.is_suite else batch.drafts)]
+            asked = next((each for each, _alike in answered if each.answer is None and each.asks is not Asks.NOTHING), answered[0][0])
+            answers, alike = tuple(each.answer for each, _alike in answered), answered[0][1]
             reason = self._reason(piece, asked, [other for other in same if other.key not in placed], place, known, titles, seen)
             for content in piece.contents:
                 seen.setdefault(content, []).append(piece)
             if reason is None:
-                found.append(Verdict(piece, Section.READY, place=place, alike=alike, answer=asked.answer))
+                found.append(Verdict(piece, Section.READY, place=place, alike=alike, answers=answers))
             else:
-                found.append(Verdict(piece, Section.LOOK, *reason, place, alike, asked.answer))
+                found.append(Verdict(piece, Section.LOOK, *reason, place, alike, answers))
         return found
 
     def _named(self, placed: Collection[str]) -> List["_Named"]:
@@ -348,14 +358,14 @@ class OldLibrary:
         read = {piece.key: piece for piece in self.pieces}
         return [_Named(plan.key, read[plan.key].wanted if plan.key in read else plan.wanted, plan.place) for plan in self.plans]
 
-    def _ask(self, view: CatalogView, piece: OldPiece) -> Tuple[Question, str]:
+    def _ask(self, view: CatalogView, draft: ImportDraft) -> Tuple[Question, str]:
         """問譜庫有沒有同名的，與差一點的叫什麼；譜庫與這一首都沒變就不重問"""
-        now = piece.wanted, (piece.batch.drafts or piece.drafts)[0].about.choice
-        before = self._asked.get(piece)
+        now = draft.wanted, draft.about.choice
+        before = self._asked.get(id(draft))
         if before is None or before[0] is not view or before[1] != now:
             asked = view.question(*now)
             alike = view.alike_pieces(now[0]) if asked.asks is Asks.NOTHING and not asked.pieces else ()
-            before = self._asked[piece] = view, now, asked, alike[0].piece.piece.title.strip() if alike else ""
+            before = self._asked[id(draft)] = view, now, asked, alike[0].piece.piece.title.strip() if alike else ""
         return before[2], before[3]
 
     def _reason(
@@ -373,7 +383,7 @@ class OldLibrary:
             titles: 曲目的編號 → 曲名
             seen: 內容 → 前面哪幾首有
         """
-        if piece.failure is not None:
+        if isinstance(piece.failure, OSError):
             return Reason.NOT_PLACED, 0, ""
         if asked.answer is None and asked.asks is not Asks.NOTHING:
             gone = asked.lacks is Lacks.GONE
@@ -407,6 +417,8 @@ class OldLibrary:
         others = {} if batch.is_suite else _titles_in(files)
         if len(others) > 1:
             return Reason.TITLES, len(others), ""
+        if piece.failure is not None:  # 譜庫剛好變了；看得出是哪一種的上面說了
+            return Reason.NOT_PLACED, 0, ""
         return (piece.plan.beside, 0, piece.plan.other) if piece.plan.beside else None
 
 

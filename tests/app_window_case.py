@@ -86,6 +86,10 @@ class FakePicker:
         """選到的資料夾"""
         return self.chosen_folder
 
+    def old_library(self, _parent) -> str:
+        """選到的舊的譜庫"""
+        return self.chosen_folder
+
 
 class AppWindowTestCase(unittest.TestCase):
     """打開新的主視窗；偏好放在臨時資料夾，語言測完還原"""

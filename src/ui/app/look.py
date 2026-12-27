@@ -126,6 +126,11 @@ INLINE_PAD = 8
 OPTION = 18
 OPTION_ICON = 24
 PAIRED_FIELD = 200
+# 勾選的方塊：邊長、圓角、沒勾時的外框在圖示裡的邊長（四周留白），與它後面的名稱離方塊左緣多遠
+CHECK = 18
+CHECK_RADIUS = 5
+CHECK_ICON = 24
+CHECK_ROOM = 30
 # 檔案拖進來時蓋上的框，圓角多大
 LANDING_RADIUS = 12
 # 看譜：紙離左右與上緣多遠、最寬多少、頁與頁之間，紙下面的影子散多開、往下偏多少

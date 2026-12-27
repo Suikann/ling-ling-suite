@@ -9,7 +9,7 @@ from core.constants import AppearanceMode
 from core.locale import get_locale, language_names, phrase
 from ui.app.account_card import AccountCard
 from ui.app.naming_card import NamingCard
-from ui.app.parts import Card, Choice, Page
+from ui.app.parts import Card, Choice, Page, PushButton
 from ui.app.thrown_card import ThrownCard
 
 
@@ -18,6 +18,7 @@ class SettingsPage(Page):
 
     language_chosen = Signal(object)    # 語言代碼
     appearance_chosen = Signal(object)  # AppearanceMode
+    moving_in = Signal()                # 要搬舊的譜庫進來，或回到搬到一半的
 
     def __init__(self, mode: AppearanceMode, account: AccountCard, naming: NamingCard, thrown: ThrownCard):
         """
@@ -44,3 +45,12 @@ class SettingsPage(Page):
         self.add(interface)
         self.add(naming)
         self.add(thrown)
+        old_name = phrase("old.title")
+        self._move_in = PushButton(phrase("old.choose"), self.moving_in.emit)
+        tools = Card(phrase("settings.tools"))
+        tools.add_line(old_name, self._move_in)
+        self.add(tools)
+
+    def set_moving(self, is_open: bool):
+        """搬舊的譜庫搬到一半時，按的是回到那張清單"""
+        self._move_in.set_words(phrase("old.back" if is_open else "old.choose"))

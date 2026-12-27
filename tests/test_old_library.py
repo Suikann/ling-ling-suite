@@ -91,7 +91,7 @@ class TestSections(OldCase):
             "月夜/總譜/月夜.pdf", "月夜/分譜/梆笛.pdf", "月夜/分譜/二胡.pdf",
             "湖畔組曲/第一樂章 晨/梆笛.pdf", "湖畔組曲/第二樂章 午/梆笛.pdf", "漁舟唱晚/總譜.pdf", "漁舟唱晚/二胡.pdf",
         ))
-        self.assertEqual(self.listed(library), [("月夜", READY, None), ("湖畔", READY, None), ("漁舟唱晚", READY, None)])
+        self.assertEqual(self.listed(library), [("月夜", READY, None), ("湖畔組曲", READY, None), ("漁舟唱晚", READY, None)])
         self.assertTrue(all(isinstance(each, Placed) for each in self.take(library)))
         self.assertEqual(self.titles(), ["月夜", "湖畔", "漁舟唱晚"])
         self.assertEqual({each[1] for each in self.listed(library)}, {PLACED})
