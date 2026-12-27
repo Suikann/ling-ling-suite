@@ -41,6 +41,7 @@ from ui.app.piece_list import PieceKey, PieceList
 from ui.app.piece_menu import PieceMenu
 from ui.app.score_pane import ScorePane
 from ui.app.score_tools import ScoreTools, unreadable_words
+from ui.app.seen import Sight
 from ui.app.sheet_editor import SheetEditor
 from ui.app.status_panel import about
 from ui.app.voice_list import VoiceList
@@ -117,14 +118,17 @@ class CatalogPage(QWidget):
         self._unfold = PushButton(phrase("score.show"), lambda: self._fold(False), icon_name="panel")
         self._unfold.setFocusPolicy(Qt.TabFocus)  # 同「收起譜」
         self._unfold.hide()
-        menu = self._piece_menu = PieceMenu(core, window, lambda: self._voices.piece)
+        sight = Sight(core, window.say)
         about_piece = self._about = PushButton(phrase("info.title"), self.open_info, icon_name="info")
         about_piece.setFocusPolicy(Qt.TabFocus)
         self._voices = VoiceList(
-            lambda: core.view.suggested_voices(self._voices.piece), core.cuts.is_started, about_piece, self._unfold,
+            lambda: core.view.suggested_voices(self._voices.piece), core.cuts.is_started, sight, about_piece, self._unfold,
         )
         self._voices.places.chosen.connect(self._change_place)
-        self._score = ScorePane(core.score_path, drawer, lambda: self._fold(True), core.cuts.is_started)
+        self._score = ScorePane(
+            core.score_path, drawer, lambda: self._fold(True), core.cuts.is_started,
+            lambda voice, also: sight.of_rows(self._voices.piece, voice, also=also),
+        )
         self._score.cutting.connect(self._open_cut)
         self._cut = CutPage(core, drawer)
         self._cut.accepted.connect(self._take_cut)
@@ -133,12 +137,12 @@ class CatalogPage(QWidget):
         self._cut.told.connect(window.say)
         self._cut.changed.connect(self.cut_changed)
         self._voices.picked.connect(lambda _voice: self._show_score())
-        menu.editor = SheetEditor(core, window, self._voices, self._score)
-        self._info = InfoPage(core, window, menu.button)
-        self._info.editor = menu.editor
+        editor = SheetEditor(core, window, self._voices, self._score, sight)
+        self._piece_menu = PieceMenu(core, window, editor, sight, lambda: self._voices.piece)
+        self._info = InfoPage(core, window, editor, self._piece_menu.button)
         self._info.done.connect(self._leave_info)
         self._info.moved.connect(lambda movement_id: self.open_piece(self._piece.piece_id, movement_id, self._edition))
-        self._tools = ScoreTools(core, window, picker, self._score, self._voices, menu.editor, self._work_on_score)
+        self._tools = ScoreTools(core, window, picker, self._score, self._voices, editor, sight, self._work_on_score)
         self._import = ImportPage(lambda title, composer: core.view.has(title, composer))
         self._import.accepted.connect(self._import_piece)
         self._import.cancelled.connect(self._cancel_draft)
@@ -246,9 +250,7 @@ class CatalogPage(QWidget):
             paths: 拖著什麼
         """
         is_one = len(paths) == 1 and paths[0].lower().endswith(PDF_EXTENSION)
-        if not is_one or not self.isVisible() or self._on_import_page() or not self._score.takes_drop(place):
-            return None
-        return DropSpot(self._score.light, lambda dropped: self._tools.put(dropped[0]))
+        return self._tools.spot_at(place) if is_one and self.isVisible() and not self._on_import_page() else None
 
     def come_back(self, spot: Spot):
         """復原之後到改的那一首、那一列；那一首已經不在時留在現在這一首，匯入頁改到一半的留在清單上

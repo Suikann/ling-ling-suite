@@ -90,7 +90,7 @@
 | Drive 上的一個檔、資料夾是不是這個譜庫的，能不能丟、改內容、改名、搬（新視窗） | `services/library_files.py` 的 `LibraryFiles.holds`：「樂譜」底下的才是，其他的是人自己的 |
 | 樂章在 Drive 上的子資料夾是哪一個、沒有就建（新視窗） | `services/movement_folders.py` 的 `placed_folder`、`tell_apart`：以 ID 認，記在版本工作表的「樂章資料夾 ID」，讀寫這一格只經 `core/movement_folders.py` 與 `core/movement_folder_steps.py`，不以名稱找 |
 | 換譜、對調、刪譜、刪曲目與版本與樂章，30 天內找回來（新視窗） | `CatalogCore` 的 `put_score`、`swap_scores`、`drop_score`、`remove_piece`、`remove_edition`、`remove_movement` 與 `thrown`、`old_scores`、`bring_scores`、`take_back`（在 `services/score_actions.py`）；規則在 `core/score_edits.py` 與 `core/catalog_take_back.py`，換掉與刪掉的由核心自己記，操作不必記。Drive 的垃圾桶只由 `services/catalog_trash.py` 動，該丟哪些由 `core/catalog_drive_bin.py` 說。清這台電腦的譜檔只在 `LocalCatalog.clean`（見 [catalog-core.md](catalog-core.md) 的換掉與刪掉的）。舊視窗仍經 `CatalogService` |
-| 看譜上方的按鈕（新視窗） | `ui/app/score_pane.py` 的 `ScorePane.add_tool`：按鈕、什麼時候有、窄的時候能不能先收起來；看以前的譜時由它一起收起來。換譜、以前的譜與刪除在 `ui/app/score_tools.py`，曲名那一排的在 `ui/app/piece_menu.py` |
+| 看譜上方的按鈕（新視窗） | `ui/app/score_pane.py` 的 `ScorePane.add_tool`：按鈕、什麼時候有、窄的時候能不能先收起來；看以前的譜時由它一起收起來，按著的時候看的換成別份了放開就不算。換譜、以前的譜與刪除在 `ui/app/score_tools.py`，曲名那一排的在 `ui/app/piece_menu.py` |
 | 復原與重做：每一種改動怎麼記、怎麼改回去（新視窗） | `CatalogCore._change` 自己比出來，操作不寫反向；規則在 `core/catalog_undo.py`，存的形狀在 `core/catalog_steps.py`（見 [catalog-core.md](catalog-core.md) 的復原與重做）；每一種改動都復原得回來由 `tests/test_catalog_undo.py` 的 `CHANGES` 測，亂做一通的在 `tests/test_catalog_undo_random.py` 的 `ACTIONS`。舊視窗的搬移仍是 `services/move_history.py` |
 | 別處改的：要人選的、看不懂的、收進來的列哪幾項，選了、改回去怎麼做（新視窗） | `CatalogCore.elsewhere` 與 `choose`、`retype`、`put_back`；列哪幾項在 `core/catalog_elsewhere.py`，選好之後換成什麼在 `core/catalog_answers.py`，收進了什麼在 `core/catalog_taken.py`（見 [catalog-core.md](catalog-core.md) 的別處改的） |
 | 譜庫的一列、一格寫成人看得懂的：在哪一首、叫什麼、哪一欄、什麼值（新視窗） | `core/catalog_words.py` 的 `CatalogWords`、`field_words`；加一欄給人改的要登記在 `_FIELDS` |
@@ -101,9 +101,10 @@
 | 從檔名猜曲名、總譜與聲部（新視窗的匯入） | `core/import_guess.py` 的 `guess`；舊畫面用 `core/template_engine.py` |
 | 新視窗（#155，`ui/app/`）的外觀：顏色、對齊線、字級、按鈕種類與尺寸 | `ui/app/look.py`；現在用哪一組顏色全程式一份，`dress` 換上、`colors()` 讀。圖示在 `ui/app/icons.py`，照現在的顏色上色。規則見 [CODING_STANDARDS.md](../../CODING_STANDARDS.md) 的「介面」 |
 | 新視窗的文字、按鈕、欄位、選單、開關、卡片、標題列與一整頁 | `ui/app/parts.py`：換語言、換外觀與 Enter 都由元件自己處理，按鈕放不下時以 `show_icon` 只留字；幾件事寫成一行用 `beside`，在一個地方打開選單用 `open_menu`（可以有下一層），一塊地方沒有東西可看時以 `EmptyPlace` 寫怎麼了、為什麼；改了就存的欄位給 `Field` 的 `saves`，什麼時候算離開、Esc、Ctrl+Z 是誰的都由它處理 |
-| 新視窗自己畫的清單：選到、滑過、鍵盤走到哪裡，每一列的字 | `ui/app/rows.py` 的 `DrawnList` 與 `RowPainter`；編號方塊是 `badge`，「缺」這種標記是 `pill`，列上的按鈕是 `button`，圖示是 `Drawn.icon`。按下與放開之間清單可能重寫，記按在哪裡用 `Press`（認 key，不記第幾列）。內容留在 Python，不替每一列建 Qt 的物件，不要改回 `QListWidget`；亂做一通的在 `tests/test_voice_list_random.py` |
+| 新視窗核對「還是人看到的那一份嗎」：按下、打開選單、拖進來到真的要做之間，背後換了內容就說一聲、不做 | `ui/app/seen.py`：`Sight.of_rows`（樂器表的幾列）、`Sight.of_piece`（打開的那一首）記下人看到的，得到一個 `Seen`，交給 `PushButton.watch`、`open_menu` 的 `seen` 或 `DropSpot.seen`，由它們核對；選了才做的動作不必自己再看。中間又等了人的（選檔），等到之後以 `Seen.only` 包一次。自己畫的清單按下時說好做什麼用 `DrawnList._promise` |
+| 新視窗自己畫的清單：選到、滑過、鍵盤走到哪裡，每一列的字 | `ui/app/rows.py` 的 `DrawnList` 與 `RowPainter`；編號方塊是 `badge`，「缺」這種標記是 `pill`，列上的按鈕是 `button`，圖示是 `Drawn.icon`。按下與放開之間清單可能重寫，記按在哪裡用 `Press`（認 key，不記第幾列；`promise` 是那一塊說好會做什麼，放開時不一樣了就不算）。內容留在 Python，不替每一列建 Qt 的物件，不要改回 `QListWidget`；亂做一通的在 `tests/test_voice_list_random.py` |
 | 新視窗左邊的清單那一欄：收起、打開、每一欄多寬 | `ui/app/side_list.py` 的 `SideList`：曲目清單（`ui/app/piece_list.py`）用它，演出的場次清單也用它；放著清單與它右邊的那一塊在 `resizeEvent` 呼叫 `fit`，緊鄰清單的以 `beside` 包起來 |
-| 檔案拖進新視窗 | `ui/app/landing.py` 的 `Landing`，由主視窗建立，整個視窗都接、一律當成複製；一個地方另外有用的（缺譜的看譜區放下就補上）由 `CatalogPage.spot_at` 交出 `DropSpot`，只有它變色；其他元件不接（`Field` 關掉了，`tests/test_library_window.py` 會查） |
+| 檔案拖進新視窗 | `ui/app/landing.py` 的 `Landing`，由主視窗建立，整個視窗都接、一律當成複製；一個地方另外有用的（缺譜的看譜區放下就補上）由 `CatalogPage.spot_at` 交出 `DropSpot`，只有它變色，停在上面時背後換了內容，放下還是照拖進來時看到的；其他元件不接（`Field` 關掉了，`tests/test_library_window.py` 會查） |
 | 新視窗開系統的選檔視窗 | `ui/app/file_picker.py` 的 `FilePicker`；測試注入替身 |
 | 新視窗的鍵盤外框：什麼時候畫、畫在哪裡 | `ui/app/focus_outline.py` 的 `FocusOutline`，由主視窗建立；長相在 `look.py` 的 `tabbed` |
 | 新視窗跟人說話：上方需要人決定、沒做成的事，下方做完的一句話 | `ui/app/window.py` 的 `AppWindow.set_notice`、`say`（實作在 `ui/app/messages.py`）；改得回來的給 `undoable=True`，附「復原」，又改了別的就收起來 |

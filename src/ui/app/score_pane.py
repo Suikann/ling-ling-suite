@@ -22,6 +22,7 @@ from ui.app import look
 from ui.app.old_score import OldScoreBar
 from ui.app.parts import Choice, EmptyPlace, PushButton, ShortText, Text, Words, band, beside, column
 from ui.app.score_view import ScoreView
+from ui.app.seen import Seen
 from ui.app.voice_rows import voice_words
 
 # 還沒分組的
@@ -56,8 +57,8 @@ class ScorePane(QWidget):
     restoring = Signal(object)  # 看過以前的譜，按了「換回以前的」：ThrownEntry
 
     def __init__(
-        self, path_of: Callable[[str], str], drawer: PageDrawer, fold: Callable[[], Any],
-        is_started: Callable[[str], bool] = lambda _part_id: False,
+        self, path_of: Callable[[str], str], drawer: PageDrawer, fold: Callable[[], Any], is_started: Callable[[str], bool],
+        seen: Callable[[VoiceEntry, Callable[[], Any]], Seen],
     ):
         """
         Args:
@@ -65,9 +66,10 @@ class ScorePane(QWidget):
             drawer: 畫譜的行程
             fold: 按「收起譜」時做什麼
             is_started: 這一列（分譜的編號）的切法改到一半
+            seen: 記下人看到的是樂器表的哪一列，與除了它還看到什麼（Sight.of_rows）
         """
         super().__init__()
-        self._path_of, self._is_started = path_of, is_started
+        self._path_of, self._is_started, self._look = path_of, is_started, seen
         self._voice: Optional[VoiceEntry] = None
         self._is_here = False                            # 這一列有譜，也在這台電腦上
         self._is_lit = False                             # 拖著一份 PDF 經過，放下就補上
@@ -76,11 +78,9 @@ class ScorePane(QWidget):
         self._name.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)  # 頁數緊接在名稱後面
         self._cut_words = phrase("cut.start")  # 切到一半的寫「接著切」
         self._cut = PushButton(self._cut_words, self._start_cut, icon_name="cut")
-        self._cut.pressed.connect(self._remember_pressed)
-        self._pressed_on = ""  # 按下「切譜」時看的是樂器表的哪一列
         self._tools: List[Tool] = []
         self._old: Optional[_Old] = None  # 正在看的以前的譜；看現在的時為 None
-        self._old_bar = OldScoreBar(self._turn, self.leave_old, lambda: self.restoring.emit(self._old.entry))
+        self._old_bar = OldScoreBar(self._turn, self.leave_old, lambda: self.restoring.emit(self._old.entry), self.seen)
         self._old_bar.hide()
         self._fold = PushButton(phrase("score.hide"), fold, icon_name="panel")
         self._fold.setFocusPolicy(Qt.TabFocus)  # 滑鼠點了不搶，樂器表的上下鍵照樣能用
@@ -106,10 +106,13 @@ class ScorePane(QWidget):
     def add_tool(self, tool: "Tool"):
         """上方多一顆按鈕，排在「收起譜」左邊、先加的在左；看以前的譜時跟其他的一起收起來，因為它們動的是現在那份
 
+        按著的時候看的換成別份了，放開就不算，按鈕自己不必再核對。
+
         Args:
             tool: 哪一顆，什麼時候有
         """
         tool.button.setFocusPolicy(Qt.TabFocus)  # 同「收起譜」
+        tool.button.watch(self.seen)
         before = self._tools[-1].button if self._tools else self._group
         self._tools.append(tool)
         self._top.layout().insertWidget(self._top.layout().count() - 1, tool.button)
@@ -122,6 +125,10 @@ class ScorePane(QWidget):
         """現在看的是樂器表的哪一列"""
         return self._voice
 
+    def seen(self) -> Seen:
+        """記下現在看的是哪一份，連同正在看以前的哪一份"""
+        return self._look(self._voice, lambda: (self._voice.part_id, self._old.entry.mark if self._old is not None else ""))
+
     def show_voice(self, voice: VoiceEntry, sections: Sequence[str]):
         """換成樂器表的這一列；還是同一份時留在原本的地方
 
@@ -129,8 +136,11 @@ class ScorePane(QWidget):
             voice: 樂器表的一列
             sections: 這種樂團有哪幾個聲部組
         """
-        if self._old is not None and (voice.part_id, voice.md5) != (self._voice.part_id, self._voice.md5):
+        is_other = self._voice is None or (voice.part_id, voice.md5) != (self._voice.part_id, self._voice.md5)
+        if self._old is not None and is_other:
             self._close_old()
+        if is_other:
+            self._is_lit = False  # 拖著的是要給剛剛那一份的
         self._voice = voice
         self._name.set_words(voice_words(voice))
         self._group.offer([(_UNSET, phrase("library.section.unset")), *(
@@ -171,8 +181,11 @@ class ScorePane(QWidget):
         Args:
             place: 滑鼠在螢幕的哪裡
         """
-        on_it = self._body.isVisible() and self._body.rect().contains(self._body.mapFromGlobal(place))
-        return on_it and self._voice is not None and not self._voice.has_score and self._old is None
+        return self.covers(place) and self._voice is not None and not self._voice.has_score and self._old is None
+
+    def covers(self, place: QPoint) -> bool:
+        """螢幕上這個地方在看譜的那一塊裡，不管看的是什麼"""
+        return self._body.isVisible() and self._body.rect().contains(self._body.mapFromGlobal(place))
 
     def light(self, lit: bool):
         """拖著一份 PDF 經過：放下就補上的那一塊變色"""
@@ -222,19 +235,14 @@ class ScorePane(QWidget):
         self._body.setCurrentIndex(0)
         self._view.compare(self._old.path if old else self._showing[1])
 
-    def _remember_pressed(self):
-        """按下「切譜」了；放開之前這一列在別處刪掉，看的會換成別列"""
-        self._pressed_on = self._voice.part_id
-
     @property
     def waiting_cut(self) -> Optional[Words]:
         """這個寬度放不下「切譜」、收進「更多」時，那一項寫什麼；看得到或這一列沒有它時為 None"""
         return self._cut_words if self._is_here and self._old is None and self._cut.isHidden() else None
 
     def _start_cut(self):
-        """放開「切譜」：看的還是按下時的那一列才算"""
-        if self._pressed_on == self._voice.part_id:
-            self.cutting.emit(self._voice)
+        """按了「切譜」"""
+        self.cutting.emit(self._voice)
 
     def focus_fold(self):
         """焦點放到「收起譜」"""

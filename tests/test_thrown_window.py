@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
-from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent
+from PySide6.QtGui import QContextMenuEvent, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QFrame, QLabel
 
@@ -102,6 +102,10 @@ class ThrownWindowTestCase(AppWindowTestCase):
         self.pick("選另一個檔案…", "換成別的譜")
 
     # --- 看 ---
+
+    def part_id(self, voice: str) -> str:
+        """一個聲部的分譜編號"""
+        return next(each.part_id for each in self.core.view.piece(self.piece_id).voices if each.name == voice)
 
     def said(self) -> str:
         """下方那句話"""
@@ -245,6 +249,107 @@ class TestChangedMeanwhile(ThrownWindowTestCase):
         self.assertEqual(self.score_of("二胡"), now[0])
         self.assertEqual({voice: self.score_of(voice) for voice in others}, others)
 
+    def test_a_menu_opened_before_the_voice_was_removed_says_so(self):
+        self.replace("二胡")
+        olds = self.open_menu("以前的譜")
+        for name, path in ((olds[0], ("以前的譜",)), ("刪除這份譜", ()), ("梆笛", ("換成別的譜", "跟別的聲部對調"))):
+            with self.subTest(name=name):
+                self.close_menus()
+                self.look_at("二胡")
+                self.open_menu(*path)
+                self.remove("二胡")
+                QTest.qWait(50)
+                self.pick_from_menu(name)
+                self.close_menus()
+                self.assertEqual((self.said(), self.missing()), ("這個聲部已經被別台電腦刪掉了", []))
+                self.assertEqual(self.shown_buttons(), ["切譜", "更多", "收起譜"], "不停在以前的譜")
+                self.window.undo()
+                QTest.qWait(50)
+
+    def test_a_voice_that_got_its_score_is_not_removed_as_a_missing_one(self):
+        """開選單、按下垃圾桶時還缺譜，寫的是「刪除聲部」；背後補上了，不能連新的譜一起刪"""
+        drawn = self.drawn_list(self.window, "樂器表")
+
+        def from_the_menu():
+            """右鍵開選單，選之前補上了"""
+            place = self.place_in(drawn, "琵琶")
+            QTest.mouseClick(drawn.viewport(), Qt.RightButton, pos=place)
+            self.app.sendEvent(drawn.viewport(), QContextMenuEvent(
+                QContextMenuEvent.Mouse, place, drawn.viewport().mapToGlobal(place),
+            ))
+            self.app.processEvents()
+            self.elsewhere("琵琶")
+            self.pick_from_menu("刪除聲部")
+            self.assertEqual(self.said(), "這份剛剛換過了，沒有動它")
+
+        def from_the_trash():
+            """按下垃圾桶，放開之前補上了"""
+            row = next(row for row in range(drawn.count()) if any(text.words == "琵琶" for text in drawn.texts_in(row)))
+            trash = next(text.box.center().toPoint() for text in drawn.texts_in(row) if text.icon == "trash")
+            self.hold(drawn, trash, lambda: self.elsewhere("琵琶"))
+        for each in (from_the_menu, from_the_trash):
+            with self.subTest(each=each.__name__):
+                self.core.drop_score(self.part_id("琵琶"))
+                self.look_at("琵琶")
+                each()
+                self.assertEqual((self.names(), self.missing()), (["梆笛", "高笙", "琵琶", "二胡"], []))
+
+    def test_holding_a_button_while_the_voice_changes_does_nothing(self):
+        for words, voice in (("更多", "二胡"), ("切譜", "二胡"), ("放入譜", "琵琶")):
+            with self.subTest(words=words):
+                if voice == "琵琶":
+                    self.core.drop_score(self.part_id("琵琶"))
+                self.look_at(voice)
+                self.hold_button(self.button(self.pane, words), lambda: self.remove(voice))
+                self.assertIsNone(QApplication.activePopupWidget())
+                self.assertFalse(self.window._catalog.is_cutting)
+                self.assertEqual(self.said(), "這個聲部已經被別台電腦刪掉了")
+                self.window.undo()
+                QTest.qWait(50)
+
+    def test_putting_back_the_one_that_was_there_when_pressed(self):
+        """按住「換回以前的」時，看的換成另一份以前的：不換"""
+        for number in range(2):
+            self.replace("二胡", self.new_score(f"n{number}"))
+        now, olds = self.score_of("二胡"), self.open_menu("以前的譜")
+        self.pick_from_menu(olds[0])
+        self.close_menus()
+        self.wait_until_drawn()
+        older = self.core.old_scores(self.part_id("二胡"))[1]
+        self.hold_button(self.button(self.pane, "換回以前的"), lambda: self.window._catalog._tools.look_at(older))
+        self.finish()
+        self.assertEqual((self.score_of("二胡"), self.said()), (now, "這份剛剛換過了，沒有動它"))
+
+    def test_a_piece_that_changed_while_its_menu_was_open_is_not_deleted(self):
+        """按的是「刪除這首」或「用預設的」：背後加了樂章、整首刪掉換成別首、有了樂器表，都不做"""
+        self.do_something("薰風")
+        empty = next(piece.id for piece in self.core.view.pieces if piece.title == "薰風")
+
+        def titles() -> list:
+            """譜庫有哪幾首"""
+            return sorted(piece.title for piece in self.core.view.pieces)
+        for name, button, words, change, said in (
+            ("有了樂器表", "用預設的", "", lambda: self.core.add_voice(empty, "", "柳琴"), "這首剛剛在別處改過，沒有動它"),
+            ("加了樂章", "刪除這首", "刪除整首", lambda: self.core._change(lambda edits: add_places(edits, empty)), "這首剛剛在別處改過，沒有動它"),
+            ("刪掉了", "刪除這首", "刪除整首", lambda: self.core.remove_piece(empty), "已經不在這裡了"),
+        ):
+            with self.subTest(name=name):
+                self.window._catalog.open_piece(empty)
+                if button == "刪除這首":
+                    self.window._catalog.open_info()
+                    if name == "加了樂章":  # 只有一份時按了就刪，沒有選單
+                        self.core._change(lambda edits: add_places(edits, empty))
+                QTest.qWait(50)
+                self.click(self.window, button)
+                chosen = words or QApplication.activePopupWidget().actions()[0].text()
+                change()
+                QTest.qWait(50)
+                before = titles(), len(self.core.view.piece(self.piece_id).voices)
+                self.pick_from_menu(chosen)
+                QTest.qWait(50)
+                self.assertEqual((titles(), len(self.core.view.piece(self.piece_id).voices)), before)
+                self.assertEqual(self.said(), said)
+
     def button_of(self, name: str) -> QPoint:
         """設定的清單上，一列的「拿回來」在哪裡"""
         drawn = self.drawn_list(self.window, TestSettings.TITLE)
@@ -337,6 +442,56 @@ class TestDropping(ThrownWindowTestCase):
         self.assertEqual(self.grounds(), {"missing_lit"}, "只有那一塊變色")
         self.drop(data)
         self.assertEqual((self.missing(), self.said(), self.grounds()), ([], "補上了「琵琶」", set()))
+
+    def move(self, data: QMimeData, over=None):
+        """拖著移動一點，或移到別的元件上"""
+        if over is not None:
+            self.place = over.mapTo(self.window, over.rect().center())
+        self.place += QPoint(1, 1)
+        QApplication.sendEvent(self.window, QDragMoveEvent(self.place, Qt.CopyAction, data, Qt.LeftButton, Qt.NoModifier))
+        self.app.processEvents()
+
+    def test_the_one_it_was_dragged_onto_is_the_one_filled(self):
+        """拖著時背後換了：那個聲部刪掉、看的換成也缺譜的「二胡」，或別台補上了。都不補，也不當成匯入"""
+        self.core.drop_score(self.part_id("二胡"))
+        for moves in (False, True):
+            for name, change, said in (
+                ("刪掉", lambda: self.core.remove_voice(self.part_id("琵琶")), "這個聲部已經被別台電腦刪掉了"),
+                ("補上", lambda: self.core.put_score(self.piece_id, "", self.part_id("琵琶"), self.new_score("theirs")),
+                 "這份剛剛換過了，沒有動它"),
+            ):
+                with self.subTest(name=name, moves=moves):
+                    self.look_at("琵琶")
+                    data = self.drag(self.new_score())
+                    change()
+                    QTest.qWait(50)
+                    if moves:
+                        self.move(data)
+                    before = self.missing()
+                    self.drop(data)
+                    self.assertEqual((self.missing(), self.said(), self.window._catalog._on_import_page()), (before, said, False))
+                    self.window.undo()
+                    QTest.qWait(50)
+
+    def test_dragging_out_and_back_in_is_seeing_the_new_one(self):
+        self.core.drop_score(self.part_id("二胡"))
+        self.look_at("琵琶")
+        data = self.drag(self.new_score())
+        self.core.remove_voice(self.part_id("琵琶"))
+        QTest.qWait(50)
+        self.move(data, over=self.voices)
+        self.move(data, over=self.pane)
+        self.drop(data)
+        self.assertEqual((self.missing(), self.said()), ([], "補上了「二胡」"))
+
+    def test_an_import_stays_an_import(self):
+        """停在有譜的那一份上面、看到的是匯入，放下之前它變成缺譜：還是匯入"""
+        self.look_at("二胡")
+        data = self.drag(self.new_score())
+        self.core.drop_score(self.part_id("二胡"))
+        QTest.qWait(50)
+        self.drop(data)
+        self.assertEqual((self.missing(), self.window._catalog._on_import_page()), (["琵琶", "二胡"], True))
 
     def test_leaving_puts_the_colour_back(self):
         self.look_at("琵琶")

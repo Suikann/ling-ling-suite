@@ -493,7 +493,7 @@ class TestAboveTheScore(CutWindowCase):
         before = self.contents()
         self.app.processEvents()
         self.pick_from_menu("刪除合併譜")
-        self.assertIn("這份剛剛換過了，沒有動它", self.words_on(window))
+        self.assertIn("已經不在這裡了", self.words_on(window))
         self.assertEqual(self.contents(), before)
 
     def test_after_cutting_the_combined_pdf_is_in_the_settings_and_comes_back(self):

@@ -6,13 +6,13 @@
 換掉的要先看過才換回去，在設定裡找回時也一樣（look_at）。
 
 使用範例：
-    tools = ScoreTools(core, window, picker, pane, voices, editor, page.work)
+    tools = ScoreTools(core, window, picker, pane, voices, editor, sight, page.work)
     tools.look_at(entry)
-    pane.takes_drop(place) and tools.put(path)
+    spot = tools.spot_at(place)
 """
 import os
 from functools import partial
-from typing import TYPE_CHECKING, Any, Callable, List, Tuple
+from typing import TYPE_CHECKING, Any, Callable, List, Optional, Tuple
 
 from PySide6.QtCore import QObject, QPoint, Signal
 
@@ -24,8 +24,10 @@ from services.catalog_core import CatalogCore
 from services.score_actions import Fetched, ScoreNotHere, UnreadableScore
 from ui.app import look
 from ui.app.file_picker import FilePicker
+from ui.app.landing import DropSpot
 from ui.app.parts import MenuEntry, PushButton, beside, open_menu
 from ui.app.score_pane import ScorePane, Tool
+from ui.app.seen import Seen, Sight
 from ui.app.sheet_editor import SheetEditor
 from ui.app.voice_list import VoiceList
 from ui.app.voice_rows import place_of, voice_words
@@ -53,7 +55,7 @@ class ScoreTools(QObject):
 
     def __init__(
         self, core: CatalogCore, window: "AppWindow", picker: FilePicker, pane: ScorePane, voices: VoiceList, editor: SheetEditor,
-        work: Callable[[Callable[[], Any], Callable[[Any], Any]], bool],
+        sight: Sight, work: Callable[[Callable[[], Any], Callable[[Any], Any]], bool],
     ):
         """
         Args:
@@ -63,13 +65,14 @@ class ScoreTools(QObject):
             pane: 看譜那一欄
             voices: 樂器表那一欄
             editor: 改樂器表的；刪聲部跟它同一個
+            sight: 記下人看到的是哪幾列
             work: 在背景做一件事，做成了在主執行緒收下結果；正在做別的時回傳 False，什麼都不做
         """
         super().__init__(pane)
         self._core, self._window, self._picker, self._pane = core, window, picker, pane
-        self._voices, self._editor, self._work = voices, editor, work
-        self._fill = PushButton(phrase("score.fill"), lambda: self._open(self._fill, self._swapping()), icon_name="plus")
-        self._more = PushButton(phrase("score.more"), lambda: self._open(self._more, self._entries()), icon_name="more")
+        self._voices, self._editor, self._sight, self._work = voices, editor, sight, work
+        self._fill = PushButton(phrase("score.fill"), lambda: self._open(self._fill, self._swapping), icon_name="plus")
+        self._more = PushButton(phrase("score.more"), lambda: self._open(self._more, self._entries), icon_name="more")
         pane.add_tool(Tool(self._fill, lambda voice: not voice.has_score, lambda _voice: True))
         pane.add_tool(Tool(
             self._more, lambda voice: bool(voice.has_score or voice.number or core.old_scores(voice.part_id)),
@@ -80,23 +83,28 @@ class ScoreTools(QObject):
 
     # --- 選單 ---
 
-    @staticmethod
-    def _open(button: PushButton, entries: List[MenuEntry]):
-        """在按鈕底下打開選單"""
-        open_menu(button, QPoint(0, button.height() + look.MENU_GAP), entries)
+    def _open(self, button: PushButton, entries: Callable[[Seen], List[MenuEntry]]):
+        """在按鈕底下打開選單；選的時候看的已經換成別份了，哪一項都不做
 
-    def _entries(self) -> List[MenuEntry]:
+        Args:
+            button: 哪一顆
+            entries: 有哪幾項；收到打開時人看到的
+        """
+        seen = self._pane.seen()
+        open_menu(button, QPoint(0, button.height() + look.MENU_GAP), entries(seen), seen)
+
+    def _entries(self, seen: Seen) -> List[MenuEntry]:
         """「更多」：有的才列出來"""
         voice, entries = self._pane.voice, []
         if voice.is_combined:  # 切好就不在了：沒有聲部，也不跟別份換
-            return [(phrase("library.combined.remove"), lambda: self._is_still(voice) and self._editor.remove(voice.part_id))]
+            return [(phrase("library.combined.remove"), lambda: self._editor.remove(voice.part_id))]
         cutting = self._pane.waiting_cut
         if cutting is not None:
-            entries.append((cutting, lambda: self._is_still(voice) and self._pane.cutting.emit(voice)))
+            entries.append((cutting, lambda: self._pane.cutting.emit(voice)))
         if voice.has_score:
-            entries.append((phrase("score.replace"), self._swapping()))
+            entries.append((phrase("score.replace"), self._swapping(seen)))
         elif not self._fill.isVisible():
-            entries.append((phrase("score.fill"), self._swapping()))
+            entries.append((phrase("score.fill"), self._swapping(seen)))
         olds = [(self._old_words(entry, pages=True), partial(self.look_at, entry)) for entry in self._core.old_scores(voice.part_id)]
         if olds:
             entries.append((phrase("score.old.menu"), olds))
@@ -106,21 +114,21 @@ class ScoreTools(QObject):
             entries.append((phrase("score.drop"), lambda: self._drop(voice)))
         if voice.number:
             removing = phrase("library.voice.remove.with_score" if voice.has_score else "library.voice.remove")
-            entries.append((removing, lambda: self._is_still(voice) and self._editor.remove(voice.part_id)))
+            entries.append((removing, lambda: self._editor.remove(voice.part_id)))
         return entries if entries[-1] is not None else entries[:-1]
 
-    def _swapping(self) -> List[MenuEntry]:
-        """換譜的兩種情況：檔案錯了，或放到別的聲部去了"""
+    def _swapping(self, seen: Seen) -> List[MenuEntry]:
+        """換譜的兩種情況：檔案錯了，或放到別的聲部去了；對調的那一份也要還是選單上寫的"""
         voice, piece = self._pane.voice, self._voices.piece
         others = [
             each for each in (piece.score, *piece.voices)
             if each.part_id and each.part_id != voice.part_id and (each.has_score or voice.has_score)
         ] if voice.part_id else []
-        entries: List[MenuEntry] = [(phrase("score.choose.menu"), lambda: self._choose(voice, place_of(piece)))]
+        entries: List[MenuEntry] = [(phrase("score.choose.menu"), lambda: self._choose(seen, voice, place_of(piece)))]
         if others:
             entries.append((phrase("score.swap"), [(
                 voice_words(each) if each.has_score else phrase("score.swap.missing", name=written(voice_words(each))),
-                partial(self._swap, voice, each),
+                self._sight.of_rows(piece, each).only(partial(self._swap, voice, each)),
             ) for each in others]))
         return entries
 
@@ -132,45 +140,37 @@ class ScoreTools(QObject):
 
     # --- 放上與換掉 ---
 
-    def _is_still(self, *voices: VoiceEntry) -> bool:
-        """打開選單、選檔的時候背後可能換了內容：這幾列跟人看到的還一樣才做，不一樣就說一聲"""
-        now = {voice.part_id: voice for voice in self._rows_now()}
-        same = all(
-            (each := now.get(voice.part_id)) is not None and (each.name, each.md5, each.has_score) == (
-                voice.name, voice.md5, voice.has_score,
-            ) for voice in voices
-        )
-        if not same:
-            self._window.say(phrase("score.changed"))
-        return same
-
-    def _rows_now(self) -> List[VoiceEntry]:
-        """打開的那一處現在的總譜、合併譜與每個聲部；那一首已經不在時是空的"""
-        opened = self._voices.piece
-        piece = self._core.view.piece(*place_of(opened)) if opened is not None else None
-        return [piece.score, *piece.combined, *piece.voices] if piece is not None else []
-
-    def _choose(self, voice: VoiceEntry, place: Tuple[str, str, str]):
-        """「選另一個檔案…」：選檔的時候人看著的是打開選單時的那一列
+    def _choose(self, seen: Seen, voice: VoiceEntry, place: Tuple[str, str, str]):
+        """「選另一個檔案…」：選檔的時候背後也可能換了內容
 
         Args:
+            seen: 打開選單時人看到的
             voice: 哪一列
             place: 哪一首、哪個樂章、哪個版本
         """
         path = self._picker.score(self._window)
-        if path and self._is_still(voice):
-            self._put(path, voice, place)
+        if path:
+            seen.only(self._put)(path, voice, place)
 
-    def put(self, path: str):
-        """看著的這一列放上一份譜，或換掉原本的
+    def spot_at(self, place: QPoint) -> Optional[DropSpot]:
+        """拖著一份 PDF 到缺譜的看譜區：放下就補上拖進來時看著的那一個；其他地方是 None
+
+        Args:
+            place: 滑鼠在螢幕的哪裡
+        """
+        if not self._pane.takes_drop(place):
+            return None
+        voice, where = self._pane.voice, place_of(self._voices.piece)
+        return DropSpot(self._pane.light, self._pane.covers, self._pane.seen(), lambda paths: self._put(paths[0], voice, where))
+
+    def _put(self, path: str, voice: VoiceEntry, place: Tuple[str, str, str]):
+        """在背景抄進來放上
 
         Args:
             path: 使用者的檔
+            voice: 哪一列
+            place: 哪一首、哪個樂章、哪個版本
         """
-        self._put(path, self._pane.voice, place_of(self._voices.piece))
-
-    def _put(self, path: str, voice: VoiceEntry, place: Tuple[str, str, str]):
-        """在背景抄進來放上；引數同 _choose，path 是使用者的檔"""
         words = phrase("score.replaced" if voice.has_score else "score.filled", name=written(voice_words(voice)))
         started = self._work(
             lambda: self._core.put_score(*place[:2], voice.part_id, path, place[2]), lambda _part_id: self._window.say(words, undoable=True),
@@ -180,8 +180,6 @@ class ScoreTools(QObject):
 
     def _swap(self, voice: VoiceEntry, other: VoiceEntry):
         """跟別的聲部對調"""
-        if not self._is_still(voice, other):
-            return
         words = phrase("score.swapped", name=written(voice_words(voice)), other=written(voice_words(other)))
         try:
             self._editor.do(
@@ -192,8 +190,6 @@ class ScoreTools(QObject):
 
     def _drop(self, voice: VoiceEntry):
         """刪掉這份譜，聲部留著"""
-        if not self._is_still(voice):
-            return
         words = phrase("score.dropped", name=voice.name) if voice.number else phrase("score.dropped.score")
         self._editor.do(lambda: self._core.drop_score(voice.part_id), lambda _done: self._window.say(words, undoable=True))
 

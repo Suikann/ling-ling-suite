@@ -14,6 +14,7 @@ from core.preset_sheets import PRESET_SHEETS, PresetSheet
 from ui.app import look
 from ui.app.parts import Field, PushButton, ShortText, band, beside, column, open_menu, panel, row, suggest_voices
 from ui.app.place_menus import PlaceMenus
+from ui.app.seen import Sight
 from ui.app.voice_rows import SCORE, VoiceRows, place_of
 
 
@@ -58,14 +59,18 @@ class VoiceList(QWidget):
     adding = Signal(str)             # 打了一個聲部名稱，按了 Enter
     preset_chosen = Signal(object)   # 選了一套預設的：PresetSheet
 
-    def __init__(self, candidates: Callable[[], Sequence[str]], is_started: Callable[[str], bool], *buttons: QWidget):
+    def __init__(
+        self, candidates: Callable[[], Sequence[str]], is_started: Callable[[str], bool], sight: Sight, *buttons: QWidget,
+    ):
         """
         Args:
             candidates: 打聲部名稱時的建議
             is_started: 這一份合併譜（分譜的編號）切到一半
+            sight: 記下人看到的是哪一首
             buttons: 曲名右邊的按鈕，由左到右
         """
         super().__init__()
+        self._sight = sight
         self._piece: Optional[PieceView] = None
         self._number = 0  # 選到的是第幾個聲部；它不在了就選接著的那一個
         self._title, self._summary = ShortText("", "title"), _Summary()
@@ -80,6 +85,7 @@ class VoiceList(QWidget):
         self.rows = VoiceRows(candidates, is_started)
         self.rows.picked.connect(self._pick)
         self._presets = PushButton(phrase("library.preset"), self._open_presets)
+        self._presets.watch(lambda: self._sight.of_piece(lambda: self._piece))
         self._adder = Field(phrase("library.voice.add"), lambda _words: None, phrase("library.voice.add.hint"))
         self._adder.returnPressed.connect(self._add)
         suggest_voices(self._adder, candidates)
@@ -153,4 +159,5 @@ class VoiceList(QWidget):
             """選單的一項"""
             words = beside(phrase(f"library.preset.{preset.key}"), phrase("library.voices", count=len(preset.voices)))
             return words, lambda: self.preset_chosen.emit(preset)
-        open_menu(self._presets, QPoint(0, self._presets.height() + 4), [entry(preset) for preset in PRESET_SHEETS])
+        entries = [entry(preset) for preset in PRESET_SHEETS]
+        open_menu(self._presets, QPoint(0, self._presets.height() + 4), entries, self._sight.of_piece(lambda: self._piece))

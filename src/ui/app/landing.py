@@ -10,11 +10,23 @@ from PySide6.QtWidgets import QFrame, QWidget
 from core.locale import phrase
 from ui.app import look
 from ui.app.parts import Text, column, panel, row
+from ui.app.seen import Seen
 
 
 class DropSpot(NamedTuple):
-    """視窗裡另外有用的一個地方：拖著經過時只有它變色，放下時交給它"""
+    """視窗裡另外有用的一個地方：拖著經過時只有它變色，放下時交給它
+
+    拖進這個地方時建一個，留到離開它為止：停在上面時背後換了內容，放下還是照拖進來時看到的，換過了就不收。
+
+    Attributes:
+        light: 變色與恢復
+        covers: 螢幕上的這一點還在這個地方
+        seen: 拖進來時人看到的是什麼（ui/app/seen.py）
+        dropped: 放下時以檔案與資料夾的路徑呼叫
+    """
     light: Callable[[bool], Any]
+    covers: Callable[[QPoint], bool]
+    seen: Seen
     dropped: Callable[[List[str]], Any]
 
 
@@ -35,7 +47,8 @@ class Landing(QObject):
         """
         super().__init__(window)
         self._window, self._area, self._allowed, self._dropped, self._spot = window, area, allowed, dropped, spot
-        self._lit: Optional[DropSpot] = None  # 正在上面的那個地方
+        self._over: Optional[DropSpot] = None  # 正在上面的那個地方
+        self._is_import = False  # 正停在匯入的框上；放下之前底下換了內容，還是匯入
         plate = panel("plate", row(Text(phrase("import.drop"), "title")))
         plate.layout().setContentsMargins(look.PAD, look.GAP, look.PAD, look.GAP)
         inside = column()
@@ -57,25 +70,34 @@ class Landing(QObject):
                 return True
             event.setDropAction(Qt.CopyAction)
             event.accept()
-            spot = self._spot(self._window.mapToGlobal(event.position().toPoint()), paths)
-            is_over = kind != QEvent.Drop
-            self._light(spot if is_over else None)
-            self._show(is_over and spot is None)
-            if not is_over:
-                (spot.dropped if spot else self._dropped)(paths)
+            place = self._window.mapToGlobal(event.position().toPoint())
+            if kind == QEvent.Drop:
+                spot = self._over if self._is_import or self._over is not None else self._spot(place, paths)
+                self._leave()
+                (spot.seen.only(spot.dropped) if spot else self._dropped)(paths)
+            elif self._over is None or not self._over.covers(place):
+                self._go_to(self._spot(place, paths))
+            else:
+                self._over.light(self._over.seen.is_still())
             return True
         if kind == QEvent.DragLeave:
-            self._light(None)
-            self._show(False)
+            self._leave()
         return False
 
-    def _light(self, spot: Optional[DropSpot]):
-        """換一個地方亮著；None 是都不亮"""
-        if self._lit is not None and (spot is None or spot.light != self._lit.light):
-            self._lit.light(False)
+    def _go_to(self, spot: Optional[DropSpot]):
+        """到了一個另外有用的地方，只有它變色；None 是其他地方，蓋上匯入的框"""
+        if self._over is not None:
+            self._over.light(False)
         if spot is not None:
             spot.light(True)
-        self._lit = spot
+        self._over, self._is_import = spot, spot is None
+        self._show(self._is_import)
+
+    def _leave(self):
+        """離開視窗，或放下了"""
+        self._go_to(None)
+        self._is_import = False
+        self._show(False)
 
     def _show(self, shown: bool):
         """蓋上或拿掉那個框"""

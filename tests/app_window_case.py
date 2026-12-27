@@ -281,6 +281,19 @@ class AppWindowTestCase(unittest.TestCase):
         QTest.mouseRelease(viewport, Qt.LeftButton, pos=let_go or place)
         QTest.qWait(1)
 
+    def hold_button(self, button: QWidget, meanwhile):
+        """按住一顆按鈕，等背後的事做完、畫面重寫，再放開
+
+        Args:
+            button: 按鈕
+            meanwhile: 按著的時候背後發生什麼
+        """
+        QTest.mousePress(button, Qt.LeftButton)
+        meanwhile()
+        QTest.qWait(1)
+        QTest.mouseRelease(button, Qt.LeftButton)
+        QTest.qWait(1)
+
     def click_again(self, drawn: DrawnList, place: QPoint):
         """連按兩下的第二下；第一下由測試先點，中間可以換掉清單的內容"""
         viewport = drawn.viewport()

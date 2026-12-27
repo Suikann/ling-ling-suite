@@ -20,9 +20,9 @@ from core.piece_info import InfoField, PieceInfo, Preview
 from services.catalog_core import CatalogCore
 from ui.app import look
 from ui.app.parts import Card, Field, Page, PickField, PushButton, ShortText, Text, column
+from ui.app.sheet_editor import SheetEditor
 
 if TYPE_CHECKING:
-    from ui.app.sheet_editor import SheetEditor
     from ui.app.window import AppWindow
 
 # 三塊，每一塊由上到下一排一排；一排分成左右兩半（只有一半的佔滿），三塊的邊才對得齊，半邊裡可以再分：整套共用的、樂章的、版本的
@@ -66,15 +66,15 @@ class InfoPage(Page):
     done = Signal()        # 按了「完成」
     moved = Signal(object)  # 填了第幾樂章，那一首成為樂章（或改回整首）：現在是哪個樂章
 
-    def __init__(self, core: CatalogCore, window: "AppWindow", deleting: PushButton):
+    def __init__(self, core: CatalogCore, window: "AppWindow", editor: SheetEditor, deleting: PushButton):
         """
         Args:
             core: 譜庫核心
             window: 主視窗；要跟人說的話經它的 say
+            editor: 改的時候說原因的，跟樂器表同一個
             deleting: 「刪除這首」，放在最下面
         """
-        self._core, self._window = core, window
-        self.editor: Optional["SheetEditor"] = None  # 改的時候說原因的，跟樂器表同一個；建好之後才有
+        self._core, self._window, self._editor = core, window, editor
         self._info: Optional[PieceInfo] = None
         done = PushButton(phrase("info.done"), self._leave, kind="main")
         super().__init__(phrase("info.title"), done)
@@ -176,7 +176,7 @@ class InfoPage(Page):
                 self.moved.emit(movement_id)
         before, is_refused = self._core.view.info(*place), False
         try:
-            is_stored = self.editor.do(lambda: self._core.set_info(*place, name, words, seen), saved, "thrown.gone")
+            is_stored = self._editor.do(lambda: self._core.set_info(*place, name, words, seen), saved, "thrown.gone")
         except BadInfo as error:
             is_stored, is_refused = True, True
             self._window.say(self._refusal(error, words.strip()))

@@ -118,6 +118,10 @@ class _ThrownList(DrawnList):
         if self.itemDelegate().action(data, self.box(self.visualItemRect(self.item(row)))).box.contains(place):
             self.pressed.emit(data.entry)
 
+    def _promise(self, row: int, _zone: str) -> Any:
+        """按鈕寫的：「拿回來」按著的時候那個聲部補上了，變成「換回…」，就不算按過"""
+        return self.line(row).data.action
+
     def show_entries(self, entries: Sequence[ThrownEntry]):
         """換成這幾件"""
         self.fill([Line(entry.mark, _ThrownRow(entry), _ThrownRow(entry).spoken) for entry in entries])

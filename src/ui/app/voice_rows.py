@@ -559,6 +559,11 @@ class VoiceRows(DrawnList):
         zones = self._painter.zones(self.box(self.visualItemRect(self.item(row))))
         return next((name for name, zone in zones._asdict().items() if zone.contains(place)), "")
 
+    def _promise(self, row: int, zone: str) -> Any:
+        """垃圾桶刪的是這時看到的這一份：按著的時候補上了、換過了就不刪"""
+        voice = self.line(row).data
+        return (voice.name, voice.md5, voice.has_score) if zone == "trash" else None
+
     def _point_at(self, place: QPointF):
         """游標的樣子：欄位上是打字的，按得下去的是手指"""
         row, shape = self._row_at(place), Qt.ArrowCursor

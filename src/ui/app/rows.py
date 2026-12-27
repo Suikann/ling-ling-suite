@@ -237,11 +237,12 @@ class RowPainter(QStyledItemDelegate):
 
 
 class Press(NamedTuple):
-    """滑鼠左鍵按下去的那一刻：哪一列（key，不記第幾列：放開之前清單可能重寫）、在清單的哪裡、哪一塊，那一列本來就選到了"""
+    """滑鼠左鍵按下去的那一刻：哪一列（key，不記第幾列：放開之前清單可能重寫）、在清單的哪裡、哪一塊，那一列本來就選到了，與那一塊寫的是什麼"""
     key: Any
     place: QPointF
     zone: str
     was_chosen: bool
+    promise: Any = None
 
 
 class _Lines(QAbstractListModel):
@@ -470,11 +471,13 @@ class DrawnList(QListView):
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
-        """在按下的那一列放開才算點了它；按著的時候清單重寫過，同一個地方可能已經是別列"""
+        """在按下的那一列放開才算點了它；按著的時候清單重寫過，同一個地方可能已經是別列，或寫的已經是別件事"""
         pressed, self._pressed = self._pressed, None
         super().mouseReleaseEvent(event)
         if pressed and event.button() == Qt.LeftButton and self._is_at(pressed.key, event.position()):
-            self.click(self._row_at(event.position()), event.position())
+            row = self._row_at(event.position())
+            if self._promise(row, pressed.zone) == pressed.promise:
+                self.click(row, event.position())
 
     def mouseDoubleClickEvent(self, event):
         """連按兩下的第二下：還是剛剛按的那一列才算，中間清單可能重寫過"""
@@ -486,8 +489,13 @@ class DrawnList(QListView):
         row, place = self._row_at(event.position()), event.position()
         self._pressed, self._last = None, self.line(row).key if row >= 0 else None
         if event.button() == Qt.LeftButton and row >= 0:
-            self._pressed = Press(self._last, place, self._zone_at(row, place), self._last == self._chosen)
+            zone = self._zone_at(row, place)
+            self._pressed = Press(self._last, place, zone, self._last == self._chosen, self._promise(row, zone))
         return self._pressed
+
+    def _promise(self, _row: int, _zone: str) -> Any:
+        """按這一列的這一塊說好會做什麼：放開時說的不一樣了就不算；怎麼變都是同一件事的，例如選它，是 None"""
+        return None
 
     def _is_at(self, key: Any, place: QPointF) -> bool:
         """清單的這裡現在是這一列"""

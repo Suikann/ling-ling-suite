@@ -13,7 +13,7 @@ QPushButton、QLineEdit、QMenu，這樣每個元件都：
     page = Page(phrase("window.settings"))
     page.add(Text(phrase("google.signed_in.done"), "muted"))
 """
-from typing import Any, Callable, List, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence, Tuple, Union
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
@@ -24,6 +24,9 @@ from core.locale import Phrase, phrase, written
 from ui.app import look
 from ui.app.icons import icon, pixmap
 from ui.voice_completer import attach_voice_completer
+
+if TYPE_CHECKING:
+    from ui.app.seen import Seen
 
 # 畫面上的一段文字：介面文字是 Phrase，換語言時重寫；曲名這類資料是字串
 Words = Union[str, Phrase]
@@ -124,10 +127,42 @@ class PushButton(_Worded, _Pressable, QPushButton):
         self._icon_name, self._icon_shown, self._tip = icon_name, bool(icon_name), tip
         self.setIconSize(QSize(look.ICON, look.ICON))
         self.setProperty("kind", kind)
+        self._watch: Optional[Callable[[], "Seen"]] = None
+        self._seen: Optional["Seen"] = None  # 按下時人看到的
         self._draw_icon()
         self.setCursor(Qt.PointingHandCursor)
         self.set_words(words)
-        self.clicked.connect(lambda: action())
+        self.pressed.connect(self._remember)
+        self.clicked.connect(lambda: self._do(action))
+
+    def watch(self, seen: Callable[[], "Seen"]):
+        """按下與放開之間背後換了內容時不做，說一聲
+
+        Args:
+            seen: 按下的那一刻人看到的是什麼（ui/app/seen.py）
+        """
+        self._watch = seen
+
+    def _remember(self):
+        """按下去了；按著移出去又移回來，還是同一次按"""
+        if self._watch is not None and self._seen is None:
+            self._seen = self._watch()
+
+    def _do(self, action: Callable[[], Any]):
+        """放開了"""
+        seen, self._seen = self._seen, None
+        (seen.only(action) if seen is not None else action)()
+
+    def mousePressEvent(self, event):
+        """重新按一次"""
+        self._seen = None
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        """重新按一次；按著不放的不算"""
+        if not event.isAutoRepeat():
+            self._seen = None
+        super().keyPressEvent(event)
 
     def set_words(self, words: Words):
         """換上這段文字；提示照介面語言重寫"""
@@ -619,16 +654,17 @@ def suggest_voices(field: Field, candidates: Callable[[], Sequence[str]]) -> Non
 MenuEntry = Optional[Tuple[Words, Union[Callable[[], Any], Sequence["MenuEntry"]]]]
 
 
-def open_menu(owner: QWidget, place: QPoint, entries: Sequence[MenuEntry]) -> None:
+def open_menu(owner: QWidget, place: QPoint, entries: Sequence[MenuEntry], seen: Optional["Seen"] = None) -> None:
     """在一個地方打開選單，選了或點別處就收起來；開在 owner 底下而螢幕放不下時，改開在它上面，不蓋住它
 
     Args:
         owner: 從哪個元件打開；關掉後焦點回到它
         place: 左上角在 owner 裡的哪裡
         entries: 由上到下的每一項
+        seen: 打開時人看到的是什麼（ui/app/seen.py）；選的時候已經換過了就說一聲，哪一項都不做。對譜庫的內容做的都要給
     """
     menu = QMenu(owner)
-    _fill_menu(menu, entries)
+    _fill_menu(menu, entries, seen.only if seen is not None else lambda action: action)
     menu.aboutToHide.connect(menu.deleteLater)
     menu.ensurePolished()
     height, corner = menu.sizeHint().height(), owner.mapToGlobal(place)
@@ -637,8 +673,8 @@ def open_menu(owner: QWidget, place: QPoint, entries: Sequence[MenuEntry]) -> No
     menu.popup(corner)
 
 
-def _fill_menu(menu: QMenu, entries: Sequence[MenuEntry]) -> None:
-    """放上每一項；下一層的選單長得一樣"""
+def _fill_menu(menu: QMenu, entries: Sequence[MenuEntry], checked: Callable[[Callable[[], Any]], Callable[[], Any]]) -> None:
+    """放上每一項，選了先經 checked 核對；下一層的選單長得一樣"""
     menu.setAttribute(Qt.WA_TranslucentBackground)  # 圓角外面透明
     menu.setWindowFlags(menu.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
     for entry in entries:
@@ -647,9 +683,9 @@ def _fill_menu(menu: QMenu, entries: Sequence[MenuEntry]) -> None:
             continue
         words, action = entry
         if callable(action):
-            menu.addAction(written(words)).triggered.connect(lambda _checked=False, action=action: action())
+            menu.addAction(written(words)).triggered.connect(lambda _checked=False, action=checked(action): action())
         else:
-            _fill_menu(menu.addMenu(written(words)), action)
+            _fill_menu(menu.addMenu(written(words)), action, checked)
 
 
 def panel(ground: str, layout: QLayout) -> QFrame:
