@@ -161,7 +161,7 @@
 
 新視窗每次寫入試算表（送出、打開時的整理與升級版面、開新譜庫、社團設定）都經 `CatalogWriter`，以 `CatalogService(guards_writes=True)` 打開它的寫入記號，不在各處另做：
 
-- 記號是試算表裡的具名範圍，寫著第幾次寫入（`services/sheet_requests.py` 的 `mark_requests`）。讀內容之前先看它，寫的那個請求裡刪掉看到的那一個、加上下一個；別台寫過時這兩件一定有一件不成，整個請求就不生效
+- 記號是試算表裡的具名範圍，寫著第幾次寫入（`services/sheet_requests.py` 的 `mark_requests`）。讀內容之前先看它，寫的那個請求裡加上下一個；別台寫過時那個 ID 已經有了，整個請求就不生效。留最近十個，別台在讀與寫之間寫過好幾次也擋得住，只靠文件寫明的「ID 重複是錯誤」
 - 沒成的時候再看一次記號（`GoogleSheets._is_outrun`），不從 Google 的錯誤訊息猜：變了是別台先寫了（`CatalogErrorKind.OUTRUN`，`CatalogService._call` 重讀再寫）；沒有變是 Google 不收，照一般的寫不進去說出來，不會改成不帶記號寫；最後那個是自己留的，是寫進去了、回應卻說出錯
 
 擋不住的，都是剛好在讀與寫之間那一兩秒裡讓列移了位置，這次寫入就寫到別列去：

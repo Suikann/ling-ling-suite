@@ -32,6 +32,7 @@ from services.google_catalog import (
     GoogleDrive, GoogleSheets, catalog_error_from, open_google_catalog, open_google_drive,
 )
 from services.secure_storage import SecureStorage
+from services.sheet_requests import mark_requests, write_marks
 from tests.fake_browser import CallbackBrowser
 from tests.fake_google import FakeTokenEndpoint, write_client_secrets
 from tests.memory_keyring import MemoryKeyring
@@ -588,16 +589,15 @@ class TestSheetsRequests(unittest.TestCase):
             return http, error
         return http, None
 
-    def test_a_guarded_write_replaces_the_mark_it_saw_in_the_same_request(self):
-        """別台寫過時，要刪的已經不在、或下一個 ID 已經有了：整個請求不生效"""
+    def test_a_guarded_write_adds_the_next_mark_in_the_same_request(self):
+        """別台寫過時，下一個 ID 已經有了：整個請求不生效"""
         named = (
             {"namedRangeId": "linglingwrite0", "name": "lingling_write_0"}, {"namedRangeId": "linglinglayout2"},
             {"namedRangeId": "linglingwrite7", "name": "lingling_write_7_0a1b2c3d"}, {"namedRangeId": "x", "name": "某人的"},
         )
         http, error = self.guarded(ok({}), named=named)
         self.assertIsNone(error)
-        gone, mark, cell = sent_body(http, 1)["requests"]
-        self.assertEqual(gone, {"deleteNamedRange": {"namedRangeId": "linglingwrite7"}})
+        mark, cell = sent_body(http, 1)["requests"]
         added = mark["addNamedRange"]["namedRange"]
         self.assertEqual((added["namedRangeId"], added["range"]["sheetId"]), ("linglingwrite8", 3))
         self.assertRegex(added["name"], r"^lingling_write_8_[0-9a-f]{8}$")
@@ -609,12 +609,43 @@ class TestSheetsRequests(unittest.TestCase):
         ids = [each["addNamedRange"]["namedRange"]["namedRangeId"] for each in sent_body(http, 1)["requests"][:2]]
         self.assertEqual(ids, ["linglingwrite0", "linglingwrite1"])
 
-    def test_a_copied_spreadsheet_deletes_the_mark_by_the_id_it_now_has(self):
-        http, _error = self.guarded(ok({}), named=(
-            {"namedRangeId": "a1", "name": "lingling_write_0"}, {"namedRangeId": "b2", "name": "lingling_write_7_0a1b2c3d"},
-        ))
+    def test_only_the_last_ten_marks_and_the_first_one_stay(self):
+        """複製出來的試算表 ID 會變，照名稱認、照它現在的 ID 刪"""
+        named = [{"namedRangeId": f"id{number}", "name": f"lingling_write_{number}_0a1b2c3d"} for number in range(3, 13)]
+        http, _error = self.guarded(ok({}), named=({"namedRangeId": "a1", "name": "lingling_write_0"}, *named))
         gone, mark, _cell = sent_body(http, 1)["requests"]
-        self.assertEqual((gone["deleteNamedRange"]["namedRangeId"], mark["addNamedRange"]["namedRange"]["namedRangeId"]), ("b2", "linglingwrite8"))
+        self.assertEqual((gone["deleteNamedRange"]["namedRangeId"], mark["addNamedRange"]["namedRange"]["namedRangeId"]), ("id3", "linglingwrite13"))
+
+    def test_writes_in_between_are_seen_without_relying_on_what_a_missing_range_does(self):
+        """文件只寫 ID 重複是錯誤，沒寫刪掉不存在的會怎樣：不管算不算錯誤，別台寫過一次到九次都擋得住，人刪過記號也是"""
+        def send(ranges: dict, requests: list) -> bool:
+            """照 requests 改，刪不存在的不算錯誤；ID 重複時整個不生效，回傳有沒有成"""
+            now = dict(ranges)
+            for request in requests:
+                if "deleteNamedRange" in request:
+                    now.pop(request["deleteNamedRange"]["namedRangeId"], None)
+                elif request["addNamedRange"]["namedRange"]["namedRangeId"] in now:
+                    return False
+                else:
+                    added = request["addNamedRange"]["namedRange"]
+                    now[added["namedRangeId"]] = added
+            ranges.clear()
+            ranges.update(now)
+            return True
+        for before in (0, 1, 2, 30):
+            for others in range(1, 10):
+                for lost in (False, True):
+                    with self.subTest(before=before, others=others, lost=lost):
+                        ranges = {}
+                        for _ in range(before):
+                            self.assertTrue(send(ranges, mark_requests(write_marks(ranges.values()), "aa", 1)))
+                        if lost and before:
+                            ranges.popitem()  # 人刪掉最後那個記號
+                        seen = write_marks(ranges.values())
+                        for _ in range(others):
+                            self.assertTrue(send(ranges, mark_requests(write_marks(ranges.values()), "bb", 1)))
+                        self.assertFalse(send(ranges, mark_requests(seen, "cc", 1)))
+                        self.assertLessEqual(len(ranges), 11)
 
     def test_a_refused_guarded_write_looks_at_the_marks_to_say_why(self):
         """不從錯誤訊息猜：記號變了才是別台先寫了；沒有變的是 Google 不收，要看得出來，不能當成重讀就好"""
