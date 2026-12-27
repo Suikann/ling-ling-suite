@@ -20,7 +20,7 @@ from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 from core.constants import OrchestraType
 from core.import_guess import folder_title, holds_score, says_which_scores, title_in_name
-from core.movement_guess import MovementName, Suite, matching_movements, movement_from, movement_order, suite_of, without_title
+from core.movement_guess import MovementName, Suite, is_by_time, matching_movements, movement_from, movement_order, suite_of, without_title
 from core.paths import name_key
 from core.score_order import is_instrument, section_names
 
@@ -145,10 +145,10 @@ def _title_of(name: str) -> str:
 
 def _suite_in(folder: _Folder) -> Optional[Suite]:
     """底下的資料夾（in_order 的先後）是同一套的樂章時是哪一套；不是時為 None"""
-    inside = folder.in_order
-    if any(each.folders or len(_by_title(each.files)) > 1 for each in inside):
-        return None
-    return suite_of([each.name for each in inside], folder.title)
+    suite = suite_of([each.name for each in folder.in_order], folder.title)
+    if suite is None or suite.is_numbered:
+        return suite
+    return None if any(each.folders or len(_by_title(each.files)) > 1 for each in folder.in_order) else suite
 
 
 def _by_title(files: Sequence[FoundFile]) -> Dict[str, List[FoundFile]]:
@@ -170,7 +170,9 @@ def _batches_under(folder: _Folder) -> List[FolderBatch]:
         return [_as_batch(folder, suite)]
     pieces = [
         FolderGroup(title or each.title, tuple(files), movement_from(each.name) if not title else MovementName())
-        for each in folder.in_order if each.files and _suite_in(each) is None for title, files in _by_title(each.files).items()
+        for each in folder.in_order if each.files and _suite_in(each) is None
+        # 「三月」裡面放著好幾首的，檔名寫的曲名各是一首
+        for title, files in (_by_title(each.files) if is_by_time(each.name) else {"": each.files}).items()
     ]
     deeper = [batch for each in folder.in_order for batch in _batches_under(each)]
     return [*([FolderBatch(folder.title, tuple(pieces))] if pieces else []), *deeper]

@@ -87,6 +87,18 @@ class TestFolderBatches(unittest.TestCase):
             ("望春風", "", ["望春風-梆笛.pdf", "望春風-二胡.pdf"]), ("月兒高", "", ["月兒高-琵琶.pdf"]), ("四月", "Ⅳ 四月", ["將軍令-嗩吶.pdf"]),
         ])])
 
+        self.assertEqual(split("三月/望春風-梆笛.pdf", "三月/月兒高-琵琶.pdf"), [
+            ("下載", False, [("望春風", "", ["望春風-梆笛.pdf"]), ("月兒高", "", ["月兒高-琵琶.pdf"])]),
+        ], "只放進一個月的也是")
+
+    def test_a_folder_is_one_piece_whatever_the_files_are_called(self):
+        """不是照月份分的資料夾，檔名寫得不一致也是一首；寫著第幾樂章的也是"""
+        self.assertEqual(split("望春風/望春風-梆笛.pdf", "望春風/春風-二胡.pdf"), [
+            ("下載", False, [("望春風", "望春風", ["望春風-梆笛.pdf", "春風-二胡.pdf"])]),
+        ])
+        (_title, is_suite, groups), = split("四季/第一樂章/四季-梆笛.pdf", "四季/第一樂章/春-總譜.pdf", "四季/第二樂章/夏-梆笛.pdf")
+        self.assertEqual((is_suite, len(groups)), (True, 2))
+
     def test_the_title_in_front_of_each_movement(self):
         """「四季-春」這種連著曲名的資料夾，與放在上一層的「四季-春-總譜.pdf」"""
         self.assertEqual(split(

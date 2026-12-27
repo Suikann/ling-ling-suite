@@ -106,6 +106,7 @@
 | 一起放進來的資料夾各是哪一首、哪幾個是同一套的樂章；解開壓縮檔 | `core/import_folders.py` 的 `folder_batches`；`services/archives.py` 的 `Archives` |
 | 從名稱認出是第幾樂章、照樂章排先後、對到譜庫裡的哪個樂章 | `core/movement_guess.py` |
 | 要放進來的跟譜庫裡同名時要問什麼、答了沒有 | `core/catalog_namesakes.py` 的 `question`，畫面經 `CatalogView.question` |
+| 會久一點的事說做到第幾份、停得下來；做完時知道人有沒有去做別的 | `services/watch.py` 的 `Watch`；畫面用 `ui/app/long_work.py` 的 `LongWork` |
 | 寬鬆比對文字（不看標點、空白與大小寫） | `core/loose_words.py` |
 | 新視窗（#155，`ui/app/`）的外觀：顏色、對齊線、字級、按鈕種類與尺寸 | `ui/app/look.py`；現在用哪一組顏色全程式一份，`dress` 換上、`colors()` 讀。圖示在 `ui/app/icons.py`，照現在的顏色上色。規則見 [CODING_STANDARDS.md](../../CODING_STANDARDS.md) 的「介面」 |
 | 新視窗的文字、按鈕、欄位、選單、開關、卡片、標題列與一整頁 | `ui/app/parts.py`：換語言、換外觀與 Enter 都由元件自己處理，按鈕放不下時以 `show_icon` 只留字；幾件事寫成一行用 `beside`，在一個地方打開選單用 `open_menu`（可以有下一層），一塊地方沒有東西可看時以 `EmptyPlace` 寫怎麼了、為什麼；改了就存的欄位給 `Field` 的 `saves`，什麼時候算離開、Esc、Ctrl+Z 是誰的都由它處理 |

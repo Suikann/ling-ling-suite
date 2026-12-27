@@ -32,7 +32,7 @@ class LongWork(BackgroundTask):
         Args:
             work: 要做的事
             window: 主視窗；提示經它的 set_notice
-            words: 提示的字串鍵，帶 done、total
+            words: 提示的字串鍵，帶 done、total；空字串是停不下來的，不提示
             parent: 父物件
         """
         super().__init__(lambda should_stop, report: work(Watch(should_stop, report)), parent)
@@ -45,7 +45,8 @@ class LongWork(BackgroundTask):
     def start(self) -> None:
         """開始做，也開始看人有沒有做別的"""
         QApplication.instance().installEventFilter(self)
-        self._slow.start()
+        if self._text:
+            self._slow.start()
         super().start()
 
     def end(self) -> None:

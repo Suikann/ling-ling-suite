@@ -846,6 +846,7 @@ class CatalogPage(QWidget):
             self._cutting.abandon()
         if self._task is not None:
             if not self._importing:
+                self._task.cancel()
                 self._task.wait(CLOSE_WAIT_SECONDS)
             self._task.abandon()
 

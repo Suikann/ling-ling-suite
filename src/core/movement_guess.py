@@ -12,7 +12,7 @@ core/movement_names.py。前面連著曲名的（「四季-春」）去掉曲名
     from core.movement_guess import movement_from, suite_of
     movement_from("第三樂章 秋之歌")       # MovementName("Ⅲ", "秋之歌", 3)
     movement_from("夏")                    # MovementName("Ⅱ", "夏", 2)
-    suite_of(["四季-春", "四季-夏"], "下載")   # Suite("四季", (MovementName("Ⅰ", "春", 1), MovementName("Ⅱ", "夏", 2)))
+    suite_of(["四季-春", "四季-夏"], "下載")   # Suite("四季", (MovementName("Ⅰ", "春", 1), MovementName("Ⅱ", "夏", 2)), False)
     suite_of(["春江花月夜", "秋湖月夜"], "")   # None
 """
 import os
@@ -89,9 +89,11 @@ class Suite:
     Attributes:
         title: 名稱裡寫的曲名；沒有寫時是上一層的
         movements: 每一個，依給的先後
+        is_numbered: 寫著第幾樂章；不是時是照季節、月份、五音取名的，也可能只是照時間分的資料夾
     """
     title: str
     movements: Tuple[MovementName, ...]
+    is_numbered: bool = True
 
 
 def suite_of(names: Sequence[str], above: str) -> Optional[Suite]:
@@ -106,8 +108,13 @@ def suite_of(names: Sequence[str], above: str) -> Optional[Suite]:
     for title in (*dict.fromkeys(filter(None, (above, _shared_start(names), _before_number(names)))), ""):
         cut = [without_title(name, title) for name in names]
         if (not title or cut != list(names)) and _are_movements(cut):
-            return Suite(title or above, tuple(movement_from(name) for name in cut))
+            return Suite(title or above, tuple(movement_from(name) for name in cut), not any(map(is_by_time, cut)))
     return None
+
+
+def is_by_time(name: str) -> bool:
+    """名稱是季節、月份或五音的：可能是樂章，也可能只是照時間分的資料夾"""
+    return _recognized(name)[0] in ("month", "season", "tone")
 
 
 def without_title(words: str, title: str) -> str:
