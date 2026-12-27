@@ -724,13 +724,13 @@ class TestSheetsRequests(unittest.TestCase):
         requests = [request for request in sent_body(http, 1)["requests"] if "repeatCell" not in request]
         self.assertEqual(requests, [
             put(2, 11, [[linked]], both), put(3, 11, [[{}]], both), put(4, 0, [[text("=1+1")]], "userEnteredValue"),
-            # 由下往上，列號才都以送出前的為準；同一個位置先刪再插入
-            {"deleteDimension": {"range": rows(6, 7)}},
+            # 由下往上，列號才都以送出前的為準；先插入再刪，下面的列都刪掉時插進去的才還在表格裡
             {"insertDimension": {"range": rows(6, 8), "inheritFromBefore": True}},
             put(6, 0, [[text("甲"), linked], [text("乙"), {}]], both),
-            {"deleteDimension": {"range": rows(3, 4)}},
             {"insertDimension": {"range": rows(1, 2), "inheritFromBefore": False}},
             put(1, 0, [[text("最上面")]], "userEnteredValue"),
+            {"deleteDimension": {"range": rows(9, 10)}},  # 原本的第 7 列，上面多了三列
+            {"deleteDimension": {"range": rows(4, 5)}},
             {"appendCells": {"sheetId": 5, "tableId": "t-5", "rows": [{"values": [text("新的"), linked, *[{}] * 17]}],
                              "fields": both + ",userEnteredFormat.backgroundColor"}},
         ])

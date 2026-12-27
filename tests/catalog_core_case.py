@@ -20,6 +20,7 @@ from typing import Dict, List, Mapping, Optional, Tuple
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import NUMBERED_SHEETS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_pages import PAGES
 from core.catalog_rows import numbered_records, read_records
 from core.catalog_state import CatalogState, unpacked
 from core.catalog_status import CatalogStatus, StatusKind
@@ -230,6 +231,11 @@ class GoogleCoreTestCase(CoreTestCase):
                 if sheet == SHEET_PARTS and row["drive_file_id"].startswith("released-"):
                     row["md5"] = ""  # 舊的泠靈沒有寫內容指紋，以 Drive 的為準
             self.assertEqual(here, there, sheet)
+
+    def assert_tables_are_whole(self) -> None:
+        """給人看的每一頁，全部的列都在表格裡：表格外面的沒有選單與格式，之後刪列時也會刪不掉"""
+        for page in PAGES:
+            self.assertGreaterEqual(self.sheets.table_end(page.title), len(self.sheets.rows(page.title)), page.title)
 
     def assert_trash_is_right(self) -> None:
         """Drive 上的譜：登記在譜庫目錄的都不在垃圾桶裡，泠靈傳上去、沒有登記的都在"""

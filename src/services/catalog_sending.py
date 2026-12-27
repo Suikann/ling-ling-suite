@@ -13,6 +13,7 @@
     sending.expect(True, touched=True)     # 這台電腦又改了，還有沒送的
     sending.hurry()                        # 不等停手，馬上送（要關閉時）
 """
+import itertools
 from typing import Callable, Mapping, Optional, Protocol, Sequence, Set
 
 from core.catalog_columns import SheetTrouble, SheetTroubleKind
@@ -48,9 +49,11 @@ class SendingKeeper(Protocol):
     def filled_columns(self) -> Mapping[str, Set[str]]:
         """上次讀到的譜庫目錄裡，每張工作表有內容的欄"""
 
-    def next_step(self, remote: Rows, tabs: Mapping[str, str], turn: Turn) -> SendingStep:
-        """照 Google 上現在的內容比出要寫哪幾格，先記在這台電腦；達到用量上限時會再呼叫一次。tabs 是每張工作表的 ID。
-        寫不進這台電腦時丟出 OSError"""
+    def next_step(self, remote: Rows, tabs: Mapping[str, str], turn: Turn, is_again: bool) -> SendingStep:
+        """照 Google 上現在的內容比出要寫哪幾格，先記在這台電腦；tabs 是每張工作表的 ID。寫不進這台電腦時丟出 OSError
+
+        被別台插隊、達到用量上限時會再呼叫一次，那時 is_again 是 True：前一次交出去的一定沒有寫進去。
+        """
 
     def sent(self, step: SendingStep, report: TakeInReport, decisions: Sequence[Decision], turn: Turn) -> None:
         """寫進去了，連同讀到的別處改的、從頁上收進了什麼收下；decisions 是一起送去的。寫不進這台電腦時丟出 OSError"""
@@ -164,9 +167,9 @@ class CatalogSending:
         is_sent = False
         try:
             with turn.service() as service:
-                decisions = self._keeper.decisions()
+                decisions, tries = self._keeper.decisions(), itertools.count()
                 step, report = service.send(
-                    lambda batch: self._plan(batch, turn), self._keeper.filled_columns(), self._keeper.by_core(), decisions,
+                    lambda batch: self._plan(batch, turn, next(tries) > 0), self._keeper.filled_columns(), self._keeper.by_core(), decisions,
                 )
                 self._note_sent(turn, service)
             self._keeper.sent(step, report, decisions, turn)
@@ -187,15 +190,21 @@ class CatalogSending:
         self.go_on()
         self._changed()
 
-    def _plan(self, batch: CatalogBatch, turn: Turn) -> SendingStep:
-        """看著 Google 上現在的列，把要寫的放進 batch"""
+    def _plan(self, batch: CatalogBatch, turn: Turn, is_again: bool) -> SendingStep:
+        """看著 Google 上現在的列，把要寫的放進 batch
+
+        Args:
+            batch: 這次寫入
+            turn: 哪一輪
+            is_again: 同一次送的又重來：前一次一定沒有寫進去，被別台插隊或達到用量上限
+        """
         numbers, remote = {}, {}
         for sheet in NUMBERED_SHEETS:
             found = numbered_records(batch.tables.get(sheet, []), sheet)
             records = [(row, record) for row, record in found if is_numbered(record["id"])]
             numbers[sheet] = {record["id"]: row for row, record in records}
             remote[sheet] = {record["id"]: record for _row, record in records}
-        step = self._keeper.next_step(remote, batch.sheet_ids, turn)
+        step = self._keeper.next_step(remote, batch.sheet_ids, turn, is_again)
         for sheet, rows in step.out.cells.items():
             for row_id, cells in rows.items():
                 for key, value in cells.items():

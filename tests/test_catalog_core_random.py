@@ -813,7 +813,8 @@ class Round(GoogleCoreTestCase):
                 self.assertEqual(strange, set(), f"{computer.name} {sheet} {row_id} 跟 Google 不同，也沒有問")
 
     def check_the_page(self) -> None:
-        """曲目總覽上每首的備註，跟譜庫裡的一樣：沒有寫到別首去"""
+        """曲目總覽上每首的備註，跟譜庫裡的一樣：沒有寫到別首去；每一頁的列也都還在表格裡"""
+        self.assert_tables_are_whole()
         header, *lines = self.sheets.rows(SHEET_OVERVIEW)
         title, notes = header.index("曲名"), header.index("備註")
         shown = {(line[title], line[notes]) for line in ([*line, *[""] * len(header)] for line in lines) if line[title]}

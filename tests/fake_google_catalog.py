@@ -583,11 +583,15 @@ class FakeSheets:
             self.move_tab(title, index)
 
     def _move_rows(self, deletes: Sequence[Tuple[str, int]], inserts: Sequence[tuple]) -> None:
-        """由下往上刪列與插入列，列號都以送出前的為準；表格跟著變短或變長"""
-        moves = [(row - 1, 0, sheet, None) for sheet, row in set(deletes)] + [
-            (after, 1, sheet, rows) for sheet, after, rows in inserts
+        """照 write_requests 的先後由下往上插入，再由下往上刪列，列號都以送出前的為準；表格跟著變短或變長
+
+        照 Google，插在表格最後一列之後的不算在表格裡。
+        """
+        moves = [(after, sheet, rows) for sheet, after, rows in sorted(inserts, key=lambda insert: -insert[1])] + [
+            (row - 1 + sum(len(rows) for name, after, rows in inserts if name == sheet and after < row), sheet, None)
+            for sheet, row in sorted(set(deletes), key=lambda delete: -delete[1])
         ]
-        for index, _, sheet, rows in sorted(moves, key=lambda move: (-move[0], move[1])):
+        for index, sheet, rows in moves:
             if sheet in self._table_ends and index < self._table_ends[sheet]:
                 self._table_ends[sheet] += len(rows) if rows else -1
                 if self._table_ends[sheet] < 2:

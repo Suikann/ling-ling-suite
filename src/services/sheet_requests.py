@@ -128,7 +128,7 @@ def write_requests(
     cells: Sequence[PlacedCells], inserts: Sequence[RowInsert], deletes: Sequence[RowDelete], appends: Sequence[RowAppend],
     sheet_ids: Mapping[str, int], table_ids: Mapping[str, str], marks: Sequence[CellMark] = (),
 ) -> List[dict]:
-    """改格子與底色、插入與刪掉列、接上新列，列號都以送出前的為準：先改格子，再由下往上插入與刪除，最後才接新列
+    """改格子與底色、插入與刪掉列、接上新列，列號都以送出前的為準：先改格子，再由下往上插入、由下往上刪除，最後才接新列
 
     Args:
         cells: 要改的格子
@@ -144,19 +144,18 @@ def write_requests(
         _background(_grid(sheet_ids[sheet], row - 1, row, column, column + 1), _UNREADABLE_BACKGROUND if wrong else None)
         for sheet, row, column, wrong in marks
     ]
-    # 同一個位置先刪再插入，插進去的列才不會被刪掉
-    moves = [((sheet_ids[sheet], 1 - row, 0), [_dimension("deleteDimension", sheet_ids[sheet], row - 1, 1)])
-             for sheet, row in set(deletes)]
-    for sheet, after, rows in inserts:
+    # 先插入再刪：下面的列先刪掉的話，插在表格最後一列之後的不算在表格裡
+    for sheet, after, rows in sorted(inserts, key=lambda insert: (sheet_ids[insert[0]], -insert[1])):
         insert = _dimension("insertDimension", sheet_ids[sheet], after, len(rows))
         # 承上一列的格式；第一列資料的上面是欄名列，改承下一列的
         insert["insertDimension"]["inheritFromBefore"] = after > 1
         # 旁邊那一列標了紅底時不跟著紅
         width = _page_width(sheet)
         plain = [_background(_grid(sheet_ids[sheet], after, after + len(rows), 0, width), None)] if width else []
-        moves.append(((sheet_ids[sheet], -after, 1), [insert, *plain, _put(sheet_ids[sheet], after, 0, rows)]))
-    for _, move in sorted(moves, key=lambda pair: pair[0]):
-        requests += move
+        requests += [insert, *plain, _put(sheet_ids[sheet], after, 0, rows)]
+    for sheet, row in sorted(set(deletes), key=lambda delete: (sheet_ids[delete[0]], -delete[1])):
+        above = sum(len(rows) for name, after, rows in inserts if name == sheet and after < row)
+        requests.append(_dimension("deleteDimension", sheet_ids[sheet], row - 1 + above, 1))
     for sheet, rows in appends:
         table = {"tableId": table_ids[sheet]} if sheet in table_ids else {}
         fields, width = _fields(rows), _page_width(sheet)

@@ -889,7 +889,7 @@ class CatalogCore(ScoreActions):
             self._on_drive = on_drive = without_ours(on_drive, self._state, self._base_rows, self._just_put)
             remote = as_on_drive(there, on_drive)
             base = self._base if self._base is not None else without_base(self._state.rows, remote)
-            found = self._reconciled(base, remote, whole.sheet_ids)
+            found = self._reconciled(base, remote, whole.sheet_ids, self._state.sent)
             if whole.report is not None:
                 self._pages = self._pages.after(whole.report)
             state = replace(self._with_composers_of(found), locale=whole.locale, name=self._state.name or whole.name)
@@ -900,10 +900,10 @@ class CatalogCore(ScoreActions):
         if changed:
             self._tell()
 
-    def _reconciled(self, base: Rows, remote: Rows, tabs: Mapping[str, str]) -> Reconciled:
-        """這台電腦的跟 Google 上的合起來；tabs 是現在每張工作表的 ID"""
+    def _reconciled(self, base: Rows, remote: Rows, tabs: Mapping[str, str], sent: Rows) -> Reconciled:
+        """這台電腦的跟 Google 上的合起來；tabs 是現在每張工作表的 ID，sent 是送過、不知道寫進去了沒有的"""
         state = self._state
-        return reconciled(state.rows, state.sent, base, remote, state.conflicts, Tabs(state.tabs, tabs))
+        return reconciled(state.rows, sent, base, remote, state.conflicts, Tabs(state.tabs, tabs))
 
     def _with_composers_of(self, found: Reconciled) -> CatalogState:
         """兩台各加的作曲家合的時候併成一位，復原與重做記的也跟著換"""
@@ -914,13 +914,14 @@ class CatalogCore(ScoreActions):
 
     # --- 送到 Google 的 ---
 
-    def _next_step(self, remote: Rows, tabs: Mapping[str, str], turn: Turn) -> _Delivery:
+    def _next_step(self, remote: Rows, tabs: Mapping[str, str], turn: Turn, is_again: bool) -> _Delivery:
         """照 Google 上現在的內容比出要寫哪幾格；寫之前先記下要寫什麼，回應沒收到時才認得出是自己寫的
 
         Args:
             remote: Google 上現在的
             tabs: 現在每張工作表的 ID
             turn: 哪一輪；不算數的什麼都不做
+            is_again: 前一次交出去的一定沒有寫進去：Google 上有一樣的列，是別台寫的（兩台都拿回同一首）
 
         Raises:
             OSError: 寫不進這台電腦，什麼都不送
@@ -936,7 +937,7 @@ class CatalogCore(ScoreActions):
                 if part_id not in parts or parts[part_id]["md5"] == seen.sheet
             }
             remote = as_on_drive(remote, self._on_drive)
-            found = self._reconciled(self._base, remote, tabs)
+            found = self._reconciled(self._base, remote, tabs, {} if is_again else self._state.sent)
             if found.is_held:
                 return _Delivery(found, Outgoing(), remote, tabs)
             # 合好之後登記的檔可能換成別台傳的那一個了：這台電腦的內容還沒放進去的，先不說它就在裡面
@@ -1018,7 +1019,8 @@ class CatalogCore(ScoreActions):
             OSError: 寫不進這台電腦，維持原本的樣子
         """
         with self._lock:
-            state = change(self._state)
+            # 不再接著原本那個檔的（別台又換過了，另外傳一個），沒有人要的話也要丟
+            state = with_others_change(self._state, change(self._state), self._base_rows)
             if not turn.is_current or state == self._state:
                 return
             known, before = state.known_on_drive, self._state.known_on_drive
@@ -1144,9 +1146,9 @@ class _Keeper:
         """人選好、重打了的"""
         return self._core._pages.waiting
 
-    def next_step(self, remote: Rows, tabs: Mapping[str, str], turn: Turn) -> _Delivery:
+    def next_step(self, remote: Rows, tabs: Mapping[str, str], turn: Turn, is_again: bool) -> _Delivery:
         """比出要寫哪幾格"""
-        return self._core._next_step(remote, tabs, turn)
+        return self._core._next_step(remote, tabs, turn, is_again)
 
     def sent(self, step: _Delivery, report: TakeInReport, decisions: Sequence[Decision], turn: Turn) -> None:
         """寫進去了"""

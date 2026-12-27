@@ -13,8 +13,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_constants import (
-    SHEET_CONCERTS, SHEET_EDITIONS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE,
-    SHEET_PIECES,
+    SHEET_CONCERTS, SHEET_EDITIONS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES,
+    SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_status import StatusKind
@@ -313,6 +313,63 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
                 self.core.take_back(self.core.thrown[0].mark)
                 self.settled()
                 self.assertFalse(self.google.drive.is_trashed(folder))
+
+    def test_a_voice_added_above_a_deleted_piece_stays_in_the_table(self):
+        """同一次寫入：頁上最後一首刪掉，它上面那一首的最後加了聲部"""
+        for piece in self.core.view.pieces:
+            if piece.id != self.piece.id:
+                self.core.add_voice(piece.id, piece.movements[-1].id if piece.movements else "", "低音提琴")
+        self.core.remove_piece(self.piece.id)
+        self.settled()
+        self.assert_tables_are_whole()
+
+    def test_the_last_piece_can_be_deleted_too(self):
+        """頁上的表格至少要有一列：全部刪掉時留一列空白，不會一直寫不進去"""
+        before, pieces = self.titles_on_the_page(), [piece.id for piece in self.core.view.pieces]
+        for piece_id in pieces:
+            self.core.remove_piece(piece_id)
+        self.settled()
+        self.assertEqual(self.titles_on_the_page(), [])
+        for entry in self.core.thrown:
+            self.core.take_back(entry.mark)
+        self.settled()
+        self.assertCountEqual(self.titles_on_the_page(), before)
+
+    def titles_on_the_page(self) -> list:
+        """曲目總覽上的曲名"""
+        header, *lines = self.sheets.rows(SHEET_OVERVIEW)
+        place = header.index("曲名")
+        return [line[place] for line in lines if len(line) > place and line[place]]
+
+    def test_two_that_put_the_same_piece_back_do_not_lose_what_was_typed(self):
+        """同一首兩台都拿回來，一台還改了它：另一台在它的每一個請求之前插隊、整個送完，各一次"""
+        for number in range(1, 100):
+            with self.subTest(number=number):
+                self.doCleanups()
+                self.setUp()
+                other, cut_ins = self.started("乙"), []
+                self.core.remove_piece(self.piece.id)
+                self.settled()
+                other.look()
+                self.jobs.advance(60)
+                self.core.take_back(self.core.thrown[0].mark)
+                self.edit(self.core, SHEET_PIECES, self.piece.id, notes="甲寫的")
+
+                def cut_in():
+                    """乙也拿回來，送完"""
+                    cut_ins.append(True)
+                    other.take_back(other.thrown[0].mark)
+                    other.send_now()
+                    while self.jobs.busy and (other._state.sent or other.status.unsent):
+                        self.jobs.step_newest()
+                self.google.before_request(self.google.requests + number, cut_in)
+                self.core.send_now()
+                self.jobs.advance(60)
+                self.assertEqual(self.core._state.rows[SHEET_PIECES][self.piece.id]["notes"], "甲寫的")
+                self.assertEqual(self.row_of(SHEET_PIECES, id=self.piece.id)["notes"], "甲寫的")
+            if not cut_ins:
+                break
+        self.assertGreater(number, 5)
 
     def test_what_another_computer_deleted_can_be_taken_back_here(self):
         other, voice = self.started("乙"), self.piece.voices[2]

@@ -123,9 +123,11 @@ def acknowledged(base: Rows, sent: Rows, remote: Rows) -> Rows:
                     known.pop(row_id, None)  # 刪好了：這台電腦又放回去的，才看得出要再送
                 continue
             if old is None:
-                # 編號是這台電腦抽的：有這一列就是寫進去了，跟送的時候不一樣的是別人之後改的。
+                # 最後是這台寫的：寫進去了，跟送的時候不一樣的是人之後改的。最後是別台寫的說不準，可能兩台都把同一首拿回來、這台的
+                # 沒有寫進去：一樣的那幾格算看過，填得不同的才問，不會無聲不見。
                 # 送的不是整列的是別台剛加、這台補了幾欄或只重排過順序的：補的那幾欄算看過，其他的當成還沒看過
-                ours = row if row.get("id") else _own_cells(sheet, row, there)
+                is_ours = row.get("id") and row.get("changed_by", "") == there.get("changed_by", "")
+                ours = row if is_ours else _own_cells(sheet, row, there)
                 if ours:
                     known[row_id] = {**dict.fromkeys(there, ""), **ours}
             else:
