@@ -25,15 +25,11 @@ from core.catalog_drive_names import drive_names
 from core.catalog_models import DriveFile
 from core.catalog_renames import ours
 from core.catalog_rows import Row, Rows
-from core.catalog_scores import ScorePlace, SeenContent, score_place
+from core.catalog_scores import KNOWN_FILE, ScorePlace, SeenContent, known_by_file, score_place
 from core.catalog_state import CatalogState
 from core.catalog_steps import Spot
 from core.drive_name_keys import file_key, piece_key
-from core.movement_folders import movement_folders
-
-
-# 分譜不再登記的檔，在 known_on_drive 的鍵：後面接 Drive 檔的 ID
-_FILE = "file/"
+from core.movement_folders import movement_folders, without_drive_folder
 
 
 @dataclass(frozen=True)
@@ -132,7 +128,7 @@ def with_changes(
             known[part_id] = list(dict.fromkeys(in_file if is_told else (*in_file, old["md5"])))
         elif old["drive_file_id"] not in ("", part["drive_file_id"] if part is not None else ""):
             # 不登記那個檔了：試算表還登記著時讀得到它，之後也可能拿回來，都要認得出裡面是不是別處換過的
-            known[_FILE + old["drive_file_id"]] = in_file or [old["md5"]]
+            known[KNOWN_FILE + old["drive_file_id"]] = in_file or [old["md5"]]
     for part_id, part in rows[SHEET_PARTS].items():
         old = state.rows[SHEET_PARTS].get(part_id)
         if part is old or not part["md5"]:
@@ -151,7 +147,7 @@ def with_changes(
         is_waiting = bool(old and old["drive_file_id"]) and part_id in state.uploads and part_id in known
         if old is not None and uploads[part_id] and not is_waiting:
             known[part_id] = list(dict.fromkeys(content for content in (*known.get(part_id, ()), old["md5"]) if content))
-        contents = known.pop(_FILE + uploads[part_id], None)  # 放回來的那一列不知道是哪個檔時，記得的那一個
+        contents = known.pop(KNOWN_FILE + uploads[part_id], None)  # 放回來的那一列不知道是哪個檔時，記得的那一個
         if contents and (old is None or old["drive_file_id"] != uploads[part_id]):
             known[part_id] = list(dict.fromkeys((*known.get(part_id, ()), *contents)))  # 換過、還沒傳就刪掉的，檔裡是前一個內容
     return replace(state, rows=rows, uploads=still_wanted(uploads, rows, base, known), known_on_drive=known)
@@ -295,8 +291,8 @@ def still_known(
 
     def is_settled(part_id: str) -> bool:
         """試算表上的已經是這台電腦要的"""
-        if part_id.startswith(_FILE):
-            file_id = part_id[len(_FILE):]
+        if part_id.startswith(KNOWN_FILE):
+            file_id = part_id[len(KNOWN_FILE):]
             return file_id in now or file_id not in there and file_id not in thrown
         here, old = rows[SHEET_PARTS].get(part_id), base[SHEET_PARTS].get(part_id) if base is not None else None
         return here is not None and old is not None and all(here[key] == old[key] for key in ("drive_file_id", "md5"))
@@ -365,7 +361,7 @@ def without_ours(
     """
     def as_written(part_id: str, content: SeenContent) -> SeenContent:
         """一份；舊的泠靈沒有寫內容指紋的，是上次同步時的"""
-        ours = (*state.known_on_drive.get(part_id, ()), *state.known_on_drive.get(_FILE + content.file_id, ()))
+        ours = (*state.known_on_drive.get(part_id, ()), *state.known_on_drive.get(KNOWN_FILE + content.file_id, ()))
         known = part_id in just_put or content.drive in ours
         # 剛放回去、還不知道寫進去了沒有的，base 裡還沒有這一列
         written = content.sheet or base[SHEET_PARTS].get(part_id, {}).get("md5", "")
@@ -413,10 +409,11 @@ def with_folder(state: CatalogState, edition_id: str, folder_id: str) -> Catalog
 
 
 def without_folder(state: CatalogState, edition_id: str, folder_id: str) -> CatalogState:
-    """版本登記的資料夾不能用了，拿掉登記；已經換成另一個的不動"""
-    if state.rows[SHEET_EDITIONS].get(edition_id, {}).get("drive_folder_id") != folder_id:
+    """版本登記的資料夾不能用了（刪掉了，或人搬走了），拿掉登記，連同裡面的子資料夾；已經換成另一個的不動"""
+    edition = state.rows[SHEET_EDITIONS].get(edition_id)
+    if edition is None or edition["drive_folder_id"] != folder_id:
         return state
-    return _with_row(state, SHEET_EDITIONS, edition_id, drive_folder_id="")
+    return _with_row(state, SHEET_EDITIONS, edition_id, **without_drive_folder(edition, folder_id))
 
 
 def with_attempt(state: CatalogState, upload: ScoreUpload) -> CatalogState:
@@ -458,11 +455,12 @@ def with_uploaded(state: CatalogState, upload: ScoreUpload, file: DriveFile) -> 
 def without_file(state: CatalogState, upload: ScoreUpload) -> CatalogState:
     """分譜登記的檔、或要好的 ID 不能用了：拿掉登記，之後當成新的另外傳一個；已經換成另一個的不動"""
     part_id = upload.place.part_id
-    if state.rows[SHEET_PARTS].get(part_id, {}).get("drive_file_id") not in ("", upload.file_id):
+    registered = state.rows[SHEET_PARTS].get(part_id, {}).get("drive_file_id")
+    if registered not in ("", upload.file_id):
         return state
     return replace(
         _with_row(state, SHEET_PARTS, part_id, drive_file_id="", file_name=""), uploads={**state.uploads, part_id: ""},
-        known_on_drive={key: contents for key, contents in state.known_on_drive.items() if key != part_id},
+        known_on_drive=known_by_file(state.known_on_drive, part_id, registered),
     )
 
 

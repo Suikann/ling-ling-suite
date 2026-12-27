@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PARTS_PAGE
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_status import StatusKind, Why
+from core.movement_folders import COLUMN
 from core.piece_info import InfoField
 from tests.catalog_core_case import GoogleCoreTestCase, add_places
 from tests.test_catalog_thrown import ThrownCase
@@ -114,6 +115,27 @@ class TestTheirs(OwnFilesCase):
                 self.assertEqual(self.core.view.piece(self.piece.id).voices[0].md5, old)
                 self.assertEqual(self.google.drive.file(self.file_of()).md5, old)
                 self.assertEqual(self.google.drive.file(file_id), before)
+
+    def test_undoing_a_replacement_that_was_moved_out_before_it_was_written_down(self):
+        """換好了、還沒寫進試算表，人就把檔搬走（有時候接著丟掉），這時復原：留著復原之後的，不當成別處換過"""
+        for is_thrown in (False, True):
+            with self.subTest(is_thrown=is_thrown):
+                self.doCleanups()
+                self.setUp()
+                file_id, old = self.file_of(), self.voice.md5
+                self.core.put_score(self.piece.id, "", self.voice.part_id, self.new_score())
+                while self.google.drive.file(file_id).md5 == old:
+                    self.assertTrue(self.jobs.one_more())
+                self.assertEqual(self.row_of(SHEET_PARTS, id=self.voice.part_id)["md5"], old)
+                self.google.drive.move(file_id, self.google.drive.add_folder("我的譜"))
+                if is_thrown:
+                    self.google.drive.trash(file_id)
+                theirs = self.outside_library()
+                self.core.undo()
+                self.settle()
+                self.assertEqual(self.core.view.piece(self.piece.id).voices[0].md5, old)
+                self.assertEqual(self.google.drive.file(self.file_of()).md5, old)
+                self.assert_theirs_unchanged(theirs)
 
     def test_putting_a_score_where_theirs_was_removed_uploads_another(self):
         """刪掉人的那一份之後放上別的：不接回人的檔、不換它的內容"""
@@ -225,6 +247,23 @@ class TestFolderMovedOut(OwnFilesCase):
         file = drive.file(self.file_of(voice.part_id))
         self.assertEqual((file.md5, self.is_in_library(file.id)), (voice.md5, True))
         self.assertNotIn(file.parents[0], (self.row_of(SHEET_EDITIONS, id=piece.edition_id)["drive_folder_id"], *moved))
+
+    def test_two_computers_agree_on_the_movement_folders_afterwards(self):
+        """版本的資料夾搬走了、甲重建一個：裡面的樂章資料夾也不再記著，兩台不會一個拿掉、一個放回去"""
+        other = self.started("乙")
+        self.taken_away(self.home(), False, False)
+        self.core.put_score(self.piece.id, "", self.voice.part_id, self.new_score())
+        for _time in range(3):
+            for core in (other, self.core):
+                core.look()
+                self.settle()
+        cell = self.row_of(SHEET_EDITIONS, id=self.edition)[COLUMN]
+        for core in (other, self.core):
+            core.start()
+            self.settle()
+            self.assert_same_as_google(core)
+        self.assertEqual((cell, self.row_of(SHEET_EDITIONS, id=self.edition)[COLUMN]), ("", ""))
+        self.assert_theirs_unchanged(self.theirs)
 
     def test_taking_back_a_piece_whose_folder_was_moved_out(self):
         """刪掉整首之前就被人搬走的：拿回來時照舊登記，人的那些不動"""

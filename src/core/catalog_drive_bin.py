@@ -23,7 +23,7 @@ from typing import Collection, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_rows import Rows
-from core.catalog_scores import ScorePlace, same_scores, score_place, without_scores
+from core.catalog_scores import ScorePlace, known_by_file, same_scores, score_place, without_scores
 from core.catalog_state import CatalogState
 from core.drive_name_keys import Kind, NameKey
 from core.movement_folders import COLUMN, live_folders, movement_folders, without_drive_folder
@@ -249,7 +249,7 @@ def with_lost_file(state: CatalogState, task: BinTask, is_here: bool) -> Catalog
     uploads = {part_id: "" if file_id == task.key else file_id for part_id, file_id in state.uploads.items()}
     owners = [part_id for part_id, part in rows[SHEET_PARTS].items() if part["drive_file_id"] == task.key]
     for part_id in owners:
-        known.pop(part_id, None)
+        known = known_by_file(known, part_id, task.key)
         uploads.pop(part_id, None)
         if is_here:
             uploads[part_id] = ""

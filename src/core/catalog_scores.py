@@ -130,6 +130,24 @@ def same_scores(before: Rows, now: Rows) -> bool:
     )
 
 
+# 分譜不再登記的檔，在 CatalogState.known_on_drive 的鍵：後面接 Drive 檔的 ID
+KNOWN_FILE = "file/"
+
+
+def known_by_file(known: Mapping[str, Sequence[str]], part_id: str, file_id: str) -> Dict[str, Sequence[str]]:
+    """分譜不登記那個檔了（人搬走的、拿不回來的）：裡面可能是哪些內容，改以那個檔記著。試算表還登記著時讀得到它，要認得出是這台電腦換的，
+    不是別處換的
+
+    Args:
+        known: CatalogState.known_on_drive
+        part_id: 哪一份分譜
+        file_id: 原本登記的檔；沒有登記時是空字串，不另外記
+    """
+    contents = known.get(part_id, ())
+    left = {key: each for key, each in known.items() if key != part_id}
+    return {**left, KNOWN_FILE + file_id: contents} if contents and file_id else left
+
+
 class SeenContent(NamedTuple):
     """讀譜庫目錄時，一份登記的譜：哪個 Drive 檔、分譜工作表寫的內容，與 Drive 上真的是什麼"""
     file_id: str
