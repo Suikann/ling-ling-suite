@@ -47,6 +47,7 @@ class Why(Enum):
     NO_SPACE = "no_space"            # Google 雲端硬碟的空間用完了
     NO_FOLDER = "no_folder"          # 要放進去的資料夾已經不在 Google 上
     CHANGED = "changed"              # 別處也換過這份譜
+    NOT_RENAMED = "not_renamed"      # Google 上的資料夾或檔名沒有跟著改
 
 
 # 再試一次也沒有用的

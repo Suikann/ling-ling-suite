@@ -82,7 +82,7 @@ MENTIONS = {
     "known_on_drive": [lambda state, md5: replace(state, known_on_drive={"aaaaaaaaaaaaaaaa": [md5]})],
 }
 # 裡面不會有譜檔的
-OTHERS = {"locale", "name", "base", "uploads", "folders", "drive_bin", "seen", "tabs", "discarded"}
+OTHERS = {"locale", "name", "base", "uploads", "folders", "drive_bin", "seen", "tabs", "discarded", "named", "renaming"}
 
 
 class TestCleaning(CoreTestCase):

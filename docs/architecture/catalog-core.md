@@ -16,6 +16,7 @@
 | `services/catalog_sending.py` | 把改動寫進譜庫目錄 | 連線的 `lock` | `Lane.CATALOG` |
 | `services/catalog_uploads.py` | 建資料夾、把譜傳到 Drive | 連線的 `lock` | `Lane.SCORES` |
 | `services/catalog_trash.py` | 刪掉的進 Drive 垃圾桶、拿回來的從垃圾桶拿回來 | 連線的 `lock` | `Lane.SCORES` |
+| `services/catalog_renames.py` | Drive 上的資料夾與檔名跟著改 | 連線的 `lock` | `Lane.SCORES` |
 | `services/score_queue.py` | 抄譜、傳譜與垃圾桶共用的一份一份做 | 連線的 `lock` | `Lane.SCORES` |
 | `services/score_actions.py` | `CatalogCore` 的換譜、刪除與找回 | 核心的 `_lock` | 改的人那一條；向 Google 要以前的譜在 `Lane.SCORES` |
 | `services/local_catalog.py` | 這台電腦上的檔 | 沒有：`catalog.json` 只在拿著核心的 `_lock` 時寫，譜檔先寫暫名再換上去 | 呼叫的那一條 |
@@ -24,6 +25,7 @@
 | `core/catalog_taken.py`、`catalog_elsewhere.py`、`catalog_words.py` | 收進了什麼；「別處改的」要列哪幾項、怎麼寫 | 同上 | 同左 |
 | `core/catalog_unsent.py` | 要寫哪幾格、寫進去之後、還有幾處 | 同上 | 同上 |
 | `core/catalog_unsent_scores.py`、`catalog_drive_names.py` | 要傳哪幾份、怎麼放、傳到哪裡了；放在哪裡、叫什麼 | 同上 | 同上 |
+| `core/catalog_renames.py` | 哪幾個名稱跟上次對好時不同、改好之後 | 同上 | 同上 |
 | `core/catalog_undo.py`、`catalog_steps.py` | 復原與重做：比出一步、改回去；一步存成什麼樣子 | 同上 | 改的人那一條 |
 | `core/score_edits.py` | 換譜、對調、刪譜、刪曲目與版本與樂章的規則 | 由核心拿著 `_lock` 時呼叫 | 改的人那一條 |
 | `core/catalog_take_back.py`、`catalog_thrown.py` | 換掉與刪掉的：記下哪幾件、列出來、拿回來；一件存成什麼樣子 | 同上 | 同上，與背後讀進來時 |
@@ -200,6 +202,19 @@
 讀的時候 Drive 上的內容跟試算表寫的不同的，記在 `_on_drive`：舊版泠靈換檔不改試算表，送的時候也要當成 Drive 上的那個內容來比，才不會把好的蓋回舊的。
 
 還有幾處（`status.unsent`）是人看的數法：一份譜一處，一首的其他資訊加起來一處；傳不上去的與要人選的不算。
+
+### 名稱跟著改
+
+改了曲名、作曲、編曲、樂章、版本名稱、聲部名稱與順序或檔名格式之後，Drive 上的資料夾與檔名跟著改，只改名、不搬，連結不變。每個操作不必管：
+
+- 不記「要改哪些」。`rename_tasks`（`core/catalog_renames.py`）每次內容換了都拿現在該叫什麼（`core/catalog_drive_names.py` 的 `DriveNames`，沒有改到的曲目沿用算過的）跟上次對好時的比：一份譜是分譜登記的檔名，資料夾記在 `CatalogState.named`。所以復原、「改回去」、別台與試算表上改的、改到一半關掉都走同一條路
+- 這台電腦的改動寫進試算表之後才改：兩台照的是同一份，不會改過來又改回去；接連改好幾次也只改一次；兩邊改到同一格的，選好才改
+- 一首一件（`services/catalog_renames.py`）：先看 Drive 上現在叫什麼，再把不同的一個一個改。一首的看法不隨聲部數增加；要改之前先把新的名稱記進 `renaming`，回應沒收到、關掉之後才認得出是自己改的
+- 人在 Drive 上取的名稱不動：Drive 上現在叫的不是泠靈取過的就留著，之後該叫什麼又變了也一樣。打開舊的譜庫時，第一次看到的名稱就當成對好了，不會整批改名；那一首之後有改才跟著改
+- 正在傳的檔等傳完才改名。試三次還是改不了的列在 `status.not_sent`（`Why.NOT_RENAMED`，一首一個），不算還沒送完
+- 還沒傳的檔與還沒建的資料夾照傳的那一刻的名稱取，之後有變一樣跟著改；樂章的子資料夾還叫以前的名稱時就用它，不另建一個
+
+從給人看的頁收進曲名時，`services/catalog_folder_service.py` 也會改曲目資料夾的名稱（舊視窗還在用），改好的這裡看過就算對好了。
 
 ### 寫入記號
 

@@ -268,7 +268,8 @@ class StatusPanel(QWidget):
             self.close()
             self._look_at(place)
         title = ShortText(place.title or phrase("status.unlisted"))
-        voice = ShortText(place.voice or phrase("library.combined" if place.is_combined else "library.score"))
+        nameless = phrase("library.combined" if place.is_combined else "library.score") if place.part_id else ""  # 沒有的是整首的
+        voice = ShortText(place.voice or nameless)
         self._voices.append(voice)
         which = row(title, voice, None)
         which.setSpacing(look.GAP)

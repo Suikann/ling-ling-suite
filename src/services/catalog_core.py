@@ -35,12 +35,13 @@ from typing import Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional
 
 from core.catalog_answers import again_open, answered, with_reopened, without_answered
 from core.catalog_conflicts import Conflict, still_open
-from core.catalog_constants import CHANGED_ON_SHEET, CORE_SHEETS, SHEET_EDITIONS, SHEET_PARTS, STAMPS
+from core.catalog_constants import CHANGED_ON_SHEET, CORE_SHEETS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES, STAMPS
 from core.catalog_cuts import CutDraft, cut_made, still_kept, take_cut
 from core.catalog_decisions import Decision, Picked, Retyped
 from core.catalog_drive_bin import (
     bin_tasks, unseen_files, with_others_change, with_overwritten, with_own_change, without_old,
 )
+from core.catalog_drive_names import DriveNames
 from core.catalog_edits import SheetEdits
 from core.catalog_elsewhere import Elsewhere, FromPages, TakenItem, ToChoose, Unread, removal_of
 from core.catalog_elsewhere import found as found_elsewhere
@@ -48,6 +49,7 @@ from core.catalog_import import PieceImport, add_import
 from core.catalog_merge import Merged, without_base
 from core.catalog_models import WholeCatalog
 from core.catalog_reconcile import Reconciled, Tabs, reconciled
+from core.catalog_renames import rename_tasks, with_known_names
 from core.catalog_scores import SeenContent, WantedScore, as_on_drive, same_scores, seen_contents, wanted_scores, with_contents
 from core.catalog_rows import Rows
 from core.catalog_state import CatalogState, rows_of, with_discarded
@@ -70,6 +72,7 @@ from core.models import Headcount
 from core.score_edits import remove_row
 from core.voice_edits import NotThere, add_voice, move_voice, remove_voice, rename_voice, set_headcount, set_section, use_preset
 from services.catalog_mirror import CatalogMirror
+from services.catalog_renames import DriveRenames
 from services.catalog_sending import CatalogSending
 from services.catalog_trash import DriveTrash
 from services.catalog_uploads import ScoreUploads
@@ -202,6 +205,8 @@ class CatalogCore(ScoreActions):
         self._sending: Optional[CatalogSending] = None
         self._uploads: Optional[ScoreUploads] = None
         self._trash: Optional[DriveTrash] = None
+        self._renames: Optional[DriveRenames] = None
+        self._names, self._to_rename = DriveNames(), set()  # 每一首在 Drive 上該叫什麼；還要改名的是哪幾首
         self._page_counts: Dict[str, int] = {}  # 看過的譜有幾頁
         self._held = 0                   # 正在抄譜進來、還沒寫進譜庫的有幾件：這時不清譜檔
         if remote is not None and not self._read_only:
@@ -213,7 +218,8 @@ class CatalogCore(ScoreActions):
             )
             self._uploads = ScoreUploads(self._store, self._link, keeper, self._after_upload)
             self._trash = DriveTrash(self._store, self._link, keeper, self._now, self._uploading, self._tell_status)
-            for member in (self._mirror, self._sending, self._uploads, self._trash):
+            self._renames = DriveRenames(self._link, keeper, self._uploading, self._tell_status)
+            for member in (self._mirror, self._sending, self._uploads, self._trash, self._renames):
                 self._link.join(member)
             uploads = {**opened.state.uploads, **unmarked_parts(opened.state, opened.base, self._has_score)}
             self._state = replace(opened.state, uploads=still_wanted(
@@ -276,7 +282,10 @@ class CatalogCore(ScoreActions):
     def _google_status(self) -> CatalogStatus:
         """讀與抄的那一邊說的，加上還沒送的：沒傳上去的先說，再來是正在傳、正在抄"""
         status, failed = self._mirror.status, (*self._uploads.not_sent, *self._trash.not_back)
+        not_renamed = self._renames.not_renamed
         unsent = self._unsent - {(SHEET_PARTS, each.place.part_id) for each in failed}
+        unsent |= {(SHEET_PIECES, piece_id) for piece_id in self._to_rename - {each.place.piece_id for each in not_renamed}}
+        failed = (*failed, *not_renamed)
         trouble, to_choose = self._sending.trouble, len(self.elsewhere.to_choose)
         troubles = tuple(dict.fromkeys((*status.troubles, *((trouble,) if trouble else ()))))
         kind = status.kind
@@ -848,14 +857,18 @@ class CatalogCore(ScoreActions):
         self._sending.expect(has_unsent, touched)
         self._uploads.want([each for each in uploads if each.file_id not in unseen])
         self._trash.want(tasks)
+        renames = [] if self._is_held else rename_tasks(state, self._base, self._names)
+        self._to_rename = {each.piece_id for each in renames}
+        self._renames.want(renames)
 
     def _uploading(self) -> Set[str]:
         """正在傳的是哪幾個 Drive 檔"""
         return self._uploads.running_files
 
     def _after_upload(self) -> None:
-        """一份傳完了，不管成不成：等它傳完才能丟的，現在可以丟了"""
+        """一份傳完了，不管成不成：等它傳完才能丟、才能改名的，現在可以了"""
         self._trash.go_on()
+        self._renames.go_on()
         self._tell_status()
 
     @property
@@ -1026,6 +1039,7 @@ class CatalogCore(ScoreActions):
             return self._keep_read(replace(self._state, conflicts=found.both.conflicts), self._base_rows)
         tabs = {**state.tabs, **{sheet: tab for sheet, tab in tabs.items() if tab and sheet in CORE_SHEETS}}
         state = replace(with_merged(state, both.rows, both.base, self._has_score), sent={}, conflicts=both.conflicts, tabs=tabs)
+        state = with_known_names(self._state, state, both.base, self._names)
         return self._keep_read(with_others_change(self._state, state, self._base_rows), both.base)
 
     # --- 傳到 Drive 的 ---

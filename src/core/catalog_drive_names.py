@@ -112,6 +112,12 @@ def drive_names(state: CatalogState, wanted: Sequence[str]) -> Dict[str, str]:
     return {part_id: names.get(file_key(part_id)) or _lone_name(parts[part_id], template, state.locale) for part_id in wanted}
 
 
+def piece_names(rows: Rows, locale: str, piece_id: str) -> Mapping[str, str]:
+    """一首的資料夾與每一份譜現在該叫什麼，同 DriveNames.of；已經不在的是空的"""
+    used = _grouped(rows, locale, file_format(rows), (piece_id,)).get(piece_id)
+    return _names(used) if used is not None else {}
+
+
 def drive_subfolder(rows: Rows, part: Row) -> str:
     """一份譜放在版本資料夾裡的哪個子資料夾：有樂章的一個樂章一個；整首的是空字串"""
     row = rows[SHEET_MOVEMENTS].get(part["movement_id"])

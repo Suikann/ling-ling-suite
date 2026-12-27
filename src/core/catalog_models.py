@@ -7,7 +7,7 @@
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Dict, Generic, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union
 
-from core.catalog_constants import CATALOG_TRUE_VALUES, DEPOSIT_PENDING
+from core.catalog_constants import CATALOG_TRUE_VALUES, DEPOSIT_PENDING, DRIVE_FOLDER_MIME
 from core.catalog_errors import CatalogError
 from core.models import Headcount
 from core.voice_names import voice_key
@@ -304,6 +304,11 @@ class DriveFile:
     head_revision: str = ""
     trashed: bool = False
     modified: str = ""
+
+    @property
+    def is_folder(self) -> bool:
+        """是資料夾"""
+        return self.mime_type == DRIVE_FOLDER_MIME
 
 
 @dataclass(frozen=True)

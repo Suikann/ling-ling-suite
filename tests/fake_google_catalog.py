@@ -811,6 +811,7 @@ class FakeDrive:
         self._copies = 0
         # 第幾次丟進垃圾桶要丟出的錯誤（fail_trash）與已經丟了幾次
         self._trash_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
+        self.fail_renames: Optional[CatalogErrorKind] = None  # 改名一律這樣失敗
         self._trashings = 0
         # 下載時內容壞掉的檔（corrupt_downloads）
         self._corrupt: set = set()
@@ -1017,6 +1018,8 @@ class FakeDrive:
         def handle():
             """確認檔案與目標資料夾存在後改名、搬移"""
             item = self._item(file_id)
+            if name and self.fail_renames is not None:
+                raise CatalogError(self.fail_renames, "cannot rename")
             if add_parent and _real_id(add_parent) != ROOT:
                 self._item(add_parent)
             self._relocate(item, name, add_parent, remove_parents)

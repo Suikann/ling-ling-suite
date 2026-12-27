@@ -75,7 +75,7 @@ import uuid
 from collections import deque
 from dataclasses import replace
 from types import MappingProxyType
-from typing import Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union
+from typing import Callable, Collection, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union
 
 from core.catalog_columns import SheetTrouble, SheetTroubleKind, room_for_columns, with_room
 from core.catalog_constants import (
@@ -156,6 +156,8 @@ _NESTED_TRASH = 5
 _QUOTA_SECONDS = 60
 _QUOTA_WAITS = 5
 # 建到一半的譜庫目錄的名稱（PendingCatalog）：還沒放好、沒取好名稱，不當成一個譜庫
+# 一次問幾個資料夾裡有什麼（contents_of）：查詢的長度有上限
+_FOLDERS_AT_ONCE = 20
 _DRAFT_NAME = re.compile(r".* [0-9a-f]{32}")
 
 # 看過的試算表：Drive ID →（那時是什麼時候改過的，有幾首曲目；不是譜庫目錄時為 None）
@@ -2103,6 +2105,22 @@ class CatalogService:
         """
         return self._children(folder_id, f"mimeType = {drive_literal(DRIVE_FOLDER_MIME)}")
 
+    def contents_of(self, folder_ids: Iterable[str]) -> Dict[str, List[DriveFile]]:
+        """幾個 Drive 資料夾裡各有什麼（不含垃圾桶裡的），每 _FOLDERS_AT_ONCE 個資料夾一次查詢；沒有給資料夾時不問
+
+        Raises:
+            CatalogError: 讀不到
+        """
+        wanted = list(dict.fromkeys(folder_ids))
+        found: Dict[str, List[DriveFile]] = {folder_id: [] for folder_id in wanted}
+        for start in range(0, len(wanted), _FOLDERS_AT_ONCE):
+            listed = " or ".join(f"{drive_literal(each)} in parents" for each in wanted[start:start + _FOLDERS_AT_ONCE])
+            for file in self._list_files(f"({listed}) and trashed = false"):
+                for parent in file.parents:
+                    if parent in found:
+                        found[parent].append(file)
+        return found
+
     def shared_folders(self) -> List[DriveFile]:
         """列出別人分享給譜庫帳號的資料夾（Drive 的「與我共用」，依名稱排序，不含垃圾桶裡的；共用雲端硬碟不算）
 
@@ -2393,6 +2411,38 @@ class CatalogService:
             renames.error = error
         return renames
 
+    def known_scores_folder(self) -> str:
+        """社團設定記著的「樂譜」的 Drive ID，不看它還在不在；沒有記時是空字串
+
+        Raises:
+            CatalogError: 讀不到
+        """
+        return self._club_settings_with()[0].get(CLUB_SETTING_SCORES_FOLDER, "")
+
+    def piece_folder(self, folder_ids: Sequence[str], scores: str, taken: Collection[str]) -> Optional[DriveFile]:
+        """一首的曲目資料夾：版本的資料夾所在的那一個（piece_folder_of），只有一個版本時就是版本的資料夾；認不出來時為 None
+
+        Args:
+            folder_ids: 每個版本的資料夾
+            scores: 「樂譜」的 Drive ID（known_scores_folder）
+            taken: 譜庫裡各版本記的資料夾 ID
+
+        Raises:
+            CatalogError: 讀不到
+        """
+        folders = [each for each in map(self._live_file, folder_ids) if each is not None]
+        above = self._folder_above(folders, scores, taken)
+        return above or (folders[0] if len(folder_ids) == 1 and folders else None)
+
+    def _folder_above(self, folders: Sequence[DriveFile], scores: str, taken: Collection[str]) -> Optional[DriveFile]:
+        """版本的資料夾所在、在「樂譜」裡的曲目資料夾；沒有時為 None"""
+        parents: Dict[str, DriveFile] = {}
+        for parent in dict.fromkeys(parent for folder in folders for parent in folder.parents if scores and parent != scores):
+            found = self._live_file(parent)
+            if found is not None:
+                parents[parent] = found
+        return parents.get(piece_folder_of(folders, scores, parents, taken)) if parents else None
+
     def _follow(self, follow: FolderFollow) -> bool:
         """改一組資料夾的名稱：Drive 上名稱是 follow.old 其中一個的改成 follow.new；回傳有沒有改到
 
@@ -2401,17 +2451,8 @@ class CatalogService:
         renamed = False
         folders = [f for f in (self._live_file(folder_id) for folder_id in follow.folder_ids) if f is not None]
         if follow.piece and folders:
-            scores = self._club_settings_with()[0].get(CLUB_SETTING_SCORES_FOLDER, "")
-            parents: Dict[str, DriveFile] = {}
-            for folder in folders:
-                for parent in folder.parents:
-                    if scores and parent != scores and parent not in parents:
-                        found = self._live_file(parent)
-                        if found is not None:
-                            parents[parent] = found
-            piece_folder = piece_folder_of(folders, scores, parents, follow.taken) if scores else ""
-            if piece_folder:
-                folders = [parents[piece_folder]]
+            above = self._folder_above(folders, self.known_scores_folder(), follow.taken)
+            folders = [above] if above is not None else folders
         for folder in folders:
             if folder.name in follow.old and folder.name != follow.new:
                 self.rename_file(folder.id, follow.new)
@@ -2760,11 +2801,20 @@ class CatalogService:
             locale, ids,
         )
 
-    def place_subfolder(self, folder_id: str, name: str, reserved_id: str) -> str:
-        """資料夾裡叫這個名稱的子資料夾（不分大小寫）的 ID；沒有時以預先要到的 reserved_id 建立"""
-        key = folder_key((name,))
-        found = next((each for each in self.subfolders(folder_id) if folder_key((each.name,)) == key), None)
-        return found.id if found else self.create_folder(name, folder_id, reserved_id).id
+    def place_subfolder(
+        self, folder_id: str, name: str, reserved_id: str, is_same: Callable[[str], bool] = lambda _name: False,
+    ) -> DriveFile:
+        """資料夾裡叫這個名稱的子資料夾（不分大小寫）；沒有時是以前叫別的名稱的那一個，也沒有才以預先要到的 reserved_id 建立
+
+        Args:
+            folder_id: 在哪個資料夾裡
+            name: 現在該叫什麼
+            reserved_id: 要建時用的 ID
+            is_same: 這個名稱是不是同一個資料夾以前的
+        """
+        key, folders = folder_key((name,)), self.subfolders(folder_id)
+        found = next((each for each in folders if folder_key((each.name,)) == key), None)
+        return found or next((each for each in folders if is_same(each.name)), None) or self.create_folder(name, folder_id, reserved_id)
 
     def _place_edition_folder(
         self, scores: str, root_folder_id: str, piece: Piece, edition: Edition, editions: Sequence[Edition],

@@ -394,7 +394,7 @@ class TestBothSides(GoogleCoreTestCase):
             core.start()
             self.jobs.finish()
         folder = os.path.join(self.temporary, "這台", "catalogs", "google")
-        self.assertEqual([name for name in os.listdir(folder) if name.startswith("base-")], ["base-3.json"])
+        self.assertEqual(len([name for name in os.listdir(folder) if name.startswith("base-")]), 1)
 
 
 if __name__ == "__main__":

@@ -18,8 +18,10 @@ from functools import partial
 from typing import Callable, Dict, List, Optional, Protocol, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS
+from core.catalog_drive_names import movement_key, piece_names
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
+from core.catalog_renames import folder_names, ours, plain_folder, with_names_tried, with_new_folders
 from core.catalog_state import CatalogState
 from core.catalog_status import LackingScore, Why
 from core.catalog_unsent_scores import (
@@ -157,7 +159,7 @@ class ScoreUploads:
                 self._reserve(turn, service, todo)
                 for edition_id in dict.fromkeys(each.edition_id for each in todo if not each.is_registered and not each.folder_id):
                     self._make_edition_folder(turn, service, edition_id)
-                self._make_subfolders(service, todo)
+                self._make_subfolders(turn, service, todo)
             with self._lock:
                 left = {each.key for each in self._waiting() if not self._is_ready(each)}
             for each in todo:
@@ -220,28 +222,45 @@ class ScoreUploads:
         self._keeper.change(partial(with_ids, **reserved), turn)
 
     def _make_edition_folder(self, turn: Turn, service: CatalogService, edition_id: str) -> None:
-        """建一個版本的資料夾並記下；上一次其實建好了時取那一個"""
+        """建一個版本的資料夾並記下，連同叫什麼；上一次其實建好了時取那一個"""
         state = self._keeper.state
         if state.rows[SHEET_EDITIONS].get(edition_id, {"drive_folder_id": "gone"})["drive_folder_id"]:
             return  # 已經不在譜庫，或別台電腦建好了
         self._scores = self._scores or service.scores_home(state.folders[_SCORES])
         own, piece = (state.folders[key] for key in folder_keys(edition_id))
+        names = folder_names(piece_names(state.rows, state.locale, state.rows[SHEET_EDITIONS][edition_id]["piece_id"]))
+        self._keeper.change(partial(with_names_tried, names=names), turn)
         folder_id = service.place_edition(
             self._scores, edition_id, state.tables(), state.locale, EditionFolderIds(piece=piece, edition=own),
         )
         self._keep_folder(turn, folder_id)
-        self._keeper.change(partial(with_folder, edition_id=edition_id, folder_id=folder_id), turn)
+        self._keeper.change(
+            lambda now: with_new_folders(with_folder(now, edition_id=edition_id, folder_id=folder_id), names), turn,
+        )
 
-    def _make_subfolders(self, service: CatalogService, todo: Sequence[ScoreUpload]) -> None:
-        """樂章的子資料夾：已經有同名的就用它"""
-        for each in self._now(todo):  # 版本的資料夾剛建好，要看新的
-            if each.is_registered or not (each.movement_folder and each.folder_id):
-                continue
-            spot = (each.folder_id, each.movement_folder)
-            if spot not in self._subfolders:
-                found = service.place_subfolder(*spot, self._subfolder_ids[(each.edition_id, each.movement_folder)])
-                with self._lock:
-                    self._subfolders[spot] = found
+    def _make_subfolders(self, turn: Turn, service: CatalogService, todo: Sequence[ScoreUpload]) -> None:
+        """樂章的子資料夾：已經有同名的，或還叫以前的名稱的就用它"""
+        wanted = {
+            (each.folder_id, each.movement_folder): each for each in self._now(todo)  # 版本的資料夾剛建好，要看新的
+            if not each.is_registered and each.movement_folder and each.folder_id
+        }
+        missing = {spot: each for spot, each in wanted.items() if spot not in self._subfolders}
+        if not missing:
+            return
+        keys = {spot: movement_key(each.edition_id, each.place.movement_id) for spot, each in missing.items()}
+        self._keeper.change(partial(with_names_tried, names={key: spot[1] for spot, key in keys.items()}), turn)
+        state, made = self._keeper.state, {}
+        for spot, each in missing.items():
+            key = keys[spot]
+            folder = service.place_subfolder(
+                *spot, self._subfolder_ids[(each.edition_id, each.movement_folder)],
+                lambda name, key=key: plain_folder(key, name) in ours(state, key),
+            )
+            with self._lock:
+                self._subfolders[spot] = folder.id
+            if folder.name == spot[1]:
+                made[key] = folder.name
+        self._keeper.change(partial(with_new_folders, names=made), turn)
 
     # --- 傳 ---
 

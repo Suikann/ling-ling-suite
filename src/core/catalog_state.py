@@ -41,6 +41,7 @@ FORMAT = 1
 _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY = "format", "locale", "rows", "name", "base"
 _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY, _CONFLICTS_KEY = "uploads", "folders", "sent", "known_on_drive", "conflicts"
 _STEPS_KEY, _UNDONE_KEY, _THROWN_KEY, _BIN_KEY, _CUTS_KEY = "steps", "undone", "thrown", "drive_bin", "cuts"
+_NAMED_KEY, _RENAMING_KEY = "named", "renaming"
 _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY = "taken", "seen", "tabs", "discarded"
 # known_on_drive 以前叫 put，只有還沒發行的版本寫過，不讀
 
@@ -74,6 +75,8 @@ class CatalogState:
         cuts: 在這台電腦切過的，依先後，留 30 天（core/catalog_cuts.py）
         thrown: 換掉與刪掉的，留 30 天（core/catalog_take_back.py）
         drive_bin: 要丟進 Drive 垃圾桶的檔與資料夾 → 什麼時候丟的；還沒丟、要看一下的是空字串（core/catalog_drive_bin.py）
+        named: 資料夾與檔上次對好時該叫什麼（core/catalog_renames.py）；檔名跟登記的一樣的不記
+        renaming: 要取的名稱，還不知道 Drive 上改成了沒有
     """
     locale: str
     rows: Rows
@@ -93,6 +96,8 @@ class CatalogState:
     cuts: Tuple[Cut, ...] = ()
     thrown: Tuple[Thrown, ...] = ()
     drive_bin: Mapping[str, str] = field(default_factory=dict)
+    named: Mapping[str, str] = field(default_factory=dict)
+    renaming: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
     @classmethod
     def empty(cls, locale: str) -> "CatalogState":
@@ -170,7 +175,7 @@ def _packed_rest(state: CatalogState) -> Dict[str, Any]:
     return {
         _FORMAT_KEY: FORMAT, _LOCALE_KEY: state.locale, _NAME_KEY: state.name, _BASE_KEY: state.base,
         _UPLOADS_KEY: state.uploads, _FOLDERS_KEY: state.folders, _SENT_KEY: state.sent, _KNOWN_KEY: state.known_on_drive,
-        _BIN_KEY: state.drive_bin,
+        _BIN_KEY: state.drive_bin, _NAMED_KEY: state.named, _RENAMING_KEY: state.renaming,
         _CONFLICTS_KEY: [packed_conflict(each) for each in state.conflicts],
         # 別台電腦改的只記到關掉為止，不然會一直長
         _TAKEN_KEY: packed_step(state.taken.on_sheet), _SEEN_KEY: sorted(state.seen), _TABS_KEY: state.tabs,
@@ -250,6 +255,7 @@ def unpacked(data: Any) -> CatalogState:
     _check_known(data, (
         _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY, _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY,
         _CONFLICTS_KEY, _STEPS_KEY, _UNDONE_KEY, _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY, _CUTS_KEY, _THROWN_KEY, _BIN_KEY,
+        _NAMED_KEY, _RENAMING_KEY,
     ))
     locale, stored = data.get(_LOCALE_KEY), data.get(_ROWS_KEY)
     name, base = data.get(_NAME_KEY, ""), data.get(_BASE_KEY, "")
@@ -263,16 +269,13 @@ def unpacked(data: Any) -> CatalogState:
     _check_known(sent, CORE_SHEETS)
     for sheet, partial in sent.items():
         _check_rows(sheet, partial)
-    put = data.get(_KNOWN_KEY, {})
-    if not isinstance(put, dict) or not all(isinstance(contents, list) for contents in put.values()):
-        raise ValueError("unreadable known_on_drive")
     return CatalogState(
-        locale, rows, name, base, _texts(data, _UPLOADS_KEY), _texts(data, _FOLDERS_KEY), sent, put,
+        locale, rows, name, base, _texts(data, _UPLOADS_KEY), _texts(data, _FOLDERS_KEY), sent, _lists(data, _KNOWN_KEY),
         _unpacked_conflicts(data.get(_CONFLICTS_KEY, [])), _listed(data, _STEPS_KEY, unpacked_step),
         _listed(data, _UNDONE_KEY, unpacked_step),
         Taken(*_listed({_TAKEN_KEY: [data[_TAKEN_KEY]] if _TAKEN_KEY in data else []}, _TAKEN_KEY, unpacked_step)), _seen(data),
         _texts(data, _TABS_KEY), _discarded(data), _unpacked_cuts(data.get(_CUTS_KEY, [])),
-        _listed(data, _THROWN_KEY, unpacked_thrown), _texts(data, _BIN_KEY),
+        _listed(data, _THROWN_KEY, unpacked_thrown), _texts(data, _BIN_KEY), _texts(data, _NAMED_KEY), _lists(data, _RENAMING_KEY),
     )
 
 
@@ -327,6 +330,14 @@ def _unpacked_conflicts(stored: Any) -> Tuple[Conflict, ...]:
         return tuple(unpacked_conflict(each) for each in stored)
     except NewerConflict as error:
         raise NewerCatalog(str(error)) from error
+
+
+def _lists(data: Mapping[str, Any], key: str) -> Dict[str, List[str]]:
+    """值都是一串文字的一個對照；沒有寫的是空的"""
+    found = data.get(key, {})
+    if not isinstance(found, dict) or not all(isinstance(value, list) for value in found.values()):
+        raise ValueError(f"unreadable {key}")
+    return found
 
 
 def _texts(data: Mapping[str, Any], key: str) -> Dict[str, str]:
