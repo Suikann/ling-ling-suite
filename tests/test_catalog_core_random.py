@@ -402,11 +402,12 @@ class Computer:
             self._do(lambda: self.core.set_voice_language(language))
 
     def set_instrument(self, step: int) -> None:
-        """改一種樂器的全名、英文，或譜上的寫法；各做各的時候各改各的樂器，寫法裡留著原本的全名，才不會動到別人的聲部"""
+        """改一種樂器的全名、英文，或譜上的寫法；各做各的時候各改各的樂器，寫法裡留著原本的全名，才不會動到別人的聲部。
+        名稱裡不寫「第」：check_drive 以它認出匯入的那幾首"""
         name, field = self._chance.choice(self._instruments), self._chance.choice(list(InstrumentField))
         text = {
-            InstrumentField.NAME: self._chance.choice((name, f"{self.name}第{step}琴")), InstrumentField.ENGLISH: f"{self.name}{step}E",
-            InstrumentField.ALIASES: f"{self.name}第{step}種寫法" + (f"、{name}" if not self.shares or self._chance.random() < 0.7 else ""),
+            InstrumentField.NAME: self._chance.choice((name, f"{self.name}{step}琴")), InstrumentField.ENGLISH: f"{self.name}{step}E",
+            InstrumentField.ALIASES: f"{self.name}{step}種寫法" + (f"、{name}" if not self.shares or self._chance.random() < 0.7 else ""),
         }[field]
         try:
             self._do(lambda: self.core.set_instrument(name, field, text))
