@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from core.catalog_constants import (
     CLUB_SETTING_FILE_NAMES, CLUB_SETTING_PUBLISHING_PLATFORM, CLUB_SETTING_SCORES_FOLDER, SHEET_CLUB_SETTINGS,
 )
+from core.catalog_errors import CatalogErrorKind
 from core.catalog_steps import Area, Spot
 from core.club_settings import BadFormat
 from core.file_name_format import DEFAULT_FORMAT, FormatProblem
@@ -99,6 +100,25 @@ class TestOnGoogle(GoogleCoreTestCase):
         self.jobs.advance(60)
         self.assertEqual(core.view.file_format, other.view.file_format)
         self.assertEqual(self.settings()[CLUB_SETTING_FILE_NAMES], core.view.file_format)
+
+    def test_undone_before_the_answer_came(self):
+        for is_first in (True, False):
+            with self.subTest(is_first=is_first):
+                self.setUp()
+                core = self.started()
+                before = DEFAULT_FORMAT
+                if not is_first:
+                    core.set_file_format("{聲部}")
+                    self.jobs.advance(60)
+                    before = "{聲部}"
+                core.set_file_format(SHORT)
+                self.sheets.fail_write(1, CatalogErrorKind.OFFLINE, applied=True)
+                self.jobs.advance(4)
+                self.assertEqual(self.settings()[CLUB_SETTING_FILE_NAMES], SHORT)
+                core.undo()
+                self.jobs.advance(120)
+                self.assertEqual((core.view.file_format, core.status.to_choose, core.status.unsent), (before, 0, 0))
+                self.assertEqual(self.settings().get(CLUB_SETTING_FILE_NAMES, DEFAULT_FORMAT), before)
 
     def test_the_settings_the_core_does_not_keep_are_never_touched(self):
         self.write_setting(CLUB_SETTING_PUBLISHING_PLATFORM, "華夏國樂社")

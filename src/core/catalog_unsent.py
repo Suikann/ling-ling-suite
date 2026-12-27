@@ -18,7 +18,8 @@ from typing import AbstractSet, Dict, FrozenSet, Mapping, Sequence, Set
 
 from core.catalog_conflicts import Conflict, Place, undecided
 from core.catalog_constants import (
-    FILLED_COLUMNS, REGISTER, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES, STAMPS,
+    FILLED_COLUMNS, REGISTER, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
+    STAMPS,
 )
 from core.catalog_merge import Merged, merged, ordering
 from core.catalog_owners import owner_of
