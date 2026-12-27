@@ -56,3 +56,11 @@ def read_models(rows: Sequence[Sequence[str]], sheet: str, model_class: Type[T])
 def read_records(rows: Sequence[Sequence[str]], sheet: str) -> List[Dict[str, str]]:
     """把工作表讀到的列轉成欄位名稱對值；標題列與空列略過"""
     return [record for _, record in numbered_records(rows, sheet)]
+
+
+def shared(rows: Rows, others: Rows) -> Rows:
+    """跟 rows 一樣的另一份，內容跟 others 相同的列換成 others 的那一個：之後比兩份時，不必一格一格看"""
+    return {
+        sheet: {row_id: other if (other := others[sheet].get(row_id)) == row else row for row_id, row in found.items()}
+        for sheet, found in rows.items()
+    }

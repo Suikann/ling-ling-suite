@@ -31,7 +31,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
-from typing import Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
+from typing import Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, TypeVar
 
 from core.catalog_answers import again_open, answered, with_reopened, without_answered
 from core.catalog_conflicts import Conflict, still_open
@@ -46,7 +46,7 @@ from core.catalog_merge import Merged, without_base
 from core.catalog_models import WholeCatalog
 from core.catalog_reconcile import Reconciled, Tabs, reconciled
 from core.catalog_removal import remove_row
-from core.catalog_scores import SeenContent, as_on_drive, seen_contents, wanted_scores, with_contents
+from core.catalog_scores import SeenContent, WantedScore, as_on_drive, same_scores, seen_contents, wanted_scores, with_contents
 from core.catalog_rows import Rows
 from core.catalog_state import CatalogState, rows_of, with_discarded
 from core.catalog_status import CatalogStatus, StatusKind, Why
@@ -121,6 +121,12 @@ class _Unfinished:
     turns: int = -1
 
 
+class _Wanted(NamedTuple):
+    """這台電腦該有的譜，與照哪一份內容算的"""
+    rows: Rows
+    scores: Sequence[WantedScore]
+
+
 @dataclass(frozen=True)
 class _Delivery:
     """送一次：跟 Google 上的合好的、要寫哪幾格，與寫之前 Google 上的"""
@@ -177,6 +183,7 @@ class CatalogCore:
         self._on_drive: Mapping[str, SeenContent] = {}   # 登記的每一份譜，試算表寫的內容與 Drive 上真的是什麼
         self._just_put: Set[str] = set()  # 這次讀譜庫目錄以來，這台電腦換過內容的分譜
         self._unsent: Set[Tuple[str, str]] = set()
+        self._wanted: Optional[_Wanted] = None    # 這台電腦該有的譜；還沒算過時為 None
         self._link: Optional[GoogleLink] = None
         self._mirror: Optional[CatalogMirror] = None
         self._sending: Optional[CatalogSending] = None
@@ -734,7 +741,7 @@ class CatalogCore:
         """
         base = self._base if base is None else base
         state = self._signed(state, base)
-        view = CatalogView(state)
+        view = CatalogView(state, self._view)
         if base is self._base:
             self._store.save(state)
         else:
@@ -747,10 +754,10 @@ class CatalogCore:
     def _signed(self, state: CatalogState, base: Optional[Rows]) -> CatalogState:
         """人改了之後的內容：改過的列記下什麼時候、在哪台電腦改的，新放的譜記下要傳；base 是上次同步時的樣子"""
         stamp = dict(zip(STAMPS, (self._now().isoformat(timespec="seconds"), self._device)))
-        rows: Dict[str, Dict[str, Mapping[str, str]]] = {}
+        rows: Dict[str, Mapping[str, Mapping[str, str]]] = {}
         for sheet, found in state.rows.items():
             before = self._state.rows[sheet]
-            rows[sheet] = {
+            rows[sheet] = found if found is before else {
                 row_id: before[row_id] if row == before.get(row_id) else {**row, **stamp} if STAMPS[0] in row else row
                 for row_id, row in found.items()
             }
@@ -774,7 +781,9 @@ class CatalogCore:
         if self._mirror is None:
             return
         state = self._state
-        self._mirror.want(wanted_scores(state))
+        if self._wanted is None or not same_scores(self._wanted.rows, state.rows):
+            self._wanted = _Wanted(state.rows, wanted_scores(state, self._wanted.scores if self._wanted else ()))
+        self._mirror.want(self._wanted.scores)
         sheet = unsent_places(self._base_rows, state.rows, state.conflicts, held_parts(state), state.sent)
         uploads = wanted_uploads(state, self._base)
         self._unsent = sheet | {(SHEET_PARTS, each.place.part_id) for each in uploads}
@@ -996,7 +1005,7 @@ class CatalogCore:
             self._look_over()
             return False
         is_same = state.rows == self._state.rows
-        view = self._view if is_same and state.locale == self._state.locale else CatalogView(state)
+        view = self._view if is_same and state.locale == self._state.locale else CatalogView(state, self._view)
         if state.base and base == self._base:
             self._store.save(state)
         else:

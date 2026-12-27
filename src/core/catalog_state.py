@@ -15,8 +15,10 @@
     state = state.with_tables({sheet: batch.result(sheet) for sheet in NUMBERED_SHEETS})
     unpacked(packed(state)) == state
 """
+import json
 from dataclasses import asdict, dataclass, field, replace
-from typing import Any, Collection, Dict, FrozenSet, Iterable, List, Mapping, Sequence, Set, Tuple
+from operator import is_
+from typing import Any, Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Conflict, NewerConflict, packed_conflict, unpacked_conflict
 from core.catalog_constants import NUMBERED_SHEETS, SHEET_HEADERS, SHEET_PARTS
@@ -24,7 +26,7 @@ from core.catalog_cuts import CUT_KEYS, Cut, packed_cut, unpacked_cut
 from core.catalog_decisions import PageSpot
 from core.catalog_headers import header_row
 from core.catalog_numbering import is_numbered
-from core.catalog_rows import Rows, read_records
+from core.catalog_rows import Row, Rows, read_records
 from core.catalog_steps import NewerStep, Step, packed_step, unpacked_step
 from core.catalog_take_in_report import DiscardedCell
 from core.catalog_taken import Taken
@@ -99,8 +101,8 @@ class CatalogState:
         }
 
     def with_tables(self, tables: Mapping[str, Sequence[Sequence[str]]]) -> "CatalogState":
-        """列換成 tables、其他照舊的另一份；給的是 NUMBERED_SHEETS 每一張的全部（含標題列）"""
-        return replace(self, rows=rows_of(tables))
+        """列換成 tables、其他照舊的另一份；給的是 NUMBERED_SHEETS 每一張的全部（含標題列）。沒有改到的列與工作表沿用原本那一份"""
+        return replace(self, rows={sheet: _reread(sheet, tables[sheet], self.rows[sheet]) for sheet in NUMBERED_SHEETS})
 
     def scores(self) -> Set[str]:
         """用到的譜檔（內容的 MD5），連同復原、重做與「改回去」拿得回來的，與再改切法要用的合併譜；不在裡面的才能刪"""
@@ -124,27 +126,94 @@ def rows_of(tables: Mapping[str, Sequence[Sequence[str]]]) -> Rows:
     }
 
 
+def _reread(sheet: str, lines: Sequence[Sequence[str]], before: Mapping[str, Row]) -> Mapping[str, Row]:
+    """一張工作表的列（含標題列）換成內容的形狀，跟 rows_of 一樣，只是沒有改到的不必重讀
+
+    Args:
+        sheet: 工作表
+        lines: 改之後的列
+        before: 改之前的
+    """
+    found: Dict[str, Row] = {}
+    for line in lines[1:]:
+        row = before.get(line[0]) if line else None
+        if row is None or list(row.values()) != line:
+            row = next(iter(read_records([lines[0], line], sheet)), None)
+        if row is not None and is_numbered(row["id"]):
+            found.setdefault(row["id"], row)
+    return before if len(found) == len(before) and all(map(is_, found.values(), before.values())) else found
+
+
 def packed(state: CatalogState) -> Dict[str, Any]:
     """換成可以存成 JSON 的樣子；空白的欄不寫，檔案小很多"""
+    return {
+        **_packed_rest(state),
+        _STEPS_KEY: [packed_step(step) for step in state.steps], _UNDONE_KEY: [packed_step(step) for step in state.undone],
+        _ROWS_KEY: _packed_rows(state.rows),
+    }
+
+
+def _packed_rest(state: CatalogState) -> Dict[str, Any]:
+    """每一列與每一步以外的；都很小"""
     return {
         _FORMAT_KEY: FORMAT, _LOCALE_KEY: state.locale, _NAME_KEY: state.name, _BASE_KEY: state.base,
         _UPLOADS_KEY: state.uploads, _FOLDERS_KEY: state.folders, _SENT_KEY: state.sent, _KNOWN_KEY: state.known_on_drive,
         _CONFLICTS_KEY: [packed_conflict(each) for each in state.conflicts],
-        _STEPS_KEY: [packed_step(step) for step in state.steps], _UNDONE_KEY: [packed_step(step) for step in state.undone],
         # 別台電腦改的只記到關掉為止，不然會一直長
         _TAKEN_KEY: packed_step(state.taken.on_sheet), _SEEN_KEY: sorted(state.seen), _TABS_KEY: state.tabs,
         _DISCARDED_KEY: [[asdict(each.spot), each.typed, each.old] for each in state.discarded],
         _CUTS_KEY: [packed_cut(cut) for cut in state.cuts],
-        _ROWS_KEY: _packed_rows(state.rows),
     }
 
 
 def _packed_rows(rows: Rows) -> Rows:
     """空白的欄不寫"""
-    return {
-        sheet: {row_id: {key: value for key, value in row.items() if value} for row_id, row in found.items()}
-        for sheet, found in rows.items()
-    }
+    return {sheet: {row_id: _packed_row(row) for row_id, row in found.items()} for sheet, found in rows.items()}
+
+
+def _packed_row(row: Row) -> Row:
+    """空白的欄不寫"""
+    return {key: value for key, value in row.items() if value}
+
+
+class Writer:
+    """一次一次把同一個譜庫寫成 JSON：沒有改到的列與每一步沿用上次寫的文字，大的譜庫改一格也很快"""
+
+    def __init__(self):
+        """還沒寫過；第一次要寫全部，之後才快"""
+        self._known: Dict[int, Tuple[Any, str]] = {}  # id(列或一步) → 它（留著才不會有別的用到同一個 id）與寫好的文字
+
+    def text(self, state: CatalogState) -> str:
+        """packed 寫成 JSON"""
+        known, now = self._known, {}
+
+        def written(each: Any, text: Callable[[Any], str]) -> str:
+            """一列或一步"""
+            found = now[id(each)] = known.get(id(each)) or (each, text(each))
+            return found[1]
+        parts = [f"{as_json(key)}:{as_json(value)}" for key, value in _packed_rest(state).items()]
+        for key, steps in ((_STEPS_KEY, state.steps), (_UNDONE_KEY, state.undone)):
+            parts.append(f"{as_json(key)}:[{','.join([written(step, _step_text) for step in steps])}]")
+        sheets = [
+            f"{as_json(sheet)}:{{{','.join([written(row, _row_text) for row in rows.values()])}}}" for sheet, rows in state.rows.items()
+        ]
+        self._known = now
+        return f"{{{','.join(parts)},{as_json(_ROWS_KEY)}:{{{','.join(sheets)}}}}}"
+
+
+def _step_text(step: Step) -> str:
+    """一步寫成 JSON"""
+    return as_json(packed_step(step))
+
+
+def _row_text(row: Row) -> str:
+    """一列寫成 JSON，連同它的編號"""
+    return f"{as_json(row['id'])}:{as_json(_packed_row(row))}"
+
+
+def as_json(value: Any) -> str:
+    """寫成 JSON，不排版"""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def unpacked(data: Any) -> CatalogState:

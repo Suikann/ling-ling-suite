@@ -24,11 +24,12 @@ import os
 import re
 import uuid
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Iterator, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_cuts import CutDraft, packed_draft, unpacked_draft
-from core.catalog_rows import Rows
-from core.catalog_state import CatalogState, NewerCatalog, packed, unpacked
+from core.catalog_rows import Rows, shared
+from core.catalog_state import CatalogState, NewerCatalog, Writer, as_json, packed, unpacked
 from core.catalog_trouble import Trouble, TroubleKind
 from core.constants import PDF_EXTENSION
 from core.filename import numbered
@@ -85,7 +86,7 @@ class LocalCatalog:
             folder: 這個譜庫的資料夾；還沒有時第一次寫入才建
             files: 檔案服務
         """
-        self._files = files
+        self._files, self._writer = files, Writer()
         self._folder = folder
         self._content = os.path.join(folder, _CONTENT)
         self._cutting = os.path.join(folder, _CUTTING)
@@ -106,7 +107,9 @@ class LocalCatalog:
         self._files.discard_directory(self._incoming)
         self._files.remove_atomic_residue(self._content)
         self._remove_old_bases(state.base)
-        return OpenedLocal(state, trouble, importing, self._read_base(state.base), self._read_drafts())
+        base = self._read_base(state.base)
+        self._writer.text(state)  # 先寫過一次，打開之後第一次改動也快
+        return OpenedLocal(state, trouble, importing, None if base is None else shared(base, state.rows), self._read_drafts())
 
     def save(self, state: CatalogState) -> None:
         """寫下整份內容：磁碟上只會是完整的舊版或新版
@@ -114,7 +117,7 @@ class LocalCatalog:
         Raises:
             OSError: 寫不進去，原本的還在
         """
-        self._files.write_text_atomic(self._content, json.dumps(packed(state), ensure_ascii=False, separators=(",", ":")))
+        self._files.write_text_atomic(self._content, self._writer.text(state))
 
     def save_read(self, state: CatalogState, base: Rows) -> CatalogState:
         """寫下讀到 Google 上的內容之後的樣子：先寫新的 base，再寫指到它的 catalog.json，最後才刪舊的
@@ -130,10 +133,7 @@ class LocalCatalog:
             OSError: 寫不進去，原本的還在
         """
         saved = replace(state, base=f"{_BASE_PREFIX}{_base_number(state.base) + 1}{_BASE_SUFFIX}")
-        content = packed(CatalogState(state.locale, base))
-        self._files.write_text_atomic(
-            os.path.join(self._folder, saved.base), json.dumps(content, ensure_ascii=False, separators=(",", ":")),
-        )
+        self._files.write_text_atomic(os.path.join(self._folder, saved.base), as_json(packed(CatalogState(state.locale, base))))
         self.save(saved)
         self._remove_old_bases(saved.base)
         return saved
@@ -185,6 +185,7 @@ class LocalCatalog:
             is_new = not self.score_path(md5)
             if is_new or not self._is_intact(md5):
                 self._files.put_in_place(temporary, self._place_of(md5))
+                self.here.add(md5)
         finally:
             if self._files.file_exists(temporary):
                 self._files.remove_file(temporary)
@@ -202,6 +203,7 @@ class LocalCatalog:
         try:
             self._files.write_bytes(temporary, content)
             self._files.put_in_place(temporary, self._place_of(md5))
+            self.here.add(md5)
         finally:
             if self._files.file_exists(temporary):
                 self._files.remove_file(temporary)
@@ -214,8 +216,12 @@ class LocalCatalog:
             return None
         return content if hashlib.md5(content).hexdigest() == md5 else None
 
-    def stored_scores(self) -> Set[str]:
-        """這台電腦上有哪些譜檔（內容的 MD5）；還沒有放譜檔的資料夾，或讀不到時當成沒有"""
+    @cached_property
+    def here(self) -> Set[str]:
+        """這台電腦上有哪些譜檔（內容的 MD5），放進來、刪掉時跟著變；還沒有放譜檔的資料夾，或讀不到時當成沒有。只能讀
+
+        第一次問時列一次資料夾，之後不碰磁碟：要確定檔還在時用 score_path。
+        """
         try:
             paths = self._files.walk_files(self._scores)
         except OSError:
@@ -227,6 +233,7 @@ class LocalCatalog:
         """刪掉一份譜檔；沒有任何地方用到它時才能呼叫，刪不掉就留著"""
         try:
             self._files.remove_file(self._place_of(md5))
+            self.here.discard(md5)
         except (OSError, ValueError):
             pass
 

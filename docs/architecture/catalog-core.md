@@ -63,7 +63,9 @@
 
 ## 改
 
-每個操作是一個 `plan(edits)`：看著現在的內容，把改動放進 `SheetEdits`（`core/catalog_edits.py`），經 `CatalogCore._change` 一次套用、一次寫下、通知一次；改完跟原本一樣時不寫也不通知。會換掉內容的只有五處：`_change`、復原與重做的 `_travel`、泠靈自己填的 `_fill`、跟 Google 上的合好之後（與抄到新的內容時）的 `_keep_read`，與只記名稱的 `call_it`。前三處換了之後都經 `_look_over`，要抄的、要傳的、還有幾處沒送才跟得上。規則寫成吃 `SheetEdits` 的函式放在 `core/`，寫進這台電腦與收進試算表的共用一份。
+每個操作是一個 `plan(edits)`：看著現在的內容，把改動放進 `SheetEdits`（`core/catalog_edits.py`），經 `CatalogCore._change` 一次套用、一次寫下、通知一次；改完跟原本一樣時不寫也不通知。大的譜庫改一格也不頓（三百首、每首二十五個聲部不到 50 毫秒，`tests/test_catalog_speed.py`）：沒有改到的列沿用原本的物件，`CatalogView` 沿用沒動到的曲目、`Writer` 沿用沒動到的列寫好的文字，都以「是不是同一個物件」認，所以換內容時不要把沒改的列另外抄一份。
+
+會換掉內容的只有五處：`_change`、復原與重做的 `_travel`、泠靈自己填的 `_fill`、跟 Google 上的合好之後（與抄到新的內容時）的 `_keep_read`，與只記名稱的 `call_it`。前三處換了之後都經 `_look_over`，要抄的、要傳的、還有幾處沒送才跟得上。規則寫成吃 `SheetEdits` 的函式放在 `core/`，寫進這台電腦與收進試算表的共用一份。
 
 加一個操作：在 `core/` 寫規則，`CatalogCore` 加一個方法呼叫 `_change`，以 `spot` 說改在哪裡，在 `tests/test_catalog_undo.py` 的 `CHANGES` 加一行；要放譜檔的先以 `LocalCatalog.keep` 抄進來，再在 plan 裡寫 `md5`；沒做成時把這次新抄的刪掉（`_discard_unused`，譜庫有用到的留著），磁碟滿了也才還寫得進別的改動。
 

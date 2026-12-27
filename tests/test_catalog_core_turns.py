@@ -148,13 +148,13 @@ class TestTwoAtOnce(TurnsTestCase):
         files = self.change_every_file()
         others = []
 
-        def let_the_other_finish(state):
+        def let_the_other_finish(state, before=()):
             """第一份換好內容、還沒算好要抄哪些時，另一個執行緒把第二份從頭做到尾，或做到卡住"""
             if not others:
                 others.append(threading.Thread(target=self.jobs.step, daemon=True))
                 others[0].start()
                 others[0].join(_WAIT)
-            return wanted_scores(state)
+            return wanted_scores(state, before)
         with mock.patch("services.catalog_core.wanted_scores", let_the_other_finish):
             self.jobs.step()
             others[0].join()

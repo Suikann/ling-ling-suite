@@ -7,12 +7,17 @@
         score.md5, score.place.title
 """
 from dataclasses import dataclass
-from typing import Dict, List, Mapping, NamedTuple
+from operator import eq, itemgetter
+from typing import Dict, List, Mapping, NamedTuple, Sequence, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_rows import Rows
 from core.catalog_state import CatalogState
 from core.movement_names import movement_numeral, movement_title
+
+
+# 一份譜在哪裡、是什麼，看分譜的這幾欄
+_SHOWN_COLUMNS = ("edition_id", "movement_id", "instrument_name", "drive_file_id", "md5")
 
 
 @dataclass(frozen=True)
@@ -64,20 +69,47 @@ def score_place(rows: Rows, part_id: str) -> ScorePlace:
     return ScorePlace(piece_id, part["movement_id"], part_id, title, part["instrument_name"].strip())
 
 
-def wanted_scores(state: CatalogState) -> List[WantedScore]:
+def wanted_scores(state: CatalogState, before: Sequence[WantedScore] = ()) -> List[WantedScore]:
     """登記了 Drive 檔的每一份，照曲目清單的先後；清單上沒有的在最後
 
     Args:
         state: 這台電腦的譜庫
+        before: 改之前的那一份；沒有改到的沿用它的，不重算
     """
-    order = {piece_id: number for number, piece_id in enumerate(state.rows[SHEET_PIECES])}
-    found = []
-    for part_id, part in state.rows[SHEET_PARTS].items():
+    rows, known = state.rows, {score.place.part_id: score for score in before}
+    order = {piece_id: number for number, piece_id in enumerate(rows[SHEET_PIECES])}
+    spots: Dict[Tuple[str, str], Tuple[str, str, int]] = {}  # （版本，樂章）→ 曲目、曲名、排在第幾首
+    found: List[Tuple[int, WantedScore]] = []
+    for part_id, part in rows[SHEET_PARTS].items():
         file_id = part["drive_file_id"].strip()
         if not file_id:
             continue
-        found.append(WantedScore(file_id, part["md5"].strip(), score_place(state.rows, part_id)))
-    return sorted(found, key=lambda score: order.get(score.place.piece_id, len(order)))
+        spot = part["edition_id"], part["movement_id"]
+        if spot not in spots:
+            place = score_place(rows, part_id)
+            spots[spot] = place.piece_id, place.title, order.get(place.piece_id, len(order))
+        piece_id, title, number = spots[spot]
+        md5, voice, score = part["md5"].strip(), part["instrument_name"].strip(), known.get(part_id)
+        wanted = (file_id, md5, piece_id, spot[1], title, voice)
+        if score is None or wanted != (score.file_id, score.md5, *_shown(score.place)):
+            score = WantedScore(file_id, md5, ScorePlace(piece_id, spot[1], part_id, title, voice))
+        found.append((number, score))
+    return [score for _number, score in sorted(found, key=itemgetter(0))]
+
+
+def _shown(place: ScorePlace) -> Tuple[str, str, str, str]:
+    """在哪裡，不連同是哪一列"""
+    return place.piece_id, place.movement_id, place.title, place.voice
+
+
+def same_scores(before: Rows, now: Rows) -> bool:
+    """改之前與改之後 wanted_scores 交出來的一樣，不必重算：只改了別的，例如人數"""
+    if any(before[sheet] is not now[sheet] for sheet in (SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS)):
+        return False
+    old, new = before[SHEET_PARTS], now[SHEET_PARTS]
+    return len(old) == len(new) and all(map(eq, old, new)) and all(
+        was[key] == row[key] for was, row in zip(old.values(), new.values()) if was is not row for key in _SHOWN_COLUMNS
+    )
 
 
 class SeenContent(NamedTuple):

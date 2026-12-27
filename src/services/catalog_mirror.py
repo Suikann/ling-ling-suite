@@ -91,7 +91,7 @@ class CatalogMirror:
         self._store, self._link, self._keeper, self._changed = store, link, keeper, changed
         self._spreadsheet_id = remote.spreadsheet_id
         self._lock = link.lock
-        self._here = store.stored_scores()
+        self._asked: Sequence[WantedScore] = ()    # 上次 want 交來的
         self._wanted: Dict[str, WantedScore] = {}  # 內容 → 哪一份，照要抄的先後
         self._unknown: List[ScorePlace] = []       # 登記了、Drive 上卻找不到的
         self._first = ""
@@ -117,7 +117,8 @@ class CatalogMirror:
     def status(self) -> CatalogStatus:
         """讀到哪裡、還有幾份、哪幾份抄不下來、譜庫目錄哪裡有問題"""
         with self._lock:
-            missing = [md5 for md5 in self._wanted if md5 not in self._here]
+            here = self._store.here  # 在這台電腦上匯入過同樣內容的，不必再抄
+            missing = [md5 for md5 in self._wanted if md5 not in here]
             failed = self._queue.failed
             remaining = sum(md5 not in failed for md5 in missing)
             lacking = (
@@ -173,13 +174,12 @@ class CatalogMirror:
     def want(self, scores: Sequence[WantedScore]) -> None:
         """換成這台電腦該有的全部的譜，依要抄的先後；內容改了就呼叫，先後要跟改的先後一樣。同一份內容只抄一次"""
         with self._lock:
-            self._wanted = {}
-            for score in scores:
-                if score.md5:
-                    self._wanted.setdefault(score.md5, score)
-            # 在這台電腦上匯入過同樣內容的，不必再抄
-            self._here.update(md5 for md5 in self._wanted if md5 not in self._here and self._store.score_path(md5))
-            self._unknown = [score.place for score in scores if not score.md5]
+            if scores is not self._asked:
+                self._asked, self._wanted = scores, {}
+                for score in scores:
+                    if score.md5:
+                        self._wanted.setdefault(score.md5, score)
+                self._unknown = [score.place for score in scores if not score.md5]
         self.go_on()
 
     def fetch_first(self, piece_id: str) -> None:
@@ -337,7 +337,8 @@ class CatalogMirror:
             return []
         if self._unstored is not None:
             return [self._unstored.score]
-        waiting = [score for md5, score in self._wanted.items() if md5 not in self._here]
+        here = self._store.here
+        waiting = [score for md5, score in self._wanted.items() if md5 not in here]
         return sorted(waiting, key=lambda score: score.place.piece_id != self._first)
 
     def _fetch(self, turn: Turn, score: WantedScore) -> None:
@@ -370,7 +371,6 @@ class CatalogMirror:
             raise
         with self._lock:
             self._unstored = None if self._unstored is fetched else self._unstored
-            self._here.add(fetched.md5)
         turn.worked()
         if fetched.md5 != fetched.score.md5:
             self._keeper.take_content(fetched.score.file_id, fetched.md5, turn)
