@@ -47,8 +47,8 @@ class SendingKeeper(Protocol):
     def filled_columns(self) -> Mapping[str, Set[str]]:
         """上次讀到的譜庫目錄裡，每張工作表有內容的欄"""
 
-    def look_at_leaving(self, service: CatalogService, turn: Turn) -> None:
-        """要送了：先看這次要拿掉登記的檔現在是什麼內容，人剛在 Drive 換過、還沒看到的才不會跟著丟掉"""
+    def look_at_files(self, service: CatalogService, turn: Turn) -> None:
+        """要送了：先看這次要拿掉登記的、要寫上新內容指紋的檔現在是什麼內容，別處剛換過、還沒看到的才不會跟著丟掉、寫錯"""
 
     def next_step(self, remote: Rows, tabs: Mapping[str, str], turn: Turn) -> SendingStep:
         """照 Google 上現在的內容比出要寫哪幾格，先記在這台電腦；達到用量上限時會再呼叫一次。tabs 是每張工作表的 ID。
@@ -166,7 +166,7 @@ class CatalogSending:
         is_sent = False
         try:
             with turn.service() as service:
-                self._keeper.look_at_leaving(service, turn)
+                self._keeper.look_at_files(service, turn)
                 decisions = self._keeper.decisions()
                 step, report = service.send(
                     lambda batch: self._plan(batch, turn), self._keeper.filled_columns(), self._keeper.by_core(), decisions,

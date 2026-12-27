@@ -48,7 +48,7 @@ from core.catalog_elsewhere import found as found_elsewhere
 from core.catalog_expiry import CLEAN_EVERY, with_expired_gone
 from core.catalog_import import PieceImport, add_import
 from core.catalog_merge import Merged, typed_over, without_base
-from core.catalog_models import WholeCatalog
+from core.catalog_models import DriveFile, WholeCatalog
 from core.catalog_reconcile import Reconciled, Tabs, reconciled
 from core.catalog_renames import (
     given_names, rename_tasks, with_known_names, with_lost_names, with_moved, with_unsure_places, without_moved_home,
@@ -1013,27 +1013,57 @@ class CatalogCore(ScoreActions):
 
     # --- 送到 Google 的 ---
 
-    def _look_at_leaving(self, service: CatalogService, turn: Turn) -> None:
-        """要拿掉登記的檔現在在 Drive 上是什麼內容：別處換過、這台電腦還沒看到的，合的時候就是兩邊改到同一份，先問人才刪
+    def _look_at_files(self, service: CatalogService, turn: Turn) -> None:
+        """要動到的檔現在在 Drive 上是什麼內容
+
+        - 要拿掉登記的：別處換過、這台電腦還沒看到的，合的時候就是兩邊改到同一份，先問人才刪
+        - 這台電腦換好了、試算表還沒寫的：別台看到之後又換回原本的，那是最後換的，這台電腦也換回去；不然試算表寫的跟 Drive 上的不同，
+          之後沒有人會改
 
         Raises:
             CatalogError: 讀不到，這次不送
         """
         with self._lock:
-            now = {part["drive_file_id"] for part in self._state.rows[SHEET_PARTS].values()}
-            leaving = {
-                part_id: part for part_id, part in self._base_rows[SHEET_PARTS].items()
-                if part["drive_file_id"] and part["drive_file_id"] not in now
-            }
-        files = service.files_now({part["drive_file_id"] for part in leaving.values()}) if leaving else {}
+            parts, uploads = self._state.rows[SHEET_PARTS], self._state.uploads
+            now = {part["drive_file_id"] for part in parts.values()}
+            leaving, put = {}, {}
+            for part_id, part in self._base_rows[SHEET_PARTS].items():
+                mine = parts.get(part_id)
+                if part["drive_file_id"] and part["drive_file_id"] not in now:
+                    leaving[part_id] = part
+                elif part_id not in uploads and mine is not None and mine["drive_file_id"] == part["drive_file_id"] != "" \
+                        and "" not in (mine["md5"], part["md5"]) and mine["md5"] != part["md5"]:
+                    put[part_id] = mine["md5"]
+        wanted = {self._base_rows[SHEET_PARTS][part_id]["drive_file_id"] for part_id in (*leaving, *put)}
+        files = service.files_now(wanted) if wanted else {}
         with self._lock:
             if turn.is_current:
+                self._put_back(put, files)
                 on_sheet = {part_id: seen.sheet for part_id, seen in self._on_drive.items()}  # 人選過的，base 已經不是試算表上寫的
                 self._on_drive = {**self._on_drive, **without_ours({
                     part_id: SeenContent(
                         part["drive_file_id"], on_sheet.get(part_id, part["md5"]), files[part["drive_file_id"]].md5,
                     ) for part_id, part in leaving.items() if part["drive_file_id"] in files
                 }, self._state, self._base_rows, frozenset())}  # 剛剛才問的，不必管讀的時候換到哪裡
+
+    def _put_back(self, put: Mapping[str, str], files: Mapping[str, DriveFile]) -> None:
+        """別台把這台電腦換上去的又換回試算表上那一份了：跟著換回去，換掉的那份記進「換掉的」；_lock 拿著時呼叫
+
+        Args:
+            put: 分譜 → 這台電腦換上去、已經傳好的內容；問 Drive 之後人又改了的不算
+            files: Drive 檔現在的樣子
+        """
+        parts, base = self._state.rows[SHEET_PARTS], self._base_rows[SHEET_PARTS]
+        back = {
+            part_id: {**parts[part_id], "md5": base[part_id]["md5"]} for part_id, md5 in put.items()
+            if part_id in base and parts.get(part_id, {}).get("md5") == md5 and part_id not in self._state.uploads
+            and (file := files.get(base[part_id]["drive_file_id"])) is not None and file.md5 == base[part_id]["md5"]
+        }
+        if back:
+            rows = {**self._state.rows, SHEET_PARTS: {**parts, **back}}
+            known = {part_id: contents for part_id, contents in self._state.known_on_drive.items() if part_id not in back}
+            if self._keep_read(replace(self._state, rows=rows, known_on_drive=known), self._base):
+                self._tell()
 
     def _next_step(self, remote: Rows, tabs: Mapping[str, str], turn: Turn) -> _Delivery:
         """照 Google 上現在的內容比出要寫哪幾格；寫之前先記下要寫什麼，回應沒收到時才認得出是自己寫的
@@ -1283,9 +1313,9 @@ class _Keeper:
         """人選好、重打了的"""
         return self._core._pages.waiting
 
-    def look_at_leaving(self, service: CatalogService, turn: Turn) -> None:
-        """要送了，先看要拿掉登記的檔"""
-        self._core._look_at_leaving(service, turn)
+    def look_at_files(self, service: CatalogService, turn: Turn) -> None:
+        """要送了，先看要拿掉登記的、換了內容的檔"""
+        self._core._look_at_files(service, turn)
 
     def next_step(self, remote: Rows, tabs: Mapping[str, str], turn: Turn) -> _Delivery:
         """比出要寫哪幾格"""

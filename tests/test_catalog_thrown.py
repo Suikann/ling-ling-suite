@@ -609,6 +609,30 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
         self.settled()
         self.assertTrue(self.google.drive.is_trashed(file_id))
 
+    def test_a_replacement_put_back_elsewhere_before_it_was_written_down(self):
+        """甲換成新的、傳上去了，試算表還沒寫；乙看到之後換回原本的。甲接著不把自己那份寫進試算表：三邊都是原本的，甲換的那份找得回來"""
+        other, voice = self.started("乙"), self.piece.voices[0]
+        self.jobs.advance(60)
+        file_id = self.file_of(voice.part_id)
+        self.core.put_score(self.piece.id, "", voice.part_id, self.new_score())
+        new = self.core.view.piece(self.piece.id).voices[0].md5
+        while self.google.drive.file(file_id).md5 != new:
+            self.jobs.step()
+        self.assertEqual(self.row_of(SHEET_PARTS, id=voice.part_id)["md5"], voice.md5, "試算表還沒寫")
+        self.core.stop()
+        other.start()
+        self.jobs.advance(60)
+        self.assertEqual(other.view.piece(self.piece.id).voices[0].md5, new)
+        other.take_back(other.old_scores(voice.part_id)[0].mark)
+        self.jobs.advance(60)
+        self.assertEqual(self.google.drive.file(file_id).md5, voice.md5)
+        self.core = self.computer("甲")
+        self.core.start()
+        self.settled()
+        self.assertEqual(self.core.view.piece(self.piece.id).voices[0].md5, voice.md5)
+        self.assertEqual((self.row_of(SHEET_PARTS, id=voice.part_id)["md5"], self.google.drive.file(file_id).md5), (voice.md5, voice.md5))
+        self.assertIn(new, [score.md5 for entry in self.core.old_scores(voice.part_id) for score in entry.scores])
+
     def test_when_both_upload_the_same_one_again_the_spare_is_thrown_away(self):
         """Drive 上清掉了、兩台都有內容，同時拿回來：各傳了一個檔，試算表只登記一個，沒登記的由傳它的那一台丟"""
         other, voice = self.started("乙"), self.piece.voices[0]
