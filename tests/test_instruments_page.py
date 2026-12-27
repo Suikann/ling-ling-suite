@@ -137,6 +137,15 @@ class TestTakenIn(PageTestCase):
         self.jobs.advance(60)
         self.assertIn("鋸琴", self.page())
 
+    def test_typing_on_one_whose_last_piece_is_being_deleted_is_told(self):
+        """頁上打了不能用的，用到它的那一首接著在泠靈刪掉：說那一筆已經沒有了，譜庫照樣讀得到"""
+        self.type("口白", "譜上也會寫成", "b.di")
+        self.core.remove_piece(self.piece)
+        self.jobs.advance(60)
+        self.assertNotIn("口白", self.page())
+        self.assertIn(("口白", "b.di", None), [(cell.title, cell.typed, cell.source) for cell in self.core.elsewhere.unread])
+        self.assert_same_as_google(self.core)
+
     def test_the_old_table_moves_to_the_page_and_is_hidden(self):
         old = [("chinese", "二胡", "低音"), ("chinese", "口白", "其他"), ("western", "Kazoo", "木管"), ("chinese", "竹笛兼口笛", "吹管")]
         had = len(self.rows_of(SHEET_SECTIONS))

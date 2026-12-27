@@ -130,7 +130,7 @@ class TakeIn:
             self.discarded.append(DiscardedCell(
                 PageSpot(
                     page.title, cell.record.id, cell.column.key, cell.record.piece_id,
-                    last[page.title_key].displayed, page.record(last) if page.record else last["label"].displayed,
+                    last[page.title_key].displayed, page.record(last) if page.record else last.get("label", LinkedText()).displayed,
                     in_language(cell.column.names, locale),
                 ),
                 cell.typed.displayed, last[cell.column.key].displayed,
