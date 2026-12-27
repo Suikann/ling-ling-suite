@@ -126,8 +126,8 @@ def with_changes(
 def with_merged(state: CatalogState, rows: Rows, base: Rows, is_here: Callable[[str], bool]) -> CatalogState:
     """跟 Google 上的合成 rows 之後的樣子，連同還要傳哪幾份
 
-    登記的檔換成別台另外傳的那一個、或被別台拿掉時，這台電腦放進舊的那個檔的內容不在那裡面，要再傳一次。內容換成別台的、
-    那一台還沒傳上來的，這台電腦沒有，不傳。
+    登記的檔換成別台另外傳的那一個時，這台電腦放進舊的那個檔的內容不在那裡面，要再傳一次；登記不見了的，接回原本那個檔。內容
+    換成別台的、那一台還沒傳上來的，這台電腦沒有，不傳。
 
     Args:
         state: 合之前的
@@ -144,8 +144,11 @@ def with_merged(state: CatalogState, rows: Rows, base: Rows, is_here: Callable[[
             if part_id in uploads and not part["drive_file_id"] and not is_found:
                 del uploads[part_id]
             continue
-        is_ours = part_id in known or part_id in uploads or there is None or there["md5"] != part["md5"]
-        if part["md5"] and old["drive_file_id"] not in ("", part["drive_file_id"]) and is_ours:
+        if not part["md5"] or old["drive_file_id"] in ("", part["drive_file_id"]):
+            continue
+        if not part["drive_file_id"]:
+            uploads[part_id] = old["drive_file_id"]  # 別台放回來的是舊的那一列，不知道是哪個檔：看一下，登記回去
+        elif part_id in known or part_id in uploads or there is None or there["md5"] != part["md5"]:
             uploads[part_id] = part["drive_file_id"]
             known.pop(part_id, None)
     uploads = still_wanted(uploads, rows, base, known)
@@ -260,8 +263,9 @@ def without_ours(
     def as_written(part_id: str, content: SeenContent) -> SeenContent:
         """一份；舊的泠靈沒有寫內容指紋的，是上次同步時的"""
         known = part_id in just_put or content.drive in state.known_on_drive.get(part_id, ())
-        there = base[SHEET_PARTS].get(part_id)
-        return content._replace(drive=content.sheet or there["md5"]) if known and there else content
+        # 剛放回去、還不知道寫進去了沒有的，base 裡還沒有這一列
+        written = content.sheet or base[SHEET_PARTS].get(part_id, {}).get("md5", "")
+        return content._replace(drive=written) if known and written else content
     return {part_id: as_written(part_id, content) for part_id, content in seen.items()}
 
 

@@ -7,12 +7,16 @@ import os
 import random
 import sys
 import unittest
+from dataclasses import replace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_merge import merged
+from core.catalog_scores import SeenContent
+from core.catalog_state import CatalogState
 from core.catalog_unsent import acknowledged, outgoing, settled, unsent_places, written
+from core.catalog_unsent_scores import without_ours
 from tests.test_catalog_merge import content
 
 
@@ -109,6 +113,17 @@ class TestNoAnswer(unittest.TestCase):
         there = content(p9={"title": "那邊改的"})
         both = merged(acknowledged(old, out.sent, there), here, there)
         self.assertEqual((pieces(both.rows), both.conflicts), ({"p9": {"title": "那邊改的"}}, ()))
+
+
+class TestOnDrive(unittest.TestCase):
+    """讀到 Drive 上的內容是這台電腦剛換上去的"""
+
+    def test_it_is_not_taken_for_someone_else_even_before_the_row_is_known_to_be_there(self):
+        """放回去的那一列寫進去了、回應沒收到，這時換了譜又復原：base 裡還沒有這一列"""
+        state = replace(CatalogState.empty("zh_TW"), known_on_drive={"t1": ["新的"]})
+        seen = {"t1": SeenContent("f1", "原本的", "新的"), "t2": SeenContent("f2", "原本的", "別人換的")}
+        found = without_ours(seen, state, content(), frozenset())
+        self.assertEqual((found["t1"].drive, found["t2"].drive), ("原本的", "別人換的"))
 
 
 class TestTwoComputersAtRandom(unittest.TestCase):

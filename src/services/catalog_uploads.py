@@ -313,6 +313,11 @@ class ScoreUploads:
             return file
         try:
             file = service.upload_file(upload.file_id, upload.name, folder_id, content)
+            if file.trashed:  # 它或資料夾被丟掉了，拿得回來就好；不行就換一個檔、重看資料夾
+                file = service.revive(upload.file_id)
+            if file is None:
+                self._keeper.change(partial(without_file, upload=upload), turn)
+                raise _FolderGone()
             if file.md5 not in (upload.md5, *upload.replaces):
                 self._keeper.change(partial(without_file, upload=upload), turn)
                 raise Refused(Why.NO_ANSWER)  # 放回來的那一列原本的檔，別台又換過了：不蓋掉，另外傳一個
@@ -322,8 +327,6 @@ class ScoreUploads:
             if error.kind is not CatalogErrorKind.NOT_FOUND:
                 raise
             raise _FolderGone() from error
-        if file.trashed:
-            raise _FolderGone()
         return file
 
     def _forget_folder(self, upload: ScoreUpload, folder_id: str) -> None:

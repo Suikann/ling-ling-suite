@@ -511,6 +511,34 @@ class TestPutBackByAnother(SafetyTestCase):
                 self.setUp()
 
 
+    def test_a_row_put_back_without_its_file_gets_it_again(self):
+        """另一台看到的時候還沒傳好，刪掉又復原：放回去的那一列不知道是哪個檔，傳的那一台一直沒有看到它不見過"""
+        first, second = self.started("甲"), self.started("乙")
+        piece = self.import_into(first, self.folder("將進酒", "01-將進酒-梆笛.pdf"))
+        first.send_now()
+        self.jobs.step_newest()  # 試算表寫好了，譜還沒傳
+        second.start()
+        self.jobs.step_newest()
+        whole = self.whole_piece(second, piece)
+        self.assertEqual((whole[-1][1]["md5"] != "", whole[-1][1]["drive_file_id"]), (True, ""))
+        second.stop()
+        self.jobs.advance(60)
+        file_id = self.there(SHEET_PARTS, whole[-1][1]["id"])["drive_file_id"]
+        self.assertNotEqual(file_id, "")
+        first.stop()
+        self.remove(second, *((sheet, row["id"]) for sheet, row in reversed(whole)))
+        second.start()
+        self.jobs.advance(60)
+        self.put_back(second, *whole)
+        self.jobs.advance(60)
+        self.assertEqual(self.there(SHEET_PARTS, whole[-1][1]["id"])["md5"], whole[-1][1]["md5"])
+        for core in (first, second):
+            core.start()
+            self.jobs.advance(60)
+        self.assertEqual(self.there(SHEET_PARTS, whole[-1][1]["id"])["drive_file_id"], file_id)
+        self.assertEqual([file.name for file in self.google.drive.everything() if "將進酒" in file.name and file.md5], ["01-將進酒-梆笛.pdf"])
+
+
 class TestThrownAwayOnDrive(SafetyTestCase):
     """有人在 Drive 上把檔案或資料夾丟進垃圾桶、刪掉"""
 
