@@ -149,6 +149,27 @@ class TestNoAnswer(unittest.TestCase):
         both = merged(acknowledged(old, out.sent, there), here, there)
         self.assertEqual((pieces(both.rows), both.conflicts), ({"p9": {"title": "那邊改的"}}, ()))
 
+    def test_two_folders_of_a_movement_written_down_as_one_stay_so(self):
+        """兩台各替同一個樂章建了資料夾，記成一個、另一個的要搬過來：再讀到自己寫的那一格時，不會蓋回這台原本的那一個。版本那一列
+        上次同步時就有的、還沒有的（兩台都放回來的）都是"""
+        def side(cell: str) -> dict:
+            """「望春風」的一個版本，樂章資料夾那一格這樣寫"""
+            return whole(
+                pieces={"p1": {"title": "望春風"}}, movements={"m1": {"piece_id": "p1"}},
+                editions={"e1": {"piece_id": "p1", "drive_folder_id": "home", "movement_folders": cell}},
+            )
+        mine, there = side('{"m1": "這台建的"}'), side('{"m1": "別台建的"}')
+        without = {**side(""), SHEET_EDITIONS: {}}
+        for base in (side(""), side('{"m1": "以前的"}'), without):
+            with self.subTest(base=base[SHEET_EDITIONS]):
+                found = reconciled(mine, {}, base, there)
+                out = outgoing(found.both, found.remote)
+                after = written(there, out)
+                self.assertEqual(after[SHEET_EDITIONS]["e1"]["movement_folders"], '{"m1": "別台建的?這台建的"}')
+                again = reconciled(found.rows, out.sent, found.base, after)
+                self.assertEqual((again.both.rows, again.both.conflicts), (after, ()))
+                self.assertTrue(outgoing(again.both, again.remote).is_empty)
+
     def test_an_edition_named_and_then_deleted_on_both_sides_is_still_counted(self):
         """補上版本名稱、沒收到回應，那個版本兩邊都刪掉了：只剩送過的那一欄，不知道是哪一首的"""
         sent = {SHEET_EDITIONS: {"e1": {"edition_label": "手抄譜"}}}
