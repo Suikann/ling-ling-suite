@@ -150,7 +150,8 @@ class TestTwoComputers(GoogleCoreTestCase):
         self.assertEqual(here.thrown, ())
 
     def test_what_an_older_version_changes_comes_in(self):
-        """舊版一列一筆：那一場的每一列都改了就是那一場改了，只改一列的移到別場；兩台新的各收一次也一樣"""
+        """舊版一列一筆：那一場的每一列都改了就是那一場改了，只改一列的移到別場；改到的那天那個場地已經有一場、兩場都沒有取過名稱的是同一場。
+        兩台新的各收一次也一樣"""
         here, there = self.started("這台"), self.started("那台")
         for core in (here, there):
             core.mark_seen()
@@ -167,12 +168,79 @@ class TestTwoComputers(GoogleCoreTestCase):
         for core in (here, there):
             self.assertEqual(self.concerts(core), [
                 ("2027-05-20", "大安森林公園", 1), ("2027-03-01", "音樂廳", 1), ("2026-12-13", "校內", 2),
-                ("2026-12-12", "大安森林公園", 1), ("2026-12-12", "大安森林公園", 1), ("2026-06-01", "實驗劇場", 1),
-                ("六月初", "", 1), ("", "", 1),
+                ("2026-12-12", "大安森林公園", 2), ("2026-06-01", "實驗劇場", 1), ("六月初", "", 1), ("", "", 1),
             ])
             self.assertEqual(core.view.concerts.concert(school).entry.name, "期末公演")
             self.assert_same_as_google(core)
         self.assertEqual([entry.date for entry in here.view.concerts.entries if entry.id == school], ["2026-12-13"])
+
+    def moved_one_by_one(self, *row_ids: str, **cells: str) -> None:
+        """舊版一首一首改成一樣的，每改一首，兩台新的都看過一次"""
+        for row_id in row_ids:
+            self.typed_by_an_older_one(row_id, **cells)
+            self.look_at_both()
+
+    def look_at_both(self) -> None:
+        """兩台新的輪流看過、送完"""
+        for core in (self.here, self.there, self.here, self.there):
+            core.look()
+            self.jobs.advance(60)
+
+    def on(self, date: str) -> list:
+        """那一天的每一場：（名稱、場地、曲目單的每一列），兩台一樣，沒有要選的"""
+        found = []
+        for core in (self.here, self.there):
+            views = core.view.concerts
+            found.append(sorted(
+                (each.name, each.venue, {row.id for row in views.concert(each.id).rows}) for each in views.entries if each.date == date
+            ))
+            self.assertEqual(core.elsewhere.to_choose, ())
+            self.assert_same_as_google(core)
+        self.assertEqual(found[0], found[1])
+        return found[0]
+
+    def test_a_concert_an_older_version_moves_piece_by_piece_stays_one(self):
+        """舊版只能一首一首改日期，中間新的各看過一次：最後還是一場，取過的名稱還在；改回去也是"""
+        for name in ("", "期末公演"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.here, self.there = self.started("這台"), self.started("那台")
+                school = next(entry.id for entry in self.here.view.concerts.entries if entry.venue == "校內")
+                self.here.set_concert(school, name=name)
+                self.look_at_both()
+                for row_ids, date, before in (
+                    (("9000000a", "9000000b"), "2026-12-13", "2026-12-12"), (("9000000b", "9000000a"), "2026-12-14", "2026-12-13"),
+                ):
+                    self.moved_one_by_one(*row_ids, performance_date=date)
+                    self.assertEqual(self.on(date), [(name, "校內", {"9000000a", "9000000b"})])
+                    self.assertNotIn("校內", [venue for _name, venue, _rows in self.on(before)])
+
+    def test_a_named_one_without_an_order_stays_two_when_it_cannot_be_told(self):
+        """取過名稱、節目序沒有填的：看不出先到的那一首是從它拆出去的，還是那天本來就有的另一場，維持兩場"""
+        self.here, self.there = self.started("這台"), self.started("那台")
+        school = next(entry.id for entry in self.here.view.concerts.entries if entry.venue == "校內")
+        self.here.set_concert(school, name="期末公演")
+        for row_id in ("9000000a", "9000000b"):
+            self.typed_by_an_older_one(row_id, program_order="")
+        self.look_at_both()
+        self.moved_one_by_one("9000000a", "9000000b", performance_date="2026-12-13")
+        self.assertEqual(self.on("2026-12-13"), [("", "校內", {"9000000a"}), ("期末公演", "校內", {"9000000b"})])
+
+    def test_two_concerts_really_apart_never_become_one(self):
+        """同一天、同一個場地的午場與晚場：各有各的曲目單、取過名稱的，舊版把整場改到那一天也還是兩場"""
+        self.here, self.there = self.started("這台"), self.started("那台")
+        pieces = [(piece.id, "") for piece in self.here.view.pieces if not piece.movements]
+        evening = self.here.add_concert("晚場", "2026-12-13", "校內")
+        ids = {*self.here.add_to_program(evening, pieces[:2])}
+        school = next(entry.id for entry in self.here.view.concerts.entries if entry.venue == "校內" and entry.id != evening)
+        for name in ("", "午場"):
+            with self.subTest(name=name):
+                self.here.set_concert(school, name=name, date="2026-12-12")
+                self.look_at_both()
+                for row_id in ("9000000a", "9000000b"):
+                    self.typed_by_an_older_one(row_id, performance_date=f"2026-12-13{' ' * bool(name)}")
+                self.look_at_both()
+                self.assertEqual(self.on("2026-12-13"), sorted([(name, "校內", {"9000000a", "9000000b"}), ("晚場", "校內", ids)]))
 
 
 if __name__ == "__main__":
