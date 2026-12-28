@@ -86,9 +86,17 @@ class CompareBar(QFrame):
         """開關開著"""
         return self._switch.isChecked()
 
-    def set_ready(self, is_ready: bool):
-        """要的那顆按不按得下去；還按不下去時也在原處，按得下去時「不要」才不會被擠開、讓人按錯"""
-        self._yes.setEnabled(is_ready)
+    def set_ready(self, is_ready: bool, is_busy: bool = False):
+        """要的那顆按不按得下去；還按不下去時也在原處，按得下去時「不要」才不會被擠開、讓人按錯
+
+        Args:
+            is_ready: 有得選了
+            is_busy: 按了要，正在做：兩顆都按不下去，做好為止
+        """
+        if is_busy and (self._no.hasFocus() or self._yes.hasFocus()):
+            self._switch.setFocus()  # 留在這一條，不讓 Qt 隨便挑下一個
+        self._yes.setEnabled(is_ready and not is_busy)
+        self._no.setEnabled(not is_busy)
 
     def set_narrow(self, narrow: bool):
         """窄的時候分成兩排"""

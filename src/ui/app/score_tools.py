@@ -243,13 +243,17 @@ class ScoreTools(QObject):
         self._not_put = seen
         self._window.set_notice(NOT_PUT, Notice(words, urgent=True) if seen is not None else None)
 
-    def save_turned(self):
-        """轉到一半的先存好：要離開、要關閉了"""
-        self._turning.save()
+    def is_turned_safe(self) -> bool:
+        """轉到一半的先存好；現在離開會弄丟時是 False，在上方說了"""
+        return self._turning.is_safe()
+
+    def may_close(self) -> bool:
+        """視窗現在能不能關；轉到一半的關掉會不見時先留著，在上方說了"""
+        return self._turning.may_close()
 
     def stop(self):
         """不看這個譜庫了：轉到一半的存好，正在壓縮的停下來"""
-        self._turning.save()
+        self._turning.stop()
         self._squeezing.stop()
 
     def refresh(self):

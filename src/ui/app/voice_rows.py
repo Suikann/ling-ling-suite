@@ -21,7 +21,7 @@ from enum import Enum
 from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Set, Tuple
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QContextMenuEvent, QFont
-from core.catalog_view import PieceView, VoiceEntry
+from core.catalog_view import CatalogView, PieceView, VoiceEntry
 from core.locale import phrase, t, written
 from core.models import Headcount
 from core.sections import section_label
@@ -82,6 +82,12 @@ def voice_words(voice: VoiceEntry) -> Words:
     if voice.is_combined:
         return beside(phrase("library.combined"), voice.name)
     return voice.name if voice.number else phrase("library.score")
+
+
+def score_words(view: CatalogView, part_id: str) -> Words:
+    """是哪一首的哪一份：「將進酒」的「梆笛」；說的時候人可能在看別的，只寫聲部名稱不知道是誰。已經不在時是空字串"""
+    found = view.home_of(part_id)
+    return phrase("score.which", title=found[0].full_title, name=voice_words(found[1])) if found else ""
 
 
 def people_words(headcount: Headcount) -> str:

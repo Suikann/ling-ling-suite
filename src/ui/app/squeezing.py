@@ -19,7 +19,7 @@ from PySide6.QtCore import QObject, Signal
 from core.catalog_view import VoiceEntry
 from core.constants import CompressionProblem, CompressionStatus
 from core.disk_words import limit_text, size_text, why_not_stored
-from core.locale import phrase, written
+from core.locale import phrase
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.compression_service import CompressionProgress, CompressionResult
@@ -27,7 +27,7 @@ from services.squeezer import Squeeze, Squeezer
 from ui.app.compare_bar import CompareBar
 from ui.app.parts import PushButton, Words, beside
 from ui.app.score_pane import Mode, ScorePane, Tool
-from ui.app.voice_rows import voice_words
+from ui.app.voice_rows import score_words
 
 if TYPE_CHECKING:
     from ui.app.window import AppWindow
@@ -41,7 +41,7 @@ class _Job:
     """一份正在壓縮、排隊，或壓好了還沒決定的
 
     Attributes:
-        name: 哪一份
+        name: 哪一首的哪一份；刪掉了也還說得出來
         source: 壓縮的是哪一份內容（MD5）
         squeeze: 在背後做的
         progress: 做到哪裡；還沒輪到時為 None
@@ -75,7 +75,8 @@ class Squeezing(QObject):
         """
         super().__init__(pane)
         self._core, self._window, self._pane, self._squeezer, self._work = core, window, pane, squeezer, work
-        self._jobs: Dict[str, _Job] = {}  # 以分譜的編號
+        self._jobs: Dict[str, _Job] = {}  # 以分譜的編號，先開始的在前
+        self._written: Optional[_Job] = None  # 那一條寫的是哪一份的
         self._bar = CompareBar(
             phrase("squeeze.see"), phrase("squeeze.no"), phrase("squeeze.yes"), self._turn, self._refuse, self._use, pane.seen,
             switch_moves=True,
@@ -110,7 +111,7 @@ class Squeezing(QObject):
         path = self._core.score_path(voice.md5)
         if not path or voice.part_id in self._jobs:
             return
-        job = self._jobs[voice.part_id] = _Job(voice_words(voice), voice.md5)
+        job = self._jobs[voice.part_id] = _Job(score_words(self._core.view, voice.part_id), voice.md5)
         job.squeeze = self._squeezer.start(path, partial(self._heard.emit, voice.part_id, job))
         self._show()
 
@@ -126,9 +127,10 @@ class Squeezing(QObject):
     def refresh(self):
         """譜庫改了：換過了、不在了的不壓了，說一聲"""
         for part_id, job in list(self._jobs.items()):
+            job.name = score_words(self._core.view, part_id) or job.name
             if not job.is_used and not self._core.is_current(part_id, job.source):
                 self._drop(part_id)
-                self._window.say(phrase("squeeze.changed", name=written(job.name)))
+                self._window.say(phrase("squeeze.changed", score=job.name))
 
     def stop(self):
         """不看這個譜庫了：都不壓了"""
@@ -151,15 +153,17 @@ class Squeezing(QObject):
         else:
             job.result = news
             if job is not self._job or not self._pane.isVisible():
-                self._window.say(phrase("squeeze.ready", name=written(job.name)))
+                self._window.say(phrase("squeeze.ready", score=job.name))
         if job is self._job:
             self._write(is_new=job.result is not None)
+        elif self._pane.mode is self._mode and self._job.result is None:
+            self._write(is_new=False)  # 看的這一份等的可能就是它
 
     def _why_not(self, job: _Job, result: CompressionResult) -> Words:
         """沒有壓成的原因"""
         if result.problem in _NOT_WRITTEN and result.detail:
-            return phrase("squeeze.failed", name=written(job.name), error=result.detail)
-        return phrase("squeeze.cannot", name=written(job.name))
+            return phrase("squeeze.failed", score=job.name, error=result.detail)
+        return phrase("squeeze.cannot", score=job.name)
 
     # --- 那一條 ---
 
@@ -167,8 +171,9 @@ class Squeezing(QObject):
         """看譜那一欄重寫好了，或這一份開始壓、不壓了"""
         job = self._job
         if job is not None:
-            job.name = voice_words(self._pane.voice)
-            if self._pane.mode is not self._mode and self._pane.close_mode():  # 正在旋轉的先收好
+            is_open = self._pane.mode is self._mode
+            if not (is_open and job is self._written) and (is_open or self._pane.close_mode()):  # 正在旋轉的先收好
+                self._written = job
                 self._pane.enter(self._mode)
                 self._write(is_new=job.result is not None)
         elif self._pane.mode is self._mode:
@@ -182,15 +187,20 @@ class Squeezing(QObject):
         """
         job, result = self._job, self._job.result
         if result is None:
-            self._bar.write(_progress_words(job.progress))
+            self._bar.write(_progress_words(job.progress, self._is_queued(job)))
         else:
             sizes = phrase("squeeze.sizes", before=size_text(result.original_size), after=size_text(result.compressed_size))
             is_still = result.status is CompressionStatus.STILL_TOO_LARGE
             self._bar.write(beside(sizes, phrase("squeeze.still", limit=limit_text(self._squeezer.size_limit)) if is_still else ""))
-        self._bar.set_ready(result is not None and not job.is_used)
+        self._bar.set_ready(result is not None, is_busy=job.is_used)
         self._bar.offer_compare(result is not None, is_on=True if is_new else None)
         if is_new and not self._pane.is_old:
             self._pane.compare(result.output_path)
+
+    def _is_queued(self, job: _Job) -> bool:
+        """前面還有沒壓好的，輪到它才開始"""
+        earlier = list(self._jobs.values())
+        return any(each.result is None for each in earlier[:earlier.index(job)])
 
     def _turn(self, is_on: bool):
         """切換看壓縮後的（True）或現在的"""
@@ -206,7 +216,7 @@ class Squeezing(QObject):
             """換好了"""
             if self._jobs.get(part_id) is job:
                 self._drop(part_id)
-            self._window.say(phrase("squeeze.used", name=written(job.name)), undoable=True)
+            self._window.say(phrase("squeeze.used", score=job.name), undoable=True)
 
         def failed(error: Exception):
             """沒換成，原本的不動；壓好的還在，可以再按一次"""
@@ -215,7 +225,7 @@ class Squeezing(QObject):
                 self.refresh()
                 return
             why = why_not_stored(error) if isinstance(error, OSError) else str(error)
-            self._window.say(phrase("squeeze.failed", name=written(job.name), error=why))
+            self._window.say(phrase("squeeze.failed", score=job.name, error=why))
             if job is self._job:
                 self._write(is_new=False)
         job.is_used = True
@@ -225,10 +235,15 @@ class Squeezing(QObject):
         self._write(is_new=False)
 
 
-def _progress_words(progress: Optional[CompressionProgress]) -> Words:
-    """做到哪裡：排隊、哪一級的第幾頁、檢查到第幾頁"""
+def _progress_words(progress: Optional[CompressionProgress], is_queued: bool) -> Words:
+    """做到哪裡：排隊、哪一級的第幾頁、檢查到第幾頁
+
+    Args:
+        progress: 做到哪裡；還沒開始時為 None
+        is_queued: 前面還有沒壓好的
+    """
     if progress is None:
-        return phrase("squeeze.waiting")
+        return phrase("squeeze.waiting" if is_queued else "squeeze.lossless")
     if progress.checking:
         doing: Words = phrase("squeeze.checking")
     else:

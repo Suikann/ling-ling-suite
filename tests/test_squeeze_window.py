@@ -170,7 +170,7 @@ class TestSqueezing(SqueezingCase):
         squeeze = self.start()
         self.assertEqual(self.shown_buttons(), ["不壓縮", "用壓縮的"])
         self.assertFalse(self.enabled("用壓縮的"))
-        self.assertIn("等前一份壓好", self.on_pane())
+        self.assertIn("正在壓縮", self.on_pane())  # 只有這一份：還沒開始也不寫在等別份
         for args, words in (
             (dict(page=0, level=CompressionLevel.LOSSLESS), "正在壓縮"), (dict(page=2), "正在壓縮到 300 dpi　2／3 頁"),
             (dict(page=3, checking=True), "正在檢查　3／3 頁"),
@@ -204,7 +204,7 @@ class TestSqueezing(SqueezingCase):
         self.finish()
         self.assertNotEqual(self.score_of("梆笛"), when)
         self.assertEqual((self.showing(), view.verticalScrollBar().value()), (self.score_of("梆笛"), place))
-        self.assertEqual(self.said(), "「梆笛」換成壓縮的了")
+        self.assertEqual(self.said(), "「將進酒」的「梆笛」換成壓縮的了")
         self.assertEqual(self.shown_buttons(), ["切譜", "更多", "收起譜"])  # 不大了
         self.assertEqual([entry.scores[0].md5 for entry in self.core.old_scores(self.part_id("梆笛"))], [when])
         self.assertFalse(os.path.exists(small))
@@ -222,9 +222,9 @@ class TestSqueezing(SqueezingCase):
 
     def test_what_cannot_be_made_smaller_says_so(self):
         for finish, words in (
-            (dict(status=CompressionStatus.FAILED, problem=CompressionProblem.PSNR, detail="28"), "「梆笛」壓不下去，要另外找小一點的檔"),
-            (dict(status=CompressionStatus.STILL_TOO_LARGE, after=24_100_000), "「梆笛」壓不下去，要另外找小一點的檔"),
-            (dict(status=CompressionStatus.FAILED, problem=CompressionProblem.WRITE_FAILED, detail="disk"), "「梆笛」沒有壓成：disk"),
+            (dict(status=CompressionStatus.FAILED, problem=CompressionProblem.PSNR, detail="28"), "「將進酒」的「梆笛」壓不下去，要另外找小一點的檔"),
+            (dict(status=CompressionStatus.STILL_TOO_LARGE, after=24_100_000), "「將進酒」的「梆笛」壓不下去，要另外找小一點的檔"),
+            (dict(status=CompressionStatus.FAILED, problem=CompressionProblem.WRITE_FAILED, detail="disk"), "「將進酒」的「梆笛」沒有壓成：disk"),
         ):
             with self.subTest(words=words):
                 self.start().finish(**finish)
@@ -273,7 +273,7 @@ class TestMeanwhile(SqueezingCase):
         self.assertEqual(self.shown_buttons(), ["切譜", "更多", "收起譜"])
         squeeze.finish()
         self.app.processEvents()
-        self.assertEqual((self.said(), self.showing()), ("「梆笛」壓好了", self.score_of("琵琶")))
+        self.assertEqual((self.said(), self.showing()), ("「將進酒」的「梆笛」壓好了", self.score_of("琵琶")))
         self.look_at("梆笛")
         self.assertIn("24.1 MB → 6.3 MB", self.on_pane())
         self.assertTrue(self.switch().isChecked())
@@ -293,6 +293,71 @@ class TestMeanwhile(SqueezingCase):
         self.assertEqual(self.core.old_scores(self.part_id("二胡")), ())
         self.assertEqual(len(self.core.old_scores(self.part_id("梆笛"))), 1)
 
+    def test_only_the_second_one_waits_for_the_first(self):
+        one, two = self.start("梆笛"), self.start("二胡")
+        self.assertIn("等前一份壓好", self.on_pane())
+        self.look_at("梆笛")
+        self.assertIn("正在壓縮", self.on_pane())
+        self.look_at("二胡")
+        self.assertIn("等前一份壓好", self.on_pane())
+        one.finish()
+        self.app.processEvents()
+        self.assertIn("正在壓縮", self.on_pane())
+        two.tell(2)
+        self.app.processEvents()
+        self.assertIn("正在壓縮到 300 dpi　2／3 頁", self.on_pane())
+
+    def test_from_a_finished_one_to_one_still_going(self):
+        """一份壓好了、去看還在壓的那一份：寫的是它的，還不能按「用壓縮的」；回來又是壓好的那一份"""
+        self.start("梆笛")
+        two = self.start("二胡")
+        two.finish()
+        self.app.processEvents()
+        for _time in range(2):
+            self.look_at("梆笛")
+            self.assertEqual((self.enabled("用壓縮的"), self.path_shown()), (False, self.core.score_path(self.score_of("梆笛"))))
+            self.assertFalse(any("MB" in words for words in self.on_pane()))
+            self.look_at("二胡")
+            self.assertTrue(self.enabled("用壓縮的"))
+            self.assertIn("24.1 MB → 6.3 MB", self.on_pane())
+
+    def test_the_first_one_cancelled_the_second_does_not_wait(self):
+        self.start("梆笛")
+        self.start("二胡")
+        self.look_at("梆笛")
+        self.click(self.pane, "不壓縮")
+        self.look_at("二胡")
+        self.assertIn("正在壓縮", self.on_pane())
+
+    def test_while_it_is_being_put_in_neither_can_be_pressed(self):
+        """按了「用壓縮的」、還在抄：「不壓縮」按不下去，不會說好了不要又換掉"""
+        go, keep = threading.Event(), self.core._store.keep
+        self.core._store.keep = lambda path: (go.wait(10), keep(path))[1]
+        squeeze, before = self.start(), self.score_of("梆笛")
+        squeeze.finish()
+        self.app.processEvents()
+        self.click(self.pane, "用壓縮的")
+        self.assertEqual((self.enabled("不壓縮"), self.enabled("用壓縮的")), (False, False))
+        go.set()
+        self.finish()
+        self.assertNotEqual(self.score_of("梆笛"), before)
+        self.core.put_score(self.piece_id, "", self.part_id("梆笛"), self.big[0])
+        self.app.processEvents()
+        self.start()
+        self.assertTrue(self.enabled("不壓縮"))  # 下一次又按得下去
+
+    def test_in_another_piece_it_says_which_piece(self):
+        """去看別首時壓好了、換過了：說是哪一首的哪一份"""
+        squeeze, other = self.start(), self.core.create_piece("薰風")
+        self.window._catalog.open_piece(other)
+        self.app.processEvents()
+        squeeze.finish()
+        self.app.processEvents()
+        self.assertEqual(self.said(), "「將進酒」的「梆笛」壓好了")
+        self.core.put_score(self.piece_id, "", self.part_id("梆笛"), self.new_score())
+        self.app.processEvents()
+        self.assertEqual(self.said(), "「將進酒」的「梆笛」換過了，不壓縮了")
+
     def test_replaced_behind_it_stops_and_says_so(self):
         for is_done in (False, True):
             with self.subTest(is_done=is_done):
@@ -304,7 +369,7 @@ class TestMeanwhile(SqueezingCase):
                 self.core.put_score(self.piece_id, "", self.part_id(voice), self.new_score(f"new{is_done}"))
                 self.app.processEvents()
                 self.wait_until_drawn()
-                self.assertEqual((squeeze.is_cancelled, self.said()), (True, f"「{voice}」換過了，不壓縮了"))
+                self.assertEqual((squeeze.is_cancelled, self.said()), (True, f"「將進酒」的「{voice}」換過了，不壓縮了"))
                 self.assertEqual((self.shown_buttons(), self.showing()), (["切譜", "更多", "收起譜"], self.score_of(voice)))
 
     def test_replaced_between_press_and_release_the_new_one_stays(self):
@@ -370,7 +435,7 @@ class TestMeanwhile(SqueezingCase):
         self.click(self.pane, "用壓縮的")
         self.finish()
         self.assertEqual(self.score_of("梆笛"), before)
-        self.assertTrue(self.said().startswith("「梆笛」沒有壓成"))
+        self.assertTrue(self.said().startswith("「將進酒」的「梆笛」沒有壓成"))
         self.files.unblock()
         self.click(self.pane, "用壓縮的")
         self.finish()

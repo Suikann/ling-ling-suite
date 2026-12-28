@@ -911,6 +911,10 @@ class CatalogPage(QWidget):
         """現在能不能換另一個譜庫：正在讀檔、匯入或切譜時先不換"""
         return self._task is None and self._cutting is None
 
+    def is_turned_safe(self) -> bool:
+        """轉到一半的譜先存好；現在換譜庫會弄丟時是 False，在上方說了"""
+        return self._tools.is_turned_safe()
+
     def leave(self) -> List[ImportBatch]:
         """要換成另一個譜庫的頁了：不再聽原本的譜庫，交出還沒匯入的"""
         self.stop()
@@ -921,7 +925,8 @@ class CatalogPage(QWidget):
     def may_close(self) -> bool:
         """視窗現在能不能關：正在匯入時先留著，寫出來讓人選；再按一次關閉就直接關。系統要關機時不擋。打到一半的先存好"""
         self._info.save()
-        self._tools.save_turned()
+        if not self._tools.may_close():
+            return False
         if not self._importing or self._closing is not _Closing.NO or QGuiApplication.instance().isSavingSession():
             return True
         self._closing = _Closing.ASKED

@@ -288,6 +288,14 @@ class CatalogView:
             number_text(first.number, len(view.voices)) if first else SCORE_NUMBER, tuple(self._composers),
         )
 
+    def home_of(self, part_id: str) -> Optional[Tuple[PieceView, VoiceEntry]]:
+        """分譜的一列：打開它的那一首（哪個版本、哪個樂章），與樂器表上的那一列；已經不在時為 None"""
+        part = self._rows[SHEET_PARTS].get(part_id, {})
+        edition = self._rows[SHEET_EDITIONS].get(part.get("edition_id", ""), {})
+        piece = self.piece(edition.get("piece_id", ""), part.get("movement_id", ""), part.get("edition_id", ""))
+        rows = (piece.score, *piece.combined, *piece.voices) if piece is not None else ()
+        return next(((piece, row) for row in rows if row.part_id == part_id), None)
+
     def edition_of(self, part_id: str) -> str:
         """分譜的一列在哪個版本；已經不在時是空字串"""
         return self._rows[SHEET_PARTS].get(part_id, {}).get("edition_id", "")

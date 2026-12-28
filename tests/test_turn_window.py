@@ -215,7 +215,7 @@ class TestTurning(TurningCase):
         bar.setValue(bar.maximum())
         self.press(3)
         cells = list(self.sheet._cells)
-        self.window._catalog._tools.save_turned()
+        self.window._catalog._tools.is_turned_safe()
         self.app.processEvents()
         self.assertEqual((bar.value(), self.sheet._cells, self.block_at(3)), (bar.maximum(), cells, "左"))
         self.assertEqual(self.rotations("梆笛"), [0, 0, 270])
@@ -315,7 +315,7 @@ class TestChangedBehind(TurningCase):
         """剛好停手的時候又按下去：內容換了，看起來一樣，照樣轉"""
         self.start()
         self.press(1)
-        self.hold_button(self.page_buttons(1)[0], self.window._catalog._tools.save_turned)
+        self.hold_button(self.page_buttons(1)[0], self.window._catalog._tools.is_turned_safe)
         self.assertEqual(self.block_at(1), "下")
         self.click(self.pane, "完成")
         self.assertEqual(self.rotations("梆笛"), [180, 0, 0])
@@ -334,11 +334,106 @@ class TestChangedBehind(TurningCase):
         self.click(self.pane, "完成")
         self.assertIn("完成", self.shown_buttons())
         self.assertEqual(self.block_at(1), "左")
-        self.assertTrue(any("「梆笛」轉好的還沒存下來" in words for words in self.words_on(self.window)))
+        self.assertEqual(self.notices(), ["「將進酒」的「梆笛」轉好的還沒存下來"])
         self.files.unblock()
         self.click(self.pane, "完成")
         self.assertEqual(self.rotations("梆笛"), [270, 0, 0])
-        self.assertFalse(any("還沒存下來" in words for words in self.words_on(self.window)))
+        self.assertEqual(self.notices(), [])
+
+    def notices(self) -> list:
+        """上方說著轉好的怎麼了，不含系統給的原因"""
+        found = [words for words in self.words_on(self.window) if "轉好的" in words or "轉不了" in words]
+        return [words.split("：")[0] for words in found]
+
+    def test_it_says_which_one_is_not_saved_yet_not_the_one_being_seen(self):
+        self.start()
+        self.press(1)
+        self.files.block(os.path.join(self.catalog, "catalog.json"))
+        self.look_at("二胡")
+        self.wait_until_turned()
+        self.assertEqual(self.notices(), ["「將進酒」的「梆笛」轉好的還沒存下來"])
+        self.press(1)  # 梆笛的還沒存好，這一下沒有做
+        self.assertEqual((self.notices(), self.block_at(1)), (["「將進酒」的「梆笛」轉好的還沒存下來"], "上"))
+        self.files.unblock()
+        self.press(1)
+        self.assertEqual((self.notices(), self.rotations("梆笛"), self.block_at(1)), ([], [270, 0, 0], "左"))
+
+    def block_everything(self):
+        """磁碟滿了：什麼都寫不進去"""
+        for name in ("catalog.json", "rotating.json"):
+            self.files.block(os.path.join(self.catalog, name))
+
+    def test_when_nothing_can_be_written_closing_asks_first(self):
+        self.start()
+        self.block_everything()
+        self.press(1)
+        self.assertEqual(self.notices(), ["「將進酒」的「梆笛」轉好的還沒存下來"])  # 一按就說，不等離開
+        closing = ["「將進酒」的「梆笛」轉好的存不進這台電腦，關掉就不見了"]
+        for _time in range(2):
+            self.window.close()
+            self.assertEqual((self.window.isVisible(), self.notices(), self.block_at(1)), (True, closing, "左"))
+            self.click(self.window, "先不理")  # 不關了；下次要關再說一次
+            self.app.processEvents()
+            self.assertEqual(self.notices(), [])
+        self.window.close()
+        self.click(self.window, "現在關閉")
+        self.assertFalse(self.window.isVisible())
+
+    def test_once_it_can_be_written_again_closing_saves_it(self):
+        self.start()
+        self.block_everything()
+        self.press(1)
+        self.window.close()
+        self.files.unblock()
+        self.press(2)
+        self.assertEqual(self.notices(), [])
+        self.window.close()
+        self.assertFalse(self.window.isVisible())
+        self.assertEqual(self.reopened(), [270, 270, 0])
+
+    def test_noted_down_but_not_saved_closing_goes_on_next_time(self):
+        """譜庫寫不進去、按過的記得下來：關掉沒有關係，下次打開就存好"""
+        self.start()
+        self.files.block(os.path.join(self.catalog, "catalog.json"))
+        self.press(1)
+        self.window.close()
+        self.assertFalse(self.window.isVisible())
+        self.files.unblock()
+        self.assertEqual(self.reopened(), [270, 0, 0])
+
+    def reopened(self) -> list:
+        """關掉再開，梆笛每一頁轉了幾度"""
+        core = self.open_core()
+        with pymupdf.open(core.score_path(core.view.piece(self.piece_id).voices[0].md5)) as doc:
+            return [page.rotation for page in doc]
+
+    def test_a_broken_file_saved_by_another_change_says_so_until_it_is_replaced(self):
+        """轉到一半去改別的才發現檔案壞了：畫面回到原本的樣子，上方說是哪一份；換上好的才收走"""
+        path = self.core.score_path(self.score_of("梆笛"))
+        self.start()
+        self.press(1)
+        with open(path, "wb") as f:
+            f.write(b"broken")
+        self.core.rename_voice(self.part_id("二胡"), "高胡")
+        self.app.processEvents()
+        self.assertEqual((self.notices(), self.block_at(1)), (["「將進酒」的「梆笛」轉不了，檔案有問題"], "上"))
+        self.core.rename_voice(self.part_id("高胡"), "二胡")
+        self.app.processEvents()
+        self.assertEqual(len(self.notices()), 1)
+        self.core.put_score(self.piece_id, "", self.part_id("梆笛"), self.new_score())
+        self.app.processEvents()
+        self.assertEqual(self.notices(), [])
+
+    def test_changes_behind_do_not_put_off_saving_after_a_rest(self):
+        """停手 30 秒從最後一下算起，背後一直有人改也一樣"""
+        self.start()
+        self.press(1)
+        rest = self.window._catalog._tools._turning._rest
+        started = rest.timerId()
+        self.pane.showing.emit(self.pane.voice, self.core.score_path(self.pane.voice.md5))  # 背後改了別的，看譜那一欄重寫
+        self.assertEqual((rest.isActive(), rest.timerId()), (True, started))
+        self.press(1)
+        self.assertNotEqual(rest.timerId(), started)
 
     def test_a_broken_file_goes_back_to_reading(self):
         path = self.core.score_path(self.score_of("梆笛"))
@@ -347,7 +442,7 @@ class TestChangedBehind(TurningCase):
         with open(path, "wb") as f:
             f.write(b"broken")
         self.click(self.pane, "完成")
-        self.assertEqual((self.core.rotating.waiting, self.said()), ("", "「梆笛」轉不了，檔案有問題"))
+        self.assertEqual((self.core.rotating.waiting, self.notices()), ("", ["「將進酒」的「梆笛」轉不了，檔案有問題"]))
 
 
     def test_a_file_put_in_behind_does_not_split_it_and_its_undo_is_not_offered(self):

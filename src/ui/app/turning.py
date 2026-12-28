@@ -10,14 +10,16 @@
     turning.start()
     turning.save()        # 要離開、要關閉了
 """
-from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence, Tuple
 
 from PySide6.QtCore import QObject, QTimer
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QFrame
 
+from core.catalog_constants import SHEET_PARTS
 from core.catalog_view import VoiceEntry
 from core.disk_words import why_not_stored
-from core.locale import phrase, written
+from core.locale import phrase
 from core.score_turns import TURN_LEFT, TURN_RIGHT
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
@@ -25,16 +27,16 @@ from services.page_drawer import PageDrawer
 from services.rotate_desk import CannotTurn
 from ui.app import look
 from ui.app.messages import Notice
-from ui.app.parts import PushButton, Text, Words, row
+from ui.app.parts import PushButton, Text, row
 from ui.app.score_pane import Mode, ScorePane
 from ui.app.turn_sheet import TurnSheet
-from ui.app.voice_rows import voice_words
+from ui.app.voice_rows import score_words
 
 if TYPE_CHECKING:
     from ui.app.window import AppWindow
 
-# 上方提示的鍵：轉好的還沒存下來
-NOT_TURNED = "score.not_turned"
+# 上方提示的鍵：轉好的還沒存下來、關掉就不見了、檔案有問題轉不了
+NOT_TURNED, _CLOSING, _BROKEN = "score.not_turned", "score.not_turned.closing", "score.cannot_turn"
 # 停手幾秒就存：當掉不會少（每一下都記著），存早了一份譜會分成好幾份以前的譜，也就不能一下一下復原
 SAVE_AFTER_SECONDS = 30
 
@@ -55,7 +57,9 @@ class Turning(QObject):
         """
         super().__init__(pane)
         self._core, self._window, self._pane, self._lit = core, window, pane, lit
-        self._name: Words = ""  # 轉到一半的那一份叫什麼
+        self._not_stored = ""     # 上方說著還沒存下來的是哪一份（分譜的編號）
+        self._is_closing = False  # 說過關掉就不見了，再按一次關閉就直接關
+        self._broken: Optional[Tuple[str, str]] = None  # 上方說著轉不了的是哪一份：分譜的編號與內容（MD5）
         self._sheet = TurnSheet(drawer, pane.seen)
         self._sheet.turned.connect(self._turn)
         self._sheet.opened.connect(pane.tell_pages)
@@ -131,24 +135,67 @@ class Turning(QObject):
         Returns:
             沒有還沒存的了
         """
+        desk = self._core.rotating
         self._rest.stop()
-        if not self._core.rotating.waiting:
-            return True
-        name = written(self._name)
+        if desk.on_desk and not desk.waiting:
+            return True  # 按過的都復原掉了：沒有要存的，還能重做
         try:
-            self._core.rotating.save()
+            desk.save()
         except CannotTurn:
-            self._window.say(phrase("turn.failed", name=name))
+            pass  # refresh 會說
         except OSError as error:
-            words = phrase("turn.not_stored", name=name, error=why_not_stored(error))
-            self._window.set_notice(NOT_TURNED, Notice(words, urgent=True))
+            self._tell_not_stored(error)
             return False
+        self.refresh()
         return True
 
+    def is_safe(self) -> bool:
+        """現在離開不會弄丟轉到一半的：存好了，或存不成、但記在這台電腦了，下次打開會接著存；都不行的在上方說了"""
+        return self.save() or self._core.rotating.not_kept is None
+
+    def may_close(self) -> bool:
+        """視窗現在能不能關：轉到一半的關掉會不見時先留著，說是哪一份；再按一次關閉就直接關。系統要關機時不擋"""
+        if self.is_safe() or self._is_closing or QGuiApplication.instance().isSavingSession():
+            return True
+
+        self._is_closing = True
+        self._window.set_notice(NOT_TURNED, None)
+        self._window.set_notice(_CLOSING, Notice(
+            phrase("turn.closing", score=score_words(self._core.view, self._core.rotating.waiting)),
+            ((phrase("window.leaving.now"), self._window.close),), urgent=True, dismissed=self._stop_closing,
+        ))
+        return False
+
+    def stop(self):
+        """不看這個譜庫了：存好，上方說的收走"""
+        self.save()
+        for key in (NOT_TURNED, _CLOSING, _BROKEN):
+            self._window.set_notice(key, None)
+
     def refresh(self):
-        """譜庫改了：沒存下來的後來存好了，提示就收走"""
-        if not self._core.rotating.waiting:
+        """譜庫改了：沒存下來的後來存好了，提示就收走；轉不了的說是哪一份，換過了才收走"""
+        if self._not_stored and self._core.rotating.waiting != self._not_stored:
+            self._not_stored = ""
             self._window.set_notice(NOT_TURNED, None)
+            self._stop_closing()
+        for part_id in self._core.rotating.take_lost():  # 可能是接著改別的、背後換了同一份時才發現的
+            self._broken = part_id, self._core.view.rows[SHEET_PARTS].get(part_id, {}).get("md5", "")
+            words = phrase("turn.failed", score=score_words(self._core.view, part_id))
+            self._window.set_notice(_BROKEN, Notice(words, urgent=True))
+        if self._broken is not None and not self._core.is_current(*self._broken):
+            self._broken = None
+            self._window.set_notice(_BROKEN, None)
+
+    def _tell_not_stored(self, error: OSError):
+        """在上方說轉到一半的是哪一份、為什麼還沒存下來"""
+        self._not_stored = self._core.rotating.waiting
+        words = score_words(self._core.view, self._not_stored)
+        self._window.set_notice(NOT_TURNED, Notice(phrase("turn.not_stored", score=words, error=why_not_stored(error)), urgent=True))
+
+    def _stop_closing(self):
+        """不關了，或關了也不會不見：下次要關時會不見的再說一次"""
+        self._is_closing = False
+        self._window.set_notice(_CLOSING, None)
 
     def _turn(self, pages: Sequence[int], angle: int):
         """按了轉
@@ -157,18 +204,23 @@ class Turning(QObject):
             pages: 哪幾頁（從 0 起算）
             angle: 順時針幾度
         """
-        voice = self._pane.voice
+        voice, desk = self._pane.voice, self._core.rotating
         if not pages:
             return
         try:
-            self._core.rotating.turn(voice.part_id, voice.md5, pages, angle)
+            desk.turn(voice.part_id, voice.md5, pages, angle)
         except NotThere:
             self._window.say(phrase("score.changed"))
         except CannotTurn:
-            self._window.say(phrase("turn.failed", name=written(self._name)))
-        except OSError as error:  # 上一份還存不下來
-            words = phrase("turn.not_stored", name=written(self._name), error=why_not_stored(error))
-            self._window.set_notice(NOT_TURNED, Notice(words, urgent=True))
+            pass  # 是上一份，refresh 會說
+        except OSError as error:  # 上一份還存不下來，這一下沒有做
+            self._tell_not_stored(error)
+        else:
+            self._rest.start()  # 從最後一下算起
+            if desk.not_kept is not None:  # 轉了，只是現在當掉就不見了
+                self._tell_not_stored(desk.not_kept)
+            else:
+                self._stop_closing()
 
     def _show(self, _voice: VoiceEntry, _path: str):
         """看譜那一欄重寫好了：換了一份就把上一份存好，接著轉這一份；沒有譜可轉就結束"""
@@ -188,8 +240,7 @@ class Turning(QObject):
             self._sheet.show_score((voice.part_id, md5), source, dict(angles))
         else:
             self._sheet.show_score((voice.part_id, voice.md5), path, self._core.rotating.angles(voice.part_id))
-        if self._core.rotating.waiting:
-            self._name = voice_words(voice)
+        if self._core.rotating.waiting and not self._rest.isActive():  # 復原、重做的；背後改了別的不重新算
             self._rest.start()
 
     def _leave_page(self):

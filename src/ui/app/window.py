@@ -533,6 +533,8 @@ class AppWindow(QMainWindow):
         if not self._catalog.may_switch():
             self.say(phrase("google.busy"))
             return
+        if not self._catalog.is_turned_safe():
+            return
         old, batches, old_concerts = self._catalog, self._catalog.leave(), self._concerts
         old_concerts.leave()
         error = self._catalogs.use(found)
