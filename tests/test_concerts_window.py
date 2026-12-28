@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
 from PySide6.QtGui import QKeyEvent, QMouseEvent, QShowEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit
@@ -1005,6 +1005,49 @@ class TestLayout(ConcertsWindowCase):
         drawn = self.drawn_list(window, t("concerts.column.stage"))
         shown = [next(text.shown(drawn.font()) for text in drawn.texts_in(row) if text.short) for row in range(drawn.count())]
         self.assertEqual([(words[:3], words.split("…")[-1]) for words in shown[1:3]], [("Two", " I"), ("Two", " II")])
+
+    def test_a_missing_score_is_always_told(self):
+        """缺譜的聲部不管名稱多長都看得到「缺」：窄的時候截短名稱，留著編號；寬的時候右邊還空著就整個寫出來"""
+        names = ("加鍵高音嗩吶 I", "加鍵高音嗩吶 II", "高音笙")
+        for language in ("zh_TW", "en"):
+            stock(self.catalog, *LIBRARY, Stocked("將軍令", "", ("梆笛", *names), lacking=names))
+            window = self.open_window()
+            window.go(Place.SETTINGS)
+            self.choose(window, "介面語言" if get_locale() == "zh_TW" else "Language", language)
+            window.close()
+            window, core = self.open_page(("夏季公演", "2027-07-17", "中山堂", ("將軍令",)), width=900), self.catalogs.core
+            core.set_voice_language(LOCALE_EN)
+            drawn = self.drawn_list(window, t("concerts.column.stage"))
+            for width in (900, 1400, 900):
+                window.resize(width, 700)
+                self.app.processEvents()
+                present, *missing = [drawn.texts_in(row) for row in range(drawn.count())]
+                with self.subTest(language=language, width=width):
+                    self.assertNotIn(t("library.lacking"), [text.words for text in present])
+                    for row, texts in enumerate(missing, 1):
+                        mark = next(text for text in texts if text.words == t("library.lacking"))
+                        self.assertTrue(QRectF(drawn.visualItemRect(drawn.item(row))).contains(mark.box))
+                    shown = [next(text for text in texts if text.short) for texts in missing]
+                    self.assertEqual({text.color for text in shown}, {"muted"})
+                    words = [text.shown(drawn.font()) for text in shown]
+                    self.assertEqual([each[:3] for each in words], ["Key", "Key", "Sop"])
+                    self.assertEqual([each.split()[-1] for each in words[:2]], ["I", "II"])
+                    self.assertEqual(any(text.is_cut(drawn.font()) for text in shown), width == 900)
+            window.close()
+
+    def test_the_column_names_stay_above_their_columns(self):
+        """名稱長的一首，後面兩欄往右讓；欄名跟著"""
+        stock(self.catalog, *LIBRARY, Stocked("將軍令", "", ("加鍵高音嗩吶 II",), lacking=("加鍵高音嗩吶 II",)))
+        window, core = self.open_page(("夏季公演", "2027-07-17", "中山堂", ("將軍令", "望春風"))), self.catalogs.core
+        core.set_voice_language(LOCALE_EN)
+        for title in ("《將軍令》", "《望春風》"):
+            self.click_words(window, t("concerts.program"), title)
+            heads = {text.words: text.box.center().x() for text in self.drawn_list(window, t("concerts.columns")).texts_in(0)}
+            counts = self.drawn_list(window, t("concerts.column.stage")).texts_in(0)[-2:]
+            with self.subTest(title=title):
+                self.assertEqual(
+                    [heads[t("concerts.column.written")], heads[t("concerts.column.stage")]], [text.box.center().x() for text in counts],
+                )
 
     def test_the_keyboard_reaches_everything_that_can_be_pressed(self):
         for window, language, page in self.each_page():

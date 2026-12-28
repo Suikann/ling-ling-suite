@@ -147,10 +147,10 @@ MOVEMENT_INDENT = 34
 CREDIT_WIDTH = 150
 # 從譜庫挑曲目時，找東西的欄位多寬；標題那一排至少要多寬才放得下它
 PICK_SEARCH_WIDTH, PICK_ROOM = 220, 660
-# 這場人數：列高、譜上人數與這場人數兩欄多寬、之間多遠；聲部名稱最多用到多寬，數字才跟在旁邊
+# 這場人數：列高、譜上人數與這場人數兩欄多寬、之間多遠；聲部名稱那一欄平常多寬（數字跟在旁邊），縮到不到多寬時「缺」寫到底下
 STAGE_ROW = 38
 WRITTEN_WIDTH, STAGE_WIDTH, STAGE_GAP = 70, 76, 14
-STAGE_NAME_WIDTH = 200
+STAGE_NAME_WIDTH, STAGE_NAME_LEAST = 200, 56
 STAGE_FIELD_HEIGHT = 30
 # 匯出：第二排（匯出到哪裡）多高、路徑最多寫多寬
 TARGET_ROW = 48

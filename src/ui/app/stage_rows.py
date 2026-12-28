@@ -5,6 +5,7 @@
     - Enter、下鍵、Tab 收好再改下一個聲部，上鍵改上一個；選到一列時直接打字也是改
     - 清空或跟譜上一樣就回到沿用；0 是這場不用
     - 改過的粗體強調色，不用的整列變淡、寫「不用」
+    - 缺譜的一定寫「缺」：名稱那一欄照最長的一個留寬，還是放不下時截短名稱、留著編號；剩不到幾個字時「缺」寫到名稱底下
 
 使用範例：
     rows = StageRows()
@@ -14,7 +15,7 @@
 from dataclasses import dataclass
 from typing import Any, List, NamedTuple, Optional, Sequence
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QFont
 
 from core.concert_view import StageView
@@ -25,7 +26,7 @@ from core.voice_spelling import ending_of
 from ui.app import look
 from ui.app.edited_rows import EditedPainter, EditedRows, Understood
 from ui.app.parts import Field, beside
-from ui.app.rows import Drawn, DrawnList, Line, RowState, badge, pill, width_of
+from ui.app.rows import Drawn, DrawnList, Line, RowState, badge, pill, two_lines, width_of
 
 
 class StageKey(NamedTuple):
@@ -55,40 +56,61 @@ class _StagePainter(EditedPainter):
     moves = {Qt.Key_Return: 1, Qt.Key_Enter: 1, Qt.Key_Down: 1, Qt.Key_Tab: 1, Qt.Key_Up: -1, Qt.Key_Backtab: -1}
 
     def height(self, data) -> int:
-        """標題與欄名矮一點"""
-        return look.HEADING_ROW if isinstance(data, _Heading) else look.STAGE_ROW
+        """標題與欄名矮一點；「缺」寫在名稱底下的是兩行"""
+        if isinstance(data, _Heading):
+            return look.HEADING_ROW
+        return look.TWO_LINE_ROW if data.missing and self.parent().is_below else look.STAGE_ROW
 
     def zones(self, box: QRectF) -> _Zones:
-        """三欄在哪裡：兩欄數字緊跟在名稱後面，不靠最右邊，才不會看錯行；放不下時名稱讓"""
+        """三欄在哪裡：兩欄數字緊跟在最長的名稱後面，不靠最右邊，才不會看錯行；放不下時名稱讓"""
         left, right = box.left() + look.INSET + look.MOVEMENT_INDENT - 2, box.right() - look.INSET
         numbers = look.WRITTEN_WIDTH + look.STAGE_GAP + look.STAGE_WIDTH
-        name = QRectF(left, box.top(), min(look.STAGE_NAME_WIDTH, right - numbers - look.GAP - left), box.height())
+        name = QRectF(left, box.top(), min(self.parent().name_width(), right - numbers - look.GAP - left), box.height())
         counted = QRectF(name.right() + look.GAP, box.top(), look.WRITTEN_WIDTH, box.height())
         stage = QRectF(
             counted.right() + look.STAGE_GAP, box.center().y() - look.STAGE_FIELD_HEIGHT / 2, look.STAGE_WIDTH, look.STAGE_FIELD_HEIGHT,
         )
         return _Zones(name, counted, stage)
 
+    def name_width(self, data: StageVoice) -> float:
+        """名稱連同後面的「缺」整個寫出來要多寬"""
+        return width_of(data.name, self.font(), weight=QFont.Medium) + 1 + (self.mark_room() if data.missing else 0)
+
+    def mark_room(self) -> float:
+        """名稱後面的「缺」要多寬，連同它前面空的"""
+        return look.GAP + pill(t("library.lacking"), 0, 0, self.font()).box.width()
+
+    def _name(self, data: StageVoice, box: QRectF, zone: QRectF) -> List[Drawn]:
+        """名稱；缺譜的淡一點，後面或底下是「缺」
+
+        Args:
+            data: 哪個聲部
+            box: 這一列
+            zone: 名稱那一欄
+        """
+        name, marks = QRectF(zone), []
+        if data.missing and self.parent().is_below:
+            name, below = two_lines(zone.left(), zone.right(), box)
+            below.setRight(zone.right() + 2 * look.GAP)  # 譜上人數寫在那一欄的中間，左邊還空著
+            marks = [Drawn(t("library.lacking"), below, "warn", look.CAPTION_SIZE, QFont.DemiBold)]
+        elif data.missing:
+            right = min(zone.right(), zone.left() + self.name_width(data))
+            name.setRight(right - self.mark_room())  # 放不下時名稱讓
+            marks = [pill(t("library.lacking"), right, box.center().y(), self.font())]
+        color = "muted" if data.is_unused or data.missing else "text"
+        return [*marks, Drawn(data.name, name, color, weight=QFont.Medium, short=True, kept=ending_of(data.name))]
+
     def texts(self, data, box: QRectF, state: RowState) -> List[Drawn]:
         """編號、名稱、「缺」、譜上人數、這場人數"""
         zones = self.zones(box)
         if isinstance(data, _Heading):
             return self._heading(data, box, zones)
-        name = QRectF(zones.name)
-        texts = [badge(str(data.number), box.left() + look.INSET, box.center().y())]
-        if data.missing:
-            words = t("library.lacking")
-            tag = width_of(words, self.font(), look.CAPTION_SIZE, QFont.DemiBold) + 2 * look.PILL_PAD
-            wide = width_of(data.name, self.font(), weight=QFont.Medium) + 1
-            if wide + look.GAP + tag <= name.width():  # 名稱先寫完整，剩下的地方放得下才寫
-                texts.append(pill(words, name.left() + wide + look.GAP + tag, box.center().y(), self.font()))
-                name.setWidth(wide)
         stage = {"color": "accent_text", "weight": QFont.Bold} if data.is_changed and not data.is_unused else {
             "color": "muted" if data.is_unused else "text",
         }
         return [
-            *texts,
-            Drawn(data.name, name, "muted" if data.is_unused else "text", weight=QFont.Medium, short=True, kept=ending_of(data.name)),
+            badge(str(data.number), box.left() + look.INSET, box.center().y()),
+            *self._name(data, box, zones.name),
             Drawn(data.written.text(), zones.written, "muted", align=Qt.AlignHCenter),
             Drawn(self.cell_words(data), zones.stage, align=Qt.AlignHCenter, ground="field", radius=look.INLINE_FIELD_RADIUS, **stage),
         ]
@@ -127,9 +149,14 @@ class _StagePainter(EditedPainter):
 class StageColumns(DrawnList):
     """三欄的欄名，在清單上面、不跟著捲"""
 
-    def __init__(self):
-        """只有一列"""
+    def __init__(self, rows: "StageRows"):
+        """
+        Args:
+            rows: 底下的清單；欄名跟它的三欄對齊
+        """
         super().__init__(phrase("concerts.columns"), _StagePainter)
+        self.name_width = rows.name_width
+        rows.model().modelReset.connect(self.viewport().update)
         self.fill([Line("columns", _Heading(""), phrase("concerts.columns"), heading=True)])
         self.setFixedHeight(look.HEADING_ROW)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -140,11 +167,41 @@ class StageRows(EditedRows):
     """一首（或一項的每個樂章）在這場的每個聲部"""
 
     counted = Signal(str, str, object)  # 演出紀錄、分譜的編號，幾個人；None 是沿用樂譜的
+    is_below = False  # 「缺」寫在名稱底下
+    _stages: Sequence[StageView] = ()
+    _widest: float = look.STAGE_NAME_WIDTH
 
     def __init__(self):
         """還沒有打開哪一首"""
         super().__init__(phrase("concerts.column.stage"), _StagePainter)
-        self._stages: Sequence[StageView] = ()
+
+    # --- 名稱那一欄 ---
+
+    def name_width(self) -> float:
+        """名稱那一欄要多寬：最長的一個連同「缺」整個寫得出來"""
+        return self._widest
+
+    def _measure(self) -> bool:
+        """量最長的名稱，看「缺」寫在名稱後面還是底下；有哪一列高矮變了時回傳 True"""
+        voices = [voice for stage in self._stages for voice in stage.voices]
+        self._widest = max([look.STAGE_NAME_WIDTH, *map(self._painter.name_width, voices)])
+        room, was_below = self._painter.zones(self.box(QRect())).name.width(), self.is_below
+        self.is_below = room - self._painter.mark_room() < look.STAGE_NAME_LEAST and any(
+            voice.missing and self._painter.name_width(voice) > room for voice in voices
+        )
+        return self.is_below != was_below
+
+    def resizeEvent(self, event):
+        """寬度變了，重新看「缺」寫在哪裡；馬上排好"""
+        if self._measure():
+            self.doItemsLayout()
+        super().resizeEvent(event)
+
+    def changeEvent(self, event):
+        """換語言、換字型之後字長變了"""
+        if self._stages and self._measure():
+            self.scheduleDelayedItemsLayout()
+        super().changeEvent(event)
 
     # --- 內容 ---
 
@@ -178,6 +235,7 @@ class StageRows(EditedRows):
                     lines.append(Line(StageKey(stage.row.id, f"movement {last}"), _Heading(last), last, heading=True))
                 key = StageKey(stage.row.id, voice.part_id)
                 lines.append(Line(key, voice, lambda voice=voice: self._spoken(voice)))
+        self._measure()
         self.fill(lines, chosen if self.voice(chosen) else None)
 
     @staticmethod

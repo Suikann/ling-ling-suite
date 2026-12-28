@@ -43,7 +43,8 @@ class StagePane(QWidget):
         self.soloist = KeptField(phrase("concerts.soloist"), partial(credit, "soloist"), phrase("concerts.soloist"))
         self._people = Text("", "muted")
         self._why = Text("", "muted")
-        self._columns, self.rows = StageColumns(), StageRows()
+        self.rows = StageRows()
+        self._columns = StageColumns(self.rows)
         self._names = Text(phrase("concerts.conductor"), "muted"), Text(phrase("concerts.soloist"), "muted")
         self._credits, self._is_wide = QGridLayout(), None
         self._credits.setContentsMargins(look.PAD, 0, look.PAD, 0)
