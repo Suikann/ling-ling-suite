@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Collection, List, Mapping, Optional, Sequence, Tuple
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QFont
 
 from core.disk_words import why_not_stored
@@ -192,12 +192,13 @@ def _row_of(item: ExportItem, found: ExportList, is_ticked: bool, names: Mapping
         return _Row(item.title, is_ticked, warning=warning, tail=tail, is_warned=bool(left), is_inside=bool(found.places))
     if written_ones and left:
         return _Row(
-            item.title, is_ticked, phrase("export.written.these", names=_names_of(written_ones)), _left_words(left, outcome), shares=True,
+            item.title, is_ticked, phrase("export.written.these", names=_names_of(written_ones, item)), _left_words(left, item, outcome),
+            shares=True,
         )
     whys = {failure.why: failure_words(failure) for failure in failures}
-    warnings = [next(iter(whys.values())) if len(whys) == 1 else _left_words(left, outcome) if whys else "", _same_words(renamed)]
+    warnings = [next(iter(whys.values())) if len(whys) == 1 else _left_words(left, item, outcome) if whys else "", _same_words(renamed)]
     if item.missing:
-        warnings.append(phrase("export.missing.these", names=tuple(map(_voice_words, item.missing))))
+        warnings.append(phrase("export.missing.these", names=tuple(map(_voice_words, dict.fromkeys(item.missing)))))
     about = beside(phrase("export.count", count=len(item.scores)), os.sep.join((*_shared_folders(item.scores), "")))
     return _Row(item.title, is_ticked, about, beside(*warnings), tail, bool(left))
 
@@ -206,10 +207,12 @@ def _same_words(renamed: Sequence[str]) -> Words:
     """整場的一首有幾份同名，會存成什麼名稱"""
     if not renamed:
         return ""
-    return phrase("export.same", name=renamed[0]) if len(renamed) == 1 else phrase("export.same.several", count=len(renamed), name=renamed[0])
+    if len(renamed) == 1:
+        return phrase("export.same", name=renamed[0])
+    return phrase("export.same.several", count=len(renamed), name=renamed[0])
 
 
-def _left_words(left: Sequence[ExportScore], outcome: Outcome) -> Words:
+def _left_words(left: Sequence[ExportScore], item: ExportItem, outcome: Outcome) -> Words:
     """整場的一首沒有寫好的是哪幾份，為什麼；原因都一樣的只寫一次，還沒寫到就停了的不寫原因"""
     groups: List[Tuple[Optional[Failure], List[ExportScore]]] = []
     for score in left:
@@ -220,14 +223,16 @@ def _left_words(left: Sequence[ExportScore], outcome: Outcome) -> Words:
         else:
             same.append(score)
     return beside(*(
-        phrase("export.left.why", names=_names_of(scores), why=failure_words(failure)) if failure else
-        phrase("export.left.these", names=_names_of(scores)) for failure, scores in groups
+        phrase("export.left.why", names=_names_of(scores, item), why=failure_words(failure)) if failure else
+        phrase("export.left.these", names=_names_of(scores, item)) for failure, scores in groups
     ))
 
 
-def _names_of(scores: Sequence[ExportScore]) -> Tuple[Phrase, ...]:
-    """這幾份是哪些聲部"""
-    return tuple(map(_score_words, scores))
+def _names_of(scores: Sequence[ExportScore], item: ExportItem) -> Tuple[Phrase, ...]:
+    """這幾份是哪些聲部；整套一起演、一列有好幾個樂章的，連同是哪個樂章"""
+    if len({score.folders for score in item.scores}) == 1:
+        return tuple(map(_score_words, scores))
+    return tuple(phrase("window.beside", left=score.folders[-1], right=_score_words(score)) for score in scores)
 
 
 def _score_words(score: ExportScore) -> Phrase:

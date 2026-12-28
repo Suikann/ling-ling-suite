@@ -429,7 +429,7 @@ class TestMeanwhile(ExportWindowCase):
         self.slow.release()
         self.finish()
         self.assertEqual((self.there(), self.said(), self.warned()), (NAMES, "匯出了 4 份", []))
-        self.assertFalse(self.page.isVisible(), "人在別頁，不拉回來")
+        self.assertTrue(self.window._place_buttons[Place.SETTINGS].isChecked(), "人在別頁，不拉回來")
 
     def test_does_not_hide_an_undo(self):
         """人在別頁剛做了可以復原的事：說完那句才說寫好了"""
@@ -505,6 +505,31 @@ class TestMeanwhile(ExportWindowCase):
         self.core.rename_voice(self.core.view.piece(self.piece_id).voices[0].part_id, "曲笛")
         self.app.processEvents()
         self.assertEqual(self.ticked(), ["01-將進酒-曲笛.pdf", NAMES[3]])
+        self.core.drop_score(self.core.view.piece(self.piece_id).voices[2].part_id)
+        self.app.processEvents()
+        self.assertEqual(self.ticked(), ["01-將進酒-曲笛.pdf"])
+        self.core.undo()
+        self.app.processEvents()
+        self.assertEqual(self.ticked(), ["01-將進酒-曲笛.pdf"], "譜沒了又回來的，不自己勾起來")
+
+    def test_all_does_what_it_said_when_pressed(self):
+        """按著「全部」的時候，沒勾的那一份沒了譜：剩下的都勾著，放開不會變成全不勾"""
+        self.open_it()
+        self.export_from("二胡")
+        self.click_words(self.window, ROWS, "全部")
+        self.click_words(self.window, ROWS, NAMES[3])
+        drawn = self.drawn_list(self.window, ROWS)
+        self.hold(drawn, self.place_in(drawn, "全部"), lambda: self.core.drop_score(self.core.view.piece(self.piece_id).voices[2].part_id))
+        self.assertEqual(self.ticked(), ["全部", *NAMES[:3]])
+
+    def test_open_folder_stays_when_the_catalog_changes(self):
+        self.open_it()
+        self.export_from()
+        self.click(self.window, "選資料夾，匯出 1 份")
+        self.finish()
+        self.core.set_info(self.piece_id, "", "", InfoField.COMPOSER, "關迺忠")
+        self.app.processEvents()
+        self.assertEqual(self.said(), "匯出了 1 份")
 
     def test_a_change_between_press_and_release_does_nothing(self):
         self.open_it()
@@ -611,6 +636,20 @@ class TestWholeConcert(ExportWindowCase):
         self.click(self.window, "匯出 2 份")
         self.finish()
         self.assertEqual(len(self.there()), 5)
+
+    def test_a_whole_suite_says_which_movement(self):
+        """整套一起演是一列：沒寫好的寫出是哪個樂章的"""
+        self.core._change(lambda edits: add_places(edits, self.spring))
+        rows = [row.id for row in self.core.view.concerts.concert(self.concert_id).rows]
+        self.core.remove_from_program(rows)
+        self.core.add_to_program(self.concert_id, [Pick(self.spring)])
+        files = Meanwhile()
+        self.open_concert(files)
+        files.happenings["copy_4"], files.copied = OSError(errno.ENOSPC, "full"), 0
+        self.click(self.window._export, self.accept().text())
+        self.finish()
+        words = " ".join(self.rows()[1])
+        self.assertRegex(words, "已匯出：Ⅳ 水鄉綠野　總譜.*沒有匯出：.*Ⅳ 水鄉綠野　高胡")
 
     def test_a_concert_without_pieces_has_nothing_to_export(self):
         self.core.remove_from_program([row.id for row in self.core.view.concerts.concert(self.concert_id).rows])
