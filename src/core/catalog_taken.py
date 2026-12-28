@@ -13,11 +13,12 @@
     still_there(taken.on_sheet, both.rows).changes      # 還是收進來的那個樣子的
 """
 from dataclasses import replace
-from typing import Dict, List, NamedTuple, Optional
+from typing import Dict, List, NamedTuple, Optional, Sequence
 
 from core.catalog_constants import (
     CHANGED_ON_SHEET, FILLED_COLUMNS, REGISTER, SHEET_CLUB_SETTINGS, SHEET_PARTS, SHEET_PERFORMANCES, STAMPS,
 )
+from core.catalog_merge import Followed
 from core.catalog_rows import Row, Rows
 from core.catalog_steps import Area, RowChange, Spot, Step
 from core.catalog_undo import joined, step_between
@@ -36,7 +37,9 @@ class Taken(NamedTuple):
     on_computer: Step = _NOTHING
 
 
-def with_taken(taken: Taken, before: Rows, after: Rows, base: Rows, remote: Rows) -> Taken:
+def with_taken(
+    taken: Taken, before: Rows, after: Rows, base: Rows, remote: Rows, followed: Sequence[Followed] = (),
+) -> Taken:
     """又收進了一次
 
     Args:
@@ -45,20 +48,23 @@ def with_taken(taken: Taken, before: Rows, after: Rows, base: Rows, remote: Rows
         after: 合好的
         base: 合的時候，上次同步時的樣子
         remote: Google 上的：在哪裡改的看它，這台電腦那一列還有沒送的時，合好的寫的是這台電腦
+        followed: 這台電腦加的、跟著換了指揮的樂章（Merged.followed）：算在它跟著的那一列改的地方，改回去時一起
     """
     if before is after:
         return taken
     found = step_between(before, after, Spot(Area.ELSEWHERE))
     typed = [change for change in (_typed(change) for change in found.changes) if change is not None]
     sides: Dict[bool, List[RowChange]] = {True: [], False: []}
+    beside = {(SHEET_PERFORMANCES, each.row_id): each.beside for each in followed}
     for change in typed:
         if change.before == change.after:  # 順序有動的那一處，沒有動到的列當時排在哪裡
             for side in sides.values():
                 side.append(change)
             continue
         # 社團設定沒有記在哪裡改的：別台改的也算在試算表上改的，整個譜庫的檔名跟著換，要在上方說
+        row_id = change.row_id if change.is_whole else beside.get((change.sheet, change.row_id), change.row_id)
         is_on_sheet = change.sheet == SHEET_CLUB_SETTINGS or _is_on_sheet(
-            base[change.sheet].get(change.row_id), remote[change.sheet].get(change.row_id),
+            base[change.sheet].get(row_id), remote[change.sheet].get(row_id),
         )
         sides[is_on_sheet].append(change)
     steps = []

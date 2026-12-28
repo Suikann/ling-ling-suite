@@ -18,8 +18,8 @@ from typing import Collection, Dict, Iterable, List, Mapping, NamedTuple, Option
 
 from core.catalog_conflicts import Place
 from core.catalog_conflicts import typed_keys
-from core.catalog_constants import SHEET_COMPOSERS, SHEET_INSTRUMENTS, SHEET_PIECES, STAMPS
-from core.catalog_merge import merged, ordering
+from core.catalog_constants import SHEET_COMPOSERS, SHEET_INSTRUMENTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS
+from core.catalog_merge import Followed, merged, ordering
 from core.catalog_owners import OWNED_SHEETS, RECORDS, USING_SHEETS, owner_of, owners_of, uses_of
 from core.catalog_rows import Row, Rows
 from core.catalog_steps import RowChange, Spot, Step
@@ -260,6 +260,55 @@ def with_merged_composers(steps: Sequence[Step], before: Rows, after: Rows) -> T
         change._replace(before=replaced(change.before), after=replaced(change.after)) if change.sheet == SHEET_PIECES else change
         for change in step.changes
     )) for step in steps) if same else tuple(steps)
+
+
+def with_followed(steps: Sequence[Step], followed: Sequence[Followed]) -> Tuple[Step, ...]:
+    """加進一項的樂章，指揮（獨奏）跟著那一項（core/catalog_item_credits.py），記的每一步也跟著：復原加它的那一步時不會以為是別台電腦改過，
+    復原換指揮的那一步時它也一起換回去，還是一項
+
+    Args:
+        steps: 記的每一步，舊的在前
+        followed: 加的那幾列
+    """
+    if not followed:
+        return tuple(steps)
+    found = list(steps)
+    for each in followed:
+        _with_it_added(found, each) or _with_it_along(found, each)
+    return tuple(found)
+
+
+def _with_it_added(steps: List[Step], followed: Followed) -> bool:
+    """最近寫了那一列這一欄的一步，寫的換成跟著的；沒有這一步時回傳 False"""
+    for place in reversed(range(len(steps))):
+        changes = steps[place].changes
+        own = next((change for change in changes if _writes(change, followed.row_id, followed.key)), None)
+        if own is None:
+            continue
+        if own.after is not None and own.after[followed.key] == followed.before:
+            told = own._replace(after={**own.after, followed.key: followed.after})
+            steps[place] = replace(steps[place], changes=tuple(told if change is own else change for change in changes))
+        return True
+    return False
+
+
+def _with_it_along(steps: List[Step], followed: Followed) -> None:
+    """它跟著的那一列在哪幾步換過，它也一起：從最近的一步往回，到不是這台電腦換的為止"""
+    value = followed.after
+    for place in reversed(range(len(steps))):
+        beside = next((change for change in steps[place].changes if _writes(change, followed.beside, followed.key)), None)
+        if beside is None:
+            continue
+        if beside.is_whole or beside.after[followed.key] != value:
+            return
+        value = beside.before[followed.key]
+        along = RowChange(SHEET_PERFORMANCES, followed.row_id, {followed.key: value}, {followed.key: beside.after[followed.key]})
+        steps[place] = replace(steps[place], changes=(*steps[place].changes, along))
+
+
+def _writes(change: RowChange, row_id: str, key: str) -> bool:
+    """這一處改的是演出紀錄的這一列、這一欄；整列新增、刪掉的也是"""
+    return (change.sheet, change.row_id) == (SHEET_PERFORMANCES, row_id) and (change.is_whole or key in change.after)
 
 
 # --- 改回去 ---

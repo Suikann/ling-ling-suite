@@ -10,16 +10,19 @@
 
 緊接著的一項原本就是別人指揮的、兩邊都沒有動過時不算，就算哪一邊剛好改成同一位、看起來連成一項。
 
+只有一邊換了指揮（清掉也是），另一邊同時在那一項加了樂章的，沒有改到同一格，不問：加的跟著改過的那一邊（with_newcomers）。
+
 使用範例：
+    both = with_newcomers(merged(base, rows, remote), base, rows, remote)
     both = asked_by_item(merged(base, rows, remote), base, rows, remote)
     rows = as_chosen(conflict, use_theirs, rows, base)      # 選好了
 """
 from dataclasses import replace
-from typing import Collection, Dict, List, Mapping, Sequence, Set, Tuple
+from typing import Collection, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Conflict, sides_of_item
 from core.catalog_constants import ITEM_COLUMNS, SHEET_EDITIONS, SHEET_PERFORMANCES, SHEET_PIECES
-from core.catalog_merge import Merged
+from core.catalog_merge import Followed, Merged
 from core.catalog_models import Edition, Performance, Piece, sort_order_key
 from core.catalog_rows import Row, Rows, as_model
 from core.concerts import as_played
@@ -43,8 +46,66 @@ def asked_by_item(both: Merged, base: Rows, local: Rows, remote: Rows) -> Merged
         )
         conflicts += (Conflict(SHEET_PERFORMANCES, (row_id,), (key,)).seen_in(remote) for row_id in added)
     if len(conflicts) != len(both.conflicts):
-        both = Merged(rows, seen, tuple(conflicts))
+        both = replace(both, rows=rows, base=seen, conflicts=tuple(conflicts))
     return replace(both, conflicts=one_by_item(both.conflicts, both.rows, remote))
+
+
+def with_newcomers(both: Merged, base: Rows, local: Rows, remote: Rows) -> Merged:
+    """一邊換了一項的指揮（獨奏），另一邊同時在那一項加了樂章：加的寫著原本那一位，跟著改過的那一邊
+
+    加的時候就寫別人的、合好之後不在那一項裡的不動。已經寫著改過的那一位的（別台跟著換好了，或看到之後才加的）也列在 followed，
+    前後一樣：這台電腦復原換指揮的那一步時才會一起換回去。
+
+    Args:
+        both: 合好的
+        base: 合的時候，上次同步時的樣子
+        local: 合之前這台電腦的
+        remote: Google 上的
+
+    Returns:
+        加的那幾列跟著換好的，followed 寫出是哪幾列；沒有這種時就是 both
+    """
+    followed = [
+        each for adds, changes in ((local, remote), (remote, local)) for key in ITEM_COLUMNS
+        for each in _newcomers(key, both.rows, base, adds, changes)
+    ]
+    if not followed:
+        return both
+    here = both.rows[SHEET_PERFORMANCES]
+    for each in followed:
+        here = _with_cells(here, each.key, {each.row_id: each.after})
+    return replace(both, rows={**both.rows, SHEET_PERFORMANCES: here}, followed=(*both.followed, *followed))
+
+
+def _newcomers(key: str, rows: Rows, base: Rows, adds: Rows, changes: Rows) -> Iterator[Followed]:
+    """加的樂章要跟著換的
+
+    Args:
+        key: 哪一欄
+        rows: 合好的
+        base: 上次同步時的樣子
+        adds: 加了樂章的那一邊
+        changes: 另一邊
+    """
+    here, known, added_to, changed = (side[SHEET_PERFORMANCES] for side in (rows, base, adds, changes))
+    added = {row_id for row_id in added_to.keys() - known.keys() - changed.keys() if row_id in here}
+    if not added:
+        return
+    whole = _items_with(added, {**rows, SHEET_PERFORMANCES: _with_cells(here, key, dict.fromkeys(added, ""))})
+    for item in _items_with(added, adds):
+        for row_id in added.intersection(item):
+            now = next((each for each in whole if row_id in each), ())
+            beside = _nearest([each for each in item if each == row_id or each in now and each in known and each in changed], row_id)
+            if beside is None or here[beside][key] != changed[beside][key] or here[row_id][key] != added_to[row_id][key]:
+                continue
+            if here[row_id][key] in (known[beside][key], here[beside][key]):
+                yield Followed(row_id, key, beside, here[row_id][key], here[beside][key])
+
+
+def _nearest(row_ids: Sequence[str], row_id: str) -> Optional[str]:
+    """前面最近的一列，前面沒有時是後面的；都沒有時為 None"""
+    place = row_ids.index(row_id)
+    return next(iter((*reversed(row_ids[:place]), *row_ids[place + 1:])), None)
 
 
 def one_by_item(conflicts: Sequence[Conflict], rows: Rows, remote: Rows) -> Tuple[Conflict, ...]:

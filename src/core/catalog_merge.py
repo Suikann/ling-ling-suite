@@ -70,6 +70,24 @@ def ordering(sheet: str) -> Optional[_Order]:
 
 
 @dataclass(frozen=True)
+class Followed:
+    """加進一項的樂章，指揮（獨奏）跟著同一項的另一列：另一邊同時換了的，加的也換（core/catalog_item_credits.py）
+
+    Attributes:
+        row_id: 加的那一列
+        key: 哪一欄
+        beside: 跟著哪一列
+        before: 加的時候寫的
+        after: 換成的；已經寫著它的跟 before 一樣
+    """
+    row_id: str
+    key: str
+    beside: str
+    before: str
+    after: str
+
+
+@dataclass(frozen=True)
 class Merged:
     """合好的結果
 
@@ -77,10 +95,12 @@ class Merged:
         rows: 這台電腦接下來的內容
         base: 下次比的時候，當成上次同步時的樣子
         conflicts: 兩邊改到同一格的；rows 裡先留這台電腦的
+        followed: 加進一項、指揮（獨奏）跟著那一項的樂章；記的每一步也要跟著（core/catalog_undo.py 的 with_followed）
     """
     rows: Rows
     base: Rows
     conflicts: Tuple[Conflict, ...] = ()
+    followed: Tuple[Followed, ...] = ()
 
 
 def merged(base: Rows, local: Rows, remote: Rows, skipped: Collection[Place] = ()) -> Merged:

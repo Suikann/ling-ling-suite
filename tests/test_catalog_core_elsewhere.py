@@ -1554,6 +1554,84 @@ class TestTheCreditsOfOneItem(ElsewhereTestCase):
         self.here.undo()
         self.assertEqual(self.credits(self.here), [(3, "學生指揮", "學生指揮")])
 
+    def changed_while_added(self, changes, name: str, key: str = "conductor", first=None) -> tuple:
+        """春夏一項是顧老師；changes 那一台把它改成 name，另一台不知道，加了秋，first 那一台先送。回傳（春夏那兩列，秋那一列）"""
+        rows = self.program(self.spring, self.summer, **{key: "顧老師"})
+        adds = self.there if changes is self.here else self.here
+        changes.set_credits(rows[0], **{key: name})
+        added, = adds.add_to_program(self.concert, [(self.suite, self.autumn)])
+        self.look(first or changes)
+        self.sync()
+        return rows, added
+
+    def assert_all(self, name: str, key: str = "conductor", count: int = 3) -> None:
+        """兩台都是一項、每一列都寫著 name，沒有要選的，跟 Google 一模一樣"""
+        for core in (self.here, self.there):
+            self.assertEqual((self.credits(core, key), self.asked(core)), ([(count, name, name)], []))
+            self.assert_same_as_google(core)
+
+    def test_a_movement_added_meanwhile_follows_the_new_name(self):
+        """一台換了、清掉指揮，另一台同時在那一項加樂章：沒有兩邊都改的格，不問，加的跟著改過的那一邊"""
+        for key, name, changes, is_first in itertools.product(
+            ("conductor", "soloist"), ("客席指揮", ""), (self.here, self.there), (True, False),
+        ):
+            with self.subTest(key=key, name=name, changes="這台" if changes is self.here else "那台", is_first=is_first):
+                adds = self.there if changes is self.here else self.here
+                rows, added = self.changed_while_added(changes, name, key, changes if is_first else adds)
+                self.assert_all(name, key)
+                self.here.remove_from_program([*rows, added])
+                self.sync()
+
+    def test_a_movement_added_meanwhile_goes_along_when_the_change_is_undone(self):
+        for name in ("客席指揮", ""):
+            with self.subTest(name=name):
+                rows, added = self.changed_while_added(self.here, name)
+                for step, expected in ((self.here.undo, "顧老師"), (self.here.redo, name), (self.here.undo, "顧老師")):
+                    self.assertEqual(step().skipped, 0)
+                    self.assertEqual(self.credits(self.here), [(3, expected, expected)])
+                    self.sync()
+                    self.assert_all(expected)
+                self.here.remove_from_program([*rows, added])
+                self.sync()
+
+    def test_adding_it_can_still_be_undone_after_it_followed(self):
+        self.changed_while_added(self.there, "客席指揮")
+        for step, count in ((self.here.undo, 2), (self.here.redo, 3)):
+            self.assertEqual(step().skipped, 0)
+            self.sync()
+            self.assert_all("客席指揮", count=count)
+
+    def test_changing_back_what_came_in_takes_the_added_one_along(self):
+        self.changed_while_added(self.there, "客席指揮")
+        item, = self.here.elsewhere.on_computer
+        self.assertEqual(self.line(item), ("四季", "夏季公演的指揮", "顧老師", "客席指揮"))
+        self.here.put_back(item)
+        self.sync()
+        self.assert_all("顧老師")
+
+    def test_a_movement_added_as_an_item_of_its_own_keeps_its_name(self):
+        """加的時候就寫別人指揮的、排在別首後面的，不是那一項的：不跟著"""
+        rows = self.program(self.spring, self.summer, conductor="顧老師")
+        self.there.set_credits(rows[0], conductor="客席指揮")
+        self.here.add_to_program(self.concert, [Pick(self.suite, self.autumn, conductor="學生指揮")])
+        other, again = self.here.add_to_program(
+            self.concert, [Pick(self.piece("望春風"), ""), Pick(self.suite, self.spring, conductor="顧老師")],
+        )
+        self.sync()
+        for core in (self.here, self.there):
+            self.assertEqual([item[:2] for item in self.credits(core)], [(2, "客席指揮"), (1, "學生指揮"), (1, ""), (1, "顧老師")])
+
+    def test_a_movement_added_meanwhile_follows_what_was_typed_on_the_page(self):
+        rows = self.program(self.spring, self.summer, conductor="顧老師")
+        page = self.sheets.rows(SHEET_PERFORMANCES_PAGE)
+        line = next(number for number, cells in enumerate(page, 1) if rows[0] in cells)
+        self.sheets.set_cell(SHEET_PERFORMANCES_PAGE, self.sheets.cell_of(SHEET_PERFORMANCES_PAGE, "指揮", line), "客席指揮")
+        self.sheets.touch()
+        self.there.add_to_program(self.concert, [(self.suite, self.autumn)])
+        self.sync()
+        self.sync()
+        self.assert_all("客席指揮")
+
 
 class TestPutBackAtOnce(ElsewhereTestCase):
     """那台換了一份譜，已經到了 Drive、試算表還沒寫；這台看到之後馬上又換回原本的，那台才寫進試算表"""

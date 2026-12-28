@@ -77,7 +77,7 @@ from core.catalog_taken_items import TakenItem
 from core.catalog_trees import with_a_place, without_gone_movements
 from core.catalog_trouble import Trouble, TroubleKind
 from core.catalog_twins import with_new_twins
-from core.catalog_undo import Reverted, joined, reverted, step_between, with_merged_composers, with_places
+from core.catalog_undo import Reverted, joined, reverted, step_between, with_followed, with_merged_composers, with_places
 from core.catalog_unread import Cell, Seen, changed_since, still_listed, with_edit
 from core.catalog_unsent import Outgoing, acknowledged, outgoing, settled, unsent_places, with_fingerprints, without_unseen, written
 from core.catalog_unsent_scores import (
@@ -1259,7 +1259,9 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             self._see_pages(whole.report)
             state = replace(self._with_composers_of(found), locale=whole.locale, name=self._state.name or whole.name)
             if self._base is not None and state.base and not found.is_held:  # 第一次讀到的、不知道原本是什麼的，不算收進了什麼
-                state = replace(state, taken=with_taken(state.taken, found.rows, found.both.rows, found.base, found.remote))
+                state = replace(state, taken=with_taken(
+                    state.taken, found.rows, found.both.rows, found.base, found.remote, found.both.followed,
+                ))
             changed = self._keep_merged(state, found, found.both, whole.sheet_ids) or self._view is not view
             self._clean_up()
         if changed:
@@ -1457,7 +1459,9 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
                     for part_id, seen in self._on_drive.items()
                 })
                 done = settled(found.rows, state.rows, found.both, step.out, found.base, found.remote)
-                state = replace(state, taken=with_taken(state.taken, state.rows, done.rows, found.base, found.remote))
+                state = replace(
+                    state, taken=with_taken(state.taken, state.rows, done.rows, found.base, found.remote, done.followed),
+                )
                 changed = self._keep_merged(state, found, done, step.tabs)
         if changed:
             self._tell()
@@ -1491,7 +1495,10 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             return self._keep_read(replace(self._state, conflicts=found.both.conflicts, waiting=state.waiting), self._base_rows)
         tabs = {**state.tabs, **{sheet: tab for sheet, tab in tabs.items() if tab and sheet in CORE_SHEETS}}
         state = with_merged(state, both.rows, both.base, self._has_score, self._device)
-        state = replace(state, sent={}, conflicts=both.conflicts, tabs=tabs)
+        for unfinished in tuple(self._unfinished_steps.values()):
+            unfinished.undone = with_followed(unfinished.undone, both.followed)
+        steps, undone = (with_followed(each, both.followed) for each in (state.steps, state.undone))
+        state = replace(state, sent={}, conflicts=both.conflicts, tabs=tabs, steps=steps, undone=undone)
         state = replace(state, twins=with_new_twins(state.twins, self._state.rows, self._base_rows, state.rows))
         changed = self._keep_read(with_others_change(self._state, state, self._base_rows), both.base)
         self._join_plain_twins()

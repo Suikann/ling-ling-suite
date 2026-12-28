@@ -21,7 +21,7 @@ from core.catalog_constants import (
     FILLED_COLUMNS, REGISTER, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS,
     SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
-from core.catalog_item_credits import one_by_item
+from core.catalog_item_credits import one_by_item, with_newcomers
 from core.catalog_merge import Merged, merged, ordering
 from core.catalog_owners import owner_of
 from core.catalog_rows import Row, Rows
@@ -216,9 +216,10 @@ def settled(before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows, re
     """
     next_base = written(both.base, out)
     if now is before:
-        return Merged(both.rows, next_base, both.conflicts)
+        return replace(both, base=next_base)
     there = written(remote, out)
-    again = merged(before, taken_back(now, base, out.sent, there), both.rows)
+    now = taken_back(now, base, out.sent, there)
+    again = with_newcomers(merged(before, now, both.rows), before, now, both.rows)
     kept: Dict[str, Dict[str, Row]] = {}
     for conflict in again.conflicts:
         for sheet, row_id in conflict.places:
@@ -235,7 +236,8 @@ def settled(before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows, re
         (conflict.places, conflict.keys): conflict
         for conflict in (*both.conflicts, *(each.seen_in(there) for each in again.conflicts))
     }
-    return Merged(again.rows, {**next_base, **kept}, one_by_item(tuple(conflicts.values()), again.rows, there))
+    asked = one_by_item(tuple(conflicts.values()), again.rows, there)
+    return Merged(again.rows, {**next_base, **kept}, asked, (*both.followed, *again.followed))
 
 
 def unsent_places(
