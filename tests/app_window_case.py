@@ -16,6 +16,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -39,6 +40,8 @@ from ui.app.rows import DrawnList
 from ui.app.window import AppWindow
 
 DESKTOP = QRect(0, 0, 1920, 1080)
+# 等背景的事最多等幾秒。Windows 的測試機上，一個行程第一次登入光是載入 Google 的程式庫就常超過五秒
+PATIENCE = 30
 
 
 class FakeSystem(QObject):
@@ -222,18 +225,20 @@ class AppWindowTestCase(unittest.TestCase):
         self.app.processEvents()
 
     def wait_for(self, happened, what: str):
-        """等背景的事做完
+        """等背景的事做完；最多等 PATIENCE 秒，做得到的事不會因為電腦忙就算失敗
 
         Args:
             happened: 等到它回傳 True
             what: 在等什麼，等不到時說
         """
-        for _step in range(500):
+        until = time.monotonic() + PATIENCE
+        while True:
             self.app.processEvents()
             if happened():
                 return
+            if time.monotonic() > until:
+                self.fail(f"等不到{what}")
             QTest.qWait(10)
-        self.fail(f"等不到{what}")
 
     def pick_from_menu(self, words: str):
         """在打開的選單裡選一項"""
