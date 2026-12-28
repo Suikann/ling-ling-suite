@@ -30,6 +30,7 @@ from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.instrument_table import KNOWN_INSTRUMENTS
 from core.locale import written
 from core.models import Headcount
+from core.publish_contents import PublishState
 from core.score_export import concert_export
 from tests.catalog_core_case import read_as_one
 from tests.synthetic_pdfs import numbered_pdf
@@ -244,6 +245,41 @@ class TestEnglishEverywhere(ElsewhereWindowTestCase):
         self.assertIn("02-春江-Soprano Suona I.pdf", self.assert_english([score.name for score in item.scores], "整場的檔名"))
         self.assertEqual(self.assert_english([score.voice for score in item.scores], "整場的聲部")[0], "Bangdi")
         self.assertEqual(item.missing, ("", "Daruan"))
+
+    def test_what_is_distributed(self):
+        """發譜頁寫的差在哪、缺哪些、發不了的原因、人數要選的，與發到華夏的聲部；發好了再換回中文，不算有更動"""
+        window, core, huaxia = self.window, self.core, self.officer.huaxia
+        self.officer.sign_in()
+        core.add_voice(self.opened, "", "大阮")
+        concert = core.add_concert("夏季公演", "2027-07-17", "中山堂")
+        core.add_to_program(concert, [(self.opened, "")])
+        row, = core.view.concerts.concert(concert).ids
+
+        def send(words: str = "") -> None:
+            """打開發譜頁；給了 words 時按它，等背後做完"""
+            window._open_publishing(concert)
+            self.pass_time(0)
+            if words:
+                self.click(window, words)
+                self.pass_time(0)
+        send()
+        self.look_at("第一次發", "缺 總譜、Daruan")
+        send("發 1 首")
+        names = [part["name"] for part in huaxia.tables["piece_parts"]]
+        self.assertIn("Soprano Suona I", self.assert_english(names, "華夏上的聲部"))
+        self.assertIn("Keyed Alto Suona", self.assert_english([score["title"] for score in huaxia.tables["scores"]], "華夏上的譜"))
+        ids = {voice.name: voice.part_id for voice in core.view.concerts.stage(row).voices}
+        for name, count in (("Pipa", 4), ("Double Bass", 0)):
+            core.set_stage_headcount(row, ids[name], Headcount(count))
+        core.remove_voice(ids["Keyed Alto Suona"])
+        next(part for part in huaxia.tables["piece_parts"] if part["name"] == "Pipa").update(needed="9", needed_min=9)
+        send()
+        self.look_at("差在哪裡", "改人數：Pipa", "不用了：Keyed Alto Suona、Double Bass", "Pipa 改成 4 人")
+        send("發 1 首")
+        self.assertEqual([entry.state for entry in core.view.concerts.concert(concert).rows], [PublishState.SENT])
+        core.set_voice_language(LOCALE_ZH_TW)
+        self.assertEqual([entry.state for entry in core.view.concerts.concert(concert).rows], [PublishState.SENT])
+        self.assertEqual([part["name"] for part in huaxia.tables["piece_parts"]], names)
 
     def test_a_name_changed_elsewhere(self):
         """別處改的：聲部原本叫什麼、現在叫什麼"""

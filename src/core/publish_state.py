@@ -19,8 +19,9 @@ import json
 from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Sequence, Tuple
 
-from core.catalog_constants import SHEET_CONCERTS, SHEET_HEADERS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_PUBLISH_LOG
+from core.catalog_constants import SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_PERFORMANCES, SHEET_PUBLISH_LOG
 from core.catalog_rows import Row
+from core.performed import gone_of
 from core.voice_edits import NotThere
 
 if TYPE_CHECKING:
@@ -101,7 +102,7 @@ def with_unfinished(state: "CatalogState", concert_id: str, unfinished: Optional
     return _with(state, unfinished=(*others, unfinished) if unfinished is not None and unfinished.left else others)
 
 
-def with_started(state: "CatalogState", performance_id: str, started: Started, piece_id: str) -> "CatalogState":
+def with_started(state: "CatalogState", performance_id: str, started: Started, piece_id: str, edition_id: str) -> "CatalogState":
     """要動華夏了：記下「開始發譜」，那一首先算在華夏上
 
     Args:
@@ -109,11 +110,12 @@ def with_started(state: "CatalogState", performance_id: str, started: Started, p
         performance_id: 演出紀錄的編號
         started: 要做什麼
         piece_id: HuaXia 的曲目編號
+        edition_id: 要發的是哪個版本的
 
     Raises:
-        NotThere: 這一首已經從曲目單拿掉，或曲目已經從譜庫刪掉，不能再發：發了就沒有地方記它在華夏上，也收不回來
+        NotThere: 這一首已經從曲目單拿掉，或要發的曲目、樂章、版本已經從譜庫刪掉，不能再發：發了就沒有地方記它在華夏上，也收不回來
     """
-    _check_there(state, performance_id)
+    _check_there(state, performance_id, edition_id)
     state = _with(
         state, started={**state.publishing.started, performance_id: started}, log=(*state.publishing.log, _whole(started.row)),
     )
@@ -135,9 +137,11 @@ def with_finished(state: "CatalogState", finished: Finished) -> "CatalogState":
     return _without_left(done, finished.performance_id)
 
 
-def with_published(state: "CatalogState", performance_id: str, piece_id: str, published: str, parts: str) -> "CatalogState":
+def with_published(
+    state: "CatalogState", performance_id: str, piece_id: str, published: str, parts: str, edition_id: str,
+) -> "CatalogState":
     """不必動華夏、跟要發的已經一樣的一首：只記下發的是什麼；參數同 Finished 與 Started，例外同 with_started"""
-    _check_there(state, performance_id)
+    _check_there(state, performance_id, edition_id)
     return _without_left(_with_cells(
         state, SHEET_PERFORMANCES, performance_id, huaxia_piece_id=piece_id, published=published, huaxia_parts=parts,
     ), performance_id)
@@ -167,10 +171,10 @@ def parts_cell(parts: Mapping[str, str]) -> str:
     return json.dumps(parts, separators=(",", ":"))
 
 
-def _check_there(state: "CatalogState", performance_id: str) -> None:
-    """曲目單上、譜庫裡都還有這一首；沒有了時丟 NotThere"""
+def _check_there(state: "CatalogState", performance_id: str, edition_id: str) -> None:
+    """曲目單上還有這一首，要發的那一份也還在譜庫；沒有了時丟 NotThere"""
     row = state.rows[SHEET_PERFORMANCES].get(performance_id)
-    if row is None or row["piece_id"] not in state.rows[SHEET_PIECES]:
+    if row is None or gone_of(row, state.rows) is not None or edition_id and edition_id not in state.rows[SHEET_EDITIONS]:
         raise NotThere(performance_id)
 
 

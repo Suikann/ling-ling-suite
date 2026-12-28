@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from core.catalog_errors import CatalogErrorKind
 from core.concerts import Pick
+from core.constants import LOCALE_EN
 from core.models import Headcount
 from core.on_huaxia import OnHuaXia
 from core.publish_contents import Change, PublishState
@@ -25,7 +26,7 @@ from services.huaxia_trouble import Halt
 from services.publish_desk import PublishDesk, Unnamed
 from services.publish_plan import huaxia_piece_id
 from services.publish_sheet import Problem
-from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase
+from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, add_places
 from tests.fake_officer import FakeOfficer
 from tests.manual_jobs import ManualJobs
 from tests.memory_keyring import MemoryKeyring
@@ -199,6 +200,79 @@ class TestFirstTime(PublishDeskCase):
         self.assertEqual(self.desk.sheet(concert_id).rows[0].problem, Problem.EMPTY)
 
 
+class TestGone(PublishDeskCase):
+    """排好之後，演的那個樂章、版本或曲目從譜庫刪掉了：不能拿別的樂章去發，也不能發出已經刪掉的"""
+
+    def setUp(self):
+        super().setUp()
+        self.core._change(lambda edits: add_places(edits, self.chunfeng))  # 另一個版本「手抄譜」，與 Ⅰ 水鄉綠野、Ⅱ 春雨
+        piece = self.core.view.piece(self.chunfeng)
+        self.one, self.two = (each.id for each in piece.places if each.id)
+        self.copy = next(each.id for each in piece.all_editions if each.id != piece.edition_id)
+        self.concert_id = self.core.add_concert("夏季公演 臺北場", "2027-07-17", "中山堂")
+        self.core.add_to_program(self.concert_id, [
+            Pick(self.chunfeng, self.one), Pick(self.chunfeng, self.two), Pick(self.chunfeng, "", self.copy), Pick(self.moli),
+        ])
+        self.ids = self.rows(self.concert_id)
+
+    def delete(self, what: str) -> None:
+        """從譜庫刪掉一個"""
+        {
+            "movement": lambda: self.core.remove_movement(self.one), "edition": lambda: self.core.remove_edition(self.copy),
+            "piece": lambda: self.core.remove_piece(self.moli),
+        }[what]()
+
+    def test_it_is_listed_with_the_reason_and_cannot_be_sent(self):
+        for what, place, problem in (
+            ("movement", 0, Problem.GONE_MOVEMENT), ("piece", 3, Problem.GONE_PIECE),
+        ):
+            with self.subTest(what=what):
+                self.doCleanups()
+                self.setUp()
+                self.delete(what)
+                sheet = self.desk.sheet(self.concert_id)
+                self.assertEqual([row.performance_id for row in sheet.rows], self.ids)
+                self.assertEqual((sheet.rows[place].problem, sheet.rows[place].is_due), (problem, False))
+                self.publish(self.concert_id, *self.ids)  # 硬要發也不發
+                self.assertNotIn(huaxia_piece_id(self.ids[place]), {row["id"] for row in self.huaxia.tables["pieces"]})
+                others = [row for row in sheet.rows if row.problem is None]
+                self.assertEqual(len(self.huaxia.tables["pieces"]), len(others))
+                self.assertEqual(self.states(self.concert_id)[place], PublishState.UNSENT)
+
+    def test_what_is_deleted_while_sending_does_not_go_out(self):
+        for what, place in (("movement", 0), ("edition", 2), ("piece", 3)):
+            with self.subTest(what=what):
+                self.doCleanups()
+                self.setUp()
+                self.desk.start(self.concert_id, self.ids)
+                self.jobs.step()
+                self.delete(what)
+                self.jobs.finish()
+                self.assertNotIn(huaxia_piece_id(self.ids[place]), {row["id"] for row in self.huaxia.tables["pieces"]})
+                ended = self.desk.take_ended()
+                self.assertEqual((ended.count, ended.trouble, ended.failures), (len(self.huaxia.tables["pieces"]), None, ()))
+
+    def test_a_deleted_edition_goes_out_as_the_one_the_program_shows_now(self):
+        """刪掉一個版本時，演它的改成演使用中的版本：發的跟演出頁上看到的是同一份"""
+        self.delete("edition")
+        self.publish(self.concert_id, self.ids[2])
+        shown = self.core.view.concerts.stage(self.ids[2]).voices
+        self.assertEqual([voice.name for voice in shown], ["梆笛", "二胡"])
+        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "6-8", 1)]])
+
+    def test_what_is_left_after_a_cut_does_not_count_what_was_deleted_since(self):
+        self.huaxia.drop_requests("GET", "/rest/v1/pieces", skip=1)
+        self.desk.start(self.concert_id, self.ids)
+        self.jobs.finish()
+        self.assertEqual(self.desk.unfinished[0].left, tuple(self.ids))
+        self.delete("movement")
+        self.assertEqual(self.desk.unfinished[0].left, tuple(self.ids[1:]))
+        self.desk.go_on(self.concert_id)
+        self.jobs.finish()
+        self.assertNotIn(huaxia_piece_id(self.ids[0]), {row["id"] for row in self.huaxia.tables["pieces"]})
+        self.assertEqual(self.desk.unfinished, ())
+
+
 class TestTwoConcerts(PublishDeskCase):
     """臺北、高雄兩場有同一首"""
 
@@ -304,6 +378,30 @@ class TestWhatChanged(PublishDeskCase):
         self.core.set_stage_headcount(self.first, self.voice(self.chunfeng, "高胡").part_id, Headcount(3))
         self.publish(self.concert_id)
         self.assertEqual(self.there("望春風")[0], [("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "3", 1)])
+
+    def test_the_language_of_voice_names_is_not_a_change_and_does_not_make_a_second_set(self):
+        self.core.set_voice_language(LOCALE_EN)
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 2)
+        self.assertEqual([row.is_due for row in self.looked().rows], [False, False])
+        self.publish(self.concert_id, *self.rows(self.concert_id))
+        there = [[("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "6-8", 1)]]
+        self.assertEqual((self.there("望春風"), self.uploads()), (there, 4))
+        # 不記得對到哪一個時（人在試算表上改過、別台先發的）以名稱認，別種語言的也認得
+        published = self.core.view.concerts.last_published(self.first).to_cell()
+        self.core.note_published(self.first, self.core.huaxia_piece(self.first), published, "{}", "")
+        self.core.set_stage_headcount(self.first, self.voice(self.chunfeng, "Erhu").part_id, Headcount(10))
+        self.publish(self.concert_id)
+        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "10", 1)]])
+
+    def test_new_voices_go_out_and_old_ones_are_told_in_the_language_chosen_now(self):
+        self.core.set_voice_language(LOCALE_EN)
+        self.core.remove_voice(self.voice(self.chunfeng, "Bangdi").part_id)
+        self.core.add_voice(self.chunfeng, "", "琵琶")
+        row = self.looked().rows[0]
+        self.assertEqual(dict(row.difference.changes), {Change.MORE: ("Pipa",), Change.UNUSED: ("Bangdi",)})
+        self.assertEqual(row.lacking, ("Pipa",))
+        self.publish(self.concert_id)
+        self.assertEqual([name for name, _count, _scores in self.there("望春風")[0]], ["總譜", "梆笛", "Pipa", "二胡"])
 
     def test_a_voice_deleted_from_the_library_is_not_needed_any_more(self):
         self.core.remove_voice(self.voice(self.chunfeng, "二胡").part_id)

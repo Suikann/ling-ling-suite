@@ -144,11 +144,11 @@ class PublishDesk:
 
     @property
     def unfinished(self) -> Tuple[Unfinished, ...]:
-        """發到一半停下來的，一場一個；已經刪掉的場次、拿掉的曲目不算"""
+        """發到一半停下來的，一場一個；已經刪掉的場次、拿掉的與從譜庫刪掉的曲目不算"""
         found, running = [], self._run.concert_id if self._run else ""
         for each in self._core.publishing.unfinished:
             concert = self._core.view.concerts.concert(each.concert_id)
-            left = tuple(row.id for row in concert.rows if row.id in each.left) if concert else ()
+            left = tuple(row.id for row in concert.rows if row.id in each.left and not row.is_gone) if concert else ()
             if left and each.concert_id != running:
                 found.append(replace(each, left=left))
         return tuple(found)

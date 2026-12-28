@@ -21,7 +21,7 @@ import hashlib
 import os
 import uuid
 from dataclasses import dataclass, field
-from typing import Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_voices import larger
 from core.models import Headcount
@@ -151,6 +151,7 @@ class _Voice:
 def plan_piece(
     contents: PieceContents, piece_id: str, there: PieceThere, known: Mapping[str, str], last: Optional[LastPublished],
     files: Mapping[str, ScoreFile], events: Sequence[HuaXiaEvent] = (), choices: Mapping[str, bool] = {},
+    full: Callable[[str], str] = str,
 ) -> PiecePlan:
     """一首要改什麼
 
@@ -163,10 +164,11 @@ def plan_piece(
         files: 譜的內容 → 檔；contents 的每一份都要有。只看聲部時可以是空的，這時不管譜
         events: 要掛的公演行程
         choices: 人數不同時人選的：分譜的編號 → 照泠靈的
+        full: 聲部名稱存進譜庫的寫法（InstrumentBook.full）：之前以別種語言、別的寫法發上去的，認得出是同一個聲部
     """
     tops = [part for part in there.parts if part.parent_id is None]
     voices = _grouped(contents.voices)
-    divisi = _match(voices, tops, there, known)
+    divisi = _match(voices, tops, there, known, full)
     updates, questions, kept = _updates(voices, tops, known, last, choices)
     creates = [
         PartCreate(each.voice, *(_asked(each.headcount) or _UNFILLED), each.section, 0) for each in voices if each.create
@@ -206,10 +208,12 @@ def _grouped(voices: Sequence[OutgoingVoice]) -> List[_Voice]:
     return list(found.values())
 
 
-def _match(voices: List[_Voice], tops: Sequence[HuaXiaPart], there: PieceThere, known: Mapping[str, str]) -> List[_Voice]:
+def _match(
+    voices: List[_Voice], tops: Sequence[HuaXiaPart], there: PieceThere, known: Mapping[str, str], full: Callable[[str], str],
+) -> List[_Voice]:
     """每個聲部對到華夏上的哪一個，寫進 part 與 create；是分部的從 voices 拿掉、交回來，不動
 
-    先認記著的，全部認完才以名稱找，不會搶走別的聲部記著的那一個。
+    先認記著的，全部認完才以名稱找，不會搶走別的聲部記著的那一個。參數同 plan_piece。
     """
     by_id, taken = {part.id: part for part in tops}, set()
     children = {part.id: part for part in there.parts if part.parent_id is not None}
@@ -225,13 +229,13 @@ def _match(voices: List[_Voice], tops: Sequence[HuaXiaPart], there: PieceThere, 
         if each.part is not None:
             continue
         # 有好幾個同名的（兩台電腦剛好同時發，或網頁上另外加的）：認有泠靈的譜的那一個
-        same = [part for part in tops if part.id not in taken and same_voice(part.name, each.voice)]
+        same = [part for part in tops if part.id not in taken and same_voice(full(part.name), full(each.voice))]
         same.sort(key=lambda part: part.id not in mine)
         if same:
             each.part = same[0]
             taken.add(same[0].id)
         elif any(known.get(member.part_id) in children for member in each.members) or any(
-            same_voice(part.name, each.voice) for part in children.values()
+            same_voice(full(part.name), full(each.voice)) for part in children.values()
         ):
             divisi.append(each)
         else:

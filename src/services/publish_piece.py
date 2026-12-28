@@ -117,14 +117,14 @@ class PieceSender:
             return False
         plan = plan_piece(
             contents, piece_id, there, self.core.huaxia_parts(performance_id), last_published(self.core, performance_id), files,
-            [job.event] if job.event else [], job.choices,
+            [job.event] if job.event else [], job.choices, self.core.view.book.full,
         )
         if plan.divided:
             job.failures[performance_id] = phrase("distribute.why.divided")
             return False
         published = LastPublished.of(contents, self._jobs.now().isoformat(timespec="milliseconds"), plan.kept).to_cell()
         if plan.is_empty:
-            self.core.note_published(performance_id, piece_id, published, parts_cell(plan.parts))
+            self.core.note_published(performance_id, piece_id, published, parts_cell(plan.parts), contents.edition_id)
             return True
         return self._switch(job, performance_id, plan, published)
 
@@ -243,7 +243,7 @@ class _Book:
         self._begun = sender.log_row(begun, replace(records[0], concert_id=self._job.concert_id))
         started = Started(self._begun, self._published, sender.core.huaxia_piece(now.group_id))
         try:
-            sender.core.note_started(now.group_id, started, now.piece_id)
+            sender.core.note_started(now.group_id, started, now.piece_id, self._job.contents[now.group_id].edition_id)
         except Exception as error:
             self.not_stored = error
             raise CatalogError(CatalogErrorKind.OTHER, str(error)) from error

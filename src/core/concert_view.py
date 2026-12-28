@@ -32,6 +32,7 @@ from core.constants import HuaXiaEnsemble, OrchestraType
 from core.instrument_book import VoiceWords, book_of
 from core.models import Headcount, duration_minutes
 from core.movement_names import movement_numeral, movement_title
+from core.performed import Gone, gone_of
 from core.program import Played, conductor_of, item_text, items_of, program_text, soloist_of
 from core.publish_contents import LastPublished, OutgoingScore, OutgoingVoice, PieceContents, PublishState, difference
 from core.score_order import section_names
@@ -337,7 +338,7 @@ class ConcertsView:
         for voice in used:
             lists.setdefault(voice.movement_id, []).append(voice.name)
         return PieceContents(
-            row.id, row.full_title, voices=tuple(
+            row.id, row.full_title, edition_id=row.edition_id, voices=tuple(
                 OutgoingVoice(voice.part_id, voice.name, voice.now, "", voice.md5, voice.movement) for voice in used
             ),
             scores=tuple(OutgoingScore(

@@ -149,6 +149,24 @@ class TestSending(PublishWindowCase):
         self.assertEqual(self.app.focusWidget().accessibleName(), "演出名稱")
         self.assertEqual(self.huaxia.tables["piece_folders"], [])
 
+    def test_a_movement_deleted_from_the_library_is_listed_and_cannot_be_ticked(self):
+        """發譜頁開著時刪掉也一樣；不會拿別的樂章去發"""
+        window = self.open_page()
+        self.open_publishing(window)
+        core = self.catalogs.core
+        first = core.view.concerts.concert(self.concert_id).rows[0]
+        core.remove_movement(first.movement_id)
+        self.app.processEvents()
+        title = core.view.concerts.concert(self.concert_id).rows[0].full_title
+        self.assertEqual(self.rows(window)[1], [title, "樂章已經從譜庫刪掉"])
+        self.click_words(window, t("distribute.list"), title)
+        self.assertEqual(self.ticked(window), ["春天 Ⅳ 水鄉綠野", "神遊浯州醉金城", "望春風"])
+        self.click(window, "發 3 首")
+        self.settle()
+        self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["春天 Ⅳ 水鄉綠野", "神遊浯州醉金城", "望春風"])
+        window._concerts.open_performance(first.id)
+        self.assertIn("這個樂章已經從譜庫刪掉了", self.words_on(window))
+
     def test_not_hanging_on_a_concert_says_attendance_is_not_counted(self):
         window = self.open_page()
         self.open_publishing(window)

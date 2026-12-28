@@ -89,6 +89,6 @@ def lacking_words(names: Sequence[str]) -> Words:
 
 def problem_words(problem: Problem, names: Sequence[str]) -> Words:
     """一首為什麼發不了；names 是哪幾個聲部"""
-    if problem is Problem.EMPTY:
-        return phrase("distribute.problem.empty")
+    if not names:
+        return phrase(f"distribute.problem.{problem.value}")
     return phrase(f"distribute.problem.{problem.value}", names=_names(names))

@@ -15,7 +15,7 @@ import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from core.constants import HuaXiaEnsemble
 from core.models import Headcount
@@ -76,6 +76,7 @@ class PieceContents:
         voices: 這場要用的聲部，依總譜的順序；不用的不在裡面
         scores: 總譜，一處樂器表一份
         repeated: 重名的聲部，華夏上分不出來
+        edition_id: 是哪個版本的；發之前刪掉的話就不發
     """
     performance_id: str
     title: str
@@ -85,6 +86,7 @@ class PieceContents:
     voices: Tuple[OutgoingVoice, ...] = ()
     scores: Tuple[OutgoingScore, ...] = ()
     repeated: Tuple[str, ...] = ()
+    edition_id: str = ""
 
     @property
     def copies(self) -> List[str]:
@@ -196,12 +198,13 @@ class PublishState(Enum):
     CHANGED = "changed"  # 發過，之後又改了
 
 
-def difference(now: PieceContents, last: Optional[LastPublished]) -> Difference:
-    """現在要發的跟上次發的差在哪裡
+def difference(now: PieceContents, last: Optional[LastPublished], written: Callable[[str], str] = str) -> Difference:
+    """現在要發的跟上次發的差在哪裡；聲部以分譜的編號認，改了名稱、換了聲部名稱的語言都不算
 
     Args:
         now: 現在要發的
         last: 上次發的；還沒發過時為 None
+        written: 上次發的時候的聲部名稱 → 現在怎麼寫：不用了的那幾個要用
     """
     if last is None:
         return Difference(True)
@@ -227,7 +230,7 @@ def difference(now: PieceContents, last: Optional[LastPublished]) -> Difference:
     used = {voice.part_id for voice in now.voices}
     for part_id, before in last.voices.items():
         if part_id not in used:
-            note(Change.UNUSED, before.name)
+            note(Change.UNUSED, written(before.name))
     return Difference(False, {change: tuple(found[change]) for change in Change if change in found})
 
 

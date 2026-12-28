@@ -30,6 +30,8 @@ EVENTS_LISTED = 4
 
 class Problem(Enum):
     """一首發不了的原因"""
+    GONE_PIECE = "gone.piece"        # 曲目、樂章已經從譜庫刪掉
+    GONE_MOVEMENT = "gone.movement"
     EMPTY = "empty"          # 沒有樂器表，也沒有譜
     REPEATED = "repeated"    # 聲部重名
     NOT_HERE = "not_here"    # 有幾份譜還沒下載到這台電腦
@@ -107,7 +109,10 @@ class SheetMaker:
         concert = concerts.concert(concert_id)
         if concert is None:
             return None
-        rows = tuple(self.row(contents, there) for contents in map(concerts.to_publish, concert.ids) if contents is not None)
+        rows = tuple(
+            SheetRow(row.id, row.full_title, Difference(False), problem=Problem(f"gone.{row.gone.value}")) if row.gone else
+            self.row(concerts.to_publish(row.id), there) for row in concert.rows
+        )
         remembered, places = event_of(self._core, concert_id), places_of(self._core, concert)
         if there is not None:  # 別人在華夏上刪掉的沒有位置
             gone = {row_id for row_id, piece in there.pieces.items() if not piece.exists}
@@ -131,8 +136,10 @@ class SheetMaker:
         last, piece = last_published(self._core, performance_id), there.pieces.get(performance_id) if there else None
         if piece is not None and not piece.exists:
             last = None  # 別人在華夏上刪掉了：再發就是整首重來
+        book = self._core.view.book
+        write = book.writer([each.name for each in last.voices.values()]) if last else str
         row = SheetRow(
-            performance_id, contents.title, difference(contents, last), len(contents.copies), tuple(contents.lacking),
+            performance_id, contents.title, difference(contents, last, lambda name: write(book.full(name))), len(contents.copies), tuple(contents.lacking),
         )
         if not contents.voices and not contents.copies:
             return replace(row, problem=Problem.EMPTY)
@@ -152,7 +159,7 @@ class SheetMaker:
             )
         if piece is None or not piece.exists:
             return row
-        plan = plan_piece(contents, "", piece, self._core.huaxia_parts(performance_id), last, {})
+        plan = plan_piece(contents, "", piece, self._core.huaxia_parts(performance_id), last, {}, full=book.full)
         if plan.divided:
             return replace(row, problem=Problem.DIVIDED, names=plan.divided)
         return replace(row, questions=plan.questions)
