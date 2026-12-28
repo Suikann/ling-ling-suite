@@ -405,6 +405,19 @@ class TestFilledByLingLing(unittest.TestCase):
         self.assertEqual((row["drive_file_id"], row["file_name"], row["md5"]), ("f1", "甲.pdf", "m2"))
         self.assertEqual((both.base[SHEET_PARTS]["t1"]["md5"], both.conflicts), ("m1", ()))
 
+    def test_the_folders_of_the_movements_go_with_the_folder_of_the_edition(self):
+        """原本的資料夾被人搬走、這台換了一個，別台同時記下原本那個裡面的樂章資料夾：那幾個不算數，不然兩台一個拿掉、一個放回去，一直改"""
+        def side(folder: str, cell: str) -> dict:
+            """一個版本"""
+            return whole(pieces={"p1": {"title": "四季"}}, movements={"m1": {"piece_id": "p1"}},
+                         editions={"e1": {"piece_id": "p1", "drive_folder_id": folder, "movement_folders": cell}})
+        old, here, there = side("原本的", ""), side("新的", ""), side("原本的", '{"m1": "在原本的裡面"}')
+        both = merged(old, here, there)
+        self.assertEqual(both.rows, here)
+        after = written(there, outgoing(both, there))
+        self.assertEqual(after, here)
+        self.assertEqual(merged(there, there, after).rows, here)
+
     def test_a_folder_made_on_both_sides_keeps_the_one_on_google(self):
         both = merged(*(content(SHEET_EDITIONS, e1={"drive_folder_id": folder}) for folder in ("", "here", "there")))
         self.assertEqual((both.rows[SHEET_EDITIONS]["e1"]["drive_folder_id"], both.conflicts), ("there", ()))

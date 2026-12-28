@@ -293,6 +293,36 @@ class TestWhichFolder(RenamesTestCase):
         self.agree(self.core)
         self.assert_in_place()
 
+    def test_folders_noted_there_while_this_computer_makes_another_home_are_not_passed_back_and_forth(self):
+        """那台剛記下樂章的資料夾，這台還不知道；版本的資料夾被人搬走又丟掉，這台要放新的譜、換了一個：記著的跟著原本那個不算數，兩台不會一直
+        一個拿掉、一個放回去"""
+        first, _second = self.with_movements("1", "2")
+        self.forget_folders()
+        other = self.started("另一台")
+        self.put_score(first, "二胡", other)
+        self.finish(other)
+        self.assertTrue(json.loads(self.row_of(SHEET_EDITIONS, id=self.edition)["movement_folders"]))
+        drive, home = self.google.drive, self.row_of(SHEET_EDITIONS, id=self.edition)["drive_folder_id"]
+        drive.move(home, drive.add_folder("我的"))
+        drive.trash(home)
+        part = self.core.add_voice(self.piece, "", "笙")
+        self.core.put_score(self.piece, "", part, os.path.join(self.folder("笙的", "笙.pdf"), "笙.pdf"))
+        for core in (self.core, other) * 3:
+            core.look()
+            self.jobs.advance(120)
+        for core in (self.core, other):
+            self.assert_same_as_google(core)
+        self.assertNotIn(home, (self.row_of(SHEET_EDITIONS, id=self.edition)["drive_folder_id"], ""))
+        times = self.google.sheets_requests
+        for core in (self.core, other) * 2:
+            core.start()
+            self.jobs.advance(120)
+        writes = self.google.sheets_requests - times
+        for core in (self.core, other) * 2:
+            core.start()
+            self.jobs.advance(120)
+        self.assertEqual(self.google.sheets_requests - times, 2 * writes)
+
     def test_two_folders_of_the_same_name_from_before_become_one(self):
         first, _second = self.with_movements("1", "2")
         self.put_score(first, "二胡")
