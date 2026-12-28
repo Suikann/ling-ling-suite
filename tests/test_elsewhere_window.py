@@ -35,9 +35,11 @@ class ElsewhereWindowTestCase(GoogleWindowTestCase):
     """登入好、選好譜庫的視窗；另一台電腦連著同一個譜庫，時間由同一個時鐘撥"""
 
     def start(self) -> AppWindow:
-        """打開，原本就有的那一格看不懂的先看過；視窗是作用中的，按過的按鈕才真的有焦點，不看當下哪個視窗搶到"""
+        """打開，原本就有的那一格看不懂的先看過；視窗是作用中的，按過的按鈕才真的有焦點，不看當下哪個視窗搶到。滑鼠先移到角落：上一個測試
+        可能剛好停在同一個地方，再移過去就不算動過"""
         self.window = self.signed_in_window()
         self.activate(self.window)
+        QTest.mouseMove(self.window.windowHandle(), QPoint(1, 1))
         self.core.mark_seen()
         self.app.processEvents()
         return self.window
