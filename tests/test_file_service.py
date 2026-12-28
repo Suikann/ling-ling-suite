@@ -61,6 +61,29 @@ class TestFileServiceAtomicWrite(unittest.TestCase):
             self.assertEqual(json.load(f), {"version": "old"})
         self.assertEqual(self._leftovers(), [])
 
+    def test_everything_is_on_the_disk_before_it_takes_the_place(self):
+        """每一種先寫暫存檔的，都寫完、fsync 了才就位：斷電之後不會是換好了、內容卻是空的。這裡只看先後，斷電測不出來"""
+        source, temporary = os.path.join(self.temp_dir, "source.pdf"), os.path.join(self.temp_dir, "incoming")
+        with open(source, "wb") as f:
+            f.write(b"score")
+        ways = {
+            "文字": lambda: self.file_service.write_text_atomic(self.path, "score"),
+            "抄檔案": lambda: (
+                self.file_service.copy_counting_md5(source, temporary), self.file_service.put_in_place(temporary, self.path),
+            ),
+            "位元組": lambda: (
+                self.file_service.write_bytes(temporary, b"score"), self.file_service.put_in_place(temporary, self.path),
+            ),
+        }
+        real_replace = os.replace
+        for name, write in ways.items():
+            steps = []
+            with self.subTest(name), \
+                    patch("services.file_service.os.fsync", side_effect=lambda fd: steps.append(os.fstat(fd).st_size)), \
+                    patch("services.file_service.os.replace", side_effect=lambda *paths: (steps.append("就位"), real_replace(*paths))):
+                write()
+                self.assertEqual(steps, [len("score"), "就位"])
+
     def test_replace_retries_on_permission_error_then_succeeds(self):
         real_replace = os.replace
         outcomes = [PermissionError("locked"), PermissionError("locked"), real_replace]

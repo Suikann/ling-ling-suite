@@ -9,6 +9,9 @@ core.constants 在匯入時就決定路徑，所以必須在任何測試模組�
 Windows 上告訴離螢幕的 Qt 字型在哪裡：它不看系統的字型，找不到時每個英文字母都量成一個中文字寬，版面測試量到的就不是
 人看到的樣子。
 
+不等寫的東西真的落到磁碟（os.fsync 不做事）：斷電之後還在不在，測試驗不出來。譜庫的測試一個就存上萬次，GitHub 的 Windows
+上四個行程一起跑時每次要等 40 毫秒，全部測試有六成的時間在等它。有沒有呼叫、失敗時怎麼辦，tests/test_file_service.py 另外換上替身看。
+
 關掉自動垃圾回收，改在主執行緒回收：自動回收在哪個執行緒配置物件時達到門檻就在那裡執行，
 測試留下的 Qt 物件（沒有父物件的對話框、主視窗）若在背景執行緒（例如壓縮）被解構，
 計時器不會從主執行緒取消，事件迴圈之後觸發到已釋放的物件就 segfault。
@@ -33,6 +36,8 @@ atexit.register(shutil.rmtree, _data_dir, True)
 
 if sys.platform == "win32":
     os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ["SYSTEMROOT"], "Fonts"))
+
+os.fsync = lambda _fd: None
 
 gc.disable()
 
