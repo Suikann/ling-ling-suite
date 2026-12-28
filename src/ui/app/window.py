@@ -49,6 +49,7 @@ from ui.app.export_page import ExportPage
 from ui.app.file_picker import FilePicker
 from ui.app.focus_outline import FocusOutline
 from ui.app.instrument_card import InstrumentCard
+from ui.app.just_turned import JustTurned
 from ui.app.landing import Landing
 from ui.app.leaving import Leaving
 from ui.app.libraries_page import LibrariesPage
@@ -137,6 +138,7 @@ class AppWindow(QMainWindow):
         self._old.looking.connect(self._look_into)
         self._export = ExportPage(catalogs, self, self._picker, opener or ExternalOpener())
         self._export_from = Place.CATALOG  # 從哪裡來匯出的，做完回去
+        self._turned = JustTurned(self)
         self._export.left.connect(self._leave_export)
         self._export.returned.connect(self._show_export)
         self._told_elsewhere: Tuple = ()  # 上方提示的是哪幾處，或人先不理的是哪幾處
@@ -531,10 +533,11 @@ class AppWindow(QMainWindow):
             self._export.focus_list()
 
     def _leave_export(self):
-        """匯出好了，或不匯出了：回到來的地方"""
+        """匯出好了，或不匯出了：回到來的地方；在「匯出」連按兩下的第二下不會按到那一頁"""
         self.go(self._export_from)
         if self._export_from is Place.CATALOG:
             self._catalog.focus_voices()
+        self._turned.start()
 
     # --- 搬舊的譜庫 ---
 

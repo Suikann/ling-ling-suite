@@ -98,8 +98,8 @@ class ExportWindowCase(AppWindowTestCase):
         return [label.text() for label in self.window._notices.findChildren(QLabel) if label.isVisible()]
 
     def finish(self):
-        """看資料夾、寫檔都做完，畫面也重寫好"""
-        self.wait_for(lambda: not self.page.is_busy and self.page._looking is None, "匯出做完")
+        """看資料夾、寫檔都做完，畫面也重寫好；回到原本那一頁的，過了按了不算的那一下"""
+        self.wait_for(lambda: not self.page.is_busy and self.page._looking is None and not self.window._turned.is_on, "匯出做完")
 
     def accept(self) -> QAbstractButton:
         """右上強調的那一顆"""
@@ -201,6 +201,28 @@ class TestOnePiece(ExportWindowCase):
         self.click(self.window, "匯出 1 份")
         self.finish()
         self.assertEqual(self.there(), NAMES[2:])
+
+    def test_the_second_click_does_not_reach_the_page_behind(self):
+        """在「匯出」連按兩下：一份很快就寫好、換回看譜，第二下底下是「收起譜」"""
+        self.open_it()
+        self.export_from()
+        self.click(self.window, "選資料夾")
+        self.finish()
+        place = self.accept().mapTo(self.window, self.accept().rect().center())
+        QTest.mouseClick(self.accept(), Qt.LeftButton)
+        self.wait_for(lambda: not self.page.isVisible(), "回到看譜")
+        below = self.window.childAt(place)
+        self.assertIsInstance(below, QAbstractButton)
+        pressed = []
+        below.clicked.connect(lambda: pressed.append(True))
+        QTest.mouseDClick(self.window.windowHandle(), Qt.LeftButton, Qt.NoModifier, place)
+        QTest.keyClick(self.app.focusWidget(), Qt.Key_Return)
+        self.app.processEvents()
+        self.assertEqual(pressed, [])
+        self.wait_for(lambda: not self.window._turned.is_on, "過了那一下")
+        QTest.mouseClick(self.window.windowHandle(), Qt.LeftButton, Qt.NoModifier, place)
+        self.app.processEvents()
+        self.assertEqual(pressed, [True])
 
     def test_a_folder_that_cannot_be_opened_afterwards(self):
         self.open_it()

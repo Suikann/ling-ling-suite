@@ -28,9 +28,9 @@ from ui.app.parts import Card, Choice, Field, PushButton, Text, Words, column
 # 一段文字設了這個屬性的，那一列做好之後就不寫：例如選之前「現在用的」是哪一個
 WHILE_OPEN = "while_open"
 # 剛換過、剛移了位置的一列，幾秒內按了不算
-_JUST_CHANGED = 0.5
-_PRESSES = (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick)
-_PRESS_KEYS = (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Select)
+JUST_CHANGED = 0.5
+PRESSES = (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick)
+PRESS_KEYS = (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Select)
 
 
 @dataclass(frozen=True)
@@ -409,12 +409,12 @@ class KeptCards(QWidget):
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         """剛換過的、已經做好的，按了不算"""
         kind = event.type()
-        if kind in _PRESSES or kind == QEvent.KeyPress and event.key() in _PRESS_KEYS:
+        if kind in PRESSES or kind == QEvent.KeyPress and event.key() in PRESS_KEYS:
             if watched in self._guarded:
                 return self._is_recent(self._changed_at)
             row = next((each for each in self._rows() if each.isAncestorOf(watched)), None)
             return row is not None and (
-                row.is_done or self._is_recent(row.changed_at) or kind in _PRESSES and self._is_recent(row.moved_at)
+                row.is_done or self._is_recent(row.changed_at) or kind in PRESSES and self._is_recent(row.moved_at)
             )
         if kind == QEvent.FocusOut:
             self._leaving.start()
@@ -422,4 +422,4 @@ class KeptCards(QWidget):
 
     def _is_recent(self, at: Optional[datetime]) -> bool:
         """不到半秒前；時鐘往回撥的不算"""
-        return at is not None and 0 <= (self._now() - at).total_seconds() < _JUST_CHANGED
+        return at is not None and 0 <= (self._now() - at).total_seconds() < JUST_CHANGED
