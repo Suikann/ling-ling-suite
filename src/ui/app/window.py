@@ -131,7 +131,7 @@ class AppWindow(QMainWindow):
         self._libraries.cancelled.connect(partial(self.go, Place.SETTINGS))
         self._elsewhere = ElsewherePage(catalogs, self)
         self._elsewhere.left.connect(partial(self.go, Place.CATALOG))
-        self._old = OldLibraryPage(catalogs, self)
+        self._old = OldLibraryPage(catalogs, self, lambda: self._catalog)
         self._old.closed.connect(partial(self.go, Place.CATALOG))
         self._old.returned.connect(self._open_old)
         self._old.looking.connect(self._look_into)
@@ -552,7 +552,7 @@ class AppWindow(QMainWindow):
     def _look_into(self, piece: OldPiece):
         """到匯入頁單獨看一首"""
         self.go(Place.CATALOG)
-        self._catalog.look_into(piece)
+        self._catalog.look_into(piece, partial(self._old.reason_of, piece))
 
     def _come_back_to_old(self, piece: OldPiece, placed: Sequence[Placed]):
         """單獨看的那一首放好了，或回去清單"""
@@ -560,22 +560,6 @@ class AppWindow(QMainWindow):
         if placed:
             piece.failure = None
         self._open_old()
-
-    def reason_of(self, piece: OldPiece) -> Words:
-        """搬舊的譜庫時單獨看的這一首，還為什麼要看一下（OldLibraryPage.reason_of）"""
-        return self._old.reason_of(piece)
-
-    def can_import(self) -> bool:
-        """現在能不能放譜進來：譜庫改得了，也沒有正在讀或正在匯入的"""
-        return self._catalog.can_import()
-
-    def import_old(self, *given: Any):
-        """把舊的譜庫裡勾著的一次放進去（CatalogPage.import_old）"""
-        self._catalog.import_old(*given)
-
-    def clear_unpacked(self):
-        """刪掉用不到的解開的壓縮檔（CatalogPage.clear_unpacked）"""
-        self._catalog.clear_unpacked()
 
     def _open_elsewhere(self):
         """到「別處改的」"""

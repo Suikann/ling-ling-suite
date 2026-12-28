@@ -9,7 +9,7 @@
     page = OldLibraryPage(catalogs, window)
     page.read("/media/usb/舊譜庫")
 """
-from typing import Any, List, Optional, Sequence, Set, TYPE_CHECKING, Tuple, Union
+from typing import Any, Callable, List, Optional, Sequence, Set, TYPE_CHECKING, Tuple, Union
 from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import QWidget
 from core.constants import CLOSE_WAIT_SECONDS
@@ -28,6 +28,7 @@ from ui.app.seen import Seen
 from ui.background_task import BackgroundTask
 
 if TYPE_CHECKING:
+    from ui.app.catalog_page import CatalogPage
     from ui.app.window import AppWindow
 
 # 上方提示的鍵：在別頁時說讀到哪裡，沒有讀完、沒有放進去的
@@ -51,13 +52,15 @@ class OldLibraryPage(QWidget):
     returned = Signal()        # 從別頁的上方提示要到這一頁來
     opened_changed = Signal()  # 打開或關掉了一個資料夾
 
-    def __init__(self, catalogs: Catalogs, window: "AppWindow"):
+    def __init__(self, catalogs: Catalogs, window: "AppWindow", catalog: Callable[[], "CatalogPage"]):
         """
         Args:
             catalogs: 這台電腦上的譜庫
             window: 主視窗：在下方說一句、在上方提示
+            catalog: 現在的譜庫那一頁：匯入經它，才跟其他匯入一樣說得出做到第幾份、一次一件
         """
         super().__init__()
+        self._catalog = catalog
         self._catalogs, self._window, self._core = catalogs, window, catalogs.core
         self._folder = ""                             # 正在搬哪一個；沒有時是空字串
         self._library, self._verdicts = OldLibrary(), []
@@ -92,14 +95,15 @@ class OldLibraryPage(QWidget):
         """正在搬一個資料夾，還沒按「關閉」"""
         return bool(self._folder)
 
-    def read(self, folder: str):
+    def read(self, folder: str, before: Optional[OldLibrary] = None):
         """開始讀一個資料夾；上一個不搬了
 
         Args:
             folder: 舊的譜庫在哪裡
+            before: 同一個資料夾上一次讀的：拿掉的勾、改過的都照舊；省略時從頭來
         """
         self._let_go()
-        self._core, self._folder = self._catalogs.core, folder
+        self._core, self._folder, self._library = self._catalogs.core, folder, OldLibrary(before=before)
         reading = self._reading = self._core.read_old(folder)
 
         def work(should_stop, report) -> None:
@@ -123,7 +127,7 @@ class OldLibraryPage(QWidget):
     def close_folder(self):
         """按了「關閉」：不搬了，已經放進譜庫的留著"""
         self._let_go()
-        self._window.clear_unpacked()
+        self._catalog().clear_unpacked()
         self.opened_changed.emit()
         self.closed.emit()
 
@@ -142,9 +146,11 @@ class OldLibraryPage(QWidget):
         self._let_go()
 
     def change_catalog(self):
-        """換了一個譜庫：放過了哪些不一樣了，同一個資料夾重新讀一次"""
+        """換了一個譜庫：放過了哪些不一樣了，同一個資料夾重新讀一次；改過的照舊，選過跟哪一首同名的不算了"""
         if self.is_open:
-            self.read(self._folder)
+            for piece in self._library.pieces:
+                piece.forget_choices()
+            self.read(self._folder, self._library)
 
     def _let_go(self):
         """放掉現在的資料夾"""
@@ -187,7 +193,7 @@ class OldLibraryPage(QWidget):
         self._task = None
         words = None
         if isinstance(error, FolderGone):
-            words = phrase("old.gone", name=self._name)
+            words = phrase("old.gone", name=self._reading.name)
         elif error is not None and not isinstance(error, Stopped):
             words = phrase("old.failed", error=why_not_stored(error) if isinstance(error, OSError) else str(error))
         folder = self._folder
@@ -198,14 +204,13 @@ class OldLibraryPage(QWidget):
         self.refresh()
 
     def _read_again(self, folder: str):
-        """按了「再讀一次」"""
-        self.returned.emit()
-        self.read(folder)
+        """按了「再讀一次」：拿掉的勾、改過的都照舊
 
-    @property
-    def _name(self) -> str:
-        """資料夾叫什麼"""
-        return self._folder.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or self._folder
+        Args:
+            folder: 那時候在搬哪一個；已經關掉的重新打開
+        """
+        self.returned.emit()
+        self.read(folder, self._library if folder == self._folder else None)
 
     # --- 寫 ---
 
@@ -220,12 +225,18 @@ class OldLibraryPage(QWidget):
         if not self.isVisible() or not self.is_open:
             return
         self._judge()
-        self._list.show_rows(self._library, self._verdicts, self._unread)
+        self._list.show_rows(self._library, self._verdicts, self._unread, self._going)
         self._count.set_words(self._count_words())
         self._stop.setVisible(self._task is not None)
         chosen = self._library.chosen(self._verdicts)
         self._accept.set_words(phrase("old.accept.count", count=len(chosen)) if chosen else phrase("old.accept"))
-        self._accept.setEnabled(bool(chosen) and self._task is None and self._window.can_import())
+        self._accept.setEnabled(bool(chosen) and self._task is None and self._catalog().can_import())
+
+    @property
+    def _going(self) -> Set[str]:
+        """正在匯入的是哪幾首"""
+        importing = set(map(id, self._catalog().importing))
+        return {piece.key for piece in self._library.pieces if any(id(draft) in importing for draft in piece.drafts)} if importing else set()
 
     def _judge(self):
         """每一首現在在哪一段；聲部照現在的樂器對照認、照譜庫選的語言說"""
@@ -244,7 +255,7 @@ class OldLibraryPage(QWidget):
             return phrase("old.stopped", count=total - done)
         if self._skipped and total:
             return phrase("old.skipped", count=self._skipped)
-        return "" if total else phrase("old.empty")
+        return "" if total or self._unread else phrase("old.empty")
 
     def _tell_aside(self):
         """人在別頁時在上方說讀到第幾首；讀好了說一聲，去看過或先不理就收走"""
@@ -276,14 +287,14 @@ class OldLibraryPage(QWidget):
 
     def _check_all(self, on: bool):
         """全勾或全不勾"""
-        self._library.check_all(on)
+        self._library.check_all(on, self._going)
         self.refresh()
 
     def _look(self, key: str):
         """按了「看這首」"""
         piece = self._library.piece(key)
-        if piece is not None:
-            piece.is_seen = True
+        if piece is not None and key not in self._going:
+            self._library.name_editions(piece, self._core.known)
             self.looking.emit(piece)
 
     def _order(self) -> Tuple[Any, ...]:
@@ -292,23 +303,24 @@ class OldLibraryPage(QWidget):
 
     def _import(self):
         """按了「匯入」：勾著的一次放進去，算一步；放不進去的留在清單上寫出原因"""
-        chosen, turns = self._library.chosen(self._verdicts), self._core.turns
-        suites = [suite for each in chosen for suite in each.suites]
+        chosen, core, folder = self._library.chosen(self._verdicts), self._core, self._folder
+        suites, turns = [suite for each in chosen for suite in each.suites], core.turns
 
         def done(found: Sequence[Union[Placed, Exception]]):
-            """放好了"""
-            self._note(chosen, found, self._core.turns != turns)
+            """放好了；這段時間可能按了「關閉」"""
+            self._note(chosen, found, core.turns != turns, folder)
         self._window.set_notice(_FAILED, None)
-        self._window.import_old([each.piece for each in chosen], suites, done)
+        self._catalog().import_old([each.piece for each in chosen], suites, done)
         self.refresh()
 
-    def _note(self, chosen: Sequence[Verdict], found: Sequence[Union[Placed, Exception]], is_changed: bool):
+    def _note(self, chosen: Sequence[Verdict], found: Sequence[Union[Placed, Exception]], is_changed: bool, folder: str):
         """放好之後：說幾首放進去了，哪幾首沒有
 
         Args:
             chosen: 要放的
             found: 每一首放到哪裡，或為什麼沒有（CatalogCore.import_each）
             is_changed: 譜庫改了，可以復原
+            folder: 是從哪個資料夾搬的
         """
         results = iter(found)
         failed: List[OldPiece] = []
@@ -328,7 +340,6 @@ class OldLibraryPage(QWidget):
             titles = tuple(phrase("import.voice.named", name=piece.title) for piece in failed[:_MOST_NAMES])
             words = phrase("old.not_placed", titles=titles) if len(failed) <= _MOST_NAMES else phrase(
                 "old.not_placed.many", count=len(failed), titles=titles)
-            folder = self._folder
             self._window.set_notice(_FAILED, Notice(words, ((phrase("old.again"), lambda: self._read_again(folder)),), urgent=True))
         self.refresh()
 

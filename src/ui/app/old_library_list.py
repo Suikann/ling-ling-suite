@@ -6,14 +6,17 @@
 那一頁做。讀的時候一直多出新的一列：滑鼠停著的那一列留在原地，按下與放開之間變了的不算。
 """
 from dataclasses import dataclass
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, Collection, List, Optional, Sequence, Tuple
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QFont
 from core.catalog_import import PieceExists
+from core.disk_words import is_full
 from core.import_draft import ImportDraft
 from core.locale import phrase, t, written
 from core.old_library import OldLibrary, Reason, Section, Verdict
 from core.voice_edits import NotThere
+from services.archives import NotUnpacked
+from services.import_actions import FileChanged
 from services.old_library import Unread
 from ui.app import look
 from ui.app.parts import Words, beside
@@ -40,6 +43,7 @@ class _Row:
         is_heading: 一段的標題
         is_faded: 已經在譜庫裡、沒有讀的，變淡
         section: 在哪一段
+        is_going: 正在匯入：不能看、也不能改勾
     """
     title: Words
     about: Words = ""
@@ -50,6 +54,7 @@ class _Row:
     is_heading: bool = False
     is_faded: bool = False
     section: Optional[Section] = None
+    is_going: bool = False
 
     @property
     def ticked(self) -> Optional[bool]:
@@ -106,15 +111,16 @@ class OldList(DrawnList):
         """按空白鍵勾選，按 Enter 是「看這首」"""
         super().__init__(phrase("old.list"), _OldPainter)
 
-    def show_rows(self, library: OldLibrary, verdicts: Sequence[Verdict], unread: Sequence[Unread]):
+    def show_rows(self, library: OldLibrary, verdicts: Sequence[Verdict], unread: Sequence[Unread], going: Collection[str] = ()):
         """照現在的重寫；滑鼠停著的那一列（沒有時是最上面看得到的）留在原地
 
         Args:
             library: 勾了哪幾首
             verdicts: 每一首在哪一段
             unread: 沒有讀的
+            going: 正在匯入的是哪幾首
         """
-        lines = _lines_of(library, verdicts, unread)
+        lines = _lines_of(library, verdicts, unread, going)
         if [(line.key, line.data) for line in lines] == [(self.line(row).key, self.line(row).data) for row in range(self.count())]:
             return
         anchor = self._anchor()
@@ -171,9 +177,9 @@ class OldList(DrawnList):
         self.viewport().setCursor(Qt.PointingHandCursor if on_button else Qt.ArrowCursor)
 
     def _check(self, row: int):
-        """勾或不勾這一列；沒有勾選盒的不做"""
+        """勾或不勾這一列；沒有勾選盒的、正在匯入的不做"""
         line = self.line(row)
-        if line.data.check is None:
+        if line.data.check is None or line.data.is_going:
             return
         if line.key == ALL:
             self.all_checked.emit(not line.data.check)
@@ -191,7 +197,7 @@ class OldList(DrawnList):
         return None if zone == _LOOK else (data.check, data.section)
 
 
-def _lines_of(library: OldLibrary, verdicts: Sequence[Verdict], unread: Sequence[Unread]) -> List[Line]:
+def _lines_of(library: OldLibrary, verdicts: Sequence[Verdict], unread: Sequence[Unread], going: Collection[str]) -> List[Line]:
     """由上到下的每一列；沒有東西的一段不寫"""
     found = {section: [each for each in verdicts if each.section is section] for section in Section}
     lines: List[Line] = []
@@ -202,10 +208,10 @@ def _lines_of(library: OldLibrary, verdicts: Sequence[Verdict], unread: Sequence
             phrase("old.ready", count=len(ready)), check=checked == len(ready), is_partly=0 < checked < len(ready), is_heading=True,
             section=Section.READY,
         )))
-        lines += [_line(each.piece.key, _piece_row(each, library.is_checked(each.piece.key))) for each in ready]
+        lines += [_line(each.piece.key, _piece_row(each, library.is_checked(each.piece.key), each.piece.key in going)) for each in ready]
     for section, words in ((Section.LOOK, "old.to_look"), (None, "old.unread"), (Section.PLACED, "old.placed")):
         rows = [_line(("unread", each.place), _unread_row(each)) for each in unread] if section is None else [
-            _line(each.piece.key, _piece_row(each)) for each in found[section]
+            _line(each.piece.key, _piece_row(each, is_going=each.piece.key in going)) for each in found[section]
         ]
         if rows:
             title = phrase(words, count=len(rows))
@@ -218,16 +224,23 @@ def _line(key: Any, row: _Row, is_heading: bool = False) -> Line:
     return Line(key, row, row.spoken, heading=is_heading)
 
 
-def _piece_row(verdict: Verdict, check: Optional[bool] = None) -> _Row:
-    """一首；check 是勾了沒有，沒有勾選盒時省略"""
+def _piece_row(verdict: Verdict, check: Optional[bool] = None, is_going: bool = False) -> _Row:
+    """一首
+
+    Args:
+        verdict: 哪一首，在哪一段
+        check: 勾了沒有；沒有勾選盒時省略
+        is_going: 正在匯入
+    """
     piece, is_placed = verdict.piece, verdict.section is Section.PLACED
     drafts = piece.drafts if is_placed else piece.batch.drafts
     broken = sum(draft.broken for draft in drafts)
     warning = phrase("old.why.broken", count=broken) if is_placed and broken else reason_words(verdict)
-    where = verdict.place if verdict.reason is not Reason.SAME_HERE else ""
+    where = verdict.place if verdict.reason not in (Reason.SAME_HERE, Reason.EDITIONS) else ""
+    facts = [phrase("import.accepting")] if is_going else [*_facts(drafts, piece.batch.is_suite), where]
     return _Row(
-        piece.title or piece.plan.place[-1], beside(*_facts(drafts, piece.batch.is_suite), where), warning,
-        check, has_button=not is_placed, is_faded=is_placed, section=verdict.section,
+        piece.title or piece.plan.place[-1], beside(*facts), "" if is_going else warning, check,
+        has_button=not is_placed and not is_going, is_faded=is_placed or is_going, section=verdict.section, is_going=is_going,
     )
 
 
@@ -247,9 +260,11 @@ def _unread_row(unread: Unread) -> _Row:
 
 
 def reason_words(verdict: Verdict) -> Words:
-    """為什麼要看一下；可以直接放的是譜庫有沒有曲名差一點的。都沒有時為空字串"""
+    """為什麼要看一下；可以直接放的是譜庫、資料夾裡有沒有曲名差一點的。都沒有時為空字串"""
     if verdict.reason is None:
-        return phrase("old.alike", title=verdict.alike) if verdict.alike else ""
+        if verdict.alike:
+            return phrase("old.alike", title=verdict.alike)
+        return phrase("old.near", title=verdict.near) if verdict.near else ""
     if verdict.reason is Reason.NOT_PLACED:
         return phrase("old.why.not_placed", why=_failure_words(verdict.piece.failure))
     return phrase(f"old.why.{verdict.reason.value}", count=verdict.count, name=verdict.name)
@@ -259,4 +274,7 @@ def _failure_words(error: Exception) -> Words:
     """一首為什麼沒有放進去"""
     if isinstance(error, (PieceExists, NotThere)):
         return phrase("old.why.taken")
-    return phrase("old.why.gone_file") if isinstance(error, FileNotFoundError) else str(error)
+    if isinstance(error, OSError) and is_full(error):
+        return phrase("old.why.full")
+    known = {FileNotFoundError: "gone_file", PermissionError: "no_permission", FileChanged: "changed_file", NotUnpacked: "changed_file"}
+    return phrase(f"old.why.{next((key for kind, key in known.items() if isinstance(error, kind)), 'unreadable')}")

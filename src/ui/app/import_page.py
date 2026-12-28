@@ -363,6 +363,7 @@ class ImportPage(QWidget):
         """人說是同一套的樂章，或各自一首"""
         if on != self._batch.is_suite:
             self._batch.set_suite(on)
+            self._batch.is_decided = True
             self._show_about()
             self.retitled.emit()
 

@@ -9,8 +9,7 @@
 每一個樂章都在清單上，放好一首接著看下一首；同一套的樂章一起放好、一起取消。
 """
 from enum import Enum
-from functools import partial
-from typing import Any, Callable, List, Optional, Sequence, TYPE_CHECKING, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, TYPE_CHECKING, Tuple, Union
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QStackedWidget, QWidget
@@ -45,7 +44,7 @@ from ui.app.info_page import InfoPage
 from ui.app.landing import DropSpot
 from ui.app.long_work import LongWork
 from ui.app.messages import Notice
-from ui.app.parts import Page, PushButton, Text, beside, column
+from ui.app.parts import Page, PushButton, Text, Words, beside, column
 from ui.app.piece_list import PieceKey, PieceList
 from ui.app.piece_menu import PieceMenu
 from ui.app.score_pane import ScorePane
@@ -142,6 +141,7 @@ class CatalogPage(QWidget):
         self._told_read: Tuple[ImportDraft, ...] = ()      # 上方說讀好了的
         self._importing: Tuple[ImportDraft, ...] = ()      # 正在放進譜庫的那幾首
         self._moving: List[OldPiece] = []                  # 搬舊的譜庫時單獨看的；放好或回去之前也在 _batches
+        self._reasons: Dict[int, Callable[[], Words]] = {}  # 其中的哪一首（id）→ 還為什麼要看一下
         self._closing = _Closing.NO
         self._pieces = PieceList(self._choose_files, self._choose_folder, self._add_blank, folded)
         self._pieces.opened.connect(self._open)
@@ -523,7 +523,7 @@ class CatalogPage(QWidget):
             batch = self._batch_of(draft)
             self._import.show_draft(batch, draft, not is_typing or not is_after_work)
             piece = self._moving_with(batch)
-            self._import.set_from_list(partial(self._window.reason_of, piece) if piece is not None else None)
+            self._import.set_from_list(self._reasons.get(id(piece)) if piece is not None else None)
             self._right.setCurrentWidget(self._importing_page)
             self._twins.tell()
         self._list_pieces()
@@ -625,7 +625,7 @@ class CatalogPage(QWidget):
         title, is_blank = order.drafts[0].title.strip(), order.drafts[0].is_blank
         is_suite, count = batch.is_suite, len([draft for draft in order.drafts if draft.movement.strip()])
         moving = self._moving_with(batch)
-        passed = moving.left_out if moving is not None else ()
+        passed, seen = (moving.left_out, moving.seen) if moving is not None else ((), {})
 
         def done(placed: Tuple[Placed, ...]):
             """放好了"""
@@ -662,15 +662,21 @@ class CatalogPage(QWidget):
             )
         else:
             self._work(
-                lambda watch: self._core.import_pieces(order.suites, watch, passed), lambda placed, _is_free: done(placed), "import.importing.at",
+                lambda watch: self._core.import_pieces(order.suites, watch, passed, seen), lambda placed, _is_free: done(placed), "import.importing.at",
             )
 
     # --- 搬舊的譜庫（ui/app/old_library_page.py） ---
 
-    def look_into(self, piece: OldPiece):
-        """單獨看搬進來的一首：跟平常匯入一首一樣改、一樣放，看完回到那張清單（moved_back）"""
+    def look_into(self, piece: OldPiece, reason: Callable[[], Words]):
+        """單獨看搬進來的一首：跟平常匯入一首一樣改、一樣放，看完回到那張清單（moved_back）
+
+        Args:
+            piece: 哪一首
+            reason: 現在還為什麼要看一下，匯入頁自己看不出來的那幾種
+        """
         if piece not in self._moving:
             self._moving.append(piece)
+        self._reasons[id(piece)] = reason
         if piece.batch not in self._batches:
             self._batches.append(piece.batch)
         self._show_piece()  # 離開匯入頁再進來，才會重新寫這一首
@@ -682,7 +688,15 @@ class CatalogPage(QWidget):
         for piece in [each for each in self._moving if not set(self._importing) & set(each.batch.drafts)]:
             self._take_out(piece)
 
-    def import_old(self, pieces: Sequence[OldPiece], suites: Sequence[Sequence[PieceImport]], done: Callable[[Sequence[Union[Placed, Exception]]], Any]):
+    @property
+    def importing(self) -> Tuple[ImportDraft, ...]:
+        """正在放進譜庫的那幾首"""
+        return self._importing
+
+    def import_old(
+        self, pieces: Sequence[OldPiece], suites: Sequence[Sequence[PieceImport]],
+        done: Callable[[Sequence[Union[Placed, Exception]]], Any],
+    ):
         """把舊的譜庫裡勾著的一次放進去；已經有事在做時不做
 
         Args:
@@ -694,8 +708,9 @@ class CatalogPage(QWidget):
             return
         self._importing = tuple(draft for piece in pieces for draft in piece.batch.drafts)
         passed = [content for piece in pieces for content in piece.left_out]
+        seen = {path: content for piece in pieces for path, content in piece.seen.items()}
         self._work(
-            lambda watch: self._core.import_each(suites, watch, passed), lambda found, _is_free: done(found), "import.importing.at",
+            lambda watch: self._core.import_each(suites, watch, passed, seen), lambda found, _is_free: done(found), "import.importing.at",
         )
 
     def _moving_with(self, batch: ImportBatch) -> Optional[OldPiece]:
@@ -711,6 +726,7 @@ class CatalogPage(QWidget):
     def _take_out(self, piece: OldPiece):
         """不再留在曲目清單上"""
         self._moving.remove(piece)
+        self._reasons.pop(id(piece), None)
         self._batches = [batch for batch in self._batches if batch is not piece.batch]
         if self._on_import_page() and self._import.batch is piece.batch:
             self._show_piece()
