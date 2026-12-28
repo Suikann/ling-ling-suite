@@ -291,6 +291,37 @@ class TestFolderMovedOut(OwnFilesCase):
         self.assertEqual((file.md5, self.is_in_library(file.id)), (voice.md5, True))
         self.assertNotIn(file.parents[0], (self.row_of(SHEET_EDITIONS, id=piece.edition_id)["drive_folder_id"], *moved))
 
+    def test_moved_out_just_after_the_piece_folder_for_a_second_edition_was_made(self):
+        """替第二個版本放上譜，要把第一個版本的資料夾搬進剛建好的曲目資料夾：看過之後人才搬走的，不管是第一個版本的，還是剛建好的那一個，
+        都不改名、不搬、不放東西進去"""
+        for is_home in (True, False):
+            with self.subTest(is_home=is_home):
+                self.doCleanups()
+                self.setUp()
+                piece = self.imported(self.core, self.folder("陽關三疊", "01-陽關三疊-梆笛.pdf"))
+                self.settle()
+                drive, made = self.google.drive, []
+                home = self.row_of(SHEET_EDITIONS, id=piece.edition_id)["drive_folder_id"]
+                scores, create = drive.file(home).parents[0], drive.create_folder
+
+                def create_then_move_away(name, parent, file_id=""):
+                    """曲目資料夾剛建好，人就把其中一個搬走"""
+                    folder = create(name, parent, file_id)
+                    if parent == scores and not made:
+                        made.append(folder.id)
+                        drive.move(home if is_home else folder.id, drive.add_folder("我的譜"))
+                        self.theirs = self.outside_library()
+                    return folder
+                drive.create_folder = create_then_move_away
+                edition = self.core._change(lambda edits: edits.add(SHEET_EDITIONS, {"piece_id": piece.id, "edition_label": "手抄譜"}))
+                voice = self.core.add_voice(piece.id, "", "笙", edition_id=edition)
+                self.core.put_score(piece.id, "", voice, self.new_score(), edition)
+                self.settle()
+                self.assertTrue(made)
+                self.assert_theirs_unchanged(self.theirs)
+                file = drive.file(self.file_of(voice))
+                self.assertEqual((drive.file(file.parents[0]).name, self.is_in_library(file.id)), ("手抄譜", True))
+
     def test_two_computers_agree_on_the_movement_folders_afterwards(self):
         """版本的資料夾搬走了、甲重建一個：裡面的樂章資料夾也不再記著，兩台不會一個拿掉、一個放回去"""
         other = self.started("乙")
