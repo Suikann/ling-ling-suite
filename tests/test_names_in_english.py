@@ -45,7 +45,8 @@ VOICES = ("梆笛", "高音嗩吶 I", "加鍵高音嗩吶", "中音嗩吶", "傳
 CHINESE = [known.name for known in KNOWN_INSTRUMENTS if known.english]
 # 讀分譜存的名稱（instrument_name）的模組。存的一直是中文全名，寫給人看的要經 writer 或 VoiceWords
 READERS = {
-    "core/bulk_register.py", "core/catalog_constants.py", "core/catalog_cuts.py", "core/catalog_drive_names.py", "core/catalog_import.py",
+    "core/bulk_register.py", "core/catalog_arrivals.py", "core/catalog_constants.py", "core/catalog_cuts.py",
+    "core/catalog_drive_names.py", "core/catalog_import.py",
     "core/catalog_pages.py", "core/catalog_removal.py", "core/catalog_renames.py", "core/catalog_scores.py",
     "core/catalog_steps.py", "core/catalog_take_in_voices.py", "core/catalog_twins.py", "core/catalog_view.py", "core/catalog_voices.py",
     "core/catalog_words.py", "core/instrument_book.py", "core/instrument_edits.py", "core/instrument_groups.py", "core/old_library.py",

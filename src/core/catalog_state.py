@@ -86,7 +86,8 @@ class CatalogState:
         twins: 別台也離線加了同名的：這台電腦加的那一首 → 另一首（core/catalog_twins.py）
         passed: 搬舊的譜庫時人說不要的檔的內容（core/old_library.py），再選同一個資料夾時才認得出那一首放過了
         publishing: 發譜發到哪裡了，與還沒送到 Google 的發譜紀錄（core/publish_state.py）
-        brought: 沒登入時整理的那一份裡的每一件（core/catalog_arrivals.py）→ 放到哪裡了：曲目是放在哪一首；還沒放、復原掉的是空字串
+        brought: 沒登入時整理的那一份裡的每一件（core/catalog_arrivals.py）→ 放到哪裡了：曲目是放在哪一首；還沒放、復原掉的是空字串。
+            連同它的樂器（鍵的開頭是 instrument:）→ 聲部在這裡存成什麼名稱
     """
     locale: str
     rows: Rows
