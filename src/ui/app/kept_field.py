@@ -174,14 +174,19 @@ class DateField(KeptField):
 
     misread = Signal(str)  # 打的看不懂，欄位已經改回原本的
 
-    def __init__(self, name: Words, save: Callable[[Any, str, Any], bool], today: Callable[[], date], busy: Callable[[], Collection[date]]):
+    def __init__(
+        self, name: Words, save: Callable[[Any, str, Any], bool], today: Callable[[], date], busy: Callable[[], Collection[date]],
+        looks_back: bool = False,
+    ):
         """
         Args:
             name: 這一欄叫什麼
             save: 收下了：誰的、「年-月-日」（清空的是空字串）、開始打字時看到的譜庫；同 KeptField
             today: 今天
             busy: 有演出的日子，日曆上標一點
+            looks_back: 同 typed_date：沒寫年時往前找
         """
+        self._looks_back = looks_back
         super().__init__(name, save, phrase("concerts.date.hint"), "performances")
         self._today, self._busy, self._stored, self._length = today, busy, "", 0
         self._pressed: Any = None  # 按在左邊的圖示上時，那時是誰的
@@ -208,7 +213,7 @@ class DateField(KeptField):
     def _take(self, words: str) -> bool:
         """看懂打的；看不懂的、只是換一種寫法的，寫上現在的"""
         try:
-            day = typed_date(words, self._today())
+            day = typed_date(words, self._today(), self._looks_back)
         except ValueError:
             self._show_now()
             self.misread.emit(words)

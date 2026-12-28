@@ -3,7 +3,8 @@
 演出日期欄裡打的字：看懂它是哪一天，打字途中自己補上斜線
 
 比試算表那邊（core/catalog_performances.py 的 parse_performance_date，只認有年的寫法、不猜）多認幾種：中間空一格的、
-民國年連著寫的，與沒寫年的。沒寫年的取今天以後最近的那一天，欄位接著顯示完整的年月日，看得出取錯；以前的要打年。
+民國年連著寫的，與沒寫年的。沒寫年的取今天以後最近的那一天（借出的日期是今天以前最近的），欄位接著顯示完整的年月日，看得出取錯；
+其他的要打年。
 
 使用範例：
     typed_date("116/7/29", today)     # date(2027, 7, 29)
@@ -22,16 +23,17 @@ _NO_YEAR = tuple(re.compile(pattern) for pattern in (r"(\d{1,2})/(\d{1,2})", r"(
 # 自己補的斜線後面又打了「年」：2027/年
 _SLASHED_YEAR = re.compile(r"^(\d{3,4})/年")
 _ROC_TOGETHER = re.compile(r"(1\d\d)(\d\d)(\d\d)")
-# 2 月 29 日最多要往後找幾年
+# 2 月 29 日最多要往後（往前）找幾年
 _YEARS_AHEAD = 8
 
 
-def typed_date(text: str, today: date) -> Optional[date]:
+def typed_date(text: str, today: date, looks_back: bool = False) -> Optional[date]:
     """人打的日期是哪一天；空白時為 None
 
     Args:
         text: 打的字
         today: 今天；沒寫年時從這天往後找
+        looks_back: 記的是已經過去的（借出的日期）：沒寫年時往前找
 
     Raises:
         ValueError: 看不懂，或沒有這一天
@@ -44,12 +46,13 @@ def typed_date(text: str, today: date) -> Optional[date]:
     if short is None:
         return date.fromisoformat(parse_performance_date(words))
     month, day = int(short[1]), int(short[2])
-    for year in range(today.year, today.year + _YEARS_AHEAD + 1):
+    for step in range(_YEARS_AHEAD + 1):
+        year = today.year - step if looks_back else today.year + step
         try:
             found = date(year, month, day)
         except ValueError:
             continue
-        if found >= today:
+        if found == today or (found < today) == looks_back:
             return found
     raise ValueError(f"no such day: {text}")
 

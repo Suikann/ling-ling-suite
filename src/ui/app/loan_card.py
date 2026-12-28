@@ -148,7 +148,7 @@ class LoanCard(Card):
         self._closed.pressed.connect(self._remember)
         self._list, self._none = _LoanList(), Text(phrase("loans.none"), "muted")
         self._list.pressed.connect(self._remove)
-        self._date = DateField(phrase("loans.date"), self._set_day, lambda: core.today, lambda: ())
+        self._date = DateField(phrase("loans.date"), self._set_day, lambda: core.today, lambda: (), looks_back=True)
         self._date.setFixedWidth(look.DATE_WIDTH)
         self._date.misread.connect(self._tell_misread)
         self._who = Field(phrase("loans.borrower"), lambda _words: None, phrase("loans.borrower"))

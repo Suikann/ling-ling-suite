@@ -43,6 +43,12 @@ class TestTypedDate(unittest.TestCase):
         self.assertEqual(typed_date("2026/7/29", TODAY), date(2026, 7, 29))
         self.assertEqual(typed_date("115/7/29", TODAY), date(2026, 7, 29))
 
+    def test_without_a_year_what_was_lent_is_the_last_time_that_day_came(self):
+        today = date(2026, 12, 28)
+        for typed, day in (("9/3", date(2026, 9, 3)), ("12/29", date(2025, 12, 29)), ("1228", today), ("2/29", date(2024, 2, 29))):
+            with self.subTest(typed=typed):
+                self.assertEqual(typed_date(typed, today, looks_back=True), day)
+
     def test_what_is_not_a_day_is_not_guessed(self):
         for words in ("六月初", "2027/13/1", "2027/2/29", "13/40", "2/30", "7", "27/7/29", "2027/7", "七月二十九", "0", "116729"):
             with self.subTest(words=words), self.assertRaises(ValueError):

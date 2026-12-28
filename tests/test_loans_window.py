@@ -164,6 +164,14 @@ class TestLoans(LoanWindowCase):
         self.assertEqual(self.loans(), [("2025-09-03", "甲團", "")])
         self.assertEqual(date.text(), "2026/12/28")  # 下一筆又從今天起
 
+    def test_a_date_without_a_year_is_the_last_one_that_passed(self):
+        date = self.field("借出的日期")
+        date.setFocus()
+        date.selectAll()
+        self.type_words(date, "9/3")
+        QTest.keyClick(date, Qt.Key_Return)
+        self.assertEqual(date.text(), "2026/09/03")
+
     def test_a_date_nobody_can_read_goes_back(self):
         date = self.field("借出的日期")
         date.setFocus()
