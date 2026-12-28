@@ -21,7 +21,7 @@ from datetime import datetime
 from typing import Collection, FrozenSet, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Conflict
-from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS
+from core.catalog_constants import SHEET_EDITIONS, SHEET_LOANS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS
 from core.catalog_owners import OWNED_SHEETS, RECORDS, owners_of, uses_of
 from core.catalog_rows import Rows
 from core.catalog_trees import loose_rows
@@ -29,7 +29,7 @@ from core.catalog_trees import loose_rows
 # 一次少掉幾列以上算很多
 MANY = 20
 # 在給人看的頁上有自己一列的工作表：頁面紀錄（SHEET_PAGE_RECORD）列著它的編號
-_ON_PAGES = (SHEET_PIECES, SHEET_EDITIONS, SHEET_PARTS, SHEET_PERFORMANCES)
+_ON_PAGES = (SHEET_PIECES, SHEET_EDITIONS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_LOANS)
 
 
 class Tabs(NamedTuple):

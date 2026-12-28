@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-人在編制與分譜、演出兩頁填的曲名與版本是哪一首、哪個版本（Titles）
+人在編制與分譜、演出、外借三頁填的曲名與版本是哪一首、哪個版本（Titles），既有的列改了這兩欄時改成指著哪裡（repointed）
 
 先照人打字時看到的寫法（工作表「選單」），再照曲名與現在的顯示文字，都不看前後空白與大小寫；剛好一首才算對到，
 其餘等人選。曲目總覽先收，同一次新登記的曲目與改了名稱的版本也對得到。
@@ -11,12 +11,13 @@
     piece_id = titles.piece(row.shown, "花好月圓")          # 對不到時為 None，已經記成等人選
     edition_id = titles.edition(row.shown, piece_id, "甲版")
 """
-from typing import Dict, List, Optional, Sequence
+from dataclasses import dataclass
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_constants import SHEET_MENU, SHEET_OVERVIEW
 from core.catalog_decisions import Choice, Typed, UndecidedChange, UndecidedKind
 from core.catalog_display import piece_folder_name, text_key
-from core.catalog_models import Edition, Performance, Piece
+from core.catalog_models import Edition, Piece
 from core.catalog_page_compare import ShownRow
 from core.catalog_pages import CatalogContent, LinkedText, PageRow
 from core.catalog_take_in_turn import EditedCell, Turn, pick_one
@@ -28,6 +29,13 @@ def _with_origin(piece: Piece, content: CatalogContent, locale: str) -> str:
     """一首曲目一定帶著編曲者、作曲家或區別的寫法；都沒有時寫明沒寫作曲家"""
     text = piece_folder_name(piece, list(content.composers.values()), locale)
     return t_in(locale, "take_in.no_composer", title=text) if text_key(text) == text_key(piece.title) else text
+
+
+@dataclass(frozen=True)
+class Pointed:
+    """頁上一列（一場演出、一筆外借）指著哪一首的哪個版本"""
+    piece_id: str
+    edition_id: str
 
 
 class Titles:
@@ -132,20 +140,20 @@ class Titles:
                 return found
         return []
 
-    def clash(self, edit: EditedCell, performance: Performance, last: Optional[LinkedText]) -> bool:
-        """一場演出的曲名或版本，譜庫是不是真的也改成別的了；只是那首曲目或那個版本改了名稱、寫法跟著變的不算
+    def clash(self, edit: EditedCell, pointed: Pointed, last: Optional[LinkedText]) -> bool:
+        """一列（一場演出、一筆外借）的曲名或版本，譜庫是不是真的也改成別的了；只是那首曲目或那個版本改了名稱、寫法跟著變的不算
 
         Args:
             edit: 人改的那一格
-            performance: 譜庫裡的那一場
+            pointed: 譜庫裡的那一列指著哪一首、哪個版本
             last: 上次寫進頁的內容；不知道時為 None
         """
         if not edit.clash:
             return False
         if edit.column.key == "piece":
-            now, named = performance.piece_id, self._pieces
+            now, named = pointed.piece_id, self._pieces
         else:
-            now, named = performance.edition_id, lambda text: self._editions(performance.piece_id, text)
+            now, named = pointed.edition_id, lambda text: self._editions(pointed.piece_id, text)
         return named(str(edit.value)) != [now] and (last is None or now not in named(last.text))
 
     def _ask_which_piece(self, shown: ShownRow, text: str, pieces: Sequence[str], row: Optional[PageRow]) -> None:
@@ -210,3 +218,50 @@ class Titles:
                 [*this_edition, *blank], ("piece", "label"),
             )
         self._turn.undecide(describe)
+
+
+def repointed(
+    turn: Turn, titles: Titles, edits: Iterable[EditedCell], now: Mapping[str, Pointed],
+    edition_of: Callable[[ShownRow, str, str, PageRow], Optional[str]],
+) -> Dict[str, Tuple[Pointed, Tuple[EditedCell, ...]]]:
+    """既有的列改了曲名或版本的，改成哪一首的哪個版本；對不上的等人選，曲名與版本都先不收
+
+    改了曲名、沒改版本時，版本照頁上寫的在新的曲目裡找。
+
+    Args:
+        turn: 這次收進
+        titles: 對曲名與版本的
+        edits: 改了的曲名與版本
+        now: 頁上每一列的編號 → 譜庫裡現在指著的
+        edition_of: 填的版本是哪一個，引數與回傳同 Titles.edition
+
+    Returns:
+        對得上的列的編號 → 改成指著哪裡，與改了的格子
+    """
+    of_row: Dict[str, Dict[str, EditedCell]] = {}
+    for edit in edits:
+        of_row.setdefault(edit.row.id, {})[edit.column.key] = edit
+    found = {}
+    for row_id, typed in of_row.items():
+        before, first = now[row_id], next(iter(typed.values()))
+        record = turn.record_of(first.shown.id)
+        last = record.cells if record else {}
+        clashing = [edit for edit in typed.values() if titles.clash(edit, before, last.get(edit.column.key))]
+        for edit in clashing:
+            turn.ask_which_value(
+                UndecidedKind.BOTH_CHANGED, edit.column, [(edit.row, edit.shown.cells[edit.column.key])], shared=False,
+            )
+        if clashing:
+            continue
+        piece_id: Optional[str] = before.piece_id
+        if "piece" in typed:
+            piece_id = titles.piece(first.shown, str(typed["piece"].value), first.row)
+        if piece_id is None:
+            continue
+        edition_id: Optional[str] = before.edition_id
+        if "label" in typed or piece_id != before.piece_id:
+            label = first.shown.cells["label"]
+            edition_id = edition_of(first.shown, piece_id, "" if label.formula else label.text, first.row)
+        if edition_id is not None:
+            found[row_id] = Pointed(piece_id, edition_id), tuple(typed.values())
+    return found

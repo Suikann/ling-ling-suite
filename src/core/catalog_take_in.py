@@ -9,8 +9,8 @@
 結果加進 TakeIn（core/catalog_take_in_turn.py），要讓人看到的是 TakeInReport（core/catalog_take_in_report.py）。判斷不了的
 （少了一列也是）由人選，形狀在 core/catalog_decisions.py；人選了之後 settle_decisions 照著改讀到的頁，再照平常收一次。
 
-每一頁怎麼收在 _TAKERS：頁的名稱 → 收這一頁的函式，一頁一個模組。編制與分譜、演出在曲目總覽之後收，同一次新登記的曲目
-也對得到。不收的原樣留在頁上，下次再看。
+每一頁怎麼收在 _TAKERS：頁的名稱 → 收這一頁的函式，一頁一個模組。編制與分譜、演出、外借在曲目總覽之後收，同一次新登記的曲目
+也對得到。
 
 使用範例：
     from core.catalog_take_in import take_in_page
@@ -31,6 +31,7 @@ from core.catalog_page_compare import PageReading
 from core.catalog_pages import LinkedText, Page
 from core.catalog_removal import REMOVALS
 from core.catalog_take_in_instruments import take_instruments
+from core.catalog_take_in_loans import take_loans
 from core.catalog_take_in_overview import take_overview
 from core.catalog_take_in_performances import take_performances
 from core.catalog_take_in_turn import TakeIn, Turn
@@ -93,12 +94,8 @@ def settle_decisions(
     return stale
 
 
-def _leave_as_typed(turn: Turn) -> None:
-    """還沒有收法的頁：人打的字原樣留在頁上，有了收法之後照樣收得到"""
-
-
 # 頁的名稱 → 收這一頁的函式
 _TAKERS: Dict[str, Callable[[Turn], None]] = {
     SHEET_OVERVIEW: take_overview, SHEET_PARTS_PAGE: take_voices, SHEET_PERFORMANCES_PAGE: take_performances,
-    SHEET_LOANS_PAGE: _leave_as_typed, SHEET_INSTRUMENTS_PAGE: take_instruments,
+    SHEET_LOANS_PAGE: take_loans, SHEET_INSTRUMENTS_PAGE: take_instruments,
 }

@@ -18,8 +18,8 @@ from dataclasses import dataclass
 from typing import Callable, Collection, Dict, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import (
-    KEPT_DAYS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTATION_LOG, SHEET_INSTRUMENTS_PAGE, SHEET_MOVEMENTS, SHEET_OVERVIEW,
-    SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+    KEPT_DAYS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTATION_LOG, SHEET_INSTRUMENTS_PAGE, SHEET_LOANS_PAGE,
+    SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
 from core.catalog_durations import PieceDurations, keep_durations
 from core.catalog_edits import SheetEdits
@@ -31,6 +31,7 @@ from core.catalog_sync import spreadsheet_voice_records
 from core.catalog_voices import has_file
 from core.concerts import remove_from_program
 from core.instrument_edits import remove_instrument
+from core.loans import remove_loan
 from core.locale import Phrase, phrase
 
 # 跟著曲目一起移除的工作表
@@ -204,8 +205,9 @@ def _instrument_kept(content: CatalogContent, row: PageRow, by_core: bool) -> Op
 # 頁的名稱 → 頁上的一列怎麼從譜庫移除
 REMOVALS: Dict[str, Removal] = {
     SHEET_OVERVIEW: Removal(_overview_note, _remove_overview_row),
-    # 沒有東西跟著一個聲部、一場演出
+    # 沒有東西跟著一個聲部、一場演出、一筆外借
     SHEET_PARTS_PAGE: Removal(lambda content, row_id, missing, by_core: (), _remove_voice, _voice_kept),
     SHEET_PERFORMANCES_PAGE: Removal(lambda content, row_id, missing, by_core: (), _remove_performance),
     SHEET_INSTRUMENTS_PAGE: Removal(lambda content, row_id, missing, by_core: (), remove_instrument, _instrument_kept),
+    SHEET_LOANS_PAGE: Removal(lambda content, row_id, missing, by_core: (), remove_loan),
 }

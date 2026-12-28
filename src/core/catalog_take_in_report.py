@@ -59,6 +59,7 @@ class AddedKind(Enum):
     SCORE = "score"        # 還沒有聲部的一處的總譜
     PERFORMANCE = "performance"    # 一場演出
     INSTRUMENT = "instrument"      # 一種樂器
+    LOAN = "loan"          # 一筆外借紀錄
 
 
 @dataclass(frozen=True)
@@ -67,7 +68,7 @@ class AddedRow:
 
     Attributes:
         spot: 哪一列；編號是登記好的那一筆的
-        kind: 哪一種（新曲目、新版本、聲部、總譜或演出）
+        kind: 哪一種（新曲目、新版本、聲部、總譜、演出或外借）
         fields: 填了哪些欄：（欄名，譜庫的寫法），曲名與樂譜除外；新版本只列版本的欄，新聲部只列人數、分譜（檔名）與備註
         notes: 連帶做的事，包含資料夾怎麼來的
         read_as: 登記之前暫時的編號（之前列過這一列看不懂的格子時，用來認出是同一列）

@@ -44,6 +44,7 @@ _ADDED_KEYS = {
     AddedKind.SCORE: ("take_in.added.score", "take_in.count.scores"),
     AddedKind.PERFORMANCE: ("take_in.added.performance", "take_in.count.performances"),
     AddedKind.INSTRUMENT: ("take_in.added.instrument", "take_in.count.instruments"),
+    AddedKind.LOAN: ("take_in.added.loan", "take_in.count.loans"),
 }
 
 

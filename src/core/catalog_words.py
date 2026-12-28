@@ -84,7 +84,7 @@ _FIELDS: Mapping[str, Mapping[str, str]] = {
     SHEET_SECTIONS: {"section": "section", "instrument": "instrument"},
     SHEET_CONCERTS: {"name": "concert", "date": "date", "venue": "venue", "keep": "keep", **_NOTES},
     SHEET_CONCERT_HEADCOUNTS: {**dict.fromkeys(_HEADCOUNT, "stage_headcount"), "part_id": "voice"},
-    SHEET_LOANS: {"date": "date", "borrower": "borrower", "items": "items", "edition_id": "edition", **_NOTES},
+    SHEET_LOANS: {"date": "date", "borrower": "borrower", "items": "items", "edition_id": "title", **_NOTES},
     SHEET_INSTRUMENTS: {
         "name_zh": "name_zh", "name_en": "name_en", "aliases": "aliases", "section_chinese": "section_chinese",
         "section_western": "section_western", "sort_order": "instrument_order",
@@ -243,11 +243,17 @@ class CatalogWords:
     def title_of(self, sheet: str, row: Row) -> Words:
         """寫在最前面的：曲名；不屬於哪一首的寫那一列叫什麼"""
         piece_id = self.piece_of(sheet, row)
-        return self.title(piece_id) if piece_id else self.name(sheet, row) or phrase("elsewhere.no_piece")
+        return self.title(piece_id) if piece_id else self._gone_title(sheet, row) or self.name(sheet, row) or phrase("elsewhere.no_piece")
 
     def which(self, sheet: str, row: Row) -> Words:
         """欄名前面要不要寫是哪一列：曲名已經寫了的不再寫"""
-        return self.name(sheet, row) if self.piece_of(sheet, row) and sheet != SHEET_PIECES else ""
+        is_titled = self.piece_of(sheet, row) or self._gone_title(sheet, row)
+        return self.name(sheet, row) if is_titled and sheet != SHEET_PIECES else ""
+
+    @staticmethod
+    def _gone_title(sheet: str, row: Row) -> str:
+        """外借的那個版本已經刪掉時，記著的曲名"""
+        return row.get("piece_title", "").strip() if sheet == SHEET_LOANS else ""
 
     def cell_name(self, sheet: str, row: Row, key: str) -> Words:
         """一格叫什麼：「難度」「梆笛的人數」；改的是那一列自己的名稱時寫「聲部改名」"""
@@ -346,6 +352,10 @@ class CatalogWords:
         found = self.row(SHEET_CONCERTS, row.get("concert_id", ""))
         return self.name(SHEET_CONCERTS, found) if found else ""
 
+    def _lent(self, row: Row) -> Words:
+        """外借紀錄是哪一首，有好幾個版本時連同哪一個"""
+        return self._joined(self.title_of(SHEET_LOANS, row), self._edition(row.get("edition_id", "")))
+
     def _active_edition(self, row: Row) -> Words:
         """使用中的版本"""
         return self._edition(row.get("active_edition_id", "")) or (phrase("elsewhere.only_edition") if row.get("active_edition_id") else "")
@@ -392,6 +402,7 @@ _VALUES: Mapping[Tuple[str, str], Callable[[CatalogWords, Row], Words]] = {
     (SHEET_PERFORMANCES, "piece_id"): lambda words, row: words.title(row.get("piece_id", "")),
     (SHEET_PERFORMANCES, "concert_id"): CatalogWords._concert, (SHEET_PERFORMANCES, "status"): _status,
     (SHEET_DURATIONS, "seconds"): _seconds, (SHEET_PARTS, "instrument_name"): lambda words, row: words._voices.of(row),
+    (SHEET_LOANS, "edition_id"): CatalogWords._lent,
     ("", "edition_id"): lambda words, row: words._edition(row.get("edition_id", "")) or phrase("elsewhere.only_edition"),
     ("", "movement_id"): lambda words, row: words.movement(row.get("movement_id", "")) or phrase("elsewhere.whole_piece"),
     ("", "part_id"): lambda words, row: words.voice(words.row(SHEET_PARTS, row.get("part_id", ""))),

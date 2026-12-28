@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from core.catalog_constants import (
     NUMBERED_SHEETS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADER_NAMES_ZH, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_INSTRUMENTS_PAGE,
-    SHEET_LOANS_PAGE, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE,
+    SHEET_LOANS, SHEET_LOANS_PAGE, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE,
     SHEET_PIECES,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
@@ -269,7 +269,7 @@ class TestPeopleOnTheNewColumns(ReleasedCatalogCase):
         self.assertTrue(self.sheets.is_marked(SHEET_OVERVIEW, cell))
         self.assertEqual({row["不可外借"] for row in self.records(SHEET_EDITIONS)}, {""})
 
-    def test_columns_and_pages_nothing_reads_yet_keep_what_was_typed(self):
+    def test_what_was_typed_on_the_new_pages_is_taken_in_or_kept(self):
         self.open()
         name = self.sheets.cell_of(SHEET_PERFORMANCES_PAGE, "演出名稱", 2)
         self.sheets.set_cell(SHEET_PERFORMANCES_PAGE, name, "歲末音樂會")
@@ -280,8 +280,10 @@ class TestPeopleOnTheNewColumns(ReleasedCatalogCase):
             opened = self.open()
             self.assertEqual((opened.error, opened.undecided), (None, ()))
         self.assertEqual([row["演出名稱"] for row in self.records(SHEET_PERFORMANCES_PAGE)], ["歲末音樂會", "", "", "夏夜"])
-        self.assertEqual(self.sheets.rows(SHEET_LOANS_PAGE)[1], ["2026-03-01", "", "望春風", "", "校友團", "整套"])
         self.assertEqual([row["英文全名"] for row in self.records(SHEET_INSTRUMENTS)], ["Narrator"])
+        date, loan_id, *rest = self.sheets.rows(SHEET_LOANS_PAGE)[1]
+        self.assertEqual((date, rest[:4]), ("2026-03-01", ["望春風", "", "校友團", "整套"]))
+        self.assertEqual([(row["編號"], row["借給誰"]) for row in self.records(SHEET_LOANS)], [(loan_id, "校友團")])
         self.assertEqual([row["名稱"] for row in self.records(SHEET_CONCERTS)], ["歲末音樂會", "", "", "夏夜"])
 
 

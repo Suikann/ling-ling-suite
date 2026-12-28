@@ -25,7 +25,7 @@ from core.catalog_pages import CatalogContent, LinkedText
 from core.catalog_performances import parse_performance_date, parse_performance_status
 from core.catalog_rows import numbered_models, read_models
 from core.catalog_take_in_report import AddedKind
-from core.catalog_take_in_titles import Titles
+from core.catalog_take_in_titles import Pointed, Titles, repointed
 from core.catalog_take_in_turn import EditedCell, Groups, NewRow, Turn, required_text
 from core.concerts import (
     SeveralConcerts, add_concert, add_typed_concert, find_concert, is_unfilled, items_together, place_in_concerts,
@@ -281,41 +281,16 @@ def _take_headcounts(turn: Turn, groups: Groups, other_voices: Collection[str]) 
 
 
 def _placed_performances(turn: Turn, titles: Titles, edits: Sequence[EditedCell]) -> Dict[str, _Placed]:
-    """改了曲名或版本的演出（編號）改成哪首的哪個版本；對不上的等人選，曲名與版本都先不收
-
-    改了曲名、沒改版本時，版本照頁上寫的在新的曲目裡找。
-    """
+    """改了曲名或版本的演出（編號）改成哪首的哪個版本；對不上的等人選，曲名與版本都先不收。譜還在華夏上的不換成別首"""
     performances = {performance.id: performance for performance in turn.content.performances}
-    of_row: Dict[str, Dict[str, EditedCell]] = {}
-    for edit in edits:
-        of_row.setdefault(edit.row.id, {})[edit.column.key] = edit
     placed = {}
-    for row_id, typed in of_row.items():
-        performance, first = performances[row_id], next(iter(typed.values()))
-        record = turn.record_of(first.shown.id)
-        last = record.cells if record else {}
-        clashing = [edit for edit in typed.values() if titles.clash(edit, performance, last.get(edit.column.key))]
-        for edit in clashing:
-            turn.ask_which_value(
-                UndecidedKind.BOTH_CHANGED, edit.column, [(edit.row, edit.shown.cells[edit.column.key])], shared=False,
-            )
-        if clashing:
-            continue
-        piece_id: Optional[str] = performance.piece_id
-        if "piece" in typed:
-            piece_id = titles.piece(first.shown, str(typed["piece"].value), first.row)
-        if piece_id is None:
-            continue
-        edition_id: Optional[str] = performance.edition_id
-        if "label" in typed or piece_id != performance.piece_id:
-            label = first.shown.cells["label"]
-            edition_id = titles.edition(first.shown, piece_id, "" if label.formula else label.text, first.row)
-        if edition_id is None:
-            continue
-        if piece_id != performance.piece_id and performance.huaxia_piece_id.strip():
-            _recall_first(turn, typed["piece"], ("piece", "label"))
+    for row_id, (now, typed) in repointed(
+        turn, titles, edits, {each.id: Pointed(each.piece_id, each.edition_id) for each in performances.values()}, titles.edition,
+    ).items():
+        if now.piece_id != performances[row_id].piece_id and performances[row_id].huaxia_piece_id.strip():
+            _recall_first(turn, next(edit for edit in typed if edit.column.key == "piece"), ("piece", "label"))
         else:
-            placed[row_id] = _Placed(piece_id, edition_id, tuple(typed.values()))
+            placed[row_id] = _Placed(now.piece_id, now.edition_id, typed)
     return placed
 
 

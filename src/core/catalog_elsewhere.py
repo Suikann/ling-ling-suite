@@ -17,14 +17,14 @@ Elsewhere 是某一刻的全部，由譜庫核心交出來（CatalogCore.elsewhe
 """
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import Dict, FrozenSet, Iterator, List, Optional, Sequence, Tuple, Union
+from typing import Collection, Dict, FrozenSet, Iterator, List, Optional, Sequence, Tuple, Union
 
 from core.catalog_answers import answered
 from core.catalog_conflicts import Conflict, Place, sides_of_item, typed_keys, undecided
 from core.catalog_constants import (
     CHANGED_ON_SHEET, CLUB_SETTING_VALUE, CLUB_SETTING_VOICE_LANGUAGE, CORE_SHEETS, NUMBERED_SHEETS, REGISTER, SHEET_CLUB_SETTINGS,
-    SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_INSTRUMENTS_PAGE, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE,
-    SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES, SHEET_SECTIONS, STAMPS,
+    SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_INSTRUMENTS_PAGE, SHEET_LOANS, SHEET_LOANS_PAGE, SHEET_MOVEMENTS, SHEET_OVERVIEW,
+    SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES, SHEET_SECTIONS, STAMPS,
 )
 from core.catalog_decisions import ChoiceField, Decision, PageSpot, Removed, UndecidedChange, UndecidedKind, answers
 from core.catalog_merge import ordering
@@ -505,10 +505,15 @@ def _follow(conflict: Conflict, rows: Rows, base: Rows) -> Option:
 # --- 給人看的頁上判斷不了的 ---
 
 
+def _record(spot: PageSpot) -> str:
+    """頁上的一列是哪一筆：演出與外借寫哪一天"""
+    return written_day(spot.record) if spot.page in (SHEET_PERFORMANCES_PAGE, SHEET_LOANS_PAGE) else spot.record
+
+
 def _undecided(change: UndecidedChange, rows: Rows, words: CatalogWords) -> ToChoose:
     """給人看的頁上判斷不了的一處"""
     spot, title = change.spot, change.spot.title or phrase("elsewhere.untitled")
-    record = written_day(spot.record) if spot.page == SHEET_PERFORMANCES_PAGE else spot.record
+    record = _record(spot)
     options = tuple(_page_option(change, number, title, rows, words) for number in range(len(change.choices)))
     clash = {UndecidedKind.BOTH_CHANGED: Clash.SHEET, UndecidedKind.ROWS_DIFFER: Clash.ROWS}.get(change.kind, Clash.NONE)
     is_missing = change.kind is UndecidedKind.MISSING
@@ -571,6 +576,9 @@ def _removal(spot: PageSpot, title: Words, rows: Rows, words: CatalogWords) -> T
         return phrase("elsewhere.remove.performance"), (), phrase("elsewhere.said.removed_performance", title=title, name=name)
     if spot.page == SHEET_INSTRUMENTS_PAGE:
         return phrase("elsewhere.remove.instrument"), (), phrase("elsewhere.said.removed", title=title)
+    if spot.page == SHEET_LOANS_PAGE:
+        name = words.name(SHEET_LOANS, rows[SHEET_LOANS][spot.row_id])
+        return phrase("elsewhere.remove.loan"), (), phrase("elsewhere.said.removed_loan", title=title, name=name)
     edition = rows[SHEET_EDITIONS].get(spot.row_id)
     piece_id = edition["piece_id"] if edition else spot.row_id
     others = [row for row in rows[SHEET_EDITIONS].values() if row["piece_id"] == piece_id and row["id"] != spot.row_id]
@@ -580,6 +588,7 @@ def _removal(spot: PageSpot, title: Words, rows: Rows, words: CatalogWords) -> T
         items = _counted([(sheet, rows[sheet][row_id]) for sheet, ids in doomed.items() for row_id in ids])
         notes = (
             *((phrase("elsewhere.remove.piece_performances_stay", count=performed),) if performed else ()),
+            *_loans_stay(rows, doomed[SHEET_EDITIONS]),
             *((drive,) if any(has_score(rows[SHEET_PARTS][row_id]) for row_id in doomed[SHEET_PARTS]) else ()),
         )
         return _with(items, "elsewhere.remove.piece"), notes, phrase("elsewhere.said.removed", title=title)
@@ -587,11 +596,18 @@ def _removal(spot: PageSpot, title: Words, rows: Rows, words: CatalogWords) -> T
     performed = sum(row["edition_id"] == spot.row_id for row in rows[SHEET_PERFORMANCES].values())
     notes = (
         *((phrase("elsewhere.remove.performances_stay", count=performed),) if performed else ()),
+        *_loans_stay(rows, (spot.row_id,)),
         *((drive,) if any(has_score(row) for row in parts) else ()),
     )
     name = words.name(SHEET_EDITIONS, edition)
     told = phrase("elsewhere.said.removed_edition", title=title, name=name or phrase("elsewhere.an_edition"))
     return _with(_counted([(SHEET_PARTS, row) for row in parts]), "elsewhere.remove.edition"), notes, told
+
+
+def _loans_stay(rows: Rows, editions: Collection[str]) -> Tuple[Phrase, ...]:
+    """移除這幾個版本時，借出過的紀錄留著；沒有借出過的不寫"""
+    lent = sum(row["edition_id"] in editions for row in rows[SHEET_LOANS].values())
+    return (phrase("elsewhere.remove.loans_stay", count=lent),) if lent else ()
 
 
 def _is_there(change: UndecidedChange, rows: Rows) -> bool:
@@ -601,6 +617,7 @@ def _is_there(change: UndecidedChange, rows: Rows) -> bool:
     sheets = {
         SHEET_OVERVIEW: (SHEET_EDITIONS, SHEET_PIECES), SHEET_PARTS_PAGE: (SHEET_PARTS,), SHEET_PERFORMANCES_PAGE: (SHEET_PERFORMANCES,),
         SHEET_INSTRUMENTS_PAGE: (SHEET_INSTRUMENTS, SHEET_SECTIONS),
+        SHEET_LOANS_PAGE: (SHEET_LOANS,),
     }
     return any(change.spot.row_id in rows[sheet] for sheet in sheets.get(change.spot.page, NUMBERED_SHEETS))
 
@@ -617,7 +634,7 @@ def removal_of(change: UndecidedChange, choice: int) -> Optional[PageSpot]:
 def _unread(cell: UnreadCell) -> Unread:
     """看不懂的一格"""
     spot = cell.spot
-    record = written_day(spot.record) if spot.page == SHEET_PERFORMANCES_PAGE else spot.record
+    record = _record(spot)
     where = (spot.page, spot.title, spot.record, spot.key)
     return Unread(
         item_key(*where, cell.typed), item_key(_place(spot)), spot.piece_id, spot.title, of(record, spot.column), cell.typed, cell.kept,

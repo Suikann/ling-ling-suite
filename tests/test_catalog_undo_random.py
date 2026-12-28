@@ -316,9 +316,9 @@ _CONCERTS = (
 )
 _LOANS = ("set_not_for_loan", "lend", "remove_loan", "record_given")
 _NEEDS_NO_VOICE = (
-    *_CONCERTS, *_LOANS, "import_piece", "import_pieces", "import_each", "settle_twin", "create_piece", "add_voice", "use_preset", "remove_piece",
-    "remove_edition", "remove_movement", "take_back", "set_file_format", "set_voice_language", "set_instrument", "set_instrument_section",
-    "set_info",
+    *_CONCERTS, *_LOANS, "import_piece", "import_pieces", "import_each", "settle_twin", "create_piece", "add_voice", "use_preset",
+    "remove_piece", "remove_edition", "remove_movement", "take_back", "set_file_format", "set_voice_language", "set_instrument",
+    "set_instrument_section", "set_info",
 )
 
 
