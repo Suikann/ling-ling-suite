@@ -30,6 +30,7 @@ from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.instrument_table import KNOWN_INSTRUMENTS
 from core.locale import written
 from core.models import Headcount
+from core.score_export import concert_export
 from tests.catalog_core_case import read_as_one
 from tests.synthetic_pdfs import numbered_pdf
 from tests.test_elsewhere_window import ElsewhereWindowTestCase
@@ -228,6 +229,21 @@ class TestEnglishEverywhere(ElsewhereWindowTestCase):
         self.pass_time(70)
         window._open_elsewhere()
         self.look_at("別處改的這場人數", "Bangdi", "Pipa")
+
+    def test_what_is_exported(self):
+        """匯出一首：清單上缺譜的聲部、會存成的檔名；整場的每一份與缺了誰的"""
+        window, core = self.window, self.core
+        core.add_voice(self.opened, "", "大阮")
+        window._catalog.open_piece(self.opened)
+        window._catalog._voices.pick(core.view.piece(self.opened).voices[1].part_id)
+        self.click(window, "匯出")
+        self.look_at("匯出一首", "02-春江-Soprano Suona I.pdf", "Daruan")
+        concert = core.add_concert("夏季公演", "2027-07-17", "中山堂")
+        core.add_to_program(concert, [(self.opened, "")])
+        item, = concert_export(core.view, concert).items
+        self.assertIn("02-春江-Soprano Suona I.pdf", self.assert_english([score.name for score in item.scores], "整場的檔名"))
+        self.assertEqual(self.assert_english([score.voice for score in item.scores], "整場的聲部")[0], "Bangdi")
+        self.assertEqual(item.missing, ("", "Daruan"))
 
     def test_a_name_changed_elsewhere(self):
         """別處改的：聲部原本叫什麼、現在叫什麼"""
