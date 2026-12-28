@@ -78,7 +78,9 @@ def reconciled(
 def with_older_seen(base: Rows, local: Rows, remote: Rows, replaced: Mapping[str, Collection[str]]) -> Rows:
     """Google 上寫的比這台電腦的還舊的，當成已經看過：這台電腦的是後來的，接著寫上去，不會無聲變回去
 
-    分譜的內容：別台換了譜、試算表還沒寫，這台從 Drive 上看到之後又換掉，那一台才寫進去。
+    - 分譜的內容：別台換了譜、試算表還沒寫，這台從 Drive 上看到之後又換掉，那一台才寫進去
+    - 版本的資料夾：別台刪掉整首又放回來的，是還沒登記資料夾時的那一列。什麼時候改的也換了才是放回來的：泠靈拿掉不能用的資料夾時不動
+      那一欄，那種照 Google 的
 
     Args:
         base: 上次同步時的樣子
@@ -89,13 +91,21 @@ def with_older_seen(base: Rows, local: Rows, remote: Rows, replaced: Mapping[str
     Returns:
         接下來比對用的 base；沒有這種時就是 base
     """
-    parts = {}
+    parts, editions = {}, {}
     for part_id, contents in replaced.items():
         old, mine, theirs = (side[SHEET_PARTS].get(part_id) for side in (base, local, remote))
         if old and mine and theirs and mine["drive_file_id"] == theirs["drive_file_id"] and theirs["md5"] != mine["md5"] \
                 and theirs["md5"] in contents:
             parts[part_id] = {**old, "md5": theirs["md5"]}
-    return {**base, SHEET_PARTS: {**base[SHEET_PARTS], **parts}} if parts else base
+    for edition_id, theirs in remote[SHEET_EDITIONS].items():
+        old, mine = (side[SHEET_EDITIONS].get(edition_id) for side in (base, local))
+        if old is None or mine is None or theirs is old or theirs["drive_folder_id"] or not mine["drive_folder_id"]:
+            continue
+        if any(theirs[key] != old[key] for key in STAMPS):
+            editions[edition_id] = {**old, "drive_folder_id": "", MOVEMENT_FOLDERS: theirs[MOVEMENT_FOLDERS]}
+    if not parts and not editions:
+        return base
+    return {**base, SHEET_PARTS: {**base[SHEET_PARTS], **parts}, SHEET_EDITIONS: {**base[SHEET_EDITIONS], **editions}}
 
 
 def without_loose(base: Rows, local: Rows, remote: Rows, device: str = "") -> Tuple[Rows, Rows]:

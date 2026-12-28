@@ -1190,6 +1190,53 @@ class TestTwoHomes(RenamesTestCase):
         return home in (above, *self.google.drive.file(above).parents)
 
 
+class TestAnOlderRowOfTheEdition(RenamesTestCase):
+    """別台刪掉整首又放回來的，是還沒有登記資料夾時的那一列"""
+
+    def test_the_folder_is_still_the_same_one(self):
+        """這台改過、記著資料夾是哪一個：留著、寫回試算表，之後放的譜進同一個資料夾，不會另外建一個"""
+        other = self.started("乙")
+        piece = self.piece = self.import_into(self.core, self.folder("將進酒", "01-將進酒-梆笛.pdf", "02-將進酒-二胡.pdf"))
+        self.core.send_now()
+        while not any(row["piece_id"] == piece for row in self.rows_of(SHEET_EDITIONS)):
+            self.jobs.step_newest()
+        other.start()
+        while not any(entry.id == piece for entry in other.view.pieces):
+            self.jobs.step_newest()
+        edition = self.edition = self.row_of(SHEET_EDITIONS, piece_id=piece)["id"]
+        self.finish()
+        home = self.home
+        self.assertEqual(self.row_of(SHEET_EDITIONS, id=edition)["drive_folder_id"], home)
+        self.assertEqual(self.kept(other).rows[SHEET_EDITIONS][edition]["drive_folder_id"], "", "那台還沒看到資料夾是哪一個")
+        other.remove_piece(piece)
+        self.core.set_info(piece, "", edition, InfoField.PUBLISHER, "樂韻")  # 還沒看到那台刪掉了
+        self.jobs.advance(60)
+        self.assertFalse(any(row["id"] == edition for row in self.rows_of(SHEET_EDITIONS)))
+        self.assertEqual(len(self.core.elsewhere.to_choose), 1, "留不留由人選")
+        other.undo()
+        self.agree(other, self.core)
+        self.assertEqual(self.core.elsewhere.to_choose, ())
+        self.assertEqual(self.row_of(SHEET_EDITIONS, id=edition)["drive_folder_id"], home)
+        other.look()
+        self.finish(other)
+        part = other.add_voice(piece, "", "笙")
+        other.put_score(piece, "", part, os.path.join(self.folder("笙的", "笙.pdf"), "笙.pdf"))
+        self.agree(other, self.core)
+        self.assertEqual(self.home, home)
+        self.assert_in_place()
+
+    @property
+    def home(self) -> str:
+        """這個版本登記的資料夾"""
+        return next(row["drive_folder_id"] for row in self.rows(SHEET_EDITIONS) if row["id"] == self.edition)
+
+    def agree(self, *cores: CatalogCore) -> None:
+        """每一台都收進別台的、做完"""
+        for core in (*cores, *cores):
+            core.look()
+            self.jobs.advance(60)
+
+
 class TestUndecided(RenamesTestCase):
     """還沒選好、還在垃圾桶裡的先等"""
 
