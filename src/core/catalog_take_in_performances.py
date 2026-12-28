@@ -15,7 +15,7 @@ core/stage_headcounts.py，改的規則跟泠靈裡同一份（core/concerts.py�
 """
 import unicodedata
 from dataclasses import dataclass
-from typing import Collection, Dict, Mapping, Optional, Sequence, Set, Tuple
+from typing import Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_CONCERTS, SHEET_PERFORMANCES, PerformanceStatus
 from core.catalog_decisions import Choice, Typed, UndecidedKind
@@ -62,7 +62,7 @@ def take_performances(turn: Turn) -> None:
         "status": lambda cell: parse_performance_status(cell.text), "order": _order,
     }
     titles, there = Titles(turn), _Before(turn)
-    cells = turn.edited(readers)
+    cells = there.still_placed(turn, turn.edited(readers))
     groups = turn.agreed([edit for edit in cells if edit.column.key not in _TITLE_FIELDS], there.owner_of, is_one=True)
     placed = _placed_performances(turn, titles, [edit for edit in cells if edit.column.key in _TITLE_FIELDS])
     touched = _take_plain(turn, there, groups)
@@ -122,6 +122,16 @@ class _Before:
         return before is not None and before.concert_id == performance.concert_id and (
             sort_order_key(performance.program_order) > sort_order_key(before.program_order)
         )
+
+    def still_placed(self, turn: Turn, edits: Sequence[EditedCell]) -> List[EditedCell]:
+        """場次的那一列已經不在的，重填了日期、名稱或場地的再開一場；沒有重填的不收：那一列接著會跟著拿掉，收了就無聲不見"""
+        refilled, kept = {edit.row.id for edit in edits if edit.column.key in _CONCERT_FIELDS}, []
+        for edit in edits:
+            if edit.row.id in refilled or self.performances[edit.row.id].concert_id in self.concerts:
+                kept.append(edit)
+            else:
+                turn.refuse(edit, t("take_in.no_concert"))
+        return kept
 
     def owner_of(self, edit: EditedCell) -> str:
         """這一格是誰的：那一場、曲目單的那一項（以它的第一列認），或那一列自己"""

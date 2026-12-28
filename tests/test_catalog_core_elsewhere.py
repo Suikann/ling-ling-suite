@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from core.catalog_constants import (
     SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PAGE_RECORD, SHEET_PARTS,
-    SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+    SHEET_CONCERTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
 from core.catalog_elsewhere import Clash
 from core.catalog_errors import CatalogErrorKind
@@ -1430,6 +1430,24 @@ class TestAWholeSheetGone(ElsewhereTestCase):
                 self.assertEqual({row["id"] for row in self.rows_of(SHEET_PERFORMANCES)}, set(before))
                 self.assertEqual((self.asked(), self.here.status.kind), ([], StatusKind.COMPLETE))
                 self.assertEqual(self.row_of(SHEET_PIECES, title="望春風")["notes"], "" if reads else "還沒看就送")
+
+    def test_what_was_typed_on_a_row_whose_owner_went_with_the_sheet_is_said(self):
+        """選了照 Google 的，跟著不見的列上剛好有人打了字：沒有地方收，要說出來"""
+        for sheet, page, voice in ((SHEET_EDITIONS, SHEET_PARTS_PAGE, ("梆笛",)), (SHEET_CONCERTS, SHEET_PERFORMANCES_PAGE, ())):
+            for is_late in (False, True):
+                with self.subTest(sheet=sheet, is_late=is_late):
+                    self.doCleanups()
+                    self.setUp()
+                    self.wipe(sheet)
+                    self.look()
+                    todo = [lambda: self.type("望春風", "備註", "練習用", page, *voice),
+                            lambda: self.here.choose(self.here.elsewhere.to_choose[0], 1)]
+                    for each in reversed(todo) if is_late else todo:
+                        each()
+                    for _time in range(2):
+                        self.look()
+                    self.assertIn("練習用", [each.typed for each in self.here.elsewhere.unread])
+                    self.assertEqual(self.here.elsewhere.to_choose, ())
 
     def on_pages(self) -> dict:
         """給人看的每一頁現在的全部內容"""
