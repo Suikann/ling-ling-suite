@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 THROWING = '''
-import os, sys, threading, unittest
+import ctypes, os, sys, threading, unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QPushButton, QWidget
@@ -39,6 +39,17 @@ class Page(QWidget):
         go_wrong()
 
 
+class Shown(QWidget):
+    """出現時丟例外"""
+
+    def showEvent(self, event):
+        go_wrong()
+
+
+# PySide6 會多扣它的參照（src/ui/kept_overrides.py），這裡要的是那個例外
+ctypes.pythonapi.Py_IncRef(ctypes.py_object(vars(Shown)["showEvent"]))
+
+
 class TestThrowing(unittest.TestCase):
 
     @classmethod
@@ -55,6 +66,12 @@ class TestThrowing(unittest.TestCase):
         self.app.postEvent(page, QEvent(QEvent.User))
         for _round in range(2):  # 程式剛開始的第一次不一定送得到
             self.app.processEvents()
+
+    def test_override(self):
+        """我們自己呼叫 Qt 時叫到的，接著又叫到另一個元件的：PySide6 不印也不丟出來"""
+        window = QWidget()
+        pages = Shown(window), Shown(window)
+        window.show()
 
     def test_thread(self):
         thread = threading.Thread(target=go_wrong)
@@ -123,7 +140,7 @@ class TestStrayErrors(unittest.TestCase):
             }
 
     def test_whoever_throws_fails_and_says_where(self):
-        for name in ("test_slot", "test_event", "test_thread", "test_del", "test_left_in_a_cycle", "test_while_cleaning_up"):
+        for name in ("test_slot", "test_event", "test_override", "test_thread", "test_del", "test_left_in_a_cycle", "test_while_cleaning_up"):
             with self.subTest(name):
                 self.assertIn("LookupError: 掉了", self.said[name])
                 self.assertIn("in go_wrong", self.said[name])
