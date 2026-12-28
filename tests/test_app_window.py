@@ -82,14 +82,14 @@ class TestPlaces(AppWindowTestCase):
 
     def test_clicking_a_place_shows_its_page(self):
         window = self.open_window()
-        self.assertIn("譜庫還沒有曲目", self.words_on(window))
+        self.assertIn("譜庫還是空的", self.words_on(window))
         self.click(window, "演出")
         self.assertIn("還沒有演出", self.words_on(window))
-        self.assertNotIn("譜庫還沒有曲目", self.words_on(window))
+        self.assertNotIn("譜庫還是空的", self.words_on(window))
         self.click(window, "設定")
         self.assertIn("介面語言", self.words_on(window))
         self.click(window, "譜庫")
-        self.assertIn("譜庫還沒有曲目", self.words_on(window))
+        self.assertIn("譜庫還是空的", self.words_on(window))
 
     def test_the_place_you_are_in_stays_lit(self):
         window = self.open_window()
@@ -253,7 +253,7 @@ class TestLanguage(AppWindowTestCase):
         choice = next(c for c in window.findChildren(Choice) if c.accessibleName() == "Appearance")
         self.assertEqual([choice.itemText(i) for i in range(choice.count())], ["Match system", "Light", "Dark"])
         self.click(window, "Catalog")
-        self.assertIn("No pieces in the catalog yet", self.words_on(window))
+        self.assertIn("The Catalog Is Still Empty", self.words_on(window))
         leftover = [words for words in self.words_on(window) if re.search(r"[\u4e00-\u9fff]", words)]
         self.assertEqual(leftover, [])
 

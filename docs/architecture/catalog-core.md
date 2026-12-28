@@ -89,7 +89,7 @@
 
 每個操作是一個 `plan(edits)`：看著現在的內容，把改動放進 `SheetEdits`（`core/catalog_edits.py`），經 `CatalogCore._change` 一次套用、一次寫下、通知一次；改完跟原本一樣時不寫也不通知。大的譜庫改一格也不頓（三百首、每首二十五個聲部不到 50 毫秒，再一次放一百首進來，復原不到 200 毫秒，`tests/test_catalog_speed.py`）：沒有改到的列沿用原本的物件，`CatalogView` 沿用沒動到的曲目、`Writer` 沿用沒動到的列寫好的文字，都以「是不是同一個物件」認，所以換內容時不要把沒改的列另外抄一份。一次不見好幾件時，「刪掉和換掉的」每一件的那一步一起比（`core/catalog_undo.py` 的 `steps_removing`），整份只看一遍。
 
-會換掉內容的只有七處（名稱以外的都經 `_put_in_place` 寫下、換上，轉到一半的譜在那裡看）：`_change`（與它的內裡 `_apply`：直接交出改好的列，拿回來用它）、復原與重做的 `_travel`、泠靈自己填的 `_fill`、發譜填的 `_note`（不接 Google 時也寫）、跟 Google 上的合好之後（與抄到新的內容時）的 `_keep_read`、合之前把兩台各加的總譜那一列換成同一列的 `_reconciled`，與只記名稱的 `call_it`。前三處換了之後都經 `_look_over`，要抄的、要傳的、還有幾處沒送才跟得上。規則寫成吃 `SheetEdits` 的函式放在 `core/`，寫進這台電腦與收進試算表的共用一份。
+會換掉內容的只有八處（名稱以外的都經 `_put_in_place` 寫下、換上，轉到一半的譜在那裡看）：`_change`（與它的內裡 `_apply`：直接交出改好的列，拿回來用它）、復原與重做的 `_travel`、泠靈自己填的 `_fill`、發譜填的 `_note`（不接 Google 時也寫）、跟 Google 上的合好之後（與抄到新的內容時）的 `_keep_read`、合之前把兩台各加的總譜那一列換成同一列的 `_reconciled`、沒登入時整理的放進來的 `_place_arrived`，與只記名稱的 `call_it`。前三處換了之後都經 `_look_over`，要抄的、要傳的、還有幾處沒送才跟得上。規則寫成吃 `SheetEdits` 的函式放在 `core/`，寫進這台電腦與收進試算表的共用一份。
 
 加一個操作：在 `core/` 寫規則，`CatalogCore` 加一個方法呼叫 `_change`，以 `spot` 說改在哪裡，在 `tests/test_catalog_undo.py` 的 `CHANGES` 加一行；要放譜檔的先以 `LocalCatalog.keep` 抄進來，再在 plan 裡寫 `md5`；沒做成時把這次新抄的刪掉（`_discard_unused`，譜庫有用到的留著），磁碟滿了也才還寫得進別的改動。
 
@@ -399,7 +399,13 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 
 每一件都放好、過了 30 天（`core/catalog_expiry.py` 的 `is_brought_over`）才清掉來源；放進來的那幾步同時從復原紀錄拿掉，不然拿回去就沒有地方放了。
 
+畫面：不必問的放好之後在下方說放進來幾首，附「復原」；人拿回去的、沒放成的在上方，按了再放一次（`ui/app/arrival_desk.py`）。同名的跟兩台都加了同一首的用同一頁（`ui/app/twin_page.py`、`twin_desk.py`），放好一首接著問下一首；要抄譜檔，所以在背景放。上方的按了「先不理」之後，最左欄的狀態那一塊都回得來。
+
 讀不到的譜檔不擋別首：那一首先不放，記在 `arrivals.unreadable`，下次打開再試。寫不進這台電腦時整個不放，原因在 `arrivals.error`，人按了再試（`bring_waiting`）。
+
+## 第一次打開
+
+譜庫還沒有曲目、也沒有改到一半的匯入時，譜庫那一頁整頁換成怎麼開始（`ui/app/welcome_page.py`）：選檔案或資料夾、先建曲目、搬舊的譜庫、用 Google 上的譜庫；直接拖進視窗也行，不登入就能用。最後那一張是 `ui/app/library_card.py` 的 `LibraryCard`，「換一個譜庫」放的也是它。Google 上的譜庫還沒讀到過、讀不出來，或沒登入時整理的正要放進來時，不說成是空的，照舊寫為什麼。
 
 ## 匯入一首
 

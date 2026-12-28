@@ -32,6 +32,7 @@ from core.catalog_take_back import with_new
 from core.catalog_thrown import Thrown
 from core.catalog_twins import Twin, arriving_twin
 from core.catalog_undo import step_between
+from core.catalog_view import CatalogView
 from core.disk_words import is_full
 from core.locale import phrase
 from services.google_link import GoogleLink, Halt, Turn
@@ -110,9 +111,9 @@ class ArrivalMover:
         self._damaged: Set[str] = set()        # 內容跟檔名對不上、抄了也不是它的
         self._error: Optional[OSError] = None
         self._progress: Optional[Progress] = None
-        self._arrived: Optional[Arrived] = None
+        self._arrived: Optional[Tuple[Tuple[str, ...], Arrived]] = None  # 哪幾件，與要說的
         self._twins: Dict[str, Twin] = {}      # 問過的每一首；來源不會變，算一次就好
-        self._known: Optional[Tuple[CatalogState, tuple, Arrivals]] = None
+        self._known: Optional[Tuple[CatalogView, tuple, Arrivals]] = None  # 上次算 standing 時的內容
 
     # --- 連線的一員 ---
 
@@ -296,7 +297,7 @@ class ArrivalMover:
         """記下自己放進來了多少，之後跟人說；turns 見 Arrived"""
         count = _count(plan.placed, self.source.pieces)
         if any(count):
-            self._arrived = Arrived(count, turns)
+            self._arrived = tuple(plan.placed), Arrived(count, turns)
 
     def _tell_progress(self, progress: Optional[Progress]) -> None:
         """抄到第幾份"""
@@ -315,21 +316,23 @@ class ArrivalMover:
     # --- 現在怎麼樣 ---
 
     def take_arrived(self) -> Optional[Arrived]:
-        """剛放進來了多少；拿過就不再給"""
+        """剛放進來了多少；拿過就不再給，還沒說就復原了的不說"""
         found, self._arrived = self._arrived, None
-        return found
+        brought = self._core._state.brought
+        return found[1] if found and all(brought.get(unit) for unit in found[0]) else None
 
     @property
     def standing(self) -> Arrivals:
         """還有哪些不在譜庫裡"""
         with self._lock:
-            state, now = self._core._state, (frozenset(self._skipped), self._error, self._progress)
-            if self._known is None or self._known[0] is not state or self._known[1] != now:
-                self._known = state, now, self._standing(state)
-            return self._known[2]
+            state, view = self._core._state, self._core.view  # 只有傳檔的進展時 view 不換，不必重算
+            now = state.brought, frozenset(self._skipped), self._error
+            if self._known is None or self._known[0] is not view or self._known[1] != now:
+                self._known = view, now, self._standing(state)
+            return replace(self._known[2], progress=self._progress)
 
     def _standing(self, state: CatalogState) -> Arrivals:
-        """standing 的內裡；_lock 拿著時呼叫"""
+        """standing 的內裡，不連同 progress；_lock 拿著時呼叫"""
         pieces = self.source.pieces
         remaining = [unit for unit in left(state, self.source) if unit != THE_REST and unit not in self._skipped]
         unseen = [unit for unit in remaining if unit not in state.brought]
@@ -342,7 +345,7 @@ class ArrivalMover:
         return Arrivals(
             _count(unseen, pieces), tuple(self._twins[piece_id] for piece_id in asked),
             _count([unit for unit in seen if unit not in asked], pieces),
-            tuple(self.source.title(unit) for unit in pieces if unit in self._skipped), self._error, self._progress,
+            tuple(self.source.title(unit) for unit in pieces if unit in self._skipped), self._error,
         )
 
 
@@ -366,7 +369,7 @@ class ArrivalActions:
         return self._mover.take_arrived() if self._mover is not None else None
 
     def bring_waiting(self: "CatalogCore", watch: Watch = Watch()) -> None:
-        """人拿回去過的、上次沒放成的，再放一次
+        """人拿回去過的、上次沒放成的，再放一次；還沒讀到過這個譜庫時不做，看不出有沒有同名的
 
         Args:
             watch: 抄到第幾份，人要不要停
@@ -377,7 +380,7 @@ class ArrivalActions:
             Stopped: 人說要停
         """
         self._check_writable()
-        if self._mover is not None:
+        if self._mover is not None and self._state.base:
             self._mover.bring_waiting(watch)
 
     def _edit(self: "CatalogCore", rows: Rows, plan: Callable[[SheetEdits], Any]) -> Tuple[Rows, Any]:

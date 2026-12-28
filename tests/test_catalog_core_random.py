@@ -39,12 +39,13 @@ from core.catalog_constants import (
 from core.catalog_drive_names import DriveNames
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_item_credits import items_in
-from core.catalog_namesakes import Choice, Wanted, Way
+from core.catalog_namesakes import Answer, Choice, Wanted, Way
 from core.catalog_owners import OWNED_SHEETS, owners_of
 from core.catalog_rows import Rows, numbered_records
 from core.catalog_shared_scores import shared_scores
 from core.catalog_status import StatusKind
 from core.catalog_take_back import ThrownEntry
+from core.catalog_twins import Twin
 from core.concert_view import ConcertView, ProgramRow
 from core.concerts import Pick
 from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
@@ -363,12 +364,28 @@ class Computer:
             arranger = f"{self.name}{step}"
             answer = self.core.view.question(twin.wanted("", arranger), self._chance.choice(choices)).answer
             if answer is not None and (self.shares or answer.way is Way.NAMESAKE):
-                found = self.core.twin_differences(twin.piece_id, answer)
+                others = [] if answer.way is Way.NAMESAKE else self._settle_others(twin, answer, step)
+                found = self.core.twin_differences(twin.piece_id, answer, others)
                 picks = {each.place: self._chance.random() < 0.5 for each in found}
                 mine, filled = self.rows[SHEET_PIECES][twin.piece_id], []
-                changes = self._do(lambda: filled.append(self.core.settle_twin(twin.piece_id, answer, arranger=arranger, picks=picks)))
+                changes = self._do(lambda: filled.append(
+                    self.core.settle_twin(twin.piece_id, answer, arranger=arranger, picks=picks, others=others),
+                ))
                 self._parts.update(each.row_id for each in changes if each.sheet == SHEET_PARTS)
                 self._check_nothing_lost(mine, filled[0].piece_id, {each.keys[0] for each in found if not picks[each.place]})
+
+    def _settle_others(self, twin: Twin, first: Answer, step: int) -> List[Answer]:
+        """自己的那一首還有別的版本：各放在哪裡"""
+        answers = [first]
+        for number in range(1, len(twin.editions)):
+            asked = self.core.twin_question(twin, Choice(), answers=answers)
+            free = [each.id for each in asked.pieces[0].editions if each.id not in asked.taken]
+            choice = self._chance.choice([
+                Choice(way=Way.EDITION, name=f"{self.name}{step}第{number}版", old_name=f"{step}原本的"),
+                *(Choice(way=way, edition_id=edition) for edition in free for way in (Way.REPLACE, Way.KEEP)),
+            ])
+            answers.append(self.core.twin_question(twin, choice, answers=answers).answer)
+        return answers[1:]
 
     def note_joined(self, changes: Sequence[Changed], is_mine: bool) -> None:
         """加了同一首的不必問就併成一首了：併掉的那一首跟刪掉的一樣，不能回來；留著的那一首補上的格不再是原本寫的

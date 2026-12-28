@@ -8,8 +8,7 @@
     class TestSomething(AppWindowTestCase):
         def test_x(self):
             window = self.open_window()
-            self.click(window, "匯入")
-            self.pick_from_menu("選資料夾…")
+            self.choose_import(window, "選資料夾…")
             self.assertEqual(self.rows_of(window, "曲目"), [["望春風", "作曲家未填"]])
 """
 import os
@@ -252,6 +251,17 @@ class AppWindowTestCase(unittest.TestCase):
         QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(action).center())
         self.app.processEvents()
 
+    def choose_import(self, window: AppWindow, words: str):
+        """從「匯入」的選單選一項；譜庫還是空的時候沒有那個選單，按怎麼開始那一頁的同一顆按鈕"""
+        welcome = window._catalog.welcome
+        if welcome.isVisible():
+            button = next(each for each in welcome.findChildren(QAbstractButton) if each.text() == words)
+            QTest.mouseClick(button, Qt.LeftButton)
+            self.app.processEvents()
+        else:
+            self.click(window, "匯入")
+            self.pick_from_menu(words)
+
     def drawn_list(self, window: QWidget, name: str) -> DrawnList:
         """畫面上叫這個名稱的清單"""
         found = [each for each in window.findChildren(DrawnList) if each.accessibleName() == name and each.isVisible()]
@@ -267,6 +277,10 @@ class AppWindowTestCase(unittest.TestCase):
             for row in range(drawn.count())
         ]
 
+    def pieces_listed(self, window: AppWindow) -> list:
+        """曲目清單的每一列；譜庫還是空的、整頁是怎麼開始的時候是空的"""
+        return [] if window._catalog.welcome.isVisible() else self.rows_of(window, "曲目")
+
     def click_words(self, window: QWidget, name: str, row_with: str, words: str = ""):
         """點清單上的一段字
 
@@ -276,6 +290,7 @@ class AppWindowTestCase(unittest.TestCase):
             row_with: 哪一列：寫著這幾個字的第一列
             words: 點那一列的哪一段；省略時就是 row_with
         """
+        QTest.qWait(0)  # 剛換上來的還沒排好位置：先排好，不然下面移滑鼠時才排，點到的是別的地方
         drawn = self.drawn_list(window, name)
         for row in range(drawn.count()):
             texts = drawn.texts_in(row)

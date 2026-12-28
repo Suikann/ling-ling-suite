@@ -1,0 +1,369 @@
+# -*- coding: utf-8 -*-
+"""
+主視窗：第一次打開怎麼開始，與沒登入時整理的接上譜庫之後併進去；Google 與瀏覽器是替身
+"""
+import os
+import sys
+import unittest
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
+
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QAbstractButton, QLineEdit
+
+from core.catalog_errors import CatalogErrorKind
+from core.catalog_namesakes import Choice, Way
+from core.locale import t
+from core.piece_info import InfoField
+from services.file_service import FileService
+from tests.catalog_core_case import read_as_one, score_folder
+from tests.failing_writes import FailingWrites, SlowCopies
+from tests.page_layout import layout_problems, out_of_keyboard_reach
+from tests.synthetic_pdfs import numbered_pdf
+from tests.test_cut_window import CutWindowCase
+from tests.test_google_window import GoogleWindowTestCase
+from ui.app.window import AppWindow, Place
+
+QUESTION = "譜庫已經有同名的"
+
+
+class TestWithoutSigningIn(CutWindowCase):
+    """全新安裝、不登入"""
+
+    def test_everything_from_importing_to_cutting(self):
+        """選一份合併譜、匯入、放上樂器表、切成兩份，關掉再開都在，沒有碰過 Google"""
+        window = self.open_window()
+        self.assertIn("譜庫還是空的", self.words_on(window))
+        self.assertTrue(self.button(window, "沒登入").isVisible())
+        self.picker.files = [numbered_pdf(os.path.join(self.outside, "望春風.pdf"), "P", pages=12)]
+        self.choose_import(window, "選檔案…")
+        self.wait_for(lambda: "合併譜還沒切" in " ".join(self.words_on(window)), "匯入頁")
+        self.assertNotIn("譜庫還是空的", self.words_on(window))
+        self.click(window, "匯入譜庫")
+        self.wait_for(lambda: "匯入了「望春風」" in self.words_on(window), "放進譜庫")
+        self.piece = self.catalogs.core.view.pieces[0].id
+        adding = next(each for each in window.findChildren(QLineEdit) if each.accessibleName() == "新增聲部" and each.isVisible())
+        for voice in ("梆笛", "二胡"):
+            self.type_words(adding, voice)
+            QTest.keyClick(adding, Qt.Key_Return)
+        self.click_words(window, "樂器表", "合併譜")
+        sheet = self.cutting(window)
+        self.press_page(sheet, 7)
+        self.accept(window, 2)
+        expected = {"梆笛": "1 2 3 4 5 6", "二胡": "7 8 9 10 11 12"}
+        self.assertEqual(self.contents(), expected)
+        window.close()
+        window = self.open_window()
+        self.assertEqual((self.contents(), self.account.google.requests), (expected, 0))
+        self.assertTrue(self.button(window, "沒登入").isVisible())
+
+
+class TestWelcome(GoogleWindowTestCase):
+    """譜庫還是空的"""
+
+    def test_each_way_to_begin(self):
+        window = self.open_window()
+        self.assertEqual([words for words in self.words_on(window) if words in (
+            "放第一份譜進來", "搬舊的譜庫進來", "用 Google 上的譜庫")], ["放第一份譜進來", "搬舊的譜庫進來", "用 Google 上的譜庫"])
+        self.choose_import(window, "還沒有譜，先建曲目")
+        self.assertIn("先建曲目", self.words_on(window))
+        self.click(window, "取消")
+        self.assertIn("譜庫還是空的", self.words_on(window))
+        self.assertTrue(self.button(window, "選檔案…").hasFocus(), "鍵盤接得下去")
+        self.picker.chosen_folder = score_folder(self.outside, "舊譜庫", "將進酒/梆笛.pdf", "夜來香/二胡.pdf")
+        self.press_card(window, "搬舊的譜庫進來")
+        self.wait_for(lambda: self.rows_of(window, "舊的譜庫裡的每一首")[:1] == [["認得出來的　2 首"]], "讀好舊的譜庫")
+        self.click(window, "譜庫")
+        self.assertTrue(self.button_there(window, "回到清單"))
+        self.click(window, "回到清單")
+        self.click(window, "匯入 2 首")
+        self.wait_for(lambda: self.is_there(window, "匯入了 2 首"), "匯入")
+        self.click(window, "關閉")
+        self.assertEqual([row[0] for row in self.rows_of(window, "曲目")], ["夜來香", "將進酒"])
+
+    def press_card(self, window: AppWindow, title: str):
+        """按一張卡片的第一顆按鈕；兩張卡片上都有「選資料夾…」"""
+        welcome = window._catalog.welcome
+        cards = {"放第一份譜進來": 0, "搬舊的譜庫進來": -1}
+        buttons = [each for each in welcome.findChildren(QAbstractButton) if each.text() == "選資料夾…"]
+        QTest.mouseClick(buttons[cards[title]], Qt.LeftButton)
+        self.app.processEvents()
+
+    def test_signing_in_and_choosing_on_the_same_page(self):
+        """登入了還沒選的時候寫「沒選譜庫」，不寫「已上傳」；在同一頁就選得了"""
+        window = self.open_window()
+        self.click(window, "登入 Google")
+        self.wait_for(lambda: self.button_there(window, "打開"), "找到譜庫")
+        self.assertTrue(self.is_there(window, "登入了，選一個譜庫"))
+        self.assertIn("譜庫還是空的", self.words_on(window))
+        self.assertTrue(self.button_there(window, "沒選譜庫"))
+        for words in ("已上傳", "沒登入"):
+            self.assertFalse(self.button_there(window, words))
+        self.click(window, "打開")
+        self.finish_jobs()
+        self.assertEqual(len(self.rows_of(window, "曲目")), 4)
+        self.assertTrue(self.button_there(window, "已上傳"))
+
+    def test_a_new_catalog_made_there_is_the_one_in_use(self):
+        window = self.open_window()
+        self.click(window, "登入 Google")
+        self.wait_for(lambda: self.button_there(window, "打開"), "找到譜庫")
+        name = next(each for each in window.findChildren(QLineEdit) if each.accessibleName() == "新譜庫的名稱" and each.isVisible())
+        self.type_words(name, "測試用譜庫")
+        self.click(window, "開一個新的")
+        self.wait_for(lambda: self.is_there(window, "開好「測試用譜庫」"), "開好")
+        self.finish_jobs()
+        self.wait_for(lambda: self.is_there(window, "現在這個"), "這一頁說用的是它")
+        self.assertIn("譜庫還是空的", self.words_on(window))
+
+    def test_a_catalog_not_read_yet_is_not_called_empty(self):
+        window = self.open_window()
+        self.click(window, "登入 Google")
+        self.wait_for(lambda: self.button_there(window, "打開"), "找到譜庫")
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=1000)
+        self.click(window, "打開")
+        self.finish_jobs()
+        self.assertNotIn("譜庫還是空的", self.words_on(window))
+        self.assertTrue(self.button_there(window, "離線"))
+
+    def test_no_performance_yet_says_how_to_begin(self):
+        window = self.open_window()
+        self.click(window, "演出")
+        self.assertIn("還沒有演出", self.words_on(window))
+        buttons = [each for each in window.findChildren(QAbstractButton) if each.text() == "新演出" and each.isVisible()]
+        QTest.mouseClick(buttons[-1], Qt.LeftButton)
+        self.app.processEvents()
+        self.assertNotIn("還沒有演出", self.words_on(window))
+        self.assertEqual(len(self.catalogs.core.view.concerts.entries), 1)
+
+    def test_the_page_is_tidy_and_the_keyboard_reaches_it(self):
+        window = self.open_window()
+        for language in ("zh_TW", "en"):
+            window._choose_language(language)
+            for is_signed_in in (False, True):
+                if is_signed_in and not self.catalogs.signed_in:
+                    self.click(window, t("google.sign_in.google"))
+                    self.wait_for(lambda: self.button_there(window, t("google.page.open")), "找到譜庫")
+                    self.wait_for(lambda: window._catalog.library._finding is None, "找完")
+                with self.subTest(language=language, is_signed_in=is_signed_in):
+                    self.assertEqual(layout_problems(window.centralWidget()), [])
+                    self.assertEqual(out_of_keyboard_reach(window), [])
+
+
+class ArrivingWindowTestCase(GoogleWindowTestCase):
+    """沒登入時整理了幾首，接上現有版本的泠靈建的那個譜庫"""
+
+    def add_local(self, title: str, *files: str, folder: str = "") -> str:
+        """沒登入時匯入一首"""
+        core = self.open_core()
+        path = score_folder(self.outside, folder or title, *(files or (f"01-{title}-梆笛.pdf",)))
+        return core.import_piece(read_as_one(core, [path]).chosen())
+
+    def connected(self) -> AppWindow:
+        """登入、選那個譜庫，背後的事都做完"""
+        window = self.open_window()
+        window._choose_library()
+        window._sign_in.start()
+        self.wait_for(lambda: self.button_there(window, "打開"), "找到譜庫")
+        self.click(window, "打開")
+        self.finish_jobs()
+        self.catalogs.core.mark_seen()  # 那個譜庫裡有一格看不懂的，跟這裡無關
+        self.app.processEvents()
+        return window
+
+    def hide_toast(self, window: AppWindow):
+        """下方那句話說完了"""
+        window._toast.hide()
+        self.app.processEvents()
+
+    def titles(self) -> list:
+        """譜庫裡的曲目"""
+        return [entry.title for entry in self.catalogs.core.view.pieces]
+
+
+class TestArriving(ArrivingWindowTestCase):
+    """不必問的自己放進去"""
+
+    def test_what_was_only_here_goes_in_and_says_so(self):
+        self.add_local("將進酒")
+        window = self.connected()
+        self.assertIn("將進酒", self.titles())
+        self.hide_toast(window)
+        self.wait_for(lambda: self.is_there(window, "這台電腦上的 1 首放進來了"), "說放進來多少")
+        self.click(window._toast, "復原")
+        self.assertNotIn("將進酒", self.titles())
+        self.assertIn("這台電腦上的 1 首還沒放進這個譜庫", self.words_on(window))
+        self.click(window, "先不理")
+        window._open_status()
+        self.assertIn("這台電腦上的 1 首還沒放進這個譜庫", self.words_on(window._panel))
+        self.click(window._panel, "放進來")
+        self.wait_for(lambda: "將進酒" in self.titles(), "再放一次")
+        self.assertFalse(self.is_there(window, "還沒放進這個譜庫"))
+
+    def test_the_undo_in_the_message_only_undoes_that(self):
+        """說放進來之後人又改了別的：那句話不附復原"""
+        self.add_local("將進酒")
+        window = self.connected()
+        self.catalogs.core.set_info("b0000002", "", "", InfoField.NOTES, "下半年要演")
+        self.hide_toast(window)
+        self.wait_for(lambda: self.is_there(window, "放進來了"), "說放進來多少")
+        self.assertFalse(self.button_there(window._toast, "復原"))
+
+    def test_changing_to_the_other_catalog_and_back(self):
+        """設定裡換到另一個再換回來：各有各的，還沒送的也在"""
+        self.add_local("將進酒")
+        window = self.connected()
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=10 ** 6)
+        self.catalogs.core.create_piece("還沒送的")
+        self.google.stop_failing()
+        other = self.catalogs.create("第二個譜庫")
+        window._use_library(other, False)
+        self.finish_jobs()
+        self.assertIn("譜庫還是空的", self.words_on(window))
+        self.click(window, "設定")
+        self.click(window, "換一個")
+        self.wait_for(lambda: self.button_there(window, "打開"), "找到譜庫")
+        self.click(window, "打開")
+        self.finish_jobs()
+        self.assertIn("還沒送的", self.titles())
+        self.jobs.advance(60)
+        rows = self.google.spreadsheets[self.released.spreadsheet].rows("曲目")
+        self.assertIn("還沒送的", [row[2] for row in rows])
+
+    def test_what_could_not_be_written_says_why_and_can_be_tried_again(self):
+        self.add_local("將進酒")
+        self.files = FailingWrites()
+        window = self.open_window()
+        window._choose_library()
+        window._sign_in.start()
+        self.wait_for(lambda: self.button_there(window, "打開"), "找到譜庫")
+        self.click(window, "打開")
+        self.jobs.step()  # 讀好了，還沒放
+        with mock.patch.object(FileService, "copy_counting_md5", side_effect=OSError(28, "No space left on device")):
+            self.finish_jobs()
+        self.assertTrue(self.is_there(window, "這台電腦上的還沒放進譜庫：磁碟滿了"), self.words_on(window))
+        self.click(window, "再試一次")
+        self.wait_for(lambda: "將進酒" in self.titles(), "再放一次")
+        self.assertFalse(self.is_there(window, "還沒放進譜庫"))
+
+    def test_an_empty_catalog_waiting_for_them_is_not_called_empty(self):
+        """選了新開的譜庫，抄到一半：說會放進來幾首，不說譜庫還是空的"""
+        self.add_local("將進酒")
+        window = self.open_window()
+        window._choose_library()
+        window._sign_in.start()
+        self.wait_for(lambda: self.button_there(window, "打開"), "找到譜庫")
+        window._use_library(self.catalogs.create("第二個譜庫"), True)
+        self.jobs.step()
+        self.app.processEvents()
+        self.assertNotIn("譜庫還是空的", self.words_on(window))
+        self.assertTrue(self.is_there(window, "這台電腦上的 1 首會放進來"))
+        self.finish_jobs()
+        self.assertEqual(self.titles(), ["將進酒"])
+
+
+class TestAsking(ArrivingWindowTestCase):
+    """同名的在畫面上選"""
+
+    def ask(self) -> AppWindow:
+        """兩首同名的，打開第一首來選"""
+        self.add_local("望春風", "01-望春風-梆笛.pdf", "02-望春風-曲笛.pdf")
+        self.add_local("花好月圓")
+        window = self.connected()
+        self.assertIn("這台電腦上有 2 首跟譜庫裡的同名，還沒放進來", self.words_on(window))
+        self.click(window, "選是哪一種")
+        return window
+
+    def test_one_after_another(self):
+        window = self.ask()
+        self.assertIn("跟譜庫同名的", self.words_on(window))
+        self.assertEqual([row[0] for row in self.rows_of(window, QUESTION)], ["用這台電腦的譜", "用譜庫的譜", "兩個版本都留", "不是同一首"])
+        self.assertEqual(self.rows_of(window, QUESTION)[1][1], "譜庫有 3 份，這台多的 1 份也放進去")
+        self.assertFalse(self.button(window, "好").isEnabled())
+        self.click_words(window, QUESTION, "用這台電腦的譜")
+        self.click(window, "好")
+        self.wait_for(lambda: self.is_there(window, "這台電腦上的「花好月圓」，跟譜庫裡的："), "接著問下一首")
+        self.assertIn("放在一起了", self.words_on(window))
+        self.assertFalse(self.button(window, "好").isEnabled())
+        self.click_words(window, QUESTION, "不是同一首")
+        composer = next(each for each in window.findChildren(QLineEdit) if each.accessibleName() == "作曲家" and each.isVisible())
+        self.type_words(composer, "某人")
+        self.click(window, "好")
+        self.wait_for(lambda: self.is_there(window, "「花好月圓」留著兩首"), "都選好")
+        self.assertNotIn("跟譜庫同名的", self.words_on(window))
+        self.assertEqual(self.titles().count("花好月圓"), 2)
+        self.assertFalse(self.is_there(window, "還沒放進來"))
+
+    def test_undo_brings_the_question_back(self):
+        window = self.ask()
+        self.click_words(window, QUESTION, "用這台電腦的譜")
+        self.click(window, "好")
+        self.wait_for(lambda: self.is_there(window, "放在一起了"), "放好")
+        self.click(window._toast, "復原")
+        self.assertEqual(sorted(twin.title for twin in self.catalogs.core.twins), ["望春風", "花好月圓"])
+
+    def test_going_elsewhere_while_it_is_being_put_in(self):
+        """放到一半去設定：不拉回來；再按一次也不會放兩次，換不了譜庫"""
+        window = self.ask()
+        self.click_words(window, QUESTION, "用這台電腦的譜")
+        slow = SlowCopies()
+        store = self.catalogs.core._store
+        with mock.patch.object(store, "_files", slow):
+            self.click(window, "好")
+            self.wait_for(slow.waiting.is_set, "開始抄")
+            self.assertFalse(self.button(window, "好").isEnabled())
+            self.assertFalse(self.button(window, "取消").isEnabled())
+            self.assertFalse(window._catalog.may_switch())
+            window.go(Place.SETTINGS)
+            slow.release()
+            self.wait_for(lambda: self.is_there(window, "放在一起了"), "放好")
+        self.assertTrue(self.button(window, "設定").isChecked())
+        self.assertEqual([twin.title for twin in self.catalogs.core.twins], ["花好月圓"])
+
+    def test_the_catalog_changing_while_the_button_is_held(self):
+        """按著「好」的時候，那一首在背後刪掉了：放開不算"""
+        window = self.ask()
+        self.click_words(window, QUESTION, "用這台電腦的譜")
+        self.hold_button(self.button(window, "好"), lambda: self.catalogs.core.remove_piece("b0000002"))
+        self.assertNotIn("放在一起了", self.words_on(window))
+        self.assertEqual(self.titles().count("望春風"), 0)
+
+    def test_several_editions_are_asked_one_by_one(self):
+        mine = self.add_local("望春風", "01-望春風-梆笛.pdf", folder="甲")
+        core = self.open_core()
+        draft = read_as_one(core, [score_folder(self.outside, "乙", "01-望春風-梆笛.pdf")])
+        answer = core.view.question(draft.wanted, Choice(way=Way.EDITION, name="大字版", old_name="手抄本")).answer
+        core.import_pieces([[draft.chosen(answer)]])
+        window = self.connected()
+        self.assertIn("這台電腦上的「望春風」跟譜庫裡的同名，還沒放進來", self.words_on(window))
+        self.click(window, "選是哪一種")
+        self.assertTrue(self.is_there(window, "這台的「手抄本」，第 1 個版本，共 2 個"))
+        self.click_words(window, QUESTION, "用這台電腦的譜")
+        self.click(window, "下一個版本")
+        self.assertTrue(self.is_there(window, "這台的「大字版」，第 2 個版本，共 2 個"))
+        self.assertEqual([row[0] for row in self.rows_of(window, QUESTION)], ["兩個版本都留"], "前面換掉的不能再換一次")
+        self.click_words(window, QUESTION, "兩個版本都留")
+        self.assertTrue(self.button(window, "好").isEnabled(), "名稱照這台原本的填好了")
+        self.click(window, "好")
+        self.wait_for(lambda: self.is_there(window, "放在一起了"), "放好")
+        self.assertEqual([each.name for each in self.catalogs.core.view.piece("b0000002").all_editions], ["手抄本", "大字版"])
+        self.assertIsNone(self.catalogs.core.view.piece(mine))
+
+    def test_the_page_is_tidy_and_the_keyboard_reaches_it(self):
+        window = self.ask()
+        for language in ("zh_TW", "en"):
+            window._choose_language(language)
+            question = self.drawn_list(window, t("import.question"))
+            for row in range(4):
+                rect = question.visualItemRect(question.item(row))
+                QTest.mouseClick(question.viewport(), Qt.LeftButton, pos=QPoint(60, rect.top() + 12))
+                with self.subTest(language=language, row=row):
+                    self.assertEqual(layout_problems(window.centralWidget()), [])
+                    self.assertEqual(out_of_keyboard_reach(window), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

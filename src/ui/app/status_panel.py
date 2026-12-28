@@ -14,6 +14,7 @@ from core.catalog_status import CatalogStatus, LackingScore, StatusKind, Why
 from core.locale import Phrase, phrase
 from services.catalogs import Catalogs
 from ui.app import look
+from ui.app.arrival_desk import arrival_words
 from ui.app.parts import PushButton, RailButton, ShortText, Text, Words, clear, column, panel, row
 
 # 狀態 → 圖示、寫什麼、要不要緊
@@ -175,7 +176,7 @@ class StatusPanel(QWidget):
     def __init__(
         self, window: QWidget, catalogs: Catalogs, sign_in: Callable[[], Any], choose: Callable[[], Any],
         look_at: Callable[[ScorePlace], Any], send_again: Callable[[], Any], see_elsewhere: Callable[[], Any],
-        see_twins: Callable[[], Any],
+        see_twins: Callable[[], Any], bring: Callable[[], Any],
     ):
         """
         Args:
@@ -187,6 +188,7 @@ class StatusPanel(QWidget):
             send_again: 沒傳上去的再傳一次
             see_elsewhere: 到「別處改的」
             see_twins: 選兩首同名的是哪一種
+            bring: 沒登入時整理的、拿回去過的再放進來
         """
         super().__init__(window, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)  # 圓角外面透明，底色由裡面那一塊畫
@@ -207,7 +209,9 @@ class StatusPanel(QWidget):
         self._see_elsewhere = see_elsewhere
         self._twins = PushButton(phrase("twin.look"), self._go_to_twins)  # 上方的提示「先不理」之後，從這裡回得去
         self._see_twins = see_twins
-        self._acts.setLayout(row(None, self._twins, self._see, self._act))
+        self._arrivals = PushButton(phrase("arrivals.bring"), self._bring_arrivals)
+        self._bring = bring
+        self._acts.setLayout(row(None, self._arrivals, self._twins, self._see, self._act))
         self._action: Callable[[], Any] = lambda: None
         inside = column(look.ROW_GAP, (look.PANEL_PAD, look.PAD, look.PANEL_PAD, look.PAD))
         for each in (self._words, self._notes, self._lines, self._more, self._acts):
@@ -222,7 +226,7 @@ class StatusPanel(QWidget):
         self.refresh()
         self._place()
         self.show()
-        next((each for each in (self._act, self._see, self._twins) if each.isVisibleTo(self)), self).setFocus()
+        next((each for each in (self._act, self._see, self._twins, self._arrivals) if each.isVisibleTo(self)), self).setFocus()
 
     def refresh(self):
         """照現在的狀態重寫"""
@@ -234,6 +238,9 @@ class StatusPanel(QWidget):
             notes.insert(0, phrase("distribute.status.about", name=run.name, done=len(run.done), total=len(run.ids)))
         if twins:
             notes.append(phrase("twin.count", count=twins))
+        waiting = self._catalogs.core.arrivals.waiting
+        if any(waiting):
+            notes.append(arrival_words("arrivals.waiting", waiting))
         for note in notes:
             self._note_list.addWidget(_wrapped(Text(note, "muted")))
         self._notes.setVisible(bool(notes))
@@ -250,7 +257,8 @@ class StatusPanel(QWidget):
         self._see.set_words(phrase("elsewhere.go_choose" if status.to_choose else "elsewhere.see"))
         self._see.setVisible(has_elsewhere)
         self._twins.setVisible(twins > 0)
-        self._acts.setVisible(words != "" or has_elsewhere or twins > 0)
+        self._arrivals.setVisible(any(waiting))
+        self._acts.setVisible(words != "" or has_elsewhere or twins > 0 or any(waiting))
         if self.isVisible():
             self._place()
 
@@ -284,6 +292,11 @@ class StatusPanel(QWidget):
         """收起來，去選兩首同名的是哪一種"""
         self.close()
         self._see_twins()
+
+    def _bring_arrivals(self):
+        """收起來，把沒登入時整理的再放進來"""
+        self.close()
+        self._bring()
 
     def _list_lacking(self, lacking: Tuple[Tuple[LackingScore, Phrase], ...]):
         """列出沒傳上去、沒抄下來的：哪一首哪一份、原因與「看這份」"""

@@ -5,6 +5,8 @@
 每一塊各在自己的檔：ui/app/piece_list.py、voice_list.py、score_pane.py、info_page.py。這裡只管打開的是哪一首的哪個樂章、哪個版本、每一欄多寬，
 與把人選的檔交給譜庫核心。讀寫都經 CatalogCore；會久一點的（讀檔、抄檔）在背景做，做完回到主執行緒。
 
+譜庫還是空的時候整頁換成怎麼開始（welcome_page.py），放進第一首、或正在匯入第一首時換回來。
+
 匯入頁改到一半去看別首時，那一首留在清單最前面，按「匯入譜庫」或「取消」才離開；關掉泠靈就不留了。一起放進來好幾首時每一首、
 每一個樂章都在清單上，放好一首接著看下一首；同一套的樂章一起放好、一起取消。
 """
@@ -37,11 +39,13 @@ from services.squeezer import Squeezer
 from services.score_actions import Fetched
 from services.watch import Stopped, Watch
 from ui.app import look
+from ui.app.arrival_desk import ArrivalDesk, arrival_words
 from ui.app.cut_page import CutPage
 from ui.app.file_picker import FilePicker
 from ui.app.import_page import ImportOrder, ImportPage
 from ui.app.info_page import InfoPage
 from ui.app.landing import DropSpot
+from ui.app.library_card import LibraryCard
 from ui.app.long_work import LongWork
 from ui.app.messages import Notice
 from ui.app.parts import Page, PushButton, Text, Words, beside, column
@@ -55,6 +59,7 @@ from ui.app.status_panel import about
 from ui.app.twin_desk import TwinDesk
 from ui.app.voice_list import VoiceList
 from ui.app.voice_rows import voice_words
+from ui.app.welcome_page import WelcomePage
 from ui.background_task import BackgroundTask
 
 if TYPE_CHECKING:
@@ -117,7 +122,7 @@ class CatalogPage(QWidget):
 
     def __init__(
         self, core: CatalogCore, window: "AppWindow", picker: FilePicker, drawer: PageDrawer, squeezer: Squeezer, folded: bool,
-        batches: Sequence[ImportBatch] = (),
+        library: LibraryCard, move_in: Callable[[], Any], batches: Sequence[ImportBatch] = (), source_path: str = "",
     ):
         """
         Args:
@@ -127,7 +132,10 @@ class CatalogPage(QWidget):
             drawer: 畫譜的行程
             squeezer: 在背後壓縮的
             folded: 曲目清單一開始是不是收著
+            library: 譜庫還是空的時候，「用 Google 上的譜庫」那張卡片
+            move_in: 按了「搬舊的譜庫進來」做什麼
             batches: 換譜庫之前改到一半、還沒匯入的，接著改
+            source_path: 沒登入時整理的那一份讀不出來時，檔案在哪裡（Catalogs.unreadable_source）
         """
         super().__init__()
         self._core, self._window, self._picker = core, window, picker
@@ -182,7 +190,10 @@ class CatalogPage(QWidget):
         self._import.left_out.connect(lambda: self._cancel([self._import.draft]))
         self._import.retitled.connect(self._list_pieces)
         self._import.told.connect(window.say)
-        self._twins = TwinDesk(core, window, self._come_to, self._come_back_from_twin, self._tell_failure)
+        self._twins = TwinDesk(core, window, self._come_to, self._come_back_from_twin, self._tell_failure, self._work_on_score)
+        self._arrivals = ArrivalDesk(core, window, source_path, self._bring_waiting)
+        self.library = library
+        self.welcome = WelcomePage(self._choose_files, self._choose_folder, self._add_blank, move_in, library)
         self._empty, self._why_empty = Page(phrase("window.catalog")), Text("", "muted")
         self._empty.add(self._why_empty)
         self._arrange()
@@ -344,8 +355,22 @@ class CatalogPage(QWidget):
         """
         self._show_score()
         self._why_empty.set_words(
-            self._trouble() if self._read_only() else about(status) if status.never_read else phrase("window.catalog.empty"),
+            self._trouble() if self._read_only() else beside(about(status) if status.never_read else "", self._coming_words()),
         )
+        self._show_whole()
+        self._twins.tell()
+        self._arrivals.tell()
+
+    def _coming_words(self) -> Words:
+        """譜庫還是空的、沒登入時整理的正要放進來：說有幾首；沒有時為空字串"""
+        later = self._core.arrivals.later
+        return arrival_words("arrivals.later", later) if any(later) else ""
+
+    def _show_whole(self):
+        """整頁是曲目清單與它右邊的；譜庫還是空的、也沒有改到一半的匯入時，換成怎麼開始。正在切譜時不動"""
+        is_known = not (self._core.status.never_read or self._read_only() or any(self._core.arrivals.later))
+        if not self.is_cutting:
+            self._all.setCurrentWidget(self.welcome if is_known and self._piece is None and not self._batches else self._browsing)
 
     def _open(self, key: Union[PieceKey, ImportDraft]):
         """點了清單的一列：譜庫的一首，或還沒匯入的一首；點的就是打開的那一首時，留在原本那個樂章"""
@@ -360,6 +385,7 @@ class CatalogPage(QWidget):
         """重寫曲目清單"""
         opened = self._import.draft if self._on_import_page() else self._piece
         self._pieces.show_pieces(self._core.view, self._drafts, opened)
+        self._show_whole()
 
     def _write_piece(self):
         """把打開的那一首寫上樂器表與看譜，記下打開的是哪個樂章；它的譜還沒抄下來的先抄"""
@@ -570,12 +596,19 @@ class CatalogPage(QWidget):
             self._show_piece()
             self._list_pieces()
             self._show_busy()
-            self._voices.focus_list()  # 鍵盤才接得下去
+            self._focus_opened()
         if title or not gone[0].is_blank:
             self._window.say(
                 phrase("import.cancelled", title=title) if title else phrase("import.cancelled.untitled"),
                 undo=lambda: self._bring_back(batch, before, gone, place),
             )
+
+    def _focus_opened(self):
+        """鍵盤到樂器表；譜庫還是空的時候到怎麼開始的第一顆按鈕"""
+        if self._all.currentWidget() is self.welcome:
+            self.welcome.focus_first()
+        else:
+            self._voices.focus_list()
 
     def _bring_back(self, batch: ImportBatch, before: Sequence[ImportDraft], gone: Sequence[ImportDraft], place: int):
         """復原「取消」：改到一半的樣子都還在
@@ -740,11 +773,14 @@ class CatalogPage(QWidget):
         self._twins.open()
 
     def _come_to(self, piece_id: str, movement_id: str, edition_id: str) -> bool:
-        """從別頁或上方的提示打開一首；打的字寫不進這台電腦時留在曲目資訊，回傳 False"""
+        """從別頁或上方的提示打開一首，曲目是空字串時只到這一頁來；打的字寫不進這台電腦時留在曲目資訊，回傳 False"""
         self.wanted.emit()
         if not self.may_leave_info():
             return False
-        self.open_piece(piece_id, movement_id, edition_id)
+        if piece_id:
+            self.open_piece(piece_id, movement_id, edition_id)
+        else:
+            self.leave_cut()
         self._list_pieces()
         return True
 
@@ -752,6 +788,18 @@ class CatalogPage(QWidget):
         """選好了，或之後再選：回到打開的那一首"""
         self._show_piece()
         self._voices.focus_list()
+
+    @property
+    def arrivals(self) -> ArrivalDesk:
+        """沒登入時整理的併進來，跟人說的"""
+        return self._arrivals
+
+    def _bring_waiting(self, work: Callable[[Watch], Any]) -> bool:
+        """在背景把沒登入時整理的再放一次；正在讀檔或匯入時回傳 False，什麼都不做。沒放成的原因由 ArrivalDesk 說"""
+        if not self.can_import():
+            return False
+        self._work(work, lambda _done, _is_free: None, failed=lambda _error: self._arrivals.tell())
+        return True
 
     def _tell_failure(self, error: Exception):
         """在上方說沒做成的原因"""
@@ -784,7 +832,8 @@ class CatalogPage(QWidget):
         """離開切譜，回到樂器表與看譜；改到一半的記著，再按「切譜」接著改"""
         if self.is_cutting:
             self._cut.leave()
-            self._all.setCurrentIndex(0)
+            self._all.setCurrentWidget(self._browsing)
+            self._show_whole()
             self._write_piece()
             self.cut_changed.emit()
 
@@ -932,6 +981,7 @@ class CatalogPage(QWidget):
         """「匯入」與匯入頁現在按得下去什麼"""
         reading = self._task is not None and not self._importing
         self._pieces.set_import(self.can_import(), reading)
+        self.welcome.set_state(self.can_import())
         self._import.set_state(self._import.draft in self._importing, self._task is not None)
         self.can_import_changed.emit()
 
@@ -953,6 +1003,7 @@ class CatalogPage(QWidget):
         """要換成另一個譜庫的頁了：不再聽原本的譜庫，交出還沒匯入的"""
         self.stop()
         self._twins.stop()
+        self._arrivals.stop()
         self._window.set_notice(_READ, None)
         return [batch for batch in self._batches if self._moving_with(batch) is None]  # 舊的譜庫會重新讀一次
 
@@ -993,6 +1044,7 @@ class CatalogPage(QWidget):
         """
         self._tools.stop()
         self._stop_listening()
+        self.library.stop()
         self.leave_cut()
         if self._cutting is not None:
             self._cutting.wait(CLOSE_WAIT_SECONDS)
@@ -1052,15 +1104,15 @@ class CatalogPage(QWidget):
         for page in (self._empty_page, self._opened, self._importing_page, self._info_page, twin_page):
             self._right.addWidget(page)
         self._twins.put_in(self._right, twin_page)
-        browsing, both = _Browsing(self._pieces.fit), QHBoxLayout()
+        self._browsing, both = _Browsing(self._pieces.fit), QHBoxLayout()
         both.setContentsMargins(0, 0, 0, 0)
         both.setSpacing(0)
         both.addWidget(self._pieces)
         both.addWidget(self._right, 1)
-        browsing.setLayout(both)
-        self._all = QStackedWidget()  # 切譜時只留切譜
-        self._all.addWidget(browsing)
-        self._all.addWidget(self._cut)
+        self._browsing.setLayout(both)
+        self._all = QStackedWidget()  # 切譜時只留切譜，譜庫還是空的時候只有怎麼開始
+        for page in (self._browsing, self._cut, self.welcome):
+            self._all.addWidget(page)
         whole = column()
         whole.addWidget(self._all)
         self.setLayout(whole)

@@ -218,8 +218,7 @@ class TestNamesakes(ImportCase):
 
     def test_one_added_before_its_scores_is_filled_without_asking(self):
         window = self.open_window()
-        self.click(window, "匯入")
-        self.pick_from_menu("還沒有譜，先建曲目")
+        self.choose_import(window, "還沒有譜，先建曲目")
         self.assertIn("先建曲目", self.words_on(window))
         self.assertFalse(self.can_import(window, "建立"))
         self.fill(window, "曲名", "彝族舞曲")
@@ -237,8 +236,7 @@ class TestNamesakes(ImportCase):
     def test_one_already_there_cannot_be_added_again(self):
         self.stock("望春風", "鄧雨賢", "梆笛")
         window = self.open_window()
-        self.click(window, "匯入")
-        self.pick_from_menu("還沒有譜，先建曲目")
+        self.choose_import(window, "還沒有譜，先建曲目")
         self.fill(window, "曲名", "望春風")
         self.assertIn("譜庫已經有一樣的「望春風」", self.words_on(window))
         self.assertFalse(self.can_import(window, "建立"))
@@ -403,7 +401,7 @@ class TestSuites(ImportCase):
         self.said(window, "匯入了「四季」的 4 個樂章")
         self.assertEqual(self.rows_of(window, "曲目"), [["四季", "盧亮輝　4 個樂章"]])
         self.catalogs.core.undo()
-        self.wait_for(lambda: not self.rows_of(window, "曲目"), "一次全部拿掉")
+        self.wait_for(lambda: not self.pieces_listed(window), "一次全部拿掉")
 
     def test_one_answer_for_every_movement(self):
         self.stock("四季", "彭修文", "梆笛", movements=("春之晨", "夏之夜", "秋之歌"))
@@ -454,7 +452,7 @@ class TestSuites(ImportCase):
         window = self.opened(path)
         self.fill(window, "作曲", "彭修文")
         self.click(window, "取消")
-        self.assertEqual(self.rows_of(window, "曲目"), [])
+        self.assertEqual(self.pieces_listed(window), [])
         self.assertIn("不匯入「四季」了", self.words_on(window))
         self.click(window._toast, "復原")
         self.assertEqual(len(self.rows_of(window, "曲目")), 4)
@@ -566,7 +564,7 @@ class TestWhileReading(ImportCase):
         self.said(window, "停下來了，沒有放進來")
         self.assertNotIn("正在讀第 1 份，共 5 份", self.words_on(window))
         window.go(Place.CATALOG)
-        self.assertEqual(self.rows_of(window, "曲目"), [])
+        self.assertEqual(self.pieces_listed(window), [])
 
     def test_it_tells_how_far_an_archive_is_unpacked(self):
         """只放進一份壓縮檔：解開才花時間，也寫得出第幾份"""
@@ -631,8 +629,7 @@ class TestDroppedOnTheImportPage(ImportCase):
         """連按「先建曲目」不會疊出好幾列；清單是空的，按 Tab 不停在那裡"""
         window = self.open_window()
         for _time in range(3):
-            self.click(window, "匯入")
-            self.pick_from_menu("還沒有譜，先建曲目")
+            self.choose_import(window, "還沒有譜，先建曲目")
         self.assertEqual(len(self.rows_of(window, "曲目")), 1)
         self.fill(window, "曲名", "彝族舞曲")
         self.field(window, "編曲者").setFocus()

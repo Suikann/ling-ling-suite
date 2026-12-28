@@ -54,6 +54,7 @@ from ui.app.just_turned import JustTurned
 from ui.app.landing import Landing
 from ui.app.leaving import Leaving
 from ui.app.libraries_page import LibrariesPage
+from ui.app.library_card import LibraryCard
 from ui.app.messages import Notice, NoticeBar, Toast
 from ui.app.naming_card import NamingCard
 from ui.app.old_library_page import OldLibraryPage
@@ -122,7 +123,7 @@ class AppWindow(QMainWindow):
         self._status = StatusButton(catalogs, self._open_status)
         self._panel = StatusPanel(
             self, catalogs, self._sign_in.start, self._choose_library, self._look_at, self._send_again, self._open_elsewhere,
-            lambda: self._catalog.open_twin(),
+            lambda: self._catalog.open_twin(), lambda: self._catalog.arrivals.bring(),
         )
         self._leaving, self._sending_again = Leaving(catalogs, self.set_notice, self.close), False
         self._undo_button = RailButton("undo", phrase("window.undo"), self.undo)
@@ -134,7 +135,7 @@ class AppWindow(QMainWindow):
         self._drawer, self._squeezer = PageDrawer(), squeezer or Squeezer()
         self._catalog, self._concerts = self._catalog_page(), self._concerts_page()
         self._libraries = LibrariesPage(catalogs, self._sign_in)
-        self._libraries.opened.connect(self._use_library)
+        self._libraries.card.opened.connect(self._use_library)
         self._libraries.cancelled.connect(partial(self.go, Place.SETTINGS))
         self._elsewhere = ElsewherePage(catalogs, self)
         self._elsewhere.left.connect(partial(self.go, Place.CATALOG))
@@ -157,7 +158,8 @@ class AppWindow(QMainWindow):
         settings.language_chosen.connect(self._choose_language)
         settings.appearance_chosen.connect(self._choose_mode)
         settings.moving_in.connect(self._move_in)
-        self._old.opened_changed.connect(lambda: settings.set_moving(self._old.is_open))
+        self._old.opened_changed.connect(self._show_moving)
+        self._settings = settings
         self._pages = {Place.CATALOG: self._catalog, Place.PERFORMANCES: self._concerts, Place.SETTINGS: settings}
         self._stack = QStackedWidget()
         for page in (*self._pages.values(), self._libraries, self._elsewhere, self._old, self._export):
@@ -414,7 +416,9 @@ class AppWindow(QMainWindow):
 
     def _show_status(self):
         """譜庫的狀態變了：每一處照現在的重寫"""
-        for each in (self._status, self._panel, self._account, self._libraries, self._naming, self._instruments, self._thrown):
+        for each in (
+            self._status, self._panel, self._account, self._libraries.card, self._catalog.library, self._naming, self._instruments, self._thrown,
+        ):
             each.refresh()
         self._refresh_undo()
         self._catalog.show_status(self._catalogs.status)
@@ -454,8 +458,8 @@ class AppWindow(QMainWindow):
             self.say(phrase("status.only_broken"))
 
     def _show_waiting(self):
-        """等人在瀏覽器登入時，不在設定與換譜庫那兩頁的在上方說，才取消得了"""
-        elsewhere = self._stack.currentWidget() not in (self._pages[Place.SETTINGS], self._libraries)
+        """等人在瀏覽器登入時，看不到登入那一塊的（設定、換譜庫、譜庫還是空的）在上方說，才取消得了"""
+        elsewhere = self._stack.currentWidget() not in (self._pages[Place.SETTINGS], self._libraries) and not self._is_welcoming
         self.set_notice(_WAITING, Notice(
             phrase("google.waiting"), ((phrase("google.cancel"), self._sign_in.cancel),),
         ) if self._sign_in.waiting and elsewhere else None)
@@ -485,7 +489,8 @@ class AppWindow(QMainWindow):
         self._catalog.open_info(field)
 
     def _tell_aside(self):
-        """背後做了、要說一聲的：打開的那一場被別台刪掉了，匯出寫好了，不必問就併成一首的，換了譜而連結換了的（登記的檔不能動，另外傳了一個）
+        """背後做了、要說一聲的：打開的那一場被別台刪掉了，匯出寫好了，沒登入時整理的放進來了，不必問就併成一首的，換了譜而
+        連結換了的（登記的檔不能動，另外傳了一個）
 
         下方正說著別的時等它說完，免得蓋掉「復原」。
         """
@@ -495,6 +500,10 @@ class AppWindow(QMainWindow):
         if self._toast.isVisible():
             return
         core = self._catalogs.core
+        arrived = self._catalog.arrivals.words_of_arrived()
+        if arrived is not None:
+            self.say(arrived[0], undoable=arrived[1])
+            return
         joined = [piece.title for piece in map(core.view.piece, core.take_joined()) if piece is not None]
         if joined:
             self.say(phrase("twin.joined", title=joined[0]) if len(joined) == 1 else phrase("twin.joined.several", count=len(joined)))
@@ -555,6 +564,11 @@ class AppWindow(QMainWindow):
         if folder or self._old.is_open:
             self._open_old()
 
+    def _show_moving(self):
+        """打開或關掉了舊的譜庫：按「搬舊的譜庫進來」是選資料夾，還是回到那張清單"""
+        self._settings.set_moving(self._old.is_open)
+        self._catalog.welcome.set_moving(self._old.is_open)
+
     def _open_old(self):
         """到搬舊的譜庫的那張清單"""
         if self._show_page(self._old, Place.CATALOG):
@@ -585,11 +599,19 @@ class AppWindow(QMainWindow):
     def _choose_library(self):
         """到「換一個譜庫」"""
         if self._show_page(self._libraries, Place.CATALOG):
-            self._libraries.open()
+            self._libraries.card.open()
+
+    @property
+    def _is_welcoming(self) -> bool:
+        """正在看譜庫還是空的那一頁：在那裡就選得了用哪一個譜庫"""
+        return self._stack.currentWidget() is self._catalog and self._catalog.welcome.isVisible()
 
     def _go_on_signed_in(self):
         """登入好了：還沒選譜庫的接著選"""
-        if not self._catalogs.spreadsheet_id or self._stack.currentWidget() is self._libraries:
+        if not self._catalogs.spreadsheet_id and self._is_welcoming:
+            self._catalog.library.find()
+            self.say(phrase("google.signed_in.choose"))
+        elif not self._catalogs.spreadsheet_id or self._stack.currentWidget() is self._libraries:
             self._choose_library()
             self.say(phrase("google.signed_in.choose"))
         else:
@@ -634,7 +656,12 @@ class AppWindow(QMainWindow):
             batches: 換譜庫之前改到一半、還沒匯入的
         """
         folded = self._preferences.get(PIECE_LIST_FOLDED_KEY) is True
-        page = CatalogPage(self._catalogs.core, self, self._picker, self._drawer, self._squeezer, folded, batches)
+        library = LibraryCard(self._catalogs, self._sign_in)
+        library.opened.connect(self._use_library)
+        page = CatalogPage(
+            self._catalogs.core, self, self._picker, self._drawer, self._squeezer, folded, library, self._move_in,
+            batches, self._catalogs.unreadable_source,
+        )
         page.wanted.connect(partial(self.go, Place.CATALOG))
         page.cut_changed.connect(self._refresh_undo)
         page.moved_back.connect(self._come_back_to_old)
@@ -749,7 +776,7 @@ class AppWindow(QMainWindow):
         self._sign_in.stop()
         self._huaxia.stop()
         self.publish_watch.leave()
-        self._libraries.stop()
+        self._libraries.card.stop()
         self._old.stop()
         self._export.stop()
         self._concerts.leave()

@@ -44,8 +44,7 @@ class SendingWindowTestCase(GoogleWindowTestCase):
         """從選單匯入一首兩個聲部的，放進譜庫，還沒過停手的時間"""
         window = window or self.window
         self.picker.chosen_folder = score_folder(self.outside, title, f"01-{title}-梆笛.pdf", f"02-{title}-二胡.pdf")
-        self.click(window, "匯入")
-        self.pick_from_menu("選資料夾…")
+        self.choose_import(window, "選資料夾…")
         self.wait_for(lambda: self.button_there(window, "匯入譜庫"), "匯入頁")
         self.click(window, "匯入譜庫")
         self.wait_for(lambda: self.is_there(window, f"匯入了「{title}」"), "匯入完")
@@ -108,8 +107,9 @@ class TestSending(SendingWindowTestCase):
 
     def test_a_new_catalog_is_filled_by_what_is_imported(self):
         self.window._choose_library()
-        self.wait_for(lambda: self.window._libraries._finding is None, "找完")
-        name = next(field for field in self.window.findChildren(QLineEdit) if field.accessibleName() == "新譜庫的名稱")
+        self.wait_for(lambda: self.window._libraries.card._finding is None, "找完")
+        name = next(
+            field for field in self.window.findChildren(QLineEdit) if field.accessibleName() == "新譜庫的名稱" and field.isVisible())
         self.type_words(name, "測試用譜庫")
         self.click(self.window, "開一個新的")
         self.wait_for(lambda: self.is_there(self.window, "開好「測試用譜庫」"), "開好新的譜庫")

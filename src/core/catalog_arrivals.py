@@ -273,11 +273,34 @@ def _placed_plainly(both: Rows, book: InstrumentBook, wanted: Wanted, edit: Edit
     answer = plain_answer(find, book, wanted.itself, same[0].piece.id) if len(same) == 1 else None
     if answer is None:
         return None
+    near = _only_these(both, {wanted.itself, answer.piece_id})
     try:
-        rows, placed = edit(both, lambda edits: settle_twin(edits, wanted.itself, answer))
+        after, placed = edit(near, lambda edits: settle_twin(edits, wanted.itself, answer))
     except (Undecided, PieceExists, NotThere, OnHuaXia):
         return None
+    rows = {sheet: _put_back(found, near[sheet], after[sheet]) for sheet, found in both.items()}
     return rows, placed.piece_id
+
+
+def _only_these(rows: Rows, pieces: Collection[str]) -> Rows:
+    """只留這幾首的版本、樂章、樂器表與時長，其他的工作表照舊：一次併很多首時，不必每一首都把整個譜庫看一遍"""
+    editions = {row_id: row for row_id, row in rows[SHEET_EDITIONS].items() if row["piece_id"] in pieces}
+    return {
+        **rows, SHEET_EDITIONS: editions, SHEET_PIECES: {row_id: row for row_id, row in rows[SHEET_PIECES].items() if row_id in pieces},
+        SHEET_MOVEMENTS: {row_id: row for row_id, row in rows[SHEET_MOVEMENTS].items() if row["piece_id"] in pieces},
+        SHEET_PARTS: {row_id: row for row_id, row in rows[SHEET_PARTS].items() if row["edition_id"] in editions},
+        SHEET_DURATIONS: {
+            row_id: row for row_id, row in rows[SHEET_DURATIONS].items() if row["piece_id"] in pieces or row["edition_id"] in editions
+        },
+    }
+
+
+def _put_back(whole: Mapping[str, Row], before: Mapping[str, Row], after: Mapping[str, Row]) -> Mapping[str, Row]:
+    """一張工作表的一部分（before）改成了 after，放回整張；先後照原本的，新的接在最後"""
+    if after is before or dict(after) == dict(before):
+        return whole
+    kept = {row_id: after.get(row_id, row) for row_id, row in whole.items() if row_id not in before or row_id in after}
+    return {**kept, **{row_id: row for row_id, row in after.items() if row_id not in kept}}
 
 
 def with_units(rows: Rows, source: Source, units: Collection[str]) -> Rows:
@@ -404,11 +427,6 @@ def undone(state: CatalogState, step: Step) -> Dict[str, str]:
 def left(state: CatalogState, source: Source) -> List[str]:
     """還沒放進去的每一件"""
     return [unit for unit in source.units if not state.brought.get(unit)]
-
-
-def is_first(state: CatalogState, source: Source) -> bool:
-    """有還沒看過要不要放的：接上之後要自己放一次。看過的（連同人拿回去的、要問的）不再自己放"""
-    return any(unit not in state.brought for unit in source.units)
 
 
 def without_brought(state: CatalogState) -> CatalogState:

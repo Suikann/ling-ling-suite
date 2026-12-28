@@ -284,8 +284,7 @@ class TestWaiting(PieceListTestCase):
     def import_folder(self, window: QWidget, title: str):
         """從選單匯入一個資料夾，停在匯入頁"""
         self.picker.chosen_folder = score_folder(self.outside, title, f"{title}-梆笛.pdf")
-        self.click(window, "匯入")
-        self.pick_from_menu("選資料夾…")
+        self.choose_import(window, "選資料夾…")
         self.wait_for(lambda: title in self.titles(window) and "作曲" in self.words_on(window), "匯入頁")
 
     def accept(self, window: QWidget, title: str):
@@ -314,8 +313,7 @@ class TestWaiting(PieceListTestCase):
         window = self.open_window()
         self.click(window, "缺譜的")
         self.picker.chosen_folder = score_folder(self.outside, "將軍令", "將軍令-總譜.pdf", "將軍令-梆笛.pdf")
-        self.click(window, "匯入")
-        self.pick_from_menu("選資料夾…")
+        self.choose_import(window, "選資料夾…")
         self.wait_for(lambda: "作曲" in self.words_on(window), "匯入頁")
         self.assertTrue(self.button(window, "缺譜的").isChecked())
         self.search(window, "軍令")
@@ -453,8 +451,7 @@ class TestFolding(PieceListTestCase):
         self.resize(window, 1000)
         place = self.place_of(window, "收起清單")
         self.picker.chosen_folder = score_folder(self.outside, "將軍令", "將軍令-梆笛.pdf")
-        self.click(window, "匯入")
-        self.pick_from_menu("選資料夾…")
+        self.choose_import(window, "選資料夾…")
         self.wait_for(lambda: "作曲" in self.words_on(window), "匯入頁")
         self.assertTrue(self.is_listed(window), "清單不會自己讓開")
         self.click(window, "收起清單")

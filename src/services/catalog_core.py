@@ -40,7 +40,7 @@ from typing import (
 )
 
 from core.catalog_answers import again_open, answered, check_can_recall, rejoined, with_reopened, without_answered
-from core.catalog_arrivals import left, undone, with_history, without_brought, without_history
+from core.catalog_arrivals import undone, with_history, without_brought, without_history
 from core.catalog_conflicts import Conflict, still_open
 from core.catalog_constants import (
     CHANGED_ON_SHEET, CORE_SHEETS, SHEET_EDITIONS, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS,
@@ -312,8 +312,10 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes, Arr
             if arriving is not None:
                 self._mover = ArrivalMover(self, arriving, self._link, self._tell_status)
                 self._link.join(self._mover)
+            else:  # 已經放進別的譜庫了：在這裡拿回去過的不能重做，不然兩邊都有
+                self._state = replace(self._state, undone=tuple(step for step in self._state.undone if not step.brought))
             uploads = {**opened.state.uploads, **unmarked_parts(opened.state, opened.base, self._has_score)}
-            self._state = replace(opened.state, uploads=still_wanted(
+            self._state = replace(self._state, uploads=still_wanted(
                 uploads, opened.state.rows, opened.base, opened.state.known_on_drive,
             ))
             self._look_over()

@@ -160,6 +160,7 @@ class TestPlacing(ArrivalsTestCase):
         self.google.fail_next(CatalogErrorKind.OFFLINE, times=1000)
         self.catalogs.use(found)
         self.jobs.advance(120)
+        self.core.bring_waiting()
         self.assertEqual((self.titles(), self.catalogs.status.kind), ([], StatusKind.OFFLINE))
         self.google.stop_failing()
         self.reopen()
@@ -747,6 +748,7 @@ class TestWrongCatalog(ArrivalsTestCase):
     def test_undone_ones_wait_until_told_again(self):
         self.use(self.choice)
         self.core.undo()
+        self.assertIsNone(self.core.take_arrived(), "還沒說就拿回去了")
         self.jobs.advance(60)
         self.assertEqual((self.titles(), self.core.arrivals.waiting), (RELEASED, Counted(2, 0)))
         self.assertEqual(self.on_google(), RELEASED)
@@ -764,6 +766,7 @@ class TestWrongCatalog(ArrivalsTestCase):
         self.assertEqual({title: self.contents()[title] for title in self.scores}, self.scores)
         self.use(self.choice)
         self.assertEqual((self.titles(), self.core.arrivals.waiting), (RELEASED, Counted()), "已經在另一個譜庫了")
+        self.assertFalse(self.core.can_redo, "重做的話兩個譜庫都有")
         self.use(self.other)
         self.assertEqual((self.titles(), self.core.take_arrived()), (["將進酒", "夜來香"], None))
 

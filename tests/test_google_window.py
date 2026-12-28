@@ -142,12 +142,13 @@ class TestFirstTime(GoogleWindowTestCase):
         window = self.open_window()
         self.sign_in(window)
         self.assertFalse(self.button(window, "開一個新的").isEnabled())
-        name = next(field for field in window.findChildren(QLineEdit) if field.accessibleName() == "新譜庫的名稱")
+        name = next(
+            field for field in window.findChildren(QLineEdit) if field.accessibleName() == "新譜庫的名稱" and field.isVisible())
         self.type_words(name, "測試用譜庫")
         QTest.keyClick(name, Qt.Key_Return)
         self.wait_for(lambda: self.is_there(window, "開好「測試用譜庫」，匯入的會放進這裡"), "開好新的譜庫")
         self.finish_jobs()
-        self.assertTrue(self.is_there(window, "譜庫還沒有曲目"))
+        self.assertTrue(self.is_there(window, "譜庫還是空的"))
         self.assertTrue(self.button_there(window, "已上傳"))
         self.click(window, "設定")
         self.assertTrue(self.is_there(window, "測試用譜庫"))
@@ -156,7 +157,8 @@ class TestFirstTime(GoogleWindowTestCase):
     def test_a_new_catalog_that_was_not_finished_goes_on_when_pressed_again(self):
         window = self.open_window()
         self.sign_in(window)
-        name = next(field for field in window.findChildren(QLineEdit) if field.accessibleName() == "新譜庫的名稱")
+        name = next(
+            field for field in window.findChildren(QLineEdit) if field.accessibleName() == "新譜庫的名稱" and field.isVisible())
         self.type_words(name, "測試用譜庫")
         self.google.fail_at(self.google.requests + 3, CatalogErrorKind.OFFLINE)
         self.click(window, "開一個新的")
@@ -169,8 +171,7 @@ class TestFirstTime(GoogleWindowTestCase):
     def test_what_was_not_imported_yet_is_still_there_after_changing_the_catalog(self):
         window = self.open_window()
         self.picker.chosen_folder = score_folder(self.outside, "將進酒", "01-將進酒-梆笛.pdf", "02-將進酒-二胡.pdf")
-        self.click(window, "匯入")
-        self.pick_from_menu("選資料夾…")
+        self.choose_import(window, "選資料夾…")
         self.wait_for(lambda: self.button_there(window, "匯入譜庫"), "匯入頁")
         self.sign_in(window)
         self.click(window, "打開")
@@ -220,7 +221,7 @@ class TestSigningIn(GoogleWindowTestCase):
         def wait(*_seconds):
             """等的時候還看得到視窗沒有"""
             seen.append(window.isVisible())
-        with mock.patch.object(window._sign_in, "stop", wait), mock.patch.object(window._libraries, "stop", wait), \
+        with mock.patch.object(window._sign_in, "stop", wait), mock.patch.object(window._libraries.card, "stop", wait), \
                 mock.patch.object(window._catalog, "stop", wait), mock.patch.object(self.catalogs, "close", wait):
             window.close()
         self.assertEqual(seen, [False] * 4)
@@ -445,11 +446,11 @@ class TestLayout(GoogleWindowTestCase):
             window._sign_in.start()
             self.wait_for(lambda: not window._sign_in.waiting, "登入好")
             self.wait_for(lambda: self.button_there(window, "打開" if language == "zh_TW" else "Open"), "找到譜庫")
-            self.wait_for(lambda: window._libraries._finding is None, "找完")
+            self.wait_for(lambda: window._libraries.card._finding is None, "找完")
             yield window, language, "選譜庫"
             self.google.fail_next(CatalogErrorKind.OFFLINE)
-            window._libraries.find()
-            self.wait_for(lambda: window._libraries._finding is None, "找不到")
+            window._libraries.card.find()
+            self.wait_for(lambda: window._libraries.card._finding is None, "找不到")
             yield window, language, "連不上"
             window.go(Place.SETTINGS)
             yield window, language, "登入了的設定"

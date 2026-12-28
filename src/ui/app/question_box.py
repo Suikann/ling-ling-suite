@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QWidget
 from core.catalog_import import Changes, PieceImport, changes_of
 from core.catalog_models import Edition
 from core.catalog_namesakes import Asks, Choice, Lacks, Namesake, Question, Way, edition_label
-from core.catalog_twins import Twin
+from core.catalog_twins import OwnEdition
 from core.catalog_voices import has_file
 from core.import_draft import About
 from core.instrument_book import InstrumentBook
@@ -293,41 +293,62 @@ def options_of(asked: Question, full_title: str, suite: Sequence[PieceImport], b
     ]
 
 
-def twin_options_of(asked: Question, twin: Twin, book: InstrumentBook) -> List[Option]:
-    """兩台都加了同一首時的每一個選項：各有幾份、用哪一邊的會怎樣；自己的還沒有譜時只問是不是同一首
+def twin_options_of(
+    asked: Question, own: OwnEdition, book: InstrumentBook, is_arriving: bool = False, is_next: bool = False,
+) -> List[Option]:
+    """兩台都加了同一首，或沒登入時整理的跟譜庫同名時的每一個選項：各有幾份、用哪一邊的會怎樣；自己的還沒有譜時只問是不是同一首
 
     Args:
         asked: 要問什麼
-        twin: 自己的那一首
+        own: 自己的那一首，現在問的這個版本
         book: 譜庫的樂器對照
+        is_arriving: 沒登入時整理的：另一邊是譜庫裡的，不是別台加的
+        is_next: 前面的版本已經說是同一首了
     """
     if asked.asks in (Asks.WHICH, Asks.GONE):
         return _which_of(asked)
-    other = asked.pieces[0]
-    differs = Option(OptionKey(Way.NAMESAKE), phrase("twin.way.namesake"), phrase("import.way.namesake.about"))
-    if asked.asks is Asks.NOTHING:  # 別台的還沒有譜
-        return [Option(OptionKey(Way.FILL, other.piece.id), phrase("twin.way.same"), phrase("twin.count.mine", count=twin.scores)), differs]
-    theirs = {edition.id: sum(has_file(part) for part in other.parts if part.edition_id == edition.id) for edition in other.editions}
-    added = changes_of(other, other.active, twin.suite, book)
-    more, about = added.added + added.more_combined, phrase("twin.count.theirs", count=theirs[other.active])
-    keeping = Option(
-        OptionKey(Way.KEEP, other.piece.id, other.active), phrase("twin.way.theirs" if twin.scores else "twin.way.same"),
-        phrase("import.changes.and", left=about, right=phrase("twin.count.more", count=more)) if more else about,
-    )
-    if not twin.scores:
-        return [keeping, differs]
+    other, there = asked.pieces[0], "twin.arriving" if is_arriving else "twin"
+    differs = [] if is_next else [Option(OptionKey(Way.NAMESAKE), phrase("twin.way.namesake"), phrase("import.way.namesake.about"))]
+    if asked.asks is Asks.NOTHING:  # 另一邊的還沒有譜
+        return [Option(OptionKey(Way.FILL, other.piece.id), phrase("twin.way.same"), phrase("twin.count.mine", count=own.scores)), *differs]
+    free = [(number, edition) for number, edition in enumerate(other.editions, start=1) if edition.id not in asked.taken]
+    kept = next((edition.id for _number, edition in free if edition.id == other.active), free[0][1].id if free else None)
+    keeping = [] if kept is None else [_keeping(other, kept, own, book, there)]
+    if not own.scores:
+        return [*keeping, *(differs if keeping else [_as_edition(other)])]
     replacing = [Option(
         OptionKey(Way.REPLACE, other.piece.id, edition.id),
         phrase("twin.way.mine.edition", edition=_edition_words(edition, number)) if len(other.editions) > 1 else phrase("twin.way.mine"),
         phrase(
-            "import.changes.and", left=phrase("twin.count.mine", count=twin.scores),
-            right=_changes_words(changes_of(other, edition.id, twin.suite, book)),
+            "import.changes.and", left=phrase("twin.count.mine", count=own.scores),
+            right=_changes_words(changes_of(other, edition.id, own.suite, book)),
         ),
-    ) for number, edition in enumerate(other.editions, start=1)]
-    return [
-        *replacing, keeping,
-        Option(OptionKey(Way.EDITION, other.piece.id), phrase("twin.way.both"), phrase("import.way.edition.about")), differs,
-    ]
+    ) for number, edition in free]
+    return [*replacing, *keeping, _as_edition(other), *differs]
+
+
+def _keeping(other: Namesake, edition_id: str, own: OwnEdition, book: InstrumentBook, there: str) -> Option:
+    """留著另一邊的譜，缺的才補
+
+    Args:
+        other: 另一邊的那一首
+        edition_id: 它的哪個版本
+        own: 自己的這個版本
+        book: 譜庫的樂器對照
+        there: 另一邊怎麼叫（字串鍵的開頭）
+    """
+    count = sum(has_file(part) for part in other.parts if part.edition_id == edition_id)
+    added = changes_of(other, edition_id, own.suite, book)
+    more, about = added.added + added.more_combined, phrase(f"{there}.count.theirs", count=count)
+    return Option(
+        OptionKey(Way.KEEP, other.piece.id, edition_id), phrase(f"{there}.way.theirs" if own.scores else "twin.way.same"),
+        phrase("import.changes.and", left=about, right=phrase("twin.count.more", count=more)) if more else about,
+    )
+
+
+def _as_edition(other: Namesake) -> Option:
+    """兩個版本都留"""
+    return Option(OptionKey(Way.EDITION, other.piece.id), phrase("twin.way.both"), phrase("import.way.edition.about"))
 
 
 def _which_of(asked: Question) -> List[Option]:

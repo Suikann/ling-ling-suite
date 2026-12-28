@@ -87,7 +87,7 @@ class TestImport(LibraryTestCase):
         folder = self.folder("0312", *self.FILES)
         before = {name: file_digest(os.path.join(folder, name)) for name in os.listdir(folder)}
         window = self.open_window()
-        self.assertIn("譜庫還沒有曲目", self.words_on(window))
+        self.assertIn("譜庫還是空的", self.words_on(window))
         self.click(window, "演出")
         self.drop(window, folder)
         self.wait_for_import_page(window)
@@ -124,13 +124,11 @@ class TestImport(LibraryTestCase):
         def choose_files(window):
             """選單的「選檔案…」"""
             self.picker.files = files
-            self.click(window, "匯入")
-            self.pick_from_menu("選檔案…")
+            self.choose_import(window, "選檔案…")
         def choose_folder(window):
             """選單的「選資料夾…」"""
             self.picker.chosen_folder = folder
-            self.click(window, "匯入")
-            self.pick_from_menu("選資料夾…")
+            self.choose_import(window, "選資料夾…")
         ways = {
             "拖進資料夾": lambda window: self.drop(window, folder), "拖進幾個 PDF": lambda window: self.drop(window, *files),
             "選檔案": choose_files, "選資料夾": choose_folder,
@@ -296,8 +294,7 @@ class TestImport(LibraryTestCase):
         self.wait_for_import_page(window)
         self.assertEqual(self.rows_of(window, "曲目"), [["望春風", "還沒匯入"]])
         self.click(window, "取消")
-        self.assertIn("譜庫還沒有曲目", self.words_on(window))
-        self.assertEqual(self.rows_of(window, "曲目"), [])
+        self.assertIn("譜庫還是空的", self.words_on(window))
 
     def test_folders_without_any_pdf_say_so(self):
         window = self.open_window()
@@ -308,10 +305,9 @@ class TestImport(LibraryTestCase):
     def test_closing_the_file_dialog_without_choosing_does_nothing(self):
         window = self.open_window()
         for words in ("選檔案…", "選資料夾…"):
-            self.click(window, "匯入")
-            self.pick_from_menu(words)
-            self.assertTrue(self.button(window, "匯入").isEnabled())
-        self.assertIn("譜庫還沒有曲目", self.words_on(window))
+            self.choose_import(window, words)
+            self.assertTrue(self.button(window, "選檔案…").isEnabled())
+        self.assertIn("譜庫還是空的", self.words_on(window))
 
     def test_when_it_cannot_be_imported_the_page_stays_and_says_why(self):
         folder = self.folder("望春風", "望春風-梆笛.pdf", "望春風-二胡.pdf")
@@ -355,8 +351,7 @@ class TestImport(LibraryTestCase):
         self.assertEqual([row[1] for row in self.rows_of(window, "譜")], ["總譜", "中音笙", "二胡"])
         self.assertEqual(self.rows_of(window, "曲目"), [["望春風", "還沒匯入"]])
         self.picker.files = [os.path.join(self.outside, "總譜", "望春風-總譜.pdf")]
-        self.click(window, "匯入")
-        self.pick_from_menu("選檔案…")
+        self.choose_import(window, "選檔案…")
         self.wait_for(lambda: "這些都已經在裡面了" in self.words_on(window), "說已經在裡面")
 
     def test_a_piece_half_way_through_importing_waits_in_the_list(self):
@@ -429,7 +424,7 @@ class TestClosing(LibraryTestCase):
                 self.files = FileService()
                 window = self.open_window()
                 self.assertIn("上次關閉時「望春風」還沒匯入完，沒有放進來", self.words_on(window))
-                self.assertEqual(self.rows_of(window, "曲目"), [])
+                self.assertEqual(self.pieces_listed(window), [])
 
 
 class TestDragging(LibraryTestCase):
@@ -565,7 +560,7 @@ class TestTrouble(LibraryTestCase):
         window = self.open_window()
         words = next(words for words in self.words_on(window) if words.startswith("譜庫讀不出來，原本的檔留在 "))
         self.assertTrue(os.path.exists(words.removeprefix("譜庫讀不出來，原本的檔留在 ")))
-        self.assertTrue(self.button(window, "匯入").isEnabled())
+        self.assertTrue(self.button(window, "選檔案…").isEnabled())
 
     def test_a_catalog_from_a_newer_version_can_only_be_looked_at(self):
         path = self.write('{"format": 999}')
@@ -573,7 +568,7 @@ class TestTrouble(LibraryTestCase):
         self.assertIn("譜庫是更新版的泠靈存的，更新泠靈才能打開", self.words_on(window))
         self.click(window, "先不理")
         self.assertIn("譜庫是更新版的泠靈存的，更新泠靈才能打開", self.words_on(window))
-        self.assertNotIn("譜庫還沒有曲目", self.words_on(window))
+        self.assertNotIn("譜庫還是空的", self.words_on(window))
         self.assertFalse(self.button(window, "匯入").isEnabled())
         self.drag(window, self.folder("望春風", "望春風-梆笛.pdf"))
         self.assertFalse(self.accepted)
