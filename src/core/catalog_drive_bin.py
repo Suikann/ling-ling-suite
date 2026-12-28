@@ -96,7 +96,8 @@ def with_own_change(before: CatalogState, after: CatalogState) -> CatalogState:
 
 
 def with_others_change(before: CatalogState, after: CatalogState, base: Rows) -> CatalogState:
-    """跟 Google 上的合好了：這台電腦傳上去、試算表從來不知道的檔，沒有人要了就由這台電腦丟；丟過的又有人登記了就拿回來
+    """跟 Google 上的合好了：這台電腦傳上去、試算表從來不知道的檔，沒有人要了就由這台電腦丟；丟過的又有人登記了就拿回來。
+    別台收掉的樂章的子資料夾，這台剛好又放了一份進去、那台沒看到的，也由這台收
 
     Args:
         before: 合之前的
@@ -105,7 +106,20 @@ def with_others_change(before: CatalogState, after: CatalogState, base: Rows) ->
     """
     lost, back = _differences(before, after)
     known = _registered(base)
+    if any(key.startswith(FOLDER) and key in known for key in lost):
+        known -= _filled_unseen(before, base)
     return _with_bin(after, {*(key for key in lost if key not in known), *(key for key in back if key in after.drive_bin)})
+
+
+def _filled_unseen(state: CatalogState, base: Rows) -> Set[str]:
+    """這台電腦放了譜進去、試算表還不知道的，是哪幾個樂章的子資料夾"""
+    editions, there = state.rows[SHEET_EDITIONS], base[SHEET_PARTS]
+    spots = {
+        (part["edition_id"], part["movement_id"]) for part_id, part in state.rows[SHEET_PARTS].items()
+        if part["drive_file_id"] and part["movement_id"] and there.get(part_id, {}).get("drive_file_id") != part["drive_file_id"]
+    }
+    folders = (movement_folders(editions.get(edition_id, {})).get(movement_id) for edition_id, movement_id in spots)
+    return {FOLDER + each.folder_id for each in folders if each is not None and each.folder_id}
 
 
 def with_overwritten(state: CatalogState, there: Rows, written: Rows) -> CatalogState:

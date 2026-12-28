@@ -1069,6 +1069,26 @@ class TestMovedHalfWay(RenamesTestCase):
             self.assert_same_as_google(self.core)
             self.assert_same_as_google(other)
 
+    def test_put_in_the_folder_just_after_the_other_computer_gave_it_up(self):
+        """這台把樂章改回整首、子資料夾收掉了，那台還沒看到、又放了一份進去：那一份由那台搬回版本的資料夾，子資料夾再丟一次"""
+        movement = self.become("春雨")
+        self.finish()
+        other = self.started("另一台")
+        voice = self.core.add_voice(self.piece, movement, "笙")
+        self.finish()
+        other.look()
+        self.finish(other)
+        self.core.set_info(self.piece, movement, self.edition, InfoField.MOVEMENT, "")
+        self.finish()
+        self.assertEqual({os.path.dirname(path) for path in self.names()}, {"樂譜/春天"})
+        other.put_score(self.piece, movement, voice, os.path.join(self.folder("笙的", "笙.pdf"), "笙.pdf"))
+        self.jobs.advance(60)
+        for core in (self.core, other):
+            core.look()
+            self.finish(core)
+        self.assertEqual(len(self.names()), 4)
+        self.assert_in_place()
+
     def test_changed_back_while_the_folder_was_being_made(self):
         """建好了資料夾、沒收到回應就改回整首：空的資料夾不留著"""
         self.become("水鄉綠野")
