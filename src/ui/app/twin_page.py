@@ -146,6 +146,8 @@ class TwinPage(QWidget):
         self._accept.set_words(phrase("twin.accept" if self._is_last else "twin.next"))
         is_ready = self._chosen is not None and all(each.place in self._picks for each in self._differences)
         self._accept.setEnabled(is_ready and not self._is_busy)
+        for each in (self._question, self._question.parentWidget(), self):  # 選項多了、少了馬上排好，才不會點到別的
+            each.layout().activate()
 
     @property
     def _chosen(self) -> Optional[Answer]:

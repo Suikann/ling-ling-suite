@@ -51,7 +51,7 @@
 
 `Lane.CATALOG` 一次一件，所以讀與送不會同時；`Lane.SCORES` 一次三件，抄與傳混著排；`Lane.PUBLISH` 一次一件，只有發譜用（`services/publish_desk.py`）。
 
-`status` 由 `CatalogCore._google_status` 每次現合：先看讀與抄的那一邊（離線、讀取中、讀不到這幾種直接是它），其他時候依序是有傳不上去的（`INCOMPLETE`）、還在送（`UPLOADING`）、還在抄（`DOWNLOADING`）或有抄不下來的（`INCOMPLETE`）、送不出去或譜庫目錄有問題（`NOT_UPDATED`）、只剩要人選的（`UNDECIDED`），都沒有才是 `COMPLETE`。沒登入、登入過期與沒選譜庫由 `Catalogs.status` 蓋上去。
+`status` 由 `CatalogCore._google_status` 每次現合：先看讀與抄的那一邊（離線、讀取中、讀不到這幾種直接是它），其他時候依序是有傳不上去的（`INCOMPLETE`）、還在送（`UPLOADING`）、還在抄（`DOWNLOADING`）或有抄不下來的（`INCOMPLETE`）、送不出去或譜庫目錄有問題（`NOT_UPDATED`）、只剩要人選的（`UNDECIDED`，連同沒登入時整理的、同名還沒選的），都沒有才是 `COMPLETE`。沒登入、登入過期與沒選譜庫由 `Catalogs.status` 蓋上去。
 
 ## 對外的樣子
 

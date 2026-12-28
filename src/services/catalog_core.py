@@ -399,7 +399,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes, Arr
         unsent |= {(SHEET_PIECES, piece_id) for piece_id in self._renames.waiting}
         unsent |= {(SHEET_PARTS, self._rotating.waiting)} if self._rotating.waiting else set()  # 轉了還沒存的，存好就送
         failed = (*failed, *not_renamed)
-        trouble, to_choose = self._sending.trouble, len(self.elsewhere.to_choose)
+        trouble, to_choose, arriving = self._sending.trouble, len(self.elsewhere.to_choose), len(self.arrivals.asked)
         troubles = tuple(dict.fromkeys((*status.troubles, *((trouble,) if trouble else ()))))
         kind = status.kind
         if kind in (StatusKind.DOWNLOADING, StatusKind.INCOMPLETE, StatusKind.NOT_UPDATED, StatusKind.COMPLETE):
@@ -411,11 +411,11 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes, Arr
                 kind = StatusKind.UPLOADING
             elif kind is StatusKind.COMPLETE and (troubles or unsent):
                 kind = StatusKind.NOT_UPDATED
-            elif kind is StatusKind.COMPLETE and to_choose:
+            elif kind is StatusKind.COMPLETE and (to_choose or arriving):
                 kind = StatusKind.UNDECIDED
         return replace(
             status, kind=kind, lacking=(*status.lacking, *not_arrived), not_sent=failed, troubles=troubles,
-            never_read=not self._state.base, unsent=len(unsent) + len(self._state.waiting), to_choose=to_choose,
+            never_read=not self._state.base, unsent=len(unsent) + len(self._state.waiting), to_choose=to_choose, arriving=arriving,
         )
 
     def subscribe_status(self, listener: Callable[[], None]) -> Callable[[], None]:

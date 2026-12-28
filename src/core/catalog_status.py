@@ -30,7 +30,7 @@ class StatusKind(Enum):
     DOWNLOADING = "downloading"  # 正在把譜抄到這台電腦
     INCOMPLETE = "incomplete"    # 有幾份沒傳上去或沒抄下來，其他的都好了
     NOT_UPDATED = "not_updated"  # 譜都在，Google 上的譜庫目錄有地方寫不進去或停了
-    UNDECIDED = "undecided"      # 其他的都好了，剩下別處改的要人選的
+    UNDECIDED = "undecided"      # 其他的都好了，剩下別處改的、同名的要人選
     COMPLETE = "complete"        # 改的都在 Google 上，每一份譜也都在這台電腦
 
 
@@ -76,6 +76,7 @@ class CatalogStatus:
         never_read: 還沒讀到過這個譜庫：不能說成譜庫是空的，也不能說譜都在這台電腦上
         unsent: 這台電腦改了、還沒送到 Google 的有幾處，不算傳不上去的與要人選的；一份譜一處，一首的其他資訊一處
         to_choose: 別處改的有幾處要人選（core/catalog_elsewhere.py）：兩邊改到同一格的先照這台電腦的，沒有寫到 Google
+        arriving: 沒登入時整理的，跟譜庫裡的同名、要人選了才放進來的有幾首
     """
     kind: StatusKind
     remaining: int = 0
@@ -86,6 +87,7 @@ class CatalogStatus:
     never_read: bool = False
     unsent: int = 0
     to_choose: int = 0
+    arriving: int = 0
 
     @property
     def will_send(self) -> bool:

@@ -274,6 +274,10 @@ class TestAsking(ArrivingWindowTestCase):
         self.add_local("花好月圓")
         window = self.connected()
         self.assertIn("這台電腦上有 2 首跟譜庫裡的同名，還沒放進來", self.words_on(window))
+        self.jobs.advance(60)
+        self.app.processEvents()
+        self.assertTrue(self.button_there(window, "有要選的"))
+        self.assertFalse(self.button_there(window, "已上傳"), "那兩首還沒有放進來")
         self.click(window, "選是哪一種")
         return window
 

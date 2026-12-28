@@ -103,7 +103,8 @@ def about(status: CatalogStatus, on_google: bool = True) -> Phrase:
         StatusKind.READING: phrase("status.reading.about"),
         StatusKind.UPLOADING: phrase("status.uploading.about", count=status.unsent),
         StatusKind.DOWNLOADING: phrase("status.downloading.about", count=status.remaining),
-        StatusKind.UNDECIDED: phrase("status.choose_count", count=status.to_choose),
+        StatusKind.UNDECIDED: phrase("status.choose_count", count=status.to_choose) if status.to_choose else phrase(
+            "status.arriving", count=status.arriving),
         StatusKind.NOT_UPDATED: phrase("status.not_updated.about"), StatusKind.COMPLETE: phrase("status.complete.about"),
     }[status.kind]
 

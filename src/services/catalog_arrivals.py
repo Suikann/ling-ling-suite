@@ -105,7 +105,7 @@ class ArrivalMover:
         self._core, self._link, self._changed = core, link, changed
         self.local, self._home = arriving
         self.source = self.local.source
-        self._lock = threading.Lock()          # 底下幾項一起換
+        self._lock = threading.Lock()          # 底下幾項一起換；開始新的一輪時在連線的鎖裡面拿
         self._is_running = False
         self._skipped: Set[str] = set()        # 譜檔讀不到的那幾件，這次不放
         self._damaged: Set[str] = set()        # 內容跟檔名對不上、抄了也不是它的
@@ -130,8 +130,9 @@ class ArrivalMover:
         """還有沒看過要不要放的，而且知道譜庫裡有什麼：在背後放"""
         turn = self._link.turn
         is_known = turn.is_read or turn.halted in (Halt.OFFLINE, Halt.SIGN_IN) and bool(self._core._state.base)
+        can_go = turn.is_current and is_known  # 先問好：拿著自己的鎖時不碰連線的
         with self._lock:
-            if self._is_running or self._error or not is_known or not turn.is_current or not self._unseen():
+            if self._is_running or self._error or not can_go or not self._unseen():
                 return
             self._is_running = True
         self._link.run(Lane.SCORES, self._work)
