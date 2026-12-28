@@ -30,8 +30,9 @@ EVENTS_LISTED = 4
 
 class Problem(Enum):
     """一首發不了的原因"""
-    GONE_PIECE = "gone.piece"        # 曲目、樂章已經從譜庫刪掉
+    GONE_PIECE = "gone.piece"        # 曲目、樂章或版本已經從譜庫刪掉（core/concert_view.py 的 Gone）
     GONE_MOVEMENT = "gone.movement"
+    GONE_EDITION = "gone.edition"
     EMPTY = "empty"          # 沒有樂器表，也沒有譜
     REPEATED = "repeated"    # 聲部重名
     NOT_HERE = "not_here"    # 有幾份譜還沒下載到這台電腦

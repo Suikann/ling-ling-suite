@@ -19,9 +19,8 @@ import json
 from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Sequence, Tuple
 
-from core.catalog_constants import SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_PERFORMANCES, SHEET_PUBLISH_LOG
+from core.catalog_constants import SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_PUBLISH_LOG
 from core.catalog_rows import Row
-from core.performed import gone_of
 from core.voice_edits import NotThere
 
 if TYPE_CHECKING:
@@ -174,7 +173,8 @@ def parts_cell(parts: Mapping[str, str]) -> str:
 def _check_there(state: "CatalogState", performance_id: str, edition_id: str) -> None:
     """曲目單上還有這一首，要發的那一份也還在譜庫；沒有了時丟 NotThere"""
     row = state.rows[SHEET_PERFORMANCES].get(performance_id)
-    if row is None or gone_of(row, state.rows) is not None or edition_id and edition_id not in state.rows[SHEET_EDITIONS]:
+    places = ((SHEET_PIECES, row["piece_id"]), (SHEET_MOVEMENTS, row["movement_id"]), (SHEET_EDITIONS, edition_id)) if row else ()
+    if row is None or any(place_id and place_id not in state.rows[sheet] for sheet, place_id in places):
         raise NotThere(performance_id)
 
 

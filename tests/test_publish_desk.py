@@ -201,7 +201,7 @@ class TestFirstTime(PublishDeskCase):
 
 
 class TestGone(PublishDeskCase):
-    """排好之後，演的那個樂章、版本或曲目從譜庫刪掉了：不能拿別的樂章去發，也不能發出已經刪掉的"""
+    """排好之後，演的那個樂章、版本或曲目從譜庫刪掉了：不能拿別的樂章、別的版本去發"""
 
     def setUp(self):
         super().setUp()
@@ -224,7 +224,7 @@ class TestGone(PublishDeskCase):
 
     def test_it_is_listed_with_the_reason_and_cannot_be_sent(self):
         for what, place, problem in (
-            ("movement", 0, Problem.GONE_MOVEMENT), ("piece", 3, Problem.GONE_PIECE),
+            ("movement", 0, Problem.GONE_MOVEMENT), ("edition", 2, Problem.GONE_EDITION), ("piece", 3, Problem.GONE_PIECE),
         ):
             with self.subTest(what=what):
                 self.doCleanups()
@@ -251,14 +251,6 @@ class TestGone(PublishDeskCase):
                 self.assertNotIn(huaxia_piece_id(self.ids[place]), {row["id"] for row in self.huaxia.tables["pieces"]})
                 ended = self.desk.take_ended()
                 self.assertEqual((ended.count, ended.trouble, ended.failures), (len(self.huaxia.tables["pieces"]), None, ()))
-
-    def test_a_deleted_edition_goes_out_as_the_one_the_program_shows_now(self):
-        """刪掉一個版本時，演它的改成演使用中的版本：發的跟演出頁上看到的是同一份"""
-        self.delete("edition")
-        self.publish(self.concert_id, self.ids[2])
-        shown = self.core.view.concerts.stage(self.ids[2]).voices
-        self.assertEqual([voice.name for voice in shown], ["梆笛", "二胡"])
-        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "6-8", 1)]])
 
     def test_what_is_left_after_a_cut_does_not_count_what_was_deleted_since(self):
         self.huaxia.drop_requests("GET", "/rest/v1/pieces", skip=1)

@@ -32,7 +32,6 @@ from core.constants import HuaXiaEnsemble, OrchestraType
 from core.instrument_book import VoiceWords, book_of
 from core.models import Headcount, duration_minutes
 from core.movement_names import movement_numeral, movement_title
-from core.performed import Gone, gone_of
 from core.program import Played, conductor_of, item_text, items_of, program_text, soloist_of
 from core.publish_contents import LastPublished, OutgoingScore, OutgoingVoice, PieceContents, PublishState, difference
 from core.score_order import section_names
