@@ -140,14 +140,13 @@ class PickPage(QWidget):
         inside = column()
         self._first = row(ShortText(phrase("concerts.pick"), "title"), None, self._cancel, self.accept, margin=look.PAD)
         self._second = row(margin=look.PAD)  # 放不下時找東西的欄位到下一排
-        top = panel("canvas", self._first)
-        top.setFixedHeight(look.TOP)
-        inside.addWidget(top)
+        self._first.addStrut(look.TOP)
+        inside.addLayout(self._first)  # 兩排放在同一個元件裡：換排不換上層元件，打字的焦點才還在
         inside.addLayout(self._second)
         inside.addLayout(row(self._none, None, margin=look.PAD))
         inside.addWidget(self.rows, 1)
-        whole = column()
-        whole.addWidget(panel("canvas", inside))
+        self._panel, whole = panel("canvas", inside), column()
+        whole.addWidget(self._panel)
         self.setLayout(whole)
 
     @property
@@ -164,6 +163,7 @@ class PickPage(QWidget):
             home.insertWidget(1 if is_wide else 0, self.words)
             self.words.setMaximumWidth(look.PICK_SEARCH_WIDTH if is_wide else look.NO_LIMIT)
             self._second.setContentsMargins(look.PAD, 0, look.PAD, 0 if is_wide else look.GAP)
+            self._panel.layout().activate()  # 馬上排好，不等下一輪
 
     def start(self, pieces: Sequence[PieceEntry], taken: FrozenSet[Pick]):
         """重新開始挑：打的字與勾的都清掉，焦點到找東西的欄位

@@ -51,9 +51,9 @@ class StagePane(QWidget):
         self._credits.setVerticalSpacing(look.GAP)
         self._below = row(None, margin=look.PAD)  # 放不下時幾個人寫在底下
         inside = self._inside = column()
-        top = band(self._title, self.open_button, ground="canvas")
-        top.layout().setStretch(0, 1)
-        inside.addWidget(top)
+        self._top = band(self._title, self.open_button, ground="canvas")
+        self._top.layout().setStretch(0, 1)
+        inside.addWidget(self._top)
         inside.addLayout(self._credits)
         inside.addLayout(self._below)
         inside.addSpacing(look.GAP)
@@ -124,6 +124,7 @@ class StagePane(QWidget):
         """寬度變了，重新看放不放得下"""
         super().resizeEvent(event)
         self.open_button.show_icon(self.width() >= look.VIEW_ROOM)
+        self._top.layout().activate()  # 馬上排好，不等下一輪：拖著視窗邊時字才不會截掉
         self._fit()
 
     def changeEvent(self, event):

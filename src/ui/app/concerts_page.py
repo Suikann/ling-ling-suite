@@ -438,8 +438,8 @@ class ConcertsPage(QWidget):
         buttons = row(self._add_button, None, self._copy, margin=look.PAD)
         buttons.setContentsMargins(look.PAD, look.GAP, look.PAD, look.PAD)
         program.addLayout(buttons)
-        whole_program = column()
-        whole_program.addWidget(panel("base", program))
+        self._program_panel, whole_program = panel("base", program), column()
+        whole_program.addWidget(self._program_panel)
         self._program_side.setLayout(whole_program)
         self._pick_button = PushButton(phrase("concerts.pick.from_library"), self._start_picking, "main")
         self._no_program = self._empty("concerts.no_program", self._pick_button)
@@ -516,3 +516,4 @@ class ConcertsPage(QWidget):
         room = self._program_side.width() - 2 * look.PAD - look.GAP
         for button in buttons:
             button.show_icon(sum(each.full_width() for each in buttons) <= room)
+        self._program_panel.layout().activate()  # 馬上排好，不等下一輪：拖著視窗邊時字才不會截掉

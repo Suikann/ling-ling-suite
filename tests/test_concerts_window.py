@@ -407,6 +407,19 @@ class TestProgram(ConcertsWindowCase):
         self.assertIn("還沒排人，要 16 人", self.words_on(window))
         self.assertTrue(self.button(window, "加曲目").isEnabled())
 
+    def test_typing_goes_on_when_the_window_gets_narrower(self):
+        """找曲目的欄位放不下時換到下一排，打字的焦點還在"""
+        window = self.open_page(("夏季公演", "2027-07-17", "", ()))
+        self.activate(window)
+        self.click(window, "加曲目")
+        words, places = window._concerts._pick.words, set()
+        self.type_words(words, "望")
+        for width in (900, 1400, 900):
+            window.resize(width, 880)
+            self.assertTrue(words.isVisible() and words.hasFocus(), width)
+            places.add(words.mapTo(window, QPoint()).y())
+        self.assertEqual(len(places), 2)
+
     def test_a_box_not_ticked_has_an_outline(self):
         window = self.open_page(("夏季公演", "2027-07-17", "中山堂", ()))
         self.click(window, "加曲目")
