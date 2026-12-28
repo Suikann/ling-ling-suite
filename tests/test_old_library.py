@@ -20,6 +20,7 @@ from services.old_library import FolderGone, Found, OldReading, Unread, UnreadKi
 from services.watch import Stopped, Watch
 from tests.catalog_core_case import CoreTestCase, score_folder
 from tests.synthetic_pdfs import encrypted_pdf, numbered_pdf
+from tests.test_catalog_undo import cut
 
 READY, LOOK, PLACED = Section.READY, Section.LOOK, Section.PLACED
 
@@ -266,6 +267,20 @@ class TestPlacedAlready(OldCase):
         self.assertEqual(self.listed(library), [("月夜", PLACED, None)])
         self.core.remove_piece(placed.piece_id)
         self.assertEqual(self.listed(library), [("月夜", READY, None)])
+
+    def test_a_combined_file_that_was_cut_still_counts(self):
+        """只有一份合併譜的，放好之後切開了：合併譜已經不在樂器表上，還是認得放過了"""
+        folder = self.old("春江花月夜/二胡.pdf")
+        os.remove(os.path.join(folder, "春江花月夜", "二胡.pdf"))
+        numbered_pdf(os.path.join(folder, "春江花月夜", "春江花月夜(分譜全).pdf"), "whole", 4)
+        library = self.read(folder)
+        self.assertEqual(self.listed(library), [("春江花月夜", READY, None)])
+        placed, = self.take(library)
+        combined, = self.core.view.piece(placed.piece_id).combined
+        names = [self.core.add_voice(placed.piece_id, "", name) for name in ("梆笛", "二胡")]
+        cut(self.core, combined, *names)
+        self.assertEqual(self.core.view.piece(placed.piece_id).combined, ())
+        self.assertEqual(self.listed(library), [("春江花月夜", PLACED, None)])
 
     def test_some_already_there_under_another_title(self):
         """只有幾份在譜庫裡、曲名又不同的，不會無聲變成另一首"""
