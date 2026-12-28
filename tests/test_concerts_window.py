@@ -17,6 +17,8 @@ from PySide6.QtWidgets import QApplication, QLineEdit
 from core.catalog_constants import SHEET_PERFORMANCES
 from core.catalog_rows import numbered_records
 from core.catalog_steps import Area, Spot
+from core.constants import LOCALE_EN
+from core.instrument_edits import InstrumentField
 from core.locale import get_locale, t
 from core.models import Headcount
 from tests.app_window_case import AppWindowTestCase
@@ -992,6 +994,17 @@ class TestLayout(ConcertsWindowCase):
         for window, language, page in self.each_page():
             with self.subTest(language=language, page=page):
                 self.assertEqual(layout_problems(window.centralWidget()), [])
+
+    def test_long_names_keep_their_numbers(self):
+        """英文名稱長，放不下時截前面的字：分得出第一部與第二部"""
+        window, core = self.open_page(("夏季公演", "2027-07-17", "中山堂", ("望春風",))), self.catalogs.core
+        core.set_instrument(core.view.book.instrument_of("二胡"), InstrumentField.ENGLISH, "Two-Stringed Fiddle of the Whole Ensemble")
+        core.set_voice_language(LOCALE_EN)
+        window.resize(1000, 700)
+        self.app.processEvents()
+        drawn = self.drawn_list(window, t("concerts.column.stage"))
+        shown = [next(text.shown(drawn.font()) for text in drawn.texts_in(row) if text.short) for row in range(drawn.count())]
+        self.assertEqual([(words[:3], words.split("…")[-1]) for words in shown[1:3]], [("Two", " I"), ("Two", " II")])
 
     def test_the_keyboard_reaches_everything_that_can_be_pressed(self):
         for window, language, page in self.each_page():

@@ -21,6 +21,7 @@ from core.concert_view import StageView
 from core.locale import phrase, t, written
 from core.models import Headcount
 from core.stage_headcounts import StageVoice, typed_stage_headcount
+from core.voice_spelling import ending_of
 from ui.app import look
 from ui.app.edited_rows import EditedPainter, EditedRows, Understood
 from ui.app.parts import Field, beside
@@ -86,7 +87,8 @@ class _StagePainter(EditedPainter):
             "color": "muted" if data.is_unused else "text",
         }
         return [
-            *texts, Drawn(data.name, name, "muted" if data.is_unused else "text", weight=QFont.Medium, short=True),
+            *texts,
+            Drawn(data.name, name, "muted" if data.is_unused else "text", weight=QFont.Medium, short=True, kept=ending_of(data.name)),
             Drawn(data.written.text(), zones.written, "muted", align=Qt.AlignHCenter),
             Drawn(self.cell_words(data), zones.stage, align=Qt.AlignHCenter, ground="field", radius=look.INLINE_FIELD_RADIUS, **stage),
         ]

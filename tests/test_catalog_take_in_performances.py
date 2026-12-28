@@ -705,7 +705,7 @@ class TestAddedRows(PerformancesTestCase):
         self.google.sheets.type_cells(SHEET_PERFORMANCES_PAGE, Date="2026/12/24", Title="花好月圓", **{"Players This Time": "琵琶 不用"})
         self.open()
         row = self.google.sheets.rows(SHEET_PERFORMANCES_PAGE)[-1]
-        self.assertEqual((row[0], row[PERFORMANCES_COLUMNS.index("這場人數")]), ("2026-12-24", "琵琶 none"))
+        self.assertEqual((row[0], row[PERFORMANCES_COLUMNS.index("這場人數")]), ("2026-12-24", "Pipa none"))
 
 
 class TestRemovedRows(PerformancesTestCase):
@@ -857,7 +857,7 @@ class TestLanguageChangedBeforeTakingIn(PerformancesTestCase):
         rows = {row[1]: row for row in self.google.sheets.rows(SHEET_PERFORMANCES_PAGE)[1:]}
         self.assertEqual(
             (rows["s1"][PERFORMANCES_COLUMNS.index("這場人數")], rows["s2"][PERFORMANCES_COLUMNS.index("曲名")]),
-            ("琵琶 none", "花好月圓 (arr. 彭修文)"),
+            ("Pipa none", "花好月圓 (arr. 彭修文)"),
         )
         writes = len(self.google.sheets.writes)
         self.open()

@@ -368,7 +368,7 @@ class CatalogView:
     @cached_property
     def concerts(self) -> ConcertsView:
         """演出：每一場的曲目單與這場人數"""
-        return ConcertsView(self._rows, self._composers)
+        return ConcertsView(self._rows, self._composers, self.locale)
 
     def suggested_voices(self, piece: PieceView) -> List[str]:
         """在這一首打聲部名稱時的建議：同 voice_names，這一首已經有的往後排"""

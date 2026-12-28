@@ -6,13 +6,14 @@
 樂譜的人數裡單獨的 0 是沒填（Headcount.filled），這裡不是，所以 0 要看 is_unused，不看 filled。
 
 頁上寫「梆笛 不用、二胡 I 8」。聲部名稱自己可以有空白、數字與頓號（「新笛 I、II」），所以對著那一首的樂器表認，
-從最長的名稱認起。整首演、各樂章各有樂器表的，同一個名稱在幾個樂章不一樣時前面寫是哪個樂章：「Ⅰ 梆笛 不用」；同一份樂器表有
-好幾個同名的、人數不一樣時寫是第幾個：「梆笛（2） 3」。只寫名稱的是每一個都改。
+從最長的名稱認起；聲部照譜庫選的語言寫，打的可以是同一種樂器別的寫法（core/instrument_book.py）。整首演、各樂章各有樂器表的，
+同一個名稱在幾個樂章不一樣時前面寫是哪個樂章：「Ⅰ 梆笛 不用」；同一份樂器表有好幾個同名的、人數不一樣時寫是第幾個：
+「梆笛（2） 3」。只寫名稱的是每一個都改。
 
 使用範例：
     voices = [StageVoice("t1", "梆笛", Headcount(2), Headcount(0)), StageVoice("t2", "二胡 I", Headcount(6), Headcount(8))]
     headcounts_text(voices, LOCALE_ZH_TW)               # "梆笛 不用、二胡 I 8"
-    read_headcounts("梆笛 不用、二胡 I 8", voices)        # {"t1": Headcount(0), "t2": Headcount(8)}
+    read_headcounts("梆笛 不用、二胡1 8", voices, book)   # {"t1": Headcount(0), "t2": Headcount(8)}
 """
 import re
 import unicodedata
@@ -23,8 +24,10 @@ from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from core.catalog_headers import in_language
 from core.catalog_models import ConcertHeadcount
 from core.catalog_voices import EditionVoices, asked_headcount, has_file, larger, part_headcount
+from core.instrument_book import InstrumentBook
 from core.models import Headcount, sum_headcounts
 from core.movement_names import movement_numeral
+from core.voice_names import VoiceKey, voice_key
 
 # 這場不用的聲部（中文、英文）；0 也認
 UNUSED = ("不用", "none")
@@ -42,7 +45,7 @@ class StageVoice:
 
     Attributes:
         part_id: 分譜的編號
-        name: 聲部名稱
+        name: 聲部名稱，照譜庫選的語言寫
         written: 樂譜要求的人數；沒填時是空的
         chosen: 這場另外設的；沒有設時為 None，Headcount(0) 是這場不用
         movement: 哪個樂章（「Ⅰ」，沒有編號時是名稱）；這首只有一處樂器表時為空字串
@@ -90,7 +93,7 @@ def stage_voices(
     整首演的看整首的樂器表；只有各樂章才有樂器表時，每個樂章的都在，依樂章的先後。
 
     Args:
-        voices: 分譜
+        voices: 分譜，聲部名稱已經照譜庫選的語言寫（core/instrument_book.py 的 writer、VoiceWords）
         edition_id: 哪個版本
         movement_id: 哪個樂章；整首為空字串
         chosen: 這場另外設的：分譜的編號 → 幾個人
@@ -166,12 +169,13 @@ def _which(voices: Sequence[StageVoice]) -> Dict[str, int]:
     return {part_id: place for listed in same.values() if len(listed) > 1 for place, part_id in enumerate(listed, start=1)}
 
 
-def read_headcounts(text: str, voices: Sequence[StageVoice]) -> Dict[str, Headcount]:
+def read_headcounts(text: str, voices: Sequence[StageVoice], book: InstrumentBook) -> Dict[str, Headcount]:
     """看懂頁上寫的這場人數
 
     Args:
         text: 頁上的字
         voices: 那一首的樂器表
+        book: 譜庫的樂器對照：聲部不必照頁上的寫，打全名、英文、縮寫都認得
 
     Returns:
         分譜的編號 → 這場幾個人；沒寫的與跟樂譜一樣的不在裡面
@@ -179,15 +183,7 @@ def read_headcounts(text: str, voices: Sequence[StageVoice]) -> Dict[str, Headco
     Raises:
         ValueError: 有一處看不懂，或同一個聲部寫了兩次；整格都不收
     """
-    names: Dict[str, List[str]] = {}
-    which = _which(voices)
-    for voice in voices:
-        for name in (voice.name, *([f"{voice.name}({which[voice.part_id]})"] if voice.part_id in which else [])):
-            names.setdefault(name, []).append(voice.part_id)
-            if voice.movement:
-                names.setdefault(f"{voice.movement} {name}", []).append(voice.part_id)
-    known = sorted(((_pattern(name), tuple(ids)) for name, ids in names.items()), key=lambda pair: -len(pair[0].pattern))
-    found = _read(unicodedata.normalize("NFKC", text).casefold().strip(), known)
+    found = _read(unicodedata.normalize("NFKC", text).casefold().strip(), _Names(voices, book))
     if found is None:
         raise ValueError(f"not headcounts: {text}")
     chosen: Dict[str, Headcount] = {}
@@ -200,30 +196,63 @@ def read_headcounts(text: str, voices: Sequence[StageVoice]) -> Dict[str, Headco
     return {part_id: count for part_id, count in chosen.items() if count != written[part_id]}
 
 
-def _pattern(name: str) -> "re.Pattern[str]":
-    """認這個名稱：不看大小寫、全形半形與中間的空白；名稱的最後是數字時，跟人數之間要有空白"""
-    letters = [re.escape(letter) for letter in re.sub(r"\s", "", unicodedata.normalize("NFKC", name).casefold())]
-    between = r"(?:\s+|\s*[:=]\s*)" if letters and letters[-1].isdigit() else r"\s*[:=]?\s*"
-    return re.compile(r"\s*".join(letters) + between)
+class _Names:
+    """一首的樂器表上每個聲部的名稱，拿打的字來找"""
+
+    def __init__(self, voices: Sequence[StageVoice], book: InstrumentBook):
+        """
+        Args:
+            voices: 那一首的樂器表
+            book: 譜庫的樂器對照
+        """
+        self._book = book
+        self._written: Dict[str, List[str]] = {}                  # 照頁上的寫 → 哪幾個聲部（分譜的編號）
+        self._others: Dict[Tuple[str, VoiceKey], List[str]] = {}  # （哪個樂章，聲部）→ 哪幾個；不分樂章的是空字串
+        which = _which(voices)
+        for voice in voices:
+            for name in (voice.name, *([f"{voice.name}({which[voice.part_id]})"] if voice.part_id in which else [])):
+                for movement in dict.fromkeys(("", voice.movement)):
+                    self._written.setdefault(_plain(movement + name), []).append(voice.part_id)
+            for movement in dict.fromkeys(("", _plain(voice.movement))):
+                self._others.setdefault((movement, self._key(voice.name)), []).append(voice.part_id)
+        self._movements = list(dict.fromkeys(movement for movement, _key in self._others))
+
+    def find(self, typed: str) -> Sequence[str]:
+        """打的是哪幾個聲部（分譜的編號）：先看是不是頁上寫的，再看是不是同一種樂器的別的寫法；都不是時是空的"""
+        words = _plain(typed)
+        if words in self._written:
+            return self._written[words]
+        for movement in self._movements:
+            if words.startswith(movement):
+                rest = re.sub("^" + "".join(re.escape(letter) + r"\s*" for letter in movement), "", typed)
+                if (movement, self._key(rest)) in self._others:
+                    return self._others[(movement, self._key(rest))]
+        return ()
+
+    def _key(self, name: str) -> VoiceKey:
+        """比是不是同一個聲部"""
+        return voice_key(self._book.full(name))
 
 
-def _read(
-    text: str, known: Sequence[Tuple["re.Pattern[str]", Tuple[str, ...]]],
-) -> Optional[List[Tuple[Tuple[str, ...], Headcount]]]:
-    """從頭認一個一個的聲部與人數；認不得時為 None。名稱從最長的試起，後面認不下去就換短一點的"""
+def _plain(words: str) -> str:
+    """比對頁上寫的名稱：不看大小寫、全形半形與空白"""
+    return re.sub(r"\s", "", unicodedata.normalize("NFKC", words).casefold())
+
+
+def _read(text: str, names: _Names) -> Optional[List[Tuple[Sequence[str], Headcount]]]:
+    """從頭認一個一個的聲部與人數；認不得時為 None。聲部名稱裡也有頓號、數字，所以從最長的試起，後面認不下去就換短一點的"""
     text = re.sub(rf"^(?:{_SEPARATOR})+|\s+$", "", text)
     if not text:
         return []
-    for pattern, part_ids in known:
-        name = pattern.match(text)
-        value = _VALUE.match(text, name.end()) if name else None
-        if value is None:
+    for value in reversed(list(_VALUE.finditer(text))):
+        part_ids = names.find(text[:value.start()].strip().rstrip(":= "))
+        if not part_ids:
             continue
         try:
             count = Headcount(0) if value["unused"] else Headcount.parse(value["count"].replace("人", ""))
         except ValueError:
             continue
-        rest = _read(text[value.end():], known)
+        rest = _read(text[value.end():], names)
         if rest is not None:
             return [(part_ids, count), *rest]
     return None

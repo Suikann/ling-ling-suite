@@ -19,7 +19,9 @@ sys.path.insert(0, SRC)
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QLineEdit, QWidget
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PIECES
+from core.catalog_constants import (
+    SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+)
 from core.catalog_drive_names import drive_names
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_scores import score_place, wanted_scores
@@ -175,6 +177,42 @@ class TestEnglishEverywhere(ElsewhereWindowTestCase):
         self.click(window, "選是哪一種")
         self.click_words(window, "譜庫已經有同名的", "用這台電腦的譜")
         self.look_at("兩首同名的", "Pipa")
+
+    def test_the_headcount_of_a_concert(self):
+        """演出：一首在這場的每個聲部；試算表的「演出」頁上寫的，與人照中文、縮寫打的；別台電腦改的"""
+        window, core = self.window, self.core
+        concert = core.add_concert("夏季公演", "2027-07-17", "中山堂")
+        core.add_to_program(concert, [(self.opened, "")])
+        row, = core.view.concerts.concert(concert).rows
+        window.go(Place.PERFORMANCES)
+        self.click_words(window, "場次清單", "夏季公演")
+        self.look_at("這場人數", "Bangdi", "Soprano Suona I", "Keyed Alto Suona", "Traditional Alto Suona", "Double Bass")
+        ids = {voice.name: voice.part_id for voice in core.view.concerts.stage(row.id).voices}
+        core.set_stage_headcount(row.id, ids["Bangdi"], Headcount(0))
+        core.set_stage_headcount(row.id, ids["Erhu II"], Headcount(8))
+        self.pass_time(70)
+
+        def counted() -> str:
+            """頁上這一場的這場人數"""
+            header, *rows = self.sheets.rows(SHEET_PERFORMANCES_PAGE)
+            return next(each for each in rows if row.id in each)[header.index("這場人數")]
+        self.assertEqual(counted(), "Bangdi 不用、Erhu II 8")
+        number = next(number for number, each in enumerate(self.sheets.rows(SHEET_PERFORMANCES_PAGE), start=1) if row.id in each)
+        self.sheets.set_cell(
+            SHEET_PERFORMANCES_PAGE, self.sheets.cell_of(SHEET_PERFORMANCES_PAGE, "這場人數", number), "梆笛 3、高嗩1 不用、中音嗩吶 2",
+        )
+        self.sheets.touch()
+        core.look()
+        self.pass_time(70)
+        self.assertEqual(counted(), "Bangdi 3、Soprano Suona I 不用、Keyed Alto Suona 2")
+        self.other.look()
+        self.pass_time(70)
+        self.other.set_stage_headcount(row.id, ids["Pipa"], Headcount(4))
+        self.pass_time(70)
+        core.look()
+        self.pass_time(70)
+        window._open_elsewhere()
+        self.look_at("別處改的這場人數", "Bangdi", "Pipa")
 
     def test_a_name_changed_elsewhere(self):
         """別處改的：聲部原本叫什麼、現在叫什麼"""

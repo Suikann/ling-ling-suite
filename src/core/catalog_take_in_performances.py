@@ -267,7 +267,7 @@ def _take_headcounts(turn: Turn, groups: Groups, other_voices: Collection[str]) 
                 part_id: count for part_id, count in content.stage_headcounts.get(performance.id, {}).items() if part_id not in shown
             }
             try:
-                chosen = read_headcounts(str(typed[performance.id].value), voices)
+                chosen = read_headcounts(str(typed[performance.id].value), voices, content.book)
                 put_stage_headcounts(turn.edits, performance.id, {**unseen, **chosen})
             except ValueError:
                 turn.refuse(typed[performance.id])
@@ -351,7 +351,7 @@ def _register_performances(turn: Turn, titles: Titles, rows: Sequence[NewRow]) -
     for performance in content.performances if content else ():
         if performance.id in counted:
             try:
-                chosen = read_headcounts(counted[performance.id], content.stage_voices(performance))
+                chosen = read_headcounts(counted[performance.id], content.stage_voices(performance), content.book)
                 put_stage_headcounts(turn.edits, performance.id, chosen)
             except ValueError:
                 registered[performance.id][1]["headcount"] = ""

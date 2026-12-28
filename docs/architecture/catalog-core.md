@@ -523,7 +523,7 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 
 ## 演出
 
-一場是場次工作表的一列，它演的每一首（或一個樂章）是演出紀錄的一列，這場人數工作表寫跟樂譜不同的。改的規則在 `core/concerts.py`，核心的方法在 `services/concert_actions.py`，看的是 `CatalogView.concerts`（`core/concert_view.py` 的 `ConcertsView`）：場次清單、一場的曲目單、一首在這場的聲部與人數、一首排進過哪幾場（`played`）。
+一場是場次工作表的一列，它演的每一首（或一個樂章）是演出紀錄的一列，這場人數工作表寫跟樂譜不同的。改的規則在 `core/concerts.py`，核心的方法在 `services/concert_actions.py`，看的是 `CatalogView.concerts`（`core/concert_view.py` 的 `ConcertsView`）：場次清單、一場的曲目單、一首在這場的聲部與人數（名稱經 `VoiceWords`）、一首排進過哪幾場（`played`）。
 
 - **一項**：同一首、同一個版本（沒寫的看使用中的）連著演的樂章合成一項，不另外存，只看先後（`core/program.py` 的 `items_of`），所以拆開是兩項，連起來又是一項。同一個樂章再演一次（安可）另起一項
 - **指揮與獨奏**一項各一個，每一列都寫。換了先後而連起來時只補空白的；兩邊寫了不同的人就還是兩項，拖一首經過中間時不會把另一項寫的蓋掉

@@ -72,6 +72,11 @@ def split_numbers(name: str) -> Numbered:
     return Numbered(words, numbers, is_glued, "" if numbers else as_typed, as_typed if numbers and pairs else "", is_split, next(iter(pairs), None))
 
 
+def ending_of(name: str) -> str:
+    """結尾的編號，連同前面的空白：「二胡 II」是「 II」；沒有編號時是空字串。名稱放不下時留著它，才分得出第一部與第二部"""
+    return name[len(split_numbers(name).words):]
+
+
 def _numbers_in(typed: str) -> Tuple[int, ...]:
     """幾個編號各是多少，範圍「1-3」是 1、2、3；範圍看不懂（1-1、3~1、1-2 接著 1-3、超過十）時是空的
 

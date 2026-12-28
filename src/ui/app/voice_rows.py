@@ -26,7 +26,7 @@ from core.locale import phrase, t, written
 from core.models import Headcount
 from core.sections import section_label
 from core.voice_edits import may_go_to, typed_headcount
-from core.voice_spelling import split_numbers
+from core.voice_spelling import ending_of
 from ui.app import look
 from ui.app.edited_rows import REMOVES, EditedPainter, EditedRows, Gap, Understood
 from ui.app.parts import Field, Words, beside, suggest_voices
@@ -133,7 +133,7 @@ class _VoicePainter(EditedPainter):
         words = written(voice_words(data))
         texts.append(Drawn(
             words, name, color, weight=QFont.Medium, short=True, pad=look.INLINE_PAD, **field,
-            kept=words[len(split_numbers(words).words):],  # 第一部與第二部窄的時候也要分得出來
+            kept=ending_of(words),  # 第一部與第二部窄的時候也要分得出來
         ))
         texts += reversed(marks)
         if is_voice and (state.chosen or state.lit):

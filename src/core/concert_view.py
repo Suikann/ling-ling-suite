@@ -11,7 +11,7 @@ CatalogView.concerts 交出來的；跟其他檢視一樣不會變，譜庫改�
     view.concerts.stage(concert.items[0].rows[0].id)    # 這首在這場的聲部與人數
     view.concerts.played(piece_id)                      # 這首排進過哪幾場
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from functools import cached_property
 from typing import TYPE_CHECKING, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -26,6 +26,7 @@ from core.catalog_models import (
 from core.catalog_rows import Rows, as_model, models_of
 from core.catalog_voices import EditionVoices
 from core.concerts import Pick
+from core.instrument_book import VoiceWords
 from core.models import Headcount
 from core.movement_names import movement_numeral, movement_title
 from core.program import Played, conductor_of, item_text, items_of, program_text, soloist_of
@@ -179,13 +180,15 @@ class PlayedAt:
 class ConcertsView:
     """某一刻的演出"""
 
-    def __init__(self, rows: Rows, composers: Sequence[Composer]):
+    def __init__(self, rows: Rows, composers: Sequence[Composer], locale: str):
         """
         Args:
             rows: 譜庫的內容
             composers: 作曲家
+            locale: 譜庫目錄的欄位語言
         """
         self._rows, self._composers = rows, composers
+        self._words = VoiceWords(rows, locale)
         found = [_entry(as_model(row, Concert)) for row in rows[SHEET_CONCERTS].values()]
         dated = sorted((entry for entry in found if entry.day), key=lambda entry: entry.day, reverse=True)
         # 新的在上；沒有日期的在最後
@@ -272,10 +275,13 @@ class ConcertsView:
         return chosen_headcounts(models_of(self._rows[SHEET_CONCERT_HEADCOUNTS].values(), ConcertHeadcount))
 
     def _voices(self, row: ProgramRow) -> Tuple[StageVoice, ...]:
-        """一首在這場的聲部"""
+        """一首在這場的聲部，名稱照譜庫選的語言寫"""
         if not row.edition_id:
             return ()
-        parts = models_of((each for each in self._rows[SHEET_PARTS].values() if each["edition_id"] == row.edition_id), Part)
+        parts = [
+            replace(as_model(each, Part), instrument_name=self._words.of(each)) for each in self._rows[SHEET_PARTS].values()
+            if each["edition_id"] == row.edition_id
+        ]
         movements = models_of((each for each in self._rows[SHEET_MOVEMENTS].values() if each["piece_id"] == row.piece_id), Movement)
         voices = EditionVoices(list(enumerate(parts, start=1)), movements)
         return stage_voices(voices, row.edition_id, row.movement_id, self._chosen.get(row.id, {}))
