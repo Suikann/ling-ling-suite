@@ -18,6 +18,7 @@ receive 會卡住呼叫它的執行緒直到結束，介面要在背景執行緒
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import TCPServer
 from typing import Callable, Dict, Optional
 from urllib.parse import parse_qs, urlsplit
 
@@ -53,6 +54,11 @@ class _CallbackServer(HTTPServer):
     """只在 127.0.0.1 收回呼的本機伺服器；收到的第一個回呼的 query 參數記在 params"""
 
     params: Optional[Dict[str, str]] = None
+
+    def server_bind(self):
+        """不查自己叫什麼名稱：HTTPServer 會反查 127.0.0.1，Windows 上第一次常要等好幾秒，這時瀏覽器還沒開"""
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class _CallbackHandler(BaseHTTPRequestHandler):

@@ -9,6 +9,7 @@ import os
 import sys
 import time
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlencode
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
@@ -44,6 +45,15 @@ class TestReceive(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual(params, {"error": "access_denied", "state": "s1"})
         self.assertIn("登入沒有完成", self.browser.pages[0])
+
+
+    def test_the_browser_opens_without_looking_up_names(self):
+        """反查 127.0.0.1 在 Windows 上第一次常要好幾秒，按了登入卻什麼都沒發生"""
+        with patch("socket.getfqdn", side_effect=AssertionError("反查名稱")), \
+                patch("socket.gethostbyaddr", side_effect=AssertionError("反查名稱")):
+            params = LocalCallback(self.browser).receive(provider_url)
+        self.browser.finish()
+        self.assertEqual(params["code"], "auth-code")
 
 
 class TestEnding(unittest.TestCase):
