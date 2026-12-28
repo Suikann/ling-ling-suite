@@ -168,6 +168,19 @@ class TestHere(ThrownCase, CoreTestCase):
         self.assertEqual({entry.title for entry in self.core.view.pieces}, {self.piece.title, "望春風", "春天組曲"})
         self.assertIsNotNone(self.core.view.piece(made))
 
+    def test_it_comes_back_after_what_was_made_in_the_same_step_changed_again(self):
+        """同上，另外加的那一首後來又放上譜：刪掉的那一首還列著，也真的拿得回來"""
+        with self.core.one_step():
+            made = self.core.create_piece("望春風")
+            self.core.remove_piece(self.piece.id)
+        self.core.undo()
+        self.core.redo()
+        self.core.add_voice(made, "", "梆笛")
+        entry = next(entry for entry in self.core.thrown if entry.piece_id == self.piece.id)
+        self.assertEqual(self.core.take_back(entry.mark).title, "")
+        self.assertEqual({entry.title for entry in self.core.view.pieces}, {self.piece.title, "望春風"})
+        self.assertEqual([voice.name for voice in self.core.view.piece(made).voices], ["梆笛"])
+
     def test_the_only_edition_is_not_deleted_alone(self):
         with self.assertRaises(ValueError):
             self.core.remove_edition(list(self.core._state.rows[SHEET_EDITIONS])[0])

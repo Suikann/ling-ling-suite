@@ -84,7 +84,7 @@
 
 ## 改
 
-每個操作是一個 `plan(edits)`：看著現在的內容，把改動放進 `SheetEdits`（`core/catalog_edits.py`），經 `CatalogCore._change` 一次套用、一次寫下、通知一次；改完跟原本一樣時不寫也不通知。大的譜庫改一格也不頓（三百首、每首二十五個聲部不到 50 毫秒，再一次放一百首進來，復原不到 200 毫秒，`tests/test_catalog_speed.py`）：沒有改到的列沿用原本的物件，`CatalogView` 沿用沒動到的曲目、`Writer` 沿用沒動到的列寫好的文字，都以「是不是同一個物件」認，所以換內容時不要把沒改的列另外抄一份。
+每個操作是一個 `plan(edits)`：看著現在的內容，把改動放進 `SheetEdits`（`core/catalog_edits.py`），經 `CatalogCore._change` 一次套用、一次寫下、通知一次；改完跟原本一樣時不寫也不通知。大的譜庫改一格也不頓（三百首、每首二十五個聲部不到 50 毫秒，再一次放一百首進來，復原不到 200 毫秒，`tests/test_catalog_speed.py`）：沒有改到的列沿用原本的物件，`CatalogView` 沿用沒動到的曲目、`Writer` 沿用沒動到的列寫好的文字，都以「是不是同一個物件」認，所以換內容時不要把沒改的列另外抄一份。一次不見好幾件時，「刪掉和換掉的」每一件的那一步一起比（`core/catalog_undo.py` 的 `steps_removing`），整份只看一遍。
 
 會換掉內容的只有六處（名稱以外的都經 `_put_in_place` 寫下、換上，轉到一半的譜在那裡看）：`_change`（與它的內裡 `_apply`：直接交出改好的列，拿回來用它）、復原與重做的 `_travel`、泠靈自己填的 `_fill`、跟 Google 上的合好之後（與抄到新的內容時）的 `_keep_read`、合之前把兩台各加的總譜那一列換成同一列的 `_reconciled`，與只記名稱的 `call_it`。前三處換了之後都經 `_look_over`，要抄的、要傳的、還有幾處沒送才跟得上。規則寫成吃 `SheetEdits` 的函式放在 `core/`，寫進這台電腦與收進試算表的共用一份。
 
