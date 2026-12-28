@@ -67,6 +67,7 @@ class OldLibraryPage(QWidget):
         self._unread: List[Unread] = []
         self._reading: Optional[OldReading] = None    # 拿著解開的壓縮檔
         self._task: Optional[BackgroundTask] = None   # 正在讀
+        self._ended: Optional[Exception] = None       # 為什麼沒有讀完：停下來、資料夾不見了；讀完了是 None
         self._progress, self._skipped = Progress(0, 0), 0
         self._aside = ""                              # 上方說著什麼：正在讀（_ASIDE_READING）、讀好了（_ASIDE_READ）
         self._placed: Set[str] = set()                # 從這一頁放進去的曲目
@@ -148,8 +149,7 @@ class OldLibraryPage(QWidget):
     def change_catalog(self):
         """換了一個譜庫：放過了哪些不一樣了，同一個資料夾重新讀一次；改過的照舊，選過跟哪一首同名的不算了"""
         if self.is_open:
-            for piece in self._library.pieces:
-                piece.forget_choices()
+            self._library.forget_choices()
             self.read(self._folder, self._library)
 
     def _let_go(self):
@@ -159,7 +159,7 @@ class OldLibraryPage(QWidget):
             self._task = None
         if self._reading is not None:
             self._reading.close()
-        self._folder, self._reading = "", None
+        self._folder, self._reading, self._ended = "", None, None
         self._library, self._verdicts, self._unread, self._placed = OldLibrary(), [], [], set()
         self._progress, self._skipped = Progress(0, 0), 0
         self._later.stop()
@@ -190,10 +190,10 @@ class OldLibraryPage(QWidget):
 
     def _settle(self, error: Optional[Exception]):
         """讀完了、停下來，或讀不下去"""
-        self._task = None
+        self._task, self._ended = None, error
         words = None
         if isinstance(error, FolderGone):
-            words = phrase("old.gone", name=self._reading.name)
+            words = phrase("old.gone" if self._library.pieces else "old.gone.empty", name=self._reading.name)
         elif error is not None and not isinstance(error, Stopped):
             words = phrase("old.failed", error=why_not_stored(error) if isinstance(error, OSError) else str(error))
         folder = self._folder
@@ -255,10 +255,14 @@ class OldLibraryPage(QWidget):
             return phrase("old.stopped", count=total - done)
         if self._skipped and total:
             return phrase("old.skipped", count=self._skipped)
-        return "" if total or self._unread else phrase("old.empty")
+        if total or self._unread:
+            return ""
+        if self._ended is not None:  # 沒有讀完，說不得沒有譜
+            return phrase("old.stopped.finding" if isinstance(self._ended, Stopped) else "old.nothing_read")
+        return phrase("old.empty")
 
     def _tell_aside(self):
-        """人在別頁時在上方說讀到第幾首；讀好了說一聲，去看過或先不理就收走"""
+        """人在別頁時在上方說讀到第幾首；讀好了、停下來了說一聲，去看過或先不理就收走。讀不下去的 _settle 說過了"""
         total = len(self._library.plans)
         if self.isVisible() or not self.is_open:
             self._window.set_notice(_ASIDE, None)
@@ -273,9 +277,13 @@ class OldLibraryPage(QWidget):
                 (phrase("old.see"), self.returned.emit), (phrase("old.stop"), self.stop_reading),
             )))
         elif self._aside == _ASIDE_READING:
-            self._aside = _ASIDE_READ
             self._window.set_notice(_ASIDE, None)  # 按鈕不一樣了，換一條新的
-            words = phrase("old.read", count=len(self._library.pieces))
+            if self._ended is not None and not isinstance(self._ended, Stopped):
+                self._aside = ""
+                return
+            self._aside = _ASIDE_READ
+            is_stopped = self._ended is not None and (len(self._library.pieces) < total or not total)
+            words = self._count_words() if is_stopped else phrase("old.read", count=len(self._library.pieces))
             self._window.set_notice(_ASIDE, Notice(words, ((phrase("old.see"), self.returned.emit),)))
 
     # --- 人的操作 ---

@@ -456,6 +456,77 @@ class TestTakingWhatItCan(OldCase):
         self.assertEqual([each.movement for each in found["湖畔組曲"].piece.batch.drafts], ["第一樂章 晨"])
         self.assertEqual(len(found["月夜"].piece.files), 2)
 
+    def test_what_was_changed_waits_until_it_can_be_read_again(self):
+        """中間幾次整個資料夾不在、少了一首、少了一份檔、少了一個樂章，之後讀到了照舊：拿掉的勾、曲名、版本、不要的檔與樂章"""
+        folder = self.old(
+            "月夜/二胡.pdf", "漁歌/二胡.pdf", "漁歌/梆笛.pdf", "破浪/二胡.pdf", "破浪/高胡.pdf", "山歌/舊版/二胡.pdf", "山歌/新版/二胡.pdf",
+            "湖畔組曲/第一樂章/梆笛.pdf", "湖畔組曲/第二樂章/梆笛.pdf", "湖畔組曲/第三樂章/梆笛.pdf",
+        )
+
+        def again(before: OldLibrary) -> OldLibrary:
+            """再讀一次；資料夾可能不在"""
+            library, reading = OldLibrary(before=before), self.core.read_old(folder)
+            self.addCleanup(reading.close)
+            try:
+                reading.read(Watch(), lambda step: library.plan(step.plans) if isinstance(step, Found) else library.add(step))
+            except FolderGone:
+                self.assertEqual(library.pieces, [])
+            for piece in library.pieces:
+                piece.gather(self.core.known)
+            return library
+
+        def without(names, before: OldLibrary) -> OldLibrary:
+            """這幾樣讀不到的時候再讀一次，讀完放回來"""
+            aside = [(os.path.normpath(os.path.join(folder, name)), os.path.join(self.outside, f"拿開{place}")) for place, name in enumerate(names)]
+            for path, away in aside:
+                os.rename(path, away)
+            library = again(before)
+            for path, away in aside:
+                os.rename(away, path)
+            return library
+        library = self.read(folder)
+        pieces = {piece.plan.place[-1]: piece for piece in library.pieces}
+        library.check(pieces["漁歌"].key, False)
+        draft, = pieces["破浪"].batch.drafts
+        draft.title = "乘風破浪"
+        draft.set_kind(next(file for file in draft.files if file.voice == "二胡"), FileKind.SKIP)
+        pieces["舊版"].batch.drafts[0].about.choice = Choice(name="手抄")
+        suite = pieces["湖畔組曲"]
+        suite.put_aside([suite.drafts[0]])
+        suite.batch.drafts[-1].movement = "第三樂章 夜"
+        library = without([""], library)
+        library = without(["漁歌/二胡.pdf", "破浪/二胡.pdf", "湖畔組曲/第一樂章", "山歌"], library)
+        shown = {piece.plan.place[-1]: library.is_checked(piece.key) for piece in library.pieces}
+        self.assertEqual(shown, {"月夜": True, "漁歌": False, "破浪": True, "湖畔組曲": True})
+        library = without(["漁歌", "破浪", "湖畔組曲"], library)
+        library = again(library)
+        pieces = {piece.plan.place[-1]: piece for piece in library.pieces}
+        self.assertEqual({name: library.is_checked(piece.key) for name, piece in pieces.items()}, {
+            "月夜": True, "漁歌": False, "破浪": True, "舊版": True, "新版": True, "湖畔組曲": True})
+        self.assertEqual(pieces["破浪"].title, "乘風破浪")
+        self.assertEqual({file.name: file.kind for file in pieces["破浪"].files}, {"二胡.pdf": FileKind.SKIP, "高胡.pdf": FileKind.PART})
+        self.assertEqual([pieces[name].batch.drafts[0].about.choice.name for name in ("舊版", "新版")], ["手抄", "新版"])
+        self.assertEqual([draft.movement for draft in pieces["湖畔組曲"].batch.drafts], ["Ⅱ", "第三樂章 夜"])
+
+    def test_unchecking_everything_counts_for_what_comes_back(self):
+        """有一首這次讀不到的時候按了全不勾：它回來時也沒有勾；沒有拿掉過的才照樣勾好"""
+        folder = self.old("月夜/二胡.pdf", "漁歌/二胡.pdf")
+        library = self.read(folder)
+        away = os.path.join(self.outside, "拿開")
+        os.rename(os.path.join(folder, "漁歌"), away)
+        for on in (True, False):
+            with self.subTest(on=on):
+                now = OldLibrary(before=library)
+                reading = self.core.read_old(folder)
+                reading.read(Watch(), lambda step: now.plan(step.plans) if isinstance(step, Found) else now.add(step))
+                now.check_all(on)
+                back = OldLibrary(before=now)
+                os.rename(away, os.path.join(folder, "漁歌"))
+                reading.read(Watch(), lambda step: back.plan(step.plans) if isinstance(step, Found) else back.add(step))
+                reading.close()
+                os.rename(os.path.join(folder, "漁歌"), away)
+                self.assertEqual({piece.title: back.is_checked(piece.key) for piece in back.pieces}, {"月夜": on, "漁歌": on})
+
     def test_one_the_catalog_got_meanwhile_does_not_stop_the_others(self):
         """按下匯入的時候譜庫剛好多了同名的一首：那一首沒有放，也沒有改到它"""
         library = self.read(self.old("月夜/二胡.pdf", "山歌/二胡.pdf"))

@@ -130,6 +130,8 @@ class OldPiece:
         self.plan, self.batch, self.drafts = plan, batch, tuple(batch.drafts)
         self.failure: Optional[Exception] = None
         self._aside: Tuple[ImportDraft, ...] = ()  # 人說不要的樂章
+        self._missing: Tuple[ImportDraft, ...] = ()  # 之前讀到、這次讀不到的樂章，連同少了人改過的檔的；_missing_aside 是其中說了不要的
+        self._missing_aside: Tuple[ImportDraft, ...] = ()
         if plan.version:  # 曲名後面連著的版本拿掉，選「另一個版本」時名稱先填好
             for about in {id(draft.about): draft.about for draft in self.drafts}.values():
                 about.title, about.form, about.choice = plan.wanted.title, plan.wanted.form, Choice(name=plan.version)
@@ -190,14 +192,20 @@ class OldPiece:
         self._aside = tuple(draft for draft in self._aside if draft not in drafts)
 
     def adopt(self, old: "OldPiece") -> None:
-        """同一個資料夾又讀了一次：上一次改過的、說過不要的都照舊"""
-        found = self.batch.adopt(old.batch, self.drafts, old.drafts)
-        if len(found) == len(old.drafts):
-            self._aside = tuple(draft for draft, past in zip(found, old.drafts) if past in old._aside)
+        """同一個資料夾又讀了一次：之前改過的、說過不要的都照舊；這次讀不到的樂章與檔記著，之後讀到了再照舊"""
+        before = (*(draft for draft in old._missing if draft not in old.drafts), *old.drafts)
+        aside = {id(draft) for draft in (*old._aside, *old._missing_aside)}
+        found = {id(past): draft for past, draft in self.batch.adopt(old.batch, self.drafts, before)}
+        latest = {id(found[id(past)]): past for past in before if id(past) in found}  # 對到同一個的，後面的才是上一次的
+        self._aside = tuple(draft for draft in self.drafts if id(draft) in latest and id(latest[id(draft)]) in aside)
+        here = {file.file.key for draft in self.drafts for file in draft.files}
+        self._missing = tuple(past for past in before if id(past) not in found or any(
+            file.is_decided and file.file.key not in here for file in past.files))
+        self._missing_aside = tuple(past for past in self._missing if id(past) in aside)
 
     def forget_choices(self) -> None:
         """換了一個譜庫：選過跟哪一首同名的不算了，版本叫什麼留著"""
-        for draft in self.drafts:
+        for draft in (*self.drafts, *self._missing):
             choice = draft.about.choice
             draft.about.choice = Choice(name=choice.name, old_name=choice.old_name)
 
@@ -243,6 +251,20 @@ class Verdict:
         return [[draft.chosen(answer)] for draft, answer in zip(batch.drafts, self.answers)]
 
 
+@dataclass
+class _Past:
+    """之前讀到的一首，這次還沒讀到
+
+    Attributes:
+        piece: 那時的，改過的都在上面
+        is_checked: 那時勾著
+        is_taken: 這次讀到了，改過的交給新的那一首了
+    """
+    piece: OldPiece
+    is_checked: bool
+    is_taken: bool = False
+
+
 class OldLibrary:
     """搬舊的譜庫的那一張清單"""
 
@@ -250,9 +272,12 @@ class OldLibrary:
         """
         Args:
             plans: 找到的每一首（planned）；還不知道時是空的，之後以 plan 給
-            before: 同一個資料夾上一次讀的：拿掉的勾、改過的都照舊
+            before: 同一個資料夾上一次讀的：拿掉的勾、改過的都照舊，更早讀到、上一次讀不到的也是
         """
-        self._before = before
+        self._pasts = [
+            *(replace(past) for past in before._pasts if not past.is_taken),
+            *(_Past(piece, before.is_checked(piece.key)) for piece in before.pieces),
+        ] if before is not None else []
         self.plan(plans)
         self.pieces: List[OldPiece] = []
         self._unchecked: Set[str] = set()
@@ -269,11 +294,27 @@ class OldLibrary:
     def add(self, piece: OldPiece) -> None:
         """讀好了一首"""
         self.pieces.append(piece)
-        old = self._before.piece(piece.key) if self._before is not None else None
-        if old is not None:
-            piece.adopt(old)
-        if not self._checks_new if old is None else not self._before.is_checked(piece.key):
+        past = self._past_of(piece)
+        if past is not None and not past.is_taken:
+            piece.adopt(past.piece)
+            past.is_taken = True
+        if not (self._checks_new if past is None else past.is_checked):
             self._unchecked.add(piece.key)
+
+    def _past_of(self, piece: OldPiece) -> Optional[_Past]:
+        """之前讀到的哪一首；第一份檔換了的（多一份、少一份）看有沒有同一份檔。沒有時為 None"""
+        found = next((past for past in self._pasts if past.piece.key == piece.key), None)
+        if found is not None or not self._pasts:
+            return found
+        files = {file.file.key for draft in piece.drafts for file in draft.files}
+        return next((
+            past for past in reversed(self._pasts) if any(file.file.key in files for draft in past.piece.drafts for file in draft.files)
+        ), None)
+
+    def forget_choices(self) -> None:
+        """換了一個譜庫（OldPiece.forget_choices），連同這次還沒讀到的"""
+        for piece in (*self.pieces, *(past.piece for past in self._pasts)):
+            piece.forget_choices()
 
     def follow(self, book: InstrumentBook) -> None:
         """每一首的聲部照現在的樂器對照認：讀好之後才改全名、多一個寫法、換語言的也算"""
@@ -303,6 +344,8 @@ class OldLibrary:
             going: 正在匯入的，不動
         """
         self._checks_new = on
+        for past in self._pasts:  # 全勾不算拿掉過的，清單上看不到它
+            past.is_checked = past.is_checked and on
         self._unchecked = {
             piece.key for piece in self.pieces if (piece.key in self._unchecked if piece.key in going else not on)
         }

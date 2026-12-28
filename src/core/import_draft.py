@@ -521,31 +521,31 @@ class ImportBatch:
             draft.composer = draft.composer or composer
             draft.movement = (draft.movement or folder) if on else "" if draft.movement == folder else draft.movement
 
-    def adopt(self, old: "ImportBatch", drafts: Sequence[ImportDraft], before: Sequence[ImportDraft]) -> List[ImportDraft]:
+    def adopt(self, old: "ImportBatch", drafts: Sequence[ImportDraft], before: Sequence[ImportDraft]) -> List[Tuple[ImportDraft, ImportDraft]]:
         """同一批檔又讀了一次：人改過的（是不是一套、曲名、作曲家、選了什麼、樂章，每一份是什麼）都照舊
 
         Args:
             old: 上一次讀的
             drafts: 這次讀到的每一首
-            before: 上一次讀到的每一首，連同已經不在 old 裡的
+            before: 上一次讀到的每一首，連同已經不在 old 裡的；更早讀到、上一次讀不到的在前面，後面的蓋過它
 
         Returns:
-            before 的每一首現在是哪一首；檔都不在了的不在裡面
+            before 的每一首現在是哪一首：（那時的，現在的）；檔都不在了的不在裡面
         """
         here = {file.file.key: (draft, file) for draft in drafts for file in draft.files}
-        whole = old._whole, old._own
         found = []
         for past in before:
+            self._own[id(past)] = old._own[id(past)]  # 這次讀不到的，下次讀到了還要用
             draft = next((here[file.file.key][0] for file in past.files if file.file.key in here), None)
             if draft is None:
                 continue
-            found.append(draft)
-            self._own[id(draft)], draft.about, draft.movement = whole[1][id(past)], past.about, past.movement
+            found.append((past, draft))
+            self._own[id(draft)], draft.about, draft.movement = old._own[id(past)], past.about, past.movement
             for file in past.files:
                 now = here.get(file.file.key, (None, None))[1]
                 if now is not None and file.is_decided:
                     now.kind, now.voice, now.certain, now.is_decided = file.kind, file.voice, file.certain, True
-        self._whole, self.is_suite, self.is_decided = whole[0], old.is_suite, old.is_decided
+        self._whole, self.is_suite, self.is_decided = old._whole, old.is_suite, old.is_decided
         return found
 
     def remove(self, draft: ImportDraft) -> None:

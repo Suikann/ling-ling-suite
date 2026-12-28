@@ -272,6 +272,29 @@ class TestMovingIn(OldLibraryCase):
         self.wait_read(window)
         self.assertEqual(self.listed(window)[0], ["認得出來的　3 首"])
 
+    def test_not_finished_is_not_said_to_be_finished_elsewhere(self):
+        """人在別頁時資料夾不見了、停下來：上方不說成讀好了"""
+        slow = self.slowly()
+        folder = self.old("月夜/二胡.pdf", "山歌/二胡.pdf", "漁歌/二胡.pdf")
+        window = self.start(folder)
+        self.wait_for(lambda: "讀了 0／3 首" in self.words_on(window), "開始讀")
+        window.go(Place.SETTINGS)
+        slow.let(1)
+        self.wait_for(lambda: "正在讀舊的譜庫，讀了 1／3 首" in self.words_on(window), "讀好一首")
+        self.click(window, "停下來")
+        self.assertIn("停下來了，還有 2 首沒有讀", self.words_on(window))
+        self.click(window, "去看")
+        self.click(window, "關閉")
+        self.start(folder, window)
+        self.wait_for(lambda: "讀了 0／3 首" in self.words_on(window), "開始讀")
+        window.go(Place.SETTINGS)
+        os.rename(folder, folder + "拔掉了")
+        slow.finish()
+        self.wait_read(window)
+        words = self.words_on(window)
+        self.assertTrue([each for each in words if "「舊譜庫」不見了" in each], words)
+        self.assertFalse([each for each in words if "讀好了" in each], words)
+
     def test_empty_folder_and_what_was_not_read(self):
         """沒有譜的資料夾說一聲；讀不到的自成一段"""
         window = self.opened("說明.txt")
@@ -447,6 +470,55 @@ class TestWhileBusy(OldLibraryCase):
         self.assertEqual({title: box for title, box in self.checks(window).items() if "首" not in title}, {"山歌": "勾著", "漁歌": "沒有勾"})
         self.accept_all(window, 1)
         self.assertEqual(self.titles(), ["乘風破浪", "山歌", "月夜"])
+
+    def test_reading_again_before_the_folder_is_back(self):
+        """隨身碟拔掉，還沒插回去就按「再讀一次」，按幾次都一樣：說的跟看到的一致，插回去之後改過的都還在"""
+        folder = self.old("月夜/二胡.pdf", "山歌/二胡.pdf", "漁歌/二胡.pdf", "破浪/二胡.pdf")
+        window = self.start(folder)
+        self.wait_read(window)
+        self.click_words(window, LIST, "漁歌")
+        self.click_words(window, LIST, "破浪", LOOK)
+        self.wait_for_import_page(window)
+        self.field(window, "曲名").selectAll()
+        self.type_words(self.field(window, "曲名"), "乘風破浪")
+        self.click(window, BACK)
+        os.rename(folder, folder + "拔掉了")
+        self.accept_all(window, 3)
+        for _time in range(2):
+            self.click(window, "再讀一次")
+            self.wait_read(window)
+            words = self.words_on(window)
+            self.assertEqual(self.listed(window), [])
+            self.assertIn("「舊譜庫」不見了。接回去再讀一次", words)
+            self.assertIn("還沒讀到譜", words)
+            self.assertFalse([each for each in words if "讀好的還在" in each or "沒有譜" in each], words)
+        os.rename(folder + "拔掉了", folder)
+        self.click(window, "再讀一次")
+        self.wait_read(window)
+        self.assertEqual({title: box for title, box in self.checks(window).items() if "首" not in title}, {
+            "月夜": "勾著", "山歌": "勾著", "漁歌": "沒有勾", "乘風破浪": "勾著"})
+        self.accept_all(window, 3)
+        self.assertEqual(self.titles(), ["乘風破浪", "山歌", "月夜"])
+
+    def test_stopping_before_anything_is_found(self):
+        """還在找有哪幾首就停下來：不說成沒有譜"""
+        window = self.open_window()
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        listing = self.files.list_level
+
+        def slowly(folder):
+            """放行才列得出來"""
+            gate.wait(10)
+            return listing(folder)
+        with mock.patch.object(self.files, "list_level", slowly):
+            self.start(self.old("月夜/二胡.pdf"), window)
+            self.wait_for(lambda: "正在找有哪幾首" in self.words_on(window), "開始找")
+            self.click(window, "停下來")
+            words = self.words_on(window)
+            gate.set()
+        self.assertIn("停下來了，還沒找完", words)
+        self.assertNotIn("這個資料夾裡沒有譜", words)
 
     @unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, "擋不住自己讀")
     def test_no_permission_is_said_in_our_own_words(self):
