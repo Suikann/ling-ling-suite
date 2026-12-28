@@ -719,6 +719,44 @@ class TestAnotherComputer(ElsewhereWindowTestCase):
         self.pass_time(5)
         self.assertIsNone(self.core.view.concerts.concert(self.concert))
         self.assertIn(f"這場拿掉了「{self.titles[0].strip('《》')}」", " ".join(self.words_on(self.window)))
+        self.window._toast.hide()  # 時間到了
+        self.app.processEvents()
+        self.assertIn("「夏季公演」已經被別台電腦刪掉了", self.words_on(self.window))
+        self.window._toast.hide()
+        self.app.processEvents()
+        self.assertNotIn("「夏季公演」已經被別台電腦刪掉了", self.words_on(self.window))
+
+    def test_a_concert_gone_is_not_told_once_it_is_back_or_the_person_has_left(self):
+        for leaves in (True, False):
+            with self.subTest(leaves=leaves):
+                concert = self.core.add_concert("秋季公演", "2028-10-17", "中山堂")
+                self.core.add_to_program(concert, [(self.core.view.pieces[0].id, "")])
+                self.pass_time(120)
+                self.there.look()
+                self.pass_time(120)
+                self.click_words(self.window, "場次清單", "秋季公演")
+                self.core.set_concert(self.concert, venue=f"第 {leaves:d} 個場地")
+                self.window.say("改了場地", undoable=True)
+                self.there.remove_concert(concert)
+                self.pass_time(5)
+                self.core.look()
+                self.pass_time(5)
+                self.assertIn("改了場地", self.words_on(self.window))
+                self.assertIsNone(self.core.view.concerts.concert(concert))
+                if leaves:
+                    self.window.go(Place.CATALOG)
+                else:
+                    self.there.undo()
+                    self.pass_time(5)
+                    self.core.look()
+                    self.pass_time(5)
+                    self.assertIsNotNone(self.core.view.concerts.concert(concert))
+                self.window._toast.hide()
+                self.app.processEvents()
+                self.assertNotIn("已經被別台電腦刪掉了", " ".join(self.words_on(self.window)))
+                self.window.go(Place.PERFORMANCES)
+                self.app.processEvents()
+                self.assertNotIn("已經被別台電腦刪掉了", " ".join(self.words_on(self.window)))
 
     def test_the_first_movement_vanishing_keeps_what_is_half_typed_for_the_item(self):
         piece = next(piece for piece in self.core.view.pieces if len(piece.movements) > 1)

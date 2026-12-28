@@ -11,7 +11,7 @@
 """
 from datetime import timedelta
 from functools import partial
-from typing import Any, Callable, List, Optional, TYPE_CHECKING
+from typing import Any, Callable, List, Optional, Tuple, TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
@@ -62,6 +62,7 @@ class ConcertsPage(QWidget):
         self._turns = core.turns                   # 上次重寫時是第幾次改
         self._concert_id = ""                      # 打開的是哪一場；還沒有演出時為空字串
         self._opened_name: Words = ""              # 它叫什麼；被別台刪掉之後照樣說得出來
+        self._lost: Optional[Tuple[str, Words]] = None  # 打開的時候被別台刪掉、還沒跟人說的：哪一場，叫什麼
         self._order: List[str] = []                # 上次重寫時每一場的先後（編號）
         self._chosen: Optional[ProgramKey] = None  # 曲目單選到哪一列
         self._place = 0                            # 它是曲目單的第幾列，不在了就到這裡
@@ -118,10 +119,12 @@ class ConcertsPage(QWidget):
         self._order = order
         is_lost = bool(self._concert_id) and views.concert(self._concert_id) is None and not is_own
         if views.concert(self._concert_id) is None:
-            if is_lost and self.isVisible() and not self._window.is_offering:
-                self._window.say(phrase("concerts.gone.named", name=self._opened_name))
+            lost = self._concert_id, self._opened_name
             self._concert_id = views.entries[0].id if views.entries else ""
             self._chosen, self._is_picking = None, False
+            if is_lost and self.isVisible():
+                self._lost = lost
+                self.tell_lost()
         self._concerts.show_concerts(views.entries, self._concert_id)
         self._write()
         if is_own and is_moved:
@@ -130,6 +133,13 @@ class ConcertsPage(QWidget):
             self._program.settle()
         elif is_lost:
             self._program.lose()
+
+    def tell_lost(self):
+        """說打開的那一場被別台電腦刪掉了；下方正說著的那句附著「復原」時等它說完，由主視窗再叫一次。那時人不在這一頁、那一場又回來了就不說"""
+        if self._lost is not None and not self._window.is_offering:
+            (concert_id, name), self._lost = self._lost, None
+            if self.isVisible() and self._core.view.concerts.concert(concert_id) is None:
+                self._window.say(phrase("concerts.gone.named", name=name))
 
     def open_concert(self, concert_id: str):
         """打開一場，選到它的第一首"""

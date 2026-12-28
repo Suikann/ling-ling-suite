@@ -477,10 +477,13 @@ class AppWindow(QMainWindow):
         self._catalog.open_info(field)
 
     def _tell_aside(self):
-        """背後做了、要說一聲的：不必問就併成一首的，換了譜而連結換了的（登記的檔不能動，另外傳了一個）。下方正說著別的時等它說完，免得蓋掉「復原」"""
-        if self._toast.isVisible():
-            return
-        self._export.tell_done()
+        """背後做了、要說一聲的：打開的那一場被別台刪掉了，匯出寫好了，不必問就併成一首的，換了譜而連結換了的（登記的檔不能動，另外傳了一個）
+
+        下方正說著別的時等它說完，免得蓋掉「復原」。
+        """
+        for tell in (self._concerts.tell_lost, self._export.tell_done):
+            if not self._toast.isVisible():
+                tell()
         if self._toast.isVisible():
             return
         core = self._catalogs.core
