@@ -14,7 +14,7 @@ Google 上的譜庫跟這台電腦的這一份合在一起：兩邊各改了什�
     - 人數的三欄一起算
     - 登記的檔的三欄一起算，比的是內容（md5）；檔案 ID 與檔名是泠靈填的，兩邊都填了照 Google 的
     - 版本的資料夾是泠靈填的，也是兩邊都填了照 Google 的；樂章的子資料夾記在同一格，一個樂章一個樂章合（core/movement_folders.py），
-      這台電腦換了版本的資料夾時，Google 上記的那幾個跟著原本的資料夾不算數
+      這台電腦換了版本的資料夾時，Google 上記的那幾個跟著原本的資料夾不算數；版本的資料夾照 Google 的時，這台在自己那個裡面建的也不算數
     - 一處樂器表的順序整份算一格，樂章、曲目單與樂器對照也是：兩邊各加一列時兩列都在，兩邊都重排過才算改到同一格
     - 兩邊把兩種樂器改成同一個名稱，也算改到同一格：這台電腦的那一種叫它，或 Google 上的那一種叫它
     - 什麼時候、在哪裡改的（changed_at、changed_by）不比：這台電腦改了那一列而還沒送到的用自己的，其他照 Google
@@ -40,7 +40,7 @@ from core.catalog_owners import owner_columns
 from core.catalog_rows import Row, Rows
 from core.catalog_trees import drop_left_behind, kept_trees
 from core.voice_names import words_key
-from core.movement_folders import COLUMN as MOVEMENT_FOLDERS, merged_cell
+from core.movement_folders import COLUMN as MOVEMENT_FOLDERS, in_another_home, merged_cell
 
 _HEADCOUNT = ("headcount_min", "headcount_max", "headcount_open_ended")
 # 要一起換的欄；沒列的一欄一格
@@ -248,9 +248,12 @@ class _Rules:
                 kept[key] = merged_cell(before, here, there)
             elif here != before and (there == before or not there):
                 kept[key] = here
-        if MOVEMENT_FOLDERS in kept and "" != theirs.get("drive_folder_id", "") != kept["drive_folder_id"]:
-            # 這台電腦換了版本的資料夾（原本的不見了、被人搬走）：Google 上記的樂章的子資料夾都在原本那個裡面，不算數了
-            kept[MOVEMENT_FOLDERS] = mine.get(MOVEMENT_FOLDERS, "")
+        if MOVEMENT_FOLDERS in kept:
+            if "" != theirs.get("drive_folder_id", "") != kept["drive_folder_id"]:
+                # 這台電腦換了版本的資料夾（原本的不見了、被人搬走）：Google 上記的樂章的子資料夾都在原本那個裡面，不算數了
+                kept[MOVEMENT_FOLDERS] = mine.get(MOVEMENT_FOLDERS, "")
+            elif "" != mine.get("drive_folder_id", "") != kept["drive_folder_id"]:
+                kept[MOVEMENT_FOLDERS] = in_another_home(kept[MOVEMENT_FOLDERS], theirs.get(MOVEMENT_FOLDERS, ""))
         if self._register:
             unsettled += self._register_merged(old, mine, theirs, kept, seen)
         self._stamp(old, mine, theirs, kept)

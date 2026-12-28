@@ -323,6 +323,37 @@ class TestWhichFolder(RenamesTestCase):
             self.jobs.advance(120)
         self.assertEqual(self.google.sheets_requests - times, 2 * writes)
 
+    @staticmethod
+    def fail_for_now() -> None:
+        """Google 沒有照平常回應"""
+        raise CatalogError(CatalogErrorKind.OTHER, "500")
+
+    def test_a_movement_put_in_a_home_that_does_not_count_comes_over(self):
+        """這台剛加的一首已經登記了資料夾，那台還不知道，把整首改成樂章、又放了別的聲部：那台自己建的版本資料夾不算數，在那裡面替樂章建的也是，
+        譜都搬到登記的那一個，不會一個樂章分在兩個資料夾"""
+        self.google.drive.create_folder = lambda *_given: self.fail_for_now()
+        self.piece = self.import_into(self.core, self.folder("秋思", "01-秋思-梆笛.pdf"))
+        self.jobs.advance(60)
+        self.core.stop()
+        del self.google.drive.create_folder
+        self.assertEqual(self.row_of(SHEET_EDITIONS, piece_id=self.piece)["drive_folder_id"], "")
+        self.edition = self.row_of(SHEET_EDITIONS, piece_id=self.piece)["id"]
+        other = self.started("另一台")
+        self.core = self.started()
+        self.finish()
+        self.assertTrue(self.row_of(SHEET_EDITIONS, id=self.edition)["drive_folder_id"])
+        movement = other.set_info(self.piece, "", self.edition, InfoField.MOVEMENT, "秋夜")
+        for voice in ("二胡", "笙"):
+            part = other.add_voice(self.piece, movement, voice)
+            other.put_score(self.piece, movement, part, os.path.join(self.folder(voice, "a.pdf"), "a.pdf"))
+        self.jobs.advance(120)
+        self.agree(self.core, other)
+        self.assertEqual({os.path.dirname(path) for path in self.names()}, {"樂譜/秋思/秋夜"})
+        self.assertEqual(len({self.google.drive.file(file_id).parents[0] for file_id in self.paths()}), 1)
+        self.assert_in_place()
+        homes = [each.id for each in self.google.drive.everything() if each.is_folder and each.name == "秋思" and not each.trashed]
+        self.assertEqual(homes, [self.row_of(SHEET_EDITIONS, id=self.edition)["drive_folder_id"]], "沒有算數的那一個空了就丟")
+
     def test_two_folders_of_the_same_name_from_before_become_one(self):
         first, _second = self.with_movements("1", "2")
         self.put_score(first, "二胡")

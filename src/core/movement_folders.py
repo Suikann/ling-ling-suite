@@ -109,6 +109,21 @@ def merged_cell(old: str, mine: str, theirs: str) -> str:
     return as_cell(found)
 
 
+def in_another_home(cell: str, theirs: str) -> str:
+    """合好的一格（merged_cell），版本的資料夾照 Google 的、不是這台建的那一個時：只有這台記的子資料夾在這台建的那個裡面，不算數。記成裡面的
+    要搬過來，那個樂章之後在對的地方另外找或建一個
+
+    Args:
+        cell: 合好的
+        theirs: Google 上的
+    """
+    known = {each.folder_id for each in movement_folders({COLUMN: theirs}).values()} | {""}
+    return as_cell({
+        movement_id: each if each.folder_id in known else MovementFolder("", True, (each.folder_id, *each.others))
+        for movement_id, each in movement_folders({COLUMN: cell}).items()
+    })
+
+
 def live_folders(rows: Rows) -> Set[str]:
     """還在的樂章的每一個子資料夾"""
     return {
