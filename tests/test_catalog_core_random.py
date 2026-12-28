@@ -783,7 +783,7 @@ class Computer:
         unread = [each for each in self.core.elsewhere.unread if each.source and each.source.typed in self._case.nonsense.values()]
         if unread:
             item, text = self._chance.choice(unread), self._chance.choice((f"{step % 50 + 1}:30", f"看不懂{step}"))
-            self._case.retyped(item, text)
+            self._case.retyped(self, item, text)
             self.core.retype(item, text)
         return bool(unread)
 
@@ -1023,6 +1023,7 @@ class Round(GoogleCoreTestCase):
             found = merge(base, remote, tabs)
             if names:
                 self.live.note_same_row(names)
+                self.brought_back = {(sheet, names.get(row_id, row_id)): row for (sheet, row_id), row in self.brought_back.items()}
                 for computer in getattr(self, "computers", ()):
                     computer.note_same_row(names)
             return found
@@ -1524,9 +1525,13 @@ class Round(GoogleCoreTestCase):
             self.nonsense[rows[number]] = f"很久{step}"
             self.touch()
 
-    def retyped(self, item, text: str) -> None:
-        """人在泠靈裡重打了：什麼時候送到、送到時那一格是不是又改過說不準，之後不核對它"""
-        self.nonsense.pop(item.source.spot.row_id, None)
+    def retyped(self, computer: Computer, item, text: str) -> None:
+        """人在泠靈裡重打了：什麼時候送到、送到時那一格是不是又改過說不準，之後不核對它。看得懂的，換掉的是那一台看得到的時長"""
+        row_id = item.source.spot.row_id
+        self.nonsense.pop(row_id, None)
+        for duration_id, row in computer.rows[SHEET_DURATIONS].items() if ":" in text else ():
+            if row["piece_id"] == self.piece_of_row(row_id):
+                self.live.values.get((SHEET_DURATIONS, duration_id, "seconds"), set()).discard(row["seconds"])
 
     def note_what_goes_along(self, changes: Sequence[Changed], unread: Set[str]) -> None:
         """有人刪掉那一首：頁上那一格看不懂的跟著不見。列出來之後在泠靈裡改了時長的（連同樂章的，整首是加起來的），換成新的；還沒列出來就改的不能蓋掉
