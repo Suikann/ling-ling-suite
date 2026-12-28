@@ -5,6 +5,8 @@
 認得第幾樂章（第三樂章、樂章三、III、Ⅲ）、幾月（正月、三月、冬月、臘月）、春夏秋冬與宮商角徵羽，簡體也認得。編號怎麼寫照
 core/movement_names.py。前面連著曲名的（「四季-春」「《四季》第一樂章」「四季（一）」）去掉曲名再認。
 
+「第一幕」「上集」「前奏」這種只說是第幾部分的不直接當成樂章，也不是曲名（names_a_part），搬舊的譜庫時要人看一下。
+
 只寫著數字的（「02 花好月圓」）多半是節目單上的先後，不當成樂章，數字跟季節、月份對得上的（「1.春」）才算；人說是的時候編號仍然認得
 出來。字母寫的羅馬數字可能是曲名的一部分（「I Got Rhythm」），曲名後面只寫國字的（「四季 一」）可能是別的意思，從一開始連著的好幾個
 才算；曲名後面寫阿拉伯數字的不算，那多半是同一首放了兩次（「望春風 (2)」）。
@@ -59,6 +61,18 @@ _SAYS_CYCLE = re.compile("四季|四時|十二[個箇]?月|五音|五聲")
 # 夾在一套裡、不照編號或季節取名的
 _FIRST = ("序", "序曲", "序奏", "前奏", "引子", "楔子")
 _LAST = ("尾", "尾聲", "尾奏", "終曲", "終章")
+_AT_THE_END = 99
+# 只說是第幾部分的：第一幕、第 2 段、上集、下半場、Part 2；後面可以接著名稱（「第一幕 遊湖」）。只寫一個字的（「上」）要整個都是
+_PART = re.compile(
+    rf"(?:第\s*(\d{{1,2}}|{_HAN}|{_ROMAN})\s*(?:部分|[幕場段部集輯冊卷回折篇節首曲])|([上中下前後])(?:半[場部段]?|[場部集輯段冊卷篇闋闕幕編])"
+    rf"|(?<![a-z])(?:part|act|scene|section|vol(?:ume)?)\b\.?\s*(\d{{1,2}}|{_ROMAN}))(?=$|{_GAP}|[(\[【〔《「])|([上中下])$",
+    re.IGNORECASE,
+)
+_SPANS = {"上": 1, "前": 1, "中": 2, "下": 3, "後": 3}
+# 幕、場這些字的簡體，比對時換成繁體的
+_SIMPLIFIED_PARTS = str.maketrans({
+    "\u573a": "場", "\u540e": "後", "\u8f91": "輯", "\u518c": "冊", "\u8282": "節", "\u9615": "闋", "\u58f0": "聲", "\u7ec8": "終",
+})
 # 名稱這樣寫的曲子有好幾個樂章：底下只寫著編號的資料夾（「1 晨」「一、江樓」）也是樂章
 _SEVERAL = re.compile(r"(?:組曲|套曲|協奏曲|交響曲|奏鳴曲|大合唱)|(?<![a-z])(?:suite|symphony|concerto|sonata)(?![a-z])", re.IGNORECASE)
 # 檔名裡明寫著第幾樂章的
@@ -156,6 +170,20 @@ def has_several(title: str) -> bool:
 def is_by_time(name: str) -> bool:
     """名稱是季節、月份或五音的：可能是樂章，也可能只是照時間分的資料夾"""
     return _recognized(name)[0] in _CYCLES
+
+
+def names_a_part(name: str) -> bool:
+    """只說是第幾部分，不是曲名：「第一幕」「上集」「上」「第一部」「上半場」「前奏」「尾聲」，連著名稱的「第一幕 遊湖」也是。樂章另外認"""
+    return _part_place(name) is not None
+
+
+def _part_place(name: str) -> Optional[int]:
+    """names_a_part 的是第幾個：序曲在最前面、尾聲在最後面；不是的為 None"""
+    plain = unwrapped(_plain(_without_number(name))).translate(_SIMPLIFIED_PARTS).strip()
+    if plain in _FIRST or plain in _LAST:
+        return 0 if plain in _FIRST else _AT_THE_END
+    match = _PART.match(plain)
+    return _SPANS.get(match[2] or match[4]) or _place(match[1] or match[3]) if match else None
 
 
 def is_same_time(words: str, name: str) -> bool:
@@ -261,13 +289,14 @@ def movement_in_name(stem: str, title: str, knows: Knows = is_instrument) -> Opt
 
 
 def movement_order(movements: Sequence[MovementName]) -> List[int]:
-    """這幾個樂章的先後，回傳各在第幾個；看不出第幾個的接在後面，照原本的先後"""
+    """這幾個樂章的先後，回傳各在第幾個；看不出第幾個的接在後面，照第幾部分（「第一幕」「上」），其他的照原本的先後"""
     def key(index: int) -> Tuple[int, int, int]:
         """排序鍵：序曲、照編號的、看不出來的、尾聲"""
         movement = movements[index]
         if movement.place is not None:
             return 1, movement.place, index
-        return 0 if movement.name in _FIRST else 3 if movement.name in _LAST else 2, 0, index
+        part = _part_place(movement.name)
+        return 0 if movement.name in _FIRST else 3 if movement.name in _LAST else 2, _AT_THE_END if part is None else part, index
     return sorted(range(len(movements)), key=key)
 
 

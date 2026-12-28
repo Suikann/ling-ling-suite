@@ -256,6 +256,17 @@ class TestSections(OldCase):
         kept = {voice.name for voice in self.core.view.piece(placed.piece_id).voices}
         self.assertEqual(kept, {"二胡 I", "二胡 II", "高胡 I", "高胡 II", "梆笛", "曲笛", "揚琴", "中胡 I", "中胡 II"})
 
+    def test_parts_of_one_piece_can_be_said_to_be_one(self):
+        """「第一幕」「上集」不先當成曲名；人說是同一套就照第幾個放進去"""
+        library = self.read(self.old("長城/上/二胡.pdf", "長城/中/二胡.pdf", "長城/下/二胡.pdf"))
+        found = self.only(library)
+        self.assertEqual((found.section, found.reason), (LOOK, Reason.SUITE))
+        found.piece.batch.set_suite(True)
+        found.piece.batch.is_decided = True
+        placed, = self.take(library)
+        piece = next(piece for piece in self.core.view.pieces if piece.id == placed.piece_id)
+        self.assertEqual((piece.title, [movement.name for movement in piece.movements]), ("長城", ["上", "中", "下"]))
+
     def test_a_title_like_another_folder_is_a_hint(self):
         """資料夾裡曲名差一點的另一首：提示，照樣先勾好"""
         found = {each.piece.title: (each.section, each.near) for each in self.verdicts(self.read(self.old(

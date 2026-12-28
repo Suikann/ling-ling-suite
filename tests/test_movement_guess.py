@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.movement_guess import MovementName, matching_movements, movement_from, movement_order, suite_of
+from core.movement_guess import MovementName, matching_movements, movement_from, movement_order, names_a_part, suite_of
 
 
 class TestMovementFrom(unittest.TestCase):
@@ -95,6 +95,18 @@ class TestSuites(unittest.TestCase):
 
 class TestOrderAndMatching(unittest.TestCase):
     """先後，與譜庫裡是哪一個"""
+
+    def test_only_a_part(self):
+        """只說是第幾部分的，不是曲名"""
+        for name in ("第一幕", "第2段", "第一部", "第三部分", "上集", "下", "（上）", "上半場", "後半", "01 第一幕", "第一幕 遊湖", "前奏", "尾聲", "Part 2", "Act I",
+                     "\u4e0b\u534a\u573a", "\u5c3e\u58f0"):
+            with self.subTest(name):
+                self.assertTrue(names_a_part(name))
+        for name in ("望春風", "上海灘", "下山虎", "第一樂章", "第九交響曲", "中花六板", "上樓", "Party 2", "前奏曲", "音樂會序曲", "甲團", "上集賢賓", ""):
+            with self.subTest(name):
+                self.assertFalse(names_a_part(name))
+        movements = [movement_from(name) for name in ("尾聲", "下", "晨", "中", "上", "第一樂章")]
+        self.assertEqual([movements[place].text for place in movement_order(movements)], ["Ⅰ", "上", "中", "下", "晨", "尾聲"])
 
     def test_order(self):
         """照第幾個排，序曲在前、尾聲在後"""

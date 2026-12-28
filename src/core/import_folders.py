@@ -25,8 +25,8 @@ from core.catalog_display import text_key
 from core.folder_roles import is_a_name, is_occasion, is_version
 from core.import_guess import Knows, folder_title, holds_score, says_which_scores, split_form, title_in_name
 from core.movement_guess import (
-    InName, MovementName, Suite, has_several, is_by_time, is_same_time, matching_movements, movement_from, movement_in_name, movement_order, places_of,
-    suite_of, without_title,
+    InName, MovementName, Suite, has_several, is_by_time, is_same_time, matching_movements, movement_from, movement_in_name, movement_order,
+    names_a_part, places_of, suite_of, without_title,
 )
 from core.paths import name_key
 from core.score_order import is_instrument
@@ -346,7 +346,7 @@ def _doubtful(names: Sequence[str], folder: _Folder) -> Tuple[int, ...]:
     if any(names) and folder.pieces and has_several(folder.title) and len(names) <= _MOST_NAMED:
         return tuple(index for index, name in enumerate(names) if name)  # 「黃河大合唱/黃水謠」：樂章只寫名稱
     found = places_of(names)
-    written = [index for index, (kind, _place) in enumerate(found) if kind == "numbered"]
+    written = [index for index, (kind, _place) in enumerate(found) if kind == "numbered" or names_a_part(names[index])]
     is_inside = folder.above is not None and folder.above.above is not None  # 最外面那一層放的多半不是一首的
     if written:
         others = [index for index, name in enumerate(names) if name and index not in written]

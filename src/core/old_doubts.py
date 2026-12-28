@@ -22,7 +22,7 @@ from core.import_guess import (
     Knows, folder_title, holds_score, names_a_voice, names_only_a_voice, says_which_scores, split_form, title_in_name,
 )
 from core.loose_words import loose_key
-from core.movement_guess import movement_in_name, places_of
+from core.movement_guess import movement_in_name, names_a_part, places_of
 from core.old_plans import title_key
 from core.score_order import is_instrument, names_an_instrument
 from core.sections import detect_section
@@ -127,10 +127,11 @@ def title_or_voice(draft: ImportDraft, batch: ImportBatch) -> str:
 
 
 def is_odd_title(title: str) -> bool:
-    """看起來不是曲名：編號、掃描取的、第幾樂章、哪一場、哪一版"""
+    """看起來不是曲名：編號、掃描取的、第幾樂章、第幾部分、哪一場、哪一版"""
     (kind, place), = places_of([title])
     is_letter = len(title.strip()) == 1 and title.strip().isascii()
-    return is_letter or not is_a_name(title) or is_version(title) or is_occasion(title) or kind in ("numbered", "letters", "month") and place is not None
+    is_movement = kind in ("numbered", "letters", "month") and place is not None
+    return is_letter or is_movement or not is_a_name(title) or is_version(title) or is_occasion(title) or names_a_part(title)
 
 
 def is_strange(voice: str, knows: Knows = is_instrument, known: Collection[str] = (), instrument: str = "") -> bool:
