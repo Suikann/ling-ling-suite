@@ -39,7 +39,7 @@
 | `core/catalog_owners.py` | 一列屬於哪一列、用到哪一列；上面幾個都照它 | 不必 | 哪一條都行 |
 | `services/cut_desk.py` | 切譜的工作檯（`CatalogCore.cuts`）：從哪一份切、切到一半的切法、切出檔案 | 切到一半的由自己的 `_lock` 管，其他的讀核心現在的內容 | 主執行緒；收下時在背景那一條 |
 | `core/catalog_cuts.py`、`cutting.py` | 切譜：收下時改哪幾列、切過的留多久；切法與名稱怎麼往下帶 | 收下時由核心拿著 `_lock` 呼叫 | 改的人那一條 |
-| `services/rotate_desk.py`、`core/score_turns.py` | 旋轉的工作檯（`CatalogCore.rotating`）：按過的一下一下記著，停手才存成一份新的譜 | 自己的 `_lock`，存好時再拿核心的 `_lock` | 按的那一條；接著改別的、收進別台改的時候在那一條先存好 |
+| `services/rotate_desk.py`、`core/score_turns.py` | 旋轉的工作檯（`CatalogCore.rotating`）：按過的一下一下記著，停手才存成一份新的譜 | 自己的 `_lock`，存好時再拿核心的 `_lock` | 按的那一條；人接著改別的、別處換掉同一份時在那一條先存好 |
 | `core/voice_edits.py`、`shared_sections.py`、`score_order.py`、`preset_sheets.py` | 改樂器表的規則、聲部組、總譜的先後、預設的編制 | 由核心拿著 `_lock` 時呼叫 | 改的人那一條 |
 | `core/piece_edits.py`、`club_settings.py` | 改曲目資訊的規則、檔名格式這項社團設定 | 同上 | 同上 |
 
@@ -81,7 +81,7 @@
 
 每個操作是一個 `plan(edits)`：看著現在的內容，把改動放進 `SheetEdits`（`core/catalog_edits.py`），經 `CatalogCore._change` 一次套用、一次寫下、通知一次；改完跟原本一樣時不寫也不通知。大的譜庫改一格也不頓（三百首、每首二十五個聲部不到 50 毫秒，`tests/test_catalog_speed.py`）：沒有改到的列沿用原本的物件，`CatalogView` 沿用沒動到的曲目、`Writer` 沿用沒動到的列寫好的文字，都以「是不是同一個物件」認，所以換內容時不要把沒改的列另外抄一份。
 
-會換掉內容的只有五處：`_change`（與它的內裡 `_apply`：直接交出改好的列，拿回來用它）、復原與重做的 `_travel`、泠靈自己填的 `_fill`、跟 Google 上的合好之後（與抄到新的內容時）的 `_keep_read`，與只記名稱的 `call_it`。前三處換了之後都經 `_look_over`，要抄的、要傳的、還有幾處沒送才跟得上。規則寫成吃 `SheetEdits` 的函式放在 `core/`，寫進這台電腦與收進試算表的共用一份。
+會換掉內容的只有五處（名稱以外的都經 `_put_in_place` 寫下、換上，轉到一半的譜在那裡看）：`_change`（與它的內裡 `_apply`：直接交出改好的列，拿回來用它）、復原與重做的 `_travel`、泠靈自己填的 `_fill`、跟 Google 上的合好之後（與抄到新的內容時）的 `_keep_read`，與只記名稱的 `call_it`。前三處換了之後都經 `_look_over`，要抄的、要傳的、還有幾處沒送才跟得上。規則寫成吃 `SheetEdits` 的函式放在 `core/`，寫進這台電腦與收進試算表的共用一份。
 
 加一個操作：在 `core/` 寫規則，`CatalogCore` 加一個方法呼叫 `_change`，以 `spot` 說改在哪裡，在 `tests/test_catalog_undo.py` 的 `CHANGES` 加一行；要放譜檔的先以 `LocalCatalog.keep` 抄進來，再在 plan 裡寫 `md5`；沒做成時把這次新抄的刪掉（`_discard_unused`，譜庫有用到的留著），磁碟滿了也才還寫得進別的改動。
 
@@ -446,11 +446,13 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 
 - `rotating.turn` 只記下按了哪幾頁、轉幾度，寫進 `rotating.json`。譜庫的內容還沒變，畫面照 `rotating.angles` 轉著給人看；`status.unsent` 算它一處，不會說傳好了
 - `rotating.save` 照記下的轉好，存成一份新的譜。轉回原本樣子的等於沒有轉，什麼都不改。看譜那一欄在離開那一份、按「完成」、停手一陣子時呼叫
-- 一次只有一份轉到一半。其他的事不必管它：`_apply`、`put_back`、`_answer`、`take_cut` 與開始一段 `one_step` 之前先存好，所以它是前一步；收進別台改的之前也先存好，別台換了同一份時照常問人
+- 一次只有一份轉到一半，其他的事不必管它。換內容都經 `_put_in_place`（人做的一步再加 `_keep_step`、`_travel`），那裡由 `_check_turned` 看要不要先存好它，要的話丟出 `_TurnFirst`，`_after_turning` 接住，存好再從頭做一次。加一個換內容的操作時包上 `_after_turning`；忘了的話，轉到一半時就會丟出來
+- 先存好的只有兩種：會換掉、拿掉轉到一半的那一份（別台換了同一份時才會照常問人，不是無聲蓋掉），與人接著改別的（不管動到哪一份，復原才會照先後回去）。別台改別首、自己上一份送完、背後匯入都不打斷，連續轉才只有一份以前的譜
+- 在背後要抄檔的（匯入、換譜、用壓縮的、收下切好的）包在 `one_step` 裡：開始時先存好轉到一半的，之後人轉的排在它後面，做好了不打斷。這時下方那句話不附「復原」（`AppWindow.say`），因為最近做的是轉
 - 按的時候在一段 `one_step` 裡的算那一步，背後正在匯入、剛好由它存好的自己是一步（`_turned_in`）
 - 復原：還沒存的一次拿掉一下，`turns` 也跟著變；存好了的是一步，整個改回去。復原到更早的一步之後，拿掉的那幾下不能再重做，先後才不會亂
-- 打開譜庫時還有 `rotating.json` 就是上次當掉了，馬上存好。那一份已經不是原本的內容時（存好了、還沒拿掉這個檔）不算數
-- 寫不進這台電腦時轉到一半的留著，接著要改的也不改；檔案讀不到、轉不了的丟掉（`CannotTurn`），譜維持原本的樣子
+- 打開譜庫時還有 `rotating.json` 就是上次當掉了，馬上存好。那一份已經不是原本的內容時（存好了、還沒拿掉這個檔）不算數，拿掉它：之後換回原本的內容時才不會又轉一次
+- 寫不進這台電腦時轉到一半的留著，接著要改的、要收進來的也不換（`status` 是 `FULL`），寫得進去再做。連 `rotating.json` 都寫不進去的由 `not_kept` 說，關視窗前要先問人；檔案讀不到、轉不了的丟掉（`CannotTurn`），譜維持原本的樣子，哪幾份由 `take_lost` 說一次，畫面才告訴人
 - 存好前後看起來一樣，內容（MD5）卻不同：核對還是不是人看到的那一份時比 `rotating.look`，不比 `md5`
 - 轉過的合併譜，切到一半的切法跟著到新的那一份（`CutDesk.follow`）
 - 轉的是 PDF 每一頁的方向（`services/pdf_service.py` 的 `turned_pdf`），影像不重新編碼，掃描檔不會變糊；註記、圖層、書籤、裁切框都在，一樣的轉法內容也一樣

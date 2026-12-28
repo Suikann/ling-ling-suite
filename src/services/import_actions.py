@@ -157,7 +157,7 @@ class ImportActions:
             """第一首放在哪裡"""
             first = next((each for each in found if isinstance(each, Placed)), None)
             return Spot(piece_id=first.piece_id, movement_id=first.movement_ids[0]) if first else Spot()
-        with self._holding():
+        with self._holding(), self.one_step():
             try:
                 self._store.begin_import(Importing(titles))
                 for number, paths in enumerate(wanted):

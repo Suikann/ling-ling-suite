@@ -4,6 +4,7 @@
 """
 import os
 import sys
+import threading
 import unittest
 from dataclasses import replace
 
@@ -347,6 +348,25 @@ class TestChangedBehind(TurningCase):
             f.write(b"broken")
         self.click(self.pane, "完成")
         self.assertEqual((self.core.rotating.waiting, self.said()), ("", "「梆笛」轉不了，檔案有問題"))
+
+
+    def test_a_file_put_in_behind_does_not_split_it_and_its_undo_is_not_offered(self):
+        """按了換二胡的譜，還在抄的時候去轉梆笛：抄好了照樣轉，下方不附「復原」，復原的是剛剛轉的那一下"""
+        go, keep = threading.Event(), self.core._store.keep
+        self.core._store.keep = lambda path: (go.wait(10), keep(path))[1]
+        self.look_at("二胡")
+        tools, erhu = self.window._catalog._tools, self.score_of("二胡")
+        tools._put(self.new_score(), self.pane.voice, (self.piece_id, "", ""))
+        self.start()
+        self.press(1)
+        self.press(2)
+        go.set()
+        self.finish()
+        self.assertNotEqual(self.score_of("二胡"), erhu)
+        self.assertEqual((self.said(), self.core.old_scores(self.part_id("梆笛"))), ("換了「二胡」的譜", ()))
+        self.assertNotIn("復原", [each.text() for each in self.window._toast.findChildren(QPushButton) if each.isVisible()])
+        self.window.undo()
+        self.assertEqual([self.block_at(number) for number in (1, 2)], ["左", "上"])
 
 
 class TestLayout(TurningCase):

@@ -411,7 +411,7 @@ class Computer:
         here = [each for each in self.scores if self._is_real(self.rows[SHEET_PARTS][each]["md5"])]
         if here:
             part_id = self._chance.choice(here)
-            self._do(press, is_new=False)
+            self._do(press, is_new=False, may_unturn=True)
 
     def compress(self, step: int) -> None:
         """一份換成壓縮過的"""
@@ -629,11 +629,15 @@ class Computer:
 
     def undo(self, _step: int) -> None:
         """復原一步"""
-        self._do(self.core.undo, is_new=False)
+        self._do(self.core.undo, is_new=False, may_unturn=True)
 
     def redo(self, _step: int) -> None:
         """重做一步"""
-        self._do(self.core.redo, is_new=False)
+        self._do(self.core.redo, is_new=False, may_unturn=True)
+
+    def rest(self) -> None:
+        """人停手了：轉到一半的存好"""
+        self._do(self.core.rotating.save, is_new=False)
 
     def change_mind(self, step: int) -> None:
         """改了或刪了，寫進 Google 而回應沒收到，馬上又改回去"""
@@ -749,13 +753,18 @@ class Computer:
         for sheet, row_id in self.removed:
             self._case.assertNotIn(row_id, rows[sheet], f"{when}：{self.name}刪掉的又回來了 {sheet}")
 
-    def follow_turning(self) -> None:
-        """轉到一半的在背後存好了（收進別台的、重開）：跟人自己存好一樣記下；再看現在轉到一半的是哪一份"""
+    def follow_turning(self, may_unturn: bool = False) -> None:
+        """轉到一半的在背後存好了（別台換了同一份、重開）：跟人自己存好一樣記下；再看現在轉到一半的是哪一份
+
+        Args:
+            may_unturn: 剛做的可能把按過的都復原掉、或轉回原本的樣子；不是的話要存過，之後又換掉的也在這台電腦上
+        """
         waiting = self.core.rotating.waiting
         if self._turning is not None and waiting != self._turning[0]:
             part_id, source, turned = self._turning
             row = self.rows[SHEET_PARTS].get(part_id)
-            is_back = row is not None and row["md5"] == source  # 按過的都復原掉了，沒有存
+            self._case.assertTrue(may_unturn or self.core.score_path(turned), f"{self.name}轉的不見了 {part_id}")
+            is_back = row is not None and row["md5"] == source  # 按過的都復原掉了，沒有存；或存好又換回來了
             if row is not None and not is_back:
                 self._case.live.note([Changed(SHEET_PARTS, part_id, {**row, "md5": source}, {**row, "md5": turned})], is_new=False)
             if not is_back and self.expected.get((SHEET_PARTS, part_id, "md5")) == source:
@@ -772,13 +781,14 @@ class Computer:
         rows = self.rows
         return rows[SHEET_EDITIONS][rows[SHEET_PARTS][part_id]["edition_id"]]["piece_id"]
 
-    def _do(self, action: Callable[[], object], is_new: bool = True, follows: bool = False) -> List[Changed]:
+    def _do(self, action: Callable[[], object], is_new: bool = True, follows: bool = False, may_unturn: bool = False) -> List[Changed]:
         """做一件事，記下改了什麼，做到一半當掉的也記
 
         Args:
             action: 做什麼
             is_new: 人打的新的值，不是改回去的
             follows: 整張不見的選了照 Google 的：底下的跟著拿掉，不是人一個一個刪的
+            may_unturn: 同 follow_turning
         """
         self.follow_turning()  # 開始一次做好幾件之前先存好的
         before, crash = self.rows, None
@@ -812,7 +822,7 @@ class Computer:
             })
         if crash is not None:
             raise crash
-        self.follow_turning()  # 插隊的一次做好幾件，還沒核對就又去做別的
+        self.follow_turning(may_unturn)  # 插隊的一次做好幾件，還沒核對就又去做別的
         return changes
 
 
@@ -1129,6 +1139,8 @@ class Round(GoogleCoreTestCase):
                 self.check_what_it_says(each)
         self.google.stop_failing()
         self.cuts, self.always_cuts_in = 0, False
+        for each in self.computers:
+            each.rest()
         self.jobs.advance(120)
         for each in self.computers:
             each.check("等了兩分鐘")

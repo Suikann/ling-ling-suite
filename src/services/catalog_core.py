@@ -33,9 +33,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import Enum
+from functools import wraps
 from types import MappingProxyType
 from typing import (
-    Callable, Collection, Deque, Dict, FrozenSet, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, TypeVar,
+    Any, Callable, Collection, Deque, Dict, FrozenSet, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, TypeVar,
 )
 
 from core.catalog_answers import again_open, answered, with_reopened, without_answered
@@ -149,8 +150,34 @@ class Choosing(Enum):
 
 
 class _Together(threading.local):
-    """這個執行緒在「算一步」的那一段裡時，併成的那一步以它認出來（one_step）；不在時是空字串"""
+    """這個執行緒正在做什麼
+
+    Attributes:
+        mark: 在「算一步」的那一段裡時，併成的那一步以它認出來（one_step）；不在時是空字串
+        is_turning: 正在把轉好的放進譜庫
+    """
     mark = ""
+    is_turning = False
+
+
+class _TurnFirst(Exception):
+    """要換的內容會動到轉到一半的那一份，或該排在它後面：還沒換，先存好它（_after_turning）"""
+
+
+def _after_turning(change: Callable[..., T]) -> Callable[..., T]:
+    """換內容的操作都包著它：轉到一半的要先存好時（_TurnFirst）存好，再從頭做一次；這時什麼都還沒換。沒包的，測試一轉就會丟出來
+
+    包著的另外丟得出 OSError：轉好的寫不進這台電腦，這次也不換，先後才不會亂，也不會蓋掉轉到一半的
+    """
+    @wraps(change)
+    def whole(core: "CatalogCore", *args: Any, **kwargs: Any) -> T:
+        """做到不必再存為止"""
+        while True:
+            try:
+                return change(core, *args, **kwargs)
+            except _TurnFirst:
+                core._save_turned()
+    return whole
 
 
 @dataclass
@@ -225,7 +252,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         self._state = opened.state
         self._base = opened.base
         self._cuts = CutDesk(self._store, lambda: self._state, self._now, _random_id, opened.drafts)
-        self._rotating = RotateDesk(self._store, self._content_of, self._put_turned, self._tell_turned, opened.turns)
+        self._rotating = RotateDesk(self._store, self._lock, self._content_of, self._put_turned, self._tell_turned, opened.turns)
         self._turned_in = ""             # 最近按的旋轉在哪一段「算一步」裡（Step.mark）；不在時為空字串
         self._trouble = opened.trouble
         self._elsewhere: Optional[Tuple[CatalogState, FromPages, Elsewhere]] = None  # 算好的，內容換了再算
@@ -276,7 +303,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         self._unfinished = () if is_done else importing.titles
         with self._lock:
             self._clean_up()
-        self._save_turned()
+        if not self._read_only:
+            self._try_to_save_turned()  # 上次當掉、沒存到的；已經存好、只是沒來得及拿掉那個檔的，這時拿掉
 
     # --- 讀 ---
 
@@ -386,7 +414,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
 
     def send_now(self) -> None:
         """不等停手，現在就把還沒送的送出去；要關閉、等它傳完時用"""
-        self._save_turned()
+        self._try_to_save_turned()
         if self._sending is not None:
             self._sending.hurry()
 
@@ -463,6 +491,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         """
         self._send_with(Retyped(item.source.spot, item.typed, text, item.kept))
 
+    @_after_turning
     def put_back(self, item: TakenItem) -> Travelled:
         """把收進來的一項改回去，也送到 Google；之後又改過的那幾格不動
 
@@ -474,7 +503,6 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             OSError: 寫不進這台電腦，維持原本的樣子
         """
         self._check_writable()
-        self._save_turned(is_leaving=True)
         spot = Spot(Area.ELSEWHERE)
         with self._lock:
             rows, skipped = self._reverted(Step(spot, item.changes))
@@ -507,10 +535,10 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
                 self._state = state
         self._tell_status()
 
+    @_after_turning
     def _answer(self, conflict: Conflict, use_theirs: bool) -> bool:
         """選好兩邊改到同一格的一處；已經不必選的不做"""
         self._check_writable()
-        self._save_turned(is_leaving=True)
         with self._lock:
             state = self._state
             if conflict not in state.conflicts:
@@ -565,8 +593,10 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             ValueError: 一份都沒有留下
         """
         self._check_writable()
-        self._save_turned()
+        is_turning = self._rotating.waiting == draft.part_id and self._content_of(draft.part_id) == draft.source
+        self._save_turned()  # 切的要是轉好的
         source = self._state.rows[SHEET_PARTS].get(draft.part_id, {})
+        draft = replace(draft, source=source.get("md5", "")) if is_turning else draft
         draft = replace(draft, movement_id=source.get("movement_id", draft.movement_id))  # 切到一半時整首改成了樂章
         voices, new = [voice.part_id for voice in self._cuts.voices(draft)], []
         missing = draft.missing_voice(voices)  # 剛在別處刪掉，畫面還不知道：不能把它的頁給下一個聲部
@@ -576,7 +606,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         if not draft.cutting.kept(voices):
             raise ValueError("nothing to keep")
         count = len(draft.cutting.kept(voices)) - len(self._cuts.left_alone(draft, voices))
-        with self._holding():
+        with self._holding(), self.one_step():
             try:
                 files = self._cuts.cut_files(draft, voices, new)
                 self._change(
@@ -623,25 +653,48 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             OSError: 寫不進這台電腦
         """
         mark, self._together.mark = self._together.mark, self._turned_in
+        self._together.is_turning = True
         try:
             with self._holding():
                 is_new = not self._has_score(md5)
                 self._store.put(md5, turned)
                 self._replace_content(part_id, source, Kept(md5, is_new))
         finally:
-            self._together.mark = mark
+            self._together.mark, self._together.is_turning = mark, False
 
-    def _save_turned(self, is_leaving: bool = False) -> None:
-        """轉到一半的先存好，接下來改的、收進來的才在它後面；轉不了、寫不進去時原本的不動
+    def _save_turned(self) -> None:
+        """轉到一半的先存好，接下來改的、收進來的才在它後面；復原掉的那幾下也不能再重做了。轉不了的丟掉，由 rotating.take_lost 說
+
+        Raises:
+            OSError: 寫不進這台電腦，轉到一半的留著
+        """
+        try:
+            self._rotating.save()
+        except CannotTurn:
+            pass
+
+    def _try_to_save_turned(self) -> None:
+        """同 _save_turned；寫不進這台電腦也接著做，之後再存"""
+        try:
+            self._save_turned()
+        except OSError:
+            pass
+
+    def _check_turned(self, rows: Rows, is_next: bool = False) -> None:
+        """要換成 rows 了：會換掉、拿掉轉到一半的那一份時先存好它。動到別的不打斷，連續轉的才存成一份；_lock 拿著時呼叫
 
         Args:
-            is_leaving: 接著要改別的了：沒有要存的時候，復原掉的那幾下也不能再重做
+            rows: 要換成的
+            is_next: 是人接著做的一步：不管動到哪一份，轉的都是前一步，復原時才照先後回去
+
+        Raises:
+            _TurnFirst: 要先存好
         """
-        if is_leaving or self._rotating.waiting:
-            try:
-                self._rotating.save()
-            except (CannotTurn, OSError):
-                pass
+        part_id = self._rotating.on_desk
+        if part_id and not self._together.is_turning and (
+            is_next or rows[SHEET_PARTS].get(part_id, {}).get("md5", "") != self._content_of(part_id)
+        ):
+            raise _TurnFirst()
 
     def _tell_turned(self) -> None:
         """按了一下旋轉，或復原了一下：畫面重畫，剛剛說的「復原」已經不是最近的一件了"""
@@ -788,7 +841,6 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         turned = self._rotating.undo()
         if turned:
             return Travelled(self._spot_of(turned))
-        self._save_turned(is_leaving=True)  # 復原到更早的一步了，剛剛拿掉的那幾下不能再重做，先後才不會亂
         return self._travel(is_undo=True)
 
     def redo(self) -> Optional[Travelled]:
@@ -802,20 +854,21 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
     def one_step(self) -> Iterator[None]:
         """這一段裡在同一個執行緒做的幾件事，復原時算一步；每一件照樣做完就寫下
 
-        那一步排在它開始的地方：這段時間別的執行緒改的（例如背後匯入時人在畫面上改）各是一步，排在它後面。
+        那一步排在它開始的地方：這段時間別的執行緒改的（例如背後匯入時人在畫面上改）各是一步，排在它後面。人在這段時間轉的譜也是，
+        所以做好一件不必先存好它；在背後要做一陣子的（抄檔）就算只有一件也包著。
 
         例如一次匯入幾十首：with core.one_step(): …
         """
         if self._together.mark:
             yield  # 已經在另一段裡面，跟著它算
             return
-        self._save_turned()  # 這之前按的不算這一步
+        self._try_to_save_turned()  # 這之前按的不算這一步
         mark = self._together.mark = _random_id()
         self._unfinished_steps[mark] = _Unfinished()
         try:
             yield
             if self._turned_in == mark:
-                self._save_turned()
+                self._try_to_save_turned()
         finally:
             self._together.mark = self._turned_in = ""
             del self._unfinished_steps[mark]
@@ -836,27 +889,30 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             OSError: 寫不進這台電腦，維持原本的樣子
         """
         steps, undone, mark = self._state.steps, (), self._together.mark
+        self._check_turned(state.rows, is_next=not mark)
         unfinished = self._unfinished_steps.get(mark)
-        if unfinished and unfinished.turns != self._turns:
-            unfinished.undone = self._state.undone
-        if unfinished and unfinished.start is None:
-            unfinished.start = self._state.rows
+        cleared, start = self._state.undone, self._state.rows
+        if unfinished and unfinished.turns == self._turns:
+            cleared = unfinished.undone
+        if unfinished and unfinished.start is not None:
+            start = unfinished.start
         place = next((place for place, each in enumerate(steps) if mark and each.mark == mark), None)
         if place is None:
             steps = (*steps, replace(step, mark=mark))[-STEPS_KEPT:]
         else:
-            both = with_places(joined(steps[place], step), unfinished.start, state.rows)
-            undone = unfinished.undone if both.is_empty else ()
+            both = with_places(joined(steps[place], step), start, state.rows)
+            undone = cleared if both.is_empty else ()
             steps = (*steps[:place], *(() if both.is_empty else (both,)), *steps[place + 1:])
         self._keep_changed(replace(self._with_thrown(state, step), steps=steps, undone=undone), base)
         if unfinished:
-            unfinished.turns = self._turns
+            unfinished.undone, unfinished.turns, unfinished.start = cleared, self._turns, start
 
     def _reverted(self, step: Step) -> Reverted:
         """現在的內容把一步改回去之後；_lock 拿著時呼叫"""
         found = reverted(step, self._state.rows)
         return found._replace(rows=with_gone_titles(found.rows, rows_thrown(self._state.thrown), self._state.locale))
 
+    @_after_turning
     def _travel(self, is_undo: bool) -> Optional[Travelled]:
         """復原或重做一步：這一步從一邊拿出來，真的改掉了什麼放進另一邊；早就跟改之前一樣的跳過"""
         self._check_writable()
@@ -879,6 +935,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             if state == self._state:
                 return None
             gone = step_between(self._state.rows, rows, Spot())
+            self._check_turned(rows, is_next=True)  # 復原到更早的一步了：剛剛拿掉的那幾下不能再重做，先後才不會亂
             state = self._with_thrown(state, gone, once_thrown(state.thrown, steps) if is_undo else None)
             self._keep_changed(state)
         self._tell()
@@ -929,16 +986,13 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         """套用放進 _scratch 的改動"""
         return state.with_tables({sheet: batch.result(sheet) for sheet in CORE_SHEETS})
 
+    @_after_turning
     def _apply(
         self, change: Callable[[CatalogState], Tuple[CatalogState, T]], spot: Callable[[T], Spot],
         noted: Callable[[CatalogState], CatalogState] = lambda state: state, seen: Optional[CatalogView] = None,
     ) -> T:
-        """_change 的內裡：直接交出改好的內容（只換列）與回傳值，不經 SheetEdits。轉到一半的先存好，它是前一步"""
+        """_change 的內裡：直接交出改好的內容（只換列）與回傳值，不經 SheetEdits。change 可能做兩次：轉到一半的要先存好時"""
         self._check_writable()
-        try:
-            self._rotating.save()  # 寫不進去時這次也不改：先後才不會亂
-        except CannotTurn:
-            pass
         with self._lock:
             state, result = change(self._state)
             if state == self._state:
@@ -975,16 +1029,31 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         state = with_unsure_places(self._state, with_moved(self._state, self._signed(state, base)))
         state = with_lost_names(self._state, state, base if base is not None else self._base_rows)
         state = replace(state, cuts=moved_cuts(state.cuts, self._state.rows, state.rows))
-        view = CatalogView(state, self._view)
-        if base is self._base:
-            self._store.save(state)
-        else:
-            state = self._store.save_read(state, base)
-        self._to_compare = self._to_compare or len(state.conflicts) < len(self._state.conflicts)
-        self._seen_unread = with_edit(self._seen_unread, self._state.rows, state.rows)
-        self._state, self._base, self._view = state, base, view
+        before = self._state
+        self._put_in_place(state, CatalogView(state, self._view), None if base is self._base else base)
+        self._to_compare = self._to_compare or len(state.conflicts) < len(before.conflicts)
+        self._seen_unread = with_edit(self._seen_unread, before.rows, state.rows)
         self._turns += 1
         self._look_over(touched=True)
+
+    def _put_in_place(self, state: CatalogState, view: CatalogView, base: Optional[Rows] = None) -> None:
+        """寫下換過的內容、換上；_lock 拿著時呼叫。人改的、從 Google 讀到的、泠靈自己填的，換列都只經這裡，轉到一半的譜才不會無聲不見
+
+        Args:
+            state: 換過的
+            view: 照它給人看的
+            base: 上次同步時的樣子跟著換成什麼；省略時不換
+
+        Raises:
+            _TurnFirst: 會換掉轉到一半的那一份，還沒換；呼叫的包著 _after_turning
+            OSError: 寫不進這台電腦，維持原本的樣子
+        """
+        self._check_turned(state.rows)
+        if base is None:
+            self._store.save(state)
+        else:
+            state, self._base = self._store.save_read(state, base), base
+        self._state, self._view = state, view
 
     def _signed(self, state: CatalogState, base: Optional[Rows]) -> CatalogState:
         """人改了之後的內容：改過的列記下什麼時候、在哪台電腦改的，新放的譜記下要傳；base 是上次同步時的樣子"""
@@ -1088,8 +1157,9 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         with self._lock:
             self._just_put = set()
 
+    @_after_turning
     def _take_in(self, whole: WholeCatalog, turn: Turn) -> None:
-        """讀到了 Google 上的全部內容：跟這台電腦改了的合在一起，寫下並通知
+        """讀到了 Google 上的全部內容：跟這台電腦改了的合在一起，寫下並通知。別台也換了轉到一半的那一份時，先存好再合，照常問人用哪一份
 
         Args:
             whole: 讀到的
@@ -1098,7 +1168,6 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         Raises:
             OSError: 寫不進這台電腦，維持原本的樣子
         """
-        self._save_turned()  # 別台也換了這一份時要問人，不是蓋掉轉到一半的
         there = rows_of(whole.tables)
         on_drive = seen_contents(there, {file_id: file.md5 for file_id, file in whole.files.items()})
         with self._lock:
@@ -1124,8 +1193,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         names = shared_scores(base, self._state.rows, remote)
         if names:
             state = renumbered(self._state, names)
-            self._store.save(state)
-            self._state, self._view = state, CatalogView(state, self._view)
+            self._put_in_place(state, CatalogView(state, self._view))
         state = self._state
         return reconciled(
             state.rows, state.sent, base, remote, state.conflicts, tabs, self._device, replaced_contents(state), state.locale,
@@ -1177,6 +1245,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
 
     # --- 送到 Google 的 ---
 
+    @_after_turning
     def _look_at_files(self, service: CatalogService, turn: Turn) -> None:
         """要動到的檔現在在 Drive 上是什麼內容
 
@@ -1239,6 +1308,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             if self._keep_read(replace(self._state, rows=rows, known_on_drive=known), self._base):
                 self._tell()
 
+    @_after_turning
     def _next_step(
         self, remote: Rows, tables: Mapping[str, List[List[str]]], tabs: Mapping[str, str], turn: Turn,
     ) -> _Delivery:
@@ -1278,6 +1348,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             self._tell()
         return _Delivery(found, out, tabs)
 
+    @_after_turning
     def _sent(self, step: _Delivery, report: Optional[TakeInReport], decisions: Sequence[Decision], turn: Turn) -> None:
         """寫進去了：base 往前，讀到的別處改的收進來；送的時候人又改的留著，下次再送
 
@@ -1350,6 +1421,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
 
     # --- 傳到 Drive 的 ---
 
+    @_after_turning
     def _fill(self, change: Callable[[CatalogState], CatalogState], turn: Turn) -> None:
         """寫下泠靈自己填的（檔案 ID、檔名、資料夾）與傳到哪裡了；看得到的多半沒有變，那時不必通知。Drive 與這台電腦都沒有了的變成缺譜
 
@@ -1376,17 +1448,14 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             is_seen = [part["md5"] for part in self._state.rows[SHEET_PARTS].values()] != [
                 part["md5"] for part in state.rows[SHEET_PARTS].values()
             ]
-            self._store.save(state)
-            self._state = state
-            if is_seen:
-                self._view = CatalogView(state, self._view)
+            self._put_in_place(state, CatalogView(state, self._view) if is_seen else self._view)
             self._look_over(touched=True)
         if is_seen:
             self._tell()
 
+    @_after_turning
     def _take_content(self, file_id: str, md5: str, turn: Turn) -> None:
         """Drive 上的檔換了內容，新的已經抄下來：分譜記的內容跟著換，算 Google 那邊的改動"""
-        self._save_turned()
         with self._lock:
             if not turn.is_current:
                 return
@@ -1421,13 +1490,10 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
                 state.thrown, self._state.rows, state.rows, self._now(), _random_id, self._has_score,
             ))
         view = self._view if is_same and state.locale == self._state.locale else CatalogView(state, self._view)
-        if state.base and base == self._base:
-            self._store.save(state)
-        else:
-            state = self._store.save_read(state, base)
+        before = self._state.rows
+        self._put_in_place(state, view, None if state.base and base == self._base else base)
         if not is_same:
-            self._taken_in.append((view.number, self._state.rows, state.rows))
-        self._state, self._base, self._view = state, base, view
+            self._taken_in.append((view.number, before, state.rows))
         self._look_over()
         return not is_same
 

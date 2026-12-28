@@ -95,7 +95,7 @@ class ScoreActions:
         file = probed(path)
         if file.defect is not None:
             raise UnreadableScore(file)
-        with self._holding():
+        with self._holding(), self.one_step():
             kept = self._store.keep(path)
             try:
                 return self._change(
@@ -120,7 +120,7 @@ class ScoreActions:
             NotThere: 那一份已經不在，或這段時間換過了；譜維持現在的樣子
         """
         self._check_writable()
-        with self._holding():
+        with self._holding(), self.one_step():
             self._replace_content(part_id, source, self._store.keep(path))
 
     def _replace_content(self: "CatalogCore", part_id: str, source: str, kept: Kept) -> None:

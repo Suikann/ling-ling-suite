@@ -2,6 +2,9 @@
 """
 旋轉的測試：按一下就看得到、當掉不會白做，停手才存成一份；存好的換到 Drive、切譜都是轉好的
 """
+import errno
+import hashlib
+import json
 import os
 import sys
 import tempfile
@@ -13,10 +16,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import pymupdf
 
-from core.catalog_constants import SHEET_PARTS
+from core.catalog_constants import SHEET_PARTS, SHEET_PIECES
 from core.catalog_status import StatusKind
+from core.models import Headcount
 from core.score_turns import TURN_LEFT, TURN_RIGHT
 from core.voice_edits import NotThere
+from services.file_service import FileService
 from services.pdf_service import turned_pdf
 from services.rotate_desk import CannotTurn
 from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, read_as_one
@@ -110,6 +115,25 @@ class TestTurnedPdf(unittest.TestCase):
         self.assertEqual(found[:2], expected[:2])
         differing = sum(abs(one - other) > 96 for one, other in zip(found[2], expected[2]))
         self.assertLess(differing, len(found[2]) * 0.004)
+
+
+def md5_of(path: str) -> str:
+    """一份檔的內容，跟譜庫記的同一種寫法"""
+    with open(path, "rb") as f:
+        return hashlib.md5(f.read()).hexdigest()
+
+
+class MeanwhileCopying(FileService):
+    """抄一份檔進譜庫的時候，人在做別的"""
+
+    meanwhile = None
+
+    def copy_counting_md5(self, source, target) -> str:
+        """抄之前先讓人做；一次就好"""
+        do, self.meanwhile = self.meanwhile, None
+        if do:
+            do()
+        return super().copy_counting_md5(source, target)
 
 
 class RotatingCase(CoreTestCase):
@@ -243,6 +267,86 @@ class TestTurning(RotatingCase):
         self.core.undo()
         self.assertEqual(self.rotations(), [0, 0, 0])
 
+    def test_pieces_put_in_behind_do_not_split_what_is_being_turned(self):
+        """背後一首一首匯入時人接著轉：還是一份以前的譜；匯入是轉之前就開始的，復原時先退掉轉的"""
+        others = [read_as_one(self.core, [self.folder(f"曲{number}", f"01-曲{number}-梆笛.pdf")]).chosen() for number in range(3)]
+
+        def import_them():
+            """在背後做好幾件，各做完一件人就按一下"""
+            with self.core.one_step():
+                for number, chosen in enumerate(others):
+                    self.core.import_piece(chosen)
+                    self.behind(lambda page=number: self.turn([page], TURN_LEFT))
+        self.behind(import_them)
+        self.assertEqual((len(self.core.view.pieces), self.core.old_scores(self.voice().part_id)), (4, ()))
+        self.core.rotating.save()
+        self.assertEqual((self.rotations(), len(self.core.old_scores(self.voice().part_id))), ([270, 270, 270], 1))
+        self.core.undo()
+        self.assertEqual((self.rotations(), len(self.core.view.pieces)), ([0, 0, 0], 4))
+        self.core.undo()
+        self.assertEqual(len(self.core.view.pieces), 1)
+
+    def test_a_file_being_copied_in_behind_does_not_split_it(self):
+        """抄檔的那一段時間人接著轉：匯入一首、換別份的譜、別份換成壓縮過的"""
+        copies = MeanwhileCopying()
+        self.core = self.open(copies)
+        other, new = self.voice(1), numbered_pdf(os.path.join(self.outside, "新的.pdf"), "NEW")
+        chosen = read_as_one(self.core, [self.folder("春天", "01-春天-梆笛.pdf")]).chosen()
+        for name, start in (
+            ("匯入", lambda: self.core.import_piece(chosen)),
+            ("換譜", lambda: self.core.put_score(self.piece_id, "", other.part_id, new)),
+            ("壓縮", lambda: self.core.use_compressed(other.part_id, self.voice(1).md5, self.source)),
+        ):
+            with self.subTest(name=name):
+                olds, steps = len(self.core.old_scores(self.voice().part_id)), self.steps()
+                copies.meanwhile = lambda: self.behind(lambda: self.turn([0], TURN_LEFT))
+                self.behind(start)
+                self.assertEqual((self.core.rotating.waiting, self.steps()), (self.voice().part_id, steps + 1))
+                self.turn([1], TURN_LEFT)
+                self.core.rotating.save()
+                self.assertEqual(len(self.core.old_scores(self.voice().part_id)), olds + 1)
+
+    def test_replaced_behind_while_it_is_turned_the_turned_one_can_still_be_found(self):
+        copies = MeanwhileCopying()
+        self.core = self.open(copies)
+        copies.meanwhile = lambda: self.behind(lambda: self.turn([0], TURN_LEFT))
+        new = numbered_pdf(os.path.join(self.outside, "新的.pdf"), "NEW")
+        self.behind(lambda: self.core.put_score(self.piece_id, "", self.voice().part_id, new))
+        self.assertEqual((self.voice().md5, self.core.rotating.waiting), (md5_of(new), ""))
+        self.core.undo()
+        self.assertEqual(self.rotations(), [270, 0, 0])
+
+    def steps(self) -> int:
+        """記下幾步可以復原的"""
+        with open(os.path.join(self.catalog, "catalog.json"), encoding="utf-8") as f:
+            return len(json.load(f)["steps"])
+
+    def behind(self, do):
+        """在另一條執行緒做，做完才回來"""
+        errors = []
+
+        def run():
+            """記下出了什麼錯"""
+            try:
+                do()
+            except Exception as error:
+                errors.append(error)
+        thread = threading.Thread(target=run)
+        thread.start()
+        thread.join()
+        self.assertEqual(errors, [])
+
+    def test_compressing_what_has_been_replaced_changes_nothing(self):
+        """壓縮的是之前那一份：不蓋掉後來換上的"""
+        before = self.voice()
+        new = numbered_pdf(os.path.join(self.outside, "新的.pdf"), "NEW")
+        self.core.put_score(self.piece_id, "", before.part_id, new)
+        small = numbered_pdf(os.path.join(self.outside, "小的.pdf"), "SMALL")
+        for source in (before.md5, ""):
+            with self.subTest(source=source), self.assertRaises(NotThere):
+                self.core.use_compressed(before.part_id, source, small)
+        self.assertEqual(self.voice().md5, md5_of(new))
+
     def test_what_the_person_sees_is_the_same_before_and_after_it_is_saved(self):
         """剛好存好的時候按下去，不能當成被換掉了"""
         voice = self.voice()
@@ -271,6 +375,18 @@ class TestTurning(RotatingCase):
         self.assertEqual(self.rotations(), [0])
 
 
+class StuckNote(FileService):
+    """一時刪不掉檔（Windows 上被別的程式打開著）"""
+
+    is_stuck = False
+
+    def remove_file(self, path) -> None:
+        """刪不掉"""
+        if self.is_stuck:
+            raise PermissionError(path)
+        super().remove_file(path)
+
+
 class TestCrashing(RotatingCase):
     """當掉、寫不進去、檔案壞掉"""
 
@@ -292,6 +408,47 @@ class TestCrashing(RotatingCase):
         self.core.rotating.save()
         with open(os.path.join(self.catalog, "rotating.json"), "wb") as f:
             f.write(kept)  # 存好了譜，還沒來得及拿掉這個檔
+        core = self.open()
+        self.assertEqual(self.rotations(core=core), [270, 0, 0])
+        self.assertFalse(os.path.exists(os.path.join(self.catalog, "rotating.json")))
+        core.undo()  # 換回原本那一份了：剛剛沒拿掉的不能又算數
+        self.assertEqual((self.rotations(core=core), core.rotating.waiting), ([0, 0, 0], ""))
+        self.assertEqual(self.rotations(core=self.open()), [0, 0, 0])
+
+    def test_a_note_that_could_not_be_removed_does_not_turn_it_again(self):
+        files = StuckNote()
+        self.core = core = self.open(files)
+        self.turn([0], TURN_LEFT)
+        files.is_stuck = True
+        core.rotating.save()
+        core.undo()
+        files.is_stuck = False
+        core.rotating.save()  # 離開那一份、關視窗時
+        self.assertEqual(self.rotations(core=self.open()), [0, 0, 0])
+
+    def test_pressed_but_not_written_down_it_says_why(self):
+        """轉到一半的記不進這台電腦：畫面照樣轉，說得出來；存得成就沒有事"""
+        files = FailingWrites(os.path.join(self.catalog, "rotating.json"))
+        self.core = core = self.open(files)
+        self.turn([0], TURN_LEFT)
+        self.assertEqual(core.rotating.angles(self.voice().part_id), {0: 270})
+        self.assertIsInstance(core.rotating.not_kept, OSError)
+        files.unblock()
+        self.turn([1], TURN_LEFT)
+        self.assertIsNone(core.rotating.not_kept)
+        self.assertEqual(self.rotations(core=self.open()), [270, 270, 0])
+
+    def test_a_catalog_that_cannot_be_read_keeps_the_note(self):
+        self.turn([0], TURN_LEFT)
+        content = os.path.join(self.catalog, "catalog.json")
+        with open(content, "rb") as f:
+            kept = f.read()
+        newer = dict(json.loads(kept), format=10 ** 6)
+        with open(content, "w", encoding="utf-8") as f:
+            json.dump(newer, f)
+        self.assertTrue(self.open().trouble.read_only)
+        with open(content, "wb") as f:
+            f.write(kept)
         self.assertEqual(self.rotations(core=self.open()), [270, 0, 0])
 
     def test_an_unreadable_note_is_ignored(self):
@@ -323,9 +480,11 @@ class TestCrashing(RotatingCase):
         with self.assertRaises(CannotTurn):
             self.core.rotating.save()
         self.assertEqual((self.voice().md5, self.core.rotating.waiting), (voice.md5, ""))
+        self.assertEqual(self.core.rotating.take_lost(), (voice.part_id,))
         self.core.rotating.turn(voice.part_id, voice.md5, [0], TURN_LEFT)
         self.core.rename_voice(self.voice(1).part_id, "高胡")
         self.assertEqual((self.voice(1).name, self.voice().md5), ("高胡", voice.md5))
+        self.assertEqual((self.core.rotating.take_lost(), self.core.rotating.take_lost()), ((voice.part_id,), ()))  # 說一次就好
 
 
 class TestCutting(CoreTestCase):
@@ -356,6 +515,18 @@ class TestCutting(CoreTestCase):
                 found.append([page.rotation for page in doc])
         self.assertEqual(found, [[270, 0], [270, 270]])
 
+    def test_turned_and_cut_before_it_is_saved_it_is_still_cut_turned(self):
+        """切好了、收下之前轉的還沒存：切出來的也是轉好的"""
+        draft = self.cut()
+        self.core.rotating.turn(self.combined.part_id, self.combined.md5, [0, 2], TURN_LEFT)
+        self.core.take_cut(draft)
+        found = []
+        for voice in self.core.view.piece(self.piece_id).voices:
+            with pymupdf.open(self.core.score_path(voice.md5)) as doc:
+                found.append([page.rotation for page in doc])
+        self.assertEqual(found, [[270, 0], [270, 0]])
+        self.assertFalse(self.core.view.piece(self.piece_id).combined)
+
     def test_half_cut_then_turned_the_cutting_goes_on(self):
         draft = self.cut()
         self.core.cuts.keep(draft)
@@ -373,6 +544,18 @@ class TestCutting(CoreTestCase):
         turned = self.core.view.piece(self.piece_id).voices[0].md5
         self.core.take_cut(self.core.cuts.open(self.voices[1].part_id, 4))
         self.assertEqual(self.core.view.piece(self.piece_id).voices[0].md5, turned)
+
+
+class NoRoomForScores(FileService):
+    """磁碟快滿了：放得下 catalog.json，放不下譜"""
+
+    is_full = False
+
+    def write_bytes(self, path, content) -> None:
+        """譜放不下"""
+        if self.is_full:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        super().write_bytes(path, content)
 
 
 class TestSending(GoogleCoreTestCase):
@@ -418,6 +601,75 @@ class TestSending(GoogleCoreTestCase):
         self.jobs.advance(1)
         self.assertEqual(self.file().md5, self.voice().md5)
         self.assertEqual(self.core.rotating.waiting, "")
+
+    def olds(self) -> int:
+        """梆笛有幾份以前的譜"""
+        return len(self.core.old_scores(self.voice().part_id))
+
+    def test_what_others_change_elsewhere_does_not_split_it(self):
+        """人連續轉的時候，別台改別首的一格、改這個聲部的人數、換別份的譜，都不打斷；最後是一份以前的譜"""
+        other, before = self.started("另一台"), self.olds()
+        another = next(entry.id for entry in other.view.pieces if entry.id != self.piece_id)
+        for name, change in (
+            ("別首的一格", lambda: self.edit(other, SHEET_PIECES, another, notes="改過")),
+            ("這個聲部的人數", lambda: other.set_headcount(self.voice().part_id, Headcount(2, 4))),
+            ("別份的譜", lambda: self.replace_score(
+                other, other.view.piece(self.piece_id).voices[1].part_id, numbered_pdf(os.path.join(self.outside, "新的.pdf"), "NEW"),
+            )),
+        ):
+            with self.subTest(name=name):
+                self.turn()
+                change()
+                self.jobs.advance(60)
+                self.core.look()
+                self.jobs.advance(60)
+                self.assertEqual((self.core.rotating.waiting, self.olds()), (self.voice().part_id, before))
+        self.assertEqual(self.core.view.piece(self.piece_id).voices[0].headcount, Headcount(2, 4))
+        self.core.rotating.save()
+        self.assertEqual(self.olds(), before + 1)
+        self.jobs.advance(60)
+        self.assertEqual((self.core.elsewhere.to_choose, self.file().md5), ((), self.voice().md5))
+
+    def test_sending_the_one_before_does_not_split_it(self):
+        """轉好一次、正在送的時候接著轉同一份：送完、讀回來都不打斷"""
+        before = self.olds()
+        self.turn()
+        self.core.rotating.save()
+        for _time in range(2):
+            self.turn()
+            self.jobs.advance(20)
+            self.core.look()
+            self.jobs.advance(20)
+        self.assertEqual((self.core.rotating.angles(self.voice().part_id), self.olds()), ({0: 180}, before + 1))
+        self.core.rotating.save()
+        self.jobs.advance(60)
+        self.assertEqual((self.olds(), self.file().md5), (before + 2, self.voice().md5))
+
+    def test_another_computer_deleted_the_voice_meanwhile_the_person_chooses(self):
+        """轉到一半，別台刪掉了那個聲部：轉的不會無聲不見"""
+        other = self.started("另一台")
+        self.turn()
+        other.remove_voice(self.voice().part_id)
+        self.jobs.advance(60)
+        self.core.look()
+        self.jobs.advance(60)
+        self.assertEqual((len(self.core.elsewhere.to_choose), self.core.rotating.waiting), (1, ""))
+
+    def test_another_computer_replaced_it_when_the_turned_one_has_no_room(self):
+        """磁碟放不下轉好的，這時別台換了同一份：說寫不進這台電腦，轉的留著；清出空間後照常問人"""
+        files = NoRoomForScores()
+        self.core, other = self.started("這台", files), self.started("另一台")
+        self.turn()
+        files.is_full = True
+        self.replace_score(other, self.voice().part_id, numbered_pdf(os.path.join(self.outside, "新的.pdf"), "NEW"))
+        self.jobs.advance(60)
+        self.core.look()
+        self.jobs.advance(60)
+        self.assertEqual((self.core.rotating.angles(self.voice().part_id), self.core.status.kind), ({0: 270}, StatusKind.FULL))
+        files.is_full = False
+        self.core.start()
+        self.jobs.advance(60)
+        self.assertEqual((len(self.core.elsewhere.to_choose), self.core.rotating.waiting), (1, ""))
 
     def test_another_computer_replaced_it_meanwhile_the_person_chooses(self):
         """轉到一半，別台換了同一份：兩份都留著讓人選，不是無聲蓋掉哪一份"""

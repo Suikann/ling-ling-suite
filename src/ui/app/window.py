@@ -201,13 +201,15 @@ class AppWindow(QMainWindow):
 
         Args:
             words: 做了什麼
-            undoable: 剛做的這件事改得回來（經 CatalogCore 改的），附「復原」；又改了別的就收起來
+            undoable: 剛做的這件事改得回來（經 CatalogCore 改的），附「復原」；又改了別的就收起來。在背後做、人這時在轉譜的不附：
+                最近做的是轉
             undo: 不在譜庫那一串裡、那一頁自己改得回來的，按「復原」做什麼；例如取消掉的切法
             final: 剛做的這件事不能復原：接著按「復原」時先說清楚，不直接復原更早的
         """
         self._told_at = self._catalogs.core.turns
         self._final_at = self._told_at if final else None
-        action = undo or (partial(self._undo_told, self._undo_catalog, self._told_at) if undoable else None)
+        is_last = undoable and not self._catalogs.core.rotating.can_undo
+        action = undo or (partial(self._undo_told, self._undo_catalog, self._told_at) if is_last else None)
         self._toast.say(words, phrase("window.undo"), action) if action else self._toast.say(words)
 
     def unsay(self, words: Words):

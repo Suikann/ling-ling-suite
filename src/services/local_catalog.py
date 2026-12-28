@@ -6,7 +6,7 @@
     base-<n>.json           上次同步時的樣子，catalog.json 的 base 指到現在用的那一個；沒接 Google 的沒有
     files/<前兩碼>/<md5>.pdf  譜檔，檔名就是內容的 MD5；寫好就不再改，換一份譜是換一個檔名
     cutting.json            切到一半、還沒收下的切法（core/catalog_cuts.py 的 CutDraft）
-  rotating.json           轉到一半、還沒存成一份新譜的（core/score_turns.py 的 TurnDraft）
+    rotating.json           轉到一半、還沒存成一份新譜的（core/score_turns.py 的 TurnDraft）
     incoming/               抄到一半的，與正在匯入哪一首（importing.json）；打開譜庫時清掉
 
 譜檔與 base 先放好，才寫提到它的 catalog.json：中途當掉時多出來的只是沒有人提到的檔，不會有提到了卻不在的。
@@ -167,14 +167,15 @@ class LocalCatalog:
             return ()
 
     def save_turns(self, draft: Optional[TurnDraft]) -> None:
-        """記下轉到一半的，None 是沒有了；寫不進去也不擋著，關掉之前存好就不需要它"""
-        try:
-            if packed_turns(draft) is not None:
-                self._files.write_text_atomic(self._rotating, json.dumps(packed_turns(draft)))
-            elif self._files.file_exists(self._rotating):
-                self._files.remove_file(self._rotating)
-        except OSError:
-            pass
+        """記下轉到一半的，None 是沒有了
+
+        Raises:
+            OSError: 寫不進這台電腦，留著的是上次的
+        """
+        if packed_turns(draft) is not None:
+            self._files.write_text_atomic(self._rotating, json.dumps(packed_turns(draft)))
+        elif self._files.file_exists(self._rotating):
+            self._files.remove_file(self._rotating)
 
     def _read_turns(self) -> Optional[TurnDraft]:
         """轉到一半、還沒存的；沒有，或讀不懂時為 None"""
