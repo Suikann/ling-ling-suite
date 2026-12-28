@@ -40,6 +40,7 @@
 | `services/score_supply.py` | 要讀好幾份譜的內容時（匯出、發譜）一份一份交出在哪裡，還沒抄下來的向 Google 要 | 等的時候都不拿；要的在 `Lane.SCORES` | 等的在背景那一條 |
 | `services/exporter.py`、`core/score_export.py` | 匯出：寫到人選的資料夾；要寫哪些、叫什麼、不跟資料夾裡的同名 | 都不拿 | 寫的在背景那一條，列出來的哪一條都行 |
 | `core/concerts.py`、`program.py`、`stage_headcounts.py` | 改演出的規則；曲目單怎麼分項、怎麼寫、怎麼換先後；這場人數 | 由核心拿著 `_lock` 時呼叫 | 改的人那一條 |
+| `core/loans.py`、`loan_view.py` | 外借：標不可外借、記一筆、匯出時順便記的規則；借出過的怎麼排、借過的每一個名字 | 同上；看的不必 | 改的人那一條 |
 | `core/catalog_drive_bin.py` | 哪幾個 Drive 檔該在垃圾桶裡、哪幾個要拿回來 | 同上 | 同上 |
 | `core/catalog_owners.py` | 一列屬於哪一列、用到哪一列；上面幾個都照它 | 不必 | 哪一條都行 |
 | `services/cut_desk.py` | 切譜的工作檯（`CatalogCore.cuts`）：從哪一份切、切到一半的切法、切出檔案 | 切到一半的由自己的 `_lock` 管，其他的讀核心現在的內容 | 主執行緒；收下時在背景那一條 |
@@ -601,6 +602,15 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 - 刪掉的一場 30 天內拿得回來，連同曲目單與這場人數；從曲目單拿掉一首只能復原
 - 從別場複製：`add_to_program` 的 `Pick` 可以帶版本、指揮與獨奏（先加再改指揮的話，連著的兩項會先合成一項）；曲目已經從譜庫刪掉的不加，回傳的那一個是空字串，說得出是哪一首
 - 演出那一頁的名稱、日期、場地、指揮與獨奏也是改了就存的欄位（`ui/app/kept_field.py`），規則同曲目資訊：`set_concert`、`set_credits` 收 `seen`；寫不進這台電腦時換頁、挑曲目都留在原地（`ConcertsPage.may_leave`），已經換到別場、別首的回到原本那一個，打的字放回欄位裡（`KeptField.stuck`）
+
+## 外借
+
+不可外借是版本工作表的一欄，外借紀錄一個版本借出一次一列；都跟著版本，同一個版本的樂章一起算。改的規則在 `core/loans.py`，核心的方法在 `services/loan_actions.py`（`set_not_for_loan`、`lend`、`remove_loan`）。看的是 `PieceEntry.lendable`（一首的版本都能借、有的不能、都不能）、`PieceView.not_for_loan`、`EditionEntry.not_for_loan` 與 `CatalogView.loans`（`core/loan_view.py`）：一個版本借出過的新的在前，`borrowers` 是借過的每一個名字。
+
+- 標了不可外借的，新的一筆記不進去（`EditionNotForLoan`），舊的紀錄留著。在試算表上加的照樣收：人記的是已經給出去的
+- 曲目、版本刪掉了紀錄照樣留著，`piece_title` 記著曲名；拿回來就接得上。刪掉的一筆也列在「刪掉和換掉的」，30 天內拿得回來
+- 還沒有版本的曲目標了不可外借、記了一筆時，替它新增一個版本
+- **匯出時順便記**（`Handover`，一次匯出一個）：寫好的才記，一個版本一筆，「給了什麼」寫哪個樂章幾份。沒寫完、接著寫的加在同一筆；那一筆已經刪掉、復原了的連同之前的重新記，有人改過「給了什麼」的留著、另外記。寫的時候那個版本別處標了不可外借、刪掉了也照樣記，譜已經給出去了。寫不進這台電腦時丟出 `OSError`，還沒記的留在 `Handover.owed`，下次一起記
 
 ## 匯出
 

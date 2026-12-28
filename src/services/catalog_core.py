@@ -114,6 +114,7 @@ from services.exporter import Exporter
 from services.file_service import FileService
 from services.google_link import GoogleLink, Remote, Turn
 from services.import_actions import ImportActions
+from services.loan_actions import LoanActions
 from services.local_catalog import Kept, LocalCatalog
 from services.publish_notes import PublishNotes
 from services.rotate_desk import CannotTurn, RotateDesk
@@ -231,9 +232,9 @@ def _listen(listeners: List[Callable[[], None]], listener: Callable[[], None]) -
     return stop
 
 
-class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes, ArrivalActions):
+class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, PublishNotes, ArrivalActions):
     """一個譜庫；匯入在 services/import_actions.py，換譜、刪除與找回在 services/score_actions.py，演出在 services/concert_actions.py，
-    發譜發到哪裡了在 services/publish_notes.py，沒登入時整理的併進來在 services/catalog_arrivals.py"""
+    外借在 services/loan_actions.py，發譜發到哪裡了在 services/publish_notes.py，沒登入時整理的併進來在 services/catalog_arrivals.py"""
 
     _new_id = staticmethod(_random_id)
 

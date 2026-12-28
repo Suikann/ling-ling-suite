@@ -14,6 +14,7 @@ missing_text）：每個版本、每個樂章，沒有譜的聲部與總譜各�
 """
 from collections import Counter
 from dataclasses import dataclass, replace
+from enum import Enum
 from functools import cached_property
 from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
@@ -38,6 +39,7 @@ from core.drive_name_keys import file_key
 from core.file_name_format import FileNaming, format_in
 from core.instrument_book import VoiceWords, book_of
 from core.instrument_groups import InstrumentGroup, instrument_groups
+from core.loan_view import LoansView
 from core.locale import t_in
 from core.models import Headcount
 from core.movement_names import movement_numeral, movement_title
@@ -65,6 +67,13 @@ class MovementEntry:
     missing: int = 0
 
 
+class Lendable(Enum):
+    """一首能不能外借：看它的每個版本"""
+    ALL = "all"      # 沒有標不可外借的
+    SOME = "some"    # 有版本不可外借
+    NONE = "none"    # 都不可外借
+
+
 @dataclass(frozen=True)
 class PieceEntry:
     """曲目清單的一首
@@ -77,6 +86,7 @@ class PieceEntry:
         composer_full: 作曲家的全名；composer 寫的是簡稱時，找得到全名才對得上
         movements: 樂章，依順序；沒有分樂章時是空的
         form: 體裁（組曲、套曲）；沒填時為空字串
+        lendable: 能不能外借
     """
     id: str
     title: str
@@ -85,6 +95,7 @@ class PieceEntry:
     composer_full: str = ""
     movements: Tuple[MovementEntry, ...] = ()
     form: str = ""
+    lendable: Lendable = Lendable.ALL
 
 
 @dataclass(frozen=True)
@@ -125,10 +136,12 @@ class EditionEntry:
         id: 版本的編號
         name: 叫什麼：版本名稱，沒有就出版社；都沒有時是空字串
         missing: 這個版本缺幾份譜：全部樂章加起來
+        not_for_loan: 不可外借
     """
     id: str
     name: str
     missing: int = 0
+    not_for_loan: bool = False
 
 
 @dataclass(frozen=True)
@@ -149,6 +162,7 @@ class PieceView:
         editions: 有幾個版本
         all_editions: 每個版本，依試算表的先後
         places: 這個版本打得開的每一處：樂章依順序，缺幾份只算這個版本的；整首也有自己的樂器表時最前面多一個編號空白的
+        not_for_loan: 打開的那個版本不可外借
     """
     id: str
     title: str
@@ -163,6 +177,7 @@ class PieceView:
     editions: int = 1
     all_editions: Tuple[EditionEntry, ...] = ()
     places: Tuple[MovementEntry, ...] = ()
+    not_for_loan: bool = False
 
     @property
     def full_title(self) -> str:
@@ -268,10 +283,10 @@ class CatalogView:
             edition.id, edition.edition_label.strip(), len(found.editions),
             tuple(EditionEntry(each.id, each.edition_label.strip() or each.publisher.strip(), sum(
                 at.lacks_score + len(at.lacking) for at in voices.places(each.id)
-            )) for each in editions), (
+            ), is_true(each.not_for_loan)) for each in editions), (
                 *((MovementEntry("", "", "", lacking[""]),) if movements and "" in lacking else ()),
                 *(replace(each, missing=lacking.get(each.id, 0)) for each in movements.values()),
-            ),
+            ), is_true(edition.not_for_loan),
         )
 
     def info(self, piece_id: str, movement_id: str = "", edition_id: str = "") -> Optional[PieceInfo]:
@@ -383,6 +398,11 @@ class CatalogView:
         )
         return durations.at(edition_id, movement_id) if movement_id else durations.whole(piece_id)
 
+    @cached_property
+    def loans(self) -> LoansView:
+        """外借紀錄：每個版本借出過的，與借過的每一個名字"""
+        return LoansView(self._rows)
+
     def suggested_voices(self, piece: PieceView) -> List[str]:
         """在這一首打聲部名稱時的建議：同 voice_names，這一首已經有的往後排"""
         here = {voice_key(voice.name) for voice in piece.voices}
@@ -423,13 +443,14 @@ class CatalogView:
             for place in voices.places(edition["id"]):
                 missing[place.movement_id] += place.lacks_score + len(place.lacking)
         piece, composer = as_model(found.piece, Piece), found.composer
+        closed = [is_true(edition["not_for_loan"]) for edition in found.editions]
         movements = sorted(models_of(found.movements, Movement), key=lambda movement: sort_order_key(movement.sort_order))
         return PieceEntry(
             piece.id, piece.title.strip(), composer_name(piece, self._composers), missing.total(),
             composer["name"].strip() if composer else "", tuple(
                 MovementEntry(each.id, movement_numeral(each.movement_number), each.name.strip(), missing[each.id])
                 for each in movements
-            ), piece.form.strip(),
+            ), piece.form.strip(), Lendable.ALL if not any(closed) else Lendable.NONE if all(closed) else Lendable.SOME,
         )
 
 

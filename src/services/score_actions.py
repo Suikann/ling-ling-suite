@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Tuple
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
+from core.catalog_constants import SHEET_EDITIONS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_errors import CatalogErrorKind, as_catalog_error
 from core.catalog_gone_titles import rows_thrown, with_gone_titles
 from core.catalog_scores import ScorePlace
@@ -246,10 +246,14 @@ class ScoreActions:
             if not thrown or thrown.score is None and thrown.row_id not in rows[thrown.sheet]:
                 raise NotThere(mark)
             return replace(state, rows=rows), entry
-        spot = Spot(Area.PERFORMANCES, concert_id=entry.concert_id) if entry.concert_id else Spot(
-            piece_id=entry.piece_id, movement_id=entry.movement_id, part_id=entry.part_id,
-        )
-        return self._apply(back, lambda _done: spot)
+        def spot(_done: ThrownEntry) -> Spot:
+            """拿回來的在哪裡"""
+            if entry.sheet == SHEET_LOANS:
+                return self._at_edition(found_thrown(self._state.thrown, self._state.rows, mark).change.before["edition_id"])
+            if entry.concert_id:
+                return Spot(Area.PERFORMANCES, concert_id=entry.concert_id)
+            return Spot(piece_id=entry.piece_id, movement_id=entry.movement_id, part_id=entry.part_id)
+        return self._apply(back, spot)
 
     def bring_scores(self: "CatalogCore", scores: Sequence[OldScore], done: Callable[[Fetched], None]) -> None:
         """看以前的譜或拿回來之前，先讓內容都在這台電腦上：都在時馬上呼叫 done，不然在背後向 Google 要，要完在背後呼叫

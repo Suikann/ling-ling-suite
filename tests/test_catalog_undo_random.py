@@ -21,7 +21,7 @@ from typing import List, Sequence
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import SHEET_EDITIONS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_namesakes import Answer, Asks, Choice, Wanted, Way
 from core.catalog_state import unpacked
@@ -29,6 +29,7 @@ from core.catalog_steps import RowChange
 from core.catalog_taken_items import TakenItem
 from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
 from core.instrument_edits import BadName, InstrumentField
+from core.loans import given_from
 from core.models import Headcount
 from core.movement_guess import movement_from
 from core.piece_edits import BadInfo
@@ -36,6 +37,7 @@ from core.piece_info import InfoField
 from core.preset_sheets import PRESET_SHEETS
 from core.score_turns import TURN_LEFT, TURN_RIGHT
 from services.catalog_core import CatalogCore
+from services.loan_actions import Handover
 from services.pdf_service import turned_pdf
 from tests.catalog_core_case import CoreTestCase, add_places
 from tests.failing_writes import FailingWrites
@@ -52,6 +54,7 @@ VOICES = (
 # 樂器的名稱與寫法：能用的、已經有的、不能用的
 INSTRUMENT_WORDS = ("南胡", "二胡", "Er-hu", "Cello", "賽洛、CELLO", "高嗩、二胡", "口白、木魚", "", "二胡 I", "Narrator")
 FORMATS = ("{序號}-{曲名}-{聲部}", "{序號}-{聲部}", "{曲名} {樂章} {聲部}")
+BORROWERS = ("某某高中國樂社", "某某大學國樂社", "校友團")
 HEADCOUNTS = (Headcount(), Headcount(2), Headcount(1, 3), Headcount(2, None, True), Headcount(0, 1))
 
 
@@ -110,6 +113,18 @@ class Turn:
         voice = next(each for each in self.core.view.piece(self.piece.id).voices if each.part_id == self.voice.part_id)
         if voice.has_score:
             self.core.use_compressed(voice.part_id, voice.md5, self.any_score())
+
+    def remove_loan(self) -> None:
+        """刪掉哪一筆外借，曲目已經不在的也是"""
+        found = list(self.core.view.rows[SHEET_LOANS])
+        if found:
+            self.core.remove_loan(self.chance.choice(found))
+
+    def export_to_somebody(self) -> None:
+        """匯出幾份給別團"""
+        Handover(self.core).give(self.chance.choice(BORROWERS), list(given_from(self.core.view, [
+            part_id for part_id, row in self.core.view.rows[SHEET_PARTS].items() if row["md5"] and self.chance.random() < 0.3
+        ]).values()))
 
     def set_info(self) -> None:
         """改曲目資訊的一欄；改不行的不算"""
@@ -289,13 +304,19 @@ ACTIONS = {
     "set_credits": lambda turn: turn.played and turn.core.set_credits(
         turn.played.id, **{turn.chance.choice(("conductor", "soloist")): turn.chance.choice(("", "客席指揮", "學生指揮"))}),
     "set_stage_headcount": lambda turn: turn.set_stage_headcount(),
+    "set_not_for_loan": lambda turn: turn.core.set_not_for_loan(turn.piece.id, turn.piece.edition_id, turn.chance.random() < 0.6),
+    "lend": lambda turn: turn.piece.not_for_loan or turn.core.lend(
+        turn.piece.id, turn.piece.edition_id, turn.chance.choice(BORROWERS), turn.chance.choice(("", "2025-09-03", "2026-12-12")), "總譜"),
+    "remove_loan": lambda turn: turn.remove_loan(),
+    "record_given": lambda turn: turn.export_to_somebody(),
 }
 _CONCERTS = (
     "add_concert", "set_concert", "remove_concert", "add_to_program", "move_in_program", "remove_from_program", "set_credits",
     "set_stage_headcount",
 )
+_LOANS = ("set_not_for_loan", "lend", "remove_loan", "record_given")
 _NEEDS_NO_VOICE = (
-    *_CONCERTS, "import_piece", "import_pieces", "import_each", "settle_twin", "create_piece", "add_voice", "use_preset", "remove_piece",
+    *_CONCERTS, *_LOANS, "import_piece", "import_pieces", "import_each", "settle_twin", "create_piece", "add_voice", "use_preset", "remove_piece",
     "remove_edition", "remove_movement", "take_back", "set_file_format", "set_voice_language", "set_instrument", "set_instrument_section",
     "set_info",
 )

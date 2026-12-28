@@ -15,7 +15,7 @@ from PySide6.QtCore import QEvent, QModelIndex, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QScrollArea, QWidget
 
-from core.catalog_constants import KEPT_DAYS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_PIECES
+from core.catalog_constants import KEPT_DAYS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_LOANS, SHEET_PIECES
 from core.catalog_take_back import OldScore, ThrownEntry
 from core.locale import Phrase, phrase, written
 from core.typed_date import day_text
@@ -35,9 +35,11 @@ _FIRST = 6
 
 
 def _what(entry: ThrownEntry) -> Words:
-    """是什麼：曲名、樂章、版本、聲部、那個聲部的譜、還沒切的合併譜，或演出名稱"""
+    """是什麼：曲名、樂章、版本、聲部、那個聲部的譜、還沒切的合併譜、演出名稱，或借給誰的紀錄"""
     if entry.sheet == SHEET_CONCERTS:
         return entry.name or phrase("concerts.unnamed")
+    if entry.sheet == SHEET_LOANS:
+        return phrase("thrown.loan", name=entry.name) if entry.name else phrase("thrown.loan.unnamed")
     if entry.sheet == SHEET_EDITIONS:
         return phrase("thrown.edition", name=entry.name) if entry.name else phrase("thrown.edition.unnamed")
     if entry.is_combined:
@@ -265,6 +267,6 @@ class ThrownCard(Card):
             return
         if is_stored:
             name = written(_what(entry))
-            is_inside = entry.title and entry.sheet != SHEET_CONCERTS
+            is_inside = entry.title and entry.sheet not in (SHEET_CONCERTS, SHEET_LOANS)
             words = phrase("thrown.back.in", title=entry.title, name=name) if is_inside else phrase("thrown.back", name=name)
             self._window.say(beside(words, phrase("thrown.back.lacking", count=len(lost)) if lost else ""), undoable=True)

@@ -35,12 +35,14 @@ from core.constants import OrchestraType
 from core.cutting import SCORE_VOICE
 from core.import_draft import FileKind
 from core.instrument_edits import InstrumentField
+from core.loans import given_from
 from core.models import Headcount
 from core.old_library import OldLibrary
 from core.piece_info import InfoField
 from core.preset_sheets import PRESET_SHEETS
 from core.score_turns import TURN_LEFT, TURN_RIGHT
 from services.catalog_core import CatalogCore
+from services.loan_actions import Handover
 from services.old_library import Found
 from services.watch import Watch
 from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, add_places, read_as_one
@@ -190,6 +192,13 @@ CHANGES = {
     "set_stage_headcount 回到沿用": lambda core, piece, empty, folder: core.set_stage_headcount(
         concert(core).rows[0].id, piece.voices[0].part_id, None),
     "take_back": lambda core, piece, empty, folder: core.take_back(next(each.mark for each in core.thrown if each.name in ("板胡", "Banhu"))),
+    "set_not_for_loan": lambda core, piece, empty, folder: core.set_not_for_loan(piece.id, piece.edition_id, True),
+    "set_not_for_loan 拿掉": lambda core, piece, empty, folder: core.set_not_for_loan(
+        suite(core).id, rows_of(core, SHEET_EDITIONS, suite(core).id)[-1], False),
+    "lend": lambda core, piece, empty, folder: core.lend(empty.id, empty.edition_id, "某某大學國樂社", "2024-03-08", "18 份"),
+    "remove_loan": lambda core, piece, empty, folder: core.remove_loan(core.view.loans.of(piece.edition_id)[0].id),
+    "record_given": lambda core, piece, empty, folder: Handover(core).give("校友團", list(given_from(
+        core.view, [with_score(core, piece.voices[0]).part_id, empty.score.part_id]).values())),
 }
 
 
@@ -268,6 +277,8 @@ class EveryChange:
         core.set_stage_headcount(first, found[0].voices[0].part_id, Headcount(3))
         other, = core.add_to_program(core.add_concert("115-1 公演", "2026-12-12", "校內"), [(found[0].id, "")])
         core.set_stage_headcount(other, found[0].voices[1].part_id, Headcount(0))
+        core.lend(found[0].id, found[0].edition_id, "某某高中國樂社", "2025-09-03", "總譜")
+        core.set_not_for_loan(suite_id, rows_of(core, SHEET_EDITIONS, suite_id)[-1], True)
         return found
 
     def stored(self, folder: str) -> dict:
