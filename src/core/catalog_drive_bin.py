@@ -6,7 +6,7 @@
 看它現在有沒有人登記：人刪掉又馬上復原、丟到一半又拿回來，最後都照譜庫的樣子。
 
 誰丟：在哪一台電腦刪的由那一台丟，等試算表上也刪掉了才丟。寫進試算表時蓋掉別台剛登記、這台還沒看過的檔也算（with_overwritten）。
-別台刪掉的，只有這台電腦傳上去、試算表還不知道的那個檔才由這台丟。
+別台刪掉的，只有這台電腦傳上去、試算表還不知道的那個檔，與這台還不知道就放了一份進去、從垃圾桶拿回來的檔與資料夾，才由這台丟。
 丟過的檔後來又登記了（別台電腦拿回來的，這台剛好晚一步才丟），也由這裡拿回來。
 
 這裡的函式都不改東西：吃一份 CatalogState，交出另一份，由譜庫核心一次寫下。
@@ -97,7 +97,8 @@ def with_own_change(before: CatalogState, after: CatalogState) -> CatalogState:
 
 def with_others_change(before: CatalogState, after: CatalogState, base: Rows) -> CatalogState:
     """跟 Google 上的合好了：這台電腦傳上去、試算表從來不知道的檔，沒有人要了就由這台電腦丟；丟過的又有人登記了就拿回來。
-    別台收掉的樂章的子資料夾，這台剛好又放了一份進去、那台沒看到的，也由這台收
+    別台收掉的樂章的子資料夾，這台剛好又放了一份進去、那台沒看到的，也由這台收。別台刪掉的一份譜，這台還不知道、剛換過它的內容的，
+    檔是這台從垃圾桶拿回來的，也由這台再看一次；跟著拿回來的資料夾（with_taken_out）也是
 
     Args:
         before: 合之前的
@@ -105,10 +106,17 @@ def with_others_change(before: CatalogState, after: CatalogState, base: Rows) ->
         base: 合之前上次同步時的樣子
     """
     lost, back = _differences(before, after)
-    known = _registered(base)
-    if any(key.startswith(FOLDER) and key in known for key in lost):
-        known -= _filled_unseen(before, base)
+    known = _registered(base) - _put_in(before)
+    folders = {key for key in lost if key.startswith(FOLDER)}
+    if folders & known:
+        known -= folders if folders & before.drive_bin.keys() else _filled_unseen(before, base)
     return _with_bin(after, {*(key for key in lost if key not in known), *(key for key in back if key in after.drive_bin)})
+
+
+def _put_in(state: CatalogState) -> Set[str]:
+    """這台電腦換過內容、試算表還沒寫好的檔；換過又改回原樣的也算"""
+    parts = state.rows[SHEET_PARTS]
+    return {state.uploads.get(part_id) or parts.get(part_id, {}).get("drive_file_id", "") for part_id in state.known_on_drive} - {""}
 
 
 def _filled_unseen(state: CatalogState, base: Rows) -> Set[str]:
@@ -132,6 +140,18 @@ def with_overwritten(state: CatalogState, there: Rows, written: Rows) -> Catalog
     """
     lost = _registered(there) - _registered(written) - _used(state)
     return _with_bin(state, lost)
+
+
+def with_taken_out(state: CatalogState, folder_ids: Iterable[str], at: str) -> CatalogState:
+    """從垃圾桶拿回來的資料夾：可能是別台刪掉了那一首、這台還不知道就放了譜進去。記著，合好之後沒有人要了就由這台再丟
+
+    Args:
+        state: 這台電腦的譜庫
+        folder_ids: 拿回來的，連同它裡面、要放的譜經過的每一層；沒有登記的（人建的、曲目資料夾）不記
+        at: 什麼時候拿回來的（ISO 8601，帶時區）
+    """
+    ours = {FOLDER + folder_id for folder_id in folder_ids} & _registered(state.rows) - state.drive_bin.keys()
+    return replace(state, drive_bin={**state.drive_bin, **dict.fromkeys(sorted(ours), at)}) if ours else state
 
 
 def with_emptied(state: CatalogState, folder_ids: Iterable[str]) -> CatalogState:

@@ -11,15 +11,16 @@
 在 core/catalog_unsent_scores.py，經 UploadKeeper 的 change 一次寫下。只有 services/catalog_core.py 使用。
 
 使用範例：
-    uploads = ScoreUploads(store, link, core, changed)
+    uploads = ScoreUploads(store, link, core, jobs.now, changed)
     link.join(uploads)
     uploads.want(wanted_uploads(state, base))
 """
+from datetime import datetime
 from functools import partial
 from typing import Callable, Dict, FrozenSet, Hashable, Iterable, List, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS
-from core.catalog_drive_bin import own_folders, with_emptied, with_own_change
+from core.catalog_drive_bin import own_folders, with_emptied, with_own_change, with_taken_out
 from core.catalog_drive_names import piece_names
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
@@ -59,16 +60,17 @@ class ScoreUploads:
     """一個譜庫的上傳；每個方法都可以在任何執行緒呼叫"""
 
     def __init__(
-        self, store: LocalCatalog, link: GoogleLink, keeper: UploadKeeper, changed: Callable[[], None],
+        self, store: LocalCatalog, link: GoogleLink, keeper: UploadKeeper, now: Callable[[], datetime], changed: Callable[[], None],
     ):
         """
         Args:
             store: 這個譜庫在這台電腦上的資料夾
             link: 跟 Google 之間的連線；另外呼叫它的 join 加進去
             keeper: 記著要傳什麼、收下結果的
+            now: 現在幾點，帶時區
             changed: 狀態變了
         """
-        self._store, self._link, self._keeper, self._changed = store, link, keeper, changed
+        self._store, self._link, self._keeper, self._clock, self._changed = store, link, keeper, now, changed
         self._lock = link.lock
         self._wanted: Sequence[ScoreUpload] = ()
         self._queue = ScoreQueue(link, phrase("catalog.action.upload"), _WHY, self._ready, self._upload, self._did_one)
@@ -200,7 +202,7 @@ class ScoreUploads:
         for folder_id, edition_id in folders.items():
             if folder_id in self._folders:
                 continue
-            if self._library.revive(service, folder_id, self._editions()) is None:
+            if self._revive(turn, service, folder_id) is None:
                 self._keeper.change(partial(without_folder, edition_id=edition_id, folder_id=folder_id), turn)
             else:
                 self._keep_folder(turn, folder_id)
@@ -260,6 +262,7 @@ class ScoreUploads:
         tell_apart(turn, service, self._keeper, dict.fromkeys(each.edition_id for each in wanted))
         for edition_id, movement_id in dict.fromkeys((each.edition_id, each.movement_id) for each in wanted):
             folder_id = placed_folder(turn, service, self._keeper, self._library, edition_id, movement_id)
+            self._note_taken_out(turn)
             if folder_id:
                 self._keep_folder(turn, folder_id)
             else:  # 版本的資料夾這時不能放了：再看一次
@@ -336,7 +339,7 @@ class ScoreUploads:
             if way is Putting.REPLACE:
                 content = self._content_or_release(turn, service, upload)
             elif way is Putting.TAKE_OUT:
-                file = self._library.revive(service, upload.file_id, self._editions())
+                file = self._revive(turn, service, upload.file_id)
                 way = Putting.TAKE_OUT if file is not None else Putting.NEW_FILE
             if way not in (Putting.REPLACE, Putting.TAKE_OUT):
                 break
@@ -371,6 +374,19 @@ class ScoreUploads:
         self._keeper.change(partial(with_attempt, upload=upload), turn)
         return Putting.DONE, service.update_file(file, content, file.name, next(iter(file.parents), ""))
 
+    def _revive(self, turn: Turn, service: CatalogService, file_id: str) -> Optional[DriveFile]:
+        """譜庫的一個檔或資料夾，在垃圾桶裡的先拿回來（LibraryFiles.revive）；跟著拿回來的資料夾記下"""
+        try:
+            return self._library.revive(service, file_id, self._editions())
+        finally:
+            self._note_taken_out(turn)
+
+    def _note_taken_out(self, turn: Turn) -> None:
+        """剛從垃圾桶拿回來的資料夾記下：別台可能刪掉了那一首、這台還不知道，之後沒有人要了由這台再丟"""
+        folder_ids = self._library.taken_out()
+        if folder_ids:
+            self._keeper.change(partial(with_taken_out, folder_ids=folder_ids, at=self._clock().isoformat(timespec="seconds")), turn)
+
     def _editions(self) -> FrozenSet[str]:
         """版本登記的資料夾"""
         return edition_folders(self._keeper.state.rows)
@@ -380,7 +396,7 @@ class ScoreUploads:
         try:
             content = self._content(service, upload)
         except Refused:
-            file = self._library.revive(service, upload.file_id, self._editions()) or service.drive_file(upload.file_id)
+            file = self._revive(turn, service, upload.file_id) or service.drive_file(upload.file_id)
             if file is None or file.trashed or file.md5 != upload.md5:
                 raise
             return file  # 刪掉又放回來的，內容不在這台電腦上，可是檔還在 Drive
@@ -404,7 +420,7 @@ class ScoreUploads:
     ) -> Optional[DriveFile]:
         """要傳的那個 ID 已經有檔了：放對地方、換成現在的內容。那是刪掉的譜原本登記的、人自己的檔時不動它：內容一樣就登記回去，不一樣的
         回傳 None，之後另外傳一個"""
-        file = self._library.revive(service, upload.file_id, self._editions())
+        file = self._revive(turn, service, upload.file_id)
         if file is None:
             file = service.drive_file(upload.file_id)
             if file is not None and not file.trashed and file.md5 == upload.md5:

@@ -20,7 +20,7 @@ from typing import Callable, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_PARTS
 from core.catalog_drive_bin import (
-    BinTask, folders_in_use, just_removed_folders, with_lost_file, with_seen, with_thrown_away,
+    BinTask, folders_in_use, just_removed_folders, with_lost_file, with_seen, with_taken_out, with_thrown_away,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
@@ -114,6 +114,10 @@ class DriveTrash:
         with turn.service() as service:
             change = self._bring_back(service, look.task) if look.task.is_wanted else self._throw_away(service, look.task)
         self._keeper.change(change, turn)
+        folder_ids = self._library.taken_out()
+        if folder_ids:
+            at = self._now().isoformat(timespec="seconds")
+            self._keeper.change(partial(with_taken_out, folder_ids=folder_ids, at=at), turn)
         turn.worked()
 
     def _throw_away(self, service: CatalogService, task: BinTask) -> Callable:

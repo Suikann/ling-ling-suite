@@ -4,6 +4,7 @@
 
 復原與重做在 tests/test_catalog_undo.py 與兩支亂做一通的測試，清譜檔在 tests/test_catalog_cleaning.py。
 """
+import itertools
 import os
 import sys
 import unittest
@@ -23,6 +24,7 @@ from core.catalog_state import CatalogState
 from core.catalog_status import StatusKind
 from core.constants import LOCALE_ZH_TW
 from core.models import Headcount
+from core.movement_folders import live_folders
 from core.score_edits import OnHuaXia
 from core.voice_edits import NotThere
 from core.piece_info import InfoField
@@ -635,6 +637,46 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
         self.core.start()
         self.settled()
         self.assertTrue(self.google.drive.is_trashed(file_id))
+
+    def test_putting_a_score_where_another_computer_deleted_it_and_undoing_leaves_nothing_behind(self):
+        """甲刪掉、都在垃圾桶裡了，乙還不知道，放了一份進去（檔與資料夾從垃圾桶拿回來）又復原：沒有人要的由乙再丟，不會留在 Drive 上"""
+        deletes = {
+            "刪掉譜": lambda part: self.core.drop_score(part["id"]), "刪聲部": lambda part: self.core.remove_voice(part["id"]),
+            "刪樂章": lambda part: self.core.remove_movement(part["movement_id"]),
+            "刪版本": lambda part: self.core.remove_edition(part["edition_id"]), "刪整首": lambda part: self.core.remove_piece(self.piece.id),
+        }
+        for (name, delete), puts, steps in itertools.product(deletes.items(), ("換掉", "刪了再放", "加一個聲部"), (1, 6)):
+            with self.subTest(name, puts=puts, steps=steps):
+                self.doCleanups()
+                self.setUp()
+                self.core._change(lambda edits: add_places(edits, self.piece.id))
+                self.jobs.advance(60)
+                other = self.started("乙")
+                part = next(row for row in self.rows_of(SHEET_PARTS) if row["movement_id"] and row["drive_file_id"].startswith("gen-"))
+                delete(part)
+                self.jobs.advance(20)
+                voice, before = part["id"], len(self.kept(other).steps)
+                if puts == "刪了再放":
+                    other.drop_score(voice)
+                elif puts == "加一個聲部":
+                    voice = other.add_voice(self.piece.id, part["movement_id"], "中胡", edition_id=part["edition_id"])
+                other.put_score(self.piece.id, part["movement_id"], voice, self.new_score(), part["edition_id"])
+                for _step in range(steps):
+                    self.jobs.one_more()
+                while len(self.kept(other).steps) > before:
+                    other.undo()
+                for core in (self.core, other) * 2:
+                    core.start()
+                    self.jobs.advance(60)
+                for core in (self.core, other):
+                    self.settled(core)
+                drive, rows = self.google.drive, self.kept(self.core).rows
+                used = live_folders(rows) | {row["drive_folder_id"] for row in rows[SHEET_EDITIONS].values()}
+                left = [
+                    self.drive_path(each.id) for each in drive.everything() if each.is_folder and each.id.startswith("gen-")
+                    and not each.trashed and not drive.children(each.id) and each.id not in used
+                ]
+                self.assertEqual(left, [], "空的資料夾留著")
 
     def test_a_replacement_put_back_elsewhere_before_it_was_written_down(self):
         """甲換成新的、傳上去了，試算表還沒寫；乙看到之後換回原本的。甲接著不把自己那份寫進試算表：三邊都是原本的，甲換的那份找得回來"""
