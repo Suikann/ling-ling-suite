@@ -401,7 +401,7 @@ class TestWhileBusy(OldLibraryCase):
         self.click_words(window, LIST, "漁歌")
         self.assertEqual(self.checks(window), {"認得出來的　3 首": "勾著", "月夜": "勾著", "山歌": "勾著", "漁歌": "勾著"})
         self.click_words(window, LIST, "認得出來的　3 首")
-        self.assertEqual(self.checks(window), {"認得出來的　3 首": "勾了幾首", "月夜": "勾著", "山歌": "勾著", "漁歌": "沒有勾"})
+        self.assertEqual(self.checks(window), {"認得出來的　3 首": "勾了一部分", "月夜": "勾著", "山歌": "勾著", "漁歌": "沒有勾"})
         drawn = self.drawn_list(window, LIST)
         drawn.go_to(next(piece.key for piece in window._old._library.pieces if piece.title == "月夜"))
         QTest.keyClick(drawn, Qt.Key_Return)
