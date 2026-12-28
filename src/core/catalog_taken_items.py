@@ -2,7 +2,8 @@
 """
 已經收進來的，照人想的一件事列一項（TakenItem）
 
-記著的（core/catalog_taken.py）是一列一列、一欄一欄；這裡寫成人想的：加一首、刪一首、同一處加了幾個聲部、重排一次各是一項，不是一列一項。
+記著的（core/catalog_taken.py）是一列一列、一欄一欄；這裡寫成人想的：加一首、刪一首、同一處加了幾個聲部、重排一次、曲目單的一項換了指揮各是
+一項，不是一列一項。
 同一種改動有 FOLD 項以上時併成一項，拆開來的在 parts；拆開來看著的一組，少到不必併了也照樣是一項（kept_together）。每一項帶著改到的列
 （changes），改回去時用。
 
@@ -16,10 +17,11 @@ from typing import Collection, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from core.catalog_conflicts import Place
 from core.catalog_constants import (
-    CLUB_SETTING_KEY, CLUB_SETTING_VALUE, REGISTER, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS,
-    SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS,
+    CLUB_SETTING_KEY, CLUB_SETTING_VALUE, ITEM_COLUMNS, REGISTER, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS,
+    SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS,
     SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
 )
+from core.catalog_item_credits import items_in
 from core.catalog_merge import cell_of, ordering
 from core.catalog_models import sort_order_key
 from core.catalog_rows import Row, Rows
@@ -98,7 +100,7 @@ def taken_items(step: Step, rows: Rows, locale: str) -> Tuple[TakenItem, ...]:
     entries: List[_Entry] = []
     for piece_id, listed in _by_piece(changes, words).items():
         entries += _of_piece(piece_id, listed, words)
-    return _folded(entries)
+    return _folded(_one_by_item(entries, rows))
 
 
 def _by_piece(changes: Sequence[RowChange], words: CatalogWords) -> Dict[str, List[RowChange]]:
@@ -250,6 +252,31 @@ def _cells(piece_id: str, change: RowChange, row: Row, words: CatalogWords) -> L
             back=_cell_back(title, what),
         ), (change.sheet, "other")))
     return entries
+
+
+def _one_by_item(entries: Sequence[_Entry], rows: Rows) -> List[_Entry]:
+    """曲目單的一項改成同一位指揮（獨奏）的，每個樂章併成一項，寫在第一個樂章那裡：人只改了一次，改回去也是一次
+
+    Args:
+        entries: 每一項
+        rows: 這台電腦現在的內容；哪幾列是一項照它看
+    """
+    here = rows[SHEET_PERFORMANCES]
+    asked = [entry.item.changes[0].row_id for entry in entries if entry.kind[0] == SHEET_PERFORMANCES and entry.kind[1] in ITEM_COLUMNS]
+    items = {row_id: item for item in items_in(rows, {here[row_id]["concert_id"] for row_id in asked}) for row_id in item} if asked else {}
+    result: List[_Entry] = []
+    first: Dict[Tuple[object, ...], int] = {}
+    for entry in entries:
+        item = entry.item
+        whole = items.get(item.changes[0].row_id) if entry.kind[0] == SHEET_PERFORMANCES and entry.kind[1] in ITEM_COLUMNS else None
+        place = first.setdefault((whole, entry.kind, item.after), len(result)) if whole else len(result)
+        if place == len(result):
+            result.append(entry)
+            continue
+        known = result[place].item
+        before = known.before if known.before == item.before else phrase("elsewhere.various")
+        result[place] = entry._replace(item=replace(known, before=before, changes=(*known.changes, *item.changes)))
+    return result
 
 
 def _only(change: RowChange, keys: Sequence[str]) -> RowChange:

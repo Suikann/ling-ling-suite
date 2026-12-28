@@ -53,6 +53,7 @@ from core.catalog_elsewhere import Elsewhere, FromPages, ToChoose, Unread, remov
 from core.catalog_elsewhere import found as found_elsewhere
 from core.catalog_expiry import CLEAN_EVERY, with_expired_gone
 from core.catalog_gone_titles import rows_thrown, with_gone_titles
+from core.catalog_item_credits import one_by_item
 from core.catalog_lost import Tabs, leaves_pages, listed_on_pages
 from core.catalog_merge import Merged, typed_over, without_base
 from core.catalog_models import DriveFile, WholeCatalog
@@ -1075,7 +1076,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             if seen is not None and self._base is not None:
                 taken_in = [(was, came) for number, was, came in self._taken_in if number > seen.number]
                 base, conflicts = typed_over(self._state.rows, state.rows, self._base, taken_in)
-                state = replace(state, conflicts=(*state.conflicts, *conflicts))
+                state = replace(state, conflicts=(*state.conflicts, *one_by_item(conflicts, state.rows, self._base)))
                 base = base if conflicts else None
             self._keep_step(noted(state), step_between(self._state.rows, state.rows, spot(result)), base)
             self._clean_up()

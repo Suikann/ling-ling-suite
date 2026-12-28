@@ -186,6 +186,9 @@ CORE_SHEETS = (*NUMBERED_SHEETS, SHEET_CLUB_SETTINGS)
 # 登記的檔：Drive 檔案 ID、檔名與內容（MD5），一律一起寫（core/catalog_register.py 的 file_cells）
 REGISTER = ("drive_file_id", "file_name", "md5")
 
+# 演出紀錄裡，曲目單的一項（同一套連著演的樂章）共用一個的：每一列都寫（core/concerts.py）
+ITEM_COLUMNS = ("conductor", "soloist")
+
 # 刪掉的曲目、樂章那時叫什麼，記在留著的演出與外借上（core/score_edits.py）
 GONE_TITLES = {SHEET_PERFORMANCES: ("piece_title", "movement_title"), SHEET_LOANS: ("piece_title",)}
 

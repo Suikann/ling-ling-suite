@@ -16,6 +16,7 @@ from core.catalog_constants import (
 from core.catalog_elsewhere import Clash
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_status import StatusKind
+from core.concerts import Pick
 from core.locale import Phrase, set_locale
 from core.models import Headcount
 from core.piece_info import InfoField
@@ -1301,6 +1302,231 @@ class TestHowItIsListed(ElsewhereTestCase):
         self.edit(self.here, SHEET_PIECES, self.moon, genre="獨奏曲")
         self.assertFalse(self.here.put_back(item).is_changed)
         self.assertEqual([line[1] for line in self.listed()], ["備註"])
+
+
+class TestTheCreditsOfOneItem(ElsewhereTestCase):
+    """同一套連著演的樂章是一項，指揮與獨奏一項各一個：兩台都改了時只問一次，選了哪一邊，每個樂章都照那一邊"""
+
+    def setUp(self):
+        super().setUp()
+        suite = self.piece("四季")
+        self.autumn = self.here._change(lambda edits: edits.add(SHEET_MOVEMENTS, {
+            "piece_id": suite, "movement_number": "3", "name": "秋", "sort_order": "3",
+        }))
+        self.spring, self.summer = (
+            row["id"] for row in self.kept(self.here).rows[SHEET_MOVEMENTS].values() if row["piece_id"] == suite and row["id"] != self.autumn
+        )
+        self.suite = suite
+        self.concert = self.here.add_concert("夏季公演", "2027-07-17", "中山堂")
+        self.look()
+        self.there = self.started("那台")
+
+    def program(self, *movements: str, **credits: str) -> tuple:
+        """排進「夏季公演」、兩台都有了的一項：它的每一列"""
+        rows = self.here.add_to_program(self.concert, [(self.suite, movement) for movement in movements])
+        if credits:
+            self.here.set_credits(rows[0], **credits)
+        self.sync()
+        for core in (self.here, self.there):
+            core.mark_seen()
+        return rows
+
+    def sync(self) -> None:
+        """兩台輪流看過、送完"""
+        for core in (self.here, self.there, self.here, self.there):
+            self.look(core)
+
+    def credits(self, core, key: str = "conductor") -> list:
+        """曲目單的每一項：有幾個樂章、這一項的指揮，與每一列各自存著的"""
+        rows = self.kept(core).rows[SHEET_PERFORMANCES]
+        return [
+            (len(item.rows), getattr(item, key), *dict.fromkeys(rows[each][key] for each in item.ids))
+            for item in core.view.concerts.concert(self.concert).items
+        ]
+
+    def both_change(self, rows: tuple, adds=None) -> None:
+        """那台先改成學生指揮、送出去了，這台不知道，改成客席指揮；adds 是那時還加了「秋」的那一台"""
+        for core, name in ((self.there, "學生指揮"), (self.here, "客席指揮")):
+            if core is adds:
+                core.add_to_program(self.concert, [(self.suite, self.autumn)])
+            core.set_credits(rows[0], conductor=name)
+            self.jobs.advance(60)
+
+    def asked(self, core=None) -> list:
+        """要選的每一處：哪一首、哪一格、兩邊各是什麼"""
+        return [
+            (said(item.title), said(item.what), *(said(side.value) for side in item.options)) for item in (core or self.here).elsewhere.to_choose
+        ]
+
+    ONE = [("四季", "夏季公演的指揮", "客席指揮", "學生指揮")]
+
+    def test_it_is_asked_once_and_every_movement_follows(self):
+        rows = self.program(self.spring, self.summer, self.autumn, conductor="顧老師")
+        for number, name in enumerate(("客席指揮", "學生指揮")):
+            with self.subTest(name):
+                self.both_change(rows)
+                self.assertEqual(self.asked(), self.ONE)
+                self.assertEqual(self.credits(self.here), [(3, "客席指揮", "客席指揮")])
+                item, = self.here.elsewhere.to_choose
+                self.here.choose(item, number)
+                self.assertEqual((self.credits(self.here), self.asked()), ([(3, name, name)], []))
+                self.sync()
+                for core in (self.here, self.there):
+                    self.assertEqual((self.credits(core), self.asked(core)), ([(3, name, name)], []))
+                    self.assert_same_as_google(core)
+                self.here.set_credits(rows[0], conductor="顧老師")
+                self.sync()
+
+    def test_undoing_the_choice_asks_once_again_even_after_it_was_sent(self):
+        rows = self.program(self.spring, self.summer, self.autumn)
+        for is_sent in (False, True):
+            with self.subTest(is_sent=is_sent):
+                self.both_change(rows)
+                self.here.choose(self.here.elsewhere.to_choose[0], 1)
+                if is_sent:
+                    self.sync()
+                self.here.undo()
+                for _again in range(2):
+                    self.assertEqual((self.asked(), self.credits(self.here)), (self.ONE, [(3, "客席指揮", "客席指揮")]))
+                    self.look()
+                self.here.redo()
+                self.assertEqual((self.asked(), self.credits(self.here)), ([], [(3, "學生指揮", "學生指揮")]))
+                self.here.undo()
+                self.here.choose(self.here.elsewhere.to_choose[0], 0)
+                self.sync()
+                self.assertEqual(self.credits(self.there), [(3, "客席指揮", "客席指揮")])
+                self.here.set_credits(rows[0], conductor="")
+                self.sync()
+
+    def test_the_conductor_and_the_soloist_are_two_questions(self):
+        rows = self.program(self.spring, self.summer)
+        self.there.set_credits(rows[0], conductor="學生指揮", soloist="高胡獨奏")
+        self.jobs.advance(60)
+        self.here.set_credits(rows[0], conductor="客席指揮", soloist="二胡獨奏")
+        self.jobs.advance(60)
+        self.assertEqual(self.asked(), [*self.ONE, ("四季", "夏季公演的獨奏", "二胡獨奏", "高胡獨奏")])
+        self.here.choose(self.here.elsewhere.to_choose[1], 1)
+        self.assertEqual((self.asked(), self.credits(self.here, "soloist")), (self.ONE, [(2, "高胡獨奏", "高胡獨奏")]))
+
+    def test_a_movement_only_one_computer_has_follows_too(self):
+        """改的時候這台或那台又加了一個樂章：它也在這一項裡，選了哪一邊都跟著，不會拆成兩項；問了很久才選也是"""
+        for adds, number, is_late in itertools.product((self.here, self.there), (0, 1), (False, True)):
+            name = ("客席指揮", "學生指揮")[number]
+            with self.subTest(adds="這台" if adds is self.here else "那台", name=name, is_late=is_late):
+                rows = self.program(self.spring, self.summer, conductor="顧老師")
+                self.both_change(rows, adds)
+                if is_late:
+                    self.sync()
+                self.assertEqual((self.asked(), [item[:2] for item in self.credits(self.here)]), (self.ONE, [(3, "客席指揮")]))
+                if is_late or adds is self.there:
+                    self.assertEqual([item[:2] for item in self.credits(self.there)], [(3, "學生指揮")])
+                self.here.choose(self.here.elsewhere.to_choose[0], number)
+                self.sync()
+                for core in (self.here, self.there):
+                    self.assertEqual((self.credits(core), self.asked(core)), ([(3, name, name)], []))
+                    self.assert_same_as_google(core)
+                self.here.remove_from_program(self.here.view.concerts.concert(self.concert).items[0].ids)
+                self.sync()
+
+    def test_a_movement_added_after_it_was_asked_follows_too(self):
+        rows = self.program(self.spring, self.summer)
+        self.both_change(rows)
+        self.here.add_to_program(self.concert, [(self.suite, self.autumn)])
+        self.assertEqual((self.asked(), self.credits(self.here)), (self.ONE, [(3, "客席指揮", "客席指揮")]))
+        self.here.choose(self.here.elsewhere.to_choose[0], 1)
+        self.assertEqual(self.credits(self.here), [(3, "學生指揮", "學生指揮")])
+        self.here.undo()
+        self.assertEqual((self.asked(), self.credits(self.here)), (self.ONE, [(3, "客席指揮", "客席指揮")]))
+
+    def test_the_next_item_with_a_conductor_of_its_own_is_left_alone(self):
+        """緊接著的一項是別人指揮的、兩台都沒有動過：哪一邊剛好改成同一位、看起來連成一項，選的時候也不動它"""
+        for theirs, number in itertools.product((True, False), (0, 1)):
+            same = ("客席指揮", "學生指揮")[theirs]
+            with self.subTest(theirs=theirs, number=number):
+                rows = self.program(self.spring, self.summer, conductor="顧老師")
+                last, = self.here.add_to_program(self.concert, [Pick(self.suite, self.autumn, conductor=same)])
+                self.sync()
+                self.both_change(rows)
+                self.assertEqual(self.asked(), self.ONE)
+                self.here.choose(self.here.elsewhere.to_choose[0], number)
+                self.sync()
+                for core in (self.here, self.there):
+                    rows_now = self.kept(core).rows[SHEET_PERFORMANCES]
+                    name = ("客席指揮", "學生指揮")[number]
+                    self.assertEqual([rows_now[each]["conductor"] for each in (*rows, last)], [name, name, same])
+                self.here.remove_from_program([*rows, last])
+                self.sync()
+
+    def test_one_item_there_is_two_says_both_and_each_movement_follows_its_own(self):
+        rows = self.program(self.spring, self.summer, self.autumn, conductor="顧老師")
+        aside, = self.there.add_to_program(self.concert, [(self.piece("望春風"), "")])
+        self.there.move_in_program([rows[2]], aside)
+        self.there.set_credits(rows[2], conductor="助理指揮")
+        self.there.set_credits(rows[0], conductor="學生指揮")
+        self.there.move_in_program([rows[2]], rows[1])
+        self.there.remove_from_program([aside])
+        self.jobs.advance(60)
+        self.here.set_credits(rows[0], conductor="客席指揮")
+        self.jobs.advance(60)
+        self.assertEqual(self.asked(), [("四季", "夏季公演的指揮", "客席指揮", "學生指揮、助理指揮")])
+        self.here.choose(self.here.elsewhere.to_choose[0], 1)
+        self.assertEqual(self.credits(self.here), [(2, "學生指揮", "學生指揮"), (1, "助理指揮", "助理指揮")])
+
+    def test_typing_the_same_as_there_settles_it(self):
+        rows = self.program(self.spring, self.summer)
+        self.here.add_to_program(self.concert, [(self.suite, self.autumn)])
+        self.both_change(rows)
+        self.here.set_credits(rows[0], conductor="學生指揮")
+        self.assertEqual(self.asked(), [])
+        self.sync()
+        for core in (self.here, self.there):
+            self.assertEqual((self.credits(core), self.asked(core)), ([(3, "學生指揮", "學生指揮")], []))
+
+    def test_undoing_the_change_that_clashed_counts_at_once_with_a_movement_added_here_too(self):
+        rows = self.program(self.spring, self.summer, conductor="顧老師")
+        self.both_change(rows, self.here)
+        self.assertEqual(self.asked(), self.ONE)
+        self.here.undo()
+        self.assertEqual((self.asked(), self.credits(self.here)), ([], [(3, "顧老師", "顧老師")]))
+        self.sync()
+        for core in (self.here, self.there):
+            self.assertEqual((core.view.concerts.concert(self.concert).items[0].conductor, self.asked(core)), ("學生指揮", []))
+
+    def test_a_movement_taken_out_while_it_was_asked_leaves_one_question_for_the_others(self):
+        rows = self.program(self.spring, self.summer)
+        self.both_change(rows, self.here)
+        added = self.here.view.concerts.concert(self.concert).rows[-1].id
+        self.here.move_in_program([added], "")
+        self.look()
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=9999)
+        self.here.remove_from_program([added])
+        self.assertEqual((self.asked(), self.credits(self.here)), (self.ONE, [(2, "客席指揮", "客席指揮")]))
+        self.here.choose(self.here.elsewhere.to_choose[0], 1)
+        self.assertEqual((self.asked(), self.credits(self.here)), ([], [(2, "學生指揮", "學生指揮")]))
+        self.google.stop_failing()
+
+    def test_what_was_typed_while_there_changed_it_is_asked_once(self):
+        rows = self.program(self.spring, self.summer, self.autumn)
+        seen = self.here.view
+        self.there.set_credits(rows[0], conductor="學生指揮")
+        self.look(self.there)
+        self.look()
+        self.here.set_credits(rows[0], conductor="客席指揮", seen=seen)
+        for _again in range(2):
+            self.assertEqual((self.asked(), self.credits(self.here)), (self.ONE, [(3, "客席指揮", "客席指揮")]))
+            self.look()
+
+    def test_what_came_in_is_one_line_changed_back_at_once(self):
+        rows = self.program(self.spring, self.summer, self.autumn, conductor="顧老師")
+        self.there.set_credits(rows[0], conductor="學生指揮")
+        self.look(self.there)
+        self.look()
+        item, = self.here.elsewhere.on_computer
+        self.assertEqual(self.line(item), ("四季", "夏季公演的指揮", "顧老師", "學生指揮"))
+        self.here.put_back(item)
+        self.assertEqual((self.credits(self.here), self.here.elsewhere.on_computer), ([(3, "顧老師", "顧老師")], ()))
+        self.here.undo()
+        self.assertEqual(self.credits(self.here), [(3, "學生指揮", "學生指揮")])
 
 
 class TestPutBackAtOnce(ElsewhereTestCase):

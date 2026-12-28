@@ -15,7 +15,7 @@
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from core.catalog_constants import CORE_SHEETS, FILLED_COLUMNS, SHEET_HEADERS, SHEET_INSTRUMENTS
+from core.catalog_constants import CORE_SHEETS, FILLED_COLUMNS, ITEM_COLUMNS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_PERFORMANCES
 from core.catalog_rows import Row, Rows
 
 # 哪張工作表的哪一列
@@ -28,10 +28,10 @@ class Conflict:
 
     Attributes:
         sheet: 哪張工作表
-        row_ids: 哪一列；順序整份算一格時是那一處的每一列
+        row_ids: 哪一列；順序整份算一格時是那一處的每一列，指揮與獨奏是曲目單那一項的每一列（core/catalog_item_credits.py）
         keys: 哪幾欄；一邊刪了整列、另一邊改過時是空的
         along: 一邊刪掉一整首、一整個版本，另一邊改過或加了裡面的東西時，跟著一起留的其他列；選的時候要一起
-        theirs: Google 上的那幾列（連同 changed_at、changed_by）；Google 上已經刪掉的不在裡面
+        theirs: Google 上的那幾列（連同 changed_at、changed_by）；Google 上已經刪掉的不在裡面，那一項那邊還沒有的樂章也是
         is_wiped: 整張工作表換過、或一次少掉很多列（core/catalog_lost.py）
         is_asked_again: 選過又復原的：Google 上可能已經是這台電腦的，比不出來，留著等人再選
         is_mixed: Google 上那一列還有別的格也變了：什麼時候、在哪裡改的整列只記最後一次，說不準是不是這一格的
@@ -55,6 +55,11 @@ class Conflict:
         """有關的每一列"""
         return (*((self.sheet, row_id) for row_id in self.row_ids), *self.along)
 
+    @property
+    def is_shared(self) -> bool:
+        """是曲目單的一項共用一個的那一格：指揮、獨奏"""
+        return self.sheet == SHEET_PERFORMANCES and len(self.keys) == 1 and self.keys[0] in ITEM_COLUMNS
+
     def their_row(self, place: Place) -> Optional[Row]:
         """Google 上的那一列；已經刪掉的為 None"""
         return self.theirs.get(place[0], {}).get(place[1])
@@ -71,8 +76,24 @@ class Conflict:
         return replace(self, theirs=theirs)
 
 
+def sides_of_item(conflict: Conflict, rows: Rows) -> Dict[str, Tuple[str, str]]:
+    """曲目單那一項的每一列（is_shared），這台電腦的與 Google 上的各寫什麼；空白、還沒有那一列的跟著那一項別的樂章
+
+    Args:
+        conflict: 哪一處
+        rows: 這台電腦現在的內容；已經不在的列不算
+    """
+    (key,), here, there = conflict.keys, rows[conflict.sheet], conflict.theirs.get(conflict.sheet, {})
+    left = [row_id for row_id in conflict.row_ids if row_id in here]
+    sides = [[side.get(row_id, {}).get(key, "") for row_id in left] for side in (here, there)]
+    shared = [next(filter(None, side), "") for side in sides]
+    return {row_id: (mine or shared[0], theirs or shared[1]) for row_id, mine, theirs in zip(left, *sides)}
+
+
 def _is_open(conflict: Conflict, rows: Rows) -> bool:
     """這台電腦的跟 Google 上的還是不同；整列的看最上面的那一列，它兩邊已經一樣時沒有什麼可以選，跟著它的重新比一次"""
+    if conflict.is_shared:
+        return any(mine != theirs for mine, theirs in sides_of_item(conflict, rows).values())
     pairs = [(rows[sheet].get(row_id), conflict.their_row((sheet, row_id))) for sheet, row_id in conflict.places]
     if not conflict.keys:
         return any((mine is None) != (theirs is None) for mine, theirs in (pairs if conflict.is_wiped else pairs[:1]))
@@ -111,12 +132,24 @@ def still_open(conflicts: Iterable[Conflict], rows: Rows, base: Rows) -> Tuple[C
     """
     return tuple(
         _without_agreed(conflict, rows) for conflict in conflicts
-        if _is_open(conflict, rows) and (conflict.is_wiped or conflict.is_asked_again or not is_same_at(conflict, rows, base))
+        if _is_open(conflict, rows) and (conflict.is_wiped or conflict.is_asked_again or not _is_back(conflict, rows, base))
     )
 
 
+def _is_back(conflict: Conflict, rows: Rows, base: Rows) -> bool:
+    """改回上次同步時的樣子了；曲目單的一項看那邊也有寫的那幾個樂章"""
+    if conflict.is_shared:
+        left = (row_id for row_id in conflict.row_ids if row_id in rows[conflict.sheet] and conflict.their_row((conflict.sheet, row_id)))
+        conflict = replace(conflict, row_ids=tuple(left))
+    return is_same_at(conflict, rows, base)
+
+
 def _without_agreed(conflict: Conflict, rows: Rows) -> Conflict:
-    """整張換過的好幾列裡，兩邊已經一樣的不必再選：這台電腦後來刪掉了那一首，跟著它的版本才不會一直留在 Google 上"""
+    """整張換過的好幾列裡，兩邊已經一樣的不必再選：這台電腦後來刪掉了那一首，跟著它的版本才不會一直留在 Google 上。曲目單的一項，
+    拿掉了的樂章也不必"""
+    if conflict.is_shared:
+        left = tuple(row_id for row_id in conflict.row_ids if row_id in rows[conflict.sheet])
+        return conflict if left == conflict.row_ids else replace(conflict, row_ids=left)
     if not conflict.is_wiped:
         return conflict
     left = tuple(

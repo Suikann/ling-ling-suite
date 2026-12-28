@@ -18,7 +18,7 @@ import itertools
 from typing import Collection, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from core.catalog_constants import (
-    PERFORMANCE_STATUS_LABELS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS,
+    ITEM_COLUMNS, PERFORMANCE_STATUS_LABELS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS,
     SHEET_PERFORMANCES, SHEET_PIECES, PerformanceStatus,
 )
 from core.catalog_display import text_key
@@ -462,18 +462,24 @@ def _items(edits: SheetEdits, program: _Rows) -> List[_Rows]:
     suites = {each.piece_id for _row, each in program if each.movement_id}
     pieces = {each.id: each for _row, each in models_where(edits.tables[SHEET_PIECES], SHEET_PIECES, Piece, "id", suites)}
     editions = [each for _row, each in models_where(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition, "piece_id", suites)]
-
-    def played(each: Performance) -> Played:
-        """比對是不是同一項用的"""
-        edition = edition_played(
-            each.edition_id, pieces[each.piece_id], [other for other in editions if other.piece_id == each.piece_id],
-        ) if each.piece_id in pieces else None
-        return Played(
-            each.piece_id, edition.id if edition else each.edition_id, each.movement_id, "", conductor=each.conductor.strip(),
-            soloist=each.soloist.strip(),
-        )
     pairs = iter(program)
-    return [[next(pairs) for _each in item] for item in items_of([played(each) for _row, each in program])]
+    return [[next(pairs) for _each in item] for item in items_of([as_played(each, pieces, editions) for _row, each in program])]
+
+
+def as_played(performance: Performance, pieces: Mapping[str, Piece], editions: Sequence[Edition]) -> Played:
+    """演出紀錄的一列，只比對是不是同一項（items_of）用的
+
+    Args:
+        performance: 哪一列
+        pieces: 曲目的編號 → 那一首
+        editions: 這幾首的每一個版本
+    """
+    piece = pieces.get(performance.piece_id)
+    edition = edition_played(performance.edition_id, piece, [each for each in editions if each.piece_id == piece.id]) if piece else None
+    return Played(
+        performance.piece_id, edition.id if edition else performance.edition_id, performance.movement_id, "",
+        conductor=performance.conductor.strip(), soloist=performance.soloist.strip(),
+    )
 
 
 def _put_order(edits: SheetEdits, concert_id: str, order: Sequence[str]) -> None:
@@ -495,7 +501,7 @@ def _put_order(edits: SheetEdits, concert_id: str, order: Sequence[str]) -> None
 def _share_credits(edits: SheetEdits, concert_id: str) -> None:
     """一項的指揮與獨奏每一列都寫：只補空白的，寫了不同的本來就不是一項"""
     for item in _items(edits, _program(edits, concert_id)):
-        for column in ("conductor", "soloist"):
+        for column in ITEM_COLUMNS:
             value = next((text for text in (getattr(each, column).strip() for _row, each in item) if text), "")
             for row, performance in item:
                 if value and not getattr(performance, column).strip():

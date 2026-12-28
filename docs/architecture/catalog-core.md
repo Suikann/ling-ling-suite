@@ -24,7 +24,7 @@
 | `services/score_actions.py` | `CatalogCore` 的換譜、刪除與找回 | 核心的 `_lock` | 改的人那一條；向 Google 要以前的譜在 `Lane.SCORES` |
 | `services/local_catalog.py` | 這台電腦上的檔 | 沒有：`catalog.json` 只在拿著核心的 `_lock` 時寫，譜檔先寫暫名再換上去 | 呼叫的那一條 |
 | `services/catalog_writer.py` | 一個請求寫進試算表，帶寫入記號 | `_WRITING`：整個程式一次只有一個寫入，舊視窗的也算；別台的由寫入記號擋 | `Lane.CATALOG` |
-| `core/catalog_reconcile.py`、`catalog_merge.py`、`catalog_trees.py`、`catalog_conflicts.py`、`catalog_lost.py`、`catalog_shared_scores.py`、`catalog_answers.py` | 跟 Google 上的合在一起、要人選的、選好之後 | 沒有，由核心拿著 `_lock` 時呼叫 | 同左 |
+| `core/catalog_reconcile.py`、`catalog_merge.py`、`catalog_trees.py`、`catalog_item_credits.py`、`catalog_conflicts.py`、`catalog_lost.py`、`catalog_shared_scores.py`、`catalog_answers.py` | 跟 Google 上的合在一起、要人選的、選好之後 | 沒有，由核心拿著 `_lock` 時呼叫 | 同左 |
 | `core/catalog_taken.py`、`catalog_taken_items.py`、`catalog_elsewhere.py`、`catalog_words.py` | 收進了什麼、照人想的一件事列一項；「別處改的」要列哪幾項、怎麼寫 | 同上 | 同左 |
 | `core/catalog_unread.py` | 頁上看不懂的那一格，列出來之後人有沒有在這台電腦上改過；收進別台的不算 | 不必 | 記的時候是改的人那一條，比的時候 `Lane.CATALOG` |
 | `core/catalog_unsent.py` | 要寫哪幾格、寫進去之後、還有幾處 | 同上 | 同上 |
@@ -527,6 +527,7 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 
 - **一項**：同一首、同一個版本（沒寫的看使用中的）連著演的樂章合成一項，不另外存，只看先後（`core/program.py` 的 `items_of`），所以拆開是兩項，連起來又是一項。同一個樂章再演一次（安可）另起一項
 - **指揮與獨奏**一項各一個，每一列都寫。換了先後而連起來時只補空白的；兩邊寫了不同的人就還是兩項，拖一首經過中間時不會把另一項寫的蓋掉
+- **兩邊都改了同一項的指揮（獨奏）**算一處，問一次，選了哪一邊每個樂章都照那一邊，復原也是一次（`core/catalog_item_credits.py`）：合好之後把同一項的併成一個 `Conflict`，`row_ids` 是那一項要一起選的每一列。那一邊分成兩項的，兩個人都寫出來，每個樂章照它自己的。只有一邊有的樂章，選之前另一邊看到的那一格是空的、跟著那一項顯示（這台電腦加的先送空白的，別台加的這台先空著），選了之後跟著那一項別的樂章；問了之後才加進來的也是。緊接著的一項原本就是別人指揮的、兩邊都沒有動過時不算在裡面，就算哪一邊剛好改成同一位。收進來的也是一項寫一列，改回去是一次
 - 頁上的節目序打成跟別首一樣的數字時：往前移的與新加的排在它前面，往後移的排在它後面，所以第 1 首改成 3 就是第 3 首
 - **節目單的寫法**：「《春天》組曲 Ⅰ、Ⅲ、Ⅳ」（`item_text`，寫法是 `core/movement_names.py` 的 `program_line`），只演一個樂章時寫「春天 Ⅳ 水鄉綠野」；複製出去一項一行、前面加作曲家（`program_text`）；單獨指一個樂章寫「春天 Ⅳ 水鄉綠野」
 - **這場人數**分得出四種（`StageVoice`）：沒有設（沿用樂譜的）、設成跟樂譜一樣、改了、不用（0）。樂譜裡單獨的 0 是沒填，這裡的 0 是不用，所以看 `is_unused`，不看 `Headcount.filled`。編號由哪一首、哪個聲部算出來，兩台電腦同時設同一個聲部時是同一列，看得出改到同一格；回到沿用時那一列留著、人數空白

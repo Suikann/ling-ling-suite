@@ -21,6 +21,7 @@ from core.catalog_constants import (
     FILLED_COLUMNS, REGISTER, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS,
     SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
+from core.catalog_item_credits import one_by_item
 from core.catalog_merge import Merged, merged, ordering
 from core.catalog_owners import owner_of
 from core.catalog_rows import Row, Rows
@@ -57,7 +58,7 @@ class Outgoing:
 
 
 def outgoing(both: Merged, remote: Rows, held: AbstractSet[str] = frozenset()) -> Outgoing:
-    """合好之後，Google 上要改哪幾格：兩邊改到同一格的不寫
+    """合好之後，Google 上要改哪幾格：兩邊改到同一格的不寫；新的一列裡要人選的那一格（樂器的名稱、跟著那一項的指揮）先空著
 
     Args:
         both: 合好的
@@ -77,9 +78,8 @@ def outgoing(both: Merged, remote: Rows, held: AbstractSet[str] = frozenset()) -
             if there is None:
                 # 登記的檔裡還是舊的內容：先寫成還沒上傳的，換好再登記
                 is_held = sheet == SHEET_PARTS and row_id in held
-                if sheet == SHEET_INSTRUMENTS:  # 名稱還沒選好的，先送其他的欄
-                    row = {key: "" if (sheet, row_id, key) in unsettled else value for key, value in row.items()}
-                added.setdefault(sheet, {})[row_id] = {**row, "drive_file_id": "", "file_name": ""} if is_held else row
+                blank = [*(("drive_file_id", "file_name") if is_held else ()), *(key for key in row if (sheet, row_id, key) in unsettled)]
+                added.setdefault(sheet, {})[row_id] = {**row, **dict.fromkeys(blank, "")} if blank else row
                 continue
             skipped = REGISTER if sheet == SHEET_PARTS and row_id in held else ()
             changed = {
@@ -221,7 +221,7 @@ def settled(before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows, re
         (conflict.places, conflict.keys): conflict
         for conflict in (*both.conflicts, *(each.seen_in(there) for each in again.conflicts))
     }
-    return Merged(again.rows, {**next_base, **kept}, tuple(conflicts.values()))
+    return Merged(again.rows, {**next_base, **kept}, one_by_item(tuple(conflicts.values()), again.rows, there))
 
 
 def unsent_places(

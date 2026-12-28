@@ -8,6 +8,7 @@
     - 改用 Google 上的：這台電腦的也換成 Google 上的，連同它們屬於的、這台電腦後來刪掉的
 
 樂章留不留連同兩邊都還在的分譜一起問時，選的只是它在哪個樂章；它別的格照平常合，不整列換成一邊的。
+曲目單的一項共用一個的指揮與獨奏，每個樂章都照選的那一邊（core/catalog_item_credits.py）。
 
 選過又復原的（is_asked_again），上次同步時的樣子已經是對的，不必再換。
 
@@ -19,6 +20,7 @@ from dataclasses import replace
 from typing import Collection, Dict, NamedTuple, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Conflict, Place, is_same_at
+from core.catalog_item_credits import as_chosen
 from core.catalog_merge import merged, ordering
 from core.catalog_owners import OWNED_SHEETS, owner_columns, owners_of
 from core.catalog_rows import Row, Rows
@@ -44,6 +46,8 @@ def answered(conflict: Conflict, use_theirs: bool, rows: Rows, base: Rows) -> Ch
     gone = {place for place in conflict.places if conflict.their_row(place) is None}
     shared = _shared(conflict, rows, gone if use_theirs else set())
     new_base = base if conflict.is_asked_again else _with_theirs(conflict, base, shared)
+    if conflict.is_shared:
+        return Chosen(as_chosen(conflict, use_theirs, rows, base), new_base)
     if not use_theirs:
         return Chosen(rows, new_base)
     order = ordering(conflict.sheet)
@@ -77,7 +81,8 @@ def _with_theirs(conflict: Conflict, rows: Rows, shared: Set[Place]) -> Rows:
     for sheet, row_id in conflict.places:
         found, theirs = result.setdefault(sheet, dict(rows[sheet])), conflict.their_row((sheet, row_id))
         if theirs is None:
-            found.pop(row_id, None)
+            if not conflict.is_shared:  # 那一項裡，那邊還沒有的樂章
+                found.pop(row_id, None)
         elif (sheet, row_id) in shared:
             unknown = {**dict.fromkeys(theirs, ""), "id": row_id}
             found[row_id] = {**found.get(row_id, unknown), **{key: theirs[key] for key in owner_columns(sheet)}}

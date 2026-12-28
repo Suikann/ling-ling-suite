@@ -20,7 +20,7 @@ from enum import Enum
 from typing import Dict, FrozenSet, Iterator, List, Optional, Sequence, Tuple, Union
 
 from core.catalog_answers import answered
-from core.catalog_conflicts import Conflict, Place, typed_keys, undecided
+from core.catalog_conflicts import Conflict, Place, sides_of_item, typed_keys, undecided
 from core.catalog_constants import (
     CHANGED_ON_SHEET, CLUB_SETTING_VALUE, CLUB_SETTING_VOICE_LANGUAGE, CORE_SHEETS, NUMBERED_SHEETS, REGISTER, SHEET_CLUB_SETTINGS,
     SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_INSTRUMENTS_PAGE, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE,
@@ -316,6 +316,9 @@ def _between(conflict: Conflict, rows: Rows, base: Rows, words: CatalogWords, de
             words.value(sheet, rows[sheet].get(conflict.row_ids[1], {}), ("name_zh",)),
         ]
         what = phrase("elsewhere.whose_name", name=row.get(conflict.keys[0], "").strip())
+    elif conflict.is_shared:
+        sides = [_shared_value(conflict, side, words) for side in zip(*(sides_of_item(conflict, rows).values() or [("", "")]))]
+        what = words.cell_name(sheet, row, conflict.keys[0])
     elif conflict.keys:
         sides = [words.value(sheet, side or {}, conflict.keys) for side in (mine, theirs)]
         what = words.cell_name(sheet, row, conflict.keys[0])
@@ -348,11 +351,20 @@ _WORDING = (SHEET_INSTRUMENTS, SHEET_SECTIONS, SHEET_CLUB_SETTINGS)
 _SHEET, _OTHER_COMPUTER = phrase("elsewhere.on_sheet"), phrase("elsewhere.other_computer")
 
 
+def _shared_value(conflict: Conflict, values: Sequence[str], words: CatalogWords) -> Words:
+    """曲目單的一項，一邊的指揮（獨奏）是什麼；那一邊分成兩項、每個樂章不同的都寫"""
+    key, = conflict.keys
+    listed = [words.value(conflict.sheet, {key: value}, conflict.keys) for value in dict.fromkeys(values)]
+    return listed[0] if len(listed) == 1 else names_listed(listed, limit=0)
+
+
 def _latest(conflict: Conflict, rows: Rows) -> Tuple[str, str]:
     """有關的那幾列最後是什麼時候、在哪裡改的；不知道的是空字串，刪掉的那一邊沒有記是誰刪的"""
-    if conflict.row_ids[0] not in rows.get(conflict.sheet, {}):
+    if not conflict.is_shared and conflict.row_ids[0] not in rows.get(conflict.sheet, {}):
         return "", ""
     found_rows = [row for sheet, row_id in conflict.places if (row := rows.get(sheet, {}).get(row_id)) is not None]
+    if conflict.is_shared:  # 還沒有寫的樂章是那一項之後才加的
+        found_rows = [row for row in found_rows if row[conflict.keys[0]]] or found_rows
     return max(((row.get(STAMPS[0], ""), row.get(STAMPS[1], "")) for row in found_rows), default=("", ""))
 
 

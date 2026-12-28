@@ -20,6 +20,7 @@ from core.catalog_constants import (
 )
 from core.catalog_display import composer_named
 from core.catalog_gone_titles import with_gone_titles
+from core.catalog_item_credits import asked_by_item
 from core.catalog_lost import Tabs, wiped_sheets, with_put_back
 from core.catalog_merge import Merged, merged
 from core.catalog_models import Composer
@@ -77,6 +78,7 @@ def reconciled(
     both = _with_used_composers(merged(base, rows, remote, loose_rows(remote, rows)), base, rows, remote)
     both = replace(both, rows=with_gone_titles(both.rows, (base, rows, remote), locale))  # 一台刪掉、另一台同時排進演出的
     both = replace(both, rows=with_older_dates(base, remote, both.rows))
+    both = asked_by_item(both, base, rows, remote)
     found = as_first_seen(both.conflicts, conflicts)
     again = with_a_place(asked_again(conflicts, rows, both.rows, found), both.rows)
     return Reconciled(replace(both, conflicts=(*found, *again)), _with_merged_folders(rows, base, both.rows), base, remote)
