@@ -18,7 +18,7 @@ env:
   # Python 3.12 起用直譯器自己的監看來量，幾乎不花時間；平常的作法會讓測試慢兩倍多
   COVERAGE_CORE: sysmon
 
-# faulthandler_timeout：一個測試卡住這麼久就印出停在哪裡。要比最久的測試長得多：還在跑的時候印，讀到正在換的堆疊，Windows 上整個行程會當掉
+# faulthandler_timeout：一個測試卡住這麼久就印出停在哪裡。要比最久的測試長得多：還在跑的時候印，讀到正在換的堆疊，整個行程會當掉
 
 jobs:
   windows:
