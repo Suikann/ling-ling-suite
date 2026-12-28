@@ -402,6 +402,34 @@ class TestInterrupted(PublishWindowCase):
         self.assertTrue(self.button(window, "接著發 2 首").isEnabled())
         self.assertEqual(self.huaxia.folder("夏季公演 高雄場"), ["望春風"])
 
+    def test_the_buttons_on_top_stay_put_while_pieces_go_out(self):
+        """按下與放開之間又發好一首：上方的按鈕沒有換過，照樣按得到"""
+        window = self.open_page()
+        self.cut(window)
+        self.settle()
+        core = self.catalogs.core
+        other = core.add_concert("夏季公演 高雄場", "2027-07-24", "衛武營")
+        core.add_to_program(other, [Pick(piece.id) for piece in core.view.pieces if not piece.movements])
+        window._concerts.open_concert(other)
+        self.open_publishing(window)
+        self.click(window, "發 2 首")
+        self.hold_button(self.button(window, "接著發"), self.step)
+        self.assertIn("正在發「夏季公演 高雄場」，發完再發別場", self.words_on(window))
+        self.assertFalse(window.close())
+        self.hold_button(self.button(window, "發完再關"), self.step)
+        self.assertIn("發完就關，還有 1 首", self.words_on(window))
+        self.settle()
+        self.assertFalse(window.isVisible())
+
+    def test_closing_can_be_asked_again_after_staying(self):
+        window = self.open_page()
+        self.open_publishing(window)
+        self.click(window, "發 4 首")
+        for _time in range(2):
+            self.assertFalse(window.close())
+            self.assertIn("還在發譜，還有 4 首；現在關閉的話，下次打開接著發", self.words_on(window))
+            self.click(window, "先不理")
+
     def test_closing_while_sending_asks_and_can_wait_until_it_is_done(self):
         window = self.open_page()
         self.open_publishing(window)
@@ -448,6 +476,26 @@ class TestSigningIn(PublishWindowCase):
         self.click(window, "以 Discord 登入")
         self.wait_for(lambda: not window._huaxia.waiting, "登入")
         self.assertTrue(any("連結 Discord" in words and "someone_new" in words for words in self.words_on(window)))
+
+    def test_letting_go_of_a_button_that_became_another_does_nothing(self):
+        """按著「取消」時登入剛好有了結果：放開不會變成再登入一次，也不會變成登出"""
+        window = self.open_page()
+        self.open_publishing(window)
+        self.officer.browser.stay_silent()
+        self.click(window, "以 Discord 登入")
+
+        def finish():
+            """不等了"""
+            window._huaxia.cancel()
+            self.wait_for(lambda: not window._huaxia.waiting, "取消")
+        self.hold_button(window._concerts._publish.act, finish)
+        self.assertFalse(window._huaxia.waiting)
+        self.assertEqual(len(self.officer.browser.opened), 1)
+        window.go(Place.SETTINGS)
+        self.officer.browser.approve()
+        self.click(window, "以 Discord 登入")
+        self.hold_button(window._account._enter_there, lambda: self.wait_for(lambda: not window._huaxia.waiting, "登入"))
+        self.assertTrue(self.catalogs.huaxia.is_known)
 
     def test_it_can_be_done_and_undone_in_settings(self):
         window = self.open_page()

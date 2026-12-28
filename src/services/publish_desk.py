@@ -385,7 +385,12 @@ class PublishDesk:
             del job.contents[performance_id]
             ids = tuple(job.contents)
         job.queue.popleft()
+        there = self._there[job.concert_id]
         with self._lock:
+            # 開始時讀到的已經不是這一首現在的樣子了，等全部發完再讀
+            self._there[job.concert_id] = replace(there, pieces={
+                row_id: piece for row_id, piece in there.pieces.items() if row_id != performance_id
+            })
             self._run = replace(self._run, ids=ids, sending="", done=self._run.done | ({performance_id} if is_done else set()))
         self._tell()
         self._proceed(job)

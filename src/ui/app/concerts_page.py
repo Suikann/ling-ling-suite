@@ -124,6 +124,7 @@ class ConcertsPage(QWidget):
         self._stage.open_button.watch(lambda: self._seen(lambda: self._chosen))
         self._pick.accept.watch(lambda: self._seen(lambda: self._pick.picked, "concerts.piece.missing"))
         self._publish.send.watch(lambda: self._seen(lambda: self._publish.facts, "distribute.changed"))
+        self._publish.act.watch(lambda: self._seen(lambda: self._publish.offered, "distribute.changed.login"))
         self._changed.connect(self.refresh)
         self._stop_listening = core.subscribe(self._changed.emit)
         self.refresh()

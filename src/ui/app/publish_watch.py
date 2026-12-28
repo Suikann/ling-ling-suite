@@ -5,7 +5,7 @@
 停下來的記在這台電腦（PublishDesk.unfinished），關掉再開還會提示；人已經在那一場的發譜頁時不重複。「先不理」是不接著發了。
 主視窗建一個，換譜庫時以 use 換成新的那一個。
 """
-from typing import Any, Callable, Optional, Set, TYPE_CHECKING
+from typing import Any, Callable, Dict, Optional, Tuple, TYPE_CHECKING
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QGuiApplication
@@ -46,8 +46,9 @@ class PublishWatch(QObject):
         self._desk: Optional[PublishDesk] = None
         self._stop_listening: Callable[[], None] = lambda: None
         self._opened = ""              # 人在哪一場的發譜頁；不在時為空字串
-        self._shown: Set[str] = set()  # 提示著的是哪幾場
+        self._shown: Dict[str, Tuple] = {}  # 提示著的：哪一場 → 提示上寫的是什麼
         self._is_closing = self._is_waiting = False
+        self._asked: Optional[bool] = None  # 問了要不要關的那一條，寫的是不是在等發完；沒有在問時為 None
         self._told.connect(self._look, Qt.QueuedConnection)
 
     def use(self, desk: PublishDesk):
@@ -73,16 +74,19 @@ class PublishWatch(QObject):
     # --- 上方與下方 ---
 
     def show_unfinished(self):
-        """每一場發到一半的各一條"""
-        left = {each.concert_id: each for each in self._desk.unfinished if each.concert_id != self._opened}
-        for concert_id in self._shown - left.keys():
+        """每一場發到一半的各一條；沒有變的不動，按到一半、焦點停著的按鈕才不會不見"""
+        left = {
+            each.concert_id: (each, self._desk.name_of(each.concert_id)) for each in self._desk.unfinished if each.concert_id != self._opened
+        }
+        for concert_id in self._shown.keys() - left.keys():
             self._window.set_notice(_UNFINISHED.format(concert_id), None)
-        for concert_id, each in left.items():
-            self._window.set_notice(_UNFINISHED.format(concert_id), self._notice(each))
-        self._shown = set(left)
+        for concert_id, told in left.items():
+            if self._shown.get(concert_id) != told:
+                self._window.set_notice(_UNFINISHED.format(concert_id), self._notice(*told))
+        self._shown = left
 
-    def _notice(self, each: Unfinished) -> Notice:
-        """一場發到一半的：為什麼停下來、還有幾首、可以怎麼辦"""
+    def _notice(self, each: Unfinished, name: str) -> Notice:
+        """一場發到一半的：為什麼停下來、還有幾首、可以怎麼辦；name 是演出名稱"""
         kind = {
             Halt.OFFLINE.value: "offline", Halt.SIGNED_OUT.value: "sign_in", Halt.EXPIRED.value: "sign_in",
             Halt.NOT_OFFICER.value: "look", Halt.NO_FUNCTION.value: "look", Halt.WRONG_VERSION.value: "look",
@@ -94,7 +98,6 @@ class PublishWatch(QObject):
             "look": (phrase("distribute.look"), lambda: self._open_concert(each.concert_id)),
             "refused": (phrase("distribute.look"), lambda: self._open_concert(each.concert_id)),
         }.get(kind, go_on)
-        name = self._desk.name_of(each.concert_id)
         return Notice(
             phrase(f"distribute.unfinished.{kind}", name=name, count=len(each.left)), (action,), urgent=True,
             dismissed=lambda: self._desk.give_up(each.concert_id), rank=_RANK,
@@ -169,13 +172,17 @@ class PublishWatch(QObject):
         """還有幾首沒發完；發完了就收走，選了發完再關的就關"""
         run = self._desk.run
         if run is None:
-            waited, self._is_closing, self._is_waiting = self._is_waiting, False, False
+            waited, self._is_closing, self._is_waiting, self._asked = self._is_waiting, False, False, None
             self._window.set_notice(_CLOSING, None)
             if waited:
                 self._window.close()
             return
         now = (phrase("window.leaving.now"), self._window.close)
         words = phrase("distribute.closing.waiting" if self._is_waiting else "distribute.closing", count=len(run.ids) - len(run.done))
+        if self._asked is self._is_waiting:
+            self._window.retell(_CLOSING, words)  # 只是又發好一首，按鈕留在原地
+            return
+        self._asked = self._is_waiting
         self._window.set_notice(_CLOSING, Notice(
             words, (now,) if self._is_waiting else ((phrase("distribute.closing.wait"), self._wait), now), urgent=not self._is_waiting,
             dismissed=self._stay, rank=_RANK,
@@ -189,3 +196,5 @@ class PublishWatch(QObject):
     def _stay(self):
         """按了「先不理」：不關了，下次要關再問一次"""
         self._is_closing = self._is_waiting = False
+        self._asked = None
+        self._window.set_notice(_CLOSING, None)

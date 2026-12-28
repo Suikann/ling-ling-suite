@@ -71,7 +71,7 @@ class PublishPane(QWidget):
         self._why, self._hint = Text("", "warn"), Text(phrase("distribute.login.link_first"), "muted")
         for text in (self._aside, self._why, self._hint):
             text.setWordWrap(True)
-        self._act = PushButton("", self._do)
+        self.act = PushButton("", self._do)
         self.rows = PublishRows()
         self.rows.ticked.connect(self._tick)
         self.rows.squeezed.connect(self._squeeze)
@@ -117,6 +117,11 @@ class PublishPane(QWidget):
         """按下「發」時人看到的：要發的每一首差在哪、怎麼選；放開之前變了就不發"""
         rows = tuple(each for each in self._sheet.rows if self._is_ticked(each)) if self._sheet else ()
         return rows, self._event_id, tuple(sorted(self._choices.items())), self._sheet.name if self._sheet else ""
+
+    @property
+    def offered(self) -> Tuple:
+        """原因旁邊那顆按鈕現在做的是什麼：按著「取消」時剛好沒登入成，放開不能變成再登入一次"""
+        return self._concert_id, self._sign_in.waiting, self._needs_sign_in
 
     @property
     def _event_id(self) -> str:
@@ -243,8 +248,8 @@ class PublishPane(QWidget):
         self._why.style().polish(self._why)
         self._why.setVisible(words != "")
         self._hint.setVisible(needs_sign_in and trouble is not None and trouble.halt is Halt.SIGNED_OUT and not self._sign_in.why)
-        self._act.set_words(action)
-        self._act.setVisible(action != "")
+        self.act.set_words(action)
+        self.act.setVisible(action != "")
 
     def _write_buttons(self):
         """「發 N 首」「接著發 N 首」「更新華夏」；發的時候「取消」變成「關閉」"""
@@ -328,9 +333,9 @@ class PublishPane(QWidget):
         events.setStretch(0, 100)  # 先給它，到最寬為止
         facts.addLayout(events, 1, 1)
         facts.addWidget(self._aside, 2, 1)
-        why = row(self._why, self._act, margin=look.PAD)
+        why = row(self._why, self.act, margin=look.PAD)
         why.setStretch(0, 1)
-        why.setAlignment(self._act, Qt.AlignTop)
+        why.setAlignment(self.act, Qt.AlignTop)
         inside = column()
         inside.addWidget(band(ShortText(phrase("distribute.title"), "title"), None, self.leave, self.send, ground="canvas"))
         inside.addLayout(facts)

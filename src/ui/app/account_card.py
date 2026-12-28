@@ -2,12 +2,13 @@
 """
 設定的「帳號」：登入 Google 了沒有、用的是哪一個譜庫、發譜的華夏登入了沒有
 """
-from typing import Any, Callable
+from typing import Any, Callable, Tuple
 from core.catalog_status import StatusKind
 from core.locale import phrase
 from services.catalogs import Catalogs
 from ui.app.huaxia_sign_in import HuaXiaSignIn
 from ui.app.parts import Card, PushButton, ShortText, Text
+from ui.app.seen import Seen
 from ui.app.sign_in import SignIn
 
 
@@ -33,6 +34,8 @@ class AccountCard(Card):
         self._why = Text("", "muted")
         self._why.setWordWrap(True)
         self.add(self._why)
+        for button in (self._enter, self._enter_there):
+            button.watch(lambda: Seen(self._standing, lambda: self._standing, lambda _now: None))
         sign_in.changed.connect(self.refresh)
         huaxia.changed.connect(self.refresh)
         self.refresh()
@@ -63,6 +66,11 @@ class AccountCard(Card):
         is_out = not account.is_known and not self._huaxia.waiting
         self._why.set_words(self._huaxia.why or phrase("distribute.login.link_first"))
         self._why.setVisible(is_out)
+
+    @property
+    def _standing(self) -> Tuple[bool, ...]:
+        """兩顆按鈕現在做的是什麼：按著「取消」時剛好登入好了，放開不能變成登出"""
+        return self._catalogs.signed_in, self._sign_in.waiting, self._huaxia.account.is_known, self._huaxia.waiting
 
     def _toggle(self):
         """登入、登出，或不等了"""
