@@ -25,15 +25,15 @@ from core.catalog_display import composer_name
 from core.catalog_drive_names import drive_names, file_names_in
 from core.catalog_durations import PieceDurations
 from core.catalog_import import is_taken
-from core.catalog_models import Composer, Duration, Edition, Movement, Part, Piece, sort_order_key
+from core.catalog_models import Composer, Duration, Edition, Movement, Part, Piece, is_true, sort_order_key
 from core.catalog_namesakes import Alike, Choice, Question, Titles, Wanted, alike_pieces, in_rows, question
 from core.catalog_register import active_edition
 from core.catalog_rows import Row, Rows, as_model, models_of
 from core.catalog_state import CatalogState
 from core.catalog_voices import EditionVoices, PlaceParts, has_file, part_headcount
-from core.club_settings import file_format
+from core.club_settings import LANGUAGES, file_format
 from core.concert_view import ConcertsView
-from core.constants import LOCALE_EN, LOCALE_ZH_TW, SCORE_NUMBER
+from core.constants import LOCALE_ZH_TW, SCORE_NUMBER
 from core.drive_name_keys import file_key
 from core.file_name_format import FileNaming, format_in
 from core.instrument_book import VoiceWords, book_of
@@ -342,9 +342,12 @@ class CatalogView:
         """聲部名稱換成另一種語言時，Google 雲端硬碟上有幾份譜跟著改名：檔名已經是那樣的不算，檔名格式沒有聲部時是 0"""
         if "{聲部}" not in format_in(self.file_format, LOCALE_ZH_TW):
             return 0
-        other = next(language for language in (LOCALE_ZH_TW, LOCALE_EN) if language != self.book.language)
-        now, then = (VoiceWords(self._rows, self.locale, language) for language in ("", other))
-        differing = [row for row in self._rows[SHEET_PARTS].values() if row["drive_file_id"] and now.of(row) != then.of(row)]
+        other = next(language for language in LANGUAGES if language != self.book.language)
+        now, then = (VoiceWords(self._rows, self.locale, language) for language in (self.book.language, other))
+        differing = [
+            row for row in self._rows[SHEET_PARTS].values()
+            if row["drive_file_id"] and (is_true(row["is_score"]) or is_true(row["is_combined"]) or now.of(row) != then.of(row))
+        ]
         names = file_names_in(self._rows, self.locale, other) if differing else {}
         return sum(names.get(file_key(row["id"]), row["file_name"]) != row["file_name"] for row in differing)
 

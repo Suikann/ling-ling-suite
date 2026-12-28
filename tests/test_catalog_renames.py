@@ -12,7 +12,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    CHANGED_ON_SHEET, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PIECES,
+    CHANGED_ON_SHEET, CLUB_SETTING_VOICE_LANGUAGE, SHEET_CLUB_SETTINGS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PIECES,
 )
 from core.catalog_drive_names import DriveNames
 from core.catalog_errors import CatalogError, CatalogErrorKind
@@ -1307,7 +1307,7 @@ class TestEnglishCatalog(GoogleCoreTestCase):
         other = self.started("另一台")
         count = self.core.view.files_in_another_language
         self.core.set_voice_language(LOCALE_ZH_TW)
-        self.assertEqual(self.renamed(), [("01-花好月圓-曲笛（社團）.pdf", "01-花好月圓-曲笛.pdf")])
+        self.assertEqual(self.renamed(), [("01-花好月圓-曲笛（社團）.pdf", "01-花好月圓-曲笛.pdf")])  # 總譜本來就寫「總譜」
         self.assertEqual(count, 1)
         other.look()
         self.assertEqual(self.renamed(), [])
@@ -1317,7 +1317,48 @@ class TestEnglishCatalog(GoogleCoreTestCase):
             self.assertEqual(len(self.renamed()), count)
             self.core.look()
             self.assertEqual(self.renamed(), [])
-        self.assertEqual(count, 8)
+        self.assertEqual(count, 10)
+
+    def test_undoing_the_first_choice_leaves_the_names(self):
+        """第一次選中文，本來就是中文的不必改；復原之後又是沒有選過，不會變成整批換成英文。別台也一樣"""
+        other = self.started("另一台")
+        self.core.set_voice_language(LOCALE_ZH_TW)
+        self.renamed()
+        other.look()
+        self.renamed()
+        self.core.undo()
+        self.assertEqual(self.renamed(), [("01-花好月圓-曲笛.pdf", "01-花好月圓-Qudi.pdf")])  # 剛才真的改過的那一份
+        other.look()
+        self.assertEqual(self.renamed(), [])
+
+    def test_the_other_computer_goes_on_after_this_one_is_closed(self):
+        """選好就關掉：試算表上看得出選了，另一台接著改完"""
+        other = self.started("另一台")
+        self.core.set_voice_language(LOCALE_ZH_TW)
+        self.core.set_voice_language(LOCALE_EN)
+        self.core.send_now()
+        for _number in range(200):
+            if any(row["鍵"] == CLUB_SETTING_VOICE_LANGUAGE for row in self.rows_of(SHEET_CLUB_SETTINGS)):
+                break
+            self.assertTrue(self.jobs.one_more())
+        self.core.stop()
+        other.look()
+        self.assertEqual(len(self.renamed()), 10)
+
+    def test_choosing_again_right_away_renames_what_it_says(self):
+        """選中文，還沒送出去就選回英文：旁邊說幾份會改名，就真的改幾份；沒有選過的那一台也不會改回去"""
+        other = self.started("另一台")
+        self.core.set_voice_language(LOCALE_ZH_TW)
+        count = self.core.view.files_in_another_language
+        self.core.set_voice_language(LOCALE_EN)
+        renamed = self.renamed()
+        self.assertEqual((len(renamed), count), (10, 10))
+        self.assertIn(("00-望春風-總譜.pdf", "00-望春風-Score.pdf"), renamed)
+        other.look()
+        self.assertEqual(self.renamed(), [])
+        self.core.stop()
+        self.core = self.started()
+        self.assertEqual(self.renamed(), [])
 
 
 class TestUndecided(RenamesTestCase):

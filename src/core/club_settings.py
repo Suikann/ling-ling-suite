@@ -21,6 +21,7 @@ from core.file_name_format import DEFAULT_FORMAT, FormatProblem, format_in, form
 _LANGUAGES = {
     LOCALE_ZH_TW: ("中文", "Chinese", "漢語", "華語", "zh", LOCALE_ZH_TW), LOCALE_EN: ("英文", "English", "英語", "en"),
 }
+LANGUAGES = tuple(_LANGUAGES)
 
 
 class BadFormat(Exception):
@@ -59,7 +60,22 @@ def voice_language(rows: Rows, locale: str) -> str:
         rows: 譜庫的內容；社團設定那一張可以沒有
         locale: 譜庫目錄的欄位語言
     """
-    return language_in(rows.get(SHEET_CLUB_SETTINGS, {}).get(CLUB_SETTING_VOICE_LANGUAGE, {}).get(CLUB_SETTING_VALUE, "")) or locale
+    return chosen_language(rows) or locale
+
+
+def chosen_language(rows: Rows) -> str:
+    """人選的聲部名稱的語言（介面語言的代碼）；沒有選過、看不懂時是空字串"""
+    return language_in(_typed_language(rows))
+
+
+def is_language_unread(rows: Rows) -> bool:
+    """聲部名稱的語言寫了看不懂的字"""
+    return bool(_typed_language(rows)) and not chosen_language(rows)
+
+
+def _typed_language(rows: Rows) -> str:
+    """社團設定的「聲部名稱」寫著什麼；沒有寫時是空字串"""
+    return rows.get(SHEET_CLUB_SETTINGS, {}).get(CLUB_SETTING_VOICE_LANGUAGE, {}).get(CLUB_SETTING_VALUE, "").strip()
 
 
 def language_in(typed: str) -> str:

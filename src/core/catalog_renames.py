@@ -33,10 +33,11 @@ from core.catalog_constants import (
     SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
 from core.catalog_drive_bin import FOLDER
-from core.catalog_drive_names import DriveNames, movement_folder
+from core.catalog_drive_names import DriveNames, file_names_in, movement_folder
 from core.catalog_rows import Row, Rows
 from core.catalog_scores import ScorePlace, score_place
 from core.catalog_state import CatalogState
+from core.club_settings import LANGUAGES, chosen_language
 from core.drive_name_keys import Kind, NameKey, file_key, movement_key, place_key, settle_key
 from core.movement_folder_steps import unsettled_movements, with_left_over, with_unsettled, without_movement_folders
 from core.movement_folders import COLUMN, live_folders, moved_parts, movement_folders
@@ -233,7 +234,6 @@ def with_known_names(
     別台電腦登記的、整首剛改成一個樂章（或改回來）還沒整理好的不算：那台可能還沒改到就關了。
     這台電腦改過名稱的檔，試算表上登記的檔名又成了別台寫的時，Drive 上最後是誰改的說不準，要看一下。分譜整張不見之後放回去的也是：放回去的
     可能是改名之前的那一列。
-    現在該叫的就是登記的檔名時，以前當成對好了的那個名稱不再算數：之後又該叫那個名稱時要真的改。
 
     Args:
         before: 合之前的
@@ -255,14 +255,11 @@ def with_known_names(
         key, is_unsent = file_key(part_id), old["file_name"] != was[SHEET_PARTS].get(part_id, {}).get("file_name", "")
         if is_remade or is_unsent or given.get(key, part["file_name"]) != part["file_name"]:
             unsure[key] = given.get(key, old["file_name"])
-    outdated: Set[NameKey] = set()
     for wanted in names.of(base, state.locale).values():
         for key, name in wanted.items():
-            row_id = key.row_id
             if key in state.named:
-                if key.kind is Kind.FILE and state.named[key] != name == parts.get(row_id, {}).get("file_name"):
-                    outdated.add(key)
                 continue
+            row_id = key.row_id
             if key.kind is not Kind.FILE:
                 if _has_folder(base, key):
                     found[key] = name
@@ -274,9 +271,32 @@ def with_known_names(
             if is_first and part["edition_id"] not in unfinished or is_pasted:
                 found[key] = name
     state = with_names_tried(state, unsure) if unsure else state
-    if not found and not outdated:
+    return replace(state, named={**state.named, **found}) if found else state
+
+
+def with_language_chosen(before: CatalogState, state: CatalogState) -> CatalogState:
+    """人選了聲部名稱的語言（在這台、別台或試算表上）：跟著語言變的檔名真的要改，第一次打開時當成對好了的也是
+
+    人在 Drive 上取的名稱照樣留著，改之前會再看一次。第一次打開時就選好了的不算。
+
+    Args:
+        before: 選之前的
+        state: 選之後的
+    """
+    language, parts = chosen_language(state.rows), state.rows[SHEET_PARTS]
+    if not language or not before.base or language == chosen_language(before.rows):
         return state
-    return replace(state, named={**{key: name for key, name in state.named.items() if key not in outdated}, **found})
+    settled = {part_id: state.named[file_key(part_id)] for part_id in parts if file_key(part_id) in state.named}
+    if not settled:
+        return state
+    names, others = (
+        file_names_in(state.rows, state.locale, each) for each in (language, next(each for each in LANGUAGES if each != language))
+    )
+    unsettled = {
+        file_key(part_id) for part_id, name in settled.items()
+        if names.get(file_key(part_id)) == name not in (others.get(file_key(part_id)), parts[part_id]["file_name"])
+    }
+    return replace(state, named={key: name for key, name in state.named.items() if key not in unsettled})
 
 
 def with_moved(before: CatalogState, state: CatalogState) -> CatalogState:

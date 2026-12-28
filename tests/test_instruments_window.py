@@ -6,7 +6,7 @@ import itertools
 import os
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QScrollArea, QStylePainter
 from core.catalog_constants import KEPT_DAYS, SHEET_PARTS, SHEET_SECTIONS
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_steps import Area, Spot
+from core.catalog_view import CatalogView
 from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
 from core.instrument_edits import InstrumentField, set_words
 from core.instrument_table import KNOWN_INSTRUMENTS
@@ -435,6 +436,17 @@ class TestLanguage(InstrumentWindowTestCase):
         self.type_in_naming(window, "{序號}-{曲名}")
         self.assertFalse([words for words in self.words_on(window) if "換了之後" in words])
 
+    def test_files_are_counted_only_while_the_settings_are_open(self):
+        """數會改名的要把整個譜庫的檔名取一遍：在別頁改東西時不數"""
+        window = self.opened()
+        window.go(Place.CATALOG)
+        with patch.object(CatalogView, "files_in_another_language", new_callable=PropertyMock, return_value=3) as counted:
+            self.core.set_instrument(self.core.view.book.instrument_of("二胡"), InstrumentField.ENGLISH, "Er-hu")
+            QTest.qWait(1)
+            self.assertFalse(counted.called)
+            window.go(Place.SETTINGS)
+            self.assertIn("換了之後，Google 雲端硬碟上的 3 份譜會一起改名", self.words_on(window))
+
     def type_in_naming(self, window, words: str):
         """改檔名格式"""
         field = next(each for each in window.findChildren(Field) if each.accessibleName() == "檔名")
@@ -615,7 +627,8 @@ class TestLayout(InstrumentWindowTestCase):
                     window.resize(width, 800)
                     QTest.qWait(20)
                     name, english, aliases, section = (
-                        self.box(window, t(f"instruments.field.{field}", instrument="二胡")) for field in ("name", "english", "aliases", "section")
+                        self.box(window, t(f"instruments.field.{field}", instrument="二胡"))
+                        for field in ("name", "english", "aliases", "section")
                     )
                     above = next(each for each in window.findChildren(Field) if each.accessibleName() == t("settings.naming.file"))
                     self.assertEqual(self.left(english), self.left(above))

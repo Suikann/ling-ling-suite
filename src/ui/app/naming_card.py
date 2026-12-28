@@ -78,11 +78,16 @@ class NamingCard(Card):
             self._owner = core
             self._field.keep(now, core.view)
         self._language.set_value(core.view.book.language)
-        count = core.view.files_in_another_language
+        count = core.view.files_in_another_language if self.isVisible() else 0  # 要把整個譜庫的檔名取一遍，看不到時不算
         self._renames.set_words(phrase("settings.naming.voices.renames", count=count) if count else "")
         for each in (self._language, self._field):
             each.setEnabled(not (core.trouble is not None and core.trouble.read_only))
         self._preview()
+
+    def showEvent(self, event):
+        """看得到了才數有幾份譜會改名"""
+        super().showEvent(event)
+        self.refresh()
 
     def changeEvent(self, event):
         """換語言時，格式裡的變數也換成那個語言的寫法"""

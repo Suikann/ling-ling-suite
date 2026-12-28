@@ -319,7 +319,7 @@ CATALOG_FORMAT = 1
 
 # 社團設定裡記檔名格式的鍵（core/club_settings.py）；沒有這一列時是預設的
 CLUB_SETTING_FILE_NAMES = "檔名格式"
-# 社團設定裡記聲部名稱寫中文或英文的鍵；沒有這一列時是中文
+# 社團設定裡記聲部名稱寫中文或英文的鍵；沒有這一列時跟譜庫目錄的欄位語言
 CLUB_SETTING_VOICE_LANGUAGE = "聲部名稱"
 # 譜庫核心管的設定：人在泠靈的設定頁改，也可以直接在試算表上改。其他的鍵由 CatalogService 讀寫，核心不碰
 CORE_SETTINGS = (CLUB_SETTING_FILE_NAMES, CLUB_SETTING_VOICE_LANGUAGE)

@@ -19,9 +19,11 @@ sys.path.insert(0, SRC)
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QLineEdit, QWidget
 
-from core.catalog_constants import SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE
+from core.catalog_constants import SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PIECES
+from core.catalog_drive_names import drive_names
 from core.catalog_import import PieceImport, VoiceImport
-from core.catalog_scores import score_place
+from core.catalog_scores import score_place, wanted_scores
+from core.catalog_view import CatalogView
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.instrument_table import KNOWN_INSTRUMENTS
 from core.models import Headcount
@@ -174,8 +176,34 @@ class TestEnglishEverywhere(ElsewhereWindowTestCase):
         self.click_words(window, "譜庫已經有同名的", "用這台電腦的譜")
         self.look_at("兩首同名的", "Pipa")
 
+    def test_a_name_changed_elsewhere(self):
+        """別處改的：聲部原本叫什麼、現在叫什麼"""
+        core, other = self.core, self.other
+        other.look()
+        self.pass_time(200)
+        ids = {voice.name: voice.part_id for voice in core.view.piece(self.opened).voices}
+        other.rename_voice(ids["Pipa"], "柳琴")
+        self.pass_time(70)
+        core.look()
+        self.pass_time(200)
+        self.window._open_elsewhere()
+        self.look_at("別處改的聲部名稱", "Pipa", "Liuqin")
+
+    def test_what_is_going_up_and_down(self):
+        """下載的先後、還沒傳的是哪一份；曲目不在了、版本還在的一份譜叫什麼"""
+        state = self.core._state
+        self.assertIn("Soprano Suona I", self.assert_english([each.place.voice for each in wanted_scores(state)], "要抄下來的"))
+        part_id = next(part_id for part_id, row in state.rows[SHEET_PARTS].items() if row["instrument_name"] == "琵琶" and row["md5"])
+        alone = replace(state, rows={**state.rows, SHEET_PIECES: {}})
+        self.assertEqual(drive_names(alone, [part_id]), {part_id: "Pipa.pdf"})
+
+    def test_an_empty_library_shows_an_example(self):
+        """還沒有曲目的譜庫，設定的檔名例子"""
+        rows = {**self.core._state.rows, **dict.fromkeys((SHEET_PIECES, SHEET_EDITIONS, SHEET_PARTS), {})}
+        self.assertEqual(CatalogView(replace(self.core._state, rows=rows)).example_naming.voice, "Bangdi")
+
     def test_on_google(self):
-        """給人看的頁與 Drive 上的檔名；曲目不在了、版本還在的也是"""
+        """給人看的頁與 Drive 上的檔名"""
         for page in (SHEET_PARTS_PAGE, SHEET_OVERVIEW):
             self.assert_english((cell for row in self.sheets.rows(page) for cell in row), page)
         named = [row["file_name"] for row in self.core._state.rows[SHEET_PARTS].values()]

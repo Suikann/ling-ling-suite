@@ -3,8 +3,8 @@
 譜庫的譜在 Drive 上放在哪裡、叫什麼（ADR 0006）
 
 一首曲目一個資料夾；有兩個以上版本時裡面一個版本一個子資料夾，有樂章的再一個樂章一個。裡面的檔名照社團設定的檔名格式
-（core/file_name_format.py）：序號是樂器表上的位置，缺譜的照佔；總譜是 00。有樂章時曲名用樂章名稱。名稱照譜庫目錄的語言，不看介面
-語言，每台電腦取的才一樣。
+（core/file_name_format.py）：序號是樂器表上的位置，缺譜的照佔；總譜是 00。有樂章時曲名用樂章名稱。資料夾照譜庫目錄的語言，檔名上的
+聲部連同「總譜」「合併譜」照社團設定的「聲部名稱」，都不看介面語言，每台電腦取的才一樣。
 
 這裡只說「現在該叫什麼」；跟 Drive 上的不同時怎麼改是 core/catalog_renames.py。
 
@@ -21,7 +21,7 @@ from core.catalog_models import Composer, Edition, Part, Piece, is_true
 from core.catalog_rows import Row, Rows, as_model
 from core.catalog_state import CatalogState
 from core.catalog_voices import named_parts
-from core.club_settings import file_format
+from core.club_settings import file_format, is_language_unread
 from core.constants import SCORE_NUMBER
 from core.drive_name_keys import NameKey, edition_key, file_key, movement_key, piece_key
 from core.file_name_format import DEFAULT_FORMAT, FileNaming, format_problem, name_file
@@ -42,6 +42,7 @@ class _PieceRows(NamedTuple):
     template: str
     locale: str
     wording: Tuple  # 聲部名稱怎麼寫（core/instrument_book.py）
+    is_named: bool  # 知道檔名該叫什麼：檔名格式、聲部名稱的語言都看得懂
 
 
 # --- 現在該叫什麼 ---
@@ -57,7 +58,7 @@ class DriveNames:
     def of(self, rows: Rows, locale: str) -> Dict[str, Mapping[NameKey, str]]:
         """曲目的編號 → 它的資料夾與每一份譜的名稱：以 piece_key、edition_key、movement_key、file_key 認
 
-        只有一個版本時版本的資料夾就是曲目資料夾，不另外列。檔名格式不能用時不列譜：不知道要叫什麼就不動。
+        只有一個版本時版本的資料夾就是曲目資料夾，不另外列。檔名格式不能用、聲部名稱的語言看不懂時不列譜：不知道要叫什麼就不動。
 
         Args:
             rows: 譜庫的內容
@@ -93,7 +94,7 @@ def drive_names(state: CatalogState, wanted: Sequence[str]) -> Dict[str, str]:
     voices = VoiceWords(state.rows, state.locale)
     # 上面的曲目已經不在的，還有版本時照樣傳：檔名沒有曲名
     return {
-        part_id: names.get(file_key(part_id)) or _lone_name(parts[part_id], voices.of(parts[part_id]), template, state.locale)
+        part_id: names.get(file_key(part_id)) or _lone_name(parts[part_id], voices.of(parts[part_id]), template, voices.language)
         for part_id in wanted
     }
 
@@ -129,11 +130,12 @@ def _grouped(rows: Rows, locale: str, template: str, wanted: Optional[Collection
         for row in rows[sheet].values():
             found.setdefault(row[column], []).append(row)
     pieces, wording = rows[SHEET_PIECES], book_of(rows, locale).wording
+    is_named = format_problem(template) is None and not is_language_unread(rows)
     return {
         piece_id: _PieceRows(
             pieces[piece_id], rows[SHEET_COMPOSERS].get(pieces[piece_id]["composer_id"]), tuple(editions.get(piece_id, ())),
             tuple(movements.get(piece_id, ())),
-            tuple(part for edition in editions.get(piece_id, ()) for part in parts.get(edition["id"], ())), template, locale, wording,
+            tuple(part for edition in editions.get(piece_id, ()) for part in parts.get(edition["id"], ())), template, locale, wording, is_named,
         ) for piece_id in (pieces if wanted is None else wanted) if piece_id in pieces
     }
 
@@ -147,7 +149,7 @@ def _names(used: _PieceRows, book: InstrumentBook) -> Mapping[NameKey, str]:
     names.update(
         (movement_key(edition["id"], row["id"]), movement_folder(row)) for edition in used.editions for row in used.movements
     )
-    return names if format_problem(used.template) else {**names, **_file_names(used, book)}
+    return {**names, **_file_names(used, book)} if used.is_named else names
 
 
 def _file_names(used: _PieceRows, book: InstrumentBook) -> Dict[NameKey, str]:
@@ -170,7 +172,7 @@ def _file_names(used: _PieceRows, book: InstrumentBook) -> Dict[NameKey, str]:
         for part in rows:
             names[file_key(part["id"])] = name_file(used.template, FileNaming(
                 SCORE_NUMBER if is_true(part["is_score"]) else numbers.get(part["id"], ""), called, numeral,
-                _voice(part, voices[part["id"]], used.locale, labels.get(part["id"], "")), composer,
+                _voice(part, voices[part["id"]], book.language, labels.get(part["id"], "")), composer,
             ))
     return names
 
@@ -187,17 +189,17 @@ def _written_voices(parts: Iterable[Row], book: InstrumentBook) -> Dict[str, str
     return written
 
 
-def _voice(part: Row, name: str, locale: str, label: str = "") -> str:
-    """檔名上的聲部；總譜寫「總譜」，還沒切的合併譜寫「合併譜」，好幾份時接著 label 分開"""
+def _voice(part: Row, name: str, language: str, label: str = "") -> str:
+    """檔名上的聲部；總譜寫「總譜」，還沒切的合併譜寫「合併譜」，好幾份時接著 label 分開，跟聲部名稱寫同一種語言"""
     if is_true(part["is_combined"]):
-        return f"{t_in(locale, 'library.combined')} {label}".strip()
-    return t_in(locale, "library.score") if is_true(part["is_score"]) else name
+        return f"{t_in(language, 'library.combined')} {label}".strip()
+    return t_in(language, "library.score") if is_true(part["is_score"]) else name
 
 
-def _lone_name(part: Row, voice: str, template: str, locale: str) -> str:
+def _lone_name(part: Row, voice: str, template: str, language: str) -> str:
     """曲目不在了的一份譜叫什麼"""
     number = SCORE_NUMBER if is_true(part["is_score"]) else ""
-    return name_file(template, FileNaming(number, voice=_voice(part, voice, locale)))
+    return name_file(template, FileNaming(number, voice=_voice(part, voice, language)))
 
 
 def given_folder_names(state: CatalogState) -> Set[str]:

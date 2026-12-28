@@ -5,19 +5,21 @@
 import os
 import sys
 import unittest
+from dataclasses import replace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    CLUB_SETTING_VOICE_LANGUAGE, SHEET_CLUB_SETTINGS, SHEET_INSTRUMENTS, SHEET_INSTRUMENTS_PAGE, SHEET_PARTS, SHEET_PARTS_PAGE,
-    SHEET_SECTIONS,
+    CLUB_SETTING_VOICE_LANGUAGE, SHEET_CLUB_SETTINGS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_INSTRUMENTS_PAGE, SHEET_PARTS,
+    SHEET_PARTS_PAGE, SHEET_SECTIONS,
 )
 from core.catalog_import import PieceImport, VoiceImport
 from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
 from core.instrument_book import InstrumentBook
 from core.instrument_edits import InstrumentField
 from core.locale import written
-from tests.catalog_core_case import GoogleCoreTestCase
+from tests.catalog_core_case import GoogleCoreTestCase, read_as_one
+from tests.synthetic_pdfs import numbered_pdf
 
 COLUMNS = ["樂器", "編號", "英文", "譜上也會寫成", "國樂團聲部組", "西樂團聲部組"]
 
@@ -172,6 +174,29 @@ class TestTakenIn(PageTestCase):
         self.assertIn(("口白", "b.di", None), [(cell.title, cell.typed, cell.source) for cell in self.core.elsewhere.unread])
         self.assert_same_as_google(self.core)
 
+    def test_percussion_split_among_desks_typed_on_the_page(self):
+        """在「編制與分譜」打 1-1 這種寫法：同一首裡的 1-2 照原樣，既有的列與新加的列都是；只有 1-2 時是兩部"""
+        def type_voice(row_name: str, value: str) -> None:
+            """改既有的一列"""
+            header, *rows = self.sheets.rows(SHEET_PARTS_PAGE)
+            number = next(
+                number for number, row in enumerate(rows, start=2)
+                if (row[header.index("曲名")], row[header.index("聲部")]) == ("夜深沉", row_name)
+            )
+            self.sheets.set_cell(SHEET_PARTS_PAGE, self.sheets.cell_of(SHEET_PARTS_PAGE, "聲部", number), value)
+        type_voice("二胡 I", "擊樂 1-2")
+        self.look()
+        self.assertEqual(self.names()[2], "擊樂 I、II")
+        type_voice("擊樂 I、II", "擊樂 1-2")
+        type_voice("二胡 II", "擊樂 2-1")
+        for name in ("擊樂 1-1", "擊樂 1-3", "新笛 1-2"):
+            self.sheets.type_cells(SHEET_PARTS_PAGE, 曲名="夜深沉", 聲部=name)
+        self.look()
+        self.assertEqual(self.names()[2:4] + self.names()[6:], ["擊樂 1-2", "擊樂 2-1", "擊樂 1-1", "擊樂 1-3", "新笛 I、II"])
+        self.assertEqual([item for item in self.core.elsewhere.unread if item.source.spot.page == SHEET_PARTS_PAGE], [])
+        self.look()
+        self.assert_same_as_google(self.core)
+
     def test_the_old_table_moves_to_the_page_and_is_hidden(self):
         old = [("chinese", "二胡", "低音"), ("chinese", "口白", "其他"), ("western", "Kazoo", "木管"), ("chinese", "竹笛兼口笛", "吹管")]
         had = len(self.rows_of(SHEET_SECTIONS))
@@ -292,6 +317,27 @@ class TestLanguage(PageTestCase):
         self.jobs.advance(120)
         self.assertEqual((self.names(), self.voices_on_page(), self.files()), chinese)
 
+    def test_the_score_is_named_in_the_same_language(self):
+        """檔名上的總譜與合併譜，跟聲部名稱寫同一種語言；換回來一樣"""
+        files = self.folder("別首", "00-江河水-總譜.pdf", "01-江河水-二胡.pdf")
+        piece = self.core.import_piece(replace(read_as_one(self.core, [files]).chosen(), combined=(
+            numbered_pdf(os.path.join(self.outside, "合.pdf"), "ALL", pages=4),
+        )))
+        self.jobs.advance(60)
+
+        def names() -> list:
+            """這一首在 Drive 上的檔名"""
+            editions = {row["id"] for row in self.rows_of(SHEET_EDITIONS) if row["piece_id"] == piece}
+            return sorted(self.google.drive.file(row["drive_file_id"]).name for row in self.rows_of(SHEET_PARTS) if row["edition_id"] in editions)
+        chinese = names()
+        self.assertEqual(chinese, ["00-江河水-總譜.pdf", "01-江河水-二胡.pdf", "江河水-合併譜.pdf"])
+        self.core.set_voice_language(LOCALE_EN)
+        self.jobs.advance(120)
+        self.assertEqual(names(), ["00-江河水-Score.pdf", "01-江河水-Erhu.pdf", "江河水-Combined PDF.pdf"])
+        self.core.set_voice_language(LOCALE_ZH_TW)
+        self.jobs.advance(120)
+        self.assertEqual(names(), chinese)
+
     def test_a_new_full_name_renames_the_files(self):
         self.core.set_instrument(SUONA, InstrumentField.NAME, "大嗩吶")
         self.jobs.advance(120)
@@ -343,17 +389,21 @@ class TestLanguage(PageTestCase):
             self.assertEqual(self.names()[0], name)
 
     def test_a_language_nobody_understands_is_listed(self):
-        """「聲部名稱」打看不懂的：照原本的寫，列在看不懂的裡面，重打就好；打對了說從什麼改成什麼"""
+        """「聲部名稱」打看不懂的：列在看不懂的裡面，重打就好；Drive 上的檔名先不動。打對了說從什麼改成什麼"""
         self.core.set_voice_language(LOCALE_EN)
         self.jobs.advance(120)
+        files = self.files()
         number = next(n for n, row in enumerate(self.sheets.rows(SHEET_CLUB_SETTINGS), start=1) if row[0] == CLUB_SETTING_VOICE_LANGUAGE)
         self.sheets.set_cell(SHEET_CLUB_SETTINGS, f"B{number}", "日文")
         self.look()
         item = self.core.elsewhere.unread[-1]
         self.assertEqual((written(item.what), item.typed, written(item.kept), item.hint), ("聲部名稱的語言", "日文", "中文", "寫「中文」或「英文」"))
         self.assertEqual(self.names()[0], "梆笛")
+        self.jobs.advance(120)
+        self.assertEqual(self.files(), files)
         self.core.retype(item, "english")
         self.jobs.advance(120)
+        self.assertEqual(self.files(), files)
         self.assertNotIn("聲部名稱的語言", [written(each.what) for each in self.core.elsewhere.unread])
         self.assertEqual(self.names()[0], "Bangdi")
         self.assertEqual(self.row_of(SHEET_CLUB_SETTINGS, 鍵=CLUB_SETTING_VOICE_LANGUAGE)["值"], "英文")
