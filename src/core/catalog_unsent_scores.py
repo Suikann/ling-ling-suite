@@ -181,7 +181,7 @@ def with_merged(
     """跟 Google 上的合成 rows 之後的樣子，連同還要傳哪幾份
 
     登記的檔換成別台另外傳的那一個時，這台電腦放進舊的那個檔的內容不在那裡面，要再傳一次；登記不見了的，接回原本那個檔。內容
-    換成別台的、那一台還沒傳上來的，這台電腦沒有，不傳。這台電腦放的、還沒傳就換掉了，別台又把那時的一列放回來的，由這台傳。
+    換成別台的、那一台還沒傳上來的，這台電腦沒有，不傳。這台電腦放的、還沒傳就換掉了，別台又放回來、復原成那一份的，由這台傳。
 
     Args:
         state: 合之前的
@@ -199,11 +199,12 @@ def with_merged(
             is_found = is_here(part["md5"]) or is_left and uploads.get(part_id)
             if part_id in uploads and not part["drive_file_id"] and not is_found:
                 del uploads[part_id]
-            thrown = _thrown_file(state, part_id, part["md5"]) if part["md5"] and not part["drive_file_id"] else ""
+            thrown = _thrown_file(state, part_id, part["md5"]) if part["md5"] and not part["drive_file_id"] else None
             if thrown and part_id not in uploads and all(row["drive_file_id"] != thrown for row in rows[SHEET_PARTS].values()):
                 uploads[part_id] = thrown  # 別台放回來的那一份，這台知道原本是哪個檔：看一下，登記回去
             is_ours = bool(part["md5"]) and device != "" and part[STAMPS[1]] == device
-            if is_ours and part_id not in uploads and not part["drive_file_id"] and is_here(part["md5"]):
+            # 換掉、刪掉的那一份內容還在這台，別台又要它、卻沒有拿到過（別台還沒抄到就換掉，再復原）：也由這台傳
+            if (is_ours or thrown is not None) and part_id not in uploads and not part["drive_file_id"] and is_here(part["md5"]):
                 uploads[part_id] = ""
             continue
         if not part["md5"] or old["drive_file_id"] in ("", part["drive_file_id"]):
@@ -217,10 +218,10 @@ def with_merged(
     return replace(state, rows=rows, uploads=uploads, known_on_drive=still_known(known, rows, base, uploads, state.drive_bin))
 
 
-def _thrown_file(state: CatalogState, part_id: str, md5: str) -> str:
-    """一個聲部換掉、刪掉過的這份內容原本在哪個 Drive 檔；不知道時是空字串"""
+def _thrown_file(state: CatalogState, part_id: str, md5: str) -> Optional[str]:
+    """一個聲部換掉、刪掉過的這份內容原本在哪個 Drive 檔；不知道是哪個檔時是空字串，沒有換掉過這份內容時為 None"""
     scores = (each.score for each in state.thrown if each.row_id == part_id and each.score is not None)
-    return next((score["drive_file_id"] for score in scores if score["md5"] == md5), "")
+    return next((score["drive_file_id"] for score in scores if score["md5"] == md5), None)
 
 
 def _remembered(state: CatalogState, after: Rows) -> Dict[str, str]:

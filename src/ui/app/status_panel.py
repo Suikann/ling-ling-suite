@@ -47,6 +47,7 @@ _WHY_NOT_SENT = {
 _WHY = {
     Why.GONE: phrase("status.why.gone"), Why.NO_PERMISSION: phrase("status.why.no_permission"),
     Why.DAMAGED: phrase("status.why.damaged"), Why.NO_ANSWER: phrase("status.why.no_answer"),
+    Why.NOT_ARRIVED: phrase("status.why.not_arrived"),
 }
 # 上面沒有寫到的原因：說不清楚也要列得出來，不能讓整個畫面停住
 _OTHER = phrase("status.why.other")

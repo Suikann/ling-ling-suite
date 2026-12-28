@@ -377,8 +377,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
     def _google_status(self) -> CatalogStatus:
         """讀與抄的那一邊說的，加上還沒送的：沒傳上去的先說，再來是正在傳、正在抄"""
         status, failed = self._mirror.status, (*self._uploads.not_sent, *self._trash.not_back)
-        not_renamed = self._renames.not_renamed
-        unsent = self._unsent - {(SHEET_PARTS, each.place.part_id) for each in failed}
+        not_arrived, not_renamed = self._uploads.not_arrived, self._renames.not_renamed
+        unsent = self._unsent - {(SHEET_PARTS, each.place.part_id) for each in (*failed, *not_arrived)}
         unsent |= {(SHEET_PIECES, piece_id) for piece_id in self._renames.waiting}
         unsent |= {(SHEET_PARTS, self._rotating.waiting)} if self._rotating.waiting else set()  # 轉了還沒存的，存好就送
         failed = (*failed, *not_renamed)
@@ -386,7 +386,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         troubles = tuple(dict.fromkeys((*status.troubles, *((trouble,) if trouble else ()))))
         kind = status.kind
         if kind in (StatusKind.DOWNLOADING, StatusKind.INCOMPLETE, StatusKind.NOT_UPDATED, StatusKind.COMPLETE):
-            if failed:
+            if failed or not_arrived:
                 kind = StatusKind.INCOMPLETE
             elif self._is_held:
                 kind = StatusKind.UNDECIDED
@@ -397,8 +397,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             elif kind is StatusKind.COMPLETE and to_choose:
                 kind = StatusKind.UNDECIDED
         return replace(
-            status, kind=kind, not_sent=failed, troubles=troubles, never_read=not self._state.base,
-            unsent=len(unsent) + len(self._state.waiting), to_choose=to_choose,
+            status, kind=kind, lacking=(*status.lacking, *not_arrived), not_sent=failed, troubles=troubles,
+            never_read=not self._state.base, unsent=len(unsent) + len(self._state.waiting), to_choose=to_choose,
         )
 
     def subscribe_status(self, listener: Callable[[], None]) -> Callable[[], None]:

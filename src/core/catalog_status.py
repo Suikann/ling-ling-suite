@@ -44,6 +44,7 @@ class Why(Enum):
     NEWER = "newer"                  # 更新版的泠靈改過的譜庫
     LACKING = "lacking"              # 譜庫目錄少了工作表或欄
     BROKEN = "broken"                # 這台電腦上的檔壞了，要換一個檔
+    NOT_ARRIVED = "not_arrived"      # 不在這台電腦，Google 上也沒有：有的那一台還沒傳上來
     NO_SPACE = "no_space"            # Google 雲端硬碟的空間用完了
     NO_FOLDER = "no_folder"          # 要放進去的資料夾已經不在 Google 上
     CHANGED = "changed"              # 別處也換過這份譜
@@ -51,7 +52,7 @@ class Why(Enum):
 
 
 # 再試一次也沒有用的
-LASTING = frozenset({Why.GONE, Why.NEWER, Why.BROKEN})
+LASTING = frozenset({Why.GONE, Why.NEWER, Why.BROKEN, Why.NOT_ARRIVED})
 
 
 @dataclass(frozen=True)
@@ -68,7 +69,7 @@ class CatalogStatus:
     Attributes:
         kind: 哪一種
         remaining: 還有幾份譜沒抄到這台電腦，不算抄不下來的
-        lacking: 抄不下來的
+        lacking: 抄不下來的，連同別台電腦還沒傳上來、這台復原時要用到的
         not_sent: 傳不上去的
         why: 讀不到譜庫目錄（UNREADABLE）的原因；其他時候為 None
         troubles: 譜庫目錄哪裡有問題：少了什麼、哪一頁停了、為什麼寫不進去

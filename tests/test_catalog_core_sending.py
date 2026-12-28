@@ -3,6 +3,7 @@
 譜庫核心把這台電腦改的送到 Google：不必按儲存、沒網路也能改，每一種失敗、當掉與兩台電腦同時改之後，兩邊一致、沒有重複
 """
 import hashlib
+import itertools
 import os
 import shutil
 import sys
@@ -535,6 +536,61 @@ class TestTwoComputers(SendingTestCase):
         self.here.start()
         self.jobs.advance(60)
         self.assertEqual(len(self.drive_files("一樣的")), 2)
+
+    def test_going_back_to_a_score_that_never_got_here_is_finished_by_the_computer_that_has_it(self):
+        """甲放了一份譜，試算表還沒寫是哪個檔，乙就換成別的；乙再復原，要的是甲那一份，它從來沒有抄到乙。甲開著就由它傳，沒有開的時候
+        乙說得出缺哪一份"""
+        for is_uploaded, has_seen in itertools.product((False, True), (False, True)):
+            with self.subTest(is_uploaded=is_uploaded, has_seen=has_seen):
+                self.doCleanups()
+                self.setUp()
+                part = self.here.add_voice(self.piece, "", "中胡")
+                self.jobs.advance(30)
+                self.there.look()
+                self.jobs.advance(30)
+                wanted = self.put_unregistered(part, is_uploaded)
+                self.there.look()
+                self.jobs.advance(30)
+                self.replace_score(self.there, part, numbered_pdf(os.path.join(self.outside, "乙.pdf"), "乙"))
+                self.jobs.advance(60)
+                if has_seen:  # 甲照乙的，把自己傳的丟掉
+                    self.here.start()
+                    self.jobs.advance(60)
+                    self.here.stop()
+                self.there.undo()
+                self.jobs.advance(60)
+                status = self.there.status
+                self.assertEqual((status.kind, status.unsent, status.can_retry), (StatusKind.INCOMPLETE, 0, False))
+                self.assertEqual([(each.place.voice, each.why) for each in status.lacking], [("中胡", Why.NOT_ARRIVED)])
+                self.there.start()  # 重開、再試一次都還是這樣說
+                self.jobs.advance(60)
+                self.assertEqual([(each.place.voice, each.why) for each in self.there.status.lacking], [("中胡", Why.NOT_ARRIVED)])
+                self.here.start()
+                self.jobs.advance(60)
+                self.there.look()
+                self.jobs.advance(60)
+                row = self.row_of(SHEET_PARTS, id=part)
+                self.assertEqual((row["md5"], self.google.drive.file(row["drive_file_id"]).md5), (wanted, wanted))
+                for core in (self.here, self.there):
+                    self.assertEqual((core.status.kind, core.status.unsent), (StatusKind.COMPLETE, 0))
+                    self.assert_same_as_google(core)
+                    self.assertTrue(core.score_path(wanted))
+                self.assert_trash_is_right()
+
+    def put_unregistered(self, part_id: str, is_uploaded: bool) -> str:
+        """甲放一份譜：試算表寫了內容、還沒寫是哪個檔就關掉；is_uploaded 時檔也已經傳到 Drive。回傳內容的 MD5"""
+        self.google.drive.upload = failing_upload(self.google.drive, "")
+        md5 = self.replace_score(self.here, part_id, numbered_pdf(os.path.join(self.outside, "甲.pdf"), "甲"))
+        self.jobs.advance(60)
+        del self.google.drive.upload
+        if is_uploaded:
+            self.here.start()
+        while is_uploaded and all(file.md5 != md5 for file in self.google.drive.everything()):
+            self.assertTrue(self.jobs.one_more())
+        self.here.stop()
+        row = self.row_of(SHEET_PARTS, id=part_id)
+        self.assertEqual((row["md5"], row["drive_file_id"]), (md5, ""))
+        return md5
 
     def test_what_a_person_typed_in_the_sheet_comes_in_with_the_next_change(self):
         number = next(n for n, row in enumerate(self.sheets.rows(SHEET_OVERVIEW), start=1) if "花好月圓" in row)

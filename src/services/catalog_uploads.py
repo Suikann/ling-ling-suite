@@ -6,7 +6,8 @@
 一份。登記過的檔換內容是同一個檔的新版本，連結不變；換之前先看 Drive 上是不是還是原本的，別處也換過的不蓋掉。檔或資料夾在垃圾桶裡的先拿
 回來，拿不回來的另外傳一個。人自己的檔（services/library_files.py）與別的分譜也登記的檔不換內容，也是另外傳一個，連結會變。
 
-這台電腦上的檔壞了（跟記著的內容不同、讀不到）再傳也沒有用，直接列出來；其他沒做成的由 services/score_queue.py 再試。要記下什麼
+這台電腦上的檔壞了（跟記著的內容不同、讀不到）再傳也沒有用，直接列出來；要的內容從來不在這台電腦上、Google 上也沒有的（別台放的，還沒傳就換掉，
+這台又復原）只把內容寫進試算表，由有的那一台傳；其他沒做成的由 services/score_queue.py 再試。要記下什麼
 在 core/catalog_unsent_scores.py，經 UploadKeeper 的 change 一次寫下。只有 services/catalog_core.py 使用。
 
 使用範例：
@@ -18,7 +19,7 @@ from functools import partial
 from typing import Callable, Dict, FrozenSet, Hashable, Iterable, List, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS
-from core.catalog_drive_bin import own_folders, with_emptied
+from core.catalog_drive_bin import own_folders, with_emptied, with_own_change
 from core.catalog_drive_names import piece_names
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
@@ -82,10 +83,17 @@ class ScoreUploads:
     @property
     def not_sent(self) -> Tuple[LackingScore, ...]:
         """傳不上去的"""
+        return tuple(each for each in self._failed() if each.why is not Why.NOT_ARRIVED)
+
+    @property
+    def not_arrived(self) -> Tuple[LackingScore, ...]:
+        """要登記的內容不在這台電腦，Google 上也沒有：復原成別台放的、那一台還沒傳就被換掉的。等有的那一台傳上來"""
+        return tuple(each for each in self._failed() if each.why is Why.NOT_ARRIVED)
+
+    def _failed(self) -> List[LackingScore]:
+        """這一輪沒做成、列出來的每一份"""
         with self._lock:
-            return tuple(
-                LackingScore(each.place, self._queue.failed[each.key]) for each in self._wanted if each.key in self._queue.failed
-            )
+            return [LackingScore(each.place, self._queue.failed[each.key]) for each in self._wanted if each.key in self._queue.failed]
 
     @property
     def running_files(self) -> Set[str]:
@@ -131,7 +139,7 @@ class ScoreUploads:
             failed = self._queue.failed
             for each in self._wanted:
                 why = failed.get(each.key)
-                is_mended = why is Why.BROKEN and self._store.read_score(each.md5) is not None
+                is_mended = why in (Why.BROKEN, Why.NOT_ARRIVED) and self._store.read_score(each.md5) is not None
                 if is_mended or why is Why.CHANGED and self._overtaken.get(each.key) != each.replaces:
                     del failed[each.key]
         self.go_on()
@@ -296,7 +304,7 @@ class ScoreUploads:
         """要傳的內容；這台電腦上沒有而那個檔的舊版本裡有的（別台換的，還沒抄下來就又換掉、又改回去），從 Drive 拿回來放好
 
         Raises:
-            Refused: 這台電腦上的檔不見了、讀不到或壞了，Drive 上也沒有
+            Refused: 這台電腦上的檔讀不到或壞了，或從來不在這台電腦上，Drive 上也沒有
         """
         content = self._store.read_score(upload.md5)
         if content is None and upload.is_registered:
@@ -304,8 +312,21 @@ class ScoreUploads:
             if content is not None:
                 self._store.put(upload.md5, content)
         if content is None:
-            raise Refused(Why.BROKEN)
+            raise Refused(Why.BROKEN if upload.md5 in self._store.here else Why.NOT_ARRIVED)
         return content
+
+    def _content_or_release(self, turn: Turn, service: CatalogService, upload: ScoreUpload) -> bytes:
+        """要換上去的內容；哪裡都拿不到時（Why.NOT_ARRIVED）登記的檔不再登記、丟掉：試算表只寫要的是哪個內容，有的那一台看到就會傳上來
+
+        Raises:
+            Refused: 同 _content
+        """
+        try:
+            return self._content(service, upload)
+        except Refused as error:
+            if error.why is Why.NOT_ARRIVED:
+                self._keeper.change(lambda now: with_own_change(now, without_file(now, upload)), turn)
+            raise
 
     def _replace(self, turn: Turn, service: CatalogService, upload: ScoreUpload) -> Optional[DriveFile]:
         """換掉登記過的檔的內容；怎麼放由 core/catalog_unsent_scores.py 的 putting 決定，人自己的檔不動、另外傳一個"""
@@ -313,7 +334,7 @@ class ScoreUploads:
         for _attempt in range(_LOOKS):
             way, file = service.in_one_go(partial(self._replace_now, turn, service, upload, content))
             if way is Putting.REPLACE:
-                content = self._content(service, upload)
+                content = self._content_or_release(turn, service, upload)
             elif way is Putting.TAKE_OUT:
                 file = self._library.revive(service, upload.file_id, self._editions())
                 way = Putting.TAKE_OUT if file is not None else Putting.NEW_FILE
