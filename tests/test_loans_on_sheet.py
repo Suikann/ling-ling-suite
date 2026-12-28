@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_LOANS, SHEET_LOANS_PAGE, SHEET_OVERVIEW
+from core.catalog_constants import SHEET_EDITIONS, SHEET_LOANS, SHEET_LOANS_PAGE, SHEET_OVERVIEW, SHEET_PERFORMANCES
 from core.catalog_status import StatusKind
 from core.piece_info import InfoField
 from services.catalog_core import Choosing
@@ -246,6 +246,23 @@ class TestTwoComputers(SheetLoanCase):
             for core in (self.there, self.here):
                 self.look(core)
         self.assertEqual([row["piece_title"] for row in self.rows_of(SHEET_LOANS)], ["望春風"])
+
+    def test_choosing_that_the_piece_is_gone_keeps_its_title_on_the_records(self):
+        """一台刪掉、另一台改了：選了照刪掉的，借出過、演過的還看得懂是哪一首"""
+        self.there.remove_piece(self.breeze)
+        self.jobs.advance(30)
+        self.here.add_to_program(self.here.add_concert("夏季公演"), [(self.breeze, "")])
+        self.here.lend(self.breeze, self.sole, "甲團", "2025-09-03")
+        self.here.set_info(self.breeze, "", self.sole, InfoField.NOTES, "這台改的")
+        self.jobs.advance(30)
+        asked, = self.here.elsewhere.to_choose
+        self.here.choose(asked, 1)
+        self.assertIsNone(self.here.view.piece(self.breeze))
+        rows = self.here.view.rows
+        self.assertEqual([row["piece_title"] for row in rows[SHEET_LOANS].values()], ["望春風"])
+        self.assertEqual({row["piece_title"] for row in rows[SHEET_PERFORMANCES].values() if row["piece_id"] == self.breeze}, {"望春風"})
+        self.here.undo()
+        self.assertEqual([row["piece_title"] for row in self.here.view.rows[SHEET_LOANS].values()], [""])
 
 
 if __name__ == "__main__":

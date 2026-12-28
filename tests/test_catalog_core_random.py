@@ -33,12 +33,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.catalog_conflicts import Conflict, sides_of_item, undecided, undecided_rows
 from core.catalog_constants import (
     CORE_SHEETS, ITEM_COLUMNS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS,
-    SHEET_INSTRUMENTS_PAGE, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
-    STAMPS,
+    SHEET_INSTRUMENTS_PAGE, SHEET_LOANS, SHEET_LOANS_PAGE, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES,
+    SHEET_PERFORMANCES_PAGE, SHEET_PIECES, STAMPS,
 )
 from core.catalog_drive_names import DriveNames
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_item_credits import items_in
+from core.catalog_models import is_true
 from core.catalog_namesakes import Answer, Choice, Wanted, Way
 from core.catalog_owners import OWNED_SHEETS, owners_of
 from core.catalog_rows import Rows, numbered_records
@@ -51,6 +52,7 @@ from core.concerts import Pick
 from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
 from core.drive_name_keys import file_key, movement_key, piece_key
 from core.instrument_edits import BadName, InstrumentField
+from core.loans import given_from
 from core.models import Headcount
 from core.movement_folders import MovementFolder, live_folders, movement_folders
 from core.movement_names import movement_numeral, movement_place
@@ -63,6 +65,7 @@ from services.catalog_core import CatalogCore, Choosing
 from services.catalog_sending import QUIET_SECONDS
 from services.catalog_service import CatalogService
 from services.google_link import Remote
+from services.loan_actions import Handover
 from services.old_library import Found
 from services.pdf_service import turned_pdf
 from services.score_actions import ScoreNotHere
@@ -107,6 +110,7 @@ class Computer:
         "add_concert": 1, "set_concert": 1, "remove_concert": 0.5, "add_to_program": 2, "move_in_program": 1,
         "remove_from_program": 0.5, "set_credits": 1, "set_stage_headcount": 2,
         "set_language": 0.5, "set_instrument": 2, "set_instrument_section": 1, "same_name": 1,
+        "set_not_for_loan": 1, "lend": 1, "remove_loan": 0.5, "export_to_somebody": 1,
     }
 
     def __init__(self, case: "Round", name: str, columns: Sequence[str], is_mine: Callable[[int], bool], shares: bool = False):
@@ -727,6 +731,40 @@ class Computer:
             part_id, count = self._chance.choice(voices).part_id, self._chance.choice((None, Headcount(0), Headcount(step % 9 + 1)))
             self._do(lambda: self.core.set_stage_headcount(played.id, part_id, count))
 
+    def _edition(self) -> Tuple[str, str]:
+        """隨便一首的隨便一個版本；各做各的時候只有自己匯入的"""
+        found = [(row["piece_id"], row_id) for row_id, row in self.rows[SHEET_EDITIONS].items() if self.shares or row["piece_id"] in self._own_pieces]
+        return self._chance.choice(found) if found else ("", "")
+
+    def set_not_for_loan(self, _step: int) -> None:
+        """標不可外借，或拿掉"""
+        piece_id, edition_id = self._edition()
+        if edition_id:
+            self._do(lambda: self.core.set_not_for_loan(piece_id, edition_id, self._chance.random() < 0.6))
+
+    def lend(self, step: int) -> None:
+        """記一筆，兩台記在哪一首都行"""
+        edition_id, row = self._chance.choice(list(self.rows[SHEET_EDITIONS].items()) or [("", {})])
+        if edition_id and not is_true(row["not_for_loan"]):
+            self._do(lambda: self.core.lend(row["piece_id"], edition_id, f"{self.name}借{step}", "2025-09-03", "總譜"))
+
+    def remove_loan(self, _step: int) -> None:
+        """刪掉一筆；各做各的時候只刪自己記的"""
+        found = [row_id for row_id, row in self.rows[SHEET_LOANS].items() if self.shares or row["borrower"].startswith(self.name)]
+        if found:
+            self._do(lambda: self.core.remove_loan(self._chance.choice(found)))
+
+    def export_to_somebody(self, step: int) -> None:
+        """匯出幾份給別團，分兩次寫完，中間可能做了別的、別台的收進來了"""
+        given = list(given_from(self.core.view, [
+            part_id for part_id, row in self.rows[SHEET_PARTS].items() if row["md5"] and self._chance.random() < 0.2
+        ]).values())
+        handover, middle = Handover(self.core), self._chance.randint(0, len(given))
+        self._do(lambda: handover.give(f"{self.name}匯{step}", given[:middle]))
+        for _time in range(self._chance.randint(0, 2)):
+            getattr(self, self._chance.choice(("undo", "remove_loan", "remove_edition", "look", "set_info")))(step)
+        self._do(lambda: handover.give(f"{self.name}匯{step}", given[middle:]))
+
     def several(self, step: int) -> None:
         """一次做好幾件，復原時算一步"""
         with self.core.one_step():
@@ -955,7 +993,7 @@ def without_stamps(rows: Rows) -> dict:
 
 def _row_of(entry: ThrownEntry) -> str:
     """刪掉的那一列"""
-    return entry.part_id or entry.movement_id or entry.piece_id or entry.concert_id
+    return entry.loan_id or entry.part_id or entry.movement_id or entry.piece_id or entry.concert_id
 
 
 # 「樂器」那一頁的欄 → 樂器對照的欄
@@ -1126,6 +1164,7 @@ class Round(GoogleCoreTestCase):
         if self.theirs:
             self.assert_theirs_unchanged(self.theirs)
         self.check_drive()
+        self.check_the_loans()
         self.assert_trash_is_right(self.stirred)
 
     def go_moving_out(self, seed: int, steps: int = STEPS) -> None:
@@ -1186,6 +1225,7 @@ class Round(GoogleCoreTestCase):
             "step": 4, "wait": 4, "lose_request": 1, "type_on_page": 4, "type_instrument": 1, "type_nonsense": 1, "add_row": 1,
             "remove_row": 1, "wipe": 0.3, "cut_in": 1, "on_drive": 1, "type_on_concert": 3, "type_concert_nonsense": 1,
             "add_concert_row": 1, "remove_concert_row": 0.5,
+            "type_on_loan": 3, "add_loan_row": 0.7, "remove_loan_row": 0.5,
         }, {"choose": 4, "put_back": 2, "retype": 1, "answer_offline": 1, "seen": 1, "look": 3})
         self.settle()
         for each in self.computers:
@@ -1201,6 +1241,7 @@ class Round(GoogleCoreTestCase):
             if has_place and (sheet, row_id) not in self.deleted:
                 self.assertIn(row_id, rows[sheet], f"選了放回去的不見了 {sheet}")
         self.check_the_concert_page()
+        self.check_the_loans()
         page = {row[1]: row for row in self.sheets.rows(SHEET_OVERVIEW)[1:] if len(row) > 1}
         for row_id, text in self.nonsense.items():
             if row_id in page and text not in self.said:
@@ -1678,6 +1719,63 @@ class Round(GoogleCoreTestCase):
             row_id: tuple(self.on_page(number, column, SHEET_PERFORMANCES_PAGE) for column in ("演出名稱", "場地", "指揮"))
             for number, row_id in self.concert_rows().items()
         }, wanted)
+
+    def loan_rows(self) -> Dict[int, str]:
+        """外借頁上泠靈寫過的每一列：第幾列 → 編號"""
+        known = {row["id"] for row in self.rows_of(SHEET_LOANS)}
+        rows = enumerate(self.sheets.rows(SHEET_LOANS_PAGE), start=1)
+        return {number: row[1] for number, row in rows if len(row) > 1 and row[1] in known}
+
+    def type_on_loan(self, step: int) -> None:
+        """在外借頁改一格，備註最常；日期有時看不懂"""
+        rows = self.loan_rows()
+        if not rows:
+            return
+        number, (column, key, text) = self.chance.choice(list(rows)), self.chance.choice((
+            *[("備註", "notes", f"借註{step}")] * 3, ("借給誰", "borrower", f"表借{step}"), ("給了什麼", "items", f"{step} 份"),
+            ("日期", "date", f"2025/8/{step % 28 + 1}"), ("日期", "", f"看不懂{step}"),
+            ("曲名", "", self.chance.choice([row["title"] for row in self.rows_of(SHEET_PIECES)] or [""])),
+        ))
+        if key:
+            values = self.live.values.setdefault((SHEET_LOANS, rows[number], key), set())
+            values.discard(self.on_page(number, column, SHEET_LOANS_PAGE))
+            values.discard(next(row[key] for row in self.rows_of(SHEET_LOANS) if row["id"] == rows[number]))
+            if key == "notes":
+                values.add(text)
+        self.sheets.set_cell(SHEET_LOANS_PAGE, self.sheets.cell_of(SHEET_LOANS_PAGE, column, number), text)
+        self.touch()
+
+    def add_loan_row(self, step: int) -> None:
+        """在外借頁加一列；曲名有時對不到"""
+        titles = [*(row["title"] for row in self.rows_of(SHEET_PIECES)), "沒有這一首"]
+        self.sheets.type_cells(
+            SHEET_LOANS_PAGE, 日期=self.chance.choice(("2025/9/3", "", f"看不懂{step}")), 曲名=self.chance.choice(titles), 借給誰=f"加借{step}",
+        )
+        self.touch()
+
+    def remove_loan_row(self, _step: int) -> None:
+        """在外借頁刪掉一列：譜庫裡的還在，還沒收進的字跟著不見"""
+        rows = self.loan_rows()
+        if rows:
+            number = self.chance.choice(list(rows))
+            typed = self.on_page(number, "備註", SHEET_LOANS_PAGE)
+            if typed != next(row["notes"] for row in self.rows_of(SHEET_LOANS) if row["id"] == rows[number]):
+                self.live.values.get((SHEET_LOANS, rows[number], "notes"), set()).discard(typed)
+            self.sheets.remove_row(SHEET_LOANS_PAGE, number)
+            self.touch()
+
+    def check_the_loans(self) -> None:
+        """外借頁每一列借給誰、給了什麼跟譜庫一樣；每一筆都看得懂是哪一首"""
+        rows = {row["id"]: row for row in self.rows_of(SHEET_LOANS)}
+        editions = {row["id"] for row in self.rows_of(SHEET_EDITIONS)}
+        self.assertEqual({
+            row_id: tuple(self.on_page(number, column, SHEET_LOANS_PAGE) for column in ("借給誰", "給了什麼"))
+            for number, row_id in self.loan_rows().items()
+        }, {row_id: (row["borrower"], row["items"]) for row_id, row in rows.items()})
+        for row in rows.values():
+            self.assertTrue(row["edition_id"] in editions or row["piece_title"], f"外借 {row['id']} 看不出是哪一首")
+        for number, row_id in self.loan_rows().items():
+            self.assertTrue(self.on_page(number, "曲名", SHEET_LOANS_PAGE), f"外借頁的 {row_id} 沒有曲名")
 
     def _lose(self, number: int, row_id: str) -> None:
         """那一列還沒有收進程式用的工作表的字，跟著列不見是人自己做的"""

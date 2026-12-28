@@ -593,6 +593,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
                 return False
             rows, base = answered(conflict, use_theirs, state.rows, self._base_rows)
             check_can_recall(conflict, state.rows, rows)
+            rows = with_gone_titles(rows, (state.rows, *rows_thrown(state.thrown)), state.locale)  # 選了照刪掉的：用過它的留得住曲名
             step = replace(
                 step_between(state.rows, rows, Spot(Area.ELSEWHERE)), answers=(Answer(conflict, conflict.seen_in(state.rows)),),
             )
