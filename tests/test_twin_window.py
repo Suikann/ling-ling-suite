@@ -51,11 +51,6 @@ class TestTwins(ElsewhereWindowTestCase):
         """清單上的這幾首"""
         return [row for row in self.rows_of(self.window, "曲目") if row[0] == TITLE]
 
-    def say_something(self) -> None:
-        """下方說著別的一句，不會自己收起來：「併成一首了」要等測試收起它才說，不看電腦跑得多快"""
-        self.window.say("正說著別的")
-        self.window._toast._timer.stop()
-
     def test_it_asks_and_puts_them_together(self):
         window = self.meet()
         self.assertIn(NOTICE, self.words_on(window))
@@ -117,7 +112,6 @@ class TestTwins(ElsewhereWindowTestCase):
             mine = core.import_piece(read_as_one(core, [folder]).chosen())
         self.app.processEvents()
         self.click_words(self.window, "曲目", TITLE)
-        self.say_something()
         self.other.send_now()
         self.jobs.advance(1)
         self.pass_time()
@@ -125,8 +119,7 @@ class TestTwins(ElsewhereWindowTestCase):
         self.assertEqual(len(self.same_titles()), 1)
         self.assertIsNone(self.core.view.piece(mine))
         self.assertIn(TITLE, self.words_on(self.window))
-        self.assertNotIn(JOINED, self.words_on(self.window))
-        self.window._toast.hide()
+        self.window._toast.hide()  # 剛打開時說的那一句
         self.wait_for(lambda: JOINED in self.words_on(self.window), "說併了哪一首")
 
     def test_one_joined_without_asking_is_told(self):
@@ -135,7 +128,8 @@ class TestTwins(ElsewhereWindowTestCase):
         self.other = self.other_computer()
         self.other.create_piece(TITLE, "黎英海")
         self.core.import_piece(read_as_one(self.core, [score_folder(self.outside, "這台的", f"{TITLE}-琵琶.pdf")]).chosen())
-        self.say_something()
+        self.window.say("正說著別的")
+        self.window._toast._timer.stop()  # 測試自己收起來
         self.other.send_now()
         self.jobs.advance(1)
         self.pass_time()

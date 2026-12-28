@@ -534,7 +534,7 @@ class TestMessages(AppWindowTestCase):
             self.assertIn(words, self.words_on(window))
 
     def test_the_words_below_leave_by_themselves(self):
-        window = self.open_window()
+        window = self.open_window(words_leave=True)
         window.say("匯出了 3 份")
         self.assertIn("匯出了 3 份", self.words_on(window))
         for _step in range(80):

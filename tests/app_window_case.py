@@ -135,12 +135,13 @@ class AppWindowTestCase(unittest.TestCase):
         self.jobs = ManualJobs()
         self.squeezer = None  # 壓縮用別的上限時換掉；打開主視窗時交給它
 
-    def open_window(self, area: QRect = DESKTOP) -> AppWindow:
+    def open_window(self, area: QRect = DESKTOP, words_leave: bool = False) -> AppWindow:
         """像啟動程式那樣讀偏好、打開這台電腦上的譜庫與主視窗；用的譜庫是 self.catalogs，背景工作在
         self.jobs、由測試一步一步做
 
         Args:
             area: 螢幕上放得下視窗的範圍
+            words_leave: 下方那句話照平常過一下自己收起來；平常留著，電腦忙的時候還沒看就過了兩秒
         """
         preferences = PreferencesService(self.preferences_path)
         preferences.load()
@@ -152,6 +153,8 @@ class AppWindowTestCase(unittest.TestCase):
         window = AppWindow(preferences, self.catalogs, self.system, self.picker, self.squeezer, self.opener)
         self.addCleanup(window.deleteLater)
         self.addCleanup(lambda: window.close() or window.close())  # 還沒傳完的，再按一次就關
+        if not words_leave:
+            window._toast._timer.timeout.disconnect()
         window.open_centered(area)
         self.app.processEvents()
         return window
