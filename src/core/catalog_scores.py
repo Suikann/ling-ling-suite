@@ -132,6 +132,8 @@ def same_scores(before: Rows, now: Rows) -> bool:
 
 # 分譜不再登記的檔，在 CatalogState.known_on_drive 的鍵：後面接 Drive 檔的 ID
 KNOWN_FILE = "file/"
+# 這台電腦換上去的已經到了 Drive，被它換掉的是哪些內容，在同一欄的鍵：後面接分譜的編號
+REPLACED = "replaced/"
 
 
 def known_by_file(known: Mapping[str, Sequence[str]], part_id: str, file_id: str) -> Dict[str, Sequence[str]]:

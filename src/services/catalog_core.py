@@ -58,7 +58,9 @@ from core.catalog_reconcile import Reconciled, reconciled
 from core.catalog_renames import (
     given_names, rename_tasks, with_known_names, with_lost_names, with_moved, with_taken_folders, with_unsure_places, without_moved_home,
 )
-from core.catalog_scores import SeenContent, WantedScore, as_on_drive, same_scores, seen_contents, wanted_scores, with_contents
+from core.catalog_scores import (
+    REPLACED, SeenContent, WantedScore, as_on_drive, same_scores, seen_contents, wanted_scores, with_contents,
+)
 from core.catalog_rows import Rows
 from core.catalog_shared_scores import renumbered, shared_scores
 from core.catalog_state import CatalogState, rows_of, with_discarded
@@ -75,8 +77,8 @@ from core.catalog_undo import joined, reverted, step_between, with_merged_compos
 from core.catalog_unread import Cell, Seen, changed_since, still_listed, with_edit
 from core.catalog_unsent import Outgoing, acknowledged, outgoing, settled, unsent_places, with_fingerprints, written
 from core.catalog_unsent_scores import (
-    held_parts, outdated_fingerprints, still_wanted, unmarked_parts, wanted_uploads, with_changes, with_kept_scores, with_merged,
-    without_ours,
+    held_parts, outdated_fingerprints, replaced_contents, still_wanted, unmarked_parts, wanted_uploads, with_changes, with_kept_scores,
+    with_merged, without_ours,
 )
 from core.catalog_view import CatalogView
 from core.club_settings import set_file_format
@@ -238,6 +240,7 @@ class CatalogCore(ImportActions, ScoreActions):
         self._renames: Optional[DriveRenames] = None
         self._names = DriveNames()       # 每一首在 Drive 上該叫什麼
         self._taken_in: Deque[Tuple[int, Rows, Rows]] = deque(maxlen=_TAKEN_IN_KEPT)  # 每次收進來的：第幾份 view，之前與之後
+        self._fresh_files: Set[str] = set()  # 這台電腦剛傳好、試算表還不知道的 Drive 檔：別台動不到，不必再看
         self._given: Dict[str, str] = {}  # 打開之後這台電腦在 Drive 上取過的檔名（core/catalog_renames.py 的 with_known_names）
         self._page_counts: Dict[str, int] = {}  # 看過的譜有幾頁
         self._held = 0                   # 正在抄譜進來、還沒寫進譜庫的有幾件：這時不清譜檔
@@ -1037,7 +1040,7 @@ class CatalogCore(ImportActions, ScoreActions):
             self._store.save(state)
             self._state, self._view = state, CatalogView(state, self._view)
         state = self._state
-        return reconciled(state.rows, state.sent, base, remote, state.conflicts, tabs, self._device)
+        return reconciled(state.rows, state.sent, base, remote, state.conflicts, tabs, self._device, replaced_contents(state))
 
     def _see_drive(self, on_drive: Mapping[str, SeenContent]) -> None:
         """登記的每一份譜兩邊各是什麼內容；_lock 拿著時呼叫"""
@@ -1089,6 +1092,7 @@ class CatalogCore(ImportActions, ScoreActions):
         """要動到的檔現在在 Drive 上是什麼內容
 
         - 要拿掉登記的：別處換過、這台電腦還沒看到的，合的時候就是兩邊改到同一份，先問人才刪
+        - 要放回去的（整張工作表不見之後，或刪掉又放回來）：放回去的可能是更早的一列，檔裡是之後換上去的，照檔裡的寫
         - 這台電腦換好了、試算表還沒寫的：別台看到之後又換回原本的，那是最後換的，這台電腦也換回去；不然試算表寫的跟 Drive 上的不同，
           之後沒有人會改
 
@@ -1098,15 +1102,21 @@ class CatalogCore(ImportActions, ScoreActions):
         with self._lock:
             parts, uploads = self._state.rows[SHEET_PARTS], self._state.uploads
             now = {part["drive_file_id"] for part in parts.values()}
-            leaving, put = {}, {}
-            for part_id, part in self._base_rows[SHEET_PARTS].items():
+            leaving, put, base = {}, {}, self._base_rows[SHEET_PARTS]
+            self._fresh_files -= {part["drive_file_id"] for part in base.values()}
+            sure = {"", *self._fresh_files}
+            for part_id, part in base.items():
                 mine = parts.get(part_id)
                 if part["drive_file_id"] and part["drive_file_id"] not in now:
                     leaving[part_id] = part
                 elif part_id not in uploads and mine is not None and mine["drive_file_id"] == part["drive_file_id"] != "" \
                         and "" not in (mine["md5"], part["md5"]) and mine["md5"] != part["md5"]:
                     put[part_id] = mine["md5"]
-        wanted = {self._base_rows[SHEET_PARTS][part_id]["drive_file_id"] for part_id in (*leaving, *put)}
+            put.update({
+                part_id: part["md5"] for part_id, part in parts.items()
+                if part_id not in base and part_id not in uploads and part["drive_file_id"] not in sure and part["md5"]
+            })
+        wanted = {(base.get(part_id) or parts[part_id])["drive_file_id"] for part_id in (*leaving, *put)}
         files = service.files_now(wanted) if wanted else {}
         with self._lock:
             if turn.is_current:
@@ -1119,21 +1129,24 @@ class CatalogCore(ImportActions, ScoreActions):
                 }, self._state, self._base_rows, frozenset())}  # 剛剛才問的，不必管讀的時候換到哪裡
 
     def _put_back(self, put: Mapping[str, str], files: Mapping[str, DriveFile]) -> None:
-        """別台把這台電腦換上去的又換回試算表上那一份了：跟著換回去，換掉的那份記進「換掉的」；_lock 拿著時呼叫
+        """別台把這台電腦換上去的又換回試算表上那一份了，或要放回去的那一列比 Drive 上的舊：照 Drive 上的，換掉的那份記進「換掉的」；
+        _lock 拿著時呼叫
 
         Args:
-            put: 分譜 → 這台電腦換上去、已經傳好的內容；問 Drive 之後人又改了的不算
+            put: 分譜 → 這台電腦換上去、已經傳好的內容，或要放回去的；問 Drive 之後人又改了的不算
             files: Drive 檔現在的樣子
         """
         parts, base = self._state.rows[SHEET_PARTS], self._base_rows[SHEET_PARTS]
         back = {
-            part_id: {**parts[part_id], "md5": base[part_id]["md5"]} for part_id, md5 in put.items()
-            if part_id in base and parts.get(part_id, {}).get("md5") == md5 and part_id not in self._state.uploads
-            and (file := files.get(base[part_id]["drive_file_id"])) is not None and file.md5 == base[part_id]["md5"]
+            part_id: {**parts[part_id], "md5": file.md5} for part_id, md5 in put.items()
+            if parts.get(part_id, {}).get("md5") == md5 and part_id not in self._state.uploads
+            and (file := files.get(parts[part_id]["drive_file_id"])) is not None and file.md5 not in ("", md5)
+            and (part_id not in base or file.md5 == base[part_id]["md5"])
         }
         if back:
             rows = {**self._state.rows, SHEET_PARTS: {**parts, **back}}
-            known = {part_id: contents for part_id, contents in self._state.known_on_drive.items() if part_id not in back}
+            gone = {key for part_id in back for key in (part_id, REPLACED + part_id)}
+            known = {key: contents for key, contents in self._state.known_on_drive.items() if key not in gone}
             if self._keep_read(replace(self._state, rows=rows, known_on_drive=known), self._base):
                 self._tell()
 
@@ -1266,6 +1279,11 @@ class CatalogCore(ImportActions, ScoreActions):
             known, before = state.known_on_drive, self._state.known_on_drive
             self._just_put.update(part_id for part_id in known if known[part_id] != before.get(part_id))
             self._given.update(given_names(self._state, state))
+            old_parts = self._state.rows[SHEET_PARTS]
+            self._fresh_files.update(
+                part["drive_file_id"] for part_id, part in state.rows[SHEET_PARTS].items()
+                if part is not (old := old_parts.get(part_id)) and old is not None and part["drive_file_id"] and not old["drive_file_id"]
+            )
             is_seen = [part["md5"] for part in self._state.rows[SHEET_PARTS].values()] != [
                 part["md5"] for part in state.rows[SHEET_PARTS].values()
             ]

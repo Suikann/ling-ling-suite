@@ -155,6 +155,8 @@ _PARENTS_PER_QUERY = 40
 _OUTRUN_WAITS = (0, 1, 2, 4, 8)
 # 找譜庫時達到用量上限：上限每分鐘重新計算，等一分鐘再接著找；一直不行時最多等幾次
 _QUOTA_SECONDS = 60
+# 這麼多個以下的 Drive 檔一個一個問，多的整批列出來
+_FEW_FILES = 4
 _QUOTA_WAITS = 5
 # 建到一半的譜庫目錄的名稱（PendingCatalog）：還沒放好、沒取好名稱，不當成一個譜庫
 _DRAFT_NAME = re.compile(r".* [0-9a-f]{32}")
@@ -1031,7 +1033,7 @@ class CatalogService:
             opened.error or opened.folder_error, tuple(troubles), opened.report, sheet_ids, listed,
         )
 
-    def files_now(self, file_ids: Collection[str], one_by_one: int = 4) -> Dict[str, DriveFile]:
+    def files_now(self, file_ids: Collection[str], one_by_one: int = _FEW_FILES) -> Dict[str, DriveFile]:
         """幾個檔現在在 Drive 上的樣子；已經沒有、這個帳號看不到的不在裡面。多的時候整批列出來，請求數不隨幾個檔增加
 
         Args:
@@ -1041,10 +1043,12 @@ class CatalogService:
         Raises:
             CatalogError: 讀不到
         """
-        is_many = len(file_ids) > one_by_one
-        pdfs = self._list_files(f"mimeType = {drive_literal(DRIVE_PDF_MIME)} and trashed = false") if is_many else []
-        files = {pdf.id: pdf for pdf in pdfs if pdf.id in file_ids}
-        for file_id in sorted(set(file_ids) - set(files)):
+        files: Dict[str, DriveFile] = {}
+        for trashed, most in (("false", one_by_one), ("true", max(one_by_one, _FEW_FILES))):  # 整首放回來的都在垃圾桶裡
+            if len(set(file_ids) - files.keys()) > most:
+                listed = self._list_files(f"mimeType = {drive_literal(DRIVE_PDF_MIME)} and trashed = {trashed}")
+                files.update((pdf.id, pdf) for pdf in listed if pdf.id in file_ids)
+        for file_id in sorted(set(file_ids) - files.keys()):
             file = self.visible_file(file_id)
             if file is not None:
                 files[file_id] = file

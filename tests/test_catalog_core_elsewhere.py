@@ -1197,6 +1197,47 @@ class TestHowItIsListed(ElsewhereTestCase):
         self.assertEqual([line[1] for line in self.listed()], ["備註"])
 
 
+class TestPutBackAtOnce(ElsewhereTestCase):
+    """那台換了一份譜，已經到了 Drive、試算表還沒寫；這台看到之後馬上又換回原本的，那台才寫進試算表"""
+
+    def test_the_last_one_chosen_stays(self):
+        """這台的跟上次同步時一樣，看起來沒有改過；試算表上寫著那台的那一份，也不能無聲變回去"""
+        for is_read_first in (True, False):
+            with self.subTest(is_read_first=is_read_first):
+                self.doCleanups()
+                self.setUp()
+                there = self.started("那台")
+                part = next(row for row in self.here.view.piece(self.piece("望春風")).voices if row.name == "梆笛")
+                file_id = self.row_of(SHEET_PARTS, id=part.part_id)["drive_file_id"]
+                mine = self.replace_score(self.here, part.part_id, numbered_pdf(os.path.join(self.outside, "這台的.pdf"), "這台的"))
+                self.jobs.advance(60)
+                self.look(there)
+                theirs = self.replace_score(there, part.part_id, numbered_pdf(os.path.join(self.outside, "那台的.pdf"), "那台的"))
+                self.jobs.finish()
+                self.assertEqual(self.google.drive.file(file_id).md5, theirs)
+                self.assertEqual(self.row_of(SHEET_PARTS, id=part.part_id)["md5"], mine)
+                self.here.start()
+                self.jobs.finish()
+                self.assertEqual(self.here_row(SHEET_PARTS, part.part_id)["md5"], theirs)
+                self.here.take_back(next(entry.mark for entry in self.here.thrown if mine in {score.md5 for score in entry.scores}))
+                self.here.start()  # 這時再讀一次：試算表寫的還是這台的，看起來沒有改過
+                self.jobs.step_newest()
+                there.send_now()
+                self.jobs.step_newest()
+                self.assertEqual(self.row_of(SHEET_PARTS, id=part.part_id)["md5"], theirs)
+                if is_read_first:  # 讀到那台寫的時候，這台的還沒傳上去
+                    self.here.start()
+                    self.jobs.step_newest()
+                self.jobs.advance(120)
+                for core in (there, self.here, there):
+                    self.look(core)
+                    self.jobs.advance(120)
+                for core in (self.here, there):
+                    self.assertEqual(self.here_row(SHEET_PARTS, part.part_id, core)["md5"], mine)
+                    self.assert_same_as_google(core)
+                self.assertEqual((self.google.drive.file(file_id).md5, self.row_of(SHEET_PARTS, id=part.part_id)["md5"]), (mine, mine))
+
+
 class TestBothPutAScore(ElsewhereTestCase):
     """還沒有總譜的一首，兩台都離線放上總譜：是同一處，算兩邊改到同一份"""
 
@@ -1506,6 +1547,38 @@ class TestAWholeSheetGone(ElsewhereTestCase):
         requests = self.google.requests
         self.jobs.advance(600)
         self.assertEqual(self.google.requests, requests, "跟上了就不再送")
+
+    def test_an_older_row_put_back_after_the_one_who_replaced_it_let_it_go(self):
+        """同上，換過的那一台選了照 Google 的，不記得自己換過了：放回去的那一台寫之前先看 Drive 上是什麼，試算表一次就寫對"""
+        there = self.started("那台")
+        part_id = next(row for row in self.here.view.piece(self.piece("望春風")).voices if row.name == "梆笛").part_id
+        self.here.stop()
+        new = self.replace_score(there, part_id, numbered_pdf(os.path.join(self.outside, "那台的.pdf"), "那台的"))
+        self.jobs.advance(60)
+        self.wipe(SHEET_PARTS)
+        self.here.start()
+        self.jobs.advance(10)
+        self.look(there)
+        there.choose(there.elsewhere.to_choose[0], 1)
+        self.jobs.advance(120)
+        self.here.choose(self.here.elsewhere.to_choose[0], 0)
+        self.jobs.advance(120)
+        self.assertEqual(self.fingerprints(part_id, self.here), [new] * 3)
+        for core in (there, self.here):
+            self.look(core)
+        self.assertEqual(self.fingerprints(part_id, self.here, there), [new] * 4)
+        for core in (self.here, there):
+            self.assert_same_as_google(core)
+
+    def test_looking_at_many_files_in_the_trash_takes_two_requests(self):
+        """要放回去的都在 Drive 垃圾桶裡時，不一個一個問"""
+        service, files = self.connect(), [row["drive_file_id"] for row in self.rows_of(SHEET_PARTS) if row["drive_file_id"]]
+        for file_id in files[1:]:
+            self.google.drive.trash(file_id)
+        before = self.google.requests
+        found = service.files_now(files)
+        self.assertEqual((found.keys(), self.google.requests - before), (set(files), 2))
+        self.assertEqual([each for each, file in found.items() if not file.trashed], files[:1])
 
     def test_what_one_computer_puts_back_comes_back_whole_after_the_other_followed_google(self):
         """那台先選了照 Google 的，版本底下的聲部都從 Google 上刪了；這台選放回去，聲部與譜也要跟著回來，不是只剩空的版本"""

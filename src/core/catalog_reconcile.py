@@ -11,10 +11,11 @@
     found.is_held                             # 沒有合併，要先問人
 """
 from dataclasses import dataclass, replace
-from typing import Dict, Sequence, Tuple
+from types import MappingProxyType
+from typing import Collection, Dict, Mapping, Sequence, Tuple
 
 from core.catalog_conflicts import Conflict, as_first_seen, asked_again
-from core.catalog_constants import CHANGED_ON_SHEET, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PIECES, STAMPS
+from core.catalog_constants import CHANGED_ON_SHEET, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES, STAMPS
 from core.catalog_display import composer_named
 from core.catalog_lost import Tabs, wiped_sheets, with_put_back
 from core.catalog_merge import Merged, merged
@@ -45,6 +46,7 @@ class Reconciled:
 
 def reconciled(
     rows: Rows, sent: Rows, base: Rows, remote: Rows, conflicts: Sequence[Conflict] = (), tabs: Tabs = Tabs(), device: str = "",
+    replaced: Mapping[str, Collection[str]] = MappingProxyType({}),
 ) -> Reconciled:
     """把 Google 上的跟這台電腦的合起來
 
@@ -56,6 +58,7 @@ def reconciled(
         conflicts: 記著要人選的；選過又復原的這次比不出來，照樣留著
         tabs: 每張工作表的 ID 與頁上列著誰
         device: 這台電腦的代號
+        replaced: 這台電腦看過、接著換掉的內容（core/catalog_unsent_scores.py 的 replaced_contents）
     """
     base, rows = acknowledged(base, sent, remote), taken_back(rows, base, sent, remote)
     wiped = wiped_sheets(base, rows, remote, tabs)
@@ -63,12 +66,36 @@ def reconciled(
         kept = tuple(conflict for conflict in conflicts if not conflict.holds)
         return Reconciled(Merged(rows, base, (*wiped, *kept)), rows, base, remote, is_held=True)
     base = with_put_back(base, rows, remote, tabs, conflicts)
+    base = with_older_seen(base, rows, remote, replaced)
     base, remote = without_loose(base, rows, remote, device)
     rows = with_shared_composers(base, rows, remote)
     both = _with_used_composers(merged(base, rows, remote, loose_rows(remote, rows)), base, rows, remote)
     found = as_first_seen(both.conflicts, conflicts)
     again = with_a_place(asked_again(conflicts, rows, both.rows, found), both.rows)
     return Reconciled(replace(both, conflicts=(*found, *again)), _with_merged_folders(rows, base, both.rows), base, remote)
+
+
+def with_older_seen(base: Rows, local: Rows, remote: Rows, replaced: Mapping[str, Collection[str]]) -> Rows:
+    """Google 上寫的比這台電腦的還舊的，當成已經看過：這台電腦的是後來的，接著寫上去，不會無聲變回去
+
+    分譜的內容：別台換了譜、試算表還沒寫，這台從 Drive 上看到之後又換掉，那一台才寫進去。
+
+    Args:
+        base: 上次同步時的樣子
+        local: 這台電腦的
+        remote: Google 上現在的
+        replaced: 同 reconciled
+
+    Returns:
+        接下來比對用的 base；沒有這種時就是 base
+    """
+    parts = {}
+    for part_id, contents in replaced.items():
+        old, mine, theirs = (side[SHEET_PARTS].get(part_id) for side in (base, local, remote))
+        if old and mine and theirs and mine["drive_file_id"] == theirs["drive_file_id"] and theirs["md5"] != mine["md5"] \
+                and theirs["md5"] in contents:
+            parts[part_id] = {**old, "md5": theirs["md5"]}
+    return {**base, SHEET_PARTS: {**base[SHEET_PARTS], **parts}} if parts else base
 
 
 def without_loose(base: Rows, local: Rows, remote: Rows, device: str = "") -> Tuple[Rows, Rows]:
