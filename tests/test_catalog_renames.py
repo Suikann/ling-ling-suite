@@ -1341,8 +1341,18 @@ class TestEnglishCatalog(GoogleCoreTestCase):
             if any(row["鍵"] == CLUB_SETTING_VOICE_LANGUAGE for row in self.rows_of(SHEET_CLUB_SETTINGS)):
                 break
             self.assertTrue(self.jobs.one_more())
+        self.assertEqual(self.on_drive(), self.files, "寫進試算表之後才改")
         self.core.stop()
         other.look()
+        self.assertEqual(len(self.renamed()), 10)
+
+    def test_what_was_not_sent_yet_goes_on_the_next_time(self):
+        """選好、還沒送出去就關掉：下次打開送出去之後改完"""
+        self.core.set_voice_language(LOCALE_ZH_TW)
+        self.core.set_voice_language(LOCALE_EN)
+        self.core.stop()
+        self.assertEqual(self.on_drive(), self.files)
+        self.core = self.started()
         self.assertEqual(len(self.renamed()), 10)
 
     def test_choosing_again_right_away_renames_what_it_says(self):

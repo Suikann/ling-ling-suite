@@ -827,10 +827,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         Raises:
             CatalogReadOnly、OSError: 同 set_file_format
         """
-        self._change(
-            lambda edits: set_voice_language(edits, language), lambda _done: Spot(Area.SETTINGS),
-            lambda state: with_language_chosen(self._state, state),
-        )
+        self._change(lambda edits: set_voice_language(edits, language), lambda _done: Spot(Area.SETTINGS))
 
     def set_instrument(
         self, instrument_id: str, field: InstrumentField, text: str, seen: Optional[CatalogView] = None,
@@ -1134,7 +1131,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
     def _signed(self, state: CatalogState, base: Optional[Rows]) -> CatalogState:
         """人改了之後的內容：改過的列記下什麼時候、在哪台電腦改的，新放的譜記下要傳；base 是上次同步時的樣子"""
         stamp = dict(zip(STAMPS, (self._now().isoformat(timespec="seconds"), self._device)))
-        marked = replace(self._state, uploads=state.uploads, known_on_drive=state.known_on_drive, named=state.named)
+        marked = replace(self._state, uploads=state.uploads, known_on_drive=state.known_on_drive)
         rows: Dict[str, Mapping[str, Mapping[str, str]]] = {}
         for sheet, found in state.rows.items():
             before = self._state.rows[sheet]
@@ -1555,7 +1552,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         state = with_unsure_places(self._state, with_taken_folders(self._state, state))
         state = with_lost_names(self._state, state, base)
         state = with_known_names(self._state, self._base_rows, state, base, self._names, self._given)
-        state = with_language_chosen(self._state, state)
+        state = with_language_chosen(self._state, self._base_rows, state, base)
         state = replace(state, cuts=moved_cuts(state.cuts, self._state.rows, state.rows))
         if state == self._state and base == self._base:
             self._look_over()

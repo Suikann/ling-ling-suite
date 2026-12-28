@@ -274,23 +274,25 @@ def with_known_names(
     return replace(state, named={**state.named, **found}) if found else state
 
 
-def with_language_chosen(before: CatalogState, state: CatalogState) -> CatalogState:
-    """人選了聲部名稱的語言（在這台、別台或試算表上）：跟著語言變的檔名真的要改，第一次打開時當成對好了的也是
+def with_language_chosen(before: CatalogState, was: Rows, state: CatalogState, base: Rows) -> CatalogState:
+    """人選了聲部名稱的語言（在這台、別台或試算表上），寫進試算表了：跟著語言變的檔名真的要改，第一次打開時當成對好了的也是
 
     人在 Drive 上取的名稱照樣留著，改之前會再看一次。第一次打開時就選好了的不算。
 
     Args:
-        before: 選之前的
-        state: 選之後的
+        before: 跟 Google 上的合之前的
+        was: 合之前上次同步時的樣子
+        state: 合好的
+        base: 下次的 base
     """
-    language, parts = chosen_language(state.rows), state.rows[SHEET_PARTS]
-    if not language or not before.base or language == chosen_language(before.rows):
+    language, parts = chosen_language(base), state.rows[SHEET_PARTS]
+    if not language or not before.base or language == chosen_language(was):
         return state
     settled = {part_id: state.named[file_key(part_id)] for part_id in parts if file_key(part_id) in state.named}
     if not settled:
         return state
     names, others = (
-        file_names_in(state.rows, state.locale, each) for each in (language, next(each for each in LANGUAGES if each != language))
+        file_names_in(base, state.locale, each) for each in (language, next(each for each in LANGUAGES if each != language))
     )
     unsettled = {
         file_key(part_id) for part_id, name in settled.items()

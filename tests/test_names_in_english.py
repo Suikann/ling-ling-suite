@@ -28,12 +28,14 @@ from core.catalog_scores import score_place, wanted_scores
 from core.catalog_view import CatalogView
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.instrument_table import KNOWN_INSTRUMENTS
+from core.locale import written
 from core.models import Headcount
 from tests.catalog_core_case import read_as_one
 from tests.synthetic_pdfs import numbered_pdf
 from tests.test_elsewhere_window import ElsewhereWindowTestCase
 from ui.app.instrument_card import InstrumentCard
 from ui.app.rows import DrawnList
+from ui.app.voice_rows import score_words
 from ui.app.window import Place
 
 VOICES = ("梆笛", "高音嗩吶 I", "加鍵高音嗩吶", "中音嗩吶", "傳統中音嗩吶", "琵琶", "二胡 I", "二胡 II", "低音提琴")
@@ -241,10 +243,11 @@ class TestEnglishEverywhere(ElsewhereWindowTestCase):
         self.look_at("別處改的聲部名稱", "Pipa", "Liuqin")
 
     def test_what_is_going_up_and_down(self):
-        """下載的先後、還沒傳的是哪一份；曲目不在了、版本還在的一份譜叫什麼"""
+        """下載的先後、還沒傳的是哪一份、轉了存不下來的是哪一份；曲目不在了、版本還在的一份譜叫什麼"""
         state = self.core._state
         self.assertIn("Soprano Suona I", self.assert_english([each.place.voice for each in wanted_scores(state)], "要抄下來的"))
         part_id = next(part_id for part_id, row in state.rows[SHEET_PARTS].items() if row["instrument_name"] == "琵琶" and row["md5"])
+        self.assertEqual(written(score_words(self.core.view, part_id)), "「花好月圓」的「Pipa」")
         alone = replace(state, rows={**state.rows, SHEET_PIECES: {}})
         self.assertEqual(drive_names(alone, [part_id]), {part_id: "Pipa.pdf"})
 
