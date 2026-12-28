@@ -17,7 +17,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QWidget
 
 from core.catalog_import import PieceImport, VoiceImport
-from core.constants import LOCALE_EN
+from core.constants import LOCALE_EN, OrchestraType
 from core.instrument_edits import InstrumentField
 from core.locale import get_locale, t
 from services.file_service import FileService
@@ -260,6 +260,35 @@ class TestImport(LibraryTestCase):
         core.set_voice_language(LOCALE_EN)
         QTest.qWait(1)
         self.assertEqual([row[1] for row in self.rows_of(window, "譜")], ["Erhu", "Erhu", "Bangdi"])
+
+    def test_a_name_half_typed_while_the_instruments_change(self):
+        """聲部名稱改到一半，別處換了聲部組、寫法或語言：接著打，按 Enter 才收下整個名稱；不改了就換上現在的寫法"""
+        window = self.open_window()
+        self.activate(window)
+        self.drop(window, self.folder("望春風", "1 南胡.pdf", "2 二胡.pdf", "3 b.di.pdf"))
+        self.wait_for_import_page(window)
+        core = self.catalogs.core
+        erhu = core.view.book.instrument_of("二胡")
+        self.click_words(window, "譜", "梆笛")
+        editor = self.field(window, "聲部名稱")
+        self.type_words(editor, "中")
+        core.set_instrument_section(erhu, OrchestraType.CHINESE, "低音")
+        core.set_instrument(erhu, InstrumentField.ALIASES, "南胡")
+        QTest.qWait(1)
+        self.assertEqual((QApplication.focusWidget() is editor, editor.text()), (True, "中"))
+        self.type_words(editor, "音笙")
+        QTest.keyClick(editor, Qt.Key_Return)
+        QTest.qWait(1)
+        self.assertIsNone(QApplication.activePopupWidget())
+        self.assertEqual([(row[1], "重複" in row) for row in self.rows_of(window, "譜")], [("二胡", True), ("二胡", True), ("中音笙", False)])
+        self.press(window, Qt.Key_F2)
+        editor = self.field(window, "聲部名稱")
+        self.type_words(editor, "高")
+        core.set_voice_language(LOCALE_EN)
+        QTest.qWait(1)
+        QTest.keyClick(editor, Qt.Key_Escape)
+        QTest.qWait(1)
+        self.assertEqual([row[1] for row in self.rows_of(window, "譜")], ["Erhu", "Erhu", "Alto Sheng"])
 
     def test_cancelling_leaves_the_catalog_as_it_was(self):
         window = self.open_window()

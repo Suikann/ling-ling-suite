@@ -142,6 +142,7 @@ class _FileList(DrawnList):
 
     renamed = Signal(object, str)  # 人改了一份分譜的聲部名稱：DraftFile，名稱
     changing = Signal(object, QPoint)  # 人按了「更改」：DraftFile，選單開在清單的哪裡
+    closed = Signal()              # 名稱改好了，或不改了
 
     def __init__(self):
         """按 Enter 是「更改」，按 F2 或點名稱是改名稱"""
@@ -152,6 +153,16 @@ class _FileList(DrawnList):
         for editor in self.viewport().findChildren(Field):
             self.commitData(editor)
             self.closeEditor(editor, QAbstractItemDelegate.NoHint)
+
+    @property
+    def is_renaming(self) -> bool:
+        """有一列的名稱正在改"""
+        return self.state() == self.State.EditingState
+
+    def closeEditor(self, editor: QWidget, hint: QAbstractItemDelegate.EndEditHint):
+        """名稱那一格收起來了，等欄位真的收好再說"""
+        super().closeEditor(editor, hint)
+        QTimer.singleShot(0, self, self.closed.emit)
 
     def rename(self, file: DraftFile):
         """打開這一列的名稱來改；不是分譜時不做"""
@@ -250,6 +261,8 @@ class ImportPage(QWidget):
         self._files = _FileList()
         self._files.changing.connect(self._open_kinds)
         self._files.renamed.connect(self._rename)
+        self._files.closed.connect(self._catch_up)
+        self._is_behind = False  # 名稱改到一半時背後換了寫法，改完才重寫清單
         self._cancel = PushButton(phrase("import.cancel"), self.cancelled.emit)
         self._accept_all = PushButton("", lambda: self.accepted.emit(self._everything_like()))
         self._accept = PushButton(phrase("import.accept"), lambda: self.accepted.emit(self._one()), "main")
@@ -286,8 +299,14 @@ class ImportPage(QWidget):
             self._title.setFocus()
 
     def rewrite(self):
-        """聲部名稱照新的樂器對照重寫；打到一半的留著"""
-        self._refresh()
+        """聲部名稱照新的樂器對照重寫；有一列的名稱正在改時，改完才重寫，不會把打到一半的當成聲部"""
+        self._is_behind = True
+        self._catch_up()
+
+    def _catch_up(self):
+        """背後換過寫法的，現在重寫"""
+        if self._is_behind and not self._files.is_renaming:
+            self._refresh()
 
     def add(self, more: ImportDraft) -> int:
         """把剛讀進來的檔併進正在改的這一首，改過的都留著
@@ -360,7 +379,7 @@ class ImportPage(QWidget):
 
     def _refresh(self):
         """照 ImportDraft 寫上每一份檔與幾份，再看能不能匯入"""
-        draft = self._draft
+        draft, self._is_behind = self._draft, False
         parts, repeated = draft.parts, draft.repeated
         self._count.set_words(phrase("import.blank.about") if draft.is_blank else beside(
             phrase("import.parts", count=len(parts)) if parts else "",
