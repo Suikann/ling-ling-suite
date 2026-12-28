@@ -327,6 +327,17 @@ class TestConcerts(PerformancesTestCase):
         self.assertEqual(self.settle(pick(change, "排進 2026/05/20　夜場　中山堂")), [])
         self.assertEqual(self.stored()[-1]["concert_id"], "c9")
 
+    def test_one_without_a_name_is_offered_too(self):
+        """那一天有兩場、其中一場沒有取過名稱：照樣列出來，選了就排進那一場"""
+        add_row(self.google, SHEET_CONCERTS, id="c9", name="夜場", date="2026-05-20", venue="中山堂")
+        self.perform(日期="2026/5/20", 曲名="花好月圓")
+        change = self.only()
+        self.assertEqual([each.text.text for each in change.choices], [
+            "排進 2026/05/20　中山堂", "排進 2026/05/20　夜場　中山堂", "不要這一列",
+        ])
+        self.assertEqual(self.settle(pick(change, "排進 2026/05/20　中山堂")), [])
+        self.assertEqual(self.stored()[-1]["concert_id"], self.kept("s1")["concert_id"])
+
     def test_two_concerts_of_the_same_name_are_told_apart_by_the_day(self):
         self.write("s1", 演出名稱="春季公演")
         self.write("s2", 演出名稱="春季公演")
