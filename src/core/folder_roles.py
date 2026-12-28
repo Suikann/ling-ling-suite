@@ -22,7 +22,7 @@ _SIMPLIFIED = str.maketrans({
 })
 _SAYS = (
     "最新|新|舊|原始|原|更新|更正|修正|修訂|修改|修|改|校訂|校正|訂正|定稿|最終|最後|完整|簡易|精簡|刪節|移調|轉調|手抄|手寫|電腦打譜|打譜|備份|副本|"
-    "複製|正式|初|以前|之前"
+    "複製|正式|初|以前|之前|電子|數位|掃描|影印"
 )
 _KIND = "版本|版|譜|檔案|檔|稿|的"
 _NUMBER = r"(?:\d{1,2}|[一二三四五六七八九十]{1,3})"
@@ -32,7 +32,7 @@ _DATE = rf"{_YEAR}(?:\s*年)?(?:[.\-/_ ]?\d{{1,2}}月?(?:[.\-/_ ]?\d{{1,2}}日?)
 # 整個就是在說哪一個版本：舊版、最新修訂版、第二版、v2、D 調、2019、簡譜
 _VERSION = "|".join((
     rf"(?:{_SAYS})+(?:{_KIND})*", rf"第?{_NUMBER}(?:版本|版|稿)", r"(?:版本|version|ver|v|rev)\.?\s*\d+(?:\.\d+)*", _KEY,
-    rf"{_DATE}(?:{_SAYS})*(?:{_KIND})?", "(?:五線|線|簡)譜版?", "old|new|backup|final|original|revised|latest|copy",
+    rf"{_DATE}(?:{_SAYS})*(?:{_KIND})?", "(?:五線|線|簡)譜版?", "old|new|backup|final|original|revised|latest|copy", "[AB][3-5]",
 ))
 _IS_VERSION = re.compile(rf"(?:{_VERSION})", re.IGNORECASE)
 _OPENING, _CLOSING = "[(\\[【〔「]", "[)\\]】〕」]"
@@ -50,8 +50,8 @@ _OCCASION = re.compile(
 _ONLY_DATE = re.compile(rf"(?:{_DATE}|(?:民國)?\s*\d{{2,3}}\s*年(?:\s*\d{{1,2}}\s*月)?|\d{{1,2}}\s*月(?:\s*\d{{1,2}}\s*日)?)")
 # 只有數字與符號，或掃描、相機、系統自己取的，或只說放的是檔案
 _NOT_A_NAME = re.compile(
-    r"[\W\d_]*(?:掃描(?:檔|文件)?|未命名(?:資料夾)?|新增(?:資料夾|文字文件)?|新資料夾|資料夾|其他|其它|雜項?|下載|文件|檔案|圖檔|圖片|照片|樂譜|譜|譜庫|"
-    r"scan(?:ned)?|img|image|dsc|untitled(?:\s*folder)?|new\s*folder|document|doc|file|page|p|misc|others?|downloads?|temp|tmp)?[\W\d_]*",
+    r"[\W\d_]*(?:掃描(?:檔|文件)?|未命名(?:資料夾)?|新增(?:資料夾|文字文件)?|新資料夾|資料夾|其他|其它|雜項?|下載|輸出|匯出|文件|檔案|圖檔|圖片|照片|樂譜|譜|譜庫|"
+    r"scan(?:ned)?|img|image|dsc|untitled(?:\s*folder)?|new\s*folder|document|doc|file|page|p|misc|others?|downloads?|temp|tmp|export|musescore|sibelius|finale|dorico)?[\W\d_]*",
     re.IGNORECASE,
 )
 

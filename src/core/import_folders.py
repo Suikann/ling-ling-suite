@@ -26,7 +26,7 @@ from core.constants import OrchestraType
 from core.folder_roles import is_a_name, is_occasion, is_version
 from core.import_guess import Knows, folder_title, holds_score, says_which_scores, split_form, title_in_name
 from core.movement_guess import (
-    InName, MovementName, Suite, is_by_time, is_same_time, matching_movements, movement_from, movement_in_name, movement_order, places_of,
+    InName, MovementName, Suite, has_several, is_by_time, is_same_time, matching_movements, movement_from, movement_in_name, movement_order, places_of,
     suite_of, without_title,
 )
 from core.paths import name_key
@@ -40,6 +40,8 @@ _SECTION = re.compile(rf"""(?:{"|".join(
 _KINDS_OF_FILE = ("pdf", "pdf檔", "pdf檔案", "樂譜")
 # 照時間、五音取名的寫法（places_of）；一首最多幾個樂章，再多的編號是節目單、櫃子的先後
 _TIMES, _MOST_MOVEMENTS = ("month", "season", "tone"), 8
+# 曲名說了有好幾個樂章時，底下最多幾個還當成它的樂章；再多就是放同一類曲子的
+_MOST_NAMED = 12
 # 系統自己放在資料夾裡的檔，不是使用者的，不算略過；macOS 壓縮時另外放一份的資料夾、Windows 磁碟的資源回收筒也是
 _BY_SYSTEM = ("thumbs.db", "desktop.ini", "__macosx", "$recycle.bin", "system volume information")
 
@@ -345,6 +347,8 @@ def _doubtful(names: Sequence[str], folder: _Folder) -> Tuple[int, ...]:
         names: 每一首的資料夾名稱；不必看的（版本、檔名分出來的）是空字串
         folder: 上一層
     """
+    if any(names) and folder.pieces and has_several(folder.title) and len(names) <= _MOST_NAMED:
+        return tuple(index for index, name in enumerate(names) if name)  # 「黃河大合唱/黃水謠」：樂章只寫名稱
     found = places_of(names)
     written = [index for index, (kind, _place) in enumerate(found) if kind == "numbered"]
     is_inside = folder.above is not None and folder.above.above is not None  # 最外面那一層放的多半不是一首的

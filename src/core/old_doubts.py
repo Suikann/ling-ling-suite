@@ -117,7 +117,8 @@ def is_kind_unsure(file: DraftFile) -> bool:
 def is_odd_title(title: str) -> bool:
     """看起來不是曲名：編號、掃描取的、第幾樂章、哪一場、哪一版"""
     (kind, place), = places_of([title])
-    return not is_a_name(title) or is_version(title) or is_occasion(title) or kind in ("numbered", "letters", "month") and place is not None
+    is_letter = len(title.strip()) == 1 and title.strip().isascii()
+    return is_letter or not is_a_name(title) or is_version(title) or is_occasion(title) or kind in ("numbered", "letters", "month") and place is not None
 
 
 def is_strange(voice: str, knows: Knows = is_instrument, known: Collection[str] = (), instrument: str = "") -> bool:

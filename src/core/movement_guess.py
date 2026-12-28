@@ -19,7 +19,7 @@ core/movement_names.py。前面連著曲名的（「四季-春」「《四季》
 import os
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from core.catalog_display import text_key
@@ -130,7 +130,12 @@ def suite_of(names: Sequence[str], above: str) -> Optional[Suite]:
             cut = [without_title(name, title) for name in these]
             if cut != these and _are_movements(cut, is_titled=True):
                 return _suite(above if unwrapped(title) == whole else unwrapped(title), cut)
-    return _suite(above, names) if _are_movements(names, has_several=bool(_SEVERAL.search(above))) else None
+    if _are_movements(names):
+        return _suite(above, names)
+    if not has_several(above) or not _are_movements(names, is_work=True):
+        return None
+    base, form = split_form(above)  # 「湖畔組曲/1 晨」是；「二胡協奏曲/1 望春風」可能是一櫃子的協奏曲
+    return replace(_suite(above, names), is_sure=bool(form) and not names_a_voice(base))
 
 
 def _suite(title: str, names: Sequence[str]) -> Suite:
@@ -139,6 +144,13 @@ def _suite(title: str, names: Sequence[str]) -> Suite:
     times = {kind for kind, _movement in found if kind in _CYCLES}
     is_sure = not times or bool(_SEVERAL.search(title) or _SAYS_CYCLE.search(_plain(title)))
     return Suite(title, tuple(movement for _kind, movement in found), not any(map(is_by_time, names)), is_sure)
+
+
+def has_several(title: str) -> bool:
+    """曲名說了有好幾個樂章：「湖畔組曲」「黃河大合唱」「四季」；只寫「組曲」「協奏曲」的是放同一類的資料夾"""
+    plain = _plain(title)
+    match = _SEVERAL.search(plain)
+    return bool(_SAYS_CYCLE.fullmatch(plain) or match and match[0] != plain)
 
 
 def is_by_time(name: str) -> bool:
@@ -182,19 +194,19 @@ def _without_number(name: str) -> str:
     return match[2] if match else name
 
 
-def _are_movements(names: Sequence[str], is_titled: bool = False, has_several: bool = False) -> bool:
+def _are_movements(names: Sequence[str], is_titled: bool = False, is_work: bool = False) -> bool:
     """suite_of 的內裡，名稱裡已經沒有曲名
 
     Args:
         names: 每一個名稱
         is_titled: 原本連著曲名
-        has_several: 上一層的曲名說有好幾個樂章：只寫著編號的也算
+        is_work: 上一層的曲名說有好幾個樂章：只寫著編號的也算
     """
     found = [_recognized(name) for name in names if _plain(name) not in (*_FIRST, *_LAST)]
     kinds, places = {kind for kind, _movement in found}, [movement.place for _kind, movement in found]
     if None in places or len(set(places)) < len(places):
         return False
-    if kinds == {"letters"} or is_titled and kinds == {"counted"} or has_several and kinds <= {"", "counted"}:
+    if kinds == {"letters"} or is_titled and kinds == {"counted"} or is_work and kinds <= {"", "counted"}:
         return len(found) > 1 and sorted(places) == list(range(1, len(places) + 1))
     return bool(kinds) and kinds <= {"numbered", "letters"} or len(kinds) == 1 and len(found) > 1 and kinds <= set(_CYCLES)
 
@@ -230,7 +242,7 @@ def movement_in_name(stem: str, title: str, knows: Knows = is_instrument) -> Opt
     plain = unicodedata.normalize("NFC", stem).translate(_SIMPLIFIED)
     match = _WRITTEN.search(plain)
     if match:
-        before, after = plain[:match.start()], plain[match.end():]
+        before, after = plain[:match.start()].rstrip("([（【〔 "), plain[match.end():].lstrip(")]）】〕 ")
         word = re.match(rf"((?:(?!{_GAP}).)+){_GAP}+(.+)", after, re.DOTALL)
         name = word[1] if word and not names_a_voice(word[1], knows) and names_a_voice(word[2], knows) else ""
         rest = word[2] if name else after

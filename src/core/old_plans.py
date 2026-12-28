@@ -24,7 +24,7 @@ from core.import_folders import FolderBatch, name_order
 from core.import_guess import folder_title, split_form
 from core.instrument_book import InstrumentBook
 from core.loose_words import loose_key
-from core.movement_guess import movement_order
+from core.movement_guess import movement_from, movement_order
 from core.voice_names import voice_key
 
 # 資料夾裡直接放著一首的檔，底下又有別的資料夾時，最多幾個還可能是同一首的（「望春風/參考」）；再多就是放很多首的資料夾
@@ -88,7 +88,7 @@ def planned(batches: Sequence[FolderBatch], book: Optional[InstrumentBook] = Non
         for one, drafts, is_sure in _units(batch, book):
             files = [file for group in one.groups for file in group.files]
             plans.append(Plan(
-                files[0].origin or files[0].path, one, drafts[0].wanted, _common([file.within for file in files]),
+                files[0].origin or files[0].path, one, drafts[0].wanted, _place_of(one),
                 voices=tuple(frozenset(instrument_of(file.voice) for file in each.parts if file.certain) for each in drafts),
                 version=drafts[0].about.choice.name, is_sure=is_sure,
                 is_from_top=any(file.within and _is_title_of(drafts[0], file.within[0]) for file in files),
@@ -182,6 +182,8 @@ def _beside(plan: Plan, plans: Sequence[Plan], direct: Dict[Tuple[str, ...], Pla
     return {}
 
 
-def _common(places: Sequence[Tuple[str, ...]]) -> Tuple[str, ...]:
-    """都在哪一層資料夾底下"""
-    return tuple(os.path.commonprefix(list(places)))
+def _place_of(batch: FolderBatch) -> Tuple[str, ...]:
+    """都在哪一層資料夾底下；一套只有一個樂章時不連樂章的資料夾"""
+    place = tuple(os.path.commonprefix([file.within for group in batch.groups for file in group.files]))
+    is_movement = batch.are_movements and len(batch.groups) == 1 and place and movement_from(place[-1]) == batch.groups[0].movement
+    return place[:-1] if is_movement else place
