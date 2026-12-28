@@ -884,7 +884,7 @@ class CatalogCore(ImportActions, ScoreActions):
         base = self._base if base is None else base
         state = replace(state, rows=without_gone_movements(state.rows, state.conflicts))
         state = with_unsure_places(self._state, with_moved(self._state, self._signed(state, base)))
-        state = with_lost_names(self._state, state)
+        state = with_lost_names(self._state, state, base if base is not None else self._base_rows)
         state = replace(state, cuts=moved_cuts(state.cuts, self._state.rows, state.rows))
         view = CatalogView(state, self._view)
         if base is self._base:
@@ -1299,7 +1299,7 @@ class CatalogCore(ImportActions, ScoreActions):
         state = replace(state, rows=without_gone_movements(state.rows, state.conflicts))
         state = without_moved_home(self._state, with_left_over(with_kept_folders(self._state, state)))
         state = with_unsure_places(self._state, state)
-        state = with_lost_names(self._state, state)
+        state = with_lost_names(self._state, state, base)
         state = with_known_names(self._state, self._base_rows, state, base, self._names, self._given)
         state = replace(state, cuts=moved_cuts(state.cuts, self._state.rows, state.rows))
         if state == self._state and base == self._base:

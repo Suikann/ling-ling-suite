@@ -231,7 +231,8 @@ def with_known_names(
 
     打開舊的譜庫時不會把每一份都改名，人在試算表上貼的檔也留著原本的名稱。這台電腦記的內容是以前的版本存的、沒有記過名稱，也是第一次看到。
     別台電腦登記的、整首剛改成一個樂章（或改回來）還沒整理好的不算：那台可能還沒改到就關了。
-    這台電腦改過名稱的檔，試算表上登記的檔名又成了別台寫的時，Drive 上最後是誰改的說不準，要看一下。
+    這台電腦改過名稱的檔，試算表上登記的檔名又成了別台寫的時，Drive 上最後是誰改的說不準，要看一下。分譜整張不見之後放回去的也是：放回去的
+    可能是改名之前的那一列。
 
     Args:
         before: 合之前的
@@ -242,6 +243,7 @@ def with_known_names(
         given: 打開之後這台電腦取過的檔名：鍵（file_key）→ 最後一次的
     """
     parts, old_parts, is_first = state.rows[SHEET_PARTS], before.rows[SHEET_PARTS], not (before.base and before.named)
+    is_remade = before.tabs.get(SHEET_PARTS, "") not in ("", state.tabs.get(SHEET_PARTS))
     unfinished = {row["id"] for row in base[SHEET_EDITIONS].values() if unsettled_movements(state, base, row)}
     found: Dict[str, str] = {}
     unsure = {}
@@ -250,7 +252,7 @@ def with_known_names(
         if old is None or old is part or part["drive_file_id"] != old["drive_file_id"] or part["file_name"] == old["file_name"]:
             continue
         key, is_unsent = file_key(part_id), old["file_name"] != was[SHEET_PARTS].get(part_id, {}).get("file_name", "")
-        if is_unsent or given.get(key, part["file_name"]) != part["file_name"]:
+        if is_remade or is_unsent or given.get(key, part["file_name"]) != part["file_name"]:
             unsure[key] = given.get(key, old["file_name"])
     for wanted in names.of(base, state.locale).values():
         for key, name in wanted.items():
@@ -325,22 +327,27 @@ def with_unsure_places(before: CatalogState, state: CatalogState) -> CatalogStat
     return replace(state, renaming={**state.renaming, **unsure}) if unsure else state
 
 
-def with_lost_names(before: CatalogState, state: CatalogState) -> CatalogState:
-    """分譜刪掉、譜拿掉、換成另一個檔了：原本那個檔的檔名記著，之後放回來時才認得出 Drive 上的是泠靈取的，還是人取的
+def with_lost_names(before: CatalogState, state: CatalogState, base: Rows) -> CatalogState:
+    """分譜刪掉、譜拿掉、換成另一個檔了：原本那個檔的檔名記著，之後放回來時才認得出 Drive 上的是泠靈取的，還是人取的。
+    這台刪掉之後才讀到的也記：刪掉之前別台剛改過名稱，這台放回來的還是更早的那一個
 
     Args:
         before: 之前的內容
         state: 現在的
+        base: 剛讀到的 Google 上的
     """
-    old_parts, parts = before.rows[SHEET_PARTS], state.rows[SHEET_PARTS]
-    if old_parts is parts:
-        return state
-    lost = {
-        file_key(part_id): list(dict.fromkeys((*state.renaming.get(file_key(part_id), ()), old["file_name"])))
-        for part_id, old in old_parts.items() if (part := parts.get(part_id)) is not old
-        and old["file_name"] and (part is None or part["drive_file_id"] != old["drive_file_id"])
-    }
-    return replace(state, renaming={**state.renaming, **lost}) if lost else state
+    old_parts, parts, there = before.rows[SHEET_PARTS], state.rows[SHEET_PARTS], base[SHEET_PARTS]
+    lost = [] if old_parts is parts else [
+        (part_id, old["file_name"]) for part_id, old in old_parts.items()
+        if (part := parts.get(part_id)) is not old and (part is None or part["drive_file_id"] != old["drive_file_id"])
+    ]
+    lost += [(part_id, there[part_id]["file_name"]) for part_id in there.keys() - parts.keys()]
+    renaming = dict(state.renaming)
+    for part_id, name in lost:
+        key = file_key(part_id)
+        if name and name not in renaming.get(key, ()):
+            renaming[key] = [*renaming.get(key, ()), name]
+    return replace(state, renaming=renaming) if renaming != state.renaming else state
 
 
 def without_moved_home(before: CatalogState, state: CatalogState) -> CatalogState:
@@ -426,13 +433,15 @@ def with_looked(
 
 
 def given_names(before: CatalogState, after: CatalogState) -> Dict[str, str]:
-    """這次在 Drive 上取的檔名：傳上去的、改好名稱的；以 file_key 認"""
+    """這次在 Drive 上取的檔名：傳上去的、看過改好的；以 file_key 認。登記的檔名本來就是那一個的也算：剛從別台收進來，這台才改 Drive 上的"""
     old_parts, parts = before.rows[SHEET_PARTS], after.rows[SHEET_PARTS]
     if old_parts is parts:
         return {}
+    looked_at = {key.row_id for key in map(NameKey, before.renaming.keys() - after.renaming.keys()) if key.kind is Kind.FILE}
     return {
         file_key(part_id): part["file_name"] for part_id, part in parts.items()
-        if part is not (old := old_parts.get(part_id)) and part["file_name"] and (old is None or old["file_name"] != part["file_name"])
+        if part is not (old := old_parts.get(part_id)) and part["file_name"]
+        and (old is None or old["file_name"] != part["file_name"] or part_id in looked_at)
     }
 
 

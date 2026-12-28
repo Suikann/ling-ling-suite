@@ -674,6 +674,78 @@ class TestWhoseName(RenamesTestCase):
             self.jobs.advance(60)
         self.assertEqual(self.drive_path(file_id), "樂譜/春天/03-春天-中胡.pdf")
 
+    def agree_with(self, other: CatalogCore) -> None:
+        """兩台都收進別台的、做完，每一份都叫現在該叫的"""
+        for _time in range(2):
+            for core in (self.core, other):
+                core.look()
+                self.jobs.advance(60)
+        for core in (self.core, other):
+            self.finish(core)
+        self.assert_in_place()
+
+    def test_the_last_to_rename_it_on_drive_did_not_know_it_was_changed_back(self):
+        """這台剛收進別台改的名稱，正要去看 Drive 上叫什麼，那台又改了回去：這台把 Drive 上的改成了那台不要的"""
+        other = self.started("另一台")
+        self.edit(self.core, SHEET_PIECES, self.piece, title="四季")
+        self.finish()
+        other.look()
+        self.finish(other)
+        self.edit(other, SHEET_PIECES, self.piece, title="春光")
+        self.finish(other)
+        self.core.look()
+        while self.core.view.piece(self.piece).title != "春光":
+            self.assertTrue(self.jobs.one_more())
+        self.edit(other, SHEET_PIECES, self.piece, title="四季")
+        other.send_now()
+        files = list(self.paths())
+        while not all("四季" in self.google.drive.file(file_id).name for file_id in files):
+            self.jobs.step_newest()  # 這台排著的那一件還沒輪到
+        self.finish(other)  # 接著輪到這台的，與那台把檔名寫進試算表
+        self.agree_with(other)
+        self.assertEqual(self.names()[1], "樂譜/四季/01-四季-梆笛.pdf")
+
+    def test_an_older_row_put_back_after_the_whole_sheet_was_gone(self):
+        """這台改了聲部、Drive 上也改好名稱，那台還沒看到，分譜就整張不見；那台放回去的是更早的那一列，這台也說用它"""
+        other = self.started("另一台")
+        other.stop()
+        voice = next(each.part_id for each in self.core.view.piece(self.piece).voices if each.name == "二胡")
+        self.core.rename_voice(voice, "中胡")
+        self.finish()
+        self.core.stop()
+        header = self.sheets.rows(SHEET_PARTS)[0]
+        self.sheets.delete_tab(SHEET_PARTS)
+        self.sheets.create_tab(SHEET_PARTS, [header])
+        self.sheets.touch()
+        self.core = self.started()
+        other.start()
+        self.jobs.advance(60)
+        other.choose(other.elsewhere.to_choose[0], 0)
+        self.jobs.advance(60)
+        self.core.look()
+        self.jobs.advance(60)
+        while self.core.elsewhere.to_choose:
+            self.core.choose(self.core.elsewhere.to_choose[0], 1)
+            self.jobs.advance(60)
+        self.agree_with(other)
+        self.assertEqual(self.names()[2], "樂譜/春天/02-春天-二胡.pdf")
+
+    def test_a_voice_taken_back_after_the_other_computer_renamed_it(self):
+        """那台改了名稱（之後關掉再開）、這台還沒看到就刪掉了那個聲部；看到之後才拿回來的還是更早的那一列，Drive 上那個名稱也認得是泠靈取的"""
+        other = self.started("另一台")
+        voices = self.core.view.piece(self.piece).voices
+        for name in ("新笛", "曲笛"):
+            other.add_voice(self.piece, "", name, voices[0].part_id)
+        self.finish(other)
+        self.assertIn("樂譜/春天/04-春天-二胡.pdf", self.names())
+        other.stop()
+        other = self.started("另一台")
+        self.core.remove_voice(voices[1].part_id)
+        self.core.look()
+        self.finish()
+        self.core.take_back(self.core.thrown[0].mark)
+        self.agree_with(other)
+
     def test_a_folder_named_on_drive_stays(self):
         folder = next(row["drive_folder_id"] for row in self.rows(SHEET_EDITIONS) if row["piece_id"] == self.piece)
         self.google.drive.rename_or_move(folder, name="我的春天")
