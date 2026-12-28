@@ -19,7 +19,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import pymupdf
 
 from core.catalog_constants import (
-    CORE_SHEETS, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
+    CORE_SHEETS, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS,
+    SHEET_PERFORMANCES, SHEET_PIECES,
 )
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_namesakes import Answer, Choice, Way
@@ -28,7 +29,7 @@ from core.catalog_errors import CatalogErrorKind
 from core.catalog_rows import numbered_records, read_records
 from core.catalog_state import unpacked
 from core.catalog_steps import STEPS_KEPT, RowChange, Spot, Step
-from core.catalog_undo import joined
+from core.catalog_undo import joined, step_between, steps_removing
 from core.concert_view import ConcertView
 from core.constants import OrchestraType
 from core.cutting import SCORE_VOICE
@@ -476,6 +477,34 @@ class TestSteps(EveryChange, CoreTestCase):
             broken.undo()
         self.assertEqual(broken.view.piece(piece.id).voices[0].name, "梆笛")
         self.assertTrue(broken.can_undo)
+
+
+class TestRemovingMany(unittest.TestCase):
+    """一次刪掉好幾件，每一件各記一步"""
+
+    def test_each_is_the_same_as_comparing_it_alone(self):
+        """整份只看一遍，跟一件一件拿刪掉前後比出來的一樣：先後、接在哪一列後面、同一處別的列排在哪裡"""
+        for seed in range(60):
+            with self.subTest(seed=seed):
+                chance = random.Random(seed)
+                rows = {sheet: {} for sheet in CORE_SHEETS}
+                for sheet, count, owner in (
+                    (SHEET_PIECES, 6, {}), (SHEET_EDITIONS, 9, {"piece_id": 6}), (SHEET_MOVEMENTS, 9, {"piece_id": 6}),
+                    (SHEET_PARTS, 40, {"edition_id": 9, "movement_id": 9}), (SHEET_PERFORMANCES, 9, {"concert_id": 3, "piece_id": 8}),  # 有的指著已經不在的曲目
+                ):
+                    order = {SHEET_PERFORMANCES: "program_order", SHEET_MOVEMENTS: "sort_order", SHEET_PARTS: "sort_order"}.get(sheet)
+                    for number in chance.sample(range(count), count):
+                        cells = {key: str(chance.randrange(each)) for key, each in owner.items()}
+                        cells.update({order: str(chance.randrange(5))} if order else {})
+                        rows[sheet][str(number)] = {**dict.fromkeys(SHEET_HEADERS[sheet], ""), "id": str(number), **cells}
+                places = [(sheet, row_id) for sheet in rows for row_id in rows[sheet]]
+                groups = [set(chance.sample(places, chance.randrange(1, 12))) for _group in range(5)]
+                alone = [
+                    step_between(rows, {
+                        sheet: {row_id: row for row_id, row in found.items() if (sheet, row_id) not in group} for sheet, found in rows.items()
+                    }, Spot()) for group in groups
+                ]
+                self.assertEqual(steps_removing(rows, groups), alone)
 
 
 class TestOneStep(EveryChange, CoreTestCase):

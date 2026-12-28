@@ -31,7 +31,7 @@ from core.catalog_rows import Row, Rows, as_model
 from core.catalog_scores import score_place, without_scores
 from core.catalog_steps import RowChange, Spot, Step
 from core.catalog_thrown import Thrown
-from core.catalog_undo import Reverted, reverted, step_between
+from core.catalog_undo import Reverted, reverted, step_between, steps_removing
 from core.concerts import is_placed
 from core.instrument_book import VoiceWords
 from core.movement_names import movement_numeral, movement_title
@@ -120,7 +120,7 @@ def thrown_steps(step: Step, before: Rows, after: Rows) -> List[Tuple[Place, Ste
     )
     if len(things) == 1 and is_only_deleting:
         return [(next(iter(things)), _along(step))]
-    return [(place, _only(before, removed)) for place, removed in things.items()] + found
+    return [*zip(things, steps_removing(before, things.values())), *found]
 
 
 def _along(step: Step) -> Step:
@@ -148,15 +148,6 @@ def _is_emptied(place: Place, step: Step) -> bool:
         change.sheet == SHEET_PARTS and change.before is not None and change.after is not None
         and change.before.get("movement_id") == place[1] != change.after.get("movement_id") for change in step.changes
     )
-
-
-def _only(before: Rows, removed: Set[Place]) -> Step:
-    """只刪掉這幾列的一步"""
-    sheets = {sheet for sheet, _row_id in removed}
-    after = {**before, **{
-        sheet: {row_id: row for row_id, row in before[sheet].items() if (sheet, row_id) not in removed} for sheet in sheets
-    }}
-    return step_between(before, after, Spot())
 
 
 def _lost_scores(step: Step, before: Rows, after: Rows) -> List[RowChange]:

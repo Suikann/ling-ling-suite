@@ -113,6 +113,51 @@ def _neighbours(sheet: str, found: Sequence[RowChange], old: Mapping[str, Row], 
     ] if places else []
 
 
+def steps_removing(rows: Rows, groups: Iterable[Collection[Place]]) -> List[Step]:
+    """每一組各是只刪掉那幾列的一步，跟一組一組以 step_between 比出來的一樣；整份內容只看一遍，一次刪掉一百首才不會頓
+
+    Args:
+        rows: 刪掉之前的內容
+        groups: 每一組刪掉哪幾列，都在 rows 裡
+    """
+    listed = [sorted(group) for group in groups]
+    touched = {sheet for group in listed for sheet, _row_id in group}
+    above = {sheet: _rows_above(rows[sheet]) for sheet in touched}
+    places = {sheet: {row_id: place for place, row_id in enumerate(rows[sheet])} for sheet in touched}
+    spots: Dict[str, Dict[Tuple[str, ...], List[str]]] = {}  # 有順序的工作表 → 哪一處 → 那一處的每一列
+    for sheet in touched:
+        order = ordering(sheet)
+        for row_id, row in rows[sheet].items() if order is not None else ():
+            spots.setdefault(sheet, {}).setdefault(tuple(row[key] for key in order.owner), []).append(row_id)
+    everything = {place for group in listed for place in group}
+    users: Dict[Place, List[Place]] = {}  # 要刪掉的列 → 哪幾列指著它
+    for sheet in USING_SHEETS:
+        for row_id, row in rows[sheet].items():
+            for _column, key in uses_of(sheet, row):
+                if key in everything:
+                    users.setdefault(key, []).append((sheet, row_id))
+    steps = []
+    for group in listed:
+        changes: List[RowChange] = []
+        for sheet in (each for each in rows if each in touched):
+            gone = sorted((row_id for name, row_id in group if name == sheet), key=places[sheet].__getitem__)
+            changes += (RowChange(sheet, row_id, rows[sheet][row_id], None, above[sheet][row_id]) for row_id in gone)
+            order = ordering(sheet)
+            if order is None or not gone:
+                continue
+            here = {tuple(rows[sheet][row_id][key] for key in order.owner) for row_id in gone}
+            beside = {row_id for spot in here for row_id in spots[sheet][spot]}.difference(gone)  # 跟 _neighbours 記的一樣
+            for row_id in sorted(beside, key=places[sheet].__getitem__):
+                side = {order.key: rows[sheet][row_id][order.key]}
+                changes.append(RowChange(sheet, row_id, side, side))
+        loose = {user for place in group for user in users.get(place, ())}.difference(group) | {  # 跟 _loose 記的一樣
+            (sheet, row_id) for sheet, row_id in group
+            if any(used not in rows[parent] for _column, (parent, used) in uses_of(sheet, rows[sheet][row_id]))
+        }
+        steps.append(Step(Spot(), tuple(changes), loose=tuple(sorted(loose))))
+    return steps
+
+
 def joined(first: Step, second: Step) -> Step:
     """兩步當成一步；改在哪裡、認它用的編號都照前面那一步。刪掉的列原本接在哪一列後面是大概的，要準的再經 with_places"""
     changes = {(change.sheet, change.row_id): change for change in first.changes}

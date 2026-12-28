@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-大的譜庫也不頓：三百首、每首二十五個聲部時，改一格連同寫進這台電腦不超過 50 毫秒
+大的譜庫也不頓：三百首、每首二十五個聲部時，改一格連同寫進這台電腦不超過 50 毫秒；再一次放一百首進來，復原不超過 200 毫秒
 
 量的是這條執行緒用掉的時間，跟同一時刻做一件固定的事要多久相比：主機在忙別的時兩邊一起變慢，比例不變。
 """
@@ -10,6 +10,7 @@ import sys
 import time
 import unittest
 from dataclasses import replace
+from typing import Iterable
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -31,6 +32,8 @@ PIECES, VOICES = 300, 25
 # 固定的那件事在維護者的電腦閒著時約 10 毫秒，改一格平常是它的 4 倍；整份檢視都重建時是 11 倍。
 # 好幾個行程平行跑時比例會浮動到 6，所以抓在中間
 LIMIT = 8
+# 復原一次放的一百首平常是固定的那件事的 10 倍；一首一首各比一次整份譜庫時是 60 倍
+MANY, UNDO_LIMIT = 100, 20
 TIMES = 10  # 一次量十遍：Windows 的這個鐘一格約 16 毫秒
 
 
@@ -48,6 +51,15 @@ def fixed_work(_time: int) -> None:
     assert [dict(row) for row in rows] == rows
 
 
+def place_pieces(batch: CatalogBatch, numbers: Iterable[int]) -> None:
+    """第幾首各放進來，每首二十五個聲部"""
+    for piece in numbers:
+        paths = [f"{piece}/{voice}" for voice in range(VOICES)]
+        contents = {path: hashlib.md5(path.encode()).hexdigest() for path in paths}
+        voices = tuple(VoiceImport(f"聲部 {number}", path) for number, path in enumerate(paths))
+        place_import(batch, [PieceImport(f"第 {piece} 首", "顧冠仁", "", voices)], contents)
+
+
 class TestLargeCatalog(CoreTestCase):
     """三百首的譜庫"""
 
@@ -56,11 +68,7 @@ class TestLargeCatalog(CoreTestCase):
         super().setUp()
         state, numbers = CatalogState.empty(LOCALE_ZH_TW), iter(range(10 ** 6))
         batch = CatalogBatch(state.tables(), set(), state.locale, lambda: f"{next(numbers):016x}")
-        for piece in range(PIECES):
-            paths = [f"{piece}/{voice}" for voice in range(VOICES)]
-            contents = {path: hashlib.md5(path.encode()).hexdigest() for path in paths}
-            voices = tuple(VoiceImport(f"聲部 {number}", path) for number, path in enumerate(paths))
-            place_import(batch, [PieceImport(f"第 {piece} 首", "顧冠仁", "", voices)], contents)
+        place_pieces(batch, range(PIECES))
         state = state.with_tables({sheet: batch.result(sheet) for sheet in CORE_SHEETS})
         parts = {
             part_id: {**part, "drive_file_id": f"file-{part_id}", "file_name": "譜.pdf"}
@@ -83,6 +91,18 @@ class TestLargeCatalog(CoreTestCase):
             spent(lambda _time: core.set_headcount(voice.part_id, Headcount(next(counts)))) / spent(fixed_work) for _turn in range(5)
         ]
         self.assertLess(min(ratios), LIMIT, ratios)
+
+    def test_undoing_a_hundred_pieces_placed_at_once_is_quick(self):
+        core, ratios = self.open(), []
+        core._change(lambda edits: place_pieces(edits, range(PIECES, PIECES + MANY)))
+        for _turn in range(4):
+            started = time.thread_time()
+            core.undo()
+            took = time.thread_time() - started
+            ratios.append(took * TIMES / spent(fixed_work))
+            self.assertEqual(len(core.view.pieces), PIECES)
+            core.redo()
+        self.assertLess(min(ratios), UNDO_LIMIT, ratios)
 
     def test_pieces_that_did_not_change_are_the_same_as_before(self):
         core = self.open()
