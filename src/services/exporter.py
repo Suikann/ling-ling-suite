@@ -4,14 +4,15 @@
 
 要寫哪些、叫什麼、放在哪一層由 core/score_export.py 決定，這裡看資料夾裡現在有什麼、寫檔。譜庫裡的不動。
 
-- 一份寫完整、存到磁碟上了，才換成它的名稱；沒寫完的不會留在資料夾裡，除非寫到一半當掉或隨身碟拔掉（留下的是「~」開頭的 .tmp）
+- 一份寫完整、存到磁碟上了，才換成它的名稱；沒寫完的不會留在資料夾裡，除非寫到一半當掉或隨身碟拔掉：留下的是「~」開頭的 .tmp，
+  不能一步換名的磁碟（FileService.put_new）還可能留下一個空的、叫正式名稱的檔
 - 人先看到會存成什麼名稱（look）才寫；要寫的時候資料夾裡變了，名稱會不一樣，就先不寫，交出新的。寫的那一刻又有同名的，再往後取一個
 - 一份寫不出去接著寫下一份；磁碟滿了、選的資料夾不見了，每一份都一樣，就停下來
 
 在背景執行緒用。
 
 使用範例：
-    names = core.exporter.look("/media/usb", found.scores)          # 每一份實際存成什麼名稱
+    names = core.exporter.look("/media/usb", scores)                # 每一份實際存成什麼名稱
     report = core.exporter.write("/media/usb", scores, names, should_stop, written.append)
     report.written, report.failed, report.halted
 """
@@ -22,18 +23,23 @@ import uuid
 from contextlib import closing
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
+from types import MappingProxyType
+from typing import Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
 from core.catalog_take_back import OldScore
 from core.disk_words import is_full
-from core.score_export import ExportScore, Folders, free_names, other_names
+from core.score_export import ExportScore, Folders, all_gone, free_names, other_names
 from services.file_service import FileService
 from services.score_supply import Lacking, NoScore, Supply
 from services.watch import Stopped
 
 # Windows 沒有另外設定時，資料夾的路徑最長到這裡，連同檔名是 260；太長時說的是找不到
 _WINDOWS_PATH = 248
+# 一個檔名、一層資料夾的名稱最長到這裡：Linux 算位元組，一個中文字是三個；Windows 與 macOS 算字
+_LONGEST_NAME = 255
 _NO_PERMISSION = {errno.EACCES, errno.EPERM, errno.EROFS}
+# 名稱太長時系統說的：Linux 直接說太長，Windows 說找不到或名稱不對
+_BAD_NAME = {errno.ENAMETOOLONG, errno.ENOENT, errno.EINVAL}
 # 拔掉了、網路磁碟斷了：資料夾可能還看得到，就是讀寫不了
 _UNPLUGGED = {
     getattr(errno, name) for name in ("EIO", "ENODEV", "ENXIO", "ESTALE", "ENOTCONN", "EHOSTDOWN", "ENETUNREACH") if hasattr(errno, name)
@@ -45,7 +51,8 @@ class NotWritten(Enum):
     FULL = "full"                    # 磁碟滿了
     GONE = "gone"                    # 選的資料夾不見了、連不上：隨身碟拔掉了，或被刪掉
     NO_PERMISSION = "no_permission"  # 不能寫入
-    TOO_LONG = "too_long"            # 路徑或檔名太長
+    TOO_LONG = "too_long"            # 路徑太長
+    LONG_NAME = "long_name"          # 檔名或曲目的資料夾名稱自己就太長，換到哪裡都一樣
     BROKEN = "broken"                # 譜庫裡的那一份壞了、讀不到
     OTHER = "other"                  # 其他，照系統的說法
 
@@ -99,19 +106,21 @@ class FolderProblem(Exception):
 
 
 class NamesChanged(Exception):
-    """人看過之後資料夾裡變了，會存成的名稱不一樣了；一份都沒有寫
+    """人看過之後資料夾裡變了：會存成的名稱不一樣了，或之前寫好的一份都不在了；一份都沒有寫
 
     Attributes:
-        names: 現在會存成什麼名稱
+        names: 要寫的現在會存成什麼名稱
+        there: 每一層資料夾裡現在有什麼
     """
 
-    def __init__(self, names: Mapping[ExportScore, str]):
+    def __init__(self, names: Mapping[ExportScore, str], there: Mapping[Folders, Sequence[str]]):
         """
         Args:
-            names: 現在會存成什麼名稱
+            names: 要寫的現在會存成什麼名稱
+            there: 每一層資料夾裡現在有什麼
         """
         super().__init__("names changed")
-        self.names = names
+        self.names, self.there = names, there
 
 
 class Exporter:
@@ -134,33 +143,44 @@ class Exporter:
 
         Args:
             folder: 人選的資料夾
-            scores: 清單上的每一份，依先後
+            scores: 要寫的，依先後
 
         Raises:
             FolderProblem: 資料夾不見了，或看不到裡面
         """
-        return free_names(scores, {folders: self._names_in(folder, folders) for folders in {score.folders for score in scores}})
+        return free_names(scores, self.there(folder, scores))
+
+    def there(self, folder: str, scores: Iterable[ExportScore]) -> Dict[Folders, List[str]]:
+        """這幾份要放的每一層資料夾裡現在有什麼；勾選變了，會存成什麼名稱就從這裡重算，不必再看一次磁碟
+
+        Raises:
+            FolderProblem: 資料夾不見了，或看不到裡面
+        """
+        return {folders: self._names_in(folder, folders) for folders in {score.folders for score in scores}}
 
     def write(
         self, folder: str, scores: Sequence[ExportScore], shown: Mapping[ExportScore, str],
         should_stop: Callable[[], bool] = lambda: False, tell: Callable[[Written], None] = lambda _written: None,
+        earlier: Mapping[ExportScore, str] = MappingProxyType({}),
     ) -> ExportReport:
         """寫出這幾份；同一份列兩次的只寫一次
 
         Args:
             folder: 人選的資料夾
             scores: 要寫的
-            shown: 人看到每一份會存成什麼名稱，連同沒有要寫的（look）
+            shown: 人看到每一份會存成什麼名稱（look）
             should_stop: 人要不要停；寫好的留著
             tell: 寫好一份就呼叫
+            earlier: 上一次已經寫在這個資料夾裡的，實際叫什麼；這次接著寫剩下的
 
         Raises:
-            NamesChanged: 會存成的名稱跟人看到的不一樣了
+            NamesChanged: 會存成的名稱跟人看到的不一樣了，或 earlier 的一份都不在了
             FolderProblem: 資料夾不見了，或看不到裡面
         """
-        names = self.look(folder, list(shown))
-        if any(names[score] != shown[score] for score in scores):
-            raise NamesChanged(names)
+        there = self.there(folder, (*scores, *earlier))
+        names = free_names(scores, there)
+        if any(names[score] != shown[score] for score in scores) or all_gone(earlier, there):
+            raise NamesChanged(names, there)
         report, wanted = ExportReport(), {}
         for score in dict.fromkeys(scores):
             wanted.setdefault(OldScore(score.md5, score.file_id), []).append(score)
@@ -251,11 +271,18 @@ class Exporter:
             return Failure(NotWritten.FULL, error)
         if error.errno in _UNPLUGGED or not self._files.directory_exists(folder):
             return Failure(NotWritten.GONE, error)
+        if error.errno in _BAD_NAME and self._has_long_name(os.path.relpath(path, folder)):
+            return Failure(NotWritten.LONG_NAME, error)
         if error.errno == errno.ENAMETOOLONG or (
             self._platform == "win32" and error.errno == errno.ENOENT and len(os.path.abspath(path)) >= _WINDOWS_PATH
         ):
             return Failure(NotWritten.TOO_LONG, error)
         return Failure(NotWritten.NO_PERMISSION if error.errno in _NO_PERMISSION else NotWritten.OTHER, error)
+
+    def _has_long_name(self, path: str) -> bool:
+        """選的資料夾底下的這個路徑，有沒有一層的名稱自己就太長"""
+        is_bytes = self._platform.startswith("linux")
+        return any(len(os.fsencode(name) if is_bytes else name) > _LONGEST_NAME for name in path.split(os.sep))
 
 
 class _Broken(Exception):

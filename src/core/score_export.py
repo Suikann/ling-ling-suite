@@ -227,15 +227,18 @@ def _piece_folders(view: CatalogView, concert: ConcertView) -> Dict[Tuple[str, s
 
 # --- 不跟資料夾裡的同名 ---
 
-def free_names(scores: Iterable[ExportScore], there: Mapping[Folders, Collection[str]]) -> Dict[ExportScore, str]:
+def free_names(
+    scores: Iterable[ExportScore], there: Mapping[Folders, Collection[str]], others: Iterable[ExportScore] = (),
+) -> Dict[ExportScore, str]:
     """每一份實際存成什麼名稱：資料夾裡已經有同名的、這次前面的一份也叫這個的，後面加「 (2)」「 (3)」；不分大小寫
 
     Args:
         scores: 要寫的，依先後；同一份列兩次的只算一次
         there: 每一層資料夾裡現在有什麼
+        others: 列在畫面上、這次不寫的：不佔名稱，各自只看資料夾裡有沒有同名的
     """
     taken = {folders: {same_name(name) for name in names} for folders, names in there.items()}
-    found: Dict[ExportScore, str] = {}
+    found = {score: next(_free(score.name, taken.get(score.folders, ()))) for score in others}
     for score in dict.fromkeys(scores):
         names = taken.setdefault(score.folders, set())
         found[score] = next(_free(score.name, names))
@@ -251,6 +254,18 @@ def other_names(score: ExportScore, tried: str) -> Iterator[str]:
         tried: 剛試過、已經有的
     """
     return _free(score.name, {same_name(score.name), same_name(tried)})
+
+
+def all_gone(written: Mapping[ExportScore, str], there: Mapping[Folders, Collection[str]]) -> bool:
+    """之前寫好的，那個資料夾裡一份都沒有了：同一個路徑換了一支隨身碟，或整個清掉了
+
+    Args:
+        written: 寫好的，實際叫什麼；一份都還沒寫好時不算
+        there: 每一層資料夾裡現在有什麼
+    """
+    return bool(written) and not any(
+        same_name(name) in map(same_name, there.get(score.folders, ())) for score, name in written.items()
+    )
 
 
 def same_name(name: str) -> str:

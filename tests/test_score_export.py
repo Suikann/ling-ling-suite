@@ -276,6 +276,17 @@ class TestCannotWrite(ExportTestCase):
                 report = exporter.write(folder, scores, exporter.look(folder, scores))
                 self.assertEqual([failure.why for failure in report.failed.values()], [why])
 
+    def test_a_name_too_long_for_any_folder(self):
+        """檔名自己就太長時，換到近一點的資料夾也寫不出去：要改的是曲名。路徑太長的照舊"""
+        self.core.set_info(self.piece.id, "", "", InfoField.TITLE, "春" * (90 if sys.platform.startswith("linux") else 300))
+        scores = self.scores()
+        self.assertEqual({failure.why for failure in self.export(scores).failed.values()}, {NotWritten.LONG_NAME})
+        self.assertEqual(self.there(), {})
+        concert_id = self.core.add_concert("夏季公演", "", "")
+        self.core.add_to_program(concert_id, [Pick(self.piece.id)])
+        report = self.export(concert_export(self.core.view, concert_id).items[0].scores)
+        self.assertEqual({failure.why for failure in report.failed.values()}, {NotWritten.LONG_NAME}, "曲目的資料夾也是")
+
     def test_a_broken_file_in_the_library_is_not_handed_out(self):
         with open(self.core.score_path(self.piece.voices[0].md5), "wb") as f:
             f.write(b"broken")

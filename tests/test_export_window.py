@@ -283,6 +283,28 @@ class TestSameNames(ExportWindowCase):
         self.finish()
         self.assertEqual(self.there(), ["02-將進酒-高音笙 (2).pdf", NAMES[2]])
 
+    def test_only_what_is_ticked_takes_a_name(self):
+        """檔名格式不放樂章，三處的梆笛都叫同一個名稱：資料夾是空的，只匯出一個就叫那個名稱；勾選變了，寫的名稱跟著變"""
+        self.core._change(lambda edits: add_places(edits, self.piece_id))
+        self.core.set_file_format("{聲部}")
+        places = self.core.view.piece(self.piece_id).places
+        parts = [self.core.view.piece(self.piece_id, place.id).voices[0].part_id for place in places[1:]]
+        self.open_it()
+        self.window._export_piece(self.piece_id, "", parts[1])
+        self.click(self.window, "選資料夾")
+        self.finish()
+        same = [row for row in self.rows() if row[1] == "梆笛.pdf"]
+        self.assertEqual(same, [["－", "梆笛.pdf"], ["－", "梆笛.pdf"], ["＋", "梆笛.pdf"]])
+        self.page._rows.checked.emit((parts[0],), True)
+        self.assertEqual([row for row in self.rows() if row[1] == "梆笛.pdf"], [
+            ["－", "梆笛.pdf"], ["＋", "梆笛.pdf"], ["＋", "梆笛.pdf", "已經有同名的，會存成「梆笛 (2).pdf」"],
+        ])
+        self.page._rows.checked.emit((parts[0],), False)
+        self.assertEqual([row for row in self.rows() if row[1] == "梆笛.pdf"], same)
+        self.click(self.window, "匯出 1 份")
+        self.finish()
+        self.assertEqual(self.there(), ["梆笛.pdf"])
+
     def test_one_that_appears_after_looking(self):
         self.open_it()
         self.export_from("高音笙")
@@ -342,7 +364,48 @@ class TestCannotWrite(ExportWindowCase):
         disk.capacity *= 10
         self.click(self.window, "匯出 2 份")
         self.finish()
-        self.assertEqual((self.there(), self.said(), self.warned()), (NAMES, "匯出了 2 份", []))
+        self.assertEqual((self.there(), self.said(), self.warned()), (NAMES, "匯出了 4 份", []))
+
+    def fill_the_disk(self):
+        """寫好兩份之後磁碟滿了，回傳那個檔案服務"""
+        files = Meanwhile()
+        self.open_it(files)
+        files.happenings["copy_3"], files.copied = OSError(errno.ENOSPC, "full"), 0
+        self.export_all()
+        files.happenings.clear()
+        self.assertEqual(self.warned(), ["「將進酒」匯出了 2 份，2 份沒有：磁碟滿了"])
+        return files
+
+    def test_another_folder_starts_from_the_beginning(self):
+        """換到另一個隨身碟：手上那一個是完整的一套，說的份數與打開的資料夾都是它"""
+        self.fill_the_disk()
+        first, self.target = self.target, os.path.join(self.outside, "另一個隨身碟")
+        os.makedirs(self.target)
+        self.picker.export_to = first
+        self.click(self.window, "換資料夾")
+        self.finish()
+        self.assertEqual(self.accept().text(), "匯出 2 份", "選了同一個，接著寫剩下的")
+        self.picker.export_to = self.target
+        self.click(self.window, "換資料夾")
+        self.finish()
+        self.assertEqual((self.warned(), self.ticked()), ([], ["全部", *NAMES]))
+        self.click(self.window, "匯出 4 份")
+        self.finish()
+        self.assertEqual((self.there(), self.said()), (NAMES, "匯出了 4 份"))
+        self.click(self.window._toast, "打開資料夾")
+        self.assertEqual(self.opener.opened, [self.target])
+
+    def test_another_drive_in_the_same_place(self):
+        """拔掉換一支，還是同一個代號：寫好的都不在上面，從頭匯出"""
+        self.fill_the_disk()
+        os.rename(self.target, self.target + "拔掉的")
+        os.makedirs(self.target)
+        self.click(self.window, "匯出 2 份")
+        self.finish()
+        self.assertEqual((self.there(), self.said(), self.warned()), ([], "剛剛匯出的不在這個資料夾裡，再按一次會全部匯出", []))
+        self.click(self.window, "匯出 4 份")
+        self.finish()
+        self.assertEqual((self.there(), self.said()), (NAMES, "匯出了 4 份"))
 
     def test_a_drive_that_was_pulled_out(self):
         """接回去再按一次就接著寫"""
@@ -357,10 +420,23 @@ class TestCannotWrite(ExportWindowCase):
         self.click(self.window, "匯出 3 份")
         self.finish()
         self.assertEqual(self.warned(), ["匯出不到這裡：「隨身碟」連不上，接回去再按一次"])
+        self.assertEqual(self.rows()[1:3], [["－", NAMES[0], "已匯出"], ["＋", NAMES[1], "沒有匯出"]], "還是那三份沒有寫")
+        self.picker.while_choosing = lambda: self.fail("不必重新選資料夾")
+        self.come_back()
+        self.assertIn(self.target, self.words_on(self.page), "切走再切回來，還是那一個")
+        self.assertEqual(self.warned(), ["匯出不到這裡：「隨身碟」連不上，接回去再按一次"])
         os.rename(away, self.target)
+        self.come_back()
+        self.assertEqual(self.warned(), ["「將進酒」匯出了 1 份，3 份沒有：「隨身碟」連不上，接回去再按一次"])
         self.click(self.window, "匯出 3 份")
         self.finish()
         self.assertEqual([name for name in self.there() if not name.startswith("~")], NAMES)
+        self.assertEqual((self.said(), self.warned()), ("匯出了 4 份", []))
+
+    def come_back(self):
+        """切到別的程式再切回來"""
+        self.page.look_again()
+        self.finish()
 
     def test_no_permission(self):
         files = Meanwhile()
@@ -388,7 +464,24 @@ class TestCannotWrite(ExportWindowCase):
         self.click(self.window, "選資料夾")
         self.finish()
         self.assertEqual(self.warned(), ["匯出不到這裡：「不在了」連不上，接回去再按一次"])
-        self.assertIn("還沒選資料夾", self.words_on(self.page))
+        self.picker.export_to = self.target
+        self.click(self.window, "換資料夾")
+        self.finish()
+        self.assertEqual(self.warned(), [], "換成好的了")
+
+    def test_a_chosen_drive_put_back(self):
+        """剛選好就拔掉：接回去再按一次就寫，不必再選"""
+        away = os.path.join(self.outside, "接回去之前")
+        self.open_it()
+        self.export_from()
+        os.rename(self.target, away)
+        self.click(self.window, "選資料夾")
+        self.finish()
+        self.assertEqual(self.warned(), ["匯出不到這裡：「隨身碟」連不上，接回去再按一次"])
+        os.rename(away, self.target)
+        self.click(self.window, "匯出 1 份")
+        self.finish()
+        self.assertEqual((self.there(), self.warned()), ([NAMES[2]], []))
 
     def test_a_remembered_folder_that_is_gone_has_to_be_chosen_again(self):
         self.open_it()

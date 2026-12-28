@@ -23,7 +23,9 @@ from PySide6.QtWidgets import QWidget
 from core.catalog_view import CatalogView
 from core.constants import CLOSE_WAIT_SECONDS
 from core.locale import Phrase, phrase
-from core.score_export import ExportList, ExportScore, concert_export, piece_export, still_to_write
+from core.score_export import (
+    ExportItem, ExportList, ExportScore, Folders, all_gone, concert_export, free_names, piece_export, still_to_write,
+)
 from services.catalogs import Catalogs
 from services.exporter import ExportReport, FolderProblem, NamesChanged, NotWritten, Written
 from services.external_opener import ExternalOpener
@@ -73,9 +75,11 @@ class ExportPage(QWidget):
         self._list: Optional[ExportList] = None        # 清單現在寫的；沒有打開時為 None
         self._ticked: Set[str] = set()                 # 勾了哪幾列（ExportItem 的 key）
         self._folder = ""                              # 匯出到哪裡；還沒選時是空字串，下次匯出沿用
-        self._names: Mapping[ExportScore, str] = {}    # 資料夾看過了：每一份實際會存成什麼名稱
-        self._written: Set[ExportScore] = set()        # 打開之後寫好的
+        self._there: Dict[Folders, List[str]] = {}     # 看過的資料夾：每一層裡有什麼
+        self._names: Mapping[ExportScore, str] = {}    # 畫面寫的：每一份會存成什麼名稱；正在寫的時候不動
+        self._written: Dict[ExportScore, str] = {}     # 打開之後寫在這個資料夾裡的，實際叫什麼
         self._report: Optional[ExportReport] = None    # 上一次沒有全部寫好的結果；都寫好了、還沒寫過時為 None
+        self._problem: Optional[Exception] = None      # 選的資料夾為什麼用不了
         self._wanted: List[ExportScore] = []           # 正在寫，或上一次要寫的
         self._count = 0                                # 正在寫的寫好幾份了
         self._looking: Optional[BackgroundTask] = None
@@ -146,7 +150,7 @@ class ExportPage(QWidget):
         able = _able(found)
         self._ticked = able if part_id is None else able & {part_id}
         self._write()
-        self._look()
+        self._look(is_opening=True)
         self._rows.scrollToTop()
         self._rows.go_to(next(iter(self._ticked), None) if part_id is not None else None)
         return True
@@ -154,7 +158,7 @@ class ExportPage(QWidget):
     def reset(self):
         """在匯出的那一件不留了；選過的資料夾下次還是它"""
         self._list, self._view, self._ticked = None, None, set()
-        self._names, self._written, self._report = {}, set(), None
+        self._there, self._names, self._written, self._report, self._problem = {}, {}, {}, None, None
         for key in (_ASIDE, _FAILED):
             self._window.set_notice(key, None)
 
@@ -177,7 +181,7 @@ class ExportPage(QWidget):
                 self._window.say(phrase("export.gone", title=name))
                 self.left.emit()
         elif found != self._list:
-            self._list, self._names = found, {}
+            self._list = found
             self._ticked &= _able(found)
             self._write()
             self._look()
@@ -198,10 +202,13 @@ class ExportPage(QWidget):
         return list(dict.fromkeys(score for item in ticked for score in still_to_write(item, self._written)))
 
     def _write(self):
-        """重寫標題、按鈕與清單"""
+        """重寫標題、按鈕與清單；勾選、資料夾變了，會存成什麼名稱也在這裡重算"""
         if self._list is None:
             return
-        count, report = len(self._chosen()), self._report
+        chosen, report = self._chosen(), self._report
+        count = len(chosen)
+        if not self.is_busy:
+            self._names = free_names(chosen, self._there, [score for item in self._list.items for score in item.scores])
         edition = self._list.edition
         self._title.set_words(beside(phrase("export.title", title=self._name), edition_words(edition) if edition else ""))
         self._cancel.set_words(phrase("export.stop" if self.is_busy else "export.cancel"))
@@ -251,12 +258,25 @@ class ExportPage(QWidget):
             self._look(is_chosen=True)
 
     def _choose(self) -> bool:
-        """打開系統的選資料夾視窗；按了取消時照舊，回傳 False"""
+        """打開系統的選資料夾視窗；按了取消時照舊，回傳 False。換了一個資料夾就從頭算：寫在原本那個的不在這裡"""
         folder = self._picker.export_folder(self._window, self._folder)
         if folder:
-            self._folder, self._names = os.path.abspath(folder), {}
+            folder = os.path.abspath(folder)
+            if folder != self._folder:
+                self._start_over()
+            self._folder, self._there, self._problem = folder, {}, None
             self._write()
+            self._tell()
         return bool(folder)
+
+    def _start_over(self):
+        """已經寫好的都不算，連同勾回來"""
+        self._ticked |= {item.key for item in self._done_items()}
+        self._written, self._report = {}, None
+
+    def _done_items(self) -> List[ExportItem]:
+        """每一份都寫好了的那幾列"""
+        return [item for item in self._list.items if item.scores and self._written.keys() >= set(item.scores)]
 
     @property
     def _folder_name(self) -> str:
@@ -268,31 +288,36 @@ class ExportPage(QWidget):
         if self.isVisible() and not self.is_busy:
             self._look()
 
-    def _look(self, is_chosen: bool = False):
-        """在背景看資料夾裡有什麼，寫出會存成什麼名稱；又看一次時，上一次的不算
+    def _look(self, is_chosen: bool = False, is_opening: bool = False):
+        """在背景看資料夾裡有什麼，寫出會存成什麼名稱；又看一次時，上一次的不算。看不到時資料夾照樣寫著，隨身碟接回去再按一次就好
 
         Args:
-            is_chosen: 人剛選的：用不了時說原因。之前選的不見了只要重新選
+            is_chosen: 人剛選的：用不了時說原因
+            is_opening: 剛打開這一頁：上次選的不見了就是還沒選，不說什麼
         """
         self._stop_looking()
         if not self._folder or self._list is None:
             return
-        folder, scores, exporter = self._folder, list(self._shown()), self._catalogs.core.exporter
-        task = self._looking = BackgroundTask(lambda _should_stop, _report: exporter.look(folder, scores), self)
+        folder, scores, exporter = self._folder, [*self._shown(), *self._written], self._catalogs.core.exporter
+        task = self._looking = BackgroundTask(lambda _should_stop, _report: exporter.there(folder, scores), self)
 
-        def finished(names: Dict[ExportScore, str]):
+        def finished(there: Dict[Folders, List[str]]):
             """知道會存成什麼名稱了"""
             self._stop_looking()
-            self._names = names
+            self._take_there(there)
+            self._problem = None
             self._write()
+            self._tell()
 
         def failed(_message: str):
-            """看不到裡面：要換一個"""
+            """看不到裡面"""
             self._stop_looking()
             if is_chosen:
-                self._tell_no_way(task.error)
-            self._folder = ""
+                self._problem = task.error
+            if is_opening:
+                self._folder = ""
             self._write()
+            self._tell()
         task.finished.connect(finished)
         task.failed.connect(failed)
         task.start()
@@ -304,10 +329,12 @@ class ExportPage(QWidget):
             self._looking.deleteLater()
             self._looking = None
 
-    def _tell_no_way(self, error: Exception):
-        """在上方說選的資料夾為什麼用不了"""
-        why = failure_words(error.failure, self._folder_name) if isinstance(error, FolderProblem) else str(error)
-        self._window.set_notice(_FAILED, Notice(phrase("export.no_way", why=why), urgent=True))
+    def _take_there(self, there: Dict[Folders, List[str]]) -> bool:
+        """記下資料夾裡現在有什麼；之前寫好的一份都不在了就從頭算，回傳 True：同一個路徑換了一支隨身碟"""
+        self._there, is_other = there, all_gone(self._written, there)
+        if is_other:
+            self._start_over()
+        return is_other
 
     # --- 寫 ---
 
@@ -323,22 +350,24 @@ class ExportPage(QWidget):
     def _start(self):
         """在背景寫；會存成的名稱跟畫面寫的不一樣時一份都不寫，給人看過再按"""
         folder, wanted, shown, exporter = self._folder, self._chosen(), self._shown(), self._catalogs.core.exporter
+        before, earlier = (self._wanted, self._report), dict(self._written)
         self._stop_looking()
-        self._window.set_notice(_FAILED, None)
-        self._wanted, self._count, self._report = wanted, 0, None
+        self._wanted, self._count, self._report, self._problem = wanted, 0, None, None
         task = self._writing = BackgroundTask(
-            lambda should_stop, report: exporter.write(folder, wanted, shown, should_stop, report), self,
+            lambda should_stop, report: exporter.write(folder, wanted, shown, should_stop, report, earlier), self,
         )
         task.progressed.connect(self._take)
         task.finished.connect(lambda report: self._settle(report, shown))
-        task.failed.connect(lambda _message: self._give_up(task.error))
+        task.failed.connect(lambda _message: self._give_up(task.error, before))
         task.start()
         self._write()
+        self._tell()
         self.focus_list()
 
     def _take(self, one: Written):
         """寫好了一份"""
-        self._written.add(one.score)
+        self._written[one.score] = one.name
+        self._there.setdefault(one.score.folders, []).append(one.name)
         self._count += 1
         if not self._later.isActive():
             self._later.start()
@@ -360,37 +389,45 @@ class ExportPage(QWidget):
             report: 結果
             shown: 按下去時畫面寫的名稱
         """
-        closes, count = self._end(), len(report.written)
-        if count == len(self._wanted):
+        closes = self._end()
+        if len(report.written) == len(self._wanted):
             self._finish(report, shown)
             if closes:
                 self._window.close_when_sent()
             return
         self._report = report
-        self._ticked -= {item.key for item in self._list.items if item.scores and self._written.issuperset(item.scores)}
+        self._ticked -= {item.key for item in self._done_items()}
         if report.is_stopped:
+            count = len(self._written)
             self._window.say(phrase("export.stopped", count=count) if count else phrase("export.stopped.none"))
         self._write()
         self._tell()
         self.refresh()
-        if report.halted is None or report.halted.why is not NotWritten.GONE:  # 拔掉的接回去再按一次就好，不當成沒有選
+        if report.halted is None or report.halted.why is not NotWritten.GONE:  # 拔掉的隨身碟，路徑可能還在、裡面是空的
             self._look()
 
-    def _give_up(self, error: Exception):
-        """一份都沒有寫：會存成的名稱變了，或資料夾用不了"""
+    def _give_up(self, error: Exception, before: Tuple[List[ExportScore], Optional[ExportReport]]):
+        """一份都沒有寫：會存成的名稱變了，或資料夾用不了
+
+        Args:
+            error: 為什麼
+            before: 按下去之前，上一次要寫的與它的結果：那幾份還是沒有寫
+        """
         self._end()
+        self._wanted, self._report = before
         if isinstance(error, NamesChanged):
-            self._names = error.names
-            self._window.say(phrase("export.look_first"))
+            self._window.say(phrase("export.other_folder" if self._take_there(error.there) else "export.look_first"))
+            self._look()  # 沒有勾的那幾列的資料夾還沒看
         else:
-            self._tell_no_way(error)
+            self._problem = error
         self._write()
+        self._tell()
         self.refresh()
 
     def _finish(self, report: ExportReport, shown: Mapping[ExportScore, str]):
-        """都寫好了；寫的那一刻又有同名的，說實際存成什麼"""
+        """都寫好了：說資料夾裡一共幾份，連同之前寫好、這次接著寫的；寫的那一刻又有同名的，說實際存成什麼"""
         others = [name for score, name in report.written.items() if name != shown[score]]
-        words = beside(phrase("export.done", count=len(report.written)), phrase("export.done.other", name=others[0]) if others else "")
+        words = beside(phrase("export.done", count=len(self._written)), phrase("export.done.other", name=others[0]) if others else "")
         self._untold = words, os.path.join(self._folder, self._list.folder) if self._list.folder else self._folder
         is_here = self.isVisible()
         self.reset()
@@ -427,23 +464,28 @@ class ExportPage(QWidget):
             self.reset()
 
     def _tell(self):
-        """人在別頁時說寫到第幾份；有沒寫好的，人在哪一頁都說幾份、為什麼"""
+        """人在別頁時說寫到第幾份；資料夾用不了、有沒寫好的，人在哪一頁都說為什麼，解決了就收走"""
         see = () if self.isVisible() else ((phrase("export.see"), self.returned.emit),)
         self._window.set_notice(_ASIDE, Notice(
             phrase("export.writing.aside", title=self._name, done=self._count, total=len(self._wanted)),
             (*see, (phrase("export.stop"), self._stop_writing)),
         ) if see and self.is_busy else None)
-        if self._left():
-            self._window.set_notice(_FAILED, Notice(self._left_words(), see, urgent=True))
+        words = self._no_way_words() if self._problem else self._left_words() if self._left() else None
+        self._window.set_notice(_FAILED, Notice(words, see, urgent=True) if words else None)
+
+    def _no_way_words(self) -> Phrase:
+        """選的資料夾為什麼用不了"""
+        error = self._problem
+        return phrase("export.no_way", why=failure_words(error.failure, self._folder_name) if isinstance(error, FolderProblem) else str(error))
 
     def _left_words(self) -> Phrase:
         """幾份寫好了、幾份沒有，為什麼；原因不只一種時寫在清單上"""
         report, left = self._report, len(self._left())
         failures = {failure.why: failure for failure in (*report.failed.values(), *filter(None, [report.halted]))}
         why = failure_words(next(iter(failures.values())), self._folder_name) if len(failures) == 1 else phrase("export.why.several")
-        if not report.written:
+        if not self._written:
             return phrase("export.none", title=self._name, why=why)
-        return phrase("export.partly", title=self._name, done=len(report.written), left=left, why=why)
+        return phrase("export.partly", title=self._name, done=len(self._written), left=left, why=why)
 
     # --- 停下來、離開、關視窗 ---
 
