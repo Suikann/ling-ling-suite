@@ -23,6 +23,7 @@ HuaXia 用戶端
   刪聲部會連帶刪掉它的分部、排人與樂譜，所以先以 assigned_parts 確認沒排人、以 configured_parts 確認沒人在網頁上設定過；
   撤回先以 detach_divisi 把那次收進的分部改回獨立聲部，再以 parts_with_divisi 確認沒有分部才刪。收回刪檔前以 registered_paths 確認
   沒有任何樂譜登記還指著，曲目掛的公演以 piece_events、events_by_id 讀。
+- 每場演出一個曲目資料夾（folder、create_folder、rename_folder、put_in_folder）也以使用者身分經 REST 讀寫，不經發譜函式。
 請求會卡住呼叫的執行緒，要在背景執行緒呼叫。
 
 使用範例：
@@ -205,6 +206,19 @@ class HuaXiaEvent(NamedTuple):
     ends_at: datetime.datetime
     kinds: Tuple[str, ...]
     location: str
+
+
+class HuaXiaFolder(NamedTuple):
+    """HuaXia 的一個曲目資料夾（piece_folders 的一列）與裡面的曲目
+
+    Attributes:
+        id: 編號
+        name: 名稱
+        items: 曲目編號 → 排第幾（piece_folder_items.sort）
+    """
+    id: str
+    name: str
+    items: Dict[str, int]
 
 
 def lingling_storage_path(piece_id: str, sha256: str, slot: str) -> str:
@@ -702,6 +716,103 @@ class HuaXiaClient:
             return {row["file_path"] for row in rows}
         except (KeyError, TypeError) as e:
             raise HuaXiaError(HuaXiaErrorKind.REJECTED, f"unexpected scores: {e}") from e
+
+    # --- 曲目資料夾 ---
+
+    def folder(self, access_token: str, folder_id: str) -> Optional[HuaXiaFolder]:
+        """一個曲目資料夾與裡面的曲目；已經沒有時為 None
+
+        Raises:
+            HuaXiaError: 連不上或讀取失敗
+        """
+        rows = self.select("piece_folders", access_token, "id,name", id=folder_id)
+        items = self.select_all(
+            "piece_folder_items", access_token, "piece_id,sort", filters={"folder_id": f"eq.{folder_id}"}, order="piece_id.asc",
+        ) if rows else []
+        try:
+            return HuaXiaFolder(
+                rows[0]["id"], rows[0]["name"], {item["piece_id"]: int(item.get("sort") or 0) for item in items},
+            ) if rows else None
+        except (KeyError, TypeError, ValueError) as e:
+            raise HuaXiaError(HuaXiaErrorKind.REJECTED, f"unexpected folder: {e}") from e
+
+    def create_folder(self, access_token: str, folder_id: str, name: str, sort: int) -> None:
+        """建一個曲目資料夾，編號由泠靈先產生；這個編號已經有了（上次回應沒收到）就沿用，不會多一個
+
+        Args:
+            access_token: 使用者的 access token
+            folder_id: 編號
+            name: 名稱，不能空白
+            sort: 在全部資料夾裡的先後
+
+        Raises:
+            HuaXiaError: 連不上、不是幹部（42501）或新增失敗
+        """
+        self._call(
+            "POST", "/rest/v1/piece_folders", access_token, params={"on_conflict": "id"},
+            json=[{"id": folder_id, "name": name, "sort": sort}], headers={"Prefer": "resolution=ignore-duplicates"},
+        )
+
+    def rename_folder(self, access_token: str, folder_id: str, name: str) -> bool:
+        """改資料夾的名稱
+
+        Returns:
+            改到了；已經沒有這個資料夾，或沒有權限（HuaXia 不報錯）時為 False
+
+        Raises:
+            HuaXiaError: 連不上或修改失敗
+        """
+        return bool(self._write_ids("PATCH", "piece_folders", access_token, [folder_id], body={"name": name}))
+
+    def put_in_folder(self, access_token: str, folder_id: str, places: Dict[str, int]) -> None:
+        """把曲目放進資料夾、排好先後，全成或全不成；已經在裡面的只換先後，別的曲目不動
+
+        Args:
+            access_token: 使用者的 access token
+            folder_id: 哪個資料夾
+            places: 曲目編號 → 排第幾（piece_folder_items.sort）
+
+        Raises:
+            HuaXiaError: 連不上、不是幹部（42501）、資料夾或曲目已經不在（23503）
+        """
+        self._call(
+            "POST", "/rest/v1/piece_folder_items", access_token, params={"on_conflict": "folder_id,piece_id"},
+            json=[{"folder_id": folder_id, "piece_id": piece_id, "sort": sort} for piece_id, sort in places.items()],
+            headers={"Prefer": "resolution=merge-duplicates"},
+        )
+
+    def existing_pieces(self, access_token: str, piece_ids: List[str]) -> Set[str]:
+        """這幾首裡 HuaXia 上有的，封存的也算
+
+        Raises:
+            HuaXiaError: 連不上或讀取失敗
+        """
+        rows = self.select_all("pieces", access_token, "id", within=("id", list(piece_ids)))
+        try:
+            return {row["id"] for row in rows}
+        except (KeyError, TypeError) as e:
+            raise HuaXiaError(HuaXiaErrorKind.REJECTED, f"unexpected pieces: {e}") from e
+
+    def assigned_people(self, access_token: str, part_ids: List[str]) -> Dict[str, Set[str]]:
+        """這幾個聲部（連同分部）各排了誰：聲部編號 → 每個人的代號，只拿來數有幾個人；沒排人的不在裡面
+
+        還沒加入網站的人以名字認，只留在記憶體，不要寫下來（ADR 0010）。
+
+        Raises:
+            HuaXiaError: 連不上或讀取失敗
+        """
+        rows = self.select_all(
+            "part_assignments", access_token, "id,part_id,user_id,ringer_id,guest_name", within=("part_id", list(part_ids)),
+        )
+        people: Dict[str, Set[str]] = {}
+        try:
+            for row in rows:
+                people.setdefault(row["part_id"], set()).add(
+                    row.get("user_id") or row.get("ringer_id") or f"guest {row.get('guest_name')}",
+                )
+        except (KeyError, TypeError) as e:
+            raise HuaXiaError(HuaXiaErrorKind.REJECTED, f"unexpected part assignments: {e}") from e
+        return people
 
     # --- Storage ---
 

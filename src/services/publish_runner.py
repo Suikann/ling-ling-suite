@@ -34,7 +34,7 @@ import os
 import uuid
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_errors import CatalogError
 from core.constants import HUAXIA_PART_FIELDS, TEMP_DIR
@@ -47,10 +47,10 @@ from services.compression_service import CompressionService
 from services.file_service import FileService
 from services.huaxia_auth_service import HuaXiaAuthService
 from services.huaxia_client import (
-    PUBLISH_INTERFACE_VERSION, HuaXiaError, HuaXiaEvent, HuaXiaScore, lingling_storage_folder,
+    PUBLISH_INTERFACE_VERSION, HuaXiaError, HuaXiaErrorKind, HuaXiaEvent, HuaXiaPart, HuaXiaScore, lingling_storage_folder,
 )
 from services.orphan_cleanup import OrphanCleanup, clear_orphans, delete_unregistered
-from services.publish_service import GroupPublish, PartCreate, PublishReadiness, recheck
+from services.publish_service import GroupPublish, PartCreate, PartUpdate, PublishReadiness, recheck
 from services.recall_reminder import RecallReminder
 
 # 第 1 段同時傳幾份
@@ -198,7 +198,7 @@ class PublishSnapshot:
     """按下「發譜」那一刻的內容（PublishRunner.start）
 
     Attributes:
-        folder: 暫存資料夾裡這次的子資料夾（本機檔的複本）
+        folder: 暫存資料夾裡這次的子資料夾（本機檔的複本）；沒有複本（譜庫的譜檔寫好就不再改）時為空字串
         groups: 各群組，依專案中的順序
         compressed: 要傳的壓縮檔（在暫存資料夾裡，發譜結束時丟掉）
         operator: 操作者的 Discord 名稱
@@ -221,6 +221,8 @@ class GroupOutcome:
         result: 發譜函式的輸出（新建的聲部、登記與撤掉的樂譜、新掛的場次）；沒切換時為空
         uploaded: 這次傳上去、這個群組要用的 Storage 路徑
         deleted: 清舊檔刪掉的 Storage 路徑
+        error: 沒發成的錯誤：HuaXiaError，或本機的檔讀不到的 OSError；取消的為 None
+        is_unsure: 切換送出去了、回應沒有回來：HuaXia 可能做了
     """
     snapshot: GroupSnapshot
     failure: Optional[GroupFailure] = None
@@ -229,6 +231,8 @@ class GroupOutcome:
     result: Dict[str, Any] = field(default_factory=dict)
     uploaded: List[str] = field(default_factory=list)
     deleted: List[str] = field(default_factory=list)
+    error: Optional[Exception] = None
+    is_unsure: bool = False
 
     @property
     def published(self) -> bool:
@@ -313,7 +317,7 @@ class PublishRunner:
     """三段式發譜：開始前的重查與快照（start），背景的傳檔、切換、清舊檔與發譜紀錄（run）"""
 
     def __init__(
-        self, auth: HuaXiaAuthService, file_service: FileService, compressor: CompressionService,
+        self, auth: HuaXiaAuthService, file_service: FileService, compressor: Optional[CompressionService] = None,
         log: Optional[ActivityLog] = None, temp_dir: str = TEMP_DIR, workers: int = UPLOAD_WORKERS,
         reminder: Optional[RecallReminder] = None,
     ):
@@ -321,7 +325,7 @@ class PublishRunner:
         Args:
             auth: HuaXia 登入服務（全程式一份）；請求經它的用戶端送出
             file_service: 複製、讀取與刪掉快照
-            compressor: 產生預覽裡那些壓縮檔的壓縮服務；發譜結束時經它丟掉
+            compressor: 產生預覽裡那些壓縮檔的壓縮服務；發譜結束時經它丟掉。沒有壓縮檔要傳時可以省略
             log: 紀錄檔；省略時不寫
             temp_dir: 暫存資料夾，快照寫在它底下這次的子資料夾（下次啟動時清掉殘檔）
             workers: 第 1 段同時傳幾份
@@ -368,7 +372,8 @@ class PublishRunner:
 
     def discard(self, snapshot: PublishSnapshot) -> None:
         """丟掉快照：這次的複本與要傳的壓縮檔（run 結束時已經做過）"""
-        self._files.discard_directory(snapshot.folder)
+        if snapshot.folder:
+            self._files.discard_directory(snapshot.folder)
         for path in snapshot.compressed:
             self._compressor.discard_output(path)
 
@@ -413,9 +418,9 @@ class PublishRunner:
             mine = [path for path in uploaded if path in group.paths]
             broken = next((failed[path] for path in sorted(group.paths) if path in failed), None)
             if cancelled or broken is not None:
-                failure = GroupFailure.CANCELLED if broken is None else GroupFailure.UPLOAD
-                outcomes.append(GroupOutcome(group, failure, detail=broken or "", uploaded=mine))
-                steps.step(PublishEvent.SKIPPED, group.name, detail=broken or "")
+                failure, detail = GroupFailure.CANCELLED if broken is None else GroupFailure.UPLOAD, _words(broken) if broken else ""
+                outcomes.append(GroupOutcome(group, failure, detail=detail, uploaded=mine, error=broken))
+                steps.step(PublishEvent.SKIPPED, group.name, detail=detail)
                 continue
             outcomes.append(self._switch(group, mine, steps))
             cancelled = should_cancel()
@@ -485,7 +490,7 @@ class PublishRunner:
 
     def _upload(
         self, uploads: List[Tuple[GroupSnapshot, SnapshotFile]], should_cancel: Callable[[], bool], steps: _Steps,
-    ) -> Tuple[List[str], Dict[str, str]]:
+    ) -> Tuple[List[str], Dict[str, Exception]]:
         """第 1 段：Storage 已有的跳過，其餘同時傳 workers 份；要求取消後還沒開始傳的不傳
 
         Returns:
@@ -504,15 +509,15 @@ class PublishRunner:
             else:
                 todo.append((group, file))
         uploaded: List[str] = []
-        failed: Dict[str, str] = {}
+        failed: Dict[str, Exception] = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=self._workers) as pool:
             futures = {pool.submit(self._upload_one, file, should_cancel): (group, file) for group, file in todo}
             for future in concurrent.futures.as_completed(futures):
                 group, file = futures[future]
                 sent, error = future.result()
-                if error:
+                if error is not None:
                     failed[file.storage_path] = error
-                    steps.step(PublishEvent.UPLOAD_FAILED, group.name, file.name, error)
+                    steps.step(PublishEvent.UPLOAD_FAILED, group.name, file.name, _words(error))
                 elif sent is None:
                     continue
                 else:
@@ -522,27 +527,33 @@ class PublishRunner:
         sent = set(uploaded)
         return [file.storage_path for _, file in todo if file.storage_path in sent], failed
 
-    def _upload_one(self, file: SnapshotFile, should_cancel: Callable[[], bool]) -> Tuple[Optional[bool], str]:
+    def _upload_one(self, file: SnapshotFile, should_cancel: Callable[[], bool]) -> Tuple[Optional[bool], Optional[Exception]]:
         """傳一份檔（在傳檔的執行緒呼叫）
 
         Returns:
-            （傳上去了為 True、已經有了為 False、取消了沒傳為 None，失敗的原因；沒失敗時為空字串）
+            （傳上去了為 True、已經有了為 False、取消了沒傳為 None，失敗的原因；沒失敗時為 None）
         """
         if should_cancel():
-            return None, ""
+            return None, None
         try:
-            return self._client.upload(self._auth.access_token(), file.storage_path, self._files.read_bytes(file.copy)), ""
+            return self._client.upload(self._auth.access_token(), file.storage_path, self._files.read_bytes(file.copy)), None
         except (HuaXiaError, OSError) as e:
-            return None, str(e) or type(e).__name__
+            return None, e
 
     def _switch(self, group: GroupSnapshot, uploaded: List[str], steps: _Steps) -> GroupOutcome:
         """第 2 段的一個群組：呼叫一次發譜函式"""
+        is_out = False
         try:
-            result = self._client.publish(self._auth.access_token(), group.payload())
+            token = self._auth.access_token()
+            is_out = True
+            result = self._client.publish(token, group.payload())
         except HuaXiaError as e:
             detail = e.detail or str(e)
             steps.step(PublishEvent.SWITCH_FAILED, group.name, detail=detail)
-            return GroupOutcome(group, GroupFailure.SWITCH, e.code, detail, uploaded=uploaded)
+            is_unsure = is_out and (e.kind is HuaXiaErrorKind.UNREACHABLE or (e.status or 0) >= 500)
+            return GroupOutcome(
+                group, GroupFailure.SWITCH, e.code, detail, uploaded=uploaded, error=e, is_unsure=is_unsure,
+            )
         steps.step(PublishEvent.SWITCHED, group.name)
         return GroupOutcome(group, result=result, uploaded=uploaded)
 
@@ -627,15 +638,27 @@ def _new_piece(plan: GroupPublish) -> Optional[Dict[str, Any]]:
     }
 
 
-def _updates(plan: GroupPublish) -> List[Dict[str, Any]]:
-    """要覆寫的聲部：id、HuaXia 的名稱與改的欄位各自的［原值，新值］
+def _words(error: Exception) -> str:
+    """沒傳上去的原因"""
+    return str(error) or type(error).__name__
 
-    原值取自預覽讀到的 HuaXia 聲部；只改順序的也可能是只在 HuaXia 的聲部。
-    """
+
+def _updates(plan: GroupPublish) -> List[Dict[str, Any]]:
+    """要覆寫的聲部（update_entries）；只改順序的也可能是只在 HuaXia 的聲部"""
     parts = {row.part.id: row.part for row in plan.voices.rows if row.part is not None}
     parts.update((part.id, part) for part in plan.voices.huaxia_only)
+    return update_entries(plan.voices.updates, parts)
+
+
+def update_entries(changes: Sequence[PartUpdate], parts: Mapping[str, HuaXiaPart]) -> List[Dict[str, Any]]:
+    """要覆寫的聲部：id、HuaXia 的名稱與改的欄位各自的［原值，新值］
+
+    Args:
+        changes: 要覆寫什麼
+        parts: 聲部編號 → 發譜前讀到的 HuaXia 聲部，原值取自它
+    """
     updates = []
-    for update in plan.voices.updates:
+    for update in changes:
         entry: Dict[str, Any] = {"id": update.part_id, "name": update.name}
         before = parts.get(update.part_id)
         for name in HUAXIA_PART_FIELDS:

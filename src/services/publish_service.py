@@ -31,7 +31,7 @@ import itertools
 import uuid
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import Any, Collection, Dict, FrozenSet, List, NamedTuple, Optional, Set, Tuple, Union
+from typing import Any, Collection, Dict, FrozenSet, List, NamedTuple, Optional, Protocol, Sequence, Set, Tuple, Union
 
 from core.constants import CONCERT_KIND, OTHER_SECTION, CompressionStatus, OrchestraType
 from core.models import CatalogChange, Group, Headcount, HuaXiaLink, Project
@@ -240,6 +240,22 @@ class PartUpdate(NamedTuple):
         return self.needed is not None or self.section is not None
 
 
+class ListedVoice(Protocol):
+    """樂器表的一列，照樂器表重排時要看的（VoiceRow 就是）"""
+
+    @property
+    def voice(self) -> str:
+        """泠靈的聲部名稱"""
+
+    @property
+    def part(self) -> Optional[HuaXiaPart]:
+        """對到的 HuaXia 聲部；沒對上時為 None"""
+
+    @property
+    def create(self) -> bool:
+        """這次在 HuaXia 新建"""
+
+
 # 發譜後 HuaXia 曲目上的一個聲部（不含分部）：現有的（HuaXiaPart）或這次新建的（PartCreate），照樂器表重排時用
 OrderedPart = Union[HuaXiaPart, PartCreate]
 
@@ -346,9 +362,9 @@ def plan_voices(
     要新建的聲部可以把勾選的 HuaXia 聲部收成分部（decisions.absorb）：只收沒有所屬聲部、本身沒有分部、沒配給要發的
     聲部的；收了的不算沒對到的聲部，這次不發的聲部也不配它們。被收的聲部上泠靈發的樂譜同一次撤掉，有別人放的
     樂譜時這個群組還不能發。
-    發譜後的聲部（不含分部，扣掉這次收成分部的）照樂器表重排（_instrument_order）；和不重排（現有聲部的順序不動、
+    發譜後的聲部（不含分部，扣掉這次收成分部的）照樂器表重排（instrument_order）；和不重排（現有聲部的順序不動、
     新建的接在全部聲部最大的 sort 之後）的不同，或有現有聲部的 sort 同值（HuaXia 網頁上同值的先後不固定），
-    譜務也沒取消（decisions.keep_order）時，依重排後的位置排 sort（_resorted），只送有變的現有聲部；分部的 sort
+    譜務也沒取消（decisions.keep_order）時，依重排後的位置排 sort（resorted），只送有變的現有聲部；分部的 sort
     一律不寫。
 
     Args:
@@ -470,18 +486,18 @@ def plan_voices(
             absorb_others.append((part, [score for score in part_scores if not score.lingling]))
     existing = [part for part in parts if part.id not in absorbed]
     unordered: List[OrderedPart] = existing + creates
-    arranged = _instrument_order(unordered, voice_rows)
+    arranged = instrument_order(unordered, voice_rows)
     reorderable = arranged != unordered or len({part.sort for part in existing}) < len(existing)
     reorder = reorderable and not decisions.keep_order
     if reorder:
-        creates, updates = _resorted(arranged, updates)
+        creates, updates = resorted(arranged, updates)
     return VoicePlan(
         voice_rows, unpaired, conflicts, undecided, unfilled, creates, updates, divisi, absorb_replaces, absorb_others,
         divisi_named, [item.name for item in (arranged if reorder else unordered)], reorderable, reorder,
     )
 
 
-def _instrument_order(unordered: List[OrderedPart], rows: List[VoiceRow]) -> List[OrderedPart]:
+def instrument_order(unordered: List[OrderedPart], rows: Sequence[ListedVoice]) -> List[OrderedPart]:
     """照樂器表重排後這首曲目的聲部（不含分部）
 
     配到 HuaXia 聲部的列（含這次不發的）與這次新建的照樂器表的順序；只在 HuaXia 的聲部緊接在它在 HuaXia 上的前一個
@@ -519,11 +535,11 @@ def _instrument_order(unordered: List[OrderedPart], rows: List[VoiceRow]) -> Lis
     return arranged
 
 
-def _resorted(arranged: List[OrderedPart], updates: List[PartUpdate]) -> Tuple[List[PartCreate], List[PartUpdate]]:
+def resorted(arranged: List[OrderedPart], updates: List[PartUpdate]) -> Tuple[List[PartCreate], List[PartUpdate]]:
     """依重排後的位置（從 1 起算）排 sort：新建的聲部帶它的位置，sort 有變的現有聲部併進要覆寫的（沒有就加一項）
 
     Args:
-        arranged: 重排後的聲部（_instrument_order）
+        arranged: 重排後的聲部（instrument_order）
         updates: 要覆寫人數與聲部組的聲部
 
     Returns:

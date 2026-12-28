@@ -133,6 +133,7 @@ class PublishRecord:
         events: 掛上的場次（含結束時間）
         failure: 沒發成時的段與原因（stage、code、detail）；發成了為 None
         parts_deleted: 撤回刪掉的聲部
+        concert_id: 哪一場發的（場次的編號）；從專案檔發的空白。這時 group_id 是演出紀錄的編號
         publish_id: 發譜編號（讀回時才有；寫入時由譜庫服務填）
         time: 寫入時間（讀回時才有）
         operator: 操作者的 Discord 名稱（讀回時才有）
@@ -153,6 +154,7 @@ class PublishRecord:
     events: List[EventEntry] = field(default_factory=list)
     failure: Optional[FailureEntry] = None
     parts_deleted: List[Dict[str, Any]] = field(default_factory=list)
+    concert_id: str = ""
     publish_id: str = ""
     time: str = ""
     operator: str = ""
@@ -161,7 +163,7 @@ class PublishRecord:
         """寫進工作表的各欄（欄位名稱見 SHEET_HEADERS；不含 id、publish_id、time、operator）"""
         cells = {
             "action": self.action.value, "group_id": self.group_id, "group": self.group, "piece_id": self.piece_id,
-            "piece_title": self.piece_title,
+            "piece_title": self.piece_title, "concert_id": self.concert_id,
         }
         for name in _JSON_FIELDS:
             value = getattr(self, name)
@@ -179,7 +181,7 @@ class PublishRecord:
         return cls(
             action, group_id=cells.get("group_id", ""), group=cells.get("group", ""),
             piece_id=cells.get("piece_id", ""), piece_title=cells.get("piece_title", ""),
-            publish_id=cells.get("publish_id", ""), time=cells.get("time", ""), operator=cells.get("operator", ""),
+            concert_id=cells.get("concert_id", ""), publish_id=cells.get("publish_id", ""), time=cells.get("time", ""), operator=cells.get("operator", ""),
             **decoded,
         )
 

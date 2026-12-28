@@ -12,6 +12,9 @@
   寫在 _READ_POLICIES。一次最多回傳 max_rows 列（同 Supabase 的 max_rows，預設 1000），多的要分頁讀。
   撤回與收回用的刪除（DELETE，要有篩選）只有幹部刪得到 scores 與 piece_parts，刪聲部連帶刪掉它的排人與樂譜。
   撤回取消歸分部用的修改（PATCH，要有篩選）只有幹部改得到 piece_parts，其他人改不到任何列、不報錯。
+- 曲目資料夾（piece_folders、piece_folder_items，欄位照 HuaXia 的 schema）：社內成員讀得到，只有幹部新增與修改得到。新增（POST）
+  可以帶 on_conflict 與 Prefer 的 resolution：merge-duplicates 改掉已有的那一列，ignore-duplicates 不動它，都沒有時
+  重複的回 409、23505。add_folder、put_in_folder 扮演幹部在網頁上建資料夾、放進別的曲目，remove_piece、remove_folder 是刪掉。
 - 排人（part_assignments，欄位照 HuaXia 的 schema：id、part_id、user_id 或 ringer_id）：以 assign 加入，
   讀取權限簡化成 is_insider（不實作 in_part）。聲部的小老師與備註以 configure_part 設定；練習回報（practice_reports）
   以 add_practice_report 加入，讀取權限照 can_see_report 簡化成自己的與 is_staff，刪聲部時它的 part_id 設成 null。
@@ -134,9 +137,12 @@ class FakeHuaXia:
         self.tables: Dict[str, List[Dict[str, Any]]] = {
             "profiles": [], "user_roles": [], "pieces": [], "piece_parts": [], "scores": [], "semesters": [],
             "events": [], "event_pieces": [], "part_assignments": [], "practice_reports": [],
+            "piece_folders": [], "piece_folder_items": [],
         }
         # Storage bucket scores 裡的檔：路徑對應內容
         self.objects: Dict[str, bytes] = {}
+        # 又傳了一次已經有的檔
+        self.repeated_uploads: List[str] = []
         self.functions: Dict[str, Callable[[Optional[str], dict], Any]] = {"is_officer": self._is_officer}
         # Discord 帳號名稱對應 HuaXia 的使用者 ID；使用者 ID 對應 auth.users 的那筆
         self._identities: Dict[str, str] = {}
@@ -149,8 +155,11 @@ class FakeHuaXia:
         self._refresh_tokens: Dict[str, List[Any]] = {}
         self._access_tokens: Dict[str, Tuple[str, str]] = {}
         self._refresh_gate: Optional[threading.Event] = None
-        # 排定斷線的請求：[方法, 路徑, 還要放過幾個, 還要斷幾個]
+        # 排定斷線的請求：[方法, 路徑, 還要放過幾個, 還要斷幾個, HuaXia 收到了沒有]
         self._drops: List[List[Any]] = []
+        # 某個路徑的下一個請求之前、之後做的事
+        self._beforehand: List[Tuple[str, Callable[[], Any]]] = []
+        self._afterwards: List[Tuple[str, Callable[[], Any]]] = []
         # 切換會失敗的曲目編號對應（HTTP 狀態碼，錯誤代碼）
         self._switch_failures: Dict[str, Tuple[int, str]] = {}
         # Storage 刪不掉的路徑（同 RLS 擋下：照樣回 200，只是不在刪掉的清單裡）
@@ -325,9 +334,46 @@ class FakeHuaXia:
         with self._lock:
             assignment_id = str(uuid.uuid4())
             self._insert("part_assignments", {
-                "id": assignment_id, "part_id": part_id, "user_id": user_id, "ringer_id": ringer_id,
+                "id": assignment_id, "part_id": part_id, "user_id": user_id, "ringer_id": ringer_id, "guest_name": None,
             })
             return assignment_id
+
+    def add_folder(self, name: str, sort: int = 0, folder_id: str = "") -> str:
+        """幹部在網頁上建一個曲目資料夾，回傳編號"""
+        with self._lock:
+            folder = {**_NEW_ROWS["piece_folders"](), "name": name, "sort": sort}
+            folder["id"] = folder_id or folder["id"]
+            self.tables["piece_folders"].append(folder)
+            return folder["id"]
+
+    def put_in_folder(self, folder_id: str, piece_id: str, sort: int = 0) -> None:
+        """幹部在網頁上把一首放進資料夾"""
+        with self._lock:
+            self.tables["piece_folder_items"].append({"folder_id": folder_id, "piece_id": piece_id, "sort": sort})
+
+    def folder(self, name: str) -> List[str]:
+        """叫這個名稱的資料夾裡有哪幾首（曲名），照 sort 排；沒有或有兩個同名的時 AssertionError"""
+        with self._lock:
+            found = [row["id"] for row in self.tables["piece_folders"] if row["name"] == name]
+            assert len(found) == 1, (name, [row["name"] for row in self.tables["piece_folders"]])
+            titles = {row["id"]: row["title"] for row in self.tables["pieces"]}
+            items = [row for row in self.tables["piece_folder_items"] if row["folder_id"] == found[0]]
+            return [titles[row["piece_id"]] for row in sorted(items, key=lambda row: row["sort"])]
+
+    def remove_piece(self, piece_id: str) -> None:
+        """幹部在網頁上刪掉一首，連同它的聲部、排人、樂譜登記、場次與資料夾裡的（on delete cascade）；Storage 的檔不動"""
+        with self._lock:
+            parts = {row["id"] for row in self.tables["piece_parts"] if row["piece_id"] == piece_id}
+            self.tables["part_assignments"] = [row for row in self.tables["part_assignments"] if row["part_id"] not in parts]
+            for table in ("piece_parts", "scores", "event_pieces", "piece_folder_items"):
+                self.tables[table] = [row for row in self.tables[table] if row["piece_id"] != piece_id]
+            self.tables["pieces"] = [row for row in self.tables["pieces"] if row["id"] != piece_id]
+
+    def remove_folder(self, folder_id: str) -> None:
+        """幹部在網頁上刪掉一個資料夾；曲目還在"""
+        with self._lock:
+            self.tables["piece_folder_items"] = [r for r in self.tables["piece_folder_items"] if r["folder_id"] != folder_id]
+            self.tables["piece_folders"] = [row for row in self.tables["piece_folders"] if row["id"] != folder_id]
 
     def put_object(self, path: str, content: bytes = b"pdf") -> None:
         """在 Storage 的 bucket scores 放一個檔"""
@@ -373,19 +419,40 @@ class FakeHuaXia:
         """之後的請求都連不上"""
         self.offline = True
 
-    def drop_requests(self, method: str, path: str, skip: int = 0, times: int = 1) -> None:
-        """排定斷線：方法相同、路徑是 path 或在它底下的請求，放過前 skip 個，接著 times 個連不上（丟 ConnectionError，
-        HuaXia 沒收到），之後的照常
+    def after(self, path: str, action: Callable[[], Any]) -> None:
+        """下一個這個路徑的請求做完、回應之前做一件事：別人剛好在這時候改了什麼，或這台電腦的磁碟剛好滿了
 
         Args:
-            method: HTTP 方法（GET、POST、DELETE…）
-            path: 路徑，例如 "/storage/v1/object/scores"（DELETE 是刪除，POST 它底下的是上傳）、
+            path: 路徑，同 drop_requests
+            action: 做什麼
+        """
+        self._afterwards.append((path.rstrip("/"), action))
+
+    def before(self, path: str, action: Callable[[], Any]) -> None:
+        """下一個這個路徑的請求收到之前做一件事；參數同 after"""
+        self._beforehand.append((path.rstrip("/"), action))
+
+    def _do_once(self, planned: List[Tuple[str, Callable[[], Any]]], path: str) -> None:
+        """做一次排好的事"""
+        found = next((each for each in planned if path == each[0] or path.startswith(each[0] + "/")), None)
+        if found is not None:
+            planned.remove(found)
+            found[1]()
+
+    def drop_requests(self, method: str, path: str, skip: int = 0, times: int = 1, applied: bool = False) -> None:
+        """排定斷線：方法相同、路徑是 path 或在它底下的請求，放過前 skip 個，接著 times 個連不上（丟 ConnectionError），
+        之後的照常
+
+        Args:
+            method: HTTP 方法（GET、POST、DELETE…）；"*" 是每一種
+            path: 路徑，空字串是全部，例如 "/storage/v1/object/scores"（DELETE 是刪除，POST 它底下的是上傳）、
                 "/rest/v1/rpc/lingling_publish"（切換）
             skip: 先放過幾個
             times: 斷幾個
+            applied: HuaXia 收到、也做了，只是回應沒有回來；預設是沒收到
         """
         with self._lock:
-            self._drops.append([method.upper(), path.rstrip("/"), skip, times])
+            self._drops.append([method.upper(), path.rstrip("/"), skip, times, applied])
 
     def fail_switch(self, piece_id: str, status: int = 404, code: str = "PT404") -> None:
         """之後這首曲目的切換（發譜函式）都失敗，丟出這個錯誤代碼，資料表不變（例如幹部剛在網頁上刪了聲部）"""
@@ -466,28 +533,33 @@ class FakeHuaXia:
         with self._lock:
             self.requests.append(record)
             dropped = self._dropped(record)
+            if dropped and dropped[4] and not self.offline:
+                self._route(record)
         if self.offline or dropped:
             raise requests.ConnectionError("Failed to establish a new connection")
         if not record["headers"].get("apikey"):
             return _Response(401, {"message": "No API key found in request"})
         if record["path"] == "/auth/v1/token" and query.get("grant_type") == "refresh_token" and self._refresh_gate:
             self._refresh_gate.wait(10)
+        self._do_once(self._beforehand, record["path"])
         with self._lock:
-            return self._route(record)
+            response = self._route(record)
+        self._do_once(self._afterwards, record["path"])
+        return response
 
-    def _dropped(self, record: Dict[str, Any]) -> bool:
-        """這個請求是不是排定要斷線的（drop_requests）；是的話用掉一次"""
+    def _dropped(self, record: Dict[str, Any]) -> Optional[List[Any]]:
+        """這個請求排定要斷線的那一項（drop_requests），用掉一次；沒有排定時為 None"""
         for drop in self._drops:
-            method, path, skip, times = drop
+            method, path, skip, times, _applied = drop
             under = record["path"] == path or record["path"].startswith(path + "/")
-            if record["method"] != method or not under or times <= 0:
+            if method not in ("*", record["method"]) or not under or times <= 0:
                 continue
             if skip > 0:
                 drop[2] -= 1
-                return False
+                return None
             drop[3] -= 1
-            return True
-        return False
+            return drop
+        return None
 
     def _route(self, record: Dict[str, Any]) -> _Response:
         """依路徑分派到 Auth、rpc 或 PostgREST"""
@@ -790,6 +862,8 @@ class FakeHuaXia:
             return self._delete(table, record)
         if record["method"] == "PATCH":
             return self._patch(table, record)
+        if record["method"] == "POST" and table in _INSERT_TABLES:
+            return self._post(table, record)
         if record["method"] != "GET":
             return _Response(405, {"message": "Method not supported by the fake"})
         caller = self._caller(record)
@@ -804,7 +878,7 @@ class FakeHuaXia:
         ]
         for column in reversed([c for c in order.split(",") if c]):
             name, _, direction = column.partition(".")
-            rows.sort(key=lambda row: str(row.get(name)), reverse=direction == "desc")
+            rows.sort(key=lambda row: (row.get(name) is None, "" if row.get(name) is None else row[name]), reverse=direction == "desc")
         rows = rows[offset:offset + limit]
         if columns != ["*"]:
             rows = [{c: row.get(c) for c in columns} for row in rows]
@@ -833,6 +907,44 @@ class FakeHuaXia:
         if "return=representation" not in record["headers"].get("Prefer", ""):
             return _Response(204)
         return _Response(200, [row if columns == ["*"] else {c: row.get(c) for c in columns} for row in changed])
+
+    def _post(self, table: str, record: Dict[str, Any]) -> _Response:
+        """POST /rest/v1/<table>：新增本體的一列或好幾列，全成或全不成；照 HuaXia 的 RLS 只有幹部新增得到（42501）。
+        指到的資料夾、曲目不在時 23503，已經有的照 Prefer 的 resolution"""
+        prefer, params = record["headers"].get("Prefer", ""), record["params"]
+        given = record["json"] if isinstance(record["json"], list) else [record["json"] or {}]
+        if not self._is_officer(self._caller(record), {}):
+            return _Response(403, {"code": "42501", "message": f'new row violates row-level security policy for table "{table}"'})
+        keys = _INSERT_TABLES[table]
+        if "resolution=" in prefer:
+            assert params.get("on_conflict", ",".join(keys)) == ",".join(keys), params
+        before, written = copy.deepcopy(self.tables), []
+        for row in given:
+            known = next((each for each in self.tables[table] if all(each[key] == row.get(key) for key in keys)), None)
+            if known is not None and "resolution=merge-duplicates" in prefer:
+                known.update(row)
+                written.append(known)
+                continue
+            if known is not None and "resolution=ignore-duplicates" in prefer:
+                continue
+            problem = (
+                (409, "23505", "duplicate key value") if known is not None else
+                (400, "23514", "name") if table == "piece_folders" and not (row.get("name") or "").strip() else
+                (409, "23503", "foreign key") if any(
+                    not any(each["id"] == row.get(column) for each in self.tables[parent])
+                    for column, parent in _PARENTS.get(table, ())
+                ) else None
+            )
+            if problem is not None:
+                self.tables = before
+                return _Response(problem[0], {"code": problem[1], "message": problem[2]})
+            new = {**_NEW_ROWS[table](), **row}
+            self.tables[table].append(new)
+            written.append(new)
+        if "return=representation" not in prefer:
+            return _Response(201)
+        columns = [c.strip() for c in params.get("select", "*").split(",")]
+        return _Response(201, [row if columns == ["*"] else {c: row.get(c) for c in columns} for row in written])
 
     def _delete(self, table: str, record: Dict[str, Any]) -> _Response:
         """DELETE /rest/v1/<table>：刪掉符合篩選的列，照 HuaXia 的 RLS 只有幹部刪得到 scores 與 piece_parts
@@ -891,6 +1003,7 @@ class FakeHuaXia:
                 "message": "new row violates row-level security policy",
             })
         if name in self.objects:
+            self.repeated_uploads.append(name)
             return _Response(400, {"statusCode": "409", "error": "Duplicate", "message": "The resource already exists"})
         self.objects[name] = bytes(record["data"] or b"")
         return _Response(200, {"Key": f"scores/{name}", "Id": str(uuid.uuid4())})
@@ -1005,8 +1118,19 @@ def guess_section(name: str) -> Optional[str]:
 
 # 撤回與收回經 REST 刪除的資料表（HuaXia 的 RLS 讓幹部刪得到的：score_write、part_write）
 _DELETE_TABLES = frozenset({"scores", "piece_parts"})
-# 撤回經 REST 修改的資料表（取消歸分部；HuaXia 的 RLS 讓幹部改得到的：part_write）
-_UPDATE_TABLES = frozenset({"piece_parts"})
+# 經 REST 修改的資料表（撤回時取消歸分部、資料夾改名；HuaXia 的 RLS 讓幹部改得到的：part_write、pfolder_write）
+_UPDATE_TABLES = frozenset({"piece_parts", "piece_folders"})
+# 經 REST 新增的資料表 → 主鍵（HuaXia 的 RLS 讓幹部新增得到的：pfolder_write、pfitem_write）
+_INSERT_TABLES = {"piece_folders": ("id",), "piece_folder_items": ("folder_id", "piece_id")}
+# 欄 → 指到哪張資料表
+_PARENTS = {"piece_folder_items": (("folder_id", "piece_folders"), ("piece_id", "pieces"))}
+# 新增時沒給的欄
+_NEW_ROWS: Dict[str, Callable[[], Dict[str, Any]]] = {
+    "piece_folders": lambda: {
+        "id": str(uuid.uuid4()), "name": "", "sort": 0, "archived": False, "layouts": {}, "created_at": _now().isoformat(),
+    },
+    "piece_folder_items": lambda: {"sort": 0},
+}
 
 
 # HuaXia 的 is_insider() 認的身分組
@@ -1026,6 +1150,8 @@ _READ_POLICIES: Dict[str, Callable[[FakeHuaXia, Optional[str], Dict[str, Any]], 
         event["id"] == row["event_id"] and fake._can_see_event(caller, event) for event in fake.tables["events"]
     ),
     "part_assignments": lambda fake, caller, row: fake._is_insider(caller),
+    "piece_folders": lambda fake, caller, row: fake._is_insider(caller),
+    "piece_folder_items": lambda fake, caller, row: fake._is_insider(caller),
     # can_see_report 簡化：自己的與幹部、老師（is_staff）看得到
     "practice_reports": lambda fake, caller, row: row["user_id"] == caller or fake._is_staff(caller),
 }

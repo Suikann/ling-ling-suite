@@ -1,4 +1,6 @@
 > 複本。正本是 HuaXia 的 `docs/LINGLING.md`，取自 [Suikann/HuaXia 分支 recall-reminder 的 d4a0603](https://github.com/Suikann/HuaXia/blob/d4a06037337259d6eca3fe352d88a5d4d6d9dc64/docs/LINGLING.md)（發譜函式介面版本 3；每日提醒在公演結束後提醒收回，泠靈 #153；合併後以 HuaXia `main` 為準）。泠靈的 `services/huaxia_client.py` 頂端的常數與 `tests/fake_huaxia.py` 的發譜函式照這份實作，正本改了就同步這份、假 HuaXia 與 `tests/test_huaxia_publish.py`。
+>
+> **比正本多的**：〈曲目資料夾〉一節與 `part_assignments` 讀的欄位，是新視窗每場演出各放一份（規格 #155、ADR 0010）用到的，正本由 HuaXia #34 補上；欄位與權限照 HuaXia `main` 7418c3b 的 `supabase/schema.sql`。
 
 # 泠靈依賴說明
 
@@ -32,6 +34,19 @@
 | `event_pieces` | `event_id`、`piece_id` | 讀曲目已掛的場次；發譜時把曲目掛上勾選的場次。泠靈不從場次移除曲目 |
 
 讀取一律分頁（`offset`、`limit`），不依賴 Supabase 一次最多回傳幾列。
+
+## 曲目資料夾（`piece_folders`、`piece_folder_items`）
+
+每場演出一個資料夾，每一首在裡面各有自己的曲目。不經發譜函式，以幹部身分經 REST 讀寫；在一場的每一首都切換完之後才寫，寫不進去不影響發好的譜，下次發譜補上。
+
+| 資料表 | 欄位 | 泠靈的用法 |
+|---|---|---|
+| `piece_folders` | `id`、`name`、`sort` | 讀這一場的資料夾。沒有就新增：`id` 由泠靈的場次編號算出來，重送不會多一個（`on_conflict=id`、`Prefer: resolution=ignore-duplicates`）；`name` 是演出名稱；`sort` 同網頁新增資料夾的寫法（毫秒對 2147483647 取餘數）。演出改名時改 `name`（`PATCH`，比對回應有沒有改到）。不刪、不封存、不動 `layouts` |
+| `piece_folder_items` | `folder_id`、`piece_id`、`sort` | 讀這個資料夾裡有哪些曲目。放進去與換先後都是 `POST`，`on_conflict=folder_id,piece_id`、`Prefer: resolution=merge-duplicates`；`sort` 是演出順序，從 1 起算。只動泠靈發的曲目，人另外放進去的不動 |
+
+- 用到的權限是 `pfolder_read`、`pfitem_read`（社內成員）與 `pfolder_write`、`pfitem_write`（幹部）。
+- 新建的曲目 `pieces.id` 同樣由泠靈的編號算出來；發譜前以 `GET /rest/v1/pieces?id=in.(...)` 看在不在，封存的也算。
+- 排了幾個人：讀 `part_assignments` 的 `id`、`part_id`、`user_id`、`ringer_id`、`guest_name`，只數有幾個人，名字不寫進任何檔案。
 
 ## 分部（`piece_parts.parent_id`）
 
