@@ -38,6 +38,7 @@ class CompareBar(QFrame):
         super().__init__()
         self.setProperty("ground", "side")
         self._words = ShortText("", "strong")
+        self._words.setFixedHeight(look.LABEL_HEIGHT)  # 有沒有中文字，一行的高度不一樣：寫的換了，下一排的按鈕也不動
         self._switch = Switch(see, turned)
         self._no = PushButton(no, refused)
         self._yes = PushButton(yes, accepted, "main")
