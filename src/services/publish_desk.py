@@ -39,6 +39,7 @@ from services.publish_piece import Job, PieceSender, new_id
 from services.publish_runner import UPLOAD_WORKERS
 from services.publish_sheet import PublishSheet, SheetMaker, event_of, folder_of, piece_of, places_of
 from services.publish_there import ConcertThere, attach_event, place_concert, read_concert
+from services.rotate_desk import CannotTurn
 
 if TYPE_CHECKING:
     from services.catalog_core import CatalogCore
@@ -107,7 +108,7 @@ class PublishDesk:
             workers: 同時傳幾份
         """
         self._core, self._account, self._jobs = core, account, jobs
-        self._maker, self._sender = SheetMaker(core, files, size_limit), PieceSender(core, account, files, jobs, log, workers)
+        self._maker, self._sender = SheetMaker(core, size_limit), PieceSender(core, account, files, jobs, log, workers)
         self._lock = threading.Lock()              # 底下幾項
         self._listeners: List[Callable[[], None]] = []
         self._looking: Dict[str, bool] = {}        # 排著要讀的場次 → 人在等，發不了時要說原因
@@ -281,9 +282,12 @@ class PublishDesk:
             CatalogReadOnly: 這次不能改譜庫
             OSError: 寫不進這台電腦，什麼都沒做
         """
+        if self._run is not None:
+            return
+        self.settle_turns()
         concerts = self._core.view.concerts
         concert = concerts.concert(concert_id)
-        if self._run is not None or concert is None:
+        if concert is None:
             return
         if not concert.entry.name:
             raise Unnamed(concert_id)
@@ -298,6 +302,17 @@ class PublishDesk:
         job = Job(concert_id, concert.entry.name, new_id(), contents, deque(chosen), event_id, choices)
         self._jobs.run(Lane.PUBLISH, lambda: self._guarded(job, self._begin))
         self._tell()
+
+    def settle_turns(self) -> None:
+        """轉到一半的譜先存好，要發的才是人看到的樣子；轉不了的已經丟掉，看譜的那一邊會說，發的是原本那一份
+
+        Raises:
+            OSError: 寫不進這台電腦
+        """
+        try:
+            self._core.rotating.save()
+        except CannotTurn:
+            pass
 
     def go_on(self, concert_id: str) -> None:
         """接著發剩下的；行程與人數照上次選的。例外同 start"""

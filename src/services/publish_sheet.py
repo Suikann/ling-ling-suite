@@ -5,19 +5,18 @@
 只看這台電腦上的譜庫與最近讀到的華夏（services/publish_there.py），不連網。
 
 使用範例：
-    maker = SheetMaker(core, files, COMPRESS_SIZE_LIMIT)
+    maker = SheetMaker(core, COMPRESS_SIZE_LIMIT)
     sheet = maker.sheet(concert_id, there)
     [row.title for row in sheet.rows if row.is_due]
 """
 from dataclasses import dataclass, replace
 from datetime import date
 from enum import Enum
-from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, List, Optional, Sequence, Tuple
 
 from core.catalog_scores import ScorePlace
 from core.concert_view import ConcertView
 from core.publish_contents import Difference, LastPublished, PieceContents, difference
-from services.file_service import FileService
 from services.huaxia_client import HuaXiaEvent
 from services.publish_plan import CountQuestion, huaxia_folder_id, huaxia_piece_id, plan_piece
 from services.publish_there import ConcertThere, is_placed
@@ -94,15 +93,13 @@ class PublishSheet:
 class SheetMaker:
     """算出發譜頁"""
 
-    def __init__(self, core: "CatalogCore", files: FileService, size_limit: int):
+    def __init__(self, core: "CatalogCore", size_limit: int):
         """
         Args:
             core: 譜庫核心
-            files: 檔案服務
             size_limit: 單檔上限（位元組）
         """
-        self._core, self._files, self.size_limit = core, files, size_limit
-        self._sizes: Dict[str, int] = {}  # 譜的內容 → 多大
+        self._core, self._size_limit = core, size_limit
 
     def sheet(self, concert_id: str, there: Optional[ConcertThere]) -> Optional[PublishSheet]:
         """一場的發譜頁；這一場已經不在時為 None。there 是最近讀到的華夏，還沒讀過時為 None"""
@@ -139,10 +136,10 @@ class SheetMaker:
         copies = [(each.movement, "", each.md5) for each in contents.scores if each.md5] + [
             (each.full_name, each.part_id, each.md5) for each in contents.voices if each.md5
         ]
-        missing = tuple(name for name, _part_id, md5 in copies if self._size(md5) is None)
+        missing = tuple(name for name, _part_id, md5 in copies if not self._core.size_of(md5))
         if missing:
             return replace(row, problem=Problem.NOT_HERE, names=missing)
-        large = [(name, part_id) for name, part_id, md5 in copies if self._size(md5) > self.size_limit]
+        large = [(name, part_id) for name, part_id, md5 in copies if self._core.size_of(md5) > self._size_limit]
         if large:
             return replace(
                 row, problem=Problem.TOO_LARGE, names=tuple(name for name, _part_id in large),
@@ -155,15 +152,6 @@ class SheetMaker:
         if plan.divided:
             return replace(row, problem=Problem.DIVIDED, names=plan.divided)
         return replace(row, questions=plan.questions)
-
-    def _size(self, md5: str) -> Optional[int]:
-        """一份譜多大；不在這台電腦上時為 None"""
-        if md5 not in self._sizes:
-            path = self._core.score_path(md5)
-            if not path:
-                return None
-            self._sizes[md5] = self._files.file_size(path)
-        return self._sizes[md5]
 
     def _place(self, performance_id: str, part_id: str) -> ScorePlace:
         """一份譜在譜庫的哪裡；總譜的 part_id 是空字串"""

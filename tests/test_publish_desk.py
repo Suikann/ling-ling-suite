@@ -16,6 +16,7 @@ from core.models import Headcount
 from core.on_huaxia import OnHuaXia
 from core.publish_contents import Change, PublishState
 from core.publish_log import PublishAction, PublishRecord
+from core.score_turns import TURN_LEFT
 from services.file_service import FileService
 from services.huaxia_account import HuaXiaAccount
 from services.huaxia_auth_service import AccountStanding
@@ -275,6 +276,18 @@ class TestWhatChanged(PublishDeskCase):
         self.assertEqual((len(before - after), len(after - before), self.uploads() - uploads), (1, 1, 1))
         self.assertEqual(len(self.huaxia.objects), 4)  # 換掉的那一份也從 Storage 刪了
         self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 2)
+
+    def test_a_score_still_being_turned_goes_out_turned(self):
+        """旋轉按過、還沒存的，發出去的是轉好的"""
+        dizi = self.voice(self.chunfeng, "梆笛")
+        self.core.rotating.turn(dizi.part_id, dizi.md5, [0], TURN_LEFT)
+        self.desk.start(self.concert_id, [self.first])
+        self.jobs.finish()
+        turned = self.voice(self.chunfeng, "梆笛").md5
+        self.assertNotEqual(turned, dizi.md5)
+        with open(self.core.score_path(turned), "rb") as f:
+            self.assertIn(f.read(), self.huaxia.objects.values())
+        self.assertEqual(self.states(self.concert_id)[0], PublishState.SENT)
 
     def test_what_is_changed_while_sending_shows_as_changed_afterwards(self):
         erhu = self.voice(self.chunfeng, "二胡").part_id
