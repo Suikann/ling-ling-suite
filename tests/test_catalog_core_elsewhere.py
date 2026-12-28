@@ -22,6 +22,7 @@ from core.models import Headcount
 from core.piece_info import InfoField
 from core.score_edits import OnHuaXia
 from services.catalog_core import Choosing
+from services.catalog_sending import QUIET_SECONDS
 from services.google_link import Remote
 from tests.catalog_core_case import GoogleCoreTestCase
 from tests.synthetic_pdfs import numbered_pdf
@@ -1947,6 +1948,35 @@ class TestAWholeSheetGone(ElsewhereTestCase):
                 for core in (self.here, there):
                     self.assertEqual((core.status.kind, core.elsewhere.to_choose), (StatusKind.COMPLETE, ()))
                     self.assert_same_as_google(core)
+
+    def test_two_editions_made_apart_are_both_called_by_the_new_title(self):
+        """版本整張不見，這台選了照 Google 的、接著又放了譜，成了新的版本；那台把原本的放回去。兩個版本的資料夾各在「樂譜」底下，改曲名時
+        兩個都跟著改；改到一半請求失敗的，接著改完"""
+        for failing in (None, *range(1, 12)):
+            with self.subTest(failing=failing):
+                self.doCleanups()
+                self.setUp()
+                piece = self.import_into(self.here, self.folder("將進酒", "01-將進酒-梆笛.pdf"))
+                self.jobs.advance(60)
+                there = self.started("那台")
+                self.wipe(SHEET_EDITIONS)
+                self.look(there)
+                self.look()
+                self.here.choose(self.here.elsewhere.to_choose[0], 1)
+                part = self.here.add_voice(piece, "", "笙")
+                self.here.put_score(piece, "", part, numbered_pdf(os.path.join(self.outside, "笙.pdf"), "笙"))
+                there.choose(there.elsewhere.to_choose[0], 0)
+                self.jobs.advance(120)
+                self.look()
+                self.look(there)
+                folders = [row["drive_folder_id"] for row in self.rows_of(SHEET_EDITIONS) if row["piece_id"] == piece]
+                self.assertEqual([self.drive_path(each) for each in folders], ["樂譜/將進酒"] * 2)
+                self.here.set_info(piece, "", self.here.view.piece(piece).edition_id, InfoField.TITLE, "將進酒（新編）")
+                self.jobs.advance(QUIET_SECONDS)
+                if failing is not None:
+                    self.google.fail_at(self.google.requests + failing, CatalogErrorKind.OTHER)
+                self.jobs.advance(120)
+                self.assertEqual([self.drive_path(each) for each in folders], ["樂譜/將進酒（新編）"] * 2)
 
     def test_looking_at_many_files_in_the_trash_takes_two_requests(self):
         """要放回去的都在 Drive 垃圾桶裡時，不一個一個問"""

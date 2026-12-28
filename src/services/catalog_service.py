@@ -2489,8 +2489,11 @@ class CatalogService:
         """
         return self._club_settings_with()[0].get(CLUB_SETTING_SCORES_FOLDER, "")
 
-    def piece_folder(self, folder_ids: Sequence[str], scores: str, taken: Collection[str]) -> Optional[DriveFile]:
-        """一首的曲目資料夾：版本的資料夾所在的那一個（piece_folder_of），只有一個版本時就是版本的資料夾；認不出來時為 None
+    def piece_folders(self, folder_ids: Sequence[str], scores: str, taken: Collection[str]) -> List[DriveFile]:
+        """一首的曲目資料夾：版本的資料夾所在的那一個（piece_folder_of），只有一個版本時就是版本的資料夾；認不出來時是空的
+
+        兩個版本是兩台各建的、還沒有收進同一個曲目資料夾時（一台不要整張不見的版本之後又放了譜，另一台把原本的放回去），是直接在「樂譜」裡的
+        那幾個：每一個都以曲名叫。
 
         版本的資料夾都在垃圾桶裡時是其中一個，它的 trashed 說得出來。
 
@@ -2505,9 +2508,11 @@ class CatalogService:
         known = [each for each in map(self.drive_file, folder_ids) if each is not None]
         folders = [each for each in known if not each.trashed]
         if not folders:
-            return known[0] if known else None
+            return known[:1]
         above = self._folder_above(folders, scores, taken)
-        return above or (folders[0] if len(folder_ids) == 1 else None)
+        if above is not None:
+            return [above]
+        return folders if len(folder_ids) == 1 else [each for each in folders if scores and scores in each.parents]
 
     def _folder_above(self, folders: Sequence[DriveFile], scores: str, taken: Collection[str]) -> Optional[DriveFile]:
         """版本的資料夾所在、在「樂譜」裡的曲目資料夾；沒有時為 None"""

@@ -124,7 +124,12 @@ class DriveRenames:
             tell_apart(turn, service, self._keeper, _with_movements(self._keeper.state, task))
             state = self._keeper.state
             files = files_of(state, task)
-            found = self._found(service, state, task, files)
+            found, beside = self._found(service, state, task, files)
+            beside = [(key, each) for key, each in beside if each.name != wanted[key] and each.name in ours(state, key)]
+            if beside:  # 先改：都改好了，下面那一個才算對好了
+                self._keeper.change(partial(with_names_tried, names={key: wanted[key] for key, _each in beside}), turn)
+            for key, each in beside:
+                self._rename(turn, service, key, each, wanted[key], {})
             seen: Dict[NameKey, Optional[str]] = {}
             todo = {}
             for key, each in found.items():
@@ -183,8 +188,8 @@ class DriveRenames:
 
     def _found(
         self, service: CatalogService, state: CatalogState, task: RenameTask, files: Mapping[str, NameKey],
-    ) -> Dict[NameKey, Optional[DriveFile]]:
-        """每一個現在在 Drive 上的樣子，在垃圾桶裡的也是；不在了、還沒有的是 None"""
+    ) -> Tuple[Dict[NameKey, Optional[DriveFile]], List[Tuple[NameKey, DriveFile]]]:
+        """每一個現在在 Drive 上的樣子，在垃圾桶裡的也是，不在了、還沒有的是 None；與一起叫同一個名稱的其他曲目資料夾"""
         rows = state.rows[SHEET_EDITIONS]
         homes = {row["id"]: row["drive_folder_id"] for row in rows.values() if row["piece_id"] == task.piece_id}
         named = [key for key, _name in task.names if key.kind in (Kind.PIECE, Kind.EDITION, Kind.MOVEMENT)]
@@ -193,17 +198,19 @@ class DriveRenames:
             *(key.row_id for key in named if key.kind is Kind.MOVEMENT), *(parts[key.row_id]["edition_id"] for key in files.values()),
         ) if homes.get(edition_id)))
         listed = {each.id: each for found in inside.values() for each in found}
-        found = self._scores_in(service, files, listed)
+        found, beside = self._scores_in(service, files, listed), []
         for key in named:
             if key.kind is Kind.PIECE:
-                found[key] = self._piece_folder(service, state, [folder_id for folder_id in homes.values() if folder_id])
+                folders = self._piece_folders(service, state, [folder_id for folder_id in homes.values() if folder_id])
+                found[key] = folders[0] if folders else None
+                beside += [(key, each) for each in folders[1:]]
                 continue
             folder_id = homes.get(key.row_id, "")
             if key.kind is Kind.MOVEMENT:
                 known = movement_folders(rows[key.row_id]).get(key.movement_id) if key.row_id in rows else None
                 folder_id = known.folder_id if known is not None else ""
             found[key] = listed.get(folder_id) or (service.drive_file(folder_id) if folder_id else None)
-        return found
+        return found, beside
 
     def _settle(
         self, turn: Turn, service: CatalogService, state: CatalogState, task: RenameTask, edition_id: str,
@@ -331,12 +338,12 @@ class DriveRenames:
             listed.update((each.id, each) for found in deeper.values() for each in found)
         return {key: listed[file_id] if file_id in listed else service.drive_file(file_id) for file_id, key in files.items()}
 
-    def _piece_folder(self, service: CatalogService, state: CatalogState, editions: Sequence[str]) -> Optional[DriveFile]:
-        """曲目資料夾：版本的資料夾所在的那一個；只有一個版本時就是版本的資料夾"""
+    def _piece_folders(self, service: CatalogService, state: CatalogState, editions: Sequence[str]) -> List[DriveFile]:
+        """曲目資料夾：版本的資料夾所在的那一個；只有一個版本時就是版本的資料夾，沒有收在一起時是每一個（CatalogService.piece_folders）"""
         taken = {row["drive_folder_id"] for row in state.rows[SHEET_EDITIONS].values()} - {""}
         if self._scores is None:
             self._scores = service.known_scores_folder()
-        return service.piece_folder(editions, self._scores, taken)
+        return service.piece_folders(editions, self._scores, taken)
 
 
 def _is_trashed(file: Optional[DriveFile]) -> bool:
