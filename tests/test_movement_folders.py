@@ -77,6 +77,12 @@ class TestMerged(unittest.TestCase):
         self.assertEqual(merged_cell("", cell(a="theirs?other"), merged), cell(a="theirs?mine,other"))
         self.assertEqual(merged_cell(merged, cell(a="theirs"), merged), cell(a="theirs"), "搬好了")
 
+    def test_a_folder_both_took_for_different_movements_goes_to_the_one_on_google(self):
+        """另一個樂章的之後另外找地方，不會兩個樂章放在同一個資料夾"""
+        self.assertEqual(merged_cell("", cell(a="1"), cell(b="1")), cell(a="?", b="1"))
+        self.assertEqual(merged_cell("", cell(b="1", c="2"), cell(a="1", c="2")), cell(a="1", b="?", c="2"))
+        self.assertEqual(merged_cell("", cell(a="1", b="2"), cell(a="2")), cell(a="2?1", b="?"))
+
     def test_what_is_not_settled_on_either_side_stays_so(self):
         self.assertEqual(merged_cell("", cell(a="?"), cell(a="1")), cell(a="1?"))
         self.assertEqual(merged_cell(cell(a="1"), cell(a="1?", b="2"), cell(b="3")), cell(a="1?", b="3?2"))

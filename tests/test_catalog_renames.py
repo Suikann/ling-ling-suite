@@ -250,6 +250,45 @@ class TestWhichFolder(RenamesTestCase):
         self.agree(self.core, other)
         self.assert_in_place()
 
+    def test_the_answer_lost_when_two_folders_become_one(self):
+        """同上，寫進試算表說這兩個要合在一起的那一次，回應沒收到：再讀到時不會當成這台不要了，另一個裡面的還是搬過來"""
+        for number in range(1, 5):
+            with self.subTest(number=number):
+                self.doCleanups()
+                self.setUp()
+                first, second = self.with_movements("1", "2")
+                self.forget_folders()
+                folder = self.google.drive.file(next(file_id for file_id, path in self.paths().items() if "/Ⅰ/" in path)).parents[0]
+                mine = self.google.drive.add_file("指法.pdf", folder, b"%PDF-1.4 mine")
+                other = self.started("另一台")
+                self.renumber((second, "3"), (first, "2"))
+                self.finish()
+                self.put_score(first, "二胡", other)
+                self.sheets.fail_write(number, CatalogErrorKind.OFFLINE, applied=True)
+                self.jobs.advance(120)
+                self.google.drive.trash(mine)
+                for core in (self.core, other):
+                    core.start()
+                self.agree(self.core, other)
+                self.assert_in_place()
+
+    def test_a_folder_the_other_computer_took_for_another_movement(self):
+        """兩台第一次打開以前的譜庫，把同一個資料夾認成不同樂章的：照試算表的，兩個樂章的譜還是各在自己的資料夾，名稱也對"""
+        first, second = self.with_movements("1", "2")
+        self.forget_folders()
+        folder = self.google.drive.file(next(file_id for file_id, path in self.paths().items() if "/Ⅱ/" in path)).parents[0]
+        self.put_score(second, "二胡")
+        self.renumber((first, "4"))
+        number = next(number for number, line in enumerate(self.sheets.rows(SHEET_EDITIONS), start=1) if line and line[0] == self.edition)
+        while folder not in self.kept(self.core).rows[SHEET_EDITIONS][self.edition]["movement_folders"]:
+            self.assertTrue(self.jobs.one_more())
+        self.assertEqual(self.row_of(SHEET_EDITIONS, id=self.edition)["movement_folders"], "")
+        cell = self.sheets.cell_of(SHEET_EDITIONS, "樂章資料夾 ID", number)
+        self.sheets.set_cell(SHEET_EDITIONS, cell, json.dumps({first: folder}))
+        self.sheets.touch()
+        self.agree(self.core)
+        self.assert_in_place()
+
     def test_two_folders_of_the_same_name_from_before_become_one(self):
         first, _second = self.with_movements("1", "2")
         self.put_score(first, "二胡")

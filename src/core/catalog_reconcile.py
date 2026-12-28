@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from typing import Dict, Sequence, Tuple
 
 from core.catalog_conflicts import Conflict, as_first_seen, asked_again
-from core.catalog_constants import CHANGED_ON_SHEET, SHEET_COMPOSERS, SHEET_PIECES, STAMPS
+from core.catalog_constants import CHANGED_ON_SHEET, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PIECES, STAMPS
 from core.catalog_display import composer_named
 from core.catalog_lost import Tabs, wiped_sheets, with_put_back
 from core.catalog_merge import Merged, merged
@@ -22,6 +22,7 @@ from core.catalog_models import Composer
 from core.catalog_rows import Rows
 from core.catalog_trees import loose_rows, with_a_place
 from core.catalog_unsent import acknowledged, taken_back
+from core.movement_folders import COLUMN as MOVEMENT_FOLDERS
 
 
 @dataclass(frozen=True)
@@ -30,7 +31,7 @@ class Reconciled:
 
     Attributes:
         both: 合好的內容、下次的 base 與要人選的
-        rows: 比對的時候這台電腦的：併掉重複的作曲家之後；送的時候人又改了什麼，以它來比
+        rows: 比對的時候這台電腦的：併掉重複的作曲家、記著兩邊各建的資料夾之後；送的時候人又改了什麼，以它來比
         base: 比對的時候的 base：上次送出去的已經算進去
         remote: 比對的時候 Google 上的：先當成沒看到的（without_loose）不在裡面，要寫哪幾格照它
         is_held: 有工作表整張換過或少掉很多列，沒有合併：both 是原本的，連同要人選的
@@ -67,7 +68,7 @@ def reconciled(
     both = _with_used_composers(merged(base, rows, remote, loose_rows(remote, rows)), base, rows, remote)
     found = as_first_seen(both.conflicts, conflicts)
     again = with_a_place(asked_again(conflicts, rows, both.rows, found), both.rows)
-    return Reconciled(replace(both, conflicts=(*found, *again)), rows, base, remote)
+    return Reconciled(replace(both, conflicts=(*found, *again)), _with_merged_folders(rows, base, both.rows), base, remote)
 
 
 def without_loose(base: Rows, local: Rows, remote: Rows, device: str = "") -> Tuple[Rows, Rows]:
@@ -145,6 +146,23 @@ def with_shared_composers(base: Rows, local: Rows, remote: Rows) -> Rows:
             for row_id, row in local[SHEET_PIECES].items()
         },
     }
+
+
+def _with_merged_folders(rows: Rows, base: Rows, both: Rows) -> Rows:
+    """兩邊都記了樂章的子資料夾、合成一格的，這台電腦的也先換成合好的那一格，連同它們在哪個版本的資料夾裡：回應沒收到時，下次讀到的就是它，
+    這台電腦還是合之前的話，會當成這台後來又改掉，沒有算數的那一個資料夾就沒有人收
+
+    Args:
+        rows: 這台電腦的
+        base: 上次同步時的樣子
+        both: 合好的
+    """
+    editions, known, there = (side[SHEET_EDITIONS] for side in (rows, base, both))
+    changed = {
+        row_id: {**row, **{key: there[row_id][key] for key in ("drive_folder_id", MOVEMENT_FOLDERS)}} for row_id, row in editions.items()
+        if row_id in there and row[MOVEMENT_FOLDERS] not in (known.get(row_id, row)[MOVEMENT_FOLDERS], there[row_id][MOVEMENT_FOLDERS])
+    }
+    return {**rows, SHEET_EDITIONS: {**editions, **changed}} if changed else rows
 
 
 def _with_used_composers(both: Merged, base: Rows, local: Rows, remote: Rows) -> Merged:

@@ -364,6 +364,29 @@ def without_moved_home(before: CatalogState, state: CatalogState) -> CatalogStat
     return state
 
 
+def with_taken_folders(before: CatalogState, state: CatalogState) -> CatalogState:
+    """跟 Google 上的合好之後，這台原本認成另一個樂章的子資料夾其實是這個樂章的：這台可能照那個樂章改過它的名稱，要看一下
+
+    Args:
+        before: 合之前的
+        state: 合好的
+    """
+    old_editions, editions = before.rows[SHEET_EDITIONS], state.rows[SHEET_EDITIONS]
+    if old_editions is editions:
+        return state
+    tried: Dict[NameKey, Set[str]] = {}
+    for edition_id, edition in editions.items():
+        old = old_editions.get(edition_id)
+        if old is None or old is edition or not old[COLUMN] or old[COLUMN] == edition[COLUMN]:
+            continue
+        owners = {each.folder_id: movement_id for movement_id, each in movement_folders(old).items() if each.folder_id}
+        for movement_id, each in movement_folders(edition).items():
+            if owners.get(each.folder_id, movement_id) != movement_id:
+                key = movement_key(edition_id, movement_id)
+                tried[key] = {*state.renaming.get(key, ()), *ours(before, movement_key(edition_id, owners[each.folder_id]))}
+    return replace(state, renaming={**state.renaming, **{key: sorted(names) for key, names in tried.items()}}) if tried else state
+
+
 def _registered(part: Optional[Row]) -> Tuple[str, str]:
     """分譜登記的檔與檔名"""
     return ("", "") if part is None else (part["drive_file_id"], part["file_name"])

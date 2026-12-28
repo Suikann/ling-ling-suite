@@ -56,7 +56,7 @@ from core.catalog_merge import Merged, typed_over, without_base
 from core.catalog_models import DriveFile, WholeCatalog
 from core.catalog_reconcile import Reconciled, reconciled
 from core.catalog_renames import (
-    given_names, rename_tasks, with_known_names, with_lost_names, with_moved, with_unsure_places, without_moved_home,
+    given_names, rename_tasks, with_known_names, with_lost_names, with_moved, with_taken_folders, with_unsure_places, without_moved_home,
 )
 from core.catalog_scores import SeenContent, WantedScore, as_on_drive, same_scores, seen_contents, wanted_scores, with_contents
 from core.catalog_rows import Rows
@@ -1170,6 +1170,7 @@ class CatalogCore(ImportActions, ScoreActions):
             held = held_parts(with_merged(self._state, found.both.rows, found.both.base, self._has_score, self._device))
             out = with_fingerprints(outgoing(found.both, found.remote, held), found.both.rows, self._outdated())
             state = replace(self._with_composers_of(found), rows=found.rows, sent=out.sent)
+            state = with_others_change(self._state, state, self._base_rows)  # 這台替同一個版本建的資料夾沒有算數的
             changed = self._keep_read(with_overwritten(state, remote, written(remote, out)), found.base) or self._view is not view
         if changed:
             self._tell()
@@ -1298,7 +1299,7 @@ class CatalogCore(ImportActions, ScoreActions):
         """
         state = replace(state, rows=without_gone_movements(state.rows, state.conflicts))
         state = without_moved_home(self._state, with_left_over(with_kept_folders(self._state, state)))
-        state = with_unsure_places(self._state, state)
+        state = with_unsure_places(self._state, with_taken_folders(self._state, state))
         state = with_lost_names(self._state, state, base)
         state = with_known_names(self._state, self._base_rows, state, base, self._names, self._given)
         state = replace(state, cuts=moved_cuts(state.cuts, self._state.rows, state.rows))

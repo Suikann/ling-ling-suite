@@ -73,7 +73,8 @@ def as_cell(folders: Mapping[str, MovementFolder]) -> str:
 
 
 def merged_cell(old: str, mine: str, theirs: str) -> str:
-    """兩邊都改過這一格時，一個樂章一個樂章合；同一個樂章兩台各建了一個時照 Google 的，記成還沒整理好，放進另一個的才會搬過來
+    """兩邊都改過這一格時，一個樂章一個樂章合；同一個樂章兩台各建了一個時照 Google 的，記成還沒整理好，放進另一個的才會搬過來。
+    兩台把同一個資料夾認成不同樂章的（以前的版本沒有記、兩個樂章剛對調）也照 Google 的，另一個樂章的之後另外找地方
 
     Args:
         old: 上次同步時的
@@ -100,6 +101,11 @@ def merged_cell(old: str, mine: str, theirs: str) -> str:
             kept = MovementFolder(folder_id, ours.is_unsettled or other.is_unsettled or bool(others), others)
         if kept is not None:
             found[movement_id] = kept
+    owners: Dict[str, str] = {}
+    for movement_id in sorted(found, key=lambda each: (each not in there or there[each].folder_id != found[each].folder_id, each)):
+        folder_id = found[movement_id].folder_id
+        if folder_id and owners.setdefault(folder_id, movement_id) != movement_id:
+            found[movement_id] = MovementFolder("", True, found[movement_id].others)
     return as_cell(found)
 
 
