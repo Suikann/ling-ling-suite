@@ -18,7 +18,7 @@ Google 上的工作表整張換過、或一次少掉很多列：不像是人一�
     [(each.sheet, len(each.row_ids)) for each in lost]
 """
 from datetime import datetime
-from typing import Collection, FrozenSet, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Collection, FrozenSet, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Conflict
 from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS
@@ -141,7 +141,8 @@ def with_put_back(base: Rows, local: Rows, remote: Rows, tabs: Tabs, conflicts: 
     跟上次看到的不同時分不出哪一邊比較新（改動時間是整列一個），當成不知道上次的樣子：只有一邊填了的留著，填得不同的由人選。
 
     有一邊正把它放回去的，底下的跟著回來：另一邊選了照 Google 的，底下的就都刪了，不是人一個一個刪的。底下的另外屬於的那一列
-    （樂章）是另一邊刪掉的，兩邊要的不一樣：這一份也當成不知道上次的樣子，那個樂章才會由人選，不會無聲少一個聲部。
+    （樂章）是另一邊刪掉的，兩邊要的不一樣：這一份也當成不知道上次的樣子，那個樂章才會由人選，不會無聲少一個聲部。中間的一列（版本）
+    另一邊剛好還留著的，例如這台電腦改過、那一台沒看到，它底下的一樣跟著回來。
 
     Args:
         base: 上次同步時的樣子
@@ -163,12 +164,16 @@ def with_put_back(base: Rows, local: Rows, remote: Rows, tabs: Tabs, conflicts: 
         if unsure:
             result[sheet] = {row_id: row for row_id, row in rows.items() if row_id not in unsure}
     for here, there in ((local, remote), (remote, local)):
+        back: Set[Tuple[str, str]] = set()  # 正放回去的那幾列底下的，另一邊還留著的也算
         for sheet in OWNED_SHEETS:  # 上層的在前
             along = set()
             for row_id in here[sheet].keys() & result[sheet].keys():
-                lacking = [(name, each) for name, each in owners_of(sheet, here[sheet][row_id]) if each in here[name] and each not in there[name]]
-                is_back = any(each not in result[name] for name, each in lacking)
-                if is_back and (row_id not in there[sheet] or any(each in result[name] for name, each in lacking)):
+                owners = [(name, each) for name, each in owners_of(sheet, here[sheet][row_id]) if each in here[name]]
+                lacking = [(name, each) for name, each in owners if each not in there[name]]
+                if not (back.intersection(owners) or any(each not in result[name] for name, each in lacking)):
+                    continue
+                back.add((sheet, row_id))
+                if row_id not in there[sheet] or any(each in result[name] for name, each in lacking):
                     along.add(row_id)
             if along:
                 result[sheet] = {row_id: row for row_id, row in result[sheet].items() if row_id not in along}

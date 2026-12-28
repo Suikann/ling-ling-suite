@@ -1483,6 +1483,32 @@ class TestAWholeSheetGone(ElsewhereTestCase):
                     self.assertEqual((core.status.kind, core.elsewhere.to_choose), (StatusKind.COMPLETE, ()))
                     self.assert_same_as_google(core)
 
+    def test_what_is_under_an_edition_the_other_computer_left_there_comes_back_too(self):
+        """曲目整張不見之前，這台剛改過一個版本、那台還沒看到：那台照 Google 的時留著那個版本，只刪了底下的聲部。這台放回去，聲部與譜一樣要
+        跟著回來"""
+        there, before = self.started("那台"), self.kept(self.here).rows
+        spring = self.here.view.piece(self.piece("望春風"))
+        there.stop()
+        self.here.set_info(spring.id, "", spring.edition_id, InfoField.PUBLISHER, "樂韻")
+        self.jobs.advance(30)
+        self.wipe(SHEET_PIECES)
+        there.start()
+        self.jobs.advance(30)
+        self.look()
+        there.choose(there.elsewhere.to_choose[0], 1)
+        self.jobs.advance(60)
+        self.assertEqual([row["id"] for row in self.rows_of(SHEET_EDITIONS)], [spring.edition_id])
+        self.assertEqual(self.rows_of(SHEET_PARTS), [])
+        self.here.choose(self.here.elsewhere.to_choose[0], 0)
+        self.jobs.advance(120)
+        self.look(there)
+        self.look()
+        for sheet in (SHEET_PIECES, SHEET_EDITIONS, SHEET_PARTS):
+            self.assertEqual({row["id"] for row in self.rows_of(sheet)}, set(before[sheet]), sheet)
+        for core in (self.here, there):
+            self.assertEqual((core.status.kind, core.elsewhere.to_choose), (StatusKind.COMPLETE, ()))
+            self.assert_same_as_google(core)
+
     def test_a_movement_deleted_there_is_asked_about_when_the_editions_are_put_back_here(self):
         """那台刪了一個樂章，沒看到這台改過底下的聲部；接著版本整張不見，那台照 Google 的、這台放回去：樂章要不要留由這台的人選，
         選哪一邊都不留下沒有樂章的分譜，也不會無聲少一個聲部"""
