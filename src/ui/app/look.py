@@ -145,6 +145,8 @@ DAY_CELL = 38
 # 一項裡面的樂章往右縮多少；指揮與獨奏的欄位多寬
 MOVEMENT_INDENT = 34
 CREDIT_WIDTH = 150
+# 發譜頁選公演行程的欄位最多多寬
+EVENT_WIDTH = 200
 # 從譜庫挑曲目時，找東西的欄位多寬；標題那一排至少要多寬才放得下它
 PICK_SEARCH_WIDTH, PICK_ROOM = 220, 660
 # 這場人數：列高、譜上人數與這場人數兩欄多寬、之間多遠；聲部名稱那一欄平常多寬（數字跟在旁邊），縮到不到多寬時「缺」寫到底下
@@ -318,6 +320,8 @@ def stylesheet(c: Colors) -> str:
     QPushButton[kind="main"]:hover {{ background: {c.accent_hover}; border-color: {c.accent_hover}; }}
     QPushButton[kind="main"]:disabled {{ background: {c.field}; color: {c.muted}; border-color: {c.field}; }}
     QPushButton[kind="lit"] {{ background: {c.selected}; color: {c.on_selected}; border-color: {c.selected}; font-weight: 600; }}
+    QPushButton[kind="opened"], QPushButton[kind="opened"]:hover {{ background: {c.selected}; color: {c.on_selected};
+        border-color: {c.selected}; }}
     QPushButton[kind="danger"] {{ background: {c.danger}; color: {c.on_danger}; border-color: {c.danger}; font-weight: 600; }}
     QPushButton[kind="danger"]:disabled {{ background: {c.field}; color: {c.muted}; border-color: {c.field}; }}
     QPushButton[kind="done"], QPushButton[kind="done"]:hover, QPushButton[kind="done"]:pressed {{ background: transparent;

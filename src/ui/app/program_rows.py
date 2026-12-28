@@ -20,6 +20,7 @@ from PySide6.QtGui import QFont
 
 from core.concert_view import ConcertView, ProgramItem, ProgramRow
 from core.locale import phrase, t, written
+from core.publish_contents import PublishState
 from ui.app import look
 from ui.app.edited_rows import REMOVES, EditedRows, Gap
 from ui.app.parts import beside
@@ -79,7 +80,14 @@ class _Row:
         """右邊寫發了沒有；演過的沒有發過就不寫"""
         if self.row is None:
             return ""
+        if self.row.state is PublishState.CHANGED:
+            return t("concerts.changed")
         return t("concerts.sent") if self.row.is_sent else "" if self.is_past else t("concerts.unsent")
+
+    @property
+    def is_changed(self) -> bool:
+        """發過之後又改了"""
+        return self.row is not None and self.row.state is PublishState.CHANGED
 
     def spoken(self) -> str:
         """給螢幕閱讀器"""
@@ -95,20 +103,25 @@ class _ProgramPainter(RowPainter):
 
     def trash(self, box: QRectF, data: _Row) -> QRectF:
         """垃圾桶在哪裡：發了沒有的左邊"""
-        state = width_of(data.state, self.font(), look.CAPTION_SIZE) + look.GAP if data.state else 0
+        state = self._state(data, box).box.width() + look.GAP if data.state else 0
         right = box.right() - look.INSET - state
         return QRectF(right - look.TRASH, box.center().y() - look.TRASH / 2, look.TRASH, look.TRASH)
+
+    def _state(self, data: _Row, box: QRectF) -> Drawn:
+        """右邊的發了沒有；有更動的醒目一點"""
+        color, weight = ("accent_text", QFont.DemiBold) if data.is_changed else ("muted", QFont.Normal)
+        width, right = width_of(data.state, self.font(), look.CAPTION_SIZE, weight), box.right() - look.INSET
+        return Drawn(
+            data.state, QRectF(right - width, box.top(), width, box.height()), color, look.CAPTION_SIZE, weight, Qt.AlignRight,
+        )
 
     def texts(self, data: _Row, box: QRectF, state: RowState) -> List[Drawn]:
         """編號、寫什麼、指揮與獨奏、垃圾桶、發了沒有"""
         color, trash = "on_selected" if state.chosen else "text", self.trash(box, data)
         texts, right = [], box.right() - look.INSET
         if data.state:
-            width = width_of(data.state, self.font(), look.CAPTION_SIZE)
-            texts.append(Drawn(
-                data.state, QRectF(right - width, box.top(), width, box.height()), "muted", look.CAPTION_SIZE, align=Qt.AlignRight,
-            ))
-            right -= width + look.GAP
+            texts.append(self._state(data, box))
+            right -= texts[-1].box.width() + look.GAP
         if state.chosen or state.lit:
             texts.append(Drawn(t("concerts.take_off"), trash, "muted", icon="trash"))
             right = trash.left() - look.INLINE_PAD / 2

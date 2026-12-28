@@ -48,6 +48,7 @@ from ui.app.elsewhere_page import notice as elsewhere_notice
 from ui.app.export_page import ExportPage
 from ui.app.file_picker import FilePicker
 from ui.app.focus_outline import FocusOutline
+from ui.app.huaxia_sign_in import HuaXiaSignIn
 from ui.app.instrument_card import InstrumentCard
 from ui.app.just_turned import JustTurned
 from ui.app.landing import Landing
@@ -57,6 +58,7 @@ from ui.app.messages import Notice, NoticeBar, Toast
 from ui.app.naming_card import NamingCard
 from ui.app.old_library_page import OldLibraryPage
 from ui.app.parts import Field, RailButton, Words, beside, column, panel
+from ui.app.publish_watch import PublishWatch
 from ui.app.settings_page import SettingsPage
 from ui.app.sign_in import SignIn
 from ui.app.status_panel import StatusButton, StatusPanel
@@ -116,7 +118,7 @@ class AppWindow(QMainWindow):
             place: RailButton(place.value, name, partial(self._press_place, place), checkable=True) for place, name in names.items()
         }
         self._catalogs, self._picker = catalogs, picker or FilePicker()
-        self._sign_in = SignIn(catalogs, self.set_notice, self)
+        self._sign_in, self._huaxia = SignIn(catalogs, self.set_notice, self), HuaXiaSignIn(catalogs.huaxia, self)
         self._status = StatusButton(catalogs, self._open_status)
         self._panel = StatusPanel(
             self, catalogs, self._sign_in.start, self._choose_library, self._look_at, self._send_again, self._open_elsewhere,
@@ -125,6 +127,10 @@ class AppWindow(QMainWindow):
         self._leaving, self._sending_again = Leaving(catalogs, self.set_notice, self.close), False
         self._undo_button = RailButton("undo", phrase("window.undo"), self.undo)
         self._notices = NoticeBar()
+        self.publish_watch = PublishWatch(self, self._huaxia, self._open_publishing)  # 正在發的譜，在哪一頁都看得到
+        self.publish_watch.use(catalogs.publishing)
+        for each in (self._status, self._panel):
+            self.publish_watch.changed.connect(each.refresh)
         self._drawer, self._squeezer = PageDrawer(), squeezer or Squeezer()
         self._catalog, self._concerts = self._catalog_page(), self._concerts_page()
         self._libraries = LibrariesPage(catalogs, self._sign_in)
@@ -142,7 +148,7 @@ class AppWindow(QMainWindow):
         self._export.left.connect(self._leave_export)
         self._export.returned.connect(self._show_export)
         self._told_elsewhere: Tuple = ()  # 上方提示的是哪幾處，或人先不理的是哪幾處
-        self._account = AccountCard(catalogs, self._sign_in, self._choose_library)
+        self._account = AccountCard(catalogs, self._sign_in, self._choose_library, self._huaxia)
         self._thrown = ThrownCard(lambda: catalogs.core, self, lambda entry, done: self._catalog.bring(entry, done))
         self._thrown.looking.connect(self._look_at_old)
         self._naming = NamingCard(lambda: catalogs.core, self)
@@ -599,12 +605,16 @@ class AppWindow(QMainWindow):
         if not self._catalog.may_switch() or self._export.is_busy:
             self.say(phrase("export.switch" if self._export.is_busy else "google.busy"))
             return
+        if self._catalogs.publishing.run is not None:
+            self.say(phrase("distribute.busy"))
+            return
         if not self._catalog.is_turned_safe():
             return
         self._export.reset()
         old, batches, old_concerts = self._catalog, self._catalog.leave(), self._concerts
         old_concerts.leave()
         error = self._catalogs.use(found)
+        self.publish_watch.use(self._catalogs.publishing)
         self._catalog = self._pages[Place.CATALOG] = self._catalog_page(batches)
         self._concerts = self._pages[Place.PERFORMANCES] = self._concerts_page()
         for page, before in ((self._concerts, old_concerts), (self._catalog, old)):
@@ -635,11 +645,21 @@ class AppWindow(QMainWindow):
 
     def _concerts_page(self) -> ConcertsPage:
         """現在用的譜庫的演出那一頁"""
-        page = ConcertsPage(self._catalogs.core, self, self._preferences.get(CONCERT_LIST_FOLDED_KEY) is True)
+        page = ConcertsPage(
+            self._catalogs.core, self, self._preferences.get(CONCERT_LIST_FOLDED_KEY) is True, self._catalogs.publishing, self._huaxia,
+        )
         page.folded.connect(lambda folded: self._remember({CONCERT_LIST_FOLDED_KEY: folded}))
         page.piece_wanted.connect(self._open_piece)
         page.exporting.connect(self._export_concert)
+        page.score_wanted.connect(self._look_at)
+        page.publishing.connect(self.publish_watch.stay_on)
+        self.publish_watch.changed.connect(page.show_publishing)
         return page
+
+    def _open_publishing(self, concert_id: str):
+        """到一場的發譜頁"""
+        self.go(Place.PERFORMANCES)
+        self._concerts.open_publishing(concert_id)
 
     def _open_piece(self, piece_id: str, movement_id: str, edition_id: str):
         """到譜庫看這一首"""
@@ -718,7 +738,8 @@ class AppWindow(QMainWindow):
 
         要等背後的事停下來，先藏起來才等，不讓人看著一個不動的視窗。
         """
-        if not self._may_drop_typed() or not all([self._catalog.may_close(), self._export.may_close()]) or not self._leaving.may_close():
+        busy = [self._catalog, self._export, self.publish_watch]
+        if not self._may_drop_typed() or not all([each.may_close() for each in busy]) or not self._leaving.may_close():
             event.ignore()
             return
         maximized = self.isMaximized()
@@ -726,6 +747,8 @@ class AppWindow(QMainWindow):
         self.hide()
         self._stop_listening()
         self._sign_in.stop()
+        self._huaxia.stop()
+        self.publish_watch.leave()
         self._libraries.stop()
         self._old.stop()
         self._export.stop()

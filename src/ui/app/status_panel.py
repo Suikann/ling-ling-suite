@@ -153,6 +153,12 @@ class StatusButton(RailButton):
 
     def refresh(self):
         """照現在的狀態重寫"""
+        run = self._catalogs.publishing.run
+        if run is not None:  # 正在發譜：做到第幾首比跟 Google 同步得怎樣要緊
+            self.show_as("cloud_up", phrase("distribute.status", done=len(run.done), total=len(run.ids)) if run.ids else phrase(
+                "distribute.status.placing",
+            ))
+            return
         status = self._catalogs.status
         face = _FACES[status.kind]
         if status.kind is StatusKind.INCOMPLETE and status.not_uploaded:
@@ -223,7 +229,9 @@ class StatusPanel(QWidget):
         status = self._catalogs.status
         self._words.set_words(about(status, bool(self._catalogs.spreadsheet_id)))
         clear(self._note_list)
-        notes, twins = _notes(status), len(self._catalogs.core.twins)
+        notes, twins, run = _notes(status), len(self._catalogs.core.twins), self._catalogs.publishing.run
+        if run is not None and run.ids:
+            notes.insert(0, phrase("distribute.status.about", name=run.name, done=len(run.done), total=len(run.ids)))
         if twins:
             notes.append(phrase("twin.count", count=twins))
         for note in notes:

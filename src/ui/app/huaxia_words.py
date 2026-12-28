@@ -1,0 +1,94 @@
+# -*- coding: utf-8 -*-
+"""
+華夏的事怎麼跟人說：為什麼不能發、為什麼沒登入成、一首跟上次發的差在哪裡
+
+發譜、撤回、收回的畫面都用這裡的，同一個原因只有一種說法。
+
+使用範例：
+    trouble_words(desk.trouble)
+    login_words(error)                      # HuaXiaLoginFailed
+    difference_words(row)                   # 「換 2 份譜：梆笛、二胡　改人數：琵琶」
+"""
+from typing import Sequence, Tuple, Union
+
+from core.locale import Phrase, phrase
+from core.publish_contents import Change, Difference
+from services.huaxia_auth_service import AccountStanding, HuaXiaLoginFailed, HuaXiaLoginFailure, NotOfficer
+from services.huaxia_client import PUBLISH_INTERFACE_VERSION
+from services.huaxia_trouble import Halt, Trouble
+from services.publish_sheet import Problem
+from ui.app.parts import Words, beside
+
+# 一種改動最多寫幾個聲部，其他的寫「…」
+_NAMED = 3
+_LOGIN = {
+    HuaXiaLoginFailure.BROWSER_NOT_OPENED: phrase("google.failed.browser"),
+    HuaXiaLoginFailure.TIMED_OUT: phrase("distribute.login.timed_out"), HuaXiaLoginFailure.DENIED: phrase("distribute.login.denied"),
+}
+_STANDING = {
+    AccountStanding.JUST_CREATED: "distribute.officer.just_created", AccountStanding.AWAITING_APPROVAL: "distribute.officer.awaiting",
+    AccountStanding.DISABLED: "distribute.officer.disabled", AccountStanding.NOT_OFFICER: "distribute.officer.not_officer",
+}
+_CHANGES = {
+    Change.REPLACED: "distribute.change.replaced", Change.ADDED: "distribute.change.added", Change.TAKEN: "distribute.change.taken",
+    Change.COUNT: "distribute.change.count", Change.MORE: "distribute.change.more", Change.UNUSED: "distribute.change.unused",
+}
+
+
+def trouble_words(trouble: Trouble) -> Words:
+    """為什麼不能發，要做什麼才行"""
+    if trouble.halt is Halt.NOT_OFFICER and trouble.not_officer is not None:
+        return officer_words(trouble.not_officer)
+    if trouble.halt is Halt.WRONG_VERSION:
+        return phrase("distribute.halt.wrong_version", found=trouble.version, expected=PUBLISH_INTERFACE_VERSION)
+    return phrase(f"distribute.halt.{trouble.halt.value}", error=trouble.detail)
+
+
+def officer_words(not_officer: NotOfficer) -> Words:
+    """不是幹部：登入的是誰、帳號怎麼了、要做什麼"""
+    return phrase(_STANDING[not_officer.standing], name=not_officer.discord_name or "Discord")
+
+
+def login_words(error: Exception) -> Words:
+    """沒登入成的原因；人自己取消的是空字串"""
+    if not isinstance(error, HuaXiaLoginFailed):
+        return phrase("distribute.login.failed", error=str(error))
+    if error.failure is HuaXiaLoginFailure.CANCELLED:
+        return ""
+    if error.not_officer is not None:
+        return officer_words(error.not_officer)
+    return _LOGIN.get(error.failure, phrase("distribute.login.failed", error=error.detail))
+
+
+def difference_words(difference: Difference, copies: int) -> Words:
+    """跟上次發的差在哪裡；第一次發的寫有幾份
+
+    Args:
+        difference: 差在哪裡
+        copies: 要發幾份
+    """
+    if difference.is_first:
+        return phrase("distribute.first", count=copies) if copies else phrase("distribute.first.none")
+    if difference.is_same:
+        return phrase("distribute.same")
+    return beside(*(
+        phrase(_CHANGES[change], count=len(names), names=_names(names)) for change, names in difference.changes.items()
+    ))
+
+
+def _names(names: Sequence[str]) -> Union[Phrase, Tuple[Phrase, ...]]:
+    """幾個聲部寫成「梆笛、二胡、琵琶…」；總譜（空字串）照介面語言寫"""
+    listed = tuple(phrase("distribute.name", name=name) if name else phrase("library.score") for name in names[:_NAMED])
+    return phrase("distribute.names.more", names=listed) if len(names) > _NAMED else listed
+
+
+def lacking_words(names: Sequence[str]) -> Words:
+    """「缺 低音笙」；沒有缺的是空字串"""
+    return phrase("distribute.lacking", names=_names(names)) if names else ""
+
+
+def problem_words(problem: Problem, names: Sequence[str]) -> Words:
+    """一首為什麼發不了；names 是哪幾個聲部"""
+    if problem is Problem.EMPTY:
+        return phrase("distribute.problem.empty")
+    return phrase(f"distribute.problem.{problem.value}", names=_names(names))

@@ -2,7 +2,7 @@
 """
 測試用：直接放好內容的譜庫，用在還沒有畫面可以做出來的（樂章、好幾個版本），與要很多首的時候
 
-一次寫進這台電腦的譜庫，之後以 CatalogCore 打開。譜只有內容的 MD5，沒有真的檔。
+一次寫進這台電腦的譜庫，之後以 CatalogCore 打開。譜只有內容的 MD5，沒有真的檔；要傳檔時再呼叫 stock_files。
 
 使用範例：
     stock(self.catalog, Stocked("望春風", "鄧雨賢", ("梆笛", "二胡"), lacking=("二胡",)))
@@ -14,7 +14,8 @@ import os
 import sys
 import uuid
 from dataclasses import dataclass
-from typing import Dict, Tuple
+from types import MappingProxyType
+from typing import Dict, Mapping, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -75,6 +76,22 @@ def stock(folder: str, *pieces: Stocked) -> None:
         _add_parts(batch, edition_id, "", piece.voices, piece.lacking)
     state = empty.with_tables({sheet: batch.result(sheet) for sheet in CORE_SHEETS})
     LocalCatalog(folder, FileService()).save(state)
+
+
+def stock_files(folder: str, sizes: Mapping[str, int] = MappingProxyType({})) -> None:
+    """stock 寫好的每一份譜都放一個檔，內容各不相同，不是真的 PDF：給只傳檔、不打開的測試
+
+    Args:
+        folder: 譜庫的資料夾
+        sizes: 聲部名稱 → 要多大（位元組）；總譜是空字串
+    """
+    state = LocalCatalog(folder, FileService()).open(LOCALE_ZH_TW).state
+    for part in state.rows[SHEET_PARTS].values():
+        if part["md5"]:
+            path = os.path.join(folder, "files", part["md5"][:2], f"{part['md5']}.pdf")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(part["md5"].encode().ljust(sizes.get(part["instrument_name"], 0), b" "))
 
 
 def _add_parts(batch: CatalogBatch, edition_id: str, movement_id: str, voices: Tuple[str, ...], lacking: Tuple[str, ...]) -> None:

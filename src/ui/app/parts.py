@@ -164,7 +164,7 @@ class PushButton(_Worded, _Pressable, QPushButton):
         Args:
             words: 按鈕上的字；放大縮小的加減號是空字串，只有圖示
             action: 按了做什麼
-            kind: 樣式表的 kind：plain、main（這一頁最主要的那顆）、danger（會刪掉東西）、toast、zoom
+            kind: 樣式表的 kind：plain、main（這一頁最主要的那顆）、opened（它打開的那一頁正開著）、danger（會刪掉東西）、toast、zoom
             icon_name: 字左邊的圖示（icons 的名稱）；沒有時為空字串
             tip: 停在上面時寫什麼；只有圖示時也是它的名稱（給螢幕閱讀器）。字說得清楚時為空字串
             spoken: 螢幕閱讀器唸的名稱：好幾顆寫著一樣的字、看位置才分得出來時給；省略時唸上面的字

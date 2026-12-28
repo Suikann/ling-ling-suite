@@ -2,7 +2,7 @@
 """
 演出那一頁：左邊場次，中間曲目單，右邊選到的那一首在這場的聲部與人數
 
-各欄在自己的檔：ui/app/concert_list.py、program_rows.py、stage_pane.py，從譜庫挑曲目是 pick_page.py。這裡管哪一場、哪一首打開了，
+各欄在自己的檔：ui/app/concert_list.py、program_rows.py、stage_pane.py，從譜庫挑曲目是 pick_page.py，發譜是 publish_pane.py。這裡管哪一場、哪一首打開了，
 把人做的事交給譜庫核心，再說做了什麼。當場看得到結果的（名稱、日期、換先後、人數、指揮與獨奏）不說話，靠「復原」改回去。
 
 使用範例：
@@ -10,6 +10,7 @@
     page.open_performance(row_id)       # 到那一場的那一首
 """
 from datetime import timedelta
+from enum import Enum, auto
 from functools import partial
 from typing import Any, Callable, List, Optional, Tuple, TYPE_CHECKING
 
@@ -24,14 +25,17 @@ from core.concerts import Pick
 from core.locale import phrase, t
 from core.on_huaxia import OnHuaXia
 from services.catalog_core import CatalogCore
+from services.publish_desk import PublishDesk
 from ui.app import look
 from ui.app.concert_list import ConcertList, concert_words
 from ui.app.doing import Done, do
+from ui.app.huaxia_sign_in import HuaXiaSignIn
 from ui.app.kept_field import DateField, KeptField, Typed
 from ui.app.parts import MenuEntry, PushButton, Text, Words, band, column, open_menu, panel, row
 from ui.app.pick_page import PickPage
 from ui.app.piece_menu import on_huaxia_words
 from ui.app.program_rows import ProgramKey, ProgramRows, key_in, rows_in
+from ui.app.publish_pane import PublishPane
 from ui.app.seen import Seen, Sight
 from ui.app.stage_pane import StagePane
 
@@ -42,23 +46,33 @@ if TYPE_CHECKING:
 _DAYS_AHEAD = 30
 
 
+class _Aside(Enum):
+    """右邊開著的別頁"""
+    PICK = auto()     # 從譜庫挑曲目
+    PUBLISH = auto()  # 發譜
+
+
 class ConcertsPage(QWidget):
     """演出"""
 
     folded = Signal(bool)          # 人收起（True）或打開（False）場次清單
     piece_wanted = Signal(str, str, str)  # 「開這首的譜」：曲目、樂章與版本的編號
     exporting = Signal(str)        # 「匯出這場的譜」：場次的編號
+    score_wanted = Signal(object)  # 發譜頁的「去壓縮」：那一份在哪裡（ScorePlace）
+    publishing = Signal(str)       # 到了一場的發譜頁（場次的編號）；離開時是空字串
     _changed = Signal()            # 譜庫改了；譜庫核心在做這件事的執行緒通知，經它回到主執行緒
 
-    def __init__(self, core: CatalogCore, window: "AppWindow", folded: bool):
+    def __init__(self, core: CatalogCore, window: "AppWindow", folded: bool, desk: PublishDesk, sign_in: HuaXiaSignIn):
         """
         Args:
             core: 譜庫核心
             window: 主視窗；要跟人說的話經它的 say 與 set_notice
             folded: 場次清單一開始是不是收著
+            desk: 發譜的工作檯
+            sign_in: 登入華夏
         """
         super().__init__()
-        self._core, self._window = core, window
+        self._core, self._window, self._desk = core, window, desk
         self._turns = core.turns                   # 上次重寫時是第幾次改
         self._concert_id = ""                      # 打開的是哪一場；還沒有演出時為空字串
         self._opened_name: Words = ""              # 它叫什麼；被別台刪掉之後照樣說得出來
@@ -66,8 +80,9 @@ class ConcertsPage(QWidget):
         self._order: List[str] = []                # 上次重寫時每一場的先後（編號）
         self._chosen: Optional[ProgramKey] = None  # 曲目單選到哪一列
         self._place = 0                            # 它是曲目單的第幾列，不在了就到這裡
-        self._is_picking = False                   # 右邊是從譜庫挑
+        self._aside: Optional[_Aside] = None       # 右邊開著的別頁；沒有時是選到的那一首
         self._misread: Words = ""                  # 最近一次說日期看不懂的那句話
+        self._was_running = False                  # 上次看的時候正在發這一場
         self._concerts = ConcertList(self._create, folded)
         self._concerts.opened.connect(self.open_concert)
         self._concerts.folded.connect(self.folded)
@@ -80,6 +95,7 @@ class ConcertsPage(QWidget):
         self._venue = KeptField(phrase("concerts.venue"), partial(self._set_concert, "venue"), phrase("concerts.venue"), "venue")
         self._date.misread.connect(self._say_misread)
         self._more = PushButton(phrase("concerts.more"), self._open_more, icon_name="down")
+        self._send = PushButton(phrase("distribute.send"), self._press_send, "main")
         self._program = ProgramRows()
         self._program.picked.connect(self._choose)
         self._program.moved.connect(self._move)
@@ -95,13 +111,19 @@ class ConcertsPage(QWidget):
         self._stage.rows.misread.connect(lambda words: window.say(phrase("library.people.misread", words=words)))
         self._pick = PickPage()
         self._pick.accepted.connect(self._add)
-        self._pick.cancelled.connect(self._stop_picking)
+        self._pick.cancelled.connect(self._close_aside)
+        self._publish = PublishPane(desk, sign_in)
+        self._publish.sending.connect(self._start_publishing)
+        self._publish.closed.connect(self._close_aside)
+        self._publish.squeeze_wanted.connect(self.score_wanted)
+        sign_in.done.connect(self._look_signed_in)
         self._arrange()
         self._sight = Sight(core, window.say)
-        for button in (self._more, self._add_button, self._copy, self._pick_button):
+        for button in (self._more, self._send, self._add_button, self._copy, self._pick_button):
             button.watch(self._seen)
         self._stage.open_button.watch(lambda: self._seen(lambda: self._chosen))
         self._pick.accept.watch(lambda: self._seen(lambda: self._pick.picked, "concerts.piece.missing"))
+        self._publish.send.watch(lambda: self._seen(lambda: self._publish.facts, "distribute.changed"))
         self._changed.connect(self.refresh)
         self._stop_listening = core.subscribe(self._changed.emit)
         self.refresh()
@@ -121,7 +143,7 @@ class ConcertsPage(QWidget):
         if views.concert(self._concert_id) is None:
             lost = self._concert_id, self._opened_name
             self._concert_id = views.entries[0].id if views.entries else ""
-            self._chosen, self._is_picking = None, False
+            self._chosen, self._aside = None, None
             if is_lost and self.isVisible():
                 self._lost = lost
                 self.tell_lost()
@@ -144,9 +166,10 @@ class ConcertsPage(QWidget):
     def open_concert(self, concert_id: str):
         """打開一場，選到它的第一首"""
         if concert_id != self._concert_id:
-            self._concert_id, self._chosen, self._is_picking = concert_id, None, False
+            self._concert_id, self._chosen, self._aside = concert_id, None, None
         self._concerts.show_open(concert_id)
         self._write()
+        self._desk.look_if_new(concert_id)
 
     def open_performance(self, performance_id: str) -> bool:
         """到一場的那一首（曲目資訊的「到這場」用）
@@ -178,7 +201,7 @@ class ConcertsPage(QWidget):
     def _go_to(self, concert_id: str, key: Optional[ProgramKey]):
         """打開一場、選到一列，捲到看得到"""
         is_other = concert_id != self._concert_id
-        self._concert_id, self._is_picking = concert_id, False
+        self._concert_id, self._aside = concert_id, None
         if key is not None or is_other:
             self._chosen = key
         self._concerts.show_open(concert_id)
@@ -189,7 +212,9 @@ class ConcertsPage(QWidget):
     def showEvent(self, event):
         """到這一頁：焦點原本在別頁裡面的，換到曲目單；視窗縮到最小再還原（spontaneous）的不換"""
         super().showEvent(event)
+        self._tell_publishing()
         if not event.spontaneous():
+            self._desk.look_if_new(self._concert_id)
             QTimer.singleShot(0, self, self._leave_fields)
 
     def _leave_fields(self):
@@ -255,9 +280,15 @@ class ConcertsPage(QWidget):
 
     def _write_right(self, concert: ConcertView, is_past: bool):
         """右邊：從譜庫挑、選到的那一首，或還沒有曲目"""
-        views = self._core.view.concerts
-        self._add_button.setEnabled(not self._is_picking)
-        if self._is_picking:
+        views, aside = self._core.view.concerts, self._aside
+        self._add_button.setEnabled(aside is not _Aside.PICK)
+        self._send.setEnabled(bool(concert.items))
+        self._send.set_kind("opened" if aside is _Aside.PUBLISH else "main" if concert.items and aside is None else "plain")
+        self._tell_publishing()
+        if aside is _Aside.PUBLISH:
+            self._publish.refresh()
+            self._right.setCurrentWidget(self._publish)
+        elif aside is _Aside.PICK:
             self._pick.show_pieces(self._core.view.pieces, concert.picked(self._core.view.pieces))
             self._right.setCurrentWidget(self._pick)
         elif self._chosen is None:
@@ -267,6 +298,7 @@ class ConcertsPage(QWidget):
             if not stages:
                 return  # 剛被別台拿掉，馬上會再重寫一次
             self._stage.show_stages(stages, is_past, self._core.view)
+            self._stage.show_assigned(self._desk.assigned(rows_in(concert, self._chosen)))
             self._right.setCurrentWidget(self._stage)
 
     # --- 改這一場 ---
@@ -332,7 +364,7 @@ class ConcertsPage(QWidget):
         concert = self._still_there()
         if concert is None:
             return
-        self._chosen, self._is_picking = key, False
+        self._chosen, self._aside = key, None
         self._chosen = self._nearest(concert)
         self._write_right(concert, concert.is_past(self._core.today))
 
@@ -362,17 +394,16 @@ class ConcertsPage(QWidget):
 
     def _start_picking(self):
         """「加曲目」；已經在挑時勾好的不動"""
-        concert = None if self._is_picking else self._still_there()
+        concert = None if self._aside is _Aside.PICK else self._still_there()
         if concert is None or not self.may_leave():
             return
-        self._is_picking, pieces = True, self._core.view.pieces
-        self._add_button.setEnabled(False)
-        self._right.setCurrentWidget(self._pick)
+        self._aside, pieces = _Aside.PICK, self._core.view.pieces
+        self._write_right(concert, concert.is_past(self._core.today))
         self._pick.start(pieces, concert.picked(pieces))
 
-    def _stop_picking(self):
-        """不挑了，回到原本那一首"""
-        self._is_picking = False
+    def _close_aside(self):
+        """不挑了、不發了，回到原本那一首"""
+        self._aside = None
         self._write()
         self.focus_program()
 
@@ -383,13 +414,74 @@ class ConcertsPage(QWidget):
         def added(row_ids):
             """加好了；加進來的可能跟最後一項連成一項。剛被別台從譜庫刪掉的沒有加"""
             first = next(filter(None, row_ids), "")
-            self._is_picking = False
+            self._aside = None
             self.refresh()
             self._go_to(concert_id, ProgramKey(first) if first else self._chosen)
             self.focus_program()
             if not all(row_ids):
                 self._window.say(phrase("concerts.piece.missing"))
         self._do(lambda: self._core.add_to_program(concert_id, picks), added)
+
+    # --- 發譜 ---
+
+    def _press_send(self):
+        """「發譜」：到發譜頁；已經開著時不動。還沒取名的先填名稱，團員在華夏看到的資料夾就是它"""
+        if self._aside is not _Aside.PUBLISH and self.may_leave():
+            self.open_publishing(self._concert_id)
+
+    def open_publishing(self, concert_id: str):
+        """到一場的發譜頁
+
+        Args:
+            concert_id: 場次的編號
+        """
+        if concert_id != self._concert_id:
+            self.open_concert(concert_id)
+        concert = self._still_there()
+        if concert is None or concert.entry.id != concert_id:
+            return
+        if not concert.entry.name:
+            self._window.say(phrase("distribute.unnamed"))
+            self._name.setFocus()
+            return
+        self._do(self._desk.settle_turns)
+        self._aside = _Aside.PUBLISH
+        self._publish.open(concert_id)
+        self._write_right(self._concert(), concert.is_past(self._core.today))
+        self._publish.rows.setFocus()
+
+    def _start_publishing(self):
+        """按了「發」：交給背後，可以去做別的"""
+        self._window.publish_watch.start(lambda: self._desk.start(*self._publish.asked))
+        self._publish.refresh()
+
+    def show_publishing(self):
+        """背後讀好了、發好一首、停下來了；發完了就回到曲目單"""
+        is_open = self._aside is _Aside.PUBLISH
+        if is_open and self._was_running and self._desk.run is None and not any(
+            each.concert_id == self._concert_id for each in self._desk.unfinished
+        ):
+            self._aside = None
+        self._was_running = self._desk.run is not None and self._desk.run.concert_id == self._concert_id
+        concert = self._concert()
+        if concert is not None:
+            self._write_right(concert, concert.is_past(self._core.today))
+
+    def _look_signed_in(self):
+        """登入華夏好了：開著的發譜頁接著看"""
+        if self._aside is _Aside.PUBLISH:
+            self._desk.look(self._concert_id)
+        else:
+            self._desk.look_if_new(self._concert_id)
+
+    def _tell_publishing(self):
+        """人在不在一場的發譜頁：在的話那一場不在上方提示"""
+        self.publishing.emit(self._concert_id if self._aside is _Aside.PUBLISH and self.isVisible() else "")
+
+    def hideEvent(self, event):
+        """到別頁去了"""
+        super().hideEvent(event)
+        self.publishing.emit("")
 
     # --- 這一首 ---
 
@@ -457,7 +549,7 @@ class ConcertsPage(QWidget):
         self._pick_button = PushButton(phrase("concerts.pick.from_library"), self._start_picking, "main")
         self._no_program = self._empty("concerts.no_program", self._pick_button)
         self._right = QStackedWidget()
-        for page in (self._stage, self._pick, self._no_program):
+        for page in (self._stage, self._pick, self._publish, self._no_program):
             self._right.addWidget(page)
         sides = QHBoxLayout()
         sides.setContentsMargins(0, 0, 0, 0)
@@ -482,7 +574,7 @@ class ConcertsPage(QWidget):
         self.setLayout(everything)
 
     def _top(self) -> QWidget:
-        """上面那一塊：名稱，底下是日期、星期幾與場地；左右都跟名稱對齊。右邊是「更多」"""
+        """上面那一塊：名稱，底下是日期、星期幾與場地；左右都跟名稱對齊。右邊是「更多」與「發譜」"""
         self._date.setFixedWidth(look.DATE_WIDTH)
         fields = column(look.GAP)
         fields.addWidget(self._name)
@@ -494,7 +586,8 @@ class ConcertsPage(QWidget):
         line.setContentsMargins(look.PAD, 0, look.PAD, 0)
         line.addWidget(kept, 100)  # 先給它，到最寬為止
         line.addStretch(1)
-        line.addWidget(self._more, 0, Qt.AlignTop)
+        for button in (self._more, self._send):
+            line.addWidget(button, 0, Qt.AlignTop)
         above = (look.TOP - look.CONTROL_HEIGHT) // 2
         inside = column(0, (0, above, 0, above))
         inside.addLayout(line)
