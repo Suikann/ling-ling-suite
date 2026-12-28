@@ -34,6 +34,8 @@
 | `core/catalog_undo.py`、`catalog_steps.py` | 復原與重做：比出一步、改回去；一步存成什麼樣子 | 同上 | 改的人那一條 |
 | `core/score_edits.py` | 換譜、對調、刪譜、刪曲目與版本與樂章的規則 | 由核心拿著 `_lock` 時呼叫 | 改的人那一條 |
 | `core/catalog_take_back.py`、`catalog_left_out.py`、`catalog_thrown.py` | 換掉與刪掉的：記下哪幾件、列出來、拿回來；拿回來時主人不在、沒放回去的；一件存成什麼樣子 | 同上 | 同上，與背後讀進來時 |
+| `services/score_supply.py` | 要讀好幾份譜的內容時（匯出、發譜）一份一份交出在哪裡，還沒抄下來的向 Google 要 | 等的時候都不拿；要的在 `Lane.SCORES` | 等的在背景那一條 |
+| `services/exporter.py`、`core/score_export.py` | 匯出：寫到人選的資料夾；要寫哪些、叫什麼、不跟資料夾裡的同名 | 都不拿 | 寫的在背景那一條，列出來的哪一條都行 |
 | `core/concerts.py`、`program.py`、`stage_headcounts.py` | 改演出的規則；曲目單怎麼分項、怎麼寫、怎麼換先後；這場人數 | 由核心拿著 `_lock` 時呼叫 | 改的人那一條 |
 | `core/catalog_drive_bin.py` | 哪幾個 Drive 檔該在垃圾桶裡、哪幾個要拿回來 | 同上 | 同上 |
 | `core/catalog_owners.py` | 一列屬於哪一列、用到哪一列；上面幾個都照它 | 不必 | 哪一條都行 |
@@ -59,6 +61,8 @@
 | 送到 Google | 不必做什麼，改了之後自己送；還有幾處是 `status.unsent`。要關閉、不等停手時用 `send_now()` |
 | 讀 | `view`：某一刻的 `CatalogView`（`core/catalog_view.py`），交出來就不會變，改了之後是另一份。`view.pieces` 是清單（連同每首的樂章），`view.piece(id, movement_id)` 是打開的一首或它的一個樂章 |
 | 一份譜在這台電腦的哪裡 | `score_path(md5)`；不在這台電腦上時為空字串。只能讀 |
+| 讀好幾份譜的內容 | `supplied([OldScore(md5, Drive 檔)], should_stop)`：在背景執行緒用，交出在這台電腦的哪裡，還沒抄下來的先向 Google 要（[匯出](#匯出)） |
+| 匯出 | `piece_export(view, …)`、`concert_export(view, …)` 列出有哪些，`exporter.look`、`exporter.write` 寫到人選的資料夾 |
 | 改 | 每個操作一個方法，回來時已經寫進這台電腦。做不成就丟出例外，譜庫維持原本的樣子 |
 | 復原與重做 | `undo()`、`redo()`，`can_undo`、`can_redo` 說有沒有；回傳改在哪裡（`Spot`）、有幾處別台電腦改過沒有動。一次做好幾件算一步：`with core.one_step():` |
 | 找回換掉與刪掉的 | `thrown` 是 30 天內的全部，`old_scores(part_id)` 是一個聲部以前的譜；先以 `bring_scores` 讓內容都在這台電腦上，再 `take_back(mark)` |
@@ -502,6 +506,18 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 - 刪掉的一場 30 天內拿得回來，連同曲目單與這場人數；從曲目單拿掉一首只能復原
 - 從別場複製：`add_to_program` 的 `Pick` 可以帶版本、指揮與獨奏（先加再改指揮的話，連著的兩項會先合成一項）；曲目已經從譜庫刪掉的不加，回傳的那一個是空字串，說得出是哪一首
 - 演出那一頁的名稱、日期、場地、指揮與獨奏也是改了就存的欄位（`ui/app/kept_field.py`），規則同曲目資訊：`set_concert`、`set_credits` 收 `seen`；寫不進這台電腦時換頁、挑曲目都留在原地（`ConcertsPage.may_leave`），已經換到別場、別首的回到原本那一個，打的字放回欄位裡（`KeptField.stuck`）
+
+## 匯出
+
+把譜庫裡的譜寫到人選的資料夾，譜庫不動。一份分譜在譜庫裡就是一個檔，切過、轉過的都已經在裡面，所以寫的就是那個檔的內容。
+
+- **有哪些**（`core/score_export.py`，純函式）：`piece_export` 是一首的一個版本，每個樂章的每一份、還沒切的合併譜與缺譜的；`concert_export` 是整場，一首一列，同一個樂章演兩次的合成一列。這場不用的聲部（`StageVoice.is_unused`）不在裡面。整首演、整首沒有樂器表的，每個樂章都在
+- **叫什麼**：跟 Drive 上同一套（`CatalogView.file_names`），再經 `core/filename.py` 的 `portable_name` 換成哪一種系統都收的。一首的直接放在選的資料夾；整場的是「場次／曲名接體裁／Ⅳ 水鄉綠野」，還沒取名的場次用日期，同名的兩首用 Drive 上分得出是誰的那個名稱
+- **不蓋掉**：`Exporter.look` 看資料夾裡有什麼，同名的（不分大小寫）後面加「 (2)」，畫面先寫出來；`write` 收人看到的那一份名稱，資料夾裡變了、名稱會不一樣就丟出 `NamesChanged`、一份都不寫。寫的那一刻又有同名的由 `FileService.put_new` 擋住（看有沒有與放上去是同一步），再往後取一個
+- **寫完整才算**：先抄成同一個資料夾裡「~」開頭的暫存檔，核對內容、存到磁碟上，才換成正式的名稱
+- **寫不出去**：一份的原因（不能寫入、路徑太長、譜庫裡的那份壞了、拿不到）記在 `ExportReport.failed`，接著寫下一份；每一份都一樣的（磁碟滿了、資料夾連不上）記在 `halted`、停在那裡。寫好的都在 `written`
+- **看到的那一份**：交出去的是內容（MD5），不是聲部，背後換了譜、改了名稱、刪了聲部都照人按下去時看到的寫；這段時間不清譜檔
+- **還沒抄到這台電腦的**由 `services/score_supply.py` 向 Google 要，跟抄譜排在同一條，要到的也留在這台電腦上。已經在的先寫。連不上、要重新登入的不等，跟這台電腦與 Google 都沒有的一樣算那一份的原因；達到用量上限的等一下再要。發譜要讀檔時用同一個入口
 
 ## 找曲目與清單的排法
 

@@ -15,7 +15,7 @@ missing_text）：每個版本、每個樂章，沒有譜的聲部與總譜各�
 from collections import Counter
 from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import Dict, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from core.catalog_constants import (
     SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES,
@@ -23,6 +23,7 @@ from core.catalog_constants import (
 )
 from core.catalog_cuts import combined_labels
 from core.catalog_display import composer_name
+from core.catalog_drive_names import drive_names
 from core.catalog_durations import PieceDurations
 from core.catalog_import import is_taken
 from core.catalog_models import Composer, Duration, Edition, Movement, Part, Piece, sort_order_key
@@ -189,7 +190,7 @@ class CatalogView:
             state: 譜庫的內容
             before: 改之前的那一份；沒有改到的曲目沿用它的，不重算
         """
-        self._locale = state.locale
+        self.locale = state.locale  # 譜庫目錄的欄位語言
         self.number = before.number + 1 if before is not None else 0  # 打開譜庫之後的第幾份
         self.file_format = file_format(state.rows)  # 檔名格式（core/file_name_format.py）；人在試算表上打的不一定能用
         rows = self._rows = state.rows
@@ -284,7 +285,7 @@ class CatalogView:
                 InfoField.EDITION: edition.edition_label.strip(), InfoField.PUBLISHER: edition.publisher.strip(),
                 InfoField.YEAR: edition.year.strip(),
             }, summed, tuple((each.id, each.number, each.name) for each in self._entries[piece_id].movements), self.file_format,
-            first.name if first else t_in(self._locale, "library.score"),
+            first.name if first else t_in(self.locale, "library.score"),
             number_text(first.number, len(view.voices)) if first else SCORE_NUMBER, tuple(self._composers),
         )
 
@@ -295,6 +296,10 @@ class CatalogView:
         piece = self.piece(edition.get("piece_id", ""), part.get("movement_id", ""), part.get("edition_id", ""))
         rows = (piece.score, *piece.combined, *piece.voices) if piece is not None else ()
         return next(((piece, row) for row in rows if row.part_id == part_id), None)
+
+    def file_names(self, part_ids: Sequence[str]) -> Dict[str, str]:
+        """這幾份譜照譜庫的檔名格式叫什麼，跟 Drive 上的同一套（core/catalog_drive_names.py）：分譜的編號 → 檔名"""
+        return drive_names(CatalogState(self.locale, self._rows), part_ids)
 
     def edition_of(self, part_id: str) -> str:
         """分譜的一列在哪個版本；已經不在時是空字串"""

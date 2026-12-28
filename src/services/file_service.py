@@ -11,7 +11,7 @@ import os
 import shutil
 import time
 from enum import Enum
-from typing import Any, BinaryIO, List, Tuple
+from typing import Any, BinaryIO, Callable, List, Tuple
 
 from core.constants import (
     ATOMIC_WRITE_RETRIES, ATOMIC_WRITE_RETRY_INTERVAL, ATOMIC_WRITE_TEMP_SUFFIX, PDF_EXTENSION,
@@ -183,6 +183,36 @@ class FileService:
         self.create_directory(os.path.dirname(target))
         self._replace_with_retry(temporary, target)
 
+    def put_new(self, temporary: str, target: str) -> None:
+        """把寫好的暫存檔換到正式的位置，但不蓋掉別人的：那裡已經有東西就不換。看有沒有與放上去是同一步，中間不會被別人搶先
+
+        不分大小寫的磁碟上只差大小寫的也算已經有。
+
+        Args:
+            temporary: 寫好的暫存檔，要跟 target 在同一個資料夾
+            target: 正式的位置
+
+        Raises:
+            FileExistsError: 已經有同名的；暫存檔留在原處，下面也是
+            OSError: 換不過去
+        """
+        if os.name == "nt":
+            self._retry_locked(lambda: os.rename(temporary, target))  # Windows 的不蓋掉已經有的
+            return
+        try:
+            os.link(temporary, target)  # 已經有時丟出 FileExistsError；os.rename 會直接蓋掉
+        except FileExistsError:
+            raise
+        except OSError:  # 隨身碟的 FAT、有的網路磁碟沒有硬連結：先佔住那個名稱再換上去
+            os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            try:
+                os.replace(temporary, target)
+            except OSError:
+                self._remove_quietly(target)
+                raise
+        else:
+            self._remove_quietly(temporary)
+
     def write_json_atomic(self, path: str, data: Any) -> None:
         """將資料序列化為 JSON 並原子寫入
 
@@ -295,12 +325,17 @@ class FileService:
         except OSError:
             pass
 
-    @staticmethod
-    def _replace_with_retry(src: str, dst: str) -> None:
+    @classmethod
+    def _replace_with_retry(cls, src: str, dst: str) -> None:
         """以 os.replace() 就位；遇 PermissionError（短暫鎖定）時重試數次再拋出"""
+        cls._retry_locked(lambda: os.replace(src, dst))
+
+    @staticmethod
+    def _retry_locked(step: Callable[[], None]) -> None:
+        """做一步；檔案剛好被別的程式鎖著（防毒軟體、檔案總管）時重試數次再拋出 PermissionError"""
         for attempt in range(ATOMIC_WRITE_RETRIES + 1):
             try:
-                os.replace(src, dst)
+                step()
                 return
             except PermissionError:
                 if attempt == ATOMIC_WRITE_RETRIES:

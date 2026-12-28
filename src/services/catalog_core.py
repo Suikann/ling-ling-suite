@@ -68,7 +68,7 @@ from core.catalog_shared_scores import renumbered, shared_scores
 from core.catalog_state import CatalogState, rows_of, with_discarded
 from core.catalog_status import CatalogStatus, StatusKind, Why
 from core.catalog_steps import STEPS_KEPT, Answer, Area, Spot, Step
-from core.catalog_take_back import gone_between, once_thrown, with_new, with_returned_empty
+from core.catalog_take_back import OldScore, gone_between, once_thrown, with_new, with_returned_empty
 from core.catalog_take_in_report import TakeInReport, UnreadCell
 from core.catalog_taken import with_taken, without_seen
 from core.catalog_taken_items import TakenItem
@@ -101,12 +101,14 @@ from services.catalog_uploads import ScoreUploads
 from services.catalog_writer import ByCore, CatalogBatch
 from services.concert_actions import ConcertActions
 from services.cut_desk import CutDesk
+from services.exporter import Exporter
 from services.file_service import FileService
 from services.google_link import GoogleLink, Remote, Turn
 from services.import_actions import ImportActions
 from services.local_catalog import Kept, LocalCatalog
 from services.rotate_desk import CannotTurn, RotateDesk
 from services.score_actions import ScoreActions
+from services.score_supply import ScoreSupply, Supply
 
 T = TypeVar("T")
 
@@ -331,6 +333,22 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
     def score_path(self, md5: str) -> str:
         """一份譜在這台電腦的哪裡（樂器表一列的 md5）；不在這台電腦上時為空字串。只能讀，不能改"""
         return self._store.score_path(md5)
+
+    def supplied(self, scores: Sequence[OldScore], should_stop: Callable[[], bool]) -> Iterator[Tuple[OldScore, Supply]]:
+        """一份一份交出這幾個內容在這台電腦的哪裡，還沒抄下來的先向 Google 要（services/score_supply.py）；在背景執行緒用。交到最後之前
+        都不清譜檔，背後換掉、刪掉了也讀得到
+
+        Args:
+            scores: 要哪幾份內容
+            should_stop: 人要不要停；要停時丟出 Stopped
+        """
+        with self._holding():
+            yield from ScoreSupply(self._store, lambda: self._link).each(scores, should_stop)
+
+    @property
+    def exporter(self) -> Exporter:
+        """把譜寫到人選的資料夾（services/exporter.py）；要寫哪些由 core/score_export.py 照檢視列出來"""
+        return Exporter(self._files, self.supplied)
 
     def subscribe(self, listener: Callable[[], None]) -> Callable[[], None]:
         """譜庫每次改了之後呼叫 listener，在做這件事的執行緒

@@ -2,6 +2,7 @@
 """
 檔案服務原子寫入測試
 """
+import errno
 import json
 import os
 import shutil
@@ -136,6 +137,52 @@ class TestFileServiceWriteBytes(unittest.TestCase):
         FileService().write_bytes(path, b"%PDF \x00\xff")
         with open(path, "rb") as f:
             self.assertEqual(f.read(), b"%PDF \x00\xff")
+
+
+class TestFileServicePutNew(unittest.TestCase):
+    """put_new：換到正式的位置，不蓋掉已經有的"""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.temporary, self.target = os.path.join(self.folder, "~1.tmp"), os.path.join(self.folder, "Flute.pdf")
+        FileService().write_bytes(self.temporary, b"ours")
+
+    def there(self) -> dict:
+        """資料夾裡的每個檔：名稱 → 內容"""
+        return {name: FileService().read_bytes(os.path.join(self.folder, name)) for name in os.listdir(self.folder)}
+
+    def no_links(self):
+        """像 FAT 的隨身碟：沒有硬連結"""
+        return patch("services.file_service.os.link", side_effect=OSError(errno.EPERM, "Operation not permitted"), create=True)
+
+    def test_moves_into_place(self):
+        FileService().put_new(self.temporary, self.target)
+        self.assertEqual(self.there(), {"Flute.pdf": b"ours"})
+
+    def test_leaves_theirs_alone(self):
+        FileService().write_bytes(self.target, b"theirs")
+        with self.assertRaises(FileExistsError):
+            FileService().put_new(self.temporary, self.target)
+        self.assertEqual(self.there(), {"~1.tmp": b"ours", "Flute.pdf": b"theirs"})
+
+    def test_a_drive_without_links_moves_into_place(self):
+        with self.no_links():
+            FileService().put_new(self.temporary, self.target)
+        self.assertEqual(self.there(), {"Flute.pdf": b"ours"})
+
+    def test_a_drive_without_links_leaves_theirs_alone(self):
+        FileService().write_bytes(self.target, b"theirs")
+        with self.no_links(), self.assertRaises(FileExistsError):
+            FileService().put_new(self.temporary, self.target)
+        self.assertEqual(self.there(), {"~1.tmp": b"ours", "Flute.pdf": b"theirs"})
+
+    @unittest.skipIf(os.name == "nt", "Windows 直接改名，沒有先佔住名稱這一步")
+    def test_a_name_held_but_not_filled_is_given_back(self):
+        with self.no_links(), patch("services.file_service.os.replace", side_effect=OSError(errno.EIO, "Input/output error")):
+            with self.assertRaises(OSError):
+                FileService().put_new(self.temporary, self.target)
+        self.assertEqual(self.there(), {"~1.tmp": b"ours"})
 
 
 class TestFileServiceExists(unittest.TestCase):

@@ -6,6 +6,7 @@ FailingWrites 模擬檔案被鎖住或位置唯讀：原子寫入或附加到指
 CrashingWrites 模擬寫到一半當掉（停電、強制結束）：第幾步停下，暫名與寫到一半的檔都留在磁碟上。
 SlowCopies 模擬抄檔很久：停在那裡，直到放行，或程式在這時結束。
 FullDisk 模擬磁碟滿了：一個資料夾放到這麼大就再也寫不進去，刪掉一些才寫得進去。
+Meanwhile 模擬寫檔的時候別的程式也在動：第幾份抄好、還沒換上去時做一件事，或丟出系統會丟的錯誤。
 注入給要測寫入失敗的服務，不必替換全域常數或私有成員。
 
 使用範例：
@@ -94,6 +95,30 @@ class FullDisk(FileService):
         """從 Google 抄下來的，放不下時失敗"""
         self._check_room(len(content))
         super().write_bytes(path, content)
+
+
+class Meanwhile(FileService):
+    """抄檔時中間插進一件事的檔案服務"""
+
+    def __init__(self, **happenings):
+        """
+        Args:
+            happenings: copy_2 是第二次抄檔、every 是每一次：抄好、還沒換上去時以暫存檔的路徑呼叫；給例外時是那一份寫不進去
+        """
+        super().__init__()
+        self.happenings = happenings
+        self.copied = 0
+
+    def copy_counting_md5(self, source, target) -> str:
+        """照常抄，再做那件事"""
+        self.copied += 1
+        happening = self.happenings.get(f"copy_{self.copied}") or self.happenings.get("every")
+        if isinstance(happening, OSError):
+            raise happening
+        md5 = super().copy_counting_md5(source, target)
+        if happening is not None:
+            happening(target)
+        return md5
 
 
 class SlowCopies(FileService):

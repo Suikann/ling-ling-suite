@@ -18,7 +18,9 @@
 | 譜庫裡一首曲目（整首或一個樂章）的時長是多少，記在時長工作表的哪幾列 | `core/catalog_durations.py` 的 `PieceDurations`：讀的順序（整首的值、各樂章的加總、曲目工作表原本的分鐘數）、各版本共用、舊的列怎麼認都在這裡（見 [project.md](project.md) 的連到譜庫）；寫入只有同一個模組的 `write_duration`，寫回編制、曲目資訊的 `set_piece_duration` 與收進共用。曲目使用中的版本是 `core/catalog_models.py` 的 `active_edition` |
 | 依介面語言挑選中英文版本 | `core/locale.py` 的 `is_english`、`localized` |
 | 可選的介面語言與它們的名稱 | `core/locale.py` 的 `language_names`：檢視選單的語言、新視窗的設定與譜庫設定的欄位語言選單共用 |
-| 檔名清理（非法字元換底線、空名回退）與同名後綴（「 (1)」） | `core/filename.py`：清理由重新命名與分割共用，同名後綴 `numbered` 由重新命名的重複目標與從譜庫下載的同名檔共用 |
+| 檔名清理（非法字元換底線、空名回退）與同名後綴（「 (1)」） | `core/filename.py`：清理由重新命名與分割共用，同名後綴 `numbered` 由重新命名的重複目標、從譜庫下載與匯出的同名檔共用；寫到隨身碟、別台電腦也要收的名稱另外經 `portable_name`（結尾的點、`CON` 這類保留的名稱） |
+| 把譜庫的譜寫到人選的資料夾，絕不覆蓋 | `CatalogCore.exporter`（`services/exporter.py`）；有哪些、叫什麼在 `core/score_export.py`。換到正式的位置而不蓋掉已經有的一律用 `FileService.put_new`，不先看有沒有再寫。見 [catalog-core.md](catalog-core.md) 的〈匯出〉 |
+| 讀好幾份譜的內容（匯出、發譜），還沒抄下來的向 Google 要 | `CatalogCore.supplied`（`services/score_supply.py`）：以內容（MD5）要，背後換了譜也是人看到的那一份 |
 | 一格（總譜或第 N 份分譜）的檔名與資料夾；群組是否已重新命名（檔都在命名結果的位置，存入譜庫與發譜共用） | `core/naming.py`（見 [naming.md](naming.md)）；已重新命名是 `is_renamed`，單一份檔是 `is_named_at` |
 | 走訪專案引用的檔案（總譜＋分譜＋未分組）；依路徑取代、移除引用 | `Project.file_refs()`、`Project.replace_paths`、`Project.remove_paths` |
 | 群組欄位的編輯規則 | `Group.update`；不屬於專案的 Drive 群組也用它 |
@@ -145,7 +147,7 @@
 - 新視窗（`ui/app/`）從主視窗測：打開 `AppWindow`，用滑鼠與鍵盤操作，看畫面上的字與能不能按（`tests/app_window_case.py` 的 `AppWindowTestCase`：譜庫、選檔視窗與系統深淺色都是替身或在臨時資料夾，再開一次視窗就是關掉再開；還沒有畫面做得出來的內容（樂章）與很多首時以 `tests/stocked_catalog.py` 的 `stock` 直接放好；自己畫的清單以 `rows_of` 讀、`click_words` 點）。每一頁另外套用 `tests/page_layout.py` 量版面（連同 `DrawnList` 每一列裡面，這台電腦的字型與拉寬到 115% 各一次）與鍵盤到不到得了，中英文各一次；量測本身由 `tests/test_page_layout.py` 以故意排壞的頁釘住。等畫譜時不要用 `QTest.qWait` 一次等很久：它不讓別的執行緒動，畫好的頁送不進來（用 `wait_for`）
 - 共用 fixture：
   - `tests/path_spellings.py`：同一路徑的不同寫法（大小寫、相對路徑、多餘分隔符），測路徑比對
-  - `tests/failing_writes.py`：寫到（原子寫入或附加）指定檔案就失敗的 `FailingWrites`，做到第幾步就當掉、把寫到一半的留在磁碟上的 `CrashingWrites`，放到這麼大就滿了的 `FullDisk`，與抄檔時停住的 `SlowCopies`，都是 `FileService`，注入給要測寫入失敗的服務
+  - `tests/failing_writes.py`：寫到（原子寫入或附加）指定檔案就失敗的 `FailingWrites`，做到第幾步就當掉、把寫到一半的留在磁碟上的 `CrashingWrites`，放到這麼大就滿了的 `FullDisk`，抄檔時別的程式也在動的 `Meanwhile`，與抄檔時停住的 `SlowCopies`，都是 `FileService`，注入給要測寫入失敗的服務
   - `tests/catalog_core_case.py`：譜庫核心的 `CoreTestCase`（臨時資料夾裡的譜庫，`open` 再呼叫一次就是關掉再開）、接著假 Google 的 `GoogleCoreTestCase`（`computer` 是一台電腦，不同名稱就是另一台）與放著合成譜的資料夾 `score_folder`；情況多的、當掉的在 `tests/test_catalog_core.py`、每一種請求失敗在 `tests/test_catalog_core_google.py`、做到一半換譜庫與重新登入等指定先後的在 `tests/test_catalog_core_turns.py`、少了工作表或欄的在 `tests/test_catalog_core_columns.py`、送到 Google 的（每一個請求失敗、每一步當掉、兩台電腦）在 `tests/test_catalog_core_sending.py`、曾經無聲弄丟過資料的每一種在 `tests/test_catalog_core_safety.py`、換掉與刪掉再找回來的在 `tests/test_catalog_thrown.py`、清譜檔的在 `tests/test_catalog_cleaning.py`、兩台電腦亂做很多輪的在 `tests/test_catalog_core_random.py`（改了送出、上傳或合併的規則後在本機多跑幾千輪，用法在檔頭）、演出頁與泠靈輪流改、每一步跟另外算好的樣子比的在 `tests/test_concerts_sheet_random.py`（改了演出的規則後也多跑）測，主視窗只走完整的一輪
   - `tests/manual_jobs.py`：`ManualJobs`，時鐘與背景工作的替身：`step` 做下一件、`finish` 排著的都做完、`advance` 過幾秒
   - `tests/fake_account.py`：`FakeAccount`，一個譜庫帳號：真的登入服務配替身的權杖端點、安全儲存與瀏覽器，登入之後接的是假 Google
