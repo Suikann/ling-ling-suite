@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QPushButton
 
+from core.catalog_models import FoundCatalog
 from core.locale import get_locale
 from ui.app.cut_page import CutPage
 from ui.app.score_pane import ScorePane
@@ -391,6 +392,22 @@ class TestChangedBehind(TurningCase):
         self.window.close()
         self.assertFalse(self.window.isVisible())
         self.assertEqual(self.reopened(), [270, 270, 0])
+
+    def test_when_nothing_can_be_written_the_catalog_is_not_changed(self):
+        """換譜庫也會弄丟時先不換：轉到一半的還在畫面上，上方說是哪一份；寫得進去再換，原本的譜庫就存好了"""
+        self.start()
+        self.block_everything()
+        self.press(1)
+        found = FoundCatalog("另一個", "", "另一個譜庫")
+        self.window._libraries.opened.emit(found, False)
+        self.app.processEvents()
+        self.assertIs(self.catalogs.core, self.core)
+        self.assertEqual((self.block_at(1), self.notices()), ("左", ["「將進酒」的「梆笛」轉好的還沒存下來"]))
+        self.files.unblock()
+        self.window._libraries.opened.emit(found, False)
+        self.app.processEvents()
+        self.assertIsNot(self.catalogs.core, self.core)
+        self.assertEqual((self.notices(), self.reopened()), ([], [270, 0, 0]))
 
     def test_noted_down_but_not_saved_closing_goes_on_next_time(self):
         """譜庫寫不進去、按過的記得下來：關掉沒有關係，下次打開就存好"""

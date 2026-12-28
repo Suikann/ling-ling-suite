@@ -783,7 +783,7 @@ def turned_pdf(content: bytes, angles: Mapping[int, int]) -> bytes:
 
 
 def _give_own_pages(doc, numbers: Iterable[int]) -> bool:
-    """同一個頁物件列了好幾次的（反覆的譜），numbers 那幾頁各換成自己的一份，改一頁才不會連別頁一起改。存好重開才讀得到
+    """同一個頁物件、或整組頁列了好幾次的（反覆的譜），numbers 那幾頁各換成自己的一份，改一頁才不會連別頁一起改。存好重開才讀得到
 
     Args:
         doc: 開好的 PDF
@@ -800,31 +800,38 @@ def _give_own_pages(doc, numbers: Iterable[int]) -> bool:
     shared = [number for number in numbers if times[pages[number]] > 1]
     if not shared:
         return False
-    places = list(_page_places(doc, int(doc.xref_get_key(doc.pdf_catalog(), "Pages")[1].split()[0])))
-    if [page for page, _group, _at in places] != pages:
+    top = int(doc.xref_get_key(doc.pdf_catalog(), "Pages")[1].split()[0])
+    listed = dict(_listed_under(doc, top))
+    places = [place for place, kid in listed.items() if doc.xref_get_key(kid, "Kids")[0] == "null"]
+    if [listed[place] for place in places] != pages:
         raise ValueError("unreadable page tree")
+    times = Counter(listed.values())
     for number in shared:
-        page, group, at = places[number]
-        own, kids = doc.get_new_xref(), _kids(doc, group)
-        doc.update_object(own, doc.xref_object(page, compressed=True, ascii=True))
-        kids[at] = own
-        doc.xref_set_key(group, "Kids", f"[{' '.join(f'{kid} 0 R' for kid in kids)}]")
+        group = top
+        for depth, at in enumerate(places[number], start=1):  # 從最上層往下，列了好幾次的那一組也換，裡面的才分得開
+            place = places[number][:depth]
+            if times[listed[place]] > 1:
+                own, kids = doc.get_new_xref(), _kids(doc, group)
+                doc.update_object(own, doc.xref_object(listed[place], compressed=True, ascii=True))
+                kids[at] = listed[place] = own
+                doc.xref_set_key(group, "Kids", f"[{' '.join(f'{kid} 0 R' for kid in kids)}]")
+            group = listed[place]
     return True
 
 
-def _page_places(doc, group: int, above: Tuple[int, ...] = ()) -> Iterator[Tuple[int, int, int]]:
-    """一組頁底下的每一頁，依先後：（頁物件，列在哪一組，那一組的第幾個）
+def _listed_under(doc, group: int, place: Tuple[int, ...] = (), above: Tuple[int, ...] = ()) -> Iterator[Tuple[Tuple[int, ...], int]]:
+    """一組頁底下的每一頁、每一組，依先後：（從最上層起，每一層是第幾個；是哪個物件）
 
     Args:
         doc: 開好的 PDF
         group: 哪一組
+        place: 這一組在哪裡
         above: 外面的每一組；壞掉的檔可能繞回來，不再進去
     """
     for at, kid in enumerate(_kids(doc, group)):
-        if doc.xref_get_key(kid, "Kids")[0] == "null":
-            yield kid, group, at
-        elif kid not in (*above, group):
-            yield from _page_places(doc, kid, (*above, group))
+        yield (*place, at), kid
+        if kid not in (*above, group):
+            yield from _listed_under(doc, kid, (*place, at), (*above, group))
 
 
 def _kids(doc, group: int) -> List[int]:

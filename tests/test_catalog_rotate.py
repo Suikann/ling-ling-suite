@@ -11,6 +11,7 @@ import tempfile
 import threading
 import unittest
 from dataclasses import replace
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -22,7 +23,7 @@ from core.models import Headcount
 from core.score_turns import TURN_LEFT, TURN_RIGHT
 from core.voice_edits import NotThere
 from services.file_service import FileService
-from services.pdf_service import turned_pdf
+from services.pdf_service import DefectivePdf, turned_pdf
 from services.rotate_desk import CannotTurn
 from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, read_as_one
 from tests.failing_writes import FailingWrites
@@ -117,6 +118,40 @@ class TestTurnedPdf(unittest.TestCase):
                     after = pictures(turned)
                     for number in range(5):
                         self.assert_alike(after[number], turned_by_hand(before[number], asked.get(number, 0)))
+
+    def test_a_group_of_pages_listed_twice_turns_only_where_it_was_asked(self):
+        """整組頁列兩次、裡面還有一組也列兩次的：一樣各轉各的"""
+        with pymupdf.open() as doc:
+            for number in range(3):
+                doc.new_page(width=A4[0], height=A4[1]).insert_text((60, 80), f"p{number}", fontsize=30)
+            top = int(doc.xref_get_key(doc.pdf_catalog(), "Pages")[1].split()[0])
+            pages = [doc.page_xref(number) for number in range(3)]
+            inner, outer = doc.get_new_xref(), doc.get_new_xref()
+            doc.update_object(inner, f"<</Type/Pages/Parent {outer} 0 R/Count 1/Kids[{pages[1]} 0 R]>>")
+            doc.update_object(outer, f"<</Type/Pages/Parent {top} 0 R/Count 3/Kids[{pages[0]} 0 R {inner} 0 R {inner} 0 R]>>")
+            doc.xref_set_key(top, "Kids", f"[{outer} 0 R {pages[2]} 0 R {outer} 0 R]")
+            doc.xref_set_key(top, "Count", "7")
+            content = doc.tobytes(garbage=0)
+        before = pictures(content)  # 0 1 1 2 0 1 1
+        self.assertEqual(len(before), 7)
+        for asked in ({0: 90}, {5: 270}, {1: 90, 2: 180, 6: 270}, dict.fromkeys(range(7), 90)):
+            with self.subTest(asked=asked):
+                turned = turned_pdf(content, asked)
+                with pymupdf.open(stream=turned, filetype="pdf") as doc:
+                    self.assertEqual([page.rotation for page in doc], [asked.get(number, 0) for number in range(7)])
+                after = pictures(turned)
+                for number in range(7):
+                    self.assert_alike(after[number], turned_by_hand(before[number], asked.get(number, 0)))
+
+    def test_pages_that_cannot_be_told_apart_are_not_turned(self):
+        """頁的排法讀不懂、分不出是哪一頁時當成轉不了，不會轉錯頁"""
+        with pymupdf.open() as doc:
+            for _number in range(2):
+                doc.new_page()
+            doc.copy_page(0)
+            content = doc.tobytes(garbage=0)
+        with mock.patch("services.pdf_service._kids", return_value=[]), self.assertRaises(DefectivePdf):
+            turned_pdf(content, {0: 90})
 
     @staticmethod
     def grouped(doc) -> None:

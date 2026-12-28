@@ -81,7 +81,7 @@
 
 每個操作是一個 `plan(edits)`：看著現在的內容，把改動放進 `SheetEdits`（`core/catalog_edits.py`），經 `CatalogCore._change` 一次套用、一次寫下、通知一次；改完跟原本一樣時不寫也不通知。大的譜庫改一格也不頓（三百首、每首二十五個聲部不到 50 毫秒，`tests/test_catalog_speed.py`）：沒有改到的列沿用原本的物件，`CatalogView` 沿用沒動到的曲目、`Writer` 沿用沒動到的列寫好的文字，都以「是不是同一個物件」認，所以換內容時不要把沒改的列另外抄一份。
 
-會換掉內容的只有五處（名稱以外的都經 `_put_in_place` 寫下、換上，轉到一半的譜在那裡看）：`_change`（與它的內裡 `_apply`：直接交出改好的列，拿回來用它）、復原與重做的 `_travel`、泠靈自己填的 `_fill`、跟 Google 上的合好之後（與抄到新的內容時）的 `_keep_read`，與只記名稱的 `call_it`。前三處換了之後都經 `_look_over`，要抄的、要傳的、還有幾處沒送才跟得上。規則寫成吃 `SheetEdits` 的函式放在 `core/`，寫進這台電腦與收進試算表的共用一份。
+會換掉內容的只有六處（名稱以外的都經 `_put_in_place` 寫下、換上，轉到一半的譜在那裡看）：`_change`（與它的內裡 `_apply`：直接交出改好的列，拿回來用它）、復原與重做的 `_travel`、泠靈自己填的 `_fill`、跟 Google 上的合好之後（與抄到新的內容時）的 `_keep_read`、合之前把兩台各加的總譜那一列換成同一列的 `_reconciled`，與只記名稱的 `call_it`。前三處換了之後都經 `_look_over`，要抄的、要傳的、還有幾處沒送才跟得上。規則寫成吃 `SheetEdits` 的函式放在 `core/`，寫進這台電腦與收進試算表的共用一份。
 
 加一個操作：在 `core/` 寫規則，`CatalogCore` 加一個方法呼叫 `_change`，以 `spot` 說改在哪裡，在 `tests/test_catalog_undo.py` 的 `CHANGES` 加一行；要放譜檔的先以 `LocalCatalog.keep` 抄進來，再在 plan 裡寫 `md5`；沒做成時把這次新抄的刪掉（`_discard_unused`，譜庫有用到的留著），磁碟滿了也才還寫得進別的改動。
 
@@ -455,7 +455,7 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 - 寫不進這台電腦時轉到一半的留著，接著要改的、要收進來的也不換（`status` 是 `FULL`），寫得進去再做。連 `rotating.json` 都寫不進去的由 `not_kept` 說，關視窗前要先問人；檔案讀不到、轉不了的丟掉（`CannotTurn`），譜維持原本的樣子，哪幾份由 `take_lost` 說一次，畫面才告訴人
 - 存好前後看起來一樣，內容（MD5）卻不同：核對還是不是人看到的那一份時比 `rotating.look`，不比 `md5`
 - 轉過的合併譜，切到一半的切法跟著到新的那一份（`CutDesk.follow`）
-- 轉的是 PDF 每一頁的方向（`services/pdf_service.py` 的 `turned_pdf`），影像不重新編碼，掃描檔不會變糊；註記、圖層、書籤、裁切框都在，一樣的轉法內容也一樣。同一個頁物件列在好幾頁的，要轉的先換成自己的一份，不連別頁一起轉；小物件收成一包（物件流）的照樣收，不會變大
+- 轉的是 PDF 每一頁的方向（`services/pdf_service.py` 的 `turned_pdf`），影像不重新編碼，掃描檔不會變糊；註記、圖層、書籤、裁切框都在，一樣的轉法內容也一樣。同一個頁物件、或整組頁列了好幾次的，要轉的先換成自己的一份，不連別頁一起轉，頁的排法讀不懂的當成轉不了；小物件收成一包（物件流）的照樣收，不會變大
 
 換成壓縮過的是 `CatalogCore.use_compressed`，壓縮本身不經過譜庫核心：`services/squeezer.py` 在另一個行程壓，壓好的放在暫存資料夾，畫面（`ui/app/squeezing.py`）以分譜的編號記著壓的是哪一份內容。譜庫一改就核對還是不是那一份（`is_current`），換過、復原、刪掉了就停下來、說一聲；決定用的時候 `use_compressed` 再核對一次。
 
