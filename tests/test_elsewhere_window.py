@@ -670,6 +670,7 @@ class TestNothingMovesAway(ElsewhereWindowTestCase):
         for number in range(5):
             self.type(f"民歌{number + 1:02}", "備註", "")
         self.look_now()
+        QTest.qWait(1)  # 要收走的這時就收走了
         gone, done = self.button_beside("已經變了"), self.button_beside("改回去了")
         self.assertEqual(self.place_of(gone).x(), self.place_of(done).x())
 
