@@ -281,7 +281,7 @@ class TestEveryChange(EveryChange, CoreTestCase):
             "call_it", "read_batches", "keep_unpacked", "undo", "redo", "one_step", "retype", "mark_seen",
             "choose",  # 要別台先改過才有得選，復原與重做在 tests/test_catalog_core_elsewhere.py
             "old_scores", "bring_scores", "pages_of", "thrown_entry", "take_relinked", "now", "twin_differences", "joined_into",
-            "take_joined", "read_old",
+            "take_joined", "read_old", "supplied",
             "size_of", "is_current",
         }
         methods = {name for name, _method in inspect.getmembers(CatalogCore, callable) if not name.startswith("_")}

@@ -166,7 +166,7 @@ class TestLateOldScore(ThrownGoogleTestCase):
                 self.ask_for()
                 leave()
                 self.arrive()
-                self.assertEqual((self.showing(), self.shown_buttons()), (self.score_of(self.voice), ["切譜", "更多", "收起譜"]))
+                self.assertEqual((self.showing(), self.shown_buttons()), (self.score_of(self.voice), ["切譜", "匯出", "更多", "收起譜"]))
                 self.forget(old)
 
     def test_the_present_one_that_came_down_meanwhile_is_there_after_cancelling(self):
@@ -195,7 +195,7 @@ class TestLateOldScore(ThrownGoogleTestCase):
                 self.click(self.pane, "取消")
                 self.wait_until_drawn()
                 self.assertTrue(self.pane.findChild(ScoreView).isVisible())
-                self.assertEqual((self.showing(), self.shown_buttons()), (now, ["切譜", "更多", "收起譜"]))
+                self.assertEqual((self.showing(), self.shown_buttons()), (now, ["切譜", "匯出", "更多", "收起譜"]))
                 self.forget(now)
 
     def test_a_full_disk_is_not_blamed_on_google(self):

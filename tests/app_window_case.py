@@ -73,6 +73,7 @@ class FakePicker:
     def __init__(self):
         """一開始什麼都沒選"""
         self.files, self.chosen_folder, self.chosen_score = [], "", ""
+        self.export_to, self.while_choosing = "", lambda: None
 
     def scores(self, _parent) -> list:
         """選到的檔"""
@@ -89,6 +90,24 @@ class FakePicker:
     def old_library(self, _parent) -> str:
         """選到的舊的譜庫"""
         return self.chosen_folder
+
+    def export_folder(self, _parent, _start) -> str:
+        """匯出到哪個資料夾；選的時候背後可能有事（while_choosing）"""
+        self.while_choosing()
+        return self.export_to
+
+
+class FakeOpener:
+    """替身的檔案總管：記下打開了哪些資料夾"""
+
+    def __init__(self):
+        """打得開"""
+        self.opened, self.works = [], True
+
+    def open(self, target: str) -> bool:
+        """打開一個資料夾"""
+        self.opened.append(target)
+        return self.works
 
 
 class AppWindowTestCase(unittest.TestCase):
@@ -109,7 +128,7 @@ class AppWindowTestCase(unittest.TestCase):
         self.catalog = os.path.join(folder, "catalogs", "local")
         self.outside = os.path.join(folder, "使用者的檔案")
         os.makedirs(self.outside)
-        self.system, self.picker, self.files = FakeSystem(), FakePicker(), FileService()
+        self.system, self.picker, self.files, self.opener = FakeSystem(), FakePicker(), FileService(), FakeOpener()
         self.account = FakeAccount(folder)
         self.addCleanup(self.account.assert_nothing_of_theirs_was_touched)
         self.addCleanup(self.account.browser.finish)
@@ -130,7 +149,7 @@ class AppWindowTestCase(unittest.TestCase):
             os.path.dirname(self.catalog), self.files, preferences, get_locale(), self.account.sign_in_with(preferences),
             self.jobs,
         )
-        window = AppWindow(preferences, self.catalogs, self.system, self.picker, self.squeezer)
+        window = AppWindow(preferences, self.catalogs, self.system, self.picker, self.squeezer, self.opener)
         self.addCleanup(window.deleteLater)
         self.addCleanup(lambda: window.close() or window.close())  # 還沒傳完的，再按一次就關
         window.open_centered(area)

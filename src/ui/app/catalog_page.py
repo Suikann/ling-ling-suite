@@ -112,6 +112,7 @@ class CatalogPage(QWidget):
     wanted = Signal()      # 從別頁的上方提示要到這一頁來
     moved_back = Signal(object, object)  # 搬舊的譜庫時單獨看的那一首看完了：OldPiece，放到哪裡（Placed；沒有放時是空的）
     can_import_changed = Signal()
+    exporting = Signal(str, str, str)  # 按了「匯出」：曲目、版本，與正在看的那一列（分譜的編號）
     cut_changed = Signal()  # 打開、離開了切譜，或改了切法：可不可以復原可能不一樣了
     _changed = Signal()  # 譜庫改了；譜庫核心在做這件事的執行緒通知，經它回到主執行緒
 
@@ -173,6 +174,7 @@ class CatalogPage(QWidget):
         self._info.done.connect(self._leave_info)
         self._info.moved.connect(lambda movement_id: self.open_piece(self._piece.piece_id, movement_id, self._edition))
         self._tools = ScoreTools(core, window, picker, self._score, self._voices, editor, sight, self._work_on_score, drawer, squeezer)
+        self._tools.exporting.connect(self.exporting)
         self._import = ImportPage(lambda: core.view)
         self._import.accepted.connect(self._import_order)
         self._import.cancelled.connect(self._cancel_draft)
@@ -261,6 +263,10 @@ class CatalogPage(QWidget):
         """按了「完成」：回到樂器表與看譜"""
         self._show_opened()
         self._about.setFocus()
+
+    def focus_voices(self):
+        """焦點放回樂器表：從匯出回來，鍵盤才接得下去"""
+        self._voices.focus_list()
 
     def _change_place(self, movement_id: str, edition_id: str):
         """在曲名下面換了樂章或版本；換版本時留在同一個樂章。選單開著時背後刪掉了的，說一聲，不悄悄打開別的"""
@@ -910,6 +916,10 @@ class CatalogPage(QWidget):
     def may_switch(self) -> bool:
         """現在能不能換另一個譜庫：正在讀檔、匯入或切譜時先不換"""
         return self._task is None and self._cutting is None
+
+    def save_turned(self) -> bool:
+        """轉到一半的譜先存好，匯出的才是轉好的；存不下來時是 False，在上方說了"""
+        return self._tools.save_turned()
 
     def is_turned_safe(self) -> bool:
         """轉到一半的譜先存好；現在換譜庫會弄丟時是 False，在上方說了"""

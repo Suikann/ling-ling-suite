@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Callable, List, Optional, Tuple
 
-from PySide6.QtCore import QObject, QPoint, Signal
+from PySide6.QtCore import QObject, QPoint, Qt, Signal
 
 from core.catalog_constants import KEPT_DAYS
 from core.catalog_errors import CatalogErrorKind
@@ -80,6 +80,7 @@ def failure_words(fetched: Fetched, name: Words) -> Optional[Phrase]:
 class ScoreTools(QObject):
     """看譜上方能對這一份做的"""
 
+    exporting = Signal(str, str, str)  # 按了「匯出」：曲目、版本，與正在看的是樂器表的哪一列（分譜的編號）
     _came_back = Signal(object)  # 向 Google 要的有結果了，在背後的執行緒；交出回到主執行緒要做的
 
     def __init__(
@@ -103,8 +104,11 @@ class ScoreTools(QObject):
         super().__init__(pane)
         self._core, self._window, self._picker, self._pane = core, window, picker, pane
         self._voices, self._editor, self._sight, self._work = voices, editor, sight, work
+        self._export = PushButton(phrase("export.open"), self._start_export, icon_name="export")
         self._fill = PushButton(phrase("score.fill"), lambda: self._open(self._fill, self._swapping), icon_name="plus")
         self._more = PushButton(phrase("score.more"), lambda: self._open(self._more, self._entries), icon_name="more")
+        pane.add_tool(Tool(self._export, lambda voice: voice.has_score, lambda _voice: True))
+        self._export.setFocusPolicy(Qt.StrongFocus)  # 按了就離開這一頁：正在改的名稱先收下
         pane.add_tool(Tool(self._fill, lambda voice: not voice.has_score, lambda _voice: True))
         pane.add_tool(Tool(
             self._more, lambda voice: bool(voice.has_score or voice.number or core.old_scores(voice.part_id)),
@@ -117,6 +121,13 @@ class ScoreTools(QObject):
         pane.restoring.connect(self._restore)
         pane.left.connect(self._forget)
         self._came_back.connect(lambda finish: finish())
+
+    # --- 匯出 ---
+
+    def _start_export(self):
+        """按了「匯出」"""
+        piece = self._voices.piece
+        self.exporting.emit(piece.id, piece.edition_id, self._pane.voice.part_id)
 
     # --- 選單 ---
 
@@ -138,15 +149,17 @@ class ScoreTools(QObject):
     def _entries(self, seen: Seen) -> List[MenuEntry]:
         """「更多」：有的才列出來"""
         voice, entries = self._pane.voice, []
+        exporting = [(phrase("export.open"), self._start_export)] if voice.has_score and not self._export.isVisible() else []
         if voice.is_combined:  # 切好就不在了：沒有聲部，也不跟別份換；歪的先轉好再切
             can_turn = self._core.score_path(voice.md5) and not self._turning.is_on
-            turning = [(phrase("turn.menu"), self._turning.start), None] if can_turn else []
-            return [*turning, (phrase("library.combined.remove"), lambda: self._editor.remove(voice.part_id))]
+            entries += [*exporting, *([(phrase("turn.menu"), self._turning.start)] if can_turn else [])]
+            return [*entries, *([None] if entries else []), (phrase("library.combined.remove"), lambda: self._editor.remove(voice.part_id))]
         if self._squeezing.is_waiting:
             entries.append((phrase("squeeze.start"), self._squeezing.start))
         cutting = self._pane.waiting_cut
         if cutting is not None:
             entries.append((cutting, self._pane.start_cut))
+        entries += exporting
         if self._core.score_path(voice.md5) and not self._turning.is_on:
             entries.append((phrase("turn.menu"), self._turning.start))
         if voice.has_score:
@@ -242,6 +255,10 @@ class ScoreTools(QObject):
         """在上方說哪一份沒放成；None 是收走"""
         self._not_put = seen
         self._window.set_notice(NOT_PUT, Notice(words, urgent=True) if seen is not None else None)
+
+    def save_turned(self) -> bool:
+        """轉到一半的存成一份新的譜：要讀譜庫裡的內容去做別的事（匯出）之前。存不下來時是 False，在上方說了"""
+        return self._turning.save()
 
     def is_turned_safe(self) -> bool:
         """轉到一半的先存好；現在離開會弄丟時是 False，在上方說了"""

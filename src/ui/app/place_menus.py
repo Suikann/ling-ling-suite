@@ -42,13 +42,13 @@ class PlaceMenus(QWidget):
         if has_movements:
             opened = next((each for each in piece.places if each.id == _movement_of(piece)), piece.places[0])
             self._movements.offer(
-                [(each.id, _with_missing(_movement_name(each), each)) for each in piece.places], opened.id, _movement_name(opened),
+                [(each.id, _with_missing(place_words(each), each)) for each in piece.places], opened.id, place_words(opened),
             )
         if has_editions:
             edition = next(each for each in piece.all_editions if each.id == piece.edition_id)
             self._editions.offer(
-                [(each.id, _with_missing(_edition_name(each), each)) for each in piece.all_editions], edition.id,
-                _edition_name(edition),
+                [(each.id, _with_missing(edition_words(each), each)) for each in piece.all_editions], edition.id,
+                edition_words(edition),
             )
         self._movements.setVisible(has_movements)
         self._editions.setVisible(has_editions)
@@ -60,12 +60,12 @@ def _movement_of(piece: PieceView) -> str:
     return piece.movement.id if piece.movement else ""
 
 
-def _movement_name(entry: MovementEntry) -> Words:
+def place_words(entry: MovementEntry) -> Words:
     """「Ⅰ 杜鵑花開」；整首也有自己的樂器表時那一項寫「整首」"""
     return movement_title("", entry.number, entry.name) or phrase("library.whole" if not entry.id else "library.movement.unnamed")
 
 
-def _edition_name(entry: EditionEntry) -> Words:
+def edition_words(entry: EditionEntry) -> Words:
     """「社團製譜」"""
     return entry.name or phrase("library.edition.unnamed")
 

@@ -47,6 +47,7 @@ class ConcertsPage(QWidget):
 
     folded = Signal(bool)          # 人收起（True）或打開（False）場次清單
     piece_wanted = Signal(str, str, str)  # 「開這首的譜」：曲目、樂章與版本的編號
+    exporting = Signal(str)        # 「匯出這場的譜」：場次的編號
     _changed = Signal()            # 譜庫改了；譜庫核心在做這件事的執行緒通知，經它回到主執行緒
 
     def __init__(self, core: CatalogCore, window: "AppWindow", folded: bool):
@@ -301,6 +302,8 @@ class ConcertsPage(QWidget):
             return
         words = "concerts.delete.not_yet" if concert.is_on_huaxia else "concerts.delete"
         entries: List[MenuEntry] = [(phrase(words), partial(self._delete, concert.entry.id))]
+        if concert.items:
+            entries = [(phrase("export.concert"), partial(self.exporting.emit, concert.entry.id)), None, *entries]
         open_menu(self._more, QPoint(0, self._more.height() + look.MENU_GAP), entries, self._seen())
 
     def _delete(self, concert_id: str):

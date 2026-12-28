@@ -125,14 +125,15 @@ def _line_height(font: str, is_ascii: bool) -> int:
 class ShortText(Text):
     """放不下時截短、停在上面看得到全文，不把旁邊的按鈕擠出去；給長度不一定的資料用"""
 
-    def __init__(self, words: Words, role: str = "", least: int = 0):
+    def __init__(self, words: Words, role: str = "", least: int = 0, elide: Qt.TextElideMode = Qt.ElideRight):
         """
         Args:
             words: 文字
             role: 同 Text
             least: 再擠也留這麼寬，本來就比它短的留到放得下；0 是可以縮到完全沒有寬度，旁邊要有別的字說得清楚
+            elide: 截掉哪一段；路徑的開頭與結尾都要看得到，截中間（Qt.ElideMiddle）
         """
-        self._least = least
+        self._least, self._elide = least, elide
         super().__init__(words, role)
 
     def set_words(self, words: Words):
@@ -145,9 +146,9 @@ class ShortText(Text):
         return QSize(min(self._least, self.sizeHint().width()), super().minimumSizeHint().height())
 
     def paintEvent(self, event):
-        """畫放得下的那一段，後面接刪節號"""
+        """畫放得下的那一段，截掉的地方是刪節號"""
         painter = QPainter(self)
-        shown = self.fontMetrics().elidedText(self.text(), Qt.ElideRight, self.contentsRect().width())
+        shown = self.fontMetrics().elidedText(self.text(), self._elide, self.contentsRect().width())
         self.style().drawItemText(
             painter, self.contentsRect(), self.alignment(), self.palette(), self.isEnabled(), shown, QPalette.WindowText,
         )

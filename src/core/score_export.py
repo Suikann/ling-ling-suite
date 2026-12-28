@@ -22,7 +22,7 @@ from core.catalog_display import edition_folder_name, piece_folder_name
 from core.catalog_drive_names import movement_folder
 from core.catalog_models import Composer, Edition, Piece
 from core.catalog_rows import as_model, models_of
-from core.catalog_view import CatalogView, MovementEntry, PieceView, VoiceEntry
+from core.catalog_view import CatalogView, EditionEntry, MovementEntry, PieceView, VoiceEntry
 from core.concert_view import ConcertView, ProgramRow
 from core.filename import numbered, portable_name
 from core.locale import t_in
@@ -83,11 +83,23 @@ class ExportList:
         items: 由上到下的每一列
         places: 一首有好幾個樂章時，依順序的每一個；整首也有自己的樂器表時最前面多一個編號空白的
         folder: 整場的資料夾叫什麼；一首的是空字串
+        edition: 一首有好幾個版本時是哪一個；只有一個的、整場的為 None
     """
     title: str
     items: Tuple[ExportItem, ...]
     places: Tuple[MovementEntry, ...] = ()
     folder: str = ""
+    edition: Optional[EditionEntry] = None
+
+
+def still_to_write(item: ExportItem, done: Collection[ExportScore]) -> Tuple[ExportScore, ...]:
+    """勾著的一列還要寫哪幾份：上一次寫好的不再寫；整列都寫好了又勾起來的，是全部再寫一次
+
+    Args:
+        item: 哪一列
+        done: 已經寫好的
+    """
+    return tuple(score for score in item.scores if score not in done) or item.scores
 
 
 # --- 有哪些 ---
@@ -111,7 +123,10 @@ def piece_export(view: CatalogView, piece_id: str, edition_id: str = "") -> Opti
             else ExportItem(voice.part_id or f"score/{_movement_of(each)}", voice.name, missing=(voice.name,), place=_movement_of(each))
             for voice in _voices(each) if voice.has_score or voice.missing
         )
-    return ExportList(piece.title, tuple(items), piece.places if len(piece.places) > 1 else ())
+    edition = next((each for each in piece.all_editions if each.id == piece.edition_id), None)
+    return ExportList(
+        piece.title, tuple(items), piece.places if len(piece.places) > 1 else (), edition=edition if piece.editions > 1 else None,
+    )
 
 
 def concert_export(view: CatalogView, concert_id: str) -> Optional[ExportList]:

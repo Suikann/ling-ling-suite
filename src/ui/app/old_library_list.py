@@ -17,13 +17,13 @@ from core.voice_edits import NotThere
 from services.old_library import Unread
 from ui.app import look
 from ui.app.parts import Words, beside
-from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, button, check_box, check_words, width_of
+from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, about_and_warning, button, check_box, check_words
 
 # 全選那一列的鍵；按的是哪一塊
 ALL = "all"
 _LOOK, _CHECK = "look", "check"
-# 兩行字離列的上下緣多遠，說明與後面的原因隔多遠，說明至少留多寬才寫
-_EDGE, _ASIDE, _LEAST = 6, 12, 40
+# 兩行字離列的上下緣多遠
+_EDGE = 6
 
 
 @dataclass(frozen=True)
@@ -92,15 +92,7 @@ class _OldPainter(RowPainter):
             place.setRight(texts[-1].box.left() - look.GAP)
         top, below = QRectF(place.left(), box.top() + _EDGE, place.width(), 22), QRectF(place.left(), box.bottom() - _EDGE - 20, place.width(), 20)
         texts.append(Drawn(written(data.title), top, "muted" if data.is_faded else "text", weight=QFont.Medium, short=True))
-        about, warning = written(data.about), written(data.warning)
-        if warning:
-            needed = width_of(about, self.font(), look.CAPTION_SIZE)
-            room = below.width() - width_of(warning, self.font(), look.CAPTION_SIZE) - _ASIDE  # 說明先縮，原因留著
-            used = 0 if not about or room < min(needed, _LEAST) else min(needed, room) + _ASIDE
-            texts.append(Drawn(warning, below.adjusted(used, 0, 0, 0), "warn", look.CAPTION_SIZE, short=True))
-            below.setWidth(max(used - _ASIDE, 0))
-            about = about if used else ""
-        return [*texts, Drawn(about, below, "muted", look.CAPTION_SIZE, short=True)] if about else texts
+        return [*texts, *about_and_warning(written(data.about), written(data.warning), below, self.font())]
 
 
 class OldList(DrawnList):

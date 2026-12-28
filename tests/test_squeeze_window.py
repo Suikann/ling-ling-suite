@@ -138,7 +138,7 @@ class TestSqueezing(SqueezingCase):
         self.look_at("琵琶")
         self.assertNotIn(START, self.shown_buttons())
         self.look_at("梆笛")
-        self.assertEqual(self.shown_buttons(), [START, "切譜", "更多", "收起譜"])
+        self.assertEqual(self.shown_buttons(), [START, "切譜", "匯出", "更多", "收起譜"])
         self.look_at("合併譜")  # 不送去華夏，切好的每一份各自看
         self.assertNotIn(START, self.shown_buttons())
         self.core.drop_score(self.part_id("梆笛"))
@@ -205,7 +205,7 @@ class TestSqueezing(SqueezingCase):
         self.assertNotEqual(self.score_of("梆笛"), when)
         self.assertEqual((self.showing(), view.verticalScrollBar().value()), (self.score_of("梆笛"), place))
         self.assertEqual(self.said(), "「將進酒」的「梆笛」換成壓縮的了")
-        self.assertEqual(self.shown_buttons(), ["切譜", "更多", "收起譜"])  # 不大了
+        self.assertEqual(self.shown_buttons(), ["切譜", "匯出", "更多", "收起譜"])  # 不大了
         self.assertEqual([entry.scores[0].md5 for entry in self.core.old_scores(self.part_id("梆笛"))], [when])
         self.assertFalse(os.path.exists(small))
         self.assertEqual(file_digest(self.big[0]), before)
@@ -230,7 +230,7 @@ class TestSqueezing(SqueezingCase):
                 self.start().finish(**finish)
                 self.app.processEvents()
                 self.assertEqual(self.said(), words)
-                self.assertEqual(self.shown_buttons(), [START, "切譜", "更多", "收起譜"])
+                self.assertEqual(self.shown_buttons(), [START, "切譜", "匯出", "更多", "收起譜"])
 
     def test_changing_the_mind_leaves_everything_as_it_was(self):
         before = self.score_of("梆笛")
@@ -242,7 +242,7 @@ class TestSqueezing(SqueezingCase):
             self.click(self.pane, "不壓縮")
             self.wait_until_drawn()
             self.assertEqual((squeeze.is_cancelled, self.score_of("梆笛"), self.showing()), (True, before, before))
-            self.assertEqual(self.shown_buttons(), [START, "切譜", "更多", "收起譜"])
+            self.assertEqual(self.shown_buttons(), [START, "切譜", "匯出", "更多", "收起譜"])
         self.assertEqual(self.core.old_scores(self.part_id("梆笛")), ())
 
     def test_the_button_under_the_mouse_stays_when_it_is_done(self):
@@ -270,7 +270,7 @@ class TestMeanwhile(SqueezingCase):
     def test_other_scores_can_be_read_and_it_goes_on(self):
         squeeze = self.start()
         self.look_at("琵琶")
-        self.assertEqual(self.shown_buttons(), ["切譜", "更多", "收起譜"])
+        self.assertEqual(self.shown_buttons(), ["切譜", "匯出", "更多", "收起譜"])
         squeeze.finish()
         self.app.processEvents()
         self.assertEqual((self.said(), self.showing()), ("「將進酒」的「梆笛」壓好了", self.score_of("琵琶")))
@@ -370,7 +370,7 @@ class TestMeanwhile(SqueezingCase):
                 self.app.processEvents()
                 self.wait_until_drawn()
                 self.assertEqual((squeeze.is_cancelled, self.said()), (True, f"「將進酒」的「{voice}」換過了，不壓縮了"))
-                self.assertEqual((self.shown_buttons(), self.showing()), (["切譜", "更多", "收起譜"], self.score_of(voice)))
+                self.assertEqual((self.shown_buttons(), self.showing()), (["切譜", "匯出", "更多", "收起譜"], self.score_of(voice)))
 
     def test_replaced_between_press_and_release_the_new_one_stays(self):
         squeeze = self.start()
@@ -424,7 +424,7 @@ class TestMeanwhile(SqueezingCase):
             self.assertEqual(doc[0].rotation, 90)
         self.look_at("二胡")
         more = next(each for each in self.pane.findChildren(QPushButton) if each.text() == "更多")
-        self.assertEqual((more.property("kind"), self.shown_buttons()), ("plain", [START, "切譜", "更多", "收起譜"]))
+        self.assertEqual((more.property("kind"), self.shown_buttons()), ("plain", [START, "切譜", "匯出", "更多", "收起譜"]))
 
     def test_when_it_cannot_be_stored_it_can_be_pressed_again(self):
         squeeze = self.start()

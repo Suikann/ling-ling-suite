@@ -31,8 +31,9 @@ from ui.app import look
 from ui.app.icons import pixmap
 from ui.app.parts import SearchField, Words
 
-# 兩行字離列的上下緣，上面、下面那一行各多高
+# 兩行字離列的上下緣，上面、下面那一行各多高；說明與後面的警示隔多遠，說明至少留多寬才寫
 _LINE_EDGE, _NAME_LINE, _BELOW_LINE = 6, 21, 18
+_ASIDE, _LEAST = 12, 40
 
 
 @dataclass(frozen=True)
@@ -199,6 +200,28 @@ def two_lines(left: float, right: float, box: QRectF) -> Tuple[QRectF, QRectF]:
         QRectF(left, box.top() + _LINE_EDGE, right - left, _NAME_LINE),
         QRectF(left, box.bottom() - _LINE_EDGE - _BELOW_LINE, right - left, _BELOW_LINE),
     )
+
+
+def about_and_warning(about: str, warning: str, box: QRectF, base: QFont, share: float = 0) -> List[Drawn]:
+    """說明，後面接著警示，寫在同一行；放不下時說明先縮，警示留著
+
+    Args:
+        about: 說明；沒有時是空字串
+        warning: 警示；沒有時是空字串
+        box: 這一行
+        base: 清單的字型
+        share: 說明也要看得到的（跟警示一樣是一串名稱），放不下時至少分到這一行的幾成；省略時可以縮到不見
+    """
+    if not warning:
+        return [Drawn(about, box, "muted", look.CAPTION_SIZE, short=True)] if about else []
+    needed = width_of(about, base, look.CAPTION_SIZE)
+    room = max(box.width() - width_of(warning, base, look.CAPTION_SIZE) - _ASIDE, box.width() * share - _ASIDE)
+    used = 0 if not about or room < min(needed, _LEAST) else min(needed, room) + _ASIDE
+    texts = [Drawn(warning, box.adjusted(used, 0, 0, 0), "warn", look.CAPTION_SIZE, short=True)]
+    if used:
+        place = QRectF(box.left(), box.top(), used - _ASIDE, box.height())
+        texts.append(Drawn(about, place, "muted", look.CAPTION_SIZE, short=True))
+    return texts
 
 
 def button_width(words: str, base: QFont) -> float:

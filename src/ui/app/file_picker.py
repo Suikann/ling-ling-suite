@@ -34,3 +34,12 @@ class FilePicker:
     def old_library(self, parent: QWidget) -> str:
         """選舊的譜庫放在哪個資料夾；按取消時是空字串"""
         return QFileDialog.getExistingDirectory(parent, t("old.choose.title"))
+
+    def export_folder(self, parent: QWidget, start: str) -> str:
+        """選匯出到哪個資料夾；按取消時是空字串
+
+        Args:
+            parent: 主視窗
+            start: 從哪裡開始看；還沒選過時是空字串
+        """
+        return QFileDialog.getExistingDirectory(parent, t("export.choose.title"), start)

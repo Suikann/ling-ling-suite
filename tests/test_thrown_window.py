@@ -273,7 +273,7 @@ class TestChangedMeanwhile(ThrownWindowTestCase):
                 self.pick_from_menu(name)
                 self.close_menus()
                 self.assertEqual((self.said(), self.missing()), ("這個聲部已經被別台電腦刪掉了", []))
-                self.assertEqual(self.shown_buttons(), ["切譜", "更多", "收起譜"], "不停在以前的譜")
+                self.assertEqual(self.shown_buttons(), ["切譜", "匯出", "更多", "收起譜"], "不停在以前的譜")
                 self.window.undo()
                 QTest.qWait(50)
 
@@ -559,7 +559,7 @@ class TestOldScores(ThrownWindowTestCase):
         return os.path.splitext(os.path.basename(self.pane.findChild(ScoreView)._path))[0]
 
     def test_nothing_above_can_touch_the_present_one(self):
-        self.assertEqual(self.shown_buttons(), ["切譜", "更多", "收起譜"])
+        self.assertEqual(self.shown_buttons(), ["切譜", "匯出", "更多", "收起譜"])
         self.look_at_old()
         self.assertEqual(self.shown_buttons(), ["看以前的", "取消", "換回以前的"])
         self.assertTrue(any("換掉的　3 頁" in words for words in self.on_pane()))
@@ -605,13 +605,13 @@ class TestOldScores(ThrownWindowTestCase):
         now = self.score_of("二胡")
         self.look_at_old()
         self.click(self.pane, "取消")
-        self.assertEqual((self.showing(), self.shown_buttons()), (now, ["切譜", "更多", "收起譜"]))
+        self.assertEqual((self.showing(), self.shown_buttons()), (now, ["切譜", "匯出", "更多", "收起譜"]))
         self.assertEqual(self.score_of("二胡"), now)
 
     def test_picking_another_voice_leaves_it(self):
         self.look_at_old()
         self.look_at("梆笛")
-        self.assertEqual((self.showing(), self.shown_buttons()), (self.score_of("梆笛"), ["切譜", "更多", "收起譜"]))
+        self.assertEqual((self.showing(), self.shown_buttons()), (self.score_of("梆笛"), ["切譜", "匯出", "更多", "收起譜"]))
 
     def test_putting_it_back(self):
         self.look_at_old()
@@ -639,13 +639,13 @@ class TestOldScores(ThrownWindowTestCase):
         os.remove(self.core.score_path(self.was))
         self.look_at_old()
         self.assertEqual(self.said(), "Google 上也沒有這份譜了")
-        self.assertEqual(self.shown_buttons(), ["切譜", "更多", "收起譜"])
+        self.assertEqual(self.shown_buttons(), ["切譜", "匯出", "更多", "收起譜"])
 
     def test_undoing_while_looking_shows_the_present_one(self):
         self.look_at_old()
         self.window.undo()
         self.app.processEvents()
-        self.assertEqual((self.showing(), self.shown_buttons()), (self.was, ["切譜", "更多", "收起譜"]))
+        self.assertEqual((self.showing(), self.shown_buttons()), (self.was, ["切譜", "匯出", "更多", "收起譜"]))
 
 
 class TestExpired(ThrownWindowTestCase):
@@ -668,7 +668,7 @@ class TestExpired(ThrownWindowTestCase):
         self.pass_thirty_days()
         self.click(self.pane, "換回以前的")
         self.assertEqual((self.said(), self.score_of("二胡")), ("滿 30 天，已經清掉了", now))
-        self.assertEqual(self.shown_buttons(), ["切譜", "更多", "收起譜"])
+        self.assertEqual(self.shown_buttons(), ["切譜", "匯出", "更多", "收起譜"])
 
     def test_more_with_nothing_left_in_it(self):
         """總譜刪掉之後「更多」只有以前的譜，剛好滿了：說一聲，按鈕收起來"""

@@ -35,6 +35,7 @@ from core.old_library import OldPiece
 from core.piece_info import InfoField
 from services.catalog_core import Travelled
 from services.catalogs import Catalogs
+from services.external_opener import ExternalOpener
 from services.page_drawer import PageDrawer
 from services.squeezer import Squeezer
 from services.preferences_service import PreferencesService
@@ -44,6 +45,7 @@ from ui.app.catalog_page import CatalogPage
 from ui.app.concerts_page import ConcertsPage
 from ui.app.elsewhere_page import ElsewherePage
 from ui.app.elsewhere_page import notice as elsewhere_notice
+from ui.app.export_page import ExportPage
 from ui.app.file_picker import FilePicker
 from ui.app.focus_outline import FocusOutline
 from ui.app.landing import Landing
@@ -84,7 +86,7 @@ class AppWindow(QMainWindow):
 
     def __init__(
         self, preferences: PreferencesService, catalogs: Catalogs, system: Optional[SystemAppearance] = None,
-        picker: Optional[FilePicker] = None, squeezer: Optional[Squeezer] = None,
+        picker: Optional[FilePicker] = None, squeezer: Optional[Squeezer] = None, opener: Optional[ExternalOpener] = None,
     ):
         """
         Args:
@@ -93,6 +95,7 @@ class AppWindow(QMainWindow):
             system: 系統的深淺色
             picker: 系統的選檔視窗
             squeezer: 在背後壓縮譜的；省略時照華夏的上限
+            opener: 打開匯出的資料夾
         """
         super().__init__()
         self._preferences = preferences
@@ -128,6 +131,10 @@ class AppWindow(QMainWindow):
         self._old.closed.connect(partial(self.go, Place.CATALOG))
         self._old.returned.connect(self._open_old)
         self._old.looking.connect(self._look_into)
+        self._export = ExportPage(catalogs, self, self._picker, opener or ExternalOpener())
+        self._export_from = Place.CATALOG  # 從哪裡來匯出的，做完回去
+        self._export.left.connect(self._leave_export)
+        self._export.returned.connect(self._show_export)
         self._told_elsewhere: Tuple = ()  # 上方提示的是哪幾處，或人先不理的是哪幾處
         self._account = AccountCard(catalogs, self._sign_in, self._choose_library)
         self._thrown = ThrownCard(lambda: catalogs.core, self, lambda entry, done: self._catalog.bring(entry, done))
@@ -140,7 +147,7 @@ class AppWindow(QMainWindow):
         self._old.opened_changed.connect(lambda: settings.set_moving(self._old.is_open))
         self._pages = {Place.CATALOG: self._catalog, Place.PERFORMANCES: self._concerts, Place.SETTINGS: settings}
         self._stack = QStackedWidget()
-        for page in (*self._pages.values(), self._libraries, self._elsewhere, self._old):
+        for page in (*self._pages.values(), self._libraries, self._elsewhere, self._old, self._export):
             self._stack.addWidget(page)
         self._arrange()
         Landing(
@@ -196,7 +203,10 @@ class AppWindow(QMainWindow):
         self._old.refresh()
         return may_leave
 
-    def say(self, words: Words, undoable: bool = False, undo: Optional[Callable[[], Any]] = None, final: bool = False):
+    def say(
+        self, words: Words, undoable: bool = False, undo: Optional[Callable[[], Any]] = None, final: bool = False,
+        action: Optional[Tuple[Words, Callable[[], Any]]] = None,
+    ):
         """在下方說一句做完了什麼，過一下自己消失
 
         Args:
@@ -205,12 +215,18 @@ class AppWindow(QMainWindow):
                 最近做的是轉
             undo: 不在譜庫那一串裡、那一頁自己改得回來的，按「復原」做什麼；例如取消掉的切法
             final: 剛做的這件事不能復原：接著按「復原」時先說清楚，不直接復原更早的
+            action: 沒有改到譜庫、不必復原的，附另一顆按鈕：（叫什麼，按了做什麼），例如打開匯出的資料夾
         """
         self._told_at = self._catalogs.core.turns
         self._final_at = self._told_at if final else None
         is_last = undoable and not self._catalogs.core.rotating.can_undo
-        action = undo or (partial(self._undo_told, self._undo_catalog, self._told_at) if is_last else None)
-        self._toast.say(words, phrase("window.undo"), action) if action else self._toast.say(words)
+        undoing = undo or (partial(self._undo_told, self._undo_catalog, self._told_at) if is_last else None)
+        if action is not None:
+            self._toast.say(words, *action, is_lasting=True)
+        elif undoing is not None:
+            self._toast.say(words, phrase("window.undo"), undoing)
+        else:
+            self._toast.say(words)
 
     def unsay(self, words: Words):
         """下方說的還是這一句的話收走：說的那件事已經解決了"""
@@ -386,6 +402,7 @@ class AppWindow(QMainWindow):
         self._tell_aside()
         self._elsewhere.refresh()
         self._old.refresh()
+        self._export.refresh()
         self._tell_sent_again()
         self._leaving.refresh()
 
@@ -445,6 +462,9 @@ class AppWindow(QMainWindow):
         """背後做了、要說一聲的：不必問就併成一首的，換了譜而連結換了的（登記的檔不能動，另外傳了一個）。下方正說著別的時等它說完，免得蓋掉「復原」"""
         if self._toast.isVisible():
             return
+        self._export.tell_done()
+        if self._toast.isVisible():
+            return
         core = self._catalogs.core
         joined = [piece.title for piece in map(core.view.piece, core.take_joined()) if piece is not None]
         if joined:
@@ -456,6 +476,44 @@ class AppWindow(QMainWindow):
             self.say(phrase("score.relinked", title=title, name=voice))
         elif places:
             self.say(phrase("score.relinked.several", count=len(places)))
+
+    # --- 匯出 ---
+
+    def _export_piece(self, piece_id: str, edition_id: str, part_id: str):
+        """看譜上方的「匯出」：這一首的每一份，先勾正在看的那份"""
+        self._start_export(lambda: self._export.open_piece(piece_id, edition_id, part_id), Place.CATALOG, "thrown.gone")
+
+    def _export_concert(self, concert_id: str):
+        """演出的「匯出這場的譜」"""
+        self._start_export(lambda: self._export.open_concert(concert_id), Place.PERFORMANCES, "concerts.gone")
+
+    def _start_export(self, opened: Callable[[], bool], place: Place, gone: str):
+        """到匯出那一頁，最左欄亮著來的地方；上一次的還在寫時到那一次的
+
+        Args:
+            opened: ExportPage 的 open_piece 或 open_concert；要匯出的已經不在時回傳 False
+            place: 從哪裡來，做完回去
+            gone: 已經不在時說什麼（字串鍵）
+        """
+        if not self._catalog.save_turned():
+            return
+        if not opened():
+            self.say(phrase(gone))
+            return
+        if not self._export.is_busy:
+            self._export_from = place
+        self._show_export()
+
+    def _show_export(self):
+        """到匯出那一頁"""
+        if self._show_page(self._export, self._export_from):
+            self._export.focus_list()
+
+    def _leave_export(self):
+        """匯出好了，或不匯出了：回到來的地方"""
+        self.go(self._export_from)
+        if self._export_from is Place.CATALOG:
+            self._catalog.focus_voices()
 
     # --- 搬舊的譜庫 ---
 
@@ -530,11 +588,12 @@ class AppWindow(QMainWindow):
             found: 選了哪一個
             is_new: 剛開的
         """
-        if not self._catalog.may_switch():
-            self.say(phrase("google.busy"))
+        if not self._catalog.may_switch() or self._export.is_busy:
+            self.say(phrase("export.switch" if self._export.is_busy else "google.busy"))
             return
         if not self._catalog.is_turned_safe():
             return
+        self._export.reset()
         old, batches, old_concerts = self._catalog, self._catalog.leave(), self._concerts
         old_concerts.leave()
         error = self._catalogs.use(found)
@@ -563,6 +622,7 @@ class AppWindow(QMainWindow):
         page.moved_back.connect(self._come_back_to_old)
         page.can_import_changed.connect(lambda: self._old.refresh())
         page.folded.connect(lambda folded: self._remember({PIECE_LIST_FOLDED_KEY: folded}))
+        page.exporting.connect(self._export_piece)
         return page
 
     def _concerts_page(self) -> ConcertsPage:
@@ -570,6 +630,7 @@ class AppWindow(QMainWindow):
         page = ConcertsPage(self._catalogs.core, self, self._preferences.get(CONCERT_LIST_FOLDED_KEY) is True)
         page.folded.connect(lambda folded: self._remember({CONCERT_LIST_FOLDED_KEY: folded}))
         page.piece_wanted.connect(self._open_piece)
+        page.exporting.connect(self._export_concert)
         return page
 
     def _open_piece(self, piece_id: str, movement_id: str, edition_id: str):
@@ -649,7 +710,7 @@ class AppWindow(QMainWindow):
 
         要等背後的事停下來，先藏起來才等，不讓人看著一個不動的視窗。
         """
-        if not self._may_drop_typed() or not self._catalog.may_close() or not self._leaving.may_close():
+        if not self._may_drop_typed() or not all([self._catalog.may_close(), self._export.may_close()]) or not self._leaving.may_close():
             event.ignore()
             return
         maximized = self.isMaximized()
@@ -659,6 +720,7 @@ class AppWindow(QMainWindow):
         self._sign_in.stop()
         self._libraries.stop()
         self._old.stop()
+        self._export.stop()
         self._concerts.leave()
         self._catalog.stop()
         self._drawer.close()
@@ -684,6 +746,7 @@ class AppWindow(QMainWindow):
             self.setWindowTitle(t("app.title"))
         elif event.type() == QEvent.ActivationChange and self.isActiveWindow():
             self._catalogs.core.look_if_due()
+            self._export.look_again()
 
     def _saved_mode(self) -> AppearanceMode:
         """偏好裡的外觀；看不懂的值當成跟隨系統"""

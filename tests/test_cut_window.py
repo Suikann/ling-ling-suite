@@ -1027,7 +1027,7 @@ class TestLooks(CutWindowCase):
             self.app.processEvents()
             buttons = [each for each in pane._top.findChildren(QAbstractButton) if each.isVisible()]
             return [each.text() for each in sorted(buttons, key=lambda each: each.x())]
-        self.assertEqual(shown(), ["切譜", "更多", "收起譜"])
+        self.assertEqual(shown(), ["切譜", "匯出", "更多", "收起譜"])
         pane.setFixedWidth(self.button(pane, "切譜").width() + self.button(pane, "收起譜").width() + 60)
         self.assertEqual(shown(), ["切譜", "收起譜"])
         self.press_page(self.cutting(window), 3)

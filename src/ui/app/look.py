@@ -152,6 +152,9 @@ STAGE_ROW = 38
 WRITTEN_WIDTH, STAGE_WIDTH, STAGE_GAP = 70, 76, 14
 STAGE_NAME_WIDTH = 200
 STAGE_FIELD_HEIGHT = 30
+# 匯出：第二排（匯出到哪裡）多高、路徑最多寫多寬
+TARGET_ROW = 48
+PATH_WIDTH = 320
 # 清單上的垃圾桶：邊長
 TRASH = 26
 # 檔案拖進來時蓋上的框，圓角多大

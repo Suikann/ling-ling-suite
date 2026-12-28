@@ -131,6 +131,7 @@ class Toast(QFrame):
         super().__init__(parent)
         self.setProperty("ground", "toast")
         self._action: Optional[Callable[[], Any]] = None
+        self._is_lasting = False  # 又改了譜庫，附的按鈕照樣做得了
         self._held: Optional[Callable[[], Any]] = None  # 按下按鈕的那一刻，這句話附的是什麼
         self._said: Words = ""
         self._words = ShortText("")
@@ -145,15 +146,16 @@ class Toast(QFrame):
         self._timer.timeout.connect(self._leave)
         self.hide()
 
-    def say(self, words: Words, button: Words = "", action: Optional[Callable[[], Any]] = None):
+    def say(self, words: Words, button: Words = "", action: Optional[Callable[[], Any]] = None, is_lasting: bool = False):
         """說一句話，換掉上一句
 
         Args:
             words: 做了什麼
             button: 附的按鈕叫什麼：「復原」或「重做」
             action: 按了做什麼；不附按鈕時是 None
+            is_lasting: 跟譜庫改到哪裡無關的按鈕（打開資料夾），又改了別的也不收起來
         """
-        self._action, self._said = action, words
+        self._action, self._said, self._is_lasting = action, words, is_lasting
         self._words.set_words(words)
         self._button.set_words(button)
         self._button.setVisible(action is not None)
@@ -174,7 +176,7 @@ class Toast(QFrame):
 
     def outdate(self):
         """又改了別的：附著的按鈕指的已經不是這句話說的那件事，收起來"""
-        if self._action is not None:
+        if self._action is not None and not self._is_lasting:
             self.hide()
 
     def event(self, event) -> bool:
