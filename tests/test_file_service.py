@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
@@ -152,9 +153,19 @@ class TestFileServicePutNew(unittest.TestCase):
         """資料夾裡的每個檔：名稱 → 內容"""
         return {name: FileService().read_bytes(os.path.join(self.folder, name)) for name in os.listdir(self.folder)}
 
-    def no_links(self):
-        """像 FAT 的隨身碟：沒有硬連結"""
-        return patch("services.file_service.os.link", side_effect=OSError(errno.EPERM, "Operation not permitted"), create=True)
+    @contextmanager
+    def no_links(self, renames: bool = False):
+        """像 FAT 的隨身碟：沒有硬連結
+
+        Args:
+            renames: 換名時可以說「已經有就不換」；不行的是舊的系統、有的網路磁碟
+        """
+        with patch("services.file_service.os.link", side_effect=OSError(errno.EPERM, "Operation not permitted"), create=True):
+            if renames:
+                yield
+                return
+            with patch("services.file_service.rename_new", side_effect=OSError(errno.ENOSYS, "Function not implemented")):
+                yield
 
     def test_moves_into_place(self):
         FileService().put_new(self.temporary, self.target)
@@ -167,15 +178,25 @@ class TestFileServicePutNew(unittest.TestCase):
         self.assertEqual(self.there(), {"~1.tmp": b"ours", "Flute.pdf": b"theirs"})
 
     def test_a_drive_without_links_moves_into_place(self):
-        with self.no_links():
+        for renames in (False, True):
+            with self.subTest(renames=renames), self.no_links(renames):
+                FileService().put_new(self.temporary, self.target)
+                self.assertEqual(self.there(), {"Flute.pdf": b"ours"})
+                os.rename(self.target, self.temporary)
+
+    @unittest.skipUnless(sys.platform == "linux", "一步換名、已經有就不換，只有 Linux 另外做；Windows 本來就是")
+    def test_a_crash_on_a_drive_without_links_leaves_no_empty_file(self):
+        """以前先佔住名稱再換上去：中間當掉就留下一個空的、叫正式的名稱"""
+        with self.no_links(renames=True), patch("services.file_service.os.replace", side_effect=SystemExit):
             FileService().put_new(self.temporary, self.target)
         self.assertEqual(self.there(), {"Flute.pdf": b"ours"})
 
     def test_a_drive_without_links_leaves_theirs_alone(self):
         FileService().write_bytes(self.target, b"theirs")
-        with self.no_links(), self.assertRaises(FileExistsError):
-            FileService().put_new(self.temporary, self.target)
-        self.assertEqual(self.there(), {"~1.tmp": b"ours", "Flute.pdf": b"theirs"})
+        for renames in (False, True):
+            with self.subTest(renames=renames), self.no_links(renames), self.assertRaises(FileExistsError):
+                FileService().put_new(self.temporary, self.target)
+            self.assertEqual(self.there(), {"~1.tmp": b"ours", "Flute.pdf": b"theirs"})
 
     @unittest.skipIf(os.name == "nt", "Windows 直接改名，沒有先佔住名稱這一步")
     def test_a_name_held_but_not_filled_is_given_back(self):

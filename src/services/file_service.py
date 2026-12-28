@@ -4,11 +4,13 @@
 
 提供檔案系統操作：列出、重新命名、建立目錄、原子寫入等。
 """
+import ctypes
 import errno
 import hashlib
 import json
 import os
 import shutil
+import sys
 import time
 from enum import Enum
 from typing import Any, BinaryIO, Callable, List, Tuple
@@ -19,6 +21,8 @@ from core.constants import (
 
 # 算 MD5、SHA-256 時一次讀多少位元組
 _DIGEST_CHUNK_SIZE = 1024 * 1024
+# renameat2 的參數：路徑照平常的算（AT_FDCWD），已經有就不換（RENAME_NOREPLACE）
+_HERE, _NO_REPLACE = -100, 1
 
 
 class EntryKind(Enum):
@@ -27,6 +31,21 @@ class EntryKind(Enum):
     LINKED_FOLDER = "linked_folder"  # 連到別的目錄，可能繞回自己
     FILE = "file"
     OTHER = "other"                  # 連到的已經不在，或讀了可能一直等的（管線、裝置）
+
+
+def rename_new(source: str, target: str) -> None:
+    """改名，那裡已經有東西就不改，看與改是同一步（Linux 的 renameat2；FAT、exFAT 的隨身碟也行）
+
+    Raises:
+        FileExistsError: 已經有同名的
+        OSError: 改不過去，或這個系統、那個磁碟做不到
+    """
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None) if sys.platform == "linux" else None
+    if rename is None:
+        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS), target)
+    if rename(_HERE, os.fsencode(source), _HERE, os.fsencode(target), _NO_REPLACE):
+        number = ctypes.get_errno()
+        raise OSError(number, os.strerror(number), target)
 
 
 class FileService:
@@ -186,7 +205,8 @@ class FileService:
     def put_new(self, temporary: str, target: str) -> None:
         """把寫好的暫存檔換到正式的位置，但不蓋掉別人的：那裡已經有東西就不換。看有沒有與放上去是同一步，中間不會被別人搶先
 
-        不分大小寫的磁碟上只差大小寫的也算已經有。
+        不分大小寫的磁碟上只差大小寫的也算已經有。沒有硬連結、換名時也不能說「已經有就不換」的磁碟（舊的系統、有的網路磁碟）上，中間當掉
+        會留下一個空的、叫正式名稱的檔。
 
         Args:
             temporary: 寫好的暫存檔，要跟 target 在同一個資料夾
@@ -199,19 +219,21 @@ class FileService:
         if os.name == "nt":
             self._retry_locked(lambda: os.rename(temporary, target))  # Windows 的不蓋掉已經有的
             return
-        try:
-            os.link(temporary, target)  # 已經有時丟出 FileExistsError；os.rename 會直接蓋掉
-        except FileExistsError:
-            raise
-        except OSError:  # 隨身碟的 FAT、有的網路磁碟沒有硬連結：先佔住那個名稱再換上去
-            os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        for step in (os.link, rename_new):  # 隨身碟的 FAT、有的網路磁碟沒有硬連結；os.rename 會直接蓋掉，不能用
             try:
-                os.replace(temporary, target)
-            except OSError:
-                self._remove_quietly(target)
+                step(temporary, target)
+            except FileExistsError:
                 raise
-        else:
+            except OSError:
+                continue
             self._remove_quietly(temporary)
+            return
+        os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY))  # 都不行：先佔住那個名稱再換上去
+        try:
+            os.replace(temporary, target)
+        except OSError:
+            self._remove_quietly(target)
+            raise
 
     def write_json_atomic(self, path: str, data: Any) -> None:
         """將資料序列化為 JSON 並原子寫入
