@@ -39,7 +39,7 @@ class Typed(NamedTuple):
 class KeptField(Field):
     """改了就存的欄位（Field 的 saves），另外記得寫的是誰的、去點清單時等一下才收"""
 
-    stuck = Signal(object)  # 換成別人的之後才存，寫不進這台電腦：打好的那一格（Typed）
+    stuck = Signal(object)  # 換成別人的、看不到了之後才存，寫不進這台電腦：打好的那一格（Typed）
 
     def __init__(self, name: Words, save: Callable[[Any, str, Any], bool], hint: Words = "", icon_name: str = ""):
         """
@@ -123,8 +123,8 @@ class KeptField(Field):
         return is_stored
 
     def _tell_stuck(self, typed: Typed):
-        """沒有存成：還是同一個的字還在欄位裡，已經換成別人的交回去"""
-        if typed.owner != self._owner:
+        """沒有存成：還看得到的字就在欄位裡；已經換成別人的、跟著那一塊收起來的交回去"""
+        if typed.owner != self._owner or not self.isVisible():
             self.stuck.emit(typed)
 
     def type_again(self, typed: Typed):

@@ -797,6 +797,7 @@ class TestSavingFields(ConcertsWindowCase, SavingFieldCase):
         """寫不進這台電腦：換頁、挑曲目都留在這裡；換到別場、別首的回到原本那一個，字還在欄位裡"""
         window = self.open_page(
             ("臺北場", "2027-07-17", "", ("望春風", "春天")), ("高雄場", "2027-08-02", "", ("神遊浯州醉金城",)),
+            ("花蓮場", "2027-09-10", "", ()),
         )
         core = self.catalogs.core
         self.click_words(window, "場次清單", "臺北場")
@@ -804,6 +805,7 @@ class TestSavingFields(ConcertsWindowCase, SavingFieldCase):
         ways = (
             ("換到別首", lambda: self.click_words(window, "曲目單", "Ⅲ 苗嶺春早")),
             ("換到別場", lambda: self.click_words(window, "場次清單", "高雄場")),
+            ("換到還沒有曲目的一場", lambda: self.click_words(window, "場次清單", "花蓮場")),
             ("加曲目", lambda: self.click(window, "加曲目")), ("換頁", lambda: self.click(window, "譜庫")),
         )
         for key, words in (("concerts.name", "夏季公演"), ("concerts.date", "2027/12/01"), ("concerts.conductor", "客席指揮")):
