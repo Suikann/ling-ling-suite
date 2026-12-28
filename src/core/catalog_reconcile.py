@@ -12,15 +12,17 @@
 """
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Collection, Dict, Mapping, Sequence, Tuple
+from typing import Collection, Dict, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_conflicts import Conflict, as_first_seen, asked_again
-from core.catalog_constants import CHANGED_ON_SHEET, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES, STAMPS
+from core.catalog_constants import (
+    CHANGED_ON_SHEET, FILLED_COLUMNS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES, STAMPS,
+)
 from core.catalog_display import composer_named
 from core.catalog_lost import Tabs, wiped_sheets, with_put_back
 from core.catalog_merge import Merged, merged
 from core.catalog_models import Composer
-from core.catalog_rows import Rows
+from core.catalog_rows import Row, Rows
 from core.catalog_trees import loose_rows, with_a_place
 from core.catalog_unsent import acknowledged, taken_back
 from core.movement_folders import COLUMN as MOVEMENT_FOLDERS
@@ -113,7 +115,7 @@ def without_loose(base: Rows, local: Rows, remote: Rows, device: str = "") -> Tu
 
     最後是別台改的先當成沒看到，不問，也不刪：這台選了照 Google 的、版本都拿掉了，還沒選的那一台又改了其中一個聲部就是這樣，刪掉的話
     那一台把版本放回去時就少了它。版本回來了再收，那一台也不要的話由它刪。其他的沒有人會來收拾，從 Google 上刪掉。
-    沒有人改過的照樣跟著刪；第一次讀到的（base 是空的）照原樣收。
+    沒有人改過的照樣跟著刪，只有泠靈填的（檔名、資料夾）不同的也算沒有人改過；第一次讀到的（base 是空的）照原樣收。
 
     Args:
         base: 上次同步時的樣子
@@ -131,12 +133,19 @@ def without_loose(base: Rows, local: Rows, remote: Rows, device: str = "") -> Tu
         return base, remote
     known, there = ({sheet: dict(rows) for sheet, rows in side.items()} for side in (base, remote))
     for sheet, row_id in loose:
-        if remote[sheet][row_id].get(STAMPS[1], "") in ("", CHANGED_ON_SHEET, device):
+        is_seen = not _is_changed_by_people(sheet, base[sheet].get(row_id), remote[sheet][row_id])
+        if is_seen or remote[sheet][row_id].get(STAMPS[1], "") in ("", CHANGED_ON_SHEET, device):
             known[sheet][row_id] = remote[sheet][row_id]  # 看過了、這台電腦沒有：就是要刪的
         else:
             known[sheet].pop(row_id, None)
             del there[sheet][row_id]
     return known, there
+
+
+def _is_changed_by_people(sheet: str, old: Optional[Row], row: Row) -> bool:
+    """一列跟上次同步時的不同，不只是泠靈填的；上次還沒有的也算"""
+    filled = {*FILLED_COLUMNS[sheet]} - {*STAMPS}
+    return old is None or any(value != old.get(key, "") for key, value in row.items() if key not in filled)
 
 
 def with_shared_composers(base: Rows, local: Rows, remote: Rows) -> Rows:

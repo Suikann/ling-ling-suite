@@ -304,6 +304,14 @@ class TestDeletedAsAWhole(unittest.TestCase):
         again = reconciled(found.both.rows, {}, found.both.base, back).both.rows
         self.assertEqual(again[SHEET_PARTS]["t1"]["headcount_min"], "2")
 
+    def test_a_voice_only_renamed_on_drive_goes_with_its_edition(self):
+        """同上，別台只是改了它在 Drive 上的檔名，不是人改了它：版本都沒有了，沒有人會來收，跟著刪"""
+        song, voice = {"p1": {"title": "望春風"}}, {"edition_id": "e1", "instrument_name": "梆笛", "changed_by": "以前的", "file_name": "01-春-梆笛.pdf"}
+        old, remote = (whole(pieces=song, parts={"t1": {**voice, "file_name": name}}) for name in ("01-春-梆笛.pdf", "01-望春風-梆笛.pdf"))
+        found = reconciled(whole(pieces=song), {}, old, remote, device="這台")
+        self.assertEqual((found.both.rows[SHEET_PARTS], found.both.conflicts), ({}, ()))
+        self.assertEqual(outgoing(found.both, found.remote).removed, {SHEET_PARTS: frozenset({"t1"})})
+
 
 class TestFilledByLingLing(unittest.TestCase):
     """泠靈自己填的欄不算誰改的"""
