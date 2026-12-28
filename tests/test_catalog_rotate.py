@@ -94,6 +94,61 @@ class TestTurnedPdf(unittest.TestCase):
         before, after = pictures(content), pictures(turned)
         self.assertEqual([after[number] for number in (0, 2, 4)], [before[number] for number in (0, 2, 4)])
 
+    def test_a_page_listed_twice_turns_only_where_it_was_asked(self):
+        """有的 PDF 同一頁列兩次（反覆的譜），裡面是同一個頁物件：各轉各的，全部轉時也只轉一次"""
+        for has_groups in (False, True):
+            with pymupdf.open() as doc:
+                for number in range(3):
+                    doc.new_page(width=A4[0], height=A4[1]).insert_text((60, 80), f"p{number}", fontsize=30)
+                doc[1].add_highlight_annot(pymupdf.Rect(50, 50, 200, 100))
+                doc.copy_page(1)
+                doc.copy_page(0)
+                if has_groups:
+                    self.grouped(doc)
+                content = doc.tobytes(garbage=0)
+            before = pictures(content)
+            for asked in ({1: 90}, {3: 270}, {0: 90, 4: 180}, dict.fromkeys(range(5), 90)):
+                with self.subTest(has_groups=has_groups, asked=asked):
+                    turned = turned_pdf(content, asked)
+                    with pymupdf.open(stream=turned, filetype="pdf") as doc:
+                        self.assertEqual([page.rotation for page in doc], [asked.get(number, 0) for number in range(5)])
+                        self.assertEqual([len(list(page.annots())) for page in doc], [0, 1, 0, 1, 0])
+                    self.assertEqual(turned, turned_pdf(content, asked))
+                    after = pictures(turned)
+                    for number in range(5):
+                        self.assert_alike(after[number], turned_by_hand(before[number], asked.get(number, 0)))
+
+    @staticmethod
+    def grouped(doc) -> None:
+        """頁不直接列在最上層：分成兩組，前三頁一組、後兩頁一組"""
+        top = int(doc.xref_get_key(doc.pdf_catalog(), "Pages")[1].split()[0])
+        pages = [doc.page_xref(number) for number in range(len(doc))]
+        groups = []
+        for found in (pages[:3], pages[3:]):
+            group = doc.get_new_xref()
+            kids = " ".join(f"{page} 0 R" for page in found)
+            doc.update_object(group, f"<</Type/Pages/Parent {top} 0 R/Count {len(found)}/Kids[{kids}]>>")
+            groups.append(f"{group} 0 R")
+        doc.xref_set_key(top, "Kids", f"[{' '.join(groups)}]")
+
+    def test_a_compact_file_stays_compact(self):
+        """小物件收成一包的 PDF（掃描軟體與 Word 存的多半是），轉過不會變大"""
+        with pymupdf.open() as doc:
+            for number in range(5):
+                doc.new_page().insert_text((60, 80), f"p{number}", fontsize=30)
+            kept = []
+            for number in range(3000):
+                kept.append(doc.get_new_xref())
+                doc.update_object(kept[-1], f"<</Type/StructElem/S/P/K {number}/Pg {doc.page_xref(number % 5)} 0 R>>")
+            doc.xref_set_key(doc.pdf_catalog(), "Kept", f"[{' '.join(f'{each} 0 R' for each in kept)}]")
+            content = doc.tobytes(deflate=True, use_objstms=1)
+        turned = turned_pdf(content, {0: 90})
+        self.assertLess(len(turned), len(content) * 1.05)
+        self.assertEqual(turned, turned_pdf(content, {0: 90}))
+        self.assertEqual(pictures(turned)[1:], pictures(content)[1:])
+        with pymupdf.open(stream=turned, filetype="pdf") as doc:
+            self.assertEqual(doc.xref_get_key(doc.pdf_catalog(), "Kept")[1].count("R"), 3000)
+
     def test_the_same_turn_gives_the_same_file(self):
         with open(odd_pdf(os.path.join(self.folder, "a.pdf")), "rb") as f:
             content = f.read()

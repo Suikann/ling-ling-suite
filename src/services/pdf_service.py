@@ -14,7 +14,8 @@ import math
 import os
 import re
 import threading
-from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from collections import Counter
+from typing import Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from PyPDF2 import PdfReader, PdfWriter
 
@@ -765,11 +766,70 @@ def turned_pdf(content: bytes, angles: Mapping[int, int]) -> bytes:
         DefectivePdf: 打不開、轉不了，或沒有那一頁
     """
     import pymupdf
+    kept = {"no_new_id": True, "encryption": pymupdf.PDF_ENCRYPT_KEEP, "garbage": 0}
+    if b"/ObjStm" in content:  # 小物件原本收成一包的照樣收，不然會變大好幾倍；原本的那幾包不留
+        kept.update(use_objstms=1, deflate=True, garbage=1)
     try:
+        with pymupdf.open(stream=content, filetype="pdf") as doc:
+            if _give_own_pages(doc, angles):
+                content = doc.tobytes(**kept)
         with pymupdf.open(stream=content, filetype="pdf") as doc:
             for number, angle in angles.items():
                 page = doc[number]
                 page.set_rotation((page.rotation + angle) % 360)
-            return doc.tobytes(garbage=0, no_new_id=True, encryption=pymupdf.PDF_ENCRYPT_KEEP)
+            return doc.tobytes(**kept)
     except Exception as e:
         raise _defective(e) from e
+
+
+def _give_own_pages(doc, numbers: Iterable[int]) -> bool:
+    """同一個頁物件列了好幾次的（反覆的譜），numbers 那幾頁各換成自己的一份，改一頁才不會連別頁一起改。存好重開才讀得到
+
+    Args:
+        doc: 開好的 PDF
+        numbers: 要改的是哪幾頁（從 0 開始）
+
+    Returns:
+        有沒有換；沒有這種頁時什麼都不動
+
+    Raises:
+        ValueError: 頁的排法讀不懂，分不出是哪一頁
+    """
+    pages = [doc.page_xref(number) for number in range(len(doc))]
+    times = Counter(pages)
+    shared = [number for number in numbers if times[pages[number]] > 1]
+    if not shared:
+        return False
+    places = list(_page_places(doc, int(doc.xref_get_key(doc.pdf_catalog(), "Pages")[1].split()[0])))
+    if [page for page, _group, _at in places] != pages:
+        raise ValueError("unreadable page tree")
+    for number in shared:
+        page, group, at = places[number]
+        own, kids = doc.get_new_xref(), _kids(doc, group)
+        doc.update_object(own, doc.xref_object(page, compressed=True, ascii=True))
+        kids[at] = own
+        doc.xref_set_key(group, "Kids", f"[{' '.join(f'{kid} 0 R' for kid in kids)}]")
+    return True
+
+
+def _page_places(doc, group: int, above: Tuple[int, ...] = ()) -> Iterator[Tuple[int, int, int]]:
+    """一組頁底下的每一頁，依先後：（頁物件，列在哪一組，那一組的第幾個）
+
+    Args:
+        doc: 開好的 PDF
+        group: 哪一組
+        above: 外面的每一組；壞掉的檔可能繞回來，不再進去
+    """
+    for at, kid in enumerate(_kids(doc, group)):
+        if doc.xref_get_key(kid, "Kids")[0] == "null":
+            yield kid, group, at
+        elif kid not in (*above, group):
+            yield from _page_places(doc, kid, (*above, group))
+
+
+def _kids(doc, group: int) -> List[int]:
+    """一組頁直接列了哪幾個物件"""
+    kind, value = doc.xref_get_key(group, "Kids")
+    if kind == "xref":
+        value = doc.xref_object(int(value.split()[0]), compressed=True)
+    return [int(each) for each in re.findall(r"(\d+)\s+\d+\s+R", value)]

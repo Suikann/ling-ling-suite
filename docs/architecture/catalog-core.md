@@ -455,7 +455,7 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 - 寫不進這台電腦時轉到一半的留著，接著要改的、要收進來的也不換（`status` 是 `FULL`），寫得進去再做。連 `rotating.json` 都寫不進去的由 `not_kept` 說，關視窗前要先問人；檔案讀不到、轉不了的丟掉（`CannotTurn`），譜維持原本的樣子，哪幾份由 `take_lost` 說一次，畫面才告訴人
 - 存好前後看起來一樣，內容（MD5）卻不同：核對還是不是人看到的那一份時比 `rotating.look`，不比 `md5`
 - 轉過的合併譜，切到一半的切法跟著到新的那一份（`CutDesk.follow`）
-- 轉的是 PDF 每一頁的方向（`services/pdf_service.py` 的 `turned_pdf`），影像不重新編碼，掃描檔不會變糊；註記、圖層、書籤、裁切框都在，一樣的轉法內容也一樣
+- 轉的是 PDF 每一頁的方向（`services/pdf_service.py` 的 `turned_pdf`），影像不重新編碼，掃描檔不會變糊；註記、圖層、書籤、裁切框都在，一樣的轉法內容也一樣。同一個頁物件列在好幾頁的，要轉的先換成自己的一份，不連別頁一起轉；小物件收成一包（物件流）的照樣收，不會變大
 
 換成壓縮過的是 `CatalogCore.use_compressed`，壓縮本身不經過譜庫核心：`services/squeezer.py` 在另一個行程壓，壓好的放在暫存資料夾，畫面（`ui/app/squeezing.py`）以分譜的編號記著壓的是哪一份內容。譜庫一改就核對還是不是那一份（`is_current`），換過、復原、刪掉了就停下來、說一聲；決定用的時候 `use_compressed` 再核對一次。
 
