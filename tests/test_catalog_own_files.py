@@ -137,6 +137,48 @@ class TestTheirs(OwnFilesCase):
                 self.assertEqual(self.google.drive.file(self.file_of()).md5, old)
                 self.assert_theirs_unchanged(theirs)
 
+    def test_what_was_put_in_it_just_before_it_was_moved_away_is_not_taken_for_theirs(self):
+        """換過的已經到了 Drive、試算表還沒寫，人把檔搬走，這台又換一次：另外傳一個，不把自己剛放進去的當成別處換的來問"""
+        file_id = self.file_of()
+        self.core.put_score(self.piece.id, "", self.voice.part_id, self.new_score("first"))
+        first = self.core.view.piece(self.piece.id).voices[0].md5
+        self.jobs.advance(1)
+        self.assertEqual(self.google.drive.file(file_id).md5, first)
+        self.assertNotEqual(self.row_of(SHEET_PARTS, id=self.voice.part_id)["md5"], first)
+        self.moved_out()
+        self.core.put_score(self.piece.id, "", self.voice.part_id, self.new_score("second"))
+        self.settle()
+        self.assertEqual(self.core.elsewhere.to_choose, ())
+        self.assertEqual(self.google.drive.file(file_id).md5, first)
+        self.assertEqual(self.google.drive.file(self.file_of()).md5, self.core.view.piece(self.piece.id).voices[0].md5)
+
+    def test_taking_the_old_one_back_after_it_was_moved_away_stays_taken_back(self):
+        """換過的已經到了 Drive、試算表還沒寫，這台又拿回原本的，人把檔搬走：拿回的跟試算表上的一樣，看起來像沒有改過，也不能默默
+        變回新的那一份"""
+        for back in ("take_back", "undo"):
+            with self.subTest(back=back):
+                self.doCleanups()
+                self.setUp()
+                old = self.core.view.piece(self.piece.id).voices[0].md5
+                self.core.put_score(self.piece.id, "", self.voice.part_id, self.new_score("first"))
+                self.jobs.advance(1)
+                self.assertNotEqual(self.google.drive.file(self.file_of()).md5, old)
+                file_id = self.moved_out()
+                if back == "undo":
+                    self.core.undo()
+                else:
+                    self.core.take_back(self.core.thrown[0].mark)
+                self.settle()
+                self.look_again()
+                self.assertEqual(self.core.view.piece(self.piece.id).voices[0].md5, old, "人選的不見了")
+                self.assertNotEqual(self.file_of(), file_id)
+                self.assertEqual(self.google.drive.file(self.file_of()).md5, old)
+
+    def look_again(self) -> None:
+        """再讀一次整份：登記的檔現在在 Drive 上是什麼內容"""
+        self.core.start()
+        self.settle()
+
     def test_putting_a_score_where_theirs_was_removed_uploads_another(self):
         """刪掉人的那一份之後放上別的：不接回人的檔、不換它的內容"""
         file_id = self.moved_out()
