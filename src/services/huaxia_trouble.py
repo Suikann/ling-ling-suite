@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
 
+from core.catalog_words import Words
 from services.huaxia_account import HuaXiaAccount
 from services.huaxia_auth_service import NotOfficer
 from services.huaxia_client import HuaXiaError, HuaXiaErrorKind
@@ -47,7 +48,7 @@ class Trouble:
     halt: Halt
     not_officer: Optional[NotOfficer] = None
     version: Optional[int] = None
-    detail: str = ""
+    detail: Words = ""
 
 
 class Halted(Exception):

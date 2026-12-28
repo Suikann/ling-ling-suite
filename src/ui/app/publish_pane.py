@@ -153,19 +153,19 @@ class PublishPane(QWidget):
 
     def _rows(self) -> List[PublishRow]:
         """清單的每一列"""
-        run, rows = self._desk.run if self._is_running else None, []
+        is_locked, rows = self._desk.run is not None, []
         free = [each for each in self._sheet.rows if each.problem is None]
         ticked = [each for each in free if self._is_ticked(each)]
         if len(self._sheet.rows) > 1:
             rows.append(PublishRow(
                 ALL, phrase("distribute.all"), check=None if ticked and len(ticked) < len(free) else bool(ticked),
-                is_tickable=bool(free) and run is None,
+                is_tickable=bool(free), is_locked=is_locked,
             ))
         for each in self._sheet.rows:
             state, is_done = self._state_of(each)
             rows.append(PublishRow(
                 PublishKey(each.performance_id), each.title, "" if each.problem else difference_words(each.difference, each.copies),
-                self._warning(each), self._is_ticked(each), each.problem is None and run is None, state, is_done,
+                self._warning(each), self._is_ticked(each), each.problem is None, is_locked, state, is_done,
                 each.problem is Problem.TOO_LARGE,
             ))
             rows += [self._question(each.performance_id, question) for question in each.questions]
@@ -200,7 +200,7 @@ class PublishPane(QWidget):
         return PublishRow(
             PublishKey(performance_id, part_id), phrase("distribute.count", name=question.name, count=question.ours),
             phrase("distribute.count.there", count=question.theirs), check=self._choices.get(part_id, question.uses_ours),
-            is_tickable=not self._is_running,
+            is_locked=self._desk.run is not None,
         )
 
     def _write_events(self):
@@ -221,19 +221,24 @@ class PublishPane(QWidget):
     def _write_why(self):
         """還不能發的原因與要做什麼"""
         trouble, waiting = self._desk.trouble, self._sign_in.waiting
-        words, action, needs_sign_in = "", "", False
+        words, action, needs_sign_in, role = "", "", False, "muted"
         if waiting:
             words, action = phrase("distribute.login.waiting"), phrase("google.cancel")
         elif self._sign_in.why:
-            words, action, needs_sign_in = self._sign_in.why, phrase("distribute.login"), True
+            words, action, needs_sign_in, role = self._sign_in.why, phrase("distribute.login"), True, "warn"
+        elif self._desk.run is not None and not self._is_running:
+            words = phrase("distribute.other", name=self._desk.run.name)
         elif self._desk.is_looking(self._concert_id) or self._is_running:
             words = "" if self._sheet.is_known else phrase("distribute.looking")
         elif trouble is not None:
-            needs_sign_in = trouble.halt in _NEEDS_SIGN_IN
-            words, action = trouble_words(trouble), phrase("distribute.login" if needs_sign_in else "distribute.retry")
+            words, needs_sign_in, role = trouble_words(trouble), trouble.halt in _NEEDS_SIGN_IN, "warn"
+            if needs_sign_in:
+                action = phrase("distribute.login")
+            elif not self._sheet.is_known or trouble.halt in _NEEDS_HUAXIA:
+                action = phrase("distribute.retry")  # 看過華夏的直接按「發」就會再試
         self._needs_sign_in = needs_sign_in
         self._why.set_words(words)
-        self._why.setProperty("role", "warn" if action and not waiting else "muted")
+        self._why.setProperty("role", role)
         self._why.style().unpolish(self._why)
         self._why.style().polish(self._why)
         self._why.setVisible(words != "")

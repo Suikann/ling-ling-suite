@@ -181,19 +181,21 @@ def check_words(is_checked: Optional[bool]) -> Words:
     return phrase("window.check.partly" if is_checked is None else "window.check.on" if is_checked else "window.check.off")
 
 
-def check_box(is_checked: Optional[bool], left: float, middle: float) -> Drawn:
+def check_box(is_checked: Optional[bool], left: float, middle: float, is_locked: bool = False) -> Drawn:
     """勾選的方塊：勾了是實心的，沒勾是空框，底下的只勾了一部分是一條橫線；名稱從方塊左緣往右 look.CHECK_ROOM 開始寫
 
     Args:
         is_checked: 勾了沒有；None 是底下的只勾了一部分
         left: 左緣
         middle: 上下的中間在哪裡
+        is_locked: 現在改不得，顏色跟按不下去的按鈕一樣淡
     """
     box, words = QRectF(left, middle - look.CHECK / 2, look.CHECK, look.CHECK), written(check_words(is_checked))
     if is_checked is False:
         return Drawn(words, box, "muted", icon="box", icon_size=look.CHECK_ICON)
+    color, ground = ("muted", "field") if is_locked else ("on_accent", "accent")
     return Drawn(
-        words, box, "on_accent", ground="accent", radius=look.CHECK_RADIUS, icon="minus" if is_checked is None else "tick",
+        words, box, color, ground=ground, radius=look.CHECK_RADIUS, icon="minus" if is_checked is None else "tick",
         icon_size=look.CHECK,
     )
 

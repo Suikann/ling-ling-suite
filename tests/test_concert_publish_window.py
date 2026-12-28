@@ -7,6 +7,7 @@
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -16,6 +17,8 @@ from PySide6.QtTest import QTest
 from core.concerts import Pick
 from core.locale import get_locale, t
 from core.models import Headcount
+from services.file_service import FileService
+from services.publish_plan import huaxia_piece_id
 from tests.app_window_case import AppWindowTestCase
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.stocked_catalog import Stocked, StockedMovement, stock, stock_files
@@ -231,6 +234,18 @@ class TestInterrupted(PublishWindowCase):
         self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish", skip=2)
         self.click(window, "發 4 首")
 
+    def send_two(self, window):
+        """按了發 4 首，發好前兩首"""
+        self.open_publishing(window)
+        self.click(window, "發 4 首")
+        for _step in range(3):
+            self.step()
+        self.assertEqual(len(self.huaxia.tables["pieces"]), 2)
+
+    def third(self) -> str:
+        """第三首在華夏上的曲目編號"""
+        return huaxia_piece_id(self.catalogs.core.view.concerts.concert(self.concert_id).ids[2])
+
     def test_the_page_shows_what_is_left_and_goes_on_with_it(self):
         window = self.open_page()
         self.cut(window)
@@ -273,6 +288,119 @@ class TestInterrupted(PublishWindowCase):
         window.go(Place.CATALOG)
         self.app.processEvents()
         self.assertFalse(any("未發" in words for words in self.words_on(window)))
+
+    def test_a_sign_in_that_ended_is_signed_in_again_and_goes_on(self):
+        self.huaxia.expires_in = 0  # 每個請求都要續期，在別處登出馬上看得出來
+        window = self.open_page()
+        self.send_two(window)
+        self.huaxia.sign_out_everywhere(self.officer.name)
+        window.go(Place.CATALOG)
+        self.settle()
+        self.assertIn("華夏的登入過期了，「夏季公演 臺北場」還有 2 首未發", self.words_on(window))
+        self.click(window, "登入並接著發")
+        self.wait_for(lambda: not window._huaxia.waiting, "登入")
+        self.settle()
+        self.assertEqual(len(self.huaxia.folder("夏季公演 臺北場")), 4)
+        self.assertIn("「夏季公演 臺北場」發好 2 首", self.words_on(window))
+
+    def test_giving_up_the_sign_in_does_not_go_on_by_itself_later(self):
+        """要別人看得到的一定是按了才發：沒登入成的，之後從設定登入時不會自己接著發"""
+        self.huaxia.expires_in = 0  # 每個請求都要續期，在別處登出馬上看得出來
+        window = self.open_page()
+        self.send_two(window)
+        self.huaxia.sign_out_everywhere(self.officer.name)
+        window.go(Place.CATALOG)
+        self.settle()
+        self.officer.browser.stay_silent()
+        self.click(window, "登入並接著發")
+        self.app.processEvents()
+        self.assertIn("在瀏覽器登入華夏", self.words_on(window))
+        self.click(window, "取消")
+        self.wait_for(lambda: not window._huaxia.waiting, "取消")
+        self.officer.browser.approve()
+        window.go(Place.SETTINGS)
+        self.click(window, "以 Discord 登入")
+        self.wait_for(lambda: self.catalogs.huaxia.is_known, "登入")
+        self.settle()
+        self.assertIsNone(self.catalogs.publishing.run)
+        self.assertEqual(len(self.huaxia.tables["pieces"]), 2)
+
+    def test_someone_no_longer_an_officer_is_shown_why(self):
+        window = self.open_page()
+        self.send_two(window)
+        self.huaxia.remove_roles(self.officer.name)
+        self.huaxia.fail_switch(self.third(), 403, "42501")
+        window.go(Place.CATALOG)
+        self.settle()
+        self.assertIn("現在發不了譜，「夏季公演 臺北場」還有 2 首未發", self.words_on(window))
+        self.click(window, "去看")
+        self.settle()
+        self.assertIn("「officer_amy」不是華夏的幹部，請管理員給幹部角色", self.words_on(window))
+        self.assertEqual([row[-1] for row in self.rows(window)[1:]], ["已發", "已發", "未發", "未發"])
+
+    def test_a_piece_huaxia_refuses_says_why_and_the_others_go_out(self):
+        window = self.open_page()
+        self.open_publishing(window)
+        self.huaxia.fail_switch(self.third(), 400, "22023")
+        self.click(window, "發 4 首")
+        self.settle()
+        self.assertIn("「夏季公演 臺北場」發好 3 首", self.words_on(window))
+        self.assertEqual(self.ticked(window), ["神遊浯州醉金城"])
+        self.assertTrue(any("沒發成" in words for words in self.rows(window)[3]))
+        window.go(Place.CATALOG)
+        self.app.processEvents()
+        self.assertIn("「夏季公演 臺北場」有 1 首沒發成", self.words_on(window))
+        self.huaxia.allow_switch(self.third())
+        self.click(window, "去看")
+        self.settle()
+        self.click(window, "接著發 1 首")
+        self.settle()
+        self.assertEqual(len(self.huaxia.folder("夏季公演 臺北場")), 4)
+
+    def test_a_folder_that_cannot_be_written_is_said_and_tried_again(self):
+        window = self.open_page()
+        self.open_publishing(window)
+        self.huaxia.drop_requests("POST", "/rest/v1/piece_folder_items")
+        self.click(window, "發 4 首")
+        self.settle()
+        self.assertEqual(self.program(window), ["已發"] * 4)
+        self.assertIn("「夏季公演 臺北場」發好了，華夏上的資料夾還沒跟上", self.words_on(window))
+        self.click(window, "再試一次")
+        self.settle()
+        self.assertEqual(len(self.huaxia.folder("夏季公演 臺北場")), 4)
+        self.assertFalse(any("還沒跟上" in words for words in self.words_on(window)))
+
+    def test_nothing_is_sent_when_this_computer_is_full(self):
+        window = self.open_page()
+        self.open_publishing(window)
+        with patch.object(FileService, "write_text_atomic", side_effect=OSError(28, "No space left on device")):
+            self.click(window, "發 4 首")
+            self.app.processEvents()
+        self.assertTrue(any(words.startswith("沒有存到這台電腦") for words in self.words_on(window)))
+        self.assertIsNone(self.catalogs.publishing.run)
+        self.click(window, "發 4 首")
+        self.settle()
+        self.assertEqual(self.program(window), ["已發"] * 4)
+
+    def test_another_concert_waits_and_says_what_is_going_out(self):
+        window = self.open_page()
+        self.cut(window)
+        self.settle()
+        core = self.catalogs.core
+        other = core.add_concert("夏季公演 高雄場", "2027-07-24", "衛武營")
+        core.add_to_program(other, [Pick(piece.id) for piece in core.view.pieces if piece.title == "望春風"])
+        window._concerts.open_concert(other)
+        self.open_publishing(window)
+        self.click(window, "發 1 首")
+        self.click(window, "接著發")  # 臺北場那一條的
+        self.assertIn("正在發「夏季公演 高雄場」，發完再發別場", self.words_on(window))
+        window._concerts.open_concert(self.concert_id)
+        self.click(window, "發譜")
+        self.assertIn("正在發「夏季公演 高雄場」", self.words_on(window))
+        self.assertFalse(self.button(window, "接著發 2 首").isEnabled())
+        self.settle()
+        self.assertTrue(self.button(window, "接著發 2 首").isEnabled())
+        self.assertEqual(self.huaxia.folder("夏季公演 高雄場"), ["望春風"])
 
     def test_closing_while_sending_asks_and_can_wait_until_it_is_done(self):
         window = self.open_page()

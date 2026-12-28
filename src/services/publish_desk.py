@@ -27,6 +27,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple, Union
 
 from core.constants import COMPRESS_SIZE_LIMIT
+from core.disk_words import why_not_stored
 from core.locale import Phrase
 from core.publish_state import Unfinished
 from services.activity_log import ActivityLog
@@ -234,12 +235,18 @@ class PublishDesk:
         except HuaXiaError as error:
             trouble = trouble_of(self._account, error)
         except OSError as error:
-            trouble = Trouble(Halt.NOT_STORED, detail=str(error))
+            trouble = Trouble(Halt.NOT_STORED, detail=why_not_stored(error))
         finally:
             with self._lock:
                 if self._looking.pop(concert_id):
-                    self._trouble = trouble
+                    self._keep(trouble)
         self._tell()
+
+    def _keep(self, trouble: Optional[Trouble]) -> None:
+        """記下為什麼發不了；拿著 _lock 時呼叫。不是幹部的會被登出，再看只看得到沒登入，所以留著不是幹部的那一個"""
+        was, now = self._trouble, trouble
+        if not (was is not None and now is not None and (was.halt, now.halt) == (Halt.NOT_OFFICER, Halt.SIGNED_OUT)):
+            self._trouble = trouble
 
     def _read(self, concert_id: str) -> None:
         """讀這一場在華夏上的樣子，順便認出上次沒收到回應的那幾首成了沒有
@@ -344,7 +351,7 @@ class PublishDesk:
         except HuaXiaError as error:
             self._halt(job, trouble_of(self._account, error))
         except OSError as error:
-            self._halt(job, Trouble(Halt.NOT_STORED, detail=str(error)))
+            self._halt(job, Trouble(Halt.NOT_STORED, detail=why_not_stored(error)))
         except Exception as error:
             self._halt(job, Trouble(Halt.ERROR, detail=str(error)))
             raise
@@ -429,7 +436,7 @@ class PublishDesk:
         except OSError:
             pass  # 記著的是開始時的那一份，發好的已經各自拿掉了
         with self._lock:
-            self._trouble = trouble if trouble.halt is not Halt.STOPPED else None
+            self._keep(trouble if trouble.halt is not Halt.STOPPED else None)
         self._end(Ended(job.concert_id, job.name, len(self._run.done), trouble, is_placed=False), job.failures)
 
     def _end(self, ended: Ended, failures: Mapping[str, Words]) -> None:

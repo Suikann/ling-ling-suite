@@ -459,6 +459,11 @@ class FakeHuaXia:
         with self._lock:
             self._switch_failures[piece_id] = (status, code)
 
+    def allow_switch(self, piece_id: str) -> None:
+        """這首曲目的切換又做得成了"""
+        with self._lock:
+            self._switch_failures.pop(piece_id, None)
+
     def refuse_storage_deletes(self, *paths: str) -> None:
         """之後刪 Storage 的這幾個檔都刪不掉（扮演 Storage 的 RLS 擋下）：回應照樣是 200，只是不在刪掉的清單裡"""
         with self._lock:

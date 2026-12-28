@@ -45,6 +45,7 @@ class PublishRow:
         warning: 缺哪些譜，或發不了的原因
         check: 勾了（True）、沒有勾（False）、只勾了一部分（None）
         is_tickable: 有勾選盒
+        is_locked: 正在發，勾了哪些看得到、改不得
         state: 右邊寫發了沒有；沒有在發時為空字串
         is_done: 這次發好了
         has_squeeze: 有「去壓縮」
@@ -55,6 +56,7 @@ class PublishRow:
     warning: Words = ""
     check: Optional[bool] = False
     is_tickable: bool = True
+    is_locked: bool = False
     state: Words = ""
     is_done: bool = False
     has_squeeze: bool = False
@@ -89,7 +91,7 @@ class _PublishPainter(RowPainter):
         if data.key.part_id:
             left += look.CHECK_ROOM
         if data.is_tickable:
-            texts.append(check_box(data.check, left, box.center().y()))
+            texts.append(check_box(data.check, left, box.center().y(), data.is_locked))
         left += look.CHECK_ROOM
         if data.has_squeeze:
             texts.append(self.squeeze(box, state.lit))
@@ -178,8 +180,9 @@ class PublishRows(DrawnList):
         self.viewport().setCursor(Qt.PointingHandCursor if on_button else Qt.ArrowCursor)
 
     def _tick(self, row: int):
-        """勾或不勾；沒有勾選盒的不做"""
-        if self.line(row).data.is_tickable:
+        """勾或不勾；沒有勾選盒、改不得的不做"""
+        data = self.line(row).data
+        if data.is_tickable and not data.is_locked:
             self.ticked.emit(self.line(row).key)
 
     def _zone_at(self, row: int, place: QPointF) -> str:

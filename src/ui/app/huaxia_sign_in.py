@@ -29,14 +29,20 @@ class HuaXiaSignIn(QObject):
         super().__init__(parent)
         self.account = account
         self._task: Optional[BackgroundTask] = None
+        self._then: Callable[[], Any] = lambda: None  # 這一次登入好了接著做什麼
         self.waiting = False   # 等人在瀏覽器登入
         self.why: Words = ""   # 上次沒登入成的原因；沒事時為空字串
 
-    def start(self):
-        """開瀏覽器登入；已經在等的時候不再開一個"""
+    def start(self, then: Callable[[], Any] = lambda: None):
+        """開瀏覽器登入；已經在等的時候不再開一個
+
+        Args:
+            then: 這一次登入好了接著做什麼；沒登入成、不等了就不做，之後再登入也不做
+        """
+        self._then = then
         if self._task is None:
             self.waiting, self.why = True, ""
-            self._run(self.account.sign_in, self.done.emit)
+            self._run(self.account.sign_in, self._go_on)
 
     def cancel(self):
         """不等了"""
@@ -55,6 +61,12 @@ class HuaXiaSignIn(QObject):
             self._task.wait(CLOSE_WAIT_SECONDS)
             self._task.abandon()
 
+    def _go_on(self):
+        """登入好了：先讓開著的頁跟上，再做這一次接著要做的"""
+        then, self._then = self._then, lambda: None
+        self.done.emit()
+        then()
+
     def _run(self, work: Callable[[], Any], done: Callable[[], Any]):
         """在背景做一件，做完回到主執行緒"""
         task = self._task = BackgroundTask(lambda _should_cancel, _report: work(), self)
@@ -69,7 +81,12 @@ class HuaXiaSignIn(QObject):
             """做成了"""
             settle("")
             done()
+
+        def failed(_message: str):
+            """沒做成"""
+            self._then = lambda: None
+            settle(login_words(task.error))
         task.finished.connect(finished)
-        task.failed.connect(lambda _message: settle(login_words(task.error)))
+        task.failed.connect(failed)
         task.start()
         self.changed.emit()

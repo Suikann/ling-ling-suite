@@ -548,6 +548,9 @@ class TestInterrupted(PublishDeskCase):
         trouble = self.desk.take_ended().trouble
         self.assertEqual((trouble.halt, trouble.not_officer.standing), (Halt.NOT_OFFICER, AccountStanding.NOT_OFFICER))
         self.assertFalse(self.desk.account.is_known)
+        self.desk.look(self.concert_id)
+        self.jobs.finish()
+        self.assertEqual(self.desk.trouble, trouble)  # 因此被登出了，原因還是不是幹部
         self.assertEqual(self.states(self.concert_id)[0], PublishState.SENT)
         user_id = next(row["id"] for row in self.huaxia.tables["profiles"])
         self.huaxia.tables["user_roles"].append({"user_id": user_id, "role": "officer"})

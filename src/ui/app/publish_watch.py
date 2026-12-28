@@ -14,7 +14,7 @@ from core.locale import phrase
 from core.publish_state import Unfinished
 from services.huaxia_trouble import Halt
 from services.publish_desk import Ended, PublishDesk, Unnamed
-from ui.app.doing import Done, do
+from ui.app.doing import do
 from ui.app.huaxia_sign_in import HuaXiaSignIn
 from ui.app.messages import Notice
 from ui.app.parts import Words
@@ -47,10 +47,8 @@ class PublishWatch(QObject):
         self._stop_listening: Callable[[], None] = lambda: None
         self._opened = ""              # 人在哪一場的發譜頁；不在時為空字串
         self._shown: Set[str] = set()  # 提示著的是哪幾場
-        self._going_on = ""            # 登入好了接著發哪一場
         self._is_closing = self._is_waiting = False
         self._told.connect(self._look, Qt.QueuedConnection)
-        sign_in.done.connect(self._go_on_signed_in)
 
     def use(self, desk: PublishDesk):
         """看著另一個譜庫的"""
@@ -129,20 +127,19 @@ class PublishWatch(QObject):
 
     # --- 接著發 ---
 
-    def start(self, action: Callable[[], Any]) -> bool:
-        """開始發；沒取名、寫不進這台電腦時說原因
+    def start(self, action: Callable[[], Any]):
+        """開始發；正在發別場、沒取名、寫不進這台電腦時說原因
 
         Args:
             action: PublishDesk 的 start、go_on 或 place_again
-
-        Returns:
-            開始了
         """
+        if self._desk.run is not None:
+            self._window.say(phrase("distribute.wait", name=self._desk.run.name))
+            return
         try:
-            return do(self._window, action, lambda _nothing: None, "concerts.gone") is Done.DONE
+            do(self._window, action, lambda _nothing: None, "concerts.gone")
         except Unnamed:
             self._window.say(phrase("distribute.unnamed"))
-            return False
 
     def _go_on(self, concert_id: str):
         """接著發"""
@@ -154,15 +151,9 @@ class PublishWatch(QObject):
         self.start(lambda: self._desk.place_again(concert_id))
 
     def _sign_in_first(self, concert_id: str):
-        """登入好了再接著發"""
-        self._going_on = concert_id
-        self._sign_in.start()
-
-    def _go_on_signed_in(self):
-        """登入好了"""
-        concert_id, self._going_on = self._going_on, ""
-        if concert_id:
-            self._go_on(concert_id)
+        """到那一場的發譜頁登入：看得到在等瀏覽器、停得下來，沒登入成的原因也在那裡；登入好了接著發"""
+        self._open_concert(concert_id)
+        self._sign_in.start(lambda: self._go_on(concert_id))
 
     # --- 關視窗 ---
 

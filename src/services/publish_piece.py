@@ -108,6 +108,9 @@ class PieceSender:
             self.settle(performance_id, there)
         try:
             files = {md5: self._file(md5) for md5 in contents.copies}
+        except FileNotFoundError:
+            job.failures[performance_id] = phrase("distribute.why.not_here")
+            return False
         except OSError as error:
             job.failures[performance_id] = str(error)
             return False
