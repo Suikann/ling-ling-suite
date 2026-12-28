@@ -23,7 +23,7 @@
 | `services/score_actions.py` | `CatalogCore` 的換譜、刪除與找回 | 核心的 `_lock` | 改的人那一條；向 Google 要以前的譜在 `Lane.SCORES` |
 | `services/local_catalog.py` | 這台電腦上的檔 | 沒有：`catalog.json` 只在拿著核心的 `_lock` 時寫，譜檔先寫暫名再換上去 | 呼叫的那一條 |
 | `services/catalog_writer.py` | 一個請求寫進試算表，帶寫入記號 | `_WRITING`：整個程式一次只有一個寫入，舊視窗的也算；別台的由寫入記號擋 | `Lane.CATALOG` |
-| `core/catalog_reconcile.py`、`catalog_merge.py`、`catalog_trees.py`、`catalog_conflicts.py`、`catalog_lost.py`、`catalog_answers.py` | 跟 Google 上的合在一起、要人選的、選好之後 | 沒有，由核心拿著 `_lock` 時呼叫 | 同左 |
+| `core/catalog_reconcile.py`、`catalog_merge.py`、`catalog_trees.py`、`catalog_conflicts.py`、`catalog_lost.py`、`catalog_shared_scores.py`、`catalog_answers.py` | 跟 Google 上的合在一起、要人選的、選好之後 | 沒有，由核心拿著 `_lock` 時呼叫 | 同左 |
 | `core/catalog_taken.py`、`catalog_taken_items.py`、`catalog_elsewhere.py`、`catalog_words.py` | 收進了什麼、照人想的一件事列一項；「別處改的」要列哪幾項、怎麼寫 | 同上 | 同左 |
 | `core/catalog_unread.py` | 頁上看不懂的那一格，列出來之後人有沒有在這台電腦上改過；收進別台的不算 | 不必 | 記的時候是改的人那一條，比的時候 `Lane.CATALOG` |
 | `core/catalog_unsent.py` | 要寫哪幾格、寫進去之後、還有幾處 | 同上 | 同上 |
@@ -300,6 +300,7 @@
 - 登記的檔的三欄一起算，比的是內容（`md5`）。檔案 ID、檔名與版本的 `drive_folder_id` 是泠靈填的，兩邊都填了照 Google 的，不必問人
 - 一處樂器表的順序整份算一格，樂章、一場的曲目單與樂器對照也是：兩邊各加一列時兩列都在，兩邊都重排、排得又不一樣才算改到同一格；同一個地方兩邊都加了的，排序欄的數字小的在前。這種工作表列在 `_ORDERED`，加順序欄要登記
 - 改動時間與在哪裡改的不比：這台電腦的人改了、還沒送到的用自己的，其他照 Google
+- 一處只看得到一份總譜，所以兩台都離線替同一處放上第一份時是同一份：這台還沒送的那一列先換成 Google 上那一列的編號，記著它的每一處都跟著換（`core/catalog_shared_scores.py`），內容不同就由人選
 - 這台電腦新增、還沒送出去的作曲家，Google 上已經有同名的就換成那一位（`with_shared_composers`）；這台電腦正把那一位改成別的名稱時不算同名。一邊刪掉的作曲家，另一邊剛有曲目用他時放回去
 
 **一邊刪掉整首、另一邊改了裡面的**（`core/catalog_trees.py`）：改過或新加的那一列，連同它上面、底下被刪掉的整個算一處。這台電腦的照這台電腦的（刪了就看不到，改了就整首都在），Google 上的一列都不動，沒有版本的分譜不會留在 Google 上。誰在誰底下列在 `core/catalog_owners.py`，復原與還有幾處沒送也照它；演出與外借是紀錄，不算在曲目底下。

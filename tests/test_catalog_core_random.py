@@ -37,6 +37,7 @@ from core.catalog_errors import CatalogErrorKind
 from core.catalog_namesakes import Choice, Wanted, Way
 from core.catalog_owners import OWNED_SHEETS, owners_of
 from core.catalog_rows import Rows, numbered_records
+from core.catalog_shared_scores import shared_scores
 from core.catalog_status import StatusKind
 from core.catalog_take_back import ThrownEntry
 from core.constants import LOCALE_ZH_TW
@@ -344,6 +345,11 @@ class Computer:
         }
         self.removed |= gone if is_mine else set()
         self.expected = {cell: value for cell, value in self.expected.items() if cell[:2] not in gone and cell not in filled}
+
+    def note_same_row(self, names: Mapping[str, str]) -> None:
+        """這幾列換了編號（原本的 → 換成的）"""
+        self._parts |= {new for old, new in names.items() if old in self._parts}
+        self.expected = {(sheet, names.get(row_id, row_id), key): value for (sheet, row_id, key), value in self.expected.items()}
 
     def _check_nothing_lost(self, mine: Mapping[str, str], piece_id: str, given_up: Set[str]) -> None:
         """自己那一首填過的都在放好的那一首，除非選了用別台的"""
@@ -686,6 +692,10 @@ class Live:
                     cell.add(new)
                 self._written.add(written)
 
+    def note_same_row(self, names: Mapping[str, str]) -> None:
+        """這幾列換了編號（原本的 → 換成的）：值還是那些"""
+        for sheet, row_id, key in [cell for cell in self.values if cell[1] in names]:
+            self.values.setdefault((sheet, names[row_id], key), set()).update(self.values.pop((sheet, row_id, key)))
 
     def reject(self, conflict: Conflict) -> None:
         """人看過 Google 上的，選了不要"""
@@ -722,6 +732,18 @@ class Round(GoogleCoreTestCase):
             sheets.write_cells = write_after_the_other
             return self.connect(sheets)
         core = self.opened(name, files, Remote(connect, self.jobs))
+        merge = core._reconciled
+
+        def merge_and_note(base, remote, tabs):
+            """兩台各替同一處加了一列總譜的，這一台的換成同一列了"""
+            names = shared_scores(base, core._state.rows, remote)
+            found = merge(base, remote, tabs)
+            if names:
+                self.live.note_same_row(names)
+                for computer in getattr(self, "computers", ()):
+                    computer.note_same_row(names)
+            return found
+        core._reconciled = merge_and_note
         join = core._join_plain_twins
         core._join_plain_twins = lambda: self.join_plain_twins(name, core, join)
         return core

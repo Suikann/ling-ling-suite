@@ -60,6 +60,7 @@ from core.catalog_renames import (
 )
 from core.catalog_scores import SeenContent, WantedScore, as_on_drive, same_scores, seen_contents, wanted_scores, with_contents
 from core.catalog_rows import Rows
+from core.catalog_shared_scores import renumbered, shared_scores
 from core.catalog_state import CatalogState, rows_of, with_discarded
 from core.catalog_status import CatalogStatus, StatusKind, Why
 from core.catalog_steps import STEPS_KEPT, Answer, Area, Spot, Step
@@ -1013,6 +1014,7 @@ class CatalogCore(ImportActions, ScoreActions):
         with self._lock:
             if not turn.is_current:
                 return
+            view = self._view
             on_drive = without_ours(on_drive, self._state, self._base_rows, self._just_put)
             self._see_drive(on_drive)
             remote = as_on_drive(there, on_drive)
@@ -1022,13 +1024,18 @@ class CatalogCore(ImportActions, ScoreActions):
             state = replace(self._with_composers_of(found), locale=whole.locale, name=self._state.name or whole.name)
             if self._base is not None and state.base and not found.is_held:  # 第一次讀到的、不知道原本是什麼的，不算收進了什麼
                 state = replace(state, taken=with_taken(state.taken, found.rows, found.both.rows, found.base, found.remote))
-            changed = self._keep_merged(state, found, found.both, whole.sheet_ids)
+            changed = self._keep_merged(state, found, found.both, whole.sheet_ids) or self._view is not view
             self._clean_up()
         if changed:
             self._tell()
 
     def _reconciled(self, base: Rows, remote: Rows, tabs: Tabs) -> Reconciled:
-        """這台電腦的跟 Google 上的合起來；tabs 是每張工作表的 ID 與頁上列著誰"""
+        """這台電腦的跟 Google 上的合起來；tabs 是每張工作表的 ID 與頁上列著誰。同一處的總譜兩台各加了一列的，先換成同一列"""
+        names = shared_scores(base, self._state.rows, remote)
+        if names:
+            state = renumbered(self._state, names)
+            self._store.save(state)
+            self._state, self._view = state, CatalogView(state, self._view)
         state = self._state
         return reconciled(state.rows, state.sent, base, remote, state.conflicts, tabs, self._device)
 
@@ -1149,7 +1156,7 @@ class CatalogCore(ImportActions, ScoreActions):
                 rows = self._state.rows
                 return _Delivery(Reconciled(Merged(rows, remote), rows, remote, remote), Outgoing(), tabs)
             # 讀過之後才寫上去的內容指紋是對的，不必再換成那時 Drive 上的
-            parts = remote[SHEET_PARTS]
+            view, parts = self._view, remote[SHEET_PARTS]
             self._see_drive({
                 part_id: seen for part_id, seen in self._on_drive.items()
                 if part_id not in parts or parts[part_id]["md5"] == seen.sheet
@@ -1163,7 +1170,7 @@ class CatalogCore(ImportActions, ScoreActions):
             held = held_parts(with_merged(self._state, found.both.rows, found.both.base, self._has_score, self._device))
             out = with_fingerprints(outgoing(found.both, found.remote, held), found.both.rows, self._outdated())
             state = replace(self._with_composers_of(found), rows=found.rows, sent=out.sent)
-            changed = self._keep_read(with_overwritten(state, remote, written(remote, out)), found.base)
+            changed = self._keep_read(with_overwritten(state, remote, written(remote, out)), found.base) or self._view is not view
         if changed:
             self._tell()
         return _Delivery(found, out, tabs)

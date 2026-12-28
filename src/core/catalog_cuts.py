@@ -201,8 +201,9 @@ def _place(row: Row) -> Tuple[str, str]:
 
 
 def _contents(rows: Rows, edition_id: str, movement_id: str) -> Dict[str, str]:
-    """一處每個聲部現在的內容"""
-    return {voice_of(row): row["md5"] for row in rows[SHEET_PARTS].values() if _place(row) == (edition_id, movement_id)}
+    """一處每個聲部現在的內容；總譜有兩列時是看得到的那一列（core/catalog_voices.py 的 score_part）"""
+    listed = [row for row in rows[SHEET_PARTS].values() if _place(row) == (edition_id, movement_id)]
+    return {voice_of(row): row["md5"] for row in reversed(listed)}
 
 
 def first_cutting(rows: Rows, origin: Origin, part_id: str, voices: Sequence[str], page_count: int) -> Cutting:
@@ -327,7 +328,7 @@ def take_cut(
     source = next((row for row in rows.values() if row["id"] == draft.part_id), None)
     if source is None:
         raise NotThere(draft.part_id)
-    here = {voice_of(row): number for number, row in rows.items() if _place(row) == _place(source)}
+    here = {voice_of(row): number for number, row in reversed(rows.items()) if _place(row) == _place(source)}  # 總譜有兩列時同 _contents
     kept = draft.cutting.kept(voices)
     for voice, md5 in contents.items():
         if voice in here:

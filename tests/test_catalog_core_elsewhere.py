@@ -1197,6 +1197,57 @@ class TestHowItIsListed(ElsewhereTestCase):
         self.assertEqual([line[1] for line in self.listed()], ["備註"])
 
 
+class TestBothPutAScore(ElsewhereTestCase):
+    """還沒有總譜的一首，兩台都離線放上總譜：是同一處，算兩邊改到同一份"""
+
+    def test_it_is_asked_about_and_only_one_is_kept(self):
+        for keeps in (True, False):
+            with self.subTest(keeps=keeps):
+                self.doCleanups()
+                self.setUp()
+                there = self.started("那台")
+                piece = next(each for each in map(self.here.view.piece, [entry.id for entry in self.here.view.pieces]) if not each.score.part_id)
+                contents = {}
+                for name, core in (("那台的", there), ("這台的", self.here)):  # 這台還沒讀到那台放的
+                    path = numbered_pdf(os.path.join(self.outside, f"{name}.pdf"), name)
+                    core.put_score(piece.id, "", "", path)
+                    contents[name] = core.view.piece(piece.id).score.md5
+                self.jobs.advance(120)
+                self.look()
+                item, = self.here.elsewhere.to_choose
+                self.assertEqual((item.title, said(item.what)), (piece.title, "總譜的譜"))
+                self.here.choose(item, 0 if keeps else 1)
+                self.jobs.advance(120)
+                for core in (there, self.here, there):
+                    self.look(core)
+                    self.jobs.advance(120)
+                kept = contents["這台的" if keeps else "那台的"]
+                for core in (self.here, there):
+                    self.assertEqual(core.view.piece(piece.id).score.md5, kept)
+                    self.assert_same_as_google(core)
+                scores = [row for row in self.rows_of(SHEET_PARTS) if row["is_score"] and row["edition_id"] == piece.edition_id]
+                self.assertEqual([self.google.drive.file(row["drive_file_id"]).md5 for row in scores], [kept])
+                self.assert_trash_is_right()
+
+    def test_what_this_computer_did_to_it_can_still_be_undone_and_taken_back(self):
+        """換過一次、還沒讀到那台的：換掉的那一份拿得回來，復原也還是動這一份"""
+        there = self.started("那台")
+        piece = next(each for each in map(self.here.view.piece, [entry.id for entry in self.here.view.pieces]) if not each.score.part_id)
+        there.put_score(piece.id, "", "", numbered_pdf(os.path.join(self.outside, "那台的.pdf"), "那台的"))
+        paths = [numbered_pdf(os.path.join(self.outside, f"{name}.pdf"), name) for name in ("第一份", "第二份")]
+        contents = []
+        for path in paths:
+            part_id = self.here.put_score(piece.id, "", self.here.view.piece(piece.id).score.part_id, path)
+            contents.append(self.here.view.piece(piece.id).score.md5)
+        self.jobs.advance(120)
+        self.look()
+        score = self.here.view.piece(piece.id).score
+        self.assertEqual((score.md5, score.part_id == part_id), (contents[1], False))
+        self.assertEqual([each.md5 for entry in self.here.old_scores(score.part_id) for each in entry.scores], contents[:1])
+        self.here.undo()
+        self.assertEqual(self.here.view.piece(piece.id).score.md5, contents[0])
+
+
 class TestAWholeSheetGone(ElsewhereTestCase):
     """有人刪掉整張程式用的工作表，舊版泠靈打開時補了一張空白的"""
 
