@@ -12,7 +12,7 @@ from dataclasses import replace
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 import pymupdf
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QPushButton
 
@@ -457,6 +457,27 @@ class TestLayout(SqueezingCase):
                     if bar.isVisible():
                         with self.subTest(language=language, name=name, width=width):
                             self.assertGreaterEqual(bar._words.width(), bar._words.sizeHint().width())
+
+    def test_nothing_moves_when_nobody_does_anything(self):
+        """停在哪個寬度，看譜上面那幾排都不會一直重排"""
+        class Asked(QObject):
+            """數看譜那一欄被要求重排幾次"""
+            count = 0
+
+            def eventFilter(self, _watched, event):
+                """重排的要求"""
+                self.count += event.type() == QEvent.LayoutRequest
+                return False
+        for language, name in self.each_place():
+            for width in (900, 1240):
+                with self.subTest(language=language, name=name, width=width):
+                    self.window.resize(width, 700)
+                    QTest.qWait(50)
+                    asked = Asked()
+                    self.pane.installEventFilter(asked)
+                    QTest.qWait(50)
+                    self.pane.removeEventFilter(asked)
+                    self.assertEqual(asked.count, 0)
 
     def test_the_keyboard_reaches_everything(self):
         for language, name in self.each_place():

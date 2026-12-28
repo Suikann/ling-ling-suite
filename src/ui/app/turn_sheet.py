@@ -14,7 +14,7 @@
 """
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
-from PySide6.QtCore import QRect, Qt, Signal
+from PySide6.QtCore import QEvent, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QTransform
 from PySide6.QtWidgets import QFrame, QGridLayout, QScrollArea, QWidget
 
@@ -230,15 +230,28 @@ class TurnSheet(QScrollArea):
             if column < spread and 0 < spare <= _NEARLY_FULL:
                 share = spare // spread + (column < spare % spread)
             grid.setColumnMinimumWidth(column, look.TURN_WIDTH + share if column < columns else 0)
-        if columns == self._columns:
-            return
-        grid.setColumnStretch(self._columns, 0)
-        self._columns = columns
-        for place, cell in enumerate(self._cells):
-            grid.addWidget(cell, place // columns, place % columns, Qt.AlignTop | Qt.AlignLeft)
-        grid.setColumnStretch(columns, 1)
-        grid.setRowStretch(len(self._cells), 1)
+        if columns != self._columns:
+            grid.setColumnStretch(self._columns, 0)
+            self._columns = columns
+            for place, cell in enumerate(self._cells):
+                grid.addWidget(cell, place // columns, place % columns, Qt.AlignTop | Qt.AlignLeft)
+                cell.show()  # 不然 Qt 下一輪才顯示，現在還量不到多高
+            grid.setColumnStretch(columns, 1)
+            grid.setRowStretch(len(self._cells), 1)
         grid.activate()
+        self._decide_scrolling()
+
+    def _decide_scrolling(self):
+        """要不要捲自己馬上決定：交給 Qt 的話下一輪才收起捲軸，剛拉到一個寬度的那一刻右邊會被它蓋住"""
+        is_tall = bool(self._cells) and self.widget().layout().minimumSize().height() > self.height()
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn if is_tall else Qt.ScrollBarAlwaysOff)
+
+    def event(self, event) -> bool:
+        """按鈕的字高變了（換字型、換語言），重新看要不要捲"""
+        handled = super().event(event)
+        if event.type() == QEvent.LayoutRequest:
+            self._decide_scrolling()
+        return handled
 
     def resizeEvent(self, event):
         """一排放得下幾頁可能不一樣了；先排好，捲得到哪裡才算得對"""

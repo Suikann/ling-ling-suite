@@ -95,8 +95,9 @@ class CompareBar(QFrame):
         self._is_narrow = narrow
         self._line.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
         if self._switch_moves:
-            line = (self._below if narrow else self._above).layout()
-            self._below.layout().setSpacing(look.FILTER_GAP if narrow else look.GAP)  # 三樣東西一排，剛好放得下
+            line, gap = (self._below if narrow else self._above).layout(), look.FILTER_GAP if narrow else look.GAP
+            if gap != self._below.layout().spacing():  # 三樣東西一排，剛好放得下；設成一樣的也會重排，看譜那一欄就停不下來
+                self._below.layout().setSpacing(gap)
             if line.indexOf(self._switch) < 0:
                 line.insertWidget(0 if narrow else line.count(), self._switch)
         self.write(self._about, self._more)
