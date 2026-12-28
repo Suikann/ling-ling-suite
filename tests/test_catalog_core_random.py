@@ -6,6 +6,7 @@
     - 一直插隊：同「各做各的」，而且每一台寫進試算表之前，常常剛好有另一台改了東西、整個送完。頁上的列號已經不是讀到時的了
     - 有人在試算表上改：加列、刪列、打看不懂的值、刪掉整張工作表；要選的隨便選，收進來的隨便改回去。沒有人改掉過的值不能不見
     - 改到同一處：沒有看過別台的就改掉的，兩邊的都要說得出來；跟 Google 不同的就是要人選的那幾處，沒有上面的列不能留在譜庫
+    - 改到同一項：兩台一直改同一場的同一套，指揮與獨奏一項只問一次，選了哪一邊每個樂章都照它，復原也是一次
 
 一半的時候譜庫裡先有以前的版本建的一首（Round.build_from_before）：樂章都有資料夾，沒有記是哪一個，兩台都是第一次打開。
 
@@ -29,13 +30,15 @@ from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.catalog_conflicts import Conflict, undecided, undecided_rows
+from core.catalog_conflicts import Conflict, sides_of_item, undecided, undecided_rows
 from core.catalog_constants import (
-    CORE_SHEETS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_INSTRUMENTS_PAGE,
-    SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES, STAMPS,
+    CORE_SHEETS, ITEM_COLUMNS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS,
+    SHEET_INSTRUMENTS_PAGE, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+    STAMPS,
 )
 from core.catalog_drive_names import DriveNames
 from core.catalog_errors import CatalogErrorKind
+from core.catalog_item_credits import items_in
 from core.catalog_namesakes import Choice, Wanted, Way
 from core.catalog_owners import OWNED_SHEETS, owners_of
 from core.catalog_rows import Rows, numbered_records
@@ -43,6 +46,7 @@ from core.catalog_shared_scores import shared_scores
 from core.catalog_status import StatusKind
 from core.catalog_take_back import ThrownEntry
 from core.concert_view import ConcertView, ProgramRow
+from core.concerts import Pick
 from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
 from core.drive_name_keys import file_key, movement_key, piece_key
 from core.instrument_edits import BadName, InstrumentField
@@ -77,6 +81,7 @@ FILLED = frozenset({
     "movement_title",
     "active_edition_id",
 })
+CONDUCTORS = ("顧老師", "客席指揮", "學生指揮")
 FAILURES = (CatalogErrorKind.OFFLINE, CatalogErrorKind.OTHER, CatalogErrorKind.RATE_LIMITED)
 
 
@@ -122,6 +127,7 @@ class Computer:
         self.removed: Set[Tuple[str, str]] = set()
         self._concerts: Set[str] = set()  # 這一台開的那幾場
         self._turning: Optional[Tuple[str, str, str]] = None  # 轉到一半的：哪一份、原本的內容、存好會是什麼
+        self.only_concert = ""            # 只動這一場
 
     @property
     def rows(self) -> Rows:
@@ -595,6 +601,8 @@ class Computer:
     def _concert(self) -> Optional[ConcertView]:
         """隨便一場"""
         views = self.core.view.concerts
+        if self.only_concert:
+            return views.concert(self.only_concert)
         mine = [entry.id for entry in views.entries if self.shares or entry.id in self._concerts]
         return views.concert(self._chance.choice(mine)) if mine else None
 
@@ -656,6 +664,43 @@ class Computer:
         played = self._played()
         if played:
             self._do(lambda: self.core.set_credits(played.id, **{self._chance.choice(("conductor", "soloist")): f"{self.name}{step}"}))
+
+    def add_movement(self, _step: int) -> None:
+        """同一套再排進一個樂章，有時候連同指揮"""
+        concert, piece = self._concert(), self._chance.choice([each for each in self.core.view.pieces if len(each.movements) > 1])
+        pick = Pick(piece.id, self._chance.choice(piece.movements).id, conductor=self._chance.choice(("", *CONDUCTORS)))
+        self._do(lambda: self.core.add_to_program(concert.entry.id, [pick]))
+
+    def set_conductor(self, _step: int) -> None:
+        """改指揮，常常剛好跟旁邊那一項同一位"""
+        played = self._played()
+        if played:
+            self._do(lambda: self.core.set_credits(played.id, conductor=self._chance.choice(("", *CONDUCTORS))))
+
+    def choose_for_item(self, step: int) -> None:
+        """選一項的指揮、獨奏：每個樂章都照選的那一邊；馬上復原是再問同一處，每一格都回到選之前，重做又是選好的樣子"""
+        asked = [each for each in self.core.elsewhere.to_choose if isinstance(each.source, Conflict) and each.source.is_shared]
+        if not asked:
+            self.choose(step)
+            return
+        item, number, before = self._chance.choice(asked), self._chance.randint(0, 1), self.rows
+        sides = [side[number] for side in sides_of_item(item.source, before).values()]
+        self.core.choose(item, number)
+        after = self.rows
+        self._case.assertEqual([
+            after[SHEET_PERFORMANCES][row_id][item.source.keys[0]] for row_id in item.source.row_ids if row_id in after[SHEET_PERFORMANCES]
+        ], sides, f"{self.name}選了之後不是每個樂章都照那一邊")
+        if self._chance.random() < 0.5:
+            self.core.undo()
+            self._case.assertEqual(without_stamps(self.rows), without_stamps(before), f"{self.name}復原之後跟選之前不同")
+            self._case.assertIn((item.source.places, item.source.keys), [(each.places, each.keys) for each in self.conflicts])
+            self.core.redo()
+            self._case.assertEqual(without_stamps(self.rows), without_stamps(after), f"{self.name}重做之後跟選好的不同")
+
+    @property
+    def conflicts(self) -> Tuple[Conflict, ...]:
+        """要人選的每一處"""
+        return self._case.kept(self.core).conflicts
 
     def set_stage_headcount(self, step: int) -> None:
         """改這場人數，或回到沿用樂譜的"""
@@ -884,6 +929,11 @@ class Computer:
             raise crash
         self.follow_turning(may_unturn)  # 插隊的一次做好幾件，還沒核對就又去做別的
         return changes
+
+
+def without_stamps(rows: Rows) -> dict:
+    """每一格，除了什麼時候在哪裡改的"""
+    return {sheet: {row_id: {**row, **dict.fromkeys(STAMPS)} for row_id, row in found.items()} for sheet, found in rows.items()}
 
 
 def _row_of(entry: ThrownEntry) -> str:
@@ -1138,6 +1188,54 @@ class Round(GoogleCoreTestCase):
             if row_id in page and text not in self.said:
                 self.assertIn(text, page[row_id], "看不懂的不在原處了")
 
+    def go_over_one_item(self, seed: int, steps: int = STEPS) -> None:
+        """兩台一直改同一場的同一套：指揮、加樂章、拿掉、換先後。每次收進來之後一項只問一次，選完兩台跟 Google 一模一樣
+
+        Args:
+            seed: 第幾輪
+            steps: 做幾步
+        """
+        self.chance, self.live = random.Random(seed), Live()
+        self.cuts, self.is_cutting_in, self.cut_ins = 0, True, itertools.count(1000)
+        core = self.started("開演出的")
+        suite = next(each for each in core.view.pieces if each.movements)
+        for number, name in enumerate(("秋", "冬"), start=len(suite.movements) + 1):
+            core._change(lambda edits: edits.add(SHEET_MOVEMENTS, {
+                "piece_id": suite.id, "movement_number": str(number), "name": name, "sort_order": str(number),
+            }))
+        concert = core.add_concert("夏季公演", "2027-07-17", "中山堂")
+        movements = next(each for each in core.view.pieces if each.id == suite.id).movements
+        core.add_to_program(concert, [Pick(suite.id, each.id, conductor=self.chance.choice(CONDUCTORS[:2])) for each in movements[:3]])
+        self.jobs.advance(120)
+        core.stop()
+        self.computers = [Computer(self, name, ("notes",), lambda _number: True, shares=True) for name in ("甲", "乙")]
+        for each in self.computers:
+            each.only_concert = concert
+        self.jobs.advance(60)
+        self.do(steps, {"step": 3, "wait": 3, "lose_request": 1, "look_now": 2}, actions={
+            "set_conductor": 6, "set_credits": 1, "add_movement": 2, "move_in_program": 2, "remove_from_program": 1, "undo": 2, "redo": 1,
+            "choose_for_item": 3, "put_back": 1, "reopen": 0.5,
+        })
+        self.settle()
+        for each in self.computers:
+            self.assert_same_as_google(each.core)
+
+    def look_now(self, _step: int) -> None:
+        """兩台都看過、送完：這時每一項只問一次"""
+        for each in self.computers:
+            each.core.start()
+            self.jobs.advance(60)
+        self.check_items_are_asked_once()
+
+    def check_items_are_asked_once(self) -> None:
+        """剛收進來之後，曲目單的一項，指揮、獨奏各最多問一次"""
+        for computer in self.computers:
+            asked = [each for each in computer.conflicts if each.is_shared and not each.is_asked_again]
+            for item in items_in(computer.rows, {row["concert_id"] for row in computer.rows[SHEET_PERFORMANCES].values()}):
+                for key in ITEM_COLUMNS:
+                    here = [each for each in asked if each.keys == (key,) and not set(item).isdisjoint(each.row_ids)]
+                    self.assertLessEqual(len(here), 1, f"{computer.name}的一項問了好幾次 {key} {item}")
+
     def build_from_before(self) -> None:
         """一半的時候，譜庫裡先有以前的版本建的一首，三個樂章各有兩個聲部、一份譜，版本工作表沒有記樂章的資料夾是哪一個"""
         if self.chance.random() < 0.5:
@@ -1184,17 +1282,21 @@ class Round(GoogleCoreTestCase):
             asking[0].choose(0)
         self.fail(f"選不完 {[each.core.elsewhere.to_choose for each in self.computers]}")
 
-    def do(self, steps: int, around: Mapping[str, float] = MappingProxyType({}), more: Mapping[str, float] = MappingProxyType({})) -> None:
+    def do(
+        self, steps: int, around: Mapping[str, float] = MappingProxyType({}), more: Mapping[str, float] = MappingProxyType({}),
+        actions: Mapping[str, float] = MappingProxyType(Computer.ACTIONS),
+    ) -> None:
         """亂做 steps 步，每一步之後都核對，最後等兩分鐘
 
         Args:
             steps: 做幾步
             around: 背後與別處發生的 → 多常發生；省略時是沒有人在頁上改的那幾種
             more: 電腦上多做的
+            actions: 電腦上平常做的
         """
         around = around or {"step": 3, "wait": 3, "lose_request": 2, "type": 1, "cut_in": 1, "on_drive": 1}
         self.is_cutting_in = False
-        names, often = zip(*{**Computer.ACTIONS, **more, **around}.items())
+        names, often = zip(*{**actions, **more, **around}.items())
         for step in range(steps):
             computer, (name,) = self.chance.choice(self.computers), self.chance.choices(names, often)
             getattr(self if name in around else computer, name)(step)
@@ -1742,6 +1844,11 @@ class TestAtRandom(unittest.TestCase):
             with self.subTest(seed=seed):
                 self.assertEqual(played(seed, "go_over_each_other"), "")
 
+    def test_what_both_changed_in_one_item_is_asked_once(self):
+        for seed in range(ROUNDS):
+            with self.subTest(seed=seed):
+                self.assertEqual(played(seed, "go_over_one_item"), "")
+
     def test_what_people_change_in_the_spreadsheet(self):
         for seed in range(ROUNDS):
             with self.subTest(seed=seed):
@@ -1764,4 +1871,4 @@ def played(seed: int, how: str = "go") -> str:
 
 
 if __name__ == "__main__":
-    run_rounds(played, ("go", "go_moving_out", "go_cutting_in", "go_over_each_other", "go_on_the_sheet"))
+    run_rounds(played, ("go", "go_moving_out", "go_cutting_in", "go_over_each_other", "go_over_one_item", "go_on_the_sheet"))
