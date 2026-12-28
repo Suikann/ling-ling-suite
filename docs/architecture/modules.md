@@ -138,6 +138,7 @@
 | 在樂器表上改：點、拖、鍵盤、右鍵選單 | 看得到什麼、人做了什麼在 `ui/app/voice_rows.py` 的 `VoiceRows`，由訊號交出去；改譜庫、說話的是 `ui/app/sheet_editor.py` 的 `SheetEditor` |
 | 打聲部名稱時的建議（新視窗） | `ui/app/parts.py` 的 `suggest_voices`，候選是 `CatalogView.suggested_voices`，打縮寫、英文也列得出來（`InstrumentBook.ways_of`）；怎麼比對仍是 `core/voice_suggestions.py` |
 | 系統的深淺色：現在是哪一種、切換時通知、讓標題列跟著選的外觀 | `ui/app/system_appearance.py` 的 `SystemAppearance`；測試注入替身 |
+| 覆寫 Qt 方法的函式丟了例外時，PySide6 會把另一個覆寫提早釋放、之後整個程式當掉：多拿著參照擋住 | `ui/kept_overrides.py` 的 `keep_overrides`，`main.launch` 載入主視窗的類別之後、建視窗之前呼叫一次；用到才載入的舊對話框不在裡面。丟例外的照樣是要修的錯 |
 | 先帶著一句介面文字，顯示時才照當下的介面語言寫 | `core/locale.py` 的 `Phrase`、`phrase`；混著字串時以 `written` 寫出 |
 
 檔名容易誤會的：`ui/merge_dialog.py` 是連結樂章（`LinkMovementsDialog` → `Project.link_movements`），與合併譜無關。
@@ -145,7 +146,10 @@
 ## 測試
 
 - 一律以 pytest 執行：`tests/conftest.py` 在任何測試模組匯入前把使用者資料目錄（`APPDATA_DIR`）與本機的譜庫（`LOCAL_CATALOGS_DIR`）導到臨時目錄，只有 pytest 會載入它（直接執行測試檔時不會，測試可能寫進真實的使用者資料目錄）。它也關掉自動垃圾回收，改在每個測試收尾後於主執行緒回收：測試留下的 Qt 物件不會在背景執行緒（例如壓縮）被解構而 segfault（`tests/test_garbage_collection.py` 釘住）
-- 沒有人接住的例外算那個測試失敗：Qt 的 slot 與事件處理、背景執行緒、`__del__` 裡丟的傳不到測試，Python 只印出來，由 `tests/stray_errors.py` 收集、`tests/conftest.py` 在每個測試之後看，失敗的訊息寫出是哪一行觸發的、背景執行緒是哪個測試留下的（`tests/test_stray_errors.py` 釘住）。是真的錯就修；測試故意丟的，在那個測試裡換掉 hook 收下並寫出為什麼（例如 `tests/test_background_task.py`），不要關掉這個檢查
+- 沒有人接住的例外算那個測試失敗：Qt 的 slot 與事件處理、背景執行緒、`__del__` 裡丟的傳不到測試，Python 只印出來，由 `tests/stray_errors.py` 收集、`tests/conftest.py` 在每個測試之後看，失敗的訊息寫出是哪一行觸發的、背景執行緒是哪個測試留下的（`tests/test_stray_errors.py` 釘住）。覆寫 Qt 方法的函式丟的，PySide6 有時候連印都不印：它因為例外離開的那一刻就算，就算後來有人接住。是真的錯就修；測試故意丟的，在那個測試裡換掉 hook 收下並寫出為什麼（例如 `tests/test_background_task.py`），不要關掉這個檢查
+- 測試裡 `os.fsync` 不做事（`tests/conftest.py`）：Windows 上光等磁碟就佔六成的時間。寫檔的先後與失敗時怎麼辦在 `tests/test_file_service.py` 換上替身看
+- CI 與建置跑同一份 `.github/workflows/tests.yml`：Windows 分成幾份、一份一台（`--part 2/3`，`tests/suite_parts.py`），Linux 一台
+- 等下方那句話（只停兩秒）、量時間的測試，不能靠電腦跑得夠快：先說一句不會自己收起來的，或拿同一台電腦做得到的事當尺
 - UI 接線測試在匯入 PySide6 之前設定 `os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")`，只測與服務層的接線、不測畫面，不需要顯示器
 - 新視窗（`ui/app/`）從主視窗測：打開 `AppWindow`，用滑鼠與鍵盤操作，看畫面上的字與能不能按（`tests/app_window_case.py` 的 `AppWindowTestCase`：譜庫、選檔視窗與系統深淺色都是替身或在臨時資料夾，再開一次視窗就是關掉再開；還沒有畫面做得出來的內容（樂章）與很多首時以 `tests/stocked_catalog.py` 的 `stock` 直接放好；自己畫的清單以 `rows_of` 讀、`click_words` 點）。每一頁另外套用 `tests/page_layout.py` 量版面（連同 `DrawnList` 每一列裡面，這台電腦的字型與拉寬到 115% 各一次）與鍵盤到不到得了，中英文各一次；量測本身由 `tests/test_page_layout.py` 以故意排壞的頁釘住。等畫譜時不要用 `QTest.qWait` 一次等很久：它不讓別的執行緒動，畫好的頁送不進來（用 `wait_for`）
 - 共用 fixture：

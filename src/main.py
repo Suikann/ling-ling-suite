@@ -31,6 +31,7 @@ from services.compression_service import CompressionService
 from services.file_service import FileService
 from services.instance_lock import InstanceLock
 from services.preferences_service import PreferencesService
+from ui.kept_overrides import keep_overrides
 
 
 # 打開重做中的新主視窗；換掉舊視窗之後拿掉
@@ -125,6 +126,7 @@ def launch(
         from services.squeezer import Squeezer
         from services.this_computer import this_computer
         from ui.app.window import AppWindow
+        keep_overrides()
         auth = GoogleAuthService(FileService(), preferences=prefs)
         auth.remove_legacy_token()
         window = AppWindow(prefs, Catalogs(
@@ -135,6 +137,7 @@ def launch(
         window.open_centered(screen.availableGeometry())
         return window
     from ui.main_window import MainWindow
+    keep_overrides()
     window = MainWindow(prefs, compressor=compressor, log=log)
     window.setWindowTitle(t("app.title"))
     window.resize(1200, 800)
