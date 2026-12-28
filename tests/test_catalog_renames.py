@@ -12,7 +12,8 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    CHANGED_ON_SHEET, CLUB_SETTING_VOICE_LANGUAGE, SHEET_CLUB_SETTINGS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PIECES,
+    CHANGED_ON_SHEET, CLUB_SETTING_VOICE_LANGUAGE, SHEET_CLUB_SETTINGS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS,
+    SHEET_PARTS_PAGE, SHEET_PIECES,
 )
 from core.catalog_drive_names import DriveNames
 from core.catalog_errors import CatalogError, CatalogErrorKind

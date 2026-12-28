@@ -225,7 +225,8 @@ class TestLanguage(InstrumentTestCase):
         added = self.core.add_voice(piece, "", "擊樂 1-3")
         self.assertEqual(self.core.view.piece(piece).voices[-1].part_id, added)
         self.assertEqual(sorted(self.names(piece)), sorted([*desks, "擊樂 1-3", "新笛 I、II"]))
-        self.assertEqual({score_place(self.core._state.rows, LOCALE_ZH_TW, part_id).voice for part_id in voices.values()}, {*desks, "新笛 I、II"})
+        told = {score_place(self.core._state.rows, LOCALE_ZH_TW, part_id).voice for part_id in voices.values()}
+        self.assertEqual(told, {*desks, "新笛 I、II"})
         names = DriveNames().of(self.core._state.rows, LOCALE_ZH_TW)[piece]
         self.assertIn("擊樂 1-2.pdf", names[file_key(voices["擊樂 1-2"])])
         self.core.set_voice_language(LOCALE_EN)

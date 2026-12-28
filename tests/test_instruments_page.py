@@ -328,7 +328,8 @@ class TestLanguage(PageTestCase):
         def names() -> list:
             """這一首在 Drive 上的檔名"""
             editions = {row["id"] for row in self.rows_of(SHEET_EDITIONS) if row["piece_id"] == piece}
-            return sorted(self.google.drive.file(row["drive_file_id"]).name for row in self.rows_of(SHEET_PARTS) if row["edition_id"] in editions)
+            files = [row["drive_file_id"] for row in self.rows_of(SHEET_PARTS) if row["edition_id"] in editions]
+            return sorted(self.google.drive.file(file_id).name for file_id in files)
         chinese = names()
         self.assertEqual(chinese, ["00-江河水-總譜.pdf", "01-江河水-二胡.pdf", "江河水-合併譜.pdf"])
         self.core.set_voice_language(LOCALE_EN)

@@ -250,7 +250,9 @@ class CatalogView:
             tuple(
                 replace(
                     replace(
-                        _voice(part, number, written(part.instrument_name), self.book.section_of(name, orchestra), missing=not has_file(part)),
+                        _voice(
+                            part, number, written(part.instrument_name), self.book.section_of(name, orchestra), missing=not has_file(part),
+                        ),
                         instrument_id=self.book.instrument_of(name),
                     ),
                     repeated=number - 1 in repeated,

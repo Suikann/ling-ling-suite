@@ -137,7 +137,7 @@ class TestOnTheSheet(unittest.TestCase):
         for locale, text in ((LOCALE_ZH_TW, "笛（2） 3"), (LOCALE_EN, "笛 (2) 3")):
             self.assertEqual(headcounts_text(voices, locale), text)
             self.assertEqual({key: count.stored_text() for key, count in read_headcounts(text, voices, BOOK).items()}, {"b": "3"})
-        self.assertEqual({key: count.stored_text() for key, count in read_headcounts("笛（1）5、笛(2)不用", voices, BOOK).items()}, {"a": "5", "b": "0"})
+        self.assertEqual(read_headcounts("笛（1）5、笛(2)不用", voices, BOOK), {"a": Headcount(5), "b": Headcount(0)})
         self.assertEqual({key: count.stored_text() for key, count in read_headcounts("笛 4", voices, BOOK).items()}, {"a": "4", "b": "4"})
 
     def test_a_piece_played_whole_says_which_movement(self):

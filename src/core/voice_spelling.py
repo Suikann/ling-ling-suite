@@ -69,7 +69,8 @@ def split_numbers(name: str) -> Numbered:
     is_split = not numbers and (
         any(first >= last for first, last in pairs) or any(last >= after for (_first, last), (after, _last) in zip(pairs, pairs[1:]))
     )
-    return Numbered(words, numbers, is_glued, "" if numbers else as_typed, as_typed if numbers and pairs else "", is_split, next(iter(pairs), None))
+    unread, ranged = "" if numbers else as_typed, as_typed if numbers and pairs else ""
+    return Numbered(words, numbers, is_glued, unread, ranged, is_split, next(iter(pairs), None))
 
 
 def ending_of(name: str) -> str:

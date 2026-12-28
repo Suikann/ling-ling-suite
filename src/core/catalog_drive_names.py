@@ -135,7 +135,8 @@ def _grouped(rows: Rows, locale: str, template: str, wanted: Optional[Collection
         piece_id: _PieceRows(
             pieces[piece_id], rows[SHEET_COMPOSERS].get(pieces[piece_id]["composer_id"]), tuple(editions.get(piece_id, ())),
             tuple(movements.get(piece_id, ())),
-            tuple(part for edition in editions.get(piece_id, ()) for part in parts.get(edition["id"], ())), template, locale, wording, is_named,
+            tuple(part for edition in editions.get(piece_id, ()) for part in parts.get(edition["id"], ())),
+            template, locale, wording, is_named,
         ) for piece_id in (pieces if wanted is None else wanted) if piece_id in pieces
     }
 
