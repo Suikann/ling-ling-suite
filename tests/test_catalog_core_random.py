@@ -1814,9 +1814,12 @@ class Round(GoogleCoreTestCase):
         self.assertEqual(shown, {(row["title"], row["notes"]) for row in self.rows_of(SHEET_PIECES) if row["title"]})
 
     def check_drive(self) -> None:
-        """Drive 上沒有重複的：同一個資料夾裡沒有同名的；不同版本、不同樂章的各在自己的資料夾"""
+        """Drive 上沒有重複的：同一個資料夾裡沒有同名的；不同版本、不同樂章的各在自己的資料夾。人搬走之後換了譜的，另外傳了一份，原本那個不再
+        登記，人又搬回來時是人自己放的，不看"""
+        registered = {row["drive_file_id"] for row in self.rows_of(SHEET_PARTS)}
         names = sorted(
             (file.parents[0], file.name) for file in self.google.drive.everything() if "第" in file.name and file.md5 and not file.trashed
+            and (file.id in registered or file.id not in self.stirred)
         )
         self.assertEqual(names, sorted(set(names)))
 
