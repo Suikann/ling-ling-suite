@@ -1128,6 +1128,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             self._store.save(state)
         else:
             state, self._base = self._store.save_read(state, base), base
+            if self._fresh_files:  # 試算表知道了的，別台也動得到了
+                self._fresh_files -= {part["drive_file_id"] for part in base[SHEET_PARTS].values()}
         self._state, self._view = state, view
 
     def _signed(self, state: CatalogState, base: Optional[Rows]) -> CatalogState:
@@ -1336,7 +1338,6 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             parts, uploads = self._state.rows[SHEET_PARTS], self._state.uploads
             now = {part["drive_file_id"] for part in parts.values()}
             leaving, put, base = {}, {}, self._base_rows[SHEET_PARTS]
-            self._fresh_files -= {part["drive_file_id"] for part in base.values()}
             sure = {"", *self._fresh_files}
             for part_id, part in base.items():
                 mine = parts.get(part_id)

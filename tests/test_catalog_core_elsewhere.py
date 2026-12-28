@@ -508,6 +508,31 @@ class TestTwoComputers(ElsewhereTestCase):
                 for core in (self.here, self.there):
                     self.assertEqual(self.here_row(SHEET_PARTS, part_id, core)["headcount_min"], "3")
 
+    def test_a_piece_kept_here_says_what_the_other_computer_left_on_drive(self):
+        """這台匯入的一首，那台把兩份譜對調、又刪掉整首；這台還沒看到就換了別的聲部的譜，選了留著：放回去的那兩份，試算表寫的跟 Drive 上
+        對調過的一樣"""
+        piece = self.import_into(self.here, self.folder("將進酒", "01-將進酒-梆笛.pdf", "02-將進酒-琵琶.pdf", "03-將進酒-二胡.pdf"))
+        self.jobs.advance(60)
+        self.look(self.there)
+        first, second, third = self.here.view.piece(piece).voices
+        self.there.swap_scores(first.part_id, second.part_id)
+        self.jobs.advance(60)
+        self.there.remove_piece(piece)
+        self.jobs.advance(60)
+        self.replace_score(self.here, third.part_id, numbered_pdf(os.path.join(self.outside, "新的.pdf"), "新的"))
+        self.look()  # 匯入之後還沒有再送過，就先讀到了
+        self.here.choose(self.here.elsewhere.to_choose[0], 0)
+        for core in (self.here, self.there) * 2:
+            self.look(core)
+            self.jobs.advance(60)
+        rows = {row["id"]: row for row in self.rows_of(SHEET_PARTS)}
+        for part, content in ((first, second.md5), (second, first.md5)):
+            self.assertEqual(self.google.drive.file(rows[part.part_id]["drive_file_id"]).md5, content)
+            self.assertEqual(rows[part.part_id]["md5"], content)
+        for core in (self.here, self.there):
+            self.assertEqual((core.status.kind, core.elsewhere.to_choose), (StatusKind.COMPLETE, ()))
+            self.assert_same_as_google(core)
+
     def test_an_order_both_changed_is_one_question_with_the_voices_in_order(self):
         titled = [f"0{number}-月兒高-{voice}.pdf" for number, voice in enumerate(("梆笛", "曲笛", "新笛"), start=1)]
         piece = self.import_into(self.here, self.folder("月兒高", *titled))
