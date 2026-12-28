@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-把全部測試分成幾份，在幾台機器上同時跑：Windows 的測試機慢，一台跑全部太久（.github/workflows/tests.yml）
+把全部測試分成幾份，在幾台機器上同時跑：一台跑全部太久，Windows 的測試機尤其慢（.github/workflows/tests.yml）
 
 照收集到的先後輪流發：同一個檔的分到每一份，特別久的那幾個排在一起，也就不會都落在同一份。
 

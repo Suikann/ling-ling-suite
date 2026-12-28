@@ -1,5 +1,5 @@
 # 在 Windows 與 Linux 上跑全部測試，ci.yml 與 cd.yml 都叫這一份。
-# Windows 的測試機慢，分成幾份、一份一台同時跑（tests/suite_parts.py）；還是太久時，matrix 的 part 多寫一個數字就好。
+# 分成幾份、一份一台同時跑（tests/suite_parts.py），Windows 的測試機慢，分得多；還是太久時，matrix 的 part 多寫一個數字就好。
 # action 以 commit SHA 釘住；每個工作只給 contents: read。
 name: Tests
 
@@ -76,11 +76,15 @@ jobs:
           if-no-files-found: error
 
   linux:
-    name: Linux
+    name: Linux ${{ matrix.part }}/${{ strategy.job-total }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -109,8 +113,8 @@ jobs:
 
       - name: Run tests
         env:
-          COVERAGE_FILE: .coverage.linux
-        run: python -m pytest tests/ -v --tb=short -n 4 -o faulthandler_timeout=600 ${{ env.COVERAGE_ARGS }}
+          COVERAGE_FILE: .coverage.linux-${{ matrix.part }}
+        run: python -m pytest tests/ -v --tb=short -n 4 -o faulthandler_timeout=600 --part ${{ matrix.part }}/${{ strategy.job-total }} ${{ env.COVERAGE_ARGS }}
 
       - name: Syntax check all Python files
         run: python -m py_compile src/main.py
@@ -119,8 +123,8 @@ jobs:
         if: inputs.coverage
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: coverage-linux
-          path: .coverage.linux
+          name: coverage-linux-${{ matrix.part }}
+          path: .coverage.linux-${{ matrix.part }}
           include-hidden-files: true
           if-no-files-found: error
 
