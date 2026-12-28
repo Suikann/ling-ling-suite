@@ -44,7 +44,7 @@ _STEPS_KEY, _UNDONE_KEY, _THROWN_KEY, _BIN_KEY, _CUTS_KEY = "steps", "undone", "
 _NAMED_KEY, _RENAMING_KEY, _TWINS_KEY, _PASSED_KEY = "named", "renaming", "twins", "passed"
 _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY, _WAITING_KEY = "taken", "seen", "tabs", "discarded", "waiting"
 _CLEANED_KEY, _PUBLISHING_KEY = "cleaned", "publishing"
-_AGES_KEY = "ages"
+_AGES_KEY, _BROUGHT_KEY = "ages", "brought"
 # known_on_drive 以前叫 put，只有還沒發行的版本寫過，不讀
 
 
@@ -86,6 +86,7 @@ class CatalogState:
         twins: 別台也離線加了同名的：這台電腦加的那一首 → 另一首（core/catalog_twins.py）
         passed: 搬舊的譜庫時人說不要的檔的內容（core/old_library.py），再選同一個資料夾時才認得出那一首放過了
         publishing: 發譜發到哪裡了，與還沒送到 Google 的發譜紀錄（core/publish_state.py）
+        brought: 沒登入時整理的那一份裡的每一件（core/catalog_arrivals.py）→ 放到哪裡了：曲目是放在哪一首；還沒放、復原掉的是空字串
     """
     locale: str
     rows: Rows
@@ -113,6 +114,7 @@ class CatalogState:
     twins: Mapping[str, str] = field(default_factory=dict)
     passed: FrozenSet[str] = frozenset()
     publishing: Publishing = Publishing()
+    brought: Mapping[str, str] = field(default_factory=dict)
 
     @classmethod
     def empty(cls, locale: str) -> "CatalogState":
@@ -197,7 +199,7 @@ def _packed_rest(state: CatalogState) -> Dict[str, Any]:
         _TAKEN_KEY: packed_step(state.taken.on_sheet), _SEEN_KEY: sorted(state.seen), _TABS_KEY: state.tabs,
         _DISCARDED_KEY: [[asdict(each.spot), each.typed, each.old] for each in state.discarded],
         _CUTS_KEY: [packed_cut(cut) for cut in state.cuts], _CLEANED_KEY: state.cleaned,
-        _AGES_KEY: state.ages,
+        _AGES_KEY: state.ages, _BROUGHT_KEY: state.brought,
         _WAITING_KEY: [packed_decision(each) for each in state.waiting], _PASSED_KEY: sorted(state.passed),
         _PUBLISHING_KEY: packed_publishing(state.publishing),
     }
@@ -275,6 +277,7 @@ def unpacked(data: Any) -> CatalogState:
         _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY, _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY,
         _CONFLICTS_KEY, _STEPS_KEY, _UNDONE_KEY, _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY, _CUTS_KEY, _THROWN_KEY, _BIN_KEY,
         _NAMED_KEY, _RENAMING_KEY, _CLEANED_KEY, _AGES_KEY, _WAITING_KEY, _TWINS_KEY, _PASSED_KEY, _PUBLISHING_KEY,
+        _BROUGHT_KEY,
     ))
     publishing = data.get(_PUBLISHING_KEY, {})
     _check_known(publishing if isinstance(publishing, dict) else (), PUBLISHING_KEYS)
@@ -298,7 +301,7 @@ def unpacked(data: Any) -> CatalogState:
         _texts(data, _TABS_KEY), _discarded(data), _unpacked_cuts(data.get(_CUTS_KEY, [])),
         _listed(data, _THROWN_KEY, unpacked_thrown), _texts(data, _BIN_KEY), _texts(data, _NAMED_KEY), _lists(data, _RENAMING_KEY),
         _time(data, _CLEANED_KEY), _ages(data), _listed(data, _WAITING_KEY, unpacked_decision), _texts(data, _TWINS_KEY),
-        _keys(data, _PASSED_KEY), unpacked_publishing(publishing),
+        _keys(data, _PASSED_KEY), unpacked_publishing(publishing), _texts(data, _BROUGHT_KEY),
     )
 
 

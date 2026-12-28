@@ -185,7 +185,7 @@ def joined(first: Step, second: Step) -> Step:
         )
     return replace(
         first, changes=tuple(changes.values()), answers=(*first.answers, *second.answers),
-        loose=tuple(sorted({*first.loose, *second.loose})),
+        loose=tuple(sorted({*first.loose, *second.loose})), brought=(*first.brought, *second.brought),
     )
 
 

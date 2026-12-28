@@ -9,13 +9,15 @@
 合成一首時，自己那首填過的（備註、難度、出版社、時長……）另一首空著的補上；兩邊都填了而不同的是 Difference，要人選留哪一個，不默默丟。
 「不可外借」有一邊標了就留著。自己的那首每一份譜另一首都有、內容也一樣，或根本還沒有譜的，不必問（plain_answer）。
 
-自己的那一首已經有兩個以上版本的不問：合不成一個版本。
+自己的那一首有好幾個版本時，一個版本一個版本問（next_question），都答了才一次放好。沒登入時整理的那一份接上譜庫時，同名的也照這裡問
+（core/catalog_arrivals.py），那時自己的那一首還不在譜庫裡（Twin.is_arriving）。
 
 使用範例：
     twins = with_new_twins(state.twins, before.rows, base, state.rows)      # {"自己的那一首": "另一首"}
     entry, = open_twins(twins, rows)
     found = differences(edits, entry.piece_id, answer)                      # 兩邊寫的不一樣的
     settle_twin(edits, entry.piece_id, answer, picks={each.place: True for each in found})     # 都用自己的
+    next_question(edits, entry.piece_id, [answer], choice)                 # 有好幾個版本時，第二個要問什麼
 """
 from dataclasses import dataclass, replace
 from typing import Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple
@@ -28,10 +30,15 @@ from core.catalog_conflicts import typed_keys
 from core.catalog_display import text_key
 from core.catalog_durations import DurationKey, PieceDurations, write_duration
 from core.catalog_edits import SheetEdits
-from core.catalog_import import KeptScore, PieceImport, Placed, ScoreSource, VoiceImport, has_all, place_import, sign_piece
+from core.catalog_import import (
+    KeptScore, PieceExists, PieceImport, Placed, ScoreSource, VoiceImport, has_all, place_import, sign_piece,
+)
 from core.catalog_merge import cell_of
 from core.catalog_models import Duration, Edition, Movement, Part, Piece, is_true
-from core.catalog_namesakes import Answer, Asks, Find, Namesake, Question, Wanted, Way, in_edits, in_rows, namesake_of, question, title_keys
+from core.catalog_namesakes import (
+    Answer, Asks, Choice, Find, Namesake, Question, Wanted, Way, edition_label, in_edits, in_rows, namesake_of, next_edition, question,
+    title_keys,
+)
 from core.catalog_rows import Row, Rows, as_model, numbered_records, read_models
 from core.catalog_voices import has_file, named_parts, part_headcount, score_part
 from core.instrument_book import InstrumentBook
@@ -94,6 +101,25 @@ class Undecided(Exception):
 
 
 @dataclass(frozen=True)
+class OwnEdition:
+    """自己的那一首的一個版本
+
+    Attributes:
+        name: 叫什麼：版本名稱，沒有就出版社；都沒有時為空字串
+        suite: 它的內容，當成要匯入的；分樂章時每個樂章一個
+    """
+    name: str
+    suite: Tuple[PieceImport, ...]
+
+    @property
+    def scores(self) -> int:
+        """有幾份譜"""
+        return sum(
+            bool(source) for each in self.suite for source in (each.score, *each.combined, *(voice.path for voice in each.voices))
+        )
+
+
+@dataclass(frozen=True)
 class Twin:
     """還沒說是哪一種的一首：這台電腦加的，別台也加了同名的
 
@@ -103,25 +129,25 @@ class Twin:
         composer: 作曲家；沒寫時為空字串
         arranger: 編曲者；沒寫時為空字串
         form: 體裁；沒寫時為空字串
-        suite: 它的內容，當成要匯入的；分樂章時每個樂章一個
+        editions: 它的每個版本，使用中的在前；至少一個
+        is_arriving: 沒登入時整理的，還沒放進譜庫
     """
     piece_id: str
     title: str
     composer: str
     arranger: str
     form: str
-    suite: Tuple[PieceImport, ...]
+    editions: Tuple[OwnEdition, ...]
+    is_arriving: bool = False
 
     def wanted(self, composer: str, arranger: str) -> Wanted:
         """跟譜庫裡的比（question），作曲家與編曲者照人現在打的"""
         return Wanted(self.title, composer, arranger, self.piece_id, self.form)
 
     @property
-    def scores(self) -> int:
-        """有幾份譜"""
-        return sum(
-            bool(source) for each in self.suite for source in (each.score, *each.combined, *(voice.path for voice in each.voices))
-        )
+    def suite(self) -> Tuple[PieceImport, ...]:
+        """使用中的那個版本的內容"""
+        return self.editions[0].suite
 
 
 class _Side(NamedTuple):
@@ -155,7 +181,7 @@ def with_new_twins(twins: Mapping[str, str], before: Rows, base: Rows, after: Ro
 
 
 def open_twins(twins: Mapping[str, str], rows: Rows) -> List[Twin]:
-    """還要問的：另一首還在、照匯入的規則（question）真的有東西可以選、自己的那一首只有一個版本
+    """還要問的：另一首還在、照匯入的規則（question）真的有東西可以選
 
     Args:
         twins: 記下的（with_new_twins）
@@ -164,9 +190,27 @@ def open_twins(twins: Mapping[str, str], rows: Rows) -> List[Twin]:
     find, found = in_rows(rows), []
     for piece_id, other in twins.items():
         one = namesake_of(find, piece_id)
-        if one is not None and len(one.editions) < 2 and other in {each.piece.id for each in _asked(find, one).pieces}:
-            found.append(Twin(piece_id, one.piece.title.strip(), one.composer, one.piece.arranger.strip(), one.piece.form.strip(), _suite_of(one)))
+        if one is not None and other in {each.piece.id for each in _asked(find, one).pieces}:
+            found.append(_twin(one))
     return found
+
+
+def arriving_twin(rows: Rows, piece_id: str) -> Twin:
+    """沒登入時整理的一首，跟譜庫裡的同名
+
+    Args:
+        rows: 沒登入時整理的那一份
+        piece_id: 哪一首
+    """
+    return replace(_twin(namesake_of(in_rows(rows), piece_id)), is_arriving=True)
+
+
+def _twin(one: Namesake) -> Twin:
+    """自己的那一首"""
+    return Twin(
+        one.piece.id, one.piece.title.strip(), one.composer, one.piece.arranger.strip(), one.piece.form.strip(),
+        tuple(OwnEdition("".join(map(edition_label, own.editions)), _suite_of(own)) for own in _each_edition(one)),
+    )
 
 
 def plain_answer(find: Find, book: InstrumentBook, piece_id: str, other_id: str) -> Optional[Answer]:
@@ -191,16 +235,30 @@ def plain_answer(find: Find, book: InstrumentBook, piece_id: str, other_id: str)
     return None
 
 
-def differences(edits: SheetEdits, piece_id: str, answer: Answer) -> Tuple[Difference, ...]:
-    """照選的放好會有哪幾處兩邊不同；edits 用過就丟，不要套用。例外同 settle_twin"""
+def next_question(edits: SheetEdits, piece_id: str, answers: Sequence[Answer], choice: Choice) -> Question:
+    """自己的那一首有好幾個版本，前面幾個答好了，下一個版本要問什麼；edits 用過就丟，不要套用。例外同 settle_twin
+
+    Args:
+        edits: 這次改動
+        piece_id: 自己的那一首
+        answers: 前面每個版本怎麼放，先後同 Twin.editions；就是同一首的才會有下一個
+        choice: 這個版本人選到哪裡了
+    """
+    placed = _joined(edits, _mine(edits, piece_id), answers, {}).placed
+    edits.show_changes()
+    return next_edition(namesake_of(in_edits(edits), placed[0].piece_id), {each.edition_id for each in placed}, choice)
+
+
+def differences(edits: SheetEdits, piece_id: str, answer: Answer, others: Sequence[Answer] = ()) -> Tuple[Difference, ...]:
+    """照選的放好會有哪幾處兩邊不同；edits 用過就丟，不要套用。others 與例外同 settle_twin"""
     if answer.way is Way.NAMESAKE:
         return ()
-    return tuple(_joined(edits, _mine(edits, piece_id), answer, {})[1])
+    return tuple(_joined(edits, _mine(edits, piece_id), (answer, *others), {}).differences)
 
 
 def settle_twin(
     edits: SheetEdits, piece_id: str, answer: Answer, composer: str = "", arranger: str = "",
-    picks: Optional[Mapping[DifferencePlace, bool]] = None,
+    picks: Optional[Mapping[DifferencePlace, bool]] = None, others: Sequence[Answer] = (),
 ) -> Placed:
     """照選的放好
 
@@ -211,26 +269,29 @@ def settle_twin(
         composer: 只是同名時，自己的那一首的作曲家
         arranger: 只是同名時，它的編曲者
         picks: 兩邊不同的（Difference.place）用不用自己的
+        others: 自己的那一首還有別的版本時，它們各怎麼放，先後同 Twin.editions
 
     Returns:
-        放到哪裡了
+        放到哪裡了；有好幾個版本時是第一個的
 
     Raises:
         NotThere: 自己的那一首、選的那一首或版本已經不在
-        PieceExists: 照選的放會分不出來
+        PieceExists: 照選的放會分不出來；或有版本還沒說怎麼放
         Undecided: 有兩邊不同的沒有選
     """
     one, picks = _mine(edits, piece_id), picks or {}
     if answer.way is Way.NAMESAKE:
         sign_piece(edits, piece_id, composer, arranger)
         return Placed(piece_id, one.active, ())
-    placed, found = _joined(edits, one, answer, picks)
-    left = [each for each in found if each.place not in picks]
+    if len(others) + 1 != len(_each_edition(one)):
+        raise PieceExists(one.piece.title.strip())
+    joined = _joined(edits, one, (answer, *others), picks)
+    left = [each for each in joined.differences if each.place not in picks]
     if left:
         raise Undecided(left)
     edits.show_changes()
     remove_piece(edits, piece_id)
-    return placed
+    return joined.placed[0]
 
 
 def _mine(edits: SheetEdits, piece_id: str) -> Namesake:
@@ -263,8 +324,16 @@ def _sides(one: Namesake) -> List[_Side]:
     return found
 
 
+def _each_edition(one: Namesake) -> List[Namesake]:
+    """自己的那一首，一個版本一份，使用中的在前；還沒有版本的就是它自己"""
+    editions = sorted(one.editions, key=lambda each: each.id != one.active)
+    return [
+        replace(one, editions=(edition,), parts=tuple(part for part in one.parts if part.edition_id == edition.id)) for edition in editions
+    ] or [one]
+
+
 def _suite_of(one: Namesake) -> Tuple[PieceImport, ...]:
-    """一首的內容當成要匯入的，先後同 _sides"""
+    """一首（只有一個版本的）的內容當成要匯入的，先後同 _sides"""
     return tuple(PieceImport(
         one.piece.title, one.composer, _kept(side.score) if side.score else "",
         tuple(VoiceImport(part.instrument_name, _kept(part), part_headcount(part)) for part in side.voices),
@@ -280,19 +349,36 @@ def _kept(part: Part) -> ScoreSource:
 
 # --- 合成一首 ---
 
-def _joined(
-    edits: SheetEdits, one: Namesake, answer: Answer, picks: Mapping[DifferencePlace, bool],
-) -> Tuple[Placed, List[Difference]]:
+class _Joined(NamedTuple):
+    """放在一起了：每個版本放到哪裡，與兩邊不同的，連同選過的"""
+    placed: List[Placed]
+    differences: List[Difference]
+
+
+def _joined(edits: SheetEdits, one: Namesake, answers: Sequence[Answer], picks: Mapping[DifferencePlace, bool]) -> _Joined:
     """把自己的那一首放進另一首，填過的帶過去；自己的那一首還在
 
-    Returns:
-        （放到哪裡了，兩邊不同的，連同 picks 選過的）
+    Args:
+        edits: 這次改動
+        one: 自己的那一首
+        answers: 前幾個版本各怎麼放；只放這幾個
+
+    Raises:
+        PieceExists: 兩個版本放進了同一個，前面那個會不見；或不是放進同一首
+        NotThere: 同 place_import
     """
-    placed = place_import(edits, [replace(each, answer=answer) for each in _suite_of(one)], {})
-    edits.show_changes()
-    found = _carry(edits, one, placed, answer, picks) + _carry_durations(edits, one, placed, picks)
-    _move_uses(edits, one, placed)
-    return placed, found
+    placed: List[Placed] = []
+    found: Dict[DifferencePlace, Difference] = {}  # 整首的每個版本都會比到一次
+    for own, answer in zip(_each_edition(one), answers):
+        place = place_import(edits, [replace(each, answer=answer) for each in _suite_of(own)], {})
+        if any(each.piece_id != place.piece_id or each.edition_id == place.edition_id for each in placed):
+            raise PieceExists(one.piece.title.strip())
+        placed.append(place)
+        edits.show_changes()
+        for each in (*_carry(edits, own, place, answer, picks), *_carry_durations(edits, own, place, picks)):
+            found.setdefault(each.place, each)
+        _move_uses(edits, own, place)
+    return _Joined(placed, list(found.values()))
 
 
 def _pairs(one: Namesake, placed: Placed) -> Iterator[Tuple[str, str, str]]:

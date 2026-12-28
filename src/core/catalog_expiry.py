@@ -22,6 +22,7 @@ from core.catalog_state import CatalogState
 CLEAN_EVERY = timedelta(days=1)
 # 離上次超過這麼久的不加：不知道是時鐘錯了還是真的很久沒開
 _BELIEVABLE = timedelta(days=35)
+_KEPT_SECONDS = timedelta(days=KEPT_DAYS).total_seconds()
 # 一次最多加這麼久：時鐘錯了幾週的，也不會一次就滿
 _AT_MOST = timedelta(days=14)
 
@@ -40,13 +41,19 @@ def with_expired_gone(state: CatalogState, now: datetime) -> CatalogState:
     ages = {
         key: state.ages[key] + _passed(last, now) if key in state.ages else _passed(since, now) for key, since in kept.items()
     }
-    full = {key for key, age in ages.items() if age >= timedelta(days=KEPT_DAYS).total_seconds()}
+    full = {key for key, age in ages.items() if age >= _KEPT_SECONDS}
     state = replace(
-        state, cleaned=now.isoformat(timespec="seconds"), ages={key: age for key, age in ages.items() if key not in full},
+        state, cleaned=now.isoformat(timespec="seconds"),
+        ages={key: age for key, age in ages.items() if key not in full or key == _BROUGHT},
         thrown=tuple(each for each in state.thrown if _THROWN + each.mark not in full),
         cuts=tuple(each for each in state.cuts if _cut_key(each) not in full),
     )
     return without_old(state, {each.key for each in binned(state) if _bin_key(each) in full})
+
+
+def is_brought_over(state: CatalogState) -> bool:
+    """沒登入時整理的都放進來、滿 30 天了（core/catalog_arrivals.py）：來源那一份可以清掉"""
+    return _BROUGHT in _kept(state) and state.ages.get(_BROUGHT, 0) >= _KEPT_SECONDS
 
 
 def _passed(since: Optional[datetime], now: datetime) -> int:
@@ -58,6 +65,8 @@ def _passed(since: Optional[datetime], now: datetime) -> int:
 # --- 會過期的每一件，在 CatalogState.ages 的鍵 ---
 
 _THROWN = "thrown/"
+# 沒登入時整理的都放進來了；看到都放好的那天算起，又拿回去的從頭算
+_BROUGHT = "brought"
 
 
 def _cut_key(cut: Cut) -> str:
@@ -76,6 +85,7 @@ def _kept(state: CatalogState) -> Dict[str, Optional[datetime]]:
         **{_THROWN + each.mark: each.date for each in state.thrown},
         **{_cut_key(each): _time(each.at) for each in state.cuts},
         **{_bin_key(each): each.thrown_at for each in binned(state) if each.thrown_at is not None},
+        **({_BROUGHT: None} if state.brought and all(state.brought.values()) else {}),
     }
 
 

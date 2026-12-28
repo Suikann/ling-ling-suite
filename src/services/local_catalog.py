@@ -87,6 +87,12 @@ class OpenedLocal:
     turns: Optional[TurnDraft] = None
 
 
+class Peeked(NamedTuple):
+    """只看不動時讀到的：內容與切到一半的切法"""
+    state: CatalogState
+    drafts: Tuple[CutDraft, ...]
+
+
 class LocalCatalog:
     """一個譜庫在這台電腦上的資料夾"""
 
@@ -124,6 +130,18 @@ class LocalCatalog:
             state, trouble, importing, None if base is None else shared(base, state.rows), self._read_drafts(), can_clean,
             self._read_turns(),
         )
+
+    @property
+    def content_path(self) -> str:
+        """內容（catalog.json）在哪裡；還沒有時為空字串"""
+        return self._content if self._files.file_exists(self._content) else ""
+
+    def peek(self) -> Optional[Peeked]:
+        """只看不動：不收拾寫到一半的，讀不懂也不改名。沒有內容、讀不出來，或是更新版存的時為 None"""
+        try:
+            return Peeked(unpacked(self._files.read_json(self._content)), self._read_drafts())
+        except (OSError, ValueError, NewerCatalog):
+            return None
 
     def save(self, state: CatalogState) -> None:
         """寫下整份內容：磁碟上只會是完整的舊版或新版
@@ -217,7 +235,7 @@ class LocalCatalog:
             is_new = not self.score_path(md5)
             if is_new or not self._is_intact(md5):
                 self._files.put_in_place(temporary, self._place_of(md5))
-                self.here.add(md5)
+            self.here.add(md5)  # 剛換回來的譜庫，上一個核心還在抄的那一份可能是列過資料夾之後才放好的
         finally:
             if self._files.file_exists(temporary):
                 self._files.remove_file(temporary)

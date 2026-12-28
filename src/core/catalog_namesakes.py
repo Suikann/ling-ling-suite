@@ -169,11 +169,13 @@ class Question:
         pieces: 同名的：問是哪一首時是全部，問是什麼關係時只有那一首；不必問而直接放進去的也是那一首
         answer: 可以放了時怎麼放；沒有同名的、還不能放的都是 None
         lacks: 還缺什麼
+        taken: 那一首的這幾個版本，自己前面的版本已經放進去了，不能再選（next_edition）
     """
     asks: Asks
     pieces: Tuple[Namesake, ...] = ()
     answer: Optional[Answer] = None
     lacks: Lacks = Lacks.NOTHING
+    taken: FrozenSet[str] = frozenset()
 
 
 Row = Mapping[str, str]
@@ -295,6 +297,22 @@ def question(find: Find, wanted: Wanted, choice: Choice = Choice()) -> Question:
     if choice.way is Way.NAMESAKE:
         return Question(Asks.WAY, (one,), *_as_namesake(find, wanted))
     return Question(Asks.WAY, (one,), lacks=Lacks.CHOICE)
+
+
+def next_edition(one: Namesake, taken: Collection[str], choice: Choice) -> Question:
+    """自己那一首有好幾個版本、前面的已經放進 one 了，下一個版本要問什麼：換掉它的哪個版本、留著它的，或再加一個
+
+    Args:
+        one: 就是這一首，前面的版本已經放進去
+        taken: 前面的版本放在哪幾個；再換掉就不見了，不能選
+        choice: 人選到哪裡了
+    """
+    pieces, taken = (one,), frozenset(taken)
+    if choice.way in (Way.REPLACE, Way.KEEP) and choice.edition_id in {each.id for each in one.editions} - taken:
+        return Question(Asks.WAY, pieces, Answer(choice.way, one.piece.id, choice.edition_id), taken=taken)
+    if choice.way is Way.EDITION:
+        return Question(Asks.WAY, pieces, *_as_edition(one, choice), taken=taken)
+    return Question(Asks.WAY, pieces, lacks=Lacks.CHOICE, taken=taken)
 
 
 def _is_still(picked: Namesake, wanted: Wanted, choice: Choice) -> bool:

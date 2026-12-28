@@ -40,6 +40,7 @@ from typing import (
 )
 
 from core.catalog_answers import again_open, answered, check_can_recall, rejoined, with_reopened, without_answered
+from core.catalog_arrivals import left, undone, with_history, without_brought, without_history
 from core.catalog_conflicts import Conflict, still_open
 from core.catalog_constants import (
     CHANGED_ON_SHEET, CORE_SHEETS, SHEET_EDITIONS, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS,
@@ -53,7 +54,7 @@ from core.catalog_drive_names import DriveNames
 from core.catalog_edits import SheetEdits
 from core.catalog_elsewhere import Elsewhere, FromPages, ToChoose, Unread, removal_of
 from core.catalog_elsewhere import found as found_elsewhere
-from core.catalog_expiry import CLEAN_EVERY, with_expired_gone
+from core.catalog_expiry import CLEAN_EVERY, is_brought_over, with_expired_gone
 from core.catalog_gone_titles import rows_thrown, with_gone_titles
 from core.catalog_item_credits import one_by_item
 from core.catalog_lost import Tabs, leaves_pages, listed_on_pages
@@ -99,6 +100,7 @@ from core.publish_state import without_logged
 from core.score_edits import remove_row
 from core.voice_edits import NotThere, add_voice, move_voice, remove_voice, rename_voice, set_headcount, set_section, use_preset
 from services.archives import Archives, unpacked_folder
+from services.catalog_arrivals import ArrivalActions, ArrivalMover, Arriving
 from services.catalog_mirror import CatalogMirror
 from services.catalog_renames import DriveRenames
 from services.catalog_sending import CatalogSending
@@ -229,13 +231,15 @@ def _listen(listeners: List[Callable[[], None]], listener: Callable[[], None]) -
     return stop
 
 
-class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes):
+class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes, ArrivalActions):
     """一個譜庫；匯入在 services/import_actions.py，換譜、刪除與找回在 services/score_actions.py，演出在 services/concert_actions.py，
-    發譜發到哪裡了在 services/publish_notes.py"""
+    發譜發到哪裡了在 services/publish_notes.py，沒登入時整理的併進來在 services/catalog_arrivals.py"""
+
+    _new_id = staticmethod(_random_id)
 
     def __init__(
         self, folder: str, files: FileService, locale: str, remote: Optional[Remote] = None, device: str = "",
-        now: Optional[Callable[[], datetime]] = None,
+        now: Optional[Callable[[], datetime]] = None, arriving: Optional[Arriving] = None,
     ):
         """打開這台電腦上的那一份；接 Google 的之後另外呼叫 start
 
@@ -246,6 +250,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes):
             remote: Google 那一邊；只在這台電腦的譜庫沒有
             device: 這台電腦的代號（services/this_computer.py），改過的列記著是在哪裡改的
             now: 現在幾點，帶時區；省略時用 remote 的時鐘，沒有 remote 時用系統的
+            arriving: 沒登入時整理的那一份，讀到譜庫裡有什麼之後併進來；沒有時省略
         """
         self._files = files
         self._device, self._now = device, now or (remote.jobs.now if remote is not None else _local_now)
@@ -283,6 +288,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes):
         self._uploads: Optional[ScoreUploads] = None
         self._trash: Optional[DriveTrash] = None
         self._renames: Optional[DriveRenames] = None
+        self._mover: Optional[ArrivalMover] = None
         self._names = DriveNames()       # 每一首在 Drive 上該叫什麼
         self._taken_in: Deque[Tuple[int, Rows, Rows]] = deque(maxlen=_TAKEN_IN_KEPT)  # 每次收進來的：第幾份 view，之前與之後
         self._fresh_files: Set[str] = set()  # 這台電腦剛傳好、試算表還不知道的 Drive 檔：別台動不到，不必再看
@@ -303,6 +309,9 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes):
             self._renames = DriveRenames(self._link, keeper, self._uploading, self._tell_status)
             for member in (self._mirror, self._sending, self._uploads, self._trash, self._renames):
                 self._link.join(member)
+            if arriving is not None:
+                self._mover = ArrivalMover(self, arriving, self._link, self._tell_status)
+                self._link.join(self._mover)
             uploads = {**opened.state.uploads, **unmarked_parts(opened.state, opened.base, self._has_score)}
             self._state = replace(opened.state, uploads=still_wanted(
                 uploads, opened.state.rows, opened.base, opened.state.known_on_drive,
@@ -1001,12 +1010,14 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes):
         with self._lock:
             steps, others = (self._state.steps, self._state.undone) if is_undo else (self._state.undone, self._state.steps)
             rows, conflicts, done = self._state.rows, self._state.conflicts, None
+            passed: List[Step] = []
             while steps and done is None and steps[-1].mark not in self._unfinished_steps:
                 steps, step = steps[:-1], steps[-1]
                 rows, skipped = self._reverted(step)
                 answers = again_open(step.answers, rows) if is_undo else step.answers
                 moved = [(change.sheet, change.row_id) for change in step.changes if change.moved]
-                back = replace(step_between(self._state.rows, rows, step.spot, moved), answers=answers)
+                back = replace(step_between(self._state.rows, rows, step.spot, moved), answers=answers, brought=step.brought)
+                passed.append(step)
                 conflicts = with_reopened(conflicts, answers) if is_undo else without_answered(conflicts, answers)
                 if not back.is_empty:
                     others = (*others, back)[-STEPS_KEPT:]
@@ -1014,6 +1025,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes):
                     done = Travelled(step.spot, skipped, not back.is_empty)
             steps, undone = (steps, others) if is_undo else (others, steps)
             state = replace(self._state, rows=rows, conflicts=conflicts, steps=steps, undone=undone)
+            for step in passed:
+                state = self._with_brought(state, step, is_undo) if step.brought else state
             if state == self._state:
                 return None
             gone = step_between(self._state.rows, rows, Spot())
@@ -1023,6 +1036,16 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes):
         self._tell()
         self._tell_status()
         return done
+
+    def _with_brought(self, state: CatalogState, step: Step, is_undo: bool) -> CatalogState:
+        """復原或重做了沒登入時整理的放進來的那一步：記下拿回去了哪些、又放了哪些，跟著帶過來的刪掉清單與切法也是"""
+        whole = [unit for unit, into in step.brought if unit == into]
+        if not is_undo:
+            state = replace(state, brought={**state.brought, **dict(step.brought)})
+            return with_history(state, self._mover.source, whole) if self._mover is not None else state
+        state = replace(state, brought=undone(state, step))
+        gone = [unit for unit in whole if not state.brought[unit]]
+        return without_history(state, self._mover.source, gone) if self._mover is not None else state
 
     # --- 改 ---
 
@@ -1158,7 +1181,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes):
             conflicts=with_a_place(
                 still_open(state.conflicts, rows, base if base is not None else CatalogState.empty(state.locale).rows), rows,
             ),
-            cuts=state.cuts, twins=state.twins, passed=state.passed,
+            cuts=state.cuts, twins=state.twins, passed=state.passed, brought=state.brought, ages=state.ages,
         ))
 
     @property
@@ -1634,6 +1657,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes):
             return
         self._cleaned = now
         state = with_expired_gone(self._state, now)
+        if is_brought_over(state) and (self._mover is None or self._mover.discard()):
+            state, self._mover = without_brought(state), None
         try:
             if state != self._state:
                 self._store.save(state)
@@ -1653,13 +1678,16 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes):
             with self._lock:
                 self._held -= 1
 
-    def _discard_unused(self, scores: Sequence[str]) -> None:
+    def _discard_unused(self, scores: Sequence[str], turn: Optional[Turn] = None) -> None:
         """刪掉沒有用到的譜檔
 
         Args:
             scores: 可以刪的（內容的 MD5）；譜庫有用到的留著
+            turn: 背後做的是哪一輪；已經不算數的不刪，同一個譜庫可能又由另一個打開了，正要用它。之後打開時會清
         """
         with self._lock:
+            if turn is not None and not turn.is_current:
+                return
             used = self._state.scores()
             for md5 in scores:
                 if md5 not in used:

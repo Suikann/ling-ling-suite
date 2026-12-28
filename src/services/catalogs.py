@@ -3,7 +3,8 @@
 這台電腦上的譜庫：現在用的是哪一個，與登入 Google、找出有哪些可以用、換一個、開一個新的；華夏帳號與現在這個譜庫的發譜也在這裡
 
 每個譜庫在這台電腦上各有一個資料夾、各是一個 CatalogCore：還沒選 Google 上的譜庫時用只在這台電腦的那一個
-（LOCAL_ONLY_CATALOG），選了之後那一份留著不動。選了哪一個記在偏好設定，跟舊視窗共用同一組鍵。
+（LOCAL_ONLY_CATALOG），選了之後把它併進去（services/catalog_arrivals.py）。併進哪一個記在那一份的資料夾裡：做到一半換到別的譜庫時，
+剩下的留給原本那一個。選了哪一個記在偏好設定，跟舊視窗共用同一組鍵；偏好不見了、而沒登入時整理的已經放進一個譜庫時，就是用那一個。
 
 登入、找譜庫與開新的都會等 Google（登入還要等人在瀏覽器按），在背景執行緒呼叫；換一個（use）在主執行緒呼叫，
 馬上就換好，內容在背後讀。換了之後 core 是另一個，舊的已經停下來。
@@ -33,6 +34,7 @@ from core.constants import (
 )
 from services.activity_log import ActivityLog
 from services.archives import unpacked_folder
+from services.catalog_arrivals import Arriving
 from services.catalog_core import CatalogCore
 from services.catalog_service import CatalogService, PendingLibrary, SeenSpreadsheets
 from services.file_service import FileService
@@ -42,6 +44,8 @@ from services.google_link import Remote
 from services.huaxia_account import HuaXiaAccount
 from services.huaxia_auth_service import HuaXiaAuthService
 from services.jobs import Jobs, Lane
+from services.local_catalog import LocalCatalog
+from services.local_only import Home, LocalOnly
 from services.preferences_service import PreferencesService
 from services.publish_desk import PublishDesk
 
@@ -193,6 +197,7 @@ class Catalogs:
         self._seen: SeenSpreadsheets = {}  # 找譜庫時看過的試算表，再找一次時沒改過的不重看
         self._pending: Optional[PendingLibrary] = None
         self._stop_listening: Callable[[], None] = lambda: None
+        self._remember_home()
         self.core = self._open_core()
         self.publishing = self._open_desk()
 
@@ -347,6 +352,30 @@ class Catalogs:
 
     # --- 打開 ---
 
+    def _remember_home(self) -> None:
+        """偏好不見了：沒登入時整理的已經放進一個譜庫時，用的就是它。不然打開的是放過的那一份，在那裡改的都不算數"""
+        if not self.spreadsheet_id:
+            home = self._local.home
+            if home is not None and self._has_brought(home):
+                self._preferences.set(CATALOG_SPREADSHEET_ID_KEY, home.spreadsheet_id)
+                self._preferences.set(CATALOG_ROOT_FOLDER_ID_KEY, home.root_folder_id)
+
+    def _has_brought(self, home: Home) -> bool:
+        """沒登入時整理的，有放進這個譜庫的；拿回去的不算"""
+        kept = LocalCatalog(os.path.join(self._folder, home.spreadsheet_id), self._files).peek()
+        return kept is not None and any(kept.state.brought.values())
+
+    def _arriving_at(self, home: Home) -> Optional[Arriving]:
+        """要併進這個譜庫的；沒有那一份，或已經有放進別的譜庫的時為 None"""
+        local, other = self._local, self._local.home
+        is_others = other is not None and other.spreadsheet_id != home.spreadsheet_id and self._has_brought(other)
+        return Arriving(local, home) if not is_others and local.source.units else None
+
+    @property
+    def _local(self) -> LocalOnly:
+        """沒登入時用的那一份，照它現在的樣子"""
+        return LocalOnly(os.path.join(self._folder, LOCAL_ONLY_CATALOG), self._files)
+
     def _open_core(self) -> CatalogCore:
         """照偏好打開選了的那一個；沒有選的是只在這台電腦的"""
         spreadsheet_id, root = self.spreadsheet_id, self._preferences.get(CATALOG_ROOT_FOLDER_ID_KEY) or ""
@@ -358,6 +387,7 @@ class Catalogs:
         core = CatalogCore(
             os.path.join(self._folder, spreadsheet_id or LOCAL_ONLY_CATALOG), self._files, self._locale,
             remote if spreadsheet_id else None, self._device, self._jobs.now,
+            self._arriving_at(Home(spreadsheet_id, root)) if spreadsheet_id else None,
         )
         self._stop_listening = core.subscribe_status(self._tell)
         core.watch()

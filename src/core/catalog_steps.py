@@ -102,17 +102,19 @@ class Step:
         mark: 一次做好幾件的，做完之前以它認出要併進哪一步；不存下來，其他的是空字串
         answers: 選好的那幾處（core/catalog_answers.py）；留著這台電腦的那種沒有改到列
         loose: 這一步的時候就指著一列不在的東西的列（刪掉的曲目排進過的演出）：復原與重做時照樣指著
+        brought: 沒登入時整理的，這一步放進來的（CatalogState.brought）；復原時拿出去
     """
     spot: Spot
     changes: Tuple[RowChange, ...]
     mark: str = field(default="", compare=False)
     answers: Tuple[Answer, ...] = ()
     loose: Tuple[Place, ...] = ()
+    brought: Tuple[Tuple[str, str], ...] = ()
 
     @property
     def is_empty(self) -> bool:
-        """沒有改到東西，也沒有選"""
-        return not self.answers and all(
+        """沒有改到東西，也沒有選、沒有放進來什麼"""
+        return not self.answers and not self.brought and all(
             change.before == change.after and not change.moved for change in self.changes
         )
 
@@ -133,6 +135,7 @@ def packed_step(step: Step) -> Dict[str, Any]:
         ] for change in step.changes],
         **({"answers": [[packed_conflict(each) for each in answer] for answer in step.answers]} if step.answers else {}),
         **({"loose": [list(place) for place in step.loose]} if step.loose else {}),
+        **({"brought": step.brought} if step.brought else {}),
     }
 
 
@@ -154,7 +157,10 @@ def unpacked_step(data: Any) -> Step:
         loose = tuple((sheet, row_id) for sheet, row_id in data.get("loose", ()))
         if not all(sheet in CORE_SHEETS and isinstance(row_id, str) for sheet, row_id in loose):
             raise ValueError("unreadable loose rows")
-        return Step(Spot(**{**spot, "area": Area(area)}), changes, answers=answers, loose=loose)
+        brought = tuple((unit, into) for unit, into in data.get("brought", ()))
+        if not all(isinstance(text, str) for each in brought for text in each):
+            raise ValueError("unreadable brought")
+        return Step(Spot(**{**spot, "area": Area(area)}), changes, answers=answers, loose=loose, brought=brought)
     except NewerConflict as error:
         raise NewerStep(str(error)) from error
     except (KeyError, TypeError, AttributeError) as error:

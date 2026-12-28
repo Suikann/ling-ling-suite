@@ -248,18 +248,6 @@ class TestChoosing(CatalogsTestCase):
         self.open()
         self.assertEqual((self.catalogs.core.name, self.titles()), ("華夏國樂社譜庫", ["花好月圓", "望春風", "四季", "將軍令"]))
 
-    def test_what_was_only_on_this_computer_is_left_as_it_was(self):
-        self.import_piece("將進酒")
-        local = os.path.join(self.folder, "catalogs", "local")
-        before = {
-            os.path.join(folder, name): os.stat(os.path.join(folder, name)).st_mtime_ns
-            for folder, _, names in os.walk(local) for name in names
-        }
-        self.use_released()
-        self.assertNotIn("將進酒", self.titles())
-        self.assertEqual({path: os.stat(path).st_mtime_ns for path in before}, before)
-        self.assertEqual(sorted(os.listdir(os.path.join(self.folder, "catalogs"))), ["local", self.released.spreadsheet])
-
     def test_each_catalog_keeps_its_own_changes_when_switching_back_and_forth(self):
         self.use_released()
         self.import_piece("將進酒")

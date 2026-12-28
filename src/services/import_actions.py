@@ -17,11 +17,14 @@ from dataclasses import replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Collection, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
+from core.catalog_constants import SHEET_PIECES
 from core.catalog_edits import SheetEdits
 from core.catalog_import import PieceExists, PieceImport, Placed, create_piece, place_import
-from core.catalog_namesakes import Answer, Way, in_rows
+from core.catalog_namesakes import Answer, Choice, Question, Way, in_rows
 from core.catalog_steps import Spot
-from core.catalog_twins import Difference, DifferencePlace, Twin, Undecided, differences, open_twins, plain_answer, settle_twin
+from core.catalog_twins import (
+    Difference, DifferencePlace, Twin, Undecided, differences, next_question, open_twins, plain_answer, settle_twin,
+)
 from core.disk_words import is_full
 from core.import_draft import ImportDraft
 from core.instrument_book import book_of
@@ -218,40 +221,77 @@ class ImportActions:
 
     @property
     def twins(self: "CatalogCore") -> Tuple[Twin, ...]:
-        """這台電腦加的、別台也加了同名的，還沒說是哪一種"""
-        return tuple(open_twins(self._state.twins, self._state.rows))
+        """跟譜庫裡的同名、還沒說是哪一種的：這台電腦加的、別台也加了的，與沒登入時整理的（Twin.is_arriving）"""
+        return (*open_twins(self._state.twins, self._state.rows), *self.arrivals.asked)
 
-    def twin_differences(self: "CatalogCore", piece_id: str, answer: Answer) -> Tuple[Difference, ...]:
+    def twin_question(
+        self: "CatalogCore", twin: Twin, choice: Choice, composer: str = "", arranger: str = "", answers: Sequence[Answer] = (),
+    ) -> Question:
+        """要問什麼、答了沒有
+
+        Args:
+            twin: 哪一首
+            choice: 人選到哪裡了
+            composer: 只是同名時的作曲家
+            arranger: 只是同名時的編曲者
+            answers: 自己的那一首有好幾個版本時，前面幾個怎麼放；問的是下一個
+
+        Raises:
+            NotThere, PieceExists: 同 settle_twin
+        """
+        if not answers:
+            return self.view.question(twin.wanted(composer, arranger), choice)
+        return next_question(self._twin_scratch(twin.piece_id), twin.piece_id, answers, choice)
+
+    def twin_differences(
+        self: "CatalogCore", piece_id: str, answer: Answer, others: Sequence[Answer] = (),
+    ) -> Tuple[Difference, ...]:
         """照選的放成同一首時，兩邊都填了而不同的，要人選留哪一個（settle_twin 的 picks）；什麼都不改
 
         Raises:
             NotThere, PieceExists: 同 settle_twin
         """
-        return differences(self._scratch(self._state), piece_id, answer)
+        return differences(self._twin_scratch(piece_id), piece_id, answer, others)
+
+    def _twin_scratch(self: "CatalogCore", piece_id: str) -> SheetEdits:
+        """試著放放看用的；沒登入時整理的那一首也看得到"""
+        return self._scratch(self._mover.with_piece(self._state, piece_id) if self._is_arriving(piece_id) else self._state)
+
+    def _is_arriving(self: "CatalogCore", piece_id: str) -> bool:
+        """沒登入時整理的，還沒放進譜庫"""
+        return self._mover is not None and piece_id not in self._state.rows[SHEET_PIECES] and piece_id in self._mover.source.pieces
 
     def settle_twin(
         self: "CatalogCore", piece_id: str, answer: Answer, composer: str = "", arranger: str = "",
-        picks: Optional[Mapping[DifferencePlace, bool]] = None,
+        picks: Optional[Mapping[DifferencePlace, bool]] = None, others: Sequence[Answer] = (),
     ) -> Placed:
         """說好是哪一種：就是同一首的，把自己的那一首放進另一首；只是同名的，寫上作曲家或編曲者（core/catalog_twins.py）
 
+        沒登入時整理的那一首連同它的譜檔放進譜庫，會久一點，在背景呼叫。
+
         Args:
             piece_id: 自己的那一首（Twin.piece_id）
-            answer: 是什麼關係
+            answer: 是什麼關係；有好幾個版本時是第一個的
             composer: 只是同名時的作曲家
             arranger: 只是同名時的編曲者
             picks: 兩邊不同的各用不用自己的（twin_differences）
+            others: 其他的版本各怎麼放，先後同 Twin.editions
 
         Raises:
             NotThere: 自己的那一首、選的那一首或版本已經不在
-            PieceExists: 照選的放會分不出來
+            PieceExists: 照選的放會分不出來，或有版本還沒說怎麼放
             Undecided: 有兩邊不同的沒有選
             CatalogReadOnly: 這次不能改譜庫
-            OSError: 寫不進這台電腦
+            OSError: 譜檔讀不到，或寫不進這台電腦
         """
+        def settle(edits: SheetEdits) -> Placed:
+            """照選的放好"""
+            return settle_twin(edits, piece_id, answer, composer, arranger, picks, others)
+        if self._is_arriving(piece_id):
+            self._check_writable()
+            return self._mover.settle(piece_id, settle)
         return self._change(
-            lambda edits: settle_twin(edits, piece_id, answer, composer, arranger, picks),
-            lambda placed: Spot(piece_id=placed.piece_id, movement_id=next(iter(placed.movement_ids), "")),
+            settle, lambda placed: Spot(piece_id=placed.piece_id, movement_id=next(iter(placed.movement_ids), "")),
             lambda state: replace(state, twins={mine: other for mine, other in state.twins.items() if mine != piece_id})
             if answer.way is Way.NAMESAKE else state,  # 就是同一首的，自己那一首不在就不問了；復原之後再問
         )

@@ -22,6 +22,8 @@
 | `services/old_library.py`、`core/old_library.py`、`old_plans.py`、`old_doubts.py` | 搬舊的譜庫：讀一整個資料夾；每一首在清單的哪一段、為什麼 | 不經核心的 `_lock`；`OldLibrary` 只有一條執行緒可以用 | 讀的在背景，清單在主執行緒 |
 | `core/catalog_import.py`、`catalog_namesakes.py`、`catalog_twins.py` | 匯入要改哪幾列；跟譜庫裡同名的要不要問、問什麼；別台也加了同一首的 | 改的時候由核心拿著 `_lock` 呼叫；問的時候不必 | 改的人那一條；問的在主執行緒 |
 | `services/publish_notes.py` | `CatalogCore` 的發譜：發到哪裡了先寫進這台電腦 | 核心的 `_lock` | `Lane.PUBLISH`，按下發譜時在主執行緒 |
+| `services/catalog_arrivals.py`、`local_only.py` | 沒登入時整理的併進接上的譜庫：什麼時候放、抄譜檔、同名的選好之後放；來源那一份只讀 | 核心的 `_lock`，只在寫進譜庫那一下；自己的 `_lock` 管抄到哪裡 | 自己放的在 `Lane.SCORES`；人按了才放的是改的人那一條 |
+| `core/catalog_arrivals.py` | 那一份的每一件有哪些列、要不要問、怎麼放、復原時拿掉什麼 | 沒有：先照一份內容算好，寫下時內容又變了就重算 | 同左 |
 | `services/score_actions.py` | `CatalogCore` 的換譜、刪除與找回 | 核心的 `_lock` | 改的人那一條；向 Google 要以前的譜在 `Lane.SCORES` |
 | `services/local_catalog.py` | 這台電腦上的檔 | 沒有：`catalog.json` 只在拿著核心的 `_lock` 時寫，譜檔先寫暫名再換上去 | 呼叫的那一條 |
 | `services/catalog_writer.py` | 一個請求寫進試算表，帶寫入記號 | `_WRITING`：整個程式一次只有一個寫入，舊視窗的也算；別台的由寫入記號擋 | `Lane.CATALOG` |
@@ -361,7 +363,7 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 
 `services/catalogs.py` 的 `Catalogs`：
 
-- 選了哪一個記在偏好設定的 `CATALOG_SPREADSHEET_ID_KEY`、`CATALOG_ROOT_FOLDER_ID_KEY`，跟舊視窗同一組。還沒選時用只在這台電腦的那一個（`LOCAL_ONLY_CATALOG`），選了之後那一份留著不動
+- 選了哪一個記在偏好設定的 `CATALOG_SPREADSHEET_ID_KEY`、`CATALOG_ROOT_FOLDER_ID_KEY`，跟舊視窗同一組。還沒選時用只在這台電腦的那一個（`LOCAL_ONLY_CATALOG`），選了之後併進去（[下面](#沒登入時整理的併進來)）
 - `use(found)` 換一個：停下原本的、另外打開一個 `CatalogCore`，馬上就換好，內容在背後讀
 - `find(report)` 找出這個帳號看得到的譜庫：列出全部的試算表，有譜庫目錄該有的工作表的才算；名稱是根資料夾的，試算表自己的名稱在 `file_name`，同一個資料夾有兩份時才分得出來。達到用量上限時等它重新計算（每分鐘一次），從停下的那一份接著看；看過而沒有人改過的，再找一次時不重看。開到一半留下的譜庫目錄（名稱後面還接著一串編號）不算
 - `create(name)` 開一個新的（`CatalogService.create_library`）：我的雲端硬碟裡一個以它為名的資料夾，裡面是「樂譜」「雜項」與譜庫目錄。沒做完的以同一個名稱再呼叫一次就接著做，不會有兩個；只記在記憶體，做到一半關掉泠靈的要重開一個
@@ -369,6 +371,35 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 - `status` 在核心的狀態之上再分出沒登入、登入過期與沒選譜庫
 
 畫面：設定的「帳號」（`ui/app/account_card.py`）、「換一個譜庫」（`ui/app/libraries_page.py`）與最左欄的狀態（`ui/app/status_panel.py`）。關視窗時還沒傳完的先留著、在上方說（`ui/app/leaving.py`），再按一次就關；下次打開接著傳。換了譜庫時主視窗另外建一個 `CatalogPage`，改到一半還沒匯入的帶過去；正在讀檔或匯入時不能換。
+
+### 沒登入時整理的併進來
+
+還沒選 Google 上的譜庫時整理的那一份，接上譜庫、讀到裡面有什麼之後自己併進去（`services/catalog_arrivals.py` 的 `ArrivalMover`，規則在 `core/catalog_arrivals.py`）。要不會少一首、也不會多一首，靠這幾件：
+
+- **來源只讀**（`services/local_only.py` 的 `LocalOnly`），放好了也留著。譜檔用抄的，不用搬的
+- **先抄檔，再一次寫下**：列、放過哪些（`CatalogState.brought`）與那一步都在同一次寫進 `catalog.json`。寫下之前當掉、關掉、換譜庫、磁碟滿了，譜庫都沒有變；寫下之後的看得出放過了。安排是照某一刻的內容算的，寫下時內容又變了就重算
+- 每一列照原本的編號放，所以同一件怎樣都不會變成兩份
+- **只自己放一次**。`brought` 是每一件（曲目、場次、其他的 `THE_REST`）→ 放到哪一首；空字串是看過了還沒放：同名要問的、人復原了的。這些之後都等人，不會又自己放回來
+
+放的規則：
+
+| 是什麼 | 怎麼放 |
+|---|---|
+| 曲目，連同版本、樂章、樂器表、時長、外借、曲目單上的那幾列 | 譜庫沒有同名的直接放。還沒有譜的、每一份都一樣的併進那一首（`plain_answer`）。其他的先不放，在 `CatalogCore.twins` 裡問（`Twin.is_arriving`），`settle_twin` 照選的一次放好，選好之前 Google 上也沒有 |
+| 作曲家 | 跟譜庫同名的就是那一位；另外填過簡稱、年代的留成一位 |
+| 演出 | 照原本的放成另一場，譜庫有同一天的也不併。要問的那一首在曲目單上的那一列等選好才放 |
+| 樂器對照、聲部組 | 照譜庫的；譜庫沒有寫、內建的也認不得的才補上。譜庫還沒有曲目時整份帶過去 |
+| 社團設定（檔名格式） | 照譜庫的：換了的話 Drive 上每一份的名稱都會改。譜庫還沒有曲目時帶過去 |
+| 刪掉與換掉的、切過的切法、切到一半的、說過不要的檔 | 跟著曲目走，過了幾天照算。併進別首的不帶，自己的那一首另外算一件刪掉的，30 天內拿得回來 |
+| 復原紀錄 | 不帶。放進來是一步，復原就是整個拿回去（`Step.brought`）；沒登入時更早的那幾步留在來源裡 |
+
+自己的那一首有好幾個版本時，一個版本一個版本問（`next_question`），都答了才一次放好；同一個版本不能換掉兩次。兩台都離線加了同一首的也照這樣問。
+
+放進哪一個譜庫先記在來源的 `home.json` 再放。做到一半換到別的譜庫時，已經有放進原本那個的，剩下的都留給它；全部拿回去了的才給後來選的。偏好設定不見了而已經放過的，用的就是 `home.json` 寫的那一個，不會又打開放過的那一份。
+
+每一件都放好、過了 30 天（`core/catalog_expiry.py` 的 `is_brought_over`）才清掉來源；放進來的那幾步同時從復原紀錄拿掉，不然拿回去就沒有地方放了。
+
+讀不到的譜檔不擋別首：那一首先不放，記在 `arrivals.unreadable`，下次打開再試。寫不進這台電腦時整個不放，原因在 `arrivals.error`，人按了再試（`bring_waiting`）。
 
 ## 匯入一首
 
@@ -429,7 +460,7 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 
 ### 兩台都離線加了同一首
 
-合在一起時（`_keep_merged`），這台電腦還沒送出的一首跟剛讀到的一首同名，就記在 `CatalogState.twins`（`core/catalog_twins.py`）。先送出的那一台那時已經送完，不會也問。`twins` 是還要問的：另一首還在、照匯入的規則真的有東西可以選、自己的那一首只有一個版本。
+合在一起時（`_keep_merged`），這台電腦還沒送出的一首跟剛讀到的一首同名，就記在 `CatalogState.twins`（`core/catalog_twins.py`）。先送出的那一台那時已經送完，不會也問。`twins` 是還要問的：另一首還在、照匯入的規則真的有東西可以選。
 
 不必問的（`plain_answer`）那時就併成一首，不算人做的一步：另一首還沒有譜；自己的還沒有譜，或每一份另一首都有、內容也一樣。兩邊填的不同的還是要問。併到哪一首問 `joined_into`；主視窗以 `take_joined` 在下方說一聲是哪一首。
 
