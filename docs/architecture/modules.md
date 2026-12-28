@@ -124,6 +124,7 @@
 | 新視窗的鍵盤外框：什麼時候畫、畫在哪裡 | `ui/app/focus_outline.py` 的 `FocusOutline`，由主視窗建立；長相在 `look.py` 的 `tabbed` |
 | 新視窗跟人說話：上方需要人決定、沒做成的事，下方做完的一句話 | `ui/app/window.py` 的 `AppWindow.set_notice`、`say`（實作在 `ui/app/messages.py`）；改得回來的給 `undoable=True`，附「復原」，又改了別的就收起來 |
 | 復原與重做的入口、帶人回到改的地方（新視窗） | `ui/app/window.py` 的 `AppWindow.undo`、`redo`：最左欄的按鈕、快捷鍵與下方那句話都經它；正在切譜時前兩個是切法的上一下（`CutPage.undo`），不動譜庫；到哪一頁照 `Spot.area`，那一頁再以 `come_back(spot)` 打開改的地方。欄位裡有字時快捷鍵是欄位自己的（`parts.Field`）；改了就存的欄位打到一半的，先存好、自己算一步 |
+| 說一份譜是哪一首的哪一份：說的時候人可能在看別首 | `ui/app/voice_rows.py` 的 `score_words`（「將進酒」的「梆笛」）；看著那一份時只寫聲部名稱的是 `voice_words` |
 | 看譜那一欄正在做一件事（旋轉、壓縮）：上面多一條、收起哪些按鈕、譜的位置換成別的、焦點放哪裡 | `ui/app/score_pane.py` 的 `Mode`，以 `ScorePane.enter`、`leave_mode` 開始與結束；切換著比較兩份的那一條是 `ui/app/compare_bar.py` 的 `CompareBar`，看以前的譜與壓縮共用。旋轉在 `ui/app/turning.py`（每一頁排在一起的是 `turn_sheet.py`），壓縮在 `ui/app/squeezing.py` |
 | 切譜那一頁：左邊每個聲部分到哪幾頁、標「這份裡沒有」，右邊每一頁切開、接回、丟掉、選聲部 | `ui/app/cut_page.py` 的 `CutPage`（改切法、這一頁自己的復原）與 `ui/app/cut_sheet.py` 的 `CutSheet`（排每一頁、畫、人做了什麼以訊號交出去）；打開、離開與收下由 `ui/app/catalog_page.py` 管 |
 | 演出那一頁（新視窗）：哪一場、哪一首打開了，人做的事交給譜庫核心 | `ui/app/concerts_page.py` 的 `ConcertsPage`；場次清單 `concert_list.py`、曲目單 `program_rows.py`、這一首的指揮與人數 `stage_pane.py` 與 `stage_rows.py`、從譜庫挑 `pick_page.py`。從別頁到一場的那一首是 `AppWindow.open_performance`，已經排了幾人由 `StagePane.show_assigned` 寫上 |

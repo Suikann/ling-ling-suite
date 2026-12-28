@@ -267,6 +267,7 @@ class TestLeaving(TurningCase):
         self.start()
         self.press(1)
         self.window.close()
+        self.assertFalse(os.path.exists(os.path.join(self.catalog, "rotating.json")))  # 關的時候就存好，不是下次打開才存
         core = self.open_core()
         with pymupdf.open(core.score_path(core.view.piece(self.piece_id).voices[0].md5)) as doc:
             self.assertEqual(doc[0].rotation, 270)
