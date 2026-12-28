@@ -3,7 +3,7 @@
 匯出的那一張清單：最上面是全選；一首的一份一列，寫會存成的檔名，有好幾個樂章時各有一列勾整個樂章；整場的一首一列，寫幾份、放在哪一層
 
 勾了什麼只送出去，由那一頁記著（ui/app/export_page.py）。同名的寫會存成什麼名稱；匯出過的寫好了沒有，只寫好一部分的寫出是哪幾份。
-沒有譜的變淡、沒有勾選盒，右邊寫為什麼。
+沒有譜的、填了借給誰而不可外借的變淡、沒有勾選盒，右邊寫為什麼；填了借給誰時，整場的每一首寫出備註與以前借給過誰。
 """
 import os
 from dataclasses import dataclass
@@ -15,7 +15,7 @@ from PySide6.QtGui import QFont
 
 from core.disk_words import why_not_stored
 from core.locale import Phrase, phrase, written
-from core.score_export import ExportItem, ExportList, ExportScore, still_to_write
+from core.score_export import ExportItem, ExportList, ExportScore, LoanNote, still_to_write
 from services.exporter import Failure, NotWritten
 from services.score_supply import NoScore
 from ui.app import look
@@ -119,9 +119,10 @@ class ExportRows(DrawnList):
         """還沒有東西"""
         super().__init__(phrase("export.list"), _ExportPainter)
         self._items: Sequence[ExportItem] = ()
+        self._able: Collection[str] = ()  # 勾得了的（key）
 
     def show_list(
-        self, found: ExportList, ticked: Collection[str], names: Mapping[ExportScore, str], outcome: Outcome,
+        self, found: ExportList, ticked: Collection[str], names: Mapping[ExportScore, str], outcome: Outcome, is_lending: bool = False,
     ):
         """照現在的重寫
 
@@ -130,21 +131,21 @@ class ExportRows(DrawnList):
             ticked: 勾了哪幾列（key）
             names: 實際會存成什麼名稱；還不知道的不在裡面
             outcome: 匯出過之後每一份怎麼樣了
+            is_lending: 填了借給誰：整場的每一首寫出借不借得出去，不可外借的勾不了
         """
-        self._items = found.items
+        self._items, self._able = found.items, {item.key for item in found.items if is_able(item, is_lending)}
         lines = [self._heading(ALL, phrase("export.all"), found.items, ticked)]
         for place in found.places or (None,):
             items = [item for item in found.items if place is None or item.place == place.id]
             if place is not None and items:
                 lines.append(self._heading((_PLACE, place.id), place_words(place), items, ticked))
-            lines += [_line(item.key, _row_of(item, found, item.key in ticked, names, outcome)) for item in items]
+            lines += [_line(item.key, _row_of(item, found, item.key in ticked, names, outcome, is_lending)) for item in items]
         if [(line.key, line.data) for line in lines] != [(self.line(row).key, self.line(row).data) for row in range(self.count())]:
             self.fill(lines)
 
-    @staticmethod
-    def _heading(key: Any, title: Words, items: Sequence[ExportItem], ticked: Collection[str]) -> Line:
+    def _heading(self, key: Any, title: Words, items: Sequence[ExportItem], ticked: Collection[str]) -> Line:
         """全選，或整個樂章"""
-        able = [item.key in ticked for item in items if item.scores]
+        able = [item.key in ticked for item in items if item.key in self._able]
         return _line(key, _Row(title, all(able) if all(able) or not any(able) else None, is_able=bool(able), is_heading=True))
 
     # --- 人的操作 ---
@@ -156,7 +157,7 @@ class ExportRows(DrawnList):
             return
         place = line.key[1] if isinstance(line.key, tuple) else None
         items = [item for item in self._items if line.key == ALL or item.place == place or item.key == line.key]
-        self.checked.emit(tuple(item.key for item in items if item.scores), line.data.check is not True)
+        self.checked.emit(tuple(item.key for item in items if item.key in self._able), line.data.check is not True)
 
     def mouseDoubleClickEvent(self, event):
         """連按兩下就是勾了又不勾；中間換成別列的不算"""
@@ -173,13 +174,22 @@ def _line(key: Any, row: _Row) -> Line:
     return Line(key, row, row.spoken)
 
 
-def _row_of(item: ExportItem, found: ExportList, is_ticked: bool, names: Mapping[ExportScore, str], outcome: Outcome) -> _Row:
+def is_able(item: ExportItem, is_lending: bool) -> bool:
+    """勾得了：有譜，借給別團時也要能外借"""
+    return bool(item.scores) and not (is_lending and item.loan.closed)
+
+
+def _row_of(
+    item: ExportItem, found: ExportList, is_ticked: bool, names: Mapping[ExportScore, str], outcome: Outcome, is_lending: bool,
+) -> _Row:
     """一份譜，或整場的一首"""
     is_whole = bool(found.folder)
     if not item.scores:
         title = item.title if is_whole else item.title or phrase("library.score")
         tail = phrase(f"concerts.{item.gone.value}.gone") if item.gone else phrase("export.missing")
         return _Row(title, tail=tail, is_able=False, is_inside=bool(found.places))
+    if not is_able(item, is_lending):
+        return _Row(item.title, tail=phrase("loans.closed"), is_able=False)
     written_ones = [score for score in item.scores if score in outcome.written]
     left = [score for score in item.scores if score in outcome.left and score not in outcome.written]
     is_done = len(written_ones) == len(item.scores)
@@ -199,8 +209,21 @@ def _row_of(item: ExportItem, found: ExportList, is_ticked: bool, names: Mapping
     warnings = [next(iter(whys.values())) if len(whys) == 1 else _left_words(left, item, outcome) if whys else "", _same_words(renamed)]
     if item.missing:
         warnings.append(phrase("export.missing.these", names=tuple(map(_voice_words, dict.fromkeys(item.missing)))))
-    about = beside(phrase("export.count", count=len(item.scores)), os.sep.join((*_shared_folders(item.scores), "")))
+    before = before_words(item.loan) if is_lending else ""
+    about = beside(phrase("export.count", count=len(item.scores)), before, os.sep.join((*_shared_folders(item.scores), "")))
     return _Row(item.title, is_ticked, about, beside(*warnings), tail, bool(left))
+
+
+def before_words(loan: LoanNote) -> Words:
+    """要不要先問過別人看的：備註，與以前借給過誰"""
+    if not loan.loans:
+        return beside(*loan.notes)
+    last, count = loan.loans[0].borrower, len(loan.loans)
+    if not last:
+        words = phrase("loans.before.count", count=count)
+    else:
+        words = phrase("loans.before.several", count=count, name=last) if count > 1 else phrase("loans.before.once", name=last)
+    return beside(*loan.notes, words)
 
 
 def _same_words(renamed: Sequence[str]) -> Words:

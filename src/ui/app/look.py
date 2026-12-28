@@ -157,6 +157,8 @@ STAGE_FIELD_HEIGHT = 30
 # 匯出：第二排（匯出到哪裡）多高、路徑最多寫多寬
 TARGET_ROW = 48
 PATH_WIDTH = 320
+# 匯出時「借給」的欄位多寬，放不下時最窄縮到多少；左邊的備註最少看得到這麼寬
+BORROWER_WIDTH, BORROWER_LEAST, LOAN_NOTE_LEAST = 190, 110, 90
 # 清單上的垃圾桶：邊長
 TRASH = 26
 # 檔案拖進來時蓋上的框，圓角多大

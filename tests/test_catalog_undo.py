@@ -42,7 +42,7 @@ from core.piece_info import InfoField
 from core.preset_sheets import PRESET_SHEETS
 from core.score_turns import TURN_LEFT, TURN_RIGHT
 from services.catalog_core import CatalogCore
-from services.loan_actions import Handover
+from services.handover import Handover
 from services.old_library import Found
 from services.watch import Watch
 from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, add_places, read_as_one

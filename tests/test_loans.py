@@ -17,7 +17,7 @@ from core.loans import BadLoan, EditionNotForLoan, given_from
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.file_service import FileService
-from services.loan_actions import Handover
+from services.handover import Handover
 from tests.catalog_core_case import CoreTestCase, add_places
 from tests.failing_writes import FailingWrites
 
@@ -252,11 +252,11 @@ class TestHandover(LoanCase):
         handover = Handover(self.core)
         score, flute = self.given(*self.parts(self.sole))
         files.block(os.path.join(self.catalog, "catalog.json"))
-        with self.assertRaises(OSError):
-            handover.give("甲團", [score])
+        self.assertFalse(handover.give("甲團", [score]))
+        self.assertIsInstance(handover.error, OSError)
         self.assertEqual(handover.owed, ("甲團",))
         files.unblock()
-        handover.give("乙團", [flute])
+        self.assertTrue(handover.give("乙團", [flute]))
         self.assertEqual((sorted(each[1] for each in self.loans(self.sole)), handover.owed), (["乙團", "甲團"], ()))
         self.assertEqual(len(self.open(FileService()).view.rows[SHEET_LOANS]), 2)
 

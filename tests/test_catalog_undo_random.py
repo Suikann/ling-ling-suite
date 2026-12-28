@@ -37,7 +37,7 @@ from core.piece_info import InfoField
 from core.preset_sheets import PRESET_SHEETS
 from core.score_turns import TURN_LEFT, TURN_RIGHT
 from services.catalog_core import CatalogCore
-from services.loan_actions import Handover
+from services.handover import Handover
 from services.pdf_service import turned_pdf
 from tests.catalog_core_case import CoreTestCase, add_places
 from tests.failing_writes import FailingWrites

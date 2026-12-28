@@ -65,7 +65,7 @@ from services.catalog_core import CatalogCore, Choosing
 from services.catalog_sending import QUIET_SECONDS
 from services.catalog_service import CatalogService
 from services.google_link import Remote
-from services.loan_actions import Handover
+from services.handover import Handover
 from services.old_library import Found
 from services.pdf_service import turned_pdf
 from services.score_actions import ScoreNotHere
@@ -733,7 +733,10 @@ class Computer:
 
     def _edition(self) -> Tuple[str, str]:
         """隨便一首的隨便一個版本；各做各的時候只有自己匯入的"""
-        found = [(row["piece_id"], row_id) for row_id, row in self.rows[SHEET_EDITIONS].items() if self.shares or row["piece_id"] in self._own_pieces]
+        found = [
+            (row["piece_id"], row_id) for row_id, row in self.rows[SHEET_EDITIONS].items()
+            if self.shares or row["piece_id"] in self._own_pieces
+        ]
         return self._chance.choice(found) if found else ("", "")
 
     def set_not_for_loan(self, _step: int) -> None:

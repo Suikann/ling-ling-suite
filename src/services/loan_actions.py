@@ -1,17 +1,14 @@
 # -*- coding: utf-8 -*-
 """
-譜庫核心的外借：標不可外借、記一筆借給誰、刪掉記錯的，與匯出時順便記的；CatalogCore 的一部分，分開放才看得完
+譜庫核心的外借：標不可外借、記一筆借給誰、刪掉記錯的，與匯出時順便記的（services/handover.py）；CatalogCore 的一部分，分開放才看得完
 
 規則在 core/loans.py，看的是 CatalogView.loans、PieceEntry.lendable 與 PieceView.not_for_loan。每一種都復原得回來，回到那一首的曲目資訊。
 
 使用範例：
     core.set_not_for_loan(piece.id, piece.edition_id, True)
     loan_id = core.lend(piece.id, piece.edition_id, "某某高中國樂社", "2025-09-03")
-    handover = Handover(core)                      # 一次匯出一個
-    handover.give("某某高中國樂社", written)        # 寫好的記成外借；沒寫完、接著寫的加在同一筆
 """
-import threading
-from typing import TYPE_CHECKING, Dict, List, Mapping, Sequence, Tuple
+from typing import TYPE_CHECKING, Dict, Mapping, Sequence
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_LOANS
 from core.catalog_steps import Area, Spot
@@ -53,37 +50,3 @@ class LoanActions:
         """一個版本的曲目資訊；曲目已經不在的只說是哪一頁"""
         found = self._state.rows[SHEET_EDITIONS].get(edition_id, {}).get("piece_id", piece_id)
         return Spot(Area.INFO, found, edition_id=self._told_edition(edition_id)) if found else Spot()
-
-
-class Handover:
-    """一次匯出給出去的：寫好的記成外借。沒寫完、接著寫的加在同一筆；沒記成的留著，下次一起記"""
-
-    def __init__(self, core: "CatalogCore"):
-        """
-        Args:
-            core: 從哪個譜庫匯出的
-        """
-        self._core = core
-        self._lock = threading.Lock()  # 寫檔的在背景，再試一次的在畫面那一條
-        self._loans: Dict[str, Dict[str, GivenLoan]] = {}  # 借給誰 → 版本 → 記下的那一筆
-        self._owed: Dict[str, List[Given]] = {}            # 借給誰 → 給出去了、還沒記下的
-
-    @property
-    def owed(self) -> Tuple[str, ...]:
-        """還沒記成的是借給誰的"""
-        return tuple(self._owed)
-
-    def give(self, borrower: str = "", given: Sequence[Given] = ()) -> None:
-        """記下寫好的這幾份，連同之前沒記成的；沒有填借給誰的不記
-
-        Raises:
-            CatalogReadOnly: 這次不能改譜庫；都還留著
-            OSError: 寫不進這台電腦；都還留著
-        """
-        with self._lock:
-            borrower = borrower.strip()
-            if borrower and given:
-                self._owed.setdefault(borrower, []).extend(given)
-            for each in tuple(self._owed):
-                self._loans[each] = self._core.record_given(each, self._owed[each], self._loans.get(each, {}))
-                del self._owed[each]

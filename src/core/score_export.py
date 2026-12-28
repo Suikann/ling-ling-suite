@@ -25,6 +25,7 @@ from core.catalog_rows import as_model, models_of
 from core.catalog_view import CatalogView, EditionEntry, MovementEntry, PieceView, VoiceEntry
 from core.concert_view import ConcertView, Gone, ProgramRow
 from core.filename import numbered, portable_name
+from core.loan_view import LoanEntry
 from core.locale import t_in
 from core.paths import name_key
 
@@ -55,6 +56,20 @@ class ExportScore:
 
 
 @dataclass(frozen=True)
+class LoanNote:
+    """一個版本能不能借給別團、要不要先問過別人，看的是這些
+
+    Attributes:
+        closed: 不可外借
+        notes: 曲目的備註與版本的備註，沒寫的不在裡面
+        loans: 借出過的，新的在前
+    """
+    closed: bool = False
+    notes: Tuple[str, ...] = ()
+    loans: Tuple[LoanEntry, ...] = ()
+
+
+@dataclass(frozen=True)
 class ExportItem:
     """清單的一列：一首的一份譜，或整場的一首
 
@@ -65,6 +80,7 @@ class ExportItem:
         missing: 缺譜的聲部；總譜是空字串
         place: 一首的，在哪個樂章（編號）；整首的是空字串
         gone: 整場的，演的曲目、樂章或版本已經從譜庫刪掉；都在時為 None
+        loan: 整場的，這一首借不借得出去
     """
     key: str
     title: str
@@ -72,6 +88,7 @@ class ExportItem:
     missing: Tuple[str, ...] = ()
     place: str = ""
     gone: Optional[Gone] = None
+    loan: LoanNote = LoanNote()
 
 
 @dataclass(frozen=True)
@@ -84,12 +101,14 @@ class ExportList:
         places: 一首有好幾個樂章時，依順序的每一個；整首也有自己的樂器表時最前面多一個編號空白的
         folder: 整場的資料夾叫什麼；一首的是空字串
         edition: 一首有好幾個版本時是哪一個；只有一個的、整場的為 None
+        loan: 一首的，這個版本借不借得出去；整場的為 None，看每一列的
     """
     title: str
     items: Tuple[ExportItem, ...]
     places: Tuple[MovementEntry, ...] = ()
     folder: str = ""
     edition: Optional[EditionEntry] = None
+    loan: Optional[LoanNote] = None
 
 
 def still_to_write(item: ExportItem, done: Collection[ExportScore]) -> Tuple[ExportScore, ...]:
@@ -126,6 +145,7 @@ def piece_export(view: CatalogView, piece_id: str, edition_id: str = "") -> Opti
     edition = next((each for each in piece.all_editions if each.id == piece.edition_id), None)
     return ExportList(
         piece.title, tuple(items), piece.places if len(piece.places) > 1 else (), edition=edition if piece.editions > 1 else None,
+        loan=_loan_note(view, piece),
     )
 
 
@@ -165,7 +185,13 @@ def _concert_item(view: CatalogView, rows: Sequence[ProgramRow], above: Folders)
         used = [voice for voice in _voices(place) if voice.part_id not in unused]
         scores += [_score(view, voice, names, folders) for voice in used if voice.has_score]
         missing += [voice.name for voice in used if voice.missing]
-    return ExportItem(row.id, row.full_title, tuple(scores), tuple(missing))
+    return ExportItem(row.id, row.full_title, tuple(scores), tuple(missing), loan=_loan_note(view, piece))
+
+
+def _loan_note(view: CatalogView, piece: PieceView) -> LoanNote:
+    """打開的這個版本借不借得出去"""
+    notes = (view.rows[SHEET_PIECES][piece.id]["notes"], view.rows[SHEET_EDITIONS].get(piece.edition_id, {}).get("notes", ""))
+    return LoanNote(piece.not_for_loan, tuple(note.strip() for note in notes if note.strip()), view.loans.of(piece.edition_id))
 
 
 def _unused(view: CatalogView, performance_id: str) -> Set[str]:

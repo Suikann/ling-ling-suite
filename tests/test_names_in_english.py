@@ -20,7 +20,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QLineEdit, QWidget
 
 from core.catalog_constants import (
-    SHEET_EDITIONS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+    SHEET_EDITIONS, SHEET_LOANS_PAGE, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PARTS_PAGE, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
 from core.catalog_drive_names import drive_names
 from core.catalog_import import PieceImport, VoiceImport
@@ -28,10 +28,12 @@ from core.catalog_scores import score_place, wanted_scores
 from core.catalog_view import CatalogView
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.instrument_table import KNOWN_INSTRUMENTS
+from core.loans import given_from
 from core.locale import written
 from core.models import Headcount
 from core.publish_contents import PublishState
 from core.score_export import concert_export
+from services.handover import Handover
 from tests.catalog_core_case import read_as_one
 from tests.synthetic_pdfs import numbered_pdf
 from tests.test_elsewhere_window import ElsewhereWindowTestCase
@@ -281,6 +283,24 @@ class TestEnglishEverywhere(ElsewhereWindowTestCase):
         core.set_voice_language(LOCALE_ZH_TW)
         self.assertEqual([entry.state for entry in core.view.concerts.concert(concert).rows], [PublishState.SENT])
         self.assertEqual([part["name"] for part in huaxia.tables["piece_parts"]], names)
+
+    def test_what_is_lent(self):
+        """曲目資訊的「外借」、匯出時填借給誰、匯出時順便記的，與試算表的外借頁"""
+        window, core = self.window, self.core
+        core.add_voice(self.opened, "", "大阮")
+        edition = core.view.piece(self.opened).edition_id
+        core.lend(self.opened, edition, "校友團", "2025-09-03", "Bangdi")
+        parts = [voice.part_id for voice in core.view.piece(self.opened).voices if voice.has_score]
+        self.assertTrue(Handover(core).give("甲團", list(given_from(core.view, parts).values())))
+        window._catalog.open_piece(self.opened)
+        self.click(window, "曲目資訊")
+        self.look_at("外借", "校友團", "甲團", f"{len(parts)} 份")
+        self.click(window, "完成")
+        window._catalog._voices.pick(parts[1])
+        self.click(window, "匯出")
+        self.look_at("匯出時的借給誰", "借過 2 次，上次甲團", "Daruan")
+        self.pass_time(70)
+        self.assert_english([str(cell) for row in self.sheets.rows(SHEET_LOANS_PAGE) for cell in row], "試算表的外借頁")
 
     def test_a_name_changed_elsewhere(self):
         """別處改的：聲部原本叫什麼、現在叫什麼"""

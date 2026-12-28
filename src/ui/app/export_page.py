@@ -5,7 +5,8 @@
 看資料夾、寫檔都在背景（CatalogCore.exporter）。換到別頁照樣寫，上方說寫到第幾份；全部寫好在下方說一聲，附「打開資料夾」。有沒寫好的留在
 這一頁：清單寫出哪幾份好了、哪幾份沒有，按鈕接著匯出剩下的。人按下去之後譜庫怎麼改，寫出來的都是那時看到的。
 
-第二排的右邊空著，是借給誰的（外借）。
+第二排的右邊是借給誰（ui/app/borrower_bar.py）：填了的，寫好的那幾份在寫檔的那一條記成外借（services/handover.py），停下來、寫到一半沒有
+空間、關視窗都只記真的寫出去的。整場的填了之後，不可外借的那幾首就勾不了。
 
 使用範例：
     page = ExportPage(catalogs, window, picker, opener)
@@ -22,6 +23,8 @@ from PySide6.QtWidgets import QWidget
 
 from core.catalog_view import CatalogView
 from core.constants import CLOSE_WAIT_SECONDS
+from core.disk_words import why_not_stored
+from core.loans import given_from
 from core.locale import Phrase, phrase
 from core.score_export import (
     ExportItem, ExportList, ExportScore, Folders, all_gone, concert_export, free_names, piece_export, still_to_write,
@@ -29,8 +32,10 @@ from core.score_export import (
 from services.catalogs import Catalogs
 from services.exporter import ExportReport, FolderProblem, NamesChanged, NotWritten, Written
 from services.external_opener import ExternalOpener
+from services.handover import Handover
 from ui.app import look
-from ui.app.export_list import ExportRows, Outcome, failure_words
+from ui.app.borrower_bar import BorrowerBar
+from ui.app.export_list import ExportRows, Outcome, failure_words, is_able
 from ui.app.file_picker import FilePicker
 from ui.app.messages import Notice
 from ui.app.place_menus import edition_words
@@ -41,8 +46,8 @@ from ui.background_task import BackgroundTask
 if TYPE_CHECKING:
     from ui.app.window import AppWindow
 
-# 上方提示的鍵：在別頁時說寫到第幾份，沒有寫好的，匯出到一半要關視窗
-_ASIDE, _FAILED, _CLOSING = "export.aside", "export.failed", "export.closing"
+# 上方提示的鍵：在別頁時說寫到第幾份，沒有寫好的，匯出到一半要關視窗，沒有記下借給誰
+_ASIDE, _FAILED, _CLOSING, _OWED = "export.aside", "export.failed", "export.closing", "export.owed"
 # 寫的時候最多多久重寫一次清單（毫秒）
 _REWRITE_EVERY = 100
 
@@ -74,6 +79,9 @@ class ExportPage(QWidget):
         self._view: Optional[CatalogView] = None       # 清單是照哪一份檢視寫的
         self._list: Optional[ExportList] = None        # 清單現在寫的；沒有打開時為 None
         self._ticked: Set[str] = set()                 # 勾了哪幾列（ExportItem 的 key）
+        self._put_aside: Set[str] = set()              # 填了借給誰才拿掉的；不借了就勾回來
+        self._handover: Optional[Handover] = None      # 這一次匯出給出去的
+        self._owing: List[Handover] = []               # 沒有記成的
         self._folder = ""                              # 匯出到哪裡；還沒選時是空字串，下次匯出沿用
         self._there: Dict[Folders, List[str]] = {}     # 看過的資料夾：每一層裡有什麼
         self._names: Mapping[ExportScore, str] = {}    # 畫面寫的：每一份會存成什麼名稱；正在寫的時候不動
@@ -97,7 +105,11 @@ class ExportPage(QWidget):
         self._choose_button = PushButton(phrase("export.choose"), self._change_folder)
         self._rows = ExportRows()
         self._rows.checked.connect(self._check)
-        target = panel("base", row(Text(phrase("export.to"), "muted"), self._where, self._choose_button, None, margin=look.PAD))
+        self._borrower = BorrowerBar(lambda: catalogs.core.view.loans.borrowers)
+        self._borrower.changed.connect(self._lend)
+        line = row(Text(phrase("export.to"), "muted"), self._where, self._choose_button, self._borrower, margin=look.PAD)
+        line.setStretch(3, 1)
+        target = panel("base", line)
         target.setFixedHeight(look.TARGET_ROW)
         body = column(0, (0, look.GAP, 0, 0))
         body.addWidget(self._rows)
@@ -146,8 +158,8 @@ class ExportPage(QWidget):
         if found is None:
             return False
         self.reset()
-        self._what, self._view, self._list = what, view, found
-        able = _able(found)
+        self._what, self._view, self._list, self._handover = what, view, found, Handover(self._catalogs.core)
+        able = self._able()
         self._ticked = able if part_id is None else able & {part_id}
         self._write()
         self._look(is_opening=True)
@@ -157,8 +169,9 @@ class ExportPage(QWidget):
 
     def reset(self):
         """在匯出的那一件不留了；選過的資料夾下次還是它"""
-        self._list, self._view, self._ticked = None, None, set()
+        self._list, self._view, self._ticked, self._put_aside, self._handover = None, None, set(), set(), None
         self._there, self._names, self._written, self._report, self._problem = {}, {}, {}, None, None
+        self._borrower.clear()
         for key in (_ASIDE, _FAILED):
             self._window.set_notice(key, None)
 
@@ -182,7 +195,7 @@ class ExportPage(QWidget):
                 self.left.emit()
         elif found != self._list:
             self._list = found
-            self._ticked &= _able(found)
+            self._drop_unable()
             self._write()
             self._look()
 
@@ -223,7 +236,8 @@ class ExportPage(QWidget):
         self._choose_button.set_words(phrase("export.change" if self._folder else "export.choose"))
         self._choose_button.setEnabled(not self.is_busy)
         outcome = Outcome(self._written, self._left(), report.failed if report else {})
-        self._rows.show_list(self._list, self._ticked, self._names, outcome)
+        self._borrower.show_note(self._list.loan, self.is_busy)
+        self._rows.show_list(self._list, self._ticked, self._names, outcome, self._is_lending)
 
     def _left(self) -> List[ExportScore]:
         """上一次沒有寫好的；人自己停下來的只算寫不出去的"""
@@ -233,16 +247,63 @@ class ExportPage(QWidget):
         return list(report.failed) if report.is_stopped else [score for score in self._wanted if score not in report.written]
 
     def _seen(self) -> Seen:
-        """人看到的：有哪些、勾了什麼、會存成什麼名稱、匯出到哪裡"""
+        """人看到的：有哪些、勾了什麼、會存成什麼名稱、匯出到哪裡、借給誰"""
         def now():
             """現在的；譜庫可能剛改、畫面還沒重寫"""
-            return self._what(self._catalogs.core.view), frozenset(self._ticked), self._shown(), self._folder
+            return self._what(self._catalogs.core.view), frozenset(self._ticked), self._shown(), self._folder, self._borrower.borrower
 
         def changed(_now):
             """換過了：寫上現在的，看過再按"""
             self._window.say(phrase("export.changed"))
             self.refresh()
-        return Seen((self._list, frozenset(self._ticked), self._shown(), self._folder), now, changed)
+        return Seen((self._list, frozenset(self._ticked), self._shown(), self._folder, self._borrower.borrower), now, changed)
+
+    # --- 借給誰 ---
+
+    @property
+    def _is_lending(self) -> bool:
+        """填了借給誰"""
+        return bool(self._borrower.borrower)
+
+    def _able(self) -> Set[str]:
+        """現在勾得了的每一列（key）"""
+        return {item.key for item in self._list.items if is_able(item, self._is_lending)}
+
+    def _lend(self):
+        """改了借給誰"""
+        if self._list is not None and not self.is_busy:
+            self._drop_unable()
+            self._write()
+
+    def _drop_unable(self):
+        """勾不了的拿掉；只因為要借給別團才勾不了的先記著，不借了就勾回來"""
+        able = self._able()
+        if self._is_lending:
+            self._put_aside |= {item.key for item in self._list.items if item.scores} & self._ticked - able
+        else:
+            self._ticked |= self._put_aside
+            self._put_aside = set()
+        self._ticked &= able
+
+    def _tell_owed(self):
+        """寫好了、卻沒有記下借給誰的：在上方說原因，再記一次"""
+        self._owing = [each for each in self._owing if each.owed]
+        if not self._owing:
+            self._window.set_notice(_OWED, None)
+            return
+        error, owed = self._owing[-1].error, dict.fromkeys(name for each in self._owing for name in each.owed)
+        names = tuple(phrase("elsewhere.text", text=name) for name in owed)
+        self._window.set_notice(_OWED, Notice(
+            phrase("loans.not_recorded", names=names, why=why_not_stored(error) if isinstance(error, OSError) else str(error)),
+            ((phrase("loans.record_again"), self._record_again),), urgent=True,
+        ))
+
+    def _record_again(self):
+        """按了「再記一次」"""
+        names = [name for each in self._owing for name in each.owed]
+        if all([each.give() for each in self._owing]):
+            self._window.say(phrase("loans.added", name=names[0]))
+        self._tell_owed()
 
     # --- 勾選與資料夾 ---
 
@@ -273,6 +334,7 @@ class ExportPage(QWidget):
         """已經寫好的都不算，連同勾回來"""
         self._ticked |= {item.key for item in self._done_items()}
         self._written, self._report = {}, None
+        self._drop_unable()
 
     def _done_items(self) -> List[ExportItem]:
         """每一份都寫好了的那幾列"""
@@ -353,9 +415,24 @@ class ExportPage(QWidget):
         before, earlier = (self._wanted, self._report), dict(self._written)
         self._stop_looking()
         self._wanted, self._count, self._report, self._problem = wanted, 0, None, None
-        task = self._writing = BackgroundTask(
-            lambda should_stop, report: exporter.write(folder, wanted, shown, should_stop, report, earlier), self,
-        )
+        borrower, handover = self._borrower.borrower, self._handover
+        given = given_from(self._view, [score.part_id for score in (*earlier, *wanted)])
+
+        def write(should_stop: Callable[[], bool], tell: Callable[[Written], None]) -> ExportReport:
+            """寫檔；寫好的不管怎麼停下來都記成外借，連同視窗關了的"""
+            written: List[ExportScore] = []
+
+            def told(one: Written):
+                """寫好了一份"""
+                written.append(one.score)
+                tell(one)
+            try:
+                return exporter.write(folder, wanted, shown, should_stop, told, earlier)
+            finally:
+                handover.give(borrower, *(
+                    [given[score.part_id] for score in scores if score.part_id in given] for scores in (written, earlier)
+                ))
+        task = self._writing = BackgroundTask(write, self)
         task.progressed.connect(self._take)
         task.finished.connect(lambda report: self._settle(report, shown))
         task.failed.connect(lambda _message: self._give_up(task.error, before))
@@ -377,6 +454,9 @@ class ExportPage(QWidget):
         """寫完了，或沒有寫成；回傳人選了「做完再關」"""
         self._writing.deleteLater()
         closing, self._writing, self._closing = self._closing, None, _Closing.NO
+        if self._handover.owed and self._handover not in self._owing:
+            self._owing.append(self._handover)
+        self._tell_owed()
         self._later.stop()
         for key in (_CLOSING, _ASIDE):
             self._window.set_notice(key, None)
@@ -399,7 +479,11 @@ class ExportPage(QWidget):
         self._ticked -= {item.key for item in self._done_items()}
         if report.is_stopped:
             count = len(self._written)
-            self._window.say(phrase("export.stopped", count=count) if count else phrase("export.stopped.none"))
+            self._window.say(beside(
+                phrase("export.stopped", count=count) if count else phrase("export.stopped.none"), self._recorded_words(report),
+            ))
+        elif self._recorded_words(report):
+            self._window.say(self._recorded_words(report))
         self._write()
         self._tell()
         self.refresh()
@@ -427,13 +511,21 @@ class ExportPage(QWidget):
     def _finish(self, report: ExportReport, shown: Mapping[ExportScore, str]):
         """都寫好了：說資料夾裡一共幾份，連同之前寫好、這次接著寫的；寫的那一刻又有同名的，說實際存成什麼"""
         others = [name for score, name in report.written.items() if name != shown[score]]
-        words = beside(phrase("export.done", count=len(self._written)), phrase("export.done.other", name=others[0]) if others else "")
+        words = beside(
+            phrase("export.done", count=len(self._written)), self._recorded_words(report),
+            phrase("export.done.other", name=others[0]) if others else "",
+        )
         self._untold = words, os.path.join(self._folder, self._list.folder) if self._list.folder else self._folder
         is_here = self.isVisible()
         self.reset()
         if is_here:
             self.left.emit()
         self.tell_done()
+
+    def _recorded_words(self, report: ExportReport) -> Words:
+        """順便記了借給誰；自己用的、這次一份都沒寫、沒記成的不說"""
+        is_told = self._is_lending and report.written and not self._handover.owed
+        return phrase("loans.added", name=self._borrower.borrower) if is_told else ""
 
     def tell_done(self):
         """在下方說寫好了，附「打開資料夾」；正說著的那句附著「復原」時等它說完，由主視窗再叫一次"""
@@ -532,8 +624,5 @@ class ExportPage(QWidget):
             task.cancel()
             task.abandon()
             task.wait(CLOSE_WAIT_SECONDS)
-
-
-def _able(found: ExportList) -> Set[str]:
-    """勾得了的每一列（key）"""
-    return {item.key for item in found.items if item.scores}
+        for each in dict.fromkeys(filter(None, (*self._owing, self._handover))):  # 沒有記成的最後再試一次
+            each.give()
