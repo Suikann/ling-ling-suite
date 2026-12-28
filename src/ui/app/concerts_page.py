@@ -458,15 +458,18 @@ class ConcertsPage(QWidget):
 
     def show_publishing(self):
         """背後讀好了、發好一首、停下來了；發完了就回到曲目單"""
-        is_open = self._aside is _Aside.PUBLISH
-        if is_open and self._was_running and self._desk.run is None and not any(
+        is_done = self._aside is _Aside.PUBLISH and self._was_running and self._desk.run is None and not any(
             each.concert_id == self._concert_id for each in self._desk.unfinished
-        ):
+        )
+        is_here = is_done and self._publish.isAncestorOf(QApplication.focusWidget())
+        if is_done:
             self._aside = None
         self._was_running = self._desk.run is not None and self._desk.run.concert_id == self._concert_id
         concert = self._concert()
         if concert is not None:
             self._write_right(concert, concert.is_past(self._core.today))
+        if is_here:  # 不然焦點落到指揮那一欄，接著打的字會改到它
+            self.focus_program()
 
     def _look_signed_in(self):
         """登入華夏好了：開著的發譜頁接著看"""

@@ -124,6 +124,7 @@ class TestSending(PublishWindowCase):
         self.assertIn("「夏季公演 臺北場」發好 4 首", self.words_on(window))
         self.assertEqual(self.program(window), ["已發"] * 4)
         self.assertTrue(self.button(window, "開這首的譜").isVisible())  # 發完回到曲目單
+        self.assertEqual(self.app.focusWidget().accessibleName(), "曲目單")
 
     def test_only_what_changed_is_ticked_and_the_voices_are_named(self):
         window = self.open_page()
