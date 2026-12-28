@@ -55,7 +55,7 @@ class AccountCard(Card):
         account = self._huaxia.account
         state, action = (
             (phrase("distribute.login.waiting"), phrase("google.cancel")) if self._huaxia.waiting else
-            (phrase("huaxia.signed_in", name=account.name), phrase("huaxia.sign_out")) if account.is_known else
+            (phrase("huaxia.signed_in", name=account.name), phrase("google.sign_out")) if account.is_known else
             (phrase("huaxia.signed_out"), phrase("distribute.login"))
         )
         self._there.set_words(state)

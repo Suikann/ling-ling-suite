@@ -45,6 +45,7 @@
 | `piece_folder_items` | `folder_id`、`piece_id`、`sort` | 讀這個資料夾裡有哪些曲目。放進去與換先後都是 `POST`，`on_conflict=folder_id,piece_id`、`Prefer: resolution=merge-duplicates`；`sort` 是演出順序，從 1 起算。只動泠靈發的曲目，人另外放進去的不動 |
 
 - 用到的權限是 `pfolder_read`、`pfitem_read`（社內成員）與 `pfolder_write`、`pfitem_write`（幹部）。
+- 掛公演行程照常經發譜函式的 `attach_events`。換了行程、或只有行程要補時，對已經在 HuaXia 上、還沒掛著的每一首各呼叫一次，只帶 `version`、`piece_id`、`attach_events`；已經掛過、結束了的場次以 `id` 讀 `events`。從舊的行程拿掉由幹部在網頁上做。
 - 新建的曲目 `pieces.id` 同樣由泠靈的編號算出來；發譜前以 `GET /rest/v1/pieces?id=in.(...)` 看在不在，封存的也算。
 - 排了幾個人：讀 `part_assignments` 的 `id`、`part_id`、`user_id`、`ringer_id`、`guest_name`，只數有幾個人，名字不寫進任何檔案。
 

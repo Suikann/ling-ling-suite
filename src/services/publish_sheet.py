@@ -109,6 +109,9 @@ class SheetMaker:
             return None
         rows = tuple(self.row(contents, there) for contents in map(concerts.to_publish, concert.ids) if contents is not None)
         remembered, places = event_of(self._core, concert_id), places_of(self._core, concert)
+        if there is not None:  # 別人在華夏上刪掉的沒有位置
+            gone = {row_id for row_id, piece in there.pieces.items() if not piece.exists}
+            places = ["" if row_id in gone else piece_id for row_id, piece_id in zip(concert.ids, places)]
         events = _nearest(there.events if there else (), concert.entry.day, remembered)
         same_day = next((event.id for event in events if _day(event) == concert.entry.day), "")
         return PublishSheet(
@@ -125,7 +128,9 @@ class SheetMaker:
             there: 剛讀到的華夏；還沒讀過時為 None，看不出人數有沒有不同
         """
         performance_id = contents.performance_id
-        last = last_published(self._core, performance_id)
+        last, piece = last_published(self._core, performance_id), there.pieces.get(performance_id) if there else None
+        if piece is not None and not piece.exists:
+            last = None  # 別人在華夏上刪掉了：再發就是整首重來
         row = SheetRow(
             performance_id, contents.title, difference(contents, last), len(contents.copies), tuple(contents.lacking),
         )
@@ -145,7 +150,6 @@ class SheetMaker:
                 row, problem=Problem.TOO_LARGE, names=tuple(name for name, _part_id in large),
                 place=self._place(performance_id, large[0][1]),
             )
-        piece = there.pieces.get(performance_id) if there else None
         if piece is None or not piece.exists:
             return row
         plan = plan_piece(contents, "", piece, self._core.huaxia_parts(performance_id), last, {})

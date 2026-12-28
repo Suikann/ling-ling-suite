@@ -82,6 +82,7 @@
 | 存檔對話框：沒打副檔名時補上，補上後的檔名已有檔案時先確認取代 | `ui/widgets.py` 的 `ask_save_path` |
 | 新視窗用的是哪一個譜庫、登入 Google、有哪些譜庫可以用、換一個、開新的 | `services/catalogs.py` 的 `Catalogs`；選了哪一個只由它寫進偏好設定（舊視窗在譜庫設定另外寫同一組鍵）（見 [catalog-core.md](catalog-core.md) 的用哪一個譜庫） |
 | 新視窗登入 Google：等瀏覽器、取消、沒登入成的原因、登出 | `ui/app/sign_in.py` 的 `SignIn`，全視窗一份：設定、最左欄的狀態、換譜庫那一頁與上方的提示都從它登入，登入好了接著做什麼由主視窗聽 `done` |
+| 新視窗登入華夏：等瀏覽器、取消、沒登入成的原因、登出 | `ui/app/huaxia_sign_in.py` 的 `HuaXiaSignIn`，全視窗一份：設定與發譜頁都從它登入，原因（`why`）由從哪裡登入的那一頁寫；登入好了接著做什麼給 `start(then)`，只算那一次。為什麼不能在華夏上做、一首差在哪裡，怎麼說都在 `ui/app/huaxia_words.py` |
 | 新視窗最左欄的狀態寫什麼、按了給什麼按鈕 | `ui/app/status_panel.py` 的 `_FACES`、`_words` 與 `StatusPanel`，照 `Catalogs.status`；加一種狀態時在 `core/catalog_status.py` 的 `StatusKind` 加一項，這裡補上它的字 |
 | 計時與背景工作（譜庫核心用的） | `services/jobs.py` 的 `Jobs`：核心與它用的服務不自己開執行緒、不直接問時間或睡；畫面要等一件事做完的仍用 `ui/background_task.py` |
 | 譜庫目錄少了工作表或欄、人在程式用的工作表右邊加了欄 | `core/catalog_columns.py` 的 `lacking_columns` 與 `room_for_columns`（見 [catalog-core.md](catalog-core.md) 的少了工作表或欄） |

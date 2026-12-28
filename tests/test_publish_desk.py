@@ -395,7 +395,9 @@ class TestWhatOthersDid(PublishDeskCase):
 
     def test_a_piece_deleted_on_huaxia_is_made_again(self):
         self.huaxia.remove_piece(self.piece)
-        self.publish(self.concert_id, self.first)
+        self.assertTrue(self.look().is_due)
+        self.assertTrue(self.desk.sheet(self.concert_id).is_placed)  # 沒有的不算沒排好
+        self.publish(self.concert_id)
         self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "6-8", 1)]])
         self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "茉莉花"])
 
@@ -530,6 +532,21 @@ class TestInterrupted(PublishDeskCase):
         self.jobs.finish()
         self.assertEqual(self.states(self.concert_id)[0], PublishState.SENT)
         self.assertEqual(len(self.desk.unfinished[0].left), 2)
+
+    def test_what_is_taken_off_after_pressing_send_does_not_go_out(self):
+        """還沒輪到就從曲目單、從譜庫刪掉的：發了的話沒有地方記它在華夏上，再也收不回來"""
+        rows = self.rows(self.concert_id)
+        self.desk.start(self.concert_id, rows)
+        self.jobs.step()
+        self.jobs.step()  # 第一首
+        self.core.remove_from_program(rows[1:2])
+        self.core.remove_piece(self.tiger)
+        self.jobs.step()
+        self.assertEqual((len(self.desk.run.done), len(self.desk.run.ids)), (1, 2))
+        self.jobs.finish()
+        self.assertEqual([row["title"] for row in self.huaxia.tables["pieces"]], ["望春風"])
+        ended = self.desk.take_ended()
+        self.assertEqual((ended.count, ended.trouble, ended.failures, self.desk.unfinished), (1, None, (), ()))
 
     def test_what_never_reached_huaxia_can_be_taken_off_again(self):
         self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish")
@@ -737,7 +754,16 @@ class TestTwoComputers(GoogleCoreTestCase):
                     self.jobs.finish()
                 self.jobs.advance(60)
                 self.assertIn(self.row, self.here.view.concerts.concert(self.concert_id).ids)
-                self.assertTrue(self.here.elsewhere.to_choose or self.other.elsewhere.to_choose)
+                asked = next(core for core in (self.here, self.other) if core.elsewhere.to_choose)
+                item, = asked.elsewhere.to_choose
+                concert = asked.view.concerts.concert(self.concert_id)
+                keeping = 0 if concert and self.row in concert.ids else 1  # 第 0 個是留著這台的
+                with self.assertRaises(OnHuaXia) as refused:  # 刪掉的那一邊不能選，要先收回
+                    asked.choose(item, 1 - keeping)
+                self.assertEqual(refused.exception.concerts, ["夏季公演 臺北場"])
+                asked.choose(item, keeping)
+                self.sync()
+                self.assertEqual([self.row in core.view.concerts.concert(self.concert_id).ids for core in (self.here, self.other)], [True] * 2)
 
     def test_without_google_the_log_waits_on_this_computer(self):
         self.google.fail_next(CatalogErrorKind.OFFLINE, times=100)

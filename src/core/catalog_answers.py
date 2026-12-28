@@ -20,12 +20,14 @@ from dataclasses import replace
 from typing import Collection, Dict, NamedTuple, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Conflict, Place, is_same_at
+from core.catalog_constants import SHEET_CONCERTS, SHEET_PERFORMANCES
 from core.catalog_item_credits import as_chosen, in_one_item
 from core.catalog_merge import merged, ordering
 from core.catalog_owners import OWNED_SHEETS, owner_columns, owners_of
 from core.catalog_rows import Row, Rows
 from core.catalog_steps import Answer
 from core.catalog_trees import homes_of
+from core.on_huaxia import OnHuaXia
 
 
 class Chosen(NamedTuple):
@@ -81,6 +83,28 @@ def rejoined(conflicts: Sequence[Conflict], rows: Rows, base: Rows) -> Tuple[Tup
                 base = _with_theirs(each, base, set())
         conflicts = tuple(whole if each == group[0] else each for each in conflicts if each == group[0] or each not in group)
     return tuple(conflicts), base
+
+
+def check_can_recall(conflict: Conflict, rows: Rows, chosen: Rows) -> None:
+    """選了會拿掉一首譜還在華夏上的，不能選：那一列不見就收不回來，跟在曲目單上刪一樣要先收回
+
+    Args:
+        conflict: 哪一處
+        rows: 選之前的內容
+        chosen: 選了之後的
+
+    Raises:
+        OnHuaXia: 有
+    """
+    there = conflict.theirs.get(SHEET_PERFORMANCES, {})
+    out = [
+        row for row_id, row in (*rows[SHEET_PERFORMANCES].items(), *there.items())
+        if row_id not in chosen[SHEET_PERFORMANCES] and row.get("huaxia_piece_id", "").strip()
+    ]
+    if out:
+        concerts = {**conflict.theirs.get(SHEET_CONCERTS, {}), **rows[SHEET_CONCERTS]}
+        names = (concerts.get(row["concert_id"], {}) for row in out)
+        raise OnHuaXia(list(dict.fromkeys(each.get("name", "").strip() or each.get("date", "").strip() for each in names)), is_program=True)
 
 
 def _shared(conflict: Conflict, rows: Rows, gone: Set[Place]) -> Set[Place]:

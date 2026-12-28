@@ -46,7 +46,7 @@ class PublishNotes:
         self._note(lambda state: with_unfinished(state, concert_id, unfinished))
 
     def note_started(self: "CatalogCore", performance_id: str, started: Started, piece_id: str) -> None:
-        """要動華夏了"""
+        """要動華夏了；這一首已經從曲目單拿掉了時丟 NotThere，什麼都沒記"""
         self._note(lambda state: with_started(state, performance_id, started, piece_id))
 
     def note_finished(self: "CatalogCore", finished: Finished) -> None:
@@ -54,7 +54,7 @@ class PublishNotes:
         self._note(lambda state: with_finished(state, finished))
 
     def note_published(self: "CatalogCore", performance_id: str, piece_id: str, published: str, parts: str) -> None:
-        """華夏上已經是這樣、不必動的一首"""
+        """華夏上已經是這樣、不必動的一首；已經從曲目單拿掉了時丟 NotThere"""
         self._note(lambda state: with_published(state, performance_id, piece_id, published, parts))
 
     def note_folder(self: "CatalogCore", concert_id: str, **cells: str) -> None:

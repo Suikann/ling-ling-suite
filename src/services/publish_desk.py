@@ -30,6 +30,7 @@ from core.constants import COMPRESS_SIZE_LIMIT
 from core.disk_words import why_not_stored
 from core.locale import Phrase
 from core.publish_state import Unfinished
+from core.voice_edits import NotThere
 from services.activity_log import ActivityLog
 from services.file_service import FileService
 from services.huaxia_account import HuaXiaAccount
@@ -377,10 +378,15 @@ class PublishDesk:
         with self._lock:
             self._run = replace(self._run, sending=performance_id)
         self._tell()
-        is_done = self._sender.send(job, performance_id)
+        ids, is_done = self._run.ids, False
+        try:
+            is_done = self._sender.send(job, performance_id)
+        except NotThere:  # 按下去之後從曲目單或譜庫拿掉了，當作沒有要發它
+            del job.contents[performance_id]
+            ids = tuple(job.contents)
         job.queue.popleft()
         with self._lock:
-            self._run = replace(self._run, sending="", done=self._run.done | ({performance_id} if is_done else set()))
+            self._run = replace(self._run, ids=ids, sending="", done=self._run.done | ({performance_id} if is_done else set()))
         self._tell()
         self._proceed(job)
 

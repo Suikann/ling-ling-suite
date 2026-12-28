@@ -19,8 +19,9 @@ import json
 from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Sequence, Tuple
 
-from core.catalog_constants import SHEET_CONCERTS, SHEET_HEADERS, SHEET_PERFORMANCES, SHEET_PUBLISH_LOG
+from core.catalog_constants import SHEET_CONCERTS, SHEET_HEADERS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_PUBLISH_LOG
 from core.catalog_rows import Row
+from core.voice_edits import NotThere
 
 if TYPE_CHECKING:
     from core.catalog_state import CatalogState
@@ -108,7 +109,11 @@ def with_started(state: "CatalogState", performance_id: str, started: Started, p
         performance_id: 演出紀錄的編號
         started: 要做什麼
         piece_id: HuaXia 的曲目編號
+
+    Raises:
+        NotThere: 這一首已經從曲目單拿掉，或曲目已經從譜庫刪掉，不能再發：發了就沒有地方記它在華夏上，也收不回來
     """
+    _check_there(state, performance_id)
     state = _with(
         state, started={**state.publishing.started, performance_id: started}, log=(*state.publishing.log, _whole(started.row)),
     )
@@ -131,7 +136,8 @@ def with_finished(state: "CatalogState", finished: Finished) -> "CatalogState":
 
 
 def with_published(state: "CatalogState", performance_id: str, piece_id: str, published: str, parts: str) -> "CatalogState":
-    """不必動華夏、跟要發的已經一樣的一首：只記下發的是什麼；參數同 Finished 與 Started"""
+    """不必動華夏、跟要發的已經一樣的一首：只記下發的是什麼；參數同 Finished 與 Started，例外同 with_started"""
+    _check_there(state, performance_id)
     return _without_left(_with_cells(
         state, SHEET_PERFORMANCES, performance_id, huaxia_piece_id=piece_id, published=published, huaxia_parts=parts,
     ), performance_id)
@@ -159,6 +165,13 @@ def parts_of(cell: str) -> Dict[str, str]:
 def parts_cell(parts: Mapping[str, str]) -> str:
     """parts_of 的反方向"""
     return json.dumps(parts, separators=(",", ":"))
+
+
+def _check_there(state: "CatalogState", performance_id: str) -> None:
+    """曲目單上、譜庫裡都還有這一首；沒有了時丟 NotThere"""
+    row = state.rows[SHEET_PERFORMANCES].get(performance_id)
+    if row is None or row["piece_id"] not in state.rows[SHEET_PIECES]:
+        raise NotThere(performance_id)
 
 
 def _without_left(state: "CatalogState", performance_id: str) -> "CatalogState":

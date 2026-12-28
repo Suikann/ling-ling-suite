@@ -39,7 +39,7 @@ from typing import (
     Any, Callable, Collection, Deque, Dict, FrozenSet, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, TypeVar,
 )
 
-from core.catalog_answers import again_open, answered, rejoined, with_reopened, without_answered
+from core.catalog_answers import again_open, answered, check_can_recall, rejoined, with_reopened, without_answered
 from core.catalog_conflicts import Conflict, still_open
 from core.catalog_constants import (
     CHANGED_ON_SHEET, CORE_SHEETS, SHEET_EDITIONS, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS,
@@ -495,6 +495,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes):
 
         Raises:
             CatalogReadOnly: 這次不能改譜庫
+            OnHuaXia: 選了會拿掉譜還在華夏上的一首，要先收回
             OSError: 寫不進這台電腦，維持原本的樣子
         """
         if isinstance(item.source, Conflict):
@@ -576,6 +577,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes):
             if conflict not in state.conflicts:
                 return False
             rows, base = answered(conflict, use_theirs, state.rows, self._base_rows)
+            check_can_recall(conflict, state.rows, rows)
             step = replace(
                 step_between(state.rows, rows, Spot(Area.ELSEWHERE)), answers=(Answer(conflict, conflict.seen_in(state.rows)),),
             )

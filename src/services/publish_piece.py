@@ -49,7 +49,7 @@ class Job:
         concert_id: 哪一場
         name: 演出名稱
         publish_id: 發譜編號
-        contents: 演出紀錄的編號 → 按下去那一刻要發的
+        contents: 演出紀錄的編號 → 按下去那一刻要發的；發之前從曲目單拿掉的不在裡面
         queue: 還沒發的
         event_id: 掛在哪個公演行程；不掛時為空字串
         choices: 人數不同時人選的
@@ -61,7 +61,7 @@ class Job:
     concert_id: str
     name: str
     publish_id: str
-    contents: Mapping[str, PieceContents]
+    contents: Dict[str, PieceContents]
     queue: Deque[str]
     event_id: str = ""
     choices: Mapping[str, bool] = field(default_factory=dict)
@@ -99,6 +99,7 @@ class PieceSender:
 
         Raises:
             Halted: 之後的也發不了
+            NotThere: 按下去之後從曲目單或譜庫拿掉了，沒有動華夏
             HuaXiaError: 連不上、讀不到
             OSError: 寫不進這台電腦
         """

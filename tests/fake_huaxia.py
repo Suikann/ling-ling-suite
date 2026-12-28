@@ -459,6 +459,12 @@ class FakeHuaXia:
         with self._lock:
             self._switch_failures[piece_id] = (status, code)
 
+    def stop_meddling(self) -> None:
+        """排定的斷線（drop_requests）、請求前後要做的事（before、after）都不算了"""
+        with self._lock:
+            for planned in (self._drops, self._beforehand, self._afterwards):
+                planned.clear()
+
     def allow_switch(self, piece_id: str) -> None:
         """這首曲目的切換又做得成了"""
         with self._lock:
