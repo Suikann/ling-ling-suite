@@ -79,7 +79,7 @@ from core.catalog_trouble import Trouble, TroubleKind
 from core.catalog_twins import with_new_twins
 from core.catalog_undo import Reverted, joined, reverted, step_between, with_merged_composers, with_places
 from core.catalog_unread import Cell, Seen, changed_since, still_listed, with_edit
-from core.catalog_unsent import Outgoing, acknowledged, outgoing, settled, unsent_places, with_fingerprints, written
+from core.catalog_unsent import Outgoing, acknowledged, outgoing, settled, unsent_places, with_fingerprints, without_unseen, written
 from core.catalog_unsent_scores import (
     held_parts, outdated_fingerprints, replaced_contents, still_wanted, unmarked_parts, wanted_uploads, with_changes, with_kept_scores,
     with_merged, without_ours,
@@ -281,6 +281,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         self._names = DriveNames()       # 每一首在 Drive 上該叫什麼
         self._taken_in: Deque[Tuple[int, Rows, Rows]] = deque(maxlen=_TAKEN_IN_KEPT)  # 每次收進來的：第幾份 view，之前與之後
         self._fresh_files: Set[str] = set()  # 這台電腦剛傳好、試算表還不知道的 Drive 檔：別台動不到，不必再看
+        self._seen_files: Set[str] = set()   # 這一次送之前問過 Drive 的檔，連同不必問的
         self._given: Dict[str, str] = {}  # 打開之後這台電腦在 Drive 上取過的檔名（core/catalog_renames.py 的 with_known_names）
         self._page_counts: Dict[str, int] = {}  # 看過的譜有幾頁
         self._sizes: Dict[str, int] = {}        # 看過的譜多大
@@ -1352,6 +1353,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         files = service.files_now(wanted) if wanted else {}
         with self._lock:
             if turn.is_current:
+                self._seen_files = {*sure, *wanted}
                 self._put_back(put, files)
                 on_sheet = {part_id: seen.sheet for part_id, seen in self._on_drive.items()}  # 人選過的，base 已經不是試算表上寫的
                 self._on_drive = {**self._on_drive, **without_ours({
@@ -1414,7 +1416,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
                 return _Delivery(found, Outgoing(), tabs)
             # 合好之後登記的檔可能換成別台傳的那一個了：這台電腦的內容還沒放進去的，先不說它就在裡面
             held = held_parts(with_merged(self._state, found.both.rows, found.both.base, self._has_score, self._device))
-            out = with_fingerprints(outgoing(found.both, found.remote, held), found.both.rows, self._outdated())
+            out = without_unseen(outgoing(found.both, found.remote, held), self._seen_files)
+            out = with_fingerprints(out, found.both.rows, self._outdated())
             state = replace(self._with_composers_of(found), rows=found.rows, sent=out.sent)
             state = with_others_change(self._state, state, self._base_rows)  # 這台替同一個版本建的資料夾沒有算數的
             changed = self._keep_read(with_overwritten(state, remote, written(remote, out)), found.base) or self._view is not view

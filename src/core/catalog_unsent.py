@@ -112,6 +112,18 @@ def with_fingerprints(out: Outgoing, rows: Rows, contents: Mapping[str, str]) ->
     return replace(out, cells={**out.cells, SHEET_PARTS: cells}) if cells else out
 
 
+def without_unseen(out: Outgoing, seen: AbstractSet[str]) -> Outgoing:
+    """要放回去的分譜裡，登記的檔這一次還沒問過 Drive 的先不寫：送的時候才看到它們不見了，放回去的可能是更早的一列。下一次送之前就會問
+
+    Args:
+        out: 原本要寫的
+        seen: 問過的、不必問的 Drive 檔
+    """
+    added = out.added.get(SHEET_PARTS, {})
+    left = {row_id: row for row_id, row in added.items() if not (row["md5"] and row["drive_file_id"]) or row["drive_file_id"] in seen}
+    return out if len(left) == len(added) else replace(out, added={**out.added, SHEET_PARTS: left})
+
+
 def written(rows: Rows, out: Outgoing) -> Rows:
     """rows 寫進 out 之後的樣子；rows 裡沒有的列不改"""
     result: Dict[str, Mapping[str, Row]] = {}

@@ -1920,6 +1920,34 @@ class TestAWholeSheetGone(ElsewhereTestCase):
         for core in (self.here, there):
             self.assert_same_as_google(core)
 
+    def test_an_older_row_that_comes_back_along_with_its_piece_says_what_is_on_drive(self):
+        """曲目或版本整張不見，那台剛換過譜、選了照 Google 的，底下的分譜跟著拿掉；這台還不知道換過，放回去時分譜跟著回來。送的時候才
+        看到它們不見了的，寫之前也要先看 Drive 上是什麼"""
+        for sheet, is_gone_first in itertools.product((SHEET_PIECES, SHEET_EDITIONS), (False, True)):
+            with self.subTest(sheet=sheet, is_gone_first=is_gone_first):
+                self.doCleanups()
+                self.setUp()
+                there = self.started("那台")
+                part_id = next(row for row in self.here.view.piece(self.piece("望春風")).voices if row.name == "梆笛").part_id
+                self.here.stop()
+                new = self.replace_score(there, part_id, numbered_pdf(os.path.join(self.outside, "那台的.pdf"), "那台的"))
+                self.jobs.advance(60)
+                self.wipe(sheet)
+                self.here.start()
+                self.jobs.advance(10)
+                self.look(there)
+                there.choose(there.elsewhere.to_choose[0], 1)
+                if is_gone_first:
+                    self.jobs.advance(60)
+                self.here.choose(self.here.elsewhere.to_choose[0], 0)
+                self.jobs.advance(120)
+                for core in (there, self.here):
+                    self.look(core)
+                self.assertEqual(self.fingerprints(part_id, self.here, there), [new] * 4)
+                for core in (self.here, there):
+                    self.assertEqual((core.status.kind, core.elsewhere.to_choose), (StatusKind.COMPLETE, ()))
+                    self.assert_same_as_google(core)
+
     def test_looking_at_many_files_in_the_trash_takes_two_requests(self):
         """要放回去的都在 Drive 垃圾桶裡時，不一個一個問"""
         service, files = self.connect(), [row["drive_file_id"] for row in self.rows_of(SHEET_PARTS) if row["drive_file_id"]]
