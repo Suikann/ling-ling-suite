@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QScrollArea, QStylePainter
+from PySide6.QtWidgets import QApplication, QLabel, QScrollArea, QStylePainter, QWidget
 
 from core.catalog_constants import KEPT_DAYS, SHEET_PARTS, SHEET_SECTIONS
 from core.catalog_import import PieceImport, VoiceImport
@@ -494,6 +494,15 @@ class TestChangedMeanwhile(InstrumentWindowTestCase):
         self.wait_until(lambda: set(names) <= set(self.listed(window)), "還沒擺完")
         QTest.qWait(20)
         self.assertEqual((box.mapTo(area.viewport(), QPoint(0, 0)).y(), box.text(), box.hasFocus()), (place, "Violon", True))
+        other = QWidget()  # 換到別的程式看一下，回來還在原地
+        other.show()
+        self.activate(other)
+        self.assertFalse(box.hasFocus())
+        self.core.remove_piece(next(entry.id for entry in self.core.view.pieces if entry.title == "一大團"))
+        self.wait_until(lambda: "曲笛" not in self.listed(window), "還沒收掉")
+        QTest.qWait(20)
+        self.assertEqual((box.mapTo(area.viewport(), QPoint(0, 0)).y(), box.text()), (place, "Violon"))
+        other.close()
 
     def test_other_fields_keep_what_is_being_typed(self):
         """別頁的欄位打到一半，別處換了樂器的聲部組、全名與語言：字與焦點都留著"""
