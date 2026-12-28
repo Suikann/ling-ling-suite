@@ -40,7 +40,7 @@ from typing import (
 )
 
 from core.catalog_answers import again_open, answered, check_can_recall, rejoined, with_reopened, without_answered
-from core.catalog_arrivals import undone, with_history, without_brought, without_history
+from core.catalog_arrivals import Plan, undone, with_history, without_brought, without_history
 from core.catalog_conflicts import Conflict, still_open
 from core.catalog_constants import (
     CHANGED_ON_SHEET, CORE_SHEETS, SHEET_EDITIONS, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS,
@@ -100,7 +100,7 @@ from core.publish_state import without_logged
 from core.score_edits import remove_row
 from core.voice_edits import NotThere, add_voice, move_voice, remove_voice, rename_voice, set_headcount, set_section, use_preset
 from services.archives import Archives, unpacked_folder
-from services.catalog_arrivals import ArrivalActions, ArrivalMover, Arriving
+from services.catalog_arrivals import ArrivalActions, ArrivalMover, Arriving, Over
 from services.catalog_mirror import CatalogMirror
 from services.catalog_renames import DriveRenames
 from services.catalog_sending import CatalogSending
@@ -1048,6 +1048,50 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes, Arr
         state = replace(state, brought=undone(state, step))
         gone = [unit for unit in whole if not state.brought[unit]]
         return without_history(state, self._mover.source, gone) if self._mover is not None else state
+
+    @_after_turning
+    def _place_arrived(
+        self, before: CatalogState, plan: Plan, turn: Optional[Turn], spot: Optional[Spot] = None,
+    ) -> bool:
+        """寫下放好之後的樣子，算一步；自己放的時候一件都沒放、只是看過了的不算一步
+
+        Args:
+            before: 這個安排是照哪一份內容算的
+            plan: 怎麼放
+            turn: 哪一輪；人按了才放的為 None
+            spot: 放在哪裡；省略時是第一首
+
+        Returns:
+            寫下了；內容又變了、譜檔又不見了時是 False，要重新看
+
+        Raises:
+            OSError: 寫不進這台電腦，維持原本的樣子
+            Over: 這一輪不算數了
+        """
+        with self._lock:
+            if turn is not None and not turn.is_current:
+                raise Over
+            if self._state is not before or self._mover.lacking(plan):
+                return False
+            if spot is None and plan.state.rows == before.rows:
+                self._store.save(plan.state)
+                self._state = plan.state
+                self._mover.note_arrived(plan, None)
+                return True
+            first = next((into for into in plan.placed.values() if into in plan.state.rows[SHEET_PIECES]), "")
+            here, uploads = self._store.here, before.uploads
+            lost = {  # 不見了、壞了的也列進要傳的，狀態才說得出是哪一份
+                part_id: "" for part_id, part in plan.state.rows[SHEET_PARTS].items()
+                if part_id not in before.rows[SHEET_PARTS] and part["md5"] and part["md5"] not in here
+            }
+            plan = plan._replace(state=replace(plan.state, uploads={**lost, **uploads}))
+            step = step_between(before.rows, plan.state.rows, spot or Spot(piece_id=first))
+            self._keep_step(plan.state, replace(step, brought=tuple(plan.placed.items())))
+            if spot is None:
+                self._mover.note_arrived(plan, self._turns)
+        self._tell()
+        self._tell_status()
+        return True
 
     # --- 改 ---
 

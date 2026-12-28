@@ -24,6 +24,7 @@ from core.constants import LOCALE_ZH_TW
 from core.file_name_format import DEFAULT_FORMAT
 from core.models import Headcount
 from core.piece_info import InfoField
+from core.score_turns import TURN_LEFT
 from core.voice_edits import NotThere
 from services.catalog_arrivals import Counted
 from services.catalog_core import CatalogCore
@@ -757,6 +758,23 @@ class TestWrongCatalog(ArrivalsTestCase):
         self.core.bring_waiting()
         self.assertEqual((self.titles(), self.core.arrivals.waiting), ([*RELEASED, "將進酒", "夜來香"], Counted()))
         self.assertEqual({title: self.contents()[title] for title in self.scores}, self.scores)
+
+    def test_a_score_being_turned_is_stored_first(self):
+        """正在轉一份譜的時候放進來：轉的先存好、各是一步，都還在"""
+        self.use(self.choice)
+        self.core.undo()
+        self.import_piece("轉到一半的")
+        entry = next(each for each in self.core.view.pieces if each.title == "轉到一半的")
+        voice = self.core.view.piece(entry.id).voices[0]
+        self.core.rotating.turn(voice.part_id, voice.md5, [0], TURN_LEFT)
+        self.core.bring_waiting()
+        self.assertEqual(self.titles(), [*RELEASED, "轉到一半的", "將進酒", "夜來香"])
+        turned = self.core.view.piece(entry.id).voices[0].md5
+        self.assertNotEqual(turned, voice.md5)
+        self.core.undo()
+        self.assertEqual((self.titles(), self.core.view.piece(entry.id).voices[0].md5), ([*RELEASED, "轉到一半的"], turned))
+        self.core.undo()
+        self.assertEqual(self.core.view.piece(entry.id).voices[0].md5, voice.md5)
 
     def test_the_other_catalog_gets_them_once_they_were_all_taken_back(self):
         self.use(self.choice)

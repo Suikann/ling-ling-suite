@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_arrivals import THE_REST, Plan, Source, first_plan, left, settled_plan, with_units
-from core.catalog_constants import SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import SHEET_PARTS
 from core.catalog_edits import SheetEdits
 from core.catalog_import import Placed
 from core.catalog_namesakes import in_rows, question
@@ -87,7 +87,7 @@ class Arrivals:
     progress: Optional[Progress] = None
 
 
-class _Over(Exception):
+class Over(Exception):
     """換到別的譜庫、關掉了：不做了"""
 
 
@@ -148,7 +148,7 @@ class ArrivalMover:
         except OSError as error:
             if turn.is_current:
                 turn.note(error, phrase("catalog.action.bring"))
-        except _Over:
+        except Over:
             pass
         finally:
             with self._lock:
@@ -180,7 +180,7 @@ class ArrivalMover:
         Raises:
             OSError: 寫不進這台電腦，什麼都沒放
             Stopped: 人說要停
-            _Over: 這一輪不算數了
+            Over: 這一輪不算數了
         """
         new: List[str] = []
         with self._core._holding():
@@ -250,12 +250,12 @@ class ArrivalMover:
 
         Raises:
             OSError: 寫不進這台電腦
-            _Over: 這一輪不算數了
+            Over: 這一輪不算數了
         """
         store, missing = self._core._store, self.lacking(plan)
         for number, md5 in enumerate(missing, start=1):
             if turn is not None and not turn.is_current:
-                raise _Over
+                raise Over
             watch.tell(number, len(missing))
             self._tell_progress(Progress(number, len(missing)))
             try:
@@ -393,46 +393,3 @@ class ArrivalActions:
     def _thrown_by(self: "CatalogCore", before: Rows, after: Rows) -> Sequence[Thrown]:
         """從一份內容到另一份，刪掉、換掉了哪幾件"""
         return with_new((), step_between(before, after, Spot()), before, after, self._now(), self._new_id)
-
-    def _place_arrived(
-        self: "CatalogCore", before: CatalogState, plan: Plan, turn: Optional[Turn], spot: Optional[Spot] = None,
-    ) -> bool:
-        """寫下放好之後的樣子，算一步；自己放的時候一件都沒放、只是看過了的不算一步
-
-        Args:
-            before: 這個安排是照哪一份內容算的
-            plan: 怎麼放
-            turn: 哪一輪；人按了才放的為 None
-            spot: 放在哪裡；省略時是第一首
-
-        Returns:
-            寫下了；內容又變了、譜檔又不見了時是 False，要重新看
-
-        Raises:
-            OSError: 寫不進這台電腦，維持原本的樣子
-            _Over: 這一輪不算數了
-        """
-        with self._lock:
-            if turn is not None and not turn.is_current:
-                raise _Over
-            if self._state is not before or self._mover.lacking(plan):
-                return False
-            if spot is None and plan.state.rows == before.rows:
-                self._store.save(plan.state)
-                self._state = plan.state
-                self._mover.note_arrived(plan, None)
-                return True
-            first = next((into for into in plan.placed.values() if into in plan.state.rows[SHEET_PIECES]), "")
-            here, uploads = self._store.here, before.uploads
-            lost = {  # 不見了、壞了的也列進要傳的，狀態才說得出是哪一份
-                part_id: "" for part_id, part in plan.state.rows[SHEET_PARTS].items()
-                if part_id not in before.rows[SHEET_PARTS] and part["md5"] and part["md5"] not in here
-            }
-            plan = plan._replace(state=replace(plan.state, uploads={**lost, **uploads}))
-            step = step_between(before.rows, plan.state.rows, spot or Spot(piece_id=first))
-            self._keep_step(plan.state, replace(step, brought=tuple(plan.placed.items())))
-            if spot is None:
-                self._mover.note_arrived(plan, self._turns)
-        self._tell()
-        self._tell_status()
-        return True
