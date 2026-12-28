@@ -18,6 +18,8 @@ env:
   # Python 3.12 起用直譯器自己的監看來量，幾乎不花時間；平常的作法會讓測試慢兩倍多
   COVERAGE_CORE: sysmon
 
+# faulthandler_timeout：一個測試卡住這麼久就印出停在哪裡。要比最久的測試長得多：還在跑的時候印，讀到正在換的堆疊，Windows 上整個行程會當掉
+
 jobs:
   windows:
     name: Windows ${{ matrix.part }}/${{ strategy.job-total }}
@@ -62,7 +64,7 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
           COVERAGE_FILE: .coverage.windows-${{ matrix.part }}
-        run: python -m pytest tests/ -v --tb=short -n 4 -o faulthandler_timeout=120 --part ${{ matrix.part }}/${{ strategy.job-total }} ${{ env.COVERAGE_ARGS }}
+        run: python -m pytest tests/ -v --tb=short -n 4 -o faulthandler_timeout=600 --part ${{ matrix.part }}/${{ strategy.job-total }} ${{ env.COVERAGE_ARGS }}
 
       - name: Keep the coverage
         if: inputs.coverage
@@ -108,7 +110,7 @@ jobs:
       - name: Run tests
         env:
           COVERAGE_FILE: .coverage.linux
-        run: python -m pytest tests/ -v --tb=short -n 4 -o faulthandler_timeout=120 ${{ env.COVERAGE_ARGS }}
+        run: python -m pytest tests/ -v --tb=short -n 4 -o faulthandler_timeout=600 ${{ env.COVERAGE_ARGS }}
 
       - name: Syntax check all Python files
         run: python -m py_compile src/main.py
