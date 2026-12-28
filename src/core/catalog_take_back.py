@@ -41,7 +41,7 @@ _WHOLE = "whole"
 
 
 class OldScore(NamedTuple):
-    """一份不在譜庫裡的譜：內容，與在哪個 Drive 檔裡找得到"""
+    """一份譜的內容，與在哪個 Drive 檔裡找得到：換掉、刪掉了的，或要讀出來寫出去、發出去的（CatalogCore.supplied）"""
     md5: str
     file_id: str
 

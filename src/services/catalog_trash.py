@@ -12,7 +12,6 @@
     link.join(trash)
     trash.want(bin_tasks(state, base))
 """
-import hashlib
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
@@ -27,7 +26,7 @@ from core.catalog_models import DriveFile
 from core.catalog_state import CatalogState
 from core.catalog_status import LackingScore, Why
 from core.locale import phrase
-from services.catalog_service import CatalogService
+from services.catalog_service import CatalogService, whole_content
 from services.empty_folders import is_empty, is_made_here
 from services.google_link import GoogleLink, Turn
 from services.library_files import LibraryFiles, edition_folders
@@ -181,10 +180,10 @@ class DriveTrash:
 
 
 def fetched_content(service: CatalogService, file_id: str, md5: str) -> Optional[bytes]:
-    """向 Drive 要一份以前的譜：檔現在的內容（在垃圾桶裡也抄得到）就是它，或在它的舊版本裡；都沒有、看不到時為 None
+    """向 Drive 要一份譜，換掉、刪掉了的也行：檔現在的內容（在垃圾桶裡也抄得到）就是它，或在它的舊版本裡；都沒有、看不到時為 None
 
     Raises:
-        CatalogError: 連不上這類的原因
+        CatalogError: 連不上這類的原因；抄到的內容不對時為其他，檔還在 Drive 上，再要一次就好
     """
     try:
         file = service.drive_file(file_id) if file_id else None
@@ -192,9 +191,8 @@ def fetched_content(service: CatalogService, file_id: str, md5: str) -> Optional
             return None
         if file.md5 != md5:
             return service.old_content(file_id, md5)
-        content = service.download_file(DriveFile(file_id, ""))
+        return whole_content(service.download_file(DriveFile(file_id, "")), md5, file_id)
     except CatalogError as error:
         if error.kind in (CatalogErrorKind.NOT_FOUND, CatalogErrorKind.NO_PERMISSION):
             return None
         raise
-    return content if hashlib.md5(content).hexdigest() == md5 else None

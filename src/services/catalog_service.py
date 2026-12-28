@@ -167,6 +167,22 @@ _DRAFT_NAME = re.compile(r".* [0-9a-f]{32}")
 SeenSpreadsheets = Dict[str, Tuple[str, Optional[int]]]
 
 
+def whole_content(content: bytes, md5: str, file_id: str) -> bytes:
+    """從 Drive 抄到的內容，核對過是完整的
+
+    Args:
+        content: 抄到的
+        md5: 應該是什麼內容
+        file_id: 哪一個檔，寫進紀錄
+
+    Raises:
+        CatalogError: 其他：抄到一半、傳壞了；檔還在 Drive 上，再要一次就好
+    """
+    if hashlib.md5(content).hexdigest() != md5:
+        raise CatalogError(CatalogErrorKind.OTHER, f"content of {file_id} does not match its MD5")
+    return content
+
+
 def drive_literal(value: str) -> str:
     """把字串寫成 Drive 查詢字串裡的字串值：先跳脫反斜線、再跳脫單引號，前後加單引號
 
@@ -2036,13 +2052,12 @@ class CatalogService:
         """Drive 上一個檔的舊版本裡，內容是 md5 的那一個；沒有、已經被 Drive 清掉時為 None（兩次請求）
 
         Raises:
-            CatalogError: 讀不到
+            CatalogError: 讀不到；抄到的內容不對時為其他，再要一次就好
         """
         try:
             for revision in self._call(lambda: self._drive.list_revisions(file_id)):
                 if revision.md5 == md5:
-                    content = self._call(lambda: self._drive.download_revision(file_id, revision.id))
-                    return content if hashlib.md5(content).hexdigest() == md5 else None
+                    return whole_content(self._call(lambda: self._drive.download_revision(file_id, revision.id)), md5, file_id)
         except CatalogError as error:
             if error.kind is not CatalogErrorKind.NOT_FOUND:
                 raise

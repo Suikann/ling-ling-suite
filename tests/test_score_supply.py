@@ -179,6 +179,19 @@ class TestCannotGet(SupplyTestCase):
         self.google.fail_next(CatalogErrorKind.OTHER, times=50)
         self.assertEqual(set(self.whys(self.export()).values()), {NoScore.NO_ANSWER})
 
+    def test_one_that_arrives_damaged_is_still_there_and_comes_the_next_time(self):
+        """抄到一半的、舊版本抄壞的：Drive 上好好的，不說成哪裡都沒有；壞的不寫出去"""
+        half, old = self.scores[:2]
+        before = self.on_drive()
+        self.google.drive.set_content(old.file_id, b"%PDF-1.4 new")
+        self.google.drive.corrupt_downloads(half.file_id)
+        self.google.drive.corrupt_downloads(old.file_id, revisions=True)
+        self.assertEqual(self.whys(self.export([half, old])), {half.name: NoScore.NO_ANSWER, old.name: NoScore.NO_ANSWER})
+        self.assertEqual(self.there(), {})
+        self.google.drive.mend_downloads()
+        self.assertEqual(self.export([half, old]).failed, {})
+        self.assertEqual(self.there(), {each.name: before[each.name] for each in (half, old)})
+
     def test_stopping_while_waiting(self):
         self.put_one_here()
         asked, before = [], self.jobs.queued

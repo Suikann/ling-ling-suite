@@ -815,8 +815,8 @@ class FakeDrive:
         self.locked: set = set()  # 別人的檔，只能看：改名、搬移都不讓
         self.when_moved: Callable[[str], None] = lambda _file_id: None  # 改好名稱、搬好一個之後先做這件事：在這時候斷電
         self._trashings = 0
-        # 下載時內容壞掉的檔（corrupt_downloads）
-        self._corrupt: set = set()
+        # 下載時內容壞掉的檔、下載舊版本時壞掉的檔（corrupt_downloads）
+        self._corrupt, self._corrupt_revisions = set(), set()
         # 下載過的檔，依先後；失敗的不記
         self.downloaded: List[str] = []
         self.page_size = 100
@@ -921,13 +921,14 @@ class FakeDrive:
         """第 number 次丟進垃圾桶（move_to_trash，從 1 起算）丟出 kind 類的錯誤；applied 時照常丟之後才丟出（回應沒收到）"""
         self._trash_failures[number] = (kind, applied)
 
-    def corrupt_downloads(self, file_id: str) -> None:
-        """之後下載這個檔收到的內容跟它的 md5Checksum 不符（扮演傳輸途中壞掉）"""
-        self._corrupt.add(file_id)
+    def corrupt_downloads(self, file_id: str, revisions: bool = False) -> None:
+        """之後下載這個檔收到的內容跟它的 md5Checksum 不符（扮演傳輸途中壞掉）；revisions 時改成下載它的舊版本才壞"""
+        (self._corrupt_revisions if revisions else self._corrupt).add(file_id)
 
     def mend_downloads(self) -> None:
         """之後下載的內容都是好的"""
         self._corrupt.clear()
+        self._corrupt_revisions.clear()
 
     def delete_forever(self, file_id: str) -> None:
         """人從垃圾桶永久刪掉一個檔，之後找不到"""
@@ -1095,8 +1096,10 @@ class FakeDrive:
         self._google.request(handle)
 
     def download_revision(self, file_id: str, revision_id: str) -> bytes:
-        """下載一個版本的內容；版本已被清掉時找不到"""
-        return self._google.request(lambda: self._revision(self._item(file_id), revision_id))
+        """下載一個版本的內容；版本已被清掉時找不到，排定連舊版本都壞掉的多接一段"""
+        return self._google.request(
+            lambda: self._revision(self._item(file_id), revision_id) + (b" corrupted" if file_id in self._corrupt_revisions else b""),
+        )
 
     @staticmethod
     def _revision(item: _DriveItem, revision_id: str) -> bytes:

@@ -500,6 +500,21 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
                 self.core.look()
                 self.settled()
 
+    def test_one_that_arrives_damaged_is_not_said_to_be_lost(self):
+        """抄到一半的：檔還在 Drive 上，再要一次就好，不說成沒有了"""
+        other, found = self.without_scores("乙"), []
+        voice = self.piece.voices[0]
+        self.google.drive.corrupt_downloads(self.file_of(voice.part_id))
+        self.core.remove_voice(voice.part_id)
+        self.settled()
+        other.start()
+        self.jobs.advance(60)
+        for _again in range(2):
+            other.bring_scores(other.thrown[0].scores, found.append)
+            self.jobs.advance(1)
+            self.google.drive.mend_downloads()
+        self.assertEqual(found, [Fetched(failed=CatalogErrorKind.OTHER), Fetched()])
+
     def test_it_says_when_drive_no_longer_has_it_either(self):
         other = self.without_scores("乙")
         voice = self.piece.voices[0]
