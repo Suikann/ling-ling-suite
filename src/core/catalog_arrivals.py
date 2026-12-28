@@ -9,7 +9,8 @@
       plain_answer）放進那一首；其他的先不放，照匯入的規則問人
     - 作曲家跟譜庫的同名時就是那一位
     - 演出照原本的放成另一場，譜庫剛好有同一天的也不併：同一份曲目單演兩天是兩場
-    - 樂器對照與聲部組照譜庫的；譜庫沒有、內建的也認不得的才帶過去。社團設定照譜庫的。譜庫還沒有曲目時整份帶過去
+    - 樂器對照照譜庫的；譜庫沒有的樂器才加進去，每一個聲部都還是原本那種樂器（core/instrument_arrivals.py）。社團設定照譜庫的。譜庫還沒有
+      曲目時整份帶過去
     - 刪掉與換掉的、切過的切法、說過不要的檔跟著曲目走；復原紀錄不帶：放進來是一步，復原就是整個拿回去
 
 只吃內容、交出另一份；來源那一份不改。做的時機與抄譜檔在 services/catalog_arrivals.py。
@@ -21,7 +22,8 @@
     plan.needs                               # 要先抄過去的譜檔
 """
 from dataclasses import replace
-from typing import Any, Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from functools import cached_property
+from typing import Any, Callable, Collection, Dict, FrozenSet, Hashable, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from core.catalog_constants import (
     CLUB_SETTING_VALUE, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS,
@@ -40,12 +42,15 @@ from core.catalog_steps import RowChange, Step
 from core.catalog_thrown import Thrown, packed_thrown
 from core.catalog_twins import Undecided, plain_answer, settle_twin
 from core.concerts import settle_program
+from core.instrument_arrivals import InstrumentMove, Voices
 from core.instrument_book import InstrumentBook, book_of
 from core.score_edits import OnHuaXia
 from core.voice_edits import NotThere
 
 # 曲目與場次以外的，在 CatalogState.brought 的鍵
 THE_REST = "*"
+# 沒登入時整理的那一份的一種樂器，在 CatalogState.brought 的鍵：後面接它的編號，值是聲部存成什麼名稱
+_INSTRUMENT = "instrument:"
 # 一首連同它的這幾張；作曲家另外看是不是同一位
 _WITH_PIECE = (
     SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_DURATIONS, SHEET_LOANS, SHEET_PERFORMANCES,
@@ -78,6 +83,41 @@ class Source:
         self.units: Tuple[str, ...] = (*self.concerts, *self.pieces, *((THE_REST,) if has_rest else ()))
         self.marks = frozenset(each.mark for each in state.thrown)
         self.scores = frozenset(row["md5"] for row in rows[SHEET_PARTS].values() if row["md5"])
+
+    @cached_property
+    def voices(self) -> Voices:
+        """每一處的聲部，連同刪掉的、切到一半新增的"""
+        places: Dict[Hashable, List[str]] = {}
+        parts = self.state.rows[SHEET_PARTS]
+
+        def add(part_id: str, row: Row, names: Iterable[str]) -> None:
+            """這一列在的那一處有這幾個聲部；只記了幾欄的看它現在在哪裡"""
+            row = {**parts.get(part_id, {}), **row}
+            places.setdefault((row.get("edition_id", ""), row.get("movement_id", "")), []).extend(names)
+        for row_id, row in parts.items():
+            add(row_id, row, [row["instrument_name"]])
+        for each in self.state.thrown:
+            for change in _changes_with_voices(each.step):
+                add(change.row_id, change.before or change.after, _names_in(Step(each.step.spot, (change,))))
+        for draft in self._drafts:
+            add(draft.part_id, {}, [voice.name for voice in draft.added])
+        return Voices(book_of(self.state.rows, self.state.locale), places)
+
+    def names_of(self, units: Collection[str]) -> List[str]:
+        """這幾件用到的聲部名稱，連同跟著走的"""
+        parts = self.rows_of(units).get(SHEET_PARTS, {}).values()
+        return [
+            *(row["instrument_name"] for row in parts), *(name for each in self.thrown_of(units) for name in _names_in(each.step)),
+            *(voice.name for each in self.drafts_of(units) for voice in each.added),
+        ]
+
+    @cached_property
+    def beside(self) -> Mapping[str, List[str]]:
+        """版本 → 它的每一個聲部"""
+        found: Dict[str, List[str]] = {}
+        for row in self.state.rows[SHEET_PARTS].values():
+            found.setdefault(row["edition_id"], []).append(row["instrument_name"])
+        return found
 
     def title(self, piece_id: str) -> str:
         """一首的曲名"""
@@ -141,15 +181,84 @@ class Plan(NamedTuple):
         state: 這台電腦接下來的內容
         placed: 放好的每一件 → 放到哪裡了
         needs: 要先抄進來的譜檔（內容的 MD5）→ 是哪幾件的
+        drafts: 切到一半、跟著帶過去的切法
     """
     state: CatalogState
     placed: Mapping[str, str]
     needs: Mapping[str, FrozenSet[str]]
+    drafts: Tuple[CutDraft, ...] = ()
+
+
+class VoiceNames:
+    """沒登入時整理的那一份的聲部，放進譜庫時寫成什麼：還是原本那種樂器（core/instrument_arrivals.py）"""
+
+    def __init__(self, state: CatalogState, source: Source, heard: Collection[str] = ()):
+        """
+        Args:
+            state: 譜庫現在的內容
+            source: 沒登入時整理的
+            heard: 譜庫切到一半、新增的聲部名稱
+        """
+        names = [row["instrument_name"] for row in state.rows[SHEET_PARTS].values()]
+        names += [name for each in state.thrown for name in _names_in(each.step)]
+        placed = {key[len(_INSTRUMENT):]: stored for key, stored in state.brought.items() if key.startswith(_INSTRUMENT)}
+        self.book, self._source = book_of(state.rows, state.locale), source
+        self._move, self._locale = InstrumentMove(source.voices, self.book, (*names, *heard), placed), state.locale
+
+    @property
+    def wording(self) -> Hashable:
+        """一樣時，每一個聲部寫出來的也一樣"""
+        return self.book.wording, self._move.matched
+
+    def taken(self, rows: Rows, edit: Edit, units: Collection[str], is_new: bool) -> Rows:
+        """這幾件用到、譜庫沒有的樂器加進樂器對照；其他的（THE_REST）是全部的
+
+        Args:
+            rows: 譜庫的內容
+            edit: 做一次改動
+            units: 哪幾件
+            is_new: 譜庫還沒有曲目
+        """
+        rows, _nothing = edit(rows, lambda edits: self._move.add_to(edits, self._kinds(units), is_new))
+        self.book = book_of(rows, self._locale)
+        return rows
+
+    def stored(self, units: Collection[str]) -> Dict[str, str]:
+        """這幾件用到的樂器各存成什麼，記在 CatalogState.brought 裡的：之後才放的跟著同一種"""
+        return {_INSTRUMENT + kind: stored for kind, stored in self._move.stored(self._kinds(units)).items()}
+
+    def _kinds(self, units: Collection[str]) -> FrozenSet[str]:
+        """這幾件用到哪幾種樂器"""
+        kinds = self._move.kinds_in(self._source.names_of(units))
+        return kinds | self._move.kinds if THE_REST in units else kinds
+
+    def in_row(self, row_id: str, row: Row) -> Row:
+        """分譜的一列（或其中幾欄），聲部換好名稱"""
+        if "instrument_name" not in row:
+            return row
+        here = self._source.state.rows[SHEET_PARTS].get(row_id, row)
+        name = self._move.name(row["instrument_name"], self._source.beside.get(here.get("edition_id", ""), ()), self.book)
+        return row if name == row["instrument_name"] else {**row, "instrument_name": name}
+
+    def in_draft(self, draft: CutDraft) -> CutDraft:
+        """切到一半的切法，新增的聲部換好名稱"""
+        return replace(draft, added=tuple(each._replace(name=self._move.name(each.name, (), self.book)) for each in draft.added))
+
+
+def _names_in(step: Step) -> List[str]:
+    """一步裡提到的聲部名稱"""
+    sides = (side for change in _changes_with_voices(step) for side in (change.before, change.after))
+    return [side["instrument_name"] for side in sides if side and side.get("instrument_name")]
+
+
+def _changes_with_voices(step: Step) -> List[RowChange]:
+    """一步裡改到樂器表的"""
+    return [change for change in step.changes if change.sheet == SHEET_PARTS]
 
 
 # --- 放進去 ---
 
-def first_plan(state: CatalogState, source: Source, edit: Edit, units: Collection[str]) -> Plan:
+def first_plan(state: CatalogState, source: Source, edit: Edit, units: Collection[str], heard: Collection[str] = ()) -> Plan:
     """把這幾件放進去：不必問的都放，有同名、要問人的先留著
 
     Args:
@@ -157,8 +266,9 @@ def first_plan(state: CatalogState, source: Source, edit: Edit, units: Collectio
         source: 沒登入時整理的
         edit: 做一次改動
         units: 哪幾件
+        heard: 同 VoiceNames
     """
-    brought, rows = dict(state.brought), state.rows
+    brought, rows, names = dict(state.brought), state.rows, VoiceNames(state, source, heard)
     find, titles, is_new = in_rows(rows), Titles(in_rows(rows)), not rows[SHEET_PIECES]
     plain: List[str] = [each for each in source.concerts if each in units]
     named: List[str] = []
@@ -170,20 +280,20 @@ def first_plan(state: CatalogState, source: Source, edit: Edit, units: Collectio
             (named if has_same else plain).append(piece_id)
     if THE_REST in units:
         plain.append(THE_REST)
-        rows, _nothing = edit(rows, lambda edits: _take_shared(edits, source, is_new))
-    rows = with_units(rows, source, plain)
+        rows, _nothing = edit(rows, lambda edits: _take_settings(edits, source, is_new))
+    rows = names.taken(rows, edit, units, is_new)
+    rows = with_units(rows, source, plain, names)
     brought.update({unit: unit for unit in plain})
     for piece_id in named:
-        both = with_units(rows, source, [piece_id])
-        placed_in = _placed_plainly(both, book_of(both, state.locale), source.wanted(piece_id), edit)
+        placed_in = _placed_plainly(with_units(rows, source, [piece_id], names), names.book, source.wanted(piece_id), edit)
         rows, brought[piece_id] = placed_in or (rows, "")
     placed = {unit: brought[unit] for unit in units if brought.get(unit)}
-    return _planned(state, rows, brought, source, placed, [unit for unit, into in placed.items() if unit == into])
+    return _planned(state, rows, brought, source, names, placed, [unit for unit, into in placed.items() if unit == into])
 
 
 def settled_plan(
     state: CatalogState, source: Source, edit: Edit, piece_id: str, settle: Callable[[SheetEdits], Placed],
-    thrown_by: Callable[[Rows, Rows], Sequence[Thrown]], lost: Collection[str] = (),
+    thrown_by: Callable[[Rows, Rows], Sequence[Thrown]], lost: Collection[str] = (), heard: Collection[str] = (),
 ) -> Tuple[Plan, Placed]:
     """人說好同名的一首是哪一種了：照選的放好
 
@@ -195,12 +305,14 @@ def settled_plan(
         settle: 照選的放好（core/catalog_twins.py 的 settle_twin）；自己的那一首這時已經在裡面
         thrown_by: 從一份內容到另一份，刪掉、換掉了哪幾件：合成一首之後自己的那一首跟刪掉的一樣，30 天內拿得回來
         lost: 這一首的譜檔裡，不見了、壞了的（內容的 MD5）：當成缺譜，不會把譜庫裡好的換掉
+        heard: 同 VoiceNames
 
     Raises:
         NotThere, PieceExists, Undecided: 同 settle_twin
     """
     concerts = [each for each in source.concerts_of(piece_id) if not state.brought.get(each)]
-    both = with_units(state.rows, source, [*concerts, piece_id])
+    names = VoiceNames(state, source, heard)
+    both = with_units(names.taken(state.rows, edit, [piece_id], False), source, [*concerts, piece_id], names)
     own = source.rows_of([piece_id]).get(SHEET_PARTS, {}).keys()
     both = {**both, SHEET_PARTS: {
         row_id: {**row, "md5": ""} if row_id in own and row["md5"] in lost else row for row_id, row in both[SHEET_PARTS].items()
@@ -218,16 +330,30 @@ def settled_plan(
     rows, placed = edit(both, settle_all)
     units = {**{each: each for each in concerts}, piece_id: placed.piece_id}
     is_itself = placed.piece_id == piece_id
-    plan = _planned(state, rows, {**state.brought, **units}, source, units, [*concerts, *([piece_id] if is_itself else [])])
+    plan = _planned(state, rows, {**state.brought, **units}, source, names, units, [*concerts, *([piece_id] if is_itself else [])])
     if not is_itself:
         thrown = [each for each in thrown_by(both, rows) if (each.sheet, each.row_id) == (SHEET_PIECES, piece_id)]
         needs = _add_needs(dict(plan.needs), piece_id, as_json([packed_thrown(each) for each in thrown]))
-        plan = Plan(replace(plan.state, thrown=(*plan.state.thrown, *thrown)), plan.placed, needs)
+        plan = plan._replace(state=replace(plan.state, thrown=(*plan.state.thrown, *thrown)), needs=needs)
     return plan, placed
 
 
+def with_piece(state: CatalogState, source: Source, edit: Edit, piece_id: str, heard: Collection[str] = ()) -> CatalogState:
+    """試著放放看用的：譜庫的內容連同還沒放進來的這一首。參數同 settled_plan"""
+    names = VoiceNames(state, source, heard)
+    return replace(state, rows=with_units(names.taken(state.rows, edit, [piece_id], False), source, [piece_id], names))
+
+
+def named_rows(source: Source, names: VoiceNames, piece_id: str) -> Rows:
+    """沒登入時整理的那一份的內容，這一首的聲部照放進譜庫時的名稱"""
+    rows = source.state.rows
+    parts = {row_id: names.in_row(row_id, row) for row_id, row in source.rows_of([piece_id]).get(SHEET_PARTS, {}).items()}
+    return {**rows, SHEET_PARTS: {**rows[SHEET_PARTS], **parts}}
+
+
 def _planned(
-    state: CatalogState, rows: Rows, brought: Mapping[str, str], source: Source, placed: Mapping[str, str], whole: Sequence[str],
+    state: CatalogState, rows: Rows, brought: Mapping[str, str], source: Source, names: VoiceNames, placed: Mapping[str, str],
+    whole: Sequence[str],
 ) -> Plan:
     """改好的列加上跟著走的，與要先抄哪些譜檔
 
@@ -236,10 +362,11 @@ def _planned(
         rows: 改好的列
         brought: 接下來的 CatalogState.brought
         source: 沒登入時整理的
+        names: 聲部寫成什麼
         placed: 這次放好的 → 放到哪裡了
         whole: 其中照原樣放的（不是併進別首的）
     """
-    after = with_history(replace(state, rows=rows, brought=brought), source, whole)
+    after = with_history(replace(state, rows=rows, brought={**brought, **names.stored(list(placed))}), source, whole, names)
     needs: Dict[str, FrozenSet[str]] = {}
     for unit in placed:
         parts = source.rows_of([unit]).get(SHEET_PARTS, {}).values()
@@ -250,7 +377,7 @@ def _planned(
             cuts = source.cuts_of([unit])
             _add_needs(needs, unit, " ".join((*(each.source for each in cuts), *(md5 for each in cuts for md5 in each.results.values()))))
             _add_needs(needs, unit, " ".join(each.source for each in source.drafts_of([unit])))
-    return Plan(after, placed, needs)
+    return Plan(after, placed, needs, tuple(map(names.in_draft, source.drafts_of(whole))))
 
 
 def _add_needs(needs: Dict[str, FrozenSet[str]], unit: str, text: str) -> Dict[str, FrozenSet[str]]:
@@ -304,7 +431,7 @@ def _put_back(whole: Mapping[str, Row], before: Mapping[str, Row], after: Mappin
     return {**kept, **{row_id: row for row_id, row in after.items() if row_id not in kept}}
 
 
-def with_units(rows: Rows, source: Source, units: Collection[str]) -> Rows:
+def with_units(rows: Rows, source: Source, units: Collection[str], names: VoiceNames) -> Rows:
     """這幾件的列放進去，照原本的編號接在最後；已經有的那一列不動
 
     曲目用到的作曲家在譜庫已經有同名的就換成那一位。那一場已經不在譜庫裡的（放進來之後又刪掉了），曲目單上的那一列不放。
@@ -313,19 +440,21 @@ def with_units(rows: Rows, source: Source, units: Collection[str]) -> Rows:
         rows: 譜庫的內容
         source: 沒登入時整理的
         units: 哪幾件
+        names: 聲部寫成什麼
     """
     new = source.rows_of(units)
     thrown = [change for each in source.thrown_of(units) for change in each.step.changes]
     used = [row["composer_id"] for row in new.get(SHEET_PIECES, {}).values()]
     used += [side["composer_id"] for change in thrown for side in (change.before, change.after) if side and side.get("composer_id")]
-    names, composers = _composers(rows, source, used)
+    people, composers = _composers(rows, source, used)
     concerts = {**rows[SHEET_CONCERTS], **new.get(SHEET_CONCERTS, {})}
     played = {
         row_id: row for row_id, row in new.get(SHEET_PERFORMANCES, {}).items() if not row["concert_id"] or row["concert_id"] in concerts
     }
     new = {
         **new, SHEET_COMPOSERS: composers, SHEET_PERFORMANCES: played,
-        SHEET_PIECES: {row_id: _with_composer(row, names) for row_id, row in new.get(SHEET_PIECES, {}).items()},
+        SHEET_PIECES: {row_id: _with_composer(row, people) for row_id, row in new.get(SHEET_PIECES, {}).items()},
+        SHEET_PARTS: {row_id: names.in_row(row_id, row) for row_id, row in new.get(SHEET_PARTS, {}).items()},
         SHEET_CONCERT_HEADCOUNTS: {
             row_id: row for row_id, row in new.get(SHEET_CONCERT_HEADCOUNTS, {}).items()
             if row["performance_id"] in played or row["performance_id"] not in source.state.rows[SHEET_PERFORMANCES]
@@ -360,8 +489,8 @@ def _with_composer(row: Row, names: Mapping[str, str]) -> Row:
     return {**row, "composer_id": names[composer_id]} if composer_id in names else row
 
 
-def _take_shared(edits: SheetEdits, source: Source, is_new: bool) -> None:
-    """樂器對照、聲部組與社團設定
+def _take_settings(edits: SheetEdits, source: Source, is_new: bool) -> None:
+    """社團設定
 
     Args:
         edits: 這次改動
@@ -377,14 +506,22 @@ def _take_shared(edits: SheetEdits, source: Source, is_new: bool) -> None:
 
 # --- 跟著走的 ---
 
-def with_history(state: CatalogState, source: Source, units: Collection[str]) -> CatalogState:
-    """這幾件換掉、刪掉過的，切過的切法與說過不要的檔也帶過去；過了幾天的照算"""
+def with_history(state: CatalogState, source: Source, units: Collection[str], names: Optional[VoiceNames] = None) -> CatalogState:
+    """這幾件換掉、刪掉過的，切過的切法與說過不要的檔也帶過去；過了幾天的照算
+
+    Args:
+        state: 譜庫的內容，這幾件的列已經放進去了
+        source: 沒登入時整理的
+        units: 哪幾件
+        names: 聲部寫成什麼；省略時照 state
+    """
     if not units:
         return state
+    names = names or VoiceNames(state, source)
     known = {each.mark for each in state.thrown}
-    names, _new = _composers(state.rows, source, source.state.rows[SHEET_COMPOSERS])
+    people, _new = _composers(state.rows, source, source.state.rows[SHEET_COMPOSERS])
     thrown = [
-        replace(each, step=_renamed(each.step, names)) for each in source.thrown_of(units) if each.mark not in known
+        replace(each, step=_renamed(each.step, people, names)) for each in source.thrown_of(units) if each.mark not in known
     ]
     cuts = [each for each in source.cuts_of(units) if each not in state.cuts]
     return replace(
@@ -398,18 +535,21 @@ def without_history(state: CatalogState, source: Source, units: Collection[str])
     cuts = source.cuts_of(units)
     marks = {each.mark for each in source.thrown_of(units)}
     return replace(
-        state, thrown=tuple(each for each in state.thrown if each.mark not in marks), cuts=tuple(each for each in state.cuts if each not in cuts),
+        state, thrown=tuple(each for each in state.thrown if each.mark not in marks),
+        cuts=tuple(each for each in state.cuts if each not in cuts),
     )
 
 
-def _renamed(step: Step, names: Mapping[str, str]) -> Step:
-    """刪掉的曲目那一步，作曲家換成譜庫裡的那一位"""
+def _renamed(step: Step, people: Mapping[str, str], names: VoiceNames) -> Step:
+    """刪掉、換掉的那一步，作曲家換成譜庫裡的那一位，聲部換好名稱"""
     def side(change: RowChange, row: Optional[Row]) -> Optional[Row]:
         """一列改之前或之後"""
-        return _with_composer(row, names) if row is not None and change.sheet == SHEET_PIECES else row
+        if row is None or change.sheet not in (SHEET_PIECES, SHEET_PARTS):
+            return row
+        return _with_composer(row, people) if change.sheet == SHEET_PIECES else names.in_row(change.row_id, row)
     return replace(step, changes=tuple(
         change._replace(before=side(change, change.before), after=side(change, change.after)) for change in step.changes
-    )) if names else step
+    ))
 
 
 # --- 復原、還沒放的、放完了 ---
@@ -422,7 +562,10 @@ def undone(state: CatalogState, step: Step) -> Dict[str, str]:
         step: 復原的那一步
     """
     there = {*state.rows[SHEET_PIECES], *state.rows[SHEET_CONCERTS]}
-    return {**state.brought, **{unit: into if unit == into and unit in there else "" for unit, into in step.brought}}
+    found = {**state.brought, **{unit: into if unit == into and unit in there else "" for unit, into in step.brought}}
+    if any(into for unit, into in found.items() if not unit.startswith(_INSTRUMENT)):
+        return found
+    return {unit: into for unit, into in found.items() if not unit.startswith(_INSTRUMENT)}  # 都拿回去了：下次放時重新看是哪種樂器
 
 
 def left(state: CatalogState, source: Source) -> List[str]:

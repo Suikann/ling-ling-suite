@@ -26,7 +26,7 @@ import hashlib
 import re
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
-from typing import Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, Union
+from typing import Callable, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 from core.catalog_constants import SHEET_CLUB_SETTINGS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_PARTS, SHEET_SECTIONS
 from core.catalog_rows import Row, Rows, core_records, row_id_of
@@ -167,10 +167,25 @@ class InstrumentBook:
             name: 聲部名稱
             among: 同一個版本、同一批放進來的聲部；有「1-1」「2-1」這種寫法時，「1-2」照原樣。只拿來比是不是同一個聲部時不必給
         """
-        read, as_typed = self._read(name), self._is_as_typed(name, self._split_in(among))
+        read = self._read(name)
         if read:
-            return read.written(read.entry.stored, as_typed=as_typed)
-        return name.strip() if as_typed else with_numerals(name.strip(), ends_with_instrument)
+            return self.restored(name, read.entry.stored, among)
+        is_as_typed = self._is_as_typed(name, self._split_in(among))
+        return name.strip() if is_as_typed else with_numerals(name.strip(), ends_with_instrument)
+
+    def restored(self, name: str, stored: str, among: Iterable[str] = ()) -> str:
+        """樂器換成存作 stored 的那一種，編號與括號照原本的；看不懂編號的照原樣接在後面
+
+        Args:
+            name: 聲部名稱
+            stored: 那種樂器存進譜庫的名稱
+            among: 同 full
+        """
+        read = self._read(name)
+        if read:
+            return read.written(stored, as_typed=self._is_as_typed(name, self._split_in(among)))
+        name = name.strip()
+        return stored + name[len(bare_instrument_name(name)):]
 
     def writer(self, names: Iterable[str]) -> Callable[[str], str]:
         """一個版本的聲部名稱怎麼寫，照譜庫選的語言
@@ -222,6 +237,14 @@ class InstrumentBook:
     def _is_told_by_english(self, entry: InstrumentEntry) -> bool:
         """有英文名稱，而且打它就認得是這一種：兩台同時取了一樣的英文時，後面那一種照中文寫，才不會分不出來"""
         return bool(entry.english) and self._by_key.get(words_key(entry.english)) == entry.id
+
+    @staticmethod
+    def keys_of(voice: str) -> FrozenSet[str]:
+        """認一個聲部是哪種樂器時會查的每一個寫法（比對鍵）：樂器對照多了其中一個，它就可能變成別種"""
+        whole = voice.strip()
+        head = split_note(whole)[0]
+        ways = (whole, split_numbers(whole).words, head, split_numbers(head).words)
+        return frozenset((*map(words_key, ways), bare_instrument_key(voice))) - {""}
 
     def knows(self, words: str) -> bool:
         """words 整個就是一種樂器，可以帶結尾編號與括號"""

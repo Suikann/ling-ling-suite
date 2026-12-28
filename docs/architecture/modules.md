@@ -82,7 +82,7 @@
 | 分割、旋轉對話框與比較畫面共用的 UI 輔助 | `ui/widgets.py`：`ThumbnailLoader` 在背景算繪 PDF 頁面（縮圖、比較畫面的頁面），只交出最近一次載入的結果，`close` 等還在算繪的執行緒結束才回傳（比較畫面關閉時，呼叫端接著丟掉的壓縮檔才不會還開著）；`ensure_file_exists` 提示找不到檔案 |
 | 存檔對話框：沒打副檔名時補上，補上後的檔名已有檔案時先確認取代 | `ui/widgets.py` 的 `ask_save_path` |
 | 新視窗用的是哪一個譜庫、登入 Google、有哪些譜庫可以用、換一個、開新的 | `services/catalogs.py` 的 `Catalogs`；選了哪一個只由它寫進偏好設定（舊視窗在譜庫設定另外寫同一組鍵）（見 [catalog-core.md](catalog-core.md) 的用哪一個譜庫） |
-| 沒登入時整理的那一份併進接上的譜庫：放哪些、放過沒有、什麼時候清掉 | `services/catalog_arrivals.py`（經 `CatalogCore` 的 `arrivals`、`bring_waiting` 與 `settle_twin`），來源只經 `services/local_only.py` 讀；規則在 `core/catalog_arrivals.py`（見 [catalog-core.md](catalog-core.md) 的沒登入時整理的併進來） |
+| 沒登入時整理的那一份併進接上的譜庫：放哪些、放過沒有、什麼時候清掉 | `services/catalog_arrivals.py`（經 `CatalogCore` 的 `arrivals`、`bring_waiting` 與 `settle_twin`），來源只經 `services/local_only.py` 讀；規則在 `core/catalog_arrivals.py`，兩邊的樂器對照怎麼對在 `core/instrument_arrivals.py`（見 [catalog-core.md](catalog-core.md) 的沒登入時整理的併進來） |
 | 新視窗登入 Google：等瀏覽器、取消、沒登入成的原因、登出 | `ui/app/sign_in.py` 的 `SignIn`，全視窗一份：設定、最左欄的狀態、換譜庫那一頁與上方的提示都從它登入，登入好了接著做什麼由主視窗聽 `done` |
 | 新視窗登入華夏：等瀏覽器、取消、沒登入成的原因、登出 | `ui/app/huaxia_sign_in.py` 的 `HuaXiaSignIn`，全視窗一份：設定與發譜頁都從它登入，原因（`why`）由從哪裡登入的那一頁寫；登入好了接著做什麼給 `start(then)`，只算那一次。為什麼不能在華夏上做、一首差在哪裡，怎麼說都在 `ui/app/huaxia_words.py` |
 | 新視窗最左欄的狀態寫什麼、按了給什麼按鈕 | `ui/app/status_panel.py` 的 `_FACES`、`_words` 與 `StatusPanel`，照 `Catalogs.status`；加一種狀態時在 `core/catalog_status.py` 的 `StatusKind` 加一項，這裡補上它的字 |

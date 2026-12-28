@@ -18,7 +18,7 @@ import hashlib
 import threading
 from dataclasses import replace
 from datetime import datetime
-from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Set
+from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS
 from core.catalog_cuts import (
@@ -85,6 +85,12 @@ class CutDesk:
             return self._started(self._whole(part_id, self._origin(part_id).source, 1)) is not None
         except NotThere:
             return False
+
+    @property
+    def started(self) -> Tuple[CutDraft, ...]:
+        """改到一半的每一份"""
+        with self._lock:
+            return tuple(self._drafts)
 
     def open(self, part_id: str, page_count: int) -> CutDraft:
         """打開切法：改到一半的接著改，切過的照上次，沒切過的是一整份

@@ -18,15 +18,18 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_arrivals import Source
-from core.catalog_constants import CORE_SHEETS, SHEET_CONCERTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES
+from core.catalog_constants import CORE_SHEETS, SHEET_CONCERTS, SHEET_INSTRUMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_namesakes import Answer, Choice, Way
 from core.catalog_rows import core_records
 from core.catalog_state import CatalogState
 from core.catalog_twins import Twin, Undecided
-from core.constants import LOCALE_ZH_TW
+from core.constants import LOCALE_ZH_TW, OrchestraType
+from core.instrument_edits import BadName, InstrumentField, NoInstrument
 from core.models import Headcount
 from core.piece_info import InfoField
+from core.score_edits import OnHuaXia
+from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.catalogs import Catalogs
 from services.file_service import FileService
@@ -39,6 +42,8 @@ from tests.synthetic_pdfs import numbered_pdf
 from tests.test_arrivals import ArrivalsTestCase
 
 ROUNDS, STEPS = 12, 25
+# 兩邊各自加的樂器與寫法，一邊的寫法可以是另一邊的樂器
+VOICES = ("大嗩", "竹笛", "大竹笛", "口風琴", "高音嗩吶", "二胡")
 # 沒登入時整理的裡面，跟譜庫一開始就有的、另一台會加的同名的
 TITLES = ("望春風", "花好月圓", "將軍令", "兩台都有", "將進酒", "夜來香")
 
@@ -48,7 +53,8 @@ class Round(ArrivalsTestCase):
 
     ACTIONS = {
         "change": 2, "settle": 5, "undo": 2, "redo": 1, "bring_waiting": 2, "reopen": 1, "crash": 3, "refuse_writes": 1,
-        "lose_requests": 2, "wait": 4, "edit": 2, "edit_there": 2, "add_there": 1, "remove_there": 0.5, "remove": 0.5, "send_there": 2,
+        "lose_requests": 2, "wait": 4, "edit": 2, "edit_there": 2, "write_there": 1.5, "add_there": 1,
+        "remove_there": 0.5, "remove": 0.5, "send_there": 2,
     }
 
     def go(self, seed: int, steps: int = STEPS) -> None:
@@ -108,6 +114,31 @@ class Round(ArrivalsTestCase):
                 self.core.set_stage_headcount(rows[0], voices[0].part_id, Headcount(3))
         if self.chance.random() < 0.4:
             self.core.remove_piece(self.import_files("碧血丹心", "01-碧血丹心-梆笛.pdf"))
+        for _time in range(self.chance.randint(0, 4)):
+            self.add_voice(self.core)
+            self.write_instrument(self.core)
+
+    def add_voice(self, core: CatalogCore) -> None:
+        """一首多一個聲部，多半是樂器表沒有的樂器"""
+        if core.view.pieces:
+            piece_id = self.chance.choice(core.view.pieces).id
+            place = next(iter(core.view.piece(piece_id).places), None)
+            try:
+                core.add_voice(piece_id, place.id if place else "", self.chance.choice(VOICES))
+            except (NotThere, OnHuaXia):
+                pass
+
+    def write_instrument(self, core: CatalogCore) -> None:
+        """改一種樂器的全名、別的寫法或聲部組；不能用的名稱不收"""
+        entry = core.view.book.entry_for(self.chance.choice(VOICES))
+        try:
+            if self.chance.random() < 0.4:
+                core.set_instrument_section(entry.id, OrchestraType.CHINESE, self.chance.choice(("吹管", "低音", "彈撥")))
+            else:
+                field = self.chance.choice((InstrumentField.NAME, InstrumentField.ALIASES))
+                core.set_instrument(entry.id, field, self.chance.choice(VOICES))
+        except (BadName, NoInstrument):
+            pass
 
     @property
     def outside(self) -> str:
@@ -241,6 +272,11 @@ class Round(ArrivalsTestCase):
         """另一台電腦，一直用原本的那個譜庫"""
         return self.there.core
 
+    def write_there(self, _step: int) -> None:
+        """另一台加一個聲部、改樂器對照"""
+        self.add_voice(self.other)
+        self.write_instrument(self.other)
+
     def edit_there(self, step: int) -> None:
         """另一台改一首"""
         if self.other.view.pieces:
@@ -341,7 +377,7 @@ class Round(ArrivalsTestCase):
                 self.settle(999)
                 self.jobs.advance(300)
             state = self.state_in(found.spreadsheet_id)
-            places.update({unit: found.name for unit, into in state.brought.items() if into})
+            places.update({unit: found.name for unit in self.source.units if state.brought.get(unit)})
             self.check_like_google(found.spreadsheet_id, state)
             self.check("都做完了")
         self.assertEqual(set(places), set(self.source.units), "還有沒放的")
@@ -351,7 +387,7 @@ class Round(ArrivalsTestCase):
         if self.core.elsewhere.to_choose:
             return  # 兩台改到同一格、還沒選的：有別的測試看
         sheets = self.google.spreadsheets[spreadsheet_id]
-        for sheet in (SHEET_PIECES, SHEET_CONCERTS, SHEET_PERFORMANCES):
+        for sheet in (SHEET_PIECES, SHEET_CONCERTS, SHEET_PERFORMANCES, SHEET_INSTRUMENTS):
             there: Mapping[str, tuple] = core_records(sheets.rows(sheet), sheet)
             self.assertEqual({row_id: dict(row) for row_id, row in state.rows[sheet].items()}, {
                 row_id: record for row_id, (_number, record) in there.items()

@@ -18,9 +18,9 @@
 """
 import threading
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Hashable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
-from core.catalog_arrivals import THE_REST, Plan, Source, first_plan, left, settled_plan, with_units
+from core.catalog_arrivals import THE_REST, Plan, Source, VoiceNames, first_plan, left, named_rows, settled_plan, with_piece
 from core.catalog_constants import SHEET_PARTS
 from core.catalog_edits import SheetEdits
 from core.catalog_import import Placed
@@ -112,7 +112,8 @@ class ArrivalMover:
         self._error: Optional[OSError] = None
         self._progress: Optional[Progress] = None
         self._arrived: Optional[Tuple[Tuple[str, ...], Arrived]] = None  # 哪幾件，與要說的
-        self._twins: Dict[str, Twin] = {}      # 問過的每一首；來源不會變，算一次就好
+        self._twins: Dict[str, Twin] = {}      # 問過的每一首，聲部照譜庫的樂器對照寫；來源不會變，對照沒變就不必重算
+        self._wording: Hashable = None         # _twins 是照哪一份對照算的
         self._known: Optional[Tuple[CatalogView, tuple, Arrivals]] = None  # 上次算 standing 時的內容
 
     # --- 連線的一員 ---
@@ -188,7 +189,7 @@ class ArrivalMover:
             try:
                 while units := wanted():
                     before = self._core._state
-                    plan = first_plan(before, self.source, self._core._edit, units)
+                    plan = first_plan(before, self.source, self._core._edit, units, self._heard)
                     if not self._copy(plan, new, turn, watch):
                         continue
                     self.local.claim(self._home)
@@ -220,7 +221,9 @@ class ArrivalMover:
             try:
                 while True:
                     before, lost = self._core._state, self._lost_of(piece_id)
-                    plan, placed = settled_plan(before, self.source, self._core._edit, piece_id, settle, self._core._thrown_by, lost)
+                    plan, placed = settled_plan(
+                        before, self.source, self._core._edit, piece_id, settle, self._core._thrown_by, lost, self._heard,
+                    )
                     self._copy(plan, new, None, Watch(), skips=False)
                     if lost != self._lost_of(piece_id):  # 抄的時候才知道壞了
                         continue
@@ -282,7 +285,7 @@ class ArrivalMover:
 
     def with_piece(self, state: CatalogState, piece_id: str) -> CatalogState:
         """試著放放看用的：譜庫的內容連同還沒放進來的這一首"""
-        return replace(state, rows=with_units(state.rows, self.source, [piece_id]))
+        return with_piece(state, self.source, self._core._edit, piece_id, self._heard)
 
     def lacking(self, plan: Plan) -> List[str]:
         """放之前還要抄過來的譜檔"""
@@ -291,8 +294,13 @@ class ArrivalMover:
 
     def _keep_drafts(self, plan: Plan) -> None:
         """切到一半的也帶過去；放進別首的不帶，那裡的樂器表不一樣。寫下內容之前先帶：之後才當掉的不會少，沒放成的打開時會拿掉"""
-        for draft in self.source.drafts_of([unit for unit, into in plan.placed.items() if unit == into]):
+        for draft in plan.drafts:
             self._core.cuts.keep(draft)
+
+    @property
+    def _heard(self) -> List[str]:
+        """譜庫切到一半、新增的聲部名稱"""
+        return [voice.name for draft in self._core.cuts.started for voice in draft.added]
 
     def note_arrived(self, plan: Plan, turns: Optional[int]) -> None:
         """記下自己放進來了多少，之後跟人說；turns 見 Arrived"""
@@ -341,9 +349,12 @@ class ArrivalMover:
         seen = [unit for unit in remaining if unit in state.brought]
         find = in_rows(state.rows)
         asked = [unit for unit in seen if unit in pieces and question(find, self.source.wanted(unit)).pieces]
+        names = VoiceNames(state, self.source, self._heard) if asked else None
+        if names is not None and names.wording != self._wording:
+            self._twins, self._wording = {}, names.wording
         for piece_id in asked:
             if piece_id not in self._twins:
-                self._twins[piece_id] = arriving_twin(self.source.state.rows, piece_id)
+                self._twins[piece_id] = arriving_twin(named_rows(self.source, names, piece_id), piece_id)
         return Arrivals(
             _count(unseen, pieces), tuple(self._twins[piece_id] for piece_id in asked),
             _count([unit for unit in seen if unit not in asked], pieces),

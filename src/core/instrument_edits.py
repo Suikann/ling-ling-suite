@@ -88,7 +88,7 @@ def add_instrument(edits: SheetEdits, name: str) -> str:
     _check(name, book)
     entry = book.owner_of(name) or book.new_entry(name)
     _check_free(book, _here(edits, book), entry, name, is_new=True)
-    edits.add(SHEET_INSTRUMENTS, {"id": entry.id, "stored_name": entry.stored, "sort_order": _next_order(edits)})
+    edits.add(SHEET_INSTRUMENTS, {"id": entry.id, "stored_name": entry.stored, "sort_order": next_order(edits)})
     edits.show_changes()
     return entry.id
 
@@ -315,7 +315,7 @@ def _put(edits: SheetEdits, entry: InstrumentEntry, values: Mapping[str, str]) -
     if entry.id not in rows:
         if any(values.values()):  # 空著的本來就照內建的，不必為它加一列
             edits.add(SHEET_INSTRUMENTS, {
-                "id": entry.id, "stored_name": entry.stored, "sort_order": _next_order(edits), **values,
+                "id": entry.id, "stored_name": entry.stored, "sort_order": next_order(edits), **values,
             })
         return any(values.values())
     number, record = rows[entry.id]
@@ -327,7 +327,7 @@ def _put(edits: SheetEdits, entry: InstrumentEntry, values: Mapping[str, str]) -
     return bool(changed)
 
 
-def _next_order(edits: SheetEdits) -> str:
+def next_order(edits: SheetEdits) -> str:
     """樂器對照的下一個排序"""
     orders = [
         int(record["sort_order"]) for _number, record in core_records(edits.tables[SHEET_INSTRUMENTS], SHEET_INSTRUMENTS).values()

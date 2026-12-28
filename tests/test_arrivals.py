@@ -643,21 +643,35 @@ class TestEverythingElse(NamesakesTestCase):
         self.assertEqual(names, sorted(["黃貽鈞", "鄧雨賢", "盧亮輝", "王惠然"]))
         self.assertEqual([entry.composer for entry in self.core.view.pieces][-2:], ["盧亮輝", "王惠然"])
 
-    def test_the_settings_follow_a_catalog_already_in_use(self):
-        """譜庫已經有曲目：換了檔名格式的話，大家的每一首都會跟著變，所以照譜庫的"""
-        self.imported_voices("將進酒", "二胡", "口風琴")
+    def test_instruments_and_settings_follow_a_catalog_already_in_use(self):
+        """譜庫已經有曲目：換了聲部組、檔名格式的話，大家的每一首都會跟著變，所以照譜庫的；認不得的樂器才補上"""
+        piece = self.imported_voices("將進酒", "二胡", "口風琴")
+        self.choose_sections(piece)
         self.core.set_file_format("{序號} {聲部}")
         self.use_released()
+        self.assertEqual(self.sections(piece), {"二胡": "拉弦", "口風琴": "吹管"})
         self.assertEqual(self.core.view.file_format, DEFAULT_FORMAT)
         self.assertEqual(self.google.drive.file("released-13").name, "01-望春風-梆笛.pdf")
 
-    def test_a_new_catalog_takes_the_settings(self):
-        self.imported_voices("將進酒", "二胡", "口風琴")
+    def test_a_new_catalog_takes_the_instruments_and_the_settings(self):
+        piece = self.imported_voices("將進酒", "二胡", "口風琴")
+        self.choose_sections(piece)
         self.core.set_file_format("{序號} {聲部}")
         self.catalogs.sign_in()
         self.catalogs.use(self.catalogs.create("第二個譜庫"))
         self.jobs.advance(60)
+        self.assertEqual(self.sections(piece), {"二胡": "低音", "口風琴": "吹管"})
         self.assertEqual(self.core.view.file_format, "{序號} {聲部}")
+
+    def choose_sections(self, piece: str) -> None:
+        """二胡換到低音，口風琴選吹管"""
+        parts = {voice.name: voice.part_id for voice in self.core.view.piece(piece).voices}
+        self.core.set_section(parts["二胡"], "低音")
+        self.core.set_section(parts["口風琴"], "吹管")
+
+    def sections(self, piece: str) -> Dict[str, str]:
+        """聲部 → 聲部組"""
+        return {voice.name: voice.section for voice in self.core.view.piece(piece).voices}
 
     def imported_voices(self, title: str, *voices: str) -> str:
         """匯入一首，聲部是這幾個"""
@@ -947,8 +961,8 @@ class TestTheSource(NamesakesTestCase):
         self.assertEqual(self.everything_in(self.local), before)
 
 
-class TestTwoComputers(NamesakesTestCase):
-    """同一時間另一台電腦也在改那個譜庫"""
+class TwoComputersTestCase(NamesakesTestCase):
+    """那個譜庫，另一台電腦已經在用"""
 
     def setUp(self):
         super().setUp()
@@ -974,6 +988,10 @@ class TestTwoComputers(NamesakesTestCase):
             for core in (self.there.core, self.core):
                 core.start()
                 self.jobs.advance(60)
+
+
+class TestTwoComputers(TwoComputersTestCase):
+    """同一時間另一台電腦也在改那個譜庫"""
 
     def test_a_piece_added_there_in_the_meantime_is_asked_about(self):
         """這台讀過之後、送出之前，那台加了同名的：照兩台都加了的問，兩首都還在"""
