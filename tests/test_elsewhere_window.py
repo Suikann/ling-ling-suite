@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QEnterEvent
+from PySide6.QtGui import QCursor, QEnterEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QScrollArea, QWidget
 
@@ -161,10 +161,16 @@ class ElsewhereWindowTestCase(GoogleWindowTestCase):
         """正中間在視窗的哪裡"""
         return widget.mapTo(self.window, widget.rect().center())
 
+    def point_at(self, place: QPoint) -> None:
+        """滑鼠移到視窗的這個地方，系統的游標也真的在那裡。只送給視窗的話，游標還在同一個行程上一個測試最後的地方：滑鼠底下的那一顆藏起來時，
+        Qt 問的是游標在哪裡，會以為滑鼠已經不在清單上"""
+        QCursor.setPos(self.window.mapToGlobal(place))
+        QTest.mouseMove(self.window.windowHandle(), place)
+
     def hit(self, place: QPoint) -> None:
         """在視窗的這個地方按一下，中間過得了事件"""
         handle = self.window.windowHandle()
-        QTest.mouseMove(handle, place)
+        self.point_at(place)
         QTest.mousePress(handle, Qt.LeftButton, Qt.NoModifier, place)
         QTest.qWait(1)
         QTest.mouseRelease(handle, Qt.LeftButton, Qt.NoModifier, place)
@@ -178,7 +184,7 @@ class ElsewhereWindowTestCase(GoogleWindowTestCase):
     def look_aside(self) -> None:
         """滑鼠與焦點都離開清單，做好、留在原地的那幾列收走"""
         self.window._elsewhere._done.setFocus()
-        QTest.mouseMove(self.window.windowHandle(), QPoint(20, 400))
+        self.point_at(QPoint(20, 400))
         QTest.qWait(20)
 
     def look_now(self) -> None:
@@ -205,6 +211,7 @@ class ElsewhereWindowTestCase(GoogleWindowTestCase):
         self.pass_time()
         self.activate(self.window)
         aside = QPointF(20, 400)
+        self.point_at(aside.toPoint())
         QApplication.sendEvent(self.window.windowHandle(), QEnterEvent(aside, aside, aside))  # 離螢幕的視窗不會自己說滑鼠進來了
         self.window._open_elsewhere()
         self.pass_time(1)
@@ -477,7 +484,7 @@ class TestNothingUnseenIsChosen(ElsewhereWindowTestCase):
         self.go_elsewhere()
         first, second = (each.title for each in self.core.elsewhere.to_choose[:2])
         place = self.place_of(self.button_beside("改用這個", f"那台打的{first}"))
-        QTest.mouseMove(self.window.windowHandle(), place)
+        self.point_at(place)
         QTest.qWait(1)
         self.edit(there, first, notes=f"這台打的{first}")  # 那台改成一樣的，不必選了
         self.pass_time()
@@ -597,7 +604,7 @@ class TestNothingMovesAway(ElsewhereWindowTestCase):
         cards = self.window._elsewhere._cards
         for number in range(1, 5):
             button, *others = [self.button_beside("改回去", f"第 {each} 冊") for each in range(number, 7)]
-            QTest.mouseMove(self.window.windowHandle(), self.place_of(button))
+            self.point_at(self.place_of(button))
             QTest.qWait(1)
             places = [self.place_of(each) for each in others]
             for each in (cards, *cards.findChildren(QWidget)):
@@ -658,7 +665,7 @@ class TestNothingMovesAway(ElsewhereWindowTestCase):
         self.type("望春風", "難度", "中等")
         self.go_elsewhere()
         self.hit(self.place_of(self.button_beside("改回去", "難度")))
-        QTest.mouseMove(self.window.windowHandle(), self.place_of(self.button_beside("分開看")))
+        self.point_at(self.place_of(self.button_beside("分開看")))
         QTest.qWait(1)
         for number in range(5):
             self.type(f"民歌{number + 1:02}", "備註", "")
@@ -683,7 +690,7 @@ class TestNothingMovesAway(ElsewhereWindowTestCase):
         self.pass_time()
         self.assertTrue(all(each.isVisible() for each in others))
         self.assertEqual([self.place_of(each) for each in others], places)
-        QTest.mouseMove(self.window.windowHandle(), QPoint(20, 400))
+        self.point_at(QPoint(20, 400))
         self.clash(self.other_computer(), "四季")  # 上面多出一張卡片
         self.see("兩邊改得不一樣，選一個")
         self.assertEqual([self.place_of(each) for each in others][1:], places[1:])
