@@ -6,17 +6,23 @@ import itertools
 import os
 import sys
 import unittest
+from dataclasses import replace
+from datetime import timedelta
 from typing import Callable, Dict, List, Mapping
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_PIECES
+from core.catalog_constants import (
+    SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_LOANS, SHEET_PERFORMANCES, SHEET_PIECES,
+)
 from core.catalog_errors import CatalogErrorKind
-from core.catalog_import import PieceExists, Placed
+from core.catalog_import import PieceExists, PieceImport, Placed, VoiceImport
 from core.catalog_namesakes import Asks, Choice, Lacks, Way
 from core.catalog_status import StatusKind
 from core.catalog_view import PieceView
 from core.constants import LOCALE_ZH_TW
+from core.file_name_format import DEFAULT_FORMAT
+from core.models import Headcount
 from core.piece_info import InfoField
 from core.voice_edits import NotThere
 from services.catalog_arrivals import Counted
@@ -26,6 +32,7 @@ from services.file_service import FileService
 from services.preferences_service import PreferencesService
 from tests.catalog_core_case import read_as_one, score_folder
 from tests.failing_writes import Crash, CrashingWrites, FailingWrites, FullDisk
+from tests.synthetic_pdfs import numbered_pdf
 from tests.test_catalogs import CatalogsTestCase
 
 RELEASED = ["花好月圓", "望春風", "四季", "將軍令"]
@@ -554,6 +561,445 @@ class TestSeveralEditions(NamesakesTestCase):
         with self.assertRaises(PieceExists):
             self.core.settle_twin(self.mine, answer, others=[answer])
         self.assertEqual(self.editions(), before)
+
+
+class TestEverythingElse(NamesakesTestCase):
+    """曲目以外的：演出、這場人數、外借、樂器對照、社團設定、刪掉的、切過的、切到一半的"""
+
+    def add_row(self, sheet: str, **values: str) -> str:
+        """直接在這台電腦的譜庫加一列：還沒有畫面可以做的"""
+        return self.core._change(lambda edits: edits.add(sheet, values))
+
+    def program(self, concert_id: str) -> list:
+        """一場的曲目單，依先後"""
+        view = self.core.view.concerts.concert(concert_id)
+        return [row.title for item in view.items for row in item.rows]
+
+    def test_a_concert_keeps_its_program_headcounts_and_loans(self):
+        first, mine, last = (self.import_files(title, f"01-{title}-梆笛.pdf") for title in ("將進酒", "望春風", "夜來香"))
+        concert = self.core.add_concert("夏季公演", "2027-07-17", "中山堂")
+        rows = self.core.add_to_program(concert, [(first, ""), (mine, ""), (last, "")])
+        flute = self.core.view.piece(mine).voices[0].part_id
+        self.core.set_stage_headcount(rows[1], flute, Headcount(0))
+        self.core.set_credits(rows[1], conductor="王老師")
+        loan = self.add_row(SHEET_LOANS, edition_id=self.core.view.piece(first).edition_id, date="2026-01-02", borrower="市立國樂團")
+        self.use_released()
+        self.assertEqual(self.program(concert), ["將進酒", "夜來香"], "要問的那一首選好才放")
+        self.assertEqual(self.rows_of(SHEET_CONCERTS)[concert]["name"], "夏季公演")
+        self.assertEqual(self.rows_of(SHEET_LOANS)[loan]["borrower"], "市立國樂團")
+        self.assertEqual(self.core.take_arrived().count, Counted(2, 1))
+        self.settle(Choice(way=Way.REPLACE, edition_id="e0000003"))
+        self.assertEqual(self.program(concert), ["將進酒", "望春風", "夜來香"], "放回原本的先後")
+        played = self.rows_of(SHEET_PERFORMANCES)[rows[1]]
+        self.assertEqual((played["piece_id"], played["edition_id"], played["conductor"]), ("b0000002", "e0000003", "王老師"))
+        headcount, = self.rows_of(SHEET_CONCERT_HEADCOUNTS).values()
+        theirs = next(voice.part_id for voice in self.theirs().voices if voice.name == "梆笛")
+        self.assertEqual((headcount["performance_id"], headcount["part_id"], headcount["headcount_min"]), (rows[1], theirs, "0"))
+        self.core.undo()
+        self.assertEqual(self.program(concert), ["將進酒", "夜來香"])
+        self.core.undo()
+        self.assertNotIn(concert, self.rows_of(SHEET_CONCERTS))
+        self.assertNotIn(loan, self.rows_of(SHEET_LOANS))
+
+    def test_the_program_keeps_its_order_whichever_is_answered_first(self):
+        titles = ("將進酒", "望春風", "花好月圓", "夜來香")
+        pieces = [self.import_files(title, f"01-{title}-梆笛.pdf") for title in titles]
+        concert = self.core.add_concert("夏季公演", "2027-07-17", "中山堂")
+        self.core.add_to_program(concert, [(piece_id, "") for piece_id in pieces])
+        self.use_released()
+        self.core.add_to_program(concert, [("b0000003", "a0000001")])  # 還沒選好就又排了一首：先後重新編過
+        for title in ("花好月圓", "望春風"):
+            twin = next(each for each in self.core.twins if each.title == title)
+            answer = self.core.twin_question(twin, Choice(way=Way.NAMESAKE), "某人").answer
+            self.core.settle_twin(twin.piece_id, answer, "某人")
+        self.assertEqual(self.program(concert), [*titles, "四季"])
+
+    def test_a_concert_on_the_same_day_stays_its_own(self):
+        """譜庫剛好也有同一天、同一個場地的：兩場都在，不自己併"""
+        self.catalogs.sign_in()
+        concert = self.core.add_concert("校內場", "2001-01-01", "中山堂")
+        self.use_released()
+        days = [row["name"] for row in self.rows_of(SHEET_CONCERTS).values() if row["date"] == "2001-01-01"]
+        self.assertEqual(sorted(days), ["", "校內場"])
+        self.assertIn(concert, self.rows_of(SHEET_CONCERTS))
+
+    def test_a_concert_deleted_there_does_not_come_back_with_the_answer(self):
+        mine = self.import_files("望春風", "01-望春風-梆笛.pdf")
+        concert = self.core.add_concert("夏季公演", "2027-07-17", "中山堂")
+        self.core.add_to_program(concert, [(mine, "")])
+        self.use_released()
+        self.core.remove_concert(concert)
+        self.settle(Choice(way=Way.REPLACE, edition_id="e0000003"))
+        self.assertNotIn(concert, self.rows_of(SHEET_CONCERTS))
+        self.assertEqual([row for row in self.rows_of(SHEET_PERFORMANCES).values() if row["concert_id"] == concert], [])
+
+    def test_composers_are_the_ones_already_there(self):
+        self.core.create_piece("碧血丹心", "盧亮輝")
+        self.core.create_piece("彝族舞曲", "王惠然")
+        self.use_released()
+        names = sorted(row["name"] for row in self.rows_of(SHEET_COMPOSERS).values())
+        self.assertEqual(names, sorted(["黃貽鈞", "鄧雨賢", "盧亮輝", "王惠然"]))
+        self.assertEqual([entry.composer for entry in self.core.view.pieces][-2:], ["盧亮輝", "王惠然"])
+
+    def test_the_settings_follow_a_catalog_already_in_use(self):
+        """譜庫已經有曲目：換了檔名格式的話，大家的每一首都會跟著變，所以照譜庫的"""
+        self.imported_voices("將進酒", "二胡", "口風琴")
+        self.core.set_file_format("{序號} {聲部}")
+        self.use_released()
+        self.assertEqual(self.core.view.file_format, DEFAULT_FORMAT)
+        self.assertEqual(self.google.drive.file("released-13").name, "01-望春風-梆笛.pdf")
+
+    def test_a_new_catalog_takes_the_settings(self):
+        self.imported_voices("將進酒", "二胡", "口風琴")
+        self.core.set_file_format("{序號} {聲部}")
+        self.catalogs.sign_in()
+        self.catalogs.use(self.catalogs.create("第二個譜庫"))
+        self.jobs.advance(60)
+        self.assertEqual(self.core.view.file_format, "{序號} {聲部}")
+
+    def imported_voices(self, title: str, *voices: str) -> str:
+        """匯入一首，聲部是這幾個"""
+        return self.import_files(title, *(f"{number:02}-{title}-{voice}.pdf" for number, voice in enumerate(voices, start=1)))
+
+    def test_what_was_deleted_and_replaced_can_still_be_taken_back(self):
+        """刪掉的整首、聲部與換掉的譜都帶過去，過了幾天照算；拿回來的整首，作曲家換成譜庫裡的那一位"""
+        piece = self.imported_voices("將進酒", "二胡", "梆笛")
+        gone = self.core.create_piece("碧血丹心", "盧亮輝")
+        self.core.remove_piece(gone)
+        voices = {voice.name: voice for voice in self.core.view.piece(piece).voices}
+        old = self.content(voices["二胡"].md5)
+        new = score_folder(os.path.join(self.folder, "使用者的檔案"), "新的", "新的.pdf")
+        self.core.put_score(piece, "", voices["二胡"].part_id, os.path.join(new, "新的.pdf"))
+        self.core.remove_voice(voices["梆笛"].part_id)
+        self.use_released()
+        names = sorted((entry.name, entry.title, entry.is_score) for entry in self.core.thrown)
+        self.assertEqual(names, sorted([("碧血丹心", "", False), ("梆笛", "將進酒", False), ("二胡", "將進酒", True)]))
+        for entry in self.core.thrown:
+            self.assertEqual([self.core.score_path(each.md5) != "" for each in entry.scores], [True] * len(entry.scores))
+            self.core.take_back(entry.mark)
+        self.assertEqual([entry.composer for entry in self.core.view.pieces if entry.title == "碧血丹心"], ["盧亮輝"])
+        self.assertEqual(len([row for row in self.rows_of(SHEET_COMPOSERS).values() if row["name"] == "盧亮輝"]), 1)
+        back = {voice.name: self.content(voice.md5) for voice in self.core.view.piece(piece).voices}
+        self.assertEqual((back["二胡"], set(back)), (old, {"二胡", "梆笛"}))
+
+    def test_what_came_along_leaves_again_when_it_is_undone(self):
+        piece = self.imported_voices("將進酒", "二胡", "梆笛")
+        self.core.remove_voice(self.core.view.piece(piece).voices[1].part_id)
+        self.core.remove_piece(self.core.create_piece("碧血丹心", "盧亮輝"))
+        self.use_released()
+        self.assertEqual(len(self.core.thrown), 2)
+        self.core.undo()
+        self.assertEqual((self.titles(), self.core.thrown), (RELEASED, ()))
+        self.core.redo()
+        self.assertEqual((self.titles(), len(self.core.thrown)), ([*RELEASED, "將進酒"], 2))
+
+    def test_a_combined_pdf_can_still_be_cut_again(self):
+        """切好的還打得開來改切法，切到一半的接著切"""
+        whole = [numbered_pdf(os.path.join(self.folder, f"{title}.pdf"), title, pages=4) for title in ("將進酒", "夜來香")]
+        chosen = PieceImport("將進酒", "", "", (VoiceImport("二胡", ""), VoiceImport("梆笛", "")), combined=(whole[0],))
+        cut, half = self.core.import_piece(chosen), self.core.import_piece(replace(chosen, title="夜來香", combined=(whole[1],)))
+        for piece_id in (cut, half):
+            draft = self.core.cuts.open(self.core.view.piece(piece_id).combined[0].part_id, 4)
+            draft = replace(draft, cutting=draft.cutting.toggled(2))
+            self.core.cuts.keep(draft)
+            if piece_id == cut:
+                self.core.take_cut(draft)
+        voice = self.core.view.piece(cut).voices[0].part_id
+        source = self.core.cuts.source_path(voice)
+        with open(source, "rb") as f:
+            before = f.read()
+        self.use_released()
+        with open(self.core.cuts.source_path(voice), "rb") as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual(self.core.cuts.open(voice, 4).cutting.starts, {0, 2})
+        combined = self.core.view.piece(half).combined[0].part_id
+        self.assertTrue(self.core.cuts.is_started(combined))
+        self.reopen()
+        self.assertTrue(self.core.cuts.is_started(combined))
+        self.assertEqual(self.core.cuts.open(combined, 4).cutting.starts, {0, 2})
+
+    def test_undo_takes_the_whole_thing_back_not_the_earlier_steps(self):
+        """沒登入時改過的那幾步不帶過去：復原是整個拿回去"""
+        piece = self.core.create_piece("將進酒", "")
+        self.core.set_info(piece, "", "", InfoField.NOTES, "下半年要演")
+        self.use_released()
+        self.core.undo()
+        self.assertEqual((self.titles(), self.core.can_undo), (RELEASED, False))
+        self.assertEqual(self.core.arrivals.waiting, Counted(1, 0))
+
+
+class TestWrongCatalog(ArrivalsTestCase):
+    """選錯了譜庫：拿回去、換另一個"""
+
+    def setUp(self):
+        super().setUp()
+        for title in ("將進酒", "夜來香"):
+            self.import_piece(title)
+        self.scores = self.contents()
+        self.catalogs.sign_in()
+        self.choice, self.other = self.found()[0], self.catalogs.create("第二個譜庫")
+
+    def use(self, found) -> None:
+        """換到這個譜庫，背後的事都做完"""
+        self.catalogs.use(found)
+        self.jobs.advance(60)
+
+    def test_undone_ones_wait_until_told_again(self):
+        self.use(self.choice)
+        self.core.undo()
+        self.jobs.advance(60)
+        self.assertEqual((self.titles(), self.core.arrivals.waiting), (RELEASED, Counted(2, 0)))
+        self.assertEqual(self.on_google(), RELEASED)
+        self.reopen()
+        self.assertEqual((self.titles(), self.core.arrivals.waiting), (RELEASED, Counted(2, 0)), "不會又自己放")
+        self.core.bring_waiting()
+        self.assertEqual((self.titles(), self.core.arrivals.waiting), ([*RELEASED, "將進酒", "夜來香"], Counted()))
+        self.assertEqual({title: self.contents()[title] for title in self.scores}, self.scores)
+
+    def test_the_other_catalog_gets_them_once_they_were_all_taken_back(self):
+        self.use(self.choice)
+        self.core.undo()
+        self.use(self.other)
+        self.assertEqual(self.titles(), ["將進酒", "夜來香"])
+        self.assertEqual({title: self.contents()[title] for title in self.scores}, self.scores)
+        self.use(self.choice)
+        self.assertEqual((self.titles(), self.core.arrivals.waiting), (RELEASED, Counted()), "已經在另一個譜庫了")
+        self.use(self.other)
+        self.assertEqual((self.titles(), self.core.take_arrived()), (["將進酒", "夜來香"], None))
+
+    def test_the_other_catalog_gets_nothing_while_they_are_in_the_first(self):
+        self.use(self.choice)
+        for _time in range(2):
+            self.use(self.other)
+            self.assertEqual((self.titles(), self.core.arrivals.later, self.core.arrivals.waiting), ([], Counted(), Counted()))
+            self.reopen()
+
+    def test_unsent_changes_are_still_there_after_changing_away_and_back(self):
+        """離線改的、還沒送出的，換走再換回來都還在，連上就送"""
+        self.use(self.choice)
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=10 ** 6)
+        self.jobs.advance(1)
+        self.core.set_info("b0000002", "", "", InfoField.NOTES, "下半年要演")
+        self.import_piece("還沒送的")
+        self.use(self.other)
+        self.import_piece("在另一個譜庫的")
+        self.use(self.choice)
+        self.assertEqual(self.titles(), [*RELEASED, "將進酒", "夜來香", "還沒送的"])
+        self.assertGreater(self.catalogs.status.unsent, 0)
+        self.google.stop_failing()
+        self.jobs.advance(120)
+        self.assertEqual(self.on_google(), [*RELEASED, "將進酒", "夜來香", "還沒送的"])
+        row = next(row for row in self.google.spreadsheets[self.released.spreadsheet].rows(SHEET_PIECES) if row[0] == "b0000002")
+        self.assertIn("下半年要演", row)
+        self.use(self.other)
+        self.assertEqual(self.on_google(), ["在另一個譜庫的"])
+
+    def test_losing_the_preferences_opens_the_catalog_they_went_into(self):
+        """偏好設定不見了：不會又打開已經放過的那一份，在那裡改的都不算數"""
+        self.use(self.choice)
+        self.catalogs.close(1)
+        os.remove(os.path.join(self.folder, "preferences.json"))
+        self.open()
+        self.assertEqual((self.catalogs.spreadsheet_id, self.titles()), (self.released.spreadsheet, [*RELEASED, "將進酒", "夜來香"]))
+
+    def test_a_choice_that_cannot_be_remembered_does_not_bring_them_twice(self):
+        self.files.block(os.path.join(self.folder, "preferences.json"))
+        self.use(self.choice)
+        self.assertEqual(self.titles(), [*RELEASED, "將進酒", "夜來香"])
+        self.reopen()
+        self.assertEqual(self.titles(), [*RELEASED, "將進酒", "夜來香"])
+
+
+class TestTheSource(NamesakesTestCase):
+    """來源那一份：壞掉的檔、什麼時候清掉"""
+
+    def scores_in(self, folder: str) -> Dict[str, str]:
+        """一份譜庫的每個譜檔：內容的 MD5 → 在哪裡"""
+        return {
+            os.path.splitext(name)[0]: os.path.join(parent, name) for parent, _inside, names in os.walk(os.path.join(folder, "files"))
+            for name in names
+        }
+
+    def test_a_score_that_cannot_be_read_does_not_hold_up_the_others(self):
+        """一份譜檔讀不到：那一首先不放、說得出是哪一首，其他的照樣放；讀得到了再放一次"""
+        bad = self.import_files("將進酒", "01-將進酒-梆笛.pdf")
+        md5 = self.core.view.piece(bad).voices[0].md5
+        self.import_piece("夜來香")
+        path, files = self.scores_in(self.local)[md5], self.files
+
+        class Unreadable(FailingWrites):
+            """那一份讀不到"""
+
+            def copy_counting_md5(self, source, target) -> str:
+                """要抄的是那一份時拋出 OSError"""
+                if source == path:
+                    raise PermissionError(13, "Permission denied", source)
+                return super().copy_counting_md5(source, target)
+
+            def md5(self, source) -> str:
+                """同上"""
+                if source == path:
+                    raise PermissionError(13, "Permission denied", source)
+                return super().md5(source)
+        self.reopen(Unreadable())
+        self.use_released()
+        self.assertEqual(self.titles(), [*RELEASED, "夜來香"])
+        self.assertEqual((self.core.arrivals.unreadable, self.core.arrivals.error), (("將進酒",), None))
+        self.reopen(files)
+        self.assertEqual((self.titles(), self.core.arrivals.unreadable), ([*RELEASED, "夜來香", "將進酒"], ()))
+
+    def test_a_damaged_or_lost_score_is_told_like_any_other(self):
+        """壞掉、不見的那一份跟在原本那裡一樣：那一首照放，狀態說得出是哪一份"""
+        piece = self.import_files("將進酒", "01-將進酒-梆笛.pdf", "02-將進酒-高胡.pdf")
+        damaged, lost = (voice.md5 for voice in self.core.view.piece(piece).voices)
+        scores = self.scores_in(self.local)
+        with open(scores[damaged], "wb") as f:
+            f.write(b"%PDF-1.4 half")
+        os.remove(scores[lost])
+        self.use_released()
+        self.jobs.advance(120)
+        self.assertEqual(self.titles(), [*RELEASED, "將進酒"])
+        self.assertEqual(sorted(each.place.voice for each in self.catalogs.status.not_sent), ["梆笛", "高胡"])
+
+    def test_a_damaged_score_does_not_replace_a_good_one(self):
+        """同名的選了用這台電腦的譜，其中一份卻壞了：譜庫裡好的那一份留著"""
+        mine = self.add_mine()
+        voices = {voice.name: voice.md5 for voice in self.core.view.piece(mine).voices}
+        with open(self.scores_in(self.local)[voices["梆笛"]], "wb") as f:
+            f.write(b"%PDF-1.4 half")
+        self.use_released()
+        before = {voice.name: voice.md5 for voice in self.theirs().voices}
+        self.settle(Choice(way=Way.REPLACE, edition_id="e0000003"))
+        now = {voice.name: voice.md5 for voice in self.theirs().voices}
+        self.assertEqual(now, {**before, "曲笛": voices["曲笛"]})
+
+    def test_it_is_cleared_a_month_after_everything_was_placed(self):
+        self.import_piece("將進酒")
+        self.use_released()
+        self.pass_days(29)
+        self.assertTrue(os.path.isfile(os.path.join(self.local, "catalog.json")))
+        self.assertTrue(self.core.can_undo)
+        self.pass_days(3)
+        self.assertFalse(os.path.exists(self.local))
+        self.assertFalse(self.core.can_undo, "拿回去就沒有地方放了")
+        self.assertEqual(self.titles(), [*RELEASED, "將進酒"])
+        self.reopen()
+        self.assertEqual((self.titles(), len(self.contents()["將進酒"])), ([*RELEASED, "將進酒"], 1))
+
+    def test_it_stays_as_long_as_something_is_not_placed(self):
+        self.add_mine()
+        self.use_released()
+        self.pass_days(90)
+        self.assertEqual(len(self.core.twins), 1)
+        self.settle(Choice(way=Way.NAMESAKE), composer="某人")
+        self.pass_days(29)
+        self.core.undo()
+        self.pass_days(90)
+        self.assertEqual(len(self.core.twins), 1, "又拿回去的，再問一次")
+
+    def pass_days(self, days: int) -> None:
+        """過幾天，每天開一次"""
+        for _day in range(days):
+            now = self.jobs.now() + timedelta(days=1)
+            self.catalogs.close(1)
+            self.open(now)
+            self.jobs.finish()
+
+    def test_a_source_that_cannot_be_read_is_left_alone(self):
+        """還有要問的，那一份卻讀不懂了：不動它、說得出在哪裡，選了的譜庫照常用"""
+        self.add_mine()
+        self.use_released()
+        self.catalogs.close(1)
+        path = os.path.join(self.local, "catalog.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{")
+        before = self.everything_in(self.local)
+        self.reopen()
+        self.assertEqual((self.titles(), self.core.twins), (RELEASED, ()))
+        self.assertEqual(self.catalogs.unreadable_source, path)
+        self.assertEqual(self.everything_in(self.local), before)
+
+
+class TestTwoComputers(NamesakesTestCase):
+    """同一時間另一台電腦也在改那個譜庫"""
+
+    def setUp(self):
+        super().setUp()
+        there = PreferencesService(os.path.join(self.folder, "那一台.json"))
+        self.there = Catalogs(
+            os.path.join(self.folder, "那一台"), FileService(), there, LOCALE_ZH_TW, self.account.sign_in_with(there), self.jobs,
+            device="那一台",
+        )
+        self.there.sign_in()
+        found = []
+        self.there.find(found.append)
+        self.there.use(found[0])
+        self.jobs.advance(60)
+
+    def import_there(self, title: str) -> str:
+        """在那一台匯入一首"""
+        folder = score_folder(os.path.join(self.folder, "使用者的檔案"), f"那一台的{title}", f"01-{title}-梆笛.pdf")
+        return self.there.core.import_piece(read_as_one(self.there.core, [folder]).chosen())
+
+    def meet(self) -> None:
+        """兩台都讀、都送完"""
+        for _time in range(3):
+            for core in (self.there.core, self.core):
+                core.start()
+                self.jobs.advance(60)
+
+    def test_a_piece_added_there_in_the_meantime_is_asked_about(self):
+        """這台讀過之後、送出之前，那台加了同名的：照兩台都加了的問，兩首都還在"""
+        self.import_piece("將進酒")
+        self.catalogs.sign_in()
+        self.catalogs.use(self.found()[0])
+        self.jobs.step()  # 讀好了，還沒送
+        theirs = self.import_there("將進酒")
+        self.there.core.send_now()
+        self.jobs.advance(0)
+        self.meet()
+        twin, = self.core.twins
+        self.assertFalse(twin.is_arriving)
+        self.assertEqual(self.titles().count("將進酒"), 2)
+        self.settle(Choice(way=Way.KEEP, edition_id=self.core.view.piece(theirs).edition_id))
+        self.meet()
+        for core in (self.core, self.there.core):
+            self.assertEqual([entry.title for entry in core.view.pieces].count("將進酒"), 1)
+
+    def test_both_bring_the_same_pieces(self):
+        """兩台都有沒登入時整理的同一首：先放的那一台不問，後來的問過才放"""
+        self.import_there("將進酒")
+        self.jobs.advance(60)
+        mine = self.import_files("將進酒", "01-將進酒-二胡.pdf")
+        self.use_released()
+        self.assertEqual([each.piece_id for each in self.core.twins], [mine])
+        self.assertEqual(self.titles().count("將進酒"), 1)
+
+    def test_the_piece_asked_about_is_deleted_there(self):
+        mine = self.add_mine()
+        self.use_released()
+        self.there.core.remove_piece("b0000002")
+        self.meet()
+        self.assertEqual((self.core.twins, self.core.arrivals.waiting), ((), Counted(1, 0)))
+        self.core.bring_waiting()
+        self.meet()
+        self.assertEqual(self.there.core.view.piece(mine).title, "望春風")
+
+    def test_undoing_leaves_what_the_other_one_already_worked_on(self):
+        """放進來之後那台填了備註：復原時那一首留著，不再算沒放，也不會又多一首"""
+        self.import_piece("將進酒")
+        self.import_piece("夜來香")
+        self.use_released()
+        self.meet()
+        piece = next(entry.id for entry in self.there.core.view.pieces if entry.title == "將進酒")
+        self.there.core.set_info(piece, "", "", InfoField.NOTES, "那台寫的")
+        self.meet()
+        self.core.undo()
+        self.assertEqual((self.titles(), self.core.arrivals.waiting), ([*RELEASED, "將進酒"], Counted(1, 0)))
+        self.core.bring_waiting()
+        self.meet()
+        for core in (self.core, self.there.core):
+            self.assertEqual(sorted(entry.title for entry in core.view.pieces), sorted([*RELEASED, "將進酒", "夜來香"]))
 
 
 if __name__ == "__main__":

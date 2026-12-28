@@ -7,6 +7,8 @@ import shutil
 import sys
 import tempfile
 import unittest
+from datetime import datetime
+from typing import Optional
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -39,9 +41,9 @@ class CatalogsTestCase(unittest.TestCase):
         self.files = FailingWrites()
         self.catalogs = self.open()
 
-    def open(self) -> Catalogs:
-        """打開程式；再呼叫一次就是關掉再開"""
-        self.jobs = ManualJobs()
+    def open(self, now: Optional[datetime] = None) -> Catalogs:
+        """打開程式；再呼叫一次就是關掉再開。now 是那時候幾點，省略時是平常的"""
+        self.jobs = ManualJobs(now) if now else ManualJobs()
         preferences = PreferencesService(os.path.join(self.folder, "preferences.json"), self.files)
         preferences.load()
         self.catalogs = Catalogs(

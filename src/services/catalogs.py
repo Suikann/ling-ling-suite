@@ -213,6 +213,11 @@ class Catalogs:
         return self._jobs.now()
 
     @property
+    def unreadable_source(self) -> str:
+        """沒登入時整理的那一份讀不出來時，檔案在哪裡：不動它，也併不進來；沒事時為空字串"""
+        return self._local.trouble_path if self.spreadsheet_id else ""
+
+    @property
     def signed_in(self) -> bool:
         """登入著 Google；登入過期的不算"""
         if self.spreadsheet_id:

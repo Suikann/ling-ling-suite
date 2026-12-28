@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_arrivals import THE_REST, Plan, Source, first_plan, left, settled_plan, with_units
-from core.catalog_constants import SHEET_PIECES
+from core.catalog_constants import SHEET_PARTS, SHEET_PIECES
 from core.catalog_edits import SheetEdits
 from core.catalog_import import Placed
 from core.catalog_namesakes import in_rows, question
@@ -217,9 +217,11 @@ class ArrivalMover:
         with self._core._holding():
             try:
                 while True:
-                    before = self._core._state
-                    plan, placed = settled_plan(before, self.source, self._core._edit, piece_id, settle, self._core._thrown_by)
+                    before, lost = self._core._state, self._lost_of(piece_id)
+                    plan, placed = settled_plan(before, self.source, self._core._edit, piece_id, settle, self._core._thrown_by, lost)
                     self._copy(plan, new, None, Watch(), skips=False)
+                    if lost != self._lost_of(piece_id):  # 抄的時候才知道壞了
+                        continue
                     self.local.claim(self._home)
                     self._keep_drafts(plan)
                     if self._core._place_arrived(before, plan, None, spot=Spot(
@@ -269,6 +271,12 @@ class ArrivalMover:
             elif kept.is_new:
                 new.append(md5)
         return True
+
+    def _lost_of(self, piece_id: str) -> Set[str]:
+        """這一首的譜檔裡，這裡沒有、來源那邊也不見了或壞了的"""
+        here = self._core._store.here
+        contents = {row["md5"] for row in self.source.rows_of([piece_id]).get(SHEET_PARTS, {}).values()} - {""}
+        return {md5 for md5 in contents if md5 not in here and (md5 in self._damaged or not self.local.has(md5))}
 
     def with_piece(self, state: CatalogState, piece_id: str) -> CatalogState:
         """試著放放看用的：譜庫的內容連同還沒放進來的這一首"""
@@ -412,6 +420,12 @@ class ArrivalActions:
                 self._mover.note_arrived(plan, None)
                 return True
             first = next((into for into in plan.placed.values() if into in plan.state.rows[SHEET_PIECES]), "")
+            here, uploads = self._store.here, before.uploads
+            lost = {  # 不見了、壞了的也列進要傳的，狀態才說得出是哪一份
+                part_id: "" for part_id, part in plan.state.rows[SHEET_PARTS].items()
+                if part_id not in before.rows[SHEET_PARTS] and part["md5"] and part["md5"] not in here
+            }
+            plan = plan._replace(state=replace(plan.state, uploads={**lost, **uploads}))
             step = step_between(before.rows, plan.state.rows, spot or Spot(piece_id=first))
             self._keep_step(plan.state, replace(step, brought=tuple(plan.placed.items())))
             if spot is None:

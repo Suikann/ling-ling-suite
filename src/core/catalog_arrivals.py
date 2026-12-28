@@ -39,6 +39,7 @@ from core.catalog_state import CatalogState, as_json, mentioned_scores
 from core.catalog_steps import RowChange, Step
 from core.catalog_thrown import Thrown, packed_thrown
 from core.catalog_twins import Undecided, plain_answer, settle_twin
+from core.concerts import settle_program
 from core.instrument_book import InstrumentBook, book_of
 from core.score_edits import OnHuaXia
 from core.voice_edits import NotThere
@@ -116,7 +117,7 @@ class Source:
     def _unit_of(self, sheet: str, row: Row) -> str:
         """一列跟著哪一件走"""
         if sheet in (SHEET_PIECES, SHEET_CONCERTS):
-            return row["id"]
+            return row["id"] if row["id"] in self.state.rows[sheet] else THE_REST  # 刪掉的整首、整場
         if sheet == SHEET_CONCERT_HEADCOUNTS:
             played = self.state.rows[SHEET_PERFORMANCES].get(row["performance_id"])
             return self._unit_of(SHEET_PERFORMANCES, played) if played is not None else THE_REST
@@ -181,7 +182,7 @@ def first_plan(state: CatalogState, source: Source, edit: Edit, units: Collectio
 
 def settled_plan(
     state: CatalogState, source: Source, edit: Edit, piece_id: str, settle: Callable[[SheetEdits], Placed],
-    thrown_by: Callable[[Rows, Rows], Sequence[Thrown]],
+    thrown_by: Callable[[Rows, Rows], Sequence[Thrown]], lost: Collection[str] = (),
 ) -> Tuple[Plan, Placed]:
     """人說好同名的一首是哪一種了：照選的放好
 
@@ -192,13 +193,28 @@ def settled_plan(
         piece_id: 哪一首
         settle: 照選的放好（core/catalog_twins.py 的 settle_twin）；自己的那一首這時已經在裡面
         thrown_by: 從一份內容到另一份，刪掉、換掉了哪幾件：合成一首之後自己的那一首跟刪掉的一樣，30 天內拿得回來
+        lost: 這一首的譜檔裡，不見了、壞了的（內容的 MD5）：當成缺譜，不會把譜庫裡好的換掉
 
     Raises:
         NotThere, PieceExists, Undecided: 同 settle_twin
     """
     concerts = [each for each in source.concerts_of(piece_id) if not state.brought.get(each)]
     both = with_units(state.rows, source, [*concerts, piece_id])
-    rows, placed = edit(both, settle)
+    own = source.rows_of([piece_id]).get(SHEET_PARTS, {}).keys()
+    both = {**both, SHEET_PARTS: {
+        row_id: {**row, "md5": ""} if row_id in own and row["md5"] in lost else row for row_id, row in both[SHEET_PARTS].items()
+    }}
+
+    def settle_all(edits: SheetEdits) -> Placed:
+        """放好，曲目單上的那幾列也回到原本的先後"""
+        placed = settle(edits)
+        edits.show_changes()
+        played = source.rows_of([piece_id]).get(SHEET_PERFORMANCES, {}).keys() & both[SHEET_PERFORMANCES].keys()
+        for concert_id in dict.fromkeys(both[SHEET_PERFORMANCES][each]["concert_id"] for each in sorted(played)):
+            if concert_id:
+                settle_program(edits, concert_id, played)
+        return placed
+    rows, placed = edit(both, settle_all)
     units = {**{each: each for each in concerts}, piece_id: placed.piece_id}
     is_itself = placed.piece_id == piece_id
     plan = _planned(state, rows, {**state.brought, **units}, source, units, [*concerts, *([piece_id] if is_itself else [])])
