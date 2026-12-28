@@ -20,7 +20,7 @@ from dataclasses import replace
 from typing import Collection, Dict, NamedTuple, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Conflict, Place, is_same_at
-from core.catalog_item_credits import as_chosen
+from core.catalog_item_credits import as_chosen, in_one_item
 from core.catalog_merge import merged, ordering
 from core.catalog_owners import OWNED_SHEETS, owner_columns, owners_of
 from core.catalog_rows import Row, Rows
@@ -59,6 +59,28 @@ def answered(conflict: Conflict, use_theirs: bool, rows: Rows, base: Rows) -> Ch
     if gone:
         new_rows = _without_orphans(new_rows, gone)
     return Chosen(_with_owners(new_rows, base, [place for place in conflict.places if place not in gone], gone), new_base)
+
+
+def rejoined(conflicts: Sequence[Conflict], rows: Rows, base: Rows) -> Tuple[Tuple[Conflict, ...], Rows]:
+    """曲目單拆開的一項又併回去了：分開問的那幾處併成一處，選的時候才不會漏掉哪一處，復原也是一次
+
+    有一處是選過又復原的，併成的就是選過又復原的：Google 上的可能已經是這台電腦的，之後比不出來。還沒選過的那幾處因此當成看過 Google
+    的了，不然下次會又比出來，跟它重複。
+
+    Args:
+        conflicts: 記著的
+        rows: 這台電腦現在的內容
+        base: 上次同步時的樣子
+
+    Returns:
+        要人選的與 base；沒有這種時照原樣
+    """
+    for group, whole in in_one_item(conflicts, rows):
+        for each in group:
+            if whole.is_asked_again and not each.is_asked_again:
+                base = _with_theirs(each, base, set())
+        conflicts = tuple(whole if each == group[0] else each for each in conflicts if each == group[0] or each not in group)
+    return tuple(conflicts), base
 
 
 def _shared(conflict: Conflict, rows: Rows, gone: Set[Place]) -> Set[Place]:
@@ -172,6 +194,14 @@ def with_reopened(conflicts: Sequence[Conflict], answers: Sequence[Answer]) -> T
 
 
 def without_answered(conflicts: Sequence[Conflict], answers: Sequence[Answer]) -> Tuple[Conflict, ...]:
-    """重做：又選好了"""
+    """重做：又選好了。曲目單的一項，跟別的一處併成一處的（rejoined），只有選好的那幾個樂章不必再選"""
     places = {(each.conflict.places, each.conflict.keys) for each in answers}
-    return tuple(conflict for conflict in conflicts if (conflict.places, conflict.keys) not in places)
+    chosen = {(each.conflict.keys, row_id) for each in answers if each.conflict.is_shared for row_id in each.conflict.row_ids}
+    left = []
+    for conflict in conflicts:
+        if conflict.is_shared:
+            conflict = replace(conflict, row_ids=tuple(row_id for row_id in conflict.row_ids if (conflict.keys, row_id) not in chosen))
+            left += [conflict] if conflict.row_ids else []
+        elif (conflict.places, conflict.keys) not in places:
+            left.append(conflict)
+    return tuple(left)

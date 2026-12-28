@@ -146,6 +146,37 @@ def one_by_item(conflicts: Sequence[Conflict], rows: Rows, remote: Rows) -> Tupl
     return tuple(result)
 
 
+def in_one_item(conflicts: Sequence[Conflict], rows: Rows) -> List[Tuple[Tuple[Conflict, ...], Conflict]]:
+    """要人選的指揮（獨奏）裡，現在落在同一項的那幾處，與併成的一處：一項拆開時問成兩處，併回去又是一項；選過又復原的也算
+
+    Args:
+        conflicts: 記著的
+        rows: 這台電腦現在的內容；同一項照它看
+    """
+    found = []
+    for key in ITEM_COLUMNS:
+        groups: List[List[Conflict]] = []
+        asked = [conflict for conflict in conflicts if conflict.is_shared and conflict.keys == (key,)]
+        if len(asked) < 2:
+            continue
+        items = _items_with({row_id for conflict in asked for row_id in conflict.row_ids}, rows)
+        for item in items:
+            here = [conflict for conflict in asked if not {*item}.isdisjoint(conflict.row_ids)]
+            touched = [group for group in groups if any(conflict in group for conflict in here)]  # 一處可能分在兩項
+            groups = [group for group in groups if group not in touched]
+            groups.append(list(dict.fromkeys([*(each for group in touched for each in group), *here])))
+        places = [row_id for item in items for row_id in item]
+        for group in groups:
+            row_ids = {row_id for each in group for row_id in each.row_ids}
+            theirs = {row_id: row for each in group for row_id, row in each.theirs.get(SHEET_PERFORMANCES, {}).items()}
+            in_order = (*filter(row_ids.__contains__, places), *sorted(row_ids.difference(places)))  # 後面的是已經拿掉的
+            found += [(tuple(group), replace(
+                group[0], row_ids=in_order, theirs={SHEET_PERFORMANCES: theirs},
+                is_asked_again=any(each.is_asked_again for each in group), is_mixed=any(each.is_mixed for each in group),
+            ))] if len(group) > 1 else []
+    return found
+
+
 def as_chosen(conflict: Conflict, use_theirs: bool, rows: Rows, base: Rows) -> Rows:
     """選好之後這台電腦的內容：那一項的每個樂章都照選的那一邊；問了之後才在這台電腦加進這一項的也是
 

@@ -39,7 +39,7 @@ from typing import (
     Any, Callable, Collection, Deque, Dict, FrozenSet, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, TypeVar,
 )
 
-from core.catalog_answers import again_open, answered, with_reopened, without_answered
+from core.catalog_answers import again_open, answered, rejoined, with_reopened, without_answered
 from core.catalog_conflicts import Conflict, still_open
 from core.catalog_constants import CHANGED_ON_SHEET, CORE_SHEETS, SHEET_EDITIONS, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PIECES, STAMPS
 from core.catalog_cuts import CutDraft, cut_made, moved_cuts, take_cut
@@ -1104,6 +1104,9 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         state = with_unsure_places(self._state, with_moved(self._state, self._signed(state, base)))
         state = with_lost_names(self._state, state, base if base is not None else self._base_rows)
         state = replace(state, cuts=moved_cuts(state.cuts, self._state.rows, state.rows))
+        if base is not None:
+            asked, base = rejoined(state.conflicts, state.rows, base)
+            state = replace(state, conflicts=asked)
         before = self._state
         self._put_in_place(state, CatalogView(state, self._view), None if base is self._base else base)
         self._to_compare = self._to_compare or len(state.conflicts) < len(before.conflicts)
@@ -1498,9 +1501,10 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         for unfinished in tuple(self._unfinished_steps.values()):
             unfinished.undone = with_followed(unfinished.undone, both.followed)
         steps, undone = (with_followed(each, both.followed) for each in (state.steps, state.undone))
-        state = replace(state, sent={}, conflicts=both.conflicts, tabs=tabs, steps=steps, undone=undone)
+        asked, base = rejoined(both.conflicts, state.rows, both.base)
+        state = replace(state, sent={}, conflicts=asked, tabs=tabs, steps=steps, undone=undone)
         state = replace(state, twins=with_new_twins(state.twins, self._state.rows, self._base_rows, state.rows))
-        changed = self._keep_read(with_others_change(self._state, state, self._base_rows), both.base)
+        changed = self._keep_read(with_others_change(self._state, state, self._base_rows), base)
         self._join_plain_twins()
         return changed
 

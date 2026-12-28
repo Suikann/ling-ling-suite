@@ -1531,6 +1531,94 @@ class TestTheCreditsOfOneItem(ElsewhereTestCase):
         self.assertEqual((self.asked(), self.credits(self.here)), ([], [(2, "學生指揮", "學生指揮")]))
         self.google.stop_failing()
 
+    def asked_apart(self, *moves) -> tuple:
+        """春夏秋一項兩邊都改了，問了一處；這台把望春風插在春後面，再看一次就問成兩處。之後沒有網路，做 moves，再把望春風移到最後，又是一項"""
+        rows = self.program(self.spring, self.summer, self.autumn, conductor="顧老師")
+        self.both_change(rows)
+        aside, = self.here.add_to_program(self.concert, [(self.piece("望春風"), "")])
+        self.here.move_in_program([aside], rows[0])
+        self.look()
+        self.assertEqual(self.asked(), self.ONE * 2)
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=9999)
+        for move in moves:
+            move()
+        self.here.move_in_program([aside], rows[2])
+        return (*rows, aside)
+
+    def start_over(self, rows: tuple) -> None:
+        """有網路了，兩台都送完、選完，曲目單清空"""
+        self.google.stop_failing()
+        self.sync()
+        while self.here.elsewhere.to_choose:
+            self.here.choose(self.here.elsewhere.to_choose[0], 0)
+        self.here.remove_from_program(rows)
+        self.sync()
+
+    def test_an_item_asked_apart_is_one_question_once_it_is_whole_again(self):
+        """一項拆成兩處問，還沒再看 Google 就併回去：問一次，選了每個樂章都照那一邊，復原又是同一個問題"""
+        for number, name in enumerate(("客席指揮", "學生指揮")):
+            with self.subTest(name):
+                rows = self.asked_apart()
+                self.assertEqual((self.asked(), self.credits(self.here)[0]), (self.ONE, (3, "客席指揮", "客席指揮")))
+                self.here.choose(self.here.elsewhere.to_choose[0], number)
+                self.assertEqual((self.asked(), self.credits(self.here)[0]), ([], (3, name, name)))
+                self.here.undo()
+                self.assertEqual((self.asked(), self.credits(self.here)[0]), (self.ONE, (3, "客席指揮", "客席指揮")))
+                self.here.redo()
+                self.google.stop_failing()
+                self.sync()
+                for core in (self.here, self.there):
+                    self.assertEqual((self.asked(core), self.credits(core)[0]), ([], (3, name, name)))
+                    self.assert_same_as_google(core)
+                self.start_over(rows)
+
+    def test_choices_taken_back_before_it_is_whole_again_are_still_asked(self):
+        """拆開時選了一處又復原，併回去再選、再復原：還是問，不會無聲蓋掉 Google 的"""
+        for first, number in itertools.product((0, 1), (0, 1)):
+            with self.subTest(first=first, number=number):
+                rows = self.asked_apart(lambda: self.here.choose(self.here.elsewhere.to_choose[first], number), self.here.undo)
+                self.assertEqual((self.asked(), self.credits(self.here)[0]), (self.ONE, (3, "客席指揮", "客席指揮")))
+                self.here.choose(self.here.elsewhere.to_choose[0], 1)
+                self.assertEqual((self.asked(), self.credits(self.here)[0]), ([], (3, "學生指揮", "學生指揮")))
+                self.here.undo()
+                self.google.stop_failing()
+                for _again in range(2):
+                    self.assertEqual((self.asked(), self.credits(self.here)[0]), (self.ONE, (3, "客席指揮", "客席指揮")))
+                    self.assertEqual(self.credits(self.there)[0][:2], (3, "學生指揮"))
+                    self.sync()
+                self.here.choose(self.here.elsewhere.to_choose[0], 1)
+                self.sync()
+                for core in (self.here, self.there):
+                    self.assertEqual((self.asked(core), self.credits(core)[0]), ([], (3, "學生指揮", "學生指揮")))
+                    self.assert_same_as_google(core)
+                self.start_over(rows)
+
+    def test_undoing_back_to_when_it_was_apart_and_doing_it_again(self):
+        """拆開、選一處，都復原：又是一項一處；再重做，選過的那一處不再問，另一處還在"""
+        rows = self.program(self.spring, self.summer, self.autumn, conductor="顧老師")
+        aside, = self.here.add_to_program(self.concert, [(self.piece("望春風"), "")])
+        self.sync()
+        self.both_change(rows)
+        self.here.move_in_program([aside], rows[0])
+        self.look()
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=9999)
+        self.here.choose(self.here.elsewhere.to_choose[0], 1)
+        whole, apart = [(3, "客席指揮"), (1, "")], [(1, "學生指揮"), (1, ""), (2, "客席指揮")]
+        self.assertEqual((self.asked(), [item[:2] for item in self.credits(self.here)]), (self.ONE, apart))
+        for _again in range(2):
+            self.here.undo()
+            self.here.undo()
+            self.assertEqual((self.asked(), [item[:2] for item in self.credits(self.here)]), (self.ONE, whole))
+            self.here.redo()
+            self.here.redo()
+            self.assertEqual((self.asked(), [item[:2] for item in self.credits(self.here)]), (self.ONE, apart))
+        self.here.choose(self.here.elsewhere.to_choose[0], 1)
+        self.google.stop_failing()
+        self.sync()
+        for core in (self.here, self.there):
+            self.assertEqual((self.asked(core), {item[1] for item in self.credits(core)}), ([], {"學生指揮", ""}))
+            self.assert_same_as_google(core)
+
     def test_what_was_typed_while_there_changed_it_is_asked_once(self):
         rows = self.program(self.spring, self.summer, self.autumn)
         seen = self.here.view

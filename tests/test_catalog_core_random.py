@@ -1222,16 +1222,15 @@ class Round(GoogleCoreTestCase):
             self.assert_same_as_google(each.core)
 
     def look_now(self, _step: int) -> None:
-        """兩台都看過、送完：這時每一項只問一次"""
+        """兩台都看過、送完"""
         for each in self.computers:
             each.core.start()
             self.jobs.advance(60)
-        self.check_items_are_asked_once()
 
     def check_items_are_asked_once(self) -> None:
-        """剛收進來之後，曲目單的一項，指揮、獨奏各最多問一次"""
+        """曲目單的一項，指揮、獨奏各最多問一次：拆開又併回去的、選過又復原的也是"""
         for computer in self.computers:
-            asked = [each for each in computer.conflicts if each.is_shared and not each.is_asked_again]
+            asked = [each for each in computer.conflicts if each.is_shared]
             for item in items_in(computer.rows, {row["concert_id"] for row in computer.rows[SHEET_PERFORMANCES].values()}):
                 for key in ITEM_COLUMNS:
                     here = [each for each in asked if each.keys == (key,) and not set(item).isdisjoint(each.row_ids)]
@@ -1309,6 +1308,7 @@ class Round(GoogleCoreTestCase):
             for each in self.computers:
                 each.check(f"第 {step} 步 {computer.name} {name}")
                 self.check_what_it_says(each)
+            self.check_items_are_asked_once()
         self.google.stop_failing()
         self.cuts, self.always_cuts_in = 0, False
         for each in self.computers:
