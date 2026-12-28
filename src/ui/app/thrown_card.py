@@ -11,9 +11,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Sequence, Tuple
 
-from PySide6.QtCore import QEvent, QModelIndex, QRectF, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QRectF, Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QScrollArea, QWidget
+from PySide6.QtWidgets import QWidget
 
 from core.catalog_constants import KEPT_DAYS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_LOANS, SHEET_PIECES
 from core.catalog_take_back import OldScore, ThrownEntry
@@ -24,7 +24,7 @@ from services.catalog_core import CatalogCore
 from services.score_actions import Fetched
 from ui.app import look
 from ui.app.parts import Card, PushButton, Text, Words, beside, row
-from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, button, button_width, width_of
+from ui.app.rows import Drawn, Line, RowPainter, RowState, WholeList, button, button_width, width_of
 from ui.app.score_tools import exact_time, failure_words, gone_words
 
 if TYPE_CHECKING:
@@ -108,7 +108,7 @@ class _ThrownPainter(RowPainter):
         return texts
 
 
-class _ThrownList(DrawnList):
+class _ThrownList(WholeList):
     """每一件；按那一列的按鈕，或走到那一列按 Enter"""
 
     pressed = Signal(object)  # ThrownEntry
@@ -117,7 +117,6 @@ class _ThrownList(DrawnList):
         """還沒有東西"""
         self.when_width = self.button_width = 0.0  # 每一列的時間一樣寬，按鈕也是
         super().__init__(phrase("thrown.title", days=KEPT_DAYS), _ThrownPainter)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # 有幾列就多高，捲的是整頁
 
     def press(self, row: int):
         """用鍵盤按這一列"""
@@ -137,7 +136,6 @@ class _ThrownList(DrawnList):
         """換成這幾件；now 是現在幾點"""
         found = [_ThrownRow(entry, now) for entry in entries]
         self.fill([Line(each.entry.mark, each, each.spoken) for each in found])
-        self.setFixedHeight(max(len(entries), 1) * look.LINE_ROW)
         self._measure()
 
     def _measure(self):
@@ -153,26 +151,6 @@ class _ThrownList(DrawnList):
         super().changeEvent(event)
         if event.type() in (QEvent.LanguageChange, QEvent.FontChange):
             self._measure()
-
-    def focusInEvent(self, event):
-        """用鍵盤走進來：整份清單比看得到的高時，捲到走到的那一列"""
-        super().focusInEvent(event)
-        QTimer.singleShot(0, self, self._show_current)
-
-    def _moved(self, item: QModelIndex, before: QModelIndex):
-        """走到另一列"""
-        super()._moved(item, before)
-        self._show_current()
-
-    def _show_current(self):
-        """清單有幾列就多高，捲的是外面整頁：用鍵盤走到的那一列要看得到"""
-        page = self.parentWidget()
-        while page is not None and not isinstance(page, QScrollArea):
-            page = page.parentWidget()
-        if page is not None and self.hasFocus() and self.currentItem():
-            place = self.visualItemRect(self.currentItem())
-            middle = self.viewport().mapTo(page.widget(), place.center())
-            page.ensureVisible(middle.x(), middle.y(), 0, place.height())
 
 
 class ThrownCard(Card):

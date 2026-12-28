@@ -27,11 +27,12 @@ class _Summary(ShortText):
         super().__init__("", "muted")
 
     def show_piece(self, piece: PieceView):
-        """寫這一首的作曲家、幾個聲部、缺幾份"""
+        """寫這一首的作曲家、幾個聲部、缺幾份、不可外借"""
         composer = piece.composer or phrase("library.no_composer")
         missing = phrase("library.missing", count=piece.missing) if piece.missing else ""
-        self._full = beside(composer, phrase("library.voices", count=len(piece.voices)) if piece.voices else "", missing)
-        self._brief = beside(composer, missing)
+        loan = phrase("loans.closed") if piece.not_for_loan else ""
+        self._full = beside(composer, phrase("library.voices", count=len(piece.voices)) if piece.voices else "", missing, loan)
+        self._brief = beside(composer, missing, loan)
         self._fit()
 
     def resizeEvent(self, event):

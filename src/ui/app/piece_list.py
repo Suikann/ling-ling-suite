@@ -12,13 +12,13 @@ from dataclasses import dataclass
 from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Union
 from PySide6.QtCore import QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import QFont
-from core.catalog_view import CatalogView, PieceEntry
+from core.catalog_view import CatalogView, Lendable, PieceEntry
 from core.import_draft import ImportDraft
 from core.locale import phrase, t, written
 from core.piece_search import Found, PieceOrder, PieceSearch
 from ui.app import look
 from ui.app.parts import Choice, PushButton, SearchField, Switch, Text, Words, beside, open_menu, row
-from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, search_in, width_of
+from ui.app.rows import Drawn, DrawnList, Line, RowPainter, RowState, about_and_warning, search_in, width_of
 from ui.app.side_list import SideList
 
 # 曲名與第二行，離列的上下緣多遠
@@ -49,7 +49,7 @@ class _PiecePainter(RowPainter):
         return look.PIECE_ROW
 
     def texts(self, data: Union[Found, _Waiting], box: QRectF, state: RowState) -> List[Drawn]:
-        """第一行曲名；第二行左邊作曲家與幾個樂章（放不下就不寫）、右邊缺幾份"""
+        """第一行曲名；第二行左邊作曲家、幾個樂章（放不下就不寫）與不可外借，右邊缺幾份"""
         inside = box.adjusted(look.INSET, _EDGE, -look.INSET, -_EDGE)
         title = QRectF(inside.left(), inside.top(), inside.width(), 22)
         below = QRectF(inside.left(), inside.bottom() - 20, inside.width(), 20)
@@ -62,12 +62,13 @@ class _PiecePainter(RowPainter):
             return [*texts, Drawn(t("import.blank.waiting" if data.is_blank else "import.waiting"), below, "accent_text", look.CAPTION_SIZE, short=True)]
         if data.missing:
             texts.append(self._corner(t("library.missing", count=data.missing), below))
-        about = data.piece.composer or t("library.no_composer")
-        movements = len(data.piece.movements) if not data.movement else 0
-        if movements > 1:
-            longer = written(beside(about, phrase("library.movements", count=movements)))
-            about = longer if width_of(longer, self.font(), look.CAPTION_SIZE) <= below.width() else about
-        return [*texts, Drawn(about, below, "muted", look.CAPTION_SIZE, short=True)]
+        composer, movements = data.piece.composer or t("library.no_composer"), len(data.piece.movements) if not data.movement else 0
+        count = phrase("library.movements", count=movements) if movements > 1 else ""
+        loan = {Lendable.NONE: phrase("loans.closed"), Lendable.SOME: phrase("loans.closed.some")}.get(data.piece.lendable, "")
+        longer = written(beside(composer, count, loan))
+        if width_of(longer, self.font(), look.CAPTION_SIZE) <= below.width():
+            return [*texts, Drawn(longer, below, "muted", look.CAPTION_SIZE)]
+        return [*texts, *about_and_warning(composer, written(loan), below, self.font(), color="muted")]
 
     def _corner(self, words: str, below: QRectF) -> Drawn:
         """第二行右邊要注意的；左邊能用的範圍跟著縮

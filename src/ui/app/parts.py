@@ -15,12 +15,13 @@ QPushButton、QLineEdit、QMenu，這樣每個元件都：
 """
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Callable, Iterable, List, Optional, Sequence, Tuple, Union
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, QStringListModel, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
-    QAbstractButton, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QPushButton,
+    QAbstractButton, QComboBox, QCompleter, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QPushButton,
     QScrollArea, QSizePolicy, QStyle, QStyleOptionComboBox, QStyleOptionFrame, QStylePainter, QToolButton, QVBoxLayout, QWidget,
 )
+from core.catalog_display import text_key
 from core.locale import Phrase, phrase, written
 from ui.app import look
 from ui.app.icons import icon, pixmap
@@ -743,17 +744,50 @@ def suggest_voices(field: Field, candidates: Callable[[], Sequence[str]], ways: 
         candidates: 有哪些可以建議，先列的在前；每打一個字問一次
         ways: 一個建議另外還會寫成什麼（InstrumentBook.ways_of），打那些寫法也列得出它
     """
-    dressed = []
-
     def listed() -> List[str]:
-        """有哪些；清單另外是一個視窗，樣式表傳不過去，換過外觀的要自己換上"""
+        """有哪些"""
+        dress()
+        return list(candidates())
+    dress = _dressed(attach_voice_completer(field, listed, ways).popup())
+
+
+def suggest_names(field: Field, candidates: Callable[[], Sequence[str]]) -> None:
+    """打名稱的欄位，邊打邊列出以前打過的（打的字在裡面就算）；選了才填進去
+
+    Args:
+        field: 欄位
+        candidates: 以前打過的，先列的在前；每打一個字問一次
+    """
+    names = QStringListModel(field)
+    completer = QCompleter(names, field)
+    completer.setCompletionMode(QCompleter.UnfilteredPopupCompletion)
+    field.setCompleter(completer)
+    dress = _dressed(completer.popup())
+
+    def relist(words: str):
+        """照打的字重列；沒有時收起來"""
+        typed = text_key(words)
+        names.setStringList([name for name in candidates() if typed and typed in text_key(name) and name != words.strip()])
+        if names.rowCount():
+            dress()
+            completer.complete()
+        else:
+            completer.popup().hide()
+    field.textEdited.connect(relist)
+
+
+def _dressed(popup: QWidget) -> Callable[[], None]:
+    """建議清單另外是一個視窗，樣式表傳不過去：回傳每次打開之前要呼叫的，換過外觀就換上"""
+    dressed = []
+    popup.setProperty("ground", "suggestions")
+
+    def dress():
+        """換上現在的外觀"""
         if dressed != [look.colors()]:
             dressed[:] = [look.colors()]
             popup.setStyleSheet(look.stylesheet(look.colors()))
             popup.ensurePolished()  # Qt 打開之前就量每一項多高
-        return list(candidates())
-    popup = attach_voice_completer(field, listed, ways).popup()
-    popup.setProperty("ground", "suggestions")
+    return dress
 
 
 # 選單的一項：（字，選了做什麼）；做什麼的地方給另一串時是下一層的選單；None 是分隔線

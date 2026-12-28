@@ -6,7 +6,7 @@
 （core/piece_edits.py）；改不行的說為什麼，欄位回到原本的，寫不進這台電腦時打的字留著。每一欄記著自己寫的是哪一首的哪個樂章、哪個版本，換到
 別首、背後收進別的改動時，打到一半的字都存到原本那一首去，不會寫到別首；正在打的欄位不會被背後收進的蓋掉，存的時候也不蓋掉別處改的，列成要人選的。
 
-「外借」與「演出」由之後的頁面以 add_section 放在預覽下面，「刪除這首」固定在最下面。
+預覽下面是「外借」（ui/app/loan_card.py），之後的卡片以 add_section 接著放，「刪除這首」固定在最下面。
 """
 from typing import Any, Callable, Dict, Optional, Sequence, TYPE_CHECKING, Tuple
 
@@ -19,6 +19,7 @@ from core.piece_edits import BadInfo
 from core.piece_info import InfoField, PieceInfo, Preview
 from services.catalog_core import CatalogCore
 from ui.app import look
+from ui.app.loan_card import LoanCard
 from ui.app.parts import Card, Field, Page, PickField, PushButton, ShortText, Text, column
 from ui.app.sheet_editor import SheetEditor
 
@@ -92,6 +93,8 @@ class InfoPage(Page):
         bottom.setLayout(line)
         self._bottom = bottom
         self.add(bottom)
+        self._loans = LoanCard(core, window, editor)
+        self.add_section(self._loans)
 
     def add_section(self, card: QWidget):
         """在預覽下面、「刪除這首」上面加一張卡片，先加的在上"""
@@ -124,7 +127,9 @@ class InfoPage(Page):
         self._info = info
         for name, typing in self._fields.items():
             typing.show(view, place, info.values[name])
-        has_editions = len(view.piece(piece_id).all_editions) > 1
+        piece = view.piece(*place)
+        self._loans.show_piece(piece)
+        has_editions = len(piece.all_editions) > 1
         has_movements = len(info.movements) > 1
         self._about["shared"].set_words(phrase("info.about.shared" if has_movements or has_editions else "info.about.piece"))
         self._about["movement"].set_words(phrase("info.about.this_movement" if has_movements else "library.movement"))

@@ -47,7 +47,9 @@ class PlaceMenus(QWidget):
         if has_editions:
             edition = next(each for each in piece.all_editions if each.id == piece.edition_id)
             self._editions.offer(
-                [(each.id, _with_missing(edition_words(each), each)) for each in piece.all_editions], edition.id,
+                [(
+                    each.id, beside(_with_missing(edition_words(each), each), phrase("loans.closed") if each.not_for_loan else ""),
+                ) for each in piece.all_editions], edition.id,
                 edition_words(edition),
             )
         self._movements.setVisible(has_movements)

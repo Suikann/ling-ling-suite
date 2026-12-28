@@ -20,11 +20,12 @@ DrawnList 是清單本身：哪一列選到了、滑過、鍵盤走到哪裡、�
 from dataclasses import dataclass
 from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Tuple, Type, Union
 from PySide6.QtCore import (
-    QAbstractListModel, QEvent, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal,
+    QAbstractListModel, QEvent, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, QSize, QTimer, Qt,
+    Signal,
 )
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFrame, QListView, QStyle, QStyledItemDelegate, QToolTip,
+    QAbstractItemView, QFrame, QListView, QScrollArea, QStyle, QStyledItemDelegate, QToolTip,
 )
 from core.locale import phrase, written
 from ui.app import look
@@ -214,7 +215,9 @@ def two_lines(left: float, right: float, box: QRectF) -> Tuple[QRectF, QRectF]:
     )
 
 
-def about_and_warning(about: str, warning: str, box: QRectF, base: QFont, share: float = 0) -> List[Drawn]:
+def about_and_warning(
+    about: str, warning: str, box: QRectF, base: QFont, share: float = 0, color: str = "warn",
+) -> List[Drawn]:
     """說明，後面接著警示，寫在同一行；放不下時說明先縮，警示留著
 
     Args:
@@ -223,13 +226,14 @@ def about_and_warning(about: str, warning: str, box: QRectF, base: QFont, share:
         box: 這一行
         base: 清單的字型
         share: 說明也要看得到的（跟警示一樣是一串名稱），放不下時至少分到這一行的幾成；省略時可以縮到不見
+        color: 警示的顏色；只是要留著、不是警示的給 muted
     """
     if not warning:
         return [Drawn(about, box, "muted", look.CAPTION_SIZE, short=True)] if about else []
     needed = width_of(about, base, look.CAPTION_SIZE)
     room = max(box.width() - width_of(warning, base, look.CAPTION_SIZE) - _ASIDE, box.width() * share - _ASIDE)
     used = 0 if not about or room < min(needed, _LEAST) else min(needed, room) + _ASIDE
-    texts = [Drawn(warning, box.adjusted(used, 0, 0, 0), "warn", look.CAPTION_SIZE, short=True)]
+    texts = [Drawn(warning, box.adjusted(used, 0, 0, 0), color, look.CAPTION_SIZE, short=True)]
     if used:
         place = QRectF(box.left(), box.top(), used - _ASIDE, box.height())
         texts.append(Drawn(about, place, "muted", look.CAPTION_SIZE, short=True))
@@ -634,6 +638,44 @@ class DrawnList(QListView):
         """鍵盤或滑鼠走到另一列"""
         if self._follow and not self._filling and item.isValid():
             self.pick(item.row())
+
+
+class WholeList(DrawnList):
+    """有幾列就多高的清單，放在一張卡片裡：捲的是外面整頁，用鍵盤走到的那一列要看得到"""
+
+    def __init__(self, name: Words, painter: Type[RowPainter]):
+        """
+        Args:
+            name: 清單叫什麼（給螢幕閱讀器）
+            painter: 一列怎麼畫；每一列都是一行（look.LINE_ROW）
+        """
+        super().__init__(name, painter)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+    def fill(self, lines: Sequence[Line], chosen: Any = None):
+        """換成這幾列，跟著變高變矮"""
+        super().fill(lines, chosen)
+        self.setFixedHeight(max(len(lines), 1) * look.LINE_ROW)
+
+    def focusInEvent(self, event):
+        """用鍵盤走進來：外面整頁捲到走到的那一列"""
+        super().focusInEvent(event)
+        QTimer.singleShot(0, self, self._show_current)
+
+    def _moved(self, item: QModelIndex, before: QModelIndex):
+        """走到另一列"""
+        super()._moved(item, before)
+        self._show_current()
+
+    def _show_current(self):
+        """清單有幾列就多高，捲的是外面整頁：用鍵盤走到的那一列要看得到"""
+        page = self.parentWidget()
+        while page is not None and not isinstance(page, QScrollArea):
+            page = page.parentWidget()
+        if page is not None and self.hasFocus() and self.currentItem():
+            place = self.visualItemRect(self.currentItem())
+            middle = self.viewport().mapTo(page.widget(), place.center())
+            page.ensureVisible(middle.x(), middle.y(), 0, place.height())
 
 
 def search_in(field: SearchField, drawn: DrawnList, write: Callable[[], Any], best: Callable[[], int] = lambda: 0) -> None:
