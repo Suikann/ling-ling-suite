@@ -182,6 +182,7 @@ class ImportDraft:
         movement: 哪個樂章，照人打的；整首時為空字串
         folder: 資料夾寫的曲名
         guessed_title: 泠靈猜的曲名，人改過也還是它
+        doubt: 檔名裡說不準是曲名還是聲部的那一段（core/import_guess.py 的 Guess）；沒有時為空字串
     """
 
     def __init__(self, title: str, files: Sequence[DraftFile], folder: str = "", book: Optional[InstrumentBook] = None):
@@ -194,7 +195,7 @@ class ImportDraft:
         """
         self.about = About(title)
         self.movement = ""
-        self.folder, self.guessed_title = folder, title
+        self.folder, self.guessed_title, self.doubt = folder, title, ""
         self._files = list(files)
         self._book = book or InstrumentBook()
 
@@ -213,10 +214,12 @@ class ImportDraft:
         book = book or InstrumentBook()
         found = guess([file.guessed_name for file in files], folder, scores, book.knows)
         few, voices = sum(not each.is_score for each in found.files) <= _MOST_COMBINED, [each.voice for each in found.files]
-        return cls(found.title, [
+        draft = cls(found.title, [
             DraftFile(file, _kind_of(file, each, few, book), _full(book, each, voices), each.certain, each.number)
             for file, each in zip(files, found.files)
         ], folder, book)
+        draft.doubt = found.doubt
+        return draft
 
     @property
     def book(self) -> InstrumentBook:

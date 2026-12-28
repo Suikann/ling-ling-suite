@@ -56,6 +56,46 @@ class TestGuess(unittest.TestCase):
         self.assert_guessed("望春風", {"二胡 I": "二胡 I", "二胡 II": "二胡 II"}, "望春風")
         self.assert_guessed("望春風", {"高音笙": "高音笙", "高音嗩吶": "高音嗩吶"}, "望春風")
 
+    def test_a_kind_of_instrument_before_a_dash_or_bracket_is_part_of_the_voice(self):
+        """「打擊-大鑼」「笛(梆笛)」整個是聲部；曲名照資料夾"""
+        for some in (
+            {"擊樂 定音鼓": "定音鼓", "擊樂 大鑼": "擊樂 大鑼"}, {"打擊-大鑼": "打擊-大鑼", "打擊-小鑼": "打擊-小鑼"},
+            {"打擊組-大鑼": "打擊組-大鑼", "打擊組-定音鼓": "定音鼓"}, {"打擊樂-大鑼": "打擊樂-大鑼", "打擊樂-木魚": "打擊樂-木魚"},
+            {"笛(梆笛)": "梆笛", "笛(曲笛)": "曲笛"}, {"笛-梆笛": "梆笛", "笛-新笛 1": "新笛 1"}, {"吹管-梆笛": "梆笛", "吹管-曲笛": "曲笛"},
+            {"笙-高音笙": "高音笙", "笙-中音笙": "中音笙"}, {"嗩吶-高音": "嗩吶-高音", "嗩吶-中音": "嗩吶-中音"}, {"梆笛-曲笛": "梆笛-曲笛"},
+            {"打擊1-大鑼": "打擊1-大鑼", "打擊2-定音鼓": "打擊2-定音鼓"}, {"打擊定音鼓": "定音鼓", "打擊大鑼": "打擊大鑼"},
+            {"擊樂 定音鼓": "定音鼓"}, {"笛(梆笛)": "梆笛"}, {"打擊-大鑼": "打擊-大鑼"},
+            {"Percussion-Timpani": "Timpani", "Percussion-Snare Drum": "Percussion-Snare Drum"}, {"Strings-Violin I": "Violin I", "Strings-Viola": "Viola"},
+        ):
+            for others in ({}, {"總譜": SCORE, "二胡 1": "二胡 1", "二胡 2": "二胡 2"}):
+                with self.subTest(files=list(some), others=bool(others)):
+                    self.assert_guessed("月夜", {**others, **some}, "月夜")
+
+        found = {"總譜": SCORE, "梆笛": "梆笛", "胡琴-高胡": "胡琴-高胡", "胡琴-二胡": "胡琴-二胡"}
+        self.assert_guessed("月夜", found, "月夜")
+
+    def test_the_title_before_such_a_voice(self):
+        self.assert_guessed("望春風", {"望春風-打擊-大鑼": "打擊-大鑼", "望春風-打擊-小鑼": "打擊-小鑼"})
+        self.assert_guessed("望春風", {"望春風-總譜": SCORE, "望春風-笛(梆笛)": "梆笛", "望春風-笛(曲笛)": "曲笛"})
+        self.assert_guessed("望春風", {"望春風-總譜": SCORE, "望春風-高胡": "高胡", "擊樂 定音鼓": "定音鼓", "擊樂 大鑼": "擊樂 大鑼"})
+
+    def test_a_piece_named_like_an_instrument(self):
+        """後面是別的樂器、資料夾也這樣寫的，是曲名"""
+        self.assert_guessed("琵琶", {"琵琶-總譜": SCORE, "琵琶-梆笛": "梆笛", "琵琶-二胡": "二胡", "琵琶-揚琴": "揚琴"})
+        self.assert_guessed("琵琶", {"琵琶-總譜": SCORE, "琵琶-揚琴": "揚琴"})
+        self.assert_guessed("琵琶", {"琵琶-揚琴": "揚琴", "琵琶-柳琴": "柳琴"}, "琵琶")
+        self.assert_guessed("琵琶", {"總譜": SCORE, "琵琶-梆笛": "梆笛", "琵琶-二胡": "二胡"})
+        self.assert_guessed("二胡", {"二胡.總譜": SCORE, "二胡.梆笛": "梆笛"})
+        self.assert_guessed("鑼鼓操", {"鑼鼓操-總譜": SCORE, "鑼鼓操-大鑼": "大鑼", "鑼鼓操-小鑼": "小鑼"})
+        self.assert_guessed("鼓舞", {"鼓舞-大鑼": "大鑼", "鼓舞-小鑼": "小鑼"})
+
+    def test_the_percussion_score_is_not_the_score(self):
+        for names in (("擊樂總譜", "總譜", "梆笛"), ("打擊-總譜", "望春風-總譜", "望春風-梆笛")):
+            with self.subTest(names=names):
+                found = guess([f"{name}.pdf" for name in names], "望春風")
+                self.assertEqual((found.title, [file.is_score for file in found.files]), ("望春風", [False, True, False]))
+        self.assertEqual([file.is_score for file in guess(["擊樂總譜.pdf", "梆笛.pdf"], "望春風").files], [True, False])
+
     def test_without_a_shared_beginning_the_folder_names_the_piece(self):
         for folder, title in (
             ("望春風", "望春風"), ("03 望春風", "望春風"), ("《望春風》", "望春風"), ("望春風（總譜+分譜）", "望春風"), ("0312", "0312"),

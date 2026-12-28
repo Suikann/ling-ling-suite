@@ -18,7 +18,9 @@ from core.constants import OTHER_SECTION, OrchestraType
 from core.folder_roles import is_a_name, is_occasion, is_version, split_copy, split_version
 from core.import_draft import DraftFile, FileKind, ImportBatch, ImportDraft
 from core.import_folders import is_merged
-from core.import_guess import Knows, folder_title, holds_score, names_a_voice, says_which_scores, split_form, title_in_name
+from core.import_guess import (
+    Knows, folder_title, holds_score, names_a_voice, names_only_a_voice, says_which_scores, split_form, title_in_name,
+)
 from core.loose_words import loose_key
 from core.movement_guess import movement_in_name, places_of
 from core.old_plans import title_key
@@ -114,6 +116,16 @@ def is_kind_unsure(file: DraftFile) -> bool:
     return file.kind is FileKind.COMBINED and not file.is_decided and not says_which_scores(name) and not _SAYS_ALL.search(name)
 
 
+def title_or_voice(draft: ImportDraft, batch: ImportBatch) -> str:
+    """說不準是曲名還是聲部的那一段：曲名叫「笛」的，檔名都寫著「琵琶-」、資料夾寫的是別的；沒有、人改過曲名、資料夾也這樣寫的是空字串"""
+    if batch.is_suite:
+        title = draft.title.strip()
+        return title if names_only_a_voice(title, draft.book.knows) else ""
+    is_guessed = text_key(draft.title) == text_key(draft.guessed_title)
+    is_folder = draft.doubt == draft.guessed_title and all(draft.doubt in map(folder_title, file.file.folders) for file in draft.files)
+    return draft.doubt if is_guessed and not is_folder else ""
+
+
 def is_odd_title(title: str) -> bool:
     """看起來不是曲名：編號、掃描取的、第幾樂章、哪一場、哪一版"""
     (kind, place), = places_of([title])
@@ -133,7 +145,9 @@ def is_strange(voice: str, knows: Knows = is_instrument, known: Collection[str] 
     if not is_a_name(voice) or movement_in_name(voice, "", knows) is not None:
         return True
     words = [word for word in _APART.split(voice) if word]
-    if len(words) > 1 and not all(names_a_voice(word, knows) or not is_a_name(word) for word in words):
+    if len(words) > 1 and not all(
+        names_a_voice(word, knows) or names_only_a_voice(word, knows) or not is_a_name(word) for word in words
+    ):
         return True
     if names_an_instrument(voice) or knows(voice) or any(detect_section(voice, each) != OTHER_SECTION for each in OrchestraType):
         return False

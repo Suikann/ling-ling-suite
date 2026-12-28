@@ -20,8 +20,8 @@ from typing import Dict, FrozenSet, Iterator, List, Optional, Sequence, Tuple
 from core.catalog_namesakes import Wanted
 from core.folder_roles import split_copy, split_version
 from core.import_draft import ImportBatch, ImportDraft, ScoreFile
-from core.import_folders import FolderBatch, name_order
-from core.import_guess import folder_title, split_form
+from core.import_folders import FolderBatch, is_merged, name_order
+from core.import_guess import Knows, folder_title, names_only_a_voice, split_form
 from core.instrument_book import InstrumentBook
 from core.loose_words import loose_key
 from core.movement_guess import movement_from, movement_order
@@ -96,7 +96,8 @@ def planned(batches: Sequence[FolderBatch], book: Optional[InstrumentBook] = Non
     plans.sort(key=lambda plan: [name_order(name) for name in plan.place])
     plans = _with_versions(plans)
     direct = {plan.place: plan for plan in plans if any(file.within == plan.place for group in plan.batch.groups for file in group.files)}
-    return [replace(plan, near=_near(plan, plans), **_beside(plan, plans, direct)) for plan in plans]
+    knows = (book or InstrumentBook()).knows
+    return [replace(plan, near=_near(plan, plans), **_beside(plan, plans, direct, knows)) for plan in plans]
 
 
 def instrument_of(voice: str) -> str:
@@ -159,14 +160,24 @@ def _near(plan: Plan, plans: Sequence[Plan]) -> str:
     ), "")
 
 
-def _beside(plan: Plan, plans: Sequence[Plan], direct: Dict[Tuple[str, ...], Plan]) -> dict:
+def _beside(plan: Plan, plans: Sequence[Plan], direct: Dict[Tuple[str, ...], Plan], knows: Knows) -> dict:
     """跟哪一首的檔放在同一個資料夾裡（Plan 的 beside 與 other）；同名的另外說
 
     Args:
         plan: 哪一首
         plans: 全部的
         direct: 直接放在那一層的檔是哪一首的
+        knows: 一段字整個是不是一種樂器
     """
+    whole = plan.place
+    while len(whole) > 1 and is_merged(whole[-1], knows):
+        whole = whole[:-1]
+    voice = next((
+        each.title for each in plans
+        if each is not plan and each.place[:len(whole)] == whole and len(each.place) > len(whole) and names_only_a_voice(each.title, knows)
+    ), "")
+    if voice and len(whole) > 1:  # 「月夜/笛/梆笛」的「笛」多半是月夜的，先放了月夜會少一份
+        return {"beside": Beside.ROUND, "other": voice}
     if direct.get(plan.place) is plan:
         under = [
             each for each in plans if len(each.place) > len(plan.place) and each.place[:len(plan.place)] == plan.place

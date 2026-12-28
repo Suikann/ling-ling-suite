@@ -35,7 +35,8 @@ from core.import_folders import is_merged
 from core.import_guess import folder_title
 from core.instrument_book import InstrumentBook, book_of
 from core.old_doubts import (
-    doubtful_files, is_kind_unsure, is_odd_title, is_strange, leave_out_copies, strange_folder, titles_in, versions_in,
+    doubtful_files, is_kind_unsure, is_odd_title, is_strange, leave_out_copies, strange_folder, title_or_voice, titles_in,
+    versions_in,
 )
 from core.old_plans import Plan, instrument_of, title_key
 
@@ -71,6 +72,7 @@ class Reason(Enum):
     KIND = "kind"                  # 看不出是總譜還是分譜
     NO_TITLE = "no_title"          # 曲名被清掉了
     ODD_TITLE = "odd_title"        # 看起來不是曲名
+    MAYBE_VOICE = "maybe_voice"    # 說不準是曲名還是聲部
     FOLDER = "folder"              # 樂章裡面還有看不出是什麼的資料夾
     ROUND = "round"                # 資料夾裡還有別首
     INSIDE = "inside"              # 放在別首的資料夾裡
@@ -486,6 +488,9 @@ class OldLibrary:
         odd = next(filter(is_odd_title, titles), None)
         if odd is not None:
             return Reason.ODD_TITLE, 0, odd
+        maybe = next(filter(None, (title_or_voice(draft, batch) for draft in drafts)), "")
+        if maybe:
+            return Reason.MAYBE_VOICE, 0, maybe
         folder = next(filter(None, map(strange_folder, drafts)), "")
         return (Reason.FOLDER, 0, folder) if folder else None
 

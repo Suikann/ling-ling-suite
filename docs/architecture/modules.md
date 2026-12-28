@@ -109,6 +109,7 @@
 | 曲名與人名依筆畫排 | `core/strokes.py` 的 `stroke_key`；筆畫資料是 `core/stroke_table.py`，授權要求的出處在 `about.stroke_data`，「關於」寫出來 |
 | 樂章的編號（「4」「IV」「四」都寫成「Ⅳ」）、「春天 Ⅳ 水鄉綠野」與節目單上「《春天》組曲 Ⅰ、Ⅲ、Ⅳ」的寫法（新視窗） | `core/movement_names.py` 的 `movement_numeral`、`movement_title`、`program_line`；聲部名稱結尾的編號是另一回事，見 `core/voice_names.py` |
 | 從檔名猜曲名、總譜與聲部（新視窗的匯入） | `core/import_guess.py` 的 `guess`；舊畫面用 `core/template_engine.py` |
+| 一段字是不是聲部組、一類樂器的總稱（「吹管組」「擊樂」「笛」），兩種樂器是不是同一個聲部組 | `core/voice_families.py` |
 | 一起放進來的資料夾各是哪一首、哪幾個是同一套的樂章；解開壓縮檔 | `core/import_folders.py` 的 `folder_batches`；`services/archives.py` 的 `Archives` |
 | 從名稱認出是第幾樂章、照樂章排先後、對到譜庫裡的哪個樂章 | `core/movement_guess.py` |
 | 要放進來的跟譜庫裡同名時要問什麼、答了沒有 | `core/catalog_namesakes.py` 的 `question`，畫面經 `CatalogView.question` |

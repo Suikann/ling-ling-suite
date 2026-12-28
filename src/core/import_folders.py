@@ -22,7 +22,6 @@ from dataclasses import dataclass, field, replace
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 from core.catalog_display import text_key
-from core.constants import OrchestraType
 from core.folder_roles import is_a_name, is_occasion, is_version
 from core.import_guess import Knows, folder_title, holds_score, says_which_scores, split_form, title_in_name
 from core.movement_guess import (
@@ -30,12 +29,9 @@ from core.movement_guess import (
     suite_of, without_title,
 )
 from core.paths import name_key
-from core.score_order import is_instrument, section_names
+from core.score_order import is_instrument
+from core.voice_families import names_a_section
 
-# 整個名稱就是聲部組：吹管、吹管樂、吹管組、弦樂聲部
-_SECTION = re.compile(rf"""(?:{"|".join(
-    sorted({name.removesuffix("樂") for orchestra in OrchestraType for name in section_names(orchestra)})
-)})(?:樂器?)?(?:組|聲?部)?""")
 # 只說裡面是哪一種檔的
 _KINDS_OF_FILE = ("pdf", "pdf檔", "pdf檔案", "樂譜")
 # 照時間、五音取名的寫法（places_of）；一首最多幾個樂章，再多的編號是節目單、櫃子的先後
@@ -193,7 +189,7 @@ def folder_batches(files: Sequence[FoundFile], above: str, knows: Knows = is_ins
 def _title_of(name: str, knows: Knows) -> str:
     """這一層資料夾分出哪一首；併到上一層的是空字串"""
     title = folder_title(name)
-    if _SECTION.fullmatch(title) or knows(name) or name_key(title) in _KINDS_OF_FILE:
+    if names_a_section(title) or knows(name) or name_key(title) in _KINDS_OF_FILE:
         return ""
     return title if says_which_scores(name) else name
 
