@@ -18,7 +18,7 @@ from core.catalog_constants import (
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_import import PieceExists, PieceImport, Placed, VoiceImport
 from core.catalog_namesakes import Asks, Choice, Lacks, Way
-from core.catalog_status import StatusKind
+from core.catalog_status import StatusKind, Why
 from core.catalog_view import PieceView
 from core.constants import LOCALE_ZH_TW
 from core.file_name_format import DEFAULT_FORMAT
@@ -880,7 +880,13 @@ class TestTheSource(NamesakesTestCase):
         self.use_released()
         self.jobs.advance(120)
         self.assertEqual(self.titles(), [*RELEASED, "將進酒"])
-        self.assertEqual(sorted(each.place.voice for each in self.catalogs.status.not_sent), ["梆笛", "高胡"])
+        found = sorted((each.place.voice, each.why) for each in self.catalogs.status.not_sent)
+        self.assertEqual(found, [("梆笛", Why.BROKEN), ("高胡", Why.BROKEN)], "本來就在這台電腦上，不是別台還沒傳上來的")
+        with open(self.scores_in(self.local)[damaged], "rb") as f:
+            left = f.read()
+        self.pass_days(35)
+        with open(self.scores_in(self.local)[damaged], "rb") as f:
+            self.assertEqual(f.read(), left, "沒抄過來的還在用，來源過了 30 天也不清")
 
     def test_a_damaged_score_does_not_replace_a_good_one(self):
         """同名的選了用這台電腦的譜，其中一份卻壞了：譜庫裡好的那一份留著"""

@@ -62,6 +62,7 @@ class ScoreUploads:
 
     def __init__(
         self, store: LocalCatalog, link: GoogleLink, keeper: UploadKeeper, now: Callable[[], datetime], changed: Callable[[], None],
+        is_from_here: Callable[[str], bool],
     ):
         """
         Args:
@@ -70,8 +71,10 @@ class ScoreUploads:
             keeper: 記著要傳什麼、收下結果的
             now: 現在幾點，帶時區
             changed: 狀態變了
+            is_from_here: 這份內容（MD5）是在這台電腦上放的，不見了也不是在等別台傳上來
         """
         self._store, self._link, self._keeper, self._clock, self._changed = store, link, keeper, now, changed
+        self._is_from_here = is_from_here
         self._lock = link.lock
         self._wanted: Sequence[ScoreUpload] = ()
         self._queue = ScoreQueue(link, phrase("catalog.action.upload"), _WHY, self._ready, self._upload, self._did_one)
@@ -316,7 +319,8 @@ class ScoreUploads:
             if content is not None:
                 self._store.put(upload.md5, content)
         if content is None:
-            raise Refused(Why.BROKEN if upload.md5 in self._store.here else Why.NOT_ARRIVED)
+            is_own = upload.md5 in self._store.here or self._is_from_here(upload.md5)
+            raise Refused(Why.BROKEN if is_own else Why.NOT_ARRIVED)
         return content
 
     def _content_or_release(self, turn: Turn, service: CatalogService, upload: ScoreUpload) -> bytes:

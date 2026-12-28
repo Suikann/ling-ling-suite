@@ -308,8 +308,9 @@ class ArrivalMover:
             self._changed()
 
     def discard(self) -> bool:
-        """都放好、過了 30 天：來源那一份清掉。還有沒放的、刪不掉的時候回傳 False，留著"""
-        if left(self._core._state, self.source) or not self.local.discard():
+        """都放好、過了 30 天：來源那一份清掉。還有沒放的、譜庫用到卻沒抄過來的（檔案壞了、不見了）、刪不掉的時候回傳 False，留著"""
+        used = {row["md5"] for row in self._core._state.rows[SHEET_PARTS].values()} & self.source.scores
+        if left(self._core._state, self.source) or used - set(self._core._store.here) or not self.local.discard():
             return False
         self.source = Source(CatalogState.empty(""))
         return True

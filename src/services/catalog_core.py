@@ -304,7 +304,10 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes, Arr
             self._sending = CatalogSending(
                 self._link, remote.jobs, keeper, self._mirror.read_again, self._mirror.note_sent, self._tell_status,
             )
-            self._uploads = ScoreUploads(self._store, self._link, keeper, self._now, self._after_upload)
+            self._uploads = ScoreUploads(
+                self._store, self._link, keeper, self._now, self._after_upload,
+                lambda md5: self._mover is not None and md5 in self._mover.source.scores,
+            )
             self._trash = DriveTrash(self._store, self._link, keeper, self._now, self._uploading, self._tell_status)
             self._renames = DriveRenames(self._link, keeper, self._uploading, self._tell_status)
             for member in (self._mirror, self._sending, self._uploads, self._trash, self._renames):

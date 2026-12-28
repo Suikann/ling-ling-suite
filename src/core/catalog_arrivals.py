@@ -77,6 +77,7 @@ class Source:
         has_rest = shared or THE_REST in self._rows or any(self._unit_of_thrown(each) == THE_REST for each in state.thrown)
         self.units: Tuple[str, ...] = (*self.concerts, *self.pieces, *((THE_REST,) if has_rest else ()))
         self.marks = frozenset(each.mark for each in state.thrown)
+        self.scores = frozenset(row["md5"] for row in rows[SHEET_PARTS].values() if row["md5"])
 
     def title(self, piece_id: str) -> str:
         """一首的曲名"""
