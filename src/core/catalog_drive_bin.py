@@ -97,7 +97,7 @@ def with_own_change(before: CatalogState, after: CatalogState) -> CatalogState:
 
 def with_others_change(before: CatalogState, after: CatalogState, base: Rows) -> CatalogState:
     """跟 Google 上的合好了：這台電腦傳上去、試算表從來不知道的檔，沒有人要了就由這台電腦丟；丟過的又有人登記了就拿回來。
-    別台收掉的樂章的子資料夾，這台剛好又放了一份進去、那台沒看到的，也由這台收。別台刪掉的一份譜，這台還不知道、剛換過它的內容的，
+    別台收掉的樂章的子資料夾，這台剛好又放了一份進去、照舊的把譜搬了進去，那台沒看到的，也由這台收。別台刪掉的一份譜，這台還不知道、剛換過它的內容的，
     檔是這台從垃圾桶拿回來的，也由這台再看一次；跟著拿回來的資料夾（with_taken_out）也是
 
     Args:
@@ -109,7 +109,7 @@ def with_others_change(before: CatalogState, after: CatalogState, base: Rows) ->
     known = _registered(base) - _put_in(before)
     folders = {key for key in lost if key.startswith(FOLDER)}
     if folders & known:
-        known -= folders if folders & before.drive_bin.keys() else _filled_unseen(before, base)
+        known -= folders if folders & before.drive_bin.keys() else _filled_unseen(before, base) | _moved_out(before.rows, after.rows)
     return _with_bin(after, {*(key for key in lost if key not in known), *(key for key in back if key in after.drive_bin)})
 
 
@@ -125,6 +125,18 @@ def _filled_unseen(state: CatalogState, base: Rows) -> Set[str]:
     spots = {
         (part["edition_id"], part["movement_id"]) for part_id, part in state.rows[SHEET_PARTS].items()
         if part["drive_file_id"] and part["movement_id"] and there.get(part_id, {}).get("drive_file_id") != part["drive_file_id"]
+    }
+    folders = (movement_folders(editions.get(edition_id, {})).get(movement_id) for edition_id, movement_id in spots)
+    return {FOLDER + each.folder_id for each in folders if each is not None and each.folder_id}
+
+
+def _moved_out(before: Rows, after: Rows) -> Set[str]:
+    """別台把譜移出去的，是哪幾個樂章的子資料夾：唯一的樂章改回整首。這台還不知道的時候，可能又照舊的把譜搬了進去"""
+    editions, parts = before[SHEET_EDITIONS], after[SHEET_PARTS]
+    spots = {
+        (old["edition_id"], old["movement_id"]) for part_id, old in before[SHEET_PARTS].items()
+        if old["movement_id"] and old["drive_file_id"] and (now := parts.get(part_id)) is not old and now is not None
+        and now["movement_id"] != old["movement_id"]
     }
     folders = (movement_folders(editions.get(edition_id, {})).get(movement_id) for edition_id, movement_id in spots)
     return {FOLDER + each.folder_id for each in folders if each is not None and each.folder_id}

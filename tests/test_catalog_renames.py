@@ -23,6 +23,7 @@ from core.drive_name_keys import file_key, movement_key
 from core.movement_folders import movement_folders
 from core.piece_info import InfoField
 from services.catalog_core import CatalogCore
+from services.catalog_sending import QUIET_SECONDS
 from tests.catalog_core_case import GoogleCoreTestCase, add_places
 from tests.failing_writes import Crash
 
@@ -1091,6 +1092,29 @@ class TestMovedHalfWay(RenamesTestCase):
             self.finish(core)
         self.assertEqual(len(self.names()), 4)
         self.assert_in_place()
+
+    def test_moved_into_the_folder_the_other_computer_just_gave_up(self):
+        """同上，那台放進去的不是新的譜：拿掉一份又復原，照它知道的把那一份搬回子資料夾。看到之後一樣搬出來，空的再丟"""
+        for steps in range(16):
+            with self.subTest(steps=steps):
+                self.doCleanups()
+                self.setUp()
+                movement = self.become("春雨")
+                self.finish()
+                other = self.started("另一台")
+                part = next(row["id"] for row in self.rows(SHEET_PARTS) if row["movement_id"] == movement and row["md5"])
+                self.core.set_info(self.piece, movement, self.edition, InfoField.MOVEMENT, "")
+                self.jobs.advance(QUIET_SECONDS)
+                for _step in range(steps):
+                    self.jobs.one_more()
+                other.drop_score(part)
+                other.undo()
+                self.jobs.advance(60)
+                for core in (self.core, other) * 2:
+                    core.look()
+                    self.finish(core)
+                self.assertEqual({os.path.dirname(path) for path in self.names()}, {"樂譜/春天"})
+                self.assert_in_place()
 
     def test_changed_back_while_the_folder_was_being_made(self):
         """建好了資料夾、沒收到回應就改回整首：空的資料夾不留著"""
