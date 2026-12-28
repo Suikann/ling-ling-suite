@@ -31,6 +31,7 @@ class Lane(Enum):
     """背景工作的一條；值是一次做幾份"""
     CATALOG = (1, "catalog")  # 試算表：讀寫要照先後
     SCORES = (3, "scores")    # 譜檔：每份各自獨立
+    PUBLISH = (1, "publish")  # 華夏：一首發完才發下一首
 
     @property
     def width(self) -> int:

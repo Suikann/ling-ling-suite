@@ -1,0 +1,737 @@
+# -*- coding: utf-8 -*-
+"""
+發譜到一場演出的資料夾：對譜庫核心與假 HuaXia，沒有畫面
+
+看的都是外面看得到的：華夏上的資料夾、曲目、聲部、譜，這台電腦記的發了沒有，與送到 Google 的發譜紀錄。
+"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+from core.catalog_errors import CatalogErrorKind
+from core.concerts import Pick
+from core.models import Headcount
+from core.on_huaxia import OnHuaXia
+from core.publish_contents import Change, PublishState
+from core.publish_log import PublishAction, PublishRecord
+from services.file_service import FileService
+from services.huaxia_account import HuaXiaAccount
+from services.huaxia_auth_service import AccountStanding
+from services.preferences_service import PreferencesService
+from services.huaxia_trouble import Halt
+from services.publish_desk import PublishDesk, Unnamed
+from services.publish_plan import huaxia_piece_id
+from services.publish_sheet import Problem
+from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase
+from tests.fake_officer import FakeOfficer
+from tests.manual_jobs import ManualJobs
+from tests.memory_keyring import MemoryKeyring
+
+
+class PublishDeskCase(CoreTestCase):
+    """譜庫有望春風與茉莉花；一位登入過的幹部"""
+
+    def setUp(self):
+        super().setUp()
+        self.officer = FakeOfficer()
+        self.officer.sign_in()
+        self.addCleanup(self.officer.browser.finish)
+        self.huaxia = self.officer.huaxia
+        self.jobs = ManualJobs()
+        self.core = self.open()
+        self.chunfeng = self.import_into(self.core, self.folder(
+            "望春風", "00-望春風-總譜.pdf", "01-望春風-梆笛.pdf", "02-望春風-二胡.pdf",
+        ))
+        self.moli = self.import_into(self.core, self.folder("茉莉花", "01-茉莉花-琵琶.pdf"))
+        self.set_count(self.chunfeng, "梆笛", "2")
+        self.set_count(self.chunfeng, "二胡", "6-8")
+        self.desk = self.open_desk(self.core)
+
+    def open_desk(self, core) -> PublishDesk:
+        """打開程式時的工作檯；一次只傳一份，斷線才斷在說好的地方"""
+        preferences = PreferencesService(os.path.join(self.temporary, "preferences.json"))
+        return PublishDesk(core, HuaXiaAccount(self.officer.auth(), preferences), FileService(), self.jobs, workers=1)
+
+    def reopen(self) -> None:
+        """關掉泠靈再打開；背後排著的都不做了"""
+        self.jobs = ManualJobs(self.jobs.now())
+        self.core = self.open()
+        self.desk = self.open_desk(self.core)
+
+    def voice(self, piece_id: str, name: str):
+        """樂器表的一列"""
+        return next(voice for voice in self.core.view.piece(piece_id).voices if voice.name == name)
+
+    def set_count(self, piece_id: str, name: str, count: str) -> None:
+        """譜上一個聲部幾個人"""
+        self.core.set_headcount(self.voice(piece_id, name).part_id, Headcount.parse(count))
+
+    def put_new_score(self, name: str) -> None:
+        """望春風的一個聲部換一份新的譜"""
+        path = os.path.join(self.folder(f"新的{len(os.listdir(self.outside))}", f"{name}.pdf"), f"{name}.pdf")
+        self.core.put_score(self.chunfeng, "", self.voice(self.chunfeng, name).part_id, path)
+
+    def add_concert(self, name: str, day: str = "2027-07-17", *pieces: str) -> str:
+        """開一場，排好曲目"""
+        concert_id = self.core.add_concert(name, day, "中山堂")
+        self.core.add_to_program(concert_id, [Pick(piece_id) for piece_id in pieces or (self.chunfeng, self.moli)])
+        return concert_id
+
+    def rows(self, concert_id: str) -> list:
+        """曲目單的每一列（演出紀錄的編號）"""
+        return list(self.core.view.concerts.concert(concert_id).ids)
+
+    def publish(self, concert_id: str, *performance_ids: str, event_id: str = "", choices=None) -> None:
+        """發先勾好的，或這幾首，做到完為止"""
+        due = [row.performance_id for row in self.desk.sheet(concert_id).rows if row.is_due]
+        self.desk.start(concert_id, performance_ids or due, event_id, choices or {})
+        self.jobs.finish()
+
+    def states(self, concert_id: str) -> list:
+        """曲目單每一列發了沒有"""
+        return [row.state for row in self.core.view.concerts.concert(concert_id).rows]
+
+    def there(self, title: str) -> list:
+        """華夏上叫這個曲名的每一首：每個聲部的（名稱、人數、登記了幾份譜），總譜在最前面"""
+        found = []
+        for piece in self.huaxia.tables["pieces"]:
+            if piece["title"] != title:
+                continue
+            parts = sorted((row for row in self.huaxia.tables["piece_parts"] if row["piece_id"] == piece["id"]), key=lambda row: row["sort"])
+            scores = [row for row in self.huaxia.tables["scores"] if row["piece_id"] == piece["id"]]
+            found.append([("總譜", "", sum(row["part_id"] is None for row in scores))] + [
+                (part["name"], part["needed"], sum(row["part_id"] == part["id"] for row in scores)) for part in parts
+            ])
+        return found
+
+
+class TestFirstTime(PublishDeskCase):
+    """第一次發一場"""
+
+    def test_each_piece_gets_its_own_place_in_a_folder_named_after_the_concert(self):
+        concert_id = self.add_concert("夏季公演 臺北場")
+        self.assertEqual(self.states(concert_id), [PublishState.UNSENT] * 2)
+        self.publish(concert_id)
+        self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "茉莉花"])
+        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "6-8", 1)]])
+        self.assertEqual(self.states(concert_id), [PublishState.SENT] * 2)
+        self.assertEqual(self.desk.take_ended().count, 2)
+
+    def test_the_program_order_is_kept_even_for_what_is_not_sent_yet(self):
+        concert_id = self.add_concert("夏季公演 臺北場")
+        first, second = self.rows(concert_id)
+        self.publish(concert_id, second)
+        self.assertEqual(self.states(concert_id), [PublishState.UNSENT, PublishState.SENT])
+        self.publish(concert_id, first)
+        self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "茉莉花"])
+
+    def test_a_piece_lacking_scores_goes_out_with_every_part_and_says_which_are_lacking(self):
+        self.core.drop_score(self.voice(self.chunfeng, "二胡").part_id)
+        concert_id = self.add_concert("夏季公演 臺北場")
+        row = self.desk.sheet(concert_id).rows[0]
+        self.assertEqual((row.copies, row.lacking, row.is_due), (2, ("二胡",), True))
+        self.publish(concert_id)
+        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "6-8", 0)]])
+
+    def test_voices_not_used_in_this_concert_are_not_created(self):
+        concert_id = self.add_concert("夏季公演 臺北場")
+        self.core.set_stage_headcount(self.rows(concert_id)[0], self.voice(self.chunfeng, "二胡").part_id, Headcount(0))
+        self.publish(concert_id)
+        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "2", 1)]])
+
+    def test_a_concert_without_a_name_cannot_be_sent(self):
+        concert_id = self.add_concert("")
+        with self.assertRaises(Unnamed):
+            self.desk.start(concert_id, self.rows(concert_id))
+        self.jobs.finish()
+        self.assertEqual(self.huaxia.tables["piece_folders"], [])
+
+    def test_the_concert_on_the_same_day_is_picked_and_every_piece_hangs_on_it(self):
+        self.officer.add_concert("高雄公演", "2027-07-24")
+        taipei = self.officer.add_concert("臺北公演", "2027-07-17")
+        concert_id = self.add_concert("夏季公演 臺北場")
+        self.desk.look(concert_id)
+        self.jobs.finish()
+        sheet = self.desk.sheet(concert_id)
+        self.assertEqual(([event.title for event in sheet.events], sheet.event_id), (["臺北公演", "高雄公演"], taipei))
+        self.publish(concert_id, event_id=taipei)
+        self.assertEqual({row["event_id"] for row in self.huaxia.tables["event_pieces"]}, {taipei})
+        self.assertEqual(len(self.huaxia.tables["event_pieces"]), 2)
+
+    def test_no_concert_is_picked_when_none_is_on_the_same_day(self):
+        self.officer.add_concert("高雄公演", "2027-07-24")
+        concert_id = self.add_concert("夏季公演 臺北場")
+        self.desk.look(concert_id)
+        self.jobs.finish()
+        self.assertEqual(self.desk.sheet(concert_id).event_id, "")
+
+    def test_an_event_chosen_later_also_takes_what_was_sent_before(self):
+        concert_id = self.add_concert("夏季公演 臺北場")
+        self.publish(concert_id)
+        taipei = self.officer.add_concert("臺北公演", "2027-07-17")
+        self.desk.look(concert_id)
+        self.jobs.finish()
+        self.assertFalse(self.desk.is_attached(concert_id, taipei))
+        self.desk.start(concert_id, [], taipei)
+        self.jobs.finish()
+        self.assertEqual(len(self.huaxia.tables["event_pieces"]), 2)
+        self.assertTrue(self.desk.is_attached(concert_id, taipei))
+
+    def test_a_score_over_the_limit_is_stopped_first_and_says_where_it_is(self):
+        concert_id = self.add_concert("夏季公演 臺北場")
+        self.desk = PublishDesk(self.core, self.desk.account, FileService(), self.jobs, size_limit=10)
+        row = self.desk.sheet(concert_id).rows[0]
+        self.assertEqual((row.problem, row.names, row.is_due), (Problem.TOO_LARGE, ("", "梆笛", "二胡"), False))
+        self.assertEqual((row.place.piece_id, row.place.voice), (self.chunfeng, ""))
+
+    def test_a_piece_with_two_voices_of_the_same_name_is_stopped(self):
+        self.core.add_voice(self.chunfeng, "", "二胡")
+        concert_id = self.add_concert("夏季公演 臺北場")
+        row = self.desk.sheet(concert_id).rows[0]
+        self.assertEqual((row.problem, row.names), (Problem.REPEATED, ("二胡",)))
+
+    def test_a_piece_without_anything_to_send_is_stopped(self):
+        empty = self.core.create_piece("還沒整理的")
+        concert_id = self.add_concert("夏季公演 臺北場", "2027-07-17", empty)
+        self.assertEqual(self.desk.sheet(concert_id).rows[0].problem, Problem.EMPTY)
+
+
+class TestTwoConcerts(PublishDeskCase):
+    """臺北、高雄兩場有同一首"""
+
+    def setUp(self):
+        super().setUp()
+        self.taipei, self.kaohsiung = self.add_concert("臺北場"), self.add_concert("高雄場", "2027-07-24")
+        self.erhu = self.voice(self.chunfeng, "二胡").part_id
+        self.core.set_stage_headcount(self.rows(self.kaohsiung)[0], self.erhu, Headcount(4))
+        self.publish(self.taipei)
+        self.publish(self.kaohsiung)
+
+    def pieces_in(self, name: str) -> list:
+        """一個資料夾裡的曲目編號"""
+        folder = next(row["id"] for row in self.huaxia.tables["piece_folders"] if row["name"] == name)
+        return [row["piece_id"] for row in self.huaxia.tables["piece_folder_items"] if row["folder_id"] == folder]
+
+    def test_each_has_its_own_with_its_own_headcounts(self):
+        self.assertEqual(self.there("望春風"), [
+            [("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "6-8", 1)], [("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "4", 1)],
+        ])
+        self.assertFalse(set(self.pieces_in("臺北場")) & set(self.pieces_in("高雄場")))
+
+    def test_sending_one_again_leaves_the_other_as_it_was(self):
+        before = [self.there("望春風")[1], self.pieces_in("高雄場")]
+        self.core.set_stage_headcount(self.rows(self.taipei)[0], self.erhu, Headcount(0))
+        self.publish(self.taipei)
+        self.assertEqual(self.there("望春風")[0], [("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "0", 0)])
+        self.assertEqual([self.there("望春風")[1], self.pieces_in("高雄場")], before)
+        self.assertEqual(self.states(self.kaohsiung), [PublishState.SENT] * 2)
+
+
+class TestWhatChanged(PublishDeskCase):
+    """跟上次發的差在哪裡"""
+
+    def setUp(self):
+        super().setUp()
+        self.concert_id = self.add_concert("夏季公演 臺北場")
+        self.publish(self.concert_id)
+        self.first, self.second = self.rows(self.concert_id)
+
+    def changes(self) -> dict:
+        """第一首差在哪裡"""
+        return dict(self.desk.sheet(self.concert_id).rows[0].difference.changes)
+
+    def uploads(self) -> int:
+        """傳過幾份"""
+        return sum(each["method"] == "POST" and each["path"].startswith("/storage/v1/object/scores/") for each in self.huaxia.requests)
+
+    def looked(self):
+        """讀過華夏之後的發譜頁"""
+        self.desk.look(self.concert_id)
+        self.jobs.finish()
+        return self.desk.sheet(self.concert_id)
+
+    def test_nothing_is_ticked_when_nothing_changed(self):
+        self.assertEqual([row.is_due for row in self.desk.sheet(self.concert_id).rows], [False, False])
+        self.assertEqual(self.changes(), {})
+
+    def test_headcounts_replaced_scores_and_unused_voices_are_named(self):
+        erhu = self.voice(self.chunfeng, "二胡").part_id
+        self.core.set_stage_headcount(self.first, erhu, Headcount(10))
+        self.assertEqual(self.changes(), {Change.COUNT: ("二胡",)})
+        self.put_new_score("梆笛")
+        self.core.set_stage_headcount(self.first, erhu, Headcount(0))
+        self.core.add_voice(self.chunfeng, "", "琵琶")
+        self.assertEqual(self.changes(), {Change.REPLACED: ("梆笛",), Change.MORE: ("琵琶",), Change.UNUSED: ("二胡",)})
+        self.assertEqual([row.is_due for row in self.desk.sheet(self.concert_id).rows], [True, False])
+        self.assertEqual(self.states(self.concert_id), [PublishState.CHANGED, PublishState.SENT])
+
+    def test_only_what_changed_is_sent(self):
+        self.put_new_score("梆笛")
+        before, uploads = {row["id"] for row in self.huaxia.tables["scores"]}, self.uploads()
+        self.publish(self.concert_id)
+        after = {row["id"] for row in self.huaxia.tables["scores"]}
+        self.assertEqual((len(before - after), len(after - before), self.uploads() - uploads), (1, 1, 1))
+        self.assertEqual(len(self.huaxia.objects), 4)  # 換掉的那一份也從 Storage 刪了
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 2)
+
+    def test_what_is_changed_while_sending_shows_as_changed_afterwards(self):
+        erhu = self.voice(self.chunfeng, "二胡").part_id
+        self.core.set_stage_headcount(self.first, erhu, Headcount(10))
+        self.desk.start(self.concert_id, [self.first])
+        self.core.set_stage_headcount(self.first, erhu, Headcount(12))
+        self.jobs.finish()
+        self.assertEqual(self.there("望春風")[0][2], ("二胡", "10", 1))
+        self.assertEqual((self.states(self.concert_id)[0], self.changes()), (PublishState.CHANGED, {Change.COUNT: ("二胡",)}))
+
+    def test_renaming_a_voice_is_not_a_change_and_does_not_make_a_second_part(self):
+        self.core.rename_voice(self.voice(self.chunfeng, "二胡").part_id, "高胡")
+        self.assertEqual(self.changes(), {})
+        self.core.set_stage_headcount(self.first, self.voice(self.chunfeng, "高胡").part_id, Headcount(3))
+        self.publish(self.concert_id)
+        self.assertEqual(self.there("望春風")[0], [("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "3", 1)])
+
+    def test_a_voice_deleted_from_the_library_is_not_needed_any_more(self):
+        self.core.remove_voice(self.voice(self.chunfeng, "二胡").part_id)
+        self.assertEqual(self.changes(), {Change.UNUSED: ("二胡",)})
+        self.publish(self.concert_id)
+        self.assertEqual(self.there("望春風")[0], [("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "0", 0)])
+        self.core.undo()
+        self.publish(self.concert_id)
+        self.assertEqual(self.there("望春風")[0], [("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "6-8", 1)])
+
+    def test_the_folder_follows_a_new_name_and_order(self):
+        self.assertTrue(self.looked().is_placed)
+        self.core.set_concert(self.concert_id, name="夏季公演 新北場")
+        self.core.move_in_program([self.second], "")
+        self.assertFalse(self.looked().is_placed)
+        self.desk.start(self.concert_id, [])
+        self.jobs.finish()
+        self.assertEqual(self.huaxia.folder("夏季公演 新北場"), ["茉莉花", "望春風"])
+        self.assertTrue(self.desk.sheet(self.concert_id).is_placed)
+
+    def test_a_sent_piece_cannot_be_undone_off_the_program(self):
+        other = self.core.add_concert("加演", "2027-08-01", "")
+        self.core.add_to_program(other, [Pick(self.moli)])
+        self.publish(other)
+        self.core.undo()
+        self.core.undo()
+        self.assertEqual(self.states(other), [PublishState.SENT])
+
+
+class TestWhatOthersDid(PublishDeskCase):
+    """別人在華夏網頁上做的不刪也不蓋"""
+
+    def setUp(self):
+        super().setUp()
+        self.concert_id = self.add_concert("夏季公演 臺北場")
+        self.publish(self.concert_id)
+        self.first = self.rows(self.concert_id)[0]
+        self.piece = self.core.huaxia_piece(self.first)
+        self.parts = {row["name"]: row["id"] for row in self.huaxia.tables["piece_parts"] if row["piece_id"] == self.piece}
+
+    def look(self):
+        """讀過華夏之後，第一首那一列"""
+        self.desk.look(self.concert_id)
+        self.jobs.finish()
+        return self.desk.sheet(self.concert_id).rows[0]
+
+    def huaxia_count(self, name: str, needed: str) -> None:
+        """幹部在網頁上改了人數"""
+        part = next(row for row in self.huaxia.tables["piece_parts"] if row["id"] == self.parts[name])
+        part.update(needed=needed, needed_min=int(needed))
+
+    def test_divisi_assignments_and_scores_put_by_others_stay(self):
+        one, two = (self.huaxia.add_part(self.piece, name, parent_id=self.parts["二胡"]) for name in ("二胡 I", "二胡 II"))
+        self.huaxia.assign(one, user_id="u1")
+        self.huaxia.assign(two, ringer_id="r1")
+        bowing = self.huaxia.add_score(self.piece, self.parts["二胡"], f"{self.piece}/{self.parts['二胡']}/17_弓法.pdf", "弓法")
+        extra = self.huaxia.add_part(self.piece, "三弦")
+        self.core.set_stage_headcount(self.first, self.voice(self.chunfeng, "二胡").part_id, Headcount(10))
+        self.put_new_score("二胡")
+        before = [dict(row) for row in self.huaxia.tables["part_assignments"]]
+        self.publish(self.concert_id)
+        rows = {row["id"]: row for row in self.huaxia.tables["piece_parts"]}
+        self.assertEqual((rows[one]["parent_id"], rows[two]["parent_id"], extra in rows), (self.parts["二胡"], self.parts["二胡"], True))
+        self.assertEqual(self.huaxia.tables["part_assignments"], before)
+        self.assertIn(bowing, {row["id"] for row in self.huaxia.tables["scores"]})
+        self.assertEqual(rows[self.parts["二胡"]]["needed"], "10")
+
+    def test_unused_voices_keep_their_people_and_what_others_put_there(self):
+        self.huaxia.assign(self.parts["二胡"], user_id="u1")
+        bowing = self.huaxia.add_score(self.piece, self.parts["二胡"], f"{self.piece}/{self.parts['二胡']}/17_弓法.pdf", "弓法")
+        self.core.set_stage_headcount(self.first, self.voice(self.chunfeng, "二胡").part_id, Headcount(0))
+        self.publish(self.concert_id)
+        self.assertEqual([row["id"] for row in self.huaxia.tables["scores"] if row["part_id"] == self.parts["二胡"]], [bowing])
+        self.assertEqual(len(self.huaxia.tables["part_assignments"]), 1)
+
+    def test_a_headcount_changed_on_huaxia_is_asked_about(self):
+        self.huaxia_count("二胡", "12")
+        question, = self.look().questions
+        self.assertEqual((question.name, question.ours, question.theirs, question.uses_ours), ("二胡", "6-8", "12", False))
+        self.assertFalse(self.desk.sheet(self.concert_id).rows[0].is_due)
+        self.publish(self.concert_id, self.first)
+        self.assertEqual(self.there("望春風")[0][2], ("二胡", "12", 1))
+        self.assertEqual(self.look().questions, ())  # 留了就不再問
+        self.core.set_stage_headcount(self.first, self.voice(self.chunfeng, "二胡").part_id, Headcount(10))
+        question, = self.look().questions
+        self.assertTrue(question.uses_ours)
+        self.publish(self.concert_id, choices={question.part_ids[0]: True})
+        self.assertEqual(self.there("望春風")[0][2], ("二胡", "10", 1))
+
+    def test_a_piece_deleted_on_huaxia_is_made_again(self):
+        self.huaxia.remove_piece(self.piece)
+        self.publish(self.concert_id, self.first)
+        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "6-8", 1)]])
+        self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "茉莉花"])
+
+    def test_a_folder_deleted_on_huaxia_is_made_again_and_others_pieces_stay(self):
+        folder = self.huaxia.tables["piece_folders"][0]["id"]
+        other = self.huaxia.add_piece("幹部另外放的")
+        self.huaxia.put_in_folder(folder, other, sort=9)
+        self.publish(self.concert_id, self.first)
+        self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "茉莉花", "幹部另外放的"])
+        self.huaxia.remove_folder(folder)
+        self.publish(self.concert_id, self.first)
+        self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "茉莉花"])
+
+    def test_a_voice_made_a_divisi_on_huaxia_is_left_alone_or_stopped(self):
+        self.core.drop_score(self.voice(self.chunfeng, "二胡").part_id)
+        self.publish(self.concert_id)
+        self.huaxia.set_parent(self.parts["二胡"], self.parts["梆笛"])
+        self.assertIsNone(self.look().problem)
+        self.publish(self.concert_id, self.first)
+        self.assertEqual(len(self.there("望春風")[0]), 3)
+        self.put_new_score("二胡")
+        row = self.look()
+        self.assertEqual((row.problem, row.names), (Problem.DIVIDED, ("二胡",)))
+
+    def test_how_many_are_assigned_counts_each_person_once(self):
+        one, two = (self.huaxia.add_part(self.piece, name, parent_id=self.parts["二胡"]) for name in ("二胡 I", "二胡 II"))
+        for part_id, person in ((one, "u1"), (two, "u1"), (two, "u2"), (self.parts["梆笛"], "u3")):
+            self.huaxia.assign(part_id, user_id=person)
+        self.look()
+        self.assertEqual([self.desk.assigned([row_id]) for row_id in self.rows(self.concert_id)], [3, 0])
+        self.assertEqual(self.desk.assigned(self.rows(self.concert_id)), 3)
+
+
+class TestInterrupted(PublishDeskCase):
+    """斷線、當掉、登入過期、不再是幹部，都接得下去"""
+
+    def setUp(self):
+        super().setUp()
+        self.tiger = self.import_into(self.core, self.folder("將軍令", "01-將軍令-琵琶.pdf", "02-將軍令-揚琴.pdf"))
+        self.concert_id = self.add_concert("夏季公演 臺北場", "2027-07-17", self.chunfeng, self.moli, self.tiger)
+        self.event = self.officer.add_concert("臺北公演", "2027-07-17")
+
+    def everything(self) -> tuple:
+        """華夏上看得到的全部，不含編號"""
+        return (
+            [self.there(title) for title in ("望春風", "茉莉花", "將軍令")], self.huaxia.folder("夏季公演 臺北場"),
+            len(self.huaxia.tables["pieces"]), len(self.huaxia.tables["event_pieces"]), len(self.huaxia.objects),
+        )
+
+    def log(self) -> list:
+        """發譜紀錄，依先後"""
+        return [PublishRecord.from_cells(row) for row in self.core.publishing.log]
+
+    def go_on(self) -> None:
+        """接著發，做到完為止"""
+        self.desk.go_on(self.concert_id)
+        self.jobs.finish()
+
+    def test_a_line_cut_on_the_third_piece_leaves_two_sent_and_goes_on_with_the_rest(self):
+        self.huaxia.drop_requests("POST", "/storage/v1/object/scores", skip=5)  # 前兩首四份，第三首傳了一份
+        self.publish(self.concert_id, event_id=self.event)
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT, PublishState.SENT, PublishState.UNSENT])
+        ended, unfinished = self.desk.take_ended(), self.desk.unfinished[0]
+        self.assertEqual((ended.count, ended.trouble.halt, len(unfinished.left)), (2, Halt.OFFLINE, 1))
+        self.go_on()
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 3)
+        self.assertEqual((self.desk.unfinished, self.huaxia.repeated_uploads), ((), []))
+        self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "茉莉花", "將軍令"])
+        self.assertEqual(len(self.huaxia.tables["event_pieces"]), 3)
+
+    def test_every_request_can_fail_once_and_it_ends_the_same(self):
+        """每一個請求輪流連不上、沒收到回應，之後接著發或關掉再開接著發"""
+        self.publish(self.concert_id, event_id=self.event)
+        wanted, count = self.everything(), len(self.huaxia.requests)
+        self.assertEqual(wanted[2:], (3, 3, 6))
+        for applied in (False, True):
+            for is_reopened in (False, True):
+                for number in range(count + 1):
+                    with self.subTest(applied=applied, is_reopened=is_reopened, number=number):
+                        self.doCleanups()
+                        self.setUp()
+                        self.huaxia.drop_requests("*", "", skip=number, applied=applied)
+                        self.publish(self.concert_id, event_id=self.event)
+                        self.finish_it(is_reopened)
+                        self.assertEqual(self.everything(), wanted)
+                        self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 3)
+                        self.assertEqual((self.desk.unfinished, dict(self.core.publishing.started)), ((), {}))
+                        self.assertEqual(self.huaxia.repeated_uploads, [])
+                        self.assert_log_is_right()
+
+    def finish_it(self, is_reopened: bool) -> None:
+        """接著發到好；登入失效的重新登入"""
+        for _time in range(3):
+            if is_reopened:
+                self.reopen()
+            if not self.desk.unfinished:
+                break
+            if self.desk.unfinished[0].why in (Halt.EXPIRED.value, Halt.SIGNED_OUT.value):
+                self.desk.account.sign_in()
+            self.go_on()
+        self.desk.start(self.concert_id, [], self.event)  # 只有資料夾沒寫進去的，下次補上
+        self.jobs.finish()
+
+    def assert_log_is_right(self) -> None:
+        """每一次「開始發譜」都有結果，登記過的每一份譜都在紀錄裡、只有一次"""
+        results = [each for each in self.log() if each.action is PublishAction.RESULT]
+        added = [score["id"] for each in results for score in each.scores_added]
+        self.assertEqual(sorted(added), sorted(row["id"] for row in self.huaxia.tables["scores"]))
+        made = [part["id"] for each in results for part in each.parts_created]
+        self.assertEqual(sorted(made), sorted(row["id"] for row in self.huaxia.tables["piece_parts"]))
+        self.assertEqual({each.concert_id for each in self.log()}, {self.concert_id})
+
+    def test_closing_in_the_middle_goes_on_the_next_time(self):
+        self.desk.start(self.concert_id, self.rows(self.concert_id), self.event)
+        for _step in range(3):  # 準備、第一首、第二首
+            self.jobs.step()
+        self.reopen()
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT, PublishState.SENT, PublishState.UNSENT])
+        self.assertEqual([len(each.left) for each in self.desk.unfinished], [1])
+        self.go_on()
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 3)
+        self.assertEqual(len(self.huaxia.tables["event_pieces"]), 3)
+
+    def test_an_answer_that_never_came_counts_as_on_huaxia_until_it_is_known(self):
+        self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish", applied=True)
+        self.publish(self.concert_id)
+        first = self.rows(self.concert_id)[0]
+        self.assertEqual(self.states(self.concert_id)[0], PublishState.UNSENT)
+        with self.assertRaises(OnHuaXia):
+            self.core.remove_from_program([first])
+        self.desk.look(self.concert_id)  # 打開發譜頁就看得出其實發成了
+        self.jobs.finish()
+        self.assertEqual(self.states(self.concert_id)[0], PublishState.SENT)
+        self.assertEqual(len(self.desk.unfinished[0].left), 2)
+
+    def test_what_never_reached_huaxia_can_be_taken_off_again(self):
+        self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish")
+        self.publish(self.concert_id)
+        self.desk.look(self.concert_id)
+        self.jobs.finish()
+        self.core.remove_from_program(self.rows(self.concert_id)[:1])
+        self.assertEqual(len(self.rows(self.concert_id)), 2)
+
+    def test_someone_no_longer_an_officer_stops_with_the_reason_and_goes_on_later(self):
+        self.desk.start(self.concert_id, self.rows(self.concert_id))
+        for _step in range(2):
+            self.jobs.step()
+        self.huaxia.remove_roles(self.officer.name)
+        self.jobs.finish()
+        trouble = self.desk.take_ended().trouble
+        self.assertEqual((trouble.halt, trouble.not_officer.standing), (Halt.NOT_OFFICER, AccountStanding.NOT_OFFICER))
+        self.assertFalse(self.desk.account.is_known)
+        self.assertEqual(self.states(self.concert_id)[0], PublishState.SENT)
+        user_id = next(row["id"] for row in self.huaxia.tables["profiles"])
+        self.huaxia.tables["user_roles"].append({"user_id": user_id, "role": "officer"})
+        self.desk.account.sign_in()
+        self.go_on()
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 3)
+
+    def test_a_sign_in_that_ended_elsewhere_stops_with_the_reason(self):
+        self.huaxia.sign_out_everywhere(self.officer.name)
+        self.publish(self.concert_id)
+        self.assertEqual(self.desk.take_ended().trouble.halt, Halt.EXPIRED)
+        self.desk.account.sign_in()
+        self.go_on()
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 3)
+
+    def test_without_the_publish_function_nothing_is_sent(self):
+        for version, halt in ((None, Halt.NO_FUNCTION), (2, Halt.WRONG_VERSION)):
+            with self.subTest(version=version):
+                self.huaxia.install_publish_function(version)
+                self.desk.look(self.concert_id)
+                self.jobs.finish()
+                self.assertEqual((self.desk.trouble.halt, self.desk.trouble.version), (halt, version))
+        self.publish(self.concert_id)
+        self.assertEqual(self.huaxia.tables["pieces"], [])
+
+    def test_a_piece_huaxia_refuses_does_not_stop_the_others(self):
+        second = huaxia_piece_id(self.rows(self.concert_id)[1])
+        self.huaxia.fail_switch(second, 400, "22023")
+        self.publish(self.concert_id)
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT, PublishState.UNSENT, PublishState.SENT])
+        ended = self.desk.take_ended()
+        self.assertEqual((ended.count, [title for title, _why in ended.failures]), (2, ["茉莉花"]))
+        self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "將軍令"])
+        self.core.remove_from_program(self.rows(self.concert_id)[1:2])  # 華夏上沒有，拿得掉
+
+    def test_a_folder_that_cannot_be_written_does_not_stop_the_scores(self):
+        self.huaxia.drop_requests("POST", "/rest/v1/piece_folder_items")
+        self.publish(self.concert_id)
+        ended = self.desk.take_ended()
+        self.assertEqual((ended.count, ended.is_placed, self.desk.unfinished), (3, False, ()))
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 3)
+        self.assertFalse(self.desk.sheet(self.concert_id).is_placed)
+        self.publish(self.concert_id, self.rows(self.concert_id)[0])
+        self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "茉莉花", "將軍令"])
+
+    def test_a_full_disk_stops_before_touching_huaxia(self):
+        files = FailingFiles()
+        self.core, self.jobs = self.open(files), ManualJobs()
+        self.desk = self.open_desk(self.core)
+        self.desk.start(self.concert_id, self.rows(self.concert_id))
+        self.jobs.step()
+        files.is_full = True
+        self.jobs.finish()
+        self.assertEqual((self.desk.take_ended().trouble.halt, self.huaxia.tables["pieces"]), (Halt.NOT_STORED, []))
+        files.is_full = False
+        self.go_on()
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 3)
+
+    def test_a_disk_that_fills_up_right_after_huaxia_changed_is_put_right(self):
+        files = FailingFiles()
+        self.core, self.jobs = self.open(files), ManualJobs()
+        self.desk = self.open_desk(self.core)
+        self.huaxia.after("/rest/v1/rpc/lingling_publish", lambda: setattr(files, "is_full", True))
+        self.publish(self.concert_id)
+        self.assertEqual(self.desk.take_ended().trouble.halt, Halt.NOT_STORED)
+        files.is_full = False
+        self.reopen()
+        self.go_on()
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 3)
+        self.assertEqual(len(self.huaxia.tables["pieces"]), 3)
+        self.assert_log_is_right()
+
+
+class FailingFiles(FileService):
+    """磁碟滿了的時候寫不進去"""
+
+    def __init__(self):
+        """一開始寫得進去"""
+        super().__init__()
+        self.is_full = False
+
+    def write_text_atomic(self, path: str, text: str) -> None:
+        """滿了就丟 OSError"""
+        if self.is_full:
+            raise OSError(28, "No space left on device")
+        super().write_text_atomic(path, text)
+
+
+class TestTwoComputers(GoogleCoreTestCase):
+    """兩台電腦接同一個 Google 上的譜庫，各自發譜"""
+
+    def setUp(self):
+        super().setUp()
+        self.officer = FakeOfficer()
+        self.officer.sign_in()
+        self.addCleanup(self.officer.browser.finish)
+        self.huaxia = self.officer.huaxia
+        self.here = self.started("這台")
+        self.piece = self.import_into(self.here, self.folder("將軍令", "00-將軍令-總譜.pdf", "01-將軍令-琵琶.pdf", "02-將軍令-揚琴.pdf"))
+        self.concert_id = self.here.add_concert("夏季公演 臺北場", "2027-07-17", "中山堂")
+        self.row, = self.here.add_to_program(self.concert_id, [Pick(self.piece)])
+        self.jobs.advance(60)
+        self.other = self.started("另一台")
+        self.desks = {core: self.open_desk(core, name) for core, name in ((self.here, "這台"), (self.other, "另一台"))}
+
+    def open_desk(self, core, name: str) -> PublishDesk:
+        """一台電腦的工作檯，各自登入過華夏；背後的事分開排，才排得出先後"""
+        keyring = MemoryKeyring()
+        self.officer.auth(keyring).authenticate()
+        preferences = PreferencesService(os.path.join(self.temporary, name, "preferences.json"))
+        return PublishDesk(core, HuaXiaAccount(self.officer.auth(keyring), preferences), FileService(), ManualJobs(), workers=1)
+
+    def publish(self, core) -> None:
+        """一台電腦把這一首發到底"""
+        desk = self.desks[core]
+        desk.start(self.concert_id, [self.row])
+        desk._jobs.finish()
+
+    def sync(self) -> None:
+        """兩台都送完、也都看過別處改的"""
+        for core in (self.here, self.other) * 2:
+            core.look()
+            self.jobs.advance(60)
+
+    def state(self, core) -> PublishState:
+        """一台電腦看到這一首發了沒有"""
+        return core.view.concerts.concert(self.concert_id).rows[0].state
+
+    def logged(self) -> list:
+        """Google 上的發譜紀錄"""
+        return self.connect().publish_log()
+
+    def test_what_one_sends_is_sent_on_the_other_too(self):
+        self.publish(self.here)
+        self.sync()
+        self.assertEqual(self.state(self.other), PublishState.SENT)
+        self.assertEqual([each.action for each in self.logged()], [PublishAction.START, PublishAction.RESULT])
+        self.assertEqual({(each.concert_id, each.group_id) for each in self.logged()}, {(self.concert_id, self.row)})
+        self.assertEqual((self.here.publishing.log, self.here.status.unsent), ((), 0))
+        self.other.set_stage_headcount(self.row, self.other.view.piece(self.piece).voices[0].part_id, Headcount(3))
+        self.publish(self.other)
+        self.assertEqual(len(self.huaxia.tables["pieces"]), 1)
+        self.assertEqual(sorted(row["needed"] for row in self.huaxia.tables["piece_parts"]), ["1", "3"])
+
+    def test_sending_the_same_concert_at_the_same_moment_makes_one_of_everything(self):
+        self.huaxia.before("/rest/v1/rpc/lingling_publish", lambda: self.publish(self.other))
+        self.publish(self.here)
+        self.assertEqual([self.state(core) for core in (self.here, self.other)], [PublishState.SENT] * 2)
+        self.assertEqual({table: len(self.huaxia.tables[table]) for table in ("pieces", "piece_parts", "scores", "piece_folders")},
+                         {"pieces": 1, "piece_parts": 2, "scores": 3, "piece_folders": 1})
+        self.sync()
+        self.assertEqual([self.state(core) for core in (self.here, self.other)], [PublishState.SENT] * 2)
+        self.assertEqual(self.here.publishing.started, {})
+
+    def test_the_one_sent_last_is_what_both_remember(self):
+        voice = self.here.view.piece(self.piece).voices[0].part_id
+        self.here.set_stage_headcount(self.row, voice, Headcount(3))
+        self.publish(self.here)
+        self.other.set_stage_headcount(self.row, voice, Headcount(5))
+        self.desks[self.other]._jobs.advance(60)  # 晚一分鐘才發
+        self.desks[self.other].start(self.concert_id, [self.row], "", {voice: True})
+        self.desks[self.other]._jobs.finish()
+        self.sync()
+        last = [core.view.concerts.last_published(self.row).voices[voice].count for core in (self.here, self.other)]
+        self.assertEqual(last, ["5", "5"])
+
+    def test_a_log_whose_answer_never_came_is_not_written_twice(self):
+        self.publish(self.here)
+        self.sheets.fail_write(1, CatalogErrorKind.OFFLINE, applied=True)
+        self.sync()
+        self.assertEqual(len(self.logged()), 2)
+
+    def test_deleting_the_concert_on_the_other_computer_asks_instead_of_losing_what_is_out_there(self):
+        for first, second in ((self.here, self.other), (self.other, self.here)):
+            with self.subTest(first=first._device):
+                self.doCleanups()
+                self.setUp()
+                first, second = (self.here, self.other) if first._device == "這台" else (self.other, self.here)
+                self.publish(self.here)
+                self.other.remove_concert(self.concert_id)
+                for core in (first, second, first, second):
+                    core.send_now()
+                    core.look()
+                    self.jobs.finish()
+                self.jobs.advance(60)
+                self.assertIn(self.row, self.here.view.concerts.concert(self.concert_id).ids)
+                self.assertTrue(self.here.elsewhere.to_choose or self.other.elsewhere.to_choose)
+
+    def test_without_google_the_log_waits_on_this_computer(self):
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=100)
+        self.publish(self.here)
+        self.jobs.advance(60)
+        self.assertEqual((len(self.here.publishing.log), self.here.status.unsent), (2, 2))  # 那一首與那一場
+        self.google.stop_failing()
+        self.sync()
+        self.assertEqual((len(self.logged()), self.state(self.other)), (2, PublishState.SENT))
+
+
+if __name__ == "__main__":
+    unittest.main()

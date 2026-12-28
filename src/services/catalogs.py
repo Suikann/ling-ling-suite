@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-這台電腦上的譜庫：現在用的是哪一個，與登入 Google、找出有哪些可以用、換一個、開一個新的
+這台電腦上的譜庫：現在用的是哪一個，與登入 Google、找出有哪些可以用、換一個、開一個新的；華夏帳號與現在這個譜庫的發譜也在這裡
 
 每個譜庫在這台電腦上各有一個資料夾、各是一個 CatalogCore：還沒選 Google 上的譜庫時用只在這台電腦的那一個
 （LOCAL_ONLY_CATALOG），選了之後那一份留著不動。選了哪一個記在偏好設定，跟舊視窗共用同一組鍵。
@@ -39,8 +39,11 @@ from services.file_service import FileService
 from services.google_auth_service import GoogleAuthService, LoginReason
 from services.google_catalog import open_google_catalog, open_google_drive
 from services.google_link import Remote
+from services.huaxia_account import HuaXiaAccount
+from services.huaxia_auth_service import HuaXiaAuthService
 from services.jobs import Jobs, Lane
 from services.preferences_service import PreferencesService
+from services.publish_desk import PublishDesk
 
 
 # 怎麼等（達到用量上限時）
@@ -168,7 +171,7 @@ class Catalogs:
 
     def __init__(
         self, folder: str, files: FileService, preferences: PreferencesService, locale: str, google: GoogleSignIn, jobs: Jobs,
-        log: Optional[ActivityLog] = None, device: str = "",
+        log: Optional[ActivityLog] = None, device: str = "", huaxia: Optional[HuaXiaAuthService] = None,
     ):
         """
         Args:
@@ -180,15 +183,18 @@ class Catalogs:
             jobs: 時鐘與背景工作；close 時一起關掉
             log: 讀不到、抄不下來與送不出去的寫進紀錄檔；沒有給時不寫
             device: 這台電腦的代號（services/this_computer.py）
+            huaxia: 登入華夏；省略時接真的華夏，按了登入或發譜才會連
         """
         self._folder, self._files, self._preferences, self._locale = folder, files, preferences, locale
         files.discard_directory(unpacked_folder(folder))  # 上次還沒匯入就關掉的
         self._google, self._jobs, self._log, self._device = google, jobs, log, device
+        self.huaxia = HuaXiaAccount(huaxia or HuaXiaAuthService(), preferences)
         self._listeners: List[Callable[[], None]] = []
         self._seen: SeenSpreadsheets = {}  # 找譜庫時看過的試算表，再找一次時沒改過的不重看
         self._pending: Optional[PendingLibrary] = None
         self._stop_listening: Callable[[], None] = lambda: None
         self.core = self._open_core()
+        self.publishing = self._open_desk()
 
     # --- 現在怎麼樣 ---
 
@@ -244,6 +250,7 @@ class Catalogs:
             timeout: 正在做的最多等幾秒
         """
         self._stop_listening()
+        self.publishing.stop()
         self.core.stop()
         self._jobs.close(timeout)
 
@@ -311,7 +318,7 @@ class Catalogs:
         return found
 
     def use(self, found: FoundCatalog) -> Optional[OSError]:
-        """換成這個譜庫；內容在背後讀，原本用的那一份留在這台電腦上
+        """換成這個譜庫；內容在背後讀，原本用的那一份留在這台電腦上。正在發譜（publishing.run）時不能換
 
         Args:
             found: find 或 create 交出來的
@@ -324,6 +331,7 @@ class Catalogs:
         self._stop_listening()
         self.core.stop()
         self.core = self._open_core()
+        self.publishing = self._open_desk()
         self.core.call_it(found.name)
         self.core.start()
         self._tell()
@@ -354,6 +362,10 @@ class Catalogs:
         self._stop_listening = core.subscribe_status(self._tell)
         core.watch()
         return core
+
+    def _open_desk(self) -> PublishDesk:
+        """現在用的譜庫的發譜"""
+        return PublishDesk(self.core, self.huaxia, self._files, self._jobs, self._log)
 
     def _tell(self) -> None:
         """status 變了，或換了譜庫"""

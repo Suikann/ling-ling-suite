@@ -101,6 +101,8 @@ RECENT_PROJECTS_KEY = "recent_projects"
 MAX_RECENT_PROJECTS = 8
 # 上次登入的 Google 帳號 email：譜庫設定顯示它，下次登入帶 login_hint；不是祕密，不放安全儲存
 GOOGLE_ACCOUNT_EMAIL_KEY = "google_account_email"
+# 登入華夏的 Discord 帳號名稱；空字串為沒有登入過，不必讀安全儲存就知道
+HUAXIA_ACCOUNT_NAME_KEY = "huaxia_account_name"
 # 上次讀到的社團設定裡啟用的發譜平台（PublishingPlatform 的值）；空字串為沒有或從沒讀到過，發譜功能隱藏
 CLUB_PUBLISHING_PLATFORM_KEY = "club_publishing_platform"
 # 收回提醒的摘要：已發譜、還沒收回也沒標不收回的曲目與它們掛的公演結束時間（core/publish_log.py 的 reminder_summary）；
@@ -136,6 +138,7 @@ DEFAULT_PREFERENCES = {
     CATALOG_SPREADSHEET_ID_KEY: "",
     CATALOG_ROOT_FOLDER_ID_KEY: "",
     GOOGLE_ACCOUNT_EMAIL_KEY: "",
+    HUAXIA_ACCOUNT_NAME_KEY: "",
     CLUB_PUBLISHING_PLATFORM_KEY: "",
     RECALL_REMINDER_KEY: [],
 }

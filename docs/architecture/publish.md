@@ -1,5 +1,62 @@
 # Publish
 
+這份文件分兩部分：最前面的〈發一場演出〉是新視窗（規格 #155、[ADR 0010](../adr/0010-each-performance-has-its-own-copy-on-huaxia.md)），以演出為單位；其他各節是舊視窗從專案檔發譜，換上新視窗時跟著舊畫面拿掉。兩邊共用發譜三段式、孤兒檔清理、發譜紀錄的形狀與登入。
+
+## 發一場演出
+
+一場的每一首（演出紀錄的一列）在 HuaXia 各有自己的曲目，放進以演出名稱命名的資料夾，照演出順序排。別場的同一首、別人放的譜、分好的分部與排的人都不動。
+
+| 檔 | 管什麼 |
+|---|---|
+| `core/publish_contents.py` | 這一刻要發什麼（`PieceContents`，由 `CatalogView.concerts.to_publish` 交出）、上次發的（`LastPublished`，演出紀錄的 `published` 欄）、差在哪裡（`difference`） |
+| `core/publish_state.py`、`services/publish_notes.py` | 發到哪裡了，只留在這台電腦（`CatalogState.publishing`）；`CatalogCore` 記它的方法 |
+| `services/publish_plan.py` | 一首在 HuaXia 要改什麼：`plan_piece`，輸出是三段式的 `GroupSnapshot`；曲目與資料夾的編號 |
+| `services/publish_sheet.py` | 發譜頁：每一首差在哪、能不能發、先勾哪些、先選哪個公演行程 |
+| `services/publish_piece.py` | 發一首（`PieceSender`）：讀、比、記下、三段式、記下結果；沒收到回應的事後認（`settle`） |
+| `services/publish_there.py` | 讀一場在 HuaXia 上的樣子；資料夾、先後與公演行程跟上 |
+| `services/publish_desk.py` | 工作檯（`Catalogs.publishing`）：背後一首一首發、停下來、接著發 |
+| `services/huaxia_account.py`、`huaxia_trouble.py` | 登入與上次登入的是誰；為什麼不能做（`Halt`），發譜、撤回、收回共用 |
+
+**編號由泠靈的編號算出來**：曲目是演出紀錄的編號、資料夾是場次的編號經 UUID 第 5 版（`huaxia_piece_id`、`huaxia_folder_id`）。回應沒收到再發一次、兩台電腦同時發、收回之後再發，都是同一首、同一個資料夾。發譜函式收到已經有的編號就沿用。
+
+**演出紀錄的三欄**由發譜填，不成一步、不能復原：
+
+- `huaxia_piece_id`：有值就是在 HuaXia 上，那一列拿不掉、那一場刪不掉，復原也不會把它帶走（`catalog_merge.py` 的 `is_changed`）。動 HuaXia 之前就先寫，沒發成再清掉，所以說不準做了沒有的時候也收得回來
+- `published`：發成了才寫，是按下「發譜」那一刻的每個聲部幾個人、是哪一份譜、總譜。有它才寫「已發」；跟現在的不同是「有更動」。譜只記內容的前 16 碼，換掉的譜照樣滿 30 天就清得掉。兩台都發過時留後發的那一份（`later`）
+- `huaxia_parts`：分譜的編號 → HuaXia 的聲部，改了聲部名稱還認得
+
+### 差在哪裡
+
+比三樣：這場幾個人、是哪一份譜、還用不用這個聲部。聲部以分譜的編號認，改名稱、換聲部組不算。先勾的是沒發過與有更動的；缺譜的列出來、照樣發。發不了的（`Problem`）：沒有樂器表也沒有譜、聲部重名、有譜還沒下載到這台電腦、超過單檔上限、有譜的聲部在 HuaXia 上是分部。
+
+### 一首要改什麼（`plan_piece`）
+
+- **聲部**：先認 `huaxia_parts` 記著的，全部認完才以名稱找，都沒有才新建。HuaXia 上多出來的不動。整首演、各樂章各有樂器表的，同名的是同一批人：合成一個聲部，人數取最多的，每個樂章的譜各登記一份
+- **分部**：HuaXia 上收成分部的聲部，沒有自己的譜時不動，有譜要發時擋下
+- **人數**：以上次發的（`published`）比出是哪一邊改的。只有泠靈改了就寫；HuaXia 上有人改過的要問人（`CountQuestion`），上次發過之後泠靈也改了的先選泠靈的，沒改的先留 HuaXia 的。留過的記著，HuaXia 上沒有再變就不再問。沒填人數的不動 HuaXia 的，新建時寫資料表的預設值（1）
+- **這場不用的**：寫 0 人、撤掉泠靈發的譜，聲部、排的人與別人放的譜留著。從樂器表刪掉的也是；從來沒發過的不建
+- **譜**：登記位置照分譜的編號算，改了名稱也不必重傳；泠靈發的、現在沒有的撤掉登記
+- 曲名、作曲家與時長只在新建曲目時寫；HuaXia 上的名稱不改
+
+### 一首一首來
+
+`PublishDesk.start` 記下要發哪幾首、掛哪個公演行程、人數選了什麼（`Unfinished`），之後在 `Lane.PUBLISH` 一件一件做：重查登入、幹部身分與發譜函式的版本，讀一次這場在 HuaXia 上的樣子 → 每一首一件（`PieceSender.send`）→ 資料夾、先後與公演行程（`place_concert`、`attach_event`），再讀一次。
+
+發一首的先後：讀那一首現在的聲部與樂譜 → 比出要改什麼，沒有要改的只記 `published` → 寫下「開始發譜」（`note_started`，連同發成之後要寫的 `published`）→ `PublishRunner.run` 只發這一首（清孤兒檔、傳檔、切換、清舊檔）→ 記下結果（`note_finished`）。譜檔寫好就不再改，所以不另外做快照的複本；讀的是 `CatalogCore.score_path`。
+
+| 出了什麼事 | 怎麼辦 |
+|---|---|
+| 連不上、登入失效、不是幹部、版本不符、寫不進這台電腦（`Halt`） | 整個停下來，剩下的記在 `Unfinished`；`go_on` 只發剩下的，已經在 Storage 的不重傳 |
+| 切換送出去、沒收到回應，或當掉 | 「開始發譜」留在 `Publishing.started`。之後讀到 HuaXia（打開發譜頁、接著發）時由 `settle` 看那次要登記的譜登記了沒有：全成就補上「發譜結果」與 `published`，全不成就回到之前的樣子 |
+| 剛被別人改過（`PT404`、`23505`、`23514`、`22023`、`23503`） | 重讀、重比，再發一次；還是不行的跳過，記下原因，繼續發別首 |
+| 資料夾、先後或公演行程寫不進去 | 發好的照算；下次發的時候補上，沒有要發的曲目時可以只更新它們 |
+
+兩台電腦差不多同時新建同一首的聲部時，兩邊要登記的是同一個 Storage 路徑，HuaXia 不讓兩筆登記指著同一個檔（`23505`），後到的整首不生效，重讀之後就對得上先到的。兩邊沒有任何一份一樣的譜時擋不住，會多出同名的聲部。
+
+### 發譜紀錄
+
+一次發譜一個發譜編號，一首各一列「開始發譜」與「發譜結果」，`concert_id` 是場次、`group_id` 是演出紀錄的編號。先放在 `Publishing.log`，跟著下一次送到 Google 時接在「發譜紀錄」工作表後面（`CatalogService.send` 的 `log`）；編號先抽好，回應沒收到也不會寫兩次。只在這台電腦的譜庫就一直留在 `log`。
+
 發譜把群組的編制、分譜與總譜寫進 HuaXia（spec #82）。泠靈以幹部自己的 Discord 帳號直接寫入 HuaXia 的 Supabase，所有請求經 `services/huaxia_client.py` 的 `HuaXiaClient`（[ADR 0003](../adr/0003-lingling-writes-huaxia-directly.md)）；泠靈依賴 HuaXia 的資料表、欄位、發譜函式與 Storage 路徑格式以依賴說明文件為準，複本在 [docs/huaxia/LINGLING.md](../huaxia/LINGLING.md)。按下「發譜」前的檢查與預覽各步的規則在 `services/publish_service.py`（入口見 [modules.md](modules.md)），各步的行為（曲目的對應、全部群組都被擋下時「曲目」步按不下「下一步」、聲部的配對與 HuaXia 上的分部）寫在 [project.md](project.md) 的對到 HuaXia 曲目；本文件記預覽按下「發譜」之後的事。
 
 ## 開始前

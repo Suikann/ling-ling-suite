@@ -1,0 +1,350 @@
+# -*- coding: utf-8 -*-
+"""
+一首在一場發出去時，華夏上要改什麼
+
+每場的每一首在華夏各有自己的曲目（ADR 0010），編號由演出紀錄的編號算出來（huaxia_piece_id）：回應沒收到再發一次、兩台電腦
+同時發，都是同一首，不會多出第二個。只動有變的：
+
+    - 聲部先認記著的那一個，再以名稱找，都沒有才新建；華夏上多出來的不動。好幾個樂章各有樂器表時，同名的是同一批人，合成一個聲部
+    - 人數只有泠靈改了就照泠靈的；華夏上也有人改過的要問人（CountQuestion）。這場不用的、從樂器表刪掉的寫 0 人，聲部與排的人留著
+    - 譜只換泠靈自己發的，別人放的不刪也不蓋；內容一樣的不重傳
+    - 華夏上收成分部的聲部不動；它有自己的譜要發時沒有地方登記，擋下來
+
+輸入是要發的（core/publish_contents.py）與剛讀到的華夏，輸出是發譜三段式要的 GroupSnapshot（services/publish_runner.py）。
+
+使用範例：
+    plan = plan_piece(contents, piece_id, there, core.huaxia_parts(row_id), last, files, events, choices)
+    if not plan.is_empty:
+        runner.run(PublishSnapshot("", [plan.snapshot], [], operator), …)
+"""
+import hashlib
+import os
+import uuid
+from dataclasses import dataclass, field
+from typing import Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+
+from core.catalog_voices import larger
+from core.models import Headcount
+from core.publish_contents import LastPublished, OutgoingVoice, PieceContents
+from core.voice_names import VoiceKey, same_voice, voice_key
+from services.huaxia_client import HuaXiaEvent, HuaXiaPart, HuaXiaScore, lingling_storage_path
+from services.publish_runner import SCORE_TITLE, GroupSnapshot, SnapshotFile, update_entries
+from services.publish_service import SCORE_STORAGE_SLOT, OrderedPart, PartCreate, PartUpdate, instrument_order, resorted
+
+# 由泠靈的編號算出 HuaXia 編號用的命名空間；換掉的話，發過的每一首都會再建一次
+_NAMESPACE = uuid.UUID("5d0f6f0a-3f6b-5c0e-9f0b-6c696e676c69")
+# 分譜在 Storage 路徑裡的登記位置取幾碼
+_SLOT_LENGTH = 12
+# 沒填人數的聲部在 HuaXia 寫什麼：資料表自己的預設值
+_UNFILLED = ("1", 1)
+# 這場不用的聲部在 HuaXia 寫什麼
+_UNUSED = ("0", 0)
+
+
+def huaxia_piece_id(performance_id: str) -> str:
+    """一首在一場的 HuaXia 曲目編號，由演出紀錄的編號算出來"""
+    return str(uuid.uuid5(_NAMESPACE, f"performance:{performance_id}"))
+
+
+def huaxia_folder_id(concert_id: str) -> str:
+    """一場的 HuaXia 資料夾編號，由場次的編號算出來"""
+    return str(uuid.uuid5(_NAMESPACE, f"concert:{concert_id}"))
+
+
+class ScoreFile(NamedTuple):
+    """要傳的一份譜：在這台電腦的哪裡、內容的 SHA-256"""
+    path: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class PieceThere:
+    """一首現在在華夏上的樣子
+
+    Attributes:
+        parts: 聲部，連同分部
+        scores: 登記的樂譜，連同別人放的
+        events: 掛著哪幾場（場次的編號）
+        exists: 華夏上有這首曲目
+    """
+    parts: Sequence[HuaXiaPart] = ()
+    scores: Sequence[HuaXiaScore] = ()
+    events: FrozenSet[str] = frozenset()
+    exists: bool = False
+
+
+@dataclass(frozen=True)
+class CountQuestion:
+    """一個聲部的人數，華夏上有人改過、跟泠靈的不同
+
+    Attributes:
+        part_ids: 分譜的編號；好幾個樂章的同一個聲部是好幾個
+        name: 聲部名稱
+        ours: 泠靈這場幾個人
+        theirs: 華夏上幾個人
+        uses_ours: 照泠靈的；沒有選過時，泠靈上次發過之後也改了的才照泠靈的
+    """
+    part_ids: Tuple[str, ...]
+    name: str
+    ours: str
+    theirs: str
+    uses_ours: bool
+
+
+@dataclass(frozen=True)
+class PiecePlan:
+    """一首要改什麼
+
+    Attributes:
+        snapshot: 發譜三段式要的
+        parts: 分譜的編號 → 對到的 HuaXia 聲部；這次新建的不在裡面
+        creating: 分譜的編號 → 這次新建的聲部叫什麼
+        kept: 人數留著華夏上的：分譜的編號 → 華夏上幾個人
+        questions: 人數不同、要問人的
+        divided: 有譜要發、華夏上卻是分部的聲部
+        exists: 華夏上已經有這首曲目
+    """
+    snapshot: GroupSnapshot
+    parts: Mapping[str, str] = field(default_factory=dict)
+    creating: Mapping[str, str] = field(default_factory=dict)
+    kept: Mapping[str, str] = field(default_factory=dict)
+    questions: Tuple[CountQuestion, ...] = ()
+    divided: Tuple[str, ...] = ()
+    exists: bool = False
+
+    @property
+    def is_empty(self) -> bool:
+        """華夏上已經是這樣，不必動"""
+        now = self.snapshot
+        return self.exists and not (now.creates or now.updates or now.files or now.removes or now.events)
+
+
+@dataclass
+class _Voice:
+    """華夏上的一個聲部：各樂章同名的合在一起
+
+    Attributes:
+        voice: 聲部名稱
+        members: 泠靈的每一列
+        part: 對到的 HuaXia 聲部；沒對上時為 None
+        create: 這次新建
+    """
+    voice: str
+    members: List[OutgoingVoice]
+    part: Optional[HuaXiaPart] = None
+    create: bool = False
+
+    @property
+    def headcount(self) -> Headcount:
+        """幾個人：各樂章取最多的"""
+        found = Headcount()
+        for member in self.members:
+            found = larger(found, member.headcount)
+        return found
+
+    @property
+    def section(self) -> str:
+        """聲部組"""
+        return next((member.section for member in self.members if member.section), "")
+
+
+def plan_piece(
+    contents: PieceContents, piece_id: str, there: PieceThere, known: Mapping[str, str], last: Optional[LastPublished],
+    files: Mapping[str, ScoreFile], events: Sequence[HuaXiaEvent] = (), choices: Mapping[str, bool] = {},
+) -> PiecePlan:
+    """一首要改什麼
+
+    Args:
+        contents: 要發的
+        piece_id: HuaXia 的曲目編號
+        there: 剛讀到的華夏
+        known: 分譜的編號 → 記著的 HuaXia 聲部
+        last: 上次發的；沒有發過、已經收回時為 None
+        files: 譜的內容 → 檔；contents 的每一份都要有。只看聲部時可以是空的，這時不管譜
+        events: 要掛的公演行程
+        choices: 人數不同時人選的：分譜的編號 → 照泠靈的
+    """
+    tops = [part for part in there.parts if part.parent_id is None]
+    voices = _grouped(contents.voices)
+    divisi = _match(voices, tops, there, known)
+    updates, questions, kept = _updates(voices, tops, known, last, choices)
+    creates = [
+        PartCreate(each.voice, *(_asked(each.headcount) or _UNFILLED), each.section, 0) for each in voices if each.create
+    ]
+    next_sort = max((part.sort for part in there.parts), default=0)
+    creates = [create._replace(sort=next_sort + number) for number, create in enumerate(creates, start=1)]
+    unordered: List[OrderedPart] = [*tops, *creates]
+    arranged = instrument_order(unordered, voices)
+    if arranged != unordered or len({part.sort for part in tops}) < len(tops):
+        creates, updates = resorted(arranged, updates)
+    adds, wanted = _files(contents, voices, piece_id, files)
+    ours = [score for score in there.scores if score.lingling]
+    here = {(score.file_path, score.part_id) for score in ours}
+    new = [file for file in adds if (file.storage_path, file.part_id) not in here or file.new_part is not None]
+    staying = {(file.storage_path, file.part_id) for file in adds} - {(file.storage_path, file.part_id) for file in new}
+    removes = [score for score in ours if (score.file_path, score.part_id) not in staying] if files or not contents.copies else []
+    parts = {member.part_id: each.part.id for each in voices if each.part is not None for member in each.members}
+    return PiecePlan(
+        GroupSnapshot(
+            contents.performance_id, contents.title, piece_id, contents.title, {
+                "title": contents.title, "composer": contents.composer, "duration_min": contents.minutes,
+                "ensemble": contents.ensemble.value,
+            }, creates, update_entries(updates, {part.id: part for part in tops}), new, removes,
+            [score.file_path for score in removes if score.file_path not in wanted],
+            [event for event in events if event.id not in there.events],
+        ),
+        {**known, **parts}, {member.part_id: each.voice for each in voices if each.create for member in each.members}, kept,
+        tuple(questions), tuple(each.voice for each in divisi if any(member.md5 for member in each.members)), there.exists,
+    )
+
+
+def _grouped(voices: Sequence[OutgoingVoice]) -> List[_Voice]:
+    """各樂章同名的合在一起，依第一次出現的先後"""
+    found: Dict[VoiceKey, _Voice] = {}
+    for voice in voices:
+        found.setdefault(voice_key(voice.name), _Voice(voice.name, [])).members.append(voice)
+    return list(found.values())
+
+
+def _match(voices: List[_Voice], tops: Sequence[HuaXiaPart], there: PieceThere, known: Mapping[str, str]) -> List[_Voice]:
+    """每個聲部對到華夏上的哪一個，寫進 part 與 create；是分部的從 voices 拿掉、交回來，不動
+
+    先認記著的，全部認完才以名稱找，不會搶走別的聲部記著的那一個。
+    """
+    by_id, taken = {part.id: part for part in tops}, set()
+    children = {part.id: part for part in there.parts if part.parent_id is not None}
+    for each in voices:
+        remembered = [known[member.part_id] for member in each.members if member.part_id in known]
+        part = next((by_id[part_id] for part_id in remembered if part_id in by_id and part_id not in taken), None)
+        if part is not None:
+            each.part = part
+            taken.add(part.id)
+    mine = {score.part_id for score in there.scores if score.lingling}
+    divisi = []
+    for each in voices:
+        if each.part is not None:
+            continue
+        # 有好幾個同名的（兩台電腦剛好同時發，或網頁上另外加的）：認有泠靈的譜的那一個
+        same = [part for part in tops if part.id not in taken and same_voice(part.name, each.voice)]
+        same.sort(key=lambda part: part.id not in mine)
+        if same:
+            each.part = same[0]
+            taken.add(same[0].id)
+        elif any(known.get(member.part_id) in children for member in each.members) or any(
+            same_voice(part.name, each.voice) for part in children.values()
+        ):
+            divisi.append(each)
+        else:
+            each.create = True
+    for each in divisi:
+        voices.remove(each)
+    return divisi
+
+
+def _updates(
+    voices: Sequence[_Voice], tops: Sequence[HuaXiaPart], known: Mapping[str, str], last: Optional[LastPublished],
+    choices: Mapping[str, bool],
+) -> Tuple[List[PartUpdate], List[CountQuestion], Dict[str, str]]:
+    """對到的聲部要改什麼人數與聲部組，連同這場不用了的寫 0 人
+
+    Returns:
+        （要改的，人數不同要問人的，人數留著華夏上的）
+    """
+    updates, questions, kept = [], [], {}
+    for each in voices:
+        if each.part is None:
+            continue
+        ids, asked = tuple(member.part_id for member in each.members), _asked(each.headcount)
+        choice = next((choices[part_id] for part_id in ids if part_id in choices), None)
+        writes, question = _decide(asked, each.part, *_last_count(ids, last), choice)
+        if question:
+            questions.append(CountQuestion(ids, each.voice, asked[0], each.part.needed.strip(), writes))
+        if not writes and asked is not None and asked != (each.part.needed.strip(), each.part.needed_min):
+            kept.update(dict.fromkeys(ids, each.part.needed.strip()))
+        before = next((last.voices[part_id].section for part_id in ids if last and part_id in last.voices), None)
+        section = each.section if each.section not in ("", each.part.section) and each.section != before else None
+        if writes or section:
+            updates.append(PartUpdate(each.part.id, each.part.name, *(asked if writes else (None, None)), section))
+    used = {member.part_id for each in voices for member in each.members}
+    mine = {each.part.id for each in voices if each.part is not None}
+    for part_id, there_id in known.items():
+        part = next((part for part in tops if part.id == there_id), None)
+        if part_id in used or part is None or part.id in mine:
+            continue
+        mine.add(part.id)
+        writes, _question = _decide(_UNUSED, part, *_last_count((part_id,), last), None)
+        if writes:
+            updates.append(PartUpdate(part.id, part.name, *_UNUSED, None))
+    return updates, questions, kept
+
+
+def _asked(headcount: Headcount) -> Optional[Tuple[str, int]]:
+    """人數寫成 HuaXia 的兩欄；沒填時為 None"""
+    return (headcount.text(), headcount.minimum) if headcount.filled else None
+
+
+def _last_count(part_ids: Sequence[str], last: Optional[LastPublished]) -> Tuple[Optional[str], str]:
+    """上次發的時候泠靈是幾個人、人選了留華夏上的幾個人（沒有選時為空字串）；不知道上次的樣子時是 None，那時沒有用到的是 0 人"""
+    if last is None:
+        return None, ""
+    found = [last.voices[part_id] for part_id in part_ids if part_id in last.voices]
+    count = Headcount()
+    for each in found:
+        count = larger(count, Headcount.from_text(each.count))
+    return count.text() if found else _UNUSED[0], next((each.kept for each in found if each.kept), "")
+
+
+def _decide(
+    asked: Optional[Tuple[str, int]], part: HuaXiaPart, before: Optional[str], kept: str, choice: Optional[bool],
+) -> Tuple[bool, bool]:
+    """人數要不要照泠靈的
+
+    Args:
+        asked: 泠靈這場幾個人；沒填時為 None，不動華夏上的
+        part: 華夏上的聲部
+        before: 上次發的時候泠靈是幾個人；不知道時為 None
+        kept: 上次人選了留華夏上的時，那時華夏上幾個人
+        choice: 這次人選的；沒有選時為 None
+
+    Returns:
+        （要寫，要問人）
+    """
+    theirs = part.needed.strip()
+    if asked is None or asked == (theirs, part.needed_min):
+        return False, False
+    is_ours_changed = asked[0] != before
+    is_theirs_same = before is not None and theirs == (kept or before or _UNFILLED[0])
+    if is_theirs_same and not (kept and is_ours_changed):
+        return not kept, False
+    return is_ours_changed if choice is None else choice, True
+
+
+def _files(
+    contents: PieceContents, voices: Sequence[_Voice], piece_id: str, files: Mapping[str, ScoreFile],
+) -> Tuple[List[SnapshotFile], Set[str]]:
+    """每一份要登記的譜，與它們在 Storage 的路徑；分部的不在裡面
+
+    同一個聲部、同樣的內容一直是同一個路徑，已經傳上去的不必再傳。登記位置照分譜的編號算，改了名稱也一樣。
+    """
+    found = []
+
+    def add(md5: str, slot: str, title: str, part: Optional[HuaXiaPart] = None, new_part: Optional[str] = None) -> None:
+        """加一份；沒有譜的不加"""
+        file = files.get(md5)
+        if file is not None:
+            found.append(SnapshotFile(
+                os.path.basename(file.path), title, part.id if part else None, new_part, file.path,
+                lingling_storage_path(piece_id, file.sha256, slot),
+            ))
+    for score in contents.scores:
+        slot = SCORE_STORAGE_SLOT if not score.movement else _slot(f"score:{score.movement_id}")
+        add(score.md5, slot, " ".join(filter(None, (score.movement, SCORE_TITLE))))
+    for each in voices:
+        for member in each.members:
+            add(member.md5, _slot(f"part:{member.part_id}"), member.full_name, each.part, each.voice if each.create else None)
+    return found, {file.storage_path for file in found}
+
+
+def _slot(key: str) -> str:
+    """登記位置：1 到 32 個小寫英數字"""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:_SLOT_LENGTH]

@@ -34,6 +34,7 @@ from services.catalogs import Catalogs
 from services.file_service import FileService
 from services.preferences_service import PreferencesService
 from tests.fake_account import FakeAccount
+from tests.fake_officer import FakeOfficer
 from tests.manual_jobs import ManualJobs
 from ui.app.parts import Choice
 from ui.app.rows import DrawnList
@@ -135,6 +136,8 @@ class AppWindowTestCase(unittest.TestCase):
         self.account = FakeAccount(folder)
         self.addCleanup(self.account.assert_nothing_of_theirs_was_touched)
         self.addCleanup(self.account.browser.finish)
+        self.officer = FakeOfficer()
+        self.addCleanup(self.officer.browser.finish)
         self.jobs = ManualJobs()
         self.squeezer = None  # 壓縮用別的上限時換掉；打開主視窗時交給它
 
@@ -151,7 +154,7 @@ class AppWindowTestCase(unittest.TestCase):
         self.jobs = ManualJobs()
         self.catalogs = Catalogs(
             os.path.dirname(self.catalog), self.files, preferences, get_locale(), self.account.sign_in_with(preferences),
-            self.jobs,
+            self.jobs, huaxia=self.officer.auth(),
         )
         window = AppWindow(preferences, self.catalogs, self.system, self.picker, self.squeezer, self.opener)
         self.addCleanup(window.deleteLater)
