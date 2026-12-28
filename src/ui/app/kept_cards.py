@@ -83,13 +83,14 @@ class _Row(QWidget):
         place = next((number for number, each in enumerate(stops) if each.hasFocus()), None)
         old, self._inside = self._inside, row.draw()
         self.shown, self.is_done = row.shown, False
+        if old is not None:
+            self.layout().removeWidget(old)  # 先不佔位置：新的一出現，外面每一層就照現在的高度排一次
         self.layout().addWidget(self._inside)
         self._inside.show()
         if place is not None:
             now = [each for each in self.stops() if self._inside.isAncestorOf(each)]  # 舊的還看得到，焦點給了它，藏起來時會跳到下一列
             (now[min(place, len(now) - 1)] if now else self).setFocus()
         if old is not None:
-            self.layout().removeWidget(old)
             old.hide()
             old.deleteLater()
 
@@ -370,8 +371,7 @@ class KeptCards(QWidget):
         scroll = self._scroll()
         if not places or scroll is None:
             return
-        QApplication.sendPostedEvents(None, QEvent.LayoutRequest)     # 每一層現在就排好，不等下一輪，才量得到
-        QApplication.sendEvent(scroll, QEvent(QEvent.LayoutRequest))  # 捲動區照新的高度換大小
+        self._lay_out(scroll)
         now = self._places()
         kept = next((row for row in held if row in now), None)
         if kept is not None and now[kept] != places[kept]:
@@ -381,6 +381,20 @@ class KeptCards(QWidget):
         for row, place in now.items():
             if place != places.get(row, place):
                 row.moved_at = self._now()
+
+    def _lay_out(self, scroll: QScrollArea):
+        """每一層現在就排好，不等下一輪，才量得到最後在哪裡
+
+        由裡到外自己排，不靠已經排進去等的：電腦忙的時候，外面的可能先排進去，量到的就是排到一半的位置。
+        """
+        outer, inside = self, [*reversed(self.findChildren(QWidget)), self]  # findChildren 先列外面的
+        while outer is not scroll.widget():
+            outer = outer.parentWidget()
+            inside.append(outer)
+        for each in inside:
+            if each.layout() is not None:
+                each.layout().activate()
+        QApplication.sendEvent(scroll, QEvent(QEvent.LayoutRequest))  # 捲動區照新的高度換大小
 
     def _set_tab_order(self):
         """Tab 照畫面上的先後走：後來才出現的列，Qt 會排到最後"""

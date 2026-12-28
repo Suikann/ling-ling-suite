@@ -583,6 +583,28 @@ class TestNothingMovesAway(ElsewhereWindowTestCase):
             self.not_see(f"{left + 1} 首的備註", "已經變了")
         self.assertIs(self.title_beside("第 6 冊"), title, "沒有重畫")
 
+    def test_the_other_rows_stay_pressable_when_the_computer_is_busy(self):
+        """電腦忙時，上一次的排版還沒輪到就又按了一下：別列沒有移位，下一列照樣馬上按得下去"""
+        self.start()
+        self.many(6)
+        for number in range(6):
+            self.type(f"民歌{number + 1:02}", "備註", f"第 {number + 1} 冊")
+        self.go_elsewhere()
+        self.press("分開看")
+        self.pass_time(1)
+        cards = self.window._elsewhere._cards
+        for number in range(1, 5):
+            button, *others = [self.button_beside("改回去", f"第 {each} 冊") for each in range(number, 7)]
+            QTest.mouseMove(self.window.windowHandle(), self.place_of(button))
+            QTest.qWait(1)
+            places = [self.place_of(each) for each in others]
+            for each in (cards, *cards.findChildren(QWidget)):
+                if each.layout() is not None:
+                    each.layout().invalidate()  # 外面的先排進去等，裡面的排在後面
+            QTest.mouseClick(button, Qt.LeftButton)  # 時鐘沒有走，中間也不處理別的
+            self.assertEqual([self.place_of(each) for each in others], places)
+            self.see(f"{6 - number} 首的備註")
+
     def test_a_group_that_got_small_is_listed_apart_the_next_time(self):
         self.start()
         self.many(6)
