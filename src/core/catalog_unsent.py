@@ -211,8 +211,10 @@ def settled(before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows, re
     for conflict in again.conflicts:
         for sheet, row_id in conflict.places:
             rows, old = kept.setdefault(sheet, dict(next_base[sheet])), base[sheet].get(row_id)
-            if conflict.keys and row_id in rows and (old is not None or sheet == SHEET_INSTRUMENTS):
-                rows[row_id] = {**rows[row_id], **{key: (old or {}).get(key, "") for key in conflict.keys}}
+            if conflict.keys and row_id in rows:
+                # 上次同步時還沒有的（送到一半復原放回來、別台也放回來了的），照送之前的，沒有的是空白：下次才比得出兩邊不同
+                seen = old if old is not None else again.base[sheet][row_id]
+                rows[row_id] = {**rows[row_id], **{key: seen.get(key, "") for key in conflict.keys}}
             elif not conflict.keys and old is not None:
                 rows[row_id] = old
             elif not conflict.keys:

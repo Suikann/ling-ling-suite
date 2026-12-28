@@ -14,11 +14,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_merge import merged
 from core.catalog_models import DriveFile
+from core.catalog_reconcile import reconciled
 from core.catalog_scores import SeenContent
 from core.catalog_state import CatalogState
 from core.catalog_unsent import acknowledged, outgoing, settled, unsent_places, written
 from core.catalog_unsent_scores import wanted_uploads, with_changes, with_merged, with_uploaded, without_ours
-from tests.test_catalog_merge import content
+from tests.test_catalog_merge import content, whole
 
 
 def pieces(rows: dict) -> dict:
@@ -98,6 +99,30 @@ class TestChangedWhileSending(unittest.TestCase):
         done = self.after(content(p1={"title": "春"}), content(p1={"title": "春"}), content(), content(p1={"title": "秋"}))
         self.assertEqual((pieces(done.rows), pieces(done.base)), ({"p1": {"title": "秋"}}, {"p1": {"title": "春"}}))
         self.assertEqual([each.keys for each in done.conflicts], [()])
+
+    def test_a_row_put_back_meanwhile_that_is_different_there_is_asked_about_until_it_is_settled(self):
+        """送的時候這台沒有那一列，送到一半復原放了回來；別台也放回來、又改過：下次照樣要人選，不會無聲蓋掉別台的"""
+        def side(**part: str) -> dict:
+            """「望春風」兩個樂章，有給的話連同一個聲部"""
+            return whole(
+                pieces={"p1": {"title": "望春風"}}, editions={"e1": {"piece_id": "p1"}},
+                movements={"m1": {"piece_id": "p1"}, "m2": {"piece_id": "p1"}},
+                parts={"t1": {"edition_id": "e1", "movement_id": "m1", "instrument_name": "梆笛", **part}} if part else {},
+            )
+        for keys, mine, theirs in (
+            (("movement_id",), {"movement_id": "m1"}, {"movement_id": "m2"}),
+            (("notes",), {"notes": "這台寫的"}, {"notes": "別台寫的"}),
+            (("headcount_min", "headcount_max", "headcount_open_ended"), {"headcount_min": "1"}, {"headcount_min": "2"}),
+            (("drive_file_id", "file_name", "md5"), {"md5": "這台的"}, {"md5": "別台的", "drive_file_id": "f1", "file_name": "梆笛.pdf"}),
+        ):
+            with self.subTest(keys=keys):
+                there = side(**theirs)
+                found = reconciled(side(), {}, side(), there)
+                done = settled(found.rows, side(**mine), found.both, outgoing(found.both, found.remote), found.base, found.remote)
+                for _time in range(3):  # 之後讀幾次都還在問
+                    self.assertEqual([each.keys for each in done.conflicts], [keys])
+                    self.assertTrue(outgoing(done, there).is_empty)
+                    done = reconciled(done.rows, {}, done.base, there, done.conflicts).both
 
 
 class TestNoAnswer(unittest.TestCase):
