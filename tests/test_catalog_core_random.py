@@ -954,14 +954,14 @@ class Live:
     def __init__(self):
         """還沒有人改"""
         self.values: Dict[Tuple[str, str, str], Set[str]] = {}
-        self._written: Set[Tuple[str, str, str, str]] = set()  # 寫過的每一個值
+        self._written: Set[Tuple[str, str, str, Optional[str]]] = set()  # 寫過的、原本就有的每一個值
 
     def note(self, changes: Sequence[Changed], is_new: bool) -> None:
         """一台電腦改了這些
 
         Args:
             changes: 改之前是那一台看到的
-            is_new: 人打的新的值；改回去的是別人可能早就看過、改掉了的。照樣再切一次，內容跟以前的一樣，也不算新的
+            is_new: 人打的新的值；改回去的是別人可能早就看過、改掉了的。照樣再切一次、轉過去又轉回來，內容跟以前的一樣，也不算新的
         """
         for sheet, row_id, before, after in changes:
             for key in (before or after or {}).keys() - FILLED:
@@ -973,7 +973,7 @@ class Live:
                 written = sheet, row_id, key, new
                 if is_new and before is not None and new and written not in self._written:
                     cell.add(new)
-                self._written.add(written)
+                self._written |= {written, (sheet, row_id, key, old)}  # 原本就有的，之後又變回它也不算新的
 
     def note_same_row(self, names: Mapping[str, str]) -> None:
         """這幾列換了編號（原本的 → 換成的）：值還是那些"""
