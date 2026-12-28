@@ -3477,7 +3477,7 @@ _STRINGS: Dict[str, Dict[str, str]] = {
         "distribute.event.also": "Still on {titles}; take it off on HuaXia",
         "distribute.send.count": "Send {count}",
         "distribute.go_on": "Resume",
-        "distribute.go_on.count": "Resume {count}",
+        "distribute.go_on.count": "Send {count}",
         "distribute.update": "Update HuaXia",
         "distribute.cancel": "Cancel",
         "distribute.close": "Close",
