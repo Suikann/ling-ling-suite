@@ -28,7 +28,8 @@ from core.catalog_renames import folder_names, ours, with_names_tried, with_new_
 from core.catalog_scores import ScorePlace
 from core.catalog_status import LackingScore, Why
 from core.catalog_unsent_scores import (
-    Putting, ScoreUpload, folder_keys, putting, with_attempt, with_folder, with_ids, with_uploaded, without_file, without_folder,
+    Putting, ScoreUpload, folder_keys, putting, with_attempt, with_folder, with_ids, with_only_content, with_uploaded, without_file,
+    without_folder,
 )
 from core.drive_name_keys import file_key
 from core.locale import phrase
@@ -328,7 +329,7 @@ class ScoreUploads:
             return self._content(service, upload)
         except Refused as error:
             if error.why is Why.NOT_ARRIVED:
-                self._keeper.change(lambda now: with_own_change(now, without_file(now, upload)), turn)
+                self._keeper.change(lambda now: with_own_change(now, with_only_content(now, upload)), turn)
             raise
 
     def _replace(self, turn: Turn, service: CatalogService, upload: ScoreUpload) -> Optional[DriveFile]:

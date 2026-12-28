@@ -481,6 +481,12 @@ def without_file(state: CatalogState, upload: ScoreUpload) -> CatalogState:
     )
 
 
+def with_only_content(state: CatalogState, upload: ScoreUpload) -> CatalogState:
+    """要的內容不在這台電腦、登記的檔裡也沒有：只留下要的是哪個內容，登記的檔裡是別的，不再登記。這段時間人又換了內容的不動"""
+    part = state.rows[SHEET_PARTS].get(upload.place.part_id)
+    return without_file(state, upload) if part is not None and part["md5"] == upload.md5 else state
+
+
 def _with_row(state: CatalogState, sheet: str, row_id: str, **cells: str) -> CatalogState:
     """一列換掉幾格"""
     rows: Mapping[str, Row] = state.rows[sheet]

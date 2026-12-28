@@ -577,6 +577,29 @@ class TestTwoComputers(SendingTestCase):
                     self.assertTrue(core.score_path(wanted))
                 self.assert_trash_is_right()
 
+    def test_a_score_put_while_the_missing_one_was_looked_for_keeps_its_file(self):
+        """同上，乙正在找那一份的時候人又放了一份新的：照樣換進登記的檔，不會因為找不到前一份就丟掉它"""
+        part = self.here.add_voice(self.piece, "", "中胡")
+        self.jobs.advance(30)
+        self.put_unregistered(part, is_uploaded=False)
+        self.there.look()
+        self.jobs.advance(30)
+        self.replace_score(self.there, part, numbered_pdf(os.path.join(self.outside, "乙.pdf"), "乙"))
+        self.jobs.advance(60)
+        file_id, look = self.row_of(SHEET_PARTS, id=part)["drive_file_id"], self.google.drive.list_revisions
+
+        def put_another(*given):
+            """看舊版本的時候"""
+            del self.google.drive.list_revisions
+            self.new = self.replace_score(self.there, part, numbered_pdf(os.path.join(self.outside, "新的.pdf"), "新的"))
+            return look(*given)
+        self.google.drive.list_revisions = put_another
+        self.there.undo()
+        self.jobs.advance(60)
+        row = self.row_of(SHEET_PARTS, id=part)
+        self.assertEqual((row["md5"], row["drive_file_id"], self.google.drive.file(file_id).md5), (self.new, file_id, self.new))
+        self.assertEqual((self.there.status.kind, self.google.drive.is_trashed(file_id)), (StatusKind.COMPLETE, False))
+
     def put_unregistered(self, part_id: str, is_uploaded: bool) -> str:
         """甲放一份譜：試算表寫了內容、還沒寫是哪個檔就關掉；is_uploaded 時檔也已經傳到 Drive。回傳內容的 MD5"""
         self.google.drive.upload = failing_upload(self.google.drive, "")
