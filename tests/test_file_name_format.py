@@ -23,7 +23,7 @@ class TestNameFile(unittest.TestCase):
 
     def test_every_part_can_be_used_in_either_language(self):
         self.assertEqual(name_file("{作曲家}_{樂章} {曲名}_{聲部}", _GREEN), "顧冠仁_Ⅳ 水鄉綠野_梆笛 曲笛.pdf")
-        self.assertEqual(name_file("{Number} {Title} {Movement} {Part} {Composer}", _GREEN), "01 水鄉綠野 Ⅳ 梆笛 曲笛 顧冠仁.pdf")
+        self.assertEqual(name_file("{Number} {Title} {Movement} {Voice} {Composer}", _GREEN), "01 水鄉綠野 Ⅳ 梆笛 曲笛 顧冠仁.pdf")
 
     def test_what_is_empty_goes_with_its_separator(self):
         whole = FileNaming(number="02", title="望春風", voice="曲笛")
@@ -67,8 +67,10 @@ class TestFormatIn(unittest.TestCase):
     """換成另一個語言的寫法"""
 
     def test_the_parts_are_written_in_the_language(self):
-        self.assertEqual(format_in(DEFAULT_FORMAT, LOCALE_EN), "{Number}-{Title}-{Part}")
+        self.assertEqual(format_in(DEFAULT_FORMAT, LOCALE_EN), "{Number}-{Title}-{Voice}")
         self.assertEqual(format_in("{Number}-{Movement} {Composer}-{聲部}", LOCALE_ZH_TW), "{序號}-{樂章} {作曲家}-{聲部}")
+        for older in ("{Number}-{Part}", "{Number}-{Instrument}"):  # 以前的寫法，換成現在的
+            self.assertEqual(format_in(older, LOCALE_EN), "{Number}-{Voice}")
 
     def test_what_is_not_a_part_stays(self):
         self.assertEqual(format_in("{調性} 譜", LOCALE_EN), "{調性} 譜")

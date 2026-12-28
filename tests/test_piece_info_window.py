@@ -612,7 +612,7 @@ class TestFileFormat(InfoWindowTestCase):
         window = self.open_window()
         window.go(Place.SETTINGS)
         field = next(field for field in window.findChildren(Field) if field.accessibleName() == "File names")
-        self.assertEqual(field.text(), "{Number}-{Title}-{Part}")
+        self.assertEqual(field.text(), "{Number}-{Title}-{Voice}")
 
     def test_a_change_from_elsewhere_leaves_what_is_being_typed(self):
         field = self.field("檔名")

@@ -21,11 +21,11 @@ from core.naming import file_name_of, variables_in
 DEFAULT_FORMAT = "{序號}-{曲名}-{聲部}"
 # 格式可以用的：（中文，英文，FileNaming 的欄位），依按鈕的先後
 FORMAT_PARTS: Tuple[Tuple[str, str, str], ...] = (
-    ("序號", "Number", "number"), ("曲名", "Title", "title"), ("樂章", "Movement", "movement"), ("聲部", "Part", "voice"),
+    ("序號", "Number", "number"), ("曲名", "Title", "title"), ("樂章", "Movement", "movement"), ("聲部", "Voice", "voice"),
     ("作曲家", "Composer", "composer"),
 )
-# 舊視窗的命名格式對聲部的叫法，也認得
-_OLDER = {"樂器": "voice", "Instrument": "voice"}
+# 聲部以前的叫法，也認得：舊視窗的命名格式，與新視窗原本的英文
+_OLDER = {"樂器": "voice", "Instrument": "voice", "Part": "voice"}
 _FIELDS: Dict[str, str] = {**{name: field for zh, en, field in FORMAT_PARTS for name in (zh, en)}, **_OLDER}
 # 有它們之一，同一處的每一份才不會同名
 _TELLS_APART = frozenset({"number", "voice"})

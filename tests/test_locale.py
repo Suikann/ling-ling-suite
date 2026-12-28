@@ -6,6 +6,7 @@
 """
 import ast
 import os
+import re
 import sys
 import unittest
 from unittest import mock
@@ -75,6 +76,24 @@ class TestStringKeys(unittest.TestCase):
             with self.subTest(locale=locale_code):
                 self.assertEqual([], sorted(reference - keys), f"{locale_code} 缺少的鍵")
                 self.assertEqual([], sorted(keys - reference), f"{locale_code} 多出的鍵")
+
+
+class TestOneName(unittest.TestCase):
+    """同一件事只有一種叫法"""
+
+    # 新視窗用的字串；舊視窗的（publish、retract 這些）換掉時一起刪
+    NEW_WINDOW = ("concerts.", "elsewhere.", "import.", "instruments.", "library.", "old.", "score.", "settings.", "window.")
+
+    def tearDown(self):
+        set_locale(REFERENCE_LOCALE)
+
+    def test_a_voice_is_never_called_a_part_in_english(self):
+        """聲部是 voice、它的那份譜是 part（GLOSSARY.md）：設定、樂器表、演出都一樣"""
+        set_locale(REFERENCE_LOCALE)
+        about_voices = [key for key in get_keys(REFERENCE_LOCALE) if key.startswith(self.NEW_WINDOW) and "聲部" in t(key)]
+        self.assertIn("settings.naming.voices", about_voices)
+        set_locale("en")
+        self.assertEqual([t(key) for key in about_voices if re.search(r"\bparts?\b", t(key), re.IGNORECASE)], [])
 
 
 class TestLanguageNames(unittest.TestCase):
