@@ -16,7 +16,7 @@ from core.catalog_twins import Undecided
 from core.instrument_edits import InstrumentField
 from core.models import Headcount
 from services.catalog_core import CatalogCore
-from tests.catalog_core_case import GoogleCoreTestCase
+from tests.catalog_core_case import GoogleCoreTestCase, read_as_one
 
 TITLE = "陽關三疊"
 
@@ -107,6 +107,26 @@ class TestTwins(TwinCase):
         self.assertEqual((placed.piece_id, self.titles()), (self.theirs, [(TITLE, "")]))
         labels = [each["edition_label"] for each in self.kept(self.first).rows[SHEET_EDITIONS].values() if each["piece_id"] == self.theirs]
         self.assertEqual(sorted(labels), ["乙打的", "甲打的"])
+
+    def test_mine_has_two_editions(self):
+        """自己的那一首有兩個版本也問，一個版本一個版本答，不會無聲留成兩首"""
+        mine = self.imported_on(self.second, "乙的", f"{TITLE}-琵琶.pdf")
+        draft = read_as_one(self.second, [self.folder("乙的大字版", f"{TITLE}-琵琶.pdf")])
+        choice = Choice(way=Way.EDITION, name="大字版", old_name="手抄本")
+        self.second.import_pieces([[draft.chosen(self.second.view.question(draft.wanted, choice).answer)]])
+        own = {row["md5"] for row in self.kept(self.second).rows[SHEET_PARTS].values() if row["md5"]}
+        self.meet()
+        twin, = self.second.twins
+        self.assertEqual((twin.piece_id, [each.name for each in twin.editions]), (mine, ["手抄本", "大字版"]))
+        first = self.second.twin_question(twin, Choice(way=Way.EDITION, name="手抄本", old_name="甲打的")).answer
+        second = self.second.twin_question(twin, Choice(way=Way.EDITION, name="大字版"), answers=[first]).answer
+        self.second.settle_twin(mine, first, others=[second])
+        self.meet()
+        self.assertEqual((self.titles(), self.second.twins), ([(TITLE, "")], ()))
+        rows = self.kept(self.first).rows
+        labels = [each["edition_label"] for each in rows[SHEET_EDITIONS].values() if each["piece_id"] == self.theirs]
+        self.assertEqual(sorted(labels), sorted(["甲打的", "手抄本", "大字版"]))
+        self.assertLessEqual(own, {row["md5"] for row in rows[SHEET_PARTS].values()})
 
     def test_only_the_same_title(self):
         mine = self.imported_on(self.second, "乙的", f"{TITLE}-琵琶.pdf")
