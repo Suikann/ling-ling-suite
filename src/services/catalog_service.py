@@ -1087,7 +1087,7 @@ class CatalogService:
 
     def send(
         self, plan: Callable[[CatalogBatch], T], filled: Mapping[str, Collection[str]] = MappingProxyType({}),
-        by_core: Optional[ByCore] = None, decisions: Sequence[Decision] = (),
+        by_core: Optional[ByCore] = None, decisions: Sequence[Decision] = (), log: Sequence[Mapping[str, str]] = (),
     ) -> Tuple[T, Optional[TakeInReport]]:
         """把這台電腦改的送出去：讀出 NUMBERED_SHEETS 全部的列，整理、收進人在頁上改的，執行 plan，以一個請求寫入（讀兩次、寫一次）
 
@@ -1098,6 +1098,7 @@ class CatalogService:
             filled: 這台電腦上次讀到時，每張工作表有內容的欄
             by_core: 由譜庫核心收進時另外要的
             decisions: 判斷不了的改動人選的、看不懂的格子人重打的；跟這次讀到的不是同一回事的不照做，重新列出
+            log: 要接在發譜紀錄後面的列，編號先抽好；上次回應沒收到、已經在的不重複寫
 
         Returns:
             plan 的回傳值，與從頁上收進了什麼（連同看不懂的與判斷不了的）；這次沒有動給人看的頁時為 None
@@ -1110,10 +1111,17 @@ class CatalogService:
             """格式比這一版新、少了欄的不寫"""
             check_format(batch)
             check_columns(batch.tables, filled, batch.locale)
-        written = self._writer.write(
-            plan, {}, dict.fromkeys((*NUMBERED_SHEETS, SHEET_CLUB_SETTINGS), WHOLE), decisions=decisions, check=check, tidy=tidy,
-            by_core=by_core,
-        )
+
+        def with_log(batch: CatalogBatch) -> T:
+            """plan，再接上發譜紀錄"""
+            known = {row[0] for row in batch.tables.get(SHEET_PUBLISH_LOG, ())[1:] if row} if log else ()
+            result = plan(batch)
+            for record in log:
+                if record["id"] not in known:
+                    batch.add(SHEET_PUBLISH_LOG, record)
+            return result
+        optional = {**dict.fromkeys((*NUMBERED_SHEETS, SHEET_CLUB_SETTINGS), WHOLE), **({SHEET_PUBLISH_LOG: IDS} if log else {})}
+        written = self._writer.write(with_log, {}, optional, decisions=decisions, check=check, tidy=tidy, by_core=by_core)
         self._follow_take_in(written, written.report.only_new())
         return written.value, None if written.left_pages else written.report
 

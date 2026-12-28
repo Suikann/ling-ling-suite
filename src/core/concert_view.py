@@ -10,12 +10,13 @@ CatalogView.concerts 交出來的；跟其他檢視一樣不會變，譜庫改�
     [item.text for item in concert.items]               # ["《春天》組曲 Ⅰ、Ⅲ、Ⅳ", "《望春風》"]
     view.concerts.stage(concert.items[0].rows[0].id)    # 這首在這場的聲部與人數
     view.concerts.played(piece_id)                      # 這首排進過哪幾場
+    view.concerts.to_publish(concert.rows[0].id)        # 這首在這場要發的是什麼
 """
 from dataclasses import dataclass, replace
 from datetime import date
 from enum import Enum
 from functools import cached_property
-from typing import TYPE_CHECKING, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_constants import (
     SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
@@ -24,18 +25,25 @@ from core.catalog_display import composer_name
 from core.catalog_models import (
     Composer, Concert, ConcertHeadcount, Edition, Movement, Part, Performance, Piece, edition_played, is_true, sort_order_key,
 )
-from core.catalog_rows import Rows, as_model, models_of
-from core.catalog_voices import EditionVoices
+from core.catalog_rows import Row, Rows, as_model, models_of
+from core.catalog_voices import EditionVoices, has_file
 from core.concerts import Pick
-from core.instrument_book import VoiceWords
-from core.models import Headcount
+from core.constants import HuaXiaEnsemble, OrchestraType
+from core.instrument_book import VoiceWords, book_of
+from core.models import Headcount, duration_minutes
 from core.movement_names import movement_numeral, movement_title
 from core.program import Played, conductor_of, item_text, items_of, program_text, soloist_of
-from core.stage_headcounts import StageVoice, chosen_headcounts, stage_voices
+from core.publish_contents import LastPublished, OutgoingScore, OutgoingVoice, PieceContents, PublishState, difference
+from core.score_order import section_names
+from core.stage_headcounts import StageVoice, chosen_headcounts, place_name, stage_places, stage_voices
 from core.typed_date import day_of, has_passed
+from core.voice_names import duplicate_rows
 
 if TYPE_CHECKING:
     from core.catalog_view import PieceEntry
+
+# 曲種裡有這兩個字的在華夏算絲竹，其他的算大團
+_SIZHU = "絲竹"
 
 
 @dataclass(frozen=True)
@@ -73,18 +81,25 @@ class ProgramRow(Played):
 
     Attributes:
         id: 演出紀錄的編號
-        is_sent: 譜在華夏上
+        is_on_huaxia: 華夏上有它的曲目，要先收回才能刪；發到一半、還不知道成不成的也算
+        state: 發了沒有，發過之後又改了沒有
         gone: 曲目、這個樂章或這個版本已經從譜庫刪掉，名稱是刪的時候叫什麼；都在時為 None。版本刪掉的，edition_id 是使用中的那一個，
             只用來分項與打開畫面
     """
     id: str = ""
-    is_sent: bool = False
+    is_on_huaxia: bool = False
+    state: PublishState = PublishState.UNSENT
     gone: Optional[Gone] = None
 
     @property
     def is_gone(self) -> bool:
         """演的已經從譜庫刪掉，沒有譜與聲部可以給"""
         return self.gone is not None
+
+    @property
+    def is_sent(self) -> bool:
+        """譜發出去了"""
+        return self.state is not PublishState.UNSENT
 
     @property
     def full_title(self) -> str:
@@ -141,9 +156,14 @@ class ConcertView:
         return tuple(row for item in self.items for row in item.rows)
 
     @property
+    def ids(self) -> Tuple[str, ...]:
+        """曲目單的每一列（演出紀錄的編號），依先後"""
+        return tuple(row.id for row in self.rows)
+
+    @property
     def is_on_huaxia(self) -> bool:
         """還有譜在華夏上，要先收回才能刪"""
-        return any(row.is_sent for row in self.rows)
+        return any(row.is_on_huaxia for row in self.rows)
 
     @property
     def program_text(self) -> str:
@@ -194,15 +214,16 @@ class PlayedAt:
 class ConcertsView:
     """某一刻的演出"""
 
-    def __init__(self, rows: Rows, composers: Sequence[Composer], locale: str):
+    def __init__(self, rows: Rows, composers: Sequence[Composer], locale: str, seconds_of: Callable[[str, str, str], Optional[int]]):
         """
         Args:
             rows: 譜庫的內容
             composers: 作曲家
             locale: 譜庫目錄的欄位語言
+            seconds_of: 時長（秒）：曲目、版本、樂章的編號（整首為空字串）→ 幾秒；沒填時為 None
         """
-        self._rows, self._composers = rows, composers
-        self._words = VoiceWords(rows, locale)
+        self._rows, self._composers, self._seconds_of = rows, composers, seconds_of
+        self._words, self._book = VoiceWords(rows, locale), book_of(rows, locale)
         found = [_entry(as_model(row, Concert)) for row in rows[SHEET_CONCERTS].values()]
         dated = sorted((entry for entry in found if entry.day), key=lambda entry: entry.day, reverse=True)
         # 新的在上；沒有日期的在最後
@@ -234,6 +255,28 @@ class ConcertsView:
             return None
         row = next(row for row in item.rows if row.id == performance_id)
         return StageView(concert.entry.id, row, item, () if row.is_gone else self._voices(row))
+
+    def to_publish(self, performance_id: str) -> Optional[PieceContents]:
+        """一首在這場要發的是什麼；已經不在這場，或已經從譜庫刪掉時為 None"""
+        stage = self.stage(performance_id)
+        if stage is None or stage.row.is_gone:
+            return None
+        contents, row = self._outgoing(stage.row, stage.voices), stage.row
+        orchestra = self._book.orchestra_of(voice.name for voice in stage.voices)
+        sections = section_names(OrchestraType.CHINESE) if orchestra is OrchestraType.CHINESE else ()  # 華夏只收國樂團的
+        seconds = self._seconds_of(row.piece_id, row.edition_id, row.movement_id)
+        return replace(
+            contents, composer=row.composer, minutes=duration_minutes(seconds),
+            ensemble=HuaXiaEnsemble.SIZHU if _SIZHU in self._rows[SHEET_PIECES][row.piece_id]["genre"] else HuaXiaEnsemble.TUTTI,
+            voices=tuple(
+                replace(voice, section=section if (section := self._book.section_of(voice.name, orchestra)) in sections else "")
+                for voice in contents.voices
+            ),
+        )
+
+    def last_published(self, performance_id: str) -> Optional[LastPublished]:
+        """一首在這場上次發的；還沒發過時為 None"""
+        return LastPublished.from_cell(self._rows[SHEET_PERFORMANCES].get(performance_id, {}).get("published", ""))
 
     def played(self, piece_id: str) -> Tuple[PlayedAt, ...]:
         """一首排進過哪幾場，新的在前；一場一筆"""
@@ -268,11 +311,40 @@ class ConcertsView:
         movement_row = self._rows[SHEET_MOVEMENTS].get(performance.movement_id)
         movement = as_model(movement_row, Movement) if movement_row else Movement(name=performance.movement_title)
         edition = edition_played(performance.edition_id, piece, self._editions.get(piece.id, ())) if piece_row else None
-        return ProgramRow(
+        row = ProgramRow(
             performance.piece_id, edition.id if edition else performance.edition_id, performance.movement_id, piece.title.strip(),
             piece.form.strip(), composer_name(piece, self._composers), movement_numeral(movement.movement_number), movement.name.strip(),
             performance.conductor.strip(), performance.soloist.strip(), id=performance.id,
-            is_sent=bool(performance.huaxia_piece_id.strip()), gone=self._gone(performance),
+            is_on_huaxia=bool(performance.huaxia_piece_id.strip()), gone=self._gone(performance),
+        )
+        return replace(row, state=self._state_of(row, performance.published)) if row.is_on_huaxia and performance.published else row
+
+    def _state_of(self, row: ProgramRow, published: str) -> PublishState:
+        """發過的一首，之後又改了沒有；看不懂上次發的是什麼（人在試算表上改過）時當成改了"""
+        if row.is_gone:
+            return PublishState.SENT
+        last = LastPublished.from_cell(published)
+        is_same = last is not None and difference(self._outgoing(row, self._voices(row)), last).is_same
+        return PublishState.SENT if is_same else PublishState.CHANGED
+
+    def _outgoing(self, row: ProgramRow, voices: Sequence[StageVoice]) -> PieceContents:
+        """要發的裡，比得出有沒有更動的：聲部與人數、每一份譜"""
+        used, there = [voice for voice in voices if not voice.is_unused], self._edition_voices(row)
+        places = stage_places(there, row.edition_id, row.movement_id) or [
+            place for place in there.places(row.edition_id) if place.movement_id == row.movement_id and has_file(place.score)
+        ]
+        lists: Dict[str, List[str]] = {}
+        for voice in used:
+            lists.setdefault(voice.movement_id, []).append(voice.name)
+        return PieceContents(
+            row.id, row.full_title, voices=tuple(
+                OutgoingVoice(voice.part_id, voice.name, voice.now, "", voice.md5, voice.movement) for voice in used
+            ),
+            scores=tuple(OutgoingScore(
+                place.movement_id, (place.score.md5.strip() or place.score.drive_file_id.strip()) if place.score else "",
+                place_name(place, places),
+            ) for place in places),
+            repeated=tuple(dict.fromkeys(names[index] for names in lists.values() for index in duplicate_rows(names))),
         )
 
     def _gone(self, performance: Performance) -> Optional[Gone]:
@@ -302,13 +374,21 @@ class ConcertsView:
         """一首在這場的聲部，名稱照譜庫選的語言寫"""
         if not row.edition_id:
             return ()
-        parts = [
-            replace(as_model(each, Part), instrument_name=self._words.of(each)) for each in self._rows[SHEET_PARTS].values()
-            if each["edition_id"] == row.edition_id
-        ]
+        return stage_voices(self._edition_voices(row), row.edition_id, row.movement_id, self._chosen.get(row.id, {}))
+
+    def _edition_voices(self, row: ProgramRow) -> EditionVoices:
+        """一首演的那個版本的樂器表，聲部名稱照譜庫選的語言寫"""
         movements = models_of((each for each in self._rows[SHEET_MOVEMENTS].values() if each["piece_id"] == row.piece_id), Movement)
-        voices = EditionVoices(list(enumerate(parts, start=1)), movements)
-        return stage_voices(voices, row.edition_id, row.movement_id, self._chosen.get(row.id, {}))
+        parts = [replace(as_model(each, Part), instrument_name=self._words.of(each)) for each in self._parts.get(row.edition_id, ())]
+        return EditionVoices(list(enumerate(parts, start=1)), movements)
+
+    @cached_property
+    def _parts(self) -> Mapping[str, List[Row]]:
+        """版本的編號 → 它的分譜列"""
+        found: Dict[str, List[Row]] = {}
+        for each in self._rows[SHEET_PARTS].values():
+            found.setdefault(each["edition_id"], []).append(each)
+        return found
 
 
 def _entry(concert: Concert) -> ConcertEntry:

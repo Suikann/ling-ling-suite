@@ -23,7 +23,7 @@ from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_headers import in_language
 from core.catalog_models import ConcertHeadcount
-from core.catalog_voices import EditionVoices, asked_headcount, has_file, larger, part_headcount
+from core.catalog_voices import EditionVoices, PlaceParts, asked_headcount, has_file, larger, part_headcount
 from core.instrument_book import InstrumentBook
 from core.models import Headcount, sum_headcounts
 from core.movement_names import movement_numeral
@@ -51,6 +51,8 @@ class StageVoice:
         movement: 哪個樂章（「Ⅰ」，沒有編號時是名稱）；這首只有一處樂器表時為空字串
         number: 在樂器表的序號
         missing: 還沒有譜
+        md5: 譜的內容；缺譜時為空字串，還不知道內容的是登記的 Drive 檔的 ID
+        movement_id: 是哪個樂章的樂器表；整首的為空字串
     """
     part_id: str
     name: str
@@ -59,6 +61,8 @@ class StageVoice:
     movement: str = ""
     number: int = 0
     missing: bool = False
+    md5: str = ""
+    movement_id: str = ""
 
     @property
     def now(self) -> Headcount:
@@ -98,17 +102,27 @@ def stage_voices(
         movement_id: 哪個樂章；整首為空字串
         chosen: 這場另外設的：分譜的編號 → 幾個人
     """
-    places = [place for place in voices.places(edition_id) if place.named and (place.movement or not place.movement_id)]
-    if movement_id or any(not place.movement_id for place in places):
-        places = [place for place in places if place.movement_id == movement_id]
+    places = stage_places(voices, edition_id, movement_id)
     return tuple(
         StageVoice(
-            part.id, part.instrument_name.strip(), asked_headcount(part), chosen.get(part.id),
-            (movement_numeral(place.movement.movement_number) or place.movement.name.strip()) if len(places) > 1 else "",
-            number, not has_file(part),
+            part.id, part.instrument_name.strip(), asked_headcount(part), chosen.get(part.id), place_name(place, places),
+            number, not has_file(part), part.md5.strip() or part.drive_file_id.strip(), place.movement_id,
         )
         for place in places for number, part in enumerate(place.named, start=1)
     )
+
+
+def stage_places(voices: EditionVoices, edition_id: str, movement_id: str) -> List[PlaceParts]:
+    """一場演的一首（或一個樂章）用的是哪幾處的樂器表；參數同 stage_voices"""
+    places = [place for place in voices.places(edition_id) if place.named and (place.movement or not place.movement_id)]
+    if movement_id or any(not place.movement_id for place in places):
+        places = [place for place in places if place.movement_id == movement_id]
+    return places
+
+
+def place_name(place: PlaceParts, places: Sequence[PlaceParts]) -> str:
+    """好幾處裡的一處是哪個樂章（「Ⅰ」，沒有編號時是名稱）；只有一處時為空字串"""
+    return (movement_numeral(place.movement.movement_number) or place.movement.name.strip()) if len(places) > 1 else ""
 
 
 def needed(stages: Iterable[Sequence[StageVoice]]) -> Headcount:

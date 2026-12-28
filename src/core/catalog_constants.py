@@ -192,13 +192,18 @@ ITEM_COLUMNS = ("conductor", "soloist")
 # 刪掉的曲目、樂章那時叫什麼，記在留著的演出與外借上（core/score_edits.py）
 GONE_TITLES = {SHEET_PERFORMANCES: ("piece_title", "movement_title"), SHEET_LOANS: ("piece_title",)}
 
+# 發譜填的：一場、一首在 HuaXia 上的是哪一個，與上次發的是什麼（core/publish_state.py）
+ON_HUAXIA = {
+    SHEET_PERFORMANCES: ("huaxia_piece_id", "huaxia_parts", "published"), SHEET_CONCERTS: ("huaxia_folder_id", "huaxia_event_ids"),
+}
+
 # 泠靈自己填的欄：人的操作不寫，改回去時也不動它；刪掉的曲名跟著刪的那一步，復原時一起清掉。加這種欄時登記在這裡；內容指紋
 # （md5）是人放的譜，不算
 FILLED_COLUMNS = {
     sheet: (
         *{SHEET_EDITIONS: ("drive_folder_id", "movement_folders"), SHEET_PARTS: REGISTER[:2], SHEET_INSTRUMENTS: ("stored_name",),
           **GONE_TITLES}.get(sheet, ()),
-        *(column for column in SHEET_HEADERS[sheet] if column in STAMPS),
+        *ON_HUAXIA.get(sheet, ()), *(column for column in SHEET_HEADERS[sheet] if column in STAMPS),
     ) for sheet in CORE_SHEETS
 }
 

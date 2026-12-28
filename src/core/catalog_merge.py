@@ -41,7 +41,10 @@ from core.catalog_rows import Row, Rows
 from core.catalog_trees import drop_left_behind, kept_trees
 from core.voice_names import words_key
 from core.movement_folders import COLUMN as MOVEMENT_FOLDERS, in_another_home, merged_cell
+from core.publish_contents import later
 
+# 上次發的內容：兩台都發過時留後發的那一份，華夏上現在的是它
+_PUBLISHED = "published"
 _HEADCOUNT = ("headcount_min", "headcount_max", "headcount_open_ended")
 # 要一起換的欄；沒列的一欄一格
 _TOGETHER: Mapping[str, Sequence[Tuple[str, ...]]] = {SHEET_PARTS: (_HEADCOUNT,), SHEET_CONCERT_HEADCOUNTS: (_HEADCOUNT,)}
@@ -229,7 +232,7 @@ class _Rules:
         Args:
             sheet: 哪張工作表
         """
-        self._register = REGISTER if sheet == SHEET_PARTS else ()
+        self._register, self._is_program = REGISTER if sheet == SHEET_PARTS else (), sheet == SHEET_PERFORMANCES
         together = _TOGETHER.get(sheet, ())
         filled = tuple(key for key in FILLED_COLUMNS[sheet] if key not in (*self._register, *STAMPS))
         self._order = _ORDERED[sheet].key if sheet in _ORDERED else ""
@@ -266,6 +269,8 @@ class _Rules:
             before, here, there = (row.get(key, "") for row in (old, mine, theirs))
             if key == MOVEMENT_FOLDERS:
                 kept[key] = merged_cell(before, here, there)
+            elif key == _PUBLISHED and here != before and there != before:
+                kept[key] = later(here, there)
             elif here != before and (there == before or not there):
                 kept[key] = here
         if MOVEMENT_FOLDERS in kept:
@@ -280,7 +285,9 @@ class _Rules:
         return kept, seen, unsettled
 
     def is_changed(self, old: Row, row: Row) -> bool:
-        """人改過這一列沒有；泠靈填的、順序與什麼時候改的不算"""
+        """人改過這一列沒有；泠靈填的、順序與什麼時候改的不算，除了發到華夏上：譜在外面了，那一列不見就收不回來"""
+        if self._is_program and row.get("huaxia_piece_id", "") and row["huaxia_piece_id"] != old.get("huaxia_piece_id", ""):
+            return True
         content = ("md5",) if self._register else ()
         return any(old.get(key, "") != row.get(key, "") for keys in (*self._cells, content) for key in keys)
 

@@ -19,7 +19,7 @@ from core.catalog_columns import SheetTrouble, SheetTroubleKind
 from core.catalog_constants import CORE_SHEETS
 from core.catalog_decisions import Decision
 from core.catalog_errors import CatalogErrorKind, as_catalog_error
-from core.catalog_rows import Rows, core_records
+from core.catalog_rows import Row, Rows, core_records
 from core.catalog_take_in_report import TakeInReport
 from core.catalog_unsent import Outgoing
 from core.locale import phrase
@@ -54,8 +54,10 @@ class SendingKeeper(Protocol):
         """照 Google 上現在的內容比出要寫哪幾格，先記在這台電腦；達到用量上限時會再呼叫一次。tables 是讀到的各工作表，
         tabs 是它們的 ID。寫不進這台電腦時丟出 OSError"""
 
-    def sent(self, step: SendingStep, report: Optional[TakeInReport], decisions: Sequence[Decision], turn: Turn) -> None:
-        """寫進去了，連同讀到的別處改的、從頁上收進了什麼收下（這次沒有動頁時為 None）；decisions 是一起送去的。
+    def sent(
+        self, step: SendingStep, report: Optional[TakeInReport], decisions: Sequence[Decision], log: Sequence[Row], turn: Turn,
+    ) -> None:
+        """寫進去了，連同讀到的別處改的、從頁上收進了什麼收下（這次沒有動頁時為 None）；decisions、log 是一起送去的。
         寫不進這台電腦時丟出 OSError"""
 
     def by_core(self) -> ByCore:
@@ -63,6 +65,9 @@ class SendingKeeper(Protocol):
 
     def decisions(self) -> Sequence[Decision]:
         """人選好、重打了的，跟著這一次送"""
+
+    def log(self) -> Sequence[Row]:
+        """還沒送的發譜紀錄，跟著這一次送"""
 
 
 class CatalogSending:
@@ -168,12 +173,12 @@ class CatalogSending:
         try:
             with turn.service() as service:
                 self._keeper.look_at_files(service, turn)
-                decisions = self._keeper.decisions()
+                decisions, log = self._keeper.decisions(), self._keeper.log()
                 step, report = service.send(
-                    lambda batch: self._plan(batch, turn), self._keeper.filled_columns(), self._keeper.by_core(), decisions,
+                    lambda batch: self._plan(batch, turn), self._keeper.filled_columns(), self._keeper.by_core(), decisions, log,
                 )
                 self._note_sent(turn, service)
-            self._keeper.sent(step, report, decisions, turn)
+            self._keeper.sent(step, report, decisions, log, turn)
             turn.worked()
             if report is not None and report.added:  # 收進的新版本，資料夾是寫好之後才建、才登記的：馬上讀回來，不然放上譜時會再建一個
                 self._read_again()

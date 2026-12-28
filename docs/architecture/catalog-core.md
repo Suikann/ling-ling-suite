@@ -21,6 +21,7 @@
 | `services/import_actions.py`、`import_reader.py`、`archives.py` | `CatalogCore` 的匯入；讀使用者選的、解開壓縮檔 | 核心的 `_lock`，只在寫進譜庫那一下 | 匯入的那一條 |
 | `services/old_library.py`、`core/old_library.py`、`old_plans.py`、`old_doubts.py` | 搬舊的譜庫：讀一整個資料夾；每一首在清單的哪一段、為什麼 | 不經核心的 `_lock`；`OldLibrary` 只有一條執行緒可以用 | 讀的在背景，清單在主執行緒 |
 | `core/catalog_import.py`、`catalog_namesakes.py`、`catalog_twins.py` | 匯入要改哪幾列；跟譜庫裡同名的要不要問、問什麼；別台也加了同一首的 | 改的時候由核心拿著 `_lock` 呼叫；問的時候不必 | 改的人那一條；問的在主執行緒 |
+| `services/publish_notes.py` | `CatalogCore` 的發譜：發到哪裡了先寫進這台電腦 | 核心的 `_lock` | `Lane.PUBLISH`，按下發譜時在主執行緒 |
 | `services/score_actions.py` | `CatalogCore` 的換譜、刪除與找回 | 核心的 `_lock` | 改的人那一條；向 Google 要以前的譜在 `Lane.SCORES` |
 | `services/local_catalog.py` | 這台電腦上的檔 | 沒有：`catalog.json` 只在拿著核心的 `_lock` 時寫，譜檔先寫暫名再換上去 | 呼叫的那一條 |
 | `services/catalog_writer.py` | 一個請求寫進試算表，帶寫入記號 | `_WRITING`：整個程式一次只有一個寫入，舊視窗的也算；別台的由寫入記號擋 | `Lane.CATALOG` |
@@ -46,7 +47,7 @@
 | `core/voice_edits.py`、`score_order.py`、`preset_sheets.py` | 改樂器表的規則、總譜的先後、預設的編制 | 由核心拿著 `_lock` 時呼叫 | 改的人那一條 |
 | `core/piece_edits.py`、`club_settings.py` | 改曲目資訊的規則、檔名格式這項社團設定 | 同上 | 同上 |
 
-`Lane.CATALOG` 一次一件，所以讀與送不會同時；`Lane.SCORES` 一次三件，抄與傳混著排。
+`Lane.CATALOG` 一次一件，所以讀與送不會同時；`Lane.SCORES` 一次三件，抄與傳混著排；`Lane.PUBLISH` 一次一件，只有發譜用（`services/publish_desk.py`）。
 
 `status` 由 `CatalogCore._google_status` 每次現合：先看讀與抄的那一邊（離線、讀取中、讀不到這幾種直接是它），其他時候依序是有傳不上去的（`INCOMPLETE`）、還在送（`UPLOADING`）、還在抄（`DOWNLOADING`）或有抄不下來的（`INCOMPLETE`）、送不出去或譜庫目錄有問題（`NOT_UPDATED`）、只剩要人選的（`UNDECIDED`），都沒有才是 `COMPLETE`。沒登入、登入過期與沒選譜庫由 `Catalogs.status` 蓋上去。
 
@@ -77,7 +78,7 @@
 
 `core/catalog_state.py` 的 `CatalogState`：工作表 → 編號 → 欄位鍵 → 文字，就是譜庫目錄裡程式用的工作表（`CORE_SHEETS`），保留列的先後，值全是文字。以 `tables()` 換成工作表的列之後，吃列的規則（`CatalogContent`、`EditionVoices`、`add_editions`、`composer_named` 等）直接能用，不另寫一套；跟 Google 上那份比對時也是同一個形狀。社團設定是「鍵、值」兩欄，沒有 `id`：以鍵當編號，只留譜庫核心管的那幾項（`CORE_SETTINGS`，讀寫在 `core/club_settings.py`），復原、兩邊改到同一格、在試算表上改都跟其他的列一樣；其他的鍵（發譜平台、資料夾的 ID）由 `CatalogService` 直接讀寫，核心不碰。加一項設定：`CORE_SETTINGS` 加鍵，`core/club_settings.py` 加讀寫，`core/catalog_words.py` 的 `SETTING_NAMES` 加它叫什麼。它沒有記在哪裡改的，別台改的也列在「在試算表上改的」。從 Google 的列挑出核心管的是哪幾列只在 `core/catalog_rows.py` 的 `core_records`。
 
-- `name` 是 Google 上的譜庫叫什麼，沒網路時設定頁也寫得出來；`base` 是上次同步時的樣子存在哪個檔；`steps`、`undone` 是復原與重做；`thrown` 與 `drive_bin` 見換掉與刪掉的；`uploads`、`folders`、`known_on_drive`、`sent` 見下面的送到 Google，`conflicts`、`tabs` 見兩邊改的合在一起，`taken`、`seen` 見別處改的，`twins` 見兩台都離線加了同一首
+- `name` 是 Google 上的譜庫叫什麼，沒網路時設定頁也寫得出來；`base` 是上次同步時的樣子存在哪個檔；`steps`、`undone` 是復原與重做；`thrown` 與 `drive_bin` 見換掉與刪掉的；`uploads`、`folders`、`known_on_drive`、`sent` 見下面的送到 Google，`conflicts`、`tabs` 見兩邊改的合在一起，`taken`、`seen` 見別處改的，`twins` 見兩台都離線加了同一首，`publishing` 是發譜發到哪裡了（見 [publish.md](publish.md) 的〈發一場演出〉）
 - 編號在這台電腦抽，16 碼十六進位：離線時沒有別台的編號可以對照。直接寫試算表的舊流程抽 8 碼，兩種都認（`core/catalog_numbering.py` 的 `looks_generated`）
 - 一份譜是分譜那一列的 `md5`（內容的 MD5，跟 Drive 的 `md5Checksum` 同一種寫法）。換一份譜就是換一個值，譜檔不必搬。有 `md5` 而沒有 `drive_file_id` 的是還沒上傳，不是缺譜；一列有沒有譜只看 `core/catalog_voices.py` 的 `has_file`
 - `drive_file_id`、`file_name`、`drive_folder_id` 由上傳填（`CatalogCore._fill`，不通知、不算人改的），人的操作不寫，復原時也不改回去；這種欄都列在 `core/catalog_constants.py` 的 `FILLED_COLUMNS`，加一欄要登記在那裡。`changed_at`、`changed_by` 由 `_change` 填：這一列什麼時候（帶時區）、在哪一台改的。登記 Drive 檔的三欄（`REGISTER`：檔案 ID、檔名、`md5`）在這裡分兩次寫：人放譜時寫 `md5`，傳好了才補上另外兩欄；直接寫試算表的舊流程一律以 `core/catalog_register.py` 的 `file_cells` 一起寫
@@ -86,7 +87,7 @@
 
 每個操作是一個 `plan(edits)`：看著現在的內容，把改動放進 `SheetEdits`（`core/catalog_edits.py`），經 `CatalogCore._change` 一次套用、一次寫下、通知一次；改完跟原本一樣時不寫也不通知。大的譜庫改一格也不頓（三百首、每首二十五個聲部不到 50 毫秒，再一次放一百首進來，復原不到 200 毫秒，`tests/test_catalog_speed.py`）：沒有改到的列沿用原本的物件，`CatalogView` 沿用沒動到的曲目、`Writer` 沿用沒動到的列寫好的文字，都以「是不是同一個物件」認，所以換內容時不要把沒改的列另外抄一份。一次不見好幾件時，「刪掉和換掉的」每一件的那一步一起比（`core/catalog_undo.py` 的 `steps_removing`），整份只看一遍。
 
-會換掉內容的只有六處（名稱以外的都經 `_put_in_place` 寫下、換上，轉到一半的譜在那裡看）：`_change`（與它的內裡 `_apply`：直接交出改好的列，拿回來用它）、復原與重做的 `_travel`、泠靈自己填的 `_fill`、跟 Google 上的合好之後（與抄到新的內容時）的 `_keep_read`、合之前把兩台各加的總譜那一列換成同一列的 `_reconciled`，與只記名稱的 `call_it`。前三處換了之後都經 `_look_over`，要抄的、要傳的、還有幾處沒送才跟得上。規則寫成吃 `SheetEdits` 的函式放在 `core/`，寫進這台電腦與收進試算表的共用一份。
+會換掉內容的只有七處（名稱以外的都經 `_put_in_place` 寫下、換上，轉到一半的譜在那裡看）：`_change`（與它的內裡 `_apply`：直接交出改好的列，拿回來用它）、復原與重做的 `_travel`、泠靈自己填的 `_fill`、發譜填的 `_note`（不接 Google 時也寫）、跟 Google 上的合好之後（與抄到新的內容時）的 `_keep_read`、合之前把兩台各加的總譜那一列換成同一列的 `_reconciled`，與只記名稱的 `call_it`。前三處換了之後都經 `_look_over`，要抄的、要傳的、還有幾處沒送才跟得上。規則寫成吃 `SheetEdits` 的函式放在 `core/`，寫進這台電腦與收進試算表的共用一份。
 
 加一個操作：在 `core/` 寫規則，`CatalogCore` 加一個方法呼叫 `_change`，以 `spot` 說改在哪裡，在 `tests/test_catalog_undo.py` 的 `CHANGES` 加一行；要放譜檔的先以 `LocalCatalog.keep` 抄進來，再在 plan 裡寫 `md5`；沒做成時把這次新抄的刪掉（`_discard_unused`，譜庫有用到的留著），磁碟滿了也才還寫得進別的改動。
 
@@ -547,7 +548,7 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 - 整首演、整首沒有樂器表而各樂章有的，每個樂章的聲部都列；頁上寫得出是哪個樂章的，同一份樂器表裡同名的寫是第幾個：「笛（2） 3」
 - **演的已經從譜庫刪掉**（`ProgramRow.gone`：曲目、這個樂章或這個版本）：那一列留著，沒有聲部與人數，也不能匯出，頁上寫是哪一種。`CatalogView.piece` 找不到樂章、版本時換成別的，那是給畫面打開用的；要拿內容去做事的先看 `gone`。沒有寫版本的演出才看使用中的，所以核心刪掉一個版本時，演出照樣指著它
 - 開一場時名稱可以空著；日期存「年-月-日」。日期過了就是演過，不另外存狀態。畫面上打的日期由 `core/typed_date.py` 看懂，沒寫年的取今天以後最近的那一天；試算表上的不猜（`parse_performance_date`）
-- `huaxia_piece_id` 有值的是譜還在華夏上：從這場拿掉、刪掉那一場都丟出 `OnHuaXia`
+- `huaxia_piece_id` 有值的是在華夏上：從這場拿掉、刪掉那一場都丟出 `OnHuaXia`，復原「加曲目」也不帶走它。發了沒有是 `ProgramRow.state`（未發、已發、有更動），看的是 `published`；這兩欄與發譜的其他欄見 [publish.md](publish.md)
 - 還沒有場次的演出紀錄（舊版寫的）由 `place_in_concerts` 併成場次。場次沒有狀態，原本標了已取消的寫進它的備註，場次清單上看得到
 - 還在用的舊版泠靈照樣改演出紀錄自己的日期與場地：合併時換到那一場（`core/concert_older_dates.py`），那一場的每一列都改了是那一場改了，只改幾列的移到別場。舊版只能一首一首改，中間新的看過一次，先改的就先到了別場；最後一首也改過去時，看得出是同一場的才併回一場：兩場都只有日期與場地，或只有一場取過名稱、兩場的節目序都填了而且合起來不重複。其他的（午場與晚場、節目序空白的）維持兩場
 - 沒有名稱也沒有日期的只是還沒填，放在同一場（`is_unfilled`，編號認得出來），在頁上改日期與名稱只移走改的那一列；人開的、把日期清掉再打的那一場照樣整場一起改

@@ -372,7 +372,16 @@ class CatalogView:
     @cached_property
     def concerts(self) -> ConcertsView:
         """演出：每一場的曲目單與這場人數"""
-        return ConcertsView(self._rows, self._composers, self.locale)
+        return ConcertsView(self._rows, self._composers, self.locale, self._seconds)
+
+    def _seconds(self, piece_id: str, edition_id: str, movement_id: str) -> Optional[int]:
+        """一首或一個樂章多長（秒）；整首沒有填時是各樂章加起來，沒填時為 None"""
+        found = self._found[piece_id]
+        durations = PieceDurations(
+            list(enumerate(self._durations.get(piece_id, ()))), [as_model(found.piece, Piece)], models_of(found.editions, Edition),
+            models_of(found.movements, Movement),
+        )
+        return durations.at(edition_id, movement_id) if movement_id else durations.whole(piece_id)
 
     def suggested_voices(self, piece: PieceView) -> List[str]:
         """在這一首打聲部名稱時的建議：同 voice_names，這一首已經有的往後排"""

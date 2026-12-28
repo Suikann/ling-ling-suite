@@ -246,6 +246,9 @@ class Performance:
     movement_title: str = ""
     # 這一場在 HuaXia 的曲目；沒有發過、已經收回的空白
     huaxia_piece_id: str = ""
+    # 分譜的編號 → HuaXia 上的聲部（JSON），與上次發的內容（core/publish_contents.py 的 LastPublished）
+    huaxia_parts: str = ""
+    published: str = ""
 
 
 @dataclass(frozen=True)

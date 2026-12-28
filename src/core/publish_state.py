@@ -1,0 +1,223 @@
+# -*- coding: utf-8 -*-
+"""
+發譜發到哪裡了，只記在這台電腦（CatalogState.publishing）：發到一半的是哪幾首、開始了還不知道成不成的、還沒送到 Google 的發譜紀錄
+
+發一首的先後，每一步都先寫進這台電腦，當掉、關掉再開都接得下去：
+
+    1. started：要動華夏了，記下要做什麼（「開始發譜」那一列）與發成之後 published 要寫什麼，那一首先算在華夏上，才刪不掉
+    2. 動華夏
+    3. finished：發成了、沒發成，或沒收到回應（留在 started，之後看華夏上有沒有才知道）
+
+這裡都是純函式，吃一份 CatalogState、交出另一份；寫下由 services/publish_notes.py。
+
+使用範例：
+    state = with_started(state, started)
+    state = with_finished(state, finished)
+    state.publishing.unfinished_of(concert_id).left
+"""
+import json
+from dataclasses import asdict, dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Sequence, Tuple
+
+from core.catalog_constants import SHEET_CONCERTS, SHEET_HEADERS, SHEET_PERFORMANCES, SHEET_PUBLISH_LOG
+from core.catalog_rows import Row
+
+if TYPE_CHECKING:
+    from core.catalog_state import CatalogState
+
+
+@dataclass(frozen=True)
+class Unfinished:
+    """發到一半的一場
+
+    Attributes:
+        concert_id: 哪一場
+        left: 還沒發好的（演出紀錄的編號），依先後
+        total: 這次一共要發幾首
+        event_id: 掛在哪個公演行程；不掛時為空字串
+        choices: 人數跟華夏上的不同時人選的：分譜的編號 → 照泠靈的（True）、留華夏上的（False）
+        why: 為什麼停下來（services/publish_desk.py 的 Halt 的值）；還在發，或關掉、當掉了的是空字串
+    """
+    concert_id: str
+    left: Tuple[str, ...]
+    total: int
+    event_id: str = ""
+    choices: Mapping[str, bool] = field(default_factory=dict)
+    why: str = ""
+
+
+@dataclass(frozen=True)
+class Started:
+    """開始了、還不知道成不成的一首
+
+    Attributes:
+        row: 發譜紀錄的「開始發譜」那一列
+        published: 發成之後演出紀錄的 published 寫什麼
+        before: 開始之前的 HuaXia 曲目編號；還不在華夏上時為空字串，沒發成就寫回去
+    """
+    row: Row
+    published: str
+    before: str = ""
+
+
+@dataclass(frozen=True)
+class Publishing:
+    """發譜發到哪裡了
+
+    Attributes:
+        unfinished: 發到一半的，一場一個
+        started: 演出紀錄的編號 → 開始了、還不知道成不成的
+        log: 還沒送到 Google 的發譜紀錄，依先後；只在這台電腦的譜庫全部都在這裡
+    """
+    unfinished: Tuple[Unfinished, ...] = ()
+    started: Mapping[str, Started] = field(default_factory=dict)
+    log: Tuple[Row, ...] = ()
+
+    def unfinished_of(self, concert_id: str) -> Optional[Unfinished]:
+        """這一場發到一半的；沒有時為 None"""
+        return next((each for each in self.unfinished if each.concert_id == concert_id), None)
+
+
+@dataclass(frozen=True)
+class Finished:
+    """一首發完了
+
+    Attributes:
+        performance_id: 演出紀錄的編號
+        rows: 要記進發譜紀錄的列
+        is_published: 發成了
+        parts: 發成了的，分譜的編號 → HuaXia 上的聲部（JSON）
+    """
+    performance_id: str
+    rows: Tuple[Row, ...]
+    is_published: bool
+    parts: str = ""
+
+
+def with_unfinished(state: "CatalogState", concert_id: str, unfinished: Optional[Unfinished]) -> "CatalogState":
+    """換掉一場發到一半的；None 是沒有發到一半的了"""
+    others = tuple(each for each in state.publishing.unfinished if each.concert_id != concert_id)
+    return _with(state, unfinished=(*others, unfinished) if unfinished is not None and unfinished.left else others)
+
+
+def with_started(state: "CatalogState", performance_id: str, started: Started, piece_id: str) -> "CatalogState":
+    """要動華夏了：記下「開始發譜」，那一首先算在華夏上
+
+    Args:
+        state: 現在的內容
+        performance_id: 演出紀錄的編號
+        started: 要做什麼
+        piece_id: HuaXia 的曲目編號
+    """
+    state = _with(
+        state, started={**state.publishing.started, performance_id: started}, log=(*state.publishing.log, _whole(started.row)),
+    )
+    return _with_cells(state, SHEET_PERFORMANCES, performance_id, huaxia_piece_id=piece_id)
+
+
+def with_finished(state: "CatalogState", finished: Finished) -> "CatalogState":
+    """一首發完了：記下結果；沒發成的回到開始之前的樣子"""
+    started = dict(state.publishing.started)
+    begun = started.pop(finished.performance_id, None)
+    state = _with(state, started=started, log=(*state.publishing.log, *map(_whole, finished.rows)))
+    if begun is None:
+        return state
+    if not finished.is_published:
+        return _with_cells(state, SHEET_PERFORMANCES, finished.performance_id, huaxia_piece_id=begun.before)
+    done = _with_cells(
+        state, SHEET_PERFORMANCES, finished.performance_id, published=begun.published, huaxia_parts=finished.parts,
+    )
+    return _without_left(done, finished.performance_id)
+
+
+def with_published(state: "CatalogState", performance_id: str, piece_id: str, published: str, parts: str) -> "CatalogState":
+    """不必動華夏、跟要發的已經一樣的一首：只記下發的是什麼；參數同 Finished 與 Started"""
+    return _without_left(_with_cells(
+        state, SHEET_PERFORMANCES, performance_id, huaxia_piece_id=piece_id, published=published, huaxia_parts=parts,
+    ), performance_id)
+
+
+def with_folder(state: "CatalogState", concert_id: str, **cells: str) -> "CatalogState":
+    """記下一場在華夏上的資料夾（huaxia_folder_id）、掛的公演行程（huaxia_event_ids）"""
+    return _with_cells(state, SHEET_CONCERTS, concert_id, **cells)
+
+
+def without_logged(state: "CatalogState", row_ids: Sequence[str]) -> "CatalogState":
+    """這幾列發譜紀錄已經在 Google 上了"""
+    gone = set(row_ids)
+    return _with(state, log=tuple(row for row in state.publishing.log if row["id"] not in gone)) if gone else state
+
+
+def parts_of(cell: str) -> Dict[str, str]:
+    """讀演出紀錄的 huaxia_parts 欄：分譜的編號 → HuaXia 上的聲部；看不懂（人在試算表上改過）時是空的，之後以名稱對"""
+    try:
+        return {str(part_id): str(there) for part_id, there in json.loads(cell).items()}
+    except (ValueError, AttributeError):
+        return {}
+
+
+def parts_cell(parts: Mapping[str, str]) -> str:
+    """parts_of 的反方向"""
+    return json.dumps(parts, separators=(",", ":"))
+
+
+def _without_left(state: "CatalogState", performance_id: str) -> "CatalogState":
+    """這一首發好了，不算還沒發的"""
+    listed = (
+        replace(each, left=tuple(left for left in each.left if left != performance_id)) for each in state.publishing.unfinished
+    )
+    return _with(state, unfinished=tuple(each for each in listed if each.left))
+
+
+def _with(state: "CatalogState", **parts: Any) -> "CatalogState":
+    """換掉 publishing 的幾項"""
+    return replace(state, publishing=replace(state.publishing, **parts))
+
+
+def _with_cells(state: "CatalogState", sheet: str, row_id: str, **cells: str) -> "CatalogState":
+    """換掉一列的幾格；那一列已經不在，或本來就一樣時不變"""
+    row = state.rows[sheet].get(row_id)
+    if row is None or all(row[key] == value for key, value in cells.items()):
+        return state
+    return replace(state, rows={**state.rows, sheet: {**state.rows[sheet], row_id: {**row, **cells}}})
+
+
+def _whole(row: Row) -> Row:
+    """發譜紀錄的一列，每一欄都有"""
+    return {key: row.get(key, "") for key in SHEET_HEADERS[SHEET_PUBLISH_LOG]}
+
+
+# --- 存成檔案 ---
+
+_UNFINISHED, _STARTED, _LOG = "unfinished", "started", "log"
+PUBLISHING_KEYS = (_UNFINISHED, _STARTED, _LOG)
+
+
+def packed_publishing(publishing: Publishing) -> Dict[str, Any]:
+    """換成可以存成 JSON 的樣子；空白的欄不寫"""
+    return {
+        _UNFINISHED: [asdict(each) for each in publishing.unfinished],
+        _STARTED: {key: {**asdict(each), "row": _packed(each.row)} for key, each in publishing.started.items()},
+        _LOG: [_packed(row) for row in publishing.log],
+    }
+
+
+def unpacked_publishing(data: Any) -> Publishing:
+    """packed_publishing 的反方向
+
+    Raises:
+        ValueError: 內容壞了
+    """
+    try:
+        return Publishing(
+            tuple(Unfinished(**{**each, "left": tuple(each["left"])}) for each in data.get(_UNFINISHED, [])),
+            {str(key): Started(**{**each, "row": _whole(each["row"])}) for key, each in data.get(_STARTED, {}).items()},
+            tuple(_whole(row) for row in data.get(_LOG, [])),
+        )
+    except (AttributeError, KeyError, TypeError) as error:
+        raise ValueError("unreadable publishing") from error
+
+
+def _packed(row: Row) -> Dict[str, str]:
+    """空白的欄不寫"""
+    return {key: value for key, value in row.items() if value}

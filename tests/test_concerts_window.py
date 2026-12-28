@@ -280,7 +280,6 @@ class TestOpeningOne(ConcertsWindowCase):
             edits.set(SHEET_PERFORMANCES, row, "huaxia_piece_id", "77")
         core._change(sent)
         self.app.processEvents()
-        self.assertIn("已發", self.rows_of(window, "曲目單")[0])
         self.click(window, "更多")
         self.pick_from_menu("刪除這場（先收回才能刪）")
         self.assertIn("還有譜在華夏上，先收回", self.told(window))

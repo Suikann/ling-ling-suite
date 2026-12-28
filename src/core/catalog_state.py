@@ -32,6 +32,7 @@ from core.catalog_take_in_report import DiscardedCell
 from core.catalog_taken import Taken
 from core.catalog_thrown import Thrown, packed_thrown, unpacked_thrown
 from core.cutting import CUTTING_KEYS
+from core.publish_state import PUBLISHING_KEYS, Publishing, packed_publishing, unpacked_publishing
 
 S = TypeVar("S")
 
@@ -42,7 +43,7 @@ _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY, _CONFLICTS_KEY = "uploads", "
 _STEPS_KEY, _UNDONE_KEY, _THROWN_KEY, _BIN_KEY, _CUTS_KEY = "steps", "undone", "thrown", "drive_bin", "cuts"
 _NAMED_KEY, _RENAMING_KEY, _TWINS_KEY, _PASSED_KEY = "named", "renaming", "twins", "passed"
 _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY, _WAITING_KEY = "taken", "seen", "tabs", "discarded", "waiting"
-_CLEANED_KEY = "cleaned"
+_CLEANED_KEY, _PUBLISHING_KEY = "cleaned", "publishing"
 _AGES_KEY = "ages"
 # known_on_drive 以前叫 put，只有還沒發行的版本寫過，不讀
 
@@ -84,6 +85,7 @@ class CatalogState:
         waiting: 給人看的頁上判斷不了的，人選好了、重打了，還沒送到 Google 的（core/catalog_decisions.py）
         twins: 別台也離線加了同名的：這台電腦加的那一首 → 另一首（core/catalog_twins.py）
         passed: 搬舊的譜庫時人說不要的檔的內容（core/old_library.py），再選同一個資料夾時才認得出那一首放過了
+        publishing: 發譜發到哪裡了，與還沒送到 Google 的發譜紀錄（core/publish_state.py）
     """
     locale: str
     rows: Rows
@@ -110,6 +112,7 @@ class CatalogState:
     waiting: Tuple[Decision, ...] = ()
     twins: Mapping[str, str] = field(default_factory=dict)
     passed: FrozenSet[str] = frozenset()
+    publishing: Publishing = Publishing()
 
     @classmethod
     def empty(cls, locale: str) -> "CatalogState":
@@ -196,6 +199,7 @@ def _packed_rest(state: CatalogState) -> Dict[str, Any]:
         _CUTS_KEY: [packed_cut(cut) for cut in state.cuts], _CLEANED_KEY: state.cleaned,
         _AGES_KEY: state.ages,
         _WAITING_KEY: [packed_decision(each) for each in state.waiting], _PASSED_KEY: sorted(state.passed),
+        _PUBLISHING_KEY: packed_publishing(state.publishing),
     }
 
 
@@ -270,8 +274,10 @@ def unpacked(data: Any) -> CatalogState:
     _check_known(data, (
         _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY, _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY,
         _CONFLICTS_KEY, _STEPS_KEY, _UNDONE_KEY, _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY, _CUTS_KEY, _THROWN_KEY, _BIN_KEY,
-        _NAMED_KEY, _RENAMING_KEY, _CLEANED_KEY, _AGES_KEY, _WAITING_KEY, _TWINS_KEY, _PASSED_KEY,
+        _NAMED_KEY, _RENAMING_KEY, _CLEANED_KEY, _AGES_KEY, _WAITING_KEY, _TWINS_KEY, _PASSED_KEY, _PUBLISHING_KEY,
     ))
+    publishing = data.get(_PUBLISHING_KEY, {})
+    _check_known(publishing if isinstance(publishing, dict) else (), PUBLISHING_KEYS)
     locale, stored = data.get(_LOCALE_KEY), data.get(_ROWS_KEY)
     name, base = data.get(_NAME_KEY, ""), data.get(_BASE_KEY, "")
     if not all(isinstance(text, str) for text in (locale, name, base)) or not isinstance(stored, dict):
@@ -292,7 +298,7 @@ def unpacked(data: Any) -> CatalogState:
         _texts(data, _TABS_KEY), _discarded(data), _unpacked_cuts(data.get(_CUTS_KEY, [])),
         _listed(data, _THROWN_KEY, unpacked_thrown), _texts(data, _BIN_KEY), _texts(data, _NAMED_KEY), _lists(data, _RENAMING_KEY),
         _time(data, _CLEANED_KEY), _ages(data), _listed(data, _WAITING_KEY, unpacked_decision), _texts(data, _TWINS_KEY),
-        _keys(data, _PASSED_KEY),
+        _keys(data, _PASSED_KEY), unpacked_publishing(publishing),
     )
 
 

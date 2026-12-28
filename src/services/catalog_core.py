@@ -41,7 +41,9 @@ from typing import (
 
 from core.catalog_answers import again_open, answered, rejoined, with_reopened, without_answered
 from core.catalog_conflicts import Conflict, still_open
-from core.catalog_constants import CHANGED_ON_SHEET, CORE_SHEETS, SHEET_EDITIONS, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PIECES, STAMPS
+from core.catalog_constants import (
+    CHANGED_ON_SHEET, CORE_SHEETS, SHEET_EDITIONS, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS,
+)
 from core.catalog_cuts import CutDraft, cut_made, moved_cuts, take_cut
 from core.catalog_decisions import Answered, Decision, Retyped
 from core.catalog_drive_bin import (
@@ -65,7 +67,7 @@ from core.catalog_renames import (
 from core.catalog_scores import (
     REPLACED, SeenContent, WantedScore, as_on_drive, same_scores, seen_contents, wanted_scores, with_contents,
 )
-from core.catalog_rows import Rows
+from core.catalog_rows import Row, Rows
 from core.catalog_shared_scores import renumbered, shared_scores
 from core.catalog_state import CatalogState, rows_of, with_discarded
 from core.catalog_status import CatalogStatus, StatusKind, Why
@@ -93,6 +95,7 @@ from core.movement_folder_steps import with_kept_folders, with_left_over
 from core.old_library import Known
 from core.piece_edits import set_info
 from core.piece_info import InfoField
+from core.publish_state import without_logged
 from core.score_edits import remove_row
 from core.voice_edits import NotThere, add_voice, move_voice, remove_voice, rename_voice, set_headcount, set_section, use_preset
 from services.archives import Archives, unpacked_folder
@@ -110,6 +113,7 @@ from services.file_service import FileService
 from services.google_link import GoogleLink, Remote, Turn
 from services.import_actions import ImportActions
 from services.local_catalog import Kept, LocalCatalog
+from services.publish_notes import PublishNotes
 from services.rotate_desk import CannotTurn, RotateDesk
 from services.score_actions import ScoreActions
 from services.score_supply import ScoreSupply, Supply
@@ -225,8 +229,9 @@ def _listen(listeners: List[Callable[[], None]], listener: Callable[[], None]) -
     return stop
 
 
-class CatalogCore(ImportActions, ScoreActions, ConcertActions):
-    """一個譜庫；匯入在 services/import_actions.py，換譜、刪除與找回在 services/score_actions.py，演出在 services/concert_actions.py"""
+class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes):
+    """一個譜庫；匯入在 services/import_actions.py，換譜、刪除與找回在 services/score_actions.py，演出在 services/concert_actions.py，
+    發譜發到哪裡了在 services/publish_notes.py"""
 
     def __init__(
         self, folder: str, files: FileService, locale: str, remote: Optional[Remote] = None, device: str = "",
@@ -1173,6 +1178,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         sheet = unsent_places(self._base_rows, state.rows, state.conflicts, held_parts(state), state.sent)
         uploads, tasks, unseen = wanted_uploads(state, self._base), bin_tasks(state, self._base), unseen_files(state)
         self._unsent = sheet | {(SHEET_PARTS, each.place.part_id) for each in (*uploads, *tasks) if each.place is not None}
+        log = state.publishing.log
+        self._unsent |= {(SHEET_PERFORMANCES, row["group_id"]) for row in log}  # 發譜紀錄跟那一首算同一處
         # 要傳的內容不在這台電腦上時（別台放的，還沒抄下來就換掉又改回去），由傳的那一邊從舊版本拿回來；Drive 上現在的是這台電腦
         # 剛放的，去抄會當成別處換的
         fetching = {each.place.part_id for each in uploads if each.md5 not in self._store.here}
@@ -1181,7 +1188,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         ])
         self._left_pages = self._left_pages and not touched
         waits = bool(state.waiting) and not self._left_pages
-        has_unsent = bool(sheet or self._to_compare or self._follow_pages or waits or self._outdated()) and not self._is_held
+        has_unsent = bool(sheet or log or self._to_compare or self._follow_pages or waits or self._outdated()) and not self._is_held
         self._sending.expect(has_unsent, touched)
         returning = pieces_coming_back(state) if unseen else ()
         self._uploads.want([
@@ -1432,13 +1439,16 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         return _Delivery(found, out, tabs)
 
     @_after_turning
-    def _sent(self, step: _Delivery, report: Optional[TakeInReport], decisions: Sequence[Decision], turn: Turn) -> None:
+    def _sent(
+        self, step: _Delivery, report: Optional[TakeInReport], decisions: Sequence[Decision], log: Sequence[Row], turn: Turn,
+    ) -> None:
         """寫進去了：base 往前，讀到的別處改的收進來；送的時候人又改的留著，下次再送
 
         Args:
             step: 送的那一次
             report: 從給人看的頁收進了什麼；這次沒有動頁時為 None
             decisions: 一起送去的，人選的與重打的
+            log: 一起送去的發譜紀錄
             turn: 哪一輪；不算數的什麼都不做
 
         Raises:
@@ -1448,7 +1458,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
             if not turn.is_current:
                 return
             self._see_pages(report)
-            found, state = step.found, self._state
+            found, state = step.found, without_logged(self._state, [row["id"] for row in log])
             if report is None:
                 self._left_pages, self._follow_pages = True, any(step.out.added.values())
             else:
@@ -1507,6 +1517,30 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions):
         changed = self._keep_read(with_others_change(self._state, state, self._base_rows), base)
         self._join_plain_twins()
         return changed
+
+    # --- 發譜 ---
+
+    @_after_turning
+    def _note(self, change: Callable[[CatalogState], CatalogState]) -> None:
+        """寫下發譜填的（services/publish_notes.py）：不是人的操作，不成一步，不接 Google 時也寫
+
+        Args:
+            change: 吃現在的內容、交出新的（core/publish_state.py）
+
+        Raises:
+            CatalogReadOnly: 這次不能改譜庫
+            OSError: 寫不進這台電腦，維持原本的樣子
+        """
+        self._check_writable()
+        with self._lock:
+            state = change(self._state)
+            if state == self._state:
+                return
+            is_seen = state.rows is not self._state.rows
+            self._put_in_place(state, CatalogView(state, self._view) if is_seen else self._view)
+            self._look_over(touched=True)
+        self._tell()
+        self._tell_status()
 
     # --- 傳到 Drive 的 ---
 
@@ -1683,9 +1717,15 @@ class _Keeper:
         """比出要寫哪幾格"""
         return self._core._next_step(remote, tables, tabs, turn)
 
-    def sent(self, step: _Delivery, report: Optional[TakeInReport], decisions: Sequence[Decision], turn: Turn) -> None:
+    def log(self) -> Sequence[Row]:
+        """還沒送的發譜紀錄"""
+        return self._core._state.publishing.log
+
+    def sent(
+        self, step: _Delivery, report: Optional[TakeInReport], decisions: Sequence[Decision], log: Sequence[Row], turn: Turn,
+    ) -> None:
         """寫進去了"""
-        self._core._sent(step, report, decisions, turn)
+        self._core._sent(step, report, decisions, log, turn)
 
     @property
     def state(self) -> CatalogState:
