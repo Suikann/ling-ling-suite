@@ -14,7 +14,7 @@ from PySide6.QtCore import QEvent, QTimer
 from PySide6.QtWidgets import QGridLayout, QWidget
 
 from core.catalog_view import CatalogView
-from core.concert_view import StageView
+from core.concert_view import Gone, StageView
 from core.locale import phrase
 from core.stage_headcounts import needed
 from ui.app import look
@@ -84,9 +84,10 @@ class StagePane(QWidget):
                 field.hand_to(owner)  # 還是這一項，只是第一個樂章被別台拿掉、換了先後
             field.show_value(owner, words, view)
         self._item = item.ids
-        self.open_button.setEnabled(not first.row.is_gone)
+        self.open_button.setEnabled(first.row.gone is not Gone.PIECE)
         has_voices = any(stage.voices for stage in stages)
-        self._why.set_words("" if has_voices else phrase("concerts.piece.deleted" if first.row.is_gone else "concerts.no_voices"))
+        gone = next((stage.row.gone for stage in stages if stage.row.gone), None)
+        self._why.set_words("" if has_voices else phrase(f"concerts.{gone.value}.deleted" if gone else "concerts.no_voices"))
         self._why.setVisible(not has_voices)
         self._columns.setVisible(has_voices)
         self.rows.show_voices(stages)

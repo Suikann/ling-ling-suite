@@ -14,7 +14,7 @@ from PySide6.QtGui import QKeyEvent, QMouseEvent, QShowEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit
 
-from core.catalog_constants import SHEET_PERFORMANCES
+from core.catalog_constants import SHEET_EDITIONS, SHEET_PERFORMANCES
 from core.catalog_rows import numbered_records
 from core.catalog_steps import Area, Spot
 from core.constants import LOCALE_EN
@@ -28,6 +28,7 @@ from tests.test_elsewhere_window import ElsewhereWindowTestCase
 from tests.stocked_catalog import Stocked, StockedMovement, stock
 from ui.app.month_panel import MonthPanel
 from ui.app.parts import PushButton
+from ui.app.stage_rows import StageRows
 from ui.app.window import Place
 
 
@@ -603,6 +604,33 @@ class TestHeadcounts(ConcertsWindowCase):
         self.assertIn("《春天》組曲 Ⅰ、Ⅲ、Ⅳ", self.words_on(window))
         rows = [row[0] if len(row) == 1 else row[1] for row in self.rows_of(window, "這場人數")]
         self.assertEqual(rows, ["Ⅰ 杜鵑花開", "梆笛", "高胡", "Ⅲ 苗嶺春早", "梆笛", "高胡", "Ⅳ 水鄉綠野", "高胡"])
+
+
+class TestDeletedFromTheLibrary(ConcertsWindowCase):
+    """演的樂章、版本從譜庫刪掉了：這場人數不拿別的頂上，寫得出是哪一種"""
+
+    def test_a_movement_and_an_edition(self):
+        window = self.open_page(("夏季公演", "2026-12-18", "", ()))
+        core = self.catalogs.core
+        spring, breeze = (next(piece for piece in core.view.pieces if piece.title == title) for title in ("春天", "望春風"))
+        edition = core.view.piece(breeze.id).edition_id
+        core._change(lambda edits: edits.add(SHEET_EDITIONS, {"piece_id": breeze.id, "edition_label": "手抄譜"}))
+        concert_id = core.view.concerts.entries[0].id
+        core.add_to_program(concert_id, [(spring.id, spring.movements[2].id), (breeze.id, "")])
+        self.app.processEvents()
+        for title, remove, words in (
+            ("春天 Ⅳ 水鄉綠野", lambda: core.remove_movement(spring.movements[2].id), "這個樂章已經從譜庫刪掉了"),
+            ("《望春風》", lambda: core.remove_edition(edition), "這個版本已經從譜庫刪掉了"),
+        ):
+            with self.subTest(title):
+                self.click_words(window, t("concerts.program"), title)
+                self.assertTrue(self.people(window))
+                self.assertNotIn(words, self.words_on(window))
+                remove()
+                self.app.processEvents()
+                self.assertIn(words, self.words_on(window))
+                self.assertNotIn("這首還沒有樂器表", self.words_on(window))
+                self.assertEqual(window.findChild(StageRows).count(), 0)
 
 
 class TestGoingThere(ConcertsWindowCase):

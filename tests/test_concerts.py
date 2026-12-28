@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from core.catalog_constants import SHEET_CONCERT_HEADCOUNTS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES
 from core.catalog_steps import Area
+from core.concert_view import Gone
 from core.concerts import Pick
 from core.models import Headcount
 from core.score_edits import OnHuaXia
@@ -299,6 +300,23 @@ class TestProgram(ConcertCase):
         self.core.remove_piece(self.breeze)
         self.assertEqual(self.program(concert_id), ["《望春風》", "《將軍令》"])
         self.assertEqual(self.core.view.concerts.stage(self.rows(concert_id)[0]).voices, ())
+
+    def test_a_movement_or_edition_deleted_from_the_library_is_not_replaced_by_another(self):
+        """那個樂章、那個版本刪掉之後：沒有聲部與人數，不拿別的樂章或使用中的版本頂上"""
+        flowers, seedlings, _green = self.movements()
+        old = self.core.view.piece(self.spring).edition_id
+        self.core._change(lambda edits: edits.add(SHEET_EDITIONS, {"piece_id": self.spring, "edition_label": "手抄譜"}))
+        concert_id = self.a_concert((self.spring, flowers), (self.spring, seedlings))
+        stages = [self.core.view.concerts.stage(row) for row in self.rows(concert_id)]
+        self.assertEqual([(len(stage.voices), stage.row.gone) for stage in stages], [(1, None), (1, None)])
+        self.core.remove_movement(flowers)
+        stages = [self.core.view.concerts.stage(row) for row in self.rows(concert_id)]
+        self.assertEqual([(len(stage.voices), stage.row.gone) for stage in stages], [(0, Gone.MOVEMENT), (1, None)])
+        new = next(each.id for each in self.core.view.piece(self.spring).all_editions if each.id != old)
+        self.core.add_voice(self.spring, seedlings, "二胡", edition_id=new)
+        self.core.remove_edition(old)
+        stages = [self.core.view.concerts.stage(row) for row in self.rows(concert_id)]
+        self.assertEqual([(len(stage.voices), stage.row.gone) for stage in stages], [(0, Gone.MOVEMENT), (0, Gone.EDITION)])
 
     def test_a_piece_knows_every_concert_it_was_in(self):
         taipei, kaohsiung = self.a_concert(self.breeze), self.a_concert(self.general, self.breeze, name="高雄場")

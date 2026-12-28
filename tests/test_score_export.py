@@ -14,12 +14,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import pymupdf
 
 from core.catalog_constants import SHEET_MOVEMENTS, SHEET_PARTS
+from core.concert_view import Gone
 from core.concerts import Pick
 from core.models import Headcount
 from core.piece_info import InfoField
 from core.score_export import concert_export, piece_export
 from services.exporter import Exporter, FolderProblem, NamesChanged, NotWritten
-from tests.catalog_core_case import CoreTestCase
+from tests.catalog_core_case import CoreTestCase, add_places
 from tests.failing_writes import FullDisk, Meanwhile
 from tests.synthetic_pdfs import numbered_pdf
 
@@ -109,6 +110,14 @@ class TestOnePiece(ExportTestCase):
         report = self.export([score for item in found.items for score in item.scores])
         with open(whole, "rb") as f:
             self.assertEqual(self.there(), {next(iter(report.written.values())): f.read()})
+
+    def test_a_deleted_edition_is_not_replaced_by_the_one_in_use(self):
+        self.core._change(lambda edits: add_places(edits, self.piece.id))
+        for each in self.core.view.piece(self.piece.id).all_editions:
+            self.assertIsNotNone(piece_export(self.core.view, self.piece.id, each.id))
+        gone = next(each.id for each in self.core.view.piece(self.piece.id).all_editions if each.id != self.piece.edition_id)
+        self.core.remove_edition(gone)
+        self.assertIsNone(piece_export(self.core.view, self.piece.id, gone))
 
     def test_every_movement_of_the_edition(self):
         def split(edits):
@@ -411,10 +420,33 @@ class TestWholeConcert(ExportTestCase):
         self.core.drop_score(self.piece.voices[1].part_id)
         self.core.remove_piece(self.pieces["四季", "彭修文"].id)
         items = concert_export(self.core.view, concert_id).items
-        self.assertEqual([(item.title, len(item.scores), item.missing, item.is_gone) for item in items], [
-            ("望春風", 2, ("曲笛",), False), ("四季（彭修文）", 0, (), True),
+        self.assertEqual([(item.title, len(item.scores), item.missing, item.gone) for item in items], [
+            ("望春風", 2, ("曲笛",), None), ("四季（彭修文）", 0, (), Gone.PIECE),
         ])
         self.assertIsNone(concert_export(self.core.view, "gone"))
+
+    def test_a_deleted_movement_or_edition_is_said_and_no_other_goes_out(self):
+        """演的樂章、版本刪掉了：列出來、寫不出去，不拿別的樂章或使用中的版本代替；別列照樣"""
+        spring = self.pieces["春天", "顧冠仁"]
+        self.core._change(lambda edits: add_places(edits, spring.id))
+        editions = [each.id for each in self.core.view.piece(spring.id).all_editions]
+        green, _first, rain = [each.id for each in self.core.view.piece(spring.id).places]
+        concert_id = self.core.add_concert("夏季公演", "", "")
+        self.core.add_to_program(concert_id, [
+            Pick(spring.id, green), Pick(spring.id, rain, editions[0]), Pick(spring.id, rain, editions[1]),
+        ])
+        for remove, gone in (
+            (lambda: None, [None, None, None]),
+            (lambda: self.core.remove_movement(green), [Gone.MOVEMENT, None, None]),
+            (lambda: self.core.remove_edition(editions[1]), [Gone.MOVEMENT, None, Gone.EDITION]),
+        ):
+            remove()
+            items = concert_export(self.core.view, concert_id).items
+            self.assertEqual([item.gone for item in items], gone)
+            self.assertEqual([bool(item.scores) for item in items], [each is None for each in gone])
+        self.assertEqual({score.part_id for score in items[1].scores}, {
+            voice.part_id for voice in self.core.view.piece(spring.id, rain, editions[0]).voices
+        })
 
     def test_folder_names_every_system_takes(self):
         self.core.set_info(self.piece.id, "", "", InfoField.TITLE, "Aux")

@@ -229,6 +229,8 @@ class CatalogView:
             piece_id: 曲目的編號
             movement_id: 打開哪個樂章；省略或已經沒有這個樂章時，整首有樂器表就是整首，否則是第一個有的樂章
             edition_id: 打開哪個版本；省略或已經沒有這個版本時是使用中的
+
+        不在時換成別的是給畫面打開用的；要拿內容去做事的（匯出、這場的份數），先看樂章與版本還在不在（ProgramRow.gone）。
         """
         found = self._found.get(piece_id)
         if found is None:

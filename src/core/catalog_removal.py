@@ -4,7 +4,7 @@
 
 移除一個聲部只移除它；登記了檔案的不能移除，總譜那一列也一直都在，少了就直接放回（Removal.kept）。
 移除一首曲目連同它的版本、樂章、版本的分譜與演出紀錄（譜庫視窗的刪除曲目也以 belongings 決定）。移除其中一個版本只
-移除它與它的分譜：曲目與其他版本的資料不變，寫著這個版本的演出留著、不再寫版本；它是最後一個版本時移除曲目。
+移除它與它的分譜：曲目與其他版本的資料不變，寫著這個版本的演出留著、不再寫版本（新視窗的照樣指著它）；它是最後一個版本時移除曲目。
 Drive 上的檔都不動。
 
 REMOVALS 是每一頁一個做法（頁的名稱 → Removal）：頁上少了一列而人選了移除時，由收進（core/catalog_take_in.py）照著做。
@@ -86,12 +86,13 @@ def _remove_overview_row(edits: SheetEdits, row_id: str) -> None:
                 edits.delete(sheet, row)
 
 
-def remove_edition(edits: SheetEdits, edition_id: str) -> None:
+def remove_edition(edits: SheetEdits, edition_id: str, by_core: bool = False) -> None:
     """曲目的其中一個版本與它的分譜；曲目的時長、演出與其他版本留著
 
     Args:
         edits: 這次寫入
         edition_id: 要移除的版本；曲目還有別的版本
+        by_core: 新視窗做的：演出照樣指著它，看得出演的那個版本刪掉了，不會變成在演別的版本
     """
     pieces = numbered_models(edits.tables[SHEET_PIECES], SHEET_PIECES, Piece)
     movements = read_models(edits.tables.get(SHEET_MOVEMENTS, []), SHEET_MOVEMENTS, Movement)
@@ -107,7 +108,7 @@ def remove_edition(edits: SheetEdits, edition_id: str) -> None:
     for row, piece in pieces:
         if piece.id == piece_id and piece.active_edition_id == edition_id:
             edits.set(SHEET_PIECES, row, "active_edition_id", others[0].id)
-    for row, record in numbered_records(edits.tables.get(SHEET_PERFORMANCES, []), SHEET_PERFORMANCES):
+    for row, record in () if by_core else numbered_records(edits.tables.get(SHEET_PERFORMANCES, []), SHEET_PERFORMANCES):
         if record["edition_id"] == edition_id:
             edits.set(SHEET_PERFORMANCES, row, "edition_id", "")
     for sheet, column in ((SHEET_PARTS, "edition_id"), (SHEET_EDITIONS, "id")):
@@ -141,7 +142,7 @@ def _overview_note(content: CatalogContent, row_id: str, missing: Collection[str
     if not last:
         kept = sum(record.edition_id == row_id for record in performances)
         if kept:
-            note.append(phrase("decide.remove.performances_kept", count=kept))
+            note.append(phrase("decide.remove.performances_stay" if by_core else "decide.remove.performances_kept", count=kept))
         if set(editions) <= set(missing):
             note.append(
                 phrase("decide.remove.every_edition_with", items=with_piece) if with_piece else

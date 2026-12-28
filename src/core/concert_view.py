@@ -13,6 +13,7 @@ CatalogView.concerts 交出來的；跟其他檢視一樣不會變，譜庫改�
 """
 from dataclasses import dataclass, replace
 from datetime import date
+from enum import Enum
 from functools import cached_property
 from typing import TYPE_CHECKING, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -59,6 +60,13 @@ class ConcertEntry:
     notes: str = ""
 
 
+class Gone(Enum):
+    """曲目單的一列演的是什麼已經從譜庫刪掉；沒有譜與聲部可以給，也不拿別的樂章或版本頂上"""
+    PIECE = "piece"
+    MOVEMENT = "movement"
+    EDITION = "edition"
+
+
 @dataclass(frozen=True)
 class ProgramRow(Played):
     """曲目單的一列：一首曲目，或它的一個樂章
@@ -66,11 +74,17 @@ class ProgramRow(Played):
     Attributes:
         id: 演出紀錄的編號
         is_sent: 譜在華夏上
-        is_gone: 曲目已經從譜庫刪掉，曲名是刪的時候叫什麼
+        gone: 曲目、這個樂章或這個版本已經從譜庫刪掉，名稱是刪的時候叫什麼；都在時為 None。版本刪掉的，edition_id 是使用中的那一個，
+            只用來分項與打開畫面
     """
     id: str = ""
     is_sent: bool = False
-    is_gone: bool = False
+    gone: Optional[Gone] = None
+
+    @property
+    def is_gone(self) -> bool:
+        """演的已經從譜庫刪掉，沒有譜與聲部可以給"""
+        return self.gone is not None
 
     @property
     def full_title(self) -> str:
@@ -162,7 +176,7 @@ class StageView:
         concert_id: 哪一場
         row: 曲目單的那一列
         item: 它在哪一項
-        voices: 聲部與人數；曲目已經不在時是空的
+        voices: 聲部與人數；演的已經從譜庫刪掉時是空的
     """
     concert_id: str
     row: ProgramRow
@@ -258,8 +272,18 @@ class ConcertsView:
             performance.piece_id, edition.id if edition else performance.edition_id, performance.movement_id, piece.title.strip(),
             piece.form.strip(), composer_name(piece, self._composers), movement_numeral(movement.movement_number), movement.name.strip(),
             performance.conductor.strip(), performance.soloist.strip(), id=performance.id,
-            is_sent=bool(performance.huaxia_piece_id.strip()), is_gone=piece_row is None,
+            is_sent=bool(performance.huaxia_piece_id.strip()), gone=self._gone(performance),
         )
+
+    def _gone(self, performance: Performance) -> Optional[Gone]:
+        """演的是什麼已經從譜庫刪掉；都在時為 None"""
+        if performance.piece_id not in self._rows[SHEET_PIECES]:
+            return Gone.PIECE
+        if performance.movement_id and self._rows[SHEET_MOVEMENTS].get(performance.movement_id, {}).get("piece_id") != performance.piece_id:
+            return Gone.MOVEMENT
+        if performance.edition_id and all(each.id != performance.edition_id for each in self._editions.get(performance.piece_id, ())):
+            return Gone.EDITION
+        return None
 
     @cached_property
     def _editions(self) -> Mapping[str, List[Edition]]:

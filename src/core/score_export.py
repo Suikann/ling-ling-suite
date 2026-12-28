@@ -23,7 +23,7 @@ from core.catalog_drive_names import movement_folder
 from core.catalog_models import Composer, Edition, Piece
 from core.catalog_rows import as_model, models_of
 from core.catalog_view import CatalogView, EditionEntry, MovementEntry, PieceView, VoiceEntry
-from core.concert_view import ConcertView, ProgramRow
+from core.concert_view import ConcertView, Gone, ProgramRow
 from core.filename import numbered, portable_name
 from core.locale import t_in
 from core.paths import name_key
@@ -64,14 +64,14 @@ class ExportItem:
         scores: 要寫出去的；一份都沒有時勾不了
         missing: 缺譜的聲部；總譜是空字串
         place: 一首的，在哪個樂章（編號）；整首的是空字串
-        is_gone: 曲目已經從譜庫刪掉
+        gone: 整場的，演的曲目、樂章或版本已經從譜庫刪掉；都在時為 None
     """
     key: str
     title: str
     scores: Tuple[ExportScore, ...] = ()
     missing: Tuple[str, ...] = ()
     place: str = ""
-    is_gone: bool = False
+    gone: Optional[Gone] = None
 
 
 @dataclass(frozen=True)
@@ -105,7 +105,7 @@ def still_to_write(item: ExportItem, done: Collection[ExportScore]) -> Tuple[Exp
 # --- 有哪些 ---
 
 def piece_export(view: CatalogView, piece_id: str, edition_id: str = "") -> Optional[ExportList]:
-    """一首的一個版本，每個樂章的每一份；已經不在譜庫時為 None
+    """一首的一個版本，每個樂章的每一份；那一首或那個版本已經不在譜庫時為 None
 
     Args:
         view: 譜庫
@@ -113,7 +113,7 @@ def piece_export(view: CatalogView, piece_id: str, edition_id: str = "") -> Opti
         edition_id: 哪個版本；省略時是使用中的
     """
     piece = view.piece(piece_id, "", edition_id)
-    if piece is None:
+    if piece is None or edition_id not in ("", piece.edition_id):  # 版本不在時 view.piece 打開的是使用中的
         return None
     items = []
     for each in _every_place(view, piece):
@@ -130,15 +130,15 @@ def piece_export(view: CatalogView, piece_id: str, edition_id: str = "") -> Opti
 
 
 def concert_export(view: CatalogView, concert_id: str) -> Optional[ExportList]:
-    """整場的每一首；同一個樂章演兩次的是一列。已經不在時為 None"""
+    """整場的每一首；同一個樂章演兩次的是一列，演的已經從譜庫刪掉的也在。那一場已經不在時為 None"""
     concert = view.concerts.concert(concert_id)
     if concert is None:
         return None
     entry = concert.entry
     folder = portable_name(entry.name or entry.date or t_in(view.locale, "concerts.unnamed"))
-    rows: Dict[Tuple[str, str, str], List[ProgramRow]] = {}
+    rows: Dict[Tuple[str, str, str, Optional[Gone]], List[ProgramRow]] = {}
     for row in concert.rows:
-        rows.setdefault((row.piece_id, row.edition_id, row.movement_id), []).append(row)
+        rows.setdefault((row.piece_id, row.edition_id, row.movement_id, row.gone), []).append(row)
     folders = _piece_folders(view, concert)
     return ExportList(entry.name, tuple(
         _concert_item(view, same, (folder, folders.get((same[0].piece_id, same[0].edition_id), ""))) for same in rows.values()
@@ -151,12 +151,12 @@ def _concert_item(view: CatalogView, rows: Sequence[ProgramRow], above: Folders)
     Args:
         view: 譜庫
         rows: 曲目單上演它的每一列
-        above: 這一首的資料夾；曲目已經刪掉的用不到
+        above: 這一首的資料夾；已經刪掉的用不到
     """
     row = rows[0]
-    piece = None if row.is_gone else view.piece(row.piece_id, row.movement_id, row.edition_id)
-    if piece is None:
-        return ExportItem(row.id, row.full_title, is_gone=True)
+    if row.is_gone:
+        return ExportItem(row.id, row.full_title, gone=row.gone)
+    piece = view.piece(row.piece_id, row.movement_id, row.edition_id)
     unused = set.intersection(*(_unused(view, each.id) for each in rows))
     scores, missing = [], []
     for place in [piece] if row.movement_id else _every_place(view, piece, only_whole=True):

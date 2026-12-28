@@ -651,6 +651,18 @@ class TestWholeConcert(ExportWindowCase):
         words = " ".join(self.rows()[1])
         self.assertRegex(words, "已匯出：Ⅳ 水鄉綠野　總譜.*沒有匯出：.*Ⅳ 水鄉綠野　高胡")
 
+    def test_a_movement_deleted_behind_is_said_and_no_other_takes_its_place(self):
+        self.core._change(lambda edits: add_places(edits, self.spring))
+        self.open_concert()
+        self.assertEqual(self.accept().text(), "選資料夾，匯出 5 份")
+        movement = self.core.view.concerts.concert(self.concert_id).rows[1].movement_id
+        self.core.remove_movement(movement)
+        self.app.processEvents()
+        self.assertEqual(self.rows()[2], ["春天 Ⅳ 水鄉綠野", "刪掉的樂章"])
+        self.click(self.window, "選資料夾，匯出 2 份")
+        self.finish()
+        self.assertEqual({os.path.dirname(path) for path in self.there()}, {"夏季公演 臺北場/將進酒"})
+
     def test_a_concert_without_pieces_has_nothing_to_export(self):
         self.core.remove_from_program([row.id for row in self.core.view.concerts.concert(self.concert_id).rows])
         self.open_it()

@@ -134,7 +134,7 @@ def remove_edition(edits: SheetEdits, edition_id: str) -> None:
         raise ValueError(f"{edition_id} is the only edition")
     _check_not_on_huaxia(edits, lambda each: each["piece_id"] == piece_id and each["edition_id"] in ("", edition_id))
     _keep_titles(edits, piece_id, {edition_id}, ())
-    remove_one_edition(edits, edition_id)
+    remove_one_edition(edits, edition_id, by_core=True)
 
 
 def remove_movement(edits: SheetEdits, movement_id: str) -> None:

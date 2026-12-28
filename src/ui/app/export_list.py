@@ -178,7 +178,7 @@ def _row_of(item: ExportItem, found: ExportList, is_ticked: bool, names: Mapping
     is_whole = bool(found.folder)
     if not item.scores:
         title = item.title if is_whole else item.title or phrase("library.score")
-        tail = phrase("concerts.piece.gone") if item.is_gone else phrase("export.missing")
+        tail = phrase(f"concerts.{item.gone.value}.gone") if item.gone else phrase("export.missing")
         return _Row(title, tail=tail, is_able=False, is_inside=bool(found.places))
     written_ones = [score for score in item.scores if score in outcome.written]
     left = [score for score in item.scores if score in outcome.left and score not in outcome.written]
