@@ -8,6 +8,8 @@
 - 主人還沒回來的，跟著刪掉主人的那一件：拿回那一件時一起回來
 - 主人都回來了的，自己成為一件
 
+樂章改回了整首的（樂章那一列不在了，卻不是刪掉的，不會回來），之前從它刪掉的聲部算整首的，拿回來放在整首。
+
 一列被刪過幾次時，照最後刪掉它的那一件。這裡只換成另一種看法，記著的不改；同一件又刪一次、舊的那一筆要拿掉時，由
 core/catalog_take_back.py 的 with_new 把沒放回去的接到新的那一筆（left_out_of）。
 
@@ -43,6 +45,7 @@ def reachable(thrown: Sequence[Thrown], rows: Rows) -> Tuple[Thrown, ...]:
         thrown: 記著的，後記的在後
         rows: 現在的內容
     """
+    thrown = _in_the_whole(thrown, rows)
     last = _last_removed(thrown, rows)
     units: Dict[int, _Unit] = {}
     waiting: List[Tuple[Place, Dict[Place, RowChange]]] = []
@@ -75,6 +78,26 @@ def reachable(thrown: Sequence[Thrown], rows: Rows) -> Tuple[Thrown, ...]:
                 waiting.remove((top, group))
                 is_moving = True
     return (*(units[number].thrown if number in units else each for number, each in enumerate(thrown)), *(unit.thrown for unit in alone))
+
+
+def _in_the_whole(thrown: Sequence[Thrown], rows: Rows) -> Sequence[Thrown]:
+    """樂章不在了、也不是記著的哪一件刪掉的，從它刪掉的聲部當成整首的；沒有這種時就是 thrown"""
+    last = _last_removed(thrown, rows)
+    gone = {
+        movement_id for (sheet, _row_id), (_number, change) in last.items()
+        if sheet == SHEET_PARTS and (movement_id := change.before["movement_id"])
+        and not _is_there((SHEET_MOVEMENTS, movement_id), rows) and (SHEET_MOVEMENTS, movement_id) not in last
+    }
+
+    def whole(change: RowChange) -> RowChange:
+        """一列"""
+        if change.sheet != SHEET_PARTS or not change.before or change.before.get("movement_id") not in gone:
+            return change
+        return change._replace(before={**change.before, "movement_id": ""})
+    return [
+        replace(each, step=replace(each.step, changes=tuple(map(whole, each.step.changes)))) if each.score is None else each
+        for each in thrown
+    ] if gone else thrown
 
 
 def left_out_of(old: Thrown, thrown: Sequence[Thrown], rows: Rows) -> Tuple[RowChange, ...]:

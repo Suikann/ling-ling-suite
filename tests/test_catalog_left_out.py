@@ -21,6 +21,7 @@ from core.catalog_state import CatalogState
 from core.catalog_steps import Spot
 from core.catalog_take_back import brought_back, found_thrown, thrown_entries, with_new
 from core.catalog_undo import step_between
+from core.piece_info import InfoField
 from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, add_places
 from tests.failing_writes import FailingWrites
 from tests.random_cuts import RandomCuts
@@ -136,6 +137,59 @@ class TestHere(PlacesCase, CoreTestCase):
             self.assertEqual(self.contents(), expected)
 
 
+class TestBackInTheWhole(ThrownCase, CoreTestCase):
+    """唯一的樂章改回了整首：那個樂章不會回來了，之前從它刪掉的照樣拿得回來，放在整首"""
+
+    def setUp(self):
+        super().setUp()
+        self.core = self.open()
+        self.piece = self.piece_in(self.core)
+        self.name_movement("春雨")
+        self.before = {row_id: part["md5"] for row_id, part in self.parts().items()}
+
+    def parts(self) -> dict:
+        """每一份分譜"""
+        return self.core._state.rows[SHEET_PARTS]
+
+    def name_movement(self, name: str) -> None:
+        """整首成為這個樂章；空字串是改回整首"""
+        place = next(iter(self.core.view.piece(self.piece.id).places), None)
+        self.core.set_info(self.piece.id, place.id if place else "", self.piece.edition_id, InfoField.MOVEMENT, name)
+
+    def check_all_back(self) -> None:
+        """清單上的都拿回來之後，一份都不少，都在整首"""
+        for entry in self.core.thrown:
+            self.core.take_back(entry.mark)
+        self.assertEqual({row_id: part["md5"] for row_id, part in self.parts().items()}, self.before)
+        self.assertEqual({part["movement_id"] for part in self.parts().values()}, {""})
+
+    def test_a_voice_deleted_from_it(self):
+        part_id = next(row_id for row_id, md5 in self.before.items() if md5)
+        self.core.remove_voice(part_id)
+        self.name_movement("")
+        entry, = self.core.thrown
+        self.assertEqual((entry.part_id, entry.movement_id), (part_id, ""))
+        self.check_all_back()
+
+    def test_an_edition_deleted_from_it(self):
+        voices = [part["instrument_name"] for part in self.parts().values()]
+
+        def add_edition(edits) -> None:
+            """第二個版本，在同一個樂章"""
+            edition = edits.add(SHEET_EDITIONS, {"piece_id": self.piece.id, "edition_label": "新編"})
+            movement = self.core.view.piece(self.piece.id).places[0].id
+            for number, voice in enumerate(voices, start=1):
+                edits.add(SHEET_PARTS, {
+                    "edition_id": edition, "movement_id": movement, "instrument_name": voice, "sort_order": str(number),
+                    "md5": next(iter(self.before.values())),
+                })
+        self.core._change(add_edition)
+        self.before = {row_id: part["md5"] for row_id, part in self.parts().items()}
+        self.core.remove_edition(next(row_id for row_id, row in self.core._state.rows[SHEET_EDITIONS].items() if row["edition_label"] == "新編"))
+        self.name_movement("")
+        self.check_all_back()
+
+
 class TestTwoComputers(PlacesCase, GoogleCoreTestCase):
     """兩台電腦各刪一個"""
 
@@ -206,10 +260,12 @@ class ReachRound(Round):
             if turn.piece and (turn.piece.movement or turn.piece.editions > 1) and chance.random() < 0.4:
                 can = ["remove_edition", "remove_movement", "take_back"]  # 兩個主人先後刪掉、拿回來的，平常很少湊到一起
             done.append(chance.choice(can))
+            before = core._state.rows
             ACTIONS[done[-1]](turn)
             if done[-1] == "import_piece" and chance.random() < 0.6:  # 好幾個版本、好幾個樂章的才有兩個主人
                 core._change(lambda edits: add_places(edits, chance.choice(core.view.pieces).id))
             ever |= _found(core._state.rows)
+            ever -= _in_the_whole(before, core._state.rows)
             for _order in range(ORDERS if number % LOOK_EVERY == 0 else 0):
                 left = ever - self.taken_out(core._state, core.now(), chance)
                 self.assertEqual(left, set(), f"第 {seed} 輪第 {number} 次之後少了；最近做的：{done[-8:]}")
@@ -234,6 +290,17 @@ def _found(rows: Rows) -> Set[Tuple[str, str]]:
     """一份內容裡的每一列與每一份譜"""
     return {(sheet, row_id) for sheet in THINGS for row_id in rows[sheet]} | {
         ("譜", part["md5"]) for part in rows[SHEET_PARTS].values() if part["md5"]
+    }
+
+
+def _in_the_whole(before: Rows, rows: Rows) -> Set[Tuple[str, str]]:
+    """唯一的樂章改回了整首：樂章那一列不在了，樂器表與譜都還在，沒有刪掉什麼"""
+    voices = {}
+    for row_id, part in before[SHEET_PARTS].items():
+        voices.setdefault(part["movement_id"], []).append(row_id)
+    return {
+        (SHEET_MOVEMENTS, movement_id) for movement_id in before[SHEET_MOVEMENTS].keys() - rows[SHEET_MOVEMENTS].keys()
+        if movement_id in voices and all(row_id in rows[SHEET_PARTS] for row_id in voices[movement_id])
     }
 
 
