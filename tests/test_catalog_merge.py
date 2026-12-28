@@ -312,6 +312,25 @@ class TestDeletedAsAWhole(unittest.TestCase):
         self.assertEqual((found.both.rows[SHEET_PARTS], found.both.conflicts), ({}, ()))
         self.assertEqual(outgoing(found.both, found.remote).removed, {SHEET_PARTS: frozenset({"t1"})})
 
+    def test_what_is_deleted_goes_even_when_a_movement_nobody_can_place_is_still_there(self):
+        """兩邊都從譜庫移除了整首，別台剛改過的樂章還在 Google 上，由那一台收拾；它不是別台正放回去的，底下的聲部這台照樣刪，不管前一次
+        寫進去了沒有"""
+        song = {
+            "pieces": {"p1": {"title": "望春風"}, "p2": {"title": "將軍令"}}, "editions": {"e1": {"piece_id": "p1"}},
+            "parts": {"t1": {"edition_id": "e1", "movement_id": "m1", "md5": "舊的", "drive_file_id": "f1", "changed_by": "以前的"}},
+        }
+        old = whole(**song, movements={"m1": {"piece_id": "p1", "movement_number": "1"}})
+        remote = whole(**{**song, "pieces": {"p2": song["pieces"]["p2"]}}, movements={
+            "m1": {"piece_id": "p1", "movement_number": "2", "changed_by": "別台"},
+        })
+        rows, base = whole(pieces={"p2": song["pieces"]["p2"]}), old
+        for time in range(3):
+            with self.subTest(time=time):
+                found = reconciled(rows, {}, base, remote, device="這台")
+                out = outgoing(found.both, found.remote)
+                self.assertEqual(out.removed, {SHEET_EDITIONS: {"e1"}, SHEET_PARTS: {"t1"}})
+                rows, base = found.both.rows, found.both.base  # 沒有寫進去，再讀一次
+
 
 class TestChosenAfterTheOwnerIsGone(unittest.TestCase):
     """還沒選之前，它屬於的那一列又被刪掉了：選了 Google 上的，不留下找不到主人的列"""

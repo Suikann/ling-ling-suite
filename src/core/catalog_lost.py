@@ -24,6 +24,7 @@ from core.catalog_conflicts import Conflict
 from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS
 from core.catalog_owners import OWNED_SHEETS, RECORDS, owners_of, uses_of
 from core.catalog_rows import Rows
+from core.catalog_trees import loose_rows
 
 # 一次少掉幾列以上算很多
 MANY = 20
@@ -142,7 +143,8 @@ def with_put_back(base: Rows, local: Rows, remote: Rows, tabs: Tabs, conflicts: 
 
     有一邊正把它放回去的，底下的跟著回來：另一邊選了照 Google 的，底下的就都刪了，不是人一個一個刪的。底下的另外屬於的那一列
     （樂章）是另一邊刪掉的，兩邊要的不一樣：這一份也當成不知道上次的樣子，那個樂章才會由人選，不會無聲少一個聲部。中間的一列（版本）
-    另一邊剛好還留著的，例如這台電腦改過、那一台沒看到，它底下的一樣跟著回來。
+    另一邊剛好還留著的，例如這台電腦改過、那一台沒看到，它底下的一樣跟著回來。自己都沒有地方放的一列（曲目兩邊都沒有了的樂章）不是放回去的，
+    底下的照刪。
 
     Args:
         base: 上次同步時的樣子
@@ -165,10 +167,13 @@ def with_put_back(base: Rows, local: Rows, remote: Rows, tabs: Tabs, conflicts: 
             result[sheet] = {row_id: row for row_id, row in rows.items() if row_id not in unsure}
     for here, there in ((local, remote), (remote, local)):
         back: Set[Tuple[str, str]] = set()  # 正放回去的那幾列底下的，另一邊還留著的也算
+        loose = loose_rows(here, there)
         for sheet in OWNED_SHEETS:  # 上層的在前
             along = set()
             for row_id in here[sheet].keys() & result[sheet].keys():
-                owners = [(name, each) for name, each in owners_of(sheet, here[sheet][row_id]) if each in here[name]]
+                owners = [
+                    (name, each) for name, each in owners_of(sheet, here[sheet][row_id]) if each in here[name] and (name, each) not in loose
+                ]
                 lacking = [(name, each) for name, each in owners if each not in there[name]]
                 if not (back.intersection(owners) or any(each not in result[name] for name, each in lacking)):
                     continue
