@@ -13,7 +13,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from core.catalog_import import PieceExists, PieceImport, Placed, VoiceImport
 from core.catalog_namesakes import Answer, Choice, Way
+from core.constants import LOCALE_EN
 from core.import_draft import FileKind
+from core.instrument_edits import InstrumentField
 from core.old_library import OldLibrary, OldPiece, Reason, Section
 from services.file_service import FileService
 from services.old_library import FolderGone, Found, OldReading, Unread, UnreadKind
@@ -58,6 +60,7 @@ class OldCase(CoreTestCase):
     def verdicts(self, library: OldLibrary, core=None):
         """每一首在哪一段"""
         core = core or self.core
+        library.follow(core.view.book)
         return library.verdicts(core.view, core.known)
 
     def listed(self, library: OldLibrary, core=None) -> list:
@@ -184,7 +187,10 @@ class TestSections(OldCase):
         found = {each.piece.title: (each.reason, each.name) for each in self.verdicts(self.read(self.old(
             "月夜/二胡.pdf", "月夜/二胡（新）.pdf", "山歌/00-山歌-總譜.pdf", "山歌/00-山歌-總譜（修正）.pdf", "山歌/01-山歌-梆笛.pdf",
             "漁歌/漁歌-揚琴（線譜）.pdf", "漁歌/漁歌-揚琴（簡譜）.pdf", "雜/花好月圓-二胡.pdf", "雜/步步高-梆笛.pdf",
+            "流水/二胡.pdf", "流水/二胡 (1).pdf", "江河水/二胡 1.pdf", "江河水/二胡 2.pdf",
         )))}
+        self.assertEqual(found["流水"], (Reason.VERSIONS, "二胡"))
+        self.assertEqual(found["江河水"], (None, ""))
         self.assertEqual(found["月夜"], (Reason.VERSIONS, "二胡"))
         self.assertEqual(found["山歌"][0], Reason.VERSIONS)
         self.assertEqual(found["漁歌"], (None, ""))
@@ -204,6 +210,32 @@ class TestSections(OldCase):
         placed, = self.take(library)
         self.assertEqual({section for _title, section, _reason in self.listed(library)}, {PLACED})
         self.assertEqual([voice.name for voice in self.core.view.piece(placed.piece_id).voices], ["梆笛", "高胡", "二胡"])
+
+    def test_the_ways_the_club_writes_an_instrument_are_known(self):
+        """樂器對照寫著的：檔名、裝譜的資料夾都照它認；讀好之後才加的也跟著換，存的是同一種樂器"""
+        folder = self.old(
+            "望春風/大喇叭/望春風-大喇叭1.pdf", "望春風/大喇叭/望春風-大喇叭2.pdf", "望春風/二胡/望春風-二胡.pdf",
+            "漁歌/漁歌-神秘樂器.pdf", "漁歌/漁歌-二胡.pdf",
+        )
+        self.core.import_piece(PieceImport("月夜", "", "", (VoiceImport("嗩吶", ""), VoiceImport("琵琶", ""))))
+        book = self.core.view.book
+        self.core.set_instrument(book.instrument_of("嗩吶"), InstrumentField.ALIASES, "大喇叭")
+        library = self.read(folder)
+        self.assertEqual(self.listed(library), [("望春風", READY, None), ("漁歌", LOOK, Reason.UNSURE)])
+        self.core.set_instrument(book.instrument_of("琵琶"), InstrumentField.ALIASES, "神秘樂器")
+        self.assertEqual(self.listed(library), [("望春風", READY, None), ("漁歌", READY, None)])
+        self.take(library)
+        found = {piece.title: [voice.name for voice in self.core.view.piece(piece.id).voices] for piece in self.core.view.pieces}
+        self.assertEqual(found, {"月夜": ["嗩吶", "琵琶"], "望春風": ["嗩吶 I", "嗩吶 II", "二胡"], "漁歌": ["琵琶", "二胡"]})
+
+    def test_a_voice_is_named_in_the_language_of_the_library(self):
+        """說哪個聲部有兩份、有兩版，照譜庫選的語言寫；換了語言跟著換"""
+        library = self.read(self.old(
+            "山歌/01-山歌-二胡1.pdf", "山歌/02-山歌-二胡 I.pdf", "月夜/高嗩.pdf", "月夜/高嗩（新）.pdf",
+        ))
+        self.assertEqual([each.name for each in self.verdicts(library)], ["二胡 I", "高音嗩吶"])
+        self.core.set_voice_language(LOCALE_EN)
+        self.assertEqual([each.name for each in self.verdicts(library)], ["Erhu I", "Soprano Suona"])
 
     def test_loose_scores_beside_other_pieces_are_looked_at(self):
         """直接放在最上面、跟很多資料夾在一起的那幾份，多半不是同一首；別首照樣勾好。放在一首裡面的「舊版」也要看"""

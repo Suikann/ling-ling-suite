@@ -33,10 +33,12 @@ from core.catalog_view import CatalogView
 from core.constants import OTHER_SECTION, OrchestraType
 from core.import_draft import DraftFile, FileKind, ImportBatch, ImportDraft, ScoreFile
 from core.import_folders import FolderBatch, name_order
-from core.import_guess import holds_score, title_in_name
+from core.import_guess import Knows, holds_score, title_in_name
+from core.instrument_book import InstrumentBook, book_of
 from core.score_order import names_an_instrument
 from core.sections import detect_section
 from core.voice_names import voice_key
+from core.voice_spelling import split_numbers
 
 # 資料夾裡直接放著一首的檔，底下又有別的資料夾時，最多幾個還可能是同一首的（「望春風/舊版」）；再多就是放很多首的資料夾
 _MOST_INSIDE = 3
@@ -48,7 +50,8 @@ _SAYS_VERSION = re.compile(rf"{_VERSION_WORDS}|v(?:er)?\.?\s*\d|\d", re.IGNORECA
 _VERSION = re.compile(
     rf"[\s\-_]*(?:[（(][^（()）]*[）)]|(?:{_VERSION_WORDS})+|v(?:er)?\.?\s*\d+|\d{{3,}})\s*$", re.IGNORECASE,
 )
-
+# 同一個檔又下載、又複製了一次時，系統加在檔名最後的
+_AGAIN = re.compile(r"[（(](\d+)[）)]\s*$")
 
 # 不是名稱的：只有數字與符號，或掃描、相機、系統自己取的
 _NOT_A_NAME = re.compile(r"[\W\d_]*(?:掃描|未命名|新增|文件|檔案|scan(?:ned)?|img|image|dsc|untitled|document|doc|file|page|p)?[\W\d_]*", re.IGNORECASE)
@@ -109,8 +112,8 @@ def known_contents(state: CatalogState) -> Known:
             found[thrown.score["md5"]] = pieces[part["edition_id"]]
     found.update({part["md5"].strip(): pieces[part["edition_id"]] for part in parts.values() if part["edition_id"] in pieces})
     found.pop("", None)
-    names = {part["instrument_name"].strip() for part in parts.values()}
-    return Known(found, state.passed, frozenset(map(_instrument_of, names)))
+    names, book = {part["instrument_name"].strip() for part in parts.values()}, book_of(state.rows, state.locale)
+    return Known(found, state.passed, frozenset(_instrument_of(book.full(name)) for name in names))
 
 
 @dataclass(frozen=True)
@@ -135,15 +138,16 @@ class Plan:
     voices: Tuple[FrozenSet[str], ...] = ()
 
 
-def planned(batches: Sequence[FolderBatch]) -> List[Plan]:
+def planned(batches: Sequence[FolderBatch], book: Optional[InstrumentBook] = None) -> List[Plan]:
     """把資料夾裡找到的分成一首一首讀，照放在哪裡的先後；一整套的樂章算一首（ImportBatch 認的），其他的一個資料夾一首
 
     Args:
         batches: core/import_folders.py 的 folder_batches 分好的
+        book: 譜庫的樂器對照；省略時是內建的
     """
     plans = []
     for batch in batches:
-        rough = ImportBatch.read(batch, lambda file: ScoreFile(file.path, 1))
+        rough = ImportBatch.read(batch, lambda file: ScoreFile(file.path, 1), book)
         singles = [FolderBatch(batch.title, (group,)) for group in batch.groups]
         for one, draft in [(batch, rough.drafts[0])] if rough.is_suite else zip(singles, rough.drafts):
             within = [file.within for group in one.groups for file in group.files]
@@ -311,6 +315,12 @@ class OldLibrary:
         if not self._checks_new:
             self._unchecked.add(piece.key)
 
+    def follow(self, book: InstrumentBook) -> None:
+        """每一首的聲部照現在的樂器對照認：讀好之後才改全名、多一個寫法、換語言的也算"""
+        for piece in self.pieces:
+            for draft in piece.drafts:
+                draft.follow(book)
+
     def piece(self, key: str) -> Optional[OldPiece]:
         """哪一首；沒有時為 None"""
         return next((piece for piece in self.pieces if piece.key == key), None)
@@ -445,7 +455,8 @@ class OldLibrary:
     def _why_itself(self, piece: OldPiece, known: Known) -> Optional[_Why]:
         """只看它自己的檔為什麼要看一下；看過而沒有改的不重看：一首讀好就重寫一次清單，每次都重看會頓"""
         batch, files = piece.batch, piece.files
-        now = known.voices, piece.is_seen, piece.title, batch.is_suite, tuple(draft.movement for draft in batch.drafts), tuple(
+        wording = tuple(draft.book.wording for draft in batch.drafts)
+        now = known.voices, piece.is_seen, piece.title, batch.is_suite, tuple(draft.movement for draft in batch.drafts), wording, tuple(
             (id(file), id(file.file), file.kind, file.voice, file.certain) for file in files)
         before = self._own.get(id(piece))
         if before is None or before[0] != now:
@@ -458,28 +469,34 @@ class OldLibrary:
         broken = sum(file.file.defect is not None and not (piece.is_seen and file.kind is FileKind.SKIP) for file in files)
         if broken:
             return Reason.BROKEN, broken, ""
-        repeated = next((file for draft in drafts for file in draft.repeated), None)
+        repeated = next((draft.written(file) for draft in drafts for file in draft.repeated), None)
         if repeated is not None:
-            return Reason.SAME_VOICE, 2, repeated.voice
+            return Reason.SAME_VOICE, 2, repeated
         versions = next(filter(None, map(_with_versions, drafts)), None)
         if versions is not None:
             return Reason.VERSIONS, 0, versions
-        unsure = sum(not file.certain or self._is_strange(file.voice, known) for draft in drafts for file in draft.parts)
+        unsure = sum(not file.certain or self._is_strange(file.voice, draft.book, known) for draft in drafts for file in draft.parts)
         if unsure:
             return Reason.UNSURE, unsure, ""
         if not piece.title:
             return Reason.NO_TITLE, 0, ""
         if batch.repeats_a_movement:
             return Reason.SAME_MOVEMENT, 0, ""
-        others = {} if batch.is_suite else _titles_in(files)
+        others = {} if batch.is_suite else _titles_in(files, drafts[0].book.knows)
         return (Reason.TITLES, len(others), "") if len(others) > 1 else None
 
-    def _is_strange(self, voice: str, known: Known) -> bool:
-        """檔名寫了，但不像聲部的名稱：「0312」「scan001」；或不是認得的樂器、譜庫裡沒有，也只有這一處用到"""
+    def _is_strange(self, voice: str, book: InstrumentBook, known: Known) -> bool:
+        """檔名寫了，但不像聲部的名稱：「0312」「scan001」；或不是認得的樂器、譜庫裡沒有，也只有這一處用到
+
+        Args:
+            voice: 聲部名稱
+            book: 譜庫的樂器對照
+            known: 譜庫裡有過哪些聲部
+        """
         instrument = _instrument_of(voice)
         if _NOT_A_NAME.fullmatch(voice):
             return True
-        if names_an_instrument(voice) or any(detect_section(voice, each) != OTHER_SECTION for each in OrchestraType):
+        if names_an_instrument(voice) or book.knows(voice) or any(detect_section(voice, each) != OTHER_SECTION for each in OrchestraType):
             return False
         return instrument not in known.voices and instrument not in self._common_voices
 
@@ -499,7 +516,7 @@ def _is_known(contents: Set[str], known: Known) -> bool:
 
 
 def _instrument_of(voice: str) -> str:
-    """比對聲部用的寫法，不分第幾部：「新笛Ⅰ」與「新笛Ⅱ」一樣"""
+    """比對聲部用的寫法，不分第幾部：「新笛 I」與「新笛 II」一樣；voice 是存進譜庫的寫法"""
     return voice_key(voice)[0]
 
 
@@ -522,29 +539,32 @@ def _place_words(place: Tuple[str, ...], others: Sequence[Tuple[str, ...]]) -> s
     return "/".join(place[-size:])
 
 
-def _titles_in(files: Sequence[DraftFile]) -> Dict[str, str]:
-    """檔名寫著哪幾個曲名；一個包含另一個的算同一個"""
+def _titles_in(files: Sequence[DraftFile], knows: Knows) -> Dict[str, str]:
+    """檔名寫著哪幾個曲名；一個包含另一個的算同一個。knows 看一段字整個是不是一種樂器"""
     titles: Dict[str, str] = {}
-    for title in sorted(filter(None, (title_in_name(file.name) for file in files)), key=len):
+    for title in sorted(filter(None, (title_in_name(file.name, knows) for file in files)), key=len):
         key = text_key(title)
         if not any(key in other or other in key for other in titles):
             titles[key] = title
     return titles
 
 
-def _without_version(voice: str) -> str:
-    """拿掉聲部名稱後面說哪一版的：「二胡（新）」是二胡"""
-    name = voice.strip()
+def _split_version(file: DraftFile) -> Tuple[str, str]:
+    """聲部名稱拿掉後面說哪一版的，與拿掉的：「二胡（新）」是二胡與「（新）」。檔名最後的「(1)」是同一個檔又複製了一次，不是第一部"""
+    voice, again = file.voice.strip(), _AGAIN.search(os.path.splitext(file.name)[0])
+    if again and split_numbers(voice).numbers == (int(again[1]),):
+        return split_numbers(voice).words.strip(), again[0]
+    name = voice
     while (shorter := _VERSION.sub("", name).strip()) and shorter != name:
         name = shorter
-    return name
+    return name, voice[len(name):]
 
 
 def _leave_out_copies(draft: ImportDraft) -> None:
     """同一個聲部有兩份、內容一模一樣的（資料夾旁邊還放著它的壓縮檔、「二胡 (1)」），只留一份，不必問人"""
     kept = {(draft.score.file.content, "")} if draft.score is not None else set()
     for file in draft.parts:
-        what = file.file.content, "" if holds_score(file.voice) else voice_key(_without_version(file.voice))
+        what = file.file.content, "" if holds_score(file.voice) else voice_key(_split_version(file)[0])
         if file.file.content and what in kept:
             file.kind = FileKind.SKIP
         kept.add(what)
@@ -556,9 +576,9 @@ def _with_versions(draft: ImportDraft) -> Optional[str]:
         return draft.score.voice
     groups: Dict[str, List[Tuple[str, str]]] = {}
     for file in draft.parts:
-        name = _without_version(file.voice)
-        groups.setdefault(voice_key(name), []).append((name, file.voice.strip()[len(name):]))
+        name, rest = _split_version(file)
+        groups.setdefault(voice_key(name), []).append((name, rest))
     return next((
-        group[0][0] for group in groups.values()
+        draft.write(group[0][0]) for group in groups.values()
         if len(group) > 1 and any(not rest or _SAYS_VERSION.search(rest) for _name, rest in group)
     ), None)

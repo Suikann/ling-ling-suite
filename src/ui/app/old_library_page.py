@@ -228,8 +228,9 @@ class OldLibraryPage(QWidget):
         self._accept.setEnabled(bool(chosen) and self._task is None and self._window.can_import())
 
     def _judge(self):
-        """每一首現在在哪一段"""
+        """每一首現在在哪一段；聲部照現在的樂器對照認、照譜庫選的語言說"""
         view, known = self._core.view, self._core.known
+        self._library.follow(view.book)
         for piece in self._library.pieces:
             piece.gather(known)
         self._verdicts = self._library.verdicts(view, known)

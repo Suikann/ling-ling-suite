@@ -158,6 +158,19 @@ class TestEnglishEverywhere(ElsewhereWindowTestCase):
         self.click(window._toast, "復原")
         self.assertEqual([row[1] for row in self.rows_of(window, "譜")], ["梆笛", "高音嗩吶 I", "中音嗩吶", "口白"])
 
+    def test_what_is_told_about_the_old_library(self):
+        """搬舊的譜庫：哪個聲部有兩份；開著清單時換語言，跟著換"""
+        window = self.window
+        for name in ("高嗩1", "高嗩 I", "梆笛"):
+            numbered_pdf(self.path("舊譜庫/漁歌", f"{name}.pdf"), name)
+        window._old.read(os.path.join(self.outside, "舊譜庫"))
+        window._open_old()
+        self.wait_for(lambda: "有兩份是同一個聲部" in " ".join(self.written(window)), "搬舊的譜庫")
+        self.look_at("搬舊的譜庫", "Soprano Suona I")
+        self.core.set_voice_language(LOCALE_ZH_TW)
+        QTest.qWait(20)
+        self.assertIn("有兩份是同一個聲部：高音嗩吶 I", " ".join(self.written(window)))
+
     def test_what_is_asked_about_a_piece_already_there(self):
         """譜庫已經有同名的：留著原本的譜的是哪幾個"""
         window, voices = self.window, [voice.name for voice in self.core.view.piece(self.opened).voices]

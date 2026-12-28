@@ -67,7 +67,7 @@ class ImportActions:
 
     def read_old(self: "CatalogCore", folder: str) -> OldReading:
         """開始讀一整個舊的譜庫；讀的人不用了要 close，之後 keep_unpacked 才清得掉解開的壓縮檔"""
-        return OldReading(self._files, self._archives, folder)
+        return OldReading(self._files, self._archives, folder, self.view.book)
 
     @property
     def known(self: "CatalogCore") -> Known:

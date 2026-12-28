@@ -9,7 +9,7 @@ core/import_draft.py）；怎麼分段在 core/old_library.py。
 不見了（隨身碟拔掉、網路磁碟斷線）就停，讀好的都還在。
 
 使用範例：
-    reading = OldReading(FileService(), archives, "/media/usb/舊譜庫")
+    reading = OldReading(FileService(), archives, "/media/usb/舊譜庫", view.book)
     reading.read(watch, tell)              # 在背景做；tell 依序收到 Found、一個一個 OldPiece 與 Unread
     reading.close()                        # 不用了：解開的壓縮檔可以刪了
 """
@@ -22,6 +22,7 @@ from core.constants import ARCHIVE_EXTENSION, PDF_EXTENSION
 from core.disk_words import is_full
 from core.import_draft import ImportBatch, ScoreFile
 from core.import_folders import FoundFile, folder_batches, is_by_system
+from core.instrument_book import InstrumentBook
 from core.old_library import OldPiece, Plan, planned
 from core.paths import exact_path_key, name_key
 from services.archives import ArchiveProblem, Archives, UnusableArchive
@@ -75,13 +76,15 @@ class FolderGone(Exception):
 class OldReading:
     """讀一個舊的資料夾"""
 
-    def __init__(self, files: FileService, archives: Archives, folder: str):
+    def __init__(self, files: FileService, archives: Archives, folder: str, book: InstrumentBook):
         """
         Args:
             files: 檔案服務
             archives: 壓縮檔解到哪裡
             folder: 舊的譜庫放在哪個資料夾
+            book: 譜庫的樂器對照：檔名、資料夾寫的是哪種樂器照它認
         """
+        self._book = book
         self._files, self._archives, self._folder = files, archives, os.path.abspath(folder)
         self._held = archives.hold()
 
@@ -105,7 +108,7 @@ class OldReading:
         tell(Found(tuple(plans), skipped))
         for place, plan in enumerate(plans, start=1):
             watch.tell(place, len(plans))
-            tell(OldPiece(plan, ImportBatch.read(plan.batch, lambda file: self._looked_at(file, watch, place, len(plans)))))
+            tell(OldPiece(plan, ImportBatch.read(plan.batch, lambda file: self._looked_at(file, watch, place, len(plans)), self._book)))
 
     def _looked_at(self, file: FoundFile, watch: Watch, place: int, total: int) -> ScoreFile:
         """一份有幾頁、打不打得開、內容是什麼；讀不到的當成打不開
@@ -168,7 +171,8 @@ class OldReading:
                 else:
                     skipped += 1
         files = sorted(found.values(), key=lambda file: name_key(os.path.splitext(os.path.basename(file.path))[0]))
-        return planned(folder_batches(files, os.path.basename(os.path.dirname(self._folder)))), skipped
+        batches = folder_batches(files, os.path.basename(os.path.dirname(self._folder)), self._book.knows)
+        return planned(batches, self._book), skipped
 
     def _look_in(self, path: str, levels: Tuple[str, ...], found: Dict[str, FoundFile], tell: Callable[[Unread], Any]) -> int:
         """看一份壓縮檔裡有哪些，等於一個資料夾；回傳裡面不是 PDF 的有幾個

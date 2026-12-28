@@ -208,6 +208,11 @@ class ImportDraft:
         ], folder, book)
 
     @property
+    def book(self) -> InstrumentBook:
+        """照哪一份樂器對照認聲部（follow 換）"""
+        return self._book
+
+    @property
     def title(self) -> str:
         """曲名"""
         return self.about.title
@@ -336,7 +341,11 @@ class ImportDraft:
 
     def written(self, file: DraftFile) -> str:
         """這份分譜的聲部寫成什麼，照譜庫選的語言；看不出來的是檔名剩下的字"""
-        return self._book.writer(each.voice for each in self.parts)(file.voice)
+        return self.write(file.voice)
+
+    def write(self, voice: str) -> str:
+        """這一首的一個聲部寫成什麼，照譜庫選的語言"""
+        return self._book.writer(each.voice for each in self.parts)(voice)
 
     def add(self, other: "ImportDraft") -> int:
         """把之後再放進來的檔併進這一首；原本的檔、曲名與作曲家都照人改過的
