@@ -111,6 +111,7 @@
 | 一起放進來的資料夾各是哪一首、哪幾個是同一套的樂章；解開壓縮檔 | `core/import_folders.py` 的 `folder_batches`；`services/archives.py` 的 `Archives` |
 | 從名稱認出是第幾樂章、照樂章排先後、對到譜庫裡的哪個樂章 | `core/movement_guess.py` |
 | 要放進來的跟譜庫裡同名時要問什麼、答了沒有 | `core/catalog_namesakes.py` 的 `question`，畫面經 `CatalogView.question` |
+| 一個名稱說的是哪一個版本、哪一場，或根本不是名稱（「舊版」「2018公演」「scan0001」） | `core/folder_roles.py` |
 | 一個檔的內容是不是放進過譜庫 | `CatalogCore.known`（`core/old_library.py` 的 `Known`），看 MD5 |
 | 一次放好幾首、放不進去的不擋其他的 | `CatalogCore.import_each`；要全部放好或全部沒放時用 `import_pieces` |
 | 會久一點的事說做到第幾份、停得下來；做完時知道人有沒有去做別的 | `services/watch.py` 的 `Watch`；畫面用 `ui/app/long_work.py` 的 `LongWork` |

@@ -23,8 +23,10 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from core.catalog_display import text_key
-from core.import_guess import split_form, unwrapped
+from core.folder_roles import is_occasion
+from core.import_guess import Knows, names_a_voice, split_form, unwrapped
 from core.movement_names import is_movement_numeral, movement_numeral, movement_title
+from core.score_order import is_instrument
 
 _GAP = r"[\s.．。、,，:：;；·~～_)）\-－–—]"
 _HAN = "[一二三四五六七八九十]{1,3}"
@@ -51,9 +53,18 @@ _SEASONS, _TONES = "春夏秋冬", "宮商角徵羽征"  # 征是徵的簡體
 # 春、春之晨、春天、春 杜鵑花開；「春江花月夜」「夏夜」是曲名
 _SEASON = re.compile(rf"([{_SEASONS}])(?:之.*|[天季]?(?:{_GAP}+.*)?)$", re.DOTALL)
 _TONE = re.compile(rf"([{_TONES}])(?:[調音]?(?:{_GAP}+.*)?)$", re.DOTALL)
+# 照時間、五音取名的寫法，與曲名說了是這樣一輪的
+_CYCLES = ("month", "season", "tone")
+_SAYS_CYCLE = re.compile("四季|四時|十二[個箇]?月|五音|五聲")
 # 夾在一套裡、不照編號或季節取名的
 _FIRST = ("序", "序曲", "序奏", "前奏", "引子", "楔子")
 _LAST = ("尾", "尾聲", "尾奏", "終曲", "終章")
+# 名稱這樣寫的曲子有好幾個樂章：底下只寫著編號的資料夾（「1 晨」「一、江樓」）也是樂章
+_SEVERAL = re.compile(r"(?:組曲|套曲|協奏曲|交響曲|奏鳴曲|大合唱)|(?<![a-z])(?:suite|symphony|concerto|sonata)(?![a-z])", re.IGNORECASE)
+# 檔名裡明寫著第幾樂章的
+_WRITTEN = re.compile(rf"{_ONE}{_GAP}*", re.IGNORECASE)
+# 檔名去掉曲名之後的第一段：「1春-二胡」是「1」「春」「二胡」，「I 二胡」是「」「I」「二胡」
+_FIRST_WORD = re.compile(rf"(\d{{1,2}}(?=\D))?{_GAP}*((?:(?!{_GAP}).)+){_GAP}+(.+)", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -93,10 +104,12 @@ class Suite:
         title: 名稱裡寫的曲名；沒有寫時是上一層的
         movements: 每一個，依給的先後
         is_numbered: 寫著第幾樂章；不是時是照季節、月份、五音取名的，也可能只是照時間分的資料夾
+        is_sure: 一定是同一套：明寫著第幾樂章，或曲名說了是一輪（「四季/春」）。「盧亮輝/春」可能是四首
     """
     title: str
     movements: Tuple[MovementName, ...]
     is_numbered: bool = True
+    is_sure: bool = True
 
 
 def suite_of(names: Sequence[str], above: str) -> Optional[Suite]:
@@ -109,23 +122,28 @@ def suite_of(names: Sequence[str], above: str) -> Optional[Suite]:
         names: 資料夾名稱
         above: 上一層的名稱
     """
+    if is_occasion(above) and any(_recognized(name)[0] in ("month", "season") for name in names):
+        return None  # 「2019/3月」是哪個月演的，不是第三樂章
     whole = split_form(above)[0]
     for these in (list(names), [_without_number(name) for name in names]):
         for title in dict.fromkeys(filter(None, (above, whole, _shared_start(these), _before_number(these)))):
             cut = [without_title(name, title) for name in these]
             if cut != these and _are_movements(cut, is_titled=True):
                 return _suite(above if unwrapped(title) == whole else unwrapped(title), cut)
-    return _suite(above, names) if _are_movements(names) else None
+    return _suite(above, names) if _are_movements(names, has_several=bool(_SEVERAL.search(above))) else None
 
 
 def _suite(title: str, names: Sequence[str]) -> Suite:
     """這幾個名稱（已經沒有曲名）的一套"""
-    return Suite(title, tuple(movement_from(name) for name in names), not any(map(is_by_time, names)))
+    found = [_recognized(name) for name in names]
+    times = {kind for kind, _movement in found if kind in _CYCLES}
+    is_sure = not times or bool(_SEVERAL.search(title) or _SAYS_CYCLE.search(_plain(title)))
+    return Suite(title, tuple(movement for _kind, movement in found), not any(map(is_by_time, names)), is_sure)
 
 
 def is_by_time(name: str) -> bool:
     """名稱是季節、月份或五音的：可能是樂章，也可能只是照時間分的資料夾"""
-    return _recognized(name)[0] in ("month", "season", "tone")
+    return _recognized(name)[0] in _CYCLES
 
 
 def is_same_time(words: str, name: str) -> bool:
@@ -164,15 +182,70 @@ def _without_number(name: str) -> str:
     return match[2] if match else name
 
 
-def _are_movements(names: Sequence[str], is_titled: bool = False) -> bool:
-    """suite_of 的內裡，名稱裡已經沒有曲名；is_titled 是原本連著曲名"""
+def _are_movements(names: Sequence[str], is_titled: bool = False, has_several: bool = False) -> bool:
+    """suite_of 的內裡，名稱裡已經沒有曲名
+
+    Args:
+        names: 每一個名稱
+        is_titled: 原本連著曲名
+        has_several: 上一層的曲名說有好幾個樂章：只寫著編號的也算
+    """
     found = [_recognized(name) for name in names if _plain(name) not in (*_FIRST, *_LAST)]
     kinds, places = {kind for kind, _movement in found}, [movement.place for _kind, movement in found]
     if None in places or len(set(places)) < len(places):
         return False
-    if kinds == {"letters"} or is_titled and kinds == {"counted"}:
+    if kinds == {"letters"} or is_titled and kinds == {"counted"} or has_several and kinds <= {"", "counted"}:
         return len(found) > 1 and sorted(places) == list(range(1, len(places) + 1))
-    return bool(kinds) and kinds <= {"numbered", "letters"} or len(kinds) == 1 and len(found) > 1 and kinds <= {"month", "season", "tone"}
+    return bool(kinds) and kinds <= {"numbered", "letters"} or len(kinds) == 1 and len(found) > 1 and kinds <= set(_CYCLES)
+
+
+def places_of(names: Sequence[str]) -> List[Tuple[str, Optional[int]]]:
+    """每個名稱（寫法，第幾個）：寫法是 numbered（第三樂章）、letters（III）、month、season、tone、counted（三）；只寫著編號的（「1 晨」）與
+    認不出來的是空字串"""
+    return [(kind, movement.place) for kind, movement in map(_recognized, names)]
+
+
+@dataclass(frozen=True)
+class InName:
+    """檔名裡寫著的樂章
+
+    Attributes:
+        movement: 哪個樂章
+        rest: 檔名拿掉樂章之後剩下的，猜聲部用
+        is_written: 明寫著第幾樂章；不是時是「四季-1春-二胡」「四季 I 二胡」這種，可能是別的意思
+    """
+    movement: MovementName
+    rest: str
+    is_written: bool
+
+
+def movement_in_name(stem: str, title: str, knows: Knows = is_instrument) -> Optional[InName]:
+    """檔名裡寫著哪個樂章：「四季-第一樂章-二胡」「二胡 第一樂章」「四季-1春-二胡」；沒有時為 None
+
+    Args:
+        stem: 檔名，不含副檔名
+        title: 資料夾寫的曲名
+        knows: 一段字整個是不是一種樂器（core/import_guess.py 的 guess）
+    """
+    plain = unicodedata.normalize("NFC", stem).translate(_SIMPLIFIED)
+    match = _WRITTEN.search(plain)
+    if match:
+        before, after = plain[:match.start()], plain[match.end():]
+        word = re.match(rf"((?:(?!{_GAP}).)+){_GAP}+(.+)", after, re.DOTALL)
+        name = word[1] if word and not names_a_voice(word[1], knows) and names_a_voice(word[2], knows) else ""
+        rest = word[2] if name else after
+        return InName(_numbered(match[1] or match[2], name), f"{before}-{rest}" if before.strip() and rest else before + rest, True)
+    start = _LEADING_NUMBER.match(plain)
+    number, body = (plain[:start.start(2)], start[2]) if start else ("", plain)
+    for whole in dict.fromkeys(filter(None, (title, split_form(title)[0]))):
+        body = without_title(body, whole)
+    match = _FIRST_WORD.fullmatch(body)
+    if match is None or not names_a_voice(match[3], knows) or names_a_voice(match[2], knows):
+        return None
+    kind, movement = _recognized(match[2])
+    if kind not in ("letters", *_CYCLES) or match[1] and int(match[1]) != movement.place:
+        return None
+    return InName(movement, number + match[3], False)
 
 
 def movement_order(movements: Sequence[MovementName]) -> List[int]:

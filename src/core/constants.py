@@ -145,6 +145,8 @@ FILENAME_ILLEGAL_CHARS = '<>:"/\\|?*'
 PDF_EXTENSION = ".pdf"
 # 匯入收的壓縮檔：等於資料夾；裡面的 PDF 解開後最多多大、幾份，超過的不解開
 ARCHIVE_EXTENSION = ".zip"
+# 泠靈打不開的壓縮檔：裡面可能就是譜，要說出來
+OTHER_ARCHIVE_EXTENSIONS = (".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz")
 ARCHIVE_MOST_BYTES = 2 * 1024 ** 3
 ARCHIVE_MOST_FILES = 2000
 # 匯出樂器表的文字檔副檔名

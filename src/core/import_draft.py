@@ -26,7 +26,8 @@ from core.catalog_display import text_key
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_namesakes import Answer, Asks, Choice, Question, Wanted, Way
 from core.constants import CompressionProblem
-from core.import_folders import FolderBatch, FoundFile
+from core.folder_roles import is_occasion, split_version
+from core.import_folders import FolderBatch, FolderGroup, FoundFile
 from core.import_guess import FileGuess, Number, guess, split_form
 from core.instrument_book import InstrumentBook
 from core.movement_guess import MovementName, movement_from
@@ -58,6 +59,7 @@ class ScoreFile:
         folders: 放在這一首的哪一層層子資料夾裡；直接放著的是空的
         origin: 使用者看得到的來源；從壓縮檔解開的跟 path 不同，省略時就是 path
         content: 內容的 MD5，搬舊的譜庫時才算；沒有算、讀不到的是空字串
+        named: 猜的時候當成檔名叫什麼（FoundFile.named）；省略時就是檔名
     """
     path: str
     pages: int
@@ -65,11 +67,17 @@ class ScoreFile:
     folders: Tuple[str, ...] = ()
     origin: str = ""
     content: str = ""
+    named: str = ""
 
     @property
     def key(self) -> str:
         """同一份檔的比對鍵"""
         return exact_path_key(self.origin or self.path)
+
+    @property
+    def guessed_name(self) -> str:
+        """猜曲名與聲部時看的檔名"""
+        return self.named or os.path.basename(self.path)
 
 
 @dataclass(eq=False)
@@ -82,12 +90,14 @@ class DraftFile:
         voice: 聲部名稱，存進譜庫的寫法（core/instrument_book.py 的 full）；看不出來的先拿檔名剩下的字，不會是空的
         certain: voice 是檔名寫的，或人改過的；不是時要請人看一下
         number: 檔名開頭的編號；沒有時為 None
+        is_decided: 是什麼、是哪個聲部，人說過了
     """
     file: ScoreFile
     kind: FileKind
     voice: str
     certain: bool
     number: Optional[Number]
+    is_decided: bool = False
 
     @property
     def name(self) -> str:
@@ -159,7 +169,7 @@ class About:
         """人改了曲名：是別首了，跟哪一首同名要重新選，從資料夾認出來的體裁、選了才填上的作曲家也不算了；人打的留著"""
         if self._own is not None:  # 編曲者那一格跟著選項收起來了
             self.composer, self.arranger = self.composer if self.is_namesake else self._own[0], ""
-        self.title, self.form, self.choice = title, "", Choice()
+        self.title, self.form, self.choice = title, "", Choice(name=self.choice.name)  # 是哪一個版本照樣是它
         self._own = self._signed = None
         self._filled = ""
 
@@ -171,6 +181,7 @@ class ImportDraft:
         about: 是哪一首
         movement: 哪個樂章，照人打的；整首時為空字串
         folder: 資料夾寫的曲名
+        guessed_title: 泠靈猜的曲名，人改過也還是它
     """
 
     def __init__(self, title: str, files: Sequence[DraftFile], folder: str = "", book: Optional[InstrumentBook] = None):
@@ -183,7 +194,7 @@ class ImportDraft:
         """
         self.about = About(title)
         self.movement = ""
-        self.folder = folder
+        self.folder, self.guessed_title = folder, title
         self._files = list(files)
         self._book = book or InstrumentBook()
 
@@ -200,7 +211,7 @@ class ImportDraft:
             book: 譜庫的樂器對照；省略時是內建的
         """
         book = book or InstrumentBook()
-        found = guess([os.path.basename(file.path) for file in files], folder, scores, book.knows)
+        found = guess([file.guessed_name for file in files], folder, scores, book.knows)
         few, voices = sum(not each.is_score for each in found.files) <= _MOST_COMBINED, [each.voice for each in found.files]
         return cls(found.title, [
             DraftFile(file, _kind_of(file, each, few, book), _full(book, each, voices), each.certain, each.number)
@@ -322,12 +333,13 @@ class ImportDraft:
         """改成是總譜、分譜、合併譜或不要；原本另有總譜時，那份改成不要"""
         old = self.score
         if kind is FileKind.SCORE and old is not None and old is not file:
-            old.kind = FileKind.SKIP
-        file.kind = kind
+            old.kind, old.is_decided = FileKind.SKIP, True
+        file.kind, file.is_decided = kind, True
 
     def rename(self, file: DraftFile, voice: str) -> None:
         """改這份分譜是哪個聲部；打的換成全名，編號寫羅馬數字"""
-        file.voice, file.certain = self._book.full(voice, [each.voice for each in self._files if each is not file]), True
+        file.voice = self._book.full(voice, [each.voice for each in self._files if each is not file])
+        file.certain = file.is_decided = True
 
     def follow(self, book: InstrumentBook) -> bool:
         """樂器對照換了（改全名、多一個寫法、換語言）：同一種樂器的才看得出重複；回傳有沒有換"""
@@ -370,7 +382,7 @@ class ImportDraft:
                 known.kind = FileKind.PART if known.kind is FileKind.SKIP else known.kind
             known.file = each.file
         # 連同原本的一起猜：只有一兩份時看不出哪一段是曲名
-        found = guess([file.name for file in (*self._files, *new)], "", knows=self._book.knows).files[len(self._files):]
+        found = guess([file.file.guessed_name for file in (*self._files, *new)], "", knows=self._book.knows).files[len(self._files):]
         few = sum(file.kind in (FileKind.PART, FileKind.COMBINED) for file in (*self._files, *new)) <= _MOST_COMBINED
         voices = [*(file.voice for file in self._files), *(again.voice for again in found)]
         for each, again in zip(new, found):
@@ -426,8 +438,9 @@ class ImportBatch:
         self.drafts, self._movements = list(drafts), {id(draft): movement for draft, movement in zip(drafts, movements)}
         self._own = {id(draft): draft.about for draft in drafts}
         whole, form = split_form(title)
-        self._whole, self.is_suite = About(whole, form=form), False
+        self._whole, self.is_suite = About(whole, form=form, choice=drafts[0].about.choice if drafts else Choice()), False
         self.set_suite(is_suite)
+        self.is_decided = False  # 是不是同一套，人說過了
 
     @classmethod
     def read(
@@ -440,10 +453,15 @@ class ImportBatch:
             look: 看一份有幾頁、打不打得開
             book: 譜庫的樂器對照；省略時是內建的
         """
-        return cls.guessed(batch.title, [
-            (ImportDraft.guessed([look(file) for file in group.files], group.title, group.scores, book), group.movement)
-            for group in batch.groups
-        ], batch.are_movements)
+        def drafted(group: FolderGroup) -> ImportDraft:
+            """一首；資料夾說是哪一個版本的，選「另一個版本」時名稱先填好"""
+            files = [replace(look(file), named=file.named) for file in group.files]
+            draft = ImportDraft.guessed(files, group.title, group.scores, book)
+            is_other = draft.title != group.title  # 曲名是檔名寫的，資料夾說的是哪一場、哪一版
+            version = group.version or (group.title if is_other and is_occasion(group.title) else split_version(group.title)[1] if is_other else "")
+            draft.about.choice = Choice(name=version)
+            return draft
+        return cls.guessed(batch.title, [(drafted(group), group.movement) for group in batch.groups], batch.are_movements)
 
     @classmethod
     def guessed(cls, title: str, drafts: Sequence[Tuple[ImportDraft, MovementName]], are_movements: bool) -> "ImportBatch":
@@ -455,7 +473,11 @@ class ImportBatch:
             are_movements: 從資料夾名稱就看得出是同一套
         """
         titles = {draft.title for draft, _movement in drafts}
-        in_files = len(titles) == 1 and all(draft.title != draft.folder for draft, _movement in drafts)
+        # 「舊版」「2018公演」裡都寫著同一首的，是那一首的好幾個版本
+        in_files = len(titles) == 1 and all(
+            draft.title != draft.folder and movement.text and not is_occasion(draft.folder) and not split_version(draft.folder)[1]
+            for draft, movement in drafts
+        )
         if in_files or len(titles) == 1 and len(drafts) == 1 and not are_movements:
             title, = titles
         return cls(
@@ -495,6 +517,33 @@ class ImportBatch:
             draft.about = self._whole if on else self._own[id(draft)]
             draft.composer = draft.composer or composer
             draft.movement = (draft.movement or folder) if on else "" if draft.movement == folder else draft.movement
+
+    def adopt(self, old: "ImportBatch", drafts: Sequence[ImportDraft], before: Sequence[ImportDraft]) -> List[ImportDraft]:
+        """同一批檔又讀了一次：人改過的（是不是一套、曲名、作曲家、選了什麼、樂章，每一份是什麼）都照舊
+
+        Args:
+            old: 上一次讀的
+            drafts: 這次讀到的每一首
+            before: 上一次讀到的每一首，連同已經不在 old 裡的
+
+        Returns:
+            before 的每一首現在是哪一首；檔都不在了的不在裡面
+        """
+        here = {file.file.key: (draft, file) for draft in drafts for file in draft.files}
+        whole = old._whole, old._own
+        found = []
+        for past in before:
+            draft = next((here[file.file.key][0] for file in past.files if file.file.key in here), None)
+            if draft is None:
+                continue
+            found.append(draft)
+            self._own[id(draft)], draft.about, draft.movement = whole[1][id(past)], past.about, past.movement
+            for file in past.files:
+                now = here.get(file.file.key, (None, None))[1]
+                if now is not None and file.is_decided:
+                    now.kind, now.voice, now.certain, now.is_decided = file.kind, file.voice, file.certain, True
+        self._whole, self.is_suite, self.is_decided = whole[0], old.is_suite, old.is_decided
+        return found
 
     def remove(self, draft: ImportDraft) -> None:
         """不匯入這一首，或它匯入好了"""

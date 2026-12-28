@@ -16,14 +16,15 @@ core/import_draft.py）；怎麼分段在 core/old_library.py。
 import os
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Any, Callable, Dict, List, Tuple, Union
+from typing import Any, Callable, Dict, List, Sequence, Tuple, Union
 
-from core.constants import ARCHIVE_EXTENSION, PDF_EXTENSION
+from core.constants import ARCHIVE_EXTENSION, OTHER_ARCHIVE_EXTENSIONS, PDF_EXTENSION, CompressionProblem
 from core.disk_words import is_full
 from core.import_draft import ImportBatch, ScoreFile
 from core.import_folders import FoundFile, folder_batches, is_by_system
 from core.instrument_book import InstrumentBook
-from core.old_library import OldPiece, Plan, planned
+from core.old_library import OldPiece
+from core.old_plans import Plan, planned
 from core.paths import exact_path_key, name_key
 from services.archives import ArchiveProblem, Archives, UnusableArchive
 from services.file_service import EntryKind, FileService
@@ -43,6 +44,8 @@ class UnreadKind(Enum):
     ENCRYPTED = "encrypted"  # 這三種是壓縮檔
     BROKEN = "broken"
     TOO_BIG = "too_big"
+    NESTED = "nested"        # 壓縮檔裡的壓縮檔
+    OTHER_ARCHIVE = "other_archive"  # 不是 zip 的壓縮檔
 
 
 @dataclass(frozen=True)
@@ -88,6 +91,11 @@ class OldReading:
         self._files, self._archives, self._folder = files, archives, os.path.abspath(folder)
         self._held = archives.hold()
 
+    @property
+    def name(self) -> str:
+        """資料夾叫什麼；整個磁碟時是它的代號"""
+        return os.path.basename(self._folder) or self._folder
+
     def close(self) -> None:
         """不用了：解開的壓縮檔不再留著，下次清（CatalogCore.keep_unpacked）的時候刪掉"""
         self._archives.let_go(self._held)
@@ -120,15 +128,17 @@ class OldReading:
             total: 共幾首
         """
         watch.tell(place, total)
-        content = ""
         try:
             self._archives.unpack_these([file.path])
             content = self._files.md5(file.path)
+            found = replace(probed(file.path), folders=file.folders, origin=file.origin)
         except OSError as error:
             self._check_there()
             if is_full(error):
                 raise  # 壓縮檔解不開不是它的錯，不說成打不開
-        found = replace(probed(file.path), folders=file.folders, origin=file.origin)
+            return ScoreFile(file.path, 0, CompressionProblem.UNREADABLE, file.folders, file.origin)  # 讀不全的不能放
+        finally:
+            self._archives.put_away([file.path])
         return replace(found, content=content) if found.defect is None else found
 
     def _check_there(self) -> None:
@@ -142,8 +152,7 @@ class OldReading:
 
     def _find(self, watch: Watch, tell: Callable[[Unread], Any]) -> Tuple[List[Plan], int]:
         """有哪幾首，不是 PDF 的有幾個；讀不到的一處接著找別處。參數與例外同 read"""
-        top = os.path.basename(self._folder) or self._folder
-        waiting, found, skipped = [(self._folder, (top,))], {}, 0
+        waiting, found, skipped = [(self._folder, (self.name,))], {}, 0
         while waiting:
             watch.tell()
             folder, levels = waiting.pop()
@@ -168,6 +177,8 @@ class OldReading:
                     found[exact_path_key(path)] = FoundFile(path, levels, path)
                 elif key.endswith(ARCHIVE_EXTENSION):
                     skipped += self._look_in(path, levels, found, tell)
+                elif key.endswith(OTHER_ARCHIVE_EXTENSIONS):
+                    tell(Unread(place, UnreadKind.OTHER_ARCHIVE))
                 else:
                     skipped += 1
         files = sorted(found.values(), key=lambda file: name_key(os.path.splitext(os.path.basename(file.path))[0]))
@@ -189,10 +200,18 @@ class OldReading:
         except UnusableArchive as error:
             if error.problem is not ArchiveProblem.EMPTY:
                 tell(Unread(place, UnreadKind(error.problem.value)))
+            self._tell_nested(place, error.nested, tell)
             return 0
         except OSError as error:
             self._check_there()
             tell(Unread(place, UnreadKind.NO_PERMISSION if isinstance(error, PermissionError) else UnreadKind.FAILED))
             return 0
         found.update({exact_path_key(file.origin): replace(file, folders=(*levels, *file.folders)) for file in opened.files})
-        return opened.skipped
+        self._tell_nested(place, opened.nested, tell)
+        return opened.skipped - len(opened.nested)
+
+    @staticmethod
+    def _tell_nested(place: Tuple[str, ...], nested: Sequence[Tuple[str, ...]], tell: Callable[[Unread], Any]) -> None:
+        """壓縮檔裡還有壓縮檔的，一份一份說；參數同 _look_in"""
+        for inside in nested:
+            tell(Unread((*place, *inside), UnreadKind.NESTED))

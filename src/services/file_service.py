@@ -275,16 +275,24 @@ class FileService:
     def write_stream(self, path: str, source: BinaryIO) -> None:
         """把 source 剩下的全部寫進檔案；父目錄不存在時先建立，已有檔案時覆蓋。只用於程式自己的暫存檔
 
+        先寫成暫名，寫完才換上：寫到一半的不會留著，看到檔在就是完整的。
+
         Args:
             path: 檔案路徑
             source: 讀得到內容的
 
         Raises:
-            OSError: 寫不進去；source 讀到一半丟出的例外照樣丟出。都可能留著寫到一半的
+            OSError: 寫不進去；source 讀到一半丟出的例外照樣丟出
         """
         self.create_directory(os.path.dirname(path))
-        with open(path, "wb") as target:
-            shutil.copyfileobj(source, target, _DIGEST_CHUNK_SIZE)
+        temporary = f"{path}{ATOMIC_WRITE_TEMP_SUFFIX}"
+        try:
+            with open(temporary, "wb") as target:
+                shutil.copyfileobj(source, target, _DIGEST_CHUNK_SIZE)
+            self._replace_with_retry(temporary, path)
+        except BaseException:
+            self._remove_quietly(temporary)
+            raise
 
     def append_text(self, path: str, text: str) -> None:
         """在文字檔結尾附加文字；檔案或父目錄不存在時先建立

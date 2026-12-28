@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Callable, Collection, List, Optional, Sequence, Tuple
 
 from core.constants import SCORE_KEYWORDS
+from core.folder_roles import is_a_name
 from core.score_order import is_instrument, names_an_instrument
 from core.voice_names import voice_key
 
@@ -46,14 +47,20 @@ _KINDS = re.compile(r"總譜|全譜|指揮譜|分譜|合併譜|(?<![a-z])(?:full
 _OPENING = "（([【〔「"
 # 整個被一對括號或引號包著
 _WRAPPED = re.compile(r"《([^《》]+)》|「([^「」]+)」|（([^（）]+)）|\(([^()]+)\)|\[([^\[\]]+)\]|【([^【】]+)】|〔([^〔〕]+)〕")
-# 開頭的編號：最多三位（1812 是曲名）；「1st Violin」不是編號；「13-2」是第 13 之 2
+# 開頭的編號：最多三位（1812 是曲名）；「1st Violin」「3月」不是編號；「13-2」是第 13 之 2
 _NUMBER = re.compile(
-    rf"(\d{{1,3}})(?:-(\d{{1,3}})(?!\d))?(?!\d|st\b|nd\b|rd\b|th\b)[)）{re.escape(_SEPARATORS)}]*", re.IGNORECASE,
+    rf"(\d{{1,3}})(?:-(\d{{1,3}})(?!\d))?(?!\d|st\b|nd\b|rd\b|th\b|[年月日](?:$|\d|[{re.escape(_SEPARATORS)}]))[)）{re.escape(_SEPARATORS)}]*",
+    re.IGNORECASE,
 )
+# 資料夾名稱開頭寫國字的編號：「一、江樓」「(二)月上」
+_HAN_NUMBER = re.compile(r"[（(]?[一二三四五六七八九十]{1,3}[)）、.．]\s*(?=\S)")
 # 縮寫裡的點不是分隔：b.di、s.sheng
 _ABBREVIATED = re.compile(r"(?:^|[^a-z])[a-z]{1,2}\.[a-z]", re.IGNORECASE)
 # 說明這份檔有什麼譜的括號：「（總譜＋分譜）」
 _ABOUT_SCORES = re.compile(r"[（(\[【][^（()）\[\]【】]*譜[^（()）\[\]【】]*[）)\]】]")
+
+# 曲名後面說「裡面是全部」的
+_WHOLE = re.compile("全部?|全套|完整|合輯|合集|all", re.IGNORECASE)
 
 Number = Tuple[int, int]
 Knows = Callable[[str], bool]
@@ -118,12 +125,16 @@ def guess(names: Sequence[str], folder: str, scores: Collection[int] = (), knows
         is_voice = names_an_instrument(voice or left_over) or knows(voice or left_over)
         is_set = index != score and bool(_ALL_PARTS.search(whole[index])) and not is_voice
         files.append(FileGuess(index == score, voice or left_over, bool(voice), number or inner, is_set))
-    return Guess(title or _folder_title(folder), tuple(files))
+    of_folder = _folder_title(folder)
+    if title.startswith(of_folder) and _WHOLE.fullmatch(title[len(of_folder):].strip(_SEPARATORS)):
+        title = of_folder  # 「山歌全.pdf」是全部的分譜，不是另一首
+    return Guess(title or of_folder, tuple(files))
 
 
 def folder_title(name: str) -> str:
-    """資料夾名稱拿掉編號與「總譜」「分譜」這些字之後剩下的；只寫著那些字的是空字串：「02 望春風分譜」是望春風，「總譜」是空的"""
-    title = _clean(_split_number(unicodedata.normalize("NFC", name).strip())[0])
+    """資料夾名稱拿掉編號與「總譜」「分譜」這些字之後剩下的；只寫著那些字的是空字串：「02 望春風分譜」是望春風，「一、江樓」是江樓，「總譜」是空的"""
+    name = unicodedata.normalize("NFC", name).strip()
+    title = _clean(_split_number(_HAN_NUMBER.sub("", name, count=1) if _HAN_NUMBER.match(name) else name)[0])
     return title if any(char.isalnum() for char in title) else ""
 
 
@@ -138,6 +149,11 @@ def title_in_name(name: str, knows: Knows = is_instrument) -> str:
     found = guess([name], "", knows=knows)
     file, = found.files
     return found.title if file.certain or file.is_score else ""
+
+
+def names_a_voice(words: str, knows: Knows = is_instrument) -> bool:
+    """看得出是總譜或哪種樂器；knows 同 guess"""
+    return _looks_named(words, knows)
 
 
 def says_which_scores(name: str) -> bool:
@@ -214,8 +230,10 @@ def _title_end_alone(stem: str, knows: Knows) -> int:
 
 
 def _breaks_at(stem: str, end: int) -> bool:
-    """第 end 個字前面斷得開：在分隔符號旁邊、左括號或「總譜」這些字前面，或是整個開頭與結尾"""
-    if end in (0, len(stem)) or stem[end] in _OPENING or _SCORE.match(stem, end) and not stem[end].isascii():
+    """第 end 個字前面斷得開：在分隔符號旁邊、左括號或「總譜」「分譜」這些字前面，或是整個開頭與結尾"""
+    if end in (0, len(stem)) or stem[end] in _OPENING:
+        return True
+    if not stem[end].isascii() and (_SCORE.match(stem, end) or _PARTS.match(stem, end)):
         return True
     return any(
         stem[place] in _SEPARATORS and not (stem[place] == "." and _ABBREVIATED.search(stem[max(0, place - 3):place + 2]))
@@ -236,7 +254,9 @@ def unwrapped(words: str) -> str:
 
 
 def _is_title(words: str, named_after: bool, knows: Knows) -> bool:
-    """看起來是曲名：後面看得出樂器時有字就算，否則要兩個中文字或三個英文字母，而且不是樂器的名稱"""
+    """看起來是曲名：後面看得出樂器時有字就算，否則要兩個中文字或三個英文字母，而且不是樂器的名稱；掃描、系統取的（「scan0001」）不是"""
+    if not is_a_name(words):
+        return False
     letters = sum(3 if ord(char) > 0x2E7F else 1 for char in words if char.isalpha())
     if named_after:
         return letters >= 3

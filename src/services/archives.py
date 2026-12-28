@@ -9,7 +9,8 @@
 還是 GB18030。
 
 還有人在讀的時候（reading）解開的不會被 keep_only 刪掉：取消別首時，正在解開的那一份還沒有人說用得到。搬一整個舊的譜庫時從頭到尾都拿著
-（hold、let_go），而且先只看名稱（look）、讀到那一首才解開（unpack_these）：不必等每一份壓縮檔都解開才看得到第一首。
+（hold、let_go），而且先只看名稱（look）、讀到那一份才解開（unpack_these），看完就刪（put_away），匯入時再解一次：不必等每一份壓縮檔都解開才
+看得到第一首，也不必有兩倍的空間。
 
 使用範例：
     archives = Archives(FileService(), "/home/me/.local/share/…/unpacked")
@@ -30,7 +31,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Collection, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from core.constants import ARCHIVE_MOST_BYTES, ARCHIVE_MOST_FILES, PDF_EXTENSION, RELATIVE_DIR_NAMES, UNPACKED_FOLDER
+from core.constants import (
+    ARCHIVE_EXTENSION, ARCHIVE_MOST_BYTES, ARCHIVE_MOST_FILES, OTHER_ARCHIVE_EXTENSIONS, PDF_EXTENSION, RELATIVE_DIR_NAMES, UNPACKED_FOLDER,
+)
 from core.filename import sanitize_filename
 from core.import_folders import FoundFile, is_by_system
 from core.paths import is_inside, name_key
@@ -68,16 +71,18 @@ class UnusableArchive(Exception):
 
     Attributes:
         problem: 為什麼
+        nested: 同 Unpacked；裡面沒有 PDF 時才有
     """
 
-    def __init__(self, path: str, problem: ArchiveProblem):
+    def __init__(self, path: str, problem: ArchiveProblem, nested: Sequence[Tuple[str, ...]] = ()):
         """
         Args:
             path: 使用者的壓縮檔
             problem: 為什麼
+            nested: 同 Unpacked
         """
         super().__init__(path)
-        self.problem = problem
+        self.problem, self.nested = problem, tuple(nested)
 
 
 @dataclass(frozen=True)
@@ -87,9 +92,15 @@ class Unpacked:
     Attributes:
         files: 每一份 PDF；讀不出來的（壞掉）也在，內容是空的
         skipped: 略過幾個不是 PDF 的；系統自己放的不算
+        nested: 裡面還有哪些壓縮檔，沒有打開：在壓縮檔裡的（資料夾…，檔名）
     """
     files: Tuple[FoundFile, ...]
     skipped: int
+    nested: Tuple[Tuple[str, ...], ...] = ()
+
+
+class NotUnpacked(OSError):
+    """這一份解不開：壞掉，或壓縮檔換過、已經不是看名稱的時候那一份"""
 
 
 class _Damaged(Exception):
@@ -208,7 +219,7 @@ class Archives:
             UnusableArchive, OSError: 同 unpack；內容壞掉的要解開才知道
         """
         with self._opened(path) as archive:
-            scores, skipped = self._scores_in(archive, path)
+            scores, skipped, nested = self._scores_in(archive, path)
             target = self._new_target(folders)
             places = {id(entry): number for number, entry in enumerate(archive.infolist())}
             found = []
@@ -216,16 +227,17 @@ class Archives:
                 file = _found_at(path, target, number, inside)
                 self._waiting[file.path] = path, places[id(entry)], entry.CRC
                 found.append(file)
-        return Unpacked(tuple(found), skipped)
+        return Unpacked(tuple(found), skipped, nested)
 
     def unpack_these(self, paths: Collection[str]) -> None:
-        """把 look 看過的這幾份解開；已經解開的、不是壓縮檔裡的不動。內容壞掉的、壓縮檔已經換過的放一份空的，看起來是打不開
+        """把 look 看過的這幾份解開；已經解開的、不是壓縮檔裡的不動
 
         Args:
             paths: 會解到哪裡（look 給的 path）
 
         Raises:
-            OSError: 讀不到壓縮檔，或這台電腦寫不下
+            NotUnpacked: 有一份解不開
+            OSError: 讀不到壓縮檔，或這台電腦寫不下；不會留著解到一半的
         """
         wanted: Dict[str, List[str]] = {}
         for path in paths:
@@ -237,11 +249,21 @@ class Archives:
                     entries = archive.infolist()
                     for place in places:
                         _source, number, checksum = self._waiting[place]
-                        entry = entries[number] if number < len(entries) else None
-                        self._put(archive, entry if entry is not None and entry.CRC == checksum else None, place)
-            except UnusableArchive:
-                for place in places:
-                    self._files.write_bytes(place, b"")
+                        if number >= len(entries) or entries[number].CRC != checksum:
+                            raise NotUnpacked(source)
+                        self._files.write_stream(place, _Content(archive, entries[number]))
+            except (_Damaged, UnusableArchive) as error:
+                raise NotUnpacked(source) from error
+
+    def put_away(self, paths: Collection[str]) -> None:
+        """看完、抄完了：unpack_these 解開的刪掉，要用時再解一次。unpack 解開的留著
+
+        Args:
+            paths: 會解到哪裡
+        """
+        for path in paths:
+            if path in self._waiting:
+                self._files.discard_directory(os.path.dirname(path))
 
     def _new_target(self, folders: Optional[List[str]]) -> str:
         """這一份壓縮檔解到哪個資料夾；還沒建"""
@@ -263,15 +285,13 @@ class Archives:
         except _DAMAGED as error:
             raise UnusableArchive(path, ArchiveProblem.BROKEN) from error
 
-    def _put(self, archive: zipfile.ZipFile, entry: Optional[zipfile.ZipInfo], place: str) -> bool:
+    def _put(self, archive: zipfile.ZipFile, entry: zipfile.ZipInfo, place: str) -> bool:
         """解開一份；內容壞掉的放一份空的，照樣列出來、寫打不開，不無聲少一份
 
         Returns:
             內容是好的
         """
         try:
-            if entry is None:
-                raise _Damaged
             self._files.write_stream(place, _Content(archive, entry))
         except _Damaged:
             self._files.write_bytes(place, b"")
@@ -292,8 +312,10 @@ class Archives:
             if os.path.basename(folder) not in being_read and not any(is_inside(path, folder) for path in paths):
                 self._files.discard_directory(folder)
 
-    def _scores_in(self, archive: zipfile.ZipFile, path: str) -> Tuple[List[Tuple[zipfile.ZipInfo, Tuple[str, ...]]], int]:
-        """裡面的每一份 PDF 與它的（資料夾…，檔名），略過幾個不是 PDF 的；只看名稱與大小
+    def _scores_in(
+        self, archive: zipfile.ZipFile, path: str,
+    ) -> Tuple[List[Tuple[zipfile.ZipInfo, Tuple[str, ...]]], int, Tuple[Tuple[str, ...], ...]]:
+        """裡面的每一份 PDF 與它的（資料夾…，檔名），略過幾個不是 PDF 的，與裡面的壓縮檔；只看名稱與大小
 
         Raises:
             UnusableArchive: 有密碼、裡面沒有 PDF，或太大
@@ -303,17 +325,18 @@ class Archives:
             if not entry.is_dir() and inside and not is_by_system(inside)
         ]
         scores = [(entry, inside) for entry, inside in entries if name_key(inside[-1]).endswith(PDF_EXTENSION) and not _is_link(entry)]
+        nested = tuple(inside for _entry, inside in entries if name_key(inside[-1]).endswith((ARCHIVE_EXTENSION, *OTHER_ARCHIVE_EXTENSIONS)))
         if not scores:
-            raise UnusableArchive(path, ArchiveProblem.EMPTY)
+            raise UnusableArchive(path, ArchiveProblem.EMPTY, nested)
         if any(entry.flag_bits & _IS_ENCRYPTED for entry, _inside in scores):
             raise UnusableArchive(path, ArchiveProblem.ENCRYPTED)
         if len(scores) > self._most_files or sum(entry.file_size for entry, _inside in scores) > self._most_bytes:
             raise UnusableArchive(path, ArchiveProblem.TOO_BIG)
-        return scores, len(entries) - len(scores)
+        return scores, len(entries) - len(scores), nested
 
     def _unpack(self, archive: zipfile.ZipFile, path: str, target: str, watch: Watch) -> Unpacked:
         """unpack 的內裡：看完每一份的名稱與大小，才開始解"""
-        scores, skipped = self._scores_in(archive, path)
+        scores, skipped, nested = self._scores_in(archive, path)
         found, is_any_good = [], False
         for number, (entry, inside) in enumerate(scores, start=1):
             watch.tell(number, len(scores), is_unpacking=True)
@@ -321,7 +344,7 @@ class Archives:
             is_any_good |= self._put(archive, entry, found[-1].path)
         if not is_any_good:
             raise UnusableArchive(path, ArchiveProblem.BROKEN)
-        return Unpacked(tuple(found), skipped)
+        return Unpacked(tuple(found), skipped, nested)
 
 
 def _found_at(path: str, target: str, number: int, inside: Tuple[str, ...]) -> FoundFile:

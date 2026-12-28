@@ -2,11 +2,13 @@
 """
 搬舊的譜庫進來：讀一整個資料夾、分成三段、一次匯入幾十首；只在譜庫核心這一層，畫面在 tests/test_old_library_window.py
 """
+import errno
 import os
 import shutil
 import sys
 import unittest
 import zipfile
+from dataclasses import replace
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
@@ -17,7 +19,9 @@ from core.constants import LOCALE_EN
 from core.import_draft import FileKind
 from core.instrument_edits import InstrumentField
 from core.old_library import OldLibrary, OldPiece, Reason, Section
+from services.archives import NotUnpacked
 from services.file_service import FileService
+from services.import_actions import FileChanged
 from services.old_library import FolderGone, Found, OldReading, Unread, UnreadKind
 from services.watch import Stopped, Watch
 from tests.catalog_core_case import CoreTestCase, score_folder
@@ -79,6 +83,7 @@ class OldCase(CoreTestCase):
         return core.import_each(
             [suite for each in chosen for suite in each.suites],
             passed=[content for each in chosen for content in each.piece.left_out],
+            seen={path: content for each in chosen for path, content in each.piece.seen.items()},
         )
 
     def titles(self, core=None) -> list:
@@ -168,18 +173,20 @@ class TestSections(OldCase):
         self.core.import_piece(PieceImport("雅樂", "", "", (VoiceImport("石磬", ""),)))
         self.assertEqual({reason for _title, _section, reason in self.listed(library)}, {None})
 
-    def test_a_file_that_does_not_open_and_is_not_wanted(self):
-        """看不出是哪個聲部又打不開的先當成不要，也要讓人看到；看過之後，說不要的就不再擋"""
+    def test_a_file_that_does_not_open_stays_until_someone_says_no(self):
+        """打不開的一直要看，單獨看過什麼都沒改也是；人說不要的那幾份才不再擋"""
         folder = self.old("破浪/梆笛.pdf", "破浪/二胡.pdf")
         for name in ("01.pdf", "琵琶.pdf"):
             with open(os.path.join(folder, "破浪", name), "wb") as f:
                 f.write(b"broken")
         library = self.read(folder)
-        self.assertEqual(self.only(library).count, 2)
         piece, = library.pieces
-        piece.is_seen = True
-        self.assertEqual(self.only(library).count, 1)
-        next(file for file in piece.files if file.voice == "琵琶").kind = FileKind.SKIP
+        draft, = piece.batch.drafts
+        self.assertEqual(self.only(library).count, 2)
+        piece.gather(self.core.known)  # 單獨看過，回到清單
+        self.assertEqual((self.only(library).reason, self.only(library).count), (Reason.BROKEN, 2), "先當成不要的那一份也算")
+        for file in [file for file in draft.files if file.file.defect]:
+            draft.set_kind(file, FileKind.SKIP)
         self.assertEqual(self.only(library).section, READY)
 
     def test_mixed_versions_and_titles_are_looked_at(self):
@@ -237,15 +244,56 @@ class TestSections(OldCase):
         self.core.set_voice_language(LOCALE_EN)
         self.assertEqual([each.name for each in self.verdicts(library)], ["Erhu I", "Soprano Suona"])
 
+    def test_the_same_content_for_two_voices_is_kept(self):
+        """兩部看同一份譜：內容一樣、聲部不同的都留著，不管怎麼寫；只有同一個聲部的才算又放了一次"""
+        folder = self.old("月夜/總譜.pdf", "月夜/原本.pdf")
+        place = os.path.join(folder, "月夜")
+        names = ("二胡（一）", "二胡（二）", "高胡(I)", "高胡(II)", "笛(梆笛)", "笛(曲笛)", "揚琴", "揚琴 (1)", "揚琴（新）", "中胡 (1)", "中胡 (2)")
+        for name in names:
+            shutil.copy(os.path.join(place, "原本.pdf"), os.path.join(place, f"{name}.pdf"))
+        os.remove(os.path.join(place, "原本.pdf"))
+        placed, = self.core.import_each(self.only(self.read(folder)).suites)
+        kept = {voice.name for voice in self.core.view.piece(placed.piece_id).voices}
+        self.assertEqual(kept, {"二胡 I", "二胡 II", "高胡 I", "高胡 II", "梆笛", "曲笛", "揚琴", "中胡 I", "中胡 II"})
+
+    def test_a_title_like_another_folder_is_a_hint(self):
+        """資料夾裡曲名差一點的另一首：提示，照樣先勾好"""
+        found = {each.piece.title: (each.section, each.near) for each in self.verdicts(self.read(self.old(
+            "春天/梆笛.pdf", "春天的故事/梆笛.pdf", "月夜/二胡.pdf")))}
+        self.assertEqual(found, {"春天": (READY, "春天的故事"), "春天的故事": (READY, "春天"), "月夜": (READY, "")})
+
+    def test_a_version_of_one_in_the_catalog(self):
+        """譜庫有「望春風」，資料夾是「望春風(修訂)」：不先勾成另一首，要人看；改成同名就問是哪一種，版本的名稱先填好"""
+        self.import_into(self.core, self.folder("望春風", "二胡.pdf"))
+        library = self.read(self.old("望春風(修訂)/梆笛.pdf"))
+        found = self.only(library)
+        self.assertEqual((found.section, found.reason, found.name), (LOOK, Reason.NEAR, "望春風"))
+
+    def test_two_versions_go_in_as_two_editions(self):
+        """「望春風/舊版」與「望春風/新版」：一首一首看，第二首選「另一個版本」時兩個版本叫什麼都填好了"""
+        library = self.read(self.old("望春風/舊版/二胡.pdf", "望春風/新版/二胡.pdf"))
+        self.assertEqual([each[1:] for each in self.listed(library)], [(LOOK, Reason.EDITIONS)] * 2)
+        first, second = sorted(library.pieces, key=lambda piece: piece.plan.version, reverse=True)
+        self.assertEqual((first.title, first.plan.version), ("望春風", "舊版"))
+        self.core.import_pieces([first.batch.chosen()])
+        library.name_editions(second, self.core.known)
+        about = second.batch.drafts[0].about
+        about.pick(replace(about.choice, piece_id=self.core.view.pieces[0].id, way=Way.EDITION))
+        answer = self.core.view.question(second.wanted, about.choice).answer
+        self.assertEqual((answer.way, answer.name, answer.old_name), (Way.EDITION, "新版", "舊版"))
+        self.core.import_pieces([second.batch.chosen(answer)])
+        piece, = self.core.view.pieces
+        self.assertEqual([edition.name for edition in self.core.view.piece(piece.id).all_editions], ["舊版", "新版"])
+
     def test_loose_scores_beside_other_pieces_are_looked_at(self):
-        """直接放在最上面、跟很多資料夾在一起的那幾份，多半不是同一首；別首照樣勾好。放在一首裡面的「舊版」也要看"""
+        """直接放在最上面、跟很多資料夾在一起的那幾份，多半不是同一首；別首照樣勾好。放在一首裡面的「參考」也要看"""
         library = self.read(self.old(
-            "梆笛.pdf", "二胡.pdf", "望春風/梆笛.pdf", "望春風/舊版/梆笛.pdf", "月夜/二胡.pdf", "山歌/二胡.pdf",
+            "梆笛.pdf", "二胡.pdf", "漁歌/梆笛.pdf", "漁歌/參考/梆笛.pdf", "月夜/二胡.pdf", "山歌/二胡.pdf",
         ))
         found = {each.piece.title: (each.section, each.reason, each.name) for each in self.verdicts(library)}
         self.assertEqual(found["舊譜庫"][:2], (LOOK, Reason.ROUND))
-        self.assertEqual(found["望春風"], (LOOK, Reason.ROUND, "舊版"))
-        self.assertEqual(found["舊版"], (LOOK, Reason.INSIDE, "望春風"))
+        self.assertEqual(found["漁歌"], (LOOK, Reason.ROUND, "參考"))
+        self.assertEqual(found["參考"], (LOOK, Reason.INSIDE, "漁歌"))
         self.assertEqual(found["月夜"][0], READY)
 
     def test_a_similar_title_is_only_a_hint(self):
@@ -353,11 +401,11 @@ class TestTakingWhatItCan(OldCase):
     """一首放不進去不擋其他的"""
 
     def test_one_that_cannot_be_read_does_not_stop_the_others(self):
-        """讀完之後檔不見了的那一首沒有放，其他的放好、算一步；沒有留下抄到一半的"""
-        folder = self.old("月夜/二胡.pdf", "山歌/二胡.pdf", "山歌/梆笛.pdf", "漁歌/二胡.pdf")
+        """讀完之後檔不見了的那一首沒有放，其他的放好、算一步；那一首抄好的前幾份也不留"""
+        folder = self.old("月夜/二胡.pdf", "山歌/梆笛.pdf", "山歌/二胡.pdf", "漁歌/二胡.pdf")
         library = self.read(folder)
         titles = [each.piece.title for each in self.verdicts(library)]
-        os.remove(os.path.join(folder, "山歌", "梆笛.pdf"))
+        os.remove(os.path.join(folder, "山歌", "二胡.pdf"))  # 照樂器表的先後抄，前面的「梆笛」已經抄好了
         found = dict(zip(titles, self.take(library)))
         self.assertIsInstance(found["山歌"], OSError)
         self.assertEqual(self.titles(), ["月夜", "漁歌"])
@@ -366,6 +414,36 @@ class TestTakingWhatItCan(OldCase):
         self.assertEqual(len(kept), 2)
         self.core.undo()
         self.assertEqual(self.titles(), [])
+
+    def test_read_again_keeps_what_was_changed(self):
+        """同一個資料夾再讀一次：拿掉的勾、改過的曲名與聲部、說過不要的都照舊；新的檔照樣讀進來"""
+        folder = self.old(
+            "月夜/二胡.pdf", "漁歌/二胡.pdf", "破浪/二胡.pdf", "破浪/0312.pdf", "湖畔組曲/第一樂章/梆笛.pdf", "湖畔組曲/第二樂章/梆笛.pdf",
+        )
+        library = self.read(folder)
+        pieces = {piece.title: piece for piece in library.pieces}
+        library.check(pieces["漁歌"].key, False)
+        draft, = pieces["破浪"].batch.drafts
+        draft.title, draft.composer = "乘風破浪", "某人"
+        draft.rename(next(file for file in draft.files if file.voice == "0312"), "高胡")
+        suite = pieces["湖畔組曲"]
+        suite.put_aside(suite.drafts[1:])
+        suite.batch.drafts[0].movement = "第一樂章 晨"
+        numbered_pdf(os.path.join(folder, "月夜", "梆笛.pdf"), "more")
+        again = OldLibrary(before=library)
+        reading = self.core.read_old(folder)
+        reading.read(Watch(), lambda step: again.plan(step.plans) if isinstance(step, Found) else again.add(step))
+        reading.close()
+        for piece in again.pieces:
+            piece.gather(self.core.known)
+        found = {each.piece.title: each for each in self.verdicts(again)}
+        self.assertEqual({title: (each.section, again.is_checked(each.piece.key)) for title, each in found.items()}, {
+            "月夜": (READY, True), "漁歌": (READY, False), "乘風破浪": (READY, True), "湖畔組曲": (READY, True),
+        })
+        draft, = found["乘風破浪"].piece.batch.drafts
+        self.assertEqual((draft.composer, [file.voice for file in draft.parts]), ("某人", ["高胡", "二胡"]))
+        self.assertEqual([each.movement for each in found["湖畔組曲"].piece.batch.drafts], ["第一樂章 晨"])
+        self.assertEqual(len(found["月夜"].piece.files), 2)
 
     def test_one_the_catalog_got_meanwhile_does_not_stop_the_others(self):
         """按下匯入的時候譜庫剛好多了同名的一首：那一首沒有放，也沒有改到它"""
@@ -428,41 +506,163 @@ class TestMessyFolders(OldCase):
         self.assertEqual(seen(), before)
         self.assertEqual(self.skipped, 1)
 
+    def zipped(self, folder: str, name: str, *files: str) -> str:
+        """舊的譜庫裡的一份壓縮檔，每一份內容都不同；回傳它在哪裡"""
+        path = os.path.join(folder, name)
+        with zipfile.ZipFile(path, "w") as archive:
+            for file in files:
+                source = numbered_pdf(os.path.join(self.outside, "壓縮用.pdf"), f"{len(name)}{abs(hash((name, file)))}", 3)
+                archive.write(source, file)
+        return path
+
+    def unpacked(self, core=None) -> list:
+        """現在解開著哪些檔"""
+        return [name for _place, _in, names in os.walk((core or self.core)._archives._folder) for name in names]
+
     def test_archives_are_folders_and_open_one_by_one(self):
-        """壓縮檔等於資料夾：讀到那一首才解開；壞掉的一份寫打不開，用不了的壓縮檔記下來，其他的照讀"""
+        """壓縮檔等於資料夾：讀到那一首才解開，看完就刪，匯入時再解；用不了的壓縮檔記下來，其他的照讀"""
+        class Counting(FileService):
+            """數解開了幾份"""
+            count = 0
+
+            def write_stream(self, path, source):
+                """解開一份"""
+                self.count += 1
+                super().write_stream(path, source)
+        files = Counting()
+        core = self.open(files)
         folder = self.old("月夜/二胡.pdf")
-        source = os.path.join(folder, "月夜", "二胡.pdf")
-        others = {name: numbered_pdf(os.path.join(self.outside, f"{name}.pdf"), name) for name in ("a", "b")}
-        for name, path in (("山歌", others["a"]), ("漁歌", others["b"])):
-            with zipfile.ZipFile(os.path.join(folder, f"{name}.zip"), "w") as archive:
-                archive.write(path, f"{name}/二胡.pdf")
+        self.zipped(folder, "山歌.zip", "山歌/二胡.pdf")
+        self.zipped(folder, "漁歌.zip", "漁歌/二胡.pdf")
         with open(os.path.join(folder, "壞掉的.zip"), "wb") as f:
             f.write(b"PK\x03\x04 not really")
-        unpacked = []
-        library = OldLibrary()
-        reading = self.core.read_old(folder)
+        opened, library = [], OldLibrary()
+        reading = core.read_old(folder)
 
         def take(step):
-            """每收到一首，看解開了幾份"""
+            """每收到一首，看解開過幾份、還留著幾份"""
             if isinstance(step, OldPiece):
                 library.add(step)
-                unpacked.append(sum(name.endswith(".pdf") for _place, _in, names in os.walk(self.core._archives._folder) for name in names))
+                opened.append((files.count, len(self.unpacked(core))))
             elif isinstance(step, Found):
                 library.plan(step.plans)
             else:
                 self.unread = [step]
         reading.read(Watch(), take)
-        self.assertEqual(unpacked[-1], 2)
-        self.assertLess(unpacked[0], 2)
+        self.assertEqual(opened, [(1, 0), (1, 0), (2, 0)])
         self.assertEqual([(each.place, each.kind) for each in self.unread], [(("舊譜庫", "壞掉的.zip"), UnreadKind.BROKEN)])
-        self.core.keep_unpacked([])  # 取消別首的時候，還拿著的不能刪
-        self.assertTrue(all(isinstance(each, Placed) for each in self.take(library)))
-        self.core.undo()
         reading.close()
-        self.core.keep_unpacked([])
-        self.assertTrue(all(isinstance(each, Placed) for each in self.take(library)))  # 刪掉了也會再解開
-        self.assertEqual(self.titles(), ["山歌", "月夜", "漁歌"])
-        self.assertTrue(os.path.exists(source))
+        core.keep_unpacked([])
+        self.assertTrue(all(isinstance(each, Placed) for each in self.take(library, core)))
+        self.assertEqual((self.titles(core), self.unpacked(core)), (["山歌", "月夜", "漁歌"], []))
+
+    def test_reading_an_archive_fails_halfway(self):
+        """解開到一半讀取出錯（隨身碟閃一下）：那一份當成打不開、不先勾好，也不留著解到一半的；再讀一次就好了"""
+        class Flaky(FileService):
+            """解開時寫了一點就讀不到"""
+            is_bad = True
+
+            def write_stream(self, path, source):
+                """丟一次 EIO"""
+                class Half:
+                    """讀得到前面一點"""
+                    reads = 0
+
+                    def read(self, size=-1):
+                        """第二次讀不到"""
+                        self.reads += 1
+                        if self.reads > 1:
+                            raise OSError(errno.EIO, "Input/output error")
+                        return source.read(1000)
+                super().write_stream(path, Half() if self.is_bad else source)
+        files = Flaky()
+        core = self.open(files)
+        folder = self.old("月夜/二胡.pdf")
+        self.zipped(folder, "山歌.zip", "山歌/二胡.pdf")
+        library = self.read(folder, core)
+        self.assertIn(("山歌", LOOK, Reason.BROKEN), self.listed(library, core))
+        self.assertEqual(self.unpacked(core), [])
+        files.is_bad = False
+        self.assertIn(("山歌", READY, None), self.listed(self.read(folder, core), core))
+        with self.assertRaises(OSError):  # 平常匯入壓縮檔也是：讀不全就是讀不到
+            files.is_bad = True
+            core.read_batches([os.path.join(folder, "山歌.zip")])
+        self.assertEqual(self.unpacked(core), [])
+
+    def test_a_file_that_cannot_be_read_whole_is_not_taken_as_good(self):
+        """算內容的時候讀不到、之後又打得開：不能當成好的"""
+        class Flaky(FileService):
+            """算內容時讀不到"""
+            def md5(self, path):
+                """丟 EIO"""
+                raise OSError(errno.EIO, "Input/output error")
+        core = self.open(Flaky())
+        self.assertEqual(self.listed(self.read(self.old("月夜/二胡.pdf"), core), core), [("月夜", LOOK, Reason.BROKEN)])
+
+    def test_the_archive_or_the_file_was_changed_after_reading(self):
+        """讀完之後壓縮檔換過、檔案改過：不是看到的那一份，不放進去，說是哪一首；其他的照樣放"""
+        folder = self.old("月夜/二胡.pdf", "漁歌/二胡.pdf")
+        self.zipped(folder, "山歌.zip", "山歌/二胡.pdf")
+        library = self.read(folder)
+        titles = [each.piece.title for each in self.verdicts(library)]
+        self.zipped(folder, "山歌.zip", "山歌/另一份.pdf")
+        numbered_pdf(os.path.join(folder, "漁歌", "二胡.pdf"), "changed")
+        found = dict(zip(titles, self.take(library)))
+        self.assertIsInstance(found["山歌"], NotUnpacked)
+        self.assertIsInstance(found["漁歌"], FileChanged)
+        self.assertEqual(self.titles(), ["月夜"])
+        kept = [name for _place, _inside, names in os.walk(self.catalog) for name in names if name.endswith(".pdf")]
+        self.assertEqual(len(kept), 1)
+
+    def test_a_small_disk_still_gets_everything_in(self):
+        """都是壓縮檔、磁碟只比譜多一點：讀得完也放得進去；放到一半滿了，前面的照樣放好，下次接著放"""
+        class Small(FileService):
+            """只放得下幾份的磁碟"""
+            room, places = 0, ()
+
+            def check(self):
+                """再放一份還放得下嗎"""
+                there = [name for place in self.places for _p, _i, names in os.walk(place) for name in names if name.endswith(".pdf")]
+                if len(there) >= self.room:
+                    raise OSError(errno.ENOSPC, "No space left on device")
+
+            def write_stream(self, path, source):
+                """解開一份"""
+                self.check()
+                super().write_stream(path, source)
+
+            def copy_counting_md5(self, source, target):
+                """抄進一份"""
+                self.check()
+                return super().copy_counting_md5(source, target)
+        files = Small()
+        core = self.open(files)
+        files.places, files.room = (self.catalog, core._archives._folder), 5
+        folder = self.old()
+        for number in range(6):
+            self.zipped(folder, f"曲目{'甲乙丙丁戊己'[number]}.zip", "二胡.pdf")
+        library = self.read(folder, core)
+        found = self.take(library, core)
+        self.assertEqual([type(each) for each in found], [Placed] * 4 + [OSError] * 2)
+        files.room = 8
+        for piece in library.pieces:
+            piece.failure = None
+        self.take(library, core)
+        self.assertEqual(len(core.view.pieces), 6)
+
+    def test_archives_inside_archives_and_other_kinds_are_told(self):
+        """壓縮檔裡只有壓縮檔、不是 zip 的：裡面可能就是譜，寫在沒有讀的，不算在略過幾個裡"""
+        folder = self.old("月夜/二胡.pdf", "月夜/說明.txt", "漁歌.rar", "山歌/山歌.7z")
+        inner = self.zipped(self.outside, "望春風.zip", "望春風/二胡.pdf")
+        with zipfile.ZipFile(os.path.join(folder, "2018公演.zip"), "w") as archive:
+            archive.write(inner, "公演/望春風.zip")
+        library = self.read(folder)
+        self.assertEqual(self.listed(library), [("月夜", READY, None)])
+        self.assertEqual(sorted(self.unread, key=lambda each: each[1].value), [
+            (("舊譜庫", "2018公演.zip", "公演", "望春風.zip"), UnreadKind.NESTED),
+            (("舊譜庫", "漁歌.rar"), UnreadKind.OTHER_ARCHIVE), (("舊譜庫", "山歌", "山歌.7z"), UnreadKind.OTHER_ARCHIVE),
+        ])
+        self.assertEqual(self.skipped, 1)
 
     def test_links_do_not_go_round_and_very_deep_folders_stop(self):
         """連到上層的連結不跟著進去，很深的停在一層；都記下來"""

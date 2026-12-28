@@ -14,6 +14,7 @@
     core.create_piece("彝族舞曲", "王惠然")                              # 還沒有譜的
 """
 from dataclasses import replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Collection, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from core.catalog_edits import SheetEdits
@@ -34,6 +35,10 @@ from services.watch import Watch
 
 if TYPE_CHECKING:
     from services.catalog_core import CatalogCore
+
+
+class FileChanged(OSError):
+    """讀過之後檔案換過了，不是人看到的那一份"""
 
 
 class ImportActions:
@@ -83,6 +88,7 @@ class ImportActions:
 
     def import_pieces(
         self: "CatalogCore", suites: Sequence[Sequence[PieceImport]], watch: Watch = Watch(), passed: Collection[str] = (),
+        seen: Mapping[str, str] = MappingProxyType({}),
     ) -> Tuple[Placed, ...]:
         """把好幾首連同譜放進譜庫，算一步；使用者的檔只讀
 
@@ -93,6 +99,7 @@ class ImportActions:
             suites: 每一首要放什麼；同一套的樂章在同一個裡面
             watch: 抄到第幾份，人要不要停；停的時候一首都沒放
             passed: 搬舊的譜庫時，人說不要的檔的內容（OldPiece.left_out）
+            seen: 讀的時候每個檔的內容（檔的位置 → MD5），之後換過的不放；沒有寫的不核對
 
         Returns:
             各放到哪裡了
@@ -101,27 +108,29 @@ class ImportActions:
             PieceExists: 譜庫已經有同名的一首，還沒問，或問過之後譜庫又變了
             NotThere: 選的那一首、那個版本已經不在
             CatalogReadOnly: 這次不能改譜庫
-            OSError: 有檔讀不到，或寫不進這台電腦
+            OSError: 有檔讀不到、換過了（FileChanged），或寫不進這台電腦
             Stopped: 人說要停
         """
-        return self._import(suites, watch, passed, takes_what_it_can=False)
+        return self._import(suites, watch, passed, seen, takes_what_it_can=False)
 
     def import_each(
         self: "CatalogCore", suites: Sequence[Sequence[PieceImport]], watch: Watch = Watch(), passed: Collection[str] = (),
+        seen: Mapping[str, str] = MappingProxyType({}),
     ) -> Tuple[Union[Placed, Exception], ...]:
-        """同 import_pieces，但一首放不進去不擋其他的；放得進去的算一步
+        """同 import_pieces，但一首放不進去不擋其他的；放得進去的算一步。磁碟放不下了，前面抄好的照樣放
 
         Returns:
-            各放到哪裡了；沒有放的是為什麼：讀不到（OSError）、選好之後譜庫又變了（PieceExists、NotThere）
+            各放到哪裡了；沒有放的是為什麼：讀不到、換過了、放不下（OSError），選好之後譜庫又變了（PieceExists、NotThere）
 
         Raises:
             CatalogReadOnly, Stopped: 同 import_pieces
             OSError: 寫不進這台電腦，一首都沒放
         """
-        return self._import(suites, watch, passed, takes_what_it_can=True)
+        return self._import(suites, watch, passed, seen, takes_what_it_can=True)
 
     def _import(
-        self: "CatalogCore", suites: Sequence[Sequence[PieceImport]], watch: Watch, passed: Collection[str], takes_what_it_can: bool,
+        self: "CatalogCore", suites: Sequence[Sequence[PieceImport]], watch: Watch, passed: Collection[str], seen: Mapping[str, str],
+        takes_what_it_can: bool,
     ) -> Tuple[Union[Placed, Exception], ...]:
         """import_pieces 與 import_each 的內裡；takes_what_it_can 是放不進去的跳過"""
         self._check_writable()
@@ -136,11 +145,17 @@ class ImportActions:
             """把一首的每一份抄進來"""
             for path in paths:
                 watch.tell(places[path], len(places))
-                if path not in contents:
-                    self._archives.unpack_these([path])
+                if path in contents:
+                    continue
+                self._archives.unpack_these([path])
+                try:
                     contents[path], is_new = self._store.keep(path)
-                    if is_new:
-                        new.append(contents[path])
+                finally:
+                    self._archives.put_away([path])
+                if is_new:
+                    new.append(contents[path])
+                if contents[path] != seen.get(path, contents[path]):
+                    raise FileChanged(path)
 
         def place(edits: SheetEdits) -> Tuple[Union[Placed, Exception], ...]:
             """放進每一首；丟出例外的那一首什麼都還沒改（place_import）"""
@@ -162,12 +177,17 @@ class ImportActions:
             try:
                 self._store.begin_import(Importing(titles))
                 for number, paths in enumerate(wanted):
+                    before = len(new)
                     try:
                         keep(paths)
                     except OSError as error:
-                        if not takes_what_it_can or is_full(error):
+                        if not takes_what_it_can or is_full(error) and len(failed) == number:  # 一首都放不下
                             raise
                         failed[number] = error
+                        if is_full(error):  # 放不下的那一首讓出來，前面的才寫得進譜庫
+                            self._discard_unused(new[before:])
+                            failed.update({later: error for later in range(number, len(suites))})
+                            break
                 self._store.begin_import(Importing(titles, tuple(contents.values())))
                 found = self._change(place, spot, lambda state: replace(state, passed=state.passed | frozenset(passed)))
             except Exception:
