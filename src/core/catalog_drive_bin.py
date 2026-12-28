@@ -230,11 +230,21 @@ def with_thrown_away(state: CatalogState, task: BinTask, at: str) -> CatalogStat
     return replace(state, drive_bin={**state.drive_bin, task.key: at})
 
 
-def with_seen(state: CatalogState, task: BinTask) -> CatalogState:
-    """看過了，已經不在垃圾桶裡：不必再記著；看的時候人又刪掉了的，還要丟"""
-    if task.key not in state.drive_bin or task.key not in _used(state):
+def with_seen(state: CatalogState, task: BinTask, inside: Collection[str] = ()) -> CatalogState:
+    """看過了，已經不在垃圾桶裡：不必再記著；看的時候人又刪掉了的，還要丟
+
+    Args:
+        state: 現在的內容
+        task: 看的是哪一個
+        inside: 是資料夾時，現在在裡面的資料夾。以前算丟好了的，可能是跟著它進垃圾桶的，也跟著它回來了：沒有人登記的再看一次
+    """
+    used = _used(state)
+    if task.key not in state.drive_bin or task.key not in used:
         return state
-    return replace(state, drive_bin={key: at for key, at in state.drive_bin.items() if key != task.key})
+    again = {FOLDER + folder_id for folder_id in inside} - used
+    return replace(state, drive_bin={
+        key: "" if key in again else at for key, at in state.drive_bin.items() if key != task.key
+    })
 
 
 def with_lost_file(state: CatalogState, task: BinTask, is_here: bool) -> CatalogState:

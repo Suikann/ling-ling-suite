@@ -1312,6 +1312,31 @@ class TestInTheBin(RenamesTestCase):
         self.assertEqual({tuple(path.split("/")[:2]) for path in self.names()}, {("樂譜", "四季")})
         self.assert_in_place()
 
+    def test_an_older_row_put_back_does_not_leave_the_folder_of_a_movement(self):
+        """整首刪掉時，樂章的子資料夾有的是跟著版本的進垃圾桶的。別台放回來的是還沒有譜、也沒有那個樂章時的那幾列：版本的資料夾拿回來，它也
+        跟著回來，沒有人用了要再丟"""
+        for number in range(1, 7):  # 哪一個資料夾先丟不一定
+            with self.subTest(number=number):
+                self.doCleanups()
+                self.setUp()
+                older = [
+                    (sheet, line) for sheet, row_id in ((SHEET_PIECES, self.piece), (SHEET_EDITIONS, self.edition))
+                    for line in self.sheets.rows(sheet) if line and line[0] == row_id
+                ]
+                self.with_movements("1")
+                home = self.row_of(SHEET_EDITIONS, id=self.edition)["drive_folder_id"]
+                self.core.remove_piece(self.piece)
+                self.google.drive.fail_trash(number, CatalogErrorKind.OTHER)
+                self.jobs.advance(120)
+                self.assertTrue(self.google.drive.is_trashed(home))
+                for sheet, line in older:
+                    self.sheets.append_by_another_computer(sheet, line)
+                self.sheets.touch()
+                self.core.look()
+                self.finish()
+                self.assertFalse(self.google.drive.is_trashed(home))
+                self.assert_in_place()
+
     def test_taken_out_on_drive_and_opened_again(self):
         folder = next(row["drive_folder_id"] for row in self.rows(SHEET_EDITIONS) if row["piece_id"] == self.piece)
         self.google.drive.trash(folder)

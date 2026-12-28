@@ -154,7 +154,8 @@ class DriveTrash:
         if file is not None and file.trashed:
             file = self._library.revive(service, task.file_id, self._editions(self._keeper.state))
         if file is not None:
-            return partial(with_seen, task=task)
+            listed = service.contents_of([file.id])[file.id] if task.is_folder else ()
+            return partial(with_seen, task=task, inside=[each.id for each in listed if each.is_folder])
         md5 = next(
             (part["md5"] for part in self._keeper.state.rows[SHEET_PARTS].values() if part["drive_file_id"] == task.key), "",
         )
