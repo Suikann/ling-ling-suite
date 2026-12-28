@@ -524,9 +524,10 @@ class Together(Checks, GoogleCoreTestCase):
         self.combined = [numbered_pdf(os.path.join(self.outside, "合併譜5.pdf"), "ALL5", pages=5)]
         self.events = [self.officer.add_concert("臺北公演", "2027-07-17"), self.officer.add_concert("高雄公演", "2027-07-24")]
         here = Computer(self, "這台")
-        pieces = [self.import_into(here.core, self.folder(title, *(f"0{n}-{title}-{name}.pdf" for n, name in enumerate(voices)))) for title, voices in (
-            ("神遊浯州醉金城", ("總譜", "梆笛", "二胡")), ("水鄉綠野", ("總譜", "琵琶")),
-        )]
+        pieces = [
+            self.import_into(here.core, self.folder(title, *(f"0{number}-{title}-{name}.pdf" for number, name in enumerate(voices))))
+            for title, voices in (("神遊浯州醉金城", ("總譜", "梆笛", "二胡")), ("水鄉綠野", ("總譜", "琵琶")))
+        ]
         for name, day in (("臺北場", "2027-07-17"), ("高雄場", "2027-07-24")):
             here.core.add_to_program(here.core.add_concert(name, day, "中山堂"), [Pick(piece_id) for piece_id in pieces])
         self.jobs.advance(60)
@@ -544,7 +545,8 @@ class Together(Checks, GoogleCoreTestCase):
                 for each in self.computers:
                     self.check_sent(each.core, concert_id, event_id)
         self.check()
-        out = {last.core.huaxia_piece(row_id) for entry in last.core.view.concerts.entries for row_id in last.core.view.concerts.concert(entry.id).ids}
+        concerts = last.core.view.concerts
+        out = {last.core.huaxia_piece(row_id) for entry in concerts.entries for row_id in concerts.concert(entry.id).ids}
         self.assertLessEqual(self.pieces_there(), out, "華夏上有一首認不出是哪一場的哪一首")
         self.assertEqual([each.core.publishing.log for each in self.computers], [(), ()])
 

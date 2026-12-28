@@ -76,7 +76,8 @@ class PublishWatch(QObject):
     def show_unfinished(self):
         """每一場發到一半的各一條；沒有變的不動，按到一半、焦點停著的按鈕才不會不見"""
         left = {
-            each.concert_id: (each, self._desk.name_of(each.concert_id)) for each in self._desk.unfinished if each.concert_id != self._opened
+            each.concert_id: (each, self._desk.name_of(each.concert_id)) for each in self._desk.unfinished
+            if each.concert_id != self._opened
         }
         for concert_id in self._shown.keys() - left.keys():
             self._window.set_notice(_UNFINISHED.format(concert_id), None)

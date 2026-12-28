@@ -139,7 +139,8 @@ class SheetMaker:
         book = self._core.view.book
         write = book.writer([each.name for each in last.voices.values()]) if last else str
         row = SheetRow(
-            performance_id, contents.title, difference(contents, last, lambda name: write(book.full(name))), len(contents.copies), tuple(contents.lacking),
+            performance_id, contents.title, difference(contents, last, lambda name: write(book.full(name))), len(contents.copies),
+            tuple(contents.lacking),
         )
         if not contents.voices and not contents.copies:
             return replace(row, problem=Problem.EMPTY)
