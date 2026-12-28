@@ -5,19 +5,20 @@
 離開欄位或按 Enter 就存，選了聲部組馬上換，都說出有幾首曲目一起換、附「復原」；不能用的名稱說為什麼，回到原本的，幾個寫法裡有不能用的
 只有那幾個不收。
 
-一列以是哪種樂器（連同哪種樂團）認，不記第幾列：背後收進別的時只換有變的，焦點與打到一半的字留著。看不到這一頁時不重算；一百多種時
-先擺好看得到的，其他的接著擺，打開這一頁才不會停住。
+一列以是哪種樂器（連同哪種樂團）認，不記第幾列：背後收進別的時只換有變的，焦點與打到一半的字留著，人在用的那一列在畫面上不動。正在找的時候
+改得對不上了也留著，換了找的字才重找，還沒存成的一直留著。看不到這一頁時不重算；一百多種時先擺好看得到的，其他的接著擺，打開這一頁才不會停住。
 
 使用範例：
     card = InstrumentCard(lambda: catalogs.core, window)
     card.refresh()
     card.bring(instrument_id)        # 捲到那一列
 """
+from contextlib import contextmanager
 from functools import partial
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, TYPE_CHECKING
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QTimer, Qt
-from PySide6.QtWidgets import QGridLayout, QScrollArea, QSizePolicy, QWidget
+from PySide6.QtCore import QEvent, QPoint, QTimer, Qt
+from PySide6.QtWidgets import QApplication, QGridLayout, QScrollArea, QSizePolicy, QWidget
 
 from core.catalog_view import CatalogView
 from core.constants import OrchestraType
@@ -58,12 +59,16 @@ class InstrumentCard(Card):
         self._groups: Tuple[InstrumentGroup, ...] = ()
         self._rows: Dict[Key, _InstrumentRow] = {}
         self._heads: Dict[Key, List[Text]] = {}
-        self._shape: Tuple = ()                    # 現在由上到下擺了哪幾段、哪幾列
+        self._shape: Optional[Tuple] = None        # 現在由上到下擺了哪幾段、哪幾列；拿掉過、要重擺時為 None
+        self._sought = ""                          # 列的是找哪個字的
+        self._kept: Set[Key] = set()               # 找這個字以來列過的，對不上了也留著
+        self._unstored: Set[Key] = set()           # 其中找之前就在、還沒存成才留著的
         self._find = SearchField(phrase("instruments.find"))
         self._find.typed.connect(lambda _words: self._fill())
         self._find.down.connect(self._go_down)
         self._empty = Text("", "muted")
-        self._orchestras = {each: Text(phrase(f"instruments.orchestra.{each.value}"), "muted") for each in OrchestraType}
+        self._orchestras = {each: Text(phrase(f"instruments.orchestra.{each.value}"), "strong") for each in OrchestraType}
+        self._is_told_apart = False                # 兩種樂團都有，上面多一層寫是哪一種
         self._passed_over: Tuple[PassedOver, ...] = ()
         self._notes, self._note_lines = QWidget(), column(look.NOTE_GAP)
         self._notes.setLayout(self._note_lines)
@@ -83,7 +88,7 @@ class InstrumentCard(Card):
             each.hide()
         self._rest = QTimer(self)  # 還沒擺的接著擺
         self._rest.setSingleShot(True)
-        self._rest.timeout.connect(self._arrange_more)
+        self._rest.timeout.connect(self._arrange_rest)
 
     def refresh(self):
         """照現在的譜庫重寫；看不到時等看得到才做"""
@@ -183,7 +188,12 @@ class InstrumentCard(Card):
         )
 
     def _fill(self):
-        """每一段、每一列換成現在的；有變的才動"""
+        """每一段、每一列換成現在的；有變的才動，人在用的那一列在畫面上不動"""
+        with self._row_in_place():
+            self._fill_now()
+
+    def _fill_now(self):
+        """同 _fill，不管捲到哪裡"""
         core = self._core()
         if core is not self._owner:
             self._forget(list(self._rows), list(self._heads))
@@ -192,9 +202,9 @@ class InstrumentCard(Card):
         groups = core.view.instruments
         count = len({entry.id for group in groups for entry in group.entries})
         self._find.setVisible(count > _FIND_FROM or bool(self._find.text()))
-        self._groups = found_in(groups, self._find.text())
+        self._groups = self._found(groups)
         self._empty.set_words(phrase("instruments.not_found" if groups else "instruments.none"))
-        self._empty.setVisible(not self._groups)
+        self._empty.setVisible(not self._kept - self._unstored)
         self._tell_passed_over(tuple(core.view.book.passed_over))
         wanted = self._wanted()
         keys = {key for _head, rows in wanted for key in rows}
@@ -206,6 +216,36 @@ class InstrumentCard(Card):
         self._arrange_more(only_there=len(self._rows) >= _AT_ONCE)
         if focus is not None:
             focus()
+
+    def _found(self, groups: Sequence[InstrumentGroup]) -> Tuple[InstrumentGroup, ...]:
+        """找得到的，連同找這個字以來列過的：在這裡改了名稱、別處改了，都不會在人面前不見。換了找的字就重找，只有還沒存成的留著"""
+        words = self._find.text()
+        found = found_in(groups, words)
+        matching = _keys_of(found)
+        if words != self._sought:
+            self._sought, self._kept = words, {key for key, entry_row in self._rows.items() if entry_row.changed}
+            self._unstored = set(self._kept)
+        self._unstored -= matching
+        if not self._kept <= matching:
+            found = found_in(groups, words, self._kept)
+        self._kept = _keys_of(found)
+        return found
+
+    @contextmanager
+    def _row_in_place(self) -> Iterator[None]:
+        """這一段裡換了內容、重排過，人在用的那一列（有焦點、選單開著）捲回畫面上原本的地方，接著打的字才看得到"""
+        area, used = self._area(), next((each for each in self._rows.values() if each.is_in_use), None)
+
+        def place() -> int:
+            """那一列在畫面上多高的地方"""
+            return used.widgets[0].mapTo(area.viewport(), QPoint(0, 0)).y()
+        before = place() if area is not None and used is not None else 0
+        yield
+        if area is not None and used in self._rows.values():
+            QApplication.sendPostedEvents(None, QEvent.LayoutRequest)   # 每一層現在就排好，不等下一輪，才量得到
+            QApplication.sendEvent(area, QEvent(QEvent.LayoutRequest))  # 捲動區照新的高度換大小
+            bar = area.verticalScrollBar()
+            bar.setValue(bar.value() + place() - before)
 
     def _tell_passed_over(self, found: Tuple[PassedOver, ...]):
         """舊的聲部組對照上，同一種樂器寫了兩列、沒有照的那一列；人選過聲部組就不再說"""
@@ -222,7 +262,7 @@ class InstrumentCard(Card):
     def _focus_going(self, gone: List[Key]) -> Optional[Callable[[], Any]]:
         """要拿掉的列裡有焦點、或選單正開著：說一聲；交出拿掉之後焦點放哪裡，留在附近，不是跳到別的欄位裡，免得接著打的字改到別種"""
         lost = next((key for key in gone if self._rows[key].is_in_use), None)
-        order = [key for _head, rows in self._shape for key in rows]
+        order = [key for _head, rows in self._shape or () for key in rows]
         focus = None
         if lost is not None:
             is_choosing = self._rows[lost].is_choosing
@@ -248,12 +288,17 @@ class InstrumentCard(Card):
 
     def _forget(self, keys: List[Key], heads: List[Key]):
         """拿掉幾列與幾段的欄名"""
-        self._shape = ()
+        self._shape = None
         gone = [widget for key in keys for widget in self._rows.pop(key).widgets]
         for widget in (*gone, *(text for head in heads for text in self._heads.pop(head))):
             self._grid.removeWidget(widget)
             widget.hide()
             widget.deleteLater()
+
+    def _arrange_rest(self):
+        """還沒擺的接著擺，人在用的那一列在畫面上不動"""
+        with self._row_in_place():
+            self._arrange_more()
 
     def _arrange_more(self, only_there: bool = False):
         """照先後擺好已經有的，再多擺幾列；還有沒擺的等一下接著擺
@@ -273,7 +318,9 @@ class InstrumentCard(Card):
             (head, there) for head, rows in wanted if (there := tuple(key for key in rows if key in self._rows))
         )
         if shape != self._shape:
-            self._forget([], [head for head in self._heads if head not in {head for head, _rows in shape}])
+            before, self._is_told_apart = self._is_told_apart, len({head[0] for head, _rows in shape}) > 1
+            is_same = before is self._is_told_apart  # 上面多了、少了一層，段名的樣子不同
+            self._forget([], [head for head in self._heads if not is_same or head not in {head for head, _rows in shape}])
             self._shape = shape
             self._arrange()
         self._grid.setEnabled(True)
@@ -292,12 +339,11 @@ class InstrumentCard(Card):
         while self._grid.count():
             self._grid.takeAt(0)
         line, before, orchestra = 0, self._find, None
-        is_told_apart = len({head[0] for head, _rows in self._shape}) > 1
         for each in self._orchestras.values():
-            each.setVisible(is_told_apart)
+            each.setVisible(self._is_told_apart)
         for head, rows in self._shape:
             is_first = not line
-            if is_told_apart and head[0] is not orchestra:
+            if self._is_told_apart and head[0] is not orchestra:
                 orchestra, is_first = head[0], True
                 self._orchestras[orchestra].setContentsMargins(0, look.PAD if line else 0, 0, 0)
                 self._grid.addWidget(self._orchestras[orchestra], line, 0, 1, -1)
@@ -316,9 +362,9 @@ class InstrumentCard(Card):
                 line += 1
 
     def _head(self, key: Key) -> List[Text]:
-        """一段最上面那一列：聲部組，與每一欄叫什麼"""
+        """一段最上面那一列：聲部組，與每一欄叫什麼；上面還有是哪種樂團時，粗的是樂團"""
         if key not in self._heads:
-            self._heads[key] = [Text(section_words(key[1]), "strong"), *(
+            self._heads[key] = [Text(section_words(key[1]), "" if self._is_told_apart else "strong"), *(
                 Text(phrase(f"instruments.column.{name}"), "caption") for name in ("english", "aliases", "section")
             )]
             self._put_in(self._heads[key])
@@ -335,11 +381,16 @@ class InstrumentCard(Card):
         if entry_row in self._rows.values():
             self._look_at(entry_row)
 
-    def _look_at(self, entry_row: "_InstrumentRow"):
-        """捲到看得到那一列"""
+    def _area(self) -> Optional[QScrollArea]:
+        """放著這張卡片、捲得動的那一塊；還沒放好時為 None"""
         area = self.parentWidget()
         while area is not None and not isinstance(area, QScrollArea):
             area = area.parentWidget()
+        return area
+
+    def _look_at(self, entry_row: "_InstrumentRow"):
+        """捲到看得到那一列"""
+        area = self._area()
         if area is None:
             return
 
@@ -390,8 +441,8 @@ class _InstrumentRow:
 
     @property
     def is_in_use(self) -> bool:
-        """焦點在這一列"""
-        return self.is_choosing or any(box.hasFocus() for box in self._fields.values())
+        """焦點在這一列；換到別的程式看一下也算"""
+        return self.is_choosing or self._section.window().focusWidget() in self.widgets
 
     def show(self, entry: InstrumentEntry, group: InstrumentGroup, view: CatalogView):
         """換成現在的；打到一半的字留著
@@ -456,6 +507,11 @@ class _InstrumentRow:
             key = "instruments.moved" if count else "library.section.moved"
             self._card.tell(phrase(key, instrument=name, section=section_words(section), count=count))
             self._card.look_at(self)
+
+
+def _keys_of(groups: Iterable[InstrumentGroup]) -> Set[Key]:
+    """這幾段裡的每一列"""
+    return {(group.orchestra, entry.id) for group in groups for entry in group.entries}
 
 
 def _problem(error: BadName) -> Words:

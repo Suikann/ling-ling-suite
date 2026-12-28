@@ -10,7 +10,7 @@
         group.orchestra, group.section, [entry.name for entry in group.entries]
 """
 from dataclasses import dataclass, replace
-from typing import Dict, List, Sequence, Set, Tuple
+from typing import Collection, Dict, List, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_PARTS
 from core.catalog_models import is_true
@@ -65,12 +65,15 @@ def instrument_groups(rows: Rows, locale: str) -> Tuple[InstrumentGroup, ...]:
     return tuple(groups)
 
 
-def found_in(groups: Sequence[InstrumentGroup], words: str) -> Tuple[InstrumentGroup, ...]:
+def found_in(
+    groups: Sequence[InstrumentGroup], words: str, kept: Collection[Tuple[OrchestraType, str]] = (),
+) -> Tuple[InstrumentGroup, ...]:
     """只留找得到 words 的樂器：全名、英文、譜上也會寫成的裡面有它；空白時全部
 
     Args:
         groups: instrument_groups 交出的
         words: 找什麼
+        kept: 找不到也留著的：（哪種樂團，樂器對照的編號）
     """
     key = InstrumentBook.key_of(words)
     if not key:
@@ -79,7 +82,10 @@ def found_in(groups: Sequence[InstrumentGroup], words: str) -> Tuple[InstrumentG
     def is_found(entry: InstrumentEntry) -> bool:
         """這一種找得到"""
         return any(key in InstrumentBook.key_of(way) for way in (entry.name, entry.english, *entry.aliases))
-    found = (replace(group, entries=tuple(filter(is_found, group.entries))) for group in groups)
+    found = (
+        replace(group, entries=tuple(entry for entry in group.entries if (group.orchestra, entry.id) in kept or is_found(entry)))
+        for group in groups
+    )
     return tuple(group for group in found if group.entries)
 
 

@@ -518,7 +518,7 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 
 內建的別的寫法分兩種：`aliases` 列給人看；`unlisted`（加鍵次中音嗩吶、Horn in F）照規則認，不列，人把它寫成別種樂器的寫法時照人的。
 
-設定裡列哪幾種、怎麼分段在 `core/instrument_groups.py`（`view.instruments`）：一種樂團的一個聲部組一段；兩種樂團都用到的各列一次。畫面是 `ui/app/instrument_card.py`，離開欄位就存；一列以樂團與樂器的編號認，背後換了內容時只換有變的，打到一半的字留著；那一列不見了會說，焦點留在附近、不進別的欄位。一次擺幾列，其他的接著擺；超過三十種才有「找樂器」。復原後由 `bring` 捲到 `Spot.instrument_id` 那一列。聲部名稱寫中文或英文在 `ui/app/naming_card.py`。
+設定裡列哪幾種、怎麼分段在 `core/instrument_groups.py`（`view.instruments`）：一種樂團的一個聲部組一段；兩種樂團都用到的各列一次。畫面是 `ui/app/instrument_card.py`，離開欄位就存；一列以樂團與樂器的編號認，背後換了內容時只換有變的，打到一半的字留著；人在用的那一列在畫面上不動；那一列不見了會說，焦點留在附近、不進別的欄位。正在找的時候改得對不上了也留著，換了找的字才重找，還沒存成的一直留著。一次擺幾列，其他的接著擺；超過三十種才有「找樂器」。復原後由 `bring` 捲到 `Spot.instrument_id` 那一列。聲部名稱寫中文或英文在 `ui/app/naming_card.py`。
 
 ## 演出
 
