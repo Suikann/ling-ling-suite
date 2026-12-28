@@ -237,8 +237,8 @@ class TestUnsavedIsDifferenceFromSavedContent(unittest.TestCase):
             # 兩樣輪流量很多次，各取最快的：平行跑的時候，忙的那一陣子兩樣都會碰到
             rounds = [(seconds(project.is_modified), seconds(lambda: json.loads(stored))) for _round in range(12)]
             taken, reading = min(each for each, _ in rounds), min(each for _, each in rounds)
-        # 慢的或正在忙的主機連算的時間都變長：拿讀同一份內容的 JSON 當尺，它在量出 10 毫秒這個標準的電腦上要 14.3 毫秒
-        self.assertLess(taken, max(0.010, reading * 0.7))
+        # 慢的或正在忙的主機連算的時間都變長，超過 10 毫秒時拿讀同一份內容的 JSON 當尺：平常是它的 0.6 到 0.8 倍，先寫成 JSON 才比就要 1.4 倍
+        self.assertLess(taken, max(0.010, reading))
 
 
 class TestOpenedProjectIsSaved(unittest.TestCase):
