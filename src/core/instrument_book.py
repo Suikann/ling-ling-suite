@@ -8,7 +8,8 @@ core/score_order.py）。前面的有寫就照它，空著的照後面的。
 樂器以編號認。聲部存的是那種樂器的 stored：內建的是內建的全名，社團自己加的是加進來時的名稱，之後改全名也不變。人改的全名、英文只記在
 對照的那一列，空著的欄照內建的。
 
-- 匯入、手動輸入與試算表上打的，存進譜庫之前都經 full：換成 stored，結尾編號寫羅馬數字，兩部印在同一份的寫「新笛 I、II」；認不得的照原樣
+- 匯入、手動輸入與試算表上打的，存進譜庫之前都經 full：換成 stored，結尾編號寫羅馬數字，兩部印在同一份的寫「新笛 I、II」；認不得的照原樣。
+  同一批裡有「擊樂 1-1」「擊樂 2-1」時，「擊樂 1-2」是第一部的第二份，照原樣：存的時候、寫的時候都要給旁邊有哪些聲部
 - 畫面、檔名與試算表上的名稱都經 writer：照譜庫選的語言寫現在的名稱，沒有英文的照中文寫。存的一直是同一個，所以換語言、改全名都不必改
   任何一首，換回來一字不差；改全名又復原，別台剛加的聲部還是同一種樂器
 - 兩種樂器的名稱一樣時（兩台電腦各改各的），後面那一種寫 stored，才分得出來
@@ -25,7 +26,7 @@ import hashlib
 import re
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
-from typing import Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 from core.catalog_constants import SHEET_CLUB_SETTINGS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_PARTS, SHEET_SECTIONS
 from core.catalog_rows import Row, Rows, core_records, row_id_of
@@ -34,7 +35,7 @@ from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
 from core.instrument_table import KNOWN_INSTRUMENTS, KnownInstrument
 from core.score_order import ends_with_instrument, is_listed, orchestra_of, placement, section_names, section_of
 from core.voice_names import bare_instrument_key, bare_instrument_name, voice_key, words_key
-from core.voice_spelling import names_several, numbered, split_note, split_numbers, with_note, with_numerals
+from core.voice_spelling import Numbered, names_several, numbered, split_note, split_numbers, with_note, with_numerals
 
 # 樂器對照工作表記這種樂團的聲部組的欄
 SECTION_COLUMNS: Mapping[OrchestraType, str] = {
@@ -42,6 +43,8 @@ SECTION_COLUMNS: Mapping[OrchestraType, str] = {
 }
 # 「譜上也會寫成」一格裡幾個寫法之間；一個寫法裡不能有
 BETWEEN_WAYS = re.compile("[、,，;；]")
+# 一部最多分成幾份：排先後時「2-1」在「1-12」後面
+_MOST_DESKS = 100
 # 哪一種出現時，哪一種要標出「加鍵」
 _TRADITIONAL, _KEYED = "傳統中音嗩吶", "中音嗩吶"
 _KEYED_WORDS = {LOCALE_ZH_TW: "加鍵", LOCALE_EN: "Keyed "}
@@ -96,16 +99,19 @@ class PassedOver(NamedTuple):
 
 
 class _Read(NamedTuple):
-    """看懂的聲部名稱：哪種樂器、編號、後面的括號、括號後面的編號，與看不懂而照原樣的編號"""
+    """看懂的聲部名稱：哪種樂器、編號、後面的括號、括號後面的編號，看不懂而照原樣的編號；ranged、is_split 同 voice_spelling.Numbered"""
     entry: InstrumentEntry
     numbers: Tuple[int, ...] = ()
     note: str = ""
     after: Tuple[int, ...] = ()
     unread: str = ""
+    ranged: str = ""
+    is_split: bool = False
 
-    def written(self, name: str, is_english: bool = False) -> str:
-        """樂器寫成 name，拼回聲部名稱"""
-        words = f"{name} {self.unread}" if self.unread else numbered(name, self.numbers, is_english)
+    def written(self, name: str, is_english: bool = False, as_typed: bool = False) -> str:
+        """樂器寫成 name，拼回聲部名稱；as_typed 時「1-2」照原樣，不是兩部"""
+        kept = self.unread or (self.ranged if as_typed else "")
+        words = f"{name} {kept}" if kept else numbered(name, self.numbers, is_english)
         return with_note(words, self.note, self.after, is_english) if self.note else words
 
 
@@ -125,6 +131,7 @@ class InstrumentBook:
         self._entries: Dict[str, InstrumentEntry] = {}  # 編號 → 一種樂器，依工作表、內建的先後
         self._by_key: Dict[str, str] = {}               # 每一種寫法 → 編號；先登記的為準
         self._read_already: Dict[str, Optional[_Read]] = {}
+        self._splits: Dict[str, str] = {}               # 聲部名稱 → 是哪一種的 1-1 這種寫法（_kind_split）
         self.words: Dict[str, str] = {}                 # 查過的聲部名稱 → 寫成什麼；要看別的聲部的不在裡面（VoiceWords）
         self._from_old: Set[str] = set()                # 舊的聲部組對照有寫的
         self.passed_over: List[PassedOver] = []         # 舊的聲部組對照上沒有照的；人在樂器對照選過聲部組就不在裡面
@@ -153,33 +160,64 @@ class InstrumentBook:
         """一個寫法的比對鍵：大小寫、全形半形、空白與分隔符號不分"""
         return words_key(words)
 
-    def full(self, name: str) -> str:
-        """存進譜庫的寫法：樂器的 stored 加上編號；認不得的照原樣"""
-        read = self._read(name)
-        return read.written(read.entry.stored) if read else with_numerals(name.strip(), ends_with_instrument)
+    def full(self, name: str, among: Iterable[str] = ()) -> str:
+        """存進譜庫的寫法：樂器的 stored 加上編號；認不得的照原樣
+
+        Args:
+            name: 聲部名稱
+            among: 同一個版本、同一批放進來的聲部；有「1-1」「2-1」這種寫法時，「1-2」照原樣。只拿來比是不是同一個聲部時不必給
+        """
+        read, as_typed = self._read(name), self._is_as_typed(name, self._split_in(among))
+        if read:
+            return read.written(read.entry.stored, as_typed=as_typed)
+        return name.strip() if as_typed else with_numerals(name.strip(), ends_with_instrument)
 
     def writer(self, names: Iterable[str]) -> Callable[[str], str]:
         """一個版本的聲部名稱怎麼寫，照譜庫選的語言
 
         Args:
-            names: 這個版本的全部聲部；有傳統中音嗩吶時，其他的中音嗩吶標出「加鍵」
+            names: 這個版本的全部聲部；有傳統中音嗩吶時，其他的中音嗩吶標出「加鍵」；有「1-1」「2-1」時，「1-2」照原樣
 
         Returns:
             聲部名稱 → 寫成什麼
         """
-        tells_keys = any(read and read.entry.known == _TRADITIONAL for read in map(self._read, names))
+        beside = list(names)
+        tells_keys, split = any(read and read.entry.known == _TRADITIONAL for read in map(self._read, beside)), self._split_in(beside)
 
         def written(name: str) -> str:
             """一個聲部寫成什麼"""
-            read = self._read(name)
+            read, as_typed = self._read(name), self._is_as_typed(name, split)
             if read is None:
-                return with_numerals(name.strip(), ends_with_instrument)
+                return name.strip() if as_typed else with_numerals(name.strip(), ends_with_instrument)
             is_english = self.language == LOCALE_EN and self._is_told_by_english(read.entry)
             words = read.entry.english if is_english else read.entry.name
             if tells_keys and read.entry.known == _KEYED:
                 words = _KEYED_WORDS[LOCALE_EN if is_english else LOCALE_ZH_TW] + words
-            return read.written(words, is_english)
+            return read.written(words, is_english, as_typed)
         return written
+
+    def _split_in(self, names: Iterable[str]) -> Set[str]:
+        """這些聲部裡，哪幾種樂器有「1-1」「2-1」這種寫法"""
+        return {self._kind_split(name) for name in names} - {""}
+
+    def _kind_split(self, name: str) -> str:
+        """寫著「1-1」這種的是哪一種樂器；不是這種寫法時為空字串"""
+        if name not in self._splits:
+            self._splits[name] = self._kind_of(name) if self._numbers_of(name).is_split else ""
+        return self._splits[name]
+
+    def _kind_of(self, name: str) -> str:
+        """同一種樂器的交出一樣的，認不得的看編號前面的字"""
+        read = self._read(name)
+        return read.entry.id if read else words_key(split_numbers(name).words)
+
+    def _is_as_typed(self, name: str, split: Set[str]) -> bool:
+        """「1-2」這種寫法，旁邊同一種樂器有 1-1、2-1：照原樣"""
+        return bool(split) and bool(self._numbers_of(name).ranged) and self._kind_of(name) in split
+
+    def _numbers_of(self, name: str) -> Union["_Read", Numbered]:
+        """這個名稱的編號怎麼看"""
+        return self._read(name) or split_numbers(name)
 
     def _is_told_by_english(self, entry: InstrumentEntry) -> bool:
         """有英文名稱，而且打它就認得是這一種：兩台同時取了一樣的英文時，後面那一種照中文寫，才不會分不出來"""
@@ -192,7 +230,7 @@ class InstrumentBook:
     def depends_on_others(self, name: str) -> bool:
         """這個聲部怎麼寫要看同一個版本還有哪些聲部（writer）"""
         read = self._read(name)
-        return read is not None and read.entry.known == _KEYED
+        return read is not None and read.entry.known == _KEYED or bool(self._numbers_of(name).ranged)
 
     # --- 是哪種樂器 ---
 
@@ -278,9 +316,10 @@ class InstrumentBook:
         return orchestra_of(self._known_as(voice) for voice in voices)
 
     def placement(self, voice: str, orchestra: OrchestraType) -> Tuple[int, int, int]:
-        """聲部在總譜上的先後，拿來排序：聲部組、組裡的樂器、結尾編號；人換過聲部組的照換過的，接在那一組的最後"""
+        """聲部在總譜上的先後，拿來排序：聲部組、組裡的樂器、結尾編號（1-1、1-2、2-1）；人換過聲部組的照換過的，接在那一組的最後"""
         built_in = placement(self._known_as(voice), orchestra)
-        section, names, number = self.section_of(voice, orchestra), section_names(orchestra), voice_key(voice)[1] or 0
+        section, names, desk = self.section_of(voice, orchestra), section_names(orchestra), split_numbers(voice).desk
+        number = desk[0] * _MOST_DESKS + desk[1] if desk else (voice_key(voice)[1] or 0) * _MOST_DESKS
         place = names.index(section) if section in names else len(names)
         return place, built_in[1] if place == built_in[0] else len(KNOWN_INSTRUMENTS), number
 
@@ -377,7 +416,7 @@ class InstrumentBook:
             return _Read(whole)
         found = split_numbers(words)
         entry = self.owner_of(found.words) if found.numbers or found.unread else None
-        return _Read(entry, found.numbers, unread=found.unread) if entry else None
+        return _Read(entry, found.numbers, unread=found.unread, ranged=found.ranged, is_split=found.is_split) if entry else None
 
 
 class VoiceWords:
@@ -391,6 +430,12 @@ class VoiceWords:
             language: 寫哪種語言（介面語言的代碼）；空字串時照譜庫選的
         """
         self._book, self._parts = book_of(rows, locale, language), rows[SHEET_PARTS]
+        self._writers: Dict[str, Callable[[str], str]] = {}  # 版本（編號）→ 那個版本的聲部怎麼寫
+
+    @property
+    def language(self) -> str:
+        """寫哪種語言（介面語言的代碼）"""
+        return self._book.language
 
     def of(self, part: Row) -> str:
         """分譜的一列寫成什麼，照譜庫選的語言；總譜與沒有名稱的是空字串"""
@@ -399,16 +444,20 @@ class VoiceWords:
         if words is not None:
             return words
         if self._book.depends_on_others(name):
-            return self._book.writer((_TRADITIONAL,) if part.get("edition_id") in self._told_apart else ())(name)
+            edition_id = part.get("edition_id", "")
+            if edition_id not in self._writers:
+                self._writers[edition_id] = self._book.writer(self._beside.get(edition_id, ()))
+            return self._writers[edition_id](name)
         words = self._book.words[name] = self._book.writer(())(name)
         return words
 
     @cached_property
-    def _told_apart(self) -> Set[str]:
-        """有傳統中音嗩吶的版本（編號）：那裡的中音嗩吶要標出「加鍵」"""
-        names = {row["instrument_name"] for row in self._parts.values()}
-        traditional = {name for name in names if (entry := self._book.entry_of(name)) and entry.known == _TRADITIONAL}
-        return {row["edition_id"] for row in self._parts.values() if row["instrument_name"] in traditional} if traditional else set()
+    def _beside(self) -> Dict[str, List[str]]:
+        """版本（編號）→ 它的每一個聲部"""
+        found: Dict[str, List[str]] = {}
+        for row in self._parts.values():
+            found.setdefault(row["edition_id"], []).append(row["instrument_name"])
+        return found
 
 
 def book_of(rows: Rows, locale: str, language: str = "") -> InstrumentBook:

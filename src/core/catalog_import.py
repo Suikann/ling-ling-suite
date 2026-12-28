@@ -193,7 +193,13 @@ def place_import(edits: SheetEdits, several: Sequence[PieceImport], contents: Ma
     piece_id, edition_id = _target(edits, first)
     movement_ids = _movements(edits, piece_id, [each.movement for each in several])
     keeps = first.answer is not None and first.answer.way is Way.KEEP
-    parts = tuple(_put(edits, edition_id, movement_id, each, contents, keeps) for each, movement_id in zip(several, movement_ids))
+    voices = [
+        *(voice.name for each in several for voice in each.voices),
+        *(part.instrument_name for _row, part in parts_where(edits, edition_id=edition_id)),
+    ]
+    parts = tuple(
+        _put(edits, edition_id, movement_id, each, contents, keeps, voices) for each, movement_id in zip(several, movement_ids)
+    )
     return Placed(piece_id, edition_id, tuple(movement_ids), parts)
 
 
@@ -491,8 +497,10 @@ def _content_of(source: ScoreSource, contents: Mapping[str, str]) -> str:
 
 def _put(
     edits: SheetEdits, edition_id: str, movement_id: str, chosen: PieceImport, contents: Mapping[str, str], keeps: bool,
+    among: Sequence[str],
 ) -> PlacedParts:
-    """放進一處：樂器表有的那一列換上內容，沒有的加上去，名稱換成全名（core/instrument_book.py）；keeps 是已經有譜的不換"""
+    """放進一處：樂器表有的那一列換上內容，沒有的加上去，名稱換成全名（core/instrument_book.py）；keeps 是已經有譜的不換，among 是一起放的
+    與那個版本原本的聲部"""
     rows = parts_where(edits, edition_id=edition_id, movement_id=movement_id)
     book = book_in(edits)
     numbers, pairs = {part.id: row for row, part in rows}, _paired([part for _row, part in rows], chosen, book)
@@ -521,7 +529,7 @@ def _put(
     for number, ((voice, _part), part_id) in enumerate(zip(pairs.voices, known), start=1):
         if not part_id:
             part_id = edits.add(SHEET_PARTS, {
-                "edition_id": edition_id, "movement_id": movement_id, "instrument_name": book.full(voice.name),
+                "edition_id": edition_id, "movement_id": movement_id, "instrument_name": book.full(voice.name, among),
                 "sort_order": "" if has_list else str(number), "md5": _content_of(voice.path, contents), **headcount_cells(voice.headcount),
             })
             if has_list:

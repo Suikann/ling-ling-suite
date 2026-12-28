@@ -338,9 +338,13 @@ def _next_order(edits: SheetEdits) -> str:
 
 def _keep_voices(edits: SheetEdits, before: InstrumentBook, after: InstrumentBook, entry: InstrumentEntry) -> None:
     """拿掉了一個寫法，譜庫裡卻有聲部這樣寫的：換成全名，還是同一種樂器"""
-    for number, _edition_id, _movement_id, voice, _score in _part_cells(edits):
+    beside: Dict[str, List[str]] = {}  # 版本 → 它的每一個聲部
+    for _number, edition_id, _movement_id, voice, _score in _part_cells(edits):
+        beside.setdefault(edition_id, []).append(voice)
+    for number, edition_id, _movement_id, voice, _score in _part_cells(edits):
         if voice.strip() and before.instrument_of(voice) == entry.id != after.instrument_of(voice):
-            edits.set(SHEET_PARTS, number, "instrument_name", after.full(before.full(voice)))
+            names = [before.full(each, beside[edition_id]) for each in beside[edition_id]]
+            edits.set(SHEET_PARTS, number, "instrument_name", after.full(before.full(voice, beside[edition_id]), names))
 
 
 def _keep_sections(edits: SheetEdits, after: InstrumentBook, entry: InstrumentEntry) -> None:

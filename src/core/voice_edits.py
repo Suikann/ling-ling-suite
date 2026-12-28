@@ -62,7 +62,8 @@ def add_voice(
         NotThere: 曲目或樂章已經不在
         ValueError: 名稱空白
     """
-    name, edition_id = _named(edits, name), edition_to_edit(edits, piece_id, movement_id, edition_id)
+    edition_id = edition_to_edit(edits, piece_id, movement_id, edition_id)
+    name = _named(edits, name, _voices_beside(edits, edition_id))
     part_id = edits.add(SHEET_PARTS, {
         "id": part_id, "edition_id": edition_id, "movement_id": movement_id, "instrument_name": name,
     })
@@ -83,9 +84,10 @@ def rename_voice(edits: SheetEdits, part_id: str, name: str) -> None:
         NotThere: 聲部已經不在
         ValueError: 名稱空白
     """
-    name, (row, part) = _named(edits, name), part_row(edits, part_id)
-    before = _Sheet(edits, part.edition_id, part.movement_id).section_of(part)
-    if name == book_in(edits).full(part.instrument_name):
+    row, part = part_row(edits, part_id)
+    beside = _voices_beside(edits, part.edition_id, but=part_id)
+    name, before = _named(edits, name, beside), _Sheet(edits, part.edition_id, part.movement_id).section_of(part)
+    if name == book_in(edits).full(part.instrument_name, beside):
         return
     edits.set(SHEET_PARTS, row, "instrument_name", name)
     edits.show_changes()
@@ -302,15 +304,20 @@ class _Sheet:
 
 # --- 找到要改的 ---
 
-def _named(edits: SheetEdits, name: str) -> str:
-    """打的聲部名稱換成存進譜庫的寫法（core/instrument_book.py 的 full）
+def _voices_beside(edits: SheetEdits, edition_id: str, but: str = "") -> List[str]:
+    """一個版本的每一個聲部存的名稱，but 是不算哪一個（分譜的編號）"""
+    return [part.instrument_name for _row, part in parts_where(edits, edition_id=edition_id) if part.id != but]
+
+
+def _named(edits: SheetEdits, name: str, beside: Sequence[str]) -> str:
+    """打的聲部名稱換成存進譜庫的寫法（core/instrument_book.py 的 full）；beside 是同一個版本別的聲部
 
     Raises:
         ValueError: 空白
     """
     if not name.strip():
         raise ValueError("a voice needs a name")
-    return book_in(edits).full(name)
+    return book_in(edits).full(name, beside)
 
 
 def parts_where(edits: SheetEdits, **wanted: str) -> Rows:

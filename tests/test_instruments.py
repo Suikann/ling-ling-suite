@@ -9,9 +9,12 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import SHEET_INSTRUMENTS, SHEET_PARTS, SHEET_SECTIONS, STAMPS
+from core.catalog_drive_names import DriveNames
 from core.catalog_import import PieceImport, VoiceImport
+from core.catalog_scores import score_place
 from core.catalog_steps import Area, Spot
 from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
+from core.drive_name_keys import file_key
 from core.instrument_book import PassedOver
 from core.instrument_edits import BadName, InstrumentField, NameProblem
 from core.voice_edits import add_voice
@@ -205,6 +208,31 @@ class TestOtherWays(InstrumentTestCase):
 
 class TestLanguage(InstrumentTestCase):
     """聲部名稱寫中文或英文"""
+
+    def test_percussion_split_among_desks(self):
+        """「擊樂 1-1、1-2、2-1、2-2」四份：匯入、重打、加一個、換語言、換樂器對照之後都照原樣，檔名與狀態也是；新笛 1-2 還是兩部"""
+        desks = ["擊樂 1-1", "擊樂 1-2", "擊樂 2-1", "擊樂 2-2"]
+        draft = read_as_one(self.core, [self.folder("秋決", *(f"秋決-{name}.pdf" for name in (*desks, "新笛 1-2")))])
+        self.assertEqual([draft.written(file) for file in draft.parts], ["新笛 I、II", *desks])
+        self.core.set_instrument(self.id("二胡"), InstrumentField.ALIASES, "南胡")
+        draft.follow(self.core.view.book)
+        self.assertEqual([draft.written(file) for file in draft.parts], ["新笛 I、II", *desks])
+        piece = self.core.import_piece(draft.chosen())
+        self.assertEqual((self.names(piece), self.stored()), (["新笛 I、II", *desks], ["新笛 I、II", *desks]))
+        voices = {voice.name: voice.part_id for voice in self.core.view.piece(piece).voices}
+        self.core.rename_voice(voices["擊樂 1-2"], "擊樂 3-1")
+        self.core.rename_voice(voices["擊樂 1-2"], "perc 1-2")
+        added = self.core.add_voice(piece, "", "擊樂 1-3")
+        self.assertEqual(self.core.view.piece(piece).voices[-1].part_id, added)
+        self.assertEqual(sorted(self.names(piece)), sorted([*desks, "擊樂 1-3", "新笛 I、II"]))
+        self.assertEqual({score_place(self.core._state.rows, LOCALE_ZH_TW, part_id).voice for part_id in voices.values()}, {*desks, "新笛 I、II"})
+        names = DriveNames().of(self.core._state.rows, LOCALE_ZH_TW)[piece]
+        self.assertIn("擊樂 1-2.pdf", names[file_key(voices["擊樂 1-2"])])
+        self.core.set_voice_language(LOCALE_EN)
+        self.assertIn("Percussion 1-2", self.names(piece))
+        self.core.set_voice_language(LOCALE_ZH_TW)
+        self.core.set_instrument(self.id("擊樂"), InstrumentField.NAME, "打擊樂器")
+        self.assertIn("打擊樂器 1-2", self.names(piece))
 
     def test_only_what_is_shown_changes(self):
         names = ["梆笛", "新笛 I、II", "高笛", "高音嗩吶 I", "揚琴（線譜）", "竹笛 I 兼口笛", "口白"]

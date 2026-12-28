@@ -12,7 +12,7 @@
 """
 import re
 import unicodedata
-from typing import Callable, List, NamedTuple, Sequence, Tuple
+from typing import Callable, List, NamedTuple, Optional, Sequence, Tuple
 
 ROMAN_NUMERALS = ("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X")
 _CHINESE = "一二三四五六七八九十"
@@ -26,6 +26,8 @@ _BETWEEN = rf"(?:[\s、,，&+/.~\-–]+|(?<={_SIGN})(?={_SIGN}))"
 # 結尾的編號：前面隔開的、幾個編號、後面的括號
 _NUMBERS = re.compile(rf"(?P<gap>[\s\-_.、()\[\]【】〔〕]*)(?P<numbers>{_NUMBER}(?:{_BETWEEN}{_NUMBER})*)[\s\-_.、()\[\]【】〔〕]*$")
 _RANGE = re.compile(r"[~\-–]")
+# 用橫線接的兩個數：「1-2」是範圍，也可能是第一部的第二份
+_PAIR = re.compile(r"([0-9]+)\s*[\-–]\s*([0-9]+)")
 _BRACKETED = re.compile(r"[(\[【〔].*[)\]】〕]")
 # 一個人兼兩樣，或幾樣寫在一起
 _SEVERAL = re.compile(r"[兼、/&+]")
@@ -41,11 +43,17 @@ class Numbered(NamedTuple):
         numbers: 結尾的編號，依先後；沒有、看不懂時是空的
         is_glued: 有中文的編號緊接在字後面：「二胡一」是二胡的一部，「萬一」不是
         unread: 看不懂的編號，照原本的寫法：「1-1、1-2」「3~1」
+        ranged: 看成範圍的編號，照原本的寫法：「1-2」；旁邊的聲部寫著 1-1、2-1 時它不是範圍
+        is_split: 一定是一部分成幾份的寫法：「1-1」「2-1」「1-2、1-3」
+        desk: 用橫線接的第一對數：「1-2」是（1，2）；沒有時為 None
     """
     words: str
     numbers: Tuple[int, ...] = ()
     is_glued: bool = False
     unread: str = ""
+    ranged: str = ""
+    is_split: bool = False
+    desk: Optional[Tuple[int, int]] = None
 
 
 def split_numbers(name: str) -> Numbered:
@@ -56,13 +64,16 @@ def split_numbers(name: str) -> Numbered:
         return Numbered(name)
     words, typed = name[:places[found.start()]], found["numbers"]
     is_glued = typed[0] in _CHINESE and not found["gap"]
-    numbers = _numbers_in(typed)
-    unread = "" if numbers else name[places[found.start("numbers")]:places[found.end("numbers")]]
-    return Numbered(words, numbers, is_glued, unread)
+    numbers, pairs = _numbers_in(typed), [(int(pair[1]), int(pair[2])) for pair in _PAIR.finditer(typed)]
+    as_typed = name[places[found.start("numbers")]:places[found.end("numbers")]]
+    is_split = not numbers and (
+        any(first >= last for first, last in pairs) or any(last >= after for (_first, last), (after, _last) in zip(pairs, pairs[1:]))
+    )
+    return Numbered(words, numbers, is_glued, "" if numbers else as_typed, as_typed if numbers and pairs else "", is_split, next(iter(pairs), None))
 
 
 def _numbers_in(typed: str) -> Tuple[int, ...]:
-    """幾個編號各是多少，範圍「1-3」是 1、2、3；範圍看不懂（1-1、3~1、超過十）時是空的
+    """幾個編號各是多少，範圍「1-3」是 1、2、3；範圍看不懂（1-1、3~1、1-2 接著 1-3、超過十）時是空的
 
     Args:
         typed: _NUMBERS 找到的
@@ -79,7 +90,8 @@ def _numbers_in(typed: str) -> Tuple[int, ...]:
             return ()  # ⅩⅠ 可能是十一
         numbers += range(numbers[-1] + 1, number + 1) if is_range else (number,)
         was_range = is_range
-    return tuple(numbers)
+    has_range = any(_RANGE.search(typed[before.end():each.start()]) for before, each in zip(found, found[1:]))
+    return () if has_range and numbers != sorted(set(numbers)) else tuple(numbers)
 
 
 def _number_of(typed: str) -> int:

@@ -55,6 +55,12 @@ class TestFullNames(unittest.TestCase):
             ("高嗩十", "高音嗩吶 X"), ("CELLO 2", "大提琴 II"), ("二胡 12", "二胡 12"),
         )
 
+    def test_the_families_have_their_own_names(self):
+        """譜上只寫「笙」「嗩吶」的，與管子、京胡：各有英文，也認得回來"""
+        for name, english in (("笙", "Sheng"), ("嗩吶", "Suona"), ("管子", "Guanzi"), ("京胡", "Jinghu")):
+            with self.subTest(name=name):
+                self.assertEqual((ENGLISH.writer(())(f"{name} I"), BOOK.full(f"{english} 1")), (f"{english} I", f"{name} I"))
+
     def test_two_parts_printed_together(self):
         self.assert_full(
             ("新笛 I、II", "新笛 I、II"), ("新笛Ⅰ、Ⅱ", "新笛 I、II"), ("新笛1、2", "新笛 I、II"), ("新笛一、二", "新笛 I、II"),
@@ -84,6 +90,20 @@ class TestFullNames(unittest.TestCase):
         )
         self.assertEqual(ENGLISH.writer([])("擊樂 1-12"), "Percussion 1-12")
         self.assertEqual(ENGLISH.full("Percussion 1-12"), "擊樂 1-12")
+
+    def test_a_part_split_among_desks_is_not_two_parts(self):
+        """同一批裡有 1-1、2-1 這種寫法時，1-2 是第一部的第二份，照原樣，寫出來也一樣；只看同一種樂器的，沒有的還是兩部"""
+        typed = ["perc 1-1", "擊樂1-2", "擊樂 2-1", "擊樂 2-2", "新笛 1-2", "排鼓 1-1", "排鼓 1-2"]
+        stored = ["擊樂 1-1", "擊樂 1-2", "擊樂 2-1", "擊樂 2-2", "新笛 I、II", "排鼓 1-1", "排鼓 1-2"]
+        self.assertEqual([BOOK.full(name, typed) for name in typed], stored)
+        self.assertEqual([BOOK.full(name, stored) for name in stored], stored)
+        self.assertEqual([BOOK.writer(stored)(name) for name in stored], stored)
+        self.assertEqual([ENGLISH.writer(stored)(name) for name in stored][:5], [
+            "Percussion 1-1", "Percussion 1-2", "Percussion 2-1", "Percussion 2-2", "Xindi I, II",
+        ])
+        self.assertEqual(ENGLISH.full("Percussion 1-2", stored), "擊樂 1-2")
+        self.assertEqual(BOOK.full("擊樂 1-2", ["擊樂 1-2", "擊樂 1-12", "擊樂 3~1", "新笛 1-1"]), "擊樂 I、II")
+        self.assert_full(("擊樂 1-2、1-3", "擊樂 1-2、1-3"), ("擊樂 1-2、3-4", "擊樂 I、II、III、IV"), ("擊樂 2-1", "擊樂 2-1"))
 
     def test_keys_are_told_only_where_they_are_unusual(self):
         """次中音、低音本來就只有加鍵的，中音平常不標；高音以傳統的為常態"""

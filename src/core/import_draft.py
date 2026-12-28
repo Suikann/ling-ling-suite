@@ -201,9 +201,9 @@ class ImportDraft:
         """
         book = book or InstrumentBook()
         found = guess([os.path.basename(file.path) for file in files], folder, scores, book.knows)
-        few = sum(not each.is_score for each in found.files) <= _MOST_COMBINED
+        few, voices = sum(not each.is_score for each in found.files) <= _MOST_COMBINED, [each.voice for each in found.files]
         return cls(found.title, [
-            DraftFile(file, _kind_of(file, each, few, book), _full(book, each), each.certain, each.number)
+            DraftFile(file, _kind_of(file, each, few, book), _full(book, each, voices), each.certain, each.number)
             for file, each in zip(files, found.files)
         ], folder, book)
 
@@ -322,16 +322,16 @@ class ImportDraft:
 
     def rename(self, file: DraftFile, voice: str) -> None:
         """改這份分譜是哪個聲部；打的換成全名，編號寫羅馬數字"""
-        file.voice, file.certain = self._book.full(voice), True
+        file.voice, file.certain = self._book.full(voice, [each.voice for each in self._files if each is not file]), True
 
     def follow(self, book: InstrumentBook) -> bool:
         """樂器對照換了（改全名、多一個寫法、換語言）：同一種樂器的才看得出重複；回傳有沒有換"""
         if book is self._book:
             return False
-        self._book = book
+        self._book, voices = book, [file.voice for file in self._files]
         for file in self._files:
             if file.certain or book.knows(file.voice):
-                file.voice, file.certain = book.full(file.voice), True
+                file.voice, file.certain = book.full(file.voice, voices), True
         return True
 
     def written(self, file: DraftFile) -> str:
@@ -363,20 +363,22 @@ class ImportDraft:
         # 連同原本的一起猜：只有一兩份時看不出哪一段是曲名
         found = guess([file.name for file in (*self._files, *new)], "", knows=self._book.knows).files[len(self._files):]
         few = sum(file.kind in (FileKind.PART, FileKind.COMBINED) for file in (*self._files, *new)) <= _MOST_COMBINED
+        voices = [*(file.voice for file in self._files), *(again.voice for again in found)]
         for each, again in zip(new, found):
-            self._join(each, again, few)
+            self._join(each, again, few, voices)
         return len(new) + repaired
 
-    def _join(self, file: DraftFile, again: FileGuess, few: bool):
+    def _join(self, file: DraftFile, again: FileGuess, few: bool, voices: Sequence[str]):
         """放進一份新的檔
 
         Args:
             file: 它自己那一批猜的
             again: 連同原本的檔一起猜的
             few: 總譜以外只有一兩份
+            voices: 連同它，這一首的每一個聲部
         """
         again = replace(again, is_score=file.kind is FileKind.SCORE and not self.has_score)
-        file.voice, file.certain, file.number = _full(self._book, again), again.certain, again.number
+        file.voice, file.certain, file.number = _full(self._book, again, voices), again.certain, again.number
         file.kind = _kind_of(file.file, again, few, self._book)
         if file.file.defect is None:
             for old in self._files:
@@ -537,9 +539,9 @@ def more_of(draft: ImportDraft, read: Sequence[ImportBatch], is_loose: bool) -> 
     return drafts[0] if is_same else None
 
 
-def _full(book: InstrumentBook, found: FileGuess) -> str:
-    """檔名寫的聲部換成全名；看不出來的照原樣"""
-    return book.full(found.voice) if found.certain else found.voice
+def _full(book: InstrumentBook, found: FileGuess, among: Sequence[str]) -> str:
+    """檔名寫的聲部換成全名；看不出來的照原樣。among 是一起的每一個聲部"""
+    return book.full(found.voice, among) if found.certain else found.voice
 
 
 def _kind_of(file: ScoreFile, found: FileGuess, few: bool, book: InstrumentBook) -> FileKind:
