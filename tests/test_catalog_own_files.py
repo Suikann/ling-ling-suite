@@ -16,6 +16,7 @@ from core.catalog_status import StatusKind, Why
 from core.movement_folders import COLUMN
 from core.piece_info import InfoField
 from tests.catalog_core_case import GoogleCoreTestCase, add_places
+from tests.synthetic_pdfs import numbered_pdf
 from tests.test_catalog_thrown import ThrownCase
 
 FILE_URL = "https://drive.google.com/file/d/{}/view"
@@ -558,6 +559,53 @@ class TestShared(OwnFilesCase):
         files = [self.google.drive.file(self.file_of(part_id)) for part_id in (here, there)]
         self.assertEqual([file.md5 for file in files], [self.md5_of(0), self.md5_of(1)])
         self.assertEqual([file.trashed for file in files], [False, False])
+
+
+class TestBeforeItIsWritten(GoogleCoreTestCase):
+    """舊版泠靈登記的譜，試算表上沒有內容指紋：換過的傳上去了，還沒寫進試算表又改了，中間人把那個檔搬到自己的資料夾"""
+
+    def setUp(self):
+        super().setUp()
+        self.core = self.started()
+        self.on_sheet = {row["id"]: row for row in self.rows_of(SHEET_PARTS)}
+        self.part_id = next(
+            part_id for part_id, row in self.kept(self.core).rows[SHEET_PARTS].items()
+            if row["md5"] and row["drive_file_id"] and not self.on_sheet[part_id]["md5"]
+        )
+        self.file_id, self.before = self.on_sheet[self.part_id]["drive_file_id"], self.here()
+        self.first = self.replace("ONE")
+        while self.google.drive.file(self.file_id).md5 != self.first:
+            self.jobs.step() if self.jobs.busy else self.jobs.advance(0.5)
+
+    def here(self) -> str:
+        """這台電腦上那一份的內容"""
+        return self.kept(self.core).rows[SHEET_PARTS][self.part_id]["md5"]
+
+    def replace(self, words: str) -> str:
+        """換一份，回傳新的內容"""
+        return self.replace_score(self.core, self.part_id, numbered_pdf(os.path.join(self.outside, f"{words}.pdf"), words))
+
+    def moved_out_and_sent(self) -> str:
+        """人把那個檔搬走，送完、再讀幾次；回傳試算表上現在登記的檔"""
+        self.google.drive.move(self.file_id, self.google.drive.add_folder("我的"))
+        for _time in range(3):
+            self.jobs.advance(60)
+            self.core.start()
+        self.jobs.advance(60)
+        self.assertEqual(self.core.elsewhere.to_choose, ())
+        self.assertEqual(self.google.drive.file(self.file_id).md5, self.first)  # 人自己的不動
+        return self.row_of(SHEET_PARTS, id=self.part_id)["drive_file_id"]
+
+    def test_replaced_again_nobody_is_asked(self):
+        second = self.replace("TWO")
+        file_id = self.moved_out_and_sent()
+        self.assertNotEqual(file_id, self.file_id)
+        self.assertEqual((self.google.drive.file(file_id).md5, self.here()), (second, second))
+
+    def test_undone_it_does_not_come_back(self):
+        self.core.undo()
+        file_id = self.moved_out_and_sent()
+        self.assertEqual((self.google.drive.file(file_id).md5, self.here()), (self.before, self.before))
 
 
 if __name__ == "__main__":
