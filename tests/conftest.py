@@ -17,6 +17,8 @@ Windows 上告訴離螢幕的 Qt 字型在哪裡：它不看系統的字型，�
 計時器不會從主執行緒取消，事件迴圈之後觸發到已釋放的物件就 segfault。
 
 slot、事件處理、背景執行緒與 __del__ 裡丟的例外傳不到測試：收集起來（stray_errors.py），有就算那個測試失敗。
+
+給了 --part 2/3 時只跑全部的三份裡的第二份（suite_parts.py）。
 """
 import atexit
 import gc
@@ -28,6 +30,7 @@ import tempfile
 import pytest
 
 from tests.stray_errors import StrayErrors
+from tests.suite_parts import share
 
 _data_dir = tempfile.mkdtemp(prefix="lingling-test-")
 os.environ["XDG_CONFIG_HOME"] = os.environ["APPDATA"] = os.path.join(_data_dir, "roaming")
@@ -42,6 +45,24 @@ os.fsync = lambda _fd: None
 gc.disable()
 
 _stray = StrayErrors()
+
+
+def pytest_addoption(parser):
+    """--part：分成幾份跑的時候，這次跑哪一份"""
+    parser.addoption("--part", metavar="第幾份/共幾份", help="只跑其中一份，例如 2/3；省略時跑全部")
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config, items):
+    """給了 --part 時只留下那一份"""
+    part = config.getoption("--part")
+    if part is None:
+        return
+    try:
+        items[:], others = share(items, part)
+    except ValueError as error:
+        raise pytest.UsageError(str(error)) from error
+    config.hook.pytest_deselected(items=others)
 
 
 @pytest.hookimpl(trylast=True)

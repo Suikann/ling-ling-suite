@@ -1,0 +1,6 @@
+# 各台機器量到的涵蓋率合起來算（.github/workflows/tests.yml）：路徑不一樣，都當成這裡的 src
+[paths]
+src =
+    src
+    */src
+    *\src

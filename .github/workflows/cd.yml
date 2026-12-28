@@ -1,5 +1,6 @@
 # 推送 v* 標籤時建出 Windows 的 LingLingSuite-portable.zip 與 Linux 的 LingLingSuite-x86_64.AppImage（附 .zsync），
 # 兩者都建好才放進同一個 GitHub 發行版。workflow_dispatch 只建置、上傳成工作產物，不建發行版。
+# 全部測試（tests.yml，每一台的）都過才建置。
 # action 以 commit SHA 釘住；建置工作只給 contents: read，只有建發行版的工作有 contents: write。
 name: CD - Build Portable EXE and AppImage
 
@@ -12,7 +13,13 @@ on:
 permissions: {}
 
 jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+
   windows:
+    needs: tests
     runs-on: windows-latest
     permissions:
       contents: read
@@ -34,11 +41,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install pyinstaller
-
-      - name: Run tests before build
-        run: |
-          pip install pytest pytest-xdist
-          python -m pytest tests/ -v --tb=short -n 4
 
       # 寫到 repo 根目錄，由 LingLingSuite.spec 收進資源目錄的根層
       - name: Write Google client secret
@@ -82,6 +84,7 @@ jobs:
 
   # 在 ubuntu-24.04 上建置，AppImage 的 glibc 下限因此是 2.39
   linux:
+    needs: tests
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -93,7 +96,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # 測試自設 QT_QPA_PLATFORM=offscreen，不需 xvfb；只補 Qt 載入時要的函式庫（與 CI 相同）
+      # PyInstaller 要載入 Qt 才找得齊它的檔案（與 tests.yml 相同）
       - name: Install Qt runtime libraries
         run: |
           sudo apt-get update
@@ -109,11 +112,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install pyinstaller
-
-      - name: Run tests before build
-        run: |
-          pip install pytest pytest-xdist
-          python -m pytest tests/ -v --tb=short -n 4
 
       # 寫到 repo 根目錄，由 LingLingSuite.spec 收進資源目錄的根層
       - name: Write Google client secret
