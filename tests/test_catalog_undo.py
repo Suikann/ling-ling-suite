@@ -307,7 +307,7 @@ class TestEveryChange(EveryChange, CoreTestCase):
             "choose",  # 要別台先改過才有得選，復原與重做在 tests/test_catalog_core_elsewhere.py
             "old_scores", "bring_scores", "pages_of", "thrown_entry", "take_relinked", "now", "twin_differences", "joined_into",
             "take_joined", "read_old", "supplied", "size_of", "is_current", "twin_question", "take_arrived",
-            "bring_waiting",  # 要有沒登入時整理的才有得放，復原與重做在 tests/test_arrivals.py
+            "bring_waiting", "take_arriving",  # 要有沒登入時整理的才有得放，復原與重做在 tests/test_arrivals.py
             # 發譜填的，不是人的操作，不成一步；在 tests/test_publish_desk.py
             "huaxia_piece", "huaxia_parts", "huaxia_place", "note_unfinished", "note_started", "note_finished", "note_found",
             "note_published", "note_folder",
