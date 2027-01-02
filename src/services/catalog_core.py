@@ -1590,6 +1590,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
                 self._seen_files = {*sure, *wanted}
                 stirred = {file_of(self._state.rows[SHEET_PARTS], part_id) for part_id in self._just_put}  # 問的時候可能正在換
                 self._in_files.update((file_id, file.md5) for file_id, file in files.items() if file_id in wanted - stirred)
+                self._check_again(put, files)
                 self._put_back(put, files)
                 on_sheet = {part_id: seen.sheet for part_id, seen in self._on_drive.items()}  # 人選過的，base 已經不是試算表上寫的
                 changed = {part_id: base[part_id] for part_id in put if part_id in base}
@@ -1606,6 +1607,26 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
                 self._strange = {
                     part_id for part_id, seen in told.items() if seen == looked[part_id] and seen.drive != base[part_id]["md5"]
                 }
+
+    def _check_again(self, put: Mapping[str, str], files: Mapping[str, DriveFile]) -> None:
+        """試算表上還沒有登記過檔的一列（剛移過來、剛放回來的），這台看過檔裡是它要的，現在卻換成別的了：不照那個檔換掉，當成還沒傳好的再傳
+        一次，由傳的那一邊問人，或另外傳一份；_lock 拿著時呼叫
+
+        別台還看到那份譜在原本那一列，往檔裡放了別的又拿掉就會這樣：這台移好就關掉或睡著，試算表一直沒寫。
+
+        Args:
+            put: 同 _put_back
+            files: 同 _put_back
+        """
+        state, base = self._state, self._base_rows[SHEET_PARTS]
+        again = {
+            part_id: file_id for part_id, md5 in put.items()
+            if part_id not in state.uploads and not file_of(base, part_id) and md5 in state.known_on_drive.get(part_id, ())
+            and state.rows[SHEET_PARTS].get(part_id, {}).get("md5") == md5
+            and (file := files.get(file_id := file_of(state.rows[SHEET_PARTS], part_id))) is not None and file.md5 not in ("", md5)
+        }
+        if again:
+            self._keep_read(replace(state, uploads={**state.uploads, **again}), self._base_rows)
 
     def _put_back(self, put: Mapping[str, str], files: Mapping[str, DriveFile]) -> None:
         """別台把這台電腦換上去的又換回試算表上那一份了，或要放回去的那一列比 Drive 上的舊：照 Drive 上的，換掉的那份記進「換掉的」；

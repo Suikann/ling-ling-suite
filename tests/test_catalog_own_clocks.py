@@ -17,6 +17,7 @@ from core.catalog_constants import SHEET_PARTS
 from core.catalog_status import StatusKind
 from core.models import Headcount
 from core.piece_info import InfoField
+from core.score_moves import planned_moves
 from tests.catalog_core_case import OwnClocksCase
 
 
@@ -246,6 +247,130 @@ class TestNameOnDrive(OwnClocksCase):
             self.sync(core, seconds=120)
         row = self.row_of(SHEET_PARTS, id=voice)
         self.assertEqual((row["file_name"], self.google.drive.file(row["drive_file_id"]).name), ("01-春江-高胡.pdf",) * 2)
+
+
+class TestStoppedRightAfter(OwnClocksCase):
+    """這台剛換好一份譜在哪一列（移到別首、給缺譜的聲部、對調、拿回來），試算表還沒寫就關掉或睡著；那台還看到它在原本那裡，往那個檔放了
+    別的、又拿掉。這台再打開，那一份不能無聲變成那台的：要嘛還是它，要嘛問過"""
+
+    # 這台做什麼
+    DONE = ("移過去多一個聲部", "移過去補上缺的", "移過去換掉", "給缺譜的聲部", "對調", "拿回來")
+    # 那台之後在原本那裡做什麼
+    AFTER = ("刪譜", "刪聲部", "復原", "留著", "給別的聲部")
+
+    def test_what_was_placed_here_never_turns_into_theirs(self):
+        for done, after, seconds, is_asleep in itertools.product(self.DONE, self.AFTER, (1, 30), (False, True)):
+            with self.subTest(done=done, after=after, seconds=seconds, is_asleep=is_asleep):
+                self.doCleanups()
+                self.setUp()
+                self.play(done, after, seconds, is_asleep)
+
+    def test_one_moved_away_while_it_was_being_replaced_there_is_still_it(self):
+        """那台把將進酒的梆笛換掉，還沒寫進試算表就移走、給別的聲部或刪掉；這台同時把原本那一份移到別首：移過去的還是原本那一份，或問過"""
+        for after, order in itertools.product(("移走", "給別的聲部", "刪譜"), ("這台先", "那台先")):
+            with self.subTest(after=after, order=order):
+                self.doCleanups()
+                self.setUp()
+                here = self.started("這台")
+                target = self.imported(here, self.folder("將進酒", "梆笛.pdf", "高胡.pdf"))
+                other, added = here.create_piece("雨夜花"), here.add_voice(target.id, "", "大提琴")
+                self.later(here, 120)
+                there, flute = self.started("那台"), target.voices[0]
+                away = here.view.piece(other).place
+                self.replace_score(there, flute.part_id, self.score("那台放的"))
+                moved = self.moved(here, target.place, away, flute.part_id)
+                self.clock(here).finish()
+                self.clock(there).finish()
+                {
+                    "移走": lambda: self.moved(there, target.place, away, flute.part_id), "刪譜": lambda: there.drop_score(flute.part_id),
+                    "給別的聲部": lambda: there.swap_scores(flute.part_id, added),
+                }[after]()
+                for core in (here, there) if order == "這台先" else (there, here):
+                    self.sync(core)
+                self.assertTrue(here.elsewhere.to_choose or self.contents(here)[moved] == flute.md5, "無聲變掉了")
+                self.settle(here, there)
+
+    @staticmethod
+    def moved(core, source, target, part_id: str) -> str:
+        """移一份到另一處，回傳到了哪一列"""
+        view = core.view
+        return core.move_scores(source, target, planned_moves(view.at(source), view.at(target), [part_id], view.book))[part_id]
+
+    def play(self, done: str, after: str, seconds: float, is_asleep: bool) -> None:
+        """一種情況
+
+        Args:
+            done: 這台做什麼（DONE）
+            after: 那台做什麼（AFTER）
+            seconds: 那台放了別的之後過幾秒才拿掉：1 秒時試算表還沒寫
+            is_asleep: 這台只是睡著，再醒來；False 是關掉再開
+        """
+        here = self.started("這台")
+        source = self.imported(here, self.folder("春江花月夜", "梆笛.pdf", "琵琶.pdf", "高胡.pdf"))
+        target = self.imported(here, self.folder("將進酒", "梆笛.pdf", "大提琴.pdf"))
+        here.add_voice(source.id, "", "中胡")
+        here.add_voice(target.id, "", "高胡")
+        self.later(here, 120)
+        there, source = self.started("那台"), here.view.piece(source.id)
+        if done == "拿回來":
+            here.drop_score(source.voices[1].part_id)
+            self.sync(here, there)
+        part_id, md5 = self.place(here, done, source, target)
+        self.clock(here).finish()  # 看過 Drive 了，試算表還沒寫
+        self.take_over(there, done, after, source, seconds)
+        if is_asleep:
+            here.start()
+        else:
+            here = self.reopened(here)
+        self.later(here, 60)
+        asked = [conflict for conflict in here.elsewhere.to_choose if md5 == self.contents(here).get(part_id)]
+        self.assertTrue(asked or self.contents(here).get(part_id) == md5, "無聲變掉了")
+        self.settle(here, there)
+
+    def settle(self, here, there) -> None:
+        """要選的都留這台的，都送完：兩台、試算表與 Drive 一樣"""
+        for _time in range(6):
+            for core in (here, there):
+                for conflict in core.elsewhere.to_choose[:1]:
+                    core.choose(conflict, 0)
+                self.sync(core, seconds=120)
+        for core in (here, there):
+            self.assertEqual((core.status.kind, core.status.to_choose), (StatusKind.COMPLETE, 0))
+            self.assertEqual(self.contents(core), self.contents(here))
+        for row in self.rows_of(SHEET_PARTS):
+            if row["drive_file_id"].startswith("gen-"):
+                self.assertEqual(self.google.drive.file(row["drive_file_id"]).md5, row["md5"], row["instrument_name"])
+
+    def contents(self, core) -> dict:
+        """分譜 → 內容"""
+        return {part_id: row["md5"] for part_id, row in self.kept(core).rows[SHEET_PARTS].items()}
+
+    def place(self, here, done: str, source, target) -> tuple:
+        """這台做的；回傳（那一份到了哪一列，是哪一份）"""
+        name = {"移過去多一個聲部": "琵琶", "移過去補上缺的": "高胡", "移過去換掉": "梆笛"}.get(done)
+        voices = {row.name: row for row in source.voices}
+        if name is not None:
+            return self.moved(here, source.place, target.place, voices[name].part_id), voices[name].md5
+        pipa = voices["琵琶"]
+        if done == "拿回來":
+            here.take_back(next(each.mark for each in here.thrown if each.part_id == pipa.part_id))
+            return pipa.part_id, pipa.md5
+        other = voices["中胡" if done == "給缺譜的聲部" else "高胡"]
+        here.swap_scores(pipa.part_id, other.part_id)
+        return other.part_id, pipa.md5
+
+    def take_over(self, there, done: str, after: str, source, seconds: float) -> None:
+        """那台還沒看到，在原本那裡放了別的，接著拿掉、移走、復原，或留著"""
+        voices = {row.name: row.part_id for row in source.voices}
+        part_id = voices[{"移過去補上缺的": "高胡", "移過去換掉": "梆笛"}.get(done, "琵琶")]
+        self.replace_score(there, part_id, self.score("那台放的"))
+        self.clock(there).finish()
+        self.later(there, seconds)
+        {
+            "刪譜": lambda: there.drop_score(part_id), "刪聲部": lambda: there.remove_voice(part_id), "復原": there.undo, "留著": lambda: None,
+            "給別的聲部": lambda: there.swap_scores(part_id, voices["中胡"]),
+        }[after]()
+        self.later(there, 30)
 
 
 if __name__ == "__main__":
