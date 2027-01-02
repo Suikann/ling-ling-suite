@@ -268,8 +268,8 @@ class TestHalfWay(LendingCase):
         self.assertFalse(any("沒有記下" in words for words in self.warned()))
 
 
-class TestWholeConcert(LendingCase):
-    """整場"""
+class ConcertCase(LendingCase):
+    """整場：「將進酒」、「春天」第二個版本的兩個樂章與第一個版本的第一個樂章"""
 
     def setUp(self):
         super().setUp()
@@ -279,6 +279,10 @@ class TestWholeConcert(LendingCase):
             Pick(self.piece_id), *(Pick(self.spring, each, self.second) for each in movements), Pick(self.spring, movements[0], self.first),
         ])
 
+
+class TestWholeConcert(ConcertCase):
+    """整場"""
+
     def test_what_is_not_for_loan_cannot_be_ticked_while_lending(self):
         self.core.set_not_for_loan(self.spring, self.first, True)
         self.open_it()
@@ -287,7 +291,9 @@ class TestWholeConcert(LendingCase):
         self.lend_to("甲團")
         rows = self.rows()
         self.assertEqual((rows[0][0], len(self.ticked())), ("＋", 4))
-        self.assertEqual(rows[-1], ["春天 Ⅰ 水鄉綠野", "不可外借"])
+        self.assertEqual((rows[-1][0], rows[-1][-1]), ("春天 Ⅰ 水鄉綠野", "不可外借"))
+        both = [row[-2] for row in rows if "春天 Ⅰ 水鄉綠野" in row]  # 同一個樂章的兩個版本，看資料夾分得出是哪一個
+        self.assertEqual(len(set(both)), 2, both)
         self.click_words(self.window, "要匯出的譜", "不可外借")
         self.assertEqual(len(self.ticked()), 4)
         self.field.clear()
@@ -314,6 +320,72 @@ class TestWholeConcert(LendingCase):
         self.assertNotIn("某某大學", str(self.rows()))
         self.lend_to("甲團")
         self.assertIn("借給過某某大學國樂社", str(self.rows()[1]))
+
+
+class TestClosedAlreadyThere(ConcertCase):
+    """一開始忘了填借給誰，不可外借的那一首已經寫進資料夾（decisions 第 30 條）：不記成借出，說要先拿掉"""
+
+    TOLD = "資料夾裡有不可外借的「將進酒」，給人之前先拿掉"
+
+    def half_way(self):
+        """第一首不可外借；沒填借給誰，寫好兩份之後磁碟滿了"""
+        self.core.set_not_for_loan(self.piece_id, self.sole, True)
+        files = Meanwhile()
+        self.open_it(files)
+        files.happenings["copy_3"] = OSError(errno.ENOSPC, "full")
+        self.window._export_concert(self.concert)
+        self.accept().click()
+        self.finish()
+        self.assertEqual(len(self.there()), 2)
+        self.assertNotIn(self.TOLD, self.warned())
+
+    def test_it_is_said_and_not_recorded(self):
+        self.half_way()
+        self.lend_to("甲團")
+        self.assertIn(self.TOLD, self.warned())
+        row = next(row for row in self.rows() if "將進酒" in row)
+        self.assertEqual((row[0], row[-1]), ("將進酒", "不可外借"))
+        self.assertTrue(row[1].startswith("已匯出："), row)
+        self.accept().click()
+        self.finish()
+        self.assertEqual({each[0] for each in self.loans()}, {self.first, self.second})
+        self.assertIn(self.TOLD, self.warned(), "寫完了、回到來的地方，還沒給人")
+        self.click(self.window._notices, "打開資料夾")
+        self.assertEqual(self.opener.opened[-1:], [os.path.join(self.target, "夏季公演")])
+
+    def test_the_whole_piece_says_exported(self):
+        self.core.set_not_for_loan(self.spring, self.first, True)
+        self.open_it()
+        path = self.core.score_path(self.core.view.piece(self.piece_id).voices[0].md5)
+        os.rename(path, path + ".away")  # 有一份寫不出去，其他的都寫好了
+        self.window._export_concert(self.concert)
+        self.accept().click()
+        self.finish()
+        self.lend_to("甲團")
+        self.assertEqual(self.rows()[-1][-1], "已匯出　不可外借")
+        os.rename(path + ".away", path)
+        self.accept().click()
+        self.finish()
+        self.assertEqual({each[0] for each in self.loans()}, {self.sole, self.second})
+
+    def test_for_oneself_again_it_is_taken_back(self):
+        self.half_way()
+        self.lend_to("甲團")
+        self.field.clear()
+        self.page._borrower.changed.emit()
+        self.assertNotIn(self.TOLD, self.warned())
+        self.assertIn("已匯出", str(self.rows()))
+
+    def test_taken_out_of_the_folder_it_is_no_longer_said(self):
+        self.half_way()
+        self.lend_to("甲團")
+        for folder, _inside, names in os.walk(self.target):
+            for name in names:
+                if "將進酒" in name:
+                    os.remove(os.path.join(folder, name))
+        self.page.look_again()
+        self.finish()
+        self.assertNotIn(self.TOLD, self.warned())
 
 
 class TestLayout(LendingCase):

@@ -37,6 +37,11 @@ class Handover:
         """還沒記成的是借給誰的"""
         return tuple(self._owed)
 
+    @property
+    def is_given(self) -> bool:
+        """這一次匯出給過別人了，連同沒記成的"""
+        return bool(self._loans or self._owed)
+
     def give(self, borrower: str = "", given: Sequence[Given] = (), before: Sequence[Given] = ()) -> bool:
         """記下寫好的這幾份，連同之前沒記成的；同一份只算一次，換了資料夾從頭寫也是。沒有填借給誰的不記
 

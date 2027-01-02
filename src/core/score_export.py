@@ -282,6 +282,11 @@ def other_names(score: ExportScore, tried: str) -> Iterator[str]:
     return _free(score.name, {same_name(score.name), same_name(tried)})
 
 
+def still_there(item: ExportItem, written: Mapping[ExportScore, str], there: Mapping[Folders, Collection[str]]) -> bool:
+    """這一列寫好的，那個資料夾裡還有；引數同 all_gone"""
+    return any(same_name(written[score]) in map(same_name, there.get(score.folders, ())) for score in item.scores if score in written)
+
+
 def all_gone(written: Mapping[ExportScore, str], there: Mapping[Folders, Collection[str]]) -> bool:
     """之前寫好的，那個資料夾裡一份都沒有了：同一個路徑換了一支隨身碟，或整個清掉了
 

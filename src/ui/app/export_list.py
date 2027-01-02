@@ -188,11 +188,15 @@ def _row_of(
         title = item.title if is_whole else item.title or phrase("library.score")
         tail = phrase(f"concerts.{item.gone.value}.gone") if item.gone else phrase("export.missing")
         return _Row(title, tail=tail, is_able=False, is_inside=bool(found.places))
-    if not is_able(item, is_lending):
-        return _Row(item.title, tail=phrase("loans.closed"), is_able=False)
     written_ones = [score for score in item.scores if score in outcome.written]
-    left = [score for score in item.scores if score in outcome.left and score not in outcome.written]
     is_done = len(written_ones) == len(item.scores)
+    size = phrase("export.count", count=len(item.scores)), os.sep.join((*_shared_folders(item.scores), ""))
+    if not is_able(item, is_lending):  # 已經在資料夾裡的，要看得出來
+        return _Row(
+            item.title, about=phrase("export.written.these", names=_names_of(written_ones, item)) if written_ones and not is_done else beside(*size),
+            tail=beside(phrase("export.written") if is_done else "", phrase("loans.closed")), is_warned=bool(written_ones), is_able=False,
+        )
+    left = [score for score in item.scores if score in outcome.left and score not in outcome.written]
     tail = phrase("export.written") if is_done else phrase("export.left") if left else ""
     wanted = still_to_write(item, outcome.written) if is_ticked or not is_done else ()
     renamed = [names[score] for score in wanted if names.get(score, score.name) != score.name]
@@ -209,8 +213,7 @@ def _row_of(
     warnings = [next(iter(whys.values())) if len(whys) == 1 else _left_words(left, item, outcome) if whys else "", _same_words(renamed)]
     if item.missing:
         warnings.append(phrase("export.missing.these", names=tuple(map(_voice_words, dict.fromkeys(item.missing)))))
-    before = before_words(item.loan) if is_lending else ""
-    about = beside(phrase("export.count", count=len(item.scores)), before, os.sep.join((*_shared_folders(item.scores), "")))
+    about = beside(size[0], before_words(item.loan) if is_lending else "", size[1])
     return _Row(item.title, is_ticked, about, beside(*warnings), tail, bool(left))
 
 

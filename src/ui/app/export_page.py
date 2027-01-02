@@ -27,7 +27,7 @@ from core.disk_words import why_not_stored
 from core.loans import given_from
 from core.locale import Phrase, phrase
 from core.score_export import (
-    ExportItem, ExportList, ExportScore, Folders, all_gone, concert_export, free_names, piece_export, still_to_write,
+    ExportItem, ExportList, ExportScore, Folders, all_gone, concert_export, free_names, piece_export, still_there, still_to_write,
 )
 from services.catalogs import Catalogs
 from services.exporter import ExportReport, FolderProblem, NamesChanged, NotWritten, Written
@@ -48,6 +48,7 @@ if TYPE_CHECKING:
 
 # 上方提示的鍵：在別頁時說寫到第幾份，沒有寫好的，匯出到一半要關視窗，沒有記下借給誰
 _ASIDE, _FAILED, _CLOSING, _OWED = "export.aside", "export.failed", "export.closing", "export.owed"
+_CLOSED = "export.closed"  # 資料夾裡有不可外借的
 # 寫的時候最多多久重寫一次清單（毫秒）
 _REWRITE_EVERY = 100
 
@@ -92,6 +93,7 @@ class ExportPage(QWidget):
         self._count = 0                                # 正在寫的寫好幾份了
         self._looking: Optional[BackgroundTask] = None
         self._writing: Optional[BackgroundTask] = None
+        self._closed: Words = ""                       # 上方說著資料夾裡有哪幾首不可外借的；沒有時是空字串
         self._untold: Optional[Tuple[Words, str]] = None  # 都寫好了、還沒跟人說的：說什麼，打開哪個資料夾
         self._closing = _Closing.NO
         self._later = QTimer(self, singleShot=True, interval=_REWRITE_EVERY)
@@ -158,6 +160,7 @@ class ExportPage(QWidget):
         if found is None:
             return False
         self.reset()
+        self._tell_closed("")
         self._what, self._view, self._list, self._handover = what, view, found, Handover(self._catalogs.core)
         able = self._able()
         self._ticked = able if part_id is None else able & {part_id}
@@ -168,7 +171,9 @@ class ExportPage(QWidget):
         return True
 
     def reset(self):
-        """在匯出的那一件不留了；選過的資料夾下次還是它"""
+        """在匯出的那一件不留了；選過的資料夾下次還是它。已經給了人的，資料夾裡有不可外借的還說著，到人先不理或下一次匯出"""
+        if self._handover is not None and not self._handover.is_given:
+            self._tell_closed("")
         self._list, self._view, self._ticked, self._put_aside, self._handover = None, None, set(), set(), None
         self._there, self._names, self._written, self._report, self._problem = {}, {}, {}, None, None
         self._borrower.clear()
@@ -238,6 +243,7 @@ class ExportPage(QWidget):
         outcome = Outcome(self._written, self._left(), report.failed if report else {})
         self._borrower.show_note(self._list.loan, self.is_busy)
         self._rows.show_list(self._list, self._ticked, self._names, outcome, self._is_lending)
+        self._tell_closed(self._closed_words())
 
     def _left(self) -> List[ExportScore]:
         """上一次沒有寫好的；人自己停下來的只算寫不出去的"""
@@ -284,6 +290,27 @@ class ExportPage(QWidget):
             self._ticked |= self._put_aside
             self._put_aside = set()
         self._ticked &= able
+
+    def _closed_items(self) -> List[ExportItem]:
+        """要借給別團時，不可外借的那幾列：填名字之前可能已經寫進資料夾"""
+        return [item for item in self._list.items if item.scores and not is_able(item, True)] if self._is_lending else []
+
+    def _closed_words(self) -> Words:
+        """資料夾裡有哪幾首不可外借的；沒有時是空字串"""
+        names = [item.title for item in self._closed_items() if still_there(item, self._written, self._there)]
+        return phrase("export.closed_there", names=tuple(
+            phrase("export.closed_there.name", title=name) for name in dict.fromkeys(names)
+        )) if names else ""
+
+    def _tell_closed(self, words: Words):
+        """在上方說資料夾裡有不可外借的，附「打開資料夾」；說的還是同樣的時不動它，人先不理的不再提"""
+        if words != self._closed:
+            self._closed, folder = words, self._to_open
+            self._window.set_notice(_CLOSED, None)
+            if words:
+                self._window.set_notice(_CLOSED, Notice(
+                    words, ((phrase("export.open_folder"), lambda: self._open_folder(folder)),), urgent=True,
+                ))
 
     def _tell_owed(self):
         """寫好了、卻沒有記下借給誰的：在上方說原因，再記一次"""
@@ -439,6 +466,8 @@ class ExportPage(QWidget):
         self._wanted, self._count, self._report, self._problem = wanted, 0, None, None
         borrower, handover = self._borrower.borrower, self._handover
         given = given_from(self._view, [score.part_id for score in (*earlier, *wanted)])
+        closed = {score for item in self._closed_items() for score in item.scores}  # 填名字之前寫好的，要拿掉，不算給出去的
+        before_named = [score for score in earlier if score not in closed]
 
         def write(should_stop: Callable[[], bool], tell: Callable[[Written], None]) -> ExportReport:
             """寫檔；寫好的不管怎麼停下來都記成外借，連同視窗關了的"""
@@ -452,7 +481,7 @@ class ExportPage(QWidget):
                 return exporter.write(folder, wanted, shown, should_stop, told, earlier)
             finally:
                 handover.give(borrower, *(
-                    [given[score.part_id] for score in scores if score.part_id in given] for scores in (written, earlier)
+                    [given[score.part_id] for score in scores if score.part_id in given] for scores in (written, before_named)
                 ))
         task = self._writing = BackgroundTask(write, self)
         task.progressed.connect(self._take)
@@ -537,7 +566,7 @@ class ExportPage(QWidget):
             phrase("export.done", count=len(self._written)), self._recorded_words(report),
             phrase("export.done.other", name=others[0]) if others else "",
         )
-        self._untold = words, os.path.join(self._folder, self._list.folder) if self._list.folder else self._folder
+        self._untold = words, self._to_open
         is_here = self.isVisible()
         self.reset()
         if is_here:
@@ -554,6 +583,11 @@ class ExportPage(QWidget):
         if self._untold is not None and not self._window.is_offering:
             (words, folder), self._untold = self._untold, None
             self._window.say(words, action=(phrase("export.open_folder"), lambda: self._open_folder(folder)))
+
+    @property
+    def _to_open(self) -> str:
+        """「打開資料夾」打開哪裡：整場的是它自己那一層"""
+        return os.path.join(self._folder, self._list.folder) if self._list is not None and self._list.folder else self._folder
 
     def _open_folder(self, folder: str):
         """打開寫好的資料夾"""
