@@ -649,6 +649,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             ValueError: 一份都沒有留下
         """
         self._check_writable()
+        draft = self._cuts.followed(draft)
         is_turning = self._rotating.waiting == draft.part_id and self._content_of(draft.part_id) == draft.source
         self._save_turned()  # 切的要是轉好的
         source = self._state.rows[SHEET_PARTS].get(draft.part_id, {})

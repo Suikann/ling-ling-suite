@@ -25,6 +25,7 @@ from core.catalog_cuts import (
     CutDraft, CutVoice, NewVoice, Origin, cut_voices, first_cutting, left_alone, new_pages, origin_of,
     replaced_voices,
 )
+from core.catalog_models import is_true
 from core.catalog_state import CatalogState
 from core.cutting import Cutting
 from core.voice_edits import NotThere
@@ -156,13 +157,25 @@ class CutDesk:
 
         打開的那個聲部不在了、換了譜，同一次切出來的別份還在時，算是從那一份打開的。樂器表改了的，名稱照人看過的（on_sheet）。
         """
-        rows = self._state().rows[SHEET_PARTS]
+        draft, rows = self.followed(draft), self._state().rows[SHEET_PARTS]
         mine = [draft.part_id, *(voice for voice in draft.voices if voice != draft.part_id and voice in rows)]
         part_id = next((each for each in mine if self._is_from(each, draft.source)), None)
         if part_id is None:
             return None
         draft = replace(draft, part_id=part_id, movement_id=rows[part_id]["movement_id"])
         return draft.on_sheet(self._ids(draft))
+
+    def followed(self, draft: CutDraft) -> CutDraft:
+        """切的是總譜，打開之後那一列換了編號的（別台也放了一份，換成同一列，見 core/catalog_shared_scores.py），算是從換成的那一列打開的：
+        同一處、同一份內容的總譜。其他的照原樣"""
+        rows = self._state().rows
+        if draft.part_id in rows[SHEET_PARTS]:
+            return draft
+        part_id = next((
+            row_id for row_id, row in rows[SHEET_PARTS].items() if is_true(row["is_score"]) and row["movement_id"] == draft.movement_id
+            and rows[SHEET_EDITIONS].get(row["edition_id"], {}).get("piece_id") == draft.piece_id and self._is_from(row_id, draft.source)
+        ), draft.part_id)
+        return replace(draft, part_id=part_id)
 
     def _is_from(self, part_id: str, source: str) -> bool:
         """在這一列上切譜，切的是不是這一份"""

@@ -19,6 +19,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QMenu, QWidget
 
 from core.catalog_constants import SHEET_PARTS
+from core.catalog_shared_scores import renumbered
+from core.catalog_view import CatalogView
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.locale import set_locale, t
 from core.voice_edits import NotThere
@@ -693,6 +695,23 @@ class TestLeaving(CutWindowCase):
         self.click(window, "接著切")
         self.opened(window)
         self.assertEqual(self.given(window), {"梆笛": "1–2", "高音笙": "3–8"})
+
+    def test_a_score_that_became_the_same_one_as_elsewhere_is_still_being_cut(self):
+        """切的是剛放上的總譜，別台也放了一份、換成同一列（編號換了）：畫面不收走，照樣切得好"""
+        window, core = self.window_with_combined(), self.catalogs.core
+        part_id = core.put_score(self.piece, "", "", numbered_pdf(os.path.join(self.outside, "總譜.pdf"), "S", pages=6))
+        self.click_words(window, SHEET, "總譜")
+        self.press_page(self.cutting(window), 3)
+        before = self.given(window)
+        with core._lock:
+            state = renumbered(core._state, {part_id: "0123456789abcdef"})
+            core._put_in_place(state, CatalogView(state, core._view))
+        core._tell()
+        QTest.qWait(50)
+        self.assertEqual((window._catalog.is_cutting, self.given(window)), (True, before))
+        self.click(window, f"切好 {len(before)} 份")
+        self.wait_for(lambda: not window._catalog.is_cutting, "切好")
+        self.assertNotIn("不在了", self.words_on(window))
 
     def test_a_cancelled_cut_can_be_taken_back(self):
         window = self.window_with_combined()

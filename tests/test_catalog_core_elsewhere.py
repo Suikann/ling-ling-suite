@@ -6,6 +6,7 @@ import itertools
 import os
 import sys
 import unittest
+from dataclasses import replace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -1916,6 +1917,30 @@ class TestBothPutAScore(ElsewhereTestCase):
         item, = self.here.elsewhere.to_choose
         self.here.choose(item, 1)
         self.all_settled(piece, theirs, self.here, there)
+
+    def test_one_being_cut_can_still_be_taken_when_it_becomes_the_same_one(self):
+        """正在切剛放上的總譜，讀到別台也放了一份、換成同一列：切法還在，也收得下；選了用別台的才說要切的不在了"""
+        for is_told in (True, False):  # 畫面知道換過了沒有
+            with self.subTest(is_told=is_told):
+                self.doCleanups()
+                self.setUp()
+                piece = self.imported(self.here, self.folder("春江花月夜", "梆笛.pdf", "高胡.pdf"))
+                self.jobs.advance(60)
+                there = self.started("那台")
+                self.put(there, piece, "那台的")
+                self.jobs.advance(60)
+                mine = self.here.put_score(piece.id, "", "", numbered_pdf(os.path.join(self.outside, "這台的.pdf"), "這台的", pages=3))
+                draft = self.here.cuts.open(mine, 3)
+                draft = replace(draft, cutting=draft.cutting.toggled(1).with_voice(1, piece.voices[0].part_id))
+                self.here.cuts.keep(draft)
+                self.look()
+                score = self.here.view.piece(piece.id).score
+                self.assertNotEqual(score.part_id, mine)
+                self.assertTrue(self.here.cuts.is_started(score.part_id))
+                now = self.here.cuts.current(draft)
+                self.assertEqual((now.part_id, now.cutting), (score.part_id, draft.cutting))
+                self.assertGreater(self.here.take_cut(now if is_told else draft), 0)
+                self.assertFalse(self.here.cuts.is_started(score.part_id))
 
     def test_both_written_before_either_was_read_leaves_one(self):
         """這台在唯一的樂章放總譜，那台還沒讀到就把樂章改回整首、放上整首的總譜，這台也改回整首：只留一列，另一份找得到"""
