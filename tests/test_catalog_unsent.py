@@ -327,6 +327,8 @@ class TestHeldBack(unittest.TestCase):
         self.assertEqual(held(old, None), {"t1", "t2"}, "多出來的那一列復原時整列拿掉：先不刪")
         editions = ("e2",)
         self.assertEqual(held(old, None), {"t2"}, "整首都刪了的不等")
+        editions = ("e1", "e2")
+        self.assertEqual(held({**old, "movement_id": "m1"}, None), {"t2"}, "樂章一起刪了的不等")
 
     def test_a_row_held_back_is_not_removed_yet(self):
         """先不刪的那一列不寫、也不算還沒送的"""

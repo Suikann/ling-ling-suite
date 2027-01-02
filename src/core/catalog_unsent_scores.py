@@ -392,21 +392,24 @@ def held_parts(state: CatalogState, sheet: Rows) -> Set[str]:
     """登記的檔先不寫進試算表的分譜：檔已經在 Drive 上，內容還沒換好
 
     那一份是從別列移過來的（移到別首換掉那裡的）時，原本那一列也等它：先寫成缺譜的話，這時關掉，別台哪裡都看不到那一份。多出來的那一列
-    復原時整列拿掉的也等。原本那個檔裡已經換成別的的（對調）、試算表上本來就沒有登記檔的不等，等了別台也看不到它。
+    復原時整列拿掉的也等，版本或樂章一起刪掉的不等：那一列會先沒有地方放。原本那個檔裡已經換成別的的（對調）、試算表上本來就沒有登記檔的
+    也不等，等了別台也看不到它。
 
     Args:
         state: 這台電腦的譜庫
         sheet: 試算表上的，或上次同步時的樣子
     """
-    parts, editions = state.rows[SHEET_PARTS], state.rows[SHEET_EDITIONS]
+    parts, owners = state.rows[SHEET_PARTS], {"", *state.rows[SHEET_EDITIONS], *state.rows[SHEET_MOVEMENTS]}
     held = {part_id for part_id in state.uploads if part_id in parts and parts[part_id]["drive_file_id"]}
     coming = {parts[part_id]["md5"] for part_id in held} - {""}
     if not coming:
         return held
     return held | {
         part_id for part_id, there in sheet[SHEET_PARTS].items()
-        if there["md5"] in coming and there["drive_file_id"] and there["edition_id"] in editions
-        and (part_id not in parts or all(parts[part_id][key] != there[key] for key in ("md5", "drive_file_id")))
+        if there["md5"] in coming and there["drive_file_id"] and (
+            all(parts[part_id][key] != there[key] for key in ("md5", "drive_file_id")) if part_id in parts
+            else owners >= {there["edition_id"], there["movement_id"]}
+        )
     }
 
 
