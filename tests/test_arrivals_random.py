@@ -602,7 +602,9 @@ class Round(ArrivalsTestCase):
             self.assertEqual(counts[home], 1, f"發譜紀錄 {row['id']} 不在 Google 上")
             played = rows[SHEET_PERFORMANCES][row["group_id"]]
             self.assertEqual(played["huaxia_piece_id"], row["piece_id"])
-            for part_id in parts_of(played["huaxia_parts"]) if played["piece_id"] not in self.removed and not self.has_chosen else ():
+            if played["piece_id"] in self.removed or self.has_chosen or self.is_damaged:
+                continue  # 聲部可能跟著刪掉了；內容壞掉時，還沒選的也忘了
+            for part_id in parts_of(played["huaxia_parts"]):
                 self.assertEqual(rows[SHEET_EDITIONS][rows[SHEET_PARTS][part_id]["edition_id"]]["piece_id"], played["piece_id"])
 
     def check_like_google(self, spreadsheet_id: str, state: CatalogState) -> None:

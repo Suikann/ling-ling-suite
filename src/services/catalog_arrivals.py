@@ -18,26 +18,28 @@
 """
 import threading
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Callable, Dict, Hashable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import (
+    TYPE_CHECKING, Any, Callable, ContextManager, Dict, Hashable, List, Mapping, NamedTuple, Optional, Protocol, Sequence, Set, Tuple,
+)
 
 from core.arrival_steps import THE_REST
 from core.catalog_arrivals import Plan, Source, VoiceNames, first_plan, left, named_rows, settled_plan, still_there, with_piece
 from core.catalog_constants import SHEET_PARTS
+from core.catalog_cuts import CutDraft
 from core.catalog_edits import SheetEdits
 from core.catalog_import import Placed
 from core.catalog_namesakes import in_rows, question
 from core.catalog_rows import Rows
 from core.catalog_state import CatalogState
 from core.catalog_steps import Spot
-from core.catalog_take_back import with_new
 from core.catalog_thrown import Thrown
 from core.catalog_twins import Twin, arriving_twin
-from core.catalog_undo import step_between
 from core.catalog_view import CatalogView
 from core.disk_words import is_full
 from core.locale import phrase
 from services.google_link import GoogleLink, Halt, Turn
 from services.jobs import Lane
+from services.local_catalog import LocalCatalog
 from services.local_only import Home, LocalOnly
 from services.watch import Progress, Watch
 
@@ -97,6 +99,59 @@ class Arrivals:
     progress: Optional[Progress] = None
 
 
+class ArrivalKeeper(Protocol):
+    """收下沒登入時整理的：譜庫核心"""
+
+    @property
+    def state(self) -> CatalogState:
+        """譜庫現在的內容"""
+
+    @property
+    def synced(self) -> Tuple[CatalogState, Rows]:
+        """現在的內容，與上次跟 Google 一樣時的那些列；兩個是同一刻的"""
+
+    @property
+    def view(self) -> CatalogView:
+        """現在的內容給人看的樣子"""
+
+    @property
+    def turns(self) -> int:
+        """改過幾次（CatalogCore.turns）"""
+
+    @property
+    def drafts(self) -> Sequence[CutDraft]:
+        """譜庫切到一半的"""
+
+    def keep_draft(self, draft: CutDraft) -> None:
+        """切到一半的帶過來"""
+
+    def edit(self, rows: Rows, plan: Callable[[SheetEdits], Any]) -> Tuple[Rows, Any]:
+        """在一份內容上做一次改動，不寫下（core/catalog_arrivals.py 的 Edit）"""
+
+    def thrown_by(self, before: Rows, after: Rows) -> Sequence[Thrown]:
+        """從一份內容到另一份，刪掉、換掉了哪幾件"""
+
+    def holding(self) -> ContextManager[None]:
+        """這一段裡抄進來的譜還沒有任何地方提到，先不清譜檔"""
+
+    def discard_unused(self, scores: Sequence[str], turn: Optional[Turn] = None) -> None:
+        """抄進來又沒有用到的譜檔刪掉；turn 是哪一輪，已經不算數的不刪"""
+
+    def place(self, before: CatalogState, plan: Plan, turn: Optional[Turn], spot: Optional[Spot] = None) -> bool:
+        """寫下放好之後的樣子；before 之後內容又變了的是 False，要重新看
+
+        Args:
+            before: 這個安排是照哪一份內容算的
+            plan: 怎麼放
+            turn: 哪一輪；人按了才放的為 None
+            spot: 放在哪裡；省略時是第一首
+
+        Raises:
+            OSError: 寫不進這台電腦，維持原本的樣子
+            Over: 這一輪不算數了
+        """
+
+
 class Over(Exception):
     """換到別的譜庫、關掉了：不做了"""
 
@@ -104,15 +159,16 @@ class Over(Exception):
 class ArrivalMover:
     """把那一份放進譜庫；是連線的一員（services/google_link.py 的 Member），讀到譜庫裡有什麼才開始"""
 
-    def __init__(self, core: "CatalogCore", arriving: Arriving, link: GoogleLink, changed: Callable[[], None]):
+    def __init__(self, store: LocalCatalog, link: GoogleLink, keeper: ArrivalKeeper, arriving: Arriving, changed: Callable[[], None]):
         """
         Args:
-            core: 譜庫核心
-            arriving: 要併進來的那一份
+            store: 這台電腦上的檔
             link: 跟 Google 之間的連線；另外呼叫它的 join 加進去
+            keeper: 收下放好的：譜庫核心
+            arriving: 要併進來的那一份
             changed: 抄到第幾份、沒做成了
         """
-        self._core, self._link, self._changed = core, link, changed
+        self._store, self._link, self._keeper, self._changed = store, link, keeper, changed
         self.local, self._home, self._others_done = arriving
         self.source = self.local.source
         self._lock = threading.Lock()          # 底下幾項一起換；開始新的一輪時在連線的鎖裡面拿
@@ -141,7 +197,7 @@ class ArrivalMover:
     def go_on(self) -> None:
         """還有沒看過要不要放的，而且知道譜庫裡有什麼：在背後放"""
         turn = self._link.turn
-        is_known = turn.is_read or turn.halted in (Halt.OFFLINE, Halt.SIGN_IN) and bool(self._core._state.base)
+        is_known = turn.is_read or turn.halted in (Halt.OFFLINE, Halt.SIGN_IN) and bool(self._keeper.state.base)
         can_go = turn.is_current and is_known  # 先問好：拿著自己的鎖時不碰連線的
         with self._lock:
             if self._is_running or self._error or not can_go or not self._unseen():
@@ -152,7 +208,7 @@ class ArrivalMover:
     def note_brought(self) -> None:
         """譜庫的每一列都在 Google 上了：放過哪些另外記在來源那裡。這台電腦上的內容壞了、重讀 Google 之後，刪掉的才不會又放一次。核心的
         _lock 拿著時呼叫"""
-        brought = self._core._state.brought
+        brought = self._keeper.state.brought
         if brought and brought != self._noted:
             self._noted = brought
             try:
@@ -167,7 +223,7 @@ class ArrivalMover:
 
     def _unseen(self) -> List[str]:
         """還沒看過要不要放的每一件；看過的（要問的、人拿回去的）不再自己放"""
-        brought = self._core._state.brought
+        brought = self._keeper.state.brought
         return [unit for unit in self.source.units if unit not in brought and unit not in self._skipped]
 
     def _work(self, turn: Turn) -> None:
@@ -196,7 +252,7 @@ class ArrivalMover:
         with self._lock:
             self._error = None
             self._skipped.clear()
-        self._bring(lambda: [unit for unit in left(self._core._state, self.source) if unit not in self._skipped], None, watch)
+        self._bring(lambda: [unit for unit in left(self._keeper.state, self.source) if unit not in self._skipped], None, watch)
 
     def _bring(self, wanted: Callable[[], List[str]], turn: Optional[Turn], watch: Watch = Watch()) -> None:
         """把這幾件放進去：先抄檔，內容沒有又變才寫下，變了就重新看一次
@@ -212,19 +268,19 @@ class ArrivalMover:
             Over: 這一輪不算數了
         """
         new: List[str] = []
-        with self._core._holding():
+        with self._keeper.holding():
             try:
                 while units := wanted():
-                    before = self._core._state
-                    plan = first_plan(before, self.source, self._core._edit, units, self._heard)
+                    before = self._keeper.state
+                    plan = first_plan(before, self.source, self._keeper.edit, units, self._heard)
                     if not self._copy(plan, new, turn, watch):
                         continue
                     self.claim()
                     self._keep_drafts(plan)
-                    if self._core._place_arrived(before, plan, turn):
+                    if self._keeper.place(before, plan, turn):
                         return
             except Exception as error:
-                self._core._discard_unused(new, turn)
+                self._keeper.discard_unused(new, turn)
                 if isinstance(error, OSError):
                     with self._lock:
                         self._error = error
@@ -244,24 +300,24 @@ class ArrivalMover:
             OSError: 譜檔讀不到，或寫不進這台電腦；什麼都沒改
         """
         new: List[str] = []
-        with self._core._holding():
+        with self._keeper.holding():
             try:
                 while True:
-                    before, lost = self._core._state, self._lost_of(piece_id)
+                    before, lost = self._keeper.state, self._lost_of(piece_id)
                     plan, placed = settled_plan(
-                        before, self.source, self._core._edit, piece_id, settle, self._core._thrown_by, lost, self._heard,
+                        before, self.source, self._keeper.edit, piece_id, settle, self._keeper.thrown_by, lost, self._heard,
                     )
                     self._copy(plan, new, None, Watch(), skips=False)
                     if lost != self._lost_of(piece_id):  # 抄的時候才知道壞了
                         continue
                     self.claim()
                     self._keep_drafts(plan)
-                    if self._core._place_arrived(before, plan, None, spot=Spot(
+                    if self._keeper.place(before, plan, None, spot=Spot(
                         piece_id=placed.piece_id, movement_id=next(iter(placed.movement_ids), ""),
                     )):
                         return placed
             except Exception:
-                self._core._discard_unused(new)
+                self._keeper.discard_unused(new)
                 raise
             finally:
                 self._tell_progress(None)
@@ -291,7 +347,7 @@ class ArrivalMover:
             OSError: 寫不進這台電腦
             Over: 這一輪不算數了
         """
-        store, missing = self._core._store, self.lacking(plan)
+        store, missing = self._store, self.lacking(plan)
         for number, md5 in enumerate(missing, start=1):
             if turn is not None and not turn.is_current:
                 raise Over
@@ -307,35 +363,35 @@ class ArrivalMover:
                 return False
             if kept.md5 != md5:
                 self._damaged.add(md5)
-                self._core._discard_unused([kept.md5] if kept.is_new else [])
+                self._keeper.discard_unused([kept.md5] if kept.is_new else [])
             elif kept.is_new:
                 new.append(md5)
         return True
 
     def _lost_of(self, piece_id: str) -> Set[str]:
         """這一首的譜檔裡，這裡沒有、來源那邊也不見了或壞了的"""
-        here = self._core._store.here
+        here = self._store.here
         contents = {row["md5"] for row in self.source.rows_of([piece_id]).get(SHEET_PARTS, {}).values()} - {""}
         return {md5 for md5 in contents if md5 not in here and (md5 in self._damaged or not self.local.has(md5))}
 
     def with_piece(self, state: CatalogState, piece_id: str) -> CatalogState:
         """試著放放看用的：譜庫的內容連同還沒放進來的這一首"""
-        return with_piece(state, self.source, self._core._edit, piece_id, self._heard)
+        return with_piece(state, self.source, self._keeper.edit, piece_id, self._heard)
 
     def lacking(self, plan: Plan) -> List[str]:
         """放之前還要抄過來的譜檔"""
-        here = self._core._store.here
+        here = self._store.here
         return [md5 for md5 in plan.needs if md5 not in here and md5 not in self._damaged and self.local.has(md5)]
 
     def _keep_drafts(self, plan: Plan) -> None:
         """切到一半的也帶過去；放進別首的不帶，那裡的樂器表不一樣。寫下內容之前先帶：之後才當掉的不會少，沒放成的打開時會拿掉"""
         for draft in plan.drafts:
-            self._core.cuts.keep(draft)
+            self._keeper.keep_draft(draft)
 
     @property
     def _heard(self) -> List[str]:
         """譜庫切到一半、新增的聲部名稱"""
-        return [voice.name for draft in self._core.cuts.started for voice in draft.added]
+        return [voice.name for draft in self._keeper.drafts for voice in draft.added]
 
     def note_arrived(self, plan: Plan, has_changed: bool = False, turns: Optional[int] = None) -> None:
         """記下自己放進來了多少，之後跟人說
@@ -363,9 +419,9 @@ class ArrivalMover:
             清掉了。還有沒放的、還沒送到 Google 的、譜庫用到卻沒抄過來的（檔案壞了、不見了）、也放進了別的譜庫而那裡還沒好、刪不掉
             的時候是 False，留著
         """
-        state, scores = self._core._state, self.source.scores
+        state, scores = self._keeper.state, self.source.scores
         parts = {part_id: row for part_id, row in state.rows[SHEET_PARTS].items() if row["md5"] in scores}
-        lacks = {row["md5"] for row in parts.values()} - set(self._core._store.here)
+        lacks = {row["md5"] for row in parts.values()} - set(self._store.here)
         is_sent = self.noted == state.brought and all(
             row["drive_file_id"] and part_id not in state.uploads for part_id, row in parts.items()
         )
@@ -379,20 +435,19 @@ class ArrivalMover:
     def take_arrived(self) -> Optional[Arrived]:
         """剛放進來了多少；拿過就不再給，還沒說就復原了的不說"""
         found, self._arrived = self._arrived, None
-        brought = self._core._state.brought
+        brought = self._keeper.state.brought
         return found[1] if found and all(brought.get(unit) for unit in found[0]) else None
 
     @property
     def is_untold(self) -> bool:
         """同 CatalogCore.is_arrival_untold"""
         found = self._arrived
-        return found is not None and found[1].turns == self._core.turns
+        return found is not None and found[1].turns == self._keeper.turns
 
     @property
     def still_on_google(self) -> Tuple[str, ...]:
         """同 CatalogCore.still_on_google"""
-        with self._core._lock:
-            state, base = self._core._state, self._core._base_rows
+        state, base = self._keeper.synced
         taken = [unit for unit in (*self.source.pieces, *self.source.concerts) if state.brought.get(unit) == ""]
         return tuple(self.source.name(unit) for unit in still_there(state, base, self.source, taken))
 
@@ -400,7 +455,7 @@ class ArrivalMover:
     def standing(self) -> Arrivals:
         """還有哪些不在譜庫裡"""
         with self._lock:
-            state, view = self._core._state, self._core.view  # 只有傳檔的進展時 view 不換，不必重算
+            state, view = self._keeper.state, self._keeper.view  # 只有傳檔的進展時 view 不換，不必重算
             now = state.brought, frozenset(self._skipped), self._error
             if self._known is None or self._known[0] is not view or self._known[1] != now:
                 self._known = view, now, self._standing(state)
@@ -470,14 +525,3 @@ class ArrivalActions:
         self._check_writable()
         if self._mover is not None and self._state.base:
             self._mover.bring_waiting(watch)
-
-    def _edit(self: "CatalogCore", rows: Rows, plan: Callable[[SheetEdits], Any]) -> Tuple[Rows, Any]:
-        """在一份內容上做一次改動，不寫下（core/catalog_arrivals.py 的 Edit）"""
-        state = replace(self._state, rows=rows)
-        batch = self._scratch(state)
-        result = plan(batch)
-        return self._changed_by(state, batch).rows, result
-
-    def _thrown_by(self: "CatalogCore", before: Rows, after: Rows) -> Sequence[Thrown]:
-        """從一份內容到另一份，刪掉、換掉了哪幾件"""
-        return with_new((), step_between(before, after, Spot()), before, after, self._now(), self._new_id)

@@ -36,7 +36,8 @@ from enum import Enum
 from functools import wraps
 from types import MappingProxyType
 from typing import (
-    Any, Callable, Collection, Deque, Dict, FrozenSet, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, TypeVar,
+    Any, Callable, Collection, ContextManager, Deque, Dict, FrozenSet, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple,
+    TypeVar,
 )
 
 from core.catalog_answers import again_open, answered, check_can_recall, rejoined, with_reopened, without_answered
@@ -80,6 +81,7 @@ from core.catalog_take_back import OldScore, gone_between, once_thrown, with_new
 from core.catalog_take_in_report import TakeInReport, UnreadCell
 from core.catalog_taken import with_taken, without_seen
 from core.catalog_taken_items import TakenItem
+from core.catalog_thrown import Thrown
 from core.catalog_trees import with_a_place, without_gone_movements
 from core.catalog_trouble import Trouble, TroubleKind
 from core.catalog_twins import with_new_twins
@@ -241,8 +243,6 @@ def _listen(listeners: List[Callable[[], None]], listener: Callable[[], None]) -
 class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, PublishNotes, ArrivalActions):
     """一個譜庫；匯入在 services/import_actions.py，換譜、刪除與找回在 services/score_actions.py，演出在 services/concert_actions.py，
     外借在 services/loan_actions.py，發譜發到哪裡了在 services/publish_notes.py，沒登入時整理的併進來在 services/catalog_arrivals.py"""
-
-    _new_id = staticmethod(_random_id)
 
     def __init__(
         self, folder: str, files: FileService, locale: str, remote: Optional[Remote] = None, device: str = "",
@@ -1794,7 +1794,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
 
     def _take_from(self, arriving: Arriving) -> None:
         """沒登入時整理的那一份要放進這個譜庫"""
-        self._mover = ArrivalMover(self, arriving, self._link, self._tell_status)
+        self._mover = ArrivalMover(self._store, self._link, _Keeper(self), arriving, self._tell_status)
         self._link.join(self._mover)
         self._state = replace(self._state, brought=self._state.brought or self._mover.noted)  # 這台電腦上的內容壞了、重讀的
 
@@ -1854,7 +1854,8 @@ def _listed(tables: Mapping[str, List[List[str]]]) -> FrozenSet[str]:
 class _Keeper:
     """背後抄來的、送出去的怎麼進譜庫核心，不放在譜庫核心對外的方法裡
 
-    是 services/catalog_mirror.py 的 Keeper、catalog_sending.py 的 SendingKeeper 與 catalog_uploads.py 的 UploadKeeper。
+    是 services/catalog_mirror.py 的 Keeper、catalog_sending.py 的 SendingKeeper、catalog_uploads.py 的 UploadKeeper 與 catalog_arrivals.py 的
+    ArrivalKeeper。
     """
 
     def __init__(self, core: CatalogCore):
@@ -1917,3 +1918,53 @@ class _Keeper:
     def change(self, change: Callable[[CatalogState], CatalogState], turn: Turn) -> None:
         """寫下泠靈自己填的"""
         self._core._fill(change, turn)
+
+    # --- 沒登入時整理的 ---
+
+    @property
+    def synced(self) -> Tuple[CatalogState, Rows]:
+        """現在的內容，與上次跟 Google 一樣時的那些列"""
+        with self._core._lock:
+            return self._core._state, self._core._base_rows
+
+    @property
+    def view(self) -> CatalogView:
+        """現在的內容給人看的樣子"""
+        return self._core.view
+
+    @property
+    def turns(self) -> int:
+        """改過幾次"""
+        return self._core.turns
+
+    @property
+    def drafts(self) -> Sequence[CutDraft]:
+        """切到一半的"""
+        return self._core.cuts.started
+
+    def keep_draft(self, draft: CutDraft) -> None:
+        """切到一半的帶過來"""
+        self._core.cuts.keep(draft)
+
+    def edit(self, rows: Rows, plan: Callable[[SheetEdits], T]) -> Tuple[Rows, T]:
+        """在一份內容上做一次改動，不寫下"""
+        state = replace(self._core._state, rows=rows)
+        batch = self._core._scratch(state)
+        result = plan(batch)
+        return self._core._changed_by(state, batch).rows, result
+
+    def thrown_by(self, before: Rows, after: Rows) -> Sequence[Thrown]:
+        """從一份內容到另一份，刪掉、換掉了哪幾件"""
+        return with_new((), step_between(before, after, Spot()), before, after, self._core._now(), _random_id)
+
+    def holding(self) -> ContextManager[None]:
+        """抄進來的譜還沒有任何地方提到，先不清譜檔"""
+        return self._core._holding()
+
+    def discard_unused(self, scores: Sequence[str], turn: Optional[Turn] = None) -> None:
+        """抄進來又沒有用到的譜檔刪掉"""
+        self._core._discard_unused(scores, turn)
+
+    def place(self, before: CatalogState, plan: Plan, turn: Optional[Turn], spot: Optional[Spot] = None) -> bool:
+        """寫下放好之後的樣子"""
+        return self._core._place_arrived(before, plan, turn, spot)
