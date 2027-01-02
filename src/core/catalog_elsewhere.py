@@ -332,6 +332,8 @@ def _between(conflict: Conflict, rows: Rows, base: Rows, words: CatalogWords, de
         notes = _what_follows(conflict, rows, base)
         what = phrase("elsewhere.whole_piece") if sheet == SHEET_PIECES else words.which(sheet, row)
     (here_at, _), (there_at, changed_by) = (_latest(conflict, side) for side in (rows, conflict.theirs))
+    if changed_by == device and not conflict.is_asked_again:  # 那一列最後是這台寫的，之後才有人直接在 Drive 換掉譜：沒有記是誰、什麼時候
+        there_at = changed_by = ""
     title, who = words.title_of(sheet, row), _who(conflict, changed_by, device)
     clash = {_SHEET: Clash.SHEET, _OTHER_COMPUTER: Clash.COMPUTERS}.get(who, Clash.SOMEWHERE)
     return ToChoose(
@@ -369,7 +371,11 @@ def _latest(conflict: Conflict, rows: Rows) -> Tuple[str, str]:
 
 
 def _who(conflict: Conflict, changed_by: str, device: str) -> Phrase:
-    """在哪裡改的；記的是整列最後一次，那一列還有別的格也變了時，說不準這一格是不是在試算表上改的"""
+    """在哪裡改的；記的是整列最後一次，那一列還有別的格也變了時，說不準這一格是不是在試算表上改的。譜沒有記是誰換的，可能是人直接在 Drive
+    換的"""
+    is_there = conflict.their_row((conflict.sheet, conflict.row_ids[0])) is not None
+    if not changed_by and is_there and (conflict.sheet == SHEET_PARTS or not conflict.keys):
+        return phrase("elsewhere.somewhere")
     if changed_by == CHANGED_ON_SHEET:
         return phrase("elsewhere.somewhere") if conflict.is_mixed else _SHEET
     return phrase("elsewhere.here") if changed_by and changed_by == device else _OTHER_COMPUTER

@@ -23,6 +23,7 @@ from core.catalog_errors import CatalogErrorKind
 from core.catalog_state import CatalogState
 from core.catalog_status import StatusKind
 from core.constants import LOCALE_ZH_TW
+from core.locale import phrase
 from core.models import Headcount
 from core.movement_folders import live_folders
 from core.score_edits import OnHuaXia
@@ -34,6 +35,8 @@ from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, add_places
 from tests.synthetic_pdfs import numbered_pdf
 
 VOICES = ("梆笛", "曲笛", "二胡", "高胡")
+# 人直接在 Drive 換掉的問要哪一邊時，兩邊各寫在哪裡改的：沒有記是誰換的，不寫成這台電腦
+FROM_DRIVE = [phrase("elsewhere.here"), phrase("elsewhere.somewhere")]
 
 
 class ThrownCase:
@@ -856,6 +859,7 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
                     self.jobs.advance(60)
                     self.assertFalse(self.google.drive.is_trashed(file_id))
                     asked, = self.core.elsewhere.to_choose
+                    self.assertEqual([each.who for each in asked.options], FROM_DRIVE)
                     self.core.choose(asked, 1 if use_theirs else 0)
                     self.jobs.advance(60)
                     self.assertEqual((self.core.status.kind, self.core.status.unsent), (StatusKind.COMPLETE, 0))
@@ -924,6 +928,7 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
                 self.jobs.advance(60)
                 self.assertFalse(self.google.drive.is_trashed(file_id))
                 asked, = self.core.elsewhere.to_choose
+                self.assertEqual([each.who for each in asked.options], FROM_DRIVE)
                 self.core.choose(asked, 1 if use_theirs else 0)
                 self.settled()
                 row = self.kept(self.core).rows[SHEET_PARTS].get(part_id)

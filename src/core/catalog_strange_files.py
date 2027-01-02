@@ -141,8 +141,9 @@ def with_question(state: CatalogState, file: DriveFile, part_id: str = "") -> Op
     first, *along = rows
     place = first if keys else (SHEET_PARTS, part_id)
     part = rows[place]
-    rows[place] = {  # 人在 Drive 上換的，不知道是誰、什麼時候
-        **part, **dict.fromkeys(STAMPS, ""), "drive_file_id": file.id, "md5": file.md5,
+    rows = {each: {**row, **dict.fromkeys(STAMPS, "")} if STAMPS[0] in row else row for each, row in rows.items()}  # 不知道是誰、什麼時候換的
+    rows[place] = {
+        **rows[place], "drive_file_id": file.id, "md5": file.md5,
         "file_name": part["file_name"] if part["drive_file_id"] == file.id else name,
     }
     theirs: Dict[str, Dict[str, Row]] = {}
