@@ -43,6 +43,7 @@ from core.models import Headcount
 from core.old_library import OldLibrary
 from core.piece_info import InfoField
 from core.preset_sheets import PRESET_SHEETS
+from core.score_moves import copied_sheet, movable, planned_moves
 from core.score_turns import TURN_LEFT, TURN_RIGHT
 from services.catalog_core import CatalogCore
 from services.handover import Handover
@@ -178,6 +179,9 @@ CHANGES = {
     "use_compressed": lambda core, piece, empty, folder: compressed(core, piece.voices[5], folder),
     "rotating": lambda core, piece, empty, folder: turned(core, piece.voices[2], (TURN_LEFT, TURN_LEFT)),
     "rotating 合併譜": lambda core, piece, empty, folder: turned(core, piece.combined[0], (TURN_RIGHT,)),
+    "move_scores": lambda core, piece, empty, folder: move_some(core, piece.id, suite(core).place),
+    "move_scores 到沒有樂器表的": lambda core, piece, empty, folder: move_some(core, suite(core).id, core.view.piece(empty.id).place),
+    "copy_sheet": lambda core, piece, empty, folder: copy_to_new(core, piece.id),
     "drop_score": lambda core, piece, empty, folder: core.drop_score(piece.voices[4].part_id),
     "remove_piece": lambda core, piece, empty, folder: core.remove_piece(suite(core).id),
     "remove_edition": lambda core, piece, empty, folder: core.remove_edition(rows_of(core, SHEET_EDITIONS, suite(core).id)[1]),
@@ -229,6 +233,21 @@ def compressed(core: CatalogCore, row, folder) -> None:
 def new_score(folder) -> str:
     """使用者電腦上另一份譜"""
     return os.path.join(folder("新的譜", "新的.pdf"), "新的.pdf")
+
+
+def move_some(core: CatalogCore, piece_id: str, target) -> None:
+    """把一首的總譜、合併譜與前兩個聲部移到另一處；前一件事已經移走、切掉的不算"""
+    here = core.view.piece(piece_id)
+    kept = {voice.part_id for voice in here.voices[2:]}
+    part_ids = [row.part_id for row in movable(here) if row.part_id not in kept]
+    core.move_scores(here.place, target, planned_moves(here, core.view.at(target), part_ids, core.view.book))
+
+
+def copy_to_new(core: CatalogCore, piece_id: str) -> None:
+    """先建一首，抄另一首的樂器表，算一步"""
+    with core.one_step():
+        here, new = core.view.piece(piece_id), core.create_piece("雨夜花")
+        core.copy_sheet(here.place, core.view.piece(new).place, copied_sheet(here))
 
 
 def suite(core: CatalogCore):

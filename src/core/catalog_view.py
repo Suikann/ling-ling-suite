@@ -51,6 +51,19 @@ from core.voice_names import duplicate_rows, voice_key
 from core.voice_suggestions import ranked_by_usage
 
 
+class SheetPlace(NamedTuple):
+    """一處的樂器表在哪裡
+
+    Attributes:
+        piece_id: 曲目的編號
+        movement_id: 哪個樂章；整首的為空字串
+        edition_id: 哪個版本；一個版本都沒有的曲目是空字串
+    """
+    piece_id: str
+    movement_id: str = ""
+    edition_id: str = ""
+
+
 @dataclass(frozen=True)
 class MovementEntry:
     """一個樂章
@@ -75,6 +88,22 @@ class Lendable(Enum):
 
 
 @dataclass(frozen=True)
+class PlaceEntry:
+    """一首的一處：一個樂章（沒有分樂章時是整首）在一個版本裡的樂器表
+
+    Attributes:
+        place: 在哪裡
+        movement: 哪個樂章；整首的為 None
+        edition: 那個版本叫什麼：版本名稱，沒有就出版社；都沒有時是空字串
+        voices: 樂器表有幾個聲部；還沒有樂器表時是 0
+    """
+    place: SheetPlace
+    movement: Optional[MovementEntry]
+    edition: str
+    voices: int
+
+
+@dataclass(frozen=True)
 class PieceEntry:
     """曲目清單的一首
 
@@ -87,6 +116,7 @@ class PieceEntry:
         movements: 樂章，依順序；沒有分樂章時是空的
         form: 體裁（組曲、套曲）；沒填時為空字串
         lendable: 能不能外借
+        places: 每個樂章、每個版本各一處，樂章依順序；整首也有自己的樂器表時在最前面
     """
     id: str
     title: str
@@ -96,6 +126,7 @@ class PieceEntry:
     movements: Tuple[MovementEntry, ...] = ()
     form: str = ""
     lendable: Lendable = Lendable.ALL
+    places: Tuple[PlaceEntry, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -188,6 +219,16 @@ class PieceView:
     def missing(self) -> int:
         """缺幾份譜"""
         return sum(row.missing for row in (self.score, *self.voices))
+
+    @property
+    def edition_entry(self) -> Optional[EditionEntry]:
+        """打開的是哪個版本；只有一個版本，不必說是哪一個時為 None"""
+        return next((each for each in self.all_editions if each.id == self.edition_id), None) if len(self.all_editions) > 1 else None
+
+    @property
+    def place(self) -> SheetPlace:
+        """打開的是哪一處的樂器表"""
+        return SheetPlace(self.id, self.movement.id if self.movement else "", self.edition_id)
 
 
 class _PieceRows(NamedTuple):
@@ -288,6 +329,11 @@ class CatalogView:
                 *(replace(each, missing=lacking.get(each.id, 0)) for each in movements.values()),
             ), is_true(edition.not_for_loan),
         )
+
+    def at(self, place: SheetPlace) -> Optional[PieceView]:
+        """同 piece，只要這一處；樂章、版本已經不在時為 None，不打開別處"""
+        piece = self.piece(*place)
+        return piece if piece is not None and piece.place == place else None
 
     def info(self, piece_id: str, movement_id: str = "", edition_id: str = "") -> Optional[PieceInfo]:
         """一首的曲目資訊，打開的是哪個樂章、哪個版本同 piece；已經不在譜庫時為 None"""
@@ -438,20 +484,44 @@ class CatalogView:
     def _entry(self, found: _PieceRows) -> PieceEntry:
         """一首在清單上的樣子；缺幾份是全部版本加起來"""
         missing: Counter = Counter()  # 樂章的編號（整首為空字串）→ 缺幾份
-        voices = _voices(found)
+        voices, listed = _voices(found), {}
         for edition in found.editions:
             for place in voices.places(edition["id"]):
                 missing[place.movement_id] += place.lacks_score + len(place.lacking)
+                listed[place.movement_id, edition["id"]] = len(place.named)
         piece, composer = as_model(found.piece, Piece), found.composer
         closed = [is_true(edition["not_for_loan"]) for edition in found.editions]
-        movements = sorted(models_of(found.movements, Movement), key=lambda movement: sort_order_key(movement.sort_order))
+        movements = tuple(
+            MovementEntry(each.id, movement_numeral(each.movement_number), each.name.strip(), missing[each.id])
+            for each in sorted(models_of(found.movements, Movement), key=lambda movement: sort_order_key(movement.sort_order))
+        )
         return PieceEntry(
             piece.id, piece.title.strip(), composer_name(piece, self._composers), missing.total(),
-            composer["name"].strip() if composer else "", tuple(
-                MovementEntry(each.id, movement_numeral(each.movement_number), each.name.strip(), missing[each.id])
-                for each in movements
-            ), piece.form.strip(), Lendable.ALL if not any(closed) else Lendable.NONE if all(closed) else Lendable.SOME,
+            composer["name"].strip() if composer else "", movements, piece.form.strip(),
+            Lendable.ALL if not any(closed) else Lendable.NONE if all(closed) else Lendable.SOME,
+            _places(piece.id, movements, models_of(found.editions, Edition), listed),
         )
+
+
+def _places(
+    piece_id: str, movements: Sequence[MovementEntry], editions: Sequence[Edition], listed: Mapping[Tuple[str, str], int],
+) -> Tuple[PlaceEntry, ...]:
+    """一首的每一處：一個樂章一個樂章，各自每個版本一處
+
+    Args:
+        piece_id: 哪一首
+        movements: 樂章，依順序
+        editions: 每個版本；還沒有時當成有一個，編號是空字串
+        listed: 有分譜列的每一處（樂章、版本）→ 有幾個聲部
+    """
+    return tuple(
+        PlaceEntry(
+            SheetPlace(piece_id, movement.id if movement else "", edition.id), movement,
+            edition.edition_label.strip() or edition.publisher.strip(), listed.get((movement.id if movement else "", edition.id), 0),
+        )
+        for movement in (None, *movements) for edition in editions or (Edition(),)
+        if movement or not movements or ("", edition.id) in listed
+    )
 
 
 def _grouped(rows: Mapping[str, Row], key: str) -> Dict[str, List[Row]]:

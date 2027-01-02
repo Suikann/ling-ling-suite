@@ -22,6 +22,7 @@ from core.locale import Phrase, set_locale
 from core.models import Headcount
 from core.piece_info import InfoField
 from core.score_edits import OnHuaXia
+from core.score_moves import planned_moves
 from services.catalog_core import Choosing
 from services.catalog_sending import QUIET_SECONDS
 from services.google_link import Remote
@@ -1126,6 +1127,49 @@ class TestHowItIsListed(ElsewhereTestCase):
         ])
         self.put_back_everything()
         self.assertEqual([row.name for row in self.voices()], before)
+
+    def test_a_move_is_one_line(self):
+        """移到別首、給缺譜的聲部、對調：一項，寫得出去了哪裡"""
+        spring = self.piece("望春風")
+        source, target = (self.there.view.piece(piece_id).place for piece_id in (self.moon, spring))
+
+        def moved(count: int) -> None:
+            """把前面幾份移到「望春風」"""
+            before, after = self.there.view.at(source), self.there.view.at(target)
+            part_ids = [row.part_id for row in before.voices[:count]]
+            self.there.move_scores(source, target, planned_moves(before, after, part_ids, self.there.view.book))
+        moved(1)
+        self.assertEqual(self.listed(), [("月兒高", "譜移到「望春風」：梆笛", "", "")])
+        self.put_back_everything()
+        moved(4)
+        self.assertEqual(self.listed(), [("月兒高", "譜移到「望春風」：梆笛、曲笛、新笛等 4 份", "", "")])
+        item, = self.here.elsewhere.on_computer
+        self.assertEqual(said(item.back), "「月兒高」的譜移回來了")
+        self.put_back_everything()
+        first, second, third = (row.part_id for row in self.voices(self.there)[:3])
+        self.there.swap_scores(first, second)
+        self.assertEqual(self.listed(), [("月兒高", "梆笛、曲笛的譜對調了", "", "")])
+        self.assertEqual(said(self.here.elsewhere.on_computer[0].back), "「月兒高」的譜放回原本的聲部了")
+        self.put_back_everything()
+        self.there.drop_score(third)
+        self.listed()
+        self.here.mark_seen()
+        self.there.swap_scores(first, third)
+        self.assertEqual(self.listed(), [("月兒高", "梆笛的譜給了新笛", "", "")])
+        self.put_back_everything()
+
+    def test_a_voice_changed_besides_its_score_is_a_line_of_its_own(self):
+        """移走又改了人數、刪掉了聲部：移動與別的各一項"""
+        spring, (first, second) = self.piece("望春風"), self.voices(self.there)[:2]
+        source, target = (self.there.view.piece(piece_id).place for piece_id in (self.moon, spring))
+        plan = planned_moves(self.there.view.at(source), self.there.view.at(target), [first.part_id, second.part_id], self.there.view.book)
+        self.there.move_scores(source, target, plan)
+        self.there.set_headcount(first.part_id, Headcount(2, 4))
+        self.there.remove_voice(second.part_id)
+        self.assertEqual(sorted(self.listed()), [
+            ("月兒高", "刪掉了聲部 曲笛", "", ""), ("月兒高", "梆笛的人數", "空白", "2-4"), ("月兒高", "譜移到「望春風」：梆笛、曲笛", "", ""),
+        ])
+        self.put_back_everything()
 
     def test_a_new_order_is_one_line_with_both_orders(self):
         before = [row.name for row in self.voices()]

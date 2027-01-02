@@ -143,6 +143,8 @@ def still_there(step: Step, rows: Rows) -> Step:
         else:
             # 改過、別台刪掉、又放回來的，原本的只記著改過的那幾欄
             keys = [key for key, value in change.after.items() if key in change.before and row.get(key, "") == value]
+            if "md5" in change.after and "md5" not in keys:  # 登記的三欄是一格：又換了一份、還沒登記的，檔案那兩欄碰巧一樣
+                keys = [key for key in keys if key not in REGISTER]
             if keys:
                 found.append(change._replace(
                     before={key: change.before[key] for key in keys}, after={key: change.after[key] for key in keys},

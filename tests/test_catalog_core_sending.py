@@ -754,6 +754,36 @@ class TestScores(SendingTestCase):
         self.jobs.advance(3600)
         self.assertEqual(self.google.requests, requests, "傳不了的不一直送")
 
+    def test_put_back_over_there_before_the_sheet_knew_it(self):
+        """換好的內容到了 Drive、試算表還沒寫，另一台看到就改回去：不管多快，兩台、Drive 與試算表寫的都是同一份"""
+        times = 0
+        for before, after in itertools.product(range(1, 14), (0, 2)):
+            with self.subTest(before=before, after=after):
+                self.setUp()
+                part_id = self.imported(self.core, self.folder("春天", "01-春天-梆笛.pdf")).voices[0].part_id
+                self.jobs.advance(120)
+                there = self.started("另一台")
+                self.jobs.advance(60)
+                self.replace_score(self.core, part_id, numbered_pdf(os.path.join(self.outside, "新.pdf"), "new"))
+                there.look()
+                for _time in range(before):
+                    self.jobs.one_more()
+                items = there.elsewhere.on_computer
+                for _time in range(after if items else 0):
+                    self.jobs.one_more()
+                for item in items:
+                    there.put_back(item)
+                    times += 1
+                for _time in range(3):
+                    for core in (self.core, there):
+                        core.start()
+                        core.look()
+                    self.jobs.advance(150)
+                row = self.row_of(SHEET_PARTS, id=part_id)
+                wrote = {row["md5"], self.google.drive.file(row["drive_file_id"]).md5}
+                self.assertEqual(wrote | {self.kept(core).rows[SHEET_PARTS][part_id]["md5"] for core in (self.core, there)}, {row["md5"]})
+        self.assertGreater(times, 10, "都沒有遇到")
+
     def test_a_score_also_replaced_elsewhere_is_not_overwritten(self):
         part = self.part()
         file_id = self.row_of(SHEET_PARTS, id=part.part_id)["drive_file_id"]

@@ -19,14 +19,18 @@ from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_drive_bin import FOLDER, with_emptied
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
-from core.catalog_renames import RenameTask, files_of, ours, plain_folder, refused_place, with_looked, with_names_tried
+from core.catalog_renames import (
+    RenameTask, files_of, is_where_it_was, ours, plain_folder, refused_place, with_looked, with_names_tried,
+)
 from core.catalog_state import CatalogState
 from core.catalog_status import LackingScore, Why
+from core.catalog_unsent_scores import without_folder
 from core.drive_name_keys import Kind, NameKey, place_key, settle_key
 from core.locale import phrase
 from core.movement_folder_steps import with_old_folder, with_settled
 from core.movement_folders import movement_folders, movements_of
 from services.catalog_service import CatalogService
+from services.edition_folders import placed_edition_folder
 from services.empty_folders import is_empty
 from services.google_link import GoogleLink, Turn
 from services.library_files import LibraryFiles, edition_folders
@@ -147,7 +151,7 @@ class DriveRenames:
                 for edition_id in _to_settle(state, task):
                     self._settle(turn, service, state, task, edition_id, seen)
             finally:
-                self._keeper.change(partial(with_looked, task=task, seen=seen, files=files), turn)
+                self._keeper.change(partial(with_looked, task=task, seen=seen, files=files, before=state), turn)
         turn.worked()
 
     def _put(self, off: Tuple[NameKey, str], is_refused: bool, turn: Turn) -> None:
@@ -216,9 +220,9 @@ class DriveRenames:
         self, turn: Turn, service: CatalogService, state: CatalogState, task: RenameTask, edition_id: str,
         seen: Dict[NameKey, Optional[str]],
     ) -> None:
-        """一個版本裡，換了樂章的譜搬到對的子資料夾；樂章已經不在了、搬空的子資料夾丟掉。都做好了才不再記著
+        """一個版本裡，換了樂章的、從別首移過來的譜搬到對的資料夾；樂章已經不在了、搬空的子資料夾丟掉。都做好了才不再記著
 
-        只從版本的資料夾、泠靈自己的子資料夾與這台建了卻沒有算數的那一個搬出來：人放到別處的檔、人建的資料夾不動。版本的資料夾是人自己的（不在譜庫裡）時都不搬。版本的資料夾在垃圾桶裡時先不做；有一份在垃圾桶裡、
+        只從版本的資料夾、泠靈自己的子資料夾、這台建了卻沒有算數的那一個，與移過來之前那首的資料夾搬出來：人放到別處的檔、人建的資料夾不動。版本的資料夾是人自己的（不在譜庫裡）時都不搬。版本的資料夾在垃圾桶裡時先不做；有一份在垃圾桶裡、
         Drive 不讓搬時，其他的照搬，記號留著，拿回來了、再試一次時接著做。
 
         Args:
@@ -229,6 +233,9 @@ class DriveRenames:
             edition_id: 哪個版本
             seen: 搬好的記進去
         """
+        came = _moved_here(state, task, edition_id)
+        if came:
+            state = self._with_home(turn, service, state, edition_id)
         edition = state.rows[SHEET_EDITIONS][edition_id]
         home, folders = edition["drive_folder_id"], movement_folders(edition)
         unsettled, places = task.unsettled.get(edition_id, []), movements_of(state.rows, edition_id)
@@ -250,7 +257,8 @@ class DriveRenames:
         gone = {folders[each].folder_id for each in unsettled if each in folders and each not in state.rows[SHEET_MOVEMENTS]}
         old = (gone | left) & inside_own.keys()
         edition_folder = self._library.file(service, home) if home else None
-        if edition_folder is None or not self._library.holds(service, edition_folder, self._editions()):
+        is_home_ours = edition_folder is not None and self._library.holds(service, edition_folder, self._editions())
+        if not is_home_ours:
             inside, inside_own, old, left = [], {}, set(), set()
         moved = {moved_parts[part_id]["drive_file_id"] for part_id in moved_parts}
         targets, is_refused = {"": home}, False
@@ -271,11 +279,13 @@ class DriveRenames:
         elsewhere = wanted - {file.id for listed in (inside, *inside_own.values()) for file in listed}
         found = [file for file_id in sorted(elsewhere) if (file := service.drive_file(file_id)) is not None]
         emptied = set()
-        for file in found:  # 兩台各替這個版本建了資料夾，這台建的那個沒有算數
-            for parent in left.intersection(file.parents if not file.trashed else ()):
-                put_right(file, parent)
-                emptied.add(parent)
-        if emptied:  # 空了由 Drive 的垃圾桶那一邊丟，連同裝它的那一層
+        for file in found:
+            for parent in file.parents if not file.trashed else ():
+                # 兩台各替這個版本建了資料夾，這台建的那個沒有算數；或從別首移過來的，還在那首的資料夾裡
+                if parent in left or is_home_ours and self._came_from(service, state, came.get(file.id, ""), parent):
+                    put_right(file, parent)
+                    emptied.add(parent)
+        if emptied:  # 空了由 Drive 的垃圾桶那一邊丟，連同裝它的那一層；那首、那個樂章可能刪掉了
             self._keeper.change(partial(with_emptied, folder_ids=emptied), turn)
         if is_refused or any(map(_is_trashed, found)):
             for name in mine:
@@ -297,6 +307,27 @@ class DriveRenames:
         done = [each for each in unsettled if each not in kept]
         seen.update((key, "") for key, _name in mine if key.kind is Kind.PLACE or key.movement_id in done)
         self._keeper.change(partial(with_settled, edition_id=edition_id, movement_ids=done, places=places), turn)
+
+    def _with_home(self, turn: Turn, service: CatalogService, state: CatalogState, edition_id: str) -> CatalogState:
+        """有譜從別首移過來了，這個版本要有放得進去的資料夾：在垃圾桶裡的拿回來，還沒有、拿不回來、被人搬出譜庫的另外建一個
+
+        Returns:
+            現在的內容；版本剛剛不在了時是 state
+        """
+        folder_id = self._keeper.state.rows[SHEET_EDITIONS].get(edition_id, {}).get("drive_folder_id", "")
+        if folder_id and self._library.revive(service, folder_id, self._editions()) is None:
+            self._keeper.change(partial(without_folder, edition_id=edition_id, folder_id=folder_id), turn)
+            folder_id = ""
+        if not folder_id and placed_edition_folder(turn, service, self._keeper, edition_id):
+            self._library = LibraryFiles()  # 「樂譜」可能剛剛才建
+        now = self._keeper.state
+        return now if edition_id in now.rows[SHEET_EDITIONS] else state
+
+    @staticmethod
+    def _came_from(service: CatalogService, state: CatalogState, part_id: str, folder_id: str) -> bool:
+        """從別首移過來的一份，現在還在那首的這個資料夾裡；不是移過來的 part_id 是空字串"""
+        folder = service.drive_file(folder_id) if part_id else None
+        return folder is not None and is_where_it_was(state, part_id, folder)
 
     def _moved(self, service: CatalogService, file: DriveFile, before: str, folder_id: str) -> bool:
         """從 before 搬進一個資料夾；Drive 不讓搬時為 False。剛剛才被人刪掉、搬到別處的不必搬"""
@@ -349,6 +380,15 @@ class DriveRenames:
 def _is_trashed(file: Optional[DriveFile]) -> bool:
     """在垃圾桶裡，之後可能拿回來"""
     return file is not None and file.trashed
+
+
+def _moved_here(state: CatalogState, task: RenameTask, edition_id: str) -> Dict[str, str]:
+    """從別首移到這個版本的（core/catalog_renames.py 的 with_unsure_places）：檔 → 分譜的編號"""
+    parts = state.rows[SHEET_PARTS]
+    return {
+        parts[part_id]["drive_file_id"]: part_id for part_id in task.moves
+        if parts.get(part_id, {}).get("edition_id") == edition_id and state.renaming.get(place_key(part_id))
+    }
 
 
 def _with_movements(state: CatalogState, task: RenameTask) -> Iterable[str]:

@@ -2,8 +2,8 @@
 """
 已經收進來的，照人想的一件事列一項（TakenItem）
 
-記著的（core/catalog_taken.py）是一列一列、一欄一欄；這裡寫成人想的：加一首、刪一首、同一處加了幾個聲部、重排一次、曲目單的一項換了指揮各是
-一項，不是一列一項。
+記著的（core/catalog_taken.py）是一列一列、一欄一欄；這裡寫成人想的：加一首、刪一首、同一處加了幾個聲部、重排一次、曲目單的一項換了指揮、
+把幾份譜移到別首（core/catalog_taken_moves.py）各是一項，不是一列一項。
 同一種改動有 FOLD 項以上時併成一項，拆開來的在 parts；拆開來看著的一組，少到不必併了也照樣是一項（kept_together）。每一項帶著改到的列
 （changes），改回去時用。
 
@@ -28,10 +28,12 @@ from core.catalog_rows import Row, Rows
 from core.catalog_steps import RowChange, Step
 from core.catalog_taken import still_there
 from core.catalog_undo import added_cells
+from core.catalog_taken_moves import TakenMove, moves_apart, with_whole_moves
 from core.catalog_words import (
     BLANK, UNITS, CatalogWords, Words, field_words, is_known_field, is_name, names_listed, of, orders_apart,
 )
 from core.locale import Phrase, phrase
+from core.score_rows import shifted_scores
 
 # 同一種改動有這麼多項就併成一項
 FOLD = 5
@@ -98,9 +100,36 @@ def taken_items(step: Step, rows: Rows, locale: str) -> Tuple[TakenItem, ...]:
         return ()
     words = CatalogWords(rows, locale, ((change.sheet, change.row_id, change.before) for change in changes if change.after is None))
     entries: List[_Entry] = []
-    for piece_id, listed in _by_piece(changes, words).items():
+    rest, moves = moves_apart(changes, shifted_scores(changes), words)
+    for piece_id, listed in _by_piece(rest, words).items():
         entries += _of_piece(piece_id, listed, words)
-    return _folded(_one_by_item(entries, rows))
+    entries = _one_by_item(entries, rows) + [_moved(move, words) for move in moves]
+    if moves:
+        whole = with_whole_moves([entry.item.changes for entry in entries], moves)
+        entries = [entry._replace(item=replace(entry.item, changes=each)) for entry, each in zip(entries, whole)]
+    return _folded(entries)
+
+
+def _moved(move: TakenMove, words: CatalogWords) -> _Entry:
+    """一次移動：「譜移到「將進酒」：梆笛、琵琶」「二胡I的譜給了二胡II」"""
+    here, there = (dict(zip(("edition_id", "movement_id"), each)) for each in (move.source, move.target))
+    title, voices = words.title_of(SHEET_PARTS, here), [words.voice(words.row(SHEET_PARTS, part_id)) for part_id in move.part_ids]
+    if move.source != move.target:
+        target, place = words.title_of(SHEET_PARTS, there), words.place(there)
+        what = phrase(
+            "elsewhere.scores_moved", title=phrase("elsewhere.beside", first=target, second=place) if place else target,
+            names=names_listed(voices, more="elsewhere.scores_more"),
+        )
+    elif move.taker:
+        what = phrase("elsewhere.score_given", voice=voices[0], taker=words.voice(words.row(SHEET_PARTS, move.taker)))
+    else:
+        what = phrase("elsewhere.scores_swapped", names=names_listed(voices))
+    if place := words.place(here):
+        what = phrase("elsewhere.beside", first=place, second=what)
+    key = item_key("moved", move.source, move.target, *(() if move.source != move.target else sorted(move.part_ids)))
+    back = phrase("elsewhere.said.back.moved" if move.source != move.target else "elsewhere.said.back.swapped", title=title)
+    # 每一次移去的地方不同，再多也不併成一項：併了就看不出去了哪裡
+    return _Entry(TakenItem(key, words.piece_of(SHEET_PARTS, here), title, what, changes=move.changes, back=back), ("moved", key))
 
 
 def _by_piece(changes: Sequence[RowChange], words: CatalogWords) -> Dict[str, List[RowChange]]:

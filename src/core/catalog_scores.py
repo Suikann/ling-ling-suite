@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from operator import eq, itemgetter
 from typing import Collection, Dict, List, Mapping, NamedTuple, Sequence, Tuple
 
-from core.catalog_constants import REGISTER, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_models import is_true
 from core.catalog_rows import Rows
 from core.catalog_state import CatalogState
@@ -75,19 +75,6 @@ def score_place(rows: Rows, locale: str, part_id: str) -> ScorePlace:
     )
 
 
-def without_scores(rows: Rows, part_ids: Collection[str]) -> Rows:
-    """這幾列的譜沒有了：聲部留著，變成缺譜；還沒切的合併譜只有一份譜，整列拿掉"""
-    if not part_ids:
-        return rows
-    blank, parts = dict.fromkeys(REGISTER, ""), {}
-    for part_id, part in rows[SHEET_PARTS].items():
-        if part_id not in part_ids:
-            parts[part_id] = part
-        elif not is_true(part["is_combined"]):
-            parts[part_id] = {**part, **blank}
-    return {**rows, SHEET_PARTS: parts}
-
-
 def wanted_scores(state: CatalogState, before: Sequence[WantedScore] = ()) -> List[WantedScore]:
     """登記了 Drive 檔的每一份，照曲目清單的先後；清單上沒有的在最後
 
@@ -143,6 +130,19 @@ FILE_OWNER = "owner/"
 REPLACED = "replaced/"
 # 這台電腦換到了 Drive，試算表登記的跟這台電腦的卻已經一樣、不會再寫的，在同一欄的鍵：後面接分譜的編號，內容是什麼時候換好的
 UNTOLD = "untold/"
+# 別台把檔移到這台沒有的那一列（那一首在這台刪掉了，還在等人選），這台往裡面放過別的：後面接那一列的編號與 Drive 檔的 ID
+KNOWN_THERE = "there/"
+
+
+def there_key(part_id: str, file_id: str) -> str:
+    """KNOWN_THERE 的鍵"""
+    return f"{KNOWN_THERE}{part_id}/{file_id}"
+
+
+def there_of(key: str) -> Tuple[str, str]:
+    """there_key 的反方向：（那一列的編號，Drive 檔的 ID）；不是這種鍵時都是空字串"""
+    part_id, _slash, file_id = key[len(KNOWN_THERE):].rpartition("/") if key.startswith(KNOWN_THERE) else ("", "", "")
+    return part_id, file_id
 
 
 def known_by_file(known: Mapping[str, Sequence[str]], part_id: str, file_id: str) -> Dict[str, Sequence[str]]:

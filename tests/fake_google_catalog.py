@@ -812,6 +812,7 @@ class FakeDrive:
         # 第幾次丟進垃圾桶要丟出的錯誤（fail_trash）與已經丟了幾次
         self._trash_failures: Dict[int, Tuple[CatalogErrorKind, bool]] = {}
         self.fail_renames: Optional[CatalogErrorKind] = None  # 改名一律這樣失敗
+        self.fail_contents: Optional[CatalogErrorKind] = None  # 上傳、換內容一律這樣失敗
         self.locked: set = set()  # 別人的檔，只能看：改名、搬移都不讓
         self.when_moved: Callable[[str], None] = lambda _file_id: None  # 改好名稱、搬好一個之後先做這件事：在這時候斷電
         self._trashings = 0
@@ -998,6 +999,8 @@ class FakeDrive:
 
         def handle():
             """確認上層資料夾存在後建立"""
+            if self.fail_contents is not None:
+                raise CatalogError(self.fail_contents, "cannot upload")
             if _real_id(parent) != ROOT:
                 self._item(parent)
             return self._items[self._add(name, DRIVE_PDF_MIME, parent, content, self._claim(file_id))].as_file()
@@ -1024,6 +1027,8 @@ class FakeDrive:
         """換掉內容（新的版本），同時改名與搬移"""
         def handle():
             """確認檔案與目標資料夾存在後更新"""
+            if self.fail_contents is not None:
+                raise CatalogError(self.fail_contents, "cannot upload")
             item = self._item(file_id)
             if add_parent and _real_id(add_parent) != ROOT:
                 self._item(add_parent)

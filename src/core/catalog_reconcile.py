@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Collection, Dict, Mapping, Optional, Sequence, Tuple
 
-from core.catalog_conflicts import Conflict, as_first_seen, asked_again
+from core.catalog_conflicts import Conflict, as_first_seen, asked_again, their_parts
 from core.catalog_constants import (
     CHANGED_ON_SHEET, FILLED_COLUMNS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
@@ -25,10 +25,12 @@ from core.catalog_lost import Tabs, wiped_sheets, with_put_back
 from core.catalog_merge import Merged, merged
 from core.catalog_models import Composer
 from core.catalog_rows import Row, Rows
+from core.catalog_steps import Step
 from core.catalog_trees import loose_rows, with_a_place
 from core.catalog_unsent import acknowledged, taken_back
 from core.concert_older_dates import with_older_dates
 from core.movement_folders import COLUMN as MOVEMENT_FOLDERS
+from core.score_rows import with_scores_of_both
 
 
 @dataclass(frozen=True)
@@ -51,7 +53,7 @@ class Reconciled:
 
 def reconciled(
     rows: Rows, sent: Rows, base: Rows, remote: Rows, conflicts: Sequence[Conflict] = (), tabs: Tabs = Tabs(), device: str = "",
-    replaced: Mapping[str, Collection[str]] = MappingProxyType({}), locale: str = "",
+    replaced: Mapping[str, Collection[str]] = MappingProxyType({}), locale: str = "", steps: Sequence[Step] = (),
 ) -> Reconciled:
     """把 Google 上的跟這台電腦的合起來
 
@@ -65,6 +67,7 @@ def reconciled(
         device: 這台電腦的代號
         replaced: 這台電腦看過、接著換掉的內容（core/catalog_unsent_scores.py 的 replaced_contents）
         locale: 譜庫目錄的語言；省略時照介面語言
+        steps: 做過與復原掉的每一步（with_scores_of_both）
     """
     base, rows = acknowledged(base, sent, remote), taken_back(rows, base, sent, remote)
     wiped = wiped_sheets(base, rows, remote, tabs)
@@ -82,7 +85,9 @@ def reconciled(
     both = asked_by_item(with_newcomers(both, base, rows, remote), base, rows, remote)
     found = as_first_seen(both.conflicts, conflicts)
     again = with_a_place(asked_again(conflicts, rows, both.rows, found), both.rows)
-    return Reconciled(replace(both, conflicts=(*found, *again)), _with_merged_folders(rows, base, both.rows), base, remote)
+    both = replace(both, conflicts=(*found, *again))
+    both = replace(both, rows=with_scores_of_both(both.rows, rows, remote, their_parts(both.conflicts), steps))
+    return Reconciled(both, _with_merged_folders(rows, base, both.rows), base, remote)
 
 
 def with_older_seen(base: Rows, local: Rows, remote: Rows, replaced: Mapping[str, Collection[str]]) -> Rows:

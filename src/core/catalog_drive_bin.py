@@ -25,11 +25,13 @@ from typing import Collection, Iterable, List, NamedTuple, Optional, Set, Tuple
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
 from core.catalog_models import DriveFile, LeftFile
 from core.catalog_rows import Rows
-from core.catalog_scores import ScorePlace, known_by_file, same_scores, score_place, without_scores
+from core.catalog_scores import ScorePlace, known_by_file, same_scores, score_place
 from core.catalog_state import CatalogState
 from core.catalog_strange_files import waiting_for_answer, with_known_contents, with_question
 from core.drive_name_keys import Kind, NameKey
+from core.file_owners import by_file
 from core.movement_folders import COLUMN, live_folders, movement_folders, without_drive_folder
+from core.score_rows import without_scores
 
 # 版本的資料夾、樂章的子資料夾在 drive_bin 的鍵前面加這個，後面是它的 Drive ID
 FOLDER = "folder/"
@@ -246,9 +248,9 @@ def bin_tasks(state: CatalogState, base: Optional[Rows]) -> List[BinTask]:
         return []
     used, going = _used(state), {item.key for item in left_to_throw(state)}
     held = _registered(base) if base is not None else set()
-    parts = {part["drive_file_id"]: part_id for part_id, part in state.rows[SHEET_PARTS].items() if part["drive_file_id"]}
+    owners = by_file(state.rows[SHEET_PARTS])
     tasks = [
-        BinTask(item, item.key in used, score_place(state.rows, state.locale, parts[item.key]) if item.key in parts else None)
+        BinTask(item, item.key in used, score_place(state.rows, state.locale, owners[item.key][-1]) if item.key in owners else None)
         for item in waiting if item.key in used or item.key in going and item.key not in held and not state.sent
     ]
     files = [task for task in tasks if not task.is_folder]
@@ -343,7 +345,7 @@ def with_lost_file(state: CatalogState, task: BinTask, is_here: bool) -> Catalog
     """
     rows, known = state.rows, dict(state.known_on_drive)
     uploads = {part_id: "" if file_id == task.key else file_id for part_id, file_id in state.uploads.items()}
-    owners = [part_id for part_id, part in rows[SHEET_PARTS].items() if part["drive_file_id"] == task.key]
+    owners = by_file(rows[SHEET_PARTS]).get(task.key, [])
     for part_id in owners:
         known = known_by_file(known, part_id, task.key)
         uploads.pop(part_id, None)
@@ -379,7 +381,8 @@ def without_old(state: CatalogState, old: Collection[str]) -> CatalogState:
         state, drive_bin={key: at for key, at in state.drive_bin.items() if key not in old}, uploads=uploads,
         renaming={
             key: tried for key, tried in state.renaming.items()
-            if NameKey(key).kind is not Kind.FILE or NameKey(key).row_id in uploads
-            or parts.get(NameKey(key).row_id, {}).get("drive_file_id")
+            if (NameKey(key).kind is not Kind.FILE or NameKey(key).row_id in uploads
+                or parts.get(NameKey(key).row_id, {}).get("drive_file_id"))
+            and not (NameKey(key).kind in (Kind.LEFT, Kind.CALLED) and NameKey(key).row_id in old)
         },
     )

@@ -19,6 +19,8 @@ class Kind(str, Enum):
     MOVEMENT = "movement"  # 一個版本裡，樂章的子資料夾
     FILE = "file"          # 一份譜
     PLACE = "place"        # 一份譜放在哪個樂章的子資料夾；不是名稱，是要搬
+    LEFT = "left"          # 沒有登記了的檔，上次放在哪幾個資料夾；以 Drive 檔的 ID 認，又登記回來時接著搬
+    CALLED = "called"      # 沒有登記了的檔，泠靈取過哪些檔名
     SETTLE = "settle"      # 一個樂章的子資料夾要看一下；不是名稱（core/movement_folders.py）
 
 
@@ -72,6 +74,16 @@ def file_key(part_id: str) -> NameKey:
 def place_key(part_id: str) -> NameKey:
     """一份譜放在哪個樂章的子資料夾"""
     return _key(Kind.PLACE, part_id)
+
+
+def left_key(file_id: str) -> NameKey:
+    """沒有登記了的檔，上次放在哪裡"""
+    return _key(Kind.LEFT, file_id)
+
+
+def called_key(file_id: str) -> NameKey:
+    """沒有登記了的檔，取過哪些檔名"""
+    return _key(Kind.CALLED, file_id)
 
 
 def settle_key(edition_id: str, movement_id: str) -> NameKey:

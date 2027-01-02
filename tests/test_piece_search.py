@@ -9,7 +9,7 @@ from dataclasses import replace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_view import MovementEntry, PieceEntry
+from core.catalog_view import MovementEntry, PieceEntry, PlaceEntry, SheetPlace
 from core.piece_search import PieceOrder, PieceSearch
 
 
@@ -120,6 +120,31 @@ class TestFound(unittest.TestCase):
 
     def test_typing_nothing_but_punctuation_lists_everything(self):
         self.assertEqual(len(self.found("《")), len(PIECES))
+
+
+class TestFoundPlaces(unittest.TestCase):
+    """挑一處：每個樂章、每個版本各一列"""
+
+    def setUp(self):
+        seasons = piece("四季", "盧亮輝", movements=(("Ⅰ", "春", 0), ("Ⅱ", "夏", 0)))
+        self.seasons = replace(seasons, places=tuple(
+            PlaceEntry(SheetPlace(seasons.id, movement.id, edition), movement, name, 1)
+            for movement in seasons.movements for edition, name in (("e1", "社團打的"), ("e2", ""))
+        ))
+        wind = piece("望春風", "鄧雨賢")
+        self.wind = replace(wind, places=(PlaceEntry(SheetPlace(wind.id, "", "e3"), None, "", 0),))
+
+    def found(self, words: str = "") -> list:
+        """每一列的（曲名連同樂章，哪個版本）"""
+        return [(one.title, one.at.place.edition_id) for one in PieceSearch((self.wind, self.seasons)).found_places(words)]
+
+    def test_each_movement_and_edition_is_one_row(self):
+        self.assertEqual(self.found(), [("四季 Ⅰ 春", "e1"), ("四季 Ⅰ 春", "e2"), ("四季 Ⅱ 夏", "e1"), ("四季 Ⅱ 夏", "e2"), ("望春風", "e3")])
+        self.assertEqual(self.found("四季"), self.found()[:4])
+
+    def test_found_by_its_movement_only_that_movement_is_listed(self):
+        self.assertEqual(self.found("夏"), [("四季 Ⅱ 夏", "e1"), ("四季 Ⅱ 夏", "e2")])
+        self.assertEqual(self.found("沒有這首"), [])
 
 
 class TestOrder(unittest.TestCase):

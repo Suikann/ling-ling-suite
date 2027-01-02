@@ -15,7 +15,9 @@
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from core.catalog_constants import CORE_SHEETS, FILLED_COLUMNS, ITEM_COLUMNS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_PERFORMANCES
+from core.catalog_constants import (
+    CORE_SHEETS, FILLED_COLUMNS, ITEM_COLUMNS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_PARTS, SHEET_PERFORMANCES,
+)
 from core.catalog_rows import Row, Rows
 
 # 哪張工作表的哪一列
@@ -88,6 +90,17 @@ def sides_of_item(conflict: Conflict, rows: Rows) -> Dict[str, Tuple[str, str]]:
     sides = [[side.get(row_id, {}).get(key, "") for row_id in left] for side in (here, there)]
     shared = [next(filter(None, side), "") for side in sides]
     return {row_id: (mine or shared[0], theirs or shared[1]) for row_id, mine, theirs in zip(left, *sides)}
+
+
+def their_parts(conflicts: Iterable[Conflict]) -> List[Row]:
+    """要人選的那幾處裡，Google 上的每一列分譜"""
+    return [row for conflict in conflicts for row in conflict.theirs.get(SHEET_PARTS, {}).values()]
+
+
+def filled_there(conflicts: Iterable[Conflict]) -> Set[str]:
+    """譜還在等人選的分譜裡，Google 上有譜的"""
+    waiting = {row_id for conflict in conflicts if set(conflict.keys) & {"md5", "drive_file_id"} for row_id in conflict.row_ids}
+    return {row["id"] for row in their_parts(conflicts) if row["id"] in waiting and (row["md5"] or row["drive_file_id"])}
 
 
 def _is_open(conflict: Conflict, rows: Rows) -> bool:

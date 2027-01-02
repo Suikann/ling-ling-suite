@@ -141,6 +141,17 @@ class Cutting:
         })
 
 
+    def handed_over(self, voices: Sequence[str], others: Mapping[str, str]) -> "Cutting":
+        """譜移到別首之後在那首的切法：同樣的頁，聲部換成那首的；沒有移過去的那幾份不要
+
+        Args:
+            voices: 當時的樂器表
+            others: 移過去的聲部 → 那首的聲部
+        """
+        chosen = {each.start: others.get(each.voice, "") for each in self.segments(voices)}
+        return replace(self, chosen=chosen, absent=frozenset(), scored=frozenset())
+
+
 def _without(chosen: Mapping[int, str], start: int) -> Dict[int, str]:
     """拿掉一份指定過的"""
     return {other: voice for other, voice in chosen.items() if other != start}

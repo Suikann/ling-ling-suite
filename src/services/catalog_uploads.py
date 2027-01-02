@@ -21,24 +21,22 @@ from typing import Callable, Dict, FrozenSet, Hashable, Iterable, List, Optional
 
 from core.catalog_constants import SHEET_EDITIONS
 from core.catalog_drive_bin import own_folders, with_emptied, with_own_change, with_taken_out
-from core.catalog_drive_names import piece_names
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
-from core.catalog_renames import folder_names, ours, with_names_tried, with_new_folders
+from core.catalog_renames import ours
 from core.catalog_scores import ScorePlace
 from core.catalog_state import CatalogState
 from core.catalog_status import LackingScore, Why
 from core.catalog_strange_files import files_with, is_strange, with_question
 from core.catalog_unsent_scores import (
-    Putting, ScoreUpload, folder_keys, putting, with_attempt, with_folder, with_ids, with_only_content, with_uploaded, without_file,
-    without_folder,
+    Putting, ScoreUpload, folder_keys, putting, with_attempt, with_ids, with_only_content, with_uploaded, without_file, without_folder,
 )
 from core.drive_name_keys import file_key
 from core.locale import phrase
 from core.movement_folder_steps import with_old_folder
-from services.catalog_folder_service import EditionFolderIds
 from services.catalog_service import CatalogService
 from services.catalog_trash import fetched_content
+from services.edition_folders import SCORES_FOLDER, made_edition_folder
 from services.google_link import GoogleLink, Turn
 from services.jobs import Lane
 from services.library_files import LibraryFiles, edition_folders
@@ -52,8 +50,6 @@ _WHY = {
 }
 # 換內容時最多看幾次：在垃圾桶裡的拿回來、內容從 Drive 拿好之後都要再看一次
 _LOOKS = 5
-# 「樂譜」要用的 ID 在 CatalogState.folders 的鍵；版本的是 core/catalog_unsent_scores.py 的 folder_keys
-_SCORES = "scores"
 
 
 class _FolderGone(Exception):
@@ -234,7 +230,7 @@ class ScoreUploads:
         without_folder = [each.edition_id for each in todo if not each.is_registered and not each.folder_id]
         folders = [
             key for key in dict.fromkeys((
-                *((_SCORES,) if without_folder else ()),
+                *((SCORES_FOLDER,) if without_folder else ()),
                 *(key for edition_id in without_folder for key in folder_keys(edition_id)),
             )) if key not in state.folders
         ]
@@ -243,22 +239,12 @@ class ScoreUploads:
         self._keeper.change(partial(with_ids, **reserved), turn)
 
     def _make_edition_folder(self, turn: Turn, service: CatalogService, edition_id: str) -> None:
-        """建一個版本的資料夾並記下，連同叫什麼；上一次其實建好了時取那一個"""
-        state = self._keeper.state
-        if state.rows[SHEET_EDITIONS].get(edition_id, {"drive_folder_id": "gone"})["drive_folder_id"]:
-            return  # 已經不在譜庫，或別台電腦建好了
-        self._scores = self._scores or service.scores_home(state.folders[_SCORES])
+        """建一個版本的資料夾並記下（services/edition_folders.py）；已經不在譜庫，或別台電腦建好了的不建"""
+        if self._keeper.state.rows[SHEET_EDITIONS].get(edition_id, {"drive_folder_id": "gone"})["drive_folder_id"]:
+            return
+        self._scores = self._scores or service.scores_home(self._keeper.state.folders[SCORES_FOLDER])
         self._library = LibraryFiles(self._scores)  # 「樂譜」可能剛剛才建
-        own, piece = (state.folders[key] for key in folder_keys(edition_id))
-        names = folder_names(piece_names(state.rows, state.locale, state.rows[SHEET_EDITIONS][edition_id]["piece_id"]))
-        self._keeper.change(partial(with_names_tried, names=names), turn)
-        folder_id = service.place_edition(
-            self._scores, edition_id, state.tables(), state.locale, EditionFolderIds(piece=piece, edition=own),
-        )
-        self._keep_folder(turn, folder_id)
-        self._keeper.change(
-            lambda now: with_new_folders(with_folder(now, edition_id=edition_id, folder_id=folder_id), names), turn,
-        )
+        self._keep_folder(turn, made_edition_folder(turn, service, self._keeper, edition_id, self._scores))
 
     def _make_subfolders(self, turn: Turn, service: CatalogService, todo: Sequence[ScoreUpload]) -> None:
         """樂章的子資料夾：記著的那一個，沒有就建（services/movement_folders.py）"""

@@ -102,12 +102,16 @@
 | 要丟進 Drive 垃圾桶的檔，裡面是不是人剛換上去、沒看過的內容；要問人哪一邊 | `core/catalog_strange_files.py` 的 `is_strange`、`with_question`；丟檔一律由 `DriveTrash` 做，丟之前問過 |
 | 放回、搬來一列總譜之後，一處只留一列 | `core/catalog_shared_scores.py` 的 `with_one_score`；`CatalogCore` 寫下人改的、復原的與合好的都經它，操作自己不必管 |
 | 樂章在 Drive 上的子資料夾是哪一個、沒有就建（新視窗） | `services/movement_folders.py` 的 `placed_folder`、`tell_apart`：以 ID 認，記在版本工作表的「樂章資料夾 ID」，讀寫這一格只經 `core/movement_folders.py` 與 `core/movement_folder_steps.py`，不以名稱找 |
+| 把譜移到別首、抄別首的樂器表（新視窗） | `core/score_moves.py` 的 `planned_moves`、`copied_sheet` 說會怎樣，`CatalogCore` 的 `move_scores`、`copy_sheet` 照著做，跟人看到的不同就不做 |
+| 一個 Drive 檔歸分譜的哪一列，檔裡現在可能是哪些內容（新視窗） | `core/file_owners.py` 的 `one_owner_each`、`contents_by_file`：內容每次換掉都經過，其他地方不各自判斷（見 [catalog-core.md](catalog-core.md) 的送到 Google） |
+| 哪幾份譜從一列換到了另一列（移到別首、給缺譜的聲部、對調），兩列當成一件事 | `core/score_rows.py` 的 `shifted_scores`；分譜的一列放著哪一份用同一個檔的 `content_of` |
+| 版本在 Drive 上的資料夾，沒有就建（新視窗） | `services/edition_folders.py` 的 `placed_edition_folder` |
 | 換譜、對調、刪譜、刪曲目與版本與樂章，30 天內找回來（新視窗） | `CatalogCore` 的 `put_score`、`swap_scores`、`drop_score`、`remove_piece`、`remove_edition`、`remove_movement` 與 `thrown`、`old_scores`、`bring_scores`、`take_back`（在 `services/score_actions.py`）；規則在 `core/score_edits.py` 與 `core/catalog_take_back.py`，換掉與刪掉的由核心自己記，操作不必記。Drive 的垃圾桶只由 `services/catalog_trash.py` 動，該丟哪些由 `core/catalog_drive_bin.py` 說。清這台電腦的譜檔只在 `LocalCatalog.clean`（見 [catalog-core.md](catalog-core.md) 的換掉與刪掉的）。舊視窗仍經 `CatalogService` |
 | 泠靈在 Drive 上建的資料夾空了沒有，能不能丟（新視窗） | `services/empty_folders.py` 的 `is_empty`、`is_made_here`；人建的就算空的也不丟 |
 | 寫不進這台電腦時說的原因：磁碟滿了說得出來 | `core/disk_words.py` 的 `why_not_stored` |
 | 看譜上方的按鈕（新視窗） | `ui/app/score_pane.py` 的 `ScorePane.add_tool`：按鈕、什麼時候有、窄的時候能不能先收起來；看以前的譜時由它一起收起來，按著的時候看的換成別份了放開就不算。換譜、以前的譜與刪除在 `ui/app/score_tools.py`，曲名那一排的在 `ui/app/piece_menu.py` |
 | 復原與重做：每一種改動怎麼記、怎麼改回去（新視窗） | `CatalogCore._change` 自己比出來，操作不寫反向；規則在 `core/catalog_undo.py`，存的形狀在 `core/catalog_steps.py`（見 [catalog-core.md](catalog-core.md) 的復原與重做）；每一種改動都復原得回來由 `tests/test_catalog_undo.py` 的 `CHANGES` 測，亂做一通的在 `tests/test_catalog_undo_random.py` 的 `ACTIONS`。舊視窗的搬移仍是 `services/move_history.py` |
-| 別處改的：要人選的、看不懂的、收進來的列哪幾項，選了、改回去怎麼做（新視窗） | `CatalogCore.elsewhere` 與 `choose`、`retype`、`put_back`；列哪幾項在 `core/catalog_elsewhere.py`，收進來的怎麼列成一項一項在 `core/catalog_taken_items.py`，選好之後換成什麼在 `core/catalog_answers.py`，收進了什麼在 `core/catalog_taken.py`（見 [catalog-core.md](catalog-core.md) 的別處改的） |
+| 別處改的：要人選的、看不懂的、收進來的列哪幾項，選了、改回去怎麼做（新視窗） | `CatalogCore.elsewhere` 與 `choose`、`retype`、`put_back`；列哪幾項在 `core/catalog_elsewhere.py`，收進來的怎麼列成一項一項在 `core/catalog_taken_items.py`（移譜的在 `core/catalog_taken_moves.py`），選好之後換成什麼在 `core/catalog_answers.py`，收進了什麼在 `core/catalog_taken.py`（見 [catalog-core.md](catalog-core.md) 的別處改的） |
 | 譜庫的一列、一格寫成人看得懂的：在哪一首、叫什麼、哪一欄、什麼值（新視窗） | `core/catalog_words.py` 的 `CatalogWords`、`field_words`；加一欄給人改的要登記在 `_FIELDS` |
 | 什麼時候改的寫「今天 14:02」、日期寫「2026/6/1」 | `core/day_and_time.py` 的 `day_and_time`、`written_day`，現在幾點用 `Catalogs.now` |
 | 整頁自己換掉之後，連按兩下的第二下不能按到新的那一頁（新視窗） | `ui/app/just_turned.py` 的 `JustTurned`；一列一列換的用下一列的 `KeptCards` |
@@ -164,7 +168,7 @@
 - 共用 fixture：
   - `tests/path_spellings.py`：同一路徑的不同寫法（大小寫、相對路徑、多餘分隔符），測路徑比對
   - `tests/failing_writes.py`：寫到（原子寫入或附加）指定檔案就失敗的 `FailingWrites`，做到第幾步就當掉、把寫到一半的留在磁碟上的 `CrashingWrites`，放到這麼大就滿了的 `FullDisk`，抄檔時別的程式也在動的 `Meanwhile`，與抄檔時停住的 `SlowCopies`，都是 `FileService`，注入給要測寫入失敗的服務
-  - `tests/catalog_core_case.py`：譜庫核心的 `CoreTestCase`（臨時資料夾裡的譜庫，`open` 再呼叫一次就是關掉再開）、接著假 Google 的 `GoogleCoreTestCase`（`computer` 是一台電腦，不同名稱就是另一台）與放著合成譜的資料夾 `score_folder`；情況多的、當掉的在 `tests/test_catalog_core.py`、每一種請求失敗在 `tests/test_catalog_core_google.py`、做到一半換譜庫與重新登入等指定先後的在 `tests/test_catalog_core_turns.py`、換掉之後什麼都不寫的在 `tests/test_catalog_core_closed.py`、少了工作表或欄的在 `tests/test_catalog_core_columns.py`、送到 Google 的（每一個請求失敗、每一步當掉、兩台電腦）在 `tests/test_catalog_core_sending.py`、曾經無聲弄丟過資料的每一種在 `tests/test_catalog_core_safety.py`、換掉與刪掉再找回來的在 `tests/test_catalog_thrown.py`、清譜檔的在 `tests/test_catalog_cleaning.py`、兩台電腦亂做很多輪的在 `tests/test_catalog_core_random.py`（改了送出、上傳或合併的規則後在本機多跑幾千輪，用法在檔頭）、演出頁與泠靈輪流改、每一步跟另外算好的樣子比的在 `tests/test_concerts_sheet_random.py`（改了演出的規則後也多跑）測，主視窗只走完整的一輪
+  - `tests/catalog_core_case.py`：譜庫核心的 `CoreTestCase`（臨時資料夾裡的譜庫，`open` 再呼叫一次就是關掉再開）、接著假 Google 的 `GoogleCoreTestCase`（`computer` 是一台電腦，不同名稱就是另一台）與放著合成譜的資料夾 `score_folder`；情況多的、當掉的在 `tests/test_catalog_core.py`、每一種請求失敗在 `tests/test_catalog_core_google.py`、做到一半換譜庫與重新登入等指定先後的在 `tests/test_catalog_core_turns.py`、換掉之後什麼都不寫的在 `tests/test_catalog_core_closed.py`、少了工作表或欄的在 `tests/test_catalog_core_columns.py`、送到 Google 的（每一個請求失敗、每一步當掉、兩台電腦）在 `tests/test_catalog_core_sending.py`、曾經無聲弄丟過資料的每一種在 `tests/test_catalog_core_safety.py`、換掉與刪掉再找回來的在 `tests/test_catalog_thrown.py`、清譜檔的在 `tests/test_catalog_cleaning.py`、兩台電腦亂做很多輪的在 `tests/test_catalog_core_random.py`（改了送出、上傳或合併的規則後在本機多跑幾千輪，用法在檔頭）、演出頁與泠靈輪流改、每一步跟另外算好的樣子比的在 `tests/test_concerts_sheet_random.py`（改了演出的規則後也多跑）、兩台一起移譜與復原的在 `tests/test_catalog_moved_by_two.py`（每一份譜在哪裡由 `tests/two_movers.py` 核對）測，主視窗只走完整的一輪
   - `tests/manual_jobs.py`：`ManualJobs`，時鐘與背景工作的替身：`step` 做下一件、`finish` 排著的都做完、`advance` 過幾秒
   - `tests/catalog_core_case.py` 的 `OwnClocksCase`：每台電腦各有自己的 `ManualJobs`，一台做到一半（到了 Drive、試算表還沒寫）另一台已經讀到、又改了；亂做一通的是 `tests/test_catalog_own_clocks_random.py`
   - `tests/fake_account.py`：`FakeAccount`，一個譜庫帳號：真的登入服務配替身的權杖端點、安全儲存與瀏覽器，登入之後接的是假 Google

@@ -5,6 +5,9 @@
 改回去是三份的比對，跟收進別台電腦的改動同一套規則（core/catalog_merge.py）：以這一步改完的樣子當上次的，
 這一步改之前的當這台電腦的，現在的當別台的。所以之後被別台電腦改過的那一格、重排過的順序不動，別台加的列也留著。
 
+譜換到別列的（移到別首、給缺譜的聲部、對調）兩列當成一件事改回去，每一份譜改完至少有一處看得到（core/score_rows.py）：原本那一列
+不在了、放上別的了，那一份就留在現在的那一列，算沒有動；放得回去、現在的那一列又留著的（別台改過它的名稱），譜照樣回去，聲部變成缺譜。
+
 重做跟復原是同一件事：復原時真的改掉了什麼，再比成一步，重做就是把那一步改回去。譜庫自己填的欄（Drive 檔的 ID、檔名）
 在那時候也一起記著，重做時譜不必再傳一次。
 
@@ -18,11 +21,14 @@ from typing import Collection, Dict, Iterable, List, Mapping, NamedTuple, Option
 
 from core.catalog_conflicts import Place
 from core.catalog_conflicts import typed_keys
-from core.catalog_constants import SHEET_COMPOSERS, SHEET_INSTRUMENTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS
+from core.catalog_constants import (
+    REGISTER, SHEET_COMPOSERS, SHEET_INSTRUMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS,
+)
 from core.catalog_merge import Followed, merged, ordering
 from core.catalog_owners import OWNED_SHEETS, RECORDS, USING_SHEETS, owner_of, owners_of, uses_of
 from core.catalog_rows import Row, Rows
 from core.catalog_steps import RowChange, Spot, Step
+from core.score_rows import ShiftedScore, content_of, shifted_scores, without_scores
 
 
 class Reverted(NamedTuple):
@@ -30,10 +36,12 @@ class Reverted(NamedTuple):
 
     Attributes:
         rows: 改回去之後的內容
-        skipped: 有幾處之後被別台電腦改過，沒有動
+        skipped: 有幾處之後被別台電腦改過，沒有動；stayed 的不算在裡面
+        stayed: 換過去的譜，原本那一列放不回去，留在現在的那一列的
     """
     rows: Rows
     skipped: int
+    stayed: Tuple[ShiftedScore, ...] = ()
 
 
 # --- 比出一步 ---
@@ -313,13 +321,58 @@ def _writes(change: RowChange, row_id: str, key: str) -> bool:
 
 # --- 改回去 ---
 
-def reverted(step: Step, rows: Rows) -> Reverted:
-    """把一步改回去；之後被別台電腦改過的不動
+def reverted(
+    step: Step, rows: Rows, moves: Optional[Sequence[ShiftedScore]] = None, taken: Collection[str] = (),
+) -> Reverted:
+    """把一步改回去；之後被別台電腦改過的不動，換到別列的譜不會因此哪裡都沒有
 
     Args:
         step: 要改回去的一步
         rows: 現在的內容
+        moves: 換了一列的譜；只改回其中一部分時由呼叫端給全部的，省略時從 step 看
+        taken: 別台已經放上別的、還在等人選的那幾列（分譜的編號）：換走的譜也放不回去
     """
+    moves, parts = shifted_scores(step.changes) if moves is None else moves, rows[SHEET_PARTS]
+    full = {each.source for each in moves if each.source in taken and content_of(parts.get(each.source)) != each.content}
+    held = {each.target for each in moves if each.source in full and content_of(parts.get(each.target)) == each.content}
+    while True:
+        found, skipped = _reverted(_holding(step, held | full), rows)
+        now = found[SHEET_PARTS]
+        # 會從現在的那一列拿掉，原本的那一列又放不回去的：留在現在的那一列，再改一次
+        stuck = {
+            each.target for each in moves if content_of(parts.get(each.target)) == each.content
+            and each.content not in (content_of(now.get(each.target)), content_of(now.get(each.source)))
+        } - held
+        if not stuck:
+            break
+        held |= stuck
+    twice = [
+        each.target for each in moves if content_of(now.get(each.target)) == each.content == content_of(now.get(each.source))
+        and content_of(parts.get(each.source)) != each.content
+    ]
+    stayed = tuple(dict.fromkeys(each for each in moves if each.target in held))
+    return Reverted(without_scores(found, twice), len(skipped - {(SHEET_PARTS, each.source) for each in stayed}), stayed)
+
+
+def _holding(step: Step, held: Collection[str]) -> Step:
+    """去掉這幾列（分譜的編號）譜的改動；這一步才新增的整列留著"""
+    if not held:
+        return step
+    changes = []
+    for change in step.changes:
+        if change.sheet == SHEET_PARTS and change.row_id in held:
+            if change.is_whole:
+                continue
+            change = change._replace(**{
+                name: {key: value for key, value in side.items() if key not in REGISTER}
+                for name, side in (("before", change.before), ("after", change.after))
+            })
+        changes.append(change)
+    return replace(step, changes=tuple(changes))
+
+
+def _reverted(step: Step, rows: Rows) -> Tuple[Rows, Set[Place]]:
+    """把一步的每一列各自改回去：改回去之後的內容，與沒有動的是哪幾處；參數同 reverted"""
     skipped: Set[Place] = set()
     changes: Dict[str, List[RowChange]] = {}
     for change in step.changes:
@@ -346,7 +399,7 @@ def reverted(step: Step, rows: Rows) -> Reverted:
             if row_id in found[sheet] or (sheet, row_id) in kept
         }
     _without_lost(step, rows, found, skipped)
-    return Reverted(found, len(skipped))
+    return found, skipped
 
 
 def _only_own(change: RowChange, rows: Rows) -> RowChange:

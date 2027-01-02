@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.catalog_constants import SHEET_EDITIONS, SHEET_HEADERS, SHEET_OVERVIEW, SHEET_PARTS
 from core.catalog_status import StatusKind
 from core.movement_folders import COLUMN, MovementFolder, as_cell, movement_folders
+from core.score_moves import movable, planned_moves
 from services.catalog_ports import DrivePort
 from tests.catalog_core_case import GoogleCoreTestCase
 from tests.drive_guard import ACTS, OTHERS, PUTS, READS
@@ -108,6 +109,17 @@ def _twin_movement_folders(core, piece, empty, folder) -> None:
     core.look()
 
 
+def _moved_to_new_piece(core, piece, empty, folder) -> None:
+    """整首與每個樂章的譜都移到剛建好、還沒有資料夾的一首：檔要搬過去，那一首的資料夾這時才建"""
+    target = core.create_piece("雨夜花")
+    for entry in (piece, suite(core)):
+        for place in [each.place for one in core.view.pieces if one.id == entry.id for each in one.places]:
+            here, there = core.view.at(place), core.view.piece(target)
+            rows = [row.part_id for row in movable(here)]
+            if rows:
+                core.move_scores(place, there.place, planned_moves(here, there, rows, core.view.book))
+
+
 TWINS = "兩台各建了樂章的資料夾，收在一起"
 
 
@@ -116,6 +128,7 @@ MORE = {
     "刪譜再放別的": _dropped_then_another,
     TWINS: _twin_movement_folders,
     "加聲部並放譜": _new_voices,
+    "移到剛建好的一首": _moved_to_new_piece,
     "頁上改曲名": _typed("曲名", "頁上的曲名"),
     "頁上改版本": _typed("版本", "頁上的版本"),
     "頁上加一個版本": _edition_on_page,

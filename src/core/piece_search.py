@@ -16,12 +16,13 @@
     search = PieceSearch(core.view.pieces)              # 譜庫改了再建一次；打字時不必
     [found.title for found in search.found("太平山")]    # ["四季 Ⅱ 夏之夜——太平山下不夜城"]
     search.found(order=PieceOrder.COMPOSER, only_missing=True)
+    search.found_places("春天")                          # 挑另一首：每個樂章、每個版本各一列
 """
 from dataclasses import dataclass
 from enum import Enum
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
-from core.catalog_view import MovementEntry, PieceEntry
+from core.catalog_view import MovementEntry, PieceEntry, PlaceEntry
 from core.loose_words import loose_key, word_units
 from core.movement_names import is_movement_numeral, movement_numeral, movement_title
 from core.strokes import stroke_key
@@ -59,6 +60,33 @@ class Found:
         return self.movement.missing if self.movement else self.piece.missing
 
 
+@dataclass(frozen=True)
+class FoundPlace:
+    """挑一處時清單的一列：一首的一個樂章在一個版本裡，沒有分樂章時是整首
+
+    Attributes:
+        piece: 曲目
+        at: 哪一處
+    """
+    piece: PieceEntry
+    at: PlaceEntry
+
+    @property
+    def title(self) -> str:
+        """曲名，寫到那個樂章：「春天 Ⅳ 水鄉綠野」"""
+        return Found(self.piece, self.at.movement).title
+
+    @property
+    def is_whole(self) -> bool:
+        """有分樂章的一首，整首自己的那一處"""
+        return self.at.movement is None and bool(self.piece.movements)
+
+    @property
+    def has_editions(self) -> bool:
+        """有兩個以上版本，要寫是哪一個"""
+        return len({each.place.edition_id for each in self.piece.places}) > 1
+
+
 class PieceSearch:
     """一份曲目清單，隨時可以找、可以換排法"""
 
@@ -83,6 +111,17 @@ class PieceSearch:
             return [Found(row.piece) for row in sorted(rows, key=lambda row: row.place_in(order))]
         matches = [match for row in rows for match in row.matches(typed, only_missing)]
         return [found for _likeness, _row, found in sorted(matches, key=lambda match: (match[0], match[1].by_title))]
+
+    def found_places(self, words: str = "") -> List[FoundPlace]:
+        """挑一處時要列出來的每一列：每個樂章、每個版本各一列，先後同 found
+
+        Args:
+            words: 打的字；空白時列出全部
+        """
+        return [
+            FoundPlace(found.piece, place) for found in self.found(words) for place in found.piece.places
+            if found.movement is None or place.movement == found.movement
+        ]
 
 
 class _Typed:

@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import AbstractSet, Dict, FrozenSet, Mapping, Sequence, Set, Tuple
 
-from core.catalog_conflicts import Conflict, Place, undecided
+from core.catalog_conflicts import Conflict, Place, their_parts, undecided
 from core.catalog_constants import (
     FILLED_COLUMNS, REGISTER, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS,
     SHEET_PARTS, SHEET_PIECES, STAMPS,
@@ -25,6 +25,8 @@ from core.catalog_item_credits import one_by_item, with_newcomers, without_alike
 from core.catalog_merge import Merged, merged, ordering
 from core.catalog_owners import owner_of
 from core.catalog_rows import Row, Rows
+from core.catalog_steps import Step
+from core.score_rows import with_scores_of_both
 
 
 @dataclass(frozen=True)
@@ -63,7 +65,7 @@ def outgoing(both: Merged, remote: Rows, held: AbstractSet[str] = frozenset()) -
     Args:
         both: 合好的
         remote: Google 上現在的
-        held: 先不寫登記的檔的分譜：Drive 上的內容還沒換好
+        held: 先不寫登記的檔、也先不刪的分譜：Drive 上的內容還沒換好
     """
     cells: Dict[str, Dict[str, Row]] = {}
     added: Dict[str, Dict[str, Row]] = {}
@@ -91,7 +93,10 @@ def outgoing(both: Merged, remote: Rows, held: AbstractSet[str] = frozenset()) -
                 changed.update({key: row[key] for key in REGISTER})
             if any(key not in STAMPS for key in changed):
                 cells.setdefault(sheet, {})[row_id] = changed
-        gone = frozenset(row_id for row_id in theirs if row_id not in rows and (sheet, row_id, "") not in unsettled)
+        gone = frozenset(
+            row_id for row_id in theirs
+            if row_id not in rows and (sheet, row_id, "") not in unsettled and not (sheet == SHEET_PARTS and row_id in held)
+        )
         if gone:
             removed[sheet] = gone
     return Outgoing(cells, added, removed)
@@ -136,16 +141,30 @@ def written_again(out: Outgoing, both: Merged, remote: Rows, untold: Mapping[str
     return replace(out, cells={**out.cells, SHEET_PARTS: cells}), replace(both, rows={**both.rows, SHEET_PARTS: parts})
 
 
-def without_unseen(out: Outgoing, seen: AbstractSet[str]) -> Outgoing:
+def without_unseen(out: Outgoing, remote: Rows, seen: AbstractSet[str]) -> Outgoing:
     """要放回去的分譜裡，登記的檔這一次還沒問過 Drive 的先不寫：送的時候才看到它們不見了，放回去的可能是更早的一列。下一次送之前就會問
+
+    問過之後才把譜移到別列的也是：原本登記著那個檔的那一列一起等，不然這時關掉，別台哪裡都看不到那一份。
 
     Args:
         out: 原本要寫的
+        remote: Google 上現在的
         seen: 問過的、不必問的 Drive 檔
     """
     added = out.added.get(SHEET_PARTS, {})
     left = {row_id: row for row_id, row in added.items() if not (row["md5"] and row["drive_file_id"]) or row["drive_file_id"] in seen}
-    return out if len(left) == len(added) else replace(out, added={**out.added, SHEET_PARTS: left})
+    if len(left) == len(added):
+        return out
+    files = {row["drive_file_id"] for row_id, row in added.items() if row_id not in left}
+    givers = {row_id for row_id, row in remote[SHEET_PARTS].items() if row["drive_file_id"] in files}
+    cells = {
+        row_id: {key: value for key, value in row.items() if row_id not in givers or key not in (*REGISTER, *STAMPS)}
+        for row_id, row in out.cells.get(SHEET_PARTS, {}).items()
+    }
+    return Outgoing(
+        {**out.cells, SHEET_PARTS: {row_id: row for row_id, row in cells.items() if row}}, {**out.added, SHEET_PARTS: left},
+        {**out.removed, SHEET_PARTS: out.removed.get(SHEET_PARTS, frozenset()) - givers},
+    )
 
 
 def written(rows: Rows, out: Outgoing) -> Rows:
@@ -225,7 +244,9 @@ def _own_cells(sheet: str, row: Row, there: Row) -> Row:
     }
 
 
-def settled(before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows, remote: Rows) -> Merged:
+def settled(
+    before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows, remote: Rows, steps: Sequence[Step] = (),
+) -> Merged:
     """寫進去之後，這台電腦接下來的內容與 base
 
     送的時候人又改的留著：只有那一格 base 往前，下次再送；那一格 Google 上同時也改過的，算兩邊改到同一格。
@@ -237,6 +258,7 @@ def settled(before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows, re
         out: 寫進去的
         base: 合的時候的 base
         remote: 寫之前 Google 上的
+        steps: 做過與復原掉的每一步（with_scores_of_both）
     """
     next_base = written(both.base, out)
     if now is before:
@@ -261,7 +283,8 @@ def settled(before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows, re
         for conflict in (*both.conflicts, *(each.seen_in(there) for each in again.conflicts))
     }
     asked = one_by_item(tuple(conflicts.values()), again.rows, there)
-    return without_alike(Merged(again.rows, {**next_base, **kept}, asked, (*both.followed, *again.followed)))
+    kept_rows = with_scores_of_both(again.rows, now, both.rows, their_parts(asked), steps)
+    return without_alike(Merged(kept_rows, {**next_base, **kept}, asked, (*both.followed, *again.followed)))
 
 
 def unsent_places(
@@ -276,7 +299,9 @@ def unsent_places(
         held: 先不寫登記的檔的分譜（outgoing）
         sent: 送出去了、還不知道有沒有寫進去的：人已經改回原樣的也算，Google 上可能是改回去之前的
     """
-    unsettled = undecided(conflicts) | {(SHEET_PARTS, row_id, key) for row_id in held for key in REGISTER}
+    unsettled = undecided(conflicts) | {
+        (SHEET_PARTS, row_id, key) for row_id in held for key in (REGISTER if row_id in rows[SHEET_PARTS] else ("",))
+    }
     new_composers: Set[Place] = set()
     places: Set[Place] = set()
     for sheet, now in rows.items():

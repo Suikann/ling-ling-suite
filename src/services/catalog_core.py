@@ -43,7 +43,7 @@ from typing import (
 from core.catalog_answers import again_open, answered, check_can_recall, rejoined, with_reopened, without_answered
 from core.arrival_steps import whole_units
 from core.catalog_arrivals import Plan, Source, again, placed_by, taken_back, without_brought
-from core.catalog_conflicts import Conflict, still_open, undecided_rows
+from core.catalog_conflicts import Conflict, filled_there, still_open, undecided_rows
 from core.catalog_constants import (
     CHANGED_ON_SHEET, CORE_SHEETS, SHEET_EDITIONS, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS,
 )
@@ -68,10 +68,11 @@ from core.catalog_renames import (
     with_replaced_names, with_taken_folders, with_unsure_places, without_moved_home,
 )
 from core.catalog_scores import (
-    REPLACED, SeenContent, WantedScore, as_on_drive, same_scores, seen_contents, seen_since, wanted_scores,
+    REPLACED, ScorePlace, SeenContent, WantedScore, as_on_drive, same_scores, score_place, seen_contents, seen_since, wanted_scores,
     with_contents,
 )
 from core.catalog_rows import Row, Rows
+from core.catalog_same_moves import same_moves
 from core.catalog_shared_scores import OneScore, renumbered, shared_scores, with_left_scores, with_one_score
 from core.catalog_state import CatalogState, rows_of, with_discarded
 from core.catalog_status import CatalogStatus, StatusKind, Why
@@ -97,6 +98,7 @@ from core.catalog_unsent_scores import (
 from core.catalog_view import CatalogView
 from core.club_settings import retype_setting, set_file_format, set_voice_language
 from core.constants import OrchestraType
+from core.file_owners import file_of, one_owner_each, same_files, undecided_scores
 from core.instrument_edits import Changed, InstrumentField, choose_section, set_words
 from core.models import Headcount
 from core.movement_folder_steps import with_kept_folders, with_left_over
@@ -105,6 +107,7 @@ from core.piece_edits import set_info
 from core.piece_info import InfoField
 from core.publish_state import without_logged
 from core.score_edits import remove_row
+from core.score_rows import ShiftedScore, shifted_scores, with_scores_of_both
 from core.voice_edits import NotThere, add_voice, move_voice, remove_voice, rename_voice, set_headcount, set_section, use_preset
 from services.archives import Archives, unpacked_folder
 from services.catalog_arrivals import ArrivalActions, ArrivalMover, Arriving, Over
@@ -154,12 +157,14 @@ class Travelled:
 
     Attributes:
         spot: 改在哪裡
-        skipped: 有幾處之後被別台電腦改過，沒有動
+        skipped: 有幾處之後被別台電腦改過，沒有動；stayed 的不算在裡面
         is_changed: 有改回去的；全部都被別台電腦改過時是 False
+        stayed: 換到別的聲部、別首的譜，原本的地方放不回去，還留在那裡的
     """
     spot: Spot
     skipped: int = 0
     is_changed: bool = True
+    stayed: Tuple[ScorePlace, ...] = ()
 
 
 class Emptying(NamedTuple):
@@ -601,14 +606,17 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         self._check_writable()
         spot = Spot(Area.ELSEWHERE)
         with self._lock:
-            (rows, skipped), one = self._reverted(Step(spot, item.changes))
+            # 移動的另一半可能已經不在這一項裡（那一列之後又改過）：從記著的全部看，移過來的那一份才不會兩邊都沒有
+            moves = shifted_scores([*item.changes, *(change for each in self._state.taken for change in each.changes)])
+            (rows, skipped, shifted), one = self._reverted(Step(spot, item.changes), moves)
+            stayed = self._places_left(rows, shifted, one)
             step = step_between(self._state.rows, rows, spot)
             if step.is_empty:
-                return Travelled(spot, skipped, is_changed=False)
+                return Travelled(spot, skipped, is_changed=False, stayed=stayed)
             self._keep_step(self._with_left_scores(replace(self._state, rows=rows), one), step)
         self._tell()
         self._tell_status()
-        return Travelled(spot, skipped)
+        return Travelled(spot, skipped, stayed=stayed)
 
     def mark_seen(self, shown: Optional[Elsewhere] = None) -> None:
         """人看過了：收進來的不再列，還沒選、還沒改的留著，不再提示；寫不進這台電腦也沒關係，下次再提示一次
@@ -643,12 +651,14 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             rows, base = answered(conflict, use_theirs, state.rows, self._base_rows)
             check_can_recall(conflict, state.rows, rows)
             rows = with_gone_titles(rows, (state.rows, *rows_thrown(state.thrown)), state.locale)  # 選了照刪掉的：用過它的留得住曲名
-            step = replace(
-                step_between(state.rows, rows, Spot(Area.ELSEWHERE)), answers=(Answer(conflict, conflict.seen_in(state.rows)),),
-            )
             conflicts = tuple(each for each in state.conflicts if each != conflict)
+            state = replace(state, rows=rows, conflicts=conflicts)
+            step = replace(
+                step_between(self._state.rows, state.rows, Spot(Area.ELSEWHERE)),
+                answers=(Answer(conflict, conflict.seen_in(self._state.rows)),),
+            )
             self._to_compare = True
-            state = with_contents_told(replace(state, rows=rows, conflicts=conflicts), conflict, base)
+            state = with_contents_told(state, conflict, base)
             self._keep_step(state if use_theirs else with_kept_scores(state, conflict, self._has_score), step, base)
         self._tell()
         self._tell_status()
@@ -1038,11 +1048,11 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             OSError: 寫不進這台電腦，維持原本的樣子
         """
         one = with_one_score(self._state.rows, state.rows, self._base_rows if base is None else base, prefers_new=True)
-        if one.names:
-            state, step = replace(state, rows=one.rows), replace(
-                step_between(self._state.rows, one.rows, replace(step.spot, part_id=one.names.get(step.spot.part_id, step.spot.part_id))),
-                answers=step.answers, brought=step.brought,
-            )
+        fitting = self._one_owner_each(replace(state, rows=one.rows), base)
+        if fitting.rows is not state.rows:
+            spot = replace(step.spot, part_id=one.names.get(step.spot.part_id, step.spot.part_id))
+            step = replace(step_between(self._state.rows, fitting.rows, spot), answers=step.answers, brought=step.brought)
+            state = fitting
         steps, undone, mark = self._state.steps, (), self._together.mark
         self._check_turned(state.rows, is_next=not mark)
         unfinished = self._unfinished_steps.get(mark)
@@ -1068,12 +1078,22 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         if unfinished:
             unfinished.undone, unfinished.turns, unfinished.start = cleared, self._turns, start
 
-    def _reverted(self, step: Step) -> Tuple[Reverted, OneScore]:
-        """現在的內容把一步改回去之後，與那裡已經有另一份總譜、沒有放回去的：別台後來放的不換掉，算沒有動；_lock 拿著時呼叫"""
-        found = reverted(step, self._state.rows)
+    def _reverted(self, step: Step, moves: Optional[Sequence[ShiftedScore]] = None) -> Tuple[Reverted, OneScore]:
+        """現在的內容把一步改回去之後，與那裡已經有另一份總譜、沒有放回去的：別台後來放的不換掉，算沒有動；_lock 拿著時呼叫
+
+        Args:
+            step: 哪一步
+            moves: 換了一列的譜；只改回其中一部分時給全部的（core/catalog_undo.py）
+        """
+        found = reverted(step, self._state.rows, moves, filled_there(self._state.conflicts))
         rows = with_gone_titles(found.rows, rows_thrown(self._state.thrown), self._state.locale)
         one = with_one_score(self._state.rows, rows, self._base_rows, prefers_new=False)
-        return Reverted(one.rows, found.skipped + len(one.names)), one
+        rows = self._one_owner_each(replace(self._state, rows=one.rows)).rows
+        return Reverted(rows, found.skipped + len(one.names), found.stayed), one
+
+    def _places_left(self, rows: Rows, shifted: Sequence[ShiftedScore], one: OneScore) -> Tuple[ScorePlace, ...]:
+        """復原、改回去時放不回原本那一列的譜（Reverted.stayed）現在在哪裡"""
+        return tuple(score_place(rows, self._state.locale, one.names.get(each.target, each.target)) for each in shifted)
 
     def _with_left_scores(self, state: CatalogState, one: OneScore) -> CatalogState:
         """一處只留一列總譜，沒有留下的記成換掉的"""
@@ -1089,7 +1109,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             passed: List[Step] = []
             while steps and done is None and steps[-1].mark not in self._unfinished_steps:
                 steps, step = steps[:-1], steps[-1]
-                (rows, skipped), one = self._reverted(step)
+                (rows, skipped, shifted), one = self._reverted(step)
                 if step.brought:
                     part = whole_units(
                         step, self._state.rows, self._state.brought, self._arriving_source.unit_of_row, is_undo,
@@ -1097,7 +1117,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
                     )
                     if part != step:
                         step, skipped = part, max(skipped, 1)
-                        (rows, _skipped), one = self._reverted(step)
+                        (rows, _skipped, shifted), one = self._reverted(step)
                 answers = again_open(step.answers, rows) if is_undo else step.answers
                 moved = [(change.sheet, change.row_id) for change in step.changes if change.moved]
                 back = replace(step_between(self._state.rows, rows, step.spot, moved), answers=answers, brought=step.brought)
@@ -1105,8 +1125,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
                 conflicts = with_reopened(conflicts, answers) if is_undo else without_answered(conflicts, answers)
                 if not back.is_empty:
                     others = (*others, back)[-STEPS_KEPT:]
-                if skipped or not back.is_empty:
-                    done = Travelled(step.spot, skipped, not back.is_empty)
+                if skipped or shifted or not back.is_empty:
+                    done = Travelled(step.spot, skipped, not back.is_empty, self._places_left(rows, shifted, one))
             steps, undone = (steps, others) if is_undo else (others, steps)
             old_steps = min(self._old_steps, len(steps))
             state = replace(self._state, rows=rows, conflicts=conflicts, steps=steps, undone=undone)
@@ -1247,6 +1267,21 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         self._tell_status()
         return result
 
+    def _one_owner_each(self, state: CatalogState, base: Optional[Rows] = None) -> CatalogState:
+        """人改的內容換上之前，一個 Drive 檔只留在分譜的一列（core/file_owners.py）；合好的由 _reconciled 做。_lock 拿著時呼叫
+
+        Args:
+            state: 換好的，還沒寫下
+            base: 上次同步時的樣子跟著換了的；省略時是現在的
+        """
+        if base is None and same_files(self._state.rows, state.rows):
+            return state
+        rows = one_owner_each(
+            state.rows, self._state.rows, self._base_rows if base is None else base, self._has_score, self._device,
+            undecided_scores(state.conflicts),
+        )
+        return state if rows is state.rows else replace(state, rows=rows)
+
     def _with_thrown(self, state: CatalogState, step: Step, only: Optional[Collection[Tuple[str, str, str]]] = None) -> CatalogState:
         """要換成 state 了：這一次換掉、刪掉的記進去，從現在留 30 天；復原的只記以前就不見過的（only，見 once_thrown）"""
         return replace(state, thrown=with_new(state.thrown, step, self._state.rows, state.rows, self._now(), _random_id, only))
@@ -1335,7 +1370,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         state = self._state
         if self._wanted is None or not same_scores(self._wanted.rows, state.rows):
             self._wanted = _Wanted(state.rows, wanted_scores(state, self._wanted.scores if self._wanted else ()))
-        sheet = unsent_places(self._base_rows, state.rows, state.conflicts, held_parts(state), state.sent)
+        sheet = unsent_places(self._base_rows, state.rows, state.conflicts, held_parts(state, self._base_rows), state.sent)
         if self._mover is not None and state.base:
             self._mover.note_brought(self._base_rows)
         sheet |= {(SHEET_PARTS, part_id) for part_id in untold_parts(state)}
@@ -1359,7 +1394,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             and (each.is_registered or each.folder_id or each.place.piece_id not in returning)
         ])
         self._trash.want(tasks)
-        self._renames.want([] if self._is_held else rename_tasks(state, self._base, self._names))
+        self._renames.want([] if self._is_held else rename_tasks(state, self._base, self._names, self._device))
 
     def _uploading(self) -> Set[str]:
         """正在傳的是哪幾個 Drive 檔"""
@@ -1442,19 +1477,32 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             self._tell()
 
     def _reconciled(self, base: Rows, remote: Rows, tabs: Tabs) -> Reconciled:
-        """這台電腦的跟 Google 上的合起來；tabs 是每張工作表的 ID 與頁上列著誰。同一處的總譜兩台各加了一列的，先換成同一列"""
-        names = shared_scores(base, self._state.rows, remote)
+        """這台電腦的跟 Google 上的合起來；tabs 是每張工作表的 ID 與頁上列著誰。同一處的總譜兩台各加了一列的、兩台同時把同一份移到同一首的，
+        先換成同一列"""
+        shared = shared_scores(base, self._state.rows, remote)
+        same = same_moves(acknowledged(base, self._state.sent, remote), self._state.rows, remote)  # 這台自己送過、沒收到回應的不算
+        names = {**{old: new for old, new in same.items() if new not in shared.values()}, **shared}
         if names:
             for unfinished in tuple(self._unfinished_steps.values()):
                 blank = CatalogState.empty(self._state.locale)
                 kept = renumbered(replace(blank, undone=unfinished.undone, rows=unfinished.start or blank.rows), names)
                 unfinished.undone, unfinished.start = kept.undone, kept.rows if unfinished.start is not None else None
             state = renumbered(self._state, names)
-            state = self._with_left_scores(state, OneScore(state.rows, {row_id: row_id for row_id in names.values()}))
+            state = self._with_left_scores(state, OneScore(state.rows, {row_id: row_id for row_id in shared.values()}))
             self._put_in_place(state, CatalogView(state, self._view))
+            self._just_put = {names.get(part_id, part_id) for part_id in self._just_put}
         state = self._state
         replaced = {part_id: contents for part_id, contents in replaced_contents(state).items() if part_id not in self._put_over}
-        return reconciled(state.rows, state.sent, base, remote, state.conflicts, tabs, self._device, replaced, state.locale)
+        found = reconciled(
+            state.rows, state.sent, base, remote, state.conflicts, tabs, self._device, replaced, state.locale,
+            (*state.steps, *state.undone),
+        )
+        if found.is_held:
+            return found
+        rows = one_owner_each(
+            found.both.rows, state.rows, found.remote, self._has_score, self._device, undecided_scores(found.both.conflicts),
+        )
+        return found if rows is found.both.rows else replace(found, both=replace(found.both, rows=rows))
 
     def _see_drive(self, on_drive: Mapping[str, SeenContent]) -> None:
         """登記的每一份譜兩邊各是什麼內容；_lock 拿著時呼叫"""
@@ -1506,7 +1554,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
     def _look_at_files(self, service: CatalogService, turn: Turn) -> None:
         """要動到的檔現在在 Drive 上是什麼內容
 
-        - 要拿掉登記的：別處換過、這台電腦還沒看到的，合的時候就是兩邊改到同一份，先問人才刪
+        - 要拿掉登記的，連同檔跟著譜換到別列的：別處換過、這台電腦還沒看到的，合的時候就是兩邊改到同一份，先問人才刪；移走的那一份
+          不能登記那個檔了，另外傳
         - 要放回去的（整張工作表不見之後，或刪掉又放回來）：放回去的可能是更早的一列，檔裡是之後換上去的，照檔裡的寫
         - 這台電腦換好了、試算表還沒寫的：別台看到之後又換回原本的，那是最後換的，這台電腦也換回去；不然試算表寫的跟 Drive 上的不同，
           之後沒有人會改。換成別的內容的，照兩邊改到同一份問人
@@ -1516,20 +1565,20 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         """
         with self._lock:
             parts, uploads = self._state.rows[SHEET_PARTS], self._state.uploads
-            now = {part["drive_file_id"] for part in parts.values()}
-            leaving, put, base = {}, {}, self._base_rows[SHEET_PARTS]
-            sure = {"", *self._fresh_files}
-            for part_id, part in base.items():
-                mine = parts.get(part_id)
-                if part["drive_file_id"] and part["drive_file_id"] not in now:
-                    leaving[part_id] = part
-                elif part_id not in uploads and mine is not None and mine["drive_file_id"] not in sure \
-                        and part["drive_file_id"] in ("", mine["drive_file_id"]) and mine["md5"] not in ("", part["md5"]):
-                    put[part_id] = mine["md5"]
-            put.update({
+            base = self._base_rows[SHEET_PARTS]
+            leaving = {
+                part_id: part for part_id, part in base.items()
+                if part["drive_file_id"] and file_of(parts, part_id) != part["drive_file_id"]
+            }
+            # 檔跟著譜換了列的，裡面換過了算原本那一列的，不照它換掉移過去的
+            sure = {"", *self._fresh_files, *(part["drive_file_id"] for part in leaving.values())}
+            put = {
                 part_id: part["md5"] for part_id, part in parts.items()
-                if part_id not in base and part_id not in uploads and part["drive_file_id"] not in sure and part["md5"]
-            })
+                if part_id not in uploads and part["drive_file_id"] not in sure and part["md5"] and (
+                    (there := base.get(part_id)) is None
+                    or there["drive_file_id"] in ("", part["drive_file_id"]) and there["md5"] != part["md5"]
+                )
+            }
         wanted = {*(part["drive_file_id"] for part in leaving.values()), *(parts[part_id]["drive_file_id"] for part_id in put)}
         files = service.files_now(wanted) if wanted else {}
         with self._lock:
@@ -1568,7 +1617,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             and (part_id not in base or file.md5 == base[part_id]["md5"])
         }
         if back:
-            rows = {**self._state.rows, SHEET_PARTS: {**parts, **back}}
+            # 換上去的是從別列移過來的時，那一份回到試算表上還登記著它的那一列
+            rows = with_scores_of_both({**self._state.rows, SHEET_PARTS: {**parts, **back}}, self._state.rows, self._base_rows)
             gone = {key for part_id in back for key in (part_id, REPLACED + part_id)}
             known = {key: contents for key, contents in self._state.known_on_drive.items() if key not in gone}
             if self._keep_read(replace(self._state, rows=rows, known_on_drive=known), self._base):
@@ -1601,8 +1651,10 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             if found.is_held:
                 return _Delivery(found, Outgoing(), tabs)
             # 合好之後登記的檔可能換成別台傳的那一個了：這台電腦的內容還沒放進去的，先不說它就在裡面
-            held = held_parts(with_merged(self._state, found.both.rows, found.both.base, self._has_score, self._device))
-            out = without_unseen(outgoing(found.both, found.remote, held), self._seen_files)
+            held = held_parts(with_merged(
+                self._state, found.both.rows, found.both.base, self._has_score, self._device, found.remote,
+            ), found.remote)
+            out = without_unseen(outgoing(found.both, found.remote, held), found.remote, self._seen_files)
             out, untold = with_fingerprints(out, found.both.rows, self._outdated()), untold_parts(self._state)
             out, both = written_again(out, found.both, found.remote, untold, self._device)
             found = replace(found, both=both)
@@ -1648,7 +1700,9 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
                     for part_id, seen in self._on_drive.items()
                 })
                 state = with_told(state, step.untold)
-                done = settled(found.rows, state.rows, found.both, step.out, found.base, found.remote)
+                done = settled(
+                    found.rows, state.rows, found.both, step.out, found.base, found.remote, (*state.steps, *state.undone),
+                )
                 state = replace(
                     state, taken=with_taken(state.taken, state.rows, done.rows, found.base, found.remote, done.followed),
                 )
@@ -1684,7 +1738,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         if found.is_held:
             return self._keep_read(replace(self._state, conflicts=found.both.conflicts, waiting=state.waiting), self._base_rows)
         tabs = {**state.tabs, **{sheet: tab for sheet, tab in tabs.items() if tab and sheet in CORE_SHEETS}}
-        state = with_merged(state, both.rows, both.base, self._has_score, self._device)
+        state = with_merged(state, both.rows, both.base, self._has_score, self._device, found.remote)
         for unfinished in tuple(self._unfinished_steps.values()):
             unfinished.undone = with_followed(unfinished.undone, both.followed)
         steps, undone = (with_followed(each, both.followed) for each in (state.steps, state.undone))

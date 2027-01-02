@@ -28,13 +28,14 @@ from core.catalog_scores import FILE_OWNER, KNOWN_FILE, SEEN_FILE
 from core.catalog_shared_scores import other_score
 from core.catalog_state import CatalogState
 from core.catalog_trees import with_a_place
+from core.file_owners import Registered, holders
 
 
 def known_contents(state: CatalogState, file_ids: Collection[str]) -> Dict[str, Set[str]]:
     """這幾個 Drive 檔裡各可能是哪些內容，這台電腦知道的；都不知道的是空的。整份內容只看一遍，一次刪掉一百首才不會頓"""
     parts, known = state.rows[SHEET_PARTS], state.known_on_drive
     found = {file_id: {*known.get(KNOWN_FILE + file_id, ()), *known.get(SEEN_FILE + file_id, ())} for file_id in file_ids}
-    for file_id, part_ids in _holders(state, file_ids).items():
+    for file_id, part_ids in holders(state, file_ids).items():
         for part_id in part_ids:
             found[file_id] |= {parts.get(part_id, {}).get("md5", ""), *known.get(part_id, ())}
     for each in state.thrown:
@@ -52,16 +53,6 @@ def files_with(state: CatalogState, md5: str) -> List[str]:
     ))
 
 
-def _holders(state: CatalogState, file_ids: Collection[str]) -> Dict[str, List[str]]:
-    """登記這幾個檔、或記得它是自己原本那個檔的各是哪幾份分譜，登記的在前；沒有的不列"""
-    found: Dict[str, List[str]] = {}
-    registered = ((part_id, part["drive_file_id"]) for part_id, part in state.rows[SHEET_PARTS].items())
-    for part_id, file_id in (*registered, *state.uploads.items()):
-        if file_id in file_ids:
-            found.setdefault(file_id, []).append(part_id)
-    return found
-
-
 def with_known_contents(before: CatalogState, after: CatalogState, file_ids: Iterable[str]) -> CatalogState:
     """不再登記的檔裡可能是哪些內容、原本是哪一份分譜的與叫什麼，先記下：登記不見之後就不知道了
 
@@ -73,13 +64,14 @@ def with_known_contents(before: CatalogState, after: CatalogState, file_ids: Ite
     files = {*file_ids}
     if not files:
         return after
-    known, was, now, holders = dict(after.known_on_drive), known_contents(before, files), known_contents(after, files), _holders(before, files)
+    known, owners = dict(after.known_on_drive), holders(before, files)
+    was, now = (known_contents(state, files) for state in (before, after))
     for file_id in sorted(files):
         contents = was[file_id] | now[file_id]
         if contents:
             known[SEEN_FILE + file_id] = sorted(contents)
-        if file_id in holders:
-            part_id = holders[file_id][0]
+        if file_id in owners:
+            part_id = owners[file_id][0]
             known[FILE_OWNER + file_id] = [part_id, before.rows[SHEET_PARTS].get(part_id, {}).get("file_name", "")]
     return replace(after, known_on_drive=known) if known != after.known_on_drive else after
 
@@ -123,10 +115,10 @@ def waiting_for_answer(state: CatalogState, file_ids: Collection[str]) -> Set[st
 
 def _owners_of(state: CatalogState, file_ids: Collection[str]) -> Dict[str, Tuple[str, str]]:
     """不再登記的這幾個檔，原本各是哪一份分譜的、登記著什麼檔名；不知道的是空字串"""
-    holders, found = _holders(state, file_ids), {}
+    now, found = holders(state, file_ids), {}
     for file_id in file_ids:
         owner, name = state.known_on_drive.get(FILE_OWNER + file_id, ("", ""))
-        found[file_id] = next(iter(holders.get(file_id, ())), owner), name
+        found[file_id] = next(iter(now.get(file_id, ())), owner), name
     return found
 
 
@@ -145,7 +137,7 @@ def with_question(state: CatalogState, file: DriveFile, part_id: str = "") -> Op
     """
     owner, name = _owners_of(state, [file.id])[file.id]
     part_id = part_id or owner
-    if any(other_id != part_id and part["drive_file_id"] == file.id for other_id, part in state.rows[SHEET_PARTS].items()):
+    if Registered(state.rows).is_taken(part_id, file.id):
         return None  # 跟著譜給了別的聲部
     rows, keys = _places_of(state, [part_id]).get(part_id, ({}, ()))
     if not rows or _is_asking(state, rows, keys):

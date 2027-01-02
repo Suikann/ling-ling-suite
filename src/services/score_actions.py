@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-譜庫核心的換譜（連同換成壓縮過的）、刪除與找回：CatalogCore 的一部分，分開放才看得完
+譜庫核心的換譜（連同換成壓縮過的）、移到別首、抄樂器表、刪除與找回：CatalogCore 的一部分，分開放才看得完
 
-規則在 core/score_edits.py（改什麼）與 core/catalog_take_back.py（記下什麼、怎麼拿回來）；Drive 的垃圾桶由
+規則在 core/score_edits.py（改什麼）、core/score_moves.py（移到別首）與 core/catalog_take_back.py（記下什麼、怎麼拿回來）；Drive 的垃圾桶由
 services/catalog_trash.py 在背後跟上。
 
 使用範例：
@@ -13,19 +13,22 @@ services/catalog_trash.py 在背後跟上。
 """
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS
+from core.catalog_cuts import carried_cuts
 from core.catalog_errors import CatalogErrorKind, as_catalog_error
 from core.catalog_gone_titles import rows_thrown, with_gone_titles
 from core.catalog_scores import ScorePlace
 from core.catalog_state import CatalogState
 from core.catalog_steps import Area, Spot
 from core.catalog_take_back import OldScore, ThrownEntry, brought_back, found_thrown, thrown_entries
+from core.catalog_view import SheetPlace
 from core.import_draft import ScoreFile
 from core.locale import phrase
 from core.score_edits import drop_score, put_score, remove_edition, remove_movement, remove_piece, replace_score, swap_scores
-from core.voice_edits import NotThere
+from core.score_moves import CopiedSheet, MovePlan, copied_sheet, move_scores, planned_moves
+from core.voice_edits import NotThere, put_sheet
 from services.catalog_trash import fetched_content
 from services.google_link import Halt, Turn
 from services.import_reader import probed
@@ -53,7 +56,11 @@ class UnreadableScore(Exception):
 
 
 class ScoreNotHere(Exception):
-    """這份譜還沒抄到這台電腦上，不能對調"""
+    """這份譜還沒抄到這台電腦上，換過去之後就沒有內容可以傳"""
+
+
+class NotAsShown(Exception):
+    """譜庫剛剛改了，做下去會跟人看到的不一樣，所以沒有做"""
 
 
 @dataclass(frozen=True)
@@ -71,7 +78,7 @@ class Fetched:
 
 
 class ScoreActions:
-    """譜庫核心的換譜、刪除與找回；丟得出 NotThere（已經不在）、CatalogReadOnly 與 OSError（寫不進這台電腦）"""
+    """譜庫核心的換譜、移到別首、抄樂器表、刪除與找回；丟得出 NotThere（已經不在）、CatalogReadOnly 與 OSError（寫不進這台電腦）"""
 
     def put_score(
         self: "CatalogCore", piece_id: str, movement_id: str, part_id: str, path: str, edition_id: str = "",
@@ -151,6 +158,65 @@ class ScoreActions:
                 raise ScoreNotHere(part_id)
             swap_scores(edits, part_id, other_id)
         self._change(plan, lambda _done: self._spot_of(part_id))
+
+    def move_scores(self: "CatalogCore", source: SheetPlace, target: SheetPlace, shown: MovePlan) -> Dict[str, str]:
+        """把幾份譜移到別首，算一步；復原時回到原本那首（core/score_moves.py）
+
+        Args:
+            source: 移走的那一處
+            target: 移去的那一處
+            shown: 人看到的每一份會怎樣（planned_moves）
+
+        Returns:
+            原本的哪一列 → 到了那首的哪一列（分譜的編號）
+
+        Raises:
+            NotAsShown: 現在移過去會跟人看到的不一樣；哪一首已經不在、兩處是同一處也是
+            ScoreNotHere: 有一份還沒抄到這台電腦上；引數是哪一份（分譜的編號）
+        """
+        def plan(edits) -> None:
+            """跟看到的一樣才移"""
+            here, there = self._view.at(source), self._view.at(target)
+            part_ids = [move.part_id for move in shown.moves]
+            if source == target or here is None or there is None or planned_moves(here, there, part_ids, self._view.book) != shown:
+                raise NotAsShown(target.piece_id)
+            for move in shown.moves:  # 補上的也要：別台還沒傳好的，移走之後那一台不再傳它
+                if move.md5 and not self._has_score(move.md5):
+                    raise ScoreNotHere(move.part_id)
+            moved.update(move_scores(edits, shown, target))
+        moved: Dict[str, str] = {}
+        edition_id = self._told_edition(source.edition_id)
+        self._change(
+            plan, lambda _done: Spot(
+                piece_id=source.piece_id, movement_id=source.movement_id, part_id=shown.moves[0].part_id, edition_id=edition_id,
+            ),
+            lambda state: replace(state, cuts=carried_cuts(state.cuts, self._state.rows, state.rows, moved)),
+        )
+        return moved
+
+    def copy_sheet(self: "CatalogCore", source: SheetPlace, target: SheetPlace, shown: CopiedSheet) -> int:
+        """還沒有樂器表的一處，抄別處的聲部與人數；譜不跟著，抄完兩處各自獨立
+
+        Args:
+            source: 抄哪一處的
+            target: 放在哪一處
+            shown: 人看到的會放上什麼（copied_sheet）
+
+        Returns:
+            放上幾個聲部
+
+        Raises:
+            NotAsShown: 那首剛剛改了，或這一處已經有樂器表了；哪一首已經不在也是
+        """
+        def plan(edits) -> int:
+            """跟看到的一樣才抄"""
+            there, here = self._view.at(source), self._view.at(target)
+            if there is None or here is None or here.voices or copied_sheet(there) != shown:
+                raise NotAsShown(source.piece_id)
+            return put_sheet(edits, target.piece_id, target.movement_id, shown.voices, target.edition_id)
+        return self._change(plan, lambda _count: Spot(
+            piece_id=target.piece_id, movement_id=target.movement_id, edition_id=self._told_edition(target.edition_id),
+        ))
 
     def drop_score(self: "CatalogCore", part_id: str) -> None:
         """刪掉一份譜，聲部留著，變成缺譜"""

@@ -50,9 +50,9 @@ READERS = {
     "core/bulk_register.py", "core/catalog_arrivals.py", "core/catalog_constants.py", "core/catalog_cuts.py",
     "core/catalog_drive_names.py", "core/catalog_import.py",
     "core/catalog_pages.py", "core/catalog_removal.py", "core/catalog_renames.py", "core/catalog_scores.py",
-    "core/catalog_steps.py", "core/catalog_take_in_voices.py", "core/catalog_twins.py", "core/catalog_view.py", "core/catalog_voices.py",
+    "core/catalog_same_moves.py", "core/catalog_steps.py", "core/catalog_take_in_voices.py", "core/catalog_twins.py", "core/catalog_view.py", "core/catalog_voices.py",
     "core/catalog_words.py", "core/instrument_book.py", "core/instrument_edits.py", "core/instrument_groups.py", "core/old_library.py",
-    "core/stage_headcounts.py", "core/voice_edits.py", "services/catalog_service.py",
+    "core/score_moves.py", "core/stage_headcounts.py", "core/voice_edits.py", "services/catalog_service.py",
 }
 
 

@@ -183,13 +183,35 @@ def use_preset(edits: SheetEdits, piece_id: str, movement_id: str, voices: Seque
     Raises:
         NotThere: 曲目或樂章已經不在
     """
+    return put_sheet(edits, piece_id, movement_id, [(voice, Headcount()) for voice in voices], edition_id)
+
+
+def put_sheet(
+    edits: SheetEdits, piece_id: str, movement_id: str, voices: Sequence[Tuple[str, Headcount]], edition_id: str = "",
+) -> int:
+    """還沒有樂器表時放上一套，連同人數（從別首複製的）；已經有聲部時不動
+
+    Args:
+        edits: 這次改動
+        piece_id: 哪一首
+        movement_id: 哪個樂章；整首的為空字串
+        voices: 要放上的聲部與人數，依樂器表的順序
+        edition_id: 放在哪個版本；省略時是使用中的
+
+    Returns:
+        放上幾個聲部
+
+    Raises:
+        NotThere: 曲目或樂章已經不在
+    """
     edition_id = edition_to_edit(edits, piece_id, movement_id, edition_id)
     if _Sheet(edits, edition_id, movement_id).parts:
         return 0
-    book = book_in(edits)
-    for number, voice in enumerate(voices, start=1):
+    book, names = book_in(edits), [voice for voice, _headcount in voices]
+    for number, (voice, headcount) in enumerate(voices, start=1):
         edits.add(SHEET_PARTS, {
-            "edition_id": edition_id, "movement_id": movement_id, "instrument_name": book.full(voice), "sort_order": str(number),
+            "edition_id": edition_id, "movement_id": movement_id, "instrument_name": book.full(voice, names), "sort_order": str(number),
+            **headcount_cells(headcount),
         })
     return len(voices)
 
@@ -307,6 +329,11 @@ class _Sheet:
 def _voices_beside(edits: SheetEdits, edition_id: str, but: str = "") -> List[str]:
     """一個版本的每一個聲部存的名稱，but 是不算哪一個（分譜的編號）"""
     return [part.instrument_name for _row, part in parts_where(edits, edition_id=edition_id) if part.id != but]
+
+
+def brought_name(edits: SheetEdits, part: Part, edition_id: str) -> str:
+    """從別處帶過來的聲部，存進這個版本叫什麼"""
+    return _named(edits, part.instrument_name, [*_voices_beside(edits, edition_id), *_voices_beside(edits, part.edition_id)])
 
 
 def _named(edits: SheetEdits, name: str, beside: Sequence[str]) -> str:

@@ -8,17 +8,24 @@ import random
 import sys
 import unittest
 from dataclasses import replace
+from types import MappingProxyType
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
-from core.catalog_merge import merged
+from core.catalog_constants import CHANGED_ON_SHEET, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
+from core.catalog_merge import Merged, merged
 from core.catalog_models import DriveFile
 from core.catalog_reconcile import reconciled
+from core.catalog_renames import given_names
+from core.catalog_same_moves import same_moves
 from core.catalog_scores import SeenContent
+from core.catalog_shared_scores import renumbered
 from core.catalog_state import CatalogState
-from core.catalog_unsent import acknowledged, outgoing, settled, unsent_places, written
-from core.catalog_unsent_scores import wanted_uploads, with_changes, with_merged, with_uploaded, without_ours
+from core.catalog_steps import Spot
+from core.catalog_undo import step_between
+from core.catalog_unsent import acknowledged, outgoing, settled, unsent_places, without_unseen, written
+from core.catalog_unsent_scores import held_parts, wanted_uploads, with_changes, with_merged, with_uploaded, without_ours
+from core.file_owners import one_owner_each
 from tests.test_catalog_merge import content, whole
 
 
@@ -279,6 +286,163 @@ class TestScoreTakenOff(unittest.TestCase):
             with self.subTest(device=device, is_here=is_here):
                 back = with_merged(now, there, there, lambda _md5, is_here=is_here: is_here, device)
                 self.assertEqual([upload.file_id for upload in wanted_uploads(back, there)], expected)
+
+
+class TestNamesGiven(unittest.TestCase):
+    """這台在 Drive 上取過的檔名（core/catalog_renames.py 的 given_names）：之後登記的又成了別台寫的，才知道要回頭看"""
+
+    def test_one_that_was_already_registered_counts_too(self):
+        """移走又復原的，登記的檔名本來就是現在該叫的：改好了也算這台取的，不然別台同時改了它，Drive 上會留著舊的"""
+        rows = content(SHEET_PARTS, t1={"drive_file_id": "f1", "file_name": "乙.pdf"}, t2={"drive_file_id": "f2", "file_name": "丙.pdf"})
+        before = CatalogState("zh_TW", rows, renaming={"file/t1": ["甲.pdf"], "file/t9": ["丁.pdf"], "place/t2": ["d1"]})
+        self.assertEqual(given_names(before, replace(before, renaming={})), {"file/t1": "乙.pdf"})
+        self.assertEqual(given_names(before, before), {})
+        uploaded = content(SHEET_PARTS, t1={"drive_file_id": "f1", "file_name": "乙.pdf"}, t2={"drive_file_id": "f2", "file_name": "戊.pdf"})
+        self.assertEqual(given_names(before, replace(before, rows=uploaded)), {"file/t2": "戊.pdf"})
+
+
+class TestHeldBack(unittest.TestCase):
+    """登記的檔先不寫進試算表的是哪幾列（held_parts）"""
+
+    def test_where_it_came_from_waits_only_when_others_can_still_see_it_there(self):
+        """t2 要換成 m1、還沒傳好：原本放著 m1 的 t1 讓出來了就等它；檔裡換成別的、試算表沒有登記檔、內容還是 m1 的不等"""
+        def held(there: dict, mine: dict) -> set:
+            """試算表上的 t1 與這台的 t1；這台的是 None 時整列拿掉了"""
+            sheet = content(SHEET_PARTS, t1={"edition_id": "e1", **there}, t2={"edition_id": "e2", "md5": "m2", "drive_file_id": "f2"})
+            left = {"t1": {"edition_id": "e1", **mine}} if mine is not None else {}
+            rows = {
+                **content(SHEET_PARTS, **left, t2={"edition_id": "e2", "md5": "m1", "drive_file_id": "f2"}),
+                SHEET_EDITIONS: content(SHEET_EDITIONS, **{each: {} for each in editions})[SHEET_EDITIONS],
+            }
+            return held_parts(CatalogState("zh_TW", rows, uploads={"t2": "f2"}), sheet)
+        editions = ("e1", "e2")
+        old = {"md5": "m1", "drive_file_id": "f1"}
+        self.assertEqual(held(old, {}), {"t1", "t2"})
+        for name, there, mine in (
+            ("對調", old, {"md5": "m2", "drive_file_id": "f1"}), ("沒有登記檔", {"md5": "m1"}, {}),
+            ("另外一列也是 m1", {"md5": "m1"}, {"md5": "m1", "drive_file_id": "f1"}), ("換了檔，內容一樣", old, {"md5": "m1", "drive_file_id": "f3"}),
+        ):
+            with self.subTest(name):
+                self.assertEqual(held(there, mine), {"t2"})
+        self.assertEqual(held(old, None), {"t1", "t2"}, "多出來的那一列復原時整列拿掉：先不刪")
+        editions = ("e2",)
+        self.assertEqual(held(old, None), {"t2"}, "整首都刪了的不等")
+
+    def test_a_row_held_back_is_not_removed_yet(self):
+        """先不刪的那一列不寫、也不算還沒送的"""
+        there = content(SHEET_PARTS, t1={"md5": "m1", "drive_file_id": "f1"})
+        out = outgoing(Merged(content(), there), there, {"t1"})
+        self.assertTrue(out.is_empty)
+        self.assertEqual(unsent_places(there, content(), held={"t1"}), set())
+
+    def test_a_moved_file_not_looked_at_yet_waits_together_with_where_it_came_from(self):
+        """問過 Drive 之後才把 t1 的譜移到 t2：兩列下次一起寫；別的改動照寫"""
+        there = content(SHEET_PARTS, t1={"md5": "m1", "drive_file_id": "f1"}, t3={"md5": "m3", "drive_file_id": "f3"})
+        here = content(SHEET_PARTS, t1={"notes": "改了備註"}, t2={"md5": "m1", "drive_file_id": "f1"}, t3={})
+        out = outgoing(Merged(here, there), there)
+        seen = without_unseen(out, there, {"f3"})
+        self.assertEqual((dict(seen.cells[SHEET_PARTS]), seen.added[SHEET_PARTS]), ({
+            "t1": {"notes": "改了備註"}, "t3": {"md5": "", "drive_file_id": "", "file_name": ""},
+        }, {}))
+        self.assertEqual(without_unseen(out, there, {"f1", "f3"}), out)
+        combined = {**here, SHEET_PARTS: {row_id: row for row_id, row in here[SHEET_PARTS].items() if row_id != "t1"}}
+        self.assertEqual(without_unseen(outgoing(Merged(combined, there), there), there, {"f3"}).removed[SHEET_PARTS], frozenset())
+
+
+class TestOneOwnerEach(unittest.TestCase):
+    """一個 Drive 檔只歸分譜的一列（core/file_owners.py）"""
+
+    OLD = {"drive_file_id": "f1", "file_name": "甲.pdf", "md5": "m1", "edition_id": "e1"}
+    NEW, NONE = {**OLD, "md5": "m2"}, {"edition_id": "e1"}
+    OWN = {**OLD, "drive_file_id": "", "file_name": ""}  # 不登記它了，內容另外傳
+
+    def settled(self, rows: dict, before: dict, sheet: dict, is_here: bool = True, undecided: set = frozenset()) -> dict:
+        """換上 rows 之後，每一列登記的（檔，內容）；這台是「這台」"""
+        found = one_owner_each(*(content(SHEET_PARTS, **side) for side in (rows, before, sheet)), lambda _md5: is_here, "這台", undecided)
+        return {row_id: (row["drive_file_id"], row["md5"]) for row_id, row in found[SHEET_PARTS].items()}
+
+    def test_the_file_goes_along_with_the_score(self):
+        self.assertEqual(self.settled({"t1": self.NONE, "t2": self.OLD}, {"t1": self.OLD}, {"t1": self.OLD}), {"t1": ("", ""), "t2": ("f1", "m1")})
+
+    def test_one_replaced_by_another_computer_stays_with_the_old_voice(self):
+        """別台替原本那一列換了譜，或移過來之後內容又換過：檔裡的、試算表上寫的不是這一份"""
+        for rows, sheet in (({"t2": self.OLD}, {"t1": self.NEW}), ({"t1": self.NONE, "t2": self.NEW}, {"t1": self.OLD})):
+            self.assertEqual(self.settled(rows, {"t1": self.OLD}, sheet)["t2"], ("", rows["t2"]["md5"]))
+
+    def test_one_that_may_still_go_back_is_not_waited_for(self):
+        """原本那一列還沒選好：檔歸誰還不知道，移過去的那一份另外傳，不等人選"""
+        self.assertEqual(self.settled({"t2": self.OLD}, {"t1": self.OLD}, {"t1": self.OLD}, undecided={"t1"})["t2"], ("", "m1"))
+
+    def test_what_comes_back_does_not_take_it_from_where_it_is_now(self):
+        """移過去、寫進試算表了，別台在那裡換了譜；這台復原，原本那一列另外傳"""
+        now = {"t1": self.NONE, "t2": self.NEW}
+        self.assertEqual(self.settled({"t1": self.OLD, "t2": self.NEW}, now, now), {"t1": ("", "m1"), "t2": ("f1", "m2")})
+
+    def test_two_computers_each_moved_it(self):
+        """別台的已經在試算表上：這台放的那一列讓出來"""
+        rows = {"t2": self.OLD, "t3": self.OLD}
+        self.assertEqual(self.settled(rows, {"t2": self.OLD}, {"t3": self.OLD}), {"t2": ("", "m1"), "t3": ("f1", "m1")})
+        both = {"t2": {**self.OLD, "changed_by": "這台"}, "t3": {**self.OLD, "changed_by": "別台"}}
+        self.assertEqual(self.settled(both, {"t2": self.OLD}, both), {"t2": ("", "m1"), "t3": ("f1", "m1")})
+
+    def test_what_was_shared_stays_shared(self):
+        """人在試算表上貼了同一個連結；刪掉又放回來的也是"""
+        pasted = {row_id: {**self.OLD, "changed_by": CHANGED_ON_SHEET} for row_id in ("t1", "t2")}
+        self.assertEqual(self.settled(pasted, {"t1": self.OLD}, pasted), dict.fromkeys(("t1", "t2"), ("f1", "m1")))
+        both = {"t1": self.OLD, "t2": self.OLD}
+        self.assertEqual(self.settled(both, {"t1": self.NONE, "t2": self.OLD}, {"t1": self.NONE, "t2": self.OLD}), dict.fromkeys(("t1", "t2"), ("f1", "m1")))
+
+    def test_without_the_content_there_is_nothing_to_send(self):
+        """內容不在這台：檔裡是同一份就先共用，不是的話放不回來，維持換之前的"""
+        rows, now = {"t1": self.OLD, "t2": self.NEW}, {"t1": self.NONE, "t2": self.NEW}
+        self.assertEqual(self.settled(rows, now, now, is_here=False), {"t1": ("", ""), "t2": ("f1", "m2")})
+        self.assertEqual(self.settled({"t2": self.OLD, "t3": self.OLD}, {"t2": self.OLD}, {"t3": self.OLD}, is_here=False)["t2"], ("f1", "m1"))
+
+    def test_a_file_given_up_is_not_taken_again(self):
+        """讓出去的檔在試算表上還是別列的：不接回去，不然每合一次又放掉一次，停不下來"""
+        rows = {
+            **content(p1={"title": "望春風"}), SHEET_EDITIONS: content(SHEET_EDITIONS, e1={"piece_id": "p1"})[SHEET_EDITIONS],
+            SHEET_PARTS: content(SHEET_PARTS, t1=self.NONE, t2=self.NEW)[SHEET_PARTS],
+        }
+        before = CatalogState("zh_TW", rows, uploads={"t2": "f1"}, known_on_drive={"t2": ["m1"]})
+        after = {**rows, SHEET_PARTS: content(SHEET_PARTS, t1=self.NONE, t2={**self.OWN, "md5": "m2"})[SHEET_PARTS]}
+        found = with_merged(before, after, content(SHEET_PARTS), lambda _md5: True, sheet=content(SHEET_PARTS, t1=self.OLD))
+        self.assertEqual((found.uploads["t2"], found.known_on_drive.get("t2")), ("", None))
+
+
+class TestSameMove(unittest.TestCase):
+    """兩台同時把同一份移到同一首：這台還沒送的那一列換成別台那一列的編號（core/catalog_same_moves.py）"""
+
+    PART = {"edition_id": "e2", "instrument_name": "琵琶", "md5": "m1", "drive_file_id": "f1"}
+
+    def test_which_rows_are_the_same(self):
+        """內容、聲部、那首與檔都一樣，或別台的檔還沒登記；別的檔、別的聲部、已經送過的不算"""
+        def same(there: dict, mine: dict = MappingProxyType({}), base: dict = MappingProxyType({})) -> dict:
+            """這台加了 t8，別台加了 t9"""
+            sides = ({**base}, {"t8": {**self.PART, **mine}, **base}, {"t9": {**self.PART, **there}, **base})
+            return same_moves(*(content(SHEET_PARTS, **side) for side in sides))
+        self.assertEqual(same({}), {"t8": "t9"})
+        self.assertEqual(same({"drive_file_id": "", "headcount_min": "2"}), {"t8": "t9"})
+        for name, there, mine in (
+            ("另一個檔", {"drive_file_id": "f2"}, {}), ("別的內容", {"md5": "m2"}, {}), ("別的聲部", {"instrument_name": "柳琴"}, {}),
+            ("別的版本", {"edition_id": "e3"}, {}), ("這台還沒有檔", {}, {"drive_file_id": ""}),
+        ):
+            with self.subTest(name):
+                self.assertEqual(same(there, mine), {})
+        self.assertEqual(same_moves(*(content(SHEET_PARTS, **side) for side in (
+            {}, {"t7": self.PART, "t8": self.PART}, {"t9": self.PART},
+        ))), {"t7": "t9"}, "一份只對一份")
+
+    def test_the_row_is_renamed_wherever_it_is_kept(self):
+        """復原、要傳的、檔裡是什麼…都換成新的編號"""
+        before, after = (content(SHEET_PARTS, **side) for side in ({}, {"t8": self.PART}))
+        step = step_between(before, after, Spot(part_id="t8"))
+        state = CatalogState(
+            "zh_TW", after, uploads={"t8": "f1"}, known_on_drive={"t8": ["m1"]}, steps=(step,), undone=(step,), named={"file/t8": "琵琶.pdf"},
+        )
+        found = renumbered(state, {"t8": "t9"})
+        self.assertNotIn("t8", repr(found))
+        self.assertEqual(renumbered(found, {"t9": "t8"}), state)
 
 
 class TestTwoComputersAtRandom(unittest.TestCase):

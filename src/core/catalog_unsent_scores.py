@@ -6,6 +6,8 @@
 （登記的檔裡可能是哪些內容）。人放了新的內容就記下（with_changes），內容到了 Drive、登記好了才拿掉（with_uploaded）。別台電腦還沒傳
 上來的看起來也是「有內容、沒有 Drive 檔」，沒有這份紀錄就分不出來，會各傳一份。
 
+一個檔歸分譜的哪一列、檔裡現在可能是什麼在 core/file_owners.py 判斷；收到的 rows 都已經經過它，這裡只照著記要傳哪幾份。
+
 這裡的函式都不改東西：吃一份 CatalogState，交出另一份，由譜庫核心一次寫下。
 
 使用範例：
@@ -14,7 +16,6 @@
         upload.file_id, upload.name, upload.folder_id
     state = with_uploaded(state, upload, file)
 """
-from collections import Counter
 from dataclasses import dataclass, replace
 from enum import Enum, auto
 from typing import AbstractSet, Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
@@ -25,10 +26,14 @@ from core.catalog_drive_names import drive_names
 from core.catalog_models import DriveFile
 from core.catalog_renames import ours
 from core.catalog_rows import Row, Rows
-from core.catalog_scores import FILE_OWNER, KNOWN_FILE, REPLACED, SEEN_FILE, UNTOLD, ScorePlace, SeenContent, known_by_file, score_place
+from core.catalog_scores import (
+    FILE_OWNER, KNOWN_FILE, KNOWN_THERE, REPLACED, SEEN_FILE, UNTOLD, ScorePlace, SeenContent, known_by_file, score_place, there_key,
+    there_of,
+)
 from core.catalog_state import CatalogState
 from core.catalog_steps import Spot
 from core.drive_name_keys import file_key, piece_key
+from core.file_owners import Registered, by_file, contents_by_file, file_of, holders
 from core.movement_folders import movement_folders, without_drive_folder
 
 
@@ -116,7 +121,8 @@ def with_changes(
         base: 上次同步時的樣子；還沒讀過時為 None
         is_here: 這份內容（MD5）在不在這台電腦上。不在的是別台放的、還沒傳上去的，由那一台傳
     """
-    uploads, known = _remembered(state, rows), dict(state.known_on_drive)
+    registered = Registered(rows, *(() if base is None else (base,)))
+    uploads, known = _remembered(state, rows, registered), dict(state.known_on_drive)
     for part_id, old in state.rows[SHEET_PARTS].items():
         part = rows[SHEET_PARTS].get(part_id)
         if part is old:
@@ -129,15 +135,16 @@ def with_changes(
         elif old["drive_file_id"] not in ("", part["drive_file_id"] if part is not None else ""):
             # 不登記那個檔了：試算表還登記著時讀得到它，之後也可能拿回來，都要認得出裡面是不是別處換過的
             known[KNOWN_FILE + old["drive_file_id"]] = in_file or [old["md5"]]
+            if part is not None and not part["drive_file_id"]:
+                known.pop(part_id, None)  # 讓出去了，另外傳的那一個是新的
     for part_id, part in rows[SHEET_PARTS].items():
         old = state.rows[SHEET_PARTS].get(part_id)
         if part is old or not part["md5"]:
             continue
         if old is not None and part["md5"] == old["md5"]:
             if old["drive_file_id"] and not part["drive_file_id"] and part_id not in uploads:
-                # 重做成還沒登記的樣子，內容一樣：接回原本那個檔；它跟著譜給了別的聲部的，另外傳一份
-                is_taken = any(each["drive_file_id"] == old["drive_file_id"] for each in rows[SHEET_PARTS].values())
-                uploads[part_id] = "" if is_taken else old["drive_file_id"]
+                # 重做成還沒登記的樣子，內容一樣：接回原本那個檔；它歸別的聲部了的，另外傳一份
+                uploads[part_id] = "" if registered.is_taken(part_id, old["drive_file_id"]) else old["drive_file_id"]
             continue
         if not part["drive_file_id"] and not is_here(part["md5"]):
             continue
@@ -150,6 +157,7 @@ def with_changes(
         contents = known.pop(KNOWN_FILE + uploads[part_id], None)  # 放回來的那一列不知道是哪個檔時，記得的那一個
         if contents and (old is None or old["drive_file_id"] != uploads[part_id]):
             known[part_id] = list(dict.fromkeys((*known.get(part_id, ()), *contents)))  # 換過、還沒傳就刪掉的，檔裡是前一個內容
+    _put_right(state, rows, uploads, known)
     return replace(state, rows=rows, uploads=still_wanted(uploads, rows, base, known), known_on_drive=known)
 
 
@@ -176,7 +184,7 @@ def with_kept_scores(state: CatalogState, conflict: Conflict, is_here: Callable[
 
 
 def with_merged(
-    state: CatalogState, rows: Rows, base: Rows, is_here: Callable[[str], bool], device: str = "",
+    state: CatalogState, rows: Rows, base: Rows, is_here: Callable[[str], bool], device: str = "", sheet: Optional[Rows] = None,
 ) -> CatalogState:
     """跟 Google 上的合成 rows 之後的樣子，連同還要傳哪幾份
 
@@ -189,8 +197,10 @@ def with_merged(
         base: 下次的 base
         is_here: 同 with_changes
         device: 這台電腦的代號（改動的「在哪裡改的」）
+        sheet: 剛讀到的試算表；base 在要人選的那幾列停在選之前。省略時就是 base
     """
-    uploads, known = _remembered(state, rows), dict(state.known_on_drive)
+    registered = Registered(rows, base if sheet is None else sheet)
+    uploads, known = _remembered(state, rows, registered), dict(state.known_on_drive)
     for part_id, part in rows[SHEET_PARTS].items():
         old, there = state.rows[SHEET_PARTS].get(part_id), base[SHEET_PARTS].get(part_id)
         if old is None or part["md5"] != old["md5"]:
@@ -200,7 +210,7 @@ def with_merged(
             if part_id in uploads and not part["drive_file_id"] and not is_found:
                 del uploads[part_id]
             thrown = _thrown_file(state, part_id, part["md5"]) if part["md5"] and not part["drive_file_id"] else None
-            if thrown and part_id not in uploads and all(row["drive_file_id"] != thrown for row in rows[SHEET_PARTS].values()):
+            if thrown and part_id not in uploads and not registered.is_taken(part_id, thrown):
                 uploads[part_id] = thrown  # 別台放回來的那一份，這台知道原本是哪個檔：看一下，登記回去
             is_ours = bool(part["md5"]) and device != "" and part[STAMPS[1]] == device
             # 換掉、刪掉的那一份內容還在這台，別台又要它、卻沒有拿到過（別台還沒抄到就換掉，再復原）：也由這台傳
@@ -210,12 +220,60 @@ def with_merged(
         if not part["md5"] or old["drive_file_id"] in ("", part["drive_file_id"]):
             continue
         if not part["drive_file_id"]:
-            uploads[part_id] = old["drive_file_id"]  # 別台放回來的是舊的那一列，不知道是哪個檔：看一下，登記回去
+            # 別台放回來的是舊的那一列，不知道是哪個檔：看一下，登記回去。它歸別的聲部了的，另外傳一份
+            is_given_up = registered.is_taken(part_id, old["drive_file_id"])
+            uploads[part_id] = "" if is_given_up else old["drive_file_id"]
+            if is_given_up:
+                known.pop(part_id, None)
         elif part_id in known or part_id in uploads or there is None or there["md5"] != part["md5"]:
             uploads[part_id] = part["drive_file_id"]
             known.pop(part_id, None)
+    _put_right(state, rows, uploads, known)
+    _put_right_there(state, rows, base if sheet is None else sheet, known)
     uploads = still_wanted(uploads, rows, base, known)
     return replace(state, rows=rows, uploads=uploads, known_on_drive=still_known(known, rows, base, uploads, state.drive_bin))
+
+
+def _put_right(state: CatalogState, rows: Rows, uploads: Dict[str, str], known: Dict[str, Sequence[str]]) -> None:
+    """檔剛換到這一列，這台卻往裡面放過別的內容（那時候它還在原本那一列）：換回這一列的，記進 uploads 與 known
+
+    Args:
+        state: 換之前的
+        rows: 換好的內容
+        uploads: 要傳哪幾份
+        known: 檔裡可能是哪些內容
+    """
+    put, old_parts = contents_by_file(state), state.rows[SHEET_PARTS]
+    for part_id, part in rows[SHEET_PARTS].items() if put else ():
+        file_id = part["drive_file_id"]
+        contents = put.get(file_id, ()) if file_id and file_of(old_parts, part_id) != file_id else ()
+        if part["md5"] and set(contents) - {part["md5"]}:
+            uploads[part_id], known[part_id] = file_id, list(dict.fromkeys((*known.get(part_id, ()), *contents)))
+
+
+def _put_right_there(state: CatalogState, rows: Rows, sheet: Rows, known: Dict[str, Sequence[str]]) -> None:
+    """同 _put_right，檔換到的那一列這台沒有：那一首在這台刪掉了，還在等人選留不留。記下是哪一列（there_key），由 wanted_uploads
+    照 Google 上的那一列換回去
+
+    只有檔從別列移過去的才算。那一列本來就登記著它、只是這台刪掉了的，檔裡是什麼等人選好再說。
+
+    Args:
+        state: 換之前的
+        rows: 換好的內容
+        sheet: 剛讀到的試算表
+        known: 檔裡可能是哪些內容
+    """
+    put, there, parts = contents_by_file(state), sheet[SHEET_PARTS], rows[SHEET_PARTS]
+    for part_id, file_id in filter(any, map(there_of, tuple(known))):
+        if part_id in parts or file_of(there, part_id) != file_id:
+            del known[there_key(part_id, file_id)]  # 選好了
+    owners = holders(state, put)
+    for part_id, part in there.items() if owners else ():
+        file_id = part["drive_file_id"]
+        if part_id in parts or file_id not in owners or part_id in owners[file_id]:
+            continue
+        if part["md5"] and set(put[file_id]) - {part["md5"]}:
+            known[there_key(part_id, file_id)] = put[file_id]
 
 
 def _thrown_file(state: CatalogState, part_id: str, md5: str) -> Optional[str]:
@@ -224,24 +282,26 @@ def _thrown_file(state: CatalogState, part_id: str, md5: str) -> Optional[str]:
     return next((score["drive_file_id"] for score in scores if score["md5"] == md5), None)
 
 
-def _remembered(state: CatalogState, after: Rows) -> Dict[str, str]:
+def _remembered(state: CatalogState, after: Rows, registered: Registered) -> Dict[str, str]:
     """CatalogState.uploads 連同這次沒有譜了的分譜原本登記的檔：刪掉的，或聲部留著、只拿掉譜的，不管是這台還是別台做的。放回來的
     那一列可能還不知道是哪一個檔，要接得上，不另外傳一份
 
-    已經換成別的聲部登記的檔不記：譜給了別人的那一列之後放上別的，才不會蓋掉它。
+    已經歸別的聲部的檔不記：譜給了別人的那一列之後放上別的，才不會蓋掉它。
 
     Args:
         state: 改之前的
         after: 改之後的內容
+        registered: 檔登記在哪幾列，連同試算表上的
     """
     parts = after[SHEET_PARTS]
     left = {
         part_id: part["drive_file_id"] for part_id, part in state.rows[SHEET_PARTS].items()
         if part["drive_file_id"] and parts.get(part_id) is not part and not _has_any(parts.get(part_id))
     }
-    owners = {part["drive_file_id"]: part_id for part_id, part in parts.items() if part["drive_file_id"]}
+    uploads = {**state.uploads, **left}
     return {
-        part_id: file_id if owners.get(file_id, part_id) == part_id else "" for part_id, file_id in {**state.uploads, **left}.items()
+        part_id: "" if file_id != file_of(parts, part_id) and registered.is_taken(part_id, file_id) else file_id
+        for part_id, file_id in uploads.items()
     }
 
 
@@ -309,15 +369,31 @@ def replaced_contents(state: CatalogState) -> Dict[str, Set[str]]:
     """每一份分譜，這台電腦看過、接著換掉了的內容：試算表上又寫著它們的，是別台換上去的時候還沒寫、現在才寫的，比這台電腦的舊"""
     found: Dict[str, Set[str]] = {}
     for key, contents in state.known_on_drive.items():
-        if not key.startswith((KNOWN_FILE, SEEN_FILE, FILE_OWNER, UNTOLD)):
+        if not key.startswith((KNOWN_FILE, KNOWN_THERE, SEEN_FILE, FILE_OWNER, UNTOLD)):
             found.setdefault(key.removeprefix(REPLACED), set()).update(contents)
     return found
 
 
-def held_parts(state: CatalogState) -> Set[str]:
-    """登記的檔先不寫進試算表的分譜：檔已經在 Drive 上，內容還沒換好"""
-    parts = state.rows[SHEET_PARTS]
-    return {part_id for part_id in state.uploads if part_id in parts and parts[part_id]["drive_file_id"]}
+def held_parts(state: CatalogState, sheet: Rows) -> Set[str]:
+    """登記的檔先不寫進試算表的分譜：檔已經在 Drive 上，內容還沒換好
+
+    那一份是從別列移過來的（移到別首換掉那裡的）時，原本那一列也等它：先寫成缺譜的話，這時關掉，別台哪裡都看不到那一份。多出來的那一列
+    復原時整列拿掉的也等。原本那個檔裡已經換成別的的（對調）、試算表上本來就沒有登記檔的不等，等了別台也看不到它。
+
+    Args:
+        state: 這台電腦的譜庫
+        sheet: 試算表上的，或上次同步時的樣子
+    """
+    parts, editions = state.rows[SHEET_PARTS], state.rows[SHEET_EDITIONS]
+    held = {part_id for part_id in state.uploads if part_id in parts and parts[part_id]["drive_file_id"]}
+    coming = {parts[part_id]["md5"] for part_id in held} - {""}
+    if not coming:
+        return held
+    return held | {
+        part_id for part_id, there in sheet[SHEET_PARTS].items()
+        if there["md5"] in coming and there["drive_file_id"] and there["edition_id"] in editions
+        and (part_id not in parts or all(parts[part_id][key] != there[key] for key in ("md5", "drive_file_id")))
+    }
 
 
 def unmarked_parts(state: CatalogState, base: Optional[Rows], is_here: Callable[[str], bool]) -> Dict[str, str]:
@@ -342,7 +418,7 @@ def wanted_uploads(state: CatalogState, base: Optional[Rows]) -> List[ScoreUploa
     parts = state.rows[SHEET_PARTS]
     wanted = [part_id for part_id in state.uploads if part_id not in unsettled and parts.get(part_id, {}).get("md5")]
     names = drive_names(state, wanted)
-    owners = Counter(part["drive_file_id"] for part in parts.values()) if wanted else Counter()
+    owners = by_file(parts) if wanted else {}
     found = []
     for part_id in sorted(wanted, key=lambda part_id: names[part_id]):
         part = state.rows[SHEET_PARTS][part_id]
@@ -357,8 +433,23 @@ def wanted_uploads(state: CatalogState, base: Optional[Rows]) -> List[ScoreUploa
             edition["drive_folder_id"], movement_id, subfolder.folder_id if subfolder is not None else "",
             score_place(state.rows, state.locale, part_id), is_registered,
             (*((there["md5"],) if is_known else ()), *state.known_on_drive.get(part_id, ())), is_known,
-            is_registered and owners[part["drive_file_id"]] > 1,
+            is_registered and len(owners[part["drive_file_id"]]) > 1,
         ))
+    return found + _wanted_there(state)
+
+
+def _wanted_there(state: CatalogState) -> List[ScoreUpload]:
+    """別台移到這台剛刪掉的一首、還在等人選的，這台往那個檔裡放過別的內容（_put_right_there）：換回 Google 上那一列的"""
+    found = []
+    for conflict in state.conflicts:
+        for part_id, part in conflict.theirs.get(SHEET_PARTS, {}).items():
+            contents = tuple(state.known_on_drive.get(there_key(part_id, part["drive_file_id"]), ()))
+            if contents and part["md5"]:
+                rows = {sheet: {**each, **conflict.theirs.get(sheet, {})} for sheet, each in state.rows.items()}
+                found.append(ScoreUpload(
+                    part["drive_file_id"], part["md5"], part["file_name"], part["edition_id"], "", part["movement_id"], "",
+                    score_place(rows, state.locale, part_id), is_registered=True, replaces=contents,
+                ))
     return found
 
 
@@ -375,12 +466,16 @@ def without_ours(
         base: 上次同步時的樣子
         just_put: 開始讀之後，這台電腦換過內容的分譜：讀到的是換之前或之後說不準，一樣算這台電腦的
     """
+    put = contents_by_file(state)
+
     def as_written(part_id: str, content: SeenContent) -> SeenContent:
-        """一份；舊的泠靈沒有寫內容指紋的，是上次同步時的"""
-        ours = (*state.known_on_drive.get(part_id, ()), *state.known_on_drive.get(KNOWN_FILE + content.file_id, ()))
-        known = part_id in just_put or content.drive in ours
+        """一份；舊的泠靈沒有寫內容指紋的，是上次同步時的。檔剛被別台移到這一列的，這台放的時候它還在原本那一列"""
+        ours = (*state.known_on_drive.get(part_id, ()), *put.get(content.file_id, ()))
         # 剛放回去、還不知道寫進去了沒有的，base 裡還沒有這一列
-        written = content.sheet or base[SHEET_PARTS].get(part_id, {}).get("md5", "")
+        before = base[SHEET_PARTS].get(part_id, {}).get("md5", "")
+        # 上次就看到檔裡是它的，是別台換好、還沒寫進試算表：這台接著換掉它，要送的是換掉它，不是試算表上更早的那一份
+        known = part_id in just_put or content.drive in ours and content.drive != before
+        written = content.sheet or before
         return content._replace(drive=written) if known and written else content
     return {part_id: as_written(part_id, content) for part_id, content in seen.items()}
 
@@ -496,18 +591,24 @@ def with_attempt(state: CatalogState, upload: ScoreUpload) -> CatalogState:
 
 def with_uploaded(state: CatalogState, upload: ScoreUpload, file: DriveFile) -> CatalogState:
     """一份的內容到了 Drive：登記在分譜上；傳的時候人又換了內容的，之後再以同一個檔傳一次。那個檔已經跟著譜給了別的聲部的不登記，另外傳
-    一個
+    一個，那個聲部的內容也放回檔裡
 
     人在 Drive 上替它取的名稱不登記，寫泠靈取的那一個：登記了就會當成泠靈取的，之後改掉它。
     """
     part_id = upload.place.part_id
     part, uploads = state.rows[SHEET_PARTS].get(part_id), dict(state.uploads)
-    if part is None:
-        return state
-    if part["drive_file_id"] != file.id and any(row["drive_file_id"] == file.id for row in state.rows[SHEET_PARTS].values()):
+    if part is None:  # 傳的時候刪掉了；照 Google 上的那一列換回去的（_wanted_there），檔裡已經是它
+        return _without_mark(state, there_key(part_id, file.id), {KNOWN_FILE + file.id: [upload.md5]})
+    owners = by_file(state.rows[SHEET_PARTS]).get(file.id, ())
+    if owners and part_id not in owners:
+        known = dict(state.known_on_drive)
         if uploads.get(part_id) == file.id:
             uploads[part_id] = ""
-        return replace(state, uploads=uploads)
+        for owner_id in owners:
+            if state.rows[SHEET_PARTS][owner_id]["md5"] not in ("", upload.md5):
+                uploads[owner_id] = file.id
+                known[owner_id] = list(dict.fromkeys((*known.get(owner_id, ()), upload.md5)))
+        return replace(state, uploads=uploads, known_on_drive=known)
     if not part["md5"]:  # 傳的時候譜拿掉了：不登記，只記得是哪個檔
         known = dict.fromkeys((*state.known_on_drive.get(part_id, ()), upload.md5))
         return replace(state, uploads={**uploads, part_id: file.id}, known_on_drive={**state.known_on_drive, part_id: list(known)})
@@ -532,6 +633,8 @@ def without_file(state: CatalogState, upload: ScoreUpload) -> CatalogState:
     part_id, key = upload.place.part_id, file_key(upload.place.part_id)
     part = state.rows[SHEET_PARTS].get(part_id, {})
     registered, name = part.get("drive_file_id"), part.get("file_name")
+    if registered is None:
+        return _without_mark(state, there_key(part_id, upload.file_id), {})  # 照 Google 上的那一列換回去的，那個檔已經不能用了：不必再管
     if registered not in ("", upload.file_id):
         return state
     return replace(
@@ -545,6 +648,20 @@ def with_only_content(state: CatalogState, upload: ScoreUpload) -> CatalogState:
     """要的內容不在這台電腦、登記的檔裡也沒有：只留下要的是哪個內容，登記的檔裡是別的，不再登記。這段時間人又換了內容的不動"""
     part = state.rows[SHEET_PARTS].get(upload.place.part_id)
     return without_file(state, upload) if part is not None and part["md5"] == upload.md5 else state
+
+
+def _without_mark(state: CatalogState, key: str, contents: Mapping[str, Sequence[str]]) -> CatalogState:
+    """要替別台那一列換回去的（_put_right_there）做好了；沒有在等的不改
+
+    Args:
+        state: 這台電腦的譜庫
+        key: 哪一列的哪個檔（there_key）
+        contents: known_on_drive 跟著換成什麼
+    """
+    if key not in state.known_on_drive:
+        return state
+    known = {name: each for name, each in state.known_on_drive.items() if name != key}
+    return replace(state, known_on_drive={**known, **contents})
 
 
 def _with_row(state: CatalogState, sheet: str, row_id: str, **cells: str) -> CatalogState:

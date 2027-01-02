@@ -26,7 +26,7 @@
     state = with_looked(state, task, {file_key("t1"): "01-春天-梆笛.pdf"}, {"Drive 檔的 ID": file_key("t1")})
 """
 from dataclasses import dataclass, replace
-from typing import Collection, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Callable, Collection, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import (
     CHANGED_ON_SHEET, CLUB_SETTING_VALUE, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS,
@@ -34,11 +34,12 @@ from core.catalog_constants import (
 )
 from core.catalog_drive_bin import FOLDER
 from core.catalog_drive_names import DriveNames, file_names_in, movement_folder
+from core.catalog_models import DriveFile
 from core.catalog_rows import Row, Rows
 from core.catalog_scores import ScorePlace, score_place
 from core.catalog_state import CatalogState
 from core.club_settings import LANGUAGES, chosen_language
-from core.drive_name_keys import Kind, NameKey, file_key, movement_key, place_key, settle_key
+from core.drive_name_keys import Kind, NameKey, called_key, file_key, left_key, movement_key, place_key, settle_key
 from core.movement_folder_steps import unsettled_movements, with_left_over, with_unsettled, without_movement_folders
 from core.movement_folders import COLUMN, live_folders, moved_parts, movement_folders
 from core.movement_names import movement_words
@@ -48,6 +49,8 @@ _NAMED_BY = frozenset({
     "title", "composer_id", "arranger", "distinction", "name", "name_short", "edition_label", "publisher", "movement_number",
     "instrument_name", "sort_order", "movement_id", "is_score", CLUB_SETTING_VALUE, "name_zh", "name_en", "aliases",
 })
+# 沒有登記了的檔，最多記幾個上次放在哪裡、叫什麼
+_LEFT_KEPT = 500
 
 
 @dataclass(frozen=True)
@@ -97,17 +100,18 @@ class RenameTask:
         return replace(self, names=tuple(each for each in self.names if each not in done))
 
 
-def rename_tasks(state: CatalogState, base: Optional[Rows], names: DriveNames) -> List[RenameTask]:
+def rename_tasks(state: CatalogState, base: Optional[Rows], names: DriveNames, device: str = "") -> List[RenameTask]:
     """要改名稱的每一首
 
     Args:
         state: 這台電腦的譜庫
         base: 上次同步時的樣子；還沒讀過時為 None
         names: 算過的名稱
+        device: 這台電腦的代號
     """
     if base is None:
         return []
-    there, tasks, moves, waiting = names.of(base, state.locale), [], _moves(state, base), _undecided_pieces(state, base)
+    there, tasks, moves, waiting = names.of(base, state.locale), [], _moves(state, base, device), _undecided_pieces(state, base)
     for edition in state.rows[SHEET_EDITIONS].values():
         for movement_id in unsettled_movements(state, base, edition):
             if movement_id in state.rows[SHEET_MOVEMENTS] or _is_findable(state, edition, movement_id):
@@ -186,8 +190,11 @@ def _is_stale(state: CatalogState, base: Rows, key: NameKey, name: str) -> bool:
     return bool(part["drive_file_id"]) and base[SHEET_PARTS].get(row_id, {}).get("drive_file_id") == part["drive_file_id"]
 
 
-def _moves(state: CatalogState, base: Rows) -> Dict[str, List[Tuple[NameKey, str]]]:
-    """曲目 → 換了樂章、檔還沒搬的分譜，與放在哪個樂章的子資料夾；試算表還沒寫好、沒有登記檔的不算"""
+def _moves(state: CatalogState, base: Rows, device: str) -> Dict[str, List[Tuple[NameKey, str]]]:
+    """曲目 → 換了樂章、檔還沒搬的分譜，與放在哪個樂章的子資料夾；試算表還沒寫好、沒有登記檔的不算
+
+    移到還沒有資料夾的版本的，由移過去的那台建：看到的每一台都建的話，會有好幾個同名的資料夾。別台等它登記好了再搬。
+    """
     found: Dict[str, List[Tuple[NameKey, str]]] = {}
     for key in map(NameKey, state.renaming):
         if key.kind is not Kind.PLACE:
@@ -196,8 +203,9 @@ def _moves(state: CatalogState, base: Rows) -> Dict[str, List[Tuple[NameKey, str
         if part is None or there is None or not part["drive_file_id"]:
             continue
         if (part["movement_id"], part["drive_file_id"]) == (there["movement_id"], there["drive_file_id"]):
-            piece_id = state.rows[SHEET_EDITIONS].get(part["edition_id"], {}).get("piece_id", "")
-            found.setdefault(piece_id, []).append((key, part["movement_id"]))
+            edition = state.rows[SHEET_EDITIONS].get(part["edition_id"], {})
+            if edition.get("drive_folder_id") or part[STAMPS[1]] == device:
+                found.setdefault(edition.get("piece_id", ""), []).append((key, part["movement_id"]))
     return found
 
 
@@ -327,6 +335,7 @@ def with_unsure_places(before: CatalogState, state: CatalogState) -> CatalogStat
         - 換了樂章的：這台正在傳、還沒寫進試算表的，別的電腦搬的時候看不到它
         - 刪掉、拿掉過又登記回來的，與換成登記另一個檔的：不在的那段時間，那一首可能改成了樂章或改回整首，沒有跟著搬
         - 版本換成別的資料夾的：兩台各替它建了一個，照試算表的，這台放在另一個裡的要搬過去
+        - 移到別首、別的版本的：連同要從哪幾個資料夾搬過來（_moved_away）
 
     Args:
         before: 之前的內容，記得沒有登記的檔（uploads）
@@ -348,16 +357,139 @@ def with_unsure_places(before: CatalogState, state: CatalogState) -> CatalogStat
         was = old["drive_file_id"] if old is not None else ""
         if was != part["drive_file_id"] and (was or before.uploads.get(part_id) == part["drive_file_id"]):
             returned.append(part_id)
-    unsure = {place_key(part_id): [] for part_id in (
-        *(part["id"] for part, _old in moved_parts(before.rows, state.rows)), *returned,
-        *(part_id for part_id, part in parts.items() if part["edition_id"] in moved_homes and part["md5"]),
-    )}
-    return replace(state, renaming={**state.renaming, **unsure}) if unsure else state
+    unsure = {
+        key: state.renaming.get(key, []) for key in
+        map(place_key, (
+            *(part["id"] for part, _old in moved_parts(before.rows, state.rows)), *returned,
+            *(part_id for part_id, part in parts.items() if part["edition_id"] in moved_homes and part["md5"]),
+        ))
+    }
+    changed = _changed_hands(old_parts, parts)
+    unsure.update(_moved_away(before, state, changed))
+    if not unsure:
+        return state
+    return _with_left(replace(state, renaming={**state.renaming, **unsure}), changed, left_key)
+
+
+def _moved_away(before: CatalogState, state: CatalogState, changed: "_ChangedHands") -> Dict[NameKey, List[str]]:
+    """登記的檔換到別的列的（移到別首、別的版本或別的樂章，core/score_moves.py）：檔要從哪幾個資料夾搬過來，原本那個版本的與它的樂章的
+
+    只從這幾個搬：檔現在在別處的，是人搬去的。別的列也登記著同一個檔的不搬。還沒搬又移到另一首的，連同上一次的。以前的版本沒有記樂章的
+    子資料夾是哪一個，記的是「版本的資料夾/取過的名稱」與是哪個樂章的（movement_key）：之後改了編號，或樂章刪掉了，都認得出來。
+
+    沒有哪一列登記它了的先記著（left_key），別處放回來、又登記在另一列時才接得上。
+
+    Args:
+        before: 之前的內容
+        state: 現在的
+        changed: 哪幾個檔換了列
+    """
+    old_parts, parts, found = before.rows[SHEET_PARTS], state.rows[SHEET_PARTS], {}
+
+    def add(key: NameKey, folders: Iterable[str]) -> None:
+        """記進去；同一個檔原本登記在兩列的，兩處都記"""
+        found[key] = list(dict.fromkeys(each for each in (*found.get(key, ()), *folders) if each))
+    for old_id, part_id in changed.handed:
+        noted, is_same_place = before.renaming.get(place_key(old_id), ()), _place(old_parts[old_id]) == _place(parts[part_id])
+        if noted or not is_same_place:  # 同一處的兩個聲部對調，檔不必搬
+            add(place_key(part_id), (*noted, *(() if is_same_place else _folders_of(before, old_parts[old_id]))))
+    for old_id, file_id in changed.gone:
+        add(left_key(file_id), (
+            *state.renaming.get(left_key(file_id), ()), *before.renaming.get(place_key(old_id), ()),
+            *_folders_of(before, old_parts[old_id]),
+        ))
+    for file_id, part_id in changed.back:
+        if left_key(file_id) in state.renaming:  # 第一次看到的不是移過來的
+            add(place_key(part_id), state.renaming[left_key(file_id)])
+    return found
+
+
+def _folders_of(state: CatalogState, part: Row) -> List[str]:
+    """分譜的檔在的資料夾可能是哪幾個，寫法見 _moved_away；版本還沒有資料夾時是空的"""
+    edition = state.rows[SHEET_EDITIONS].get(part["edition_id"])
+    if edition is None or not edition["drive_folder_id"]:
+        return []
+    home, inside = edition["drive_folder_id"], movement_folders(edition)
+    folders = [home, *(folder_id for each in inside.values() for folder_id in (each.folder_id, *each.others))]
+    movement = state.rows[SHEET_MOVEMENTS].get(part["movement_id"])
+    if movement is not None and not (movement["id"] in inside and inside[movement["id"]].folder_id):
+        key = movement_key(part["edition_id"], movement["id"])
+        folders += (key, *(f"{home}/{name}" for name in sorted(_names_of(state, key))))
+    return folders
+
+
+def is_where_it_was(state: CatalogState, part_id: str, folder: DriveFile) -> bool:
+    """移過來的一份（_moved_away）現在還在原本那首的資料夾或樂章的子資料夾裡；不是移過來的、人搬去別處的不是
+
+    Args:
+        state: 現在的內容
+        part_id: 哪一份
+        folder: 檔現在在的資料夾
+    """
+    folders = set(state.renaming.get(place_key(part_id), ()))
+    for key in [NameKey(each) for each in folders if each.startswith(f"{Kind.MOVEMENT.value}/")]:
+        edition = state.rows[SHEET_EDITIONS].get(key.row_id)
+        if edition is not None:
+            known = movement_folders(edition).get(key.movement_id)
+            folders |= {known.folder_id} if known is not None else set()
+            folders |= {f"{edition['drive_folder_id']}/{name}" for name in _names_of(state, key)}
+    name = plain_folder(movement_key("", ""), folder.name)
+    return folder.id in folders or any(f"{parent}/{name}" in folders for parent in folder.parents)
+
+
+def _names_of(state: CatalogState, key: NameKey) -> Set[str]:
+    """一個樂章的子資料夾，泠靈取過的與現在該叫的名稱，寫法同 plain_folder"""
+    movement = state.rows[SHEET_MOVEMENTS].get(key.movement_id)
+    return ours(state, key) | ({plain_folder(key, movement_folder(movement))} if movement is not None else set())
+
+
+class _ChangedHands(NamedTuple):
+    """登記的檔換了列的，都以編號認；還有兩列以上登記著的不在裡面
+
+    Attributes:
+        handed: 現在只登記在另一列：（原本的分譜，現在的分譜）
+        gone: 沒有哪一列登記了：（原本的分譜，檔）
+        back: 之前沒有哪一列登記，現在有了：（檔，現在的分譜）
+    """
+    handed: Tuple[Tuple[str, str], ...] = ()
+    gone: Tuple[Tuple[str, str], ...] = ()
+    back: Tuple[Tuple[str, str], ...] = ()
+
+
+def _changed_hands(old_parts: Mapping[str, Row], parts: Mapping[str, Row]) -> _ChangedHands:
+    """這次改動之後，登記的檔換到哪裡了"""
+    left = [
+        (part_id, old["drive_file_id"]) for part_id, old in old_parts.items() if old["drive_file_id"]
+        and (part := parts.get(part_id)) is not old and (part is None or part["drive_file_id"] != old["drive_file_id"])
+    ]
+    came = [
+        (part["drive_file_id"], part_id) for part_id, part in parts.items() if part["drive_file_id"]
+        and part is not (old := old_parts.get(part_id)) and (old is None or old["drive_file_id"] != part["drive_file_id"])
+    ]
+    if not left and not came:
+        return _ChangedHands()
+    files, owners = {file_id for _part_id, file_id in left} | {file_id for file_id, _part_id in came}, {}
+    for part_id, part in parts.items():
+        if part["drive_file_id"] in files:
+            owners.setdefault(part["drive_file_id"], []).append(part_id)
+    before = {old["drive_file_id"] for old in old_parts.values()} if came else set()
+    return _ChangedHands(
+        tuple((part_id, owners[file_id][0]) for part_id, file_id in left if len(owners.get(file_id, ())) == 1),
+        tuple(pair for pair in left if pair[1] not in owners),
+        tuple(pair for pair in came if pair[0] not in before and len(owners[pair[0]]) == 1),
+    )
+
+
+def _place(part: Row) -> Tuple[str, str]:
+    """分譜在哪個版本、哪個樂章"""
+    return part["edition_id"], part["movement_id"]
 
 
 def with_lost_names(before: CatalogState, state: CatalogState, base: Rows) -> CatalogState:
     """分譜刪掉、譜拿掉、換成另一個檔了：原本那個檔的檔名記著，之後放回來時才認得出 Drive 上的是泠靈取的，還是人取的。
     這台刪掉之後才讀到的也記：刪掉之前別台剛改過名稱，這台放回來的還是更早的那一個
+
+    檔換到另一列登記的，也記在那一列：那一列寫的檔名可能是以前的（復原），Drive 上叫的是中間取的。
 
     Args:
         before: 之前的內容
@@ -365,17 +497,27 @@ def with_lost_names(before: CatalogState, state: CatalogState, base: Rows) -> Ca
         base: 剛讀到的 Google 上的
     """
     old_parts, parts, there = before.rows[SHEET_PARTS], state.rows[SHEET_PARTS], base[SHEET_PARTS]
-    lost = [] if old_parts is parts else [
-        (part_id, old["file_name"]) for part_id, old in old_parts.items()
-        if (part := parts.get(part_id)) is not old and (part is None or part["drive_file_id"] != old["drive_file_id"])
-    ]
-    lost += [(part_id, there[part_id]["file_name"]) for part_id in there.keys() - parts.keys()]
-    renaming = dict(state.renaming)
-    for part_id, name in lost:
-        key = file_key(part_id)
-        if name and name not in renaming.get(key, ()):
-            renaming[key] = [*renaming.get(key, ()), name]
-    return replace(state, renaming=renaming) if renaming != state.renaming else state
+    renaming, is_changed = dict(state.renaming), old_parts is not parts
+    changed = _changed_hands(old_parts, parts) if is_changed else _ChangedHands()
+
+    def add(key: NameKey, tried: Iterable[str]) -> None:
+        """記進去"""
+        names = list(dict.fromkeys(each for each in (*renaming.get(key, ()), *tried) if each))
+        if names:
+            renaming[key] = names
+    for part_id, old in old_parts.items() if is_changed else ():
+        if (part := parts.get(part_id)) is not old and (part is None or part["drive_file_id"] != old["drive_file_id"]):
+            add(file_key(part_id), [old["file_name"]])
+    for part_id in there.keys() - parts.keys():
+        add(file_key(part_id), [there[part_id]["file_name"]])
+    for old_id, key in (
+        *((old_id, file_key(part_id)) for old_id, part_id in changed.handed),
+        *((old_id, called_key(file_id)) for old_id, file_id in changed.gone),
+    ):
+        add(key, (*before.renaming.get(file_key(old_id), ()), old_parts[old_id]["file_name"]))
+    for file_id, part_id in changed.back:
+        add(file_key(part_id), state.renaming.get(called_key(file_id), ()))
+    return _with_left(replace(state, renaming=renaming), changed, called_key) if renaming != state.renaming else state
 
 
 def with_removed_names(state: CatalogState, there: Mapping[str, Row], removed: Iterable[str]) -> CatalogState:
@@ -405,6 +547,21 @@ def with_replaced_names(before: CatalogState, state: CatalogState, was: Rows) ->
         and part["file_name"] != old["file_name"] not in ("", there.get(part_id, {}).get("file_name", ""))
     }
     return with_names_tried(state, found) if found else state
+
+
+def _with_left(state: CatalogState, changed: _ChangedHands, key_of: Callable[[str], NameKey]) -> CatalogState:
+    """沒有登記了的檔（left_key、called_key）：又登記回來的不必再記；別台刪的不知道哪天清掉，只留最近的幾個
+
+    Args:
+        state: 剛記好的
+        changed: 哪幾個檔換了列
+        key_of: 記的是哪一種
+    """
+    used = {key_of(file_id) for file_id, _part_id in changed.back}
+    if changed.gone:
+        kind = key_of("")
+        used.update([key for key in state.renaming if key.startswith(kind)][:-_LEFT_KEPT])
+    return replace(state, renaming={key: each for key, each in state.renaming.items() if key not in used}) if used else state
 
 
 def without_moved_home(before: CatalogState, state: CatalogState) -> CatalogState:
@@ -483,6 +640,7 @@ def with_new_folders(state: CatalogState, names: Mapping[str, str]) -> CatalogSt
 
 def with_looked(
     state: CatalogState, task: RenameTask, seen: Mapping[NameKey, Optional[str]], files: Mapping[str, NameKey],
+    before: CatalogState,
 ) -> CatalogState:
     """看過、改好了：這幾個對好了
 
@@ -491,13 +649,14 @@ def with_looked(
         task: 看的是哪一首、該叫什麼
         seen: 看過的每一個現在叫什麼；已經不在 Drive 上的是 None。人自己取的名稱留著，該叫什麼又變了才再看
         files: 看的是哪個 Drive 檔 → 哪一份（files_of）；這段時間換成登記別的檔的不算
+        before: 開始看的時候的內容
     """
     named, parts, wanted = dict(state.named), dict(state.rows[SHEET_PARTS]), dict(task.names)
     looked_at, again = {key: file_id for file_id, key in files.items()}, set()
     for key, name in seen.items():
         if key.kind is Kind.PLACE:
-            if key.row_id in parts and parts[key.row_id]["movement_id"] != wanted[key]:
-                again.add(key)  # 搬的時候又換了樂章
+            if key.row_id in parts and _needs_another_look(before.rows[SHEET_PARTS].get(key.row_id), parts[key.row_id], wanted[key]):
+                again.add(key)
             continue
         if key.kind is Kind.SETTLE:
             continue
@@ -512,17 +671,22 @@ def with_looked(
     )
 
 
+def _needs_another_look(old: Optional[Row], part: Row, movement_id: str) -> bool:
+    """搬的時候又換了樂章，或換成登記另一個檔（又有一份移過來）"""
+    return part["movement_id"] != movement_id or old is not None and old["drive_file_id"] != part["drive_file_id"]
+
+
 def given_names(before: CatalogState, after: CatalogState) -> Dict[str, str]:
     """這次在 Drive 上取的檔名：傳上去的、看過改好的；以 file_key 認。登記的檔名本來就是那一個的也算：剛從別台收進來，這台才改 Drive 上的"""
     old_parts, parts = before.rows[SHEET_PARTS], after.rows[SHEET_PARTS]
-    if old_parts is parts:
-        return {}
-    looked_at = {key.row_id for key in map(NameKey, before.renaming.keys() - after.renaming.keys()) if key.kind is Kind.FILE}
-    return {
+    looked = {
+        key: parts[key.row_id]["file_name"] for key in map(NameKey, before.renaming.keys() - after.renaming.keys())
+        if key.kind is Kind.FILE and parts.get(key.row_id, {}).get("file_name")
+    } if before.renaming is not after.renaming else {}
+    return looked if old_parts is parts else {**looked, **{
         file_key(part_id): part["file_name"] for part_id, part in parts.items()
-        if part is not (old := old_parts.get(part_id)) and part["file_name"]
-        and (old is None or old["file_name"] != part["file_name"] or part_id in looked_at)
-    }
+        if part is not (old := old_parts.get(part_id)) and part["file_name"] and (old is None or old["file_name"] != part["file_name"])
+    }}
 
 
 def files_of(state: CatalogState, task: RenameTask) -> Dict[str, NameKey]:

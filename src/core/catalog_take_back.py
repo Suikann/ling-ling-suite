@@ -29,13 +29,14 @@ from core.catalog_left_out import THINGS, left_out_of, reachable
 from core.catalog_models import Concert, is_true
 from core.catalog_owners import owners_of
 from core.catalog_rows import Row, Rows, as_model
-from core.catalog_scores import score_place, without_scores
+from core.catalog_scores import score_place
 from core.catalog_steps import RowChange, Spot, Step
 from core.catalog_thrown import Thrown
 from core.catalog_undo import Reverted, reverted, step_between, steps_removing
 from core.concerts import is_placed
 from core.instrument_book import VoiceWords
 from core.movement_names import movement_numeral, movement_title
+from core.score_rows import without_scores
 
 # _same 裡，不是一份譜、是整列的
 _WHOLE = "whole"
@@ -115,7 +116,11 @@ def thrown_steps(step: Step, before: Rows, after: Rows) -> List[Tuple[Place, Ste
     tops: Dict[Place, Set[Place]] = {}
     for place in gone:
         tops.setdefault(top(place), set()).add(place)
-    things = {place: found for place, found in tops.items() if place[0] in THINGS and not _is_emptied(place, step)}
+    elsewhere = _combined_elsewhere(step, before, after)
+    things = {
+        place: found for place, found in tops.items()
+        if place[0] in THINGS and place not in elsewhere and not _is_emptied(place, step)
+    }
     scores = _lost_scores(step, before, after)
     found = [((SHEET_PARTS, change.row_id), Step(step.spot, (change,))) for change in scores]
     is_only_deleting = not any(
@@ -143,6 +148,20 @@ def _along(step: Step) -> Step:
             return None
         return change._replace(before={key: change.before[key] for key in keys}, after={key: change.after[key] for key in keys})
     return replace(step, changes=tuple(change for change in map(kept, step.changes) if change is not None))
+
+
+def _combined_elsewhere(step: Step, before: Rows, after: Rows) -> Set[Place]:
+    """還沒切的合併譜移到別首的：原本的那一列刪掉了，同一份在這次新放的一列上"""
+    gone = {
+        change.row_id: change.before["md5"] for change in step.changes
+        if change.sheet == SHEET_PARTS and change.after is None and is_true(change.before["is_combined"])
+    }
+    if not gone:
+        return set()
+    placed = {
+        row["md5"] for row_id, row in after[SHEET_PARTS].items() if is_true(row["is_combined"]) and row_id not in before[SHEET_PARTS]
+    }
+    return {(SHEET_PARTS, row_id) for row_id, md5 in gone.items() if md5 and md5 in placed}
 
 
 def _is_emptied(place: Place, step: Step) -> bool:
@@ -391,7 +410,7 @@ def brought_back(thrown: Thrown, rows: Rows, lost: Sequence[OldScore] = ()) -> R
         whole = not (part["md5"] or part["drive_file_id"]) and score["drive_file_id"] not in used
         cells = score if whole else {"md5": score["md5"]}
         return Reverted(_with(rows, {thrown.row_id: {**part, **cells}}), 0)
-    found, skipped = reverted(thrown.step, rows)
+    found, skipped, _stayed = reverted(thrown.step, rows)
     gone = {each.md5 or each.file_id for each in lost}
     emptied = [
         change.row_id for change in thrown.step.changes

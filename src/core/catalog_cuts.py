@@ -435,6 +435,33 @@ def moved_cuts(cuts: Sequence[Cut], before: Rows, after: Rows) -> Tuple[Cut, ...
     return tuple(found)
 
 
+def carried_cuts(cuts: Sequence[Cut], before: Rows, after: Rows, moved: Mapping[str, str]) -> Tuple[Cut, ...]:
+    """切出來的譜移到別首了：那首也記一筆，在那邊再按「切譜」打開的還是當時的合併譜，只有移過去的那幾份；原本那一筆照舊
+
+    Args:
+        cuts: 切過的
+        before: 移之前的內容
+        after: 移之後的內容
+        moved: 原本的哪一列 → 到了那首的哪一列（分譜的編號）
+    """
+    old, new = before[SHEET_PARTS], after[SHEET_PARTS]
+    found = []
+    for cut in cuts:
+        others = {
+            voice_of(old[part_id]): new[target_id] for part_id, target_id in moved.items()
+            if _place(old[part_id]) == (cut.edition_id, cut.movement_id) and cut.results.get(voice_of(old[part_id])) == old[part_id]["md5"]
+        }
+        if others:
+            voices = {voice: voice_of(row) for voice, row in others.items()}
+            edition_id, movement_id = _place(next(iter(others.values())))
+            found.append(replace(
+                cut, edition_id=edition_id, movement_id=movement_id, cutting=cut.cutting.handed_over(cut.voices, voices),
+                voices=tuple(voice for voice in voices.values() if voice != SCORE_VOICE),
+                results={voices[voice]: row["md5"] for voice, row in others.items()},
+            ))
+    return (*cuts, *found)
+
+
 # --- 存成檔案的樣子 ---
 
 def packed_cut(cut: Cut) -> Dict[str, Any]:

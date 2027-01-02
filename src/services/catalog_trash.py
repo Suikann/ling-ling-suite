@@ -26,6 +26,7 @@ from core.catalog_models import DriveFile
 from core.catalog_state import CatalogState
 from core.catalog_status import LackingScore, Why
 from core.catalog_strange_files import is_strange
+from core.file_owners import by_file
 from core.locale import phrase
 from services.catalog_service import CatalogService, whole_content
 from services.empty_folders import is_empty, is_made_here
@@ -170,9 +171,8 @@ class DriveTrash:
         if file is not None:
             listed = service.contents_of([file.id])[file.id] if task.is_folder else ()
             return partial(with_seen, task=task, inside=[each.id for each in listed if each.is_folder])
-        md5 = next(
-            (part["md5"] for part in self._keeper.state.rows[SHEET_PARTS].values() if part["drive_file_id"] == task.key), "",
-        )
+        parts = self._keeper.state.rows[SHEET_PARTS]
+        md5 = next((parts[part_id]["md5"] for part_id in by_file(parts).get(task.key, ())), "")
         return partial(with_lost_file, task=task, is_here=bool(md5) and self._has(service, task.file_id, md5))
 
     @staticmethod
