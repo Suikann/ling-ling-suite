@@ -15,7 +15,9 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QLineEdit
 
 from core.catalog_errors import CatalogErrorKind
+from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_namesakes import Choice, Way
+from core.constants import OrchestraType
 from core.locale import t
 from core.piece_info import InfoField
 from services.file_service import FileService
@@ -201,6 +203,31 @@ class TestArriving(ArrivingWindowTestCase):
         self.assertIn("這台電腦上的 1 首還沒放進這個譜庫", self.words_on(window._panel))
         self.click(window._panel, "放進來")
         self.wait_for(lambda: "將進酒" in self.titles(), "再放一次")
+        self.assertFalse(self.is_there(window, "還沒放進這個譜庫"))
+
+    def test_instruments_and_deleted_pieces_are_told_as_well(self):
+        """沒有曲目直接放的：改過的樂器與刪掉的曲目放進來、拿回去了都說，從上方或狀態那一塊再放"""
+        self.add_local("望春風", "01-望春風-曲笛.pdf")
+        core = self.open_core()
+        gone = core.import_piece(PieceImport("夜深沉", "", "", (VoiceImport("口風琴", ""),)))
+        core.set_instrument_section(core.view.piece(gone).voices[0].instrument_id, OrchestraType.CHINESE, "低音")
+        core.remove_piece(gone)
+        window = self.connected()
+        self.hide_toast(window)
+        self.wait_for(lambda: self.is_there(window, "這台電腦上改過的樂器、刪掉的曲目等放進來了"), "說放進來什麼")
+        self.click(window._toast, "復原")
+        self.assertEqual(self.catalogs.core.thrown, ())
+        told = "這台電腦上改過的樂器、刪掉的曲目等還沒放進這個譜庫"
+        self.assertIn(told, self.words_on(window))
+        self.assertTrue(self.is_there(window, "「望春風」跟譜庫裡的同名"), "要選的那一首另外說")
+        for each in [each for each in window.findChildren(QAbstractButton) if each.text() == "先不理" and each.isVisible()]:
+            QTest.mouseClick(each, Qt.LeftButton)
+        self.app.processEvents()
+        self.assertFalse(self.is_there(window, "還沒放進這個譜庫"))
+        window._open_status()
+        self.assertIn(told, self.words_on(window._panel))
+        self.click(window._panel, "放進來")
+        self.wait_for(lambda: [entry.name for entry in self.catalogs.core.thrown] == ["夜深沉"], "再放一次")
         self.assertFalse(self.is_there(window, "還沒放進這個譜庫"))
 
     def test_the_undo_in_the_message_only_undoes_that(self):

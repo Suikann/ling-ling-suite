@@ -24,13 +24,15 @@ _SLOW = 500
 
 
 def arrival_words(key: str, count: Counted) -> Phrase:
-    """幾首、幾場怎麼樣了
+    """幾首、幾場怎麼樣了；其他的只有它時才說，不然跟著曲目與演出
 
     Args:
-        key: 只有曲目時的字串鍵；只有演出、兩種都有的是它加上 .concerts、.both
+        key: 只有曲目時的字串鍵；只有演出、兩種都有、只有其他的是它加上 .concerts、.both、.others
         count: 幾首、幾場
     """
-    kind = ".both" if all(count) else ".concerts" if count.concerts else ""
+    kind = ".others"
+    if count.pieces or count.concerts:
+        kind = "" if not count.concerts else ".both" if count.pieces else ".concerts"
     return phrase(f"{key}{kind}", pieces=count.pieces, concerts=count.concerts)
 
 

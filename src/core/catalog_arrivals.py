@@ -554,6 +554,12 @@ def _renamed(step: Step, people: Mapping[str, str], names: VoiceNames) -> Step:
 
 # --- 復原、還沒放的、放完了 ---
 
+def placed_by(before: CatalogState, plan: Plan) -> Tuple[Tuple[str, str], ...]:
+    """這一步放進來的（Step.brought）：每一件，連同這次才對好的樂器"""
+    new = ((key, stored) for key, stored in plan.state.brought.items() if before.brought.get(key) != stored)
+    return (*plan.placed.items(), *(each for each in new if each[0].startswith(_INSTRUMENT)))
+
+
 def undone(state: CatalogState, step: Step) -> Dict[str, str]:
     """復原了放進來的那一步之後，每一件放到哪裡了；別台電腦已經改過、沒有拿回去的照樣算放著
 
@@ -562,10 +568,12 @@ def undone(state: CatalogState, step: Step) -> Dict[str, str]:
         step: 復原的那一步
     """
     there = {*state.rows[SHEET_PIECES], *state.rows[SHEET_CONCERTS]}
-    found = {**state.brought, **{unit: into if unit == into and unit in there else "" for unit, into in step.brought}}
-    if any(into for unit, into in found.items() if not unit.startswith(_INSTRUMENT)):
+    of_step = dict(step.brought)
+    units = {unit: into if unit == into and unit in there else "" for unit, into in of_step.items() if not unit.startswith(_INSTRUMENT)}
+    found = {**state.brought, **units}
+    if any(units.values()):
         return found
-    return {unit: into for unit, into in found.items() if not unit.startswith(_INSTRUMENT)}  # 都拿回去了：下次放時重新看是哪種樂器
+    return {key: into for key, into in found.items() if key in units or key not in of_step}  # 這一步才對好的樂器，下次放時重新對
 
 
 def left(state: CatalogState, source: Source) -> List[str]:

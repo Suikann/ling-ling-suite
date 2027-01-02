@@ -51,9 +51,10 @@ class Arriving(NamedTuple):
 
 
 class Counted(NamedTuple):
-    """幾首曲目、幾場演出"""
+    """幾首曲目、幾場演出，與有沒有其他的（THE_REST：改過的樂器、社團設定、刪掉的曲目……）"""
     pieces: int = 0
     concerts: int = 0
+    others: bool = False
 
 
 class Arrived(NamedTuple):
@@ -305,7 +306,7 @@ class ArrivalMover:
     def note_arrived(self, plan: Plan, turns: Optional[int]) -> None:
         """記下自己放進來了多少，之後跟人說；turns 見 Arrived"""
         count = _count(plan.placed, self.source.pieces)
-        if any(count):
+        if count.pieces or count.concerts or count.others and turns is not None:  # 其他的譜庫本來就有的不必說
             self._arrived = tuple(plan.placed), Arrived(count, turns)
 
     def _tell_progress(self, progress: Optional[Progress]) -> None:
@@ -344,7 +345,7 @@ class ArrivalMover:
     def _standing(self, state: CatalogState) -> Arrivals:
         """standing 的內裡，不連同 progress；_lock 拿著時呼叫"""
         pieces = self.source.pieces
-        remaining = [unit for unit in left(state, self.source) if unit != THE_REST and unit not in self._skipped]
+        remaining = [unit for unit in left(state, self.source) if unit not in self._skipped]
         unseen = [unit for unit in remaining if unit not in state.brought]
         seen = [unit for unit in remaining if unit in state.brought]
         find = in_rows(state.rows)
@@ -363,10 +364,10 @@ class ArrivalMover:
 
 
 def _count(units, pieces: Sequence[str]) -> Counted:
-    """這幾件裡有幾首、幾場"""
+    """這幾件裡有幾首、幾場，有沒有其他的"""
     known = set(pieces)
     count = sum(unit in known for unit in units)
-    return Counted(count, sum(unit != THE_REST for unit in units) - count)
+    return Counted(count, sum(unit != THE_REST for unit in units) - count, THE_REST in units)
 
 
 class ArrivalActions:

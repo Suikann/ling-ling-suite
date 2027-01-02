@@ -17,6 +17,7 @@ from core.constants import OrchestraType
 from core.instrument_book import InstrumentBook, InstrumentEntry
 from core.instrument_edits import InstrumentField
 from core.models import Headcount
+from services.catalog_arrivals import Arrivals, Counted
 from services.catalog_core import CatalogCore
 from tests.synthetic_pdfs import numbered_pdf
 from tests.test_arrivals import TwoComputersTestCase
@@ -268,11 +269,13 @@ class TestWhatComesAlong(InstrumentsTestCase):
         self.assertEqual((found["另一種大嗩"], found["高音嗩吶"]), (Headcount(3), None))
 
     def test_one_answered_later_is_still_the_same_instrument(self):
-        """第一首放好之後，譜庫把另一種大嗩改了名、又併進二胡；之後才選好的那一首跟著第一首"""
+        """第一首放好（復原又重做過）之後，譜庫把另一種大嗩改了名、又併進二胡；之後才選好的那一首跟著第一首"""
         first = self.add(self.core, "將進酒", "大嗩 I")
         second = self.add_scored("望春風", "大嗩")
         self.group(self.core, "大嗩", "低音")
         self.meet_there()
+        self.core.undo()
+        self.core.redo()
         self.assertEqual([voice.name for voice in self.core.twins[0].suite[0].voices], ["另一種大嗩"])
         self.write(self.core, "另一種大嗩", NAME, "社團大嗩")
         self.write(self.core, "二胡", ALIASES, "社團大嗩")
@@ -291,6 +294,24 @@ class TestWhatComesAlong(InstrumentsTestCase):
         voices = {voice.name: voice for voice in self.theirs().voices}
         self.assertTrue(voices["高音嗩吶"].missing)
         self.assertFalse(voices["另一種大嗩"].missing)
+
+    def test_what_is_left_when_every_piece_is_asked_about(self):
+        """整個拿回去之後，只剩要問的那一首：樂器對照與刪掉的也說得出還沒放進來，按了就放，不會沒有人管"""
+        mine = self.add_scored("望春風", "梆笛")
+        gone = self.add(self.core, "夜深沉", "口風琴")
+        self.group(self.core, "口風琴", "低音")
+        self.core.remove_piece(gone)
+        self.meet_there()
+        self.assertEqual([twin.piece_id for twin in self.core.twins], [mine])
+        self.assertEqual(self.core.take_arrived().count, Counted(0, 0, True))
+        self.core.undo()
+        self.assertEqual((self.core.arrivals.waiting, self.core.thrown), (Counted(0, 0, True), ()))
+        self.settle(Choice(way=Way.NAMESAKE), composer="某人")
+        self.assertEqual(self.core.arrivals.waiting, Counted(0, 0, True), "選好那一首，其他的還是等人")
+        self.core.bring_waiting()
+        self.assertEqual((self.core.arrivals, [entry.name for entry in self.core.thrown]), (Arrivals(), ["夜深沉"]))
+        self.core.take_back(self.core.thrown[0].mark)
+        self.assertEqual(self.voices(self.core, gone), [("口風琴", "低音")])
 
     def test_undo_and_redo(self):
         mine = self.add(self.core, "將進酒", "二胡", "大嗩 II")

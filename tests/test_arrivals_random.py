@@ -338,11 +338,21 @@ class Round(ArrivalsTestCase):
             is_there = into in rows or into in self.removed or is_joined
             self.assertTrue(is_there, f"{when}：{self.source.title(piece_id)}說放好了，譜庫裡卻沒有")
             self.check_scores(piece_id, homes[0], when)
+        self.check_told(when)
         for name, state in states.items():
             for row_id, part in state.rows[SHEET_PARTS].items():
                 if part["md5"] in self.source_contents and not part["drive_file_id"]:
                     path = os.path.join(self.folder, "catalogs", name, "files", part["md5"][:2], f"{part['md5']}.pdf")
                     self.assertTrue(os.path.isfile(path), f"{when}：有一份譜只有名字，檔不在 {row_id}")
+
+    def check_told(self, when: str) -> None:
+        """看過了還沒放進來的，每一件都有地方說、按得到：不會沒有人管"""
+        brought = self.core._state.brought
+        waiting = {unit for unit in self.source.units if brought.get(unit) == ""}
+        now = self.core.arrivals
+        told = {twin.piece_id for twin in now.asked}
+        if self.core._mover is not None and waiting - told and not now.unreadable:
+            self.assertTrue(any(now.waiting), f"{when}：{waiting - told} 還沒放進來，沒有地方說")
 
     @property
     def source_contents(self) -> Set[str]:

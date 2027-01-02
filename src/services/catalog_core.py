@@ -40,7 +40,7 @@ from typing import (
 )
 
 from core.catalog_answers import again_open, answered, check_can_recall, rejoined, with_reopened, without_answered
-from core.catalog_arrivals import Plan, undone, with_history, without_brought, without_history
+from core.catalog_arrivals import Plan, placed_by, undone, with_history, without_brought, without_history
 from core.catalog_conflicts import Conflict, still_open
 from core.catalog_constants import (
     CHANGED_ON_SHEET, CORE_SHEETS, SHEET_EDITIONS, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS,
@@ -1089,7 +1089,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes, Arr
             }
             plan = plan._replace(state=replace(plan.state, uploads={**lost, **uploads}))
             step = step_between(before.rows, plan.state.rows, spot or Spot(piece_id=first))
-            self._keep_step(plan.state, replace(step, brought=tuple(plan.placed.items())))
+            self._keep_step(plan.state, replace(step, brought=placed_by(before, plan)))
             if spot is None:
                 self._mover.note_arrived(plan, self._turns)
         self._tell()
