@@ -1587,7 +1587,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         with self._lock:
             if turn.is_current:
                 self._seen_files = {*sure, *wanted}
-                self._in_files.update((file_id, file.md5) for file_id, file in files.items() if file_id in wanted)
+                stirred = {file_of(self._state.rows[SHEET_PARTS], part_id) for part_id in self._just_put}  # 問的時候可能正在換
+                self._in_files.update((file_id, file.md5) for file_id, file in files.items() if file_id in wanted - stirred)
                 self._put_back(put, files)
                 on_sheet = {part_id: seen.sheet for part_id, seen in self._on_drive.items()}  # 人選過的，base 已經不是試算表上寫的
                 changed = {part_id: base[part_id] for part_id in put if part_id in base}
