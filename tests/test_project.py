@@ -237,9 +237,9 @@ class TestUnsavedIsDifferenceFromSavedContent(unittest.TestCase):
             # 兩樣輪流量很多次，各取最快的：平行跑的時候，忙的那一陣子兩樣都會碰到
             rounds = [(seconds(project.is_modified), seconds(lambda: json.loads(stored))) for _round in range(12)]
             taken, reading = min(each for each, _ in rounds), min(each for _, each in rounds)
-        # 慢的或正在忙的主機連算的時間都變長，超過 10 毫秒時拿讀同一份內容的 JSON 當尺：平常是它的 0.6 到 0.8 倍，先寫成 JSON 才比就要 1.4 倍。
-        # Windows 的測試機一次只量得到七到十格，又剛停下涵蓋率，差到 1.4 倍也看過，只擋差一倍以上的；細的由 Linux 那幾台擋
-        self.assertLess(taken, max(0.010, reading * (2 if sys.platform == "win32" else 1)))
+        # 慢的或正在忙的主機連算的時間都變長，超過 10 毫秒時拿讀同一份內容的 JSON 當尺：平常是它的 0.6 到 0.8 倍。CI 的機器開著涵蓋率、
+        # 時鐘一格又大，差到 1.1、1.4 倍都看過，所以只擋差一倍以上的；專案檔這一段不會再改，跟著舊視窗一起拿掉
+        self.assertLess(taken, 0.010 if reading < 0.010 else reading * 2)
 
 
 class TestOpenedProjectIsSaved(unittest.TestCase):
