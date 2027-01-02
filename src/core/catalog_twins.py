@@ -485,7 +485,8 @@ def _move_uses(edits: SheetEdits, one: Namesake, placed: Placed) -> None:
             for key in keys:
                 if record[key] in moved:
                     edits.set(sheet, row, key, moved[record[key]])
-            if sheet == SHEET_PERFORMANCES and record["piece_id"] in moved:
+            # 第二個版本以後，曲目在放第一個版本時就改指過去了
+            if sheet == SHEET_PERFORMANCES and record["piece_id"] in (*moved, placed.piece_id):
                 _move_published(edits, row, record, moved)
 
 

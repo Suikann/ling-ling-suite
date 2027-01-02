@@ -14,6 +14,7 @@ from core.catalog_namesakes import Choice, Way
 from core.publish_contents import LastPublished, SentVoice
 from core.publish_state import Finished, Publishing, Started, Unfinished, parts_cell
 from services.catalog_arrivals import Counted
+from tests.catalog_core_case import read_as_one, score_folder
 from tests.test_arrivals import RELEASED, NamesakesTestCase
 
 
@@ -108,6 +109,27 @@ class TestPublished(NamesakesTestCase):
         last = LastPublished.from_cell(self.rows_of(SHEET_PERFORMANCES)[self.rows[1]]["published"])
         self.assertEqual((set(last.voices), last.scores), ({voices["梆笛"], voices["曲笛"]}, {"": "總譜"}))
         self.assertIn("log1b", self.log_on_google())
+
+    def test_the_second_edition_that_was_published_is_joined_as_well(self):
+        """自己有兩個版本、發的是不在使用中的那一個（使用中的刪掉過又拿回來）：一個版本一個版本放好之後，華夏上的聲部也認得出是哪一個"""
+        path = score_folder(os.path.join(self.folder, "使用者的檔案"), "大字", "01-望春風-梆笛.pdf")
+        draft = read_as_one(self.core, [path])
+        answer = self.core.view.question(draft.wanted, Choice(way=Way.EDITION, name="大字版", old_name="手抄本")).answer
+        self.core.import_pieces([[draft.chosen(answer)]])
+        self.core.remove_edition(self.core.view.piece(self.asked).edition_id)
+        self.rows = (*self.rows[:1], *self.core.add_to_program(self.concert, [(self.asked, "")]))
+        self.publish(1)
+        self.core.take_back(self.core.thrown[0].mark)
+        self.use_released()
+        twin, = self.core.twins
+        first = self.core.twin_question(twin, Choice(way=Way.EDITION, name="使用中的", old_name="譜庫的")).answer
+        other = self.core.twin_question(twin, Choice(way=Way.EDITION, name="另一個"), answers=[first]).answer
+        self.core.settle_twin(twin.piece_id, first, others=[other])
+        played = self.rows_of(SHEET_PERFORMANCES)[self.rows[1]]
+        voices = {voice.part_id for voice in self.core.view.piece(played["piece_id"], edition_id=played["edition_id"]).voices}
+        self.assertEqual(self.core.view.piece(played["piece_id"], edition_id=played["edition_id"]).edition, "另一個")
+        self.assertEqual(set(self.core.huaxia_parts(self.rows[1])), voices)
+        self.assertEqual(set(LastPublished.from_cell(played["published"]).voices), voices)
 
     def test_one_published_after_it_arrived_stays_when_it_is_undone(self):
         """放進來之後才發的：譜在華夏上了，復原不會把那一首帶走，它借給過誰也留著；其他的照樣拿回去"""
