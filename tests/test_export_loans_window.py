@@ -12,8 +12,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractButton
+from PySide6.QtWidgets import QAbstractButton, QLabel
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_LOANS
 from core.concerts import Pick
@@ -389,7 +390,7 @@ class TestWholeConcert(ConcertCase):
 class TestClosedAlreadyThere(ConcertCase):
     """一開始忘了填借給誰，不可外借的那一首已經寫進資料夾（decisions 第 30 條）：不記成借出，說要先拿掉"""
 
-    TOLD = "資料夾裡有不可外借的「將進酒」，給人之前先拿掉"
+    TOLD = "給人之前先拿掉資料夾裡不可外借的「將進酒」"
 
     def half_way(self):
         """第一首不可外借；沒填借給誰，寫好兩份之後磁碟滿了"""
@@ -431,6 +432,31 @@ class TestClosedAlreadyThere(ConcertCase):
         self.accept().click()
         self.finish()
         self.assertEqual({each[0] for each in self.loans()}, {self.sole, self.second})
+
+    def test_what_to_do_is_seen_in_a_narrow_window(self):
+        """好幾首、英文、視窗窄：放不下時縮的是曲名，人要做的事看得到"""
+        for edition in (self.first, self.second):
+            self.core.set_not_for_loan(self.spring, edition, True)
+        self.core.set_not_for_loan(self.piece_id, self.sole, True)
+        self.open_it()
+        path = self.core.score_path(self.core.view.piece(self.piece_id).voices[0].md5)
+        os.rename(path, path + ".away")  # 有一份寫不出去，才留在這一頁
+        self.window._export_concert(self.concert)
+        self.accept().click()
+        self.finish()
+        self.lend_to("甲團")
+        self.window.resize(900, 700)
+        self.addCleanup(set_locale, "zh_TW")
+        for locale, told in (
+            ("zh_TW", "給人之前先拿掉資料夾裡不可外借的"), (LOCALE_EN, "Remove before giving the folder away, not for loan:"),
+        ):
+            with self.subTest(locale=locale):
+                self.window._choose_language(locale)
+                QTest.qWait(1)
+                label = next(label for label in self.window._notices.findChildren(QLabel) if "將進酒" in label.text())
+                seen = label.fontMetrics().elidedText(label.text(), Qt.ElideRight, label.contentsRect().width())
+                self.assertIn("春天 Ⅱ 春雨", label.text())
+                self.assertTrue(seen.startswith(told), seen)
 
     def test_for_oneself_again_it_is_taken_back(self):
         self.half_way()
