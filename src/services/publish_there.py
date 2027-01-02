@@ -149,11 +149,12 @@ def _misplaced(folder: HuaXiaFolder, piece_ids: Sequence[str]) -> Dict[str, int]
     """不在資料夾裡，或先後不對的：曲目編號 → 該排第幾；先後已經對的不動
 
     原本佔著的那幾個位置照新的先後重新分，不在裡面的接在前一首後面。人另外放進去的排在哪裡不變，也不跟它們同號；中間還沒發的
-    先留一個號碼。
+    先留一個號碼。0 是還沒排（網頁上移出去再放回來的），網頁排在最後。
     """
-    mine = [piece_id for piece_id in piece_ids if piece_id in folder.items]
-    slots = dict(zip(mine, sorted(folder.items[piece_id] for piece_id in mine)))
-    others = {number for piece_id, number in folder.items.items() if piece_id not in slots}
+    placed = {piece_id: number for piece_id, number in folder.items.items() if number}
+    mine = [piece_id for piece_id in piece_ids if piece_id in placed]
+    slots = dict(zip(mine, sorted(placed[piece_id] for piece_id in mine)))
+    others = {number for piece_id, number in placed.items() if piece_id not in slots}
     found, last, unsent = {}, None, 0
     for piece_id in piece_ids:
         if not piece_id:

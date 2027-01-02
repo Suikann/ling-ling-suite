@@ -355,13 +355,13 @@ class FakeHuaXia:
             self.tables["piece_folder_items"].append({"folder_id": folder_id, "piece_id": piece_id, "sort": sort})
 
     def folder(self, name: str) -> List[str]:
-        """叫這個名稱的資料夾裡有哪幾首（曲名），照 sort 排；沒有或有兩個同名的時 AssertionError"""
+        """叫這個名稱的資料夾裡有哪幾首（曲名），同網頁照 sort 排、0 的排最後；沒有或有兩個同名的時 AssertionError"""
         with self._lock:
             found = [row["id"] for row in self.tables["piece_folders"] if row["name"] == name]
             assert len(found) == 1, (name, [row["name"] for row in self.tables["piece_folders"]])
             titles = {row["id"]: row["title"] for row in self.tables["pieces"]}
             items = [row for row in self.tables["piece_folder_items"] if row["folder_id"] == found[0]]
-            return [titles[row["piece_id"]] for row in sorted(items, key=lambda row: row["sort"])]
+            return [titles[row["piece_id"]] for row in sorted(items, key=lambda row: row["sort"] or float("inf"))]
 
     def archive(self, table: str, row_id: str, archived: bool = True) -> None:
         """幹部在網頁上封存一首曲目（pieces）或一個資料夾（piece_folders），或取消封存；平常都不顯示"""

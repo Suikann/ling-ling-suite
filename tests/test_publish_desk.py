@@ -722,6 +722,18 @@ class TestWhatOthersDid(PublishDeskCase):
         self.assertEqual(len(sorts), len(set(sorts)))
         self.assertTrue(self.desk.sheet(self.concert_id).is_placed)
 
+    def test_a_piece_taken_out_of_the_folder_and_put_back_is_ordered_again(self):
+        """網頁上移出資料夾再放回去的沒有寫排第幾（0），網頁把它排在最後"""
+        item = next(row for row in self.huaxia.tables["piece_folder_items"] if row["piece_id"] == self.piece)
+        item.update(sort=0)
+        self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["茉莉花", "望春風"])
+        self.look()
+        self.assertFalse(self.desk.sheet(self.concert_id).is_placed)
+        self.desk.start(self.concert_id, [])
+        self.jobs.finish()
+        self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "茉莉花"])
+        self.assertTrue(self.desk.sheet(self.concert_id).is_placed)
+
     def test_a_voice_made_a_divisi_on_huaxia_is_left_alone_or_stopped(self):
         self.core.drop_score(self.voice(self.chunfeng, "二胡").part_id)
         self.publish(self.concert_id)
