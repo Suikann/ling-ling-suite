@@ -36,7 +36,7 @@ class PublishNotes:
 
     @property
     def unfindable(self: "CatalogCore") -> Tuple[str, ...]:
-        """記著發過、卻沒有曲目編號的每一首（演出紀錄的編號）"""
+        """記著發過，或還不知道成不成，卻沒有曲目編號的每一首（演出紀錄的編號）"""
         return unfindable(self._state)
 
     def huaxia_parts(self: "CatalogCore", performance_id: str) -> Dict[str, str]:

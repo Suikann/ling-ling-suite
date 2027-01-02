@@ -32,6 +32,7 @@ class Halt(Enum):
     ARCHIVED = "archived"            # 這一場的資料夾在華夏上封存了，團員看不到；要不要取消由人到華夏決定
     NOT_STORED = "not_stored"        # 寫不進這台電腦
     STOPPED = "stopped"              # 要關閉泠靈，發完手上那一首就停
+    UNREADABLE = "unreadable"        # 華夏的回應看不懂（中間的機器換成一頁網頁），再試一次多半就好
     REJECTED = "rejected"            # 有幾首華夏不收，別首都發好了
     ERROR = "error"                  # 其他
 
@@ -109,6 +110,8 @@ def trouble_of(account: HuaXiaAccount, error: HuaXiaError) -> Trouble:
     if _is_token_refused(error):
         account.auth.drop_access_token()  # 換得到新的，接著做就好；換不到的會是 SESSION_GONE
         return Trouble(Halt.EXPIRED)
+    if error.kind is HuaXiaErrorKind.REJECTED and error.status is None:
+        return Trouble(Halt.UNREADABLE)
     if halt in (Halt.SIGNED_OUT, Halt.EXPIRED):
         account.look()
     return Trouble(halt, detail=error.detail or str(error))

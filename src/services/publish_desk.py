@@ -296,7 +296,7 @@ class PublishDesk:
             (self._seen.add if is_officer else self._seen.discard)(concert_id)
 
     def _keep_findable(self) -> None:
-        """譜庫變了：記著發過、卻沒有曲目編號的補回來。編號算得出來，寫不進這台電腦時下次再補"""
+        """譜庫變了：記著發過、或還不知道成不成，卻沒有曲目編號的補回來。編號算得出來，寫不進這台電腦時下次再補"""
         lost = self._core.unfindable
         if lost:
             try:

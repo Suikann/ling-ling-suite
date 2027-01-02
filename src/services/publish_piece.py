@@ -194,7 +194,10 @@ class PieceSender:
             created = {part["name"]: part["id"] for part in group.result.get("created_parts") or []}
             parts = {**plan.parts, **{part_id: created[name] for part_id, name in plan.creating.items() if name in created}}
             self.core.note_finished(Finished(performance_id, book.rows, True, parts_cell(parts)))
-            self._put_back(plan)
+            try:
+                self._put_back(plan)
+            except HuaXiaError:
+                pass  # 這一首發好了；檔真的不在的話，下次打開發譜頁看得到
             return True
         error = group.error
         is_stale = isinstance(error, HuaXiaError) and error.code in _STALE and performance_id not in job.retried

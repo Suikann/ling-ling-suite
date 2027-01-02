@@ -183,8 +183,11 @@ def with_found(state: "CatalogState", pieces: Mapping[str, str]) -> "CatalogStat
 
 
 def unfindable(state: "CatalogState") -> Tuple[str, ...]:
-    """記著發過、卻沒有曲目編號的每一首（演出紀錄的編號）：一台剛當作沒發過，另一台同時發成了，合起來就會這樣"""
-    return tuple(row_id for row_id, row in state.rows[SHEET_PERFORMANCES].items() if row["published"] and not row["huaxia_piece_id"])
+    """記著發過，或還不知道成不成，卻沒有曲目編號的每一首（演出紀錄的編號）：一台剛當作沒發過，另一台同時在發，合起來就會這樣"""
+    return tuple(
+        row_id for row_id, row in state.rows[SHEET_PERFORMANCES].items()
+        if not row["huaxia_piece_id"] and (row["published"] or row_id in state.publishing.started)
+    )
 
 
 def with_published(

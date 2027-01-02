@@ -24,7 +24,7 @@ from services.file_service import FileService
 from services.huaxia_account import HuaXiaAccount
 from services.huaxia_auth_service import AccountStanding
 from services.preferences_service import PreferencesService
-from services.huaxia_trouble import Halt
+from services.huaxia_trouble import Halt, Trouble
 from services.publish_desk import PublishDesk, Unnamed
 from services.publish_plan import huaxia_piece_id
 from services.publish_sheet import Problem
@@ -931,6 +931,22 @@ class TestInterrupted(PublishDeskCase):
         self.assertEqual(len(self.huaxia.tables["pieces"]), 3)
         self.assert_log_is_right()
 
+    def test_an_unreadable_answer_is_told_without_the_programs_own_words(self):
+        self.huaxia.garble("/rest/v1/rpc/lingling_publish")
+        self.publish(self.concert_id)
+        self.assertEqual(self.desk.take_ended().trouble, Trouble(Halt.UNREADABLE))
+
+    def test_a_line_cut_right_after_a_piece_went_out_counts_it_as_sent(self):
+        """切換成功、接著看檔在不在時斷線：那一首已經發好了，只剩別首"""
+        self.huaxia.after("/rest/v1/rpc/lingling_publish", lambda: self.huaxia.drop_requests("*", "", times=1000))
+        self.publish(self.concert_id)
+        ended, unfinished = self.desk.take_ended(), self.desk.unfinished[0]
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT, PublishState.UNSENT, PublishState.UNSENT])
+        self.assertEqual((ended.count, ended.trouble.halt, unfinished.left), (1, Halt.OFFLINE, tuple(self.rows(self.concert_id)[1:])))
+        self.huaxia.stop_meddling()
+        self.go_on()
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 3)
+
     def test_a_token_huaxia_no_longer_takes_is_renewed_or_said_to_have_expired(self):
         """電腦睡過一覺，泠靈以為還有效的登入華夏已經不收"""
         self.publish(self.concert_id, self.rows(self.concert_id)[0])
@@ -1349,6 +1365,24 @@ class TestTwoComputers(GoogleCoreTestCase):
         self.here.set_stage_headcount(self.row, self.here.view.piece(self.piece).voices[1].part_id, Headcount(3))
         self.publish(self.here)
         self.assertEqual(self.huaxia.objects.keys(), {row["file_path"] for row in self.huaxia.tables["scores"]})
+
+    def test_one_giving_up_while_the_other_does_not_know_yet_leaves_it_on_the_record(self):
+        """這台當作沒發過；另一台剛好做成了，卻沒收到回應：同步之後兩台都還認得出，刪不掉"""
+        self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish")
+        self.publish(self.here)
+        self.sync()
+        self.look(self.here)
+        self.assertEqual(self.here.huaxia_piece(self.row), "")
+        self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish", applied=True)
+        self.publish(self.other)
+        self.assertEqual(list(self.other.publishing.started), [self.row])
+        self.sync()
+        for core in (self.here, self.other):
+            with self.assertRaises(OnHuaXia):
+                core.remove_from_program([self.row])
+        self.look(self.other)
+        self.sync()
+        self.assert_both_can_recall_it()
 
     def test_a_log_whose_answer_never_came_is_not_written_twice(self):
         self.publish(self.here)
