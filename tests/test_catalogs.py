@@ -14,11 +14,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_status import StatusKind
+from core.catalog_trouble import CatalogClosed
 from core.constants import LOCALE_ZH_TW
+from core.loans import given_from
 from services.activity_log import ActivityLog
 from services.catalogs import Catalogs
 from services.file_service import FileService
 from services.google_auth_service import LoginFailed, LoginFailure, LoginReason
+from services.handover import Handover
 from services.preferences_service import PreferencesService
 from tests.catalog_core_case import read_as_one, score_folder
 from tests.failing_writes import FailingWrites
@@ -265,6 +268,30 @@ class TestChoosing(CatalogsTestCase):
         self.catalogs.use(new)
         self.jobs.finish()
         self.assertEqual(self.titles(), ["夜來香"])
+
+    def test_whoever_still_holds_the_one_before_writes_nothing_over_it(self):
+        """換走又換回來：還拿著上一個核心的（匯出時順便記的、背後的）寫不進去，打開著的那一個改的都還在"""
+        self.use_released()
+        home, old = self.found()[0], self.catalogs.core
+        piece = old.view.piece(next(entry.id for entry in old.view.pieces if entry.title == "望春風"))
+        handover, given = Handover(old), list(given_from(old.view, [piece.voices[0].part_id]).values())
+        self.catalogs.use(self.catalogs.create("第二個譜庫"))
+        self.jobs.finish()
+        self.catalogs.use(home)
+        self.jobs.finish()
+        self.import_piece("夜來香")
+        self.assertFalse(handover.give("甲團", given))
+        self.assertIsInstance(handover.error, CatalogClosed)
+        for write in (
+            lambda: old.create_piece("舊的"), lambda: old.lend(piece.id, piece.edition_id, "乙團"), lambda: old.remove_piece(piece.id),
+        ):
+            with self.assertRaises(CatalogClosed):
+                write()
+        old.cuts.keep(old.cuts.open(piece.score.part_id, 1))
+        expected = ["花好月圓", "望春風", "四季", "將軍令", "夜來香"]
+        self.assertEqual(self.titles(), expected)
+        self.open()
+        self.assertEqual((self.titles(), self.catalogs.core.view.loans.borrowers, self.catalogs.core.cuts.started), (expected, (), ()))
 
     def test_a_choice_that_cannot_be_remembered_still_works_this_time(self):
         self.catalogs.sign_in()
