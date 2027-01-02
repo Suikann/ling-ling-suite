@@ -12,6 +12,7 @@ from types import MappingProxyType
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from core.catalog_conflicts import Conflict
 from core.catalog_constants import CHANGED_ON_SHEET, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_merge import Merged, merged
 from core.catalog_models import DriveFile
@@ -306,7 +307,7 @@ class TestHeldBack(unittest.TestCase):
 
     def test_where_it_came_from_waits_only_when_others_can_still_see_it_there(self):
         """t2 要換成 m1、還沒傳好：原本放著 m1 的 t1 讓出來了就等它；檔裡換成別的、試算表沒有登記檔、內容還是 m1 的不等"""
-        def held(there: dict, mine: dict) -> set:
+        def held(there: dict, mine: dict, uploads: dict = {"t2": "f2"}, asked: bool = False) -> set:
             """試算表上的 t1 與這台的 t1；這台的是 None 時整列拿掉了"""
             sheet = content(SHEET_PARTS, t1={"edition_id": "e1", **there}, t2={"edition_id": "e2", "md5": "m2", "drive_file_id": "f2"})
             left = {"t1": {"edition_id": "e1", **mine}} if mine is not None else {}
@@ -314,7 +315,8 @@ class TestHeldBack(unittest.TestCase):
                 **content(SHEET_PARTS, **left, t2={"edition_id": "e2", "md5": "m1", "drive_file_id": "f2"}),
                 SHEET_EDITIONS: content(SHEET_EDITIONS, **{each: {} for each in editions})[SHEET_EDITIONS],
             }
-            return held_parts(CatalogState("zh_TW", rows, uploads={"t2": "f2"}), sheet)
+            conflicts = (Conflict(SHEET_PARTS, ("t2",), ("md5",), (), {}),) if asked else ()
+            return held_parts(CatalogState("zh_TW", rows, uploads=uploads), sheet, conflicts)
         editions = ("e1", "e2")
         old = {"md5": "m1", "drive_file_id": "f1"}
         self.assertEqual(held(old, {}), {"t1", "t2"})
@@ -325,6 +327,7 @@ class TestHeldBack(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(held(there, mine), {"t2"})
         self.assertEqual(held(old, None), {"t1", "t2"}, "多出來的那一列復原時整列拿掉：先不刪")
+        self.assertEqual((held(old, {}, uploads={}), held(old, {}, uploads={}, asked=True)), (set(), {"t1"}), "移去的那一列還在等人選")
         editions = ("e2",)
         self.assertEqual(held(old, None), {"t2"}, "整首都刪了的不等")
         editions = ("e1", "e2")

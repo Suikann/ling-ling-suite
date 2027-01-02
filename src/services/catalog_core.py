@@ -1371,7 +1371,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         state = self._state
         if self._wanted is None or not same_scores(self._wanted.rows, state.rows):
             self._wanted = _Wanted(state.rows, wanted_scores(state, self._wanted.scores if self._wanted else ()))
-        sheet = unsent_places(self._base_rows, state.rows, state.conflicts, held_parts(state, self._base_rows), state.sent)
+        held = held_parts(state, self._base_rows, state.conflicts)
+        sheet = unsent_places(self._base_rows, state.rows, state.conflicts, held, state.sent)
         if self._mover is not None and state.base:
             self._mover.note_brought(self._base_rows)
         sheet |= {(SHEET_PARTS, part_id) for part_id in untold_parts(state)}
@@ -1658,7 +1659,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             # 合好之後登記的檔可能換成別台傳的那一個了：這台電腦的內容還沒放進去的，先不說它就在裡面
             held = held_parts(with_merged(
                 self._state, found.both.rows, found.both.base, self._has_score, self._device, found.remote, self._in_files,
-            ), found.remote)
+            ), found.remote, found.both.conflicts)
             out = without_unseen(outgoing(found.both, found.remote, held), found.remote, self._seen_files)
             out, untold = with_fingerprints(out, found.both.rows, self._outdated()), untold_parts(self._state)
             out, both = written_again(out, found.both, found.remote, untold, self._device)

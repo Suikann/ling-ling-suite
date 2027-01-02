@@ -34,7 +34,7 @@ from core.catalog_scores import (
 from core.catalog_state import CatalogState
 from core.catalog_steps import Spot
 from core.drive_name_keys import file_key, piece_key
-from core.file_owners import Registered, by_file, contents_by_file, file_of, holders
+from core.file_owners import Registered, by_file, contents_by_file, file_of, holders, undecided_scores
 from core.movement_folders import movement_folders, without_drive_folder
 
 
@@ -388,20 +388,21 @@ def replaced_contents(state: CatalogState) -> Dict[str, Set[str]]:
     return found
 
 
-def held_parts(state: CatalogState, sheet: Rows) -> Set[str]:
+def held_parts(state: CatalogState, sheet: Rows, conflicts: Sequence[Conflict]) -> Set[str]:
     """登記的檔先不寫進試算表的分譜：檔已經在 Drive 上，內容還沒換好
 
-    那一份是從別列移過來的（移到別首換掉那裡的）時，原本那一列也等它：先寫成缺譜的話，這時關掉，別台哪裡都看不到那一份。多出來的那一列
-    復原時整列拿掉的也等，版本或樂章一起刪掉的不等：那一列會先沒有地方放。原本那個檔裡已經換成別的的（對調）、試算表上本來就沒有登記檔的
-    也不等，等了別台也看不到它。
+    那一份是從別列移過來的（移到別首換掉那裡的）時，原本那一列也等它，移去的那一列還在等人選、不寫的也是：先寫成缺譜的話，別台哪裡都看不到
+    那一份，還會以為那個檔空著。多出來的那一列復原時整列拿掉的也等，版本或樂章一起刪掉的不等：那一列會先沒有地方放。原本那個檔裡已經換成
+    別的的（對調）、試算表上本來就沒有登記檔的也不等，等了別台也看不到它。
 
     Args:
         state: 這台電腦的譜庫
         sheet: 試算表上的，或上次同步時的樣子
+        conflicts: 要人選的
     """
     parts, owners = state.rows[SHEET_PARTS], {"", *state.rows[SHEET_EDITIONS], *state.rows[SHEET_MOVEMENTS]}
     held = {part_id for part_id in state.uploads if part_id in parts and parts[part_id]["drive_file_id"]}
-    coming = {parts[part_id]["md5"] for part_id in held} - {""}
+    coming = {parts[part_id]["md5"] for part_id in held | undecided_scores(conflicts) & parts.keys()} - {""}
     if not coming:
         return held
     return held | {

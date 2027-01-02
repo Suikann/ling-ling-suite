@@ -515,6 +515,24 @@ class TestTheFileMeanwhile(TwoMovers):
                 self.choose_all()
                 self.check()
 
+    def test_it_stays_where_it_was_until_the_other_piece_is_kept(self):
+        """移去的那首別台剛刪掉、還在等人選留不留：原本那一列在試算表上還是它，別台不會以為那個檔空著；別台之後在原本那裡放了新的，移過去的
+        也還是原本那一份"""
+        self.begin()
+        self.here.stop()
+        self.take_out(self.there, self.target)
+        self.jobs.advance(120)
+        self.here = self.computer("這台")
+        self.move(self.here, self.source, self.target, "琵琶")
+        self.sync()
+        self.assertTrue(self.here.elsewhere.to_choose)
+        self.assertEqual(self.at(self.there, self.source, "琵琶"), "春江花月夜/琵琶")
+        self.put(self.there, self.source, "琵琶")
+        self.sync()
+        self.assertEqual(self.at(self.here, self.target, "琵琶"), "春江花月夜/琵琶")
+        self.choose_all()
+        self.check()
+
     def test_what_the_other_one_put_back_is_not_covered_again(self):
         """那首的二胡 I：別台換上移過去的、內容到了 Drive 才復原；這台剛好把它移走又移回來，以為自己還要傳：最後是別台復原的那一份，不會被這台
         蓋掉"""
