@@ -243,6 +243,8 @@ def _keep_titles(edits: SheetEdits, piece_id: str, editions: Collection[str], mo
         if record["edition_id"] in editions:
             for column, value in gone_edition(title, labels[record["edition_id"]], piece_id).items():
                 edits.set(SHEET_LOANS, row, column, value)
+        elif is_whole and record["piece_id"] == piece_id and record["edition_id"] not in labels:  # 版本更早就刪掉的：那之後曲目可能改過名稱
+            edits.set(SHEET_LOANS, row, "piece_title", title)
 
 
 def _delete_with_belongings(edits: SheetEdits, target: Place) -> None:

@@ -267,6 +267,19 @@ class TestPointingAtWhatIsGone(SheetLoanCase):
         row, = self.here.view.rows[SHEET_LOANS].values()
         self.assertEqual((row["piece_id"], row["edition_title"], row["piece_title"]), ("", "", ""))
 
+    def test_renamed_after_the_edition_was_deleted_and_then_deleted_too(self):
+        """版本刪掉之後曲目改了名稱才刪：頁上寫刪的時候的名稱，跟「刪掉和換掉的」一樣"""
+        self.here.remove_edition(self.named)
+        self.here.set_info(self.double, "", self.plain, InfoField.TITLE, "花好月圓新編")
+        self.here.remove_piece(self.double)
+        self.assert_settled()
+        self.assertEqual(self.page()[0][1:4], ["花好月圓新編", "人民音樂版", "甲團"])
+        self.assertIn("花好月圓新編", [each.name for each in self.here.thrown if each.sheet == SHEET_PIECES])
+        for _time in range(3):
+            self.here.undo()
+        self.assert_settled()
+        self.assertEqual(self.page()[0][1:4], ["花好月圓", "人民音樂版", "甲團"])
+
     def test_an_edition_nobody_has_is_asked_about(self):
         self.here.remove_edition(self.named)
         self.assert_settled()

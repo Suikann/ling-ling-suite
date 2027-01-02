@@ -623,7 +623,7 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 不可外借是版本工作表的一欄，外借紀錄一個版本借出一次一列；都跟著版本，同一個版本的樂章一起算。改的規則在 `core/loans.py`，核心的方法在 `services/loan_actions.py`（`set_not_for_loan`、`lend`、`remove_loan`）。看的是 `PieceEntry.lendable`（一首的版本都能借、有的不能、都不能）、`PieceView.not_for_loan`、`EditionEntry.not_for_loan` 與 `CatalogView.loans`（`core/loan_view.py`）：一個版本借出過的新的在前，`borrowers` 是借過的每一個名字。
 
 - 標了不可外借的，新的一筆記不進去（`EditionNotForLoan`），舊的紀錄留著。在試算表上加的照樣收：人記的是已經給出去的
-- 曲目、版本刪掉了紀錄照樣留著，`piece_title`、`edition_title` 記著曲名與版本名稱，`piece_id` 記著是哪一首（`core/catalog_gone_titles.py` 的 `gone_edition`）；拿回來就接得上。版本刪掉、曲目還在的，曲目資訊照樣看得到（`CatalogView.loans.gone`），寫是刪掉的哪個版本，頁上的曲名跟著曲目改名、版本寫刪掉的那一個。刪掉的一筆也列在「刪掉和換掉的」，30 天內拿得回來
+- 曲目、版本刪掉了紀錄照樣留著，`piece_title`、`edition_title` 記著曲名與版本名稱，`piece_id` 記著是哪一首（`core/catalog_gone_titles.py` 的 `gone_edition`）；拿回來就接得上。版本刪掉、曲目還在的，曲目資訊照樣看得到（`CatalogView.loans.gone`），寫是刪掉的哪個版本，頁上的曲名跟著曲目改名、版本寫刪掉的那一個；之後那一首也刪掉時，曲名換成那時的。刪掉的一筆也列在「刪掉和換掉的」，30 天內拿得回來
 - 還沒有版本的曲目標了不可外借、記了一筆時，替它新增一個版本
 - **匯出時順便記**（`services/handover.py` 的 `Handover`，一次匯出一個，在寫檔的那一條執行緒記）：寫好的才記，一個版本一筆，「給了什麼」寫哪個樂章幾份。沒寫完、接著寫的加在同一筆，換了資料夾從頭寫也是，同一份只算一次；寫到一半才填借給誰的，同一個資料夾裡之前寫好的一起算，已經記給別人的不算，不可外借的也不算（給人之前要先拿掉）；那一筆已經刪掉、復原了的連同之前的重新記，有人改過「給了什麼」的留著、另外記。寫的時候那個版本別處標了不可外借、刪掉了也照樣記，譜已經給出去了。寫不進這台電腦時不丟例外，還沒記的留在 `Handover.owed`、原因在 `error`，下次一起記。記的是它從哪個譜庫匯出的那一個，所以換譜庫之前再試一次，還是不行就不換（`ExportPage.may_switch`）
 
