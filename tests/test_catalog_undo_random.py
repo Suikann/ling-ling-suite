@@ -251,7 +251,8 @@ class Turn:
         return self.chance.choice(listed or [self.core.view.book.instrument_of("二胡")])
 
     def move_scores(self) -> None:
-        """把這一首一處的幾份譜，連同合併譜，移到隨便哪一處"""
+        """把這一首一處的幾份譜，連同合併譜，移到隨便哪一處；離開那一份，轉到一半的就先存好"""
+        self.core.rotating.save()
         view = self.core.view
         places = [each.place for entry in view.pieces for each in entry.places]
         here = [place for place in places if place.piece_id == self.piece.id and movable(view.at(place))]
