@@ -20,8 +20,10 @@ import os
 import random
 import sys
 import unittest
+import uuid
 from collections import Counter
 from typing import Callable, Dict, List, Mapping, Sequence, Set, Tuple
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -777,14 +779,15 @@ WAYS = {"alone": Alone, "together": Together}
 
 
 def play(seed: int, how: str) -> None:
-    """做一輪；不對時丟出 AssertionError"""
-    case = WAYS[how]()
-    case.setUp()
-    try:
-        with time_limit(f"{how} 第 {seed} 輪"):
-            case.go(seed)
-    finally:
-        case.doCleanups()
+    """做一輪；不對時丟出 AssertionError。抽的編號也由這一輪的編號決定：先後照編號排的才會每次一樣"""
+    case, numbers = WAYS[how](), random.Random(seed)
+    with mock.patch("uuid.uuid4", lambda: uuid.UUID(int=numbers.getrandbits(128), version=4)):
+        case.setUp()
+        try:
+            with time_limit(f"{how} 第 {seed} 輪"):
+                case.go(seed)
+        finally:
+            case.doCleanups()
 
 
 def played(seed: int, how: str) -> str:
