@@ -661,8 +661,12 @@ def still_there(state: CatalogState, base: Rows, source: Source, units: Iterable
 
 def holds_any(state: CatalogState) -> bool:
     """沒登入時整理的，這個譜庫裡有沒有其中哪一首、哪一場；拿回去了、別台卻留著的也算，才不會又放進另一個譜庫"""
-    there = {*state.rows[SHEET_PIECES], *state.rows[SHEET_CONCERTS]}
-    return any((into or unit in there) and not unit.startswith(INSTRUMENT) for unit, into in state.brought.items())
+    return any_placed(state.brought) or not state.brought.keys().isdisjoint({*state.rows[SHEET_PIECES], *state.rows[SHEET_CONCERTS]})
+
+
+def any_placed(brought: Mapping[str, str]) -> bool:
+    """CatalogState.brought 裡有沒有放著的；拿回去了的、對好的樂器不算"""
+    return any(into and not unit.startswith(INSTRUMENT) for unit, into in brought.items())
 
 
 def without_brought(state: CatalogState) -> CatalogState:

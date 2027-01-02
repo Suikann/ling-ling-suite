@@ -4,7 +4,8 @@
 
 每個譜庫在這台電腦上各有一個資料夾、各是一個 CatalogCore：還沒選 Google 上的譜庫時用只在這台電腦的那一個
 （LOCAL_ONLY_CATALOG），選了之後把它併進去（services/catalog_arrivals.py）。併進哪一個記在那一份的資料夾裡：做到一半換到別的譜庫時，
-剩下的留給原本那一個。選了哪一個記在偏好設定，跟舊視窗共用同一組鍵；偏好不見了、而沒登入時整理的已經放進一個譜庫時，就是用那一個。
+剩下的留給原本那一個，後來的說得出放在哪裡（kept_in），人要的話也放一份（bring_here_too）。選了哪一個記在偏好設定，跟舊視窗共用同一組鍵；
+偏好不見了、而沒登入時整理的已經放進一個譜庫時，就是用那一個。
 
 登入、找譜庫與開新的都會等 Google（登入還要等人在瀏覽器按），在背景執行緒呼叫；換一個（use）在主執行緒呼叫，
 馬上就換好，內容在背後讀。換了之後 core 是另一個，舊的已經停下來。
@@ -26,7 +27,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Callable, List, Optional
 
-from core.catalog_arrivals import holds_any
+from core.catalog_arrivals import any_placed, holds_any
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_expiry import is_brought_over
 from core.catalog_models import FoundCatalog
@@ -390,7 +391,7 @@ class Catalogs:
             spreadsheet_id: 哪一個譜庫
             is_unsure: 那個譜庫在這台電腦上的讀不出來時當成什麼
         """
-        there, noted = self._catalog_of(spreadsheet_id), any(local.brought_to(spreadsheet_id).values())
+        there, noted = self._catalog_of(spreadsheet_id), any_placed(local.brought_to(spreadsheet_id))
         kept = there.peek()
         if kept is None:
             return noted or is_unsure and there.content_path != ""

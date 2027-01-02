@@ -7,7 +7,7 @@
     - 讀到譜庫裡有什麼之後，不必問的自己放進去（ArrivalMover）：先把要用的譜檔抄過去，再把列與放過哪些（CatalogState.brought）一次
       寫進譜庫。中途當掉、關掉、換到別的譜庫、寫不進去時譜庫都沒有變，下次從頭來過；寫好了才當掉的，下次看得出放過了
     - 只自己放一次。人復原了的、同名要問的都等人（CatalogCore.arrivals），不會又自己放回來
-    - 每一件都放好、過了 30 天（core/catalog_expiry.py）才清掉來源，放進來的那一步也不能再復原了
+    - 每一件都放好、送到 Google 了，過了 30 天（core/catalog_expiry.py）才清掉來源，放進來的那一步也不能再復原了
 
 使用範例：
     core = CatalogCore(folder, files, locale, remote, arriving=Arriving(LocalOnly(local, files), home))
