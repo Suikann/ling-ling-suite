@@ -33,9 +33,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_conflicts import Conflict, sides_of_item, undecided, undecided_rows
 from core.catalog_constants import (
-    CORE_SHEETS, GONE_TITLES, ITEM_COLUMNS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS,
-    SHEET_INSTRUMENTS_PAGE, SHEET_LOANS, SHEET_LOANS_PAGE, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES,
-    SHEET_PERFORMANCES_PAGE, SHEET_PIECES, STAMPS,
+    CORE_SHEETS, GONE_TITLES, ITEM_COLUMNS, REGISTER, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS,
+    SHEET_INSTRUMENTS, SHEET_INSTRUMENTS_PAGE, SHEET_LOANS, SHEET_LOANS_PAGE, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS,
+    SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES, STAMPS,
 )
 from core.catalog_drive_names import DriveNames
 from core.catalog_errors import CatalogErrorKind
@@ -61,6 +61,7 @@ from core.movement_names import movement_numeral, movement_place
 from core.old_library import OldLibrary
 from core.piece_edits import BadInfo
 from core.piece_info import InfoField
+from core.score_moves import copied_sheet, movable, planned_moves
 from core.score_turns import TURN_LEFT, TURN_RIGHT
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore, Choosing
@@ -106,6 +107,7 @@ class Computer:
         "edit": 4, "add_piece": 1, "replace_score": 2, "add_voice": 1, "move_voice": 1, "remove_voice": 1, "remove_piece": 1,
         "remove_edition": 1, "remove_movement": 1, "swap_scores": 1, "drop_score": 1, "fill_missing": 1, "take_cut": 2, "take_back": 3,
         "import_again": 2, "move_in": 1, "add_the_same": 1, "settle_twin": 2, "create_piece": 1, "rotate": 2, "compress": 1,
+        "move_scores": 3, "copy_sheet": 1,
         "several": 2, "undo": 4, "redo": 2, "change_mind": 1, "reopen": 1, "crash": 1, "look": 1, "set_info": 3, "set_format": 1,
         "add_movements": 1, "renumber": 3, "whole_or_movement": 2,
         "add_concert": 1, "set_concert": 1, "remove_concert": 0.5, "add_to_program": 2, "move_in_program": 1,
@@ -506,6 +508,39 @@ class Computer:
             except ScoreNotHere:
                 pass
 
+    def move_scores(self, _step: int) -> None:
+        """把一處的幾份譜（連同合併譜）移到別首、別的樂章或別的版本；各做各的時候只在自己匯入的幾首之間"""
+        pieces = [entry for entry in self.core.view.pieces if self.shares or entry.id in self._own_pieces]
+        places = [each.place for entry in pieces for each in entry.places]
+        here = [place for place in places if movable(self.core.view.at(place))]
+        if not here or len(places) < 2:
+            return
+        source = self._chance.choice(here)
+        target = self._chance.choice([place for place in places if place != source])
+        view = self.core.view
+        rows = [row.part_id for row in movable(view.at(source))]
+        plan = planned_moves(view.at(source), view.at(target), self._chance.sample(rows, self._chance.randint(1, len(rows))), view.book)
+        try:
+            changes = self._do(lambda: self.core.move_scores(source, target, plan), is_new=False)
+        except ScoreNotHere:
+            return
+        except NotThere:  # 別台刪了那個樂章、還沒選好留不留
+            self._case.assertNotIn(target.movement_id, self.rows[SHEET_MOVEMENTS])
+            return
+        self._parts.update(each.row_id for each in changes if each.sheet == SHEET_PARTS)
+
+    def copy_sheet(self, step: int) -> None:
+        """先建一首，抄別首的樂器表"""
+        pieces = [entry for entry in self.core.view.pieces if self.shares or entry.id in self._own_pieces]
+        places = [each.place for entry in pieces for each in entry.places if each.voices]
+        if places:
+            source = self._chance.choice(places)
+            self._do(lambda: self.core.create_piece(f"{self.name}抄{step}"))
+            target = self.core.view.pieces[-1].places[0].place
+            shown = copied_sheet(self.core.view.at(source))
+            changes = self._do(lambda: self.core.copy_sheet(source, target, shown))
+            self._parts.update(each.row_id for each in changes if each.sheet == SHEET_PARTS)
+
     def drop_score(self, _step: int) -> None:
         """刪掉一份譜，聲部留著"""
         if self.scores:
@@ -789,6 +824,7 @@ class Computer:
                 getattr(self, self._chance.choice((
                     "edit", "replace_score", "add_voice", "remove_voice", "remove_piece", "take_cut", "drop_score", "swap_scores",
                     "add_concert", "remove_concert", "add_to_program", "move_in_program", "set_credits", "set_stage_headcount",
+                    "move_scores",
                 )))(step)
 
     def undo(self, _step: int) -> None:
@@ -985,6 +1021,7 @@ class Computer:
             if before[sheet].get(row_id) != after[sheet].get(row_id)
         ]
         self._case.live.note(changes, is_new=is_new)
+        self._case.note_places(before, after, changes)
         self._case.forget_what_is_dropped(changes)
         self._case.note_what_goes_along(changes, unread)
         for change in changes:
@@ -1139,6 +1176,7 @@ class Round(GoogleCoreTestCase):
             Changed(sheet, row_id, before[sheet].get(row_id), after[sheet].get(row_id)) for sheet in CORE_SHEETS
             for row_id in dict.fromkeys((*before[sheet], *after[sheet])) if before[sheet].get(row_id) != after[sheet].get(row_id)
         ]
+        self.note_places(before, after, changes)
         for computer in getattr(self, "computers", ()):
             computer.note_joined(changes, is_mine=computer.name == name)
         self.live.note(changes, is_new=False)
@@ -1161,6 +1199,7 @@ class Round(GoogleCoreTestCase):
         self.from_before: List[str] = []    # 以前的版本建的那一首
         self.old_folders: Set[str] = set()  # 兩台都還沒打開時就在的資料夾
         self.taken_off: Set[str] = set()    # 從譜庫拿掉過的檔
+        self.belongs: Dict[str, Set[str]] = {}  # 人放過、移過的每一份內容 → 在哪幾首待過
 
     def go(self, seed: int, steps: int = STEPS, around: Mapping[str, float] = MappingProxyType({})) -> None:
         """亂做 steps 步，每一步之後都核對，再等到都送完
@@ -1218,8 +1257,10 @@ class Round(GoogleCoreTestCase):
             waits = any(row["id"] in undecided_rows(self.kept(each.core).conflicts, SHEET_PARTS, "md5") for each in self.computers)
             self.assertTrue(row["drive_file_id"] or not row["md5"] or waits, f"有譜卻一直沒有傳 {row['id']}")
         self.check_nothing_is_loose(google, "Google")
+        self.check_every_score_is_where_it_was_put(google, "Google")
         for each in self.computers:
             self.check_nothing_is_loose(each.rows, each.name)
+            self.check_every_score_is_where_it_was_put(each.rows, each.name)
             self.check_what_is_asked(each, google)
         everywhere = [google, *(each.rows for each in self.computers)]
         movements = {"", *(row_id for rows in everywhere for row_id in rows[SHEET_MOVEMENTS])}
@@ -1885,6 +1926,7 @@ class Round(GoogleCoreTestCase):
         self.assert_same_as_google(computer.core)
         rows = computer.rows
         self.check_nothing_is_loose(rows, computer.name)
+        self.check_every_score_is_where_it_was_put(rows, computer.name)
         self.check_the_page()
         if not self.stirred:
             self.check_names(computer)
@@ -1963,6 +2005,8 @@ class Round(GoogleCoreTestCase):
             (StatusKind.UNDECIDED if state.conflicts else StatusKind.COMPLETE, 0, len(state.conflicts)), f"{computer.name} {status}",
         )
         asked = undecided(state.conflicts)
+        # 移到要人選的那一列的譜還沒傳上去：Google 上原本那一列還是它，別台才看得到
+        waiting = {state.rows[SHEET_PARTS].get(row_id, {}).get("md5") for sheet, row_id, key in asked if key in ("md5", "")} - {None, ""}
         for sheet, rows in state.rows.items():
             for row_id in {*rows, *google[sheet]}:
                 here, there = rows.get(row_id), google[sheet].get(row_id)
@@ -1972,8 +2016,41 @@ class Round(GoogleCoreTestCase):
                     self.assertTrue(here is None or there is None or is_moved, f"{computer.name} {sheet} {row_id} 沒有不同卻要人選")
                     continue
                 self.assertTrue(here and there, f"{computer.name} {sheet} {row_id} 只有一邊有，也沒有問")
-                strange = {key for key in here if here[key] != there[key] and (sheet, row_id, key) not in asked} - {*STAMPS}
+                waits = sheet == SHEET_PARTS and there["md5"] in waiting and here["md5"] != there["md5"]
+                ignored = {*STAMPS, *(REGISTER if waits else ())}
+                strange = {key for key in here if here[key] != there[key] and (sheet, row_id, key) not in asked} - ignored
                 self.assertEqual(strange, set(), f"{computer.name} {sheet} {row_id} 跟 Google 不同，也沒有問")
+
+    def note_places(self, before: Rows, after: Rows, changes: Sequence[Changed]) -> None:
+        """人換了、移了哪幾份：改之前與之後在哪一首，記進 belongs
+
+        Args:
+            before: 改之前的全部內容
+            after: 改之後的
+            changes: 改了什麼
+        """
+        moved = {change.row_id for change in changes if change.sheet == SHEET_EDITIONS}  # 併成一首時整個版本換到那一首
+        for rows, side in ((before, "before"), (after, "after")):
+            found = [
+                getattr(change, side) for change in changes
+                if change.sheet == SHEET_PARTS and (change.before or {}).get("md5") != (change.after or {}).get("md5")
+            ]
+            found += [part for part in rows[SHEET_PARTS].values() if part["edition_id"] in moved] if moved else []
+            for part in found:
+                if part and part["md5"]:
+                    self.belongs.setdefault(part["md5"], set()).add(rows[SHEET_EDITIONS].get(part["edition_id"], {}).get("piece_id", ""))
+
+    def check_every_score_is_where_it_was_put(self, rows: Rows, where: str) -> None:
+        """每一份的內容都是人在那一首放過的：別台換的、背後搬的不會跑到別首去
+
+        Args:
+            rows: 哪一份內容
+            where: 是哪裡的，寫在錯誤裡
+        """
+        for part_id, part in rows[SHEET_PARTS].items():
+            piece_id = rows[SHEET_EDITIONS].get(part["edition_id"], {}).get("piece_id", "")
+            if part["md5"] in self.belongs:
+                self.assertIn(piece_id, self.belongs[part["md5"]], f"{where}的 {part_id} 是別首的譜")
 
     def check_the_page(self) -> None:
         """曲目總覽上每首的備註，跟譜庫裡的一樣：沒有寫到別首去；每一頁的列也都還在表格裡"""

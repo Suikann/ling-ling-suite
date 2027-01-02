@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """
-好幾台電腦各走各的亂做一通：同一首放譜、復原、刪掉、改成樂章又改回整首，一台做到一半別台已經讀到，還有人直接在 Drive 換掉檔案、
-刪掉試算表的一整張
+好幾台電腦各走各的亂做一通：同一首放譜、復原、刪掉、改成樂章又改回整首，兩首之間移譜，一台做到一半別台已經讀到，還有人直接在 Drive
+換掉檔案、刪掉試算表的一整張
 
-跟 tests/test_catalog_core_random.py 不同的是每台各有自己的時鐘與背景工作（tests/catalog_core_case.py 的 OwnClocksCase），而且都擠在同一首上。
-最後都看完、選完之後：每一台、試算表與 Drive 一樣；一處只有一列總譜；放過的譜、人換上去的都還找得到；做完之後不會一直問 Google。
+跟 tests/test_catalog_core_random.py 不同的是每台各有自己的時鐘與背景工作（tests/catalog_core_case.py 的 OwnClocksCase），而且都擠在同一首上，
+移譜的是兩首。最後都看完、選完之後：每一台、試算表與 Drive 一樣；一處只有一列總譜，一個 Drive 檔只歸一列；放過的譜、人換上去的都還找得到；
+做完之後不會一直問 Google。
 
 平常跑 ROUNDS 輪；改這一塊時多跑一些，一輪有時間上限，卡死的說得出是哪一輪（tests/random_rounds.py）：
 
@@ -31,6 +32,7 @@ from core.catalog_view import PieceView
 from core.movement_folders import live_folders
 from core.piece_edits import BadInfo
 from core.piece_info import InfoField
+from core.score_moves import movable, planned_moves
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
 from services.score_actions import ScoreNotHere
@@ -59,6 +61,14 @@ WAYS: Mapping[str, Tuple[int, Mapping[str, float]]] = {
     "sheet_gone": (3, {
         **_ALONG, "choose": 4, "put": 4, "undo": 3, "redo": 1, "take_back": 2, "drop": 1, "swap": 1, "remove_voice": 1,
         "remove_piece": 0.5, "whole_or_movement": 1, "set_title": 1, "lose_sheet": 1.5,
+    }),
+    "moving": (3, {
+        **_ALONG, "move": 6, "put": 3, "undo": 4, "redo": 2, "take_back": 1.5, "drop": 1, "swap": 1, "remove_voice": 1, "remove_piece": 1,
+        "whole_or_movement": 1, "set_title": 0.5,
+    }),
+    "moving_on_drive": (3, {
+        **_ALONG, "move": 5, "put": 3, "undo": 4, "redo": 2, "take_back": 1.5, "drop": 1, "swap": 1, "remove_voice": 1, "remove_piece": 0.7,
+        "whole_or_movement": 1, "set_title": 0.5, "replace_on_drive": 2,
     }),
 }
 
@@ -91,6 +101,11 @@ class Round(OwnClocksCase):
         self.piece = self.import_into(first, self.folder("春江花月夜", "梆笛.pdf", "高胡.pdf"))
         if self.chance.random() < 0.5:
             first.set_info(self.piece, "", first.view.piece(self.piece).edition_id, InfoField.MOVEMENT, "甲段")
+        self.pieces = [self.piece]
+        if "move" in weights:
+            self.pieces.append(self.import_into(first, self.folder("將進酒", "梆笛.pdf", "琵琶.pdf", "高胡.pdf")))
+            first.drop_score(first.view.piece(self.pieces[1]).voices[2].part_id)
+            self.put_contents.update((row["md5"], row["instrument_name"]) for row in self.kept(first).rows[SHEET_PARTS].values() if row["md5"])
         self.sync(first, seconds=120)
         self.cores = {names[0]: first, **{name: self.started(name) for name in names[1:]}}
         for step in range(STEPS):
@@ -134,14 +149,19 @@ class Round(OwnClocksCase):
 
     # --- 在一台電腦上做的；交出寫進紀錄的字 ---
 
+    def any_piece(self) -> str:
+        """哪一首：只有移譜的有兩首"""
+        return self.chance.choice(self.pieces) if len(self.pieces) > 1 else self.piece
+
     def spot(self, core: CatalogCore) -> Tuple[str, Optional[PieceView]]:
-        """那一首的一處：（哪個樂章，那一處的樂器表）；那一首不在時是 None"""
-        piece = core.view.piece(self.piece)
+        """一首的一處：（哪個樂章，那一處的樂器表）；那一首不在時是 None"""
+        piece_id = self.any_piece()
+        piece = core.view.piece(piece_id)
         if piece is None:
             return "", None
         places = [place.id for place in piece.places] or [""]
         movement_id = self.chance.choice(places)
-        return movement_id, core.view.piece(self.piece, movement_id) if movement_id else piece
+        return movement_id, core.view.piece(piece_id, movement_id) if movement_id else piece
 
     def voice(self, core: CatalogCore, has_score: bool = False, with_total: bool = False) -> str:
         """一處的一個聲部
@@ -169,7 +189,7 @@ class Round(OwnClocksCase):
         part_id = self.chance.choice([piece.score.part_id, *(voice.part_id for voice in piece.voices)])
         self.number += 1
         label = f"{self.name_of(core)}{self.number}"
-        part_id = core.put_score(self.piece, movement_id, part_id, self.score(label))
+        part_id = core.put_score(piece.id, movement_id, part_id, self.score(label))
         md5 = self.contents(core)[part_id]
         self.put_contents[md5] = label
         return f"{label} {md5[:6]} 到 {part_id[:4]}"
@@ -212,6 +232,20 @@ class Round(OwnClocksCase):
         if first != second:
             core.swap_scores(first, second)
 
+    def move(self, core: CatalogCore) -> str:
+        """把一處的幾份譜移到另一首"""
+        view = core.view
+        places = [place.place for entry in view.pieces for place in entry.places]
+        here = [place for place in places if movable(view.at(place))]
+        if not here or len({place.piece_id for place in places}) < 2:
+            return ""
+        source = self.chance.choice(here)
+        target = self.chance.choice([place for place in places if place.piece_id != source.piece_id])
+        rows = [row.part_id for row in movable(view.at(source))]
+        plan = planned_moves(view.at(source), view.at(target), self.chance.sample(rows, self.chance.randint(1, len(rows))), view.book)
+        core.move_scores(source, target, plan)
+        return " ".join(f"{move.part_id[:4]}→{move.target_id[:4] or '新的'} {move.md5[:6]}" for move in plan.moves)
+
     def remove_voice(self, core: CatalogCore) -> None:
         """刪掉一個聲部，或總譜那一列"""
         core.remove_voice(self.voice(core, with_total=True))
@@ -220,24 +254,24 @@ class Round(OwnClocksCase):
         """加一個聲部"""
         movement_id, piece = self.spot(core)
         if piece is not None:
-            core.add_voice(self.piece, movement_id, self.chance.choice(("中胡", "笙", "琵琶")))
+            core.add_voice(piece.id, movement_id, self.chance.choice(("中胡", "笙", "琵琶")))
 
     def remove_piece(self, core: CatalogCore) -> None:
         """刪掉整首"""
-        core.remove_piece(self.piece)
+        core.remove_piece(self.any_piece())
 
     def whole_or_movement(self, core: CatalogCore) -> str:
         """整首改成一個樂章，或唯一的樂章改回整首"""
         _movement_id, piece = self.spot(core)
-        places = core.view.piece(self.piece).places if piece is not None else ()
+        places = core.view.piece(piece.id).places if piece is not None else ()
         if piece is None or len(places) > 1:
             return ""
         self.number += 1
         if not places:
-            core.set_info(self.piece, "", piece.edition_id, InfoField.MOVEMENT, f"段{self.number}")
+            core.set_info(piece.id, "", piece.edition_id, InfoField.MOVEMENT, f"段{self.number}")
             return "改成樂章"
         for field in (InfoField.MOVEMENT, InfoField.NUMBER):
-            core.set_info(self.piece, places[0].id, piece.edition_id, field, "")
+            core.set_info(piece.id, places[0].id, piece.edition_id, field, "")
         return "改回整首"
 
     def set_title(self, core: CatalogCore) -> None:
@@ -245,7 +279,7 @@ class Round(OwnClocksCase):
         _movement_id, piece = self.spot(core)
         if piece is not None:
             self.number += 1
-            core.set_info(self.piece, "", piece.edition_id, InfoField.TITLE, f"春江{self.number}")
+            core.set_info(piece.id, "", piece.edition_id, InfoField.TITLE, f"春江{self.number}")
 
     def choose(self, core: CatalogCore) -> str:
         """選一處"""
@@ -341,6 +375,8 @@ class Round(OwnClocksCase):
                 (row["edition_id"], row["movement_id"]) for row in self.kept(core).rows[SHEET_PARTS].values() if is_true(row["is_score"])
             )
             self.assertEqual([spot for spot, count in spots.items() if count > 1], [], f"{name} 同一處有兩列總譜")
+            files = Counter(row["drive_file_id"] for row in self.kept(core).rows[SHEET_PARTS].values() if row["drive_file_id"])
+            self.assertEqual([file_id for file_id, count in files.items() if count > 1], [], f"{name} 有兩列登記同一個檔")
         self.check_drive()
         self.check_nothing_is_lost()
         requests = self.google.requests

@@ -58,7 +58,7 @@ ROUNDS, STEPS = 20, 50
 _OFTEN = (
     "set_stage_headcount", "set_stage_headcount", "set_stage_headcount", "set_headcount", "put_score", "put_score", "drop_score",
     "swap_scores", "rename_voice", "add_voice", "remove_voice", "set_concert", "move_in_program", "add_to_program", "remove_from_program",
-    "rotating", "set_voice_language", "set_instrument", "remove_movement", "remove_edition", "set_info", "set_info",
+    "rotating", "set_voice_language", "set_instrument", "remove_movement", "remove_edition", "set_info", "set_info", "move_scores",
 )
 # 做什麼、多常做
 ACTIONS = {

@@ -262,6 +262,8 @@ class ReachRound(Round):
             done.append(chance.choice(can))
             before = core._state.rows
             ACTIONS[done[-1]](turn)
+            if done[-1] == "move_scores":  # 合併譜移到別首是換了一列，譜還在
+                ever -= {(SHEET_PARTS, row_id) for row_id in before[SHEET_PARTS].keys() - core._state.rows[SHEET_PARTS].keys()}
             if done[-1] == "import_piece" and chance.random() < 0.6:  # 好幾個版本、好幾個樂章的才有兩個主人
                 core._change(lambda edits: add_places(edits, chance.choice(core.view.pieces).id))
             ever |= _found(core._state.rows)

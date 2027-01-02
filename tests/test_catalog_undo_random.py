@@ -35,6 +35,7 @@ from core.movement_guess import movement_from
 from core.piece_edits import BadInfo
 from core.piece_info import InfoField
 from core.preset_sheets import PRESET_SHEETS
+from core.score_moves import copied_sheet, movable, planned_moves
 from core.score_turns import TURN_LEFT, TURN_RIGHT
 from services.catalog_core import CatalogCore
 from services.handover import Handover
@@ -249,6 +250,27 @@ class Turn:
         listed = [entry.id for group in self.core.view.instruments for entry in group.entries]
         return self.chance.choice(listed or [self.core.view.book.instrument_of("二胡")])
 
+    def move_scores(self) -> None:
+        """把這一首一處的幾份譜，連同合併譜，移到隨便哪一處"""
+        view = self.core.view
+        places = [each.place for entry in view.pieces for each in entry.places]
+        here = [place for place in places if place.piece_id == self.piece.id and movable(view.at(place))]
+        if here and len(places) > 1:
+            source = self.chance.choice(here)
+            target = self.chance.choice([place for place in places if place != source])
+            rows = [row.part_id for row in movable(view.at(source))]
+            plan = planned_moves(view.at(source), view.at(target), self.chance.sample(rows, self.chance.randint(1, len(rows))), view.book)
+            self.core.move_scores(source, target, plan)
+
+    def copy_sheet(self) -> None:
+        """抄這一首的樂器表到一處還沒有的；都有了時先建一首，算一步"""
+        with self.core.one_step():
+            empty = [each.place for entry in self.core.view.pieces for each in entry.places if not each.voices]
+            if not empty:
+                piece_id = self.core.create_piece(f"第 {self.number} 首")
+                empty = [each.place for entry in self.core.view.pieces for each in entry.places if entry.id == piece_id]
+            self.core.copy_sheet(self.piece.place, self.chance.choice(empty), copied_sheet(self.piece))
+
     def remove_one_of(self, sheet: str, remove) -> None:
         """刪掉這一首的一個版本或樂章；只有一個版本時不刪"""
         found = [row_id for row_id, row in self.core._state.rows[sheet].items() if row["piece_id"] == self.piece.id]
@@ -290,6 +312,8 @@ ACTIONS = {
     "swap_scores": lambda turn: turn.core.swap_scores(turn.voice.part_id, turn.chance.choice(turn.piece.voices).part_id),
     "rotating": lambda turn: turn.rotate(),
     "use_compressed": lambda turn: turn.compress(),
+    "move_scores": lambda turn: turn.move_scores(),
+    "copy_sheet": lambda turn: turn.copy_sheet(),
     "drop_score": lambda turn: turn.core.drop_score(turn.voice.part_id),
     "remove_piece": lambda turn: turn.core.remove_piece(turn.piece.id),
     "remove_edition": lambda turn: turn.remove_one_of(SHEET_EDITIONS, turn.core.remove_edition),
@@ -318,7 +342,7 @@ _LOANS = ("set_not_for_loan", "lend", "remove_loan", "record_given")
 _NEEDS_NO_VOICE = (
     *_CONCERTS, *_LOANS, "import_piece", "import_pieces", "import_each", "settle_twin", "create_piece", "add_voice", "use_preset",
     "remove_piece", "remove_edition", "remove_movement", "take_back", "set_file_format", "set_voice_language", "set_instrument",
-    "set_instrument_section", "set_info",
+    "set_instrument_section", "set_info", "move_scores",
 )
 
 
