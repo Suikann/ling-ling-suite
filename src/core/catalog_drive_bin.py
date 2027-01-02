@@ -166,10 +166,13 @@ def with_taken_out(state: CatalogState, files: Iterable[DriveFile], at: str) -> 
 
     Args:
         state: 這台電腦的譜庫
-        files: 拿回來的譜與它經過的每一層資料夾；沒有登記的（人建的、曲目資料夾）不記
+        files: 拿回來的譜與它經過的每一層資料夾，拿回來之前的樣子。沒有登記的資料夾，原本在垃圾桶裡的（trashed）才記：這台還不知道的
+            樂章的子資料夾就是這樣，空了照樣丟回去
         at: 什麼時候拿回來的（ISO 8601，帶時區）
     """
-    ours = {FOLDER + file.id if file.is_folder else file.id for file in files} & _used(state) - state.drive_bin.keys()
+    used = _used(state)
+    keys = ((FOLDER + file.id, file.trashed) if file.is_folder else (file.id, False) for file in files)
+    ours = {key for key, was_thrown in keys if was_thrown or key in used} - state.drive_bin.keys()
     return replace(state, drive_bin={**state.drive_bin, **dict.fromkeys(sorted(ours), at)}) if ours else state
 
 

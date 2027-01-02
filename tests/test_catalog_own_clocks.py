@@ -180,6 +180,25 @@ class TestTakenOutAgain(OwnClocksCase):
                 left = [self.drive_path(each.id) for each in self.google.drive.everything() if not each.trashed]
                 self.assertEqual([path for path in left if "春江" in path], [])
 
+    def test_a_folder_taken_out_by_one_that_never_knew_it_goes_again(self):
+        """那台改成樂章、譜搬進子資料夾之後刪掉整首；這台還不知道有樂章，剛拿掉又復原一份、改了曲名，把檔連同那個子資料夾拿回來。
+        選了照那台的刪掉，不留下空的子資料夾"""
+        here, there = self.started("這台"), self.started("那台")
+        piece = self.imported(here, self.folder("春江花月夜", "梆笛.pdf", "高胡.pdf"))
+        self.sync(here, there)
+        there.set_info(piece.id, "", piece.edition_id, InfoField.MOVEMENT, "甲段")
+        self.sync(there)
+        here.remove_voice(piece.voices[0].part_id)
+        here.undo()
+        here.set_info(piece.id, "", piece.edition_id, InfoField.TITLE, "春江")
+        there.remove_piece(piece.id)
+        self.sync(there, here)
+        asked, = here.elsewhere.to_choose
+        here.choose(asked, 1)
+        self.sync(here, there, here, seconds=120)
+        left = [self.drive_path(each.id) for each in self.google.drive.everything() if not each.trashed]
+        self.assertEqual([path for path in left if "春江" in path], [])
+
 
 class TestNameOnDrive(OwnClocksCase):
     """Drive 上的檔名跟著曲名改"""

@@ -55,7 +55,7 @@ class LibraryFiles:
         self._taken_out: List[DriveFile] = []
 
     def taken_out(self) -> List[DriveFile]:
-        """從垃圾桶拿回來的（revive），連同經過的每一層資料夾，不連同「樂譜」；拿過就不再給"""
+        """從垃圾桶拿回來的（revive），連同經過的每一層資料夾，不連同「樂譜」；拿過就不再給。都是拿回來之前的樣子（trashed）"""
         found, self._taken_out = self._taken_out, []
         return found
 
