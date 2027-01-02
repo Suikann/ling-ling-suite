@@ -850,6 +850,28 @@ class TestWhoseName(RenamesTestCase):
         self.core.take_back(self.core.thrown[0].mark)
         self.agree_with(other)
 
+    def test_a_voice_taken_back_after_the_name_was_only_seen_while_sending(self):
+        """那台改了名稱就關掉，這台沒有另外看過，送出刪掉的那一次才讀到，接著就拿回來：一樣認得；寫進去了、沒有收到回應的也是"""
+        for name, is_lost in (("新笛", False), ("曲笛", True)):
+            with self.subTest(is_lost=is_lost):
+                other = self.started("另一台")
+                first = self.core.view.piece(self.piece).voices[0]
+                other.add_voice(self.piece, "", name, first.part_id)
+                self.finish(other)
+                other.stop()
+                erhu = next(voice for voice in self.core.view.piece(self.piece).voices if voice.name == "二胡")
+                self.core.remove_voice(erhu.part_id)
+                if is_lost:
+                    self.sheets.fail_write(1, CatalogErrorKind.OFFLINE, applied=True)
+                self.core.send_now()
+                self.jobs.advance(1)
+                self.assertNotIn(erhu.part_id, self.kept_on_google(SHEET_PARTS))
+                self.core.undo()
+                self.finish()
+                self.core.look()
+                self.finish()
+                self.assert_in_place()
+
     def test_a_folder_named_on_drive_stays(self):
         folder = next(row["drive_folder_id"] for row in self.rows(SHEET_EDITIONS) if row["piece_id"] == self.piece)
         self.google.drive.rename_or_move(folder, name="我的春天")

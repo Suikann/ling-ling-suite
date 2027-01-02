@@ -26,7 +26,7 @@
     state = with_looked(state, task, {file_key("t1"): "01-春天-梆笛.pdf"}, {"Drive 檔的 ID": file_key("t1")})
 """
 from dataclasses import dataclass, replace
-from typing import Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Collection, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import (
     CHANGED_ON_SHEET, CLUB_SETTING_VALUE, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS,
@@ -376,6 +376,17 @@ def with_lost_names(before: CatalogState, state: CatalogState, base: Rows) -> Ca
         if name and name not in renaming.get(key, ()):
             renaming[key] = [*renaming.get(key, ()), name]
     return replace(state, renaming=renaming) if renaming != state.renaming else state
+
+
+def with_removed_names(state: CatalogState, there: Mapping[str, Row], removed: Iterable[str]) -> CatalogState:
+    """要從 Google 上刪掉的分譜，登記的檔名是別台剛寫的也記著：送的這一次才讀到，寫好之後那一列就沒有了，再放回來的是更早的那一列
+
+    Args:
+        state: 現在的
+        there: 寫之前 Google 上的每一份分譜
+        removed: 要刪掉哪幾份
+    """
+    return with_names_tried(state, {file_key(part_id): there[part_id]["file_name"] for part_id in removed if there[part_id]["file_name"]})
 
 
 def with_replaced_names(before: CatalogState, state: CatalogState, was: Rows) -> CatalogState:

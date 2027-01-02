@@ -64,8 +64,8 @@ from core.catalog_merge import Merged, typed_over, without_base
 from core.catalog_models import DriveFile, WholeCatalog
 from core.catalog_reconcile import Reconciled, reconciled
 from core.catalog_renames import (
-    given_names, rename_tasks, with_known_names, with_language_chosen, with_lost_names, with_moved, with_replaced_names,
-    with_taken_folders, with_unsure_places, without_moved_home,
+    given_names, rename_tasks, with_known_names, with_language_chosen, with_lost_names, with_moved, with_removed_names,
+    with_replaced_names, with_taken_folders, with_unsure_places, without_moved_home,
 )
 from core.catalog_scores import (
     REPLACED, SeenContent, WantedScore, as_on_drive, same_scores, seen_contents, seen_since, wanted_scores,
@@ -1607,6 +1607,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             out, both = written_again(out, found.both, found.remote, untold, self._device)
             found = replace(found, both=both)
             state = replace(self._with_composers_of(found), rows=found.rows, sent=out.sent)
+            state = with_removed_names(state, parts, out.removed.get(SHEET_PARTS, ()))
             state = with_others_change(self._state, state, self._base_rows)  # 這台替同一個版本建的資料夾沒有算數的
             changed = self._keep_read(with_overwritten(state, remote, written(remote, out)), found.base) or self._view is not view
         if changed:
