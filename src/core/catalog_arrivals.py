@@ -26,6 +26,7 @@ from dataclasses import replace
 from functools import cached_property
 from typing import Any, Callable, Collection, Dict, FrozenSet, Hashable, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
+from core.arrival_steps import INSTRUMENT, THE_REST, WITH_PIECE
 from core.catalog_constants import (
     CLUB_SETTING_VALUE, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS,
     SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
@@ -49,16 +50,6 @@ from core.publish_state import Publishing, with_publishing, without_publishing
 from core.score_edits import OnHuaXia
 from core.voice_edits import NotThere
 
-# 曲目與場次以外的，在 CatalogState.brought 的鍵
-THE_REST = "*"
-# 沒登入時整理的那一份的一種樂器，在 CatalogState.brought 的鍵：後面接它的編號，值是聲部存成什麼名稱
-_INSTRUMENT = "instrument:"
-# 一首連同它的這幾張；作曲家另外看是不是同一位
-_WITH_PIECE = (
-    SHEET_PIECES, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_DURATIONS, SHEET_LOANS, SHEET_PERFORMANCES,
-    SHEET_CONCERT_HEADCOUNTS,
-)
-
 # 在這份內容上做一次改動，交出改好的與它的回傳值（services/catalog_core.py 給）
 Edit = Callable[[Rows, Callable[[SheetEdits], Any]], Tuple[Rows, Any]]
 
@@ -77,7 +68,7 @@ class Source:
         self.pieces, self.concerts = tuple(rows[SHEET_PIECES]), tuple(rows[SHEET_CONCERTS])
         self._piece_of = {row_id: row["piece_id"] for row_id, row in rows[SHEET_EDITIONS].items()}
         self._rows: Dict[str, Dict[str, Dict[str, Row]]] = {}
-        for sheet in (*_WITH_PIECE, SHEET_CONCERTS):
+        for sheet in (*WITH_PIECE, SHEET_CONCERTS):
             for row_id, row in rows[sheet].items():
                 self._rows.setdefault(self._unit_of(sheet, row), {}).setdefault(sheet, {})[row_id] = row
         shared = any(rows[sheet] for sheet in (SHEET_INSTRUMENTS, SHEET_SECTIONS, SHEET_CLUB_SETTINGS))
@@ -188,7 +179,7 @@ class Source:
     def _unit_of_thrown(self, thrown: Thrown) -> str:
         """換掉、刪掉的一件跟著哪一件走；它的曲目、場次也刪掉了的算其他的"""
         row = self.state.rows[thrown.sheet].get(thrown.row_id) or thrown.change.before
-        return self._unit_of(thrown.sheet, row) if thrown.sheet in (*_WITH_PIECE, SHEET_CONCERTS) else THE_REST
+        return self._unit_of(thrown.sheet, row) if thrown.sheet in (*WITH_PIECE, SHEET_CONCERTS) else THE_REST
 
 
 class Plan(NamedTuple):
@@ -218,7 +209,7 @@ class VoiceNames:
         """
         names = [row["instrument_name"] for row in state.rows[SHEET_PARTS].values()]
         names += [name for each in state.thrown for name in _names_in(each.step)]
-        placed = {key[len(_INSTRUMENT):]: stored for key, stored in state.brought.items() if key.startswith(_INSTRUMENT)}
+        placed = {key[len(INSTRUMENT):]: stored for key, stored in state.brought.items() if key.startswith(INSTRUMENT)}
         self.book, self._source = book_of(state.rows, state.locale), source
         self._move, self._locale = InstrumentMove(source.voices, self.book, (*names, *heard), placed), state.locale
 
@@ -242,7 +233,7 @@ class VoiceNames:
 
     def stored(self, units: Collection[str]) -> Dict[str, str]:
         """這幾件用到的樂器各存成什麼，記在 CatalogState.brought 裡的：之後才放的跟著同一種"""
-        return {_INSTRUMENT + kind: stored for kind, stored in self._move.stored(self._kinds(units)).items()}
+        return {INSTRUMENT + kind: stored for kind, stored in self._move.stored(self._kinds(units)).items()}
 
     def _kinds(self, units: Collection[str]) -> FrozenSet[str]:
         """這幾件用到哪幾種樂器"""
@@ -276,7 +267,7 @@ def _changes_with_voices(step: Step) -> List[RowChange]:
 # --- 放進去 ---
 
 def first_plan(state: CatalogState, source: Source, edit: Edit, units: Collection[str], heard: Collection[str] = ()) -> Plan:
-    """把這幾件放進去：不必問的都放，有同名、要問人的先留著
+    """把這幾件放進去：不必問的都放，有同名、要問人的先留著，排在拿回去的那一場裡的也跟著等
 
     Args:
         state: 譜庫現在的內容
@@ -290,11 +281,14 @@ def first_plan(state: CatalogState, source: Source, edit: Edit, units: Collectio
     plain: List[str] = [each for each in source.concerts if each in units]
     named: List[str] = []
     for piece_id in source.pieces:
-        if piece_id in units:
-            wanted = source.wanted(piece_id)
-            is_there = piece_id in rows[SHEET_PIECES]
-            has_same = not is_there and titles.has(wanted) and bool(question(find, wanted).pieces)
-            (named if has_same else plain).append(piece_id)
+        if piece_id not in units:
+            continue
+        if any(not brought.get(each) and each not in units for each in source.concerts_of(piece_id)):
+            brought[piece_id] = ""  # 排在的那一場拿回去了：跟著它等，曲目單那一列才有地方放
+            continue
+        wanted = source.wanted(piece_id)
+        has_same = piece_id not in rows[SHEET_PIECES] and titles.has(wanted) and bool(question(find, wanted).pieces)
+        (named if has_same else plain).append(piece_id)
     if THE_REST in units:
         plain.append(THE_REST)
         rows, _nothing = edit(rows, lambda edits: _take_settings(edits, source, is_new))
@@ -578,7 +572,7 @@ def again(state: CatalogState, source: Source, step: Step) -> CatalogState:
     Args:
         state: 重做之後的內容
         source: 沒登入時整理的
-        step: 重做的那一步
+        step: 重做的那一步，做不了的那幾件已經去掉（core/arrival_steps.py 的 whole_units）
     """
     state = replace(state, brought={**state.brought, **dict(step.brought)})
     state = with_history(state, source, [unit for unit, into in step.brought if unit == into])
@@ -586,33 +580,21 @@ def again(state: CatalogState, source: Source, step: Step) -> CatalogState:
 
 
 def taken_back(state: CatalogState, source: Source, step: Step) -> CatalogState:
-    """復原了放進來的那一步，列已經拿回去了：記下拿回去了哪些，跟著走的也拿掉。參數同 again"""
-    state = replace(state, brought=undone(state, step))
-    gone = {unit: into for unit, into in step.brought if state.brought.get(unit) == ""}
-    state = without_history(state, source, [unit for unit, into in gone.items() if unit == into])
+    """復原了放進來的那一步，列已經拿回去了：記下拿回去了哪些，跟著走的也拿掉。參數同 again
+
+    這一步才對好的樂器也忘掉，下次放時重新對。
+    """
+    gone = dict(step.brought)
+    brought = {key: into for key, into in state.brought.items() if not (key in gone and key.startswith(INSTRUMENT))}
+    brought.update({unit: "" for unit in gone if not unit.startswith(INSTRUMENT)})
+    state = without_history(replace(state, brought=brought), source, [unit for unit, into in gone.items() if unit == into])
     return without_publishing(state, source.publishing_of(gone))
 
 
 def placed_by(before: CatalogState, plan: Plan) -> Tuple[Tuple[str, str], ...]:
     """這一步放進來的（Step.brought）：每一件，連同這次才對好的樂器"""
     new = ((key, stored) for key, stored in plan.state.brought.items() if before.brought.get(key) != stored)
-    return (*plan.placed.items(), *(each for each in new if each[0].startswith(_INSTRUMENT)))
-
-
-def undone(state: CatalogState, step: Step) -> Dict[str, str]:
-    """復原了放進來的那一步之後，每一件放到哪裡了；別台電腦已經改過、沒有拿回去的照樣算放著
-
-    Args:
-        state: 復原之後的內容，brought 還是復原之前的
-        step: 復原的那一步
-    """
-    there = {*state.rows[SHEET_PIECES], *state.rows[SHEET_CONCERTS]}
-    of_step = dict(step.brought)
-    units = {unit: into if unit == into and unit in there else "" for unit, into in of_step.items() if not unit.startswith(_INSTRUMENT)}
-    found = {**state.brought, **units}
-    if any(units.values()):
-        return found
-    return {key: into for key, into in found.items() if key in units or key not in of_step}  # 這一步才對好的樂器，下次放時重新對
+    return (*plan.placed.items(), *(each for each in new if each[0].startswith(INSTRUMENT)))
 
 
 def left(state: CatalogState, source: Source) -> List[str]:

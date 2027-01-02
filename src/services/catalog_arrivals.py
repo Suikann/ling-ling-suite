@@ -20,7 +20,8 @@ import threading
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Callable, Dict, Hashable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
-from core.catalog_arrivals import THE_REST, Plan, Source, VoiceNames, first_plan, left, named_rows, settled_plan, with_piece
+from core.arrival_steps import THE_REST
+from core.catalog_arrivals import Plan, Source, VoiceNames, first_plan, left, named_rows, settled_plan, with_piece
 from core.catalog_constants import SHEET_PARTS
 from core.catalog_edits import SheetEdits
 from core.catalog_import import Placed
@@ -193,7 +194,7 @@ class ArrivalMover:
                     plan = first_plan(before, self.source, self._core._edit, units, self._heard)
                     if not self._copy(plan, new, turn, watch):
                         continue
-                    self.local.claim(self._home)
+                    self.claim()
                     self._keep_drafts(plan)
                     if self._core._place_arrived(before, plan, turn):
                         return
@@ -228,7 +229,7 @@ class ArrivalMover:
                     self._copy(plan, new, None, Watch(), skips=False)
                     if lost != self._lost_of(piece_id):  # 抄的時候才知道壞了
                         continue
-                    self.local.claim(self._home)
+                    self.claim()
                     self._keep_drafts(plan)
                     if self._core._place_arrived(before, plan, None, spot=Spot(
                         piece_id=placed.piece_id, movement_id=next(iter(placed.movement_ids), ""),
@@ -239,6 +240,14 @@ class ArrivalMover:
                 raise
             finally:
                 self._tell_progress(None)
+
+    def claim(self) -> None:
+        """記下那一份是放進這個譜庫的；放、重做之前都先記，換到別的譜庫時才不會又放一份
+
+        Raises:
+            OSError: 寫不進這台電腦
+        """
+        self.local.claim(self._home)
 
     def _copy(self, plan: Plan, new: List[str], turn: Optional[Turn], watch: Watch, skips: bool = True) -> bool:
         """把要用的譜檔抄過來，已經有的不抄；壞掉、不見的那一份照樣放，跟在原本那裡一樣

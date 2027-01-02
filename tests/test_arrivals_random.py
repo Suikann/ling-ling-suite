@@ -19,8 +19,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_arrivals import Source
 from core.catalog_constants import (
-    CORE_SHEETS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_LOANS, SHEET_PARTS, SHEET_PERFORMANCES,
-    SHEET_PIECES, SHEET_PUBLISH_LOG,
+    CORE_SHEETS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_LOANS, SHEET_PARTS,
+    SHEET_PERFORMANCES, SHEET_PIECES, SHEET_PUBLISH_LOG,
 )
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_namesakes import Answer, Choice, Way
@@ -44,13 +44,15 @@ from tests.catalog_core_case import read_as_one, score_folder
 from tests.failing_writes import Crash, CrashingWrites, FailingWrites
 from tests.random_rounds import Stuck, run_rounds, time_limit
 from tests.synthetic_pdfs import numbered_pdf
-from tests.test_arrivals import ArrivalsTestCase
+from tests.test_arrivals import ArrivalsTestCase, Unreadable
 
 ROUNDS, STEPS = 12, 25
 # 兩邊各自加的樂器與寫法，一邊的寫法可以是另一邊的樂器
 VOICES = ("大嗩", "竹笛", "大竹笛", "口風琴", "高音嗩吶", "二胡")
 # 沒登入時整理的裡面，跟譜庫一開始就有的、另一台會加的同名的
 TITLES = ("望春風", "花好月圓", "將軍令", "兩台都有", "將進酒", "夜來香")
+# 紀錄與場次：曲目併進別首、刪掉了也照樣在
+_ALWAYS_THERE = (SHEET_LOANS, SHEET_PERFORMANCES, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS)
 
 
 class Round(ArrivalsTestCase):
@@ -59,7 +61,8 @@ class Round(ArrivalsTestCase):
     ACTIONS = {
         "change": 2, "settle": 5, "undo": 2, "redo": 1, "bring_waiting": 2, "reopen": 1, "crash": 3, "refuse_writes": 1,
         "lose_requests": 2, "wait": 4, "edit": 2, "edit_there": 2, "write_there": 1.5, "add_there": 1,
-        "remove_there": 0.5, "remove": 0.5, "send_there": 2,
+        "remove_there": 0.5, "remove": 0.5, "send_there": 2, "touch": 1, "touch_there": 1, "undo_after_there": 3, "remove_concert": 0.3,
+        "hide_a_score": 0.7,
     }
 
     def go(self, seed: int, steps: int = STEPS) -> None:
@@ -67,7 +70,10 @@ class Round(ArrivalsTestCase):
         self.chance = random.Random(seed)
         self.build_local()
         self.source = Source(self.state_in("local"))
-        self.removed: Set[str] = set()       # 放進譜庫之後，人從譜庫刪掉的
+        self.units = [
+            (sheet, unit, row_id) for unit in self.source.units for sheet, rows in self.source.rows_of([unit]).items() for row_id in rows
+        ]
+        self.removed: Set[str] = set()       # 放進譜庫之後，人從譜庫刪掉的曲目與場次
         there = PreferencesService(os.path.join(self.folder, "那一台.json"))
         self.catalogs.sign_in()
         self.choices = [self.found()[0], self.catalogs.create("第二個譜庫")]
@@ -119,7 +125,7 @@ class Round(ArrivalsTestCase):
                 self.core.set_stage_headcount(rows[0], voices[0].part_id, Headcount(3))
             for row, piece_id in zip(rows, pieces):
                 if self.chance.random() < 0.4:
-                    self.publish(row, piece_id)
+                    self.publish(self.core, row, piece_id)
         if self.chance.random() < 0.4:
             self.core.remove_piece(self.import_files("碧血丹心", "01-碧血丹心-梆笛.pdf"))
         for _time in range(self.chance.randint(0, 4)):
@@ -132,16 +138,16 @@ class Round(ArrivalsTestCase):
             if self.chance.random() < 0.2:
                 self.core.set_not_for_loan(piece_id, edition_id, True)
 
-    def publish(self, performance: str, piece_id: str) -> None:
+    def publish(self, core: CatalogCore, performance: str, piece_id: str) -> None:
         """一首發過了，只記在這台電腦"""
-        piece = self.core.view.piece(piece_id)
+        piece = core.view.piece(piece_id)
         cell = LastPublished("2027-07-01T10:00:00+08:00", {voice.part_id: SentVoice(voice.name) for voice in piece.voices}).to_cell()
         row = {
             **dict.fromkeys(SHEET_HEADERS[SHEET_PUBLISH_LOG], ""), "id": f"log{performance}", "publish_id": "一次", "group_id": performance,
             "piece_id": f"華夏{performance}", "action": "start",
         }
-        self.core.note_started(performance, Started(row, cell), f"華夏{performance}", piece.edition_id)
-        self.core.note_finished(Finished(
+        core.note_started(performance, Started(row, cell), f"華夏{performance}", piece.edition_id)
+        core.note_finished(Finished(
             performance, ({**row, "id": f"done{performance}", "action": "result"},), True,
             parts_cell({voice.part_id: voice.name for voice in piece.voices}),
         ))
@@ -258,6 +264,15 @@ class Round(ArrivalsTestCase):
             pass
         self.reopen(step)
 
+    def hide_a_score(self, step: int) -> None:
+        """沒登入時整理的有一份譜檔一時讀不到，做幾件事之後又讀得到了"""
+        scores = [name for name in self.kept if name.endswith(".pdf")]
+        if scores:
+            self.open_again(Unreadable(os.path.join(self.local, self.chance.choice(scores))))
+            for name in self.chance.choices(("change", "undo", "wait"), k=2):
+                getattr(self, name)(step)
+            self.reopen(step)
+
     def refuse_writes(self, step: int) -> None:
         """譜庫一時寫不進去：做什麼都沒做成，寫得進去之後照常"""
         if not self.catalogs.spreadsheet_id:
@@ -313,6 +328,61 @@ class Round(ArrivalsTestCase):
         if self.other.view.pieces:
             piece = self.chance.choice(self.other.view.pieces)
             self.other.set_info(piece.id, "", "", InfoField.LEVEL, str(step))
+
+    def touch(self, step: int) -> None:
+        """動曲目以外的：一場的場地、指揮、這場人數，多排一首，或發其中一首"""
+        self.touch_in(self.core, f"這台{step}")
+
+    def touch_there(self, step: int) -> None:
+        """同 touch，另一台做的"""
+        self.touch_in(self.other, f"那台{step}")
+
+    def touch_in(self, core: CatalogCore, said: str) -> None:
+        """touch 的內裡
+
+        Args:
+            core: 在哪一台做
+            said: 改成什麼
+        """
+        rows = core.view.rows
+        played = [row for row in rows[SHEET_PERFORMANCES].values() if row["piece_id"] in rows[SHEET_PIECES] and row["concert_id"]]
+        if not played or not (row := self.chance.choice(played))["edition_id"]:
+            return
+        kind, voices = self.chance.random(), core.view.piece(row["piece_id"], edition_id=row["edition_id"]).voices
+        if kind < 0.2:
+            core.set_concert(row["concert_id"], venue=said)
+        elif kind < 0.4:
+            core.set_credits(row["id"], conductor=said)
+        elif kind < 0.6 and voices:
+            core.set_stage_headcount(row["id"], voices[0].part_id, Headcount(5))
+        elif kind < 0.8:
+            core.add_to_program(row["concert_id"], [(self.chance.choice(core.view.pieces).id, "")])
+        elif not row["huaxia_piece_id"]:
+            self.publish(core, row["id"], row["piece_id"])
+
+    def undo_after_there(self, step: int) -> None:
+        """那台讀到了、動了幾處送出去，這台收到之後才復原幾步"""
+        self.send_there(step)
+        for name in self.chance.choices(("edit_there", "touch_there", "write_there"), k=self.chance.randint(1, 2)):
+            getattr(self, name)(step)
+        self.send_there(step)
+        self.core.start()
+        self.jobs.advance(30)
+        self.check(f"第 {step} 步那台動過了")
+        for _time in range(self.chance.randint(1, 3)):
+            self.core.undo()
+
+    def remove_concert(self, _step: int) -> None:
+        """哪一台刪掉一場"""
+        core = self.chance.choice((self.core, self.other))
+        concerts = sorted(core.view.rows[SHEET_CONCERTS])
+        if concerts:
+            concert_id = self.chance.choice(concerts)
+            try:
+                core.remove_concert(concert_id)
+                self.removed.add(concert_id)
+            except OnHuaXia:
+                pass
 
     def add_there(self, step: int) -> None:
         """另一台加一首，可能跟沒登入時整理的同名"""
@@ -372,12 +442,36 @@ class Round(ArrivalsTestCase):
             is_there = into in rows or into in self.removed or is_joined
             self.assertTrue(is_there, f"{when}：{self.source.title(piece_id)}說放好了，譜庫裡卻沒有")
             self.check_scores(piece_id, homes[0], when)
+        self.check_rows(states, when)
         self.check_told(when)
         for name, state in states.items():
             for row_id, part in state.rows[SHEET_PARTS].items():
                 if part["md5"] in self.source_contents and not part["drive_file_id"]:
                     path = os.path.join(self.folder, "catalogs", name, "files", part["md5"][:2], f"{part['md5']}.pdf")
                     self.assertTrue(os.path.isfile(path), f"{when}：有一份譜只有名字，檔不在 {row_id}")
+
+    def check_rows(self, states: Mapping[str, CatalogState], when: str) -> None:
+        """沒登入時整理的每一列，不是跟著它那一件在來源等著放，就是在放進去的那個譜庫裡：不會兩邊都沒有，也不會兩邊都有
+
+        併進別首、之後又被刪掉或併掉的曲目，它的版本、樂章、分譜與時長另外看（check_scores）；外借、曲目單與這場人數怎樣都在，除非人刪掉
+        那一場。
+        """
+        for sheet, unit, row_id in self.units:
+            if self.concert_of(sheet, row_id) in self.removed:
+                continue
+            homes = [state for state in states.values() if state.brought.get(unit)]
+            there = [state for state in states.values() if row_id in state.rows[sheet]]
+            if sheet in _ALWAYS_THERE or not homes or homes[0].brought[unit] == unit and unit in homes[0].rows[SHEET_PIECES]:
+                row = self.source.state.rows[sheet][row_id]
+                self.assertEqual(len(there), len(homes), f"{when}：{sheet} {row_id} 在 {len(there)} 個譜庫裡，它那一件在 {len(homes)} 個 {row}")
+                self.assertTrue(not homes or there[0] is homes[0], f"{when}：{sheet} {row_id} 不在它那一件的譜庫裡")
+
+    def concert_of(self, sheet: str, row_id: str) -> str:
+        """沒登入時整理的一列在哪一場；不是場次、曲目單與這場人數的是空字串"""
+        rows = self.source.state.rows
+        if sheet == SHEET_CONCERT_HEADCOUNTS:
+            sheet, row_id = SHEET_PERFORMANCES, rows[sheet][row_id]["performance_id"]
+        return rows[sheet][row_id]["concert_id"] if sheet == SHEET_PERFORMANCES else row_id if sheet == SHEET_CONCERTS else ""
 
     def check_told(self, when: str) -> None:
         """看過了還沒放進來的，每一件都有地方說、按得到：不會沒有人管"""
@@ -443,6 +537,8 @@ class Round(ArrivalsTestCase):
         先放進另一個又整個拿回去的，那裡的發譜紀錄留著：真的發過，那張工作表只加不減。
         """
         for row in self.source.state.publishing.log:
+            if self.concert_of(SHEET_PERFORMANCES, row["group_id"]) in self.removed:
+                continue
             counts = {}
             for found in self.choices:
                 sheet = self.google.spreadsheets[found.spreadsheet_id].rows(SHEET_PUBLISH_LOG)[1:]

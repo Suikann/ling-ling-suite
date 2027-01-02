@@ -8,7 +8,7 @@ import sys
 import unittest
 from dataclasses import replace
 from datetime import timedelta
-from typing import Callable, Dict, List, Mapping
+from typing import Callable, Dict, List, Mapping, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -57,6 +57,33 @@ class OnCopy(FailingWrites):
         if not self._left:
             self._action()
         return super().copy_counting_md5(source, target)
+
+
+class Unreadable(FailingWrites):
+    """有一份檔讀不到"""
+
+    def __init__(self, path: str):
+        """
+        Args:
+            path: 讀不到的那一份
+        """
+        super().__init__()
+        self._path = path
+
+    def _check(self, source) -> None:
+        """要讀的是那一份時拋出 OSError"""
+        if source == self._path:
+            raise PermissionError(13, "Permission denied", source)
+
+    def copy_counting_md5(self, source, target) -> str:
+        """抄一份檔"""
+        self._check(source)
+        return super().copy_counting_md5(source, target)
+
+    def md5(self, source) -> str:
+        """讀一份檔"""
+        self._check(source)
+        return super().md5(source)
 
 
 class ArrivalsTestCase(CatalogsTestCase):
@@ -848,6 +875,20 @@ class TestWrongCatalog(ArrivalsTestCase):
         self.use(self.other)
         self.assertEqual((self.titles(), self.core.take_arrived()), (["將進酒", "夜來香"], None))
 
+    def test_putting_them_back_with_redo_counts_like_any_other_way(self):
+        """兩個譜庫都拿回去過，回第一個按重做：放在那裡了，第二個不會再放一份"""
+        for found in (self.choice, self.other):
+            self.use(found)
+            self.core.undo()
+            self.jobs.advance(60)
+        self.use(self.choice)
+        self.core.redo()
+        self.jobs.advance(60)
+        self.assertEqual(self.titles(), [*RELEASED, "將進酒", "夜來香"])
+        self.use(self.other)
+        self.core.bring_waiting()
+        self.assertEqual(self.titles(), [])
+
     def test_the_other_catalog_gets_nothing_while_they_are_in_the_first(self):
         self.use(self.choice)
         for _time in range(2):
@@ -906,28 +947,28 @@ class TestTheSource(NamesakesTestCase):
         bad = self.import_files("將進酒", "01-將進酒-梆笛.pdf")
         md5 = self.core.view.piece(bad).voices[0].md5
         self.import_piece("夜來香")
-        path, files = self.scores_in(self.local)[md5], self.files
-
-        class Unreadable(FailingWrites):
-            """那一份讀不到"""
-
-            def copy_counting_md5(self, source, target) -> str:
-                """要抄的是那一份時拋出 OSError"""
-                if source == path:
-                    raise PermissionError(13, "Permission denied", source)
-                return super().copy_counting_md5(source, target)
-
-            def md5(self, source) -> str:
-                """同上"""
-                if source == path:
-                    raise PermissionError(13, "Permission denied", source)
-                return super().md5(source)
-        self.reopen(Unreadable())
+        files = self.files
+        self.reopen(Unreadable(self.scores_in(self.local)[md5]))
         self.use_released()
         self.assertEqual(self.titles(), [*RELEASED, "夜來香"])
         self.assertEqual((self.core.arrivals.unreadable, self.core.arrivals.error), (("將進酒",), None))
         self.reopen(files)
         self.assertEqual((self.titles(), self.core.arrivals.unreadable), ([*RELEASED, "夜來香", "將進酒"], ()))
+
+    def test_one_that_could_not_be_read_waits_with_the_concert_that_was_taken_back(self):
+        """讀不到的那一首排在拿回去的那一場裡：讀得到之後跟著那一場等，不會自己放進來又少了曲目單那一列"""
+        bad, good = (self.import_files(title, f"01-{title}-梆笛.pdf") for title in ("將進酒", "夜來香"))
+        concert = self.core.add_concert("夏季公演", "2027-07-17", "中山堂")
+        self.core.add_to_program(concert, [(bad, ""), (good, "")])
+        files = self.files
+        self.reopen(Unreadable(self.scores_in(self.local)[self.core.view.piece(bad).voices[0].md5]))
+        self.use_released()
+        self.core.undo()
+        self.reopen(files)
+        self.assertEqual((self.titles(), self.core.arrivals.later, self.core.arrivals.waiting), (RELEASED, Counted(), Counted(2, 1)))
+        self.core.bring_waiting()
+        program = [row.title for item in self.core.view.concerts.concert(concert).items for row in item.rows]
+        self.assertEqual((program, self.core.arrivals.waiting), (["將進酒", "夜來香"], Counted()))
 
     def test_a_damaged_or_lost_score_is_told_like_any_other(self):
         """壞掉、不見的那一份跟在原本那裡一樣：那一首照放，狀態說得出是哪一份"""
@@ -1091,6 +1132,46 @@ class TestTwoComputers(TwoComputersTestCase):
         self.meet()
         for core in (self.core, self.there.core):
             self.assertEqual(sorted(entry.title for entry in core.view.pieces), sorted([*RELEASED, "將進酒", "夜來香"]))
+
+    def add_two_in_a_concert(self) -> Tuple[str, List[str]]:
+        """沒登入時整理了兩首，排進一場，都填了這場人數、借出過
+
+        Returns:
+            （哪一場，兩首的編號）
+        """
+        pieces = [self.import_files(title, f"01-{title}-梆笛.pdf") for title in ("將進酒", "夜來香")]
+        concert = self.core.add_concert("夏季公演", "2027-07-17", "中山堂")
+        for piece_id, row in zip(pieces, self.core.add_to_program(concert, [(piece_id, "") for piece_id in pieces])):
+            piece = self.core.view.piece(piece_id)
+            self.core.lend(piece_id, piece.edition_id, f"借{piece.title}", "2026-09-03", "1 份")
+            self.core.set_stage_headcount(row, piece.voices[0].part_id, Headcount(3))
+        return concert, pieces
+
+    def along(self, core: CatalogCore, concert_id: str) -> Tuple[list, List[str], int]:
+        """跟著曲目走的：（曲目單，借給過誰，填了幾個這場人數）"""
+        rows = core.view.rows
+        program = [row.title for item in core.view.concerts.concert(concert_id).items for row in item.rows]
+        return program, sorted(row["borrower"] for row in rows[SHEET_LOANS].values()), len(rows[SHEET_CONCERT_HEADCOUNTS])
+
+    def test_a_piece_that_stays_keeps_its_loans_its_place_and_its_headcounts(self):
+        """那台改過、復原時留著的那一首：外借、曲目單那一列與這場人數也留著；拿回去的另一首再放一次之後都齊"""
+        concert, pieces = self.add_two_in_a_concert()
+        whole = ["將進酒", "夜來香"], ["借夜來香", "借將進酒"], 2
+        self.use_released()
+        self.meet()
+        self.there.core.set_info(pieces[0], "", "", InfoField.NOTES, "那台寫的")
+        self.meet()
+        self.assertEqual(self.core.undo().skipped, 1)
+        self.assertEqual(self.core.arrivals.waiting, Counted(1, 0), "那一場還有將進酒，也留著")
+        for core in (self.core, self.there.core):
+            self.meet()
+            self.assertEqual(self.along(core, concert), (["將進酒"], ["借將進酒"], 1))
+        for again in (self.core.redo, self.core.undo, self.core.bring_waiting):
+            again()
+        self.meet()
+        self.assertEqual(self.core.arrivals.waiting, Counted())
+        for core in (self.core, self.there.core):
+            self.assertEqual(self.along(core, concert), whole)
 
 
 if __name__ == "__main__":

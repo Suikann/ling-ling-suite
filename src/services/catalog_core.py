@@ -40,6 +40,7 @@ from typing import (
 )
 
 from core.catalog_answers import again_open, answered, check_can_recall, rejoined, with_reopened, without_answered
+from core.arrival_steps import whole_units
 from core.catalog_arrivals import Plan, Source, again, placed_by, taken_back, without_brought
 from core.catalog_conflicts import Conflict, still_open, undecided_rows
 from core.catalog_constants import (
@@ -1052,6 +1053,11 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             while steps and done is None and steps[-1].mark not in self._unfinished_steps:
                 steps, step = steps[:-1], steps[-1]
                 (rows, skipped), one = self._reverted(step)
+                if step.brought:
+                    part = whole_units(step, self._state.rows, self._state.brought, is_undo, lambda each: self._reverted(each)[0].rows)
+                    if part != step:
+                        step, skipped = part, max(skipped, 1)
+                        (rows, _skipped), one = self._reverted(step)
                 answers = again_open(step.answers, rows) if is_undo else step.answers
                 moved = [(change.sheet, change.row_id) for change in step.changes if change.moved]
                 back = replace(step_between(self._state.rows, rows, step.spot, moved), answers=answers, brought=step.brought)
@@ -1077,6 +1083,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
 
     def _with_brought(self, state: CatalogState, step: Step, is_undo: bool) -> CatalogState:
         """復原或重做了沒登入時整理的放進來的那一步：記下拿回去了哪些、又放了哪些，跟著帶過來的刪掉清單、切法與發譜也是"""
+        if self._mover is not None and not is_undo:
+            self._mover.claim()
         source = self._mover.source if self._mover is not None else Source(CatalogState.empty(state.locale))
         return (taken_back if is_undo else again)(state, source, step)
 

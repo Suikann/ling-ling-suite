@@ -9,7 +9,7 @@ from typing import List
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from core.catalog_constants import SHEET_CONCERTS, SHEET_HEADERS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_PUBLISH_LOG
+from core.catalog_constants import SHEET_CONCERTS, SHEET_HEADERS, SHEET_LOANS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_PUBLISH_LOG
 from core.catalog_namesakes import Choice, Way
 from core.publish_contents import LastPublished, SentVoice
 from core.publish_state import Finished, Publishing, Started, Unfinished, parts_cell
@@ -110,13 +110,15 @@ class TestPublished(NamesakesTestCase):
         self.assertIn("log1b", self.log_on_google())
 
     def test_one_published_after_it_arrived_stays_when_it_is_undone(self):
-        """放進來之後才發的：譜在華夏上了，復原不會把那一首帶走，其他的照樣拿回去"""
+        """放進來之後才發的：譜在華夏上了，復原不會把那一首帶走，它借給過誰也留著；其他的照樣拿回去"""
         self.import_files("夜來香", "01-夜來香-梆笛.pdf")
+        loan = self.core.lend(self.plain, self.core.view.piece(self.plain).edition_id, "市立國樂團", "2026-09-03", "1 份")
         self.use_released()
         self.publish(0)
         self.core.undo()
         self.assertIn(self.rows[0], self.rows_of(SHEET_PERFORMANCES))
         self.assertIn(self.plain, self.rows_of(SHEET_PIECES))
+        self.assertIn(loan, self.rows_of(SHEET_LOANS))
         self.assertNotIn("夜來香", self.titles())
         self.assertEqual(self.core.arrivals.waiting.pieces, 1)
         self.core.bring_waiting()
