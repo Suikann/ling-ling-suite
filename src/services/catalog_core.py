@@ -297,6 +297,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         self._trash: Optional[DriveTrash] = None
         self._renames: Optional[DriveRenames] = None
         self._mover: Optional[ArrivalMover] = None
+        self._is_source_unread = False   # 沒登入時整理的那一份這次讀不出來：不能當成已經清掉了
         self._names = DriveNames()       # 每一首在 Drive 上該叫什麼
         self._taken_in: Deque[Tuple[int, Rows, Rows]] = deque(maxlen=_TAKEN_IN_KEPT)  # 每次收進來的：第幾份 view，之前與之後
         self._fresh_files: Set[str] = set()  # 這台電腦剛傳好、試算表還不知道的 Drive 檔：別台動不到，不必再看
@@ -322,9 +323,11 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             self._renames = DriveRenames(self._link, keeper, self._uploading, self._tell_status)
             for member in (self._mirror, self._sending, self._uploads, self._trash, self._renames):
                 self._link.join(member)
-            if arriving is not None:
+            self._is_source_unread = arriving is not None and arriving.local.trouble_path != ""
+            if arriving is not None and arriving.local.source.units:
                 self._mover = ArrivalMover(self, arriving, self._link, self._tell_status)
                 self._link.join(self._mover)
+                self._state = replace(self._state, brought=self._state.brought or self._mover.noted)  # 這台電腦上的內容壞了、重讀的
             else:  # 已經放進別的譜庫了：在這裡拿回去過的不能重做，不然兩邊都有
                 self._state = replace(self._state, undone=tuple(step for step in self._state.undone if not step.brought))
             uploads = {**opened.state.uploads, **unmarked_parts(opened.state, opened.base, self._has_score)}
@@ -1309,6 +1312,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         if self._wanted is None or not same_scores(self._wanted.rows, state.rows):
             self._wanted = _Wanted(state.rows, wanted_scores(state, self._wanted.scores if self._wanted else ()))
         sheet = unsent_places(self._base_rows, state.rows, state.conflicts, held_parts(state), state.sent)
+        if self._mover is not None and state.base and not sheet:
+            self._mover.note_brought()
         sheet |= {(SHEET_PARTS, part_id) for part_id in untold_parts(state)}
         uploads, tasks, unseen = wanted_uploads(state, self._base), bin_tasks(state, self._base), unseen_files(state)
         self._unsent = sheet | {(SHEET_PARTS, each.place.part_id) for each in (*uploads, *tasks) if each.place is not None}
@@ -1793,7 +1798,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             return
         self._cleaned = now
         state = with_expired_gone(self._state, now)
-        if is_brought_over(state) and (self._mover is None or self._mover.discard()):
+        if is_brought_over(state) and not self._is_source_unread and (self._mover is None or self._mover.discard()):
             state, self._mover = without_brought(state), None
         try:
             if state != self._state:

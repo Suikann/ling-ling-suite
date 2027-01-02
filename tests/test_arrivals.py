@@ -26,7 +26,7 @@ from core.models import Headcount
 from core.piece_info import InfoField
 from core.score_turns import TURN_LEFT
 from core.voice_edits import NotThere
-from services.catalog_arrivals import Counted
+from services.catalog_arrivals import Arrivals, Counted
 from services.catalog_core import CatalogCore
 from services.catalogs import Catalogs
 from services.file_service import FileService
@@ -88,6 +88,33 @@ class Unreadable(FailingWrites):
         """讀一份檔"""
         self._check(source)
         return super().md5(source)
+
+
+class Locked(FailingWrites):
+    """有一份 JSON 被別的程式佔用：讀不到、刪不掉"""
+
+    def __init__(self, path: str):
+        """
+        Args:
+            path: 佔用的那一份
+        """
+        super().__init__()
+        self._path = path
+
+    def _check(self, path) -> None:
+        """是那一份時拋出 OSError"""
+        if path == self._path:
+            raise PermissionError(13, "in use", path)
+
+    def read_json(self, path):
+        """讀一份 JSON"""
+        self._check(path)
+        return super().read_json(path)
+
+    def remove_file(self, path) -> None:
+        """刪一份檔"""
+        self._check(path)
+        super().remove_file(path)
 
 
 class ArrivalsTestCase(CatalogsTestCase):
@@ -1030,6 +1057,63 @@ class TestTheSource(NamesakesTestCase):
         self.assertEqual(self.titles(), [*RELEASED, "將進酒"])
         self.reopen()
         self.assertEqual((self.titles(), len(self.contents()["將進酒"])), ([*RELEASED, "將進酒"], 1))
+
+    def delete(self, title: str) -> None:
+        """從譜庫刪掉一首，也傳到 Google 了"""
+        self.core.remove_piece(next(entry.id for entry in self.core.view.pieces if entry.title == title))
+        self.jobs.advance(60)
+
+    def test_one_time_that_it_cannot_be_read_does_not_bring_everything_again(self):
+        """放好滿 30 天了，有一次打開時來源的內容被別的程式佔用：不當成已經清掉，刪掉的不會之後又放回來"""
+        for title in ("將進酒", "夜來香"):
+            self.import_piece(title)
+        self.use_released()
+        self.delete("將進酒")
+        content = os.path.join(self.local, "catalog.json")
+        self.pass_days(28)
+        for _day in range(4):
+            self.catalogs.close(1)
+            self.files = Locked(content)
+            self.open(self.jobs.now() + timedelta(days=1))
+            self.jobs.finish()
+        self.assertEqual(self.catalogs.unreadable_source, content)
+        self.files = FailingWrites()
+        self.pass_days(3)
+        self.assertEqual(self.titles(), [*RELEASED, "夜來香"])
+        self.assertEqual(self.on_google(), [*RELEASED, "夜來香"])
+        self.assertFalse(os.path.exists(self.local), "讀得到了才清掉")
+
+    def damage_the_catalog(self) -> None:
+        """譜庫在這台電腦上的內容壞了；之後打開時改名留著、從 Google 重讀"""
+        self.catalogs.close(1)
+        with open(os.path.join(self.folder, "catalogs", self.catalogs.spreadsheet_id, "catalog.json"), "w", encoding="utf-8") as f:
+            f.write("{")
+
+    def test_it_knows_what_was_placed_after_the_catalog_on_this_computer_was_damaged(self):
+        """重讀之後，刪掉的不會又放進來、問過的不再問；拿回去的還是等人"""
+        for title in ("將進酒", "夜來香"):
+            self.import_piece(title)
+        mine = self.add_mine()
+        self.use_released()
+        self.settle(Choice(way=Way.EDITION, name="大字版", old_name="手抄本"))
+        self.delete("將進酒")
+        before = self.titles()
+        self.damage_the_catalog()
+        self.reopen()
+        self.assertEqual((self.titles(), self.core.twins, self.core.arrivals), (before, (), Arrivals()))
+        self.assertEqual(self.on_google(), before)
+        self.assertNotIn(mine, self.rows_of(SHEET_PIECES))
+
+    def test_what_had_not_reached_google_is_placed_again_after_the_damage(self):
+        """放進來了、還沒傳到 Google 就壞了：重讀之後沒有的再放一次，換到別的譜庫也不會少"""
+        self.import_piece("將進酒")
+        self.catalogs.sign_in()
+        self.catalogs.use(self.found()[0])
+        while "將進酒" not in self.titles():
+            self.jobs.step()
+        self.damage_the_catalog()
+        self.reopen()
+        self.assertEqual(self.on_google(), [*RELEASED, "將進酒"])
 
     def test_it_stays_as_long_as_something_is_not_placed(self):
         self.add_mine()

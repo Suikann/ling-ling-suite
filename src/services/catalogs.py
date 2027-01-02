@@ -367,16 +367,20 @@ class Catalogs:
                 self._preferences.set(CATALOG_ROOT_FOLDER_ID_KEY, home.root_folder_id)
 
     def _has_brought(self, home: Home) -> bool:
-        """沒登入時整理的，有放在這個譜庫的；拿回去了的不算。那個譜庫在這台電腦上的讀不出來時當成有，才不會兩個譜庫都放"""
+        """沒登入時整理的，有放在這個譜庫的；拿回去了的不算。那個譜庫在這台電腦上的讀不出來時當成有，才不會兩個譜庫都放；
+        壞了、還沒重讀的看來源記著的"""
         there = LocalCatalog(os.path.join(self._folder, home.spreadsheet_id), self._files)
-        kept = there.peek()
-        return holds_any(kept.state) if kept is not None else there.content_path != ""
+        kept, local = there.peek(), self._local
+        noted = any(local.brought.values()) if local.home == home else False
+        if kept is None:
+            return there.content_path != "" or noted
+        return holds_any(kept.state) or noted and not kept.state.brought
 
     def _arriving_at(self, home: Home) -> Optional[Arriving]:
-        """要併進這個譜庫的；沒有那一份，或已經有放進別的譜庫的時為 None"""
+        """要併進這個譜庫的，連同一時讀不出來的；沒有那一份，或已經有放進別的譜庫的時為 None"""
         local, other = self._local, self._local.home
         is_others = other is not None and other.spreadsheet_id != home.spreadsheet_id and self._has_brought(other)
-        return Arriving(local, home) if not is_others and local.source.units else None
+        return Arriving(local, home) if not is_others and (local.source.units or local.trouble_path) else None
 
     @property
     def _local(self) -> LocalOnly:

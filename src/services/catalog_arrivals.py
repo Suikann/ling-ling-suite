@@ -18,7 +18,7 @@
 """
 import threading
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Callable, Dict, Hashable, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Hashable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.arrival_steps import THE_REST
 from core.catalog_arrivals import Plan, Source, VoiceNames, first_plan, left, named_rows, settled_plan, still_there, with_piece
@@ -117,6 +117,7 @@ class ArrivalMover:
         self._arrived: Optional[Tuple[Tuple[str, ...], Arrived]] = None  # 哪幾件，與要說的
         self._twins: Dict[str, Twin] = {}      # 問過的每一首，聲部照譜庫的樂器對照寫；來源不會變，對照沒變就不必重算
         self._wording: Hashable = None         # _twins 是照哪一份對照算的
+        self._noted: Mapping[str, str] = {}    # 記在來源那裡的是哪一份
         self._known: Optional[Tuple[CatalogView, tuple, Arrivals]] = None  # 上次算 standing 時的內容
 
     # --- 連線的一員 ---
@@ -140,6 +141,22 @@ class ArrivalMover:
                 return
             self._is_running = True
         self._link.run(Lane.SCORES, self._work)
+
+    def note_brought(self) -> None:
+        """譜庫的每一列都在 Google 上了：放過哪些另外記在來源那裡。這台電腦上的內容壞了、重讀 Google 之後，刪掉的才不會又放一次。核心的
+        _lock 拿著時呼叫"""
+        brought = self._core._state.brought
+        if brought and brought != self._noted:
+            self._noted = brought
+            try:
+                self.local.note_brought(self._home, brought)
+            except OSError:
+                pass  # 記不下也沒關係，下次打開再記
+
+    @property
+    def noted(self) -> Mapping[str, str]:
+        """上次跟 Google 一樣時放過哪些"""
+        return self.local.brought if self.local.home == self._home else {}
 
     def _unseen(self) -> List[str]:
         """還沒看過要不要放的每一件；看過的（要問的、人拿回去的）不再自己放"""

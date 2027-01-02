@@ -44,7 +44,7 @@ from tests.catalog_core_case import read_as_one, score_folder
 from tests.failing_writes import Crash, CrashingWrites, FailingWrites
 from tests.random_rounds import Stuck, run_rounds, time_limit
 from tests.synthetic_pdfs import numbered_pdf
-from tests.test_arrivals import ArrivalsTestCase, Unreadable
+from tests.test_arrivals import ArrivalsTestCase, Locked, Unreadable
 
 ROUNDS, STEPS = 12, 25
 # 兩邊各自加的樂器與寫法，一邊的寫法可以是另一邊的樂器
@@ -62,7 +62,7 @@ class Round(ArrivalsTestCase):
         "change": 2, "settle": 5, "undo": 2, "redo": 1, "bring_waiting": 2, "reopen": 1, "crash": 3, "refuse_writes": 1,
         "lose_requests": 2, "wait": 4, "edit": 2, "edit_there": 2, "write_there": 1.5, "add_there": 1,
         "remove_there": 0.5, "remove": 0.5, "send_there": 2, "touch": 1, "touch_there": 1, "undo_after_there": 3, "remove_concert": 0.3,
-        "hide_a_score": 0.7, "choose": 1.5,
+        "hide_a_score": 0.7, "choose": 1.5, "damage": 0.5, "lock_the_source": 0.5,
     }
 
     def go(self, seed: int, steps: int = STEPS) -> None:
@@ -74,6 +74,7 @@ class Round(ArrivalsTestCase):
             (sheet, unit, row_id) for unit in self.source.units for sheet, rows in self.source.rows_of([unit]).items() for row_id in rows
         ]
         self.removed: Set[str] = set()       # 放進譜庫之後，人從譜庫刪掉的曲目與場次
+        self.is_damaged = False              # 譜庫在這台電腦上的內容壞過：換掉、刪掉的清單跟著沒了
         there = PreferencesService(os.path.join(self.folder, "那一台.json"))
         self.catalogs.sign_in()
         self.choices = [self.found()[0], self.catalogs.create("第二個譜庫")]
@@ -272,6 +273,23 @@ class Round(ArrivalsTestCase):
             for name in self.chance.choices(("change", "undo", "wait"), k=2):
                 getattr(self, name)(step)
             self.reopen(step)
+
+    def damage(self, step: int) -> None:
+        """譜庫在這台電腦上的內容壞了：打開時改名留著，從 Google 重讀"""
+        content = os.path.join(self.folder, "catalogs", self.catalogs.spreadsheet_id, "catalog.json")
+        if self.catalogs.spreadsheet_id and os.path.isfile(content):
+            self.catalogs.close(1)
+            with open(content, "w", encoding="utf-8") as f:
+                f.write("{")
+            self.is_damaged = True
+            self.reopen(step)
+
+    def lock_the_source(self, step: int) -> None:
+        """打開時來源的內容被別的程式佔用，做幾件事之後又讀得到了"""
+        self.open_again(Locked(os.path.join(self.local, "catalog.json")))
+        for name in self.chance.choices(("change", "undo", "redo", "wait", "edit"), k=2):
+            getattr(self, name)(step)
+        self.reopen(step)
 
     def refuse_writes(self, step: int) -> None:
         """譜庫一時寫不進去：做什麼都沒做成，寫得進去之後照常"""
@@ -502,7 +520,8 @@ class Round(ArrivalsTestCase):
     def check_scores(self, piece_id: str, state: CatalogState, when: str) -> None:
         """放進去的一首，每一份譜都找得到：在譜庫裡，或在復原、刪掉與換掉的清單裡"""
         own = {row["md5"] for row in self.source.rows_of([piece_id]).get(SHEET_PARTS, {}).values()} - {""}
-        self.assertLessEqual(own, state.scores(), f"{when}：{self.source.title(piece_id)}的譜不見了")
+        if not self.is_damaged:
+            self.assertLessEqual(own, state.scores(), f"{when}：{self.source.title(piece_id)}的譜不見了")
 
     def finish(self) -> None:
         """都選完、放完、送完：兩邊跟 Google 一樣，沒有剩下的"""
