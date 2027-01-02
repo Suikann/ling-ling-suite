@@ -528,7 +528,8 @@ class OldLibrary:
             return Reason.NO_TITLE, 0, ""
         if batch.repeats_a_movement:
             return Reason.SAME_MOVEMENT, 0, ""
-        odd = next(filter(is_odd_title, titles), None)
+        forms = [draft.about.form for draft in drafts]
+        odd = next((title for title, form in zip(titles, forms) if is_odd_title(title + form)), None)  # 「音樂會組曲」的「音樂會」
         if odd is not None:
             return Reason.ODD_TITLE, 0, odd
         maybe = next(filter(None, (title_or_voice(draft, batch) for draft in drafts)), "")

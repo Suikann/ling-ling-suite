@@ -7,7 +7,7 @@
 使用範例：
     is_version("舊版"), is_version("望春風")          # (True, False)
     split_version("望春風(修訂)")                     # ("望春風", "修訂")
-    is_occasion("2018公演")                           # True
+    is_occasion("2018公演"), is_occasion("音樂會序曲")  # (True, False)
     is_a_name("scan0001"), is_a_name("新增資料夾 (2)")  # (False, False)
 """
 import re
@@ -47,6 +47,11 @@ _OCCASION = re.compile(
     "公演|音樂會|演奏會|演唱會|演出|比賽|大賽|成發|成果|巡演|巡迴|展演|校慶|社慶|週年|周年|學年|學期|年度|暑訓|寒訓|暑期|寒假|暑假|concert|recital|festival",
     re.IGNORECASE,
 )
+# 以體裁結尾的是一首曲子，不是哪一場：「音樂會序曲」「校慶進行曲」；「安可曲」「指定曲」是一類，不算
+_IS_A_PIECE = re.compile(
+    r"(?:(?:序|進行|組|套|協奏|交響|奏鳴|狂想|幻想|隨想|圓舞|舞|變奏|小夜|敘事|嬉遊|前奏|間奏|練習|大合)[曲唱]|(?<![a-z])(?:overture|march|suite|fanfare|waltz|concerto|symphony))"
+    r"\s*(?:[(\[【〔].*)?", re.IGNORECASE,
+)
 _ONLY_DATE = re.compile(rf"(?:{_DATE}|(?:民國)?\s*\d{{2,3}}\s*年(?:\s*\d{{1,2}}\s*月)?|\d{{1,2}}\s*月(?:\s*\d{{1,2}}\s*日)?)")
 # 只有數字與符號，或掃描、相機、系統自己取的，或只說放的是檔案
 _NOT_A_NAME = re.compile(
@@ -78,9 +83,10 @@ def split_copy(title: str) -> Tuple[str, str]:
 
 
 def is_occasion(name: str) -> bool:
-    """說的是哪一場、哪一年：「2018公演」「113 學年」「2019-03」"""
+    """說的是哪一場、哪一年：「2018公演」「113 學年」「2019-03」；「音樂會序曲」是曲名"""
     plain = _plain(name)
-    return bool(_OCCASION.search(plain) or _ONLY_DATE.fullmatch(plain))
+    is_a_piece = any(match.end() == len(plain) for match in _IS_A_PIECE.finditer(plain))
+    return bool(_OCCASION.search(plain) and not is_a_piece or _ONLY_DATE.fullmatch(plain))
 
 
 def is_a_name(words: str) -> bool:
