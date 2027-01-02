@@ -472,8 +472,9 @@ class Round(ArrivalsTestCase):
             there = [state for state in states.values() if row_id in state.rows[sheet]]
             if sheet in _ALWAYS_THERE or not homes or homes[0].brought[unit] == unit and unit in homes[0].rows[SHEET_PIECES]:
                 row = self.source.state.rows[sheet][row_id]
-                if not homes:
-                    there = [state for state in there if unit not in state.rows[SHEET_PIECES] and unit not in state.rows[SHEET_CONCERTS]]
+                if not homes:  # 拿回去時別台選了留著的那一首、那一場
+                    kept = {unit, self.concert_of(sheet, row_id)}
+                    there = [state for state in there if not kept & {*state.rows[SHEET_PIECES], *state.rows[SHEET_CONCERTS]}]
                 self.assertEqual(len(there), len(homes), f"{when}：{sheet} {row_id} 在 {len(there)} 個譜庫裡，它那一件在 {len(homes)} 個 {row}")
                 self.assertTrue(not homes or there[0] is homes[0], f"{when}：{sheet} {row_id} 不在它那一件的譜庫裡")
 
@@ -562,7 +563,7 @@ class Round(ArrivalsTestCase):
             self.assertEqual(counts[home], 1, f"發譜紀錄 {row['id']} 不在 Google 上")
             played = rows[SHEET_PERFORMANCES][row["group_id"]]
             self.assertEqual(played["huaxia_piece_id"], row["piece_id"])
-            for part_id in parts_of(played["huaxia_parts"]):
+            for part_id in parts_of(played["huaxia_parts"]) if played["piece_id"] not in self.removed else ():
                 self.assertEqual(rows[SHEET_EDITIONS][rows[SHEET_PARTS][part_id]["edition_id"]]["piece_id"], played["piece_id"])
 
     def check_like_google(self, spreadsheet_id: str, state: CatalogState) -> None:

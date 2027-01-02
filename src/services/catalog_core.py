@@ -273,6 +273,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         self._status_listeners: List[Callable[[], None]] = []
         opened = self._store.open(locale)
         self._state = opened.state
+        self._old_steps = len(self._state.steps)  # 最底下這幾步不是人這次打開之後做的：背後放進來的接在它們後面
         self._base = opened.base
         self._cuts = CutDesk(self._store, lambda: self._state, self._now, _random_id, opened.drafts)
         self._rotating = RotateDesk(self._store, self._lock, self._content_of, self._put_turned, self._tell_turned, opened.turns)
@@ -991,7 +992,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             del self._unfinished_steps[mark]
             self._tell_status()
 
-    def _keep_step(self, state: CatalogState, step: Step, base: Optional[Rows] = None) -> None:
+    def _keep_step(self, state: CatalogState, step: Step, base: Optional[Rows] = None, is_aside: bool = False) -> None:
         """寫下人做的一步，記成可以復原的，換掉與刪掉的也記下；又改了別的，剛剛復原的就不能重做了。_lock 拿著時呼叫
 
         在「算一步」的那一段裡時，併進那一段的那一步。併完等於沒有改的不算一步，這一段清掉的重做也放回去，除非別的執行緒
@@ -1001,6 +1002,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             state: 改了之後的，steps 與 undone 由這裡換
             step: 這一步
             base: 同 _keep_changed
+            is_aside: 背後自己做的：排在人這次打開之後做的每一步下面，也不動剛剛復原的，人接著按的才是他剛做的那一件
 
         Raises:
             OSError: 寫不進這台電腦，維持原本的樣子
@@ -1020,14 +1022,19 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         if unfinished and unfinished.start is not None:
             start = unfinished.start
         place = next((place for place, each in enumerate(steps) if mark and each.mark == mark), None)
+        old_steps = min(self._old_steps, len(steps))
         if place is None:
-            steps = (*steps, replace(step, mark=mark))[-STEPS_KEPT:]
+            above = old_steps if is_aside else len(steps)
+            steps = (*steps[:above], replace(step, mark=mark), *steps[above:])
+            old_steps = max(0, old_steps + is_aside - max(0, len(steps) - STEPS_KEPT))
+            steps, undone = steps[-STEPS_KEPT:], self._state.undone if is_aside else ()
         else:
             both = with_places(joined(steps[place], step), start, state.rows)
             undone = cleared if both.is_empty else ()
             steps = (*steps[:place], *(() if both.is_empty else (both,)), *steps[place + 1:])
         state = self._with_left_scores(self._with_thrown(state, step), one)
-        self._keep_changed(replace(state, steps=steps, undone=undone), base)
+        self._keep_changed(replace(state, steps=steps, undone=undone), base, counts=not (is_aside and self._turns))
+        self._old_steps = old_steps
         if unfinished:
             unfinished.undone, unfinished.turns, unfinished.start = cleared, self._turns, start
 
@@ -1071,6 +1078,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
                 if skipped or not back.is_empty:
                     done = Travelled(step.spot, skipped, not back.is_empty)
             steps, undone = (steps, others) if is_undo else (others, steps)
+            old_steps = min(self._old_steps, len(steps))
             state = replace(self._state, rows=rows, conflicts=conflicts, steps=steps, undone=undone)
             for step in passed:
                 state = self._with_brought(state, step, is_undo) if step.brought else state
@@ -1080,6 +1088,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             self._check_turned(rows, is_next=True)  # 復原到更早的一步了：剛剛拿掉的那幾下不能再重做，先後才不會亂
             state = self._with_thrown(state, gone, once_thrown(state.thrown, steps) if is_undo else None)
             self._keep_changed(self._with_left_scores(state, one))
+            self._old_steps = old_steps
         self._tell()
         self._tell_status()
         return done
@@ -1122,7 +1131,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             if spot is None and plan.state.rows == before.rows:
                 self._store.save(plan.state)
                 self._state = plan.state
-                self._mover.note_arrived(plan, None)
+                self._mover.note_arrived(plan)
                 return True
             first = next((into for into in plan.placed.values() if into in plan.state.rows[SHEET_PIECES]), "")
             here, uploads = self._store.here, before.uploads
@@ -1132,9 +1141,10 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             }
             plan = plan._replace(state=replace(plan.state, uploads={**lost, **uploads}))
             step = step_between(before.rows, plan.state.rows, spot or Spot(piece_id=first))
-            self._keep_step(plan.state, replace(step, brought=placed_by(before, plan)))
+            self._keep_step(plan.state, replace(step, brought=placed_by(before, plan)), is_aside=turn is not None)
             if spot is None:
-                self._mover.note_arrived(plan, self._turns)
+                is_last = self._old_steps == len(self._state.steps) or turn is None
+                self._mover.note_arrived(plan, True, self._turns if is_last else None)
         self._tell()
         self._tell_status()
         return True
@@ -1211,12 +1221,13 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         """要換成 state 了：這一次換掉、刪掉的記進去，從現在留 30 天；復原的只記以前就不見過的（only，見 once_thrown）"""
         return replace(state, thrown=with_new(state.thrown, step, self._state.rows, state.rows, self._now(), _random_id, only))
 
-    def _keep_changed(self, state: CatalogState, base: Optional[Rows] = None) -> None:
+    def _keep_changed(self, state: CatalogState, base: Optional[Rows] = None, counts: bool = True) -> None:
         """寫下人改了之後的內容，_lock 拿著時呼叫
 
         Args:
             state: 改了之後的
             base: 上次同步時的樣子跟著換成什麼（人選了兩邊改到同一格的）；省略時不換
+            counts: 算在 turns 裡；人已經在改的時候背後自己做的不算，下方那句話附的「復原」還是他剛做的那一件
 
         Raises:
             OSError: 寫不進這台電腦，維持原本的樣子
@@ -1234,7 +1245,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         self._put_in_place(state, CatalogView(state, self._view), None if base is self._base else base)
         self._to_compare = self._to_compare or len(state.conflicts) < len(before.conflicts)
         self._seen_unread = with_edit(self._seen_unread, before.rows, state.rows)
-        self._turns += 1
+        self._turns += counts
         self._look_over(touched=True)
 
     def _put_in_place(self, state: CatalogState, view: CatalogView, base: Optional[Rows] = None) -> None:

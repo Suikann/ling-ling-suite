@@ -128,7 +128,7 @@ class AppWindow(QMainWindow):
         )
         self._leaving, self._sending_again = Leaving(catalogs, self.set_notice, self.close), False
         self._switching = Switching(catalogs, self.set_notice, self._use_library)
-        self._undo_button = RailButton("undo", phrase("window.undo"), self.undo)
+        self._undo_button = RailButton("undo", phrase("window.undo"), self._press_undo)
         self._notices = NoticeBar()
         self.publish_watch = PublishWatch(self, self._huaxia, self._open_publishing)  # 正在發的譜，在哪一頁都看得到
         self.publish_watch.use(catalogs.publishing)
@@ -173,6 +173,8 @@ class AppWindow(QMainWindow):
         )
         self._toast, self._told_at = Toast(self), 0
         self._toast.gone.connect(self._tell_aside, Qt.QueuedConnection)  # 收起來的當下可能正要說下一句
+        self._pressed_at = 0                  # 按下「復原」時改過幾次
+        self._undo_button.pressed.connect(self._note_pressed)
         self._final_at: Optional[int] = None  # 剛做了不能復原的事時，那時改過幾次（CatalogCore.turns）
         self._place, self._is_dropping = Place.CATALOG, False  # 在哪一個地方；打的字存不成，還是要關
         for keys, travel in (("Ctrl+Z", self.undo), ("Ctrl+Shift+Z", self.redo), ("Ctrl+Y", self.redo)):
@@ -288,6 +290,17 @@ class AppWindow(QMainWindow):
         elif not self._catalog.cut.undo():
             self.say(phrase("window.undo.none"))
 
+    def _press_undo(self):
+        """按了最左欄的「復原」；按著的時候背後放進來了，最近的一步已經不是按下時的那一步：說一聲、不動"""
+        if self._pressed_at == self._catalogs.core.turns or self._is_cutting():
+            self.undo()
+        else:
+            self.say(phrase("window.undo.passed"))
+
+    def _note_pressed(self):
+        """按下「復原」了：記下那時改到第幾次"""
+        self._pressed_at = self._catalogs.core.turns
+
     def redo(self):
         """把剛剛復原的再做一次；正在切譜時同上"""
         if not self._is_cutting():
@@ -300,8 +313,11 @@ class AppWindow(QMainWindow):
         return self._stack.currentWidget() is self._catalog and self._catalog.is_cutting
 
     def _undo_catalog(self, is_told: bool = False):
-        """改回譜庫的上一個改動；剛做的那件事不能復原時先說，再按一次才復原更早的。is_told 見 _travel"""
+        """改回譜庫的上一個改動；剛做的那件事不能復原時先說，再按一次才復原更早的。背後剛放進來、還沒說的也先說。is_told 見 _travel"""
         core = self._catalogs.core
+        if not is_told and core.is_arrival_untold and not core.rotating.can_undo:
+            self._tell_arrived()
+            return
         if self._final_at == core.turns and core.can_undo:
             self._final_at = None
             self._toast.say(
@@ -498,9 +514,7 @@ class AppWindow(QMainWindow):
         if self._toast.isVisible():
             return
         core = self._catalogs.core
-        arrived = self._catalog.arrivals.words_of_arrived()
-        if arrived is not None:
-            self.say(arrived[0], undoable=arrived[1])
+        if self._tell_arrived():
             return
         joined = [piece.title for piece in map(core.view.piece, core.take_joined()) if piece is not None]
         if joined:
@@ -512,6 +526,13 @@ class AppWindow(QMainWindow):
             self.say(phrase("score.relinked", title=title, name=voice))
         elif places:
             self.say(phrase("score.relinked.several", count=len(places)))
+
+    def _tell_arrived(self) -> bool:
+        """沒登入時整理的剛自己放進來了多少，在下方說；沒有時回傳 False"""
+        arrived = self._catalog.arrivals.words_of_arrived()
+        if arrived is not None:
+            self.say(arrived[0], undoable=arrived[1])
+        return arrived is not None
 
     # --- 匯出 ---
 

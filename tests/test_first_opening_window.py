@@ -14,6 +14,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QLineEdit
 
+from core.catalog_constants import SHEET_PIECES
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_namesakes import Choice, Way
@@ -290,6 +291,87 @@ class TestArriving(ArrivingWindowTestCase):
         self.assertTrue(self.is_there(window, "這台電腦上的 1 首會放進來"))
         self.finish_jobs()
         self.assertEqual(self.titles(), ["將進酒"])
+
+
+class TestArrivingWhileWorking(ArrivingWindowTestCase):
+    """選好譜庫、還沒放完的時候人已經在改：「復原」拿回去的是人剛做的那一件，不是背後放進來的"""
+
+    def setUp(self):
+        super().setUp()
+        for title in ("將進酒", "夜來香"):
+            self.add_local(title)
+        self.window = self.open_window()
+        self.window._choose_library()
+        self.window._sign_in.start()
+        self.wait_for(lambda: self.button_there(self.window, "打開"), "找到譜庫")
+        self.click(self.window, "打開")
+        while self.catalogs.core.status.never_read:  # 讀好了，還沒放
+            self.jobs.step()
+        self.app.processEvents()
+        self.before = self.titles()
+
+    def write_notes(self, words: str):
+        """改望春風的備註"""
+        self.catalogs.core.set_info("b0000002", "", "", InfoField.NOTES, words)
+        self.window.say("改好了", undoable=True)
+        self.app.processEvents()
+
+    @property
+    def notes(self) -> str:
+        """望春風的備註"""
+        return self.catalogs.core.view.rows[SHEET_PIECES]["b0000002"]["notes"]
+
+    def arrive(self):
+        """背後放進來了"""
+        self.jobs.advance(5)
+        self.finish_jobs()
+        self.assertEqual(self.titles(), [*self.before, "將進酒", "夜來香"])
+
+    def test_undo_takes_back_what_was_just_done(self):
+        """放進來時下方還說著剛改的那件事：那句話的復原、最左欄的都是改回那一件；再按一次才輪到放進來的"""
+        was = self.notes
+        for undo in (lambda: self.click(self.window._toast, "復原"), self.window.undo):
+            with self.subTest(undo=undo):
+                self.write_notes("下半年要演")
+                if self.titles() == self.before:
+                    self.arrive()
+                undo()
+                self.app.processEvents()
+                self.assertEqual((self.notes, self.titles()), (was, [*self.before, "將進酒", "夜來香"]))
+        self.catalogs.core.redo()
+        self.assertEqual(self.notes, "下半年要演")
+        for _time in range(2):
+            self.catalogs.core.undo()
+        self.assertEqual(self.titles(), self.before)
+
+    def test_it_arrives_while_the_button_is_held(self):
+        """按著「復原」時才放進來"""
+        was = self.notes
+        self.write_notes("下半年要演")
+        self.hold_button(self.window._undo_button, self.arrive)
+        self.assertEqual((self.notes, self.titles()), (was, [*self.before, "將進酒", "夜來香"]))
+
+    def test_what_arrived_is_told_before_it_is_taken_back(self):
+        """這次打開之後沒有改過什麼：還沒說放進來了就按復原，先說；說了之後再按才拿回去"""
+        self.hide_toast(self.window)
+        self.window.say("別的事")
+        self.arrive()
+        self.assertNotIn("放進來了", "".join(self.words_on(self.window._toast)))
+        self.window.undo()
+        self.app.processEvents()
+        self.assertIn("這台電腦上的 2 首放進來了", self.words_on(self.window._toast))
+        self.assertEqual(self.titles(), [*self.before, "將進酒", "夜來香"])
+        self.window.undo()
+        self.assertEqual(self.titles(), self.before)
+
+    def test_an_earlier_step_is_not_mistaken_for_it(self):
+        """上次打開時改的還復原得了：按著「復原」時才放進來的，不會變成拿回放進來的"""
+        self.write_notes("上次改的")
+        self.window.close()
+        self.window = self.open_window()
+        self.hide_toast(self.window)
+        self.hold_button(self.window._undo_button, self.arrive)
+        self.assertEqual((self.notes, self.titles()), ("上次改的", [*self.before, "將進酒", "夜來香"]))
 
 
 class TestChoosingAnother(ArrivingWindowTestCase):

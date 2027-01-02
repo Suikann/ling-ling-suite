@@ -63,7 +63,8 @@ class Arrived(NamedTuple):
 
     Attributes:
         count: 幾首、幾場
-        turns: 放好的時候改過幾次（CatalogCore.turns），之後又改了別的就不能從那句話復原；譜庫本來就都有、沒有改到什麼的為 None
+        turns: 放好的時候改過幾次（CatalogCore.turns），之後又改了別的就不能從那句話復原；譜庫本來就都有、沒有改到什麼的，與人那時已經
+            在改、排在他改的下面的為 None
     """
     count: Counted
     turns: Optional[int]
@@ -312,10 +313,16 @@ class ArrivalMover:
         """譜庫切到一半、新增的聲部名稱"""
         return [voice.name for draft in self._core.cuts.started for voice in draft.added]
 
-    def note_arrived(self, plan: Plan, turns: Optional[int]) -> None:
-        """記下自己放進來了多少，之後跟人說；turns 見 Arrived"""
+    def note_arrived(self, plan: Plan, has_changed: bool = False, turns: Optional[int] = None) -> None:
+        """記下自己放進來了多少，之後跟人說
+
+        Args:
+            plan: 怎麼放的
+            has_changed: 改到了什麼；譜庫本來就都有的是 False，只有其他的時不必說
+            turns: 同 Arrived
+        """
         count = _count(plan.placed, self.source.pieces)
-        if count.pieces or count.concerts or count.others and turns is not None:  # 其他的譜庫本來就有的不必說
+        if count.pieces or count.concerts or count.others and has_changed:
             self._arrived = tuple(plan.placed), Arrived(count, turns)
 
     def _tell_progress(self, progress: Optional[Progress]) -> None:
@@ -340,6 +347,12 @@ class ArrivalMover:
         found, self._arrived = self._arrived, None
         brought = self._core._state.brought
         return found[1] if found and all(brought.get(unit) for unit in found[0]) else None
+
+    @property
+    def is_untold(self) -> bool:
+        """同 CatalogCore.is_arrival_untold"""
+        found = self._arrived
+        return found is not None and found[1].turns == self._core.turns
 
     @property
     def still_on_google(self) -> Tuple[str, ...]:
@@ -394,6 +407,11 @@ class ArrivalActions:
     def arrivals(self: "CatalogCore") -> Arrivals:
         """沒登入時整理的，還有哪些不在這個譜庫裡"""
         return self._mover.standing if self._mover is not None else Arrivals()
+
+    @property
+    def is_arrival_untold(self: "CatalogCore") -> bool:
+        """最近的那一步是自己放進來的，還沒跟人說（take_arrived）：人這時按「復原」說的是別件事"""
+        return self._mover is not None and self._mover.is_untold
 
     @property
     def still_on_google(self: "CatalogCore") -> Tuple[str, ...]:
