@@ -5,6 +5,7 @@
 其他的測試兩台共用一個時鐘（tests/manual_jobs.py），一台到 Drive 了、試算表還沒寫的那幾秒別台都還沒讀到。這裡每台各有自己的
 （tests/catalog_core_case.py 的 OwnClocksCase），亂做一通的在 tests/test_catalog_own_clocks_random.py。
 """
+import itertools
 import os
 import sys
 import unittest
@@ -14,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_constants import SHEET_PARTS
 from core.catalog_status import StatusKind
+from core.models import Headcount
 from core.piece_info import InfoField
 from tests.catalog_core_case import OwnClocksCase
 
@@ -95,6 +97,42 @@ class TestPutBackOnDrive(OwnClocksCase):
         self.assertEqual(self.scores(), [theirs] * 4)
         for core in everyone:
             self.assert_same_as_google(core)
+
+
+class TestTakenOutAgain(OwnClocksCase):
+    """那台丟掉的檔，這台還不知道就從垃圾桶拿回來：之後沒有人要了，也還有人丟"""
+
+    def test_a_file_taken_out_by_one_that_did_not_know_is_thrown_away_again(self):
+        for mine, last in itertools.product(("drop_score", "remove_voice"), ("drop_score", "remove_voice", "swap")):
+            with self.subTest(mine=mine, last=last):
+                self.doCleanups()
+                self.setUp()
+                here, there = self.started("這台"), self.started("那台")
+                piece = self.imported(here, self.folder("春江花月夜", "梆笛.pdf", "高胡.pdf"))
+                voice = piece.voices[1].part_id
+                self.sync(here, there)
+                file_id = self.row_of(SHEET_PARTS, id=voice)["drive_file_id"]
+                getattr(here, mine)(voice)
+                here.undo()
+                here.set_headcount(piece.voices[0].part_id, Headcount(3, 3))
+                there.remove_piece(piece.id)
+                self.sync(there)
+                there.undo()
+                if last == "swap":
+                    there.swap_scores(voice, there.add_voice(piece.id, "", "琵琶"))
+                else:
+                    getattr(there, last)(voice)
+                self.clock(there).finish()
+                here.start()
+                self.clock(here).finish()
+                for core in (there, here) * 3:
+                    self.sync(core, seconds=120)
+                self.assertEqual([core.status.kind for core in (here, there)], [StatusKind.COMPLETE] * 2)
+                self.assert_trash_is_right()
+                registered = [row["drive_file_id"] for row in self.rows_of(SHEET_PARTS)]
+                self.assertEqual(self.google.drive.is_trashed(file_id), file_id not in registered)
+                for core in (here, there):
+                    self.assert_same_as_google(core)
 
 
 if __name__ == "__main__":

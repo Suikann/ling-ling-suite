@@ -52,10 +52,10 @@ class LibraryFiles:
             root: 譜庫根資料夾的 Drive ID；省略時照服務的
         """
         self._scores, self._root = scores, root
-        self._taken_out: List[str] = []
+        self._taken_out: List[DriveFile] = []
 
-    def taken_out(self) -> List[str]:
-        """從垃圾桶拿回來的資料夾（revive），連同要拿的那一個經過的每一層，不連同「樂譜」；拿過就不再給"""
+    def taken_out(self) -> List[DriveFile]:
+        """從垃圾桶拿回來的（revive），連同經過的每一層資料夾，不連同「樂譜」；拿過就不再給"""
         found, self._taken_out = self._taken_out, []
         return found
 
@@ -112,8 +112,9 @@ class LibraryFiles:
             if above and file.trashed:
                 thrown = self._thrown(service, above)
                 service.take_out_of_trash(thrown.id)
-                if thrown.is_folder:
-                    self._taken_out += [each.id for each in above if each.is_folder and each.id != self._scores]
+                self._taken_out += [
+                    each for each in above if each.id != self._scores and (thrown.is_folder or each.id == thrown.id)
+                ]
             return above or []
         try:
             for _attempt in range(_NESTED_TRASH):

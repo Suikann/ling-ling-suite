@@ -101,7 +101,7 @@ def with_own_change(before: CatalogState, after: CatalogState) -> CatalogState:
 def with_others_change(before: CatalogState, after: CatalogState, base: Rows) -> CatalogState:
     """跟 Google 上的合好了：這台電腦傳上去、試算表從來不知道的檔，沒有人要了就由這台電腦丟；丟過的又有人登記了就拿回來。
     別台收掉的樂章的子資料夾，這台剛好又放了一份進去、照舊的把譜搬了進去，那台沒看到的，也由這台收。別台刪掉的一份譜，這台還不知道、剛換過它的內容的，
-    檔是這台從垃圾桶拿回來的，也由這台再看一次；跟著拿回來的資料夾（with_taken_out）也是
+    也由這台再看一次；這台從垃圾桶拿回來的檔與資料夾（with_taken_out）也是
 
     Args:
         before: 合之前的
@@ -109,7 +109,8 @@ def with_others_change(before: CatalogState, after: CatalogState, base: Rows) ->
         base: 合之前上次同步時的樣子
     """
     lost, back = _differences(before, after)
-    known = _registered(base) - _put_in(before)
+    taken_out = {key for key in lost & before.drive_bin.keys() if not key.startswith(FOLDER)}
+    known = _registered(base) - _put_in(before) - taken_out
     folders = {key for key in lost if key.startswith(FOLDER)}
     if folders & known:
         known -= folders if folders & before.drive_bin.keys() else _filled_unseen(before, base) | _moved_out(before.rows, after.rows)
@@ -157,15 +158,15 @@ def with_overwritten(state: CatalogState, there: Rows, written: Rows) -> Catalog
     return _with_bin(state, lost, replace(state, rows=there))
 
 
-def with_taken_out(state: CatalogState, folder_ids: Iterable[str], at: str) -> CatalogState:
-    """從垃圾桶拿回來的資料夾：可能是別台刪掉了那一首、這台還不知道就放了譜進去。記著，合好之後沒有人要了就由這台再丟
+def with_taken_out(state: CatalogState, files: Iterable[DriveFile], at: str) -> CatalogState:
+    """從垃圾桶拿回來的：可能是別台刪掉了那一首、那一份譜，這台還不知道就放了譜進去、照舊的拿回來。記著，合好之後沒有人要了就由這台再丟
 
     Args:
         state: 這台電腦的譜庫
-        folder_ids: 拿回來的，連同它裡面、要放的譜經過的每一層；沒有登記的（人建的、曲目資料夾）不記
+        files: 拿回來的譜與它經過的每一層資料夾；沒有登記的（人建的、曲目資料夾）不記
         at: 什麼時候拿回來的（ISO 8601，帶時區）
     """
-    ours = {FOLDER + folder_id for folder_id in folder_ids} & _registered(state.rows) - state.drive_bin.keys()
+    ours = {FOLDER + file.id if file.is_folder else file.id for file in files} & _used(state) - state.drive_bin.keys()
     return replace(state, drive_bin={**state.drive_bin, **dict.fromkeys(sorted(ours), at)}) if ours else state
 
 

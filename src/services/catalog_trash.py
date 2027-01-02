@@ -114,10 +114,10 @@ class DriveTrash:
         with turn.service() as service:
             change = self._bring_back(service, look.task) if look.task.is_wanted else self._throw_away(service, look.task)
         self._keeper.change(change, turn)
-        folder_ids = self._library.taken_out()
-        if folder_ids:
+        files = self._library.taken_out()
+        if files:
             at = self._now().isoformat(timespec="seconds")
-            self._keeper.change(partial(with_taken_out, folder_ids=folder_ids, at=at), turn)
+            self._keeper.change(partial(with_taken_out, files=files, at=at), turn)
         turn.worked()
 
     def _throw_away(self, service: CatalogService, task: BinTask) -> Callable:

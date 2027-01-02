@@ -382,17 +382,17 @@ class ScoreUploads:
         return Putting.DONE, service.update_file(file, content, file.name, next(iter(file.parents), ""))
 
     def _revive(self, turn: Turn, service: CatalogService, file_id: str) -> Optional[DriveFile]:
-        """譜庫的一個檔或資料夾，在垃圾桶裡的先拿回來（LibraryFiles.revive）；跟著拿回來的資料夾記下"""
+        """譜庫的一個檔或資料夾，在垃圾桶裡的先拿回來（LibraryFiles.revive），記下"""
         try:
             return self._library.revive(service, file_id, self._editions())
         finally:
             self._note_taken_out(turn)
 
     def _note_taken_out(self, turn: Turn) -> None:
-        """剛從垃圾桶拿回來的資料夾記下：別台可能刪掉了那一首、這台還不知道，之後沒有人要了由這台再丟"""
-        folder_ids = self._library.taken_out()
-        if folder_ids:
-            self._keeper.change(partial(with_taken_out, folder_ids=folder_ids, at=self._clock().isoformat(timespec="seconds")), turn)
+        """剛從垃圾桶拿回來的記下：別台可能刪掉了那一首、那一份，這台還不知道，之後沒有人要了由這台再丟"""
+        files = self._library.taken_out()
+        if files:
+            self._keeper.change(partial(with_taken_out, files=files, at=self._clock().isoformat(timespec="seconds")), turn)
 
     def _editions(self) -> FrozenSet[str]:
         """版本登記的資料夾"""
