@@ -10,11 +10,12 @@
     core.note_finished(Finished(performance_id, (row,), True, parts))        # 發成了
     core.publishing.unfinished
 """
-from typing import TYPE_CHECKING, Dict, Optional
+from typing import TYPE_CHECKING, Dict, Mapping, Optional, Tuple
 
 from core.catalog_constants import SHEET_CONCERTS, SHEET_PERFORMANCES
 from core.publish_state import (
-    Finished, Publishing, Started, Unfinished, parts_of, with_finished, with_folder, with_published, with_started, with_unfinished,
+    Finished, Publishing, Started, Unfinished, parts_of, unfindable, with_finished, with_folder, with_found, with_published, with_started,
+    with_unfinished,
 )
 
 if TYPE_CHECKING:
@@ -32,6 +33,11 @@ class PublishNotes:
     def huaxia_piece(self: "CatalogCore", performance_id: str) -> str:
         """一首在這場的 HuaXia 曲目編號；還沒發過、已經收回時為空字串"""
         return self._state.rows[SHEET_PERFORMANCES].get(performance_id, {}).get("huaxia_piece_id", "").strip()
+
+    @property
+    def unfindable(self: "CatalogCore") -> Tuple[str, ...]:
+        """記著發過、卻沒有曲目編號的每一首（演出紀錄的編號）"""
+        return unfindable(self._state)
 
     def huaxia_parts(self: "CatalogCore", performance_id: str) -> Dict[str, str]:
         """一首在這場，分譜的編號 → HuaXia 上的聲部（core/publish_state.py 的 parts_of）"""
@@ -56,6 +62,10 @@ class PublishNotes:
     def note_published(self: "CatalogCore", performance_id: str, piece_id: str, published: str, parts: str, edition_id: str) -> None:
         """華夏上已經是這樣、不必動的一首；例外同 note_started"""
         self._note(lambda state: with_published(state, performance_id, piece_id, published, parts, edition_id))
+
+    def note_found(self: "CatalogCore", pieces: Mapping[str, str]) -> None:
+        """這幾首其實在華夏上：演出紀錄的編號 → HuaXia 的曲目編號"""
+        self._note(lambda state: with_found(state, pieces))
 
     def note_folder(self: "CatalogCore", concert_id: str, **cells: str) -> None:
         """一場在華夏上的資料夾、公演行程"""

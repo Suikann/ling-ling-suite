@@ -790,6 +790,86 @@ class TestTwoComputers(GoogleCoreTestCase):
         """Google 上的發譜紀錄"""
         return self.connect().publish_log()
 
+    def look(self, core) -> None:
+        """一台電腦打開發譜頁"""
+        self.desks[core].look(self.concert_id)
+        self.desks[core]._jobs.finish()
+
+    def replace_scores(self, core) -> None:
+        """一台電腦把每個聲部的譜都換成別份，總譜拿掉"""
+        piece = core.view.piece(self.piece)
+        for voice in piece.voices:
+            path = os.path.join(self.folder(f"重打的 {voice.part_id}", "譜.pdf"), "譜.pdf")
+            core.put_score(self.piece, "", voice.part_id, path)
+        core.drop_score(piece.score.part_id)
+
+    def assert_both_can_recall_it(self) -> None:
+        """華夏上的那一首，兩台都認得出是哪一列、都刪不掉，也都看得到發過了"""
+        there, = self.huaxia.tables["pieces"]
+        for core in (self.here, self.other):
+            self.assertEqual(core.huaxia_piece(self.row), there["id"], core._device)
+            self.assertNotEqual(self.state(core), PublishState.UNSENT, core._device)
+            with self.assertRaises(OnHuaXia):
+                core.remove_from_program([self.row])
+
+    def test_not_getting_through_here_does_not_forget_what_the_other_sent_since(self):
+        for synced_first in (True, False):
+            with self.subTest(synced_first=synced_first):
+                self.doCleanups()
+                self.setUp()
+                self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish")
+                self.publish(self.here)  # 送出切換時斷線，不知道成不成
+                self.sync()
+                self.replace_scores(self.other)
+                self.desks[self.other]._jobs.advance(60)
+                self.publish(self.other)
+                if synced_first:
+                    self.sync()
+                self.look(self.here)
+                self.sync()
+                self.assert_both_can_recall_it()
+                self.assertEqual(self.here.publishing.started, {})
+
+    def test_a_cut_while_uploading_does_not_forget_what_the_other_sent_meanwhile(self):
+        def meanwhile() -> None:
+            """這一台還在傳檔，另一台已經發成，也同步過了"""
+            self.desks[self.other]._jobs.advance(60)
+            self.publish(self.other)
+            self.sync()
+        self.replace_scores(self.other)
+        self.huaxia.after("/storage/v1/object/list", meanwhile)
+        self.huaxia.drop_requests("POST", "/storage/v1/object/scores", skip=4)
+        self.publish(self.here)
+        self.assertEqual(self.desks[self.here].take_ended().trouble.halt, Halt.OFFLINE)
+        self.sync()
+        self.assert_both_can_recall_it()
+
+    def test_what_was_sent_earlier_here_does_not_replace_what_the_other_sent_later(self):
+        voice = self.here.view.piece(self.piece).voices[0].part_id
+        self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish", applied=True)
+        self.publish(self.here)  # 其實發成了，還不知道
+        self.sync()
+        self.other.set_stage_headcount(self.row, voice, Headcount(8))
+        self.desks[self.other]._jobs.advance(3600)
+        self.publish(self.other)
+        self.sync()
+        self.look(self.here)
+        self.sync()
+        for core in (self.here, self.other):
+            self.assertEqual(core.view.concerts.last_published(self.row).voices[voice].count, "8", core._device)
+            self.assertEqual(self.state(core), PublishState.SENT, core._device)
+
+    def test_one_that_just_gave_up_does_not_take_the_others_off_the_record(self):
+        """這一台剛看過、華夏上沒有，清掉了；還沒同步，另一台就發成了"""
+        self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish")
+        self.publish(self.here)
+        self.sync()
+        self.look(self.here)
+        self.assertEqual(self.here.huaxia_piece(self.row), "")
+        self.publish(self.other)
+        self.sync()
+        self.assert_both_can_recall_it()
+
     def test_what_one_sends_is_sent_on_the_other_too(self):
         self.publish(self.here)
         self.sync()

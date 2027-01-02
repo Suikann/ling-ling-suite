@@ -32,12 +32,14 @@ from core.locale import Phrase
 from core.publish_state import Unfinished
 from core.voice_edits import NotThere
 from services.activity_log import ActivityLog
+from services.catalog_core import CatalogReadOnly
 from services.file_service import FileService
 from services.huaxia_account import HuaXiaAccount
 from services.huaxia_client import HuaXiaError, HuaXiaEvent
 from services.huaxia_trouble import Halt, Halted, Trouble, check, trouble_of
 from services.jobs import Jobs, Lane
 from services.publish_piece import Job, PieceSender, new_id
+from services.publish_plan import huaxia_piece_id
 from services.publish_runner import UPLOAD_WORKERS
 from services.publish_sheet import PublishSheet, SheetMaker, event_of, folder_of, piece_of, places_of
 from services.publish_there import ConcertThere, attach_event, place_concert, read_concert
@@ -120,6 +122,7 @@ class PublishDesk:
         self._ended: Optional[Ended] = None
         self._failures: Dict[str, Words] = {}      # 演出紀錄的編號 → 剛才為什麼沒發成
         self._is_stopping = False
+        core.subscribe(self._keep_findable)
 
     # --- 現在怎麼樣 ---
 
@@ -226,11 +229,11 @@ class PublishDesk:
 
     def _look(self, concert_id: str) -> None:
         """讀一場"""
-        trouble = None
+        trouble, is_asked = None, self._looking[concert_id]
         try:
-            if self._looking[concert_id]:
+            if is_asked:
                 check(self._account)
-            self._read(concert_id)
+            self._read(concert_id, is_officer=is_asked)
         except Halted as error:
             trouble = error.trouble
         except HuaXiaError as error:
@@ -239,8 +242,11 @@ class PublishDesk:
             trouble = Trouble(Halt.NOT_STORED, detail=why_not_stored(error))
         finally:
             with self._lock:
-                if self._looking.pop(concert_id):
+                is_asked_since = self._looking.pop(concert_id) and not is_asked
+                if is_asked:
                     self._keep(trouble)
+        if is_asked_since:  # 讀到一半人才要發譜：身分還沒查
+            self.look(concert_id)
         self._tell()
 
     def _keep(self, trouble: Optional[Trouble]) -> None:
@@ -249,10 +255,15 @@ class PublishDesk:
         if not (was is not None and now is not None and (was.halt, now.halt) == (Halt.NOT_OFFICER, Halt.SIGNED_OUT)):
             self._trouble = trouble
 
-    def _read(self, concert_id: str) -> None:
-        """讀這一場在華夏上的樣子，順便認出上次沒收到回應的那幾首成了沒有
+    def _read(self, concert_id: str, is_officer: bool = True) -> None:
+        """讀這一場在華夏上的樣子，順便認出上次沒收到回應的那幾首成了沒有，記下其實在華夏上的
+
+        Args:
+            concert_id: 哪一場
+            is_officer: 剛確認過是幹部；不是時華夏上有的也可能看不到，不認成了沒有
 
         Raises:
+            Halted: 正要認的時候不是幹部了
             HuaXiaError: 讀不到
             OSError: 寫不進這台電腦
         """
@@ -267,10 +278,22 @@ class PublishDesk:
             self._account.auth, pieces, folder_of(self._core, concert_id), list(filter(None, (event_of(self._core, concert_id),))),
             self._jobs.now(),
         )
-        for row_id in in_doubt:
+        for row_id in in_doubt if is_officer else ():
             self._sender.settle(row_id, there.pieces[row_id])
+        self._core.note_found({
+            row_id: pieces[row_id] for row_id in rows if there.pieces[row_id].exists and not self._core.huaxia_piece(row_id)
+        })
         with self._lock:
             self._there[concert_id] = there
+
+    def _keep_findable(self) -> None:
+        """譜庫變了：記著發過、卻沒有曲目編號的補回來。編號算得出來，寫不進這台電腦時下次再補"""
+        lost = self._core.unfindable
+        if lost:
+            try:
+                self._core.note_found({row_id: huaxia_piece_id(row_id) for row_id in lost})
+            except (CatalogReadOnly, OSError):
+                pass
 
     # --- 發 ---
 

@@ -149,7 +149,12 @@ class PieceSender:
             return True
         error = group.error
         is_stale = isinstance(error, HuaXiaError) and error.code in _STALE and performance_id not in job.retried
-        self.core.note_finished(Finished(performance_id, () if is_stale else book.rows, False))
+        try:
+            is_absent = self._is_absent(plan.snapshot.piece_id)
+        except (Halted, HuaXiaError) as unseen:  # 看不到華夏上有沒有：還是不知道成不成的，之後 settle 再認
+            is_known = isinstance(error, HuaXiaError) and error.kind is not HuaXiaErrorKind.REJECTED
+            raise error if is_known else unseen
+        self.core.note_finished(Finished(performance_id, () if is_stale else book.rows, False, is_absent=is_absent))
         if is_stale:
             job.retried.add(performance_id)
             if error.code == _NO_SUCH_EVENT and job.event is not None:
@@ -162,8 +167,25 @@ class PieceSender:
         job.failures[performance_id] = group.detail
         return False
 
+    def _is_absent(self, piece_id: str) -> bool:
+        """華夏上沒有這個曲目；不是幹部的看不到，所以讀完再確認一次還是幹部。例外同 send"""
+        exist = self._account.auth.client.existing_pieces(self._account.auth.access_token(), [piece_id])
+        check(self._account)
+        return piece_id not in exist
+
     def settle(self, performance_id: str, there: PieceThere) -> None:
-        """切換送出去、沒收到回應的一首：華夏上登記了那次要登記的譜（全成或全不成），就是發成了；補上那一次的紀錄"""
+        """不知道成不成的一首：華夏上登記了那次要登記的譜（全成或全不成），就是發成了；補上那一次的紀錄
+
+        Args:
+            performance_id: 演出紀錄的編號
+            there: 剛讀到的華夏
+
+        Raises:
+            Halted: 不是幹部了，讀到的可能少了看不到的；什麼都不記
+            HuaXiaError: 連不上
+            OSError: 寫不進這台電腦
+        """
+        check(self._account)
         started = self.core.publishing.started[performance_id]
         record = PublishRecord.from_cells(started.row) or PublishRecord(PublishAction.START)
         paths = {each["file_path"] for each in record.scores_added}
@@ -184,7 +206,7 @@ class PieceSender:
         if not is_done:
             self.core.note_finished(Finished(performance_id, (self.log_row(started.row, replace(
                 _result_of(record), failure=failure_entry("", "no answer", GroupFailure.SWITCH.value),
-            )),), False))
+            )),), False, is_absent=not there.exists))
             return
         result = replace(
             _result_of(record), parts_created=[{"id": part.id, "name": part.name, "absorbed": []} for part in created],

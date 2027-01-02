@@ -532,11 +532,13 @@ class Together(Checks, GoogleCoreTestCase):
             here.core.add_to_program(here.core.add_concert(name, day, "中山堂"), [Pick(piece_id) for piece_id in pieces])
         self.jobs.advance(60)
         self.computers = [here, Computer(self, "另一台")]
-        weights = {"edit": 6, "send": 5, "work": 12, "between": 4, "sync": 3, "wait": 3, "cut": 1.5, "others": 3, "go_on": 2, "choose": 1}
+        weights = {"edit": 6, "send": 5, "work": 12, "between": 4, "sync": 3, "wait": 3, "cut": 2.5, "others": 3, "go_on": 2, "choose": 1, "look": 3}
         for _step in range(STEPS):
             getattr(self, f"act_{self.chance.choices(list(weights), list(weights.values()))[0]}")(self.chance.choice(self.computers))
             self.check()
         self.come_to_rest()
+        for each in self.computers:
+            self.check_findable([each])
         last = self.chance.choice(self.computers)
         for concert_id in [entry.id for entry in last.core.view.concerts.entries]:
             event_id = self.send_all(last, concert_id)
@@ -545,19 +547,33 @@ class Together(Checks, GoogleCoreTestCase):
                 for each in self.computers:
                     self.check_sent(each.core, concert_id, event_id)
         self.check()
-        concerts = last.core.view.concerts
-        out = {last.core.huaxia_piece(row_id) for entry in concerts.entries for row_id in concerts.concert(entry.id).ids}
-        self.assertLessEqual(self.pieces_there(), out, "華夏上有一首認不出是哪一場的哪一首")
+        for each in self.computers:
+            self.check_findable([each])
         self.assertEqual([each.core.publishing.log for each in self.computers], [(), ()])
 
     def check(self) -> None:
-        """隨時都要對的：沒有第二個，別人的沒動"""
+        """隨時都要對的：沒有第二個，至少一台認得出是哪一列，別人的沒動"""
         for each in self.computers:
             for entry in each.core.view.concerts.entries:
                 self.concerts_seen.add(entry.id)
                 self.rows_seen |= set(each.core.view.concerts.concert(entry.id).ids)
         self.check_nothing_twice(self.rows_seen, self.concerts_seen)
+        self.check_findable(self.computers)
         self.assertEqual(self.others.lost(), [])
+
+    def check_findable(self, computers: List[Computer]) -> None:
+        """華夏上的每一首，這幾台裡有一台的曲目單認得出是哪一列：那一列刪不掉，也收得回來"""
+        found = set()
+        for each in computers:
+            concerts = each.core.view.concerts
+            found |= {each.core.huaxia_piece(row_id) for entry in concerts.entries for row_id in concerts.concert(entry.id).ids}
+        self.assertLessEqual(self.pieces_there(), found, "華夏上有一首認不出是哪一場的哪一首")
+
+    def act_look(self, computer: Computer) -> None:
+        """打開發譜頁：在背後讀，順便認出上次沒收到回應的成了沒有"""
+        entries = computer.core.view.concerts.entries
+        if entries:
+            computer.desk.look(self.chance.choice(entries).id)
 
     def act_edit(self, computer: Computer) -> None:
         """改譜庫或演出"""
@@ -604,7 +620,10 @@ class Together(Checks, GoogleCoreTestCase):
                 self.jobs.step()
 
     def act_cut(self, _computer: Computer) -> None:
-        """再過幾個請求就斷一下"""
+        """再過幾個請求就斷一下；常常斷在送出切換的那一刻，才不知道成了沒有"""
+        if self.chance.random() < 0.5:
+            self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish", applied=self.chance.random() < 0.3)
+            return
         self.huaxia.drop_requests("*", "", skip=self.chance.randint(0, 12), applied=self.chance.random() < 0.6)
 
     def act_go_on(self, computer: Computer) -> None:

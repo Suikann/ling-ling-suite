@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_constants import SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_PUBLISH_LOG
 from core.catalog_rows import Row
+from core.publish_contents import later
 from core.voice_edits import NotThere
 
 if TYPE_CHECKING:
@@ -54,11 +55,13 @@ class Started:
     Attributes:
         row: 發譜紀錄的「開始發譜」那一列
         published: 發成之後演出紀錄的 published 寫什麼
-        before: 開始之前的 HuaXia 曲目編號；還不在華夏上時為空字串，沒發成就寫回去
+        before: 開始之前的 HuaXia 曲目編號；還不在華夏上時為空字串
+        was: 開始之前的 published；with_started 填
     """
     row: Row
     published: str
     before: str = ""
+    was: str = ""
 
 
 @dataclass(frozen=True)
@@ -88,11 +91,13 @@ class Finished:
         rows: 要記進發譜紀錄的列
         is_published: 發成了
         parts: 發成了的，分譜的編號 → HuaXia 上的聲部（JSON）
+        is_absent: 沒發成，而且以幹部身分看過，華夏上沒有這個曲目
     """
     performance_id: str
     rows: Tuple[Row, ...]
     is_published: bool
     parts: str = ""
+    is_absent: bool = False
 
 
 def with_unfinished(state: "CatalogState", concert_id: str, unfinished: Optional[Unfinished]) -> "CatalogState":
@@ -115,6 +120,7 @@ def with_started(state: "CatalogState", performance_id: str, started: Started, p
         NotThere: 這一首已經從曲目單拿掉，或要發的曲目、樂章、版本已經從譜庫刪掉，不能再發：發了就沒有地方記它在華夏上，也收不回來
     """
     _check_there(state, performance_id, edition_id)
+    started = replace(started, was=state.rows[SHEET_PERFORMANCES][performance_id]["published"])
     state = _with(
         state, started={**state.publishing.started, performance_id: started}, log=(*state.publishing.log, _whole(started.row)),
     )
@@ -122,18 +128,39 @@ def with_started(state: "CatalogState", performance_id: str, started: Started, p
 
 
 def with_finished(state: "CatalogState", finished: Finished) -> "CatalogState":
-    """一首發完了：記下結果；沒發成的回到開始之前的樣子"""
+    """一首發完了：記下結果
+
+    別台電腦可能在這中間發成了同一首（編號一樣）：沒發成時，華夏上沒有這個曲目、這一列也還是這台自己寫的樣子，才當作沒發過；
+    發成了，而記著的是別台之後才發的，留著那一份。
+    """
     started = dict(state.publishing.started)
     begun = started.pop(finished.performance_id, None)
     state = _with(state, started=started, log=(*state.publishing.log, *map(_whole, finished.rows)))
-    if begun is None:
+    now = state.rows[SHEET_PERFORMANCES].get(finished.performance_id)
+    if begun is None or now is None:
         return state
     if not finished.is_published:
-        return _with_cells(state, SHEET_PERFORMANCES, finished.performance_id, huaxia_piece_id=begun.before)
+        is_ours = now["huaxia_piece_id"] == begun.row["piece_id"] and now["published"] == begun.was
+        is_unsent = finished.is_absent and is_ours and not begun.before
+        return _with_cells(state, SHEET_PERFORMANCES, finished.performance_id, huaxia_piece_id="") if is_unsent else state
     done = _with_cells(
-        state, SHEET_PERFORMANCES, finished.performance_id, published=begun.published, huaxia_parts=finished.parts,
+        state, SHEET_PERFORMANCES, finished.performance_id, huaxia_piece_id=begun.row["piece_id"],
+        published=begun.published if now["published"] == begun.was else later(begun.published, now["published"]),
+        huaxia_parts=parts_cell({**parts_of(now["huaxia_parts"]), **parts_of(finished.parts)}),
     )
     return _without_left(done, finished.performance_id)
+
+
+def with_found(state: "CatalogState", pieces: Mapping[str, str]) -> "CatalogState":
+    """這幾首其實在華夏上，記下來才收得回、那一列才刪不掉：演出紀錄的編號 → HuaXia 的曲目編號"""
+    for performance_id, piece_id in pieces.items():
+        state = _with_cells(state, SHEET_PERFORMANCES, performance_id, huaxia_piece_id=piece_id)
+    return state
+
+
+def unfindable(state: "CatalogState") -> Tuple[str, ...]:
+    """記著發過、卻沒有曲目編號的每一首（演出紀錄的編號）：一台剛當作沒發過，另一台同時發成了，合起來就會這樣"""
+    return tuple(row_id for row_id, row in state.rows[SHEET_PERFORMANCES].items() if row["published"] and not row["huaxia_piece_id"])
 
 
 def with_published(
