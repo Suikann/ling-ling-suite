@@ -827,6 +827,10 @@ class Computer:
                 self._case.live.reject(item.source)
                 if item.source.is_wiped:
                     self._case.brought_back.update(self._with_what_is_under(item.source))
+                elif not item.source.keys:  # 這台早就刪了，選的是照樣刪掉：這台電腦上沒有變，別台剛放回去的要跟著拿掉
+                    self._case.deleted.update(
+                        (sheet, row_id) for sheet, row_id in item.source.places if row_id not in self.rows[sheet]
+                    )
             elif item.source.is_wiped:
                 self._case.live.forget_rows((*item.source.row_ids, *(each.row_id for each in changes if each.after is None)))
         elif item.is_between and item.source.spot.page == SHEET_INSTRUMENTS_PAGE:
