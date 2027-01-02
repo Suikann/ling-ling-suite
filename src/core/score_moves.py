@@ -27,7 +27,7 @@ from core.catalog_view import PieceView, SheetPlace, VoiceEntry
 from core.catalog_voices import headcount_cells, named_parts, part_headcount
 from core.instrument_book import InstrumentBook
 from core.models import Headcount
-from core.voice_edits import brought_name, edition_to_edit, part_row, parts_where, place_voice
+from core.voice_edits import brought_name, edition_to_edit, part_rows, parts_where, place_voice
 from core.voice_names import VoiceKey, voice_key
 
 
@@ -169,16 +169,17 @@ def move_scores(edits: SheetEdits, plan: MovePlan, target: SheetPlace) -> Dict[s
     edition_id = edition_to_edit(edits, target.piece_id, target.movement_id, target.edition_id)
     where = {"edition_id": edition_id, "movement_id": target.movement_id}
     has_list = bool(named_parts(parts_where(edits, **where)))
+    rows = part_rows(edits, [part_id for move in plan.moves for part_id in (move.part_id, move.target_id) if part_id])
     moved: Dict[str, str] = {}
     for number, move in enumerate(plan.moves, start=1):
-        row, part = part_row(edits, move.part_id)
+        row, part = rows[move.part_id]
         files = {column: getattr(part, column) for column in REGISTER}
         if move.fate is Fate.JOINS:
             moved[part.id] = edits.add(SHEET_PARTS, {**where, "is_combined": CATALOG_TRUE, "notes": part.notes, **files})
             edits.delete(SHEET_PARTS, row)
             continue
         if move.target_id:
-            _put(edits, move, files)
+            _put(edits, rows[move.target_id][0], files, move.fate)
             moved[part.id] = move.target_id
         elif not move.name:
             moved[part.id] = add_score(edits, edition_id, target.movement_id, **files)
@@ -186,14 +187,12 @@ def move_scores(edits: SheetEdits, plan: MovePlan, target: SheetPlace) -> Dict[s
             moved[part.id] = _add_voice(edits, where, part, "" if has_list else str(number), files)
         for column in REGISTER:
             edits.set(SHEET_PARTS, row, column, "")
-        edits.show_changes()
     return moved
 
 
-def _put(edits: SheetEdits, move: MovedScore, files: Dict[str, str]) -> None:
+def _put(edits: SheetEdits, row: int, files: Dict[str, str], fate: Fate) -> None:
     """放到那首本來就有的一列：換掉的只換內容，登記的檔不動；不知道內容是什麼的（舊版泠靈登記的）只能連同登記的檔"""
-    row, _part = part_row(edits, move.target_id)
-    is_same_file = move.fate is Fate.REPLACES and files["md5"]
+    is_same_file = fate is Fate.REPLACES and files["md5"]
     for column, value in ({"md5": files["md5"]} if is_same_file else files).items():
         edits.set(SHEET_PARTS, row, column, value)
 

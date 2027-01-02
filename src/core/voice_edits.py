@@ -14,7 +14,7 @@
     move_voice(edits, part_id, follows="t9", section="低音")
 """
 from dataclasses import fields
-from typing import List, Sequence, Set, Tuple
+from typing import Collection, Dict, List, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_edits import SheetEdits
@@ -360,10 +360,24 @@ def parts_where(edits: SheetEdits, **wanted: str) -> Rows:
 
 def part_row(edits: SheetEdits, part_id: str) -> Tuple[int, Part]:
     """分譜現在的列與列號"""
-    found = parts_where(edits, id=part_id)
-    if not found:
-        raise NotThere(part_id)
-    return found[0]
+    return part_rows(edits, [part_id])[part_id]
+
+
+def part_rows(edits: SheetEdits, part_ids: Collection[str]) -> Dict[str, Tuple[int, Part]]:
+    """幾份分譜現在的列與列號，只看一遍；列號在這次改動裡不會變
+
+    Raises:
+        NotThere: 有一份已經不在
+    """
+    place, wanted = SHEET_HEADERS[SHEET_PARTS].index("id"), set(part_ids)
+    numbers = {row[place]: number for number, row in enumerate(edits.tables[SHEET_PARTS], start=1) if row and row[place] in wanted}
+    if wanted - numbers.keys():
+        raise NotThere(min(wanted - numbers.keys()))
+    names, kept = SHEET_HEADERS[SHEET_PARTS], {field.name for field in fields(Part)}
+    return {
+        part_id: (number, Part(**{name: value for name, value in zip(names, edits.tables[SHEET_PARTS][number - 1]) if name in kept}))
+        for part_id, number in numbers.items()
+    }
 
 
 def edition_to_edit(edits: SheetEdits, piece_id: str, movement_id: str, edition_id: str = "") -> str:
