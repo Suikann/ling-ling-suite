@@ -210,6 +210,31 @@ class TestSending(PublishWindowCase):
             row["needed"] for row in self.huaxia.tables["piece_parts"] if row["name"] == "二胡 I"
         ), "6")
 
+    def test_the_same_piece_twice_is_chosen_for_each(self):
+        """同一首排了兩次，兩邊的人數都被人改過：按其中一列，不會連另一列一起選"""
+        window = self.open_page()
+        core = self.catalogs.core
+        piece = next(piece for piece in core.view.pieces if piece.title == "望春風")
+        core.set_headcount(next(each for each in core.view.piece(piece.id).voices if each.name == "二胡 I").part_id, Headcount(6))
+        core.add_to_program(self.concert_id, [Pick(piece.id)])
+        self.app.processEvents()
+        self.open_publishing(window)
+        self.click(window, "發 5 首")
+        self.settle()
+        for row in self.huaxia.tables["piece_parts"]:
+            if row["name"] == "二胡 I":
+                row.update(needed="9", needed_min=9)
+        self.open_publishing(window)
+        self.assertEqual([row for row in self.rows(window) if row[0] == "二胡 I 改成 6 人"], [["二胡 I 改成 6 人", "華夏上是 9 人"]] * 2)
+        self.click_words(window, t("distribute.list"), "二胡 I 改成 6 人")
+        drawn = self.drawn_list(window, t("distribute.list"))
+        lines = [drawn.line(row).data for row in range(1, drawn.count())]
+        self.assertEqual([line.check for line in lines if line.key.part_id], [True, False])
+        self.click_words(window, t("distribute.list"), "全部")
+        self.click(window, "發 5 首")
+        self.settle()
+        self.assertEqual([row["needed"] for row in self.huaxia.tables["piece_parts"] if row["name"] == "二胡 I"], ["6", "9"])
+
     def test_a_headcount_changed_on_huaxia_after_looking_is_kept_and_said(self):
         window = self.open_page()
         self.set_stage("望春風", "二胡 I", 6)

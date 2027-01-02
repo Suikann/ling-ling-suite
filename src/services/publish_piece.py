@@ -58,7 +58,7 @@ class Job:
         rest: 上次沒發完、這次也沒有要發的；接著發的提示還要算它們
         rest_why: 它們上次為什麼停下來
         event_id: 掛在哪個公演行程；不掛時為空字串
-        choices: 人數不同時人選的（plan_piece 的 choices）
+        choices: 人數不同時人選的：演出紀錄的編號 → 選了什麼（plan_piece 的 choices）
         lost: 人在發譜頁上看過、華夏上不見了要補的（Unfinished 的 lost）
         event: 那個公演行程；已經不在時為 None
         operator: 登入的 Discord 帳號名稱
@@ -75,7 +75,7 @@ class Job:
     rest: Tuple[str, ...] = ()
     rest_why: str = ""
     event_id: str = ""
-    choices: Mapping[str, CountChoice] = field(default_factory=dict)
+    choices: Mapping[str, Mapping[str, CountChoice]] = field(default_factory=dict)
     lost: Mapping[str, Tuple[str, ...]] = field(default_factory=dict)
     event: Optional[HuaXiaEvent] = None
     operator: str = ""
@@ -157,7 +157,7 @@ class PieceSender:
             """照這樣補的話要改什麼"""
             return plan_piece(
                 contents, piece_id, there, self.core.huaxia_parts(performance_id), last, files, [job.event] if job.event else [],
-                job.choices, full, leaving,
+                job.choices.get(performance_id, {}), full, leaving,
             )
         plan = made()
         unseen = lost_there(contents, there, last, plan).keys() - set(job.lost.get(performance_id, ())) if last is not None else set()

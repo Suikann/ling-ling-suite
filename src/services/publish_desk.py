@@ -307,8 +307,8 @@ class PublishDesk:
     # --- 發 ---
 
     def start(
-        self, concert_id: str, performance_ids: Sequence[str], event_id: str = "", choices: Mapping[str, CountChoice] = {},
-        lost: Mapping[str, Tuple[str, ...]] = {},
+        self, concert_id: str, performance_ids: Sequence[str], event_id: str = "",
+        choices: Mapping[str, Mapping[str, CountChoice]] = {}, lost: Mapping[str, Tuple[str, ...]] = {},
     ) -> None:
         """在背後開始發；正在發別的時不做
 
@@ -318,7 +318,7 @@ class PublishDesk:
             concert_id: 哪一場
             performance_ids: 發哪幾首（演出紀錄的編號）；空的是只把資料夾與公演行程跟上
             event_id: 掛在哪個公演行程；不掛時為空字串
-            choices: 人數跟華夏上的不同時人選的（CountQuestion.chosen）；沒有在裡面的不動，發完了說是哪幾個
+            choices: 人數跟華夏上的不同時人選的：演出紀錄的編號 → 選了什麼（CountQuestion.chosen）；沒有在裡面的不動，發完了說是哪幾個
             lost: 人在發譜頁上看過、華夏上不見了的（SheetRow.lost）：演出紀錄的編號 → 哪幾份；沒有在裡面的不補
 
         Raises:
@@ -343,10 +343,11 @@ class PublishDesk:
         }
         chosen = tuple(row_id for row_id in contents if row_id not in blocked)
         before = next((each for each in self.unfinished if each.concert_id == concert_id), None)
+        chosen_before = before.choices if before else {}
         job = Job(
             concert_id, concert.entry.name, new_id(), contents, deque(chosen), blocked,
             tuple(row_id for row_id in before.left if row_id not in contents) if before else (), before.why if before else "",
-            event_id, {**(before.choices if before else {}), **choices},
+            event_id, {row_id: {**chosen_before.get(row_id, {}), **choices.get(row_id, {})} for row_id in {**chosen_before, **choices}},
             {**{row_id: each for row_id, each in (before.lost if before else {}).items() if row_id not in contents}, **lost},
         )
         self._note_left(job, contents, "")

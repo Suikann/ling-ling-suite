@@ -145,14 +145,14 @@ class Others:
             if row["id"] == part["id"]:
                 row.update(values)
 
-    def answer(self, core, rows: Sequence[SheetRow], choices: Mapping[str, CountChoice]) -> None:
+    def answer(self, core, rows: Sequence[SheetRow], choices: Mapping[str, Mapping[str, CountChoice]]) -> None:
         """泠靈的人在發譜頁上選了哪一邊：照泠靈的那幾個可以蓋掉了"""
         for row, question in ((row, question) for row in rows for question in row.questions):
             known = core.huaxia_parts(row.performance_id)
             there = {known[part_id] for part_id in question.part_ids if part_id in known} or {
                 part["id"] for part in self._huaxia.tables["piece_parts"] if part["piece_id"] == huaxia_piece_id(row.performance_id)
             }
-            for part_id in there if choices[question.part_ids[0]].uses_ours else ():
+            for part_id in there if choices[row.performance_id][question.part_ids[0]].uses_ours else ():
                 if self.firm.get(part_id) == question.theirs:
                     del self.firm[part_id]
 
@@ -177,11 +177,11 @@ class Others:
         ]
 
 
-def answers(rows: Sequence[SheetRow], uses_ours: Callable[[], bool]) -> Dict[str, CountChoice]:
-    """發譜頁上問的每一題都選一邊"""
-    chosen: Dict[str, CountChoice] = {}
-    for question in (question for row in rows for question in row.questions):
-        chosen.update(question.chosen(uses_ours()))
+def answers(rows: Sequence[SheetRow], uses_ours: Callable[[], bool]) -> Dict[str, Dict[str, CountChoice]]:
+    """發譜頁上問的每一題都選一邊：演出紀錄的編號 → 選了什麼"""
+    chosen: Dict[str, Dict[str, CountChoice]] = {}
+    for row, question in ((row, question) for row in rows for question in row.questions):
+        chosen.setdefault(row.performance_id, {}).update(question.chosen(uses_ours()))
     return chosen
 
 
@@ -387,7 +387,7 @@ class Alone(Checks, PublishDeskCase):
         self.others.answer(self.core, free, choices)
         self.start(concert.entry.id, chosen, self.chance.choice(("", *self.events)), choices)
 
-    def start(self, concert_id: str, chosen: List[str], event_id: str, choices: Mapping[str, CountChoice]) -> None:
+    def start(self, concert_id: str, chosen: List[str], event_id: str, choices: Mapping[str, Mapping[str, CountChoice]]) -> None:
         """開始發；沒取名、磁碟滿了的不發"""
         try:
             self.desk.start(concert_id, chosen, event_id, choices, lost_on(self.desk.sheet(concert_id).rows))

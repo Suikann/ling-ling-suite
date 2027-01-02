@@ -4,9 +4,11 @@
 
 看的都是外面看得到的：華夏上的資料夾、曲目、聲部、譜，這台電腦記的發了沒有，與送到 Google 的發譜紀錄。
 """
+import json
 import os
 import sys
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -89,10 +91,12 @@ class PublishDeskCase(CoreTestCase):
         return list(self.core.view.concerts.concert(concert_id).ids)
 
     def publish(self, concert_id: str, *performance_ids: str, event_id: str = "", choices=None) -> None:
-        """照發譜頁上看到的發：先勾好的，或這幾首，做到完為止；choices 是人改選的：分譜的編號 → 照泠靈的"""
-        rows, picked = self.desk.sheet(concert_id).rows, {}
-        for question in (question for row in rows for question in row.questions):
-            picked.update(question.chosen((choices or {}).get(question.part_ids[0], question.uses_ours)))
+        """照發譜頁上看到的發：先勾好的，或這幾首，做到完為止；choices 是人改選的：分譜的編號，或（哪一列，分譜的編號）→ 照泠靈的"""
+        rows, picked, choices = self.desk.sheet(concert_id).rows, {}, choices or {}
+        for row, question in ((row, question) for row in rows for question in row.questions):
+            part_id = question.part_ids[0]
+            uses_ours = choices.get((row.performance_id, part_id), choices.get(part_id, question.uses_ours))
+            picked.setdefault(row.performance_id, {}).update(question.chosen(uses_ours))
         lost = {row.performance_id: row.lost for row in rows}
         self.desk.start(concert_id, performance_ids or [row.performance_id for row in rows if row.is_due], event_id, picked, lost)
         self.jobs.finish()
@@ -811,6 +815,68 @@ class TestWhatOthersDid(PublishDeskCase):
         self.assertEqual(self.desk.assigned(self.rows(self.concert_id)), 3)
 
 
+class TestSamePieceTwice(PublishDeskCase):
+    """同一首在一場排了兩次（安可再演一次）：在華夏上是兩個曲目，人數各問各的"""
+
+    def setUp(self):
+        super().setUp()
+        self.concert_id = self.add_concert("夏季公演 臺北場", "2027-07-17", self.chunfeng, self.chunfeng)
+        self.publish(self.concert_id)
+        self.first, self.second = self.rows(self.concert_id)
+        self.erhu = self.voice(self.chunfeng, "二胡").part_id
+
+    def huaxia_counts(self, first: str, second: str) -> None:
+        """幹部在網頁上改了兩邊的二胡，人在發譜頁上看到了"""
+        for row_id, needed in ((self.first, first), (self.second, second)):
+            part, = [
+                row for row in self.huaxia.tables["piece_parts"]
+                if (row["piece_id"], row["name"]) == (self.core.huaxia_piece(row_id), "二胡")
+            ]
+            part.update(needed=needed, needed_min=int(needed))
+        self.desk.look(self.concert_id)
+        self.jobs.finish()
+
+    def counts(self) -> list:
+        """兩邊的二胡在華夏上各幾個人"""
+        return [piece[2][1] for piece in self.there("望春風")]
+
+    def test_what_was_chosen_for_one_is_not_taken_for_the_other(self):
+        self.huaxia_counts("12", "12")
+        self.publish(self.concert_id, self.first, self.second, choices={(self.first, self.erhu): True, (self.second, self.erhu): False})
+        self.assertEqual(self.counts(), ["6-8", "12"])
+        self.huaxia_counts("14", "14")
+        self.publish(self.concert_id, self.first, self.second, choices={(self.first, self.erhu): False, (self.second, self.erhu): True})
+        self.assertEqual(self.counts(), ["14", "6-8"])
+
+    def test_both_are_written_when_huaxia_has_different_numbers(self):
+        self.huaxia_counts("12", "14")
+        self.publish(self.concert_id, self.first, self.second, choices={self.erhu: True})
+        self.assertEqual((self.counts(), self.desk.take_ended().kept), (["6-8", "6-8"], ()))
+
+    def test_what_was_chosen_for_each_still_counts_when_going_on(self):
+        self.huaxia_counts("12", "12")
+        self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish")
+        self.publish(self.concert_id, self.first, self.second, choices={(self.first, self.erhu): False, (self.second, self.erhu): True})
+        self.reopen()
+        self.desk.go_on(self.concert_id)
+        self.jobs.finish()
+        self.assertEqual(self.counts(), ["12", "6-8"])
+
+    def test_what_was_chosen_before_rows_were_told_apart_counts_as_not_asked(self):
+        """以前的泠靈發到一半，只記了是哪個聲部：打得開、接得下去，人數先留華夏的"""
+        self.huaxia_counts("12", "14")
+        self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish")
+        self.publish(self.concert_id, self.first, self.second, choices={self.erhu: True})
+        stored, = [path for path in Path(self.temporary).rglob("*.json") if '"choices"' in path.read_text(encoding="utf-8")]
+        data = json.loads(stored.read_text(encoding="utf-8"))
+        data["publishing"]["unfinished"][0]["choices"] = {self.erhu: [True, "14"]}
+        stored.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        self.reopen()
+        self.desk.go_on(self.concert_id)
+        self.jobs.finish()
+        self.assertEqual((self.counts(), len(self.desk.take_ended().kept)), (["12", "14"], 2))
+
+
 class TestInterrupted(PublishDeskCase):
     """斷線、當掉、登入過期、不再是幹部，都接得下去"""
 
@@ -1371,7 +1437,7 @@ class TestTwoComputers(GoogleCoreTestCase):
         self.publish(self.here)
         self.other.set_stage_headcount(self.row, voice, Headcount(5))
         self.desks[self.other]._jobs.advance(60)  # 晚一分鐘才發
-        self.desks[self.other].start(self.concert_id, [self.row], "", {voice: CountChoice(True, "3")})
+        self.desks[self.other].start(self.concert_id, [self.row], "", {self.row: {voice: CountChoice(True, "3")}})
         self.desks[self.other]._jobs.finish()
         self.sync()
         last = [core.view.concerts.last_published(self.row).voices[voice].count for core in (self.here, self.other)]

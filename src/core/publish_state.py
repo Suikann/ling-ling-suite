@@ -55,7 +55,7 @@ class Unfinished:
         left: 還沒發好的（演出紀錄的編號）；空的是都發好了，只剩資料夾與公演行程
         total: 這次一共要發幾首
         event_id: 掛在哪個公演行程；不掛時為空字串
-        choices: 人數跟華夏上的不同時人選的：分譜的編號 → 選了哪一邊
+        choices: 人數跟華夏上的不同時人選的：演出紀錄的編號 → 分譜的編號 → 選了哪一邊；同一首在一場可以排兩次，各選各的
         lost: 發譜頁上寫著華夏上不見了、人看過的：演出紀錄的編號 → 哪幾份（services/publish_plan.py 的 lost_there）
         why: 為什麼停下來（services/publish_desk.py 的 Halt 的值）；還在發，或關掉、當掉了的是空字串
     """
@@ -63,7 +63,7 @@ class Unfinished:
     left: Tuple[str, ...]
     total: int
     event_id: str = ""
-    choices: Mapping[str, CountChoice] = field(default_factory=dict)
+    choices: Mapping[str, Mapping[str, CountChoice]] = field(default_factory=dict)
     why: str = ""
     lost: Mapping[str, Tuple[str, ...]] = field(default_factory=dict)
 
@@ -315,8 +315,9 @@ def unpacked_publishing(data: Any) -> Publishing:
     try:
         return Publishing(
             tuple(Unfinished(**{
-                **each, "left": tuple(each["left"]), "choices": {  # 以前只記選了哪一邊的，當作還沒問過
-                    part_id: CountChoice(*picked) for part_id, picked in each["choices"].items() if isinstance(picked, list)
+                **each, "left": tuple(each["left"]), "choices": {  # 以前沒有記是哪一列的，當作還沒問過
+                    row_id: {part_id: CountChoice(*picked) for part_id, picked in chosen.items()}
+                    for row_id, chosen in each["choices"].items() if isinstance(chosen, dict)
                 }, "lost": {row_id: tuple(slots) for row_id, slots in each.get("lost", {}).items()},
             }) for each in data.get(_UNFINISHED, [])),
             {str(key): Started(**{**each, "row": _whole(each["row"])}) for key, each in data.get(_STARTED, {}).items()},
