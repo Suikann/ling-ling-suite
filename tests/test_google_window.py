@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 import unittest
+from datetime import datetime
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -86,7 +87,8 @@ class TestFirstTime(GoogleWindowTestCase):
         self.sign_in(window)
         self.assertTrue(self.button(window, "譜庫").isChecked())
         self.assertTrue(self.is_there(window, "華夏國樂社譜庫"))
-        self.assertTrue(self.is_there(window, "3 首　12/1 改過"))
+        day = "12/1" if datetime.now().year == 2026 else "2026/12/1"  # 不是今年的連同年
+        self.assertTrue(self.is_there(window, f"3 首　{day} 改過"))
         self.click(window, "打開")
         self.assertTrue(self.is_there(window, "打開了「華夏國樂社譜庫」"))
         self.assertTrue(self.is_there(window, "正在讀 Google 上的譜庫"))
