@@ -412,6 +412,25 @@ class TestBothMoveTheSame(TwoMovers):
             self.assertEqual([row.headcount for row in core.view.at(self.target).voices if row.name == "琵琶"], [Headcount(2, 4)])
         self.check()
 
+    def test_only_one_is_left_in_the_middle_of_several_things(self):
+        """這台一次做好幾件，做到一半讀到別台也移了同一份：照樣只留一個，算一步，復原一次兩首都回到原樣"""
+        self.begin()
+        before = self.where(self.here)
+        self.move(self.there, self.source, self.third, "琵琶")
+        with self.here.one_step():
+            self.move(self.here, self.source, self.third, "琵琶")
+            self.sync()
+            row = self.row(self.here, self.third, "琵琶")
+            self.here.set_headcount(row.part_id, Headcount(2))
+        self.sync()
+        for core in (self.here, self.there):
+            self.assertEqual([voice.name for voice in core.view.at(self.third).voices], ["琵琶"])
+        self.check()
+        self.here.undo()
+        self.sync()
+        self.assertEqual(self.where(self.here), before)
+        self.check()
+
     def test_undone_here_while_the_old_place_was_filled_there(self):
         """兩台移了同一份，另一台接著在原本那裡放了新的，這台復原：原本那裡是新的，移走的那一份還在移去的那首"""
         for wait in range(0, 44, 2):
