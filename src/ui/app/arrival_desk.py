@@ -4,7 +4,7 @@
 
 不必問的由譜庫核心自己放（services/catalog_arrivals.py），這裡只說與按了再放。同名要問的在 ui/app/twin_desk.py。
 """
-from typing import Any, Callable, List, Optional, Tuple, TYPE_CHECKING
+from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
 from PySide6.QtCore import QObject, QTimer
 from core.disk_words import why_not_stored
 from core.locale import Phrase, phrase
@@ -64,7 +64,7 @@ class ArrivalDesk(QObject):
         """
         super().__init__(window)
         self._core, self._window, self._work = core, window, work
-        self._told: Tuple[Any, ...] = ()
+        self._told: Dict[str, Optional[Words]] = {}  # 上方各寫著什麼，連同按過「先不理」的
         self._is_moving = False
         self._slow = QTimer(self, singleShot=True, interval=_SLOW)
         self._slow.timeout.connect(self._tell_moving)
@@ -83,12 +83,9 @@ class ArrivalDesk(QObject):
             self._window.retell(_MOVING, self._progress_words())
         elif not self._slow.isActive():
             self._slow.start()
-        told = now.waiting, now.unreadable, str(now.error) if now.error else ""
-        if told != self._told:
-            self._told = told
-            waiting, reasons = now.waiting, failure_words(now)
-            self._put(_WAITING, arrival_words("arrivals.waiting", waiting) if any(waiting) else None, "arrivals.bring")
-            self._put(_FAILED, reasons[0] if reasons else None, "status.retry", urgent=True)
+        waiting, reasons = now.waiting, failure_words(now)
+        self._put(_WAITING, arrival_words("arrivals.waiting", waiting) if any(waiting) else None, "arrivals.bring")
+        self._put(_FAILED, reasons[0] if reasons else None, "status.retry", urgent=True)
 
     def words_of_arrived(self) -> Optional[Tuple[Words, bool]]:
         """剛自己放進來了多少，要在下方說的，與能不能從那句話復原；沒有時為 None。拿過就不再給"""
@@ -102,10 +99,14 @@ class ArrivalDesk(QObject):
             self._window.set_notice(key, None)
 
     def _put(self, key: str, words: Optional[Words], action: str, urgent: bool = False):
-        """上方放一條，附一顆再放一次的按鈕；沒有要說的時收走"""
-        self._window.set_notice(key, None)
-        if words is not None:
+        """上方放一條，附一顆再放一次的按鈕；沒有要說的時收走。本來就有的只換字：按著的按鈕留著，按過「先不理」的不再跳出來"""
+        before, self._told[key] = self._told.get(key), words
+        if words is None and before is not None:
+            self._window.set_notice(key, None)
+        elif words is not None and before is None:
             self._window.set_notice(key, Notice(words, ((phrase(action), self.bring),), urgent=urgent))
+        elif words != before:
+            self._window.retell(key, words)
 
     def bring(self):
         """按了「放進來」或「再試一次」"""

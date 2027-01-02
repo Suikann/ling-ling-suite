@@ -308,6 +308,29 @@ class TestArriving(ArrivingWindowTestCase):
         self.app.processEvents()
         self.assertTrue(self.button_there(window, "已上傳"))
 
+    def test_a_notice_that_was_dismissed_or_is_being_pressed_stays_when_another_one_changes(self):
+        """兩條提示各管各的：一條變了，按過「先不理」的另一條不會又跳出來，按著的按鈕也不會被換掉"""
+        bad = self.add_local("將進酒")
+        core = self.open_core()
+        path = core.score_path(core.view.piece(bad).voices[0].md5)
+        self.files = Unreadable(path)
+        self.add_local("夜來香")
+        window = self.connected()
+        self.hide_toast(window)
+        unreadable = "「將進酒」的檔讀不到"
+        self.click(window, "先不理")
+        self.assertFalse(self.is_there(window, unreadable))
+        self.catalogs.core.undo()
+        self.app.processEvents()
+        self.assertTrue(self.is_there(window, "還沒放進這個譜庫"))
+        self.assertFalse(self.is_there(window, unreadable), "那一條沒有變")
+        button = self.button(window, "放進來")
+        self.files.heal()
+        self.catalogs.core.start()  # 又讀得到了，自己放進來
+        self.finish_jobs()
+        self.assertEqual(self.catalogs.core.arrivals.unreadable, ())
+        self.assertIs(self.button(window, "放進來"), button)
+
     def test_an_empty_catalog_waiting_for_them_is_not_called_empty(self):
         """選了新開的譜庫，抄到一半：說會放進來幾首，不說譜庫還是空的"""
         self.add_local("將進酒")
