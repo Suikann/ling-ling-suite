@@ -899,6 +899,81 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
                 self.assertEqual((self.core.status.kind, self.core.status.unsent), (StatusKind.COMPLETE, 0))
                 self.assert_trash_is_right()
 
+    def test_one_changed_on_drive_before_it_was_registered_is_asked_about_too(self):
+        """檔剛傳好、還沒寫進試算表，人就在 Drive 換掉它：這台接著不要它、又換一份，也不會無聲進垃圾桶"""
+        ways = {
+            "復原": lambda core, part_id: core.undo(),
+            "重做": lambda core, part_id: (core.undo(), core.redo()),
+            "又換一份": lambda core, part_id: self.replace_score(core, part_id, self.new_score("again")),
+            "拿掉譜": lambda core, part_id: core.drop_score(part_id),
+            "刪聲部": lambda core, part_id: core.remove_voice(part_id),
+            "刪整首": lambda core, part_id: core.remove_piece(self.piece.id),
+        }
+        for (how, do), use_theirs in itertools.product(ways.items(), (True, False)):
+            with self.subTest(how=how, use_theirs=use_theirs):
+                self.doCleanups()
+                self.setUp()
+                part_id = self.core.add_voice(self.piece.id, "", "中胡")
+                self.settled()
+                self.replace_score(self.core, part_id, self.new_score("mine"))
+                self.jobs.finish()
+                file_id = self.kept(self.core).rows[SHEET_PARTS][part_id]["drive_file_id"]
+                self.assertEqual(self.file_of(part_id), "")
+                theirs = self.put_on_drive(file_id, "theirs")
+                do(self.core, part_id)
+                self.jobs.advance(60)
+                self.assertFalse(self.google.drive.is_trashed(file_id))
+                asked, = self.core.elsewhere.to_choose
+                self.core.choose(asked, 1 if use_theirs else 0)
+                self.settled()
+                row = self.kept(self.core).rows[SHEET_PARTS].get(part_id)
+                self.assertEqual(row is not None and row["md5"] == theirs, use_theirs)
+                if use_theirs:
+                    self.assertEqual(row["drive_file_id"], file_id)
+                    self.assertTrue(self.core.score_path(theirs))
+
+    def test_one_changed_on_drive_before_this_computer_heard_it_arrived_is_asked_about(self):
+        """傳到了、沒收到回應，人在那之間換掉了它：再傳的時候看到，不另外傳一份了事"""
+        for use_theirs in (True, False):
+            with self.subTest(use_theirs=use_theirs):
+                self.doCleanups()
+                self.setUp()
+                part_id = self.core.add_voice(self.piece.id, "", "中胡")
+                self.settled()
+                self.google.drive.fail_upload(self.google.drive._uploads + 1, CatalogErrorKind.OFFLINE, applied=True)
+                mine = self.replace_score(self.core, part_id, self.new_score("mine"))
+                self.jobs.finish()
+                file_id, = (file.id for file in self.google.drive.everything() if file.md5 == mine)
+                theirs = self.put_on_drive(file_id, "theirs")
+                self.jobs.advance(60)
+                asked, = self.core.elsewhere.to_choose
+                self.core.choose(asked, 1 if use_theirs else 0)
+                self.settled()
+                row = self.row_of(SHEET_PARTS, id=part_id)
+                self.assertEqual((row["md5"], row["drive_file_id"] == file_id), (theirs if use_theirs else mine, use_theirs))
+
+    def test_undoing_an_import_keeps_what_was_put_on_drive_meanwhile(self):
+        """匯入剛傳好、還沒寫進試算表，人就換掉其中一份；復原匯入時先問，選了 Drive 上的整首就回來"""
+        for use_theirs in (True, False):
+            with self.subTest(use_theirs=use_theirs):
+                self.doCleanups()
+                self.setUp()
+                piece = self.imported(self.core, self.folder("月兒高", "01-月兒高-梆笛.pdf", "02-月兒高-高胡.pdf"))
+                self.jobs.finish()
+                parts = self.kept(self.core).rows[SHEET_PARTS]
+                file_id, other_id = (parts[voice.part_id]["drive_file_id"] for voice in piece.voices)
+                theirs = self.put_on_drive(file_id, "theirs")
+                self.core.undo()
+                self.jobs.advance(60)
+                self.assertFalse(self.google.drive.is_trashed(file_id))
+                asked, = self.core.elsewhere.to_choose
+                self.core.choose(asked, 1 if use_theirs else 0)
+                self.settled()
+                self.assertEqual([self.google.drive.is_trashed(each) for each in (file_id, other_id)], [not use_theirs] * 2)
+                self.assertEqual([entry.title for entry in self.core.view.pieces if entry.id == piece.id], ["月兒高"] * use_theirs)
+                if use_theirs:
+                    self.assertEqual([each.md5 for each in self.core.view.piece(piece.id).voices], [theirs, piece.voices[1].md5])
+
     def test_after_thirty_days_it_is_gone(self):
         self.core.remove_voice(self.piece.voices[0].part_id)
         self.settled()

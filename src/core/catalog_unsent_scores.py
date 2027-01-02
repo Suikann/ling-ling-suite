@@ -25,7 +25,7 @@ from core.catalog_drive_names import drive_names
 from core.catalog_models import DriveFile
 from core.catalog_renames import ours
 from core.catalog_rows import Row, Rows
-from core.catalog_scores import KNOWN_FILE, REPLACED, ScorePlace, SeenContent, known_by_file, score_place
+from core.catalog_scores import FILE_OWNER, KNOWN_FILE, REPLACED, ScorePlace, SeenContent, known_by_file, score_place
 from core.catalog_state import CatalogState
 from core.catalog_steps import Spot
 from core.drive_name_keys import file_key, piece_key
@@ -294,8 +294,8 @@ def still_known(
 
     def is_settled(part_id: str) -> bool:
         """試算表上的已經是這台電腦要的"""
-        if part_id.startswith(KNOWN_FILE):
-            file_id = part_id[len(KNOWN_FILE):]
+        if part_id.startswith((KNOWN_FILE, FILE_OWNER)):
+            file_id = part_id.partition("/")[2]
             return file_id in now or file_id not in there and file_id not in thrown
         part_id = part_id.removeprefix(REPLACED)
         here, old = rows[SHEET_PARTS].get(part_id), base[SHEET_PARTS].get(part_id) if base is not None else None
@@ -307,7 +307,7 @@ def replaced_contents(state: CatalogState) -> Dict[str, Set[str]]:
     """每一份分譜，這台電腦看過、接著換掉了的內容：試算表上又寫著它們的，是別台換上去的時候還沒寫、現在才寫的，比這台電腦的舊"""
     found: Dict[str, Set[str]] = {}
     for key, contents in state.known_on_drive.items():
-        if not key.startswith(KNOWN_FILE):
+        if not key.startswith((KNOWN_FILE, FILE_OWNER)):
             found.setdefault(key.removeprefix(REPLACED), set()).update(contents)
     return found
 

@@ -74,6 +74,7 @@ from core.catalog_shared_scores import renumbered, shared_scores
 from core.catalog_state import CatalogState, rows_of, with_discarded
 from core.catalog_status import CatalogStatus, StatusKind, Why
 from core.catalog_steps import STEPS_KEPT, Answer, Area, Spot, Step
+from core.catalog_strange_files import with_contents_told
 from core.catalog_take_back import OldScore, gone_between, once_thrown, with_new, with_returned_empty
 from core.catalog_take_in_report import TakeInReport, UnreadCell
 from core.catalog_taken import with_taken, without_seen
@@ -601,7 +602,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             )
             conflicts = tuple(each for each in state.conflicts if each != conflict)
             self._to_compare = True
-            state = replace(state, rows=rows, conflicts=conflicts)
+            state = with_contents_told(replace(state, rows=rows, conflicts=conflicts), conflict, base)
             self._keep_step(state if use_theirs else with_kept_scores(state, conflict, self._has_score), step, base)
         self._tell()
         self._tell_status()

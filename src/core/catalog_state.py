@@ -67,7 +67,8 @@ class CatalogState:
         sent: 上次送出去、還不知道有沒有寫進去的（core/catalog_unsent.py 的 Outgoing.sent）；只有那幾欄
         known_on_drive: 換過內容、試算表還沒寫的分譜 → 登記的那個 Drive 檔裡可能是哪些內容：換之前的，與這台電腦放過的；
             Drive 上是別的時，就是別處也換過。分譜不再登記、試算表還登記著的檔另外以那個檔記著；被這台電腦
-            換掉的是哪些內容也記著，試算表寫好了才拿掉（core/catalog_scores.py 的 KNOWN_FILE、REPLACED）
+            換掉的是哪些內容也記著，試算表寫好了才拿掉（core/catalog_scores.py 的 KNOWN_FILE、REPLACED）；要丟的那個檔原本是
+            哪一份分譜的、叫什麼也是（FILE_OWNER）
         conflicts: 兩邊改到同一格、要人選的；上次跟 Google 上的合在一起時比出來的
         steps: 改過的每一步，最近的在最後（core/catalog_undo.py）
         undone: 復原掉、還可以重做的每一步，最近復原的在最後；又改了別的就清掉

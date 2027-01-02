@@ -26,7 +26,9 @@ from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
 from core.catalog_renames import folder_names, ours, with_names_tried, with_new_folders
 from core.catalog_scores import ScorePlace
+from core.catalog_state import CatalogState
 from core.catalog_status import LackingScore, Why
+from core.catalog_strange_files import is_strange, with_question
 from core.catalog_unsent_scores import (
     Putting, ScoreUpload, folder_keys, putting, with_attempt, with_folder, with_ids, with_only_content, with_uploaded, without_file,
     without_folder,
@@ -424,7 +426,7 @@ class ScoreUploads:
         self, turn: Turn, service: CatalogService, upload: ScoreUpload, folder_id: str, content: bytes,
     ) -> Optional[DriveFile]:
         """要傳的那個 ID 已經有檔了：放對地方、換成現在的內容。那是刪掉的譜原本登記的、人自己的檔時不動它：內容一樣就登記回去，不一樣的
-        回傳 None，之後另外傳一個"""
+        回傳 None，之後另外傳一個。裡面是沒看過的內容的（人剛換掉、別台又換過），先問人要哪一份"""
         file = self._revive(turn, service, upload.file_id)
         if file is None:
             file = service.drive_file(upload.file_id)
@@ -433,11 +435,12 @@ class ScoreUploads:
             self._keeper.change(partial(without_file, upload=upload), turn)
             return None
         self._tell_old_folder(turn, service, upload, file, folder_id)
-        before = file.parents
+        before, strange = file.parents, []
 
         def settle(now: DriveFile) -> DriveFile:
             """還是認得的內容才動"""
             if now.trashed or now.md5 not in (upload.md5, *upload.replaces):
+                strange[:] = [now] if not now.trashed and is_strange(self._keeper.state, now) else []
                 raise Refused(Why.NO_ANSWER)
             name, home = self._kept_by_people(upload, now, folder_id)
             if home not in now.parents:
@@ -449,14 +452,20 @@ class ScoreUploads:
             return service.place_file(now, name, home)  # 都已經是了時不送請求
         try:
             placed = self._library.act(service, upload.file_id, self._editions(), settle)
-        except Refused:  # 放回來的那一列原本的檔，別台又換過了：不蓋掉，另外傳一個
-            self._keeper.change(partial(without_file, upload=upload), turn)
+        except Refused:  # 不蓋掉，另外傳一個
+            self._keeper.change(partial(self._without_strange, upload=upload, strange=strange), turn)
             raise
         if placed is None:
             raise Refused(Why.NO_ANSWER)  # 剛剛才被人搬走：再看一次
         if placed.parents != before:
             self._keeper.change(partial(with_emptied, folder_ids=before), turn)
         return placed
+
+    @staticmethod
+    def _without_strange(state: CatalogState, upload: ScoreUpload, strange: Sequence[DriveFile]) -> CatalogState:
+        """不接著用那個檔了；裡面是沒看過的內容的（strange），連同問人要哪一份"""
+        left = without_file(state, upload)
+        return (with_question(left, strange[0], upload.place.part_id) if strange and left is not state else None) or left
 
     def _tell_old_folder(self, turn: Turn, service: CatalogService, upload: ScoreUpload, file: DriveFile, folder_id: str) -> None:
         """拿掉又放回來的那個檔，在以前的版本建的、沒有記的子資料夾裡：記下它，才不當成人搬去的地方"""

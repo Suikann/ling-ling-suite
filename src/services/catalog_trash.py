@@ -3,7 +3,7 @@
 從譜庫刪掉的譜在 Google 雲端硬碟進垃圾桶，拿回來的從垃圾桶拿回來
 
 要丟哪些、要拿回來哪些由 core/catalog_drive_bin.py 說，這裡一個一個做。別的瀏覽器、別台電腦也會動垃圾桶，所以動之前先看它現在
-怎樣：要丟的已經不在了就算丟好；要拿回來的已經清掉時，這台電腦有內容就另外傳一個，沒有的那個聲部就是缺譜。
+怎樣：要丟的已經不在了就算丟好，裡面換成泠靈沒看過的內容了就不丟、問人（core/catalog_strange_files.py）；要拿回來的已經清掉時，這台電腦有內容就另外傳一個，沒有的那個聲部就是缺譜。
 
 版本的資料夾等裡面的譜都丟了、是空的才丟；人自己放了別的東西就留著。樂章的子資料夾與曲目資料夾裡面的都丟了，也一起丟。人自己的檔與資料夾（services/library_files.py）不丟，也不從垃圾桶拿出來。只由譜庫核心使用，跟傳譜同一條線（Lane.SCORES）。
 
@@ -19,12 +19,13 @@ from typing import Callable, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_PARTS
 from core.catalog_drive_bin import (
-    BinTask, folders_in_use, just_removed_folders, with_lost_file, with_seen, with_taken_out, with_thrown_away,
+    BinTask, folders_in_use, just_removed_folders, with_lost_file, with_seen, with_strange_kept, with_taken_out, with_thrown_away,
 )
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
 from core.catalog_state import CatalogState
 from core.catalog_status import LackingScore, Why
+from core.catalog_strange_files import is_strange
 from core.locale import phrase
 from services.catalog_service import CatalogService, whole_content
 from services.empty_folders import is_empty, is_made_here
@@ -120,12 +121,13 @@ class DriveTrash:
         turn.worked()
 
     def _throw_away(self, service: CatalogService, task: BinTask) -> Callable:
-        """丟進垃圾桶；已經不在的、人自己的、不是這個帳號的都算丟好，不會一直試"""
+        """丟進垃圾桶；已經不在的、人自己的、不是這個帳號的都算丟好，不會一直試。裡面是沒看過的內容的不丟"""
         done = partial(with_thrown_away, task=task, at=self._now().isoformat(timespec="seconds"))
 
         def throw(file: DriveFile) -> DriveFile:
-            """還沒丟的丟掉；資料夾裡還有東西的留著"""
-            if not file.trashed and (not task.is_folder or is_empty(service, self._keeper.state, file.id)):
+            """還沒丟的丟掉；資料夾裡還有東西的、譜被人換過的留著"""
+            state = self._keeper.state
+            if not file.trashed and (is_empty(service, state, file.id) if task.is_folder else not is_strange(state, file)):
                 service.trash_file(file.id)
                 return replace(file, trashed=True)
             return file
@@ -133,6 +135,8 @@ class DriveTrash:
             file = self._library.act(service, task.file_id, self._editions(self._keeper.state), throw)
             if file is not None and file.trashed:
                 self._throw_away_empty(service, next(iter(file.parents), ""))
+            elif file is not None and not task.is_folder:
+                return partial(with_strange_kept, task=task, file=file)
         except CatalogError as error:
             if error.kind not in (CatalogErrorKind.NOT_FOUND, CatalogErrorKind.NO_PERMISSION):
                 raise

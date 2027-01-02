@@ -7,7 +7,8 @@
 
 誰丟：在哪一台電腦刪的由那一台丟，等試算表上也刪掉了才丟。寫進試算表時蓋掉別台剛登記、這台還沒看過的檔也算（with_overwritten）。
 別台刪掉的，只有這台電腦傳上去、試算表還不知道的那個檔，與這台還不知道就放了一份進去、從垃圾桶拿回來的檔與資料夾，才由這台丟。
-丟過的檔後來又登記了（別台電腦拿回來的，這台剛好晚一步才丟），也由這裡拿回來。
+丟過的檔後來又登記了（別台電腦拿回來的，這台剛好晚一步才丟），也由這裡拿回來。要丟的檔裡原本可能是哪些內容也在這時記下，
+丟的時候裡面是別的，就是人剛換過，不丟（core/catalog_strange_files.py）。
 
 這裡的函式都不改東西：吃一份 CatalogState，交出另一份，由譜庫核心一次寫下。
 
@@ -22,9 +23,11 @@ from datetime import datetime
 from typing import Collection, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
+from core.catalog_models import DriveFile
 from core.catalog_rows import Rows
 from core.catalog_scores import ScorePlace, known_by_file, same_scores, score_place, without_scores
 from core.catalog_state import CatalogState
+from core.catalog_strange_files import waits_for_answer, with_known_contents, with_question
 from core.drive_name_keys import Kind, NameKey
 from core.movement_folders import COLUMN, live_folders, movement_folders, without_drive_folder
 
@@ -92,7 +95,7 @@ class BinTask:
 def with_own_change(before: CatalogState, after: CatalogState) -> CatalogState:
     """人在這台電腦改了（連同復原與重做）：不再登記的檔要丟，又登記的要看它是不是在垃圾桶裡"""
     lost, back = _differences(before, after)
-    return _with_bin(after, {*lost, *back})
+    return _with_bin(after, {*lost, *back}, before)
 
 
 def with_others_change(before: CatalogState, after: CatalogState, base: Rows) -> CatalogState:
@@ -110,7 +113,7 @@ def with_others_change(before: CatalogState, after: CatalogState, base: Rows) ->
     folders = {key for key in lost if key.startswith(FOLDER)}
     if folders & known:
         known -= folders if folders & before.drive_bin.keys() else _filled_unseen(before, base) | _moved_out(before.rows, after.rows)
-    return _with_bin(after, {*(key for key in lost if key not in known), *(key for key in back if key in after.drive_bin)})
+    return _with_bin(after, {*(key for key in lost if key not in known), *(key for key in back if key in after.drive_bin)}, before)
 
 
 def _put_in(state: CatalogState) -> Set[str]:
@@ -151,7 +154,7 @@ def with_overwritten(state: CatalogState, there: Rows, written: Rows) -> Catalog
         written: 寫之後的
     """
     lost = _registered(there) - _registered(written) - _used(state)
-    return _with_bin(state, lost)
+    return _with_bin(state, lost, replace(state, rows=there))
 
 
 def with_taken_out(state: CatalogState, folder_ids: Iterable[str], at: str) -> CatalogState:
@@ -169,13 +172,16 @@ def with_taken_out(state: CatalogState, folder_ids: Iterable[str], at: str) -> C
 def with_emptied(state: CatalogState, folder_ids: Iterable[str]) -> CatalogState:
     """譜從這幾個資料夾搬走了：已經沒有人用的泠靈的資料夾再看一次，空的丟掉；還在用的、人建的不動"""
     unused = own_folders(state) & set(folder_ids)
-    return _with_bin(state, {FOLDER + folder_id for folder_id in sorted(unused)} - _registered(state.rows))
+    return _with_bin(state, {FOLDER + folder_id for folder_id in sorted(unused)} - _registered(state.rows), state)
 
 
-def _with_bin(state: CatalogState, keys: Iterable[str]) -> CatalogState:
-    """這幾個要看一下"""
+def _with_bin(state: CatalogState, keys: Iterable[str], before: CatalogState) -> CatalogState:
+    """這幾個要看一下；檔裡可能是哪些內容照 before（還登記著的時候）記下"""
     found = dict.fromkeys(keys, "")
-    return replace(state, drive_bin={**state.drive_bin, **found}) if found else state
+    if not found:
+        return state
+    state = with_known_contents(before, state, [key for key in found if not key.startswith(FOLDER)])
+    return replace(state, drive_bin={**state.drive_bin, **found})
 
 
 def _differences(before: CatalogState, after: CatalogState) -> Tuple[Set[str], Set[str]]:
@@ -222,7 +228,7 @@ def _has_content(rows: Rows, part_id: str) -> bool:
 def bin_tasks(state: CatalogState, base: Optional[Rows]) -> List[BinTask]:
     """要丟、要拿回來的，檔在資料夾前面：資料夾要等裡面的都丟了才看得出是不是空的
 
-    試算表上還登記著的先不丟：還沒送出去、不知道寫進去了沒有，或跟別台電腦改到同一處、還沒選。
+    試算表上還登記著的先不丟：還沒送出去、不知道寫進去了沒有，或跟別台電腦改到同一處、還沒選。它原本的那個聲部還在問別的也是。
 
     Args:
         state: 這台電腦的譜庫
@@ -238,7 +244,8 @@ def bin_tasks(state: CatalogState, base: Optional[Rows]) -> List[BinTask]:
     parts = {part["drive_file_id"]: part_id for part_id, part in state.rows[SHEET_PARTS].items() if part["drive_file_id"]}
     tasks = [
         BinTask(item, item.key in used, score_place(state.rows, state.locale, parts[item.key]) if item.key in parts else None)
-        for item in waiting if item.key in used or item.key not in held and not state.sent
+        for item in waiting if item.key in used
+        or item.key not in held and not state.sent and not (not item.is_folder and waits_for_answer(state, item.key))
     ]
     files = [task for task in tasks if not task.is_folder]
     waits = any(not item.is_folder for item in waiting)
@@ -274,6 +281,14 @@ def with_thrown_away(state: CatalogState, task: BinTask, at: str) -> CatalogStat
     if task.key not in state.drive_bin or task.key in _used(state):
         return state
     return replace(state, drive_bin={**state.drive_bin, task.key: at})
+
+
+def with_strange_kept(state: CatalogState, task: BinTask, file: DriveFile) -> CatalogState:
+    """要丟的檔裡是沒看過的內容，人剛在 Drive 換掉的，所以沒有丟：問人要哪一邊，選好之前不再看；問不了的當成人自己放的，留在那裡"""
+    if task.key not in state.drive_bin or task.key in _used(state):
+        return state
+    asked = with_question(state, file)
+    return asked or replace(state, drive_bin={key: at for key, at in state.drive_bin.items() if key != task.key})
 
 
 def with_seen(state: CatalogState, task: BinTask, inside: Collection[str] = ()) -> CatalogState:
