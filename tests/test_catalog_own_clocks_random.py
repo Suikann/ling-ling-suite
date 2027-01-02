@@ -22,6 +22,7 @@ from typing import Collection, Dict, List, Mapping, Optional, Set, Tuple
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from core.catalog_conflicts import Conflict
 from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_models import is_true
@@ -51,7 +52,7 @@ WAYS: Mapping[str, Tuple[int, Mapping[str, float]]] = {
         "whole_or_movement": 1, "set_title": 1,
     }),
     "on_drive": (2, {
-        **_ALONG, "put": 5, "undo": 3, "redo": 2, "take_back": 2, "drop": 1, "remove_voice": 1, "remove_piece": 0.7,
+        **_ALONG, "put": 5, "undo": 3, "redo": 2, "take_back": 2, "drop": 1, "swap": 1, "remove_voice": 1, "remove_piece": 0.7,
         "whole_or_movement": 2, "set_title": 1, "replace_on_drive": 2,
     }),
 }
@@ -78,6 +79,7 @@ class Round(OwnClocksCase):
         self.put_contents: Dict[str, str] = {}  # 放過、沒有復原掉的內容 → 哪一份
         self.by_people: Dict[str, str] = {}     # 人直接在 Drive 換上去的內容 → 哪一份
         self.stirred: Set[str] = set()          # 人換過內容的 Drive 檔
+        self.been_thrown: Set[str] = set()      # 進過 Drive 垃圾桶的檔
         self.number = 0
         names = ("甲", "乙", "丙")[:count]
         first = self.started(names[0])
@@ -96,6 +98,7 @@ class Round(OwnClocksCase):
             except (NotThere, ScoreNotHere, BadInfo) as error:
                 told = type(error).__name__
             self.log.append(f"{name} {action} {told or ''}")
+            self.been_thrown.update(each.id for each in self.google.drive.everything() if each.trashed)
         self.chance = random.Random(f"{how}{seed}.end")
         self.settle()
         self.check()
@@ -245,6 +248,9 @@ class Round(OwnClocksCase):
         if not options:
             return ""
         item, number = self.chance.choice(options)
+        if number == 0 and isinstance(item.source, Conflict):  # 人看過了，說不要
+            for row in item.source.theirs.get(SHEET_PARTS, {}).values():
+                self.by_people.pop(row["md5"], None)
         core.choose(item, number)
         return f"選 {item.key[:2]} 第 {number} 個"
 
@@ -334,7 +340,10 @@ class Round(OwnClocksCase):
         for part_id, row in self.kept(seen).rows[SHEET_PARTS].items():
             if row["drive_file_id"].startswith("gen-"):
                 file = drive.file(row["drive_file_id"])
-                self.assertEqual((file.md5, file.name), (row["md5"], row["file_name"]), f"{part_id} 在 Drive 上")
+                self.assertEqual(file.md5, row["md5"], f"{part_id} 在 Drive 上")
+                # 拿掉過又放回來的，別台剛改好、還沒寫進試算表的檔名沒有人知道是誰取的：照人取的留著，也不登記
+                if file.id not in self.been_thrown:
+                    self.assertEqual(file.name, row["file_name"], f"{part_id} 在 Drive 上")
             else:
                 self.assertFalse(row["md5"] and not row["drive_file_id"], f"{part_id} 有內容，沒有檔")
         self.assert_trash_is_right(self.stirred)
