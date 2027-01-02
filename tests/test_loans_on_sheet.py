@@ -157,6 +157,37 @@ class TestTypedOnThePage(SheetLoanCase):
         self.assertEqual((self.loans()[0][0], self.unread()), ("2025-09-05", []))
         self.assertEqual(self.page()[0][0], "2025-09-05")
 
+    def test_a_title_cleared_while_the_pieces_were_gone_is_said_and_can_be_typed_again(self):
+        """曲目那一張不見的時候有人清掉外借頁的曲名：放回去之後頁上照人的空著，在「別處改的」說是哪一首、必填；重打了就回來。一台選了照刪掉的、
+        另一台放回去時也是"""
+        for gives_up in (False, True):
+            with self.subTest(gives_up=gives_up):
+                self.doCleanups()
+                self.setUp()
+                there = self.started("那台")
+                self.here.lend(self.breeze, self.sole, "甲團", "2025-09-03")
+                self.jobs.advance(30)
+                self.look(there)
+                header = self.sheets.rows(SHEET_PIECES)[0]
+                self.sheets.delete_tab(SHEET_PIECES)
+                self.sheets.create_tab(SHEET_PIECES, [header])
+                self.type("甲團", "曲名", "", SHEET_LOANS_PAGE)
+                for core, option in ((self.here, 1 if gives_up else 0), (there, 0)):
+                    self.look(core)
+                    for asked in core.elsewhere.to_choose:
+                        core.choose(asked, option)
+                        self.jobs.advance(60)
+                for core in (self.here, there, self.here):
+                    self.look(core)
+                self.assertEqual([each[1] for each in self.loans()], ["甲團"])
+                self.assertEqual(self.page()[0][1], "")
+                self.assertEqual(self.unread(), [("望春風", "2025/9/3的曲名", "", "望春風")])
+                item = next(each for each in self.here.elsewhere.unread if said(each.what) == "2025/9/3的曲名")
+                self.assertEqual(said(item.hint), "必填")
+                self.here.retype(item, "望春風")
+                self.assert_settled()
+                self.assertEqual((self.page()[0][1], self.unread()), ("望春風", []))
+
     def test_an_added_row_with_an_unreadable_date_is_still_a_record(self):
         self.add_row("去年九月", "望春風", "", "校友團")
         self.look()

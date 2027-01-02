@@ -47,6 +47,7 @@ from core.catalog_rows import Rows, numbered_records
 from core.catalog_shared_scores import shared_scores
 from core.catalog_status import StatusKind
 from core.catalog_take_back import ThrownEntry
+from core.catalog_take_in_report import UnreadCell
 from core.catalog_twins import Twin
 from core.concert_view import ConcertView, ProgramRow
 from core.concerts import Pick
@@ -1809,8 +1810,13 @@ class Round(GoogleCoreTestCase):
         }, {row_id: (row["borrower"], row["items"]) for row_id, row in rows.items()})
         for row in rows.values():
             self.assertTrue(row["edition_id"] in editions or row["piece_title"], f"外借 {row['id']} 看不出是哪一首")
+        cleared = [  # 人清掉的照人的空著，每一台都要說得出來（tests/test_loans_on_sheet.py）
+            {item.source.spot.row_id for item in each.core.elsewhere.unread if isinstance(item.source, UnreadCell) and not item.typed}
+            for each in self.computers
+        ]
         for number, row_id in self.loan_rows().items():
-            self.assertTrue(self.on_page(number, "曲名", SHEET_LOANS_PAGE), f"外借頁的 {row_id} 沒有曲名")
+            is_told = all(row_id in each for each in cleared)
+            self.assertTrue(self.on_page(number, "曲名", SHEET_LOANS_PAGE) or is_told, f"外借頁的 {row_id} 沒有曲名")
 
     def _lose(self, number: int, row_id: str) -> None:
         """那一列還沒有收進程式用的工作表的字，跟著列不見是人自己做的"""
