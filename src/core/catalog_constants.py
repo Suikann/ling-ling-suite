@@ -164,8 +164,8 @@ SHEET_HEADERS = {
     SHEET_CONCERT_HEADCOUNTS: [
         "id", "performance_id", "part_id", "headcount_min", "headcount_max", "headcount_open_ended", *_CHANGED,
     ],
-    # piece_title：版本或曲目從譜庫刪掉時曲目叫什麼（還在的空白）
-    SHEET_LOANS: ["id", "edition_id", "date", "borrower", "items", "notes", *_CHANGED, "piece_title"],
+    # 版本從譜庫刪掉時曲目、版本叫什麼，是哪一首（還在的空白）
+    SHEET_LOANS: ["id", "edition_id", "date", "borrower", "items", "notes", *_CHANGED, "piece_title", "edition_title", "piece_id"],
     SHEET_INSTRUMENTS: [
         "id", "name_zh", "name_en", "aliases", "section_chinese", "section_western", "sort_order", *_CHANGED,
         # 聲部存的那個名稱，改全名也不變（core/instrument_book.py）；空著的欄照內建的
@@ -189,8 +189,8 @@ REGISTER = ("drive_file_id", "file_name", "md5")
 # 演出紀錄裡，曲目單的一項（同一套連著演的樂章）共用一個的：每一列都寫（core/concerts.py）
 ITEM_COLUMNS = ("conductor", "soloist")
 
-# 刪掉的曲目、樂章那時叫什麼，記在留著的演出與外借上（core/score_edits.py）
-GONE_TITLES = {SHEET_PERFORMANCES: ("piece_title", "movement_title"), SHEET_LOANS: ("piece_title",)}
+# 刪掉的曲目、樂章與版本那時叫什麼，記在留著的演出與外借上；外借只指著版本，另外記是哪一首（core/score_edits.py）
+GONE_TITLES = {SHEET_PERFORMANCES: ("piece_title", "movement_title"), SHEET_LOANS: ("piece_title", "edition_title", "piece_id")}
 
 # 發譜填的：一場、一首在 HuaXia 上的是哪一個，與上次發的是什麼（core/publish_state.py）
 ON_HUAXIA = {
@@ -288,7 +288,7 @@ SHEET_HEADER_NAMES_ZH = {
     },
     SHEET_LOANS: {
         "id": "編號", "edition_id": "版本編號", "date": "日期", "borrower": "借給誰", "items": "給了什麼", "notes": "備註", **_CHANGED_ZH,
-        "piece_title": "刪掉的曲名",
+        "piece_title": "刪掉的曲名", "edition_title": "刪掉的版本", "piece_id": "曲目編號",
     },
     SHEET_INSTRUMENTS: {
         "id": "編號", "name_zh": "中文全名", "name_en": "英文全名", "aliases": "譜上也會寫成", "section_chinese": "國樂團聲部組",

@@ -282,8 +282,10 @@ class Loan:
     borrower: str = ""
     items: str = ""
     notes: str = ""
-    # 版本已經從譜庫刪掉時，曲目那時叫什麼
+    # 版本已經從譜庫刪掉時，曲目、版本那時叫什麼，與是哪一首
     piece_title: str = ""
+    edition_title: str = ""
+    piece_id: str = ""
 
 
 @dataclass(frozen=True)

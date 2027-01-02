@@ -155,6 +155,17 @@ class TestLoans(LoanCase):
         with self.assertRaises(NotThere):
             self.core.remove_loan("沒有這一筆")
 
+    def test_a_deleted_record_still_says_which_piece_after_the_piece_is_deleted(self):
+        """先刪外借、再刪那一首：列出來的看得出是哪一首、哪個版本，兩首借給同一團的才分得開"""
+        for piece_id, edition_id in ((self.breeze, self.sole), (self.spring, self.second)):
+            self.core.remove_loan(self.core.lend(piece_id, edition_id, "甲團", "2025-09-03"))
+            self.core.remove_piece(piece_id)
+        listed = [(each.name, each.title, each.edition) for each in self.core.thrown if each.sheet == SHEET_LOANS]
+        self.assertEqual(listed, [("甲團", "春天", "手抄譜"), ("甲團", "望春風", "")])
+        self.core.take_back(next(each.mark for each in self.core.thrown if each.title == "望春風"))
+        row, = self.core.view.rows[SHEET_LOANS].values()
+        self.assertEqual((row["piece_title"], row["piece_id"]), ("望春風", self.breeze))
+
     def test_deleting_is_undone_after_reopening(self):
         loan = self.core.lend(self.breeze, self.sole, "甲團", "2025-09-03", "總譜")
         self.core.remove_loan(loan)

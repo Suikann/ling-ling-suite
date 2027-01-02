@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 class _LoanRow:
     """清單的一列"""
     entry: LoanEntry
+    is_gone: bool = False  # 那個版本已經刪掉了
 
     @property
     def who(self) -> Words:
@@ -46,8 +47,10 @@ class _LoanRow:
 
     @property
     def what(self) -> Words:
-        """給了什麼，與人在試算表上寫的備註"""
-        return beside(self.entry.items, self.entry.notes)
+        """給了什麼，與人在試算表上寫的備註；版本已經刪掉的先寫是哪一個"""
+        edition = self.entry.edition
+        gone = phrase("loans.gone.edition", edition=edition) if edition else phrase("loans.gone.unnamed")
+        return beside(gone if self.is_gone else "", self.entry.items, self.entry.notes)
 
     def spoken(self) -> str:
         """螢幕閱讀器唸的"""
@@ -95,13 +98,18 @@ class _LoanList(WholeList):
     def __init__(self):
         """還沒有東西"""
         self.when_width = self.button_width = 0.0
-        self._entries: Optional[Tuple[LoanEntry, ...]] = None
+        self._entries: Optional[Tuple[Tuple[LoanEntry, ...], Tuple[LoanEntry, ...]]] = None  # 這個版本的，刪掉的版本的
         super().__init__(phrase("loans.title"), _LoanPainter)
 
-    def show_entries(self, entries: Tuple[LoanEntry, ...]):
-        """換成這幾筆；跟現在列的一樣時不動"""
-        if entries != self._entries:
-            self._entries, found = entries, [_LoanRow(entry) for entry in entries]
+    def show_entries(self, entries: Tuple[LoanEntry, ...], gone: Tuple[LoanEntry, ...]):
+        """換成這幾筆；跟現在列的一樣時不動
+
+        Args:
+            entries: 這個版本的
+            gone: 同一首刪掉的版本的，排在後面
+        """
+        if (entries, gone) != self._entries:
+            self._entries, found = (entries, gone), [*map(_LoanRow, entries), *(_LoanRow(entry, True) for entry in gone)]
             self.fill([Line(each.entry.id, each, each.spoken) for each in found])
 
     def press(self, row: int):
@@ -200,10 +208,11 @@ class LoanCard(Card):
         """照譜庫重寫；打到一半的留著"""
         piece = self._piece
         self._closed.setChecked(piece.not_for_loan)
-        entries = self._core.view.loans.of(piece.edition_id) if piece.edition_id else ()
-        self._list.show_entries(entries)
-        self._list.setVisible(bool(entries))
-        self._none.setVisible(not entries)
+        loans = self._core.view.loans
+        entries, gone = loans.of(piece.edition_id) if piece.edition_id else (), loans.gone(piece.id)
+        self._list.show_entries(entries, gone)
+        self._list.setVisible(bool(entries or gone))
+        self._none.setVisible(not entries and not gone)
         self._entry.setVisible(not piece.not_for_loan)
         self._date.show_date(_place(piece), self._day if self._day is not None else self._core.today.isoformat())
 

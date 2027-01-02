@@ -32,7 +32,7 @@ _USES: Mapping[str, _Columns] = {
     SHEET_PIECES: (("composer_id", SHEET_COMPOSERS),),
     SHEET_PERFORMANCES: (("piece_id", SHEET_PIECES), ("edition_id", SHEET_EDITIONS), ("movement_id", SHEET_MOVEMENTS)),
     SHEET_CONCERT_HEADCOUNTS: (("part_id", SHEET_PARTS),),
-    SHEET_LOANS: (("edition_id", SHEET_EDITIONS),),
+    SHEET_LOANS: (("edition_id", SHEET_EDITIONS), ("piece_id", SHEET_PIECES)),
 }
 # 紀錄：用到的刪掉了照樣留著，指著已經沒有的是平常的事
 RECORDS = frozenset({SHEET_PERFORMANCES, SHEET_CONCERT_HEADCOUNTS, SHEET_LOANS})

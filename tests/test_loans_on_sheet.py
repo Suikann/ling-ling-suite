@@ -251,6 +251,22 @@ class TestPointingAtWhatIsGone(SheetLoanCase):
         self.assert_every_edition_has_a_piece()
         self.assert_settled()
 
+    def test_the_page_says_which_edition_it_was(self):
+        """刪掉的那個版本叫什麼照樣寫著，不會讀成還在的那一個；曲目改了名稱，曲名跟著改"""
+        self.here.remove_edition(self.named)
+        self.assert_settled()
+        self.assertEqual(self.page(), [["2025-09-03", "花好月圓", "人民音樂版", "甲團", "18 份", ""]])
+        self.assertEqual([(each.borrower, each.edition) for each in self.here.view.loans.gone(self.double)], [("甲團", "人民音樂版")])
+        self.here.set_info(self.double, "", self.plain, InfoField.TITLE, "花好月圓新編")
+        self.assert_settled()
+        self.assertEqual(self.page()[0][1:3], ["花好月圓新編", "人民音樂版"])
+        self.here.undo()
+        self.here.undo()
+        self.assert_settled()
+        self.assertEqual((self.here.view.loans.gone(self.double), len(self.loans(self.named))), ((), 1))
+        row, = self.here.view.rows[SHEET_LOANS].values()
+        self.assertEqual((row["piece_id"], row["edition_title"], row["piece_title"]), ("", "", ""))
+
     def test_an_edition_nobody_has_is_asked_about(self):
         self.here.remove_edition(self.named)
         self.assert_settled()
@@ -265,18 +281,15 @@ class TestPointingAtWhatIsGone(SheetLoanCase):
         self.assert_settled()
         self.type("甲團", "版本", "乙版", SHEET_LOANS_PAGE)
         self.look()
-        self.assertEqual(self.unread(), [("花好月圓", "2025/9/3的版本", "乙版", "")])
+        self.assertEqual(self.unread(), [("花好月圓", "2025/9/3的版本", "乙版", "人民音樂版")])
         self.assertEqual(said(self.here.elsewhere.unread[-1].hint), "這一首已經不在了，重填曲名")
         self.assertEqual(self.page(), [["2025-09-03", "花好月圓", "乙版", "甲團", "18 份", ""]])
         self.assertEqual([row["piece_title"] for row in self.here.view.rows[SHEET_LOANS].values()], ["花好月圓"])
         self.assert_every_edition_has_a_piece()
         self.here.take_back(next(each.mark for each in self.here.thrown if each.name == "花好月圓"))
         self.look()
-        asked, = self.here.elsewhere.to_choose  # 那個版本也回來了：打的是另一個，由人選
-        self.assertEqual([said(side.value) for side in asked.options], ["乙版", "人民音樂版"])
-        self.here.choose(asked, 0)
+        self.assertEqual(([each[1] for each in self.loans(self.plain)], self.unread(), self.asked()), (["甲團"], [], []))
         self.assert_settled()
-        self.assertEqual(([each[1] for each in self.loans(self.plain)], self.unread()), (["甲團"], []))
 
     def test_typing_the_title_again_connects_what_was_left(self):
         self.here.remove_piece(self.double)

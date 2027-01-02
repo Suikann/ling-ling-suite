@@ -24,6 +24,7 @@ from core.catalog_constants import (
     GONE_TITLES, REGISTER, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
 from core.catalog_cuts import combined_labels
+from core.catalog_gone_titles import rows_thrown, with_gone_titles
 from core.catalog_left_out import THINGS, left_out_of, reachable
 from core.catalog_models import Concert, is_true
 from core.catalog_owners import owners_of
@@ -271,7 +272,10 @@ def thrown_entries(thrown: Sequence[Thrown], rows: Rows, locale: str) -> Tuple[T
         locale: 譜庫目錄的欄位語言
     """
     several = {piece_id for piece_id, count in Counter(row["piece_id"] for row in rows[SHEET_EDITIONS].values()).items() if count > 1}
-    entries = [_entry(each, rows, locale, several) for each in reversed(reachable(thrown, rows))]  # 同一秒的也是後記的在前
+    loans = {each.row_id: each.change.before for each in thrown if each.sheet == SHEET_LOANS}
+    # 刪掉外借之後那個版本、那一首才刪掉的：從一起記著的找出叫什麼
+    loans = with_gone_titles({**rows, SHEET_LOANS: loans}, rows_thrown(thrown), locale)[SHEET_LOANS] if loans else {}
+    entries = [_entry(each, rows, locale, several, loans) for each in reversed(reachable(thrown, rows))]  # 同一秒的也是後記的在前
     return tuple(sorted(_told_apart([entry for entry in entries if entry], rows), key=lambda entry: entry.at, reverse=True))
 
 
@@ -303,8 +307,10 @@ def _edition_label(rows: Rows, edition_id: str, several: Collection[str]) -> str
     return (edition["edition_label"].strip() or edition["publisher"].strip()) if edition["piece_id"] in several else ""
 
 
-def _entry(thrown: Thrown, rows: Rows, locale: str, several: Collection[str]) -> Optional[ThrownEntry]:
-    """一件列出來的樣子；不列的是 None。several 是有好幾個版本的曲目"""
+def _entry(
+    thrown: Thrown, rows: Rows, locale: str, several: Collection[str], loans: Mapping[str, Row],
+) -> Optional[ThrownEntry]:
+    """一件列出來的樣子；不列的是 None。several 是有好幾個版本的曲目，loans 是刪掉的外借，版本也刪掉了的寫著叫什麼"""
     now, change = rows[thrown.sheet].get(thrown.row_id), thrown.change
     if thrown.score is not None:
         score = thrown.score
@@ -329,11 +335,12 @@ def _entry(thrown: Thrown, rows: Rows, locale: str, several: Collection[str]) ->
     if thrown.sheet == SHEET_CONCERTS:
         return ThrownEntry(thrown.mark, thrown.date, SHEET_CONCERTS, row["name"].strip(), row["date"].strip(), "", concert_id=thrown.row_id)
     if thrown.sheet == SHEET_LOANS:
-        piece = rows[SHEET_PIECES].get(rows[SHEET_EDITIONS].get(row["edition_id"], {}).get("piece_id", ""))
+        row, is_there = loans[thrown.row_id], row["edition_id"] in rows[SHEET_EDITIONS]
+        piece = rows[SHEET_PIECES].get(rows[SHEET_EDITIONS][row["edition_id"]]["piece_id"] if is_there else row["piece_id"])
         return ThrownEntry(
-            thrown.mark, thrown.date, SHEET_LOANS, row["borrower"].strip(), piece["title"].strip() if piece else row["piece_title"].strip(),
-            piece["id"] if piece else "", edition=_edition_label(rows, row["edition_id"], several) if piece else "",
-            loan_id=thrown.row_id,
+            thrown.mark, thrown.date, SHEET_LOANS, row["borrower"].strip(), (piece["title"] if piece else row["piece_title"]).strip(),
+            piece["id"] if piece else "", loan_id=thrown.row_id,
+            edition=_edition_label(rows, row["edition_id"], several) if is_there else row["edition_title"].strip(),
         )
     piece_id = thrown.row_id if thrown.sheet == SHEET_PIECES else row.get("piece_id") or rows[SHEET_EDITIONS][row["edition_id"]]["piece_id"]
     title = row["title"].strip() if thrown.sheet == SHEET_PIECES else rows[SHEET_PIECES][piece_id]["title"].strip()

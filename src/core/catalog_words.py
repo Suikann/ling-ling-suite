@@ -186,6 +186,8 @@ class CatalogWords:
         """一列算在哪一首：曲目的編號；不屬於哪一首的是空字串"""
         if sheet == SHEET_PIECES:
             return row.get("id", "")
+        if sheet == SHEET_LOANS and not self.row(SHEET_EDITIONS, row.get("edition_id", "")):  # 版本刪掉了，那一首可能還在
+            return self.row(SHEET_PIECES, row.get("piece_id", "")).get("id", "")
         if sheet in (SHEET_PARTS, SHEET_LOANS) or sheet == SHEET_DURATIONS and not row.get("piece_id"):
             return self.row(SHEET_EDITIONS, row.get("edition_id", "")).get("piece_id", "")
         if sheet == SHEET_CONCERT_HEADCOUNTS:
@@ -252,7 +254,7 @@ class CatalogWords:
 
     @staticmethod
     def _gone_title(sheet: str, row: Row) -> str:
-        """外借的那個版本已經刪掉時，記著的曲名"""
+        """外借的那一首已經刪掉時，記著的曲名"""
         return row.get("piece_title", "").strip() if sheet == SHEET_LOANS else ""
 
     def cell_name(self, sheet: str, row: Row, key: str) -> Words:
@@ -354,7 +356,7 @@ class CatalogWords:
 
     def _lent(self, row: Row) -> Words:
         """外借紀錄是哪一首，有好幾個版本時連同哪一個"""
-        return self._joined(self.title_of(SHEET_LOANS, row), self._edition(row.get("edition_id", "")))
+        return self._joined(self.title_of(SHEET_LOANS, row), self._edition(row.get("edition_id", "")) or row.get("edition_title", "").strip())
 
     def _active_edition(self, row: Row) -> Words:
         """使用中的版本"""

@@ -478,7 +478,7 @@ def _move_uses(edits: SheetEdits, one: Namesake, placed: Placed) -> None:
     """
     moved = {own_id: other_id for _sheet, own_id, other_id in _pairs(one, placed)}
     for sheet, keys in (
-        (SHEET_PERFORMANCES, ("piece_id", "edition_id", "movement_id")), (SHEET_LOANS, ("edition_id",)),
+        (SHEET_PERFORMANCES, ("piece_id", "edition_id", "movement_id")), (SHEET_LOANS, ("edition_id", "piece_id")),
         (SHEET_CONCERT_HEADCOUNTS, ("part_id",)),
     ):
         for row, record in numbered_records(edits.tables[sheet], sheet):

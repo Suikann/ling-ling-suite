@@ -296,6 +296,18 @@ class TestLoans(LoanWindowCase):
         self.hold_button(add, lambda: self.core.set_not_for_loan(self.breeze, self.editions(self.breeze)[0], True))
         self.assertFalse(self.loans())
 
+    def test_a_deleted_edition_still_says_it_was_lent(self):
+        """版本刪掉了，那一首的曲目資訊照樣看得到它借出過，說是哪個版本"""
+        first, second = self.editions(self.spring)
+        self.core.lend(self.spring, second, "甲團", "2025-09-03", "18 份")
+        self.core.remove_edition(second)
+        QTest.qWait(1)
+        self.open("春天")
+        self.assertEqual(self.shown(), ["2025/09/03 甲團 刪掉的「手抄譜」　18 份 刪除"])
+        self.core.lend(self.spring, first, "乙團", "2024-03-08")
+        QTest.qWait(1)
+        self.assertEqual([row.split()[1] for row in self.shown()], ["乙團", "甲團"])
+
     def test_the_deleted_one_is_listed_in_the_settings(self):
         self.core.remove_loan(self.core.lend(self.breeze, self.editions(self.breeze)[0], "甲團", "2024-03-08"))
         self.click(self.window, "設定")

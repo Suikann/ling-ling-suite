@@ -2,7 +2,7 @@
 """
 外借的規則：標不可外借、記一筆借給誰、刪掉記錯的、匯出時順便記的
 
-不可外借與外借紀錄都跟著版本，同一個版本的樂章一起算。紀錄是外借紀錄工作表的一列；版本、曲目刪掉了紀錄照樣留著，以 piece_title 記著
+不可外借與外借紀錄都跟著版本，同一個版本的樂章一起算。紀錄是外借紀錄工作表的一列；版本、曲目刪掉了紀錄照樣留著，記著是哪一首、
 那時叫什麼（core/score_edits.py、catalog_gone_titles.py），拿回來就接得上。
 
 每個規則看著 SheetEdits 裡現在的內容放進改動，同 core/concerts.py。匯出一次、一個版本記一筆，「給了什麼」寫哪個樂章幾份
@@ -20,6 +20,7 @@ from core.catalog_constants import (
 )
 from core.catalog_display import piece_texts
 from core.catalog_edits import SheetEdits
+from core.catalog_gone_titles import gone_edition
 from core.catalog_models import Composer, Piece, is_true, sort_order_key
 from core.catalog_rows import models_of, numbered_records
 from core.locale import t_in
@@ -122,15 +123,19 @@ class Given:
     Attributes:
         part_id: 分譜的編號
         edition_id: 哪個版本
-        piece_title: 哪一首：顯示文字，版本已經不在時記在紀錄上
+        piece_title: 哪一首：顯示文字，版本已經不在時記在紀錄上，下面兩個也是
         movement: 哪個樂章：「Ⅳ 水鄉綠野」，整首的寫「整首」；沒有分樂章的是空字串
         order: 那個樂章排第幾，整首在最前面
+        edition_title: 那個版本的名稱；沒有名稱的是空字串
+        piece_id: 哪一首
     """
     part_id: str
     edition_id: str
     piece_title: str
     movement: str = ""
     order: int = 0
+    edition_title: str = ""
+    piece_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -173,6 +178,7 @@ def given_from(view: "CatalogView", part_ids: Iterable[str]) -> Dict[str, Given]
             text = t_in(view.locale, "library.whole") if edition["piece_id"] in in_movements else ""
         found[part_id] = Given(
             part_id, edition["id"], titles.get(edition["piece_id"], ""), text, orders.get(part["movement_id"], 0),
+            edition["edition_label"].strip(), edition["piece_id"],
         )
     return found
 
@@ -222,9 +228,10 @@ def record_given(
                 edits.set(SHEET_LOANS, row, "items", items)
             loan_id = kept.loan_id
         else:
+            first = group[0]
             loan_id = edits.add(SHEET_LOANS, {
                 "edition_id": edition_id, "date": day, "borrower": borrower, "items": items,
-                "piece_title": "" if edition_id in editions else group[0].piece_title,
+                **({} if edition_id in editions else gone_edition(first.piece_title, first.edition_title, first.piece_id)),
             })
         after[edition_id] = GivenLoan(loan_id, items, together)
     return after

@@ -21,7 +21,8 @@ from core.catalog_constants import (
 from core.catalog_conflicts import Place
 from core.catalog_display import movement_text, piece_texts
 from core.catalog_edits import SheetEdits
-from core.catalog_models import Composer, Movement, Piece
+from core.catalog_gone_titles import gone_edition
+from core.catalog_models import Composer, Edition, Movement, Piece
 from core.catalog_owners import OWNED_SHEETS, owners_of
 from core.catalog_register import add_score
 from core.catalog_removal import REMOVALS
@@ -237,9 +238,11 @@ def _keep_titles(edits: SheetEdits, piece_id: str, editions: Collection[str], mo
                 edits.set(SHEET_PERFORMANCES, row, "piece_title", title)
             if record["movement_id"] in names:
                 edits.set(SHEET_PERFORMANCES, row, "movement_title", names[record["movement_id"]])
+    labels = {each.id: each.edition_label.strip() for each in read_models(edits.tables[SHEET_EDITIONS], SHEET_EDITIONS, Edition)}
     for row, record in numbered_records(edits.tables[SHEET_LOANS], SHEET_LOANS):
         if record["edition_id"] in editions:
-            edits.set(SHEET_LOANS, row, "piece_title", title)
+            for column, value in gone_edition(title, labels[record["edition_id"]], piece_id).items():
+                edits.set(SHEET_LOANS, row, column, value)
 
 
 def _delete_with_belongings(edits: SheetEdits, target: Place) -> None:

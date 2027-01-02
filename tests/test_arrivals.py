@@ -13,7 +13,7 @@ from typing import Callable, Dict, List, Mapping
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from core.catalog_constants import (
-    SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_LOANS, SHEET_PERFORMANCES, SHEET_PIECES,
+    SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_LOANS, SHEET_PERFORMANCES, SHEET_PIECES,
 )
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_import import PieceExists, PieceImport, Placed, VoiceImport
@@ -31,7 +31,7 @@ from services.catalog_core import CatalogCore
 from services.catalogs import Catalogs
 from services.file_service import FileService
 from services.preferences_service import PreferencesService
-from tests.catalog_core_case import read_as_one, score_folder
+from tests.catalog_core_case import add_places, read_as_one, score_folder
 from tests.failing_writes import Crash, CrashingWrites, FailingWrites, FullDisk
 from tests.synthetic_pdfs import numbered_pdf
 from tests.test_catalogs import CatalogsTestCase
@@ -602,6 +602,25 @@ class TestEverythingElse(NamesakesTestCase):
         self.core.undo()
         self.assertNotIn(concert, self.rows_of(SHEET_CONCERTS))
         self.assertNotIn(loan, self.rows_of(SHEET_LOANS))
+
+    def test_loans_of_a_deleted_edition_come_with_the_piece(self):
+        """版本刪掉了、那一首還在的：借出過的跟著那一首進來，同名的到選的那一首"""
+        mine, other = self.add_mine(), self.import_files("將進酒", "01-將進酒-梆笛.pdf")
+        for piece_id, borrower in ((mine, "甲團"), (other, "丙團")):
+            self.core._change(lambda edits: add_places(edits, piece_id))
+            second = next(row_id for row_id, row in self.rows_of(SHEET_EDITIONS).items() if (
+                row["piece_id"], row["edition_label"],
+            ) == (piece_id, "手抄譜"))
+            self.core.lend(piece_id, second, borrower, "2025-09-03")
+            self.core.remove_edition(second)
+        self.use_released()
+        self.settle(Choice(way=Way.REPLACE, edition_id="e0000003"))
+        for _time in range(2):
+            gone = {piece_id: [(each.borrower, each.edition) for each in self.core.view.loans.gone(piece_id)] for piece_id in (
+                "b0000002", other,
+            )}
+            self.assertEqual(gone, {"b0000002": [("甲團", "手抄譜")], other: [("丙團", "手抄譜")]})
+            self.reopen()
 
     def test_loans_follow_the_edition_that_was_chosen(self):
         """同名的那一首：借出過的與不可外借都到選的那個版本，兩邊記的都在，不會記兩次；沒有同名的，刪掉過的那一筆也拿得回來"""

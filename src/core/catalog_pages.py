@@ -413,15 +413,16 @@ def _performances_rows(content: CatalogContent) -> List[PageRow]:
 
 
 def _loans_rows(content: CatalogContent) -> List[PageRow]:
-    """外借的每一列：借出一次一列，依記下的先後；版本已經不在的，曲名照刪掉時記的寫，沒有記的空白"""
+    """外借的每一列：借出一次一列，依記下的先後；版本、曲目已經不在的，照刪掉時記的寫，沒有記的空白"""
     pieces = {edition.id: piece_id for piece_id, editions in content.editions_of.items() for edition in editions}
+    lent = [(loan, pieces.get(loan.edition_id, loan.piece_id)) for loan in content.loans]
     return [
-        PageRow(loan.id, pieces.get(loan.edition_id, ""), {key: LinkedText(value.strip()) for key, value in {
-            "date": loan.date, "piece": content.piece_texts.get(pieces.get(loan.edition_id, ""), loan.piece_title),
-            "label": content.edition_labels.get(loan.edition_id, ""), "borrower": loan.borrower, "items": loan.items,
+        PageRow(loan.id, piece_id, {key: LinkedText(value.strip()) for key, value in {
+            "date": loan.date, "piece": content.piece_texts.get(piece_id, loan.piece_title),
+            "label": content.edition_labels.get(loan.edition_id, loan.edition_title), "borrower": loan.borrower, "items": loan.items,
             "notes": loan.notes,
-        }.items()}, {"piece": LinkedText(content.translated_texts.get(pieces.get(loan.edition_id, ""), loan.piece_title))})
-        for loan in content.loans
+        }.items()}, {"piece": LinkedText(content.translated_texts.get(piece_id, loan.piece_title))})
+        for loan, piece_id in lent
     ]
 
 

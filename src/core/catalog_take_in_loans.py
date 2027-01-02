@@ -13,6 +13,7 @@ from functools import partial
 from typing import Dict, Optional, Sequence
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_LOANS
+from core.catalog_gone_titles import gone_edition
 from core.catalog_models import Edition, Loan
 from core.catalog_page_compare import ShownRow
 from core.catalog_pages import CatalogContent, PageRow
@@ -35,7 +36,7 @@ def take_loans(turn: Turn) -> None:
     groups = turn.agreed([edit for edit in edits if edit.column.key in _FIELDS], lambda edit: edit.row.id)
     piece_of = {each.id: piece_id for piece_id, editions in turn.content.editions_of.items() for each in editions}
     pointed = repointed(turn, titles, [edit for edit in edits if edit.column.key not in _FIELDS], {
-        loan.id: Pointed(piece_of.get(loan.edition_id, ""), loan.edition_id) for loan in turn.content.loans
+        loan.id: Pointed(piece_of.get(loan.edition_id, loan.piece_id), loan.edition_id) for loan in turn.content.loans
     }, partial(_edition_of, turn, titles))
     for row, loan in numbered_models(turn.edits.tables[SHEET_LOANS], SHEET_LOANS, Loan):
         for key, column in _FIELDS.items():
@@ -43,8 +44,9 @@ def take_loans(turn: Turn) -> None:
                 turn.edits.set(SHEET_LOANS, row, column, str(groups[(loan.id, key)][0].value).strip())
         if loan.id in pointed:
             turn.edits.set(SHEET_LOANS, row, "edition_id", pointed[loan.id][0].edition_id)
-            if loan.piece_title:  # 原本的那一首已經刪掉，現在指到還在的
-                turn.edits.set(SHEET_LOANS, row, "piece_title", "")
+            for column, value in gone_edition("", "", "").items():  # 原本的版本已經刪掉的，現在指到還在的
+                if getattr(loan, column) != value:
+                    turn.edits.set(SHEET_LOANS, row, column, value)
     turn.edits.show_changes()
     registered = _register_loans(turn, titles, turn.added(readers, ("piece",)))
     turn.ask_about_missing()

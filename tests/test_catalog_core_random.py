@@ -33,7 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_conflicts import Conflict, sides_of_item, undecided, undecided_rows
 from core.catalog_constants import (
-    CORE_SHEETS, ITEM_COLUMNS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS,
+    CORE_SHEETS, GONE_TITLES, ITEM_COLUMNS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS,
     SHEET_INSTRUMENTS_PAGE, SHEET_LOANS, SHEET_LOANS_PAGE, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS, SHEET_PERFORMANCES,
     SHEET_PERFORMANCES_PAGE, SHEET_PIECES, STAMPS,
 )
@@ -81,11 +81,10 @@ from tests.synthetic_pdfs import numbered_pdf
 # 跑幾輪（第 0 輪起），一輪幾步
 ROUNDS, STEPS = 8, 45
 # 泠靈自己填的（刪掉的曲目那時叫什麼、刪掉使用中的版本之後換成哪一個也是），與整份一起算的順序：不是人寫的
-FILLED = frozenset({
-    *STAMPS, "drive_file_id", "file_name", "drive_folder_id", "movement_folders", "sort_order", "program_order", "piece_title",
-    "movement_title",
-    "active_edition_id",
-})
+FILLED = {sheet: frozenset({
+    *STAMPS, "drive_file_id", "file_name", "drive_folder_id", "movement_folders", "sort_order", "program_order", "active_edition_id",
+    *GONE_TITLES.get(sheet, ()),
+}) for sheet in CORE_SHEETS}
 CONDUCTORS = ("顧老師", "客席指揮", "學生指揮")
 FAILURES = (CatalogErrorKind.OFFLINE, CatalogErrorKind.OTHER, CatalogErrorKind.RATE_LIMITED)
 
@@ -995,7 +994,7 @@ class Computer:
             self.removed.discard(row)
             self.expected.update({
                 (*row, key): value for key, value in change.after.items()
-                if key not in FILLED and (change.before is None or change.before[key] != value)
+                if key not in FILLED[change.sheet] and (change.before is None or change.before[key] != value)
             })
         if crash is not None:
             raise crash
@@ -1036,7 +1035,7 @@ class Live:
             is_new: 人打的新的值；改回去的是別人可能早就看過、改掉了的。照樣再切一次、轉過去又轉回來，內容跟以前的一樣，也不算新的
         """
         for sheet, row_id, before, after in changes:
-            for key in (before or after or {}).keys() - FILLED:
+            for key in (before or after or {}).keys() - FILLED[sheet]:
                 old, new = (row[key] if row is not None else None for row in (before, after))
                 if old == new:
                     continue
