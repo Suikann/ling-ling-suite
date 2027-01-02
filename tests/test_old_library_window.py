@@ -24,6 +24,7 @@ from services.catalog_core import CatalogCore
 from tests.failing_writes import SlowCopies
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.synthetic_pdfs import encrypted_pdf
+from tests.test_catalog_speed import TIMES, fixed_work, spent
 from tests.test_library_window import LibraryTestCase
 from ui.app.parts import Switch
 from ui.app.window import Place
@@ -396,7 +397,9 @@ class TestWhileBusy(OldLibraryCase):
                 time.sleep(0.002)
         self.assertEqual(self.listed(window)[0], ["認得出來的　100 首"])
         self.assertTrue(half.is_set(), "讀到一半就要列得出來")
-        self.assertLess(max(used), 0.4)
+        # 慢的、正在忙的主機什麼都要算比較久：拿同一時刻做一件固定的事當尺，維護者的電腦閒著時一遍約 0.01 秒
+        slower = max(1, min(spent(fixed_work) for _turn in range(3)) / TIMES / 0.01)
+        self.assertLess(max(used), 0.4 * slower)
 
     def test_closing_while_importing_many(self):
         """一次匯入好幾首到一半要關視窗：寫還有幾首，做完再關"""
