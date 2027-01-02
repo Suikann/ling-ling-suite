@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-好幾台電腦各走各的亂做一通：同一首放譜、復原、刪掉、改成樂章又改回整首，一台做到一半別台已經讀到，還有人直接在 Drive 換掉檔案
+好幾台電腦各走各的亂做一通：同一首放譜、復原、刪掉、改成樂章又改回整首，一台做到一半別台已經讀到，還有人直接在 Drive 換掉檔案、
+刪掉試算表的一整張
 
 跟 tests/test_catalog_core_random.py 不同的是每台各有自己的時鐘與背景工作（tests/catalog_core_case.py 的 OwnClocksCase），而且都擠在同一首上。
 最後都看完、選完之後：每一台、試算表與 Drive 一樣；一處只有一列總譜；放過的譜、人換上去的都還找得到；做完之後不會一直問 Google。
@@ -23,7 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_conflicts import Conflict
-from core.catalog_constants import SHEET_EDITIONS, SHEET_PARTS
+from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_models import is_true
 from core.catalog_view import PieceView
@@ -54,6 +55,10 @@ WAYS: Mapping[str, Tuple[int, Mapping[str, float]]] = {
     "on_drive": (2, {
         **_ALONG, "put": 5, "undo": 3, "redo": 2, "take_back": 2, "drop": 1, "swap": 1, "remove_voice": 1, "remove_piece": 0.7,
         "whole_or_movement": 2, "set_title": 1, "replace_on_drive": 2,
+    }),
+    "sheet_gone": (3, {
+        **_ALONG, "choose": 4, "put": 4, "undo": 3, "redo": 1, "take_back": 2, "drop": 1, "swap": 1, "remove_voice": 1,
+        "remove_piece": 0.5, "whole_or_movement": 1, "set_title": 1, "lose_sheet": 1.5,
     }),
 }
 
@@ -307,6 +312,20 @@ class Round(OwnClocksCase):
         self.by_people[now] = f"人{self.number}"
         self.stirred.add(file.id)
         return f"{file.name} 換成 {now[:6]}"
+
+    # --- 人在試算表上做的 ---
+
+    def lose_sheet(self, _core: CatalogCore) -> str:
+        """有人刪掉一張程式用的工作表，舊版泠靈打開時補了一張空白的；有一列哪一台都還沒讀到的先不刪，不然真的沒有了"""
+        sheet = self.chance.choice((SHEET_PIECES, SHEET_EDITIONS, SHEET_PARTS, SHEET_MOVEMENTS))
+        here = {row_id for core in self.cores.values() for row_id in self.kept(core).rows[sheet]}
+        if {row["id"] for row in self.rows_of(sheet)} - here:
+            return ""
+        header = self.sheets.rows(sheet)[0]
+        self.sheets.delete_tab(sheet)
+        self.sheets.create_tab(sheet, [header])
+        self.sheets.touch()
+        return sheet
 
     # --- 核對 ---
 
