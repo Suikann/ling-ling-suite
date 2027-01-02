@@ -65,10 +65,13 @@ class _Channel:
         self._send(self._raised, error)
 
     def _send(self, emit: Callable[[Any], None], value: Any) -> None:
-        """還沒被放棄時發出訊號；跨執行緒的訊號只排進主執行緒的事件佇列，持鎖時間很短"""
+        """還沒被放棄時發出訊號；跨執行緒的訊號只排進主執行緒的事件佇列，持鎖時間很短。物件已經刪掉了，就是沒有人要聽，跟放棄一樣"""
         with self._lock:
             if not self._abandoned:
-                emit(value)
+                try:
+                    emit(value)
+                except RuntimeError:
+                    self._abandoned = True
 
 
 def _run(work: Work, should_cancel: Callable[[], bool], channel: _Channel) -> None:

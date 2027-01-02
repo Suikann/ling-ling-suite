@@ -76,6 +76,28 @@ class TestAbandonedTask(unittest.TestCase):
         QApplication.processEvents()
         self.assertEqual(self.errors, [])
 
+    def test_an_object_deleted_without_abandoning_is_not_an_error(self):
+        """沒有先放棄就刪掉了：沒有人要聽結果，背景執行緒安靜地結束"""
+        for ends in ("做完", "丟例外"):
+            with self.subTest(ends=ends):
+                release, workers = threading.Event(), []
+
+                def work(_should_cancel, report):
+                    """等測試放行才結束的工作"""
+                    workers.append(threading.current_thread())
+                    release.wait(5)
+                    report("晚到的進度")
+                    if ends == "丟例外":
+                        raise OSError("晚到的錯誤")
+                    return "晚到的結果"
+                parent = QObject()
+                BackgroundTask(work, parent).start()
+                while not workers:
+                    time.sleep(0.001)
+                shiboken6.delete(parent)
+                release.set()
+                workers[0].join(5)
+                self.assertEqual(self.errors, [])
 
 
 class TestAbandonedCatalogTasks(unittest.TestCase):
