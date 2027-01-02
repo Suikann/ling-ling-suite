@@ -11,9 +11,12 @@ from itertools import zip_longest
 from typing import Any, Callable, Dict, Optional, Set, Tuple
 from PySide6.QtCore import QEvent, QTimer, Qt, Signal
 from PySide6.QtWidgets import QFrame, QWidget
+from core.catalog_words import names_listed
 from core.locale import phrase
+from services.catalog_core import Travelled
 from ui.app import look
-from ui.app.parts import PushButton, ShortText, Words, column, panel, row
+from ui.app.parts import PushButton, ShortText, Words, beside, column, panel, row
+from ui.app.voice_rows import score_name
 
 # 下方那句話留多久（毫秒）：只是說一聲的，與有「復原」可以按的
 _TOLD = 2000
@@ -36,6 +39,16 @@ class Notice:
     urgent: bool = False
     dismissed: Callable[[], Any] = lambda: None
     rank: int = 50
+
+
+def left_words(done: Travelled) -> Words:
+    """復原、重做、改回去時沒有動的：別台電腦改過的有幾處，放不回原本那裡的譜還在哪一首；都改回去了是空字串"""
+    titles = dict.fromkeys(place.title for place in done.stayed)
+    return beside(phrase("window.undo.left", count=done.skipped) if done.skipped else "", *(
+        phrase("window.undo.stayed", title=title, names=names_listed(
+            [score_name(place) for place in done.stayed if place.title == title], more="elsewhere.scores_more",
+        )) for title in titles
+    ))
 
 
 class NoticeBar(QWidget):

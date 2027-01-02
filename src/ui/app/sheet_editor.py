@@ -29,7 +29,10 @@ if TYPE_CHECKING:
 class SheetEditor(QObject):
     """接起樂器表、看譜與譜庫核心"""
 
-    def __init__(self, core: CatalogCore, window: "AppWindow", voices: VoiceList, score: ScorePane, sight: Sight):
+    def __init__(
+        self, core: CatalogCore, window: "AppWindow", voices: VoiceList, score: ScorePane, sight: Sight,
+        can_move: Callable[[], bool], move: Callable[[str], Any],
+    ):
         """
         Args:
             core: 譜庫核心
@@ -37,8 +40,11 @@ class SheetEditor(QObject):
             voices: 樂器表那一欄
             score: 看譜那一欄
             sight: 記下人看到的是哪幾列
+            can_move: 這一首的譜有沒有別首可以移去
+            move: 打開「移到別首」，先勾這一份（分譜的編號）
         """
         super().__init__(voices)
+        self._can_move, self._open_move = can_move, move
         self._core, self._window, self._voices, self._sight = core, window, voices, sight
         rows = voices.rows
         rows.renamed.connect(lambda part_id, name: self.do(lambda: core.rename_voice(part_id, name)))
@@ -145,7 +151,7 @@ class SheetEditor(QObject):
         )
 
     def _open_menu(self, part_id: str, place: QPoint):
-        """一個聲部的選單：列上能做的都在這裡，鍵盤也開得了，合併譜只有刪除。選單開著時它被別台刪掉了，選哪一項都說一聲；刪除連譜一起，
+        """一個聲部的選單：列上能做的都在這裡，鍵盤也開得了，合併譜只有移到別首與刪除。選單開著時它被別台刪掉了，選哪一項都說一聲；刪除連譜一起，
         所以譜換過了也不刪"""
         rows, piece, voice = self._voices.rows, self._voices.piece, self._voices.rows.row_there(part_id)
         seen, remove = self._sight.of_row_there(piece, voice), self._sight.of_rows(piece, voice).only(partial(self.remove, part_id))
@@ -154,7 +160,8 @@ class SheetEditor(QObject):
             """一項：對這個聲部做 act"""
             return words, lambda: act(part_id, *given)
         if voice.is_combined:
-            open_menu(rows, place, [(phrase("library.combined.remove"), remove)], seen)
+            moving = [(phrase("score.move"), lambda: self._open_move(part_id))] if self._can_move() else []
+            open_menu(rows, place, [*moving, (phrase("library.combined.remove"), remove)], seen)
             return
         regroup = self._sight.of_instrument(piece, voice).only(self._set_section)
         sections = [item(section_label(section), regroup, section) for section in piece.sections if section != voice.section]

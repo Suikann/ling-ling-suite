@@ -6,8 +6,8 @@
 樂器表時上面多一顆「用預設的」。人做了什麼由訊號交出去，改的是 ui/app/sheet_editor.py。
 """
 from typing import Callable, Iterable, Optional, Sequence
-from PySide6.QtCore import QPoint, Signal
-from PySide6.QtWidgets import QSizePolicy, QWidget
+from PySide6.QtCore import QEvent, QPoint, Signal
+from PySide6.QtWidgets import QBoxLayout, QSizePolicy, QWidget
 from core.catalog_view import PieceView, VoiceEntry
 from core.locale import phrase, written
 from core.preset_sheets import PRESET_SHEETS, PresetSheet
@@ -59,6 +59,7 @@ class VoiceList(QWidget):
     picked = Signal(object)          # 換了一列：VoiceEntry
     adding = Signal(str)             # 打了一個聲部名稱，按了 Enter
     preset_chosen = Signal(object)   # 選了一套預設的：PresetSheet
+    copying = Signal()               # 按了「從別首複製」
 
     def __init__(
         self, candidates: Callable[[], Sequence[str]], ways: Callable[[str], Iterable[str]], is_started: Callable[[str], bool],
@@ -88,12 +89,15 @@ class VoiceList(QWidget):
         self.rows = VoiceRows(candidates, ways, is_started)
         self.rows.picked.connect(self._pick)
         self._presets = PushButton(phrase("library.preset"), self._open_presets)
-        self._presets.watch(lambda: self._sight.of_piece(lambda: self._piece))
+        self._copy = PushButton(phrase("pick.copy"), self.copying.emit)
+        for button in (self._copy, self._presets):
+            button.watch(lambda: self._sight.of_piece(lambda: self._piece))
         self._adder = Field(phrase("library.voice.add"), lambda _words: None, phrase("library.voice.add.hint"))
         self._adder.returnPressed.connect(self._add)
         suggest_voices(self._adder, candidates, ways)
-        presets, adder = row(self._presets, None, margin=look.PAD), row(self._adder, margin=look.PAD)
+        presets, adder = row(self._copy, self._presets, None, margin=look.PAD), row(self._adder, margin=look.PAD)
         presets.setContentsMargins(look.PAD, look.GAP, look.PAD, 0)
+        self._starts = presets
         adder.setContentsMargins(look.PAD, look.GAP, look.PAD, look.PAD)
         inside = column()
         inside.addWidget(band(names, *buttons, ground="base"))
@@ -102,12 +106,17 @@ class VoiceList(QWidget):
         inside.addWidget(self.rows, 1)
         inside.addLayout(presets)
         inside.addLayout(adder)
-        whole = column()
-        whole.addWidget(panel("base", inside))
+        self._panel, whole = panel("base", inside), column()
+        whole.addWidget(self._panel)
         self.setLayout(whole)
 
-    def show_piece(self, piece: PieceView):
-        """寫上這一首；還是這一首時留在原本那一列，那一列不在了就到接著的一列；換一首、換一個樂章時到總譜"""
+    def show_piece(self, piece: PieceView, can_copy: bool = False):
+        """寫上這一首；還是這一首時留在原本那一列，那一列不在了就到接著的一列；換一首、換一個樂章時到總譜
+
+        Args:
+            piece: 打開的這一首
+            can_copy: 還沒有樂器表時，有沒有別首的可以抄
+        """
         is_same = self._piece is not None and place_of(self._piece) == place_of(piece)
         voices = {voice.part_id: voice for voice in (*piece.combined, *piece.voices)}
         kept = self.rows.chosen() if is_same else SCORE
@@ -119,7 +128,33 @@ class VoiceList(QWidget):
         self.places.show_piece(piece)
         self._summary.show_piece(piece)
         self._presets.setVisible(not piece.voices)
+        self._copy.setVisible(not piece.voices and can_copy)
+        for place, share in enumerate((can_copy, can_copy, not can_copy)):  # 兩顆時平分這一排，右緣才跟下面的欄位對齊
+            self._starts.setStretch(place, int(share))
+        self._fit_starts()
         self.rows.show_piece(piece, kept)
+
+    def resizeEvent(self, event):
+        """欄寬變了，重新看兩顆按鈕放不放得下"""
+        super().resizeEvent(event)
+        self._fit_starts()
+
+    def event(self, event) -> bool:
+        """裡面的字變長變短（換語言、換字型）時重新看放不放得下"""
+        handled = super().event(event)
+        if event.type() == QEvent.LayoutRequest:
+            self._fit_starts()
+        return handled
+
+    def _fit_starts(self):
+        """「從別首複製」「用預設的」平分一排，放不下時一顆一排"""
+        widest = max(self._copy.full_width(), self._presets.full_width())
+        is_wide = 2 * widest + look.GAP <= self.width() - 2 * look.PAD
+        direction = QBoxLayout.LeftToRight if is_wide else QBoxLayout.TopToBottom
+        if direction != self._starts.direction():
+            self._starts.setDirection(direction)
+            for each in (self._panel, self):
+                each.layout().activate()  # 馬上排好，不等下一輪：拖著視窗邊時才不會截字
 
     def focus_list(self):
         """焦點放到選到的那一列；不用 focusProxy：這一欄有它時，按 Tab 會跳過上面的按鈕"""

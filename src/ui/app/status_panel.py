@@ -16,6 +16,7 @@ from services.catalogs import Catalogs
 from ui.app import look
 from ui.app.arrival_desk import arrival_words, failure_words, kept_words
 from ui.app.parts import PushButton, RailButton, ShortText, Text, Words, clear, column, panel, row
+from ui.app.voice_rows import score_name
 
 # 狀態 → 圖示、寫什麼、要不要緊
 _FACES: Dict[StatusKind, Tuple[str, Phrase, bool]] = {
@@ -333,8 +334,7 @@ class StatusPanel(QWidget):
             self.close()
             self._look_at(place)
         title = ShortText(place.title or phrase("status.unlisted"))
-        nameless = phrase("library.combined" if place.is_combined else "library.score") if place.part_id else ""  # 沒有的是整首的
-        voice = ShortText(place.voice or nameless)
+        voice = ShortText(score_name(place) if place.part_id else "")  # 沒有的是整首的
         self._voices.append(voice)
         which = row(title, voice, None)
         which.setSpacing(look.GAP)

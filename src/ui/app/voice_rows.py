@@ -18,10 +18,11 @@ import itertools
 from collections import Counter
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Iterable, List, NamedTuple, Optional, Sequence, Set
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QContextMenuEvent, QFont
-from core.catalog_view import CatalogView, PieceView, VoiceEntry
+from core.catalog_scores import ScorePlace
+from core.catalog_view import CatalogView, PieceView, SheetPlace, VoiceEntry
 from core.locale import phrase, t, written
 from core.models import Headcount
 from core.sections import section_label
@@ -68,9 +69,9 @@ class _Zones(NamedTuple):
     people: QRectF
 
 
-def place_of(piece: PieceView) -> Tuple[str, str, str]:
+def place_of(piece: PieceView) -> SheetPlace:
     """打開的是哪一首、哪個樂章、哪個版本的樂器表；整首的樂章是空字串"""
-    return piece.id, piece.movement.id if piece.movement else "", piece.edition_id
+    return piece.place
 
 
 def section_words(section: str) -> Words:
@@ -89,6 +90,11 @@ def score_words(view: CatalogView, part_id: str) -> Words:
     """是哪一首的哪一份：「將進酒」的「梆笛」；說的時候人可能在看別的，只寫聲部名稱不知道是誰。已經不在時是空字串"""
     found = view.home_of(part_id)
     return phrase("score.which", title=found[0].full_title, name=voice_words(found[1])) if found else ""
+
+
+def score_name(place: ScorePlace) -> Words:
+    """一份譜叫什麼：聲部名稱，總譜與合併譜寫那幾個字"""
+    return place.voice or phrase("library.combined" if place.is_combined else "library.score")
 
 
 def people_words(headcount: Headcount) -> str:

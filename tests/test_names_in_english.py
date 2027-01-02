@@ -25,6 +25,7 @@ from core.catalog_constants import (
 from core.catalog_drive_names import drive_names
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_scores import score_place, wanted_scores
+from core.catalog_steps import Spot
 from core.catalog_view import CatalogView
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
 from core.instrument_table import KNOWN_INSTRUMENTS
@@ -33,11 +34,14 @@ from core.locale import written
 from core.models import Headcount
 from core.publish_contents import PublishState
 from core.score_export import concert_export
+from core.score_moves import planned_moves
+from services.catalog_core import Travelled
 from services.handover import Handover
 from tests.catalog_core_case import read_as_one
 from tests.synthetic_pdfs import numbered_pdf
 from tests.test_elsewhere_window import ElsewhereWindowTestCase
 from ui.app.instrument_card import InstrumentCard
+from ui.app.messages import left_words
 from ui.app.rows import DrawnList
 from ui.app.voice_rows import score_words
 from ui.app.window import Place
@@ -248,6 +252,46 @@ class TestEnglishEverywhere(ElsewhereWindowTestCase):
         self.assertIn("02-春江-Soprano Suona I.pdf", self.assert_english([score.name for score in item.scores], "整場的檔名"))
         self.assertEqual(self.assert_english([score.voice for score in item.scores], "整場的聲部")[0], "Bangdi")
         self.assertEqual(item.missing, ("", "Daruan"))
+
+    def test_what_is_moved_to_another_piece(self):
+        """挑另一首：要移的每一份、要抄的每個聲部；別處看到的那一項、復原時放不回去的"""
+        window, core, other = self.window, self.core, self.other
+        self.activate(window)
+        window._catalog.open_piece(self.opened)
+        voices = {voice.name: voice for voice in core.view.piece(self.opened).voices}
+        window._catalog._open_move(voices["Pipa"].part_id)
+        self.click_words(window, "曲目", "月夜")
+        for name in ("Keyed Alto Suona", "Traditional Alto Suona"):
+            self.click_words(window, "要移的譜", name)
+        self.look_at("移到別首", "Pipa", "Keyed Alto Suona", "Double Bass", "補上那首缺的")
+        self.click(window, "移 3 份")
+        self.look_at("移過去之後", "Pipa", "3 份移到「月夜」了")
+        copied = core.create_piece("雨夜花")
+        window._catalog.open_piece(copied)
+        window._catalog._open_copy()
+        self.click_words(window, "曲目", "春江")
+        self.look_at("從別首複製", "Keyed Alto Suona", "Traditional Alto Suona", "Erhu II")
+        self.click(window, "複製 9 個聲部")
+        stored = core._state.rows[SHEET_PARTS]
+        for piece_id in (copied, self.combined):
+            self.assertEqual(
+                tuple(stored[row.part_id]["instrument_name"] for row in core.view.piece(piece_id).voices), VOICES, "存的是中文全名，沒有多出來的",
+            )
+        self.pass_time(200)
+        other.look()
+        self.pass_time(200)
+        moved = next(voice for voice in other.view.piece(self.opened).voices if voice.name == "Bangdi")
+        plan = planned_moves(
+            other.view.piece(self.opened), other.view.piece(self.combined), [moved.part_id], other.view.book,
+        )
+        other.move_scores(other.view.piece(self.opened).place, other.view.piece(self.combined).place, plan)
+        self.pass_time(70)
+        core.look()
+        self.pass_time(200)
+        window._open_elsewhere()
+        self.look_at("別處移到別首", "譜移到「月夜」：Bangdi")
+        place = score_place(core._state.rows, core._state.locale, moved.part_id)
+        self.assertIn("Bangdi", " ".join(self.assert_english([written(left_words(Travelled(Spot(), 0, stayed=(place,))))], "放不回去的")))
 
     def test_what_is_distributed(self):
         """發譜頁寫的差在哪、缺哪些、發不了的原因、人數要選的，與發到華夏的聲部；發好了再換回中文，不算有更動"""

@@ -11,6 +11,7 @@
     window.open_centered(QGuiApplication.primaryScreen().availableGeometry())
     window.say(phrase("google.signed_in.done"))
 """
+from dataclasses import replace
 from enum import Enum
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TypeVar
@@ -56,7 +57,7 @@ from ui.app.landing import Landing
 from ui.app.leaving import Leaving
 from ui.app.libraries_page import LibrariesPage
 from ui.app.library_card import LibraryCard
-from ui.app.messages import Notice, NoticeBar, Toast
+from ui.app.messages import Notice, NoticeBar, Toast, left_words
 from ui.app.naming_card import NamingCard
 from ui.app.old_library_page import OldLibraryPage
 from ui.app.parts import Field, RailButton, Words, beside, column, panel
@@ -204,9 +205,10 @@ class AppWindow(QMainWindow):
         self._refresh_undo()
 
     def _press_place(self, place: Place):
-        """按了最左欄的一個地方；已經在譜庫、正在切譜時是離開切譜，改到一半的留著"""
-        if place is Place.CATALOG and self._is_cutting():
+        """按了最左欄的一個地方；已經在譜庫、正在切譜、挑另一首時是離開那一頁，切到一半的留著"""
+        if place is Place.CATALOG and self._stack.currentWidget() is self._catalog:
             self._catalog.leave_cut()
+            self._catalog.leave_other_piece()
         self.go(place)
 
     def _show_page(self, page: QWidget, place: Place) -> bool:
@@ -363,13 +365,13 @@ class AppWindow(QMainWindow):
         self._told_at = core.turns
         words, button, other = told
         if done.is_changed:
-            left = phrase("window.undo.left", count=done.skipped) if done.skipped else ""
+            left = left_words(done)
             if core.turns == turns:
                 self._toast.say(beside(phrase(words), left), phrase(button), partial(self._undo_told, other, turns))
             else:  # 打到一半的存成了新的一步：已經不能重做
                 self._toast.say(beside(phrase(words), left))
         else:
-            self._toast.say(phrase("window.undo.overtaken"))
+            self._toast.say(beside(phrase("window.undo.overtaken"), left_words(replace(done, skipped=0))))
 
     def _may_leave_fields(self) -> bool:
         """要換頁、關視窗了：正在看的這一頁打到一半的先存好；寫不進這台電腦的還在欄位裡，回傳 False，原因已經在上方說了"""

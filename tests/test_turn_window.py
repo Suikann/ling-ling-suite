@@ -287,6 +287,21 @@ class TestLeaving(TurningCase):
             self.assertEqual([each.rotation for each in doc], [0, 270, 0, 0])
         self.assertIn("合併譜", " ".join(self.words_on(page)))
 
+    def test_moving_right_away_moves_the_turned_one(self):
+        """剛轉好就「移到別首」：移過去的是轉好的，不會說別處改過"""
+        target = self.core.create_piece("望春風")
+        self.start()
+        self.press(2)
+        self.open_menu()
+        self.pick_from_menu("移到別首…")
+        self.click_words(self.window, "曲目", "望春風")
+        self.click(self.window, "移 1 份")
+        self.wait_until_drawn()
+        self.assertEqual(self.said(), "1 份移到「望春風」了")
+        moved, = self.core.view.piece(target).voices
+        with pymupdf.open(self.core.score_path(moved.md5)) as doc:
+            self.assertEqual([each.rotation for each in doc], [0, 270, 0])
+
 
 class TestChangedBehind(TurningCase):
     """背後換了內容、寫不進去"""

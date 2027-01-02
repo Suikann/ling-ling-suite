@@ -22,7 +22,7 @@ from core.catalog_status import CatalogStatus
 from core.catalog_steps import Area, Spot
 from core.catalog_take_back import ThrownEntry
 from core.catalog_trouble import TroubleKind
-from core.catalog_view import VoiceEntry
+from core.catalog_view import SheetPlace, VoiceEntry
 from core.constants import CLOSE_WAIT_SECONDS, PDF_EXTENSION
 from core.disk_words import why_not_stored
 from core.import_draft import ImportBatch, ImportDraft, more_of
@@ -48,6 +48,7 @@ from ui.app.landing import DropSpot
 from ui.app.library_card import LibraryCard
 from ui.app.long_work import LongWork
 from ui.app.messages import Notice
+from ui.app.other_piece_desk import OtherPieceDesk
 from ui.app.parts import Page, PushButton, Text, Words, beside, column
 from ui.app.piece_list import PieceKey, PieceList
 from ui.app.piece_menu import PieceMenu
@@ -177,12 +178,20 @@ class CatalogPage(QWidget):
         self._cut.told.connect(window.say)
         self._cut.changed.connect(self.cut_changed)
         self._voices.picked.connect(lambda _voice: self._show_score())
-        editor = SheetEditor(core, window, self._voices, self._score, sight)
+        def can_move() -> bool:
+            """打開的這一首的譜有沒有別首可以移去"""
+            return self._other.can_move(self._voices.piece)
+        editor = SheetEditor(core, window, self._voices, self._score, sight, can_move, self._open_move)
         self._piece_menu = PieceMenu(core, window, editor, sight, lambda: self._voices.piece)
         self._info = InfoPage(core, window, editor, self._piece_menu.button)
         self._info.done.connect(self._leave_info)
         self._info.moved.connect(lambda movement_id: self.open_piece(self._piece.piece_id, movement_id, self._edition))
-        self._tools = ScoreTools(core, window, picker, self._score, self._voices, editor, sight, self._work_on_score, drawer, squeezer)
+        self._other = OtherPieceDesk(core, window, editor, self._show_place, self.leave_other_piece)
+        self._voices.copying.connect(self._open_copy)
+        self._tools = ScoreTools(
+            core, window, picker, self._score, self._voices, editor, sight, self._work_on_score, drawer, squeezer, can_move,
+            self._open_move,
+        )
         self._tools.exporting.connect(self.exporting)
         self._import = ImportPage(lambda: core.view)
         self._import.accepted.connect(self._import_order)
@@ -223,6 +232,8 @@ class CatalogPage(QWidget):
         self._list_pieces()
         self._show_busy()
         self._cut.refresh()
+        if self.is_picking_other and not self._other.page.refresh():
+            self.leave_other_piece()
         self._tools.refresh()
         self._twins.tell()
 
@@ -240,6 +251,7 @@ class CatalogPage(QWidget):
             self._pieces.show_open(self._piece)
             return
         self.leave_cut()
+        self.leave_other_piece()
         self._piece, self._edition = PieceKey(piece_id, movement_id), edition_id
         self._write_piece()
         self._show_piece()
@@ -335,6 +347,7 @@ class CatalogPage(QWidget):
             spot: 改在哪裡
         """
         self.leave_cut()
+        self.leave_other_piece()
         if self._core.view.piece(spot.piece_id) is None:
             self._show_piece()
         elif spot.area is Area.INFO:
@@ -367,9 +380,9 @@ class CatalogPage(QWidget):
         return arrival_words("arrivals.later", later) if any(later) else ""
 
     def _show_whole(self):
-        """整頁是曲目清單與它右邊的；譜庫還是空的、也沒有改到一半的匯入時，換成怎麼開始。正在切譜時不動"""
+        """整頁是曲目清單與它右邊的；譜庫還是空的、也沒有改到一半的匯入時，換成怎麼開始。正在切譜、挑另一首時不動"""
         is_known = not (self._core.status.never_read or self._read_only() or any(self._core.arrivals.later))
-        if not self.is_cutting:
+        if not self.is_cutting and not self.is_picking_other:
             self._all.setCurrentWidget(self.welcome if is_known and self._piece is None and not self._batches else self._browsing)
 
     def _open(self, key: Union[PieceKey, ImportDraft]):
@@ -393,7 +406,7 @@ class CatalogPage(QWidget):
         if piece is not None:
             self._piece, self._edition = PieceKey(piece.id, piece.movement.id if piece.movement else ""), piece.edition_id
             self._core.fetch_first(piece.id)
-            self._voices.show_piece(piece)
+            self._voices.show_piece(piece, not piece.voices and self._other.can_copy(piece))
             self._show_score()
             if self._on_info_page():
                 self._info.show_piece(self._core.view, *self._piece, self._edition)
@@ -542,6 +555,7 @@ class CatalogPage(QWidget):
             self._list_pieces()
             return
         self.leave_cut()
+        self.leave_other_piece()
         self._follow_book()
         if not self._on_import_page() or self._import.draft is not draft:
             focused = QApplication.focusWidget()
@@ -781,6 +795,7 @@ class CatalogPage(QWidget):
             self.open_piece(piece_id, movement_id, edition_id)
         else:
             self.leave_cut()
+            self.leave_other_piece()
         self._list_pieces()
         return True
 
@@ -804,6 +819,38 @@ class CatalogPage(QWidget):
     def _tell_failure(self, error: Exception):
         """在上方說沒做成的原因"""
         self._window.set_notice(_FAILED, Notice(self._failure(error), urgent=True))
+
+    # --- 挑另一首 ---
+
+    @property
+    def is_picking_other(self) -> bool:
+        """正在挑另一首：把譜移過去，或抄它的樂器表"""
+        return self._all.currentWidget() is self._other.page
+
+    def _open_move(self, part_id: str):
+        """選了「移到別首…」：整頁換成挑另一首，先只勾這一份"""
+        self._all.setCurrentWidget(self._other.page)
+        self._other.page.start_move(self._voices.piece.place, part_id)
+
+    def _open_copy(self):
+        """按了「從別首複製」"""
+        self._all.setCurrentWidget(self._other.page)
+        self._other.page.start_copy(self._voices.piece.place)
+
+    def leave_other_piece(self):
+        """離開挑另一首，回到樂器表與看譜，焦點放回樂器表"""
+        if self.is_picking_other:
+            self._all.setCurrentWidget(self._browsing)
+            self._show_whole()
+            self._write_piece()
+            self._voices.focus_list()
+
+    def _show_place(self, place: SheetPlace, part_id: str):
+        """打開一處，選到一列"""
+        self._show_opened()
+        self.open_piece(*place)
+        self._voices.pick(part_id)
+        self._pieces.reveal()
 
     # --- 切譜 ---
 
@@ -1110,8 +1157,8 @@ class CatalogPage(QWidget):
         both.addWidget(self._pieces)
         both.addWidget(self._right, 1)
         self._browsing.setLayout(both)
-        self._all = QStackedWidget()  # 切譜時只留切譜，譜庫還是空的時候只有怎麼開始
-        for page in (self._browsing, self._cut, self.welcome):
+        self._all = QStackedWidget()  # 切譜、挑另一首時只留那一頁，譜庫還是空的時候只有怎麼開始
+        for page in (self._browsing, self._cut, self._other.page, self.welcome):
             self._all.addWidget(page)
         whole = column()
         whole.addWidget(self._all)

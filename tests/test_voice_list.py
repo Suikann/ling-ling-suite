@@ -18,6 +18,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QWidget
 
 from core.catalog_import import PieceImport, VoiceImport
+from core.catalog_scores import ScorePlace
 from core.catalog_steps import Spot
 from core.constants import LOCALE_EN, OrchestraType
 from core.instrument_edits import InstrumentField
@@ -1234,8 +1235,11 @@ class TestComingBack(SheetTestCase):
     def test_what_another_computer_changed_since_is_told(self):
         window = self.opened("梆笛")
         spot = Spot(piece_id=self.catalogs.core.view.pieces[0].id)
+        stayed = tuple(ScorePlace("p9", "", f"t{number}", "將進酒", voice) for number, voice in enumerate(("", "梆笛", "琵琶", "二胡", "中胡")))
         for done, words in (
             (Travelled(spot, 2), "復原了　2 處別台電腦改過，沒有動"), (Travelled(spot, 1, is_changed=False), "別台電腦改過了，沒有動"),
+            (Travelled(spot, stayed=stayed[2:3]), "復原了　譜還在「將進酒」：琵琶"),
+            (Travelled(spot, is_changed=False, stayed=stayed), "別台電腦改過了，沒有動　譜還在「將進酒」：總譜、梆笛、琵琶等 5 份"),
         ):
             with mock.patch.object(self.catalogs.core, "undo", return_value=done):  # 真的兩台電腦在 test_catalog_undo.py
                 window.undo()

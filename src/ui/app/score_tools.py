@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-看譜上方的「放入譜」、「更多」與「太大，壓縮」：旋轉、換成別的譜、跟別的聲部對調、以前的譜、刪除、壓縮
+看譜上方的「放入譜」、「更多」與「太大，壓縮」：旋轉、換成別的譜、跟別的聲部對調、以前的譜、移到別首、刪除、壓縮
 
 接起看譜那一欄（ui/app/score_pane.py）與譜庫核心。換一份譜要抄檔，在背景做；看以前的譜而這台電腦上沒有時，先向 Google 要。
 換掉的要先看過才換回去，在設定裡找回時也一樣（look_at）。旋轉在 ui/app/turning.py，壓縮在 ui/app/squeezing.py。
@@ -86,7 +86,7 @@ class ScoreTools(QObject):
     def __init__(
         self, core: CatalogCore, window: "AppWindow", picker: FilePicker, pane: ScorePane, voices: VoiceList, editor: SheetEditor,
         sight: Sight, work: Callable[[Callable[[], Any], Callable[[Any], Any], Callable[[Exception], Any]], bool],
-        drawer: PageDrawer, squeezer: Squeezer,
+        drawer: PageDrawer, squeezer: Squeezer, can_move: Callable[[], bool], move: Callable[[str], Any],
     ):
         """
         Args:
@@ -100,10 +100,13 @@ class ScoreTools(QObject):
             work: 在背景做一件事，在主執行緒收下結果，或沒做成的原因；正在做別的時回傳 False，什麼都不做
             drawer: 畫譜的行程，旋轉時排每一頁用
             squeezer: 在背後壓縮的
+            can_move: 這一首的譜有沒有別首可以移去
+            move: 打開「移到別首」，先勾這一份（分譜的編號）
         """
         super().__init__(pane)
         self._core, self._window, self._picker, self._pane = core, window, picker, pane
         self._voices, self._editor, self._sight, self._work = voices, editor, sight, work
+        self._can_move, self._move = can_move, move
         self._export = PushButton(phrase("export.open"), self._start_export, icon_name="export")
         self._fill = PushButton(phrase("score.fill"), lambda: self._open(self._fill, self._swapping), icon_name="plus")
         self._more = PushButton(phrase("score.more"), lambda: self._open(self._more, self._entries), icon_name="more")
@@ -150,9 +153,12 @@ class ScoreTools(QObject):
         """「更多」：有的才列出來"""
         voice, entries = self._pane.voice, []
         exporting = [(phrase("export.open"), self._start_export)] if voice.has_score and not self._export.isVisible() else []
+        moving: List[MenuEntry] = [
+            (phrase("score.move"), lambda: self._move(voice.part_id)),
+        ] if voice.has_score and self._can_move() else []
         if voice.is_combined:  # 切好就不在了：沒有聲部，也不跟別份換；歪的先轉好再切
             can_turn = self._core.score_path(voice.md5) and not self._turning.is_on
-            entries += [*exporting, *([(phrase("turn.menu"), self._turning.start)] if can_turn else [])]
+            entries += [*exporting, *([(phrase("turn.menu"), self._turning.start)] if can_turn else []), *moving]
             return [*entries, *([None] if entries else []), (phrase("library.combined.remove"), lambda: self._editor.remove(voice.part_id))]
         if self._squeezing.is_waiting:
             entries.append((phrase("squeeze.start"), self._squeezing.start))
@@ -169,6 +175,7 @@ class ScoreTools(QObject):
         olds = [(self._old_words(entry, pages=True), partial(self.look_at, entry)) for entry in self._core.old_scores(voice.part_id)]
         if olds:
             entries.append((phrase("score.old.menu"), olds))
+        entries += moving
         if entries:
             entries.append(None)
         if voice.has_score:

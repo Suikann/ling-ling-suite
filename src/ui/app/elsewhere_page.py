@@ -10,6 +10,7 @@
 
 上方的提示（notice）與最左欄的狀態帶人到這一頁；人已經在這一頁時不提示。
 """
+from dataclasses import replace
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from PySide6.QtCore import QEvent, Qt, Signal
@@ -27,7 +28,7 @@ from services.catalog_core import Choosing
 from services.catalogs import Catalogs
 from ui.app import look
 from ui.app.kept_cards import WHILE_OPEN, CardRow, KeptCards, RowCard
-from ui.app.messages import Notice
+from ui.app.messages import Notice, left_words
 from ui.app.parts import Choice, Field, Page, PushButton, ShortText, Text, Words, beside, column, row
 from ui.app.piece_menu import on_huaxia_words
 from ui.app.status_panel import sheet_trouble
@@ -318,10 +319,9 @@ class ElsewherePage(Page):
         if done is None:
             return
         if not done.is_changed:
-            self._window.say(phrase("elsewhere.said.not_put_back"))
+            self._window.say(beside(phrase("elsewhere.said.not_put_back"), left_words(replace(done, skipped=0))))
             return
-        left = phrase("window.undo.left", count=done.skipped) if done.skipped else ""
-        self._window.say(beside(item.back, left), undoable=True)
+        self._window.say(beside(item.back, left_words(done)), undoable=True)
 
     # --- 做完之後 ---
 
