@@ -31,7 +31,7 @@ from core.catalog_constants import MD5
 from core.catalog_cuts import CutDraft, packed_draft, unpacked_draft
 from core.catalog_rows import Rows, shared
 from core.catalog_state import CatalogState, NewerCatalog, Writer, as_json, mentioned_scores, packed, unpacked
-from core.catalog_trouble import Trouble, TroubleKind
+from core.catalog_trouble import CatalogClosed, Trouble, TroubleKind
 from core.constants import PDF_EXTENSION
 from core.filename import numbered
 from core.score_turns import TurnDraft, packed_turns, unpacked_turns
@@ -110,6 +110,7 @@ class LocalCatalog:
         self._scores = os.path.join(folder, _FILES)
         self._incoming = os.path.join(folder, _INCOMING)
         self._importing = os.path.join(self._incoming, _IMPORTING)
+        self._is_closed = False
 
     def open(self, locale: str) -> OpenedLocal:
         """讀出內容，清掉上次寫到一半的；不能改的譜庫什麼都不動
@@ -143,12 +144,22 @@ class LocalCatalog:
         except (OSError, ValueError, NewerCatalog):
             return None
 
+    def close(self) -> None:
+        """已經換成別的譜庫：之後什麼都不再寫、不再刪，寫的那幾個丟出 CatalogClosed。讀得到的照樣讀得到"""
+        self._is_closed = True
+
+    def _check_open(self) -> None:
+        """每一個會動到磁碟的先看過；已經關掉時丟出 CatalogClosed"""
+        if self._is_closed:
+            raise CatalogClosed(self._folder)
+
     def save(self, state: CatalogState) -> None:
         """寫下整份內容：磁碟上只會是完整的舊版或新版
 
         Raises:
             OSError: 寫不進去，原本的還在
         """
+        self._check_open()
         self._files.write_text_atomic(self._content, self._writer.text(state))
 
     def save_read(self, state: CatalogState, base: Rows) -> CatalogState:
@@ -164,6 +175,7 @@ class LocalCatalog:
         Raises:
             OSError: 寫不進去，原本的還在
         """
+        self._check_open()
         saved = replace(state, base=f"{_BASE_PREFIX}{_base_number(state.base) + 1}{_BASE_SUFFIX}")
         self._files.write_text_atomic(os.path.join(self._folder, saved.base), as_json(packed(CatalogState(state.locale, base))))
         self.save(saved)
@@ -173,6 +185,7 @@ class LocalCatalog:
     def save_drafts(self, drafts: Sequence[CutDraft]) -> None:
         """記下切到一半的切法；寫不進去也不擋著切譜，關掉之後才會不見"""
         try:
+            self._check_open()
             self._files.write_text_atomic(self._cutting, json.dumps([packed_draft(draft) for draft in drafts], ensure_ascii=False))
         except OSError:
             pass
@@ -190,6 +203,7 @@ class LocalCatalog:
         Raises:
             OSError: 寫不進這台電腦，留著的是上次的
         """
+        self._check_open()
         if packed_turns(draft) is not None:
             self._files.write_text_atomic(self._rotating, json.dumps(packed_turns(draft)))
         elif self._files.file_exists(self._rotating):
@@ -208,11 +222,13 @@ class LocalCatalog:
         Raises:
             OSError: 寫不進去
         """
+        self._check_open()
         self._files.write_text_atomic(self._importing, json.dumps(importing, ensure_ascii=False))
 
     def end_import(self) -> None:
         """匯入完了，或沒做成而收拾好了；刪不掉也沒關係，打開時會再看那一首在不在"""
         try:
+            self._check_open()
             self._files.remove_file(self._importing)
         except OSError:
             pass
@@ -229,6 +245,7 @@ class LocalCatalog:
         Raises:
             OSError: 讀不到，或寫不進去
         """
+        self._check_open()
         temporary = os.path.join(self._incoming, uuid.uuid4().hex)
         try:
             md5 = self._files.copy_counting_md5(source, temporary)
@@ -247,6 +264,7 @@ class LocalCatalog:
         Raises:
             OSError: 寫不進去
         """
+        self._check_open()
         if self.score_path(md5):
             return
         temporary = os.path.join(self._incoming, uuid.uuid4().hex)
@@ -295,6 +313,7 @@ class LocalCatalog:
     def discard(self, md5: str) -> None:
         """刪掉一份譜檔；沒有任何地方用到它時才能呼叫，刪不掉就留著"""
         try:
+            self._check_open()
             self._files.remove_file(self._place_of(md5))
             self.here.discard(md5)
         except (OSError, ValueError):

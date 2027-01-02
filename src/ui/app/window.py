@@ -624,13 +624,13 @@ class AppWindow(QMainWindow):
             found: 選了哪一個
             is_new: 剛開的
         """
-        if not self._catalog.may_switch() or self._export.is_busy:
-            self.say(phrase("export.switch" if self._export.is_busy else "google.busy"))
+        if not self._catalog.may_switch():
+            self.say(phrase("google.busy"))
             return
         if self._catalogs.publishing.run is not None:
             self.say(phrase("distribute.busy"))
             return
-        if not self._catalog.is_turned_safe():
+        if not self._catalog.is_turned_safe() or not self._export.may_switch():
             return
         self._export.reset()
         old, batches, old_concerts = self._catalog, self._catalog.leave(), self._concerts

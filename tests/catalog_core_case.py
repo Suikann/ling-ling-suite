@@ -62,6 +62,17 @@ def score_folder(parent: str, name: str, *files: str) -> str:
     return folder
 
 
+def files_in(folder: str) -> Dict[str, bytes]:
+    """一個資料夾裡每一個檔（相對的位置）的內容"""
+    found = {}
+    for place, _folders, names in os.walk(folder):
+        for name in names:
+            path = os.path.join(place, name)
+            with open(path, "rb") as file:
+                found[os.path.relpath(path, folder)] = file.read()
+    return found
+
+
 def read_as_one(core: CatalogCore, paths: Sequence[str]) -> ImportDraft:
     """把這些檔與資料夾讀成要匯入的一首，不管放在幾個資料夾裡"""
     drafts = [draft for batch in core.read_batches(paths).batches for draft in batch.drafts] or [ImportDraft("", ())]

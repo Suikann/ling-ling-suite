@@ -13,7 +13,7 @@ import shutil
 import sys
 import threading
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
@@ -27,6 +27,7 @@ from core.catalog_constants import (
 from core.catalog_import import PieceImport, VoiceImport
 from core.catalog_namesakes import Answer, Choice, Way
 from core.catalog_taken_items import TakenItem
+from core.catalog_trouble import CatalogClosed
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_rows import numbered_records, read_records
 from core.catalog_state import unpacked
@@ -47,7 +48,7 @@ from services.catalog_core import CatalogCore
 from services.handover import Handover
 from services.old_library import Found
 from services.watch import Watch
-from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, add_places, read_as_one
+from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, add_places, files_in, read_as_one
 from tests.failing_writes import FailingWrites
 from tests.random_rounds import time_limit
 from tests.synthetic_pdfs import numbered_pdf
@@ -301,7 +302,7 @@ class TestEveryChange(EveryChange, CoreTestCase):
     def test_every_operation_is_here(self):
         """CatalogCore 每個公開的方法，不是在 CHANGES，就是在下面這份不改譜庫內容的名單"""
         untouching = {
-            "score_path", "subscribe", "subscribe_status", "start", "look", "look_if_due", "watch", "send_now", "fetch_first", "stop",
+            "score_path", "subscribe", "subscribe_status", "start", "look", "look_if_due", "watch", "send_now", "fetch_first", "stop", "close",
             "call_it", "read_batches", "keep_unpacked", "undo", "redo", "one_step", "retype", "mark_seen",
             "choose",  # 要別台先改過才有得選，復原與重做在 tests/test_catalog_core_elsewhere.py
             "old_scores", "bring_scores", "pages_of", "thrown_entry", "take_relinked", "now", "twin_differences", "joined_into",
@@ -333,6 +334,19 @@ class TestEveryChange(EveryChange, CoreTestCase):
                     self.assertTrue(core.redo().is_changed)
                     self.assertEqual((self.stored(self.catalog), self.shown(core)), (after, seen_after))
                 self.assertFalse(core.can_redo)
+
+    def test_a_closed_catalog_writes_none_of_them(self):
+        """換成別的譜庫、同一個又打開之後，還拿著上一個核心的人一件都寫不進去；匯出時順便記的不丟例外，自己說沒有記成"""
+        old = self.open()
+        piece, empty = self.started_with_everything(old)
+        old.close()
+        self.open().create_piece("新打開的才有")
+        before = files_in(self.catalog)
+        for name, change in CHANGES.items():
+            with self.subTest(name=name):
+                with nullcontext() if name.startswith("record_given") else self.assertRaises(CatalogClosed):
+                    change(old, piece, empty, self.folder)
+                self.assertEqual(files_in(self.catalog), before)
 
     def test_any_two_changes_can_be_one_step_first_quarter(self):
         self.check_pairs(0)

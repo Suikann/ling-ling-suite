@@ -482,6 +482,16 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             with self._lock:  # 正在寫的先寫完
                 self._link.stop()
 
+    def close(self) -> None:
+        """換成別的譜庫了：停下來，之後什麼都不寫進這台電腦，要寫的丟出 CatalogClosed（一種 OSError）
+
+        還拿著這一個的（匯出時順便記的、背後排著的）記得的是舊的內容，寫下去會蓋掉重新打開的那一個改的。只是登出時用 stop：
+        同一個接著用。
+        """
+        self.stop()
+        with self._lock:
+            self._store.close()
+
     def call_it(self, name: str) -> None:
         """記下這個譜庫在 Google 上叫什麼；寫不進這台電腦也沒關係，讀到內容時再記一次"""
         with self._lock:

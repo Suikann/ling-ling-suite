@@ -339,7 +339,7 @@ class Catalogs:
         self._preferences.set(CATALOG_SPREADSHEET_ID_KEY, found.spreadsheet_id)
         self._preferences.set(CATALOG_ROOT_FOLDER_ID_KEY, found.root_folder_id)
         self._stop_listening()
-        self.core.stop()
+        self.core.close()
         self.core = self._open_core()
         self.publishing = self._open_desk()
         self.core.call_it(found.name)

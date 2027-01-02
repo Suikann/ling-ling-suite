@@ -9,9 +9,20 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QAbstractButton
+
+from core.catalog_constants import SHEET_LOANS
 from core.catalog_errors import CatalogErrorKind
+from core.catalog_models import FoundCatalog
+from core.constants import LOCALE_ZH_TW
+from core.piece_info import InfoField
+from services.catalog_core import CatalogCore
+from services.file_service import FileService
+from tests.failing_writes import FailingWrites
 from tests.test_export_window import ROWS, ExportWindowCase
 from tests.test_google_window import GoogleWindowTestCase
+from ui.app.parts import Field
 from ui.app.window import Place
 
 
@@ -73,6 +84,85 @@ class ExportFromGoogle(GoogleWindowTestCase, ExportWindowCase):
         self.click(self.window._notices, "停下來")
         self.finish()
         self.assertEqual((self.there(), self.said()), (self.names[:1], "停下來了，匯出了 1 份"))
+
+
+class TestOwedWhileChangingTheCatalog(GoogleWindowTestCase, ExportWindowCase):
+    """借給誰沒有記成，這時換譜庫：記在原本的那一個，不然就不換；絕不會用舊的內容蓋掉重新打開的那一個"""
+
+    def setUp(self):
+        super().setUp()
+        self.files = FailingWrites()
+        self.window = self.signed_in_window()
+        self.core, self.page = self.catalogs.core, self.window._export
+        self.home = FoundCatalog(*self.released[:2], "華夏國樂社譜庫")
+        self.another = FoundCatalog("other-sheet", "other-root", "另一個")
+        self.picker.export_to = self.target
+        self.breeze = self.core.view.piece(next(entry.id for entry in self.core.view.pieces if entry.title == "望春風"))
+        self.window._export_piece(self.breeze.id, "", self.breeze.score.part_id)
+        field = next(field for field in self.page.findChildren(Field) if field.accessibleName() == "借給")
+        field.setFocus()
+        self.type_words(field, "甲團")
+        QTest.qWait(1)
+        self.files.block(os.path.join(os.path.dirname(self.catalog), self.home.spreadsheet_id, "catalog.json"))
+        self.accept().click()
+        self.finish()
+        self.assertTrue(self.is_warned())
+
+    def is_warned(self) -> bool:
+        """上方說著沒有記下"""
+        return any(words.startswith("沒有記下借給甲團：") for words in self.warned())
+
+    def borrowers(self) -> list:
+        """現在打開的譜庫記著借給誰"""
+        return [row["borrower"] for row in self.catalogs.core.view.rows[SHEET_LOANS].values()]
+
+    def change_to(self, found: FoundCatalog):
+        """換成另一個譜庫"""
+        self.window._use_library(found, False)
+        self.finish_jobs()
+
+    def test_it_is_recorded_before_changing_when_it_can_be(self):
+        self.files.unblock()
+        self.change_to(self.another)
+        self.assertEqual((self.catalogs.spreadsheet_id, self.is_warned(), self.borrowers()), ("other-sheet", False, []))
+        self.change_to(self.home)
+        self.assertEqual(self.borrowers(), ["甲團"])
+
+    def test_the_catalog_stays_until_it_is_recorded(self):
+        for button in self.window._notices.findChildren(QAbstractButton):
+            if button.isVisible() and button.text() == "先不理":
+                button.click()
+        QTest.qWait(1)
+        self.assertFalse(self.is_warned())
+        self.change_to(self.another)
+        self.assertEqual((self.catalogs.spreadsheet_id, self.is_warned()), (self.home.spreadsheet_id, True))
+        self.assertEqual(self.said(), "還沒記下借給甲團，記好再換譜庫")
+        self.files.unblock()
+        self.click(self.window._notices, "再記一次")
+        self.assertEqual((self.borrowers(), self.is_warned()), (["甲團"], False))
+        self.change_to(self.another)
+        self.assertEqual(self.catalogs.spreadsheet_id, "other-sheet")
+
+    def test_it_can_be_given_up(self):
+        self.change_to(self.another)
+        self.click(self.window._notices, "不記了")
+        self.assertFalse(self.is_warned())
+        self.change_to(self.another)
+        self.files.unblock()
+        self.change_to(self.home)
+        self.assertEqual(self.borrowers(), [])
+
+    def test_what_changed_after_opening_it_again_survives_closing(self):
+        self.files.unblock()
+        self.change_to(self.another)
+        self.change_to(self.home)
+        core = self.catalogs.core
+        core.set_info(self.breeze.id, "", self.breeze.edition_id, InfoField.TITLE, "望春風改過的")
+        core.create_piece("換回來之後新增的")
+        self.window.close()
+        kept = CatalogCore(os.path.join(os.path.dirname(self.catalog), self.home.spreadsheet_id), FileService(), LOCALE_ZH_TW)
+        titles = [entry.title for entry in kept.view.pieces]
+        self.assertTrue({"望春風改過的", "換回來之後新增的"} <= set(titles), titles)
 
 
 if __name__ == "__main__":

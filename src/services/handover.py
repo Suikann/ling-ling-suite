@@ -61,6 +61,11 @@ class Handover:
                 self.error = error
         return self.error is None
 
+    def forget(self) -> None:
+        """沒記成的不記了"""
+        with self._lock:
+            self._owed, self.error = {}, None
+
     def _given_to_others(self, borrower: str) -> Set[str]:
         """這一次匯出裡給了別人、那一筆還在或還沒記成的（分譜的編號）"""
         records = self._core.view.rows[SHEET_LOANS]

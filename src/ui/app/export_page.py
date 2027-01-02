@@ -291,12 +291,15 @@ class ExportPage(QWidget):
         if not self._owing:
             self._window.set_notice(_OWED, None)
             return
-        error, owed = self._owing[-1].error, dict.fromkeys(name for each in self._owing for name in each.owed)
-        names = tuple(phrase("elsewhere.text", text=name) for name in owed)
+        error = self._owing[-1].error
         self._window.set_notice(_OWED, Notice(
-            phrase("loans.not_recorded", names=names, why=why_not_stored(error) if isinstance(error, OSError) else str(error)),
-            ((phrase("loans.record_again"), self._record_again),), urgent=True,
+            phrase("loans.not_recorded", names=self._owed_names(), why=why_not_stored(error) if isinstance(error, OSError) else str(error)),
+            ((phrase("loans.record_again"), self._record_again), (phrase("loans.forget"), self._forget)), urgent=True,
         ))
+
+    def _owed_names(self) -> Tuple[Phrase, ...]:
+        """沒有記下的是借給誰的"""
+        return tuple(phrase("elsewhere.text", text=name) for name in dict.fromkeys(name for each in self._owing for name in each.owed))
 
     def _record_again(self):
         """按了「再記一次」"""
@@ -304,6 +307,25 @@ class ExportPage(QWidget):
         if all([each.give() for each in self._owing]):
             self._window.say(phrase("loans.added", name=names[0]))
         self._tell_owed()
+
+    def _forget(self):
+        """按了「不記了」"""
+        for each in self._owing:
+            each.forget()
+        self._tell_owed()
+
+    def may_switch(self) -> bool:
+        """現在能不能換另一個譜庫：正在寫時先不換；借給誰沒有記成的再試一次，還是不行就不換，換了就記不進原本的那一個。在下方說"""
+        if self.is_busy:
+            self._window.say(phrase("export.switch"))
+            return False
+        for each in self._owing:
+            each.give()
+        self._window.set_notice(_OWED, None)  # 人先不理的，這時再提一次
+        self._tell_owed()
+        if self._owing:
+            self._window.say(phrase("loans.switch", names=self._owed_names()))
+        return not self._owing
 
     # --- 勾選與資料夾 ---
 
