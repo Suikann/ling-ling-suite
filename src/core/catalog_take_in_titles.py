@@ -22,7 +22,7 @@ from core.catalog_page_compare import ShownRow
 from core.catalog_pages import CatalogContent, LinkedText, PageRow
 from core.catalog_take_in_turn import EditedCell, Turn, pick_one
 from core.constants import LOCALE_EN, LOCALE_ZH_TW
-from core.locale import phrase, t_in
+from core.locale import phrase, t, t_in
 
 
 def _with_origin(piece: Piece, content: CatalogContent, locale: str) -> str:
@@ -105,6 +105,18 @@ class Titles:
             return found[0]
         self._ask_which_edition(shown, piece_id, label, len(found), row, needed)
         return None
+
+    def still_there(self, piece_id: str, text: str) -> Optional[str]:
+        """一列指著的曲目現在是哪一首（編號）：還在的就是它，已經刪掉的照頁上寫的曲名找剛好一首還在的；找不到時為 None
+
+        Args:
+            piece_id: 指著的曲目；指著的版本已經刪掉、不知道是哪一首的是空字串
+            text: 頁上寫的曲名
+        """
+        if piece_id in self._content.piece_texts:
+            return piece_id
+        found = self._pieces(text)
+        return found[0] if len(found) == 1 else None
 
     def editions_of(self, piece_id: str) -> List[Edition]:
         """一首曲目的版本，含 add_edition 加的"""
@@ -226,7 +238,8 @@ def repointed(
 ) -> Dict[str, Tuple[Pointed, Tuple[EditedCell, ...]]]:
     """既有的列改了曲名或版本的，改成哪一首的哪個版本；對不上的等人選，曲名與版本都先不收
 
-    改了曲名、沒改版本時，版本照頁上寫的在新的曲目裡找。
+    改了曲名、沒改版本時，版本照頁上寫的在新的曲目裡找。沒改曲名、而原本的那一首已經刪掉時，照頁上寫的曲名找還在的；接不上的
+    當成看不懂，打的字留著。
 
     Args:
         turn: 這次收進
@@ -244,6 +257,7 @@ def repointed(
     found = {}
     for row_id, typed in of_row.items():
         before, first = now[row_id], next(iter(typed.values()))
+        piece_id: Optional[str]
         record = turn.record_of(first.shown.id)
         last = record.cells if record else {}
         clashing = [edit for edit in typed.values() if titles.clash(edit, before, last.get(edit.column.key))]
@@ -253,9 +267,12 @@ def repointed(
             )
         if clashing:
             continue
-        piece_id: Optional[str] = before.piece_id
         if "piece" in typed:
             piece_id = titles.piece(first.shown, str(typed["piece"].value), first.row)
+        else:
+            piece_id = titles.still_there(before.piece_id, first.shown.cells["piece"].text)
+            if piece_id is None:
+                turn.refuse(first, t("take_in.no_piece"))
         if piece_id is None:
             continue
         edition_id: Optional[str] = before.edition_id

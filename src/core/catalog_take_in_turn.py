@@ -640,8 +640,8 @@ class Turn:
             edition = next((edition for edition in editions if edition.id == row.id), None)
             record = link_edition_text(edition, editions, (content or self.content).locale) if edition else ""
         content = content or self.content
-        # 不屬於哪一首的（樂器）寫它自己的名稱
-        title = content.piece_texts.get(row.piece_id, "") if row.piece_id else row.cells[self.page.title_key].displayed
+        # 不屬於哪一首的（樂器）寫它自己的名稱，那一首已經刪掉的照頁上寫的
+        title = content.piece_texts.get(row.piece_id) or row.cells[self.page.title_key].displayed
         return PageSpot(
             self.page.title, row_id, column.key if column else "", row.piece_id,
             title, record, in_language(column.names, content.locale) if column else "",

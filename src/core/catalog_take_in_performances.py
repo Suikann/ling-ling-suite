@@ -288,7 +288,7 @@ def _placed_performances(turn: Turn, titles: Titles, edits: Sequence[EditedCell]
         turn, titles, edits, {each.id: Pointed(each.piece_id, each.edition_id) for each in performances.values()}, titles.edition,
     ).items():
         if now.piece_id != performances[row_id].piece_id and performances[row_id].huaxia_piece_id.strip():
-            _recall_first(turn, next(edit for edit in typed if edit.column.key == "piece"), ("piece", "label"))
+            _recall_first(turn, next((edit for edit in typed if edit.column.key == "piece"), typed[0]), ("piece", "label"))
         else:
             placed[row_id] = _Placed(now.piece_id, now.edition_id, typed)
     return placed

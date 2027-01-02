@@ -53,6 +53,16 @@ def owner_of(sheet: str, row: Mapping[str, str]) -> Optional[Place]:
     return next(iter(owners_of(sheet, row)), None)
 
 
+def require_owner(sheet: str, row: Mapping[str, str]) -> None:
+    """要新增的一列說得出屬於誰；主人空著的人看不到也刪不掉，一直留在譜庫裡。紀錄不算：演出紀錄的場次可以之後再補
+
+    Raises:
+        ValueError: 有主人的工作表，主人卻空著
+    """
+    if sheet in OWNED_SHEETS and sheet not in RECORDS and owner_of(sheet, row) is None:
+        raise ValueError(f"row without an owner: {sheet}")
+
+
 def owner_columns(sheet: str) -> Tuple[str, ...]:
     """這張工作表的一列屬於誰，寫在哪幾欄；沒有主人的是空的"""
     return tuple(column for column, _parent in _OWNERS.get(sheet, ()))

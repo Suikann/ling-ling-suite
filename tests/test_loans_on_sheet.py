@@ -9,7 +9,9 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.catalog_constants import SHEET_EDITIONS, SHEET_LOANS, SHEET_LOANS_PAGE, SHEET_OVERVIEW, SHEET_PERFORMANCES
+from core.catalog_constants import (
+    SHEET_EDITIONS, SHEET_LOANS, SHEET_LOANS_PAGE, SHEET_OVERVIEW, SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
+)
 from core.catalog_status import StatusKind
 from core.piece_info import InfoField
 from services.catalog_core import Choosing
@@ -218,6 +220,102 @@ class TestPieceGoesAndComes(SheetLoanCase):
         self.type("甲團", "曲名", other.title, SHEET_LOANS_PAGE)
         self.look()
         self.assertEqual([each[1] for each in self.loans(self.editions(other.title)[0])], ["甲團"])
+
+
+class TestPointingAtWhatIsGone(SheetLoanCase):
+    """版本或曲目已經刪掉的那一筆，只改「版本」欄"""
+
+    def setUp(self):
+        super().setUp()
+        rows = self.here.view.rows[SHEET_EDITIONS]
+        self.double = self.piece("花好月圓")
+        self.named, self.plain = sorted(self.editions("花好月圓"), key=lambda each: not rows[each]["edition_label"])
+        self.here.set_info(self.double, "", self.plain, InfoField.EDITION, "乙版")
+        self.here.lend(self.double, self.named, "甲團", "2025-09-03", "18 份")
+        self.jobs.advance(30)
+
+    def assert_every_edition_has_a_piece(self) -> None:
+        """沒有不屬於任何曲目的版本，Google 上也沒有"""
+        rows = self.here.view.rows
+        self.assertEqual([row for row in rows[SHEET_EDITIONS].values() if row["piece_id"] not in rows[SHEET_PIECES]], [])
+        self.assertEqual([row for row in self.rows_of(SHEET_EDITIONS) if not row["piece_id"]], [])
+
+    def test_an_edition_that_is_still_there_takes_over(self):
+        self.here.remove_edition(self.named)
+        self.assert_settled()
+        self.type("甲團", "版本", "乙版", SHEET_LOANS_PAGE)
+        self.look()
+        self.assertEqual(self.loans(self.plain), [("2025-09-03", "甲團", "18 份", "")])
+        self.assertEqual(self.page(), [["2025-09-03", "花好月圓", "乙版", "甲團", "18 份", ""]])
+        self.assertEqual((self.asked(), self.unread()), ([], []))
+        self.assert_every_edition_has_a_piece()
+        self.assert_settled()
+
+    def test_an_edition_nobody_has_is_asked_about(self):
+        self.here.remove_edition(self.named)
+        self.assert_settled()
+        self.type("甲團", "版本", "丙版", SHEET_LOANS_PAGE)
+        self.look()
+        self.assertEqual([each[0] for each in self.asked()], ["花好月圓"])
+        self.assertEqual(self.page()[0][1:3], ["花好月圓", "丙版"])
+        self.assert_every_edition_has_a_piece()
+
+    def test_a_piece_that_is_gone_leaves_what_was_typed(self):
+        self.here.remove_piece(self.double)
+        self.assert_settled()
+        self.type("甲團", "版本", "乙版", SHEET_LOANS_PAGE)
+        self.look()
+        self.assertEqual(self.unread(), [("花好月圓", "2025/9/3的版本", "乙版", "")])
+        self.assertEqual(said(self.here.elsewhere.unread[-1].hint), "這一首已經不在了，重填曲名")
+        self.assertEqual(self.page(), [["2025-09-03", "花好月圓", "乙版", "甲團", "18 份", ""]])
+        self.assertEqual([row["piece_title"] for row in self.here.view.rows[SHEET_LOANS].values()], ["花好月圓"])
+        self.assert_every_edition_has_a_piece()
+        self.here.take_back(next(each.mark for each in self.here.thrown if each.name == "花好月圓"))
+        self.look()
+        asked, = self.here.elsewhere.to_choose  # 那個版本也回來了：打的是另一個，由人選
+        self.assertEqual([said(side.value) for side in asked.options], ["乙版", "人民音樂版"])
+        self.here.choose(asked, 0)
+        self.assert_settled()
+        self.assertEqual(([each[1] for each in self.loans(self.plain)], self.unread()), (["甲團"], []))
+
+    def test_typing_the_title_again_connects_what_was_left(self):
+        self.here.remove_piece(self.double)
+        self.assert_settled()
+        self.type("甲團", "版本", "乙版", SHEET_LOANS_PAGE)
+        self.look()
+        self.type("甲團", "曲名", "望春風", SHEET_LOANS_PAGE)
+        self.type("甲團", "版本", "", SHEET_LOANS_PAGE)
+        self.look()
+        self.assertEqual(([each[1] for each in self.loans()], self.unread(), self.asked()), (["甲團"], [], []))
+        self.assert_every_edition_has_a_piece()
+        self.assert_settled()
+
+    def test_typed_at_the_moment_it_was_deleted(self):
+        """打字的時候那個版本還在，收進來時已經刪掉：問是哪一個，選了打的那個就接上"""
+        self.type("甲團", "版本", "乙版", SHEET_LOANS_PAGE)
+        self.here.remove_edition(self.named)
+        self.look()
+        for asked in self.here.elsewhere.to_choose:
+            self.here.choose(asked, next(
+                number for number, side in enumerate(asked.options) if "乙版" in said(side.button) + said(side.text)
+            ))
+            self.jobs.advance(60)
+        self.assertEqual([each[1] for each in self.loans(self.plain)], ["甲團"])
+        self.assert_every_edition_has_a_piece()
+        self.assert_settled()
+
+    def test_a_concert_row_whose_piece_is_gone(self):
+        self.here.add_to_program(self.here.add_concert("夏季公演"), [(self.double, "")])
+        self.here.remove_piece(self.double)
+        self.assert_settled()
+        before = [dict(row) for row in self.here.view.rows[SHEET_PERFORMANCES].values()]
+        self.type("夏季公演", "版本", "乙版", SHEET_PERFORMANCES_PAGE)
+        self.look()
+        listed = [(said(each.title), each.typed) for each in self.here.elsewhere.unread if each.source.spot.page == SHEET_PERFORMANCES_PAGE]
+        self.assertEqual(listed, [("花好月圓", "乙版")])
+        self.assertEqual((self.asked(), self.shown_on_page("夏季公演", "版本", SHEET_PERFORMANCES_PAGE)), ([], "乙版"))
+        self.assertEqual([dict(row) for row in self.here.view.rows[SHEET_PERFORMANCES].values()], before)
+        self.assert_every_edition_has_a_piece()
 
 
 class TestTwoComputers(SheetLoanCase):

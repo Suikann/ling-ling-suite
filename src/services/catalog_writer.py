@@ -54,6 +54,7 @@ from core.catalog_headers import column_letter, header_locale, header_row, table
 from core.catalog_layout import REPLACED_SHEETS, LayoutChange, SheetState, is_internal, layout_change, renamed_pages
 from core.catalog_models import DriveFile
 from core.catalog_numbering import require_numbered
+from core.catalog_owners import require_owner
 from core.catalog_page_compare import PageChanges, PageReading, PageRecord
 from core.catalog_page_layout import LAYOUTS_PAGE, PageLayout, keys_content, layout_content, page_layout
 from core.catalog_pages import CORE_SOURCES, PAGE_SOURCES, PAGES, CatalogContent, LinkedText, Page, PageRow
@@ -205,10 +206,14 @@ class CatalogBatch:
 
         Returns:
             這一列的 ID；沒有 id 欄的工作表為空字串
+
+        Raises:
+            ValueError: 這一列不屬於任何一列（core/catalog_owners.py 的 require_owner）
         """
-        self._touch(sheet)
         headers = SHEET_HEADERS[sheet]
         values = {header: str(record.get(header, "")) for header in headers}
+        require_owner(sheet, values)
+        self._touch(sheet)
         if _ID_COLUMN in headers and not values[_ID_COLUMN]:
             values[_ID_COLUMN] = self.new_id(sheet)
         require_numbered(*values.values())

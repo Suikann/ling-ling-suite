@@ -752,6 +752,19 @@ class Computer:
         if edition_id and not is_true(row["not_for_loan"]):
             self._do(lambda: self.core.lend(row["piece_id"], edition_id, f"{self.name}借{step}", "2025-09-03", "總譜"))
 
+    def remove_lent(self, _step: int) -> None:
+        """刪掉借出過的版本；有時連同整首"""
+        rows = self.rows
+        lent = [row["edition_id"] for row in rows[SHEET_LOANS].values() if row["edition_id"] in rows[SHEET_EDITIONS]]
+        if lent:
+            edition_id = self._chance.choice(lent)
+            piece_id = rows[SHEET_EDITIONS][edition_id]["piece_id"]
+            is_only = sum(row["piece_id"] == piece_id for row in rows[SHEET_EDITIONS].values()) == 1
+            if is_only or self._chance.random() < 0.3:
+                self._do(lambda: self.core.remove_piece(piece_id))
+            else:
+                self._do(lambda: self.core.remove_edition(edition_id))
+
     def remove_loan(self, _step: int) -> None:
         """刪掉一筆；各做各的時候只刪自己記的"""
         found = [row_id for row_id, row in self.rows[SHEET_LOANS].items() if self.shares or row["borrower"].startswith(self.name)]
@@ -1225,6 +1238,12 @@ class Round(GoogleCoreTestCase):
         self.cuts, self.is_cutting_in, self.cut_ins = 0, True, itertools.count(1000)  # 兩台都打開之前不插隊
         self.build_from_before()
         self.computers = [Computer(self, name, ("notes", "genre"), lambda _number: True, shares=True) for name in ("甲", "乙")]
+        if self.chance.random() < 0.5:  # 已經借出過幾次，其中一次的版本後來刪掉了
+            for number in range(3):
+                self.computers[0].lend(-number)
+            self.jobs.advance(60)
+            self.computers[0].remove_lent(0)
+            self.jobs.advance(60)
         self.do(steps, {
             "step": 4, "wait": 4, "lose_request": 1, "type_on_page": 4, "type_instrument": 1, "type_nonsense": 1, "add_row": 1,
             "remove_row": 1, "wipe": 0.3, "cut_in": 1, "on_drive": 1, "type_on_concert": 3, "type_concert_nonsense": 1,
@@ -1731,14 +1750,22 @@ class Round(GoogleCoreTestCase):
         return {number: row[1] for number, row in rows if len(row) > 1 and row[1] in known}
 
     def type_on_loan(self, step: int) -> None:
-        """在外借頁改一格，備註最常；日期有時看不懂"""
+        """在外借頁改一格，備註最常；日期有時看不懂，版本有時不是那一首的。那一首已經刪掉的常常改它的版本"""
         rows = self.loan_rows()
         if not rows:
+            return
+        labels = [*(row["edition_label"] for row in self.rows_of(SHEET_EDITIONS)), "沒有這一版"]
+        editions = {row["id"] for row in self.rows_of(SHEET_EDITIONS)}
+        gone = [row["id"] for row in self.rows_of(SHEET_LOANS) if row["edition_id"] not in editions]
+        left = [number for number, row_id in rows.items() if row_id in gone]
+        if left and self.chance.random() < 0.5:
+            self._type_on_loan_page(self.chance.choice(left), "版本", self.chance.choice(labels))
             return
         number, (column, key, text) = self.chance.choice(list(rows)), self.chance.choice((
             *[("備註", "notes", f"借註{step}")] * 3, ("借給誰", "borrower", f"表借{step}"), ("給了什麼", "items", f"{step} 份"),
             ("日期", "date", f"2025/8/{step % 28 + 1}"), ("日期", "", f"看不懂{step}"),
             ("曲名", "", self.chance.choice([row["title"] for row in self.rows_of(SHEET_PIECES)] or [""])),
+            ("版本", "", self.chance.choice(labels)),
         ))
         if key:
             values = self.live.values.setdefault((SHEET_LOANS, rows[number], key), set())
@@ -1746,6 +1773,10 @@ class Round(GoogleCoreTestCase):
             values.discard(next(row[key] for row in self.rows_of(SHEET_LOANS) if row["id"] == rows[number]))
             if key == "notes":
                 values.add(text)
+        self._type_on_loan_page(number, column, text)
+
+    def _type_on_loan_page(self, number: int, column: str, text: str) -> None:
+        """在外借頁的一格打字"""
         self.sheets.set_cell(SHEET_LOANS_PAGE, self.sheets.cell_of(SHEET_LOANS_PAGE, column, number), text)
         self.touch()
 
@@ -1769,7 +1800,8 @@ class Round(GoogleCoreTestCase):
             self.touch()
 
     def check_the_loans(self) -> None:
-        """外借頁每一列借給誰、給了什麼跟譜庫一樣；每一筆都看得懂是哪一首"""
+        """外借頁每一列借給誰、給了什麼跟譜庫一樣；每一筆都看得懂是哪一首，沒有不屬於任何曲目的版本"""
+        self.assertEqual([row["id"] for row in self.rows_of(SHEET_EDITIONS) if not row["piece_id"]], [])
         rows = {row["id"]: row for row in self.rows_of(SHEET_LOANS)}
         editions = {row["id"] for row in self.rows_of(SHEET_EDITIONS)}
         self.assertEqual({
