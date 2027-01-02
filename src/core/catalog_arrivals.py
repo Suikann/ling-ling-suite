@@ -27,9 +27,10 @@ from functools import cached_property
 from typing import Any, Callable, Collection, Dict, FrozenSet, Hashable, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from core.arrival_steps import INSTRUMENT, THE_REST, WITH_PIECE
+from core.catalog_conflicts import Place
 from core.catalog_constants import (
     CLUB_SETTING_VALUE, SHEET_CLUB_SETTINGS, SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS,
-    SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
+    SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
     STAMPS,
 )
 from core.catalog_cuts import CutDraft
@@ -131,6 +132,11 @@ class Source:
             for sheet, rows in self._rows.get(unit, {}).items():
                 found.setdefault(sheet, {}).update(rows)
         return found
+
+    @cached_property
+    def unit_of_row(self) -> Mapping[Place, str]:
+        """（工作表，哪一列）→ 跟著哪一件走"""
+        return {(sheet, row_id): unit for unit, sheets in self._rows.items() for sheet, rows in sheets.items() for row_id in rows}
 
     def concerts_of(self, piece_id: str) -> List[str]:
         """這一首排在哪幾場"""
@@ -600,6 +606,12 @@ def placed_by(before: CatalogState, plan: Plan) -> Tuple[Tuple[str, str], ...]:
 def left(state: CatalogState, source: Source) -> List[str]:
     """還沒放進去的每一件"""
     return [unit for unit in source.units if not state.brought.get(unit)]
+
+
+def holds_any(state: CatalogState) -> bool:
+    """沒登入時整理的，這個譜庫裡有沒有其中哪一首、哪一場；拿回去了、別台卻留著的也算，才不會又放進另一個譜庫"""
+    there = {*state.rows[SHEET_PIECES], *state.rows[SHEET_CONCERTS]}
+    return any((into or unit in there) and not unit.startswith(INSTRUMENT) for unit, into in state.brought.items())
 
 
 def without_brought(state: CatalogState) -> CatalogState:

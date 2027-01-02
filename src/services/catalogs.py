@@ -26,6 +26,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Callable, List, Optional
 
+from core.catalog_arrivals import holds_any
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import FoundCatalog
 from core.catalog_status import CatalogStatus, StatusKind
@@ -366,10 +367,10 @@ class Catalogs:
                 self._preferences.set(CATALOG_ROOT_FOLDER_ID_KEY, home.root_folder_id)
 
     def _has_brought(self, home: Home) -> bool:
-        """沒登入時整理的，有放進這個譜庫的；拿回去的不算。那個譜庫在這台電腦上的讀不出來時當成有，才不會兩個譜庫都放"""
+        """沒登入時整理的，有放在這個譜庫的；拿回去了的不算。那個譜庫在這台電腦上的讀不出來時當成有，才不會兩個譜庫都放"""
         there = LocalCatalog(os.path.join(self._folder, home.spreadsheet_id), self._files)
         kept = there.peek()
-        return any(kept.state.brought.values()) if kept is not None else there.content_path != ""
+        return holds_any(kept.state) if kept is not None else there.content_path != ""
 
     def _arriving_at(self, home: Home) -> Optional[Arriving]:
         """要併進這個譜庫的；沒有那一份，或已經有放進別的譜庫的時為 None"""

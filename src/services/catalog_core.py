@@ -1054,7 +1054,10 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
                 steps, step = steps[:-1], steps[-1]
                 (rows, skipped), one = self._reverted(step)
                 if step.brought:
-                    part = whole_units(step, self._state.rows, self._state.brought, is_undo, lambda each: self._reverted(each)[0].rows)
+                    part = whole_units(
+                        step, self._state.rows, self._state.brought, self._arriving_source.unit_of_row, is_undo,
+                        lambda each: self._reverted(each)[0].rows,
+                    )
                     if part != step:
                         step, skipped = part, max(skipped, 1)
                         (rows, _skipped), one = self._reverted(step)
@@ -1085,8 +1088,12 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         """復原或重做了沒登入時整理的放進來的那一步：記下拿回去了哪些、又放了哪些，跟著帶過來的刪掉清單、切法與發譜也是"""
         if self._mover is not None and not is_undo:
             self._mover.claim()
-        source = self._mover.source if self._mover is not None else Source(CatalogState.empty(state.locale))
-        return (taken_back if is_undo else again)(state, source, step)
+        return (taken_back if is_undo else again)(state, self._arriving_source, step)
+
+    @property
+    def _arriving_source(self) -> Source:
+        """沒登入時整理的那一份；沒有、讀不到的是空的"""
+        return self._mover.source if self._mover is not None else Source(CatalogState.empty(self._state.locale))
 
     @_after_turning
     def _place_arrived(

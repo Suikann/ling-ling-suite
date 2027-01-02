@@ -62,7 +62,7 @@ class Round(ArrivalsTestCase):
         "change": 2, "settle": 5, "undo": 2, "redo": 1, "bring_waiting": 2, "reopen": 1, "crash": 3, "refuse_writes": 1,
         "lose_requests": 2, "wait": 4, "edit": 2, "edit_there": 2, "write_there": 1.5, "add_there": 1,
         "remove_there": 0.5, "remove": 0.5, "send_there": 2, "touch": 1, "touch_there": 1, "undo_after_there": 3, "remove_concert": 0.3,
-        "hide_a_score": 0.7,
+        "hide_a_score": 0.7, "choose": 1.5,
     }
 
     def go(self, seed: int, steps: int = STEPS) -> None:
@@ -372,6 +372,16 @@ class Round(ArrivalsTestCase):
         for _time in range(self.chance.randint(1, 3)):
             self.core.undo()
 
+    def choose(self, _step: int) -> None:
+        """兩台都改過的，哪一台選一種"""
+        core = self.chance.choice((self.core, self.other))
+        if core.elsewhere.to_choose:
+            item = self.chance.choice(core.elsewhere.to_choose)
+            try:
+                core.choose(item, self.chance.randrange(len(item.options)))
+            except OnHuaXia:
+                pass
+
     def remove_concert(self, _step: int) -> None:
         """哪一台刪掉一場"""
         core = self.chance.choice((self.core, self.other))
@@ -434,8 +444,7 @@ class Round(ArrivalsTestCase):
             self.assertLessEqual(len(homes), 1, f"{when}：{self.source.title(piece_id)}放進了兩個譜庫")
             there = [state for state in states.values() if piece_id in state.rows[SHEET_PIECES]]
             self.assertLessEqual(len(there), 1, f"{when}：{self.source.title(piece_id)}在兩個譜庫裡")
-            if not homes:
-                self.assertEqual(there, [], f"{when}：{self.source.title(piece_id)}在譜庫裡，卻算還沒放")
+            if not homes:  # 拿回去時別台選了留著的那一首在譜庫裡；其他的還等著補齊
                 continue
             into, rows = homes[0].brought[piece_id], homes[0].rows[SHEET_PIECES]
             is_joined = self.source.title(piece_id) in {row["title"] for row in rows.values()}  # 之後跟別台加的併成一首了
@@ -463,6 +472,8 @@ class Round(ArrivalsTestCase):
             there = [state for state in states.values() if row_id in state.rows[sheet]]
             if sheet in _ALWAYS_THERE or not homes or homes[0].brought[unit] == unit and unit in homes[0].rows[SHEET_PIECES]:
                 row = self.source.state.rows[sheet][row_id]
+                if not homes:
+                    there = [state for state in there if unit not in state.rows[SHEET_PIECES] and unit not in state.rows[SHEET_CONCERTS]]
                 self.assertEqual(len(there), len(homes), f"{when}：{sheet} {row_id} 在 {len(there)} 個譜庫裡，它那一件在 {len(homes)} 個 {row}")
                 self.assertTrue(not homes or there[0] is homes[0], f"{when}：{sheet} {row_id} 不在它那一件的譜庫裡")
 

@@ -1173,6 +1173,33 @@ class TestTwoComputers(TwoComputersTestCase):
         for core in (self.core, self.there.core):
             self.assertEqual(self.along(core, concert), whole)
 
+    def test_one_the_other_one_kept_is_not_put_into_a_second_catalog(self):
+        """這台拿回去時那台剛好改過、選了留著：那一首還在這個譜庫，換到別的不會又放一份，少的外借與曲目單也補得回來"""
+        other = self.catalogs.create("第二個譜庫") if self.catalogs.signed_in else None
+        concert, pieces = self.add_two_in_a_concert()
+        self.use_released()
+        self.meet()
+        self.there.core.set_info(pieces[0], "", "", InfoField.NOTES, "那台寫的")
+        self.core.undo()
+        self.jobs.advance(0)
+        self.core.send_now()
+        self.meet()
+        for core in (self.core, self.there.core):
+            for item in core.elsewhere.to_choose:
+                number = next(number for number, each in enumerate(item.options) if each.value.key != "elsewhere.is_deleted")
+                core.choose(item, number)
+        self.meet()
+        self.assertEqual(self.titles(), [*RELEASED, "將進酒"])
+        home = self.found()[0]
+        self.catalogs.use(other or self.catalogs.create("第二個譜庫"))
+        self.jobs.advance(60)
+        self.assertEqual(self.titles(), [])
+        self.catalogs.use(home)
+        self.jobs.advance(60)
+        self.core.bring_waiting()
+        self.meet()
+        self.assertEqual(self.along(self.core, concert), (["將進酒", "夜來香"], ["借夜來香", "借將進酒"], 2))
+
 
 if __name__ == "__main__":
     unittest.main()

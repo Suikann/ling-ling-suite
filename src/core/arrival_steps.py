@@ -7,12 +7,13 @@
 放不回去（併進去的那一首不在了、那一份譜別台換過了），整件都不放、照樣算還沒放。
 
 使用範例：
-    step = whole_units(step, state.rows, state.brought, True, lambda each: reverted(each, state.rows).rows)
+    step = whole_units(step, state.rows, state.brought, source.unit_of_row, True, lambda each: reverted(each, state.rows).rows)
     step.brought                             # 真的要拿回去的那幾件
 """
 from dataclasses import replace
 from typing import Callable, Collection, FrozenSet, Mapping, Optional
 
+from core.catalog_conflicts import Place
 from core.catalog_constants import (
     SHEET_COMPOSERS, SHEET_CONCERT_HEADCOUNTS, SHEET_CONCERTS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_LOANS,
     SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_SECTIONS,
@@ -33,7 +34,7 @@ WITH_PIECE = (
 
 
 def whole_units(
-    step: Step, rows: Rows, brought: Mapping[str, str], is_undo: bool, reverted: Callable[[Step], Rows],
+    step: Step, rows: Rows, brought: Mapping[str, str], own: Mapping[Place, str], is_undo: bool, reverted: Callable[[Step], Rows],
 ) -> Step:
     """放進來的那一步裡，真的要拿回去（放回去）的：只做得了一半的那幾件整件不動
 
@@ -43,10 +44,11 @@ def whole_units(
         step: 要改回去的那一步
         rows: 現在的內容
         brought: 現在的 CatalogState.brought
+        own: 沒登入時整理的每一列是哪一件的（Source.unit_of_row）；來源一時讀不到的是空的，照這一步記的看
         is_undo: 復原；重做是 False
         reverted: 把一步改回去之後的內容（core/catalog_undo.py）
     """
-    units, held = _Units(step, rows), frozenset() if is_undo else units_gone(step, rows)
+    units, held = _Units(step, rows, own), frozenset() if is_undo else _gone(step, rows)
     while True:
         part = _without(step, units, held)
         if is_undo and _stays(brought, part):
@@ -60,7 +62,7 @@ def whole_units(
         held |= new | (units.used_by(new) if is_undo else frozenset())
 
 
-def units_gone(step: Step, rows: Rows) -> FrozenSet[str]:
+def _gone(step: Step, rows: Rows) -> FrozenSet[str]:
     """重做時已經沒有地方放的：併進去的那一首不在了，這一步也不會把它放回來"""
     back = {change.row_id for change in step.changes if change.sheet in (SHEET_PIECES, SHEET_CONCERTS) and change.after is None}
     there = {*rows[SHEET_PIECES], *rows[SHEET_CONCERTS], *back, THE_REST}
@@ -97,29 +99,28 @@ def _is_missing(change: RowChange, _rows: Rows, found: Rows) -> bool:
 class _Units:
     """放進來的那一步裡，每一處是哪一件的"""
 
-    def __init__(self, step: Step, rows: Rows):
+    def __init__(self, step: Step, rows: Rows, own: Mapping[Place, str]):
         """
         Args:
             step: 放進來的那一步
             rows: 現在的內容
+            own: 同 whole_units
         """
-        self._step, self._rows, self._loose = step, rows, frozenset(step.loose)
+        self._step, self._rows, self._own, self._into = step, rows, own, dict(step.brought)
         self._whole = {(each.sheet, each.row_id): each.before or each.after for each in step.changes if each.is_whole}
         self.places = frozenset(into for unit, into in step.brought if not unit.startswith(INSTRUMENT))
-        self._gone = next(iter(units_gone(step, rows)), "")
 
-    def of(self, change: RowChange) -> str:
-        """放到哪一首、哪一場；其他的是 THE_REST，作曲家與原本就在譜庫裡的是空字串"""
+    def of(self, change: RowChange) -> Optional[str]:
+        """放到哪一首、哪一場；其他的是 THE_REST，作曲家是空字串"""
         if change.sheet == SHEET_COMPOSERS:
             return ""
         if change.sheet not in (*WITH_PIECE, SHEET_CONCERTS):
             return THE_REST
+        own = self._into.get(self._own.get((change.sheet, change.row_id), ""))
+        if own:
+            return own
         row = self._row(change.sheet, change.row_id)
-        if row is None:  # 只改了幾欄，那一列已經不在了
-            return ""
-        found = self._place(change.sheet, row)
-        if found is None:  # 指著已經不在的版本：併進去的那一首不在了的；那時就指著的是刪掉的曲目的紀錄
-            return THE_REST if (change.sheet, change.row_id) in self._loose else self._gone
+        found = self._place(change.sheet, row) if row is not None else ""
         return found if found in self.places or not change.is_whole else THE_REST
 
     def used_by(self, units: Collection[str]) -> FrozenSet[str]:
