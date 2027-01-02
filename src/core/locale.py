@@ -3789,7 +3789,7 @@ _STRINGS: Dict[str, Dict[str, str]] = {
         "old.why.kind": "{count} may be a score or parts",
         "old.why.no_title": "No title",
         "old.why.odd_title": "“{name}” does not look like a title",
-        "old.why.maybe_voice": "“{name}” may be the title or a part",
+        "old.why.maybe_voice": "“{name}” may be the title or a voice",
         "old.why.folder": "There is a “{name}” folder inside",
         "old.why.suite": "May or may not be movements of one piece",
         "old.why.top": "The title is just the name of the folder you chose",
