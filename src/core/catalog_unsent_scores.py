@@ -18,6 +18,7 @@
 """
 from dataclasses import dataclass, replace
 from enum import Enum, auto
+from types import MappingProxyType
 from typing import AbstractSet, Callable, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Conflict, undecided_rows
@@ -54,6 +55,7 @@ class ScoreUpload:
         replaces: Drive 上原本該是哪個內容：上次同步時的，與這台電腦放過的；都不是時不是這台電腦放的
         is_known: 試算表上這個分譜登記的就是這個檔
         is_shared: 別的分譜也登記這個檔（舊的泠靈、或人貼的連結）：換內容會連那一份一起換掉
+        is_theirs: 照 Google 上的那一列換回去的（_wanted_there），不是這台的那一列：傳好了不登記
     """
     file_id: str
     md5: str
@@ -67,6 +69,7 @@ class ScoreUpload:
     replaces: Tuple[str, ...] = ()
     is_known: bool = False
     is_shared: bool = False
+    is_theirs: bool = False
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -185,6 +188,7 @@ def with_kept_scores(state: CatalogState, conflict: Conflict, is_here: Callable[
 
 def with_merged(
     state: CatalogState, rows: Rows, base: Rows, is_here: Callable[[str], bool], device: str = "", sheet: Optional[Rows] = None,
+    in_files: Mapping[str, str] = MappingProxyType({}),
 ) -> CatalogState:
     """跟 Google 上的合成 rows 之後的樣子，連同還要傳哪幾份
 
@@ -198,12 +202,15 @@ def with_merged(
         is_here: 同 with_changes
         device: 這台電腦的代號（改動的「在哪裡改的」）
         sheet: 剛讀到的試算表；base 在要人選的那幾列停在選之前。省略時就是 base
+        in_files: Drive 檔的 ID → 剛看到裡面真的是哪個內容；看過之後這台又放過的不在裡面
     """
     registered = Registered(rows, base if sheet is None else sheet)
     uploads, known = _remembered(state, rows, registered), dict(state.known_on_drive)
     for part_id, part in rows[SHEET_PARTS].items():
         old, there = state.rows[SHEET_PARTS].get(part_id), base[SHEET_PARTS].get(part_id)
         if old is None or part["md5"] != old["md5"]:
+            if part["md5"] and in_files.get(part["drive_file_id"]) == part["md5"] and uploads.pop(part_id, None) is not None:
+                known.pop(part_id, None)  # 換成別台已經放進檔裡的了：再放一次的話，別台之後又換的會被蓋掉
             # 刪掉、拿掉譜又放回來的，記得原本的檔就接得上，不必有內容；剛被拿掉的也記著
             is_left = old is None or not old["md5"] or not part["md5"]
             is_found = is_here(part["md5"]) or is_left and uploads.get(part_id)
@@ -224,17 +231,20 @@ def with_merged(
             is_given_up = registered.is_taken(part_id, old["drive_file_id"])
             uploads[part_id] = "" if is_given_up else old["drive_file_id"]
             if is_given_up:
-                known.pop(part_id, None)
+                known = known_by_file(known, part_id, old["drive_file_id"])
         elif part_id in known or part_id in uploads or there is None or there["md5"] != part["md5"]:
             uploads[part_id] = part["drive_file_id"]
             known.pop(part_id, None)
-    _put_right(state, rows, uploads, known)
-    _put_right_there(state, rows, base if sheet is None else sheet, known)
+    _put_right(state, rows, uploads, known, in_files)
+    _put_right_there(state, rows, base if sheet is None else sheet, known, in_files)
     uploads = still_wanted(uploads, rows, base, known)
     return replace(state, rows=rows, uploads=uploads, known_on_drive=still_known(known, rows, base, uploads, state.drive_bin))
 
 
-def _put_right(state: CatalogState, rows: Rows, uploads: Dict[str, str], known: Dict[str, Sequence[str]]) -> None:
+def _put_right(
+    state: CatalogState, rows: Rows, uploads: Dict[str, str], known: Dict[str, Sequence[str]],
+    in_files: Mapping[str, str] = MappingProxyType({}),
+) -> None:
     """檔剛換到這一列，這台卻往裡面放過別的內容（那時候它還在原本那一列）：換回這一列的，記進 uploads 與 known
 
     Args:
@@ -242,18 +252,21 @@ def _put_right(state: CatalogState, rows: Rows, uploads: Dict[str, str], known: 
         rows: 換好的內容
         uploads: 要傳哪幾份
         known: 檔裡可能是哪些內容
+        in_files: 同 with_merged；裡面已經是這一列的不必換
     """
     put, old_parts = contents_by_file(state), state.rows[SHEET_PARTS]
     for part_id, part in rows[SHEET_PARTS].items() if put else ():
         file_id = part["drive_file_id"]
         contents = put.get(file_id, ()) if file_id and file_of(old_parts, part_id) != file_id else ()
-        if part["md5"] and set(contents) - {part["md5"]}:
+        if part["md5"] and set(contents) - {part["md5"]} and in_files.get(file_id) != part["md5"]:
             uploads[part_id], known[part_id] = file_id, list(dict.fromkeys((*known.get(part_id, ()), *contents)))
 
 
-def _put_right_there(state: CatalogState, rows: Rows, sheet: Rows, known: Dict[str, Sequence[str]]) -> None:
-    """同 _put_right，檔換到的那一列這台沒有：那一首在這台刪掉了，還在等人選留不留。記下是哪一列（there_key），由 wanted_uploads
-    照 Google 上的那一列換回去
+def _put_right_there(
+    state: CatalogState, rows: Rows, sheet: Rows, known: Dict[str, Sequence[str]], in_files: Mapping[str, str],
+) -> None:
+    """同 _put_right，檔換到的那一列還在等人選：那一首在這台刪掉了，或這台也往那一列放了別的。記下是哪一列（there_key），由
+    wanted_uploads 照 Google 上的那一列換回去，不然別台會把這台放的當成那一列的
 
     只有檔從別列移過去的才算。那一列本來就登記著它、只是這台刪掉了的，檔裡是什麼等人選好再說。
 
@@ -262,17 +275,18 @@ def _put_right_there(state: CatalogState, rows: Rows, sheet: Rows, known: Dict[s
         rows: 換好的內容
         sheet: 剛讀到的試算表
         known: 檔裡可能是哪些內容
+        in_files: 同 _put_right
     """
     put, there, parts = contents_by_file(state), sheet[SHEET_PARTS], rows[SHEET_PARTS]
     for part_id, file_id in filter(any, map(there_of, tuple(known))):
-        if part_id in parts or file_of(there, part_id) != file_id:
-            del known[there_key(part_id, file_id)]  # 選好了
+        if file_of(parts, part_id) == file_id or file_of(there, part_id) != file_id or in_files.get(file_id) == there[part_id]["md5"]:
+            del known[there_key(part_id, file_id)]  # 選好了，或換回去了
     owners = holders(state, put)
     for part_id, part in there.items() if owners else ():
         file_id = part["drive_file_id"]
-        if part_id in parts or file_id not in owners or part_id in owners[file_id]:
+        if file_of(parts, part_id) == file_id or file_id not in owners or part_id in owners[file_id]:
             continue
-        if part["md5"] and set(put[file_id]) - {part["md5"]}:
+        if part["md5"] and set(put[file_id]) - {part["md5"]} and in_files.get(file_id) != part["md5"]:
             known[there_key(part_id, file_id)] = put[file_id]
 
 
@@ -439,7 +453,7 @@ def wanted_uploads(state: CatalogState, base: Optional[Rows]) -> List[ScoreUploa
 
 
 def _wanted_there(state: CatalogState) -> List[ScoreUpload]:
-    """別台移到這台剛刪掉的一首、還在等人選的，這台往那個檔裡放過別的內容（_put_right_there）：換回 Google 上那一列的"""
+    """別台把檔移到還在等人選的一列，這台往那個檔裡放過別的內容（_put_right_there）：換回 Google 上那一列的"""
     found = []
     for conflict in state.conflicts:
         for part_id, part in conflict.theirs.get(SHEET_PARTS, {}).items():
@@ -448,7 +462,7 @@ def _wanted_there(state: CatalogState) -> List[ScoreUpload]:
                 rows = {sheet: {**each, **conflict.theirs.get(sheet, {})} for sheet, each in state.rows.items()}
                 found.append(ScoreUpload(
                     part["drive_file_id"], part["md5"], part["file_name"], part["edition_id"], "", part["movement_id"], "",
-                    score_place(rows, state.locale, part_id), is_registered=True, replaces=contents,
+                    score_place(rows, state.locale, part_id), is_registered=True, replaces=contents, is_theirs=True,
                 ))
     return found
 
@@ -584,6 +598,8 @@ def without_folder(state: CatalogState, edition_id: str, folder_id: str) -> Cata
 
 def with_attempt(state: CatalogState, upload: ScoreUpload) -> CatalogState:
     """要換掉登記過的檔的內容了：先記下，回應沒收到、又換了一次時，才認得出 Drive 上的是自己放的"""
+    if upload.is_theirs:
+        return state
     part_id = upload.place.part_id
     contents = dict.fromkeys((*state.known_on_drive.get(part_id, ()), upload.md5))
     return replace(state, known_on_drive={**state.known_on_drive, part_id: list(contents)})
@@ -597,7 +613,7 @@ def with_uploaded(state: CatalogState, upload: ScoreUpload, file: DriveFile) -> 
     """
     part_id = upload.place.part_id
     part, uploads = state.rows[SHEET_PARTS].get(part_id), dict(state.uploads)
-    if part is None:  # 傳的時候刪掉了；照 Google 上的那一列換回去的（_wanted_there），檔裡已經是它
+    if part is None or upload.is_theirs:  # 傳的時候刪掉了；照 Google 上的那一列換回去的（_wanted_there），檔裡已經是它
         return _without_mark(state, there_key(part_id, file.id), {KNOWN_FILE + file.id: [upload.md5]})
     owners = by_file(state.rows[SHEET_PARTS]).get(file.id, ())
     if owners and part_id not in owners:
@@ -633,7 +649,7 @@ def without_file(state: CatalogState, upload: ScoreUpload) -> CatalogState:
     part_id, key = upload.place.part_id, file_key(upload.place.part_id)
     part = state.rows[SHEET_PARTS].get(part_id, {})
     registered, name = part.get("drive_file_id"), part.get("file_name")
-    if registered is None:
+    if registered is None or upload.is_theirs:
         return _without_mark(state, there_key(part_id, upload.file_id), {})  # 照 Google 上的那一列換回去的，那個檔已經不能用了：不必再管
     if registered not in ("", upload.file_id):
         return state

@@ -509,7 +509,8 @@ class Computer:
                 pass
 
     def move_scores(self, _step: int) -> None:
-        """把一處的幾份譜（連同合併譜）移到別首、別的樂章或別的版本；各做各的時候只在自己匯入的幾首之間"""
+        """把一處的幾份譜（連同合併譜）移到別首、別的樂章或別的版本；各做各的時候只在自己匯入的幾首之間。離開那一份，轉到一半的就先存好"""
+        self._do(self.core.rotating.save, is_new=False)
         pieces = [entry for entry in self.core.view.pieces if self.shares or entry.id in self._own_pieces]
         places = [each.place for entry in pieces for each in entry.places]
         here = [place for place in places if movable(self.core.view.at(place))]

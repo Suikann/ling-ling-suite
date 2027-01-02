@@ -403,7 +403,16 @@ def _reverted(step: Step, rows: Rows) -> Tuple[Rows, Set[Place]]:
 
 
 def _only_own(change: RowChange, rows: Rows) -> RowChange:
-    """這一步替一種樂器在樂器對照加了一列，別台電腦之後在同一列改了別的欄：改回去的只有這一步填的那幾格，不是整列拿掉"""
+    """改回去的只有人改的：
+
+    - 這一步替一種樂器在樂器對照加了一列，別台電腦之後在同一列改了別的欄的，只有這一步填的那幾格，不是整列拿掉
+    - 還是同一個檔、只換了檔名的，檔名照現在的：Drive 上已經叫那個名稱，寫回舊的就不會再改它
+    """
+    if change.sheet == SHEET_PARTS and not change.is_whole:
+        before, after = change.before, change.after
+        if before.get("drive_file_id") == after.get("drive_file_id") and "file_name" in {*before, *after}:
+            sides = ({key: value for key, value in side.items() if key != "file_name"} for side in (before, after))
+            return change._replace(**dict(zip(("before", "after"), sides)))
     row = rows[change.sheet].get(change.row_id)
     is_shared = change.sheet == SHEET_INSTRUMENTS and change.before is None and row is not None and any(
         row[key] != change.after[key] for key in typed_keys(change.sheet) if key != "sort_order"

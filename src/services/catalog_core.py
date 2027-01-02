@@ -306,6 +306,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         self._on_drive: Mapping[str, SeenContent] = {}   # 登記的每一份譜，試算表寫的內容與 Drive 上真的是什麼
         self._differing: Dict[str, SeenContent] = {}     # 其中兩邊不同的；舊版泠靈沒有寫的不算
         self._just_put: Set[str] = set()  # 這次讀譜庫目錄以來，這台電腦換過內容的分譜
+        self._in_files: Dict[str, str] = {}  # Drive 檔的 ID → 看到裡面真的是哪個內容；之後這台又換過的拿掉
         self._unsent: Set[Tuple[str, str]] = set()
         self._wanted: Optional[_Wanted] = None    # 這台電腦該有的譜；還沒算過時為 None
         self._link: Optional[GoogleLink] = None
@@ -1390,7 +1391,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         self._sending.expect(has_unsent, touched)
         returning = pieces_coming_back(state) if unseen else ()
         self._uploads.want([
-            each for each in uploads if each.file_id not in unseen
+            each for each in uploads if (each.is_theirs or each.file_id not in unseen)  # 那一列還在問的，不會去看它在不在垃圾桶
             and (each.is_registered or each.folder_id or each.place.piece_id not in returning)
         ])
         self._trash.want(tasks)
@@ -1460,6 +1461,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
                 return
             view = self._view
             self._put_over = put_over(on_drive, self._state, self._just_put)
+            stirred = {seen.file_id for part_id, seen in on_drive.items() if part_id in self._just_put}
+            self._in_files = {file_id: file.md5 for file_id, file in whole.files.items() if file_id not in stirred}
             on_drive = without_ours(on_drive, self._state, self._base_rows, self._just_put)
             self._see_drive(on_drive)
             remote = as_on_drive(there, on_drive)
@@ -1584,6 +1587,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         with self._lock:
             if turn.is_current:
                 self._seen_files = {*sure, *wanted}
+                self._in_files.update((file_id, file.md5) for file_id, file in files.items() if file_id in wanted)
                 self._put_back(put, files)
                 on_sheet = {part_id: seen.sheet for part_id, seen in self._on_drive.items()}  # 人選過的，base 已經不是試算表上寫的
                 changed = {part_id: base[part_id] for part_id in put if part_id in base}
@@ -1652,7 +1656,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
                 return _Delivery(found, Outgoing(), tabs)
             # 合好之後登記的檔可能換成別台傳的那一個了：這台電腦的內容還沒放進去的，先不說它就在裡面
             held = held_parts(with_merged(
-                self._state, found.both.rows, found.both.base, self._has_score, self._device, found.remote,
+                self._state, found.both.rows, found.both.base, self._has_score, self._device, found.remote, self._in_files,
             ), found.remote)
             out = without_unseen(outgoing(found.both, found.remote, held), found.remote, self._seen_files)
             out, untold = with_fingerprints(out, found.both.rows, self._outdated()), untold_parts(self._state)
@@ -1738,7 +1742,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         if found.is_held:
             return self._keep_read(replace(self._state, conflicts=found.both.conflicts, waiting=state.waiting), self._base_rows)
         tabs = {**state.tabs, **{sheet: tab for sheet, tab in tabs.items() if tab and sheet in CORE_SHEETS}}
-        state = with_merged(state, both.rows, both.base, self._has_score, self._device, found.remote)
+        state = with_merged(state, both.rows, both.base, self._has_score, self._device, found.remote, self._in_files)
         for unfinished in tuple(self._unfinished_steps.values()):
             unfinished.undone = with_followed(unfinished.undone, both.followed)
         steps, undone = (with_followed(each, both.followed) for each in (state.steps, state.undone))
@@ -1806,7 +1810,10 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             if not turn.is_current or state == self._state:
                 return
             known, before = state.known_on_drive, self._state.known_on_drive
-            self._just_put.update(part_id for part_id in known if known[part_id] != before.get(part_id))
+            put = [part_id for part_id in known if known[part_id] != before.get(part_id)]
+            self._just_put.update(put)
+            for file_id in {file_of(each.rows[SHEET_PARTS], part_id) for each in (self._state, state) for part_id in put}:
+                self._in_files.pop(file_id, None)
             self._given.update(given_names(self._state, state))
             old_parts = self._state.rows[SHEET_PARTS]
             self._fresh_files.update(

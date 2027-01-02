@@ -465,6 +465,71 @@ class TestBothMoveTheSame(TwoMovers):
         self.check()
 
 
+class TestTheFileMeanwhile(TwoMovers):
+    """檔跟著譜移走的時候，別台剛往那個檔裡放了別的；兩台同時動到那首的同一個聲部"""
+
+    def work(self, count: int) -> None:
+        """背後往下做幾件"""
+        for _step in range(count):
+            self.jobs.one_more()
+
+    def in_drive(self, core, place, voice: str) -> str:
+        """一個聲部登記的檔裡真的是哪一份"""
+        return self.labels[self.google.drive.file(core._state.rows[SHEET_PARTS][self.row(core, place, voice).part_id]["drive_file_id"]).md5]
+
+    def test_put_right_even_while_someone_has_to_choose(self):
+        """這台把二胡 II 移到那首缺的地方，檔跟著走；別台還沒看到，在原本那首對調（內容放進那個檔），也在那首的二胡 II 放了新的：等人選的
+        時候，移過去的就要是原本那一份"""
+        for moved, swapped in ((2, 4), (4, 2), (6, 2), (8, 4)):
+            with self.subTest(moved=moved, swapped=swapped):
+                self.setUp()
+                self.begin()
+                self.move(self.here, self.source, self.target, "二胡 II")
+                self.work(moved)
+                self.there.swap_scores(*(self.row(self.there, self.source, voice).part_id for voice in ("琵琶", "二胡 II")))
+                self.work(swapped)
+                self.put(self.there, self.target, "二胡 II")
+                self.sync()
+                self.assertTrue(self.there.elsewhere.to_choose)
+                self.assertEqual(self.at(self.here, self.target, "二胡 II"), "春江花月夜/二胡 II")
+                self.assertEqual(self.in_drive(self.here, self.target, "二胡 II"), "春江花月夜/二胡 II")
+                self.choose_all()
+                self.check()
+
+    def test_what_the_other_one_put_back_is_not_covered_again(self):
+        """那首的二胡 I：別台換上移過去的、內容到了 Drive 才復原；這台剛好把它移走又移回來，以為自己還要傳：最後是別台復原的那一份，不會被這台
+        蓋掉"""
+        for moved, filled in ((0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (0, 4)):
+            with self.subTest(moved=moved, filled=filled):
+                self.setUp()
+                self.begin()
+                self.move(self.there, self.source, self.target, "二胡 I")
+                self.work(moved)
+                self.move(self.here, self.target, self.source, "二胡 I")
+                self.move(self.here, self.source, self.target, "二胡 I")
+                while self.in_drive(self.there, self.target, "二胡 I") != "春江花月夜/二胡 I":
+                    self.assertTrue(self.jobs.one_more())
+                self.work(filled)
+                self.there.undo()
+                self.sync()
+                self.choose_all()
+                self.check()
+
+    def test_put_back_from_elsewhere_the_names_follow(self):
+        """移過去多了一個聲部，後面的檔名跟著往後；別台「改回去」之後檔名也要改回來，登記的與 Drive 上叫的一樣"""
+        self.begin()
+        self.move(self.here, self.source, self.target, "琵琶", "二胡 I")
+        self.sync()
+        part_id = self.row(self.there, self.target, "二胡 I").part_id
+        file_id = self.there._state.rows[SHEET_PARTS][part_id]["drive_file_id"]
+        self.assertEqual(self.google.drive.file(file_id).name, "03-將進酒-二胡 I.pdf")
+        item, = self.there.elsewhere.on_computer
+        self.there.put_back(item)
+        self.reopen()  # 這次打開之後取過哪些名稱不記得了
+        self.assertEqual(self.google.drive.file(file_id).name, "02-將進酒-二胡 I.pdf")
+        self.check()
+
+
 del TwoMovers  # 只有子類別是測試
 
 
