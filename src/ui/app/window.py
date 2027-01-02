@@ -30,7 +30,7 @@ from core.catalog_steps import Area, Spot
 from core.catalog_take_back import ThrownEntry
 from core.disk_words import why_not_stored
 from core.import_draft import ImportBatch
-from core.locale import phrase, set_locale, t
+from core.locale import Phrase, phrase, set_locale, t
 from core.old_library import OldPiece
 from core.piece_info import InfoField
 from services.catalog_core import Travelled
@@ -128,7 +128,7 @@ class AppWindow(QMainWindow):
             lambda: self._catalog.open_twin(), lambda: self._catalog.arrivals.bring(), self._bring_here_too,
         )
         self._leaving, self._sending_again = Leaving(catalogs, self.set_notice, self.close), False
-        self._switching = Switching(catalogs, self.set_notice, self.retell, self._use_library)
+        self._switching = Switching(catalogs, self.set_notice, self.retell, lambda: self._busy_with() is None, self._use_library)
         self._undo_button = RailButton("undo", phrase("window.undo"), self._press_undo)
         self._notices = NoticeBar()
         self.publish_watch = PublishWatch(self, self._huaxia, self._open_publishing)  # 正在發的譜，在哪一頁都看得到
@@ -642,23 +642,32 @@ class AppWindow(QMainWindow):
         else:
             self.say(phrase("google.signed_in.sending" if self._catalogs.status.unsent else "google.signed_in.done"))
 
-    def _use_library(self, found: FoundCatalog, is_new: bool):
+    def _busy_with(self) -> Optional[Phrase]:
+        """正在做、做完才能換譜庫的事，怎麼跟人說；沒有時為 None"""
+        if not self._catalog.may_switch():
+            return phrase("google.busy")
+        if self._catalogs.publishing.run is not None:
+            return phrase("distribute.busy")
+        return phrase("export.switch") if self._export.is_busy else None
+
+    def _use_library(self, found: FoundCatalog, is_new: bool) -> bool:
         """換成選好的譜庫，到譜庫那一頁看它的曲目；剛從原本的拿回去、還沒送到 Google 的，拿掉之後才換（ui/app/switching.py）
 
         Args:
             found: 選了哪一個
             is_new: 剛開的
+
+        Returns:
+            換過去了；False 是說了為什麼不能換，或還在等原本的譜庫拿乾淨
         """
-        if not self._catalog.may_switch():
-            self.say(phrase("google.busy"))
-            return
-        if self._catalogs.publishing.run is not None:
-            self.say(phrase("distribute.busy"))
-            return
+        busy = self._busy_with()
+        if busy is not None:
+            self.say(busy)
+            return False
         if not self._catalog.is_turned_safe() or not self._may_leave_fields() or not self._export.may_switch():
-            return
+            return False
         if self._switching.waits(found, is_new):
-            return
+            return False
         tell_left = self._switching.leave()
         self._export.reset()
         old, batches, old_concerts = self._catalog, self._catalog.leave(), self._concerts
@@ -678,6 +687,7 @@ class AppWindow(QMainWindow):
         tell_left()
         self._tell_kept()
         self.say(phrase("google.created" if is_new else "google.opened", name=found.name))
+        return True
 
     def _tell_kept(self):
         """沒登入時整理的放在別的譜庫了：剛換過來、打開時這裡還是空的，在上方說放在哪裡。平常在狀態那一塊"""
@@ -816,6 +826,7 @@ class AppWindow(QMainWindow):
         self.hide()
         self._stop_listening()
         self._aside.stop()
+        self._switching.stop()
         self._sign_in.stop()
         self._huaxia.stop()
         self.publish_watch.leave()

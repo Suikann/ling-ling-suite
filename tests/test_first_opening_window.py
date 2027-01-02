@@ -532,6 +532,41 @@ class TestChoosingAnother(ArrivingWindowTestCase):
         self.assertGreater(len(counts), 5)
         self.assertEqual(self.in_drive(self.released.root), [])
 
+    def test_it_opens_after_what_the_person_is_doing(self):
+        """拿完的那一刻正在匯入：上方寫做完就打開，做完自己換過去；等的時候按「現在就打開」也一樣"""
+        for is_pressed in (False, True):
+            with self.subTest(is_pressed=is_pressed):
+                self.setUp()
+                window = self.taken_back()
+                window._use_library(self.other, False)
+                with mock.patch.object(type(window._catalog), "may_switch", return_value=False):
+                    if is_pressed:
+                        self.click(window, "現在就打開")
+                        self.assertIn("正在匯入，做完再換譜庫", self.words_on(window._toast))
+                    else:
+                        self.work_until(window, lambda: self.in_drive(self.released.root) == [])
+                        self.jobs.advance(5)
+                    self.app.processEvents()
+                    self.assertEqual(self.waiting_line(window), "做完手上的，就打開「第二個譜庫」")
+                    self.assertEqual(self.catalogs.spreadsheet_id, self.released.spreadsheet)
+                self.wait_for(lambda: self.catalogs.spreadsheet_id == self.other.spreadsheet_id, "匯入完換過去")
+                self.assertEqual(self.waiting_line(window), "")
+                window.close()
+
+    def test_what_kept_it_from_opening_leaves_the_notice(self):
+        """打到一半的字存不下來：原因說了，換譜庫的那一條也還在，好了再按就換"""
+        window = self.taken_back()
+        window._use_library(self.other, False)
+        with mock.patch.object(type(window._catalog), "may_leave_info", return_value=False):
+            self.work_until(window, lambda: self.is_there(window, "還沒打開「第二個譜庫」"))
+            self.jobs.advance(5)
+            self.app.processEvents()
+            self.assertEqual(self.catalogs.spreadsheet_id, self.released.spreadsheet)
+        self.assertTrue(self.is_there(window, "還沒打開「第二個譜庫」"))
+        self.click(window, "現在就打開")
+        self.assertEqual(self.catalogs.spreadsheet_id, self.other.spreadsheet_id)
+        self.assertFalse(self.is_there(window, "還沒打開"))
+
     def test_it_says_so_while_google_asks_to_wait(self):
         """丟到一半達到用量上限：還等著，說要過一會兒，接著丟完才換"""
         window = self.taken_back()
