@@ -458,13 +458,14 @@ class TestLayout(LendingCase):
     def test_every_width_in_both_languages(self):
         self.core.set_info(self.piece_id, "", self.sole, InfoField.NOTES, "借給學弟妹前先問老師，影本不可以再給別人")
         self.core.lend(self.piece_id, self.sole, "某某高中國樂社與校友聯合演出團", "2025-09-03")
+        self.target = self.picker.export_to = self.wide_folder()
         self.open_it()
         self.export_from("高音笙")
         self.page._change_folder()
         self.finish()
         self.addCleanup(set_locale, "zh_TW")
         for locale in ("zh_TW", LOCALE_EN):
-            set_locale(locale)
+            self.window._choose_language(locale)
             for closed in (False, True):
                 self.core.set_not_for_loan(self.piece_id, self.sole, closed)
                 QTest.qWait(1)

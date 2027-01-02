@@ -83,6 +83,12 @@ class ExportWindowCase(AppWindowTestCase):
             for folder, _inside, names in os.walk(self.target) for name in names
         )
 
+    def wide_folder(self) -> str:
+        """很寬的資料夾，路徑寫到最寬也放不下：臨時資料夾的名稱每次不同，短的路徑有時寬有時窄，量不準"""
+        folder = os.path.join(self.outside, "MWMWMW 國樂社演出用樂譜與分譜備份隨身碟 WMWMWM")
+        os.makedirs(folder)
+        return folder
+
     def put_there(self, *names: str):
         """人的資料夾裡本來就有的檔"""
         for name in names:
@@ -792,6 +798,10 @@ class TestLayout(ExportWindowCase):
     """版面與鍵盤，中英文各一次"""
 
     LONG = "神遊浯州醉金城與難忘的潑水節聯合演出版本的改編曲"
+
+    def setUp(self):
+        super().setUp()
+        self.target = self.picker.export_to = self.wide_folder()
 
     def check(self, language: str):
         """一首與整場，連同同名的、缺譜的、沒有寫好的"""

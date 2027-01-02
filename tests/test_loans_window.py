@@ -318,7 +318,7 @@ class TestLayout(LoanWindowCase):
         self.core.set_not_for_loan(self.spring, self.editions(self.spring)[0], True)
         self.addCleanup(set_locale, "zh_TW")
         for locale in ("zh_TW", LOCALE_EN):
-            set_locale(locale)
+            self.window._choose_language(locale)
             QTest.qWait(1)
             with self.subTest(locale=locale):
                 self.assertEqual(layout_problems(self.window), [])
