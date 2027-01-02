@@ -58,7 +58,7 @@ import itertools
 import re
 import threading
 import uuid
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 import requests
@@ -158,6 +158,8 @@ class FakeHuaXia:
         self._refresh_gate: Optional[threading.Event] = None
         # 排定斷線的請求：[方法, 路徑, 還要放過幾個, 還要斷幾個, HuaXia 收到了沒有]
         self._drops: List[List[Any]] = []
+        # 照做、回應卻看不懂的路徑
+        self._garbled: List[str] = []
         # 某個路徑的下一個請求之前、之後做的事
         self._beforehand: List[Tuple[str, Callable[[], Any]]] = []
         self._afterwards: List[Tuple[str, Callable[[], Any]]] = []
@@ -222,11 +224,11 @@ class FakeHuaXia:
             return part_id
 
     def remove_part(self, part_id: str) -> None:
-        """刪掉一個聲部（幹部在網頁上刪了它），連它的分部一起刪（on delete cascade）"""
+        """刪掉一個聲部（幹部在網頁上刪了它），連它的分部、排的人與樂譜一起刪（on delete cascade）"""
         with self._lock:
-            self.tables["piece_parts"] = [
-                row for row in self.tables["piece_parts"] if part_id not in (row["id"], row.get("parent_id"))
-            ]
+            gone = {row["id"] for row in self.tables["piece_parts"] if part_id in (row["id"], row.get("parent_id"))}
+            self.tables["piece_parts"] = [row for row in self.tables["piece_parts"] if row["id"] not in gone]
+            self._drop_children(gone)
 
     def set_parent(self, part_id: str, parent_id: Optional[str]) -> None:
         """幹部在網頁的聲部表單設定所屬聲部（parent_id 為 None 是移出來、變回獨立聲部）。替排了人的聲部加第一個分部時，
@@ -471,6 +473,16 @@ class FakeHuaXia:
         with self._lock:
             self._drops.append([method.upper(), path.rstrip("/"), skip, times, applied])
 
+    def garble(self, path: str) -> None:
+        """這個路徑的下一個請求照做，回來的是 200，內容卻不是 JSON"""
+        with self._lock:
+            self._garbled.append(path)
+
+    def expire_access_tokens(self) -> None:
+        """發出去的 access token 都過期了（電腦睡著時，泠靈以為還有效）；續期權杖照舊"""
+        with self._lock:
+            self._access_tokens.clear()
+
     def fail_switch(self, piece_id: str, status: int = 404, code: str = "PT404") -> None:
         """之後這首曲目的切換（發譜函式）都失敗，丟出這個錯誤代碼，資料表不變（例如幹部剛在網頁上刪了聲部）"""
         with self._lock:
@@ -573,6 +585,9 @@ class FakeHuaXia:
         with self._lock:
             response = self._route(record)
         self._do_once(self._afterwards, record["path"])
+        if record["path"] in self._garbled:
+            self._garbled.remove(record["path"])
+            return _Response(200)
         return response
 
     def _dropped(self, record: Dict[str, Any]) -> Optional[List[Any]]:
@@ -596,6 +611,10 @@ class FakeHuaXia:
             return self._token(record["params"].get("grant_type"), record["json"] or {})
         if path == "/auth/v1/logout":
             return self._logout(record)
+        if self._has_unknown_token(record):
+            if path.startswith("/storage/v1/"):  # Storage 自己的格式
+                return _Response(400, {"statusCode": "403", "error": "Unauthorized", "message": '"exp" claim timestamp check failed'})
+            return _Response(401, {"code": "PGRST301", "message": "JWT expired", "details": None, "hint": None})
         if path.startswith("/rest/v1/rpc/"):
             return self._rpc(path[len("/rest/v1/rpc/"):], record)
         if path.startswith("/rest/v1/"):
@@ -686,6 +705,10 @@ class FakeHuaXia:
         """呼叫者的使用者 ID（PostgREST 的 auth.uid()）；匿名時為 None"""
         bearer = self._bearer(record)
         return bearer[1] if bearer else None
+
+    def _has_unknown_token(self, record: Dict[str, Any]) -> bool:
+        """帶了 access token，卻過期或不認得：整個請求不收，不是當成匿名"""
+        return record["headers"].get("Authorization", "").startswith("Bearer ") and self._bearer(record) is None
 
     # --- rpc 與 PostgREST ---
 
@@ -835,7 +858,7 @@ class FakeHuaXia:
         return True
 
     def _insert(self, table: str, row: Dict[str, Any]) -> None:
-        """新增一列；違反分部的規則時不加，丟 _FunctionError（同 HuaXia 的觸發器，23514）"""
+        """新增一列；違反分部的規則、聲部組不是那五組時不加，丟 _FunctionError（同 HuaXia 的觸發器與 check，23514）"""
         self.tables[table].append(row)
         try:
             self._settle_divisi()
@@ -844,7 +867,7 @@ class FakeHuaXia:
             raise
 
     def _settle_divisi(self) -> None:
-        """HuaXia 的觸發器 piece_parts_tree、scores_divisi、part_assignments_divisi：分部的聲部組改成所屬聲部的；
+        """聲部組的 check，與 HuaXia 的觸發器 piece_parts_tree、scores_divisi、part_assignments_divisi：分部的聲部組改成所屬聲部的；
         違反分部的規則時丟 _FunctionError（PostgREST 回 400、23514）"""
         parts = {row["id"]: row for row in self.tables["piece_parts"]}
         parents = {row.get("parent_id") for row in parts.values()} - {None}
@@ -859,6 +882,10 @@ class FakeHuaXia:
             if row["id"] in parents:
                 raise _FunctionError(400, "23514", f"有分部的聲部不能再是分部：{row['name']}")
             row["section"] = parent["section"]
+        sectioned = (*self.tables["piece_parts"], *self.tables["scores"])
+        wrong = next((row for row in sectioned if row["section"] not in (None, *_SECTIONS)), None)
+        if wrong is not None:
+            raise _FunctionError(400, "23514", f"沒有這個聲部組：{wrong['section']}")
         for score in self.tables["scores"]:
             if parts.get(score["part_id"], {}).get("parent_id") is not None:
                 raise _FunctionError(400, "23514", f"樂譜不能登記到分部：{score['file_path']}")
@@ -898,6 +925,11 @@ class FakeHuaXia:
         params = dict(record["params"])
         columns = [c.strip() for c in params.pop("select", "*").split(",")]
         order = params.pop("order", "")
+        problem = _unreadable(table, [*columns, *(each.partition(".")[0] for each in order.split(","))], {
+            column: value for column, value in params.items() if column not in ("offset", "limit")
+        })
+        if problem is not None:
+            return problem
         offset = int(params.pop("offset", 0))
         limit = min(int(params.pop("limit", self.max_rows)), self.max_rows)
         rows = [
@@ -920,6 +952,9 @@ class FakeHuaXia:
         columns = [c.strip() for c in params.pop("select", "*").split(",")]
         if not params:
             return _Response(400, {"code": "21000", "message": "UPDATE requires a WHERE clause"})
+        problem = _unreadable(table, [*columns, *(record["json"] or {})], params)
+        if problem is not None:
+            return problem
         allowed = table in _UPDATE_TABLES and self._is_officer(self._caller(record), {})
         changed = [
             row for row in self.tables[table] if allowed and all(_matches(row, k, v) for k, v in params.items())
@@ -993,15 +1028,18 @@ class FakeHuaXia:
         gone = {id(row) for row in doomed + cascaded}
         self.tables[table] = [row for row in self.tables[table] if id(row) not in gone]
         if table == "piece_parts":
-            parts = {row["id"] for row in doomed + cascaded}
-            for child in ("part_assignments", "scores"):
-                self.tables[child] = [row for row in self.tables[child] if row.get("part_id") not in parts]
-            for report in self.tables["practice_reports"]:
-                if report["part_id"] in parts:
-                    report["part_id"] = None    # on delete set null
+            self._drop_children({row["id"] for row in doomed + cascaded})
         if "return=representation" not in record["headers"].get("Prefer", ""):
             return _Response(204)
         return _Response(200, [row if columns == ["*"] else {c: row.get(c) for c in columns} for row in doomed])
+
+    def _drop_children(self, part_ids: Set[str]) -> None:
+        """這幾個聲部刪掉了：排的人與樂譜跟著刪（on delete cascade），練習紀錄留著、不再指著聲部（on delete set null）"""
+        for child in ("part_assignments", "scores"):
+            self.tables[child] = [row for row in self.tables[child] if row.get("part_id") not in part_ids]
+        for report in self.tables["practice_reports"]:
+            if report["part_id"] in part_ids:
+                report["part_id"] = None
 
     def _storage(self, path: str, record: Dict[str, Any]) -> _Response:
         """/storage/v1/...：bucket scores 的列出某個資料夾底下一層、上傳（不覆寫）與刪除（照 Supabase 的回應格式）"""
@@ -1099,6 +1137,27 @@ def _check_insert(officer: bool, table: str) -> None:
         raise _FunctionError(403, "42501", f'new row violates row-level security policy for table "{table}"')
 
 
+def _unreadable(table: str, columns: Iterable[str], filters: Dict[str, str]) -> Optional[_Response]:
+    """PostgREST 不收的讀寫：沒有的欄位（42703），編號的欄位拿不是 UUID 的去比（22P02）；都沒有問題時為 None"""
+    missing = next((each for each in (*columns, *filters) if each not in ("", "*") and each not in _COLUMNS[table]), None)
+    if missing is not None:
+        return _Response(400, {"code": "42703", "message": f"column {table}.{missing} does not exist"})
+    for column, condition in filters.items():
+        operator, _, value = condition.partition(".")
+        for each in _in_values(value[1:-1]) if operator == "in" else [value]:
+            if (column == "id" or column.endswith("_id")) and not _is_uuid(each):
+                return _Response(400, {"code": "22P02", "message": f'invalid input syntax for type uuid: "{each}"'})
+    return None
+
+
+def _is_uuid(value: str) -> bool:
+    """是不是 UUID"""
+    try:
+        return str(uuid.UUID(value)) == value.lower()
+    except ValueError:
+        return False
+
+
 def _matches(row: Dict[str, Any], column: str, condition: str) -> bool:
     """PostgREST 的篩選（目前只支援 eq. 與 in.(…)）；是非值照 PostgREST 寫成 true、false"""
     operator, _, value = condition.partition(".")
@@ -1152,6 +1211,21 @@ def guess_section(name: str) -> Optional[str]:
 _DELETE_TABLES = frozenset({"scores", "piece_parts"})
 # 經 REST 修改的資料表（撤回時取消歸分部、資料夾改名；HuaXia 的 RLS 讓幹部改得到的：part_write、pfolder_write）
 _UPDATE_TABLES = frozenset({"pieces", "piece_parts", "piece_folders"})
+# HuaXia 的資料表各有哪些欄位（supabase/schema.sql 載進 Postgres 之後列出來的）
+_COLUMNS = {table: frozenset(columns.split()) for table, columns in {
+    "profiles": "id display_name real_name section instruments grade school bio officer_title avatar_url status created_at sections",
+    "user_roles": "user_id role", "pieces": "id title composer duration_min notes archived created_at ensemble",
+    "piece_parts": "id piece_id name needed needed_min sort tutor_id note section parent_id",
+    "scores": "id piece_id part_id title file_path audio_url created_by created_at section",
+    "semesters": "id name starts_on ends_on is_current created_at", "event_pieces": "event_id piece_id",
+    "events": "id semester_id kind title starts_at ends_at location note section class_id audience calendar_key counts_attendance "
+              "gcal_event_id created_by updated_at kinds sections",
+    "part_assignments": "id part_id user_id ringer_id guest_name",
+    "practice_reports": "id user_id piece_id part_id title url note created_at",
+    "piece_folders": "id name sort created_at archived layouts", "piece_folder_items": "folder_id piece_id sort",
+}.items()}
+# 聲部組只能是這五組（piece_parts、scores 的 check）
+_SECTIONS = ("吹管", "拉弦", "彈撥", "打擊", "低音")
 # 經 REST 新增的資料表 → 主鍵（HuaXia 的 RLS 讓幹部新增得到的：pfolder_write、pfitem_write）
 _INSERT_TABLES = {"piece_folders": ("id",), "piece_folder_items": ("folder_id", "piece_id")}
 # 欄 → 指到哪張資料表

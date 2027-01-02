@@ -554,7 +554,7 @@ class PublishRunner:
         except HuaXiaError as e:
             detail = e.detail or str(e)
             steps.step(PublishEvent.SWITCH_FAILED, group.name, detail=detail)
-            is_unsure = is_out and (e.kind is HuaXiaErrorKind.UNREACHABLE or (e.status or 0) >= 500)
+            is_unsure = is_out and not 400 <= (e.status or 0) < 500  # 看不懂的回應也是：可能做成了
             return GroupOutcome(
                 group, GroupFailure.SWITCH, e.code, detail, uploaded=uploaded, error=e, is_unsure=is_unsure,
             )

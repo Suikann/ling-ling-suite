@@ -850,6 +850,35 @@ class TestInterrupted(PublishDeskCase):
         self.core.remove_from_program(self.rows(self.concert_id)[:1])
         self.assertEqual(len(self.rows(self.concert_id)), 2)
 
+    def test_an_answer_that_cannot_be_read_counts_as_not_knowing(self):
+        """切換做成了，回來的內容卻看不懂（中間的機器換成一頁網頁）：不能當成沒發成"""
+        self.huaxia.garble("/rest/v1/rpc/lingling_publish")
+        self.publish(self.concert_id)
+        first = self.rows(self.concert_id)[0]
+        with self.assertRaises(OnHuaXia):
+            self.core.remove_from_program([first])
+        self.go_on()
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 3)
+        self.assertEqual(len(self.huaxia.tables["pieces"]), 3)
+        self.assert_log_is_right()
+
+    def test_a_token_huaxia_no_longer_takes_is_renewed_or_said_to_have_expired(self):
+        """電腦睡過一覺，泠靈以為還有效的登入華夏已經不收"""
+        self.publish(self.concert_id, self.rows(self.concert_id)[0])
+        self.huaxia.expire_access_tokens()
+        self.desk.look(self.concert_id)  # 換得到新的就不必問人
+        self.jobs.finish()
+        self.assertIsNone(self.desk.trouble)
+        self.desk.start(self.concert_id, self.rows(self.concert_id))
+        self.jobs.step()
+        self.huaxia.expire_access_tokens()
+        self.jobs.finish()
+        self.assertEqual(self.desk.take_ended().trouble.halt, Halt.EXPIRED)
+        self.assertEqual([each.why for each in self.desk.unfinished], [Halt.EXPIRED.value])
+        self.assertTrue(self.desk.account.is_known)
+        self.go_on()
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 3)
+
     def test_someone_no_longer_an_officer_stops_with_the_reason_and_goes_on_later(self):
         self.desk.start(self.concert_id, self.rows(self.concert_id))
         for _step in range(2):

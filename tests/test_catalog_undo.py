@@ -295,8 +295,8 @@ class TestEveryChange(EveryChange, CoreTestCase):
             "take_joined", "read_old", "supplied", "size_of", "is_current", "twin_question", "take_arrived",
             "bring_waiting",  # 要有沒登入時整理的才有得放，復原與重做在 tests/test_arrivals.py
             # 發譜填的，不是人的操作，不成一步；在 tests/test_publish_desk.py
-            "huaxia_piece", "huaxia_parts", "huaxia_place", "note_unfinished", "note_started", "note_finished", "note_published",
-            "note_folder",
+            "huaxia_piece", "huaxia_parts", "huaxia_place", "note_unfinished", "note_started", "note_finished", "note_found",
+            "note_published", "note_folder",
         }
         methods = {name for name, _method in inspect.getmembers(CatalogCore, callable) if not name.startswith("_")}
         methods.add("rotating")  # 旋轉的工作檯，存好才改譜庫

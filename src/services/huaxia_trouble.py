@@ -79,7 +79,13 @@ def check(account: HuaXiaAccount) -> str:
     """
     if not account.look():
         raise Halted(trouble_of(account, HuaXiaError(HuaXiaErrorKind.SIGNED_OUT)))
-    readiness = recheck(account.auth)
+    try:
+        readiness = recheck(account.auth)
+    except HuaXiaError as error:
+        if not _is_token_refused(error):
+            raise
+        account.auth.drop_access_token()
+        readiness = recheck(account.auth)
     if readiness.not_officer is not None:
         account.look()
         raise Halted(Trouble(Halt.NOT_OFFICER, readiness.not_officer))
@@ -100,6 +106,15 @@ def trouble_of(account: HuaXiaAccount, error: HuaXiaError) -> Trouble:
         HuaXiaErrorKind.UNREACHABLE: Halt.OFFLINE, HuaXiaErrorKind.SIGNED_OUT: Halt.SIGNED_OUT,
         HuaXiaErrorKind.SESSION_GONE: Halt.EXPIRED, HuaXiaErrorKind.MISSING_FUNCTION: Halt.NO_FUNCTION,
     }.get(error.kind, Halt.ERROR)
+    if _is_token_refused(error):
+        account.auth.drop_access_token()  # 換得到新的，接著做就好；換不到的會是 SESSION_GONE
+        return Trouble(Halt.EXPIRED)
     if halt in (Halt.SIGNED_OUT, Halt.EXPIRED):
         account.look()
     return Trouble(halt, detail=error.detail or str(error))
+
+
+def _is_token_refused(error: HuaXiaError) -> bool:
+    """帶的 access token 過期了：PostgREST 回 401，Storage 回 400、說的是 JWT 或它的到期時間"""
+    words = error.detail.lower()
+    return error.status == 401 or error.kind is HuaXiaErrorKind.REJECTED and ("jwt" in words or '"exp" claim' in words)

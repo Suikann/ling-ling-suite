@@ -117,7 +117,8 @@ class Others:
             self._note("piece_folder_items", folder_id=folder_id, piece_id=other)
         elif roll < 0.86 and tops:
             # 二十人以上的只有他們會填，看得出是誰寫的
-            part, count = self._chance.choice(tops), self._chance.choice((self._chance.randint(0, 12), *(self._chance.randint(20, 40) for _more in range(2))))
+            part, least, most = self._chance.choice(tops), *self._chance.choice(((0, 12), (20, 40), (20, 40)))
+            count = self._chance.randint(least, most)
             self._change(part, needed=str(count), needed_min=count)
             self.firm.pop(part["id"], None)
             if count >= 20:

@@ -272,6 +272,11 @@ class HuaXiaAuthService:
                 self._adopt(tokens)
             return tokens.access_token
 
+    def drop_access_token(self) -> None:
+        """華夏不收現在這個 access token 了（電腦睡著時時鐘不走，以為還沒到期）：下次要用時以續期權杖換一個"""
+        with self._lock:
+            self._expires_at = 0.0
+
     def recheck_officer(self) -> Optional[NotOfficer]:
         """重查幹部身分（每次開始發譜時）；不是幹部就登出
 
