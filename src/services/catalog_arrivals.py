@@ -212,6 +212,7 @@ class ArrivalMover:
         if brought and brought != self._noted:
             self._noted = brought
             try:
+                self._store.check_open()
                 self.local.note_brought(self._home.spreadsheet_id, brought)
             except OSError:
                 pass  # 記不下也沒關係，下次打開再記
@@ -275,7 +276,6 @@ class ArrivalMover:
                     plan = first_plan(before, self.source, self._keeper.edit, units, self._heard)
                     if not self._copy(plan, new, turn, watch):
                         continue
-                    self.claim()
                     self._keep_drafts(plan)
                     if self._keeper.place(before, plan, turn):
                         return
@@ -310,7 +310,6 @@ class ArrivalMover:
                     self._copy(plan, new, None, Watch(), skips=False)
                     if lost != self._lost_of(piece_id):  # 抄的時候才知道壞了
                         continue
-                    self.claim()
                     self._keep_drafts(plan)
                     if self._keeper.place(before, plan, None, spot=Spot(
                         piece_id=placed.piece_id, movement_id=next(iter(placed.movement_ids), ""),
@@ -323,11 +322,13 @@ class ArrivalMover:
                 self._tell_progress(None)
 
     def claim(self) -> None:
-        """記下那一份是放進這個譜庫的；放、重做之前都先記，換到別的譜庫時才不會又放一份
+        """記下那一份是放進這個譜庫的；放、重做都在寫下之前先記，換到別的譜庫時才不會又放一份。核心的 _lock 拿著時呼叫：已經換成別的
+        譜庫的不記，不會把後來那一個記的蓋掉
 
         Raises:
-            OSError: 寫不進這台電腦
+            OSError: 寫不進這台電腦，或已經換成別的譜庫（CatalogClosed）
         """
+        self._store.check_open()
         self.local.claim(self._home)
 
     def _copy(self, plan: Plan, new: List[str], turn: Optional[Turn], watch: Watch, skips: bool = True) -> bool:

@@ -1132,6 +1132,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
                 raise Over
             if self._state is not before or self._mover.lacking(plan):
                 return False
+            self._mover.claim()
             if spot is None and plan.state.rows == before.rows:
                 self._store.save(plan.state)
                 self._state = plan.state

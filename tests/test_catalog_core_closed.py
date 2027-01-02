@@ -8,7 +8,7 @@ tests/test_catalog_undo.py 的 test_a_closed_catalog_writes_none_of_them。
 import os
 import sys
 import unittest
-from typing import Dict
+from typing import Any, Callable, Dict
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -18,8 +18,11 @@ from core.disk_words import why_not_stored
 from core.loans import given_from
 from core.piece_info import InfoField
 from core.score_turns import TURN_LEFT
+from services.catalog_arrivals import Arriving
 from services.handover import Handover
+from services.local_only import Home, LocalOnly
 from tests.catalog_core_case import CoreTestCase, files_in
+from tests.test_arrivals import RELEASED, ArrivalsTestCase
 from tests.test_catalog_core_elsewhere import said
 
 
@@ -82,6 +85,54 @@ class TestClosed(CoreTestCase):
         self.old.stop()
         self.old.lend(self.piece.id, self.piece.edition_id, "甲團")
         self.assertEqual([each.borrower for each in self.open().view.loans.of(self.piece.edition_id)], ["甲團", "乙團"])
+
+
+class TestClosedWithArrivals(ArrivalsTestCase):
+    """放進過沒登入時整理的那一個換掉了：它不會再放，也不會改記著放在哪個譜庫"""
+
+    def setUp(self):
+        super().setUp()
+        for title in ("將進酒", "夜來香"):
+            self.import_piece(title)
+        self.use_released()
+        self.released_catalog, self.second = self.found()[0], self.catalogs.create("第二個譜庫")
+
+    def assert_writes_nothing(self, **ways: Callable[[], Any]) -> None:
+        """每一種都丟出 CatalogClosed，兩個譜庫與來源的檔都沒有動"""
+        folder = os.path.join(self.folder, "catalogs")
+        before = self.everything_in(folder)
+        for name, write in ways.items():
+            with self.subTest(way=name):
+                with self.assertRaises(CatalogClosed):
+                    write()
+                self.assertEqual(self.everything_in(folder), before)
+
+    def test_taken_back_ones_are_not_put_back_into_the_old_one(self):
+        """拿回去、換到另一個：舊的那一個重做、再放一次都不算數，回去打開時也沒有"""
+        self.core.undo()
+        self.jobs.advance(60)
+        old = self.core
+        self.catalogs.use(self.second)
+        self.jobs.advance(60)
+        self.assert_writes_nothing(redo=old.redo, bring_waiting=old.bring_waiting)
+        self.assertEqual(self.titles(), ["將進酒", "夜來香"])
+        self.catalogs.use(self.released_catalog)
+        self.jobs.advance(60)
+        self.assertEqual((self.titles(), self.catalogs.kept_in), (RELEASED, "第二個譜庫"))
+
+    def test_the_old_one_does_not_take_them_either(self):
+        """說「也放進這裡」之前就換掉了：舊的那一個接上來源也什麼都不放"""
+        home = Home(self.catalogs.spreadsheet_id, "")
+        self.catalogs.use(self.second)
+        self.jobs.advance(60)
+        old = self.core
+        self.catalogs.use(self.released_catalog)
+        self.jobs.advance(60)
+        before = self.everything_in(os.path.join(self.folder, "catalogs"))
+        old.take_arriving(Arriving(LocalOnly(self.local, self.files), home))
+        self.jobs.advance(60)
+        self.assertEqual(self.everything_in(os.path.join(self.folder, "catalogs")), before)
+        self.assertEqual(old.view.pieces, ())
 
 
 if __name__ == "__main__":
