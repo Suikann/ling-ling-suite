@@ -174,7 +174,8 @@ def with_put_back(base: Rows, local: Rows, remote: Rows, tabs: Tabs, conflicts: 
                 owners = [
                     (name, each) for name, each in owners_of(sheet, here[sheet][row_id]) if each in here[name] and (name, each) not in loose
                 ]
-                lacking = [(name, each) for name, each in owners if each not in there[name]]
+                was = owners_of(sheet, result[sheet][row_id])  # 剛移進新的樂章的（整首改成一個樂章）不是跟著放回去
+                lacking = [owner for owner in owners if owner[1] not in there[owner[0]] and owner in was]
                 if not (back.intersection(owners) or any(each not in result[name] for name, each in lacking)):
                     continue
                 back.add((sheet, row_id))

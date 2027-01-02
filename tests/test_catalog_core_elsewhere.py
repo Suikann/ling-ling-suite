@@ -1763,6 +1763,32 @@ class TestPutBackAtOnce(ElsewhereTestCase):
                 self.assertEqual((self.google.drive.file(file_id).md5, self.row_of(SHEET_PARTS, id=part.part_id)["md5"]), (mine, mine))
 
 
+class TestRemovedWhileItBecameAMovement(ElsewhereTestCase):
+    """這台刪掉一個聲部，那台剛把整首改成一個樂章"""
+
+    def test_it_is_asked_about_instead_of_coming_back(self):
+        """那個樂章是新的，不是正放回去的一列：刪掉的聲部不會跟著它無聲回來"""
+        for keeps in (True, False):
+            with self.subTest(keeps=keeps):
+                self.doCleanups()
+                self.setUp()
+                piece = self.imported(self.here, self.folder("春江花月夜", "梆笛.pdf", "高胡.pdf"))
+                self.jobs.advance(60)
+                there = self.started("那台")
+                there.set_info(piece.id, "", piece.edition_id, InfoField.MOVEMENT, "甲段")
+                self.jobs.advance(60)
+                self.here.remove_voice(piece.voices[0].part_id)
+                self.look()
+                asked, = self.here.elsewhere.to_choose
+                self.assertEqual(said(asked.what), "甲段 梆笛")
+                self.here.choose(asked, 0 if keeps else 1)
+                self.jobs.advance(60)
+                for core in (self.here, there):
+                    self.look(core)
+                    self.assertEqual([voice.name for voice in core.view.piece(piece.id).voices], ["高胡"] if keeps else ["梆笛", "高胡"])
+                    self.assert_same_as_google(core)
+
+
 class TestPutBackAsAWhole(ElsewhereTestCase):
     """那台刪掉整首又復原，這台在那之間把唯一的樂章改回了整首"""
 
