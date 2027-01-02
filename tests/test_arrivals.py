@@ -1058,6 +1058,22 @@ class TestTheSource(NamesakesTestCase):
         self.reopen()
         self.assertEqual((self.titles(), len(self.contents()["將進酒"])), ([*RELEASED, "將進酒"], 1))
 
+    def test_it_stays_until_everything_reached_google(self):
+        """放進來之後一直離線：來源是 Google 以外的另一份，過了 30 天也不清；傳上去了才清"""
+        self.import_piece("將進酒")
+        self.use_released()
+        self.core.undo()
+        self.jobs.advance(60)
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=10 ** 6)
+        self.core.bring_waiting()
+        self.pass_days(40)
+        self.assertTrue(os.path.isfile(os.path.join(self.local, "catalog.json")))
+        self.google.stop_failing()
+        self.reopen()
+        self.assertEqual(self.on_google(), [*RELEASED, "將進酒"])
+        self.pass_days(2)
+        self.assertFalse(os.path.exists(self.local))
+
     def delete(self, title: str) -> None:
         """從譜庫刪掉一首，也傳到 Google 了"""
         self.core.remove_piece(next(entry.id for entry in self.core.view.pieces if entry.title == title))

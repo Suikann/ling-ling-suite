@@ -350,9 +350,15 @@ class ArrivalMover:
             self._changed()
 
     def discard(self) -> bool:
-        """都放好、過了 30 天：來源那一份清掉。還有沒放的、譜庫用到卻沒抄過來的（檔案壞了、不見了）、刪不掉的時候回傳 False，留著"""
-        used = {row["md5"] for row in self._core._state.rows[SHEET_PARTS].values()} & self.source.scores
-        if left(self._core._state, self.source) or used - set(self._core._store.here) or not self.local.discard():
+        """都放好、過了 30 天：來源那一份清掉。還有沒放的、還沒送到 Google 的、譜庫用到卻沒抄過來的（檔案壞了、不見了）、刪不掉的時候
+        回傳 False，留著"""
+        state, scores = self._core._state, self.source.scores
+        parts = {part_id: row for part_id, row in state.rows[SHEET_PARTS].items() if row["md5"] in scores}
+        lacks = {row["md5"] for row in parts.values()} - set(self._core._store.here)
+        is_sent = self.local.brought == state.brought and all(
+            row["drive_file_id"] and part_id not in state.uploads for part_id, row in parts.items()
+        )
+        if left(state, self.source) or lacks or not is_sent or not self.local.discard():
             return False
         self.source = Source(CatalogState.empty(""))
         return True
