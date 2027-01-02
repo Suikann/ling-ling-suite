@@ -490,8 +490,9 @@ class Alone(Checks, PublishDeskCase):
         self.jobs.finish()
         ended = self.desk.take_ended()
         self.assertEqual((ended.trouble, ended.failures, ended.is_placed), (None, (), True))
-        self.assertEqual([each for each in self.desk.unfinished if each.concert_id == concert_id], [])
         sheet = self.desk.sheet(concert_id)
+        left = {row_id for each in self.desk.unfinished if each.concert_id == concert_id for row_id in each.left}
+        self.assertLessEqual(left, {row.performance_id for row in sheet.rows if row.problem is not None}, "只剩發不了的")
         self.assertEqual([row.title for row in sheet.rows if row.problem is None and not row.difference.is_same], [])
         self.assertTrue(sheet.is_placed)
         sent = {row.performance_id for row in free}

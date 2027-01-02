@@ -24,11 +24,11 @@
 import threading
 from collections import deque
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from core.constants import COMPRESS_SIZE_LIMIT
 from core.disk_words import why_not_stored
-from core.locale import Phrase
+from core.locale import Phrase, phrase
 from core.publish_state import CountChoice, KeptCount, Unfinished
 from core.voice_edits import NotThere
 from services.activity_log import ActivityLog
@@ -149,12 +149,14 @@ class PublishDesk:
 
     @property
     def unfinished(self) -> Tuple[Unfinished, ...]:
-        """發到一半停下來的，一場一個；已經刪掉的場次、拿掉的與從譜庫刪掉的曲目不算"""
+        """發到一半停下來的，一場一個；left 空的只剩資料夾與公演行程。已經刪掉的場次、拿掉的與從譜庫刪掉的曲目不算"""
         found, running = [], self._run.concert_id if self._run else ""
         for each in self._core.publishing.unfinished:
             concert = self._core.view.concerts.concert(each.concert_id)
-            left = tuple(row.id for row in concert.rows if row.id in each.left and not row.is_gone) if concert else ()
-            if left and each.concert_id != running:
+            if concert is None or each.concert_id == running:
+                continue
+            left = tuple(row.id for row in concert.rows if row.id in each.left and not row.is_gone)
+            if left or concert.is_on_huaxia:
                 found.append(replace(each, left=left))
         return tuple(found)
 
@@ -302,7 +304,7 @@ class PublishDesk:
     def start(self, concert_id: str, performance_ids: Sequence[str], event_id: str = "", choices: Mapping[str, CountChoice] = {}) -> None:
         """在背後開始發；正在發別的時不做
 
-        發的是現在這一刻的內容。要發的先記在這台電腦，關掉再開也接得下去。
+        發的是現在這一刻的內容，發譜頁上擋下的不發。要發的先記在這台電腦，關掉再開也接得下去；上次沒發完、這次沒有要發的照樣記著。
 
         Args:
             concert_id: 哪一場
@@ -326,13 +328,22 @@ class PublishDesk:
             raise Unnamed(concert_id)
         contents = {row_id: concerts.to_publish(row_id) for row_id in concert.ids if row_id in performance_ids}
         contents = {row_id: each for row_id, each in contents.items() if each is not None}
-        chosen = tuple(contents)
-        self._core.note_unfinished(concert_id, Unfinished(concert_id, chosen, len(chosen), event_id, dict(choices)))
+        blocked = {
+            row.performance_id: phrase(f"distribute.problem.{row.problem.value}", names="、".join(filter(None, row.names)))
+            for row in self.sheet(concert_id).rows if row.problem is not None and row.performance_id in contents
+        }
+        chosen = tuple(row_id for row_id in contents if row_id not in blocked)
+        before = next((each for each in self.unfinished if each.concert_id == concert_id), None)
+        job = Job(
+            concert_id, concert.entry.name, new_id(), contents, deque(chosen), blocked,
+            tuple(row_id for row_id in before.left if row_id not in contents) if before else (), before.why if before else "",
+            event_id, {**(before.choices if before else {}), **choices},
+        )
+        self._note_left(job, contents, "")
         with self._lock:
             self._is_stopping, self._ended = False, None
             self._run = Run(concert_id, concert.entry.name, chosen)
             self._failures = {row_id: why for row_id, why in self._failures.items() if row_id not in chosen}
-        job = Job(concert_id, concert.entry.name, new_id(), contents, deque(chosen), event_id, choices)
         self._jobs.run(Lane.PUBLISH, lambda: self._guarded(job, self._begin))
         self._tell()
 
@@ -348,14 +359,10 @@ class PublishDesk:
             pass
 
     def go_on(self, concert_id: str) -> None:
-        """接著發剩下的；行程與人數照上次選的。例外同 start"""
+        """接著發剩下的，都發好了就只把資料夾與公演行程跟上；行程與人數照上次選的。例外同 start"""
         unfinished = next((each for each in self.unfinished if each.concert_id == concert_id), None)
         if unfinished is not None:
             self.start(concert_id, unfinished.left, unfinished.event_id, unfinished.choices)
-
-    def place_again(self, concert_id: str) -> None:
-        """只把資料夾與公演行程跟上，不發譜。例外同 start"""
-        self.start(concert_id, (), event_of(self._core, concert_id))
 
     def give_up(self, concert_id: str) -> None:
         """剩下的不接著發了，不再提示；發好的還在。寫不進這台電腦也沒關係，下次再提示一次"""
@@ -403,12 +410,12 @@ class PublishDesk:
         with self._lock:
             self._run = replace(self._run, sending=performance_id)
         self._tell()
-        ids, is_done = self._run.ids, False
+        is_gone = is_done = False
         try:
             is_done = self._sender.send(job, performance_id)
         except NotThere:  # 按下去之後從曲目單或譜庫拿掉了，當作沒有要發它
             del job.contents[performance_id]
-            ids = tuple(job.contents)
+            is_gone = True
         job.queue.popleft()
         there = self._there[job.concert_id]
         with self._lock:
@@ -416,6 +423,7 @@ class PublishDesk:
             self._there[job.concert_id] = replace(there, pieces={
                 row_id: piece for row_id, piece in there.pieces.items() if row_id != performance_id
             })
+            ids = tuple(row_id for row_id in self._run.ids if not is_gone or row_id != performance_id)
             self._run = replace(self._run, ids=ids, sending="", done=self._run.done | ({performance_id} if is_done else set()))
         self._tell()
         self._proceed(job)
@@ -435,13 +443,15 @@ class PublishDesk:
         except HuaXiaError:
             with self._lock:
                 self._there.pop(job.concert_id, None)
-        failed = tuple(row_id for row_id in job.contents if row_id in job.failures)
-        self._core.note_unfinished(job.concert_id, Unfinished(
-            job.concert_id, failed, len(job.contents), job.event_id, dict(job.choices), Halt.REJECTED.value,
-        ))
+        whys = {**job.blocked, **job.failures}
+        failed = tuple(row_id for row_id in job.contents if row_id in whys)
+        if is_placed and not failed and not job.rest:
+            self._core.note_unfinished(job.concert_id, None)
+        else:
+            self._note_left(job, failed, Halt.REJECTED.value if failed else job.rest_why)
         self._end(Ended(
             job.concert_id, job.name, len(job.contents) - len(failed), None,
-            tuple((job.contents[row_id].title, job.failures[row_id]) for row_id in failed), is_placed, self._kept(job),
+            tuple((job.contents[row_id].title, whys[row_id]) for row_id in failed), is_placed, self._kept(job),
         ), job.failures)
 
     def _place_all(self, job: Job) -> None:
@@ -464,16 +474,21 @@ class PublishDesk:
 
     def _halt(self, job: Job, trouble: Trouble) -> None:
         """停下來：記下原因與還剩哪幾首"""
-        left = tuple(row_id for row_id in job.contents if row_id in job.queue or row_id in job.failures)
+        left = [row_id for row_id in job.contents if row_id in job.queue or row_id in job.blocked or row_id in job.failures]
         try:
-            self._core.note_unfinished(job.concert_id, Unfinished(
-                job.concert_id, left, len(job.contents), job.event_id, dict(job.choices), trouble.halt.value,
-            ))
+            self._note_left(job, left, trouble.halt.value)
         except OSError:
             pass  # 記著的是開始時的那一份，發好的已經各自拿掉了
         with self._lock:
             self._keep(trouble if trouble.halt is not Halt.STOPPED else None)
         self._end(Ended(job.concert_id, job.name, len(self._run.done), trouble, is_placed=False, kept=self._kept(job)), job.failures)
+
+    def _note_left(self, job: Job, left: Iterable[str], why: str) -> None:
+        """記下還剩哪幾首：這次的 left，連同上次剩的；why 是為什麼停下來。例外同 start"""
+        row_ids = (*left, *job.rest)
+        self._core.note_unfinished(job.concert_id, Unfinished(
+            job.concert_id, row_ids, len(row_ids), job.event_id, dict(job.choices), why,
+        ))
 
     def _kept(self, job: Job) -> Tuple[KeptCount, ...]:
         """發好的裡面，人數沒有問過人、先留著華夏上的"""

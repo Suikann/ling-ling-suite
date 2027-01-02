@@ -653,8 +653,6 @@ class TestInterrupted(PublishDeskCase):
             if self.desk.unfinished[0].why in (Halt.EXPIRED.value, Halt.SIGNED_OUT.value):
                 self.desk.account.sign_in()
             self.go_on()
-        self.desk.start(self.concert_id, [], self.event)  # 只有資料夾沒寫進去的，下次補上
-        self.jobs.finish()
 
     def assert_log_is_right(self) -> None:
         """每一次「開始發譜」都有結果，登記過的每一份譜都在紀錄裡、只有一次"""
@@ -816,11 +814,70 @@ class TestInterrupted(PublishDeskCase):
         self.huaxia.drop_requests("POST", "/rest/v1/piece_folder_items")
         self.publish(self.concert_id)
         ended = self.desk.take_ended()
-        self.assertEqual((ended.count, ended.is_placed, self.desk.unfinished), (3, False, ()))
+        self.assertEqual((ended.count, ended.is_placed, [each.left for each in self.desk.unfinished]), (3, False, [()]))
         self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 3)
         self.assertFalse(self.desk.sheet(self.concert_id).is_placed)
-        self.publish(self.concert_id, self.rows(self.concert_id)[0])
+        self.reopen()
+        self.go_on()
         self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "茉莉花", "將軍令"])
+        self.assertEqual(self.desk.unfinished, ())
+
+    def test_closing_after_the_last_piece_still_says_the_folder_is_missing(self):
+        """每一首都發好了、資料夾還沒建就關了，或當掉：再打開時說得出來，按一下就補上"""
+        for is_crash in (True, False):
+            with self.subTest(is_crash=is_crash):
+                self.doCleanups()
+                self.setUp()
+                self.desk.start(self.concert_id, self.rows(self.concert_id), self.event)
+                for _step in range(4 if is_crash else 3):  # 準備、三首；要關閉的在第三首之前按
+                    self.jobs.step()
+                if not is_crash:
+                    self.desk.stop()
+                    self.jobs.finish()
+                self.reopen()
+                self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 3)
+                self.assertEqual(self.huaxia.tables["piece_folders"], [])
+                self.assertEqual([each.left for each in self.desk.unfinished], [()])
+                self.go_on()
+                self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "茉莉花", "將軍令"])
+                self.assertEqual(len(self.huaxia.tables["event_pieces"]), 3)
+                self.assertEqual(self.desk.unfinished, ())
+
+    def test_sending_something_else_does_not_forget_what_was_left(self):
+        rows = self.rows(self.concert_id)
+        self.huaxia.drop_requests("POST", "/storage/v1/object/scores", skip=3)
+        self.publish(self.concert_id, event_id=self.event)
+        self.assertEqual([each.left for each in self.desk.unfinished], [(rows[1], rows[2])])
+        self.desk.start(self.concert_id, (), self.event)  # 只更新資料夾
+        self.jobs.finish()
+        self.assertEqual([each.left for each in self.desk.unfinished], [(rows[1], rows[2])])
+        self.publish(self.concert_id, rows[2], event_id=self.event)
+        self.assertEqual([each.left for each in self.desk.unfinished], [(rows[1],)])
+        self.go_on()
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 3)
+        self.assertEqual(len(self.huaxia.tables["event_pieces"]), 3)
+        self.assertEqual(self.desk.unfinished, ())
+
+    def test_going_on_stops_what_cannot_be_sent_any_more(self):
+        """斷線之後聲部重名了、換了一份太大的譜：接著發跟發譜頁一樣擋下，別首照發"""
+        rows = self.rows(self.concert_id)
+        self.huaxia.drop_requests("POST", "/storage/v1/object/scores")
+        self.publish(self.concert_id)
+        self.core.add_voice(self.chunfeng, "", "二胡")
+        self.desk = PublishDesk(self.core, self.desk.account, FileService(), self.jobs, size_limit=1000, workers=1)
+        path = os.path.join(self.folder("很大的", "琵琶.pdf"), "琵琶.pdf")
+        with open(path, "ab") as file:
+            file.write(b" " * 2000)
+        self.core.put_score(self.moli, "", self.voice(self.moli, "琵琶").part_id, path)
+        self.go_on()
+        self.assertEqual(
+            [row.problem for row in self.desk.sheet(self.concert_id).rows], [Problem.REPEATED, Problem.TOO_LARGE, None],
+        )
+        self.assertEqual(self.states(self.concert_id), [PublishState.UNSENT, PublishState.UNSENT, PublishState.SENT])
+        self.assertEqual([row["title"] for row in self.huaxia.tables["pieces"]], ["將軍令"])
+        ended, unfinished = self.desk.take_ended(), self.desk.unfinished[0]
+        self.assertEqual((ended.count, [title for title, _why in ended.failures]), (1, ["望春風", "茉莉花"]))
+        self.assertEqual((unfinished.left, unfinished.why), ((rows[0], rows[1]), Halt.REJECTED.value))
 
     def test_a_full_disk_stops_before_touching_huaxia(self):
         files = FailingFiles()

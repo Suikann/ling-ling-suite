@@ -459,7 +459,7 @@ class ConcertsPage(QWidget):
     def show_publishing(self):
         """背後讀好了、發好一首、停下來了；發完了就回到曲目單"""
         is_done = self._aside is _Aside.PUBLISH and self._was_running and self._desk.run is None and not any(
-            each.concert_id == self._concert_id for each in self._desk.unfinished
+            each.concert_id == self._concert_id and each.left for each in self._desk.unfinished
         )
         is_here = is_done and self._publish.isAncestorOf(QApplication.focusWidget())
         if is_done:

@@ -23,8 +23,8 @@ from ui.app.parts import Words
 if TYPE_CHECKING:
     from ui.app.window import AppWindow
 
-# 上方提示的鍵：每一場發到一半的、資料夾沒有寫進去的、還在發就要關視窗的
-_UNFINISHED, _NOT_PLACED, _CLOSING = "distribute.unfinished.{}", "distribute.not_placed.{}", "distribute.closing"
+# 上方提示的鍵：每一場發到一半的、還在發就要關視窗的
+_UNFINISHED, _CLOSING = "distribute.unfinished.{}", "distribute.closing"
 _KEPT = "distribute.kept.{}"  # 別人在華夏上改過、先留著沒動的人數
 # 發到一半的排在最前面
 _RANK = 0
@@ -89,20 +89,23 @@ class PublishWatch(QObject):
         self._shown = left
 
     def _notice(self, each: Unfinished, name: str) -> Notice:
-        """一場發到一半的：為什麼停下來、還有幾首、可以怎麼辦；name 是演出名稱"""
+        """一場發到一半的：為什麼停下來、還有幾首、可以怎麼辦，都發好了的是資料夾還沒跟上；name 是演出名稱"""
         kind = {
             Halt.OFFLINE.value: "offline", Halt.SIGNED_OUT.value: "sign_in", Halt.EXPIRED.value: "sign_in",
             Halt.NOT_OFFICER.value: "look", Halt.NO_FUNCTION.value: "look", Halt.WRONG_VERSION.value: "look",
             Halt.REJECTED.value: "refused",
         }.get(each.why, "stopped")
-        go_on = (phrase("distribute.go_on"), lambda: self._go_on(each.concert_id))
+        go_on = (phrase("distribute.go_on" if each.left else "distribute.retry"), lambda: self._go_on(each.concert_id))
         action = {
             "sign_in": (phrase("distribute.sign_in_and_go_on"), lambda: self._sign_in_first(each.concert_id)),
             "look": (phrase("distribute.look"), lambda: self._open_concert(each.concert_id)),
             "refused": (phrase("distribute.look"), lambda: self._open_concert(each.concert_id)),
         }.get(kind, go_on)
+        words = phrase(f"distribute.unfinished.{kind}", name=name, count=len(each.left)) if each.left else (
+            phrase("distribute.not_placed", name=name)
+        )
         return Notice(
-            phrase(f"distribute.unfinished.{kind}", name=name, count=len(each.left)), (action,), urgent=True,
+            words, (action,), urgent=True,
             dismissed=lambda: self._desk.give_up(each.concert_id), rank=_RANK,
         )
 
@@ -130,12 +133,6 @@ class PublishWatch(QObject):
             self._window.set_notice(key, Notice(
                 kept_words(ended.name, ended.kept), ((phrase("distribute.look"), lambda: self._look_at_kept(ended.concert_id)),),
             ) if ended.kept else None)
-        key = _NOT_PLACED.format(ended.concert_id)
-        is_missing = ended.trouble is None and not ended.is_placed
-        self._window.set_notice(key, Notice(
-            phrase("distribute.not_placed", name=ended.name), ((phrase("distribute.retry"), lambda: self._place_again(ended.concert_id)),),
-            urgent=True,
-        ) if is_missing else None)
 
     def _look_at_kept(self, concert_id: str):
         """到那一場的發譜頁選要照哪一邊"""
@@ -148,7 +145,7 @@ class PublishWatch(QObject):
         """開始發；正在發別場、沒取名、寫不進這台電腦時說原因
 
         Args:
-            action: PublishDesk 的 start、go_on 或 place_again
+            action: PublishDesk 的 start 或 go_on
         """
         if self._desk.run is not None:
             self._window.say(phrase("distribute.wait", name=self._desk.run.name))
@@ -161,11 +158,6 @@ class PublishWatch(QObject):
     def _go_on(self, concert_id: str):
         """接著發"""
         self.start(lambda: self._desk.go_on(concert_id))
-
-    def _place_again(self, concert_id: str):
-        """只更新資料夾與公演行程"""
-        self._window.set_notice(_NOT_PLACED.format(concert_id), None)
-        self.start(lambda: self._desk.place_again(concert_id))
 
     def _sign_in_first(self, concert_id: str):
         """到那一場的發譜頁登入：看得到在等瀏覽器、停得下來，沒登入成的原因也在那裡；登入好了接著發"""

@@ -51,6 +51,9 @@ class Job:
         publish_id: 發譜編號
         contents: 演出紀錄的編號 → 按下去那一刻要發的；發之前從曲目單拿掉的不在裡面
         queue: 還沒發的
+        blocked: 發不了的（發譜頁的 Problem）：演出紀錄的編號 → 原因
+        rest: 上次沒發完、這次也沒有要發的；接著發的提示還要算它們
+        rest_why: 它們上次為什麼停下來
         event_id: 掛在哪個公演行程；不掛時為空字串
         choices: 人數不同時人選的（plan_piece 的 choices）
         event: 那個公演行程；已經不在時為 None
@@ -64,6 +67,9 @@ class Job:
     publish_id: str
     contents: Dict[str, PieceContents]
     queue: Deque[str]
+    blocked: Mapping[str, Phrase] = field(default_factory=dict)
+    rest: Tuple[str, ...] = ()
+    rest_why: str = ""
     event_id: str = ""
     choices: Mapping[str, CountChoice] = field(default_factory=dict)
     event: Optional[HuaXiaEvent] = None

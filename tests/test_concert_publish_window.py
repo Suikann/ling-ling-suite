@@ -413,6 +413,22 @@ class TestInterrupted(PublishWindowCase):
         self.assertEqual(len(self.huaxia.folder("夏季公演 臺北場")), 4)
         self.assertFalse(any("還沒跟上" in words for words in self.words_on(window)))
 
+    def test_closing_before_the_folder_is_made_is_said_the_next_time(self):
+        window = self.open_page()
+        self.open_publishing(window)
+        self.click(window, "發 4 首")
+        for _step in range(5):  # 準備、四首
+            self.step()
+        window.close()
+        window = self.open_page()
+        self.assertEqual(self.program(window), ["已發"] * 4)
+        said = "「夏季公演 臺北場」發好了，華夏上的資料夾還沒跟上"
+        self.assertIn(said, self.words_on(window))
+        self.click(window, "再試一次")
+        self.settle()
+        self.assertEqual(len(self.huaxia.folder("夏季公演 臺北場")), 4)
+        self.assertNotIn(said, self.words_on(window))
+
     def test_nothing_is_sent_when_this_computer_is_full(self):
         window = self.open_page()
         self.open_publishing(window)

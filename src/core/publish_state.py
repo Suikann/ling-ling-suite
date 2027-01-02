@@ -52,7 +52,7 @@ class Unfinished:
 
     Attributes:
         concert_id: 哪一場
-        left: 還沒發好的（演出紀錄的編號），依先後
+        left: 還沒發好的（演出紀錄的編號）；空的是都發好了，只剩資料夾與公演行程
         total: 這次一共要發幾首
         event_id: 掛在哪個公演行程；不掛時為空字串
         choices: 人數跟華夏上的不同時人選的：分譜的編號 → 選了哪一邊
@@ -123,7 +123,7 @@ class Finished:
 def with_unfinished(state: "CatalogState", concert_id: str, unfinished: Optional[Unfinished]) -> "CatalogState":
     """換掉一場發到一半的；None 是沒有發到一半的了"""
     others = tuple(each for each in state.publishing.unfinished if each.concert_id != concert_id)
-    return _with(state, unfinished=(*others, unfinished) if unfinished is not None and unfinished.left else others)
+    return _with(state, unfinished=(*others, unfinished) if unfinished is not None else others)
 
 
 def with_started(state: "CatalogState", performance_id: str, started: Started, piece_id: str, edition_id: str) -> "CatalogState":
@@ -211,7 +211,9 @@ def with_publishing(state: "CatalogState", other: Publishing) -> "CatalogState":
     now, known, played = state.publishing, {row["id"] for row in state.publishing.log}, state.rows[SHEET_PERFORMANCES]
     halves = (replace(each, left=tuple(left for left in each.left if left in played)) for each in other.unfinished)
     return _with(
-        state, unfinished=(*now.unfinished, *(each for each in halves if each.left and now.unfinished_of(each.concert_id) is None)),
+        state, unfinished=(*now.unfinished, *(
+            each for each in halves if each.concert_id in state.rows[SHEET_CONCERTS] and now.unfinished_of(each.concert_id) is None
+        )),
         started={**other.started, **now.started}, log=(*now.log, *(row for row in other.log if row["id"] not in known)),
     )
 
@@ -260,11 +262,10 @@ def _check_there(state: "CatalogState", performance_id: str, edition_id: str) ->
 
 
 def _without_left(state: "CatalogState", performance_id: str) -> "CatalogState":
-    """這一首發好了，不算還沒發的"""
-    listed = (
+    """這一首發好了，不算還沒發的；都發好了的留著，還有資料夾與公演行程"""
+    return _with(state, unfinished=tuple(
         replace(each, left=tuple(left for left in each.left if left != performance_id)) for each in state.publishing.unfinished
-    )
-    return _with(state, unfinished=tuple(each for each in listed if each.left))
+    ))
 
 
 def _with(state: "CatalogState", **parts: Any) -> "CatalogState":
