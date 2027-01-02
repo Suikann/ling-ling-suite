@@ -453,7 +453,11 @@ class TestChoosingAnother(ArrivingWindowTestCase):
         window._use_library(self.other, False)
         self.app.processEvents()
         self.assertEqual(self.catalogs.spreadsheet_id, self.released.spreadsheet, "還沒拿掉")
-        self.assertTrue(self.is_there(window, "剛拿回去的拿掉之後，就打開「第二個譜庫」"), self.words_on(window))
+        self.assertTrue(self.is_there(window, "正在從 Google 拿掉剛拿回去的，好了就打開「第二個譜庫」"), self.words_on(window))
+        for language in ("en", "zh_TW"):
+            window._choose_language(language)
+            self.assertEqual(layout_problems(window._notices), [])
+            self.assertEqual(out_of_keyboard_reach(window), [])
         self.jobs.advance(10)
         self.app.processEvents()
         self.assertEqual(self.catalogs.spreadsheet_id, self.other.spreadsheet_id)
