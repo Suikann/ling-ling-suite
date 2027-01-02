@@ -628,7 +628,7 @@ class TestLayout(PublishWindowCase):
     SIZES = {"揚琴": 20_000_001}
 
     def each_page(self):
-        """每種語言：還沒登入、看差在哪、發到一半、停下來了"""
+        """每種語言：還沒登入、看差在哪、發到一半、停下來了，別人在華夏上改過、封存了"""
         for language in ("zh_TW", "en"):
             self.doCleanups()
             self.setUp()
@@ -664,6 +664,23 @@ class TestLayout(PublishWindowCase):
             self.open_publishing(window)
             self.choose(window, t("distribute.event"), "")
             yield window, language, "差在哪、人數要選"
+            pieces = {row["title"]: row for row in self.huaxia.tables["pieces"]}
+            self.huaxia.archive("pieces", next(row["id"] for title, row in pieces.items() if title != "望春風"))
+            pieces["望春風"].update(title="望春風（合唱）", composer="李臨秋", duration_min=9)
+            self.huaxia.remove_part(next(row["id"] for row in self.huaxia.tables["piece_parts"] if row["name"] == "二胡 II"))
+            self.catalogs.publishing.look(self.concert_id)
+            self.settle()
+            yield window, language, "別人在華夏上改過、封存了"
+            for row in self.huaxia.tables["piece_parts"]:
+                row.update(needed="11", needed_min=11)
+            self.click(window, t("distribute.send.count", count=1))
+            self.settle()
+            window.go(Place.SETTINGS)  # 這一頁上方沒有按鈕，只看提示那一條
+            yield window, language, "先留著華夏的人數"
+            window.go(Place.PERFORMANCES)
+            self.huaxia.archive("piece_folders", self.huaxia.tables["piece_folders"][0]["id"])
+            self.open_publishing(window)
+            yield window, language, "資料夾封存了"
             window.close()
 
     def test_everything_lines_up_and_nothing_is_cut(self):

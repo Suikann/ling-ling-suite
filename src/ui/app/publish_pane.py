@@ -272,7 +272,7 @@ class PublishPane(QWidget):
         elif count:
             words = phrase("distribute.send.count", count=count)
         else:
-            words = phrase("distribute.update" if is_behind else "distribute.send")
+            words = phrase("distribute.update" if is_behind else "distribute.send.none")
         self.send.set_words(words)
         is_blocked = trouble is not None and trouble.halt in (*_NEEDS_SIGN_IN, *_NEEDS_HUAXIA) or self._sign_in.waiting
         self.send.setEnabled(run is None and self._sheet.is_known and not is_blocked and bool(count or is_behind))

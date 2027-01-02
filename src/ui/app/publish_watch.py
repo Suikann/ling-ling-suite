@@ -70,6 +70,7 @@ class PublishWatch(QObject):
     def stay_on(self, concert_id: str):
         """人到了一場的發譜頁，那一場不重複提示；離開時是空字串"""
         if concert_id != self._opened:
+            self._window.set_notice(_KEPT.format(concert_id), None)  # 留著的人數那一頁都列著
             self._opened = concert_id
             self.show_unfinished()
 
@@ -132,13 +133,8 @@ class PublishWatch(QObject):
             key = _KEPT.format(ended.concert_id)
             self._window.set_notice(key, None)  # 上次按過「先不理」的是另一件事
             self._window.set_notice(key, Notice(
-                kept_words(ended.name, ended.kept), ((phrase("distribute.look"), lambda: self._look_at_kept(ended.concert_id)),),
+                kept_words(ended.name, ended.kept), ((phrase("distribute.look"), lambda: self._open_concert(ended.concert_id)),),
             ) if ended.kept else None)
-
-    def _look_at_kept(self, concert_id: str):
-        """到那一場的發譜頁選要照哪一邊"""
-        self._window.set_notice(_KEPT.format(concert_id), None)
-        self._open_concert(concert_id)
 
     # --- 接著發 ---
 
