@@ -449,10 +449,6 @@ class TestBothMoveTheSame(TwoMovers):
                     self.assertIn(new, [self.labels[md5] for md5 in self.where(core)] if not self.is_chosen else [new])
                 self.check()
 
-    def originals_at(self, core, label: str) -> list:
-        """一份原本就有的現在在哪裡"""
-        return next((places for md5, places in self.where(core).items() if self.labels[md5] == label), [])
-
     def test_what_this_computer_sent_itself_is_not_the_other_one(self):
         """移過去、寫進去了卻沒收到回應，復原之後又移一次：先前那一列是自己寫的，跟著刪掉，留下的是後來的那一列"""
         self.begin()
@@ -481,6 +477,60 @@ class TestBothMoveTheSame(TwoMovers):
         self.sync()
         for core in (self.here, self.there):
             self.assertEqual([row.name for row in core.view.at(self.target).voices].count("琵琶"), 2)
+        self.check()
+
+
+class TestMovedOn(TwoMovers):
+    """這台移過去的，別台接著移到第三首"""
+
+    def test_undoing_the_first_move_leaves_it_where_it_is_now(self):
+        """這台復原時它已經在第三首了：不會兩首各有一份，說得出它在哪裡；別台再復原、這台再復原，一步一步回到原本那首"""
+        for voice, there in (("琵琶", "琵琶"), ("二胡 II", "二胡 II"), ("梆笛", "梆笛")):
+            with self.subTest(voice=voice):
+                self.setUp()
+                self.begin()
+                self.move(self.here, self.source, self.target, voice)
+                self.sync()
+                self.move(self.there, self.target, self.third, there)
+                self.sync()
+                self.assertEqual(self.stayed(self.here.undo()), [("雨夜花", there)])
+                self.sync()
+                for core in (self.here, self.there):
+                    self.assertEqual(self.originals_at(core, f"春江花月夜/{voice}"), [("雨夜花", there)])
+                self.check()
+
+    def test_redoing_it_after_it_went_somewhere_else_changes_nothing(self):
+        """這台移過去又復原，別台接著把它移到第三首，這台重做：還是在第三首"""
+        for voice in ("琵琶", "二胡 II"):
+            with self.subTest(voice=voice):
+                self.setUp()
+                self.begin()
+                self.move(self.here, self.source, self.target, voice)
+                self.here.undo()
+                self.sync()
+                self.move(self.there, self.source, self.third, voice)
+                self.sync()
+                self.assertEqual(self.stayed(self.here.redo()), [("雨夜花", voice)])
+                self.sync()
+                for core in (self.here, self.there):
+                    self.assertEqual(self.originals_at(core, f"春江花月夜/{voice}"), [("雨夜花", voice)])
+                self.check()
+
+    def test_the_same_pages_somewhere_else_do_not_count(self):
+        """第三首本來就有一份一樣的，別台只是換掉移過去的那一份：復原照樣放回原本那首"""
+        self.begin()
+        path = self.here.score_path(self.row(self.here, self.source, "琵琶").md5)
+        added = self.here.add_voice(self.third.piece_id, "", "琵琶")
+        self.here.put_score(self.third.piece_id, "", added, path)
+        self.belongs[self.here._state.rows[SHEET_PARTS][added]["md5"]].add(self.third.piece_id)
+        self.jobs.advance(120)
+        self.move(self.here, self.source, self.target, "琵琶")
+        self.sync()
+        self.put(self.there, self.target, "琵琶")
+        self.sync()
+        self.here.undo()
+        self.sync()
+        self.assertEqual(self.at(self.here, self.source, "琵琶"), "春江花月夜/琵琶")
         self.check()
 
 

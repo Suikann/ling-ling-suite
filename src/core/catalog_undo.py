@@ -333,7 +333,9 @@ def reverted(
         taken: 別台已經放上別的、還在等人選的那幾列（分譜的編號）：換走的譜也放不回去
     """
     moves, parts = shifted_scores(step.changes) if moves is None else moves, rows[SHEET_PARTS]
+    gone_on = _gone_on(moves, parts)
     full = {each.source for each in moves if each.source in taken and content_of(parts.get(each.source)) != each.content}
+    full |= {each.source for each in gone_on}
     held = {each.target for each in moves if each.source in full and content_of(parts.get(each.target)) == each.content}
     while True:
         found, skipped = _reverted(_holding(step, held | full), rows)
@@ -350,8 +352,25 @@ def reverted(
         each.target for each in moves if content_of(now.get(each.target)) == each.content == content_of(now.get(each.source))
         and content_of(parts.get(each.source)) != each.content
     ]
-    stayed = tuple(dict.fromkeys(each for each in moves if each.target in held))
+    stayed = tuple(dict.fromkeys((*(each for each in moves if each.target in held), *gone_on)))
     return Reverted(without_scores(found, twice), len(skipped - {(SHEET_PARTS, each.source) for each in stayed}), stayed)
+
+
+def _gone_on(moves: Sequence[ShiftedScore], parts: Mapping[str, Row]) -> List[ShiftedScore]:
+    """之後又被接著移到第三處的：放回原本那一列的話會兩處各有一份。target 換成現在在哪一列
+
+    本來就有一份一樣的不算：原本那一列空出來之後才換上它的才是。
+    """
+    found, places = [], {}
+    for each in moves:
+        places.setdefault(each.content, set()).update((each.source, each.target))
+    for each in moves:
+        if any(content_of(parts.get(row_id)) == each.content for row_id in places[each.content]):
+            continue  # 還在動過的這幾列裡
+        since = next((parts[row_id][STAMPS[0]] for row_id in (each.source, each.target) if row_id in parts), "")
+        now = next((row_id for row_id, row in parts.items() if content_of(row) == each.content and row[STAMPS[0]] >= since), None)
+        found += [each._replace(target=now)] if since and now is not None else []
+    return found
 
 
 def _holding(step: Step, held: Collection[str]) -> Step:

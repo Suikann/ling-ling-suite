@@ -161,6 +161,10 @@ class TwoMovers(GoogleCoreTestCase):
                 found.setdefault(part["md5"], []).append((title, part["instrument_name"]))
         return found
 
+    def originals_at(self, core, label: str) -> list:
+        """一份原本就有的現在在哪裡"""
+        return next((places for md5, places in self.where(core).items() if self.labels[md5] == label), [])
+
     def check(self) -> None:
         """兩台都送完之後：狀態說的是真的，每一份都在對的那一首、至少有一處，一個檔只歸一列，Drive 上真的是它"""
         requests = self.google.requests
