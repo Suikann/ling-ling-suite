@@ -364,18 +364,28 @@ class TestEveryFailure(OverAndOverTestCase):
         self.google.drive.trash(dropped["drive_file_id"])  # 刪掉的時候最後那一份傳了沒有都對，不比
         return core, before
 
-    def test_whichever_request_fails_what_was_put_back_is_back_and_what_was_deleted_is_gone(self):
+    def test_a_request_that_did_nothing_what_was_put_back_is_back_and_what_was_deleted_is_gone(self):
+        self.check_taken_back(applied=False)
+
+    def test_a_request_without_an_answer_what_was_put_back_is_back_and_what_was_deleted_is_gone(self):
+        self.check_taken_back(applied=True)
+
+    def check_taken_back(self, applied: bool):
+        """每一個請求各失敗一次；分成兩份讓不同的行程跑
+
+        Args:
+            applied: 生效了、只是回應沒收到；False 是沒生效
+        """
         core, before = self.taken_back()
         requests, google, shown, scores = self.google.requests - before, self.what_google_has(), self.shown(core), self.drive_files("")
         self.assertGreater(requests, 12)
         for kind in FAILURES:
-            for applied in (False, True):
-                for number in range(1, requests + 1):
-                    with self.subTest(kind=kind, applied=applied, number=number):
-                        core, _before = self.taken_back(lambda first: self.google.fail_at(first + number, kind, applied=applied))
-                        self.assertEqual((core.status.kind, core.status.unsent, core.status.to_choose), (StatusKind.COMPLETE, 0, 0))
-                        self.assertEqual((self.what_google_has(), self.shown(core), self.drive_files("")), (google, shown, scores))
-                        self.assert_same_as_google(core)
+            for number in range(1, requests + 1):
+                with self.subTest(kind=kind, number=number):
+                    core, _before = self.taken_back(lambda first: self.google.fail_at(first + number, kind, applied=applied))
+                    self.assertEqual((core.status.kind, core.status.unsent, core.status.to_choose), (StatusKind.COMPLETE, 0, 0))
+                    self.assertEqual((self.what_google_has(), self.shown(core), self.drive_files("")), (google, shown, scores))
+                    self.assert_same_as_google(core)
 
 
 class TestEveryCrash(OverAndOverTestCase):

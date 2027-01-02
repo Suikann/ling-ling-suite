@@ -9,9 +9,11 @@ import itertools
 import json
 import os
 import random
+import shutil
 import sys
 import threading
 import unittest
+from contextlib import contextmanager
 from dataclasses import replace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
@@ -344,6 +346,23 @@ class TestEveryChange(EveryChange, CoreTestCase):
     def test_any_two_changes_can_be_one_step_last_quarter(self):
         self.check_pairs(3)
 
+    @contextmanager
+    def copied_from(self, start: str):
+        """這台電腦的譜庫與使用者的檔案換成 start 的一份，做完就刪：兩千組都從頭匯入那幾首，Windows 的測試機上要一個小時
+
+        Args:
+            start: 準備好的那一份（temporary）
+        """
+        kept = self.temporary, self.catalog, self.outside
+        self.temporary = start + "-copied"
+        self.catalog, self.outside = (self.temporary + path[len(start):] for path in kept[1:])
+        shutil.copytree(start, self.temporary)
+        try:
+            yield
+        finally:
+            shutil.rmtree(self.temporary, True)
+            self.temporary, self.catalog, self.outside = kept
+
     def check_pairs(self, quarter: int):
         """任兩種改動併成一步；組合很多，分成四份讓不同的行程跑，每一組都會跑到
 
@@ -351,14 +370,13 @@ class TestEveryChange(EveryChange, CoreTestCase):
             quarter: 第幾份（從 0 起算）
         """
         needs_suite = {name for name, change in CHANGES.items() if "suite" in change.__code__.co_names or name == "take_back"}
+        piece, empty = self.started_with_everything(self.open())
+        start, before = self.temporary, self.stored(self.catalog)
         for names in itertools.islice(itertools.permutations(CHANGES, 2), quarter, None, 4):
             if names[0] == "remove_piece" and names[1] in needs_suite:
                 continue  # 「春天」刪掉了
-            with self.subTest(names=names):
-                self.setUp()
+            with self.subTest(names=names), self.copied_from(start):
                 core = self.open()
-                piece, empty = self.started_with_everything(core)
-                before = self.stored(self.catalog)
                 with core.one_step():
                     for name in names:
                         CHANGES[name](core, piece, empty, self.folder)

@@ -321,23 +321,35 @@ class TestEveryOperation(unittest.TestCase):
     """每一種操作"""
 
     def check(self, part: int) -> None:
-        """第 part 份（共四份）的操作"""
-        for number, operation in list(enumerate(OPERATIONS))[part::4]:
+        """第 part 份（共八份，讓不同的行程跑）的操作"""
+        for number, operation in list(enumerate(OPERATIONS))[part::8]:
             for plan in some_plans(number, operation):
                 with self.subTest("、".join(map(str, plan))):
                     self.assertEqual(played(plan), "")
 
-    def test_first_quarter(self):
+    def test_first_eighth(self):
         self.check(0)
 
-    def test_second_quarter(self):
+    def test_second_eighth(self):
         self.check(1)
 
-    def test_third_quarter(self):
+    def test_third_eighth(self):
         self.check(2)
 
-    def test_last_quarter(self):
+    def test_fourth_eighth(self):
         self.check(3)
+
+    def test_fifth_eighth(self):
+        self.check(4)
+
+    def test_sixth_eighth(self):
+        self.check(5)
+
+    def test_seventh_eighth(self):
+        self.check(6)
+
+    def test_last_eighth(self):
+        self.check(7)
 
 
 class TestGuard(GoogleCoreTestCase):
