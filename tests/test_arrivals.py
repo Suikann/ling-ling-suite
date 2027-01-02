@@ -603,6 +603,33 @@ class TestEverythingElse(NamesakesTestCase):
         self.assertNotIn(concert, self.rows_of(SHEET_CONCERTS))
         self.assertNotIn(loan, self.rows_of(SHEET_LOANS))
 
+    def test_loans_follow_the_edition_that_was_chosen(self):
+        """同名的那一首：借出過的與不可外借都到選的那個版本，兩邊記的都在，不會記兩次；沒有同名的，刪掉過的那一筆也拿得回來"""
+        mine = self.add_mine()
+        edition = self.core.view.piece(mine).edition_id
+        self.core.lend(mine, edition, "甲團", "2025-09-03", "2 份")
+        self.core.set_not_for_loan(mine, edition, True)
+        other_id = self.import_files("將進酒", "01-將進酒-梆笛.pdf")
+        other = self.core.view.piece(other_id)
+        self.core.lend(other.id, other.edition_id, "丙團", "2025-09-05")
+        self.core.remove_loan(self.core.lend(other.id, other.edition_id, "記錯的", "2025-09-04"))
+        self.use_released()
+        self.core.lend("b0000002", "e0000003", "乙團", "2026-01-01")
+        self.settle(Choice(way=Way.REPLACE, edition_id="e0000003"))
+
+        def lent(edition_id: str) -> list:
+            """一個版本借給過誰"""
+            return [each.borrower for each in self.core.view.loans.of(edition_id)]
+        for _time in range(2):
+            self.assertEqual((lent("e0000003"), lent(other.edition_id)), (["乙團", "甲團"], ["丙團"]))
+            self.assertEqual(len(self.rows_of(SHEET_LOANS)), 3)
+            self.assertTrue(self.theirs().not_for_loan)
+            self.reopen()
+        entry = next(each for each in self.core.thrown if each.loan_id)
+        self.assertEqual((entry.name, entry.title), ("記錯的", "將進酒"))
+        self.core.take_back(entry.mark)
+        self.assertEqual(lent(other.edition_id), ["丙團", "記錯的"])
+
     def test_the_program_keeps_its_order_whichever_is_answered_first(self):
         titles = ("將進酒", "望春風", "花好月圓", "夜來香")
         pieces = [self.import_files(title, f"01-{title}-梆笛.pdf") for title in titles]

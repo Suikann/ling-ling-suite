@@ -19,8 +19,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_arrivals import Source
 from core.catalog_constants import (
-    CORE_SHEETS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
-    SHEET_PUBLISH_LOG,
+    CORE_SHEETS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_LOANS, SHEET_PARTS, SHEET_PERFORMANCES,
+    SHEET_PIECES, SHEET_PUBLISH_LOG,
 )
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_namesakes import Answer, Choice, Way
@@ -125,6 +125,12 @@ class Round(ArrivalsTestCase):
         for _time in range(self.chance.randint(0, 4)):
             self.add_voice(self.core)
             self.write_instrument(self.core)
+        for piece_id in pieces:
+            edition_id = self.core.view.piece(piece_id).edition_id
+            if self.chance.random() < 0.4:
+                self.core.lend(piece_id, edition_id, f"借{piece_id}", "2025-09-03", "1 份")
+            if self.chance.random() < 0.2:
+                self.core.set_not_for_loan(piece_id, edition_id, True)
 
     def publish(self, performance: str, piece_id: str) -> None:
         """一首發過了，只記在這台電腦"""
@@ -420,6 +426,16 @@ class Round(ArrivalsTestCase):
             self.check("都做完了")
         self.assertEqual(set(places), set(self.source.units), "還有沒放的")
         self.check_published()
+        self.check_lent()
+
+    def check_lent(self) -> None:
+        """沒登入時借出過的：剛好在一個譜庫裡、一筆，說得出是哪一首"""
+        for loan_id, loan in self.source.state.rows[SHEET_LOANS].items():
+            homes = [rows for found in self.choices if loan_id in (rows := self.state_in(found.spreadsheet_id).rows)[SHEET_LOANS]]
+            self.assertEqual(len(homes), 1, f"{loan['borrower']} 在 {len(homes)} 個譜庫裡")
+            lent = [row for row in homes[0][SHEET_LOANS].values() if row["borrower"] == loan["borrower"]]
+            self.assertEqual(len(lent), 1, f"{loan['borrower']} 記了 {len(lent)} 次")
+            self.assertTrue(lent[0]["edition_id"] in homes[0][SHEET_EDITIONS] or lent[0]["piece_title"])
 
     def check_published(self) -> None:
         """沒登入時發過的：它在哪個譜庫，那裡的發譜紀錄就剛好一份，曲目單上那一列還說得出它在華夏上，聲部都是那一首現在的
@@ -447,7 +463,7 @@ class Round(ArrivalsTestCase):
         if self.core.elsewhere.to_choose:
             return  # 兩台改到同一格、還沒選的：有別的測試看
         sheets = self.google.spreadsheets[spreadsheet_id]
-        for sheet in (SHEET_PIECES, SHEET_CONCERTS, SHEET_PERFORMANCES, SHEET_INSTRUMENTS):
+        for sheet in (SHEET_PIECES, SHEET_CONCERTS, SHEET_PERFORMANCES, SHEET_INSTRUMENTS, SHEET_LOANS):
             there: Mapping[str, tuple] = core_records(sheets.rows(sheet), sheet)
             self.assertEqual({row_id: dict(row) for row_id, row in state.rows[sheet].items()}, {
                 row_id: record for row_id, (_number, record) in there.items()
