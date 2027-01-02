@@ -1794,6 +1794,127 @@ class TestBothPutAScore(ElsewhereTestCase):
                 self.assertEqual([self.google.drive.file(row["drive_file_id"]).md5 for row in scores], [kept])
                 self.assert_trash_is_right()
 
+    def scores_on_google(self, edition_id: str) -> list:
+        """試算表上這個版本的每一列總譜，登記的檔在 Drive 上的內容"""
+        rows = [row for row in self.rows_of(SHEET_PARTS) if row["is_score"] and row["edition_id"] == edition_id]
+        return [self.google.drive.file(row["drive_file_id"]).md5 for row in rows]
+
+    def without_score(self):
+        """還沒有總譜的一首"""
+        return next(each for each in map(self.here.view.piece, [entry.id for entry in self.here.view.pieces]) if not each.score.part_id)
+
+    def put(self, core, piece, name: str) -> str:
+        """放上總譜，或換掉看得到的那一份，回傳內容"""
+        path = os.path.join(self.outside, f"{name}.pdf")
+        core.put_score(
+            piece.id, "", core.view.piece(piece.id).score.part_id, path if os.path.exists(path) else numbered_pdf(path, name),
+        )
+        return core.view.piece(piece.id).score.md5
+
+    def all_settled(self, piece, kept: str, *cores) -> None:
+        """每一台都看完、送完：只有一列總譜，每一台看到的都是它，Drive 也對"""
+        for core in (*cores, *cores, *cores):
+            self.look(core)
+            self.jobs.advance(120)
+        self.assertEqual(self.scores_on_google(piece.edition_id), [kept])
+        for core in cores:
+            self.assertEqual((core.view.piece(piece.id).score.md5, core.status.kind), (kept, StatusKind.COMPLETE))
+            self.assert_same_as_google(core)
+        self.assert_trash_is_right()
+
+    def found_in_list(self, core) -> set:
+        """「刪掉和換掉的」列得出來的內容"""
+        return {score.md5 for entry in core.thrown for score in entry.scores}
+
+    def test_redoing_after_another_computer_put_one_leaves_theirs(self):
+        """放上總譜又復原，別台放了一份，這時重做：別台放的不動，這台的那一份在「以前的譜」，換得回來"""
+        there, piece = self.started("那台"), self.without_score()
+        mine = self.put(self.here, piece, "這台的")
+        self.jobs.advance(60)
+        self.here.undo()
+        self.jobs.advance(60)
+        self.look(there)
+        theirs = self.put(there, piece, "那台的")
+        self.jobs.advance(60)
+        self.look()
+        done = self.here.redo()
+        self.assertEqual((done.skipped, done.is_changed), (1, False))
+        self.all_settled(piece, theirs, self.here, there)
+        entry, = self.here.old_scores(self.here.view.piece(piece.id).score.part_id)
+        self.here.take_back(entry.mark)
+        self.all_settled(piece, mine, self.here, there)
+        self.assertIn(theirs, self.found_in_list(self.here))
+
+    def test_one_put_again_while_another_computer_replaced_the_first(self):
+        """放錯總譜、復原、放對的，別台同時換了錯的那一份：是同一份，兩邊的內容放在一起選；沒有選的還找得到"""
+        for keeps, answers_at_once in itertools.product((True, False), (True, False)):
+            with self.subTest(keeps=keeps, answers_at_once=answers_at_once):
+                self.doCleanups()
+                self.setUp()
+                there, piece = self.started("那台"), self.without_score()
+                self.put(self.here, piece, "放錯的")
+                self.jobs.advance(60)
+                self.look(there)
+                self.here.undo()
+                if answers_at_once:  # 先知道別台換過，還沒選就放對的，放好馬上選
+                    theirs = self.put(there, piece, "那台的")
+                    self.jobs.advance(60)
+                    self.look()
+                    mine = self.put(self.here, piece, "放對的")
+                else:
+                    mine = self.put(self.here, piece, "放對的")
+                    theirs = self.put(there, piece, "那台的")
+                    self.look(there)
+                    self.look()
+                item, = self.here.elsewhere.to_choose
+                self.here.choose(item, 0 if keeps else 1)
+                self.jobs.advance(60)
+                for item in self.here.elsewhere.to_choose:  # 選了「刪掉」之後，跟放對的那一份還是同一處
+                    self.here.choose(item, 0 if keeps else 1)
+                self.all_settled(piece, mine if keeps else theirs, self.here, there)
+                if not keeps:
+                    self.assertIn(mine, self.found_in_list(self.here))
+
+    def test_taking_back_a_deleted_one_replaces_the_one_put_since(self):
+        piece = self.without_score()
+        first = self.put(self.here, piece, "第一份")
+        self.jobs.advance(60)
+        self.here.remove_voice(self.here.view.piece(piece.id).score.part_id)
+        self.jobs.advance(60)
+        second = self.put(self.here, piece, "第二份")
+        self.jobs.advance(60)
+        self.here.take_back(next(entry.mark for entry in self.here.thrown if entry.scores[0].md5 == first))
+        self.all_settled(piece, first, self.here)
+        self.assertEqual(self.found_in_list(self.here), {second})
+        self.here.undo()
+        self.all_settled(piece, second, self.here)
+        self.assertEqual(self.found_in_list(self.here), {first})
+
+    def test_both_written_before_either_was_read_leaves_one(self):
+        """這台在唯一的樂章放總譜，那台還沒讀到就把樂章改回整首、放上整首的總譜，這台也改回整首：只留一列，另一份找得到"""
+        piece_id = self.import_into(self.here, self.folder("春江花月夜", "梆笛.pdf", "高胡.pdf"))
+        piece = self.here.view.piece(piece_id)
+        self.here.set_info(piece_id, "", piece.edition_id, InfoField.MOVEMENT, "甲段")
+        self.jobs.advance(60)
+        there, movement_id = self.started("那台"), self.here.view.piece(piece_id).places[0].id
+        self.here.put_score(piece_id, movement_id, "", numbered_pdf(os.path.join(self.outside, "樂章的.pdf"), "樂章的"))
+        of_movement = self.here.view.piece(piece_id, movement_id).score.md5
+        self.jobs.advance(60)
+        there.set_info(piece_id, movement_id, piece.edition_id, InfoField.MOVEMENT, "")
+        whole = self.put(there, piece, "整首的")
+        self.look(there)
+        self.here.set_info(piece_id, movement_id, piece.edition_id, InfoField.MOVEMENT, "")
+        for core in (self.here, there, self.here):
+            self.look(core)
+            for item in core.elsewhere.to_choose:
+                core.choose(item, 0)
+                self.jobs.advance(60)
+        kept, = self.scores_on_google(piece.edition_id)
+        left = ({of_movement, whole} - {kept}).pop()
+        self.all_settled(piece, kept, self.here, there)
+        for core in (self.here, there):
+            self.assertIn(left, self.found_in_list(core))
+
     def test_what_this_computer_did_to_it_can_still_be_undone_and_taken_back(self):
         """換過一次、還沒讀到那台的：換掉的那一份拿得回來，復原也還是動這一份"""
         there = self.started("那台")

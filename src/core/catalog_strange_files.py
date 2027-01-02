@@ -25,6 +25,7 @@ from core.catalog_models import DriveFile
 from core.catalog_owners import owners_of
 from core.catalog_rows import Row, Rows
 from core.catalog_scores import FILE_OWNER, KNOWN_FILE
+from core.catalog_shared_scores import other_score
 from core.catalog_state import CatalogState
 from core.catalog_trees import with_a_place
 
@@ -80,9 +81,15 @@ def is_strange(state: CatalogState, file: DriveFile) -> bool:
 
 
 def _place_of(state: CatalogState, part_id: str) -> Tuple[Dict[Place, Row], Tuple[str, ...]]:
-    """問一份分譜的時候是哪幾列、哪幾欄：還在的是它的譜；這台電腦已經沒有它的，連同跟它一起刪掉的整個算，欄是空的。找不到時沒有列"""
+    """問一份分譜的時候是哪幾列、哪幾欄：還在的是它的譜；這台電腦已經沒有它的，連同跟它一起刪掉的整個算，欄是空的。找不到時沒有列。
+    總譜刪掉之後又放了一份的，是現在的那一列：一處只有一份總譜"""
     parts = state.rows[SHEET_PARTS]
-    return ({(SHEET_PARTS, part_id): parts[part_id]}, REGISTER) if part_id in parts else (_gone_with(state, part_id), ())
+    if part_id not in parts:
+        gone = _gone_with(state, part_id)
+        part_id = other_score(state.rows, gone[(SHEET_PARTS, part_id)]) if gone else ""
+        if not part_id:
+            return gone, ()
+    return {(SHEET_PARTS, part_id): parts[part_id]}, REGISTER
 
 
 def _is_asking(state: CatalogState, places: Collection[Place], keys: Sequence[str]) -> bool:
@@ -127,8 +134,9 @@ def with_question(state: CatalogState, file: DriveFile, part_id: str = "") -> Op
     if not rows or _is_asking(state, rows, keys):
         return None
     first, *along = rows
-    part = rows[(SHEET_PARTS, part_id)]
-    rows[(SHEET_PARTS, part_id)] = {  # 人在 Drive 上換的，不知道是誰、什麼時候
+    place = first if keys else (SHEET_PARTS, part_id)
+    part = rows[place]
+    rows[place] = {  # 人在 Drive 上換的，不知道是誰、什麼時候
         **part, **dict.fromkeys(STAMPS, ""), "drive_file_id": file.id, "md5": file.md5,
         "file_name": part["file_name"] if part["drive_file_id"] == file.id else name,
     }

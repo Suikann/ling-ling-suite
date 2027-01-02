@@ -41,7 +41,7 @@ from typing import (
 
 from core.catalog_answers import again_open, answered, check_can_recall, rejoined, with_reopened, without_answered
 from core.catalog_arrivals import Plan, Source, again, placed_by, taken_back, without_brought
-from core.catalog_conflicts import Conflict, still_open
+from core.catalog_conflicts import Conflict, still_open, undecided_rows
 from core.catalog_constants import (
     CHANGED_ON_SHEET, CORE_SHEETS, SHEET_EDITIONS, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS,
 )
@@ -70,7 +70,7 @@ from core.catalog_scores import (
     with_contents,
 )
 from core.catalog_rows import Row, Rows
-from core.catalog_shared_scores import renumbered, shared_scores
+from core.catalog_shared_scores import OneScore, renumbered, shared_scores, with_left_scores, with_one_score
 from core.catalog_state import CatalogState, rows_of, with_discarded
 from core.catalog_status import CatalogStatus, StatusKind, Why
 from core.catalog_steps import STEPS_KEPT, Answer, Area, Spot, Step
@@ -556,11 +556,11 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         self._check_writable()
         spot = Spot(Area.ELSEWHERE)
         with self._lock:
-            rows, skipped = self._reverted(Step(spot, item.changes))
+            (rows, skipped), one = self._reverted(Step(spot, item.changes))
             step = step_between(self._state.rows, rows, spot)
             if step.is_empty:
                 return Travelled(spot, skipped, is_changed=False)
-            self._keep_step(replace(self._state, rows=rows), step)
+            self._keep_step(self._with_left_scores(replace(self._state, rows=rows), one), step)
         self._tell()
         self._tell_status()
         return Travelled(spot, skipped)
@@ -989,6 +989,12 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         Raises:
             OSError: 寫不進這台電腦，維持原本的樣子
         """
+        one = with_one_score(self._state.rows, state.rows, self._base_rows if base is None else base, prefers_new=True)
+        if one.names:
+            state, step = replace(state, rows=one.rows), replace(
+                step_between(self._state.rows, one.rows, replace(step.spot, part_id=one.names.get(step.spot.part_id, step.spot.part_id))),
+                answers=step.answers, brought=step.brought,
+            )
         steps, undone, mark = self._state.steps, (), self._together.mark
         self._check_turned(state.rows, is_next=not mark)
         unfinished = self._unfinished_steps.get(mark)
@@ -1004,14 +1010,21 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             both = with_places(joined(steps[place], step), start, state.rows)
             undone = cleared if both.is_empty else ()
             steps = (*steps[:place], *(() if both.is_empty else (both,)), *steps[place + 1:])
-        self._keep_changed(replace(self._with_thrown(state, step), steps=steps, undone=undone), base)
+        state = self._with_left_scores(self._with_thrown(state, step), one)
+        self._keep_changed(replace(state, steps=steps, undone=undone), base)
         if unfinished:
             unfinished.undone, unfinished.turns, unfinished.start = cleared, self._turns, start
 
-    def _reverted(self, step: Step) -> Reverted:
-        """現在的內容把一步改回去之後；_lock 拿著時呼叫"""
+    def _reverted(self, step: Step) -> Tuple[Reverted, OneScore]:
+        """現在的內容把一步改回去之後，與那裡已經有另一份總譜、沒有放回去的：別台後來放的不換掉，算沒有動；_lock 拿著時呼叫"""
         found = reverted(step, self._state.rows)
-        return found._replace(rows=with_gone_titles(found.rows, rows_thrown(self._state.thrown), self._state.locale))
+        rows = with_gone_titles(found.rows, rows_thrown(self._state.thrown), self._state.locale)
+        one = with_one_score(self._state.rows, rows, self._base_rows, prefers_new=False)
+        return Reverted(one.rows, found.skipped + len(one.names)), one
+
+    def _with_left_scores(self, state: CatalogState, one: OneScore) -> CatalogState:
+        """一處只留一列總譜，沒有留下的記成換掉的"""
+        return replace(state, thrown=with_left_scores(state.thrown, one.names, one.left, self._now(), _random_id))
 
     @_after_turning
     def _travel(self, is_undo: bool) -> Optional[Travelled]:
@@ -1019,11 +1032,11 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         self._check_writable()
         with self._lock:
             steps, others = (self._state.steps, self._state.undone) if is_undo else (self._state.undone, self._state.steps)
-            rows, conflicts, done = self._state.rows, self._state.conflicts, None
+            rows, conflicts, done, one = self._state.rows, self._state.conflicts, None, OneScore(self._state.rows)
             passed: List[Step] = []
             while steps and done is None and steps[-1].mark not in self._unfinished_steps:
                 steps, step = steps[:-1], steps[-1]
-                rows, skipped = self._reverted(step)
+                (rows, skipped), one = self._reverted(step)
                 answers = again_open(step.answers, rows) if is_undo else step.answers
                 moved = [(change.sheet, change.row_id) for change in step.changes if change.moved]
                 back = replace(step_between(self._state.rows, rows, step.spot, moved), answers=answers, brought=step.brought)
@@ -1042,7 +1055,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             gone = step_between(self._state.rows, rows, Spot())
             self._check_turned(rows, is_next=True)  # 復原到更早的一步了：剛剛拿掉的那幾下不能再重做，先後才不會亂
             state = self._with_thrown(state, gone, once_thrown(state.thrown, steps) if is_undo else None)
-            self._keep_changed(state)
+            self._keep_changed(self._with_left_scores(state, one))
         self._tell()
         self._tell_status()
         return done
@@ -1357,6 +1370,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         names = shared_scores(base, self._state.rows, remote)
         if names:
             state = renumbered(self._state, names)
+            state = self._with_left_scores(state, OneScore(state.rows, {row_id: row_id for row_id in names.values()}))
             self._put_in_place(state, CatalogView(state, self._view))
         state = self._state
         return reconciled(
@@ -1592,7 +1606,20 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         state = replace(state, twins=with_new_twins(state.twins, self._state.rows, self._base_rows, state.rows))
         changed = self._keep_read(with_others_change(self._state, state, self._base_rows), base)
         self._join_plain_twins()
+        self._join_scores()
         return changed
+
+    def _join_scores(self) -> None:
+        """合好之後一處有兩列總譜的（兩台都寫好了才讀到對方的）只留一列；_lock 拿著時呼叫。不算人做的一步，留不留還沒選好的先不動
+
+        Raises:
+            OSError: 寫不進這台電腦，維持原本的樣子
+        """
+        state = self._state
+        one = with_one_score(state.rows, state.rows, self._base_rows, prefers_new=False)
+        if one.names and undecided_rows(state.conflicts, SHEET_PARTS, "").isdisjoint((*one.names, *one.names.values())):
+            gone = step_between(state.rows, one.rows, Spot())
+            self._keep_changed(self._with_left_scores(self._with_thrown(replace(state, rows=one.rows), gone), one))
 
     # --- 發譜 ---
 

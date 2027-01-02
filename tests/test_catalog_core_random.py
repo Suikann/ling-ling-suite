@@ -23,6 +23,7 @@ import random
 import sys
 import traceback
 import unittest
+from collections import Counter
 from dataclasses import replace
 from types import MappingProxyType
 from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
@@ -1895,7 +1896,9 @@ class Round(GoogleCoreTestCase):
         self.assertEqual(left, [], "樂章已經不在了的空資料夾留著")
 
     def check_nothing_is_loose(self, rows: Rows, where: str) -> None:
-        """每個版本都有曲目，每份分譜都有版本，在的樂章也都還在（還沒選好留不留的不算）"""
+        """每個版本都有曲目，每份分譜都有版本，在的樂章也都還在（還沒選好留不留的不算）；一處只有一列總譜，多的那一列看不到"""
+        spots = [(row["edition_id"], row["movement_id"]) for row in rows[SHEET_PARTS].values() if is_true(row["is_score"])]
+        self.assertEqual([spot for spot, count in Counter(spots).items() if count > 1], [], f"{where}：同一處有兩列總譜")
         asked = {row_id for each in self.computers for row_id in undecided_rows(self.kept(each.core).conflicts, SHEET_MOVEMENTS, "")}
         for row_id, row in rows[SHEET_PARTS].items():
             self.assertIn(row["movement_id"], {"", *asked, *rows[SHEET_MOVEMENTS]}, f"{where}：分譜 {row_id} 的樂章不在了")

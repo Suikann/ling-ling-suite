@@ -172,15 +172,19 @@ class TestTakingTheCut(CutCase):
         self.assertEqual(self.pages(core, piece.id)["梆笛"], "4 5 6 7 8")
 
     def test_only_the_score_that_is_shown_is_touched_when_there_are_two(self):
-        """以前的版本兩台各放一份總譜時會有兩列，看得到的是前面那一列：切它、不留總譜時，拿掉的是它，不是看不到的那一列"""
+        """以前的版本兩台各放一份總譜時會有兩列，看得到的是前面那一列：切它、不留總譜時，拿掉的是它，不是看不到的那一列。原本看不到的這時看得到了"""
         core = self.open()
         piece = self.with_combined(core)
-        core._change(lambda edits: edits.add(SHEET_PARTS, {"edition_id": piece.edition_id, "is_score": "TRUE", "md5": piece.combined[0].md5}))
-        first, second = [row_id for row_id, row in core._state.rows[SHEET_PARTS].items() if row["is_score"]]
-        self.assertEqual(core.view.piece(piece.id).score.part_id, first)
-        core.take_cut(self.cut(core, first, pages=2, p1=piece.voices[2].part_id))
-        rows = core._state.rows[SHEET_PARTS]
-        self.assertEqual([rows[row_id]["md5"] for row_id in (first, second)], ["", piece.combined[0].md5])
+        rows = core._state.rows
+        first, = (row for row in rows[SHEET_PARTS].values() if row["is_score"])
+        second = {**first, "id": "0123456789abcdef", "md5": piece.combined[0].md5}
+        core._state = replace(core._state, rows={**rows, SHEET_PARTS: {**rows[SHEET_PARTS], second["id"]: second}})
+        self.assertEqual(core.view.piece(piece.id).score.part_id, first["id"])
+        core.take_cut(self.cut(core, first["id"], pages=2, p1=piece.voices[2].part_id))
+        self.assertEqual([row["md5"] for row in core._state.rows[SHEET_PARTS].values() if row["is_score"]], [second["md5"]])
+        self.assertEqual(core.view.piece(piece.id).score.md5, second["md5"])
+        core.undo()
+        self.assertEqual(core.view.piece(piece.id).score.md5, first["md5"])
 
     def test_a_voice_added_while_cutting_is_on_the_sheet_only_after_taking_it(self):
         core = self.open()
