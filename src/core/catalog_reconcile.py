@@ -16,7 +16,7 @@ from typing import Collection, Dict, Mapping, Optional, Sequence, Tuple
 
 from core.catalog_conflicts import Conflict, as_first_seen, asked_again
 from core.catalog_constants import (
-    CHANGED_ON_SHEET, FILLED_COLUMNS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_PARTS, SHEET_PIECES, STAMPS,
+    CHANGED_ON_SHEET, FILLED_COLUMNS, SHEET_COMPOSERS, SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
 from core.catalog_display import composer_named
 from core.catalog_gone_titles import with_gone_titles
@@ -73,6 +73,7 @@ def reconciled(
         return Reconciled(Merged(rows, base, (*wiped, *kept)), rows, base, remote, is_held=True)
     base = with_put_back(base, rows, remote, tabs, conflicts)
     base = with_older_seen(base, rows, remote, replaced)
+    base = with_left_movements(base, rows, remote)
     base, remote = without_loose(base, rows, remote, device)
     rows = with_shared_composers(base, rows, remote)
     both = _with_used_composers(merged(base, rows, remote, loose_rows(remote, rows)), base, rows, remote)
@@ -115,6 +116,39 @@ def with_older_seen(base: Rows, local: Rows, remote: Rows, replaced: Mapping[str
     if not parts and not editions:
         return base
     return {**base, SHEET_PARTS: {**base[SHEET_PARTS], **parts}, SHEET_EDITIONS: {**base[SHEET_EDITIONS], **editions}}
+
+
+def with_left_movements(base: Rows, local: Rows, remote: Rows) -> Rows:
+    """刪掉又放回來的一首，一邊把唯一的樂章改回了整首：上次同步時的樣子裡少了那個樂章，補上才比得出來
+
+    - 那邊放回來的是整首，這台電腦放回來的還有樂章：當成那邊刪掉的，留不留由人選。兩邊都剛放回來時空白的欄當成沒有填，分譜的樂章空白
+      卻是整首的意思，不問的話整首會無聲變回樂章
+    - 這台電腦改回了整首、還沒選刪掉的那一首要不要留，那邊就放回來了：樂章是這台拿掉的，照樣拿掉。當成那邊新加的話，會多一個空的樂章
+
+    Args:
+        base: 上次同步時的樣子
+        local: 這台電腦的
+        remote: Google 上現在的
+
+    Returns:
+        接下來比對用的 base；沒有這種時就是 base
+    """
+    known, here, there = (side[SHEET_PARTS] for side in (base, local, remote))
+    left = {
+        row["movement_id"]: local for row_id, row in here.items()
+        if row["movement_id"] and row_id not in known and row_id in there and not there[row_id]["movement_id"]
+    }
+    left.update({
+        row["movement_id"]: remote for row_id, row in there.items()
+        if row["movement_id"] and row_id in known and known[row_id]["movement_id"] == row["movement_id"]
+        and row_id in here and not here[row_id]["movement_id"]
+    })
+    sheets = [side[SHEET_MOVEMENTS] for side in (base, local, remote)]
+    found = {
+        movement_id: side[SHEET_MOVEMENTS][movement_id] for movement_id, side in left.items()
+        if [movement_id in movements for movements in sheets] == [False, side is local, side is remote]
+    }
+    return {**base, SHEET_MOVEMENTS: {**base[SHEET_MOVEMENTS], **found}} if found else base
 
 
 def without_loose(base: Rows, local: Rows, remote: Rows, device: str = "") -> Tuple[Rows, Rows]:

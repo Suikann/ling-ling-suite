@@ -1763,6 +1763,62 @@ class TestPutBackAtOnce(ElsewhereTestCase):
                 self.assertEqual((self.google.drive.file(file_id).md5, self.row_of(SHEET_PARTS, id=part.part_id)["md5"]), (mine, mine))
 
 
+class TestPutBackAsAWhole(ElsewhereTestCase):
+    """那台刪掉整首又復原，這台在那之間把唯一的樂章改回了整首"""
+
+    def setUp(self):
+        super().setUp()
+        self.piece = self.import_into(self.here, self.folder("春江花月夜", "梆笛.pdf", "高胡.pdf"))
+        self.edition = self.here.view.piece(self.piece).edition_id
+        self.here.set_info(self.piece, "", self.edition, InfoField.MOVEMENT, "甲段")
+        self.jobs.advance(60)
+        self.there = self.started("那台")
+        movement = self.here.view.piece(self.piece).places[0].id
+        self.there.remove_piece(self.piece)
+        self.jobs.advance(60)
+        self.here.set_info(self.piece, movement, self.edition, InfoField.MOVEMENT, "")
+        self.look()
+
+    def assert_it_is(self, movements: list) -> None:
+        """每一台、試算表都是這樣，Drive 上也沒有留下空的子資料夾"""
+        for core in (self.there, self.here, self.there):
+            self.look(core)
+            self.jobs.advance(120)
+        for core in (self.here, self.there):
+            self.assertEqual(core.status.kind, StatusKind.COMPLETE)
+            self.assertEqual([place.name for place in core.view.piece(self.piece).places], movements)
+            self.assertEqual([voice.name for voice in core.view.piece(self.piece).voices], ["梆笛", "高胡"])
+            self.assert_same_as_google(core)
+        self.assert_trash_is_right()
+        folders = [self.drive_path(each.id) for each in self.google.drive.everything() if not each.md5 and not each.trashed]
+        self.assertEqual(sorted(each for each in folders if "春江" in each), ["樂譜/春江花月夜", *(f"樂譜/春江花月夜/{name}" for name in movements)])
+
+    def test_undoing_after_it_was_kept_asks_about_the_movement(self):
+        """這台選了留著，那台才復原：整首還是一個樂章，問過才換，不無聲變回樂章"""
+        for use_theirs in (True, False):
+            with self.subTest(use_theirs=use_theirs):
+                self.doCleanups()
+                self.setUp()
+                asked, = self.here.elsewhere.to_choose
+                self.here.choose(asked, 0)
+                self.jobs.advance(60)
+                self.there.undo()
+                self.look(self.there)
+                asked, = self.there.elsewhere.to_choose
+                self.assertEqual(said(asked.what), "甲段")
+                self.there.choose(asked, 1 if use_theirs else 0)
+                self.jobs.advance(60)
+                self.assert_it_is([] if use_theirs else ["甲段"])
+
+    def test_undoing_while_it_was_still_asked_leaves_no_empty_movement(self):
+        """這台還沒選，那台就復原了：改回整首的照樣改，不多一個空的樂章與空的資料夾"""
+        self.there.undo()
+        self.jobs.advance(60)
+        self.look()
+        self.assertEqual(self.here.elsewhere.to_choose, ())
+        self.assert_it_is([])
+
+
 class TestBothPutAScore(ElsewhereTestCase):
     """還沒有總譜的一首，兩台都離線放上總譜：是同一處，算兩邊改到同一份"""
 
