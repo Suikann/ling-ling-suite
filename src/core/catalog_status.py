@@ -30,6 +30,7 @@ class StatusKind(Enum):
     DOWNLOADING = "downloading"  # 正在把譜抄到這台電腦
     INCOMPLETE = "incomplete"    # 有幾份沒傳上去或沒抄下來，其他的都好了
     NOT_UPDATED = "not_updated"  # 譜都在，Google 上的譜庫目錄有地方寫不進去或停了
+    NOT_PLACED = "not_placed"    # 其他的都好了，沒登入時整理的有沒放進來的：檔讀不到、寫不進這台電腦
     UNDECIDED = "undecided"      # 其他的都好了，剩下別處改的、同名的要人選
     COMPLETE = "complete"        # 改的都在 Google 上，每一份譜也都在這台電腦
 

@@ -70,6 +70,10 @@ class Unreadable(FailingWrites):
         super().__init__()
         self._path = path
 
+    def heal(self) -> None:
+        """又讀得到了"""
+        self._path = ""
+
     def _check(self, source) -> None:
         """要讀的是那一份時拋出 OSError"""
         if source == self._path:

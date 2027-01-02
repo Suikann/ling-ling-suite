@@ -14,7 +14,7 @@ from core.catalog_status import CatalogStatus, LackingScore, StatusKind, Why
 from core.locale import Phrase, phrase
 from services.catalogs import Catalogs
 from ui.app import look
-from ui.app.arrival_desk import arrival_words
+from ui.app.arrival_desk import arrival_words, failure_words
 from ui.app.parts import PushButton, RailButton, ShortText, Text, Words, clear, column, panel, row
 
 # 狀態 → 圖示、寫什麼、要不要緊
@@ -30,6 +30,7 @@ _FACES: Dict[StatusKind, Tuple[str, Phrase, bool]] = {
     StatusKind.DOWNLOADING: ("cloud_down", phrase("status.downloading"), False),
     StatusKind.INCOMPLETE: ("cloud_off", phrase("status.incomplete"), True),
     StatusKind.NOT_UPDATED: ("cloud_off", phrase("status.not_updated"), True),
+    StatusKind.NOT_PLACED: ("cloud_ok", phrase("status.not_placed"), True),
     StatusKind.UNDECIDED: ("cloud_ok", phrase("status.undecided"), True),
     StatusKind.COMPLETE: ("cloud_ok", phrase("status.complete"), False),
 }
@@ -69,7 +70,7 @@ _UNSENT = {
     StatusKind.OFFLINE: "status.offline.unsent",
 }
 # 還有沒傳的時候，這幾種在底下另外寫一行；整張工作表不見了、等人選的時候也不送
-_UNSENT_NOTED = (StatusKind.FULL, StatusKind.UNREADABLE, StatusKind.NOT_UPDATED, StatusKind.UNDECIDED)
+_UNSENT_NOTED = (StatusKind.FULL, StatusKind.UNREADABLE, StatusKind.NOT_UPDATED, StatusKind.NOT_PLACED, StatusKind.UNDECIDED)
 # 沒傳上去、沒抄下來的最多列幾份，其他的寫還有幾份
 _LISTED = 5
 
@@ -103,6 +104,7 @@ def about(status: CatalogStatus, on_google: bool = True) -> Phrase:
         StatusKind.READING: phrase("status.reading.about"),
         StatusKind.UPLOADING: phrase("status.uploading.about", count=status.unsent),
         StatusKind.DOWNLOADING: phrase("status.downloading.about", count=status.remaining),
+        StatusKind.NOT_PLACED: phrase("status.not_placed.about"),
         StatusKind.UNDECIDED: phrase("status.choose_count", count=status.to_choose) if status.to_choose else phrase(
             "status.arriving", count=status.arriving),
         StatusKind.NOT_UPDATED: phrase("status.not_updated.about"), StatusKind.COMPLETE: phrase("status.complete.about"),
@@ -189,7 +191,7 @@ class StatusPanel(QWidget):
             send_again: 沒傳上去的再傳一次
             see_elsewhere: 到「別處改的」
             see_twins: 選兩首同名的是哪一種
-            bring: 沒登入時整理的、拿回去過的再放進來
+            bring: 沒登入時整理的，拿回去過的、沒放成的再放進來
         """
         super().__init__(window, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)  # 圓角外面透明，底色由裡面那一塊畫
@@ -239,7 +241,9 @@ class StatusPanel(QWidget):
             notes.insert(0, phrase("distribute.status.about", name=run.name, done=len(run.done), total=len(run.ids)))
         if twins:
             notes.append(phrase("twin.count", count=twins))
-        waiting = self._catalogs.core.arrivals.waiting
+        arrivals = self._catalogs.core.arrivals
+        waiting, failures = arrivals.waiting, failure_words(arrivals)
+        notes += failures
         if any(waiting):
             notes.append(arrival_words("arrivals.waiting", waiting))
         for note in notes:
@@ -258,8 +262,9 @@ class StatusPanel(QWidget):
         self._see.set_words(phrase("elsewhere.go_choose" if status.to_choose else "elsewhere.see"))
         self._see.setVisible(has_elsewhere)
         self._twins.setVisible(twins > 0)
-        self._arrivals.setVisible(any(waiting))
-        self._acts.setVisible(words != "" or has_elsewhere or twins > 0 or any(waiting))
+        self._arrivals.set_words(phrase("arrivals.bring" if any(waiting) else "status.retry"))
+        self._arrivals.setVisible(any(waiting) or bool(failures))
+        self._acts.setVisible(words != "" or has_elsewhere or twins > 0 or any(waiting) or bool(failures))
         if self.isVisible():
             self._place()
 

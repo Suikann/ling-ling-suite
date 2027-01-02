@@ -26,6 +26,7 @@ from tests.catalog_core_case import read_as_one, score_folder
 from tests.failing_writes import FailingWrites, SlowCopies
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.synthetic_pdfs import numbered_pdf
+from tests.test_arrivals import Unreadable
 from tests.test_cut_window import CutWindowCase
 from tests.test_google_window import GoogleWindowTestCase
 from ui.app.window import AppWindow, Place
@@ -273,9 +274,39 @@ class TestArriving(ArrivingWindowTestCase):
         with mock.patch.object(FileService, "copy_counting_md5", side_effect=OSError(28, "No space left on device")):
             self.finish_jobs()
         self.assertTrue(self.is_there(window, "這台電腦上的還沒放進譜庫：磁碟滿了"), self.words_on(window))
-        self.click(window, "再試一次")
+        self.check_told_after_dismissing(window, "這台電腦上的還沒放進譜庫：磁碟滿了")
+        self.click(window._panel, "再試一次")
         self.wait_for(lambda: "將進酒" in self.titles(), "再放一次")
         self.assertFalse(self.is_there(window, "還沒放進譜庫"))
+
+    def check_told_after_dismissing(self, window: AppWindow, reason: str):
+        """沒放成的按了「先不理」：最左欄不說已上傳，狀態那一塊還說得出原因；停在打開著的那一塊"""
+        self.catalogs.core.mark_seen()  # 那個譜庫裡有一格看不懂的，跟這裡無關
+        self.app.processEvents()
+        self.click(window, "先不理")
+        self.assertFalse(self.is_there(window, reason))
+        self.assertTrue(self.button_there(window, "沒放進來"))
+        window._open_status()
+        self.app.processEvents()
+        self.assertIn("沒登入時整理的沒有都放進來，其他的都傳到 Google 了", self.words_on(window._panel))
+        self.assertIn(reason, self.words_on(window._panel))
+
+    def test_what_could_not_be_read_is_still_told_after_it_was_dismissed(self):
+        """有一首的譜檔讀不到：其他的放進來了也不說都好了，讀得到之後從狀態那一塊再試"""
+        bad = self.add_local("將進酒")
+        core = self.open_core()
+        self.files = Unreadable(core.score_path(core.view.piece(bad).voices[0].md5))
+        self.add_local("夜來香")
+        window = self.connected()
+        self.jobs.advance(60)
+        self.app.processEvents()
+        self.check_told_after_dismissing(window, "「將進酒」的檔讀不到，沒有放進譜庫")
+        self.files.heal()
+        self.click(window._panel, "再試一次")
+        self.wait_for(lambda: "將進酒" in self.titles(), "再放一次")
+        self.jobs.advance(60)
+        self.app.processEvents()
+        self.assertTrue(self.button_there(window, "已上傳"))
 
     def test_an_empty_catalog_waiting_for_them_is_not_called_empty(self):
         """選了新開的譜庫，抄到一半：說會放進來幾首，不說譜庫還是空的"""

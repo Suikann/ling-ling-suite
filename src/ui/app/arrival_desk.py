@@ -8,7 +8,7 @@ from typing import Any, Callable, List, Optional, Tuple, TYPE_CHECKING
 from PySide6.QtCore import QObject, QTimer
 from core.disk_words import why_not_stored
 from core.locale import Phrase, phrase
-from services.catalog_arrivals import Counted
+from services.catalog_arrivals import Arrivals, Counted
 from services.catalog_core import CatalogCore
 from services.watch import Watch
 from ui.app.messages import Notice
@@ -34,6 +34,16 @@ def arrival_words(key: str, count: Counted) -> Phrase:
     if count.pieces or count.concerts:
         kind = "" if not count.concerts else ".both" if count.pieces else ".concerts"
     return phrase(f"{key}{kind}", pieces=count.pieces, concerts=count.concerts)
+
+
+def failure_words(now: Arrivals) -> List[Words]:
+    """沒放成的原因，一件一句；寫不進這台電腦的先說"""
+    found: List[Words] = [phrase("arrivals.failed", error=why_not_stored(now.error))] if now.error is not None else []
+    if len(now.unreadable) == 1:
+        found.append(phrase("arrivals.unreadable", title=now.unreadable[0]))
+    elif now.unreadable:
+        found.append(phrase("arrivals.unreadable.several", count=len(now.unreadable)))
+    return found
 
 
 class ArrivalDesk(QObject):
@@ -71,7 +81,7 @@ class ArrivalDesk(QObject):
         told = now.waiting, now.unreadable, str(now.error) if now.error else ""
         if told != self._told:
             self._told = told
-            waiting, reasons = now.waiting, self._reasons(now.unreadable, now.error)
+            waiting, reasons = now.waiting, failure_words(now)
             self._put(_WAITING, arrival_words("arrivals.waiting", waiting) if any(waiting) else None, "arrivals.bring")
             self._put(_FAILED, reasons[0] if reasons else None, "status.retry", urgent=True)
 
@@ -85,16 +95,6 @@ class ArrivalDesk(QObject):
         self._slow.stop()
         for key in (_MOVING, _WAITING, _FAILED, _SOURCE):
             self._window.set_notice(key, None)
-
-    @staticmethod
-    def _reasons(unreadable: Tuple[str, ...], error: Optional[OSError]) -> List[Words]:
-        """沒放成的原因；寫不進這台電腦的先說"""
-        found: List[Words] = [phrase("arrivals.failed", error=why_not_stored(error))] if error is not None else []
-        if len(unreadable) == 1:
-            found.append(phrase("arrivals.unreadable", title=unreadable[0]))
-        elif unreadable:
-            found.append(phrase("arrivals.unreadable.several", count=len(unreadable)))
-        return found
 
     def _put(self, key: str, words: Optional[Words], action: str, urgent: bool = False):
         """上方放一條，附一顆再放一次的按鈕；沒有要說的時收走"""

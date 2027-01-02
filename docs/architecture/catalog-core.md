@@ -54,7 +54,7 @@
 
 `Lane.CATALOG` 一次一件，所以讀與送不會同時；`Lane.SCORES` 一次三件，抄與傳混著排；`Lane.PUBLISH` 一次一件，只有發譜用（`services/publish_desk.py`）。
 
-`status` 由 `CatalogCore._google_status` 每次現合：先看讀與抄的那一邊（離線、讀取中、讀不到這幾種直接是它），其他時候依序是有傳不上去的（`INCOMPLETE`）、還在送（`UPLOADING`）、還在抄（`DOWNLOADING`）或有抄不下來的（`INCOMPLETE`）、送不出去或譜庫目錄有問題（`NOT_UPDATED`）、只剩要人選的（`UNDECIDED`，連同沒登入時整理的、同名還沒選的），都沒有才是 `COMPLETE`。沒登入、登入過期與沒選譜庫由 `Catalogs.status` 蓋上去。
+`status` 由 `CatalogCore._google_status` 每次現合：先看讀與抄的那一邊（離線、讀取中、讀不到這幾種直接是它），其他時候依序是有傳不上去的（`INCOMPLETE`）、還在送（`UPLOADING`）、還在抄（`DOWNLOADING`）或有抄不下來的（`INCOMPLETE`）、送不出去或譜庫目錄有問題（`NOT_UPDATED`）、沒登入時整理的有讀不到檔、寫不進這台電腦而沒放進來的（`NOT_PLACED`）、只剩要人選的（`UNDECIDED`，連同沒登入時整理的、同名還沒選的），都沒有才是 `COMPLETE`。沒登入、登入過期與沒選譜庫由 `Catalogs.status` 蓋上去。
 
 ## 對外的樣子
 
@@ -421,7 +421,7 @@ base 壞掉或不見時，兩邊都有的列照 Google 的，只有這台電腦�
 
 每一件都放好、過了 30 天（`core/catalog_expiry.py` 的 `is_brought_over`）才清掉來源；放進來的那幾步同時從復原紀錄拿掉，不然拿回去就沒有地方放了。來源的譜檔壞了、不見了而沒抄過來，譜庫又還用得到的，來源一直留著；狀態說的是檔案打不開（`Why.BROKEN`），不是等別台傳上來。
 
-畫面：不必問的放好之後在下方說放進來幾首，它是最近的一步時附「復原」；人拿回去的、沒放成的在上方，按了再放一次（`ui/app/arrival_desk.py`）。同名的跟兩台都加了同一首的用同一頁（`ui/app/twin_page.py`、`twin_desk.py`），放好一首接著問下一首；要抄譜檔，所以在背景放。上方的按了「先不理」之後，最左欄的狀態那一塊都回得來。
+畫面：不必問的放好之後在下方說放進來幾首，它是最近的一步時附「復原」；人拿回去的、沒放成的在上方，按了再放一次（`ui/app/arrival_desk.py`）。同名的跟兩台都加了同一首的用同一頁（`ui/app/twin_page.py`、`twin_desk.py`），放好一首接著問下一首；要抄譜檔，所以在背景放。上方的按了「先不理」之後，最左欄的狀態那一塊都回得來：要問的、拿回去的與沒放成的各寫一句，附「放進來」或「再試一次」。
 
 讀不到的譜檔不擋別首：那一首先不放，記在 `arrivals.unreadable`，下次打開再試。寫不進這台電腦時整個不放，原因在 `arrivals.error`，人按了再試（`bring_waiting`）。
 
