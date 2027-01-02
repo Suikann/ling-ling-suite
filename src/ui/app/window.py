@@ -193,7 +193,7 @@ class AppWindow(QMainWindow):
         self._stop_listening = catalogs.subscribe(self._catalogs_changed.emit)
         self._refresh_undo()
         catalogs.start()
-        if not catalogs.core.view.pieces:
+        if not catalogs.core.view.pieces or catalogs.is_unsure:
             self._tell_kept()
 
     # --- 給每一頁用的 ---
@@ -690,11 +690,11 @@ class AppWindow(QMainWindow):
         return True
 
     def _tell_kept(self):
-        """沒登入時整理的放在別的譜庫了：剛換過來、打開時這裡還是空的，在上方說放在哪裡。平常在狀態那一塊"""
-        name = self._catalogs.kept_in
+        """沒登入時整理的放在別的譜庫了（剛換過來、打開時這裡還是空的）、看不出放過沒有：在上方說。平常在狀態那一塊"""
+        kept = kept_words(self._catalogs)
         self.set_notice(_KEPT, None)
-        if name is not None:
-            self.set_notice(_KEPT, Notice(kept_words(name), ((phrase("arrivals.here_too"), self._bring_here_too),)))
+        if kept is not None:
+            self.set_notice(_KEPT, Notice(kept[0], ((kept[1], self._bring_here_too),), urgent=self._catalogs.is_unsure))
 
     def _bring_here_too(self):
         """沒登入時整理的也放進現在這個譜庫；在背後放"""

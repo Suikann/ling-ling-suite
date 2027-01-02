@@ -23,7 +23,9 @@ from typing import (
 )
 
 from core.arrival_steps import INSTRUMENT, THE_REST
-from core.catalog_arrivals import Plan, Source, VoiceNames, first_plan, left, named_rows, settled_plan, still_there, with_piece
+from core.catalog_arrivals import (
+    Plan, Source, VoiceNames, first_plan, left, named_rows, reached_google, settled_plan, still_there, with_piece,
+)
 from core.catalog_constants import SHEET_PARTS
 from core.catalog_cuts import CutDraft
 from core.catalog_drive_bin import left_to_throw
@@ -56,10 +58,12 @@ class Arriving(NamedTuple):
         local: 那一份
         home: 這個譜庫
         others_done: 也放進了別的譜庫時，那幾個都放好、滿 30 天了：來源才能清
+        others: 放在哪裡的紀錄不見了時，從譜庫自己的內容看出來也放著的那幾個（譜庫目錄的 ID）
     """
     local: LocalOnly
     home: Home
     others_done: Callable[[], bool] = lambda: True
+    others: Tuple[str, ...] = ()
 
 
 class Counted(NamedTuple):
@@ -166,7 +170,7 @@ class ArrivalMover:
             changed: 抄到第幾份、沒做成了
         """
         self._store, self._link, self._keeper, self._changed = store, link, keeper, changed
-        self.local, self._home, self._others_done = arriving
+        self.local, self._home, self._others_done, self._others = arriving
         self.source = self.local.source
         self._lock = threading.Lock()          # 底下幾項一起換；開始新的一輪時在連線的鎖裡面拿
         self._is_running = False
@@ -202,21 +206,26 @@ class ArrivalMover:
             self._is_running = True
         self._link.run(Lane.SCORES, self._work)
 
-    def note_brought(self) -> None:
-        """譜庫的每一列都在 Google 上了：放過哪些另外記在來源那裡。這台電腦上的內容壞了、重讀 Google 之後，刪掉的才不會又放一次。核心的
-        _lock 拿著時呼叫"""
-        brought = self._keeper.state.brought
-        if brought and brought != self._noted:
-            self._noted = brought
+    def note_brought(self, base: Rows) -> None:
+        """放過哪些、已經在 Google 上的，另外記在來源那裡。這台電腦上的內容壞了、重讀 Google 之後，刪掉的才不會又放一次，還沒送到的才會再放。
+        核心的 _lock 拿著時呼叫；base 是上次同步時的樣子"""
+        state = self._keeper.state
+        if not state.brought or state.brought == self._noted:
+            return
+        reached = reached_google(state, base, self.source, self._noted or self.noted)
+        if reached and reached != self._noted:
+            self._noted = reached
             try:
+                if not self.local.has_note:  # 記著的那個檔不見了、壞了：重新記
+                    self.claim()
                 self._store.check_open()
-                self.local.note_brought(self._home.spreadsheet_id, brought)
+                self.local.note_brought(self._home.spreadsheet_id, reached)
             except OSError:
                 pass  # 記不下也沒關係，下次打開再記
 
     @property
     def noted(self) -> Mapping[str, str]:
-        """上次跟 Google 一樣時放過哪些"""
+        """記在來源那裡的：放過哪些、已經在 Google 上的"""
         return self.local.brought_to(self._home.spreadsheet_id)
 
     def _unseen(self) -> List[str]:
@@ -326,7 +335,7 @@ class ArrivalMover:
             OSError: 寫不進這台電腦，或已經換成別的譜庫（CatalogClosed）
         """
         self._store.check_open()
-        self.local.claim(self._home)
+        self.local.claim(self._home, self._others)
 
     def _copy(self, plan: Plan, new: List[str], turn: Optional[Turn], watch: Watch, skips: bool = True) -> bool:
         """把要用的譜檔抄過來，已經有的不抄；壞掉、不見的那一份照樣放，跟在原本那裡一樣

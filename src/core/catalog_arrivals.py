@@ -659,6 +659,44 @@ def still_there(state: CatalogState, base: Rows, source: Source, units: Iterable
     return [unit for unit in units if is_left(unit)]
 
 
+def reached_google(state: CatalogState, base: Rows, source: Source, before: Mapping[str, str]) -> Dict[str, str]:
+    """state.brought 裡，Google 上已經是這個樣子的：放進來的每一列、每一份譜都在，拿回去的都不在了；還沒送到、要人選而先不寫的照上次的
+
+    到過一次的就算，之後人從譜庫刪掉了也是：那才是要記得的。
+
+    Args:
+        state: 譜庫現在的內容
+        base: 上次同步時的樣子
+        source: 沒登入時整理的
+        before: 上次算出來的
+    """
+    new = {unit: into for unit, into in state.brought.items() if before.get(unit) != into}
+    if not new:
+        return {unit: into for unit, into in before.items() if unit in state.brought}
+    held: Dict[str, List[str]] = {}  # 譜庫裡哪幾列有這份內容
+    for part_id, row in state.rows[SHEET_PARTS].items():
+        held.setdefault(row["md5"], []).append(part_id)
+    here, on_google = ({*rows[SHEET_PIECES], *rows[SHEET_CONCERTS]} for rows in (state.rows, base))
+    left = {*still_there(state, base, source, (unit for unit, into in new.items() if not into))}
+
+    def is_there(unit: str, into: str) -> bool:
+        """這一件是 Google 上現在的樣子"""
+        if unit.startswith(INSTRUMENT):
+            return state.rows[SHEET_INSTRUMENTS].keys() <= base[SHEET_INSTRUMENTS].keys()
+        if not into:
+            return unit not in left
+        rows = source.rows_of([unit])
+        own = ((sheet, row_id) for sheet, found in rows.items() for row_id in found if row_id in state.rows[sheet])
+        scores = {row["md5"] for row in rows.get(SHEET_PARTS, {}).values()} - {""}
+        return all(row_id in base[sheet] for sheet, row_id in own) and all(
+            base[SHEET_PARTS].get(part_id, {}).get("md5") == md5 for md5 in scores for part_id in held.get(md5, ())
+        ) and (into in on_google or into not in here)  # 還沒送到人就刪掉了的，兩邊都沒有，也是一樣了
+    return {
+        unit: into if unit not in new or is_there(unit, into) else before[unit] for unit, into in state.brought.items()
+        if unit not in new or is_there(unit, into) or unit in before
+    }
+
+
 def holds_any(state: CatalogState) -> bool:
     """沒登入時整理的，這個譜庫裡有沒有其中哪一首、哪一場；拿回去了、別台卻留著的也算，才不會又放進另一個譜庫"""
     return any_placed(state.brought) or not state.brought.keys().isdisjoint({*state.rows[SHEET_PIECES], *state.rows[SHEET_CONCERTS]})

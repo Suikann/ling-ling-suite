@@ -732,6 +732,26 @@ class TestKeptInAnother(ArrivingWindowTestCase):
         self.assertFalse(self.is_there(window, "沒登入時整理的放在"))
         self.assertFalse(self.is_there(window._panel, "沒登入時整理的放在"))
 
+    def test_when_nothing_can_tell_it_asks_instead_of_putting_them_in_again(self):
+        """記著放在哪裡的檔壞了，原本的譜庫在這台電腦上也讀不出來：不自己放，上方與狀態那一塊都說，人按了才放"""
+        window = self.changed()
+        window.close()
+        for path in (os.path.join("local", "home.json"), os.path.join(self.released.spreadsheet, "catalog.json")):
+            with open(os.path.join(os.path.dirname(self.catalog), path), "w", encoding="utf-8") as f:
+                f.write("{")
+        window = self.open_window()
+        self.finish_jobs()
+        self.assertEqual(self.titles(), [])
+        told = "看不出沒登入時整理的放過沒有，先沒有放進來"
+        self.assertTrue(self.is_there(window, told), self.words_on(window))
+        window._open_status()
+        self.assertTrue(self.is_there(window._panel, told))
+        window._panel.close()
+        self.click(window, "放進這裡")
+        self.finish_jobs()
+        self.assertEqual(self.titles(), ["將進酒"])
+        self.assertFalse(self.is_there(window, told))
+
     def test_the_notice_is_tidy_and_the_keyboard_reaches_it(self):
         window = self.changed()
         for language in ("zh_TW", "en"):

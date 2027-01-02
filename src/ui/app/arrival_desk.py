@@ -10,6 +10,7 @@ from core.disk_words import why_not_stored
 from core.locale import Phrase, phrase
 from services.catalog_arrivals import Arrivals, Counted
 from services.catalog_core import CatalogCore
+from services.catalogs import Catalogs
 from services.watch import Watch
 from ui.app.messages import Notice
 from ui.app.parts import Words
@@ -46,9 +47,14 @@ def failure_words(now: Arrivals) -> List[Words]:
     return found
 
 
-def kept_words(name: str) -> Phrase:
-    """放在別的譜庫了（Catalogs.kept_in）；不知道它叫什麼時是空字串"""
-    return phrase("arrivals.kept", name=name) if name else phrase("arrivals.kept.unnamed")
+def kept_words(catalogs: Catalogs) -> Optional[Tuple[Phrase, Phrase]]:
+    """沒登入時整理的放在別的譜庫了，或看不出放過沒有：（怎麼說，要放進這裡的按鈕叫什麼）；沒有這回事時為 None"""
+    if catalogs.is_unsure:
+        return phrase("arrivals.unsure"), phrase("arrivals.here")
+    name = catalogs.kept_in
+    if name is None:
+        return None
+    return phrase("arrivals.kept", name=name) if name else phrase("arrivals.kept.unnamed"), phrase("arrivals.here_too")
 
 
 class ArrivalDesk(QObject):

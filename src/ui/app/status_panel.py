@@ -192,7 +192,7 @@ class StatusPanel(QWidget):
             see_elsewhere: 到「別處改的」
             see_twins: 選兩首同名的是哪一種
             bring: 沒登入時整理的，拿回去過的、沒放成的再放進來
-            bring_here_too: 沒登入時整理的已經放在別的譜庫，也放進這一個
+            bring_here_too: 沒登入時整理的已經放在別的譜庫、看不出放過沒有，也放進這一個
         """
         super().__init__(window, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)  # 圓角外面透明，底色由裡面那一塊畫
@@ -248,9 +248,10 @@ class StatusPanel(QWidget):
         notes += failures
         if any(waiting):
             notes.append(arrival_words("arrivals.waiting", waiting))
-        kept = self._catalogs.kept_in
+        kept = kept_words(self._catalogs)
         if kept is not None:
-            notes.append(kept_words(kept))
+            notes.append(kept[0])
+            self._here_too.set_words(kept[1])
         for note in notes:
             self._note_list.addWidget(_wrapped(Text(note, "muted")))
         self._notes.setVisible(bool(notes))

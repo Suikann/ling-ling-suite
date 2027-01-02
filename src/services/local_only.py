@@ -11,7 +11,7 @@
 """
 import os
 from functools import cached_property
-from typing import Any, Dict, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterable, Mapping, NamedTuple, Optional, Tuple
 
 from core.catalog_arrivals import Source
 from core.catalog_state import CatalogState
@@ -67,6 +67,11 @@ class LocalOnly:
         return Home(note[_SPREADSHEET], note[_ROOT]) if note else None
 
     @property
+    def has_note(self) -> bool:
+        """記著放在哪裡、也讀得懂；沒有放過、不見了、壞了、被別的程式佔用時是 False"""
+        return bool(self._note)
+
+    @property
     def homes(self) -> Tuple[str, ...]:
         """放進過的每一個譜庫（譜庫目錄的 ID），連同人說也放進去的；全部拿回去了的也在裡面"""
         note = self._note
@@ -81,24 +86,27 @@ class LocalOnly:
         note = self._note
         return note[_BROUGHT] if note and note[_SPREADSHEET] == spreadsheet_id else note.get(_ALSO, {}).get(spreadsheet_id, {})
 
-    def claim(self, home: Home) -> None:
+    def claim(self, home: Home, others: Iterable[str] = ()) -> None:
         """記下要併進哪一個；放之前先記，做到一半關掉、又換了譜庫，才知道剩下的是誰的
 
-        Raises:
-            OSError: 寫不進去
-        """
-        if home.spreadsheet_id not in self.homes:
-            self._write(home, {}, self._note.get(_ALSO, {}))
-
-    def share(self, spreadsheet_id: str) -> None:
-        """已經放在別的譜庫了，人說也放進這一個
+        Args:
+            home: 哪一個
+            others: 原本記的不見了、壞了時，從譜庫自己的內容看出來也放著的那幾個
 
         Raises:
-            OSError: 寫不進去
+            OSError: 寫不進去；或有那個檔卻讀不到：不當成空的整份重寫
         """
-        if spreadsheet_id not in self.homes:
-            note = self._note
-            self._write(self.home, note[_BROUGHT], {**note[_ALSO], spreadsheet_id: {}})
+        note = self._read_note()
+        if not note or home.spreadsheet_id not in (note[_SPREADSHEET], *note[_ALSO]):
+            self._write(home, {}, note[_ALSO] if note else {each: {} for each in others})
+
+    def share(self, home: Home, others: Iterable[str] = ()) -> None:
+        """已經放在別的譜庫了，人說也放進這一個；參數與例外同 claim"""
+        note = self._read_note()
+        if not note:
+            self.claim(home, others)
+        elif home.spreadsheet_id not in (note[_SPREADSHEET], *note[_ALSO]):
+            self._write(self.home, note[_BROUGHT], {**note[_ALSO], home.spreadsheet_id: {}})
 
     def note_brought(self, spreadsheet_id: str, brought: Mapping[str, str]) -> None:
         """那個譜庫跟 Google 一樣了：記下每一件放到哪裡了；沒有要放進它的不記
@@ -116,14 +124,25 @@ class LocalOnly:
 
     @property
     def _note(self) -> Dict[str, Any]:
-        """記著的；沒有、讀不懂時是空的"""
+        """記著的；沒有、讀不到、讀不懂時是空的"""
+        try:
+            return self._read_note()
+        except OSError:
+            return {}
+
+    def _read_note(self) -> Dict[str, Any]:
+        """記著的；沒有、讀不懂時是空的
+
+        Raises:
+            OSError: 有那個檔，卻讀不到（被別的程式佔用）
+        """
         try:
             found = self._files.read_json(os.path.join(self._folder, _HOME))
             return {
                 _SPREADSHEET: str(found[_SPREADSHEET]), _ROOT: str(found[_ROOT]), _BROUGHT: dict(found.get(_BROUGHT, {})),
                 _ALSO: {str(each): dict(brought) for each, brought in found.get(_ALSO, {}).items()},
             }
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        except (FileNotFoundError, NotADirectoryError, ValueError, KeyError, TypeError, AttributeError):
             return {}
 
     def _write(self, home: Home, brought: Mapping[str, str], also: Mapping[str, Mapping[str, str]]) -> None:

@@ -20,7 +20,7 @@ from core.catalog_import import PieceExists, PieceImport, Placed, VoiceImport
 from core.catalog_namesakes import Asks, Choice, Lacks, Way
 from core.catalog_status import StatusKind, Why
 from core.catalog_view import PieceView
-from core.constants import LOCALE_ZH_TW
+from core.constants import CATALOG_ROOT_FOLDER_ID_KEY, CATALOG_SPREADSHEET_ID_KEY, LOCALE_ZH_TW
 from core.file_name_format import DEFAULT_FORMAT
 from core.models import Headcount
 from core.piece_info import InfoField
@@ -30,6 +30,7 @@ from services.catalog_arrivals import Arrivals, Counted
 from services.catalog_core import CatalogCore
 from services.catalogs import Catalogs
 from services.file_service import FileService
+from services.local_only import LocalOnly
 from services.preferences_service import PreferencesService
 from tests.catalog_core_case import add_places, read_as_one, score_folder
 from tests.failing_writes import Crash, CrashingWrites, FailingWrites, FullDisk
@@ -1047,6 +1048,99 @@ class TestWrongCatalog(ArrivalsTestCase):
         self.assertEqual(self.titles(), [*RELEASED, "將進酒", "夜來香"])
 
 
+class TestHomeLost(ArrivalsTestCase):
+    """記著放在哪個譜庫的那個檔（home.json）不見了、壞了、被別的程式佔用：看得出放過的不再放一份，看不出來的先不放"""
+
+    def setUp(self):
+        super().setUp()
+        for title in ("將進酒", "夜來香"):
+            self.import_piece(title)
+        self.catalogs.sign_in()
+        self.choice, self.other = self.found()[0], self.catalogs.create("第二個譜庫")
+        self.home = os.path.join(self.local, "home.json")
+        self.use(self.choice)
+
+    def use(self, found) -> None:
+        """換到這個譜庫，背後的事都做完"""
+        self.catalogs.use(found)
+        self.jobs.advance(60)
+
+    def garble(self, path: str) -> None:
+        """一份 JSON 壞了"""
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{")
+
+    def content_of(self, found) -> str:
+        """一個譜庫在這台電腦上的內容"""
+        return os.path.join(self.folder, "catalogs", found.spreadsheet_id, "catalog.json")
+
+    def test_the_catalog_itself_tells_they_are_there(self):
+        """三種都一樣：換到另一個時不再放，說得出放在哪裡；回去打開之後又記好了"""
+        for name, lose in (("壞了", lambda: self.garble(self.home)), ("不見", lambda: os.remove(self.home)), ("佔用", lambda: None)):
+            for is_closed in (False, True):
+                with self.subTest(how=name, is_closed=is_closed):
+                    self.setUp()
+                    if is_closed:
+                        self.catalogs.close(1)
+                    lose()
+                    files = Locked(self.home) if name == "佔用" else FailingWrites()
+                    if is_closed or name == "佔用":
+                        self.reopen(files)
+                    self.use(self.other)
+                    self.assertEqual((self.titles(), self.catalogs.kept_in), ([], "華夏國樂社譜庫"))
+                    self.reopen()
+                    self.assertEqual((self.titles(), self.catalogs.kept_in), ([], "華夏國樂社譜庫"))
+                    self.use(self.choice)
+                    self.reopen()
+                    self.assertEqual(self.titles(), [*RELEASED, "將進酒", "夜來香"])
+                    self.assertEqual(LocalOnly(self.local, FileService()).homes[0], self.choice.spreadsheet_id)
+
+    def test_one_that_is_only_locked_is_not_written_over(self):
+        """佔用著的讀不到：不當成空的整份重寫，要放的這次不放、說得出來；兩個譜庫都要的那件事才不會忘掉"""
+        self.use(self.other)
+        self.catalogs.bring_here_too()
+        self.jobs.advance(60)
+        self.reopen(Locked(self.home))
+        self.core.undo()
+        with self.assertRaises(PermissionError):
+            self.core.bring_waiting()
+        self.assertEqual((self.titles(), self.core.arrivals.waiting), ([], Counted(2, 0)))
+        self.assertIsInstance(self.core.arrivals.error, PermissionError)
+        self.use(self.choice)
+        self.reopen()
+        note = LocalOnly(self.local, FileService())
+        self.assertEqual(note.homes, (self.choice.spreadsheet_id, self.other.spreadsheet_id))
+
+    def test_it_asks_when_nothing_can_tell(self):
+        """那個檔壞了，原本的譜庫在這台電腦上的內容也讀不出來：先不放，人說了才放"""
+        self.catalogs.close(1)
+        self.garble(self.home)
+        self.files = Locked(self.content_of(self.choice))
+        preferences = PreferencesService(os.path.join(self.folder, "preferences.json"), FileService())
+        preferences.load()
+        preferences.set(CATALOG_SPREADSHEET_ID_KEY, self.other.spreadsheet_id)
+        preferences.set(CATALOG_ROOT_FOLDER_ID_KEY, self.other.root_folder_id)
+        preferences.save()
+        self.open()
+        self.jobs.advance(60)
+        self.assertEqual((self.titles(), self.catalogs.kept_in, self.catalogs.is_unsure), ([], None, True))
+        self.reopen(self.files)
+        self.assertEqual((self.titles(), self.catalogs.is_unsure), ([], True), "沒有選之前都不放")
+        self.catalogs.bring_here_too()
+        self.jobs.advance(60)
+        self.assertEqual((self.titles(), self.catalogs.is_unsure), (["將進酒", "夜來香"], False))
+        self.reopen()
+        self.assertEqual((self.titles(), self.catalogs.is_unsure), (["將進酒", "夜來香"], False))
+
+    def test_the_source_is_still_cleared_in_the_end(self):
+        """不見之後重新記好：都放好、滿 30 天一樣清掉"""
+        self.catalogs.close(1)
+        os.remove(self.home)
+        self.reopen()
+        self.pass_days(33)
+        self.assertFalse(os.path.exists(self.local))
+
+
 class TestTheSource(NamesakesTestCase):
     """來源那一份：壞掉的檔、什麼時候清掉"""
 
@@ -1255,6 +1349,28 @@ class TwoComputersTestCase(NamesakesTestCase):
             for core in (self.there.core, self.core):
                 core.start()
                 self.jobs.advance(60)
+
+
+class TestDamagedWhileAsking(TwoComputersTestCase):
+    """還有要人選的，譜庫在這台電腦上的內容就壞了"""
+
+    def test_what_is_not_on_google_yet_is_placed_again(self):
+        """那台剛好把併進去的那個版本刪了、還沒選：沒有送到 Google 的那一首不算放好，重讀之後再問一次，不會就這樣少了"""
+        mine = self.add_mine()
+        self.use_released()
+        self.meet()
+        self.there.core.add_voice("b0000002", "", "笙")
+        self.there.core.remove_piece("b0000002")
+        self.settle(Choice(way=Way.EDITION, name="大字版", old_name="手抄本"))
+        self.meet()
+        self.assertTrue(self.core.elsewhere.to_choose or self.there.core.elsewhere.to_choose)
+        self.assertEqual(LocalOnly(self.local, FileService()).brought_to(self.catalogs.spreadsheet_id).get(mine), "")
+        self.catalogs.close(1)
+        with open(os.path.join(self.folder, "catalogs", self.catalogs.spreadsheet_id, "catalog.json"), "w", encoding="utf-8") as f:
+            f.write("{")
+        self.reopen()
+        waiting = self.core.arrivals
+        self.assertEqual(len(waiting.asked) + waiting.waiting.pieces, 1, "還等著放")
 
 
 class TestTwoComputers(TwoComputersTestCase):

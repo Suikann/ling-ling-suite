@@ -25,7 +25,7 @@ import threading
 from dataclasses import replace
 from datetime import datetime
 from enum import Enum
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from core.catalog_arrivals import any_placed, holds_any
 from core.catalog_errors import CatalogError, CatalogErrorKind
@@ -202,6 +202,8 @@ class Catalogs:
         self._stop_listening: Callable[[], None] = lambda: None
         self._remember_home()
         self.kept_in: Optional[str] = None  # 沒登入時整理的放在哪一個譜庫、不是現在這個；不知道名稱的是空字串，沒有這回事時為 None
+        # 看不出沒登入時整理的放過沒有：記著放在哪裡的檔壞了，別的譜庫在這台電腦上的內容又讀不出來。先不放，等人說（bring_here_too）
+        self.is_unsure = False
         self.core = self._open_core()
         self.publishing = self._open_desk()
 
@@ -360,17 +362,20 @@ class Catalogs:
         return self._google.open("", "", self._jobs.sleep)
 
     def bring_here_too(self) -> None:
-        """沒登入時整理的已經放在別的譜庫了（kept_in），人說也放進現在這個：在背後放，跟平常一樣說得出放進來多少、哪幾首要問
+        """沒登入時整理的已經放在別的譜庫了（kept_in）、看不出放過沒有（is_unsure），人說放進現在這個：在背後放，跟平常一樣說得出放進來多少、
+        哪幾首要問
 
         Raises:
             OSError: 寫不進這台電腦，沒有放
         """
-        if self.kept_in is not None:
-            self._local.share(self.spreadsheet_id)
-            home = Home(self.spreadsheet_id, self._preferences.get(CATALOG_ROOT_FOLDER_ID_KEY) or "")
-            self.kept_in = None
-            self.core.take_arriving(self._arriving(self._local, home))
-            self._tell()
+        if self.kept_in is None and not self.is_unsure:
+            return
+        local, home = self._local, Home(self.spreadsheet_id, self._preferences.get(CATALOG_ROOT_FOLDER_ID_KEY) or "")
+        others, _unreadable = self._holders(local, home.spreadsheet_id)
+        local.share(home, others)
+        self.kept_in, self.is_unsure = None, False
+        self.core.take_arriving(self._arriving(local, home, others))
+        self._tell()
 
     # --- 打開 ---
 
@@ -379,50 +384,75 @@ class Catalogs:
         if not self.spreadsheet_id:
             local = self._local
             home = local.home
-            if home is not None and self._has_brought(local, home.spreadsheet_id, is_unsure=True):
+            if home is not None and self._has_brought(local, home.spreadsheet_id) is not False:
                 self._preferences.set(CATALOG_SPREADSHEET_ID_KEY, home.spreadsheet_id)
                 self._preferences.set(CATALOG_ROOT_FOLDER_ID_KEY, home.root_folder_id)
 
-    def _has_brought(self, local: LocalOnly, spreadsheet_id: str, is_unsure: bool) -> bool:
-        """沒登入時整理的，有放在這個譜庫的；拿回去了的不算。這台電腦上的內容壞了、還沒重讀的看來源記著的
+    def _has_brought(self, local: LocalOnly, spreadsheet_id: str) -> Optional[bool]:
+        """沒登入時整理的，有放在這個譜庫的；拿回去了的不算。這台電腦上的內容壞了、還沒重讀的看來源記著的；讀不出來、也沒有記的看不出來，是 None
 
         Args:
             local: 沒登入時整理的
             spreadsheet_id: 哪一個譜庫
-            is_unsure: 那個譜庫在這台電腦上的讀不出來時當成什麼
         """
         there, noted = self._catalog_of(spreadsheet_id), any_placed(local.brought_to(spreadsheet_id))
         kept = there.peek()
         if kept is None:
-            return noted or is_unsure and there.content_path != ""
+            return True if noted else None if there.content_path else False
         return holds_any(kept.state) or noted and not kept.state.brought
 
     def _catalog_of(self, spreadsheet_id: str) -> LocalCatalog:
         """一個譜庫在這台電腦上的那一份"""
         return LocalCatalog(os.path.join(self._folder, spreadsheet_id), self._files)
 
+    def _holders(self, local: LocalOnly, here: str) -> Tuple[List[str], List[str]]:
+        """沒登入時整理的放在 here 以外的哪幾個譜庫，與這台電腦上的內容讀不出來、看不出有沒有的是哪幾個（譜庫目錄的 ID）
+
+        照來源記著的看。沒有記、記的不見了壞了時，這台電腦上的每個譜庫自己的內容都看一遍：放過哪些那裡也有。
+        """
+        if local.has_note:
+            others = list(local.homes)
+        else:
+            names = map(os.path.basename, self._files.list_subdirectories(self._folder))
+            others = [each for each in names if each not in (LOCAL_ONLY_CATALOG, os.path.basename(unpacked_folder(self._folder)))]
+        holding, unreadable = [], []
+        for each in others:
+            if each == here:
+                continue
+            has_brought = self._has_brought(local, each)
+            if has_brought is not False:
+                (holding if has_brought else unreadable).append(each)
+        return holding, unreadable
+
     def _arriving_at(self, home: Home) -> Optional[Arriving]:
-        """要併進這個譜庫的，連同一時讀不出來的；沒有那一份，或已經放在別的譜庫的時為 None，放在哪裡記在 kept_in"""
+        """要併進這個譜庫的，連同一時讀不出來的；沒有那一份時為 None。已經放在別的譜庫的也是 None，放在哪裡記在 kept_in；看不出放過沒有的
+        記在 is_unsure"""
         local, here = self._local, home.spreadsheet_id
         if not local.source.units and not local.trouble_path:
             return None
-        if not local.is_shared_with(here) and not self._has_brought(local, here, is_unsure=False):
-            # 那個譜庫在這台電腦上的讀不出來時當成有，才不會兩個譜庫都放
-            other = next((each for each in local.homes if each != here and self._has_brought(local, each, is_unsure=True)), None)
-            if other is not None:
-                kept = self._catalog_of(other).peek()
+        holding, unreadable = self._holders(local, here)
+        if not local.is_shared_with(here) and not self._has_brought(local, here):
+            if holding:
+                kept = self._catalog_of(holding[0]).peek()
                 self.kept_in = kept.state.name if kept is not None else ""
                 return None
-        return self._arriving(local, home)
+            if unreadable and here not in local.homes[:1]:
+                self.is_unsure = True
+                return None
+        return self._arriving(local, home, holding)
 
-    def _arriving(self, local: LocalOnly, home: Home) -> Arriving:
-        """要併進這個譜庫的"""
+    def _arriving(self, local: LocalOnly, home: Home, others: Sequence[str]) -> Arriving:
+        """要併進這個譜庫的；others 是也放著的其他譜庫"""
         def is_done(spreadsheet_id: str) -> bool:
             """另一個也要的譜庫都放好、滿 30 天了；全部拿回去了、沒有說也要放的不必等"""
             kept = self._catalog_of(spreadsheet_id).peek()
             waits = local.is_shared_with(spreadsheet_id) or kept is None or holds_any(kept.state)
             return not waits or kept is not None and is_brought_over(kept.state)
-        return Arriving(local, home, lambda: all(is_done(each) for each in local.homes if each != home.spreadsheet_id))
+
+        def others_done() -> bool:
+            """也要的那幾個都好了；記著放在哪裡的檔不見了時看不出來，先不算"""
+            return local.has_note and all(is_done(each) for each in local.homes if each != home.spreadsheet_id)
+        return Arriving(local, home, others_done, tuple(others))
 
     @property
     def _local(self) -> LocalOnly:
@@ -432,7 +462,7 @@ class Catalogs:
     def _open_core(self) -> CatalogCore:
         """照偏好打開選了的那一個；沒有選的是只在這台電腦的"""
         spreadsheet_id, root = self.spreadsheet_id, self._preferences.get(CATALOG_ROOT_FOLDER_ID_KEY) or ""
-        self.kept_in = None
+        self.kept_in, self.is_unsure = None, False
 
         def connect() -> CatalogService:
             """接上 Google 的譜庫"""

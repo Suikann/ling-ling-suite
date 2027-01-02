@@ -64,7 +64,7 @@ class Round(ArrivalsTestCase):
         "lose_requests": 2, "wait": 4, "edit": 2, "edit_there": 2, "write_there": 1.5, "add_there": 1,
         "remove_there": 0.5, "remove": 0.5, "send_there": 2, "touch": 1, "touch_there": 1, "undo_after_there": 3, "remove_concert": 0.3,
         "hide_a_score": 0.7, "choose": 1.5, "damage": 0.5, "lock_the_source": 0.5,
-        "here_too": 0.15,
+        "here_too": 0.15, "lose_the_home": 0.7,
     }
 
     def go(self, seed: int, steps: int = STEPS) -> None:
@@ -78,6 +78,7 @@ class Round(ArrivalsTestCase):
         self.removed: Set[str] = set()       # 放進譜庫之後，人從譜庫刪掉的曲目與場次
         self.has_chosen = False              # 兩台都改過的選過哪一種：發過的那一首，聲部可能選了照刪掉的
         self.is_shared = False               # 人說也放進第二個譜庫：兩個各有一份
+        self.has_lost_home = False           # 記著放在哪個譜庫的那個檔不見過、壞過
         self.is_damaged = False              # 譜庫在這台電腦上的內容壞過：換掉、刪掉的清單跟著沒了
         there = PreferencesService(os.path.join(self.folder, "那一台.json"))
         self.catalogs.sign_in()
@@ -294,6 +295,27 @@ class Round(ArrivalsTestCase):
             self.is_damaged = True
             self.reopen(step)
 
+    def lose_the_home(self, step: int) -> None:
+        """記著放在哪個譜庫的那個檔壞了、不見了，或一時被別的程式佔用，做幾件事之後又讀得到了"""
+        home = os.path.join(self.local, "home.json")
+        if self.chance.random() < 0.4:
+            self.open_again(Locked(home))
+            for name in self.chance.choices(("change", "undo", "wait"), k=2):
+                try:
+                    getattr(self, name)(step)
+                except OSError:
+                    pass
+            self.reopen(step)
+        elif os.path.isfile(home):
+            self.has_lost_home = True
+            if self.chance.random() < 0.5:
+                os.remove(home)
+            else:
+                with open(home, "w", encoding="utf-8") as f:
+                    f.write("{")
+            if self.chance.random() < 0.6:
+                self.reopen(step)
+
     def lock_the_source(self, step: int) -> None:
         """打開時來源的內容被別的程式佔用，做幾件事之後又讀得到了"""
         self.open_again(Locked(os.path.join(self.local, "catalog.json")))
@@ -470,7 +492,8 @@ class Round(ArrivalsTestCase):
         for piece_id in self.source.pieces:
             title, homes = self.source.title(piece_id), [state for state in states.values() if state.brought.get(piece_id)]
             there = [state for state in states.values() if piece_id in state.rows[SHEET_PIECES]]
-            if not self.is_shared:
+            # 兩份紀錄都壞了的看不出來：放過又還沒重讀的那一個，跟沒放過一樣
+            if not self.is_shared and not (self.is_damaged and self.has_lost_home):
                 self.assertLessEqual(len(homes), 1, f"{when}：{title}放進了兩個譜庫")
                 # 內容壞掉時，還沒送出的刪除跟著沒了，Google 上的又讀回來；拿回去、換了譜庫之後，原本那裡也可能選了留著
                 self.assertTrue(len(there) <= 1 or self.is_damaged or self.has_chosen, f"{when}：{title}在兩個譜庫裡")
@@ -538,6 +561,8 @@ class Round(ArrivalsTestCase):
         places: Dict[str, str] = {}
         for found in self.choices:
             self.catalogs.use(found)
+            if self.catalogs.is_unsure:
+                self.catalogs.bring_here_too()
             self.jobs.advance(200)
             for step in range(100, 140):
                 if not self.core.twins and not any(self.core.arrivals.waiting):
@@ -576,11 +601,13 @@ class Round(ArrivalsTestCase):
         """沒登入時借出過的：剛好在一個譜庫裡、一筆，說得出是哪一首"""
         for loan_id, loan in self.source.state.rows[SHEET_LOANS].items():
             homes = [rows for found in self.choices if loan_id in (rows := self.state_in(found.spreadsheet_id).rows)[SHEET_LOANS]]
-            self.assertIn(len(homes), (1, 2) if self.is_shared else (1,), f"{loan['borrower']} 在 {len(homes)} 個譜庫裡")
+            may_be_twice = self.is_shared or self.is_damaged and self.has_lost_home
+            self.assertIn(len(homes), (1, 2) if may_be_twice else (1,), f"{loan['borrower']} 在 {len(homes)} 個譜庫裡")
             for rows in homes:
                 lent = [row for row in rows[SHEET_LOANS].values() if row["borrower"] == loan["borrower"]]
                 self.assertEqual(len(lent), 1, f"{loan['borrower']} 記了 {len(lent)} 次")
-                self.assertTrue(lent[0]["edition_id"] in rows[SHEET_EDITIONS] or lent[0]["piece_title"])
+                # 內容壞掉時忘了還沒選的：那個版本還沒寫到 Google，外借先寫了
+                self.assertTrue(lent[0]["edition_id"] in rows[SHEET_EDITIONS] or lent[0]["piece_title"] or self.is_damaged)
 
     def check_published(self) -> None:
         """沒登入時發過的：它在哪個譜庫，那裡的發譜紀錄就剛好一份，曲目單上那一列還說得出它在華夏上，聲部都是那一首現在的
