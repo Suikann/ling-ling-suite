@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QLabel
 
 from core.concerts import Pick
 from core.locale import get_locale, t
@@ -22,6 +23,8 @@ from services.publish_plan import huaxia_piece_id
 from tests.app_window_case import AppWindowTestCase
 from tests.page_layout import layout_problems, out_of_keyboard_reach
 from tests.stocked_catalog import Stocked, StockedMovement, stock, stock_files
+from ui.app.parts import Choice
+from ui.app.rows import width_of
 from ui.app.window import Place
 
 LIBRARY = (
@@ -275,6 +278,25 @@ class TestSending(PublishWindowCase):
         self.click(window, "發 1 首")
         self.settle()
         self.assertIn("二胡 I", [row["name"] for row in self.huaxia.tables["piece_parts"]])
+
+    def test_what_is_gone_from_huaxia_shows_in_a_narrow_window_too(self):
+        """旁邊還有別的警示、英文又長時，勾著的原因要看得到"""
+        window = self.open_page(width=900)
+        window.go(Place.SETTINGS)
+        self.choose(window, "介面語言", "en")
+        window.go(Place.PERFORMANCES)
+        self.open_publishing(window)
+        self.click(window, "Send 4")
+        self.settle()
+        self.huaxia.remove_part(next(row["id"] for row in self.huaxia.tables["piece_parts"] if row["name"] == "二胡 I"))
+        next(row for row in self.huaxia.tables["pieces"] if row["title"] == "望春風").update(title="望春風（合唱）", composer="李臨秋")
+        self.set_stage("望春風", "二胡 II", 3)
+        self.open_publishing(window)
+        drawn = self.drawn_list(window, t("distribute.list"))
+        row = next(row for row in range(drawn.count()) if drawn.line(row).data.title == "望春風")
+        said = next(text for text in drawn.texts_in(row) if text.words.startswith("Not on HuaXia: 二胡 I"))
+        self.assertGreaterEqual(said.box.width(), width_of("Not on HuaXia: 二胡 I", drawn.font(), said.size))
+        self.assertIn("Not on HuaXia: 二胡 I", drawn.line(row).data.spoken())
 
     def test_how_many_are_assigned_is_shown_once_signed_in(self):
         window = self.open_page()
@@ -617,6 +639,20 @@ class TestSigningIn(PublishWindowCase):
         self.app.processEvents()
         self.assertIn("還沒登入", self.words_on(window))
 
+    def test_why_it_did_not_sign_in_stands_out_in_settings_too(self):
+        self.huaxia.remove_roles(self.officer.name)
+        window = self.open_page()
+        window.go(Place.SETTINGS)
+
+        def line(words: str) -> QLabel:
+            """設定裡寫著這句的那一行"""
+            return next(each for each in window.findChildren(QLabel) if each.isVisible() and words in each.text())
+        self.assertEqual(line("平常用 Email 登入華夏的").property("role"), "muted")
+        self.click(window, "以 Discord 登入")
+        self.wait_for(lambda: not window._huaxia.waiting, "登入")
+        self.app.processEvents()
+        self.assertEqual(line("不是華夏的幹部").property("role"), "warn")
+
     def test_a_different_version_of_the_publish_function_says_so(self):
         self.huaxia.install_publish_function(2)
         self.officer.sign_in()
@@ -645,7 +681,11 @@ class TestLayout(PublishWindowCase):
             self.officer.keyring.passwords.clear()
             self.open_publishing(window)
             yield window, language, "還沒登入"
-            self.catalogs.huaxia.sign_in()
+            self.huaxia.sign_in_as("someone_new")
+            self.sign_in_there(window)
+            yield window, language, "多建了一個帳號"
+            self.huaxia.sign_in_as(self.officer.name)
+            self.sign_in_there(window)
             self.catalogs.publishing.look(self.concert_id)
             self.settle()
             yield window, language, "第一次發"
@@ -686,6 +726,42 @@ class TestLayout(PublishWindowCase):
             self.open_publishing(window)
             yield window, language, "資料夾封存了"
             window.close()
+
+    def sign_in_there(self, window):
+        """在發譜頁登入，等到有了結果"""
+        self.click(window, t("distribute.login"))
+        self.wait_for(lambda: not window._huaxia.waiting, "登入")
+        self.settle()
+
+    def test_the_menu_ends_where_the_buttons_above_it_end(self):
+        """窄視窗時右緣要跟上面的按鈕一樣；字窄的電腦上選單已經到最寬的不算"""
+        window = self.open_page(width=900)
+        self.open_publishing(window)
+        menu = next(each for each in window.findChildren(Choice) if each.accessibleName() == t("distribute.event"))
+        send = self.button(window, t("distribute.send.count", count=3))
+
+        def is_level() -> bool:
+            """右緣一樣，或已經到最寬"""
+            menu_end, send_end = (each.mapTo(window, each.rect().bottomRight()).x() for each in (menu, send))
+            return menu_end == send_end or menu.width() == menu.maximumWidth()
+        self.wait_for(is_level, "排好")
+
+    def test_a_long_reason_goes_above_its_button_in_a_narrow_window(self):
+        window = self.open_page(width=900)
+        self.officer.keyring.passwords.clear()
+        self.open_publishing(window)
+        self.huaxia.sign_in_as("someone_new")
+        self.sign_in_there(window)
+        said = next(each for each in window.findChildren(QLabel) if each.isVisible() and "someone_new" in each.text())
+        login = self.button(window, t("distribute.login"))
+
+        def is_beside() -> bool:
+            """原因與按鈕排在同一列"""
+            return login.mapTo(window, login.rect().topLeft()).y() < said.mapTo(window, said.rect().bottomLeft()).y()
+        self.assertFalse(is_beside())
+        window.resize(1400, 880)
+        self.app.processEvents()
+        self.assertTrue(is_beside())
 
     def test_everything_lines_up_and_nothing_is_cut(self):
         for window, language, state in self.each_page():

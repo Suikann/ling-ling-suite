@@ -3591,7 +3591,7 @@ _STRINGS: Dict[str, Dict[str, str]] = {
         "distribute.change.count": "Players: {names}",
         "distribute.change.more": "New: {names}",
         "distribute.change.unused": "Not used: {names}",
-        "distribute.change.lost": "Gone from HuaXia: {names}",
+        "distribute.change.lost": "Not on HuaXia: {names}",
         "distribute.change.about": "New {names}",
         "distribute.about.title": "title",
         "distribute.about.composer": "composer",

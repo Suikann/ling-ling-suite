@@ -12,8 +12,8 @@
 """
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QGridLayout, QWidget
+from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtWidgets import QBoxLayout, QGridLayout, QWidget
 
 from core.locale import phrase
 from core.publish_state import CountChoice, Unfinished
@@ -24,12 +24,14 @@ from services.publish_plan import CountQuestion
 from services.publish_sheet import Problem, PublishSheet, SheetRow
 from ui.app import look
 from ui.app.huaxia_sign_in import HuaXiaSignIn
-from ui.app.huaxia_words import about_words, difference_words, lacking_words, problem_words, trouble_words
+from ui.app.huaxia_words import about_words, difference_words, lacking_words, lost_words, problem_words, trouble_words
 from ui.app.parts import Choice, PushButton, ShortText, Text, Words, band, beside, column, panel, row
 from ui.app.publish_rows import ALL, PublishKey, PublishRow, PublishRows
 
 # 要登入（或換一個帳號登入）才發得了的
 _NEEDS_SIGN_IN = (Halt.SIGNED_OUT, Halt.EXPIRED, Halt.NOT_OFFICER)
+# 原因在按鈕旁邊最多折成幾行，再多就讓按鈕到下面
+_MOST_LINES = 3
 # 要華夏那邊更新、或人到華夏改了才發得了的，按「再試一次」看好了沒有
 _NEEDS_HUAXIA = (Halt.NO_FUNCTION, Halt.WRONG_VERSION, Halt.ARCHIVED)
 
@@ -177,7 +179,8 @@ class PublishPane(QWidget):
         for each in self._sheet.rows:
             state, is_done = self._state_of(each)
             rows.append(PublishRow(
-                PublishKey(each.performance_id), each.title, "" if each.problem else difference_words(each.difference, each.copies),
+                PublishKey(each.performance_id), each.title, "" if each.problem else lost_words(each.difference),
+                "" if each.problem else difference_words(each.difference, each.copies),
                 self._warning(each), self._is_ticked(each), each.problem is None, is_locked, state, is_done,
                 each.problem is Problem.TOO_LARGE,
             ))
@@ -215,7 +218,7 @@ class PublishPane(QWidget):
         """人數跟華夏上的不同的一個聲部；勾了就照泠靈的"""
         return PublishRow(
             PublishKey(performance_id, question.part_ids[0]), phrase("distribute.count", name=question.name, count=question.ours),
-            phrase("distribute.count.there", count=question.theirs), check=self._uses_ours(question),
+            about=phrase("distribute.count.there", count=question.theirs), check=self._uses_ours(question),
             is_locked=self._desk.run is not None,
         )
 
@@ -254,9 +257,7 @@ class PublishPane(QWidget):
                 action = phrase("distribute.retry")  # 看過華夏的直接按「發」就會再試
         self._needs_sign_in = needs_sign_in
         self._why.set_words(words)
-        self._why.setProperty("role", role)
-        self._why.style().unpolish(self._why)
-        self._why.style().polish(self._why)
+        self._why.set_role(role)
         self._why.setVisible(words != "")
         self._hint.setVisible(needs_sign_in and trouble is not None and trouble.halt is Halt.SIGNED_OUT and not self._sign_in.why)
         self.act.set_words(action)
@@ -328,6 +329,29 @@ class PublishPane(QWidget):
 
     # --- 版面 ---
 
+    def resizeEvent(self, event):
+        """原因在按鈕旁邊太窄時，按鈕換到下一排"""
+        super().resizeEvent(event)
+        self._fit()
+
+    def event(self, event) -> bool:
+        """裡面的字變長變短（換語言、換字型、換了原因）時重新看放不放得下"""
+        handled = super().event(event)
+        if event.type() == QEvent.LayoutRequest:
+            self._fit()
+        return handled
+
+    def _fit(self):
+        """按鈕在原因旁邊還是下面：在旁邊的話原因要折成好幾行時，放到下面"""
+        room = self._panel.width() - 2 * look.PAD - look.GAP - self.act.sizeHint().width()
+        lines = self._why.heightForWidth(max(room, 1)) / self._why.fontMetrics().lineSpacing()
+        direction = QBoxLayout.LeftToRight if lines < _MOST_LINES + 1 or self.act.isHidden() else QBoxLayout.TopToBottom
+        if self._reason.direction() != direction:
+            self._reason.setDirection(direction)
+            self._reason.setStretch(0, int(direction is QBoxLayout.LeftToRight))
+            for each in (self._panel, self):
+                each.layout().activate()  # 馬上排好，不等下一輪
+
     def _arrange(self):
         """標題與兩顆按鈕，底下是資料夾、公演行程、原因，最下面是每一首"""
         self._concert_id, self._needs_sign_in = "", False
@@ -340,12 +364,13 @@ class PublishPane(QWidget):
         facts.addWidget(self._name, 0, 1)
         facts.addWidget(self._event_name, 1, 0)
         events = row(self._events, None)
-        events.setStretch(0, 100)  # 先給它，到最寬為止
+        events.setStretch(0, 1)  # 都給它，到最寬為止
+        events.setStretch(1, 0)
         facts.addLayout(events, 1, 1)
         facts.addWidget(self._aside, 2, 1)
-        why = row(self._why, self.act, margin=look.PAD)
+        self._reason = why = row(self._why, self.act, margin=look.PAD)
         why.setStretch(0, 1)
-        why.setAlignment(self.act, Qt.AlignTop)
+        why.setAlignment(self.act, Qt.AlignTop | Qt.AlignLeft)
         inside = column()
         inside.addWidget(band(ShortText(phrase("distribute.title"), "title"), None, self.leave, self.send, ground="canvas"))
         inside.addLayout(facts)

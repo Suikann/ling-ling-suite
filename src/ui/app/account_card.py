@@ -65,6 +65,7 @@ class AccountCard(Card):
         self._enter_there.set_words(action)
         is_out = not account.is_known and not self._huaxia.waiting
         self._why.set_words(self._huaxia.why or phrase("distribute.login.link_first"))
+        self._why.set_role("warn" if self._huaxia.why else "muted")
         self._why.setVisible(is_out)
 
     @property

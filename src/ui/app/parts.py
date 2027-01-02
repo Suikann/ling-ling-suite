@@ -92,6 +92,13 @@ class Text(_Worded, QLabel):
         self._is_level = False
         self.set_words(words)
 
+    def set_role(self, role: str):
+        """換成另一種字：同一行有時是說明、有時是出了什麼事"""
+        if self.property("role") != role:
+            self.setProperty("role", role)
+            self.style().unpolish(self)
+            self.style().polish(self)
+
     def level(self) -> "Text":
         """跟按鈕排在同一列、靠上對齊時用：第一行跟按鈕的字一樣高，折成幾行也是。回傳自己"""
         self._is_level = True

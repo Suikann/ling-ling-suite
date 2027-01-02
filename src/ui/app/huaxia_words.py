@@ -33,7 +33,6 @@ _STANDING = {
 _CHANGES = {
     Change.REPLACED: "distribute.change.replaced", Change.ADDED: "distribute.change.added", Change.TAKEN: "distribute.change.taken",
     Change.COUNT: "distribute.change.count", Change.MORE: "distribute.change.more", Change.UNUSED: "distribute.change.unused",
-    Change.LOST: "distribute.change.lost",
 }
 
 
@@ -63,7 +62,7 @@ def login_words(error: Exception) -> Words:
 
 
 def difference_words(difference: Difference, copies: int) -> Words:
-    """跟上次發的差在哪裡；第一次發的寫有幾份
+    """跟上次發的差在哪裡；第一次發的寫有幾份。華夏上不見了的另外寫（lost_words）
 
     Args:
         difference: 差在哪裡
@@ -76,7 +75,14 @@ def difference_words(difference: Difference, copies: int) -> Words:
     return beside(*(
         phrase("distribute.change.about", names=_about(names)) if change is Change.ABOUT else
         phrase(_CHANGES[change], count=len(names), names=_names(names)) for change, names in difference.changes.items()
+        if change is not Change.LOST
     ))
+
+
+def lost_words(difference: Difference) -> Words:
+    """「華夏上不見了：二胡」；都在時是空字串"""
+    lost = difference.changes.get(Change.LOST, ())
+    return phrase("distribute.change.lost", names=_names(lost)) if lost else ""
 
 
 def about_words(names: Sequence[str]) -> Words:

@@ -41,6 +41,7 @@ class PublishRow:
     Attributes:
         key: 哪一列
         title: 曲名、「全部」，或人數怎麼改
+        lost: 華夏上不見了哪些；寫在最前面，放不下時別的先縮
         about: 差在哪裡；人數的是華夏上幾個人
         warning: 缺哪些譜，或發不了的原因
         check: 勾了（True）、沒有勾（False）、只勾了一部分（None）
@@ -52,6 +53,7 @@ class PublishRow:
     """
     key: PublishKey
     title: Words
+    lost: Words = ""
     about: Words = ""
     warning: Words = ""
     check: Optional[bool] = False
@@ -68,7 +70,8 @@ class PublishRow:
 
     def spoken(self) -> str:
         """給螢幕閱讀器"""
-        return written(beside(self.title, check_words(self.check) if self.is_tickable else "", self.about, self.warning, self.state))
+        ticked = check_words(self.check) if self.is_tickable else ""
+        return written(beside(self.title, ticked, self.lost, self.about, self.warning, self.state))
 
 
 class _PublishPainter(RowPainter):
@@ -109,7 +112,8 @@ class _PublishPainter(RowPainter):
         if not data.is_piece:
             return [*texts, Drawn(title, whole, weight=weight, short=True)]
         above, below = two_lines(left, right, box)
-        return [*texts, Drawn(title, above, weight=weight, short=True), *self._facts(written(data.about), written(data.warning), below)]
+        facts = self._facts(written(data.lost), written(data.about), written(data.warning), below)
+        return [*texts, Drawn(title, above, weight=weight, short=True), *facts]
 
     def _count(self, title: str, theirs: str, whole: QRectF) -> List[Drawn]:
         """一個聲部的人數：改成幾人，後面寫華夏上幾人；放不下時前面的先縮"""
@@ -121,9 +125,15 @@ class _PublishPainter(RowPainter):
             Drawn(theirs, QRectF(name.right() + _ASIDE, whole.top(), tail, whole.height()), "muted", look.CAPTION_SIZE),
         ]
 
-    def _facts(self, about: str, warning: str, place: QRectF) -> List[Drawn]:
-        """差在哪裡與缺哪些譜寫成一行；放不下時前面的先縮，警示留著"""
+    def _facts(self, lost: str, about: str, warning: str, place: QRectF) -> List[Drawn]:
+        """不見了什麼、差在哪裡與缺哪些譜寫成一行；放不下時中間的先縮，再來是警示，不見了什麼一直看得到"""
         texts = []
+        if lost:
+            wide = width_of(lost, self.font(), look.CAPTION_SIZE)
+            if place.width() - wide - _ASIDE < _LEAST:  # 後面的寫不下：接在一起截短，停在上面看得到全文
+                return [Drawn(written(beside(lost, about, warning)), place, "muted", look.CAPTION_SIZE, short=True)]
+            texts.append(Drawn(lost, QRectF(place.left(), place.top(), wide, place.height()), "muted", look.CAPTION_SIZE, short=True))
+            place = place.adjusted(wide + _ASIDE, 0, 0, 0)
         if warning:
             needed = width_of(about, self.font(), look.CAPTION_SIZE)
             room = place.width() - width_of(warning, self.font(), look.CAPTION_SIZE) - _ASIDE
