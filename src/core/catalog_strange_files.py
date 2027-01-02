@@ -205,6 +205,8 @@ def with_contents_told(state: CatalogState, conflict: Conflict, base: Rows) -> C
         theirs = conflict.their_row((sheet, part_id)) if sheet == SHEET_PARTS else None
         if theirs is None or not (theirs["md5"] and theirs["drive_file_id"]) or conflict.keys not in ((), REGISTER):
             continue
+        if not conflict.keys and part_id in parts:
+            continue  # 整列的裡面，兩邊都還在的只是一起問在哪個樂章，譜照平常合、另外問
         file_id, now = theirs["drive_file_id"], parts.get(part_id, {}).get("drive_file_id", "")
         if base[SHEET_PARTS].get(part_id, {}).get("drive_file_id") == file_id:
             continue

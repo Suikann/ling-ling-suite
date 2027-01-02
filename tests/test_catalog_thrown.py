@@ -18,13 +18,14 @@ from core.catalog_constants import (
     KEPT_DAYS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_LOANS, SHEET_MOVEMENTS, SHEET_OVERVIEW, SHEET_PARTS,
     SHEET_PERFORMANCES, SHEET_PERFORMANCES_PAGE, SHEET_PIECES,
 )
+from core.catalog_conflicts import Conflict
 from core.catalog_drive_bin import with_overwritten
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_models import DriveFile
 from core.catalog_scores import SeenContent
 from core.catalog_state import CatalogState
 from core.catalog_status import StatusKind
-from core.catalog_strange_files import is_strange
+from core.catalog_strange_files import is_strange, with_contents_told
 from core.catalog_unsent_scores import without_ours
 from core.constants import LOCALE_ZH_TW
 from core.locale import phrase
@@ -1042,6 +1043,17 @@ class TestWrittenOver(unittest.TestCase):
         self.assertTrue(is_strange(state, DriveFile("f1", "", md5="later")))
         seen = {"t1": SeenContent("f1", "before", "theirs")}
         self.assertEqual(without_ours(seen, state, state.rows, frozenset()), seen)
+
+    def test_choosing_about_a_movement_says_nothing_about_the_scores_in_it(self):
+        """問樂章留不留時，兩邊都還在的分譜只選它在哪個樂章：譜不同的另外問，不能因此算看過、把這台的無聲寫上去"""
+        state, blank = CatalogState.empty(LOCALE_ZH_TW), dict.fromkeys(SHEET_HEADERS[SHEET_PARTS], "")
+        mine, theirs = ({**blank, "id": "t1", "drive_file_id": "f1", "md5": md5} for md5 in ("mine", "theirs"))
+        now = replace(state, rows={**state.rows, SHEET_PARTS: {"t1": mine}})
+        movement = Conflict(SHEET_MOVEMENTS, ("m1",), along=((SHEET_PARTS, "t1"),), theirs={SHEET_PARTS: {"t1": theirs}})
+        self.assertEqual(with_contents_told(now, movement, state.rows), now)
+        gone = with_contents_told(state, Conflict(SHEET_PARTS, ("t1",), theirs={SHEET_PARTS: {"t1": theirs}}), state.rows)
+        self.assertFalse(is_strange(gone, DriveFile("f1", "", md5="theirs")))
+        self.assertTrue(is_strange(gone, DriveFile("f1", "", md5="later")))
 
 
 if __name__ == "__main__":
