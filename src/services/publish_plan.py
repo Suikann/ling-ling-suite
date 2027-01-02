@@ -22,11 +22,11 @@ import hashlib
 import os
 import uuid
 from dataclasses import dataclass, field
-from typing import Callable, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.catalog_voices import larger
 from core.models import Headcount
-from core.publish_contents import LastPublished, OutgoingVoice, PieceContents
+from core.publish_contents import About, LastPublished, OutgoingVoice, PieceContents
 from core.publish_state import CountChoice
 from core.voice_names import VoiceKey, same_voice, voice_key
 from services.huaxia_client import HuaXiaEvent, HuaXiaPart, HuaXiaPiece, HuaXiaScore, lingling_storage_path
@@ -39,6 +39,8 @@ _NAMESPACE = uuid.UUID("5d0f6f0a-3f6b-5c0e-9f0b-6c696e676c69")
 _SLOT_LENGTH = 12
 # 沒填人數的聲部在 HuaXia 寫什麼：資料表自己的預設值
 _UNFILLED = ("1", 1)
+# 曲名、作曲家與時長（About）→ HuaXia 的欄位
+_ABOUT_COLUMNS = {"title": "title", "composer": "composer", "minutes": "duration_min"}
 # 這場不用的聲部在 HuaXia 寫什麼
 _UNUSED = ("0", 0)
 
@@ -118,6 +120,8 @@ class PiecePlan:
         kept: 人數留著華夏上的：分譜的編號 → 華夏上幾個人
         questions: 人數不同、要問人的
         unasked: 其中還沒問過的；照這樣發的話留著華夏上的
+        revises: 曲名、作曲家與時長要改的：HuaXia 的欄位 → （現在的，改成什麼）
+        about_there: 曲名、作曲家與時長裡別人在華夏上改過、不動的（About 的哪幾欄）
         divided: 有譜要發、華夏上卻是分部的聲部
         exists: 華夏上已經有這首曲目
     """
@@ -127,6 +131,8 @@ class PiecePlan:
     kept: Mapping[str, str] = field(default_factory=dict)
     questions: Tuple[CountQuestion, ...] = ()
     unasked: Tuple[CountQuestion, ...] = ()
+    revises: Mapping[str, Tuple[Any, Any]] = field(default_factory=dict)
+    about_there: Tuple[str, ...] = ()
     divided: Tuple[str, ...] = ()
     exists: bool = False
 
@@ -214,8 +220,27 @@ def plan_piece(
             [event for event in events if event.id not in there.events],
         ),
         {**known, **parts}, {member.part_id: each.voice for each in voices if each.create for member in each.members}, kept,
-        tuple(asked), tuple(question for question, is_new in asked.items() if is_new), tuple(each.voice for each in divisi if any(member.md5 for member in each.members)), there.exists,
+        tuple(asked), tuple(question for question, is_new in asked.items() if is_new),
+        *_revised(contents, there, last), tuple(each.voice for each in divisi if any(member.md5 for member in each.members)), there.exists,
     )
+
+
+def _revised(
+    contents: PieceContents, there: PieceThere, last: Optional[LastPublished],
+) -> Tuple[Dict[str, Tuple[Any, Any]], Tuple[str, ...]]:
+    """曲名、作曲家與時長：華夏上的還是上次泠靈寫的才跟著改，其他是別人改過的
+
+    Returns:
+        PiecePlan 的 revises 與 about_there
+    """
+    if there.piece is None:
+        return {}, ()
+    now = About(there.piece.title, there.piece.composer, there.piece.duration_min)
+    theirs = now.unlike(last.about) if last is not None and last.about is not None else About._fields
+    unlike = contents.about.unlike(now)
+    return {
+        _ABOUT_COLUMNS[name]: (getattr(now, name), getattr(contents.about, name)) for name in unlike if name not in theirs
+    }, tuple(name for name in unlike if name in theirs)
 
 
 def _grouped(voices: Sequence[OutgoingVoice]) -> List[_Voice]:

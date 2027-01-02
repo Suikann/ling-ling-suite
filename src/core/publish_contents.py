@@ -5,7 +5,7 @@
 要發的（PieceContents）由 CatalogView.to_publish 交出：這場要用的每個聲部幾個人、是哪一份譜，連同總譜。上次發的（LastPublished）
 記在演出紀錄的 published 欄，發成了才寫，寫的是按下「發譜」那一刻的內容：發的時候人又改了，之後照樣看得出有更動。
 
-比的是三樣：這場幾個人、是哪一份譜、還用不用這個聲部。聲部以分譜的編號認，改名稱不算有更動。
+比的是四樣：這場幾個人、是哪一份譜、還用不用這個聲部，與曲名、作曲家、時長。聲部以分譜的編號認，改名稱不算有更動。
 
 使用範例：
     contents = view.to_publish(performance_id)
@@ -15,7 +15,7 @@ import json
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 from core.constants import HuaXiaEnsemble
 from core.models import Headcount
@@ -63,6 +63,17 @@ class OutgoingScore:
     movement: str = ""
 
 
+class About(NamedTuple):
+    """曲目本身寫的：曲名、作曲家（沒填時為空字串）與時長（分鐘；沒填時為 None）"""
+    title: str
+    composer: str = ""
+    minutes: Optional[float] = None
+
+    def unlike(self, other: "About") -> Tuple[str, ...]:
+        """跟 other 哪幾欄不同（_fields 裡的名稱）"""
+        return tuple(name for name in self._fields if getattr(self, name) != getattr(other, name))
+
+
 @dataclass(frozen=True)
 class PieceContents:
     """一首（或一個樂章）在一場要發的全部，某一刻的
@@ -87,6 +98,11 @@ class PieceContents:
     scores: Tuple[OutgoingScore, ...] = ()
     repeated: Tuple[str, ...] = ()
     edition_id: str = ""
+
+    @property
+    def about(self) -> About:
+        """曲名、作曲家與時長"""
+        return About(self.title, self.composer, self.minutes)
 
     @property
     def copies(self) -> List[str]:
@@ -128,11 +144,13 @@ class LastPublished:
         voices: 分譜的編號 → 那個聲部
         scores: 樂章的編號（整首為空字串）→ 總譜；沒有總譜的不在裡面
         unused: 那時不用、人選了留華夏上的人數的聲部（分譜的編號）→ 是幾個人
+        about: 那時的曲名、作曲家與時長；以前發的沒有記，是 None
     """
     at: str = ""
     voices: Mapping[str, SentVoice] = field(default_factory=dict)
     scores: Mapping[str, str] = field(default_factory=dict)
     unused: Mapping[str, str] = field(default_factory=dict)
+    about: Optional[About] = None
 
     @classmethod
     def of(cls, contents: PieceContents, at: str, kept: Mapping[str, str]) -> "LastPublished":
@@ -148,14 +166,15 @@ class LastPublished:
             for each in contents.voices
         }
         scores = {each.movement_id: mark_of(each.md5) for each in contents.scores if each.md5}
-        return cls(at, voices, scores, {part_id: count for part_id, count in kept.items() if part_id not in voices})
+        return cls(at, voices, scores, {part_id: count for part_id, count in kept.items() if part_id not in voices}, contents.about)
 
     def to_cell(self) -> str:
         """寫進演出紀錄的 published 欄；後面空白的不寫，一格放得下幾百個聲部"""
         voices = {
             part_id: _trimmed([each.name, each.count, each.section, each.mark, each.kept]) for part_id, each in self.voices.items()
         }
-        cell = {"at": self.at, "voices": voices, "scores": self.scores, **({"unused": self.unused} if self.unused else {})}
+        cell = {"at": self.at, "voices": voices, "scores": self.scores}
+        cell.update({key: value for key, value in (("unused", self.unused), ("about", self.about)) if value})
         return json.dumps(cell, ensure_ascii=False, separators=(",", ":"))
 
     def moved(self, moved: Mapping[str, str]) -> "LastPublished":
@@ -173,13 +192,14 @@ class LastPublished:
             data = json.loads(cell)
             voices = {str(part_id): SentVoice(*map(_text, listed)) for part_id, listed in data["voices"].items()}
             scores, unused = ({str(key): _text(mark) for key, mark in each.items()} for each in (data["scores"], data.get("unused", {})))
-            return cls(_text(data["at"]), voices, scores, unused)
+            return cls(_text(data["at"]), voices, scores, unused, _about(data["about"]) if "about" in data else None)
         except (ValueError, TypeError, KeyError, AttributeError):
             return None
 
 
 class Change(Enum):
-    """一個聲部跟上次發的差在哪裡；值是寫的先後"""
+    """跟上次發的差在哪裡；值是寫的先後"""
+    ABOUT = 0      # 改了曲名、作曲家或時長；名稱是 About 的哪幾欄，不是聲部
     REPLACED = 1   # 換了譜
     ADDED = 2      # 上次缺譜，現在有了
     TAKEN = 3      # 上次有譜，現在沒有
@@ -229,6 +249,8 @@ def difference(now: PieceContents, last: Optional[LastPublished], written: Calla
         listed = found.setdefault(change, [])
         if name not in listed:
             listed.append(name)
+    for name in now.about.unlike(last.about) if last.about else ():
+        note(Change.ABOUT, name)
     for score in now.scores:
         _compare_copies(last.scores.get(score.movement_id, ""), mark_of(score.md5), score.movement, note)
     for movement_id in last.scores.keys() - {score.movement_id for score in now.scores}:
@@ -286,6 +308,16 @@ def _trimmed(cells: List[str]) -> List[str]:
     while cells and not cells[-1]:
         cells = cells[:-1]
     return cells
+
+
+def _about(cells: Any) -> About:
+    """讀回曲名、作曲家與時長
+
+    Raises:
+        TypeError: 不是 to_cell 寫的樣子
+    """
+    title, composer, minutes = cells
+    return About(_text(title), _text(composer), None if minutes is None else float(minutes))
 
 
 def _text(value: Any) -> str:

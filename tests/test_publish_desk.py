@@ -15,6 +15,7 @@ from core.concerts import Pick
 from core.constants import LOCALE_EN
 from core.models import Headcount
 from core.on_huaxia import OnHuaXia
+from core.piece_info import InfoField
 from core.publish_contents import Change, PublishState
 from core.publish_log import PublishAction, PublishRecord
 from core.publish_state import CountChoice, KeptCount
@@ -345,6 +346,46 @@ class TestWhatChanged(PublishDeskCase):
         self.assertEqual((len(before - after), len(after - before), self.uploads() - uploads), (1, 1, 1))
         self.assertEqual(len(self.huaxia.objects), 4)  # 換掉的那一份也從 Storage 刪了
         self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 2)
+
+    def about(self) -> tuple:
+        """第一首在華夏上的曲名、作曲家與時長"""
+        row = next(row for row in self.huaxia.tables["pieces"] if row["id"] == self.core.huaxia_piece(self.first))
+        return row["title"], row["composer"], row["duration_min"]
+
+    def set_info(self, field: InfoField, text: str) -> None:
+        """改望春風的曲目資訊"""
+        piece = self.core.view.piece(self.chunfeng)
+        self.core.set_info(self.chunfeng, "", piece.edition_id, field, text)
+
+    def test_title_composer_and_duration_follow_the_library(self):
+        for field, text in ((InfoField.TITLE, "望春風（新編）"), (InfoField.COMPOSER, "鄧雨賢"), (InfoField.DURATION, "5:30")):
+            self.set_info(field, text)
+        self.assertEqual(self.states(self.concert_id)[0], PublishState.CHANGED)
+        self.assertEqual(self.changes(), {Change.ABOUT: ("title", "composer", "minutes")})
+        self.looked()
+        self.publish(self.concert_id)
+        self.assertEqual(self.about(), ("望春風（新編）", "鄧雨賢", 5.5))
+        self.assertEqual(self.states(self.concert_id)[0], PublishState.SENT)
+        self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風（新編）", "茉莉花"])
+        self.assertTrue(self.looked().rows[0].difference.is_same)
+
+    def test_a_title_others_changed_on_huaxia_is_left_and_told(self):
+        row = next(row for row in self.huaxia.tables["pieces"] if row["title"] == "望春風")
+        row.update(title="望春風（合唱）")
+        sheet = self.looked()
+        self.assertEqual((sheet.rows[0].about_there, sheet.rows[0].is_due), (("title",), False))
+        self.set_info(InfoField.TITLE, "望春風（新編）")
+        self.set_info(InfoField.COMPOSER, "鄧雨賢")
+        self.publish(self.concert_id)
+        self.assertEqual(self.about(), ("望春風（合唱）", "鄧雨賢", None))
+        self.assertEqual(self.looked().rows[0].about_there, ("title",))
+
+    def test_a_title_others_changed_just_now_is_left(self):
+        self.set_info(InfoField.TITLE, "望春風（新編）")
+        row = next(row for row in self.huaxia.tables["pieces"] if row["title"] == "望春風")
+        self.huaxia.after("/rest/v1/event_pieces", lambda: self.huaxia.after("/rest/v1/scores", lambda: row.update(title="望春風（合唱）")))
+        self.publish(self.concert_id)
+        self.assertEqual(self.about()[0], "望春風（合唱）")
 
     def test_a_score_still_being_turned_goes_out_turned(self):
         """旋轉按過、還沒存的，發出去的是轉好的"""

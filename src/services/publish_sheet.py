@@ -55,6 +55,7 @@ class SheetRow:
         names: 原因說的是哪幾個聲部；總譜是空字串
         place: 太大的那一份在譜庫的哪裡
         questions: 人數跟華夏上的不同、要選的
+        about_there: 曲名、作曲家與時長裡別人在華夏上改過、不動的（About 的哪幾欄）
     """
     performance_id: str
     title: str
@@ -65,6 +66,7 @@ class SheetRow:
     names: Tuple[str, ...] = ()
     place: Optional[ScorePlace] = None
     questions: Tuple[CountQuestion, ...] = ()
+    about_there: Tuple[str, ...] = ()
 
     @property
     def is_due(self) -> bool:
@@ -167,7 +169,7 @@ class SheetMaker:
         plan = plan_piece(contents, "", piece, self._core.huaxia_parts(performance_id), last, {}, full=book.full)
         if plan.divided:
             return replace(row, problem=Problem.DIVIDED, names=plan.divided)
-        return replace(row, questions=plan.questions)
+        return replace(row, questions=plan.questions, about_there=plan.about_there)
 
     def _place(self, performance_id: str, part_id: str) -> ScorePlace:
         """一份譜在譜庫的哪裡；總譜的 part_id 是空字串"""

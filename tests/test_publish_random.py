@@ -28,7 +28,7 @@ from core.catalog_voices import larger
 from core.concerts import Pick
 from core.models import Headcount
 from core.on_huaxia import OnHuaXia
-from core.publish_contents import mark_of
+from core.publish_contents import About, mark_of
 from core.publish_log import PublishAction, PublishRecord
 from core.publish_state import CountChoice
 from services.file_service import FileService
@@ -56,7 +56,7 @@ ROUNDS, STEPS = 20, 50
 _OFTEN = (
     "set_stage_headcount", "set_stage_headcount", "set_stage_headcount", "set_headcount", "put_score", "put_score", "drop_score",
     "swap_scores", "rename_voice", "add_voice", "remove_voice", "set_concert", "move_in_program", "add_to_program", "remove_from_program",
-    "rotating", "set_voice_language", "set_instrument", "remove_movement", "remove_edition",
+    "rotating", "set_voice_language", "set_instrument", "remove_movement", "remove_edition", "set_info", "set_info",
 )
 # 做什麼、多常做
 ACTIONS = {
@@ -77,6 +77,7 @@ class Others:
         self._huaxia, self._chance, self._made = huaxia, chance, 0
         self.kept: Dict[str, List[dict]] = {}  # 資料表 → 他們放的每一列
         self.removed: Set[str] = set()         # 他們刪掉的曲目，還沒重新發
+        self.titled: Dict[str, str] = {}       # 他們改過曲名的曲目 → 改成什麼
         self.firm: Dict[str, str] = {}         # 他們改過人數、泠靈的人還沒說要照泠靈的：聲部 → 幾個人
 
     def _note(self, table: str, **values: str) -> None:
@@ -114,18 +115,22 @@ class Others:
             other = self._huaxia.add_piece("幹部另外放的")
             self._huaxia.put_in_folder(folder_id, other, sort=self._chance.randint(0, 9))
             self._note("piece_folder_items", folder_id=folder_id, piece_id=other)
-        elif roll < 0.91 and tops:
+        elif roll < 0.86 and tops:
             # 二十人以上的只有他們會填，看得出是誰寫的
             part, count = self._chance.choice(tops), self._chance.choice((self._chance.randint(0, 12), *(self._chance.randint(20, 40) for _more in range(2))))
             self._change(part, needed=str(count), needed_min=count)
             self.firm.pop(part["id"], None)
             if count >= 20:
                 self.firm[part["id"]] = str(count)
-        elif roll < 0.96 and tops:
+        elif roll < 0.91 and tops:
             self._change(self._chance.choice(tops), name=f"改名 {self._made}")
+        elif roll < 0.96:
+            self.titled[piece_id] = f"網頁上改的 {self._made}"
+            next(row for row in self._huaxia.tables["pieces"] if row["id"] == piece_id).update(title=self.titled[piece_id])
         elif roll > 0.97:
             self._huaxia.remove_piece(piece_id)
             self.removed.add(piece_id)
+            self.titled.pop(piece_id, None)
             gone = {row["id"] for row in parts}
             for table, rows in self.kept.items():
                 self.kept[table] = [row for row in rows if row.get("piece_id") != piece_id and row.get("part_id") not in gone]
@@ -149,9 +154,13 @@ class Others:
                     del self.firm[part_id]
 
     def overruled(self) -> List[tuple]:
-        """沒有問過人就被蓋掉的人數：（聲部，他們填的，現在的）"""
-        now = {row["id"]: row["needed"] for row in self._huaxia.tables["piece_parts"]}
-        return [(part_id, count, now[part_id]) for part_id, count in self.firm.items() if now.get(part_id, count) != count]
+        """沒有問過人就被蓋掉的人數，與被蓋掉的曲名：（聲部或曲目，他們填的，現在的）"""
+        counts = {row["id"]: row["needed"] for row in self._huaxia.tables["piece_parts"]}
+        titles = {row["id"]: row["title"] for row in self._huaxia.tables["pieces"]}
+        return [
+            (row_id, theirs, now[row_id]) for told, now in ((self.firm, counts), (self.titled, titles))
+            for row_id, theirs in told.items() if now.get(row_id, theirs) != theirs
+        ]
 
     def lost(self) -> List[tuple]:
         """他們放的有哪些不見了、被改了；先後與聲部組跟著別的聲部走的不算"""
@@ -243,6 +252,21 @@ class Checks:
         left = {known[part_id]: count for part_id, count in last.unused.items() if part_id in known}
         for part_id in {each for each in known.values() if each in parts} - counts.keys():
             self.assertEqual(parts[part_id]["needed"], left.get(part_id, "0"), "這場不用的")
+
+    def check_about(self, core, rows: Sequence[SheetRow], only_others: bool) -> None:
+        """剛發過的每一首，曲名、作曲家與時長跟譜庫一樣；不一樣的發譜頁都說是別人改的
+
+        Args:
+            core: 哪一台
+            rows: 發過之後的發譜頁
+            only_others: 說是別人改的，一定是 others 改過的；兩台電腦的另一台還沒同步時也會像別人改的
+        """
+        there = {row["id"]: row for row in self.huaxia.tables["pieces"]}
+        for row in (row for row in rows if row.problem is None):
+            piece, about = there[huaxia_piece_id(row.performance_id)], core.view.concerts.to_publish(row.performance_id).about
+            unlike = about.unlike(About(piece["title"], piece["composer"], piece["duration_min"]))
+            self.assertEqual(unlike, row.about_there, about.title)
+            self.assertTrue(not unlike or not only_others or unlike == ("title",) and piece["id"] in self.others.titled)
 
     def check_nothing_twice(self, rows: Set[str], concerts: Set[str]) -> None:
         """每場每首只有一個曲目，每場只有一個資料夾"""
@@ -495,6 +519,7 @@ class Alone(Checks, PublishDeskCase):
         self.assertLessEqual(left, {row.performance_id for row in sheet.rows if row.problem is not None}, "只剩發不了的")
         self.assertEqual([row.title for row in sheet.rows if row.problem is None and not row.difference.is_same], [])
         self.assertTrue(sheet.is_placed)
+        self.check_about(self.core, sheet.rows, only_others=True)
         sent = {row.performance_id for row in free}
         self.assertFalse(sent & self.core.publishing.started.keys())
         if all(row.problem is None for row in sheet.rows):
@@ -714,6 +739,7 @@ class Together(Checks, GoogleCoreTestCase):
         computer.jobs.finish()
         ended = desk.take_ended()
         self.assertEqual((ended.trouble, ended.failures, ended.is_placed), (None, (), True))
+        self.check_about(computer.core, desk.sheet(concert_id).rows, only_others=False)
         return event_id
 
 

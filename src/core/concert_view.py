@@ -264,10 +264,8 @@ class ConcertsView:
         contents, row = self._outgoing(stage.row, stage.voices), stage.row
         orchestra = self._book.orchestra_of(voice.name for voice in stage.voices)
         sections = section_names(OrchestraType.CHINESE) if orchestra is OrchestraType.CHINESE else ()  # 華夏只收國樂團的
-        seconds = self._seconds_of(row.piece_id, row.edition_id, row.movement_id)
         return replace(
-            contents, composer=row.composer, minutes=duration_minutes(seconds),
-            ensemble=HuaXiaEnsemble.SIZHU if _SIZHU in self._rows[SHEET_PIECES][row.piece_id]["genre"] else HuaXiaEnsemble.TUTTI,
+            contents, ensemble=HuaXiaEnsemble.SIZHU if _SIZHU in self._rows[SHEET_PIECES][row.piece_id]["genre"] else HuaXiaEnsemble.TUTTI,
             voices=tuple(
                 replace(voice, section=section if (section := self._book.section_of(voice.name, orchestra)) in sections else "")
                 for voice in contents.voices
@@ -328,7 +326,7 @@ class ConcertsView:
         return PublishState.SENT if is_same else PublishState.CHANGED
 
     def _outgoing(self, row: ProgramRow, voices: Sequence[StageVoice]) -> PieceContents:
-        """要發的裡，比得出有沒有更動的：聲部與人數、每一份譜"""
+        """要發的裡，比得出有沒有更動的：聲部與人數、每一份譜、曲名與作曲家、時長"""
         used, there = [voice for voice in voices if not voice.is_unused], self._edition_voices(row)
         places = stage_places(there, row.edition_id, row.movement_id) or [
             place for place in there.places(row.edition_id) if place.movement_id == row.movement_id and has_file(place.score)
@@ -336,8 +334,9 @@ class ConcertsView:
         lists: Dict[str, List[str]] = {}
         for voice in used:
             lists.setdefault(voice.movement_id, []).append(voice.name)
+        minutes = duration_minutes(self._seconds_of(row.piece_id, row.edition_id, row.movement_id))
         return PieceContents(
-            row.id, row.full_title, edition_id=row.edition_id, voices=tuple(
+            row.id, row.full_title, row.composer, minutes, edition_id=row.edition_id, voices=tuple(
                 OutgoingVoice(voice.part_id, voice.name, voice.now, "", voice.md5, voice.movement) for voice in used
             ),
             scores=tuple(OutgoingScore(

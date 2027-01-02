@@ -1141,7 +1141,7 @@ def guess_section(name: str) -> Optional[str]:
 # 撤回與收回經 REST 刪除的資料表（HuaXia 的 RLS 讓幹部刪得到的：score_write、part_write）
 _DELETE_TABLES = frozenset({"scores", "piece_parts"})
 # 經 REST 修改的資料表（撤回時取消歸分部、資料夾改名；HuaXia 的 RLS 讓幹部改得到的：part_write、pfolder_write）
-_UPDATE_TABLES = frozenset({"piece_parts", "piece_folders"})
+_UPDATE_TABLES = frozenset({"pieces", "piece_parts", "piece_folders"})
 # 經 REST 新增的資料表 → 主鍵（HuaXia 的 RLS 讓幹部新增得到的：pfolder_write、pfitem_write）
 _INSERT_TABLES = {"piece_folders": ("id",), "piece_folder_items": ("folder_id", "piece_id")}
 # 欄 → 指到哪張資料表

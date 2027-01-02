@@ -24,7 +24,7 @@ from services.publish_plan import CountQuestion
 from services.publish_sheet import Problem, PublishSheet, SheetRow
 from ui.app import look
 from ui.app.huaxia_sign_in import HuaXiaSignIn
-from ui.app.huaxia_words import difference_words, lacking_words, problem_words, trouble_words
+from ui.app.huaxia_words import about_words, difference_words, lacking_words, problem_words, trouble_words
 from ui.app.parts import Choice, PushButton, ShortText, Text, Words, band, beside, column, panel, row
 from ui.app.publish_rows import ALL, PublishKey, PublishRow, PublishRows
 
@@ -201,7 +201,7 @@ class PublishPane(QWidget):
         if each.problem is not None:
             return problem_words(each.problem, each.names)
         failure = self._desk.failure(each.performance_id)
-        return phrase("distribute.refused", why=failure) if failure else lacking_words(each.lacking)
+        return phrase("distribute.refused", why=failure) if failure else beside(lacking_words(each.lacking), about_words(each.about_there))
 
     def _uses_ours(self, question: CountQuestion) -> bool:
         """一個聲部的人數照泠靈的；人沒有動過時是先選好的"""

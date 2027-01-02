@@ -37,7 +37,7 @@ import datetime
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 from urllib.parse import quote, urlencode
 
 import requests
@@ -739,6 +739,25 @@ class HuaXiaClient:
             return {row["file_path"] for row in rows}
         except (KeyError, TypeError) as e:
             raise HuaXiaError(HuaXiaErrorKind.REJECTED, f"unexpected scores: {e}") from e
+
+    def revise_piece(self, access_token: str, piece_id: str, changes: Mapping[str, Tuple[Any, Any]]) -> bool:
+        """改一首曲目的曲名、作曲家或時長；文字的幾欄要還是原本那樣才改，剛被別人改過的不蓋掉
+
+        Args:
+            access_token: 使用者的 access token
+            piece_id: 曲目編號
+            changes: 欄位 → （讀到的，改成什麼）
+
+        Returns:
+            改到了；曲目已經不在、剛被別人改過，或沒有權限（HuaXia 不報錯）時為 False
+
+        Raises:
+            HuaXiaError: 連不上或修改失敗
+        """
+        as_read = {column: f"eq.{old}" for column, (old, _new) in changes.items() if isinstance(old, str)}
+        return bool(self._write_ids(
+            "PATCH", "pieces", access_token, [piece_id], body={column: new for column, (_old, new) in changes.items()}, filters=as_read,
+        ))
 
     # --- 曲目資料夾 ---
 

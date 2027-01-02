@@ -135,12 +135,27 @@ class PieceSender:
         if plan.divided:
             job.failures[performance_id] = phrase("distribute.why.divided")
             return False
+        if plan.revises and not self._revise(job, performance_id, plan):
+            return False
         job.kept[performance_id] = tuple(KeptCount(contents.title, each.name, each.theirs) for each in plan.unasked)
         published = LastPublished.of(contents, self._jobs.now().isoformat(timespec="milliseconds"), plan.kept).to_cell()
         if plan.is_empty:
             self.core.note_published(performance_id, piece_id, published, parts_cell(plan.parts), contents.edition_id)
             return True
         return self._switch(job, performance_id, plan, published)
+
+    def _revise(self, job: Job, performance_id: str, plan: PiecePlan) -> bool:
+        """改曲名、作曲家與時長；比別的先改，沒有記成發好了才會再試。剛被別人改過的留著別人的。回傳值與例外同 send"""
+        auth = self._account.auth
+        try:
+            auth.client.revise_piece(auth.access_token(), plan.snapshot.piece_id, plan.revises)
+        except HuaXiaError as error:
+            if error.kind is not HuaXiaErrorKind.REJECTED:
+                raise
+            check(self._account)
+            job.failures[performance_id] = error.detail
+            return False
+        return True
 
     def _switch(self, job: Job, performance_id: str, plan: PiecePlan, published: str) -> bool:
         """傳檔、切換、清舊檔，記下結果；參數與例外同 send"""

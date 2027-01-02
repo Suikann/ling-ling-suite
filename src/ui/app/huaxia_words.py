@@ -73,8 +73,19 @@ def difference_words(difference: Difference, copies: int) -> Words:
     if difference.is_same:
         return phrase("distribute.same")
     return beside(*(
+        phrase("distribute.change.about", names=_about(names)) if change is Change.ABOUT else
         phrase(_CHANGES[change], count=len(names), names=_names(names)) for change, names in difference.changes.items()
     ))
+
+
+def about_words(names: Sequence[str]) -> Words:
+    """曲名、作曲家或時長有人在華夏上改過，不動它；names 是哪幾欄，沒有時是空字串"""
+    return phrase("distribute.about.theirs", names=_about(names)) if names else ""
+
+
+def _about(names: Sequence[str]) -> Tuple[Phrase, ...]:
+    """「曲名、作曲」"""
+    return tuple(phrase(f"distribute.about.{name}") for name in names)
 
 
 def _names(names: Sequence[str]) -> Union[Phrase, Tuple[Phrase, ...]]:
