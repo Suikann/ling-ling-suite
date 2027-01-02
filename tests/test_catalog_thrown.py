@@ -952,6 +952,28 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
                 row = self.row_of(SHEET_PARTS, id=part_id)
                 self.assertEqual((row["md5"], row["drive_file_id"] == file_id), (theirs if use_theirs else mine, use_theirs))
 
+    def test_choosing_the_first_of_two_put_on_drive_gets_it_from_the_old_versions(self):
+        """人在 Drive 上連換兩次，問的是第一次的：選了它之後又問第二次的，還是用第一次的，就從舊版本拿，不說內容沒有了"""
+        part_id = self.core.add_voice(self.piece.id, "", "中胡")
+        self.settled()
+        self.replace_score(self.core, part_id, self.new_score("mine"))
+        self.jobs.finish()
+        file_id = self.kept(self.core).rows[SHEET_PARTS][part_id]["drive_file_id"]
+        first = self.put_on_drive(file_id, "first")
+        self.core.drop_score(part_id)
+        self.jobs.advance(60)
+        asked, = self.core.elsewhere.to_choose
+        second = self.put_on_drive(file_id, "second")
+        self.core.choose(asked, 1)
+        self.jobs.advance(60)
+        asked, = self.core.elsewhere.to_choose
+        self.core.choose(asked, 0)
+        self.settled()
+        self.assertEqual(self.row_of(SHEET_PARTS, id=part_id)["md5"], first)
+        self.assertTrue(self.core.score_path(first))
+        self.assertTrue(self.google.drive.is_trashed(file_id))
+        self.assertEqual(self.google.drive.file(file_id).md5, second)
+
     def test_undoing_an_import_keeps_what_was_put_on_drive_meanwhile(self):
         """匯入剛傳好、還沒寫進試算表，人就換掉其中一份；復原匯入時先問，選了 Drive 上的整首就回來"""
         for use_theirs in (True, False):

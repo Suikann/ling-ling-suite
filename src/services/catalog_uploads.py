@@ -28,7 +28,7 @@ from core.catalog_renames import folder_names, ours, with_names_tried, with_new_
 from core.catalog_scores import ScorePlace
 from core.catalog_state import CatalogState
 from core.catalog_status import LackingScore, Why
-from core.catalog_strange_files import is_strange, with_question
+from core.catalog_strange_files import files_with, is_strange, with_question
 from core.catalog_unsent_scores import (
     Putting, ScoreUpload, folder_keys, putting, with_attempt, with_folder, with_ids, with_only_content, with_uploaded, without_file,
     without_folder,
@@ -38,6 +38,7 @@ from core.locale import phrase
 from core.movement_folder_steps import with_old_folder
 from services.catalog_folder_service import EditionFolderIds
 from services.catalog_service import CatalogService
+from services.catalog_trash import fetched_content
 from services.google_link import GoogleLink, Turn
 from services.jobs import Lane
 from services.library_files import LibraryFiles, edition_folders
@@ -310,16 +311,20 @@ class ScoreUploads:
         return file
 
     def _content(self, service: CatalogService, upload: ScoreUpload) -> bytes:
-        """要傳的內容；這台電腦上沒有而那個檔的舊版本裡有的（別台換的，還沒抄下來就又換掉、又改回去），從 Drive 拿回來放好
+        """要傳的內容；這台電腦上沒有而那個檔的舊版本裡有的（別台換的，還沒抄下來就又換掉、又改回去），從 Drive 拿回來放好。在不再登記的檔裡
+        的也是：人在 Drive 上連換兩次，選了第一次的
 
         Raises:
             Refused: 這台電腦上的檔讀不到或壞了，或從來不在這台電腦上，Drive 上也沒有
         """
-        content = self._store.read_score(upload.md5)
+        here = content = self._store.read_score(upload.md5)
         if content is None and upload.is_registered:
             content = service.old_content(upload.file_id, upload.md5)
-            if content is not None:
-                self._store.put(upload.md5, content)
+        if content is None and upload.md5 not in self._store.here:
+            files = files_with(self._keeper.state, upload.md5)
+            content = next(filter(None, (fetched_content(service, file_id, upload.md5) for file_id in files)), None)
+        if here is None and content is not None:
+            self._store.put(upload.md5, content)
         if content is None:
             is_own = upload.md5 in self._store.here or self._is_from_here(upload.md5)
             raise Refused(Why.BROKEN if is_own else Why.NOT_ARRIVED)

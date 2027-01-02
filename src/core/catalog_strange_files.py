@@ -44,6 +44,11 @@ def known_contents(state: CatalogState, file_id: str) -> Set[str]:
     return found - {""}
 
 
+def files_with(state: CatalogState, md5: str) -> List[str]:
+    """不再登記的檔裡，可能有這份內容的是哪幾個（現在的或舊版本）"""
+    return [key[len(KNOWN_FILE):] for key, contents in state.known_on_drive.items() if key.startswith(KNOWN_FILE) and md5 in contents]
+
+
 def _holders(state: CatalogState, file_id: str) -> List[str]:
     """登記這個檔、或記得它是自己原本那個檔的分譜"""
     parts = state.rows[SHEET_PARTS]
