@@ -22,6 +22,7 @@ Storage 檔的刪除與孤兒檔清理
     deletion = delete_unregistered(huaxia_auth, replaced_paths)   # deletion.deleted 是真的刪掉的
 """
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Collection, Iterable, List, Mapping, NamedTuple, Optional, Set
 
 from core.locale import t
@@ -104,6 +105,7 @@ class OrphanCleanup:
 
 def clear_orphans(
     auth: HuaXiaAuthService, pieces: Mapping[str, str], keep: Collection[str] = (), log: Optional[ActivityLog] = None,
+    before: Optional[datetime] = None,
 ) -> List[OrphanCleanup]:
     """清掉這幾首曲目底下泠靈路徑格式、但沒有任何登記指著的檔；不碰 keep 裡的與不是泠靈路徑格式的
 
@@ -112,6 +114,7 @@ def clear_orphans(
         pieces: 曲目編號對應曲名，依清理的順序
         keep: 這次自己要用、還沒登記的 Storage 路徑（例如這次發譜要傳的），不算孤兒檔
         log: 紀錄檔；省略時不寫
+        before: 只清這個時候以前傳的（帶時區），別台電腦剛傳好、還沒登記的才不會被清掉；省略時不管什麼時候傳的
 
     Returns:
         每首曲目的結果，依 pieces 的順序；失敗不丟出，記在結果裡
@@ -120,7 +123,7 @@ def clear_orphans(
     cleanups = []
     for piece_id, piece_title in pieces.items():
         try:
-            deleted = _clear_piece(auth, piece_id, keep)
+            deleted = _clear_piece(auth, piece_id, keep, before)
         except HuaXiaError as e:
             cleanup = OrphanCleanup(piece_id, piece_title, code=e.code, detail=e.detail or str(e))
         else:
@@ -130,13 +133,17 @@ def clear_orphans(
     return cleanups
 
 
-def _clear_piece(auth: HuaXiaAuthService, piece_id: str, keep: Collection[str]) -> List[str]:
-    """清一首曲目的孤兒檔，回傳刪掉的路徑
+def _clear_piece(auth: HuaXiaAuthService, piece_id: str, keep: Collection[str], before: Optional[datetime]) -> List[str]:
+    """清一首曲目的孤兒檔，回傳刪掉的路徑；參數同 clear_orphans
 
     Raises:
         HuaXiaError: 列不出、讀不到登記或刪不掉
     """
-    stored = auth.client.stored_files(auth.access_token(), lingling_storage_folder(piece_id))
+    folder = lingling_storage_folder(piece_id)
+    stored: Collection[str] = (
+        auth.client.stored_files(auth.access_token(), folder) if before is None else
+        [path for path, since in auth.client.stored_since(auth.access_token(), folder).items() if since < before]
+    )
     candidates = sorted(path for path in stored if is_lingling_path(path) and path not in keep)
     return delete_unregistered(auth, candidates).deleted
 

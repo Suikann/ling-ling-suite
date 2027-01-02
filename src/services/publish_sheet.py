@@ -16,9 +16,9 @@ from typing import TYPE_CHECKING, List, Optional, Sequence, Tuple
 
 from core.catalog_scores import ScorePlace
 from core.concert_view import ConcertView
-from core.publish_contents import Difference, LastPublished, PieceContents, difference
+from core.publish_contents import Change, Difference, LastPublished, PieceContents, difference
 from services.huaxia_client import HuaXiaEvent
-from services.publish_plan import CountQuestion, huaxia_folder_id, huaxia_piece_id, plan_piece
+from services.publish_plan import CountQuestion, huaxia_folder_id, huaxia_piece_id, lost_there, plan_piece
 from services.publish_there import ConcertThere, is_placed
 
 if TYPE_CHECKING:
@@ -169,7 +169,9 @@ class SheetMaker:
         plan = plan_piece(contents, "", piece, self._core.huaxia_parts(performance_id), last, {}, full=book.full)
         if plan.divided:
             return replace(row, problem=Problem.DIVIDED, names=plan.divided)
-        return replace(row, questions=plan.questions, about_there=plan.about_there)
+        lost = lost_there(contents, piece, last, plan) if last is not None else ()
+        changes = replace(row.difference, changes={**row.difference.changes, Change.LOST: lost}) if lost else row.difference
+        return replace(row, difference=changes, questions=plan.questions, about_there=plan.about_there)
 
     def _place(self, performance_id: str, part_id: str) -> ScorePlace:
         """一份譜在譜庫的哪裡；總譜的 part_id 是空字串"""

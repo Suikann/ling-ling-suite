@@ -33,6 +33,7 @@ _STANDING = {
 _CHANGES = {
     Change.REPLACED: "distribute.change.replaced", Change.ADDED: "distribute.change.added", Change.TAKEN: "distribute.change.taken",
     Change.COUNT: "distribute.change.count", Change.MORE: "distribute.change.more", Change.UNUSED: "distribute.change.unused",
+    Change.LOST: "distribute.change.lost",
 }
 
 

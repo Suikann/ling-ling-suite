@@ -37,7 +37,7 @@ import datetime
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple, TypeVar
 from urllib.parse import quote, urlencode
 
 import requests
@@ -78,6 +78,8 @@ _SESSION_GONE_CODES = frozenset({
     "refresh_token_not_found", "refresh_token_already_used", "session_not_found", "session_expired",
 })
 
+
+T = TypeVar("T")
 
 # 讀一首曲目要哪幾欄（HuaXiaPiece）
 _PIECE_COLUMNS = "id,title,composer,duration_min,ensemble,archived"
@@ -873,8 +875,16 @@ class HuaXiaClient:
         Raises:
             HuaXiaError: 連不上或讀取失敗
         """
+        return self._stored(access_token, folder, page_size, lambda entry: int((entry.get("metadata") or {}).get("size") or 0))
+
+    def stored_since(self, access_token: str, folder: str) -> Dict[str, datetime.datetime]:
+        """同 stored_files，檔案的完整路徑對應什麼時候傳的（帶時區）"""
+        return self._stored(access_token, folder, _STORAGE_PAGE_SIZE, lambda entry: datetime.datetime.fromisoformat(entry["created_at"]))
+
+    def _stored(self, access_token: str, folder: str, page_size: int, about: Callable[[Dict[str, Any]], T]) -> Dict[str, T]:
+        """列出一個資料夾底下一層的檔；about 從列出的一筆取要的那一項。其他同 stored_files"""
         folder = folder.strip("/")
-        found: Dict[str, int] = {}
+        found: Dict[str, T] = {}
         offset = 0
         while True:
             entries = self._call(
@@ -884,7 +894,7 @@ class HuaXiaClient:
             try:
                 for entry in entries:
                     if entry.get("id") is not None:
-                        found[f"{folder}/{entry['name']}"] = int((entry.get("metadata") or {}).get("size") or 0)
+                        found[f"{folder}/{entry['name']}"] = about(entry)
             except (KeyError, TypeError, ValueError, AttributeError) as e:
                 raise HuaXiaError(HuaXiaErrorKind.REJECTED, f"unexpected storage listing: {e}") from e
             if len(entries) < page_size:

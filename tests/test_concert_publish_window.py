@@ -259,6 +259,19 @@ class TestSending(PublishWindowCase):
         self.settle()
         self.assertEqual(self.program(window), ["已發"] * 4)
 
+    def test_what_others_changed_on_huaxia_is_written_on_the_row(self):
+        window = self.open_page()
+        self.open_publishing(window)
+        self.click(window, "發 4 首")
+        self.settle()
+        self.huaxia.remove_part(next(row["id"] for row in self.huaxia.tables["piece_parts"] if row["name"] == "二胡 I"))
+        next(row for row in self.huaxia.tables["pieces"] if row["title"] == "望春風").update(title="望春風（合唱）")
+        self.open_publishing(window)
+        words = " ".join(next(row for row in self.rows(window) if row[0] == "望春風"))
+        self.assertIn("華夏上不見了：二胡 I", words)
+        self.assertIn("有人在華夏改過曲名，沒動", words)
+        self.assertEqual(self.ticked(window), ["望春風"])
+
     def test_how_many_are_assigned_is_shown_once_signed_in(self):
         window = self.open_page()
         self.open_publishing(window)

@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, Mapping, NamedTuple, Op
 
 from core.catalog_voices import larger
 from core.models import Headcount
-from core.publish_contents import About, LastPublished, OutgoingVoice, PieceContents
+from core.publish_contents import About, LastPublished, OutgoingScore, OutgoingVoice, PieceContents, mark_of
 from core.publish_state import CountChoice
 from core.voice_names import VoiceKey, same_voice, voice_key
 from services.huaxia_client import HuaXiaEvent, HuaXiaPart, HuaXiaPiece, HuaXiaScore, lingling_storage_path
@@ -70,11 +70,13 @@ class PieceThere:
         scores: 登記的樂譜，連同別人放的
         events: 掛著哪幾場（場次的編號）
         piece: 曲目本身；華夏上沒有時為 None
+        missing: 登記著、檔卻已經不在 Storage 的泠靈的譜（路徑）；沒有去看時是空的
     """
     parts: Sequence[HuaXiaPart] = ()
     scores: Sequence[HuaXiaScore] = ()
     events: FrozenSet[str] = frozenset()
     piece: Optional[HuaXiaPiece] = None
+    missing: FrozenSet[str] = frozenset()
 
     @property
     def exists(self) -> bool:
@@ -123,6 +125,7 @@ class PiecePlan:
         revises: 曲名、作曲家與時長要改的：HuaXia 的欄位 → （現在的，改成什麼）
         about_there: 曲名、作曲家與時長裡別人在華夏上改過、不動的（About 的哪幾欄）
         divided: 有譜要發、華夏上卻是分部的聲部
+        files: 發好之後泠靈登記著的每一份，連同已經登記、不必動的
         exists: 華夏上已經有這首曲目
     """
     snapshot: GroupSnapshot
@@ -134,6 +137,7 @@ class PiecePlan:
     revises: Mapping[str, Tuple[Any, Any]] = field(default_factory=dict)
     about_there: Tuple[str, ...] = ()
     divided: Tuple[str, ...] = ()
+    files: Tuple[SnapshotFile, ...] = ()
     exists: bool = False
 
     @property
@@ -221,8 +225,44 @@ def plan_piece(
         ),
         {**known, **parts}, {member.part_id: each.voice for each in voices if each.create for member in each.members}, kept,
         tuple(asked), tuple(question for question, is_new in asked.items() if is_new),
-        *_revised(contents, there, last), tuple(each.voice for each in divisi if any(member.md5 for member in each.members)), there.exists,
+        *_revised(contents, there, last), tuple(each.voice for each in divisi if any(member.md5 for member in each.members)), tuple(adds), there.exists,
     )
+
+
+def lost_there(contents: PieceContents, there: PieceThere, last: LastPublished, plan: PiecePlan) -> Tuple[str, ...]:
+    """上次發過、現在也還要發的，華夏上卻沒有了：聲部被刪掉，譜被拿掉，或登記著而檔不在。換了譜的不算，本來就會重發
+
+    Args:
+        contents: 現在要發的
+        there: 以幹部身分讀到的華夏；不是幹部的看不到全部，不能拿來比
+        last: 上次發的
+        plan: 照它們算出來要改什麼
+
+    Returns:
+        哪幾個聲部，依總譜的順序；總譜是空字串，好幾個樂章時寫是哪個樂章
+    """
+    kept: Dict[Optional[str], List[str]] = {}
+    for score in there.scores:
+        if score.lingling and score.file_path not in there.missing:
+            kept.setdefault(score.part_id, []).append(score.file_path)
+    wanted: Dict[Optional[str], List[Tuple[str, str]]] = {}  # 聲部 → 它的每一份：（名稱，登記位置）
+    for score in contents.scores:
+        if score.md5 and last.scores.get(score.movement_id) == mark_of(score.md5):
+            wanted.setdefault(None, []).append((score.movement, _score_slot(score)))
+    gone = set()
+    for voice in contents.voices:
+        before = last.voices.get(voice.part_id)
+        if before is not None and voice.part_id in plan.creating:
+            gone.add(voice.full_name)
+        elif before is not None and voice.md5 and before.mark == mark_of(voice.md5):
+            wanted.setdefault(plan.parts.get(voice.part_id, ""), []).append((voice.full_name, _slot(f"part:{voice.part_id}")))
+    for part_id, copies in wanted.items():
+        here = kept.get(part_id, [])
+        if len(here) < len(copies):  # 併過曲目的登記位置是以前的，份數對就是都在
+            gone |= {name for name, slot in copies if not any(path.endswith(f"-{slot}.pdf") for path in here)}
+    return tuple(name for name in dict.fromkeys((*(each.movement for each in contents.scores), *(
+        each.full_name for each in contents.voices
+    ))) if name in gone)
 
 
 def _revised(
@@ -390,12 +430,16 @@ def _files(
                 lingling_storage_path(piece_id, file.sha256, slot),
             ))
     for score in contents.scores:
-        slot = SCORE_STORAGE_SLOT if not score.movement else _slot(f"score:{score.movement_id}")
-        add(score.md5, slot, " ".join(filter(None, (score.movement, SCORE_TITLE))))
+        add(score.md5, _score_slot(score), " ".join(filter(None, (score.movement, SCORE_TITLE))))
     for each in voices:
         for member in each.members:
             add(member.md5, _slot(f"part:{member.part_id}"), member.full_name, each.part, each.voice if each.create else None)
     return found, {file.storage_path for file in found}
+
+
+def _score_slot(score: OutgoingScore) -> str:
+    """一份總譜的登記位置"""
+    return SCORE_STORAGE_SLOT if not score.movement else _slot(f"score:{score.movement_id}")
 
 
 def _slot(key: str) -> str:

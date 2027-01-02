@@ -597,6 +597,36 @@ class TestWhatOthersDid(PublishDeskCase):
         self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "6-8", 1)]])
         self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "茉莉花"])
 
+    def test_scores_and_voices_deleted_on_huaxia_are_named_and_put_back(self):
+        score = next(row for row in self.huaxia.tables["scores"] if row["part_id"] == self.parts["二胡"])
+        self.huaxia.tables["scores"].remove(score)
+        del self.huaxia.objects[score["file_path"]]
+        self.huaxia.remove_part(self.parts["梆笛"])
+        row = self.look()
+        self.assertEqual((dict(row.difference.changes), row.is_due), ({Change.LOST: ("梆笛", "二胡")}, True))
+        self.publish(self.concert_id)
+        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "6-8", 1)]])
+        self.assertTrue(self.look().difference.is_same)
+
+    def test_a_registered_score_whose_file_is_gone_is_named_and_sent_again(self):
+        scores = [dict(row) for row in self.huaxia.tables["scores"]]
+        path = next(row["file_path"] for row in scores if row["piece_id"] == self.piece and row["part_id"] is None)
+        del self.huaxia.objects[path]
+        row = self.look()
+        self.assertEqual((dict(row.difference.changes), row.is_due), ({Change.LOST: ("",)}, True))
+        self.publish(self.concert_id)
+        self.assertIn(path, self.huaxia.objects)
+        self.assertEqual(self.huaxia.tables["scores"], scores)  # 登記的還是原本那一筆
+        self.assertTrue(self.look().difference.is_same)
+
+    def test_a_file_taken_away_while_sending_is_put_back(self):
+        """別台同時清舊檔，把剛登記的一起刪了"""
+        self.put_new_score("二胡")
+        self.huaxia.after("/rest/v1/rpc/lingling_publish", self.huaxia.objects.clear)
+        self.publish(self.concert_id)
+        ours = {row["file_path"] for row in self.huaxia.tables["scores"] if row["piece_id"] == self.piece}
+        self.assertLessEqual(ours, self.huaxia.objects.keys())
+
     def test_a_folder_deleted_on_huaxia_is_made_again_and_others_pieces_stay(self):
         folder = self.huaxia.tables["piece_folders"][0]["id"]
         other = self.huaxia.add_piece("幹部另外放的")
@@ -1190,6 +1220,37 @@ class TestTwoComputers(GoogleCoreTestCase):
         self.sync()
         last = [core.view.concerts.last_published(self.row).voices[voice].count for core in (self.here, self.other)]
         self.assertEqual(last, ["5", "5"])
+
+    def test_clearing_old_files_does_not_take_what_the_other_is_about_to_register(self):
+        """這台傳好了還沒登記，另一台剛好在清沒有登記的檔：查過登記之後、刪掉之前，這台登記了"""
+        self.publish(self.here)
+        self.sync()
+        voices = self.here.view.piece(self.piece).voices
+        path = os.path.join(self.folder("新的", "琵琶.pdf"), "琵琶.pdf")
+        self.here.put_score(self.piece, "", voices[0].part_id, path)
+        self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish")
+        self.publish(self.here)
+
+        def go_on() -> None:
+            """這一台接著發"""
+            self.desks[self.here].go_on(self.concert_id)
+            self.desks[self.here]._jobs.finish()
+        self.huaxia.before("/storage/v1/object/scores", go_on)
+        self.other.set_stage_headcount(self.row, voices[1].part_id, Headcount(3))
+        self.publish(self.other)
+        go_on()
+        self.assertEqual({row["file_path"] for row in self.huaxia.tables["scores"]} - self.huaxia.objects.keys(), set())
+
+    def test_files_nobody_registered_for_a_day_are_cleared(self):
+        self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish")
+        self.publish(self.here)
+        self.replace_scores(self.here)
+        self.publish(self.here)
+        self.assertEqual(len(self.huaxia.objects), 5)  # 沒登記成的三份還在
+        self.huaxia.age_objects(days=2)
+        self.here.set_stage_headcount(self.row, self.here.view.piece(self.piece).voices[1].part_id, Headcount(3))
+        self.publish(self.here)
+        self.assertEqual(self.huaxia.objects.keys(), {row["file_path"] for row in self.huaxia.tables["scores"]})
 
     def test_a_log_whose_answer_never_came_is_not_written_twice(self):
         self.publish(self.here)

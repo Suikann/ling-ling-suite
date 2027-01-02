@@ -33,6 +33,7 @@ import concurrent.futures
 import os
 import uuid
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
@@ -319,7 +320,7 @@ class PublishRunner:
     def __init__(
         self, auth: HuaXiaAuthService, file_service: FileService, compressor: Optional[CompressionService] = None,
         log: Optional[ActivityLog] = None, temp_dir: str = TEMP_DIR, workers: int = UPLOAD_WORKERS,
-        reminder: Optional[RecallReminder] = None,
+        reminder: Optional[RecallReminder] = None, orphan_age: Optional[timedelta] = None,
     ):
         """
         Args:
@@ -330,6 +331,7 @@ class PublishRunner:
             temp_dir: 暫存資料夾，快照寫在它底下這次的子資料夾（下次啟動時清掉殘檔）
             workers: 第 1 段同時傳幾份
             reminder: 收回提醒的摘要，寫完發譜紀錄後重讀一次記下；省略時不記
+            orphan_age: 只清傳了這麼久還沒登記的孤兒檔；省略時都清
         """
         self._auth = auth
         self._client = auth.client
@@ -339,6 +341,7 @@ class PublishRunner:
         self._temp_dir = temp_dir
         self._workers = workers
         self._reminder = reminder
+        self._orphan_age = orphan_age
 
     def start(self, plans: List[GroupPublish]) -> Tuple[PublishReadiness, Optional[PublishSnapshot]]:
         """按下「發譜」時：重查幹部身分與發譜函式的版本（預覽可能開了很久），都過了才做快照
@@ -480,7 +483,8 @@ class PublishRunner:
         """開始前清掉這次涉及的曲目底下的孤兒檔，不碰這次要傳的檔（還沒登記），清掉的與沒清成的各回報一行"""
         pieces = {group.piece_id: group.piece_title for group in groups}
         sending = {path for group in groups for path in group.paths}
-        cleanups = clear_orphans(self._auth, pieces, keep=sending, log=self._log)
+        before = datetime.now(timezone.utc) - self._orphan_age if self._orphan_age is not None else None
+        cleanups = clear_orphans(self._auth, pieces, keep=sending, log=self._log, before=before)
         for cleanup in cleanups:
             for path in cleanup.deleted:
                 steps.note(PublishEvent.ORPHAN_CLEARED, cleanup.piece_title, path)

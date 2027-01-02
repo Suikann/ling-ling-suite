@@ -206,6 +206,7 @@ class Change(Enum):
     COUNT = 4      # 改了人數
     MORE = 5       # 上次沒有這個聲部
     UNUSED = 6     # 這場不用了，或從樂器表刪掉了
+    LOST = 7       # 上次發的還一樣，華夏上卻沒有了（services/publish_plan.py 的 lost_there）
 
 
 @dataclass(frozen=True)

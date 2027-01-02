@@ -12,6 +12,7 @@
 """
 import uuid
 from dataclasses import dataclass, field, replace
+from datetime import timedelta
 from typing import TYPE_CHECKING, Deque, Dict, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from core.catalog_errors import CatalogError, CatalogErrorKind
@@ -25,7 +26,7 @@ from core.voice_names import same_voice
 from services.activity_log import ActivityLog
 from services.file_service import FileService
 from services.huaxia_account import HuaXiaAccount
-from services.huaxia_client import HuaXiaError, HuaXiaErrorKind, HuaXiaEvent
+from services.huaxia_client import HuaXiaError, HuaXiaErrorKind, HuaXiaEvent, lingling_storage_folder
 from services.huaxia_trouble import Halted, check, trouble_of
 from services.jobs import Jobs
 from services.publish_plan import PiecePlan, PieceThere, ScoreFile, plan_piece
@@ -39,6 +40,8 @@ if TYPE_CHECKING:
 # 華夏上剛被別人改過、重讀再發一次可能就好的錯誤（docs/huaxia/LINGLING.md 的錯誤）
 _STALE = frozenset({"PT404", "23505", "23514", "22023", "23503"})
 _NO_SUCH_EVENT = "23503"
+# 傳了這麼久還沒登記的才當作孤兒檔清掉：再新的可能是別台電腦正在發的
+_ORPHAN_AGE = timedelta(days=1)
 
 
 @dataclass
@@ -96,7 +99,7 @@ class PieceSender:
         """
         self.core = core
         self._account, self._files, self._jobs = account, files, jobs
-        self._runner = PublishRunner(account.auth, files, log=log, workers=workers)
+        self._runner = PublishRunner(account.auth, files, log=log, workers=workers, orphan_age=_ORPHAN_AGE)
         self._digests: Dict[str, str] = {}  # 譜的內容 → SHA-256
 
     def send(self, job: Job, performance_id: str) -> bool:
@@ -140,6 +143,7 @@ class PieceSender:
         job.kept[performance_id] = tuple(KeptCount(contents.title, each.name, each.theirs) for each in plan.unasked)
         published = LastPublished.of(contents, self._jobs.now().isoformat(timespec="milliseconds"), plan.kept).to_cell()
         if plan.is_empty:
+            self._put_back(plan)
             self.core.note_published(performance_id, piece_id, published, parts_cell(plan.parts), contents.edition_id)
             return True
         return self._switch(job, performance_id, plan, published)
@@ -175,6 +179,7 @@ class PieceSender:
             created = {part["name"]: part["id"] for part in group.result.get("created_parts") or []}
             parts = {**plan.parts, **{part_id: created[name] for part_id, name in plan.creating.items() if name in created}}
             self.core.note_finished(Finished(performance_id, book.rows, True, parts_cell(parts)))
+            self._put_back(plan)
             return True
         error = group.error
         is_stale = isinstance(error, HuaXiaError) and error.code in _STALE and performance_id not in job.retried
@@ -198,6 +203,14 @@ class PieceSender:
             check(self._account)  # 不是幹部了、發譜函式換了版本的，每一首都發不了
         job.failures[performance_id] = group.detail
         return False
+
+    def _put_back(self, plan: PiecePlan) -> None:
+        """登記著、檔卻不在華夏的補傳，登記不動：在網頁上刪了檔，或別台同時清舊檔。例外同 send"""
+        auth = self._account.auth
+        stored = auth.client.stored_files(auth.access_token(), lingling_storage_folder(plan.snapshot.piece_id)) if plan.files else {}
+        for file in plan.files:
+            if file.storage_path not in stored:
+                auth.client.upload(auth.access_token(), file.storage_path, self._files.read_bytes(file.copy))
 
     def _is_absent(self, piece_id: str) -> bool:
         """華夏上沒有這個曲目；不是幹部的看不到，所以讀完再確認一次還是幹部。例外同 send"""

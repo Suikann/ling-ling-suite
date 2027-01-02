@@ -15,7 +15,9 @@ from datetime import datetime
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 from services.huaxia_auth_service import HuaXiaAuthService
-from services.huaxia_client import PUBLISH_INTERFACE_VERSION, HuaXiaError, HuaXiaErrorKind, HuaXiaEvent, HuaXiaFolder
+from services.huaxia_client import (
+    PUBLISH_INTERFACE_VERSION, HuaXiaError, HuaXiaErrorKind, HuaXiaEvent, HuaXiaFolder, lingling_storage_folder,
+)
 from services.publish_plan import PieceThere
 from services.publish_service import upcoming_concerts
 
@@ -45,7 +47,7 @@ class ConcertThere:
 
 
 def read_concert(
-    auth: HuaXiaAuthService, pieces: Mapping[str, str], folder_id: str, event_ids: Sequence[str], now: datetime,
+    auth: HuaXiaAuthService, pieces: Mapping[str, str], folder_id: str, event_ids: Sequence[str], now: datetime, with_files: bool = False,
 ) -> ConcertThere:
     """讀一場的每一首、可以掛的公演行程與資料夾
 
@@ -55,11 +57,12 @@ def read_concert(
         folder_id: 資料夾編號
         event_ids: 記著掛過的公演行程
         now: 現在，帶時區
+        with_files: 連登記的檔在不在也看，每一首多一個請求
 
     Raises:
         HuaXiaError: 沒有登入、登入已失效、連不上或讀不到
     """
-    client, there = auth.client, read_pieces(auth, list(dict.fromkeys(pieces.values())))
+    client, there = auth.client, read_pieces(auth, list(dict.fromkeys(pieces.values())), with_files)
     parts = [part for piece in there.values() for part in piece.parts]
     people = client.assigned_people(auth.access_token(), [part.id for part in parts])
     owners = {part.id: part.piece_id for part in parts}
@@ -77,17 +80,23 @@ def read_concert(
     )
 
 
-def read_pieces(auth: HuaXiaAuthService, piece_ids: List[str]) -> Dict[str, PieceThere]:
+def read_pieces(auth: HuaXiaAuthService, piece_ids: List[str], with_files: bool = False) -> Dict[str, PieceThere]:
     """這幾首現在在華夏上的樣子；參數與例外同 read_concert"""
     client = auth.client
     exist = client.pieces_by_id(auth.access_token(), piece_ids)
     known = [piece_id for piece_id in piece_ids if piece_id in exist]
     parts, scores = client.piece_parts(auth.access_token(), known), client.scores(auth.access_token(), known)
     events = client.piece_events(auth.access_token(), known)
+    missing: Dict[str, FrozenSet[str]] = {}
+    for piece_id in known if with_files else ():
+        ours = {score.file_path for score in scores if score.piece_id == piece_id and score.lingling}
+        if ours:
+            missing[piece_id] = frozenset(ours - client.stored_files(auth.access_token(), lingling_storage_folder(piece_id)).keys())
     return {
         piece_id: PieceThere(
             tuple(part for part in parts if part.piece_id == piece_id), tuple(score for score in scores if score.piece_id == piece_id),
             frozenset(event_id for event_id, owner in events if owner == piece_id), exist.get(piece_id),
+            missing.get(piece_id, frozenset()),
         ) for piece_id in piece_ids
     }
 

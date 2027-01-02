@@ -141,6 +141,7 @@ class FakeHuaXia:
         }
         # Storage bucket scores 裡的檔：路徑對應內容
         self.objects: Dict[str, bytes] = {}
+        self._stored_at: Dict[str, datetime.datetime] = {}  # 隔了一陣子的檔是什麼時候傳的；沒有的是剛剛
         # 又傳了一次已經有的檔
         self.repeated_uploads: List[str] = []
         self.functions: Dict[str, Callable[[Optional[str], dict], Any]] = {"is_officer": self._is_officer}
@@ -384,6 +385,11 @@ class FakeHuaXia:
         """在 Storage 的 bucket scores 放一個檔"""
         with self._lock:
             self.objects[path] = content
+
+    def age_objects(self, days: int) -> None:
+        """現在 Storage 裡的每個檔都當作幾天前傳的"""
+        with self._lock:
+            self._stored_at = dict.fromkeys(self.objects, _now() - datetime.timedelta(days=days))
 
     def install_publish_function(self, version: Optional[int]) -> None:
         """裝上 HuaXia 的發譜函式與它的版本查詢，介面版本是 version；None 為沒有發譜函式（呼叫時回 PGRST202）"""
@@ -1013,6 +1019,7 @@ class FakeHuaXia:
             ] if self._is_officer(caller, {}) else []
             for name in gone:
                 del self.objects[name]
+                self._stored_at.pop(name, None)
             return _Response(200, [{"name": name, "bucket_id": "scores"} for name in gone])
         return _Response(405, {"message": "Storage request not supported by the fake"})
 
@@ -1048,7 +1055,10 @@ class FakeHuaXia:
                 files[rest] = len(content)
         entries = [{"name": name, "id": None, "metadata": None} for name in sorted(folders)]
         entries += [
-            {"name": name, "id": str(uuid.uuid5(uuid.NAMESPACE_URL, folder + name)), "metadata": {"size": size}}
+            {
+                "name": name, "id": str(uuid.uuid5(uuid.NAMESPACE_URL, folder + name)), "metadata": {"size": size},
+                "created_at": self._stored_at.get(folder + name, _now()).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            }
             for name, size in sorted(files.items())
         ]
         offset = int(body.get("offset", 0))

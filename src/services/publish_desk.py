@@ -24,7 +24,7 @@
 import threading
 from collections import deque
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from core.constants import COMPRESS_SIZE_LIMIT
 from core.disk_words import why_not_stored
@@ -119,6 +119,7 @@ class PublishDesk:
         self._listeners: List[Callable[[], None]] = []
         self._looking: Dict[str, bool] = {}        # 排著要讀的場次 → 人在等，發不了時要說原因
         self._there: Dict[str, ConcertThere] = {}  # 場次的編號 → 最近讀到的
+        self._seen: Set[str] = set()               # 其中以幹部身分讀到的：看得到全部，才比得出差在哪
         self._trouble: Optional[Trouble] = None    # 最近一次為什麼發不了
         self._run: Optional[Run] = None
         self._ended: Optional[Ended] = None
@@ -196,7 +197,7 @@ class PublishDesk:
 
     def sheet(self, concert_id: str) -> Optional[PublishSheet]:
         """一場的發譜頁；這一場已經不在時為 None"""
-        return self._maker.sheet(concert_id, self._there.get(concert_id))
+        return self._maker.sheet(concert_id, self._there.get(concert_id) if concert_id in self._seen else None)
 
     def is_attached(self, concert_id: str, event_id: str) -> bool:
         """這一場在華夏上的每一首都掛著這個公演行程了；沒選行程、還沒讀過時也算"""
@@ -237,7 +238,7 @@ class PublishDesk:
         try:
             if is_asked:
                 check(self._account)
-            self._read(concert_id, is_officer=is_asked)
+            self._read(concert_id, is_officer=is_asked, with_files=is_asked)
             if self._there[concert_id].is_archived:
                 trouble = Trouble(Halt.ARCHIVED)
         except Halted as error:
@@ -261,12 +262,13 @@ class PublishDesk:
         if not (was is not None and now is not None and (was.halt, now.halt) == (Halt.NOT_OFFICER, Halt.SIGNED_OUT)):
             self._trouble = trouble
 
-    def _read(self, concert_id: str, is_officer: bool = True) -> None:
+    def _read(self, concert_id: str, is_officer: bool = True, with_files: bool = False) -> None:
         """讀這一場在華夏上的樣子，順便認出上次沒收到回應的那幾首成了沒有，記下其實在華夏上的
 
         Args:
             concert_id: 哪一場
-            is_officer: 剛確認過是幹部；不是時華夏上有的也可能看不到，不認成了沒有
+            is_officer: 剛確認過是幹部；不是時華夏上有的也可能看不到，不認成了沒有，也不拿來比發譜頁
+            with_files: 同 read_concert
 
         Raises:
             Halted: 正要認的時候不是幹部了
@@ -282,7 +284,7 @@ class PublishDesk:
         pieces = {**{row_id: piece_of(self._core, row_id) for row_id in rows}, **in_doubt}
         there = read_concert(
             self._account.auth, pieces, folder_of(self._core, concert_id), list(filter(None, (event_of(self._core, concert_id),))),
-            self._jobs.now(),
+            self._jobs.now(), with_files,
         )
         for row_id in in_doubt if is_officer else ():
             self._sender.settle(row_id, there.pieces[row_id])
@@ -291,6 +293,7 @@ class PublishDesk:
         })
         with self._lock:
             self._there[concert_id] = there
+            (self._seen.add if is_officer else self._seen.discard)(concert_id)
 
     def _keep_findable(self) -> None:
         """譜庫變了：記著發過、卻沒有曲目編號的補回來。編號算得出來，寫不進這台電腦時下次再補"""
