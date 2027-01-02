@@ -660,9 +660,10 @@ def still_there(state: CatalogState, base: Rows, source: Source, units: Iterable
 
 
 def reached_google(state: CatalogState, base: Rows, source: Source, before: Mapping[str, str]) -> Dict[str, str]:
-    """state.brought 裡，Google 上已經是這個樣子的：放進來的每一列、每一份譜都在，拿回去的都不在了；還沒送到、要人選而先不寫的照上次的
+    """state.brought 裡可以記下來的：放進來的，每一列、每一份譜都在 Google 上了才算；還沒送到、要人選而先不寫的照上次的
 
-    到過一次的就算，之後人從譜庫刪掉了也是：那才是要記得的。
+    到過一次的就算，之後人從譜庫刪掉了也是：那才是要記得的。拿回去的馬上記：可能只拿掉一半（別台剛好改過、還在問），記成放好了會就這樣
+    少了；記成等著放的，再放時已經有的列不動，不會多。
 
     Args:
         state: 譜庫現在的內容
@@ -677,14 +678,13 @@ def reached_google(state: CatalogState, base: Rows, source: Source, before: Mapp
     for part_id, row in state.rows[SHEET_PARTS].items():
         held.setdefault(row["md5"], []).append(part_id)
     here, on_google = ({*rows[SHEET_PIECES], *rows[SHEET_CONCERTS]} for rows in (state.rows, base))
-    left = {*still_there(state, base, source, (unit for unit, into in new.items() if not into))}
 
     def is_there(unit: str, into: str) -> bool:
-        """這一件是 Google 上現在的樣子"""
+        """這一件放好的樣子已經在 Google 上"""
+        if not into:
+            return True
         if unit.startswith(INSTRUMENT):
             return state.rows[SHEET_INSTRUMENTS].keys() <= base[SHEET_INSTRUMENTS].keys()
-        if not into:
-            return unit not in left
         rows = source.rows_of([unit])
         own = ((sheet, row_id) for sheet, found in rows.items() for row_id in found if row_id in state.rows[sheet])
         scores = {row["md5"] for row in rows.get(SHEET_PARTS, {}).values()} - {""}

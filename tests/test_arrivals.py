@@ -1343,6 +1343,26 @@ class TwoComputersTestCase(NamesakesTestCase):
         folder = score_folder(os.path.join(self.folder, "使用者的檔案"), f"那一台的{title}", f"01-{title}-梆笛.pdf")
         return self.there.core.import_piece(read_as_one(self.there.core, [folder]).chosen())
 
+    def add_two_in_a_concert(self) -> Tuple[str, List[str]]:
+        """沒登入時整理了兩首，排進一場，都填了這場人數、借出過
+
+        Returns:
+            （哪一場，兩首的編號）
+        """
+        pieces = [self.import_files(title, f"01-{title}-梆笛.pdf") for title in ("將進酒", "夜來香")]
+        concert = self.core.add_concert("夏季公演", "2027-07-17", "中山堂")
+        for piece_id, row in zip(pieces, self.core.add_to_program(concert, [(piece_id, "") for piece_id in pieces])):
+            piece = self.core.view.piece(piece_id)
+            self.core.lend(piece_id, piece.edition_id, f"借{piece.title}", "2026-09-03", "1 份")
+            self.core.set_stage_headcount(row, piece.voices[0].part_id, Headcount(3))
+        return concert, pieces
+
+    def along(self, core: CatalogCore, concert_id: str) -> Tuple[list, List[str], int]:
+        """跟著曲目走的：（曲目單，借給過誰，填了幾個這場人數）"""
+        rows = core.view.rows
+        program = [row.title for item in core.view.concerts.concert(concert_id).items for row in item.rows]
+        return program, sorted(row["borrower"] for row in rows[SHEET_LOANS].values()), len(rows[SHEET_CONCERT_HEADCOUNTS])
+
     def meet(self) -> None:
         """兩台都讀、都送完"""
         for _time in range(3):
@@ -1371,6 +1391,26 @@ class TestDamagedWhileAsking(TwoComputersTestCase):
         self.reopen()
         waiting = self.core.arrivals
         self.assertEqual(len(waiting.asked) + waiting.waiting.pieces, 1, "還等著放")
+
+    def test_what_was_half_taken_back_is_not_called_placed(self):
+        """拿回去的時候那台剛好改了那一場：曲目已經從 Google 拿掉、那一場還在問。壞了重讀之後還等著放，不會說放好了卻沒有"""
+        concert, _pieces = self.add_two_in_a_concert()
+        self.use_released()
+        self.meet()
+        self.there.core.set_concert(concert, venue="那台改的")
+        self.there.core.send_now()
+        self.jobs.advance(0)
+        self.core.undo()
+        self.meet()
+        self.assertTrue(self.core.elsewhere.to_choose)
+        self.assertEqual((self.titles(), self.on_google()), (RELEASED, RELEASED))
+        self.catalogs.close(1)
+        with open(os.path.join(self.folder, "catalogs", self.catalogs.spreadsheet_id, "catalog.json"), "w", encoding="utf-8") as f:
+            f.write("{")
+        self.reopen()
+        self.assertEqual((self.titles(), self.core.arrivals.waiting.pieces), (RELEASED, 2))
+        self.core.bring_waiting()
+        self.assertEqual(self.along(self.core, concert), (["將進酒", "夜來香"], ["借夜來香", "借將進酒"], 2))
 
 
 class TestTwoComputers(TwoComputersTestCase):
@@ -1428,26 +1468,6 @@ class TestTwoComputers(TwoComputersTestCase):
         self.meet()
         for core in (self.core, self.there.core):
             self.assertEqual(sorted(entry.title for entry in core.view.pieces), sorted([*RELEASED, "將進酒", "夜來香"]))
-
-    def add_two_in_a_concert(self) -> Tuple[str, List[str]]:
-        """沒登入時整理了兩首，排進一場，都填了這場人數、借出過
-
-        Returns:
-            （哪一場，兩首的編號）
-        """
-        pieces = [self.import_files(title, f"01-{title}-梆笛.pdf") for title in ("將進酒", "夜來香")]
-        concert = self.core.add_concert("夏季公演", "2027-07-17", "中山堂")
-        for piece_id, row in zip(pieces, self.core.add_to_program(concert, [(piece_id, "") for piece_id in pieces])):
-            piece = self.core.view.piece(piece_id)
-            self.core.lend(piece_id, piece.edition_id, f"借{piece.title}", "2026-09-03", "1 份")
-            self.core.set_stage_headcount(row, piece.voices[0].part_id, Headcount(3))
-        return concert, pieces
-
-    def along(self, core: CatalogCore, concert_id: str) -> Tuple[list, List[str], int]:
-        """跟著曲目走的：（曲目單，借給過誰，填了幾個這場人數）"""
-        rows = core.view.rows
-        program = [row.title for item in core.view.concerts.concert(concert_id).items for row in item.rows]
-        return program, sorted(row["borrower"] for row in rows[SHEET_LOANS].values()), len(rows[SHEET_CONCERT_HEADCOUNTS])
 
     def test_a_piece_that_stays_keeps_its_loans_its_place_and_its_headcounts(self):
         """那台改過、復原時留著的那一首：外借、曲目單那一列與這場人數也留著；拿回去的另一首再放一次之後都齊"""

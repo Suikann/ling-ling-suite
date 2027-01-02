@@ -1336,7 +1336,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         if self._wanted is None or not same_scores(self._wanted.rows, state.rows):
             self._wanted = _Wanted(state.rows, wanted_scores(state, self._wanted.scores if self._wanted else ()))
         sheet = unsent_places(self._base_rows, state.rows, state.conflicts, held_parts(state), state.sent)
-        if self._mover is not None and state.base and not state.sent:
+        if self._mover is not None and state.base:
             self._mover.note_brought(self._base_rows)
         sheet |= {(SHEET_PARTS, part_id) for part_id in untold_parts(state)}
         uploads, tasks, unseen = wanted_uploads(state, self._base), bin_tasks(state, self._base), unseen_files(state)
