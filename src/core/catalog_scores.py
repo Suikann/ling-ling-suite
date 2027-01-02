@@ -134,6 +134,9 @@ def same_scores(before: Rows, now: Rows) -> bool:
 
 # 分譜不再登記的檔，在 CatalogState.known_on_drive 的鍵：後面接 Drive 檔的 ID
 KNOWN_FILE = "file/"
+# 要丟的檔裡可能是哪些內容，連同別台放的、人選過不要的，在同一欄的鍵：後面接 Drive 檔的 ID。上面那一個只記這台電腦換掉、放過的：試算表又登記
+# 它的時候，裡面是那些內容就不算別處換的
+SEEN_FILE = "seen/"
 # 那個檔原本是哪一份分譜的、登記著什麼檔名，在同一欄的鍵：後面接 Drive 檔的 ID
 FILE_OWNER = "owner/"
 # 這台電腦換上去的已經到了 Drive，被它換掉的是哪些內容，在同一欄的鍵：後面接分譜的編號

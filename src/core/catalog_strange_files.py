@@ -5,7 +5,7 @@
 送出去之前已經看過一次（services/catalog_core.py 的 _look_at_files），試算表登記過的都在那裡問。這裡擋住那之後才換的，與試算表還不知道的：
 檔剛傳好、還沒登記，人就換掉它，這台接著復原、又換一份。
 
-看得出來是因為每一個檔裡可能是哪些內容都記著（CatalogState.known_on_drive 的 KNOWN_FILE，與換掉、刪掉的那一串）。問的是跟「別處改的」
+看得出來是因為每一個檔裡可能是哪些內容都記著（CatalogState.known_on_drive 的 SEEN_FILE，與換掉、刪掉的那一串）。問的是跟「別處改的」
 一樣的一處（core/catalog_conflicts.py），兩邊比不出來，所以記成選過又復原的那一種，留到人選。問不了的（它的版本也不在了、找不到是哪一步刪掉
 的）當成人自己放的，留在原處。
 
@@ -24,7 +24,7 @@ from core.catalog_constants import REGISTER, SHEET_PARTS, STAMPS
 from core.catalog_models import DriveFile
 from core.catalog_owners import owners_of
 from core.catalog_rows import Row, Rows
-from core.catalog_scores import FILE_OWNER, KNOWN_FILE
+from core.catalog_scores import FILE_OWNER, KNOWN_FILE, SEEN_FILE
 from core.catalog_shared_scores import other_score
 from core.catalog_state import CatalogState
 from core.catalog_trees import with_a_place
@@ -33,7 +33,7 @@ from core.catalog_trees import with_a_place
 def known_contents(state: CatalogState, file_ids: Collection[str]) -> Dict[str, Set[str]]:
     """這幾個 Drive 檔裡各可能是哪些內容，這台電腦知道的；都不知道的是空的。整份內容只看一遍，一次刪掉一百首才不會頓"""
     parts, known = state.rows[SHEET_PARTS], state.known_on_drive
-    found = {file_id: {*known.get(KNOWN_FILE + file_id, ())} for file_id in file_ids}
+    found = {file_id: {*known.get(KNOWN_FILE + file_id, ()), *known.get(SEEN_FILE + file_id, ())} for file_id in file_ids}
     for file_id, part_ids in _holders(state, file_ids).items():
         for part_id in part_ids:
             found[file_id] |= {parts.get(part_id, {}).get("md5", ""), *known.get(part_id, ())}
@@ -47,7 +47,9 @@ def known_contents(state: CatalogState, file_ids: Collection[str]) -> Dict[str, 
 
 def files_with(state: CatalogState, md5: str) -> List[str]:
     """不再登記的檔裡，可能有這份內容的是哪幾個（現在的或舊版本）"""
-    return [key[len(KNOWN_FILE):] for key, contents in state.known_on_drive.items() if key.startswith(KNOWN_FILE) and md5 in contents]
+    return list(dict.fromkeys(
+        key.partition("/")[2] for key, contents in state.known_on_drive.items() if key.startswith((KNOWN_FILE, SEEN_FILE)) and md5 in contents
+    ))
 
 
 def _holders(state: CatalogState, file_ids: Collection[str]) -> Dict[str, List[str]]:
@@ -75,7 +77,7 @@ def with_known_contents(before: CatalogState, after: CatalogState, file_ids: Ite
     for file_id in sorted(files):
         contents = was[file_id] | now[file_id]
         if contents:
-            known[KNOWN_FILE + file_id] = sorted(contents)
+            known[SEEN_FILE + file_id] = sorted(contents)
         if file_id in holders:
             part_id = holders[file_id][0]
             known[FILE_OWNER + file_id] = [part_id, before.rows[SHEET_PARTS].get(part_id, {}).get("file_name", "")]
@@ -208,6 +210,7 @@ def with_contents_told(state: CatalogState, conflict: Conflict, base: Rows) -> C
             continue
         if now == file_id and parts[part_id]["md5"] == theirs["md5"]:
             continue  # 用的就是它
-        key = part_id if file_id in (now, state.uploads.get(part_id)) else KNOWN_FILE + file_id
+        is_used = parts.get(part_id, {}).get("md5") and file_id in (now, state.uploads.get(part_id))  # 這台的接著要換上去
+        key = part_id if is_used else SEEN_FILE + file_id
         known[key] = list(dict.fromkeys((*known.get(key, ()), theirs["md5"])))
     return replace(state, known_on_drive=known) if known != state.known_on_drive else state

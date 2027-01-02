@@ -20,8 +20,12 @@ from core.catalog_constants import (
 )
 from core.catalog_drive_bin import with_overwritten
 from core.catalog_errors import CatalogErrorKind
+from core.catalog_models import DriveFile
+from core.catalog_scores import SeenContent
 from core.catalog_state import CatalogState
 from core.catalog_status import StatusKind
+from core.catalog_strange_files import is_strange
+from core.catalog_unsent_scores import without_ours
 from core.constants import LOCALE_ZH_TW
 from core.locale import phrase
 from core.models import Headcount
@@ -1028,6 +1032,16 @@ class TestWrittenOver(unittest.TestCase):
         there = {**state.rows, SHEET_PARTS: {"t1": part}}
         self.assertEqual(with_overwritten(state, there, state.rows).drive_bin, {"f1": ""})
         self.assertEqual(with_overwritten(state, state.rows, state.rows).drive_bin, state.drive_bin)
+
+    def test_what_was_in_it_is_not_taken_as_put_there_by_this_computer(self):
+        """要丟的檔裡是什麼只用來認出人之後又換過；試算表又登記它時，裡面是別處換的，照 Drive 上的"""
+        state = CatalogState.empty(LOCALE_ZH_TW)
+        part = {**dict.fromkeys(SHEET_HEADERS[SHEET_PARTS], ""), "id": "t1", "drive_file_id": "f1", "md5": "theirs"}
+        state = with_overwritten(state, {**state.rows, SHEET_PARTS: {"t1": part}}, state.rows)
+        self.assertFalse(is_strange(state, DriveFile("f1", "", md5="theirs")))
+        self.assertTrue(is_strange(state, DriveFile("f1", "", md5="later")))
+        seen = {"t1": SeenContent("f1", "before", "theirs")}
+        self.assertEqual(without_ours(seen, state, state.rows, frozenset()), seen)
 
 
 if __name__ == "__main__":
