@@ -6,7 +6,8 @@
 同時發，都是同一首，不會多出第二個。只動有變的：
 
     - 聲部先認記著的那一個，再以名稱找，都沒有才新建；華夏上多出來的不動。好幾個樂章各有樂器表時，同名的是同一批人，合成一個聲部
-    - 人數只有泠靈改了就照泠靈的；華夏上也有人改過的要問人（CountQuestion）。這場不用的、從樂器表刪掉的寫 0 人，聲部與排的人留著
+    - 人數只有泠靈改了就照泠靈的；華夏上也有人改過的要問人（CountQuestion），沒有問過的不動。這場不用的、從樂器表刪掉的寫 0 人，
+      聲部與排的人留著
     - 譜只換泠靈自己發的，別人放的不刪也不蓋；內容一樣的不重傳
     - 華夏上收成分部的聲部不動；它有自己的譜要發時沒有地方登記，擋下來
 
@@ -26,6 +27,7 @@ from typing import Callable, Dict, FrozenSet, List, Mapping, NamedTuple, Optiona
 from core.catalog_voices import larger
 from core.models import Headcount
 from core.publish_contents import LastPublished, OutgoingVoice, PieceContents
+from core.publish_state import CountChoice
 from core.voice_names import VoiceKey, same_voice, voice_key
 from services.huaxia_client import HuaXiaEvent, HuaXiaPart, HuaXiaScore, lingling_storage_path
 from services.publish_runner import SCORE_TITLE, GroupSnapshot, SnapshotFile, update_entries
@@ -80,15 +82,19 @@ class CountQuestion:
     Attributes:
         part_ids: 分譜的編號；好幾個樂章的同一個聲部是好幾個
         name: 聲部名稱
-        ours: 泠靈這場幾個人
+        ours: 泠靈這場幾個人；這場不用的是 0
         theirs: 華夏上幾個人
-        uses_ours: 照泠靈的；沒有選過時，泠靈上次發過之後也改了的才照泠靈的
+        uses_ours: 先選好的：泠靈上次發過之後也改了的照泠靈的
     """
     part_ids: Tuple[str, ...]
     name: str
     ours: str
     theirs: str
     uses_ours: bool
+
+    def chosen(self, uses_ours: bool) -> Dict[str, CountChoice]:
+        """人看著這一題選了哪一邊，plan_piece 的 choices 要的"""
+        return dict.fromkeys(self.part_ids, CountChoice(uses_ours, self.theirs))
 
 
 @dataclass(frozen=True)
@@ -101,6 +107,7 @@ class PiecePlan:
         creating: 分譜的編號 → 這次新建的聲部叫什麼
         kept: 人數留著華夏上的：分譜的編號 → 華夏上幾個人
         questions: 人數不同、要問人的
+        unasked: 其中還沒問過的；照這樣發的話留著華夏上的
         divided: 有譜要發、華夏上卻是分部的聲部
         exists: 華夏上已經有這首曲目
     """
@@ -109,6 +116,7 @@ class PiecePlan:
     creating: Mapping[str, str] = field(default_factory=dict)
     kept: Mapping[str, str] = field(default_factory=dict)
     questions: Tuple[CountQuestion, ...] = ()
+    unasked: Tuple[CountQuestion, ...] = ()
     divided: Tuple[str, ...] = ()
     exists: bool = False
 
@@ -150,7 +158,7 @@ class _Voice:
 
 def plan_piece(
     contents: PieceContents, piece_id: str, there: PieceThere, known: Mapping[str, str], last: Optional[LastPublished],
-    files: Mapping[str, ScoreFile], events: Sequence[HuaXiaEvent] = (), choices: Mapping[str, bool] = {},
+    files: Mapping[str, ScoreFile], events: Sequence[HuaXiaEvent] = (), choices: Mapping[str, CountChoice] = {},
     full: Callable[[str], str] = str,
 ) -> PiecePlan:
     """一首要改什麼
@@ -163,13 +171,13 @@ def plan_piece(
         last: 上次發的；沒有發過、已經收回時為 None
         files: 譜的內容 → 檔；contents 的每一份都要有。只看聲部時可以是空的，這時不管譜
         events: 要掛的公演行程
-        choices: 人數不同時人選的：分譜的編號 → 照泠靈的
+        choices: 人數不同時人選的：分譜的編號 → 選了哪一邊；沒有在裡面、選過之後華夏上又變了的，是還沒問過
         full: 聲部名稱存進譜庫的寫法（InstrumentBook.full）：之前以別種語言、別的寫法發上去的，認得出是同一個聲部
     """
     tops = [part for part in there.parts if part.parent_id is None]
     voices = _grouped(contents.voices)
     divisi = _match(voices, tops, there, known, full)
-    updates, questions, kept = _updates(voices, tops, known, last, choices)
+    updates, asked, kept = _updates(voices, tops, known, last, choices)
     creates = [
         PartCreate(each.voice, *(_asked(each.headcount) or _UNFILLED), each.section, 0) for each in voices if each.create
     ]
@@ -196,7 +204,7 @@ def plan_piece(
             [event for event in events if event.id not in there.events],
         ),
         {**known, **parts}, {member.part_id: each.voice for each in voices if each.create for member in each.members}, kept,
-        tuple(questions), tuple(each.voice for each in divisi if any(member.md5 for member in each.members)), there.exists,
+        tuple(asked), tuple(question for question, is_new in asked.items() if is_new), tuple(each.voice for each in divisi if any(member.md5 for member in each.members)), there.exists,
     )
 
 
@@ -247,24 +255,30 @@ def _match(
 
 def _updates(
     voices: Sequence[_Voice], tops: Sequence[HuaXiaPart], known: Mapping[str, str], last: Optional[LastPublished],
-    choices: Mapping[str, bool],
-) -> Tuple[List[PartUpdate], List[CountQuestion], Dict[str, str]]:
+    choices: Mapping[str, CountChoice],
+) -> Tuple[List[PartUpdate], Dict[CountQuestion, bool], Dict[str, str]]:
     """對到的聲部要改什麼人數與聲部組，連同這場不用了的寫 0 人
 
     Returns:
-        （要改的，人數不同要問人的，人數留著華夏上的）
+        （要改的，人數不同要問人的 → 還沒問過，問過人、人數留著華夏上的）
     """
-    updates, questions, kept = [], [], {}
+    updates, questions, kept = [], {}, {}
+
+    def decide(part_ids: Tuple[str, ...], name: str, asked: Optional[Tuple[str, int]], part: HuaXiaPart) -> bool:
+        """一個聲部的人數要不要照泠靈的；要問的、留著的各自記下"""
+        theirs = part.needed.strip()
+        choice = next((choices[part_id] for part_id in part_ids if part_id in choices and choices[part_id].theirs == theirs), None)
+        writes, suggested = _decide(asked, part, *_last_count(part_ids, last), choice)
+        if suggested is not None:
+            questions[CountQuestion(part_ids, name, asked[0], theirs, suggested)] = choice is None
+        if not writes and asked not in (None, (theirs, part.needed_min)) and (suggested is None or choice is not None):
+            kept.update(dict.fromkeys(part_ids, theirs))
+        return writes
     for each in voices:
         if each.part is None:
             continue
         ids, asked = tuple(member.part_id for member in each.members), _asked(each.headcount)
-        choice = next((choices[part_id] for part_id in ids if part_id in choices), None)
-        writes, question = _decide(asked, each.part, *_last_count(ids, last), choice)
-        if question:
-            questions.append(CountQuestion(ids, each.voice, asked[0], each.part.needed.strip(), writes))
-        if not writes and asked is not None and asked != (each.part.needed.strip(), each.part.needed_min):
-            kept.update(dict.fromkeys(ids, each.part.needed.strip()))
+        writes = decide(ids, each.voice, asked, each.part)
         before = next((last.voices[part_id].section for part_id in ids if last and part_id in last.voices), None)
         section = each.section if each.section not in ("", each.part.section) and each.section != before else None
         if writes or section:
@@ -276,8 +290,7 @@ def _updates(
         if part_id in used or part is None or part.id in mine:
             continue
         mine.add(part.id)
-        writes, _question = _decide(_UNUSED, part, *_last_count((part_id,), last), None)
-        if writes:
+        if decide((part_id,), part.name, _UNUSED, part):
             updates.append(PartUpdate(part.id, part.name, *_UNUSED, None))
     return updates, questions, kept
 
@@ -295,12 +308,13 @@ def _last_count(part_ids: Sequence[str], last: Optional[LastPublished]) -> Tuple
     count = Headcount()
     for each in found:
         count = larger(count, Headcount.from_text(each.count))
-    return count.text() if found else _UNUSED[0], next((each.kept for each in found if each.kept), "")
+    kept = [each.kept for each in found] + [last.unused.get(part_id, "") for part_id in part_ids]
+    return count.text() if found else _UNUSED[0], next(filter(None, kept), "")
 
 
 def _decide(
-    asked: Optional[Tuple[str, int]], part: HuaXiaPart, before: Optional[str], kept: str, choice: Optional[bool],
-) -> Tuple[bool, bool]:
+    asked: Optional[Tuple[str, int]], part: HuaXiaPart, before: Optional[str], kept: str, choice: Optional[CountChoice],
+) -> Tuple[bool, Optional[bool]]:
     """人數要不要照泠靈的
 
     Args:
@@ -308,19 +322,19 @@ def _decide(
         part: 華夏上的聲部
         before: 上次發的時候泠靈是幾個人；不知道時為 None
         kept: 上次人選了留華夏上的時，那時華夏上幾個人
-        choice: 這次人選的；沒有選時為 None
+        choice: 這次人選的；還沒問過時為 None，要問的先不寫
 
     Returns:
-        （要寫，要問人）
+        （要寫，要問人時選了或先選好照泠靈的）；不必問時後一個是 None
     """
     theirs = part.needed.strip()
     if asked is None or asked == (theirs, part.needed_min):
-        return False, False
+        return False, None
     is_ours_changed = asked[0] != before
     is_theirs_same = before is not None and theirs == (kept or before or _UNFILLED[0])
     if is_theirs_same and not (kept and is_ours_changed):
-        return not kept, False
-    return is_ours_changed if choice is None else choice, True
+        return not kept, None
+    return (False, is_ours_changed) if choice is None else (choice.uses_ours, choice.uses_ours)
 
 
 def _files(

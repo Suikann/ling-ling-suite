@@ -207,6 +207,30 @@ class TestSending(PublishWindowCase):
             row["needed"] for row in self.huaxia.tables["piece_parts"] if row["name"] == "二胡 I"
         ), "6")
 
+    def test_a_headcount_changed_on_huaxia_after_looking_is_kept_and_said(self):
+        window = self.open_page()
+        self.set_stage("望春風", "二胡 I", 6)
+        self.open_publishing(window)
+        self.click(window, "發 4 首")
+        self.settle()
+        self.set_stage("望春風", "二胡 I", 7)
+        self.open_publishing(window)
+        for row in self.huaxia.tables["piece_parts"]:
+            if row["name"] == "二胡 I":
+                row.update(needed="9", needed_min=9)
+        self.click(window, "發 1 首")
+        self.settle()
+        said = "有人在華夏改過人數，「夏季公演 臺北場」先照華夏的：《望春風》二胡 I 9 人"
+        self.assertIn(said, self.words_on(window))
+        self.click(window, "去看")
+        self.settle()
+        self.assertNotIn(said, self.words_on(window))
+        self.assertEqual(self.rows(window)[-1], ["二胡 I 改成 7 人", "華夏上是 9 人"])
+        self.click_words(window, t("distribute.list"), "二胡 I 改成 7 人")
+        self.click(window, "發 1 首")
+        self.settle()
+        self.assertEqual([row["needed"] for row in self.huaxia.tables["piece_parts"] if row["name"] == "二胡 I"], ["7"])
+
     def test_how_many_are_assigned_is_shown_once_signed_in(self):
         window = self.open_page()
         self.open_publishing(window)

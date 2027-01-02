@@ -16,10 +16,11 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QGridLayout, QWidget
 
 from core.locale import phrase
-from core.publish_state import Unfinished
+from core.publish_state import CountChoice, Unfinished
 from services.huaxia_client import HuaXiaEvent
 from services.huaxia_trouble import Halt
 from services.publish_desk import PublishDesk
+from services.publish_plan import CountQuestion
 from services.publish_sheet import Problem, PublishSheet, SheetRow
 from ui.app import look
 from ui.app.huaxia_sign_in import HuaXiaSignIn
@@ -38,7 +39,7 @@ class Asked(NamedTuple):
     concert_id: str
     performance_ids: Tuple[str, ...]
     event_id: str
-    choices: Dict[str, bool]
+    choices: Dict[str, CountChoice]
 
 
 class PublishPane(QWidget):
@@ -58,7 +59,7 @@ class PublishPane(QWidget):
         self._desk, self._sign_in = desk, sign_in
         self._sheet: Optional[PublishSheet] = None
         self._ticks: Dict[str, bool] = {}     # 人勾的、拿掉的：演出紀錄的編號 → 勾了
-        self._choices: Dict[str, bool] = {}   # 人數人選的：分譜的編號 → 照泠靈的
+        self._choices: Dict[str, bool] = {}   # 人數人改選的：那一題的第一個分譜 → 照泠靈的
         self._event: Optional[str] = None     # 人選的公演行程；還沒選過時為 None
         self.leave = PushButton(phrase("distribute.cancel"), self.closed.emit)
         self.send = PushButton(phrase("distribute.send"), self.sending.emit, "main")
@@ -109,8 +110,11 @@ class PublishPane(QWidget):
     @property
     def asked(self) -> Asked:
         """人要發的"""
-        ticked = tuple(each.performance_id for each in self._sheet.rows if self._is_ticked(each)) if self._sheet else ()
-        return Asked(self._concert_id, ticked, self._event_id, dict(self._choices))
+        ticked = tuple(each for each in self._sheet.rows if self._is_ticked(each)) if self._sheet else ()
+        choices: Dict[str, CountChoice] = {}
+        for question in (question for each in ticked for question in each.questions):
+            choices.update(question.chosen(self._uses_ours(question)))  # 沒有動的也是人看過的
+        return Asked(self._concert_id, tuple(each.performance_id for each in ticked), self._event_id, choices)
 
     @property
     def facts(self) -> Tuple:
@@ -199,12 +203,15 @@ class PublishPane(QWidget):
         failure = self._desk.failure(each.performance_id)
         return phrase("distribute.refused", why=failure) if failure else lacking_words(each.lacking)
 
-    def _question(self, performance_id: str, question) -> PublishRow:
+    def _uses_ours(self, question: CountQuestion) -> bool:
+        """一個聲部的人數照泠靈的；人沒有動過時是先選好的"""
+        return self._choices.get(question.part_ids[0], question.uses_ours)
+
+    def _question(self, performance_id: str, question: CountQuestion) -> PublishRow:
         """人數跟華夏上的不同的一個聲部；勾了就照泠靈的"""
-        part_id = question.part_ids[0]
         return PublishRow(
-            PublishKey(performance_id, part_id), phrase("distribute.count", name=question.name, count=question.ours),
-            phrase("distribute.count.there", count=question.theirs), check=self._choices.get(part_id, question.uses_ours),
+            PublishKey(performance_id, question.part_ids[0]), phrase("distribute.count", name=question.name, count=question.ours),
+            phrase("distribute.count.there", count=question.theirs), check=self._uses_ours(question),
             is_locked=self._desk.run is not None,
         )
 
@@ -287,8 +294,7 @@ class PublishPane(QWidget):
                 if question.part_ids[0] == key.part_id
             ), None)
             if question is not None:
-                uses_ours = not self._choices.get(key.part_id, question.uses_ours)
-                self._choices.update(dict.fromkeys(question.part_ids, uses_ours))
+                self._choices[key.part_id] = not self._uses_ours(question)
                 self._ticks[key.performance_id] = True  # 選了人數就是要發這一首
         else:
             each = next((each for each in free if each.performance_id == key.performance_id), None)

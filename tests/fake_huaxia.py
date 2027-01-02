@@ -410,6 +410,12 @@ class FakeHuaXia:
             user_id = self._identities[discord_name]
             self.tables["user_roles"] = [r for r in self.tables["user_roles"] if r["user_id"] != user_id]
 
+    def add_roles(self, discord_name: str, *roles: str) -> None:
+        """給這個 Discord 帳號幾個身分組"""
+        with self._lock:
+            for role in roles:
+                self.tables["user_roles"].append({"user_id": self._identities[discord_name], "role": role})
+
     def sign_out_everywhere(self, discord_name: str) -> None:
         """在 HuaXia 網頁登出全部（global）：這個帳號所有 session 的續期權杖都作廢"""
         with self._lock:

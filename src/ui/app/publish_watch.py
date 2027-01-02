@@ -16,6 +16,7 @@ from services.huaxia_trouble import Halt
 from services.publish_desk import Ended, PublishDesk, Unnamed
 from ui.app.doing import do
 from ui.app.huaxia_sign_in import HuaXiaSignIn
+from ui.app.huaxia_words import kept_words
 from ui.app.messages import Notice
 from ui.app.parts import Words
 
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
 
 # 上方提示的鍵：每一場發到一半的、資料夾沒有寫進去的、還在發就要關視窗的
 _UNFINISHED, _NOT_PLACED, _CLOSING = "distribute.unfinished.{}", "distribute.not_placed.{}", "distribute.closing"
+_KEPT = "distribute.kept.{}"  # 別人在華夏上改過、先留著沒動的人數
 # 發到一半的排在最前面
 _RANK = 0
 
@@ -122,12 +124,23 @@ class PublishWatch(QObject):
             )
             if words:
                 self._window.say(words)
+        if ended.count or ended.kept:
+            key = _KEPT.format(ended.concert_id)
+            self._window.set_notice(key, None)  # 上次按過「先不理」的是另一件事
+            self._window.set_notice(key, Notice(
+                kept_words(ended.name, ended.kept), ((phrase("distribute.look"), lambda: self._look_at_kept(ended.concert_id)),),
+            ) if ended.kept else None)
         key = _NOT_PLACED.format(ended.concert_id)
         is_missing = ended.trouble is None and not ended.is_placed
         self._window.set_notice(key, Notice(
             phrase("distribute.not_placed", name=ended.name), ((phrase("distribute.retry"), lambda: self._place_again(ended.concert_id)),),
             urgent=True,
         ) if is_missing else None)
+
+    def _look_at_kept(self, concert_id: str):
+        """到那一場的發譜頁選要照哪一邊"""
+        self._window.set_notice(_KEPT.format(concert_id), None)
+        self._open_concert(concert_id)
 
     # --- 接著發 ---
 

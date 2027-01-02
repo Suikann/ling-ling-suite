@@ -20,7 +20,7 @@ from core.locale import Phrase, phrase
 from core.log_entry import TIME_FORMAT
 from core.publish_contents import LastPublished, PieceContents
 from core.publish_log import PublishAction, PublishRecord, failure_entry
-from core.publish_state import Finished, Started, parts_cell
+from core.publish_state import CountChoice, Finished, KeptCount, Started, parts_cell
 from core.voice_names import same_voice
 from services.activity_log import ActivityLog
 from services.file_service import FileService
@@ -52,11 +52,12 @@ class Job:
         contents: 演出紀錄的編號 → 按下去那一刻要發的；發之前從曲目單拿掉的不在裡面
         queue: 還沒發的
         event_id: 掛在哪個公演行程；不掛時為空字串
-        choices: 人數不同時人選的
+        choices: 人數不同時人選的（plan_piece 的 choices）
         event: 那個公演行程；已經不在時為 None
         operator: 登入的 Discord 帳號名稱
         retried: 重讀之後再發過一次的
         failures: 發不成的：演出紀錄的編號 → 原因
+        kept: 人數沒有問過人、先留著華夏上的：演出紀錄的編號 → 哪幾個聲部
     """
     concert_id: str
     name: str
@@ -64,11 +65,12 @@ class Job:
     contents: Dict[str, PieceContents]
     queue: Deque[str]
     event_id: str = ""
-    choices: Mapping[str, bool] = field(default_factory=dict)
+    choices: Mapping[str, CountChoice] = field(default_factory=dict)
     event: Optional[HuaXiaEvent] = None
     operator: str = ""
     retried: Set[str] = field(default_factory=set)
     failures: Dict[str, Union[str, Phrase]] = field(default_factory=dict)
+    kept: Dict[str, Tuple[KeptCount, ...]] = field(default_factory=dict)
 
 
 class PieceSender:
@@ -105,6 +107,8 @@ class PieceSender:
         """
         contents, piece_id = job.contents[performance_id], piece_of(self.core, performance_id)
         there = read_pieces(self._account.auth, [piece_id])[piece_id]
+        if self.core.huaxia_piece(performance_id) and not any(score.lingling for score in there.scores):
+            check(self._account)  # 發過的卻看不到譜：不是幹部了也會這樣，不能當成要重新發
         if performance_id in self.core.publishing.started:
             self.settle(performance_id, there)
         try:
@@ -122,6 +126,7 @@ class PieceSender:
         if plan.divided:
             job.failures[performance_id] = phrase("distribute.why.divided")
             return False
+        job.kept[performance_id] = tuple(KeptCount(contents.title, each.name, each.theirs) for each in plan.unasked)
         published = LastPublished.of(contents, self._jobs.now().isoformat(timespec="milliseconds"), plan.kept).to_cell()
         if plan.is_empty:
             self.core.note_published(performance_id, piece_id, published, parts_cell(plan.parts), contents.edition_id)
@@ -149,12 +154,15 @@ class PieceSender:
             return True
         error = group.error
         is_stale = isinstance(error, HuaXiaError) and error.code in _STALE and performance_id not in job.retried
+        unseen = is_absent = None
         try:
             is_absent = self._is_absent(plan.snapshot.piece_id)
-        except (Halted, HuaXiaError) as unseen:  # 看不到華夏上有沒有：還是不知道成不成的，之後 settle 再認
+        except (Halted, HuaXiaError) as why:
+            unseen = why
+        self.core.note_finished(Finished(performance_id, () if is_stale and not unseen else book.rows, False, is_absent=is_absent))
+        if unseen is not None:
             is_known = isinstance(error, HuaXiaError) and error.kind is not HuaXiaErrorKind.REJECTED
             raise error if is_known else unseen
-        self.core.note_finished(Finished(performance_id, () if is_stale else book.rows, False, is_absent=is_absent))
         if is_stale:
             job.retried.add(performance_id)
             if error.code == _NO_SUCH_EVENT and job.event is not None:
@@ -187,6 +195,9 @@ class PieceSender:
         """
         check(self._account)
         started = self.core.publishing.started[performance_id]
+        if started.is_over:
+            self.core.note_finished(Finished(performance_id, (), False, is_absent=not there.exists))
+            return
         record = PublishRecord.from_cells(started.row) or PublishRecord(PublishAction.START)
         paths = {each["file_path"] for each in record.scores_added}
         names = [each["name"] for each in record.parts_created]

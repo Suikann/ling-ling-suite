@@ -17,6 +17,7 @@ from core.models import Headcount
 from core.on_huaxia import OnHuaXia
 from core.publish_contents import Change, PublishState
 from core.publish_log import PublishAction, PublishRecord
+from core.publish_state import CountChoice, KeptCount
 from core.score_turns import TURN_LEFT
 from services.file_service import FileService
 from services.huaxia_account import HuaXiaAccount
@@ -86,9 +87,11 @@ class PublishDeskCase(CoreTestCase):
         return list(self.core.view.concerts.concert(concert_id).ids)
 
     def publish(self, concert_id: str, *performance_ids: str, event_id: str = "", choices=None) -> None:
-        """發先勾好的，或這幾首，做到完為止"""
-        due = [row.performance_id for row in self.desk.sheet(concert_id).rows if row.is_due]
-        self.desk.start(concert_id, performance_ids or due, event_id, choices or {})
+        """照發譜頁上看到的發：先勾好的，或這幾首，做到完為止；choices 是人改選的：分譜的編號 → 照泠靈的"""
+        rows, picked = self.desk.sheet(concert_id).rows, {}
+        for question in (question for row in rows for question in row.questions):
+            picked.update(question.chosen((choices or {}).get(question.part_ids[0], question.uses_ours)))
+        self.desk.start(concert_id, performance_ids or [row.performance_id for row in rows if row.is_due], event_id, picked)
         self.jobs.finish()
 
     def states(self, concert_id: str) -> list:
@@ -480,8 +483,70 @@ class TestWhatOthersDid(PublishDeskCase):
         self.core.set_stage_headcount(self.first, self.voice(self.chunfeng, "二胡").part_id, Headcount(10))
         question, = self.look().questions
         self.assertTrue(question.uses_ours)
-        self.publish(self.concert_id, choices={question.part_ids[0]: True})
+        self.publish(self.concert_id)
         self.assertEqual(self.there("望春風")[0][2], ("二胡", "10", 1))
+
+    def test_a_headcount_changed_after_looking_is_kept_and_told(self):
+        """發譜頁上沒有要問的，按「發」之前別人剛好改了：先留他們的，做完說，發譜頁上照樣可以選"""
+        voice = self.voice(self.chunfeng, "二胡").part_id
+        self.core.set_stage_headcount(self.first, voice, Headcount(10))
+        self.assertEqual(self.look().questions, ())
+        self.huaxia_count("二胡", "12")
+        self.publish(self.concert_id)
+        self.assertEqual(self.there("望春風")[0][2], ("二胡", "12", 1))
+        self.assertEqual(self.desk.take_ended().kept, (KeptCount("望春風", "二胡", "12"),))
+        question, = self.desk.sheet(self.concert_id).rows[0].questions
+        self.assertEqual((question.ours, question.theirs), ("10", "12"))
+        self.publish(self.concert_id, self.first, choices={voice: True})
+        self.assertEqual(self.there("望春風")[0][2], ("二胡", "10", 1))
+        self.assertEqual(self.desk.take_ended().kept, ())
+
+    def test_a_headcount_changed_again_after_choosing_is_kept_and_told(self):
+        """選的時候看到的是 12 人，發的時候已經是 14 人：沒有問過的是 14"""
+        voice = self.voice(self.chunfeng, "二胡").part_id
+        self.huaxia_count("二胡", "12")
+        self.look()
+        self.huaxia_count("二胡", "14")
+        self.publish(self.concert_id, self.first, choices={voice: True})
+        self.assertEqual(self.there("望春風")[0][2], ("二胡", "14", 1))
+        self.assertEqual(self.desk.take_ended().kept, (KeptCount("望春風", "二胡", "14"),))
+
+    def test_what_others_changed_before_going_on_is_kept_and_told(self):
+        self.core.set_stage_headcount(self.first, self.voice(self.chunfeng, "二胡").part_id, Headcount(10))
+        self.look()
+        self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish")
+        self.publish(self.concert_id)
+        self.huaxia_count("二胡", "12")
+        self.reopen()
+        self.desk.go_on(self.concert_id)
+        self.jobs.finish()
+        self.assertEqual(self.there("望春風")[0][2], ("二胡", "12", 1))
+        self.assertEqual(self.desk.take_ended().kept, (KeptCount("望春風", "二胡", "12"),))
+
+    def test_what_was_chosen_still_counts_when_going_on(self):
+        voice = self.voice(self.chunfeng, "二胡").part_id
+        self.huaxia_count("二胡", "12")
+        self.look()
+        self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish")
+        self.publish(self.concert_id, self.first, choices={voice: True})
+        self.reopen()
+        self.desk.go_on(self.concert_id)
+        self.jobs.finish()
+        self.assertEqual(self.there("望春風")[0][2], ("二胡", "6-8", 1))
+
+    def test_a_voice_not_used_here_is_asked_about_when_others_changed_its_headcount(self):
+        voice = self.voice(self.chunfeng, "二胡").part_id
+        self.huaxia_count("二胡", "12")
+        self.core.set_stage_headcount(self.first, voice, Headcount(0))
+        question, = self.look().questions
+        self.assertEqual((question.part_ids, question.name, question.ours, question.theirs), ((voice,), "二胡", "0", "12"))
+        self.publish(self.concert_id, choices={voice: False})
+        self.assertEqual(self.there("望春風")[0][2], ("二胡", "12", 0))
+        self.assertEqual(self.look().questions, ())  # 留了就不再問
+        self.huaxia_count("二胡", "13")
+        self.assertEqual([each.theirs for each in self.look().questions], ["13"])
+        self.publish(self.concert_id, self.first, choices={voice: True})
+        self.assertEqual(self.there("望春風")[0][2], ("二胡", "0", 0))
 
     def test_a_piece_deleted_on_huaxia_is_made_again(self):
         self.huaxia.remove_piece(self.piece)
@@ -664,6 +729,60 @@ class TestInterrupted(PublishDeskCase):
         self.desk.account.sign_in()
         self.go_on()
         self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 3)
+
+    def test_opening_the_concert_when_no_longer_an_officer_does_not_forget_what_may_be_out(self):
+        """沒收到回應就關掉，再打開時已經不是幹部：演出頁讀到的少了看不到的，不能當成沒發成"""
+        row_id = self.rows(self.concert_id)[2]  # 沒有總譜的
+        for roles in (("member",), ()):
+            with self.subTest(roles=roles):
+                self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish", applied=True)
+                self.publish(self.concert_id, row_id)
+                self.huaxia.remove_roles(self.officer.name)
+                self.huaxia.add_roles(self.officer.name, *roles)
+                self.reopen()
+                self.desk.account.look()
+                for look in (self.desk.look_if_new, self.desk.look):
+                    look(self.concert_id)
+                    self.jobs.finish()
+                    with self.assertRaises(OnHuaXia):
+                        self.core.remove_from_program([row_id])
+                self.huaxia.add_roles(self.officer.name, "member", "officer")
+                self.desk.account.sign_in()
+                self.desk.look(self.concert_id)
+                self.jobs.finish()
+                self.assertEqual(self.states(self.concert_id)[2], PublishState.SENT)
+                self.core.set_stage_headcount(row_id, self.core.view.concerts.to_publish(row_id).voices[0].part_id, Headcount(7))
+
+    def test_what_was_refused_is_not_taken_for_sent_because_it_was_there_before(self):
+        """發到一半不是幹部了，看不到華夏上已經有的；再登入時看到的是上次發的那幾份，這次的人數沒有進去"""
+        first = self.rows(self.concert_id)[0]
+        self.publish(self.concert_id, first)
+        voice = self.voice(self.chunfeng, "二胡").part_id
+        self.core.set_stage_headcount(first, voice, Headcount(10))
+        self.desk.start(self.concert_id, [first])
+        self.jobs.step()
+        self.huaxia.remove_roles(self.officer.name)
+        self.jobs.finish()
+        self.huaxia.add_roles(self.officer.name, "member", "officer")
+        self.desk.account.sign_in()
+        self.desk.look(self.concert_id)
+        self.jobs.finish()
+        self.assertEqual(self.states(self.concert_id)[0], PublishState.CHANGED)
+        self.assertEqual(self.there("望春風")[0][2], ("二胡", "6-8", 1))
+
+    def test_a_cut_while_uploading_is_not_taken_for_sent(self):
+        """傳到一半斷線，連華夏上有沒有都看不到：還不能拿掉，看得到了才知道沒發成"""
+        first = self.rows(self.concert_id)[0]
+        self.huaxia.drop_requests("*", "/storage/v1/object/scores", times=100)
+        self.huaxia.after("/storage/v1/object/list", lambda: self.huaxia.drop_requests("GET", "/rest/v1/pieces", times=100))
+        self.publish(self.concert_id, first)
+        self.huaxia.stop_meddling()
+        with self.assertRaises(OnHuaXia):
+            self.core.remove_from_program([first])
+        self.desk.look(self.concert_id)
+        self.jobs.finish()
+        self.core.remove_from_program([first])
+        self.assertEqual([record.action for record in self.log()], [PublishAction.START, PublishAction.RESULT])
 
     def test_a_sign_in_that_ended_elsewhere_stops_with_the_reason(self):
         self.huaxia.sign_out_everywhere(self.officer.name)
@@ -898,7 +1017,7 @@ class TestTwoComputers(GoogleCoreTestCase):
         self.publish(self.here)
         self.other.set_stage_headcount(self.row, voice, Headcount(5))
         self.desks[self.other]._jobs.advance(60)  # 晚一分鐘才發
-        self.desks[self.other].start(self.concert_id, [self.row], "", {voice: True})
+        self.desks[self.other].start(self.concert_id, [self.row], "", {voice: CountChoice(True, "3")})
         self.desks[self.other]._jobs.finish()
         self.sync()
         last = [core.view.concerts.last_published(self.row).voices[voice].count for core in (self.here, self.other)]

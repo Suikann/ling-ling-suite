@@ -17,7 +17,7 @@
 """
 import json
 from dataclasses import asdict, dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from core.catalog_constants import SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_MOVEMENTS, SHEET_PERFORMANCES, SHEET_PIECES, SHEET_PUBLISH_LOG
 from core.catalog_rows import Row
@@ -26,6 +26,24 @@ from core.voice_edits import NotThere
 
 if TYPE_CHECKING:
     from core.catalog_state import CatalogState
+
+
+class CountChoice(NamedTuple):
+    """人數跟華夏上的不同時，人選了哪一邊
+
+    Attributes:
+        uses_ours: 照泠靈的
+        theirs: 選的時候看到華夏上是幾個人；之後又變了的等於沒有問過
+    """
+    uses_ours: bool
+    theirs: str
+
+
+class KeptCount(NamedTuple):
+    """發的時候才看到華夏上的人數不同、沒有問過人，先留著沒動的一個聲部：曲名、聲部名稱、華夏上幾個人"""
+    title: str
+    name: str
+    count: str
 
 
 @dataclass(frozen=True)
@@ -37,14 +55,14 @@ class Unfinished:
         left: 還沒發好的（演出紀錄的編號），依先後
         total: 這次一共要發幾首
         event_id: 掛在哪個公演行程；不掛時為空字串
-        choices: 人數跟華夏上的不同時人選的：分譜的編號 → 照泠靈的（True）、留華夏上的（False）
+        choices: 人數跟華夏上的不同時人選的：分譜的編號 → 選了哪一邊
         why: 為什麼停下來（services/publish_desk.py 的 Halt 的值）；還在發，或關掉、當掉了的是空字串
     """
     concert_id: str
     left: Tuple[str, ...]
     total: int
     event_id: str = ""
-    choices: Mapping[str, bool] = field(default_factory=dict)
+    choices: Mapping[str, CountChoice] = field(default_factory=dict)
     why: str = ""
 
 
@@ -57,11 +75,13 @@ class Started:
         published: 發成之後演出紀錄的 published 寫什麼
         before: 開始之前的 HuaXia 曲目編號；還不在華夏上時為空字串
         was: 開始之前的 published；with_started 填
+        is_over: 這一次沒有發成，只是還看不到華夏上有沒有這個曲目（別台可能發了）；with_finished 填
     """
     row: Row
     published: str
     before: str = ""
     was: str = ""
+    is_over: bool = False
 
 
 @dataclass(frozen=True)
@@ -91,13 +111,13 @@ class Finished:
         rows: 要記進發譜紀錄的列
         is_published: 發成了
         parts: 發成了的，分譜的編號 → HuaXia 上的聲部（JSON）
-        is_absent: 沒發成，而且以幹部身分看過，華夏上沒有這個曲目
+        is_absent: 沒發成時，華夏上沒有這個曲目；看不到（連不上、不是幹部了）時為 None，之後看得到了再記一次
     """
     performance_id: str
     rows: Tuple[Row, ...]
     is_published: bool
     parts: str = ""
-    is_absent: bool = False
+    is_absent: Optional[bool] = False
 
 
 def with_unfinished(state: "CatalogState", concert_id: str, unfinished: Optional[Unfinished]) -> "CatalogState":
@@ -139,6 +159,8 @@ def with_finished(state: "CatalogState", finished: Finished) -> "CatalogState":
     now = state.rows[SHEET_PERFORMANCES].get(finished.performance_id)
     if begun is None or now is None:
         return state
+    if not finished.is_published and finished.is_absent is None:
+        return _with(state, started={**started, finished.performance_id: replace(begun, is_over=True)})
     if not finished.is_published:
         is_ours = now["huaxia_piece_id"] == begun.row["piece_id"] and now["published"] == begun.was
         is_unsent = finished.is_absent and is_ours and not begun.before
@@ -286,7 +308,11 @@ def unpacked_publishing(data: Any) -> Publishing:
     """
     try:
         return Publishing(
-            tuple(Unfinished(**{**each, "left": tuple(each["left"])}) for each in data.get(_UNFINISHED, [])),
+            tuple(Unfinished(**{
+                **each, "left": tuple(each["left"]), "choices": {  # 以前只記選了哪一邊的，當作還沒問過
+                    part_id: CountChoice(*picked) for part_id, picked in each["choices"].items() if isinstance(picked, list)
+                },
+            }) for each in data.get(_UNFINISHED, [])),
             {str(key): Started(**{**each, "row": _whole(each["row"])}) for key, each in data.get(_STARTED, {}).items()},
             tuple(_whole(row) for row in data.get(_LOG, [])),
         )

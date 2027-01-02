@@ -19,7 +19,7 @@ import random
 import sys
 import unittest
 from collections import Counter
-from typing import Dict, List, Mapping, Set
+from typing import Callable, Dict, List, Mapping, Sequence, Set
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -30,6 +30,7 @@ from core.models import Headcount
 from core.on_huaxia import OnHuaXia
 from core.publish_contents import mark_of
 from core.publish_log import PublishAction, PublishRecord
+from core.publish_state import CountChoice
 from services.file_service import FileService
 from services.huaxia_account import HuaXiaAccount
 from services.huaxia_auth_service import HuaXiaLoginFailed
@@ -37,6 +38,7 @@ from services.huaxia_client import is_lingling_path
 from services.publish_desk import PublishDesk, Unnamed
 from services.preferences_service import PreferencesService
 from services.publish_plan import huaxia_folder_id, huaxia_piece_id
+from services.publish_sheet import SheetRow
 from tests.catalog_core_case import GoogleCoreTestCase
 from tests.fake_huaxia import FakeHuaXia
 from tests.fake_officer import FakeOfficer
@@ -75,7 +77,7 @@ class Others:
         self._huaxia, self._chance, self._made = huaxia, chance, 0
         self.kept: Dict[str, List[dict]] = {}  # 資料表 → 他們放的每一列
         self.removed: Set[str] = set()         # 他們刪掉的曲目，還沒重新發
-        self.counted: Set[str] = set()         # 他們改過人數的聲部：這場不用的，留他們改的
+        self.firm: Dict[str, str] = {}         # 他們改過人數、泠靈的人還沒說要照泠靈的：聲部 → 幾個人
 
     def _note(self, table: str, **values: str) -> None:
         """記下剛放的那一列"""
@@ -95,28 +97,31 @@ class Others:
         tops = [row for row in parts if row["parent_id"] is None]
         assigned = {row["part_id"] for row in self._huaxia.tables["part_assignments"]}
         roll = self._chance.random()
-        if roll < 0.2 and single:
+        if roll < 0.15 and single:
             self._note("part_assignments", id=self._huaxia.assign(self._chance.choice(single)["id"], user_id=f"u{self._made}"))
-        elif roll < 0.4 and tops:
+        elif roll < 0.35 and tops:
             part_id = self._chance.choice([None, *(row["id"] for row in tops)])
             path = f"{piece_id}/{part_id}/{self._made}_弓法.pdf"
             self._huaxia.put_object(path)
             self._note("scores", id=self._huaxia.add_score(piece_id, part_id, path, "弓法"))
-        elif roll < 0.5:
+        elif roll < 0.43:
             self._note("piece_parts", id=self._huaxia.add_part(piece_id, f"三弦 {self._made}", sort=self._made))
-        elif roll < 0.6 and [row for row in tops if row["id"] not in assigned]:
+        elif roll < 0.52 and [row for row in tops if row["id"] not in assigned]:
             parent = self._chance.choice([row["id"] for row in tops if row["id"] not in assigned])
             self._note("piece_parts", id=self._huaxia.add_part(piece_id, f"分部 {self._made}", parent_id=parent))
-        elif roll < 0.68 and self._huaxia.tables["piece_folders"]:
+        elif roll < 0.58 and self._huaxia.tables["piece_folders"]:
             folder_id = self._chance.choice(self._huaxia.tables["piece_folders"])["id"]
             other = self._huaxia.add_piece("幹部另外放的")
             self._huaxia.put_in_folder(folder_id, other, sort=self._chance.randint(0, 9))
             self._note("piece_folder_items", folder_id=folder_id, piece_id=other)
-        elif roll < 0.88 and tops:
-            part, count = self._chance.choice(tops), self._chance.randint(0, 12)
+        elif roll < 0.91 and tops:
+            # 二十人以上的只有他們會填，看得出是誰寫的
+            part, count = self._chance.choice(tops), self._chance.choice((self._chance.randint(0, 12), *(self._chance.randint(20, 40) for _more in range(2))))
             self._change(part, needed=str(count), needed_min=count)
-            self.counted.add(part["id"])
-        elif roll < 0.95 and tops:
+            self.firm.pop(part["id"], None)
+            if count >= 20:
+                self.firm[part["id"]] = str(count)
+        elif roll < 0.96 and tops:
             self._change(self._chance.choice(tops), name=f"改名 {self._made}")
         elif roll > 0.97:
             self._huaxia.remove_piece(piece_id)
@@ -132,6 +137,22 @@ class Others:
             if row["id"] == part["id"]:
                 row.update(values)
 
+    def answer(self, core, rows: Sequence[SheetRow], choices: Mapping[str, CountChoice]) -> None:
+        """泠靈的人在發譜頁上選了哪一邊：照泠靈的那幾個可以蓋掉了"""
+        for row, question in ((row, question) for row in rows for question in row.questions):
+            known = core.huaxia_parts(row.performance_id)
+            there = {known[part_id] for part_id in question.part_ids if part_id in known} or {
+                part["id"] for part in self._huaxia.tables["piece_parts"] if part["piece_id"] == huaxia_piece_id(row.performance_id)
+            }
+            for part_id in there if choices[question.part_ids[0]].uses_ours else ():
+                if self.firm.get(part_id) == question.theirs:
+                    del self.firm[part_id]
+
+    def overruled(self) -> List[tuple]:
+        """沒有問過人就被蓋掉的人數：（聲部，他們填的，現在的）"""
+        now = {row["id"]: row["needed"] for row in self._huaxia.tables["piece_parts"]}
+        return [(part_id, count, now[part_id]) for part_id, count in self.firm.items() if now.get(part_id, count) != count]
+
     def lost(self) -> List[tuple]:
         """他們放的有哪些不見了、被改了；先後與聲部組跟著別的聲部走的不算"""
         moves = ("sort", "section")
@@ -144,13 +165,19 @@ class Others:
         ]
 
 
+def answers(rows: Sequence[SheetRow], uses_ours: Callable[[], bool]) -> Dict[str, CountChoice]:
+    """發譜頁上問的每一題都選一邊"""
+    chosen: Dict[str, CountChoice] = {}
+    for question in (question for row in rows for question in row.questions):
+        chosen.update(question.chosen(uses_ours()))
+    return chosen
+
+
 class Checks:
     """華夏上的跟泠靈記著的、譜庫裡的對不對得起來；一台與兩台共用。huaxia、others 由用的人準備"""
 
     huaxia: FakeHuaXia
     others: Others
-    # 不用的聲部一定是 0 人。兩台差不多同時發、其中一台剛拿掉一個聲部時，看起來跟有人在網頁上改過人數一樣，會留著
-    IS_UNUSED_ZERO = True
 
     def scores_there(self, piece_id: str) -> List[dict]:
         """華夏上這一首泠靈發的譜"""
@@ -213,8 +240,9 @@ class Checks:
                 self.assertEqual(parts[part_id]["needed"], kept[part_id])
             elif count.filled:
                 self.assertEqual((parts[part_id]["needed"], parts[part_id]["needed_min"]), (count.text(), count.minimum), contents.title)
-        for part_id in {each for each in known.values() if each in parts} - counts.keys() - self.others.counted if self.IS_UNUSED_ZERO else ():
-            self.assertEqual(parts[part_id]["needed"], "0", "這場不用的")
+        left = {known[part_id]: count for part_id, count in last.unused.items() if part_id in known}
+        for part_id in {each for each in known.values() if each in parts} - counts.keys():
+            self.assertEqual(parts[part_id]["needed"], left.get(part_id, "0"), "這場不用的")
 
     def check_nothing_twice(self, rows: Set[str], concerts: Set[str]) -> None:
         """每場每首只有一個曲目，每場只有一個資料夾"""
@@ -291,7 +319,7 @@ class Alone(Checks, PublishDeskCase):
         self.assertLessEqual(self.pieces_there(), out, f"{self.did if self.made else ''} 之後，華夏上有一首認不出是哪一場的哪一首")
         self.others.removed -= {row["id"] for row in self.huaxia.tables["pieces"]}
         self.check_as_published(self.core, rows)
-        self.assertEqual(self.others.lost(), [])
+        self.assertEqual((self.others.lost(), self.others.overruled()), ([], []))
 
     # --- 做什麼 ---
 
@@ -323,10 +351,11 @@ class Alone(Checks, PublishDeskCase):
         sheet = self.desk.sheet(concert.entry.id)
         free = [row for row in sheet.rows if row.problem is None]
         chosen = [row.performance_id for row in free if row.is_due or self.chance.random() < 0.2]
-        choices = {part_id: self.chance.random() < 0.5 for row in free for each in row.questions for part_id in each.part_ids}
+        choices = answers(free, lambda: self.chance.random() < 0.5)
+        self.others.answer(self.core, free, choices)
         self.start(concert.entry.id, chosen, self.chance.choice(("", *self.events)), choices)
 
-    def start(self, concert_id: str, chosen: List[str], event_id: str, choices: Mapping[str, bool]) -> None:
+    def start(self, concert_id: str, chosen: List[str], event_id: str, choices: Mapping[str, CountChoice]) -> None:
         """開始發；沒取名、磁碟滿了的不發"""
         try:
             self.desk.start(concert_id, chosen, event_id, choices)
@@ -455,7 +484,8 @@ class Alone(Checks, PublishDeskCase):
         self.desk.go_on(concert_id)
         self.jobs.finish()
         free = [row for row in self.desk.sheet(concert_id).rows if row.problem is None]
-        event_id, choices = self.chance.choice(self.events), {part_id: True for row in free for each in row.questions for part_id in each.part_ids}
+        event_id, choices = self.chance.choice(self.events), answers(free, lambda: True)
+        self.others.answer(self.core, free, choices)
         self.desk.start(concert_id, [row.performance_id for row in free], event_id, choices)
         self.jobs.finish()
         ended = self.desk.take_ended()
@@ -502,7 +532,6 @@ class Together(Checks, GoogleCoreTestCase):
     """兩台電腦"""
 
     __test__ = False
-    IS_UNUSED_ZERO = False
 
     def runTest(self):
         """同 Alone"""
@@ -559,7 +588,7 @@ class Together(Checks, GoogleCoreTestCase):
                 self.rows_seen |= set(each.core.view.concerts.concert(entry.id).ids)
         self.check_nothing_twice(self.rows_seen, self.concerts_seen)
         self.check_findable(self.computers)
-        self.assertEqual(self.others.lost(), [])
+        self.assertEqual((self.others.lost(), self.others.overruled()), ([], []))
 
     def check_findable(self, computers: List[Computer]) -> None:
         """華夏上的每一首，這幾台裡有一台的曲目單認得出是哪一列：那一列刪不掉，也收得回來"""
@@ -594,7 +623,8 @@ class Together(Checks, GoogleCoreTestCase):
         concert_id = self.chance.choice(entries).id
         free = [row for row in computer.desk.sheet(concert_id).rows if row.problem is None]
         chosen = [row.performance_id for row in free if row.is_due or self.chance.random() < 0.3]
-        choices = {part_id: self.chance.random() < 0.7 for row in free for each in row.questions for part_id in each.part_ids}
+        choices = answers(free, lambda: self.chance.random() < 0.7)
+        self.others.answer(computer.core, free, choices)
         computer.desk.start(concert_id, chosen, self.chance.choice(("", *self.events)), choices)
 
     def act_work(self, computer: Computer) -> None:
@@ -677,7 +707,8 @@ class Together(Checks, GoogleCoreTestCase):
         desk.look(concert_id)
         computer.jobs.finish()
         free = [row for row in desk.sheet(concert_id).rows if row.problem is None]
-        event_id, choices = self.chance.choice(self.events), {part_id: True for row in free for each in row.questions for part_id in each.part_ids}
+        event_id, choices = self.chance.choice(self.events), answers(free, lambda: True)
+        self.others.answer(computer.core, free, choices)
         desk.start(concert_id, [row.performance_id for row in free], event_id, choices)
         computer.jobs.finish()
         ended = desk.take_ended()

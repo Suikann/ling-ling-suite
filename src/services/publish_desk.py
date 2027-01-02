@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, List, Mapping, Opti
 from core.constants import COMPRESS_SIZE_LIMIT
 from core.disk_words import why_not_stored
 from core.locale import Phrase
-from core.publish_state import Unfinished
+from core.publish_state import CountChoice, KeptCount, Unfinished
 from core.voice_edits import NotThere
 from services.activity_log import ActivityLog
 from services.catalog_core import CatalogReadOnly
@@ -81,6 +81,7 @@ class Ended:
         trouble: 停下來的原因；發完了時為 None
         failures: 沒發成、不影響別首的：（曲名，原因）
         is_placed: 資料夾、先後與公演行程也跟上了
+        kept: 按下「發」之後才看到別人在華夏上改過人數的，沒有問過人，先留著沒動
     """
     concert_id: str
     name: str
@@ -88,6 +89,7 @@ class Ended:
     trouble: Optional[Trouble] = None
     failures: Tuple[Tuple[str, Words], ...] = ()
     is_placed: bool = True
+    kept: Tuple[KeptCount, ...] = ()
 
 
 class Unnamed(Exception):
@@ -297,7 +299,7 @@ class PublishDesk:
 
     # --- 發 ---
 
-    def start(self, concert_id: str, performance_ids: Sequence[str], event_id: str = "", choices: Mapping[str, bool] = {}) -> None:
+    def start(self, concert_id: str, performance_ids: Sequence[str], event_id: str = "", choices: Mapping[str, CountChoice] = {}) -> None:
         """在背後開始發；正在發別的時不做
 
         發的是現在這一刻的內容。要發的先記在這台電腦，關掉再開也接得下去。
@@ -306,7 +308,7 @@ class PublishDesk:
             concert_id: 哪一場
             performance_ids: 發哪幾首（演出紀錄的編號）；空的是只把資料夾與公演行程跟上
             event_id: 掛在哪個公演行程；不掛時為空字串
-            choices: 人數跟華夏上的不同時人選的：分譜的編號 → 照泠靈的（True）、留華夏上的（False）
+            choices: 人數跟華夏上的不同時人選的（CountQuestion.chosen）；沒有在裡面的不動，發完了說是哪幾個
 
         Raises:
             Unnamed: 演出還沒有名稱
@@ -439,7 +441,7 @@ class PublishDesk:
         ))
         self._end(Ended(
             job.concert_id, job.name, len(job.contents) - len(failed), None,
-            tuple((job.contents[row_id].title, job.failures[row_id]) for row_id in failed), is_placed,
+            tuple((job.contents[row_id].title, job.failures[row_id]) for row_id in failed), is_placed, self._kept(job),
         ), job.failures)
 
     def _place_all(self, job: Job) -> None:
@@ -471,7 +473,11 @@ class PublishDesk:
             pass  # 記著的是開始時的那一份，發好的已經各自拿掉了
         with self._lock:
             self._keep(trouble if trouble.halt is not Halt.STOPPED else None)
-        self._end(Ended(job.concert_id, job.name, len(self._run.done), trouble, is_placed=False), job.failures)
+        self._end(Ended(job.concert_id, job.name, len(self._run.done), trouble, is_placed=False, kept=self._kept(job)), job.failures)
+
+    def _kept(self, job: Job) -> Tuple[KeptCount, ...]:
+        """發好的裡面，人數沒有問過人、先留著華夏上的"""
+        return tuple(each for row_id in self._run.ids if row_id in self._run.done for each in job.kept.get(row_id, ()))
 
     def _end(self, ended: Ended, failures: Mapping[str, Words]) -> None:
         """不再發了；failures 是沒發成的，與原因"""

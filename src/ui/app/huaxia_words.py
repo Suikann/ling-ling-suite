@@ -13,6 +13,7 @@ from typing import Sequence, Tuple, Union
 
 from core.locale import Phrase, phrase
 from core.publish_contents import Change, Difference
+from core.publish_state import KeptCount
 from services.huaxia_auth_service import AccountStanding, HuaXiaLoginFailed, HuaXiaLoginFailure, NotOfficer
 from services.huaxia_client import PUBLISH_INTERFACE_VERSION
 from services.huaxia_trouble import Halt, Trouble
@@ -85,6 +86,12 @@ def _names(names: Sequence[str]) -> Union[Phrase, Tuple[Phrase, ...]]:
 def lacking_words(names: Sequence[str]) -> Words:
     """「缺 低音笙」；沒有缺的是空字串"""
     return phrase("distribute.lacking", names=_names(names)) if names else ""
+
+
+def kept_words(name: str, kept: Sequence[KeptCount]) -> Words:
+    """別人在華夏上改過人數、先留著沒動的是哪幾個聲部，現在各幾人；name 是演出名稱"""
+    voices = tuple(phrase("distribute.kept.voice", title=each.title, name=each.name, count=each.count) for each in kept[:_NAMED])
+    return phrase("distribute.kept", name=name, voices=phrase("distribute.names.more", names=voices) if len(kept) > _NAMED else voices)
 
 
 def problem_words(problem: Problem, names: Sequence[str]) -> Words:

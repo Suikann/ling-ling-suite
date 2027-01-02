@@ -127,10 +127,12 @@ class LastPublished:
         at: 什麼時候發的（ISO 8601，帶時區）
         voices: 分譜的編號 → 那個聲部
         scores: 樂章的編號（整首為空字串）→ 總譜；沒有總譜的不在裡面
+        unused: 那時不用、人選了留華夏上的人數的聲部（分譜的編號）→ 是幾個人
     """
     at: str = ""
     voices: Mapping[str, SentVoice] = field(default_factory=dict)
     scores: Mapping[str, str] = field(default_factory=dict)
+    unused: Mapping[str, str] = field(default_factory=dict)
 
     @classmethod
     def of(cls, contents: PieceContents, at: str, kept: Mapping[str, str]) -> "LastPublished":
@@ -141,23 +143,27 @@ class LastPublished:
             at: 什麼時候
             kept: 人數留著華夏上的聲部（分譜的編號）→ 華夏上是幾個人
         """
-        return cls(at, {
+        voices = {
             each.part_id: SentVoice(each.name, each.headcount.text(), each.section, mark_of(each.md5), kept.get(each.part_id, ""))
             for each in contents.voices
-        }, {each.movement_id: mark_of(each.md5) for each in contents.scores if each.md5})
+        }
+        scores = {each.movement_id: mark_of(each.md5) for each in contents.scores if each.md5}
+        return cls(at, voices, scores, {part_id: count for part_id, count in kept.items() if part_id not in voices})
 
     def to_cell(self) -> str:
         """寫進演出紀錄的 published 欄；後面空白的不寫，一格放得下幾百個聲部"""
         voices = {
             part_id: _trimmed([each.name, each.count, each.section, each.mark, each.kept]) for part_id, each in self.voices.items()
         }
-        return json.dumps({"at": self.at, "voices": voices, "scores": self.scores}, ensure_ascii=False, separators=(",", ":"))
+        cell = {"at": self.at, "voices": voices, "scores": self.scores, **({"unused": self.unused} if self.unused else {})}
+        return json.dumps(cell, ensure_ascii=False, separators=(",", ":"))
 
     def moved(self, moved: Mapping[str, str]) -> "LastPublished":
         """同樣的內容，分譜與樂章換成另一個編號（原本的 → 換成哪一個）：兩首併成一首時"""
         return replace(
             self, voices={moved.get(part_id, part_id): voice for part_id, voice in self.voices.items()},
             scores={moved.get(movement_id, movement_id): mark for movement_id, mark in self.scores.items()},
+            unused={moved.get(part_id, part_id): count for part_id, count in self.unused.items()},
         )
 
     @classmethod
@@ -166,7 +172,8 @@ class LastPublished:
         try:
             data = json.loads(cell)
             voices = {str(part_id): SentVoice(*map(_text, listed)) for part_id, listed in data["voices"].items()}
-            return cls(_text(data["at"]), voices, {str(key): _text(mark) for key, mark in data["scores"].items()})
+            scores, unused = ({str(key): _text(mark) for key, mark in each.items()} for each in (data["scores"], data.get("unused", {})))
+            return cls(_text(data["at"]), voices, scores, unused)
         except (ValueError, TypeError, KeyError, AttributeError):
             return None
 
