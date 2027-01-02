@@ -385,6 +385,24 @@ def without_ours(
     return {part_id: as_written(part_id, content) for part_id, content in seen.items()}
 
 
+def put_over(seen: Mapping[str, SeenContent], state: CatalogState, just_put: AbstractSet[str]) -> Set[str]:
+    """這台電腦換好了、試算表還沒寫，Drive 上現在卻是別的內容的分譜：別處在那之後又換過
+
+    又換回來的是這台換掉過的那一份也一樣：那是最後換的，不是試算表寫得慢（replaced_contents）。
+
+    Args:
+        seen: Drive 上真的內容（core/catalog_scores.py 的 seen_contents），還沒經 without_ours
+        state: 這台電腦的譜庫
+        just_put: 看的時候這台可能正在換的分譜，說不準
+    """
+    parts, known = state.rows[SHEET_PARTS], state.known_on_drive
+    return {
+        part_id for part_id, content in seen.items()
+        if part_id in parts and part_id not in state.uploads and part_id not in just_put and known.get(REPLACED + part_id)
+        and parts[part_id]["drive_file_id"] == content.file_id and content.drive not in ("", *known.get(part_id, ()))
+    }
+
+
 def outdated_fingerprints(seen: Mapping[str, SeenContent], state: CatalogState) -> Dict[str, str]:
     """試算表寫的內容指紋是舊的、要由這台電腦改正的：分譜的編號 → Drive 上真的內容
 

@@ -98,6 +98,28 @@ class TestPutBackOnDrive(OwnClocksCase):
         for core in everyone:
             self.assert_same_as_google(core)
 
+    def test_one_put_back_over_this_one_is_asked_about(self):
+        """這台連換兩次、都還沒寫進試算表，那台看到之後把第一次的拿了回來、寫好了：不是試算表寫得慢，是之後又換過，兩份都留著讓人選"""
+        for use_theirs in (True, False):
+            with self.subTest(use_theirs=use_theirs):
+                self.doCleanups()
+                self.setUp()
+                first, second = self.replace_score(self.here, self.voice.part_id, self.score("第一份")), ""
+                for _time in range(2):  # 那台每一份都看到了
+                    self.clock(self.here).finish()
+                    self.there = self.reopened(self.there)
+                    second = second or self.replace_score(self.here, self.voice.part_id, self.score("第二份"))
+                self.assertEqual(self.scores()[1], second)
+                self.there.take_back(next(each.mark for each in self.there.thrown if each.scores[0].md5 == first))
+                self.later(self.there, 60)
+                self.assertEqual(self.scores()[2:], [first] * 2)
+                self.later(self.here, 60)
+                asked, = self.here.elsewhere.to_choose
+                self.here.choose(asked, 1 if use_theirs else 0)
+                for core in (self.here, self.there, self.here):
+                    self.sync(core, seconds=120)
+                self.assertEqual(self.scores(), [first if use_theirs else second] * 4)
+
 
 class TestTakenOutAgain(OwnClocksCase):
     """那台丟掉的檔，這台還不知道就從垃圾桶拿回來：之後沒有人要了，也還有人丟"""
