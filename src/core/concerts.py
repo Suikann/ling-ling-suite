@@ -243,6 +243,28 @@ def settle_program(edits: SheetEdits, concert_id: str, moved: Collection[str], l
     _share_credits(edits, concert_id)
 
 
+def put_among(edits: SheetEdits, concert_id: str, listed: Sequence[str], new: Collection[str]) -> None:
+    """從別處帶進一場的幾列，放回原本的先後：接在原本排在它前面、現在也在的那一列後面；前面的都不在時放在後面那一列的前面。這裡後來排的
+    照舊，不會夾在中間
+
+    Args:
+        edits: 這次改動；帶進來的已經看得到
+        concert_id: 哪一場
+        listed: 原本的曲目單，依先後，不在這裡的也列
+        new: 剛帶進來的那幾列
+    """
+    program = [each.id for _row, each in _program(edits, concert_id)]
+    order = [each for each in program if each not in new]
+    for place, row_id in enumerate(listed):
+        if row_id not in new or row_id not in program:
+            continue
+        above = next((order.index(each) + 1 for each in reversed(listed[:place]) if each in order), None)
+        below = next((order.index(each) for each in listed[place + 1:] if each in order), len(order))
+        order.insert(below if above is None else above, row_id)
+    _put_order(edits, concert_id, order)
+    _share_credits(edits, concert_id)
+
+
 def remove_from_program(edits: SheetEdits, performance_ids: Sequence[str]) -> None:
     """從這場拿掉幾列，連同它們的這場人數；譜庫的曲目不動
 

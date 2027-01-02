@@ -728,6 +728,21 @@ class TestEverythingElse(NamesakesTestCase):
             self.core.settle_twin(twin.piece_id, answer, "某人")
         self.assertEqual(self.program(concert), [*titles, "四季"])
 
+    def test_the_program_keeps_its_order_when_the_rest_is_put_in_again(self):
+        """拿回去之後只選好同名的那一首、又多排了一首，再把其他的放進來：沒登入時排的照原本的先後，後來加的在最後，號碼不重複"""
+        titles = ("將進酒", "望春風", "夜來香")
+        pieces = [self.import_files(title, f"01-{title}-梆笛.pdf") for title in titles]
+        concert = self.core.add_concert("夏季公演", "2027-07-17", "中山堂")
+        self.core.add_to_program(concert, [(piece_id, "") for piece_id in pieces])
+        self.use_released()
+        self.core.undo()
+        self.settle(Choice(way=Way.REPLACE, edition_id="e0000003"))
+        self.core.add_to_program(concert, [("b0000003", "a0000001")])
+        self.core.bring_waiting()
+        self.assertEqual(self.program(concert), [*titles, "四季"])
+        orders = [row["program_order"] for row in self.rows_of(SHEET_PERFORMANCES).values() if row["concert_id"] == concert]
+        self.assertEqual(sorted(orders), ["1", "2", "3", "4"])
+
     def test_a_concert_on_the_same_day_stays_its_own(self):
         """譜庫剛好也有同一天、同一個場地的：兩場都在，不自己併"""
         self.catalogs.sign_in()

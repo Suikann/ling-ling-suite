@@ -23,6 +23,7 @@ from core.catalog_constants import (
     SHEET_PERFORMANCES, SHEET_PIECES, SHEET_PUBLISH_LOG,
 )
 from core.catalog_errors import CatalogErrorKind
+from core.catalog_models import sort_order_key
 from core.catalog_namesakes import Answer, Choice, Way
 from core.catalog_rows import core_records
 from core.catalog_state import CatalogState
@@ -559,6 +560,17 @@ class Round(ArrivalsTestCase):
         self.assertEqual(set(places), set(self.source.units), "還有沒放的")
         self.check_published()
         self.check_lent()
+        self.check_program()
+
+    def check_program(self) -> None:
+        """每一場的曲目單，沒登入時排的照原本的先後"""
+        for concert_id in set(self.source.concerts) - self.removed:
+            for found in self.choices:
+                rows = self.state_in(found.spreadsheet_id).rows[SHEET_PERFORMANCES]
+                listed = [row_id for row_id in self.source.program_of(concert_id) if row_id in rows]
+                orders = [sort_order_key(rows[row_id]["program_order"]) for row_id in listed]
+                self.assertEqual(orders, sorted(orders), f"{found.name} 的曲目單先後亂了")
+                self.assertEqual(len(orders), len(set(orders)), f"{found.name} 的曲目單有兩列同一個數字")
 
     def check_lent(self) -> None:
         """沒登入時借出過的：剛好在一個譜庫裡、一筆，說得出是哪一首"""

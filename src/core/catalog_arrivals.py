@@ -37,14 +37,14 @@ from core.catalog_cuts import CutDraft
 from core.catalog_display import composer_named
 from core.catalog_edits import SheetEdits
 from core.catalog_import import PieceExists, Placed
-from core.catalog_models import Composer
+from core.catalog_models import Composer, sort_order_key
 from core.catalog_namesakes import Titles, Wanted, in_rows, question
 from core.catalog_rows import Row, Rows, as_model
 from core.catalog_state import CatalogState, as_json, mentioned_scores
 from core.catalog_steps import RowChange, Step
 from core.catalog_thrown import Thrown, packed_thrown
 from core.catalog_twins import Undecided, plain_answer, settle_twin
-from core.concerts import settle_program
+from core.concerts import put_among
 from core.instrument_arrivals import InstrumentMove, Voices
 from core.instrument_book import InstrumentBook, book_of
 from core.publish_state import Publishing, with_publishing, without_publishing
@@ -149,6 +149,11 @@ class Source:
         """這一首排在哪幾場"""
         rows = self._rows.get(piece_id, {}).get(SHEET_PERFORMANCES, {}).values()
         return [each for each in dict.fromkeys(row["concert_id"] for row in rows) if each in self.state.rows[SHEET_CONCERTS]]
+
+    def program_of(self, concert_id: str) -> List[str]:
+        """一場的曲目單，依先後"""
+        rows = {row_id: row for row_id, row in self.state.rows[SHEET_PERFORMANCES].items() if row["concert_id"] == concert_id}
+        return sorted(rows, key=lambda row_id: sort_order_key(rows[row_id]["program_order"]))
 
     def thrown_of(self, units: Collection[str]) -> List[Thrown]:
         """這幾件裡換掉、刪掉過的"""
@@ -311,6 +316,12 @@ def first_plan(state: CatalogState, source: Source, edit: Edit, units: Collectio
     for piece_id in named:
         placed_in = _placed_plainly(with_units(rows, source, [piece_id], names), names.book, source.wanted(piece_id), edit)
         rows, brought[piece_id] = placed_in or (rows, "")
+    played = {  # 放進已經在譜庫裡的那一場
+        row_id: row for row_id, row in rows[SHEET_PERFORMANCES].items()
+        if row_id not in state.rows[SHEET_PERFORMANCES] and row["concert_id"] in state.rows[SHEET_CONCERTS]
+    }
+    if played:
+        rows, _nothing = edit(rows, lambda edits: _put_in_program(edits, source, played))
     placed = {unit: brought[unit] for unit in units if brought.get(unit)}
     return _planned(state, rows, brought, source, names, placed, [unit for unit, into in placed.items() if unit == into])
 
@@ -347,9 +358,7 @@ def settled_plan(
         placed = settle(edits)
         edits.show_changes()
         played = source.rows_of([piece_id]).get(SHEET_PERFORMANCES, {}).keys() & both[SHEET_PERFORMANCES].keys()
-        for concert_id in dict.fromkeys(both[SHEET_PERFORMANCES][each]["concert_id"] for each in sorted(played)):
-            if concert_id:
-                settle_program(edits, concert_id, played)
+        _put_in_program(edits, source, {row_id: both[SHEET_PERFORMANCES][row_id] for row_id in sorted(played)})
         return placed
     rows, placed = edit(both, settle_all)
     units = {**{each: each for each in concerts}, piece_id: placed.piece_id}
@@ -360,6 +369,19 @@ def settled_plan(
         needs = _add_needs(dict(plan.needs), piece_id, as_json([packed_thrown(each) for each in thrown]))
         plan = plan._replace(state=replace(plan.state, thrown=(*plan.state.thrown, *thrown)), needs=needs)
     return plan, placed
+
+
+def _put_in_program(edits: SheetEdits, source: Source, played: Mapping[str, Row]) -> None:
+    """剛放進來的演出紀錄，在曲目單上回到原本的先後
+
+    Args:
+        edits: 這次改動
+        source: 沒登入時整理的
+        played: 放進來的那幾列
+    """
+    for concert_id in dict.fromkeys(row["concert_id"] for row in played.values()):
+        if concert_id:
+            put_among(edits, concert_id, source.program_of(concert_id), played)
 
 
 def with_piece(state: CatalogState, source: Source, edit: Edit, piece_id: str, heard: Collection[str] = ()) -> CatalogState:
