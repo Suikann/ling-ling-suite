@@ -5,7 +5,8 @@
 每場的每一首在華夏各有自己的曲目（ADR 0010），編號由演出紀錄的編號算出來（huaxia_piece_id）：回應沒收到再發一次、兩台電腦
 同時發，都是同一首，不會多出第二個。只動有變的：
 
-    - 聲部先認記著的那一個，再以名稱找，都沒有才新建；華夏上多出來的不動。好幾個樂章各有樂器表時，同名的是同一批人，合成一個聲部
+    - 聲部先認記著的那一個，再看泠靈的譜登記在哪個聲部，再以名稱找，都沒有才新建；華夏上多出來的不動。好幾個樂章各有樂器表時，
+      同名的是同一批人，合成一個聲部
     - 人數只有泠靈改了就照泠靈的；華夏上也有人改過的要問人（CountQuestion），沒有問過的不動。這場不用的、從樂器表刪掉的寫 0 人，
       聲部與排的人留著
     - 譜只換泠靈自己發的，別人放的不刪也不蓋；內容一樣的不重傳
@@ -127,6 +128,7 @@ class PiecePlan:
         divided: 有譜要發、華夏上卻是分部的聲部
         files: 發好之後泠靈登記著的每一份，連同已經登記、不必動的
         exists: 華夏上已經有這首曲目
+        last: 上次發的，分譜換成現在的編號；沒有發過時為 None
     """
     snapshot: GroupSnapshot
     parts: Mapping[str, str] = field(default_factory=dict)
@@ -139,6 +141,7 @@ class PiecePlan:
     divided: Tuple[str, ...] = ()
     files: Tuple[SnapshotFile, ...] = ()
     exists: bool = False
+    last: Optional[LastPublished] = None
 
     @property
     def is_empty(self) -> bool:
@@ -196,7 +199,8 @@ def plan_piece(
         leaving: 華夏上不見了、先不補的（lost_there 的登記位置）
     """
     tops = [part for part in there.parts if part.parent_id is None]
-    last, voices = last.matched(contents.voices, full) if last is not None else None, _grouped(contents.voices)
+    last, known = _remembered(contents.voices, there, known, last, full)
+    voices = _grouped(contents.voices)
     divisi = _match(voices, tops, there, known, full)
     voices = [each for each in voices if not each.create or any(_voice_slot(member) not in leaving for member in each.members)]
     updates, asked, kept = _updates(voices, tops, known, last, choices)
@@ -232,22 +236,51 @@ def plan_piece(
         tuple(asked), tuple(question for question, is_new in asked.items() if is_new),
         *_revised(contents, there, last),
         tuple(each.voice for each in divisi if any(member.md5 for member in each.members)),
-        tuple(file for file in adds if file not in left), there.exists,
+        tuple(file for file in adds if file not in left), there.exists, last,
     )
 
 
-def lost_there(contents: PieceContents, there: PieceThere, last: LastPublished, plan: PiecePlan) -> Dict[str, str]:
+def _remembered(
+    voices: Sequence[OutgoingVoice], there: PieceThere, known: Mapping[str, str], last: Optional[LastPublished], full: Callable[[str], str],
+) -> Tuple[Optional[LastPublished], Dict[str, str]]:
+    """上次發的與記著的聲部，照現在的分譜編號：刪掉之後又加了同名的還是同一個聲部；沒有記著、記著的已經不在的，看譜登記在哪個聲部。
+    參數同 plan_piece"""
+    moved, ids = last.matches(voices, full) if last is not None else {}, {part.id for part in there.parts}
+    listed = {voice.part_id for voice in voices} | (last.voices.keys() if last is not None else set())
+    known = {**known, **{part_id: found for part_id, found in parts_by_scores(listed, there).items() if known.get(part_id) not in ids}}
+    for before, now in moved.items():
+        if known.get(before) in ids and known.get(now) not in ids:
+            known[now] = known.pop(before)
+    return last.moved(moved) if last is not None else None, known
+
+
+def parts_by_scores(part_ids: Collection[str], there: PieceThere) -> Dict[str, str]:
+    """泠靈發的譜登記在哪個聲部：分譜的編號 → HuaXia 的聲部；沒有登記著的不在裡面
+
+    登記位置照分譜的編號算，所以在網頁上改了名稱、這台又沒有記著對到哪一個時，還認得出來。
+    """
+    slots, found = {_slot(f"part:{part_id}"): part_id for part_id in part_ids}, {}
+    for score in there.scores:
+        part_id = slots.get(os.path.splitext(score.file_path)[0].rpartition("-")[2]) if score.lingling and score.part_id else None
+        if part_id is not None:
+            found.setdefault(part_id, score.part_id)
+    return found
+
+
+def lost_there(contents: PieceContents, there: PieceThere, plan: PiecePlan) -> Dict[str, str]:
     """上次發過、現在也還要發的，華夏上卻沒有了：聲部被刪掉，譜被拿掉，或登記著而檔不在。換了譜的不算，本來就會重發
 
     Args:
         contents: 現在要發的
         there: 以幹部身分讀到的華夏；不是幹部的看不到全部，不能拿來比
-        last: 上次發的
         plan: 照它們算出來要改什麼
 
     Returns:
         登記位置 → 哪個聲部，依總譜的順序；總譜是空字串，好幾個樂章時寫是哪個樂章
     """
+    last = plan.last
+    if last is None:
+        return {}
     kept: Dict[Optional[str], List[str]] = {}
     for score in there.scores:
         if score.lingling and score.file_path not in there.missing:
@@ -366,13 +399,13 @@ def _updates(
         if writes or section:
             updates.append(PartUpdate(each.part.id, each.part.name, *(asked if writes else (None, None)), section))
     used = {member.part_id for each in voices for member in each.members}
-    mine = {each.part.id for each in voices if each.part is not None}
+    by_id, mine, unused = {part.id: part for part in tops}, {each.part.id for each in voices if each.part is not None}, {}
     for part_id, there_id in known.items():
-        part = next((part for part in tops if part.id == there_id), None)
-        if part_id in used or part is None or part.id in mine:
-            continue
-        mine.add(part.id)
-        if decide((part_id,), part.name, _UNUSED, part):
+        if part_id not in used and there_id in by_id and there_id not in mine:
+            unused.setdefault(there_id, []).append(part_id)  # 刪掉又加回來、各樂章同名的，都是同一個
+    for there_id, part_ids in unused.items():
+        part = by_id[there_id]
+        if decide(tuple(part_ids), part.name, _UNUSED, part):
             updates.append(PartUpdate(part.id, part.name, *_UNUSED, None))
     return updates, questions, kept
 

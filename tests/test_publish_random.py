@@ -81,6 +81,7 @@ class Others:
         self.removed: Set[str] = set()         # 他們刪掉的曲目，還沒重新發
         self.titled: Dict[str, str] = {}       # 他們改過曲名的曲目 → 改成什麼
         self.firm: Dict[str, str] = {}         # 他們改過人數、泠靈的人還沒說要照泠靈的：聲部 → 幾個人
+        self.unclear: Set[str] = set()         # 他們改了名稱、那時沒有泠靈的譜的聲部：還不知道成不成時改的就認不出來
 
     def _note(self, table: str, **values: str) -> None:
         """記下剛放的那一列"""
@@ -126,7 +127,10 @@ class Others:
             if count >= 20:
                 self.firm[part["id"]] = str(count)
         elif roll < 0.91 and tops:
-            self._change(self._chance.choice(tops), name=f"改名 {self._made}")
+            part = self._chance.choice(tops)
+            self._change(part, name=f"改名 {self._made}")
+            if not any(row["part_id"] == part["id"] and is_lingling_path(row["file_path"]) for row in self._huaxia.tables["scores"]):
+                self.unclear.add(part["id"])
         elif roll < 0.96:
             self.titled[piece_id] = f"網頁上改的 {self._made}"
             next(row for row in self._huaxia.tables["pieces"] if row["id"] == piece_id).update(title=self.titled[piece_id])
@@ -209,10 +213,13 @@ class Checks:
         return {row["id"] for row in self.huaxia.tables["pieces"] if row["title"] != "幹部另外放的"}
 
     def check_as_published(self, core, rows: Mapping[str, str]) -> None:
-        """記著的「上次發的」就是華夏上的那幾份譜；開始了還不知道成不成的、曲目被別人刪掉的說不準"""
+        """記著的「上次發的」就是華夏上的那幾份譜；開始了還不知道成不成的、曲目被別人刪掉的、有聲部認不出來的說不準"""
         for row_id in rows:
             piece_id, last = core.huaxia_piece(row_id), core.view.concerts.last_published(row_id)
             if not piece_id or row_id in core.publishing.started or piece_id in self.others.removed or last is None:
+                continue
+            there = {row["id"] for row in self.huaxia.tables["piece_parts"] if row["piece_id"] == piece_id}
+            if there & self.others.unclear - set(core.huaxia_parts(row_id).values()):
                 continue
             self.assertEqual(
                 Counter(mark_of(self.md5_of(score)) for score in self.scores_there(piece_id)),
@@ -260,6 +267,19 @@ class Checks:
         left = {known[part_id]: count for part_id, count in last.unused.items() if part_id in known}
         for part_id in {each for each in known.values() if each in parts} - counts.keys():
             self.assertEqual(parts[part_id]["needed"], left.get(part_id, "0"), "這場不用的")
+
+    def check_every_part_is_known(self, core, piece_ids: Mapping[str, str]) -> None:
+        """華夏上泠靈建的每個聲部都記著是哪一個分譜的：沒有多生一個，也沒有留下認不出來的。兩台電腦同時新建時會多出同名的，不看
+
+        Args:
+            core: 哪一台
+            piece_ids: 演出紀錄的編號 → 曲目
+        """
+        others = {row["id"] for row in self.others.kept.get("piece_parts", ())} | self.others.unclear
+        for row_id, piece_id in piece_ids.items():
+            there = {row["id"]: row["name"] for row in self.huaxia.tables["piece_parts"] if row["piece_id"] == piece_id}
+            known = core.huaxia_parts(row_id).values()
+            self.assertEqual({part_id: name for part_id, name in there.items() if part_id not in known and part_id not in others}, {})
 
     def check_about(self, core, rows: Sequence[SheetRow], only_others: bool) -> None:
         """剛發過的每一首，曲名、作曲家與時長跟譜庫一樣；不一樣的發譜頁都說是別人改的
@@ -529,6 +549,7 @@ class Alone(Checks, PublishDeskCase):
         self.assertTrue(sheet.is_placed)
         self.check_about(self.core, sheet.rows, only_others=True)
         sent = {row.performance_id for row in free}
+        self.check_every_part_is_known(self.core, {row_id: huaxia_piece_id(row_id) for row_id in sent})
         self.assertFalse(sent & self.core.publishing.started.keys())
         if all(row.problem is None for row in sheet.rows):
             self.check_sent(self.core, concert_id, event_id)

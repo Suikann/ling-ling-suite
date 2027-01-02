@@ -169,8 +169,8 @@ class LastPublished:
         scores = {each.movement_id: mark_of(each.md5) for each in contents.scores if each.md5}
         return cls(at, voices, scores, {part_id: count for part_id, count in kept.items() if part_id not in voices}, contents.about)
 
-    def matched(self, voices: Sequence[OutgoingVoice], written: Callable[[str], str] = str) -> "LastPublished":
-        """同樣的內容，刪掉之後又加了同名的聲部換成現在的編號：還是同一個聲部
+    def matches(self, voices: Sequence[OutgoingVoice], written: Callable[[str], str] = str) -> Dict[str, str]:
+        """刪掉之後又加了同名的聲部，還是同一個：那時的分譜編號 → 現在的
 
         Args:
             voices: 現在要發的聲部
@@ -183,7 +183,11 @@ class LastPublished:
             if old is not None and voice.part_id not in self.voices:
                 moved[old] = voice.part_id
                 del free[old]
-        return self.moved(moved) if moved else self
+        return moved
+
+    def matched(self, voices: Sequence[OutgoingVoice], written: Callable[[str], str] = str) -> "LastPublished":
+        """同樣的內容，刪掉之後又加了同名的聲部換成現在的編號；參數同 matches"""
+        return self.moved(self.matches(voices, written))
 
     def to_cell(self) -> str:
         """寫進演出紀錄的 published 欄；後面空白的不寫，一格放得下幾百個聲部"""

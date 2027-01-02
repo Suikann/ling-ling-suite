@@ -168,11 +168,10 @@ class SheetMaker:
             return row
         if piece.is_archived:
             return replace(row, problem=Problem.ARCHIVED)
-        last = last.matched(contents.voices, book.full) if last is not None else None
         plan = plan_piece(contents, "", piece, self._core.huaxia_parts(performance_id), last, {}, full=book.full)
         if plan.divided:
             return replace(row, problem=Problem.DIVIDED, names=plan.divided)
-        lost = lost_there(contents, piece, last, plan) if last is not None else {}
+        lost = lost_there(contents, piece, plan)
         changes = {Change.LOST: tuple(dict.fromkeys(lost.values())), **row.difference.changes} if lost else row.difference.changes
         return replace(
             row, difference=replace(row.difference, changes=changes), questions=plan.questions, about_there=plan.about_there,

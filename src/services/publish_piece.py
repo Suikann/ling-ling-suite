@@ -29,7 +29,7 @@ from services.huaxia_account import HuaXiaAccount
 from services.huaxia_client import HuaXiaError, HuaXiaErrorKind, HuaXiaEvent, lingling_storage_folder
 from services.huaxia_trouble import Halted, check, trouble_of
 from services.jobs import Jobs
-from services.publish_plan import PiecePlan, PieceThere, ScoreFile, lost_there, plan_piece
+from services.publish_plan import PiecePlan, PieceThere, ScoreFile, lost_there, parts_by_scores, plan_piece
 from services.publish_runner import GroupFailure, PublishEvent, PublishRunner, PublishSnapshot
 from services.publish_sheet import last_published, piece_of
 from services.publish_there import read_pieces
@@ -151,7 +151,6 @@ class PieceSender:
         """要改什麼；華夏上不見了、人在發譜頁上沒有看過的先不補，可能是幹部剛剛拿掉的"""
         performance_id, full = contents.performance_id, self.core.view.book.full
         last = last_published(self.core, performance_id) if there.exists else None
-        last = last.matched(contents.voices, full) if last is not None else None
 
         def made(leaving: Collection[str] = ()) -> PiecePlan:
             """照這樣補的話要改什麼"""
@@ -160,7 +159,7 @@ class PieceSender:
                 job.choices.get(performance_id, {}), full, leaving,
             )
         plan = made()
-        unseen = lost_there(contents, there, last, plan).keys() - set(job.lost.get(performance_id, ())) if last is not None else set()
+        unseen = lost_there(contents, there, plan).keys() - set(job.lost.get(performance_id, ()))
         return made(unseen) if unseen else plan
 
     def _revise(self, job: Job, performance_id: str, plan: PiecePlan) -> bool:
@@ -258,8 +257,12 @@ class PieceSender:
         names = [each["name"] for each in record.parts_created]
         tops = [part for part in there.parts if part.parent_id is None]
         added = [score for score in there.scores if score.file_path in paths]
-        created = [part for part in tops if part.name in names]
-        by_id = {part.id: part for part in tops}
+        by_id, new = {part.id: part for part in tops}, {each["file_path"]: each.get("new_part") for each in record.scores_added}
+        # 這次新建的聲部叫什麼 → 是哪一個。有譜的看譜登記在哪，在網頁上改了名稱也認得；沒有譜的只能看名稱
+        created = {new[score.file_path]: score.part_id for score in added if new[score.file_path] and score.part_id in by_id}
+        for part in tops:
+            if part.name in names and part.name not in created and part.id not in created.values():
+                created[part.name] = part.id
         is_updated = bool(record.parts_updated) and all(
             each["id"] in by_id and all(getattr(by_id[each["id"]], name) == each[name][1] for name in HUAXIA_PART_FIELDS if name in each)
             for each in record.parts_updated
@@ -275,16 +278,17 @@ class PieceSender:
             )),), False, is_absent=not there.exists))
             return
         result = replace(
-            _result_of(record), parts_created=[{"id": part.id, "name": part.name, "absorbed": []} for part in created],
+            _result_of(record), parts_created=[{"id": created[name], "name": name, "absorbed": []} for name in names if name in created],
             parts_updated=record.parts_updated, scores_removed=record.scores_removed, events=attached,
             scores_added=[{"id": score.id, "part_id": score.part_id, "file_path": score.file_path} for score in added],
         )
-        parts = self.core.huaxia_parts(performance_id)
-        published = LastPublished.from_cell(started.published)
-        for part_id, voice in published.voices.items() if published else ():
-            if parts.get(part_id) not in by_id:
-                found = next((part.id for part in tops if same_voice(part.name, voice.name)), None)
-                parts.update({part_id: found} if found else {})
+        parts, published = self.core.huaxia_parts(performance_id), LastPublished.from_cell(started.published)
+        voices = {part_id: voice for part_id, voice in published.voices.items() if parts.get(part_id) not in by_id} if published else {}
+        listed = [*created.items(), *((part.name, part.id) for part in tops if part.id not in created.values())]
+        for part_id, voice in voices.items():
+            found = next((there_id for name, there_id in listed if same_voice(name, voice.name)), None)
+            parts.update({part_id: found} if found else {})
+        parts.update(parts_by_scores(voices, there))
         self.core.note_finished(Finished(performance_id, (self.log_row(started.row, result),), True, parts_cell(parts)))
 
     def _file(self, md5: str) -> ScoreFile:

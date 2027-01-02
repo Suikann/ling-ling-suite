@@ -474,6 +474,31 @@ class TestWhatChanged(PublishDeskCase):
         self.assertIn(part["id"], {row["id"] for row in self.huaxia.tables["piece_parts"]})
         self.assertTrue(self.looked().rows[0].difference.is_same)
 
+    def test_a_voice_renamed_on_huaxia_then_deleted_and_added_again_is_the_same_one(self):
+        """名稱在華夏上改過，分譜的編號在泠靈這邊也換了：譜留在原本那個聲部，不會再生一個"""
+        md5 = self.voice(self.chunfeng, "二胡").md5
+        part = next(row for row in self.huaxia.tables["piece_parts"] if row["name"] == "二胡")
+        self.huaxia.rename_part(part["id"], "拉弦")
+        self.core.remove_voice(self.voice(self.chunfeng, "二胡").part_id)
+        self.core.add_voice(self.chunfeng, "", "二胡")
+        self.set_count(self.chunfeng, "二胡", "6-8")
+        self.core.put_score(self.chunfeng, "", self.voice(self.chunfeng, "二胡").part_id, self.core.score_path(md5))
+        self.assertTrue(self.looked().rows[0].difference.is_same)
+        self.publish(self.concert_id, self.first)
+        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "2", 1), ("拉弦", "6-8", 1)]])
+        self.assertTrue(self.looked().rows[0].difference.is_same)
+
+    def test_a_voice_deleted_and_added_again_then_not_used_gets_nobody_without_asking(self):
+        """刪掉又加回來的發過一次，就有兩個編號記著同一個聲部；華夏上沒有人改過人數，不必問"""
+        self.core.remove_voice(self.voice(self.chunfeng, "二胡").part_id)
+        self.core.add_voice(self.chunfeng, "", "二胡")
+        self.set_count(self.chunfeng, "二胡", "9")
+        self.publish(self.concert_id)
+        self.core.set_stage_headcount(self.first, self.voice(self.chunfeng, "二胡").part_id, Headcount(0))
+        self.assertEqual(self.looked().rows[0].questions, ())
+        self.publish(self.concert_id)
+        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "0", 0)]])
+
     def test_a_voice_deleted_from_the_library_is_not_needed_any_more(self):
         self.core.remove_voice(self.voice(self.chunfeng, "二胡").part_id)
         self.assertEqual(self.changes(), {Change.UNUSED: ("二胡",)})
@@ -977,6 +1002,30 @@ class TestInterrupted(PublishDeskCase):
         self.assertEqual(self.states(self.concert_id)[0], PublishState.SENT)
         self.assertEqual(len(self.desk.unfinished[0].left), 2)
 
+    def rename_before_the_answer_is_known(self) -> None:
+        """第一首做成了、沒收到回應；還沒認出來，幹部就在網頁上改了一個聲部的名稱"""
+        self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish", applied=True)
+        self.publish(self.concert_id)
+        self.huaxia.rename_part(next(row["id"] for row in self.huaxia.tables["piece_parts"] if row["name"] == "梆笛"), "新笛")
+
+    def test_a_voice_renamed_before_the_answer_is_known_keeps_its_score(self):
+        self.rename_before_the_answer_is_known()
+        self.reopen()
+        self.go_on()
+        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("新笛", "2", 1), ("二胡", "6-8", 1)]])
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 3)
+        self.assertEqual([dict(row.difference.changes) for row in self.desk.sheet(self.concert_id).rows], [{}] * 3)
+        self.assert_log_is_right()
+        made = next(each for each in self.log() if each.action is PublishAction.RESULT).parts_created
+        self.assertEqual([part["name"] for part in made], ["梆笛", "二胡"])  # 撤回照它看名稱有沒有被改過
+
+    def test_a_voice_renamed_before_the_answer_is_known_and_not_used_any_more_gets_nobody(self):
+        self.rename_before_the_answer_is_known()
+        self.core.set_stage_headcount(self.rows(self.concert_id)[0], self.voice(self.chunfeng, "梆笛").part_id, Headcount(0))
+        self.reopen()
+        self.go_on()
+        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("新笛", "0", 0), ("二胡", "6-8", 1)]])
+
     def test_what_is_taken_off_after_pressing_send_does_not_go_out(self):
         """還沒輪到就從曲目單、從譜庫刪掉的：發了的話沒有地方記它在華夏上，再也收不回來"""
         rows = self.rows(self.concert_id)
@@ -1368,6 +1417,21 @@ class TestTwoComputers(GoogleCoreTestCase):
                 self.sync()
                 self.assert_both_can_recall_it()
                 self.assertEqual(self.here.publishing.started, {})
+
+    def test_what_one_does_not_know_it_sent_is_gone_on_with_by_the_other(self):
+        """這台做成了還不知道，幹部改了一個聲部的名稱，另一台接著發：還是那幾個聲部，譜沒有換地方"""
+        self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish", applied=True)
+        self.publish(self.here)
+        self.sync()
+        part = next(row for row in self.huaxia.tables["piece_parts"] if row["name"] == "琵琶")
+        self.huaxia.rename_part(part["id"], "彈撥")
+        scores = [dict(row) for row in self.huaxia.tables["scores"]]
+        self.publish(self.other)
+        self.assertEqual(sorted(row["name"] for row in self.huaxia.tables["piece_parts"]), ["彈撥", "揚琴"])
+        self.assertEqual(self.huaxia.tables["scores"], scores)
+        self.look(self.here)
+        self.sync()
+        self.assert_both_can_recall_it()
 
     def test_a_cut_while_uploading_does_not_forget_what_the_other_sent_meanwhile(self):
         def meanwhile() -> None:
