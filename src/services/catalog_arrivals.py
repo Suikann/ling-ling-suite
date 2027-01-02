@@ -22,7 +22,7 @@ from typing import (
     TYPE_CHECKING, Any, Callable, ContextManager, Dict, Hashable, List, Mapping, NamedTuple, Optional, Protocol, Sequence, Set, Tuple,
 )
 
-from core.arrival_steps import THE_REST
+from core.arrival_steps import INSTRUMENT, THE_REST
 from core.catalog_arrivals import Plan, Source, VoiceNames, first_plan, left, named_rows, settled_plan, still_there, with_piece
 from core.catalog_constants import SHEET_PARTS
 from core.catalog_cuts import CutDraft
@@ -74,11 +74,10 @@ class Arrived(NamedTuple):
 
     Attributes:
         count: 幾首、幾場
-        turns: 放好的時候改過幾次（CatalogCore.turns），之後又改了別的就不能從那句話復原；譜庫本來就都有、沒有改到什麼的，與人那時已經
-            在改、排在他改的下面的為 None
+        is_last: 它是最近的一步，從那句話復原得了；之後又改了別的、人那時已經在改而排在他改的下面、譜庫本來就都有而沒有改到什麼的不是
     """
     count: Counted
-    turns: Optional[int]
+    is_last: bool
 
 
 @dataclass(frozen=True)
@@ -115,10 +114,6 @@ class ArrivalKeeper(Protocol):
     @property
     def view(self) -> CatalogView:
         """現在的內容給人看的樣子"""
-
-    @property
-    def turns(self) -> int:
-        """改過幾次（CatalogCore.turns）"""
 
     @property
     def drafts(self) -> Sequence[CutDraft]:
@@ -179,7 +174,7 @@ class ArrivalMover:
         self._damaged: Set[str] = set()        # 內容跟檔名對不上、抄了也不是它的
         self._error: Optional[OSError] = None
         self._progress: Optional[Progress] = None
-        self._arrived: Optional[Tuple[Tuple[str, ...], Arrived]] = None  # 哪幾件，與要說的
+        self._arrived: Optional[Tuple[Tuple[str, ...], Counted]] = None  # 自己放進來、還沒說的：哪幾件，與算成幾首幾場
         self._twins: Dict[str, Twin] = {}      # 問過的每一首，聲部照譜庫的樂器對照寫；來源不會變，對照沒變就不必重算
         self._wording: Hashable = None         # _twins 是照哪一份對照算的
         self._noted: Mapping[str, str] = {}    # 記在來源那裡的是哪一份
@@ -396,17 +391,24 @@ class ArrivalMover:
         """譜庫切到一半、新增的聲部名稱"""
         return [voice.name for draft in self._keeper.drafts for voice in draft.added]
 
-    def note_arrived(self, plan: Plan, has_changed: bool = False, turns: Optional[int] = None) -> None:
+    def note_arrived(self, plan: Plan, has_changed: bool) -> None:
         """記下自己放進來了多少，之後跟人說
 
         Args:
             plan: 怎麼放的
             has_changed: 改到了什麼；譜庫本來就都有的是 False，只有其他的時不必說
-            turns: 同 Arrived
         """
         count = _count(plan.placed, self.source.pieces)
         if count.pieces or count.concerts or count.others and has_changed:
-            self._arrived = tuple(plan.placed), Arrived(count, turns)
+            self._arrived = tuple(plan.placed), count
+
+    @property
+    def _is_last(self) -> bool:
+        """自己放進來、還沒說的那些，是現在最近的一步"""
+        steps, found = self._keeper.state.steps, self._arrived
+        if not steps or found is None:
+            return False
+        return {unit for unit, _into in steps[-1].brought if not unit.startswith(INSTRUMENT)} == {*found[0]}
 
     def _tell_progress(self, progress: Optional[Progress]) -> None:
         """抄到第幾份"""
@@ -437,15 +439,14 @@ class ArrivalMover:
 
     def take_arrived(self) -> Optional[Arrived]:
         """剛放進來了多少；拿過就不再給，還沒說就復原了的不說"""
-        found, self._arrived = self._arrived, None
+        is_last, found, self._arrived = self._is_last, self._arrived, None
         brought = self._keeper.state.brought
-        return found[1] if found and all(brought.get(unit) for unit in found[0]) else None
+        return Arrived(found[1], is_last) if found and all(brought.get(unit) for unit in found[0]) else None
 
     @property
     def is_untold(self) -> bool:
         """同 CatalogCore.is_arrival_untold"""
-        found = self._arrived
-        return found is not None and found[1].turns == self._keeper.turns
+        return self._is_last
 
     @property
     def still_on_google(self) -> Tuple[str, ...]:

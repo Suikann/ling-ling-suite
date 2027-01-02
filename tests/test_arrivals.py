@@ -196,7 +196,7 @@ class TestPlacing(ArrivalsTestCase):
         after = self.everything_in(self.local)
         self.assertEqual({name: after.get(name) for name in before}, before, "來源那一份沒有動過")
         arrived = self.core.take_arrived()
-        self.assertEqual((arrived.count, arrived.turns), (Counted(2, 0), self.core.turns))
+        self.assertEqual((arrived.count, arrived.is_last), (Counted(2, 0), True))
         self.assertIsNone(self.core.take_arrived(), "只說一次")
 
     def test_it_is_done_once(self):
@@ -565,7 +565,7 @@ class TestNothingToAsk(NamesakesTestCase):
         self.use_released()
         self.assertEqual((self.titles(), self.core.twins), ([*RELEASED, "將進酒"], ()))
         arrived = self.core.take_arrived()
-        self.assertEqual((arrived.count, arrived.turns), (Counted(1, 0), None), "什麼都沒改，沒有東西好復原")
+        self.assertEqual((arrived.count, arrived.is_last), (Counted(1, 0), False), "什麼都沒改，沒有東西好復原")
 
 
 class TestSeveralEditions(NamesakesTestCase):

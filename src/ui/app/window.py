@@ -14,7 +14,7 @@
 from enum import Enum
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TypeVar
-from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QMainWindow, QStackedWidget, QWidget
 from core.constants import (
@@ -174,6 +174,9 @@ class AppWindow(QMainWindow):
         )
         self._toast, self._told_at = Toast(self), 0
         self._toast.gone.connect(self._tell_aside, Qt.QueuedConnection)  # 收起來的當下可能正要說下一句
+        # 人做的那一下改了譜庫，接著才說自己的話：等它說了再看，不然先說的馬上被蓋掉
+        self._aside = QTimer(self, singleShot=True, interval=0)
+        self._aside.timeout.connect(self._tell_aside)
         self._pressed_at = 0                  # 按下「復原」時改過幾次
         self._undo_button.pressed.connect(self._note_pressed)
         self._final_at: Optional[int] = None  # 剛做了不能復原的事時，那時改過幾次（CatalogCore.turns）
@@ -445,7 +448,7 @@ class AppWindow(QMainWindow):
         ) if expired else None)
         self._show_waiting()
         self._show_elsewhere()
-        self._tell_aside()
+        self._aside.start()
         self._elsewhere.refresh()
         self._old.refresh()
         self._export.refresh()
@@ -812,6 +815,7 @@ class AppWindow(QMainWindow):
         size = self.normalGeometry().size() if maximized else self.size()
         self.hide()
         self._stop_listening()
+        self._aside.stop()
         self._sign_in.stop()
         self._huaxia.stop()
         self.publish_watch.leave()

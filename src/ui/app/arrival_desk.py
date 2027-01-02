@@ -90,7 +90,7 @@ class ArrivalDesk(QObject):
     def words_of_arrived(self) -> Optional[Tuple[Words, bool]]:
         """剛自己放進來了多少，要在下方說的，與能不能從那句話復原；沒有時為 None。拿過就不再給"""
         arrived = self._core.take_arrived()
-        return (arrival_words("arrivals.placed", arrived.count), arrived.turns == self._core.turns) if arrived else None
+        return (arrival_words("arrivals.placed", arrived.count), arrived.is_last) if arrived else None
 
     def stop(self):
         """換成別的譜庫了：提示都收走"""

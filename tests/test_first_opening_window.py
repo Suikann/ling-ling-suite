@@ -419,6 +419,18 @@ class TestArrivingWhileWorking(ArrivingWindowTestCase):
         self.window.undo()
         self.assertEqual(self.titles(), self.before)
 
+    def test_pressing_undo_twice_tells_before_taking_them_back(self):
+        """人改了一件、背後放進來還沒說：連按兩次復原，第一次改回那一件，第二次先說放進來了；再按才拿回去"""
+        was = self.notes
+        self.write_notes("下半年要演")
+        self.arrive()
+        placed = [*self.before, "將進酒", "夜來香"]
+        for notes, titles, told in ((was, placed, "復原了"), (was, placed, "這台電腦上的 2 首放進來了"), (was, self.before, "復原了")):
+            QTest.mouseClick(self.window._undo_button, Qt.LeftButton)
+            self.app.processEvents()
+            self.assertEqual((self.notes, self.titles()), (notes, titles))
+            self.assertIn(told, self.words_on(self.window._toast))
+
     def test_an_earlier_step_is_not_mistaken_for_it(self):
         """上次打開時改的還復原得了：按著「復原」時才放進來的，不會變成拿回放進來的"""
         self.write_notes("上次改的")

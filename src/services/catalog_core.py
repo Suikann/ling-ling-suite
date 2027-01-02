@@ -1162,7 +1162,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             if spot is None and plan.state.rows == before.rows:
                 self._store.save(plan.state)
                 self._state = plan.state
-                self._mover.note_arrived(plan)
+                self._mover.note_arrived(plan, has_changed=False)
                 return True
             first = next((into for into in plan.placed.values() if into in plan.state.rows[SHEET_PIECES]), "")
             here, uploads = self._store.here, before.uploads
@@ -1174,8 +1174,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             step = step_between(before.rows, plan.state.rows, spot or Spot(piece_id=first))
             self._keep_step(plan.state, replace(step, brought=placed_by(before, plan)), is_aside=turn is not None)
             if spot is None:
-                is_last = self._old_steps == len(self._state.steps) or turn is None
-                self._mover.note_arrived(plan, True, self._turns if is_last else None)
+                self._mover.note_arrived(plan, has_changed=True)
         self._tell()
         self._tell_status()
         return True
@@ -1958,11 +1957,6 @@ class _Keeper:
     def view(self) -> CatalogView:
         """現在的內容給人看的樣子"""
         return self._core.view
-
-    @property
-    def turns(self) -> int:
-        """改過幾次"""
-        return self._core.turns
 
     @property
     def drafts(self) -> Sequence[CutDraft]:
