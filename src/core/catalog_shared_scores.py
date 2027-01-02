@@ -86,7 +86,12 @@ def renumbered(state: CatalogState, names: Mapping[str, str]) -> CatalogState:
     text = as_json(packed(state))
     for old, new in names.items():
         text = text.replace(old, new)
-    return replace(unpacked(json.loads(text)), taken=state.taken)
+    found = unpacked(json.loads(text))
+    steps, undone = (  # 還在做的那一步以它認，不存下來
+        tuple(replace(step, mark=old.mark) for step, old in zip(now, was))
+        for now, was in ((found.steps, state.steps), (found.undone, state.undone))
+    )
+    return replace(found, taken=state.taken, steps=steps, undone=undone)
 
 
 # --- 換過內容之後 ---

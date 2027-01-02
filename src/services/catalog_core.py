@@ -1374,6 +1374,10 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         """這台電腦的跟 Google 上的合起來；tabs 是每張工作表的 ID 與頁上列著誰。同一處的總譜兩台各加了一列的，先換成同一列"""
         names = shared_scores(base, self._state.rows, remote)
         if names:
+            for unfinished in tuple(self._unfinished_steps.values()):
+                blank = CatalogState.empty(self._state.locale)
+                kept = renumbered(replace(blank, undone=unfinished.undone, rows=unfinished.start or blank.rows), names)
+                unfinished.undone, unfinished.start = kept.undone, kept.rows if unfinished.start is not None else None
             state = renumbered(self._state, names)
             state = self._with_left_scores(state, OneScore(state.rows, {row_id: row_id for row_id in names.values()}))
             self._put_in_place(state, CatalogView(state, self._view))

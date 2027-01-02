@@ -1890,6 +1890,33 @@ class TestBothPutAScore(ElsewhereTestCase):
         self.all_settled(piece, second, self.here)
         self.assertEqual(self.found_in_list(self.here), {first})
 
+    def test_it_stays_one_step_when_read_in_the_middle(self):
+        """一次做好幾件做到一半，讀到別台也放了總譜、換成同一列：還是一步，做的時候復原不到，復原一次全部改回去、重做一次全部回來"""
+        piece = self.imported(self.here, self.folder("春江花月夜", "梆笛.pdf", "高胡.pdf"))
+        self.jobs.advance(60)
+        there, voice = self.started("那台"), piece.voices[0]
+        theirs = self.put(there, piece, "那台的")
+        self.jobs.advance(60)
+
+        def seen() -> tuple:
+            """總譜的內容與那個聲部的人數"""
+            now = self.here.view.piece(piece.id)
+            return now.score.md5, now.voices[0].headcount
+        with self.here.one_step():
+            mine = self.put(self.here, piece, "這台的")
+            self.look()
+            self.assertEqual((self.here.is_in_step, self.here.can_undo), (True, False))
+            self.here.set_headcount(voice.part_id, Headcount(2, 3))
+        self.assertFalse(self.here.is_in_step)
+        self.here.undo()
+        self.assertEqual((seen()[0] == mine, seen()[1]), (False, voice.headcount))
+        self.here.redo()
+        self.assertEqual(seen(), (mine, Headcount(2, 3)))
+        self.look()
+        item, = self.here.elsewhere.to_choose
+        self.here.choose(item, 1)
+        self.all_settled(piece, theirs, self.here, there)
+
     def test_both_written_before_either_was_read_leaves_one(self):
         """這台在唯一的樂章放總譜，那台還沒讀到就把樂章改回整首、放上整首的總譜，這台也改回整首：只留一列，另一份找得到"""
         piece_id = self.import_into(self.here, self.folder("春江花月夜", "梆笛.pdf", "高胡.pdf"))
