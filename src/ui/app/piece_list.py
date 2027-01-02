@@ -41,6 +41,10 @@ class _Waiting:
     is_empty: bool = False
 
 
+# 第二行放不下時，作曲家至少分到幾成：同名的曲目靠它分
+_COMPOSER_SHARE = 0.4
+
+
 class _PiecePainter(RowPainter):
     """一首：曲名、作曲家、幾個樂章、缺幾份；還沒匯入的寫「還沒匯入」"""
 
@@ -68,7 +72,7 @@ class _PiecePainter(RowPainter):
         longer = written(beside(composer, count, loan))
         if width_of(longer, self.font(), look.CAPTION_SIZE) <= below.width():
             return [*texts, Drawn(longer, below, "muted", look.CAPTION_SIZE)]
-        return [*texts, *about_and_warning(composer, written(loan), below, self.font(), color="muted")]
+        return [*texts, *about_and_warning(composer, written(loan), below, self.font(), _COMPOSER_SHARE, "muted")]
 
     def _corner(self, words: str, below: QRectF) -> Drawn:
         """第二行右邊要注意的；左邊能用的範圍跟著縮

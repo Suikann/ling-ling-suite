@@ -107,6 +107,16 @@ class TestNotForLoan(LoanWindowCase):
         self.assertFalse(self.switch.isChecked())
         self.assertNotIn("不可外借", str(self.rows_of(self.window, "曲目")))
 
+    def test_the_composer_is_still_seen_in_a_narrow_window(self):
+        """英文的字長、還有缺譜：不可外借不能把作曲家整個擠掉，同名的曲目才分得開"""
+        self.core.set_not_for_loan(self.spring, self.editions(self.spring)[0], True)
+        self.addCleanup(set_locale, "zh_TW")
+        self.window._choose_language(LOCALE_EN)
+        self.window.resize(900, 700)
+        QTest.qWait(1)
+        row = next(row for row in self.rows_of(self.window, "Pieces") if row[0] == "春天")
+        self.assertEqual(row[1:], ["顧冠仁", "Partly Not for Loan", "Missing 4"])
+
     def test_only_one_of_two_editions(self):
         first, second = self.editions(self.spring)
         self.core.set_not_for_loan(self.spring, second, True)
@@ -150,6 +160,16 @@ class TestLoans(LoanWindowCase):
         QTest.qWait(1)
         self.assertEqual((self.loans(), self.shown()), ([], []))
         self.assertIn("沒有借出過", self.words_on(self.card))
+
+    def test_the_page_was_open_past_midnight(self):
+        """記的一定是畫面上寫的那一天：開始打字時換成今天；打好才過半夜的照寫著的記，記好再換"""
+        when = self.field("借出的日期")
+        self.core._now = lambda: datetime(2026, 12, 29, 0, 5).astimezone()
+        self.type_words(self.field("借給哪一團"), "甲團")
+        self.assertEqual(when.text(), "2026/12/29")
+        self.core._now = lambda: datetime(2026, 12, 30, 0, 5).astimezone()
+        self.click(self.card, "記一筆")
+        self.assertEqual((self.loans(), when.text()), ([("2026-12-29", "甲團", "")], "2026/12/30"))
 
     def test_enter_records_it_with_the_date_typed(self):
         date, who = self.field("借出的日期"), self.field("借給哪一團")

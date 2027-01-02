@@ -150,6 +150,7 @@ class LoanCard(Card):
         self._core, self._window, self._editor = core, window, editor
         self._piece: Optional[PieceView] = None
         self._day: Optional[str] = None  # 人改過的日期（「年-月-日」）；沒有改過的是 None，寫今天
+        self._today = ""                 # 日期欄寫的今天；頁面開著過了半夜的，記的還是看到的那一天
         self._pressed: Optional[Seen] = None  # 按下開關時人看到的
         self._is_misread = False              # 剛說過日期看不懂，還沒再打別的
         self._closed = Switch(phrase("loans.closed"), self._turn)
@@ -170,6 +171,8 @@ class LoanCard(Card):
         self._what.returnPressed.connect(self._add.click)
         for field in (self._date, self._who, self._what):
             field.textEdited.connect(self._typed)
+        for field in (self._who, self._what):  # 開始打下一筆：昨天就開著的頁，今天跟著變
+            field.textEdited.connect(lambda _words: self._write_day())
         self._entry = QWidget()
         line = row(self._date, self._who, self._what, self._add)
         line.setStretch(1, 1)
@@ -214,7 +217,12 @@ class LoanCard(Card):
         self._list.setVisible(bool(entries or gone))
         self._none.setVisible(not entries and not gone)
         self._entry.setVisible(not piece.not_for_loan)
-        self._date.show_date(_place(piece), self._day if self._day is not None else self._core.today.isoformat())
+        self._write_day()
+
+    def _write_day(self):
+        """寫上借出的日期：人改過的，或今天"""
+        self._today = self._core.today.isoformat()
+        self._date.show_date(_place(self._piece), self._day if self._day is not None else self._today)
 
     def _measure(self):
         """「記一筆」與每一列的「刪除」一樣寬"""
@@ -308,7 +316,7 @@ class LoanCard(Card):
             self._window.say(phrase("loans.who_first"))
             self._who.setFocus()
             return
-        day = self._day if self._day is not None else self._core.today.isoformat()
+        day = self._day if self._day is not None else self._today
 
         def told(_loan_id: str):
             """記好了；可以接著記下一筆"""
