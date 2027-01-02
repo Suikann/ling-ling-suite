@@ -378,6 +378,24 @@ def with_lost_names(before: CatalogState, state: CatalogState, base: Rows) -> Ca
     return replace(state, renaming=renaming) if renaming != state.renaming else state
 
 
+def with_replaced_names(before: CatalogState, state: CatalogState, was: Rows) -> CatalogState:
+    """同一個檔，登記的檔名換成別處寫的了（人選了照 Google 的）：這台電腦在 Drive 上取過、還沒寫進試算表的那一個記著，之後看到 Drive 上叫它時
+    才認得出是泠靈取的，照樣跟著改。從 Google 收進來的由 with_known_names 記
+
+    Args:
+        before: 之前的內容
+        state: 現在的
+        was: 之前上次同步時的樣子
+    """
+    old_parts, parts, there = before.rows[SHEET_PARTS], state.rows[SHEET_PARTS], was[SHEET_PARTS]
+    found = {} if old_parts is parts else {
+        file_key(part_id): old["file_name"] for part_id, old in old_parts.items()
+        if (part := parts.get(part_id)) is not None and part is not old and part["drive_file_id"] == old["drive_file_id"] != ""
+        and part["file_name"] != old["file_name"] not in ("", there.get(part_id, {}).get("file_name", ""))
+    }
+    return with_names_tried(state, found) if found else state
+
+
 def without_moved_home(before: CatalogState, state: CatalogState) -> CatalogState:
     """版本換成別的資料夾了（人在頁上貼了另一個、原本的不見了）：記著的樂章的子資料夾在原本那個裡面，不再算數"""
     old, now = before.rows[SHEET_EDITIONS], state.rows[SHEET_EDITIONS]

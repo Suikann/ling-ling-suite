@@ -135,5 +135,32 @@ class TestTakenOutAgain(OwnClocksCase):
                     self.assert_same_as_google(core)
 
 
+class TestNameOnDrive(OwnClocksCase):
+    """Drive 上的檔名跟著曲名改"""
+
+    def test_a_name_given_just_before_choosing_the_other_one_still_follows_the_title(self):
+        """那台刪掉前一個聲部、換了譜，Drive 上的檔名改成 01；要先選用哪一份，所以試算表還寫著 02。選了照 Google 的馬上關掉再開，這台這時
+        改了曲名：那個 01 是泠靈取的，不是人取的，照樣跟著改"""
+        here, there = self.started("這台"), self.started("那台")
+        piece = self.imported(here, self.folder("春江花月夜", "梆笛.pdf", "高胡.pdf"))
+        voice = piece.voices[1].part_id
+        self.sync(here, there)
+        there.remove_voice(piece.voices[0].part_id)
+        self.replace_score(here, voice, self.score("這台的"))
+        self.sync(here)
+        self.replace_score(there, voice, self.score("那台的"))
+        self.sync(there)
+        asked, = there.elsewhere.to_choose
+        there.choose(asked, 1)
+        here.set_info(piece.id, "", piece.edition_id, InfoField.TITLE, "春江")
+        there.stop()
+        self.sync(here)
+        there = self.reopened(there)
+        for core in (here, there, here, there):
+            self.sync(core, seconds=120)
+        row = self.row_of(SHEET_PARTS, id=voice)
+        self.assertEqual((row["file_name"], self.google.drive.file(row["drive_file_id"]).name), ("01-春江-高胡.pdf",) * 2)
+
+
 if __name__ == "__main__":
     unittest.main()

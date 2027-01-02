@@ -62,8 +62,8 @@ from core.catalog_merge import Merged, typed_over, without_base
 from core.catalog_models import DriveFile, WholeCatalog
 from core.catalog_reconcile import Reconciled, reconciled
 from core.catalog_renames import (
-    given_names, rename_tasks, with_known_names, with_language_chosen, with_lost_names, with_moved, with_taken_folders,
-    with_unsure_places, without_moved_home,
+    given_names, rename_tasks, with_known_names, with_language_chosen, with_lost_names, with_moved, with_replaced_names,
+    with_taken_folders, with_unsure_places, without_moved_home,
 )
 from core.catalog_scores import (
     REPLACED, SeenContent, WantedScore, as_on_drive, same_scores, seen_contents, seen_since, wanted_scores,
@@ -1198,6 +1198,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         state = replace(state, rows=without_gone_movements(state.rows, state.conflicts))
         state = with_unsure_places(self._state, with_moved(self._state, self._signed(state, base)))
         state = with_lost_names(self._state, state, base if base is not None else self._base_rows)
+        state = with_replaced_names(self._state, state, self._base_rows)
         state = replace(state, cuts=moved_cuts(state.cuts, self._state.rows, state.rows))
         if base is not None:
             asked, base = rejoined(state.conflicts, state.rows, base)
