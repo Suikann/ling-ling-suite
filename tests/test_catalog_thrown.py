@@ -962,6 +962,43 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
                 row = self.row_of(SHEET_PARTS, id=part_id)
                 self.assertEqual((row["md5"], row["drive_file_id"] == file_id), (theirs if use_theirs else mine, use_theirs))
 
+    def test_one_that_cannot_be_asked_about_is_said_to_be_left_on_drive(self):
+        """人換掉了它，這台卻說不出是哪一份的：復原之後又放了別的總譜，或聲部與整首先後刪掉。檔留在原處，在「別處改的」說是哪個檔、在哪裡，
+        看過就收"""
+        for how, movement in itertools.product(("又放了一份", "先後刪掉"), ("", "甲段")):
+            with self.subTest(how=how, movement=movement):
+                self.doCleanups()
+                self.setUp()
+                piece = self.imported(self.core, self.folder("月兒高", "01-月兒高-梆笛.pdf", "02-月兒高-高胡.pdf"))
+                if movement:
+                    self.core.set_info(piece.id, "", piece.edition_id, InfoField.MOVEMENT, movement)
+                    self.settled()
+                movement_id = next((place.id for place in self.core.view.piece(piece.id).places), "")
+                self.settled()
+                part_id = self.core.put_score(piece.id, movement_id, "", self.new_score("mine"))
+                self.jobs.finish()
+                file_id = self.kept(self.core).rows[SHEET_PARTS][part_id]["drive_file_id"]
+                name = self.google.drive.file(file_id).name
+                self.put_on_drive(file_id, "theirs")
+                if how == "又放了一份":
+                    self.core.undo()
+                    self.core.put_score(piece.id, movement_id, "", self.new_score("again"))
+                else:
+                    self.core.remove_voice(part_id)
+                    self.core.remove_piece(piece.id)
+                self.core.mark_seen()
+                self.jobs.advance(60)
+                self.assertFalse(self.google.drive.is_trashed(file_id))
+                self.assertEqual((self.core.status.kind, self.core.elsewhere.to_choose), (StatusKind.COMPLETE, ()))
+                self.assertTrue(self.core.elsewhere.is_new)
+                self.assertFalse(self.core.elsewhere.is_empty)
+                self.core.stop()
+                self.core = self.started("甲")
+                left, = self.core.elsewhere.left
+                self.assertEqual((left.name, left.folder), (name, "月兒高/甲段" if movement else "月兒高"))
+                self.core.mark_seen()
+                self.assertEqual((self.core.elsewhere.left, self.core.elsewhere.is_new), ((), False))
+
     def test_choosing_the_first_of_two_put_on_drive_gets_it_from_the_old_versions(self):
         """人在 Drive 上連換兩次，問的是第一次的：選了它之後又問第二次的，還是用第一次的，就從舊版本拿，不說內容沒有了"""
         part_id = self.core.add_voice(self.piece.id, "", "中胡")

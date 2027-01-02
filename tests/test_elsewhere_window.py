@@ -19,11 +19,13 @@ from core.catalog_constants import (
 )
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_rows import numbered_records
+from core.piece_info import InfoField
 from core.preset_sheets import PRESET_SHEETS
 from core.score_edits import remove_row
 from services.catalog_core import CatalogCore
 from services.google_link import Remote
 from tests.page_layout import layout_problems, out_of_keyboard_reach, panel_problems, wider_letters
+from tests.synthetic_pdfs import numbered_pdf
 from tests.test_google_window import GoogleWindowTestCase
 from ui.app import look
 from ui.app.parts import Field, PushButton, ShortText
@@ -191,6 +193,21 @@ class ElsewhereWindowTestCase(GoogleWindowTestCase):
         """背後馬上看別處有沒有改，時鐘沒有走"""
         self.core.look()
         self.finish_jobs()
+
+    def leave_on_drive(self, title: str) -> str:
+        """放上總譜、剛傳到 Drive 人就換掉它，這台接著復原、又放了一份：說不出是哪一份的，留在 Drive 上。回傳檔名"""
+        piece, parts = self.core.view.piece(self.piece(title)), self.core._state.rows[SHEET_PARTS]
+        paths = [numbered_pdf(os.path.join(self.outside, f"{name}.pdf"), name) for name in ("first", "theirs", "again")]
+        part_id = self.core.put_score(piece.id, "", "", paths[0])
+        self.assertNotIn(part_id, parts)
+        self.jobs.finish()
+        file_id = self.core._state.rows[SHEET_PARTS][part_id]["drive_file_id"]
+        with open(paths[1], "rb") as f:
+            self.google.drive.set_content(file_id, f.read())
+        self.core.undo()
+        self.core.put_score(piece.id, "", "", paths[2])
+        self.pass_time(30)
+        return self.google.drive.file(file_id).name
 
     def clash(self, there: CatalogCore, *titles: str) -> None:
         """兩台電腦把這幾首的備註改成不同的"""
@@ -842,6 +859,23 @@ class TestNotUnderstood(ElsewhereWindowTestCase):
         self.assertEqual([each for each in self.window.findChildren(Field) if each.isVisible()], [])
 
 
+class TestLeftOnDrive(ElsewhereWindowTestCase):
+    """人在 Drive 換的譜，問不了要哪一份的"""
+
+    def test_it_says_which_file_and_where_until_it_was_seen(self):
+        self.start()
+        name = self.leave_on_drive("四季")
+        self.see("有人在 Drive 換了 1 份譜，沒收進來")
+        self.press("看改了什麼")
+        self.see("在 Drive 換的譜，沒有收進來", name, "留在 Drive 的「四季（盧亮輝）」")
+        self.press("看過了")
+        self.pass_time()
+        self.not_see("在 Drive 換了")
+        self.window._open_elsewhere()
+        self.app.processEvents()
+        self.not_see(name)
+
+
 class TestDeletedRows(ElsewhereWindowTestCase):
     """在試算表上刪掉一列、一整張"""
 
@@ -1003,6 +1037,10 @@ class Scenes(ElsewhereWindowTestCase):
         self.type("四季", "時長", "十來分鐘")
         self.pass_time()
 
+    def scene_notice_left(self):
+        """上方提示：有人在 Drive 換了譜，沒收進來"""
+        self.leave_on_drive("四季")
+
     def scene_choose(self):
         """要選的：兩台改到同一格、順序、整首"""
         there = self.other_computer()
@@ -1037,6 +1075,16 @@ class Scenes(ElsewhereWindowTestCase):
         self.type("四季", "難度", "中等")
         self.sheets.type_cells(SHEET_OVERVIEW, 曲名="月兒高", 作曲家="佚名")
         self.sheets.touch()
+        self._open()
+
+    def scene_left(self):
+        """留在 Drive 上、沒有收進來的，連同收進來的"""
+        long = "四季裡最長的那一首一定要寫得很長才看得出來檔名放不放得下"
+        piece = self.core.view.piece(self.piece("四季"))
+        self.core.set_info(piece.id, "", piece.edition_id, InfoField.TITLE, long)
+        self.pass_time()
+        self.leave_on_drive(long)
+        self.type("望春風", "難度", "中等")
         self._open()
 
     def scene_fixing(self):
@@ -1134,7 +1182,7 @@ class TestLayout(unittest.TestCase):
         for name, language, window in self.each_scene():
             with self.subTest(name=name, language=language):
                 # 上方的提示只量它自己：底下是譜庫那一頁，按鈕本來就不跟它對齊
-                self.assertEqual(layout_problems(window._notices if name == "scene_notice" else window.centralWidget()), [])
+                self.assertEqual(layout_problems(window._notices if name.startswith("scene_notice") else window.centralWidget()), [])
 
     def test_every_line_starts_at_the_same_place(self):
         """曲名、哪一邊都從左邊開始；只寫曲名的那一排（少了一列的）也是"""

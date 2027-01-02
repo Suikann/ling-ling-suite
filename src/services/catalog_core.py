@@ -597,6 +597,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             state = replace(
                 self._state, taken=without_seen(self._state.taken, shown.taken), seen=(self._state.seen | shown.keys) & now.keys,
                 discarded=tuple(each for each in self._state.discarded if each not in shown.discarded),
+                left_on_drive=tuple(each for each in self._state.left_on_drive if each not in shown.left),
             )
             if not self._read_only and state != self._state:
                 try:

@@ -136,7 +136,8 @@ class DriveTrash:
             if file is not None and file.trashed:
                 self._throw_away_empty(service, next(iter(file.parents), ""))
             elif file is not None and not task.is_folder:
-                return partial(with_strange_kept, task=task, file=file)
+                folder = self._library.place(service, file, self._editions(self._keeper.state))
+                return partial(with_strange_kept, task=task, file=file, folder=folder)
         except CatalogError as error:
             if error.kind not in (CatalogErrorKind.NOT_FOUND, CatalogErrorKind.NO_PERMISSION):
                 raise

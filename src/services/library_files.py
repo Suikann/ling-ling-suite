@@ -74,6 +74,11 @@ class LibraryFiles:
         """這個檔或資料夾現在是不是這個譜庫的；file 是剛剛才問到的樣子（file），上面的每一層都重新問"""
         return self._up(service, file, editions) is not None
 
+    def place(self, service: "CatalogService", file: DriveFile, editions: Collection[str]) -> str:
+        """一個檔在「樂譜」底下的哪個資料夾，給人看的：「春江花月夜/甲段」；不是這個譜庫的是空字串"""
+        above = self._up(service, file, editions) or []
+        return "/".join(each.name for each in reversed(above[1:]))
+
     def act(
         self, service: "CatalogService", file_id: str, editions: Collection[str], do: Callable[[DriveFile], T],
     ) -> Optional[T]:

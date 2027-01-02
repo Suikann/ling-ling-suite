@@ -26,6 +26,7 @@ from core.catalog_constants import CORE_SHEETS, MD5, SHEET_HEADERS
 from core.catalog_cuts import CUT_KEYS, Cut, packed_cut, unpacked_cut
 from core.catalog_decisions import Decision, PageSpot, packed_decision, unpacked_decision
 from core.catalog_headers import header_row
+from core.catalog_models import LeftFile
 from core.catalog_rows import Row, Rows, core_records, row_id_of
 from core.catalog_steps import NewerStep, Step, packed_step, unpacked_step
 from core.catalog_take_in_report import DiscardedCell
@@ -44,7 +45,7 @@ _STEPS_KEY, _UNDONE_KEY, _THROWN_KEY, _BIN_KEY, _CUTS_KEY = "steps", "undone", "
 _NAMED_KEY, _RENAMING_KEY, _TWINS_KEY, _PASSED_KEY = "named", "renaming", "twins", "passed"
 _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY, _WAITING_KEY = "taken", "seen", "tabs", "discarded", "waiting"
 _CLEANED_KEY, _PUBLISHING_KEY = "cleaned", "publishing"
-_AGES_KEY, _BROUGHT_KEY = "ages", "brought"
+_AGES_KEY, _BROUGHT_KEY, _LEFT_KEY = "ages", "brought", "left_on_drive"
 # known_on_drive 以前叫 put，只有還沒發行的版本寫過，不讀
 
 
@@ -78,6 +79,8 @@ class CatalogState:
         discarded: 人在試算表上打在已經刪掉的那一筆上、沒有地方收的；頁上也沒有了，留到人看過
         cuts: 在這台電腦切過的，依先後，留 30 天（core/catalog_cuts.py）
         thrown: 換掉與刪掉的，留 30 天（core/catalog_take_back.py）
+        left_on_drive: 譜庫不要了、裡面卻是人剛換上去的內容，問不了要哪一份，留在 Drive 上的檔；留到人看過
+            （core/catalog_strange_files.py）
         drive_bin: 要丟進 Drive 垃圾桶的檔與資料夾 → 什麼時候丟的；還沒丟、要看一下的是空字串（core/catalog_drive_bin.py）
         named: 資料夾與檔上次對好時該叫什麼（core/catalog_renames.py）；檔名跟登記的一樣的不記
         renaming: 要取的名稱，還不知道 Drive 上改成了沒有
@@ -117,6 +120,7 @@ class CatalogState:
     passed: FrozenSet[str] = frozenset()
     publishing: Publishing = Publishing()
     brought: Mapping[str, str] = field(default_factory=dict)
+    left_on_drive: Tuple[LeftFile, ...] = ()
 
     @classmethod
     def empty(cls, locale: str) -> "CatalogState":
@@ -201,7 +205,7 @@ def _packed_rest(state: CatalogState) -> Dict[str, Any]:
         _TAKEN_KEY: packed_step(state.taken.on_sheet), _SEEN_KEY: sorted(state.seen), _TABS_KEY: state.tabs,
         _DISCARDED_KEY: [[asdict(each.spot), each.typed, each.old] for each in state.discarded],
         _CUTS_KEY: [packed_cut(cut) for cut in state.cuts], _CLEANED_KEY: state.cleaned,
-        _AGES_KEY: state.ages, _BROUGHT_KEY: state.brought,
+        _AGES_KEY: state.ages, _BROUGHT_KEY: state.brought, _LEFT_KEY: [list(each) for each in state.left_on_drive],
         _WAITING_KEY: [packed_decision(each) for each in state.waiting], _PASSED_KEY: sorted(state.passed),
         _PUBLISHING_KEY: packed_publishing(state.publishing),
     }
@@ -279,7 +283,7 @@ def unpacked(data: Any) -> CatalogState:
         _FORMAT_KEY, _LOCALE_KEY, _ROWS_KEY, _NAME_KEY, _BASE_KEY, _UPLOADS_KEY, _FOLDERS_KEY, _SENT_KEY, _KNOWN_KEY,
         _CONFLICTS_KEY, _STEPS_KEY, _UNDONE_KEY, _TAKEN_KEY, _SEEN_KEY, _TABS_KEY, _DISCARDED_KEY, _CUTS_KEY, _THROWN_KEY, _BIN_KEY,
         _NAMED_KEY, _RENAMING_KEY, _CLEANED_KEY, _AGES_KEY, _WAITING_KEY, _TWINS_KEY, _PASSED_KEY, _PUBLISHING_KEY,
-        _BROUGHT_KEY,
+        _BROUGHT_KEY, _LEFT_KEY,
     ))
     publishing = data.get(_PUBLISHING_KEY, {})
     _check_known(publishing if isinstance(publishing, dict) else (), PUBLISHING_KEYS)
@@ -304,7 +308,15 @@ def unpacked(data: Any) -> CatalogState:
         _listed(data, _THROWN_KEY, unpacked_thrown), _texts(data, _BIN_KEY), _texts(data, _NAMED_KEY), _lists(data, _RENAMING_KEY),
         _time(data, _CLEANED_KEY), _ages(data), _listed(data, _WAITING_KEY, unpacked_decision), _texts(data, _TWINS_KEY),
         _keys(data, _PASSED_KEY), unpacked_publishing(publishing), _texts(data, _BROUGHT_KEY),
+        _listed(data, _LEFT_KEY, _left_file),
     )
+
+
+def _left_file(data: Any) -> LeftFile:
+    """留在 Drive 上的一個檔"""
+    if not isinstance(data, list) or len(data) != len(LeftFile._fields) or not all(isinstance(text, str) for text in data):
+        raise ValueError("unreadable file left on Drive")
+    return LeftFile(*data)
 
 
 def _discarded(data: Mapping[str, Any]) -> Tuple[DiscardedCell, ...]:

@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QWidget
 from core.catalog_columns import SheetTrouble
 from core.catalog_decisions import ChoiceField
 from core.catalog_elsewhere import Elsewhere, Option, ToChoose, Unread
+from core.catalog_models import LeftFile
 from core.catalog_status import StatusKind
 from core.catalog_taken_items import FOLD, TakenItem, kept_together
 from core.day_and_time import day_and_time
@@ -54,10 +55,13 @@ def notice(elsewhere: Elsewhere, see: Callable[[], Any]) -> Optional[Notice]:
     elif taken and unread:
         where = "somewhere" if elsewhere.somewhere else "sheet"
         words = phrase(f"elsewhere.notice.{where}_unread", count=taken + unread, unread=unread)
+    elif taken:
+        words = phrase(f"elsewhere.notice.{'somewhere' if elsewhere.somewhere else 'sheet'}", count=taken)
+    elif unread:
+        words = phrase("elsewhere.notice.unread", count=unread)
     else:
-        where = "somewhere" if elsewhere.somewhere else "sheet"
-        words = phrase(f"elsewhere.notice.{where}", count=taken) if taken else phrase("elsewhere.notice.unread", count=unread)
-    return Notice(words, ((phrase("elsewhere.see"), see),), urgent=bool(asked or unread), rank=20)
+        words = phrase("elsewhere.notice.left", count=len(elsewhere.left))
+    return Notice(words, ((phrase("elsewhere.see"), see),), urgent=bool(asked or unread or elsewhere.left), rank=20)
 
 
 class ElsewherePage(Page):
@@ -121,6 +125,7 @@ class ElsewherePage(Page):
                 [CardRow(each.place, each, partial(self._question, each)) for each in elsewhere.to_choose], look.SECTION_GAP,
             ),
             RowCard(phrase("elsewhere.card.unread"), [self._unread_row(each) for each in elsewhere.unread], look.SECTION_GAP),
+            RowCard(phrase("elsewhere.card.left"), [CardRow(each.file_id, each, partial(_left, each)) for each in elsewhere.left]),
             RowCard(phrase("elsewhere.card.stopped"), [CardRow(each.sheet, each, partial(_stopped, each)) for each in stopped]),
             RowCard(phrase("elsewhere.card.undone"), self._taken_rows("undone", elsewhere.new_undone)),
             RowCard(phrase("elsewhere.card.sheet"), self._taken_rows("sheet", elsewhere.on_sheet)),
@@ -374,6 +379,11 @@ def _written_in(widget: QWidget) -> str:
 def _stopped(trouble: SheetTrouble) -> QWidget:
     """停止更新的一頁"""
     return _wrapped(sheet_trouble(trouble))
+
+
+def _left(file: LeftFile) -> QWidget:
+    """留在 Drive 上、沒有收進來的一個檔：檔名，與在哪個資料夾"""
+    return _line(_title(file.name), _value(phrase("elsewhere.left", folder=file.folder)))
 
 
 def _with_hint(item: Unread, line: QWidget) -> QWidget:

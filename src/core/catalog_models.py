@@ -5,7 +5,7 @@
 定義譜庫系統的核心資料結構：試算表各工作表的一列、Drive 上的檔案與資料夾內容，以及群組連線時讀到的一處編制。
 """
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Dict, FrozenSet, Generic, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union
+from typing import TYPE_CHECKING, Dict, FrozenSet, Generic, List, Mapping, NamedTuple, Optional, Sequence, Tuple, TypeVar, Union
 
 from core.catalog_constants import CATALOG_TRUE_VALUES, DEPOSIT_PENDING, DRIVE_FOLDER_MIME
 from core.catalog_errors import CatalogError
@@ -311,6 +311,19 @@ class PieceDetail:
     performances: List[Performance] = field(default_factory=list)
     # 整首的時長（秒；core/catalog_durations.py）；沒填為 None
     duration_seconds: Optional[int] = None
+
+
+class LeftFile(NamedTuple):
+    """譜庫不要了、裡面卻是人剛換上去的內容，問不了要哪一份，所以留在 Drive 上、不登記的一個檔（core/catalog_strange_files.py）
+
+    Attributes:
+        file_id: 檔案 ID
+        name: Drive 上的檔名
+        folder: 在「樂譜」底下的哪個資料夾：「春江花月夜/甲段」
+    """
+    file_id: str
+    name: str
+    folder: str
 
 
 @dataclass(frozen=True)

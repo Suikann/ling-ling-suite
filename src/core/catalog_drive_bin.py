@@ -23,7 +23,7 @@ from datetime import datetime
 from typing import Collection, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
-from core.catalog_models import DriveFile
+from core.catalog_models import DriveFile, LeftFile
 from core.catalog_rows import Rows
 from core.catalog_scores import ScorePlace, known_by_file, same_scores, score_place, without_scores
 from core.catalog_state import CatalogState
@@ -290,12 +290,22 @@ def with_thrown_away(state: CatalogState, task: BinTask, at: str) -> CatalogStat
     return replace(state, drive_bin={**state.drive_bin, task.key: at})
 
 
-def with_strange_kept(state: CatalogState, task: BinTask, file: DriveFile) -> CatalogState:
-    """要丟的檔裡是沒看過的內容，人剛在 Drive 換掉的，所以沒有丟：問人要哪一邊，選好之前不再看；問不了的當成人自己放的，留在那裡"""
+def with_strange_kept(state: CatalogState, task: BinTask, file: DriveFile, folder: str) -> CatalogState:
+    """要丟的檔裡是沒看過的內容，人剛在 Drive 換掉的，所以沒有丟：問人要哪一邊，選好之前不再看；問不了的當成人自己放的，留在那裡，跟人說一聲
+
+    Args:
+        state: 現在的內容
+        task: 看的是哪一個
+        file: 它在 Drive 上現在的樣子
+        folder: 它在「樂譜」底下的哪個資料夾
+    """
     if task.key not in state.drive_bin or task.key in _used(state):
         return state
     asked = with_question(state, file)
-    return asked or replace(state, drive_bin={key: at for key, at in state.drive_bin.items() if key != task.key})
+    return asked or replace(
+        state, drive_bin={key: at for key, at in state.drive_bin.items() if key != task.key},
+        left_on_drive=(*(each for each in state.left_on_drive if each.file_id != file.id), LeftFile(file.id, file.name, folder)),
+    )
 
 
 def with_seen(state: CatalogState, task: BinTask, inside: Collection[str] = ()) -> CatalogState:

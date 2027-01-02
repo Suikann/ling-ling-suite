@@ -28,7 +28,7 @@ from core.catalog_constants import (
 )
 from core.catalog_decisions import ChoiceField, Decision, PageSpot, Removed, UndecidedChange, UndecidedKind, answers
 from core.catalog_merge import ordering
-from core.catalog_models import is_true, sort_order_key
+from core.catalog_models import LeftFile, is_true, sort_order_key
 from core.catalog_removal import belongings
 from core.catalog_rows import Row, Rows
 from core.catalog_state import CatalogState
@@ -171,6 +171,7 @@ class Elsewhere:
         taken: 列出來的收進來的，照著記的是什麼；按「看過了」時只拿掉它們（CatalogCore.mark_seen）
         discarded: 同上，打在已經刪掉的那一筆上的
         somewhere: 社團設定，已經收進來：沒有記在哪裡改的，分不出是試算表上還是別台電腦改的
+        left: 人剛在 Drive 換掉、譜庫已經不要了的檔，留在那裡、沒有收進來；按「看過了」就不再列
     """
     to_choose: Tuple[ToChoose, ...] = ()
     unread: Tuple[Unread, ...] = ()
@@ -181,6 +182,7 @@ class Elsewhere:
     taken: Taken = Taken()
     discarded: Tuple[DiscardedCell, ...] = ()
     somewhere: Tuple[TakenItem, ...] = ()
+    left: Tuple[LeftFile, ...] = ()
 
     @property
     def new_to_choose(self) -> Tuple[ToChoose, ...]:
@@ -200,7 +202,10 @@ class Elsewhere:
     @property
     def news(self) -> Tuple[str, ...]:
         """人還沒看過、要在上方提示的是哪幾處；別台電腦改的不用提示"""
-        return tuple(each.key for each in (*self.new_to_choose, *self.new_unread, *self.on_sheet, *self.somewhere))
+        return (
+            *(each.key for each in (*self.new_to_choose, *self.new_unread, *self.on_sheet, *self.somewhere)),
+            *(item_key(*each) for each in self.left),
+        )
 
     @property
     def is_new(self) -> bool:
@@ -210,7 +215,7 @@ class Elsewhere:
     @property
     def is_empty(self) -> bool:
         """什麼都沒有"""
-        return not (self.to_choose or self.unread or self.on_sheet or self.on_computer or self.somewhere)
+        return not (self.to_choose or self.unread or self.on_sheet or self.on_computer or self.somewhere or self.left)
 
     @property
     def changed_to_tell(self) -> int:
@@ -253,7 +258,7 @@ def found(state: CatalogState, base: Rows, pages: FromPages, device: str) -> Els
         ),
         tuple(each for each in on_sheet if not _is_setting(each)), on_computer,
         _just_undone(state, to_choose, (*on_sheet, *on_computer)), state.seen, state.taken, state.discarded,
-        tuple(filter(_is_setting, on_sheet)),
+        tuple(filter(_is_setting, on_sheet)), state.left_on_drive,
     )
 
 
