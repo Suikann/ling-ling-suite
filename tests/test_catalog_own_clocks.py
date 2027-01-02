@@ -156,6 +156,30 @@ class TestTakenOutAgain(OwnClocksCase):
                 for core in (here, there):
                     self.assert_same_as_google(core)
 
+    def test_the_folders_of_a_deleted_piece_go_when_the_last_file_in_them_was_from_here(self):
+        """這台刪掉整首時，那台剛放的一份還在裡面，資料夾先留著；那台丟掉那一份之後，空的資料夾由那台收"""
+        for movement, undone in itertools.product(("", "甲段"), (True, False)):
+            with self.subTest(movement=movement, undone=undone):
+                self.doCleanups()
+                self.setUp()
+                here, there = self.started("這台"), self.started("那台")
+                piece = self.imported(here, self.folder("春江花月夜", "梆笛.pdf", "高胡.pdf"))
+                if movement:
+                    here.set_info(piece.id, "", piece.edition_id, InfoField.MOVEMENT, movement)
+                self.sync(here, there)
+                places = [place.id for place in here.view.piece(piece.id).places] or [""]
+                there.put_score(piece.id, places[0], "", self.score("總譜"))
+                self.clock(there).finish()
+                here.remove_piece(piece.id)
+                if undone:
+                    there.undo()
+                self.sync(here, there, here, there, seconds=120)
+                for asked in there.elsewhere.to_choose:
+                    there.choose(asked, 1)
+                self.sync(there, here, there, seconds=120)
+                left = [self.drive_path(each.id) for each in self.google.drive.everything() if not each.trashed]
+                self.assertEqual([path for path in left if "春江" in path], [])
+
 
 class TestNameOnDrive(OwnClocksCase):
     """Drive 上的檔名跟著曲名改"""

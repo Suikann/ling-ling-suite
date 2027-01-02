@@ -100,7 +100,8 @@ def with_own_change(before: CatalogState, after: CatalogState) -> CatalogState:
 
 def with_others_change(before: CatalogState, after: CatalogState, base: Rows) -> CatalogState:
     """跟 Google 上的合好了：這台電腦傳上去、試算表從來不知道的檔，沒有人要了就由這台電腦丟；丟過的又有人登記了就拿回來。
-    別台收掉的樂章的子資料夾，這台剛好又放了一份進去、照舊的把譜搬了進去，那台沒看到的，也由這台收。別台刪掉的一份譜，這台還不知道、剛換過它的內容的，
+    別台收掉的樂章的子資料夾，這台剛好又放了一份進去、照舊的把譜搬了進去，那台沒看到的，也由這台收；這台丟過檔的（記著的這 30 天），
+    別台刪掉的那一首的資料夾也再看一次：那台看的時候，裡面可能還有這台的那一份。別台刪掉的一份譜，這台還不知道、剛換過它的內容的，
     也由這台再看一次；這台從垃圾桶拿回來的檔與資料夾（with_taken_out）也是
 
     Args:
@@ -113,7 +114,9 @@ def with_others_change(before: CatalogState, after: CatalogState, base: Rows) ->
     known = _registered(base) - _put_in(before) - taken_out
     folders = {key for key in lost if key.startswith(FOLDER)}
     if folders & known:
-        known -= folders if folders & before.drive_bin.keys() else _filled_unseen(before, base) | _moved_out(before.rows, after.rows)
+        has_thrown = any(not key.startswith(FOLDER) for key in (*(lost - known), *before.drive_bin))  # 那台看的時候，裡面可能還有它
+        is_ours = has_thrown or folders & before.drive_bin.keys()
+        known -= folders if is_ours else _filled_unseen(before, base) | _moved_out(before.rows, after.rows)
     return _with_bin(after, {*(key for key in lost if key not in known), *(key for key in back if key in after.drive_bin)}, before)
 
 
