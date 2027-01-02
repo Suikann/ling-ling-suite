@@ -230,18 +230,13 @@ class AppWindow(QMainWindow):
                 最近做的是轉
             undo: 不在譜庫那一串裡、那一頁自己改得回來的，按「復原」做什麼；例如取消掉的切法
             final: 剛做的這件事不能復原：接著按「復原」時先說清楚，不直接復原更早的
-            action: 沒有改到譜庫、不必復原的，附另一顆按鈕：（叫什麼，按了做什麼），例如打開匯出的資料夾
+            action: 另外附一顆跟譜庫改到哪裡無關的按鈕：（叫什麼，按了做什麼），例如打開匯出的資料夾
         """
         self._told_at = self._catalogs.core.turns
         self._final_at = self._told_at if final else None
         is_last = undoable and not self._catalogs.core.rotating.can_undo
         undoing = undo or (partial(self._undo_told, self._undo_catalog, self._told_at) if is_last else None)
-        if action is not None:
-            self._toast.say(words, *action, is_lasting=True)
-        elif undoing is not None:
-            self._toast.say(words, phrase("window.undo"), undoing)
-        else:
-            self._toast.say(words)
+        self._toast.say(words, phrase("window.undo") if undoing else "", undoing, action)
 
     def unsay(self, words: Words):
         """下方說的還是這一句的話收走：說的那件事已經解決了"""

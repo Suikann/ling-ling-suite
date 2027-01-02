@@ -94,7 +94,8 @@ class ExportPage(QWidget):
         self._looking: Optional[BackgroundTask] = None
         self._writing: Optional[BackgroundTask] = None
         self._closed: Words = ""                       # 上方說著資料夾裡有哪幾首不可外借的；沒有時是空字串
-        self._untold: Optional[Tuple[Words, str]] = None  # 都寫好了、還沒跟人說的：說什麼，打開哪個資料夾
+        # 都寫好了、還沒跟人說的：說什麼，打開哪個資料夾，那一次給出去的
+        self._untold: Optional[Tuple[Words, str, Handover]] = None
         self._closing = _Closing.NO
         self._later = QTimer(self, singleShot=True, interval=_REWRITE_EVERY)
         self._later.timeout.connect(self._write)
@@ -330,9 +331,11 @@ class ExportPage(QWidget):
 
     def _record_again(self):
         """按了「再記一次」"""
-        names = [name for each in self._owing for name in each.owed]
-        if all([each.give() for each in self._owing]):
-            self._window.say(phrase("loans.added", name=names[0]))
+        core, names = self._catalogs.core, self._owed_names()
+        with core.one_step():  # 說的是一句，復原也是一次
+            is_done = all([each.give() for each in self._owing])
+        if is_done:
+            self._window.say(phrase("loans.added", name=names), undoable=self._owing[-1].is_last_of(core))
         self._tell_owed()
 
     def _forget(self):
@@ -532,9 +535,9 @@ class ExportPage(QWidget):
             count = len(self._written)
             self._window.say(beside(
                 phrase("export.stopped", count=count) if count else phrase("export.stopped.none"), self._recorded_words(report),
-            ))
+            ), undoable=self._handover.is_last_of(self._catalogs.core))
         elif self._recorded_words(report):
-            self._window.say(self._recorded_words(report))
+            self._window.say(self._recorded_words(report), undoable=self._handover.is_last_of(self._catalogs.core))
         self._write()
         self._tell()
         self.refresh()
@@ -566,7 +569,7 @@ class ExportPage(QWidget):
             phrase("export.done", count=len(self._written)), self._recorded_words(report),
             phrase("export.done.other", name=others[0]) if others else "",
         )
-        self._untold = words, self._to_open
+        self._untold = words, self._to_open, self._handover
         is_here = self.isVisible()
         self.reset()
         if is_here:
@@ -579,10 +582,13 @@ class ExportPage(QWidget):
         return phrase("loans.added", name=self._borrower.borrower) if is_told else ""
 
     def tell_done(self):
-        """在下方說寫好了，附「打開資料夾」；正說著的那句附著「復原」時等它說完，由主視窗再叫一次"""
+        """在下方說寫好了，附「打開資料夾」，記了借給誰的還有「復原」；正說著的那句附著「復原」時等它說完，由主視窗再叫一次"""
         if self._untold is not None and not self._window.is_offering:
-            (words, folder), self._untold = self._untold, None
-            self._window.say(words, action=(phrase("export.open_folder"), lambda: self._open_folder(folder)))
+            (words, folder, handover), self._untold = self._untold, None
+            self._window.say(
+                words, undoable=handover.is_last_of(self._catalogs.core),
+                action=(phrase("export.open_folder"), lambda: self._open_folder(folder)),
+            )
 
     @property
     def _to_open(self) -> str:

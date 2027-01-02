@@ -6,6 +6,7 @@
 每一頁經主視窗的 set_notice 與 say 使用，不自己建。
 """
 from dataclasses import dataclass
+from functools import partial
 from itertools import zip_longest
 from typing import Any, Callable, Dict, Optional, Set, Tuple
 from PySide6.QtCore import QEvent, QTimer, Qt, Signal
@@ -119,7 +120,7 @@ class NoticeBar(QWidget):
 
 
 class Toast(QFrame):
-    """下方的一句話；做的事改得回來時附「復原」，剛復原的附「重做」"""
+    """下方的一句話；做的事改得回來時附「復原」，剛復原的附「重做」，另外可以附一顆跟譜庫改到哪裡無關的（打開資料夾）"""
 
     gone = Signal()  # 收起來了，可以說下一句
 
@@ -130,15 +131,15 @@ class Toast(QFrame):
         """
         super().__init__(parent)
         self.setProperty("ground", "toast")
-        self._action: Optional[Callable[[], Any]] = None
-        self._is_lasting = False  # 又改了譜庫，附的按鈕照樣做得了
-        self._held: Optional[Callable[[], Any]] = None  # 按下按鈕的那一刻，這句話附的是什麼
+        self._held: Optional[Callable[[], Any]] = None  # 按下按鈕的那一刻，那一顆做的是什麼
         self._said: Words = ""
         self._words = ShortText("")
-        self._button = PushButton("", self._press, kind="toast")
-        self._button.setFocusPolicy(Qt.TabFocus)  # 按它不算離開正在打字的欄位
-        self._button.pressed.connect(self._hold)
-        inside = row(self._words, self._button, margin=look.PAD)
+        self._lasting, self._button = PushButton("", self._press, kind="toast"), PushButton("", self._press, kind="toast")
+        self._actions: Dict[PushButton, Optional[Callable[[], Any]]] = {self._lasting: None, self._button: None}
+        for button in self._actions:
+            button.setFocusPolicy(Qt.TabFocus)  # 按它不算離開正在打字的欄位
+            button.pressed.connect(partial(self._hold, button))
+        inside = row(self._words, self._lasting, self._button, margin=look.PAD)
         inside.setContentsMargins(look.PAD, look.GAP, look.PAD, look.GAP)
         self.setLayout(inside)
         self._timer = QTimer(self)
@@ -146,28 +147,38 @@ class Toast(QFrame):
         self._timer.timeout.connect(self._leave)
         self.hide()
 
-    def say(self, words: Words, button: Words = "", action: Optional[Callable[[], Any]] = None, is_lasting: bool = False):
+    def say(
+        self, words: Words, button: Words = "", action: Optional[Callable[[], Any]] = None,
+        lasting: Optional[Tuple[Words, Callable[[], Any]]] = None,
+    ):
         """說一句話，換掉上一句
 
         Args:
             words: 做了什麼
             button: 附的按鈕叫什麼：「復原」或「重做」
             action: 按了做什麼；不附按鈕時是 None
-            is_lasting: 跟譜庫改到哪裡無關的按鈕（打開資料夾），又改了別的也不收起來
+            lasting: 另外附一顆跟譜庫改到哪裡無關的：（叫什麼，按了做什麼），又改了別的也不收起來；例如打開資料夾
         """
-        self._action, self._said, self._is_lasting = action, words, is_lasting
+        self._said = words
         self._words.set_words(words)
-        self._button.set_words(button)
-        self._button.setVisible(action is not None)
+        for each, (name, pressed) in ((self._button, (button, action)), (self._lasting, lasting or ("", None))):
+            self._actions[each] = pressed
+            each.set_words(name)
+            each.setVisible(pressed is not None)
         self.center()
         self.show()
         self.raise_()
-        self._timer.start(_UNDOABLE if action else _TOLD)
+        self._timer.start(_UNDOABLE if self._has_button else _TOLD)
+
+    @property
+    def _has_button(self) -> bool:
+        """這一句附著按鈕"""
+        return any(action is not None for action in self._actions.values())
 
     @property
     def is_offering(self) -> bool:
         """正說著一句，附著按鈕"""
-        return self.isVisible() and self._action is not None
+        return self.isVisible() and self._has_button
 
     def unsay(self, words: Words):
         """說的還是這一句時收起來"""
@@ -175,8 +186,14 @@ class Toast(QFrame):
             self.hide()
 
     def outdate(self):
-        """又改了別的：附著的按鈕指的已經不是這句話說的那件事，收起來"""
-        if self._action is not None and not self._is_lasting:
+        """又改了別的：「復原」指的已經不是這句話說的那件事，收起來；另外附著別的按鈕時只收那一顆"""
+        if self._actions[self._button] is None:
+            return
+        self._actions[self._button] = None
+        if self._has_button:
+            self._button.hide()
+            self.center()
+        else:
             self.hide()
 
     def event(self, event) -> bool:
@@ -199,20 +216,25 @@ class Toast(QFrame):
         self.resize(min(self.sizeHint().width(), room.width() - 2 * look.PAD), self.sizeHint().height())
         self.move((room.width() - self.width()) // 2, room.height() - look.TOAST_BOTTOM - self.height())
 
-    def _hold(self):
+    @property
+    def _is_on_button(self) -> bool:
+        """用鍵盤選到它的按鈕了"""
+        return any(button.hasFocus() for button in self._actions)
+
+    def _hold(self, button: PushButton):
         """按下去了：放開之前換了一句話，做的還是人按的那一件"""
-        self._held = self._action
+        self._held = self._actions[button]
 
     def _press(self):
         """收起這句話，做按鈕說的那件事；用鍵盤按的，焦點先交給主視窗，不會掉進哪個欄位、接著打的字改到它"""
-        if self._button.hasFocus():
+        if self._is_on_button:
             self.parentWidget().setFocus()
         self.hide()
         self._held()
 
     def _leave(self):
         """時間到了收起來；人正停在上面或用鍵盤選到按鈕時多留一輪"""
-        if self.underMouse() or self._button.hasFocus():
+        if self.underMouse() or self._is_on_button:
             self._timer.start(_UNDOABLE)
         else:
             self.hide()

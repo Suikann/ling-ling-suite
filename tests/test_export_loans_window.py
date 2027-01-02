@@ -13,6 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QAbstractButton
 
 from core.catalog_constants import SHEET_EDITIONS, SHEET_LOANS
 from core.concerts import Pick
@@ -266,6 +267,69 @@ class TestHalfWay(LendingCase):
         self.click(self.window._notices, "再記一次")
         self.assertEqual(self.loans(), [(self.sole, "2026-12-28", "甲團", "1 份")])
         self.assertFalse(any("沒有記下" in words for words in self.warned()))
+
+
+class TestUndoFromWhatItSays(LendingCase):
+    """匯出時順便記下的，說的那句附「復原」：只拿掉它說的那一筆，匯出的檔留著"""
+
+    def offered(self) -> list:
+        """下方那句話附的按鈕"""
+        return [button.text() for button in self.window._toast.findChildren(QAbstractButton) if button.isVisible()]
+
+    def test_everything_written(self):
+        self.open_it()
+        self.export_all("甲團")
+        self.assertEqual((self.said(), self.offered()), (f"匯出了 {len(NAMES)} 份　記下了借給甲團", ["打開資料夾", "復原"]))
+        self.click(self.window._toast, "復原")
+        self.assertEqual((self.loans(), len(self.there())), ([], len(NAMES)))
+
+    def test_something_else_changed_afterwards(self):
+        """又改了別的：「復原」收起來，「打開資料夾」還在"""
+        self.open_it()
+        self.export_all("甲團")
+        self.core.create_piece("又新增一首")
+        QTest.qWait(1)
+        self.assertEqual(self.offered(), ["打開資料夾"])
+        self.click(self.window._toast, "打開資料夾")
+        self.assertEqual((self.opener.opened, len(self.loans())), ([self.target], 1))
+
+    def test_for_oneself_there_is_nothing_to_undo(self):
+        self.open_it()
+        self.export_all()
+        self.assertEqual(self.offered(), ["打開資料夾"])
+
+    def half_way(self, happening):
+        """寫到第三份時出了事：記下了寫好的，說的那句復原得回來"""
+        files = Meanwhile()
+        self.open_it(files)
+        files.happenings["copy_3"] = happening
+        self.export_all("甲團")
+        self.assertEqual((len(self.loans()), self.offered()), (1, ["復原"]), self.said())
+        self.click(self.window._toast, "復原")
+        self.assertEqual(self.loans(), [])
+
+    def test_half_written(self):
+        self.half_way(OSError(errno.ENOSPC, "full"))
+
+    def test_stopped(self):
+        self.half_way(lambda _temporary: self.page._writing.cancel())
+
+    def test_recorded_again(self):
+        """沒有記成的有兩團：一次記好、說是哪兩團，復原也是一次"""
+        files = FailingWrites()
+        self.open_it(files)
+        files.block(os.path.join(self.catalog, "catalog.json"))
+        for name in ("甲團", "乙團"):
+            self.export_from("高音笙")
+            self.lend_to(name)
+            self.accept().click()
+            self.finish()
+        files.unblock()
+        self.click(self.window._notices, "再記一次")
+        self.assertEqual((self.said(), self.offered()), ("記下了借給甲團、乙團", ["復原"]))
+        self.assertEqual([each[2] for each in self.loans()], ["甲團", "乙團"])
+        self.click(self.window._toast, "復原")
+        self.assertEqual(self.loans(), [])
 
 
 class ConcertCase(LendingCase):

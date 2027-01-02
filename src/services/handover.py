@@ -11,7 +11,7 @@ core/loans.py 的 record_given。
     handover.owed or handover.give()                # 沒記成的再記一次
 """
 import threading
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from core.catalog_constants import SHEET_LOANS
 from core.loans import Given, GivenLoan
@@ -30,6 +30,7 @@ class Handover:
         self._lock = threading.Lock()  # 寫檔的在背景，再試一次的在畫面那一條
         self._loans: Dict[str, Dict[str, GivenLoan]] = {}  # 借給誰 → 版本 → 記下的那一筆
         self._owed: Dict[str, List[Given]] = {}            # 借給誰 → 給出去了、還沒記下的
+        self._recorded_at: Optional[int] = None            # 剛記下時譜庫改到第幾次；那一次沒有多記什麼時為 None
         self.error: Optional[Exception] = None             # 最近一次沒記成的原因：CatalogReadOnly 或 OSError
 
     @property
@@ -54,17 +55,24 @@ class Handover:
             都記下了；沒記成的還留著，原因在 error
         """
         with self._lock:
-            borrower, self.error = borrower.strip(), None
+            borrower, self.error, self._recorded_at = borrower.strip(), None, None
             if borrower and given:
                 theirs = self._given_to_others(borrower)
                 self._owed.setdefault(borrower, []).extend((*(each for each in before if each.part_id not in theirs), *given))
             try:
                 for each in tuple(self._owed):
-                    self._loans[each] = self._core.record_given(each, self._owed[each], self._loans.get(each, {}))
+                    before = self._loans.get(each, {})
+                    self._loans[each] = self._core.record_given(each, self._owed[each], before)
+                    if _written(self._loans[each]) != _written(before):
+                        self._recorded_at = self._core.turns
                     del self._owed[each]
             except (CatalogReadOnly, OSError) as error:
                 self.error = error
         return self.error is None
+
+    def is_last_of(self, core: CatalogCore) -> bool:
+        """最近一次 give 記下的，是這個譜庫最近改的一件：現在復原的就是它"""
+        return self._core is core and self._recorded_at == core.turns
 
     def forget(self) -> None:
         """沒記成的不記了"""
@@ -77,3 +85,8 @@ class Handover:
         loans = (loan for name, found in self._loans.items() if name != borrower for loan in found.values() if loan.loan_id in records)
         owed = (each for name, found in self._owed.items() if name != borrower for each in found)
         return {each.part_id for each in (*owed, *(each for loan in loans for each in loan.given))}
+
+
+def _written(loans: Mapping[str, GivenLoan]) -> Dict[str, Tuple[str, str]]:
+    """記在譜庫裡的：版本 → 哪一筆、給了什麼"""
+    return {edition_id: (loan.loan_id, loan.items) for edition_id, loan in loans.items()}
