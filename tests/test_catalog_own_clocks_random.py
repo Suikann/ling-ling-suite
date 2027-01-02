@@ -28,6 +28,7 @@ from core.catalog_conflicts import Conflict
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_PIECES
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_models import is_true
+from core.catalog_rows import Rows
 from core.catalog_view import PieceView
 from core.movement_folders import live_folders
 from core.piece_edits import BadInfo
@@ -64,13 +65,15 @@ WAYS: Mapping[str, Tuple[int, Mapping[str, float]]] = {
     }),
     "moving": (3, {
         **_ALONG, "move": 6, "put": 3, "undo": 4, "redo": 2, "take_back": 1.5, "drop": 1, "swap": 1, "remove_voice": 1, "remove_piece": 1,
-        "whole_or_movement": 1, "set_title": 0.5,
+        "whole_or_movement": 1, "set_title": 0.5, "close_right_after": 3,
     }),
     "moving_on_drive": (3, {
         **_ALONG, "move": 5, "put": 3, "undo": 4, "redo": 2, "take_back": 1.5, "drop": 1, "swap": 1, "remove_voice": 1, "remove_piece": 0.7,
-        "whole_or_movement": 1, "set_title": 0.5, "replace_on_drive": 2,
+        "whole_or_movement": 1, "set_title": 0.5, "replace_on_drive": 2, "close_right_after": 2,
     }),
 }
+# 做完馬上關掉的是什麼；關著的時候別台做什麼
+_JUST_DONE, _MEANWHILE = ("move", "move", "put", "swap", "take_back", "undo"), ("put", "put", "drop", "undo", "swap", "move", "remove_voice", "sync")
 
 
 class Round(OwnClocksCase):
@@ -93,6 +96,8 @@ class Round(OwnClocksCase):
         self.chance, self.log = random.Random(f"{how}{seed}"), []
         self.put_contents: Dict[str, str] = {}  # 放過、沒有復原掉的內容 → 哪一份
         self.by_people: Dict[str, str] = {}     # 人直接在 Drive 換上去的內容 → 哪一份
+        self.belongs: Dict[str, Set[str]] = {}  # 人在泠靈裡放在哪幾首過的每一份內容
+        self.from_drive: Set[str] = set()       # 人直接在 Drive 換上去過的內容：檔跟著譜走，在哪一首說不準
         self.stirred: Set[str] = set()          # 人換過內容的 Drive 檔
         self.been_thrown: Set[str] = set()      # 進過 Drive 垃圾桶的檔
         self.number = 0
@@ -113,11 +118,7 @@ class Round(OwnClocksCase):
             name, action = self.chance.choice(names), self.chance.choices([*weights], [*weights.values()])[0]
             if step in skipped:
                 continue
-            try:
-                told = getattr(self, action)(self.cores[name])
-            except (NotThere, ScoreNotHere, BadInfo) as error:
-                told = type(error).__name__
-            self.log.append(f"{name} {action} {told or ''}")
+            self.log.append(self.try_to(self.cores[name], action))
             self.been_thrown.update(each.id for each in self.google.drive.everything() if each.trashed)
         self.chance = random.Random(f"{how}{seed}.end")
         self.settle()
@@ -290,7 +291,9 @@ class Round(OwnClocksCase):
         if number == 0 and isinstance(item.source, Conflict):  # 人看過了，說不要
             for row in item.source.theirs.get(SHEET_PARTS, {}).values():
                 self.by_people.pop(row["md5"], None)
+        before = self.kept(core).rows
         core.choose(item, number)
+        self.note_places(before, self.kept(core).rows)
         return f"選 {item.key[:2]} 第 {number} 個"
 
     # --- 背景工作 ---
@@ -327,6 +330,42 @@ class Round(OwnClocksCase):
         """關掉再開"""
         self.cores[self.name_of(core)] = self.reopened(core)
 
+    def close_right_after(self, core: CatalogCore) -> str:
+        """做一件，到 Drive 了、試算表還沒寫就關掉；別台做了好幾件、過了很久才再打開"""
+        name = self.name_of(core)
+        told = [self.try_to(core, self.chance.choice(_JUST_DONE))]
+        self.finish(core)
+        core.stop()
+        others = [each for each in self.cores.values() if each is not core]
+        for _time in range(self.chance.randint(1, 5)):
+            other = self.chance.choice(others)
+            told.append(self.try_to(other, self.chance.choice(_MEANWHILE)))
+            self.finish(other)
+            self.later(other, self.chance.choice((1, 60)))
+        self.cores[name] = self.reopened(core)
+        return "；".join(told)
+
+    def try_to(self, core: CatalogCore, action: str) -> str:
+        """做一件，做不了的寫下為什麼；人在那一台做的，記下每一份放在哪一首"""
+        name, before = self.name_of(core), self.kept(core).rows
+        try:
+            told = getattr(self, action)(core) or ""
+        except (NotThere, ScoreNotHere, BadInfo) as error:
+            told = type(error).__name__
+        if action not in _ALONG and action not in ("close_right_after", "replace_on_drive", "lose_sheet"):
+            self.note_places(before, self.kept(core).rows)
+        return f"{name} {action} {told}"
+
+    def note_places(self, before: Rows, after: Rows) -> None:
+        """人放上、拿掉、移走、選了的每一份，在哪一首放過"""
+        for part_id in {*before[SHEET_PARTS], *after[SHEET_PARTS]}:
+            old, now = (rows[SHEET_PARTS].get(part_id) for rows in (before, after))
+            if (old or {}).get("md5") == (now or {}).get("md5"):
+                continue
+            for rows, part in ((before, old), (after, now)):
+                if part and part["md5"]:
+                    self.belongs.setdefault(part["md5"], set()).add(rows[SHEET_EDITIONS][part["edition_id"]]["piece_id"])
+
     # --- 人在 Drive 上做的 ---
 
     def replace_on_drive(self, _core: CatalogCore) -> str:
@@ -344,6 +383,7 @@ class Round(OwnClocksCase):
         self.by_people.pop(file.md5, None)  # 人自己換掉的
         now = self.google.drive.file(file.id).md5
         self.by_people[now] = f"人{self.number}"
+        self.from_drive.add(now)
         self.stirred.add(file.id)
         return f"{file.name} 換成 {now[:6]}"
 
@@ -377,6 +417,12 @@ class Round(OwnClocksCase):
             self.assertEqual([spot for spot, count in spots.items() if count > 1], [], f"{name} 同一處有兩列總譜")
             files = Counter(row["drive_file_id"] for row in self.kept(core).rows[SHEET_PARTS].values() if row["drive_file_id"])
             self.assertEqual([file_id for file_id, count in files.items() if count > 1], [], f"{name} 有兩列登記同一個檔")
+        rows = self.kept(next(iter(self.cores.values()))).rows
+        for part_id, row in rows[SHEET_PARTS].items():
+            if row["md5"] in self.from_drive:
+                continue
+            piece_id = rows[SHEET_EDITIONS][row["edition_id"]]["piece_id"]
+            self.assertIn(piece_id, self.belongs.get(row["md5"], (piece_id,)), f"{part_id[:4]} {row['md5'][:6]} 是別首的譜")
         self.check_drive()
         self.check_nothing_is_lost()
         requests = self.google.requests
