@@ -21,7 +21,7 @@ from core.catalog_constants import (
     FILLED_COLUMNS, REGISTER, SHEET_COMPOSERS, SHEET_DURATIONS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_MOVEMENTS,
     SHEET_PARTS, SHEET_PIECES, STAMPS,
 )
-from core.catalog_item_credits import one_by_item, with_newcomers
+from core.catalog_item_credits import one_by_item, with_newcomers, without_alike
 from core.catalog_merge import Merged, merged, ordering
 from core.catalog_owners import owner_of
 from core.catalog_rows import Row, Rows
@@ -261,7 +261,7 @@ def settled(before: Rows, now: Rows, both: Merged, out: Outgoing, base: Rows, re
         for conflict in (*both.conflicts, *(each.seen_in(there) for each in again.conflicts))
     }
     asked = one_by_item(tuple(conflicts.values()), again.rows, there)
-    return Merged(again.rows, {**next_base, **kept}, asked, (*both.followed, *again.followed))
+    return without_alike(Merged(again.rows, {**next_base, **kept}, asked, (*both.followed, *again.followed)))
 
 
 def unsent_places(

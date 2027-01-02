@@ -1313,9 +1313,12 @@ class Round(GoogleCoreTestCase):
             self.jobs.advance(60)
 
     def check_items_are_asked_once(self) -> None:
-        """曲目單的一項，指揮、獨奏各最多問一次：拆開又併回去的、選過又復原的也是"""
+        """曲目單的一項，指揮、獨奏各最多問一次：拆開又併回去的、選過又復原的也是。兩邊每個樂章都一樣的沒有什麼可以選，不問"""
         for computer in self.computers:
             asked = [each for each in computer.conflicts if each.is_shared]
+            for each in asked:
+                sides = sides_of_item(each, computer.rows).values()
+                self.assertTrue(any(mine != theirs for mine, theirs in sides), f"{computer.name}問的兩邊一樣 {each.keys} {each.row_ids}")
             for item in items_in(computer.rows, {row["concert_id"] for row in computer.rows[SHEET_PERFORMANCES].values()}):
                 for key in ITEM_COLUMNS:
                     here = [each for each in asked if each.keys == (key,) and not set(item).isdisjoint(each.row_ids)]

@@ -1501,6 +1501,29 @@ class TestTheCreditsOfOneItem(ElsewhereTestCase):
         self.here.choose(self.here.elsewhere.to_choose[0], 1)
         self.assertEqual(self.credits(self.here), [(2, "學生指揮", "學生指揮"), (1, "助理指揮", "助理指揮")])
 
+    def test_both_sides_read_the_same_once_an_encore_joins_in(self):
+        """這台拿掉了「春」，那台不知道：又加演一次「春」（客席指揮），把原本那一項的指揮清空。在 Google 上加演的接進那一項，空著的都跟著
+        是客席指揮，這台剛好也改成他：沒有什麼可以選，不問，加演的也不會變成空白"""
+        rows = self.program(self.spring, self.summer, self.autumn, conductor="顧老師")
+        self.here.remove_from_program([rows[0]])
+        self.jobs.advance(60)
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=9999)
+        encore, = self.there.add_to_program(self.concert, [Pick(self.suite, self.spring, conductor="客席指揮")])
+        self.there.set_credits(rows[0], conductor="")
+        self.here.set_credits(rows[1], conductor="客席指揮")
+        self.google.stop_failing()
+        self.look(self.there)
+        self.look()
+        self.assertEqual((self.asked(), self.credits(self.here)), ([], [(3, "客席指揮", "客席指揮")]))
+        self.sync()
+        item, = self.there.elsewhere.to_choose  # 原本的「春」一邊拿掉、一邊改過，留著它
+        self.there.choose(item, 0)
+        self.sync()
+        for core in (self.here, self.there):
+            self.assertEqual(self.asked(core), [])
+            self.assertEqual(self.kept(core).rows[SHEET_PERFORMANCES][encore]["conductor"], "客席指揮")
+            self.assert_same_as_google(core)
+
     def test_typing_the_same_as_there_settles_it(self):
         rows = self.program(self.spring, self.summer)
         self.here.add_to_program(self.concert, [(self.suite, self.autumn)])

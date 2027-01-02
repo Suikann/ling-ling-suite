@@ -10,6 +10,8 @@
 
 緊接著的一項原本就是別人指揮的、兩邊都沒有動過時不算，就算哪一邊剛好改成同一位、看起來連成一項。
 
+併好之後兩邊每個樂章都是同一位的（一邊清掉了，又跟著接進來的那一項）沒有什麼可以選，不問（without_alike）。
+
 只有一邊換了指揮（清掉也是），另一邊同時在那一項加了樂章的，沒有改到同一格，不問：加的跟著改過的那一邊（with_newcomers）。
 
 使用範例：
@@ -47,7 +49,22 @@ def asked_by_item(both: Merged, base: Rows, local: Rows, remote: Rows) -> Merged
         conflicts += (Conflict(SHEET_PERFORMANCES, (row_id,), (key,)).seen_in(remote) for row_id in added)
     if len(conflicts) != len(both.conflicts):
         both = replace(both, rows=rows, base=seen, conflicts=tuple(conflicts))
-    return replace(both, conflicts=one_by_item(both.conflicts, both.rows, remote))
+    return without_alike(replace(both, conflicts=one_by_item(both.conflicts, both.rows, remote)))
+
+
+def without_alike(both: Merged) -> Merged:
+    """要人選的一項裡，空著的都跟著那一項別的樂章之後，兩邊每個樂章是同一位的不問：沒有什麼可以選。每一列都寫好，不留下空著等人選的
+
+    Args:
+        both: 合好的，同一項的已經併成一處
+    """
+    rows, seen = both.rows, both.base
+    alike = [each for each in both.conflicts if _is_asked(each) and all(mine == theirs for mine, theirs in sides_of_item(each, rows).values())]
+    for conflict in alike:
+        (key,), there = conflict.keys, conflict.theirs.get(SHEET_PERFORMANCES, {})
+        seen = {**seen, SHEET_PERFORMANCES: _with_cells(seen[SHEET_PERFORMANCES], key, {row_id: row[key] for row_id, row in there.items()})}
+        rows = as_chosen(conflict, False, rows, seen)
+    return replace(both, rows=rows, base=seen, conflicts=tuple(each for each in both.conflicts if each not in alike)) if alike else both
 
 
 def with_newcomers(both: Merged, base: Rows, local: Rows, remote: Rows) -> Merged:
