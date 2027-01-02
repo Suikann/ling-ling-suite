@@ -439,6 +439,21 @@ class TestWhatChanged(PublishDeskCase):
         self.publish(self.concert_id)
         self.assertEqual([name for name, _count, _scores in self.there("望春風")[0]], ["總譜", "梆笛", "Pipa", "二胡"])
 
+    def test_a_voice_deleted_and_added_again_by_the_same_name_is_the_same_one(self):
+        md5 = self.voice(self.chunfeng, "二胡").md5
+        part = next(row for row in self.huaxia.tables["piece_parts"] if row["name"] == "二胡")
+        self.core.remove_voice(self.voice(self.chunfeng, "二胡").part_id)
+        self.core.add_voice(self.chunfeng, "", "二胡")
+        self.set_count(self.chunfeng, "二胡", "9")
+        row = self.looked().rows[0]
+        self.assertEqual((dict(row.difference.changes), row.questions), ({Change.TAKEN: ("二胡",), Change.COUNT: ("二胡",)}, ()))
+        self.core.put_score(self.chunfeng, "", self.voice(self.chunfeng, "二胡").part_id, self.core.score_path(md5))
+        self.assertEqual(self.changes(), {Change.COUNT: ("二胡",)})
+        self.publish(self.concert_id)
+        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "9", 1)]])
+        self.assertIn(part["id"], {row["id"] for row in self.huaxia.tables["piece_parts"]})
+        self.assertTrue(self.looked().rows[0].difference.is_same)
+
     def test_a_voice_deleted_from_the_library_is_not_needed_any_more(self):
         self.core.remove_voice(self.voice(self.chunfeng, "二胡").part_id)
         self.assertEqual(self.changes(), {Change.UNUSED: ("二胡",)})

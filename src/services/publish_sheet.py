@@ -166,6 +166,7 @@ class SheetMaker:
             return row
         if piece.is_archived:
             return replace(row, problem=Problem.ARCHIVED)
+        last = last.matched(contents.voices, book.full) if last is not None else None
         plan = plan_piece(contents, "", piece, self._core.huaxia_parts(performance_id), last, {}, full=book.full)
         if plan.divided:
             return replace(row, problem=Problem.DIVIDED, names=plan.divided)

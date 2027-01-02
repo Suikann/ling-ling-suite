@@ -195,7 +195,7 @@ def plan_piece(
         full: 聲部名稱存進譜庫的寫法（InstrumentBook.full）：之前以別種語言、別的寫法發上去的，認得出是同一個聲部
     """
     tops = [part for part in there.parts if part.parent_id is None]
-    voices = _grouped(contents.voices)
+    last, voices = last.matched(contents.voices, full) if last is not None else None, _grouped(contents.voices)
     divisi = _match(voices, tops, there, known, full)
     updates, asked, kept = _updates(voices, tops, known, last, choices)
     creates = [
@@ -225,7 +225,8 @@ def plan_piece(
         ),
         {**known, **parts}, {member.part_id: each.voice for each in voices if each.create for member in each.members}, kept,
         tuple(asked), tuple(question for question, is_new in asked.items() if is_new),
-        *_revised(contents, there, last), tuple(each.voice for each in divisi if any(member.md5 for member in each.members)), tuple(adds), there.exists,
+        *_revised(contents, there, last),
+        tuple(each.voice for each in divisi if any(member.md5 for member in each.members)), tuple(adds), there.exists,
     )
 
 

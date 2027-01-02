@@ -15,10 +15,11 @@ import json
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from core.constants import HuaXiaEnsemble
 from core.models import Headcount
+from core.voice_names import same_voice
 
 # 一份譜的內容只記前幾碼：夠分出是不是同一份，又不會被當成還用得到的譜檔（core/catalog_state.py 的 mentioned_scores）
 _MARK_LENGTH = 16
@@ -168,6 +169,22 @@ class LastPublished:
         scores = {each.movement_id: mark_of(each.md5) for each in contents.scores if each.md5}
         return cls(at, voices, scores, {part_id: count for part_id, count in kept.items() if part_id not in voices}, contents.about)
 
+    def matched(self, voices: Sequence[OutgoingVoice], written: Callable[[str], str] = str) -> "LastPublished":
+        """同樣的內容，刪掉之後又加了同名的聲部換成現在的編號：還是同一個聲部
+
+        Args:
+            voices: 現在要發的聲部
+            written: 那時的聲部名稱 → 現在怎麼寫
+        """
+        ids = {voice.part_id for voice in voices}
+        free, moved = {part_id: written(each.name) for part_id, each in self.voices.items() if part_id not in ids}, {}
+        for voice in voices if free else ():
+            old = next((part_id for part_id, name in free.items() if same_voice(name, voice.name)), None)
+            if old is not None and voice.part_id not in self.voices:
+                moved[old] = voice.part_id
+                del free[old]
+        return self.moved(moved) if moved else self
+
     def to_cell(self) -> str:
         """寫進演出紀錄的 published 欄；後面空白的不寫，一格放得下幾百個聲部"""
         voices = {
@@ -243,6 +260,7 @@ def difference(now: PieceContents, last: Optional[LastPublished], written: Calla
     """
     if last is None:
         return Difference(True)
+    last = last.matched(now.voices, written)
     found: Dict[Change, List[str]] = {}
 
     def note(change: Change, name: str) -> None:
