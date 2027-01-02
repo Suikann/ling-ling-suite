@@ -1023,6 +1023,33 @@ class TestInterrupted(PublishDeskCase):
         self.assertEqual(self.states(self.concert_id)[0], PublishState.CHANGED)
         self.assertEqual(self.there("望春風")[0][2], ("二胡", "6-8", 1))
 
+    def test_what_cannot_be_seen_any_more_stops_before_anything_is_begun(self):
+        """發過的那一首看不到譜了，是因為不是幹部了：不當成要整首重發，連「開始發譜」都不寫"""
+        first = self.rows(self.concert_id)[0]
+        self.publish(self.concert_id, first)
+        logged = len(self.log())
+        self.core.set_stage_headcount(first, self.voice(self.chunfeng, "二胡").part_id, Headcount(10))
+        self.desk.start(self.concert_id, [first])
+        self.jobs.step()
+        self.huaxia.remove_roles(self.officer.name)
+        self.jobs.finish()
+        self.assertEqual(self.desk.take_ended().trouble.halt, Halt.NOT_OFFICER)
+        self.assertEqual((len(self.log()), dict(self.core.publishing.started)), (logged, {}))
+
+    def test_what_a_member_sees_is_not_compared_with_what_was_sent(self):
+        """不是幹部了還打開演出頁：看不到的譜不能說成華夏上不見了"""
+        self.publish(self.concert_id)
+        self.huaxia.remove_roles(self.officer.name)
+        self.huaxia.add_roles(self.officer.name, "member")
+        self.reopen()
+        self.desk.account.look()
+        self.desk.look_if_new(self.concert_id)
+        self.jobs.finish()
+        self.assertIsNotNone(self.desk.assigned(self.rows(self.concert_id)[:1]))  # 讀到了
+        sheet = self.desk.sheet(self.concert_id)
+        self.assertEqual([dict(row.difference.changes) for row in sheet.rows], [{}, {}, {}])
+        self.assertFalse(sheet.is_known)
+
     def test_a_cut_while_uploading_is_not_taken_for_sent(self):
         """傳到一半斷線，連華夏上有沒有都看不到：還不能拿掉，看得到了才知道沒發成"""
         first = self.rows(self.concert_id)[0]
