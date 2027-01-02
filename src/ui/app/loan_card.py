@@ -158,7 +158,8 @@ class LoanCard(Card):
         self._add.watch(self._seen)
         for field in (self._who, self._what):
             field.setMinimumWidth(0)
-            field.returnPressed.connect(self._add.click)
+        self._who.returnPressed.connect(self._enter)
+        self._what.returnPressed.connect(self._add.click)
         for field in (self._date, self._who, self._what):
             field.textEdited.connect(self._typed)
         self._entry = QWidget()
@@ -277,6 +278,14 @@ class LoanCard(Card):
     def _typed(self, _words: str):
         """又打字了：看過說的那句了"""
         self._is_misread = False
+
+    def _enter(self):
+        """在「借給哪一團」按了 Enter：正從建議清單挑一個的，只填進去，還要填給了什麼、改日期；不是的就是「記一筆」"""
+        popup = self._who.completer().popup()
+        is_picking = popup.isVisible() and popup.selectionModel().hasSelection()
+        popup.hide()
+        if not is_picking:
+            self._add.click()
 
     def _record(self):
         """按了「記一筆」，或在欄位裡按 Enter"""

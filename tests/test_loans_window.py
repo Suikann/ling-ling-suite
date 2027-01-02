@@ -258,6 +258,38 @@ class TestLoans(LoanWindowCase):
         self.assertEqual([popup.model().index(row, 0).data() for row in range(popup.model().rowCount())], ["某某高中國樂社"])
         popup.hide()
 
+    def press_in(self, popup, *keys):
+        """清單開著時按鍵：系統交給開著的那個清單，再由它轉給欄位"""
+        for key in keys:
+            QTest.keyClick(popup if popup.isVisible() else self.field("借給哪一團"), key)
+            QTest.qWait(1)
+
+    def test_enter_picks_the_name_and_does_not_record_yet(self):
+        """清單開著時按 Enter 只是挑名字：還要填給了什麼、改日期；再按一次才是記一筆"""
+        edition = self.editions(self.breeze)[0]
+        self.core.lend(self.breeze, edition, "某某高中國樂社", "2025-09-03")
+        before, who = self.loans(), self.field("借給哪一團")
+        popup = who.completer().popup()
+        who.setFocus()
+        self.type_words(who, "某某")
+        self.press_in(popup, Qt.Key_Down, Qt.Key_Return)
+        self.assertEqual((self.loans(), who.text(), popup.isVisible()), (before, "某某高中國樂社", False))
+        self.type_words(self.field("給了什麼"), "18 份")
+        who.setFocus()
+        self.press_in(popup, Qt.Key_Return)
+        self.assertEqual(self.loans()[-1], ("2026-12-28", "某某高中國樂社", "18 份"))
+
+    def test_enter_with_nothing_picked_records_what_was_typed(self):
+        """清單開著、沒有挑：記打的那個名字，清單跟著收起來"""
+        self.core.lend(self.breeze, self.editions(self.breeze)[0], "某某高中國樂社", "2025-09-03")
+        who = self.field("借給哪一團")
+        popup = who.completer().popup()
+        who.setFocus()
+        self.type_words(who, "某某")
+        self.assertTrue(popup.isVisible())
+        self.press_in(popup, Qt.Key_Return)
+        self.assertEqual((self.loans()[-1][1], who.text(), popup.isVisible()), ("某某", "", False))
+
     def test_an_edition_closed_elsewhere_at_the_last_moment(self):
         self.type_words(self.field("借給哪一團"), "甲團")
         add = self.button(self.card, "記一筆")
