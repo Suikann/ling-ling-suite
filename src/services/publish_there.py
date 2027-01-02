@@ -88,7 +88,7 @@ def read_pieces(auth: HuaXiaAuthService, piece_ids: List[str]) -> Dict[str, Piec
 
 
 def is_placed(folder: Optional[HuaXiaFolder], name: str, piece_ids: Sequence[str]) -> bool:
-    """資料夾已經叫這個名稱、裡面照這個先後"""
+    """資料夾已經叫這個名稱、這幾首在裡面照這個先後；另外放進去的排在哪裡都可以"""
     return folder is not None and folder.name == name and not _misplaced(folder, piece_ids)
 
 
@@ -132,7 +132,25 @@ def attach_event(auth: HuaXiaAuthService, piece_ids: Sequence[str], event_id: st
 
 
 def _misplaced(folder: HuaXiaFolder, piece_ids: Sequence[str]) -> Dict[str, int]:
-    """不在資料夾裡，或位置不對的：曲目編號 → 該排第幾"""
-    return {
-        piece_id: number for number, piece_id in enumerate(piece_ids, start=1) if piece_id and folder.items.get(piece_id) != number
-    }
+    """不在資料夾裡，或先後不對的：曲目編號 → 該排第幾；先後已經對的不動
+
+    原本佔著的那幾個位置照新的先後重新分，不在裡面的接在前一首後面。人另外放進去的排在哪裡不變，也不跟它們同號；中間還沒發的
+    先留一個號碼。
+    """
+    mine = [piece_id for piece_id in piece_ids if piece_id in folder.items]
+    slots = dict(zip(mine, sorted(folder.items[piece_id] for piece_id in mine)))
+    others = {number for piece_id, number in folder.items.items() if piece_id not in slots}
+    found, last, unsent = {}, None, 0
+    for piece_id in piece_ids:
+        if not piece_id:
+            unsent += 1
+            continue
+        number = slots.get(piece_id)
+        if number is None or last is not None and number <= last:
+            number = (last or 0) + unsent + 1
+            while number in others:
+                number += 1
+        if folder.items.get(piece_id) != number:
+            found[piece_id] = number
+        last, unsent = number, 0
+    return found

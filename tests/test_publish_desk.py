@@ -566,6 +566,31 @@ class TestWhatOthersDid(PublishDeskCase):
         self.publish(self.concert_id, self.first)
         self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "茉莉花"])
 
+    def test_where_others_put_their_pieces_in_the_folder_is_kept(self):
+        """幹部把另外放的排在中間，網頁寫成 1、2、3：泠靈的先後沒有變就不動，要動也不跟別人的同號"""
+        folder = self.huaxia.tables["piece_folders"][0]["id"]
+        other = self.huaxia.add_piece("幹部另外放的")
+        self.huaxia.put_in_folder(folder, other, sort=2)
+        moli = self.core.huaxia_piece(self.rows(self.concert_id)[1])
+        next(row for row in self.huaxia.tables["piece_folder_items"] if row["piece_id"] == moli).update(sort=3)
+        self.look()
+        self.assertTrue(self.desk.sheet(self.concert_id).is_placed)
+        self.publish(self.concert_id, self.first)
+        self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "幹部另外放的", "茉莉花"])
+        tiger = self.import_into(self.core, self.folder("將軍令", "01-將軍令-琵琶.pdf"))
+        added, = self.core.add_to_program(self.concert_id, [Pick(tiger)])
+        self.core.move_in_program([added], self.first)
+        self.look()
+        self.publish(self.concert_id)
+        self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "幹部另外放的", "將軍令", "茉莉花"])
+        self.core.move_in_program([self.first], self.rows(self.concert_id)[2])
+        self.desk.start(self.concert_id, [])
+        self.jobs.finish()
+        self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["將軍令", "幹部另外放的", "茉莉花", "望春風"])
+        sorts = [row["sort"] for row in self.huaxia.tables["piece_folder_items"]]
+        self.assertEqual(len(sorts), len(set(sorts)))
+        self.assertTrue(self.desk.sheet(self.concert_id).is_placed)
+
     def test_a_voice_made_a_divisi_on_huaxia_is_left_alone_or_stopped(self):
         self.core.drop_score(self.voice(self.chunfeng, "二胡").part_id)
         self.publish(self.concert_id)
