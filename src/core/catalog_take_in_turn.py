@@ -254,7 +254,7 @@ class Turn:
                     )
                     continue
                 # 兩邊改成同一個值、只是寫法不同的（5 與 5:00）不必問
-                clash = change is CellChange.BOTH and not _means(row.cells[column.key], reader, value)
+                clash = change is CellChange.BOTH and not _means(row.in_catalog(column.key), reader, value)
                 found.append(EditedCell(row, shown, column, value, clash))
         return found
 
@@ -435,7 +435,7 @@ class Turn:
             """頁上每個不同的值一個選擇，譜庫也改過時加上譜庫的"""
             order = list(self.rows_of(content))
             rows = sorted(((self.now(content, row), cell) for row, cell in typed), key=lambda pair: order.index(pair[0].id))
-            catalog = rows[0][0].cells[column.key]
+            catalog = rows[0][0].in_catalog(column.key)
             both = kind is UndecidedKind.BOTH_CHANGED
             original = (last.cells.get(column.key) if last else None) if both else catalog
             differing: Dict[str, Tuple[PageRow, LinkedText]] = {}
@@ -467,7 +467,7 @@ class Turn:
             if both:
                 choices.append(Choice(
                     phrase("decide.use.catalog", value=_quoted(catalog)),
-                    tuple(Typed(row.id, column.key, catalog) for row, _ in rows),
+                    tuple(Typed(row.id, column.key, row.cells[column.key]) for row, _ in rows),
                 ))
             spot = self.spot(rows[0][0], rows[0][0].id, column, content)
             return UndecidedChange(

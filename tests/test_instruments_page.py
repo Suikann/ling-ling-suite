@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from core.catalog_constants import (
     CLUB_SETTING_VOICE_LANGUAGE, SHEET_CLUB_SETTINGS, SHEET_EDITIONS, SHEET_INSTRUMENTS, SHEET_INSTRUMENTS_PAGE, SHEET_PARTS,
-    SHEET_PARTS_PAGE, SHEET_SECTIONS,
+    SHEET_PARTS_PAGE, SHEET_PIECES, SHEET_SECTIONS,
 )
 from core.catalog_import import PieceImport, VoiceImport
 from core.constants import LOCALE_EN, LOCALE_ZH_TW, OrchestraType
@@ -267,6 +267,56 @@ class TestTwoComputers(PageTestCase):
                 for each, name in ((ERHU, "二胡"), (gaohu, "高胡")):
                     self.core.set_instrument(each, InstrumentField.NAME, name)
                 self.both_look()
+
+    def test_typing_over_a_name_the_page_cannot_show_is_asked_about(self):
+        """兩種都叫胡琴時，後面那一種在頁上寫原本的名稱：在頁上改掉它的人沒有看過胡琴，不能無聲換掉"""
+        gaohu = BOOK.instrument_of("高胡")
+        for left in ("南胡", "胡琴"):
+            with self.subTest(left=left):
+                self.setUp()
+                self.other.add_voice(self.piece, "", "高胡")
+                self.both_look()
+                self.core.set_instrument(ERHU, InstrumentField.NAME, "胡琴")
+                self.core.set_instrument(gaohu, InstrumentField.NAME, "大胡琴")
+                self.other.set_instrument(gaohu, InstrumentField.NAME, "胡琴")
+                self.other.send_now()
+                self.jobs.advance(60)
+                self.assertEqual([row["name_zh"] for row in self.kept_on_google(SHEET_INSTRUMENTS).values()], ["胡琴", "胡琴"])
+                self.type("二胡", "樂器", "南胡")
+                self.both_look()
+                self.assertEqual(self.core.view.book.entry(ERHU).name, "胡琴")
+                item = next(each for each in self.core.elsewhere.to_choose if each.title == "二胡")
+                self.assertEqual([written(option.value) for option in item.options], ["南胡", "胡琴"])
+                self.core.choose(item, [written(option.value) for option in item.options].index(left))
+                self.both_look()
+                for item in self.core.elsewhere.to_choose:  # 高胡還是叫大胡琴
+                    self.core.choose(item, 0)
+                self.both_look()
+                for core in (self.core, self.other):
+                    self.assertEqual(core.elsewhere.to_choose, ())
+                    self.assertEqual([core.view.book.entry(each).name for each in (ERHU, gaohu)], [left, "大胡琴"])
+                self.assertIn(left, self.page())
+
+    def test_the_name_and_other_ways_of_writing_it_come_together(self):
+        """改了全名，原本的名稱自己接在頁上「譜上也會寫成」後面，不是有人改了那一格：同時在頁上打的照收，不必選"""
+        for before, after in ((None, "南胡"), ("南胡", "二胡")):
+            with self.subTest(after=after):
+                self.setUp()
+                if before:
+                    self.core.set_instrument(ERHU, InstrumentField.NAME, before)
+                    self.both_look()
+                number, header = self.number(before or "二胡"), self.sheets.rows(SHEET_PIECES)[0]
+                self.sheets.delete_tab(SHEET_PIECES)
+                self.sheets.create_tab(SHEET_PIECES, [header])
+                self.look()
+                self.core.set_instrument(ERHU, InstrumentField.NAME, after)
+                self.sheets.set_cell(SHEET_INSTRUMENTS_PAGE, self.sheets.cell_of(SHEET_INSTRUMENTS_PAGE, "譜上也會寫成", number), "奚琴")
+                self.core.choose(self.core.elsewhere.to_choose[0], 0)  # 放回去的那一次不看頁，下一次才收
+                self.look()
+                self.both_look()
+                self.assertEqual([core.elsewhere.to_choose for core in (self.core, self.other)], [(), ()])
+                entry = self.other.view.book.entry(ERHU)
+                self.assertEqual((entry.name, entry.aliases[0]), (after, "奚琴"))
 
     def test_a_voice_added_elsewhere_stays_when_the_name_comes_back(self):
         self.core.set_instrument(ERHU, InstrumentField.NAME, "南胡")

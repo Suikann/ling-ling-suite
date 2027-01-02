@@ -59,6 +59,8 @@ def compare_cell(column: PageColumn, page: LinkedText, last: Optional[LinkedText
     連結欄指到同一個 Drive 檔案或資料夾就算相同：人貼上同一個網址，或換成智慧型方塊，都不是改動。另一種欄位語言的寫法
     （PageRow.translated）也算相同：人改了、還沒收進時換了欄位語言，不是兩邊都改。
 
+    譜庫裡寫的頁上看不到時（PageRow.unshown），人改的是頁上的那個，沒有看過譜庫的，算兩邊都改。
+
     Args:
         column: 哪一欄
         page: 頁上的內容
@@ -72,7 +74,7 @@ def compare_cell(column: PageColumn, page: LinkedText, last: Optional[LinkedText
         return CellChange.NONE
     if shown == written:
         return CellChange.CATALOG
-    return CellChange.PAGE if written == wanted else CellChange.BOTH
+    return CellChange.PAGE if written == cell_identity(column, row.in_catalog(column.key)) else CellChange.BOTH
 
 
 def _means_row(column: PageColumn, cell: LinkedText, row: PageRow) -> bool:

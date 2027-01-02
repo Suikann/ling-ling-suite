@@ -55,6 +55,7 @@ from core.models import format_duration
 from core.score_order import section_names
 from core.sections import section_in
 from core.stage_headcounts import StageVoice, chosen_headcounts, headcounts_text, stage_voices
+from core.voice_names import words_key
 
 # 編號欄的鍵：每一頁都有，藏在主要那一欄後面
 ID_COLUMN = "id"
@@ -144,12 +145,18 @@ class PageRow:
         piece_id: 這一列屬於哪首曲目
         cells: 欄的鍵 → 內容；編號欄以外每一欄都有
         translated: 欄的鍵 → 同一個內容在另一種欄位語言的寫法；只列寫法跟著語言變、人改得了的欄。頁上或上次寫的是它時不算
-            不同：改了欄位語言，不等於改了內容
+            不同：改了欄位語言，不等於改了內容。樂器的「譜上也會寫成」有沒有連同聲部存的名稱一起寫也是
+        unshown: 欄的鍵 → 譜庫裡真的寫的；頁上只能寫成別的時才有（兩種樂器叫同一個名稱，後面那一種寫聲部存的名稱）
     """
     id: str
     piece_id: str
     cells: Dict[str, LinkedText] = field(default_factory=dict)
     translated: Dict[str, LinkedText] = field(default_factory=dict)
+    unshown: Dict[str, LinkedText] = field(default_factory=dict)
+
+    def in_catalog(self, key: str) -> LinkedText:
+        """譜庫裡這一欄真的寫的"""
+        return self.unshown.get(key, self.cells[key])
 
 
 class CatalogContent:
@@ -434,8 +441,15 @@ def _instruments_rows(content: CatalogContent) -> List[PageRow]:
             "name": entry.name, "english": entry.english, "aliases": "、".join(entry.aliases),
             **{key: section_in(entry.section(orchestra), locale) for key, orchestra in SECTION_KEYS.items()},
         }.items()}
+
+    def without_or_with_stored(entry: InstrumentEntry) -> LinkedText:
+        """「譜上也會寫成」另一種寫法：改了全名，聲部存的名稱自己接在後面，改回來又拿掉，都不是有人改了這一欄"""
+        typed = [way for way in entry.aliases if words_key(way) != words_key(entry.stored)]
+        return LinkedText("、".join(typed if len(typed) < len(entry.aliases) else (*typed, entry.stored)))
     return [
-        PageRow(entry.id, "", cells(entry, content.locale), {key: cells(entry, content.other_locale)[key] for key in SECTION_KEYS})
+        PageRow(entry.id, "", cells(entry, content.locale), {
+            **{key: cells(entry, content.other_locale)[key] for key in SECTION_KEYS}, "aliases": without_or_with_stored(entry),
+        }, {"name": LinkedText(entry.unshown)} if entry.unshown else {})
         for entry in content.book.listed(part.instrument_name for place in content.voices.all_places() for part in place.voices)
     ]
 

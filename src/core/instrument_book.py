@@ -63,6 +63,7 @@ class InstrumentEntry:
         sections: 樂團 → 聲部組（中文名稱）；未設定的是空字串
         known: 是內建的哪一種（中文全名）；不是內建的為空字串
         is_written: 樂器對照上已經有這一列
+        unshown: 樂器對照上寫的全名，已經是另一種的，所以 name 是 stored；平常是空字串
     """
     id: str
     name: str
@@ -72,6 +73,7 @@ class InstrumentEntry:
     sections: Tuple[str, str] = ("", "")
     known: str = ""
     is_written: bool = False
+    unshown: str = ""
 
     def section(self, orchestra: OrchestraType) -> str:
         """在這種樂團的聲部組；未設定的是空字串"""
@@ -369,7 +371,7 @@ class InstrumentBook:
                 self._know(entry, ways(entry), is_plain=True)
         for entry in entries:
             is_own = self._by_key.get(words_key(entry.name)) == entry.id
-            self._entries[entry.id] = entry if is_own else replace(entry, name=entry.stored)
+            self._entries[entry.id] = entry if is_own else replace(entry, name=entry.stored, unshown=entry.name)
             self._know(self._entries[entry.id], ())
 
     def _know(self, entry: InstrumentEntry, ways: Iterable[str], is_plain: bool = False) -> None:
