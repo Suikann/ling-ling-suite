@@ -189,6 +189,27 @@ def as_on_drive(rows: Rows, seen: Mapping[str, SeenContent]) -> Rows:
     return {**rows, SHEET_PARTS: parts}
 
 
+def seen_since(seen: Mapping[str, SeenContent], rows: Rows, strange: Collection[str]) -> Dict[str, SeenContent]:
+    """拿來跟現在的試算表比的（as_on_drive）：看過之後試算表又寫了別的內容的，寫的是對的，那時看到的不算
+
+    剛問過 Drive、裡面是這台電腦沒看過的內容的例外：試算表不管寫什麼，檔裡都是它。記著的試算表內容可能是舊的（這台電腦自己後來寫過、
+    寫了沒收到回應），以它來比的話，人剛換上去的會當成沒有，跟著丟掉。
+
+    Args:
+        seen: 看過的每一份
+        rows: 試算表上現在的列
+        strange: 剛問過、裡面是這台電腦沒看過的內容的分譜
+    """
+    parts, found = rows[SHEET_PARTS], {}
+    for part_id, content in seen.items():
+        written = parts[part_id]["md5"] if part_id in parts else content.sheet
+        if written == content.sheet:
+            found[part_id] = content
+        elif part_id in strange and parts[part_id]["drive_file_id"].strip() == content.file_id:
+            found[part_id] = content._replace(sheet=written)
+    return found
+
+
 def with_contents(rows: Rows, contents: Mapping[str, str]) -> Rows:
     """分譜的內容指紋換成 Drive 上那份檔現在的；不在 contents 裡的照舊
 

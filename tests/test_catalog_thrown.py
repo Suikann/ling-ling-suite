@@ -28,6 +28,7 @@ from core.movement_folders import live_folders
 from core.score_edits import OnHuaXia
 from core.voice_edits import NotThere
 from core.piece_info import InfoField
+from services.catalog_sending import QUIET_SECONDS
 from services.score_actions import Fetched, ScoreNotHere
 from tests.catalog_core_case import CoreTestCase, GoogleCoreTestCase, add_places
 from tests.synthetic_pdfs import numbered_pdf
@@ -864,6 +865,39 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
                     if use_theirs:
                         now = next(each for each in self.core.view.piece(self.piece.id).voices if each.part_id == voice.part_id)
                         self.assertEqual((self.file_of(voice.part_id), now.md5), (file_id, self.google.drive.file(file_id).md5))
+
+    def put_on_drive(self, file_id: str, name: str) -> str:
+        """人直接在 Drive 把一個檔換成另一份譜，回傳新的內容（MD5）"""
+        with open(self.new_score(name), "rb") as f:
+            self.google.drive.set_content(file_id, f.read())
+        return self.google.drive.file(file_id).md5
+
+    def test_one_put_on_drive_after_this_computer_replaced_it_is_asked_about_too(self):
+        """打開時整份讀過，之後這台換了譜、寫好了，人才在 Drive 換：不管過多久才刪都先問，不照讀的時候試算表寫的來比"""
+        for action, wait in itertools.product(("drop_score", "remove_voice", "remove_piece"), (None, 0, 300, 900)):
+            with self.subTest(action=action, wait=wait):
+                self.doCleanups()
+                self.setUp()
+                self.core.stop()
+                self.core = self.started("甲")
+                voice = self.piece.voices[0]
+                file_id = self.file_of(voice.part_id)
+                self.replace_score(self.core, voice.part_id, self.new_score("mine"))
+                if wait is None:  # 寫進試算表了，回應沒收到：這台還不知道寫進去了就刪
+                    self.sheets.fail_write(1, CatalogErrorKind.OFFLINE, applied=True)
+                self.jobs.advance(60 if wait is not None else QUIET_SECONDS)
+                theirs = self.put_on_drive(file_id, "theirs")
+                self.jobs.advance(wait or 0)
+                getattr(self.core, action)(self.piece.id if action == "remove_piece" else voice.part_id)
+                self.jobs.advance(60)
+                self.assertFalse(self.google.drive.is_trashed(file_id))
+                asked, = self.core.elsewhere.to_choose
+                self.core.choose(asked, 1)
+                self.jobs.advance(60)
+                now = next(each for each in self.core.view.piece(self.piece.id).voices if each.part_id == voice.part_id)
+                self.assertEqual((now.md5, self.file_of(voice.part_id)), (theirs, file_id))
+                self.assertEqual((self.core.status.kind, self.core.status.unsent), (StatusKind.COMPLETE, 0))
+                self.assert_trash_is_right()
 
     def test_after_thirty_days_it_is_gone(self):
         self.core.remove_voice(self.piece.voices[0].part_id)

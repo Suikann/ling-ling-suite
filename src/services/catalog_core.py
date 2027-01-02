@@ -66,7 +66,8 @@ from core.catalog_renames import (
     with_unsure_places, without_moved_home,
 )
 from core.catalog_scores import (
-    REPLACED, SeenContent, WantedScore, as_on_drive, same_scores, seen_contents, wanted_scores, with_contents,
+    REPLACED, SeenContent, WantedScore, as_on_drive, same_scores, seen_contents, seen_since, wanted_scores,
+    with_contents,
 )
 from core.catalog_rows import Row, Rows
 from core.catalog_shared_scores import renumbered, shared_scores
@@ -294,6 +295,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         self._taken_in: Deque[Tuple[int, Rows, Rows]] = deque(maxlen=_TAKEN_IN_KEPT)  # 每次收進來的：第幾份 view，之前與之後
         self._fresh_files: Set[str] = set()  # 這台電腦剛傳好、試算表還不知道的 Drive 檔：別台動不到，不必再看
         self._seen_files: Set[str] = set()   # 這一次送之前問過 Drive 的檔，連同不必問的
+        self._strange: Set[str] = set()      # 其中要拿掉登記、裡面卻是這台電腦沒看過的內容的分譜
         self._given: Dict[str, str] = {}  # 打開之後這台電腦在 Drive 上取過的檔名（core/catalog_renames.py 的 with_known_names）
         self._page_counts: Dict[str, int] = {}  # 看過的譜有幾頁
         self._sizes: Dict[str, int] = {}        # 看過的譜多大
@@ -1441,11 +1443,16 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
                 self._seen_files = {*sure, *wanted}
                 self._put_back(put, files)
                 on_sheet = {part_id: seen.sheet for part_id, seen in self._on_drive.items()}  # 人選過的，base 已經不是試算表上寫的
-                self._on_drive = {**self._on_drive, **without_ours({
+                looked = {
                     part_id: SeenContent(
                         part["drive_file_id"], on_sheet.get(part_id, part["md5"]), files[part["drive_file_id"]].md5,
                     ) for part_id, part in leaving.items() if part["drive_file_id"] in files
-                }, self._state, self._base_rows, frozenset())}  # 剛剛才問的，不必管讀的時候換到哪裡
+                }
+                told = without_ours(looked, self._state, self._base_rows, frozenset())  # 剛剛才問的，不必管讀的時候換到哪裡
+                self._on_drive = {**self._on_drive, **told}
+                self._strange = {
+                    part_id for part_id, seen in told.items() if seen == looked[part_id] and seen.drive != leaving[part_id]["md5"]
+                }
 
     def _put_back(self, put: Mapping[str, str], files: Mapping[str, DriveFile]) -> None:
         """別台把這台電腦換上去的又換回試算表上那一份了，或要放回去的那一列比 Drive 上的舊：照 Drive 上的，換掉的那份記進「換掉的」；
@@ -1488,12 +1495,8 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             if not turn.is_current:
                 rows = self._state.rows
                 return _Delivery(Reconciled(Merged(rows, remote), rows, remote, remote), Outgoing(), tabs)
-            # 讀過之後才寫上去的內容指紋是對的，不必再換成那時 Drive 上的
             view, parts = self._view, remote[SHEET_PARTS]
-            self._see_drive({
-                part_id: seen for part_id, seen in self._on_drive.items()
-                if part_id not in parts or parts[part_id]["md5"] == seen.sheet
-            })
+            self._see_drive(seen_since(self._on_drive, remote, self._strange))
             self._differing = {part_id: seen for part_id, seen in self._differing.items() if part_id in parts}
             remote = as_on_drive(remote, self._on_drive)
             found = self._reconciled(self._base, remote, Tabs(self._state.tabs, tabs, _listed(tables)))
