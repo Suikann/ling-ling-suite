@@ -92,7 +92,8 @@ class PublishDeskCase(CoreTestCase):
         rows, picked = self.desk.sheet(concert_id).rows, {}
         for question in (question for row in rows for question in row.questions):
             picked.update(question.chosen((choices or {}).get(question.part_ids[0], question.uses_ours)))
-        self.desk.start(concert_id, performance_ids or [row.performance_id for row in rows if row.is_due], event_id, picked)
+        lost = {row.performance_id: row.lost for row in rows}
+        self.desk.start(concert_id, performance_ids or [row.performance_id for row in rows if row.is_due], event_id, picked, lost)
         self.jobs.finish()
 
     def states(self, concert_id: str) -> list:
@@ -613,23 +614,64 @@ class TestWhatOthersDid(PublishDeskCase):
         self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "茉莉花"])
 
     def test_scores_and_voices_deleted_on_huaxia_are_named_and_put_back(self):
-        score = next(row for row in self.huaxia.tables["scores"] if row["part_id"] == self.parts["二胡"])
-        self.huaxia.tables["scores"].remove(score)
-        del self.huaxia.objects[score["file_path"]]
+        """可能是幹部刻意拿掉的：寫出來、不先勾，人勾了才補"""
+        self.take_off("二胡")
         self.huaxia.remove_part(self.parts["梆笛"])
         row = self.look()
-        self.assertEqual((dict(row.difference.changes), row.is_due), ({Change.LOST: ("梆笛", "二胡")}, True))
-        self.publish(self.concert_id)
+        self.assertEqual((dict(row.difference.changes), row.is_due), ({Change.LOST: ("梆笛", "二胡")}, False))
+        self.publish(self.concert_id, self.first)
         self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "6-8", 1)]])
         self.assertTrue(self.look().difference.is_same)
+
+    def take_off(self, name: str) -> None:
+        """幹部在網頁上刪掉泠靈的一份譜"""
+        score = next(row for row in self.huaxia.tables["scores"] if row["part_id"] == self.parts[name])
+        self.huaxia.tables["scores"].remove(score)
+        del self.huaxia.objects[score["file_path"]]
+
+    def test_what_is_gone_goes_back_along_with_other_changes_when_it_was_on_the_page(self):
+        self.take_off("二胡")
+        self.core.set_stage_headcount(self.first, self.voice(self.chunfeng, "梆笛").part_id, Headcount(3))
+        row = self.look()
+        self.assertEqual((list(row.difference.changes), row.is_due), ([Change.LOST, Change.COUNT], True))  # 不見了的寫在最前面
+        self.publish(self.concert_id)
+        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "3", 1), ("二胡", "6-8", 1)]])
+
+    def test_what_others_took_off_after_looking_stays_off(self):
+        """按「發」之後才看到不見了的：人沒有看過，不補回去，之後發譜頁寫出來"""
+        self.core.set_stage_headcount(self.first, self.voice(self.chunfeng, "梆笛").part_id, Headcount(3))
+        self.look()
+        self.take_off("二胡")
+        self.publish(self.concert_id)
+        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "3", 1), ("二胡", "6-8", 0)]])
+        row = self.look()
+        self.assertEqual((dict(row.difference.changes), row.is_due), ({Change.LOST: ("二胡",)}, False))
+        self.core.set_stage_headcount(self.first, self.voice(self.chunfeng, "梆笛").part_id, Headcount(4))
+        self.look()
+        self.huaxia.remove_part(self.parts["二胡"])  # 看過的是少了譜，按下去之後整個聲部都拿掉了；要補的是同一份
+        self.publish(self.concert_id)
+        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "4", 1), ("二胡", "6-8", 1)]])
+
+    def test_going_on_puts_back_only_what_was_on_the_page(self):
+        self.take_off("二胡")
+        self.core.set_stage_headcount(self.first, self.voice(self.chunfeng, "二胡").part_id, Headcount(9))
+        self.look()
+        self.huaxia.drop_requests("POST", "/rest/v1/rpc/lingling_publish")
+        self.publish(self.concert_id)
+        self.huaxia.remove_part(self.parts["梆笛"])
+        self.reopen()
+        self.desk.go_on(self.concert_id)
+        self.jobs.finish()
+        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("二胡", "9", 1)]])
+        self.assertEqual(self.look().difference.changes, {Change.LOST: ("梆笛",)})
 
     def test_a_registered_score_whose_file_is_gone_is_named_and_sent_again(self):
         scores = [dict(row) for row in self.huaxia.tables["scores"]]
         path = next(row["file_path"] for row in scores if row["piece_id"] == self.piece and row["part_id"] is None)
         del self.huaxia.objects[path]
         row = self.look()
-        self.assertEqual((dict(row.difference.changes), row.is_due), ({Change.LOST: ("",)}, True))
-        self.publish(self.concert_id)
+        self.assertEqual((dict(row.difference.changes), row.is_due), ({Change.LOST: ("",)}, False))
+        self.publish(self.concert_id, self.first)
         self.assertIn(path, self.huaxia.objects)
         self.assertEqual(self.huaxia.tables["scores"], scores)  # 登記的還是原本那一筆
         self.assertTrue(self.look().difference.is_same)

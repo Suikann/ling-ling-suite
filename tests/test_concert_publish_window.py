@@ -270,7 +270,11 @@ class TestSending(PublishWindowCase):
         words = " ".join(next(row for row in self.rows(window) if row[0] == "望春風"))
         self.assertIn("華夏上不見了：二胡 I", words)
         self.assertIn("有人在華夏改過曲名，沒動", words)
-        self.assertEqual(self.ticked(window), ["望春風"])
+        self.assertEqual(self.ticked(window), [])  # 可能是刻意拿掉的，要補由人勾
+        self.click_words(window, t("distribute.list"), "望春風")
+        self.click(window, "發 1 首")
+        self.settle()
+        self.assertIn("二胡 I", [row["name"] for row in self.huaxia.tables["piece_parts"]])
 
     def test_how_many_are_assigned_is_shown_once_signed_in(self):
         window = self.open_page()

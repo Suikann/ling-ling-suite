@@ -13,7 +13,7 @@
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
-from typing import TYPE_CHECKING, Deque, Dict, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import TYPE_CHECKING, Collection, Deque, Dict, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.constants import HUAXIA_PART_FIELDS
@@ -29,7 +29,7 @@ from services.huaxia_account import HuaXiaAccount
 from services.huaxia_client import HuaXiaError, HuaXiaErrorKind, HuaXiaEvent, lingling_storage_folder
 from services.huaxia_trouble import Halted, check, trouble_of
 from services.jobs import Jobs
-from services.publish_plan import PiecePlan, PieceThere, ScoreFile, plan_piece
+from services.publish_plan import PiecePlan, PieceThere, ScoreFile, lost_there, plan_piece
 from services.publish_runner import GroupFailure, PublishEvent, PublishRunner, PublishSnapshot
 from services.publish_sheet import last_published, piece_of
 from services.publish_there import read_pieces
@@ -59,6 +59,7 @@ class Job:
         rest_why: 它們上次為什麼停下來
         event_id: 掛在哪個公演行程；不掛時為空字串
         choices: 人數不同時人選的（plan_piece 的 choices）
+        lost: 人在發譜頁上看過、華夏上不見了要補的（Unfinished 的 lost）
         event: 那個公演行程；已經不在時為 None
         operator: 登入的 Discord 帳號名稱
         retried: 重讀之後再發過一次的
@@ -75,6 +76,7 @@ class Job:
     rest_why: str = ""
     event_id: str = ""
     choices: Mapping[str, CountChoice] = field(default_factory=dict)
+    lost: Mapping[str, Tuple[str, ...]] = field(default_factory=dict)
     event: Optional[HuaXiaEvent] = None
     operator: str = ""
     retried: Set[str] = field(default_factory=set)
@@ -131,10 +133,7 @@ class PieceSender:
         except OSError as error:
             job.failures[performance_id] = str(error)
             return False
-        plan = plan_piece(
-            contents, piece_id, there, self.core.huaxia_parts(performance_id), last_published(self.core, performance_id), files,
-            [job.event] if job.event else [], job.choices, self.core.view.book.full,
-        )
+        plan = self._plan(job, contents, piece_id, there, files)
         if plan.divided:
             job.failures[performance_id] = phrase("distribute.why.divided")
             return False
@@ -147,6 +146,22 @@ class PieceSender:
             self.core.note_published(performance_id, piece_id, published, parts_cell(plan.parts), contents.edition_id)
             return True
         return self._switch(job, performance_id, plan, published)
+
+    def _plan(self, job: Job, contents: PieceContents, piece_id: str, there: PieceThere, files: Mapping[str, ScoreFile]) -> PiecePlan:
+        """要改什麼；華夏上不見了、人在發譜頁上沒有看過的先不補，可能是幹部剛剛拿掉的"""
+        performance_id, full = contents.performance_id, self.core.view.book.full
+        last = last_published(self.core, performance_id) if there.exists else None
+        last = last.matched(contents.voices, full) if last is not None else None
+
+        def made(leaving: Collection[str] = ()) -> PiecePlan:
+            """照這樣補的話要改什麼"""
+            return plan_piece(
+                contents, piece_id, there, self.core.huaxia_parts(performance_id), last, files, [job.event] if job.event else [],
+                job.choices, full, leaving,
+            )
+        plan = made()
+        unseen = lost_there(contents, there, last, plan).keys() - set(job.lost.get(performance_id, ())) if last is not None else set()
+        return made(unseen) if unseen else plan
 
     def _revise(self, job: Job, performance_id: str, plan: PiecePlan) -> bool:
         """改曲名、作曲家與時長；比別的先改，沒有記成發好了才會再試。剛被別人改過的留著別人的。回傳值與例外同 send"""

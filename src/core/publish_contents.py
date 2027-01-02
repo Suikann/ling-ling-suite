@@ -216,14 +216,14 @@ class LastPublished:
 
 class Change(Enum):
     """跟上次發的差在哪裡；值是寫的先後"""
-    ABOUT = 0      # 改了曲名、作曲家或時長；名稱是 About 的哪幾欄，不是聲部
-    REPLACED = 1   # 換了譜
-    ADDED = 2      # 上次缺譜，現在有了
-    TAKEN = 3      # 上次有譜，現在沒有
-    COUNT = 4      # 改了人數
-    MORE = 5       # 上次沒有這個聲部
-    UNUSED = 6     # 這場不用了，或從樂器表刪掉了
-    LOST = 7       # 上次發的還一樣，華夏上卻沒有了（services/publish_plan.py 的 lost_there）
+    LOST = 0       # 上次發的還一樣，華夏上卻沒有了（services/publish_plan.py 的 lost_there）；可能是幹部刻意拿掉的
+    ABOUT = 1      # 改了曲名、作曲家或時長；名稱是 About 的哪幾欄，不是聲部
+    REPLACED = 2   # 換了譜
+    ADDED = 3      # 上次缺譜，現在有了
+    TAKEN = 4      # 上次有譜，現在沒有
+    COUNT = 5      # 改了人數
+    MORE = 6       # 上次沒有這個聲部
+    UNUSED = 7     # 這場不用了，或從樂器表刪掉了
 
 
 @dataclass(frozen=True)
@@ -241,6 +241,11 @@ class Difference:
     def is_same(self) -> bool:
         """跟上次發的一樣"""
         return not self.is_first and not self.changes
+
+    @property
+    def is_ours(self) -> bool:
+        """泠靈這邊有要發的；只是華夏上不見了的不算，補不補由人決定"""
+        return self.is_first or any(change is not Change.LOST for change in self.changes)
 
 
 class PublishState(Enum):

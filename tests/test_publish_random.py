@@ -21,7 +21,7 @@ import random
 import sys
 import unittest
 from collections import Counter
-from typing import Callable, Dict, List, Mapping, Sequence, Set
+from typing import Callable, Dict, List, Mapping, Sequence, Set, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -183,6 +183,11 @@ def answers(rows: Sequence[SheetRow], uses_ours: Callable[[], bool]) -> Dict[str
     for question in (question for row in rows for question in row.questions):
         chosen.update(question.chosen(uses_ours()))
     return chosen
+
+
+def lost_on(rows: Sequence[SheetRow]) -> Dict[str, Tuple[str, ...]]:
+    """發譜頁上寫著華夏上不見了的，人都看過"""
+    return {row.performance_id: row.lost for row in rows if row.lost}
 
 
 class Checks:
@@ -385,7 +390,7 @@ class Alone(Checks, PublishDeskCase):
     def start(self, concert_id: str, chosen: List[str], event_id: str, choices: Mapping[str, CountChoice]) -> None:
         """開始發；沒取名、磁碟滿了的不發"""
         try:
-            self.desk.start(concert_id, chosen, event_id, choices)
+            self.desk.start(concert_id, chosen, event_id, choices, lost_on(self.desk.sheet(concert_id).rows))
         except Unnamed:
             self.assertEqual(self.desk.name_of(concert_id), "")
         except OSError:
@@ -513,7 +518,7 @@ class Alone(Checks, PublishDeskCase):
         free = [row for row in self.desk.sheet(concert_id).rows if row.problem is None]
         event_id, choices = self.chance.choice(self.events), answers(free, lambda: True)
         self.others.answer(self.core, free, choices)
-        self.desk.start(concert_id, [row.performance_id for row in free], event_id, choices)
+        self.desk.start(concert_id, [row.performance_id for row in free], event_id, choices, lost_on(free))
         self.jobs.finish()
         ended = self.desk.take_ended()
         self.assertEqual((ended.trouble, ended.failures, ended.is_placed), (None, (), True))
@@ -654,7 +659,7 @@ class Together(Checks, GoogleCoreTestCase):
         chosen = [row.performance_id for row in free if row.is_due or self.chance.random() < 0.3]
         choices = answers(free, lambda: self.chance.random() < 0.7)
         self.others.answer(computer.core, free, choices)
-        computer.desk.start(concert_id, chosen, self.chance.choice(("", *self.events)), choices)
+        computer.desk.start(concert_id, chosen, self.chance.choice(("", *self.events)), choices, lost_on(free))
 
     def act_work(self, computer: Computer) -> None:
         """背後做一兩件"""
@@ -738,7 +743,7 @@ class Together(Checks, GoogleCoreTestCase):
         free = [row for row in desk.sheet(concert_id).rows if row.problem is None]
         event_id, choices = self.chance.choice(self.events), answers(free, lambda: True)
         self.others.answer(computer.core, free, choices)
-        desk.start(concert_id, [row.performance_id for row in free], event_id, choices)
+        desk.start(concert_id, [row.performance_id for row in free], event_id, choices, lost_on(free))
         computer.jobs.finish()
         ended = desk.take_ended()
         self.assertEqual((ended.trouble, ended.failures, ended.is_placed), (None, (), True))

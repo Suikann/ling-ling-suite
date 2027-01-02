@@ -35,11 +35,12 @@ _NEEDS_HUAXIA = (Halt.NO_FUNCTION, Halt.WRONG_VERSION, Halt.ARCHIVED)
 
 
 class Asked(NamedTuple):
-    """人要發的：哪一場、哪幾首、掛在哪個公演行程、人數怎麼選（PublishDesk.start 的參數）"""
+    """人要發的：哪一場、哪幾首、掛在哪個公演行程、人數怎麼選、看過哪幾份不見了（PublishDesk.start 的參數）"""
     concert_id: str
     performance_ids: Tuple[str, ...]
     event_id: str
     choices: Dict[str, CountChoice]
+    lost: Dict[str, Tuple[str, ...]]
 
 
 class PublishPane(QWidget):
@@ -114,7 +115,10 @@ class PublishPane(QWidget):
         choices: Dict[str, CountChoice] = {}
         for question in (question for each in ticked for question in each.questions):
             choices.update(question.chosen(self._uses_ours(question)))  # 沒有動的也是人看過的
-        return Asked(self._concert_id, tuple(each.performance_id for each in ticked), self._event_id, choices)
+        return Asked(
+            self._concert_id, tuple(each.performance_id for each in ticked), self._event_id, choices,
+            {each.performance_id: each.lost for each in ticked if each.lost},
+        )
 
     @property
     def facts(self) -> Tuple:

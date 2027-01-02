@@ -306,7 +306,10 @@ class PublishDesk:
 
     # --- 發 ---
 
-    def start(self, concert_id: str, performance_ids: Sequence[str], event_id: str = "", choices: Mapping[str, CountChoice] = {}) -> None:
+    def start(
+        self, concert_id: str, performance_ids: Sequence[str], event_id: str = "", choices: Mapping[str, CountChoice] = {},
+        lost: Mapping[str, Tuple[str, ...]] = {},
+    ) -> None:
         """在背後開始發；正在發別的時不做
 
         發的是現在這一刻的內容，發譜頁上擋下的不發。要發的先記在這台電腦，關掉再開也接得下去；上次沒發完、這次沒有要發的照樣記著。
@@ -316,6 +319,7 @@ class PublishDesk:
             performance_ids: 發哪幾首（演出紀錄的編號）；空的是只把資料夾與公演行程跟上
             event_id: 掛在哪個公演行程；不掛時為空字串
             choices: 人數跟華夏上的不同時人選的（CountQuestion.chosen）；沒有在裡面的不動，發完了說是哪幾個
+            lost: 人在發譜頁上看過、華夏上不見了的（SheetRow.lost）：演出紀錄的編號 → 哪幾份；沒有在裡面的不補
 
         Raises:
             Unnamed: 演出還沒有名稱
@@ -343,6 +347,7 @@ class PublishDesk:
             concert_id, concert.entry.name, new_id(), contents, deque(chosen), blocked,
             tuple(row_id for row_id in before.left if row_id not in contents) if before else (), before.why if before else "",
             event_id, {**(before.choices if before else {}), **choices},
+            {**{row_id: each for row_id, each in (before.lost if before else {}).items() if row_id not in contents}, **lost},
         )
         self._note_left(job, contents, "")
         with self._lock:
@@ -367,7 +372,7 @@ class PublishDesk:
         """接著發剩下的，都發好了就只把資料夾與公演行程跟上；行程與人數照上次選的。例外同 start"""
         unfinished = next((each for each in self.unfinished if each.concert_id == concert_id), None)
         if unfinished is not None:
-            self.start(concert_id, unfinished.left, unfinished.event_id, unfinished.choices)
+            self.start(concert_id, unfinished.left, unfinished.event_id, unfinished.choices, unfinished.lost)
 
     def give_up(self, concert_id: str) -> None:
         """剩下的不接著發了，不再提示；發好的還在。寫不進這台電腦也沒關係，下次再提示一次"""
@@ -500,7 +505,7 @@ class PublishDesk:
         """記下還剩哪幾首：這次的 left，連同上次剩的；why 是為什麼停下來。例外同 start"""
         row_ids = (*left, *job.rest)
         self._core.note_unfinished(job.concert_id, Unfinished(
-            job.concert_id, row_ids, len(row_ids), job.event_id, dict(job.choices), why,
+            job.concert_id, row_ids, len(row_ids), job.event_id, dict(job.choices), why, dict(job.lost),
         ))
 
     def _kept(self, job: Job) -> Tuple[KeptCount, ...]:

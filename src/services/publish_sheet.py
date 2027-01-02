@@ -56,6 +56,7 @@ class SheetRow:
         place: 太大的那一份在譜庫的哪裡
         questions: 人數跟華夏上的不同、要選的
         about_there: 曲名、作曲家與時長裡別人在華夏上改過、不動的（About 的哪幾欄）
+        lost: 華夏上不見了的是哪幾份（lost_there 的登記位置）；名稱在 difference
     """
     performance_id: str
     title: str
@@ -67,11 +68,12 @@ class SheetRow:
     place: Optional[ScorePlace] = None
     questions: Tuple[CountQuestion, ...] = ()
     about_there: Tuple[str, ...] = ()
+    lost: Tuple[str, ...] = ()
 
     @property
     def is_due(self) -> bool:
-        """先勾的：發得了，而且沒發過或有更動"""
-        return self.problem is None and not self.difference.is_same
+        """先勾的：發得了，而且沒發過或泠靈這邊有更動"""
+        return self.problem is None and self.difference.is_ours
 
 
 @dataclass(frozen=True)
@@ -170,9 +172,12 @@ class SheetMaker:
         plan = plan_piece(contents, "", piece, self._core.huaxia_parts(performance_id), last, {}, full=book.full)
         if plan.divided:
             return replace(row, problem=Problem.DIVIDED, names=plan.divided)
-        lost = lost_there(contents, piece, last, plan) if last is not None else ()
-        changes = replace(row.difference, changes={**row.difference.changes, Change.LOST: lost}) if lost else row.difference
-        return replace(row, difference=changes, questions=plan.questions, about_there=plan.about_there)
+        lost = lost_there(contents, piece, last, plan) if last is not None else {}
+        changes = {Change.LOST: tuple(dict.fromkeys(lost.values())), **row.difference.changes} if lost else row.difference.changes
+        return replace(
+            row, difference=replace(row.difference, changes=changes), questions=plan.questions, about_there=plan.about_there,
+            lost=tuple(lost),
+        )
 
     def _place(self, performance_id: str, part_id: str) -> ScorePlace:
         """一份譜在譜庫的哪裡；總譜的 part_id 是空字串"""
