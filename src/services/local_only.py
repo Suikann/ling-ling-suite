@@ -11,7 +11,7 @@
 """
 import os
 from functools import cached_property
-from typing import Any, Dict, Mapping, NamedTuple, Optional
+from typing import Any, Dict, Mapping, NamedTuple, Optional, Tuple
 
 from core.catalog_arrivals import Source
 from core.catalog_state import CatalogState
@@ -20,6 +20,8 @@ from services.local_catalog import LocalCatalog, Peeked
 
 # 記著要併進哪一個譜庫的檔，與裡面的鍵
 _HOME, _SPREADSHEET, _ROOT, _BROUGHT = "home.json", "spreadsheet", "root", "brought"
+# 人說也放進去的其他譜庫（譜庫目錄的 ID → 同 _BROUGHT）
+_ALSO = "also"
 
 
 class Home(NamedTuple):
@@ -61,20 +63,23 @@ class LocalOnly:
     @property
     def home(self) -> Optional[Home]:
         """記著要併進哪一個譜庫；還沒併過，或記的讀不懂時為 None"""
-        try:
-            found = self._note
-            return Home(str(found[_SPREADSHEET]), str(found[_ROOT]))
-        except (OSError, ValueError, KeyError, TypeError):
-            return None
+        note = self._note
+        return Home(note[_SPREADSHEET], note[_ROOT]) if note else None
 
     @property
-    def brought(self) -> Dict[str, str]:
-        """那個譜庫上次跟 Google 一樣的時候，每一件放到哪裡了（CatalogState.brought）：它在這台電腦上的內容壞了，還知道放過哪些"""
-        try:
-            found = self._note.get(_BROUGHT, {})
-            return {str(unit): str(into) for unit, into in found.items()}
-        except (OSError, ValueError, AttributeError):
-            return {}
+    def homes(self) -> Tuple[str, ...]:
+        """放進過的每一個譜庫（譜庫目錄的 ID），連同人說也放進去的；全部拿回去了的也在裡面"""
+        note = self._note
+        return (note[_SPREADSHEET], *note[_ALSO]) if note else ()
+
+    def is_shared_with(self, spreadsheet_id: str) -> bool:
+        """已經放在別的譜庫了，人說也放進這一個"""
+        return spreadsheet_id in self._note.get(_ALSO, {})
+
+    def brought_to(self, spreadsheet_id: str) -> Dict[str, str]:
+        """一個譜庫上次跟 Google 一樣的時候，每一件放到哪裡了（CatalogState.brought）：它在這台電腦上的內容壞了，還知道放過哪些"""
+        note = self._note
+        return note[_BROUGHT] if note and note[_SPREADSHEET] == spreadsheet_id else note.get(_ALSO, {}).get(spreadsheet_id, {})
 
     def claim(self, home: Home) -> None:
         """記下要併進哪一個；放之前先記，做到一半關掉、又換了譜庫，才知道剩下的是誰的
@@ -82,27 +87,50 @@ class LocalOnly:
         Raises:
             OSError: 寫不進去
         """
-        if self.home != home:
-            self._write(home, {})
+        if home.spreadsheet_id not in self.homes:
+            self._write(home, {}, self._note.get(_ALSO, {}))
 
-    def note_brought(self, home: Home, brought: Mapping[str, str]) -> None:
-        """那個譜庫跟 Google 一樣了：記下每一件放到哪裡了；要併進的不是它時不記
+    def share(self, spreadsheet_id: str) -> None:
+        """已經放在別的譜庫了，人說也放進這一個
 
         Raises:
             OSError: 寫不進去
         """
-        if self.home == home and self.brought != brought:
-            self._write(home, brought)
+        if spreadsheet_id not in self.homes:
+            note = self._note
+            self._write(self.home, note[_BROUGHT], {**note[_ALSO], spreadsheet_id: {}})
+
+    def note_brought(self, spreadsheet_id: str, brought: Mapping[str, str]) -> None:
+        """那個譜庫跟 Google 一樣了：記下每一件放到哪裡了；沒有要放進它的不記
+
+        Raises:
+            OSError: 寫不進去
+        """
+        note = self._note
+        if spreadsheet_id not in self.homes or self.brought_to(spreadsheet_id) == brought:
+            return
+        if note[_SPREADSHEET] == spreadsheet_id:
+            self._write(self.home, brought, note[_ALSO])
+        else:
+            self._write(self.home, note[_BROUGHT], {**note[_ALSO], spreadsheet_id: brought})
 
     @property
     def _note(self) -> Dict[str, Any]:
-        """記著的"""
-        return self._files.read_json(os.path.join(self._folder, _HOME))
+        """記著的；沒有、讀不懂時是空的"""
+        try:
+            found = self._files.read_json(os.path.join(self._folder, _HOME))
+            return {
+                _SPREADSHEET: str(found[_SPREADSHEET]), _ROOT: str(found[_ROOT]), _BROUGHT: dict(found.get(_BROUGHT, {})),
+                _ALSO: {str(each): dict(brought) for each, brought in found.get(_ALSO, {}).items()},
+            }
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {}
 
-    def _write(self, home: Home, brought: Mapping[str, str]) -> None:
+    def _write(self, home: Home, brought: Mapping[str, str], also: Mapping[str, Mapping[str, str]]) -> None:
         """整份寫下"""
         self._files.write_json_atomic(os.path.join(self._folder, _HOME), {
             _SPREADSHEET: home.spreadsheet_id, _ROOT: home.root_folder_id, _BROUGHT: dict(brought),
+            _ALSO: {each: dict(placed) for each, placed in also.items()},
         })
 
     # --- 譜檔 ---

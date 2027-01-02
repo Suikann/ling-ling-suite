@@ -63,6 +63,7 @@ class Round(ArrivalsTestCase):
         "lose_requests": 2, "wait": 4, "edit": 2, "edit_there": 2, "write_there": 1.5, "add_there": 1,
         "remove_there": 0.5, "remove": 0.5, "send_there": 2, "touch": 1, "touch_there": 1, "undo_after_there": 3, "remove_concert": 0.3,
         "hide_a_score": 0.7, "choose": 1.5, "damage": 0.5, "lock_the_source": 0.5,
+        "here_too": 0.15,
     }
 
     def go(self, seed: int, steps: int = STEPS) -> None:
@@ -74,6 +75,8 @@ class Round(ArrivalsTestCase):
             (sheet, unit, row_id) for unit in self.source.units for sheet, rows in self.source.rows_of([unit]).items() for row_id in rows
         ]
         self.removed: Set[str] = set()       # 放進譜庫之後，人從譜庫刪掉的曲目與場次
+        self.has_chosen = False              # 兩台都改過的選過哪一種：發過的那一首，聲部可能選了照刪掉的
+        self.is_shared = False               # 人說也放進第二個譜庫：兩個各有一份
         self.is_damaged = False              # 譜庫在這台電腦上的內容壞過：換掉、刪掉的清單跟著沒了
         there = PreferencesService(os.path.join(self.folder, "那一台.json"))
         self.catalogs.sign_in()
@@ -191,6 +194,12 @@ class Round(ArrivalsTestCase):
         self.catalogs.use(self.chance.choice(self.choices))
         if self.chance.random() < 0.6:
             self.jobs.advance(self.chance.choice((0, 5, 60)))
+
+    def here_too(self, _step: int) -> None:
+        """已經放在另一個譜庫了，也放進現在這個"""
+        if self.catalogs.kept_in is not None:
+            self.is_shared = True
+            self.catalogs.bring_here_too()
 
     def settle(self, step: int) -> None:
         """同名的選一種"""
@@ -394,7 +403,7 @@ class Round(ArrivalsTestCase):
         """兩台都改過的，哪一台選一種"""
         core = self.chance.choice((self.core, self.other))
         if core.elsewhere.to_choose:
-            item = self.chance.choice(core.elsewhere.to_choose)
+            item, self.has_chosen = self.chance.choice(core.elsewhere.to_choose), True
             try:
                 core.choose(item, self.chance.randrange(len(item.options)))
             except OnHuaXia:
@@ -458,17 +467,17 @@ class Round(ArrivalsTestCase):
         self.assertEqual([name for name, kept in self.kept.items() if now.get(name) != kept], [], f"{when}：來源那一份變了")
         states = {found.spreadsheet_id: self.state_in(found.spreadsheet_id) for found in self.choices}
         for piece_id in self.source.pieces:
-            homes = [state for state in states.values() if state.brought.get(piece_id)]
-            self.assertLessEqual(len(homes), 1, f"{when}：{self.source.title(piece_id)}放進了兩個譜庫")
+            title, homes = self.source.title(piece_id), [state for state in states.values() if state.brought.get(piece_id)]
             there = [state for state in states.values() if piece_id in state.rows[SHEET_PIECES]]
-            self.assertLessEqual(len(there), 1, f"{when}：{self.source.title(piece_id)}在兩個譜庫裡")
-            if not homes:  # 拿回去時別台選了留著的那一首在譜庫裡；其他的還等著補齊
-                continue
-            into, rows = homes[0].brought[piece_id], homes[0].rows[SHEET_PIECES]
-            is_joined = self.source.title(piece_id) in {row["title"] for row in rows.values()}  # 之後跟別台加的併成一首了
-            is_there = into in rows or into in self.removed or is_joined
-            self.assertTrue(is_there, f"{when}：{self.source.title(piece_id)}說放好了，譜庫裡卻沒有")
-            self.check_scores(piece_id, homes[0], when)
+            if not self.is_shared:
+                self.assertLessEqual(len(homes), 1, f"{when}：{title}放進了兩個譜庫")
+                # 內容壞掉時，還沒送出的刪除跟著沒了，Google 上的又讀回來；拿回去、換了譜庫之後，原本那裡也可能選了留著
+                self.assertTrue(len(there) <= 1 or self.is_damaged or self.has_chosen, f"{when}：{title}在兩個譜庫裡")
+            for home in homes:  # 沒有的還等著放；拿回去時別台選了留著的在譜庫裡，其他的等著補齊
+                into, rows = home.brought[piece_id], home.rows[SHEET_PIECES]
+                is_joined = title in {row["title"] for row in rows.values()}  # 之後跟別台加的併成一首了
+                self.assertTrue(into in rows or into in self.removed or is_joined, f"{when}：{title}說放好了，譜庫裡卻沒有")
+                self.check_scores(piece_id, home, when)
         self.check_rows(states, when)
         self.check_told(when)
         for name, state in states.items():
@@ -486,15 +495,13 @@ class Round(ArrivalsTestCase):
         for sheet, unit, row_id in self.units:
             if self.concert_of(sheet, row_id) in self.removed:
                 continue
-            homes = [state for state in states.values() if state.brought.get(unit)]
-            there = [state for state in states.values() if row_id in state.rows[sheet]]
-            if sheet in _ALWAYS_THERE or not homes or homes[0].brought[unit] == unit and unit in homes[0].rows[SHEET_PIECES]:
-                row = self.source.state.rows[sheet][row_id]
-                if not homes:  # 拿回去時別台選了留著的那一首、那一場
-                    kept = {unit, self.concert_of(sheet, row_id)}
-                    there = [state for state in there if not kept & {*state.rows[SHEET_PIECES], *state.rows[SHEET_CONCERTS]}]
-                self.assertEqual(len(there), len(homes), f"{when}：{sheet} {row_id} 在 {len(there)} 個譜庫裡，它那一件在 {len(homes)} 個 {row}")
-                self.assertTrue(not homes or there[0] is homes[0], f"{when}：{sheet} {row_id} 不在它那一件的譜庫裡")
+            kept = {unit, self.concert_of(sheet, row_id)}
+            for state in states.values():
+                into, is_there, pieces = state.brought.get(unit), row_id in state.rows[sheet], state.rows[SHEET_PIECES]
+                if into and (sheet in _ALWAYS_THERE or into == unit and unit in pieces):
+                    self.assertTrue(is_there, f"{when}：{sheet} {row_id} 不在它那一件的譜庫裡 {self.source.state.rows[sheet][row_id]}")
+                elif not into and not self.is_damaged and not kept & {*pieces, *state.rows[SHEET_CONCERTS]}:  # 有的是別台選了留著的
+                    self.assertFalse(is_there, f"{when}：{sheet} {row_id} 還在譜庫裡，它那一件卻算還沒放")
 
     def concert_of(self, sheet: str, row_id: str) -> str:
         """沒登入時整理的一列在哪一場；不是場次、曲目單與這場人數的是空字串"""
@@ -557,10 +564,11 @@ class Round(ArrivalsTestCase):
         """沒登入時借出過的：剛好在一個譜庫裡、一筆，說得出是哪一首"""
         for loan_id, loan in self.source.state.rows[SHEET_LOANS].items():
             homes = [rows for found in self.choices if loan_id in (rows := self.state_in(found.spreadsheet_id).rows)[SHEET_LOANS]]
-            self.assertEqual(len(homes), 1, f"{loan['borrower']} 在 {len(homes)} 個譜庫裡")
-            lent = [row for row in homes[0][SHEET_LOANS].values() if row["borrower"] == loan["borrower"]]
-            self.assertEqual(len(lent), 1, f"{loan['borrower']} 記了 {len(lent)} 次")
-            self.assertTrue(lent[0]["edition_id"] in homes[0][SHEET_EDITIONS] or lent[0]["piece_title"])
+            self.assertIn(len(homes), (1, 2) if self.is_shared else (1,), f"{loan['borrower']} 在 {len(homes)} 個譜庫裡")
+            for rows in homes:
+                lent = [row for row in rows[SHEET_LOANS].values() if row["borrower"] == loan["borrower"]]
+                self.assertEqual(len(lent), 1, f"{loan['borrower']} 記了 {len(lent)} 次")
+                self.assertTrue(lent[0]["edition_id"] in rows[SHEET_EDITIONS] or lent[0]["piece_title"])
 
     def check_published(self) -> None:
         """沒登入時發過的：它在哪個譜庫，那裡的發譜紀錄就剛好一份，曲目單上那一列還說得出它在華夏上，聲部都是那一首現在的
@@ -582,7 +590,7 @@ class Round(ArrivalsTestCase):
             self.assertEqual(counts[home], 1, f"發譜紀錄 {row['id']} 不在 Google 上")
             played = rows[SHEET_PERFORMANCES][row["group_id"]]
             self.assertEqual(played["huaxia_piece_id"], row["piece_id"])
-            for part_id in parts_of(played["huaxia_parts"]) if played["piece_id"] not in self.removed else ():
+            for part_id in parts_of(played["huaxia_parts"]) if played["piece_id"] not in self.removed and not self.has_chosen else ():
                 self.assertEqual(rows[SHEET_EDITIONS][rows[SHEET_PARTS][part_id]["edition_id"]]["piece_id"], played["piece_id"])
 
     def check_like_google(self, spreadsheet_id: str, state: CatalogState) -> None:

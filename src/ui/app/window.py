@@ -41,6 +41,7 @@ from services.squeezer import Squeezer
 from services.preferences_service import PreferencesService
 from ui.app import look
 from ui.app.account_card import AccountCard
+from ui.app.arrival_desk import kept_words
 from ui.app.catalog_page import CatalogPage
 from ui.app.concerts_page import ConcertsPage
 from ui.app.elsewhere_page import ElsewherePage
@@ -76,8 +77,8 @@ _EXPIRED, _WAITING, _ELSEWHERE, _TYPED = "google.expired", "google.waiting", "el
 # 登入過期排在別處改了什麼的前面
 _EXPIRED_RANK = 10
 
-# 上方提示的鍵：改的沒有寫進這台電腦
-_NOT_STORED = "library.not_stored"
+# 上方提示的鍵：改的沒有寫進這台電腦，沒登入時整理的放在別的譜庫
+_NOT_STORED, _KEPT = "library.not_stored", "arrivals.kept"
 T = TypeVar("T")
 
 
@@ -124,7 +125,7 @@ class AppWindow(QMainWindow):
         self._status = StatusButton(catalogs, self._open_status)
         self._panel = StatusPanel(
             self, catalogs, self._sign_in.start, self._choose_library, self._look_at, self._send_again, self._open_elsewhere,
-            lambda: self._catalog.open_twin(), lambda: self._catalog.arrivals.bring(),
+            lambda: self._catalog.open_twin(), lambda: self._catalog.arrivals.bring(), self._bring_here_too,
         )
         self._leaving, self._sending_again = Leaving(catalogs, self.set_notice, self.close), False
         self._switching = Switching(catalogs, self.set_notice, self._use_library)
@@ -189,6 +190,8 @@ class AppWindow(QMainWindow):
         self._stop_listening = catalogs.subscribe(self._catalogs_changed.emit)
         self._refresh_undo()
         catalogs.start()
+        if not catalogs.core.view.pieces:
+            self._tell_kept()
 
     # --- 給每一頁用的 ---
 
@@ -670,7 +673,20 @@ class AppWindow(QMainWindow):
         self._show_status()
         self._tell_saved(error)
         tell_left()
+        self._tell_kept()
         self.say(phrase("google.created" if is_new else "google.opened", name=found.name))
+
+    def _tell_kept(self):
+        """沒登入時整理的放在別的譜庫了：剛換過來、打開時這裡還是空的，在上方說放在哪裡。平常在狀態那一塊"""
+        name = self._catalogs.kept_in
+        self.set_notice(_KEPT, None)
+        if name is not None:
+            self.set_notice(_KEPT, Notice(kept_words(name), ((phrase("arrivals.here_too"), self._bring_here_too),)))
+
+    def _bring_here_too(self):
+        """沒登入時整理的也放進現在這個譜庫；在背後放"""
+        if self.store(self._catalogs.bring_here_too)[0]:
+            self.set_notice(_KEPT, None)
 
     def _catalog_page(self, batches: Sequence[ImportBatch] = ()) -> CatalogPage:
         """現在用的譜庫的那一頁

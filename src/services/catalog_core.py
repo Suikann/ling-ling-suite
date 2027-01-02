@@ -325,9 +325,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
                 self._link.join(member)
             self._is_source_unread = arriving is not None and arriving.local.trouble_path != ""
             if arriving is not None and arriving.local.source.units:
-                self._mover = ArrivalMover(self, arriving, self._link, self._tell_status)
-                self._link.join(self._mover)
-                self._state = replace(self._state, brought=self._state.brought or self._mover.noted)  # 這台電腦上的內容壞了、重讀的
+                self._take_from(arriving)
             else:  # 已經放進別的譜庫了：在這裡拿回去過的不能重做，不然兩邊都有
                 self._state = replace(self._state, undone=tuple(step for step in self._state.undone if not step.brought))
             uploads = {**opened.state.uploads, **unmarked_parts(opened.state, opened.base, self._has_score)}
@@ -1786,6 +1784,19 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             self._taken_in.append((view.number, before, state.rows))
         self._look_over()
         return not is_same
+
+    def take_arriving(self, arriving: Arriving) -> None:
+        """人說沒登入時整理的也放進這個譜庫：跟打開時就要放的一樣，在背後放"""
+        if self._link is not None and self._mover is None and not self._read_only:
+            with self._lock:
+                self._take_from(arriving)
+            self._link.go_on()
+
+    def _take_from(self, arriving: Arriving) -> None:
+        """沒登入時整理的那一份要放進這個譜庫"""
+        self._mover = ArrivalMover(self, arriving, self._link, self._tell_status)
+        self._link.join(self._mover)
+        self._state = replace(self._state, brought=self._state.brought or self._mover.noted)  # 這台電腦上的內容壞了、重讀的
 
     def _clean_up(self) -> None:
         """打開時與之後一天一次：滿 30 天的不再記著（core/catalog_expiry.py），沒有任何地方提到的譜檔清掉；_lock 拿著時呼叫

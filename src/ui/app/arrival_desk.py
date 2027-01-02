@@ -46,6 +46,11 @@ def failure_words(now: Arrivals) -> List[Words]:
     return found
 
 
+def kept_words(name: str) -> Phrase:
+    """放在別的譜庫了（Catalogs.kept_in）；不知道它叫什麼時是空字串"""
+    return phrase("arrivals.kept", name=name) if name else phrase("arrivals.kept.unnamed")
+
+
 class ArrivalDesk(QObject):
     """沒登入時整理的那一份"""
 

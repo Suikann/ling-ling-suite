@@ -46,9 +46,16 @@ if TYPE_CHECKING:
 
 
 class Arriving(NamedTuple):
-    """要併進來的那一份，與這個譜庫是哪一個"""
+    """要併進來的那一份，與這個譜庫是哪一個
+
+    Attributes:
+        local: 那一份
+        home: 這個譜庫
+        others_done: 也放進了別的譜庫時，那幾個都放好、滿 30 天了：來源才能清
+    """
     local: LocalOnly
     home: Home
+    others_done: Callable[[], bool] = lambda: True
 
 
 class Counted(NamedTuple):
@@ -106,7 +113,7 @@ class ArrivalMover:
             changed: 抄到第幾份、沒做成了
         """
         self._core, self._link, self._changed = core, link, changed
-        self.local, self._home = arriving
+        self.local, self._home, self._others_done = arriving
         self.source = self.local.source
         self._lock = threading.Lock()          # 底下幾項一起換；開始新的一輪時在連線的鎖裡面拿
         self._is_running = False
@@ -149,14 +156,14 @@ class ArrivalMover:
         if brought and brought != self._noted:
             self._noted = brought
             try:
-                self.local.note_brought(self._home, brought)
+                self.local.note_brought(self._home.spreadsheet_id, brought)
             except OSError:
                 pass  # 記不下也沒關係，下次打開再記
 
     @property
     def noted(self) -> Mapping[str, str]:
         """上次跟 Google 一樣時放過哪些"""
-        return self.local.brought if self.local.home == self._home else {}
+        return self.local.brought_to(self._home.spreadsheet_id)
 
     def _unseen(self) -> List[str]:
         """還沒看過要不要放的每一件；看過的（要問的、人拿回去的）不再自己放"""
@@ -350,15 +357,19 @@ class ArrivalMover:
             self._changed()
 
     def discard(self) -> bool:
-        """都放好、過了 30 天：來源那一份清掉。還有沒放的、還沒送到 Google 的、譜庫用到卻沒抄過來的（檔案壞了、不見了）、刪不掉的時候
-        回傳 False，留著"""
+        """都放好、過了 30 天：來源那一份清掉
+
+        Returns:
+            清掉了。還有沒放的、還沒送到 Google 的、譜庫用到卻沒抄過來的（檔案壞了、不見了）、也放進了別的譜庫而那裡還沒好、刪不掉
+            的時候是 False，留著
+        """
         state, scores = self._core._state, self.source.scores
         parts = {part_id: row for part_id, row in state.rows[SHEET_PARTS].items() if row["md5"] in scores}
         lacks = {row["md5"] for row in parts.values()} - set(self._core._store.here)
-        is_sent = self.local.brought == state.brought and all(
+        is_sent = self.noted == state.brought and all(
             row["drive_file_id"] and part_id not in state.uploads for part_id, row in parts.items()
         )
-        if left(state, self.source) or lacks or not is_sent or not self.local.discard():
+        if left(state, self.source) or lacks or not is_sent or not self._others_done() or not self.local.discard():
             return False
         self.source = Source(CatalogState.empty(""))
         return True

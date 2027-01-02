@@ -487,6 +487,67 @@ class TestChoosingAnother(ArrivingWindowTestCase):
         self.assertTrue(self.is_there(window, "還留著「將進酒」、「夜來香」"), self.words_on(window))
 
 
+class TestKeptInAnother(ArrivingWindowTestCase):
+    """放進一個譜庫之後沒按復原，直接換到另一個：說得出東西在哪裡"""
+
+    TOLD = "沒登入時整理的放在「華夏國樂社譜庫」了"
+
+    def changed(self) -> AppWindow:
+        """放進了一首，換到剛開的第二個譜庫"""
+        self.add_local("將進酒")
+        window = self.connected()
+        self.other = self.catalogs.create("第二個譜庫")
+        window._use_library(self.other, True)
+        self.finish_jobs()
+        return window
+
+    def test_it_says_where_they_are_and_puts_them_here_too(self):
+        window = self.changed()
+        self.assertTrue(self.is_there(window, self.TOLD), self.words_on(window))
+        self.click(window, "也放進這裡")
+        self.assertFalse(self.is_there(window, self.TOLD))
+        self.finish_jobs()
+        self.wait_for(lambda: self.titles() == ["將進酒"], "放進來")
+        self.hide_toast(window)
+        self.wait_for(lambda: self.is_there(window, "這台電腦上的 1 首放進來了"), "說放進來多少")
+        window._open_status()
+        self.assertFalse(self.is_there(window._panel, self.TOLD))
+
+    def test_after_it_was_dismissed_the_status_still_says_it(self):
+        """按了「先不理」：狀態那一塊還有，譜庫有曲目之後打開時不再在上方說；換回去就不說了"""
+        window = self.changed()
+        self.click(window, "先不理")
+        self.assertFalse(self.is_there(window, self.TOLD))
+        window._open_status()
+        self.assertTrue(self.is_there(window._panel, self.TOLD))
+        window._panel.close()
+        self.catalogs.core.create_piece("新開的第一首")
+        window.close()
+        window = self.open_window()
+        self.finish_jobs()
+        self.assertFalse(self.is_there(window, self.TOLD))
+        window._open_status()
+        self.click(window._panel, "也放進這裡")
+        self.finish_jobs()
+        self.assertEqual(self.titles(), ["新開的第一首", "將進酒"])
+        found = []
+        self.catalogs.find(found.append)
+        window._use_library(next(each for each in found if each.spreadsheet_id == self.released.spreadsheet), False)
+        self.finish_jobs()
+        window._open_status()
+        self.assertFalse(self.is_there(window, "沒登入時整理的放在"))
+        self.assertFalse(self.is_there(window._panel, "沒登入時整理的放在"))
+
+    def test_the_notice_is_tidy_and_the_keyboard_reaches_it(self):
+        window = self.changed()
+        for language in ("zh_TW", "en"):
+            window._choose_language(language)
+            with self.subTest(language=language):
+                self.assertTrue(self.button_there(window, t("arrivals.here_too")))
+                self.assertEqual(layout_problems(window.centralWidget()), [])
+                self.assertEqual(out_of_keyboard_reach(window), [])
+
+
 class TestAsking(ArrivingWindowTestCase):
     """同名的在畫面上選"""
 

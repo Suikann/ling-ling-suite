@@ -151,6 +151,14 @@ class ArrivalsTestCase(CatalogsTestCase):
         self.open()
         self.jobs.advance(60)
 
+    def pass_days(self, days: int) -> None:
+        """過幾天，每天開一次"""
+        for _day in range(days):
+            now = self.jobs.now() + timedelta(days=1)
+            self.catalogs.close(1)
+            self.open(now)
+            self.jobs.finish()
+
     def contents(self) -> Dict[str, List[bytes]]:
         """譜庫裡每一首的每一份譜（總譜與聲部，缺譜的不算），在這台電腦上的內容；同名的加在一起"""
         found: Dict[str, List[bytes]] = {}
@@ -940,6 +948,54 @@ class TestWrongCatalog(ArrivalsTestCase):
             self.assertEqual((self.titles(), self.core.arrivals.later, self.core.arrivals.waiting), ([], Counted(), Counted()))
             self.reopen()
 
+    def test_the_other_catalog_says_where_they_are_and_can_have_them_too(self):
+        """沒按復原就換過去：說得出放在哪一個；人說也放進這裡才放，兩邊各有一份，之後各管各的"""
+        mine = self.import_later("望春風")
+        self.use(self.choice)
+        self.assertIsNone(self.catalogs.kept_in)
+        self.use(self.other)
+        self.assertEqual((self.titles(), self.catalogs.kept_in), ([], "華夏國樂社譜庫"))
+        self.catalogs.bring_here_too()
+        self.jobs.advance(60)
+        self.assertIsNone(self.catalogs.kept_in)
+        self.assertEqual(self.titles(), ["將進酒", "夜來香", "望春風"])
+        self.assertEqual(self.on_google(), ["將進酒", "夜來香", "望春風"])
+        self.core.undo()
+        self.reopen()
+        self.assertEqual((self.titles(), self.core.arrivals.waiting, self.catalogs.kept_in), ([], Counted(3, 0), None))
+        self.core.bring_waiting()
+        self.use(self.choice)
+        self.assertEqual((self.titles(), self.catalogs.kept_in), ([*RELEASED, "將進酒", "夜來香"], None))
+        self.assertEqual([twin.piece_id for twin in self.core.twins], [mine], "這裡的照樣等人選")
+
+    def test_what_was_kept_for_two_catalogs_goes_once_both_are_done(self):
+        """兩個譜庫都要的：兩邊都放好、滿 30 天才清掉來源"""
+        self.use(self.choice)
+        self.use(self.other)
+        self.catalogs.bring_here_too()
+        self.jobs.advance(60)
+        self.core.undo()
+        self.jobs.advance(60)
+        self.use(self.choice)
+        self.pass_days(40)
+        self.assertTrue(os.path.isfile(os.path.join(self.local, "catalog.json")), "另一個還在等")
+        self.use(self.other)
+        self.core.bring_waiting()
+        self.assertEqual(self.titles(), ["將進酒", "夜來香"])
+        self.jobs.advance(60)
+        self.pass_days(33)
+        self.assertFalse(os.path.exists(self.local))
+        for found, titles in ((self.choice, [*RELEASED, "將進酒", "夜來香"]), (self.other, ["將進酒", "夜來香"])):
+            self.use(found)
+            self.assertEqual((self.titles(), self.core.arrivals, self.catalogs.kept_in), (titles, Arrivals(), None))
+
+    def import_later(self, title: str) -> str:
+        """還沒接上譜庫時再匯入一首"""
+        core, chosen = self.core, [entry.id for entry in self.core.view.pieces]
+        self.assertEqual(self.catalogs.spreadsheet_id, "")
+        self.import_piece(title)
+        return next(entry.id for entry in core.view.pieces if entry.id not in chosen)
+
     def test_unsent_changes_are_still_there_after_changing_away_and_back(self):
         """離線改的、還沒送出的，換走再換回來都還在，連上就送"""
         self.use(self.choice)
@@ -1141,14 +1197,6 @@ class TestTheSource(NamesakesTestCase):
         self.core.undo()
         self.pass_days(90)
         self.assertEqual(len(self.core.twins), 1, "又拿回去的，再問一次")
-
-    def pass_days(self, days: int) -> None:
-        """過幾天，每天開一次"""
-        for _day in range(days):
-            now = self.jobs.now() + timedelta(days=1)
-            self.catalogs.close(1)
-            self.open(now)
-            self.jobs.finish()
 
     def test_a_source_that_cannot_be_read_is_left_alone(self):
         """還有要問的，那一份卻讀不懂了：不動它、說得出在哪裡，選了的譜庫照常用"""
