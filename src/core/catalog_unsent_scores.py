@@ -527,14 +527,17 @@ def with_uploaded(state: CatalogState, upload: ScoreUpload, file: DriveFile) -> 
 
 
 def without_file(state: CatalogState, upload: ScoreUpload) -> CatalogState:
-    """分譜登記的檔、或要好的 ID 不能用了：拿掉登記，之後當成新的另外傳一個；已經換成另一個的不動"""
-    part_id = upload.place.part_id
-    registered = state.rows[SHEET_PARTS].get(part_id, {}).get("drive_file_id")
+    """分譜登記的檔、或要好的 ID 不能用了：拿掉登記，之後當成新的另外傳一個；已經換成另一個的不動。登記的檔名記著，之後又用回那個檔時
+    才認得出是泠靈取的"""
+    part_id, key = upload.place.part_id, file_key(upload.place.part_id)
+    part = state.rows[SHEET_PARTS].get(part_id, {})
+    registered, name = part.get("drive_file_id"), part.get("file_name")
     if registered not in ("", upload.file_id):
         return state
     return replace(
         _with_row(state, SHEET_PARTS, part_id, drive_file_id="", file_name=""), uploads={**state.uploads, part_id: ""},
         known_on_drive=known_by_file(state.known_on_drive, part_id, registered),
+        renaming={**state.renaming, key: list(dict.fromkeys((*state.renaming.get(key, ()), name)))} if name else state.renaming,
     )
 
 

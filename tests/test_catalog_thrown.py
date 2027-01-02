@@ -22,12 +22,14 @@ from core.catalog_conflicts import Conflict
 from core.catalog_drive_bin import with_overwritten
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_models import DriveFile
+from core.catalog_renames import ours
 from core.catalog_scores import SeenContent
 from core.catalog_state import CatalogState
 from core.catalog_status import StatusKind
 from core.catalog_strange_files import is_strange, with_contents_told
-from core.catalog_unsent_scores import without_ours
+from core.catalog_unsent_scores import wanted_uploads, without_file, without_ours
 from core.constants import LOCALE_ZH_TW
+from core.drive_name_keys import file_key
 from core.locale import phrase
 from core.models import Headcount
 from core.movement_folders import live_folders
@@ -353,6 +355,24 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
         self.assertEqual(other.view.piece(self.piece.id).voices[0].md5, old)
         self.assertEqual(self.google.drive.file(file_id).md5, old)
         self.assertTrue(other.score_path(old))
+
+    def test_a_folder_made_without_an_answer_is_not_left_after_the_piece_comes_back(self):
+        """樂章的子資料夾其實建好了、沒收到回應，這時刪掉整首、送完又拿回來：不留下一個空的同名的"""
+        movement_id = self.core._change(lambda edits: edits.add(SHEET_MOVEMENTS, {"piece_id": self.piece.id, "name": "甲段", "sort_order": "1"}))
+        self.settled()
+        self.google.drive.fail_create_folder(self.google.drive._folders_created + 1, CatalogErrorKind.OFFLINE, applied=True)
+        self.core.put_score(self.piece.id, movement_id, "", self.new_score())
+        for _job in range(200):
+            if any(each.name == "甲段" for each in self.google.drive.everything()):
+                break
+            self.jobs.one_more()
+        self.core.remove_piece(self.piece.id)
+        self.settled()
+        self.assertEqual([each.name for each in self.google.drive.everything() if not each.trashed and "將進酒" in self.drive_path(each.id)], [])
+        self.core.undo()
+        self.settled()
+        folder, = (each for each in self.google.drive.everything() if each.name == "甲段" and not each.trashed)
+        self.assertEqual(len(self.google.drive.children(folder.id)), 1)
 
     def test_deleted_ones_go_to_the_trash_and_come_back_with_the_same_link(self):
         part_id = self.piece.voices[1].part_id
@@ -1071,6 +1091,17 @@ class TestWrittenOver(unittest.TestCase):
         there = {**state.rows, SHEET_PARTS: {"t1": part}}
         self.assertEqual(with_overwritten(state, there, state.rows).drive_bin, {"f1": ""})
         self.assertEqual(with_overwritten(state, state.rows, state.rows).drive_bin, state.drive_bin)
+
+    def test_the_name_of_a_file_no_longer_used_is_remembered(self):
+        """登記的檔不能接著用、先拿掉登記：叫過什麼要記著。別台又把它登記回來時，才不會當成人取的名稱、之後都不跟著改"""
+        state, edition = CatalogState.empty(LOCALE_ZH_TW), {**dict.fromkeys(SHEET_HEADERS[SHEET_EDITIONS], ""), "id": "e1"}
+        part = {
+            **dict.fromkeys(SHEET_HEADERS[SHEET_PARTS], ""), "id": "t1", "edition_id": "e1", "drive_file_id": "f1", "md5": "mine",
+            "file_name": "01-春江-梆笛.pdf",
+        }
+        state = replace(state, rows={**state.rows, SHEET_EDITIONS: {"e1": edition}, SHEET_PARTS: {"t1": part}}, uploads={"t1": "f1"})
+        upload, = wanted_uploads(state, None)
+        self.assertIn("01-春江-梆笛.pdf", ours(without_file(state, upload), file_key("t1")))
 
     def test_what_was_in_it_is_not_taken_as_put_there_by_this_computer(self):
         """要丟的檔裡是什麼只用來認出人之後又換過；試算表又登記它時，裡面是別處換的，照 Drive 上的"""

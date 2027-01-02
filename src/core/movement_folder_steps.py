@@ -15,6 +15,7 @@ from typing import Collection, Dict, List, Mapping
 
 from core.catalog_conflicts import undecided_rows
 from core.catalog_constants import SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS
+from core.catalog_drive_bin import FOLDER
 from core.catalog_rows import Row, Rows
 from core.catalog_state import CatalogState
 from core.drive_name_keys import Kind, NameKey
@@ -107,7 +108,8 @@ def with_kept_folders(before: CatalogState, state: CatalogState) -> CatalogState
 
 
 def with_left_over(state: CatalogState) -> CatalogState:
-    """正要建子資料夾的時候樂章不在了，或已經有了（別台建的、認出來的）：可能已經建好、只是沒收到回應，記著那一個，之後丟掉"""
+    """正要建子資料夾的時候樂章不在了，或已經有了（別台建的、認出來的）：可能已經建好、只是沒收到回應，記著那一個，之後丟掉。連版本也
+    不在了的沒有地方記，直接排進要丟的"""
     movements, left = state.rows[SHEET_MOVEMENTS], {}
     for key, folder_id in state.folders.items():
         if not key.startswith(_RESERVED):
@@ -117,7 +119,9 @@ def with_left_over(state: CatalogState) -> CatalogState:
         if known.folder_id or name.movement_id not in movements:
             left[name] = folder_id, known
     for key, (folder_id, known) in left.items():
-        if not known.folder_id:
+        if key.row_id not in state.rows[SHEET_EDITIONS]:
+            state = replace(state, drive_bin={**state.drive_bin, FOLDER + folder_id: ""})
+        elif not known.folder_id:
             state = with_movement_folder(state, key.row_id, key.movement_id, known._replace(folder_id=folder_id))
         elif known.folder_id != folder_id:
             others = tuple({*known.others, folder_id})

@@ -367,6 +367,8 @@ class Round(OwnClocksCase):
                 self.assertFalse(row["md5"] and not row["drive_file_id"], f"{part_id} 有內容，沒有檔")
         self.assert_trash_is_right(self.stirred)
         registered = {row["drive_folder_id"] for row in self.rows_of(SHEET_EDITIONS)} | live_folders(self.kept(seen).rows)
+        for core in self.cores.values():  # 建好了、沒收到回應，那份譜就拿掉了的：那一台記著，下次放譜時用它
+            registered |= {*self.kept(core).folders.values()}
         for folder in drive.everything():
             if folder.id.startswith("gen-") and not folder.md5 and not folder.trashed and self.drive_path(folder.id).startswith("樂譜/"):
                 self.assertTrue(drive.children(folder.id) or folder.id in registered, f"空的資料夾 {self.drive_path(folder.id)}")
