@@ -15,7 +15,8 @@
 """
 import os
 from enum import Enum
-from typing import TYPE_CHECKING, Callable, Dict, List, Mapping, Optional, Set, Tuple
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Callable, Collection, Dict, List, Mapping, Optional, Set, Tuple
 
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtGui import QGuiApplication
@@ -93,7 +94,8 @@ class ExportPage(QWidget):
         self._count = 0                                # 正在寫的寫好幾份了
         self._looking: Optional[BackgroundTask] = None
         self._writing: Optional[BackgroundTask] = None
-        self._closed: Words = ""                       # 上方說著資料夾裡有哪幾首不可外借的；沒有時是空字串
+        self._closed: Dict[str, Dict[ExportScore, str]] = {}  # 上方說著的，資料夾裡不可外借的：曲名 → 每一份實際叫什麼
+        self._closed_in = "", ""                       # 在選的哪個資料夾，「打開資料夾」打開哪裡；離開這一頁之後還說著
         # 都寫好了、還沒跟人說的：說什麼，打開哪個資料夾，那一次給出去的
         self._untold: Optional[Tuple[Words, str, Handover]] = None
         self._closing = _Closing.NO
@@ -161,7 +163,7 @@ class ExportPage(QWidget):
         if found is None:
             return False
         self.reset()
-        self._tell_closed("")
+        self._tell_closed({})
         self._what, self._view, self._list, self._handover = what, view, found, Handover(self._catalogs.core)
         able = self._able()
         self._ticked = able if part_id is None else able & {part_id}
@@ -172,9 +174,9 @@ class ExportPage(QWidget):
         return True
 
     def reset(self):
-        """在匯出的那一件不留了；選過的資料夾下次還是它。已經給了人的，資料夾裡有不可外借的還說著，到人先不理或下一次匯出"""
+        """在匯出的那一件不留了；選過的資料夾下次還是它。已經給了人的，資料夾裡有不可外借的還說著，到拿掉、人先不理或下一次匯出"""
         if self._handover is not None and not self._handover.is_given:
-            self._tell_closed("")
+            self._tell_closed({})
         self._list, self._view, self._ticked, self._put_aside, self._handover = None, None, set(), set(), None
         self._there, self._names, self._written, self._report, self._problem = {}, {}, {}, None, None
         self._borrower.clear()
@@ -244,7 +246,7 @@ class ExportPage(QWidget):
         outcome = Outcome(self._written, self._left(), report.failed if report else {})
         self._borrower.show_note(self._list.loan, self.is_busy)
         self._rows.show_list(self._list, self._ticked, self._names, outcome, self._is_lending)
-        self._tell_closed(self._closed_words())
+        self._tell_closed(self._closed_written(), self._there)
 
     def _left(self) -> List[ExportScore]:
         """上一次沒有寫好的；人自己停下來的只算寫不出去的"""
@@ -296,22 +298,48 @@ class ExportPage(QWidget):
         """要借給別團時，不可外借的那幾列：填名字之前可能已經寫進資料夾"""
         return [item for item in self._list.items if item.scores and not is_able(item, True)] if self._is_lending else []
 
-    def _closed_words(self) -> Words:
-        """資料夾裡有哪幾首不可外借的；沒有時是空字串"""
-        names = [item.title for item in self._closed_items() if still_there(item, self._written, self._there)]
-        return phrase("export.closed_there", names=tuple(
-            phrase("export.closed_there.name", title=name) for name in dict.fromkeys(names)
-        )) if names else ""
+    def _closed_written(self) -> Dict[str, Dict[ExportScore, str]]:
+        """不可外借、已經寫好的：曲名 → 每一份實際叫什麼；同名的（同一首的兩個版本）合在一起"""
+        found: Dict[str, Dict[ExportScore, str]] = {}
+        for item in self._closed_items():
+            found.setdefault(item.title, {}).update({score: self._written[score] for score in item.scores if score in self._written})
+        return found
 
-    def _tell_closed(self, words: Words):
-        """在上方說資料夾裡有不可外借的，附「打開資料夾」；說的還是同樣的時不動它，人先不理的不再提"""
-        if words != self._closed:
-            self._closed, folder = words, self._to_open
-            self._window.set_notice(_CLOSED, None)
-            if words:
-                self._window.set_notice(_CLOSED, Notice(
-                    words, ((phrase("export.open_folder"), lambda: self._open_folder(folder)),), urgent=True,
-                ))
+    def _tell_closed(
+        self, written: Mapping[str, Dict[ExportScore, str]], there: Mapping[Folders, Collection[str]] = MappingProxyType({}),
+    ):
+        """在上方說資料夾裡有不可外借的，附「打開資料夾」；說的還是同樣那幾首時不動它，人先不理的不再提
+
+        Args:
+            written: 不可外借、寫好的；沒有了、不必說了的是空的
+            there: 那個資料夾裡現在有什麼；已經拿掉的不說
+        """
+        found = {title: scores for title, scores in written.items() if still_there(scores, there)}
+        is_same, self._closed = found.keys() == self._closed.keys(), found
+        if is_same:
+            return
+        if self._list is not None:
+            self._closed_in = self._folder, self._to_open
+        _folder, shown = self._closed_in
+        self._window.set_notice(_CLOSED, Notice(
+            phrase("export.closed_there", names=tuple(phrase("export.closed_there.name", title=title) for title in found)),
+            ((phrase("export.open_folder"), lambda: self._open_folder(shown)),), urgent=True,
+        ) if found else None)
+
+    def _look_at_closed(self):
+        """這一頁已經離開了、還說著資料夾裡有不可外借的：在背景再看一次，拿掉了的不再說；看不到那個資料夾時照樣說著"""
+        (folder, _shown), closed, exporter = self._closed_in, self._closed, self._catalogs.core.exporter
+        scores = [score for written in closed.values() for score in written]
+        self._stop_looking()
+        task = self._looking = BackgroundTask(lambda _should_stop, _report: exporter.there(folder, scores), self)
+
+        def finished(there: Dict[Folders, List[str]]):
+            """知道還在不在了"""
+            self._stop_looking()
+            self._tell_closed(closed, there)
+        task.finished.connect(finished)
+        task.failed.connect(lambda _message: self._stop_looking())
+        task.start()
 
     def _tell_owed(self):
         """寫好了、卻沒有記下借給誰的：在上方說原因，再記一次"""
@@ -398,8 +426,12 @@ class ExportPage(QWidget):
         return os.path.basename(self._folder) or self._folder
 
     def look_again(self):
-        """切回視窗了：人可能在檔案總管動過那個資料夾"""
-        if self.isVisible() and not self.is_busy:
+        """切回視窗了：人可能在檔案總管動過那個資料夾；離開這一頁之後，上方還說著裡面有不可外借的也要看"""
+        if self.is_busy:
+            return
+        if self._list is None and self._closed:
+            self._look_at_closed()
+        elif self.isVisible() or self._closed:
             self._look()
 
     def _look(self, is_chosen: bool = False, is_opening: bool = False):

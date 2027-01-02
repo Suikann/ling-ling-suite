@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QLabel
 
@@ -469,13 +469,56 @@ class TestClosedAlreadyThere(ConcertCase):
     def test_taken_out_of_the_folder_it_is_no_longer_said(self):
         self.half_way()
         self.lend_to("甲團")
+        self.take_out("將進酒")
+        self.assertNotIn(self.TOLD, self.warned())
+
+    def take_out(self, title: str):
+        """人在檔案總管把這一首從資料夾拿掉，再切回視窗"""
         for folder, _inside, names in os.walk(self.target):
             for name in names:
-                if "將進酒" in name:
+                if title in name:
                     os.remove(os.path.join(folder, name))
-        self.page.look_again()
+        self.come_back()
+
+    def come_back(self):
+        """切回視窗"""
+        self.app.sendEvent(self.window, QEvent(QEvent.ActivationChange))
         self.finish()
+
+    def test_taken_out_after_everything_was_exported(self):
+        """都寫好、離開匯出頁之後才拿掉：切回視窗就不再說；還沒拿掉、資料夾看不到的照樣說著"""
+        self.half_way()
+        self.lend_to("甲團")
+        self.accept().click()
+        self.finish()
+        self.assertFalse(self.page.isVisible())
+        self.come_back()
+        self.assertIn(self.TOLD, self.warned())
+        os.rename(self.target, self.target + "拔掉了")
+        self.come_back()
+        self.assertIn(self.TOLD, self.warned())
+        os.rename(self.target + "拔掉了", self.target)
+        self.take_out("將進酒")
         self.assertNotIn(self.TOLD, self.warned())
+        self.assertEqual({each[0] for each in self.loans()}, {self.first, self.second})
+
+    def test_dismissed_it_does_not_come_back_with_fewer_names(self):
+        """按了「先不理」之後拿掉其中一首：不再跳出來"""
+        for piece_id, edition in ((self.piece_id, self.sole), (self.spring, self.first)):
+            self.core.set_not_for_loan(piece_id, edition, True)
+        self.open_it()
+        path = self.core.score_path(self.core.view.piece(self.piece_id).voices[0].md5)
+        os.rename(path, path + ".away")
+        self.window._export_concert(self.concert)
+        self.accept().click()
+        self.finish()
+        self.lend_to("甲團")
+        self.assertIn(f"{self.TOLD}、「春天 Ⅰ 水鄉綠野」", self.warned())
+        next(each for each in reversed(self.window._notices.findChildren(QAbstractButton)) if each.text() == "先不理").click()
+        QTest.qWait(1)
+        self.assertNotIn("將進酒", str(self.warned()))
+        self.take_out("將進酒")
+        self.assertNotIn("春天", str(self.warned()))
 
 
 class TestLayout(LendingCase):

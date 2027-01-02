@@ -282,9 +282,9 @@ def other_names(score: ExportScore, tried: str) -> Iterator[str]:
     return _free(score.name, {same_name(score.name), same_name(tried)})
 
 
-def still_there(item: ExportItem, written: Mapping[ExportScore, str], there: Mapping[Folders, Collection[str]]) -> bool:
-    """這一列寫好的，那個資料夾裡還有；引數同 all_gone"""
-    return any(same_name(written[score]) in map(same_name, there.get(score.folders, ())) for score in item.scores if score in written)
+def still_there(written: Mapping[ExportScore, str], there: Mapping[Folders, Collection[str]]) -> bool:
+    """寫好的這幾份，那個資料夾裡還有，只剩一份也算；引數同 all_gone"""
+    return any(same_name(name) in map(same_name, there.get(score.folders, ())) for score, name in written.items())
 
 
 def all_gone(written: Mapping[ExportScore, str], there: Mapping[Folders, Collection[str]]) -> bool:
@@ -294,9 +294,7 @@ def all_gone(written: Mapping[ExportScore, str], there: Mapping[Folders, Collect
         written: 寫好的，實際叫什麼；一份都還沒寫好時不算
         there: 每一層資料夾裡現在有什麼
     """
-    return bool(written) and not any(
-        same_name(name) in map(same_name, there.get(score.folders, ())) for score, name in written.items()
-    )
+    return bool(written) and not still_there(written, there)
 
 
 def same_name(name: str) -> str:
