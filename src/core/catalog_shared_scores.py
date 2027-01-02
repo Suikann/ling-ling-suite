@@ -7,7 +7,8 @@
     - 跟 Google 上的合之前：兩邊在同一處放了、換了不同列的總譜，是同一份，不是兩份（shared_scores）。這台電腦的那一列換成 Google 上那一列的
       編號（renumbered），接著照平常合：內容不同就是兩邊改到同一份，由人選（core/catalog_merge.py）
     - 換過內容之後：不管哪一條路又放回、搬來一列（重做、選了照 Google 的、拿回來、樂章改回整首、兩台都寫好了才讀到），只留一列
-      （with_one_score）。沒有留下的那份記成它換掉的（with_left_scores），在「以前的譜」看得到、拿得回來
+      （with_one_score）。沒有留下的那份記成它換掉的（with_left_scores），在「以前的譜」換得回來。別台拿掉那一列、這台從
+      Google 收進來才知道的，跟別台刪掉的聲部一樣：在「刪掉和換掉的」拿得回來，「以前的譜」沒有
 
 使用範例：
     names = shared_scores(base, state.rows, remote)      # {"這台那一列": "Google 上那一列"}
