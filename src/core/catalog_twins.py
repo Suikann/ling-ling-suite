@@ -43,6 +43,8 @@ from core.catalog_rows import Row, Rows, as_model, numbered_records, read_models
 from core.catalog_voices import has_file, named_parts, part_headcount, score_part
 from core.instrument_book import InstrumentBook
 from core.movement_guess import listed_movement
+from core.publish_contents import LastPublished
+from core.publish_state import moved_parts
 from core.score_edits import remove_piece
 from core.voice_edits import NotThere
 
@@ -483,3 +485,21 @@ def _move_uses(edits: SheetEdits, one: Namesake, placed: Placed) -> None:
             for key in keys:
                 if record[key] in moved:
                     edits.set(sheet, row, key, moved[record[key]])
+            if sheet == SHEET_PERFORMANCES and record["piece_id"] in moved:
+                _move_published(edits, row, record, moved)
+
+
+def _move_published(edits: SheetEdits, row: int, played: Row, moved: Mapping[str, str]) -> None:
+    """發過的一首：華夏上的聲部、上次發的內容，認的是放好之後的分譜與樂章，才不會當成沒發過又發一份
+
+    Args:
+        edits: 這次改動
+        row: 演出紀錄的列號
+        played: 那一列
+        moved: 原本的編號 → 放到哪裡了
+    """
+    last = LastPublished.from_cell(played["published"])
+    cells = {"huaxia_parts": moved_parts(played["huaxia_parts"], moved), "published": last.moved(moved).to_cell() if last else ""}
+    for column, cell in cells.items():
+        if cell and cell != played[column]:
+            edits.set(SHEET_PERFORMANCES, row, column, cell)

@@ -157,6 +157,38 @@ def without_logged(state: "CatalogState", row_ids: Sequence[str]) -> "CatalogSta
     return _with(state, log=tuple(row for row in state.publishing.log if row["id"] not in gone)) if gone else state
 
 
+def with_publishing(state: "CatalogState", other: Publishing) -> "CatalogState":
+    """另一份譜庫的發譜也放進來；已經有的不放兩次，發到一半的只留曲目單上有的"""
+    now, known, played = state.publishing, {row["id"] for row in state.publishing.log}, state.rows[SHEET_PERFORMANCES]
+    halves = (replace(each, left=tuple(left for left in each.left if left in played)) for each in other.unfinished)
+    return _with(
+        state, unfinished=(*now.unfinished, *(each for each in halves if each.left and now.unfinished_of(each.concert_id) is None)),
+        started={**other.started, **now.started}, log=(*now.log, *(row for row in other.log if row["id"] not in known)),
+    )
+
+
+def without_publishing(state: "CatalogState", other: Publishing) -> "CatalogState":
+    """with_publishing 的反方向：還沒送的紀錄拿掉，已經在 Google 上的是真的發過，不動；之後又發過的那幾首也不動"""
+    now, gone = state.publishing, {row["id"] for row in other.log}
+    concerts = {each.concert_id for each in other.unfinished} - state.rows[SHEET_CONCERTS].keys()
+    return _with(
+        state, unfinished=tuple(each for each in now.unfinished if each.concert_id not in concerts),
+        started={key: each for key, each in now.started.items() if other.started.get(key) != each},
+        log=tuple(row for row in now.log if row["id"] not in gone),
+    )
+
+
+def moved_parts(cell: str, moved: Mapping[str, str]) -> str:
+    """huaxia_parts 欄，分譜換成另一個編號：兩首併成一首時；沒有換的照原樣
+
+    Args:
+        cell: 原本的
+        moved: 原本的編號 → 換成哪一個
+    """
+    parts = parts_of(cell)
+    return parts_cell({moved.get(part_id, part_id): there for part_id, there in parts.items()}) if parts.keys() & moved.keys() else cell
+
+
 def parts_of(cell: str) -> Dict[str, str]:
     """讀演出紀錄的 huaxia_parts 欄：分譜的編號 → HuaXia 上的聲部；看不懂（人在試算表上改過）時是空的，之後以名稱對"""
     try:

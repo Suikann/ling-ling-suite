@@ -18,7 +18,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.catalog_arrivals import Source
-from core.catalog_constants import CORE_SHEETS, SHEET_CONCERTS, SHEET_INSTRUMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES
+from core.catalog_constants import (
+    CORE_SHEETS, SHEET_CONCERTS, SHEET_EDITIONS, SHEET_HEADERS, SHEET_INSTRUMENTS, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES,
+    SHEET_PUBLISH_LOG,
+)
 from core.catalog_errors import CatalogErrorKind
 from core.catalog_namesakes import Answer, Choice, Way
 from core.catalog_rows import core_records
@@ -28,6 +31,8 @@ from core.constants import LOCALE_ZH_TW, OrchestraType
 from core.instrument_edits import BadName, InstrumentField, NoInstrument
 from core.models import Headcount
 from core.piece_info import InfoField
+from core.publish_contents import LastPublished, SentVoice
+from core.publish_state import Finished, Started, parts_cell, parts_of
 from core.score_edits import OnHuaXia
 from core.voice_edits import NotThere
 from services.catalog_core import CatalogCore
@@ -112,11 +117,28 @@ class Round(ArrivalsTestCase):
             voices = self.core.view.piece(pieces[0]).voices
             if voices:
                 self.core.set_stage_headcount(rows[0], voices[0].part_id, Headcount(3))
+            for row, piece_id in zip(rows, pieces):
+                if self.chance.random() < 0.4:
+                    self.publish(row, piece_id)
         if self.chance.random() < 0.4:
             self.core.remove_piece(self.import_files("碧血丹心", "01-碧血丹心-梆笛.pdf"))
         for _time in range(self.chance.randint(0, 4)):
             self.add_voice(self.core)
             self.write_instrument(self.core)
+
+    def publish(self, performance: str, piece_id: str) -> None:
+        """一首發過了，只記在這台電腦"""
+        piece = self.core.view.piece(piece_id)
+        cell = LastPublished("2027-07-01T10:00:00+08:00", {voice.part_id: SentVoice(voice.name) for voice in piece.voices}).to_cell()
+        row = {
+            **dict.fromkeys(SHEET_HEADERS[SHEET_PUBLISH_LOG], ""), "id": f"log{performance}", "publish_id": "一次", "group_id": performance,
+            "piece_id": f"華夏{performance}", "action": "start",
+        }
+        self.core.note_started(performance, Started(row, cell), f"華夏{performance}", piece.edition_id)
+        self.core.note_finished(Finished(
+            performance, ({**row, "id": f"done{performance}", "action": "result"},), True,
+            parts_cell({voice.part_id: voice.name for voice in piece.voices}),
+        ))
 
     def add_voice(self, core: CatalogCore) -> None:
         """一首多一個聲部，多半是樂器表沒有的樂器"""
@@ -264,8 +286,11 @@ class Round(ArrivalsTestCase):
         pieces = [each.id for each in self.core.view.pieces]
         if pieces:
             piece_id = self.chance.choice(pieces)
-            self.core.remove_piece(piece_id)
-            self.removed.add(piece_id)
+            try:
+                self.core.remove_piece(piece_id)
+                self.removed.add(piece_id)
+            except OnHuaXia:
+                pass
 
     @property
     def other(self) -> CatalogCore:
@@ -297,8 +322,11 @@ class Round(ArrivalsTestCase):
         pieces = [each.id for each in self.other.view.pieces]
         if pieces:
             piece_id = self.chance.choice(pieces)
-            self.other.remove_piece(piece_id)
-            self.removed.add(piece_id)
+            try:
+                self.other.remove_piece(piece_id)
+                self.removed.add(piece_id)
+            except OnHuaXia:
+                pass
 
     def send_there(self, _step: int) -> None:
         """另一台讀一次、送出去"""
@@ -391,6 +419,28 @@ class Round(ArrivalsTestCase):
             self.check_like_google(found.spreadsheet_id, state)
             self.check("都做完了")
         self.assertEqual(set(places), set(self.source.units), "還有沒放的")
+        self.check_published()
+
+    def check_published(self) -> None:
+        """沒登入時發過的：它在哪個譜庫，那裡的發譜紀錄就剛好一份，曲目單上那一列還說得出它在華夏上，聲部都是那一首現在的
+
+        先放進另一個又整個拿回去的，那裡的發譜紀錄留著：真的發過，那張工作表只加不減。
+        """
+        for row in self.source.state.publishing.log:
+            counts = {}
+            for found in self.choices:
+                sheet = self.google.spreadsheets[found.spreadsheet_id].rows(SHEET_PUBLISH_LOG)[1:]
+                counts[found.spreadsheet_id] = [logged[0] for logged in sheet if any(logged)].count(row["id"])
+            self.assertLessEqual(max(counts.values()), 1, f"發譜紀錄 {row['id']} 放了兩次")
+            home, rows = next(
+                (found.spreadsheet_id, state.rows) for found in self.choices
+                if row["group_id"] in (state := self.state_in(found.spreadsheet_id)).rows[SHEET_PERFORMANCES]
+            )
+            self.assertEqual(counts[home], 1, f"發譜紀錄 {row['id']} 不在 Google 上")
+            played = rows[SHEET_PERFORMANCES][row["group_id"]]
+            self.assertEqual(played["huaxia_piece_id"], row["piece_id"])
+            for part_id in parts_of(played["huaxia_parts"]):
+                self.assertEqual(rows[SHEET_EDITIONS][rows[SHEET_PARTS][part_id]["edition_id"]]["piece_id"], played["piece_id"])
 
     def check_like_google(self, spreadsheet_id: str, state: CatalogState) -> None:
         """這台電腦的跟 Google 上的一樣，而且曲目單上沒有指到不在的場次"""

@@ -12,7 +12,7 @@
     difference(contents, LastPublished.from_cell(cell)).counts      # 改了人數的聲部名稱
 """
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
@@ -152,6 +152,13 @@ class LastPublished:
             part_id: _trimmed([each.name, each.count, each.section, each.mark, each.kept]) for part_id, each in self.voices.items()
         }
         return json.dumps({"at": self.at, "voices": voices, "scores": self.scores}, ensure_ascii=False, separators=(",", ":"))
+
+    def moved(self, moved: Mapping[str, str]) -> "LastPublished":
+        """同樣的內容，分譜與樂章換成另一個編號（原本的 → 換成哪一個）：兩首併成一首時"""
+        return replace(
+            self, voices={moved.get(part_id, part_id): voice for part_id, voice in self.voices.items()},
+            scores={moved.get(movement_id, movement_id): mark for movement_id, mark in self.scores.items()},
+        )
 
     @classmethod
     def from_cell(cls, cell: str) -> Optional["LastPublished"]:

@@ -40,7 +40,7 @@ from typing import (
 )
 
 from core.catalog_answers import again_open, answered, check_can_recall, rejoined, with_reopened, without_answered
-from core.catalog_arrivals import Plan, placed_by, undone, with_history, without_brought, without_history
+from core.catalog_arrivals import Plan, Source, again, placed_by, taken_back, without_brought
 from core.catalog_conflicts import Conflict, still_open
 from core.catalog_constants import (
     CHANGED_ON_SHEET, CORE_SHEETS, SHEET_EDITIONS, SHEET_PAGE_RECORD, SHEET_PARTS, SHEET_PERFORMANCES, SHEET_PIECES, STAMPS,
@@ -1043,14 +1043,9 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes, Arr
         return done
 
     def _with_brought(self, state: CatalogState, step: Step, is_undo: bool) -> CatalogState:
-        """復原或重做了沒登入時整理的放進來的那一步：記下拿回去了哪些、又放了哪些，跟著帶過來的刪掉清單與切法也是"""
-        whole = [unit for unit, into in step.brought if unit == into]
-        if not is_undo:
-            state = replace(state, brought={**state.brought, **dict(step.brought)})
-            return with_history(state, self._mover.source, whole) if self._mover is not None else state
-        state = replace(state, brought=undone(state, step))
-        gone = [unit for unit in whole if not state.brought[unit]]
-        return without_history(state, self._mover.source, gone) if self._mover is not None else state
+        """復原或重做了沒登入時整理的放進來的那一步：記下拿回去了哪些、又放了哪些，跟著帶過來的刪掉清單、切法與發譜也是"""
+        source = self._mover.source if self._mover is not None else Source(CatalogState.empty(state.locale))
+        return (taken_back if is_undo else again)(state, source, step)
 
     @_after_turning
     def _place_arrived(
@@ -1231,6 +1226,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, PublishNotes, Arr
                 still_open(state.conflicts, rows, base if base is not None else CatalogState.empty(state.locale).rows), rows,
             ),
             cuts=state.cuts, twins=state.twins, passed=state.passed, brought=state.brought, ages=state.ages,
+            publishing=state.publishing,
         ))
 
     @property

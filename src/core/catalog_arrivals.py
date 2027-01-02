@@ -11,7 +11,8 @@
     - 演出照原本的放成另一場，譜庫剛好有同一天的也不併：同一份曲目單演兩天是兩場
     - 樂器對照照譜庫的；譜庫沒有的樂器才加進去，每一個聲部都還是原本那種樂器（core/instrument_arrivals.py）。社團設定照譜庫的。譜庫還沒有
       曲目時整份帶過去
-    - 刪掉與換掉的、切過的切法、說過不要的檔跟著曲目走；復原紀錄不帶：放進來是一步，復原就是整個拿回去
+    - 刪掉與換掉的、切過的切法、說過不要的檔跟著曲目走；發過譜的，發譜紀錄與發到哪裡了跟著那一首（core/publish_state.py）
+    - 復原紀錄不帶：放進來是一步，復原就是整個拿回去
 
 只吃內容、交出另一份；來源那一份不改。做的時機與抄譜檔在 services/catalog_arrivals.py。
 
@@ -44,6 +45,7 @@ from core.catalog_twins import Undecided, plain_answer, settle_twin
 from core.concerts import settle_program
 from core.instrument_arrivals import InstrumentMove, Voices
 from core.instrument_book import InstrumentBook, book_of
+from core.publish_state import Publishing, with_publishing, without_publishing
 from core.score_edits import OnHuaXia
 from core.voice_edits import NotThere
 
@@ -80,6 +82,7 @@ class Source:
                 self._rows.setdefault(self._unit_of(sheet, row), {}).setdefault(sheet, {})[row_id] = row
         shared = any(rows[sheet] for sheet in (SHEET_INSTRUMENTS, SHEET_SECTIONS, SHEET_CLUB_SETTINGS))
         has_rest = shared or THE_REST in self._rows or any(self._unit_of_thrown(each) == THE_REST for each in state.thrown)
+        has_rest = has_rest or any(self._unit_of_published(row["group_id"]) == THE_REST for row in state.publishing.log)
         self.units: Tuple[str, ...] = (*self.concerts, *self.pieces, *((THE_REST,) if has_rest else ()))
         self.marks = frozenset(each.mark for each in state.thrown)
         self.scores = frozenset(row["md5"] for row in rows[SHEET_PARTS].values() if row["md5"])
@@ -150,6 +153,20 @@ class Source:
     def cuts_of(self, units: Collection[str]) -> list:
         """這幾件裡切過的"""
         return [each for each in self.state.cuts if self._piece_of.get(each.edition_id) in units]
+
+    def publishing_of(self, units: Collection[str]) -> Publishing:
+        """這幾件的發譜：還沒送的紀錄、開始了不知道成不成的、發到一半的"""
+        now = self.state.publishing
+        return Publishing(
+            tuple(each for each in now.unfinished if each.concert_id in units),
+            {played: each for played, each in now.started.items() if self._unit_of_published(played) in units},
+            tuple(row for row in now.log if self._unit_of_published(row["group_id"]) in units),
+        )
+
+    def _unit_of_published(self, performance_id: str) -> str:
+        """發過的一首跟著哪一件走；已經從曲目單拿掉的算其他的"""
+        played = self.state.rows[SHEET_PERFORMANCES].get(performance_id)
+        return self._unit_of(SHEET_PERFORMANCES, played) if played is not None else THE_REST
 
     def drafts_of(self, units: Collection[str]) -> List[CutDraft]:
         """這幾件裡切到一半的"""
@@ -367,6 +384,7 @@ def _planned(
         whole: 其中照原樣放的（不是併進別首的）
     """
     after = with_history(replace(state, rows=rows, brought={**brought, **names.stored(list(placed))}), source, whole, names)
+    after = with_publishing(after, source.publishing_of(placed))
     needs: Dict[str, FrozenSet[str]] = {}
     for unit in placed:
         parts = source.rows_of([unit]).get(SHEET_PARTS, {}).values()
@@ -553,6 +571,27 @@ def _renamed(step: Step, people: Mapping[str, str], names: VoiceNames) -> Step:
 
 
 # --- 復原、還沒放的、放完了 ---
+
+def again(state: CatalogState, source: Source, step: Step) -> CatalogState:
+    """重做了放進來的那一步，列已經放回去了：記下放了哪些，跟著走的也放回去
+
+    Args:
+        state: 重做之後的內容
+        source: 沒登入時整理的
+        step: 重做的那一步
+    """
+    state = replace(state, brought={**state.brought, **dict(step.brought)})
+    state = with_history(state, source, [unit for unit, into in step.brought if unit == into])
+    return with_publishing(state, source.publishing_of(dict(step.brought)))
+
+
+def taken_back(state: CatalogState, source: Source, step: Step) -> CatalogState:
+    """復原了放進來的那一步，列已經拿回去了：記下拿回去了哪些，跟著走的也拿掉。參數同 again"""
+    state = replace(state, brought=undone(state, step))
+    gone = {unit: into for unit, into in step.brought if state.brought.get(unit) == ""}
+    state = without_history(state, source, [unit for unit, into in gone.items() if unit == into])
+    return without_publishing(state, source.publishing_of(gone))
+
 
 def placed_by(before: CatalogState, plan: Plan) -> Tuple[Tuple[str, str], ...]:
     """這一步放進來的（Step.brought）：每一件，連同這次才對好的樂器"""
